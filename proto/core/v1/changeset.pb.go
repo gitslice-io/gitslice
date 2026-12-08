@@ -62,8 +62,13 @@ type Changeset struct {
 	// public slices when proposed by an external contributor without standing
 	// slice membership.
 	CiApprovalStatus *PatchsetCIApprovalStatus `protobuf:"bytes,33,opt,name=ci_approval_status,json=ciApprovalStatus,proto3" json:"ci_approval_status,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// RFC 3339 timestamps when the changeset was created and last updated.
+	CreatedAt string `protobuf:"bytes,34,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt string `protobuf:"bytes,35,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	// Lightweight rollup of non-superseded check runs on the current patchset.
+	CheckSummary  *ChangesetCheckSummary `protobuf:"bytes,36,opt,name=check_summary,json=checkSummary,proto3" json:"check_summary,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Changeset) Reset() {
@@ -327,6 +332,143 @@ func (x *Changeset) GetCiApprovalStatus() *PatchsetCIApprovalStatus {
 	return nil
 }
 
+func (x *Changeset) GetCreatedAt() string {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return ""
+}
+
+func (x *Changeset) GetUpdatedAt() string {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return ""
+}
+
+func (x *Changeset) GetCheckSummary() *ChangesetCheckSummary {
+	if x != nil {
+		return x.CheckSummary
+	}
+	return nil
+}
+
+type ChangesetCheckSummary struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Total           int32                  `protobuf:"varint,1,opt,name=total,proto3" json:"total,omitempty"`
+	Passed          int32                  `protobuf:"varint,2,opt,name=passed,proto3" json:"passed,omitempty"`
+	Failed          int32                  `protobuf:"varint,3,opt,name=failed,proto3" json:"failed,omitempty"`
+	Running         int32                  `protobuf:"varint,4,opt,name=running,proto3" json:"running,omitempty"`
+	Queued          int32                  `protobuf:"varint,5,opt,name=queued,proto3" json:"queued,omitempty"`
+	Skipped         int32                  `protobuf:"varint,6,opt,name=skipped,proto3" json:"skipped,omitempty"`
+	RequiredTotal   int32                  `protobuf:"varint,7,opt,name=required_total,json=requiredTotal,proto3" json:"required_total,omitempty"`
+	RequiredPassed  int32                  `protobuf:"varint,8,opt,name=required_passed,json=requiredPassed,proto3" json:"required_passed,omitempty"`
+	RequiredFailed  int32                  `protobuf:"varint,9,opt,name=required_failed,json=requiredFailed,proto3" json:"required_failed,omitempty"`
+	HasSelfReported bool                   `protobuf:"varint,10,opt,name=has_self_reported,json=hasSelfReported,proto3" json:"has_self_reported,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ChangesetCheckSummary) Reset() {
+	*x = ChangesetCheckSummary{}
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChangesetCheckSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChangesetCheckSummary) ProtoMessage() {}
+
+func (x *ChangesetCheckSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChangesetCheckSummary.ProtoReflect.Descriptor instead.
+func (*ChangesetCheckSummary) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *ChangesetCheckSummary) GetTotal() int32 {
+	if x != nil {
+		return x.Total
+	}
+	return 0
+}
+
+func (x *ChangesetCheckSummary) GetPassed() int32 {
+	if x != nil {
+		return x.Passed
+	}
+	return 0
+}
+
+func (x *ChangesetCheckSummary) GetFailed() int32 {
+	if x != nil {
+		return x.Failed
+	}
+	return 0
+}
+
+func (x *ChangesetCheckSummary) GetRunning() int32 {
+	if x != nil {
+		return x.Running
+	}
+	return 0
+}
+
+func (x *ChangesetCheckSummary) GetQueued() int32 {
+	if x != nil {
+		return x.Queued
+	}
+	return 0
+}
+
+func (x *ChangesetCheckSummary) GetSkipped() int32 {
+	if x != nil {
+		return x.Skipped
+	}
+	return 0
+}
+
+func (x *ChangesetCheckSummary) GetRequiredTotal() int32 {
+	if x != nil {
+		return x.RequiredTotal
+	}
+	return 0
+}
+
+func (x *ChangesetCheckSummary) GetRequiredPassed() int32 {
+	if x != nil {
+		return x.RequiredPassed
+	}
+	return 0
+}
+
+func (x *ChangesetCheckSummary) GetRequiredFailed() int32 {
+	if x != nil {
+		return x.RequiredFailed
+	}
+	return 0
+}
+
+func (x *ChangesetCheckSummary) GetHasSelfReported() bool {
+	if x != nil {
+		return x.HasSelfReported
+	}
+	return false
+}
+
 type PatchsetCIApprovalStatus struct {
 	state                  protoimpl.MessageState `protogen:"open.v1"`
 	Required               bool                   `protobuf:"varint,1,opt,name=required,proto3" json:"required,omitempty"`
@@ -342,7 +484,7 @@ type PatchsetCIApprovalStatus struct {
 
 func (x *PatchsetCIApprovalStatus) Reset() {
 	*x = PatchsetCIApprovalStatus{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[1]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -354,7 +496,7 @@ func (x *PatchsetCIApprovalStatus) String() string {
 func (*PatchsetCIApprovalStatus) ProtoMessage() {}
 
 func (x *PatchsetCIApprovalStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[1]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -367,7 +509,7 @@ func (x *PatchsetCIApprovalStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PatchsetCIApprovalStatus.ProtoReflect.Descriptor instead.
 func (*PatchsetCIApprovalStatus) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{1}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *PatchsetCIApprovalStatus) GetRequired() bool {
@@ -434,7 +576,7 @@ type ExternalPullRequest struct {
 
 func (x *ExternalPullRequest) Reset() {
 	*x = ExternalPullRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[2]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -446,7 +588,7 @@ func (x *ExternalPullRequest) String() string {
 func (*ExternalPullRequest) ProtoMessage() {}
 
 func (x *ExternalPullRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[2]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -459,7 +601,7 @@ func (x *ExternalPullRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExternalPullRequest.ProtoReflect.Descriptor instead.
 func (*ExternalPullRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{2}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ExternalPullRequest) GetNumber() int32 {
@@ -543,7 +685,7 @@ type Patchset struct {
 
 func (x *Patchset) Reset() {
 	*x = Patchset{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[3]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -555,7 +697,7 @@ func (x *Patchset) String() string {
 func (*Patchset) ProtoMessage() {}
 
 func (x *Patchset) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[3]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -568,7 +710,7 @@ func (x *Patchset) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Patchset.ProtoReflect.Descriptor instead.
 func (*Patchset) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{3}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Patchset) GetId() string {
@@ -759,7 +901,7 @@ type ChangesetApproval struct {
 
 func (x *ChangesetApproval) Reset() {
 	*x = ChangesetApproval{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[4]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -771,7 +913,7 @@ func (x *ChangesetApproval) String() string {
 func (*ChangesetApproval) ProtoMessage() {}
 
 func (x *ChangesetApproval) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[4]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -784,7 +926,7 @@ func (x *ChangesetApproval) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChangesetApproval.ProtoReflect.Descriptor instead.
 func (*ChangesetApproval) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{4}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ChangesetApproval) GetPatchsetId() string {
@@ -837,7 +979,7 @@ type ApprovalRequirement struct {
 
 func (x *ApprovalRequirement) Reset() {
 	*x = ApprovalRequirement{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[5]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -849,7 +991,7 @@ func (x *ApprovalRequirement) String() string {
 func (*ApprovalRequirement) ProtoMessage() {}
 
 func (x *ApprovalRequirement) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[5]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -862,7 +1004,7 @@ func (x *ApprovalRequirement) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalRequirement.ProtoReflect.Descriptor instead.
 func (*ApprovalRequirement) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{5}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ApprovalRequirement) GetKind() string {
@@ -917,7 +1059,7 @@ type ApprovalStatus struct {
 
 func (x *ApprovalStatus) Reset() {
 	*x = ApprovalStatus{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[6]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -929,7 +1071,7 @@ func (x *ApprovalStatus) String() string {
 func (*ApprovalStatus) ProtoMessage() {}
 
 func (x *ApprovalStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[6]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -942,7 +1084,7 @@ func (x *ApprovalStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalStatus.ProtoReflect.Descriptor instead.
 func (*ApprovalStatus) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{6}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ApprovalStatus) GetSatisfied() bool {
@@ -979,7 +1121,7 @@ type ChangesetStack struct {
 
 func (x *ChangesetStack) Reset() {
 	*x = ChangesetStack{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[7]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -991,7 +1133,7 @@ func (x *ChangesetStack) String() string {
 func (*ChangesetStack) ProtoMessage() {}
 
 func (x *ChangesetStack) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[7]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1004,7 +1146,7 @@ func (x *ChangesetStack) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChangesetStack.ProtoReflect.Descriptor instead.
 func (*ChangesetStack) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{7}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ChangesetStack) GetId() string {
@@ -1108,7 +1250,7 @@ type ChangesetStackEntry struct {
 
 func (x *ChangesetStackEntry) Reset() {
 	*x = ChangesetStackEntry{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[8]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1120,7 +1262,7 @@ func (x *ChangesetStackEntry) String() string {
 func (*ChangesetStackEntry) ProtoMessage() {}
 
 func (x *ChangesetStackEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[8]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1133,7 +1275,7 @@ func (x *ChangesetStackEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChangesetStackEntry.ProtoReflect.Descriptor instead.
 func (*ChangesetStackEntry) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{8}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ChangesetStackEntry) GetStackId() string {
@@ -1216,7 +1358,7 @@ type FileEdit struct {
 
 func (x *FileEdit) Reset() {
 	*x = FileEdit{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[9]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1228,7 +1370,7 @@ func (x *FileEdit) String() string {
 func (*FileEdit) ProtoMessage() {}
 
 func (x *FileEdit) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[9]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1241,7 +1383,7 @@ func (x *FileEdit) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileEdit.ProtoReflect.Descriptor instead.
 func (*FileEdit) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{9}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *FileEdit) GetOp() string {
@@ -1296,7 +1438,7 @@ type PathCoverage struct {
 
 func (x *PathCoverage) Reset() {
 	*x = PathCoverage{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[10]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1308,7 +1450,7 @@ func (x *PathCoverage) String() string {
 func (*PathCoverage) ProtoMessage() {}
 
 func (x *PathCoverage) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[10]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1321,7 +1463,7 @@ func (x *PathCoverage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PathCoverage.ProtoReflect.Descriptor instead.
 func (*PathCoverage) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{10}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *PathCoverage) GetPath() string {
@@ -1357,7 +1499,7 @@ type PathBase struct {
 
 func (x *PathBase) Reset() {
 	*x = PathBase{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[11]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1369,7 +1511,7 @@ func (x *PathBase) String() string {
 func (*PathBase) ProtoMessage() {}
 
 func (x *PathBase) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[11]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1382,7 +1524,7 @@ func (x *PathBase) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PathBase.ProtoReflect.Descriptor instead.
 func (*PathBase) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{11}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *PathBase) GetPath() string {
@@ -1476,7 +1618,7 @@ type ConflictHunk struct {
 
 func (x *ConflictHunk) Reset() {
 	*x = ConflictHunk{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[12]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1488,7 +1630,7 @@ func (x *ConflictHunk) String() string {
 func (*ConflictHunk) ProtoMessage() {}
 
 func (x *ConflictHunk) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[12]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1501,7 +1643,7 @@ func (x *ConflictHunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConflictHunk.ProtoReflect.Descriptor instead.
 func (*ConflictHunk) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{12}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ConflictHunk) GetStartLine() int32 {
@@ -1565,7 +1707,7 @@ type PatchsetConflict struct {
 
 func (x *PatchsetConflict) Reset() {
 	*x = PatchsetConflict{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[13]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1577,7 +1719,7 @@ func (x *PatchsetConflict) String() string {
 func (*PatchsetConflict) ProtoMessage() {}
 
 func (x *PatchsetConflict) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[13]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1590,7 +1732,7 @@ func (x *PatchsetConflict) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PatchsetConflict.ProtoReflect.Descriptor instead.
 func (*PatchsetConflict) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{13}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *PatchsetConflict) GetPath() string {
@@ -1680,7 +1822,7 @@ type PathSetEntry struct {
 
 func (x *PathSetEntry) Reset() {
 	*x = PathSetEntry{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[14]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1692,7 +1834,7 @@ func (x *PathSetEntry) String() string {
 func (*PathSetEntry) ProtoMessage() {}
 
 func (x *PathSetEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[14]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1705,7 +1847,7 @@ func (x *PathSetEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PathSetEntry.ProtoReflect.Descriptor instead.
 func (*PathSetEntry) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{14}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *PathSetEntry) GetPath() string {
@@ -1737,7 +1879,7 @@ type SubmitRequirements struct {
 
 func (x *SubmitRequirements) Reset() {
 	*x = SubmitRequirements{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[15]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1749,7 +1891,7 @@ func (x *SubmitRequirements) String() string {
 func (*SubmitRequirements) ProtoMessage() {}
 
 func (x *SubmitRequirements) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[15]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1762,7 +1904,7 @@ func (x *SubmitRequirements) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitRequirements.ProtoReflect.Descriptor instead.
 func (*SubmitRequirements) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{15}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *SubmitRequirements) GetRequiredApprovals() int32 {
@@ -1832,7 +1974,7 @@ type CreateChangesetRequest struct {
 
 func (x *CreateChangesetRequest) Reset() {
 	*x = CreateChangesetRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[16]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1844,7 +1986,7 @@ func (x *CreateChangesetRequest) String() string {
 func (*CreateChangesetRequest) ProtoMessage() {}
 
 func (x *CreateChangesetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[16]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1857,7 +1999,7 @@ func (x *CreateChangesetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateChangesetRequest.ProtoReflect.Descriptor instead.
 func (*CreateChangesetRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{16}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *CreateChangesetRequest) GetAuthoringSlice() *SliceRef {
@@ -1925,7 +2067,7 @@ type GetChangesetRequest struct {
 
 func (x *GetChangesetRequest) Reset() {
 	*x = GetChangesetRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[17]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1937,7 +2079,7 @@ func (x *GetChangesetRequest) String() string {
 func (*GetChangesetRequest) ProtoMessage() {}
 
 func (x *GetChangesetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[17]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1950,7 +2092,7 @@ func (x *GetChangesetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetChangesetRequest.ProtoReflect.Descriptor instead.
 func (*GetChangesetRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{17}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *GetChangesetRequest) GetChangesetId() string {
@@ -1988,7 +2130,7 @@ type ListChangesetsRequest struct {
 
 func (x *ListChangesetsRequest) Reset() {
 	*x = ListChangesetsRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[18]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2000,7 +2142,7 @@ func (x *ListChangesetsRequest) String() string {
 func (*ListChangesetsRequest) ProtoMessage() {}
 
 func (x *ListChangesetsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[18]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2013,7 +2155,7 @@ func (x *ListChangesetsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListChangesetsRequest.ProtoReflect.Descriptor instead.
 func (*ListChangesetsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{18}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ListChangesetsRequest) GetAuthoringSlice() *SliceRef {
@@ -2085,7 +2227,7 @@ type ListChangesetsResponse struct {
 
 func (x *ListChangesetsResponse) Reset() {
 	*x = ListChangesetsResponse{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[19]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2097,7 +2239,7 @@ func (x *ListChangesetsResponse) String() string {
 func (*ListChangesetsResponse) ProtoMessage() {}
 
 func (x *ListChangesetsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[19]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2110,7 +2252,7 @@ func (x *ListChangesetsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListChangesetsResponse.ProtoReflect.Descriptor instead.
 func (*ListChangesetsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{19}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ListChangesetsResponse) GetChangesets() []*Changeset {
@@ -2150,7 +2292,7 @@ type DiffChangesetRequest struct {
 
 func (x *DiffChangesetRequest) Reset() {
 	*x = DiffChangesetRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[20]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2162,7 +2304,7 @@ func (x *DiffChangesetRequest) String() string {
 func (*DiffChangesetRequest) ProtoMessage() {}
 
 func (x *DiffChangesetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[20]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2175,7 +2317,7 @@ func (x *DiffChangesetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiffChangesetRequest.ProtoReflect.Descriptor instead.
 func (*DiffChangesetRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{20}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *DiffChangesetRequest) GetChangesetId() string {
@@ -2235,7 +2377,7 @@ type DiffFileStat struct {
 
 func (x *DiffFileStat) Reset() {
 	*x = DiffFileStat{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[21]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2247,7 +2389,7 @@ func (x *DiffFileStat) String() string {
 func (*DiffFileStat) ProtoMessage() {}
 
 func (x *DiffFileStat) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[21]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2260,7 +2402,7 @@ func (x *DiffFileStat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiffFileStat.ProtoReflect.Descriptor instead.
 func (*DiffFileStat) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{21}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *DiffFileStat) GetPath() string {
@@ -2322,7 +2464,7 @@ type DiffChangesetResponse struct {
 
 func (x *DiffChangesetResponse) Reset() {
 	*x = DiffChangesetResponse{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[22]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2334,7 +2476,7 @@ func (x *DiffChangesetResponse) String() string {
 func (*DiffChangesetResponse) ProtoMessage() {}
 
 func (x *DiffChangesetResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[22]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2347,7 +2489,7 @@ func (x *DiffChangesetResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiffChangesetResponse.ProtoReflect.Descriptor instead.
 func (*DiffChangesetResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{22}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *DiffChangesetResponse) GetChangesetId() string {
@@ -2433,7 +2575,7 @@ type BundledCheckRun struct {
 
 func (x *BundledCheckRun) Reset() {
 	*x = BundledCheckRun{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[23]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2445,7 +2587,7 @@ func (x *BundledCheckRun) String() string {
 func (*BundledCheckRun) ProtoMessage() {}
 
 func (x *BundledCheckRun) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[23]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2458,7 +2600,7 @@ func (x *BundledCheckRun) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BundledCheckRun.ProtoReflect.Descriptor instead.
 func (*BundledCheckRun) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{23}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *BundledCheckRun) GetName() string {
@@ -2531,7 +2673,7 @@ type UpdateChangesetRequest struct {
 
 func (x *UpdateChangesetRequest) Reset() {
 	*x = UpdateChangesetRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[24]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2543,7 +2685,7 @@ func (x *UpdateChangesetRequest) String() string {
 func (*UpdateChangesetRequest) ProtoMessage() {}
 
 func (x *UpdateChangesetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[24]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2556,7 +2698,7 @@ func (x *UpdateChangesetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateChangesetRequest.ProtoReflect.Descriptor instead.
 func (*UpdateChangesetRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{24}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *UpdateChangesetRequest) GetChangesetId() string {
@@ -2653,7 +2795,7 @@ type SubmitChangesetRequest struct {
 
 func (x *SubmitChangesetRequest) Reset() {
 	*x = SubmitChangesetRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[25]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2665,7 +2807,7 @@ func (x *SubmitChangesetRequest) String() string {
 func (*SubmitChangesetRequest) ProtoMessage() {}
 
 func (x *SubmitChangesetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[25]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2678,7 +2820,7 @@ func (x *SubmitChangesetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitChangesetRequest.ProtoReflect.Descriptor instead.
 func (*SubmitChangesetRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{25}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *SubmitChangesetRequest) GetChangesetId() string {
@@ -2718,7 +2860,7 @@ type ApproveChangesetRequest struct {
 
 func (x *ApproveChangesetRequest) Reset() {
 	*x = ApproveChangesetRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[26]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2730,7 +2872,7 @@ func (x *ApproveChangesetRequest) String() string {
 func (*ApproveChangesetRequest) ProtoMessage() {}
 
 func (x *ApproveChangesetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[26]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2743,7 +2885,7 @@ func (x *ApproveChangesetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApproveChangesetRequest.ProtoReflect.Descriptor instead.
 func (*ApproveChangesetRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{26}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ApproveChangesetRequest) GetChangesetId() string {
@@ -2765,7 +2907,7 @@ type ApproveChangesetResponse struct {
 
 func (x *ApproveChangesetResponse) Reset() {
 	*x = ApproveChangesetResponse{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[27]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2777,7 +2919,7 @@ func (x *ApproveChangesetResponse) String() string {
 func (*ApproveChangesetResponse) ProtoMessage() {}
 
 func (x *ApproveChangesetResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[27]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2790,7 +2932,7 @@ func (x *ApproveChangesetResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApproveChangesetResponse.ProtoReflect.Descriptor instead.
 func (*ApproveChangesetResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{27}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ApproveChangesetResponse) GetChangesetId() string {
@@ -2838,7 +2980,7 @@ type ReportCheckResultRequest struct {
 
 func (x *ReportCheckResultRequest) Reset() {
 	*x = ReportCheckResultRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[28]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2850,7 +2992,7 @@ func (x *ReportCheckResultRequest) String() string {
 func (*ReportCheckResultRequest) ProtoMessage() {}
 
 func (x *ReportCheckResultRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[28]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2863,7 +3005,7 @@ func (x *ReportCheckResultRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportCheckResultRequest.ProtoReflect.Descriptor instead.
 func (*ReportCheckResultRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{28}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ReportCheckResultRequest) GetChangesetId() string {
@@ -2913,7 +3055,7 @@ type ReportCheckResultResponse struct {
 
 func (x *ReportCheckResultResponse) Reset() {
 	*x = ReportCheckResultResponse{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[29]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2925,7 +3067,7 @@ func (x *ReportCheckResultResponse) String() string {
 func (*ReportCheckResultResponse) ProtoMessage() {}
 
 func (x *ReportCheckResultResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[29]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2938,7 +3080,7 @@ func (x *ReportCheckResultResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportCheckResultResponse.ProtoReflect.Descriptor instead.
 func (*ReportCheckResultResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{29}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ReportCheckResultResponse) GetChangesetId() string {
@@ -2984,7 +3126,7 @@ type SubmitChangesetResponse struct {
 
 func (x *SubmitChangesetResponse) Reset() {
 	*x = SubmitChangesetResponse{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[30]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2996,7 +3138,7 @@ func (x *SubmitChangesetResponse) String() string {
 func (*SubmitChangesetResponse) ProtoMessage() {}
 
 func (x *SubmitChangesetResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[30]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3009,7 +3151,7 @@ func (x *SubmitChangesetResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitChangesetResponse.ProtoReflect.Descriptor instead.
 func (*SubmitChangesetResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{30}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *SubmitChangesetResponse) GetCommitId() string {
@@ -3073,7 +3215,7 @@ type UpdateChangesetInfoRequest struct {
 
 func (x *UpdateChangesetInfoRequest) Reset() {
 	*x = UpdateChangesetInfoRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[31]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3085,7 +3227,7 @@ func (x *UpdateChangesetInfoRequest) String() string {
 func (*UpdateChangesetInfoRequest) ProtoMessage() {}
 
 func (x *UpdateChangesetInfoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[31]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3098,7 +3240,7 @@ func (x *UpdateChangesetInfoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateChangesetInfoRequest.ProtoReflect.Descriptor instead.
 func (*UpdateChangesetInfoRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{31}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *UpdateChangesetInfoRequest) GetChangesetId() string {
@@ -3133,7 +3275,7 @@ type AddChangesetCollaboratorRequest struct {
 
 func (x *AddChangesetCollaboratorRequest) Reset() {
 	*x = AddChangesetCollaboratorRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[32]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3145,7 +3287,7 @@ func (x *AddChangesetCollaboratorRequest) String() string {
 func (*AddChangesetCollaboratorRequest) ProtoMessage() {}
 
 func (x *AddChangesetCollaboratorRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[32]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3158,7 +3300,7 @@ func (x *AddChangesetCollaboratorRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddChangesetCollaboratorRequest.ProtoReflect.Descriptor instead.
 func (*AddChangesetCollaboratorRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{32}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *AddChangesetCollaboratorRequest) GetChangesetId() string {
@@ -3186,7 +3328,7 @@ type RemoveChangesetCollaboratorRequest struct {
 
 func (x *RemoveChangesetCollaboratorRequest) Reset() {
 	*x = RemoveChangesetCollaboratorRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[33]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3198,7 +3340,7 @@ func (x *RemoveChangesetCollaboratorRequest) String() string {
 func (*RemoveChangesetCollaboratorRequest) ProtoMessage() {}
 
 func (x *RemoveChangesetCollaboratorRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[33]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3211,7 +3353,7 @@ func (x *RemoveChangesetCollaboratorRequest) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use RemoveChangesetCollaboratorRequest.ProtoReflect.Descriptor instead.
 func (*RemoveChangesetCollaboratorRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{33}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *RemoveChangesetCollaboratorRequest) GetChangesetId() string {
@@ -3239,7 +3381,7 @@ type HandoffChangesetRequest struct {
 
 func (x *HandoffChangesetRequest) Reset() {
 	*x = HandoffChangesetRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[34]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3251,7 +3393,7 @@ func (x *HandoffChangesetRequest) String() string {
 func (*HandoffChangesetRequest) ProtoMessage() {}
 
 func (x *HandoffChangesetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[34]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3264,7 +3406,7 @@ func (x *HandoffChangesetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HandoffChangesetRequest.ProtoReflect.Descriptor instead.
 func (*HandoffChangesetRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{34}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *HandoffChangesetRequest) GetChangesetId() string {
@@ -3296,7 +3438,7 @@ type CopyPathRequest struct {
 
 func (x *CopyPathRequest) Reset() {
 	*x = CopyPathRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[35]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3308,7 +3450,7 @@ func (x *CopyPathRequest) String() string {
 func (*CopyPathRequest) ProtoMessage() {}
 
 func (x *CopyPathRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[35]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3321,7 +3463,7 @@ func (x *CopyPathRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CopyPathRequest.ProtoReflect.Descriptor instead.
 func (*CopyPathRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{35}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *CopyPathRequest) GetSlice() *SliceRef {
@@ -3364,7 +3506,7 @@ type MovePathRequest struct {
 
 func (x *MovePathRequest) Reset() {
 	*x = MovePathRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[36]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3376,7 +3518,7 @@ func (x *MovePathRequest) String() string {
 func (*MovePathRequest) ProtoMessage() {}
 
 func (x *MovePathRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[36]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3389,7 +3531,7 @@ func (x *MovePathRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MovePathRequest.ProtoReflect.Descriptor instead.
 func (*MovePathRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{36}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *MovePathRequest) GetSlice() *SliceRef {
@@ -3423,7 +3565,7 @@ type PathOperationResponse struct {
 
 func (x *PathOperationResponse) Reset() {
 	*x = PathOperationResponse{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[37]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3435,7 +3577,7 @@ func (x *PathOperationResponse) String() string {
 func (*PathOperationResponse) ProtoMessage() {}
 
 func (x *PathOperationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[37]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3448,7 +3590,7 @@ func (x *PathOperationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PathOperationResponse.ProtoReflect.Descriptor instead.
 func (*PathOperationResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{37}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *PathOperationResponse) GetChangeset() *Changeset {
@@ -3475,7 +3617,7 @@ type AbandonChangesetRequest struct {
 
 func (x *AbandonChangesetRequest) Reset() {
 	*x = AbandonChangesetRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[38]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3487,7 +3629,7 @@ func (x *AbandonChangesetRequest) String() string {
 func (*AbandonChangesetRequest) ProtoMessage() {}
 
 func (x *AbandonChangesetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[38]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3500,7 +3642,7 @@ func (x *AbandonChangesetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AbandonChangesetRequest.ProtoReflect.Descriptor instead.
 func (*AbandonChangesetRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{38}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *AbandonChangesetRequest) GetChangesetId() string {
@@ -3529,7 +3671,7 @@ type CreateStackRequest struct {
 
 func (x *CreateStackRequest) Reset() {
 	*x = CreateStackRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[39]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3541,7 +3683,7 @@ func (x *CreateStackRequest) String() string {
 func (*CreateStackRequest) ProtoMessage() {}
 
 func (x *CreateStackRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[39]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3554,7 +3696,7 @@ func (x *CreateStackRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateStackRequest.ProtoReflect.Descriptor instead.
 func (*CreateStackRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{39}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *CreateStackRequest) GetAuthoringSlice() *SliceRef {
@@ -3594,7 +3736,7 @@ type GetStackRequest struct {
 
 func (x *GetStackRequest) Reset() {
 	*x = GetStackRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[40]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3606,7 +3748,7 @@ func (x *GetStackRequest) String() string {
 func (*GetStackRequest) ProtoMessage() {}
 
 func (x *GetStackRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[40]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3619,7 +3761,7 @@ func (x *GetStackRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStackRequest.ProtoReflect.Descriptor instead.
 func (*GetStackRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{40}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *GetStackRequest) GetStackId() string {
@@ -3640,7 +3782,7 @@ type ListStacksRequest struct {
 
 func (x *ListStacksRequest) Reset() {
 	*x = ListStacksRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[41]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3652,7 +3794,7 @@ func (x *ListStacksRequest) String() string {
 func (*ListStacksRequest) ProtoMessage() {}
 
 func (x *ListStacksRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[41]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3665,7 +3807,7 @@ func (x *ListStacksRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListStacksRequest.ProtoReflect.Descriptor instead.
 func (*ListStacksRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{41}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ListStacksRequest) GetAuthoringSlice() *SliceRef {
@@ -3698,7 +3840,7 @@ type ListStacksResponse struct {
 
 func (x *ListStacksResponse) Reset() {
 	*x = ListStacksResponse{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[42]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3710,7 +3852,7 @@ func (x *ListStacksResponse) String() string {
 func (*ListStacksResponse) ProtoMessage() {}
 
 func (x *ListStacksResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[42]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3723,7 +3865,7 @@ func (x *ListStacksResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListStacksResponse.ProtoReflect.Descriptor instead.
 func (*ListStacksResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{42}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ListStacksResponse) GetStacks() []*ChangesetStack {
@@ -3747,7 +3889,7 @@ type AddStackEntryRequest struct {
 
 func (x *AddStackEntryRequest) Reset() {
 	*x = AddStackEntryRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[43]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3759,7 +3901,7 @@ func (x *AddStackEntryRequest) String() string {
 func (*AddStackEntryRequest) ProtoMessage() {}
 
 func (x *AddStackEntryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[43]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3772,7 +3914,7 @@ func (x *AddStackEntryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddStackEntryRequest.ProtoReflect.Descriptor instead.
 func (*AddStackEntryRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{43}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *AddStackEntryRequest) GetStackId() string {
@@ -3828,7 +3970,7 @@ type MoveStackEntryRequest struct {
 
 func (x *MoveStackEntryRequest) Reset() {
 	*x = MoveStackEntryRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[44]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3840,7 +3982,7 @@ func (x *MoveStackEntryRequest) String() string {
 func (*MoveStackEntryRequest) ProtoMessage() {}
 
 func (x *MoveStackEntryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[44]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3853,7 +3995,7 @@ func (x *MoveStackEntryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveStackEntryRequest.ProtoReflect.Descriptor instead.
 func (*MoveStackEntryRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{44}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *MoveStackEntryRequest) GetStackId() string {
@@ -3890,7 +4032,7 @@ type ReparentStackEntryRequest struct {
 
 func (x *ReparentStackEntryRequest) Reset() {
 	*x = ReparentStackEntryRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[45]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3902,7 +4044,7 @@ func (x *ReparentStackEntryRequest) String() string {
 func (*ReparentStackEntryRequest) ProtoMessage() {}
 
 func (x *ReparentStackEntryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[45]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3915,7 +4057,7 @@ func (x *ReparentStackEntryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReparentStackEntryRequest.ProtoReflect.Descriptor instead.
 func (*ReparentStackEntryRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{45}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ReparentStackEntryRequest) GetStackId() string {
@@ -3964,7 +4106,7 @@ type DetachStackEntryRequest struct {
 
 func (x *DetachStackEntryRequest) Reset() {
 	*x = DetachStackEntryRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[46]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3976,7 +4118,7 @@ func (x *DetachStackEntryRequest) String() string {
 func (*DetachStackEntryRequest) ProtoMessage() {}
 
 func (x *DetachStackEntryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[46]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3989,7 +4131,7 @@ func (x *DetachStackEntryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DetachStackEntryRequest.ProtoReflect.Descriptor instead.
 func (*DetachStackEntryRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{46}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *DetachStackEntryRequest) GetStackId() string {
@@ -4023,7 +4165,7 @@ type DetachStackEntryResponse struct {
 
 func (x *DetachStackEntryResponse) Reset() {
 	*x = DetachStackEntryResponse{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[47]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4035,7 +4177,7 @@ func (x *DetachStackEntryResponse) String() string {
 func (*DetachStackEntryResponse) ProtoMessage() {}
 
 func (x *DetachStackEntryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[47]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4048,7 +4190,7 @@ func (x *DetachStackEntryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DetachStackEntryResponse.ProtoReflect.Descriptor instead.
 func (*DetachStackEntryResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{47}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *DetachStackEntryResponse) GetSourceStack() *ChangesetStack {
@@ -4077,7 +4219,7 @@ type RestackRequest struct {
 
 func (x *RestackRequest) Reset() {
 	*x = RestackRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[48]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4089,7 +4231,7 @@ func (x *RestackRequest) String() string {
 func (*RestackRequest) ProtoMessage() {}
 
 func (x *RestackRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[48]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4102,7 +4244,7 @@ func (x *RestackRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestackRequest.ProtoReflect.Descriptor instead.
 func (*RestackRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{48}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *RestackRequest) GetStackId() string {
@@ -4144,7 +4286,7 @@ type RestackResponse struct {
 
 func (x *RestackResponse) Reset() {
 	*x = RestackResponse{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[49]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4156,7 +4298,7 @@ func (x *RestackResponse) String() string {
 func (*RestackResponse) ProtoMessage() {}
 
 func (x *RestackResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[49]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4169,7 +4311,7 @@ func (x *RestackResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestackResponse.ProtoReflect.Descriptor instead.
 func (*RestackResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{49}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *RestackResponse) GetStackId() string {
@@ -4208,7 +4350,7 @@ type SubmitStackRequest struct {
 
 func (x *SubmitStackRequest) Reset() {
 	*x = SubmitStackRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[50]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4220,7 +4362,7 @@ func (x *SubmitStackRequest) String() string {
 func (*SubmitStackRequest) ProtoMessage() {}
 
 func (x *SubmitStackRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[50]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4233,7 +4375,7 @@ func (x *SubmitStackRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitStackRequest.ProtoReflect.Descriptor instead.
 func (*SubmitStackRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{50}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *SubmitStackRequest) GetStackId() string {
@@ -4277,7 +4419,7 @@ type SubmitStackEntryResult struct {
 
 func (x *SubmitStackEntryResult) Reset() {
 	*x = SubmitStackEntryResult{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[51]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4289,7 +4431,7 @@ func (x *SubmitStackEntryResult) String() string {
 func (*SubmitStackEntryResult) ProtoMessage() {}
 
 func (x *SubmitStackEntryResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[51]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4302,7 +4444,7 @@ func (x *SubmitStackEntryResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitStackEntryResult.ProtoReflect.Descriptor instead.
 func (*SubmitStackEntryResult) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{51}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *SubmitStackEntryResult) GetChangesetId() string {
@@ -4351,7 +4493,7 @@ type SubmitStackResponse struct {
 
 func (x *SubmitStackResponse) Reset() {
 	*x = SubmitStackResponse{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[52]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4363,7 +4505,7 @@ func (x *SubmitStackResponse) String() string {
 func (*SubmitStackResponse) ProtoMessage() {}
 
 func (x *SubmitStackResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[52]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4376,7 +4518,7 @@ func (x *SubmitStackResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitStackResponse.ProtoReflect.Descriptor instead.
 func (*SubmitStackResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{52}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *SubmitStackResponse) GetStackId() string {
@@ -4420,7 +4562,7 @@ type PathIntent struct {
 
 func (x *PathIntent) Reset() {
 	*x = PathIntent{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[53]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4432,7 +4574,7 @@ func (x *PathIntent) String() string {
 func (*PathIntent) ProtoMessage() {}
 
 func (x *PathIntent) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[53]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4445,7 +4587,7 @@ func (x *PathIntent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PathIntent.ProtoReflect.Descriptor instead.
 func (*PathIntent) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{53}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *PathIntent) GetId() string {
@@ -4545,7 +4687,7 @@ type CreatePathIntentRequest struct {
 
 func (x *CreatePathIntentRequest) Reset() {
 	*x = CreatePathIntentRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[54]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4557,7 +4699,7 @@ func (x *CreatePathIntentRequest) String() string {
 func (*CreatePathIntentRequest) ProtoMessage() {}
 
 func (x *CreatePathIntentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[54]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4570,7 +4712,7 @@ func (x *CreatePathIntentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreatePathIntentRequest.ProtoReflect.Descriptor instead.
 func (*CreatePathIntentRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{54}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *CreatePathIntentRequest) GetSlice() *SliceRef {
@@ -4617,7 +4759,7 @@ type ListPathIntentsRequest struct {
 
 func (x *ListPathIntentsRequest) Reset() {
 	*x = ListPathIntentsRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[55]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4629,7 +4771,7 @@ func (x *ListPathIntentsRequest) String() string {
 func (*ListPathIntentsRequest) ProtoMessage() {}
 
 func (x *ListPathIntentsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[55]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4642,7 +4784,7 @@ func (x *ListPathIntentsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPathIntentsRequest.ProtoReflect.Descriptor instead.
 func (*ListPathIntentsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{55}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *ListPathIntentsRequest) GetSlice() *SliceRef {
@@ -4662,7 +4804,7 @@ type ListPathIntentsResponse struct {
 
 func (x *ListPathIntentsResponse) Reset() {
 	*x = ListPathIntentsResponse{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[56]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4674,7 +4816,7 @@ func (x *ListPathIntentsResponse) String() string {
 func (*ListPathIntentsResponse) ProtoMessage() {}
 
 func (x *ListPathIntentsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[56]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4687,7 +4829,7 @@ func (x *ListPathIntentsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPathIntentsResponse.ProtoReflect.Descriptor instead.
 func (*ListPathIntentsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{56}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *ListPathIntentsResponse) GetSlice() *SliceRef {
@@ -4713,7 +4855,7 @@ type DeletePathIntentRequest struct {
 
 func (x *DeletePathIntentRequest) Reset() {
 	*x = DeletePathIntentRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[57]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4725,7 +4867,7 @@ func (x *DeletePathIntentRequest) String() string {
 func (*DeletePathIntentRequest) ProtoMessage() {}
 
 func (x *DeletePathIntentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[57]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4738,7 +4880,7 @@ func (x *DeletePathIntentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletePathIntentRequest.ProtoReflect.Descriptor instead.
 func (*DeletePathIntentRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{57}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *DeletePathIntentRequest) GetIntentId() string {
@@ -4779,7 +4921,7 @@ type PatchsetConversationSummary struct {
 
 func (x *PatchsetConversationSummary) Reset() {
 	*x = PatchsetConversationSummary{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[58]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4791,7 +4933,7 @@ func (x *PatchsetConversationSummary) String() string {
 func (*PatchsetConversationSummary) ProtoMessage() {}
 
 func (x *PatchsetConversationSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[58]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4804,7 +4946,7 @@ func (x *PatchsetConversationSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PatchsetConversationSummary.ProtoReflect.Descriptor instead.
 func (*PatchsetConversationSummary) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{58}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *PatchsetConversationSummary) GetChangesetId() string {
@@ -4921,7 +5063,7 @@ type ConversationToolCall struct {
 
 func (x *ConversationToolCall) Reset() {
 	*x = ConversationToolCall{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[59]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4933,7 +5075,7 @@ func (x *ConversationToolCall) String() string {
 func (*ConversationToolCall) ProtoMessage() {}
 
 func (x *ConversationToolCall) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[59]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4946,7 +5088,7 @@ func (x *ConversationToolCall) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConversationToolCall.ProtoReflect.Descriptor instead.
 func (*ConversationToolCall) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{59}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *ConversationToolCall) GetName() string {
@@ -5009,7 +5151,7 @@ type ConversationTurn struct {
 
 func (x *ConversationTurn) Reset() {
 	*x = ConversationTurn{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[60]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5021,7 +5163,7 @@ func (x *ConversationTurn) String() string {
 func (*ConversationTurn) ProtoMessage() {}
 
 func (x *ConversationTurn) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[60]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5034,7 +5176,7 @@ func (x *ConversationTurn) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConversationTurn.ProtoReflect.Descriptor instead.
 func (*ConversationTurn) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{60}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *ConversationTurn) GetIndex() int32 {
@@ -5124,7 +5266,7 @@ type PatchsetConversation struct {
 
 func (x *PatchsetConversation) Reset() {
 	*x = PatchsetConversation{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[61]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5136,7 +5278,7 @@ func (x *PatchsetConversation) String() string {
 func (*PatchsetConversation) ProtoMessage() {}
 
 func (x *PatchsetConversation) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[61]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5149,7 +5291,7 @@ func (x *PatchsetConversation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PatchsetConversation.ProtoReflect.Descriptor instead.
 func (*PatchsetConversation) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{61}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *PatchsetConversation) GetSummary() *PatchsetConversationSummary {
@@ -5185,7 +5327,7 @@ type AttachPatchsetConversationRequest struct {
 
 func (x *AttachPatchsetConversationRequest) Reset() {
 	*x = AttachPatchsetConversationRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[62]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5197,7 +5339,7 @@ func (x *AttachPatchsetConversationRequest) String() string {
 func (*AttachPatchsetConversationRequest) ProtoMessage() {}
 
 func (x *AttachPatchsetConversationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[62]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5210,7 +5352,7 @@ func (x *AttachPatchsetConversationRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use AttachPatchsetConversationRequest.ProtoReflect.Descriptor instead.
 func (*AttachPatchsetConversationRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{62}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *AttachPatchsetConversationRequest) GetChangesetId() string {
@@ -5294,7 +5436,7 @@ type GetPatchsetConversationRequest struct {
 
 func (x *GetPatchsetConversationRequest) Reset() {
 	*x = GetPatchsetConversationRequest{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[63]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5306,7 +5448,7 @@ func (x *GetPatchsetConversationRequest) String() string {
 func (*GetPatchsetConversationRequest) ProtoMessage() {}
 
 func (x *GetPatchsetConversationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[63]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5319,7 +5461,7 @@ func (x *GetPatchsetConversationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPatchsetConversationRequest.ProtoReflect.Descriptor instead.
 func (*GetPatchsetConversationRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{63}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *GetPatchsetConversationRequest) GetChangesetId() string {
@@ -5345,7 +5487,7 @@ type GetPatchsetConversationResponse struct {
 
 func (x *GetPatchsetConversationResponse) Reset() {
 	*x = GetPatchsetConversationResponse{}
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[64]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5357,7 +5499,7 @@ func (x *GetPatchsetConversationResponse) String() string {
 func (*GetPatchsetConversationResponse) ProtoMessage() {}
 
 func (x *GetPatchsetConversationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_changeset_proto_msgTypes[64]
+	mi := &file_proto_core_v1_changeset_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5370,7 +5512,7 @@ func (x *GetPatchsetConversationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPatchsetConversationResponse.ProtoReflect.Descriptor instead.
 func (*GetPatchsetConversationResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{64}
+	return file_proto_core_v1_changeset_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *GetPatchsetConversationResponse) GetConversation() *PatchsetConversation {
@@ -5384,7 +5526,7 @@ var File_proto_core_v1_changeset_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\n" +
-	"\x1dproto/core/v1/changeset.proto\x12\x10gitslice.core.v1\x1a\x1aproto/core/v1/common.proto\"\xf7\v\n" +
+	"\x1dproto/core/v1/changeset.proto\x12\x10gitslice.core.v1\x1a\x1aproto/core/v1/common.proto\"\x83\r\n" +
 	"\tChangeset\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12C\n" +
 	"\x0fauthoring_slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x0eauthoringSlice\x12\x16\n" +
@@ -5423,7 +5565,24 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\x0fapproval_status\x18\x1f \x01(\v2 .gitslice.core.v1.ApprovalStatusR\x0eapprovalStatus\x12F\n" +
 	"\vexternal_pr\x18  \x01(\v2%.gitslice.core.v1.ExternalPullRequestR\n" +
 	"externalPr\x12X\n" +
-	"\x12ci_approval_status\x18! \x01(\v2*.gitslice.core.v1.PatchsetCIApprovalStatusR\x10ciApprovalStatus\"\x96\x02\n" +
+	"\x12ci_approval_status\x18! \x01(\v2*.gitslice.core.v1.PatchsetCIApprovalStatusR\x10ciApprovalStatus\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\" \x01(\tR\tcreatedAt\x12\x1d\n" +
+	"\n" +
+	"updated_at\x18# \x01(\tR\tupdatedAt\x12L\n" +
+	"\rcheck_summary\x18$ \x01(\v2'.gitslice.core.v1.ChangesetCheckSummaryR\fcheckSummary\"\xce\x02\n" +
+	"\x15ChangesetCheckSummary\x12\x14\n" +
+	"\x05total\x18\x01 \x01(\x05R\x05total\x12\x16\n" +
+	"\x06passed\x18\x02 \x01(\x05R\x06passed\x12\x16\n" +
+	"\x06failed\x18\x03 \x01(\x05R\x06failed\x12\x18\n" +
+	"\arunning\x18\x04 \x01(\x05R\arunning\x12\x16\n" +
+	"\x06queued\x18\x05 \x01(\x05R\x06queued\x12\x18\n" +
+	"\askipped\x18\x06 \x01(\x05R\askipped\x12%\n" +
+	"\x0erequired_total\x18\a \x01(\x05R\rrequiredTotal\x12'\n" +
+	"\x0frequired_passed\x18\b \x01(\x05R\x0erequiredPassed\x12'\n" +
+	"\x0frequired_failed\x18\t \x01(\x05R\x0erequiredFailed\x12*\n" +
+	"\x11has_self_reported\x18\n" +
+	" \x01(\bR\x0fhasSelfReported\"\x96\x02\n" +
 	"\x18PatchsetCIApprovalStatus\x12\x1a\n" +
 	"\brequired\x18\x01 \x01(\bR\brequired\x12\x1a\n" +
 	"\bapproved\x18\x02 \x01(\bR\bapproved\x12\x1f\n" +
@@ -5925,195 +6084,197 @@ func file_proto_core_v1_changeset_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_changeset_proto_rawDescData
 }
 
-var file_proto_core_v1_changeset_proto_msgTypes = make([]protoimpl.MessageInfo, 65)
+var file_proto_core_v1_changeset_proto_msgTypes = make([]protoimpl.MessageInfo, 66)
 var file_proto_core_v1_changeset_proto_goTypes = []any{
 	(*Changeset)(nil),                          // 0: gitslice.core.v1.Changeset
-	(*PatchsetCIApprovalStatus)(nil),           // 1: gitslice.core.v1.PatchsetCIApprovalStatus
-	(*ExternalPullRequest)(nil),                // 2: gitslice.core.v1.ExternalPullRequest
-	(*Patchset)(nil),                           // 3: gitslice.core.v1.Patchset
-	(*ChangesetApproval)(nil),                  // 4: gitslice.core.v1.ChangesetApproval
-	(*ApprovalRequirement)(nil),                // 5: gitslice.core.v1.ApprovalRequirement
-	(*ApprovalStatus)(nil),                     // 6: gitslice.core.v1.ApprovalStatus
-	(*ChangesetStack)(nil),                     // 7: gitslice.core.v1.ChangesetStack
-	(*ChangesetStackEntry)(nil),                // 8: gitslice.core.v1.ChangesetStackEntry
-	(*FileEdit)(nil),                           // 9: gitslice.core.v1.FileEdit
-	(*PathCoverage)(nil),                       // 10: gitslice.core.v1.PathCoverage
-	(*PathBase)(nil),                           // 11: gitslice.core.v1.PathBase
-	(*ConflictHunk)(nil),                       // 12: gitslice.core.v1.ConflictHunk
-	(*PatchsetConflict)(nil),                   // 13: gitslice.core.v1.PatchsetConflict
-	(*PathSetEntry)(nil),                       // 14: gitslice.core.v1.PathSetEntry
-	(*SubmitRequirements)(nil),                 // 15: gitslice.core.v1.SubmitRequirements
-	(*CreateChangesetRequest)(nil),             // 16: gitslice.core.v1.CreateChangesetRequest
-	(*GetChangesetRequest)(nil),                // 17: gitslice.core.v1.GetChangesetRequest
-	(*ListChangesetsRequest)(nil),              // 18: gitslice.core.v1.ListChangesetsRequest
-	(*ListChangesetsResponse)(nil),             // 19: gitslice.core.v1.ListChangesetsResponse
-	(*DiffChangesetRequest)(nil),               // 20: gitslice.core.v1.DiffChangesetRequest
-	(*DiffFileStat)(nil),                       // 21: gitslice.core.v1.DiffFileStat
-	(*DiffChangesetResponse)(nil),              // 22: gitslice.core.v1.DiffChangesetResponse
-	(*BundledCheckRun)(nil),                    // 23: gitslice.core.v1.BundledCheckRun
-	(*UpdateChangesetRequest)(nil),             // 24: gitslice.core.v1.UpdateChangesetRequest
-	(*SubmitChangesetRequest)(nil),             // 25: gitslice.core.v1.SubmitChangesetRequest
-	(*ApproveChangesetRequest)(nil),            // 26: gitslice.core.v1.ApproveChangesetRequest
-	(*ApproveChangesetResponse)(nil),           // 27: gitslice.core.v1.ApproveChangesetResponse
-	(*ReportCheckResultRequest)(nil),           // 28: gitslice.core.v1.ReportCheckResultRequest
-	(*ReportCheckResultResponse)(nil),          // 29: gitslice.core.v1.ReportCheckResultResponse
-	(*SubmitChangesetResponse)(nil),            // 30: gitslice.core.v1.SubmitChangesetResponse
-	(*UpdateChangesetInfoRequest)(nil),         // 31: gitslice.core.v1.UpdateChangesetInfoRequest
-	(*AddChangesetCollaboratorRequest)(nil),    // 32: gitslice.core.v1.AddChangesetCollaboratorRequest
-	(*RemoveChangesetCollaboratorRequest)(nil), // 33: gitslice.core.v1.RemoveChangesetCollaboratorRequest
-	(*HandoffChangesetRequest)(nil),            // 34: gitslice.core.v1.HandoffChangesetRequest
-	(*CopyPathRequest)(nil),                    // 35: gitslice.core.v1.CopyPathRequest
-	(*MovePathRequest)(nil),                    // 36: gitslice.core.v1.MovePathRequest
-	(*PathOperationResponse)(nil),              // 37: gitslice.core.v1.PathOperationResponse
-	(*AbandonChangesetRequest)(nil),            // 38: gitslice.core.v1.AbandonChangesetRequest
-	(*CreateStackRequest)(nil),                 // 39: gitslice.core.v1.CreateStackRequest
-	(*GetStackRequest)(nil),                    // 40: gitslice.core.v1.GetStackRequest
-	(*ListStacksRequest)(nil),                  // 41: gitslice.core.v1.ListStacksRequest
-	(*ListStacksResponse)(nil),                 // 42: gitslice.core.v1.ListStacksResponse
-	(*AddStackEntryRequest)(nil),               // 43: gitslice.core.v1.AddStackEntryRequest
-	(*MoveStackEntryRequest)(nil),              // 44: gitslice.core.v1.MoveStackEntryRequest
-	(*ReparentStackEntryRequest)(nil),          // 45: gitslice.core.v1.ReparentStackEntryRequest
-	(*DetachStackEntryRequest)(nil),            // 46: gitslice.core.v1.DetachStackEntryRequest
-	(*DetachStackEntryResponse)(nil),           // 47: gitslice.core.v1.DetachStackEntryResponse
-	(*RestackRequest)(nil),                     // 48: gitslice.core.v1.RestackRequest
-	(*RestackResponse)(nil),                    // 49: gitslice.core.v1.RestackResponse
-	(*SubmitStackRequest)(nil),                 // 50: gitslice.core.v1.SubmitStackRequest
-	(*SubmitStackEntryResult)(nil),             // 51: gitslice.core.v1.SubmitStackEntryResult
-	(*SubmitStackResponse)(nil),                // 52: gitslice.core.v1.SubmitStackResponse
-	(*PathIntent)(nil),                         // 53: gitslice.core.v1.PathIntent
-	(*CreatePathIntentRequest)(nil),            // 54: gitslice.core.v1.CreatePathIntentRequest
-	(*ListPathIntentsRequest)(nil),             // 55: gitslice.core.v1.ListPathIntentsRequest
-	(*ListPathIntentsResponse)(nil),            // 56: gitslice.core.v1.ListPathIntentsResponse
-	(*DeletePathIntentRequest)(nil),            // 57: gitslice.core.v1.DeletePathIntentRequest
-	(*PatchsetConversationSummary)(nil),        // 58: gitslice.core.v1.PatchsetConversationSummary
-	(*ConversationToolCall)(nil),               // 59: gitslice.core.v1.ConversationToolCall
-	(*ConversationTurn)(nil),                   // 60: gitslice.core.v1.ConversationTurn
-	(*PatchsetConversation)(nil),               // 61: gitslice.core.v1.PatchsetConversation
-	(*AttachPatchsetConversationRequest)(nil),  // 62: gitslice.core.v1.AttachPatchsetConversationRequest
-	(*GetPatchsetConversationRequest)(nil),     // 63: gitslice.core.v1.GetPatchsetConversationRequest
-	(*GetPatchsetConversationResponse)(nil),    // 64: gitslice.core.v1.GetPatchsetConversationResponse
-	(*SliceRef)(nil),                           // 65: gitslice.core.v1.SliceRef
-	(*ActorAttribution)(nil),                   // 66: gitslice.core.v1.ActorAttribution
-	(*Empty)(nil),                              // 67: gitslice.core.v1.Empty
+	(*ChangesetCheckSummary)(nil),              // 1: gitslice.core.v1.ChangesetCheckSummary
+	(*PatchsetCIApprovalStatus)(nil),           // 2: gitslice.core.v1.PatchsetCIApprovalStatus
+	(*ExternalPullRequest)(nil),                // 3: gitslice.core.v1.ExternalPullRequest
+	(*Patchset)(nil),                           // 4: gitslice.core.v1.Patchset
+	(*ChangesetApproval)(nil),                  // 5: gitslice.core.v1.ChangesetApproval
+	(*ApprovalRequirement)(nil),                // 6: gitslice.core.v1.ApprovalRequirement
+	(*ApprovalStatus)(nil),                     // 7: gitslice.core.v1.ApprovalStatus
+	(*ChangesetStack)(nil),                     // 8: gitslice.core.v1.ChangesetStack
+	(*ChangesetStackEntry)(nil),                // 9: gitslice.core.v1.ChangesetStackEntry
+	(*FileEdit)(nil),                           // 10: gitslice.core.v1.FileEdit
+	(*PathCoverage)(nil),                       // 11: gitslice.core.v1.PathCoverage
+	(*PathBase)(nil),                           // 12: gitslice.core.v1.PathBase
+	(*ConflictHunk)(nil),                       // 13: gitslice.core.v1.ConflictHunk
+	(*PatchsetConflict)(nil),                   // 14: gitslice.core.v1.PatchsetConflict
+	(*PathSetEntry)(nil),                       // 15: gitslice.core.v1.PathSetEntry
+	(*SubmitRequirements)(nil),                 // 16: gitslice.core.v1.SubmitRequirements
+	(*CreateChangesetRequest)(nil),             // 17: gitslice.core.v1.CreateChangesetRequest
+	(*GetChangesetRequest)(nil),                // 18: gitslice.core.v1.GetChangesetRequest
+	(*ListChangesetsRequest)(nil),              // 19: gitslice.core.v1.ListChangesetsRequest
+	(*ListChangesetsResponse)(nil),             // 20: gitslice.core.v1.ListChangesetsResponse
+	(*DiffChangesetRequest)(nil),               // 21: gitslice.core.v1.DiffChangesetRequest
+	(*DiffFileStat)(nil),                       // 22: gitslice.core.v1.DiffFileStat
+	(*DiffChangesetResponse)(nil),              // 23: gitslice.core.v1.DiffChangesetResponse
+	(*BundledCheckRun)(nil),                    // 24: gitslice.core.v1.BundledCheckRun
+	(*UpdateChangesetRequest)(nil),             // 25: gitslice.core.v1.UpdateChangesetRequest
+	(*SubmitChangesetRequest)(nil),             // 26: gitslice.core.v1.SubmitChangesetRequest
+	(*ApproveChangesetRequest)(nil),            // 27: gitslice.core.v1.ApproveChangesetRequest
+	(*ApproveChangesetResponse)(nil),           // 28: gitslice.core.v1.ApproveChangesetResponse
+	(*ReportCheckResultRequest)(nil),           // 29: gitslice.core.v1.ReportCheckResultRequest
+	(*ReportCheckResultResponse)(nil),          // 30: gitslice.core.v1.ReportCheckResultResponse
+	(*SubmitChangesetResponse)(nil),            // 31: gitslice.core.v1.SubmitChangesetResponse
+	(*UpdateChangesetInfoRequest)(nil),         // 32: gitslice.core.v1.UpdateChangesetInfoRequest
+	(*AddChangesetCollaboratorRequest)(nil),    // 33: gitslice.core.v1.AddChangesetCollaboratorRequest
+	(*RemoveChangesetCollaboratorRequest)(nil), // 34: gitslice.core.v1.RemoveChangesetCollaboratorRequest
+	(*HandoffChangesetRequest)(nil),            // 35: gitslice.core.v1.HandoffChangesetRequest
+	(*CopyPathRequest)(nil),                    // 36: gitslice.core.v1.CopyPathRequest
+	(*MovePathRequest)(nil),                    // 37: gitslice.core.v1.MovePathRequest
+	(*PathOperationResponse)(nil),              // 38: gitslice.core.v1.PathOperationResponse
+	(*AbandonChangesetRequest)(nil),            // 39: gitslice.core.v1.AbandonChangesetRequest
+	(*CreateStackRequest)(nil),                 // 40: gitslice.core.v1.CreateStackRequest
+	(*GetStackRequest)(nil),                    // 41: gitslice.core.v1.GetStackRequest
+	(*ListStacksRequest)(nil),                  // 42: gitslice.core.v1.ListStacksRequest
+	(*ListStacksResponse)(nil),                 // 43: gitslice.core.v1.ListStacksResponse
+	(*AddStackEntryRequest)(nil),               // 44: gitslice.core.v1.AddStackEntryRequest
+	(*MoveStackEntryRequest)(nil),              // 45: gitslice.core.v1.MoveStackEntryRequest
+	(*ReparentStackEntryRequest)(nil),          // 46: gitslice.core.v1.ReparentStackEntryRequest
+	(*DetachStackEntryRequest)(nil),            // 47: gitslice.core.v1.DetachStackEntryRequest
+	(*DetachStackEntryResponse)(nil),           // 48: gitslice.core.v1.DetachStackEntryResponse
+	(*RestackRequest)(nil),                     // 49: gitslice.core.v1.RestackRequest
+	(*RestackResponse)(nil),                    // 50: gitslice.core.v1.RestackResponse
+	(*SubmitStackRequest)(nil),                 // 51: gitslice.core.v1.SubmitStackRequest
+	(*SubmitStackEntryResult)(nil),             // 52: gitslice.core.v1.SubmitStackEntryResult
+	(*SubmitStackResponse)(nil),                // 53: gitslice.core.v1.SubmitStackResponse
+	(*PathIntent)(nil),                         // 54: gitslice.core.v1.PathIntent
+	(*CreatePathIntentRequest)(nil),            // 55: gitslice.core.v1.CreatePathIntentRequest
+	(*ListPathIntentsRequest)(nil),             // 56: gitslice.core.v1.ListPathIntentsRequest
+	(*ListPathIntentsResponse)(nil),            // 57: gitslice.core.v1.ListPathIntentsResponse
+	(*DeletePathIntentRequest)(nil),            // 58: gitslice.core.v1.DeletePathIntentRequest
+	(*PatchsetConversationSummary)(nil),        // 59: gitslice.core.v1.PatchsetConversationSummary
+	(*ConversationToolCall)(nil),               // 60: gitslice.core.v1.ConversationToolCall
+	(*ConversationTurn)(nil),                   // 61: gitslice.core.v1.ConversationTurn
+	(*PatchsetConversation)(nil),               // 62: gitslice.core.v1.PatchsetConversation
+	(*AttachPatchsetConversationRequest)(nil),  // 63: gitslice.core.v1.AttachPatchsetConversationRequest
+	(*GetPatchsetConversationRequest)(nil),     // 64: gitslice.core.v1.GetPatchsetConversationRequest
+	(*GetPatchsetConversationResponse)(nil),    // 65: gitslice.core.v1.GetPatchsetConversationResponse
+	(*SliceRef)(nil),                           // 66: gitslice.core.v1.SliceRef
+	(*ActorAttribution)(nil),                   // 67: gitslice.core.v1.ActorAttribution
+	(*Empty)(nil),                              // 68: gitslice.core.v1.Empty
 }
 var file_proto_core_v1_changeset_proto_depIdxs = []int32{
-	65, // 0: gitslice.core.v1.Changeset.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	3,  // 1: gitslice.core.v1.Changeset.patchsets:type_name -> gitslice.core.v1.Patchset
-	15, // 2: gitslice.core.v1.Changeset.submit_requirements:type_name -> gitslice.core.v1.SubmitRequirements
-	66, // 3: gitslice.core.v1.Changeset.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	66, // 4: gitslice.core.v1.Changeset.submitted_attribution:type_name -> gitslice.core.v1.ActorAttribution
-	4,  // 5: gitslice.core.v1.Changeset.approvals:type_name -> gitslice.core.v1.ChangesetApproval
-	6,  // 6: gitslice.core.v1.Changeset.approval_status:type_name -> gitslice.core.v1.ApprovalStatus
-	2,  // 7: gitslice.core.v1.Changeset.external_pr:type_name -> gitslice.core.v1.ExternalPullRequest
-	1,  // 8: gitslice.core.v1.Changeset.ci_approval_status:type_name -> gitslice.core.v1.PatchsetCIApprovalStatus
-	9,  // 9: gitslice.core.v1.Patchset.file_edits:type_name -> gitslice.core.v1.FileEdit
-	10, // 10: gitslice.core.v1.Patchset.coverage:type_name -> gitslice.core.v1.PathCoverage
-	15, // 11: gitslice.core.v1.Patchset.submit_requirements:type_name -> gitslice.core.v1.SubmitRequirements
-	11, // 12: gitslice.core.v1.Patchset.path_bases:type_name -> gitslice.core.v1.PathBase
-	14, // 13: gitslice.core.v1.Patchset.read_set:type_name -> gitslice.core.v1.PathSetEntry
-	14, // 14: gitslice.core.v1.Patchset.write_set:type_name -> gitslice.core.v1.PathSetEntry
-	13, // 15: gitslice.core.v1.Patchset.conflicts:type_name -> gitslice.core.v1.PatchsetConflict
-	66, // 16: gitslice.core.v1.Patchset.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	58, // 17: gitslice.core.v1.Patchset.conversation_summary:type_name -> gitslice.core.v1.PatchsetConversationSummary
-	66, // 18: gitslice.core.v1.ChangesetApproval.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	5,  // 19: gitslice.core.v1.ApprovalStatus.requirements:type_name -> gitslice.core.v1.ApprovalRequirement
-	65, // 20: gitslice.core.v1.ChangesetStack.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	8,  // 21: gitslice.core.v1.ChangesetStack.entries:type_name -> gitslice.core.v1.ChangesetStackEntry
-	0,  // 22: gitslice.core.v1.ChangesetStackEntry.changeset:type_name -> gitslice.core.v1.Changeset
-	12, // 23: gitslice.core.v1.PatchsetConflict.hunks:type_name -> gitslice.core.v1.ConflictHunk
-	65, // 24: gitslice.core.v1.CreateChangesetRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	65, // 25: gitslice.core.v1.ListChangesetsRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	0,  // 26: gitslice.core.v1.ListChangesetsResponse.changesets:type_name -> gitslice.core.v1.Changeset
-	21, // 27: gitslice.core.v1.DiffChangesetResponse.file_stats:type_name -> gitslice.core.v1.DiffFileStat
-	9,  // 28: gitslice.core.v1.UpdateChangesetRequest.file_edits:type_name -> gitslice.core.v1.FileEdit
-	13, // 29: gitslice.core.v1.UpdateChangesetRequest.conflicts:type_name -> gitslice.core.v1.PatchsetConflict
-	23, // 30: gitslice.core.v1.UpdateChangesetRequest.bundled_check_runs:type_name -> gitslice.core.v1.BundledCheckRun
-	66, // 31: gitslice.core.v1.ApproveChangesetResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	66, // 32: gitslice.core.v1.SubmitChangesetResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	65, // 33: gitslice.core.v1.CopyPathRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	65, // 34: gitslice.core.v1.CopyPathRequest.source_slice:type_name -> gitslice.core.v1.SliceRef
-	65, // 35: gitslice.core.v1.MovePathRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	0,  // 36: gitslice.core.v1.PathOperationResponse.changeset:type_name -> gitslice.core.v1.Changeset
-	65, // 37: gitslice.core.v1.CreateStackRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	65, // 38: gitslice.core.v1.ListStacksRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	7,  // 39: gitslice.core.v1.ListStacksResponse.stacks:type_name -> gitslice.core.v1.ChangesetStack
-	7,  // 40: gitslice.core.v1.DetachStackEntryResponse.source_stack:type_name -> gitslice.core.v1.ChangesetStack
-	7,  // 41: gitslice.core.v1.DetachStackEntryResponse.detached_stack:type_name -> gitslice.core.v1.ChangesetStack
-	0,  // 42: gitslice.core.v1.RestackResponse.entries:type_name -> gitslice.core.v1.Changeset
-	51, // 43: gitslice.core.v1.SubmitStackResponse.results:type_name -> gitslice.core.v1.SubmitStackEntryResult
-	65, // 44: gitslice.core.v1.PathIntent.slice:type_name -> gitslice.core.v1.SliceRef
-	65, // 45: gitslice.core.v1.CreatePathIntentRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	65, // 46: gitslice.core.v1.ListPathIntentsRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	65, // 47: gitslice.core.v1.ListPathIntentsResponse.slice:type_name -> gitslice.core.v1.SliceRef
-	53, // 48: gitslice.core.v1.ListPathIntentsResponse.intents:type_name -> gitslice.core.v1.PathIntent
-	59, // 49: gitslice.core.v1.ConversationTurn.tool_calls:type_name -> gitslice.core.v1.ConversationToolCall
-	58, // 50: gitslice.core.v1.PatchsetConversation.summary:type_name -> gitslice.core.v1.PatchsetConversationSummary
-	60, // 51: gitslice.core.v1.PatchsetConversation.turns:type_name -> gitslice.core.v1.ConversationTurn
-	60, // 52: gitslice.core.v1.AttachPatchsetConversationRequest.turns:type_name -> gitslice.core.v1.ConversationTurn
-	61, // 53: gitslice.core.v1.GetPatchsetConversationResponse.conversation:type_name -> gitslice.core.v1.PatchsetConversation
-	16, // 54: gitslice.core.v1.ChangesetService.CreateChangeset:input_type -> gitslice.core.v1.CreateChangesetRequest
-	17, // 55: gitslice.core.v1.ChangesetService.GetChangeset:input_type -> gitslice.core.v1.GetChangesetRequest
-	18, // 56: gitslice.core.v1.ChangesetService.ListChangesets:input_type -> gitslice.core.v1.ListChangesetsRequest
-	20, // 57: gitslice.core.v1.ChangesetService.DiffChangeset:input_type -> gitslice.core.v1.DiffChangesetRequest
-	24, // 58: gitslice.core.v1.ChangesetService.UpdateChangeset:input_type -> gitslice.core.v1.UpdateChangesetRequest
-	26, // 59: gitslice.core.v1.ChangesetService.ApproveChangeset:input_type -> gitslice.core.v1.ApproveChangesetRequest
-	28, // 60: gitslice.core.v1.ChangesetService.ReportCheckResult:input_type -> gitslice.core.v1.ReportCheckResultRequest
-	25, // 61: gitslice.core.v1.ChangesetService.SubmitChangeset:input_type -> gitslice.core.v1.SubmitChangesetRequest
-	38, // 62: gitslice.core.v1.ChangesetService.AbandonChangeset:input_type -> gitslice.core.v1.AbandonChangesetRequest
-	31, // 63: gitslice.core.v1.ChangesetService.UpdateChangesetInfo:input_type -> gitslice.core.v1.UpdateChangesetInfoRequest
-	32, // 64: gitslice.core.v1.ChangesetService.AddChangesetCollaborator:input_type -> gitslice.core.v1.AddChangesetCollaboratorRequest
-	33, // 65: gitslice.core.v1.ChangesetService.RemoveChangesetCollaborator:input_type -> gitslice.core.v1.RemoveChangesetCollaboratorRequest
-	34, // 66: gitslice.core.v1.ChangesetService.HandoffChangeset:input_type -> gitslice.core.v1.HandoffChangesetRequest
-	35, // 67: gitslice.core.v1.ChangesetService.CopyPath:input_type -> gitslice.core.v1.CopyPathRequest
-	36, // 68: gitslice.core.v1.ChangesetService.MovePath:input_type -> gitslice.core.v1.MovePathRequest
-	54, // 69: gitslice.core.v1.ChangesetService.CreatePathIntent:input_type -> gitslice.core.v1.CreatePathIntentRequest
-	55, // 70: gitslice.core.v1.ChangesetService.ListPathIntents:input_type -> gitslice.core.v1.ListPathIntentsRequest
-	57, // 71: gitslice.core.v1.ChangesetService.DeletePathIntent:input_type -> gitslice.core.v1.DeletePathIntentRequest
-	62, // 72: gitslice.core.v1.ChangesetService.AttachPatchsetConversation:input_type -> gitslice.core.v1.AttachPatchsetConversationRequest
-	63, // 73: gitslice.core.v1.ChangesetService.GetPatchsetConversation:input_type -> gitslice.core.v1.GetPatchsetConversationRequest
-	39, // 74: gitslice.core.v1.ChangesetStackService.CreateStack:input_type -> gitslice.core.v1.CreateStackRequest
-	40, // 75: gitslice.core.v1.ChangesetStackService.GetStack:input_type -> gitslice.core.v1.GetStackRequest
-	41, // 76: gitslice.core.v1.ChangesetStackService.ListStacks:input_type -> gitslice.core.v1.ListStacksRequest
-	43, // 77: gitslice.core.v1.ChangesetStackService.AddStackEntry:input_type -> gitslice.core.v1.AddStackEntryRequest
-	44, // 78: gitslice.core.v1.ChangesetStackService.MoveStackEntry:input_type -> gitslice.core.v1.MoveStackEntryRequest
-	45, // 79: gitslice.core.v1.ChangesetStackService.ReparentStackEntry:input_type -> gitslice.core.v1.ReparentStackEntryRequest
-	46, // 80: gitslice.core.v1.ChangesetStackService.DetachStackEntry:input_type -> gitslice.core.v1.DetachStackEntryRequest
-	48, // 81: gitslice.core.v1.ChangesetStackService.Restack:input_type -> gitslice.core.v1.RestackRequest
-	50, // 82: gitslice.core.v1.ChangesetStackService.SubmitStack:input_type -> gitslice.core.v1.SubmitStackRequest
-	0,  // 83: gitslice.core.v1.ChangesetService.CreateChangeset:output_type -> gitslice.core.v1.Changeset
-	0,  // 84: gitslice.core.v1.ChangesetService.GetChangeset:output_type -> gitslice.core.v1.Changeset
-	19, // 85: gitslice.core.v1.ChangesetService.ListChangesets:output_type -> gitslice.core.v1.ListChangesetsResponse
-	22, // 86: gitslice.core.v1.ChangesetService.DiffChangeset:output_type -> gitslice.core.v1.DiffChangesetResponse
-	3,  // 87: gitslice.core.v1.ChangesetService.UpdateChangeset:output_type -> gitslice.core.v1.Patchset
-	27, // 88: gitslice.core.v1.ChangesetService.ApproveChangeset:output_type -> gitslice.core.v1.ApproveChangesetResponse
-	29, // 89: gitslice.core.v1.ChangesetService.ReportCheckResult:output_type -> gitslice.core.v1.ReportCheckResultResponse
-	30, // 90: gitslice.core.v1.ChangesetService.SubmitChangeset:output_type -> gitslice.core.v1.SubmitChangesetResponse
-	67, // 91: gitslice.core.v1.ChangesetService.AbandonChangeset:output_type -> gitslice.core.v1.Empty
-	0,  // 92: gitslice.core.v1.ChangesetService.UpdateChangesetInfo:output_type -> gitslice.core.v1.Changeset
-	0,  // 93: gitslice.core.v1.ChangesetService.AddChangesetCollaborator:output_type -> gitslice.core.v1.Changeset
-	0,  // 94: gitslice.core.v1.ChangesetService.RemoveChangesetCollaborator:output_type -> gitslice.core.v1.Changeset
-	0,  // 95: gitslice.core.v1.ChangesetService.HandoffChangeset:output_type -> gitslice.core.v1.Changeset
-	37, // 96: gitslice.core.v1.ChangesetService.CopyPath:output_type -> gitslice.core.v1.PathOperationResponse
-	37, // 97: gitslice.core.v1.ChangesetService.MovePath:output_type -> gitslice.core.v1.PathOperationResponse
-	53, // 98: gitslice.core.v1.ChangesetService.CreatePathIntent:output_type -> gitslice.core.v1.PathIntent
-	56, // 99: gitslice.core.v1.ChangesetService.ListPathIntents:output_type -> gitslice.core.v1.ListPathIntentsResponse
-	67, // 100: gitslice.core.v1.ChangesetService.DeletePathIntent:output_type -> gitslice.core.v1.Empty
-	58, // 101: gitslice.core.v1.ChangesetService.AttachPatchsetConversation:output_type -> gitslice.core.v1.PatchsetConversationSummary
-	64, // 102: gitslice.core.v1.ChangesetService.GetPatchsetConversation:output_type -> gitslice.core.v1.GetPatchsetConversationResponse
-	7,  // 103: gitslice.core.v1.ChangesetStackService.CreateStack:output_type -> gitslice.core.v1.ChangesetStack
-	7,  // 104: gitslice.core.v1.ChangesetStackService.GetStack:output_type -> gitslice.core.v1.ChangesetStack
-	42, // 105: gitslice.core.v1.ChangesetStackService.ListStacks:output_type -> gitslice.core.v1.ListStacksResponse
-	0,  // 106: gitslice.core.v1.ChangesetStackService.AddStackEntry:output_type -> gitslice.core.v1.Changeset
-	7,  // 107: gitslice.core.v1.ChangesetStackService.MoveStackEntry:output_type -> gitslice.core.v1.ChangesetStack
-	7,  // 108: gitslice.core.v1.ChangesetStackService.ReparentStackEntry:output_type -> gitslice.core.v1.ChangesetStack
-	47, // 109: gitslice.core.v1.ChangesetStackService.DetachStackEntry:output_type -> gitslice.core.v1.DetachStackEntryResponse
-	49, // 110: gitslice.core.v1.ChangesetStackService.Restack:output_type -> gitslice.core.v1.RestackResponse
-	52, // 111: gitslice.core.v1.ChangesetStackService.SubmitStack:output_type -> gitslice.core.v1.SubmitStackResponse
-	83, // [83:112] is the sub-list for method output_type
-	54, // [54:83] is the sub-list for method input_type
-	54, // [54:54] is the sub-list for extension type_name
-	54, // [54:54] is the sub-list for extension extendee
-	0,  // [0:54] is the sub-list for field type_name
+	66, // 0: gitslice.core.v1.Changeset.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	4,  // 1: gitslice.core.v1.Changeset.patchsets:type_name -> gitslice.core.v1.Patchset
+	16, // 2: gitslice.core.v1.Changeset.submit_requirements:type_name -> gitslice.core.v1.SubmitRequirements
+	67, // 3: gitslice.core.v1.Changeset.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	67, // 4: gitslice.core.v1.Changeset.submitted_attribution:type_name -> gitslice.core.v1.ActorAttribution
+	5,  // 5: gitslice.core.v1.Changeset.approvals:type_name -> gitslice.core.v1.ChangesetApproval
+	7,  // 6: gitslice.core.v1.Changeset.approval_status:type_name -> gitslice.core.v1.ApprovalStatus
+	3,  // 7: gitslice.core.v1.Changeset.external_pr:type_name -> gitslice.core.v1.ExternalPullRequest
+	2,  // 8: gitslice.core.v1.Changeset.ci_approval_status:type_name -> gitslice.core.v1.PatchsetCIApprovalStatus
+	1,  // 9: gitslice.core.v1.Changeset.check_summary:type_name -> gitslice.core.v1.ChangesetCheckSummary
+	10, // 10: gitslice.core.v1.Patchset.file_edits:type_name -> gitslice.core.v1.FileEdit
+	11, // 11: gitslice.core.v1.Patchset.coverage:type_name -> gitslice.core.v1.PathCoverage
+	16, // 12: gitslice.core.v1.Patchset.submit_requirements:type_name -> gitslice.core.v1.SubmitRequirements
+	12, // 13: gitslice.core.v1.Patchset.path_bases:type_name -> gitslice.core.v1.PathBase
+	15, // 14: gitslice.core.v1.Patchset.read_set:type_name -> gitslice.core.v1.PathSetEntry
+	15, // 15: gitslice.core.v1.Patchset.write_set:type_name -> gitslice.core.v1.PathSetEntry
+	14, // 16: gitslice.core.v1.Patchset.conflicts:type_name -> gitslice.core.v1.PatchsetConflict
+	67, // 17: gitslice.core.v1.Patchset.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	59, // 18: gitslice.core.v1.Patchset.conversation_summary:type_name -> gitslice.core.v1.PatchsetConversationSummary
+	67, // 19: gitslice.core.v1.ChangesetApproval.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	6,  // 20: gitslice.core.v1.ApprovalStatus.requirements:type_name -> gitslice.core.v1.ApprovalRequirement
+	66, // 21: gitslice.core.v1.ChangesetStack.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	9,  // 22: gitslice.core.v1.ChangesetStack.entries:type_name -> gitslice.core.v1.ChangesetStackEntry
+	0,  // 23: gitslice.core.v1.ChangesetStackEntry.changeset:type_name -> gitslice.core.v1.Changeset
+	13, // 24: gitslice.core.v1.PatchsetConflict.hunks:type_name -> gitslice.core.v1.ConflictHunk
+	66, // 25: gitslice.core.v1.CreateChangesetRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	66, // 26: gitslice.core.v1.ListChangesetsRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	0,  // 27: gitslice.core.v1.ListChangesetsResponse.changesets:type_name -> gitslice.core.v1.Changeset
+	22, // 28: gitslice.core.v1.DiffChangesetResponse.file_stats:type_name -> gitslice.core.v1.DiffFileStat
+	10, // 29: gitslice.core.v1.UpdateChangesetRequest.file_edits:type_name -> gitslice.core.v1.FileEdit
+	14, // 30: gitslice.core.v1.UpdateChangesetRequest.conflicts:type_name -> gitslice.core.v1.PatchsetConflict
+	24, // 31: gitslice.core.v1.UpdateChangesetRequest.bundled_check_runs:type_name -> gitslice.core.v1.BundledCheckRun
+	67, // 32: gitslice.core.v1.ApproveChangesetResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	67, // 33: gitslice.core.v1.SubmitChangesetResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	66, // 34: gitslice.core.v1.CopyPathRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	66, // 35: gitslice.core.v1.CopyPathRequest.source_slice:type_name -> gitslice.core.v1.SliceRef
+	66, // 36: gitslice.core.v1.MovePathRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	0,  // 37: gitslice.core.v1.PathOperationResponse.changeset:type_name -> gitslice.core.v1.Changeset
+	66, // 38: gitslice.core.v1.CreateStackRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	66, // 39: gitslice.core.v1.ListStacksRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	8,  // 40: gitslice.core.v1.ListStacksResponse.stacks:type_name -> gitslice.core.v1.ChangesetStack
+	8,  // 41: gitslice.core.v1.DetachStackEntryResponse.source_stack:type_name -> gitslice.core.v1.ChangesetStack
+	8,  // 42: gitslice.core.v1.DetachStackEntryResponse.detached_stack:type_name -> gitslice.core.v1.ChangesetStack
+	0,  // 43: gitslice.core.v1.RestackResponse.entries:type_name -> gitslice.core.v1.Changeset
+	52, // 44: gitslice.core.v1.SubmitStackResponse.results:type_name -> gitslice.core.v1.SubmitStackEntryResult
+	66, // 45: gitslice.core.v1.PathIntent.slice:type_name -> gitslice.core.v1.SliceRef
+	66, // 46: gitslice.core.v1.CreatePathIntentRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	66, // 47: gitslice.core.v1.ListPathIntentsRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	66, // 48: gitslice.core.v1.ListPathIntentsResponse.slice:type_name -> gitslice.core.v1.SliceRef
+	54, // 49: gitslice.core.v1.ListPathIntentsResponse.intents:type_name -> gitslice.core.v1.PathIntent
+	60, // 50: gitslice.core.v1.ConversationTurn.tool_calls:type_name -> gitslice.core.v1.ConversationToolCall
+	59, // 51: gitslice.core.v1.PatchsetConversation.summary:type_name -> gitslice.core.v1.PatchsetConversationSummary
+	61, // 52: gitslice.core.v1.PatchsetConversation.turns:type_name -> gitslice.core.v1.ConversationTurn
+	61, // 53: gitslice.core.v1.AttachPatchsetConversationRequest.turns:type_name -> gitslice.core.v1.ConversationTurn
+	62, // 54: gitslice.core.v1.GetPatchsetConversationResponse.conversation:type_name -> gitslice.core.v1.PatchsetConversation
+	17, // 55: gitslice.core.v1.ChangesetService.CreateChangeset:input_type -> gitslice.core.v1.CreateChangesetRequest
+	18, // 56: gitslice.core.v1.ChangesetService.GetChangeset:input_type -> gitslice.core.v1.GetChangesetRequest
+	19, // 57: gitslice.core.v1.ChangesetService.ListChangesets:input_type -> gitslice.core.v1.ListChangesetsRequest
+	21, // 58: gitslice.core.v1.ChangesetService.DiffChangeset:input_type -> gitslice.core.v1.DiffChangesetRequest
+	25, // 59: gitslice.core.v1.ChangesetService.UpdateChangeset:input_type -> gitslice.core.v1.UpdateChangesetRequest
+	27, // 60: gitslice.core.v1.ChangesetService.ApproveChangeset:input_type -> gitslice.core.v1.ApproveChangesetRequest
+	29, // 61: gitslice.core.v1.ChangesetService.ReportCheckResult:input_type -> gitslice.core.v1.ReportCheckResultRequest
+	26, // 62: gitslice.core.v1.ChangesetService.SubmitChangeset:input_type -> gitslice.core.v1.SubmitChangesetRequest
+	39, // 63: gitslice.core.v1.ChangesetService.AbandonChangeset:input_type -> gitslice.core.v1.AbandonChangesetRequest
+	32, // 64: gitslice.core.v1.ChangesetService.UpdateChangesetInfo:input_type -> gitslice.core.v1.UpdateChangesetInfoRequest
+	33, // 65: gitslice.core.v1.ChangesetService.AddChangesetCollaborator:input_type -> gitslice.core.v1.AddChangesetCollaboratorRequest
+	34, // 66: gitslice.core.v1.ChangesetService.RemoveChangesetCollaborator:input_type -> gitslice.core.v1.RemoveChangesetCollaboratorRequest
+	35, // 67: gitslice.core.v1.ChangesetService.HandoffChangeset:input_type -> gitslice.core.v1.HandoffChangesetRequest
+	36, // 68: gitslice.core.v1.ChangesetService.CopyPath:input_type -> gitslice.core.v1.CopyPathRequest
+	37, // 69: gitslice.core.v1.ChangesetService.MovePath:input_type -> gitslice.core.v1.MovePathRequest
+	55, // 70: gitslice.core.v1.ChangesetService.CreatePathIntent:input_type -> gitslice.core.v1.CreatePathIntentRequest
+	56, // 71: gitslice.core.v1.ChangesetService.ListPathIntents:input_type -> gitslice.core.v1.ListPathIntentsRequest
+	58, // 72: gitslice.core.v1.ChangesetService.DeletePathIntent:input_type -> gitslice.core.v1.DeletePathIntentRequest
+	63, // 73: gitslice.core.v1.ChangesetService.AttachPatchsetConversation:input_type -> gitslice.core.v1.AttachPatchsetConversationRequest
+	64, // 74: gitslice.core.v1.ChangesetService.GetPatchsetConversation:input_type -> gitslice.core.v1.GetPatchsetConversationRequest
+	40, // 75: gitslice.core.v1.ChangesetStackService.CreateStack:input_type -> gitslice.core.v1.CreateStackRequest
+	41, // 76: gitslice.core.v1.ChangesetStackService.GetStack:input_type -> gitslice.core.v1.GetStackRequest
+	42, // 77: gitslice.core.v1.ChangesetStackService.ListStacks:input_type -> gitslice.core.v1.ListStacksRequest
+	44, // 78: gitslice.core.v1.ChangesetStackService.AddStackEntry:input_type -> gitslice.core.v1.AddStackEntryRequest
+	45, // 79: gitslice.core.v1.ChangesetStackService.MoveStackEntry:input_type -> gitslice.core.v1.MoveStackEntryRequest
+	46, // 80: gitslice.core.v1.ChangesetStackService.ReparentStackEntry:input_type -> gitslice.core.v1.ReparentStackEntryRequest
+	47, // 81: gitslice.core.v1.ChangesetStackService.DetachStackEntry:input_type -> gitslice.core.v1.DetachStackEntryRequest
+	49, // 82: gitslice.core.v1.ChangesetStackService.Restack:input_type -> gitslice.core.v1.RestackRequest
+	51, // 83: gitslice.core.v1.ChangesetStackService.SubmitStack:input_type -> gitslice.core.v1.SubmitStackRequest
+	0,  // 84: gitslice.core.v1.ChangesetService.CreateChangeset:output_type -> gitslice.core.v1.Changeset
+	0,  // 85: gitslice.core.v1.ChangesetService.GetChangeset:output_type -> gitslice.core.v1.Changeset
+	20, // 86: gitslice.core.v1.ChangesetService.ListChangesets:output_type -> gitslice.core.v1.ListChangesetsResponse
+	23, // 87: gitslice.core.v1.ChangesetService.DiffChangeset:output_type -> gitslice.core.v1.DiffChangesetResponse
+	4,  // 88: gitslice.core.v1.ChangesetService.UpdateChangeset:output_type -> gitslice.core.v1.Patchset
+	28, // 89: gitslice.core.v1.ChangesetService.ApproveChangeset:output_type -> gitslice.core.v1.ApproveChangesetResponse
+	30, // 90: gitslice.core.v1.ChangesetService.ReportCheckResult:output_type -> gitslice.core.v1.ReportCheckResultResponse
+	31, // 91: gitslice.core.v1.ChangesetService.SubmitChangeset:output_type -> gitslice.core.v1.SubmitChangesetResponse
+	68, // 92: gitslice.core.v1.ChangesetService.AbandonChangeset:output_type -> gitslice.core.v1.Empty
+	0,  // 93: gitslice.core.v1.ChangesetService.UpdateChangesetInfo:output_type -> gitslice.core.v1.Changeset
+	0,  // 94: gitslice.core.v1.ChangesetService.AddChangesetCollaborator:output_type -> gitslice.core.v1.Changeset
+	0,  // 95: gitslice.core.v1.ChangesetService.RemoveChangesetCollaborator:output_type -> gitslice.core.v1.Changeset
+	0,  // 96: gitslice.core.v1.ChangesetService.HandoffChangeset:output_type -> gitslice.core.v1.Changeset
+	38, // 97: gitslice.core.v1.ChangesetService.CopyPath:output_type -> gitslice.core.v1.PathOperationResponse
+	38, // 98: gitslice.core.v1.ChangesetService.MovePath:output_type -> gitslice.core.v1.PathOperationResponse
+	54, // 99: gitslice.core.v1.ChangesetService.CreatePathIntent:output_type -> gitslice.core.v1.PathIntent
+	57, // 100: gitslice.core.v1.ChangesetService.ListPathIntents:output_type -> gitslice.core.v1.ListPathIntentsResponse
+	68, // 101: gitslice.core.v1.ChangesetService.DeletePathIntent:output_type -> gitslice.core.v1.Empty
+	59, // 102: gitslice.core.v1.ChangesetService.AttachPatchsetConversation:output_type -> gitslice.core.v1.PatchsetConversationSummary
+	65, // 103: gitslice.core.v1.ChangesetService.GetPatchsetConversation:output_type -> gitslice.core.v1.GetPatchsetConversationResponse
+	8,  // 104: gitslice.core.v1.ChangesetStackService.CreateStack:output_type -> gitslice.core.v1.ChangesetStack
+	8,  // 105: gitslice.core.v1.ChangesetStackService.GetStack:output_type -> gitslice.core.v1.ChangesetStack
+	43, // 106: gitslice.core.v1.ChangesetStackService.ListStacks:output_type -> gitslice.core.v1.ListStacksResponse
+	0,  // 107: gitslice.core.v1.ChangesetStackService.AddStackEntry:output_type -> gitslice.core.v1.Changeset
+	8,  // 108: gitslice.core.v1.ChangesetStackService.MoveStackEntry:output_type -> gitslice.core.v1.ChangesetStack
+	8,  // 109: gitslice.core.v1.ChangesetStackService.ReparentStackEntry:output_type -> gitslice.core.v1.ChangesetStack
+	48, // 110: gitslice.core.v1.ChangesetStackService.DetachStackEntry:output_type -> gitslice.core.v1.DetachStackEntryResponse
+	50, // 111: gitslice.core.v1.ChangesetStackService.Restack:output_type -> gitslice.core.v1.RestackResponse
+	53, // 112: gitslice.core.v1.ChangesetStackService.SubmitStack:output_type -> gitslice.core.v1.SubmitStackResponse
+	84, // [84:113] is the sub-list for method output_type
+	55, // [55:84] is the sub-list for method input_type
+	55, // [55:55] is the sub-list for extension type_name
+	55, // [55:55] is the sub-list for extension extendee
+	0,  // [0:55] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_changeset_proto_init() }
@@ -6122,14 +6283,14 @@ func file_proto_core_v1_changeset_proto_init() {
 		return
 	}
 	file_proto_core_v1_common_proto_init()
-	file_proto_core_v1_changeset_proto_msgTypes[31].OneofWrappers = []any{}
+	file_proto_core_v1_changeset_proto_msgTypes[32].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_changeset_proto_rawDesc), len(file_proto_core_v1_changeset_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   65,
+			NumMessages:   66,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

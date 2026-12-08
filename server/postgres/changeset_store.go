@@ -74,7 +74,7 @@ func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *core
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	const insertChangesetSQL = `
 		insert into changesets(
 			id, number, authoring_account, authoring_slice, authoring_slice_id, author_subject_id,
@@ -113,6 +113,8 @@ func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *core
 			BaseKind:           "commit",
 			Attribution:        createdAttr.ToProto(),
 			SubmitRequirements: &corev1.SubmitRequirements{},
+			CreatedAt:          formatTime(now),
+			UpdatedAt:          formatTime(now),
 		}
 		storage.PopulateChangesetHandles(cs)
 		return cs, nil
@@ -164,6 +166,7 @@ func changesetRowColumnsFor(d sqldb.Dialect) string {
 			       c.stack_depth, c.sibling_order,
 			       c.acting_subject_id, c.controller_subject_id, c.key_id, c.daemon_id, c.conversation_id,
 			       c.submitted_by_subject_id, c.submitted_controller_subject_id, c.submitted_key_id, c.submitted_daemon_id, c.submitted_conversation_id,
+			       c.created_at, c.updated_at,
 			       ` + collabExpr + `,
 			       exists (select 1 from approvals a where a.changeset_id = c.id)`
 }
@@ -174,6 +177,7 @@ func scanChangesetRow(row scanner) (*corev1.Changeset, []byte, bool, error) {
 	var stackID, parentChangesetID, parentPatchsetID sql.NullString
 	var stackOrder, stackDepth, siblingOrder sql.NullInt64
 	var collaboratorsJSON, submitRequirementsJSON []byte
+	var createdAt, updatedAt sql.NullTime
 	var hasApprovals bool
 	var createdAttr, submittedAttr storage.ActorAttribution
 	if err := row.Scan(&cs.Id, &account, &slice, &cs.Author, &cs.OriginalAuthor, &cs.TargetRef,
@@ -182,9 +186,16 @@ func scanChangesetRow(row scanner) (*corev1.Changeset, []byte, bool, error) {
 		&stackID, &stackOrder, &parentChangesetID, &parentPatchsetID, &cs.BaseKind, &stackDepth, &siblingOrder,
 		&createdAttr.ActingSubjectID, &createdAttr.ControllerSubjectID, &createdAttr.KeyID, &createdAttr.DaemonID, &createdAttr.ConversationID,
 		&submittedAttr.ActingSubjectID, &submittedAttr.ControllerSubjectID, &submittedAttr.KeyID, &submittedAttr.DaemonID, &submittedAttr.ConversationID,
+		&createdAt, &updatedAt,
 		&collaboratorsJSON, &hasApprovals,
 		&submitRequirementsJSON); err != nil {
 		return nil, nil, false, err
+	}
+	if createdAt.Valid {
+		cs.CreatedAt = formatTime(createdAt.Time)
+	}
+	if updatedAt.Valid {
+		cs.UpdatedAt = formatTime(updatedAt.Time)
 	}
 	if len(collaboratorsJSON) > 0 {
 		var collabs []string
@@ -225,6 +236,7 @@ func (s *ChangesetStore) listSummaries(ctx context.Context, ids []string) ([]*co
 	}
 	d := dialectForDB(s.db)
 	byID := map[string]*corev1.Changeset{}
+	approvalCSIDs := make([]string, 0)
 	if err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
 		rows, err := s.db.QueryContext(ctx, `
@@ -239,7 +251,7 @@ func (s *ChangesetStore) listSummaries(ctx context.Context, ids []string) ([]*co
 		}
 		defer rows.Close()
 		for rows.Next() {
-			cs, requirementsJSON, _, err := scanChangesetRow(rows)
+			cs, requirementsJSON, hasApprovals, err := scanChangesetRow(rows)
 			if err != nil {
 				return err
 			}
@@ -251,10 +263,24 @@ func (s *ChangesetStore) listSummaries(ctx context.Context, ids []string) ([]*co
 			}
 			storage.PopulateChangesetHandles(cs)
 			byID[cs.Id] = cs
+			if hasApprovals {
+				approvalCSIDs = append(approvalCSIDs, cs.Id)
+			}
 		}
 		return rows.Err()
 	}); err != nil {
 		return nil, err
+	}
+	if len(approvalCSIDs) > 0 {
+		approvalsByCS, err := s.listApprovalsForChangesets(ctx, approvalCSIDs)
+		if err != nil {
+			return nil, err
+		}
+		for id, apps := range approvalsByCS {
+			if cs := byID[id]; cs != nil && len(apps) > 0 {
+				cs.Approvals = apps
+			}
+		}
 	}
 	if isMySQLDialect(d) {
 		collabsByCS, err := s.listCollaboratorsForChangesets(ctx, ids)

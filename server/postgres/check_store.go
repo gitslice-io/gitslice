@@ -13,6 +13,7 @@ import (
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/internal/sqldb"
 	"gitslice.io/gitslice/server/storage"
 )
 
@@ -144,6 +145,51 @@ func (s *CheckStore) ListCheckRuns(ctx context.Context, changesetID, patchsetID 
 		  and ($2 = '' or patchset_id = $2)
 		order by patchset_id asc, check_name asc, attempt asc
 	`, changesetID, patchsetID)
+}
+
+func (s *CheckStore) ListCheckRunStatusesByPatchsets(ctx context.Context, patchsetIDs []string) (map[string][]storage.CheckRunStatusRow, error) {
+	cleaned := make([]string, 0, len(patchsetIDs))
+	seen := make(map[string]struct{}, len(patchsetIDs))
+	for _, raw := range patchsetIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+	out := make(map[string][]storage.CheckRunStatusRow, len(cleaned))
+	if len(cleaned) == 0 {
+		return out, nil
+	}
+	if err := sqldb.ChunkSlice(cleaned, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.readDB().QueryContext(ctx, `
+			select patchset_id, check_name, status, provenance
+			from check_runs
+			where superseded_by_run_id is null
+			  and patchset_id in (`+inSQL+`)
+			order by patchset_id asc, check_name asc, attempt asc
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var row storage.CheckRunStatusRow
+			if err := rows.Scan(&row.PatchsetID, &row.CheckName, &row.Status, &row.Provenance); err != nil {
+				return err
+			}
+			out[row.PatchsetID] = append(out[row.PatchsetID], row)
+		}
+		return rows.Err()
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *CheckStore) ListRunsByDaemonStatus(ctx context.Context, daemonID, status string) ([]*corev1.CheckRun, error) {

@@ -97,6 +97,24 @@ message Changeset {
   // public slices when proposed by an external contributor without standing
   // slice membership.
   PatchsetCIApprovalStatus ci_approval_status = 33;
+  // RFC 3339 timestamps when the changeset was created and last updated.
+  string created_at = 34;
+  string updated_at = 35;
+  // Lightweight rollup of non-superseded check runs on the current patchset.
+  ChangesetCheckSummary check_summary = 36;
+}
+
+message ChangesetCheckSummary {
+  int32 total = 1;
+  int32 passed = 2;
+  int32 failed = 3;
+  int32 running = 4;
+  int32 queued = 5;
+  int32 skipped = 6;
+  int32 required_total = 7;
+  int32 required_passed = 8;
+  int32 required_failed = 9;
+  bool has_self_reported = 10;
 }
 
 message PatchsetCIApprovalStatus {

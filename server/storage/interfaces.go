@@ -212,6 +212,21 @@ type CheckStore interface {
 	ReassignCheckRun(ctx context.Context, runID, fromDaemon, toDaemon string) (bool, error)
 }
 
+// CheckRunStatusRow is the minimal per-check projection needed to build a
+// ChangesetCheckSummary for list views without scanning logs or annotations.
+type CheckRunStatusRow struct {
+	PatchsetID string
+	CheckName  string
+	Status     string
+	Provenance string
+}
+
+// BatchCheckRunSummaryStore is optionally implemented by CheckStore backends to
+// fetch non-superseded check run statuses for many patchsets in one query.
+type BatchCheckRunSummaryStore interface {
+	ListCheckRunStatusesByPatchsets(ctx context.Context, patchsetIDs []string) (map[string][]CheckRunStatusRow, error)
+}
+
 type AgentStore interface {
 	RegisterDaemon(ctx context.Context, in AgentDaemonInput) (*corev1.AgentDaemon, error)
 	SetDaemonStatus(ctx context.Context, daemonID, status string) error

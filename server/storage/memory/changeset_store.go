@@ -40,6 +40,7 @@ func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *core
 	number := s.b.nextChangesetNumberLocked(sliceID)
 	ref := cloneSliceRef(req.AuthoringSlice)
 	attr := s.b.resolveAttributionLocked(ctx, subjectID)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	cs := &corev1.Changeset{
 		Id:             id,
 		AuthoringSlice: ref,
@@ -51,6 +52,8 @@ func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *core
 		Description:    description,
 		Number:         number,
 		Attribution:    attr.ToProto(),
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 	if req.StackId != "" {
 		if err := s.b.attachChangesetToStackLocked(cs, req.StackId, req.ParentChangesetId, req.ParentPatchsetId); err != nil {
@@ -262,6 +265,7 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 	cs.CurrentPatchsetNumber = next.Number
 	cs.AffectedPaths = append([]string(nil), next.ChangedPaths...)
 	cs.SubmitBlockedReason = ""
+	cs.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	delete(s.b.submitBlockedCodes, cs.Id)
 	if cs.Attribution != nil && cs.Attribution.ActingSubjectId == psAttr.ActingSubjectID {
 		if cs.Attribution.DaemonId == "" && psAttr.DaemonID != "" {

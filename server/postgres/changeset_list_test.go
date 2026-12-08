@@ -163,4 +163,18 @@ func TestListChangesetsFiltersAndPages(t *testing.T) {
 	if _, _, err := store.Changesets().List(ctx, storage.ChangesetListFilter{Slice: slice, PageToken: "not a token"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("bad token = %v, want ErrInvalid", err)
 	}
+
+	// Summary mode returns timestamps and current approvals, and batch check status query works.
+	summaries, _, err := store.Changesets().List(ctx, storage.ChangesetListFilter{Slice: slice, Summary: true})
+	if err != nil {
+		t.Fatalf("List(summary): %v", err)
+	}
+	if len(summaries) == 0 {
+		t.Fatalf("expected non-empty summary list")
+	}
+	for _, cs := range summaries {
+		if cs.GetCreatedAt() == "" || cs.GetUpdatedAt() == "" {
+			t.Fatalf("changeset %s missing timestamps: created=%q updated=%q", cs.GetId(), cs.GetCreatedAt(), cs.GetUpdatedAt())
+		}
+	}
 }

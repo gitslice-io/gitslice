@@ -51,16 +51,24 @@ func isSensitiveCIBuildPath(raw string) bool {
 // slice) and whether that approval has already been recorded. Must be called
 // before resolveAuthors while cs.Author and patchset.Author are still subject IDs.
 func (s *ChangesetService) populateCIApprovalStatus(ctx context.Context, cs *corev1.Changeset) {
+	s.populateCIApprovalStatusWithSlice(ctx, cs, nil)
+}
+
+func (s *ChangesetService) populateCIApprovalStatusWithSlice(ctx context.Context, cs *corev1.Changeset, resolvedSlice *corev1.Slice) {
 	if s == nil || cs == nil || cs.GetStatus() != "draft" || s.Auth == nil || s.Slices == nil {
 		return
 	}
-	patchset := currentPatchset(cs)
+	patchset := summaryCurrentPatchset(cs)
 	if patchset == nil || strings.TrimSpace(patchset.GetId()) == "" {
 		return
 	}
-	slice, err := s.Slices.Resolve(ctx, cs.GetAuthoringSlice())
-	if err != nil || slice == nil {
-		return
+	slice := resolvedSlice
+	if slice == nil {
+		resolved, err := s.Slices.Resolve(ctx, cs.GetAuthoringSlice())
+		if err != nil || resolved == nil {
+			return
+		}
+		slice = resolved
 	}
 	actor := strings.TrimSpace(patchset.GetAuthor())
 	if actor == "" {

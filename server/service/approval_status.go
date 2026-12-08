@@ -19,6 +19,10 @@ import (
 // Must be called while cs.Author, patchset.Author, and approval.SubjectId still
 // carry raw subject IDs (before resolveAuthors rewrites them to usernames).
 func (s *ChangesetService) populateApprovalStatus(ctx context.Context, cs *corev1.Changeset) {
+	s.populateApprovalStatusWithSlice(ctx, cs, nil)
+}
+
+func (s *ChangesetService) populateApprovalStatusWithSlice(ctx context.Context, cs *corev1.Changeset, resolvedSlice *corev1.Slice) {
 	if cs == nil {
 		return
 	}
@@ -26,19 +30,23 @@ func (s *ChangesetService) populateApprovalStatus(ctx context.Context, cs *corev
 	if status == "submitted" || status == "abandoned" {
 		return
 	}
-	patchset := currentPatchset(cs)
+	patchset := summaryCurrentPatchset(cs)
 	if patchset == nil {
 		return
 	}
 
 	req := cs.GetSubmitRequirements()
-	if s.Slices != nil && cs.GetAuthoringSlice() != nil {
-		if slice, err := s.Slices.Resolve(ctx, cs.GetAuthoringSlice()); err == nil && slice != nil && slice.Definition != nil {
-			req = &corev1.SubmitRequirements{
-				RequiredApprovals:      slice.Definition.RequiredApprovals,
-				RequiredHumanApprovals: slice.Definition.RequiredHumanApprovals,
-				Approvers:              slice.Definition.Approvers,
-			}
+	slice := resolvedSlice
+	if slice == nil && s.Slices != nil && cs.GetAuthoringSlice() != nil {
+		if resolved, err := s.Slices.Resolve(ctx, cs.GetAuthoringSlice()); err == nil && resolved != nil {
+			slice = resolved
+		}
+	}
+	if slice != nil && slice.Definition != nil {
+		req = &corev1.SubmitRequirements{
+			RequiredApprovals:      slice.Definition.RequiredApprovals,
+			RequiredHumanApprovals: slice.Definition.RequiredHumanApprovals,
+			Approvers:              slice.Definition.Approvers,
 		}
 	}
 

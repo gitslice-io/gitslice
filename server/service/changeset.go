@@ -94,7 +94,8 @@ func (s *ChangesetService) ListChangesets(ctx context.Context, req *corev1.ListC
 	if req.AuthoringSlice == nil {
 		return nil, status.Error(codes.InvalidArgument, "authoring slice is required")
 	}
-	if _, err := resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.AuthoringSlice, authz.ActionRead); err != nil {
+	slice, err := resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.AuthoringSlice, authz.ActionRead)
+	if err != nil {
 		return nil, err
 	}
 	filter := storage.ChangesetListFilter{
@@ -123,7 +124,10 @@ func (s *ChangesetService) ListChangesets(ctx context.Context, req *corev1.ListC
 	}
 	for _, cs := range changesets {
 		storage.PopulateChangesetHandles(cs)
+		s.populateApprovalStatusWithSlice(ctx, cs, slice)
+		s.populateCIApprovalStatusWithSlice(ctx, cs, slice)
 	}
+	s.populateCheckSummaries(ctx, changesets...)
 	s.populateExternalPRs(ctx, changesets...)
 	if err := s.resolveAuthors(ctx, changesets...); err != nil {
 		return nil, grpcError(err)
@@ -584,6 +588,7 @@ func (s *ChangesetService) getAuthorizedChangeset(ctx context.Context, subjectID
 	}
 	s.populateApprovalStatus(ctx, cs)
 	s.populateCIApprovalStatus(ctx, cs)
+	s.populateCheckSummaries(ctx, cs)
 	s.populateExternalPRs(ctx, cs)
 	if err := s.resolveAuthors(ctx, cs); err != nil {
 		return nil, grpcError(err)

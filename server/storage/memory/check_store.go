@@ -129,6 +129,49 @@ func (s *CheckStore) ListCheckRuns(ctx context.Context, changesetID, patchsetID 
 	return out, nil
 }
 
+func (s *CheckStore) ListCheckRunStatusesByPatchsets(_ context.Context, patchsetIDs []string) (map[string][]storage.CheckRunStatusRow, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	wanted := make(map[string]struct{}, len(patchsetIDs))
+	for _, raw := range patchsetIDs {
+		if id := strings.TrimSpace(raw); id != "" {
+			wanted[id] = struct{}{}
+		}
+	}
+	out := make(map[string][]storage.CheckRunStatusRow, len(wanted))
+	if len(wanted) == 0 {
+		return out, nil
+	}
+	var matched []*corev1.CheckRun
+	for _, run := range s.b.checkRuns {
+		if s.b.checkRunSupersededBy[run.Id] != "" {
+			continue
+		}
+		if _, ok := wanted[run.PatchsetId]; !ok {
+			continue
+		}
+		matched = append(matched, run)
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		if matched[i].PatchsetId != matched[j].PatchsetId {
+			return matched[i].PatchsetId < matched[j].PatchsetId
+		}
+		if matched[i].CheckName != matched[j].CheckName {
+			return matched[i].CheckName < matched[j].CheckName
+		}
+		return matched[i].Attempt < matched[j].Attempt
+	})
+	for _, run := range matched {
+		out[run.PatchsetId] = append(out[run.PatchsetId], storage.CheckRunStatusRow{
+			PatchsetID: run.PatchsetId,
+			CheckName:  run.CheckName,
+			Status:     run.Status,
+			Provenance: run.Provenance,
+		})
+	}
+	return out, nil
+}
+
 func (s *CheckStore) ListRunsByDaemonStatus(ctx context.Context, daemonID, status string) ([]*corev1.CheckRun, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
