@@ -98,6 +98,31 @@ func AuthorizeAllowArchived(ctx context.Context, auth storage.RoleLookupStore, s
 	return nil
 }
 
+// ResolveAuthorizedSlice resolves ref through slices and enforces action via authz.
+func ResolveAuthorizedSlice(ctx context.Context, auth storage.RoleLookupStore, slices storage.SliceStore, subjectID string, ref *corev1.SliceRef, action authz.Action) (*corev1.Slice, error) {
+	slice, err := slices.Resolve(ctx, ref)
+	if err != nil {
+		return nil, GRPCError(err)
+	}
+	if err := Authorize(ctx, auth, subjectID, slice, action); err != nil {
+		return nil, err
+	}
+	return slice, nil
+}
+
+// ResolveAuthorizedSliceAllowArchived resolves ref through slices and enforces
+// action while permitting archived slices.
+func ResolveAuthorizedSliceAllowArchived(ctx context.Context, auth storage.RoleLookupStore, slices storage.SliceStore, subjectID string, ref *corev1.SliceRef, action authz.Action) (*corev1.Slice, error) {
+	slice, err := slices.Resolve(ctx, ref)
+	if err != nil {
+		return nil, GRPCError(err)
+	}
+	if err := AuthorizeAllowArchived(ctx, auth, subjectID, slice, action); err != nil {
+		return nil, err
+	}
+	return slice, nil
+}
+
 // AuthorizeAccount checks account-level authorization and converts errors to gRPC status codes.
 func AuthorizeAccount(ctx context.Context, auth storage.RoleLookupStore, subjectID, account string, action authz.Action) error {
 	if err := authz.New(auth).AuthorizeAccount(ctx, subjectID, account, action); err != nil {

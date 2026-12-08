@@ -28,25 +28,11 @@ func canAuthorizeAccount(ctx context.Context, auth storage.RoleLookupStore, subj
 }
 
 func resolveAuthorizedSlice(ctx context.Context, auth storage.RoleLookupStore, slices storage.SliceStore, subjectID string, ref *corev1.SliceRef, action authz.Action) (*corev1.Slice, error) {
-	slice, err := slices.Resolve(ctx, ref)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	if err := authorize(ctx, auth, subjectID, slice, action); err != nil {
-		return nil, err
-	}
-	return slice, nil
+	return svckit.ResolveAuthorizedSlice(ctx, auth, slices, subjectID, ref, action)
 }
 
 func resolveAuthorizedSliceAllowArchived(ctx context.Context, auth storage.RoleLookupStore, slices storage.SliceStore, subjectID string, ref *corev1.SliceRef, action authz.Action) (*corev1.Slice, error) {
-	slice, err := slices.Resolve(ctx, ref)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	if err := authorizeAllowArchived(ctx, auth, subjectID, slice, action); err != nil {
-		return nil, err
-	}
-	return slice, nil
+	return svckit.ResolveAuthorizedSliceAllowArchived(ctx, auth, slices, subjectID, ref, action)
 }
 
 // authorizeSliceOwner lets the owners and admins of the slice's account change
