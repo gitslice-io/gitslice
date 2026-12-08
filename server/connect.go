@@ -96,6 +96,14 @@ func newPrincipalConnectHandler(resolve PrincipalResolver, handlers *service.Han
 	}))
 	mux.Handle("/automation-cache", cacheHandler)
 	mux.Handle("/automation-cache/", cacheHandler)
+	// Automation run SCIP code intelligence upload (POST/PUT /automation-codeintel).
+	mux.Handle("/automation-codeintel", limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlers == nil || handlers.AutomationRun == nil {
+			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
+			return
+		}
+		handlers.AutomationRun.ServeCodeIntelHTTP(w, r)
+	})))
 	// Async HTTP automation callbacks (POST /automation-callback/<run_id>/<sig>).
 	mux.Handle("/automation-callback/", limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if handlers.AutomationRun == nil {

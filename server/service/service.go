@@ -224,6 +224,16 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		onCommitPublished: opts.OnCommitPublished,
 	}
 	landQueue := NewServiceLandQueue(changesetSvc, checkSvc, opts.LandQueue)
+	codeIntelSvc := &CodeIntelService{
+		Auth:        stores.Auth,
+		Slices:      stores.Slices,
+		Repository:  stores.Repository,
+		Changesets:  stores.Changesets,
+		CodeIntel:   stores.CodeIntel,
+		ObjectStore: objectStore,
+		Derived:     opts.Derived,
+	}
+
 	h := &Handlers{
 		Auth: authSvc,
 		Repository: &RepositoryService{
@@ -284,15 +294,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Releases:    stores.Releases,
 			ObjectStore: objectStore,
 		},
-		CodeIntel: &CodeIntelService{
-			Auth:        stores.Auth,
-			Slices:      stores.Slices,
-			Repository:  stores.Repository,
-			Changesets:  stores.Changesets,
-			CodeIntel:   stores.CodeIntel,
-			ObjectStore: objectStore,
-			Derived:     opts.Derived,
-		},
+		CodeIntel: codeIntelSvc,
 		Notification: &NotificationService{
 			Auth:          stores.Auth,
 			Changesets:    stores.Changesets,
@@ -309,6 +311,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Auth: stores.Auth, Agents: stores.Agents, Changesets: stores.Changesets, Blobs: stores.Blobs, Slices: stores.Slices, Repository: stores.Repository, Checks: stores.Checks,
 			Automations: stores.Automations, Tree: TreeFiles{Repository: stores.Repository, Objects: objectStore},
 			ChangesetService: changesetSvc,
+			CodeIntel:        codeIntelSvc,
 		},
 		LandQueue: landQueue,
 		gate:      opts.ActivityGate,

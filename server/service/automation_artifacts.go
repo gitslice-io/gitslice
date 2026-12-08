@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -162,6 +163,23 @@ func (s *AutomationRunService) handleUploadArtifact(w http.ResponseWriter, r *ht
 		return
 	}
 
+	var ingestedCodeIntel *corev1.CodeIntelIndex
+	if isCodeIntelArtifactName(name) && s.CodeIntel != nil {
+		q := r.URL.Query()
+		idx, ierr := s.ingestRunCodeIntel(r.Context(), call, data, runCodeIntelOptions{
+			Slice:          q.Get("slice"),
+			CommitID:       q.Get("commit_id"),
+			PathPrefix:     q.Get("path_prefix"),
+			IndexerName:    q.Get("indexer"),
+			IndexerVersion: q.Get("indexer_version"),
+		})
+		if ierr != nil {
+			writeArchiveError(w, ierr)
+			return
+		}
+		ingestedCodeIntel = idx
+	}
+
 	sum := sha256.Sum256(data)
 	sumHex := hex.EncodeToString(sum[:])
 	if err := s.Tree.Objects.Put(r.Context(), automationArtifactObjectKey(sumHex), bytes.NewReader(data)); err != nil {
@@ -182,15 +200,19 @@ func (s *AutomationRunService) handleUploadArtifact(w http.ResponseWriter, r *ht
 		writeArchiveError(w, grpcError(err))
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	resp := map[string]any{
 		"id":          saved.ID,
 		"name":        saved.Name,
 		"sha256":      saved.SHA256,
 		"size_bytes":  saved.SizeBytes,
 		"run_id":      saved.RunID,
 		"root_run_id": saved.RootRunID,
-	})
+	}
+	if ingestedCodeIntel != nil {
+		resp["codeintel"] = runCodeIntelResponseJSON(ingestedCodeIntel)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func (s *AutomationRunService) handleDownloadArtifact(w http.ResponseWriter, r *http.Request, call *runCall, name string) {

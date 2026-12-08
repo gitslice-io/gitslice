@@ -83,14 +83,34 @@ func (s *CodeIntelService) UploadCodeIntelIndex(ctx context.Context, req *corev1
 			}
 		}
 	}
+	return s.ingestSCIPIndex(ctx, slice, commitID, req.GetPathPrefix(), req.GetIndexerName(), req.GetIndexerVersion(), req.GetScipData(), subjectID, func(canonicalPath string) bool {
+		return ensureRepositoryPathInSlice(slice, canonicalPath) == nil
+	})
+}
+
+func (s *CodeIntelService) ingestSCIPIndex(
+	ctx context.Context,
+	slice *corev1.Slice,
+	commitID, pathPrefix, indexerName, indexerVersion string,
+	scipData []byte,
+	uploadedBySubjectID string,
+	allowPath func(canonicalPath string) bool,
+) (*corev1.CodeIntelIndex, error) {
+	if s == nil || s.CodeIntel == nil || s.ObjectStore == nil {
+		return nil, status.Error(codes.Unavailable, "code intelligence storage is not enabled on this server")
+	}
+	if slice == nil {
+		return nil, status.Error(codes.InvalidArgument, "slice is required")
+	}
+	commitID = strings.TrimSpace(commitID)
 	if commitID == "" {
 		return nil, status.Error(codes.InvalidArgument, "commit_id is required when slice head cannot be resolved")
 	}
-	if len(req.GetScipData()) == 0 {
+	if len(scipData) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "scip_data is required")
 	}
 
-	parsed, err := codeintel.ParseSCIP(req.GetScipData())
+	parsed, err := codeintel.ParseSCIP(scipData)
 	if err != nil {
 		if errors.Is(err, codeintel.ErrPayloadTooLarge) {
 			return nil, status.Error(codes.ResourceExhausted, err.Error())
@@ -107,15 +127,18 @@ func (s *CodeIntelService) UploadCodeIntelIndex(ctx context.Context, req *corev1
 	if slice.GetDefinition() != nil {
 		included = slice.GetDefinition().GetIncludedPaths()
 	}
+	if allowPath == nil {
+		allowPath = func(canonicalPath string) bool {
+			return ensureRepositoryPathInSlice(slice, canonicalPath) == nil
+		}
+	}
 
 	compiled, err := s.shards().CompileAndStore(ctx, rootKey, parsed, codeintel.CompileOptions{
 		SliceIncludedPaths: included,
-		PathPrefix:         req.GetPathPrefix(),
-		IndexerName:        req.GetIndexerName(),
-		IndexerVersion:     req.GetIndexerVersion(),
-		AllowPath: func(canonicalPath string) bool {
-			return ensureRepositoryPathInSlice(slice, canonicalPath) == nil
-		},
+		PathPrefix:         pathPrefix,
+		IndexerName:        indexerName,
+		IndexerVersion:     indexerVersion,
+		AllowPath:          allowPath,
 	})
 	if err != nil {
 		return nil, grpcError(err)
@@ -133,7 +156,7 @@ func (s *CodeIntelService) UploadCodeIntelIndex(ctx context.Context, req *corev1
 		SymbolCount:         compiled.SymbolCount,
 		OccurrenceCount:     compiled.OccurrenceCount,
 		SizeBytes:           compiled.SizeBytes,
-		UploadedBySubjectID: subjectID,
+		UploadedBySubjectID: uploadedBySubjectID,
 	})
 	if err != nil {
 		return nil, grpcError(err)
