@@ -183,7 +183,7 @@ describe("auto-release-cli worker", () => {
       url: "https://gitslice.io/cs/abcd123456",
     });
     assert.deepEqual(gs.outputs, { tag: "v0.4.42", changeset: "abcd123456" });
-    assert.deepEqual(createdTagBody.slice, { account: "gitslice", slice: "gitslice" });
+    assert.deepEqual(createdTagBody.slice, { account: "gitslice", slice: "cli" });
     assert.equal(createdTagBody.name, "v0.4.42");
     assert.equal(createdTagBody.commitId, "sha256:head2222222222");
     assert.equal(createdChangesetArgs.slice, RELEASE_NOTES_SLICE_REF);
@@ -192,6 +192,7 @@ describe("auto-release-cli worker", () => {
     assert.equal(createdChangesetArgs.submit, false);
     assert.equal(createdChangesetArgs.edits.length, 1);
     assert.equal(createdChangesetArgs.edits[0].path, "/gitslice/web/src/routes/cliReleases.json");
+    assert.ok(createdChangesetArgs.description.includes("https://gitslice.io/slices/gitslice/cli/releases"));
 
     const updatedJson = JSON.parse(createdChangesetArgs.edits[0].content);
     assert.equal(updatedJson.releases.length, 2);
@@ -205,6 +206,61 @@ describe("auto-release-cli worker", () => {
         "runner: polish auto-upgrade logs (mid444444444)",
       ],
     });
+  });
+
+  it("falls back to legacy gitslice:gitslice tags when gitslice:cli has no tags yet", async () => {
+    const listedSlices = [];
+    let createdTagBody = null;
+    const fetchMock = async (url, init) => {
+      if (url.endsWith("/ListTags")) {
+        const body = JSON.parse(String(init?.body));
+        listedSlices.push(body.slice.slice);
+        if (body.slice.slice === "cli") {
+          return jsonResponse({ tags: [] });
+        }
+        return jsonResponse({
+          tags: [{ name: "v0.4.46", commitId: "sha256:prev46", createdAt: "2026-12-07T00:00:00Z" }],
+        });
+      }
+      if (url.endsWith("/CreateTag")) {
+        createdTagBody = JSON.parse(String(init?.body));
+        return jsonResponse({ name: "v0.4.47", commitId: "sha256:head47" });
+      }
+      if (url.endsWith("/mcp")) {
+        const req = JSON.parse(String(init?.body));
+        if (req.params.name === "history") {
+          assert.equal(req.params.arguments.slice, "gitslice/cli");
+          return mcpSuccess(req.id, {
+            commits: [
+              { commit: "sha256:head47", message: "cli: migrate releases to gitslice:cli" },
+              { commit: "sha256:prev46", message: "previous commit" },
+            ],
+          });
+        }
+        if (req.params.name === "read_file") {
+          return mcpSuccess(req.id, {
+            path: RELEASE_NOTES_PATH,
+            content: JSON.stringify({ releases: [] }),
+          });
+        }
+        if (req.params.name === "create_changeset") {
+          return mcpSuccess(req.id, { changeset: "cs47", url: "https://gitslice.io/cs/cs47" });
+        }
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    };
+
+    const result = await runAutoRelease(
+      { event: "manual" },
+      fakeGs(),
+      { fetch: fetchMock, now: () => Date.parse("2026-12-08T10:00:00Z") }
+    );
+
+    assert.deepEqual(listedSlices, ["cli", "gitslice"]);
+    assert.equal(result.action, "released");
+    assert.equal(result.tag, "v0.4.47");
+    assert.deepEqual(createdTagBody.slice, { account: "gitslice", slice: "cli" });
+    assert.equal(createdTagBody.name, "v0.4.47");
   });
 
   it("allows manual runs to bypass cooldown and supports dry_run", async () => {

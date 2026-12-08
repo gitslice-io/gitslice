@@ -142,25 +142,365 @@ automations:
         services: [tidb]
         run: '(cd server && GITSLICE_TEST_MYSQL_URL="tidb://root@tidb:4000/test" GOWORK=off go test -count=1 ./postgres -run "TestNormalizeMySQLDSN|TestMySQL")'
 
-  # Releases (design/21 "Releases"): a new vX.Y.Z tag (gs tag create) runs
-  # the reporting worker ops/runbook.js, like the runbooks below. The ops
-  # build runs the release pipeline (ops/release/cloudbuild.yaml), which
-  # builds the tag and stores it in R2 for gitslice.io, and the run follows
-  # it to the end: it fails when the release fails and links the build.
-  # Other tags end the run at once. release and publish-releases share the
-  # concurrency group releases.
+  # Native Gitslice CLI releases: triggered when a vX.Y.Z tag is created on
+  # gitslice:cli (or invoked manually with a tag input). Cross-compiles gs for
+  # all 6 OS/arch targets from ./cli on @gitslice/prod-vm-runners and publishes
+  # the release and assets directly to gitslice:cli via ReleaseService.
   release:
-    description: Build and publish a gs release when a vX.Y.Z tag is created
-    on: [tag.created]
-    secrets: [OPS_WEBHOOK_QUERY]
-    network: [cloudbuild.googleapis.com]
+    description: Build and publish a gs CLI release to gitslice:cli Releases when a vX.Y.Z tag is created
+    on: [tag.created, manual]
+    manual:
+      roles: [admin, writer]
+    inputs:
+      tag:
+        type: string
+        description: Release tag to build and publish (e.g. v0.4.47); optional on tag.created, required on manual runs
+        pattern: "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$"
+    secrets: [GS_RELEASE_BOT_TOKEN]
     concurrency_group: releases
-    timeout: 40m
+    timeout: 20m
     action:
-      worker: ops/runbook.js
+      bash:
+        runs_on: ["@gitslice/prod-vm-runners"]
+        checkout: folder
+        run: |
+          set -euo pipefail
+
+          export PATH="/usr/local/go/bin:$PATH"
+          CACHE_ROOT="${HOME:-/tmp}/.cache/gitslice-deploy"
+          export GOMODCACHE="$CACHE_ROOT/go-mod"
+          export GOCACHE="$CACHE_ROOT/go-build"
+          export GOMAXPROCS=2
+          mkdir -p "$GOMODCACHE" "$GOCACHE"
+
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+
+          cat > "$STAGE/go.mod" <<'GOMOD'
+          module releasehelper
+
+          go 1.22
+          GOMOD
+
+          cat > "$STAGE/main.go" <<'GOHELPER'
+          package main
+
+          import (
+          	"archive/zip"
+          	"bytes"
+          	"encoding/json"
+          	"fmt"
+          	"io"
+          	"net/http"
+          	"os"
+          	"path/filepath"
+          	"sort"
+          	"strings"
+          	"time"
+          )
+
+          type eventPayload struct {
+          	Slice *struct {
+          		Account string `json:"account"`
+          		Name    string `json:"name"`
+          	} `json:"slice"`
+          	Tag *struct {
+          		Name     string `json:"name"`
+          		CommitID string `json:"commit_id"`
+          		Message  string `json:"message"`
+          	} `json:"tag"`
+          }
+
+          func must(err error) {
+          	if err != nil {
+          		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+          		os.Exit(1)
+          	}
+          }
+
+          func cmdMeta(eventFile, outDir string) {
+          	var ev eventPayload
+          	if eventFile != "" {
+          		if raw, err := os.ReadFile(eventFile); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+          			_ = json.Unmarshal(raw, &ev)
+          		}
+          	}
+          	tag := strings.TrimSpace(os.Getenv("INPUT_TAG"))
+          	commit := strings.TrimSpace(os.Getenv("GITSLICE_COMMIT"))
+          	sliceName := ""
+          	tagMsg := ""
+          	if ev.Slice != nil {
+          		sliceName = strings.TrimSpace(ev.Slice.Name)
+          	}
+          	if ev.Tag != nil {
+          		if tag == "" {
+          			tag = strings.TrimSpace(ev.Tag.Name)
+          		}
+          		if strings.TrimSpace(ev.Tag.CommitID) != "" {
+          			commit = strings.TrimSpace(ev.Tag.CommitID)
+          		}
+          		tagMsg = strings.TrimSpace(ev.Tag.Message)
+          	}
+          	if commit == "" {
+          		commit = strings.TrimSpace(os.Getenv("GITSLICE_DEFINITION_COMMIT"))
+          	}
+          	must(os.WriteFile(filepath.Join(outDir, "tag"), []byte(tag), 0o600))
+          	must(os.WriteFile(filepath.Join(outDir, "commit"), []byte(commit), 0o600))
+          	must(os.WriteFile(filepath.Join(outDir, "slice"), []byte(sliceName), 0o600))
+          	must(os.WriteFile(filepath.Join(outDir, "message"), []byte(tagMsg), 0o600))
+          }
+
+          func cmdZip(outPath, srcDir string) {
+          	f, err := os.Create(outPath)
+          	must(err)
+          	zw := zip.NewWriter(f)
+          	entries, err := os.ReadDir(srcDir)
+          	must(err)
+          	for _, e := range entries {
+          		if e.IsDir() {
+          			continue
+          		}
+          		info, err := e.Info()
+          		must(err)
+          		hdr, err := zip.FileInfoHeader(info)
+          		must(err)
+          		hdr.Name = e.Name()
+          		hdr.Method = zip.Deflate
+          		w, err := zw.CreateHeader(hdr)
+          		must(err)
+          		src, err := os.Open(filepath.Join(srcDir, e.Name()))
+          		must(err)
+          		_, err = io.Copy(w, src)
+          		src.Close()
+          		must(err)
+          	}
+          	must(zw.Close())
+          	must(f.Close())
+          }
+
+          func contentTypeFor(name string) string {
+          	switch {
+          	case strings.HasSuffix(name, ".tar.gz"):
+          		return "application/gzip"
+          	case strings.HasSuffix(name, ".zip"):
+          		return "application/zip"
+          	case strings.HasSuffix(name, ".txt"), strings.HasSuffix(name, ".sh"):
+          		return "text/plain; charset=utf-8"
+          	default:
+          		return "application/octet-stream"
+          	}
+          }
+
+          func connectPost(client *http.Client, baseURL, token, path string, body any) (int, []byte, error) {
+          	raw, err := json.Marshal(body)
+          	if err != nil {
+          		return 0, nil, err
+          	}
+          	req, err := http.NewRequest(http.MethodPost, baseURL+path, bytes.NewReader(raw))
+          	if err != nil {
+          		return 0, nil, err
+          	}
+          	req.Header.Set("Content-Type", "application/json")
+          	req.Header.Set("Authorization", "Bearer "+token)
+          	resp, err := client.Do(req)
+          	if err != nil {
+          		return 0, nil, err
+          	}
+          	defer resp.Body.Close()
+          	respBody, err := io.ReadAll(resp.Body)
+          	return resp.StatusCode, respBody, err
+          }
+
+          func cmdPublish(apiBase, tag, commit, msgFile, distDir string) {
+          	token := strings.TrimSpace(os.Getenv("GS_RELEASE_BOT_TOKEN"))
+          	if token == "" {
+          		must(fmt.Errorf("GS_RELEASE_BOT_TOKEN is not set"))
+          	}
+          	msgBytes, _ := os.ReadFile(msgFile)
+          	body := strings.TrimSpace(string(msgBytes))
+          	shortCommit := strings.TrimPrefix(commit, "sha256:")
+          	if len(shortCommit) > 12 {
+          		shortCommit = shortCommit[:12]
+          	}
+          	if body == "" {
+          		if shortCommit != "" {
+          			body = fmt.Sprintf("Release %s built from commit `%s`.", tag, shortCommit)
+          		} else {
+          			body = fmt.Sprintf("Release %s of the `gs` CLI.", tag)
+          		}
+          	}
+
+          	client := &http.Client{Timeout: 5 * time.Minute}
+          	sliceRef := map[string]string{"account": "gitslice", "slice": "cli"}
+          	createReq := map[string]any{
+          		"slice":      sliceRef,
+          		"tagName":    tag,
+          		"commitId":   commit,
+          		"title":      "gs " + tag,
+          		"body":       body,
+          		"prerelease": strings.Contains(tag, "-"),
+          		"draft":      false,
+          	}
+
+          	status, respBody, err := connectPost(client, apiBase, token, "/gitslice.core.v1.ReleaseService/CreateRelease", createReq)
+          	must(err)
+
+          	if status == http.StatusConflict || strings.Contains(string(respBody), "already_exists") {
+          		fmt.Printf("release %s already exists on gitslice:cli; fetching existing release\n", tag)
+          		status, respBody, err = connectPost(client, apiBase, token, "/gitslice.core.v1.ReleaseService/GetRelease", map[string]any{
+          			"slice":   sliceRef,
+          			"tagName": tag,
+          		})
+          		must(err)
+          	}
+          	if status < 200 || status >= 300 {
+          		must(fmt.Errorf("ReleaseService failed (%d): %s", status, strings.TrimSpace(string(respBody))))
+          	}
+
+          	var rel struct {
+          		ID      string `json:"id"`
+          		TagName string `json:"tagName"`
+          	}
+          	must(json.Unmarshal(respBody, &rel))
+          	if rel.ID == "" {
+          		must(fmt.Errorf("ReleaseService returned empty release id: %s", string(respBody)))
+          	}
+          	fmt.Printf("publishing assets to gitslice:cli release %s (id=%s)\n", tag, rel.ID)
+
+          	entries, err := os.ReadDir(distDir)
+          	must(err)
+          	var names []string
+          	hasChecksums := false
+          	for _, e := range entries {
+          		if e.IsDir() {
+          			continue
+          		}
+          		if e.Name() == "checksums.txt" {
+          			hasChecksums = true
+          			continue
+          		}
+          		names = append(names, e.Name())
+          	}
+          	sort.Strings(names)
+          	// Upload checksums.txt last so /releases/latest never exposes a partially uploaded release.
+          	if hasChecksums {
+          		names = append(names, "checksums.txt")
+          	}
+
+          	for _, name := range names {
+          		p := filepath.Join(distDir, name)
+          		info, err := os.Stat(p)
+          		must(err)
+          		f, err := os.Open(p)
+          		must(err)
+          		url := fmt.Sprintf("%s/v1/releases/%s/assets/%s", apiBase, rel.ID, name)
+          		req, err := http.NewRequest(http.MethodPut, url, f)
+          		must(err)
+          		req.ContentLength = info.Size()
+          		req.Header.Set("Authorization", "Bearer "+token)
+          		req.Header.Set("Content-Type", contentTypeFor(name))
+          		resp, err := client.Do(req)
+          		f.Close()
+          		must(err)
+          		upBody, _ := io.ReadAll(resp.Body)
+          		resp.Body.Close()
+          		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+          			must(fmt.Errorf("upload %s failed (%d): %s", name, resp.StatusCode, strings.TrimSpace(string(upBody))))
+          		}
+          		fmt.Printf("  uploaded %-28s (%d bytes)\n", name, info.Size())
+          	}
+          	fmt.Printf("published gs %s:\n  https://gitslice.io/slices/gitslice/cli/releases\n  https://gitslice.io/releases/tag/%s\n", tag, tag)
+          }
+
+          func main() {
+          	if len(os.Args) < 2 {
+          		must(fmt.Errorf("usage: releasehelper <meta|zip|publish> ..."))
+          	}
+          	switch os.Args[1] {
+          	case "meta":
+          		cmdMeta(os.Args[2], os.Args[3])
+          	case "zip":
+          		cmdZip(os.Args[2], os.Args[3])
+          	case "publish":
+          		cmdPublish(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6])
+          	default:
+          		must(fmt.Errorf("unknown subcommand %q", os.Args[1]))
+          	}
+          }
+          GOHELPER
+
+          (cd "$STAGE" && GOWORK=off GOFLAGS= go build -o "$STAGE/releasehelper" .)
+
+          "$STAGE/releasehelper" meta "${GITSLICE_EVENT_FILE:-}" "$STAGE"
+          TAG="$(cat "$STAGE/tag")"
+          COMMIT="$(cat "$STAGE/commit")"
+          SLICE_NAME="$(cat "$STAGE/slice")"
+
+          if [ -z "$TAG" ]; then
+            echo "no release tag provided (pass input tag=vX.Y.Z for manual runs)" >&2
+            exit 1
+          fi
+
+          TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if [[ ! "$TAG" =~ $TAG_RE ]]; then
+            echo "skipping non-semver tag: $TAG"
+            exit 0
+          fi
+
+          if [ -n "$SLICE_NAME" ] && [ "$SLICE_NAME" != "cli" ] && [ "$SLICE_NAME" != "gitslice" ]; then
+            echo "skipping tag $TAG on slice gitslice/$SLICE_NAME"
+            exit 0
+          fi
+
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          PKG="gitslice.io/gitslice/cli"
+          LDFLAGS="-s -w -X ${PKG}.Version=${TAG} -X ${PKG}.BuildCommit=${COMMIT} -X ${PKG}.BuildDate=${BUILD_DATE}"
+          OUT="$STAGE/dist"
+          mkdir -p "$OUT"
+
+          echo "== building gs ${TAG} (commit ${COMMIT:-unknown}) from ./cli"
+          (cd cli && GOWORK=off go mod download)
+
+          TARGETS=(linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64)
+          for target in "${TARGETS[@]}"; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            name="gs_${os}_${arch}"
+            bin="gs"
+            [ "$os" = "windows" ] && bin="gs.exe"
+            work="$(mktemp -d "$STAGE/pkg.XXXXXX")"
+            echo "  building ${name}..."
+            (
+              cd cli
+              GOWORK=off CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" GOFLAGS="-mod=readonly -buildvcs=false" \
+                go build -p 2 -trimpath -ldflags "$LDFLAGS" -o "$work/$bin" ./cmd/gs
+            )
+            [ -f LICENSE ] && cp LICENSE "$work/LICENSE"
+            if [ "$os" = "windows" ]; then
+              "$STAGE/releasehelper" zip "$OUT/${name}.zip" "$work"
+            else
+              tar -C "$work" -czf "$OUT/${name}.tar.gz" .
+            fi
+            rm -rf "$work"
+          done
+
+          echo "== smoke testing gs_linux_amd64.tar.gz"
+          SMOKE="$STAGE/smoke"
+          mkdir -p "$SMOKE"
+          tar -C "$SMOKE" -xzf "$OUT/gs_linux_amd64.tar.gz"
+          "$SMOKE/gs" version
+          "$SMOKE/gs" version | grep -q "gs version ${TAG}"
+
+          echo "== fetching install.sh and computing checksums.txt"
+          curl -fsSL https://gitslice.io/install.sh -o "$OUT/install.sh"
+          (cd "$OUT" && sha256sum gs_* install.sh > checksums.txt)
+          cat "$OUT/checksums.txt"
+
+          echo "== publishing to gitslice:cli Releases"
+          "$STAGE/releasehelper" publish "https://api.gitslice.io" "$TAG" "$COMMIT" "$STAGE/message" "$OUT"
 
   auto-release-cli:
-    description: Automatically tag a new gs CLI patch release (vX.Y.Z) with a 6-hour cooldown after CLI landings and open a release-notes changeset via MCP
+    description: Automatically tag a new gs CLI patch release (vX.Y.Z) on gitslice:cli with a 6-hour cooldown after CLI landings and open a release-notes changeset via MCP
     on: [push, manual]
     paths:
       - cmd/gs/**

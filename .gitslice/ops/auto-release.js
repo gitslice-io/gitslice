@@ -1,15 +1,17 @@
 // Cloudflare Worker automation for auto-release-cli (.gitslice/automations.yaml).
 //
 // On push events touching CLI code paths, enforces a 6-hour cooldown since the
-// latest vX.Y.Z tag (bypassed on manual runs), cuts the next patch tag via
-// SliceService/CreateTag (which triggers src/release to build & publish to R2),
-// and opens a release-notes changeset for /gitslice/web/src/routes/cliReleases.json
-// on gitslice/web via Gitslice's hosted Streamable HTTP MCP endpoint (/mcp).
+// latest vX.Y.Z tag (bypassed on manual runs), cuts the next patch tag on
+// gitslice:cli via SliceService/CreateTag (which triggers src/release to build
+// & publish directly to gitslice:cli Releases), and opens a release-notes
+// changeset for /gitslice/web/src/routes/cliReleases.json on gitslice/web via
+// Gitslice's hosted Streamable HTTP MCP endpoint (/mcp).
 
 export const API_BASE = "https://api.gitslice.io";
 export const SLICE_ACCOUNT = "gitslice";
-export const SLICE_NAME = "gitslice";
+export const SLICE_NAME = "cli";
 export const SLICE_REF = `${SLICE_ACCOUNT}/${SLICE_NAME}`;
+export const LEGACY_SLICE_NAME = "gitslice";
 export const RELEASE_NOTES_SLICE_NAME = "web";
 export const RELEASE_NOTES_SLICE_REF = `${SLICE_ACCOUNT}/${RELEASE_NOTES_SLICE_NAME}`;
 export const RELEASE_NOTES_PATH = "/gitslice/web/src/routes/cliReleases.json";
@@ -228,7 +230,13 @@ export async function runAutoRelease(event, gs, deps = {}) {
   const tagsResp = await connectPost(fetchFn, token, "/gitslice.core.v1.SliceService/ListTags", {
     slice: { account: SLICE_ACCOUNT, slice: SLICE_NAME },
   });
-  const latest = findLatestReleaseTag(tagsResp.tags);
+  let latest = findLatestReleaseTag(tagsResp.tags);
+  if (!latest && LEGACY_SLICE_NAME && LEGACY_SLICE_NAME !== SLICE_NAME) {
+    const legacyTagsResp = await connectPost(fetchFn, token, "/gitslice.core.v1.SliceService/ListTags", {
+      slice: { account: SLICE_ACCOUNT, slice: LEGACY_SLICE_NAME },
+    });
+    latest = findLatestReleaseTag(legacyTagsResp.tags);
+  }
 
   const history = await mcpCall(fetchFn, token, 1, "history", {
     slice: SLICE_REF,
@@ -237,7 +245,7 @@ export async function runAutoRelease(event, gs, deps = {}) {
   const commits = Array.isArray(history.commits) ? history.commits : [];
   const headCommit = String(event?.commit?.id ?? commits[0]?.commit ?? "").trim();
   if (!headCommit) {
-    throw new Error("could not determine HEAD commit for gitslice/gitslice");
+    throw new Error(`could not determine HEAD commit for ${SLICE_REF}`);
   }
 
   if (latest && latest.commitId === headCommit) {
@@ -269,7 +277,7 @@ export async function runAutoRelease(event, gs, deps = {}) {
   });
 
   if (dryRun) {
-    console.log(`[dry-run] would create tag ${tag} at ${shortSha(headCommit)} with ${entry.items.length} release note item(s)`);
+    console.log(`[dry-run] would create tag ${tag} on ${SLICE_REF} at ${shortSha(headCommit)} with ${entry.items.length} release note item(s)`);
     return { action: "dry_run", tag, entry };
   }
 
@@ -279,7 +287,7 @@ export async function runAutoRelease(event, gs, deps = {}) {
     commitId: headCommit,
     message: buildTagMessage(entry),
   });
-  console.log(`created tag ${tag} at ${shortSha(headCommit)} (triggers src/release)`);
+  console.log(`created tag ${tag} on ${SLICE_REF} at ${shortSha(headCommit)} (triggers src/release)`);
   if (typeof gs.setOutput === "function") {
     await gs.setOutput("tag", tag);
   }
@@ -297,6 +305,7 @@ export async function runAutoRelease(event, gs, deps = {}) {
   const description = [
     `Automated CLI release notes update for \`gs ${tag}\`.`,
     "",
+    `- Slice releases: https://gitslice.io/slices/${SLICE_ACCOUNT}/${SLICE_NAME}/releases`,
     `- Release page: https://gitslice.io/releases/tag/${tag}`,
     `- Commit: \`${shortSha(headCommit)}\``,
     "",
