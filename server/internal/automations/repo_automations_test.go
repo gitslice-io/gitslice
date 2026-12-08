@@ -82,11 +82,7 @@ func TestRepositoryDeployRunbooksMatchOpsBuild(t *testing.T) {
 				continue
 			}
 			runbooks++
-			if name == "release" {
-				if !slices.Equal(a.On, []string{EventTagCreated}) {
-					t.Errorf("%s: on = %v, want [tag.created] only", name, a.On)
-				}
-			} else if name == "deploy-dispatcher-images" {
+			if name == "deploy-dispatcher-images" {
 				if !slices.Equal(a.On, []string{EventPush, EventManual}) || len(a.Paths) == 0 {
 					t.Errorf("%s: on = %v paths = %v, want [push manual] with paths filter", name, a.On, a.Paths)
 				}

@@ -122,24 +122,28 @@ dependencies (see `deploy/AGENTS.md` and `deploy/README.md`):
   and single-host or split-host Ingress parity (enforced by
   `TestSelfHostedDeployRoutingConfigs`).
 
-## Releases & R2 Hosting
+## Native CLI Releases
 
-CLI releases are built directly from Gitslice tags and served from Cloudflare
-R2:
+CLI releases are built directly on Gitslice from `gitslice:cli` tags and served
+through Gitslice's native `ReleaseService` (with transparent R2 fallback for
+historical pre-`v0.4.47` releases):
 
-1. **Tag natively:** `gs tag create vX.Y.Z --slice gitslice/gitslice -m "..."`.
-2. **Automated build (`release` / `publish-releases`):**
-   - `tag.created` triggers `release` in `.gitslice/automations.yaml` (sharing
-     `concurrency_group: releases` with manual `publish-releases`).
-   - `.gitslice/ops/runbook.js` invokes `gs-ops-webhook`
-     (`ops/automation/cloudbuild.yaml`), which runs `ops/release/cloudbuild.yaml`
-     (`ops/release/build.sh`), builds cross-platform archives + `checksums.txt`,
-     verifies the `linux/amd64` binary version, and uploads to R2 under
-     `releases/<tag>/` and `releases/latest.json`.
-3. **Serving (`web/src/lib/releases.ts`):** The web Worker's `RELEASES` R2
-   binding serves `/releases/latest`, `/releases/download/<tag>/<asset>`, and
-   `/releases/latest/download/<asset>`. `install.sh` and `gs upgrade` download
-   directly from `gitslice.io`, with `go install` fallback.
+1. **Tag natively:** `auto-release-cli` (or `gs tag create vX.Y.Z --slice gitslice/cli -m "..."`) creates a `vX.Y.Z` tag on `gitslice:cli`.
+2. **Automated build (`src/release`):**
+   - `tag.created` (or a manual run with `tag=vX.Y.Z`) triggers `release` in
+     `.gitslice/automations.yaml` on `@gitslice/prod-vm-runners`
+     (`concurrency_group: releases`).
+   - Cross-compiles all 6 OS/arch targets from `./cli` (`./cmd/gs`), smoke-tests
+     `gs_linux_amd64`, fetches `install.sh`, computes `checksums.txt`, creates
+     or reuses the release on `gitslice:cli` via `ReleaseService/CreateRelease`,
+     and uploads all assets via `PUT /v1/releases/{id}/assets/{name}` (uploading
+     `checksums.txt` last for atomic `/releases/latest` visibility).
+3. **Serving (`web/src/server/releases.ts`):** `gitslice.io/releases/latest`,
+   `/releases/tag/<tag>`, `/releases/download/<tag>/<asset>`, and
+   `/releases/latest/download/<asset>` serve directly from `gitslice:cli`'s
+   `ReleaseService`, falling back to the `RELEASES` R2 bucket for pre-migration
+   tags. `install.sh` and `gs upgrade` download directly from `gitslice.io`,
+   with `go install` fallback.
 
 ## Go Vanity Imports
 

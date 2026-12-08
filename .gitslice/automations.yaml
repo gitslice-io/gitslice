@@ -500,7 +500,7 @@ automations:
           "$STAGE/releasehelper" publish "https://api.gitslice.io" "$TAG" "$COMMIT" "$STAGE/message" "$OUT"
 
   auto-release-cli:
-    description: Automatically tag a new gs CLI patch release (vX.Y.Z) on gitslice:cli with a 6-hour cooldown after CLI landings and open a release-notes changeset via MCP
+    description: Automatically tag a new gs CLI patch release (vX.Y.Z) on gitslice:cli with a 6-hour cooldown after CLI landings (triggering src/release)
     on: [push, manual]
     paths:
       - cmd/gs/**

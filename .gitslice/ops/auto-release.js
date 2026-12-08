@@ -1,26 +1,18 @@
 // Cloudflare Worker automation for auto-release-cli (.gitslice/automations.yaml).
 //
 // On push events touching CLI code paths, enforces a 6-hour cooldown since the
-// latest vX.Y.Z tag (bypassed on manual runs), cuts the next patch tag on
-// gitslice:cli via SliceService/CreateTag (which triggers src/release to build
-// & publish directly to gitslice:cli Releases), and opens a release-notes
-// changeset for /gitslice/web/src/routes/cliReleases.json on gitslice/web via
-// Gitslice's hosted Streamable HTTP MCP endpoint (/mcp).
+// latest vX.Y.Z tag on gitslice:cli (bypassed on manual runs) and cuts the next
+// patch tag via SliceService/CreateTag, which triggers src/release to cross-compile
+// gs and publish the release notes and assets directly to gitslice:cli Releases.
 
 export const API_BASE = "https://api.gitslice.io";
 export const SLICE_ACCOUNT = "gitslice";
 export const SLICE_NAME = "cli";
 export const SLICE_REF = `${SLICE_ACCOUNT}/${SLICE_NAME}`;
-export const LEGACY_SLICE_NAME = "gitslice";
-export const RELEASE_NOTES_SLICE_NAME = "web";
-export const RELEASE_NOTES_SLICE_REF = `${SLICE_ACCOUNT}/${RELEASE_NOTES_SLICE_NAME}`;
-export const RELEASE_NOTES_PATH = "/gitslice/web/src/routes/cliReleases.json";
 export const COOLDOWN_MS = 6 * 60 * 60 * 1000;
-export const MAX_RELEASE_ENTRIES = 50;
 export const MAX_COMMIT_ITEMS = 25;
 
 const SEMVER_RE = /^v(\d+)\.(\d+)\.(\d+)$/;
-const RELEASE_NOTES_TITLE_RE = /^release: publish CLI v\d+\.\d+\.\d+ notes/;
 
 export function parseSemver(name) {
   if (typeof name !== "string") return null;
@@ -101,7 +93,7 @@ export function buildReleaseEntry({ tag, headCommit, commits, previousTag, nowDa
       break;
     }
     const subject = firstLine(c?.message);
-    if (!subject || RELEASE_NOTES_TITLE_RE.test(subject)) {
+    if (!subject) {
       continue;
     }
     items.push(`${subject} (${shortSha(sha)})`);
@@ -142,27 +134,6 @@ export function buildTagMessage(entry) {
   }
   const text = lines.join("\n").trim();
   return text.length > 1800 ? text.slice(0, 1797) + "..." : text;
-}
-
-export function mergeReleaseNotesJson(existingText, entry) {
-  let parsed = { releases: [] };
-  if (typeof existingText === "string" && existingText.trim()) {
-    const raw = JSON.parse(existingText);
-    if (raw && typeof raw === "object" && Array.isArray(raw.releases)) {
-      parsed = raw;
-    }
-  }
-  if (parsed.releases.some((r) => r && r.tag === entry.tag)) {
-    return { alreadyPresent: true, content: existingText };
-  }
-  const next = {
-    ...parsed,
-    releases: [entry, ...parsed.releases].slice(0, MAX_RELEASE_ENTRIES),
-  };
-  return {
-    alreadyPresent: false,
-    content: JSON.stringify(next, null, 2) + "\n",
-  };
 }
 
 async function connectPost(fetchFn, token, path, body) {
@@ -230,13 +201,7 @@ export async function runAutoRelease(event, gs, deps = {}) {
   const tagsResp = await connectPost(fetchFn, token, "/gitslice.core.v1.SliceService/ListTags", {
     slice: { account: SLICE_ACCOUNT, slice: SLICE_NAME },
   });
-  let latest = findLatestReleaseTag(tagsResp.tags);
-  if (!latest && LEGACY_SLICE_NAME && LEGACY_SLICE_NAME !== SLICE_NAME) {
-    const legacyTagsResp = await connectPost(fetchFn, token, "/gitslice.core.v1.SliceService/ListTags", {
-      slice: { account: SLICE_ACCOUNT, slice: LEGACY_SLICE_NAME },
-    });
-    latest = findLatestReleaseTag(legacyTagsResp.tags);
-  }
+  const latest = findLatestReleaseTag(tagsResp.tags);
 
   const history = await mcpCall(fetchFn, token, 1, "history", {
     slice: SLICE_REF,
@@ -291,51 +256,7 @@ export async function runAutoRelease(event, gs, deps = {}) {
   if (typeof gs.setOutput === "function") {
     await gs.setOutput("tag", tag);
   }
-
-  const currentFile = await mcpCall(fetchFn, token, 2, "read_file", {
-    slice: RELEASE_NOTES_SLICE_REF,
-    path: RELEASE_NOTES_PATH,
-  });
-  const merged = mergeReleaseNotesJson(currentFile.content ?? "", entry);
-  if (merged.alreadyPresent) {
-    console.log(`${RELEASE_NOTES_PATH} already contains ${tag}; skipping release-notes changeset`);
-    return { action: "tagged", tag, changeset: null };
-  }
-
-  const description = [
-    `Automated CLI release notes update for \`gs ${tag}\`.`,
-    "",
-    `- Slice releases: https://gitslice.io/slices/${SLICE_ACCOUNT}/${SLICE_NAME}/releases`,
-    `- Release page: https://gitslice.io/releases/tag/${tag}`,
-    `- Commit: \`${shortSha(headCommit)}\``,
-    "",
-    entry.summary,
-    "",
-    ...entry.items.map((item) => `- ${item}`),
-    "",
-    "Auto-submitted by `web/auto-submit-release-notes` once required CI checks pass.",
-  ].join("\n");
-
-  const cs = await mcpCall(fetchFn, token, 3, "create_changeset", {
-    slice: RELEASE_NOTES_SLICE_REF,
-    title: `release: publish CLI ${tag} notes`,
-    description,
-    submit: false,
-    edits: [
-      {
-        op: "write",
-        path: RELEASE_NOTES_PATH,
-        content: merged.content,
-      },
-    ],
-  });
-
-  const handle = String(cs.changeset ?? cs.changeset_id ?? "");
-  console.log(`opened release-notes changeset ${handle}${cs.url ? ` (${cs.url})` : ""}`);
-  if (typeof gs.setOutput === "function" && handle) {
-    await gs.setOutput("changeset", handle);
-  }
-  return { action: "released", tag, changeset: handle, url: cs.url ?? null };
+  return { action: "released", tag };
 }
 
 export default {
