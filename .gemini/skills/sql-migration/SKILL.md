@@ -1,1 +1,0 @@
-../../../.agents/skills/sql-migration/SKILL.md
