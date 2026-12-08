@@ -17,6 +17,7 @@ import (
 	"gitslice.io/gitslice/server/internal/gitimport"
 	"gitslice.io/gitslice/server/internal/searchshard"
 	"gitslice.io/gitslice/server/storage"
+	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -45,6 +46,8 @@ type RepositoryService struct {
 	importClones     *gitimport.CloneCache
 	// importFlights serializes imports of one source into one place.
 	importFlights gitimport.Flights
+	// blameFlight deduplicates concurrent identical BlameFile walks (e.g. hover prefetch + click).
+	blameFlight singleflight.Group
 	// lastBulkImportUnixNano records recent bulk import batch activity so
 	// background blame warming pauses until the import finishes.
 	lastBulkImportUnixNano atomic.Int64

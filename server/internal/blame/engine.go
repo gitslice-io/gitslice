@@ -17,7 +17,24 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-var asyncSnapshotPutSem = make(chan struct{}, 16)
+var (
+	asyncSnapshotPutSem = make(chan struct{}, 16)
+	globalBlameWalkSem  = make(chan struct{}, globalBlameWalkConcurrency)
+)
+
+const globalBlameWalkConcurrency = 8
+
+func acquireBlameWalkSlot(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case globalBlameWalkSem <- struct{}{}:
+		return func() { <-globalBlameWalkSem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 var (
 	// ErrTooLarge reports that a file version exceeds MaxBytes and cannot be blamed.
@@ -258,6 +275,11 @@ func (e *Engine) WalkWithState(ctx context.Context, st *WalkState) (Result, erro
 			return fast, nil
 		}
 	}
+	release, err := acquireBlameWalkSlot(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer release()
 	snapshotPaths := e.resolveSnapshotPaths(ctx, st.RefName, st.HeadPath, st.Filters)
 	w, adapter := e.newWalker(st.RefName, st.Filters, snapshotPaths)
 	var headFile vfsblame.FileVersion
@@ -364,22 +386,23 @@ func (e *Engine) resolveSnapshotPaths(ctx context.Context, refName, headPath str
 	if _, ok := e.Blames.(storage.PathBlameStore); !ok || headPath == "" {
 		return nil
 	}
-	// Only restrict snapshot queries to resolved entity paths when we have a
-	// complete entity filter (covering renames); otherwise fall back to fetching
-	// all snapshots for the page concurrently so pre-index renames still hit.
-	if len(filters.EntityRefs) == 0 || filters.IncludePrefixesWithEntities {
-		return nil
+	// Always restrict snapshot queries to at least headPath so a cold walk over
+	// large commits never hydrates every file's blame snapshot into memory.
+	// When history entity refs are present, include all historical paths for
+	// those entities so renamed files still hit older snapshots.
+	seen := map[string]struct{}{headPath: {}}
+	out := []string{headPath}
+	if len(filters.EntityRefs) == 0 {
+		return out
 	}
 	reader, ok := e.Repository.(storage.EntityFileChangeReader)
 	if !ok {
-		return nil
+		return out
 	}
 	entityPaths, err := reader.EntityPathsForEntities(ctx, refName, filters.EntityRefs)
 	if err != nil {
-		return nil
+		return out
 	}
-	seen := map[string]struct{}{headPath: {}}
-	out := []string{headPath}
 	for _, p := range entityPaths {
 		if p == "" {
 			continue

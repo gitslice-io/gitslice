@@ -7,12 +7,16 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/storage"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestDiffChangesetPathsAndCache(t *testing.T) {
@@ -417,4 +421,239 @@ func readTestObject(t *testing.T, store ObjectStore, key string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+type blockingBlobObjectStore struct {
+	ObjectStore
+	blobGets   atomic.Int64
+	active     atomic.Int64
+	maxActive  atomic.Int64
+	firstStart chan struct{}
+	once       sync.Once
+	release    chan struct{}
+}
+
+func (s *blockingBlobObjectStore) Get(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	if strings.HasPrefix(key, "blobs/") {
+		s.blobGets.Add(1)
+		cur := s.active.Add(1)
+		for {
+			prev := s.maxActive.Load()
+			if cur <= prev || s.maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer s.active.Add(-1)
+		if s.firstStart != nil {
+			s.once.Do(func() { close(s.firstStart) })
+		}
+		if s.release != nil {
+			select {
+			case <-s.release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+	}
+	return s.ObjectStore.Get(ctx, key, offset, length)
+}
+
+func TestDiffChangesetSingleflightAndCancellation(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
+	mem.PutSlice(sliceRef, []string{"/acme/payment"}, "private")
+
+	ref, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := handlers.Changeset.CreateChangeset(ctx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   ref.CommitId,
+		Title:          "singleflight diff test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobA, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{
+		Data:  []byte("hello\nworld\n"),
+		Slice: sliceRef,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps1, err := handlers.Changeset.UpdateChangeset(ctx, &corev1.UpdateChangesetRequest{
+		ChangesetId:  cs.Id,
+		BaseCommitId: ref.CommitId,
+		FileEdits: []*corev1.FileEdit{
+			{Op: "add", Path: "/acme/payment/a.txt", BlobId: blobA.BlobId, ContentHash: blobA.ContentHash, Mode: 0o100644},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify both full diff and statsOnly deduplicate concurrent cold callers and
+	// still unblock a canceled caller immediately without aborting the shared flight.
+	for _, statsOnly := range []bool{false, true} {
+		name := "full"
+		if statsOnly {
+			name = "stats"
+		}
+		t.Run(name, func(t *testing.T) {
+			gate := &blockingBlobObjectStore{
+				ObjectStore: mem.Objects,
+				firstStart:  make(chan struct{}),
+				release:     make(chan struct{}),
+			}
+			handlers.Changeset.ObjectStore = gate
+			t.Cleanup(func() { handlers.Changeset.ObjectStore = mem.Objects })
+
+			req := &corev1.DiffChangesetRequest{
+				ChangesetId: cs.Id,
+				Patchset:    ps1.Id,
+				StatsOnly:   statsOnly,
+			}
+
+			// Start primary caller + a second caller that cancels early + a third caller that waits.
+			var wg sync.WaitGroup
+			resps := make([]*corev1.DiffChangesetResponse, 2)
+			errs := make([]error, 2)
+			wg.Add(2)
+			for i := 0; i < 2; i++ {
+				i := i
+				go func() {
+					defer wg.Done()
+					resps[i], errs[i] = handlers.Changeset.DiffChangeset(ctx, req)
+				}()
+			}
+
+			select {
+			case <-gate.firstStart:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for diff flight to start")
+			}
+
+			cancelCtx, cancel := context.WithCancel(ctx)
+			cancelDone := make(chan error, 1)
+			go func() {
+				_, err := handlers.Changeset.DiffChangeset(cancelCtx, req)
+				cancelDone <- err
+			}()
+			time.Sleep(20 * time.Millisecond)
+			cancel()
+			select {
+			case err := <-cancelDone:
+				if status.Code(err) != codes.Canceled {
+					t.Fatalf("canceled caller err = %v, want codes.Canceled", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("canceled caller did not return promptly")
+			}
+
+			close(gate.release)
+			wg.Wait()
+			for i := range errs {
+				if errs[i] != nil {
+					t.Fatalf("caller %d err = %v", i, errs[i])
+				}
+			}
+			if statsOnly {
+				if len(resps[0].FileStats) != 1 || len(resps[1].FileStats) != 1 {
+					t.Fatalf("expected 1 file stat for both callers, got %d and %d", len(resps[0].FileStats), len(resps[1].FileStats))
+				}
+			} else if resps[0].Diff == "" || resps[0].Diff != resps[1].Diff {
+				t.Fatalf("expected matching non-empty diffs, got %q vs %q", resps[0].Diff, resps[1].Diff)
+			}
+			if got := gate.blobGets.Load(); got != 1 {
+				t.Fatalf("blobGets = %d, want 1 (singleflight dedup)", got)
+			}
+		})
+	}
+}
+
+func TestDiffChangesetGlobalConcurrencyBound(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
+	mem.PutSlice(sliceRef, []string{"/acme/payment"}, "private")
+
+	ref, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := handlers.Changeset.CreateChangeset(ctx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   ref.CommitId,
+		Title:          "global concurrency test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fileCount = 40
+	edits := make([]*corev1.FileEdit, 0, fileCount)
+	paths := make([]string, 0, fileCount)
+	for i := 0; i < fileCount; i++ {
+		p := fmt.Sprintf("/acme/payment/file_%03d.txt", i)
+		blob, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{
+			Data:  []byte(fmt.Sprintf("line %d\n", i)),
+			Slice: sliceRef,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		edits = append(edits, &corev1.FileEdit{
+			Op:          "add",
+			Path:        p,
+			BlobId:      blob.BlobId,
+			ContentHash: blob.ContentHash,
+			Mode:        0o100644,
+		})
+		paths = append(paths, p)
+	}
+	ps1, err := handlers.Changeset.UpdateChangeset(ctx, &corev1.UpdateChangesetRequest{
+		ChangesetId:  cs.Id,
+		BaseCommitId: ref.CommitId,
+		FileEdits:    edits,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	probe := &blockingBlobObjectStore{
+		ObjectStore: mem.Objects,
+	}
+	handlers.Changeset.ObjectStore = probe
+	t.Cleanup(func() { handlers.Changeset.ObjectStore = mem.Objects })
+
+	// Launch 4 concurrent path-filtered DiffChangeset RPCs (bypassing singleflight)
+	// so total in-flight file diffs would exceed globalDiffFileConcurrency without the global semaphore.
+	var wg sync.WaitGroup
+	errCh := make(chan error, 4)
+	for g := 0; g < 4; g++ {
+		g := g
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := handlers.Changeset.DiffChangeset(ctx, &corev1.DiffChangesetRequest{
+				ChangesetId: cs.Id,
+				Patchset:    ps1.Id,
+				Paths:       paths[g*10 : (g+1)*10],
+			})
+			errCh <- err
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("DiffChangeset: %v", err)
+		}
+	}
+	if peak := probe.maxActive.Load(); peak > globalDiffFileConcurrency {
+		t.Fatalf("peak concurrent blob reads across RPCs = %d, want <= %d", peak, globalDiffFileConcurrency)
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -147,6 +148,136 @@ func (s *ChangesetStore) Get(ctx context.Context, changesetID string) (*corev1.C
 		return nil, ErrNotFound
 	}
 	return items[0], nil
+}
+
+// GetForDiff loads a changeset for DiffChangeset while hydrating offloaded
+// object-store patchset payloads only for the patchsets needed by fromSelector
+// and toSelector (skipping approvals, conversation summaries, and unrelated
+// patchsets).
+func (s *ChangesetStore) GetForDiff(ctx context.Context, changesetID, fromSelector, toSelector string) (*corev1.Changeset, error) {
+	changesetID, err := s.resolveChangesetSelector(ctx, changesetID)
+	if err != nil {
+		return nil, err
+	}
+	d := dialectForDB(s.db)
+	row := s.db.QueryRowContext(ctx, `
+		select `+changesetRowColumnsFor(d)+`, null
+		from changesets c
+		left join pending_publish p on p.changeset_id = c.id and p.status <> 'failed'
+		where c.id = $1
+	`, changesetID)
+	cs, _, _, err := scanChangesetRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if isMySQLDialect(d) {
+		collabsByCS, err := s.listCollaboratorsForChangesets(ctx, []string{cs.Id})
+		if err != nil {
+			return nil, err
+		}
+		if collabs := collabsByCS[cs.Id]; len(collabs) > 0 {
+			cs.Collaborators = collabs
+		}
+	}
+	if cs.CurrentPatchsetNumber > 0 || cs.CurrentPatchsetId != "" {
+		scanned, err := s.scanPatchsetsForChangeset(ctx, cs.Id)
+		if err != nil {
+			return nil, err
+		}
+		hydrateIdx := selectDiffPatchsetIndexes(cs, scanned, fromSelector, toSelector)
+		cs.Patchsets = make([]*corev1.Patchset, len(scanned))
+		for i, item := range scanned {
+			if _, needed := hydrateIdx[i]; needed {
+				if err := hydratePatchsetPayloadForDiff(ctx, s.objects, item.patchset, item.payloadKey); err != nil {
+					return nil, err
+				}
+			} else {
+				// Drop non-diff SQL JSONB slices on unselected patchsets too.
+				item.patchset.Coverage = nil
+				item.patchset.PathBases = nil
+				item.patchset.ReadSet = nil
+				item.patchset.WriteSet = nil
+				item.patchset.Conflicts = nil
+			}
+			cs.Patchsets[i] = item.patchset
+		}
+	}
+	storage.PopulateChangesetHandles(cs)
+	if current := currentPatchset(cs); current != nil {
+		cs.SubmitRequirements = current.SubmitRequirements
+	} else {
+		cs.SubmitRequirements = &corev1.SubmitRequirements{}
+	}
+	return cs, nil
+}
+
+func selectDiffPatchsetIndexes(cs *corev1.Changeset, scanned []scannedPatchset, fromSelector, toSelector string) map[int]struct{} {
+	needed := map[int]struct{}{}
+	if len(scanned) == 0 {
+		return needed
+	}
+	matchSelector := func(raw string) (idx int, useBase bool, ok bool) {
+		trimmed := strings.TrimSpace(raw)
+		if strings.HasPrefix(trimmed, "base:") {
+			useBase = true
+			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "base:"))
+			if trimmed == "" {
+				return -1, true, false
+			}
+		}
+		if trimmed == "" {
+			if cs.CurrentPatchsetId == "" {
+				return len(scanned) - 1, useBase, true
+			}
+			trimmed = cs.CurrentPatchsetId
+		}
+		if n, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+			for i, item := range scanned {
+				if item.patchset.Number == n {
+					return i, useBase, true
+				}
+			}
+			return -1, useBase, false
+		}
+		if dot := strings.LastIndex(trimmed, "."); dot > 0 && dot < len(trimmed)-1 {
+			if n, err := strconv.ParseInt(trimmed[dot+1:], 10, 64); err == nil && n > 0 {
+				for i, item := range scanned {
+					if item.patchset.Number == n {
+						return i, useBase, true
+					}
+				}
+			}
+		}
+		for i, item := range scanned {
+			if item.patchset.Id == trimmed {
+				return i, useBase, true
+			}
+		}
+		return -1, useBase, false
+	}
+
+	toIdx, toUseBase, toOK := matchSelector(toSelector)
+	if toOK {
+		needed[toIdx] = struct{}{}
+	}
+	if strings.TrimSpace(fromSelector) != "" {
+		if fromIdx, _, fromOK := matchSelector(fromSelector); fromOK {
+			needed[fromIdx] = struct{}{}
+		}
+	} else if toOK && toUseBase {
+		// Mirror firstChangesetPatchset(cs) when diffing base:<to> without explicit from.
+		firstIdx := 0
+		for i := 1; i < len(scanned); i++ {
+			if scanned[i].patchset.Number < scanned[firstIdx].patchset.Number {
+				firstIdx = i
+			}
+		}
+		needed[firstIdx] = struct{}{}
+	}
+	return needed
 }
 
 // changesetRowColumnsFor returns a changeset's own fields, read with the

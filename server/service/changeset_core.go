@@ -11,6 +11,7 @@ import (
 	"gitslice.io/gitslice/server/gitmirror"
 	"gitslice.io/gitslice/server/internal/analytics"
 	"gitslice.io/gitslice/server/storage"
+	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -35,6 +36,7 @@ type changesetCore struct {
 	blobService     *BlobService
 	gitMirrorRunner *gitmirror.Runner
 	mergeLocks      keylock.Locker
+	diffFlight      singleflight.Group
 	Leases          storage.LeaseCoordinator
 	NodeID          string
 }

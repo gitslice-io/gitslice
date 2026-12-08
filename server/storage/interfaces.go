@@ -102,6 +102,14 @@ type ChangesetStore interface {
 	GetPatchsetConversationRecord(ctx context.Context, changesetID, patchsetID string) (*PatchsetConversationRecord, error)
 }
 
+// DiffChangesetLoader is optionally implemented by ChangesetStore backends to
+// load a changeset for DiffChangeset while hydrating offloaded patchset
+// payloads only for the selected diff endpoints (skipping approvals,
+// conversation summaries, and unrelated patchsets).
+type DiffChangesetLoader interface {
+	GetForDiff(ctx context.Context, changesetID, fromSelector, toSelector string) (*corev1.Changeset, error)
+}
+
 type DerivedIndexStore interface {
 	ProcessOutbox(ctx context.Context, limit int) (OutboxProcessResult, error)
 	OutboxDepth(ctx context.Context) (int, error)

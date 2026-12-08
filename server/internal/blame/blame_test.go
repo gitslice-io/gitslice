@@ -669,3 +669,66 @@ func TestWalkUsesEntityScopedQueriesPathFilteredSnapshotsAndAsyncPut(t *testing.
 		t.Fatalf("async saved snapshot = (%+v, %v), want owners [c1 c2]", saved, err)
 	}
 }
+
+func TestWalkNeverFallsBackToUnfilteredBlameSnapshots(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	filePath := "/acme/app/legacy.txt"
+	v1 := []byte("alpha\n")
+	v2 := []byte("alpha\nbeta\n")
+	h1 := objectid.RawContentHash(v1)
+	h2 := objectid.RawContentHash(v2)
+	mem.PutObject(objectstore.BlobKey(h1), v1)
+	mem.PutObject(objectstore.BlobKey(h2), v2)
+	makeEntry := func(data []byte, hash string) storage.FileEntry {
+		return storage.FileEntry{
+			Path:        filePath,
+			BlobID:      objectid.BlobID(data),
+			ContentHash: hash,
+			Mode:        0o100644,
+			Size:        int64(len(data)),
+		}
+	}
+	mem.PutCommitWithFiles("c1", []storage.FileEntry{makeEntry(v1, h1)}, nil)
+	mem.PutCommitWithFiles("c2", []storage.FileEntry{makeEntry(v2, h2)}, []string{"c1"})
+	c1, _ := mem.Repository.GetCommit(ctx, "c1")
+	c2, _ := mem.Repository.GetCommit(ctx, "c2")
+
+	repo := &trackingHistoryRepo{
+		RepositoryStore: mem.Repository,
+		commits:         []*corev1.Commit{c2, c1},
+	}
+	blames := &trackingBlameStore{PathBlameStore: mem.Blames}
+	eng := &Engine{
+		Repository: repo,
+		Blames:     blames,
+		Objects:    mem.Objects,
+	}
+	headEntry, found, err := eng.Entry(ctx, "c2", filePath)
+	if err != nil || !found {
+		t.Fatalf("Entry(c2) = (%v, %v, %v)", headEntry, found, err)
+	}
+
+	// Simulate pre-index / prefix-only filter (EntityRefs empty, IncludePrefixesWithEntities true).
+	res, err := eng.WalkWithState(ctx, &WalkState{
+		RefName: storage.DefaultTargetRef,
+		Filters: CommitFilters{
+			Prefixes:                    []string{filePath},
+			IncludePrefixesWithEntities: true,
+			Filtered:                    true,
+		},
+		HeadCommitID: "c2",
+		HeadPath:     filePath,
+		HeadEntry:    headEntry,
+	})
+	if err != nil {
+		t.Fatalf("WalkWithState: %v", err)
+	}
+	if fmt.Sprint(res.Owners) != "[c1 c2]" {
+		t.Fatalf("owners = %v, want [c1 c2]", res.Owners)
+	}
+	if blames.pathCalls.Load() == 0 || blames.unfilteredCalls.Load() != 0 {
+		t.Fatalf("expected BlameSnapshotsForPaths (>0) and unfiltered BlameSnapshots (0), got path=%d unfiltered=%d",
+			blames.pathCalls.Load(), blames.unfilteredCalls.Load())
+	}
+}

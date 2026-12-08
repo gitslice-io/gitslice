@@ -8,11 +8,13 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"gitslice.io/gitslice/core/diffutil"
 	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/storage"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc/codes"
@@ -20,10 +22,11 @@ import (
 )
 
 const (
-	maxDiffFileBytes       = 4 << 20
-	diffBinarySniffBytes   = 8 << 10
-	maxDiffOutputBytes     = 16 << 20
-	diffBaseSelectorPrefix = "base:"
+	maxDiffFileBytes        = 4 << 20
+	diffBinarySniffBytes    = 8 << 10
+	maxDiffOutputBytes      = 16 << 20
+	diffBaseSelectorPrefix  = "base:"
+	diffSingleflightTimeout = 2 * time.Minute
 )
 
 // diffEndpoint identifies one side of a changeset diff: either a patchset's
@@ -79,15 +82,64 @@ func diffEndpointID(ep diffEndpoint) string {
 
 func (s *ChangesetService) DiffChangeset(ctx context.Context, req *corev1.DiffChangesetRequest) (*corev1.DiffChangesetResponse, error) {
 	subjectID := optionalSubject(ctx)
-	cs, err := s.getAuthorizedChangeset(ctx, subjectID, req.ChangesetId)
-	if err != nil {
-		return nil, err
-	}
 	toSelector := req.Patchset
 	if toSelector == "" {
 		toSelector = req.ToPatchset
 	}
+	cs, err := s.getChangesetForDiff(ctx, subjectID, req.ChangesetId, req.FromPatchset, toSelector)
+	if err != nil {
+		return nil, err
+	}
 	return s.diffLoadedChangeset(ctx, cs, req.FromPatchset, toSelector, req.Paths, "", maxDiffOutputBytes, req.StatsOnly)
+}
+
+func (s *ChangesetService) getChangesetForDiff(ctx context.Context, subjectID, changesetID, fromSelector, toSelector string) (*corev1.Changeset, error) {
+	var (
+		cs  *corev1.Changeset
+		err error
+	)
+	if loader, ok := s.Changesets.(storage.DiffChangesetLoader); ok {
+		cs, err = loader.GetForDiff(ctx, changesetID, fromSelector, toSelector)
+	} else {
+		cs, err = s.Changesets.Get(ctx, changesetID)
+	}
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	authorized, _, err := s.authorizeChangesetWithSliceForAction(ctx, subjectID, cs, authz.ActionRead)
+	return authorized, err
+}
+
+func acquireDiffSlot(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, grpcError(err)
+	}
+	select {
+	case globalDiffFileSem <- struct{}{}:
+		return func() { <-globalDiffFileSem }, nil
+	case <-ctx.Done():
+		return nil, grpcError(ctx.Err())
+	}
+}
+
+func (s *ChangesetService) doDiffSingleflight(ctx context.Context, key string, fn func(context.Context) (any, error)) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, grpcError(err)
+	}
+	if key == "" || s == nil || s.changesetCore == nil {
+		return fn(ctx)
+	}
+	ch := s.diffFlight.DoChan(key, func() (any, error) {
+		bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), diffSingleflightTimeout)
+		defer cancel()
+		return fn(bgCtx)
+	})
+	select {
+	case <-ctx.Done():
+		return nil, grpcError(ctx.Err())
+	case res := <-ch:
+		return res.Val, res.Err
+	}
 }
 
 func (s *ChangesetService) diffLoadedChangeset(
@@ -170,88 +222,117 @@ func (s *ChangesetService) diffLoadedChangeset(
 
 	if statsOnly {
 		fullStats := len(requestedPaths) == 0 && accountRoot == ""
-		statsKey := ""
-		if fullStats {
-			statsKey = diffStatsCacheKey(cs.Id, fromID, toID)
-			if stats, ok := s.readDiffStatsCache(ctx, statsKey); ok {
-				response.FileStats = stats
-				return response, nil
+		computeStats := func(runCtx context.Context) ([]*corev1.DiffFileStat, error) {
+			stats := make([]*corev1.DiffFileStat, len(diffPaths))
+			group, groupCtx := errgroup.WithContext(runCtx)
+			group.SetLimit(diffFileConcurrency)
+			for i, p := range diffPaths {
+				i, p := i, p
+				group.Go(func() error {
+					stat, err := s.diffSinglePathStat(groupCtx, fromEndpoint, toEndpoint, fromEdits, toEdits, p)
+					if err != nil {
+						return err
+					}
+					stats[i] = stat
+					return nil
+				})
 			}
+			if err := group.Wait(); err != nil {
+				return nil, err
+			}
+			return stats, nil
 		}
-		stats := make([]*corev1.DiffFileStat, len(diffPaths))
-		group, groupCtx := errgroup.WithContext(ctx)
-		group.SetLimit(diffFileConcurrency)
-		for i, p := range diffPaths {
-			i, p := i, p
-			group.Go(func() error {
-				stat, err := s.diffSinglePathStat(groupCtx, fromEndpoint, toEndpoint, fromEdits, toEdits, p)
-				if err != nil {
-					return err
+		if fullStats {
+			statsKey := diffStatsCacheKey(cs.Id, fromID, toID)
+			val, err := s.doDiffSingleflight(ctx, "stats:"+statsKey, func(flightCtx context.Context) (any, error) {
+				if stats, ok := s.readDiffStatsCache(flightCtx, statsKey); ok {
+					return stats, nil
 				}
-				stats[i] = stat
-				return nil
+				stats, err := computeStats(flightCtx)
+				if err != nil {
+					return nil, err
+				}
+				s.writeDiffStatsCache(flightCtx, statsKey, stats)
+				return stats, nil
 			})
+			if err != nil {
+				return nil, err
+			}
+			response.FileStats = val.([]*corev1.DiffFileStat)
+			return response, nil
 		}
-		if err := group.Wait(); err != nil {
+		stats, err := computeStats(ctx)
+		if err != nil {
 			return nil, err
 		}
 		response.FileStats = stats
-		if fullStats {
-			s.writeDiffStatsCache(ctx, statsKey, stats)
-		}
 		return response, nil
 	}
 
 	fullDiff := len(requestedPaths) == 0 && accountRoot == "" && maxOutputBytes == maxDiffOutputBytes
-	cacheKey := ""
-	if fullDiff {
-		cacheKey = diffCacheKey(cs.Id, fromID, toID)
-		if diff, ok := s.readDiffCache(ctx, cacheKey); ok {
-			response.Diff = diff
-			return response, nil
-		}
-	}
-
-	var out strings.Builder
-	truncated := false
-	for start := 0; start < len(diffPaths) && !truncated; start += diffFileConcurrency {
-		end := min(start+diffFileConcurrency, len(diffPaths))
-		batchPaths := diffPaths[start:end]
-		chunks := make([]string, len(batchPaths))
-		group, groupCtx := errgroup.WithContext(ctx)
-		group.SetLimit(diffFileConcurrency)
-		for i, p := range batchPaths {
-			i, p := i, p
-			group.Go(func() error {
-				chunk, err := s.diffSinglePath(groupCtx, fromEndpoint, toEndpoint, fromEdits, toEdits, p)
-				if err != nil {
-					return err
+	computeDiff := func(runCtx context.Context) (string, error) {
+		var out strings.Builder
+		truncated := false
+		for start := 0; start < len(diffPaths) && !truncated; start += diffFileConcurrency {
+			end := min(start+diffFileConcurrency, len(diffPaths))
+			batchPaths := diffPaths[start:end]
+			chunks := make([]string, len(batchPaths))
+			group, groupCtx := errgroup.WithContext(runCtx)
+			group.SetLimit(diffFileConcurrency)
+			for i, p := range batchPaths {
+				i, p := i, p
+				group.Go(func() error {
+					chunk, err := s.diffSinglePath(groupCtx, fromEndpoint, toEndpoint, fromEdits, toEdits, p)
+					if err != nil {
+						return err
+					}
+					chunks[i] = chunk
+					return nil
+				})
+			}
+			if err := group.Wait(); err != nil {
+				return "", err
+			}
+			for _, chunk := range chunks {
+				if chunk == "" {
+					continue
 				}
-				chunks[i] = chunk
-				return nil
-			})
+				if out.Len()+len(chunk) > maxOutputBytes {
+					truncated = true
+					break
+				}
+				out.WriteString(chunk)
+			}
 		}
-		if err := group.Wait(); err != nil {
+		if truncated {
+			out.WriteString("# diff output truncated: exceeds total diff size limit\n")
+		}
+		return out.String(), nil
+	}
+	if fullDiff {
+		cacheKey := diffCacheKey(cs.Id, fromID, toID)
+		val, err := s.doDiffSingleflight(ctx, "diff:"+cacheKey, func(flightCtx context.Context) (any, error) {
+			if diff, ok := s.readDiffCache(flightCtx, cacheKey); ok {
+				return diff, nil
+			}
+			diffText, err := computeDiff(flightCtx)
+			if err != nil {
+				return "", err
+			}
+			s.writeDiffCache(flightCtx, cacheKey, diffText)
+			return diffText, nil
+		})
+		if err != nil {
 			return nil, err
 		}
-		for _, chunk := range chunks {
-			if chunk == "" {
-				continue
-			}
-			if out.Len()+len(chunk) > maxOutputBytes {
-				truncated = true
-				break
-			}
-			out.WriteString(chunk)
-		}
+		response.Diff = val.(string)
+		return response, nil
 	}
-	if truncated {
-		out.WriteString("# diff output truncated: exceeds total diff size limit\n")
+	diffText, err := computeDiff(ctx)
+	if err != nil {
+		return nil, err
 	}
-	response.Diff = out.String()
-	if fullDiff {
-		s.writeDiffCache(ctx, cacheKey, response.Diff)
-	}
+	response.Diff = diffText
 	return response, nil
 }
 
@@ -330,6 +411,11 @@ func (s *ChangesetService) diffSinglePath(
 	fromEdits, toEdits map[string][]*corev1.FileEdit,
 	p string,
 ) (string, error) {
+	release, err := acquireDiffSlot(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	oldSide, newSide, err := s.diffPathSides(ctx, from, to, fromEdits, toEdits, p)
 	if err != nil {
 		return "", err
@@ -371,6 +457,11 @@ func (s *ChangesetService) diffSinglePathStat(
 	fromEdits, toEdits map[string][]*corev1.FileEdit,
 	p string,
 ) (*corev1.DiffFileStat, error) {
+	release, err := acquireDiffSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	oldSide, newSide, err := s.diffPathSides(ctx, from, to, fromEdits, toEdits, p)
 	if err != nil {
 		return nil, err

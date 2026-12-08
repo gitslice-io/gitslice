@@ -302,6 +302,40 @@ func hydratePatchsetPayload(ctx context.Context, objects objectstore.Store, ps *
 	return nil
 }
 
+// hydratePatchsetPayloadForDiff populates only the diff-relevant fields
+// (ChangedPaths and FileEdits) so large Coverage/PathBases/ReadSet/WriteSet
+// slices can be reclaimed immediately instead of staying live across a diff.
+func hydratePatchsetPayloadForDiff(ctx context.Context, objects objectstore.Store, ps *corev1.Patchset, payloadKey string) error {
+	if ps == nil || payloadKey == "" || payloadKey == storage.EmptyObjectKeySentinel {
+		return nil
+	}
+	if objects == nil {
+		return fmt.Errorf("patchset %s payload is offloaded (%s) but object store is not configured", ps.Id, payloadKey)
+	}
+	payload, err := storage.ReadArchivedPatchsetPayload(ctx, objects, payloadKey)
+	if err != nil {
+		return err
+	}
+	if payload == nil {
+		return nil
+	}
+	ps.ChangedPaths = payload.ChangedPaths
+	ps.FileEdits = payload.FileEdits
+	return nil
+}
+
+func (s *ChangesetStore) scanPatchsetsForChangeset(ctx context.Context, changesetID string) ([]scannedPatchset, error) {
+	return querySlice(ctx, s.db, func(rows *sql.Rows) (scannedPatchset, error) {
+		ps, key, err := scanPatchset(rows)
+		return scannedPatchset{patchset: ps, payloadKey: key}, err
+	}, `
+		select `+patchsetSelectColumns+`
+		from patchsets
+		where changeset_id = $1
+		order by number
+	`, changesetID)
+}
+
 func (s *ChangesetStore) listPatchsetsForChangesets(ctx context.Context, changesetIDs []string) (map[string][]*corev1.Patchset, error) {
 	out := make(map[string][]*corev1.Patchset, len(changesetIDs))
 	if len(changesetIDs) == 0 {

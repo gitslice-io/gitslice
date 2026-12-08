@@ -28,7 +28,15 @@ type diffValidator struct {
 	Slices     storage.SliceStore
 }
 
-const diffFileConcurrency = 64
+const (
+	diffFileConcurrency       = 16
+	globalDiffFileConcurrency = 16
+)
+
+// globalDiffFileSem bounds concurrent file blob reads and line-diff DP tables
+// across all in-flight DiffChangeset RPCs on the server so parallel browser
+// requests cannot multiply live diff heap past GOMEMLIMIT / MemoryMax.
+var globalDiffFileSem = make(chan struct{}, globalDiffFileConcurrency)
 
 func (s *ChangesetService) CreateChangeset(ctx context.Context, req *corev1.CreateChangesetRequest) (*corev1.Changeset, error) {
 	subjectID, err := requireSubject(ctx)

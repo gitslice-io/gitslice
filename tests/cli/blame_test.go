@@ -98,9 +98,21 @@ func TestBlameFollowsLinesAndMoves(t *testing.T) {
 		}
 		return n
 	}
-	if n := countSnapshots(); n != 1 {
-		t.Fatalf("snapshots after the first blame = %d, want 1", n)
+	waitForSnapshots := func(want int, label string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			n := countSnapshots()
+			if n == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("snapshots %s = %d, want %d", label, n, want)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
 	}
+	waitForSnapshots(1, "after the first blame")
 	writeWorkspaceFile(t, workspace, "renamed.go", "package payment // moved\nconst A = 2\nconst B = 3\nconst C = 2\n")
 	land("change B")
 	perLineSummaries := func() []string {
@@ -134,9 +146,7 @@ func TestBlameFollowsLinesAndMoves(t *testing.T) {
 	if got := perLineSummaries(); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("blame from the snapshot: %q, want %q", got, want)
 	}
-	if n := countSnapshots(); n != 2 {
-		t.Fatalf("snapshots after the second blame = %d, want 2", n)
-	}
+	waitForSnapshots(2, "after the second blame")
 	// Without snapshots, the full walk gives the same answer.
 	if _, err := db.Exec(`delete from blame_snapshots`); err != nil {
 		t.Fatal(err)

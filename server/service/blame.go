@@ -44,6 +44,13 @@ func (s *RepositoryService) NewBlameWarmer(gate *activity.Gate) *blame.Warmer {
 	return blame.NewWarmer(s.blameEngine(), gate, s.bulkImportActive)
 }
 
+const blameSingleflightTimeout = 2 * time.Minute
+
+type blameFlightResult struct {
+	resp   *corev1.BlameFileResponse
+	walked *blame.Result
+}
+
 func (s *RepositoryService) BlameFile(ctx context.Context, req *corev1.BlameFileRequest) (*corev1.BlameFileResponse, error) {
 	trace := blame.NewTrace()
 	ctx = blame.WithTrace(ctx, trace)
@@ -69,23 +76,25 @@ func (s *RepositoryService) BlameFile(ctx context.Context, req *corev1.BlameFile
 	} else if err := s.ensureRepositoryPathRead(ctx, subjectID, p); err != nil {
 		return nil, err
 	}
-	pathAllowedCache := map[string]bool{p: true}
-	canReadPath := func(candidate string) bool {
-		canonical, err := repositoryReadPath(candidate)
-		if err != nil || canonical == "/" {
-			return false
-		}
-		if allowed, seen := pathAllowedCache[canonical]; seen {
+	makeCanReadPath := func(runCtx context.Context) func(string) bool {
+		pathAllowedCache := map[string]bool{p: true}
+		return func(candidate string) bool {
+			canonical, err := repositoryReadPath(candidate)
+			if err != nil || canonical == "/" {
+				return false
+			}
+			if allowed, seen := pathAllowedCache[canonical]; seen {
+				return allowed
+			}
+			allowed := false
+			if authorizedSlice != nil && ensureRepositoryPathInSlice(authorizedSlice, canonical) == nil {
+				allowed = true
+			} else if s.ensureRepositoryPathRead(runCtx, subjectID, canonical) == nil {
+				allowed = true
+			}
+			pathAllowedCache[canonical] = allowed
 			return allowed
 		}
-		allowed := false
-		if authorizedSlice != nil && ensureRepositoryPathInSlice(authorizedSlice, canonical) == nil {
-			allowed = true
-		} else if s.ensureRepositoryPathRead(ctx, subjectID, canonical) == nil {
-			allowed = true
-		}
-		pathAllowedCache[canonical] = allowed
-		return allowed
 	}
 	var (
 		refName string
@@ -137,64 +146,84 @@ func (s *RepositoryService) BlameFile(ctx context.Context, req *corev1.BlameFile
 	}
 	trace.Mark("head")
 
-	result, err := engine.Walk(ctx, refName, filters, head.CommitId, p, headEntry, canReadPath)
-	if err != nil {
-		return nil, blameError(err)
+	sliceKey := ""
+	if authorizedSlice != nil {
+		sliceKey = authorizedSlice.Id
 	}
-	walked = &result
-	trace.Mark("walk")
-
-	out := &corev1.BlameFileResponse{CommitId: head.CommitId, Path: p, LineCount: int32(len(result.Owners)), Truncated: result.Truncated}
-	var ids []string
-	named := map[string]bool{}
-	for start := 0; start < len(result.Owners); {
-		end := start
-		for end < len(result.Owners) && result.Owners[end] == result.Owners[start] {
-			end++
-		}
-		owner := result.Owners[start]
-		out.Ranges = append(out.Ranges, &corev1.BlameRange{StartLine: int32(start + 1), LineCount: int32(end - start), CommitId: owner})
-		if !named[owner] {
-			named[owner] = true
-			ids = append(ids, owner)
-		}
-		start = end
-	}
-	var missing []string
-	for _, id := range ids {
-		if result.Commits[id] == nil {
-			missing = append(missing, id)
-		}
-	}
-	if len(missing) > 0 {
-		read, err := s.Repository.GetCommits(ctx, missing)
+	flightKey := subjectID + "\x00" + sliceKey + "\x00" + refName + "\x00" + head.CommitId + "\x00" + p
+	ch := s.blameFlight.DoChan(flightKey, func() (any, error) {
+		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), blameSingleflightTimeout)
+		defer cancel()
+		canReadPath := makeCanReadPath(flightCtx)
+		result, err := engine.Walk(flightCtx, refName, filters, head.CommitId, p, headEntry, canReadPath)
 		if err != nil {
+			return nil, blameError(err)
+		}
+		trace.Mark("walk")
+
+		out := &corev1.BlameFileResponse{CommitId: head.CommitId, Path: p, LineCount: int32(len(result.Owners)), Truncated: result.Truncated}
+		var ids []string
+		named := map[string]bool{}
+		for start := 0; start < len(result.Owners); {
+			end := start
+			for end < len(result.Owners) && result.Owners[end] == result.Owners[start] {
+				end++
+			}
+			owner := result.Owners[start]
+			out.Ranges = append(out.Ranges, &corev1.BlameRange{StartLine: int32(start + 1), LineCount: int32(end - start), CommitId: owner})
+			if !named[owner] {
+				named[owner] = true
+				ids = append(ids, owner)
+			}
+			start = end
+		}
+		var missing []string
+		for _, id := range ids {
+			if result.Commits[id] == nil {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) > 0 {
+			read, err := s.Repository.GetCommits(flightCtx, missing)
+			if err != nil {
+				return nil, grpcError(err)
+			}
+			for _, id := range missing {
+				if read[id] == nil {
+					return nil, grpcError(storage.ErrNotFound)
+				}
+				result.Commits[id] = read[id]
+			}
+		}
+		for _, id := range ids {
+			cloned := proto.Clone(result.Commits[id]).(*corev1.Commit)
+			filtered := cloned.ChangedPaths[:0]
+			for _, changed := range cloned.ChangedPaths {
+				if canReadPath(changed) {
+					filtered = append(filtered, changed)
+				}
+			}
+			cloned.ChangedPaths = filtered
+			out.Commits = append(out.Commits, cloned)
+		}
+		trace.Mark("commits")
+		if err := s.resolveCommitAuthors(flightCtx, out.Commits...); err != nil {
 			return nil, grpcError(err)
 		}
-		for _, id := range missing {
-			if read[id] == nil {
-				return nil, grpcError(storage.ErrNotFound)
-			}
-			result.Commits[id] = read[id]
+		trace.Mark("authors")
+		return &blameFlightResult{resp: out, walked: &result}, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, grpcError(ctx.Err())
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
 		}
+		fr := res.Val.(*blameFlightResult)
+		walked = fr.walked
+		return proto.Clone(fr.resp).(*corev1.BlameFileResponse), nil
 	}
-	for _, id := range ids {
-		cloned := proto.Clone(result.Commits[id]).(*corev1.Commit)
-		filtered := cloned.ChangedPaths[:0]
-		for _, changed := range cloned.ChangedPaths {
-			if canReadPath(changed) {
-				filtered = append(filtered, changed)
-			}
-		}
-		cloned.ChangedPaths = filtered
-		out.Commits = append(out.Commits, cloned)
-	}
-	trace.Mark("commits")
-	if err := s.resolveCommitAuthors(ctx, out.Commits...); err != nil {
-		return nil, grpcError(err)
-	}
-	trace.Mark("authors")
-	return out, nil
 }
 
 func blameError(err error) error {
