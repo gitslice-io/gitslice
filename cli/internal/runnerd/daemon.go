@@ -11,7 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gitslice.io/gitslice/cli/internal/checkexec"
 	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/contracts/checks"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -155,12 +157,14 @@ type Daemon struct {
 
 	// EventsSocket, when non-empty on Unix, exposes a local user-private Unix
 	// domain socket so local CLI watchers can reuse this daemon's live
-	// RunnerService.Connect stream for push notifications (design/44).
-	EventsSocket string
-	eventRelay   *eventRelayHub
-	subSyncMu    sync.Mutex
-	wakeStandby  chan struct{}
-	connectedCh  chan struct{} // closed whenever SendQueue becomes non-nil; recreated under mu
+	// RunnerService.Connect stream for push notifications (design/44) and `gs ci`
+	// can delegate local containerized checks through the runner's CheckSlots.
+	EventsSocket     string
+	LocalCheckRunner func(ctx context.Context, workspaceRoot string, spec checks.CheckSpec) (checkexec.Result, error)
+	eventRelay       *eventRelayHub
+	subSyncMu        sync.Mutex
+	wakeStandby      chan struct{}
+	connectedCh      chan struct{} // closed whenever SendQueue becomes non-nil; recreated under mu
 
 	// AutoUpgrade, when configured and enabled, checks for newer gs releases
 	// while the runner is idle, installs atomically, and returns

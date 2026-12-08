@@ -206,7 +206,7 @@ func ResolveBundledCheckRuns(
 	if len(includedPaths) == 0 {
 		includedPaths = []string{"/"}
 	}
-	results, err := runWorkspaceChecks(ctx, root, includedPaths, changedPaths)
+	results, err := runWorkspaceChecks(ctx, app, root, ws, includedPaths, changedPaths)
 	if err != nil {
 		return nil, err
 	}

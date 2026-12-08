@@ -398,12 +398,30 @@ func (d *Daemon) tryAttachSubscriber(req LocalEventSubscribeRequest) (*localEven
 func (d *Daemon) serveLocalEventConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	limited := bufio.NewReader(io.LimitReader(conn, eventsSocketMaxHandshake))
+	limited := bufio.NewReader(io.LimitReader(conn, localCheckMaxRequestBytes))
 	line, err := limited.ReadBytes('\n')
 	if err != nil {
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
+
+	var opEnvelope struct {
+		Op string `json:"op"`
+	}
+	if err := json.Unmarshal(line, &opEnvelope); err != nil {
+		writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: "invalid_request"})
+		return
+	}
+	switch strings.TrimSpace(opEnvelope.Op) {
+	case LocalSocketOpRunCheck:
+		d.serveLocalCheckConn(ctx, conn, line)
+		return
+	case "", "subscribe":
+		// Fall through to event subscription handshake below.
+	default:
+		writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: "unsupported_op"})
+		return
+	}
 
 	var req LocalEventSubscribeRequest
 	if err := json.Unmarshal(line, &req); err != nil {

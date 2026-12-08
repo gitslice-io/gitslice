@@ -13,6 +13,7 @@ import (
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/checkexec"
+	"gitslice.io/gitslice/cli/internal/runnerd"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/automationspec"
 	"gitslice.io/gitslice/contracts/checks"
@@ -36,6 +37,7 @@ type WorkspaceCheckResult struct {
 	Cached         bool   `json:"cached,omitempty"`
 	Runtime        string `json:"runtime,omitempty"`
 	DockerfileHash string `json:"dockerfile_hash,omitempty"`
+	ViaRunner      string `json:"via_runner,omitempty"`
 	OutOfSlice     bool   `json:"out_of_slice,omitempty"`
 	// Unrunnable: this machine cannot run the check (no container runtime).
 	Unrunnable bool `json:"unrunnable,omitempty"`
@@ -67,7 +69,7 @@ func RunCI(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options
 		return err
 	}
 	changedPaths := changedPathsFromEdits(edits)
-	results, err := runWorkspaceChecks(ctx, root, ws.IncludedPaths, changedPaths)
+	results, err := runWorkspaceChecks(ctx, app, root, ws, ws.IncludedPaths, changedPaths)
 	if err != nil {
 		return err
 	}
@@ -110,7 +112,7 @@ func CaptureBundledCheckRuns(app clibase.App, ctx context.Context, opts clibase.
 	if len(includedPaths) == 0 {
 		includedPaths = []string{"/"}
 	}
-	results, err := runWorkspaceChecks(ctx, root, includedPaths, changedPaths)
+	results, err := runWorkspaceChecks(ctx, app, root, ws, includedPaths, changedPaths)
 	if err != nil {
 		return nil, err
 	}
@@ -146,6 +148,9 @@ func ciCheckDetails(result WorkspaceCheckResult) string {
 		return result.Summary
 	}
 	parts := []string{}
+	if result.ViaRunner != "" {
+		parts = append(parts, "via runner")
+	}
 	if result.Cached {
 		parts = append(parts, "setup cached")
 	} else if result.SetupMs > 0 {
@@ -182,7 +187,42 @@ func workspaceChecksFailed(results []WorkspaceCheckResult) bool {
 	return false
 }
 
-func runWorkspaceChecks(ctx context.Context, root string, includedPaths, changedPaths []string) ([]WorkspaceCheckResult, error) {
+func executeLocalWorkspaceCheck(
+	ctx context.Context,
+	app clibase.App,
+	root string,
+	ws workspace.Config,
+	spec checks.CheckSpec,
+) (checkexec.Result, string, error) {
+	runRoot := root
+	if isContainerizedCheckSpec(spec) && strings.TrimSpace(os.Getenv("GITSLICE_LOCAL_CI_IN_PLACE")) != "1" {
+		snapDir, cleanup, err := materializeCleanLocalCISnapshot(root, ws)
+		if err != nil {
+			return checkexec.Result{}, "", err
+		}
+		defer cleanup()
+		runRoot = snapDir
+	}
+
+	if isContainerizedCheckSpec(spec) && app != nil {
+		sockPath := runnerd.ResolveEventsSocketPath("", app.HomeDir(), app.Getenv)
+		if sockPath != "" {
+			if cfg, err := app.ReadPartialUserConfig(); err == nil && strings.TrimSpace(cfg.Token) != "" && strings.TrimSpace(cfg.ServerAddr) != "" {
+				res, daemonID, sockErr := runnerd.RunLocalCheckViaSocket(ctx, sockPath, cfg.ServerAddr, cfg.Token, runRoot, spec)
+				if sockErr == nil {
+					return res, daemonID, nil
+				}
+				if !errors.Is(sockErr, runnerd.ErrLocalRunnerUnavailable) {
+					return checkexec.Result{}, daemonID, sockErr
+				}
+			}
+		}
+	}
+	res, err := checkexec.Run(ctx, runRoot, spec)
+	return res, "", err
+}
+
+func runWorkspaceChecks(ctx context.Context, app clibase.App, root string, ws workspace.Config, includedPaths, changedPaths []string) ([]WorkspaceCheckResult, error) {
 	if len(changedPaths) == 0 {
 		return nil, nil
 	}
@@ -223,9 +263,9 @@ func runWorkspaceChecks(ctx context.Context, root string, includedPaths, changed
 			continue
 		}
 		start := time.Now()
-		result, err := checkexec.Run(ctx, root, spec)
+		result, viaRunner, err := executeLocalWorkspaceCheck(ctx, app, root, ws, spec)
 		elapsedMs := time.Since(start).Milliseconds()
-		workspaceResult := WorkspaceCheckResult{Name: spec.Name}
+		workspaceResult := WorkspaceCheckResult{Name: spec.Name, ViaRunner: viaRunner}
 		if err != nil {
 			workspaceResult.Status = "errored"
 			workspaceResult.ExitCode = -1

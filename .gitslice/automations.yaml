@@ -3,6 +3,7 @@ version: 1
 
 defaults:
   required: true
+  local_ci: trusted
   timeout: "20m"
   build:
     dockerfile: .gitslice/Dockerfile
