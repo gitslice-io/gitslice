@@ -1,1 +1,0 @@
-../../../.agents/skills/doc-and-skill-sync/SKILL.md
