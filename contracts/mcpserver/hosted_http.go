@@ -39,6 +39,7 @@ type HostedDeps struct {
 	Changesets      ChangesetClient
 	Checks          CheckClient         // optional
 	Stacks          StackClient         // optional
+	CodeIntel       CodeIntelClient     // optional; enables go_to_definition, symbol_hover, and semantic find_references
 	SymbolIndex     SymbolIndex         // optional; accelerates find_symbols and find_references
 	CodeSearchIndex CodeSearchIndex     // optional; accelerates search_code via stateless range-read shards
 	DirectoryStats  DirectoryStatsIndex // optional; accelerates codebase_map via derived fsnodes
@@ -65,6 +66,10 @@ func NewHostedHTTPHandler(deps HostedDeps) http.Handler {
 	stacks := deps.Stacks
 	if isNilDep(stacks) {
 		stacks = nil
+	}
+	codeIntel := deps.CodeIntel
+	if isNilDep(codeIntel) {
+		codeIntel = nil
 	}
 	symbolIndex := deps.SymbolIndex
 	if isNilDep(symbolIndex) {
@@ -124,6 +129,7 @@ func NewHostedHTTPHandler(deps HostedDeps) http.Handler {
 			Changesets:      deps.Changesets,
 			Checks:          checks,
 			Stacks:          stacks,
+			CodeIntel:       codeIntel,
 			SymbolIndex:     symbolIndex,
 			CodeSearchIndex: codeSearchIndex,
 			DirectoryStats:  directoryStats,

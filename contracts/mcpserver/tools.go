@@ -42,6 +42,7 @@ type BackendDeps struct {
 	Changesets        ChangesetClient
 	Checks            CheckClient
 	Stacks            StackClient
+	CodeIntel         CodeIntelClient     // optional; enables go_to_definition, symbol_hover, and semantic find_references
 	SymbolIndex       SymbolIndex         // optional; accelerates find_symbols and find_references via derived/sharded symbol indexes
 	CodeSearchIndex   CodeSearchIndex     // optional; accelerates search_code via stateless range-read trigram shards
 	DirectoryStats    DirectoryStatsIndex // optional; accelerates codebase_map with O(1) recursive fsnodes totals
@@ -175,14 +176,50 @@ func (b *Backend) Tools() []Tool {
 			Call: b.findSymbols,
 		},
 		{
+			Name:        "go_to_definition",
+			Description: "Jump to the definition(s) and implementation(s) of the symbol at a 1-based (path, line, col) position. Uses compiler-exact SCIP indexes when uploaded (precision=\"precise\"), ancestor diff-mapping on newer commits or draft changesets (\"precise_mapped\"), and zero-config import/scope-aware fallback (\"heuristic\").",
+			InputSchema: Schema([]string{"path", "line", "col"}, map[string]any{
+				"slice":        Str(sliceArg),
+				"commit":       Str("Optional commit id; defaults to current HEAD."),
+				"path":         Str("Repository path, such as /acme/app/main.go, or relative to the slice's folder."),
+				"line":         map[string]any{"type": "integer", "description": "1-based line number."},
+				"col":          map[string]any{"type": "integer", "description": "1-based column number."},
+				"symbol_hint":  Str("Optional identifier hint at (line, col)."),
+				"changeset_id": Str("Optional draft changeset id for review navigation."),
+				"patchset_id":  Str("Optional draft patchset id (defaults to changeset's current patchset)."),
+			}),
+			Call: b.goToDefinition,
+		},
+		{
+			Name:        "symbol_hover",
+			Description: "Return type signature, documentation markdown, symbol kind, definitions, and reference count for the symbol at a 1-based (path, line, col) position (SCIP precise, ancestor diff-mapped, or zero-config import/scope-aware fallback).",
+			InputSchema: Schema([]string{"path", "line", "col"}, map[string]any{
+				"slice":        Str(sliceArg),
+				"commit":       Str("Optional commit id; defaults to current HEAD."),
+				"path":         Str("Repository path, such as /acme/app/main.go, or relative to the slice's folder."),
+				"line":         map[string]any{"type": "integer", "description": "1-based line number."},
+				"col":          map[string]any{"type": "integer", "description": "1-based column number."},
+				"symbol_hint":  Str("Optional identifier hint at (line, col)."),
+				"changeset_id": Str("Optional draft changeset id for review navigation."),
+				"patchset_id":  Str("Optional draft patchset id (defaults to changeset's current patchset)."),
+			}),
+			Call: b.symbolHover,
+		},
+		{
 			Name:        "find_references",
-			Description: "Find commit-exact declarations, references/call sites, and imports of a symbol across a slice, backed by Gitslice's derived per-tree symbol/reference index with a bounded live-scan fallback.",
-			InputSchema: Schema([]string{"symbol"}, map[string]any{
+			Description: "Find references of a symbol across a slice. Pass (path, line, col) for semantic SCIP/diff-mapped/import-aware resolution via CodeIntelService, or pass symbol name for fast commit-exact symbol-index lookup across declarations, call sites, and imports.",
+			InputSchema: Schema(nil, map[string]any{
 				"slice":             Str(sliceArg),
 				"commit":            Str("Optional commit id to inspect; defaults to current HEAD."),
-				"symbol":            Str("Symbol or imported package/identifier name to find references for."),
-				"kind":              map[string]any{"type": "string", "enum": []string{"declaration", "reference", "import"}, "description": "Optional occurrence kind filter (default: all kinds)."},
-				"path_prefix":       Str("Optional folder or file prefix inside the slice to narrow the search."),
+				"symbol":            Str("Symbol or imported package/identifier name to find references for (required unless path+line+col are given)."),
+				"path":              Str("Optional file path for position-based semantic reference resolution (use with line and col)."),
+				"line":              map[string]any{"type": "integer", "description": "Optional 1-based line number for position-based semantic resolution."},
+				"col":               map[string]any{"type": "integer", "description": "Optional 1-based column number for position-based semantic resolution."},
+				"symbol_hint":       Str("Optional identifier hint at (line, col)."),
+				"changeset_id":      Str("Optional draft changeset id for position-based review navigation."),
+				"patchset_id":       Str("Optional draft patchset id (defaults to changeset's current patchset)."),
+				"kind":              map[string]any{"type": "string", "enum": []string{"declaration", "reference", "import"}, "description": "Optional occurrence kind filter for name-based lookup (default: all kinds)."},
+				"path_prefix":       Str("Optional folder or file prefix inside the slice to narrow name-based lookup."),
 				"case_sensitive":    map[string]any{"type": "boolean", "description": "Match symbol name case-sensitively (default true)."},
 				"max_results":       map[string]any{"type": "integer", "description": "Maximum references to return (default 100, max 500)."},
 				"max_files_scanned": map[string]any{"type": "integer", "description": "Safety cap on source files scanned during live fallback (default 500, max 2000)."},

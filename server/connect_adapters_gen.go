@@ -35,6 +35,7 @@ func mountConnectServices(mount func(string, http.Handler), handlers *service.Ha
 	mount(corev1connect.NewChangesetServiceHandler(connectChangesetServiceAdapter{svc: handlers.Changeset}, opts...))
 	mount(corev1connect.NewChangesetStackServiceHandler(connectChangesetStackServiceAdapter{svc: handlers.Stack}, opts...))
 	mount(corev1connect.NewCheckServiceHandler(connectCheckServiceAdapter{svc: handlers.Check}, opts...))
+	mount(corev1connect.NewCodeIntelServiceHandler(connectCodeIntelServiceAdapter{svc: handlers.CodeIntel}, opts...))
 	mount(corev1connect.NewFeedbackServiceHandler(connectFeedbackServiceAdapter{svc: handlers.Feedback}, opts...))
 	mount(corev1connect.NewIssueServiceHandler(connectIssueServiceAdapter{svc: handlers.Issue}, opts...))
 	mount(corev1connect.NewNotificationServiceHandler(connectNotificationServiceAdapter{svc: handlers.Notification}, opts...))
@@ -552,6 +553,30 @@ func (a connectCheckServiceAdapter) AllowPatchsetSecrets(ctx context.Context, re
 
 func (a connectCheckServiceAdapter) ApprovePatchsetCI(ctx context.Context, req *connect.Request[corev1.ApprovePatchsetCIRequest]) (*connect.Response[corev1.ApprovePatchsetCIResponse], error) {
 	return connectResponse(a.svc.ApprovePatchsetCI(ctx, req.Msg))
+}
+
+type connectCodeIntelServiceAdapter struct {
+	svc *service.CodeIntelService
+}
+
+func (a connectCodeIntelServiceAdapter) UploadCodeIntelIndex(ctx context.Context, req *connect.Request[corev1.UploadCodeIntelIndexRequest]) (*connect.Response[corev1.CodeIntelIndex], error) {
+	return connectResponse(a.svc.UploadCodeIntelIndex(ctx, req.Msg))
+}
+
+func (a connectCodeIntelServiceAdapter) ListCodeIntelIndexes(ctx context.Context, req *connect.Request[corev1.ListCodeIntelIndexesRequest]) (*connect.Response[corev1.ListCodeIntelIndexesResponse], error) {
+	return connectResponse(a.svc.ListCodeIntelIndexes(ctx, req.Msg))
+}
+
+func (a connectCodeIntelServiceAdapter) DeleteCodeIntelIndex(ctx context.Context, req *connect.Request[corev1.DeleteCodeIntelIndexRequest]) (*connect.Response[corev1.Empty], error) {
+	return connectResponse(a.svc.DeleteCodeIntelIndex(ctx, req.Msg))
+}
+
+func (a connectCodeIntelServiceAdapter) GetFileCodeIntel(ctx context.Context, req *connect.Request[corev1.GetFileCodeIntelRequest]) (*connect.Response[corev1.GetFileCodeIntelResponse], error) {
+	return connectResponse(a.svc.GetFileCodeIntel(ctx, req.Msg))
+}
+
+func (a connectCodeIntelServiceAdapter) ResolveSymbol(ctx context.Context, req *connect.Request[corev1.ResolveSymbolRequest]) (*connect.Response[corev1.ResolveSymbolResponse], error) {
+	return connectResponse(a.svc.ResolveSymbol(ctx, req.Msg))
 }
 
 type connectFeedbackServiceAdapter struct {

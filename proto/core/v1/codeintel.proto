@@ -1,0 +1,172 @@
+syntax = "proto3";
+
+package gitslice.core.v1;
+
+import "proto/core/v1/common.proto";
+
+option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
+
+// CodeIntelService provides semantic symbol navigation (go-to-definition,
+// implementations, find-references, hover) backed by uploaded SCIP indexes,
+// ancestor diff-mapping, and zero-config import-aware fallback.
+service CodeIntelService {
+  // UploadCodeIntelIndex ingests a raw or gzip-compressed SCIP index for a
+  // slice commit and compiles it into content-addressed ObjectStore shards.
+  rpc UploadCodeIntelIndex(UploadCodeIntelIndexRequest) returns (CodeIntelIndex);
+  // ListCodeIntelIndexes lists uploaded SCIP indexes for a slice, optionally
+  // filtered to a single commit.
+  rpc ListCodeIntelIndexes(ListCodeIntelIndexesRequest) returns (ListCodeIntelIndexesResponse);
+  // DeleteCodeIntelIndex deletes an uploaded SCIP index by ID.
+  rpc DeleteCodeIntelIndex(DeleteCodeIntelIndexRequest) returns (Empty);
+  // GetFileCodeIntel returns compact clickable occurrences for a single file at
+  // a commit or draft changeset patchset.
+  rpc GetFileCodeIntel(GetFileCodeIntelRequest) returns (GetFileCodeIntelResponse);
+  // ResolveSymbol resolves definitions, implementations, references, and hover
+  // documentation for the symbol at (path, line, col) (1-based).
+  rpc ResolveSymbol(ResolveSymbolRequest) returns (ResolveSymbolResponse);
+}
+
+message CodeIntelIndex {
+  string id = 1;
+  SliceRef slice = 2;
+  string commit_id = 3;
+  string indexer_name = 4;
+  string indexer_version = 5;
+  int32 document_count = 6;
+  int32 symbol_count = 7;
+  int32 occurrence_count = 8;
+  int64 size_bytes = 9;
+  string uploaded_by_subject_id = 10;
+  string uploaded_by_username = 11;
+  string created_at = 12;
+}
+
+message UploadCodeIntelIndexRequest {
+  SliceRef slice = 1;
+  // Optional; defaults to the slice target ref's current head commit.
+  string commit_id = 2;
+  // Raw .scip protobuf bytes or gzip-compressed .scip.gz bytes.
+  bytes scip_data = 3;
+  // Optional indexer name override (defaults to SCIP metadata tool_info.name).
+  string indexer_name = 4;
+  // Optional indexer version override (defaults to SCIP metadata tool_info.version).
+  string indexer_version = 5;
+  // Optional path prefix for sub-root projects relative to slice root or absolute canonical path.
+  string path_prefix = 6;
+}
+
+message ListCodeIntelIndexesRequest {
+  SliceRef slice = 1;
+  string commit_id = 2;
+  int32 limit = 3;
+}
+
+message ListCodeIntelIndexesResponse {
+  repeated CodeIntelIndex indexes = 1;
+}
+
+message DeleteCodeIntelIndexRequest {
+  string id = 1;
+}
+
+message CodeIntelOccurrence {
+  // 1-based inclusive start line.
+  int32 start_line = 1;
+  // 1-based inclusive start column.
+  int32 start_col = 2;
+  // 1-based inclusive end line.
+  int32 end_line = 3;
+  // 1-based exclusive end column.
+  int32 end_col = 4;
+  // Canonical SCIP symbol identifier (or heuristic symbol key).
+  string symbol = 5;
+  bool is_definition = 6;
+  // "precise", "precise_mapped", or "heuristic".
+  string precision = 7;
+  // Raw SCIP symbol_roles bitmask when available.
+  int32 symbol_roles = 8;
+}
+
+message GetFileCodeIntelRequest {
+  SliceRef slice = 1;
+  // Optional commit ID; defaults to slice head (or changeset base/preview when changeset_id is set).
+  string commit_id = 2;
+  // Canonical repository path (e.g. "/gitslice/src/server/service/codeintel.go").
+  string path = 3;
+  // Optional draft changeset ID for diff/review code intelligence.
+  string changeset_id = 4;
+  // Optional draft patchset ID (defaults to the changeset's current patchset).
+  string patchset_id = 5;
+  // Optional immutable preview tree root.
+  string root_tree_id = 6;
+}
+
+message GetFileCodeIntelResponse {
+  string commit_id = 1;
+  string path = 2;
+  // Overall precision for this file: "precise", "precise_mapped", or "heuristic".
+  string precision = 3;
+  // Commit ID of the SCIP index used (empty when precision is "heuristic").
+  string indexed_commit_id = 4;
+  string indexer_name = 5;
+  string indexer_version = 6;
+  repeated CodeIntelOccurrence occurrences = 7;
+}
+
+message CodeIntelLocation {
+  // Canonical repository path.
+  string path = 1;
+  // 1-based inclusive start line.
+  int32 start_line = 2;
+  // 1-based inclusive start column.
+  int32 start_col = 3;
+  // 1-based inclusive end line.
+  int32 end_line = 4;
+  // 1-based exclusive end column.
+  int32 end_col = 5;
+  // Trimmed single-line source snippet around start_line.
+  string line_preview = 6;
+  // Enclosing function/method/type symbol when known.
+  string enclosing_symbol = 7;
+  // Commit ID where this location resides.
+  string commit_id = 8;
+}
+
+message ResolveSymbolRequest {
+  SliceRef slice = 1;
+  // Optional commit ID; defaults to slice head.
+  string commit_id = 2;
+  // Canonical repository path.
+  string path = 3;
+  // 1-based line number.
+  int32 line = 4;
+  // 1-based column number.
+  int32 col = 5;
+  // Optional identifier or symbol hint from the client/editor.
+  string symbol_hint = 6;
+  // Optional draft changeset ID for diff/review navigation.
+  string changeset_id = 7;
+  // Optional draft patchset ID (defaults to the changeset's current patchset).
+  string patchset_id = 8;
+  // Optional immutable preview tree root.
+  string root_tree_id = 9;
+  // Maximum number of references to return (default 100, capped at 200).
+  int32 reference_limit = 10;
+}
+
+message ResolveSymbolResponse {
+  // "precise", "precise_mapped", or "heuristic".
+  string precision = 1;
+  // Commit ID of the SCIP index used (empty when precision is "heuristic").
+  string indexed_commit_id = 2;
+  string symbol = 3;
+  string display_name = 4;
+  string kind = 5;
+  string hover_markdown = 6;
+  repeated CodeIntelLocation definitions = 7;
+  repeated CodeIntelLocation implementations = 8;
+  repeated CodeIntelLocation references = 9;
+  int32 total_references = 10;
+  string indexer_name = 11;
+  string indexer_version = 12;
+}

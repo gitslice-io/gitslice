@@ -73,6 +73,7 @@ type Handlers struct {
 	Feedback     *FeedbackService
 	Issue        *IssueService
 	Release      *ReleaseService
+	CodeIntel    *CodeIntelService
 	Notification *NotificationService
 	// Trigger and AutomationRun need an engine (design/34_triggers.md), which
 	// the server sets.
@@ -101,6 +102,8 @@ type Stores struct {
 	Issues storage.IssueStore
 	// Releases is optional: without it the ReleaseService is unavailable.
 	Releases storage.ReleaseStore
+	// CodeIntel is optional: without it SCIP index upload/list/delete are unavailable (Tier-1 fallback still works).
+	CodeIntel storage.CodeIntelStore
 	// Notifications is optional: without it persisted inbox items are disabled.
 	Notifications storage.NotificationStore
 	// Blames is optional: without it every blame walks the file's history.
@@ -280,6 +283,15 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Agents:      stores.Agents,
 			Releases:    stores.Releases,
 			ObjectStore: objectStore,
+		},
+		CodeIntel: &CodeIntelService{
+			Auth:        stores.Auth,
+			Slices:      stores.Slices,
+			Repository:  stores.Repository,
+			Changesets:  stores.Changesets,
+			CodeIntel:   stores.CodeIntel,
+			ObjectStore: objectStore,
+			Derived:     opts.Derived,
 		},
 		Notification: &NotificationService{
 			Auth:          stores.Auth,

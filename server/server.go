@@ -296,6 +296,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Feedback:      db.Feedback(),
 		Issues:        db.Issues(),
 		Releases:      db.Releases(),
+		CodeIntel:     db.CodeIntel(),
 		Notifications: db.Notifications(),
 		Blames:        db.Blames(),
 		Automations:   db.Automations(),

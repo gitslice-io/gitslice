@@ -119,13 +119,31 @@ ref_materialized_heads(
   updated_at  timestamptz not null default now()
 )
 
--- Cached line-level blame snapshots (0035_blame_snapshots.sql)
+-- Cached line-level blame snapshots
 blame_snapshots(
   commit_id   text not null,
   path        text not null,
   data        bytea not null,
   created_at  timestamptz not null default now(),
   primary key(commit_id, path)
+)
+
+-- Slice-scoped SCIP code intelligence index metadata pointing to ObjectStore shards
+codeintel_indexes(
+  id                      text primary key,
+  slice_id                text not null,
+  account                 text not null default '',
+  slice_name              text not null default '',
+  commit_id               text not null,
+  indexer_name            text not null default '',
+  indexer_version         text not null default '',
+  root_object_key         text not null,
+  document_count          integer not null default 0,
+  symbol_count            integer not null default 0,
+  occurrence_count        integer not null default 0,
+  size_bytes              bigint not null default 0,
+  uploaded_by_subject_id  text not null,
+  created_at              timestamptz not null default now()
 )
 ```
 
@@ -137,6 +155,7 @@ Key supporting indexes include:
 - `idx_commit_entity_changes_ref_entity_time` and `idx_commit_entity_changes_ref_path_time`
 - `idx_slice_included_paths_prefix` on `slice_included_paths(prefix)`
 - `idx_commits_id_prefix` on `commits(id text_pattern_ops)` for short commit ID prefix resolution
+- `idx_codeintel_indexes_slice_commit` on `codeintel_indexes(slice_id, commit_id, created_at desc, id desc)` and `idx_codeintel_indexes_slice_created` on `codeintel_indexes(slice_id, created_at desc, id desc)`
 
 ## 3. Update Flows
 
@@ -230,6 +249,55 @@ never block search compaction and background scans never evict hot object cache
 entries. While `fsnodes` and `skeleton_manifests` backfill eagerly on published
 commits, `derived.SymbolsName` remains lazy on demand per slice subtree to keep
 server memory bounded.
+
+### 3.8 Semantic Code Intelligence (`server/internal/codeintel/`, `CodeIntelService`)
+
+Semantic symbol navigation (go-to-definition, implementations, find-references,
+and hover documentation) is exposed through `gitslice.core.v1.CodeIntelService`
+(`proto/core/v1/codeintel.proto`), the `gs codeintel` CLI, and MCP tools
+(`go_to_definition`, `symbol_hover`, and position-aware `find_references`).
+Resolution runs entirely in pure Go (`CGO_ENABLED=0`) with zero background
+timers (strictly idle-when-unused) across three unified precision tiers:
+
+1. **Tier 2 — Precise SCIP (`precision = "precise"`):**
+   - CI automations, external CI pipelines, or `gs codeintel upload` submit raw
+     or gzip-compressed Sourcegraph `.scip` payloads to `UploadCodeIntelIndex`
+     (bounded at 64 MiB compressed / 256 MiB decompressed).
+   - `server/internal/codeintel/scip.go` decodes the SCIP protobuf wire format
+     directly via `protowire`, normalizing 3- and 4-element ranges to 1-based
+     coordinates, namespacing document-local symbols per file, and stripping any
+     document outside the slice's `included_paths`.
+   - `server/internal/codeintel/shards.go` compiles the index into immutable,
+     gzip-compressed JSON shards in `ObjectStore` under
+     `codeintel/<slice_id>/<index_id>/`:
+     - `manifest.json.gz`: summary counts and indexer metadata.
+     - `files/<sha256(path)>.json.gz`: sorted per-file occurrences for $O(1)$
+       fetch and $O(\log N)$ binary search by `(line, col)`.
+     - `symbols/<00..63>.json.gz`: 64 FNV-1a hash buckets mapping canonical
+       symbols to display names, kinds, hover markdown, definitions,
+       implementations (from SCIP `Relationship.is_implementation`), and bounded
+       references plus exact `total_references`.
+   - Decoded shards are cached in byte-budgeted `server/internal/lru` caches
+     with singleflight coalescing; metadata rows live in `codeintel_indexes`.
+2. **Tier 3 — Ancestor Diff-Mapping (`precision = "precise_mapped"`):**
+   - When querying a newer commit or an unlanded draft changeset patchset that
+     lacks its own SCIP index, `CodeIntelService` locates the nearest
+     SCIP-indexed ancestor commit for the slice via `CommitAncestry`.
+   - `server/internal/codeintel/diffmap.go` aligns ancestor and current file
+     lines via prefix/suffix trimming, Patience unique-line anchoring, and
+     bounded LCS, projecting unchanged-line occurrences forward onto current
+     file coordinates and mapping cursor queries back to ancestor lines.
+3. **Tier 1 — Zero-Config Import- & Scope-Aware Fallback (`precision = "heuristic"`):**
+   - For slices without SCIP indexes or newly edited lines unmapped by Tier 3,
+     `server/internal/codeintel/fallback.go` provides immediate out-of-the-box
+     navigation.
+   - Go files are analyzed with `go/parser` and `go/ast` to resolve enclosing
+     function locals/parameters first, then `pkgAlias.Ident` selectors against
+     file imports and `go.mod` module paths, then same-package sibling files,
+     and finally derived symbol index rankings.
+   - TypeScript/JavaScript, Python, and Rust files resolve aliased relative and
+     module imports (`import { X as Y } from "./mod"`, `from pkg.mod import X`,
+     `use crate::...`) before ranking same-directory and slice-wide symbols.
 
 ## 4. Query Patterns
 

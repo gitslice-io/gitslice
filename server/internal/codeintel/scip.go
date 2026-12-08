@@ -1,0 +1,987 @@
+package codeintel
+
+import (
+	"bytes"
+	"compress/gzip"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"google.golang.org/protobuf/encoding/protowire"
+)
+
+const (
+	// MaxCompressedUploadBytes caps raw request payloads for SCIP uploads.
+	MaxCompressedUploadBytes = 64 << 20 // 64 MiB
+	// MaxDecompressedSCIPBytes caps decompressed SCIP payloads to prevent gzip bombs.
+	MaxDecompressedSCIPBytes = 256 << 20 // 256 MiB
+	// MaxDocumentsPerIndex caps documents processed from a single SCIP index.
+	MaxDocumentsPerIndex = 200_000
+	// MaxOccurrencesPerIndex caps total occurrences processed across an index.
+	MaxOccurrencesPerIndex = 5_000_000
+	// MaxOccurrencesPerDocument caps occurrences per file.
+	MaxOccurrencesPerDocument = 100_000
+)
+
+// SCIP SymbolRole bitflags (from Sourcegraph scip.proto).
+const (
+	RoleDefinition        int32 = 0x1
+	RoleImport            int32 = 0x2
+	RoleWriteAccess       int32 = 0x4
+	RoleReadAccess        int32 = 0x8
+	RoleGenerated         int32 = 0x10
+	RoleTest              int32 = 0x20
+	RoleForwardDefinition int32 = 0x40
+)
+
+var (
+	ErrPayloadTooLarge = errors.New("codeintel: SCIP payload exceeds size limit")
+	ErrInvalidSCIP     = errors.New("codeintel: invalid SCIP payload")
+)
+
+// SCIPIndex is the decoded in-memory representation of a Sourcegraph SCIP index.
+type SCIPIndex struct {
+	Metadata        SCIPMetadata
+	Documents       []SCIPDocument
+	ExternalSymbols []SCIPSymbolInfo
+}
+
+// SCIPMetadata holds tool info and encoding metadata from scip.Metadata.
+type SCIPMetadata struct {
+	Version              int32
+	ToolName             string
+	ToolVersion          string
+	ProjectRoot          string
+	TextDocumentEncoding int32
+}
+
+// SCIPDocument represents one source file in a SCIP index.
+type SCIPDocument struct {
+	RelativePath string
+	Language     string
+	Occurrences  []SCIPOccurrence
+	Symbols      []SCIPSymbolInfo
+}
+
+// SCIPOccurrence represents a single symbol occurrence in a SCIP document,
+// converted to 1-based coordinates (start_line/start_col/end_line inclusive,
+// end_col exclusive).
+type SCIPOccurrence struct {
+	StartLine             int32
+	StartCol              int32
+	EndLine               int32
+	EndCol                int32
+	Symbol                string
+	SymbolRoles           int32
+	OverrideDocumentation []string
+	SyntaxKind            int32
+}
+
+// SCIPSymbolInfo represents scip.SymbolInformation.
+type SCIPSymbolInfo struct {
+	Symbol          string
+	Documentation   []string
+	Relationships   []SCIPRelationship
+	Kind            int32
+	DisplayName     string
+	SignatureText   string
+	SignatureLang   string
+	EnclosingSymbol string
+}
+
+// SCIPRelationship represents scip.Relationship.
+type SCIPRelationship struct {
+	Symbol           string
+	IsReference      bool
+	IsImplementation bool
+	IsTypeDefinition bool
+	IsDefinition     bool
+}
+
+// DecompressSCIP auto-detects gzip payloads (magic bytes 0x1f 0x8b) and returns
+// bounded raw SCIP protobuf bytes.
+func DecompressSCIP(data []byte) ([]byte, error) {
+	if len(data) == 0 {
+		return nil, fmt.Errorf("%w: empty payload", ErrInvalidSCIP)
+	}
+	if len(data) > MaxCompressedUploadBytes && isGzip(data) {
+		return nil, fmt.Errorf("%w: compressed payload %d bytes exceeds %d limit", ErrPayloadTooLarge, len(data), MaxCompressedUploadBytes)
+	}
+	if !isGzip(data) {
+		if len(data) > MaxDecompressedSCIPBytes {
+			return nil, fmt.Errorf("%w: raw payload %d bytes exceeds %d limit", ErrPayloadTooLarge, len(data), MaxDecompressedSCIPBytes)
+		}
+		return data, nil
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("%w: gzip header: %v", ErrInvalidSCIP, err)
+	}
+	defer gr.Close()
+
+	limited := io.LimitReader(gr, MaxDecompressedSCIPBytes+1)
+	raw, err := io.ReadAll(limited)
+	if err != nil {
+		return nil, fmt.Errorf("%w: gzip decode: %v", ErrInvalidSCIP, err)
+	}
+	if len(raw) > MaxDecompressedSCIPBytes {
+		return nil, fmt.Errorf("%w: decompressed payload exceeds %d bytes", ErrPayloadTooLarge, MaxDecompressedSCIPBytes)
+	}
+	return raw, nil
+}
+
+func isGzip(data []byte) bool {
+	return len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b
+}
+
+// ParseSCIP decodes a raw or gzip-compressed SCIP protobuf payload in pure Go
+// using protowire with zero external dependencies.
+func ParseSCIP(data []byte) (*SCIPIndex, error) {
+	raw, err := DecompressSCIP(data)
+	if err != nil {
+		return nil, err
+	}
+	return decodeSCIPIndex(raw)
+}
+
+func decodeSCIPIndex(b []byte) (*SCIPIndex, error) {
+	idx := &SCIPIndex{}
+	totalOccurrences := 0
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return nil, fmt.Errorf("%w: index tag: %v", ErrInvalidSCIP, protowire.ParseError(n))
+		}
+		b = b[n:]
+		switch num {
+		case 1: // metadata
+			if typ != protowire.BytesType {
+				return nil, fmt.Errorf("%w: metadata wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return nil, fmt.Errorf("%w: metadata bytes: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			meta, err := decodeSCIPMetadata(v)
+			if err != nil {
+				return nil, err
+			}
+			idx.Metadata = meta
+		case 2: // repeated Document documents
+			if typ != protowire.BytesType {
+				return nil, fmt.Errorf("%w: document wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return nil, fmt.Errorf("%w: document bytes: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			if len(idx.Documents) >= MaxDocumentsPerIndex {
+				return nil, fmt.Errorf("%w: document count exceeds %d", ErrPayloadTooLarge, MaxDocumentsPerIndex)
+			}
+			doc, err := decodeSCIPDocument(v)
+			if err != nil {
+				return nil, err
+			}
+			totalOccurrences += len(doc.Occurrences)
+			if totalOccurrences > MaxOccurrencesPerIndex {
+				return nil, fmt.Errorf("%w: occurrence count exceeds %d", ErrPayloadTooLarge, MaxOccurrencesPerIndex)
+			}
+			idx.Documents = append(idx.Documents, doc)
+		case 3: // repeated SymbolInformation external_symbols
+			if typ != protowire.BytesType {
+				return nil, fmt.Errorf("%w: external_symbols wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return nil, fmt.Errorf("%w: external_symbols bytes: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			sym, err := decodeSCIPSymbolInfo(v)
+			if err != nil {
+				return nil, err
+			}
+			idx.ExternalSymbols = append(idx.ExternalSymbols, sym)
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return nil, fmt.Errorf("%w: skip index field %d: %v", ErrInvalidSCIP, num, protowire.ParseError(m))
+			}
+			b = b[m:]
+		}
+	}
+	return idx, nil
+}
+
+func decodeSCIPMetadata(b []byte) (SCIPMetadata, error) {
+	var meta SCIPMetadata
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return meta, fmt.Errorf("%w: metadata tag: %v", ErrInvalidSCIP, protowire.ParseError(n))
+		}
+		b = b[n:]
+		switch num {
+		case 1: // version
+			if typ != protowire.VarintType {
+				return meta, fmt.Errorf("%w: metadata.version wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				return meta, fmt.Errorf("%w: metadata.version: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			meta.Version = int32(v)
+		case 2: // tool_info
+			if typ != protowire.BytesType {
+				return meta, fmt.Errorf("%w: metadata.tool_info wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return meta, fmt.Errorf("%w: metadata.tool_info: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			name, ver, err := decodeSCIPToolInfo(v)
+			if err != nil {
+				return meta, err
+			}
+			meta.ToolName = name
+			meta.ToolVersion = ver
+		case 3: // project_root
+			if typ != protowire.BytesType {
+				return meta, fmt.Errorf("%w: metadata.project_root wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return meta, fmt.Errorf("%w: metadata.project_root: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			meta.ProjectRoot = v
+		case 4: // text_document_encoding
+			if typ != protowire.VarintType {
+				return meta, fmt.Errorf("%w: metadata.encoding wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				return meta, fmt.Errorf("%w: metadata.encoding: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			meta.TextDocumentEncoding = int32(v)
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return meta, fmt.Errorf("%w: skip metadata field %d: %v", ErrInvalidSCIP, num, protowire.ParseError(m))
+			}
+			b = b[m:]
+		}
+	}
+	return meta, nil
+}
+
+func decodeSCIPToolInfo(b []byte) (name, version string, err error) {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return "", "", fmt.Errorf("%w: tool_info tag: %v", ErrInvalidSCIP, protowire.ParseError(n))
+		}
+		b = b[n:]
+		switch num {
+		case 1:
+			if typ != protowire.BytesType {
+				return "", "", fmt.Errorf("%w: tool_info.name wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return "", "", fmt.Errorf("%w: tool_info.name: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			name = v
+		case 2:
+			if typ != protowire.BytesType {
+				return "", "", fmt.Errorf("%w: tool_info.version wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return "", "", fmt.Errorf("%w: tool_info.version: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			version = v
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return "", "", fmt.Errorf("%w: skip tool_info field %d: %v", ErrInvalidSCIP, num, protowire.ParseError(m))
+			}
+			b = b[m:]
+		}
+	}
+	return name, version, nil
+}
+
+func decodeSCIPDocument(b []byte) (SCIPDocument, error) {
+	var doc SCIPDocument
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return doc, fmt.Errorf("%w: document tag: %v", ErrInvalidSCIP, protowire.ParseError(n))
+		}
+		b = b[n:]
+		switch num {
+		case 1: // relative_path
+			if typ != protowire.BytesType {
+				return doc, fmt.Errorf("%w: document.relative_path wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return doc, fmt.Errorf("%w: document.relative_path: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			doc.RelativePath = v
+		case 2: // repeated Occurrence occurrences
+			if typ != protowire.BytesType {
+				return doc, fmt.Errorf("%w: document.occurrences wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return doc, fmt.Errorf("%w: document.occurrences: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			if len(doc.Occurrences) >= MaxOccurrencesPerDocument {
+				continue
+			}
+			occ, ok, err := decodeSCIPOccurrence(v)
+			if err != nil {
+				return doc, err
+			}
+			if ok {
+				doc.Occurrences = append(doc.Occurrences, occ)
+			}
+		case 3: // repeated SymbolInformation symbols
+			if typ != protowire.BytesType {
+				return doc, fmt.Errorf("%w: document.symbols wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return doc, fmt.Errorf("%w: document.symbols: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			sym, err := decodeSCIPSymbolInfo(v)
+			if err != nil {
+				return doc, err
+			}
+			doc.Symbols = append(doc.Symbols, sym)
+		case 4: // language
+			if typ != protowire.BytesType {
+				return doc, fmt.Errorf("%w: document.language wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return doc, fmt.Errorf("%w: document.language: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			doc.Language = v
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return doc, fmt.Errorf("%w: skip document field %d: %v", ErrInvalidSCIP, num, protowire.ParseError(m))
+			}
+			b = b[m:]
+		}
+	}
+	return doc, nil
+}
+
+func decodeSCIPOccurrence(b []byte) (SCIPOccurrence, bool, error) {
+	var (
+		occ    SCIPOccurrence
+		ranges [4]int32
+		rLen   int
+	)
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return occ, false, fmt.Errorf("%w: occurrence tag: %v", ErrInvalidSCIP, protowire.ParseError(n))
+		}
+		b = b[n:]
+		switch num {
+		case 1: // repeated int32 range (packed or unpacked)
+			if typ == protowire.BytesType {
+				v, m := protowire.ConsumeBytes(b)
+				if m < 0 {
+					return occ, false, fmt.Errorf("%w: occurrence.range packed: %v", ErrInvalidSCIP, protowire.ParseError(m))
+				}
+				b = b[m:]
+				for len(v) > 0 {
+					rv, k := protowire.ConsumeVarint(v)
+					if k < 0 {
+						return occ, false, fmt.Errorf("%w: occurrence.range packed elem: %v", ErrInvalidSCIP, protowire.ParseError(k))
+					}
+					v = v[k:]
+					if rLen < 4 {
+						ranges[rLen] = int32(rv)
+					}
+					rLen++
+				}
+			} else if typ == protowire.VarintType {
+				rv, m := protowire.ConsumeVarint(b)
+				if m < 0 {
+					return occ, false, fmt.Errorf("%w: occurrence.range varint: %v", ErrInvalidSCIP, protowire.ParseError(m))
+				}
+				b = b[m:]
+				if rLen < 4 {
+					ranges[rLen] = int32(rv)
+				}
+				rLen++
+			} else {
+				return occ, false, fmt.Errorf("%w: occurrence.range wire type %d", ErrInvalidSCIP, typ)
+			}
+		case 2: // symbol
+			if typ != protowire.BytesType {
+				return occ, false, fmt.Errorf("%w: occurrence.symbol wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return occ, false, fmt.Errorf("%w: occurrence.symbol: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			occ.Symbol = v
+		case 3: // symbol_roles
+			if typ != protowire.VarintType {
+				return occ, false, fmt.Errorf("%w: occurrence.symbol_roles wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				return occ, false, fmt.Errorf("%w: occurrence.symbol_roles: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			occ.SymbolRoles = int32(v)
+		case 4: // override_documentation
+			if typ != protowire.BytesType {
+				return occ, false, fmt.Errorf("%w: occurrence.override_documentation wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return occ, false, fmt.Errorf("%w: occurrence.override_documentation: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			occ.OverrideDocumentation = append(occ.OverrideDocumentation, v)
+		case 5: // syntax_kind
+			if typ != protowire.VarintType {
+				return occ, false, fmt.Errorf("%w: occurrence.syntax_kind wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				return occ, false, fmt.Errorf("%w: occurrence.syntax_kind: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			occ.SyntaxKind = int32(v)
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return occ, false, fmt.Errorf("%w: skip occurrence field %d: %v", ErrInvalidSCIP, num, protowire.ParseError(m))
+			}
+			b = b[m:]
+		}
+	}
+
+	// Skip syntax-only occurrences with no symbol or invalid range.
+	if strings.TrimSpace(occ.Symbol) == "" {
+		return occ, false, nil
+	}
+	switch rLen {
+	case 3:
+		// [startLine, startChar, endChar] (0-based) -> 1-based
+		if ranges[0] < 0 || ranges[1] < 0 || ranges[2] < ranges[1] {
+			return occ, false, nil
+		}
+		occ.StartLine = ranges[0] + 1
+		occ.StartCol = ranges[1] + 1
+		occ.EndLine = ranges[0] + 1
+		occ.EndCol = ranges[2] + 1
+	case 4:
+		// [startLine, startChar, endLine, endChar] (0-based) -> 1-based
+		if ranges[0] < 0 || ranges[1] < 0 || ranges[2] < ranges[0] || ranges[3] < 0 {
+			return occ, false, nil
+		}
+		occ.StartLine = ranges[0] + 1
+		occ.StartCol = ranges[1] + 1
+		occ.EndLine = ranges[2] + 1
+		occ.EndCol = ranges[3] + 1
+	default:
+		return occ, false, nil
+	}
+	return occ, true, nil
+}
+
+func decodeSCIPSymbolInfo(b []byte) (SCIPSymbolInfo, error) {
+	var sym SCIPSymbolInfo
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return sym, fmt.Errorf("%w: symbol_info tag: %v", ErrInvalidSCIP, protowire.ParseError(n))
+		}
+		b = b[n:]
+		switch num {
+		case 1: // symbol
+			if typ != protowire.BytesType {
+				return sym, fmt.Errorf("%w: symbol_info.symbol wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return sym, fmt.Errorf("%w: symbol_info.symbol: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			sym.Symbol = v
+		case 3: // repeated string documentation
+			if typ != protowire.BytesType {
+				return sym, fmt.Errorf("%w: symbol_info.documentation wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return sym, fmt.Errorf("%w: symbol_info.documentation: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			sym.Documentation = append(sym.Documentation, v)
+		case 4: // repeated Relationship relationships
+			if typ != protowire.BytesType {
+				return sym, fmt.Errorf("%w: symbol_info.relationships wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return sym, fmt.Errorf("%w: symbol_info.relationships: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			rel, err := decodeSCIPRelationship(v)
+			if err != nil {
+				return sym, err
+			}
+			if rel.Symbol != "" {
+				sym.Relationships = append(sym.Relationships, rel)
+			}
+		case 5: // kind
+			if typ != protowire.VarintType {
+				return sym, fmt.Errorf("%w: symbol_info.kind wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				return sym, fmt.Errorf("%w: symbol_info.kind: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			sym.Kind = int32(v)
+		case 6: // display_name
+			if typ != protowire.BytesType {
+				return sym, fmt.Errorf("%w: symbol_info.display_name wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return sym, fmt.Errorf("%w: symbol_info.display_name: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			sym.DisplayName = v
+		case 7: // signature_documentation (Document message: field 4=language, field 5=text)
+			if typ != protowire.BytesType {
+				return sym, fmt.Errorf("%w: symbol_info.signature_documentation wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return sym, fmt.Errorf("%w: symbol_info.signature_documentation: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			sigLang, sigText, err := decodeSCIPSignatureDoc(v)
+			if err != nil {
+				return sym, err
+			}
+			sym.SignatureLang = sigLang
+			sym.SignatureText = sigText
+		case 8: // enclosing_symbol
+			if typ != protowire.BytesType {
+				return sym, fmt.Errorf("%w: symbol_info.enclosing_symbol wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return sym, fmt.Errorf("%w: symbol_info.enclosing_symbol: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			sym.EnclosingSymbol = v
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return sym, fmt.Errorf("%w: skip symbol_info field %d: %v", ErrInvalidSCIP, num, protowire.ParseError(m))
+			}
+			b = b[m:]
+		}
+	}
+	return sym, nil
+}
+
+func decodeSCIPSignatureDoc(b []byte) (lang, text string, err error) {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return "", "", fmt.Errorf("%w: signature_doc tag: %v", ErrInvalidSCIP, protowire.ParseError(n))
+		}
+		b = b[n:]
+		switch num {
+		case 4:
+			if typ != protowire.BytesType {
+				return "", "", fmt.Errorf("%w: signature_doc.language wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return "", "", fmt.Errorf("%w: signature_doc.language: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			lang = v
+		case 5:
+			if typ != protowire.BytesType {
+				return "", "", fmt.Errorf("%w: signature_doc.text wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return "", "", fmt.Errorf("%w: signature_doc.text: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			text = v
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return "", "", fmt.Errorf("%w: skip signature_doc field %d: %v", ErrInvalidSCIP, num, protowire.ParseError(m))
+			}
+			b = b[m:]
+		}
+	}
+	return lang, text, nil
+}
+
+func decodeSCIPRelationship(b []byte) (SCIPRelationship, error) {
+	var rel SCIPRelationship
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return rel, fmt.Errorf("%w: relationship tag: %v", ErrInvalidSCIP, protowire.ParseError(n))
+		}
+		b = b[n:]
+		switch num {
+		case 1:
+			if typ != protowire.BytesType {
+				return rel, fmt.Errorf("%w: relationship.symbol wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return rel, fmt.Errorf("%w: relationship.symbol: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			rel.Symbol = v
+		case 2:
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				return rel, fmt.Errorf("%w: relationship.is_reference: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			rel.IsReference = v != 0
+		case 3:
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				return rel, fmt.Errorf("%w: relationship.is_implementation: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			rel.IsImplementation = v != 0
+		case 4:
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				return rel, fmt.Errorf("%w: relationship.is_type_definition: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			rel.IsTypeDefinition = v != 0
+		case 5:
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				return rel, fmt.Errorf("%w: relationship.is_definition: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			rel.IsDefinition = v != 0
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return rel, fmt.Errorf("%w: skip relationship field %d: %v", ErrInvalidSCIP, num, protowire.ParseError(m))
+			}
+			b = b[m:]
+		}
+	}
+	return rel, nil
+}
+
+// SCIPKindName converts a SCIP SymbolInformation.Kind enum value into a
+// lowercase display kind, falling back to symbol descriptor inference.
+func SCIPKindName(kind int32, symbol string) string {
+	switch kind {
+	case 7:
+		return "class"
+	case 8:
+		return "const"
+	case 9:
+		return "constructor"
+	case 11:
+		return "enum"
+	case 12:
+		return "enum_member"
+	case 15:
+		return "field"
+	case 17:
+		return "function"
+	case 21:
+		return "interface"
+	case 25:
+		return "macro"
+	case 26:
+		return "method"
+	case 29:
+		return "module"
+	case 30:
+		return "namespace"
+	case 35:
+		return "package"
+	case 37:
+		return "parameter"
+	case 41:
+		return "property"
+	case 49:
+		return "struct"
+	case 53:
+		return "trait"
+	case 54:
+		return "type"
+	case 55:
+		return "type_alias"
+	case 58:
+		return "type_parameter"
+	case 61:
+		return "variable"
+	}
+	// Infer from SCIP descriptor suffix when Kind == Unspecified (0).
+	s := strings.TrimSpace(symbol)
+	if strings.HasPrefix(s, "local ") || strings.HasPrefix(s, "local:") {
+		return "variable"
+	}
+	switch {
+	case strings.HasSuffix(s, "()."):
+		if strings.Contains(s, "#") {
+			return "method"
+		}
+		return "function"
+	case strings.HasSuffix(s, "#"):
+		return "type"
+	case strings.HasSuffix(s, "."):
+		return "field"
+	case strings.HasSuffix(s, "/"):
+		return "package"
+	case strings.HasSuffix(s, ")"):
+		return "parameter"
+	case strings.HasSuffix(s, "]"):
+		return "type_parameter"
+	default:
+		return "symbol"
+	}
+}
+
+// SCIPDisplayName extracts a concise human-readable symbol name from a SCIP
+// symbol string when SymbolInformation.display_name is unset.
+func SCIPDisplayName(displayName, symbol string) string {
+	if dn := strings.TrimSpace(displayName); dn != "" {
+		return dn
+	}
+	s := strings.TrimSpace(symbol)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "local:") {
+		if idx := strings.LastIndex(s, ":"); idx >= 0 && idx+1 < len(s) {
+			return s[idx+1:]
+		}
+	}
+	// Global SCIP symbols are space-separated: "<scheme> <manager> <pkg> <version> <descriptors>".
+	parts := strings.Split(s, " ")
+	desc := parts[len(parts)-1]
+	desc = strings.TrimRight(desc, ".#/():[]!")
+	for _, sep := range []string{"#", "/", "."} {
+		if idx := strings.LastIndex(desc, sep); idx >= 0 && idx+1 < len(desc) {
+			desc = desc[idx+1:]
+		}
+	}
+	desc = strings.Trim(desc, "`")
+	if idx := strings.Index(desc, "("); idx > 0 {
+		desc = desc[:idx]
+	}
+	return strings.TrimSpace(desc)
+}
+
+// FormatSCIPHoverMarkdown builds clean markdown hover text from a symbol's
+// signature documentation and documentation paragraphs.
+func FormatSCIPHoverMarkdown(info SCIPSymbolInfo, docLang string) string {
+	var parts []string
+	if sig := strings.TrimSpace(info.SignatureText); sig != "" {
+		lang := strings.TrimSpace(info.SignatureLang)
+		if lang == "" {
+			lang = strings.TrimSpace(docLang)
+		}
+		parts = append(parts, "```"+strings.ToLower(lang)+"\n"+sig+"\n```")
+	}
+	for _, d := range info.Documentation {
+		d = strings.TrimSpace(d)
+		if d != "" {
+			parts = append(parts, d)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// EncodeSCIPIndex serializes a SCIPIndex into standard SCIP protobuf wire bytes.
+// Used by unit and integration tests to generate authentic SCIP payloads without
+// shelling out to external indexers.
+func EncodeSCIPIndex(idx *SCIPIndex) []byte {
+	var b []byte
+	if idx == nil {
+		return b
+	}
+	// Metadata (field 1)
+	if idx.Metadata.ToolName != "" || idx.Metadata.ToolVersion != "" || idx.Metadata.ProjectRoot != "" || idx.Metadata.Version != 0 {
+		var meta []byte
+		if idx.Metadata.Version != 0 {
+			meta = protowire.AppendTag(meta, 1, protowire.VarintType)
+			meta = protowire.AppendVarint(meta, uint64(idx.Metadata.Version))
+		}
+		if idx.Metadata.ToolName != "" || idx.Metadata.ToolVersion != "" {
+			var tool []byte
+			if idx.Metadata.ToolName != "" {
+				tool = protowire.AppendTag(tool, 1, protowire.BytesType)
+				tool = protowire.AppendString(tool, idx.Metadata.ToolName)
+			}
+			if idx.Metadata.ToolVersion != "" {
+				tool = protowire.AppendTag(tool, 2, protowire.BytesType)
+				tool = protowire.AppendString(tool, idx.Metadata.ToolVersion)
+			}
+			meta = protowire.AppendTag(meta, 2, protowire.BytesType)
+			meta = protowire.AppendBytes(meta, tool)
+		}
+		if idx.Metadata.ProjectRoot != "" {
+			meta = protowire.AppendTag(meta, 3, protowire.BytesType)
+			meta = protowire.AppendString(meta, idx.Metadata.ProjectRoot)
+		}
+		b = protowire.AppendTag(b, 1, protowire.BytesType)
+		b = protowire.AppendBytes(b, meta)
+	}
+	for _, doc := range idx.Documents {
+		var db []byte
+		if doc.RelativePath != "" {
+			db = protowire.AppendTag(db, 1, protowire.BytesType)
+			db = protowire.AppendString(db, doc.RelativePath)
+		}
+		if doc.Language != "" {
+			db = protowire.AppendTag(db, 4, protowire.BytesType)
+			db = protowire.AppendString(db, doc.Language)
+		}
+		for _, occ := range doc.Occurrences {
+			var ob []byte
+			var packed []byte
+			if occ.StartLine == occ.EndLine {
+				packed = protowire.AppendVarint(packed, uint64(occ.StartLine-1))
+				packed = protowire.AppendVarint(packed, uint64(occ.StartCol-1))
+				packed = protowire.AppendVarint(packed, uint64(occ.EndCol-1))
+			} else {
+				packed = protowire.AppendVarint(packed, uint64(occ.StartLine-1))
+				packed = protowire.AppendVarint(packed, uint64(occ.StartCol-1))
+				packed = protowire.AppendVarint(packed, uint64(occ.EndLine-1))
+				packed = protowire.AppendVarint(packed, uint64(occ.EndCol-1))
+			}
+			ob = protowire.AppendTag(ob, 1, protowire.BytesType)
+			ob = protowire.AppendBytes(ob, packed)
+			if occ.Symbol != "" {
+				ob = protowire.AppendTag(ob, 2, protowire.BytesType)
+				ob = protowire.AppendString(ob, occ.Symbol)
+			}
+			if occ.SymbolRoles != 0 {
+				ob = protowire.AppendTag(ob, 3, protowire.VarintType)
+				ob = protowire.AppendVarint(ob, uint64(occ.SymbolRoles))
+			}
+			for _, od := range occ.OverrideDocumentation {
+				ob = protowire.AppendTag(ob, 4, protowire.BytesType)
+				ob = protowire.AppendString(ob, od)
+			}
+			db = protowire.AppendTag(db, 2, protowire.BytesType)
+			db = protowire.AppendBytes(db, ob)
+		}
+		for _, sym := range doc.Symbols {
+			db = protowire.AppendTag(db, 3, protowire.BytesType)
+			db = protowire.AppendBytes(db, encodeSCIPSymbolInfo(sym))
+		}
+		b = protowire.AppendTag(b, 2, protowire.BytesType)
+		b = protowire.AppendBytes(b, db)
+	}
+	for _, sym := range idx.ExternalSymbols {
+		b = protowire.AppendTag(b, 3, protowire.BytesType)
+		b = protowire.AppendBytes(b, encodeSCIPSymbolInfo(sym))
+	}
+	return b
+}
+
+func encodeSCIPSymbolInfo(sym SCIPSymbolInfo) []byte {
+	var sb []byte
+	if sym.Symbol != "" {
+		sb = protowire.AppendTag(sb, 1, protowire.BytesType)
+		sb = protowire.AppendString(sb, sym.Symbol)
+	}
+	for _, d := range sym.Documentation {
+		sb = protowire.AppendTag(sb, 3, protowire.BytesType)
+		sb = protowire.AppendString(sb, d)
+	}
+	for _, rel := range sym.Relationships {
+		var rb []byte
+		rb = protowire.AppendTag(rb, 1, protowire.BytesType)
+		rb = protowire.AppendString(rb, rel.Symbol)
+		if rel.IsReference {
+			rb = protowire.AppendTag(rb, 2, protowire.VarintType)
+			rb = protowire.AppendVarint(rb, 1)
+		}
+		if rel.IsImplementation {
+			rb = protowire.AppendTag(rb, 3, protowire.VarintType)
+			rb = protowire.AppendVarint(rb, 1)
+		}
+		if rel.IsTypeDefinition {
+			rb = protowire.AppendTag(rb, 4, protowire.VarintType)
+			rb = protowire.AppendVarint(rb, 1)
+		}
+		if rel.IsDefinition {
+			rb = protowire.AppendTag(rb, 5, protowire.VarintType)
+			rb = protowire.AppendVarint(rb, 1)
+		}
+		sb = protowire.AppendTag(sb, 4, protowire.BytesType)
+		sb = protowire.AppendBytes(sb, rb)
+	}
+	if sym.Kind != 0 {
+		sb = protowire.AppendTag(sb, 5, protowire.VarintType)
+		sb = protowire.AppendVarint(sb, uint64(sym.Kind))
+	}
+	if sym.DisplayName != "" {
+		sb = protowire.AppendTag(sb, 6, protowire.BytesType)
+		sb = protowire.AppendString(sb, sym.DisplayName)
+	}
+	if sym.SignatureText != "" || sym.SignatureLang != "" {
+		var sig []byte
+		if sym.SignatureLang != "" {
+			sig = protowire.AppendTag(sig, 4, protowire.BytesType)
+			sig = protowire.AppendString(sig, sym.SignatureLang)
+		}
+		if sym.SignatureText != "" {
+			sig = protowire.AppendTag(sig, 5, protowire.BytesType)
+			sig = protowire.AppendString(sig, sym.SignatureText)
+		}
+		sb = protowire.AppendTag(sb, 7, protowire.BytesType)
+		sb = protowire.AppendBytes(sb, sig)
+	}
+	if sym.EnclosingSymbol != "" {
+		sb = protowire.AppendTag(sb, 8, protowire.BytesType)
+		sb = protowire.AppendString(sb, sym.EnclosingSymbol)
+	}
+	return sb
+}

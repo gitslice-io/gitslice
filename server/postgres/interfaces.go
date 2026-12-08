@@ -28,6 +28,7 @@ var (
 	_ storage.FeedbackStore         = (*FeedbackStore)(nil)
 	_ storage.IssueStore            = (*IssueStore)(nil)
 	_ storage.ReleaseStore          = (*ReleaseStore)(nil)
+	_ storage.CodeIntelStore        = (*CodeIntelStore)(nil)
 	_ packed.Index                  = (*PackedObjectStore)(nil)
 	_ packed.BatchIndex             = (*PackedObjectStore)(nil)
 	_ storage.LeaseCoordinator      = (*LeaseStore)(nil)

@@ -87,6 +87,7 @@ type Backend interface {
 	Feedback() FeedbackStore
 	Issues() IssueStore
 	Releases() ReleaseStore
+	CodeIntel() CodeIntelStore
 	Notifications() NotificationStore
 	PackedObjects() packed.Index
 	Coordinator() LeaseCoordinator

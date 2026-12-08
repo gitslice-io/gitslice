@@ -750,4 +750,41 @@ func TestMySQLStoresExtended(t *testing.T) {
 			t.Fatal("expected fast-path false after publish drained pending_publish on MySQL")
 		}
 	})
+
+	t.Run("CodeIntelStore", func(t *testing.T) {
+		ci, err := b.CodeIntel().CreateCodeIntelIndex(ctx, storage.CreateCodeIntelIndexInput{
+			SliceID:             "slice_acme_payment",
+			Slice:               &corev1.SliceRef{Account: "acme", Slice: "payment"},
+			CommitID:            "sha256:mysql_commit_1",
+			IndexerName:         "scip-go",
+			IndexerVersion:      "0.1.25",
+			RootObjectKey:       "codeintel/slice_acme_payment/ci_mysql_1",
+			DocumentCount:       12,
+			SymbolCount:         48,
+			OccurrenceCount:     320,
+			SizeBytes:           4096,
+			UploadedBySubjectID: "user_alice",
+		})
+		if err != nil {
+			t.Fatalf("CreateCodeIntelIndex: %v", err)
+		}
+		got, err := b.CodeIntel().GetCodeIntelIndex(ctx, ci.Index.GetId())
+		if err != nil || got.RootObjectKey != "codeintel/slice_acme_payment/ci_mysql_1" {
+			t.Fatalf("GetCodeIntelIndex: %v, %+v", err, got)
+		}
+		byCommit, err := b.CodeIntel().ListCodeIntelIndexes(ctx, "slice_acme_payment", "sha256:mysql_commit_1", 10)
+		if err != nil || len(byCommit) != 1 {
+			t.Fatalf("ListCodeIntelIndexes(commit): err=%v len=%d", err, len(byCommit))
+		}
+		all, err := b.CodeIntel().ListCodeIntelIndexes(ctx, "slice_acme_payment", "", 10)
+		if err != nil || len(all) != 1 {
+			t.Fatalf("ListCodeIntelIndexes(all): err=%v len=%d", err, len(all))
+		}
+		if err := b.CodeIntel().DeleteCodeIntelIndex(ctx, ci.Index.GetId()); err != nil {
+			t.Fatalf("DeleteCodeIntelIndex: %v", err)
+		}
+		if _, err := b.CodeIntel().GetCodeIntelIndex(ctx, ci.Index.GetId()); !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound after delete, got %v", err)
+		}
+	})
 }

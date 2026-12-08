@@ -56,6 +56,7 @@ type DB struct {
 	feedback       *FeedbackStore
 	issues         *IssueStore
 	releases       *ReleaseStore
+	codeIntel      *CodeIntelStore
 	notifications  *NotificationStore
 	blames         *BlameStore
 	mirrors        *GitMirrorStore
@@ -335,6 +336,11 @@ func (d *DB) Releases() *ReleaseStore {
 	return d.releases
 }
 
+// CodeIntel returns the slice-scoped SCIP code intelligence index store.
+func (d *DB) CodeIntel() *CodeIntelStore {
+	return d.codeIntel
+}
+
 // Notifications returns the inbox notifications store.
 func (d *DB) Notifications() *NotificationStore {
 	return d.notifications
@@ -383,6 +389,7 @@ func (d *DB) initStores() {
 	d.feedback = &FeedbackStore{db: d.db}
 	d.issues = &IssueStore{db: d.db}
 	d.releases = &ReleaseStore{db: d.db}
+	d.codeIntel = &CodeIntelStore{db: d.db, readPool: d.readPool}
 	d.notifications = &NotificationStore{db: d.db}
 	d.blames = &BlameStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
 	d.mirrors = &GitMirrorStore{db: d.db}

@@ -43,6 +43,7 @@ func newMemoryHandlers() (*memory.Stores, *Handlers) {
 		Checks:      events.WrapChecks(mem.Checks, dispatcher),
 		Issues:      mem.Issues,
 		Releases:    mem.Releases,
+		CodeIntel:   mem.CodeIntel,
 		Automations: mem.Automations,
 	}, mem.Objects, nil, Options{
 		AutomationEngine: engine,

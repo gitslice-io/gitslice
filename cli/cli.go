@@ -21,6 +21,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/changeset"
 	"gitslice.io/gitslice/cli/internal/cmd/checkpoint"
 	"gitslice.io/gitslice/cli/internal/cmd/claims"
+	codeintelcmd "gitslice.io/gitslice/cli/internal/cmd/codeintel"
 	"gitslice.io/gitslice/cli/internal/cmd/configcmd"
 	"gitslice.io/gitslice/cli/internal/cmd/contextcmd"
 	"gitslice.io/gitslice/cli/internal/cmd/doctor"
@@ -226,6 +227,7 @@ func (r Runner) rootCommand() *cobra.Command {
 	addGroup(groupWorkspace, auto.NewCICommand(app, opts, r.autoDeps()))
 	addGroup(groupWorkspace, blame.NewCommand(app, opts))
 	addGroup(groupWorkspace, search.NewCommand(app, opts))
+	addGroup(groupWorkspace, codeintelcmd.NewCommand(app, opts))
 	addGroup(groupWorkspace, hookscmd.NewCommand(app, opts, r.hooksDeps()))
 	addGroup(groupChangesets, changeset.NewTopLevelCommands(app, opts, r.changesetDeps())...)
 	addGroup(groupChangesets, stackcmd.NewCommands(app, opts, r.stackDeps())...)

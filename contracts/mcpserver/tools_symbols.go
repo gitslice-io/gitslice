@@ -345,6 +345,12 @@ func (b *Backend) findReferences(ctx context.Context, raw json.RawMessage) (any,
 		Slice           string `json:"slice"`
 		Commit          string `json:"commit"`
 		Symbol          string `json:"symbol"`
+		Path            string `json:"path"`
+		Line            int32  `json:"line"`
+		Col             int32  `json:"col"`
+		SymbolHint      string `json:"symbol_hint"`
+		ChangesetID     string `json:"changeset_id"`
+		PatchsetID      string `json:"patchset_id"`
 		Kind            string `json:"kind"`
 		PathPrefix      string `json:"path_prefix"`
 		CaseSensitive   *bool  `json:"case_sensitive"`
@@ -356,9 +362,27 @@ func (b *Backend) findReferences(ctx context.Context, raw json.RawMessage) (any,
 		return nil, badArgs(err)
 	}
 
+	if strings.TrimSpace(args.Path) != "" && args.Line > 0 && args.Col > 0 && b.codeIntel() != nil {
+		hint := strings.TrimSpace(args.SymbolHint)
+		if hint == "" {
+			hint = strings.TrimSpace(args.Symbol)
+		}
+		return b.findSemanticReferences(ctx, codeIntelPosArgs{
+			Slice:          args.Slice,
+			Commit:         args.Commit,
+			Path:           args.Path,
+			Line:           args.Line,
+			Col:            args.Col,
+			SymbolHint:     hint,
+			ChangesetID:    args.ChangesetID,
+			PatchsetID:     args.PatchsetID,
+			ReferenceLimit: int32(args.MaxResults),
+		})
+	}
+
 	symbol := strings.TrimSpace(args.Symbol)
 	if symbol == "" {
-		return nil, newUserError("invalid_arguments", "symbol is required", "Pass symbol with the identifier or package name to locate references for.")
+		return nil, newUserError("invalid_arguments", "symbol or (path, line, col) is required", "Pass symbol name, or pass path, 1-based line, and 1-based col for semantic reference resolution.")
 	}
 
 	kindFilter, ok := codesearch.NormalizeReferenceKind(args.Kind)

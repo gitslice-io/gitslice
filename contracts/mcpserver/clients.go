@@ -42,6 +42,11 @@ type StackClient interface {
 	SubmitStack(ctx context.Context, req *corev1.SubmitStackRequest) (*corev1.SubmitStackResponse, error)
 }
 
+type CodeIntelClient interface {
+	GetFileCodeIntel(ctx context.Context, req *corev1.GetFileCodeIntelRequest) (*corev1.GetFileCodeIntelResponse, error)
+	ResolveSymbol(ctx context.Context, req *corev1.ResolveSymbolRequest) (*corev1.ResolveSymbolResponse, error)
+}
+
 type grpcSliceClient struct{ c corev1.SliceServiceClient }
 
 func (g grpcSliceClient) ResolveSlice(ctx context.Context, req *corev1.ResolveSliceRequest) (*corev1.Slice, error) {
@@ -115,6 +120,18 @@ func (g grpcStackClient) SubmitStack(ctx context.Context, req *corev1.SubmitStac
 	return g.c.SubmitStack(ctx, req)
 }
 
+type grpcCodeIntelClient struct {
+	c corev1.CodeIntelServiceClient
+}
+
+func (g grpcCodeIntelClient) GetFileCodeIntel(ctx context.Context, req *corev1.GetFileCodeIntelRequest) (*corev1.GetFileCodeIntelResponse, error) {
+	return g.c.GetFileCodeIntel(ctx, req)
+}
+
+func (g grpcCodeIntelClient) ResolveSymbol(ctx context.Context, req *corev1.ResolveSymbolRequest) (*corev1.ResolveSymbolResponse, error) {
+	return g.c.ResolveSymbol(ctx, req)
+}
+
 func (b *Backend) slices() SliceClient {
 	if b.deps.Slices != nil {
 		return b.deps.Slices
@@ -154,4 +171,14 @@ func (b *Backend) stacks() StackClient {
 		return nil
 	}
 	return grpcStackClient{c: corev1.NewChangesetStackServiceClient(b.deps.Conn)}
+}
+
+func (b *Backend) codeIntel() CodeIntelClient {
+	if b.deps.CodeIntel != nil {
+		return b.deps.CodeIntel
+	}
+	if b.deps.Conn == nil {
+		return nil
+	}
+	return grpcCodeIntelClient{c: corev1.NewCodeIntelServiceClient(b.deps.Conn)}
 }

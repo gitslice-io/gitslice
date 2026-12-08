@@ -161,6 +161,7 @@ func hostedMCPDeps(handlers *service.Handlers, webBaseURL string) mcpserver.Host
 	deps.Changesets = handlers.Changeset
 	deps.Checks = handlers.Check
 	deps.Stacks = handlers.Stack
+	deps.CodeIntel = handlers.CodeIntel
 	deps.Blobs = handlers.Blob
 	if handlers.Repository != nil {
 		if handlers.Repository.SearchIndex != nil {
