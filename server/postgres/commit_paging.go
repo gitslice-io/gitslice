@@ -96,7 +96,7 @@ func currentPathEntityPrefixWhere(refName string, prefixes []string) (string, []
 }
 
 func normalizeHistoryEntityRefs(refs []HistoryEntityRef) []HistoryEntityRef {
-	seen := map[string]struct{}{}
+	byKey := map[string]int{}
 	out := make([]HistoryEntityRef, 0, len(refs))
 	for _, ref := range refs {
 		ref.AccountID = strings.TrimSpace(ref.AccountID)
@@ -104,11 +104,18 @@ func normalizeHistoryEntityRefs(refs []HistoryEntityRef) []HistoryEntityRef {
 		if ref.AccountID == "" || ref.EntityID == "" {
 			continue
 		}
+		if ref.BeforeCommittedAt != nil {
+			t := ref.BeforeCommittedAt.UTC()
+			ref.BeforeCommittedAt = &t
+		}
 		key := ref.AccountID + "\x00" + ref.EntityID
-		if _, ok := seen[key]; ok {
+		if idx, ok := byKey[key]; ok {
+			if widerTimeBound(ref.BeforeCommittedAt, out[idx].BeforeCommittedAt) {
+				out[idx].BeforeCommittedAt = cloneTimePtr(ref.BeforeCommittedAt)
+			}
 			continue
 		}
-		seen[key] = struct{}{}
+		byKey[key] = len(out)
 		out = append(out, ref)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -121,31 +128,82 @@ func normalizeHistoryEntityRefs(refs []HistoryEntityRef) []HistoryEntityRef {
 }
 
 // commitEntityRefWhere selects the changes of the given entities on refName.
-// The entities go in as two arrays joined with unnest, three parameters
-// however many there are. It used to be one (account = and entity =) clause per
-// entity, joined with OR: a slice of 5,500 files (a moved import) became a
-// 5,500-term OR with 11,000 parameters, which ran the database out of memory
-// (SQLSTATE 53200) and took the slice's history page down.
+// The entities go in as arrays joined with unnest, keeping parameter count
+// constant regardless of entity count. When any ref carries a BeforeCommittedAt
+// cutoff (from copy/extraction lineage), commits for that ancestor entity are
+// restricted strictly to committed_at < BeforeCommittedAt.
 func commitEntityRefWhere(d sqldb.Dialect, refName string, refs []HistoryEntityRef) (string, []any) {
+	hasBounded := false
+	for _, ref := range refs {
+		if ref.BeforeCommittedAt != nil {
+			hasBounded = true
+			break
+		}
+	}
 	if dialectOrDefault(d).SupportsArrayParams() {
 		accounts := make([]string, 0, len(refs))
 		entities := make([]string, 0, len(refs))
+		if !hasBounded {
+			for _, ref := range refs {
+				accounts = append(accounts, ref.AccountID)
+				entities = append(entities, ref.EntityID)
+			}
+			return "ce.target_ref = $1 and (ce.account_id, ce.entity_id) in (" +
+					"select r.account_id, r.entity_id from unnest($2::text[], $3::text[]) as r(account_id, entity_id))",
+				[]any{refName, accounts, entities}
+		}
+		cutoffs := make([]string, 0, len(refs))
 		for _, ref := range refs {
 			accounts = append(accounts, ref.AccountID)
 			entities = append(entities, ref.EntityID)
+			if ref.BeforeCommittedAt != nil {
+				cutoffs = append(cutoffs, ref.BeforeCommittedAt.UTC().Format(time.RFC3339Nano))
+			} else {
+				cutoffs = append(cutoffs, "")
+			}
+		}
+		return "ce.target_ref = $1 and exists (" +
+				"select 1 from unnest($2::text[], $3::text[], $4::text[]) as r(account_id, entity_id, before_at) " +
+				"where ce.account_id = r.account_id and ce.entity_id = r.entity_id " +
+				"and (r.before_at = '' or ce.committed_at < r.before_at::timestamptz))",
+			[]any{refName, accounts, entities, cutoffs}
+	}
+	if !hasBounded {
+		args := make([]any, 0, 1+len(refs)*2)
+		args = append(args, refName)
+		for _, ref := range refs {
+			args = append(args, ref.AccountID, ref.EntityID)
 		}
 		return "ce.target_ref = $1 and (ce.account_id, ce.entity_id) in (" +
-				"select r.account_id, r.entity_id from unnest($2::text[], $3::text[]) as r(account_id, entity_id))",
-			[]any{refName, accounts, entities}
+				sqldb.ValuesClause(2, len(refs), 2) + ")",
+			args
 	}
-	args := make([]any, 0, 1+len(refs)*2)
-	args = append(args, refName)
+	var unbounded []HistoryEntityRef
+	var bounded []HistoryEntityRef
 	for _, ref := range refs {
-		args = append(args, ref.AccountID, ref.EntityID)
+		if ref.BeforeCommittedAt != nil {
+			bounded = append(bounded, ref)
+		} else {
+			unbounded = append(unbounded, ref)
+		}
 	}
-	return "ce.target_ref = $1 and (ce.account_id, ce.entity_id) in (" +
-			sqldb.ValuesClause(2, len(refs), 2) + ")",
-		args
+	args := []any{refName}
+	parts := make([]string, 0, 1+len(bounded))
+	if len(unbounded) > 0 {
+		start := len(args) + 1
+		for _, ref := range unbounded {
+			args = append(args, ref.AccountID, ref.EntityID)
+		}
+		parts = append(parts, "(ce.account_id, ce.entity_id) in ("+sqldb.ValuesClause(start, len(unbounded), 2)+")")
+	}
+	for _, ref := range bounded {
+		p1 := len(args) + 1
+		p2 := len(args) + 2
+		p3 := len(args) + 3
+		parts = append(parts, fmt.Sprintf("(ce.account_id = $%d and ce.entity_id = $%d and ce.committed_at < $%d)", p1, p2, p3))
+		args = append(args, ref.AccountID, ref.EntityID, ref.BeforeCommittedAt.UTC())
+	}
+	return "ce.target_ref = $1 and (" + strings.Join(parts, " or ") + ")", args
 }
 
 func shiftPostgresPlaceholders(query string, offset int) string {

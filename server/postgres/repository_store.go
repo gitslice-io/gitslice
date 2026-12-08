@@ -382,8 +382,14 @@ func (s *RepositoryStore) FileChangesForEntities(ctx context.Context, refName st
 		for _, e := range entities {
 			p1 := len(args) + 1
 			p2 := len(args) + 2
-			entityClauses = append(entityClauses, fmt.Sprintf("(account_id = $%d and entity_id = $%d)", p1, p2))
-			args = append(args, e.AccountID, e.EntityID)
+			if e.BeforeCommittedAt != nil {
+				p3 := len(args) + 3
+				entityClauses = append(entityClauses, fmt.Sprintf("(account_id = $%d and entity_id = $%d and committed_at < $%d)", p1, p2, p3))
+				args = append(args, e.AccountID, e.EntityID, e.BeforeCommittedAt.UTC())
+			} else {
+				entityClauses = append(entityClauses, fmt.Sprintf("(account_id = $%d and entity_id = $%d)", p1, p2))
+				args = append(args, e.AccountID, e.EntityID)
+			}
 		}
 		rows, err := s.readDB().QueryContext(ctx, `
 			select commit_id, path, coalesce(old_path, ''), change_kind, coalesce(content_hash, '')
@@ -421,8 +427,14 @@ func (s *RepositoryStore) EntityPathsForEntities(ctx context.Context, refName st
 	for _, e := range entities {
 		p1 := len(args) + 1
 		p2 := len(args) + 2
-		entityClauses = append(entityClauses, fmt.Sprintf("(account_id = $%d and entity_id = $%d)", p1, p2))
-		args = append(args, e.AccountID, e.EntityID)
+		if e.BeforeCommittedAt != nil {
+			p3 := len(args) + 3
+			entityClauses = append(entityClauses, fmt.Sprintf("(account_id = $%d and entity_id = $%d and committed_at < $%d)", p1, p2, p3))
+			args = append(args, e.AccountID, e.EntityID, e.BeforeCommittedAt.UTC())
+		} else {
+			entityClauses = append(entityClauses, fmt.Sprintf("(account_id = $%d and entity_id = $%d)", p1, p2))
+			args = append(args, e.AccountID, e.EntityID)
+		}
 	}
 	rows, err := s.readDB().QueryContext(ctx, `
 		select distinct path, coalesce(old_path, '')

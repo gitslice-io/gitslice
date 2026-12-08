@@ -493,6 +493,15 @@ func (e *Engine) HistoryEntityRefsForPathPrefixes(ctx context.Context, refName, 
 			break
 		}
 	}
+	if len(out) > 0 {
+		expanded, err := e.Repository.ExpandEntityLineage(ctx, out, 16)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(expanded) > 0 {
+			out = expanded
+		}
+	}
 	return out, includePrefixes, nil
 }
 

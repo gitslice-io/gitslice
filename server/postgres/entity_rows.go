@@ -34,13 +34,25 @@ func insertFSEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, create
 	return sqldb.ChunkSlice(deduped, 1000, func(chunk []stagedEntityCreation) error {
 		q := d.UpsertDoNothingSQL(
 			"fs_entities",
-			[]string{"account_id", "entity_id", "kind", "created_commit_id"},
+			[]string{"account_id", "entity_id", "kind", "created_commit_id", "parent_account_id", "parent_entity_id", "parent_cutoff_at"},
 			nil,
 			len(chunk),
 		)
-		args := make([]any, 0, len(chunk)*4)
+		args := make([]any, 0, len(chunk)*7)
 		for _, item := range chunk {
-			args = append(args, item.entity.AccountID, item.entity.EntityID, item.entity.Kind, nullString(item.createdCommitID))
+			var cutoff any
+			if item.parentCutoffAt != nil {
+				cutoff = item.parentCutoffAt.UTC()
+			}
+			args = append(args,
+				item.entity.AccountID,
+				item.entity.EntityID,
+				item.entity.Kind,
+				nullString(item.createdCommitID),
+				nullString(item.parentAccountID),
+				nullString(item.parentEntityID),
+				cutoff,
+			)
 		}
 		_, err := tx.ExecContext(ctx, q, args...)
 		return err
@@ -252,12 +264,18 @@ func moveCurrentPathEntityTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, t
 }
 
 // copyCurrentPathEntitiesTx copies the flat index rows at oldPath and under it
-// to newPath, each as a new entity of accountID created in commitID.
-func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, oldPath, newPath, accountID, commitID string) error {
+// to newPath, each as a new entity of accountID created in commitID with copy
+// lineage pointing back to its source entity at committedAt, and records an
+// 'added' (source='copy') commit_entity_changes row for each copied entry.
+func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, oldPath, newPath, accountID, commitID string, committedAt time.Time) error {
+	cutoff := committedAt.UTC()
 	if !isMySQLDialect(d) {
 		_, err := tx.ExecContext(ctx, `
 			with source as (
-				select $4 || substring(path from length($2) + 1) as path,
+				select path as old_path,
+				       $4 || substring(path from length($2) + 1) as path,
+				       account_id as parent_account_id,
+				       entity_id as parent_entity_id,
 				       'ent_' || md5(random()::text || clock_timestamp()::text || path) as entity_id,
 				       kind, content_hash, mode
 				from current_path_entities
@@ -265,8 +283,18 @@ func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect,
 				  and (path = $2 or path like $3 escape '\')
 			),
 			entities as (
-				insert into fs_entities(account_id, entity_id, kind, created_commit_id)
-				select $5, entity_id, kind, $6 from source
+				insert into fs_entities(account_id, entity_id, kind, created_commit_id, parent_account_id, parent_entity_id, parent_cutoff_at)
+				select $5, entity_id, kind, $6, parent_account_id, parent_entity_id, $7 from source
+			),
+			changes as (
+				insert into commit_entity_changes(
+					target_ref, commit_id, account_id, entity_id, kind, path, old_path,
+					change_kind, source, confidence, content_hash, mode, committed_at
+				)
+				select $1, $6, $5, entity_id, kind, path, old_path,
+				       'added', 'copy', 100, content_hash, mode, $7
+				from source
+				on conflict do nothing
 			)
 			insert into current_path_entities(target_ref, path, account_id, entity_id, kind, content_hash, mode, updated_at)
 			select $1, path, $5, entity_id, kind, content_hash, mode, now() from source
@@ -277,11 +305,11 @@ func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect,
 			    content_hash = excluded.content_hash,
 			    mode = excluded.mode,
 			    updated_at = now()
-		`, targetRef, oldPath, likePrefixPattern(oldPath), newPath, accountID, commitID)
+		`, targetRef, oldPath, likePrefixPattern(oldPath), newPath, accountID, commitID, cutoff)
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `
-		select path, kind, content_hash, mode
+		select path, account_id, entity_id, kind, content_hash, mode
 		from current_path_entities
 		where target_ref = $1
 		  and (path = $2 or path like $3 escape '\')
@@ -291,11 +319,12 @@ func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect,
 	}
 	var created []stagedEntityCreation
 	var entities []pathEntity
+	var changes []entityChange
 	for rows.Next() {
-		var p, kind string
+		var p, srcAccountID, srcEntityID, kind string
 		var contentHash sql.NullString
 		var mode sql.NullInt64
-		if err := rows.Scan(&p, &kind, &contentHash, &mode); err != nil {
+		if err := rows.Scan(&p, &srcAccountID, &srcEntityID, &kind, &contentHash, &mode); err != nil {
 			_ = rows.Close()
 			return err
 		}
@@ -304,8 +333,9 @@ func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect,
 			_ = rows.Close()
 			return err
 		}
+		dstPath := newPath + strings.TrimPrefix(p, oldPath)
 		e := pathEntity{
-			Path:        newPath + strings.TrimPrefix(p, oldPath),
+			Path:        dstPath,
 			AccountID:   accountID,
 			EntityID:    entID,
 			Kind:        kind,
@@ -314,8 +344,24 @@ func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect,
 		if mode.Valid && mode.Int64 > 0 {
 			e.Mode = uint32(mode.Int64)
 		}
-		created = append(created, stagedEntityCreation{entity: e, createdCommitID: commitID})
+		created = append(created, stagedEntityCreation{
+			entity:          e,
+			createdCommitID: commitID,
+			parentAccountID: srcAccountID,
+			parentEntityID:  srcEntityID,
+			parentCutoffAt:  &cutoff,
+		})
 		entities = append(entities, e)
+		changes = append(changes, entityChange{
+			Entity:      e,
+			Path:        dstPath,
+			OldPath:     p,
+			ChangeKind:  "added",
+			Source:      "copy",
+			Confidence:  100,
+			ContentHash: e.ContentHash,
+			Mode:        e.Mode,
+		})
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -325,7 +371,10 @@ func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect,
 	if err := insertFSEntitiesTx(ctx, tx, d, created); err != nil {
 		return err
 	}
-	return upsertCurrentPathEntitiesTx(ctx, tx, d, targetRef, entities)
+	if err := upsertCurrentPathEntitiesTx(ctx, tx, d, targetRef, entities); err != nil {
+		return err
+	}
+	return insertEntityChangesTx(ctx, tx, d, targetRef, commitID, changes, cutoff)
 }
 
 func markEntitiesDeletedTx(ctx context.Context, tx *sql.Tx, deleted []stagedEntityDeletion) error {

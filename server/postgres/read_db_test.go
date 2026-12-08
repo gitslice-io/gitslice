@@ -626,6 +626,9 @@ func TestReadDBRoutingAndFallback(t *testing.T) {
 	assertAllOpsOnDSN(t, "Repository.CurrentPathEntitiesByPaths", "replica", func() {
 		_, _ = db.Repository().CurrentPathEntitiesByPaths(ctx, DefaultTargetRef, []string{"/acme/a.txt"})
 	})
+	assertAllOpsOnDSN(t, "Repository.ExpandEntityLineage", "replica", func() {
+		_, _ = db.Repository().ExpandEntityLineage(ctx, []HistoryEntityRef{{AccountID: "a", EntityID: "e"}}, 4)
+	})
 	assertAllOpsOnDSN(t, "Repository.GitImportsForCommits", "replica", func() {
 		_, _ = db.Repository().GitImportsForCommits(ctx, []string{"sha256:c1"})
 	})

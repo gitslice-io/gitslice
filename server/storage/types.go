@@ -328,8 +328,9 @@ type GitImportPublishedCommit struct {
 }
 
 type HistoryEntityRef struct {
-	AccountID string
-	EntityID  string
+	AccountID         string
+	EntityID          string
+	BeforeCommittedAt *time.Time
 }
 
 type CurrentPathEntity struct {

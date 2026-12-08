@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/internal/sqldb"
 )
 
 func TestEntityHistoryBatchedMixedPatchsetMatchesRowSemantics(t *testing.T) {
@@ -259,4 +260,305 @@ func sortEntityChangeRows(rows []entityHistoryChangeRow) {
 		}
 		return rows[i].EntityID < rows[j].EntityID
 	})
+}
+
+func TestContentSimilarityScoringAndSuffixTieBreak(t *testing.T) {
+	t.Parallel()
+	orig := []byte(`package vfs
+
+import (
+	"context"
+	"io/fs"
+
+	"gitslice.io/gitslice/src/core/objectid"
+)
+
+func Open(ctx context.Context, path string) (fs.File, error) {
+	id := objectid.Clean(path)
+	return openByID(ctx, id)
+}
+`)
+	edited := []byte(`package vfs
+
+import (
+	"context"
+	"io/fs"
+
+	"gitslice.io/gitslice/core/objectid"
+)
+
+func Open(ctx context.Context, path string) (fs.File, error) {
+	id := objectid.Clean(path)
+	return openByID(ctx, id)
+}
+`)
+	unrelated := []byte(`package main
+
+func main() {
+	println("hello world")
+}
+`)
+	fpOrig, ok := buildSimilarityFingerprint(orig)
+	if !ok {
+		t.Fatal("expected orig fingerprint")
+	}
+	fpEdited, ok := buildSimilarityFingerprint(edited)
+	if !ok {
+		t.Fatal("expected edited fingerprint")
+	}
+	fpUnrelated, ok := buildSimilarityFingerprint(unrelated)
+	if !ok {
+		t.Fatal("expected unrelated fingerprint")
+	}
+	if sim := computeFingerprintSimilarity(fpOrig, fpEdited); sim < 0.80 {
+		t.Fatalf("edited Go file similarity = %.3f, want >= 0.80", sim)
+	}
+	if sim := computeFingerprintSimilarity(fpOrig, fpUnrelated); sim >= minMoveSimilarity {
+		t.Fatalf("unrelated file similarity = %.3f, want < %.2f", sim, minMoveSimilarity)
+	}
+	if got := commonPathSuffixSegments("/gitslice/src/vfs/iofs.go", "/gitslice/vfs/iofs.go"); got != 2 {
+		t.Fatalf("commonPathSuffixSegments = %d, want 2", got)
+	}
+}
+
+func TestCommitEntityRefWhereBoundedSQL(t *testing.T) {
+	t.Parallel()
+	cutoff := time.Date(2026, 12, 7, 5, 49, 0, 0, time.UTC)
+	refs := []HistoryEntityRef{
+		{AccountID: "acct_1", EntityID: "ent_child"},
+		{AccountID: "acct_1", EntityID: "ent_parent", BeforeCommittedAt: &cutoff},
+	}
+
+	pgWhere, pgArgs := commitEntityRefWhere(sqldb.NewPostgresDialect(nil), DefaultTargetRef, refs)
+	if len(pgArgs) != 4 {
+		t.Fatalf("postgres bounded args len = %d, want 4", len(pgArgs))
+	}
+	if pgWhere == "" || !containsAll(pgWhere, "unnest($2::text[], $3::text[], $4::text[])", "ce.committed_at < r.before_at::timestamptz") {
+		t.Fatalf("unexpected postgres bounded where: %s", pgWhere)
+	}
+
+	mysqlWhere, mysqlArgs := commitEntityRefWhere(sqldb.NewMySQLDialect("mysql", nil), DefaultTargetRef, refs)
+	if len(mysqlArgs) != 6 {
+		t.Fatalf("mysql bounded args len = %d, want 6", len(mysqlArgs))
+	}
+	if !containsAll(mysqlWhere, "ce.committed_at < $6") {
+		t.Fatalf("unexpected mysql bounded where: %s", mysqlWhere)
+	}
+
+	// Deduplication keeps wider bound (nil dominates bounded; later dominates earlier).
+	earlier := cutoff.Add(-time.Hour)
+	deduped := normalizeHistoryEntityRefs([]HistoryEntityRef{
+		{AccountID: "acct_1", EntityID: "ent_parent", BeforeCommittedAt: &earlier},
+		{AccountID: "acct_1", EntityID: "ent_parent", BeforeCommittedAt: &cutoff},
+		{AccountID: "acct_1", EntityID: "ent_child", BeforeCommittedAt: &cutoff},
+		{AccountID: "acct_1", EntityID: "ent_child"},
+	})
+	if len(deduped) != 2 {
+		t.Fatalf("deduped len = %d, want 2", len(deduped))
+	}
+	if deduped[0].BeforeCommittedAt != nil {
+		t.Fatalf("ent_child bound = %v, want nil (unbounded)", deduped[0].BeforeCommittedAt)
+	}
+	if deduped[1].BeforeCommittedAt == nil || !deduped[1].BeforeCommittedAt.Equal(cutoff) {
+		t.Fatalf("ent_parent bound = %v, want %v", deduped[1].BeforeCommittedAt, cutoff)
+	}
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		found := false
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func TestEntityHistoryMoveWithEditPreservesEntityID(t *testing.T) {
+	t.Parallel()
+	ctx, store, objStore := newPostgresTestStoreWithObjects(t)
+	store.SetLogObjectStore(objStore)
+	base := getTestRef(t, ctx, store)
+	prefix := "/acme/payment/entity_move_edit"
+	oldPath := prefix + "/old/iofs.go"
+	newPath := prefix + "/new/iofs.go"
+
+	origContent := `package vfs
+
+import (
+	"context"
+	"io/fs"
+
+	"gitslice.io/gitslice/src/core/objectid"
+)
+
+func Open(ctx context.Context, path string) (fs.File, error) {
+	id := objectid.Clean(path)
+	return openByID(ctx, id)
+}
+`
+	editedContent := `package vfs
+
+import (
+	"context"
+	"io/fs"
+
+	"gitslice.io/gitslice/core/objectid"
+)
+
+func Open(ctx context.Context, path string) (fs.File, error) {
+	id := objectid.Clean(path)
+	return openByID(ctx, id)
+}
+`
+	origID, origHash := upsertTestBlobObject(t, ctx, store, objStore, origContent)
+	ps1 := createDraftPatchsetWithEdits(t, ctx, store, base.CommitId, []*corev1.FileEdit{
+		{Op: "upsert", Path: oldPath, BlobId: origID, ContentHash: origHash, Mode: 0o100644},
+	})
+	commit1 := publishAndDrainEntityHistoryPatchset(t, ctx, store, ps1)
+	seedRows := currentEntityRowsForTest(t, ctx, store, prefix)
+	origEntityID := seedRows[oldPath].EntityID
+	if origEntityID == "" {
+		t.Fatal("missing seed entity id")
+	}
+
+	editedID, editedHash := upsertTestBlobObject(t, ctx, store, objStore, editedContent)
+	base = getTestRef(t, ctx, store)
+	ps2 := createDraftPatchsetWithEdits(t, ctx, store, base.CommitId, []*corev1.FileEdit{
+		{Op: "delete", Path: oldPath},
+		{Op: "upsert", Path: newPath, BlobId: editedID, ContentHash: editedHash, Mode: 0o100644},
+	})
+	commit2 := publishAndDrainEntityHistoryPatchset(t, ctx, store, ps2)
+
+	current := currentEntityRowsForTest(t, ctx, store, prefix)
+	if current[newPath].EntityID != origEntityID {
+		t.Fatalf("moved+edited entity_id = %q, want original %q", current[newPath].EntityID, origEntityID)
+	}
+	changes := entityChangeRowsForTest(t, ctx, store, commit2, prefix)
+	if len(changes) != 1 || changes[0].ChangeKind != "moved" || changes[0].OldPath != oldPath || changes[0].Source != "content_similarity" || changes[0].Confidence < 80 {
+		t.Fatalf("unexpected move+edit changes: %#v", changes)
+	}
+
+	page, err := store.Repository().ListCommitPageByEntityRefs(ctx, DefaultTargetRef, []HistoryEntityRef{
+		{AccountID: current[newPath].AccountID, EntityID: current[newPath].EntityID},
+	}, 10, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Commits) != 2 || page.Commits[0].Id != commit2 || page.Commits[1].Id != commit1 {
+		t.Fatalf("commits = %v, want [%s %s]", page.Commits, commit2, commit1)
+	}
+}
+
+func TestEntityHistoryExplicitCopyAndTwoPhaseExtractionLineage(t *testing.T) {
+	t.Parallel()
+	ctx, store := newPostgresTestStore(t)
+	base := getTestRef(t, ctx, store)
+	prefix := "/acme/payment/entity_copy_lineage"
+
+	bodyV1 := "package vfs\n\n// Long enough file body (>= 128 bytes) for unambiguous exact copy lineage detection across slices.\nfunc Version() string {\n\treturn \"v1\"\n}\n"
+	bodyV2 := "package vfs\n\n// Long enough file body (>= 128 bytes) for unambiguous exact copy lineage detection across slices.\nfunc Version() string {\n\treturn \"v2\"\n}\n"
+	bodySrcAfter := "package vfs\n\n// Source-only edit after copy must NOT appear in copied file history.\nfunc Version() string {\n\treturn \"src-only\"\n}\n"
+	bodyDstAfter := "package vfs\n\n// Destination-only edit after copy.\nfunc Version() string {\n\treturn \"dst-v3\"\n}\n"
+
+	// 1. Seed source file in two commits (c1, c2).
+	srcFile := prefix + "/src/iofs.go"
+	b1ID, b1Hash := upsertTestBlob(t, ctx, store, bodyV1)
+	c1 := publishAndDrainEntityHistoryPatchset(t, ctx, store, createDraftPatchsetWithEdits(t, ctx, store, base.CommitId, []*corev1.FileEdit{
+		{Op: "upsert", Path: srcFile, BlobId: b1ID, ContentHash: b1Hash, Mode: 0o100644},
+	}))
+	time.Sleep(5 * time.Millisecond)
+
+	b2ID, b2Hash := upsertTestBlob(t, ctx, store, bodyV2)
+	base = getTestRef(t, ctx, store)
+	c2 := publishAndDrainEntityHistoryPatchset(t, ctx, store, createDraftPatchsetWithEdits(t, ctx, store, base.CommitId, []*corev1.FileEdit{
+		{Op: "upsert", Path: srcFile, BlobId: b2ID, ContentHash: b2Hash, Mode: 0o100644},
+	}))
+	time.Sleep(5 * time.Millisecond)
+
+	// 2. Two-phase extraction via plain upsert copy (without deleting srcFile) + explicit copy.
+	extractedFile := prefix + "/extracted/iofs.go"
+	explicitCopyFile := prefix + "/copied/iofs.go"
+	base = getTestRef(t, ctx, store)
+	c3 := publishAndDrainEntityHistoryPatchset(t, ctx, store, createDraftPatchsetWithEdits(t, ctx, store, base.CommitId, []*corev1.FileEdit{
+		{Op: "upsert", Path: extractedFile, BlobId: b2ID, ContentHash: b2Hash, Mode: 0o100644},
+		{Op: "copy", OldPath: srcFile, Path: explicitCopyFile},
+	}))
+	time.Sleep(5 * time.Millisecond)
+
+	// 3. Edit and later delete srcFile after extraction (c4) — must NOT leak into copied history!
+	bSrcID, bSrcHash := upsertTestBlob(t, ctx, store, bodySrcAfter)
+	base = getTestRef(t, ctx, store)
+	c4 := publishAndDrainEntityHistoryPatchset(t, ctx, store, createDraftPatchsetWithEdits(t, ctx, store, base.CommitId, []*corev1.FileEdit{
+		{Op: "upsert", Path: srcFile, BlobId: bSrcID, ContentHash: bSrcHash, Mode: 0o100644},
+	}))
+	time.Sleep(5 * time.Millisecond)
+
+	// 4. Edit extractedFile (c5).
+	bDstID, bDstHash := upsertTestBlob(t, ctx, store, bodyDstAfter)
+	base = getTestRef(t, ctx, store)
+	c5 := publishAndDrainEntityHistoryPatchset(t, ctx, store, createDraftPatchsetWithEdits(t, ctx, store, base.CommitId, []*corev1.FileEdit{
+		{Op: "upsert", Path: extractedFile, BlobId: bDstID, ContentHash: bDstHash, Mode: 0o100644},
+	}))
+
+	current := currentEntityRowsForTest(t, ctx, store, prefix)
+
+	// Verify exact-copy extractedFile history: [c5, c3, c2, c1] (excludes c4!).
+	extractedExpanded, err := store.Repository().ExpandEntityLineage(ctx, []HistoryEntityRef{
+		{AccountID: current[extractedFile].AccountID, EntityID: current[extractedFile].EntityID},
+	}, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(extractedExpanded) != 2 {
+		t.Fatalf("extracted expanded refs = %#v, want 2 (self + parent)", extractedExpanded)
+	}
+	extractedPage, err := store.Repository().ListCommitPageByEntityRefs(ctx, DefaultTargetRef, extractedExpanded, 10, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotExtracted := make([]string, 0, len(extractedPage.Commits))
+	for _, c := range extractedPage.Commits {
+		gotExtracted = append(gotExtracted, c.Id)
+	}
+	wantExtracted := []string{c5, c3, c2, c1}
+	if len(gotExtracted) != len(wantExtracted) {
+		t.Fatalf("extracted history = %v, want %v (c4=%s must be excluded)", gotExtracted, wantExtracted, c4)
+	}
+	for i := range wantExtracted {
+		if gotExtracted[i] != wantExtracted[i] {
+			t.Fatalf("extracted history[%d] = %s, want %s (all=%v)", i, gotExtracted[i], wantExtracted[i], gotExtracted)
+		}
+	}
+
+	// Verify explicit copy history: [c3, c2, c1] (excludes c4 and c5!).
+	copiedExpanded, err := store.Repository().ExpandEntityLineage(ctx, []HistoryEntityRef{
+		{AccountID: current[explicitCopyFile].AccountID, EntityID: current[explicitCopyFile].EntityID},
+	}, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copiedPage, err := store.Repository().ListCommitPageByEntityRefs(ctx, DefaultTargetRef, copiedExpanded, 10, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotCopied := make([]string, 0, len(copiedPage.Commits))
+	for _, c := range copiedPage.Commits {
+		gotCopied = append(gotCopied, c.Id)
+	}
+	wantCopied := []string{c3, c2, c1}
+	if len(gotCopied) != len(wantCopied) {
+		t.Fatalf("explicit copy history = %v, want %v", gotCopied, wantCopied)
+	}
+	for i := range wantCopied {
+		if gotCopied[i] != wantCopied[i] {
+			t.Fatalf("explicit copy history[%d] = %s, want %s (all=%v)", i, gotCopied[i], wantCopied[i], gotCopied)
+		}
+	}
 }

@@ -202,6 +202,7 @@ type RepositoryStore interface {
 	CurrentPathEntitiesByPrefixes(ctx context.Context, refName string, prefixes []string) ([]CurrentPathEntity, error)
 	CurrentPathEntitiesByPrefixesLimited(ctx context.Context, refName string, prefixes []string, limit int) ([]CurrentPathEntity, error)
 	CurrentPathEntitiesByPaths(ctx context.Context, refName string, paths []string) ([]CurrentPathEntity, error)
+	ExpandEntityLineage(ctx context.Context, refs []HistoryEntityRef, maxDepth int) ([]HistoryEntityRef, error)
 	FileChanges(ctx context.Context, refName string, commitIDs []string) ([]FileChange, error)
 	GetFile(ctx context.Context, commitID, p string) (*FileEntry, error)
 	GetEntry(ctx context.Context, commitID, p string) (*TreeEntry, error)

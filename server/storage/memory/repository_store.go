@@ -547,17 +547,46 @@ func (s *RepositoryStore) ListCommitPageByPathPrefixes(ctx context.Context, refN
 	})
 }
 
+func memoryEntityRefMatches(commit *corev1.Commit, bounds map[string]*time.Time, ref storage.HistoryEntityRef) bool {
+	bound, ok := bounds[ref.AccountID+"\x00"+ref.EntityID]
+	if !ok {
+		return false
+	}
+	if bound == nil {
+		return true
+	}
+	ct, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(commit.GetCreatedAt()))
+	if err != nil {
+		return true
+	}
+	return ct.Before(*bound)
+}
+
+func memoryEntityRefBounds(refs []storage.HistoryEntityRef) map[string]*time.Time {
+	bounds := make(map[string]*time.Time, len(refs))
+	for _, ref := range refs {
+		k := ref.AccountID + "\x00" + ref.EntityID
+		prev, exists := bounds[k]
+		if !exists || (prev != nil && (ref.BeforeCommittedAt == nil || ref.BeforeCommittedAt.After(*prev))) {
+			if ref.BeforeCommittedAt == nil {
+				bounds[k] = nil
+			} else {
+				t := ref.BeforeCommittedAt.UTC()
+				bounds[k] = &t
+			}
+		}
+	}
+	return bounds
+}
+
 func (s *RepositoryStore) ListCommitPageByEntityRefs(ctx context.Context, refName string, refs []storage.HistoryEntityRef, limit int, pageToken string) (*storage.CommitListPage, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
-	refSet := map[string]struct{}{}
-	for _, ref := range refs {
-		refSet[ref.AccountID+"\x00"+ref.EntityID] = struct{}{}
-	}
+	bounds := memoryEntityRefBounds(refs)
 	return s.b.listCommitPageLocked(refName, limit, pageToken, func(commit *corev1.Commit) bool {
 		for _, changed := range commit.ChangedPaths {
 			for _, ref := range s.b.entityChanges[changed] {
-				if _, ok := refSet[ref.AccountID+"\x00"+ref.EntityID]; ok {
+				if memoryEntityRefMatches(commit, bounds, ref) {
 					return true
 				}
 			}
@@ -569,10 +598,7 @@ func (s *RepositoryStore) ListCommitPageByEntityRefs(ctx context.Context, refNam
 func (s *RepositoryStore) ListCommitPageByEntityRefsOrPathPrefixes(ctx context.Context, refName string, refs []storage.HistoryEntityRef, prefixes []string, limit int, pageToken string) (*storage.CommitListPage, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
-	refSet := map[string]struct{}{}
-	for _, ref := range refs {
-		refSet[ref.AccountID+"\x00"+ref.EntityID] = struct{}{}
-	}
+	bounds := memoryEntityRefBounds(refs)
 	return s.b.listCommitPageLocked(refName, limit, pageToken, func(commit *corev1.Commit) bool {
 		for _, changed := range commit.ChangedPaths {
 			for _, prefix := range prefixes {
@@ -581,7 +607,7 @@ func (s *RepositoryStore) ListCommitPageByEntityRefsOrPathPrefixes(ctx context.C
 				}
 			}
 			for _, ref := range s.b.entityChanges[changed] {
-				if _, ok := refSet[ref.AccountID+"\x00"+ref.EntityID]; ok {
+				if memoryEntityRefMatches(commit, bounds, ref) {
 					return true
 				}
 			}
@@ -624,6 +650,12 @@ func (s *RepositoryStore) CurrentPathEntitiesByPaths(ctx context.Context, refNam
 			out = append(out, entity)
 		}
 	}
+	return out, nil
+}
+
+func (s *RepositoryStore) ExpandEntityLineage(ctx context.Context, refs []storage.HistoryEntityRef, maxDepth int) ([]storage.HistoryEntityRef, error) {
+	out := make([]storage.HistoryEntityRef, len(refs))
+	copy(out, refs)
 	return out, nil
 }
 
