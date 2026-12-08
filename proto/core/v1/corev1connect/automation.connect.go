@@ -50,6 +50,9 @@ const (
 	// AutomationServiceListAutomationRunLogsProcedure is the fully-qualified name of the
 	// AutomationService's ListAutomationRunLogs RPC.
 	AutomationServiceListAutomationRunLogsProcedure = "/gitslice.core.v1.AutomationService/ListAutomationRunLogs"
+	// AutomationServiceListAutomationRunArtifactsProcedure is the fully-qualified name of the
+	// AutomationService's ListAutomationRunArtifacts RPC.
+	AutomationServiceListAutomationRunArtifactsProcedure = "/gitslice.core.v1.AutomationService/ListAutomationRunArtifacts"
 	// AutomationServiceRunAutomationProcedure is the fully-qualified name of the AutomationService's
 	// RunAutomation RPC.
 	AutomationServiceRunAutomationProcedure = "/gitslice.core.v1.AutomationService/RunAutomation"
@@ -118,6 +121,9 @@ type AutomationServiceClient interface {
 	ListAutomationRuns(context.Context, *connect.Request[v1.ListAutomationRunsRequest]) (*connect.Response[v1.ListAutomationRunsResponse], error)
 	GetAutomationRun(context.Context, *connect.Request[v1.GetAutomationRunRequest]) (*connect.Response[v1.AutomationRun], error)
 	ListAutomationRunLogs(context.Context, *connect.Request[v1.ListAutomationRunLogsRequest]) (*connect.Response[v1.ListAutomationRunLogsResponse], error)
+	// ListAutomationRunArtifacts returns downloadable CI artifacts produced by an
+	// automation run (or its parent pipeline run).
+	ListAutomationRunArtifacts(context.Context, *connect.Request[v1.ListAutomationRunArtifactsRequest]) (*connect.Response[v1.ListAutomationRunArtifactsResponse], error)
 	// RunAutomation starts an automation that listens for "manual", at the head
 	// of a ref, optionally about a changeset.
 	RunAutomation(context.Context, *connect.Request[v1.RunAutomationRequest]) (*connect.Response[v1.AutomationRun], error)
@@ -171,6 +177,12 @@ func NewAutomationServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(automationServiceMethods.ByName("ListAutomationRunLogs")),
 			connect.WithClientOptions(opts...),
 		),
+		listAutomationRunArtifacts: connect.NewClient[v1.ListAutomationRunArtifactsRequest, v1.ListAutomationRunArtifactsResponse](
+			httpClient,
+			baseURL+AutomationServiceListAutomationRunArtifactsProcedure,
+			connect.WithSchema(automationServiceMethods.ByName("ListAutomationRunArtifacts")),
+			connect.WithClientOptions(opts...),
+		),
 		runAutomation: connect.NewClient[v1.RunAutomationRequest, v1.AutomationRun](
 			httpClient,
 			baseURL+AutomationServiceRunAutomationProcedure,
@@ -200,15 +212,16 @@ func NewAutomationServiceClient(httpClient connect.HTTPClient, baseURL string, o
 
 // automationServiceClient implements AutomationServiceClient.
 type automationServiceClient struct {
-	getFolderPolicy           *connect.Client[v1.GetFolderPolicyRequest, v1.FolderPolicyResponse]
-	listAutomations           *connect.Client[v1.ListAutomationsRequest, v1.ListAutomationsResponse]
-	listAutomationRuns        *connect.Client[v1.ListAutomationRunsRequest, v1.ListAutomationRunsResponse]
-	getAutomationRun          *connect.Client[v1.GetAutomationRunRequest, v1.AutomationRun]
-	listAutomationRunLogs     *connect.Client[v1.ListAutomationRunLogsRequest, v1.ListAutomationRunLogsResponse]
-	runAutomation             *connect.Client[v1.RunAutomationRequest, v1.AutomationRun]
-	rerunAutomationRun        *connect.Client[v1.RerunAutomationRunRequest, v1.AutomationRun]
-	cancelAutomationRun       *connect.Client[v1.CancelAutomationRunRequest, v1.AutomationRun]
-	inspectAutomationTemplate *connect.Client[v1.InspectAutomationTemplateRequest, v1.InspectAutomationTemplateResponse]
+	getFolderPolicy            *connect.Client[v1.GetFolderPolicyRequest, v1.FolderPolicyResponse]
+	listAutomations            *connect.Client[v1.ListAutomationsRequest, v1.ListAutomationsResponse]
+	listAutomationRuns         *connect.Client[v1.ListAutomationRunsRequest, v1.ListAutomationRunsResponse]
+	getAutomationRun           *connect.Client[v1.GetAutomationRunRequest, v1.AutomationRun]
+	listAutomationRunLogs      *connect.Client[v1.ListAutomationRunLogsRequest, v1.ListAutomationRunLogsResponse]
+	listAutomationRunArtifacts *connect.Client[v1.ListAutomationRunArtifactsRequest, v1.ListAutomationRunArtifactsResponse]
+	runAutomation              *connect.Client[v1.RunAutomationRequest, v1.AutomationRun]
+	rerunAutomationRun         *connect.Client[v1.RerunAutomationRunRequest, v1.AutomationRun]
+	cancelAutomationRun        *connect.Client[v1.CancelAutomationRunRequest, v1.AutomationRun]
+	inspectAutomationTemplate  *connect.Client[v1.InspectAutomationTemplateRequest, v1.InspectAutomationTemplateResponse]
 }
 
 // GetFolderPolicy calls gitslice.core.v1.AutomationService.GetFolderPolicy.
@@ -234,6 +247,11 @@ func (c *automationServiceClient) GetAutomationRun(ctx context.Context, req *con
 // ListAutomationRunLogs calls gitslice.core.v1.AutomationService.ListAutomationRunLogs.
 func (c *automationServiceClient) ListAutomationRunLogs(ctx context.Context, req *connect.Request[v1.ListAutomationRunLogsRequest]) (*connect.Response[v1.ListAutomationRunLogsResponse], error) {
 	return c.listAutomationRunLogs.CallUnary(ctx, req)
+}
+
+// ListAutomationRunArtifacts calls gitslice.core.v1.AutomationService.ListAutomationRunArtifacts.
+func (c *automationServiceClient) ListAutomationRunArtifacts(ctx context.Context, req *connect.Request[v1.ListAutomationRunArtifactsRequest]) (*connect.Response[v1.ListAutomationRunArtifactsResponse], error) {
+	return c.listAutomationRunArtifacts.CallUnary(ctx, req)
 }
 
 // RunAutomation calls gitslice.core.v1.AutomationService.RunAutomation.
@@ -268,6 +286,9 @@ type AutomationServiceHandler interface {
 	ListAutomationRuns(context.Context, *connect.Request[v1.ListAutomationRunsRequest]) (*connect.Response[v1.ListAutomationRunsResponse], error)
 	GetAutomationRun(context.Context, *connect.Request[v1.GetAutomationRunRequest]) (*connect.Response[v1.AutomationRun], error)
 	ListAutomationRunLogs(context.Context, *connect.Request[v1.ListAutomationRunLogsRequest]) (*connect.Response[v1.ListAutomationRunLogsResponse], error)
+	// ListAutomationRunArtifacts returns downloadable CI artifacts produced by an
+	// automation run (or its parent pipeline run).
+	ListAutomationRunArtifacts(context.Context, *connect.Request[v1.ListAutomationRunArtifactsRequest]) (*connect.Response[v1.ListAutomationRunArtifactsResponse], error)
 	// RunAutomation starts an automation that listens for "manual", at the head
 	// of a ref, optionally about a changeset.
 	RunAutomation(context.Context, *connect.Request[v1.RunAutomationRequest]) (*connect.Response[v1.AutomationRun], error)
@@ -317,6 +338,12 @@ func NewAutomationServiceHandler(svc AutomationServiceHandler, opts ...connect.H
 		connect.WithSchema(automationServiceMethods.ByName("ListAutomationRunLogs")),
 		connect.WithHandlerOptions(opts...),
 	)
+	automationServiceListAutomationRunArtifactsHandler := connect.NewUnaryHandler(
+		AutomationServiceListAutomationRunArtifactsProcedure,
+		svc.ListAutomationRunArtifacts,
+		connect.WithSchema(automationServiceMethods.ByName("ListAutomationRunArtifacts")),
+		connect.WithHandlerOptions(opts...),
+	)
 	automationServiceRunAutomationHandler := connect.NewUnaryHandler(
 		AutomationServiceRunAutomationProcedure,
 		svc.RunAutomation,
@@ -353,6 +380,8 @@ func NewAutomationServiceHandler(svc AutomationServiceHandler, opts ...connect.H
 			automationServiceGetAutomationRunHandler.ServeHTTP(w, r)
 		case AutomationServiceListAutomationRunLogsProcedure:
 			automationServiceListAutomationRunLogsHandler.ServeHTTP(w, r)
+		case AutomationServiceListAutomationRunArtifactsProcedure:
+			automationServiceListAutomationRunArtifactsHandler.ServeHTTP(w, r)
 		case AutomationServiceRunAutomationProcedure:
 			automationServiceRunAutomationHandler.ServeHTTP(w, r)
 		case AutomationServiceRerunAutomationRunProcedure:
@@ -388,6 +417,10 @@ func (UnimplementedAutomationServiceHandler) GetAutomationRun(context.Context, *
 
 func (UnimplementedAutomationServiceHandler) ListAutomationRunLogs(context.Context, *connect.Request[v1.ListAutomationRunLogsRequest]) (*connect.Response[v1.ListAutomationRunLogsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AutomationService.ListAutomationRunLogs is not implemented"))
+}
+
+func (UnimplementedAutomationServiceHandler) ListAutomationRunArtifacts(context.Context, *connect.Request[v1.ListAutomationRunArtifactsRequest]) (*connect.Response[v1.ListAutomationRunArtifactsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AutomationService.ListAutomationRunArtifacts is not implemented"))
 }
 
 func (UnimplementedAutomationServiceHandler) RunAutomation(context.Context, *connect.Request[v1.RunAutomationRequest]) (*connect.Response[v1.AutomationRun], error) {

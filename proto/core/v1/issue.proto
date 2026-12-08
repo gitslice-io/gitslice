@@ -1,0 +1,126 @@
+syntax = "proto3";
+
+package gitslice.core.v1;
+
+import "proto/core/v1/common.proto";
+
+option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
+
+// IssueService manages slice-scoped issues, labels, assignees, discussions,
+// and automatic changeset links ("Fixes #N").
+service IssueService {
+  rpc CreateIssue(CreateIssueRequest) returns (Issue);
+  rpc GetIssue(GetIssueRequest) returns (Issue);
+  rpc ListIssues(ListIssuesRequest) returns (ListIssuesResponse);
+  rpc UpdateIssue(UpdateIssueRequest) returns (Issue);
+  rpc CreateIssueComment(CreateIssueCommentRequest) returns (IssueComment);
+  rpc ListIssueComments(ListIssueCommentsRequest) returns (ListIssueCommentsResponse);
+}
+
+message IssueLinkedChangeset {
+  string changeset_id = 1;
+  string handle = 2;
+  string title = 3;
+  string status = 4;
+  // "fixes" or "mentions".
+  string relation = 5;
+}
+
+message Issue {
+  string id = 1;
+  SliceRef slice = 2;
+  int64 number = 3;
+  string title = 4;
+  string body = 5;
+  // "open" or "closed".
+  string status = 6;
+  string author_subject_id = 7;
+  string author_username = 8;
+  repeated string labels = 9;
+  repeated string assignees = 10;
+  int32 comment_count = 11;
+  string closed_by_subject_id = 12;
+  string closed_by_username = 13;
+  string closed_by_changeset_id = 14;
+  string closed_by_changeset_handle = 15;
+  string closed_at = 16;
+  ActorAttribution attribution = 17;
+  string created_at = 18;
+  string updated_at = 19;
+  repeated IssueLinkedChangeset linked_changesets = 20;
+}
+
+message IssueComment {
+  string id = 1;
+  string issue_id = 2;
+  string author_subject_id = 3;
+  string author_username = 4;
+  string body = 5;
+  ActorAttribution attribution = 6;
+  string created_at = 7;
+  string updated_at = 8;
+}
+
+message CreateIssueRequest {
+  SliceRef slice = 1;
+  string title = 2;
+  string body = 3;
+  repeated string labels = 4;
+  repeated string assignees = 5;
+}
+
+message GetIssueRequest {
+  // Lookup either by canonical issue id or by (slice, number).
+  string id = 1;
+  SliceRef slice = 2;
+  int64 number = 3;
+}
+
+message ListIssuesRequest {
+  SliceRef slice = 1;
+  // "open", "closed", or "all" (default: "open").
+  string status = 2;
+  string label = 3;
+  string assignee = 4;
+  string query = 5;
+  int32 limit = 6;
+  string page_token = 7;
+}
+
+message ListIssuesResponse {
+  repeated Issue issues = 1;
+  string next_page_token = 2;
+  int32 open_count = 3;
+  int32 closed_count = 4;
+}
+
+message UpdateIssueRequest {
+  string id = 1;
+  SliceRef slice = 2;
+  int64 number = 3;
+  optional string title = 4;
+  optional string body = 5;
+  // "open" or "closed".
+  optional string status = 6;
+  bool update_labels = 7;
+  repeated string labels = 8;
+  bool update_assignees = 9;
+  repeated string assignees = 10;
+}
+
+message CreateIssueCommentRequest {
+  string issue_id = 1;
+  SliceRef slice = 2;
+  int64 number = 3;
+  string body = 4;
+}
+
+message ListIssueCommentsRequest {
+  string issue_id = 1;
+  SliceRef slice = 2;
+  int64 number = 3;
+}
+
+message ListIssueCommentsResponse {
+  repeated IssueComment comments = 1;
+}

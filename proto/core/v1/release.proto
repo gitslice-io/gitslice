@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package gitslice.core.v1;
+
+import "proto/core/v1/common.proto";
+
+option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
+
+// ReleaseService manages slice-scoped versioned releases, release notes, and
+// downloadable binary/archive assets with SHA-256 checksums.
+service ReleaseService {
+  rpc CreateRelease(CreateReleaseRequest) returns (Release);
+  rpc GetRelease(GetReleaseRequest) returns (Release);
+  rpc ListReleases(ListReleasesRequest) returns (ListReleasesResponse);
+  rpc UpdateRelease(UpdateReleaseRequest) returns (Release);
+  rpc DeleteRelease(DeleteReleaseRequest) returns (Empty);
+  rpc UploadReleaseAsset(UploadReleaseAssetRequest) returns (ReleaseAsset);
+  rpc DeleteReleaseAsset(DeleteReleaseAssetRequest) returns (Empty);
+}
+
+message ReleaseAsset {
+  string id = 1;
+  string release_id = 2;
+  string name = 3;
+  string content_type = 4;
+  int64 size_bytes = 5;
+  string sha256 = 6;
+  int64 download_count = 7;
+  string uploaded_by_subject_id = 8;
+  string uploaded_by_username = 9;
+  string created_at = 10;
+  // Relative HTTP download path, e.g. "/v1/releases/<id>/assets/<name>".
+  string download_url = 11;
+}
+
+message Release {
+  string id = 1;
+  SliceRef slice = 2;
+  string tag_name = 3;
+  string commit_id = 4;
+  string title = 5;
+  string body = 6;
+  bool prerelease = 7;
+  bool draft = 8;
+  string author_subject_id = 9;
+  string author_username = 10;
+  ActorAttribution attribution = 11;
+  string published_at = 12;
+  string created_at = 13;
+  string updated_at = 14;
+  repeated ReleaseAsset assets = 15;
+}
+
+message CreateReleaseRequest {
+  SliceRef slice = 1;
+  string tag_name = 2;
+  // Optional; defaults to the slice target ref's current head commit (or
+  // existing tag commit when tag_name already exists).
+  string commit_id = 3;
+  string title = 4;
+  string body = 5;
+  bool prerelease = 6;
+  bool draft = 7;
+}
+
+message GetReleaseRequest {
+  string id = 1;
+  SliceRef slice = 2;
+  string tag_name = 3;
+}
+
+message ListReleasesRequest {
+  SliceRef slice = 1;
+  bool include_drafts = 2;
+  int32 limit = 3;
+}
+
+message ListReleasesResponse {
+  repeated Release releases = 1;
+}
+
+message UpdateReleaseRequest {
+  string id = 1;
+  optional string title = 2;
+  optional string body = 3;
+  optional bool prerelease = 4;
+  optional bool draft = 5;
+}
+
+message DeleteReleaseRequest {
+  string id = 1;
+}
+
+message UploadReleaseAssetRequest {
+  string release_id = 1;
+  string name = 2;
+  string content_type = 3;
+  bytes data = 4;
+}
+
+message DeleteReleaseAssetRequest {
+  string release_id = 1;
+  string asset_id = 2;
+}

@@ -324,6 +324,38 @@ func (s *watchChangesetStore) Approve(ctx context.Context, changesetID, subjectI
 	return res, err
 }
 
+func (s *watchChangesetStore) CreateReviewThread(ctx context.Context, in storage.CreateReviewThreadInput) (*corev1.ReviewThread, error) {
+	res, err := s.ChangesetStore.CreateReviewThread(ctx, in)
+	if err == nil {
+		s.hub.NotifyChangeset(ctx, in.ChangesetID, "changeset.updated")
+	}
+	return res, err
+}
+
+func (s *watchChangesetStore) ReplyReviewThread(ctx context.Context, in storage.ReplyReviewThreadInput) (*corev1.ReviewComment, error) {
+	res, err := s.ChangesetStore.ReplyReviewThread(ctx, in)
+	if err == nil {
+		s.hub.NotifyChangeset(ctx, in.ChangesetID, "changeset.updated")
+	}
+	return res, err
+}
+
+func (s *watchChangesetStore) SetReviewThreadStatus(ctx context.Context, changesetID, threadID, status, actorSubjectID string) (*corev1.ReviewThread, error) {
+	res, err := s.ChangesetStore.SetReviewThreadStatus(ctx, changesetID, threadID, status, actorSubjectID)
+	if err == nil {
+		s.hub.NotifyChangeset(ctx, changesetID, "changeset.updated")
+	}
+	return res, err
+}
+
+func (s *watchChangesetStore) SubmitChangesetReview(ctx context.Context, in storage.SubmitReviewInput) (*corev1.ChangesetReview, error) {
+	res, err := s.ChangesetStore.SubmitChangesetReview(ctx, in)
+	if err == nil {
+		s.hub.NotifyChangeset(ctx, in.ChangesetID, "changeset.updated")
+	}
+	return res, err
+}
+
 func (s *watchChangesetStore) ReportCheckResult(ctx context.Context, changesetID, subjectID, checkName, st string) (*corev1.ReportCheckResultResponse, error) {
 	res, err := s.ChangesetStore.ReportCheckResult(ctx, changesetID, subjectID, checkName, st)
 	if err == nil {

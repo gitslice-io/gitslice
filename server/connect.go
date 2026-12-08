@@ -128,6 +128,22 @@ func newPrincipalConnectHandler(resolve PrincipalResolver, handlers *service.Han
 		}
 		handlers.Automation.ServeConfigValidateHTTP(w, r)
 	}))
+	// User-facing downloadable CI artifacts (GET /v1/artifacts/{run_id}/{name}).
+	mount("/v1/artifacts/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlers == nil || handlers.Automation == nil {
+			http.Error(w, "artifacts are not enabled on this server", http.StatusServiceUnavailable)
+			return
+		}
+		handlers.Automation.ServeUserArtifactHTTP(w, r)
+	}))
+	// Slice release asset download & upload (GET/PUT /v1/releases/{release_id}/assets/{name}).
+	mount("/v1/releases/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlers == nil || handlers.Release == nil {
+			http.Error(w, "releases are not enabled on this server", http.StatusServiceUnavailable)
+			return
+		}
+		handlers.Release.ServeAssetHTTP(w, r)
+	}))
 	// Hosted Streamable HTTP MCP endpoint (design/40_agent_onboarding.md).
 	mount("/mcp", mcpserver.NewHostedHTTPHandler(hostedMCPDeps(handlers, webBaseURL)))
 	mountConnectServices(mount, handlers, limiters, opts...)

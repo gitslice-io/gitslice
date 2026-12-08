@@ -19,15 +19,16 @@ import (
 const _ = grpc.SupportPackageIsVersion7
 
 const (
-	AutomationService_GetFolderPolicy_FullMethodName           = "/gitslice.core.v1.AutomationService/GetFolderPolicy"
-	AutomationService_ListAutomations_FullMethodName           = "/gitslice.core.v1.AutomationService/ListAutomations"
-	AutomationService_ListAutomationRuns_FullMethodName        = "/gitslice.core.v1.AutomationService/ListAutomationRuns"
-	AutomationService_GetAutomationRun_FullMethodName          = "/gitslice.core.v1.AutomationService/GetAutomationRun"
-	AutomationService_ListAutomationRunLogs_FullMethodName     = "/gitslice.core.v1.AutomationService/ListAutomationRunLogs"
-	AutomationService_RunAutomation_FullMethodName             = "/gitslice.core.v1.AutomationService/RunAutomation"
-	AutomationService_RerunAutomationRun_FullMethodName        = "/gitslice.core.v1.AutomationService/RerunAutomationRun"
-	AutomationService_CancelAutomationRun_FullMethodName       = "/gitslice.core.v1.AutomationService/CancelAutomationRun"
-	AutomationService_InspectAutomationTemplate_FullMethodName = "/gitslice.core.v1.AutomationService/InspectAutomationTemplate"
+	AutomationService_GetFolderPolicy_FullMethodName            = "/gitslice.core.v1.AutomationService/GetFolderPolicy"
+	AutomationService_ListAutomations_FullMethodName            = "/gitslice.core.v1.AutomationService/ListAutomations"
+	AutomationService_ListAutomationRuns_FullMethodName         = "/gitslice.core.v1.AutomationService/ListAutomationRuns"
+	AutomationService_GetAutomationRun_FullMethodName           = "/gitslice.core.v1.AutomationService/GetAutomationRun"
+	AutomationService_ListAutomationRunLogs_FullMethodName      = "/gitslice.core.v1.AutomationService/ListAutomationRunLogs"
+	AutomationService_ListAutomationRunArtifacts_FullMethodName = "/gitslice.core.v1.AutomationService/ListAutomationRunArtifacts"
+	AutomationService_RunAutomation_FullMethodName              = "/gitslice.core.v1.AutomationService/RunAutomation"
+	AutomationService_RerunAutomationRun_FullMethodName         = "/gitslice.core.v1.AutomationService/RerunAutomationRun"
+	AutomationService_CancelAutomationRun_FullMethodName        = "/gitslice.core.v1.AutomationService/CancelAutomationRun"
+	AutomationService_InspectAutomationTemplate_FullMethodName  = "/gitslice.core.v1.AutomationService/InspectAutomationTemplate"
 )
 
 // AutomationServiceClient is the client API for AutomationService service.
@@ -44,6 +45,9 @@ type AutomationServiceClient interface {
 	ListAutomationRuns(ctx context.Context, in *ListAutomationRunsRequest, opts ...grpc.CallOption) (*ListAutomationRunsResponse, error)
 	GetAutomationRun(ctx context.Context, in *GetAutomationRunRequest, opts ...grpc.CallOption) (*AutomationRun, error)
 	ListAutomationRunLogs(ctx context.Context, in *ListAutomationRunLogsRequest, opts ...grpc.CallOption) (*ListAutomationRunLogsResponse, error)
+	// ListAutomationRunArtifacts returns downloadable CI artifacts produced by an
+	// automation run (or its parent pipeline run).
+	ListAutomationRunArtifacts(ctx context.Context, in *ListAutomationRunArtifactsRequest, opts ...grpc.CallOption) (*ListAutomationRunArtifactsResponse, error)
 	// RunAutomation starts an automation that listens for "manual", at the head
 	// of a ref, optionally about a changeset.
 	RunAutomation(ctx context.Context, in *RunAutomationRequest, opts ...grpc.CallOption) (*AutomationRun, error)
@@ -109,6 +113,15 @@ func (c *automationServiceClient) ListAutomationRunLogs(ctx context.Context, in 
 	return out, nil
 }
 
+func (c *automationServiceClient) ListAutomationRunArtifacts(ctx context.Context, in *ListAutomationRunArtifactsRequest, opts ...grpc.CallOption) (*ListAutomationRunArtifactsResponse, error) {
+	out := new(ListAutomationRunArtifactsResponse)
+	err := c.cc.Invoke(ctx, AutomationService_ListAutomationRunArtifacts_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *automationServiceClient) RunAutomation(ctx context.Context, in *RunAutomationRequest, opts ...grpc.CallOption) (*AutomationRun, error) {
 	out := new(AutomationRun)
 	err := c.cc.Invoke(ctx, AutomationService_RunAutomation_FullMethodName, in, out, opts...)
@@ -159,6 +172,9 @@ type AutomationServiceServer interface {
 	ListAutomationRuns(context.Context, *ListAutomationRunsRequest) (*ListAutomationRunsResponse, error)
 	GetAutomationRun(context.Context, *GetAutomationRunRequest) (*AutomationRun, error)
 	ListAutomationRunLogs(context.Context, *ListAutomationRunLogsRequest) (*ListAutomationRunLogsResponse, error)
+	// ListAutomationRunArtifacts returns downloadable CI artifacts produced by an
+	// automation run (or its parent pipeline run).
+	ListAutomationRunArtifacts(context.Context, *ListAutomationRunArtifactsRequest) (*ListAutomationRunArtifactsResponse, error)
 	// RunAutomation starts an automation that listens for "manual", at the head
 	// of a ref, optionally about a changeset.
 	RunAutomation(context.Context, *RunAutomationRequest) (*AutomationRun, error)
@@ -189,6 +205,9 @@ func (UnimplementedAutomationServiceServer) GetAutomationRun(context.Context, *G
 }
 func (UnimplementedAutomationServiceServer) ListAutomationRunLogs(context.Context, *ListAutomationRunLogsRequest) (*ListAutomationRunLogsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListAutomationRunLogs not implemented")
+}
+func (UnimplementedAutomationServiceServer) ListAutomationRunArtifacts(context.Context, *ListAutomationRunArtifactsRequest) (*ListAutomationRunArtifactsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListAutomationRunArtifacts not implemented")
 }
 func (UnimplementedAutomationServiceServer) RunAutomation(context.Context, *RunAutomationRequest) (*AutomationRun, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RunAutomation not implemented")
@@ -304,6 +323,24 @@ func _AutomationService_ListAutomationRunLogs_Handler(srv interface{}, ctx conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AutomationService_ListAutomationRunArtifacts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListAutomationRunArtifactsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AutomationServiceServer).ListAutomationRunArtifacts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AutomationService_ListAutomationRunArtifacts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AutomationServiceServer).ListAutomationRunArtifacts(ctx, req.(*ListAutomationRunArtifactsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AutomationService_RunAutomation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(RunAutomationRequest)
 	if err := dec(in); err != nil {
@@ -402,6 +439,10 @@ var AutomationService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListAutomationRunLogs",
 			Handler:    _AutomationService_ListAutomationRunLogs_Handler,
+		},
+		{
+			MethodName: "ListAutomationRunArtifacts",
+			Handler:    _AutomationService_ListAutomationRunArtifacts_Handler,
 		},
 		{
 			MethodName: "RunAutomation",

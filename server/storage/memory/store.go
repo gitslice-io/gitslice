@@ -24,6 +24,8 @@ type Stores struct {
 	Events        *EventStore
 	Automations   *AutomationStore
 	Feedback      *FeedbackStore
+	Issues        *IssueStore
+	Releases      *ReleaseStore
 	Notifications *NotificationStore
 	Blames        *BlameStore
 	GitMirrors    *GitMirrorStore
@@ -46,6 +48,11 @@ type backend struct {
 	accountGroups     map[string]*memAccountGroup
 	accountGroupKeys  map[string]string
 	feedback          map[string]storage.Feedback
+	issues            map[string]*memIssueRecord
+	issueComments     map[string][]*corev1.IssueComment
+	issueLinks        []memIssueLink
+	releases          map[string]*memReleaseRecord
+	releaseAssets     map[string][]*storage.ReleaseAssetRecord
 	notifications     map[string]storage.Notification
 	// blameSnapshots maps a commit id, then a path, to a blame snapshot.
 	blameSnapshots map[string]map[string]storage.BlameSnapshot
@@ -97,6 +104,8 @@ type backend struct {
 
 	changesets            map[string]*corev1.Changeset
 	patchsetConversations map[string]storage.PatchsetConversationRecord
+	reviewThreads         map[string][]*corev1.ReviewThread
+	changesetReviews      map[string][]*corev1.ChangesetReview
 	submitBlockedCodes    map[string]storage.SubmitBlockCode
 	stacks                map[string]*corev1.ChangesetStack
 	previewFiles          map[string]map[string]storage.FileEntry
@@ -281,6 +290,8 @@ func New() *Stores {
 		Events:        &EventStore{b: b},
 		Automations:   NewAutomationStore(),
 		Feedback:      &FeedbackStore{b: b},
+		Issues:        &IssueStore{b: b},
+		Releases:      &ReleaseStore{b: b},
 		Notifications: &NotificationStore{b: b},
 		Blames:        &BlameStore{b: b},
 		GitMirrors:    &GitMirrorStore{b: b},

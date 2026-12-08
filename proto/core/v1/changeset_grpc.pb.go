@@ -39,6 +39,12 @@ const (
 	ChangesetService_DeletePathIntent_FullMethodName            = "/gitslice.core.v1.ChangesetService/DeletePathIntent"
 	ChangesetService_AttachPatchsetConversation_FullMethodName  = "/gitslice.core.v1.ChangesetService/AttachPatchsetConversation"
 	ChangesetService_GetPatchsetConversation_FullMethodName     = "/gitslice.core.v1.ChangesetService/GetPatchsetConversation"
+	ChangesetService_ListReviewThreads_FullMethodName           = "/gitslice.core.v1.ChangesetService/ListReviewThreads"
+	ChangesetService_CreateReviewThread_FullMethodName          = "/gitslice.core.v1.ChangesetService/CreateReviewThread"
+	ChangesetService_ReplyReviewThread_FullMethodName           = "/gitslice.core.v1.ChangesetService/ReplyReviewThread"
+	ChangesetService_SetReviewThreadStatus_FullMethodName       = "/gitslice.core.v1.ChangesetService/SetReviewThreadStatus"
+	ChangesetService_SubmitChangesetReview_FullMethodName       = "/gitslice.core.v1.ChangesetService/SubmitChangesetReview"
+	ChangesetService_ListChangesetReviews_FullMethodName        = "/gitslice.core.v1.ChangesetService/ListChangesetReviews"
 )
 
 // ChangesetServiceClient is the client API for ChangesetService service.
@@ -78,6 +84,14 @@ type ChangesetServiceClient interface {
 	// GetPatchsetConversation fetches the scoped agent conversation slice
 	// attached to a changeset patchset.
 	GetPatchsetConversation(ctx context.Context, in *GetPatchsetConversationRequest, opts ...grpc.CallOption) (*GetPatchsetConversationResponse, error)
+	// Inline and general code review threads, replies, resolution, and formal
+	// review verdicts (approved, changes_requested, commented).
+	ListReviewThreads(ctx context.Context, in *ListReviewThreadsRequest, opts ...grpc.CallOption) (*ListReviewThreadsResponse, error)
+	CreateReviewThread(ctx context.Context, in *CreateReviewThreadRequest, opts ...grpc.CallOption) (*ReviewThread, error)
+	ReplyReviewThread(ctx context.Context, in *ReplyReviewThreadRequest, opts ...grpc.CallOption) (*ReviewComment, error)
+	SetReviewThreadStatus(ctx context.Context, in *SetReviewThreadStatusRequest, opts ...grpc.CallOption) (*ReviewThread, error)
+	SubmitChangesetReview(ctx context.Context, in *SubmitChangesetReviewRequest, opts ...grpc.CallOption) (*ChangesetReview, error)
+	ListChangesetReviews(ctx context.Context, in *ListChangesetReviewsRequest, opts ...grpc.CallOption) (*ListChangesetReviewsResponse, error)
 }
 
 type changesetServiceClient struct {
@@ -268,6 +282,60 @@ func (c *changesetServiceClient) GetPatchsetConversation(ctx context.Context, in
 	return out, nil
 }
 
+func (c *changesetServiceClient) ListReviewThreads(ctx context.Context, in *ListReviewThreadsRequest, opts ...grpc.CallOption) (*ListReviewThreadsResponse, error) {
+	out := new(ListReviewThreadsResponse)
+	err := c.cc.Invoke(ctx, ChangesetService_ListReviewThreads_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *changesetServiceClient) CreateReviewThread(ctx context.Context, in *CreateReviewThreadRequest, opts ...grpc.CallOption) (*ReviewThread, error) {
+	out := new(ReviewThread)
+	err := c.cc.Invoke(ctx, ChangesetService_CreateReviewThread_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *changesetServiceClient) ReplyReviewThread(ctx context.Context, in *ReplyReviewThreadRequest, opts ...grpc.CallOption) (*ReviewComment, error) {
+	out := new(ReviewComment)
+	err := c.cc.Invoke(ctx, ChangesetService_ReplyReviewThread_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *changesetServiceClient) SetReviewThreadStatus(ctx context.Context, in *SetReviewThreadStatusRequest, opts ...grpc.CallOption) (*ReviewThread, error) {
+	out := new(ReviewThread)
+	err := c.cc.Invoke(ctx, ChangesetService_SetReviewThreadStatus_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *changesetServiceClient) SubmitChangesetReview(ctx context.Context, in *SubmitChangesetReviewRequest, opts ...grpc.CallOption) (*ChangesetReview, error) {
+	out := new(ChangesetReview)
+	err := c.cc.Invoke(ctx, ChangesetService_SubmitChangesetReview_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *changesetServiceClient) ListChangesetReviews(ctx context.Context, in *ListChangesetReviewsRequest, opts ...grpc.CallOption) (*ListChangesetReviewsResponse, error) {
+	out := new(ListChangesetReviewsResponse)
+	err := c.cc.Invoke(ctx, ChangesetService_ListChangesetReviews_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ChangesetServiceServer is the server API for ChangesetService service.
 // All implementations should embed UnimplementedChangesetServiceServer
 // for forward compatibility
@@ -305,6 +373,14 @@ type ChangesetServiceServer interface {
 	// GetPatchsetConversation fetches the scoped agent conversation slice
 	// attached to a changeset patchset.
 	GetPatchsetConversation(context.Context, *GetPatchsetConversationRequest) (*GetPatchsetConversationResponse, error)
+	// Inline and general code review threads, replies, resolution, and formal
+	// review verdicts (approved, changes_requested, commented).
+	ListReviewThreads(context.Context, *ListReviewThreadsRequest) (*ListReviewThreadsResponse, error)
+	CreateReviewThread(context.Context, *CreateReviewThreadRequest) (*ReviewThread, error)
+	ReplyReviewThread(context.Context, *ReplyReviewThreadRequest) (*ReviewComment, error)
+	SetReviewThreadStatus(context.Context, *SetReviewThreadStatusRequest) (*ReviewThread, error)
+	SubmitChangesetReview(context.Context, *SubmitChangesetReviewRequest) (*ChangesetReview, error)
+	ListChangesetReviews(context.Context, *ListChangesetReviewsRequest) (*ListChangesetReviewsResponse, error)
 }
 
 // UnimplementedChangesetServiceServer should be embedded to have forward compatible implementations.
@@ -370,6 +446,24 @@ func (UnimplementedChangesetServiceServer) AttachPatchsetConversation(context.Co
 }
 func (UnimplementedChangesetServiceServer) GetPatchsetConversation(context.Context, *GetPatchsetConversationRequest) (*GetPatchsetConversationResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetPatchsetConversation not implemented")
+}
+func (UnimplementedChangesetServiceServer) ListReviewThreads(context.Context, *ListReviewThreadsRequest) (*ListReviewThreadsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListReviewThreads not implemented")
+}
+func (UnimplementedChangesetServiceServer) CreateReviewThread(context.Context, *CreateReviewThreadRequest) (*ReviewThread, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CreateReviewThread not implemented")
+}
+func (UnimplementedChangesetServiceServer) ReplyReviewThread(context.Context, *ReplyReviewThreadRequest) (*ReviewComment, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReplyReviewThread not implemented")
+}
+func (UnimplementedChangesetServiceServer) SetReviewThreadStatus(context.Context, *SetReviewThreadStatusRequest) (*ReviewThread, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetReviewThreadStatus not implemented")
+}
+func (UnimplementedChangesetServiceServer) SubmitChangesetReview(context.Context, *SubmitChangesetReviewRequest) (*ChangesetReview, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SubmitChangesetReview not implemented")
+}
+func (UnimplementedChangesetServiceServer) ListChangesetReviews(context.Context, *ListChangesetReviewsRequest) (*ListChangesetReviewsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListChangesetReviews not implemented")
 }
 
 // UnsafeChangesetServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -743,6 +837,114 @@ func _ChangesetService_GetPatchsetConversation_Handler(srv interface{}, ctx cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ChangesetService_ListReviewThreads_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListReviewThreadsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).ListReviewThreads(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_ListReviewThreads_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).ListReviewThreads(ctx, req.(*ListReviewThreadsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ChangesetService_CreateReviewThread_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateReviewThreadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).CreateReviewThread(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_CreateReviewThread_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).CreateReviewThread(ctx, req.(*CreateReviewThreadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ChangesetService_ReplyReviewThread_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReplyReviewThreadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).ReplyReviewThread(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_ReplyReviewThread_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).ReplyReviewThread(ctx, req.(*ReplyReviewThreadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ChangesetService_SetReviewThreadStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetReviewThreadStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).SetReviewThreadStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_SetReviewThreadStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).SetReviewThreadStatus(ctx, req.(*SetReviewThreadStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ChangesetService_SubmitChangesetReview_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SubmitChangesetReviewRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).SubmitChangesetReview(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_SubmitChangesetReview_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).SubmitChangesetReview(ctx, req.(*SubmitChangesetReviewRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ChangesetService_ListChangesetReviews_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListChangesetReviewsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).ListChangesetReviews(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_ListChangesetReviews_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).ListChangesetReviews(ctx, req.(*ListChangesetReviewsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ChangesetService_ServiceDesc is the grpc.ServiceDesc for ChangesetService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -829,6 +1031,30 @@ var ChangesetService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetPatchsetConversation",
 			Handler:    _ChangesetService_GetPatchsetConversation_Handler,
+		},
+		{
+			MethodName: "ListReviewThreads",
+			Handler:    _ChangesetService_ListReviewThreads_Handler,
+		},
+		{
+			MethodName: "CreateReviewThread",
+			Handler:    _ChangesetService_CreateReviewThread_Handler,
+		},
+		{
+			MethodName: "ReplyReviewThread",
+			Handler:    _ChangesetService_ReplyReviewThread_Handler,
+		},
+		{
+			MethodName: "SetReviewThreadStatus",
+			Handler:    _ChangesetService_SetReviewThreadStatus_Handler,
+		},
+		{
+			MethodName: "SubmitChangesetReview",
+			Handler:    _ChangesetService_SubmitChangesetReview_Handler,
+		},
+		{
+			MethodName: "ListChangesetReviews",
+			Handler:    _ChangesetService_ListChangesetReviews_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

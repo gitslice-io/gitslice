@@ -86,6 +86,7 @@ func (s *ChangesetService) CreateChangeset(ctx context.Context, req *corev1.Crea
 		return nil, grpcError(err)
 	}
 	s.linkMatchingIntents(ctx, slice.GetId(), subjectID, cs.GetId(), cs.GetTitle(), cs.GetDescription(), nil)
+	s.syncChangesetIssueLinks(ctx, slice.GetId(), cs)
 	if err := s.resolveAuthors(ctx, cs); err != nil {
 		return nil, grpcError(err)
 	}
@@ -136,6 +137,7 @@ func (s *ChangesetService) ListChangesets(ctx context.Context, req *corev1.ListC
 		s.populateCIApprovalStatusWithSlice(ctx, cs, slice)
 	}
 	s.populateCheckSummaries(ctx, changesets...)
+	s.populateReviewSummaries(ctx, changesets...)
 	s.populateExternalPRs(ctx, changesets...)
 	if err := s.resolveAuthors(ctx, changesets...); err != nil {
 		return nil, grpcError(err)
@@ -302,6 +304,7 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 	if emitSubmitted {
 		s.captureChangesetSubmitted(ctx, cs)
 		notifyChangesetSubmitted(ctx, s.Auth, s.Notifications, cs, subjectID)
+		s.closeFixedIssuesOnSubmit(ctx, cs, subjectID)
 	}
 	return res, nil
 }
@@ -344,6 +347,7 @@ func (s *ChangesetService) UpdateChangesetInfo(ctx context.Context, req *corev1.
 	}
 	if slice, sliceErr := s.Slices.Resolve(ctx, updated.GetAuthoringSlice()); sliceErr == nil && slice != nil {
 		s.linkMatchingIntents(ctx, slice.GetId(), updated.GetAuthor(), updated.GetId(), updated.GetTitle(), updated.GetDescription(), updated.GetAffectedPaths())
+		s.syncChangesetIssueLinks(ctx, slice.GetId(), updated)
 		// Keep auto-opened GitHub PR title/body in sync after title or description edits.
 		if s.gitMirrorRunner != nil && s.gitMirrorRunner.Mirrors != nil && updated.GetStatus() == "draft" {
 			if m, mErr := s.gitMirrorRunner.Mirrors.GetGitMirror(ctx, slice.GetId()); mErr == nil && m != nil && m.OpenPullRequests {
@@ -597,6 +601,7 @@ func (s *ChangesetService) getAuthorizedChangeset(ctx context.Context, subjectID
 	s.populateApprovalStatus(ctx, cs)
 	s.populateCIApprovalStatus(ctx, cs)
 	s.populateCheckSummaries(ctx, cs)
+	s.populateReviewSummaries(ctx, cs)
 	s.populateExternalPRs(ctx, cs)
 	if err := s.resolveAuthors(ctx, cs); err != nil {
 		return nil, grpcError(err)

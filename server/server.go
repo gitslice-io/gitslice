@@ -294,6 +294,8 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Agents:        db.Agents(),
 		Checks:        events.WrapChecks(db.Checks(), dispatcher),
 		Feedback:      db.Feedback(),
+		Issues:        db.Issues(),
+		Releases:      db.Releases(),
 		Notifications: db.Notifications(),
 		Blames:        db.Blames(),
 		Automations:   db.Automations(),

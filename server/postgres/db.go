@@ -54,6 +54,8 @@ type DB struct {
 	events         *EventStore
 	automations    *AutomationStore
 	feedback       *FeedbackStore
+	issues         *IssueStore
+	releases       *ReleaseStore
 	notifications  *NotificationStore
 	blames         *BlameStore
 	mirrors        *GitMirrorStore
@@ -323,6 +325,16 @@ func (d *DB) Feedback() *FeedbackStore {
 	return d.feedback
 }
 
+// Issues returns the slice-scoped issue tracker store.
+func (d *DB) Issues() *IssueStore {
+	return d.issues
+}
+
+// Releases returns the slice-scoped releases and assets store.
+func (d *DB) Releases() *ReleaseStore {
+	return d.releases
+}
+
 // Notifications returns the inbox notifications store.
 func (d *DB) Notifications() *NotificationStore {
 	return d.notifications
@@ -369,6 +381,8 @@ func (d *DB) initStores() {
 	d.events = &EventStore{db: d.db}
 	d.automations = &AutomationStore{db: d.db, objects: d.logObjects}
 	d.feedback = &FeedbackStore{db: d.db}
+	d.issues = &IssueStore{db: d.db}
+	d.releases = &ReleaseStore{db: d.db}
 	d.notifications = &NotificationStore{db: d.db}
 	d.blames = &BlameStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
 	d.mirrors = &GitMirrorStore{db: d.db}

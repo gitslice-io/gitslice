@@ -239,6 +239,68 @@ func notifyChangesetApproved(ctx context.Context, auth roleAndSubjectStore, stor
 	})
 }
 
+func notifyChangesetChangesRequested(ctx context.Context, auth roleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, reviewerSubjectID, reviewBody string) {
+	if store == nil || cs == nil {
+		return
+	}
+	recipients := expandNotificationRecipients(ctx, auth, []string{cs.GetAuthor()}, reviewerSubjectID)
+	if len(recipients) == 0 {
+		return
+	}
+	reviewer := actorDisplayName(ctx, auth, reviewerSubjectID)
+	label := changesetShortLabel(cs)
+	title := fmt.Sprintf("%s requested changes on %s", reviewer, label)
+	body := strings.TrimSpace(reviewBody)
+	if body == "" {
+		body = strings.TrimSpace(cs.GetTitle())
+	}
+	if len(body) > 240 {
+		body = body[:240] + "…"
+	}
+	deliverNotifications(ctx, store, recipients, storage.Notification{
+		Kind:           storage.NotificationKindChangesetChangesRequested,
+		ActorSubjectID: reviewerSubjectID,
+		Title:          title,
+		Body:           body,
+		Href:           changesetHref(cs),
+		ChangesetID:    cs.GetId(),
+		PatchsetID:     cs.GetCurrentPatchsetId(),
+		Account:        cs.GetAuthoringSlice().GetAccount(),
+		DedupeKey:      fmt.Sprintf("changes_requested:%s:%s:%s", cs.GetId(), cs.GetCurrentPatchsetId(), reviewerSubjectID),
+	})
+}
+
+func notifyChangesetCommented(ctx context.Context, auth roleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, commenterSubjectID, commentPath, commentBody, commentID string) {
+	if store == nil || cs == nil {
+		return
+	}
+	recipients := expandNotificationRecipients(ctx, auth, []string{cs.GetAuthor()}, commenterSubjectID)
+	if len(recipients) == 0 {
+		return
+	}
+	commenter := actorDisplayName(ctx, auth, commenterSubjectID)
+	label := changesetShortLabel(cs)
+	title := fmt.Sprintf("%s commented on %s", commenter, label)
+	if strings.TrimSpace(commentPath) != "" {
+		title = fmt.Sprintf("%s commented on %s (%s)", commenter, label, strings.TrimSpace(commentPath))
+	}
+	body := strings.TrimSpace(commentBody)
+	if len(body) > 240 {
+		body = body[:240] + "…"
+	}
+	deliverNotifications(ctx, store, recipients, storage.Notification{
+		Kind:           storage.NotificationKindChangesetCommented,
+		ActorSubjectID: commenterSubjectID,
+		Title:          title,
+		Body:           body,
+		Href:           changesetHref(cs),
+		ChangesetID:    cs.GetId(),
+		PatchsetID:     cs.GetCurrentPatchsetId(),
+		Account:        cs.GetAuthoringSlice().GetAccount(),
+		DedupeKey:      fmt.Sprintf("comment:%s:%s", cs.GetId(), commentID),
+	})
+}
+
 func notifyPatchsetCIApproved(ctx context.Context, auth roleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, patchset *corev1.Patchset, approverSubjectID string) {
 	if store == nil || cs == nil || patchset == nil {
 		return

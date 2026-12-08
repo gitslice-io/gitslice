@@ -10,6 +10,8 @@ const (
 	NotificationKindChangesetCIApproved       = "changeset.ci_approved"
 	NotificationKindChangesetSubmitted        = "changeset.submitted"
 	NotificationKindChangesetCIApprovalNeeded = "changeset.ci_approval_needed"
+	NotificationKindChangesetCommented        = "changeset.commented"
+	NotificationKindChangesetChangesRequested = "changeset.changes_requested"
 )
 
 // Notification is one persisted inbox item for a recipient subject.

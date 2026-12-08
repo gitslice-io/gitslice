@@ -28,6 +28,7 @@ type changesetCore struct {
 	Slices          storage.SliceStore
 	Agents          storage.AgentStore
 	Checks          storage.CheckStore
+	Issues          storage.IssueStore
 	Notifications   storage.NotificationStore
 	ObjectStore     ObjectStore
 	Analytics       analytics.Client

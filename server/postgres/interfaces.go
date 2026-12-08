@@ -26,6 +26,8 @@ var (
 	_ storage.BlameStore            = (*BlameStore)(nil)
 	_ storage.GitMirrorStore        = (*GitMirrorStore)(nil)
 	_ storage.FeedbackStore         = (*FeedbackStore)(nil)
+	_ storage.IssueStore            = (*IssueStore)(nil)
+	_ storage.ReleaseStore          = (*ReleaseStore)(nil)
 	_ packed.Index                  = (*PackedObjectStore)(nil)
 	_ packed.BatchIndex             = (*PackedObjectStore)(nil)
 	_ storage.LeaseCoordinator      = (*LeaseStore)(nil)

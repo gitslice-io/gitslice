@@ -71,6 +71,8 @@ type Handlers struct {
 	Check        *CheckService
 	Secret       *SecretService
 	Feedback     *FeedbackService
+	Issue        *IssueService
+	Release      *ReleaseService
 	Notification *NotificationService
 	// Trigger and AutomationRun need an engine (design/34_triggers.md), which
 	// the server sets.
@@ -95,6 +97,10 @@ type Stores struct {
 	Checks     storage.CheckStore
 	// Feedback is optional: without it the FeedbackService is unavailable.
 	Feedback storage.FeedbackStore
+	// Issues is optional: without it the IssueService is unavailable.
+	Issues storage.IssueStore
+	// Releases is optional: without it the ReleaseService is unavailable.
+	Releases storage.ReleaseStore
 	// Notifications is optional: without it persisted inbox items are disabled.
 	Notifications storage.NotificationStore
 	// Blames is optional: without it every blame walks the file's history.
@@ -151,6 +157,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		Slices:          stores.Slices,
 		Agents:          stores.Agents,
 		Checks:          stores.Checks,
+		Issues:          stores.Issues,
 		Notifications:   stores.Notifications,
 		ObjectStore:     objectStore,
 		Analytics:       analyticsClient,
@@ -259,6 +266,20 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Feedback:         stores.Feedback,
 			Account:          opts.FeedbackAccount,
 			OperatorSubjects: opts.OperatorSubjects,
+		},
+		Issue: &IssueService{
+			Auth:   stores.Auth,
+			Slices: stores.Slices,
+			Agents: stores.Agents,
+			Issues: stores.Issues,
+		},
+		Release: &ReleaseService{
+			Auth:        stores.Auth,
+			Slices:      stores.Slices,
+			Repository:  stores.Repository,
+			Agents:      stores.Agents,
+			Releases:    stores.Releases,
+			ObjectStore: objectStore,
 		},
 		Notification: &NotificationService{
 			Auth:          stores.Auth,

@@ -36,7 +36,9 @@ func mountConnectServices(mount func(string, http.Handler), handlers *service.Ha
 	mount(corev1connect.NewChangesetStackServiceHandler(connectChangesetStackServiceAdapter{svc: handlers.Stack}, opts...))
 	mount(corev1connect.NewCheckServiceHandler(connectCheckServiceAdapter{svc: handlers.Check}, opts...))
 	mount(corev1connect.NewFeedbackServiceHandler(connectFeedbackServiceAdapter{svc: handlers.Feedback}, opts...))
+	mount(corev1connect.NewIssueServiceHandler(connectIssueServiceAdapter{svc: handlers.Issue}, opts...))
 	mount(corev1connect.NewNotificationServiceHandler(connectNotificationServiceAdapter{svc: handlers.Notification}, opts...))
+	mount(corev1connect.NewReleaseServiceHandler(connectReleaseServiceAdapter{svc: handlers.Release}, opts...))
 	mount(corev1connect.NewRepositoryServiceHandler(connectRepositoryServiceAdapter{svc: handlers.Repository}, opts...))
 	mount(corev1connect.NewRunnerServiceHandler(connectRunnerServiceAdapter{svc: handlers.Runner}, opts...))
 	mount(corev1connect.NewSecretServiceHandler(connectSecretServiceAdapter{svc: handlers.Secret}, opts...))
@@ -324,6 +326,10 @@ func (a connectAutomationServiceAdapter) ListAutomationRunLogs(ctx context.Conte
 	return connectResponse(a.svc.ListAutomationRunLogs(ctx, req.Msg))
 }
 
+func (a connectAutomationServiceAdapter) ListAutomationRunArtifacts(ctx context.Context, req *connect.Request[corev1.ListAutomationRunArtifactsRequest]) (*connect.Response[corev1.ListAutomationRunArtifactsResponse], error) {
+	return connectResponse(a.svc.ListAutomationRunArtifacts(ctx, req.Msg))
+}
+
 func (a connectAutomationServiceAdapter) RunAutomation(ctx context.Context, req *connect.Request[corev1.RunAutomationRequest]) (*connect.Response[corev1.AutomationRun], error) {
 	return connectResponse(a.svc.RunAutomation(ctx, req.Msg))
 }
@@ -452,6 +458,30 @@ func (a connectChangesetServiceAdapter) GetPatchsetConversation(ctx context.Cont
 	return connectResponse(a.svc.GetPatchsetConversation(ctx, req.Msg))
 }
 
+func (a connectChangesetServiceAdapter) ListReviewThreads(ctx context.Context, req *connect.Request[corev1.ListReviewThreadsRequest]) (*connect.Response[corev1.ListReviewThreadsResponse], error) {
+	return connectResponse(a.svc.ListReviewThreads(ctx, req.Msg))
+}
+
+func (a connectChangesetServiceAdapter) CreateReviewThread(ctx context.Context, req *connect.Request[corev1.CreateReviewThreadRequest]) (*connect.Response[corev1.ReviewThread], error) {
+	return connectResponse(a.svc.CreateReviewThread(ctx, req.Msg))
+}
+
+func (a connectChangesetServiceAdapter) ReplyReviewThread(ctx context.Context, req *connect.Request[corev1.ReplyReviewThreadRequest]) (*connect.Response[corev1.ReviewComment], error) {
+	return connectResponse(a.svc.ReplyReviewThread(ctx, req.Msg))
+}
+
+func (a connectChangesetServiceAdapter) SetReviewThreadStatus(ctx context.Context, req *connect.Request[corev1.SetReviewThreadStatusRequest]) (*connect.Response[corev1.ReviewThread], error) {
+	return connectResponse(a.svc.SetReviewThreadStatus(ctx, req.Msg))
+}
+
+func (a connectChangesetServiceAdapter) SubmitChangesetReview(ctx context.Context, req *connect.Request[corev1.SubmitChangesetReviewRequest]) (*connect.Response[corev1.ChangesetReview], error) {
+	return connectResponse(a.svc.SubmitChangesetReview(ctx, req.Msg))
+}
+
+func (a connectChangesetServiceAdapter) ListChangesetReviews(ctx context.Context, req *connect.Request[corev1.ListChangesetReviewsRequest]) (*connect.Response[corev1.ListChangesetReviewsResponse], error) {
+	return connectResponse(a.svc.ListChangesetReviews(ctx, req.Msg))
+}
+
 type connectChangesetStackServiceAdapter struct {
 	svc *service.ChangesetStackService
 }
@@ -536,6 +566,34 @@ func (a connectFeedbackServiceAdapter) ResolveFeedback(ctx context.Context, req 
 	return connectResponse(a.svc.ResolveFeedback(ctx, req.Msg))
 }
 
+type connectIssueServiceAdapter struct {
+	svc *service.IssueService
+}
+
+func (a connectIssueServiceAdapter) CreateIssue(ctx context.Context, req *connect.Request[corev1.CreateIssueRequest]) (*connect.Response[corev1.Issue], error) {
+	return connectResponse(a.svc.CreateIssue(ctx, req.Msg))
+}
+
+func (a connectIssueServiceAdapter) GetIssue(ctx context.Context, req *connect.Request[corev1.GetIssueRequest]) (*connect.Response[corev1.Issue], error) {
+	return connectResponse(a.svc.GetIssue(ctx, req.Msg))
+}
+
+func (a connectIssueServiceAdapter) ListIssues(ctx context.Context, req *connect.Request[corev1.ListIssuesRequest]) (*connect.Response[corev1.ListIssuesResponse], error) {
+	return connectResponse(a.svc.ListIssues(ctx, req.Msg))
+}
+
+func (a connectIssueServiceAdapter) UpdateIssue(ctx context.Context, req *connect.Request[corev1.UpdateIssueRequest]) (*connect.Response[corev1.Issue], error) {
+	return connectResponse(a.svc.UpdateIssue(ctx, req.Msg))
+}
+
+func (a connectIssueServiceAdapter) CreateIssueComment(ctx context.Context, req *connect.Request[corev1.CreateIssueCommentRequest]) (*connect.Response[corev1.IssueComment], error) {
+	return connectResponse(a.svc.CreateIssueComment(ctx, req.Msg))
+}
+
+func (a connectIssueServiceAdapter) ListIssueComments(ctx context.Context, req *connect.Request[corev1.ListIssueCommentsRequest]) (*connect.Response[corev1.ListIssueCommentsResponse], error) {
+	return connectResponse(a.svc.ListIssueComments(ctx, req.Msg))
+}
+
 type connectNotificationServiceAdapter struct {
 	svc *service.NotificationService
 }
@@ -554,6 +612,38 @@ func (a connectNotificationServiceAdapter) MarkAllNotificationsRead(ctx context.
 
 func (a connectNotificationServiceAdapter) WatchEvents(ctx context.Context, req *connect.Request[corev1.WatchEventsRequest], stream *connect.ServerStream[corev1.WatchEvent]) error {
 	return connectError(a.svc.WatchEvents(req.Msg, newConnectServerStream(ctx, stream)))
+}
+
+type connectReleaseServiceAdapter struct {
+	svc *service.ReleaseService
+}
+
+func (a connectReleaseServiceAdapter) CreateRelease(ctx context.Context, req *connect.Request[corev1.CreateReleaseRequest]) (*connect.Response[corev1.Release], error) {
+	return connectResponse(a.svc.CreateRelease(ctx, req.Msg))
+}
+
+func (a connectReleaseServiceAdapter) GetRelease(ctx context.Context, req *connect.Request[corev1.GetReleaseRequest]) (*connect.Response[corev1.Release], error) {
+	return connectResponse(a.svc.GetRelease(ctx, req.Msg))
+}
+
+func (a connectReleaseServiceAdapter) ListReleases(ctx context.Context, req *connect.Request[corev1.ListReleasesRequest]) (*connect.Response[corev1.ListReleasesResponse], error) {
+	return connectResponse(a.svc.ListReleases(ctx, req.Msg))
+}
+
+func (a connectReleaseServiceAdapter) UpdateRelease(ctx context.Context, req *connect.Request[corev1.UpdateReleaseRequest]) (*connect.Response[corev1.Release], error) {
+	return connectResponse(a.svc.UpdateRelease(ctx, req.Msg))
+}
+
+func (a connectReleaseServiceAdapter) DeleteRelease(ctx context.Context, req *connect.Request[corev1.DeleteReleaseRequest]) (*connect.Response[corev1.Empty], error) {
+	return connectResponse(a.svc.DeleteRelease(ctx, req.Msg))
+}
+
+func (a connectReleaseServiceAdapter) UploadReleaseAsset(ctx context.Context, req *connect.Request[corev1.UploadReleaseAssetRequest]) (*connect.Response[corev1.ReleaseAsset], error) {
+	return connectResponse(a.svc.UploadReleaseAsset(ctx, req.Msg))
+}
+
+func (a connectReleaseServiceAdapter) DeleteReleaseAsset(ctx context.Context, req *connect.Request[corev1.DeleteReleaseAssetRequest]) (*connect.Response[corev1.Empty], error) {
+	return connectResponse(a.svc.DeleteReleaseAsset(ctx, req.Msg))
 }
 
 type connectRepositoryServiceAdapter struct {

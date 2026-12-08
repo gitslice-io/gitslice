@@ -74,6 +74,7 @@ type BlobStore interface {
 type ChangesetStore interface {
 	StackStore
 	PathIntentStore
+	ChangesetReviewStore
 
 	Create(ctx context.Context, subjectID string, req *corev1.CreateChangesetRequest) (*corev1.Changeset, error)
 	Get(ctx context.Context, changesetID string) (*corev1.Changeset, error)
@@ -100,6 +101,55 @@ type ChangesetStore interface {
 	Handoff(ctx context.Context, changesetID, newAuthorSubjectID string) (*corev1.Changeset, error)
 	UpsertPatchsetConversation(ctx context.Context, rec PatchsetConversationRecord) (*corev1.PatchsetConversationSummary, error)
 	GetPatchsetConversationRecord(ctx context.Context, changesetID, patchsetID string) (*PatchsetConversationRecord, error)
+}
+
+type CreateReviewThreadInput struct {
+	ChangesetID     string
+	PatchsetID      string
+	Path            string
+	Side            string
+	StartLine       int32
+	EndLine         int32
+	AuthorSubjectID string
+	Body            string
+	Suggestion      string
+}
+
+type ReplyReviewThreadInput struct {
+	ChangesetID     string
+	ThreadID        string
+	AuthorSubjectID string
+	Body            string
+	Suggestion      string
+}
+
+type SubmitReviewInput struct {
+	ChangesetID string
+	SubjectID   string
+	Verdict     string // "approved", "changes_requested", or "commented"
+	Body        string
+}
+
+type ChangesetPatchsetRef struct {
+	ChangesetID string
+	PatchsetID  string
+}
+
+type ChangesetReviewCounts struct {
+	UnresolvedThreads int32
+	ChangesRequested  int32
+}
+
+// ChangesetReviewStore persists inline/general review threads, comments, and
+// formal review verdicts (approved, changes_requested, commented).
+type ChangesetReviewStore interface {
+	ListReviewThreads(ctx context.Context, changesetID, status string) ([]*corev1.ReviewThread, error)
+	CreateReviewThread(ctx context.Context, in CreateReviewThreadInput) (*corev1.ReviewThread, error)
+	ReplyReviewThread(ctx context.Context, in ReplyReviewThreadInput) (*corev1.ReviewComment, error)
+	SetReviewThreadStatus(ctx context.Context, changesetID, threadID, status, actorSubjectID string) (*corev1.ReviewThread, error)
+	SubmitChangesetReview(ctx context.Context, in SubmitReviewInput) (*corev1.ChangesetReview, error)
+	ListChangesetReviews(ctx context.Context, changesetID string) ([]*corev1.ChangesetReview, error)
+	ReviewSummaryCountsByChangesets(ctx context.Context, refs []ChangesetPatchsetRef) (map[string]ChangesetReviewCounts, error)
 }
 
 // DiffChangesetLoader is optionally implemented by ChangesetStore backends to

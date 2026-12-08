@@ -42,6 +42,14 @@ service ChangesetService {
   // GetPatchsetConversation fetches the scoped agent conversation slice
   // attached to a changeset patchset.
   rpc GetPatchsetConversation(GetPatchsetConversationRequest) returns (GetPatchsetConversationResponse);
+  // Inline and general code review threads, replies, resolution, and formal
+  // review verdicts (approved, changes_requested, commented).
+  rpc ListReviewThreads(ListReviewThreadsRequest) returns (ListReviewThreadsResponse);
+  rpc CreateReviewThread(CreateReviewThreadRequest) returns (ReviewThread);
+  rpc ReplyReviewThread(ReplyReviewThreadRequest) returns (ReviewComment);
+  rpc SetReviewThreadStatus(SetReviewThreadStatusRequest) returns (ReviewThread);
+  rpc SubmitChangesetReview(SubmitChangesetReviewRequest) returns (ChangesetReview);
+  rpc ListChangesetReviews(ListChangesetReviewsRequest) returns (ListChangesetReviewsResponse);
 }
 
 // ChangesetStackService manages ordered stacks of dependent changesets.
@@ -102,6 +110,11 @@ message Changeset {
   string updated_at = 35;
   // Lightweight rollup of non-superseded check runs on the current patchset.
   ChangesetCheckSummary check_summary = 36;
+  // Number of open (unresolved) review threads on this changeset.
+  int32 unresolved_thread_count = 37;
+  // Number of distinct reviewers whose latest formal review on the current
+  // patchset requested changes.
+  int32 changes_requested_count = 38;
 }
 
 message ChangesetCheckSummary {
@@ -725,4 +738,110 @@ message GetPatchsetConversationRequest {
 
 message GetPatchsetConversationResponse {
   PatchsetConversation conversation = 1;
+}
+
+message ReviewComment {
+  string id = 1;
+  string thread_id = 2;
+  string changeset_id = 3;
+  string author_subject_id = 4;
+  string author_username = 5;
+  string body = 6;
+  // Optional suggested replacement code for inline diff comments.
+  string suggestion = 7;
+  ActorAttribution attribution = 8;
+  string created_at = 9;
+  string updated_at = 10;
+}
+
+message ReviewThread {
+  string id = 1;
+  string changeset_id = 2;
+  string patchset_id = 3;
+  // Canonical repository path for inline diff threads; empty for general
+  // top-level changeset discussions.
+  string path = 4;
+  // "new" (changed/right), "old" (original/left), or "" for general threads.
+  string side = 5;
+  int32 start_line = 6;
+  int32 end_line = 7;
+  // "open" or "resolved".
+  string status = 8;
+  string resolved_by_subject_id = 9;
+  string resolved_by_username = 10;
+  string resolved_at = 11;
+  string created_by_subject_id = 12;
+  string created_by_username = 13;
+  string created_at = 14;
+  string updated_at = 15;
+  repeated ReviewComment comments = 16;
+}
+
+message ChangesetReview {
+  string id = 1;
+  string changeset_id = 2;
+  string patchset_id = 3;
+  string subject_id = 4;
+  string username = 5;
+  // "approved", "changes_requested", or "commented".
+  string verdict = 6;
+  string body = 7;
+  ActorAttribution attribution = 8;
+  string created_at = 9;
+}
+
+message ListReviewThreadsRequest {
+  string changeset_id = 1;
+  // Optional filter: "open", "resolved", or "" for all.
+  string status = 2;
+}
+
+message ListReviewThreadsResponse {
+  repeated ReviewThread threads = 1;
+}
+
+message CreateReviewThreadRequest {
+  string changeset_id = 1;
+  // Optional; defaults to the changeset's current patchset.
+  string patchset_id = 2;
+  // Canonical repository path for an inline thread; leave empty for a general
+  // changeset comment thread.
+  string path = 3;
+  // "new" or "old" when path is set.
+  string side = 4;
+  int32 start_line = 5;
+  int32 end_line = 6;
+  string body = 7;
+  // Optional suggested replacement code block for inline threads.
+  string suggestion = 8;
+}
+
+message ReplyReviewThreadRequest {
+  string changeset_id = 1;
+  string thread_id = 2;
+  string body = 3;
+  string suggestion = 4;
+}
+
+message SetReviewThreadStatusRequest {
+  string changeset_id = 1;
+  string thread_id = 2;
+  // "open" or "resolved".
+  string status = 3;
+}
+
+message SubmitChangesetReviewRequest {
+  string changeset_id = 1;
+  // "approved", "changes_requested", or "commented".
+  string verdict = 2;
+  // Optional Markdown review summary.
+  string body = 3;
+}
+
+message ListChangesetReviewsRequest {
+  string changeset_id = 1;
+}
+
+message ListChangesetReviewsResponse {
+  repeated ChangesetReview reviews = 1;
 }

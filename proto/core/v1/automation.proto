@@ -22,6 +22,9 @@ service AutomationService {
   rpc ListAutomationRuns(ListAutomationRunsRequest) returns (ListAutomationRunsResponse);
   rpc GetAutomationRun(GetAutomationRunRequest) returns (AutomationRun);
   rpc ListAutomationRunLogs(ListAutomationRunLogsRequest) returns (ListAutomationRunLogsResponse);
+  // ListAutomationRunArtifacts returns downloadable CI artifacts produced by an
+  // automation run (or its parent pipeline run).
+  rpc ListAutomationRunArtifacts(ListAutomationRunArtifactsRequest) returns (ListAutomationRunArtifactsResponse);
   // RunAutomation starts an automation that listens for "manual", at the head
   // of a ref, optionally about a changeset.
   rpc RunAutomation(RunAutomationRequest) returns (AutomationRun);
@@ -520,4 +523,22 @@ message AutomationDiffChangesetRequest {
   // Optional base patchset id or number to diff from; empty diffs against the
   // run patchset's base commit/tree.
   string from_patchset = 3;
+}
+
+message AutomationArtifact {
+  string name = 1;
+  int64 size_bytes = 2;
+  string sha256 = 3;
+  string content_type = 4;
+  string created_at = 5;
+  string expires_at = 6;
+  string download_url = 7;
+}
+
+message ListAutomationRunArtifactsRequest {
+  string run_id = 1;
+}
+
+message ListAutomationRunArtifactsResponse {
+  repeated AutomationArtifact artifacts = 1;
 }
