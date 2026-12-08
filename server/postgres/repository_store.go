@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gitslice.io/gitslice/core/treestore"
@@ -361,4 +362,99 @@ func (s *RepositoryStore) FileChanges(ctx context.Context, refName string, commi
 		return rows.Err()
 	})
 	return out, err
+}
+
+// FileChangesForEntities reads commit_entity_changes rows restricted to the
+// given commits and history entities so blame walks avoid reading unrelated
+// file changes in large multi-file commits while still following renames.
+func (s *RepositoryStore) FileChangesForEntities(ctx context.Context, refName string, commitIDs []string, entities []storage.HistoryEntityRef) ([]storage.FileChange, error) {
+	if len(commitIDs) == 0 {
+		return nil, nil
+	}
+	if len(entities) == 0 {
+		return s.FileChanges(ctx, refName, commitIDs)
+	}
+	var out []storage.FileChange
+	err := sqldb.ChunkSlice(commitIDs, 500, func(chunk []string) error {
+		inSQL, inArgs := inClauseStrings(2, chunk)
+		args := append([]any{refName}, inArgs...)
+		entityClauses := make([]string, 0, len(entities))
+		for _, e := range entities {
+			p1 := len(args) + 1
+			p2 := len(args) + 2
+			entityClauses = append(entityClauses, fmt.Sprintf("(account_id = $%d and entity_id = $%d)", p1, p2))
+			args = append(args, e.AccountID, e.EntityID)
+		}
+		rows, err := s.readDB().QueryContext(ctx, `
+			select commit_id, path, coalesce(old_path, ''), change_kind, coalesce(content_hash, '')
+			from commit_entity_changes
+			where target_ref = $1
+			  and commit_id in (`+inSQL+`)
+			  and kind = 'file'
+			  and (`+strings.Join(entityClauses, " or ")+`)
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var change storage.FileChange
+			if err := rows.Scan(&change.CommitID, &change.Path, &change.OldPath, &change.ChangeKind, &change.ContentHash); err != nil {
+				return err
+			}
+			out = append(out, change)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// EntityPathsForEntities returns every distinct path (including old_path across
+// moves) recorded for entities on refName so path-scoped blame snapshot queries
+// stay accurate across file renames.
+func (s *RepositoryStore) EntityPathsForEntities(ctx context.Context, refName string, entities []storage.HistoryEntityRef) ([]string, error) {
+	if len(entities) == 0 {
+		return nil, nil
+	}
+	args := []any{refName}
+	entityClauses := make([]string, 0, len(entities))
+	for _, e := range entities {
+		p1 := len(args) + 1
+		p2 := len(args) + 2
+		entityClauses = append(entityClauses, fmt.Sprintf("(account_id = $%d and entity_id = $%d)", p1, p2))
+		args = append(args, e.AccountID, e.EntityID)
+	}
+	rows, err := s.readDB().QueryContext(ctx, `
+		select distinct path, coalesce(old_path, '')
+		from commit_entity_changes
+		where target_ref = $1
+		  and kind = 'file'
+		  and (`+strings.Join(entityClauses, " or ")+`)
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	seen := map[string]struct{}{}
+	var out []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if _, ok := seen[p]; ok {
+			return
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	for rows.Next() {
+		var p, oldP string
+		if err := rows.Scan(&p, &oldP); err != nil {
+			return nil, err
+		}
+		add(p)
+		add(oldP)
+	}
+	return out, rows.Err()
 }

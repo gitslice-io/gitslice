@@ -6,13 +6,18 @@ package blame
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
 	vfsblame "gitslice.io/gitslice/vfs/blame"
+	"golang.org/x/sync/errgroup"
 )
+
+var asyncSnapshotPutSem = make(chan struct{}, 16)
 
 var (
 	// ErrTooLarge reports that a file version exceeds MaxBytes and cannot be blamed.
@@ -93,6 +98,9 @@ type Engine struct {
 	Repository storage.RepositoryStore
 	Blames     storage.BlameStore
 	Objects    ObjectGetter
+	// AsyncSnapshotPut persists newly computed snapshots asynchronously so
+	// interactive BlameFile responses do not block on object-store writes.
+	AsyncSnapshotPut bool
 }
 
 // CommitFilters scopes commit listing during a blame walk.
@@ -141,7 +149,7 @@ type WalkState struct {
 	OnPageContexts func(blobsCtx, prefetchCtx context.Context)
 }
 
-func (e *Engine) newWalker(refName string, filters CommitFilters) (*vfsblame.Walker, *repoHistoryAdapter) {
+func (e *Engine) newWalker(refName string, filters CommitFilters, snapshotPaths []string) (*vfsblame.Walker, *repoHistoryAdapter) {
 	adapter := &repoHistoryAdapter{
 		engine:  e,
 		refName: refName,
@@ -150,7 +158,11 @@ func (e *Engine) newWalker(refName string, filters CommitFilters) (*vfsblame.Wal
 	}
 	var snaps vfsblame.BatchSnapshotStore
 	if e.Blames != nil {
-		snaps = blameStoreAdapter{store: e.Blames}
+		snaps = blameStoreAdapter{
+			store:    e.Blames,
+			paths:    snapshotPaths,
+			asyncPut: e.AsyncSnapshotPut,
+		}
 	}
 	return &vfsblame.Walker{
 		History:    adapter,
@@ -174,7 +186,7 @@ func (e *Engine) Entry(ctx context.Context, commitID, p string) (*storage.FileEn
 		return nil, false, err
 	}
 	if entry.Size > MaxBytes {
-		w, _ := e.newWalker("", CommitFilters{})
+		w, _ := e.newWalker("", CommitFilters{}, nil)
 		_, _, err = w.Entry(ctx, commitID, p)
 		return nil, false, err
 	}
@@ -183,26 +195,26 @@ func (e *Engine) Entry(ctx context.Context, commitID, p string) (*storage.FileEn
 
 // Lines reads a file version's lines, refusing binary or oversized files.
 func (e *Engine) Lines(ctx context.Context, p, contentHash string, size int64) ([]string, error) {
-	w, _ := e.newWalker("", CommitFilters{})
+	w, _ := e.newWalker("", CommitFilters{}, nil)
 	return w.Lines(ctx, p, contentHash, size)
 }
 
 // LinesByHash reads a file version's lines by content hash alone, capping read
 // size at MaxBytes.
 func (e *Engine) LinesByHash(ctx context.Context, contentHash string) ([]string, error) {
-	w, _ := e.newWalker("", CommitFilters{})
+	w, _ := e.newWalker("", CommitFilters{}, nil)
 	return w.LinesByHash(ctx, contentHash)
 }
 
 // VersionAt reads the file at p in commitID; found is false when absent.
 func (e *Engine) VersionAt(ctx context.Context, commitID, p string) (Version, bool, error) {
-	w, _ := e.newWalker("", CommitFilters{})
+	w, _ := e.newWalker("", CommitFilters{}, nil)
 	return w.VersionAt(ctx, commitID, p)
 }
 
 // MovedFrom finds where a file was before a commit that moved it.
 func (e *Engine) MovedFrom(ctx context.Context, commit *corev1.Commit, movedTo string, moved Version, canReadPath func(string) bool) (string, bool, error) {
-	w, _ := e.newWalker("", CommitFilters{})
+	w, _ := e.newWalker("", CommitFilters{}, nil)
 	return w.MovedFrom(ctx, toVFSCommit(commit), movedTo, moved, canReadPath)
 }
 
@@ -212,7 +224,7 @@ func (e *Engine) SnapshotReadable(ctx context.Context, snapshot *storage.BlameSn
 	if canReadPath == nil || snapshot == nil {
 		return true
 	}
-	w, adapter := e.newWalker("", CommitFilters{})
+	w, adapter := e.newWalker("", CommitFilters{}, nil)
 	vfsKnown := make(map[string]vfsblame.Commit, len(known))
 	for id, c := range known {
 		if c != nil {
@@ -241,7 +253,13 @@ func (e *Engine) Walk(ctx context.Context, refName string, filters CommitFilters
 // WalkWithState runs a blame walk using caller-provided state (e.g. custom page
 // size or test hooks).
 func (e *Engine) WalkWithState(ctx context.Context, st *WalkState) (Result, error) {
-	w, adapter := e.newWalker(st.RefName, st.Filters)
+	if st.OnPageContexts == nil {
+		if fast, ok := e.tryFastPathSnapshot(ctx, st); ok {
+			return fast, nil
+		}
+	}
+	snapshotPaths := e.resolveSnapshotPaths(ctx, st.RefName, st.HeadPath, st.Filters)
+	w, adapter := e.newWalker(st.RefName, st.Filters, snapshotPaths)
 	var headFile vfsblame.FileVersion
 	if st.HeadEntry != nil {
 		headFile = vfsblame.FileVersion{
@@ -269,6 +287,110 @@ func (e *Engine) WalkWithState(ctx context.Context, st *WalkState) (Result, erro
 		Guessed:     res.Guessed,
 		Commits:     commits,
 	}, err
+}
+
+// tryFastPathSnapshot attempts an O(1) warm-snapshot hit at HEAD or at the
+// newest indexed commit touching HeadPath, avoiding a 100-commit page scan and
+// FileChanges fetch when the file's blame snapshot is already up to date.
+func (e *Engine) tryFastPathSnapshot(ctx context.Context, st *WalkState) (Result, bool) {
+	pathStore, ok := e.Blames.(storage.PathBlameStore)
+	if !ok || st == nil || st.HeadEntry == nil || st.HeadCommitID == "" || st.HeadPath == "" || st.HeadEntry.ContentHash == "" {
+		return Result{}, false
+	}
+	headHash := st.HeadEntry.ContentHash
+	checkSnapshot := func(snap *storage.BlameSnapshot, known map[string]*corev1.Commit) (Result, bool) {
+		if snap == nil || snap.ContentHash != headHash {
+			return Result{}, false
+		}
+		if !e.SnapshotReadable(ctx, snap, known, st.CanReadPath) {
+			return Result{}, false
+		}
+		return Result{
+			Owners:      snap.Owners,
+			Truncated:   snap.Truncated,
+			Walked:      1,
+			Steps:       0,
+			SnapshotHit: true,
+			Commits:     known,
+		}, true
+	}
+
+	// 1. Direct primary-key lookup at HEAD (0 extra queries when HEAD touched this file).
+	if snap, err := pathStore.BlameSnapshot(ctx, st.HeadCommitID, st.HeadPath); err == nil && snap != nil {
+		if res, ok := checkSnapshot(snap, map[string]*corev1.Commit{}); ok {
+			return res, true
+		}
+	}
+
+	// 2. Look up only the newest commit (LIMIT 1) touching this file.
+	page, err := e.ListCommitPage(ctx, st.RefName, st.Filters, 1, "")
+	if err != nil || page == nil || len(page.Commits) == 0 || page.Commits[0] == nil {
+		return Result{}, false
+	}
+	latest := page.Commits[0]
+	if latest.Id == "" || latest.Id == st.HeadCommitID {
+		return Result{}, false
+	}
+	// Verify no unindexed commit modified HeadPath after latest, matching
+	// vfs/blame's unlistedCommits invariant.
+	var (
+		latestEntry *storage.FileEntry
+		entryFound  bool
+		entryErr    error
+		snap        *storage.BlameSnapshot
+		snapErr     error
+	)
+	var group errgroup.Group
+	group.Go(func() error {
+		latestEntry, entryFound, entryErr = e.Entry(ctx, latest.Id, st.HeadPath)
+		return nil
+	})
+	group.Go(func() error {
+		snap, snapErr = pathStore.BlameSnapshot(ctx, latest.Id, st.HeadPath)
+		return nil
+	})
+	_ = group.Wait()
+	if entryErr != nil || !entryFound || latestEntry == nil || latestEntry.ContentHash != headHash {
+		return Result{}, false
+	}
+	if snapErr != nil || snap == nil {
+		return Result{}, false
+	}
+	known := map[string]*corev1.Commit{latest.Id: latest}
+	return checkSnapshot(snap, known)
+}
+
+func (e *Engine) resolveSnapshotPaths(ctx context.Context, refName, headPath string, filters CommitFilters) []string {
+	if _, ok := e.Blames.(storage.PathBlameStore); !ok || headPath == "" {
+		return nil
+	}
+	// Only restrict snapshot queries to resolved entity paths when we have a
+	// complete entity filter (covering renames); otherwise fall back to fetching
+	// all snapshots for the page concurrently so pre-index renames still hit.
+	if len(filters.EntityRefs) == 0 || filters.IncludePrefixesWithEntities {
+		return nil
+	}
+	reader, ok := e.Repository.(storage.EntityFileChangeReader)
+	if !ok {
+		return nil
+	}
+	entityPaths, err := reader.EntityPathsForEntities(ctx, refName, filters.EntityRefs)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]struct{}{headPath: {}}
+	out := []string{headPath}
+	for _, p := range entityPaths {
+		if p == "" {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	return out
 }
 
 // Carry takes the blame of a step's parent version (owners, one per line) to
@@ -300,16 +422,31 @@ func (e *Engine) ListCommitPage(ctx context.Context, refName string, filters Com
 
 // HistoryEntityRefsForPathPrefixes resolves history entity refs for move-following.
 func (e *Engine) HistoryEntityRefsForPathPrefixes(ctx context.Context, refName, pathFilter string, prefixes []string) ([]storage.HistoryEntityRef, bool, error) {
-	entities, err := e.Repository.CurrentPathEntitiesByPrefixes(ctx, refName, prefixes)
-	if err != nil {
-		return nil, false, err
+	var (
+		entities         []storage.CurrentPathEntity
+		exactEntities    []storage.CurrentPathEntity
+		ancestorEntities []storage.CurrentPathEntity
+	)
+	ancestors := ancestorPaths(pathFilter)
+	group, gctx := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		var err error
+		entities, err = e.Repository.CurrentPathEntitiesByPrefixes(gctx, refName, prefixes)
+		return err
+	})
+	group.Go(func() error {
+		var err error
+		exactEntities, err = e.Repository.CurrentPathEntitiesByPaths(gctx, refName, []string{pathFilter})
+		return err
+	})
+	if len(ancestors) > 0 {
+		group.Go(func() error {
+			var err error
+			ancestorEntities, err = e.Repository.CurrentPathEntitiesByPaths(gctx, refName, ancestors)
+			return err
+		})
 	}
-	exactEntities, err := e.Repository.CurrentPathEntitiesByPaths(ctx, refName, []string{pathFilter})
-	if err != nil {
-		return nil, false, err
-	}
-	ancestorEntities, err := e.Repository.CurrentPathEntitiesByPaths(ctx, refName, ancestorPaths(pathFilter))
-	if err != nil {
+	if err := group.Wait(); err != nil {
 		return nil, false, err
 	}
 	entities = append(entities, ancestorEntities...)
@@ -436,7 +573,19 @@ func (a *repoHistoryAdapter) ListCommitPage(ctx context.Context, limit int, page
 }
 
 func (a *repoHistoryAdapter) FileChanges(ctx context.Context, commitIDs []string) ([]vfsblame.FileChange, error) {
-	list, err := a.engine.Repository.FileChanges(ctx, a.refName, commitIDs)
+	var (
+		list []storage.FileChange
+		err  error
+	)
+	if len(a.filters.EntityRefs) > 0 && !a.filters.IncludePrefixesWithEntities {
+		if reader, ok := a.engine.Repository.(storage.EntityFileChangeReader); ok {
+			list, err = reader.FileChangesForEntities(ctx, a.refName, commitIDs, a.filters.EntityRefs)
+		} else {
+			list, err = a.engine.Repository.FileChanges(ctx, a.refName, commitIDs)
+		}
+	} else {
+		list, err = a.engine.Repository.FileChanges(ctx, a.refName, commitIDs)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -454,11 +603,25 @@ func (a *repoHistoryAdapter) FileChanges(ctx context.Context, commitIDs []string
 }
 
 type blameStoreAdapter struct {
-	store storage.BlameStore
+	store    storage.BlameStore
+	paths    []string
+	asyncPut bool
 }
 
 func (b blameStoreAdapter) BlameSnapshots(ctx context.Context, commitIDs []string) (map[string]map[string]*vfsblame.OwnersSnapshot, error) {
-	raw, err := b.store.BlameSnapshots(ctx, commitIDs)
+	var (
+		raw map[string]map[string]*storage.BlameSnapshot
+		err error
+	)
+	if len(b.paths) > 0 {
+		if pathStore, ok := b.store.(storage.PathBlameStore); ok {
+			raw, err = pathStore.BlameSnapshotsForPaths(ctx, commitIDs, b.paths)
+		} else {
+			raw, err = b.store.BlameSnapshots(ctx, commitIDs)
+		}
+	} else {
+		raw, err = b.store.BlameSnapshots(ctx, commitIDs)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -476,13 +639,30 @@ func (b blameStoreAdapter) BlameSnapshots(ctx context.Context, commitIDs []strin
 }
 
 func (b blameStoreAdapter) PutBlameSnapshot(ctx context.Context, snapshot vfsblame.OwnersSnapshot) error {
-	return b.store.PutBlameSnapshot(ctx, storage.BlameSnapshot{
+	record := storage.BlameSnapshot{
 		CommitID:    snapshot.CommitID,
 		Path:        snapshot.Path,
 		ContentHash: snapshot.ContentHash,
 		Truncated:   snapshot.Truncated,
-		Owners:      snapshot.Owners,
-	})
+		Owners:      append([]string(nil), snapshot.Owners...),
+	}
+	if !b.asyncPut {
+		return b.store.PutBlameSnapshot(ctx, record)
+	}
+	select {
+	case asyncSnapshotPutSem <- struct{}{}:
+		go func() {
+			defer func() { <-asyncSnapshotPutSem }()
+			bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := b.store.PutBlameSnapshot(bgCtx, record); err != nil {
+				slog.Warn("async blame snapshot store failed", "commit_id", record.CommitID, "path", record.Path, "error", err)
+			}
+		}()
+	default:
+		// Background write queue saturated; skip storing this derived cache entry.
+	}
+	return nil
 }
 
 func toVFSCommit(c *corev1.Commit) vfsblame.Commit {

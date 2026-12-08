@@ -35,6 +35,38 @@ func TestPostgresAndMySQLMigrationsParity(t *testing.T) {
 	}
 }
 
+func TestMigration0092BlameSnapshotsPathIndexValidForPostgresAndMySQL(t *testing.T) {
+	findMigration := func(list []sqlMigration, name string) sqlMigration {
+		t.Helper()
+		for _, m := range list {
+			if m.filename == name {
+				return m
+			}
+		}
+		t.Fatalf("migration %s not found", name)
+		return sqlMigration{}
+	}
+
+	pg := findMigration(loadMigrationsFor(defaultDialect), "0092_blame_snapshots_path_index.sql")
+	pgJoined := strings.Join(pg.statements, ";\n")
+	if !strings.Contains(pgJoined, "blame_snapshots_path_commit_idx") || !strings.Contains(pgJoined, "ON blame_snapshots (path, commit_id)") {
+		t.Fatalf("postgres 0092_blame_snapshots_path_index.sql unexpected:\n%s", pgJoined)
+	}
+
+	my := findMigration(loadMigrationsFor(mysqlDialect), "0092_blame_snapshots_path_index.sql")
+	if len(my.statements) != 1 {
+		t.Fatalf("mysql 0092_blame_snapshots_path_index.sql statements = %d, want 1", len(my.statements))
+	}
+	stmt := my.statements[0]
+	upperSQL := strings.ToUpper(stmt)
+	if strings.Contains(upperSQL, "IF NOT EXISTS") {
+		t.Fatalf("mysql 0092_blame_snapshots_path_index.sql uses unsupported IF NOT EXISTS: %s", stmt)
+	}
+	if !strings.Contains(stmt, "blame_snapshots_path_commit_idx") || !strings.Contains(stmt, "ON blame_snapshots (path, commit_id)") {
+		t.Fatalf("mysql 0092_blame_snapshots_path_index.sql unexpected:\n%s", stmt)
+	}
+}
+
 func TestMigration0082ScalingIndexesValidForPostgresAndMySQL(t *testing.T) {
 	findMigration := func(list []sqlMigration, name string) sqlMigration {
 		t.Helper()

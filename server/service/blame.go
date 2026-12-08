@@ -102,9 +102,10 @@ func (s *RepositoryService) BlameFile(ctx context.Context, req *corev1.BlameFile
 	trace.Mark("access")
 
 	engine := s.blameEngine()
+	engine.AsyncSnapshotPut = true
 	var head *corev1.Ref
 	var headEntry *storage.FileEntry
-	var filters listCommitFilters
+	filters := blame.CommitFilters{Prefixes: []string{p}, Filtered: true}
 	var group errgroup.Group
 	group.Go(func() error {
 		var err error
@@ -121,21 +122,22 @@ func (s *RepositoryService) BlameFile(ctx context.Context, req *corev1.BlameFile
 		return nil
 	})
 	group.Go(func() error {
-		var err error
-		filters, err = s.listCommitFilters(ctx, subjectID, &corev1.ListCommitsRequest{RefName: refName, Path: p, Slice: req.Slice})
-		return err
+		refs, includePrefixes, err := engine.HistoryEntityRefsForPathPrefixes(ctx, refName, p, filters.Prefixes)
+		if err != nil {
+			return grpcError(err)
+		}
+		if len(refs) > 0 {
+			filters.EntityRefs = refs
+			filters.IncludePrefixesWithEntities = includePrefixes
+		}
+		return nil
 	})
 	if err := group.Wait(); err != nil {
 		return nil, err
 	}
 	trace.Mark("head")
 
-	result, err := engine.Walk(ctx, refName, blame.CommitFilters{
-		Prefixes:                    filters.prefixes,
-		EntityRefs:                  filters.entityRefs,
-		IncludePrefixesWithEntities: filters.includePrefixesWithEntities,
-		Filtered:                    filters.filtered,
-	}, head.CommitId, p, headEntry, canReadPath)
+	result, err := engine.Walk(ctx, refName, filters, head.CommitId, p, headEntry, canReadPath)
 	if err != nil {
 		return nil, blameError(err)
 	}

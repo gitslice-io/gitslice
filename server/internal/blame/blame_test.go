@@ -346,3 +346,326 @@ func TestMovedFromCapsCandidatesAndPrioritizesMatches(t *testing.T) {
 		t.Fatalf("exact-hash MovedFrom read %d blobs, want 0", blobs)
 	}
 }
+
+type trackingHistoryRepo struct {
+	storage.RepositoryStore
+	commits               []*corev1.Commit
+	listLimits            []int
+	fileChangesCalls      atomic.Int64
+	entityFileChangeCalls atomic.Int64
+	entityPathsCalls      atomic.Int64
+	entityChanges         []storage.FileChange
+	entityPaths           []string
+}
+
+func (r *trackingHistoryRepo) ListCommitPageByPathPrefixes(_ context.Context, _ string, _ []string, limit int, pageToken string) (*storage.CommitListPage, error) {
+	r.listLimits = append(r.listLimits, limit)
+	offset := 0
+	if pageToken != "" {
+		var err error
+		offset, err = strconv.Atoi(pageToken)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if offset >= len(r.commits) {
+		return &storage.CommitListPage{}, nil
+	}
+	end := min(offset+limit, len(r.commits))
+	next := ""
+	if end < len(r.commits) {
+		next = strconv.Itoa(end)
+	}
+	return &storage.CommitListPage{Commits: r.commits[offset:end], NextPageToken: next}, nil
+}
+
+func (r *trackingHistoryRepo) ListCommitPageByHistoryEntities(ctx context.Context, refName string, _ []storage.HistoryEntityRef, limit int, pageToken string) (*storage.CommitListPage, error) {
+	return r.ListCommitPageByPathPrefixes(ctx, refName, nil, limit, pageToken)
+}
+
+func (r *trackingHistoryRepo) FileChanges(ctx context.Context, refName string, commitIDs []string) ([]storage.FileChange, error) {
+	r.fileChangesCalls.Add(1)
+	return r.RepositoryStore.FileChanges(ctx, refName, commitIDs)
+}
+
+func (r *trackingHistoryRepo) FileChangesForEntities(_ context.Context, _ string, commitIDs []string, _ []storage.HistoryEntityRef) ([]storage.FileChange, error) {
+	r.entityFileChangeCalls.Add(1)
+	want := make(map[string]struct{}, len(commitIDs))
+	for _, id := range commitIDs {
+		want[id] = struct{}{}
+	}
+	var out []storage.FileChange
+	for _, ch := range r.entityChanges {
+		if _, ok := want[ch.CommitID]; ok {
+			out = append(out, ch)
+		}
+	}
+	return out, nil
+}
+
+func (r *trackingHistoryRepo) EntityPathsForEntities(_ context.Context, _ string, _ []storage.HistoryEntityRef) ([]string, error) {
+	r.entityPathsCalls.Add(1)
+	return r.entityPaths, nil
+}
+
+type trackingBlameStore struct {
+	storage.PathBlameStore
+	unfilteredCalls atomic.Int64
+	pathCalls       atomic.Int64
+	singleCalls     atomic.Int64
+	putGate         chan struct{}
+	putDone         chan struct{}
+}
+
+func (b *trackingBlameStore) BlameSnapshots(ctx context.Context, commitIDs []string) (map[string]map[string]*storage.BlameSnapshot, error) {
+	b.unfilteredCalls.Add(1)
+	return b.PathBlameStore.BlameSnapshots(ctx, commitIDs)
+}
+
+func (b *trackingBlameStore) BlameSnapshotsForPaths(ctx context.Context, commitIDs, paths []string) (map[string]map[string]*storage.BlameSnapshot, error) {
+	b.pathCalls.Add(1)
+	return b.PathBlameStore.BlameSnapshotsForPaths(ctx, commitIDs, paths)
+}
+
+func (b *trackingBlameStore) BlameSnapshot(ctx context.Context, commitID, path string) (*storage.BlameSnapshot, error) {
+	b.singleCalls.Add(1)
+	return b.PathBlameStore.BlameSnapshot(ctx, commitID, path)
+}
+
+func (b *trackingBlameStore) PutBlameSnapshot(ctx context.Context, snapshot storage.BlameSnapshot) error {
+	if b.putGate != nil {
+		<-b.putGate
+	}
+	err := b.PathBlameStore.PutBlameSnapshot(ctx, snapshot)
+	if b.putDone != nil {
+		select {
+		case b.putDone <- struct{}{}:
+		default:
+		}
+	}
+	return err
+}
+
+func TestWalkFastPathSnapshotAndRevertSafety(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	const filePath = "/acme/app/main.go"
+
+	v1 := []byte("a\nb\n")
+	v2 := []byte("a\nb-edited\n")
+	h1 := objectid.RawContentHash(v1)
+	h2 := objectid.RawContentHash(v2)
+	mem.PutObject(objectstore.BlobKey(h1), v1)
+	mem.PutObject(objectstore.BlobKey(h2), v2)
+
+	makeEntry := func(data []byte, hash string) storage.FileEntry {
+		return storage.FileEntry{
+			Path:        filePath,
+			BlobID:      objectid.BlobID(data),
+			ContentHash: hash,
+			Mode:        0o100644,
+			Size:        int64(len(data)),
+		}
+	}
+	mem.PutCommitWithFiles("c1", []storage.FileEntry{makeEntry(v1, h1)}, nil)
+	mem.PutCommitWithFiles("c2", []storage.FileEntry{makeEntry(v2, h2)}, []string{"c1"})
+	// c3 reverts filePath back to v1 (same ContentHash h1 as c1!).
+	mem.PutCommitWithFiles("c3", []storage.FileEntry{makeEntry(v1, h1)}, []string{"c2"})
+	// c4 touches an unrelated file; filePath stays at v1.
+	mem.PutCommitWithFiles("c4", []storage.FileEntry{makeEntry(v1, h1)}, []string{"c3"})
+
+	c1, _ := mem.Repository.GetCommit(ctx, "c1")
+	c2, _ := mem.Repository.GetCommit(ctx, "c2")
+	c3, _ := mem.Repository.GetCommit(ctx, "c3")
+
+	// 1. Direct HEAD snapshot hit: zero ListCommitPage and zero FileChanges calls.
+	if err := mem.Blames.PutBlameSnapshot(ctx, storage.BlameSnapshot{
+		CommitID:    "c4",
+		Path:        filePath,
+		ContentHash: h1,
+		Owners:      []string{"c1", "c3"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repo1 := &trackingHistoryRepo{RepositoryStore: mem.Repository, commits: []*corev1.Commit{c3, c2, c1}}
+	blames1 := &trackingBlameStore{PathBlameStore: mem.Blames}
+	eng1 := &Engine{Repository: repo1, Blames: blames1, Objects: mem.Objects}
+	headEntry, found, err := eng1.Entry(ctx, "c4", filePath)
+	if err != nil || !found {
+		t.Fatalf("Entry(c4) = (%v, %v, %v)", headEntry, found, err)
+	}
+	res1, err := eng1.WalkWithState(ctx, &WalkState{
+		RefName:      storage.DefaultTargetRef,
+		Filters:      CommitFilters{Prefixes: []string{filePath}},
+		HeadCommitID: "c4",
+		HeadPath:     filePath,
+		HeadEntry:    headEntry,
+	})
+	if err != nil {
+		t.Fatalf("HEAD fast-path WalkWithState: %v", err)
+	}
+	if fmt.Sprint(res1.Owners) != "[c1 c3]" {
+		t.Fatalf("HEAD fast-path owners = %v, want [c1 c3]", res1.Owners)
+	}
+	if len(repo1.listLimits) != 0 || repo1.fileChangesCalls.Load() != 0 {
+		t.Fatalf("HEAD fast-path should not list commits or file changes: limits=%v fileChanges=%d", repo1.listLimits, repo1.fileChangesCalls.Load())
+	}
+
+	// 2. Latest-touching-commit fast-path hit (HEAD=c4 has no snapshot, c3 does).
+	mem2 := memory.New()
+	mem2.PutObject(objectstore.BlobKey(h1), v1)
+	mem2.PutObject(objectstore.BlobKey(h2), v2)
+	mem2.PutCommitWithFiles("c1", []storage.FileEntry{makeEntry(v1, h1)}, nil)
+	mem2.PutCommitWithFiles("c2", []storage.FileEntry{makeEntry(v2, h2)}, []string{"c1"})
+	mem2.PutCommitWithFiles("c3", []storage.FileEntry{makeEntry(v1, h1)}, []string{"c2"})
+	mem2.PutCommitWithFiles("c4", []storage.FileEntry{makeEntry(v1, h1)}, []string{"c3"})
+	if err := mem2.Blames.PutBlameSnapshot(ctx, storage.BlameSnapshot{
+		CommitID:    "c3",
+		Path:        filePath,
+		ContentHash: h1,
+		Owners:      []string{"c1", "c3"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repo2 := &trackingHistoryRepo{RepositoryStore: mem2.Repository, commits: []*corev1.Commit{c3, c2, c1}}
+	blames2 := &trackingBlameStore{PathBlameStore: mem2.Blames}
+	eng2 := &Engine{Repository: repo2, Blames: blames2, Objects: mem2.Objects}
+	res2, err := eng2.WalkWithState(ctx, &WalkState{
+		RefName:      storage.DefaultTargetRef,
+		Filters:      CommitFilters{Prefixes: []string{filePath}},
+		HeadCommitID: "c4",
+		HeadPath:     filePath,
+		HeadEntry:    headEntry,
+	})
+	if err != nil {
+		t.Fatalf("latest-commit fast-path WalkWithState: %v", err)
+	}
+	if fmt.Sprint(res2.Owners) != "[c1 c3]" {
+		t.Fatalf("latest-commit fast-path owners = %v, want [c1 c3]", res2.Owners)
+	}
+	if fmt.Sprint(repo2.listLimits) != "[1]" || repo2.fileChangesCalls.Load() != 0 {
+		t.Fatalf("latest-commit fast-path expected single limit=1 list and 0 FileChanges, got limits=%v fileChanges=%d", repo2.listLimits, repo2.fileChangesCalls.Load())
+	}
+
+	// 3. Revert safety: c1 has snapshot with hash h1, c2 edited to h2, c3 reverted
+	// back to h1 without a snapshot. Fast path must NOT reuse c1's snapshot;
+	// line 2 must be attributed to c3, not c1.
+	mem3 := memory.New()
+	mem3.PutObject(objectstore.BlobKey(h1), v1)
+	mem3.PutObject(objectstore.BlobKey(h2), v2)
+	mem3.PutCommitWithFiles("c1", []storage.FileEntry{makeEntry(v1, h1)}, nil)
+	mem3.PutCommitWithFiles("c2", []storage.FileEntry{makeEntry(v2, h2)}, []string{"c1"})
+	mem3.PutCommitWithFiles("c3", []storage.FileEntry{makeEntry(v1, h1)}, []string{"c2"})
+	if err := mem3.Blames.PutBlameSnapshot(ctx, storage.BlameSnapshot{
+		CommitID:    "c1",
+		Path:        filePath,
+		ContentHash: h1,
+		Owners:      []string{"c1", "c1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repo3 := &trackingHistoryRepo{RepositoryStore: mem3.Repository, commits: []*corev1.Commit{c3, c2, c1}}
+	eng3 := &Engine{Repository: repo3, Blames: mem3.Blames, Objects: mem3.Objects}
+	res3, err := eng3.WalkWithState(ctx, &WalkState{
+		RefName:      storage.DefaultTargetRef,
+		Filters:      CommitFilters{Prefixes: []string{filePath}},
+		HeadCommitID: "c3",
+		HeadPath:     filePath,
+		HeadEntry:    headEntry,
+	})
+	if err != nil {
+		t.Fatalf("revert WalkWithState: %v", err)
+	}
+	if fmt.Sprint(res3.Owners) != "[c1 c3]" {
+		t.Fatalf("revert owners = %v, want [c1 c3] (must not falsely reuse c1 snapshot)", res3.Owners)
+	}
+}
+
+func TestWalkUsesEntityScopedQueriesPathFilteredSnapshotsAndAsyncPut(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	const filePath = "/acme/app/service.go"
+
+	v1 := []byte("one\ntwo\n")
+	v2 := []byte("one\ntwo-v2\n")
+	h1 := objectid.RawContentHash(v1)
+	h2 := objectid.RawContentHash(v2)
+	mem.PutObject(objectstore.BlobKey(h1), v1)
+	mem.PutObject(objectstore.BlobKey(h2), v2)
+
+	makeEntry := func(data []byte, hash string) storage.FileEntry {
+		return storage.FileEntry{
+			Path:        filePath,
+			BlobID:      objectid.BlobID(data),
+			ContentHash: hash,
+			Mode:        0o100644,
+			Size:        int64(len(data)),
+		}
+	}
+	mem.PutCommitWithFiles("c1", []storage.FileEntry{makeEntry(v1, h1)}, nil)
+	mem.PutCommitWithFiles("c2", []storage.FileEntry{makeEntry(v2, h2)}, []string{"c1"})
+	c1, _ := mem.Repository.GetCommit(ctx, "c1")
+	c2, _ := mem.Repository.GetCommit(ctx, "c2")
+
+	repo := &trackingHistoryRepo{
+		RepositoryStore: mem.Repository,
+		commits:         []*corev1.Commit{c2, c1},
+		entityPaths:     []string{filePath},
+		entityChanges: []storage.FileChange{
+			{CommitID: "c2", Path: filePath, ChangeKind: "modified", ContentHash: h2},
+			{CommitID: "c1", Path: filePath, ChangeKind: "added", ContentHash: h1},
+		},
+	}
+	putGate := make(chan struct{})
+	putDone := make(chan struct{}, 1)
+	blames := &trackingBlameStore{
+		PathBlameStore: mem.Blames,
+		putGate:        putGate,
+		putDone:        putDone,
+	}
+	eng := &Engine{
+		Repository:       repo,
+		Blames:           blames,
+		Objects:          mem.Objects,
+		AsyncSnapshotPut: true,
+	}
+	headEntry, found, err := eng.Entry(ctx, "c2", filePath)
+	if err != nil || !found {
+		t.Fatalf("Entry(c2) = (%v, %v, %v)", headEntry, found, err)
+	}
+
+	res, err := eng.WalkWithState(ctx, &WalkState{
+		RefName:      storage.DefaultTargetRef,
+		Filters:      CommitFilters{EntityRefs: []storage.HistoryEntityRef{{EntityID: "ent-1"}}},
+		HeadCommitID: "c2",
+		HeadPath:     filePath,
+		HeadEntry:    headEntry,
+	})
+	if err != nil {
+		t.Fatalf("WalkWithState: %v", err)
+	}
+	if fmt.Sprint(res.Owners) != "[c1 c2]" {
+		t.Fatalf("owners = %v, want [c1 c2]", res.Owners)
+	}
+	// Verify entity-scoped FileChanges and path-filtered BlameSnapshots were used.
+	if repo.entityFileChangeCalls.Load() == 0 || repo.fileChangesCalls.Load() != 0 {
+		t.Fatalf("expected FileChangesForEntities (>0) and FileChanges (0), got entity=%d full=%d",
+			repo.entityFileChangeCalls.Load(), repo.fileChangesCalls.Load())
+	}
+	if blames.pathCalls.Load() == 0 || blames.unfilteredCalls.Load() != 0 {
+		t.Fatalf("expected BlameSnapshotsForPaths (>0) and BlameSnapshots (0), got path=%d unfiltered=%d",
+			blames.pathCalls.Load(), blames.unfilteredCalls.Load())
+	}
+
+	// WalkWithState returned BEFORE putGate was released, proving async persistence.
+	close(putGate)
+	select {
+	case <-putDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async PutBlameSnapshot")
+	}
+	saved, err := mem.Blames.BlameSnapshot(ctx, "c2", filePath)
+	if err != nil || saved == nil || fmt.Sprint(saved.Owners) != "[c1 c2]" {
+		t.Fatalf("async saved snapshot = (%+v, %v), want owners [c1 c2]", saved, err)
+	}
+}
