@@ -36,11 +36,12 @@ bridging `storage.RepositoryStore` and `storage.BlameStore` to
 
 A file's blame at the commit that last changed it is its parent version's
 blame carried through one diff: lines the diff matches keep their owner, the
-rest belong to the commit. Blames are stored as **snapshots** (the
-`blame_snapshots` table: commit, path, gzipped JSON of the version's content
-hash and its owners as runs of lines), so a blame only walks back as far as the
-newest version with a snapshot. It is derived data, as Scion calls it: computed
-on demand, stored, and safe to delete.
+rest belong to the commit. Blames are stored as **snapshots** (`blame_snapshots`
+holds lightweight commit/path metadata in SQL while offloading the gzipped JSON
+payload of the version's content hash and line-owner runs to `ObjectStore` via
+`object_key`), so a blame only walks back as far as the newest version with a
+snapshot. It is derived data, as Scion calls it: computed on demand, stored,
+and safe to delete.
 
 1. Read the head's file entry (no content yet).
 2. List the file's history newest first, the same commits `gs log -- <path>`
@@ -84,13 +85,10 @@ directories a path shares with earlier versions are read once. Measured with
 | Again | 7.6 s | 56 ms | 57 ms |
 | After one more change | 7.6 s | 233 ms | 213 ms |
 
-### Why a first blame was still slow in production (2026-10-22)
+### Query & Tree-Read Optimizations
 
-The numbers above are with a few tens of milliseconds per storage call and
-few changed files per commit. On the real server (about 40 ms per query) a first
-blame of any file took 2-15 s whatever its size or history, and a repeat blame
-of a file with a long history still took 5 s. Blames of about 25 files that
-nobody had blamed before showed it; counting storage calls showed why:
+In production (where remote storage round trips dominate), naive walks hit
+several latency cliffs that the walker avoids:
 
 - **Move search.** When the walk reaches the commit that created the file,
   it asks whether the file was moved from one of the paths that commit
@@ -111,14 +109,10 @@ A blame logs one `blame` line with the time of each stage and what it did
 `walked_commits`, `steps`, `snapshot_hit`), which is how the next slow one is
 found.
 
-**What was still slow, found by logging (2026-10-22).** After the changes above
-a first blame still took 4-7 s (median 4.4 s over 26 files, from 6.8 s). The
-new `blame` log line put almost all of it in the walk, with few steps and 20-60
-lookups, so a lookup was not the 40 ms assumed. Reading a file at an old
-commit costs one object-storage read per directory level, because each commit
-has its own tree nodes: 1-2 s for an old commit whose nodes are not cached
-(measured: 80 ms warm, 0.3-2.1 s cold, on the same file). A walk does that for
-every version, and a file with 30 versions needs two rounds of 16 at 1-2 s each.
+**Avoiding cold tree traversals.** Even with batched lookups, reading a file at
+an old commit costs one object-storage read per directory level because each
+commit has its own tree nodes. A walk across 30 versions would otherwise need
+two rounds of 16 cold tree traversals.
 
 **Planning from the history index** (`vfs/blame/index.go`). The index
 already records, for each commit and file, the content hash the file had after

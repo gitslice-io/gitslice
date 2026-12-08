@@ -9,7 +9,7 @@ Related docs:
 Scale Gitslice code search (`SearchCode`, `FindSymbols`, `FindReferences`) to **100 GB+ monorepos** (2M–4M source files across hundreds of slices) while preserving Gitslice's core operational invariants:
 
 1. **Zero stateful search servers.** No dedicated Zoekt/OpenSearch/Meilisearch cluster, no persistent local index volumes, and no shard ownership/rebalancing protocol. Any stateless `gitslice-server` instance (Cloud Run, single VM, or horizontal replicas) can serve queries cold directly from `core/objectstore.Store`.
-2. **Strict scale-to-zero / idle-when-unused behavior.** No background polling loops hitting PostgreSQL or ObjectStore when no commits or queries are arriving (activity-gated via `internal/activity`).
+2. **Strict scale-to-zero / idle-when-unused behavior.** No background polling loops hitting PostgreSQL or ObjectStore when no commits or queries are arriving (activity-gated via `server/internal/activity`).
 3. **100% commit-exact results.** Every query against a slice/commit reflects the exact tree at that commit—including newly committed files that have not yet been folded into an immutable base shard.
 4. **Slice-scoped authorization and prefix isolation.** A query for a slice only reads shards overlapping that slice's mounted path prefixes and never returns matches outside authorized slice boundaries.
 5. **Bounded stateless RAM and predictable tail latency.** A 1 GiB–4 GiB stateless API server serves rare literal/symbol/reference queries over a 100 GB codebase in **2–3 ObjectStore round trips** (~30–120 ms at 10 ms RTT) and reads kilobytes—never full shards—per query.
@@ -17,14 +17,14 @@ Scale Gitslice code search (`SearchCode`, `FindSymbols`, `FindReferences`) to **
 ### Non-Goals
 
 - Semantic / embedding-based vector search (orthogonal; can share the same shard build pipeline later).
-- Full cross-repository type checking or compiler-grade LSP resolution (covered by language-specific tooling; Gitslice provides fast syntactic/AST declarations, imports, and references).
+- Full cross-repository type checking or compiler-grade LSP resolution inside the search shard layer (compiler-grade SCIP navigation is handled separately by `server/internal/codeintel` / `CodeIntelService`, see [06_indexing.md](06_indexing.md); search shards provide fast syntactic/AST declarations, imports, and references).
 - Unindexed full-repo grep over 100 GB for 1–2 character queries without path filters (explicitly rejected or bounded with clear guardrails).
 
 ---
 
 ## Empirical Baseline & Why Directory Manifests Hit a Wall at 100 GB
 
-Before designing a new shard format, we audited Gitslice's existing `internal/derived` symbol/reference manifests (`gitslice.symbols.v1`) and `internal/codesearch` analyzers against Gitslice's own repository (**17.0 MB**, 2,036 source files, 161 directories):
+Auditing Gitslice's `server/internal/derived` symbol/reference manifests (`gitslice.symbols.v1`) and `contracts/codesearch` analyzers against Gitslice's own repository (**17.0 MB**, 2,036 source files, 161 directories) shows why directory-level manifests need a range-read shard architecture at 100 GB:
 
 | Metric (17.0 MB Gitslice repo) | Measured Value | Scaling Implication at 100 GB (~6,000×) |
 | --- | --- | --- |
@@ -34,10 +34,10 @@ Before designing a new shard format, we audited Gitslice's existing `internal/de
 | Unique tokens at root `/` (4,096-bit Bloom filter) | **42,616** tokens (100.00% FP) | Bloom pruning becomes a no-op above ~800 tokens per subtree |
 | Analyzer throughput (`BenchmarkAnalyzeGoFile` / `TS`) | **7.8 – 10.4 MB/s** per core | Cold full-AST index of 100 GB = ~3 core-hours (parallelizable to minutes in batch) |
 
-Phase 0 fixes (in `internal/codesearch`, `internal/derived`, and `server`) immediately resolve the acute small/medium-repo bugs:
+Baseline optimizations in `contracts/codesearch`, `server/internal/derived`, and `server` keep small/medium repos fast:
 - Distinguishing `RefsCappedAtFileLimit` + `TruncatedSymbols` from per-symbol caps so unrelated queries never fall back to raw blob scans.
 - Eliminating defensive deep-clones on internal read-only query traversal (`deriveOrGetTreeReadOnly`).
-- Adding bounded parallel child prefetching (`16`), per-blob symbol memoization (`16,384` entries), leaf-only derivation concurrency limiting (`64`), bounded reference result accumulation, and `indexworker` registration of `derived.SymbolsName`.
+- Bounded parallel child prefetching (`16`), per-blob symbol memoization (`16,384` entries), leaf-only derivation concurrency limiting (`64`), bounded reference result accumulation, and `indexworker` registration of `derived.SymbolsName`.
 
 However, **per-directory JSON manifests cannot scale to 100 GB** for four structural reasons:
 
@@ -56,7 +56,7 @@ However, **per-directory JSON manifests cannot scale to 100 GB** for four struct
 Get(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error)
 ```
 
-- Both `core/objectstore/filesystem` (`io.SeekStart`) and `internal/objectstore/r2` (`Range: bytes=start-end`) support `offset >= 0, length > 0`.
+- Both `core/objectstore/filesystem` (`io.SeekStart`) and `server/internal/objectstore/r2` (`Range: bytes=start-end`) support `offset >= 0, length > 0`.
 - `core/objectstore/cache` automatically caches **full reads** (`offset == 0, length == 0`) while bypassing the cache for **byte-range reads** (`offset > 0 || length > 0`) so range slices never evict hot metadata.
 
 Because negative suffix range reads are not supported by `objectstore.Store`, each immutable search shard is stored as **two content-addressed objects** rather than a single footer-addressed file:

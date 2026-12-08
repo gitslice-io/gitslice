@@ -66,7 +66,7 @@ Most teams adopting coding agents don't hit merge-queue limits first — they fi
 
 ## Benchmarks
 
-All numbers below come from reproducible benchmarks in this repository ([CoW APFS/XFS post](https://gitslice.io/blogs/cow-shared-storage-workspaces) · [launch post](https://gitslice.io/blogs/self-hosting-agent-scale) · [design/28_benchmarks.md](design/28_benchmarks.md)). Where Git is faster, we say so.
+All numbers below come from reproducible benchmarks in this repository ([CoW APFS/XFS post](https://gitslice.io/blogs/cow-shared-storage-workspaces) · [launch post](https://gitslice.io/blogs/self-hosting-agent-scale) · [docs/design/28_benchmarks.md](docs/design/28_benchmarks.md)). Where Git is faster, we say so.
 
 ### Real-repository workspaces (Linux kernel — 97,390 files, ~1.9 GiB)
 
@@ -168,7 +168,7 @@ When you are ready to land natively on Gitslice and mirror out to GitHub, promot
 
 Every push to `main` is verified automatically on both Gitslice CI and [GitHub Actions](https://github.com/gitslice-io/gitslice/actions/workflows/ci.yml), with per-suite pass rates published to each workflow run summary:
 
-- **Go unit & build checks:** `gofmt`, standalone `GOWORK=off go vet ./...` and `go test ./...` across all 10 Go modules (`proto`, `core`, `vfs`, `client`, `client/fusefs`, `client/nfsfs`, `contracts`, `server`, `cli`, root), `go build ./cmd/...`, plus macOS and Windows cross-compilation.
+- **Go unit & build checks:** `gofmt`, standalone `GOWORK=off go vet ./...` and `go test ./...` across all 5 in-repo Go modules (`proto`, `contracts`, `server`, `cli`, root — consuming `core`, `vfs`, and `client*` from their standalone sibling slices), `go build ./cmd/...`, plus macOS and Windows cross-compilation.
 - **Database E2E suites:** PostgreSQL 16 (`server/postgres`, `tests/cli`, `tests/rpc`), MySQL 8.0, and TiDB storage conformance tests.
 - **Disjoint sibling slices:** [`gitslice:web`](https://gitslice.io/slices/gitslice/web) and [`gitslice:workers`](https://gitslice.io/slices/gitslice/workers) run their own self-contained CI and deploy automations in their own slices ([why we split into disjoint slices](https://gitslice.io/blogs/disjoint-slices-real-boundaries)).
 
@@ -239,9 +239,12 @@ Gitslice itself is organized into disjoint public slices so contributors and cod
 
 | Slice | Paths | What It Contains |
 | --- | --- | --- |
-| **[`gitslice:gitslice`](https://gitslice.io/slices/gitslice/gitslice)** | `/gitslice/src` | Full Go core (10 Go modules), `ci/`, `deploy/`, `docs/`, and cross-boundary E2E `tests/` (mirrored to GitHub) |
-| **[`gitslice:cli`](https://gitslice.io/slices/gitslice/cli)** | `/gitslice/src/{proto,contracts,core,client,cli}` | Narrow standalone `gs` CLI, `mountd`, `gs mcp`, and local runner daemon (zero server/VFS/DB deps) |
-| **[`gitslice:server`](https://gitslice.io/slices/gitslice/server)** | `/gitslice/src/{proto,contracts,core,vfs,client,server}` | Narrow standalone Go server, VFS engine, RPC services, Postgres/MySQL/TiDB stores, and Git mirror |
+| **[`gitslice:gitslice`](https://gitslice.io/slices/gitslice/gitslice)** | `/gitslice/src` | Full Go product core (5 Go modules: `proto`, `contracts`, `server`, `cli`, root), `ci/`, `deploy/`, `docs/`, and cross-boundary E2E `tests/` (mirrored to GitHub) |
+| **[`gitslice:cli`](https://gitslice.io/slices/gitslice/cli)** | `/gitslice/src/{proto,contracts,cli}` | Narrow standalone `gs` CLI, `mountd`, `gs mcp`, and local runner daemon (zero server/VFS/DB deps) |
+| **[`gitslice:server`](https://gitslice.io/slices/gitslice/server)** | `/gitslice/src/{proto,contracts,server}` | Narrow standalone Go server, RPC services, Postgres/MySQL/TiDB stores, and Git mirror |
+| **[`gitslice:core`](https://gitslice.io/slices/gitslice/core)** | `/gitslice/core` | Independently released Go storage kernel (`gitslice.io/gitslice/core`) |
+| **[`gitslice:vfs`](https://gitslice.io/slices/gitslice/vfs)** | `/gitslice/vfs` | Independently released Go Versioned File System library (`gitslice.io/gitslice/vfs`) |
+| **[`gitslice:client`](https://gitslice.io/slices/gitslice/client)** | `/gitslice/client` | Independently released Go client/workspace/lazyfs/FUSE/NFS libraries (`gitslice.io/gitslice/client*`) |
 | **[`gitslice:web`](https://gitslice.io/slices/gitslice/web)** | `/gitslice/web` | TanStack Start / React / Vite web app, `/doc`, and `/blogs` |
 | **[`gitslice:workers`](https://gitslice.io/slices/gitslice/workers)** | `/gitslice/workers` | Hosted edge Workers (`agents`, `automation-dispatch` + pure-stdlib `gs-exec`, `doorbell`, `edge-cache`) |
 | **[`gitslice:plugins`](https://gitslice.io/slices/gitslice/plugins)** | `/gitslice/plugins` | Official coding-agent plugin bundle (Claude Code, Codex, Antigravity, OpenCode, Pi) |
@@ -261,7 +264,7 @@ Every change lands on Gitslice first and is continuously mirrored onto `main` he
 ## Learn More
 
 - **Start:** [gitslice.io/doc](https://gitslice.io/doc) · [CoW workspaces benchmark](https://gitslice.io/blogs/cow-shared-storage-workspaces) · [GitHub follower & PRs](https://gitslice.io/blogs/slice-git-mirrors) · [Self-hosting guide](https://gitslice.io/blogs/self-hosting-agent-scale) · [llms.txt](https://gitslice.io/llms.txt)
-- **Design docs:** [conflict resolution & merge.yaml](design/07_conflict_resolution.md) · [Git mirrors & follower mode](design/35_git_mirrors.md) · [lazy workspaces & checkpoints](design/30_lazy_workspaces.md) · [CLI & `gs mcp`](design/04_cli_design.md) · [continuous integration](design/17_continuous_integration.md) · [benchmarks](design/28_benchmarks.md)
+- **Design docs:** [conflict resolution & merge.yaml](docs/design/07_conflict_resolution.md) · [Git mirrors & follower mode](docs/design/35_git_mirrors.md) · [lazy workspaces & checkpoints](docs/design/30_lazy_workspaces.md) · [CLI & `gs mcp`](docs/design/04_cli_design.md) · [automations & CI](docs/design/34_automations.md) · [benchmarks](docs/design/28_benchmarks.md)
 - **Feedback:** `gs feedback "what went wrong or would help"`
 
 ## License

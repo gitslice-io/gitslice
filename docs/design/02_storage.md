@@ -361,32 +361,49 @@ land as paired `0080+` migration files (enforced offline by
 - `refs`, `commits`, `blobs`, `blob_slices` (slice-scoped blob visibility),
   `packed_objects`, `ref_materialized_heads`
 - `commit_changed_paths` (path-prefix history index)
-- `fs_entities`, `current_path_entities`, `commit_entity_changes` (stable
-  entity move history)
+- `fs_entities` (including `parent_account_id`, `parent_entity_id`, and
+  `parent_cutoff_at` for copy and two-phase slice-extraction lineage),
+  `current_path_entities`, `commit_entity_changes` (stable entity move & copy
+  history)
 - `outbox` (transactional outbox drained by `indexworker.Worker`)
-- `blame_snapshots` (cached per-file blame snapshots)
+- `blame_snapshots` (cached per-file blame metadata with gzipped snapshot
+  payloads offloaded to `ObjectStore` via `object_key`)
+- `codeintel_indexes` (metadata for uploaded SCIP code-intelligence shard
+  indexes stored in `ObjectStore`)
 - `git_imports`, `git_import_commits` (resumable Git repository imports)
 
-### 6.3 Slices, Lifecycle & Git Mirrors
+### 6.3 Slices, Lifecycle, Releases & Git Mirrors
 - `slices`, `slice_included_paths`, `slice_definition_versions`,
   `slice_members`, `slice_tags`, `slice_aliases`
+- `releases`, `release_assets` (native slice releases and downloadable assets)
+- `issues`, `issue_comments`, `issue_changeset_links` (slice issue tracker with
+  `Fixes #N` auto-close links)
 - `slice_ci_daemons`, `account_ci_daemons`
 - `slice_git_mirrors`, `git_mirror_changeset_refs`
 
-### 6.4 Changesets, Stacks, Path Heads & Collaboration
-- `changesets` (including `submit_blocked_code`), `patchsets`,
-  `path_heads`, `pending_publish`
+### 6.4 Changesets, Stacks, Reviews, Path Heads & Collaboration
+- `changesets` (including `submit_blocked_code`), `patchsets` (large edit and
+  conflict JSONB payloads offloaded to `ObjectStore` via `payload_object_key`),
+  `patchset_conversations` (scoped coding-agent conversation metadata backed by
+  gzipped protobuf turns in `ObjectStore`), `path_heads`, `pending_publish`
 - `approvals`, `check_results`
+- `changeset_review_threads`, `changeset_review_comments`, `changeset_reviews`
+  (inline review threads and structured review verdicts)
 - `changeset_stacks`, `changeset_stack_entries`
 - `changeset_collaborators`, `path_intents`
 
 ### 6.5 Agents, CI Checks, Secrets, Automations & Feedback
-- `agent_daemons`, `daemon_slice_exposures` (legacy BYOA `agent_conversations` and `agent_conversation_events` were dropped in `0090_cleanup_legacy_byoa_conversations.sql`; scoped patchset conversations live in `patchset_conversations` + `ObjectStore` since `0089`)
-- `check_runs`, `check_run_logs`, `patchset_secret_allowances` (`0055`)
-- `secrets`, `secret_slices` (`0045`), `secret_paths` (`0047`)
-- `webhook_events` (internal event log), `trigger_runs`, `trigger_run_logs`
-  (`0048`, `0064`–`0066`)
-- `feedback` (`0033`)
+- `agent_daemons`, `daemon_slice_exposures`
+- `check_runs` (completed logs archived to `ObjectStore` via `log_object_key`),
+  `check_run_logs` (active streaming log chunks), `patchset_secret_allowances`,
+  `patchset_ci_allowances`
+- `secrets`, `secret_slices`, `secret_paths`
+- `webhook_events` (internal event log), `automation_runs` / `trigger_runs`
+  (specs, payloads/state/outputs, and completed logs offloaded to `ObjectStore`
+  via `spec_object_key`, `data_object_key`, and `log_object_key`),
+  `automation_run_logs` / `trigger_run_logs`
+- `notifications`
+- `feedback`
 
 ---
 

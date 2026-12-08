@@ -66,18 +66,19 @@ Explicit moves from native RPC operations (`FileEdit{op: "rename"}`, `MovePath`,
 
 ## 3. Current Storage Model (PostgreSQL Derived Tables)
 
-Entity identity currently lives in **PostgreSQL derived tables** populated by
-the `commit_published` outbox worker (`internal/postgres/outbox.go`,
-`internal/postgres/entity_rows.go`) and rebuildable via
-`RebuildDerivedIndexes` (see [06_indexing.md](06_indexing.md)).
+Entity identity lives in **PostgreSQL derived tables** populated by
+the `commit_published` outbox worker (`server/postgres/outbox.go`,
+`server/postgres/entity_rows.go`, `server/postgres/entity_moves.go`) and
+rebuildable via `RebuildDerivedIndexes` (see [06_indexing.md](06_indexing.md)).
 
-The object-store tree format in `internal/treestore` remains
+The object-store tree format in `core/treestore` remains
 **`gitslice.tree.v1`**: tree entries do not yet embed `entity_id` (see §9
 Future Work).
 
 ### 3.1 `fs_entities`
 
-Stores the account-scoped entity catalog (`0003_entity_move_history.sql`):
+Stores the account-scoped entity catalog, including optional copy/extraction
+parent lineage (`parent_account_id`, `parent_entity_id`, `parent_cutoff_at`):
 
 ```sql
 fs_entities(
@@ -86,13 +87,21 @@ fs_entities(
   kind              text not null,
   created_commit_id text references commits(id),
   deleted_commit_id text references commits(id),
+  parent_account_id text,
+  parent_entity_id  text,
+  parent_cutoff_at  timestamptz,
   created_at        timestamptz not null default now(),
   primary key(account_id, entity_id)
 )
 ```
 
 `deleted_commit_id` is nullable; it marks entities no longer present at the
-current head while keeping them queryable for history.
+current head while keeping them queryable for history. When an entity is
+created via an explicit `copy` edit or an inferred copy / two-phase slice
+extraction, `parent_account_id`, `parent_entity_id`, and `parent_cutoff_at`
+link it to its source entity strictly before the copy commit timestamp so
+`ListCommits` and `BlameFile` can follow history seamlessly across the copy
+boundary.
 
 ### 3.2 `current_path_entities`
 
@@ -156,13 +165,15 @@ A directory move records a single directory entity move row
 `commit_entity_changes` row per descendant. File history queries follow the
 file entity and also include ancestor directory move events.
 
-## 4. Move Detection
+## 4. Move & Copy Lineage Detection
 
-Move detection is layered:
+Lineage detection in `server/postgres/entity_moves.go` is layered:
 
-1. **Explicit native moves**: `FileEdit{op: "rename", old_path, path}`, `MovePath`, `gs fs mv`, and `gs shell mv` preserve the existing `entity_id` and record `source = 'explicit'`, `confidence = 100`.
-2. **Exact delete/add inference**: when a snapshot-style patchset deletes one path and adds another with the exact same `content_hash` and compatible mode, the outbox processor infers a move (`source = 'exact_content_match'`) only when the pairing is unambiguous (1-to-1 within the commit). Ambiguous pairings (multiple deletes or multiple adds with the same hash, or empty files) are recorded as separate delete/add entities.
-3. **Git import**: `gs import` translates Git rename hints into native `rename` edits so imported history preserves entity lineage without re-running Git diff heuristics at query time.
+1. **Explicit native moves and copies**: `FileEdit{op: "rename", old_path, path}`, `MovePath`, `gs fs mv`, and `gs shell mv` preserve the existing `entity_id` and record `source = 'explicit'`, `confidence = 100`. Explicit `FileEdit{op: "copy"}` and `CopyPath` allocate a new child entity linked to the source via `fs_entities.parent_entity_id` and `parent_cutoff_at`.
+2. **Exact delete/add inference**: when a snapshot-style patchset deletes one path and adds another with the exact same `content_hash` and compatible mode, the outbox processor infers a move (`source = 'exact_content_match'`) with zero blob reads when the pairing is unambiguous.
+3. **Similarity-based move+edit inference**: for remaining unmatched delete/upsert file pairs (bounded at 64 candidates and 512 KiB per blob, requiring >= 50% content similarity), the outbox processor computes content similarity and preserves the original `entity_id` across move-plus-edit commits (`source = 'similarity'` with a graded confidence score).
+4. **Copy & two-phase slice extraction lineage**: newly added files that match an existing live entity's content hash (at least 128 bytes) or were extracted across slices via two-phase copy + delete link their `fs_entities` parent pointer (`parent_account_id`, `parent_entity_id`, `parent_cutoff_at`) to the source entity so `ListCommits` and `BlameFile` walk cleanly across the extraction boundary.
+5. **Git import**: `gs import` translates Git rename hints into native `rename` edits so imported history preserves entity lineage without re-running Git diff heuristics at query time.
 
 ## 5. History Query Semantics
 
@@ -178,7 +189,7 @@ When `path` is supplied:
 
 1. Resolve the path at `ref_name` in `current_path_entities` (enforcing slice visibility).
 2. If `follow_moves` is `false` (`gs log --no-follow-moves`), query literal path history from `commit_changed_paths`.
-3. If `follow_moves` is `true` (default for single-path `gs log`, and used by `gs blame`), query `commit_entity_changes` for the entity plus ancestor directory moves.
+3. If `follow_moves` is `true` (default for single-path `gs log`, and used by `gs blame`), query `commit_entity_changes` for the entity, any ancestor copy-lineage parent entities strictly before `parent_cutoff_at`, and ancestor directory moves.
 4. `ResolveCommit` uses the same scope so short commit prefixes shown by `gs log` resolve consistently in `gs show` and `gs diff`.
 
 ## 6. Slice Visibility
@@ -209,6 +220,4 @@ scratch (see [06_indexing.md](06_indexing.md#5-rebuild-rules-rebuildderivedindex
 The following items are **not** yet implemented:
 
 - **Entity IDs in tree objects (`gitslice.tree.v2`)**: embedding `entity_id` directly inside immutable `treestore` tree entries (currently `treestore` uses `gitslice.tree.v1`, so entity lineage is derived in PostgreSQL from patchset edits rather than stored inside tree hashes).
-- **Similarity-based rename-plus-edit inference**: heuristic content-similarity matching (`source = 'similarity'` with a graded confidence score) for modified renames in snapshot patchsets or Git imports.
-- **Copy lineage (`copied_from_entity_id`)**: recording a back-pointer on copied entities to the source `entity_id` for cross-copy history traversal.
-- **Client-side rename tracking in full checkouts**: capturing explicit local rename operations from a client operation log rather than relying on exact delete/add matching.
+- **Client-side rename tracking in full checkouts**: capturing explicit local rename operations from a client operation log rather than relying on delete/add matching.
