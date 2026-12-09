@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -11,12 +10,13 @@ import (
 	"gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/authz"
+	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-const maxTagNameLength = 200
+const maxTagNameLength = svckit.MaxTagNameLength
 
 // CreateTag records an immutable release tag for a slice
 // (design/21_self_hosting.md). The Git projection publishes it as
@@ -251,33 +251,6 @@ func (s *SliceService) tagsProto(ctx context.Context, sliceRefByID map[string]*c
 	return out, nil
 }
 
-// validateTagName applies the subset of git check-ref-format rules a tag
-// needs, so every tag can be published as refs/tags/<name>.
 func validateTagName(name string) error {
-	if name == "" {
-		return fmt.Errorf("name is required")
-	}
-	if len(name) > maxTagNameLength {
-		return fmt.Errorf("name must be %d characters or fewer", maxTagNameLength)
-	}
-	for _, r := range name {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-		case r == '.', r == '_', r == '-', r == '+', r == '/':
-		default:
-			return fmt.Errorf("only letters, digits, '.', '_', '-', '+' and '/' are allowed")
-		}
-	}
-	if strings.Contains(name, "..") || strings.Contains(name, "//") {
-		return fmt.Errorf("'..' and '//' are not allowed")
-	}
-	if strings.HasPrefix(name, "-") || strings.HasSuffix(name, ".") {
-		return fmt.Errorf("must not start with '-' or end with '.'")
-	}
-	for _, part := range strings.Split(name, "/") {
-		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
-			return fmt.Errorf("each '/'-separated part must be non-empty, not start with '.', and not end with '.lock'")
-		}
-	}
-	return nil
+	return svckit.ValidateTagName(name)
 }
