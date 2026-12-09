@@ -716,9 +716,9 @@ automations:
             }
           ]
 
-  # Non-blocking SCIP code intelligence indexing for Go modules: generates
-  # index.scip with scip-go and uploads it to CodeIntelService via gs codeintel
-  # upload when GS_CODEINTEL_TOKEN is configured.
+  # Non-blocking zero-token SCIP code intelligence indexing for Go modules:
+  # runs scip-go via the reusable /gitslice/automations/codeintel-scip template
+  # and uploads automatically over the scoped run bridge (zero secrets needed).
   codeintel-go:
     description: "Generate and upload Go SCIP code intelligence index for gitslice:gitslice"
     on: [push, manual]
@@ -726,26 +726,11 @@ automations:
     required: false
     manual:
       roles: [admin, writer]
-    secrets: [GS_CODEINTEL_TOKEN]
-    network: [proxy.golang.org, sum.golang.org, api.gitslice.io]
+    network: [proxy.golang.org, sum.golang.org]
     concurrency_group: codeintel-go
     concurrency: collapse-queued
     timeout: 15m
     action:
-      bash:
-        run: |
-          set -eu
-          if [ -z "${GS_CODEINTEL_TOKEN:-}" ]; then
-            echo "GS_CODEINTEL_TOKEN is not set; skipping SCIP upload"
-            exit 0
-          fi
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          GOBIN="$tmp/bin" go install github.com/sourcegraph/scip-go/cmd/scip-go@latest
-          go build -o "$tmp/bin/gs" ./cmd/gs
-          "$tmp/bin/scip-go" --output "$tmp/index.scip"
-          GS_TOKEN="$GS_CODEINTEL_TOKEN" GS_SERVER_ADDR="api.gitslice.io:443" \
-            "$tmp/bin/gs" codeintel upload "$tmp/index.scip" \
-            --slice gitslice:gitslice \
-            --commit "${GITSLICE_COMMIT:-}" \
-            --indexer scip-go
+      uses: /gitslice/automations/codeintel-scip
+      with:
+        slice: gitslice:gitslice
