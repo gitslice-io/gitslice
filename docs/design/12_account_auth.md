@@ -46,7 +46,7 @@ For folder-scoped secrets, see [33_secrets.md](33_secrets.md).
   subdirectories under `/<account>/<dir>` — custom slices cannot include the
   account root `/<account>` or `/<account>/.gitslice/**`, which remain reserved
   for `<account>/home`.
-- **Username rules (`internal/usernames`)**: lowercased, `_` converted to `-`,
+- **Username rules (`contracts/usernames`)**: lowercased, `_` converted to `-`,
   4–63 ASCII chars `[a-z0-9-]`, no leading/trailing hyphen. Self-service signup
   and organization creation reject names in the maintained reservation list;
   operators (`GITSLICE_OPERATOR_SUBJECTS`) may bypass the reservation list
@@ -77,7 +77,7 @@ All gRPC and ConnectRPC requests pass through `principalAuthInterceptor` /
 
 ### 2.2 Token Verification Order (`newPrincipalResolver`)
 
-1. **Service JWTs (`internal/auth/servicetoken`)**: Optional asymmetric-key
+1. **Service JWTs (`contracts/servicetoken`)**: Optional asymmetric-key
    verifier enabled when `GITSLICE_SERVICE_JWT_PUBLIC_KEY` is configured (for
    automated testing and service accounts). Verified tokens JIT-provision a
    `ProviderService` subject and, when carrying `email_verified: true`, record
@@ -86,7 +86,7 @@ All gRPC and ConnectRPC requests pass through `principalAuthInterceptor` /
    tokens against `api_keys` (unrevoked, unexpired, returning key grant
    metadata on `authctx.Principal`) and other tokens against `sessions` (stored
    as SHA-256 hashes; raw tokens are never persisted).
-3. **Clerk JWTs (`AUTH_PROVIDER=clerk`, `internal/auth/clerk`)**: Verifies
+3. **Clerk JWTs (`AUTH_PROVIDER=clerk`, `server/internal/auth/clerk`)**: Verifies
    Clerk session JWTs and calls `EnsureExternalSubject(ProviderClerk, ...)` to
    JIT-provision or resolve the internal `user` subject.
 
@@ -234,20 +234,19 @@ Both humans and agents can create and manage `gsk_`-prefixed API keys via
 
 - Stored in `api_keys` (SHA-256 `token_hash` only; plaintext shown once;
   revocation is immediate with no token cache; up to 20 active keys per agent).
-- **Scoping & delegation columns** (migration `0056_scoped_api_keys.sql`):
+- **Scoping & delegation columns**:
   - `slice_ids text[]`: `NULL` = unrestricted across all slices the subject can
     reach; non-null = restricted to the listed slice IDs (and refused on
     account-level admin actions).
   - `max_role text`: optional upper bound (`reader` | `contributor` | `writer`).
     Effective authority is `min(subject_role, max_role)`.
   - `expires_at timestamptz`: optional expiry (`--expires 7d`, etc.).
-  - `parent_key_id text`: links child keys (e.g. 12h per-conversation keys
-    minted by `gs agent` daemons) to their parent. A child key can never exceed
-    its parent's slices, role, write paths, remaining changeset quota, or
-    expiry; revoking a parent cascades to its children.
-  - `purpose`, `daemon_id`, `conversation_id`: recorded for audit attribution
-    on patchsets, approvals, submits, and tags.
-- **Ephemeral capability lease columns** (migration `0081_api_key_write_paths.sql`):
+  - `parent_key_id text`: links child keys to their parent. A child key can
+    never exceed its parent's slices, role, write paths, remaining changeset
+    quota, or expiry; revoking a parent cascades to its children.
+  - `purpose`, `daemon_id`: recorded for audit attribution on patchsets,
+    approvals, submits, and tags.
+- **Ephemeral capability lease columns**:
   - `write_path_globs text[]` (MySQL/TiDB `JSON`): optional canonical repo path
     globs (`doublestar`). When non-empty, `UpdateChangeset`, `SubmitChangeset`,
     `SubmitStack`, `CopyPath`, and `MovePath` fail closed with `PermissionDenied`
@@ -307,16 +306,16 @@ Accounts can define named groups of subjects (humans and agents) managed via
 - **Avatars**: `AuthService.SetAccountAvatar` stores an uploaded account avatar
   image (or clears it when empty; restricted to account owners/admins). Avatars
   are served publicly at `GET /avatars/{account}.png` (optional `?v=<version>`
-  for immutable edge caching, rate-limited by IP in `server/avatar_image.go`
+  for immutable edge caching, rate-limited by IP in `server/internal/avatar`
   and edge-cached by the web Worker).
 
-## 6. Capability-Based Authorization (`internal/authz`)
+## 6. Capability-Based Authorization (`server/internal/authz`)
 
-All slice and account access checks flow through `internal/authz.Authorizer`.
+All slice and account access checks flow through `server/internal/authz.Authorizer`.
 
 ### 6.1 Actions (8 Named Capabilities)
 
-`internal/authz/authz.go` defines 8 named capabilities (plus legacy aliases
+`server/internal/authz/authz.go` defines 8 named capabilities (plus legacy aliases
 `ActionWrite` and `ActionAdmin` kept for compatibility):
 
 | Action | Minimum Tier | Purpose |

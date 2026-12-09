@@ -90,7 +90,7 @@ Query(slice, commit, pattern/symbol)
   │     Load Manifest + resolve slice PathPrefixes + compute Commit Delta Overlay
   │     Prune shards whose [MinPath, MaxPath] does not overlap slice PathPrefixes.
   │
-  ├─► RTT 1 (parallel, warm-cached in internal/lru + objectstore/cache):
+  ├─► RTT 1 (parallel, warm-cached in server/internal/lru + objectstore/cache):
   │     Full-read .toc for routed shards -> binary search rarest 2–3 trigrams or symbol hash.
   │     Shards missing any required trigram/hash are eliminated immediately (0 .gidx reads!).
   │
@@ -109,7 +109,7 @@ Query(slice, commit, pattern/symbol)
 
 **Why this stays fast and cheap without a stateful server:**
 - **Zero full-shard downloads:** Only the exact byte ranges of the 2–3 rarest trigram posting lists and matching file-table blocks are ever read from `.gidx`.
-- **Automatic hot TOC caching:** Because `.toc` is a separate full-read object (~150–350 KB), `internal/lru` (with singleflight coalescing) and `core/objectstore/cache` keep all 200–400 TOCs warm in **~64–128 MB of RAM**. On warm instances, RTT 1 disappears completely—queries take **1–2 ObjectStore RTTs**!
+- **Automatic hot TOC caching:** Because `.toc` is a separate full-read object (~150–350 KB), `server/internal/lru` (with singleflight coalescing) and `core/objectstore/cache` keep all 200–400 TOCs warm in **~64–128 MB of RAM**. On warm instances, RTT 1 disappears completely—queries take **1–2 ObjectStore RTTs**!
 - **Zero inline snippets in shards:** Snippets are rendered lazily from content-addressed blobs (`objectstore.BlobKey(contentHash)`) only for the final `<= MaxResults` matches, slashing index size by 3–5×.
 
 ---
@@ -256,7 +256,7 @@ ExactTree(commit C) = BaseManifest(commit B)  -  Deleted(B -> C)  -  Modified(B 
 
 1. **Delta computation:** Gitslice already tracks `commit_changed_paths` (and Merkle `DiffSkeleton(B, C)` when needed). For typical commit lag (1–500 commits between shard rebuilds), the changed path set `Δ(B -> C)` is usually **10–500 files**.
 2. **Suppression set:** Every path in `Deleted ∪ Modified` is placed in a fast lookup set `suppressedPaths`. Any candidate hit from the base shards whose path is in `suppressedPaths` is discarded before blob verification.
-3. **Live delta scan:** Every blob in `Upserted` (added or modified since base commit `B`) is scanned directly in memory (using content-hash memoization in `internal/lru` so repeated queries against the same HEAD commit don't re-parse unchanged delta files).
+3. **Live delta scan:** Every blob in `Upserted` (added or modified since base commit `B`) is scanned directly in memory (using content-hash memoization in `server/internal/lru` so repeated queries against the same HEAD commit don't re-parse unchanged delta files).
 4. **Result merge:** Delta matches and non-suppressed base shard matches are merged deterministically (sorted by `Path`, `Line`, `Column`) and capped at `MaxResults`.
 
 **Result:** A commit submitted 10 milliseconds ago is immediately searchable across `SearchCode`, `FindSymbols`, and `FindReferences` with exact line numbers, even while the 100 GB base shards remain completely immutable.
@@ -269,12 +269,12 @@ ExactTree(commit C) = BaseManifest(commit B)  -  Deleted(B -> C)  -  Modified(B 
 
 Building a fresh 100 GB manifest (~2.5M files) from content-addressed blobs:
 - Tree walk partitions sorted paths into contiguous `[MinPath, MaxPath]` chunks of ~256–512 MB raw source (~200–400 shards).
-- Each shard is completely independent and deterministic: a stateless worker (or parallel Cloud Run Job / batch worker pool) reads blobs for its assigned path range, extracts trigrams + symbols/references (`internal/codesearch.AnalyzeFile`), writes `<shard_hash>.gidx` and `<shard_hash>.toc`, and returns `ShardMeta`.
+- Each shard is completely independent and deterministic: a stateless worker (or parallel Cloud Run Job / batch worker pool) reads blobs for its assigned path range, extracts trigrams + symbols/references (`contracts/codesearch.AnalyzeFile`), writes `<shard_hash>.gidx` and `<shard_hash>.toc`, and returns `ShardMeta`.
 - At `~8–10 MB/s` per core (AST + trigrams) or `~80–150 MB/s` per core (trigrams-only), 32 stateless batch cores index 100 GB in **~5–6 minutes**; incremental compaction only rebuilds the 1–3 shards touched by recent commits in **< 5 seconds**!
 
 ### Activity-Gated Compaction (Zero Idle Work)
 
-Per Gitslice's operational invariant (`internal/activity`), compaction **never** runs a blind timer polling PostgreSQL or ObjectStore while idle:
+Per Gitslice's operational invariant (`server/internal/activity`), compaction **never** runs a blind timer polling PostgreSQL or ObjectStore while idle:
 - `indexworker` only wakes when a commit event arrives (push/submit/merge) or a search query observes `len(Δ) > CompactDeltaThreshold` (e.g., `500` changed files or `25 MB` delta).
 - Compaction rebuilds only the **affected shards** whose `[MinPath, MaxPath]` contain changed paths (unchanged shards are reused by content hash with zero re-write!).
 - A new `Manifest` object is written and atomically swapped in metadata storage. Old unreferenced shard objects are cleaned up by existing ObjectStore lifecycle / GC rules.
@@ -335,7 +335,7 @@ To support both **100K+ top-level account folders** and **global cross-tenant se
 
 ## Server Integration & Observability
 
-- **Server & indexer wiring:** `searchshard.Service` is wired in `server/server.go` with uncached `PointerObjects` and packed-aware `BulkObjects` (`packed.New(rawObjectStore, db.PackedObjects())`). `indexworker` runs searchshard compaction on a decoupled latest-wins goroutine (activity-gated via `internal/activity`), compacting changed account scopes first while the unified global manifest is cold and keeping `derived.SymbolsName` lazy on demand per slice subtree.
+- **Server & indexer wiring:** `searchshard.Service` is wired in `server/server.go` with uncached `PointerObjects` and packed-aware `BulkObjects` (`packed.New(rawObjectStore, db.PackedObjects())`). `indexworker` runs searchshard compaction on a decoupled latest-wins goroutine (activity-gated via `server/internal/activity`), compacting changed account scopes first while the unified global manifest is cold and keeping `derived.SymbolsName` lazy on demand per slice subtree.
 - **Query surfaces:** Served through `RepositoryService` (`SearchCode`, `FindSymbols`, `FindReferences`) and hosted `/mcp` (`search_code`, `find_references`, reporting `index_source: "searchshard"`).
 - **Configuration & metrics:** Tuned via `GITSLICE_SEARCHSHARD_*` environment variables and observed via `gitslice_searchshard_*` Prometheus metrics.
 - **Scale verification:** Validated by the opt-in `TestLargeScale250Shards1GB` stress test (1.0 GiB / 114K files / 250 shards with simulated 10 ms RTT: 32.9 ms rare literal reading 3.5 KB, 21.9 ms `FindSymbols` with 0 blob reads, 659 ms 1-file incremental compaction reusing 249/250 shards, 196.8 MiB warm TOC RAM).

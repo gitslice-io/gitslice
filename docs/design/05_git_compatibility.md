@@ -27,7 +27,7 @@ Git compatibility at the boundary.
 
 Gitslice is not implemented internally as a Git server. Native commits, trees,
 refs, slices, changesets, and submit state in PostgreSQL and object storage
-remain authoritative. The Git HTTP gateway (`internal/gitcompat`) projects a
+remain authoritative. The Git HTTP gateway (`server/gitcompat`) projects a
 slice into a deterministic Git history for `git clone` / `git fetch` and
 translates `git push` into native changesets.
 
@@ -106,7 +106,7 @@ Native `refs/global/main` projects to `refs/heads/main`.
 
 ### 4.3 Tags & Go Subdirectory Semver Tags
 
-Immutable slice tags (`SliceService.CreateTag` / `ListTags`, `gs tag create | list`, stored in `slice_tags`) are projected as lightweight Git tags (`internal/gitcompat/projection_tags.go`):
+Immutable slice tags (`SliceService.CreateTag` / `ListTags`, `gs tag create | list`, stored in `slice_tags`) are projected as lightweight Git tags (`server/gitcompat/projection_tags.go`):
 
 - Each tag points `refs/tags/<name>` at the projected Git commit for the newest qualifying native commit at or before the tagged native commit.
 - **Go subdirectory semver copy**: for a slice with a single included path (e.g. `/acme/payment`), semver tags (`vX.Y.Z...`) are also published as `refs/tags/<path>/<name>` (e.g. `refs/tags/acme/payment/v1.2.0`), allowing Go toolchains to resolve modules rooted at the slice's canonical subdirectory.
@@ -158,7 +158,7 @@ hydrated on demand before `git-upload-pack` answers a fetch:
 
 To avoid rebuilding histories from scratch after every Cloud Run deploy or
 scale-to-zero cold start, every slice's projection is mirrored to object
-storage under `git-mirror/` (`internal/gitcompat/packmirror.go`):
+storage under `git-mirror/` (`server/gitcompat/packmirror.go`):
 
 - **16 MiB multipart chunks**: packs and indexes are uploaded in 16 MiB parts (bounding per-upload memory to at most two 16 MiB buffers on 1 GiB instances). Part size is recorded per object in the manifest so it can change without breaking restores.
 - **Gzipped state**: `gitslice_projection.json` is stored gzipped (~10× smaller) and streamed during restore.

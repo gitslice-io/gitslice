@@ -3,7 +3,7 @@
 Lazy workspaces mount a slice directly via FUSE (`client/fusefs`, Linux and
 macFUSE) or pure-Go kext-less local NFSv3 loopback (`client/nfsfs`,
 `--backend auto|fuse|nfs`), backed by the shared overlay engine
-(`client/lazyfs`) and mount supervisor (`internal/mountd`). Files fetch on
+(`client/lazyfs`) and mount supervisor (`cli/mountd`). Files fetch on
 first read, local edits stay on disk until `gs create` / `gs modify`, and
 `gs mount restart` performs zero-downtime `SCM_RIGHTS` FD handover.
 
@@ -248,7 +248,7 @@ own process with `--foreground`). It serves file system requests and nothing els
   so a program reading many uncached files offline is not held up by each. A
   read that fails, after 60 s at most, gets `EIO` and `gs mount status` says
   which path and why.
-- Read-ahead (`internal/mountd/readahead.go`): a program that walks the
+- Read-ahead (`cli/mountd/readahead.go`): a program that walks the
   tree (`grep -r`, `rg`, a build, an indexer) opens files in readdir order,
   a depth-first walk of sorted directories. The daemon keeps that order for the
   base and watches the opens. After six in a row that follow it, in either
@@ -388,9 +388,9 @@ go to the local layer like any other, and the ignore rules that apply today
 `gs restore --ignored` flag is not yet implemented; ignored files can be
 removed directly with `rm`).
 
-Decided (2026-11-18): build output stays in the local layer; there is no
-separate scratch directory. Measured on the design/28 machine with 10,000
-small files under `node_modules/` (kernel 5.15, no passthrough):
+Build output stays in the local layer; there is no separate scratch directory.
+Measured on the design/28 machine with 10,000 small files under `node_modules/`
+(kernel 5.15, no passthrough):
 
 | | plain disk | mount, before | mount, after |
 | --- | ---: | ---: | ---: |
@@ -472,7 +472,7 @@ duplicating the repository.
   ONC RPC v2 loopback server (`127.0.0.1:0`) over `lazyfs` with confined
   `os.Root` `/.gs` passthrough, stable filehandles with `wcc_data`/monotonic
   verifier invalidation, and unprivileged macOS `mount_nfs` integration.
-- `internal/mountd`: the mount supervisor (`supervisor.go`, with periodic
+- `cli/mountd`: the mount supervisor (`supervisor.go`, with periodic
   `PruneInodes` memory GC), graceful `SCM_RIGHTS` FD takeover protocol
   (`takeover_unix.go`, `takeover_other.go`), unified FUSE/NFS backend selector
   (`backend_unix.go`), per-workspace serving (`workspace.go`), on-demand
@@ -481,13 +481,14 @@ duplicating the repository.
   (`redirect*.go`), read-only RPC `TreeLoader` (`treeloader.go`), control-socket
   IPC (`ipc.go`), persisted mount records (`records.go`), and OS mount-table
   readers (`table_linux.go`, `table_darwin.go`, `table_other.go`).
-- `internal/cli`: the edit source behind an interface, so `status`, `diff`,
-  `create`, `modify` and `sync` read edits from a walk (eager workspaces) or
-  from the local index (mounts) with the same code above it. `mount` (with
-  `list`, `status`, `discard`, `restart`, `top`, `changes`, `redirect`),
-  `unmount`, `fetch` and `restore` commands (`mount*.go`, `commands_mount.go`);
-  `mount_layers.go` decides how sync, submit and the stack commands move a
-  mount, and `internal/mountd` applies it.
+- `cli/` (`cli/internal/worktree/` and `cli/internal/cmd/mount/`): the edit
+  source behind an interface (`edit_source.go`, `edit_source_overlay.go`), so
+  `status`, `diff`, `create`, `modify`, and `sync` read edits from a walk
+  (eager workspaces) or from the local index (mounts) with the same code above
+  it. `mount` (with `list`, `status`, `discard`, `restart`, `top`, `changes`,
+  `redirect`), `unmount`, `fetch`, and `restore` commands live in
+  `cli/internal/cmd/mount/`; `cli/internal/cmd/workspace/sync_lazy.go` decides
+  how sync, submit, and stack commands move a mount, and `cli/mountd` applies it.
 
 ## Performance, Invalidation & Production Backends
 
@@ -510,7 +511,7 @@ duplicating the repository.
      than materializing every descendant, turning 10k-file directory renames
      into O(1) metadata ops while preserving descendant inode numbers.
 
-3. **FUSE caching, deadlock-safe async invalidation, xattrs, & inode GC (`client/fusefs`, `internal/mountd`)**:
+3. **FUSE caching, deadlock-safe async invalidation, xattrs, & inode GC (`client/fusefs`, `cli/mountd`)**:
    - `fusefs.Mounted.Invalidate` / `InvalidatePaths` enqueue into a bounded
      coalescing worker (`FlushInvalidations` for deterministic drains, overflow
      fallback to full root invalidation skipping `/.gs`), eliminating reverse

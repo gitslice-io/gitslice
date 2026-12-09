@@ -14,7 +14,7 @@ Before this design shipped, subjects were people (`kind = user`) and agents
 (`kind = agent`, design/12). An agent had its own personal account and home
 slice, and the person who claimed it became a co-owner of that account.
 
-Access to a slice was the higher of two roles (`internal/authz`):
+Access to a slice was the higher of two roles (`server/internal/authz`):
 
 | Where | Roles | Grants |
 |---|---|---|

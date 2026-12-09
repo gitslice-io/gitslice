@@ -29,7 +29,7 @@ Update the owning document when changing behavior, invariants, data models, or a
 | Accounts, Clerk/OIDC auth, agent registration/claims/invites, API keys, orgs, `server/internal/authz` | `12_account_auth.md` |
 | Stable file/directory identity and move-following history | `13_file_identity_and_move_history.md` |
 | Stacked / dependent changesets, restacking, ordered stack submit | `15_stacked_changesets.md` |
-| Bring Your Own Agent (BYOA) daemons, relays, conversations | `16_bring_your_own_agent.md` |
+| Self-hosted runner daemons (`RunnerService` / `cli/internal/runnerd/`), standby doorbell, and scoped patchset conversation attachments | `16_bring_your_own_agent.md` |
 | Product analytics (PostHog) | `18_analytics.md` |
 | Self-hosting, production deployment (Single-VM `/gitslice/ops/vm/`, `deploy/` Compose/Helm), releases, ops | `21_self_hosting.md` |
 | Line-level blame snapshots and warmer | `27_blame.md` |

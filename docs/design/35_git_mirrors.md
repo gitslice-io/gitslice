@@ -66,11 +66,11 @@ gs slice mirror rm acme/app
 
 ## When it pushes
 
-A row in `slice_git_mirrors` (migration 0051) holds the setting and its state.
+A row in `slice_git_mirrors` holds the setting and its state.
 Two counters make the queue: `pending_seq` grows whenever something needs
 pushing, `pushed_seq` records what the last good push covered.
 
-- **Marking.** The event dispatcher's drain (`internal/events`) already sees every
+- **Marking.** The event dispatcher's drain (`server/internal/events`) already sees every
   recorded event and calls `GitMirrors.FanOut`. For each
   `EventChangesetSubmitted` on the default target, it marks every mirrored
   slice whose paths cover `event.ChangedPaths` (or all mirrored slices if
@@ -79,8 +79,8 @@ pushing, `pushed_seq` records what the last good push covered.
   mark it too.
 - **Claiming.** The same drain claims mirrors with `pending_seq > pushed_seq`
   whose retry time has come and whose lease is free, with a 30-minute lease.
-- **Running.** Like covers (design/23), the push is CPU work, and Cloud Run
-  gives CPU only to a container serving a request, so the server asks itself
+- **Running.** Like covers, the push is CPU work, and serverless environments
+  give CPU only to a container serving a request, so the server asks itself
   (`POST /git/_internal/mirror`, signed with the internal key) and the push
   runs in that request. Without a self URL (tests, local servers) it runs in
   the drain.
@@ -99,12 +99,13 @@ pushing, `pushed_seq` records what the last good push covered.
    projection's refs. The projection never sees the remote's objects, so they
    cannot end up in its covers.
 3. `ls-remote` reads the remote branch and tags; the branch is fetched.
-4. `internal/gitmirror` (the exporter, moved out of `ops/mirror`, which now
-   calls it) finds the sync point and writes the new commits.
+4. `server/gitmirror` (the exporter, shared with `/gitslice/ops/mirror`) finds
+   the sync point and writes the new commits.
 5. A lazily built projection has commits and trees but not every file
-   (design/05). Before pushing, the files the new commits need and the remote
-   lacks are listed (`rev-list --objects --missing=print`) and read from the
-   object store into the projection, as a fetch would.
+   ([05_git_compatibility.md](05_git_compatibility.md)). Before pushing, the
+   files the new commits need and the remote lacks are listed
+   (`rev-list --objects --missing=print`) and read from the object store into
+   the projection, as a fetch would.
 6. Push the branch (fast-forward only), then the new tags.
 
 The work repository is a cache. A new instance builds it again by fetching
@@ -116,19 +117,19 @@ is preserved).
 
 | Part | Code |
 | --- | --- |
-| Exporter (shared with `ops/mirror`) | `internal/gitmirror` |
-| Work repository, hydration, credentials | `internal/gitcompat/git_mirror.go` |
-| Self request `POST /git/_internal/mirror` | `internal/gitcompat/mirror_http.go` |
-| Queue, retries, RPCs | `service/git_mirror.go`; hooked into `internal/events/dispatcher.go` (`Options.Mirrors`) |
-| Storage | `storage.GitMirrorStore` (`internal/postgres/git_mirror_store.go`, `internal/storage/memory/git_mirrors.go`), `storage.GitHubIdentityStore` (`internal/postgres/auth_github.go`, `internal/storage/memory/auth_github.go`, migration `0080_user_github_identities.sql`) |
-| CLI | `internal/cli/slice_mirror.go` (`gs slice mirror`), `internal/cli/auth_github.go` (`gs auth github`) |
-| Web | `web/src/components/slices/SliceGitMirrorPanel.tsx`, `web/src/routes/account/GitHubIdentityPanel.tsx` |
-| Tests | `internal/gitmirror` (incl. `github_identity_test.go`), `internal/gitcompat/git_mirror_test.go`, `service/git_mirror_test.go`, `service/auth_github_test.go`, `internal/postgres/git_mirror_store_test.go`, `tests/cli/slice_git_mirror_test.go` |
+| Exporter (shared with `/gitslice/ops/mirror`) | `server/gitmirror` |
+| Work repository, hydration, credentials | `server/gitcompat/git_mirror.go` |
+| Self request `POST /git/_internal/mirror` | `server/gitcompat/internal_http.go` |
+| Queue, retries, RPCs | `server/service/git_mirror.go`; hooked into `server/internal/events/dispatcher.go` (`Options.Mirrors`) |
+| Storage | `storage.GitMirrorStore` (`server/postgres/git_mirror_store.go`, `server/storage/memory/git_mirrors.go`), `storage.GitHubIdentityStore` (`server/postgres/auth_github.go`, `server/storage/memory/auth_github.go`) |
+| CLI | `cli/internal/cmd/slice/mirror.go` (`gs slice mirror`), `cli/internal/cmd/auth/github.go` (`gs auth github`) |
+| Web | `/gitslice/web/src/components/slices/SliceGitMirrorPanel.tsx`, `/gitslice/web/src/routes/account/GitHubIdentityPanel.tsx` |
+| Tests | `server/gitmirror` (incl. `github_identity_test.go`), `server/gitcompat/git_mirror_test.go`, `server/service/git_mirror_test.go`, `server/service/auth_github_test.go`, `server/postgres/git_mirror_store_test.go`, `tests/cli/slice_git_mirror_test.go` |
 
 ## Security
 
-- **Targets** are `https` URLs on public addresses, checked by `internal/outbound` (as for trigger requests)
-  (design/24), unless the server allows private targets (tests, local). The
+- **Targets** are `https` URLs on public addresses, checked by `server/internal/outbound` (as for automation requests),
+  unless the server allows private targets (tests, local). The
   host is resolved before each push, every address must be public, and `git`
   is pinned to the checked address (`http.curloptResolve`), so DNS cannot
   change in between.
@@ -193,9 +194,9 @@ gs slice mirror set acme/app \
   incremental tree deltas via `PublishGitImportBatch`, preserving `Git-Commit`
   metadata and original authors. Force-pushes recover automatically via a
   snapshot diff.
-- **Land through GitHub PRs (`--open-prs`).** Enabling `--open-prs` (migration
-  0078, implies `--mirror-changesets`) automatically opens and updates a GitHub
-  pull request (`internal/gitmirror/github_pr.go`) for every mirrored draft
+- **Land through GitHub PRs (`--open-prs`).** Enabling `--open-prs` (which
+  implies `--mirror-changesets`) automatically opens and updates a GitHub
+  pull request (`server/gitmirror/github_pr.go`) for every mirrored draft
   changeset using the repository's `token_secret` (`Pull requests: Read and
   write`). Updating patchsets or editing title/description updates the PR in
   place; abandoning a changeset closes the PR and deletes the remote draft ref.
@@ -209,7 +210,7 @@ gs slice mirror set acme/app \
   and `HeaderCard.tsx`, and included in the follower submit-guard error.
 - **Git LFS & submodule hydration.** Follower mode detects Git LFS v1 pointers,
   resolves real binaries through the Git LFS Batch API (up to 256 MiB per object,
-  obeying `internal/outbound` policy and skipping blobs already stored by SHA-256),
+  obeying `server/internal/outbound` policy and skipping blobs already stored by SHA-256),
   and recursively materializes pinned `.gitmodules` submodules (up to depth 4,
   resolving relative and SSH URLs under `outbound.Policy` and forwarding parent
   credentials only to the same host). When `--mirror-changesets` pushes a draft
@@ -223,8 +224,8 @@ gs slice mirror set acme/app \
 ## Per-user GitHub PR identity (`gs auth github`)
 
 When `--open-prs` is enabled, pushing all PRs under the slice's shared mirror
-token loses per-author attribution on GitHub. Migration
-`0080_user_github_identities.sql` (Postgres and MySQL/TiDB) adds:
+token loses per-author attribution on GitHub. Per-user GitHub identity storage
+(PostgreSQL and MySQL/TiDB) adds:
 
 - `user_github_identities(subject_id, host, github_user_id, github_login, github_email, auth_kind, encrypted_token, updated_at)`
   where `encrypted_token` is sealed at rest with `secretbox.Box.SealWithAAD`

@@ -36,19 +36,36 @@ listener (with optional dedicated `HTTPAddr` and `GitHTTPAddr` listeners):
   `server/connect_adapters_gen.go`), `/git/`, `application/grpc`,
   `application/connect+`, and `text/event-stream` requests bypass unary
   read/write deadlines.
-- **Auxiliary HTTP routes** (`server/gateway.go`, `server/connect.go`,
-  `server/mcp_http.go`):
+- **Auxiliary HTTP routes** (`server/gateway.go`, `server/connect.go`):
   - `/git/` — Git Smart HTTP gateway (`server/gitcompat`)
+  - `/auth/oidc/` — generic OIDC login/callback/token exchange routes (`server/oidc_http.go`)
   - `/mcp` — stateless Streamable HTTP MCP endpoint (`POST /mcp`, JSON-RPC 2.0,
-    protocol versions `2025-06-18` / `2025-03-26` / `2024-11-05`; inherits
-    bearer auth, scoped API key enforcement, and rate limiting; optional
-    `?slice=<account>/<slice>` or `X-Gitslice-Slice` default slice; proxied at
-    `https://gitslice.io/mcp` by `/gitslice/web/src/lib/mcpProxy.ts`)
+    `contracts/mcpserver.NewHostedHTTPHandler`, protocol versions
+    `2025-06-18` / `2025-03-26` / `2024-11-05`; inherits bearer auth, scoped API
+    key enforcement, and rate limiting; optional `?slice=<account>/<slice>` or
+    `X-Gitslice-Slice` default slice; proxied at `https://gitslice.io/mcp` by
+    `/gitslice/web/src/lib/mcpProxy.ts`)
   - `/v1/objects/` — signed/authenticated immutable object read endpoint
-  - `/avatars/` — public account avatar images (`server/avatar_image.go`)
-  - `/og/` — anonymous social/OpenGraph preview images (`server/social_image.go`)
+  - `/v1/artifacts/` — user-facing downloadable CI artifacts (`AutomationService.ServeUserArtifactHTTP`)
+  - `/v1/releases/` — slice release asset upload/download (`ReleaseService.ServeAssetHTTP`)
+  - `/avatars/` — public account avatar images (`server/internal/avatar`)
+  - `/og/` — anonymous social/OpenGraph preview images (`server/internal/socialcard`)
+  - `/repo-images/` — authenticated/public repository image serving for rendered Markdown
   - `/automation-archive` — per-run bearer-authenticated checkout archive for
     bash automations (`AutomationRunService.ServeArchiveHTTP`)
+  - `/automation-artifacts` — per-run artifact upload/download/list
+    (`AutomationRunService.ServeArtifactsHTTP`; `PUT` with reserved name
+    `codeintel[-<label>].scip[.gz]` also auto-ingests the SCIP index)
+  - `/automation-cache` — per-run build cache planning (`GET /automation-cache/plan`)
+    and restore/save (`AutomationRunService.ServeCacheHTTP`)
+  - `/automation-codeintel` — per-run zero-token SCIP code-intelligence upload
+    (`POST`/`PUT`, `AutomationRunService.ServeCodeIntelHTTP`), bound strictly to
+    the run's account, folder/slice, and commit
+  - `/automation-callback/` — async HMAC-signed HTTP automation callbacks
+    (`AutomationRunService.ServeCallbackHTTP`)
+  - `/automation-runner/` — self-hosted bash runner job claim (`AutomationRunService.ServeRunnerHTTP`)
+  - `/automation-validate`, `/config/validate` — pre-flight `.gitslice/*.yaml`
+    schema validation against the live server
   - `/healthz`, `/readyz` — unauthenticated liveness/readiness probes
   - `/metrics` — Prometheus metrics (protected by `GITSLICE_METRICS_TOKEN`)
 
@@ -271,6 +288,10 @@ and import-aware fallback; [06_indexing.md](06_indexing.md)):
 
 - `UploadCodeIntelIndex`, `ListCodeIntelIndexes`, `DeleteCodeIntelIndex`,
   `GetFileCodeIntel`, `ResolveSymbol`
+- Automation runs may also upload SCIP indexes with zero user tokens via
+  `POST`/`PUT /automation-codeintel` or by uploading an artifact named
+  `codeintel[-<label>].scip[.gz]` to `/automation-artifacts/`
+  (`server/service/automation_codeintel.go`).
 
 ---
 

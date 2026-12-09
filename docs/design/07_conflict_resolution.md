@@ -283,7 +283,7 @@ INI `.ini`/`.cfg`, Java `.properties`, XML/XHTML `.xml`/`.xhtml`, HTML
 overrides it (`fail` never auto-merges; `line` skips AST/structural fallback;
 `ast` and `recheck` allow it; `regenerate` never trusts auto-merge;
 `union`/`newest`/`ours` take precedence), `gs sync` attempts the same
-deterministic structured auto-merge fallback (`internal/merge`) used on the
+deterministic structured auto-merge fallback (`contracts/merge`) used on the
 server before declaring a conflict. Remaining conflicts record structured
 per-hunk details in `.gs/conflicts.json` and `gs sync --json` (`conflicts[].hunks`):
 
@@ -291,7 +291,7 @@ per-hunk details in `.gs/conflicts.json` and `gs sync --json` (`conflicts[].hunk
 - path and conflict class
 - local, remote, and base fingerprints/content hashes
 - structured conflict hunks (`start_line`, `end_line`, `base`, `ours`, `theirs`,
-  and enclosing `symbol` via `internal/codesearch.ExtractSymbols`), bounded in
+  and enclosing `symbol` via `contracts/codesearch.ExtractSymbols`), bounded in
   count and payload bytes so large files never bloat metadata
 
 If a draft changeset is associated with the workspace, sync creates a new
@@ -355,7 +355,7 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
   clean merge becomes the edit; if lines overlap:
   1. When no `.gitslice/merge.yaml` rule overrides it (or the rule is
      `ast` or `recheck`), a deterministic, fail-safe structured auto-merge
-     (`internal/merge.TryAutoMerge`, also guarded by `ValidateMerged`) is
+     (`contracts/merge.TryAutoMerge`, also guarded by `ValidateMerged`) is
      attempted:
      - **Go (`.go`)**: `go/parser` + `go/ast` + `go/format` merges concurrent
        additions/removals in `import (...)` blocks (deduplicated & sorted) and
@@ -668,7 +668,7 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
      - `.gitslice/merge.yaml` rules take precedence: `fail` **never**
        auto-merges when both sides modified the file (emitting `restack_manual` /
        `sync_manual`, while still allowing identical changes); `line` runs strict
-       3-way text merge only and explicitly skips `internal/merge.TryAutoMerge`;
+       3-way text merge only and explicitly skips `contracts/merge.TryAutoMerge`;
        `ast` runs 3-way line merge with AST/structural fallback (and honors any
        `recheck` / `recheck_on_base_change`); `regenerate` **never** runs line
        or structured auto-merge; `union`, `newest`, and `ours` apply when line
@@ -774,12 +774,12 @@ rules:
 - They are read from the new base, which has landed: a change cannot set the
   rules of its own merge.
 - `ast` runs 3-way line merge with AST/structural auto-merge fallback
-  (`internal/merge.TryAutoMerge`), matching the implicit default when no rule
+  (`contracts/merge.TryAutoMerge`), matching the implicit default when no rule
   matches. Rules with `merge: ast` may also specify optional `recheck: [...]`
   checks and `recheck_on_base_change: true` to verify merged trees in CI (and
   surface `recheck_paths`/`recheck_checks` in `gs sync`).
 - `line` runs strict 3-way text merge only, explicitly skipping
-  `internal/merge.TryAutoMerge` on both server (`Restack` / `merge_on_submit`)
+  `contracts/merge.TryAutoMerge` on both server (`Restack` / `merge_on_submit`)
   and local `gs sync`. Optional `recheck: [...]` and `recheck_on_base_change`
   are also honored.
 - `fail` **never** auto-merges when both sides modified the path — not even a
@@ -825,18 +825,18 @@ rules:
   Subfolder `.gitslice/merge.yaml` overrides are respected when evaluating base
   changes.
 
-Code: `internal/mergerules`; `service/merge_rules_eval.go`,
-`service/merge_regenerate_writeback.go`, `service/restack_merge.go`,
-`service/submit_merge.go` (server);
-`internal/runnerd/daemon_checks.go` (runner check capture);
-`internal/cli/workspace_sync_plan.go`, `internal/cli/sync_merge_rules.go` (`gs sync`).
+Code: `contracts/mergerules`; `server/service/merge_rules_eval.go`,
+`server/service/merge_regenerate_writeback.go`, `server/service/restack_merge.go`,
+`server/service/submit_merge.go` (server);
+`cli/internal/runnerd/daemon_checks.go` (runner check capture);
+`cli/internal/cmd/workspace/sync_plan.go`, `cli/internal/worktree/merge_rules.go` (`gs sync`).
 
 ### 7.6 Path-Disjoint Check Carryover, Transient Flake Auto-Retry & Speculative Land Queue
 
 To keep high-velocity landing fast without weakening submit safety:
 
-1. **Path-Disjoint Optimistic Check Carryover** (`service/check_reuse.go`,
-   `service/submit_merge.go`):
+1. **Path-Disjoint Optimistic Check Carryover** (`server/service/check_reuse.go`,
+   `server/service/submit_merge.go`):
    - When a clean mechanical rebase (`SubmitMergeKind` or `RestackKind`,
      including `UpdateChangeset{PatchsetKind: "sync"}` and `Restack`) advances a
      changeset onto a newer target head with identical edits and untouched path
@@ -934,7 +934,7 @@ A changeset's lifecycle `status` stays one of `open`, `pending_publish`,
 `submitted`, or `abandoned`. When submit admission is refused, the changeset
 remains `open` and records a human-readable `submit_blocked_reason` (exposed on
 `Changeset.submit_blocked_reason` in `proto/core/v1/changeset.proto`) alongside
-a structured `submit_blocked_code` in PostgreSQL (`0062_submit_blocked_code.sql`):
+a structured `submit_blocked_code` in PostgreSQL:
 
 | `submit_blocked_code` | Meaning |
 |---|---|

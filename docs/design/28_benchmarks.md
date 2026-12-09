@@ -296,7 +296,7 @@ at 10,000 files. Nothing was slow by itself; everything was per file:
   per-file ones.
 - Changeset validation reads all edits' blobs in one query and resolves the
   base tree once, walking it for each path.
-- The tree store keeps decoded nodes (`internal/treestore/node_cache.go`): a
+- The tree store keeps decoded nodes (`core/treestore/node_cache.go`): a
   least-recently-used cache bounded at 200,000 entries in total. Nodes are
   named by their content, so they never go stale; readers share them, and a
   writer gets a copy to edit.

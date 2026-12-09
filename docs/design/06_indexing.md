@@ -11,7 +11,7 @@ Related documents:
 - [07_conflict_resolution.md](07_conflict_resolution.md): path-head CAS and batched submit
 - [13_file_identity_and_move_history.md](13_file_identity_and_move_history.md): entity-aware move history
 - [27_blame.md](27_blame.md): line-level blame snapshots
-- [42_stateless_code_search.md](42_stateless_code_search.md): stateless range-read code search shards (`internal/searchshard`)
+- [42_stateless_code_search.md](42_stateless_code_search.md): stateless range-read code search shards (`server/internal/searchshard`)
 
 ## 1. Indexing Principles
 
@@ -41,7 +41,7 @@ All currently implemented derived indexes live in PostgreSQL alongside the
 authoritative metadata tables:
 
 ```sql
--- Transactional outbox for asynchronous derived-index updates (0009_outbox.sql)
+-- Transactional outbox for asynchronous derived-index updates
 outbox(
   id            bigserial primary key,
   kind          text not null,          -- currently: 'commit_published'
@@ -51,7 +51,7 @@ outbox(
   attempts      integer not null default 0
 )
 
--- Per-ref changed-path history index (0002_commit_changed_paths.sql)
+-- Per-ref changed-path history index
 commit_changed_paths(
   target_ref    text not null references refs(name),
   commit_id     text not null references commits(id),
@@ -61,7 +61,7 @@ commit_changed_paths(
   primary key(target_ref, commit_id, path)
 )
 
--- Stable file/directory entity catalog (0003_entity_move_history.sql)
+-- Stable file/directory entity catalog
 fs_entities(
   account_id        text not null references accounts(id),
   entity_id         text not null,
@@ -72,7 +72,7 @@ fs_entities(
   primary key(account_id, entity_id)
 )
 
--- Materialized head path -> entity/content mapping (0003_entity_move_history.sql)
+-- Materialized head path -> entity/content mapping
 current_path_entities(
   target_ref    text not null references refs(name),
   path          text not null,
@@ -86,7 +86,7 @@ current_path_entities(
   foreign key(account_id, entity_id) references fs_entities(account_id, entity_id)
 )
 
--- Entity-aware commit change lineage (0003_entity_move_history.sql)
+-- Entity-aware commit change lineage
 commit_entity_changes(
   target_ref    text not null references refs(name),
   commit_id     text not null references commits(id),
@@ -105,14 +105,14 @@ commit_entity_changes(
   foreign key(account_id, entity_id) references fs_entities(account_id, entity_id)
 )
 
--- Synchronous slice prefix lookup table (0008_slice_included_paths.sql)
+-- Synchronous slice prefix lookup table
 slice_included_paths(
   slice_id  text not null references slices(id) on delete cascade,
   prefix    text not null,
   primary key(slice_id, prefix)
 )
 
--- Head-equality marker gating flat-index read fast paths (0022_ref_materialized_heads.sql)
+-- Head-equality marker gating flat-index read fast paths
 ref_materialized_heads(
   target_ref  text primary key references refs(name),
   commit_id   text not null,
@@ -167,7 +167,7 @@ the same PostgreSQL transaction. The payload contains `target_ref`,
 `base_commit_id`, `commit_id`, `patchset_id` (or `file_edits`), `changed_paths`,
 and `committed_at`.
 
-`ChangesetStore.ProcessOutbox` (`internal/postgres/outbox.go`) drains pending
+`ChangesetStore.ProcessOutbox` (`server/postgres/outbox.go`) drains pending
 rows in ID order:
 
 1. Acquires a transaction-scoped advisory lock (`pg_advisory_xact_lock(724943, 1)`) so only one outbox step applies entity transitions at a time.
@@ -182,18 +182,18 @@ rows in ID order:
 
 ### 3.2 Index Worker & Activity Idle Gating
 
-`internal/indexworker/worker.go` runs a background loop that calls
+`server/internal/indexworker/worker.go` runs a background loop that calls
 `store.ProcessOutbox(ctx, batchSize)` (default `batchSize = 128`):
 
 - **Immediate wake via `Nudge()`**: commit publication nudges the worker so newly landed commits are indexed with minimal latency (resets delay to `defaultInterval = 25ms`).
 - **Exponential backoff**: empty polls double the poll delay from `25ms` up to `defaultMaxInterval = 60s`; errors retry after `errorRetryInterval = 1s`.
 - **Queue depth metrics**: samples `OutboxDepth` every `30s` (`depthSampleInterval`) and immediately after a batch processes rows, exporting queue depth and processed/failed counters.
-- **Idle gating (`internal/activity`)**: before each timer-driven poll, the worker calls `activity.Default.Wait(ctx)`. Once no request has been active for `activity.IdleAfter` (`5m`), the worker sleeps without querying PostgreSQL so Neon can scale to zero. Any incoming request or `Nudge()` wakes it immediately.
+- **Idle gating (`server/internal/activity`)**: before each timer-driven poll, the worker calls `activity.Default.Wait(ctx)`. Once no request has been active for `activity.IdleAfter` (`5m`), the worker sleeps without querying PostgreSQL so Neon can scale to zero. Any incoming request or `Nudge()` wakes it immediately.
 
 ### 3.3 Synchronous `slice_included_paths` Updates
 
 `slice_included_paths` is **not** updated via the outbox. `SliceStore`
-(`internal/postgres/slice_store.go`, `slice_lifecycle.go`) updates
+(`server/postgres/slice_store.go`, `slice_lifecycle.go`) updates
 `slice_included_paths` synchronously inside the same transaction whenever a
 slice is created, updated, or deleted. This guarantees that covering-slice
 queries and authorization checks immediately observe the latest slice
@@ -204,7 +204,7 @@ definition with zero async lag.
 Line-level blame snapshots are populated lazily on `Blame` queries and by the
 activity-gated blame warmer; see [27_blame.md](27_blame.md).
 
-### 3.5 Versioned Derived Data (`internal/derived/`)
+### 3.5 Versioned Derived Data (`server/internal/derived/`)
 
 Beyond PostgreSQL relational indexes, `derived.Manager` computes immutable,
 versioned artifacts stored in `ObjectStore` under
@@ -212,10 +212,10 @@ versioned artifacts stored in `ObjectStore` under
 deduplicated tree/node keys), with bounded LRU caches keyed by
 `(id, name, version)` and caller-cancel-isolated singleflight deduplication:
 
-- **`fsnodes` (v1)** (`internal/derived/fsnodes.go`): per-directory recursive
+- **`fsnodes` (v1)** (`server/internal/derived/fsnodes.go`): per-directory recursive
   file/dir counts, total byte sizes, and content digests derived incrementally
   in $O(\text{changed directories})$ by reusing unchanged child `tree_id`s.
-- **`skeleton_manifests` (v1)** (`internal/derived/skeleton.go`): path-only
+- **`skeleton_manifests` (v1)** (`server/internal/derived/skeleton.go`): path-only
   tree structures stripped of blob hashes, sizes, and modes, enabling
   `DiffSkeleton` to skip entire unchanged subtrees even when file contents or
   modes change.
@@ -225,7 +225,7 @@ published commits from `OutboxProcessResult.CommitIDs` without stalling commit
 publication or outbox draining, and `RepositoryService` exposes authorized
 on-demand helpers (`GetDirectoryStats`, `DiffDirectorySkeleton`).
 
-### 3.6 In-Memory Segmented Changelog (`internal/commitgraph/`)
+### 3.6 In-Memory Segmented Changelog (`server/internal/commitgraph/`)
 
 `commitgraph.IdDag` maintains an in-memory segmented commit DAG (coalescing
 contiguous single-parent chains into compact `Segment{Low, High, Parents}`
@@ -238,7 +238,7 @@ incomplete subgraphs (dangling parents are withheld until visible).
 publish critical paths using bulk chunked queries (`CommitAncestry` +
 `GetCommitParents`) gated by `activity.Gate`.
 
-### 3.7 Stateless Code Search Shards (`internal/searchshard/`)
+### 3.7 Stateless Code Search Shards (`server/internal/searchshard/`)
 
 Full-text trigram, symbol, and reference search (`SearchCode`, `FindSymbols`,
 `FindReferences`) is backed by immutable range-read shards in object storage
@@ -260,13 +260,26 @@ Resolution runs entirely in pure Go (`CGO_ENABLED=0`) with zero background
 timers (strictly idle-when-unused) across three unified precision tiers:
 
 1. **Tier 2 — Precise SCIP (`precision = "precise"`):**
-   - CI automations, external CI pipelines, or `gs codeintel upload` submit raw
-     or gzip-compressed Sourcegraph `.scip` payloads to `UploadCodeIntelIndex`
+   - External CI pipelines or `gs codeintel upload` submit raw or
+     gzip-compressed Sourcegraph `.scip` payloads to `UploadCodeIntelIndex`
      (bounded at 64 MiB compressed / 256 MiB decompressed).
+   - Native Gitslice automations upload with **zero user tokens or folder
+     secrets** via `POST`/`PUT /automation-codeintel`
+     (`server/service/automation_codeintel.go`) or automatically when uploading
+     an artifact named `codeintel[-<label>].scip[.gz]` to
+     `PUT /automation-artifacts/{name}` (`server/service/automation_artifacts.go`).
+     Run-scoped ingestion authenticates strictly with the short-lived
+     `run_token` and enforces account/folder slice containment (auto-resolving
+     the most specific covering slice when omitted), exact run-commit binding,
+     `path_prefix`/`workdir` traversal protection, per-document containment
+     inside both the target slice and automation folder, draft CI-approval
+     trust, and account-admin authorization for unlanded `--from-changeset`
+     definitions.
    - `server/internal/codeintel/scip.go` decodes the SCIP protobuf wire format
      directly via `protowire`, normalizing 3- and 4-element ranges to 1-based
      coordinates, namespacing document-local symbols per file, and stripping any
-     document outside the slice's `included_paths`.
+     document outside the slice's `included_paths` (and outside the automation
+     folder for run-scoped uploads).
    - `server/internal/codeintel/shards.go` compiles the index into immutable,
      gzip-compressed JSON shards in `ObjectStore` under
      `codeintel/<slice_id>/<index_id>/`:
@@ -289,14 +302,16 @@ timers (strictly idle-when-unused) across three unified precision tiers:
      file coordinates and mapping cursor queries back to ancestor lines.
 3. **Tier 1 — Zero-Config Import- & Scope-Aware Fallback (`precision = "heuristic"`):**
    - For slices without SCIP indexes or newly edited lines unmapped by Tier 3,
-     `server/internal/codeintel/fallback.go` provides immediate out-of-the-box
-     navigation.
-   - Go files are analyzed with `go/parser` and `go/ast` to resolve enclosing
-     function locals/parameters first, then `pkgAlias.Ident` selectors against
-     file imports and `go.mod` module paths, then same-package sibling files,
-     and finally derived symbol index rankings.
-   - TypeScript/JavaScript, Python, and Rust files resolve aliased relative and
-     module imports (`import { X as Y } from "./mod"`, `from pkg.mod import X`,
+     `server/internal/codeintel/fallback.go` (shared dispatch/ranking),
+     `fallback_go.go`, and `fallback_generic.go` provide immediate
+     out-of-the-box navigation.
+   - Go files (`fallback_go.go`) are analyzed with `go/parser` and `go/ast` to
+     resolve enclosing function locals/parameters first, then `pkgAlias.Ident`
+     selectors against file imports and `go.mod` module paths, then
+     same-package sibling files, and finally derived symbol index rankings.
+   - TypeScript/JavaScript, Python, and Rust files (`fallback_generic.go`)
+     resolve aliased relative and module imports
+     (`import { X as Y } from "./mod"`, `from pkg.mod import X`,
      `use crate::...`) before ranking same-directory and slice-wide symbols.
 
 ## 4. Query Patterns
@@ -325,7 +340,7 @@ automatically to walking the authoritative tree in `treestore`.
 
 ## 5. Rebuild Rules (`RebuildDerivedIndexes`)
 
-`ChangesetStore.RebuildDerivedIndexes(ctx, targetRef)` (`internal/postgres/outbox.go`)
+`ChangesetStore.RebuildDerivedIndexes(ctx, targetRef)` (`server/postgres/outbox.go`)
 reconstructs all outbox-derived tables for a target ref inside a single
 transactional repair pass:
 

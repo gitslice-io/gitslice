@@ -364,7 +364,7 @@ deploy-server:
 #### Run Artifacts (`/automation-artifacts`)
 - **Storage:** Binary payloads are stored content-addressed in the server's
   `ObjectStore` (`automation-artifacts/<sha256>`) with metadata and 30-day TTL
-  in `automation_artifacts` (migration `0069`).
+  in `automation_artifacts`.
 - **Scoping:** Artifacts uploaded during a step are scoped to the pipeline's
   `root_run_id` (`parent_run_id` when running as a child step, else `run.ID`),
   so downstream steps download them directly by name. Passing `--run <run-id>`
@@ -381,6 +381,26 @@ deploy-server:
   `gs-auto artifact download <name> <dest> [--run <id>]`, and
   `gs-auto artifact list` work identically inside Cloudflare Containers and on
   self-hosted runners.
+
+#### Zero-Token Run-Scoped SCIP Uploads (`/automation-codeintel` & Reserved Artifacts)
+- **Zero-token authentication:** Active automation runs can upload SCIP code
+  intelligence indexes directly with their short-lived `Authorization: Bearer <run_token>`
+  credential (no user API token or `GS_CODEINTEL_TOKEN` secret) via either
+  `POST`/`PUT /automation-codeintel` (`server/service/automation_codeintel.go`,
+  accepting optional query parameters `slice`, `commit_id`, `path_prefix`,
+  `indexer`, and `indexer_version`) or automatically by uploading a run artifact
+  named `codeintel[-<label>].scip[.gz]` to `PUT /automation-artifacts/<name>`
+  (`server/service/automation_artifacts.go`, which returns the normal artifact
+  response with an embedded `codeintel` summary).
+- **Security boundaries:** Uploads are strictly bound to `(run.Account, run.Folder)`
+  and the run's authoritative commit (auto-resolving the most specific covering
+  slice when `slice` is omitted, rejecting cross-account or non-overlapping
+  slices, rejecting `path_prefix`/`workdir` traversal or folder escapes,
+  enforcing per-document containment inside both the target slice and run
+  folder, requiring CI approval for untrusted external public-slice draft runs,
+  and requiring an account admin for unlanded `--from-changeset` definitions).
+  First-party templates `/gitslice/automations/codeintel-scip` and
+  `/gitslice/automations/codeintel-scip-ts` use this mechanism out of the box.
 
 #### Persistent Build Caches (`action.bash.cache` & `/automation-cache`)
 - **Declaration:** Up to `4` cache entries per bash step, each with `key`
@@ -805,7 +825,7 @@ Two workflows allow testing draft automations without landing to `main`:
 | Component | Location |
 | --- | --- |
 | Parser, resolver, inputs, templates, pipeline, engine, tokens | `server/internal/automations/` (`parse.go`, `resolve.go`, `changes.go`, `actions.go`, `inputs.go`, `modules.go`, `templates.go`, `pipeline.go`, `engine.go`, `tokens.go`), `contracts/automationspec/` |
-| Service handlers & submit gate | `server/service/automation.go`, `automation_run.go`, `automation_run_checks.go`, `automation_archive.go`, `automation_submit.go`, `automation_templates.go`, `automation_runner.go` |
+| Service handlers & submit gate | `server/service/automation.go`, `automation_run.go`, `automation_run_checks.go`, `automation_archive.go`, `automation_artifacts.go`, `automation_codeintel.go`, `automation_submit.go`, `automation_templates.go`, `automation_runner.go` |
 | CI check dispatch, pool, secrets, logs, recovery & reuse | `server/service/check.go`, `check_plan.go`, `check_dispatch.go`, `check_secrets.go`, `check_log_hub.go`, `check_recovery.go`, `check_reuse.go` |
 | Container execution engine & runner | `cli/internal/checkexec/`, `cli/internal/runnerd/` (`daemon_standby.go`, `doorbell.go`, `doctor.go`, `install.go`, `autoupgrade.go`, `events_socket.go`) |
 | Event bus & outbound SSRF/HMAC | `server/internal/events/`, `server/internal/outbound/` |

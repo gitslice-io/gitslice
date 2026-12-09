@@ -80,9 +80,8 @@ domain separation (`<domain>\x00<payload>`) in `core/objectid/objectid.go`:
 - **`BlobID(data)`**: `sha256("gitslice.blob.v1\x00" || raw_bytes)` — native
   domain-separated blob identifier. `NewBlobHasher()` computes both hashes and
   byte length in a single streaming pass.
-- Git blob SHA-1 ids are stored separately (`blobs.git_blob_id`, migration
-  `0029_blob_git_ids.sql`) solely for Git projection speed and are never native
-  ids.
+- Git blob SHA-1 ids are stored separately (`blobs.git_blob_id`) solely for Git
+  projection speed and are never native ids.
 
 ### 2.2 Trees (`gitslice.tree.v1` and `gitslice.tree.v2`)
 
@@ -261,10 +260,10 @@ updated_at, updated_by)` advanced only by conditional compare-and-swap (CAS) on
 
 - **Default global ref**: `refs/global/main` (used by legacy accounts and
   multi-account slices).
-- **Per-account main refs**: `refs/accounts/<account>/main` (migration
-  `0083_per_account_refs.sql`, controlled by `GITSLICE_PER_ACCOUNT_REFS=1` for
-  newly created accounts and `RepositoryStore.EnsureAccountRef` for lazy
-  zero-downtime forking of existing accounts).
+- **Per-account main refs**: `refs/accounts/<account>/main` (controlled by
+  `GITSLICE_PER_ACCOUNT_REFS=1` for newly created accounts and
+  `RepositoryStore.EnsureAccountRef` for lazy zero-downtime forking of existing
+  accounts).
   - Each account ref's commit `root_tree_id` is a 1-entry root tree `/`
     containing only `<account> -> <account_subtree_id>` (or an empty root tree
     when new). Because canonical `/<account>/...` paths are preserved unchanged,

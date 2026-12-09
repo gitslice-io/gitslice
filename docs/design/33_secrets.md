@@ -93,29 +93,13 @@ eligible reviewer allows them (`AllowPatchsetSecrets` / `gs auto allow`, see
 
 ## Storage
 
-Migration `0047_secret_paths.sql` adds `secret_paths(secret_id, path, name)`:
+Folder scopes are stored in `secret_paths(secret_id, path, name)`:
 
 - `secret_id` references `secrets` and cascades on delete;
 - primary key `(secret_id, path)`;
 - a unique index on `(path, name)` enforces "one secret per name per path".
   `name` is a copy of the secret's name; names never change, so the copy cannot
   drift.
-
-It also converts the old scopes. Migrations run at every start, so each insert
-only touches secrets that have **no path yet**: those are exactly the secrets
-written before this change, because a secret written since always has one.
-
-- An `all_slices` secret gets its account root, `/<account>`.
-- A slice-listed secret gets the included paths of each slice it listed.
-
-If two old secrets of the same name would get the same path (two slices
-including the same folder), the second is skipped (`on conflict do nothing`)
-and the secret keeps whatever paths remain. Production had 4 secrets, all
-scoped to `gitslice/gitslice`, which become `/gitslice/gitslice`.
-
-`secrets.all_slices` and `secret_slices` are **kept, unused**, so the previous
-server revision still works if a deploy is rolled back. New code ignores
-them, and a rescope sets `all_slices` to false. A later migration drops them.
 
 Lookups:
 
@@ -130,17 +114,17 @@ Lookups:
 Writes lock the account's row (`select … for update`), so the conflict check
 and the per-account limit see every other write to the account; a unique-index
 violation from a race is still reported as `ErrConflict`. The code is split
-across `internal/postgres/secrets.go` (CRUD and compatibility slice methods)
-and `internal/postgres/secrets_paths.go` (path-scoped queries, AAD sealing,
-and account locking), mirrored by `internal/storage/memory/secrets.go`.
+across `server/postgres/secrets.go` (CRUD and compatibility slice methods)
+and `server/postgres/secrets_paths.go` (path-scoped queries, AAD sealing,
+and account locking), mirrored by `server/storage/memory/secrets.go`.
 Path rules live in one place, `storage.NormalizeSecretPaths` and
 `storage.SecretAppliesAt`.
 
-**Slice lifecycle (design/29).** Slices no longer own secrets, so deleting,
-retiring or renaming a slice changes no secret. A secret on a folder that no
-slice includes any more is kept; its owners can rescope or delete it.
+**Slice lifecycle.** Slices do not own secrets, so deleting, retiring, or
+renaming a slice changes no secret. A secret on a folder that no slice includes
+any more is kept; its owners can rescope or delete it.
 
-**Encryption.** Values use `internal/secretbox/secretbox.go` with
+**Encryption.** Values use `server/internal/secretbox/secretbox.go` with
 `GITSLICE_SECRETS_KEY`. Writes use **`enc:v2:`** (`Box.SealWithAAD`), binding
 the AES-256-GCM ciphertext to associated data built from the secret's account,
 name, and sorted paths (`secretAAD`: `gitslice.secret.v2\0<account>\0<name>\0<paths...>`),
@@ -303,15 +287,15 @@ gs secret env gitslice/gitslice/env.prod.template -o .env.prod
 ```
 
 The template sits in `/gitslice/gitslice`, so the secrets that apply there fill
-it. The rules from 2026-10-28 still hold: values only to account admins, each
-call logged (`secrets revealed`, with the subject, the path and the names),
-never printed to a terminal, the file written with mode 600, nothing written
-when a secret is missing, and `--force` to replace a file.
+it. Access rules enforce: values only to account admins, each call logged
+(`secrets revealed`, with the subject, the path, and the names), never printed
+to a terminal, the file written with mode 600, nothing written when a secret is
+missing, and `--force` to replace a file.
 
 ## Masking secrets in check output
 
 Both ends replace secret values with `***` in a check's log and summary
-(`internal/secretmask`).
+(`contracts/secretmask`).
 
 - **The daemon** masks with the values it was sent (`CheckRunSpec.secret_env`
   names them).
@@ -325,35 +309,34 @@ Both ends replace secret values with `***` in a check's log and summary
 
 ## Testing
 
-- **Postgres and memory stores** (`internal/postgres/secrets_test.go`,
-  `internal/storage/memory`): encryption at rest and plaintext modes; several
-  paths; path validation (outside the account, not canonical, too many);
+- **Postgres and memory stores** (`server/postgres/secrets_test.go`,
+  `server/storage/memory/secrets.go`): encryption at rest and plaintext modes;
+  several paths; path validation (outside the account, not canonical, too many);
   same-path conflicts; longest-prefix precedence in `SecretValuesAt`;
-  rescoping; the slice compatibility calls; the migration's conversion of
-  `all_slices` and slice-listed secrets.
-- **Service** (`service/secret_test.go`): authorization; scope conversion
+  rescoping; the slice compatibility calls.
+- **Service** (`server/service/secret_test.go`): authorization; scope conversion
   (`all_slices`, `slices`, `paths`); `RevealSecrets` and
   `RevealSliceSecrets`; `ListSliceSecrets` sources for admins only.
 - **RPC** (`tests/rpc/check_dispatch_test.go`): a root check and a nested check
   get the secrets of their own folders, with a nested override; masking uses
   the check's folder.
-- **CLI** (`tests/cli/secrets_test.go`, `internal/cli/secret_env_test.go`):
+- **CLI** (`tests/cli/secrets_test.go`, `cli/internal/cmd/secret/`):
   `--path`, relative paths, `--slice`, `ls`, and `gs secret env` finding the
   template's folder.
-- **Web** (`components/secrets/Secrets.test.tsx`): listing folders, creating
-  with folders, the slice panel's preset folders.
+- **Web** (`/gitslice/web/src/components/secrets/Secrets.test.tsx`): listing
+  folders, creating with folders, the slice panel's preset folders.
 
 ## Security Enforcement & Future Work
 
 - **`.gitslice/` approval & draft secret gating:** `.gitslice/` edits require
-  account-admin approval at submit (`service/automation_submit.go`), and
+  account-admin approval at submit (`server/service/automation_submit.go`), and
   unapproved draft patchsets touching `.gitslice/` or authored by non-writers
   withhold CI secrets until allowed via `AllowPatchsetSecrets` / `gs auto allow`
-  (`service/check_secrets.go`).
+  (`server/service/check_secrets.go`).
 - **Automations:** Folder-scoped `.gitslice/automations.yaml` runs read secrets
   at their defining folder ([34_automations.md](34_automations.md)).
 - **Encryption AAD:** Ciphertexts use `enc:v2:` AES-GCM with AAD binding
-  (`internal/secretbox/secretbox.go`).
+  (`server/internal/secretbox/secretbox.go`).
 
 ### Future Work
 

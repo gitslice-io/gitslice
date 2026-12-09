@@ -220,7 +220,7 @@ Rules:
 
 ## 8. CLI Design
 
-The top-level workflow (`internal/cli/commands_stack.go`) is changeset-first
+The top-level workflow (`cli/internal/cmd/stack/`) is changeset-first
 and uses dependency-oriented vocabulary:
 
 ```text
@@ -318,7 +318,7 @@ scheduled.
 ## 11. Title And Description
 
 A changeset has a one-line title and a Markdown description, matching a commit
-subject and body. `NormalizeChangesetText` (`internal/storage`) enforces this
+subject and body. `NormalizeChangesetText` (`server/storage`) enforces this
 on every create path: a multi-line title is split at the first line (subject up
 to 200 characters), with the remainder prepended to the description. The commit
 a changeset lands as uses `title\n\ndescription` as its message. Both fields

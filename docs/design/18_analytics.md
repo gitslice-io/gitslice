@@ -7,7 +7,7 @@ Go server so we can answer product questions (who signs up, which slices get
 created, how far changesets get through submit/merge, where users drop off)
 against **one identity per user**. This is product/behavioral analytics — it is
 **not** engineering observability. The existing Prometheus layer
-(`internal/metrics`, `server/observability.go`) stays as-is and owns
+(`server/internal/metrics`, `server/observability.go`) stays as-is and owns
 traces/latency/error metrics; analytics is a separate, additive concern.
 
 Decisions locked for the MVP:
@@ -36,7 +36,7 @@ Decisions locked for the MVP:
    Server capture is buffered and flushed asynchronously; web capture is
    client-only and best-effort.
 4. **Swappable backend.** All server emission goes through an
-   `analytics.Client` interface, mirroring how `internal/metrics` wraps its
+   `analytics.Client` interface, mirroring how `server/internal/metrics` wraps its
    sinks. Replacing PostHog (or adding a warehouse fan-out) is a one-file change.
 5. **Privacy first.** No PII (Clerk email/name) in event properties unless
    explicitly intended. Region and consent decided before launch, not after.
@@ -53,9 +53,9 @@ Decisions locked for the MVP:
 - **CLI.** `gs` actions that hit authenticated RPCs are attributed server-side
   by the same subject id automatically (no separate CLI SDK needed for v1).
 
-## Server design (`internal/analytics`)
+## Server design (`server/internal/analytics`)
 
-New package, shaped like `internal/metrics`:
+Package shaped like `server/internal/metrics`:
 
 ```go
 package analytics
@@ -87,7 +87,7 @@ type Client interface {
   for an allowlisted set of domain-event methods (not every RPC — that is noise
   and cost). Pulls the actor from `authctx.SubjectID(ctx)`.
 - **Service-layer (precise).** The authoritative domain events are emitted in
-  `service/` at the point the write succeeds:
+  `server/service/` at the point the write succeeds:
   `slice_created`, `changeset_submitted`, `patchset_pushed`,
   `cli_login_completed`, `agent_registered`, `agent_claimed` (with
   `changeset_merged` and `auth_login` defined in the taxonomy and deferred).
@@ -125,7 +125,7 @@ type Client interface {
 | `changeset_merged` | **server** _(deferred)_ | changeset id |
 | `auth_login` | **server** _(deferred)_ | method |
 
-Names and prop keys are declared once in Go (`internal/analytics/events.go`)
+Names and prop keys are declared once in Go (`server/internal/analytics/events.go`)
 and mirrored in `web/src/analytics/events.ts`.
 
 **Implementation notes (v1 as shipped):**
@@ -156,8 +156,8 @@ the first-party path (`https://<domain>/ingest`).
 |---|---|---|---|
 | Web | `VITE_POSTHOG_KEY`, `VITE_POSTHOG_HOST` | **build-time** (embedded by Vite) | `../.env.staging` / `../.env.prod`, sourced by `web/scripts/deploy.sh` |
 | Web | `VITE_POSTHOG_ENV` | build-time | auto-set by `deploy.sh` from the deploy target; rarely set by hand |
-| Server | `GITSLICE_POSTHOG_API_KEY`, `GITSLICE_POSTHOG_HOST` | runtime | Cloud Run service env |
-| Server | `GITSLICE_POSTHOG_ENV` | runtime | Cloud Run service env (`production` / `staging`) |
+| Server | `GITSLICE_POSTHOG_API_KEY`, `GITSLICE_POSTHOG_HOST` | runtime | server runtime env |
+| Server | `GITSLICE_POSTHOG_ENV` | runtime | server runtime env (`production` / `staging`) |
 
 Unset key ⇒ no-op client on both surfaces.
 
@@ -167,8 +167,8 @@ all environments and stamp every event with an `environment` property
 web registers it as a super property (rides on every event, `$pageview`
 included); the server injects it into every captured event's properties. The
 env value is derived automatically — `deploy.sh` sets `VITE_POSTHOG_ENV` from the
-deploy target, and the server reads `GITSLICE_POSTHOG_ENV` from its Cloud Run
-service — so there is nothing per-event to remember. Filter or break down by
+deploy target, and the server reads `GITSLICE_POSTHOG_ENV` from its runtime
+environment — so there is nothing per-event to remember. Filter or break down by
 `environment` in PostHog to isolate `agenttools.dev` (staging) from
 `gitslice.io` (production).
 
@@ -185,24 +185,23 @@ service — so there is nothing per-event to remember. Filter or break down by
    and pick the region (US/EU).
 2. **Web:** add `VITE_POSTHOG_KEY` (and `VITE_POSTHOG_HOST` = the `/ingest`
    proxy URL) to `../.env.staging` / `../.env.prod`. Redeploy via
-   `npm run deploy:staging` / `deploy:production`.
+   `pnpm run deploy:staging` / `deploy:production`.
 3. **Server:** set `GITSLICE_POSTHOG_API_KEY`, `GITSLICE_POSTHOG_ENV`
-   (`production` / `staging`), and optional `GITSLICE_POSTHOG_HOST` on the Cloud
-   Run service; redeploy.
+   (`production` / `staging`), and optional `GITSLICE_POSTHOG_HOST` on the
+   server; redeploy.
 4. **Reverse proxy (`/ingest/*`):** implemented in the web Worker
    (`web/src/analytics/ingestProxy.ts`, hooked in `web/src/server.ts`). It
    forwards `/ingest/static/*` → the PostHog assets host and `/ingest/*` → the
    ingestion host, strips the prefix and app cookies, and caches static assets.
    To enable it, set `VITE_POSTHOG_HOST=https://<domain>/ingest`. Defaults to the
    US region; for an EU project set `VITE_POSTHOG_UPSTREAM_HOST=eu.i.posthog.com`
-   and `VITE_POSTHOG_UPSTREAM_ASSETS_HOST=eu-assets.i.posthog.com`. Still needs
-   end-to-end verification against a real PostHog project.
+   and `VITE_POSTHOG_UPSTREAM_ASSETS_HOST=eu-assets.i.posthog.com`.
 5. **Verify** on staging, then set a per-product **billing limit** in
    PostHog as a backstop.
 
 ## Non-goals (v1)
 
-- Engineering observability / tracing — stays on Prometheus + `internal/metrics`.
+- Engineering observability / tracing — stays on Prometheus + `server/internal/metrics`.
 - Session replay, feature flags, experiments, surveys — available in PostHog but
   out of scope until the event pipeline is proven.
 - A separate CLI analytics SDK — CLI actions are attributed server-side.

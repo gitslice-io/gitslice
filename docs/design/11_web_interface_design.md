@@ -177,7 +177,7 @@ commit inside the slice.
 | Viewer | File(s) | Capabilities |
 |--------|---------|--------------|
 | **Source Code** | `SourceCodeViewer.tsx`, `highlight.ts` | Shiki syntax highlighting with dual light/dark themes (`--shiki-dark` CSS vars), line numbers, line-range selection, copy/raw actions |
-| **Markdown** | `MarkdownViewer.tsx`, `useRepoImageLoader.ts` | Server-rendered READMEs via `RepositoryService.RenderFile` (`internal/markdown`: goldmark GFM + bluemonday sanitization) for instant SSR without shipping DOMPurify to the Worker; client-side `marked` + `DOMPurify` for opened `.md` files; `<picture>` theme resolution and authenticated repo-relative image loading (`data-repo-image`, `data-repo-srcset`); Preview / Raw toggle |
+| **Markdown** | `MarkdownViewer.tsx`, `useRepoImageLoader.ts` | Server-rendered READMEs via `RepositoryService.RenderFile` (`server/internal/markdown`: goldmark GFM + bluemonday sanitization) for instant SSR without shipping DOMPurify to the Worker; client-side `marked` + `DOMPurify` for opened `.md` files; `<picture>` theme resolution and authenticated repo-relative image loading (`data-repo-image`, `data-repo-srcset`); Preview / Raw toggle |
 | **Diagrams** | `DiagramViewer.tsx` | Mermaid (`mermaid`) and Graphviz DOT (`@viz-js/viz`) rendering with Preview / Raw toggle |
 | **Parquet** | `ParquetViewer.tsx`, `DataTable.tsx` | Client-side Parquet inspection via `hyparquet` rendered in a sortable/filterable data table |
 | **Excel / Spreadsheets** | `SheetViewer.tsx`, `TableViewer.tsx` | `.xlsx` via `read-excel-file` and CSV/TSV tabular views with header-row toggle and row/column counts |

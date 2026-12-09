@@ -132,8 +132,8 @@ routes on a history with edits, a move and edits after it: the same blame, with
 file's creation, with no stored blame and under the commit limit, credited
 everything older to the oldest commit it read, and stored that. History is
 indexed shortly after a landing, so a blame in that window stored a wrong
-answer that every later blame reused. It is no longer stored (the response
-still says `truncated`), and migration 0042 clears the snapshots that were.
+answer that every later blame reused. Truncated guesses are no longer stored
+(the response still says `truncated`).
 
 **Warming** (`server/internal/blame/warmer.go`). The server watches the default ref and,
 every few seconds after it moves, blames the files the new commits changed
