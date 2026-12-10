@@ -726,7 +726,7 @@ automations:
     required: false
     manual:
       roles: [admin, writer]
-    network: [proxy.golang.org, sum.golang.org]
+    network: [proxy.golang.org, sum.golang.org, storage.googleapis.com]
     concurrency_group: codeintel-go
     concurrency: collapse-queued
     timeout: 15m
