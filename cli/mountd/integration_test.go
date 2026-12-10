@@ -751,3 +751,45 @@ func TestIntegrationLiveNFSBackendEndToEndAttachAndControl(t *testing.T) {
 		t.Fatalf("expected /local.txt create/write in changes, got %+v", chgRep.Events)
 	}
 }
+
+func TestDefaultNFSAvailableCachesOnceAndNFSAdapterInodePruner(t *testing.T) {
+	origProbe := nfsAvailableProbe
+	origCached := nfsAvailableCached
+	nfsAvailableOnce = sync.Once{}
+	t.Cleanup(func() {
+		nfsAvailableProbe = origProbe
+		nfsAvailableCached = origCached
+		nfsAvailableOnce = sync.Once{}
+	})
+
+	var calls atomic.Int32
+	nfsAvailableProbe = func() bool {
+		calls.Add(1)
+		return true
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !defaultNFSAvailable() {
+				t.Errorf("defaultNFSAvailable() = false, want true")
+			}
+		}()
+	}
+	wg.Wait()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("nfsAvailableProbe called %d times, want 1", got)
+	}
+
+	var nilAdapter *nfsMountedAdapter
+	if nilAdapter.ActiveInodes() != 0 || nilAdapter.PruneInodes(10) != 0 {
+		t.Fatalf("nil nfsMountedAdapter inodePruner methods returned non-zero")
+	}
+	emptyAdapter := &nfsMountedAdapter{}
+	var pruner inodePruner = emptyAdapter
+	if pruner.ActiveInodes() != 0 || pruner.PruneInodes(10) != 0 {
+		t.Fatalf("empty nfsMountedAdapter inodePruner methods returned non-zero")
+	}
+}

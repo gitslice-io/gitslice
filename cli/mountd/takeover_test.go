@@ -281,7 +281,6 @@ func (p *mockTakeoverProvider) Export(w *AttachedWorkspace) (TakeoverExport, err
 }
 
 func (p *mockTakeoverProvider) RollbackExport(w *AttachedWorkspace) error {
-	p.rollbackCount.Add(1)
 	if p.onRollback != nil {
 		p.onRollback(w.rec.ID)
 	}
@@ -294,6 +293,7 @@ func (p *mockTakeoverProvider) RollbackExport(w *AttachedWorkspace) error {
 		h.rolledBack++
 		h.mu.Unlock()
 	}
+	p.rollbackCount.Add(1)
 	return nil
 }
 

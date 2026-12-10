@@ -2,6 +2,7 @@ package mountd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -126,13 +127,17 @@ func TestReadWriteManifestLongLinesAndNoTrailingNewline(t *testing.T) {
 		t.Fatalf("long symlink target mismatch: ok=%v len=%d want=%d", ok, len(gotLink.Target), len(longTarget))
 	}
 
-	// File without trailing newline.
-	raw, err := os.ReadFile(longPath)
-	if err != nil {
-		t.Fatal(err)
+	// Legacy NDJSON file without trailing newline (exercises auto-detect fallback).
+	var ndjsonLines []string
+	for _, e := range entries {
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ndjsonLines = append(ndjsonLines, string(b))
 	}
 	noNLPath := filepath.Join(dir, "manifest-nonl")
-	if err := os.WriteFile(noNLPath, []byte(strings.TrimRight(string(raw), "\n")), 0o600); err != nil {
+	if err := os.WriteFile(noNLPath, []byte(strings.Join(ndjsonLines, "\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	mNoNL, err := ReadManifest(noNLPath, "c2")
@@ -140,7 +145,7 @@ func TestReadWriteManifestLongLinesAndNoTrailingNewline(t *testing.T) {
 		t.Fatal(err)
 	}
 	if ManifestDigest(mNoNL) != ManifestDigest(mLong) {
-		t.Fatalf("manifest without trailing newline digest mismatch")
+		t.Fatalf("legacy NDJSON manifest without trailing newline digest mismatch")
 	}
 }
 

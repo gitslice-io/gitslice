@@ -1,14 +1,11 @@
 package mountd
 
 import (
-	"bufio"
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -289,44 +286,8 @@ func ManifestFileCount(manifest *lazyfs.Manifest) int {
 	return files
 }
 
-const manifestIOBufSize = 256 * 1024
-
 func WriteManifest(path string, entries []lazyfs.BaseEntry) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	w := bufio.NewWriterSize(tmp, manifestIOBufSize)
-	enc := json.NewEncoder(w)
-	for _, entry := range entries {
-		if err := enc.Encode(entry); err != nil {
-			_ = tmp.Close()
-			return err
-		}
-	}
-	if err := w.Flush(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return lazyfs.WriteManifestFile(path, entries)
 }
 
 func ReadManifestEntries(path string) ([]lazyfs.BaseEntry, error) {
@@ -335,36 +296,11 @@ func ReadManifestEntries(path string) ([]lazyfs.BaseEntry, error) {
 		return nil, err
 	}
 	defer file.Close()
-	var entries []lazyfs.BaseEntry
-	if info, err := file.Stat(); err == nil && info.Size() > 0 {
-		entries = make([]lazyfs.BaseEntry, 0, int(info.Size()/160)+1)
-	}
-	r := bufio.NewReaderSize(file, manifestIOBufSize)
-	for {
-		line, err := r.ReadBytes('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
-			var entry lazyfs.BaseEntry
-			if uErr := json.Unmarshal(trimmed, &entry); uErr != nil {
-				return nil, uErr
-			}
-			entries = append(entries, entry)
-		}
-		if errors.Is(err, io.EOF) {
-			break
-		}
-	}
-	return entries, nil
+	return lazyfs.DecodeManifest(file)
 }
 
 func ReadManifest(path, commitID string) (*lazyfs.Manifest, error) {
-	entries, err := ReadManifestEntries(path)
-	if err != nil {
-		return nil, err
-	}
-	return lazyfs.NewManifest(commitID, entries)
+	return lazyfs.ReadManifestFile(path, commitID)
 }
 
 func ManifestEntries(listing []*corev1.TreeEntry) []lazyfs.BaseEntry {

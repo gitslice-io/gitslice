@@ -9,9 +9,9 @@ require (
 	github.com/peterh/liner v1.2.2
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.9
-	gitslice.io/gitslice/client v0.2.0
-	gitslice.io/gitslice/client/fusefs v0.2.0
-	gitslice.io/gitslice/client/nfsfs v0.2.0
+	gitslice.io/gitslice/client v0.3.0
+	gitslice.io/gitslice/client/fusefs v0.3.0
+	gitslice.io/gitslice/client/nfsfs v0.3.0
 	gitslice.io/gitslice/contracts v0.1.0
 	gitslice.io/gitslice/core v0.2.1
 	gitslice.io/gitslice/proto v0.1.0
