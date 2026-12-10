@@ -467,3 +467,136 @@ func TestAutomationDaemonRuntimeAllowsStandby(t *testing.T) {
 		t.Fatalf("StandbyPoll on automation daemon = (%v, %v), want ok", poll, err)
 	}
 }
+
+func TestRunnerClaimBlocksMetadataAndLabelSpoofing(t *testing.T) {
+	yamlCfg := `
+version: 1
+automations:
+  os-job:
+    on: [manual]
+    secrets: [DEPLOY_KEY]
+    action:
+      bash:
+        runs_on: [linux]
+        checkout: none
+        run: "echo os-ok"
+  label-job:
+    on: [manual]
+    secrets: [DEPLOY_KEY]
+    action:
+      bash:
+        runs_on: [prod-vm]
+        checkout: none
+        run: "echo label-ok"
+`
+	mem, h := newMemoryHandlers()
+	ctx := context.Background()
+	alice := asUser(t, h, "owner_alice", "alice")
+	bob := asUser(t, h, "user_bobby", "bobby")
+	outsider := asUser(t, h, "user_outsider", "outsider")
+	labelUser := asUser(t, h, "user_label", "prod-vm")
+
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "deployorg"}); err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+	if _, err := h.Auth.InviteAccountMember(alice, &corev1.InviteAccountMemberRequest{Account: "deployorg", Username: "bobby", Role: "writer"}); err != nil {
+		t.Fatalf("InviteAccountMember: %v", err)
+	}
+	if _, err := h.Auth.RespondToInvitation(bob, &corev1.RespondToInvitationRequest{Account: "deployorg", Accept: true}); err != nil {
+		t.Fatalf("RespondToInvitation: %v", err)
+	}
+
+	homeRef := &corev1.SliceRef{Account: "deployorg", Slice: "home"}
+	commitSliceFile(t, alice, h, mem, homeRef, "/deployorg/app/.gitslice/automations.yaml", yamlCfg)
+
+	engine := automations.NewEngine(automations.Stores{
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+	}, automations.Options{
+		Tree:                h.Automation.Tree,
+		CallbackBaseURL:     "https://api.gitslice.io",
+		DispatchSecret:      "runner-spoof-test-secret",
+		AllowPrivateTargets: true,
+	})
+	h.Automation.Automations = mem.Automations
+	h.AutomationRun.Automations = mem.Automations
+	h.setAutomationEngine(engine)
+
+	if _, err := h.Secret.CreateSecret(alice, &corev1.CreateSecretRequest{
+		Account: "deployorg",
+		Name:    "DEPLOY_KEY",
+		Value:   "super-secret-deploy-key",
+		Scope:   &corev1.SecretScope{Paths: []string{"/deployorg/app"}},
+	}); err != nil {
+		t.Fatalf("CreateSecret: %v", err)
+	}
+
+	if _, err := h.Automation.RunAutomation(alice, &corev1.RunAutomationRequest{
+		Account: "deployorg", AutomationId: "app/os-job",
+	}); err != nil {
+		t.Fatalf("RunAutomation(os-job): %v", err)
+	}
+	if _, err := h.Automation.RunAutomation(alice, &corev1.RunAutomationRequest{
+		Account: "deployorg", AutomationId: "app/label-job",
+	}); err != nil {
+		t.Fatalf("RunAutomation(label-job): %v", err)
+	}
+
+	// 1. Outsider spoofing metadata.os="linux" must get 403 and never steal secrets.
+	outOSReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg","metadata":{"os":"linux","arch":"amd64"}}`)).WithContext(outsider)
+	outOSRec := httptest.NewRecorder()
+	h.AutomationRun.ServeRunnerHTTP(outOSRec, outOSReq)
+	if outOSRec.Code != http.StatusForbidden {
+		t.Fatalf("outsider OS spoof status = %d body=%s, want 403", outOSRec.Code, outOSRec.Body.String())
+	}
+
+	// 2. Non-admin member spoofing metadata.os="linux" must get 204 and not register under deployorg.
+	bobOSReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg","name":"rogue-vm","metadata":{"os":"linux","arch":"amd64"}}`)).WithContext(bob)
+	bobOSRec := httptest.NewRecorder()
+	h.AutomationRun.ServeRunnerHTTP(bobOSRec, bobOSReq)
+	if bobOSRec.Code != http.StatusNoContent {
+		t.Fatalf("non-admin OS spoof status = %d body=%s, want 204", bobOSRec.Code, bobOSRec.Body.String())
+	}
+	if bobDaemons, err := mem.Agents.ListDaemons(ctx, "user_bobby"); err == nil && len(bobDaemons) != 0 {
+		t.Fatalf("non-admin should not register standalone daemon under deployorg, got %+v", bobDaemons)
+	}
+
+	// 3. Outsider whose personal username equals the label ("prod-vm") must get 403.
+	spoofUserReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg"}`)).WithContext(labelUser)
+	spoofUserRec := httptest.NewRecorder()
+	h.AutomationRun.ServeRunnerHTTP(spoofUserRec, spoofUserReq)
+	if spoofUserRec.Code != http.StatusForbidden {
+		t.Fatalf("outsider username==label status = %d body=%s, want 403", spoofUserRec.Code, spoofUserRec.Body.String())
+	}
+
+	// 4. Non-admin labeling their own personal daemon ("bobby") and passing daemon_id
+	//    to deployorg must NOT grant "prod-vm" trusted labels inside deployorg.
+	bobDaemon, err := h.Agent.StandbyPoll(bob, &corev1.StandbyPollRequest{
+		Name: "bob-personal", Runtime: automationDaemonRuntime, Version: "0.2.0",
+	})
+	if err != nil {
+		t.Fatalf("StandbyPoll(bob): %v", err)
+	}
+	if _, err := h.Agent.SetDaemonLabels(bob, &corev1.SetDaemonLabelsRequest{
+		DaemonId: bobDaemon.GetDaemonId(), Labels: []string{"prod-vm"},
+	}); err != nil {
+		t.Fatalf("SetDaemonLabels(bob personal): %v", err)
+	}
+	bobCrossReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg","daemon_id":"`+bobDaemon.GetDaemonId()+`"}`)).WithContext(bob)
+	bobCrossRec := httptest.NewRecorder()
+	h.AutomationRun.ServeRunnerHTTP(bobCrossRec, bobCrossReq)
+	if bobCrossRec.Code != http.StatusNoContent {
+		t.Fatalf("cross-account daemon_id label transplant status = %d body=%s, want 204", bobCrossRec.Code, bobCrossRec.Body.String())
+	}
+
+	// 5. Account admin alice legitimately claims the linux job via metadata.os.
+	aliceOSReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg","metadata":{"os":"linux","arch":"amd64"}}`)).WithContext(alice)
+	aliceOSRec := httptest.NewRecorder()
+	h.AutomationRun.ServeRunnerHTTP(aliceOSRec, aliceOSReq)
+	if aliceOSRec.Code != http.StatusOK {
+		t.Fatalf("admin OS claim status = %d body=%s, want 200", aliceOSRec.Code, aliceOSRec.Body.String())
+	}
+}

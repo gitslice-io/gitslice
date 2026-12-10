@@ -261,6 +261,11 @@ func (s *RunnerService) SetRunnerLabels(ctx context.Context, req *corev1.SetDaem
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(daemon.GetAccount()) != "" {
+		if err := authorizeAccount(ctx, s.Auth, subjectID, daemon.GetAccount(), authz.ActionAdmin); err != nil {
+			return nil, err
+		}
+	}
 	updated, err := s.Agents.SetDaemonLabels(ctx, daemon.Id, labels)
 	if err != nil {
 		return nil, grpcError(err)
@@ -315,6 +320,11 @@ func (s *RunnerService) RenameRunner(ctx context.Context, req *corev1.RenameDaem
 	daemon, mine, err := s.manageableDaemon(ctx, subjectID, daemonID)
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(daemon.GetAccount()) != "" {
+		if err := authorizeAccount(ctx, s.Auth, subjectID, daemon.GetAccount(), authz.ActionAdmin); err != nil {
+			return nil, err
+		}
 	}
 	renamed, err := s.Agents.RenameDaemon(ctx, daemon.Id, name)
 	switch {

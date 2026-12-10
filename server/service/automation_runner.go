@@ -78,6 +78,7 @@ type runnerCallerIdentity struct {
 	username         string
 	verifiedDaemonID string
 	isAdmin          bool
+	hasAccountAccess bool
 	labels           map[string]bool
 	trustedLabels    map[string]bool
 	groupCache       map[string]bool
@@ -97,6 +98,14 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 			}
 		}
 	}
+	labels := map[string]bool{}
+	addDeclared := func(values ...string) {
+		for _, raw := range values {
+			if l := strings.ToLower(strings.TrimSpace(raw)); l != "" {
+				labels[l] = true
+			}
+		}
+	}
 	if daemonID := strings.TrimSpace(req.DaemonID); daemonID != "" {
 		if s.Agents == nil {
 			return nil, errors.New("agent daemon lookup is not configured")
@@ -106,9 +115,13 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 			return nil, merr
 		}
 		verifiedDaemonID = strings.ToLower(daemonID)
-		addTrusted(daemon.GetLabels()...)
+		// Only honor server-managed labels from a daemon belonging to this
+		// account (never transplant labels from a personal or foreign daemon).
+		if strings.EqualFold(strings.TrimSpace(daemon.GetAccount()), account) {
+			addTrusted(daemon.GetLabels()...)
+		}
 		if meta := daemon.GetMetadata(); meta != nil {
-			addTrusted(meta.GetOs(), meta.GetArch())
+			addDeclared(meta.GetOs(), meta.GetArch())
 		}
 	} else if s.Agents != nil {
 		// Load server-managed labels from the standalone runner's daemon record(s)
@@ -124,23 +137,16 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 				}
 				addTrusted(d.GetLabels()...)
 				if meta := d.GetMetadata(); meta != nil {
-					addTrusted(meta.GetOs(), meta.GetArch())
+					addDeclared(meta.GetOs(), meta.GetArch())
 				}
 			}
 		}
 	}
 	if req.Metadata != nil {
-		addTrusted(req.Metadata.OS, req.Metadata.Arch)
+		addDeclared(req.Metadata.OS, req.Metadata.Arch)
 	}
-	labels := map[string]bool{}
-	if l := strings.ToLower(strings.TrimSpace(req.Label)); l != "" {
-		labels[l] = true
-	}
-	for _, raw := range req.Labels {
-		if l := strings.ToLower(strings.TrimSpace(raw)); l != "" {
-			labels[l] = true
-		}
-	}
+	addDeclared(req.Label)
+	addDeclared(req.Labels...)
 	username := strings.ToLower(strings.TrimSpace(newSubjectDirectory(s.Auth).bestEffortUsername(ctx, subjectID)))
 	return &runnerCallerIdentity{
 		subjectID:        strings.ToLower(strings.TrimSpace(subjectID)),
@@ -196,6 +202,9 @@ func (s *AutomationRunService) matchesRunsOn(ctx context.Context, caller *runner
 				return true
 			}
 		case automations.RunsOnKindLabel:
+			if !caller.hasAccountAccess {
+				continue
+			}
 			if caller.username != "" && caller.username == canonical {
 				return true
 			}
@@ -269,6 +278,7 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 			}
 		}
 	}
+	caller.hasAccountAccess = hasAccountAccess
 
 	candidates, err := s.Automations.ListQueuedRunnerRuns(r.Context(), account, "", 50)
 	if err != nil {
@@ -401,7 +411,7 @@ func (m *runnerClaimMetadata) toProto(extraLabel string, extraLabels []string) *
 // Unified `gs runner start --account` daemons pass daemon_id and already
 // register over gRPC Connect/StandbyPoll, so they are skipped here.
 func (s *AutomationRunService) recordStandaloneRunnerPresence(ctx context.Context, subjectID string, caller *runnerCallerIdentity, account string, req runnerClaimRequest) {
-	if s.Agents == nil || caller == nil || caller.verifiedDaemonID != "" {
+	if s.Agents == nil || caller == nil || !caller.isAdmin || caller.verifiedDaemonID != "" {
 		return
 	}
 	name := strings.TrimSpace(req.Name)
