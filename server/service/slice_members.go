@@ -154,11 +154,13 @@ func (s *SliceService) RemoveSliceMember(ctx context.Context, req *corev1.Remove
 		}
 	}
 	// Members leave on their own; removing someone else takes the slice's
-	// admins.
+	// admins. Read-only API keys cannot remove membership.
 	if memberID != subjectID {
 		if err := authorize(ctx, s.Auth, subjectID, slice, authz.ActionManageMembers); err != nil {
 			return nil, err
 		}
+	} else if p, ok := activeAPIKeyPrincipal(ctx, subjectID); ok && p.HasKeyGrant() && p.MaxRole == "reader" {
+		return nil, status.Error(codes.PermissionDenied, "reader API keys cannot remove slice membership")
 	}
 	if err := s.Slices.RemoveMember(ctx, slice.Id, memberID); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {

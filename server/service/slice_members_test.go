@@ -190,3 +190,35 @@ func TestSliceAdminsManageMembersButNotTheSlice(t *testing.T) {
 	_, err = h.Slice.ResolveSlice(bob, &corev1.ResolveSliceRequest{Ref: paymentRef})
 	wantCode(t, err, codes.PermissionDenied, "bob after removal")
 }
+
+func TestReaderAPIKeyCannotRemoveSelfFromSlice(t *testing.T) {
+	_, h := newSliceMemberHandlers(t)
+	alice := subjectCtx("user_alice")
+	if _, err := h.Slice.SetSliceMember(alice, &corev1.SetSliceMemberRequest{Slice: paymentRef, Username: "bob", Role: "writer"}); err != nil {
+		t.Fatal(err)
+	}
+	readerBob := authctx.WithPrincipal(context.Background(), authctx.Principal{
+		SubjectID: "user_bob",
+		KeyID:     "key_bob_reader",
+		MaxRole:   "reader",
+	})
+	_, err := h.Slice.RemoveSliceMember(readerBob, &corev1.RemoveSliceMemberRequest{Slice: paymentRef})
+	wantCode(t, err, codes.PermissionDenied, "reader API key self-removal")
+	_, err = h.Slice.RemoveSliceMember(readerBob, &corev1.RemoveSliceMemberRequest{Slice: paymentRef, Username: "bob"})
+	wantCode(t, err, codes.PermissionDenied, "reader API key explicit self-removal")
+
+	// Bob remains a member after the denied reader-key calls.
+	members, err := h.Slice.ListSliceMembers(alice, &corev1.ListSliceMembersRequest{Slice: paymentRef})
+	if err != nil || len(members.Members) != 1 || members.Members[0].Username != "bob" {
+		t.Fatalf("members after denied reader-key self-removal = %+v, err=%v", members, err)
+	}
+
+	writerBob := authctx.WithPrincipal(context.Background(), authctx.Principal{
+		SubjectID: "user_bob",
+		KeyID:     "key_bob_writer",
+		MaxRole:   "writer",
+	})
+	if _, err := h.Slice.RemoveSliceMember(writerBob, &corev1.RemoveSliceMemberRequest{Slice: paymentRef}); err != nil {
+		t.Fatalf("writer API key self-removal: %v", err)
+	}
+}

@@ -10,8 +10,10 @@ const RedactedPlaceholder = "[REDACTED]"
 var commonSecretPatterns = []*regexp.Regexp{
 	// PEM private key blocks.
 	regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`),
-	// Gitslice API keys.
-	regexp.MustCompile(`\bgsk_[A-Za-z0-9_-]{16,}\b`),
+	// Gitslice API keys, session tokens, agent invites, run tokens, and edge read tokens.
+	regexp.MustCompile(`\b(?:gsk|clitok|websess|gsi)_[A-Za-z0-9_-]{16,}\b`),
+	regexp.MustCompile(`\b(?:gsar|gstr)_[A-Za-z0-9._-]{15,}[A-Za-z0-9_-]\b`),
+	regexp.MustCompile(`\bgse1\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}\b`),
 	// Anthropic & OpenAI API keys.
 	regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{16,}\b`),
 	regexp.MustCompile(`\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b`),
