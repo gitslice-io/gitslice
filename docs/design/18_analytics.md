@@ -103,10 +103,11 @@ type Client interface {
   never competes with initial page render or script loading.
 - A `PostHogProvider` mounted in `web/src/routes/root.tsx`, keyed off
   `import.meta.env.VITE_POSTHOG_KEY` / `VITE_POSTHOG_HOST`.
-- **Manual pageviews + automatic pageleave:** `capture_pageview` is disabled
-  because TanStack Router navigation fires `$pageview` explicitly, while
-  `capture_pageleave: true` is kept enabled so PostHog records `$pageleave` on
-  unload/visibility change for accurate bounce rate and session duration.
+- **Manual pageviews, automatic pageleave & exception capture:**
+  `capture_pageview` is disabled because TanStack Router navigation fires
+  `$pageview` explicitly, while `capture_pageleave: true` and
+  `capture_exceptions: true` stay enabled so PostHog records `$pageleave` on
+  unload/visibility change and uncaught client exceptions automatically.
 - **UI-intent events only** via `posthog.capture(...)`. Domain events
   (submit/merge/create) are NOT captured here — the server owns them.
 
@@ -116,6 +117,9 @@ type Client interface {
 |---|---|---|
 | `$pageview` | web | route path |
 | `slice_viewed` | web | slice id |
+| `install_cmd_copied` | web | `source` |
+| `doc_cta_clicked` | web | `source`, `target` |
+| `mobile_cta_clicked` | web | `source`, `target` |
 | `slice_created` | **server** | slice id |
 | `changeset_submitted` | **server** | changeset id |
 | `patchset_pushed` | **server** | changeset id, patchset id |
@@ -126,7 +130,7 @@ type Client interface {
 | `auth_login` | **server** _(deferred)_ | method |
 
 Names and prop keys are declared once in Go (`server/internal/analytics/events.go`)
-and mirrored in `web/src/analytics/events.ts`.
+and mirrored (plus web-only UI CTA events) in `web/src/analytics/events.ts`.
 
 **Implementation notes (v1 as shipped):**
 

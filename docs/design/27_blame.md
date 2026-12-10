@@ -114,6 +114,12 @@ several latency cliffs that the walker avoids:
 - **The floor.** A repeat blame cost 0.7-0.9 s of about 15 sequential queries.
   The head and the history filters are now read together, and the three lookups
   that decorate commits (Git import, changeset, author names) run together.
+- **Concurrency bounds & deduplication.** Cold blame walks acquire a slot from a
+  server-wide 8-slot semaphore (`globalBlameWalkConcurrency = 8` in
+  `server/internal/blame/engine.go`) only after a fast-path snapshot cache miss,
+  respecting caller context cancellation. Concurrent identical `BlameFile`
+  requests coalesce through `RepositoryService.blameFlight` (`singleflight.Group`
+  in `server/service/blame.go`) so thundering herds compute the walk once.
 
 A blame logs one `blame` line with the time of each stage and what it did
 (`entry_lookups`, `blob_reads`, `move_candidates`, `index_steps`, `tree_steps`,
