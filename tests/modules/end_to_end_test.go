@@ -34,38 +34,35 @@ func (r *vfsRemote) Head(ctx context.Context, view client.ViewRef) (string, erro
 
 func (r *vfsRemote) ListManifest(ctx context.Context, view client.ViewRef, commitID string) (*lazyfs.Manifest, error) {
 	var files []lazyfs.BaseEntry
+	var snap *vfs.Snapshot
 	if len(view.Prefixes) > 0 {
 		v, err := r.fs.View(view.Prefixes...)
 		if err != nil {
 			return nil, err
 		}
-		listed, err := v.ListFiles(ctx, commitID)
+		snap, err = v.At(ctx, commitID)
 		if err != nil {
 			return nil, err
-		}
-		for _, f := range listed {
-			files = append(files, lazyfs.BaseEntry{
-				Path:        f.Path,
-				Kind:        lazyfs.KindFile,
-				Mode:        f.Mode,
-				Size:        f.Size,
-				ContentHash: f.ContentHash,
-			})
 		}
 	} else {
-		listed, err := r.fs.ListFiles(ctx, commitID, "/")
+		var err error
+		snap, err = r.fs.At(ctx, commitID)
 		if err != nil {
 			return nil, err
 		}
-		for _, f := range listed {
-			files = append(files, lazyfs.BaseEntry{
-				Path:        f.Path,
-				Kind:        lazyfs.KindFile,
-				Mode:        f.Mode,
-				Size:        f.Size,
-				ContentHash: f.ContentHash,
-			})
-		}
+	}
+	listed, err := snap.ListFiles(ctx, "/")
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range listed {
+		files = append(files, lazyfs.BaseEntry{
+			Path:        f.Path,
+			Kind:        lazyfs.KindFile,
+			Mode:        f.Mode,
+			Size:        f.Size,
+			ContentHash: f.ContentHash,
+		})
 	}
 	return lazyfs.NewManifest(commitID, files)
 }

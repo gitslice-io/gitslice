@@ -223,7 +223,7 @@ func (s *RepositoryStore) ListTreeAtTree(ctx context.Context, rootTreeID, p stri
 	if s.vfs == nil {
 		return nil, fmt.Errorf("tree store is not configured")
 	}
-	entries, err := s.vfs.ListTreeAtTree(ctx, rootTreeID, p)
+	entries, err := s.vfs.AtTree(rootTreeID).ListTree(ctx, p)
 	if err != nil {
 		return nil, mapVFSError(err, p)
 	}
@@ -238,7 +238,7 @@ func (s *RepositoryStore) WalkTreeAtTree(ctx context.Context, rootTreeID, prefix
 	if s.vfs == nil {
 		return fmt.Errorf("tree store is not configured")
 	}
-	err := s.vfs.WalkTreeAtTree(ctx, rootTreeID, prefix, afterPath, func(entry treestore.TreeEntry) (bool, error) {
+	err := s.vfs.AtTree(rootTreeID).WalkTree(ctx, prefix, afterPath, func(entry treestore.TreeEntry) (bool, error) {
 		return visit(treeEntryFromTree(entry))
 	})
 	return mapVFSError(err, prefix)
@@ -248,7 +248,7 @@ func (s *RepositoryStore) ReadSubtreeAtTree(ctx context.Context, rootTreeID, p s
 	if s.vfs == nil {
 		return nil, fmt.Errorf("tree store is not configured")
 	}
-	res, err := s.vfs.ReadSubtreeAtTree(ctx, rootTreeID, p, vfs.SubtreeOptions{
+	res, err := s.vfs.AtTree(rootTreeID).ReadSubtree(ctx, p, vfs.SubtreeOptions{
 		MaxDepth:       opts.MaxDepth,
 		MaxNodes:       opts.MaxNodes,
 		MaxEntries:     opts.MaxEntries,
@@ -281,19 +281,21 @@ func (s *RepositoryStore) DiffTreeAtTree(ctx context.Context, oldRootTreeID, new
 	if s.vfs == nil {
 		return nil, nil, fmt.Errorf("tree store is not configured")
 	}
-	if oldRootTreeID == newRootTreeID {
+	oldRoot := s.vfs.AtTree(oldRootTreeID).RootTreeID()
+	newRoot := s.vfs.AtTree(newRootTreeID).RootTreeID()
+	if oldRoot == newRoot {
 		return nil, nil, nil
 	}
-	changed, removed, ok, err := s.vfs.DiffAtTree(ctx, oldRootTreeID, newRootTreeID, p)
+	changed, removed, ok, err := s.vfs.Trees().DiffTree(ctx, oldRoot, newRoot, p)
 	if err != nil {
 		return nil, nil, mapVFSError(err, p)
 	}
 	if !ok {
-		prev, err := s.ListTreeAtTree(ctx, oldRootTreeID, p)
+		prev, err := s.ListTreeAtTree(ctx, oldRoot, p)
 		if err != nil {
 			return nil, nil, err
 		}
-		next, err := s.ListTreeAtTree(ctx, newRootTreeID, p)
+		next, err := s.ListTreeAtTree(ctx, newRoot, p)
 		if err != nil {
 			return nil, nil, err
 		}

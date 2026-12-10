@@ -26,15 +26,17 @@ Ref -> Commit -> RootTree -> TreeEntries -> Blobs
 Everything except mutable `refs` (and operational/workflow rows) is immutable.
 
 - **Versioned File System layer (`vfs/`, `server/postgres/vfs_store.go`)**:
-  `gitslice.io/gitslice/vfs` defines the database-agnostic `MetaStore` and
-  transactional `TxStore`/`MetaTx` contracts plus `FS` (`io/fs.FS` snapshots,
-  tree/subtree/walk reads, `Mkdir`/file edits, and `MergeFile`).
-  `server/postgres.RepositoryStore` implements `vfs.MetaStore` and
-  `vfs.TxStore` over `*sql.Tx` (`FOR NO KEY UPDATE` ref locking + commit/ref
-  writes + caller `BeforeCommitTx`/`OnCommitTx` hooks for `path_heads`,
-  `commit_changed_paths`, entity updates, and `outbox` rows in the same SQL
-  transaction), routing tree reads (`tree_reads.go`, `repository_store.go`) and
-  direct atomic directory/file commits (`repository_dirs.go`) through `vfs.FS`.
+  `gitslice.io/gitslice/vfs` defines the database-agnostic transactional
+  `MetaStore`/`MetaTx` contract (with optional `HistoryIndex` and
+  `BatchObjectStore` extensions) plus `FS`, immutable `Snapshot`
+  (`At`/`AtTree`/`IOFS`, bounded tree/subtree/walk reads, `DiffTo` via
+  `treestore.DiffPairs`), path-scoped `View`, atomic `Commit`, and `MergeFile`.
+  `server/postgres.RepositoryStore` implements `vfs.MetaStore` over `*sql.Tx`
+  (`FOR NO KEY UPDATE` ref locking + commit/ref writes + caller
+  `BeforeCommitTx`/`OnCommitTx` hooks for `path_heads`, `commit_changed_paths`,
+  entity updates, and `outbox` rows in the same SQL transaction), routing tree
+  reads (`tree_reads.go`, `repository_store.go`) and direct atomic
+  directory/file commits (`repository_dirs.go`) through `vfs.FS`.
 - **Metadata & operational indexes**: **PostgreSQL 16** (production) or
   **MySQL 8 / TiDB** (self-hosted dual-dialect support via `server/internal/sqldb/`)
   implemented in `server/postgres/` with mirrored migrations in

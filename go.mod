@@ -12,10 +12,10 @@ require (
 	gitslice.io/gitslice/cli v0.1.0
 	gitslice.io/gitslice/client v0.2.0
 	gitslice.io/gitslice/contracts v0.1.0
-	gitslice.io/gitslice/core v0.2.0
+	gitslice.io/gitslice/core v0.2.1
 	gitslice.io/gitslice/proto v0.1.0
 	gitslice.io/gitslice/server v0.1.0
-	gitslice.io/gitslice/vfs v0.2.1
+	gitslice.io/gitslice/vfs v0.3.0
 	google.golang.org/grpc v1.67.1
 	google.golang.org/protobuf v1.34.2
 	gopkg.in/yaml.v3 v3.0.1

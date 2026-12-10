@@ -19,9 +19,9 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/yuin/goldmark v1.8.6
 	gitslice.io/gitslice/contracts v0.1.0
-	gitslice.io/gitslice/core v0.2.0
+	gitslice.io/gitslice/core v0.2.1
 	gitslice.io/gitslice/proto v0.1.0
-	gitslice.io/gitslice/vfs v0.2.1
+	gitslice.io/gitslice/vfs v0.3.0
 	golang.org/x/image v0.25.0
 	golang.org/x/net v0.28.0
 	golang.org/x/sync v0.12.0

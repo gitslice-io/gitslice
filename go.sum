@@ -124,10 +124,10 @@ gitslice.io/gitslice/client/fusefs v0.2.0 h1:c2DjeXu3dkOVVS1EuHIkK3O9pRqoS6nWA24
 gitslice.io/gitslice/client/fusefs v0.2.0/go.mod h1:GkiYGFwdTvxryLWv+Ph5tzH1ond8uJxLUzGwIIAO1eI=
 gitslice.io/gitslice/client/nfsfs v0.2.0 h1:KaVgQRfiIadaSpe8sC5dPk6i1mYvdrshgYa289FnZWg=
 gitslice.io/gitslice/client/nfsfs v0.2.0/go.mod h1:q7Cs4LAkVdcv3tlptcYMQlzaIHbtoZicsUb4Udk5C9E=
-gitslice.io/gitslice/core v0.2.0 h1:f2uhqpYOFeWnMmMwHWgDsP4M2zPSVIJeNEnw9W7WKGI=
-gitslice.io/gitslice/core v0.2.0/go.mod h1:zJR1V0dFo5K0abSkDKj9Uilb+Yz5PXByb00awn346QA=
-gitslice.io/gitslice/vfs v0.2.1 h1:iZAa2Oxa/dVQcy6EmjcxAb3LYyXw6K/DR/iKEBlCozQ=
-gitslice.io/gitslice/vfs v0.2.1/go.mod h1:VttW4KWxhHPtg1/nvk89+f4LH56p22Bhm0lhfZMHgr0=
+gitslice.io/gitslice/core v0.2.1 h1:ujCsglK/ahrkGPko+Zte8HKw9pZQ/jGvsJrhx/uJJq8=
+gitslice.io/gitslice/core v0.2.1/go.mod h1:zJR1V0dFo5K0abSkDKj9Uilb+Yz5PXByb00awn346QA=
+gitslice.io/gitslice/vfs v0.3.0 h1:rV0DGnsrPYTGN3hj+U7WP+zrZs1sqWIH5eHsfd7S8Ng=
+gitslice.io/gitslice/vfs v0.3.0/go.mod h1:lt98IA7L4MMGANZfTp9vvpiuL5+1wODK3ORzUwF/8j4=
 go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=
 golang.org/x/crypto v0.27.0 h1:GXm2NjJrPaiv/h1tb2UH8QfgC/hOf/+z0p6PT8o1w7A=
 golang.org/x/crypto v0.27.0/go.mod h1:1Xngt8kV6Dvbssa53Ziq6Eqn0HqbZi5Z6R0ZpwQzt70=

@@ -40,26 +40,14 @@ func (s *RepositoryStore) setTreeStore(trees *treestore.Store) {
 	}
 }
 
-// sqlVFSMetaStore implements vfs.MetaStore and vfs.TxStore on PostgreSQL /
-// MySQL / TiDB via *RepositoryStore.
+// sqlVFSMetaStore implements vfs.MetaStore on PostgreSQL / MySQL / TiDB via
+// *RepositoryStore.
 type sqlVFSMetaStore struct {
 	repo *RepositoryStore
 }
 
 func (m *sqlVFSMetaStore) GetRef(ctx context.Context, name string) (vfs.Ref, error) {
 	return getVFSRefFrom(ctx, m.repo.db, name, "")
-}
-
-func (m *sqlVFSMetaStore) CompareAndSwapRef(ctx context.Context, name, expectedCommitID string, next vfs.Ref) error {
-	return m.WithTx(ctx, func(txCtx context.Context, tx vfs.MetaTx) error {
-		return tx.CompareAndSwapRef(txCtx, name, expectedCommitID, next)
-	})
-}
-
-func (m *sqlVFSMetaStore) PutCommit(ctx context.Context, commit vfs.Commit, changes []vfs.FileChange) error {
-	return m.WithTx(ctx, func(txCtx context.Context, tx vfs.MetaTx) error {
-		return tx.PutCommit(txCtx, commit, changes)
-	})
 }
 
 func (m *sqlVFSMetaStore) GetCommit(ctx context.Context, id string) (vfs.Commit, error) {
@@ -261,7 +249,7 @@ func mapVFSError(err error, p string) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, vfs.ErrNotFound) {
+	if errors.Is(err, vfs.ErrNotFound) || errors.Is(err, treestore.ErrNotFound) {
 		return ErrNotFound
 	}
 	if errors.Is(err, vfs.ErrNotDirectory) {
@@ -281,6 +269,5 @@ func mapVFSError(err error, p string) error {
 
 var (
 	_ vfs.MetaStore = (*sqlVFSMetaStore)(nil)
-	_ vfs.TxStore   = (*sqlVFSMetaStore)(nil)
 	_ vfs.MetaTx    = (*sqlVFSMetaTx)(nil)
 )

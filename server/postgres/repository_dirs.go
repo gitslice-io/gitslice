@@ -91,9 +91,10 @@ func (s *RepositoryStore) EnsureDirectoriesOnRef(ctx context.Context, targetRef,
 		if err != nil {
 			return nil, err
 		}
+		initialSnap := s.vfs.AtTree(initialRootTreeID)
 		hasMissing := false
 		for _, p := range candidates {
-			entry, getErr := s.vfs.StatAtTree(ctx, initialRootTreeID, p)
+			entry, getErr := initialSnap.Stat(ctx, p)
 			if errors.Is(getErr, vfs.ErrNotFound) {
 				hasMissing = true
 				continue
@@ -169,8 +170,9 @@ func (s *RepositoryStore) EnsureDirectoriesOnRef(ctx context.Context, targetRef,
 			targets := pathHeadRefreshTargetsForEdits(fileEdits)
 			heads := make([]PathHead, 0, len(targets))
 			checkPaths := make([]string, 0, len(targets))
+			newSnap := s.vfs.AtTree(newRootTreeID)
 			for _, target := range targets {
-				entry, getErr := s.vfs.StatAtTree(txCtx, newRootTreeID, target.Path)
+				entry, getErr := newSnap.Stat(txCtx, target.Path)
 				if getErr != nil {
 					return mapVFSError(getErr, target.Path)
 				}
@@ -416,8 +418,9 @@ func (s *RepositoryStore) CommitEditsOnRef(ctx context.Context, targetRef, subje
 				refreshPaths = append(refreshPaths, fe.Path)
 			}
 			heads := make([]PathHead, 0, len(refreshPaths))
+			newSnap := s.vfs.AtTree(newRootTreeID)
 			for _, targetPath := range refreshPaths {
-				entry, getErr := s.vfs.StatAtTree(txCtx, newRootTreeID, targetPath)
+				entry, getErr := newSnap.Stat(txCtx, targetPath)
 				if errors.Is(getErr, vfs.ErrNotFound) {
 					heads = append(heads, PathHead{
 						Path:             targetPath,

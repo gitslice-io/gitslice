@@ -13,7 +13,7 @@ require (
 	gitslice.io/gitslice/client/fusefs v0.2.0
 	gitslice.io/gitslice/client/nfsfs v0.2.0
 	gitslice.io/gitslice/contracts v0.1.0
-	gitslice.io/gitslice/core v0.2.0
+	gitslice.io/gitslice/core v0.2.1
 	gitslice.io/gitslice/proto v0.1.0
 	golang.org/x/net v0.28.0
 	golang.org/x/sync v0.12.0

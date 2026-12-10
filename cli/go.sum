@@ -45,8 +45,8 @@ gitslice.io/gitslice/client/fusefs v0.2.0 h1:c2DjeXu3dkOVVS1EuHIkK3O9pRqoS6nWA24
 gitslice.io/gitslice/client/fusefs v0.2.0/go.mod h1:GkiYGFwdTvxryLWv+Ph5tzH1ond8uJxLUzGwIIAO1eI=
 gitslice.io/gitslice/client/nfsfs v0.2.0 h1:KaVgQRfiIadaSpe8sC5dPk6i1mYvdrshgYa289FnZWg=
 gitslice.io/gitslice/client/nfsfs v0.2.0/go.mod h1:q7Cs4LAkVdcv3tlptcYMQlzaIHbtoZicsUb4Udk5C9E=
-gitslice.io/gitslice/core v0.2.0 h1:f2uhqpYOFeWnMmMwHWgDsP4M2zPSVIJeNEnw9W7WKGI=
-gitslice.io/gitslice/core v0.2.0/go.mod h1:zJR1V0dFo5K0abSkDKj9Uilb+Yz5PXByb00awn346QA=
+gitslice.io/gitslice/core v0.2.1 h1:ujCsglK/ahrkGPko+Zte8HKw9pZQ/jGvsJrhx/uJJq8=
+gitslice.io/gitslice/core v0.2.1/go.mod h1:zJR1V0dFo5K0abSkDKj9Uilb+Yz5PXByb00awn346QA=
 go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=
 golang.org/x/net v0.28.0 h1:a9JDOJc5GMUJ0+UDqmLT86WiEy7iWyIhz8gz8E4e5hE=
 golang.org/x/net v0.28.0/go.mod h1:yqtgsTWOOnlGLG9GFRrK3++bGOUEkNBoHZc8MEDWPNg=

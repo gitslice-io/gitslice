@@ -132,13 +132,14 @@ self-hosted packaging (`deploy/`).
 ### 2.3 Storage And Caching
 
 - **Versioned File System engine (`vfs/`, `vfs/blame/`)**: provides the shared
-  versioned FS abstraction (`io/fs.FS` snapshots, bounded tree/subtree reads,
-  transactional multi-file/multi-directory commits via `MetaStore`/`TxStore`,
-  pluggable 3-way merge via `vfs.MergeFile`, and paged/indexed blame via
-  `vfs/blame.Walker`). `server/postgres/` implements `vfs.MetaStore` and
-  `vfs.TxStore` over SQL so `gitslice-server` runs tree reads, direct
-  multi-path commits, restack/submit 3-way merges, and line-level blame on
-  `vfs`, while `client/` and `cli/` remain independent of `vfs`.
+  versioned FS abstraction (immutable `Snapshot` + `io/fs.FS` views, bounded
+  tree/subtree reads and `DiffTo`, transactional multi-file/multi-directory
+  commits via `MetaStore`/`MetaTx`, pluggable 3-way merge via `vfs.MergeFile`,
+  and backwards early-terminating blame via `vfs/blame.Engine`).
+  `server/postgres/` implements `vfs.MetaStore` over SQL so `gitslice-server`
+  runs tree reads, direct multi-path commits, restack/submit 3-way merges, and
+  line-level blame on `vfs`, while `client/` and `cli/` remain independent of
+  `vfs`.
 - **Relational metadata (`server/postgres/`, `server/internal/sqldb/`)**: PostgreSQL
   16 in production (and MySQL 8 / TiDB for self-hosting) is the source of truth
   for refs, commits, slice definitions, changesets, patchsets, path heads,

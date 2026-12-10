@@ -32,7 +32,7 @@
 // Reusable, dependency-isolated Go modules published from this repository:
 //
 //   - [gitslice.io/gitslice/core]: content-addressed object IDs, object stores, Merkle trees, paths, and diff/merge utilities.
-//   - [gitslice.io/gitslice/vfs]: Versioned File System engine (`io/fs.FS` snapshots, transactional `MetaStore`/`TxStore`, pluggable 3-way merge, views, history, and blame) used by `gitslice-server` and embeddable with `vfs/memory`.
+//   - [gitslice.io/gitslice/vfs]: Versioned File System engine (immutable `Snapshot`/`io/fs.FS` views, transactional `MetaStore`, pluggable 3-way merge, views, history, and blame) used by `gitslice-server` and embeddable with `vfs/memory`.
 //   - [gitslice.io/gitslice/client]: transport-agnostic blob cache, fetcher, lazyfs, and materialized workspace engine.
 //   - [gitslice.io/gitslice/client/fusefs]: FUSE mount adapter for lazyfs workspaces (Linux and macOS).
 //   - [gitslice.io/gitslice/client/nfsfs]: kext-less pure-Go loopback NFSv3 mount adapter for lazyfs workspaces.

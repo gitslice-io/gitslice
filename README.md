@@ -218,7 +218,7 @@ Building your own version control system, versioned storage engine, or coding-ag
 | Module | What It Provides |
 | :--- | :--- |
 | **`gitslice.io/gitslice/core`** | Content addressing (`objectid`), path algebra (`paths`), Myers diff & 3-way line merge (`diffutil`), `objectstore` (+ zstd `packed` bundles), and immutable Merkle `treestore` |
-| **`gitslice.io/gitslice/vfs`** | Versioned File System (used by `gitslice-server` via SQL `MetaStore`/`TxStore` and embeddable with `vfs/memory`): `io/fs.FS` snapshots, bounded tree/subtree reads, transactional multi-file/multi-dir commits, pluggable 3-way merge (`MergeFile`), path-scoped `View` slices, move-aware `Log`, and indexed/prefetched `vfs/blame` |
+| **`gitslice.io/gitslice/vfs`** | Versioned File System (used by `gitslice-server` via SQL `MetaStore` and embeddable with `vfs/memory`): immutable `Snapshot`/`io/fs.FS` views, bounded tree/subtree reads, transactional multi-file/multi-dir commits, pluggable 3-way merge (`MergeFile`), path-scoped `View` slices, move-aware `Log`, and backwards early-terminating `vfs/blame` |
 | **`gitslice.io/gitslice/client`** | Transport-agnostic 4-method `Remote` interface, shared local object `cache`, sibling-batched `fetcher`, materialized `workspace` (`Init`/`Status`/`Diff`/`Sync`/`Commit`), and FUSE-free copy-on-write `lazyfs` |
 | **`gitslice.io/gitslice/client/fusefs`** | Optional Linux/macOS FUSE mount adapter over `client/lazyfs` |
 

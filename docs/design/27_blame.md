@@ -24,58 +24,69 @@ reader of a slice that includes it). Binary files are refused, and files over
 
 ## Architecture
 
-The blame engine lives in `gitslice.io/gitslice/vfs/blame` (`vfs/blame/engine.go`,
-`vfs/blame/walk.go`, `vfs/blame/index.go`), providing both the simple embeddable
-`Engine` and the paged, history-indexed, concurrent-prefetched, move-aware
-`Walker` (`Carry`, `CarryOwners`, `PrioritizeMoveCandidates`, `Trace`).
+The blame engine lives in `gitslice.io/gitslice/vfs/blame` (`vfs/blame/blame.go`),
+providing a single backwards, early-terminating `Engine` with zero-allocation
+byte-line hashing (`hash/maphash` + `diffutil.MatchHashes`), RLE snapshot reuse
+(`Range`, `CompressRanges`, `ExpandRanges`), bounded concurrent blob prefetching,
+move detection (`MovedFrom`, `PrioritizeMoveCandidates`), `CanReadPath` redaction,
+and `Trace` instrumentation.
 `server/internal/blame` (`engine.go`, `warmer.go`) is a thin server adapter
-bridging `storage.RepositoryStore` and `storage.BlameStore` to
-`vfs/blame.Walker`, plus the lease-coordinated background `Warmer`.
+bridging `storage.RepositoryStore` (including history-index step planning) and
+`storage.BlameStore` (converting RLE `[]Range` snapshots to/from persisted flat
+owner slices with zero schema migration) to `vfs/blame.Engine`, plus the
+lease-coordinated background `Warmer`.
 
 ## How it is computed
 
-A file's blame at the commit that last changed it is its parent version's
-blame carried through one diff: lines the diff matches keep their owner, the
-rest belong to the commit. Blames are stored as **snapshots** (`blame_snapshots`
-holds lightweight commit/path metadata in SQL while offloading the gzipped JSON
-payload of the version's content hash and line-owner runs to `ObjectStore` via
-`object_key`), so a blame only walks back as far as the newest version with a
-snapshot. It is derived data, as Scion calls it: computed on demand, stored,
-and safe to delete.
+Blame tracks each line of the HEAD file backwards through history: matched lines
+continue walking to the parent version while unmatched lines are immediately
+attributed to the current commit, and the walk stops as soon as every HEAD line
+is resolved or a readable snapshot is hit. Blames are stored as **snapshots**
+(`blame_snapshots` holds lightweight commit/path metadata in SQL while
+offloading the gzipped JSON payload of the version's content hash and line-owner
+runs to `ObjectStore` via `object_key`), so a blame only walks back as far as
+the newest version with a snapshot. It is derived data, as Scion calls it:
+computed on demand, stored, and safe to delete.
 
-1. Read the head's file entry (no content yet).
-2. List the file's history newest first, the same commits `gs log -- <path>`
-   lists (following moves through file identity). History is indexed shortly
-   after a commit lands, so when the head's file is not the version the newest
-   listed commit left, walk the main line back from the head for the commits
-   that changed the file and are not listed yet (at most 100 steps).
-3. Walk back commit by commit, reading the file in the commits' parents up to
-   16 at a time ahead of the walk (not past a commit with a snapshot, where
-   the walk likely stops; a move restarts the reads ahead for the old path).
-   Stop at a commit with a snapshot of exactly
-   the version being tracked (same content hash), or at the commit that
-   created the file (no file in its parent). Otherwise read the file in the
-   commit's first parent; if it is not at the same path, the commit moved it,
-   and among the commit's changed paths the one that had a file in the parent
-   and none after, sharing the most lines, is where it came from.
-4. Carry the blame forward from that snapshot (or from the creation, which
-   owns every line) through each newer version: match the two versions line by
-   line (`diffutil.MatchLines`: Myers' algorithm after trimming the common
-   prefix and suffix, bounded at 4000 edits per step, beyond which a region
-   counts as rewritten). Matched lines keep their owner; the rest are the
-   newer commit's.
-5. Store the result as the snapshot of the newest version, unless history
-   listing had not caught up with the head.
+1. Read the head's file entry (no content yet) and check for an O(1) warm
+   snapshot hit at HEAD or at the newest indexed commit touching the file.
+2. List the file's history newest first in pages, the same commits
+   `gs log -- <path>` lists (following moves through file identity). History is
+   indexed shortly after a commit lands, so when the head's file is not the
+   version the newest listed commit left, walk the main line back from the head
+   for the commits that changed the file and are not listed yet (at most 100
+   steps).
+3. Walk backwards commit by commit with only two file blobs in memory at a time,
+   prefetching upcoming parent blobs up to 8 at a time ahead of the walk (not
+   past a commit with a snapshot or file creation). Hash lines directly from raw
+   `[]byte` into `[]uint64` (zero `[]byte -> string` allocation) and match
+   parent vs. current lines via `diffutil.MatchHashes` (Myers' algorithm after
+   trimming common prefix/suffix, with an O(N) disjoint-rewrite fast path,
+   bounded at 4096 edits per step, and exact byte verification on matched
+   hashes).
+   - Lines that do not match the parent version are credited to the current
+     commit immediately and removed from the unresolved count.
+   - **Early termination:** stop immediately when `unresolved == 0`, when a
+     readable snapshot matches the current version's content hash and line count
+     (filling only still-unresolved HEAD lines from the snapshot), or at file
+     creation (no file in parent and no readable move source).
+   - When a file is absent in the commit's first parent, check the commit's
+     changed paths (capped and prioritized via `PrioritizeMoveCandidates`) for a
+     deleted file in the parent sharing the most lines (resolving exact hash
+     moves with zero blob reads), stopping with redaction if the source path is
+     unreadable to the caller.
+4. Store the result as the snapshot of the newest version (skipping snapshots
+   when history listing had not caught up with the head or when a move source
+   was redacted).
 
 The walk stops at 500 commits; what is older is credited to the oldest commit
 read, and `truncated` is set (and kept by snapshots built on it).
 
-Cost: the first blame of a file reads one version per commit back to its
-creation, 16 at a time. After that, a blame of an unchanged file reads no
-file content at all, and a blame after k new changes reads about k versions.
-Tree nodes are kept in the server's object cache (they were not, before:
-the JSON decoder stopped short of the EOF the cache waits for), so the
-directories a path shares with earlier versions are read once. Measured with
+Cost: a warm unchanged file reads no file content at all; a recently rewritten
+file stops as soon as all HEAD lines are attributed (even if the file has
+hundreds of older commits); and a cold deep walk prefetches blobs concurrently
+while keeping only 2 blobs in memory. Tree nodes are kept in the server's object
+cache, so the directories a path shares with earlier versions are read once. Measured with
 30 ms of object-storage latency and a cold cache, on a 3,000-line file with
 60 versions:
 
@@ -114,7 +125,7 @@ an old commit costs one object-storage read per directory level because each
 commit has its own tree nodes. A walk across 30 versions would otherwise need
 two rounds of 16 cold tree traversals.
 
-**Planning from the history index** (`vfs/blame/index.go`). The index
+**Planning from the history index** (`server/internal/blame/engine.go`). The index
 already records, for each commit and file, the content hash the file had after
 it, and where it came from when it moved (`commit_entity_changes`). A step is
 now planned from it when it is certain: the commit has one recorded change at

@@ -53,7 +53,7 @@ func (s *RepositoryStore) getFileFromTree(ctx context.Context, rootTreeID, p str
 	if s.vfs == nil {
 		return nil, fmt.Errorf("tree store is not configured")
 	}
-	entry, err := s.vfs.GetFileAtTree(ctx, rootTreeID, p)
+	entry, err := s.vfs.AtTree(rootTreeID).GetFile(ctx, p)
 	if err != nil {
 		return nil, mapVFSError(err, p)
 	}
@@ -65,7 +65,7 @@ func (s *RepositoryStore) getEntryFromTree(ctx context.Context, rootTreeID, p st
 	if s.vfs == nil {
 		return nil, fmt.Errorf("tree store is not configured")
 	}
-	entry, err := s.vfs.StatAtTree(ctx, rootTreeID, p)
+	entry, err := s.vfs.AtTree(rootTreeID).Stat(ctx, p)
 	if err != nil {
 		return nil, mapVFSError(err, p)
 	}
@@ -77,7 +77,7 @@ func (s *RepositoryStore) listDirectoryFromTree(ctx context.Context, rootTreeID,
 	if s.vfs == nil {
 		return nil, fmt.Errorf("tree store is not configured")
 	}
-	entries, err := s.vfs.ListDirAtTree(ctx, rootTreeID, p)
+	entries, err := s.vfs.AtTree(rootTreeID).ListDir(ctx, p)
 	if err != nil {
 		return nil, mapVFSError(err, p)
 	}
@@ -92,7 +92,7 @@ func (s *RepositoryStore) listFilesFromTree(ctx context.Context, rootTreeID, pre
 	if s.vfs == nil {
 		return nil, fmt.Errorf("tree store is not configured")
 	}
-	files, err := s.vfs.ListFilesAtTree(ctx, rootTreeID, prefix)
+	files, err := s.vfs.AtTree(rootTreeID).ListFiles(ctx, prefix)
 	if err != nil {
 		return nil, mapVFSError(err, prefix)
 	}
