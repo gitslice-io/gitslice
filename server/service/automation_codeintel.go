@@ -209,7 +209,7 @@ func (s *AutomationRunService) ingestRunCodeIntel(
 		return ensureRepositoryPathInSlice(slice, canonicalPath) == nil && pathWithinFolder(canonicalPath, runFolder)
 	}
 
-	return s.CodeIntel.ingestSCIPIndex(
+	return s.CodeIntel.IngestSCIPIndex(
 		ctx,
 		slice,
 		commitID,

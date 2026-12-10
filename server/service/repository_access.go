@@ -5,10 +5,10 @@ import (
 	"errors"
 	"strings"
 
-	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/authz"
+	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -259,13 +259,7 @@ func accountSlugForRepositoryPath(p string) string {
 }
 
 func ensureRepositoryPathInSlice(slice *corev1.Slice, p string) error {
-	if slice == nil || slice.Definition == nil {
-		return status.Error(codes.InvalidArgument, "slice definition is required")
-	}
-	if paths.InAnyPrefix(slice.Definition.IncludedPaths, p) {
-		return nil
-	}
-	return status.Errorf(codes.PermissionDenied, "path %s is outside slice %s/%s", p, slice.Ref.GetAccount(), slice.Ref.GetSlice())
+	return svckit.EnsureRepositoryPathInSlice(slice, p)
 }
 
 const maxPublishedRootTreeCache = 4096

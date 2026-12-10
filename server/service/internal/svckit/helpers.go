@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/storage"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // NormalizeSliceRef validates and normalizes a SliceRef, mapping errors to gRPC status codes.
@@ -57,4 +61,35 @@ func FormatTime(t time.Time) string {
 		return ""
 	}
 	return t.UTC().Format(time.RFC3339)
+}
+
+// EnsureRepositoryPathInSlice verifies that canonical path p lies within the
+// slice's included path prefixes, returning InvalidArgument or PermissionDenied.
+func EnsureRepositoryPathInSlice(slice *corev1.Slice, p string) error {
+	if slice == nil || slice.Definition == nil {
+		return status.Error(codes.InvalidArgument, "slice definition is required")
+	}
+	if paths.InAnyPrefix(slice.Definition.IncludedPaths, p) {
+		return nil
+	}
+	return status.Errorf(codes.PermissionDenied, "path %s is outside slice %s/%s", p, slice.Ref.GetAccount(), slice.Ref.GetSlice())
+}
+
+// UniqueNonEmptyStrings trims values, drops empty strings, and deduplicates
+// while preserving first-seen order.
+func UniqueNonEmptyStrings(values ...string) []string {
+	out := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, v := range values {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
 }

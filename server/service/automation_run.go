@@ -49,7 +49,7 @@ type AutomationRunService struct {
 	Tree             TreeFiles
 	Engine           *automations.Engine
 	ChangesetService *ChangesetService
-	CodeIntel        *CodeIntelService
+	CodeIntel        CodeIntelIngester
 
 	runnerPresenceMu   sync.Mutex
 	runnerPresenceSeen map[string]time.Time
