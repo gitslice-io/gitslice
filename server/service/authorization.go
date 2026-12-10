@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -52,20 +51,9 @@ func authorizeSliceOwner(ctx context.Context, auth storage.RoleLookupStore, subj
 }
 
 func authorizeSliceOwnerAllowArchived(ctx context.Context, auth storage.RoleLookupStore, subjectID string, slice *corev1.Slice) error {
-	if err := authz.New(auth).AuthorizeAccount(ctx, subjectID, slice.GetRef().GetAccount(), authz.ActionAdmin); err != nil {
-		return authorizeSliceOwnerError(ctx, auth, subjectID, slice, err)
-	}
-	return nil
+	return svckit.AuthorizeSliceOwnerAllowArchived(ctx, auth, subjectID, slice)
 }
 
 func authorizeSliceOwnerError(ctx context.Context, auth storage.RoleLookupStore, subjectID string, slice *corev1.Slice, err error) error {
-	if errors.Is(err, storage.ErrUnauthorized) {
-		// Only disclose the account-level requirement if the caller already has
-		// slice-level access (e.g. a slice admin trying to edit slice settings).
-		if authz.New(auth).AuthorizeAllowArchived(ctx, subjectID, slice, authz.ActionRead) == nil {
-			account := slice.GetRef().GetAccount()
-			return grpcError(fmt.Errorf("%w: requires account admin or owner role on %q (slice-level admin is not sufficient)", storage.ErrUnauthorized, account))
-		}
-	}
-	return grpcError(err)
+	return svckit.AuthorizeSliceOwnerError(ctx, auth, subjectID, slice, err)
 }

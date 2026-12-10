@@ -7,6 +7,7 @@ import (
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
+	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -124,17 +125,9 @@ func sameStringSet(a, b []string) bool {
 }
 
 func normalizeServiceSliceRef(ref *corev1.SliceRef) (*corev1.SliceRef, error) {
-	normalized, err := storage.NormalizeSliceRef(ref)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	return normalized, nil
+	return svckit.NormalizeSliceRef(ref)
 }
 
 func normalizeServiceSlug(value, name string) (string, error) {
-	normalized, err := storage.NormalizeSlug(value, name)
-	if err != nil {
-		return "", grpcError(err)
-	}
-	return normalized, nil
+	return svckit.NormalizeSlug(value, name)
 }

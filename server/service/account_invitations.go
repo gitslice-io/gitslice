@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -326,10 +327,7 @@ func accountProfileProto(profile *storage.AccountProfile) *corev1.AccountProfile
 }
 
 func formatTime(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339)
+	return svckit.FormatTime(t)
 }
 
 func invitationLookupError(err error, account string) error {
