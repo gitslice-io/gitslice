@@ -33,6 +33,9 @@ import (
 )
 
 func main() {
+	if err := server.SetupLogging(); err != nil {
+		slog.Warn("invalid logging configuration; using text logs", "error", err)
+	}
 	cfg := server.ConfigFromEnv()
 	var migrateOnly bool
 	flag.StringVar(&cfg.Network.GRPCAddr, "grpc-addr", cfg.Network.GRPCAddr, "gRPC listen address")
