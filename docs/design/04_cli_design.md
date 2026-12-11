@@ -72,7 +72,8 @@ gs detach <changeset> [-m|--message <title>]
 gs log [-- <path>] [--slice s] [--limit n] [--page-token t] [--follow|--no-follow-moves] [--all] [--full] [--oneline] [--name-only] [--stat] [-p]
 gs show <commit-id-or-prefix|changeset> [--full] [--name-only] [--stat] [-p] [-U n]
 gs blame <path> [--lines start,end] [--slice s]
-gs ci                                              # run workspace checks locally
+gs ci [--stream] [--cpus <n>] [--memory <size>]      # run workspace checks locally (auto-prints failure tails)
+gs ci logs [check] [--all] [--tail n]                # print saved logs from the last local gs ci run
 ```
 
 ### 3.2 Lazy Workspaces & Local Cache
@@ -98,7 +99,7 @@ gs account ...         # create-org, members, set-member, remove-member, invite,
 gs group ...           # create, list, show, delete, add, rm
 gs slice ...           # alias: slices; create, list, info, paths, history, update, set-runner, secret, delete, rename, archive, unarchive, member, mirror
 gs workspace ...       # alias: ws; info, hydrate, sync, delete, agent-setup (init is hidden compatibility)
-gs cs ...              # alias: changeset; list, show, status, edit, collaborators, handoff, link, explain, versions/patchsets, approve, check, abandon (create/update/submit/diff also exist under cs)
+gs cs ...              # alias: changeset; list, show, status, edit, attach-conversation [--from-stdin], detach-conversation, collaborators, handoff, link, explain, versions/patchsets, approve, check, abandon (create/update/submit/diff also exist under cs)
 gs fs ...              # alias: file; ls, cat, mkdir, touch, write, upload, mv, rm
 gs shell               # interactive remote file shell
 gs import <source>     # shallow or deep Git repository import into a mounted path
@@ -116,7 +117,7 @@ gs mcp                 # stdio Model Context Protocol server
 
 ```text
 gs context             # alias: ctx
-gs config ...          # alias: cfg; list, get, set
+gs config ...          # alias: cfg; list, get, set (server_addr, attach_conversation, conversation_mode, local_ci_cpus, local_ci_memory)
 gs alias ...           # list, set, delete/remove/rm
 gs rpc ...             # list, call (unary and server-streaming NDJSON)
 gs browse [target]     # open or print validated web UI links

@@ -44,9 +44,10 @@ type SessionCursor struct {
 
 // WorkspaceCursors is persisted under <wsRoot>/.gs/transcript_cursor.json.
 type WorkspaceCursors struct {
-	Version          int                       `json:"version"`
-	ActiveSessionKey string                    `json:"active_session_key,omitempty"`
-	Sessions         map[string]*SessionCursor `json:"sessions,omitempty"`
+	Version            int                       `json:"version"`
+	ActiveSessionKey   string                    `json:"active_session_key,omitempty"`
+	WarnedNoTranscript bool                      `json:"warned_no_transcript,omitempty"`
+	Sessions           map[string]*SessionCursor `json:"sessions,omitempty"`
 }
 
 func sessionKey(harness, sessionID string) string {
@@ -286,7 +287,30 @@ func AdvanceWorkspaceFloor(wsRoot, harness, sessionID, transcriptPath string, pt
 	sc.Floor = pt
 	sc.ChangesetStart = nil
 	sc.UpdatedAt = now
+	if harness != "" || sessionID != "" || transcriptPath != "" {
+		wc.WarnedNoTranscript = false
+	}
 	return SaveWorkspaceCursors(wsRoot, wc)
+}
+
+// MarkNoTranscriptWarned records that the workspace has already emitted a
+// missing-transcript warning under global attach_conversation config. It
+// returns true the first time (caller should warn) and false on subsequent
+// calls until a conversation is successfully attached.
+func MarkNoTranscriptWarned(wsRoot string) bool {
+	if strings.TrimSpace(wsRoot) == "" {
+		return true
+	}
+	wc, err := LoadWorkspaceCursors(wsRoot)
+	if err != nil {
+		return true
+	}
+	if wc.WarnedNoTranscript {
+		return false
+	}
+	wc.WarnedNoTranscript = true
+	_ = SaveWorkspaceCursors(wsRoot, wc)
+	return true
 }
 
 func extractHookFilePath(p HookPayload) string {

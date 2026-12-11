@@ -91,10 +91,19 @@ func RunAttachConversation(
 	transcriptPath string,
 	mode string,
 	fromCursor string,
+	fromStdin bool,
 	dryRun bool,
 ) error {
-	if h := strings.TrimSpace(harness); h != "" && transcripts.NormalizeHarness(h) == "" {
-		return clibase.UserError("invalid_args", fmt.Sprintf("unsupported harness %q", h), "Use claude, codex, cursor, opencode, or agy.")
+	if fromStdin && strings.TrimSpace(transcriptPath) != "" {
+		return clibase.UserError("invalid_args", "use --from-stdin or --transcript, not both", "")
+	}
+	if fromStdin && strings.TrimSpace(fromCursor) != "" {
+		return clibase.UserError("invalid_args", "use --from-stdin or --from-cursor, not both", "")
+	}
+	if !fromStdin {
+		if h := strings.TrimSpace(harness); h != "" && transcripts.NormalizeHarness(h) == "" {
+			return clibase.UserError("invalid_args", fmt.Sprintf("unsupported harness %q", h), "Use claude, codex, cursor, opencode, or agy.")
+		}
 	}
 	if m := strings.ToLower(strings.TrimSpace(mode)); m != "" && m != "messages" && m != "full" {
 		return clibase.UserError("invalid_args", fmt.Sprintf("unsupported conversation mode %q", mode), "Use --mode messages or --mode full.")
@@ -116,18 +125,30 @@ func RunAttachConversation(
 			mode = "messages"
 		}
 		wsRoot, _ := deps.workspaceRoot(app)
-		scoped, err := transcripts.ExtractScopedSlice(transcripts.ExtractOptions{
-			WorkspaceRoot:  wsRoot,
-			CWD:            app.Cwd(),
-			Harness:        harness,
-			TranscriptPath: transcriptPath,
-			Mode:           mode,
-			FromCursor:     fromCursor,
-			AffectedPaths:  PatchsetChangedPaths(ps),
-			HomeDir:        app.HomeDir(),
-		})
-		if err != nil {
-			return clibase.UserError("transcript_not_found", err.Error(), "Pass --transcript <path> or --harness <claude|codex|cursor|opencode|agy>, or install hooks via gs workspace agent-setup --conversation-hooks.")
+		var scoped *transcripts.ScopedSlice
+		if fromStdin {
+			scoped, err = transcripts.ExtractFromReader(app.Stdin(), transcripts.ReaderExtractOptions{
+				WorkspaceRoot: wsRoot,
+				Harness:       harness,
+				Mode:          mode,
+			})
+			if err != nil {
+				return clibase.UserError("invalid_transcript", err.Error(), "Pipe JSON, JSONL, or plain-text/Markdown conversation content to stdin.")
+			}
+		} else {
+			scoped, err = transcripts.ExtractScopedSlice(transcripts.ExtractOptions{
+				WorkspaceRoot:  wsRoot,
+				CWD:            app.Cwd(),
+				Harness:        harness,
+				TranscriptPath: transcriptPath,
+				Mode:           mode,
+				FromCursor:     fromCursor,
+				AffectedPaths:  PatchsetChangedPaths(ps),
+				HomeDir:        app.HomeDir(),
+			})
+			if err != nil {
+				return clibase.UserError("transcript_not_found", err.Error(), "Pass --transcript <path>, --from-stdin, or --harness <claude|codex|cursor|opencode|agy>, set GS_TRANSCRIPT_PATH, or install hooks via gs workspace agent-setup --conversation-hooks.")
+			}
 		}
 
 		label := clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id)
@@ -173,7 +194,7 @@ func RunAttachConversation(
 		out.TotalOutputTokens = summary.GetOutputTokens()
 		out.Redacted = summary.GetRedacted()
 
-		if wsRoot != "" {
+		if wsRoot != "" && !fromStdin {
 			_ = transcripts.AdvanceWorkspaceFloor(wsRoot, scoped.Harness, scoped.ExternalSessionID, scoped.TranscriptPath, &transcripts.CursorPoint{
 				EventID:   scoped.EndCursor,
 				Line:      scoped.EndLine,
@@ -293,10 +314,15 @@ func maybeAttachOrAdvanceConversation(
 	})
 	if err != nil {
 		if explicit {
-			return nil, clibase.UserError("transcript_not_found", err.Error(), "Pass --transcript <path> or --conversation-harness <claude|codex|cursor|opencode|agy>, or run gs cs attach-conversation after creating the changeset.")
+			return nil, clibase.UserError("transcript_not_found", err.Error(), "Pass --transcript <path> or --conversation-harness <claude|codex|cursor|opencode|agy>, set GS_TRANSCRIPT_PATH, or run gs cs attach-conversation --from-stdin after creating the changeset.")
 		}
 		if !opts.Quiet && !opts.JSONOutput() {
-			fmt.Fprintf(app.Stderr(), "warning: skipped attaching agent conversation: %v\n", err)
+			if opts.Verbose || transcripts.MarkNoTranscriptWarned(wsRoot) {
+				fmt.Fprintf(app.Stderr(), "warning: skipped attaching agent conversation: %v\n", err)
+				if !opts.Verbose {
+					fmt.Fprintf(app.Stderr(), "hint: set GS_TRANSCRIPT_PATH, pipe with gs cs attach-conversation --from-stdin, or disable with gs config set attach_conversation false (further notices suppressed in this workspace)\n")
+				}
+			}
 		}
 		if wsRoot != "" {
 			_ = transcripts.AdvanceWorkspaceFloor(wsRoot, "", "", "", nil)

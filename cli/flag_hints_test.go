@@ -67,3 +67,51 @@ func TestUnknownFlagErrorSuggestsClosestFlag(t *testing.T) {
 		})
 	}
 }
+
+func TestUnknownCommandHints(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      []string
+		wantHints []string
+	}{
+		{
+			name:      "gs update suggests gs modify and gs cs update",
+			args:      []string{"update"},
+			wantHints: []string{"gs modify", "gs cs update"},
+		},
+		{
+			name:      "gs amend suggests gs modify",
+			args:      []string{"amend"},
+			wantHints: []string{"gs modify"},
+		},
+		{
+			name:      "gs commit suggests gs create and gs modify",
+			args:      []string{"commit"},
+			wantHints: []string{"gs create", "gs modify"},
+		},
+		{
+			name:      "gs pull suggests gs sync",
+			args:      []string{"pull"},
+			wantHints: []string{"gs sync"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			r := Runner{Home: t.TempDir(), Stdout: &stdout, Stderr: &stderr}
+			err := r.Run(context.Background(), tc.args)
+			if err == nil {
+				t.Fatalf("expected error for %v, got nil", tc.args)
+			}
+			if !isUserErrorCode(err, "unknown_command") {
+				t.Fatalf("expected unknown_command code, got: %v", err)
+			}
+			for _, want := range tc.wantHints {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("expected hint containing %q, got:\n%s", want, err.Error())
+				}
+			}
+		})
+	}
+}

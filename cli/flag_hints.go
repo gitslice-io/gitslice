@@ -20,6 +20,80 @@ var commonShorthandFallbacks = map[string][]string{
 	"d": {"delete", "description"},
 }
 
+type commandSuggestion struct {
+	hint        string
+	remediation string
+}
+
+var rootUnknownCommandHints = map[string]commandSuggestion{
+	"update": {
+		hint:        "Did you mean: gs modify (amend active changeset with workspace edits), gs cs update (update standalone changeset), or gs update-dependents (restack)? Run gs --help to list commands.",
+		remediation: "gs modify",
+	},
+	"amend": {
+		hint:        "Did you mean: gs modify (amend active changeset with workspace edits)? Run gs --help to list commands.",
+		remediation: "gs modify",
+	},
+	"commit": {
+		hint:        "Did you mean: gs create -m \"...\" (create a changeset) or gs modify (amend active changeset)? Run gs --help to list commands.",
+		remediation: "gs create --all -m \"...\"",
+	},
+	"pull": {
+		hint:        "Did you mean: gs sync (update workspace to latest base)? Run gs --help to list commands.",
+		remediation: "gs sync",
+	},
+	"push": {
+		hint:        "Did you mean: gs create (upload a new changeset), gs modify (upload a new patchset), or gs submit (land to main)? Run gs --help to list commands.",
+		remediation: "gs submit",
+	},
+	"rebase": {
+		hint:        "Did you mean: gs restack / gs update-dependents (replay stacked changesets) or gs sync (rebase workspace onto latest main)? Run gs --help to list commands.",
+		remediation: "gs restack",
+	},
+	"checkout": {
+		hint:        "Did you mean: gs init <account/slice> <dir> (create a workspace) or gs switch <changeset> (switch active stack entry)? Run gs --help to list commands.",
+		remediation: "gs switch",
+	},
+}
+
+// enhanceUnknownCommandError turns Cobra's unknown-command errors for common
+// VCS/workflow verbs (such as `gs update`) into a structured unknown_command
+// user error with actionable hints.
+func enhanceUnknownCommandError(root *cobra.Command, args []string, err error) error {
+	if err == nil || root == nil {
+		return err
+	}
+	msg := err.Error()
+	const prefix = `unknown command "`
+	if !strings.HasPrefix(msg, prefix) {
+		return err
+	}
+	rest := strings.TrimPrefix(msg, prefix)
+	end := strings.IndexByte(rest, '"')
+	if end <= 0 {
+		return err
+	}
+	unknown := strings.ToLower(strings.TrimSpace(rest[:end]))
+	target := findTargetCommandForArgs(root, args)
+	if target != nil && target != root {
+		return err
+	}
+	suggestion, ok := rootUnknownCommandHints[unknown]
+	if !ok {
+		return err
+	}
+	firstLine := msg
+	if nl := strings.IndexByte(firstLine, '\n'); nl >= 0 {
+		firstLine = strings.TrimSpace(firstLine[:nl])
+	}
+	return commandError{
+		Code:               "unknown_command",
+		Message:            firstLine,
+		Hint:               suggestion.hint,
+		RemediationCommand: suggestion.remediation,
+	}
+}
+
 // enhanceFlagError turns Cobra's unknown-flag errors into a structured
 // invalid_flag user error with a closest-flag suggestion when available.
 func enhanceFlagError(root *cobra.Command, args []string, err error) error {

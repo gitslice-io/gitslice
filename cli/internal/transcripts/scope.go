@@ -59,8 +59,8 @@ func ExtractScopedSlice(opts ExtractOptions) (*ScopedSlice, error) {
 	}
 
 	cursors, _ := LoadWorkspaceCursors(wsRoot)
-	harness := NormalizeHarness(opts.Harness)
-	transcriptPath := strings.TrimSpace(opts.TranscriptPath)
+	harness := NormalizeHarness(firstNonEmpty(opts.Harness, os.Getenv("GS_CONVERSATION_HARNESS")))
+	transcriptPath := strings.TrimSpace(firstNonEmpty(opts.TranscriptPath, os.Getenv("GS_TRANSCRIPT_PATH")))
 
 	extractFrom := func(h, p string, sc *SessionCursor, requireRelevant bool) (*ScopedSlice, error) {
 		session, err := parseTranscript(h, p)
@@ -85,48 +85,10 @@ func ExtractScopedSlice(opts ExtractOptions) (*ScopedSlice, error) {
 			return nil, fmt.Errorf("no conversation turns found for this changeset in %s session %s", session.Harness, session.ExternalSessionID)
 		}
 
-		// Normalize tool paths relative to workspace root and aggregate metadata.
-		var models []string
-		seenModels := map[string]bool{}
-		var totalIn, totalOut int64
-		for i := range scopedTurns {
-			t := &scopedTurns[i]
-			if t.Provider == "" && t.Model != "" {
-				t.Provider = inferProvider(t.Model)
-			}
-			if t.Model != "" && !seenModels[t.Model] {
-				seenModels[t.Model] = true
-				models = append(models, t.Model)
-			}
-			totalIn += max(t.InputTokens, int64(0))
-			totalOut += max(t.OutputTokens, int64(0))
-			for j := range t.ToolCalls {
-				if t.ToolCalls[j].Path != "" {
-					t.ToolCalls[j].Path = normalizeToolPath(t.ToolCalls[j].Path, wsRoot)
-				}
-			}
-		}
-
-		out := &ScopedSlice{
-			Harness:           session.Harness,
-			HarnessVersion:    session.HarnessVersion,
-			ExternalSessionID: session.ExternalSessionID,
-			TranscriptPath:    session.TranscriptPath,
-			Mode:              mode,
-			StartCursor:       startCursor,
-			EndCursor:         endCursor,
-			EndLine:           endLine,
-			EndTimestamp:      endTS,
-			Models:            models,
-			InputTokens:       totalIn,
-			OutputTokens:      totalOut,
-			Turns:             scopedTurns,
-		}
-		out.Redact()
-		return out, nil
+		return finalizeScopedSlice(session, scopedTurns, mode, wsRoot, startCursor, endCursor, endLine, endTS), nil
 	}
 
-	// Priority 1: Explicit transcript path.
+	// Priority 1: Explicit transcript path (flag or GS_TRANSCRIPT_PATH).
 	if transcriptPath != "" {
 		if harness == "" {
 			harness = detectHarnessFromPath(transcriptPath)
@@ -169,14 +131,14 @@ func ExtractScopedSlice(opts ExtractOptions) (*ScopedSlice, error) {
 		}
 		if harness != "" {
 			if staleSkipped > 0 {
-				return nil, fmt.Errorf("no recent %s transcript found for workspace %s (skipped %d stale session(s) older than %s; pass --transcript <path> to attach explicitly)", harness, wsRoot, staleSkipped, maxAge)
+				return nil, fmt.Errorf("no recent %s transcript found for workspace %s (skipped %d stale session(s) older than %s; pass --transcript <path> or set GS_TRANSCRIPT_PATH)", harness, wsRoot, staleSkipped, maxAge)
 			}
-			return nil, fmt.Errorf("no active %s transcript found for workspace %s (pass --transcript <path> or install hooks via gs workspace agent-setup)", harness, wsRoot)
+			return nil, fmt.Errorf("no active %s transcript found for workspace %s (pass --transcript <path>, set GS_TRANSCRIPT_PATH, or install hooks via gs workspace agent-setup)", harness, wsRoot)
 		}
 		if staleSkipped > 0 {
-			return nil, fmt.Errorf("no recent active agent transcript found for workspace %s (skipped %d stale session(s) older than %s; pass --conversation-harness and --transcript to attach explicitly)", wsRoot, staleSkipped, maxAge)
+			return nil, fmt.Errorf("no recent active agent transcript found for workspace %s (skipped %d stale session(s) older than %s; pass --conversation-harness and --transcript or set GS_TRANSCRIPT_PATH)", wsRoot, staleSkipped, maxAge)
 		}
-		return nil, fmt.Errorf("no active agent transcript found for workspace %s (pass --harness and --transcript, or install hooks via gs workspace agent-setup)", wsRoot)
+		return nil, fmt.Errorf("no active agent transcript found for workspace %s (pass --transcript <path>, set GS_TRANSCRIPT_PATH, or install hooks via gs workspace agent-setup)", wsRoot)
 	}
 
 	explicitSelection := harness != "" || strings.TrimSpace(opts.FromCursor) != ""
@@ -202,6 +164,54 @@ func ExtractScopedSlice(opts ExtractOptions) (*ScopedSlice, error) {
 		return nil, lastErr
 	}
 	return nil, fmt.Errorf("no active agent transcript found for workspace %s", wsRoot)
+}
+
+func finalizeScopedSlice(
+	session *SessionTranscript,
+	scopedTurns []Turn,
+	mode, wsRoot, startCursor, endCursor string,
+	endLine int,
+	endTS string,
+) *ScopedSlice {
+	// Normalize tool paths relative to workspace root and aggregate metadata.
+	var models []string
+	seenModels := map[string]bool{}
+	var totalIn, totalOut int64
+	for i := range scopedTurns {
+		t := &scopedTurns[i]
+		if t.Provider == "" && t.Model != "" {
+			t.Provider = inferProvider(t.Model)
+		}
+		if t.Model != "" && !seenModels[t.Model] {
+			seenModels[t.Model] = true
+			models = append(models, t.Model)
+		}
+		totalIn += max(t.InputTokens, int64(0))
+		totalOut += max(t.OutputTokens, int64(0))
+		for j := range t.ToolCalls {
+			if t.ToolCalls[j].Path != "" {
+				t.ToolCalls[j].Path = normalizeToolPath(t.ToolCalls[j].Path, wsRoot)
+			}
+		}
+	}
+
+	out := &ScopedSlice{
+		Harness:           session.Harness,
+		HarnessVersion:    session.HarnessVersion,
+		ExternalSessionID: session.ExternalSessionID,
+		TranscriptPath:    session.TranscriptPath,
+		Mode:              mode,
+		StartCursor:       startCursor,
+		EndCursor:         endCursor,
+		EndLine:           endLine,
+		EndTimestamp:      endTS,
+		Models:            models,
+		InputTokens:       totalIn,
+		OutputTokens:      totalOut,
+		Turns:             scopedTurns,
+	}
+	out.Redact()
+	return out
 }
 
 func parseTranscript(harness, transcriptPath string) (*SessionTranscript, error) {

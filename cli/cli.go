@@ -128,6 +128,7 @@ func (r Runner) Run(ctx context.Context, args []string) error {
 	update := r.startUpdateCheck(ctx, expanded)
 	err = root.ExecuteContext(ctx)
 	err = enhanceFlagError(root, expanded, err)
+	err = enhanceUnknownCommandError(root, expanded, err)
 	err = r.enhanceCommandError(err)
 	serverNotice.finish(r, expanded)
 	update.finish(r)
