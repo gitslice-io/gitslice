@@ -159,7 +159,6 @@ func newPrincipalGRPCServerWithHealth(resolve PrincipalResolver, handlers *servi
 	corev1.RegisterAgentServiceServer(grpcServer, handlers.Agent)
 	corev1.RegisterCheckServiceServer(grpcServer, handlers.Check)
 	corev1.RegisterSecretServiceServer(grpcServer, handlers.Secret)
-	corev1.RegisterFeedbackServiceServer(grpcServer, handlers.Feedback)
 	corev1.RegisterIssueServiceServer(grpcServer, handlers.Issue)
 	corev1.RegisterReleaseServiceServer(grpcServer, handlers.Release)
 	corev1.RegisterCodeIntelServiceServer(grpcServer, handlers.CodeIntel)

@@ -138,13 +138,25 @@ func (s *Service) ListIssues(ctx context.Context, req *corev1.ListIssuesRequest)
 			assignee = sid
 		}
 	}
+	author := strings.TrimSpace(req.GetAuthor())
+	if strings.EqualFold(author, "@me") {
+		if subjectID == "" {
+			return nil, status.Error(codes.Unauthenticated, "sign in required to filter by @me")
+		}
+		author = subjectID
+	} else if author != "" && s.Auth != nil {
+		if sid, serr := s.Auth.SubjectIDForUsername(ctx, author); serr == nil && sid != "" {
+			author = sid
+		}
+	}
 	res, err := s.Issues.ListIssues(ctx, storage.ListIssuesFilter{
-		SliceID:  slice.GetId(),
-		Status:   req.GetStatus(),
-		Label:    req.GetLabel(),
-		Assignee: assignee,
-		Query:    req.GetQuery(),
-		Limit:    int(req.GetLimit()),
+		SliceID:         slice.GetId(),
+		Status:          req.GetStatus(),
+		Label:           req.GetLabel(),
+		Assignee:        assignee,
+		AuthorSubjectID: author,
+		Query:           req.GetQuery(),
+		Limit:           int(req.GetLimit()),
 	})
 	if err != nil {
 		return nil, svckit.GRPCError(err)

@@ -28,8 +28,8 @@ func TestRPCRetrySafe(t *testing.T) {
 		"/gitslice.core.v1.ChangesetService/SubmitChangeset":       false,
 		"/gitslice.core.v1.ChangesetService/UpdateChangeset":       false,
 		"/gitslice.core.v1.SliceService/RenameSlice":               false,
-		"/gitslice.core.v1.FeedbackService/ResolveFeedback":        false,
-		"/gitslice.core.v1.FeedbackService/SubmitFeedback":         false,
+		"/gitslice.core.v1.IssueService/CreateIssue":               false,
+		"/gitslice.core.v1.IssueService/ListIssues":                true,
 		"/gitslice.core.v1.CheckService/RerunCheck":                false,
 		"/gitslice.core.v1.CheckService/AllowPatchsetSecrets":      false,
 	} {

@@ -28,7 +28,7 @@ type Session struct {
 	secretClient         corev1.SecretServiceClient
 	automationClient     corev1.AutomationServiceClient
 	notificationClient   corev1.NotificationServiceClient
-	feedbackClient       corev1.FeedbackServiceClient
+	issueClient          corev1.IssueServiceClient
 }
 
 // ChangesetTarget holds the resolved changeset selector and optional local
@@ -194,11 +194,11 @@ func (s *Session) Notification() corev1.NotificationServiceClient {
 	return s.notificationClient
 }
 
-func (s *Session) Feedback() corev1.FeedbackServiceClient {
-	if s.feedbackClient == nil {
-		s.feedbackClient = corev1.NewFeedbackServiceClient(s.conn)
+func (s *Session) Issue() corev1.IssueServiceClient {
+	if s.issueClient == nil {
+		s.issueClient = corev1.NewIssueServiceClient(s.conn)
 	}
-	return s.feedbackClient
+	return s.issueClient
 }
 
 func (s *Session) ResolveSliceRef(value string, fallbackToWorkspace bool) (*corev1.SliceRef, error) {

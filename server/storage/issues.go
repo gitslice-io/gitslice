@@ -17,12 +17,13 @@ type CreateIssueInput struct {
 }
 
 type ListIssuesFilter struct {
-	SliceID  string
-	Status   string // "open", "closed", or "all"
-	Label    string
-	Assignee string
-	Query    string
-	Limit    int
+	SliceID         string
+	Status          string // "open", "closed", or "all"
+	Label           string
+	Assignee        string
+	AuthorSubjectID string
+	Query           string
+	Limit           int
 }
 
 type UpdateIssueInput struct {

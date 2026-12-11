@@ -53,7 +53,6 @@ type DB struct {
 	checks         *CheckStore
 	events         *EventStore
 	automations    *AutomationStore
-	feedback       *FeedbackStore
 	issues         *IssueStore
 	releases       *ReleaseStore
 	codeIntel      *CodeIntelStore
@@ -249,7 +248,7 @@ func (d *DB) SQLDB() *sql.DB {
 //   - ChangesetStore (submit, publish, conflict checks, path heads, stacks, outbox).
 //   - SliceStore.Resolve, Get, CoveringIDsByPath, secrets, members, tags.
 //   - BlobStore upload/validation lookups (GetByID*, GetByContentHash, SliceAssociations).
-//   - AgentStore, CheckStore, EventStore, AutomationStore, FeedbackStore,
+//   - AgentStore, CheckStore, EventStore, AutomationStore, IssueStore,
 //     GitMirrorStore, LeaseStore, RateLimiter, and GC.
 func (d *DB) ReadSQLDB() *sql.DB {
 	return d.readDB()
@@ -321,11 +320,6 @@ func (d *DB) GitMirrors() *GitMirrorStore {
 	return d.mirrors
 }
 
-// Feedback returns the feedback store (design/25_feedback.md).
-func (d *DB) Feedback() *FeedbackStore {
-	return d.feedback
-}
-
 // Issues returns the slice-scoped issue tracker store.
 func (d *DB) Issues() *IssueStore {
 	return d.issues
@@ -386,7 +380,6 @@ func (d *DB) initStores() {
 	d.checks = &CheckStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
 	d.events = &EventStore{db: d.db}
 	d.automations = &AutomationStore{db: d.db, objects: d.logObjects}
-	d.feedback = &FeedbackStore{db: d.db}
 	d.issues = &IssueStore{db: d.db}
 	d.releases = &ReleaseStore{db: d.db}
 	d.codeIntel = &CodeIntelStore{db: d.db, readPool: d.readPool}

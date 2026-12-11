@@ -102,8 +102,8 @@ func (s *stubSession) Secret() corev1.SecretServiceClient {
 func (s *stubSession) Automation() corev1.AutomationServiceClient {
 	return corev1.NewAutomationServiceClient(s.conn)
 }
-func (s *stubSession) Feedback() corev1.FeedbackServiceClient {
-	return corev1.NewFeedbackServiceClient(s.conn)
+func (s *stubSession) Issue() corev1.IssueServiceClient {
+	return corev1.NewIssueServiceClient(s.conn)
 }
 
 type fakeMCPServer struct {

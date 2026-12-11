@@ -54,8 +54,8 @@ func TestSessionCachesServiceClients(t *testing.T) {
 	if s.Automation() == nil || s.Automation() != s.Automation() {
 		t.Fatal("expected cached AutomationServiceClient instance")
 	}
-	if s.Feedback() == nil || s.Feedback() != s.Feedback() {
-		t.Fatal("expected cached FeedbackServiceClient instance")
+	if s.Issue() == nil || s.Issue() != s.Issue() {
+		t.Fatal("expected cached IssueServiceClient instance")
 	}
 }
 

@@ -36,7 +36,6 @@ func mountConnectServices(mount func(string, http.Handler), handlers *service.Ha
 	mount(corev1connect.NewChangesetStackServiceHandler(connectChangesetStackServiceAdapter{svc: handlers.Stack}, opts...))
 	mount(corev1connect.NewCheckServiceHandler(connectCheckServiceAdapter{svc: handlers.Check}, opts...))
 	mount(corev1connect.NewCodeIntelServiceHandler(connectCodeIntelServiceAdapter{svc: handlers.CodeIntel}, opts...))
-	mount(corev1connect.NewFeedbackServiceHandler(connectFeedbackServiceAdapter{svc: handlers.Feedback}, opts...))
 	mount(corev1connect.NewIssueServiceHandler(connectIssueServiceAdapter{svc: handlers.Issue}, opts...))
 	mount(corev1connect.NewNotificationServiceHandler(connectNotificationServiceAdapter{svc: handlers.Notification}, opts...))
 	mount(corev1connect.NewReleaseServiceHandler(connectReleaseServiceAdapter{svc: handlers.Release}, opts...))
@@ -577,22 +576,6 @@ func (a connectCodeIntelServiceAdapter) GetFileCodeIntel(ctx context.Context, re
 
 func (a connectCodeIntelServiceAdapter) ResolveSymbol(ctx context.Context, req *connect.Request[corev1.ResolveSymbolRequest]) (*connect.Response[corev1.ResolveSymbolResponse], error) {
 	return connectResponse(a.svc.ResolveSymbol(ctx, req.Msg))
-}
-
-type connectFeedbackServiceAdapter struct {
-	svc *service.FeedbackService
-}
-
-func (a connectFeedbackServiceAdapter) SubmitFeedback(ctx context.Context, req *connect.Request[corev1.SubmitFeedbackRequest]) (*connect.Response[corev1.Feedback], error) {
-	return connectResponse(a.svc.SubmitFeedback(ctx, req.Msg))
-}
-
-func (a connectFeedbackServiceAdapter) ListFeedback(ctx context.Context, req *connect.Request[corev1.ListFeedbackRequest]) (*connect.Response[corev1.ListFeedbackResponse], error) {
-	return connectResponse(a.svc.ListFeedback(ctx, req.Msg))
-}
-
-func (a connectFeedbackServiceAdapter) ResolveFeedback(ctx context.Context, req *connect.Request[corev1.ResolveFeedbackRequest]) (*connect.Response[corev1.Feedback], error) {
-	return connectResponse(a.svc.ResolveFeedback(ctx, req.Msg))
 }
 
 type connectIssueServiceAdapter struct {

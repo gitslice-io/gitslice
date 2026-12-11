@@ -18,5 +18,5 @@
 //   - [NewAutomationServiceClient] and [NewAutomationRunServiceClient]: automations and run telemetry.
 //   - [NewAgentServiceClient]: remote CI/automation daemons.
 //   - [NewSecretServiceClient]: encrypted secrets.
-//   - [NewFeedbackServiceClient]: feedback submissions.
+//   - [NewIssueServiceClient]: slice issues, comments, labels, and feedback tracking.
 package corev1connect

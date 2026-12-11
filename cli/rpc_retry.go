@@ -38,9 +38,7 @@ var retrySafeMethods = map[string]bool{
 
 // retryUnsafeMethods are methods a retry-safe prefix matches but that change
 // state.
-var retryUnsafeMethods = map[string]bool{
-	"FeedbackService/ResolveFeedback": true,
-}
+var retryUnsafeMethods = map[string]bool{}
 
 // rpcRetrySafe reports whether a gRPC method (as "/pkg.Service/Method") may
 // be sent again after the connection dropped.

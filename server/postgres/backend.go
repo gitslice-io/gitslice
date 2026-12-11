@@ -81,7 +81,6 @@ func (b *backendAdapter) Automations() storage.AutomationStore      { return b.D
 func (b *backendAdapter) Events() storage.EventStore                { return b.DB.Events() }
 func (b *backendAdapter) Blames() storage.BlameStore                { return b.DB.Blames() }
 func (b *backendAdapter) GitMirrors() storage.GitMirrorStore        { return b.DB.GitMirrors() }
-func (b *backendAdapter) Feedback() storage.FeedbackStore           { return b.DB.Feedback() }
 func (b *backendAdapter) Issues() storage.IssueStore                { return b.DB.Issues() }
 func (b *backendAdapter) Releases() storage.ReleaseStore            { return b.DB.Releases() }
 func (b *backendAdapter) CodeIntel() storage.CodeIntelStore         { return b.DB.CodeIntel() }

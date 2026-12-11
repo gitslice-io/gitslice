@@ -256,24 +256,24 @@ func (s *IssueStore) ListIssues(ctx context.Context, filter storage.ListIssuesFi
 	}
 	cRows.Close()
 
-	var rows *sql.Rows
+	where := []string{"i.slice_id = $1"}
+	args := []any{sliceID}
 	if statusFilter == "open" || statusFilter == "closed" {
-		rows, err = s.db.QueryContext(ctx, `
-			select `+issueSelectColumns+`
-			from issues i
-			where i.slice_id = $1 and i.status = $2
-			order by i.updated_at desc, i.number desc
-			limit $3
-		`, sliceID, statusFilter, limit*4)
-	} else {
-		rows, err = s.db.QueryContext(ctx, `
-			select `+issueSelectColumns+`
-			from issues i
-			where i.slice_id = $1
-			order by i.updated_at desc, i.number desc
-			limit $2
-		`, sliceID, limit*4)
+		args = append(args, statusFilter)
+		where = append(where, fmt.Sprintf("i.status = $%d", len(args)))
 	}
+	if authorFilter := strings.TrimSpace(filter.AuthorSubjectID); authorFilter != "" {
+		args = append(args, authorFilter)
+		where = append(where, fmt.Sprintf("i.author_subject_id = $%d", len(args)))
+	}
+	args = append(args, limit*4)
+	rows, err := s.db.QueryContext(ctx, `
+		select `+issueSelectColumns+`
+		from issues i
+		where `+strings.Join(where, " and ")+`
+		order by i.updated_at desc, i.number desc
+		limit `+fmt.Sprintf("$%d", len(args))+`
+	`, args...)
 	if err != nil {
 		return storage.IssueListResult{}, err
 	}

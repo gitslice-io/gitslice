@@ -536,12 +536,14 @@ type ListIssuesRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Slice *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
 	// "open", "closed", or "all" (default: "open").
-	Status        string `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
-	Label         string `protobuf:"bytes,3,opt,name=label,proto3" json:"label,omitempty"`
-	Assignee      string `protobuf:"bytes,4,opt,name=assignee,proto3" json:"assignee,omitempty"`
-	Query         string `protobuf:"bytes,5,opt,name=query,proto3" json:"query,omitempty"`
-	Limit         int32  `protobuf:"varint,6,opt,name=limit,proto3" json:"limit,omitempty"`
-	PageToken     string `protobuf:"bytes,7,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	Status    string `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	Label     string `protobuf:"bytes,3,opt,name=label,proto3" json:"label,omitempty"`
+	Assignee  string `protobuf:"bytes,4,opt,name=assignee,proto3" json:"assignee,omitempty"`
+	Query     string `protobuf:"bytes,5,opt,name=query,proto3" json:"query,omitempty"`
+	Limit     int32  `protobuf:"varint,6,opt,name=limit,proto3" json:"limit,omitempty"`
+	PageToken string `protobuf:"bytes,7,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Filter by issue author (username, subject ID, or "@me").
+	Author        string `protobuf:"bytes,8,opt,name=author,proto3" json:"author,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -621,6 +623,13 @@ func (x *ListIssuesRequest) GetLimit() int32 {
 func (x *ListIssuesRequest) GetPageToken() string {
 	if x != nil {
 		return x.PageToken
+	}
+	return ""
+}
+
+func (x *ListIssuesRequest) GetAuthor() string {
+	if x != nil {
+		return x.Author
 	}
 	return ""
 }
@@ -1037,7 +1046,7 @@ const file_proto_core_v1_issue_proto_rawDesc = "" +
 	"\x0fGetIssueRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x120\n" +
 	"\x05slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x16\n" +
-	"\x06number\x18\x03 \x01(\x03R\x06number\"\xda\x01\n" +
+	"\x06number\x18\x03 \x01(\x03R\x06number\"\xf2\x01\n" +
 	"\x11ListIssuesRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x14\n" +
@@ -1046,7 +1055,8 @@ const file_proto_core_v1_issue_proto_rawDesc = "" +
 	"\x05query\x18\x05 \x01(\tR\x05query\x12\x14\n" +
 	"\x05limit\x18\x06 \x01(\x05R\x05limit\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\a \x01(\tR\tpageToken\"\xaf\x01\n" +
+	"page_token\x18\a \x01(\tR\tpageToken\x12\x16\n" +
+	"\x06author\x18\b \x01(\tR\x06author\"\xaf\x01\n" +
 	"\x12ListIssuesResponse\x12/\n" +
 	"\x06issues\x18\x01 \x03(\v2\x17.gitslice.core.v1.IssueR\x06issues\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\x12\x1d\n" +

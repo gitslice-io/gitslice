@@ -517,25 +517,6 @@ func TestMySQLStoresExtended(t *testing.T) {
 			t.Fatalf("CompleteEvent: %v", err)
 		}
 
-		fb, err := b.Feedback().CreateFeedback(ctx, storage.Feedback{
-			SubjectID: "user_alice",
-			Account:   "acme",
-			Body:      "MySQL works great",
-			Category:  "praise",
-			Context:   map[string]string{"driver": "mysql"},
-		})
-		if err != nil || fb.Context["driver"] != "mysql" {
-			t.Fatalf("CreateFeedback: err=%v fb=%+v", err, fb)
-		}
-		fb, err = b.Feedback().SetFeedbackStatus(ctx, fb.ID, storage.FeedbackResolved, "thanks", "user_bob")
-		if err != nil || fb.Status != storage.FeedbackResolved || fb.Resolution != "thanks" {
-			t.Fatalf("SetFeedbackStatus: err=%v fb=%+v", err, fb)
-		}
-		fbs, err := b.Feedback().ListFeedback(ctx, storage.FeedbackFilter{SubjectID: "user_alice", Limit: 10})
-		if err != nil || len(fbs) != 1 {
-			t.Fatalf("ListFeedback: err=%v len=%d", err, len(fbs))
-		}
-
 		ref, err := b.Repository().GetRef(ctx, storage.DefaultTargetRef)
 		if err != nil {
 			t.Fatalf("GetRef: %v", err)

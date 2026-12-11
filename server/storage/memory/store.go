@@ -23,7 +23,6 @@ type Stores struct {
 	Checks        *CheckStore
 	Events        *EventStore
 	Automations   *AutomationStore
-	Feedback      *FeedbackStore
 	Issues        *IssueStore
 	Releases      *ReleaseStore
 	CodeIntel     *CodeIntelStore
@@ -48,7 +47,6 @@ type backend struct {
 	sliceGroupMembers map[string]map[string]memSliceGroupMember
 	accountGroups     map[string]*memAccountGroup
 	accountGroupKeys  map[string]string
-	feedback          map[string]storage.Feedback
 	issues            map[string]*memIssueRecord
 	issueComments     map[string][]*corev1.IssueComment
 	issueLinks        []memIssueLink
@@ -209,7 +207,6 @@ func New() *Stores {
 		sliceGroupMembers:       map[string]map[string]memSliceGroupMember{},
 		accountGroups:           map[string]*memAccountGroup{},
 		accountGroupKeys:        map[string]string{},
-		feedback:                map[string]storage.Feedback{},
 		notifications:           map[string]storage.Notification{},
 		blameSnapshots:          map[string]map[string]storage.BlameSnapshot{},
 		orgCreators:             map[string]string{},
@@ -291,7 +288,6 @@ func New() *Stores {
 		Checks:        &CheckStore{b: b},
 		Events:        &EventStore{b: b},
 		Automations:   NewAutomationStore(),
-		Feedback:      &FeedbackStore{b: b},
 		Issues:        &IssueStore{b: b},
 		Releases:      &ReleaseStore{b: b},
 		CodeIntel:     &CodeIntelStore{b: b},

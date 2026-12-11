@@ -224,17 +224,18 @@ Encrypted account secrets scoped to slices and path prefixes:
 - `ListSecrets`, `GetSecret`, `CreateSecret`, `UpdateSecret`, `DeleteSecret`,
   `RevealSecrets`, `RevealSliceSecrets`
 
-### 3.11 `FeedbackService` (`proto/core/v1/feedback.proto`)
-In-product feedback collection and operator triage backed by the `feedback`
-table:
+### 3.11 `IssueService` (`proto/core/v1/issue.proto`)
+Slice-scoped issue tracking backed by `issues`, `issue_comments`, and
+`issue_changeset_links` (also backs `gs feedback` against `gitslice/gitslice`):
 
-- `SubmitFeedback`, `ListFeedback`, `ResolveFeedback`
-- Authenticated subjects may submit feedback (`bug`, `idea`, `docs`, `other`;
-  1–20,000 chars, up to 20 context key/value pairs, rate-limited to 30 per
-  rolling 24h) and list their own (`mine = true`). Listing the team queue
-  (`mine = false`) and resolving/reopening (resolution note up to 5,000 runes)
-  are restricted to unrestricted operators (`GITSLICE_OPERATOR_SUBJECTS`) and
-  owners/admins of `GITSLICE_FEEDBACK_ACCOUNT` (default `gitslice`).
+- `CreateIssue`, `GetIssue`, `ListIssues` (filterable by `status`, `label`,
+  `assignee`, `author` including `@me`, and `query`), `UpdateIssue`,
+  `ListIssueComments`, `CreateIssueComment`
+- Any authenticated subject with `ActionPropose` (including any signed-in user
+  on public slices such as `gitslice/gitslice`) can open issues and post
+  comments; updating status/labels/assignees requires authoring the issue or
+  holding `ActionReview` on the slice. Changesets referencing `Fixes #N`
+  automatically link and close matching issues on submit.
 
 ### 3.12 `NotificationService` (`proto/core/v1/notification.proto`)
 Unified per-subject notification center backed by the `notifications` table

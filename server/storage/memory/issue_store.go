@@ -127,6 +127,7 @@ func (s *IssueStore) ListIssues(_ context.Context, filter storage.ListIssuesFilt
 	}
 	labelFilter := strings.ToLower(strings.TrimSpace(filter.Label))
 	assigneeFilter := strings.TrimSpace(filter.Assignee)
+	authorFilter := strings.TrimSpace(filter.AuthorSubjectID)
 	queryFilter := strings.ToLower(strings.TrimSpace(filter.Query))
 
 	var res storage.IssueListResult
@@ -141,6 +142,9 @@ func (s *IssueStore) ListIssues(_ context.Context, filter storage.ListIssuesFilt
 			res.OpenCount++
 		}
 		if (statusFilter == "open" || statusFilter == "closed") && rec.issue.Status != statusFilter {
+			continue
+		}
+		if authorFilter != "" && rec.issue.AuthorSubjectId != authorFilter {
 			continue
 		}
 		if labelFilter != "" && !slices.ContainsFunc(rec.issue.Labels, func(l string) bool { return strings.ToLower(l) == labelFilter }) {

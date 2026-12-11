@@ -83,7 +83,7 @@ self-hosted packaging (`deploy/`).
   - **15 gRPC services** registered in `server/grpc.go` (14 canonical services:
     `AuthService`, `RepositoryService`, `BlobService`, `SliceService`,
     `WorkspaceService`, `ChangesetService`, `ChangesetStackService`,
-    `RunnerService`, `CheckService`, `SecretService`, `FeedbackService`,
+    `RunnerService`, `CheckService`, `SecretService`, `IssueService`,
     `NotificationService`, `AutomationService`, `AutomationRunService`, plus
     wire-compatible `AgentService` forwarding to `RunnerService`) alongside
     standard `grpc.health.v1.Health`.

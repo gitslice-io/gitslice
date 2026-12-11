@@ -1,10 +1,13 @@
 package service
 
 import (
+	"context"
 	"testing"
 
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestParseIssueRefs(t *testing.T) {
@@ -91,6 +94,50 @@ func TestIssueLifecycleAndAutoCloseOnSubmit(t *testing.T) {
 	}
 	if len(listed.GetIssues()) != 1 || listed.GetOpenCount() != 2 || listed.GetIssues()[0].GetCommentCount() != 1 {
 		t.Fatalf("unexpected ListIssues result: %+v", listed)
+	}
+
+	// Author filter: @me returns only the caller's issues.
+	mineAlice, err := handlers.Issue.ListIssues(alice, &corev1.ListIssuesRequest{
+		Slice:  sliceRef,
+		Status: "all",
+		Author: "@me",
+	})
+	if err != nil {
+		t.Fatalf("ListIssues(@me alice): %v", err)
+	}
+	if len(mineAlice.GetIssues()) != 1 || mineAlice.GetIssues()[0].GetNumber() != 1 {
+		t.Fatalf("expected only #1 for alice @me, got %+v", mineAlice.GetIssues())
+	}
+
+	byBob, err := handlers.Issue.ListIssues(alice, &corev1.ListIssuesRequest{
+		Slice:  sliceRef,
+		Status: "all",
+		Author: "bobby",
+	})
+	if err != nil {
+		t.Fatalf("ListIssues(author=bobby): %v", err)
+	}
+	if len(byBob.GetIssues()) != 1 || byBob.GetIssues()[0].GetNumber() != 2 {
+		t.Fatalf("expected only #2 for author=bobby, got %+v", byBob.GetIssues())
+	}
+
+	unknownAuthor, err := handlers.Issue.ListIssues(alice, &corev1.ListIssuesRequest{
+		Slice:  sliceRef,
+		Status: "all",
+		Author: "nobody",
+	})
+	if err != nil {
+		t.Fatalf("ListIssues(author=nobody): %v", err)
+	}
+	if len(unknownAuthor.GetIssues()) != 0 {
+		t.Fatalf("expected 0 issues for unknown author, got %+v", unknownAuthor.GetIssues())
+	}
+
+	if _, err := handlers.Issue.ListIssues(context.Background(), &corev1.ListIssuesRequest{
+		Slice:  sliceRef,
+		Author: "@me",
+	}); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("expected Unauthenticated for anonymous @me, got %v", err)
 	}
 
 	// Create a changeset that Fixes #1 and mentions #2.

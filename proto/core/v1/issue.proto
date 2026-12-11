@@ -85,6 +85,8 @@ message ListIssuesRequest {
   string query = 5;
   int32 limit = 6;
   string page_token = 7;
+  // Filter by issue author (username, subject ID, or "@me").
+  string author = 8;
 }
 
 message ListIssuesResponse {

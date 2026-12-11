@@ -38,20 +38,18 @@ func TestNewWithOptionsAndWorkersInjectActivityGate(t *testing.T) {
 		Slices:      mem.Slices,
 		Agents:      mem.Agents,
 		Checks:      mem.Checks,
-		Feedback:    mem.Feedback,
 		Blames:      mem.Blames,
 		Automations: mem.Automations,
 	}, mem.Objects, nil, Options{
 		Doorbell:           bell,
 		CIRunners:          []string{"runner_1"},
-		FeedbackAccount:    "acme",
 		OperatorSubjects:   []string{"user_alice"},
 		GitMirrors:         runner,
 		AgentSignupEnabled: true,
 		ActivityGate:       gate,
 	})
 
-	if h.Feedback.Account != "acme" || !h.Auth.AgentSignupEnabled || !h.Agent.dispatcher.onDemand["runner_1"] || h.Agent.doorbell != bell {
+	if !h.Auth.AgentSignupEnabled || !h.Agent.dispatcher.onDemand["runner_1"] || h.Agent.doorbell != bell {
 		t.Fatalf("NewWithOptions did not wire options cleanly")
 	}
 

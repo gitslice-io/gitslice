@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
@@ -15,12 +18,29 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 )
 
+const (
+	defaultFeedbackSlice = "gitslice/gitslice"
+	feedbackLabel        = "feedback"
+	contextMarker        = "\n\n---\n_Context: "
+	maxTitleRunes        = 120
+	maxBodyRunes         = 20000
+	maxContextEntries    = 20
+	maxContextKeyRunes   = 64
+	maxContextValRunes   = 1000
+)
+
+var validCategories = []string{"bug", "idea", "docs", "other"}
+
 type output struct {
 	ID         string            `json:"id"`
+	Number     int64             `json:"number"`
+	Slice      string            `json:"slice"`
+	Title      string            `json:"title"`
 	SubjectID  string            `json:"subject_id"`
 	Account    string            `json:"account,omitempty"`
 	Body       string            `json:"body"`
 	Category   string            `json:"category"`
+	Labels     []string          `json:"labels,omitempty"`
 	Context    map[string]string `json:"context,omitempty"`
 	Status     string            `json:"status"`
 	Resolution string            `json:"resolution,omitempty"`
@@ -30,30 +50,33 @@ type output struct {
 }
 
 type listOutput struct {
-	Feedback   []output `json:"feedback"`
-	NextCursor string   `json:"next_cursor,omitempty"`
+	Feedback []output `json:"feedback"`
 }
 
 type sendOptions struct {
 	category string
+	title    string
+	slice    string
 	stdin    bool
 	context  []string
 }
 
-// NewCommand builds the `gs feedback` command group.
+// NewCommand builds the `gs feedback` command group backed by IssueService on
+// the target slice (default: gitslice/gitslice).
 func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	send := sendOptions{}
 	addSendFlags := func(cmd *cobra.Command) {
 		cmd.Flags().StringVar(&send.category, "category", "", "bug, idea, docs or other (the default)")
+		cmd.Flags().StringVar(&send.title, "title", "", "optional issue title (defaults to the first line of the message)")
+		cmd.Flags().StringVar(&send.slice, "slice", "", "target slice for feedback issues (default: gitslice/gitslice)")
 		cmd.Flags().BoolVar(&send.stdin, "stdin", false, "read the feedback from stdin")
 		cmd.Flags().StringArrayVar(&send.context, "context", nil, "extra context as key=value, such as command=\"gs sync\"; repeatable")
 	}
 	feedbackCmd := &cobra.Command{
 		Use:   "feedback [message]",
 		Short: "Tell the Gitslice team what went wrong or what would help",
-		Long: "Send feedback about Gitslice (gs, the web app, the docs) to the Gitslice team. gs adds its\n" +
-			"version, OS and workspace slice. The team reads it and answers; gs feedback list --mine shows\n" +
-			"your feedback with their answers.\n\n" +
+		Long: "File feedback about Gitslice (gs, the web app, the docs) as an issue on gitslice/gitslice.\n" +
+			"gs adds its version, OS and workspace slice. Track answers with gs feedback list --mine.\n\n" +
 			"  gs feedback \"gs sync ran silent for 440 paths; show progress\" --category idea\n" +
 			"  gs feedback --stdin --category bug < notes.md",
 		Args: cobra.ArbitraryArgs,
@@ -74,48 +97,57 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	addSendFlags(sendCmd)
 
 	var listMine bool
-	var listStatus, listCursor string
+	var listStatus, listCategory, listSlice string
 	var listLimit int
 	listCmd := &cobra.Command{
 		Use:   "list",
-		Short: "List feedback: yours with --mine, everyone's for the Gitslice team",
-		Args:  clibase.NoArgs("gs feedback list [--mine] [--status open|resolved|all] [--limit N] [--cursor C]"),
+		Short: "List feedback issues on gitslice/gitslice (yours with --mine)",
+		Args:  clibase.NoArgs("gs feedback list [--mine] [--status open|closed|resolved|all] [--category bug|idea|docs|other] [--limit N] [--slice account/slice]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			status := listStatus
+			st := listStatus
 			if !cmd.Flags().Changed("status") {
-				status = "open"
+				st = "open"
 				if listMine {
-					status = "all"
+					st = "all"
 				}
 			}
-			return runList(app, cmd.Context(), *opts, &corev1.ListFeedbackRequest{
-				Mine: listMine, Status: status, Limit: int32(listLimit), Cursor: listCursor,
-			})
+			return runList(app, cmd.Context(), *opts, listMine, st, listCategory, listSlice, listLimit)
 		},
 	}
-	listCmd.Flags().BoolVar(&listMine, "mine", false, "only your own feedback, with the team's answers")
-	listCmd.Flags().StringVar(&listStatus, "status", "", "open, resolved or all (default: open, or all with --mine)")
+	listCmd.Flags().BoolVar(&listMine, "mine", false, "only your own feedback, with any answers")
+	listCmd.Flags().StringVar(&listStatus, "status", "", "open, closed (or resolved), or all (default: open, or all with --mine)")
+	listCmd.Flags().StringVar(&listCategory, "category", "", "filter by category: bug, idea, docs or other")
+	listCmd.Flags().StringVar(&listSlice, "slice", "", "target slice for feedback issues (default: gitslice/gitslice)")
 	listCmd.Flags().IntVar(&listLimit, "limit", 50, "at most this many (up to 200)")
-	listCmd.Flags().StringVar(&listCursor, "cursor", "", "continue from a previous list's next_cursor")
 
-	var resolveNote string
+	var resolveNote, resolveSlice string
 	var resolveReopen bool
 	resolveCmd := &cobra.Command{
-		Use:   "resolve <feedback-id> --note <answer>",
-		Short: "Answer feedback and mark it resolved (the Gitslice team)",
-		Args:  clibase.ExactArgs(1, "gs feedback resolve <feedback-id> --note <answer> | --reopen"),
+		Use:   "resolve <number-or-id> --note <answer>",
+		Short: "Answer a feedback issue and close it (or --reopen)",
+		Args:  clibase.ExactArgs(1, "gs feedback resolve <number-or-id> --note <answer> | --reopen"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runResolve(app, cmd.Context(), *opts, &corev1.ResolveFeedbackRequest{
-				Id: args[0], Resolution: resolveNote, Reopen: resolveReopen,
-			})
+			return runResolve(app, cmd.Context(), *opts, args[0], resolveNote, resolveSlice, resolveReopen)
 		},
 	}
-	resolveCmd.Flags().StringVar(&resolveNote, "note", "", "the answer the sender reads: what changed and where, or why nothing will")
-	resolveCmd.Flags().BoolVar(&resolveReopen, "reopen", false, "open it again instead")
+	resolveCmd.Flags().StringVar(&resolveNote, "note", "", "the answer posted as an issue comment before closing")
+	resolveCmd.Flags().StringVar(&resolveSlice, "slice", "", "target slice for feedback issues (default: gitslice/gitslice)")
+	resolveCmd.Flags().BoolVar(&resolveReopen, "reopen", false, "reopen the feedback issue instead")
 
 	clibase.WithSchemaOutput[listOutput](listCmd)
 	feedbackCmd.AddCommand(sendCmd, listCmd, resolveCmd)
 	return feedbackCmd
+}
+
+func resolveFeedbackSlice(app clibase.App, s clibase.Session, raw string) (*corev1.SliceRef, error) {
+	target := strings.TrimSpace(raw)
+	if target == "" {
+		target = strings.TrimSpace(app.Getenv("GITSLICE_FEEDBACK_SLICE"))
+	}
+	if target == "" {
+		target = defaultFeedbackSlice
+	}
+	return s.ResolveSliceRef(target, false)
 }
 
 func runSend(app clibase.App, ctx context.Context, opts clibase.Options, args []string, send sendOptions) error {
@@ -133,6 +165,16 @@ func runSend(app clibase.App, ctx context.Context, opts clibase.Options, args []
 	if body == "" {
 		return clibase.UserError("message_required", "feedback message required", "Run gs feedback \"what went wrong or what would help\", or pipe it in with --stdin.")
 	}
+	if n := utf8.RuneCountInString(body); n > maxBodyRunes {
+		return clibase.UserError("feedback_rejected", fmt.Sprintf("feedback is %d characters; the limit is %d", n, maxBodyRunes), "")
+	}
+	category := strings.ToLower(strings.TrimSpace(send.category))
+	if category == "" {
+		category = "other"
+	}
+	if !slices.Contains(validCategories, category) {
+		return clibase.UserError("feedback_rejected", fmt.Sprintf("category must be one of %s", strings.Join(validCategories, ", ")), "")
+	}
 	feedbackContext := map[string]string{
 		"gs_version": app.Version(),
 		"os":         runtime.GOOS,
@@ -143,52 +185,111 @@ func runSend(app clibase.App, ctx context.Context, opts clibase.Options, args []
 	}
 	for _, pair := range send.context {
 		key, value, ok := strings.Cut(pair, "=")
-		if !ok || strings.TrimSpace(key) == "" {
+		key = strings.TrimSpace(key)
+		if !ok || key == "" {
 			return clibase.UserError("invalid_args", "--context takes key=value, got "+pair, "Pass --context command=\"gs sync\".")
 		}
-		feedbackContext[strings.TrimSpace(key)] = value
+		if utf8.RuneCountInString(key) > maxContextKeyRunes {
+			return clibase.UserError("feedback_rejected", fmt.Sprintf("context key %q is longer than %d characters", key, maxContextKeyRunes), "")
+		}
+		if utf8.RuneCountInString(value) > maxContextValRunes {
+			return clibase.UserError("feedback_rejected", fmt.Sprintf("context value for %q is longer than %d characters", key, maxContextValRunes), "")
+		}
+		feedbackContext[key] = value
 	}
-	var sent *corev1.Feedback
+	if len(feedbackContext) > maxContextEntries {
+		return clibase.UserError("feedback_rejected", fmt.Sprintf("context has %d entries; the limit is %d", len(feedbackContext), maxContextEntries), "")
+	}
+
+	title := strings.TrimSpace(send.title)
+	if title == "" {
+		title = deriveTitle(body)
+	}
+	issueBody := formatIssueBody(body, feedbackContext)
+	labels := []string{feedbackLabel, category}
+
+	var created *corev1.Issue
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
-		var err error
-		sent, err = s.Feedback().SubmitFeedback(s.Ctx(), &corev1.SubmitFeedbackRequest{
-			Body: body, Category: send.category, Context: feedbackContext,
+		sliceRef, err := resolveFeedbackSlice(app, s, send.slice)
+		if err != nil {
+			return err
+		}
+		created, err = s.Issue().CreateIssue(s.Ctx(), &corev1.CreateIssueRequest{
+			Slice:  sliceRef,
+			Title:  title,
+			Body:   issueBody,
+			Labels: labels,
 		})
 		return feedbackError(err)
 	}); err != nil {
 		return err
 	}
-	out := toOutput(sent)
+
+	out := toOutput(created, nil)
 	if opts.JSONOutput() {
 		return app.WriteJSONOutput(opts, out)
 	}
 	if opts.Quiet {
 		return nil
 	}
-	fmt.Fprintf(app.Stdout(), "sent feedback %s (%s). Thank you.\n", out.ID, out.Category)
+	fmt.Fprintf(app.Stdout(), "sent feedback #%d (%s, %s). Thank you.\n", out.Number, out.Category, out.ID)
 	fmt.Fprintln(app.Stdout(), "The Gitslice team reads every piece; gs feedback list --mine shows their answer.")
 	return nil
 }
 
-func runList(app clibase.App, ctx context.Context, opts clibase.Options, req *corev1.ListFeedbackRequest) error {
-	var res *corev1.ListFeedbackResponse
+func runList(app clibase.App, ctx context.Context, opts clibase.Options, mine bool, rawStatus, rawCategory, rawSlice string, limit int) error {
+	issueStatus, err := normalizeListStatus(rawStatus)
+	if err != nil {
+		return err
+	}
+	categoryFilter := strings.ToLower(strings.TrimSpace(rawCategory))
+	if categoryFilter != "" && !slices.Contains(validCategories, categoryFilter) {
+		return clibase.UserError("feedback_rejected", fmt.Sprintf("category must be one of %s", strings.Join(validCategories, ", ")), "")
+	}
+
+	var items []output
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
-		var err error
-		res, err = s.Feedback().ListFeedback(s.Ctx(), req)
+		sliceRef, err := resolveFeedbackSlice(app, s, rawSlice)
 		if err != nil {
-			if grpcstatus.Code(err) == codes.PermissionDenied && !req.GetMine() {
-				return clibase.UserError("feedback_team_only", grpcstatus.Convert(err).Message(), "Run gs feedback list --mine for your own feedback and the team's answers.")
-			}
+			return err
+		}
+		req := &corev1.ListIssuesRequest{
+			Slice:  sliceRef,
+			Status: issueStatus,
+			Label:  feedbackLabel,
+			Limit:  int32(limit),
+		}
+		if mine {
+			req.Author = "@me"
+		}
+		res, err := s.Issue().ListIssues(s.Ctx(), req)
+		if err != nil {
 			return feedbackError(err)
+		}
+		items = make([]output, 0, len(res.GetIssues()))
+		for _, iss := range res.GetIssues() {
+			var latestComment *corev1.IssueComment
+			if iss.GetCommentCount() > 0 {
+				if cRes, cerr := s.Issue().ListIssueComments(s.Ctx(), &corev1.ListIssueCommentsRequest{
+					IssueId: iss.GetId(),
+					Slice:   iss.GetSlice(),
+					Number:  iss.GetNumber(),
+				}); cerr == nil && len(cRes.GetComments()) > 0 {
+					latestComment = cRes.GetComments()[len(cRes.GetComments())-1]
+				}
+			}
+			o := toOutput(iss, latestComment)
+			if categoryFilter != "" && o.Category != categoryFilter {
+				continue
+			}
+			items = append(items, o)
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
-	out := listOutput{Feedback: []output{}, NextCursor: res.GetNextCursor()}
-	for _, f := range res.GetFeedback() {
-		out.Feedback = append(out.Feedback, toOutput(f))
-	}
+
+	out := listOutput{Feedback: items}
 	return clibase.WriteSchemaOutput[listOutput](app.Stdout(), opts, out, func() error {
 		if len(out.Feedback) == 0 {
 			fmt.Fprintln(app.Stdout(), "no feedback")
@@ -200,16 +301,200 @@ func runList(app clibase.App, ctx context.Context, opts clibase.Options, req *co
 			}
 			writeText(app.Stdout(), f)
 		}
-		if out.NextCursor != "" {
-			fmt.Fprintf(app.Stdout(), "\nmore: gs feedback list --cursor %s\n", out.NextCursor)
-		}
 		return nil
 	})
 }
 
+func runResolve(app clibase.App, ctx context.Context, opts clibase.Options, selector, note, rawSlice string, reopen bool) error {
+	note = strings.TrimSpace(note)
+	if reopen && note != "" {
+		return clibase.UserError("invalid_args", "use --note or --reopen, not both", "")
+	}
+	if !reopen && note == "" {
+		return clibase.UserError("note_required", "resolving feedback needs --note", "Say what changed and where (for example \"progress lines ship in v0.4.4\"), or why nothing will.")
+	}
+	issueID, issueNum := parseIssueSelector(selector)
+	if issueID == "" && issueNum <= 0 {
+		return clibase.UserError("invalid_args", "invalid feedback selector: "+selector, "Pass an issue number (#42 or 42) or issue ID.")
+	}
+
+	var updated *corev1.Issue
+	var comment *corev1.IssueComment
+	if err := app.WithSession(ctx, func(s clibase.Session) error {
+		sliceRef, err := resolveFeedbackSlice(app, s, rawSlice)
+		if err != nil {
+			return err
+		}
+		targetStatus := "closed"
+		if reopen {
+			targetStatus = "open"
+		} else {
+			comment, err = s.Issue().CreateIssueComment(s.Ctx(), &corev1.CreateIssueCommentRequest{
+				IssueId: issueID,
+				Slice:   sliceRef,
+				Number:  issueNum,
+				Body:    note,
+			})
+			if err != nil {
+				return feedbackError(err)
+			}
+		}
+		updated, err = s.Issue().UpdateIssue(s.Ctx(), &corev1.UpdateIssueRequest{
+			Id:     issueID,
+			Slice:  sliceRef,
+			Number: issueNum,
+			Status: &targetStatus,
+		})
+		return feedbackError(err)
+	}); err != nil {
+		return err
+	}
+
+	out := toOutput(updated, comment)
+	if opts.JSONOutput() {
+		return app.WriteJSONOutput(opts, out)
+	}
+	if opts.Quiet {
+		return nil
+	}
+	if reopen {
+		fmt.Fprintf(app.Stdout(), "reopened #%d (%s)\n", out.Number, out.ID)
+		return nil
+	}
+	fmt.Fprintf(app.Stdout(), "resolved #%d (%s); %s sees the answer in gs feedback list --mine\n", out.Number, out.ID, clibase.FirstNonEmpty(out.Account, out.SubjectID))
+	return nil
+}
+
+func parseIssueSelector(raw string) (string, int64) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", 0
+	}
+	numStr := strings.TrimPrefix(trimmed, "#")
+	if n, err := strconv.ParseInt(numStr, 10, 64); err == nil && n > 0 {
+		return "", n
+	}
+	return trimmed, 0
+}
+
+func normalizeListStatus(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "all":
+		return "all", nil
+	case "open":
+		return "open", nil
+	case "closed", "resolved":
+		return "closed", nil
+	default:
+		return "", clibase.UserError("feedback_rejected", "status must be open, closed, resolved or all", "")
+	}
+}
+
+func deriveTitle(body string) string {
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		runes := []rune(line)
+		if len(runes) > maxTitleRunes {
+			return string(runes[:maxTitleRunes-1]) + "…"
+		}
+		return line
+	}
+	return "Feedback"
+}
+
+func formatIssueBody(body string, ctxMap map[string]string) string {
+	if len(ctxMap) == 0 {
+		return body
+	}
+	keys := make([]string, 0, len(ctxMap))
+	for k := range ctxMap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("`%s=%s`", k, ctxMap[k]))
+	}
+	return body + contextMarker + strings.Join(parts, " ") + "_"
+}
+
+func splitIssueBody(raw string) (string, map[string]string) {
+	idx := strings.LastIndex(raw, contextMarker)
+	if idx < 0 {
+		return raw, nil
+	}
+	rest := strings.TrimSuffix(strings.TrimSpace(raw[idx+len(contextMarker):]), "_")
+	ctxMap := make(map[string]string)
+	for len(rest) > 0 {
+		start := strings.IndexByte(rest, '`')
+		if start < 0 {
+			break
+		}
+		rest = rest[start+1:]
+		end := strings.IndexByte(rest, '`')
+		if end < 0 {
+			break
+		}
+		pair := rest[:end]
+		rest = rest[end+1:]
+		if k, v, ok := strings.Cut(pair, "="); ok && strings.TrimSpace(k) != "" {
+			ctxMap[strings.TrimSpace(k)] = v
+		}
+	}
+	if len(ctxMap) == 0 {
+		return raw, nil
+	}
+	return raw[:idx], ctxMap
+}
+
+func categoryFromLabels(labels []string) string {
+	for _, l := range labels {
+		low := strings.ToLower(strings.TrimSpace(l))
+		if slices.Contains(validCategories, low) {
+			return low
+		}
+	}
+	return "other"
+}
+
+func toOutput(iss *corev1.Issue, latestComment *corev1.IssueComment) output {
+	body, ctxMap := splitIssueBody(iss.GetBody())
+	sliceStr := ""
+	if ref := iss.GetSlice(); ref != nil && ref.GetAccount() != "" {
+		sliceStr = ref.GetAccount() + "/" + ref.GetSlice()
+	}
+	out := output{
+		ID:         iss.GetId(),
+		Number:     iss.GetNumber(),
+		Slice:      sliceStr,
+		Title:      iss.GetTitle(),
+		SubjectID:  iss.GetAuthorSubjectId(),
+		Account:    iss.GetAuthorUsername(),
+		Body:       body,
+		Category:   categoryFromLabels(iss.GetLabels()),
+		Labels:     iss.GetLabels(),
+		Context:    ctxMap,
+		Status:     iss.GetStatus(),
+		ResolvedBy: clibase.FirstNonEmpty(iss.GetClosedByUsername(), iss.GetClosedBySubjectId()),
+		ResolvedAt: iss.GetClosedAt(),
+		CreatedAt:  iss.GetCreatedAt(),
+	}
+	if latestComment != nil {
+		out.Resolution = latestComment.GetBody()
+		out.ResolvedBy = clibase.FirstNonEmpty(latestComment.GetAuthorUsername(), latestComment.GetAuthorSubjectId(), out.ResolvedBy)
+		if out.ResolvedAt == "" {
+			out.ResolvedAt = latestComment.GetCreatedAt()
+		}
+	}
+	return out
+}
+
 func writeText(w io.Writer, f output) {
 	from := clibase.FirstNonEmpty(f.Account, f.SubjectID)
-	fmt.Fprintf(w, "%s  %s  %s  %s  from %s\n", f.ID, f.Status, f.Category, formatTime(f.CreatedAt), from)
+	fmt.Fprintf(w, "#%d  %s  %s  %s  %s  from %s\n", f.Number, f.ID, f.Status, f.Category, formatTime(f.CreatedAt), from)
 	for _, line := range strings.Split(f.Body, "\n") {
 		fmt.Fprintf(w, "  %s\n", line)
 	}
@@ -240,64 +525,14 @@ func formatTime(value string) string {
 	return value
 }
 
-func runResolve(app clibase.App, ctx context.Context, opts clibase.Options, req *corev1.ResolveFeedbackRequest) error {
-	if req.GetReopen() && strings.TrimSpace(req.GetResolution()) != "" {
-		return clibase.UserError("invalid_args", "use --note or --reopen, not both", "")
-	}
-	if !req.GetReopen() && strings.TrimSpace(req.GetResolution()) == "" {
-		return clibase.UserError("note_required", "resolving feedback needs --note", "Say what changed and where (for example \"progress lines ship in v0.4.4\"), or why nothing will.")
-	}
-	var res *corev1.Feedback
-	if err := app.WithSession(ctx, func(s clibase.Session) error {
-		var err error
-		res, err = s.Feedback().ResolveFeedback(s.Ctx(), req)
-		if err != nil {
-			if grpcstatus.Code(err) == codes.PermissionDenied {
-				return clibase.UserError("feedback_team_only", grpcstatus.Convert(err).Message(), "")
-			}
-			return feedbackError(err)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	out := toOutput(res)
-	if opts.JSONOutput() {
-		return app.WriteJSONOutput(opts, out)
-	}
-	if opts.Quiet {
-		return nil
-	}
-	if req.GetReopen() {
-		fmt.Fprintf(app.Stdout(), "reopened %s\n", out.ID)
-		return nil
-	}
-	fmt.Fprintf(app.Stdout(), "resolved %s; %s sees the answer in gs feedback list --mine\n", out.ID, clibase.FirstNonEmpty(out.Account, out.SubjectID))
-	return nil
-}
-
 func feedbackError(err error) error {
 	switch grpcstatus.Code(err) {
-	case codes.Unimplemented:
-		return clibase.UserError("feedback_unavailable", "this server does not take feedback yet", "Upgrade the server, or send feedback to the Gitslice team another way.")
+	case codes.Unimplemented, codes.Unavailable:
+		return clibase.UserError("feedback_unavailable", "issues are not available on this server yet", "Upgrade the server, or file feedback another way.")
+	case codes.PermissionDenied:
+		return clibase.UserError("feedback_permission_denied", grpcstatus.Convert(err).Message(), "")
 	case codes.ResourceExhausted, codes.InvalidArgument, codes.NotFound:
 		return clibase.UserError("feedback_rejected", grpcstatus.Convert(err).Message(), "")
 	}
 	return err
-}
-
-func toOutput(f *corev1.Feedback) output {
-	return output{
-		ID:         f.GetId(),
-		SubjectID:  f.GetSubjectId(),
-		Account:    f.GetAccount(),
-		Body:       f.GetBody(),
-		Category:   f.GetCategory(),
-		Context:    f.GetContext(),
-		Status:     f.GetStatus(),
-		Resolution: f.GetResolution(),
-		ResolvedBy: f.GetResolvedBy(),
-		ResolvedAt: f.GetResolvedAt(),
-		CreatedAt:  f.GetCreatedAt(),
-	}
 }

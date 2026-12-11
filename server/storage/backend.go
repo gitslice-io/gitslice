@@ -84,7 +84,6 @@ type Backend interface {
 	Events() EventStore
 	Blames() BlameStore
 	GitMirrors() GitMirrorStore
-	Feedback() FeedbackStore
 	Issues() IssueStore
 	Releases() ReleaseStore
 	CodeIntel() CodeIntelStore

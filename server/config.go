@@ -167,10 +167,6 @@ type AuthConfig struct {
 	// (GITSLICE_OPERATOR_SUBJECTS: subject ids separated by commas,
 	// semicolons or spaces).
 	OperatorSubjects []string
-	// FeedbackAccount is the account whose owners and admins read and answer
-	// feedback, with the operators (GITSLICE_FEEDBACK_ACCOUNT; default
-	// gitslice, "none" for operators only).
-	FeedbackAccount string
 }
 
 // WorkersConfig tunes batch sizes, polling intervals, backoff caps, and
@@ -295,7 +291,6 @@ func ConfigFromEnv() Config {
 			AgentSignupEnabled: envEnabled(os.Getenv("GITSLICE_AGENT_SIGNUP_ENABLED")),
 			AgentSignupPerHour: intValueOrDefault(os.Getenv("GITSLICE_AGENT_SIGNUP_PER_HOUR"), 5),
 			OperatorSubjects:   splitList(os.Getenv("GITSLICE_OPERATOR_SUBJECTS")),
-			FeedbackAccount:    feedbackAccount(os.Getenv("GITSLICE_FEEDBACK_ACCOUNT")),
 		},
 		Workers: WorkersConfig{
 			PublishBatchSize:        intValueOrDefault(os.Getenv("GITSLICE_PUBLISH_BATCH_SIZE"), 128),
@@ -631,19 +626,6 @@ func splitList(value string) []string {
 	return strings.FieldsFunc(value, func(r rune) bool {
 		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n'
 	})
-}
-
-// feedbackAccount reads GITSLICE_FEEDBACK_ACCOUNT: unset means gitslice, and
-// "none" means no account, so only operators read feedback.
-func feedbackAccount(value string) string {
-	value = strings.TrimSpace(value)
-	switch value {
-	case "":
-		return "gitslice"
-	case "none":
-		return ""
-	}
-	return value
 }
 
 func clusterConfigFromEnv() ClusterConfig {

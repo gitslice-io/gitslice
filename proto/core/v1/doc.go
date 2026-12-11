@@ -17,5 +17,5 @@
 //   - [AutomationServiceClient] and [AutomationRunServiceClient]: configure and run folder automations.
 //   - [AgentServiceClient]: connect and manage remote CI/automation daemons.
 //   - [SecretServiceClient]: manage encrypted account, folder, and slice secrets.
-//   - [FeedbackServiceClient]: submit and review product feedback.
+//   - [IssueServiceClient]: slice issues, comments, labels, and feedback tracking.
 package corev1

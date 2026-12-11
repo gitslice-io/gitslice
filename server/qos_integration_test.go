@@ -66,7 +66,6 @@ func TestServerQoSWiringConnectAndGRPC(t *testing.T) {
 		Agent:         &service.AgentService{RunnerService: &service.RunnerService{}},
 		Check:         &service.CheckService{},
 		Secret:        &service.SecretService{},
-		Feedback:      &service.FeedbackService{},
 		Automation:    &service.AutomationService{},
 		AutomationRun: &service.AutomationRunService{},
 	}, nil, ctrl)

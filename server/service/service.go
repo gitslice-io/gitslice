@@ -30,7 +30,6 @@ type Options struct {
 	AutomationEngine   *automations.Engine
 	Doorbell           *doorbell.Client
 	CIRunners          []string
-	FeedbackAccount    string
 	OperatorSubjects   []string
 	GitMirrors         *gitmirror.Runner
 	AgentSignupEnabled bool
@@ -70,7 +69,6 @@ type Handlers struct {
 	Agent        *AgentService
 	Check        *CheckService
 	Secret       *SecretService
-	Feedback     *FeedbackService
 	Issue        *IssueService
 	Release      *ReleaseService
 	CodeIntel    *CodeIntelService
@@ -96,8 +94,6 @@ type Stores struct {
 	Slices     storage.SliceStore
 	Agents     storage.AgentStore
 	Checks     storage.CheckStore
-	// Feedback is optional: without it the FeedbackService is unavailable.
-	Feedback storage.FeedbackStore
 	// Issues is optional: without it the IssueService is unavailable.
 	Issues storage.IssueStore
 	// Releases is optional: without it the ReleaseService is unavailable.
@@ -274,12 +270,6 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		Agent:     &AgentService{RunnerService: runnerSvc},
 		Check:     checkSvc,
 		Secret:    &SecretService{Auth: stores.Auth, Slices: stores.Slices},
-		Feedback: &FeedbackService{
-			Auth:             stores.Auth,
-			Feedback:         stores.Feedback,
-			Account:          opts.FeedbackAccount,
-			OperatorSubjects: opts.OperatorSubjects,
-		},
 		Issue: &IssueService{
 			Auth:   stores.Auth,
 			Slices: stores.Slices,

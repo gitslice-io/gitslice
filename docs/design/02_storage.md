@@ -447,8 +447,8 @@ implementation for fast service tests:
     automations and Git mirrors.
   - `GitMirrorStore` (`server/storage/git_mirrors.go`): outbound Git mirror
     config and push queue.
-  - `FeedbackStore` (`server/storage/feedback.go`): feedback submissions and
-    resolution.
+  - `IssueStore` (`server/storage/issues.go`): slice-scoped issues, comments,
+    and changeset links (also backs `gs feedback` on `gitslice/gitslice`).
 
 ---
 
