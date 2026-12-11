@@ -237,7 +237,7 @@ func TestExecuteLocalWorkspaceCheckDelegatesIsolatedSnapshotToRunnerSocket(t *te
 		Name:  "svc/unit",
 		Run:   "go test ./...",
 		Image: "golang:1.24",
-	}, nil)
+	}, nil, false)
 	if err != nil {
 		t.Fatalf("executeLocalWorkspaceCheck: %v", err)
 	}

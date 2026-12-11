@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -62,6 +63,25 @@ type Result struct {
 	// needs a container runtime and has none), as opposed to the check
 	// failing. Such a result says nothing about the change.
 	Unrunnable bool
+}
+
+type liveOutputKey struct{}
+
+// WithLiveOutput returns a context that tees a check's combined stdout and
+// stderr to w in real time while still capturing the bounded log into Result.
+func WithLiveOutput(ctx context.Context, w io.Writer) context.Context {
+	if w == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, liveOutputKey{}, w)
+}
+
+func liveOutputWriter(ctx context.Context) io.Writer {
+	if ctx == nil {
+		return nil
+	}
+	w, _ := ctx.Value(liveOutputKey{}).(io.Writer)
+	return w
 }
 
 // Run executes one resolved check against workspaceRoot.
@@ -304,8 +324,12 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, clean
 	defer pg.Close()
 
 	var output cappedBuffer
-	cmdCtx.Stdout = &output
-	cmdCtx.Stderr = &output
+	var outWriter io.Writer = &output
+	if live := liveOutputWriter(ctx); live != nil {
+		outWriter = io.MultiWriter(&output, live)
+	}
+	cmdCtx.Stdout = outWriter
+	cmdCtx.Stderr = outWriter
 
 	cleanupRan := false
 	runCleanup := func() {

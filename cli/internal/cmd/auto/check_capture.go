@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -51,11 +52,68 @@ type CIOutput struct {
 	Results          []WorkspaceCheckResult `json:"results"`
 }
 
+const maxLocalDefaultContainerCPUs = 8
+
+var hostNumCPU = runtime.NumCPU
+
 // CIOptions configures local `gs ci` execution.
 type CIOptions struct {
 	Stream bool
 	CPUs   string
 	Memory string
+}
+
+// Validate checks explicit CLI resource overrides on `gs ci`.
+func (o CIOptions) Validate() error {
+	if raw := strings.TrimSpace(o.CPUs); raw != "" {
+		if _, err := checks.ParseCPUs(raw); err != nil {
+			return clibase.UserError("invalid_args", fmt.Sprintf("invalid --cpus %q: %v", raw, err), "Pass a positive CPU count such as --cpus 4 or --cpus 8.")
+		}
+	}
+	if raw := strings.TrimSpace(o.Memory); raw != "" {
+		if _, err := checks.ParseMemoryBytes(raw); err != nil {
+			return clibase.UserError("invalid_args", fmt.Sprintf("invalid --memory %q: %v", raw, err), "Pass a memory size such as --memory 4g or --memory 8g.")
+		}
+	}
+	return nil
+}
+
+func localDefaultContainerCPUs() string {
+	n := hostNumCPU()
+	if n < 1 {
+		n = 1
+	}
+	if n > maxLocalDefaultContainerCPUs {
+		n = maxLocalDefaultContainerCPUs
+	}
+	return checks.FormatCPUs(float64(n))
+}
+
+func applyLocalCheckResources(spec *checks.CheckSpec, cfg workspace.UserConfig, ciOpts CIOptions) {
+	if spec == nil || !isContainerizedCheckSpec(*spec) {
+		return
+	}
+	if raw := strings.TrimSpace(ciOpts.CPUs); raw != "" {
+		if parsed, err := checks.ParseCPUs(raw); err == nil {
+			spec.CPUs = checks.FormatCPUs(parsed)
+		}
+	} else if raw := strings.TrimSpace(cfg.LocalCICPUs); raw != "" {
+		if parsed, err := checks.ParseCPUs(raw); err == nil {
+			spec.CPUs = checks.FormatCPUs(parsed)
+		}
+	} else if strings.TrimSpace(spec.CPUs) == "" {
+		spec.CPUs = localDefaultContainerCPUs()
+	}
+
+	if raw := strings.TrimSpace(ciOpts.Memory); raw != "" {
+		if parsed, err := checks.ParseMemoryBytes(raw); err == nil {
+			spec.Memory = checks.FormatMemoryBytes(parsed)
+		}
+	} else if raw := strings.TrimSpace(cfg.LocalCIMemory); raw != "" {
+		if parsed, err := checks.ParseMemoryBytes(raw); err == nil {
+			spec.Memory = checks.FormatMemoryBytes(parsed)
+		}
+	}
 }
 
 // RunCI executes local workspace checks for uncommitted workspace edits (`gs ci`).
@@ -65,6 +123,9 @@ func RunCI(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options
 
 // RunCIWithOptions executes local workspace checks with explicit CIOptions.
 func RunCIWithOptions(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, ciOpts CIOptions) error {
+	if err := ciOpts.Validate(); err != nil {
+		return err
+	}
 	if deps.WorkspaceSnapshotEdits == nil {
 		return clibase.UserError("internal_error", "workspace edit scanner is not configured", "")
 	}
@@ -102,10 +163,13 @@ func RunCIWithOptions(app clibase.App, deps Deps, ctx context.Context, opts clib
 		}
 		for _, result := range results {
 			printCICheckSummary(app, result)
+			if !ciOpts.Stream {
+				printCIFailureLog(app, opts, result)
+			}
 		}
 	}
 	if workspaceChecksFailed(results) {
-		return clibase.UserError("ci_failed", "one or more checks failed", "Fix failing checks and rerun gs ci.")
+		return clibase.UserError("ci_failed", "one or more checks failed", "Inspect full output with gs ci logs, fix failing checks, and rerun gs ci.")
 	}
 	return nil
 }
@@ -207,6 +271,7 @@ func executeLocalWorkspaceCheck(
 	ws workspace.Config,
 	spec checks.CheckSpec,
 	warnedDepDirs map[string]bool,
+	stream bool,
 ) (checkexec.Result, string, error) {
 	runRoot := root
 	if isContainerizedCheckSpec(spec) && strings.TrimSpace(os.Getenv("GITSLICE_LOCAL_CI_IN_PLACE")) != "1" {
@@ -229,7 +294,8 @@ func executeLocalWorkspaceCheck(
 		runRoot = snapDir
 	}
 
-	if isContainerizedCheckSpec(spec) && app != nil {
+	streamLive := stream && app != nil && !opts.Quiet && !opts.JSONOutput()
+	if !streamLive && isContainerizedCheckSpec(spec) && app != nil {
 		sockPath := runnerd.ResolveEventsSocketPath("", app.HomeDir(), app.Getenv)
 		if sockPath != "" {
 			if cfg, err := app.ReadPartialUserConfig(); err == nil && strings.TrimSpace(cfg.Token) != "" && strings.TrimSpace(cfg.ServerAddr) != "" {
@@ -243,11 +309,15 @@ func executeLocalWorkspaceCheck(
 			}
 		}
 	}
-	res, err := checkexec.Run(ctx, runRoot, spec)
+	runCtx := ctx
+	if streamLive {
+		runCtx = checkexec.WithLiveOutput(ctx, app.Stdout())
+	}
+	res, err := checkexec.Run(runCtx, runRoot, spec)
 	return res, "", err
 }
 
-func runWorkspaceChecks(ctx context.Context, app clibase.App, opts clibase.Options, root string, ws workspace.Config, includedPaths, changedPaths []string, _ CIOptions) ([]WorkspaceCheckResult, error) {
+func runWorkspaceChecks(ctx context.Context, app clibase.App, opts clibase.Options, root string, ws workspace.Config, includedPaths, changedPaths []string, ciOpts CIOptions) ([]WorkspaceCheckResult, error) {
 	if len(changedPaths) == 0 {
 		return nil, nil
 	}
@@ -257,6 +327,13 @@ func runWorkspaceChecks(ctx context.Context, app clibase.App, opts clibase.Optio
 	}
 	diskReader := WorkspaceDiskTreeReader{Root: root, IncludedPaths: includedPaths}
 	runnable, skippedList := ResolveLocalBashAutomations(ctx, diskReader, changedPaths)
+
+	var userCfg workspace.UserConfig
+	if app != nil {
+		if cfg, err := app.ReadPartialUserConfig(); err == nil {
+			userCfg = cfg
+		}
+	}
 
 	var results []WorkspaceCheckResult
 	for _, skipped := range skippedList {
@@ -288,8 +365,16 @@ func runWorkspaceChecks(ctx context.Context, app clibase.App, opts clibase.Optio
 			})
 			continue
 		}
+		applyLocalCheckResources(&spec, userCfg, ciOpts)
+		if app != nil && !opts.Quiet && !opts.JSONOutput() {
+			if ciOpts.Stream {
+				fmt.Fprintf(app.Stderr(), "==> running %s...\n", spec.Name)
+			} else {
+				fmt.Fprintf(app.Stderr(), "running %s...\n", spec.Name)
+			}
+		}
 		start := time.Now()
-		result, viaRunner, err := executeLocalWorkspaceCheck(ctx, app, opts, root, ws, spec, warnedDepDirs)
+		result, viaRunner, err := executeLocalWorkspaceCheck(ctx, app, opts, root, ws, spec, warnedDepDirs, ciOpts.Stream)
 		elapsedMs := time.Since(start).Milliseconds()
 		workspaceResult := WorkspaceCheckResult{Name: spec.Name, ViaRunner: viaRunner}
 		if err != nil {

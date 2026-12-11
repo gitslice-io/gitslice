@@ -406,14 +406,41 @@ notification), and exits non-zero with failing log tails when any run fails.`,
 
 // NewCICommand builds the top-level `gs ci` command for running workspace checks locally.
 func NewCICommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
-	return &cobra.Command{
+	var ciOpts CIOptions
+	ciCmd := &cobra.Command{
 		Use:   "ci",
 		Short: "Run workspace checks locally",
-		Args:  clibase.NoArgs("gs ci"),
+		Long: "Run the slice's configured checks locally against uncommitted workspace edits and cache containerized results for gs create / gs modify.\n\n" +
+			"Failed checks automatically print their log tail; run gs ci logs [check] to inspect full output from the last run.",
+		Args: clibase.NoArgs("gs ci [--stream] [--cpus <n>] [--memory <size>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return RunCI(app, deps, cmd.Context(), *opts)
+			return RunCIWithOptions(app, deps, cmd.Context(), *opts, ciOpts)
 		},
 	}
+	ciCmd.Flags().BoolVar(&ciOpts.Stream, "stream", false, "stream check stdout/stderr live as each check runs")
+	ciCmd.Flags().StringVar(&ciOpts.CPUs, "cpus", "", "override container CPU limit for local checks (e.g. 4, 8; defaults to min(host CPUs, 8))")
+	ciCmd.Flags().StringVar(&ciOpts.Memory, "memory", "", "override container memory limit for local checks (e.g. 8g)")
+
+	var logsAll bool
+	var logsTail int
+	logsCmd := &cobra.Command{
+		Use:   "logs [check]",
+		Short: "Print saved logs from the last local gs ci run",
+		Args:  clibase.MaxArgs(1, "gs ci logs [check] [--all] [--tail n]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			target := ""
+			if len(args) == 1 {
+				target = args[0]
+			}
+			return RunCILogs(app, *opts, target, logsAll, logsTail)
+		},
+	}
+	logsCmd.Flags().BoolVar(&logsAll, "all", false, "show logs for all checks, including passed checks")
+	logsCmd.Flags().IntVar(&logsTail, "tail", 0, "print only the last n lines of each check log")
+	clibase.WithSchemaOutput[CILogsOutput](logsCmd)
+
+	ciCmd.AddCommand(logsCmd)
+	return ciCmd
 }
 
 var automationErrorHints = clibase.DomainErrorOverrides{

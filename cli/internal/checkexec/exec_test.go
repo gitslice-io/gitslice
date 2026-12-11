@@ -1,6 +1,7 @@
 package checkexec
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -470,4 +471,22 @@ func envFlagValues(args []string) []string {
 		}
 	}
 	return values
+}
+
+func TestRunWithLiveOutput(t *testing.T) {
+	var streamed bytes.Buffer
+	ctx := WithLiveOutput(context.Background(), &streamed)
+	result, err := Run(ctx, t.TempDir(), checks.CheckSpec{Run: "printf 'hello-live\\n'"})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if result.Status != "passed" || result.ExitCode != 0 {
+		t.Fatalf("result = %#v, want passed exit 0", result)
+	}
+	if !strings.Contains(streamed.String(), "hello-live") {
+		t.Fatalf("streamed output = %q, want hello-live", streamed.String())
+	}
+	if !strings.Contains(result.Log, "hello-live") {
+		t.Fatalf("captured Log = %q, want hello-live", result.Log)
+	}
 }

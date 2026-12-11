@@ -64,6 +64,12 @@ type UserConfig struct {
 	AttachConversation *bool `json:"attach_conversation,omitempty"`
 	// ConversationMode selects the default capture verbosity ("messages" or "full").
 	ConversationMode string `json:"conversation_mode,omitempty"`
+	// LocalCICPUs overrides the default container CPU limit for local `gs ci`
+	// runs (e.g. "4", "8"). Empty uses the host-scaled local default.
+	LocalCICPUs string `json:"local_ci_cpus,omitempty"`
+	// LocalCIMemory overrides the default container memory limit for local
+	// `gs ci` runs (e.g. "8g"). Empty uses the default container limit.
+	LocalCIMemory string `json:"local_ci_memory,omitempty"`
 }
 
 // AttachConversationEnabled reports whether automatic scoped conversation
