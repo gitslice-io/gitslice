@@ -161,7 +161,7 @@ type Deps struct {
 
 	// Auto / CI checks integration (`capture`, `create`, `modify`, `submit`, `wait`).
 	CaptureBundledCheckRuns             func(ctx context.Context, opts clibase.Options, ws workspace.Config, changedPaths []string) ([]*corev1.BundledCheckRun, error)
-	ResolveBundledCheckRuns             func(ctx context.Context, opts clibase.Options, ws workspace.Config, baseCommitID string, edits []*corev1.FileEdit, runLocalCI, noLocalCI bool) ([]*corev1.BundledCheckRun, error)
+	ResolveBundledCheckRuns             func(ctx context.Context, opts clibase.Options, ws workspace.Config, cacheBaseCommitID string, cacheEdits, patchsetEdits []*corev1.FileEdit, runLocalCI, noLocalCI bool) ([]*corev1.BundledCheckRun, error)
 	ReportFailingChecks                 func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, opts clibase.Options, res *corev1.SubmitStackResponse)
 	ReportSingleFailingCheck            func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, opts clibase.Options, changesetID, blockedReason string)
 	NewCheckDaemonWatch                 func(out io.Writer) CheckDaemonWatcher

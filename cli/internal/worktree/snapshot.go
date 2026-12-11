@@ -9,6 +9,7 @@ import (
 
 	"gitslice.io/gitslice/cli/internal/transfer"
 	"gitslice.io/gitslice/cli/internal/workspace"
+	"gitslice.io/gitslice/client/lazyfs"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -602,4 +603,122 @@ func CopySnapshotPath(ws workspace.Config, files map[string]workspace.BaseSnapsh
 		files[p] = file
 	}
 	return nil
+}
+
+// DiffSnapshots returns the sorted FileEdits transforming fromBase into
+// toTarget using the exact same upsert/delete and mode comparison semantics as
+// WalkEditSource.Edits.
+func DiffSnapshots(fromBase, toTarget workspace.BaseSnapshot) []*corev1.FileEdit {
+	var edits []*corev1.FileEdit
+	for p, file := range toTarget.Files {
+		baseFile, ok := fromBase.Files[p]
+		if ok && baseFile.ContentHash == file.ContentHash && SameWorkspaceMode(baseFile.Mode, file.Mode) {
+			continue
+		}
+		edits = append(edits, &corev1.FileEdit{
+			Op:          "upsert",
+			Path:        p,
+			ContentHash: file.ContentHash,
+			Mode:        file.Mode,
+		})
+	}
+	for p := range fromBase.Files {
+		if _, ok := toTarget.Files[p]; !ok {
+			edits = append(edits, &corev1.FileEdit{
+				Op:   "delete",
+				Path: p,
+			})
+		}
+	}
+	SortFileEdits(edits)
+	return edits
+}
+
+// EffectiveWorkspaceEdits computes the exact cumulative FileEdits from
+// localBase to the tree produced by applying deltaEdits on top of
+// parentEffectiveBase. Stacked `gs create` and `gs modify` use this to match
+// `.gs/local-ci-cache.json` written by `gs ci` without falsely matching when
+// `--exclude`, interactive review, or cross-workspace attach drops disk edits.
+func EffectiveWorkspaceEdits(
+	ws workspace.Config,
+	localBase workspace.BaseSnapshot,
+	parentEffectiveBase workspace.BaseSnapshot,
+	deltaEdits []*corev1.FileEdit,
+) ([]*corev1.FileEdit, error) {
+	cloned := make(map[string]workspace.BaseSnapshotFile, len(parentEffectiveBase.Files)+len(deltaEdits))
+	for p, f := range parentEffectiveBase.Files {
+		cloned[p] = f
+	}
+	target := workspace.BaseSnapshot{
+		CommitID: parentEffectiveBase.CommitID,
+		Files:    cloned,
+	}
+	if err := ApplyFileEditsToSnapshot(ws, &target, deltaEdits); err != nil {
+		return nil, err
+	}
+	return DiffSnapshots(localBase, target), nil
+}
+
+// ComposeLazyEffectiveEdits computes the cumulative FileEdits relative to
+// baseManifest for a stacked lazy workspace by applying ancestorEdits followed
+// by deltaEdits over only the touched paths from baseManifest.
+func ComposeLazyEffectiveEdits(
+	ws workspace.Config,
+	baseManifest *lazyfs.Manifest,
+	ancestorEdits []*corev1.FileEdit,
+	deltaEdits []*corev1.FileEdit,
+) ([]*corev1.FileEdit, error) {
+	if len(ancestorEdits) == 0 {
+		return deltaEdits, nil
+	}
+	seed := make(map[string]workspace.BaseSnapshotFile, len(ancestorEdits)+len(deltaEdits))
+	seedPath := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || baseManifest == nil {
+			return
+		}
+		if _, exists := seed[p]; exists {
+			return
+		}
+		entry, ok := baseManifest.Lookup(p)
+		if !ok || entry.Kind == lazyfs.KindDir {
+			return
+		}
+		rel, err := RelPath(ws, p)
+		if err != nil {
+			return
+		}
+		mode := entry.Mode
+		if mode == 0 {
+			mode = 0o100644
+		}
+		seed[p] = workspace.BaseSnapshotFile{
+			Path:        p,
+			RelPath:     rel,
+			ContentHash: entry.ContentHash,
+			Mode:        mode,
+		}
+	}
+	for _, list := range [][]*corev1.FileEdit{ancestorEdits, deltaEdits} {
+		for _, e := range list {
+			if e == nil {
+				continue
+			}
+			seedPath(e.Path)
+			seedPath(e.OldPath)
+		}
+	}
+	localBase := workspace.BaseSnapshot{Files: seed}
+	cloned := make(map[string]workspace.BaseSnapshotFile, len(seed))
+	for p, f := range seed {
+		cloned[p] = f
+	}
+	target := workspace.BaseSnapshot{Files: cloned}
+	if err := ApplyFileEditsToSnapshot(ws, &target, ancestorEdits); err != nil {
+		return nil, err
+	}
+	if err := ApplyFileEditsToSnapshot(ws, &target, deltaEdits); err != nil {
+		return nil, err
+	}
+	return DiffSnapshots(localBase, target), nil
 }

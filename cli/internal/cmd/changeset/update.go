@@ -201,17 +201,27 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		}
 	}
 	var (
-		edits       []*corev1.FileEdit
-		rescanEdits func() ([]*corev1.FileEdit, error)
+		edits               []*corev1.FileEdit
+		rescanEdits         func() ([]*corev1.FileEdit, error)
+		localBase           workspace.BaseSnapshot
+		parentEffectiveBase workspace.BaseSnapshot
+		lazyAncestorEdits   []*corev1.FileEdit
+		lazyBaseCommit      string
+		lazyLayerView       worktree.LayerView
+		isLazyWorkspace     bool
 	)
 	if view, source, isLazy, err := worktree.LazyLayerEditSourceFor(host, ws, nil); err != nil {
 		return err
 	} else if isLazy {
+		isLazyWorkspace = true
+		lazyLayerView = view
 		ancestorBaseCommit := clibase.FirstNonEmpty(state.BaseCommitID, layerViewBaseCommit(view), ws.BaseCommitID)
+		lazyBaseCommit = ancestorBaseCommit
 		ancestorEdits, err := worktree.ResolveStackAncestorEdits(ctx, host, conn, cfg, ancestorBaseCommit, stack, cs.ParentChangesetId)
 		if err != nil {
 			return err
 		}
+		lazyAncestorEdits = ancestorEdits
 		source.AncestorEdits = ancestorEdits
 		scan := func() ([]*corev1.FileEdit, error) {
 			found, _, scanErr := worktree.SnapshotEditsFromSourceWithStats(
@@ -230,10 +240,15 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		}
 		rescanEdits = scan
 	} else {
-		base, err := worktree.StackBaseSnapshotThroughChangeset(ctx, host, conn, cfg, ws, stack, cs.ParentChangesetId)
+		localBase, err = deps.readBaseSnapshot(app)
 		if err != nil {
 			return err
 		}
+		parentEffectiveBase, err = worktree.StackSnapshotThroughChangesetFromBase(ctx, host, conn, cfg, ws, localBase, stack, cs.ParentChangesetId)
+		if err != nil {
+			return err
+		}
+		base := parentEffectiveBase
 		scan := func() ([]*corev1.FileEdit, error) {
 			e, _, scanErr := worktree.SnapshotEditsAgainstBase(ctx, host, conn, cfg, ws, base, true)
 			return e, scanErr
@@ -277,7 +292,23 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		}
 	}
 	if deps.ResolveBundledCheckRuns != nil {
-		bundledCheckRuns, berr := deps.ResolveBundledCheckRuns(ctx, opts, ws, updateReq.BaseCommitId, edits, deps.LocalCI, deps.NoLocalCI)
+		cacheBaseCommitID := clibase.FirstNonEmpty(state.BaseCommitID, updateReq.BaseCommitId, ws.BaseCommitID)
+		cacheEdits := edits
+		if isLazyWorkspace {
+			if lazyBaseCommit != "" {
+				cacheBaseCommitID = lazyBaseCommit
+			}
+			if len(lazyAncestorEdits) > 0 && lazyLayerView != nil {
+				if composed, cerr := worktree.ComposeLazyEffectiveEdits(ws, lazyLayerView.Base(), lazyAncestorEdits, edits); cerr == nil {
+					cacheEdits = composed
+				}
+			}
+		} else if cs.ParentChangesetId != "" {
+			if composed, cerr := worktree.EffectiveWorkspaceEdits(ws, localBase, parentEffectiveBase, edits); cerr == nil {
+				cacheEdits = composed
+			}
+		}
+		bundledCheckRuns, berr := deps.ResolveBundledCheckRuns(ctx, opts, ws, cacheBaseCommitID, cacheEdits, edits, deps.LocalCI, deps.NoLocalCI)
 		if berr != nil {
 			return berr
 		}

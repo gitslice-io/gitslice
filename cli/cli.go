@@ -736,8 +736,8 @@ func (r Runner) changesetDeps() changeset.Deps {
 		CaptureBundledCheckRuns: func(ctx context.Context, opts clibase.Options, ws WorkspaceConfig, changedPaths []string) ([]*corev1.BundledCheckRun, error) {
 			return auto.CaptureBundledCheckRuns(r.asApp(), ctx, opts, ws, changedPaths)
 		},
-		ResolveBundledCheckRuns: func(ctx context.Context, opts clibase.Options, ws WorkspaceConfig, baseCommitID string, edits []*corev1.FileEdit, runLocalCI, noLocalCI bool) ([]*corev1.BundledCheckRun, error) {
-			return auto.ResolveBundledCheckRuns(r.asApp(), ctx, opts, ws, baseCommitID, edits, runLocalCI, noLocalCI)
+		ResolveBundledCheckRuns: func(ctx context.Context, opts clibase.Options, ws WorkspaceConfig, cacheBaseCommitID string, cacheEdits, patchsetEdits []*corev1.FileEdit, runLocalCI, noLocalCI bool) ([]*corev1.BundledCheckRun, error) {
+			return auto.ResolveBundledCheckRuns(r.asApp(), ctx, opts, ws, cacheBaseCommitID, cacheEdits, patchsetEdits, runLocalCI, noLocalCI)
 		},
 		ReportFailingChecks: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, opts clibase.Options, res *corev1.SubmitStackResponse) {
 			auto.ReportFailingChecks(r.asApp(), r.autoDeps(), ctx, conn, cfg, opts, res)

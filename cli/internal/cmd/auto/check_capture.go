@@ -51,8 +51,20 @@ type CIOutput struct {
 	Results          []WorkspaceCheckResult `json:"results"`
 }
 
+// CIOptions configures local `gs ci` execution.
+type CIOptions struct {
+	Stream bool
+	CPUs   string
+	Memory string
+}
+
 // RunCI executes local workspace checks for uncommitted workspace edits (`gs ci`).
 func RunCI(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options) error {
+	return RunCIWithOptions(app, deps, ctx, opts, CIOptions{})
+}
+
+// RunCIWithOptions executes local workspace checks with explicit CIOptions.
+func RunCIWithOptions(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, ciOpts CIOptions) error {
 	if deps.WorkspaceSnapshotEdits == nil {
 		return clibase.UserError("internal_error", "workspace edit scanner is not configured", "")
 	}
@@ -69,7 +81,7 @@ func RunCI(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options
 		return err
 	}
 	changedPaths := changedPathsFromEdits(edits)
-	results, err := runWorkspaceChecks(ctx, app, root, ws, ws.IncludedPaths, changedPaths)
+	results, err := runWorkspaceChecks(ctx, app, opts, root, ws, ws.IncludedPaths, changedPaths, ciOpts)
 	if err != nil {
 		return err
 	}
@@ -112,7 +124,7 @@ func CaptureBundledCheckRuns(app clibase.App, ctx context.Context, opts clibase.
 	if len(includedPaths) == 0 {
 		includedPaths = []string{"/"}
 	}
-	results, err := runWorkspaceChecks(ctx, app, root, ws, includedPaths, changedPaths)
+	results, err := runWorkspaceChecks(ctx, app, opts, root, ws, includedPaths, changedPaths, CIOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -190,17 +202,30 @@ func workspaceChecksFailed(results []WorkspaceCheckResult) bool {
 func executeLocalWorkspaceCheck(
 	ctx context.Context,
 	app clibase.App,
+	opts clibase.Options,
 	root string,
 	ws workspace.Config,
 	spec checks.CheckSpec,
+	warnedDepDirs map[string]bool,
 ) (checkexec.Result, string, error) {
 	runRoot := root
 	if isContainerizedCheckSpec(spec) && strings.TrimSpace(os.Getenv("GITSLICE_LOCAL_CI_IN_PLACE")) != "1" {
-		snapDir, cleanup, err := materializeCleanLocalCISnapshot(root, ws)
+		snapDir, untrackedDepDirs, cleanup, err := materializeCleanLocalCISnapshot(root, ws)
 		if err != nil {
 			return checkexec.Result{}, "", err
 		}
 		defer cleanup()
+		if app != nil && !opts.Quiet && !opts.JSONOutput() {
+			for _, dir := range untrackedDepDirs {
+				if warnedDepDirs != nil && warnedDepDirs[dir] {
+					continue
+				}
+				if warnedDepDirs != nil {
+					warnedDepDirs[dir] = true
+				}
+				fmt.Fprintf(app.Stderr(), "warning: untracked host directory %s was copied into the local CI snapshot because it is not matched by .gitignore; add it to .gitignore so host dependencies do not slow snapshots or shadow container dependencies\n", dir)
+			}
+		}
 		runRoot = snapDir
 	}
 
@@ -222,7 +247,7 @@ func executeLocalWorkspaceCheck(
 	return res, "", err
 }
 
-func runWorkspaceChecks(ctx context.Context, app clibase.App, root string, ws workspace.Config, includedPaths, changedPaths []string) ([]WorkspaceCheckResult, error) {
+func runWorkspaceChecks(ctx context.Context, app clibase.App, opts clibase.Options, root string, ws workspace.Config, includedPaths, changedPaths []string, _ CIOptions) ([]WorkspaceCheckResult, error) {
 	if len(changedPaths) == 0 {
 		return nil, nil
 	}
@@ -241,6 +266,7 @@ func runWorkspaceChecks(ctx context.Context, app clibase.App, root string, ws wo
 			Summary: oneLineSummary(skipped.Reason),
 		})
 	}
+	warnedDepDirs := map[string]bool{}
 	for _, spec := range runnable {
 		if spec.OutOfSlice {
 			results = append(results, WorkspaceCheckResult{
@@ -263,7 +289,7 @@ func runWorkspaceChecks(ctx context.Context, app clibase.App, root string, ws wo
 			continue
 		}
 		start := time.Now()
-		result, viaRunner, err := executeLocalWorkspaceCheck(ctx, app, root, ws, spec)
+		result, viaRunner, err := executeLocalWorkspaceCheck(ctx, app, opts, root, ws, spec, warnedDepDirs)
 		elapsedMs := time.Since(start).Milliseconds()
 		workspaceResult := WorkspaceCheckResult{Name: spec.Name, ViaRunner: viaRunner}
 		if err != nil {

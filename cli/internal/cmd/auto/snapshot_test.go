@@ -74,11 +74,14 @@ func TestMaterializeCleanLocalCISnapshotIsolatesUntrackedAndMutations(t *testing
 	mustWrite("acme/web/.env", "SECRET=do-not-leak\n", 0o600)
 
 	ws := workspace.Config{Account: "acme", Slice: "web", IncludedPaths: []string{"/acme/web"}}
-	snapDir, cleanup, err := materializeCleanLocalCISnapshot(wsRoot, ws)
+	snapDir, depWarnings, cleanup, err := materializeCleanLocalCISnapshot(wsRoot, ws)
 	if err != nil {
 		t.Fatalf("materializeCleanLocalCISnapshot: %v", err)
 	}
 	defer cleanup()
+	if len(depWarnings) != 0 {
+		t.Fatalf("expected no untracked dependency warnings when node_modules is .gitignore'd, got %v", depWarnings)
+	}
 
 	// Tracked/non-ignored files exist in snapshot.
 	for _, want := range []string{
@@ -122,6 +125,44 @@ func TestMaterializeCleanLocalCISnapshotIsolatesUntrackedAndMutations(t *testing
 	cleanup()
 	if _, err := os.Stat(snapDir); !os.IsNotExist(err) {
 		t.Fatalf("cleanup did not remove snapshot dir %s: %v", snapDir, err)
+	}
+}
+
+func TestMaterializeCleanLocalCISnapshotNestedGitignoreAndUntrackedDepWarning(t *testing.T) {
+	wsRoot := t.TempDir()
+	mustWrite := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(wsRoot, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(".gs/state.json", `{"base_commit_id":"sha256:abc"}`)
+	// Nested .gitignore ignores anchored /node_modules under packages/ui.
+	mustWrite("acme/web/packages/ui/.gitignore", "/node_modules/\n")
+	mustWrite("acme/web/packages/ui/node_modules/pkg/a.js", "ignored\n")
+	mustWrite("acme/web/packages/ui/src/btn.ts", "export const x = 1;\n")
+	// Unignored node_modules at acme/web/node_modules (e.g. monorepo root .gitignore outside slice).
+	mustWrite("acme/web/node_modules/pkg/b.js", "unignored\n")
+
+	ws := workspace.Config{Account: "acme", Slice: "web", IncludedPaths: []string{"/acme/web"}}
+	snapDir, depWarnings, cleanup, err := materializeCleanLocalCISnapshot(wsRoot, ws)
+	if err != nil {
+		t.Fatalf("materializeCleanLocalCISnapshot: %v", err)
+	}
+	defer cleanup()
+
+	if _, err := os.Stat(filepath.Join(snapDir, "acme/web/packages/ui/node_modules")); !os.IsNotExist(err) {
+		t.Fatalf("nested .gitignore failed to skip packages/ui/node_modules (err=%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(snapDir, "acme/web/packages/ui/src/btn.ts")); err != nil {
+		t.Fatalf("expected tracked/non-ignored btn.ts in snapshot: %v", err)
+	}
+	if len(depWarnings) != 1 || depWarnings[0] != "acme/web/node_modules" {
+		t.Fatalf("depWarnings = %v, want [acme/web/node_modules]", depWarnings)
 	}
 }
 
@@ -192,11 +233,11 @@ func TestExecuteLocalWorkspaceCheckDelegatesIsolatedSnapshotToRunnerSocket(t *te
 		},
 	}
 	ws := workspace.Config{Account: "acme", Slice: "svc", IncludedPaths: []string{"/acme/svc"}}
-	res, viaRunner, err := executeLocalWorkspaceCheck(ctx, app, wsRoot, ws, checks.CheckSpec{
+	res, viaRunner, err := executeLocalWorkspaceCheck(ctx, app, clibase.Options{Format: "text"}, wsRoot, ws, checks.CheckSpec{
 		Name:  "svc/unit",
 		Run:   "go test ./...",
 		Image: "golang:1.24",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("executeLocalWorkspaceCheck: %v", err)
 	}

@@ -116,7 +116,7 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 	var bundledCheckRuns []*corev1.BundledCheckRun
 	if deps.ResolveBundledCheckRuns != nil {
 		skipLocal := deps.NoLocalCI || (submit.Enabled && !deps.LocalCI)
-		bundledCheckRuns, err = deps.ResolveBundledCheckRuns(ctx, opts, ws, state.BaseCommitID, edits, deps.LocalCI, skipLocal)
+		bundledCheckRuns, err = deps.ResolveBundledCheckRuns(ctx, opts, ws, state.BaseCommitID, edits, edits, deps.LocalCI, skipLocal)
 		if err != nil {
 			return err
 		}
@@ -419,9 +419,12 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 
 	var (
 		base                 workspace.BaseSnapshot
+		localBase            workspace.BaseSnapshot
 		parentEffectiveBase  workspace.BaseSnapshot
 		untouchedParentPaths map[string]bool
 		lazyAncestorEdits    []*corev1.FileEdit
+		lazyBaseCommit       string
+		lazyLayerView        worktree.LayerView
 		isLazyWorkspace      bool
 		edits                []*corev1.FileEdit
 		rescanEdits          func() ([]*corev1.FileEdit, error)
@@ -430,7 +433,9 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		return err
 	} else if isLazy {
 		isLazyWorkspace = true
+		lazyLayerView = view
 		ancestorBaseCommit := clibase.FirstNonEmpty(state.BaseCommitID, layerViewBaseCommit(view), ws.BaseCommitID)
+		lazyBaseCommit = ancestorBaseCommit
 		ancestorEdits, err := worktree.ResolveStackAncestorEdits(ctx, host, conn, cfg, ancestorBaseCommit, baseStack, baseParentID)
 		if err != nil {
 			return err
@@ -483,7 +488,7 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		}
 		rescanEdits = scan
 	} else {
-		localBase, err := deps.readBaseSnapshot(app)
+		localBase, err = deps.readBaseSnapshot(app)
 		if err != nil {
 			return err
 		}
@@ -605,7 +610,23 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 	var bundledCheckRuns []*corev1.BundledCheckRun
 	if deps.ResolveBundledCheckRuns != nil {
 		skipLocal := deps.NoLocalCI || (submit.Enabled && !deps.LocalCI)
-		bundledCheckRuns, err = deps.ResolveBundledCheckRuns(ctx, opts, ws, baseCommitID, edits, deps.LocalCI, skipLocal)
+		cacheBaseCommitID := clibase.FirstNonEmpty(state.BaseCommitID, baseCommitID, ws.BaseCommitID)
+		cacheEdits := edits
+		if isLazyWorkspace {
+			if lazyBaseCommit != "" {
+				cacheBaseCommitID = lazyBaseCommit
+			}
+			if len(lazyAncestorEdits) > 0 && lazyLayerView != nil {
+				if composed, cerr := worktree.ComposeLazyEffectiveEdits(ws, lazyLayerView.Base(), lazyAncestorEdits, edits); cerr == nil {
+					cacheEdits = composed
+				}
+			}
+		} else if parentID != "" {
+			if composed, cerr := worktree.EffectiveWorkspaceEdits(ws, localBase, parentEffectiveBase, edits); cerr == nil {
+				cacheEdits = composed
+			}
+		}
+		bundledCheckRuns, err = deps.ResolveBundledCheckRuns(ctx, opts, ws, cacheBaseCommitID, cacheEdits, edits, deps.LocalCI, skipLocal)
 		if err != nil {
 			return err
 		}

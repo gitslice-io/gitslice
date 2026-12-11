@@ -465,3 +465,72 @@ func TestResolveStackPathPatchsetsFollowsLandedAncestorChain(t *testing.T) {
 		t.Fatalf("expected hasLanded=false for already-restacked root, got (%v, %v)", hasLanded, err)
 	}
 }
+
+func TestEffectiveWorkspaceEditsAndComposeLazy(t *testing.T) {
+	ws := workspace.Config{Account: "acme", Slice: "app", IncludedPaths: []string{"/acme/app"}}
+	localBase := workspace.BaseSnapshot{
+		CommitID: "sha256:base0",
+		Files: map[string]workspace.BaseSnapshotFile{
+			"/acme/app/a.go":   {Path: "/acme/app/a.go", RelPath: "acme/app/a.go", ContentHash: "sha256:a0", Mode: 0o100644},
+			"/acme/app/old.go": {Path: "/acme/app/old.go", RelPath: "acme/app/old.go", ContentHash: "sha256:old0", Mode: 0o100644},
+		},
+	}
+	parentEffective := workspace.BaseSnapshot{
+		CommitID: "sha256:base0",
+		Files: map[string]workspace.BaseSnapshotFile{
+			"/acme/app/a.go":   {Path: "/acme/app/a.go", RelPath: "acme/app/a.go", ContentHash: "sha256:a1", Mode: 0o100644},
+			"/acme/app/old.go": {Path: "/acme/app/old.go", RelPath: "acme/app/old.go", ContentHash: "sha256:old0", Mode: 0o100644},
+			"/acme/app/p.go":   {Path: "/acme/app/p.go", RelPath: "acme/app/p.go", ContentHash: "sha256:p1", Mode: 0o100644},
+		},
+	}
+	delta := []*corev1.FileEdit{
+		// Revert a.go back to base0 — should disappear from cumulative edits!
+		{Op: "upsert", Path: "/acme/app/a.go", ContentHash: "sha256:a0", Mode: 0o100644},
+		// Delete old.go
+		{Op: "delete", Path: "/acme/app/old.go"},
+		// Add child file c.go
+		{Op: "upsert", Path: "/acme/app/c.go", ContentHash: "sha256:c1", Mode: 0o100644},
+	}
+
+	got, err := EffectiveWorkspaceEdits(ws, localBase, parentEffective, delta)
+	if err != nil {
+		t.Fatalf("EffectiveWorkspaceEdits: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("EffectiveWorkspaceEdits len = %d, want 3: %+v", len(got), got)
+	}
+	if got[0].Path != "/acme/app/c.go" || got[0].Op != "upsert" || got[0].ContentHash != "sha256:c1" {
+		t.Fatalf("got[0] = %+v", got[0])
+	}
+	if got[1].Path != "/acme/app/old.go" || got[1].Op != "delete" {
+		t.Fatalf("got[1] = %+v", got[1])
+	}
+	if got[2].Path != "/acme/app/p.go" || got[2].Op != "upsert" || got[2].ContentHash != "sha256:p1" {
+		t.Fatalf("got[2] = %+v", got[2])
+	}
+
+	// Verify ComposeLazyEffectiveEdits produces the exact same cumulative edits.
+	manifest, err := lazyfs.NewManifest("sha256:base0", []lazyfs.BaseEntry{
+		{Path: "/acme/app/a.go", Kind: lazyfs.KindFile, Mode: 0o100644, ContentHash: "sha256:a0"},
+		{Path: "/acme/app/old.go", Kind: lazyfs.KindFile, Mode: 0o100644, ContentHash: "sha256:old0"},
+	})
+	if err != nil {
+		t.Fatalf("lazyfs.NewManifest: %v", err)
+	}
+	ancestorEdits := []*corev1.FileEdit{
+		{Op: "upsert", Path: "/acme/app/a.go", ContentHash: "sha256:a1", Mode: 0o100644},
+		{Op: "upsert", Path: "/acme/app/p.go", ContentHash: "sha256:p1", Mode: 0o100644},
+	}
+	gotLazy, err := ComposeLazyEffectiveEdits(ws, manifest, ancestorEdits, delta)
+	if err != nil {
+		t.Fatalf("ComposeLazyEffectiveEdits: %v", err)
+	}
+	if len(gotLazy) != len(got) {
+		t.Fatalf("ComposeLazyEffectiveEdits len = %d, want %d: %+v", len(gotLazy), len(got), gotLazy)
+	}
+	for i := range got {
+		if gotLazy[i].Op != got[i].Op || gotLazy[i].Path != got[i].Path || gotLazy[i].ContentHash != got[i].ContentHash {
+			t.Fatalf("lazy edit[%d] = %+v, want %+v", i, gotLazy[i], got[i])
+		}
+	}
+}

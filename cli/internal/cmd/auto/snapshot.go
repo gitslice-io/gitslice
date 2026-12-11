@@ -21,21 +21,32 @@ type snapshotFileEntry struct {
 	symlink bool
 }
 
+func isHostDependencyDirName(name string) bool {
+	switch name {
+	case "node_modules", ".venv", "venv", "__pycache__":
+		return true
+	default:
+		return false
+	}
+}
+
 // materializeCleanLocalCISnapshot creates an isolated temporary directory
 // containing ONLY the tracked and non-ignored files from root (skipping .gs/,
 // .git/, and any untracked .gitignore'd build outputs or host artifacts).
 // Regular files are cloned via workspace.ConfinedWriter (APFS clonefile /
 // Linux FICLONE copy-on-write with transparent fallback to streamed copy) so
 // containerized local CI runs against a clean tree matching hosted CI without
-// ever mutating the live workspace.
-func materializeCleanLocalCISnapshot(root string, ws workspace.Config) (string, func(), error) {
+// ever mutating the live workspace. It also returns paths of any untracked
+// host dependency directories (such as node_modules) that were not ignored by
+// .gitignore and therefore copied into the snapshot.
+func materializeCleanLocalCISnapshot(root string, ws workspace.Config) (string, []string, func(), error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	tempDir, err := os.MkdirTemp("", checkexec.CheckTempDirPattern("gitslice-local-ci"))
 	if err != nil {
-		return "", nil, fmt.Errorf("create local CI snapshot dir: %w", err)
+		return "", nil, nil, fmt.Errorf("create local CI snapshot dir: %w", err)
 	}
 	_ = os.Chmod(tempDir, 0o700)
 	cleanup := func() {
@@ -50,6 +61,7 @@ func materializeCleanLocalCISnapshot(root string, ws workspace.Config) (string, 
 
 	var files []snapshotFileEntry
 	var symlinks []snapshotFileEntry
+	var untrackedDepDirs []string
 	walkErr := filepath.WalkDir(absRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -69,6 +81,9 @@ func materializeCleanLocalCISnapshot(root string, ws workspace.Config) (string, 
 			}
 			if ig.Skip(rel, true) {
 				return filepath.SkipDir
+			}
+			if isHostDependencyDirName(name) && !ig.IsTrackedDir(rel) {
+				untrackedDepDirs = append(untrackedDepDirs, rel)
 			}
 			return nil
 		}
@@ -90,13 +105,13 @@ func materializeCleanLocalCISnapshot(root string, ws workspace.Config) (string, 
 	})
 	if walkErr != nil {
 		cleanup()
-		return "", nil, fmt.Errorf("scan workspace for local CI snapshot: %w", walkErr)
+		return "", nil, nil, fmt.Errorf("scan workspace for local CI snapshot: %w", walkErr)
 	}
 
 	writer, err := workspace.NewConfinedWriter(tempDir)
 	if err != nil {
 		cleanup()
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	writer.SetFreshRoot(true)
 	defer writer.Close()
@@ -139,7 +154,7 @@ func materializeCleanLocalCISnapshot(root string, ws workspace.Config) (string, 
 	}
 	if firstErr != nil {
 		cleanup()
-		return "", nil, firstErr
+		return "", nil, nil, firstErr
 	}
 
 	// Preserve non-ignored symlinks (confined inside snapshot root).
@@ -147,23 +162,23 @@ func materializeCleanLocalCISnapshot(root string, ws workspace.Config) (string, 
 		target, lerr := os.Readlink(item.srcPath)
 		if lerr != nil {
 			cleanup()
-			return "", nil, fmt.Errorf("readlink %s: %w", item.rel, lerr)
+			return "", nil, nil, fmt.Errorf("readlink %s: %w", item.rel, lerr)
 		}
 		parent := filepath.ToSlash(filepath.Dir(filepath.FromSlash(item.rel)))
 		if parent != "." && parent != "" {
 			if _, derr := writer.EnsureDir(parent); derr != nil {
 				cleanup()
-				return "", nil, fmt.Errorf("mkdir %s: %w", parent, derr)
+				return "", nil, nil, fmt.Errorf("mkdir %s: %w", parent, derr)
 			}
 		}
 		dstPath := filepath.Join(tempDir, filepath.FromSlash(item.rel))
 		if serr := os.Symlink(target, dstPath); serr != nil {
 			cleanup()
-			return "", nil, fmt.Errorf("symlink %s: %w", item.rel, serr)
+			return "", nil, nil, fmt.Errorf("symlink %s: %w", item.rel, serr)
 		}
 	}
 
-	return tempDir, cleanup, nil
+	return tempDir, untrackedDepDirs, cleanup, nil
 }
 
 func removeSnapshotDir(dir string) {
