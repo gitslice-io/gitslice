@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"gitslice.io/gitslice/cli/clibase"
@@ -13,6 +15,9 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/skill"
 	"gitslice.io/gitslice/cli/internal/cmd/upgrade"
 	"gitslice.io/gitslice/cli/internal/selfupdate"
+	"gitslice.io/gitslice/contracts/clientversion"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 )
 
 // Once a day, a command also looks up the latest gs release, and when it is
@@ -224,6 +229,107 @@ func updateNoticeWanted(args []string, current string) bool {
 		// upgrade and doctor report versions themselves; the rest print
 		// machine-read output or are not commands.
 		case "upgrade", "doctor", "version", "completion", "__complete", "__completeNoDesc", "help", "schema":
+			return false
+		}
+	}
+	return true
+}
+
+func cliUserAgent(kind string) string {
+	return clientversion.FormatUserAgent(kind, cliVersionInfo().Version, runtime.GOOS, runtime.GOARCH)
+}
+
+type deprecationNoticeKey struct{}
+
+// deprecationNoticeSink captures the first server-sent CLI deprecation warning
+// header observed during a CLI command so it can be printed once on stderr.
+type deprecationNoticeSink struct {
+	mu     sync.Mutex
+	notice string
+}
+
+func (s *deprecationNoticeSink) Record(msg string) {
+	if s == nil {
+		return
+	}
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.notice == "" {
+		s.notice = msg
+	}
+	s.mu.Unlock()
+}
+
+func (s *deprecationNoticeSink) Message() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.notice
+}
+
+func withDeprecationNoticeSink(ctx context.Context) (context.Context, *deprecationNoticeSink) {
+	sink := &deprecationNoticeSink{}
+	return context.WithValue(ctx, deprecationNoticeKey{}, sink), sink
+}
+
+func deprecationNoticeSinkFromContext(ctx context.Context) *deprecationNoticeSink {
+	if ctx == nil {
+		return nil
+	}
+	sink, _ := ctx.Value(deprecationNoticeKey{}).(*deprecationNoticeSink)
+	return sink
+}
+
+// deprecationNoticeUnaryInterceptor inspects server response headers for
+// x-gs-deprecation-notice and records it on the command's sink.
+func deprecationNoticeUnaryInterceptor(
+	ctx context.Context,
+	method string,
+	req, reply any,
+	cc *grpc.ClientConn,
+	invoker grpc.UnaryInvoker,
+	opts ...grpc.CallOption,
+) error {
+	sink := deprecationNoticeSinkFromContext(ctx)
+	if sink == nil {
+		return invoker(ctx, method, req, reply, cc, opts...)
+	}
+	var hdr metadata.MD
+	callOpts := make([]grpc.CallOption, 0, len(opts)+1)
+	callOpts = append(callOpts, opts...)
+	callOpts = append(callOpts, grpc.Header(&hdr))
+	err := invoker(ctx, method, req, reply, cc, callOpts...)
+	if vals := hdr.Get(clientversion.HeaderDeprecationNotice); len(vals) > 0 {
+		sink.Record(vals[0])
+	}
+	return err
+}
+
+func (s *deprecationNoticeSink) finish(r Runner, args []string) {
+	notice := s.Message()
+	if notice == "" || !serverDeprecationNoticeWanted(args) {
+		return
+	}
+	fmt.Fprintf(r.stderr(), "\nwarning: %s\n", notice)
+}
+
+func serverDeprecationNoticeWanted(args []string) bool {
+	if clibase.WantsJSON(args) {
+		return false
+	}
+	for _, arg := range args {
+		if arg == "--quiet" {
+			return false
+		}
+	}
+	if i := alias.ExpansionIndex(args); i >= 0 {
+		switch args[i] {
+		case "completion", "__complete", "__completeNoDesc", "schema":
 			return false
 		}
 	}

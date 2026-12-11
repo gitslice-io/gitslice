@@ -109,6 +109,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 
 func (r Runner) Run(ctx context.Context, args []string) error {
 	ctx = withInsecure(ctx, r.Insecure)
+	ctx, serverNotice := withDeprecationNoticeSink(ctx)
 	args, dir, err := extractDirectoryFlag(args, r.cwd())
 	if err != nil {
 		return err
@@ -128,6 +129,7 @@ func (r Runner) Run(ctx context.Context, args []string) error {
 	err = root.ExecuteContext(ctx)
 	err = enhanceFlagError(root, expanded, err)
 	err = r.enhanceCommandError(err)
+	serverNotice.finish(r, expanded)
 	update.finish(r)
 	r.maybePruneObjectCache()
 	return err

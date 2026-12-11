@@ -36,6 +36,7 @@ type Config struct {
 	QoS          qos.Config
 	Integrations IntegrationsConfig
 	Cluster      ClusterConfig
+	ClientPolicy ClientPolicyConfig
 }
 
 // ClusterConfig controls multi-replica High Availability behavior: cross-pod
@@ -337,6 +338,11 @@ func ConfigFromEnv() Config {
 			CIRunnerDaemons:          splitList(os.Getenv("GITSLICE_CI_RUNNER_DAEMONS")),
 		},
 		Cluster: clusterConfigFromEnv(),
+		ClientPolicy: ClientPolicyConfig{
+			WarnCLIVersion:     strings.TrimSpace(os.Getenv("GITSLICE_WARN_CLI_VERSION")),
+			MinCLIVersion:      strings.TrimSpace(os.Getenv("GITSLICE_MIN_CLI_VERSION")),
+			DeprecationMessage: strings.TrimSpace(os.Getenv("GITSLICE_CLI_DEPRECATION_MESSAGE")),
+		},
 	}
 }
 
@@ -492,6 +498,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := outbound.ValidatePolicy(c.outboundPolicy()); err != nil {
+		return err
+	}
+	if err := c.ClientPolicy.Validate(); err != nil {
 		return err
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Auth.Provider)) {

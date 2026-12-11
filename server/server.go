@@ -542,7 +542,11 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	app.limiters = limiters
 	qosCtrl := newServerQoSController(cfg, limiters)
 	app.qosCtrl = qosCtrl
-	app.grpcServer, app.healthServer = newPrincipalGRPCServerWithHealth(resolvePrincipal, handlers, limiters, qosCtrl)
+	app.grpcServer, app.healthServer = newPrincipalGRPCServerWithOpts(resolvePrincipal, handlers, limiters, grpcServerOpts{
+		qosCtrl:      qosCtrl,
+		clientPolicy: cfg.ClientPolicy,
+		analytics:    tracker,
+	})
 	apiHandler := newPrincipalConnectHandler(resolvePrincipal, handlers, limiters, cfg.webBaseURL(), qosCtrl)
 	gitHandler := limiters.httpIPMiddleware()(qosCtrl.HTTPMiddleware()(gitcompatHandler))
 	var oidcHandler http.Handler

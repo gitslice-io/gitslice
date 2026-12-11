@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"gitslice.io/gitslice/contracts/clientversion"
 	"gitslice.io/gitslice/server/internal/metrics"
 	"gitslice.io/gitslice/server/internal/requestid"
 	"google.golang.org/grpc"
@@ -29,7 +30,35 @@ var (
 		"method",
 		"code",
 	)
+	clientRequestsTotal = metrics.NewCounter(
+		"gitslice_client_requests_total",
+		"RPC requests by normalized client kind and version bucket.",
+		"client",
+		"version",
+	)
+	deprecatedRPCRequestsTotal = metrics.NewCounter(
+		"gitslice_deprecated_rpc_requests_total",
+		"Requests to deprecated compatibility RPCs by method, client, and version.",
+		"method",
+		"client",
+		"version",
+	)
+	clientVersionPolicyTotal = metrics.NewCounter(
+		"gitslice_client_version_policy_total",
+		"CLI version policy warnings and rejections by action, client, and version.",
+		"action",
+		"client",
+		"version",
+	)
 )
+
+func recordClientVersionPolicy(action string, info clientversion.Info) {
+	clientVersionPolicyTotal.Inc(metrics.Labels{
+		"action":  action,
+		"client":  info.Client,
+		"version": info.Version,
+	})
+}
 
 func requestIDUnaryInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
@@ -76,6 +105,8 @@ func connectMetricsInterceptor() connect.Interceptor {
 
 func (connectObservabilityInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		ci := clientInfoFromHTTPHeader(req.Header())
+		ctx = clientversion.WithContext(ctx, ci)
 		start := time.Now()
 		resp, err := next(ctx, req)
 		recordGRPCRequest(ctx, req.Spec().Procedure, connectStatusCode(err), time.Since(start), err)
@@ -89,6 +120,8 @@ func (connectObservabilityInterceptor) WrapStreamingClient(next connect.Streamin
 
 func (connectObservabilityInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
 	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+		ci := clientInfoFromHTTPHeader(conn.RequestHeader())
+		ctx = clientversion.WithContext(ctx, ci)
 		start := time.Now()
 		err := next(ctx, conn)
 		recordGRPCRequest(ctx, conn.Spec().Procedure, connectStatusCode(err), time.Since(start), err)
@@ -113,11 +146,26 @@ func recordGRPCRequest(ctx context.Context, method string, code codes.Code, dura
 	grpcRequestsTotal.Inc(labels)
 	grpcRequestLatencySeconds.Observe(duration.Seconds(), labels)
 
+	ci := clientInfoFromGRPCContext(ctx)
+	clientRequestsTotal.Inc(metrics.Labels{
+		"client":  ci.Client,
+		"version": ci.Version,
+	})
+	if isDeprecatedRPCMethod(method) {
+		deprecatedRPCRequestsTotal.Inc(metrics.Labels{
+			"method":  method,
+			"client":  ci.Client,
+			"version": ci.Version,
+		})
+	}
+
 	id, _ := requestid.From(ctx)
 	args := []any{
 		"request_id", id,
 		"grpc_method", method,
 		"grpc_code", codeLabel,
+		"client", ci.Client,
+		"client_version", ci.Version,
 		"duration_ms", duration.Milliseconds(),
 	}
 	if err != nil {

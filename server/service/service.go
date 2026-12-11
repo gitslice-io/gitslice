@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 
+	"gitslice.io/gitslice/contracts/clientversion"
 	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
@@ -464,6 +465,25 @@ func captureAnalytics(ctx context.Context, tracker analytics.Client, eventName s
 	subjectID, ok := authctx.SubjectID(ctx)
 	if !ok || subjectID == "" {
 		return
+	}
+	if info, ok := clientversion.FromContext(ctx); ok {
+		enriched := make(map[string]any, len(props)+4)
+		for k, v := range props {
+			enriched[k] = v
+		}
+		if info.Client != "" {
+			enriched[analytics.PropClientName] = info.Client
+		}
+		if info.Version != "" {
+			enriched[analytics.PropClientVersion] = info.Version
+		}
+		if info.OS != "" {
+			enriched[analytics.PropClientOS] = info.OS
+		}
+		if info.Arch != "" {
+			enriched[analytics.PropClientArch] = info.Arch
+		}
+		props = enriched
 	}
 	tracker.Capture(ctx, analytics.Event{
 		Name:       eventName,
