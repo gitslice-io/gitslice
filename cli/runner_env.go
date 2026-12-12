@@ -53,14 +53,6 @@ func (r Runner) maybePruneObjectCache() {
 	cache.MaybePruneObjectCache(r.asApp(), r.cacheDeps())
 }
 
-func (r Runner) runCacheStatus(opts commandOptions) error {
-	return cache.RunStatus(r.asApp(), r.cacheDeps(), opts)
-}
-
-func (r Runner) runCachePrune(opts commandOptions, maxSize string, dryRun bool) error {
-	return cache.RunPrune(r.asApp(), r.cacheDeps(), opts, maxSize, dryRun)
-}
-
 func (r Runner) homeDir() string {
 	if r.Home != "" {
 		return r.Home

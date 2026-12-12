@@ -136,7 +136,7 @@ func TestNewCommandsTreeAndAnnotations(t *testing.T) {
 	root := &cobra.Command{Use: "gs"}
 	root.AddCommand(cmds...)
 
-	wantNames := []string{"mount", "unmount", "fetch", "restore", "mountd", "checkpoint", "rewind", "fork", "cache"}
+	wantNames := []string{"mount", "unmount", "fetch", "restore", "mountd", "checkpoint", "rewind", "fork"}
 	if len(cmds) != len(wantNames) {
 		t.Fatalf("len(NewCommands) = %d, want %d", len(cmds), len(wantNames))
 	}

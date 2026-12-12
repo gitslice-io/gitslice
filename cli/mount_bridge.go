@@ -135,8 +135,6 @@ func (r Runner) mountDeps() mountcmd.Deps {
 		RunCheckpointList: r.runCheckpointList,
 		RunRewind:         r.runRewind,
 		RunFork:           r.runFork,
-		RunCacheStatus:    r.runCacheStatus,
-		RunCachePrune:     r.runCachePrune,
 	}
 }
 

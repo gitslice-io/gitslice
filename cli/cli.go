@@ -224,6 +224,7 @@ func (r Runner) rootCommand() *cobra.Command {
 	)
 	addGroup(groupWorkspace, workspacecmd.NewCommands(app, opts, r.workspaceDeps())...)
 	addGroup(groupWorkspace, mountcmd.NewCommands(app, opts, r.mountDeps())...)
+	addGroup(groupWorkspace, cache.NewCommand(app, opts, r.cacheDeps()))
 	addGroup(groupWorkspace,
 		workspacecmd.NewStatusCommand(app, opts, r.workspaceDeps()),
 		contextcmd.NewCommand(app, opts, r.contextDeps()),

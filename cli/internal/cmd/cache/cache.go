@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/checkexec"
 	"gitslice.io/gitslice/cli/internal/workspace"
@@ -21,19 +21,22 @@ import (
 	"gitslice.io/gitslice/client/lazyfs"
 )
 
-// The client object cache (~/.cache/gitslice) is shared by every workspace
-// and mount on the machine. It is pruned, least recently used first, once it
-// grows past a limit (GS_CACHE_MAX, default DefaultCacheMax): automatically
-// at most once per CachePruneInterval, after a command or from the mount
-// supervisor, and on demand with gs cache prune. Content only this machine
-// has is pinned: what lazy workspaces' checkpoints and any workspace's sync
-// conflicts name (design/30_lazy_workspaces.md, "The client cache").
+// The client object cache (~/.cache/gitslice, or GITSLICE_CACHE_DIR /
+// GS_CLIENT_CACHE_DIR) is shared by every workspace and mount on the machine.
+// It is pruned, least recently used first, once it grows past a limit
+// (GS_CACHE_MAX / GITSLICE_CACHE_MAX_BYTES, default DefaultCacheMax):
+// automatically at most once per CachePruneInterval, after a command or from
+// the mount supervisor, and on demand with gs cache prune. Content only this
+// machine has is pinned: what lazy workspaces' checkpoints, active lazyfs
+// entryRefs, and any workspace's sync conflicts name (design/30_lazy_workspaces.md,
+// "The client cache"; design/45_warm_build_cache_and_gc.md, Section 5.4).
 
 const (
 	DefaultCacheMax    int64 = 10 << 30
 	CachePruneInterval       = time.Hour
-	// CacheMinAge: an object used this recently is never pruned, so a command
-	// that saw an object in the cache can still read it.
+	// CacheMinAge: an object used this recently is never pruned during automatic
+	// background pruning, so a command that saw an object in the cache can still
+	// read it.
 	CacheMinAge = 6 * time.Hour
 
 	maxRetainedTreeTemplates = 4
@@ -71,41 +74,13 @@ type AuxPruneResult struct {
 	CheckCacheBytes        int64 `json:"check_cache_removed_bytes,omitempty"`
 }
 
-// NewCommand builds the `gs cache` command group (`status`, `prune`).
-func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
-	cacheCmd := &cobra.Command{
-		Use:   "cache",
-		Short: "Show or prune this machine's object cache, shared by every workspace",
-		Long: "The object cache (~/.cache/gitslice) holds file content for every workspace and lazy mount on this machine. " +
-			"Once it is larger than GS_CACHE_MAX (default 10G; off turns pruning off), gs removes the least recently used " +
-			"content, at most once an hour. Content only this machine has (lazy workspaces' checkpoints, sync conflicts) " +
-			"is never removed, nor is anything used in the last six hours.",
-		Args: clibase.NoArgs("gs cache status|prune"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return RunStatus(app, deps, *opts)
-		},
+func lookupEnv(app clibase.App, key string) string {
+	if app != nil {
+		if v := strings.TrimSpace(app.Getenv(key)); v != "" {
+			return v
+		}
 	}
-	cacheCmd.AddCommand(&cobra.Command{
-		Use:   "status",
-		Short: "Show the cache's size, its limit and how many objects are pinned",
-		Args:  clibase.NoArgs("gs cache status"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return RunStatus(app, deps, *opts)
-		},
-	})
-	pruneMax, pruneDryRun := "", false
-	pruneCmd := &cobra.Command{
-		Use:   "prune",
-		Short: "Remove least recently used content until the cache is under its limit",
-		Args:  clibase.NoArgs("gs cache prune [--max SIZE] [--dry-run]"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return RunPrune(app, deps, *opts, pruneMax, pruneDryRun)
-		},
-	}
-	pruneCmd.Flags().StringVar(&pruneMax, "max", "", "prune down from this size instead of GS_CACHE_MAX (e.g. 2G)")
-	pruneCmd.Flags().BoolVar(&pruneDryRun, "dry-run", false, "say what would be removed, and remove nothing")
-	cacheCmd.AddCommand(pruneCmd)
-	return cacheCmd
+	return strings.TrimSpace(os.Getenv(key))
 }
 
 // DefaultObjectCacheRoot returns the default object cache root for app.
@@ -126,14 +101,12 @@ func DefaultObjectCacheRoot(app clibase.App) string {
 
 // ObjectCacheRoot returns where the object cache lives, without creating it.
 func ObjectCacheRoot(app clibase.App) string {
-	root := os.Getenv("GS_CLIENT_CACHE_DIR")
-	if root == "" {
-		root = os.Getenv("GITSLICE_CLIENT_CACHE_DIR")
+	for _, key := range []string{"GS_CLIENT_CACHE_DIR", "GITSLICE_CLIENT_CACHE_DIR", "GITSLICE_CACHE_DIR"} {
+		if root := lookupEnv(app, key); root != "" {
+			return root
+		}
 	}
-	if root == "" {
-		root = DefaultObjectCacheRoot(app)
-	}
-	return root
+	return DefaultObjectCacheRoot(app)
 }
 
 // ObjectCache opens the client object cache at ObjectCacheRoot(app).
@@ -141,41 +114,127 @@ func ObjectCache(app clibase.App) (*clientcache.ObjectCache, error) {
 	return clientcache.New(ObjectCacheRoot(app))
 }
 
-// ObjectCacheLimit parses GS_CACHE_MAX: a size such as 10G, 500M or a number of
-// bytes; 0 or "off" turns pruning off.
-func ObjectCacheLimit() (int64, error) {
-	raw := strings.TrimSpace(os.Getenv("GS_CACHE_MAX"))
-	if raw == "" {
-		return DefaultCacheMax, nil
-	}
-	if raw == "off" {
+func parseLimitValue(raw string) (int64, error) {
+	trimmed := strings.TrimSpace(raw)
+	if strings.EqualFold(trimmed, "off") {
 		return 0, nil
 	}
-	return ParseByteSize(raw)
+	return ParseByteSize(trimmed)
 }
 
-// ParseByteSize parses human byte sizes such as "500M", "10G", "2GiB", or raw bytes.
-func ParseByteSize(raw string) (int64, error) {
-	s := strings.ToUpper(strings.TrimSpace(raw))
-	s = strings.TrimSuffix(strings.TrimSuffix(s, "IB"), "B")
-	mult := int64(1)
-	if n := len(s); n > 0 {
-		switch s[n-1] {
-		case 'K':
-			mult, s = 1<<10, s[:n-1]
-		case 'M':
-			mult, s = 1<<20, s[:n-1]
-		case 'G':
-			mult, s = 1<<30, s[:n-1]
-		case 'T':
-			mult, s = 1<<40, s[:n-1]
+func objectCacheLimit(app clibase.App) (int64, string, error) {
+	for _, key := range []string{"GS_CACHE_MAX", "GITSLICE_CACHE_MAX_BYTES"} {
+		if raw := lookupEnv(app, key); raw != "" {
+			v, err := parseLimitValue(raw)
+			return v, key, err
 		}
 	}
-	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil || v < 0 {
-		return 0, fmt.Errorf("invalid size %q (use a number of bytes, or 500M, 10G)", raw)
+	return DefaultCacheMax, "default", nil
+}
+
+// ObjectCacheLimit parses GS_CACHE_MAX or GITSLICE_CACHE_MAX_BYTES: a size such
+// as 10G, 2GiB, 512MB, or a number of bytes; 0 or "off" turns pruning off.
+func ObjectCacheLimit() (int64, error) {
+	v, _, err := objectCacheLimit(nil)
+	return v, err
+}
+
+// ParseByteSize parses human byte sizes such as "512MB", "2GiB", "10G", "500M",
+// or raw byte counts.
+func ParseByteSize(raw string) (int64, error) {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if s == "" {
+		return 0, fmt.Errorf("invalid size %q (use a number of bytes, or 512MB, 2GiB, 10G)", raw)
 	}
-	return int64(v * float64(mult)), nil
+	mult := int64(1)
+	suffixes := []struct {
+		suffix string
+		mult   int64
+	}{
+		{"TIB", 1 << 40}, {"TB", 1 << 40}, {"T", 1 << 40},
+		{"GIB", 1 << 30}, {"GB", 1 << 30}, {"G", 1 << 30},
+		{"MIB", 1 << 20}, {"MB", 1 << 20}, {"M", 1 << 20},
+		{"KIB", 1 << 10}, {"KB", 1 << 10}, {"K", 1 << 10},
+		{"B", 1},
+	}
+	for _, item := range suffixes {
+		if strings.HasSuffix(s, item.suffix) {
+			mult = item.mult
+			s = strings.TrimSpace(strings.TrimSuffix(s, item.suffix))
+			break
+		}
+	}
+	if s == "" {
+		return 0, fmt.Errorf("invalid size %q (use a number of bytes, or 512MB, 2GiB, 10G)", raw)
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, fmt.Errorf("invalid size %q (use a number of bytes, or 512MB, 2GiB, 10G)", raw)
+	}
+	scaled := v * float64(mult)
+	if scaled > float64(math.MaxInt64) {
+		return 0, fmt.Errorf("size %q overflows int64 bytes", raw)
+	}
+	return int64(scaled), nil
+}
+
+// ParseDuration parses positive durations for --older-than, supporting standard
+// Go duration units (s, m, h, etc.) as well as days ("d") and weeks ("w")
+// such as "7d", "2w", or "1d12h".
+func ParseDuration(raw string) (time.Duration, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(s, "-") {
+		return 0, fmt.Errorf("invalid duration %q (use a positive duration such as 30m, 24h, 7d, 2w)", raw)
+	}
+	if d, err := time.ParseDuration(s); err == nil {
+		if d <= 0 {
+			return 0, fmt.Errorf("duration %q must be positive", raw)
+		}
+		return d, nil
+	}
+	var total time.Duration
+	rest := s
+	for len(rest) > 0 {
+		i := 0
+		for i < len(rest) && ((rest[i] >= '0' && rest[i] <= '9') || rest[i] == '.') {
+			i++
+		}
+		if i == 0 || i == len(rest) {
+			return 0, fmt.Errorf("invalid duration %q (use a positive duration such as 30m, 24h, 7d, 2w)", raw)
+		}
+		numStr := rest[:i]
+		j := i
+		for j < len(rest) && !(rest[j] >= '0' && rest[j] <= '9') && rest[j] != '.' {
+			j++
+		}
+		unit := rest[i:j]
+		rest = rest[j:]
+
+		switch unit {
+		case "w":
+			v, err := strconv.ParseFloat(numStr, 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+				return 0, fmt.Errorf("invalid duration %q (use a positive duration such as 30m, 24h, 7d, 2w)", raw)
+			}
+			total += time.Duration(v * float64(7*24*time.Hour))
+		case "d":
+			v, err := strconv.ParseFloat(numStr, 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+				return 0, fmt.Errorf("invalid duration %q (use a positive duration such as 30m, 24h, 7d, 2w)", raw)
+			}
+			total += time.Duration(v * float64(24*time.Hour))
+		default:
+			part, err := time.ParseDuration(numStr + unit)
+			if err != nil || part < 0 {
+				return 0, fmt.Errorf("invalid duration %q (use a positive duration such as 30m, 24h, 7d, 2w)", raw)
+			}
+			total += part
+		}
+	}
+	if total <= 0 {
+		return 0, fmt.Errorf("duration %q must be positive", raw)
+	}
+	return total, nil
 }
 
 // cachePinsDir holds one pointer per workspace with sync conflicts: the path
@@ -324,10 +383,11 @@ func CachePins(app clibase.App, deps Deps) map[string]bool {
 	return pins
 }
 
-// PruneObjectCache prunes the cache to max (ObjectCacheLimit when max < 0).
+// PruneObjectCache prunes the cache to max (ObjectCacheLimit when max < 0)
+// respecting CacheMinAge for safe background pruning.
 func PruneObjectCache(app clibase.App, deps Deps, max int64, dryRun bool) (clientcache.PruneResult, int64, error) {
 	if max < 0 {
-		limit, err := ObjectCacheLimit()
+		limit, _, err := objectCacheLimit(app)
 		if err != nil {
 			return clientcache.PruneResult{}, 0, err
 		}
@@ -374,16 +434,18 @@ func MaybePruneObjectCache(app clibase.App, deps Deps) {
 	_ = os.Chtimes(stamp, now, now)
 	res, limit, err := PruneObjectCache(app, deps, -1, false)
 	if err == nil && limit > 0 {
-		_ = PruneAuxCaches(root, checkCacheDir(root), limit, res.Bytes-res.RemovedBytes, CacheMinAge, false)
+		_ = PruneAuxCaches(root, checkCacheDir(app, root), limit, res.Bytes-res.RemovedBytes, CacheMinAge, false)
 	}
 }
 
-func checkCacheDir(cacheRoot string) string {
+func checkCacheDir(app clibase.App, cacheRoot string) string {
 	// Only inspect the real check-cache when using the default cache root (or
 	// when GITSLICE_CHECK_CACHE_DIR is explicitly set), so isolated test
-	// GS_CLIENT_CACHE_DIR rooms do not touch the user's host check-cache.
-	if strings.TrimSpace(os.Getenv("GS_CLIENT_CACHE_DIR")) != "" || strings.TrimSpace(os.Getenv("GITSLICE_CLIENT_CACHE_DIR")) != "" {
-		return filepath.Join(cacheRoot, "check-cache")
+	// cache directories do not touch the user's host check-cache.
+	for _, key := range []string{"GS_CLIENT_CACHE_DIR", "GITSLICE_CLIENT_CACHE_DIR", "GITSLICE_CACHE_DIR"} {
+		if lookupEnv(app, key) != "" {
+			return filepath.Join(cacheRoot, "check-cache")
+		}
 	}
 	if dir, err := checkexec.CacheRoot(); err == nil && dir != "" {
 		return dir
@@ -599,130 +661,6 @@ func PruneAuxCaches(cacheRoot, checkCacheRoot string, maxBytes, objectBytesRemai
 		}
 	}
 	return res
-}
-
-// RunStatus executes `gs cache` / `gs cache status`.
-func RunStatus(app clibase.App, deps Deps, opts clibase.Options) error {
-	limit, err := ObjectCacheLimit()
-	if err != nil {
-		return clibase.UserError("invalid_cache_max", err.Error(), "Set GS_CACHE_MAX to a size such as 10G, or off.")
-	}
-	c, err := ObjectCache(app)
-	if err != nil {
-		return err
-	}
-	objects, bytes, err := c.Usage()
-	if err != nil {
-		return err
-	}
-	pins := CachePins(app, deps)
-	aux := CollectAuxCacheSummary(c.Root(), checkCacheDir(c.Root()))
-	totalBytes := bytes + aux.SnapshotsBytes + aux.ListingsBytes + aux.CheckCacheBytes
-	out := map[string]any{
-		"path":              c.Root(),
-		"objects":           objects,
-		"bytes":             bytes,
-		"max_bytes":         limit,
-		"pinned":            len(pins),
-		"snapshots":         aux.SnapshotsCount,
-		"snapshots_bytes":   aux.SnapshotsBytes,
-		"listings_bytes":    aux.ListingsBytes,
-		"trees":             aux.TreesCount,
-		"check_cache_bytes": aux.CheckCacheBytes,
-		"total_bytes":       totalBytes,
-	}
-	if opts.JSONOutput() {
-		return app.WriteJSONOutput(opts, out)
-	}
-	maxStr := "off"
-	if limit > 0 {
-		maxStr = humanBytes(limit)
-	}
-	w := app.Stdout()
-	fmt.Fprintf(w, "cache: %s\nobjects: %d (%s)\n", c.Root(), objects, humanBytes(bytes))
-	if aux.SnapshotsCount > 0 {
-		fmt.Fprintf(w, "snapshots: %d (%s)\n", aux.SnapshotsCount, humanBytes(aux.SnapshotsBytes))
-	}
-	if aux.TreesCount > 0 {
-		fmt.Fprintf(w, "cow trees: %d (APFS templates; shares object blocks)\n", aux.TreesCount)
-	}
-	if aux.ListingsBytes > 0 {
-		fmt.Fprintf(w, "listings: %s\n", humanBytes(aux.ListingsBytes))
-	}
-	if aux.CheckCacheBytes > 0 {
-		fmt.Fprintf(w, "check-cache: %s\n", humanBytes(aux.CheckCacheBytes))
-	}
-	fmt.Fprintf(w, "limit: %s (GS_CACHE_MAX)\npinned: %d (checkpoints and sync conflicts; never pruned)\n", maxStr, len(pins))
-	return nil
-}
-
-// RunPrune executes `gs cache prune`.
-func RunPrune(app clibase.App, deps Deps, opts clibase.Options, maxSize string, dryRun bool) error {
-	max := int64(-1)
-	if maxSize != "" {
-		v, err := ParseByteSize(maxSize)
-		if err != nil {
-			return clibase.UserError("invalid_cache_max", err.Error(), "Pass --max as a size such as 2G or 500M.")
-		}
-		max = v
-	}
-	res, limit, err := PruneObjectCache(app, deps, max, dryRun)
-	if err != nil {
-		return err
-	}
-	cacheRoot := ObjectCacheRoot(app)
-	aux := PruneAuxCaches(cacheRoot, checkCacheDir(cacheRoot), limit, res.Bytes-res.RemovedBytes, CacheMinAge, dryRun)
-	if opts.JSONOutput() {
-		return app.WriteJSONOutput(opts, map[string]any{
-			"objects":                   res.Objects,
-			"bytes":                     res.Bytes,
-			"max_bytes":                 limit,
-			"removed":                   res.Removed,
-			"removed_bytes":             res.RemovedBytes,
-			"pinned":                    res.Kept,
-			"dry_run":                   dryRun,
-			"trees_removed":             aux.TreesRemoved,
-			"snapshots_removed":         aux.SnapshotsRemoved,
-			"check_cache_removed":       aux.CheckCacheRemoved,
-			"check_cache_files_removed": aux.CheckCacheFilesRemoved,
-			"check_cache_removed_bytes": aux.CheckCacheBytes,
-		})
-	}
-	verb := "removed"
-	if dryRun {
-		verb = "would remove"
-	}
-	w := app.Stdout()
-	switch {
-	case limit <= 0:
-		fmt.Fprintf(w, "cache limit is off; %d objects (%s) kept\n", res.Objects, humanBytes(res.Bytes))
-	case res.Bytes <= limit && aux.CheckCacheRemoved == 0 && aux.CheckCacheFilesRemoved == 0 && aux.TreesRemoved == 0 && aux.SnapshotsRemoved == 0:
-		fmt.Fprintf(w, "cache is %s, under its %s limit; nothing to prune\n", humanBytes(res.Bytes), humanBytes(limit))
-	default:
-		if res.Removed > 0 || res.Bytes > limit {
-			fmt.Fprintf(w, "%s %d objects (%s) of %s; limit %s\n", verb, res.Removed, humanBytes(res.RemovedBytes), humanBytes(res.Bytes), humanBytes(limit))
-			if left := res.Bytes - res.RemovedBytes; left > limit {
-				fmt.Fprintf(w, "still %s: the rest was used in the last %s or is pinned\n", humanBytes(left), CacheMinAge)
-			}
-		}
-		if aux.CheckCacheRemoved > 0 || aux.CheckCacheFilesRemoved > 0 {
-			switch {
-			case aux.CheckCacheRemoved > 0 && aux.CheckCacheFilesRemoved > 0:
-				fmt.Fprintf(w, "%s %d check-cache dir(s) and %d file(s) (%s)\n", verb, aux.CheckCacheRemoved, aux.CheckCacheFilesRemoved, humanBytes(aux.CheckCacheBytes))
-			case aux.CheckCacheRemoved > 0:
-				fmt.Fprintf(w, "%s %d check-cache dir(s) (%s)\n", verb, aux.CheckCacheRemoved, humanBytes(aux.CheckCacheBytes))
-			default:
-				fmt.Fprintf(w, "%s %d check-cache file(s) (%s)\n", verb, aux.CheckCacheFilesRemoved, humanBytes(aux.CheckCacheBytes))
-			}
-		}
-		if aux.TreesRemoved > 0 {
-			fmt.Fprintf(w, "%s %d old CoW tree template(s)\n", verb, aux.TreesRemoved)
-		}
-		if aux.SnapshotsRemoved > 0 {
-			fmt.Fprintf(w, "%s %d old base snapshot(s)\n", verb, aux.SnapshotsRemoved)
-		}
-	}
-	return nil
 }
 
 func humanBytes(n int64) string {
