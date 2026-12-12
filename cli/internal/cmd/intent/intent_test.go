@@ -105,8 +105,14 @@ func (s *stubSession) Secret() corev1.SecretServiceClient {
 func (s *stubSession) Automation() corev1.AutomationServiceClient {
 	return corev1.NewAutomationServiceClient(s.conn)
 }
+func (s *stubSession) Notification() corev1.NotificationServiceClient {
+	return corev1.NewNotificationServiceClient(s.conn)
+}
 func (s *stubSession) Issue() corev1.IssueServiceClient {
 	return corev1.NewIssueServiceClient(s.conn)
+}
+func (s *stubSession) Decision() corev1.DecisionServiceClient {
+	return corev1.NewDecisionServiceClient(s.conn)
 }
 
 type fakeIntentServer struct {

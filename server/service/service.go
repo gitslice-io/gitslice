@@ -71,6 +71,7 @@ type Handlers struct {
 	Check        *CheckService
 	Secret       *SecretService
 	Issue        *IssueService
+	Decision     *DecisionService
 	Release      *ReleaseService
 	CodeIntel    *CodeIntelService
 	Notification *NotificationService
@@ -97,6 +98,8 @@ type Stores struct {
 	Checks     storage.CheckStore
 	// Issues is optional: without it the IssueService is unavailable.
 	Issues storage.IssueStore
+	// Decisions is optional: without it HITL DecisionService is unavailable.
+	Decisions storage.DecisionStore
 	// Releases is optional: without it the ReleaseService is unavailable.
 	Releases storage.ReleaseStore
 	// CodeIntel is optional: without it SCIP index upload/list/delete are unavailable (Tier-1 fallback still works).
@@ -281,6 +284,13 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Agents: stores.Agents,
 			Issues: stores.Issues,
 		},
+		Decision: &DecisionService{
+			Auth:          stores.Auth,
+			Slices:        stores.Slices,
+			Agents:        stores.Agents,
+			Decisions:     stores.Decisions,
+			Notifications: stores.Notifications,
+		},
 		Release: &ReleaseService{
 			Auth:        stores.Auth,
 			Slices:      stores.Slices,
@@ -313,6 +323,18 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		leases:    opts.LeaseCoordinator,
 		nodeID:    opts.NodeID,
 		watch:     watch,
+	}
+	h.Decision.CommitDecisionFile = func(ctx context.Context, sliceRef *corev1.SliceRef, filePath string, content []byte, message string) (string, error) {
+		resp, err := h.Repository.CompareAndSwapFile(ctx, &corev1.CompareAndSwapFileRequest{
+			Slice:   sliceRef,
+			Path:    filePath,
+			Content: content,
+			Message: message,
+		})
+		if err != nil {
+			return "", err
+		}
+		return resp.GetCommitId(), nil
 	}
 	checkDispatcher.reuseChecks = changesetSvc.reuseIdenticalTreeChecks
 	if opts.AutomationEngine != nil {

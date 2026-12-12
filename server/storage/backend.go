@@ -89,6 +89,7 @@ type Backend interface {
 	CodeIntel() CodeIntelStore
 	Notifications() NotificationStore
 	AgentPause() AgentPauseStore
+	Decisions() DecisionStore
 	PackedObjects() packed.Index
 	Coordinator() LeaseCoordinator
 

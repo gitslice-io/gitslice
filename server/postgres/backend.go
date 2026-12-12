@@ -86,6 +86,7 @@ func (b *backendAdapter) Releases() storage.ReleaseStore            { return b.D
 func (b *backendAdapter) CodeIntel() storage.CodeIntelStore         { return b.DB.CodeIntel() }
 func (b *backendAdapter) Notifications() storage.NotificationStore  { return b.DB.Notifications() }
 func (b *backendAdapter) AgentPause() storage.AgentPauseStore       { return b.DB.AgentPause() }
+func (b *backendAdapter) Decisions() storage.DecisionStore          { return b.DB.Decisions() }
 func (b *backendAdapter) PackedObjects() packed.Index               { return b.DB.PackedObjects() }
 func (b *backendAdapter) Coordinator() storage.LeaseCoordinator     { return b.DB.Coordinator() }
 

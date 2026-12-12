@@ -58,6 +58,7 @@ type DB struct {
 	codeIntel      *CodeIntelStore
 	notifications  *NotificationStore
 	agentPause     *AgentPauseStore
+	decisions      *DecisionStore
 	blames         *BlameStore
 	mirrors        *GitMirrorStore
 	packedObjects  *PackedObjectStore
@@ -346,6 +347,11 @@ func (d *DB) AgentPause() *AgentPauseStore {
 	return d.agentPause
 }
 
+// Decisions returns the Human-in-the-Loop (HITL) decisions store.
+func (d *DB) Decisions() *DecisionStore {
+	return d.decisions
+}
+
 // PackedObjects returns the Postgres byte-range index for packed object storage.
 func (d *DB) PackedObjects() *PackedObjectStore {
 	return d.packedObjects
@@ -391,6 +397,7 @@ func (d *DB) initStores() {
 	d.codeIntel = &CodeIntelStore{db: d.db, readPool: d.readPool}
 	d.notifications = &NotificationStore{db: d.db}
 	d.agentPause = &AgentPauseStore{db: d.db}
+	d.decisions = &DecisionStore{db: d.db}
 	d.blames = &BlameStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
 	d.mirrors = &GitMirrorStore{db: d.db}
 	d.packedObjects = &PackedObjectStore{db: d.db, readPool: d.readPool, writeDB: d.publishDB}

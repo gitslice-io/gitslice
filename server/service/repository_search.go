@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"gitslice.io/gitslice/contracts/codesearch"
+	"gitslice.io/gitslice/contracts/fileschema"
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -57,21 +58,29 @@ func (s *RepositoryService) SearchCode(ctx context.Context, req *corev1.SearchCo
 		return nil, status.Errorf(codes.InvalidArgument, "query must be at most %d bytes", searchCodeMaxQueryBytes)
 	}
 
+	fmPreds, textQuery := fileschema.ParseFrontmatterQuery(query)
+	searchTerm := query
+	if len(fmPreds) > 0 {
+		searchTerm = textQuery
+	}
+
 	var re *regexp.Regexp
 	var err error
-	if req.GetRegex() {
-		pat := query
-		if !req.GetCaseSensitive() {
-			pat = "(?i)" + pat
-		}
-		re, err = regexp.Compile(pat)
-		if err != nil {
-			return nil, status.Errorf(codes.InvalidArgument, "invalid regular expression: %v", err)
-		}
-	} else if !req.GetCaseSensitive() {
-		re, err = regexp.Compile("(?i)" + regexp.QuoteMeta(query))
-		if err != nil {
-			return nil, status.Errorf(codes.InvalidArgument, "invalid query: %v", err)
+	if searchTerm != "" {
+		if req.GetRegex() {
+			pat := searchTerm
+			if !req.GetCaseSensitive() {
+				pat = "(?i)" + pat
+			}
+			re, err = regexp.Compile(pat)
+			if err != nil {
+				return nil, status.Errorf(codes.InvalidArgument, "invalid regular expression: %v", err)
+			}
+		} else if !req.GetCaseSensitive() {
+			re, err = regexp.Compile("(?i)" + regexp.QuoteMeta(searchTerm))
+			if err != nil {
+				return nil, status.Errorf(codes.InvalidArgument, "invalid query: %v", err)
+			}
 		}
 	}
 
@@ -135,6 +144,26 @@ func (s *RepositoryService) SearchCode(ctx context.Context, req *corev1.SearchCo
 		return true
 	}
 
+	// Structured Markdown YAML frontmatter search (`fm:key=value [text]`).
+	if len(fmPreds) > 0 {
+		fmPathFilter := func(repoPath string) bool {
+			return pathFilter(repoPath) && isMarkdownSearchPath(repoPath)
+		}
+		matches, truncated, err := s.searchCodeLiveScan(ctx, commitID, scope.prefixes, fmPathFilter, searchTerm, re, req.GetCaseSensitive(), req.GetIncludeIgnored(), maxResults, fmPreds)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.attachSearchMatchSlices(ctx, subjectID, scope.fixedSlice, matches); err != nil {
+			return nil, err
+		}
+		return &corev1.SearchCodeResponse{
+			CommitId:    commitID,
+			Matches:     matches,
+			Truncated:   truncated,
+			IndexSource: "frontmatter",
+		}, nil
+	}
+
 	// Fast path: stateless range-read trigram shards with commit-exact delta overlay.
 	if s.SearchIndex != nil {
 		shardRes, used, err := s.SearchIndex.SearchCodeAtCommit(ctx, commitID, searchshard.SearchCodeRequest{
@@ -179,7 +208,7 @@ func (s *RepositoryService) SearchCode(ctx context.Context, req *corev1.SearchCo
 	}
 
 	// Fallback: bounded live tree scan (used in unit tests or before initial shard warm-up).
-	matches, truncated, err := s.searchCodeLiveScan(ctx, commitID, scope.prefixes, pathFilter, query, re, req.GetCaseSensitive(), req.GetIncludeIgnored(), maxResults)
+	matches, truncated, err := s.searchCodeLiveScan(ctx, commitID, scope.prefixes, pathFilter, query, re, req.GetCaseSensitive(), req.GetIncludeIgnored(), maxResults, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -408,6 +437,7 @@ func (s *RepositoryService) searchCodeLiveScan(
 	caseSensitive bool,
 	includeIgnored bool,
 	maxResults int,
+	fmPreds []fileschema.FrontmatterPredicate,
 ) ([]*corev1.SearchCodeMatch, bool, error) {
 	rootTreeID, err := s.Repository.RootTreeForCommit(ctx, commitID)
 	if err != nil {
@@ -535,6 +565,15 @@ func (s *RepositoryService) searchCodeLiveScan(
 			if bytes.IndexByte(probe, 0) >= 0 {
 				return nil
 			}
+			if len(fmPreds) > 0 {
+				if _, ok := fileschema.MatchesFrontmatter(data, fmPreds); !ok {
+					return nil
+				}
+				if query == "" {
+					perFile[i] = []*corev1.SearchCodeMatch{firstFrontmatterMatch(cand.Path, string(data))}
+					return nil
+				}
+			}
 			perFile[i] = scanLinesForSearchMatches(cand.Path, string(data), query, re, caseSensitive, searchCodeMaxMatchesPerFile)
 			return nil
 		})
@@ -554,6 +593,33 @@ func (s *RepositoryService) searchCodeLiveScan(
 		}
 	}
 	return matches, truncated, nil
+}
+
+func isMarkdownSearchPath(repoPath string) bool {
+	ext := strings.ToLower(path.Ext(repoPath))
+	return ext == ".md" || ext == ".markdown" || ext == ".mdx"
+}
+
+func firstFrontmatterMatch(filePath, content string) *corev1.SearchCodeMatch {
+	lines := strings.Split(content, "\n")
+	for idx, raw := range lines {
+		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
+		if line == "" || line == "---" {
+			continue
+		}
+		return &corev1.SearchCodeMatch{
+			Path:   filePath,
+			Line:   int32(idx + 1),
+			Column: 1,
+			Text:   trimSearchSnippet(line, searchCodeMaxSnippetRunes),
+		}
+	}
+	return &corev1.SearchCodeMatch{
+		Path:   filePath,
+		Line:   1,
+		Column: 1,
+		Text:   "---",
+	}
 }
 
 func scanLinesForSearchMatches(filePath, content, query string, re *regexp.Regexp, caseSensitive bool, maxPerFile int) []*corev1.SearchCodeMatch {

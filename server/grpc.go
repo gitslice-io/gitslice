@@ -184,6 +184,7 @@ func newPrincipalGRPCServerWithOpts(resolve PrincipalResolver, handlers *service
 	corev1.RegisterCheckServiceServer(grpcServer, handlers.Check)
 	corev1.RegisterSecretServiceServer(grpcServer, handlers.Secret)
 	corev1.RegisterIssueServiceServer(grpcServer, handlers.Issue)
+	corev1.RegisterDecisionServiceServer(grpcServer, handlers.Decision)
 	corev1.RegisterReleaseServiceServer(grpcServer, handlers.Release)
 	corev1.RegisterCodeIntelServiceServer(grpcServer, handlers.CodeIntel)
 	corev1.RegisterNotificationServiceServer(grpcServer, handlers.Notification)

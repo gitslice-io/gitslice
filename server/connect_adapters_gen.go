@@ -36,6 +36,7 @@ func mountConnectServices(mount func(string, http.Handler), handlers *service.Ha
 	mount(corev1connect.NewChangesetStackServiceHandler(connectChangesetStackServiceAdapter{svc: handlers.Stack}, opts...))
 	mount(corev1connect.NewCheckServiceHandler(connectCheckServiceAdapter{svc: handlers.Check}, opts...))
 	mount(corev1connect.NewCodeIntelServiceHandler(connectCodeIntelServiceAdapter{svc: handlers.CodeIntel}, opts...))
+	mount(corev1connect.NewDecisionServiceHandler(connectDecisionServiceAdapter{svc: handlers.Decision}, opts...))
 	mount(corev1connect.NewIssueServiceHandler(connectIssueServiceAdapter{svc: handlers.Issue}, opts...))
 	mount(corev1connect.NewNotificationServiceHandler(connectNotificationServiceAdapter{svc: handlers.Notification}, opts...))
 	mount(corev1connect.NewReleaseServiceHandler(connectReleaseServiceAdapter{svc: handlers.Release}, opts...))
@@ -576,6 +577,26 @@ func (a connectCodeIntelServiceAdapter) GetFileCodeIntel(ctx context.Context, re
 
 func (a connectCodeIntelServiceAdapter) ResolveSymbol(ctx context.Context, req *connect.Request[corev1.ResolveSymbolRequest]) (*connect.Response[corev1.ResolveSymbolResponse], error) {
 	return connectResponse(a.svc.ResolveSymbol(ctx, req.Msg))
+}
+
+type connectDecisionServiceAdapter struct {
+	svc *service.DecisionService
+}
+
+func (a connectDecisionServiceAdapter) CreateDecision(ctx context.Context, req *connect.Request[corev1.CreateDecisionRequest]) (*connect.Response[corev1.Decision], error) {
+	return connectResponse(a.svc.CreateDecision(ctx, req.Msg))
+}
+
+func (a connectDecisionServiceAdapter) GetDecision(ctx context.Context, req *connect.Request[corev1.GetDecisionRequest]) (*connect.Response[corev1.Decision], error) {
+	return connectResponse(a.svc.GetDecision(ctx, req.Msg))
+}
+
+func (a connectDecisionServiceAdapter) ListDecisions(ctx context.Context, req *connect.Request[corev1.ListDecisionsRequest]) (*connect.Response[corev1.ListDecisionsResponse], error) {
+	return connectResponse(a.svc.ListDecisions(ctx, req.Msg))
+}
+
+func (a connectDecisionServiceAdapter) ResolveDecision(ctx context.Context, req *connect.Request[corev1.ResolveDecisionRequest]) (*connect.Response[corev1.Decision], error) {
+	return connectResponse(a.svc.ResolveDecision(ctx, req.Msg))
 }
 
 type connectIssueServiceAdapter struct {

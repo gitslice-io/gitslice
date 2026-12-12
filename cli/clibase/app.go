@@ -34,7 +34,9 @@ type Session interface {
 	Check() corev1.CheckServiceClient
 	Secret() corev1.SecretServiceClient
 	Automation() corev1.AutomationServiceClient
+	Notification() corev1.NotificationServiceClient
 	Issue() corev1.IssueServiceClient
+	Decision() corev1.DecisionServiceClient
 }
 
 // App provides the shared CLI runtime capabilities (IO streams, config/env,

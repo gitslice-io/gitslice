@@ -89,7 +89,9 @@ func (s *stubSession) Runner() corev1.RunnerServiceClient                 { retu
 func (s *stubSession) Check() corev1.CheckServiceClient                   { return nil }
 func (s *stubSession) Secret() corev1.SecretServiceClient                 { return nil }
 func (s *stubSession) Automation() corev1.AutomationServiceClient         { return nil }
+func (s *stubSession) Notification() corev1.NotificationServiceClient     { return nil }
 func (s *stubSession) Issue() corev1.IssueServiceClient                   { return nil }
+func (s *stubSession) Decision() corev1.DecisionServiceClient             { return nil }
 
 type fakeSliceClient struct {
 	corev1.SliceServiceClient

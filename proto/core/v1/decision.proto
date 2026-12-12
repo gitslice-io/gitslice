@@ -1,0 +1,91 @@
+syntax = "proto3";
+
+package gitslice.core.v1;
+
+import "proto/core/v1/common.proto";
+
+option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
+
+// DecisionService provides first-class Human-in-the-Loop (HITL) structured
+// decision requests so autonomous agents can escalate high-leverage choices
+// and park at zero tokens until a human resolves them.
+service DecisionService {
+  rpc CreateDecision(CreateDecisionRequest) returns (Decision);
+  rpc GetDecision(GetDecisionRequest) returns (Decision);
+  rpc ListDecisions(ListDecisionsRequest) returns (ListDecisionsResponse);
+  rpc ResolveDecision(ResolveDecisionRequest) returns (Decision);
+}
+
+message Decision {
+  string id = 1;
+  string account = 2;
+  SliceRef slice = 3;
+  string title = 4;
+  string question = 5;
+  // Allowed options (defaults to ["approve", "reject"] when empty).
+  repeated string options = 6;
+  // "pending", "resolved", or "canceled".
+  string status = 7;
+  string chosen_option = 8;
+  string resolution_comment = 9;
+  // Optional context links (issue, changeset, run, or URLs).
+  string issue_id = 10;
+  string changeset_id = 11;
+  string run_id = 12;
+  repeated string context_links = 13;
+  // Optional risk / cost metadata (e.g. "high", "$500/mo").
+  string risk_level = 14;
+  string estimated_cost = 15;
+  // Optional repo path where the signed decision record is committed on resolve.
+  string commit_to_path = 16;
+  string committed_commit_id = 17;
+  string created_by_subject_id = 18;
+  string created_by_username = 19;
+  string resolved_by_subject_id = 20;
+  string resolved_by_username = 21;
+  string resolved_at = 22;
+  ActorAttribution attribution = 23;
+  string created_at = 24;
+  string updated_at = 25;
+}
+
+message CreateDecisionRequest {
+  string account = 1;
+  SliceRef slice = 2;
+  string title = 3;
+  string question = 4;
+  repeated string options = 5;
+  string issue_id = 6;
+  string changeset_id = 7;
+  string run_id = 8;
+  repeated string context_links = 9;
+  string risk_level = 10;
+  string estimated_cost = 11;
+  string commit_to_path = 12;
+}
+
+message GetDecisionRequest {
+  string id = 1;
+}
+
+message ListDecisionsRequest {
+  string account = 1;
+  SliceRef slice = 2;
+  // "pending", "resolved", "canceled", or "all" (default "pending").
+  string status = 3;
+  int32 limit = 4;
+}
+
+message ListDecisionsResponse {
+  repeated Decision decisions = 1;
+  int32 pending_count = 2;
+  int32 resolved_count = 3;
+}
+
+message ResolveDecisionRequest {
+  string id = 1;
+  string chosen_option = 2;
+  string comment = 3;
+  // Set true to cancel/dismiss the decision without picking an option.
+  bool cancel = 4;
+}

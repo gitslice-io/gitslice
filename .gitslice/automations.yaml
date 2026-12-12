@@ -734,3 +734,28 @@ automations:
       uses: /gitslice/automations/codeintel-scip
       with:
         slice: gitslice:gitslice
+
+  # Dogfood Software Factory BYOA automation: when a maintainer applies the
+  # `auto-fix` label to a gitslice/gitslice issue, dispatch a local coding agent
+  # on any runner started with `--agent-harness ... --label coding-agent`.
+  auto-fix-issue:
+    description: "Dispatch a local BYOA coding agent to draft a fix for issues labeled auto-fix"
+    on: [issue.labeled, manual]
+    required: false
+    filter:
+      labels: [auto-fix]
+      actor_roles: [admin, writer]
+    manual:
+      roles: [admin, writer]
+    concurrency_group: "auto-fix-{{event.issue.number}}"
+    concurrency: serial
+    timeout: 30m
+    action:
+      agent:
+        runs_on: [coding-agent]
+        harness: auto
+        slice: gitslice:gitslice
+        role: contributor
+        max_changesets: 2
+        max_turns: 40
+        prompt_file: .gitslice/prompts/auto-fix-issue.md
