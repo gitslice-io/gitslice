@@ -6,17 +6,15 @@ import (
 )
 
 // NewCommand builds the `gs cache` command group (`stats`, `status`, `prune`,
-// with room for warm build-cache subcommands such as `mount`, `push`, and `list`).
+// `mount`, `push`, `list`, and `delete`).
 func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
 	cacheCmd := &cobra.Command{
 		Use:   "cache",
-		Short: "Inspect or prune this machine's local object cache",
-		Long: "The object cache (~/.cache/gitslice, or GITSLICE_CACHE_DIR / GS_CLIENT_CACHE_DIR) holds file content " +
-			"shared by every workspace and lazy mount on this machine. Once it grows past GITSLICE_CACHE_MAX_BYTES / " +
-			"GS_CACHE_MAX (default 10GiB; off disables automatic pruning), gs removes the least recently used content " +
-			"at most once an hour. Content only this machine has (lazy workspaces' checkpoints, sync conflicts, active " +
-			"lazyfs entry references) is never removed.",
-		Args: clibase.NoArgs("gs cache stats|status|prune"),
+		Short: "Inspect or prune the local object cache and manage warm build-cache snapshots",
+		Long: "Inspect or prune this machine's shared local object cache (~/.cache/gitslice, or " +
+			"GITSLICE_CACHE_DIR / GS_CLIENT_CACHE_DIR, bounded by GITSLICE_CACHE_MAX_BYTES / GS_CACHE_MAX) " +
+			"and hydrate, push, list, or delete remote warm build-cache snapshots configured in .gitslice/cache.yaml.",
+		Args: clibase.NoArgs("gs cache stats|status|prune|mount|push|list|delete"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return RunStatus(app, deps, *opts)
 		},
@@ -81,6 +79,103 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	pruneCmd.Flags().StringVar(&pruneOlderThan, "older-than", "", "evict cached objects not accessed within this duration (e.g. 24h, 7d, 30m)")
 	pruneCmd.Flags().BoolVar(&pruneDryRun, "dry-run", false, "report what would be evicted without deleting anything")
 	cacheCmd.AddCommand(pruneCmd)
+
+	var (
+		mountName  string
+		mountScope string
+	)
+	mountCmd := &cobra.Command{
+		Use:   "mount",
+		Short: "Hydrate warm build-cache mount(s) from .gitslice/cache.yaml into the workspace",
+		Long: "Resolve and materialize warm build-cache snapshots declared in .gitslice/cache.yaml " +
+			"(exact lockfile key first, then fallback key prefixes) into each mount_path using CoW cloning when supported. " +
+			"Defaults to draft:<active-changeset> when a draft changeset is active (reading own draft then main), or main otherwise.",
+		Args: clibase.NoArgs("gs cache mount [--name <name>] [--scope main|draft:<id>]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return RunMount(app, deps, cmd.Context(), *opts, MountCmdOptions{
+				Name:  mountName,
+				Scope: mountScope,
+			})
+		},
+	}
+	mountCmd.Flags().StringVar(&mountName, "name", "", "hydrate only the named mount from .gitslice/cache.yaml")
+	mountCmd.Flags().StringVar(&mountScope, "scope", "", "isolation scope to read (main or draft:<id>; defaults to active draft or main)")
+	clibase.WithSchemaOutput[MountOutput](mountCmd)
+	cacheCmd.AddCommand(mountCmd)
+
+	var (
+		pushName      string
+		pushScope     string
+		pushChangeset string
+		pushForce     bool
+	)
+	pushCmd := &cobra.Command{
+		Use:   "push",
+		Short: "Upload and commit warm build-cache snapshot(s) from local mount directories",
+		Long: "Scan local build directories declared in .gitslice/cache.yaml, upload only missing content-addressed blobs, " +
+			"and commit warm build-cache snapshots via CacheService. Honors write_on: [manual] unless --force is passed. " +
+			"Defaults to draft:<changeset-id> when --changeset or an active changeset is present, or main otherwise.",
+		Args: clibase.NoArgs("gs cache push [--name <name>] [--scope main|draft:<id>] [--changeset <id>] [--force]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return RunPush(app, deps, cmd.Context(), *opts, PushCmdOptions{
+				Name:      pushName,
+				Scope:     pushScope,
+				Changeset: pushChangeset,
+				Force:     pushForce,
+			})
+		},
+	}
+	pushCmd.Flags().StringVar(&pushName, "name", "", "push only the named mount from .gitslice/cache.yaml")
+	pushCmd.Flags().StringVar(&pushScope, "scope", "", "target isolation scope (main or draft:<id>; defaults to draft:<changeset> or main)")
+	pushCmd.Flags().StringVar(&pushChangeset, "changeset", "", "associate snapshot with a changeset ID")
+	pushCmd.Flags().BoolVar(&pushForce, "force", false, "push even if the mount's write_on policy omits manual")
+	clibase.WithSchemaOutput[PushOutput](pushCmd)
+	cacheCmd.AddCommand(pushCmd)
+
+	var (
+		listName           string
+		listScope          string
+		listSlice          string
+		listLimit          int32
+		listIncludeExpired bool
+	)
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "List remote warm build-cache snapshots for a slice",
+		Args:  clibase.NoArgs("gs cache list [--name <name>] [--scope <scope>] [--slice <slice>] [--limit <n>] [--include-expired]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return RunList(app, deps, cmd.Context(), *opts, ListCmdOptions{
+				Name:           listName,
+				Scope:          listScope,
+				Slice:          listSlice,
+				Limit:          listLimit,
+				IncludeExpired: listIncludeExpired,
+			})
+		},
+	}
+	listCmd.Flags().StringVar(&listName, "name", "", "filter snapshots by mount name")
+	listCmd.Flags().StringVar(&listScope, "scope", "", "filter snapshots by isolation scope (main or draft:<id>)")
+	listCmd.Flags().StringVar(&listSlice, "slice", "", "slice reference (defaults to current workspace slice)")
+	listCmd.Flags().Int32Var(&listLimit, "limit", 0, "maximum snapshots to return (server default when 0)")
+	listCmd.Flags().BoolVar(&listIncludeExpired, "include-expired", false, "include expired snapshots awaiting GC")
+	clibase.WithSchemaOutput[ListOutput](listCmd)
+	cacheCmd.AddCommand(listCmd)
+
+	var deleteSlice string
+	deleteCmd := &cobra.Command{
+		Use:   "delete <snapshot-id>",
+		Short: "Delete a remote warm build-cache snapshot by ID",
+		Args:  clibase.ExactArgs(1, "gs cache delete <snapshot-id> [--slice <slice>]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return RunDelete(app, deps, cmd.Context(), *opts, DeleteCmdOptions{
+				SnapshotID: args[0],
+				Slice:      deleteSlice,
+			})
+		},
+	}
+	deleteCmd.Flags().StringVar(&deleteSlice, "slice", "", "slice reference (defaults to current workspace slice)")
+	clibase.WithSchemaOutput[DeleteOutput](deleteCmd)
+	cacheCmd.AddCommand(deleteCmd)
 
 	return cacheCmd
 }

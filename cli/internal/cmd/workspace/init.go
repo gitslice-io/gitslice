@@ -8,8 +8,10 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/warmcache"
 	wsmeta "gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/internal/worktree"
+	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
@@ -161,14 +163,43 @@ func ResolveInitChangesetTarget(app clibase.App, deps Deps, ctx context.Context,
 	}, ref, nil
 }
 
+// InitOptions configures eager workspace initialization (`gs init`).
+type InitOptions struct {
+	AgentConversationID string
+	ChangesetSelector   string
+	WarmCache           bool
+}
+
+// WarmCacheInitSummary reports best-effort warm build-cache hydration during `gs init --warm-cache`.
+type WarmCacheInitSummary struct {
+	Scope    string                  `json:"scope"`
+	Hits     int                     `json:"hits"`
+	Misses   int                     `json:"misses"`
+	Mounts   []warmcache.MountResult `json:"mounts"`
+	Warnings []string                `json:"warnings,omitempty"`
+}
+
 // RunInit initializes an eager workspace in app.Cwd() for sliceRef.
 func RunInit(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, sliceRef, agentConversationID string) error {
-	return RunInitWithChangeset(app, deps, ctx, opts, sliceRef, agentConversationID, "")
+	return RunInitWithOptions(app, deps, ctx, opts, sliceRef, InitOptions{
+		AgentConversationID: agentConversationID,
+	})
 }
 
 // RunInitWithChangeset initializes an eager workspace in app.Cwd() for sliceRef,
 // optionally materializing an open changeset and setting it active.
 func RunInitWithChangeset(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, sliceRef, agentConversationID, changesetSelector string) error {
+	return RunInitWithOptions(app, deps, ctx, opts, sliceRef, InitOptions{
+		AgentConversationID: agentConversationID,
+		ChangesetSelector:   changesetSelector,
+	})
+}
+
+// RunInitWithOptions initializes an eager workspace in app.Cwd() for sliceRef
+// with optional changeset materialization and warm build-cache hydration.
+func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, sliceRef string, initOpts InitOptions) error {
+	agentConversationID := initOpts.AgentConversationID
+	changesetSelector := initOpts.ChangesetSelector
 	cfg, err := app.ReadUserConfig()
 	if err != nil {
 		return err
@@ -271,6 +302,15 @@ func RunInitWithChangeset(app clibase.App, deps Deps, ctx context.Context, opts 
 		return err
 	}
 	initCommitted = true
+	var warmSummary *WarmCacheInitSummary
+	if initOpts.WarmCache {
+		changesetID := ""
+		if target != nil && target.Changeset != nil {
+			changesetID = target.Changeset.Id
+		}
+		summary := hydrateInitWarmCaches(callCtx, conn, cache, root, ref, slice.Definition.IncludedPaths, changesetID)
+		warmSummary = &summary
+	}
 	guides := DiscoverWorkspaceAgentGuidesAt(root, slice.Definition.IncludedPaths)
 	ancestorGuides := worktree.HydrateAncestorAgentGuides(callCtx, corev1.NewRepositoryServiceClient(conn), root, commitID, slice.Definition.IncludedPaths)
 	agentConfigs := DiscoverWorkspaceAgentConfigsAt(root, slice.Definition.IncludedPaths)
@@ -321,6 +361,9 @@ func RunInitWithChangeset(app clibase.App, deps Deps, ctx context.Context, opts 
 		if len(caseCollisions) > 0 {
 			payload["case_collisions"] = caseCollisions
 		}
+		if warmSummary != nil {
+			payload["warm_cache"] = warmSummary
+		}
 		return app.WriteJSONOutput(opts, payload)
 	}
 	if opts.Quiet {
@@ -351,6 +394,9 @@ func RunInitWithChangeset(app clibase.App, deps Deps, ctx context.Context, opts 
 	} else {
 		fmt.Fprintf(stdout, "hydrated %d file(s) through cache (%d hit(s), %d miss(es))\n", hydrated.FileCount, hydrated.CacheHits, hydrated.CacheMisses)
 	}
+	if warmSummary != nil {
+		printWarmCacheInitSummary(stdout, app.Stderr(), *warmSummary)
+	}
 	if len(caseCollisions) > 0 {
 		examples := make([]string, 0, 3)
 		for i := 0; i < len(caseCollisions) && i < 3; i++ {
@@ -359,6 +405,132 @@ func RunInitWithChangeset(app clibase.App, deps Deps, ctx context.Context, opts 
 		fmt.Fprintf(app.Stderr(), "warning: %d case-colliding path group(s) on this case-insensitive filesystem (e.g. %s); colliding files overwrite each other — use a case-sensitive volume or gs init --lazy if you need all colliding paths\n", len(caseCollisions), strings.Join(examples, "; "))
 	}
 	return nil
+}
+
+// HydrateWarmCacheBestEffort hydrates .gitslice/cache.yaml mounts inside an
+// already-initialized workspace (for example after `gs init --lazy --warm-cache`).
+func HydrateWarmCacheBestEffort(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options) {
+	cfg, ws, state, err := loadLocalState(app)
+	if err != nil {
+		return
+	}
+	root, err := workspaceRootFrom(app.Cwd())
+	if err != nil {
+		return
+	}
+	cache, err := deps.objectCache(app)
+	if err != nil {
+		return
+	}
+	conn, err := app.DialServer(ctx, cfg.ServerAddr)
+	if err != nil {
+		if !opts.Quiet && !opts.JSONOutput() {
+			fmt.Fprintf(app.Stderr(), "warning: warm cache hydration skipped: %v\n", err)
+		}
+		return
+	}
+	defer conn.Close()
+	summary := hydrateInitWarmCaches(
+		deps.authContext(ctx, cfg),
+		conn,
+		cache,
+		root,
+		&corev1.SliceRef{Account: ws.Account, Slice: ws.Slice},
+		ws.IncludedPaths,
+		state.CurrentChangesetID,
+	)
+	if !opts.Quiet && !opts.JSONOutput() {
+		printWarmCacheInitSummary(app.Stdout(), app.Stderr(), summary)
+	}
+}
+
+func hydrateInitWarmCaches(
+	ctx context.Context,
+	conn *grpc.ClientConn,
+	objCache *clientcache.ObjectCache,
+	root string,
+	sliceRef *corev1.SliceRef,
+	includedPaths []string,
+	changesetID string,
+) WarmCacheInitSummary {
+	scope, err := warmcache.ResolveScope("", changesetID)
+	if err != nil {
+		scope = warmcache.ScopeMain
+	}
+	summary := WarmCacheInitSummary{
+		Scope:  scope,
+		Mounts: []warmcache.MountResult{},
+	}
+	searchRoots := make([]string, 0, len(includedPaths))
+	for _, p := range includedPaths {
+		rel := strings.TrimPrefix(strings.TrimSpace(p), "/")
+		if rel != "" {
+			searchRoots = append(searchRoots, rel)
+		}
+	}
+	locs, err := warmcache.DiscoverConfigs(root, searchRoots)
+	if err != nil {
+		summary.Warnings = append(summary.Warnings, fmt.Sprintf("warm cache config error: %v", err))
+		return summary
+	}
+	if len(locs) == 0 {
+		return summary
+	}
+	selected, err := warmcache.SelectMounts(locs, "")
+	if err != nil {
+		summary.Warnings = append(summary.Warnings, err.Error())
+		return summary
+	}
+	clients := warmcache.Clients{
+		Cache:       corev1.NewCacheServiceClient(conn),
+		Blob:        corev1.NewBlobServiceClient(conn),
+		ObjectCache: objCache,
+	}
+	for _, item := range selected {
+		res, herr := warmcache.HydrateMount(ctx, clients, root, item.Location, item.Mount, sliceRef, scope, warmcache.MountOptions{})
+		if herr != nil {
+			res.Warning = herr.Error()
+			summary.Warnings = append(summary.Warnings, fmt.Sprintf("warm cache %s: %v", item.Mount.Name, herr))
+			summary.Misses++
+			summary.Mounts = append(summary.Mounts, res)
+			continue
+		}
+		summary.Mounts = append(summary.Mounts, res)
+		if res.Hit {
+			summary.Hits++
+		} else {
+			summary.Misses++
+		}
+	}
+	return summary
+}
+
+func printWarmCacheInitSummary(stdout, stderr interface{ Write([]byte) (int, error) }, summary WarmCacheInitSummary) {
+	if len(summary.Mounts) == 0 && len(summary.Warnings) == 0 {
+		fmt.Fprintf(stdout, "warm cache: no .gitslice/cache.yaml mounts found\n")
+		return
+	}
+	for _, m := range summary.Mounts {
+		if m.Warning != "" {
+			fmt.Fprintf(stderr, "warning: warm cache %s (%s): %s\n", m.MountName, m.RelMountPath, m.Warning)
+			continue
+		}
+		if !m.Hit {
+			fmt.Fprintf(stdout, "warm cache %s (%s): miss (cold build)\n", m.MountName, m.RelMountPath)
+			continue
+		}
+		matchKind := "exact"
+		if !m.ExactMatch {
+			matchKind = fmt.Sprintf("fallback %q", m.MatchedFallbackPrefix)
+		}
+		fmt.Fprintf(stdout, "warm cache %s (%s): hit (%s) — hydrated %d file(s)\n", m.MountName, m.RelMountPath, matchKind, m.FilesHydrated)
+	}
+	for _, w := range summary.Warnings {
+		// Avoid duplicating mount-level warnings already emitted above.
+		if !strings.HasPrefix(w, "warm cache ") {
+			fmt.Fprintf(stderr, "warning: %s\n", w)
+		}
+	}
 }
 
 // RequireEmptyInitDir verifies app.Cwd() is not already inside a gitslice

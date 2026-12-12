@@ -54,24 +54,38 @@ type adminGCConfig struct {
 	MaxObjects int
 }
 
+// adminGCResources bundles the backends opened for `gitslice-admin gc`.
+type adminGCResources struct {
+	Backend storage.ObjectGCBackend
+	Objects objectstore.Store
+	Caches  storage.CacheStore
+	Close   func() error
+}
+
 // openAdminGCBackend is a test-overridable hook returning the GC backend,
-// object store, and a close function for `gitslice-admin gc`.
+// object store, optional warm build-cache store, and close function for
+// `gitslice-admin gc`.
 var openAdminGCBackend = defaultOpenAdminGCBackend
 
-func defaultOpenAdminGCBackend(ctx context.Context) (storage.ObjectGCBackend, objectstore.Store, func() error, error) {
+func defaultOpenAdminGCBackend(ctx context.Context) (adminGCResources, error) {
 	db, objectStore, err := openAdminStores(ctx)
 	if err != nil {
-		return nil, nil, nil, err
+		return adminGCResources{}, err
 	}
 	gcBackend, ok := db.(storage.ObjectGCBackend)
 	if !ok {
 		_ = db.Close()
-		return nil, nil, nil, adminError{
+		return adminGCResources{}, adminError{
 			Code:    "unsupported_backend",
 			Message: "database backend does not support object-store GC",
 		}
 	}
-	return gcBackend, objectStore, db.Close, nil
+	return adminGCResources{
+		Backend: gcBackend,
+		Objects: objectStore,
+		Caches:  db.Caches(),
+		Close:   db.Close,
+	}, nil
 }
 
 func main() {
@@ -303,18 +317,19 @@ func runAdminGC(ctx context.Context, stdout io.Writer, jsonOutput bool, cfg admi
 	if err := validateAdminGCConfig(cfg); err != nil {
 		return err
 	}
-	gcBackend, objectStore, closeFn, err := openAdminGCBackend(ctx)
+	res, err := openAdminGCBackend(ctx)
 	if err != nil {
 		return err
 	}
-	if closeFn != nil {
-		defer closeFn()
+	if res.Close != nil {
+		defer res.Close()
 	}
-	stats, err := gcBackend.RunObjectGC(ctx, objectStore, storage.ObjectGCOptions{
+	stats, err := res.Backend.RunObjectGC(ctx, res.Objects, storage.ObjectGCOptions{
 		GracePeriod: cfg.Grace,
 		DryRun:      !cfg.Apply,
 		BatchSize:   cfg.BatchSize,
 		MaxObjects:  cfg.MaxObjects,
+		ExtraRoots:  storage.LiveCacheExtraRootsFunc(res.Caches, nil),
 	})
 	if err != nil {
 		return err

@@ -898,6 +898,21 @@ func parseObjectGCBoolEnv(key string) bool {
 	return err == nil && v
 }
 
+func (a *App) buildObjectGCOptions(gcCfg objectGCConfig, nowFn func() time.Time) storage.ObjectGCOptions {
+	var caches storage.CacheStore
+	if a != nil && a.infra != nil && a.infra.db != nil {
+		caches = a.infra.db.Caches()
+	}
+	return storage.ObjectGCOptions{
+		GracePeriod: gcCfg.gracePeriod,
+		DryRun:      !gcCfg.apply,
+		BatchSize:   gcCfg.batchSize,
+		MaxObjects:  gcCfg.maxObjects,
+		ExtraRoots:  storage.LiveCacheExtraRootsFunc(caches, nowFn),
+		Now:         nowFn,
+	}
+}
+
 // runObjectGC runs periodic lease-coordinated reachable-graph garbage
 // collection over the configured object store when GITSLICE_OBJECT_GC_ENABLED=1.
 // For safety, it runs in dry-run mode unless GITSLICE_OBJECT_GC_APPLY=1, and
@@ -915,12 +930,7 @@ func (a *App) runObjectGC(ctx context.Context) {
 		storage.WithLease(ctx, a.infra.db.Coordinator(), storage.ObjectGCLeaseName, a.nodeID, objectGCLeaseDuration, func(leaseCtx context.Context) {
 			runCtx, cancel := context.WithTimeout(leaseCtx, objectGCLeaseDuration-15*time.Second)
 			defer cancel()
-			stats, err := gcBackend.RunObjectGC(runCtx, a.infra.objectStore, storage.ObjectGCOptions{
-				GracePeriod: gcCfg.gracePeriod,
-				DryRun:      !gcCfg.apply,
-				BatchSize:   gcCfg.batchSize,
-				MaxObjects:  gcCfg.maxObjects,
-			})
+			stats, err := gcBackend.RunObjectGC(runCtx, a.infra.objectStore, a.buildObjectGCOptions(gcCfg, nil))
 			if err != nil {
 				if runCtx.Err() == nil {
 					slog.Warn("object store gc pass failed", "dry_run", !gcCfg.apply, "error", err)

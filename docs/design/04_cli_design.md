@@ -49,7 +49,7 @@ The implemented CLI (`cli/cli.go`, `cli/internal/cmd/<domain>/`) organizes comma
 ### 3.1 Workspace, Changeset, and History Workflow (Top-Level)
 
 ```text
-gs init [slice|account:slice] [dir] [--changeset <id-or-handle>] [--lazy] [--lazy-tree] [--backend auto|fuse|nfs] [--read-only] [--prefetch <glob>] [--redirect <path>]
+gs init [slice|account:slice] [dir] [--changeset <id-or-handle>] [--warm-cache] [--lazy] [--lazy-tree] [--backend auto|fuse|nfs] [--read-only] [--prefetch <glob>] [--redirect <path>]
 gs status [--local] [--relative]                  # alias: st
 gs diff [commit-or-changeset] [commit] [--against <other-cs>] [--from ps --to ps] [--name-only] [--stat] [-U n]
 gs cs diff [changeset] [--patchset ps] [--from ps --to ps] [--name-only] [--stat] [-U n]
@@ -87,7 +87,7 @@ gs restore <path>... | --all
 gs checkpoint [-m <message>] | list
 gs rewind [checkpoint]
 gs fork <checkpoint> <dir>
-gs cache [status | prune [--max SIZE] [--dry-run]]
+gs cache [stats | status | prune [--max-size SIZE] [--older-than DURATION] [--dry-run] | mount [--name <name>] [--scope main|draft:<id>] | push [--name <name>] [--scope main|draft:<id>] [--changeset <id>] [--force] | list [--name <name>] [--scope <scope>] [--slice <slice>] [--limit <n>] [--include-expired] | delete <snapshot-id> [--slice <slice>]]
 ```
 
 ### 3.3 Native Resource & Platform Commands

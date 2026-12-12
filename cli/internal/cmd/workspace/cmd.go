@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"fmt"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
@@ -12,6 +13,7 @@ import (
 func NewCommands(app clibase.App, opts *clibase.Options, deps Deps) []*cobra.Command {
 	initLazy, initReadOnly, initLazyTree, initBackend := false, false, false, "auto"
 	initChangeset := ""
+	initWarmCache := false
 	var initPrefetch, initRedirects []string
 	initCmd := &cobra.Command{
 		Use:   "init <slice|account:slice> [dir]",
@@ -25,6 +27,10 @@ grows with the slice.
 With --changeset <id-or-handle>, gs init materializes an open changeset directly
 into the new workspace at its base commit with its effective edits applied and
 sets it as the active changeset (inferring the slice when omitted).
+
+With --warm-cache, gs init automatically hydrates warm build-cache mounts
+declared in .gitslice/cache.yaml after workspace creation (best-effort on cache
+miss).
 
 With --lazy, gs init mounts the slice at dir (default: the current, empty
 directory) as a lazy workspace (Linux FUSE; macOS kext-less local NFSv3 by
@@ -42,7 +48,7 @@ with its edits. --prefetch <glob> (relative to the mount, repeatable) fetches
 matching files in the background; --redirect <path> (relative to the mount,
 repeatable) redirects heavy build-output directories onto native local disk;
 --read-only refuses writes.`,
-		Args: clibase.MaxArgs(2, "gs init <slice|account:slice> [dir] [--changeset <id-or-handle>]  |  gs init --changeset <id-or-handle> [dir]  |  gs init --lazy <slice|account:slice> [dir]"),
+		Args: clibase.MaxArgs(2, "gs init <slice|account:slice> [dir] [--changeset <id-or-handle>] [--warm-cache]  |  gs init --changeset <id-or-handle> [dir]  |  gs init --lazy <slice|account:slice> [dir]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sliceArg, dirArg, err := ParseInitPositionalArgs(args, initChangeset)
 			if err != nil {
@@ -51,6 +57,10 @@ repeatable) redirects heavy build-output directories onto native local disk;
 			if !initLazy {
 				if initReadOnly || len(initPrefetch) > 0 || len(initRedirects) > 0 || cmd.Flags().Changed("backend") || initLazyTree {
 					return clibase.UserError("invalid_args", "--read-only, --prefetch, --redirect, --backend, and --lazy-tree apply to lazy workspaces only", "Add --lazy.")
+				}
+				initOpts := InitOptions{
+					ChangesetSelector: initChangeset,
+					WarmCache:         initWarmCache,
 				}
 				if dirArg != "" {
 					into, err := PrepareInitDir(app.Cwd(), dirArg)
@@ -61,9 +71,12 @@ repeatable) redirects heavy build-output directories onto native local disk;
 					if err != nil {
 						return err
 					}
-					return RunInitWithChangeset(subApp, subDeps, cmd.Context(), *opts, sliceArg, "", initChangeset)
+					return RunInitWithOptions(subApp, subDeps, cmd.Context(), *opts, sliceArg, initOpts)
 				}
-				return RunInitWithChangeset(app, deps, cmd.Context(), *opts, sliceArg, "", initChangeset)
+				return RunInitWithOptions(app, deps, cmd.Context(), *opts, sliceArg, initOpts)
+			}
+			if initReadOnly && initWarmCache {
+				return clibase.UserError("invalid_args", "--warm-cache cannot be combined with --read-only", "Omit --read-only to hydrate warm build-cache mounts.")
 			}
 			if deps.RunInitLazyWithChangeset == nil {
 				return fmt.Errorf("lazy workspace init handler is not configured")
@@ -80,10 +93,27 @@ repeatable) redirects heavy build-output directories onto native local disk;
 			if cmd.Flags().Changed("lazy-tree") {
 				lazyTreeSetting = &initLazyTree
 			}
-			return deps.RunInitLazyWithChangeset(cmd.Context(), *opts, sliceArg, dirArg, readOnlySetting, initPrefetch, initRedirects, backendSetting, lazyTreeSetting, initChangeset)
+			if err := deps.RunInitLazyWithChangeset(cmd.Context(), *opts, sliceArg, dirArg, readOnlySetting, initPrefetch, initRedirects, backendSetting, lazyTreeSetting, initChangeset); err != nil {
+				return err
+			}
+			if initWarmCache {
+				targetDir := app.Cwd()
+				if dirArg != "" {
+					targetDir = dirArg
+					if !filepath.IsAbs(targetDir) {
+						targetDir = filepath.Join(app.Cwd(), targetDir)
+					}
+					targetDir = filepath.Clean(targetDir)
+				}
+				if subApp, subDeps, werr := deps.withDir(app, targetDir); werr == nil {
+					HydrateWarmCacheBestEffort(subApp, subDeps, cmd.Context(), *opts)
+				}
+			}
+			return nil
 		},
 	}
 	initCmd.Flags().StringVar(&initChangeset, "changeset", "", "materialize an open changeset (id or handle) into the new workspace")
+	initCmd.Flags().BoolVar(&initWarmCache, "warm-cache", false, "automatically hydrate warm build-cache mounts declared in .gitslice/cache.yaml after init (best-effort on cache miss)")
 	initCmd.Flags().BoolVar(&initLazy, "lazy", false, "mount the slice as a lazy workspace (FUSE or local NFSv3) instead of checking it out")
 	initCmd.Flags().BoolVar(&initReadOnly, "read-only", false, "with --lazy, refuse writes")
 	initCmd.Flags().StringArrayVar(&initPrefetch, "prefetch", nil, "with --lazy, fetch files matching this glob (relative to the mount, such as 'acme/app/**/*.go') in the background; repeatable")

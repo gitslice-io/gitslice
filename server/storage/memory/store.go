@@ -363,6 +363,25 @@ func (s *Stores) PutObject(key string, data []byte) {
 	s.backend.objects[key] = append([]byte(nil), data...)
 }
 
+// PutTree stores a standalone immutable tree in memory without attaching it to
+// any commit or ref, returning its deterministic tree ID.
+func (s *Stores) PutTree(files []storage.FileEntry) string {
+	s.backend.mu.Lock()
+	defer s.backend.mu.Unlock()
+	fileMap := map[string]storage.FileEntry{}
+	dirSet := map[string]struct{}{"/": {}}
+	for _, f := range files {
+		p := path.Clean("/" + strings.TrimSpace(f.Path))
+		f.Path = p
+		fileMap[p] = f
+		ensureMemoryParentDirs(dirSet, p)
+	}
+	treeID := memoryPreviewTreeID(fileMap, dirSet)
+	s.backend.previewFiles[treeID] = fileMap
+	s.backend.previewDirs[treeID] = dirSet
+	return treeID
+}
+
 func (b *backend) addAccountLocked(subjectID, accountSlug string) {
 	b.addAccountRoleLocked(subjectID, accountSlug, "admin")
 }

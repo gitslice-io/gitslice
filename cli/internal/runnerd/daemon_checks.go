@@ -13,6 +13,7 @@ import (
 
 	"gitslice.io/gitslice/cli/internal/checkexec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"google.golang.org/grpc"
 )
 
 const (
@@ -58,7 +59,7 @@ func (d *Daemon) HandleRunChecks(req *corev1.RunChecks) {
 		go func() {
 			defer wg.Done()
 			for spec := range next {
-				d.handleCheckRunSpec(req, repo, spec)
+				d.handleCheckRunSpec(req, conn, repo, spec)
 			}
 		}()
 	}
@@ -69,7 +70,7 @@ func (d *Daemon) HandleRunChecks(req *corev1.RunChecks) {
 	wg.Wait()
 }
 
-func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, repo RepoClient, spec *corev1.CheckRunSpec) {
+func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, conn *grpc.ClientConn, repo RepoClient, spec *corev1.CheckRunSpec) {
 	if spec == nil || strings.TrimSpace(spec.GetRunId()) == "" {
 		return
 	}
@@ -123,6 +124,10 @@ func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, repo RepoClient, spec
 		return
 	}
 
+	warmState := d.prepareRunnerWarmCaches(runCtx, conn, req, spec, tempDir, func(line string) {
+		emitLog(&seq, line)
+	})
+
 	checkSpec := CheckSpecFromProto(spec)
 	checkSpec.Scope = req.GetSliceId()
 	if checkSpec.Image == "" && checkSpec.Build == nil && len(checkSpec.Setup) == 0 {
@@ -143,7 +148,11 @@ func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, repo RepoClient, spec
 		}
 		checkSpec.Env["HOME"] = checkHome
 	}
-	result, err := checkexec.Run(runCtx, tempDir, checkSpec)
+	execCtx := runCtx
+	if warmState != nil && len(warmState.relMountPaths) > 0 {
+		execCtx = checkexec.WithWarmCachePaths(execCtx, warmState.relMountPaths)
+	}
+	result, err := checkexec.Run(execCtx, tempDir, checkSpec)
 	if err != nil {
 		result = checkexec.Result{
 			Status:   "errored",
@@ -171,6 +180,9 @@ func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, repo RepoClient, spec
 		}
 	}
 	d.emitCheckRunTerminalWithFiles(spec.GetRunId(), &seq, result.Status, result.ExitCode, masker.Mask(OneLineSummary(result.Summary)), captured)
+	if result.Status == "passed" && warmState != nil {
+		d.flushRunnerWarmCacheWriteback(baseCtx, warmState, masker.Mask)
+	}
 }
 
 func captureCheckOutputs(workspaceRoot string, capturePaths []string) ([]*corev1.CapturedCheckFile, error) {

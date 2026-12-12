@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/contracts/cachecfg"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/server/storage"
@@ -100,8 +101,8 @@ func TestAdminGC_DryRunAndApplyEndToEnd(t *testing.T) {
 	deadID, _, deadKey := putBlob("expired orphan blob", oldTime)
 
 	prevOpener := openAdminGCBackend
-	openAdminGCBackend = func(context.Context) (storage.ObjectGCBackend, objectstore.Store, func() error, error) {
-		return mem, mem.Objects, nil, nil
+	openAdminGCBackend = func(context.Context) (adminGCResources, error) {
+		return adminGCResources{Backend: mem, Objects: mem.Objects, Caches: mem.Caches}, nil
 	}
 	t.Cleanup(func() { openAdminGCBackend = prevOpener })
 
@@ -149,5 +150,119 @@ func TestAdminGC_DryRunAndApplyEndToEnd(t *testing.T) {
 	}
 	if _, err := mem.Objects.Get(ctx, inflightKey, 0, 0); err != nil {
 		t.Fatalf("expected inflightKey preserved, err=%v", err)
+	}
+}
+
+func TestAdminGC_PreservesLiveWarmCacheAndSweepsExpired(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	now := time.Now().UTC()
+	oldTime := now.Add(-48 * time.Hour)
+
+	putBlob := func(data []byte, createdAt time.Time) (blobID, hash, key string) {
+		blobID = objectid.BlobID(data)
+		hash = objectid.RawContentHash(data)
+		key = objectstore.BlobKey(hash)
+		if err := mem.Objects.Put(ctx, key, bytes.NewReader(data)); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		if err := mem.Blobs.Upsert(ctx, blobID, hash, int64(len(data)), key); err != nil {
+			t.Fatalf("Upsert: %v", err)
+		}
+		mem.SetBlobCreatedAt(blobID, createdAt)
+		mem.SetObjectModTime(key, createdAt)
+		return blobID, hash, key
+	}
+
+	// Live warm cache snapshot (expires in the future): both manifest & referenced blob must survive GC.
+	_, liveArtifactHash, liveArtifactKey := putBlob([]byte("live rust artifact rlib"), oldTime)
+	liveManifestBytes, err := cachecfg.EncodeSnapshotManifest(cachecfg.SnapshotManifest{
+		Entries: []cachecfg.SnapshotManifestEntry{{
+			Path:        "debug/libapp.rlib",
+			Kind:        cachecfg.SnapshotEntryFile,
+			ContentHash: liveArtifactHash,
+			Mode:        0o644,
+			Size:        int64(len("live rust artifact rlib")),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("EncodeSnapshotManifest live: %v", err)
+	}
+	_, liveManifestHash, liveManifestKey := putBlob(liveManifestBytes, oldTime)
+	if _, err := mem.Caches.CommitCacheSnapshot(ctx, storage.CommitCacheSnapshotInput{
+		Account:          "acme",
+		SliceID:          "sl_1",
+		MountName:        "cargo-target",
+		Key:              "rust-linux-amd64-live",
+		Scope:            storage.CacheScopeMain,
+		RootTreeID:       liveManifestHash,
+		TotalBytes:       int64(len("live rust artifact rlib")),
+		FileCount:        1,
+		RetentionSeconds: 3600,
+		MaxSnapshots:     10,
+		Now:              now,
+	}); err != nil {
+		t.Fatalf("CommitCacheSnapshot live: %v", err)
+	}
+
+	// Expired warm cache snapshot (created 48h ago with 1h TTL): manifest & artifact must be swept.
+	_, expArtifactHash, expArtifactKey := putBlob([]byte("expired rust artifact rlib"), oldTime)
+	expManifestBytes, err := cachecfg.EncodeSnapshotManifest(cachecfg.SnapshotManifest{
+		Entries: []cachecfg.SnapshotManifestEntry{{
+			Path:        "debug/libold.rlib",
+			Kind:        cachecfg.SnapshotEntryFile,
+			ContentHash: expArtifactHash,
+			Mode:        0o644,
+			Size:        int64(len("expired rust artifact rlib")),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("EncodeSnapshotManifest expired: %v", err)
+	}
+	_, expManifestHash, expManifestKey := putBlob(expManifestBytes, oldTime)
+	if _, err := mem.Caches.CommitCacheSnapshot(ctx, storage.CommitCacheSnapshotInput{
+		Account:          "acme",
+		SliceID:          "sl_1",
+		MountName:        "cargo-target",
+		Key:              "rust-linux-amd64-expired",
+		Scope:            storage.CacheScopeMain,
+		RootTreeID:       expManifestHash,
+		TotalBytes:       int64(len("expired rust artifact rlib")),
+		FileCount:        1,
+		RetentionSeconds: 3600,
+		MaxSnapshots:     10,
+		Now:              oldTime,
+	}); err != nil {
+		t.Fatalf("CommitCacheSnapshot expired: %v", err)
+	}
+
+	prevOpener := openAdminGCBackend
+	openAdminGCBackend = func(context.Context) (adminGCResources, error) {
+		return adminGCResources{Backend: mem, Objects: mem.Objects, Caches: mem.Caches}, nil
+	}
+	t.Cleanup(func() { openAdminGCBackend = prevOpener })
+
+	var stdout, stderr bytes.Buffer
+	if code := runMain([]string{"gc", "--apply", "--grace", "1h", "--batch-size", "10", "--json"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("gc --apply failed: code=%d stderr=%s", code, stderr.String())
+	}
+	var stats storage.ObjectGCStats
+	if err := json.Unmarshal(stdout.Bytes(), &stats); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if stats.ReclaimedObjects != 2 {
+		t.Fatalf("reclaimed objects = %d, want 2 (expired manifest + expired artifact); stats=%+v", stats.ReclaimedObjects, stats)
+	}
+	if _, err := mem.Objects.Get(ctx, liveManifestKey, 0, 0); err != nil {
+		t.Fatalf("expected live cache manifest preserved: %v", err)
+	}
+	if _, err := mem.Objects.Get(ctx, liveArtifactKey, 0, 0); err != nil {
+		t.Fatalf("expected live cache artifact blob preserved: %v", err)
+	}
+	if _, err := mem.Objects.Get(ctx, expManifestKey, 0, 0); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("expected expired cache manifest swept, err=%v", err)
+	}
+	if _, err := mem.Objects.Get(ctx, expArtifactKey, 0, 0); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("expected expired cache artifact blob swept, err=%v", err)
 	}
 }

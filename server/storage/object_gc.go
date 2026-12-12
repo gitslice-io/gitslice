@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"sort"
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/contracts/cachecfg"
 	"gitslice.io/gitslice/core/objectstore"
 )
 
@@ -358,10 +360,15 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 		}
 		if errors.Is(err, ErrNotFound) {
 			// Extra root was not a commit or tree; treat as a direct blob ID /
-			// content hash / object key.
+			// content hash / object key, and if it is a warm build-cache
+			// SnapshotManifest blob, also mark every file blob it references.
 			mark.markBlobID(id)
 			mark.markContentHash(id)
 			mark.markObjectKey(id)
+			if err := markCacheSnapshotManifestBlobs(ctx, objects, id, mark); err != nil {
+				stats.DurationMs = time.Since(startedAt).Milliseconds()
+				return stats, fmt.Errorf("read warm cache manifest %s: %w", id, err)
+			}
 			continue
 		}
 		stats.DurationMs = time.Since(startedAt).Milliseconds()
@@ -734,4 +741,57 @@ func isSafeSweepableLooseBlobKey(key string) bool {
 
 func isObjectDeleteNotFound(err error) bool {
 	return errors.Is(err, ErrNotFound) || errors.Is(err, os.ErrNotExist)
+}
+
+// LiveCacheExtraRootsFunc returns an ObjectGCOptions.ExtraRoots callback backed
+// by CacheStore.ListLiveCacheRootTrees so online and admin GC preserve all
+// Merkle trees and SnapshotManifest blobs referenced by live warm build-cache
+// snapshots while allowing expired snapshots to be reclaimed.
+func LiveCacheExtraRootsFunc(caches CacheStore, nowFn func() time.Time) func(context.Context) ([]string, error) {
+	if caches == nil {
+		return nil
+	}
+	return func(ctx context.Context) ([]string, error) {
+		now := time.Now().UTC()
+		if nowFn != nil {
+			now = nowFn().UTC()
+		}
+		return caches.ListLiveCacheRootTrees(ctx, now)
+	}
+}
+
+func markCacheSnapshotManifestBlobs(ctx context.Context, objects objectstore.Store, rootID string, mark *objectGCMarkState) error {
+	if objects == nil {
+		return nil
+	}
+	key := objectstore.BlobKey(strings.TrimSpace(rootID))
+	if key == "" || !isSafeObjectKey(key) {
+		return nil
+	}
+	rc, err := objects.Get(ctx, key, 0, 0)
+	if err != nil {
+		if isObjectDeleteNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	defer rc.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(rc, cachecfg.MaxSnapshotManifestBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > cachecfg.MaxSnapshotManifestBytes || !cachecfg.LooksLikeSnapshotManifest(raw) {
+		return nil
+	}
+	manifest, err := cachecfg.DecodeSnapshotManifest(raw)
+	if err != nil {
+		return nil
+	}
+	for _, entry := range manifest.Entries {
+		if entry.Kind == cachecfg.SnapshotEntryFile && entry.ContentHash != "" {
+			mark.markContentHash(entry.ContentHash)
+		}
+	}
+	return nil
 }
