@@ -191,6 +191,8 @@ type Action struct {
 	Uses *UsesAction `json:"uses,omitempty"`
 	// Steps executes a sequential multi-step pipeline.
 	Steps []StepSpec `json:"steps,omitempty"`
+	// Agent runs a local BYOA coding/business agent on an opted-in runner.
+	Agent *AgentAction `json:"agent,omitempty"`
 }
 
 // UsesAction invokes a reusable automation template at Ref with static/interpolated inputs.
@@ -300,12 +302,13 @@ type rawAutomation struct {
 }
 
 type rawAction struct {
-	HTTP   *rawHTTP       `yaml:"http"`
-	Worker string         `yaml:"worker"`
-	Bash   *rawBashAction `yaml:"bash"`
-	Uses   string         `yaml:"uses"`
-	With   map[string]any `yaml:"with"`
-	Steps  []rawStep      `yaml:"steps"`
+	HTTP   *rawHTTP        `yaml:"http"`
+	Worker string          `yaml:"worker"`
+	Bash   *rawBashAction  `yaml:"bash"`
+	Uses   string          `yaml:"uses"`
+	With   map[string]any  `yaml:"with"`
+	Steps  []rawStep       `yaml:"steps"`
+	Agent  *rawAgentAction `yaml:"agent"`
 }
 
 type rawStep struct {
@@ -645,6 +648,7 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 		raw.Action.Bash != nil,
 		strings.TrimSpace(raw.Action.Uses) != "",
 		raw.Action.Steps != nil,
+		raw.Action.Agent != nil,
 	} {
 		if set {
 			kinds++
@@ -655,7 +659,7 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 	}
 	switch {
 	case kinds > 1:
-		return t, fmt.Errorf("action takes one of http, worker, bash, uses or steps")
+		return t, fmt.Errorf("action takes one of http, worker, bash, uses, steps or agent")
 	case raw.Action.HTTP != nil:
 		action, err := parseHTTP(*raw.Action.HTTP, t.Secrets)
 		if err != nil {
@@ -702,12 +706,21 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 			return t, err
 		}
 		t.Action = Action{Kind: ActionSteps, Steps: steps}
+	case raw.Action.Agent != nil:
+		if t.Egress != "" {
+			return t, fmt.Errorf("egress applies to bash actions only")
+		}
+		agentAction, err := parseAgentAction(*raw.Action.Agent)
+		if err != nil {
+			return t, err
+		}
+		t.Action = Action{Kind: ActionAgent, Agent: agentAction}
 	default:
-		return t, fmt.Errorf("action needs http, worker, bash, uses or steps")
+		return t, fmt.Errorf("action needs http, worker, bash, uses, steps or agent")
 	}
 	httpAllowsGroup := t.Action.Kind == ActionHTTP && t.Action.HTTP != nil && t.Action.HTTP.WaitForCallback
-	if t.ConcurrencyGroup != "" && t.Action.Kind != ActionWorker && t.Action.Kind != ActionBash && t.Action.Kind != ActionUses && t.Action.Kind != ActionSteps && !httpAllowsGroup {
-		return t, fmt.Errorf("concurrency_group applies to worker, bash, uses, steps, and wait_for_callback http actions")
+	if t.ConcurrencyGroup != "" && t.Action.Kind != ActionWorker && t.Action.Kind != ActionBash && t.Action.Kind != ActionUses && t.Action.Kind != ActionSteps && t.Action.Kind != ActionAgent && !httpAllowsGroup {
+		return t, fmt.Errorf("concurrency_group applies to worker, bash, uses, steps, agent, and wait_for_callback http actions")
 	}
 	required := false
 	if raw.Required != nil {
@@ -757,6 +770,23 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 			} else if t.Action.Bash.HasRunsOn() || t.Action.Bash.HasContainer() {
 				return t, fmt.Errorf("defaults.timeout (%s) exceeds bash max timeout (%s)", defaults.Timeout, maxTimeout)
 			}
+		}
+	} else if t.Action.Kind == ActionAgent {
+		t.Timeout = 20 * time.Minute
+		maxTimeout := MaxRunnerBashTimeout
+		if raw.Timeout != "" {
+			timeout, err := parseDuration(raw.Timeout)
+			if err != nil {
+				return t, fmt.Errorf("timeout: %v", err)
+			}
+			if timeout <= 0 || timeout > maxTimeout {
+				return t, fmt.Errorf("agent timeout must be between 1s and %s", maxTimeout)
+			}
+			t.Timeout = timeout
+			t.TimeoutExplicit = true
+		} else if defaults != nil && defaults.Timeout > 0 && defaults.Timeout <= maxTimeout {
+			t.Timeout = defaults.Timeout
+			t.TimeoutExplicit = true
 		}
 	} else {
 		t.Timeout = DefaultTimeout

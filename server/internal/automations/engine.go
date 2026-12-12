@@ -131,7 +131,7 @@ func (r *RunSpec) UnmarshalJSON(data []byte) error {
 // the dispatcher's watchdog ends it at its timeout, so its lease covers the
 // timeout; other runs report within RunLease.
 func LeaseFor(spec RunSpec) time.Duration {
-	if spec.Automation.Action.Kind == ActionBash && spec.Automation.Timeout > 0 {
+	if (spec.Automation.Action.Kind == ActionBash || spec.Automation.Action.Kind == ActionAgent) && spec.Automation.Timeout > 0 {
 		return spec.Automation.Timeout + RunLease
 	}
 	return RunLease
@@ -146,14 +146,17 @@ type CheckLauncher interface {
 
 // Engine turns events into automation runs and runs them (design/34_automations.md).
 type Engine struct {
-	stores    Stores
-	opts      Options
-	key       []byte
-	client    *http.Client
-	dispatch  *http.Client
-	launcher  CheckLauncher
-	templates TemplateLookup
-	emitEvent func(context.Context, storage.Event)
+	stores              Stores
+	opts                Options
+	key                 []byte
+	client              *http.Client
+	dispatch            *http.Client
+	launcher            CheckLauncher
+	templates           TemplateLookup
+	emitEvent           func(context.Context, storage.Event)
+	onRunnerJobQueued   func(context.Context, storage.AutomationRun)
+	onRunnerJobCanceled func(context.Context, storage.AutomationRun, string)
+	onRunFinalized      func(context.Context, storage.AutomationRun)
 
 	mu          sync.Mutex
 	hasFiles    bool
@@ -200,6 +203,19 @@ func (e *Engine) SetTemplateLookup(l TemplateLookup) {
 // SetEventEmitter configures how the engine records events such as cron schedule ticks.
 func (e *Engine) SetEventEmitter(fn func(context.Context, storage.Event)) {
 	e.emitEvent = fn
+}
+
+// SetRunnerNotifier attaches instant push callbacks for runner-targeted runs
+// (used by RunnerService to push RunnerJobReady and CancelAutomationRun over Connect).
+func (e *Engine) SetRunnerNotifier(onQueued func(context.Context, storage.AutomationRun), onCanceled func(context.Context, storage.AutomationRun, string)) {
+	e.onRunnerJobQueued = onQueued
+	e.onRunnerJobCanceled = onCanceled
+}
+
+// SetOnRunFinalized registers a cleanup callback invoked whenever any run
+// reaches a terminal status (used to immediately revoke ephemeral agent API keys).
+func (e *Engine) SetOnRunFinalized(fn func(context.Context, storage.AutomationRun)) {
+	e.onRunFinalized = fn
 }
 
 // SetOnRunChanged wraps the engine's AutomationStore so every run creation,
@@ -655,6 +671,9 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 		}
 		for _, cr := range created {
 			e.EnsureProjectedChecks(ctx, cr)
+			if e.onRunnerJobQueued != nil && cr.RunsOn != "" && cr.Status == storage.AutomationRunQueued {
+				e.onRunnerJobQueued(ctx, cr)
+			}
 		}
 		if len(collapseIdx) > 0 && len(created) > 0 {
 			collapseByKey := make(map[string]struct{}, len(collapseIdx))
@@ -732,6 +751,9 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 	if strings.HasPrefix(actor, ActorPrefix) {
 		sender["kind"] = "automation"
 	}
+	if actor != "" {
+		sender["subject_id"] = actor
+	}
 	sender["depth"] = depth
 	payload["sender"] = sender
 	if inputs != nil {
@@ -768,8 +790,22 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 		maxAttempts = 1
 	}
 	runsOn := ""
-	if m.Automation.Action.Kind == ActionBash {
+	runStatus := storage.AutomationRunQueued
+	runErr := ""
+	switch m.Automation.Action.Kind {
+	case ActionBash:
 		runsOn = m.Automation.Action.Bash.RunsOnKey()
+	case ActionAgent:
+		if m.Automation.Action.Agent != nil {
+			runsOn = m.Automation.Action.Agent.RunsOnKey()
+			if !m.Automation.Action.Agent.AllowUntrustedEvent &&
+				kind != EventManual && kind != EventSchedule && kind != EventInboundWebhook &&
+				!strings.HasPrefix(actor, ActorPrefix) && !strings.HasPrefix(actor, legacyActorPrefix) &&
+				info.actorRole != "owner" && info.actorRole != "admin" && info.actorRole != "writer" {
+				runStatus = storage.AutomationRunCanceled
+				runErr = "untrusted trigger requires writer or admin approval (rerun as writer/admin to execute)"
+			}
+		}
 	}
 	concurrencyGroup := renderConcurrencyGroup(m.Automation.ConcurrencyGroup, payload)
 	return storage.AutomationRun{
@@ -780,7 +816,7 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 		TemplateID: templateID, TemplateCommitID: templateCommitID,
 		ConcurrencyGroup: concurrencyGroup,
 		RunsOn:           runsOn,
-		Spec:             spec, Payload: body, Status: storage.AutomationRunQueued, MaxAttempts: maxAttempts,
+		Spec:             spec, Payload: body, Status: runStatus, Error: runErr, MaxAttempts: maxAttempts,
 	}, nil
 }
 
@@ -858,12 +894,13 @@ func (e *Engine) Cancel(ctx context.Context, run storage.AutomationRun, reason s
 	if updated.Action == ActionBash && updated.RunsOn == "" && e.DispatchConfigured() {
 		go e.postCancel(updated.ID)
 	}
+	if updated.RunsOn != "" && e.onRunnerJobCanceled != nil {
+		e.onRunnerJobCanceled(ctx, *updated, reason)
+	}
 	if updated.Action == ActionSteps {
 		e.cancelPipelineChildren(ctx, updated.ID, reason)
 	}
-	if updated.ParentRunID != "" {
-		e.OnRunFinished(ctx, *updated)
-	}
+	e.OnRunFinished(ctx, *updated)
 	return updated, nil
 }
 

@@ -556,6 +556,23 @@ func automationDefinitionProto(m automations.Match) *corev1.AutomationDefinition
 			Checkout: b.Checkout, Include: b.Include, WorkingDir: b.WorkingDir, Env: b.Env,
 		}
 	}
+	if t.Action.Agent != nil {
+		ag := t.Action.Agent
+		out.Agent = &corev1.AutomationAgentAction{
+			RunsOn:                append([]string(nil), ag.RunsOn...),
+			Harness:               ag.Harness,
+			Model:                 ag.Model,
+			Slice:                 ag.Slice,
+			Role:                  ag.Role,
+			WritePaths:            append([]string(nil), ag.WritePaths...),
+			MaxChangesets:         ag.MaxChangesets,
+			MaxTurns:              ag.MaxTurns,
+			Prompt:                ag.Prompt,
+			PromptFile:            ag.PromptFile,
+			AllowUntrustedTrigger: ag.AllowUntrustedEvent,
+			Env:                   ag.Env,
+		}
+	}
 	if t.Action.Uses != nil {
 		out.Uses = &corev1.AutomationUsesAction{
 			Ref:  t.Action.Uses.Ref,

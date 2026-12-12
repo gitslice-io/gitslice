@@ -36,6 +36,7 @@ type runnerClaimCache struct {
 type runnerClaimJob struct {
 	RunID              string                    `json:"run_id"`
 	RunToken           string                    `json:"run_token"`
+	Action             string                    `json:"action,omitempty"`
 	Account            string                    `json:"account"`
 	AutomationID       string                    `json:"automation_id"`
 	Folder             string                    `json:"folder"`
@@ -59,6 +60,7 @@ type runnerClaimJob struct {
 	Memory             string                    `json:"memory,omitempty"`
 	CPUs               string                    `json:"cpus,omitempty"`
 	AllowNetwork       bool                      `json:"allow_network,omitempty"`
+	Agent              *runnerClaimAgent         `json:"agent,omitempty"`
 }
 
 func (j *runnerClaimJob) hasContainer() bool {
@@ -69,6 +71,9 @@ func newPollCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Co
 	var account string
 	var daemonID string
 	var labels []string
+	var agentHarnesses []string
+	var agentCmd string
+	var agentSandbox string
 	var pollInterval time.Duration
 	var once bool
 	var serverURL string
@@ -78,19 +83,34 @@ func newPollCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Co
 	cmd := &cobra.Command{
 		Use:    "poll",
 		Hidden: true,
-		Short:  "Run a lightweight HTTP poller for action.bash runs_on jobs (prefer gs runner start --account)",
-		Long: `Poll Gitslice over outbound HTTPS for queued action.bash runs_on jobs
+		Short:  "Run a lightweight HTTP poller for action.bash and action.agent runs_on jobs (prefer gs runner start --account)",
+		Long: `Poll Gitslice over outbound HTTPS for queued action.bash and action.agent runs_on jobs
 matching this runner's identity (agent ID, daemon ID, @account/group
 memberships, username, or optional --label). For normal runners, prefer the
-unified command: gs runner start --account <account> [--label <label>].`,
-		Args: clibase.NoArgs("gs runner poll --account <account> [--daemon-id <id>] [--label <label>]... [--poll-interval 5s] [--once] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
+unified command: gs runner start --account <account> [--label <label>] [--agent-harness ...].`,
+		Args: clibase.NoArgs("gs runner poll --account <account> [--daemon-id <id>] [--label <label>]... [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--poll-interval 5s] [--once] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runPoll(cmd.Context(), app, deps, *opts, account, daemonID, labels, pollInterval, once, serverURL, noAutoUpgrade, autoUpgradeInterval, cmd.Flags().Changed("auto-upgrade-interval"))
+			parsedHarnesses, err := runnerd.ParseAgentHarnesses(agentHarnesses, strings.TrimSpace(agentCmd) != "")
+			if err != nil {
+				return clibase.UserError("invalid_args", err.Error(), "Use --agent-harness auto, claude, codex, opencode, agy, or custom (with --agent-cmd).")
+			}
+			sandbox, err := runnerd.ValidateAgentSandbox(agentSandbox)
+			if err != nil {
+				return clibase.UserError("invalid_args", err.Error(), "Use --agent-sandbox host or container.")
+			}
+			return runPoll(cmd.Context(), app, deps, *opts, account, daemonID, labels, pollInterval, once, serverURL, noAutoUpgrade, autoUpgradeInterval, cmd.Flags().Changed("auto-upgrade-interval"), pollAgentOptions{
+				Harnesses: parsedHarnesses,
+				CustomCmd: agentCmd,
+				Sandbox:   sandbox,
+			})
 		},
 	}
 	cmd.Flags().StringVar(&account, "account", "", "account slug to claim runs_on jobs for")
 	cmd.Flags().StringVar(&daemonID, "daemon-id", "", "optional runner daemon ID to claim jobs targeted at that runner")
-	cmd.Flags().StringArrayVar(&labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
+	cmd.Flags().StringArrayVar(&labels, "label", nil, "optional runner label(s) matching runs_on (admin-authorized)")
+	cmd.Flags().StringArrayVar(&agentHarnesses, "agent-harness", nil, "opt in to local action.agent jobs for one or more harnesses (auto, claude, codex, opencode, agy, custom)")
+	cmd.Flags().StringVar(&agentCmd, "agent-cmd", "", "custom headless agent shell command for --agent-harness custom")
+	cmd.Flags().StringVar(&agentSandbox, "agent-sandbox", runnerd.AgentSandboxHost, "sandbox mode for action.agent runs: host (default) or container")
 	cmd.Flags().DurationVar(&pollInterval, "poll-interval", 5*time.Second, "poll interval when no job is queued")
 	cmd.Flags().BoolVar(&once, "once", false, "claim and run at most one job, then exit")
 	cmd.Flags().StringVar(&serverURL, "server-url", "", "override HTTP(S) base URL (defaults to signed-in server)")
@@ -99,7 +119,7 @@ unified command: gs runner start --account <account> [--label <label>].`,
 	return cmd
 }
 
-func runPoll(ctx context.Context, app clibase.App, deps Deps, opts clibase.Options, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string, noAutoUpgrade bool, autoUpgradeInterval time.Duration, autoUpgradeIntervalSet bool) error {
+func runPoll(ctx context.Context, app clibase.App, deps Deps, opts clibase.Options, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string, noAutoUpgrade bool, autoUpgradeInterval time.Duration, autoUpgradeIntervalSet bool, agentOpts ...pollAgentOptions) error {
 	account = strings.TrimSpace(account)
 	daemonID = strings.TrimSpace(daemonID)
 	if account == "" {
@@ -129,12 +149,18 @@ func runPoll(ctx context.Context, app clibase.App, deps Deps, opts clibase.Optio
 		}
 		upgrader = runnerd.NewAutoUpgrader(upgradeCfg)
 	}
+	var aOpts pollAgentOptions
+	if len(agentOpts) > 0 {
+		aOpts = agentOpts[0]
+	}
+	aOpts.ServerAddr = cfg.ServerAddr
+	aOpts.Insecure = opts.Insecure || deps.Insecure
 	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return runPollLoop(runCtx, app, deps, opts, cfg, account, daemonID, labels, pollInterval, once, serverURL, upgrader, nil)
+	return runPollLoop(runCtx, app, deps, opts, cfg, account, daemonID, labels, pollInterval, once, serverURL, upgrader, nil, aOpts)
 }
 
-func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibase.Options, cfg workspace.UserConfig, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string, upgrader *runnerd.AutoUpgrader, onJobDone func()) error {
+func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibase.Options, cfg workspace.UserConfig, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string, upgrader *runnerd.AutoUpgrader, onJobDone func(), agentOpts ...pollAgentOptions) error {
 	if pollInterval < 250*time.Millisecond {
 		pollInterval = 250 * time.Millisecond
 	}
@@ -142,14 +168,26 @@ func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibas
 	if baseURL == "" {
 		baseURL = ServerHTTPBaseURL(cfg.ServerAddr, opts.Insecure || deps.Insecure)
 	}
+	var aOpts pollAgentOptions
+	if len(agentOpts) > 0 {
+		aOpts = agentOpts[0]
+	}
+	if aOpts.ServerAddr == "" {
+		aOpts.ServerAddr = cfg.ServerAddr
+	}
+	aOpts.Insecure = opts.Insecure || deps.Insecure
 
 	client := &http.Client{Timeout: 60 * time.Second}
 	if !opts.Quiet {
-		fmt.Fprintf(app.Stderr(), "runner listening for %s against %s\n", account, baseURL)
+		if len(aOpts.Harnesses) > 0 {
+			fmt.Fprintf(app.Stderr(), "runner listening for %s against %s (agent harnesses: %s, sandbox: %s)\n", account, baseURL, strings.Join(aOpts.Harnesses, ","), clibase.FirstNonEmpty(aOpts.Sandbox, runnerd.AgentSandboxHost))
+		} else {
+			fmt.Fprintf(app.Stderr(), "runner listening for %s against %s\n", account, baseURL)
+		}
 	}
 
 	for {
-		job, err := claimRunnerJob(runCtx, client, baseURL, app.Version(), cfg.Token, account, daemonID, labels)
+		job, err := claimRunnerJob(runCtx, client, baseURL, app.Version(), cfg.Token, account, daemonID, labels, aOpts.Harnesses, aOpts.Sandbox)
 		if err != nil {
 			if runCtx.Err() != nil {
 				return nil
@@ -164,7 +202,13 @@ func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibas
 			if !opts.Quiet {
 				fmt.Fprintf(app.Stderr(), "running %s (%s)\n", job.AutomationID, job.RunID)
 			}
-			if execErr := executeRunnerJob(runCtx, client, baseURL, job); execErr != nil && !opts.Quiet {
+			var execErr error
+			if job.Action == automationspec.ActionAgent || job.Agent != nil {
+				execErr = executeAgentRunnerJob(runCtx, client, baseURL, job, aOpts)
+			} else {
+				execErr = executeRunnerJob(runCtx, client, baseURL, job)
+			}
+			if execErr != nil && !opts.Quiet {
 				fmt.Fprintf(app.Stderr(), "run %s error: %v\n", job.RunID, execErr)
 			}
 			if onJobDone != nil {
@@ -183,10 +227,14 @@ func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibas
 			}
 		}
 
+		timer := time.NewTimer(pollInterval)
 		select {
 		case <-runCtx.Done():
+			timer.Stop()
 			return nil
-		case <-time.After(pollInterval):
+		case <-aOpts.WakeCh:
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
 }
@@ -212,7 +260,7 @@ func ServerHTTPBaseURL(serverAddr string, allowInsecure bool) string {
 	return "https://" + addr
 }
 
-func claimRunnerJob(ctx context.Context, client *http.Client, baseURL, version, token, account, daemonID string, labels []string) (*runnerClaimJob, error) {
+func claimRunnerJob(ctx context.Context, client *http.Client, baseURL, version, token, account, daemonID string, labels []string, agentHarnesses []string, agentSandbox string) (*runnerClaimJob, error) {
 	payload := map[string]any{
 		"account": account,
 		"version": version,
@@ -223,7 +271,15 @@ func claimRunnerJob(ctx context.Context, client *http.Client, baseURL, version, 
 	if len(labels) > 0 {
 		payload["labels"] = labels
 	}
+	if len(agentHarnesses) > 0 {
+		payload["agent_harnesses"] = agentHarnesses
+	}
+	if strings.TrimSpace(agentSandbox) != "" {
+		payload["agent_sandbox"] = agentSandbox
+	}
 	if meta := metadataToOutput(runnerd.CollectRunnerMetadata(labels, runnerd.DetectContainerRuntimes(), !checkexec.RequireContainerChecks(), 1)); meta != nil {
+		meta.AgentHarnesses = append([]string(nil), agentHarnesses...)
+		meta.AgentSandbox = agentSandbox
 		payload["metadata"] = meta
 	}
 	body, _ := json.Marshal(payload)

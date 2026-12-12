@@ -19,6 +19,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/transfer"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
 // StartOptions configures `gs runner start`.
@@ -26,6 +27,9 @@ type StartOptions struct {
 	Name                   string
 	Account                string
 	Labels                 []string
+	AgentHarnesses         []string
+	AgentCmd               string
+	AgentSandbox           string
 	PollInterval           time.Duration
 	PollIntervalSet        bool
 	Concurrency            int
@@ -46,7 +50,7 @@ func newStartCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.C
 	startCmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start a local CI & automation runner daemon (or --events-only push listener)",
-		Args:  clibase.NoArgs("gs runner start [--name NAME] [--events-only] [--once] [--account ACCOUNT] [--label LABEL]... [--container-runtime auto|docker|podman] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--events-socket PATH|none] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
+		Args:  clibase.NoArgs("gs runner start [--name NAME] [--events-only] [--once] [--account ACCOUNT] [--label LABEL]... [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--container-runtime auto|docker|podman] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--events-socket PATH|none] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start.DetachSet = cmd.Flags().Changed("detach-after")
 			start.PollIntervalSet = cmd.Flags().Changed("poll-interval")
@@ -57,9 +61,12 @@ func newStartCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.C
 	startCmd.Flags().StringVar(&start.Name, "name", start.Name, "name the runner registers with; starting again with the same name finds the same runner, with the slices that use it and the name gs runner rename gave it")
 	startCmd.Flags().BoolVar(&start.EventsOnly, "events-only", false, "listen for push events over a persistent connection without executing CI checks (no Docker/Podman required; recommended default for coding agents)")
 	startCmd.Flags().BoolVar(&start.Once, "once", false, "run a single CI check batch or runs_on job and exit (ephemeral mode for disposable VMs or autoscaled containers)")
-	startCmd.Flags().StringVar(&start.Account, "account", "", "also poll action.bash runs_on jobs for this account in the same runner process (env GITSLICE_RUNNER_ACCOUNT)")
-	startCmd.Flags().StringArrayVar(&start.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
-	startCmd.Flags().DurationVar(&start.PollInterval, "poll-interval", 5*time.Second, "poll interval for action.bash runs_on jobs when --account is set")
+	startCmd.Flags().StringVar(&start.Account, "account", "", "also poll action.bash and action.agent runs_on jobs for this account in the same runner process (env GITSLICE_RUNNER_ACCOUNT)")
+	startCmd.Flags().StringArrayVar(&start.Labels, "label", nil, "optional runner label(s) matching runs_on (admin-authorized)")
+	startCmd.Flags().StringArrayVar(&start.AgentHarnesses, "agent-harness", nil, "opt in to executing local action.agent jobs for one or more harnesses (auto, claude, codex, opencode, agy, custom; env GITSLICE_AGENT_HARNESS)")
+	startCmd.Flags().StringVar(&start.AgentCmd, "agent-cmd", "", "custom headless agent command template when using --agent-harness custom (env GITSLICE_AGENT_CMD)")
+	startCmd.Flags().StringVar(&start.AgentSandbox, "agent-sandbox", runnerd.AgentSandboxHost, "execution mode for action.agent runs: host (default) or container (env GITSLICE_AGENT_SANDBOX)")
+	startCmd.Flags().DurationVar(&start.PollInterval, "poll-interval", 5*time.Second, "poll interval for runs_on jobs when --account is set")
 	startCmd.Flags().IntVar(&start.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM; env GITSLICE_CHECK_CONCURRENCY)")
 	startCmd.Flags().StringVar(&start.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, or podman (env GITSLICE_CONTAINER_RUNTIME)")
 	startCmd.Flags().DurationVar(&start.IdleTimeout, "idle-timeout", start.IdleTimeout, "disconnect and exit after this much inactivity (0 = never)")
@@ -77,6 +84,28 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	}
 	if in.EventsOnly && strings.TrimSpace(in.Account) != "" {
 		return clibase.UserError("invalid_args", "--events-only cannot be combined with --account", "Omit --events-only if you want this runner to execute CI checks and runs_on jobs.")
+	}
+	agentCmd := strings.TrimSpace(in.AgentCmd)
+	if agentCmd == "" {
+		agentCmd = strings.TrimSpace(os.Getenv("GITSLICE_AGENT_CMD"))
+	}
+	rawHarnesses := append([]string(nil), in.AgentHarnesses...)
+	if len(rawHarnesses) == 0 {
+		if envH := strings.TrimSpace(os.Getenv("GITSLICE_AGENT_HARNESS")); envH != "" {
+			rawHarnesses = append(rawHarnesses, envH)
+		}
+	}
+	enabledHarnesses, err := runnerd.ParseAgentHarnesses(rawHarnesses, agentCmd != "")
+	if err != nil {
+		return clibase.UserError("invalid_args", err.Error(), "Use --agent-harness auto, claude, codex, opencode, agy, or custom (with --agent-cmd).")
+	}
+	rawSandbox := strings.TrimSpace(in.AgentSandbox)
+	if rawSandbox == "" {
+		rawSandbox = strings.TrimSpace(os.Getenv("GITSLICE_AGENT_SANDBOX"))
+	}
+	agentSandbox, err := runnerd.ValidateAgentSandbox(rawSandbox)
+	if err != nil {
+		return clibase.UserError("invalid_args", err.Error(), "Use --agent-sandbox host or container.")
 	}
 	if strings.TrimSpace(in.ContainerRuntime) != "" {
 		pref, err := checkexec.ValidateRuntimePreference(in.ContainerRuntime)
@@ -185,6 +214,8 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 		}
 	}
 
+	wakeCh := make(chan struct{}, 1)
+	activeRuns := newActiveRunTracker()
 	host := buildHostCallbacks(app, deps, cfg, opts)
 	var runnerOnce sync.Once
 	var runnerWG sync.WaitGroup
@@ -204,7 +235,15 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 							cancelRun()
 						}
 					}
-					_ = runPollLoop(pollCtx, app, deps, opts, cfg, runnerAccount, daemonID, runnerLabels, in.PollInterval, false, "", nil, onJobDone)
+					_ = runPollLoop(pollCtx, app, deps, opts, cfg, runnerAccount, daemonID, runnerLabels, in.PollInterval, false, "", nil, onJobDone, pollAgentOptions{
+						Harnesses:  enabledHarnesses,
+						CustomCmd:  agentCmd,
+						Sandbox:    agentSandbox,
+						ServerAddr: cfg.ServerAddr,
+						Insecure:   opts.Insecure || deps.Insecure,
+						WakeCh:     wakeCh,
+						ActiveRuns: activeRuns,
+					})
 				}()
 			})
 			if origReportOnline != nil {
@@ -221,6 +260,26 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	daemon.EventsOnly = in.EventsOnly
 	daemon.Once = in.Once
 	daemon.Labels = runnerLabels
+	daemon.AgentHarnesses = enabledHarnesses
+	if len(enabledHarnesses) > 0 {
+		daemon.AgentSandbox = agentSandbox
+	}
+	if runnerAccount != "" {
+		daemon.OnRunnerJobReady = func(notice *corev1.RunnerJobReady) {
+			if notice != nil && !strings.EqualFold(notice.GetAccount(), runnerAccount) {
+				return
+			}
+			select {
+			case wakeCh <- struct{}{}:
+			default:
+			}
+		}
+		daemon.OnCancelAutomationRun = func(notice *corev1.CancelAutomationRun) {
+			if notice != nil && notice.GetRunId() != "" {
+				activeRuns.Cancel(notice.GetRunId())
+			}
+		}
+	}
 	if !in.EventsOnly {
 		concurrency := in.Concurrency
 		if in.Once && concurrency == 0 {

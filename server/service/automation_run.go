@@ -367,6 +367,7 @@ func (s *AutomationRunService) FinishRun(ctx context.Context, req *corev1.Finish
 			}
 			s.Engine.CloseChecks(call.ctx, *updated, "errored", truncate(reason, 500))
 		}
+		RevokeAutomationRunEphemeralKey(ctx, s.Auth, *updated)
 		s.Engine.OnRunFinished(ctx, *updated)
 	}
 	return automationRunProto(*updated), nil

@@ -142,6 +142,27 @@ message AutomationDefinition {
   repeated AutomationStepDefinition steps = 24;
   // Explicit template secret slot -> caller secret name mapping (when remapped).
   map<string, string> secret_bindings = 25;
+  // Set when action == "agent": local BYOA agent execution on a opted-in runner.
+  AutomationAgentAction agent = 26;
+}
+
+// AutomationAgentAction defines a local coding/business agent executed by an
+// opted-in self-hosted runner (gs runner start --agent-harness ...).
+message AutomationAgentAction {
+  repeated string runs_on = 1;
+  // "auto" (default), "claude", "codex", "opencode", "agy", or "custom".
+  string harness = 2;
+  string model = 3;
+  string slice = 4;
+  // Ephemeral token max role: "reader", "contributor" (default), or "writer".
+  string role = 5;
+  repeated string write_paths = 6;
+  int32 max_changesets = 7;
+  int32 max_turns = 8;
+  string prompt = 9;
+  string prompt_file = 10;
+  bool allow_untrusted_trigger = 11;
+  map<string, string> env = 12;
 }
 
 // AutomationUsesAction invokes a reusable (on: [call]) automation template.

@@ -178,3 +178,23 @@ func (h *Hub) OnlineDaemonIDs() []string {
 	}
 	return ids
 }
+
+// Broadcast sends msg non-blockingly to every connected runner daemon process.
+func (h *Hub) Broadcast(msg *corev1.ServerMessage) int {
+	if h == nil || msg == nil {
+		return 0
+	}
+	h.mu.Lock()
+	var targets []*DaemonConn
+	for _, conns := range h.daemons {
+		targets = append(targets, conns...)
+	}
+	h.mu.Unlock()
+	sent := 0
+	for _, c := range targets {
+		if c.TrySend(msg) {
+			sent++
+		}
+	}
+	return sent
+}

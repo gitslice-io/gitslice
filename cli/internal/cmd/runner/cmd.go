@@ -139,6 +139,8 @@ type MetadataOutput struct {
 	Labels            []string `json:"labels,omitempty"`
 	Hostname          string   `json:"hostname,omitempty"`
 	UptimeSeconds     int64    `json:"uptime_seconds,omitempty"`
+	AgentHarnesses    []string `json:"agent_harnesses,omitempty"`
+	AgentSandbox      string   `json:"agent_sandbox,omitempty"`
 }
 
 // StatsSummaryOutput is the structured JSON summary of runner check statistics.
@@ -208,6 +210,8 @@ func metadataToOutput(m *corev1.RunnerMetadata) *MetadataOutput {
 		Labels:            append([]string(nil), m.GetLabels()...),
 		Hostname:          m.GetHostname(),
 		UptimeSeconds:     m.GetUptimeSeconds(),
+		AgentHarnesses:    append([]string(nil), m.GetAgentHarnesses()...),
+		AgentSandbox:      m.GetAgentSandbox(),
 	}
 }
 

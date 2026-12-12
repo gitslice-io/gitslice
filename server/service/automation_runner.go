@@ -31,16 +31,20 @@ type runnerClaimMetadata struct {
 	Labels            []string `json:"labels,omitempty"`
 	Hostname          string   `json:"hostname,omitempty"`
 	UptimeSeconds     int64    `json:"uptime_seconds,omitempty"`
+	AgentHarnesses    []string `json:"agent_harnesses,omitempty"`
+	AgentSandbox      string   `json:"agent_sandbox,omitempty"`
 }
 
 type runnerClaimRequest struct {
-	Account  string               `json:"account"`
-	DaemonID string               `json:"daemon_id,omitempty"`
-	Name     string               `json:"name,omitempty"`
-	Version  string               `json:"version,omitempty"`
-	Label    string               `json:"label,omitempty"`
-	Labels   []string             `json:"labels,omitempty"`
-	Metadata *runnerClaimMetadata `json:"metadata,omitempty"`
+	Account        string               `json:"account"`
+	DaemonID       string               `json:"daemon_id,omitempty"`
+	Name           string               `json:"name,omitempty"`
+	Version        string               `json:"version,omitempty"`
+	Label          string               `json:"label,omitempty"`
+	Labels         []string             `json:"labels,omitempty"`
+	AgentHarnesses []string             `json:"agent_harnesses,omitempty"`
+	AgentSandbox   string               `json:"agent_sandbox,omitempty"`
+	Metadata       *runnerClaimMetadata `json:"metadata,omitempty"`
 }
 
 // RunnerJob is the payload returned to an automation agent when it claims a
@@ -48,6 +52,7 @@ type runnerClaimRequest struct {
 type RunnerJob struct {
 	RunID              string                    `json:"run_id"`
 	RunToken           string                    `json:"run_token"`
+	Action             string                    `json:"action,omitempty"`
 	Account            string                    `json:"account"`
 	AutomationID       string                    `json:"automation_id"`
 	Folder             string                    `json:"folder"`
@@ -56,9 +61,9 @@ type RunnerJob struct {
 	DefinitionCommitID string                    `json:"definition_commit_id,omitempty"`
 	TargetRef          string                    `json:"target_ref,omitempty"`
 	EventJSON          string                    `json:"event_json"`
-	Script             string                    `json:"script"`
-	Checkout           string                    `json:"checkout"`
-	WorkingDir         string                    `json:"working_dir"`
+	Script             string                    `json:"script,omitempty"`
+	Checkout           string                    `json:"checkout,omitempty"`
+	WorkingDir         string                    `json:"working_dir,omitempty"`
 	Env                map[string]string         `json:"env,omitempty"`
 	Secrets            map[string]string         `json:"secrets,omitempty"`
 	Inputs             map[string]string         `json:"inputs,omitempty"`
@@ -71,6 +76,7 @@ type RunnerJob struct {
 	Memory             string                    `json:"memory,omitempty"`
 	CPUs               string                    `json:"cpus,omitempty"`
 	AllowNetwork       bool                      `json:"allow_network,omitempty"`
+	Agent              *RunnerAgentSpec          `json:"agent,omitempty"`
 }
 
 type runnerCallerIdentity struct {
@@ -286,16 +292,32 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	advertisedHarnesses := append([]string(nil), req.AgentHarnesses...)
+	if len(advertisedHarnesses) == 0 && req.Metadata != nil {
+		advertisedHarnesses = append(advertisedHarnesses, req.Metadata.AgentHarnesses...)
+	}
+
 	matchedAny := false
 	for _, cand := range candidates {
 		var spec automations.RunSpec
 		if err := json.Unmarshal(cand.Spec, &spec); err != nil {
 			continue
 		}
-		if spec.Automation.Action.Kind != automations.ActionBash || !spec.Automation.Action.Bash.HasRunsOn() {
+		isBash := spec.Automation.Action.Kind == automations.ActionBash && spec.Automation.Action.Bash.HasRunsOn()
+		isAgent := spec.Automation.Action.Kind == automations.ActionAgent && spec.Automation.Action.Agent.HasRunsOn()
+		if !isBash && !isAgent {
 			continue
 		}
-		if !s.matchesRunsOn(r.Context(), caller, cand.Account, spec.Automation.Action.Bash.RunsOn) {
+		var targets []string
+		if isBash {
+			targets = spec.Automation.Action.Bash.RunsOn
+		} else {
+			if !callerMatchesAgentHarness(spec.Automation.Action.Agent.Harness, advertisedHarnesses) {
+				continue
+			}
+			targets = spec.Automation.Action.Agent.RunsOn
+		}
+		if !s.matchesRunsOn(r.Context(), caller, cand.Account, targets) {
 			continue
 		}
 		matchedAny = true
@@ -313,6 +335,24 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 		}
 		if err != nil {
 			writeArchiveError(w, grpcError(err))
+			return
+		}
+		if isAgent {
+			job, err := s.prepareAgentRunnerJob(r.Context(), claimed, spec, caller, subjectID)
+			if err != nil {
+				reason := err.Error()
+				if updated, uerr := s.Automations.UpdateAutomationRun(r.Context(), claimed.ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{
+					Status: storage.AutomationRunErrored,
+					Error:  reason,
+				}); uerr == nil {
+					s.Engine.OnRunFinished(r.Context(), *updated)
+				}
+				writeArchiveError(w, grpcError(err))
+				return
+			}
+			s.recordStandaloneRunnerPresence(r.Context(), subjectID, caller, account, req)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(job)
 			return
 		}
 		resp, err := s.startResponse(r.Context(), claimed)
@@ -337,6 +377,7 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 		job := RunnerJob{
 			RunID:              claimed.ID,
 			RunToken:           resp.GetRunToken(),
+			Action:             automations.ActionBash,
 			Account:            claimed.Account,
 			AutomationID:       claimed.AutomationID,
 			Folder:             claimed.Folder,
@@ -394,6 +435,8 @@ func (m *runnerClaimMetadata) toProto(extraLabel string, extraLabels []string) *
 			Labels:            append([]string(nil), m.Labels...),
 			Hostname:          m.Hostname,
 			UptimeSeconds:     m.UptimeSeconds,
+			AgentHarnesses:    append([]string(nil), m.AgentHarnesses...),
+			AgentSandbox:      m.AgentSandbox,
 		}
 	}
 	if strings.TrimSpace(extraLabel) != "" {

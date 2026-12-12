@@ -228,7 +228,7 @@ func filterMatches(f *EventFilter, ev Event) bool {
 		roleNorm := strings.ToLower(strings.TrimSpace(ev.ActorRole))
 		matched := false
 		for _, want := range f.ActorRoles {
-			if roleNorm == want {
+			if roleNorm == want || (roleNorm == "owner" && want == "admin") {
 				matched = true
 				break
 			}

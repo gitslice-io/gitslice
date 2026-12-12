@@ -53,7 +53,13 @@ func (e *Engine) runPipeline(ctx context.Context, queued storage.AutomationRun) 
 // finalizing the pipeline. Safe to call on non-child runs (no-op) and safe to
 // call multiple times (idempotent).
 func (e *Engine) OnRunFinished(ctx context.Context, finished storage.AutomationRun) {
-	if finished.ParentRunID == "" || !storage.AutomationRunFinal(finished.Status) {
+	if !storage.AutomationRunFinal(finished.Status) {
+		return
+	}
+	if e.onRunFinalized != nil {
+		e.onRunFinalized(ctx, finished)
+	}
+	if finished.ParentRunID == "" {
 		return
 	}
 	parent, err := e.stores.Automations.GetAutomationRun(ctx, finished.ParentRunID)

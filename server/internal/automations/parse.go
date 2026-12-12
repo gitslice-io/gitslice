@@ -82,6 +82,7 @@ const (
 	ActionBash   = automationspec.ActionBash
 	ActionUses   = automationspec.ActionUses
 	ActionSteps  = automationspec.ActionSteps
+	ActionAgent  = automationspec.ActionAgent
 )
 
 // Folder-level Dockerfile and local CI policy constants.
@@ -166,19 +167,21 @@ const (
 
 // Bash limits.
 const (
-	DefaultBashTimeout   = automationspec.DefaultBashTimeout
-	MaxBashTimeout       = automationspec.MaxBashTimeout
-	MaxRunnerBashTimeout = automationspec.MaxRunnerBashTimeout
-	MaxInputs            = automationspec.MaxInputs
-	MaxInputValueBytes   = automationspec.MaxInputValueBytes
-	MaxConfirmBytes      = automationspec.MaxConfirmBytes
-	MaxDescriptionLen    = automationspec.MaxDescriptionLen
-	MaxBashRunBytes      = automationspec.MaxBashRunBytes
-	MaxBashCaches        = automationspec.MaxBashCaches
-	MaxBashCachePaths    = automationspec.MaxBashCachePaths
-	MaxBashCacheKeyLen   = automationspec.MaxBashCacheKeyLen
-	MaxBashRestoreKeys   = automationspec.MaxBashRestoreKeys
-	MaxRunsOnTargets     = automationspec.MaxRunsOnTargets
+	DefaultBashTimeout        = automationspec.DefaultBashTimeout
+	MaxBashTimeout            = automationspec.MaxBashTimeout
+	MaxRunnerBashTimeout      = automationspec.MaxRunnerBashTimeout
+	MaxInputs                 = automationspec.MaxInputs
+	MaxInputValueBytes        = automationspec.MaxInputValueBytes
+	MaxConfirmBytes           = automationspec.MaxConfirmBytes
+	MaxDescriptionLen         = automationspec.MaxDescriptionLen
+	MaxBashRunBytes           = automationspec.MaxBashRunBytes
+	MaxBashCaches             = automationspec.MaxBashCaches
+	MaxBashCachePaths         = automationspec.MaxBashCachePaths
+	MaxBashCacheKeyLen        = automationspec.MaxBashCacheKeyLen
+	MaxBashRestoreKeys        = automationspec.MaxBashRestoreKeys
+	MaxRunsOnTargets          = automationspec.MaxRunsOnTargets
+	DefaultAgentMaxChangesets = automationspec.DefaultAgentMaxChangesets
+	DefaultAgentMaxTurns      = automationspec.DefaultAgentMaxTurns
 )
 
 // Target kinds accepted by action.bash.runs_on.
@@ -205,6 +208,7 @@ type (
 	StepSpec           = automationspec.StepSpec
 	HTTPAction         = automationspec.HTTPAction
 	BashAction         = automationspec.BashAction
+	AgentAction        = automationspec.AgentAction
 	BashCacheSpec      = automationspec.BashCacheSpec
 	InputSpec          = automationspec.InputSpec
 	ManualPolicy       = automationspec.ManualPolicy
@@ -229,6 +233,7 @@ var (
 	IsIssueEvent     = automationspec.IsIssueEvent
 	IsNonFileEvent   = automationspec.IsNonFileEvent
 	NextScheduleFire = automationspec.NextScheduleFire
+	RenderTemplate   = automationspec.RenderTemplate
 )
 
 var (

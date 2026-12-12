@@ -1,0 +1,213 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
+	"gitslice.io/gitslice/server/internal/automations"
+	"gitslice.io/gitslice/server/storage"
+)
+
+func TestActionAgentRunnerClaimEphemeralKeyScopeRevocationAndTrustGate(t *testing.T) {
+	mem, h := newMemoryHandlers()
+	alice := asUser(t, h, "owner_alice", "alice")
+	bob := asUser(t, h, "reader_bob", "bobby")
+	aliceSubject, _ := authctx.SubjectID(alice)
+	bobSubject, _ := authctx.SubjectID(bob)
+
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "factorg"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Auth.InviteAccountMember(alice, &corev1.InviteAccountMemberRequest{Account: "factorg", Username: "bobby", Role: "reader"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Auth.RespondToInvitation(bob, &corev1.RespondToInvitationRequest{Account: "factorg", Accept: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	homeRef := &corev1.SliceRef{Account: "factorg", Slice: "home"}
+	appSlice, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "factorg", Slice: "app"},
+		Visibility:    "private",
+		IncludedPaths: []string{"/factorg/app"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSlice: %v", err)
+	}
+
+	commitSliceFile(t, alice, h, mem, homeRef, "/factorg/app/.gitslice/automations.yaml", `version: 1
+automations:
+  auto-fix:
+    on: [issue.labeled, manual]
+    filter:
+      labels: [auto-fix]
+    concurrency_group: "issue-{{event.issue.number}}"
+    action:
+      agent:
+        runs_on: [dev-box]
+        harness: claude
+        model: claude-sonnet-4-6
+        slice: factorg/app
+        role: contributor
+        write_paths: ["src/**"]
+        max_changesets: 2
+        max_turns: 25
+        prompt: "Fix issue #{{event.issue.number}}: {{event.issue.title}}"
+`)
+
+	engine := automations.NewEngine(automations.Stores{
+		Auth:        mem.Auth,
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+		Issues:      mem.Issues,
+	}, automations.Options{
+		Tree:                TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
+		DispatchSecret:      "dispatch-secret",
+		AllowPrivateTargets: true,
+	})
+	h.setAutomationEngine(engine)
+	runSvc := h.AutomationRun
+
+	ctx := context.Background()
+	issue, err := mem.Issues.CreateIssue(ctx, storage.CreateIssueInput{
+		SliceID:         appSlice.GetId(),
+		Slice:           appSlice.GetRef(),
+		AuthorSubjectID: aliceSubject,
+		Title:           "Nil pointer in scheduler",
+		Body:            "Crash on startup",
+		Labels:          []string{"auto-fix"},
+	})
+	if err != nil {
+		t.Fatalf("CreateIssue: %v", err)
+	}
+
+	// 1. Untrusted actor (reader bob) -> held in canceled status, NOT queued for automatic execution.
+	untrustedEv := storage.Event{
+		ID:             "ev_untrusted",
+		Kind:           storage.EventIssueLabeled,
+		SliceID:        appSlice.GetId(),
+		IssueID:        issue.GetId(),
+		ActorSubjectID: bobSubject,
+		Data:           `{"added_labels":["auto-fix"]}`,
+	}
+	untrustedEnv, _ := json.Marshal(map[string]any{
+		"issue": map[string]any{"number": issue.GetNumber(), "title": issue.GetTitle()},
+		"slice": map[string]any{"full_name": "factorg/app"},
+	})
+	if err := engine.FanOut(ctx, untrustedEv, storage.EventEntities{Slice: appSlice, Issue: issue}, untrustedEnv); err != nil {
+		t.Fatalf("FanOut(untrusted): %v", err)
+	}
+	runs, err := mem.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{Account: "factorg"})
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("runs after untrusted event = (%+v, %v)", runs, err)
+	}
+	if runs[0].Status != storage.AutomationRunCanceled || !strings.Contains(runs[0].Error, "untrusted trigger") {
+		t.Fatalf("untrusted run status=%q err=%q, want canceled with untrusted trigger error", runs[0].Status, runs[0].Error)
+	}
+
+	// 2. Trusted actor (owner alice) -> queued with RunsOn="dev-box" and rendered concurrency_group.
+	trustedEv := storage.Event{
+		ID:             "ev_trusted",
+		Kind:           storage.EventIssueLabeled,
+		SliceID:        appSlice.GetId(),
+		IssueID:        issue.GetId(),
+		ActorSubjectID: aliceSubject,
+		Data:           `{"added_labels":["auto-fix"]}`,
+	}
+	if err := engine.FanOut(ctx, trustedEv, storage.EventEntities{Slice: appSlice, Issue: issue}, untrustedEnv); err != nil {
+		t.Fatalf("FanOut(trusted): %v", err)
+	}
+	runs, err = mem.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{Account: "factorg"})
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("runs after trusted event = (%+v, %v)", runs, err)
+	}
+	var queuedRun *storage.AutomationRun
+	for i := range runs {
+		if runs[i].EventID == "ev_trusted" {
+			queuedRun = &runs[i]
+		}
+	}
+	if queuedRun == nil || queuedRun.Status != storage.AutomationRunQueued || queuedRun.RunsOn != "dev-box" {
+		t.Fatalf("trusted run = %+v, want queued with runs_on=dev-box", queuedRun)
+	}
+
+	claim := func(harnesses []string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{
+			"account":         "factorg",
+			"labels":          []string{"dev-box"},
+			"agent_harnesses": harnesses,
+			"agent_sandbox":   "host",
+		})
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", bytes.NewReader(body))
+		req = req.WithContext(alice)
+		runSvc.ServeRunnerHTTP(rec, req)
+		return rec
+	}
+
+	// 3. Runner without --agent-harness MUST NOT claim action.agent jobs.
+	if rec := claim(nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("claim without harnesses = %d (%s), want 204", rec.Code, rec.Body.String())
+	}
+
+	// 4. Runner with wrong harness ("codex") MUST NOT claim a "claude" job.
+	if rec := claim([]string{"codex"}); rec.Code != http.StatusNoContent {
+		t.Fatalf("claim with wrong harness = %d (%s), want 204", rec.Code, rec.Body.String())
+	}
+
+	// 5. Runner with matching harness ("claude") claims the job and receives a run-scoped ephemeral token.
+	rec := claim([]string{"claude", "codex"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("claim with claude = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	var job RunnerJob
+	if err := json.NewDecoder(rec.Body).Decode(&job); err != nil {
+		t.Fatalf("decode RunnerJob: %v", err)
+	}
+	if job.Action != automations.ActionAgent || job.Agent == nil {
+		t.Fatalf("job = %+v, want ActionAgent", job)
+	}
+	if job.Agent.Harness != "claude" || job.Agent.Slice != "factorg/app" || job.Agent.Role != "contributor" || job.Agent.MaxChangesets != 2 {
+		t.Fatalf("job.Agent = %+v", job.Agent)
+	}
+	if job.Agent.Prompt != "Fix issue #1: Nil pointer in scheduler" {
+		t.Fatalf("rendered prompt = %q", job.Agent.Prompt)
+	}
+	if !strings.HasPrefix(job.Agent.GSToken, "gsk_") {
+		t.Fatalf("expected ephemeral gsk_ token, got %q", job.Agent.GSToken)
+	}
+
+	// 6. Verify ephemeral token authenticates with exact slice/role/write_paths/max_changesets scope.
+	principal, err := mem.Auth.AuthenticateToken(ctx, job.Agent.GSToken)
+	if err != nil {
+		t.Fatalf("AuthenticateToken(active): %v", err)
+	}
+	if !principal.HasSliceScope || len(principal.SliceIDs) != 1 || principal.SliceIDs[0] != appSlice.GetId() {
+		t.Fatalf("ephemeral key slice scope = (%v, %v), want [%s]", principal.HasSliceScope, principal.SliceIDs, appSlice.GetId())
+	}
+	if principal.MaxRole != "contributor" || principal.MaxChangesets != 2 || principal.Purpose != automations.ActorPrefix+job.RunID {
+		t.Fatalf("ephemeral key principal = %+v", principal)
+	}
+
+	// 7. FinishRun MUST immediately revoke the ephemeral API key.
+	if _, err := runSvc.FinishRun(ctx, &corev1.FinishAutomationRunRequest{
+		RunToken: job.RunToken,
+		Outcome:  "succeeded",
+		Finish:   true,
+	}); err != nil {
+		t.Fatalf("FinishRun: %v", err)
+	}
+	if _, err := mem.Auth.AuthenticateToken(ctx, job.Agent.GSToken); err == nil {
+		t.Fatal("expected ephemeral API key to be revoked after FinishRun, but it still authenticated!")
+	}
+}

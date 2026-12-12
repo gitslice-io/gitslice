@@ -42,6 +42,16 @@ func (d *Daemon) HandleServerMessage(ctx context.Context, cancel context.CancelF
 	case *corev1.ServerMessage_EventNotice:
 		d.markActivity()
 		d.HandleEventNotice(payload.EventNotice)
+	case *corev1.ServerMessage_RunnerJobReady:
+		d.markActivity()
+		if d.OnRunnerJobReady != nil && payload.RunnerJobReady != nil {
+			go d.OnRunnerJobReady(payload.RunnerJobReady)
+		}
+	case *corev1.ServerMessage_CancelAutomationRun:
+		d.markActivity()
+		if d.OnCancelAutomationRun != nil && payload.CancelAutomationRun != nil {
+			go d.OnCancelAutomationRun(payload.CancelAutomationRun)
+		}
 	}
 }
 
@@ -70,5 +80,14 @@ func (d *Daemon) sendDaemonMessage(ctx context.Context, msg *corev1.DaemonMessag
 }
 
 func (d *Daemon) registerDaemonMessage(name, runtimeName, instanceID string, concurrency int) *corev1.DaemonMessage {
-	return RegisterDaemonMessageWithLabels(name, runtimeName, d.Host.Version, instanceID, concurrency, !checkexec.RequireContainerChecks(), d.Labels)
+	msg := RegisterDaemonMessageWithLabels(name, runtimeName, d.Host.Version, instanceID, concurrency, !checkexec.RequireContainerChecks(), d.Labels)
+	if reg := msg.GetRegister(); reg != nil && reg.GetMetadata() != nil {
+		if len(d.AgentHarnesses) > 0 {
+			reg.Metadata.AgentHarnesses = append([]string(nil), d.AgentHarnesses...)
+		}
+		if d.AgentSandbox != "" {
+			reg.Metadata.AgentSandbox = d.AgentSandbox
+		}
+	}
+	return msg
 }

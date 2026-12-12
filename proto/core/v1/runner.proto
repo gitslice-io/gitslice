@@ -103,6 +103,12 @@ message RunnerMetadata {
   repeated string labels = 11;
   string hostname = 12;
   int64 uptime_seconds = 13;
+  // agent_harnesses lists local agent CLIs this runner opts in to executing
+  // (e.g. "claude", "codex", "opencode", "agy", "custom"). Empty means this
+  // runner never claims action.agent jobs.
+  repeated string agent_harnesses = 14;
+  // agent_sandbox reports the agent execution sandbox mode ("host" or "container").
+  string agent_sandbox = 15;
 }
 
 message RunnerStatsSummary {
@@ -282,7 +288,24 @@ message ServerMessage {
     // SubscribeEvents filter, authorized strictly against the connecting
     // principal's own read permissions (design/44).
     WatchEvent event_notice = 12;
+    // runner_job_ready notifies a connected runner daemon that a queued
+    // runs_on automation job (action.bash or action.agent) is ready to claim.
+    RunnerJobReady runner_job_ready = 13;
+    // cancel_automation_run instructs a connected runner daemon to cancel an
+    // in-flight local automation run immediately.
+    CancelAutomationRun cancel_automation_run = 14;
   }
+}
+
+message RunnerJobReady {
+  string account = 1;
+  string run_id = 2;
+  string action = 3;
+}
+
+message CancelAutomationRun {
+  string run_id = 1;
+  string reason = 2;
 }
 
 message DaemonRegistered {

@@ -121,15 +121,23 @@ func (h HostCallbacks) objectCache() (*clientcache.ObjectCache, error) {
 
 // Daemon supervises standby polling and CI/automation check runs.
 type Daemon struct {
-	Host       HostCallbacks
-	BaseCtx    context.Context
-	WorkingDir string
-	SendQueue  *SendQueue
-	Name       string   // registered daemon name, as given
-	Runtime    string   // registered runtime ("automation" or "events")
-	EventsOnly bool     // listen for push events only; never execute CI checks
-	Labels     []string // optional runner labels (--label / GITSLICE_RUNNER_LABELS)
-	DaemonID   string   // registered daemon id from server ack; guarded by mu
+	Host           HostCallbacks
+	BaseCtx        context.Context
+	WorkingDir     string
+	SendQueue      *SendQueue
+	Name           string   // registered daemon name, as given
+	Runtime        string   // registered runtime ("automation" or "events")
+	EventsOnly     bool     // listen for push events only; never execute CI checks
+	Labels         []string // optional runner labels (--label / GITSLICE_RUNNER_LABELS)
+	AgentHarnesses []string // local coding agent CLIs opted in via --agent-harness
+	AgentSandbox   string   // "host" (default) or "container"
+	// OnRunnerJobReady wakes the runner's runs_on claim loop immediately when
+	// the server pushes a RunnerJobReady notice over the Connect stream.
+	OnRunnerJobReady func(*corev1.RunnerJobReady)
+	// OnCancelAutomationRun cancels an active local automation run immediately
+	// when the server pushes a CancelAutomationRun notice.
+	OnCancelAutomationRun func(*corev1.CancelAutomationRun)
+	DaemonID              string // registered daemon id from server ack; guarded by mu
 	// InstanceID names this process to the server, which sends each check
 	// run to one process of a daemon (design/32 layer 3).
 	InstanceID string

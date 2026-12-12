@@ -440,6 +440,37 @@ func (h *Handlers) setAutomationEngine(engine *automations.Engine) {
 	if engine != nil && h.watch != nil {
 		engine.SetOnRunChanged(h.watch.NotifyAutomationRun)
 	}
+	if engine != nil {
+		engine.SetOnRunFinalized(func(ctx context.Context, finished storage.AutomationRun) {
+			RevokeAutomationRunEphemeralKey(ctx, h.Automation.Auth, finished)
+		})
+		if h.Runner != nil && h.Runner.hub != nil {
+			hub := h.Runner.hub
+			engine.SetRunnerNotifier(
+				func(_ context.Context, queued storage.AutomationRun) {
+					hub.Broadcast(&corev1.ServerMessage{
+						Payload: &corev1.ServerMessage_RunnerJobReady{
+							RunnerJobReady: &corev1.RunnerJobReady{
+								Account: queued.Account,
+								RunId:   queued.ID,
+								Action:  queued.Action,
+							},
+						},
+					})
+				},
+				func(_ context.Context, canceled storage.AutomationRun, reason string) {
+					hub.Broadcast(&corev1.ServerMessage{
+						Payload: &corev1.ServerMessage_CancelAutomationRun{
+							CancelAutomationRun: &corev1.CancelAutomationRun{
+								RunId:  canceled.ID,
+								Reason: reason,
+							},
+						},
+					})
+				},
+			)
+		}
+	}
 	if h.Changeset != nil && h.Changeset.dispatcher != nil {
 		engine.SetCheckLauncher(h.Changeset.dispatcher)
 		h.Changeset.dispatcher.Engine = engine

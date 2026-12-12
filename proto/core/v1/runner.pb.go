@@ -237,8 +237,14 @@ type RunnerMetadata struct {
 	Labels            []string               `protobuf:"bytes,11,rep,name=labels,proto3" json:"labels,omitempty"`
 	Hostname          string                 `protobuf:"bytes,12,opt,name=hostname,proto3" json:"hostname,omitempty"`
 	UptimeSeconds     int64                  `protobuf:"varint,13,opt,name=uptime_seconds,json=uptimeSeconds,proto3" json:"uptime_seconds,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// agent_harnesses lists local agent CLIs this runner opts in to executing
+	// (e.g. "claude", "codex", "opencode", "agy", "custom"). Empty means this
+	// runner never claims action.agent jobs.
+	AgentHarnesses []string `protobuf:"bytes,14,rep,name=agent_harnesses,json=agentHarnesses,proto3" json:"agent_harnesses,omitempty"`
+	// agent_sandbox reports the agent execution sandbox mode ("host" or "container").
+	AgentSandbox  string `protobuf:"bytes,15,opt,name=agent_sandbox,json=agentSandbox,proto3" json:"agent_sandbox,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RunnerMetadata) Reset() {
@@ -360,6 +366,20 @@ func (x *RunnerMetadata) GetUptimeSeconds() int64 {
 		return x.UptimeSeconds
 	}
 	return 0
+}
+
+func (x *RunnerMetadata) GetAgentHarnesses() []string {
+	if x != nil {
+		return x.AgentHarnesses
+	}
+	return nil
+}
+
+func (x *RunnerMetadata) GetAgentSandbox() string {
+	if x != nil {
+		return x.AgentSandbox
+	}
+	return ""
 }
 
 type RunnerStatsSummary struct {
@@ -1702,6 +1722,8 @@ type ServerMessage struct {
 	//	*ServerMessage_CancelCheck
 	//	*ServerMessage_CheckAck
 	//	*ServerMessage_EventNotice
+	//	*ServerMessage_RunnerJobReady
+	//	*ServerMessage_CancelAutomationRun
 	Payload       isServerMessage_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1798,6 +1820,24 @@ func (x *ServerMessage) GetEventNotice() *WatchEvent {
 	return nil
 }
 
+func (x *ServerMessage) GetRunnerJobReady() *RunnerJobReady {
+	if x != nil {
+		if x, ok := x.Payload.(*ServerMessage_RunnerJobReady); ok {
+			return x.RunnerJobReady
+		}
+	}
+	return nil
+}
+
+func (x *ServerMessage) GetCancelAutomationRun() *CancelAutomationRun {
+	if x != nil {
+		if x, ok := x.Payload.(*ServerMessage_CancelAutomationRun); ok {
+			return x.CancelAutomationRun
+		}
+	}
+	return nil
+}
+
 type isServerMessage_Payload interface {
 	isServerMessage_Payload()
 }
@@ -1829,6 +1869,18 @@ type ServerMessage_EventNotice struct {
 	EventNotice *WatchEvent `protobuf:"bytes,12,opt,name=event_notice,json=eventNotice,proto3,oneof"`
 }
 
+type ServerMessage_RunnerJobReady struct {
+	// runner_job_ready notifies a connected runner daemon that a queued
+	// runs_on automation job (action.bash or action.agent) is ready to claim.
+	RunnerJobReady *RunnerJobReady `protobuf:"bytes,13,opt,name=runner_job_ready,json=runnerJobReady,proto3,oneof"`
+}
+
+type ServerMessage_CancelAutomationRun struct {
+	// cancel_automation_run instructs a connected runner daemon to cancel an
+	// in-flight local automation run immediately.
+	CancelAutomationRun *CancelAutomationRun `protobuf:"bytes,14,opt,name=cancel_automation_run,json=cancelAutomationRun,proto3,oneof"`
+}
+
 func (*ServerMessage_Registered) isServerMessage_Payload() {}
 
 func (*ServerMessage_Ping) isServerMessage_Payload() {}
@@ -1841,6 +1893,122 @@ func (*ServerMessage_CheckAck) isServerMessage_Payload() {}
 
 func (*ServerMessage_EventNotice) isServerMessage_Payload() {}
 
+func (*ServerMessage_RunnerJobReady) isServerMessage_Payload() {}
+
+func (*ServerMessage_CancelAutomationRun) isServerMessage_Payload() {}
+
+type RunnerJobReady struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Account       string                 `protobuf:"bytes,1,opt,name=account,proto3" json:"account,omitempty"`
+	RunId         string                 `protobuf:"bytes,2,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	Action        string                 `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RunnerJobReady) Reset() {
+	*x = RunnerJobReady{}
+	mi := &file_proto_core_v1_runner_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RunnerJobReady) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RunnerJobReady) ProtoMessage() {}
+
+func (x *RunnerJobReady) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_runner_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RunnerJobReady.ProtoReflect.Descriptor instead.
+func (*RunnerJobReady) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *RunnerJobReady) GetAccount() string {
+	if x != nil {
+		return x.Account
+	}
+	return ""
+}
+
+func (x *RunnerJobReady) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
+func (x *RunnerJobReady) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+type CancelAutomationRun struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelAutomationRun) Reset() {
+	*x = CancelAutomationRun{}
+	mi := &file_proto_core_v1_runner_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelAutomationRun) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelAutomationRun) ProtoMessage() {}
+
+func (x *CancelAutomationRun) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_runner_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelAutomationRun.ProtoReflect.Descriptor instead.
+func (*CancelAutomationRun) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *CancelAutomationRun) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
+func (x *CancelAutomationRun) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 type DaemonRegistered struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DaemonId      string                 `protobuf:"bytes,1,opt,name=daemon_id,json=daemonId,proto3" json:"daemon_id,omitempty"`
@@ -1850,7 +2018,7 @@ type DaemonRegistered struct {
 
 func (x *DaemonRegistered) Reset() {
 	*x = DaemonRegistered{}
-	mi := &file_proto_core_v1_runner_proto_msgTypes[18]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1862,7 +2030,7 @@ func (x *DaemonRegistered) String() string {
 func (*DaemonRegistered) ProtoMessage() {}
 
 func (x *DaemonRegistered) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_runner_proto_msgTypes[18]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1875,7 +2043,7 @@ func (x *DaemonRegistered) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DaemonRegistered.ProtoReflect.Descriptor instead.
 func (*DaemonRegistered) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{18}
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *DaemonRegistered) GetDaemonId() string {
@@ -1893,7 +2061,7 @@ type Ping struct {
 
 func (x *Ping) Reset() {
 	*x = Ping{}
-	mi := &file_proto_core_v1_runner_proto_msgTypes[19]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1905,7 +2073,7 @@ func (x *Ping) String() string {
 func (*Ping) ProtoMessage() {}
 
 func (x *Ping) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_runner_proto_msgTypes[19]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1918,7 +2086,7 @@ func (x *Ping) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ping.ProtoReflect.Descriptor instead.
 func (*Ping) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{19}
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{21}
 }
 
 type RunChecks struct {
@@ -1936,7 +2104,7 @@ type RunChecks struct {
 
 func (x *RunChecks) Reset() {
 	*x = RunChecks{}
-	mi := &file_proto_core_v1_runner_proto_msgTypes[20]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1948,7 +2116,7 @@ func (x *RunChecks) String() string {
 func (*RunChecks) ProtoMessage() {}
 
 func (x *RunChecks) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_runner_proto_msgTypes[20]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1961,7 +2129,7 @@ func (x *RunChecks) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunChecks.ProtoReflect.Descriptor instead.
 func (*RunChecks) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{20}
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *RunChecks) GetChangesetId() string {
@@ -2046,7 +2214,7 @@ type CheckRunSpec struct {
 
 func (x *CheckRunSpec) Reset() {
 	*x = CheckRunSpec{}
-	mi := &file_proto_core_v1_runner_proto_msgTypes[21]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2058,7 +2226,7 @@ func (x *CheckRunSpec) String() string {
 func (*CheckRunSpec) ProtoMessage() {}
 
 func (x *CheckRunSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_runner_proto_msgTypes[21]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2071,7 +2239,7 @@ func (x *CheckRunSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRunSpec.ProtoReflect.Descriptor instead.
 func (*CheckRunSpec) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{21}
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *CheckRunSpec) GetRunId() string {
@@ -2207,7 +2375,7 @@ type CheckImageBuild struct {
 
 func (x *CheckImageBuild) Reset() {
 	*x = CheckImageBuild{}
-	mi := &file_proto_core_v1_runner_proto_msgTypes[22]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2219,7 +2387,7 @@ func (x *CheckImageBuild) String() string {
 func (*CheckImageBuild) ProtoMessage() {}
 
 func (x *CheckImageBuild) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_runner_proto_msgTypes[22]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2232,7 +2400,7 @@ func (x *CheckImageBuild) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckImageBuild.ProtoReflect.Descriptor instead.
 func (*CheckImageBuild) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{22}
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *CheckImageBuild) GetContextDir() string {
@@ -2279,7 +2447,7 @@ type CheckServiceContainer struct {
 
 func (x *CheckServiceContainer) Reset() {
 	*x = CheckServiceContainer{}
-	mi := &file_proto_core_v1_runner_proto_msgTypes[23]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2291,7 +2459,7 @@ func (x *CheckServiceContainer) String() string {
 func (*CheckServiceContainer) ProtoMessage() {}
 
 func (x *CheckServiceContainer) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_runner_proto_msgTypes[23]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2304,7 +2472,7 @@ func (x *CheckServiceContainer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckServiceContainer.ProtoReflect.Descriptor instead.
 func (*CheckServiceContainer) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{23}
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *CheckServiceContainer) GetName() string {
@@ -2358,7 +2526,7 @@ type CancelCheckRun struct {
 
 func (x *CancelCheckRun) Reset() {
 	*x = CancelCheckRun{}
-	mi := &file_proto_core_v1_runner_proto_msgTypes[24]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2370,7 +2538,7 @@ func (x *CancelCheckRun) String() string {
 func (*CancelCheckRun) ProtoMessage() {}
 
 func (x *CancelCheckRun) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_runner_proto_msgTypes[24]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2383,7 +2551,7 @@ func (x *CancelCheckRun) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelCheckRun.ProtoReflect.Descriptor instead.
 func (*CancelCheckRun) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{24}
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *CancelCheckRun) GetRunId() string {
@@ -2403,7 +2571,7 @@ type CheckRunAck struct {
 
 func (x *CheckRunAck) Reset() {
 	*x = CheckRunAck{}
-	mi := &file_proto_core_v1_runner_proto_msgTypes[25]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2415,7 +2583,7 @@ func (x *CheckRunAck) String() string {
 func (*CheckRunAck) ProtoMessage() {}
 
 func (x *CheckRunAck) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_runner_proto_msgTypes[25]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2428,7 +2596,7 @@ func (x *CheckRunAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRunAck.ProtoReflect.Descriptor instead.
 func (*CheckRunAck) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{25}
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *CheckRunAck) GetRunId() string {
@@ -2464,7 +2632,7 @@ type CheckRunUpdate struct {
 
 func (x *CheckRunUpdate) Reset() {
 	*x = CheckRunUpdate{}
-	mi := &file_proto_core_v1_runner_proto_msgTypes[26]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2476,7 +2644,7 @@ func (x *CheckRunUpdate) String() string {
 func (*CheckRunUpdate) ProtoMessage() {}
 
 func (x *CheckRunUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_runner_proto_msgTypes[26]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2489,7 +2657,7 @@ func (x *CheckRunUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRunUpdate.ProtoReflect.Descriptor instead.
 func (*CheckRunUpdate) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{26}
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *CheckRunUpdate) GetRunId() string {
@@ -2568,7 +2736,7 @@ type CapturedCheckFile struct {
 
 func (x *CapturedCheckFile) Reset() {
 	*x = CapturedCheckFile{}
-	mi := &file_proto_core_v1_runner_proto_msgTypes[27]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2580,7 +2748,7 @@ func (x *CapturedCheckFile) String() string {
 func (*CapturedCheckFile) ProtoMessage() {}
 
 func (x *CapturedCheckFile) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_runner_proto_msgTypes[27]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2593,7 +2761,7 @@ func (x *CapturedCheckFile) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CapturedCheckFile.ProtoReflect.Descriptor instead.
 func (*CapturedCheckFile) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{27}
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *CapturedCheckFile) GetPath() string {
@@ -2636,7 +2804,7 @@ type ListDaemonsRequest struct {
 
 func (x *ListDaemonsRequest) Reset() {
 	*x = ListDaemonsRequest{}
-	mi := &file_proto_core_v1_runner_proto_msgTypes[28]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2648,7 +2816,7 @@ func (x *ListDaemonsRequest) String() string {
 func (*ListDaemonsRequest) ProtoMessage() {}
 
 func (x *ListDaemonsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_runner_proto_msgTypes[28]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2661,7 +2829,7 @@ func (x *ListDaemonsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDaemonsRequest.ProtoReflect.Descriptor instead.
 func (*ListDaemonsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{28}
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ListDaemonsRequest) GetForSlice() *SliceRef {
@@ -2681,7 +2849,7 @@ type ExposeDaemonRequest struct {
 
 func (x *ExposeDaemonRequest) Reset() {
 	*x = ExposeDaemonRequest{}
-	mi := &file_proto_core_v1_runner_proto_msgTypes[29]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2693,7 +2861,7 @@ func (x *ExposeDaemonRequest) String() string {
 func (*ExposeDaemonRequest) ProtoMessage() {}
 
 func (x *ExposeDaemonRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_runner_proto_msgTypes[29]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2706,7 +2874,7 @@ func (x *ExposeDaemonRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExposeDaemonRequest.ProtoReflect.Descriptor instead.
 func (*ExposeDaemonRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{29}
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *ExposeDaemonRequest) GetDaemonId() string {
@@ -2733,7 +2901,7 @@ type UnexposeDaemonRequest struct {
 
 func (x *UnexposeDaemonRequest) Reset() {
 	*x = UnexposeDaemonRequest{}
-	mi := &file_proto_core_v1_runner_proto_msgTypes[30]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2745,7 +2913,7 @@ func (x *UnexposeDaemonRequest) String() string {
 func (*UnexposeDaemonRequest) ProtoMessage() {}
 
 func (x *UnexposeDaemonRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_runner_proto_msgTypes[30]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2758,7 +2926,7 @@ func (x *UnexposeDaemonRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnexposeDaemonRequest.ProtoReflect.Descriptor instead.
 func (*UnexposeDaemonRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{30}
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *UnexposeDaemonRequest) GetDaemonId() string {
@@ -2784,7 +2952,7 @@ type ListDaemonsResponse struct {
 
 func (x *ListDaemonsResponse) Reset() {
 	*x = ListDaemonsResponse{}
-	mi := &file_proto_core_v1_runner_proto_msgTypes[31]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2796,7 +2964,7 @@ func (x *ListDaemonsResponse) String() string {
 func (*ListDaemonsResponse) ProtoMessage() {}
 
 func (x *ListDaemonsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_runner_proto_msgTypes[31]
+	mi := &file_proto_core_v1_runner_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2809,7 +2977,7 @@ func (x *ListDaemonsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDaemonsResponse.ProtoReflect.Descriptor instead.
 func (*ListDaemonsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{31}
+	return file_proto_core_v1_runner_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ListDaemonsResponse) GetDaemons() []*AgentDaemon {
@@ -2849,7 +3017,7 @@ const file_proto_core_v1_runner_proto_rawDesc = "" +
 	"\bmetadata\x18\x0f \x01(\v2 .gitslice.core.v1.RunnerMetadataR\bmetadata\x12\x16\n" +
 	"\x06labels\x18\x10 \x03(\tR\x06labels\x12\x16\n" +
 	"\x06groups\x18\x11 \x03(\tR\x06groups\x12A\n" +
-	"\tstats_24h\x18\x12 \x01(\v2$.gitslice.core.v1.RunnerStatsSummaryR\bstats24h\"\xb7\x03\n" +
+	"\tstats_24h\x18\x12 \x01(\v2$.gitslice.core.v1.RunnerStatsSummaryR\bstats24h\"\x85\x04\n" +
 	"\x0eRunnerMetadata\x12\x0e\n" +
 	"\x02os\x18\x01 \x01(\tR\x02os\x12\x12\n" +
 	"\x04arch\x18\x02 \x01(\tR\x04arch\x12\x1d\n" +
@@ -2865,7 +3033,9 @@ const file_proto_core_v1_runner_proto_rawDesc = "" +
 	" \x01(\x05R\x10checkConcurrency\x12\x16\n" +
 	"\x06labels\x18\v \x03(\tR\x06labels\x12\x1a\n" +
 	"\bhostname\x18\f \x01(\tR\bhostname\x12%\n" +
-	"\x0euptime_seconds\x18\r \x01(\x03R\ruptimeSeconds\"\xd1\x04\n" +
+	"\x0euptime_seconds\x18\r \x01(\x03R\ruptimeSeconds\x12'\n" +
+	"\x0fagent_harnesses\x18\x0e \x03(\tR\x0eagentHarnesses\x12#\n" +
+	"\ragent_sandbox\x18\x0f \x01(\tR\fagentSandbox\"\xd1\x04\n" +
 	"\x12RunnerStatsSummary\x12\x1d\n" +
 	"\n" +
 	"total_runs\x18\x01 \x01(\x05R\ttotalRuns\x12\x1f\n" +
@@ -3005,7 +3175,7 @@ const file_proto_core_v1_runner_proto_rawDesc = "" +
 	"instanceId\x12+\n" +
 	"\x11check_concurrency\x18\a \x01(\x05R\x10checkConcurrency\x12<\n" +
 	"\bmetadata\x18\b \x01(\v2 .gitslice.core.v1.RunnerMetadataR\bmetadata\"\v\n" +
-	"\tHeartbeat\"\xec\x03\n" +
+	"\tHeartbeat\"\x97\x05\n" +
 	"\rServerMessage\x12D\n" +
 	"\n" +
 	"registered\x18\x01 \x01(\v2\".gitslice.core.v1.DaemonRegisteredH\x00R\n" +
@@ -3016,8 +3186,17 @@ const file_proto_core_v1_runner_proto_rawDesc = "" +
 	"\fcancel_check\x18\n" +
 	" \x01(\v2 .gitslice.core.v1.CancelCheckRunH\x00R\vcancelCheck\x12<\n" +
 	"\tcheck_ack\x18\v \x01(\v2\x1d.gitslice.core.v1.CheckRunAckH\x00R\bcheckAck\x12A\n" +
-	"\fevent_notice\x18\f \x01(\v2\x1c.gitslice.core.v1.WatchEventH\x00R\veventNoticeB\t\n" +
-	"\apayloadJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x04\x10\x05J\x04\b\x06\x10\aJ\x04\b\a\x10\bJ\x04\b\b\x10\tR\x05startR\fuser_messageR\x06cancelR\x03ackR\x05closeR\treconcile\"/\n" +
+	"\fevent_notice\x18\f \x01(\v2\x1c.gitslice.core.v1.WatchEventH\x00R\veventNotice\x12L\n" +
+	"\x10runner_job_ready\x18\r \x01(\v2 .gitslice.core.v1.RunnerJobReadyH\x00R\x0erunnerJobReady\x12[\n" +
+	"\x15cancel_automation_run\x18\x0e \x01(\v2%.gitslice.core.v1.CancelAutomationRunH\x00R\x13cancelAutomationRunB\t\n" +
+	"\apayloadJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x04\x10\x05J\x04\b\x06\x10\aJ\x04\b\a\x10\bJ\x04\b\b\x10\tR\x05startR\fuser_messageR\x06cancelR\x03ackR\x05closeR\treconcile\"Y\n" +
+	"\x0eRunnerJobReady\x12\x18\n" +
+	"\aaccount\x18\x01 \x01(\tR\aaccount\x12\x15\n" +
+	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12\x16\n" +
+	"\x06action\x18\x03 \x01(\tR\x06action\"D\n" +
+	"\x13CancelAutomationRun\x12\x15\n" +
+	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"/\n" +
 	"\x10DaemonRegistered\x12\x1b\n" +
 	"\tdaemon_id\x18\x01 \x01(\tR\bdaemonId\"\x06\n" +
 	"\x04Ping\"\x9b\x02\n" +
@@ -3128,7 +3307,7 @@ func file_proto_core_v1_runner_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_runner_proto_rawDescData
 }
 
-var file_proto_core_v1_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
+var file_proto_core_v1_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
 var file_proto_core_v1_runner_proto_goTypes = []any{
 	(*AgentDaemon)(nil),            // 0: gitslice.core.v1.AgentDaemon
 	(*RunnerMetadata)(nil),         // 1: gitslice.core.v1.RunnerMetadata
@@ -3148,28 +3327,30 @@ var file_proto_core_v1_runner_proto_goTypes = []any{
 	(*RegisterDaemon)(nil),         // 15: gitslice.core.v1.RegisterDaemon
 	(*Heartbeat)(nil),              // 16: gitslice.core.v1.Heartbeat
 	(*ServerMessage)(nil),          // 17: gitslice.core.v1.ServerMessage
-	(*DaemonRegistered)(nil),       // 18: gitslice.core.v1.DaemonRegistered
-	(*Ping)(nil),                   // 19: gitslice.core.v1.Ping
-	(*RunChecks)(nil),              // 20: gitslice.core.v1.RunChecks
-	(*CheckRunSpec)(nil),           // 21: gitslice.core.v1.CheckRunSpec
-	(*CheckImageBuild)(nil),        // 22: gitslice.core.v1.CheckImageBuild
-	(*CheckServiceContainer)(nil),  // 23: gitslice.core.v1.CheckServiceContainer
-	(*CancelCheckRun)(nil),         // 24: gitslice.core.v1.CancelCheckRun
-	(*CheckRunAck)(nil),            // 25: gitslice.core.v1.CheckRunAck
-	(*CheckRunUpdate)(nil),         // 26: gitslice.core.v1.CheckRunUpdate
-	(*CapturedCheckFile)(nil),      // 27: gitslice.core.v1.CapturedCheckFile
-	(*ListDaemonsRequest)(nil),     // 28: gitslice.core.v1.ListDaemonsRequest
-	(*ExposeDaemonRequest)(nil),    // 29: gitslice.core.v1.ExposeDaemonRequest
-	(*UnexposeDaemonRequest)(nil),  // 30: gitslice.core.v1.UnexposeDaemonRequest
-	(*ListDaemonsResponse)(nil),    // 31: gitslice.core.v1.ListDaemonsResponse
-	nil,                            // 32: gitslice.core.v1.CheckRunSpec.EnvEntry
-	nil,                            // 33: gitslice.core.v1.CheckServiceContainer.EnvEntry
-	(*SliceRef)(nil),               // 34: gitslice.core.v1.SliceRef
-	(*WatchEvent)(nil),             // 35: gitslice.core.v1.WatchEvent
+	(*RunnerJobReady)(nil),         // 18: gitslice.core.v1.RunnerJobReady
+	(*CancelAutomationRun)(nil),    // 19: gitslice.core.v1.CancelAutomationRun
+	(*DaemonRegistered)(nil),       // 20: gitslice.core.v1.DaemonRegistered
+	(*Ping)(nil),                   // 21: gitslice.core.v1.Ping
+	(*RunChecks)(nil),              // 22: gitslice.core.v1.RunChecks
+	(*CheckRunSpec)(nil),           // 23: gitslice.core.v1.CheckRunSpec
+	(*CheckImageBuild)(nil),        // 24: gitslice.core.v1.CheckImageBuild
+	(*CheckServiceContainer)(nil),  // 25: gitslice.core.v1.CheckServiceContainer
+	(*CancelCheckRun)(nil),         // 26: gitslice.core.v1.CancelCheckRun
+	(*CheckRunAck)(nil),            // 27: gitslice.core.v1.CheckRunAck
+	(*CheckRunUpdate)(nil),         // 28: gitslice.core.v1.CheckRunUpdate
+	(*CapturedCheckFile)(nil),      // 29: gitslice.core.v1.CapturedCheckFile
+	(*ListDaemonsRequest)(nil),     // 30: gitslice.core.v1.ListDaemonsRequest
+	(*ExposeDaemonRequest)(nil),    // 31: gitslice.core.v1.ExposeDaemonRequest
+	(*UnexposeDaemonRequest)(nil),  // 32: gitslice.core.v1.UnexposeDaemonRequest
+	(*ListDaemonsResponse)(nil),    // 33: gitslice.core.v1.ListDaemonsResponse
+	nil,                            // 34: gitslice.core.v1.CheckRunSpec.EnvEntry
+	nil,                            // 35: gitslice.core.v1.CheckServiceContainer.EnvEntry
+	(*SliceRef)(nil),               // 36: gitslice.core.v1.SliceRef
+	(*WatchEvent)(nil),             // 37: gitslice.core.v1.WatchEvent
 }
 var file_proto_core_v1_runner_proto_depIdxs = []int32{
-	34, // 0: gitslice.core.v1.AgentDaemon.ci_slices:type_name -> gitslice.core.v1.SliceRef
-	34, // 1: gitslice.core.v1.AgentDaemon.exposed_to:type_name -> gitslice.core.v1.SliceRef
+	36, // 0: gitslice.core.v1.AgentDaemon.ci_slices:type_name -> gitslice.core.v1.SliceRef
+	36, // 1: gitslice.core.v1.AgentDaemon.exposed_to:type_name -> gitslice.core.v1.SliceRef
 	1,  // 2: gitslice.core.v1.AgentDaemon.metadata:type_name -> gitslice.core.v1.RunnerMetadata
 	2,  // 3: gitslice.core.v1.AgentDaemon.stats_24h:type_name -> gitslice.core.v1.RunnerStatsSummary
 	0,  // 4: gitslice.core.v1.GetDaemonStatsResponse.daemon:type_name -> gitslice.core.v1.AgentDaemon
@@ -3179,49 +3360,51 @@ var file_proto_core_v1_runner_proto_depIdxs = []int32{
 	5,  // 8: gitslice.core.v1.GetDaemonStatsResponse.recent_runs:type_name -> gitslice.core.v1.RunnerRecentRun
 	15, // 9: gitslice.core.v1.DaemonMessage.register:type_name -> gitslice.core.v1.RegisterDaemon
 	16, // 10: gitslice.core.v1.DaemonMessage.heartbeat:type_name -> gitslice.core.v1.Heartbeat
-	26, // 11: gitslice.core.v1.DaemonMessage.check_update:type_name -> gitslice.core.v1.CheckRunUpdate
+	28, // 11: gitslice.core.v1.DaemonMessage.check_update:type_name -> gitslice.core.v1.CheckRunUpdate
 	12, // 12: gitslice.core.v1.DaemonMessage.detach:type_name -> gitslice.core.v1.Detach
 	11, // 13: gitslice.core.v1.DaemonMessage.subscribe_events:type_name -> gitslice.core.v1.SubscribeEvents
 	1,  // 14: gitslice.core.v1.StandbyPollRequest.metadata:type_name -> gitslice.core.v1.RunnerMetadata
 	1,  // 15: gitslice.core.v1.RegisterDaemon.metadata:type_name -> gitslice.core.v1.RunnerMetadata
-	18, // 16: gitslice.core.v1.ServerMessage.registered:type_name -> gitslice.core.v1.DaemonRegistered
-	19, // 17: gitslice.core.v1.ServerMessage.ping:type_name -> gitslice.core.v1.Ping
-	20, // 18: gitslice.core.v1.ServerMessage.run_checks:type_name -> gitslice.core.v1.RunChecks
-	24, // 19: gitslice.core.v1.ServerMessage.cancel_check:type_name -> gitslice.core.v1.CancelCheckRun
-	25, // 20: gitslice.core.v1.ServerMessage.check_ack:type_name -> gitslice.core.v1.CheckRunAck
-	35, // 21: gitslice.core.v1.ServerMessage.event_notice:type_name -> gitslice.core.v1.WatchEvent
-	34, // 22: gitslice.core.v1.RunChecks.slice:type_name -> gitslice.core.v1.SliceRef
-	21, // 23: gitslice.core.v1.RunChecks.checks:type_name -> gitslice.core.v1.CheckRunSpec
-	32, // 24: gitslice.core.v1.CheckRunSpec.env:type_name -> gitslice.core.v1.CheckRunSpec.EnvEntry
-	22, // 25: gitslice.core.v1.CheckRunSpec.build:type_name -> gitslice.core.v1.CheckImageBuild
-	23, // 26: gitslice.core.v1.CheckRunSpec.services:type_name -> gitslice.core.v1.CheckServiceContainer
-	33, // 27: gitslice.core.v1.CheckServiceContainer.env:type_name -> gitslice.core.v1.CheckServiceContainer.EnvEntry
-	27, // 28: gitslice.core.v1.CheckRunUpdate.captured_files:type_name -> gitslice.core.v1.CapturedCheckFile
-	34, // 29: gitslice.core.v1.ListDaemonsRequest.for_slice:type_name -> gitslice.core.v1.SliceRef
-	34, // 30: gitslice.core.v1.ExposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	34, // 31: gitslice.core.v1.UnexposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	0,  // 32: gitslice.core.v1.ListDaemonsResponse.daemons:type_name -> gitslice.core.v1.AgentDaemon
-	10, // 33: gitslice.core.v1.RunnerService.Connect:input_type -> gitslice.core.v1.DaemonMessage
-	13, // 34: gitslice.core.v1.RunnerService.StandbyPoll:input_type -> gitslice.core.v1.StandbyPollRequest
-	28, // 35: gitslice.core.v1.RunnerService.ListRunners:input_type -> gitslice.core.v1.ListDaemonsRequest
-	8,  // 36: gitslice.core.v1.RunnerService.RenameRunner:input_type -> gitslice.core.v1.RenameDaemonRequest
-	29, // 37: gitslice.core.v1.RunnerService.ExposeRunner:input_type -> gitslice.core.v1.ExposeDaemonRequest
-	30, // 38: gitslice.core.v1.RunnerService.UnexposeRunner:input_type -> gitslice.core.v1.UnexposeDaemonRequest
-	9,  // 39: gitslice.core.v1.RunnerService.SetRunnerLabels:input_type -> gitslice.core.v1.SetDaemonLabelsRequest
-	6,  // 40: gitslice.core.v1.RunnerService.GetRunnerStats:input_type -> gitslice.core.v1.GetDaemonStatsRequest
-	17, // 41: gitslice.core.v1.RunnerService.Connect:output_type -> gitslice.core.v1.ServerMessage
-	14, // 42: gitslice.core.v1.RunnerService.StandbyPoll:output_type -> gitslice.core.v1.StandbyPollResponse
-	31, // 43: gitslice.core.v1.RunnerService.ListRunners:output_type -> gitslice.core.v1.ListDaemonsResponse
-	0,  // 44: gitslice.core.v1.RunnerService.RenameRunner:output_type -> gitslice.core.v1.AgentDaemon
-	0,  // 45: gitslice.core.v1.RunnerService.ExposeRunner:output_type -> gitslice.core.v1.AgentDaemon
-	0,  // 46: gitslice.core.v1.RunnerService.UnexposeRunner:output_type -> gitslice.core.v1.AgentDaemon
-	0,  // 47: gitslice.core.v1.RunnerService.SetRunnerLabels:output_type -> gitslice.core.v1.AgentDaemon
-	7,  // 48: gitslice.core.v1.RunnerService.GetRunnerStats:output_type -> gitslice.core.v1.GetDaemonStatsResponse
-	41, // [41:49] is the sub-list for method output_type
-	33, // [33:41] is the sub-list for method input_type
-	33, // [33:33] is the sub-list for extension type_name
-	33, // [33:33] is the sub-list for extension extendee
-	0,  // [0:33] is the sub-list for field type_name
+	20, // 16: gitslice.core.v1.ServerMessage.registered:type_name -> gitslice.core.v1.DaemonRegistered
+	21, // 17: gitslice.core.v1.ServerMessage.ping:type_name -> gitslice.core.v1.Ping
+	22, // 18: gitslice.core.v1.ServerMessage.run_checks:type_name -> gitslice.core.v1.RunChecks
+	26, // 19: gitslice.core.v1.ServerMessage.cancel_check:type_name -> gitslice.core.v1.CancelCheckRun
+	27, // 20: gitslice.core.v1.ServerMessage.check_ack:type_name -> gitslice.core.v1.CheckRunAck
+	37, // 21: gitslice.core.v1.ServerMessage.event_notice:type_name -> gitslice.core.v1.WatchEvent
+	18, // 22: gitslice.core.v1.ServerMessage.runner_job_ready:type_name -> gitslice.core.v1.RunnerJobReady
+	19, // 23: gitslice.core.v1.ServerMessage.cancel_automation_run:type_name -> gitslice.core.v1.CancelAutomationRun
+	36, // 24: gitslice.core.v1.RunChecks.slice:type_name -> gitslice.core.v1.SliceRef
+	23, // 25: gitslice.core.v1.RunChecks.checks:type_name -> gitslice.core.v1.CheckRunSpec
+	34, // 26: gitslice.core.v1.CheckRunSpec.env:type_name -> gitslice.core.v1.CheckRunSpec.EnvEntry
+	24, // 27: gitslice.core.v1.CheckRunSpec.build:type_name -> gitslice.core.v1.CheckImageBuild
+	25, // 28: gitslice.core.v1.CheckRunSpec.services:type_name -> gitslice.core.v1.CheckServiceContainer
+	35, // 29: gitslice.core.v1.CheckServiceContainer.env:type_name -> gitslice.core.v1.CheckServiceContainer.EnvEntry
+	29, // 30: gitslice.core.v1.CheckRunUpdate.captured_files:type_name -> gitslice.core.v1.CapturedCheckFile
+	36, // 31: gitslice.core.v1.ListDaemonsRequest.for_slice:type_name -> gitslice.core.v1.SliceRef
+	36, // 32: gitslice.core.v1.ExposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	36, // 33: gitslice.core.v1.UnexposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	0,  // 34: gitslice.core.v1.ListDaemonsResponse.daemons:type_name -> gitslice.core.v1.AgentDaemon
+	10, // 35: gitslice.core.v1.RunnerService.Connect:input_type -> gitslice.core.v1.DaemonMessage
+	13, // 36: gitslice.core.v1.RunnerService.StandbyPoll:input_type -> gitslice.core.v1.StandbyPollRequest
+	30, // 37: gitslice.core.v1.RunnerService.ListRunners:input_type -> gitslice.core.v1.ListDaemonsRequest
+	8,  // 38: gitslice.core.v1.RunnerService.RenameRunner:input_type -> gitslice.core.v1.RenameDaemonRequest
+	31, // 39: gitslice.core.v1.RunnerService.ExposeRunner:input_type -> gitslice.core.v1.ExposeDaemonRequest
+	32, // 40: gitslice.core.v1.RunnerService.UnexposeRunner:input_type -> gitslice.core.v1.UnexposeDaemonRequest
+	9,  // 41: gitslice.core.v1.RunnerService.SetRunnerLabels:input_type -> gitslice.core.v1.SetDaemonLabelsRequest
+	6,  // 42: gitslice.core.v1.RunnerService.GetRunnerStats:input_type -> gitslice.core.v1.GetDaemonStatsRequest
+	17, // 43: gitslice.core.v1.RunnerService.Connect:output_type -> gitslice.core.v1.ServerMessage
+	14, // 44: gitslice.core.v1.RunnerService.StandbyPoll:output_type -> gitslice.core.v1.StandbyPollResponse
+	33, // 45: gitslice.core.v1.RunnerService.ListRunners:output_type -> gitslice.core.v1.ListDaemonsResponse
+	0,  // 46: gitslice.core.v1.RunnerService.RenameRunner:output_type -> gitslice.core.v1.AgentDaemon
+	0,  // 47: gitslice.core.v1.RunnerService.ExposeRunner:output_type -> gitslice.core.v1.AgentDaemon
+	0,  // 48: gitslice.core.v1.RunnerService.UnexposeRunner:output_type -> gitslice.core.v1.AgentDaemon
+	0,  // 49: gitslice.core.v1.RunnerService.SetRunnerLabels:output_type -> gitslice.core.v1.AgentDaemon
+	7,  // 50: gitslice.core.v1.RunnerService.GetRunnerStats:output_type -> gitslice.core.v1.GetDaemonStatsResponse
+	43, // [43:51] is the sub-list for method output_type
+	35, // [35:43] is the sub-list for method input_type
+	35, // [35:35] is the sub-list for extension type_name
+	35, // [35:35] is the sub-list for extension extendee
+	0,  // [0:35] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_runner_proto_init() }
@@ -3245,6 +3428,8 @@ func file_proto_core_v1_runner_proto_init() {
 		(*ServerMessage_CancelCheck)(nil),
 		(*ServerMessage_CheckAck)(nil),
 		(*ServerMessage_EventNotice)(nil),
+		(*ServerMessage_RunnerJobReady)(nil),
+		(*ServerMessage_CancelAutomationRun)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -3252,7 +3437,7 @@ func file_proto_core_v1_runner_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_runner_proto_rawDesc), len(file_proto_core_v1_runner_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   34,
+			NumMessages:   36,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
