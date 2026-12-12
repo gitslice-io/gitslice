@@ -41,6 +41,9 @@ func UploadBlobReader(ctx context.Context, blobClient corev1.BlobServiceClient, 
 		init.Size = &size
 	}
 	if err := stream.Send(&corev1.UploadBlobChunk{Payload: &corev1.UploadBlobChunk_Init{Init: init}}); err != nil {
+		if _, closeErr := stream.CloseAndRecv(); closeErr != nil {
+			return nil, closeErr
+		}
 		return nil, err
 	}
 	buf := make([]byte, StreamChunkBytes)
@@ -49,6 +52,9 @@ func UploadBlobReader(ctx context.Context, blobClient corev1.BlobServiceClient, 
 		if n > 0 {
 			data := append([]byte(nil), buf[:n]...)
 			if err := stream.Send(&corev1.UploadBlobChunk{Payload: &corev1.UploadBlobChunk_Data{Data: data}}); err != nil {
+				if _, closeErr := stream.CloseAndRecv(); closeErr != nil {
+					return nil, closeErr
+				}
 				return nil, err
 			}
 		}

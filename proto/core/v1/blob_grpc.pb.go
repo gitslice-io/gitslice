@@ -24,6 +24,7 @@ const (
 	BlobService_UploadBlobs_FullMethodName      = "/gitslice.core.v1.BlobService/UploadBlobs"
 	BlobService_UploadBlobStream_FullMethodName = "/gitslice.core.v1.BlobService/UploadBlobStream"
 	BlobService_ReadBlobStream_FullMethodName   = "/gitslice.core.v1.BlobService/ReadBlobStream"
+	BlobService_ReadBlobs_FullMethodName        = "/gitslice.core.v1.BlobService/ReadBlobs"
 )
 
 // BlobServiceClient is the client API for BlobService service.
@@ -37,6 +38,10 @@ type BlobServiceClient interface {
 	UploadBlobs(ctx context.Context, in *UploadBlobsRequest, opts ...grpc.CallOption) (*UploadBlobsResponse, error)
 	UploadBlobStream(ctx context.Context, opts ...grpc.CallOption) (BlobService_UploadBlobStreamClient, error)
 	ReadBlobStream(ctx context.Context, in *ReadBlobStreamRequest, opts ...grpc.CallOption) (BlobService_ReadBlobStreamClient, error)
+	// ReadBlobs downloads many small blobs or FastCDC chunks from one slice in
+	// one call (bounded by server max count and byte limits). Larger blobs use
+	// ReadBlobStream.
+	ReadBlobs(ctx context.Context, in *ReadBlobsRequest, opts ...grpc.CallOption) (*ReadBlobsResponse, error)
 }
 
 type blobServiceClient struct {
@@ -140,6 +145,15 @@ func (x *blobServiceReadBlobStreamClient) Recv() (*ReadBlobChunk, error) {
 	return m, nil
 }
 
+func (c *blobServiceClient) ReadBlobs(ctx context.Context, in *ReadBlobsRequest, opts ...grpc.CallOption) (*ReadBlobsResponse, error) {
+	out := new(ReadBlobsResponse)
+	err := c.cc.Invoke(ctx, BlobService_ReadBlobs_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // BlobServiceServer is the server API for BlobService service.
 // All implementations should embed UnimplementedBlobServiceServer
 // for forward compatibility
@@ -151,6 +165,10 @@ type BlobServiceServer interface {
 	UploadBlobs(context.Context, *UploadBlobsRequest) (*UploadBlobsResponse, error)
 	UploadBlobStream(BlobService_UploadBlobStreamServer) error
 	ReadBlobStream(*ReadBlobStreamRequest, BlobService_ReadBlobStreamServer) error
+	// ReadBlobs downloads many small blobs or FastCDC chunks from one slice in
+	// one call (bounded by server max count and byte limits). Larger blobs use
+	// ReadBlobStream.
+	ReadBlobs(context.Context, *ReadBlobsRequest) (*ReadBlobsResponse, error)
 }
 
 // UnimplementedBlobServiceServer should be embedded to have forward compatible implementations.
@@ -171,6 +189,9 @@ func (UnimplementedBlobServiceServer) UploadBlobStream(BlobService_UploadBlobStr
 }
 func (UnimplementedBlobServiceServer) ReadBlobStream(*ReadBlobStreamRequest, BlobService_ReadBlobStreamServer) error {
 	return status.Errorf(codes.Unimplemented, "method ReadBlobStream not implemented")
+}
+func (UnimplementedBlobServiceServer) ReadBlobs(context.Context, *ReadBlobsRequest) (*ReadBlobsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReadBlobs not implemented")
 }
 
 // UnsafeBlobServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -285,6 +306,24 @@ func (x *blobServiceReadBlobStreamServer) Send(m *ReadBlobChunk) error {
 	return x.ServerStream.SendMsg(m)
 }
 
+func _BlobService_ReadBlobs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadBlobsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BlobServiceServer).ReadBlobs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BlobService_ReadBlobs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BlobServiceServer).ReadBlobs(ctx, req.(*ReadBlobsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // BlobService_ServiceDesc is the grpc.ServiceDesc for BlobService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -303,6 +342,10 @@ var BlobService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UploadBlobs",
 			Handler:    _BlobService_UploadBlobs_Handler,
+		},
+		{
+			MethodName: "ReadBlobs",
+			Handler:    _BlobService_ReadBlobs_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

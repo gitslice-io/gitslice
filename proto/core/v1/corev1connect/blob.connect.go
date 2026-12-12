@@ -46,6 +46,8 @@ const (
 	// BlobServiceReadBlobStreamProcedure is the fully-qualified name of the BlobService's
 	// ReadBlobStream RPC.
 	BlobServiceReadBlobStreamProcedure = "/gitslice.core.v1.BlobService/ReadBlobStream"
+	// BlobServiceReadBlobsProcedure is the fully-qualified name of the BlobService's ReadBlobs RPC.
+	BlobServiceReadBlobsProcedure = "/gitslice.core.v1.BlobService/ReadBlobs"
 )
 
 // BlobServiceClient is a client for the gitslice.core.v1.BlobService service.
@@ -57,6 +59,10 @@ type BlobServiceClient interface {
 	UploadBlobs(context.Context, *connect.Request[v1.UploadBlobsRequest]) (*connect.Response[v1.UploadBlobsResponse], error)
 	UploadBlobStream(context.Context) *connect.ClientStreamForClient[v1.UploadBlobChunk, v1.UploadBlobResponse]
 	ReadBlobStream(context.Context, *connect.Request[v1.ReadBlobStreamRequest]) (*connect.ServerStreamForClient[v1.ReadBlobChunk], error)
+	// ReadBlobs downloads many small blobs or FastCDC chunks from one slice in
+	// one call (bounded by server max count and byte limits). Larger blobs use
+	// ReadBlobStream.
+	ReadBlobs(context.Context, *connect.Request[v1.ReadBlobsRequest]) (*connect.Response[v1.ReadBlobsResponse], error)
 }
 
 // NewBlobServiceClient constructs a client for the gitslice.core.v1.BlobService service. By
@@ -100,6 +106,12 @@ func NewBlobServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(blobServiceMethods.ByName("ReadBlobStream")),
 			connect.WithClientOptions(opts...),
 		),
+		readBlobs: connect.NewClient[v1.ReadBlobsRequest, v1.ReadBlobsResponse](
+			httpClient,
+			baseURL+BlobServiceReadBlobsProcedure,
+			connect.WithSchema(blobServiceMethods.ByName("ReadBlobs")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -110,6 +122,7 @@ type blobServiceClient struct {
 	uploadBlobs      *connect.Client[v1.UploadBlobsRequest, v1.UploadBlobsResponse]
 	uploadBlobStream *connect.Client[v1.UploadBlobChunk, v1.UploadBlobResponse]
 	readBlobStream   *connect.Client[v1.ReadBlobStreamRequest, v1.ReadBlobChunk]
+	readBlobs        *connect.Client[v1.ReadBlobsRequest, v1.ReadBlobsResponse]
 }
 
 // GetBlobStatus calls gitslice.core.v1.BlobService.GetBlobStatus.
@@ -137,6 +150,11 @@ func (c *blobServiceClient) ReadBlobStream(ctx context.Context, req *connect.Req
 	return c.readBlobStream.CallServerStream(ctx, req)
 }
 
+// ReadBlobs calls gitslice.core.v1.BlobService.ReadBlobs.
+func (c *blobServiceClient) ReadBlobs(ctx context.Context, req *connect.Request[v1.ReadBlobsRequest]) (*connect.Response[v1.ReadBlobsResponse], error) {
+	return c.readBlobs.CallUnary(ctx, req)
+}
+
 // BlobServiceHandler is an implementation of the gitslice.core.v1.BlobService service.
 type BlobServiceHandler interface {
 	GetBlobStatus(context.Context, *connect.Request[v1.GetBlobStatusRequest]) (*connect.Response[v1.GetBlobStatusResponse], error)
@@ -146,6 +164,10 @@ type BlobServiceHandler interface {
 	UploadBlobs(context.Context, *connect.Request[v1.UploadBlobsRequest]) (*connect.Response[v1.UploadBlobsResponse], error)
 	UploadBlobStream(context.Context, *connect.ClientStream[v1.UploadBlobChunk]) (*connect.Response[v1.UploadBlobResponse], error)
 	ReadBlobStream(context.Context, *connect.Request[v1.ReadBlobStreamRequest], *connect.ServerStream[v1.ReadBlobChunk]) error
+	// ReadBlobs downloads many small blobs or FastCDC chunks from one slice in
+	// one call (bounded by server max count and byte limits). Larger blobs use
+	// ReadBlobStream.
+	ReadBlobs(context.Context, *connect.Request[v1.ReadBlobsRequest]) (*connect.Response[v1.ReadBlobsResponse], error)
 }
 
 // NewBlobServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -185,6 +207,12 @@ func NewBlobServiceHandler(svc BlobServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(blobServiceMethods.ByName("ReadBlobStream")),
 		connect.WithHandlerOptions(opts...),
 	)
+	blobServiceReadBlobsHandler := connect.NewUnaryHandler(
+		BlobServiceReadBlobsProcedure,
+		svc.ReadBlobs,
+		connect.WithSchema(blobServiceMethods.ByName("ReadBlobs")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/gitslice.core.v1.BlobService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case BlobServiceGetBlobStatusProcedure:
@@ -197,6 +225,8 @@ func NewBlobServiceHandler(svc BlobServiceHandler, opts ...connect.HandlerOption
 			blobServiceUploadBlobStreamHandler.ServeHTTP(w, r)
 		case BlobServiceReadBlobStreamProcedure:
 			blobServiceReadBlobStreamHandler.ServeHTTP(w, r)
+		case BlobServiceReadBlobsProcedure:
+			blobServiceReadBlobsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -224,4 +254,8 @@ func (UnimplementedBlobServiceHandler) UploadBlobStream(context.Context, *connec
 
 func (UnimplementedBlobServiceHandler) ReadBlobStream(context.Context, *connect.Request[v1.ReadBlobStreamRequest], *connect.ServerStream[v1.ReadBlobChunk]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.BlobService.ReadBlobStream is not implemented"))
+}
+
+func (UnimplementedBlobServiceHandler) ReadBlobs(context.Context, *connect.Request[v1.ReadBlobsRequest]) (*connect.Response[v1.ReadBlobsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.BlobService.ReadBlobs is not implemented"))
 }

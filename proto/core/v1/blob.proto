@@ -16,6 +16,10 @@ service BlobService {
   rpc UploadBlobs(UploadBlobsRequest) returns (UploadBlobsResponse);
   rpc UploadBlobStream(stream UploadBlobChunk) returns (UploadBlobResponse);
   rpc ReadBlobStream(ReadBlobStreamRequest) returns (stream ReadBlobChunk);
+  // ReadBlobs downloads many small blobs or FastCDC chunks from one slice in
+  // one call (bounded by server max count and byte limits). Larger blobs use
+  // ReadBlobStream.
+  rpc ReadBlobs(ReadBlobsRequest) returns (ReadBlobsResponse);
 }
 
 message GetBlobStatusRequest {
@@ -84,4 +88,19 @@ message ReadBlobChunk {
   bytes data = 1;
   int64 offset = 2;
   string content_hash = 3;
+}
+
+message ReadBlobsRequest {
+  SliceRef slice = 1;
+  repeated string content_hashes = 2;
+}
+
+message ReadBlobsEntry {
+  string content_hash = 1;
+  bytes data = 2;
+}
+
+message ReadBlobsResponse {
+  repeated ReadBlobsEntry blobs = 1;
+  repeated string missing_hashes = 2;
 }

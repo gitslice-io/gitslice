@@ -3,8 +3,13 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"os"
+	"strings"
+	"sync"
 
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
@@ -272,4 +277,152 @@ func accessibleBlobHashes(ctx context.Context, blobs storage.BlobStore, slice *c
 		}
 	}
 	return accessible, nil
+}
+
+const (
+	readBlobsMaxHashes      = 512
+	readBlobsMaxBytes       = 32 << 20
+	readBlobsMaxSingleBytes = 4 << 20
+	readBlobsReads          = 32
+)
+
+// ReadBlobs downloads up to 512 small blobs or FastCDC chunks from one
+// authorized slice in a single RPC (bounded at 32 MiB total, 4 MiB per blob).
+func (s *BlobService) ReadBlobs(ctx context.Context, req *corev1.ReadBlobsRequest) (*corev1.ReadBlobsResponse, error) {
+	subjectID, err := requireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if req.GetSlice() == nil {
+		return nil, status.Error(codes.InvalidArgument, "slice is required")
+	}
+	rawHashes := req.GetContentHashes()
+	if len(rawHashes) > readBlobsMaxHashes {
+		return nil, status.Errorf(codes.InvalidArgument, "read at most %d blobs per call", readBlobsMaxHashes)
+	}
+	slice, err := resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.GetSlice(), authz.ActionRead)
+	if err != nil {
+		return nil, err
+	}
+	if len(rawHashes) == 0 {
+		return &corev1.ReadBlobsResponse{}, nil
+	}
+
+	unique := make([]string, 0, len(rawHashes))
+	seen := make(map[string]struct{}, len(rawHashes))
+	for _, raw := range rawHashes {
+		h := strings.TrimSpace(raw)
+		if h == "" {
+			return nil, status.Error(codes.InvalidArgument, "content hash is required")
+		}
+		if _, dup := seen[h]; dup {
+			continue
+		}
+		seen[h] = struct{}{}
+		unique = append(unique, h)
+	}
+
+	accessible, err := accessibleBlobHashes(ctx, s.Blobs, slice, unique)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	accessibleHashes := make([]string, 0, len(accessible))
+	for _, h := range unique {
+		if accessible[h] {
+			accessibleHashes = append(accessibleHashes, h)
+		}
+	}
+	records, err := s.Blobs.GetByContentHash(ctx, accessibleHashes)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	byHash := make(map[string]*corev1.BlobRecord, len(records))
+	for _, rec := range records {
+		if rec != nil && rec.State == "available" {
+			byHash[rec.ContentHash] = rec
+		}
+	}
+
+	type fetchTarget struct {
+		hash     string
+		location string
+		size     int64
+	}
+	var targets []fetchTarget
+	var missing []string
+	var plannedBytes int64
+	for _, h := range unique {
+		rec := byHash[h]
+		if rec == nil {
+			missing = append(missing, h)
+			continue
+		}
+		if rec.Size > readBlobsMaxSingleBytes {
+			return nil, status.Errorf(codes.ResourceExhausted, "blob %s (%d bytes) exceeds ReadBlobs single-blob limit of %d bytes; use ReadBlobStream", h, rec.Size, readBlobsMaxSingleBytes)
+		}
+		plannedBytes += rec.Size
+		if plannedBytes > readBlobsMaxBytes {
+			return nil, status.Errorf(codes.ResourceExhausted, "requested blobs exceed ReadBlobs batch limit of %d bytes", readBlobsMaxBytes)
+		}
+		loc := rec.StorageLocation
+		if loc == "" {
+			loc = objectstore.BlobKey(h)
+		}
+		targets = append(targets, fetchTarget{hash: h, location: loc, size: rec.Size})
+	}
+
+	entries := make([]*corev1.ReadBlobsEntry, len(targets))
+	var missingMu sync.Mutex
+	var actualBytes int64
+	group, gctx := errgroup.WithContext(ctx)
+	group.SetLimit(readBlobsReads)
+	for i, target := range targets {
+		i, target := i, target
+		group.Go(func() error {
+			rc, err := s.ObjectStore.Get(gctx, target.location, 0, 0)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					missingMu.Lock()
+					missing = append(missing, target.hash)
+					missingMu.Unlock()
+					return nil
+				}
+				return grpcError(err)
+			}
+			data, readErr := io.ReadAll(io.LimitReader(rc, readBlobsMaxSingleBytes+1))
+			_ = rc.Close()
+			if readErr != nil {
+				return grpcError(readErr)
+			}
+			if int64(len(data)) > readBlobsMaxSingleBytes {
+				return status.Errorf(codes.ResourceExhausted, "blob %s exceeds ReadBlobs single-blob limit of %d bytes; use ReadBlobStream", target.hash, readBlobsMaxSingleBytes)
+			}
+			missingMu.Lock()
+			actualBytes += int64(len(data))
+			over := actualBytes > readBlobsMaxBytes
+			missingMu.Unlock()
+			if over {
+				return status.Errorf(codes.ResourceExhausted, "requested blobs exceed ReadBlobs batch limit of %d bytes", readBlobsMaxBytes)
+			}
+			entries[i] = &corev1.ReadBlobsEntry{
+				ContentHash: target.hash,
+				Data:        data,
+			}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+
+	out := make([]*corev1.ReadBlobsEntry, 0, len(entries))
+	for _, e := range entries {
+		if e != nil {
+			out = append(out, e)
+		}
+	}
+	return &corev1.ReadBlobsResponse{
+		Blobs:         out,
+		MissingHashes: missing,
+	}, nil
 }

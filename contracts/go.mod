@@ -6,7 +6,7 @@ require (
 	github.com/bmatcuk/doublestar/v4 v4.10.0
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/klauspost/compress v1.17.11
-	gitslice.io/gitslice/core v0.2.1
+	gitslice.io/gitslice/core v0.3.0
 	gitslice.io/gitslice/proto v0.1.0
 	golang.org/x/sync v0.12.0
 	google.golang.org/grpc v1.67.1
@@ -15,6 +15,7 @@ require (
 )
 
 require (
+	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
 	github.com/kr/pretty v0.3.1 // indirect
 	github.com/rogpeppe/go-internal v1.14.1 // indirect
 	golang.org/x/net v0.28.0 // indirect

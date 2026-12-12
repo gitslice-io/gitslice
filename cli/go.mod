@@ -13,7 +13,7 @@ require (
 	gitslice.io/gitslice/client/fusefs v0.3.0
 	gitslice.io/gitslice/client/nfsfs v0.3.0
 	gitslice.io/gitslice/contracts v0.1.0
-	gitslice.io/gitslice/core v0.2.1
+	gitslice.io/gitslice/core v0.3.0
 	gitslice.io/gitslice/proto v0.1.0
 	golang.org/x/net v0.28.0
 	golang.org/x/sync v0.12.0
@@ -27,6 +27,7 @@ require (
 require (
 	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/hanwen/go-fuse/v2 v2.12.0 // indirect
+	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/itchyny/timefmt-go v0.1.6 // indirect
 	github.com/kr/text v0.2.0 // indirect

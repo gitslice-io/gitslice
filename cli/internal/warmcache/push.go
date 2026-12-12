@@ -7,13 +7,16 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"gitslice.io/gitslice/cli/internal/transfer"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/cachecfg"
+	"gitslice.io/gitslice/core/cdc"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
@@ -25,9 +28,10 @@ import (
 
 const (
 	blobStatusBatchSize = 1000
-	uploadBatchMaxBlobs = 1000
-	uploadBatchMaxBytes = 16 << 20
+	uploadBatchMaxBlobs = 256
+	uploadBatchMaxBytes = 4 << 20
 	defaultPushWorkers  = 8
+	chunkThresholdBytes = int64(cdc.DefaultThreshold)
 )
 
 // PushOptions customizes warm build-cache snapshot capture and upload.
@@ -57,14 +61,17 @@ type PushResult struct {
 	UploadedBlobs        int    `json:"uploaded_blobs"`
 	UploadedBytes        int64  `json:"uploaded_bytes"`
 	DeduplicatedBlobs    int    `json:"deduplicated_blobs"`
+	ChunkedFiles         int    `json:"chunked_files,omitempty"`
 	Skipped              bool   `json:"skipped,omitempty"`
 	SkippedReason        string `json:"skipped_reason,omitempty"`
 	PrunedExpiredCount   int32  `json:"pruned_expired_count,omitempty"`
 	EvictedOverflowCount int32  `json:"evicted_overflow_count,omitempty"`
 }
 
-// PushMount captures the local mount_path directory safely, uploads only
-// missing content-addressed blobs plus a deterministic SnapshotManifest blob,
+// PushMount captures the local mount_path directory safely, splits large files
+// (>= 256 KiB) with FastCDC so sub-file edits deduplicate cleanly and arbitrary
+// binaries bypass single-blob upload ceilings, uploads only missing
+// content-addressed blobs/chunks plus a deterministic SnapshotManifest blob,
 // and commits the resulting warm build-cache snapshot via CacheService.
 func PushMount(
 	ctx context.Context,
@@ -123,7 +130,7 @@ func PushMount(
 		return res, fmt.Errorf("mount_path %q must be a real directory inside the workspace", mount.MountPath)
 	}
 
-	captured, err := scanMountDirectory(ctx, mountDir, clients.ObjectCache)
+	captured, err := scanMountDirectory(ctx, mountDir, clients.ObjectCache, opts.Workers)
 	if err != nil {
 		return res, err
 	}
@@ -143,6 +150,7 @@ func PushMount(
 	res.RootTreeID = manifestHash
 	res.FileCount = captured.fileCount
 	res.TotalBytes = captured.totalBytes
+	res.ChunkedFiles = captured.chunkedFiles
 
 	if opts.BaseRootTreeID != "" && manifestHash == opts.BaseRootTreeID {
 		res.Skipped = true
@@ -154,10 +162,10 @@ func PushMount(
 		_, _ = clients.ObjectCache.PutBytes(manifestBytes)
 	}
 
-	// Build upload table (unique file blobs + manifest blob).
-	uploadCandidates := make(map[string]localBlobSource, len(captured.filesByHash)+1)
-	allHashes := make([]string, 0, len(captured.filesByHash)+1)
-	for hash, src := range captured.filesByHash {
+	// Build upload table (unique file blobs / FastCDC chunks + manifest blob).
+	uploadCandidates := make(map[string]localBlobSource, len(captured.blobsByHash)+1)
+	allHashes := make([]string, 0, len(captured.blobsByHash)+1)
+	for hash, src := range captured.blobsByHash {
 		uploadCandidates[hash] = src
 		allHashes = append(allHashes, hash)
 	}
@@ -183,17 +191,22 @@ func PushMount(
 	res.UploadedBytes = uploadedBytes
 
 	changesetID := strings.TrimSpace(opts.ChangesetID)
-	commitResp, err := clients.Cache.CommitCacheSnapshot(ctx, &corev1.CommitCacheSnapshotRequest{
-		Slice:            sliceRef,
-		MountName:        mount.Name,
-		Key:              key,
-		Scope:            normScope,
-		RootTreeId:       manifestHash,
-		TotalBytes:       captured.totalBytes,
-		FileCount:        captured.fileCount,
-		RetentionSeconds: int64(mount.Retention.Seconds()),
-		MaxSnapshots:     int32(mount.MaxSnapshots),
-		ChangesetId:      changesetID,
+	var commitResp *corev1.CommitCacheSnapshotResponse
+	err = retryTransient(ctx, defaultRPCMaxAttempts, func() error {
+		var rpcErr error
+		commitResp, rpcErr = clients.Cache.CommitCacheSnapshot(ctx, &corev1.CommitCacheSnapshotRequest{
+			Slice:            sliceRef,
+			MountName:        mount.Name,
+			Key:              key,
+			Scope:            normScope,
+			RootTreeId:       manifestHash,
+			TotalBytes:       captured.totalBytes,
+			FileCount:        captured.fileCount,
+			RetentionSeconds: int64(mount.Retention.Seconds()),
+			MaxSnapshots:     int32(mount.MaxSnapshots),
+			ChangesetId:      changesetID,
+		})
+		return rpcErr
 	})
 	if err != nil {
 		return res, err
@@ -208,26 +221,38 @@ func PushMount(
 
 type localBlobSource struct {
 	absPath string
+	offset  int64
+	isSlice bool
 	size    int64
 	data    []byte
 }
 
 type capturedMount struct {
-	entries     []cachecfg.SnapshotManifestEntry
-	filesByHash map[string]localBlobSource
-	fileCount   int64
-	totalBytes  int64
+	entries      []cachecfg.SnapshotManifestEntry
+	blobsByHash  map[string]localBlobSource
+	fileCount    int64
+	totalBytes   int64
+	chunkedFiles int
 }
 
-func scanMountDirectory(ctx context.Context, mountDir string, objCache *clientcache.ObjectCache) (capturedMount, error) {
+type pendingRegularFile struct {
+	absPath       string
+	slashRel      string
+	perm          uint32
+	size          int64
+	mtimeUnixNano int64
+}
+
+func scanMountDirectory(ctx context.Context, mountDir string, objCache *clientcache.ObjectCache, workers int) (capturedMount, error) {
 	out := capturedMount{
-		filesByHash: map[string]localBlobSource{},
+		blobsByHash: map[string]localBlobSource{},
 	}
 	dirHasChild := map[string]bool{}
 	var allDirs []struct {
 		rel  string
 		mode uint32
 	}
+	var regularFiles []pendingRegularFile
 
 	err := filepath.WalkDir(mountDir, func(p string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
@@ -287,41 +312,21 @@ func scanMountDirectory(ctx context.Context, mountDir string, objCache *clientca
 				mode uint32
 			}{rel: slashRel, mode: uint32(mode.Perm() & 0o777)})
 		case mode.IsRegular():
-			var contentHash string
-			var size int64
-			if objCache != nil {
-				obj, putErr := objCache.PutFile(p)
-				if putErr != nil {
-					return fmt.Errorf("hash/cache %q: %w", slashRel, putErr)
-				}
-				contentHash = obj.ContentHash
-				size = obj.Size
-			} else {
-				var hashErr error
-				contentHash, size, hashErr = hashLocalFile(p)
-				if hashErr != nil {
-					return fmt.Errorf("hash %q: %w", slashRel, hashErr)
-				}
-			}
 			perm := uint32(mode.Perm() & 0o777)
 			if perm == 0 {
 				perm = 0o644
 			}
-			out.entries = append(out.entries, cachecfg.SnapshotManifestEntry{
-				Path:        slashRel,
-				Kind:        cachecfg.SnapshotEntryFile,
-				ContentHash: contentHash,
-				Mode:        perm,
-				Size:        size,
-			})
-			if _, exists := out.filesByHash[contentHash]; !exists {
-				out.filesByHash[contentHash] = localBlobSource{
-					absPath: p,
-					size:    size,
-				}
+			mtimeNs := info.ModTime().UTC().UnixNano()
+			if mtimeNs < 0 {
+				mtimeNs = 0
 			}
-			out.fileCount++
-			out.totalBytes += size
+			regularFiles = append(regularFiles, pendingRegularFile{
+				absPath:       p,
+				slashRel:      slashRel,
+				perm:          perm,
+				size:          info.Size(),
+				mtimeUnixNano: mtimeNs,
+			})
 		default:
 			// Skip special files (sockets, FIFOs, device nodes).
 			return nil
@@ -330,6 +335,112 @@ func scanMountDirectory(ctx context.Context, mountDir string, objCache *clientca
 	})
 	if err != nil {
 		return capturedMount{}, err
+	}
+
+	scanWorkers := workers
+	if scanWorkers <= 0 {
+		scanWorkers = max(runtime.NumCPU()*2, 4)
+		if scanWorkers > 16 {
+			scanWorkers = 16
+		}
+	}
+
+	type scannedFile struct {
+		entry   cachecfg.SnapshotManifestEntry
+		blobs   map[string]localBlobSource
+		size    int64
+		chunked bool
+	}
+	scanned := make([]scannedFile, len(regularFiles))
+	chunker := cdc.NewChunker(cdc.Options{})
+
+	group, gctx := errgroup.WithContext(ctx)
+	group.SetLimit(scanWorkers)
+	for i, rf := range regularFiles {
+		i, rf := i, rf
+		group.Go(func() error {
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+			if rf.size >= chunkThresholdBytes {
+				contentHash, actualSize, chunks, chunkSources, err := chunkLocalFile(rf.absPath, chunker)
+				if err != nil {
+					return fmt.Errorf("chunk %q: %w", rf.slashRel, err)
+				}
+				if objCache != nil && !objCache.Exists(contentHash) {
+					// Populate local shared cache so subsequent warm local mounts on
+					// the same host hit local CoW/copy without reassembling chunks.
+					_, _ = objCache.PutFile(rf.absPath)
+				}
+				scanned[i] = scannedFile{
+					entry: cachecfg.SnapshotManifestEntry{
+						Path:          rf.slashRel,
+						Kind:          cachecfg.SnapshotEntryFile,
+						ContentHash:   contentHash,
+						Chunks:        chunks,
+						Mode:          rf.perm,
+						Size:          actualSize,
+						MtimeUnixNano: rf.mtimeUnixNano,
+					},
+					blobs:   chunkSources,
+					size:    actualSize,
+					chunked: true,
+				}
+				return nil
+			}
+
+			var contentHash string
+			var size int64
+			if objCache != nil {
+				obj, putErr := objCache.PutFile(rf.absPath)
+				if putErr != nil {
+					return fmt.Errorf("hash/cache %q: %w", rf.slashRel, putErr)
+				}
+				contentHash = obj.ContentHash
+				size = obj.Size
+			} else {
+				var hashErr error
+				contentHash, size, hashErr = hashLocalFile(rf.absPath)
+				if hashErr != nil {
+					return fmt.Errorf("hash %q: %w", rf.slashRel, hashErr)
+				}
+			}
+			scanned[i] = scannedFile{
+				entry: cachecfg.SnapshotManifestEntry{
+					Path:          rf.slashRel,
+					Kind:          cachecfg.SnapshotEntryFile,
+					ContentHash:   contentHash,
+					Mode:          rf.perm,
+					Size:          size,
+					MtimeUnixNano: rf.mtimeUnixNano,
+				},
+				blobs: map[string]localBlobSource{
+					contentHash: {
+						absPath: rf.absPath,
+						size:    size,
+					},
+				},
+				size: size,
+			}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return capturedMount{}, err
+	}
+
+	for _, sf := range scanned {
+		out.entries = append(out.entries, sf.entry)
+		out.fileCount++
+		out.totalBytes += sf.size
+		if sf.chunked {
+			out.chunkedFiles++
+		}
+		for h, src := range sf.blobs {
+			if _, exists := out.blobsByHash[h]; !exists {
+				out.blobsByHash[h] = src
+			}
+		}
 	}
 
 	// Preserve empty directories explicitly.
@@ -347,6 +458,42 @@ func scanMountDirectory(ctx context.Context, mountDir string, objCache *clientca
 		}
 	}
 	return out, nil
+}
+
+func chunkLocalFile(p string, chunker *cdc.Chunker) (string, int64, []cachecfg.SnapshotManifestChunk, map[string]localBlobSource, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", 0, nil, nil, err
+	}
+	defer f.Close()
+
+	hasher := objectid.NewBlobHasher()
+	tr := io.TeeReader(f, hasher)
+
+	var chunks []cachecfg.SnapshotManifestChunk
+	sources := make(map[string]localBlobSource)
+	var total int64
+
+	err = chunker.ChunkReader(tr, func(ch cdc.Chunk) error {
+		chunks = append(chunks, cachecfg.SnapshotManifestChunk{
+			ContentHash: ch.Hash,
+			Size:        ch.Size,
+		})
+		if _, exists := sources[ch.Hash]; !exists {
+			sources[ch.Hash] = localBlobSource{
+				absPath: p,
+				offset:  ch.Offset,
+				isSlice: true,
+				size:    ch.Size,
+			}
+		}
+		total += ch.Size
+		return nil
+	})
+	if err != nil {
+		return "", 0, nil, nil, err
+	}
+	return hasher.RawContentHash(), total, chunks, sources, nil
 }
 
 func hashLocalFile(p string) (string, int64, error) {
@@ -367,31 +514,56 @@ func findMissingBlobs(ctx context.Context, blobClient corev1.BlobServiceClient, 
 	if len(hashes) == 0 {
 		return nil, nil
 	}
-	var missing []string
+	var batches [][]string
 	for start := 0; start < len(hashes); start += blobStatusBatchSize {
 		end := start + blobStatusBatchSize
 		if end > len(hashes) {
 			end = len(hashes)
 		}
-		batch := hashes[start:end]
-		resp, err := blobClient.GetBlobStatus(ctx, &corev1.GetBlobStatusRequest{
-			Slice:         sliceRef,
-			ContentHashes: batch,
+		batches = append(batches, hashes[start:end])
+	}
+
+	var mu sync.Mutex
+	var missing []string
+	group, gctx := errgroup.WithContext(ctx)
+	group.SetLimit(defaultPushWorkers)
+	for _, batch := range batches {
+		batch := batch
+		group.Go(func() error {
+			var resp *corev1.GetBlobStatusResponse
+			err := retryTransient(gctx, defaultRPCMaxAttempts, func() error {
+				var rpcErr error
+				resp, rpcErr = blobClient.GetBlobStatus(gctx, &corev1.GetBlobStatusRequest{
+					Slice:         sliceRef,
+					ContentHashes: batch,
+				})
+				return rpcErr
+			})
+			if err != nil {
+				return err
+			}
+			available := make(map[string]bool, len(resp.GetBlobs()))
+			for _, rec := range resp.GetBlobs() {
+				if rec.GetState() == "available" {
+					available[rec.GetContentHash()] = true
+				}
+			}
+			var batchMissing []string
+			for _, h := range batch {
+				if !available[h] {
+					batchMissing = append(batchMissing, h)
+				}
+			}
+			if len(batchMissing) > 0 {
+				mu.Lock()
+				missing = append(missing, batchMissing...)
+				mu.Unlock()
+			}
+			return nil
 		})
-		if err != nil {
-			return nil, err
-		}
-		available := make(map[string]bool, len(resp.GetBlobs()))
-		for _, rec := range resp.GetBlobs() {
-			if rec.GetState() == "available" {
-				available[rec.GetContentHash()] = true
-			}
-		}
-		for _, h := range batch {
-			if !available[h] {
-				missing = append(missing, h)
-			}
-		}
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
 	}
 	return missing, nil
 }
@@ -447,6 +619,18 @@ func uploadMissingBlobs(
 		if item.src.data != nil {
 			return item.src.data, nil
 		}
+		if item.src.isSlice {
+			f, err := os.Open(item.src.absPath)
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			buf := make([]byte, item.src.size)
+			if _, err := io.ReadFull(io.NewSectionReader(f, item.src.offset, item.src.size), buf); err != nil {
+				return nil, err
+			}
+			return buf, nil
+		}
 		if objCache != nil && objCache.Exists(item.hash) {
 			if b, err := objCache.Read(item.hash); err == nil {
 				return b, nil
@@ -474,24 +658,30 @@ func uploadMissingBlobs(
 				}
 				batchSize += int64(len(data))
 			}
-			_, err := blobClient.UploadBlobs(groupCtx, &corev1.UploadBlobsRequest{
-				Slice: sliceRef,
-				Blobs: entries,
-			}, grpc.UseCompressor(gzip.Name))
-			if err != nil {
-				if grpcstatus.Code(err) == codes.Unimplemented {
+			err := retryTransient(groupCtx, defaultRPCMaxAttempts, func() error {
+				_, rpcErr := blobClient.UploadBlobs(groupCtx, &corev1.UploadBlobsRequest{
+					Slice: sliceRef,
+					Blobs: entries,
+				}, grpc.UseCompressor(gzip.Name))
+				if rpcErr != nil && grpcstatus.Code(rpcErr) == codes.Unimplemented {
 					for _, e := range entries {
-						if _, oneErr := blobClient.UploadBlob(groupCtx, &corev1.UploadBlobRequest{
-							Slice:       sliceRef,
-							ContentHash: e.ContentHash,
-							Data:        e.Data,
+						if oneErr := retryTransient(groupCtx, defaultRPCMaxAttempts, func() error {
+							_, uErr := blobClient.UploadBlob(groupCtx, &corev1.UploadBlobRequest{
+								Slice:       sliceRef,
+								ContentHash: e.ContentHash,
+								Data:        e.Data,
+							})
+							return uErr
 						}); oneErr != nil {
 							return oneErr
 						}
 					}
-				} else {
-					return err
+					return nil
 				}
+				return rpcErr
+			})
+			if err != nil {
+				return err
 			}
 			uploadedCount.Add(int64(len(batch)))
 			uploadedBytes.Add(batchSize)
@@ -502,18 +692,26 @@ func uploadMissingBlobs(
 	for _, item := range large {
 		item := item
 		group.Go(func() error {
-			var r io.ReadCloser
-			var err error
-			if objCache != nil && objCache.Exists(item.hash) {
-				r, err = objCache.Open(item.hash)
-			} else {
-				r, err = os.Open(item.src.absPath)
-			}
+			err := retryTransient(groupCtx, defaultRPCMaxAttempts, func() error {
+				if item.src.data != nil {
+					_, uErr := transfer.UploadBlobBytes(groupCtx, blobClient, sliceRef, item.hash, item.src.data)
+					return uErr
+				}
+				var r io.ReadCloser
+				var openErr error
+				if objCache != nil && objCache.Exists(item.hash) {
+					r, openErr = objCache.Open(item.hash)
+				} else {
+					r, openErr = os.Open(item.src.absPath)
+				}
+				if openErr != nil {
+					return openErr
+				}
+				defer r.Close()
+				_, uErr := transfer.UploadBlobReader(groupCtx, blobClient, sliceRef, item.hash, item.src.size, r)
+				return uErr
+			})
 			if err != nil {
-				return err
-			}
-			defer r.Close()
-			if _, err := transfer.UploadBlobReader(groupCtx, blobClient, sliceRef, item.hash, item.src.size, r); err != nil {
 				return err
 			}
 			uploadedCount.Add(1)

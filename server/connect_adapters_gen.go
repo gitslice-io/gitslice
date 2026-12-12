@@ -376,6 +376,10 @@ func (a connectBlobServiceAdapter) ReadBlobStream(ctx context.Context, req *conn
 	return connectError(a.svc.ReadBlobStream(req.Msg, newConnectServerStream(ctx, stream)))
 }
 
+func (a connectBlobServiceAdapter) ReadBlobs(ctx context.Context, req *connect.Request[corev1.ReadBlobsRequest]) (*connect.Response[corev1.ReadBlobsResponse], error) {
+	return connectResponse(a.svc.ReadBlobs(ctx, req.Msg))
+}
+
 type connectCacheServiceAdapter struct {
 	svc *service.CacheService
 }

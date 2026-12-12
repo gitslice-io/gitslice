@@ -12,16 +12,27 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"gitslice.io/gitslice/cli/internal/transfer"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/cachecfg"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/encoding/gzip"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
-const defaultHydrateWorkers = 8
+const (
+	defaultHydrateWorkers       = 16
+	defaultStreamFallbackWorker = 32
+	hydrateBatchMaxBlobs        = 128
+	hydrateBatchMaxBytes        = 4 << 20
+)
 
 // Clients bundles the RPC clients and local shared object cache used to
 // hydrate and upload warm build-cache snapshots.
@@ -61,8 +72,9 @@ type MountResult struct {
 }
 
 // HydrateMount resolves the best matching warm build-cache snapshot for mount
-// and safely materializes its files, directories, and confined relative
-// symlinks into mount_path. A cache miss returns Hit=false with a nil error.
+// and safely materializes its files (reassembling FastCDC chunked entries when
+// needed), directories, confined relative symlinks, and preserved mtimes into
+// mount_path. A cache miss returns Hit=false with a nil error.
 func HydrateMount(
 	ctx context.Context,
 	clients Clients,
@@ -101,12 +113,17 @@ func HydrateMount(
 		Key:          key,
 	}
 
-	resolved, err := clients.Cache.ResolveCache(ctx, &corev1.ResolveCacheRequest{
-		Slice:        sliceRef,
-		MountName:    mount.Name,
-		Key:          key,
-		FallbackKeys: fallbacks,
-		Scope:        normScope,
+	var resolved *corev1.ResolveCacheResponse
+	err = retryTransient(ctx, defaultRPCMaxAttempts, func() error {
+		var rpcErr error
+		resolved, rpcErr = clients.Cache.ResolveCache(ctx, &corev1.ResolveCacheRequest{
+			Slice:        sliceRef,
+			MountName:    mount.Name,
+			Key:          key,
+			FallbackKeys: fallbacks,
+			Scope:        normScope,
+		})
+		return rpcErr
 	})
 	if err != nil {
 		return res, err
@@ -132,18 +149,62 @@ func HydrateMount(
 		return res, fmt.Errorf("invalid cache manifest %s: %w", snap.GetRootTreeId(), err)
 	}
 
-	// Collect unique file content hashes to download into ObjectCache (or memory when cache is nil).
-	uniqueHashes := make([]string, 0)
-	seenHashes := map[string]struct{}{}
+	// Partition unique files into local-cache hits vs remote downloads (raw blobs or FastCDC chunks).
+	type blobDownload struct {
+		hash string
+		size int64
+	}
+	var cacheHits atomic.Int64
+	var cacheMisses atomic.Int64
+	var memBlobsMu sync.Mutex
+	memBlobs := map[string][]byte{}
+
+	seenFileHashes := map[string]struct{}{}
+	seenDownloadHashes := map[string]struct{}{}
+	var missingDownloads []blobDownload
+	var chunkedToAssemble []cachecfg.SnapshotManifestEntry
+
 	for _, entry := range manifest.Entries {
 		if entry.Kind != cachecfg.SnapshotEntryFile {
 			continue
 		}
-		if _, dup := seenHashes[entry.ContentHash]; dup {
+		if _, dup := seenFileHashes[entry.ContentHash]; dup {
 			continue
 		}
-		seenHashes[entry.ContentHash] = struct{}{}
-		uniqueHashes = append(uniqueHashes, entry.ContentHash)
+		seenFileHashes[entry.ContentHash] = struct{}{}
+
+		if clients.ObjectCache != nil && hasCachedBlobWithSize(clients.ObjectCache, entry.ContentHash, entry.Size) {
+			cacheHits.Add(1)
+			continue
+		}
+
+		if len(entry.Chunks) > 0 {
+			chunkedToAssemble = append(chunkedToAssemble, entry)
+			for _, ch := range entry.Chunks {
+				if _, dup := seenDownloadHashes[ch.ContentHash]; dup {
+					continue
+				}
+				seenDownloadHashes[ch.ContentHash] = struct{}{}
+				if clients.ObjectCache != nil && hasCachedBlobWithSize(clients.ObjectCache, ch.ContentHash, ch.Size) {
+					continue
+				}
+				missingDownloads = append(missingDownloads, blobDownload{
+					hash: ch.ContentHash,
+					size: ch.Size,
+				})
+			}
+			cacheMisses.Add(1)
+			continue
+		}
+
+		if _, dup := seenDownloadHashes[entry.ContentHash]; !dup {
+			seenDownloadHashes[entry.ContentHash] = struct{}{}
+			missingDownloads = append(missingDownloads, blobDownload{
+				hash: entry.ContentHash,
+				size: entry.Size,
+			})
+		}
+		cacheMisses.Add(1)
 	}
 
 	workers := opts.Workers
@@ -151,40 +212,230 @@ func HydrateMount(
 		workers = defaultHydrateWorkers
 	}
 
-	var cacheHits atomic.Int64
-	var cacheMisses atomic.Int64
-	var memBlobsMu sync.Mutex
-	memBlobs := map[string][]byte{}
+	// Download missing blobs & FastCDC chunks using batched ReadBlobs with
+	// automatic high-concurrency ReadBlobStream fallback on older servers.
+	if len(missingDownloads) > 0 {
+		var batchable []blobDownload
+		var streamOnly []blobDownload
+		for _, dl := range missingDownloads {
+			if dl.size > 0 && dl.size <= transfer.StreamThresholdBytes {
+				batchable = append(batchable, dl)
+			} else if dl.size == 0 {
+				batchable = append(batchable, dl)
+			} else {
+				streamOnly = append(streamOnly, dl)
+			}
+		}
 
-	fetchGroup, fetchCtx := errgroup.WithContext(ctx)
-	fetchGroup.SetLimit(workers)
-	for _, hash := range uniqueHashes {
-		hash := hash
-		fetchGroup.Go(func() error {
+		var batches [][]blobDownload
+		var cur []blobDownload
+		var curBytes int64
+		for _, dl := range batchable {
+			if len(cur) > 0 && (len(cur) >= hydrateBatchMaxBlobs || curBytes+dl.size > hydrateBatchMaxBytes) {
+				batches = append(batches, cur)
+				cur, curBytes = nil, 0
+			}
+			cur = append(cur, dl)
+			curBytes += dl.size
+		}
+		if len(cur) > 0 {
+			batches = append(batches, cur)
+		}
+
+		storeDownloadedBytes := func(hash string, data []byte) error {
+			if got := objectid.RawContentHash(data); got != hash {
+				return fmt.Errorf("blob integrity mismatch: expected %s, got %s", hash, got)
+			}
 			if clients.ObjectCache != nil {
-				if verified, ok := hasVerifiedCachedBlob(clients.ObjectCache, hash); ok && verified {
-					cacheHits.Add(1)
-					return nil
+				if _, err := clients.ObjectCache.PutBytes(data); err != nil {
+					return fmt.Errorf("cache blob %s: %w", hash, err)
 				}
-				if err := streamBlobToCache(fetchCtx, clients.Blob, clients.ObjectCache, sliceRef, hash); err != nil {
-					return err
-				}
-				cacheMisses.Add(1)
 				return nil
+			}
+			memBlobsMu.Lock()
+			memBlobs[hash] = data
+			memBlobsMu.Unlock()
+			return nil
+		}
+
+		fetchSingleStream := func(fetchCtx context.Context, hash string) error {
+			if clients.ObjectCache != nil {
+				return retryTransient(fetchCtx, defaultRPCMaxAttempts, func() error {
+					return streamBlobToCache(fetchCtx, clients.Blob, clients.ObjectCache, sliceRef, hash)
+				})
 			}
 			data, _, err := fetchVerifiedBlobBytes(fetchCtx, clients.Blob, nil, sliceRef, hash, 0)
 			if err != nil {
 				return err
 			}
-			cacheMisses.Add(1)
 			memBlobsMu.Lock()
 			memBlobs[hash] = data
 			memBlobsMu.Unlock()
 			return nil
-		})
+		}
+
+		var readBlobsUnsupported atomic.Bool
+		var fallbackMu sync.Mutex
+		var fallbackHashes []string
+
+		if len(batches) > 0 {
+			batchGroup, batchCtx := errgroup.WithContext(ctx)
+			batchGroup.SetLimit(workers)
+			for _, batch := range batches {
+				batch := batch
+				batchGroup.Go(func() error {
+					if readBlobsUnsupported.Load() {
+						fallbackMu.Lock()
+						for _, item := range batch {
+							fallbackHashes = append(fallbackHashes, item.hash)
+						}
+						fallbackMu.Unlock()
+						return nil
+					}
+					hashes := make([]string, len(batch))
+					for i, item := range batch {
+						hashes[i] = item.hash
+					}
+					var resp *corev1.ReadBlobsResponse
+					err := retryTransient(batchCtx, defaultRPCMaxAttempts, func() error {
+						var rpcErr error
+						resp, rpcErr = clients.Blob.ReadBlobs(batchCtx, &corev1.ReadBlobsRequest{
+							Slice:         sliceRef,
+							ContentHashes: hashes,
+						}, grpc.UseCompressor(gzip.Name))
+						return rpcErr
+					})
+					if err != nil {
+						if grpcstatus.Code(err) == codes.Unimplemented || grpcstatus.Code(err) == codes.ResourceExhausted {
+							if grpcstatus.Code(err) == codes.Unimplemented {
+								readBlobsUnsupported.Store(true)
+							}
+							fallbackMu.Lock()
+							for _, item := range batch {
+								fallbackHashes = append(fallbackHashes, item.hash)
+							}
+							fallbackMu.Unlock()
+							return nil
+						}
+						return err
+					}
+					returned := make(map[string]struct{}, len(resp.GetBlobs()))
+					for _, entry := range resp.GetBlobs() {
+						if err := storeDownloadedBytes(entry.GetContentHash(), entry.GetData()); err != nil {
+							return err
+						}
+						returned[entry.GetContentHash()] = struct{}{}
+					}
+					for _, h := range hashes {
+						if _, ok := returned[h]; !ok {
+							return fmt.Errorf("blob %s not found in ReadBlobs response", h)
+						}
+					}
+					return nil
+				})
+			}
+			if err := batchGroup.Wait(); err != nil {
+				return res, err
+			}
+		}
+
+		for _, item := range streamOnly {
+			fallbackHashes = append(fallbackHashes, item.hash)
+		}
+
+		if len(fallbackHashes) > 0 {
+			streamWorkers := max(workers, defaultStreamFallbackWorker)
+			streamGroup, streamCtx := errgroup.WithContext(ctx)
+			streamGroup.SetLimit(streamWorkers)
+			for _, h := range fallbackHashes {
+				h := h
+				streamGroup.Go(func() error {
+					return fetchSingleStream(streamCtx, h)
+				})
+			}
+			if err := streamGroup.Wait(); err != nil {
+				return res, err
+			}
+		}
 	}
-	if err := fetchGroup.Wait(); err != nil {
-		return res, err
+
+	// Reassemble missing FastCDC chunked files into ObjectCache (or memBlobs) with full-file SHA-256 verification.
+	if len(chunkedToAssemble) > 0 {
+		asmGroup, asmCtx := errgroup.WithContext(ctx)
+		asmGroup.SetLimit(workers)
+		for _, entry := range chunkedToAssemble {
+			entry := entry
+			asmGroup.Go(func() error {
+				if err := asmCtx.Err(); err != nil {
+					return err
+				}
+				if clients.ObjectCache != nil {
+					pr, pw := io.Pipe()
+					var writeErr error
+					go func() {
+						defer pw.Close()
+						for _, ch := range entry.Chunks {
+							f, err := clients.ObjectCache.Open(ch.ContentHash)
+							if err != nil {
+								writeErr = fmt.Errorf("open chunk %s for %q: %w", ch.ContentHash, entry.Path, err)
+								_ = pw.CloseWithError(writeErr)
+								return
+							}
+							n, copyErr := io.Copy(pw, f)
+							_ = f.Close()
+							if copyErr != nil {
+								writeErr = copyErr
+								_ = pw.CloseWithError(copyErr)
+								return
+							}
+							if n != ch.Size {
+								writeErr = fmt.Errorf("chunk %s size mismatch for %q: got %d want %d", ch.ContentHash, entry.Path, n, ch.Size)
+								_ = pw.CloseWithError(writeErr)
+								return
+							}
+						}
+					}()
+					obj, err := clients.ObjectCache.PutReader(pr)
+					_ = pr.Close()
+					if writeErr != nil {
+						return writeErr
+					}
+					if err != nil {
+						return fmt.Errorf("reassemble %q: %w", entry.Path, err)
+					}
+					if obj.ContentHash != entry.ContentHash {
+						return fmt.Errorf("reassembled %q integrity mismatch: expected %s, got %s", entry.Path, entry.ContentHash, obj.ContentHash)
+					}
+					return nil
+				}
+
+				var buf bytes.Buffer
+				buf.Grow(int(entry.Size))
+				for _, ch := range entry.Chunks {
+					memBlobsMu.Lock()
+					part, ok := memBlobs[ch.ContentHash]
+					memBlobsMu.Unlock()
+					if !ok {
+						return fmt.Errorf("missing chunk %s for %q", ch.ContentHash, entry.Path)
+					}
+					if int64(len(part)) != ch.Size {
+						return fmt.Errorf("chunk %s size mismatch for %q: got %d want %d", ch.ContentHash, entry.Path, len(part), ch.Size)
+					}
+					_, _ = buf.Write(part)
+				}
+				data := buf.Bytes()
+				if got := objectid.RawContentHash(data); got != entry.ContentHash {
+					return fmt.Errorf("reassembled %q integrity mismatch: expected %s, got %s", entry.Path, entry.ContentHash, got)
+				}
+				memBlobsMu.Lock()
+				memBlobs[entry.ContentHash] = data
+				memBlobsMu.Unlock()
+				return nil
+			})
+		}
+		if err := asmGroup.Wait(); err != nil {
+			return res, err
+		}
 	}
 
 	// Ensure mountDir exists with confined ancestor checks before opening ConfinedWriter.
@@ -241,6 +492,7 @@ func HydrateMount(
 		}
 	}
 
+	nowNs := time.Now().UTC().UnixNano()
 	var cowClones atomic.Int64
 	var bytesHydrated atomic.Int64
 	writeGroup, writeCtx := errgroup.WithContext(ctx)
@@ -255,15 +507,17 @@ func HydrateMount(
 			if mode == 0 {
 				mode = 0o644
 			}
+			var writtenPath string
 			if clients.ObjectCache != nil {
 				cachePath, err := clients.ObjectCache.Path(entry.ContentHash)
 				if err != nil {
 					return err
 				}
-				_, info, cloned, err := writer.CloneFromFile(entry.Path, mode, cachePath)
+				dstPath, info, cloned, err := writer.CloneFromFile(entry.Path, mode, cachePath)
 				if err != nil {
 					return fmt.Errorf("materialize %q: %w", entry.Path, err)
 				}
+				writtenPath = dstPath
 				if cloned {
 					cowClones.Add(1)
 				}
@@ -272,13 +526,24 @@ func HydrateMount(
 				} else {
 					bytesHydrated.Add(entry.Size)
 				}
-				return nil
-			}
-			data := memBlobs[entry.ContentHash]
-			if _, _, n, err := writer.WriteFromReader(entry.Path, mode, bytes.NewReader(data)); err != nil {
-				return fmt.Errorf("write %q: %w", entry.Path, err)
 			} else {
+				memBlobsMu.Lock()
+				data := memBlobs[entry.ContentHash]
+				memBlobsMu.Unlock()
+				dstPath, _, n, err := writer.WriteFromReader(entry.Path, mode, bytes.NewReader(data))
+				if err != nil {
+					return fmt.Errorf("write %q: %w", entry.Path, err)
+				}
+				writtenPath = dstPath
 				bytesHydrated.Add(n)
+			}
+			if entry.MtimeUnixNano > 0 && writtenPath != "" {
+				tsNs := entry.MtimeUnixNano
+				if tsNs > nowNs {
+					tsNs = nowNs
+				}
+				mt := time.Unix(0, tsNs)
+				_ = os.Chtimes(writtenPath, mt, mt)
 			}
 			return nil
 		})
@@ -364,23 +629,22 @@ func removeStaleMountEntries(mountDir string, keep map[string]struct{}) error {
 	return nil
 }
 
-func hasVerifiedCachedBlob(cache *clientcache.ObjectCache, contentHash string) (bool, bool) {
+func hasCachedBlobWithSize(cache *clientcache.ObjectCache, contentHash string, expectedSize int64) bool {
 	if cache == nil || !cache.Exists(contentHash) {
-		return false, false
+		return false
 	}
-	f, err := cache.Open(contentHash)
+	p, err := cache.Path(contentHash)
 	if err != nil {
-		return false, false
+		return false
 	}
-	defer f.Close()
-	h := objectid.NewBlobHasher()
-	if _, err := io.Copy(h, f); err != nil {
-		return false, false
+	info, err := os.Stat(p)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
 	}
-	if h.RawContentHash() != contentHash {
-		return false, false
+	if expectedSize >= 0 && info.Size() != expectedSize {
+		return false
 	}
-	return true, true
+	return true
 }
 
 func fetchVerifiedBlobBytes(ctx context.Context, blobClient corev1.BlobServiceClient, cache *clientcache.ObjectCache, sliceRef *corev1.SliceRef, contentHash string, maxBytes int64) ([]byte, bool, error) {
@@ -393,34 +657,41 @@ func fetchVerifiedBlobBytes(ctx context.Context, blobClient corev1.BlobServiceCl
 			return data, true, nil
 		}
 	}
-	stream, err := blobClient.ReadBlobStream(ctx, &corev1.ReadBlobStreamRequest{
-		Slice:       sliceRef,
-		ContentHash: contentHash,
+	var data []byte
+	err := retryTransient(ctx, defaultRPCMaxAttempts, func() error {
+		stream, err := blobClient.ReadBlobStream(ctx, &corev1.ReadBlobStreamRequest{
+			Slice:       sliceRef,
+			ContentHash: contentHash,
+		})
+		if err != nil {
+			return err
+		}
+		var buf bytes.Buffer
+		h := objectid.NewBlobHasher()
+		for {
+			chunk, recvErr := stream.Recv()
+			if recvErr == io.EOF {
+				break
+			}
+			if recvErr != nil {
+				return recvErr
+			}
+			part := chunk.GetData()
+			if maxBytes > 0 && int64(buf.Len()+len(part)) > maxBytes {
+				return fmt.Errorf("blob %s exceeds limit of %d bytes", contentHash, maxBytes)
+			}
+			_, _ = buf.Write(part)
+			_, _ = h.Write(part)
+		}
+		if got := h.RawContentHash(); got != contentHash {
+			return fmt.Errorf("blob integrity mismatch: expected %s, got %s", contentHash, got)
+		}
+		data = buf.Bytes()
+		return nil
 	})
 	if err != nil {
 		return nil, false, err
 	}
-	var buf bytes.Buffer
-	h := objectid.NewBlobHasher()
-	for {
-		chunk, recvErr := stream.Recv()
-		if recvErr == io.EOF {
-			break
-		}
-		if recvErr != nil {
-			return nil, false, recvErr
-		}
-		data := chunk.GetData()
-		if maxBytes > 0 && int64(buf.Len()+len(data)) > maxBytes {
-			return nil, false, fmt.Errorf("blob %s exceeds limit of %d bytes", contentHash, maxBytes)
-		}
-		_, _ = buf.Write(data)
-		_, _ = h.Write(data)
-	}
-	if got := h.RawContentHash(); got != contentHash {
-		return nil, false, fmt.Errorf("blob integrity mismatch: expected %s, got %s", contentHash, got)
-	}
-	data := buf.Bytes()
 	if cache != nil {
 		_, _ = cache.PutBytes(data)
 	}

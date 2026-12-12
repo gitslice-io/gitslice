@@ -733,6 +733,162 @@ func (x *ReadBlobChunk) GetContentHash() string {
 	return ""
 }
 
+type ReadBlobsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Slice         *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
+	ContentHashes []string               `protobuf:"bytes,2,rep,name=content_hashes,json=contentHashes,proto3" json:"content_hashes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadBlobsRequest) Reset() {
+	*x = ReadBlobsRequest{}
+	mi := &file_proto_core_v1_blob_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadBlobsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadBlobsRequest) ProtoMessage() {}
+
+func (x *ReadBlobsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_blob_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadBlobsRequest.ProtoReflect.Descriptor instead.
+func (*ReadBlobsRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_blob_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *ReadBlobsRequest) GetSlice() *SliceRef {
+	if x != nil {
+		return x.Slice
+	}
+	return nil
+}
+
+func (x *ReadBlobsRequest) GetContentHashes() []string {
+	if x != nil {
+		return x.ContentHashes
+	}
+	return nil
+}
+
+type ReadBlobsEntry struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ContentHash   string                 `protobuf:"bytes,1,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`
+	Data          []byte                 `protobuf:"bytes,2,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadBlobsEntry) Reset() {
+	*x = ReadBlobsEntry{}
+	mi := &file_proto_core_v1_blob_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadBlobsEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadBlobsEntry) ProtoMessage() {}
+
+func (x *ReadBlobsEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_blob_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadBlobsEntry.ProtoReflect.Descriptor instead.
+func (*ReadBlobsEntry) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_blob_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *ReadBlobsEntry) GetContentHash() string {
+	if x != nil {
+		return x.ContentHash
+	}
+	return ""
+}
+
+func (x *ReadBlobsEntry) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+type ReadBlobsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Blobs         []*ReadBlobsEntry      `protobuf:"bytes,1,rep,name=blobs,proto3" json:"blobs,omitempty"`
+	MissingHashes []string               `protobuf:"bytes,2,rep,name=missing_hashes,json=missingHashes,proto3" json:"missing_hashes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadBlobsResponse) Reset() {
+	*x = ReadBlobsResponse{}
+	mi := &file_proto_core_v1_blob_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadBlobsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadBlobsResponse) ProtoMessage() {}
+
+func (x *ReadBlobsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_blob_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadBlobsResponse.ProtoReflect.Descriptor instead.
+func (*ReadBlobsResponse) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_blob_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *ReadBlobsResponse) GetBlobs() []*ReadBlobsEntry {
+	if x != nil {
+		return x.Blobs
+	}
+	return nil
+}
+
+func (x *ReadBlobsResponse) GetMissingHashes() []string {
+	if x != nil {
+		return x.MissingHashes
+	}
+	return nil
+}
+
 var File_proto_core_v1_blob_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_blob_proto_rawDesc = "" +
@@ -783,14 +939,24 @@ const file_proto_core_v1_blob_proto_rawDesc = "" +
 	"\rReadBlobChunk\x12\x12\n" +
 	"\x04data\x18\x01 \x01(\fR\x04data\x12\x16\n" +
 	"\x06offset\x18\x02 \x01(\x03R\x06offset\x12!\n" +
-	"\fcontent_hash\x18\x03 \x01(\tR\vcontentHash2\xe1\x03\n" +
+	"\fcontent_hash\x18\x03 \x01(\tR\vcontentHash\"k\n" +
+	"\x10ReadBlobsRequest\x120\n" +
+	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12%\n" +
+	"\x0econtent_hashes\x18\x02 \x03(\tR\rcontentHashes\"G\n" +
+	"\x0eReadBlobsEntry\x12!\n" +
+	"\fcontent_hash\x18\x01 \x01(\tR\vcontentHash\x12\x12\n" +
+	"\x04data\x18\x02 \x01(\fR\x04data\"r\n" +
+	"\x11ReadBlobsResponse\x126\n" +
+	"\x05blobs\x18\x01 \x03(\v2 .gitslice.core.v1.ReadBlobsEntryR\x05blobs\x12%\n" +
+	"\x0emissing_hashes\x18\x02 \x03(\tR\rmissingHashes2\xb7\x04\n" +
 	"\vBlobService\x12`\n" +
 	"\rGetBlobStatus\x12&.gitslice.core.v1.GetBlobStatusRequest\x1a'.gitslice.core.v1.GetBlobStatusResponse\x12W\n" +
 	"\n" +
 	"UploadBlob\x12#.gitslice.core.v1.UploadBlobRequest\x1a$.gitslice.core.v1.UploadBlobResponse\x12Z\n" +
 	"\vUploadBlobs\x12$.gitslice.core.v1.UploadBlobsRequest\x1a%.gitslice.core.v1.UploadBlobsResponse\x12]\n" +
 	"\x10UploadBlobStream\x12!.gitslice.core.v1.UploadBlobChunk\x1a$.gitslice.core.v1.UploadBlobResponse(\x01\x12\\\n" +
-	"\x0eReadBlobStream\x12'.gitslice.core.v1.ReadBlobStreamRequest\x1a\x1f.gitslice.core.v1.ReadBlobChunk0\x01B+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
+	"\x0eReadBlobStream\x12'.gitslice.core.v1.ReadBlobStreamRequest\x1a\x1f.gitslice.core.v1.ReadBlobChunk0\x01\x12T\n" +
+	"\tReadBlobs\x12\".gitslice.core.v1.ReadBlobsRequest\x1a#.gitslice.core.v1.ReadBlobsResponseB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
 
 var (
 	file_proto_core_v1_blob_proto_rawDescOnce sync.Once
@@ -804,7 +970,7 @@ func file_proto_core_v1_blob_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_blob_proto_rawDescData
 }
 
-var file_proto_core_v1_blob_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_proto_core_v1_blob_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_proto_core_v1_blob_proto_goTypes = []any{
 	(*GetBlobStatusRequest)(nil),  // 0: gitslice.core.v1.GetBlobStatusRequest
 	(*BlobRecord)(nil),            // 1: gitslice.core.v1.BlobRecord
@@ -818,33 +984,40 @@ var file_proto_core_v1_blob_proto_goTypes = []any{
 	(*UploadBlobsResponse)(nil),   // 9: gitslice.core.v1.UploadBlobsResponse
 	(*ReadBlobStreamRequest)(nil), // 10: gitslice.core.v1.ReadBlobStreamRequest
 	(*ReadBlobChunk)(nil),         // 11: gitslice.core.v1.ReadBlobChunk
-	(*SliceRef)(nil),              // 12: gitslice.core.v1.SliceRef
+	(*ReadBlobsRequest)(nil),      // 12: gitslice.core.v1.ReadBlobsRequest
+	(*ReadBlobsEntry)(nil),        // 13: gitslice.core.v1.ReadBlobsEntry
+	(*ReadBlobsResponse)(nil),     // 14: gitslice.core.v1.ReadBlobsResponse
+	(*SliceRef)(nil),              // 15: gitslice.core.v1.SliceRef
 }
 var file_proto_core_v1_blob_proto_depIdxs = []int32{
-	12, // 0: gitslice.core.v1.GetBlobStatusRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	15, // 0: gitslice.core.v1.GetBlobStatusRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	1,  // 1: gitslice.core.v1.GetBlobStatusResponse.blobs:type_name -> gitslice.core.v1.BlobRecord
-	12, // 2: gitslice.core.v1.UploadBlobRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	12, // 3: gitslice.core.v1.UploadBlobInit.slice:type_name -> gitslice.core.v1.SliceRef
+	15, // 2: gitslice.core.v1.UploadBlobRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	15, // 3: gitslice.core.v1.UploadBlobInit.slice:type_name -> gitslice.core.v1.SliceRef
 	4,  // 4: gitslice.core.v1.UploadBlobChunk.init:type_name -> gitslice.core.v1.UploadBlobInit
-	12, // 5: gitslice.core.v1.UploadBlobsRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	15, // 5: gitslice.core.v1.UploadBlobsRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	8,  // 6: gitslice.core.v1.UploadBlobsRequest.blobs:type_name -> gitslice.core.v1.UploadBlobsEntry
 	6,  // 7: gitslice.core.v1.UploadBlobsResponse.blobs:type_name -> gitslice.core.v1.UploadBlobResponse
-	12, // 8: gitslice.core.v1.ReadBlobStreamRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	0,  // 9: gitslice.core.v1.BlobService.GetBlobStatus:input_type -> gitslice.core.v1.GetBlobStatusRequest
-	3,  // 10: gitslice.core.v1.BlobService.UploadBlob:input_type -> gitslice.core.v1.UploadBlobRequest
-	7,  // 11: gitslice.core.v1.BlobService.UploadBlobs:input_type -> gitslice.core.v1.UploadBlobsRequest
-	5,  // 12: gitslice.core.v1.BlobService.UploadBlobStream:input_type -> gitslice.core.v1.UploadBlobChunk
-	10, // 13: gitslice.core.v1.BlobService.ReadBlobStream:input_type -> gitslice.core.v1.ReadBlobStreamRequest
-	2,  // 14: gitslice.core.v1.BlobService.GetBlobStatus:output_type -> gitslice.core.v1.GetBlobStatusResponse
-	6,  // 15: gitslice.core.v1.BlobService.UploadBlob:output_type -> gitslice.core.v1.UploadBlobResponse
-	9,  // 16: gitslice.core.v1.BlobService.UploadBlobs:output_type -> gitslice.core.v1.UploadBlobsResponse
-	6,  // 17: gitslice.core.v1.BlobService.UploadBlobStream:output_type -> gitslice.core.v1.UploadBlobResponse
-	11, // 18: gitslice.core.v1.BlobService.ReadBlobStream:output_type -> gitslice.core.v1.ReadBlobChunk
-	14, // [14:19] is the sub-list for method output_type
-	9,  // [9:14] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	15, // 8: gitslice.core.v1.ReadBlobStreamRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	15, // 9: gitslice.core.v1.ReadBlobsRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	13, // 10: gitslice.core.v1.ReadBlobsResponse.blobs:type_name -> gitslice.core.v1.ReadBlobsEntry
+	0,  // 11: gitslice.core.v1.BlobService.GetBlobStatus:input_type -> gitslice.core.v1.GetBlobStatusRequest
+	3,  // 12: gitslice.core.v1.BlobService.UploadBlob:input_type -> gitslice.core.v1.UploadBlobRequest
+	7,  // 13: gitslice.core.v1.BlobService.UploadBlobs:input_type -> gitslice.core.v1.UploadBlobsRequest
+	5,  // 14: gitslice.core.v1.BlobService.UploadBlobStream:input_type -> gitslice.core.v1.UploadBlobChunk
+	10, // 15: gitslice.core.v1.BlobService.ReadBlobStream:input_type -> gitslice.core.v1.ReadBlobStreamRequest
+	12, // 16: gitslice.core.v1.BlobService.ReadBlobs:input_type -> gitslice.core.v1.ReadBlobsRequest
+	2,  // 17: gitslice.core.v1.BlobService.GetBlobStatus:output_type -> gitslice.core.v1.GetBlobStatusResponse
+	6,  // 18: gitslice.core.v1.BlobService.UploadBlob:output_type -> gitslice.core.v1.UploadBlobResponse
+	9,  // 19: gitslice.core.v1.BlobService.UploadBlobs:output_type -> gitslice.core.v1.UploadBlobsResponse
+	6,  // 20: gitslice.core.v1.BlobService.UploadBlobStream:output_type -> gitslice.core.v1.UploadBlobResponse
+	11, // 21: gitslice.core.v1.BlobService.ReadBlobStream:output_type -> gitslice.core.v1.ReadBlobChunk
+	14, // 22: gitslice.core.v1.BlobService.ReadBlobs:output_type -> gitslice.core.v1.ReadBlobsResponse
+	17, // [17:23] is the sub-list for method output_type
+	11, // [11:17] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_blob_proto_init() }
@@ -864,7 +1037,7 @@ func file_proto_core_v1_blob_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_blob_proto_rawDesc), len(file_proto_core_v1_blob_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

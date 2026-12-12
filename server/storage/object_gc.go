@@ -789,8 +789,15 @@ func markCacheSnapshotManifestBlobs(ctx context.Context, objects objectstore.Sto
 		return nil
 	}
 	for _, entry := range manifest.Entries {
-		if entry.Kind == cachecfg.SnapshotEntryFile && entry.ContentHash != "" {
-			mark.markContentHash(entry.ContentHash)
+		if entry.Kind == cachecfg.SnapshotEntryFile {
+			if entry.ContentHash != "" {
+				mark.markContentHash(entry.ContentHash)
+			}
+			for _, ch := range entry.Chunks {
+				if ch.ContentHash != "" {
+					mark.markContentHash(ch.ContentHash)
+				}
+			}
 		}
 	}
 	return nil

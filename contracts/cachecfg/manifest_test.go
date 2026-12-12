@@ -82,3 +82,83 @@ func TestSnapshotManifestRejectsUnsafePathsAndSymlinks(t *testing.T) {
 		t.Fatalf("expected safe relative symlink to pass: %v", err)
 	}
 }
+
+func TestSnapshotManifestChunksAndMtimeValidation(t *testing.T) {
+	fileHash := "sha256:" + strings.Repeat("1", 64)
+	ch1 := "sha256:" + strings.Repeat("2", 64)
+	ch2 := "sha256:" + strings.Repeat("3", 64)
+	const mtimeNs int64 = 1765500000123456789
+
+	raw, err := EncodeSnapshotManifest(SnapshotManifest{
+		Entries: []SnapshotManifestEntry{
+			{
+				Path:        "debug/app",
+				Kind:        SnapshotEntryFile,
+				ContentHash: fileHash,
+				Chunks: []SnapshotManifestChunk{
+					{ContentHash: ch1, Size: 200000},
+					{ContentHash: ch2, Size: 100000},
+				},
+				Mode:          0o755,
+				Size:          300000,
+				MtimeUnixNano: mtimeNs,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("EncodeSnapshotManifest with chunks: %v", err)
+	}
+	decoded, err := DecodeSnapshotManifest(raw)
+	if err != nil {
+		t.Fatalf("DecodeSnapshotManifest with chunks: %v", err)
+	}
+	got := decoded.Entries[0]
+	if len(got.Chunks) != 2 || got.Chunks[0].ContentHash != ch1 || got.Chunks[1].Size != 100000 {
+		t.Fatalf("unexpected decoded chunks: %+v", got.Chunks)
+	}
+	if got.MtimeUnixNano != mtimeNs {
+		t.Fatalf("MtimeUnixNano = %d, want %d", got.MtimeUnixNano, mtimeNs)
+	}
+
+	bad := []SnapshotManifestEntry{
+		{
+			Path:        "size-mismatch",
+			Kind:        SnapshotEntryFile,
+			ContentHash: fileHash,
+			Chunks:      []SnapshotManifestChunk{{ContentHash: ch1, Size: 100}},
+			Size:        200,
+		},
+		{
+			Path:        "zero-chunk",
+			Kind:        SnapshotEntryFile,
+			ContentHash: fileHash,
+			Chunks:      []SnapshotManifestChunk{{ContentHash: ch1, Size: 0}},
+			Size:        0,
+		},
+		{
+			Path:        "bad-chunk-hash",
+			Kind:        SnapshotEntryFile,
+			ContentHash: fileHash,
+			Chunks:      []SnapshotManifestChunk{{ContentHash: "../escape", Size: 100}},
+			Size:        100,
+		},
+		{
+			Path:          "neg-mtime",
+			Kind:          SnapshotEntryFile,
+			ContentHash:   fileHash,
+			Size:          10,
+			MtimeUnixNano: -1,
+		},
+		{
+			Path:       "symlink-chunks",
+			Kind:       SnapshotEntrySymlink,
+			LinkTarget: "target",
+			Chunks:     []SnapshotManifestChunk{{ContentHash: ch1, Size: 10}},
+		},
+	}
+	for _, entry := range bad {
+		if _, err := EncodeSnapshotManifest(SnapshotManifest{Entries: []SnapshotManifestEntry{entry}}); err == nil {
+			t.Errorf("expected rejection for %+v", entry)
+		}
+	}
+}

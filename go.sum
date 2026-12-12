@@ -122,8 +122,8 @@ gitslice.io/gitslice/client/fusefs v0.3.0 h1:5hQCuaCoXOLjRxwjbLYZjuPpgaB4uGTJpRv
 gitslice.io/gitslice/client/fusefs v0.3.0/go.mod h1:bJjLsHDevPzsULaMvo5307IBbAF4a5jIsbWBV0AYAss=
 gitslice.io/gitslice/client/nfsfs v0.3.0 h1:MLZmC4N+BSDIEykBSKFMknC8MzHEEip/B72gArDy36A=
 gitslice.io/gitslice/client/nfsfs v0.3.0/go.mod h1:SIuz07JdXVOrZHxh9FMWdkZP7MiPK5geaM4OJ68wIYU=
-gitslice.io/gitslice/core v0.2.1 h1:ujCsglK/ahrkGPko+Zte8HKw9pZQ/jGvsJrhx/uJJq8=
-gitslice.io/gitslice/core v0.2.1/go.mod h1:zJR1V0dFo5K0abSkDKj9Uilb+Yz5PXByb00awn346QA=
+gitslice.io/gitslice/core v0.3.0 h1:4dk8+bdQNOQ0YzZEicWfx3fIrLehE5ATvtMNJJ7iAd8=
+gitslice.io/gitslice/core v0.3.0/go.mod h1:zJR1V0dFo5K0abSkDKj9Uilb+Yz5PXByb00awn346QA=
 gitslice.io/gitslice/vfs v0.3.0 h1:rV0DGnsrPYTGN3hj+U7WP+zrZs1sqWIH5eHsfd7S8Ng=
 gitslice.io/gitslice/vfs v0.3.0/go.mod h1:lt98IA7L4MMGANZfTp9vvpiuL5+1wODK3ORzUwF/8j4=
 go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=

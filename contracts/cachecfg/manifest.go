@@ -33,15 +33,24 @@ type SnapshotManifest struct {
 	Entries []SnapshotManifestEntry `json:"entries"`
 }
 
+// SnapshotManifestChunk describes one content-addressed FastCDC chunk that
+// makes up a regular file >= 256 KiB in a warm build-cache snapshot.
+type SnapshotManifestChunk struct {
+	ContentHash string `json:"content_hash"`
+	Size        int64  `json:"size"`
+}
+
 // SnapshotManifestEntry describes one file, symlink, or directory relative to
 // a warm build-cache mount_path.
 type SnapshotManifestEntry struct {
-	Path        string `json:"path"`
-	Kind        string `json:"kind"`
-	ContentHash string `json:"content_hash,omitempty"`
-	LinkTarget  string `json:"link_target,omitempty"`
-	Mode        uint32 `json:"mode,omitempty"`
-	Size        int64  `json:"size,omitempty"`
+	Path          string                  `json:"path"`
+	Kind          string                  `json:"kind"`
+	ContentHash   string                  `json:"content_hash,omitempty"`
+	Chunks        []SnapshotManifestChunk `json:"chunks,omitempty"`
+	LinkTarget    string                  `json:"link_target,omitempty"`
+	Mode          uint32                  `json:"mode,omitempty"`
+	Size          int64                   `json:"size,omitempty"`
+	MtimeUnixNano int64                   `json:"mtime_unix_ns,omitempty"`
 }
 
 // EncodeSnapshotManifest validates, deterministically sorts, and marshals m
@@ -138,6 +147,30 @@ func validateSnapshotManifestEntry(e SnapshotManifestEntry) (SnapshotManifestEnt
 		if e.Size < 0 {
 			return SnapshotManifestEntry{}, fmt.Errorf("path %q: size must be non-negative", cleanPath)
 		}
+		if e.MtimeUnixNano < 0 {
+			return SnapshotManifestEntry{}, fmt.Errorf("path %q: mtime_unix_ns must be non-negative", cleanPath)
+		}
+		if len(e.Chunks) > 0 {
+			var chunkTotal int64
+			normChunks := make([]SnapshotManifestChunk, len(e.Chunks))
+			for i, ch := range e.Chunks {
+				if err := ValidateManifestContentHash(ch.ContentHash); err != nil {
+					return SnapshotManifestEntry{}, fmt.Errorf("path %q: chunk %d: %w", cleanPath, i, err)
+				}
+				if ch.Size <= 0 {
+					return SnapshotManifestEntry{}, fmt.Errorf("path %q: chunk %d: size must be positive", cleanPath, i)
+				}
+				chunkTotal += ch.Size
+				normChunks[i] = SnapshotManifestChunk{
+					ContentHash: strings.TrimSpace(ch.ContentHash),
+					Size:        ch.Size,
+				}
+			}
+			if chunkTotal != e.Size {
+				return SnapshotManifestEntry{}, fmt.Errorf("path %q: chunk sizes total %d != file size %d", cleanPath, chunkTotal, e.Size)
+			}
+			e.Chunks = normChunks
+		}
 		if e.Mode == 0 {
 			e.Mode = 0o644
 		} else {
@@ -147,14 +180,15 @@ func validateSnapshotManifestEntry(e SnapshotManifestEntry) (SnapshotManifestEnt
 		if err := ValidateManifestSymlinkTarget(cleanPath, e.LinkTarget); err != nil {
 			return SnapshotManifestEntry{}, fmt.Errorf("path %q: %w", cleanPath, err)
 		}
-		if e.ContentHash != "" {
-			return SnapshotManifestEntry{}, fmt.Errorf("path %q: symlink entry must not set content_hash", cleanPath)
+		if e.ContentHash != "" || len(e.Chunks) > 0 {
+			return SnapshotManifestEntry{}, fmt.Errorf("path %q: symlink entry must not set content_hash or chunks", cleanPath)
 		}
 		e.Mode = 0
 		e.Size = 0
+		e.MtimeUnixNano = 0
 	case SnapshotEntryDir:
-		if e.ContentHash != "" || e.LinkTarget != "" {
-			return SnapshotManifestEntry{}, fmt.Errorf("path %q: directory entry must not set content_hash or link_target", cleanPath)
+		if e.ContentHash != "" || len(e.Chunks) > 0 || e.LinkTarget != "" {
+			return SnapshotManifestEntry{}, fmt.Errorf("path %q: directory entry must not set content_hash, chunks, or link_target", cleanPath)
 		}
 		if e.Mode == 0 {
 			e.Mode = 0o755
@@ -162,6 +196,7 @@ func validateSnapshotManifestEntry(e SnapshotManifestEntry) (SnapshotManifestEnt
 			e.Mode = e.Mode & 0o777
 		}
 		e.Size = 0
+		e.MtimeUnixNano = 0
 	default:
 		return SnapshotManifestEntry{}, fmt.Errorf("path %q: unsupported entry kind %q", cleanPath, e.Kind)
 	}
