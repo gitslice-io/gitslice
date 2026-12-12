@@ -2,9 +2,12 @@ package codeintel
 
 import (
 	"context"
+	"errors"
 	"io"
 	"path"
 	"strings"
+	"sync"
+	"time"
 
 	"gitslice.io/gitslice/contracts/codesearch"
 	"gitslice.io/gitslice/core/objectstore"
@@ -13,6 +16,7 @@ import (
 	"gitslice.io/gitslice/server/internal/derived"
 	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -50,18 +54,26 @@ func (s *Service) GetFileCodeIntel(ctx context.Context, req *corev1.GetFileCodeI
 		}
 	}
 
-	// Tier 3: ancestor SCIP diff-mapping.
+	// Tier 3: ancestor SCIP diff-mapping (with unchanged-blob fast path).
 	if tgt.scipRecord != nil && !tgt.exactSCIP {
 		shard, serr := s.shards().GetFileShard(ctx, tgt.scipRecord.RootObjectKey, tgt.canonicalPath)
 		if serr == nil && shard != nil {
-			ancBytes, ancOK := s.readFileAtCommit(ctx, tgt.scipRecord.Index.GetCommitId(), tgt.canonicalPath)
-			currBytes, currOK := s.readFileAtTarget(ctx, tgt.rootTreeID, tgt.commitID, tgt.canonicalPath)
+			indexedCommit := tgt.scipRecord.Index.GetCommitId()
+			unchanged, ancBytes, ancOK, currBytes, currOK := s.loadAncestorAndCurrent(ctx, indexedCommit, tgt)
+			if unchanged {
+				resp.Precision = precisionPreciseMapped
+				resp.IndexedCommitId = indexedCommit
+				resp.IndexerName = tgt.scipRecord.Index.GetIndexerName()
+				resp.IndexerVersion = tgt.scipRecord.Index.GetIndexerVersion()
+				resp.Occurrences = toProtoOccurrences(shard.Occurrences, precisionPreciseMapped)
+				return resp, nil
+			}
 			if ancOK && currOK {
 				lm := internalcodeintel.ComputeLineMap(ancBytes, currBytes)
 				mapped := internalcodeintel.MapOccurrencesForward(shard.Occurrences, lm)
 				if len(mapped) > 0 {
 					resp.Precision = precisionPreciseMapped
-					resp.IndexedCommitId = tgt.scipRecord.Index.GetCommitId()
+					resp.IndexedCommitId = indexedCommit
 					resp.IndexerName = tgt.scipRecord.Index.GetIndexerName()
 					resp.IndexerVersion = tgt.scipRecord.Index.GetIndexerVersion()
 					resp.Occurrences = toProtoOccurrences(mapped, precisionPreciseMapped)
@@ -118,19 +130,43 @@ func (s *Service) ResolveSymbol(ctx context.Context, req *corev1.ResolveSymbolRe
 					symRec,
 					precisionPrecise,
 					nil,
+					nil,
+					nil,
 					refLimit,
 				), nil
 			}
 		}
 	}
 
-	// Tier 3: ancestor SCIP diff-mapped resolution.
+	// Tier 3: ancestor SCIP diff-mapped resolution (with unchanged-blob fast path).
+	var preloadedCurr []byte
+	var preloadedCurrOK bool
 	if tgt.scipRecord != nil && !tgt.exactSCIP {
 		shard, serr := s.shards().GetFileShard(ctx, tgt.scipRecord.RootObjectKey, tgt.canonicalPath)
 		if serr == nil && shard != nil {
-			ancBytes, ancOK := s.readFileAtCommit(ctx, tgt.scipRecord.Index.GetCommitId(), tgt.canonicalPath)
-			currBytes, currOK := s.readFileAtTarget(ctx, tgt.rootTreeID, tgt.commitID, tgt.canonicalPath)
-			if ancOK && currOK {
+			indexedCommit := tgt.scipRecord.Index.GetCommitId()
+			unchanged, ancBytes, ancOK, currBytes, currOK := s.loadAncestorAndCurrent(ctx, indexedCommit, tgt)
+			if currOK {
+				preloadedCurr = currBytes
+				preloadedCurrOK = true
+			}
+			if unchanged {
+				if occ, ok := internalcodeintel.FindOccurrenceAt(shard, req.GetLine(), req.GetCol()); ok {
+					symRec, _ := s.shards().GetSymbol(ctx, tgt.scipRecord.RootObjectKey, occ.Symbol)
+					return s.buildSCIPResolveResponse(
+						ctx,
+						tgt,
+						tgt.scipRecord,
+						occ,
+						symRec,
+						precisionPreciseMapped,
+						nil,
+						nil,
+						nil,
+						refLimit,
+					), nil
+				}
+			} else if ancOK && currOK {
 				lm := internalcodeintel.ComputeLineMap(ancBytes, currBytes)
 				if ancLine, mapped := lm.MapCurrentToAncestor(req.GetLine()); mapped {
 					if occ, ok := internalcodeintel.FindOccurrenceAt(shard, ancLine, req.GetCol()); ok {
@@ -143,6 +179,8 @@ func (s *Service) ResolveSymbol(ctx context.Context, req *corev1.ResolveSymbolRe
 							symRec,
 							precisionPreciseMapped,
 							lm,
+							ancBytes,
+							currBytes,
 							refLimit,
 						), nil
 					}
@@ -152,7 +190,11 @@ func (s *Service) ResolveSymbol(ctx context.Context, req *corev1.ResolveSymbolRe
 	}
 
 	// Tier 1: zero-config import- & scope-aware fallback.
-	currBytes, ok := s.readFileAtTarget(ctx, tgt.rootTreeID, tgt.commitID, tgt.canonicalPath)
+	currBytes := preloadedCurr
+	ok := preloadedCurrOK
+	if !ok {
+		currBytes, ok = s.readFileAtTarget(ctx, tgt.rootTreeID, tgt.commitID, tgt.canonicalPath)
+	}
 	if !ok {
 		return &corev1.ResolveSymbolResponse{
 			Precision: precisionHeuristic,
@@ -177,6 +219,8 @@ func (s *Service) ResolveSymbol(ctx context.Context, req *corev1.ResolveSymbolRe
 	}
 
 	previewCache := make(map[string][]string)
+	seedPreviewCache(previewCache, tgt.rootTreeID, tgt.commitID, tgt.canonicalPath, currBytes)
+	s.prefetchPreviews(ctx, tgt, tgt.commitID, tgt.rootTreeID, nil, previewCache, res.Definitions, res.Implementations, res.References)
 	return &corev1.ResolveSymbolResponse{
 		Precision:       precisionHeuristic,
 		Symbol:          res.Symbol,
@@ -198,6 +242,8 @@ func (s *Service) buildSCIPResolveResponse(
 	symRec *internalcodeintel.SymbolRecord,
 	precision string,
 	currentFileLineMap *internalcodeintel.LineMap,
+	ancBytes []byte,
+	currBytes []byte,
 	refLimit int,
 ) *corev1.ResolveSymbolResponse {
 	indexedCommit := idxRec.Index.GetCommitId()
@@ -231,6 +277,13 @@ func (s *Service) buildSCIPResolveResponse(
 			locCommit = tgt.commitID
 			locTree = tgt.rootTreeID
 		}
+		if len(currBytes) > 0 {
+			seedPreviewCache(previewCache, tgt.rootTreeID, tgt.commitID, tgt.canonicalPath, currBytes)
+		}
+		if len(ancBytes) > 0 {
+			seedPreviewCache(previewCache, "", indexedCommit, tgt.canonicalPath, ancBytes)
+		}
+		s.prefetchPreviews(ctx, tgt, locCommit, locTree, currentFileLineMap, previewCache, symRec.Definitions, symRec.Implementations, refs)
 		resp.Definitions = s.hydrateLocations(ctx, tgt, symRec.Definitions, locCommit, locTree, currentFileLineMap, previewCache)
 		resp.Implementations = s.hydrateLocations(ctx, tgt, symRec.Implementations, locCommit, locTree, currentFileLineMap, previewCache)
 		resp.References = s.hydrateLocations(ctx, tgt, refs, locCommit, locTree, currentFileLineMap, previewCache)
@@ -243,6 +296,100 @@ func (s *Service) buildSCIPResolveResponse(
 		}
 	}
 	return resp
+}
+
+func seedPreviewCache(cache map[string][]string, rootTreeID, commitID, canonicalPath string, data []byte) {
+	if len(data) == 0 || canonicalPath == "" {
+		return
+	}
+	cache[previewCacheKey(rootTreeID, commitID, canonicalPath)] = strings.Split(string(data), "\n")
+}
+
+func previewCacheKey(rootTreeID, commitID, canonicalPath string) string {
+	return rootTreeID + "|" + commitID + "|" + canonicalPath
+}
+
+type previewFetchTarget struct {
+	cacheKey      string
+	rootTreeID    string
+	commitID      string
+	canonicalPath string
+}
+
+// prefetchPreviews concurrently populates previewCache for all distinct file
+// targets referenced by locationGroups (up to maxPreviewFiles), eliminating
+// sequential per-file DB + ObjectStore roundtrips in hydrateLocations.
+func (s *Service) prefetchPreviews(
+	ctx context.Context,
+	tgt *resolvedTarget,
+	defaultCommitID string,
+	defaultRootTreeID string,
+	currentFileLineMap *internalcodeintel.LineMap,
+	previewCache map[string][]string,
+	locationGroups ...[]internalcodeintel.SymbolLocation,
+) {
+	seen := make(map[string]struct{}, len(previewCache))
+	for k := range previewCache {
+		seen[k] = struct{}{}
+	}
+	var pending []previewFetchTarget
+	for _, group := range locationGroups {
+		for _, loc := range group {
+			if len(seen) >= maxPreviewFiles {
+				break
+			}
+			if loc.StartLine < 1 || svckit.EnsureRepositoryPathInSlice(tgt.slice, loc.Path) != nil {
+				continue
+			}
+			commitID := defaultCommitID
+			treeID := defaultRootTreeID
+			if currentFileLineMap != nil && loc.Path == tgt.canonicalPath {
+				if _, ok := currentFileLineMap.MapAncestorToCurrent(loc.StartLine); ok {
+					commitID = tgt.commitID
+					treeID = tgt.rootTreeID
+				}
+			}
+			key := previewCacheKey(treeID, commitID, loc.Path)
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			pending = append(pending, previewFetchTarget{
+				cacheKey:      key,
+				rootTreeID:    treeID,
+				commitID:      commitID,
+				canonicalPath: loc.Path,
+			})
+		}
+	}
+	if len(pending) <= 1 {
+		return
+	}
+
+	var mu sync.Mutex
+	var g errgroup.Group
+	g.SetLimit(previewConcurrency)
+	for _, item := range pending {
+		item := item
+		g.Go(func() error {
+			var data []byte
+			var found bool
+			if item.rootTreeID != "" {
+				data, found = s.readFileAtTree(ctx, item.rootTreeID, item.canonicalPath)
+			} else if item.commitID != "" {
+				data, found = s.readFileAtCommit(ctx, item.commitID, item.canonicalPath)
+			}
+			var lines []string
+			if found {
+				lines = strings.Split(string(data), "\n")
+			}
+			mu.Lock()
+			previewCache[item.cacheKey] = lines
+			mu.Unlock()
+			return nil
+		})
+	}
+	_ = g.Wait()
 }
 
 func (s *Service) hydrateLocations(
@@ -306,7 +453,7 @@ func (s *Service) linePreview(
 	if line < 1 {
 		return ""
 	}
-	cacheKey := rootTreeID + "|" + commitID + "|" + canonicalPath
+	cacheKey := previewCacheKey(rootTreeID, commitID, canonicalPath)
 	lines, ok := cache[cacheKey]
 	if !ok {
 		if len(cache) >= maxPreviewFiles {
@@ -405,6 +552,129 @@ func (s *Service) buildFallbackEnv(tgt *resolvedTarget) internalcodeintel.Fallba
 	}
 }
 
+func (s *Service) rootTreeForCommit(ctx context.Context, commitID string) string {
+	if s.Repository == nil || strings.TrimSpace(commitID) == "" {
+		return ""
+	}
+	cid := strings.TrimSpace(commitID)
+	rt, err := s.caches().rootTrees.GetOrLoad(ctx, cid, cid, func(loadCtx context.Context) (string, time.Time, bool, error) {
+		treeID, rerr := s.Repository.RootTreeForCommit(loadCtx, cid)
+		if rerr != nil {
+			return "", time.Time{}, false, rerr
+		}
+		treeID = strings.TrimSpace(treeID)
+		return treeID, time.Time{}, treeID != "", nil
+	})
+	if err != nil {
+		return ""
+	}
+	return rt
+}
+
+func (s *Service) lookupTreeFileAtTree(ctx context.Context, rootTreeID, canonicalPath string) cachedTreeFile {
+	if s.Repository == nil || rootTreeID == "" || canonicalPath == "" {
+		return cachedTreeFile{}
+	}
+	key := rootTreeID + "|" + canonicalPath
+	res, err := s.caches().treeFiles.GetOrLoad(ctx, key, key, func(loadCtx context.Context) (cachedTreeFile, time.Time, bool, error) {
+		entry, gerr := s.Repository.GetFileAtTree(loadCtx, rootTreeID, canonicalPath)
+		if gerr != nil {
+			if errors.Is(gerr, storage.ErrNotFound) {
+				return cachedTreeFile{}, time.Time{}, true, nil
+			}
+			return cachedTreeFile{}, time.Time{}, false, gerr
+		}
+		if entry == nil || entry.ContentHash == "" {
+			return cachedTreeFile{}, time.Time{}, true, nil
+		}
+		return cachedTreeFile{
+			contentHash: entry.ContentHash,
+			size:        entry.Size,
+			found:       true,
+		}, time.Time{}, true, nil
+	})
+	if err != nil {
+		return cachedTreeFile{}
+	}
+	return res
+}
+
+func (s *Service) readBlobByHash(ctx context.Context, contentHash string, size int64) ([]byte, bool) {
+	if s.ObjectStore == nil || contentHash == "" || size > maxFileBytes {
+		return nil, false
+	}
+	data, err := s.caches().blobs.GetOrLoad(ctx, contentHash, contentHash, func(loadCtx context.Context) ([]byte, time.Time, bool, error) {
+		rc, gerr := s.ObjectStore.Get(loadCtx, objectstore.BlobKey(contentHash), 0, maxFileBytes+1)
+		if gerr != nil {
+			return nil, time.Time{}, false, gerr
+		}
+		defer rc.Close()
+		raw, rerr := io.ReadAll(io.LimitReader(rc, maxFileBytes+1))
+		if rerr != nil || len(raw) > maxFileBytes {
+			return nil, time.Time{}, false, io.ErrUnexpectedEOF
+		}
+		cacheable := len(raw) <= maxCachedBlobBytes
+		return raw, time.Time{}, cacheable, nil
+	})
+	if err != nil {
+		return nil, false
+	}
+	return data, true
+}
+
+// loadAncestorAndCurrent checks whether canonicalPath has the identical content
+// hash at indexedCommit and tgt (avoiding both blob reads and diff-mapping when
+// untouched). When the file changed, it fetches ancestor and current bytes in
+// parallel via the immutable blob cache.
+func (s *Service) loadAncestorAndCurrent(
+	ctx context.Context,
+	indexedCommit string,
+	tgt *resolvedTarget,
+) (unchanged bool, ancBytes []byte, ancOK bool, currBytes []byte, currOK bool) {
+	var (
+		ancMeta  cachedTreeFile
+		currMeta cachedTreeFile
+		wg       sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		if ancTree := s.rootTreeForCommit(ctx, indexedCommit); ancTree != "" {
+			ancMeta = s.lookupTreeFileAtTree(ctx, ancTree, tgt.canonicalPath)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		currTree := tgt.rootTreeID
+		if currTree == "" && tgt.commitID != "" {
+			currTree = s.rootTreeForCommit(ctx, tgt.commitID)
+		}
+		if currTree != "" {
+			currMeta = s.lookupTreeFileAtTree(ctx, currTree, tgt.canonicalPath)
+		}
+	}()
+	wg.Wait()
+
+	if !ancMeta.found || !currMeta.found {
+		return false, nil, false, nil, false
+	}
+	if ancMeta.contentHash != "" && ancMeta.contentHash == currMeta.contentHash {
+		return true, nil, false, nil, false
+	}
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		ancBytes, ancOK = s.readBlobByHash(ctx, ancMeta.contentHash, ancMeta.size)
+	}()
+	go func() {
+		defer wg.Done()
+		currBytes, currOK = s.readBlobByHash(ctx, currMeta.contentHash, currMeta.size)
+	}()
+	wg.Wait()
+	return false, ancBytes, ancOK, currBytes, currOK
+}
+
 func (s *Service) readFileAtTarget(ctx context.Context, rootTreeID, commitID, canonicalPath string) ([]byte, bool) {
 	if rootTreeID != "" {
 		if data, ok := s.readFileAtTree(ctx, rootTreeID, canonicalPath); ok {
@@ -421,8 +691,8 @@ func (s *Service) readFileAtCommit(ctx context.Context, commitID, canonicalPath 
 	if s.Repository == nil || commitID == "" {
 		return nil, false
 	}
-	rt, err := s.Repository.RootTreeForCommit(ctx, commitID)
-	if err != nil || rt == "" {
+	rt := s.rootTreeForCommit(ctx, commitID)
+	if rt == "" {
 		return nil, false
 	}
 	return s.readFileAtTree(ctx, rt, canonicalPath)
@@ -432,23 +702,11 @@ func (s *Service) readFileAtTree(ctx context.Context, rootTreeID, canonicalPath 
 	if s.Repository == nil || s.ObjectStore == nil || rootTreeID == "" {
 		return nil, false
 	}
-	entry, err := s.Repository.GetFileAtTree(ctx, rootTreeID, canonicalPath)
-	if err != nil || entry == nil || entry.ContentHash == "" {
+	meta := s.lookupTreeFileAtTree(ctx, rootTreeID, canonicalPath)
+	if !meta.found || meta.contentHash == "" {
 		return nil, false
 	}
-	if entry.Size > maxFileBytes {
-		return nil, false
-	}
-	rc, err := s.ObjectStore.Get(ctx, objectstore.BlobKey(entry.ContentHash), 0, maxFileBytes+1)
-	if err != nil {
-		return nil, false
-	}
-	defer rc.Close()
-	data, err := io.ReadAll(io.LimitReader(rc, maxFileBytes+1))
-	if err != nil || len(data) > maxFileBytes {
-		return nil, false
-	}
-	return data, true
+	return s.readBlobByHash(ctx, meta.contentHash, meta.size)
 }
 
 func (s *Service) resolveIndexUsernames(ctx context.Context, indexes ...*corev1.CodeIntelIndex) {

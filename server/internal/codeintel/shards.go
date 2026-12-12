@@ -15,12 +15,14 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/server/internal/lru"
 	"gitslice.io/gitslice/server/storage"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -477,34 +479,52 @@ func (s *ShardStore) CompileAndStore(ctx context.Context, rootKey string, idx *S
 		symbolCount++
 	}
 
-	var totalBytes int64
+	var totalBytes atomic.Int64
 
-	// Write per-file occurrence shards sorted for O(log N) lookup.
+	// Write per-file occurrence shards (sorted for O(log N) lookup) and non-empty
+	// symbol buckets concurrently with bounded parallelism so large multi-module
+	// SCIP indexes ingest in a few seconds instead of tens of seconds.
 	filePaths := make([]string, 0, len(fileShards))
 	for p := range fileShards {
 		filePaths = append(filePaths, p)
 	}
 	sort.Strings(filePaths)
+
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(16)
+
 	for _, p := range filePaths {
+		p := p
 		fs := fileShards[p]
 		sortFileOccurrences(fs.Occurrences)
-		n, err := s.putGzipJSON(ctx, fileShardObjectKey(rootKey, p), fs)
-		if err != nil {
-			return nil, fmt.Errorf("codeintel: store file shard %s: %w", p, err)
-		}
-		totalBytes += n
+		g.Go(func() error {
+			n, err := s.putGzipJSON(gctx, fileShardObjectKey(rootKey, p), fs)
+			if err != nil {
+				return fmt.Errorf("codeintel: store file shard %s: %w", p, err)
+			}
+			totalBytes.Add(n)
+			return nil
+		})
 	}
 
-	// Write non-empty symbol buckets.
 	for i, bkt := range buckets {
 		if len(bkt.Symbols) == 0 {
 			continue
 		}
-		n, err := s.putGzipJSON(ctx, symbolBucketObjectKey(rootKey, i), bkt)
-		if err != nil {
-			return nil, fmt.Errorf("codeintel: store symbol bucket %02d: %w", i, err)
-		}
-		totalBytes += n
+		i := i
+		bkt := bkt
+		g.Go(func() error {
+			n, err := s.putGzipJSON(gctx, symbolBucketObjectKey(rootKey, i), bkt)
+			if err != nil {
+				return fmt.Errorf("codeintel: store symbol bucket %02d: %w", i, err)
+			}
+			totalBytes.Add(n)
+			return nil
+		})
+	}
+
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 
 	manifest := &Manifest{
@@ -515,13 +535,13 @@ func (s *ShardStore) CompileAndStore(ctx context.Context, rootKey string, idx *S
 		SymbolCount:     symbolCount,
 		OccurrenceCount: totalOccurrences,
 		BucketCount:     SymbolBucketCount,
-		TotalBytes:      totalBytes,
+		TotalBytes:      totalBytes.Load(),
 	}
 	mn, err := s.putGzipJSON(ctx, manifestObjectKey(rootKey), manifest)
 	if err != nil {
 		return nil, fmt.Errorf("codeintel: store manifest: %w", err)
 	}
-	totalBytes += mn
+	finalBytes := totalBytes.Add(mn)
 
 	return &CompileResult{
 		IndexerName:     indexerName,
@@ -529,7 +549,7 @@ func (s *ShardStore) CompileAndStore(ctx context.Context, rootKey string, idx *S
 		DocumentCount:   int32(len(fileShards)),
 		SymbolCount:     symbolCount,
 		OccurrenceCount: totalOccurrences,
-		SizeBytes:       totalBytes,
+		SizeBytes:       finalBytes,
 	}, nil
 }
 

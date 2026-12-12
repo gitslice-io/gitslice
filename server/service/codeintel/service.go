@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"time"
 
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
@@ -13,6 +14,7 @@ import (
 	"gitslice.io/gitslice/server/internal/authz"
 	internalcodeintel "gitslice.io/gitslice/server/internal/codeintel"
 	"gitslice.io/gitslice/server/internal/derived"
+	"gitslice.io/gitslice/server/internal/lru"
 	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
@@ -33,7 +35,26 @@ const (
 	maxFileBytes    = 2 << 20 // 2 MiB per source file read for diff-mapping/fallback/preview
 	maxPreviewLen   = 180
 	maxPreviewFiles = 40
+
+	recentIndexListLimit = 50
+	recentIndexCacheTTL  = 10 * time.Second
+	maxCachedBlobBytes   = 512 << 10 // 512 KiB per cached file blob
+	blobCacheMaxBytes    = 16 << 20  // 16 MiB total in-memory blob cache
+	previewConcurrency   = 12
 )
+
+type cachedTreeFile struct {
+	contentHash string
+	size        int64
+	found       bool
+}
+
+type serviceCaches struct {
+	rootTrees     *lru.Cache[string, string]
+	treeFiles     *lru.Cache[string, cachedTreeFile]
+	blobs         *lru.Cache[string, []byte]
+	recentIndexes *lru.Cache[string, []*storage.CodeIntelIndexRecord]
+}
 
 // Ingester is the minimal SCIP index ingestion contract consumed by trusted
 // automation run handlers (e.g., AutomationRunService.ServeCodeIntelHTTP).
@@ -62,6 +83,9 @@ type Service struct {
 
 	shardsOnce sync.Once
 	shardStore *internalcodeintel.ShardStore
+
+	cachesOnce sync.Once
+	cache      *serviceCaches
 }
 
 func (s *Service) shards() *internalcodeintel.ShardStore {
@@ -71,6 +95,31 @@ func (s *Service) shards() *internalcodeintel.ShardStore {
 		}
 	})
 	return s.shardStore
+}
+
+func (s *Service) caches() *serviceCaches {
+	s.cachesOnce.Do(func() {
+		s.cache = &serviceCaches{
+			rootTrees: lru.New[string, string](2048),
+			treeFiles: lru.New[string, cachedTreeFile](4096),
+			blobs: lru.New[string, []byte](1024,
+				lru.WithMaxBytes(blobCacheMaxBytes, func(b []byte) int64 {
+					return int64(len(b) + 64)
+				}),
+			),
+			recentIndexes: lru.New[string, []*storage.CodeIntelIndexRecord](256),
+		}
+	})
+	return s.cache
+}
+
+func (s *Service) invalidateSliceIndexesCache(sliceID string) {
+	if s == nil || s.cache == nil {
+		return
+	}
+	if id := strings.TrimSpace(sliceID); id != "" {
+		s.cache.recentIndexes.Delete(id)
+	}
 }
 
 func (s *Service) UploadCodeIntelIndex(ctx context.Context, req *corev1.UploadCodeIntelIndexRequest) (*corev1.CodeIntelIndex, error) {
@@ -178,6 +227,7 @@ func (s *Service) IngestSCIPIndex(
 	if err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	s.invalidateSliceIndexesCache(slice.GetId())
 	s.resolveIndexUsernames(ctx, rec.Index)
 	return rec.Index, nil
 }
@@ -230,6 +280,7 @@ func (s *Service) DeleteCodeIntelIndex(ctx context.Context, req *corev1.DeleteCo
 	if err := s.CodeIntel.DeleteCodeIntelIndex(ctx, rec.Index.GetId()); err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	s.invalidateSliceIndexesCache(rec.SliceID)
 	return &corev1.Empty{}, nil
 }
 
@@ -347,8 +398,8 @@ func (s *Service) resolveTarget(
 		}
 	}
 
-	if effRootTree == "" && effCommit != "" && s.Repository != nil {
-		if rt, rerr := s.Repository.RootTreeForCommit(ctx, effCommit); rerr == nil {
+	if effRootTree == "" && effCommit != "" {
+		if rt := s.rootTreeForCommit(ctx, effCommit); rt != "" {
 			effRootTree = rt
 		}
 	}
@@ -361,21 +412,52 @@ func (s *Service) resolveTarget(
 		isDraft:       isDraft,
 	}
 
-	// Locate Tier-2 exact SCIP index or Tier-3 nearest indexed ancestor.
+	// Locate Tier-2 exact SCIP index or Tier-3 nearest indexed ancestor using a
+	// single short-TTL cached slice query instead of two DB queries per click.
 	if s.CodeIntel != nil && s.ObjectStore != nil {
+		recent := s.listRecentIndexes(ctx, slice.GetId())
 		if !isDraft && effCommit != "" {
-			if exact, lerr := s.CodeIntel.ListCodeIntelIndexes(ctx, slice.GetId(), effCommit, 1); lerr == nil && len(exact) > 0 {
-				tgt.scipRecord = exact[0]
-				tgt.exactSCIP = true
-				return tgt, nil
+			for _, rec := range recent {
+				if rec != nil && rec.Index != nil && strings.TrimSpace(rec.Index.GetCommitId()) == effCommit {
+					tgt.scipRecord = rec
+					tgt.exactSCIP = true
+					return tgt, nil
+				}
+			}
+			// Only query the DB specifically for effCommit when the recent window
+			// was saturated (older historical commit lookup).
+			if len(recent) >= recentIndexListLimit {
+				if exact, lerr := s.CodeIntel.ListCodeIntelIndexes(ctx, slice.GetId(), effCommit, 1); lerr == nil && len(exact) > 0 {
+					tgt.scipRecord = exact[0]
+					tgt.exactSCIP = true
+					return tgt, nil
+				}
 			}
 		}
-		if recent, lerr := s.CodeIntel.ListCodeIntelIndexes(ctx, slice.GetId(), "", 50); lerr == nil && len(recent) > 0 {
+		if len(recent) > 0 {
 			tgt.scipRecord = s.pickNearestAncestorIndex(ctx, effCommit, recent)
 			tgt.exactSCIP = false
 		}
 	}
 	return tgt, nil
+}
+
+func (s *Service) listRecentIndexes(ctx context.Context, sliceID string) []*storage.CodeIntelIndexRecord {
+	if s == nil || s.CodeIntel == nil || strings.TrimSpace(sliceID) == "" {
+		return nil
+	}
+	key := strings.TrimSpace(sliceID)
+	recs, err := s.caches().recentIndexes.GetOrLoad(ctx, key, key, func(loadCtx context.Context) ([]*storage.CodeIntelIndexRecord, time.Time, bool, error) {
+		listed, lerr := s.CodeIntel.ListCodeIntelIndexes(loadCtx, key, "", recentIndexListLimit)
+		if lerr != nil {
+			return nil, time.Time{}, false, lerr
+		}
+		return listed, time.Now().Add(recentIndexCacheTTL), true, nil
+	})
+	if err != nil {
+		return nil
+	}
+	return recs
 }
 
 func selectPatchset(cs *corev1.Changeset, patchsetID string) *corev1.Patchset {

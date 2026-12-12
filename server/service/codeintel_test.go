@@ -261,6 +261,32 @@ func TestCodeIntelThreeTierAndAuthz(t *testing.T) {
 		t.Fatalf("unexpected Tier-3 resolve: %+v", resolvedMapped)
 	}
 
+	// Unchanged file at commit_2 (same content hash as commit_1) takes the zero-diff Tier-3 fast path.
+	runnerUnchanged, err := handlers.CodeIntel.GetFileCodeIntel(bob, &corev1.GetFileCodeIntelRequest{
+		Slice:    sliceRef,
+		CommitId: "commit_2",
+		Path:     "/labs/app/pkg/runner.go",
+	})
+	if err != nil {
+		t.Fatalf("GetFileCodeIntel(commit_2 unchanged runner.go): %v", err)
+	}
+	if runnerUnchanged.GetPrecision() != codeIntelPrecisionPreciseMapped || len(runnerUnchanged.GetOccurrences()) != 2 {
+		t.Fatalf("expected Tier-3 unchanged fast path for runner.go, got %+v", runnerUnchanged)
+	}
+	resolvedUnchanged, err := handlers.CodeIntel.ResolveSymbol(bob, &corev1.ResolveSymbolRequest{
+		Slice:    sliceRef,
+		CommitId: "commit_2",
+		Path:     "/labs/app/pkg/runner.go",
+		Line:     3,
+		Col:      6,
+	})
+	if err != nil {
+		t.Fatalf("ResolveSymbol(commit_2 unchanged runner.go): %v", err)
+	}
+	if resolvedUnchanged.GetPrecision() != codeIntelPrecisionPreciseMapped || resolvedUnchanged.GetSymbol() != ifaceSym || len(resolvedUnchanged.GetDefinitions()) != 1 || resolvedUnchanged.GetDefinitions()[0].GetLinePreview() == "" {
+		t.Fatalf("unexpected unchanged Tier-3 resolve: %+v", resolvedUnchanged)
+	}
+
 	// --- Draft changeset patchset: Tier-3 diff-mapped on unchanged lines + Tier-1 on newly added lines ---
 	draftContent := "// draft header\n" + mainGoV1 + "\nfunc DraftHelper() error {\n\tvar localItem p.Runner\n\treturn Execute(localItem)\n}\n"
 	cs, err := handlers.Changeset.CreateChangeset(alice, &corev1.CreateChangesetRequest{
@@ -347,5 +373,17 @@ func TestCodeIntelThreeTierAndAuthz(t *testing.T) {
 	afterDel, err := handlers.CodeIntel.ListCodeIntelIndexes(bob, &corev1.ListCodeIntelIndexesRequest{Slice: sliceRef})
 	if err != nil || len(afterDel.GetIndexes()) != 0 {
 		t.Fatalf("expected 0 indexes after delete, got err=%v len=%d", err, len(afterDel.GetIndexes()))
+	}
+	// Deleting the index must immediately invalidate the in-memory recent-index cache.
+	afterDelFileCI, err := handlers.CodeIntel.GetFileCodeIntel(bob, &corev1.GetFileCodeIntelRequest{
+		Slice:    sliceRef,
+		CommitId: "commit_1",
+		Path:     "/labs/app/cmd/main.go",
+	})
+	if err != nil {
+		t.Fatalf("GetFileCodeIntel(after delete): %v", err)
+	}
+	if afterDelFileCI.GetPrecision() != codeIntelPrecisionHeuristic {
+		t.Fatalf("expected heuristic precision immediately after index deletion, got %+v", afterDelFileCI)
 	}
 }
