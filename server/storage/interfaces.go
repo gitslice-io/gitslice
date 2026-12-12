@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -305,4 +306,10 @@ type AgentStore interface {
 	DaemonExposedTo(ctx context.Context, daemonID, sliceID string) (bool, error)
 	ListDaemonExposures(ctx context.Context, daemonIDs []string) (map[string][]string, error)
 	ListDaemonsExposedToSlice(ctx context.Context, sliceID string) ([]*corev1.AgentDaemon, error)
+}
+
+// ObjectGCBackend is optionally implemented by storage backends that support
+// online reachable-graph mark-and-sweep garbage collection over the object store.
+type ObjectGCBackend interface {
+	RunObjectGC(ctx context.Context, objects objectstore.Store, opts ObjectGCOptions) (ObjectGCStats, error)
 }

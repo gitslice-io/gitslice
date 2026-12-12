@@ -8,6 +8,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -635,6 +638,7 @@ func (a *App) StartWorkers(ctx context.Context) {
 	if a.infra != nil && a.infra.db != nil && a.infra.objectStore != nil {
 		a.workers.Go(func() { a.runSliceManifestMigration(ctx) })
 		a.workers.Go(func() { a.runLogCompaction(ctx) })
+		a.workers.Go(func() { a.runObjectGC(ctx) })
 	}
 	if a.indexWorker != nil {
 		a.workers.Go(func() { a.indexWorker.Run(ctx) })
@@ -827,6 +831,126 @@ func (a *App) runLogCompaction(ctx context.Context) {
 				return
 			}
 			drain()
+		}
+	}
+}
+
+const (
+	defaultObjectGCInterval = 1 * time.Hour
+	objectGCLeaseDuration   = 5 * time.Minute
+)
+
+type objectGCConfig struct {
+	enabled     bool
+	apply       bool
+	interval    time.Duration
+	gracePeriod time.Duration
+	batchSize   int
+	maxObjects  int
+}
+
+func loadObjectGCConfigFromEnv() objectGCConfig {
+	cfg := objectGCConfig{
+		enabled:     parseObjectGCBoolEnv("GITSLICE_OBJECT_GC_ENABLED"),
+		apply:       parseObjectGCBoolEnv("GITSLICE_OBJECT_GC_APPLY"),
+		interval:    defaultObjectGCInterval,
+		gracePeriod: storage.DefaultObjectGCGracePeriod,
+		batchSize:   storage.DefaultObjectGCBatchSize,
+	}
+	if raw := strings.TrimSpace(os.Getenv("GITSLICE_OBJECT_GC_INTERVAL")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			cfg.interval = d
+		} else {
+			slog.Warn("ignoring invalid GITSLICE_OBJECT_GC_INTERVAL; using default", "value", raw, "default", cfg.interval)
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("GITSLICE_OBJECT_GC_GRACE_PERIOD")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			cfg.gracePeriod = d
+		} else {
+			slog.Warn("ignoring invalid GITSLICE_OBJECT_GC_GRACE_PERIOD; using default", "value", raw, "default", cfg.gracePeriod)
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("GITSLICE_OBJECT_GC_BATCH_SIZE")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			cfg.batchSize = n
+		} else {
+			slog.Warn("ignoring invalid GITSLICE_OBJECT_GC_BATCH_SIZE; using default", "value", raw, "default", cfg.batchSize)
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("GITSLICE_OBJECT_GC_MAX_OBJECTS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			cfg.maxObjects = n
+		} else {
+			slog.Warn("ignoring invalid GITSLICE_OBJECT_GC_MAX_OBJECTS; using default", "value", raw)
+		}
+	}
+	return cfg
+}
+
+func parseObjectGCBoolEnv(key string) bool {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return false
+	}
+	v, err := strconv.ParseBool(raw)
+	return err == nil && v
+}
+
+// runObjectGC runs periodic lease-coordinated reachable-graph garbage
+// collection over the configured object store when GITSLICE_OBJECT_GC_ENABLED=1.
+// For safety, it runs in dry-run mode unless GITSLICE_OBJECT_GC_APPLY=1, and
+// waits on the server's activity gate so idle deployments stay scaled to zero.
+func (a *App) runObjectGC(ctx context.Context) {
+	gcCfg := loadObjectGCConfigFromEnv()
+	if !gcCfg.enabled {
+		return
+	}
+	gcBackend, ok := a.infra.db.(storage.ObjectGCBackend)
+	if !ok {
+		return
+	}
+	sweep := func() {
+		storage.WithLease(ctx, a.infra.db.Coordinator(), storage.ObjectGCLeaseName, a.nodeID, objectGCLeaseDuration, func(leaseCtx context.Context) {
+			runCtx, cancel := context.WithTimeout(leaseCtx, objectGCLeaseDuration-15*time.Second)
+			defer cancel()
+			stats, err := gcBackend.RunObjectGC(runCtx, a.infra.objectStore, storage.ObjectGCOptions{
+				GracePeriod: gcCfg.gracePeriod,
+				DryRun:      !gcCfg.apply,
+				BatchSize:   gcCfg.batchSize,
+				MaxObjects:  gcCfg.maxObjects,
+			})
+			if err != nil {
+				if runCtx.Err() == nil {
+					slog.Warn("object store gc pass failed", "dry_run", !gcCfg.apply, "error", err)
+				}
+				return
+			}
+			slog.Info("object store gc pass completed",
+				"dry_run", stats.DryRun,
+				"roots_scanned", stats.RootsScanned,
+				"trees_visited", stats.TreesVisited,
+				"live_blobs", stats.LiveBlobs,
+				"candidates_scanned", stats.CandidatesScanned,
+				"reclaimed_objects", stats.ReclaimedObjects,
+				"reclaimed_bytes", stats.ReclaimedBytes,
+				"skipped_grace_window", stats.SkippedGraceWindow,
+				"duration_ms", stats.DurationMs,
+			)
+		})
+	}
+
+	ticker := time.NewTicker(gcCfg.interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if a.gate != nil && a.gate.Wait(ctx) != nil {
+				return
+			}
+			sweep()
 		}
 	}
 }

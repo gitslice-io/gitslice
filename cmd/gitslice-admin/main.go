@@ -4,10 +4,11 @@
 // # Subcommands
 //
 //   - rebuild-indexes: rebuild derived history/path indexes from source-of-truth commits (requires --yes)
-//   - gc: report unreachable storage objects (--dry-run, --sample-limit)
+//   - gc: run reachable-graph mark-and-sweep object-store GC (--dry-run | --apply, --grace, --batch-size)
+//   - migrate-slice-manifests: materialize /<account>/.gitslice/slices/<slice>.yaml manifests
 //
 // Pass --json (or --format json) for machine-readable output. Connection
-// settings are read from GITSLICE_DATABASE_URL and OBJECT_STORE_ROOT.
+// settings are read from GITSLICE_DATABASE_URL and GITSLICE_OBJECT_STORE_ROOT.
 package main
 
 import (
@@ -18,10 +19,13 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/contracts/model"
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/objectstore/filesystem"
+	"gitslice.io/gitslice/core/objectstore/packed"
 	"gitslice.io/gitslice/core/treestore"
 	_ "gitslice.io/gitslice/server/postgres"
 	"gitslice.io/gitslice/server/service"
@@ -39,6 +43,35 @@ func (e adminError) Error() string {
 		return e.Message
 	}
 	return e.Message + "\nhint: " + e.Hint
+}
+
+// adminGCConfig captures validated flags for `gitslice-admin gc`.
+type adminGCConfig struct {
+	DryRun     bool
+	Apply      bool
+	Grace      time.Duration
+	BatchSize  int
+	MaxObjects int
+}
+
+// openAdminGCBackend is a test-overridable hook returning the GC backend,
+// object store, and a close function for `gitslice-admin gc`.
+var openAdminGCBackend = defaultOpenAdminGCBackend
+
+func defaultOpenAdminGCBackend(ctx context.Context) (storage.ObjectGCBackend, objectstore.Store, func() error, error) {
+	db, objectStore, err := openAdminStores(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	gcBackend, ok := db.(storage.ObjectGCBackend)
+	if !ok {
+		_ = db.Close()
+		return nil, nil, nil, adminError{
+			Code:    "unsupported_backend",
+			Message: "database backend does not support object-store GC",
+		}
+	}
+	return gcBackend, objectStore, db.Close, nil
 }
 
 func main() {
@@ -102,18 +135,23 @@ func newRootCommand(stdout, stderr io.Writer, jsonMode *bool) *cobra.Command {
 	rebuildCmd.Flags().StringVar(&rebuildTargetRef, "target-ref", rebuildTargetRef, "target ref to rebuild")
 	rebuildCmd.Flags().BoolVar(&rebuildYes, "yes", rebuildYes, "confirm derived index rebuild")
 
-	gcDryRun := false
-	gcSampleLimit := 0
+	gcCfg := adminGCConfig{
+		Grace:     storage.DefaultObjectGCGracePeriod,
+		BatchSize: storage.DefaultObjectGCBatchSize,
+	}
 	gcCmd := &cobra.Command{
 		Use:   "gc",
-		Short: "Report unreachable storage objects",
+		Short: "Run reachable-graph mark-and-sweep garbage collection over object storage",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runAdminGC(cmd.Context(), stdout, *jsonMode, gcDryRun, gcSampleLimit)
+			return runAdminGC(cmd.Context(), stdout, *jsonMode, gcCfg)
 		},
 	}
-	gcCmd.Flags().BoolVar(&gcDryRun, "dry-run", gcDryRun, "report only; required because deletion is future work")
-	gcCmd.Flags().IntVar(&gcSampleLimit, "sample-limit", gcSampleLimit, "maximum sample ids to print per category")
+	gcCmd.Flags().BoolVar(&gcCfg.DryRun, "dry-run", gcCfg.DryRun, "report reclaimable objects and bytes without deleting")
+	gcCmd.Flags().BoolVar(&gcCfg.Apply, "apply", gcCfg.Apply, "delete unreachable objects older than --grace in batches")
+	gcCmd.Flags().DurationVar(&gcCfg.Grace, "grace", gcCfg.Grace, "grace window protecting recently created objects from deletion")
+	gcCmd.Flags().IntVar(&gcCfg.BatchSize, "batch-size", gcCfg.BatchSize, "maximum objects deleted per batch")
+	gcCmd.Flags().IntVar(&gcCfg.MaxObjects, "max-objects", gcCfg.MaxObjects, "maximum unreachable objects to reclaim in one pass (0 = unlimited)")
 
 	migrateManifestsCmd := &cobra.Command{
 		Use:   "migrate-slice-manifests",
@@ -188,7 +226,7 @@ func runAdminRebuildIndexes(ctx context.Context, stdout io.Writer, jsonOutput bo
 	return nil
 }
 
-func openAdminStores(ctx context.Context) (storage.Backend, *filesystem.Store, error) {
+func openAdminStores(ctx context.Context) (storage.Backend, objectstore.Store, error) {
 	databaseURL := os.Getenv("GITSLICE_DATABASE_URL")
 	if databaseURL == "" {
 		return nil, nil, adminError{
@@ -209,11 +247,12 @@ func openAdminStores(ctx context.Context) (storage.Backend, *filesystem.Store, e
 	if err != nil {
 		return nil, nil, err
 	}
-	objectStore, err := filesystem.New(objectStoreRoot)
+	rawObjectStore, err := filesystem.New(objectStoreRoot)
 	if err != nil {
 		_ = db.Close()
 		return nil, nil, err
 	}
+	objectStore := packed.New(rawObjectStore, db.PackedObjects())
 	db.SetTreeStore(treestore.New(objectStore))
 	if archiver, ok := db.(storage.LogArchiver); ok {
 		archiver.SetLogObjectStore(objectStore)
@@ -221,56 +260,87 @@ func openAdminStores(ctx context.Context) (storage.Backend, *filesystem.Store, e
 	return db, objectStore, nil
 }
 
-func runAdminGC(ctx context.Context, stdout io.Writer, jsonOutput bool, dryRun bool, sampleLimit int) error {
-	if !dryRun {
+func validateAdminGCConfig(cfg adminGCConfig) error {
+	if cfg.DryRun && cfg.Apply {
 		return adminError{
-			Code:    "dry_run_required",
-			Message: "admin gc requires --dry-run",
-			Hint:    "Deletion is future work; run gitslice-admin gc --dry-run to produce a report.",
+			Code:    "conflicting_flags",
+			Message: "cannot specify both --dry-run and --apply",
+			Hint:    "Pass --dry-run to report reclaimable objects or --apply to delete them.",
 		}
 	}
-	db, objectStore, err := openAdminStores(ctx)
+	if !cfg.DryRun && !cfg.Apply {
+		return adminError{
+			Code:    "dry_run_required",
+			Message: "admin gc requires --dry-run or --apply",
+			Hint:    "Run gitslice-admin gc --dry-run to preview or gitslice-admin gc --apply to reclaim unreachable objects.",
+		}
+	}
+	if cfg.Grace <= 0 {
+		return adminError{
+			Code:    "invalid_grace",
+			Message: "--grace must be greater than 0",
+			Hint:    "Specify a positive duration such as --grace 24h.",
+		}
+	}
+	if cfg.BatchSize <= 0 {
+		return adminError{
+			Code:    "invalid_batch_size",
+			Message: "--batch-size must be greater than 0",
+			Hint:    "Specify a positive integer such as --batch-size 500.",
+		}
+	}
+	if cfg.MaxObjects < 0 {
+		return adminError{
+			Code:    "invalid_max_objects",
+			Message: "--max-objects must be >= 0",
+			Hint:    "Pass 0 for unlimited or a positive integer cap.",
+		}
+	}
+	return nil
+}
+
+func runAdminGC(ctx context.Context, stdout io.Writer, jsonOutput bool, cfg adminGCConfig) error {
+	if err := validateAdminGCConfig(cfg); err != nil {
+		return err
+	}
+	gcBackend, objectStore, closeFn, err := openAdminGCBackend(ctx)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	report, err := db.ReportUnreachable(ctx, objectStore, storage.GCOptions{SampleLimit: sampleLimit})
+	if closeFn != nil {
+		defer closeFn()
+	}
+	stats, err := gcBackend.RunObjectGC(ctx, objectStore, storage.ObjectGCOptions{
+		GracePeriod: cfg.Grace,
+		DryRun:      !cfg.Apply,
+		BatchSize:   cfg.BatchSize,
+		MaxObjects:  cfg.MaxObjects,
+	})
 	if err != nil {
 		return err
 	}
 	if jsonOutput {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(report)
+		return enc.Encode(stats)
 	}
-	printAdminGCReport(stdout, report)
+	printAdminObjectGCStats(stdout, stats)
 	return nil
 }
 
-func printAdminGCReport(w io.Writer, report storage.GCReport) {
-	fmt.Fprintln(w, "storage lifecycle report (dry-run)")
-	fmt.Fprintf(w, "roots: refs=%d live_changesets=%d pending_publish=%d\n", report.Roots.Refs, report.Roots.LiveChangesets, report.Roots.PendingPublish)
-	fmt.Fprintf(w, "blobs: total=%d reachable=%d orphan=%d\n", report.BlobCount, report.ReachableBlobCount, report.OrphanBlobCount)
-	printAdminGCSamples(w, "orphan blob samples", report.OrphanBlobs)
-	if report.TreeNodeEnumerationLimited {
-		fmt.Fprintln(w, "tree nodes: orphan enumeration limited")
-	} else {
-		fmt.Fprintf(w, "tree nodes: reachable=%d orphan=%d\n", report.ReachableTreeCount, report.OrphanTreeCount)
-		printAdminGCSamples(w, "orphan tree node samples", report.OrphanTreeNodes)
+func printAdminObjectGCStats(w io.Writer, stats storage.ObjectGCStats) {
+	mode := "apply"
+	verb := "reclaimed"
+	if stats.DryRun {
+		mode = "dry-run"
+		verb = "reclaimable"
 	}
-	fmt.Fprintf(w, "abandoned patchsets: count=%d\n", report.AbandonedPatchsetCount)
-	printAdminGCSamples(w, "abandoned patchset samples", report.AbandonedPatchsets)
-	for _, note := range report.Notes {
-		fmt.Fprintf(w, "note: %s\n", note)
-	}
-}
-
-func printAdminGCSamples(w io.Writer, label string, ids []string) {
-	if len(ids) == 0 {
-		return
-	}
-	fmt.Fprintf(w, "%s:\n", label)
-	for _, id := range ids {
-		fmt.Fprintf(w, "  %s\n", id)
-	}
+	fmt.Fprintf(w, "object store gc (%s)\n", mode)
+	fmt.Fprintf(w, "roots scanned: %d\n", stats.RootsScanned)
+	fmt.Fprintf(w, "trees visited: %d\n", stats.TreesVisited)
+	fmt.Fprintf(w, "live blobs: %d\n", stats.LiveBlobs)
+	fmt.Fprintf(w, "candidates scanned: %d\n", stats.CandidatesScanned)
+	fmt.Fprintf(w, "%s: %d object(s) (%d bytes)\n", verb, stats.ReclaimedObjects, stats.ReclaimedBytes)
+	fmt.Fprintf(w, "skipped (grace window): %d\n", stats.SkippedGraceWindow)
+	fmt.Fprintf(w, "duration: %dms\n", stats.DurationMs)
 }
