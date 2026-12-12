@@ -890,6 +890,10 @@ func (a connectSliceServiceAdapter) SetSliceMergeOnSubmit(ctx context.Context, r
 	return connectResponse(a.svc.SetSliceMergeOnSubmit(ctx, req.Msg))
 }
 
+func (a connectSliceServiceAdapter) SetSliceMergeQueueMode(ctx context.Context, req *connect.Request[corev1.SetSliceMergeQueueModeRequest]) (*connect.Response[corev1.Slice], error) {
+	return connectResponse(a.svc.SetSliceMergeQueueMode(ctx, req.Msg))
+}
+
 func (a connectSliceServiceAdapter) GetSliceGitMirror(ctx context.Context, req *connect.Request[corev1.GetSliceGitMirrorRequest]) (*connect.Response[corev1.SliceGitMirror], error) {
 	return connectResponse(a.svc.GetSliceGitMirror(ctx, req.Msg))
 }

@@ -131,6 +131,31 @@ func (s *SliceService) SetSliceMergeOnSubmit(ctx context.Context, req *corev1.Se
 	return updated, nil
 }
 
+// SetSliceMergeQueueMode configures opt-in speculative path-disjoint auto-rebase
+// ("off" or "path_disjoint_auto_rebase") on a slice. Owners and admins may change it.
+func (s *SliceService) SetSliceMergeQueueMode(ctx context.Context, req *corev1.SetSliceMergeQueueModeRequest) (*corev1.Slice, error) {
+	subjectID, err := requireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ref, err := normalizeServiceSliceRef(req.Slice)
+	if err != nil {
+		return nil, err
+	}
+	current, err := s.Slices.Resolve(ctx, ref)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	if err := authorizeSliceOwner(ctx, s.Auth, subjectID, current); err != nil {
+		return nil, err
+	}
+	updated, err := s.Slices.SetMergeQueueMode(ctx, current.Id, req.GetMode())
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	return updated, nil
+}
+
 // normalizeSliceDescription trims a description and refuses one that is too
 // long or holds control characters other than line breaks and tabs.
 func normalizeSliceDescription(description string) (string, error) {

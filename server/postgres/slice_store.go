@@ -39,7 +39,7 @@ func sliceSelectColumnsFor(d sqldb.Dialect) string {
 		slices.id, accounts.slug as account_slug, slices.slug as slice_slug, slices.version, slices.definition_hash,
 		coalesce(slices.ci_daemon_id, '') as ci_daemon_id, coalesce((select coalesce(nullif(d.label, ''), d.name) from agent_daemons d where d.id = slices.ci_daemon_id), '') as ci_daemon_name,
 		slices.visibility, slices.included_paths, slices.required_approvals, slices.required_human_approvals, slices.approvers_group,
-		(slices.archived_at is not null) as is_archived, coalesce(slices.description, '') as description, slices.merge_on_submit,
+		(slices.archived_at is not null) as is_archived, coalesce(slices.description, '') as description, slices.merge_on_submit, coalesce(slices.merge_queue_mode, 'off') as merge_queue_mode,
 		` + poolExpr + ` as ci_daemons_json,
 		` + aliasExpr + ` as aliases_json`
 }
@@ -574,13 +574,13 @@ func scanSliceDefinitionVersion(row scanner) (*corev1.SliceDefinitionVersion, er
 
 func scanSlice(row scanner) (*corev1.Slice, error) {
 	var (
-		id, account, slug, definitionHash, ciDaemonID, ciDaemonName, visibility, approvers, description string
-		archived, mergeOnSubmit                                                                         bool
-		version                                                                                         int64
-		requiredApprovals, requiredHumanApprovals                                                       int32
-		includedJSON, poolJSON, formerNamesJSON                                                         []byte
+		id, account, slug, definitionHash, ciDaemonID, ciDaemonName, visibility, approvers, description, mergeQueueMode string
+		archived, mergeOnSubmit                                                                                         bool
+		version                                                                                                         int64
+		requiredApprovals, requiredHumanApprovals                                                                       int32
+		includedJSON, poolJSON, formerNamesJSON                                                                         []byte
 	)
-	err := row.Scan(&id, &account, &slug, &version, &definitionHash, &ciDaemonID, &ciDaemonName, &visibility, &includedJSON, &requiredApprovals, &requiredHumanApprovals, &approvers, &archived, &description, &mergeOnSubmit, &poolJSON, &formerNamesJSON)
+	err := row.Scan(&id, &account, &slug, &version, &definitionHash, &ciDaemonID, &ciDaemonName, &visibility, &includedJSON, &requiredApprovals, &requiredHumanApprovals, &approvers, &archived, &description, &mergeOnSubmit, &mergeQueueMode, &poolJSON, &formerNamesJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -608,6 +608,9 @@ func scanSlice(row scanner) (*corev1.Slice, error) {
 		daemonIDs = append(daemonIDs, member[0])
 		daemonNames = append(daemonNames, member[1])
 	}
+	if mergeQueueMode == "" {
+		mergeQueueMode = storage.MergeQueueModeOff
+	}
 	return &corev1.Slice{
 		CiDaemonIds:    daemonIDs,
 		CiDaemonNames:  daemonNames,
@@ -620,6 +623,7 @@ func scanSlice(row scanner) (*corev1.Slice, error) {
 		Archived:       archived,
 		Description:    description,
 		MergeOnSubmit:  mergeOnSubmit,
+		MergeQueueMode: mergeQueueMode,
 		Definition: &corev1.SliceDefinition{
 			SliceId:                id,
 			Version:                version,

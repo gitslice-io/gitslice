@@ -82,6 +82,9 @@ const (
 	// SliceServiceSetSliceMergeOnSubmitProcedure is the fully-qualified name of the SliceService's
 	// SetSliceMergeOnSubmit RPC.
 	SliceServiceSetSliceMergeOnSubmitProcedure = "/gitslice.core.v1.SliceService/SetSliceMergeOnSubmit"
+	// SliceServiceSetSliceMergeQueueModeProcedure is the fully-qualified name of the SliceService's
+	// SetSliceMergeQueueMode RPC.
+	SliceServiceSetSliceMergeQueueModeProcedure = "/gitslice.core.v1.SliceService/SetSliceMergeQueueMode"
 	// SliceServiceGetSliceGitMirrorProcedure is the fully-qualified name of the SliceService's
 	// GetSliceGitMirror RPC.
 	SliceServiceGetSliceGitMirrorProcedure = "/gitslice.core.v1.SliceService/GetSliceGitMirror"
@@ -164,6 +167,9 @@ type SliceServiceClient interface {
 	// SetSliceMergeOnSubmit turns merging stale changesets on submit on or off
 	// (Slice.merge_on_submit). Owners and admins of its account may change it.
 	SetSliceMergeOnSubmit(context.Context, *connect.Request[v1.SetSliceMergeOnSubmitRequest]) (*connect.Response[v1.Slice], error)
+	// SetSliceMergeQueueMode configures opt-in speculative path-disjoint
+	// auto-rebase ("off" or "path_disjoint_auto_rebase") on a slice.
+	SetSliceMergeQueueMode(context.Context, *connect.Request[v1.SetSliceMergeQueueModeRequest]) (*connect.Response[v1.Slice], error)
 	// Git mirrors (design/35_git_mirrors.md): the server pushes the slice's
 	// history and tags to a Git repository elsewhere, such as GitHub, after
 	// every landing and tag. Owners and admins of the slice's account see and
@@ -313,6 +319,12 @@ func NewSliceServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(sliceServiceMethods.ByName("SetSliceMergeOnSubmit")),
 			connect.WithClientOptions(opts...),
 		),
+		setSliceMergeQueueMode: connect.NewClient[v1.SetSliceMergeQueueModeRequest, v1.Slice](
+			httpClient,
+			baseURL+SliceServiceSetSliceMergeQueueModeProcedure,
+			connect.WithSchema(sliceServiceMethods.ByName("SetSliceMergeQueueMode")),
+			connect.WithClientOptions(opts...),
+		),
 		getSliceGitMirror: connect.NewClient[v1.GetSliceGitMirrorRequest, v1.SliceGitMirror](
 			httpClient,
 			baseURL+SliceServiceGetSliceGitMirrorProcedure,
@@ -407,6 +419,7 @@ type sliceServiceClient struct {
 	setSliceArchived            *connect.Client[v1.SetSliceArchivedRequest, v1.Slice]
 	setSliceDescription         *connect.Client[v1.SetSliceDescriptionRequest, v1.Slice]
 	setSliceMergeOnSubmit       *connect.Client[v1.SetSliceMergeOnSubmitRequest, v1.Slice]
+	setSliceMergeQueueMode      *connect.Client[v1.SetSliceMergeQueueModeRequest, v1.Slice]
 	getSliceGitMirror           *connect.Client[v1.GetSliceGitMirrorRequest, v1.SliceGitMirror]
 	setSliceGitMirror           *connect.Client[v1.SetSliceGitMirrorRequest, v1.SliceGitMirror]
 	deleteSliceGitMirror        *connect.Client[v1.DeleteSliceGitMirrorRequest, v1.Empty]
@@ -504,6 +517,11 @@ func (c *sliceServiceClient) SetSliceDescription(ctx context.Context, req *conne
 // SetSliceMergeOnSubmit calls gitslice.core.v1.SliceService.SetSliceMergeOnSubmit.
 func (c *sliceServiceClient) SetSliceMergeOnSubmit(ctx context.Context, req *connect.Request[v1.SetSliceMergeOnSubmitRequest]) (*connect.Response[v1.Slice], error) {
 	return c.setSliceMergeOnSubmit.CallUnary(ctx, req)
+}
+
+// SetSliceMergeQueueMode calls gitslice.core.v1.SliceService.SetSliceMergeQueueMode.
+func (c *sliceServiceClient) SetSliceMergeQueueMode(ctx context.Context, req *connect.Request[v1.SetSliceMergeQueueModeRequest]) (*connect.Response[v1.Slice], error) {
+	return c.setSliceMergeQueueMode.CallUnary(ctx, req)
 }
 
 // GetSliceGitMirror calls gitslice.core.v1.SliceService.GetSliceGitMirror.
@@ -612,6 +630,9 @@ type SliceServiceHandler interface {
 	// SetSliceMergeOnSubmit turns merging stale changesets on submit on or off
 	// (Slice.merge_on_submit). Owners and admins of its account may change it.
 	SetSliceMergeOnSubmit(context.Context, *connect.Request[v1.SetSliceMergeOnSubmitRequest]) (*connect.Response[v1.Slice], error)
+	// SetSliceMergeQueueMode configures opt-in speculative path-disjoint
+	// auto-rebase ("off" or "path_disjoint_auto_rebase") on a slice.
+	SetSliceMergeQueueMode(context.Context, *connect.Request[v1.SetSliceMergeQueueModeRequest]) (*connect.Response[v1.Slice], error)
 	// Git mirrors (design/35_git_mirrors.md): the server pushes the slice's
 	// history and tags to a Git repository elsewhere, such as GitHub, after
 	// every landing and tag. Owners and admins of the slice's account see and
@@ -757,6 +778,12 @@ func NewSliceServiceHandler(svc SliceServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(sliceServiceMethods.ByName("SetSliceMergeOnSubmit")),
 		connect.WithHandlerOptions(opts...),
 	)
+	sliceServiceSetSliceMergeQueueModeHandler := connect.NewUnaryHandler(
+		SliceServiceSetSliceMergeQueueModeProcedure,
+		svc.SetSliceMergeQueueMode,
+		connect.WithSchema(sliceServiceMethods.ByName("SetSliceMergeQueueMode")),
+		connect.WithHandlerOptions(opts...),
+	)
 	sliceServiceGetSliceGitMirrorHandler := connect.NewUnaryHandler(
 		SliceServiceGetSliceGitMirrorProcedure,
 		svc.GetSliceGitMirror,
@@ -865,6 +892,8 @@ func NewSliceServiceHandler(svc SliceServiceHandler, opts ...connect.HandlerOpti
 			sliceServiceSetSliceDescriptionHandler.ServeHTTP(w, r)
 		case SliceServiceSetSliceMergeOnSubmitProcedure:
 			sliceServiceSetSliceMergeOnSubmitHandler.ServeHTTP(w, r)
+		case SliceServiceSetSliceMergeQueueModeProcedure:
+			sliceServiceSetSliceMergeQueueModeHandler.ServeHTTP(w, r)
 		case SliceServiceGetSliceGitMirrorProcedure:
 			sliceServiceGetSliceGitMirrorHandler.ServeHTTP(w, r)
 		case SliceServiceSetSliceGitMirrorProcedure:
@@ -964,6 +993,10 @@ func (UnimplementedSliceServiceHandler) SetSliceDescription(context.Context, *co
 
 func (UnimplementedSliceServiceHandler) SetSliceMergeOnSubmit(context.Context, *connect.Request[v1.SetSliceMergeOnSubmitRequest]) (*connect.Response[v1.Slice], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.SliceService.SetSliceMergeOnSubmit is not implemented"))
+}
+
+func (UnimplementedSliceServiceHandler) SetSliceMergeQueueMode(context.Context, *connect.Request[v1.SetSliceMergeQueueModeRequest]) (*connect.Response[v1.Slice], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.SliceService.SetSliceMergeQueueMode is not implemented"))
 }
 
 func (UnimplementedSliceServiceHandler) GetSliceGitMirror(context.Context, *connect.Request[v1.GetSliceGitMirrorRequest]) (*connect.Response[v1.SliceGitMirror], error) {

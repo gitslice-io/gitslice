@@ -444,6 +444,15 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 		}
 	}
 
+	if runLocal && !params.LegacyAutomationMode && (strings.TrimSpace(params.Kind) == "" || strings.EqualFold(strings.TrimSpace(params.Kind), "schemas")) {
+		if schemaResults, serr := ValidateWorkspaceFileSchemas(app.Cwd()); serr == nil {
+			for i := range schemaResults {
+				sr := schemaResults[i]
+				fileResults = append(fileResults, &sr)
+			}
+		}
+	}
+
 	out := ConfigValidateOutput{
 		Valid:           true,
 		SchemaVersion:   schemaVersion,

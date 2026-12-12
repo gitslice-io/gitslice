@@ -36,6 +36,7 @@ const (
 	SliceService_SetSliceArchived_FullMethodName            = "/gitslice.core.v1.SliceService/SetSliceArchived"
 	SliceService_SetSliceDescription_FullMethodName         = "/gitslice.core.v1.SliceService/SetSliceDescription"
 	SliceService_SetSliceMergeOnSubmit_FullMethodName       = "/gitslice.core.v1.SliceService/SetSliceMergeOnSubmit"
+	SliceService_SetSliceMergeQueueMode_FullMethodName      = "/gitslice.core.v1.SliceService/SetSliceMergeQueueMode"
 	SliceService_GetSliceGitMirror_FullMethodName           = "/gitslice.core.v1.SliceService/GetSliceGitMirror"
 	SliceService_SetSliceGitMirror_FullMethodName           = "/gitslice.core.v1.SliceService/SetSliceGitMirror"
 	SliceService_DeleteSliceGitMirror_FullMethodName        = "/gitslice.core.v1.SliceService/DeleteSliceGitMirror"
@@ -98,6 +99,9 @@ type SliceServiceClient interface {
 	// SetSliceMergeOnSubmit turns merging stale changesets on submit on or off
 	// (Slice.merge_on_submit). Owners and admins of its account may change it.
 	SetSliceMergeOnSubmit(ctx context.Context, in *SetSliceMergeOnSubmitRequest, opts ...grpc.CallOption) (*Slice, error)
+	// SetSliceMergeQueueMode configures opt-in speculative path-disjoint
+	// auto-rebase ("off" or "path_disjoint_auto_rebase") on a slice.
+	SetSliceMergeQueueMode(ctx context.Context, in *SetSliceMergeQueueModeRequest, opts ...grpc.CallOption) (*Slice, error)
 	// Git mirrors (design/35_git_mirrors.md): the server pushes the slice's
 	// history and tags to a Git repository elsewhere, such as GitHub, after
 	// every landing and tag. Owners and admins of the slice's account see and
@@ -295,6 +299,15 @@ func (c *sliceServiceClient) SetSliceMergeOnSubmit(ctx context.Context, in *SetS
 	return out, nil
 }
 
+func (c *sliceServiceClient) SetSliceMergeQueueMode(ctx context.Context, in *SetSliceMergeQueueModeRequest, opts ...grpc.CallOption) (*Slice, error) {
+	out := new(Slice)
+	err := c.cc.Invoke(ctx, SliceService_SetSliceMergeQueueMode_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *sliceServiceClient) GetSliceGitMirror(ctx context.Context, in *GetSliceGitMirrorRequest, opts ...grpc.CallOption) (*SliceGitMirror, error) {
 	out := new(SliceGitMirror)
 	err := c.cc.Invoke(ctx, SliceService_GetSliceGitMirror_FullMethodName, in, out, opts...)
@@ -451,6 +464,9 @@ type SliceServiceServer interface {
 	// SetSliceMergeOnSubmit turns merging stale changesets on submit on or off
 	// (Slice.merge_on_submit). Owners and admins of its account may change it.
 	SetSliceMergeOnSubmit(context.Context, *SetSliceMergeOnSubmitRequest) (*Slice, error)
+	// SetSliceMergeQueueMode configures opt-in speculative path-disjoint
+	// auto-rebase ("off" or "path_disjoint_auto_rebase") on a slice.
+	SetSliceMergeQueueMode(context.Context, *SetSliceMergeQueueModeRequest) (*Slice, error)
 	// Git mirrors (design/35_git_mirrors.md): the server pushes the slice's
 	// history and tags to a Git repository elsewhere, such as GitHub, after
 	// every landing and tag. Owners and admins of the slice's account see and
@@ -541,6 +557,9 @@ func (UnimplementedSliceServiceServer) SetSliceDescription(context.Context, *Set
 }
 func (UnimplementedSliceServiceServer) SetSliceMergeOnSubmit(context.Context, *SetSliceMergeOnSubmitRequest) (*Slice, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SetSliceMergeOnSubmit not implemented")
+}
+func (UnimplementedSliceServiceServer) SetSliceMergeQueueMode(context.Context, *SetSliceMergeQueueModeRequest) (*Slice, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetSliceMergeQueueMode not implemented")
 }
 func (UnimplementedSliceServiceServer) GetSliceGitMirror(context.Context, *GetSliceGitMirrorRequest) (*SliceGitMirror, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSliceGitMirror not implemented")
@@ -896,6 +915,24 @@ func _SliceService_SetSliceMergeOnSubmit_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SliceService_SetSliceMergeQueueMode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetSliceMergeQueueModeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SliceServiceServer).SetSliceMergeQueueMode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SliceService_SetSliceMergeQueueMode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SliceServiceServer).SetSliceMergeQueueMode(ctx, req.(*SetSliceMergeQueueModeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _SliceService_GetSliceGitMirror_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetSliceGitMirrorRequest)
 	if err := dec(in); err != nil {
@@ -1186,6 +1223,10 @@ var SliceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetSliceMergeOnSubmit",
 			Handler:    _SliceService_SetSliceMergeOnSubmit_Handler,
+		},
+		{
+			MethodName: "SetSliceMergeQueueMode",
+			Handler:    _SliceService_SetSliceMergeQueueMode_Handler,
 		},
 		{
 			MethodName: "GetSliceGitMirror",

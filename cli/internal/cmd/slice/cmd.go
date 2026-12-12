@@ -2,6 +2,7 @@ package slice
 
 import (
 	"context"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
@@ -103,12 +104,13 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	sliceUpdateRequiredHumanApprovals := 0
 	sliceUpdateApprovers := ""
 	sliceUpdateMergeOnSubmit := ""
+	sliceUpdateMergeQueueMode := ""
 	var sliceUpdateIncludes []string
 	sliceUpdateDescription := ""
 	sliceUpdateCmd := &cobra.Command{
 		Use:   "update <slice|account:slice>",
 		Short: "Update slice included paths, visibility, submit settings or description",
-		Args:  clibase.ExactArgs(1, "gs slice update <slice|account:slice> [--include /account/path] [--visibility private|public] [--required-approvals n] [--required-human-approvals n] [--approvers @account/group] [--description text] [--merge-on-submit on|off]"),
+		Args:  clibase.ExactArgs(1, "gs slice update <slice|account:slice> [--include /account/path] [--visibility private|public] [--required-approvals n] [--required-human-approvals n] [--approvers @account/group] [--description text] [--merge-on-submit on|off] [--merge-queue-mode off|path_disjoint_auto_rebase]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			visibilityChanged := cmd.Flags().Changed("visibility")
 			includesChanged := cmd.Flags().Changed("include")
@@ -127,7 +129,15 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 				}
 				mergeOnSubmit = &enabled
 			}
-			return runUpdate(app, cmd.Context(), *opts, args[0], sliceUpdateIncludes, includesChanged, sliceUpdateVisibility, visibilityChanged, sliceUpdateRequiredApprovals, requiredApprovalsChanged, sliceUpdateRequiredHumanApprovals, requiredHumanApprovalsChanged, sliceUpdateApprovers, approversChanged, description, mergeOnSubmit)
+			var mergeQueueMode *string
+			if cmd.Flags().Changed("merge-queue-mode") {
+				m := strings.ToLower(strings.TrimSpace(sliceUpdateMergeQueueMode))
+				if m != "off" && m != "path_disjoint_auto_rebase" {
+					return clibase.UserError("invalid_args", "--merge-queue-mode takes off or path_disjoint_auto_rebase", "Use --merge-queue-mode path_disjoint_auto_rebase to auto-rebase path-disjoint changesets on submit, or off.")
+				}
+				mergeQueueMode = &m
+			}
+			return runUpdate(app, cmd.Context(), *opts, args[0], sliceUpdateIncludes, includesChanged, sliceUpdateVisibility, visibilityChanged, sliceUpdateRequiredApprovals, requiredApprovalsChanged, sliceUpdateRequiredHumanApprovals, requiredHumanApprovalsChanged, sliceUpdateApprovers, approversChanged, description, mergeOnSubmit, mergeQueueMode)
 		},
 	}
 	sliceUpdateCmd.Flags().StringArrayVar(&sliceUpdateIncludes, "include", nil, "replacement included global path; repeat for multiple paths")
@@ -137,6 +147,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	sliceUpdateCmd.Flags().StringVar(&sliceUpdateApprovers, "approvers", "", "replacement account group (@account/name) eligible to satisfy required approvals; --approvers '' clears it")
 	sliceUpdateCmd.Flags().StringVar(&sliceUpdateDescription, "description", "", "replacement description shown on the slice's page; --description '' clears it")
 	sliceUpdateCmd.Flags().StringVar(&sliceUpdateMergeOnSubmit, "merge-on-submit", "", "on: a changeset whose base went stale is merged onto the latest base at submit (a new patchset that reruns CI); off: it is refused until synced")
+	sliceUpdateCmd.Flags().StringVar(&sliceUpdateMergeQueueMode, "merge-queue-mode", "", "off or path_disjoint_auto_rebase: speculatively rebase and land path-disjoint changesets without forcing re-sync")
 
 	sliceDeleteYes := false
 	sliceDeleteCmd := &cobra.Command{

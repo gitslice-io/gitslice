@@ -282,7 +282,9 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 	var res *corev1.SubmitChangesetResponse
 	if expectedPatchset == "" || expectedPatchset == cs.GetCurrentPatchsetId() {
 		if headCommitID, headErr := s.submitHeadCommitID(ctx, cs); headErr == nil {
-			err = s.checkHotBaseChanges(ctx, cs, headCommitID)
+			if err = s.validateChangesetFileSchemas(ctx, cs, headCommitID); err == nil {
+				err = s.checkHotBaseChanges(ctx, cs, headCommitID)
+			}
 		}
 	}
 	if err == nil {

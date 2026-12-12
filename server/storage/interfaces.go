@@ -236,6 +236,7 @@ type SliceStore interface {
 	SetArchived(ctx context.Context, sliceID string, archived bool) (*corev1.Slice, error)
 	SetDescription(ctx context.Context, sliceID, description string) (*corev1.Slice, error)
 	SetMergeOnSubmit(ctx context.Context, sliceID string, enabled bool) (*corev1.Slice, error)
+	SetMergeQueueMode(ctx context.Context, sliceID, mode string) (*corev1.Slice, error)
 	CoveringIDsByPath(ctx context.Context, paths []string) (map[string][]string, error)
 }
 

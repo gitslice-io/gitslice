@@ -254,10 +254,10 @@ func runHistory(app clibase.App, ctx context.Context, opts clibase.Options, slic
 	})
 }
 
-func runUpdate(app clibase.App, ctx context.Context, opts clibase.Options, sliceRef string, includedPaths []string, includesChanged bool, visibility string, visibilityChanged bool, requiredApprovals int, requiredApprovalsChanged bool, requiredHumanApprovals int, requiredHumanApprovalsChanged bool, approvers string, approversChanged bool, description *string, mergeOnSubmit *bool) error {
+func runUpdate(app clibase.App, ctx context.Context, opts clibase.Options, sliceRef string, includedPaths []string, includesChanged bool, visibility string, visibilityChanged bool, requiredApprovals int, requiredApprovalsChanged bool, requiredHumanApprovals int, requiredHumanApprovalsChanged bool, approvers string, approversChanged bool, description *string, mergeOnSubmit *bool, mergeQueueMode *string) error {
 	definitionChanged := includesChanged || visibilityChanged || requiredApprovalsChanged || requiredHumanApprovalsChanged || approversChanged
-	if !definitionChanged && description == nil && mergeOnSubmit == nil {
-		return clibase.UserError("invalid_args", "no slice updates requested", "Pass --include, --visibility, --required-approvals, --required-human-approvals, --approvers, --description, or --merge-on-submit.")
+	if !definitionChanged && description == nil && mergeOnSubmit == nil && mergeQueueMode == nil {
+		return clibase.UserError("invalid_args", "no slice updates requested", "Pass --include, --visibility, --required-approvals, --required-human-approvals, --approvers, --description, --merge-on-submit, or --merge-queue-mode.")
 	}
 	if requiredApprovals < 0 {
 		return clibase.UserError("invalid_args", "required approvals must be zero or greater", "Pass --required-approvals 0 or higher.")
@@ -319,6 +319,11 @@ func runUpdate(app clibase.App, ctx context.Context, opts clibase.Options, slice
 		}
 		if mergeOnSubmit != nil {
 			if _, err := client.SetSliceMergeOnSubmit(callCtx, &corev1.SetSliceMergeOnSubmitRequest{Slice: ref, Enabled: *mergeOnSubmit}); err != nil {
+				return err
+			}
+		}
+		if mergeQueueMode != nil {
+			if _, err := client.SetSliceMergeQueueMode(callCtx, &corev1.SetSliceMergeQueueModeRequest{Slice: ref, Mode: *mergeQueueMode}); err != nil {
 				return err
 			}
 		}

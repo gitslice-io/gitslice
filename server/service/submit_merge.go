@@ -80,6 +80,16 @@ func (s *ChangesetService) mergeStaleOnSubmit(ctx context.Context, cs *corev1.Ch
 	if !mergeEnabled {
 		return nil, nil
 	}
+	// When opt-in path_disjoint_auto_rebase is active without full line-level
+	// merge_on_submit, strictly require zero path overlap with commits landed
+	// since the patchset's base commit.
+	if slice.GetMergeQueueMode() == storage.MergeQueueModePathDisjointAutoRebase && !slice.GetMergeOnSubmit() {
+		if overlap := s.overlappingPathsSinceBase(ctx, current.GetBaseCommitId(), head.GetCommitId(), collectChangesetTouchedPaths(cs)); len(overlap) > 0 {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"merge queue (path_disjoint_auto_rebase): %s changed since base commit; run gs sync to resolve and resubmit",
+				strings.Join(overlap, ", "))
+		}
+	}
 	stack := s.stacks()
 	update, err := stack.rebasedUpdate(ctx, cs, current, head.GetCommitId(), "", &corev1.UpdateChangesetRequest{
 		ChangesetId:               cs.GetId(),
@@ -327,7 +337,7 @@ func (s *ChangesetService) lockMergeTarget(ctx context.Context, cs *corev1.Chang
 // wins across multi-directory changesets), falling back to slice.MergeOnSubmit
 // when no governing .gitslice/merge.yaml specifies merge_on_submit.
 func (s *ChangesetService) effectiveMergeOnSubmit(ctx context.Context, slice *corev1.Slice, cs *corev1.Changeset, headCommitID string) (bool, error) {
-	fallback := slice.GetMergeOnSubmit()
+	fallback := slice.GetMergeOnSubmit() || slice.GetMergeQueueMode() == storage.MergeQueueModePathDisjointAutoRebase
 	if s.Repository == nil || s.ObjectStore == nil || strings.TrimSpace(headCommitID) == "" {
 		return fallback, nil
 	}
@@ -394,4 +404,27 @@ func collectChangesetTouchedPaths(cs *corev1.Changeset) []string {
 		}
 	}
 	return out
+}
+
+// overlappingPathsSinceBase returns the subset of touched paths whose entry or
+// blob changed between baseCommitID and headCommitID.
+func (s *ChangesetService) overlappingPathsSinceBase(ctx context.Context, baseCommitID, headCommitID string, touched []string) []string {
+	if s.Repository == nil || strings.TrimSpace(baseCommitID) == "" || strings.TrimSpace(headCommitID) == "" || baseCommitID == headCommitID {
+		return nil
+	}
+	var overlap []string
+	for _, p := range touched {
+		baseEntry, berr := s.Repository.GetEntry(ctx, baseCommitID, p)
+		headEntry, herr := s.Repository.GetEntry(ctx, headCommitID, p)
+		baseExists := berr == nil && baseEntry != nil
+		headExists := herr == nil && headEntry != nil
+		if baseExists != headExists {
+			overlap = append(overlap, p)
+			continue
+		}
+		if baseExists && (baseEntry.BlobID != headEntry.BlobID || baseEntry.Kind != headEntry.Kind || baseEntry.Mode != headEntry.Mode) {
+			overlap = append(overlap, p)
+		}
+	}
+	return overlap
 }

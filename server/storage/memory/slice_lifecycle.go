@@ -105,6 +105,22 @@ func (s *SliceStore) SetMergeOnSubmit(ctx context.Context, sliceID string, enabl
 	return cloneSlice(slice), nil
 }
 
+// SetMergeQueueMode configures the slice's speculative merge queue mode.
+func (s *SliceStore) SetMergeQueueMode(ctx context.Context, sliceID, mode string) (*corev1.Slice, error) {
+	norm, err := storage.NormalizeMergeQueueMode(mode)
+	if err != nil {
+		return nil, err
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	slice := s.b.slices[sliceID]
+	if slice == nil || s.b.retiredSlices[sliceID] {
+		return nil, storage.ErrNotFound
+	}
+	slice.MergeQueueMode = norm
+	return cloneSlice(slice), nil
+}
+
 // SetArchived archives the slice or restores it; see storage.SliceStore.
 func (s *SliceStore) SetArchived(ctx context.Context, sliceID string, archived bool) (*corev1.Slice, error) {
 	s.b.mu.Lock()

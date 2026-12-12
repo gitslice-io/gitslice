@@ -52,6 +52,9 @@ service SliceService {
   // SetSliceMergeOnSubmit turns merging stale changesets on submit on or off
   // (Slice.merge_on_submit). Owners and admins of its account may change it.
   rpc SetSliceMergeOnSubmit(SetSliceMergeOnSubmitRequest) returns (Slice);
+  // SetSliceMergeQueueMode configures opt-in speculative path-disjoint
+  // auto-rebase ("off" or "path_disjoint_auto_rebase") on a slice.
+  rpc SetSliceMergeQueueMode(SetSliceMergeQueueModeRequest) returns (Slice);
   // Git mirrors (design/35_git_mirrors.md): the server pushes the slice's
   // history and tags to a Git repository elsewhere, such as GitHub, after
   // every landing and tag. Owners and admins of the slice's account see and
@@ -150,6 +153,8 @@ message Slice {
   // the first of them. ci_daemon_names are their names, in the same order.
   repeated string ci_daemon_ids = 13;
   repeated string ci_daemon_names = 14;
+  // merge_queue_mode: "off" (default) or "path_disjoint_auto_rebase".
+  string merge_queue_mode = 15;
 }
 
 message SliceDefinition {
@@ -416,6 +421,12 @@ message PushSliceGitMirrorRequest {
 message SetSliceMergeOnSubmitRequest {
   SliceRef slice = 1;
   bool enabled = 2;
+}
+
+message SetSliceMergeQueueModeRequest {
+  SliceRef slice = 1;
+  // "off" or "path_disjoint_auto_rebase".
+  string mode = 2;
 }
 
 message SetSliceDescriptionRequest {
