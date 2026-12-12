@@ -13,10 +13,12 @@ import (
 
 // eventContext is what an event refers to, read once per fan-out.
 type eventContext struct {
-	slice     *corev1.Slice
-	changeset *corev1.Changeset
-	checkRun  *corev1.CheckRun
-	names     map[string]string
+	slice        *corev1.Slice
+	changeset    *corev1.Changeset
+	checkRun     *corev1.CheckRun
+	issue        *corev1.Issue
+	issueComment *corev1.IssueComment
+	names        map[string]string
 }
 
 func (ec *eventContext) entities() storage.EventEntities {
@@ -24,32 +26,62 @@ func (ec *eventContext) entities() storage.EventEntities {
 		return storage.EventEntities{}
 	}
 	return storage.EventEntities{
-		Slice:     ec.slice,
-		Changeset: ec.changeset,
-		CheckRun:  ec.checkRun,
+		Slice:        ec.slice,
+		Changeset:    ec.changeset,
+		CheckRun:     ec.checkRun,
+		Issue:        ec.issue,
+		IssueComment: ec.issueComment,
 	}
 }
 
 func (d *Dispatcher) loadContext(ctx context.Context, event storage.Event) (*eventContext, error) {
 	ec := &eventContext{}
-	if event.ChangesetID != "" {
+	if event.ChangesetID != "" && d.stores.Changesets != nil {
 		cs, err := d.stores.Changesets.Get(ctx, event.ChangesetID)
 		if err != nil {
 			return nil, fmt.Errorf("changeset %s: %w", event.ChangesetID, err)
 		}
 		ec.changeset = cs
 	}
+	if event.IssueID != "" && d.stores.Issues != nil {
+		issue, err := d.stores.Issues.GetIssue(ctx, event.IssueID)
+		if err != nil {
+			return nil, fmt.Errorf("issue %s: %w", event.IssueID, err)
+		}
+		ec.issue = issue
+		if event.Kind == storage.EventIssueCommented && event.Data != "" {
+			var meta struct {
+				CommentID string `json:"comment_id"`
+			}
+			if json.Unmarshal([]byte(event.Data), &meta) == nil && meta.CommentID != "" {
+				if comments, cerr := d.stores.Issues.ListIssueComments(ctx, event.IssueID); cerr == nil {
+					for _, c := range comments {
+						if c != nil && c.Id == meta.CommentID {
+							ec.issueComment = c
+							break
+						}
+					}
+				}
+			}
+		}
+	}
 	switch {
-	case event.SliceID != "":
+	case event.SliceID != "" && d.stores.Slices != nil:
 		slice, err := d.stores.Slices.Get(ctx, event.SliceID)
 		if err != nil {
 			return nil, fmt.Errorf("slice %s: %w", event.SliceID, err)
 		}
 		ec.slice = slice
-	case ec.changeset != nil && ec.changeset.AuthoringSlice != nil:
+	case ec.changeset != nil && ec.changeset.AuthoringSlice != nil && d.stores.Slices != nil:
 		slice, err := d.stores.Slices.Resolve(ctx, ec.changeset.AuthoringSlice)
 		if err != nil {
 			return nil, fmt.Errorf("slice of changeset %s: %w", event.ChangesetID, err)
+		}
+		ec.slice = slice
+	case ec.issue != nil && ec.issue.Slice != nil && d.stores.Slices != nil:
+		slice, err := d.stores.Slices.Resolve(ctx, ec.issue.Slice)
+		if err != nil {
+			return nil, fmt.Errorf("slice of issue %s: %w", event.IssueID, err)
 		}
 		ec.slice = slice
 	}
@@ -65,6 +97,12 @@ func (d *Dispatcher) loadContext(ctx context.Context, event storage.Event) (*eve
 	if ec.changeset != nil && ec.changeset.Author != "" {
 		subjects = append(subjects, ec.changeset.Author)
 	}
+	if ec.issue != nil && ec.issue.AuthorSubjectId != "" {
+		subjects = append(subjects, ec.issue.AuthorSubjectId)
+	}
+	if ec.issueComment != nil && ec.issueComment.AuthorSubjectId != "" {
+		subjects = append(subjects, ec.issueComment.AuthorSubjectId)
+	}
 	if len(subjects) > 0 && d.stores.Auth != nil {
 		ec.names, _ = d.stores.Auth.UsernamesForSubjects(ctx, subjects)
 	}
@@ -73,16 +111,53 @@ func (d *Dispatcher) loadContext(ctx context.Context, event storage.Event) (*eve
 
 // Payload is the JSON body delivered to a trigger.
 type Payload struct {
-	ID        string            `json:"id"`
-	Event     string            `json:"event"`
-	CreatedAt string            `json:"created_at"`
-	Slice     *PayloadSlice     `json:"slice,omitempty"`
-	Sender    *PayloadUser      `json:"sender,omitempty"`
-	Tag       *PayloadTag       `json:"tag,omitempty"`
-	Changeset *PayloadChangeset `json:"changeset,omitempty"`
-	Commit    *PayloadCommit    `json:"commit,omitempty"`
-	CheckRun  *PayloadCheckRun  `json:"check_run,omitempty"`
-	Mirror    *PayloadMirror    `json:"mirror,omitempty"`
+	ID        string               `json:"id"`
+	Event     string               `json:"event"`
+	CreatedAt string               `json:"created_at"`
+	Slice     *PayloadSlice        `json:"slice,omitempty"`
+	Sender    *PayloadUser         `json:"sender,omitempty"`
+	Tag       *PayloadTag          `json:"tag,omitempty"`
+	Changeset *PayloadChangeset    `json:"changeset,omitempty"`
+	Commit    *PayloadCommit       `json:"commit,omitempty"`
+	CheckRun  *PayloadCheckRun     `json:"check_run,omitempty"`
+	Mirror    *PayloadMirror       `json:"mirror,omitempty"`
+	Issue     *PayloadIssue        `json:"issue,omitempty"`
+	Comment   *PayloadIssueComment `json:"comment,omitempty"`
+	Schedule  *PayloadSchedule     `json:"schedule,omitempty"`
+	Webhook   *PayloadWebhook      `json:"webhook,omitempty"`
+}
+
+type PayloadIssue struct {
+	ID             string   `json:"id"`
+	Number         int64    `json:"number"`
+	Title          string   `json:"title"`
+	Body           string   `json:"body,omitempty"`
+	Status         string   `json:"status"`
+	Author         string   `json:"author,omitempty"`
+	Labels         []string `json:"labels,omitempty"`
+	AddedLabels    []string `json:"added_labels,omitempty"`
+	Assignees      []string `json:"assignees,omitempty"`
+	AddedAssignees []string `json:"added_assignees,omitempty"`
+	URL            string   `json:"url,omitempty"`
+}
+
+type PayloadIssueComment struct {
+	ID     string `json:"id"`
+	Author string `json:"author,omitempty"`
+	Body   string `json:"body"`
+}
+
+type PayloadSchedule struct {
+	Cron        string `json:"cron"`
+	Timezone    string `json:"timezone"`
+	ScheduledAt string `json:"scheduled_at"`
+}
+
+type PayloadWebhook struct {
+	DeliveryID string            `json:"delivery_id,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Body       string            `json:"body,omitempty"`
+	JSON       any               `json:"json,omitempty"`
 }
 
 type PayloadMirror struct {
@@ -183,6 +258,51 @@ func (d *Dispatcher) payload(event storage.Event, ec *eventContext) Payload {
 			pc.URL = d.opts.WebBaseURL + "/cs/" + handle
 		}
 		p.Changeset = pc
+	}
+	if issue := ec.issue; issue != nil {
+		var issueExtra struct {
+			AddedLabels    []string `json:"added_labels"`
+			AddedAssignees []string `json:"added_assignees"`
+		}
+		if event.Data != "" {
+			_ = json.Unmarshal([]byte(event.Data), &issueExtra)
+		}
+		pi := &PayloadIssue{
+			ID:             issue.Id,
+			Number:         issue.Number,
+			Title:          issue.Title,
+			Body:           issue.Body,
+			Status:         issue.Status,
+			Author:         firstNonEmpty(issue.AuthorUsername, ec.names[issue.AuthorSubjectId], issue.AuthorSubjectId),
+			Labels:         nonNilStrings(issue.Labels),
+			AddedLabels:    issueExtra.AddedLabels,
+			Assignees:      nonNilStrings(issue.Assignees),
+			AddedAssignees: issueExtra.AddedAssignees,
+		}
+		if d.opts.WebBaseURL != "" && ec.slice != nil && ec.slice.Ref != nil {
+			pi.URL = fmt.Sprintf("%s/slices/%s/%s/issues/%d",
+				d.opts.WebBaseURL, url.PathEscape(ec.slice.Ref.Account), url.PathEscape(ec.slice.Ref.Slice), issue.Number)
+		}
+		p.Issue = pi
+	}
+	if c := ec.issueComment; c != nil {
+		p.Comment = &PayloadIssueComment{
+			ID:     c.Id,
+			Author: firstNonEmpty(c.AuthorUsername, ec.names[c.AuthorSubjectId], c.AuthorSubjectId),
+			Body:   c.Body,
+		}
+	}
+	if event.Kind == storage.EventSchedule && event.Data != "" {
+		var sc PayloadSchedule
+		if err := json.Unmarshal([]byte(event.Data), &sc); err == nil && sc.Cron != "" {
+			p.Schedule = &sc
+		}
+	}
+	if event.Kind == storage.EventInboundWebhook && event.Data != "" {
+		var wh PayloadWebhook
+		if err := json.Unmarshal([]byte(event.Data), &wh); err == nil {
+			p.Webhook = &wh
+		}
 	}
 	if event.Kind == storage.EventChangesetSubmitted || event.Kind == storage.EventPush {
 		p.Commit = &PayloadCommit{ID: event.CommitID, TargetRef: event.TargetRef, ChangedPaths: nonNilStrings(event.ChangedPaths)}

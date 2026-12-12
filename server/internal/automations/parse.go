@@ -19,6 +19,15 @@ const (
 	EventChangesetAbandoned = automationspec.EventChangesetAbandoned
 	EventChangesetMirrored  = automationspec.EventChangesetMirrored
 	EventCheckRunCompleted  = automationspec.EventCheckRunCompleted
+	EventIssueCreated       = automationspec.EventIssueCreated
+	EventIssueUpdated       = automationspec.EventIssueUpdated
+	EventIssueCommented     = automationspec.EventIssueCommented
+	EventIssueLabeled       = automationspec.EventIssueLabeled
+	EventIssueAssigned      = automationspec.EventIssueAssigned
+	EventIssueClosed        = automationspec.EventIssueClosed
+	EventIssueReopened      = automationspec.EventIssueReopened
+	EventSchedule           = automationspec.EventSchedule
+	EventInboundWebhook     = automationspec.EventInboundWebhook
 	EventManual             = automationspec.EventManual
 )
 
@@ -32,7 +41,16 @@ func init() {
 		EventChangesetSubmitted != storage.EventChangesetSubmitted ||
 		EventChangesetAbandoned != storage.EventChangesetAbandoned ||
 		EventChangesetMirrored != storage.EventChangesetMirrored ||
-		EventCheckRunCompleted != storage.EventCheckRunCompleted {
+		EventCheckRunCompleted != storage.EventCheckRunCompleted ||
+		EventIssueCreated != storage.EventIssueCreated ||
+		EventIssueUpdated != storage.EventIssueUpdated ||
+		EventIssueCommented != storage.EventIssueCommented ||
+		EventIssueLabeled != storage.EventIssueLabeled ||
+		EventIssueAssigned != storage.EventIssueAssigned ||
+		EventIssueClosed != storage.EventIssueClosed ||
+		EventIssueReopened != storage.EventIssueReopened ||
+		EventSchedule != storage.EventSchedule ||
+		EventInboundWebhook != storage.EventInboundWebhook {
 		panic("automationspec event constants diverged from storage event constants")
 	}
 }
@@ -180,19 +198,37 @@ const (
 // Type aliases preserve 100% compatibility with internal/automations callers
 // while keeping the canonical schema/parser in the pure leaf internal/automationspec.
 type (
-	File              = automationspec.File
-	Automation        = automationspec.Automation
-	Action            = automationspec.Action
-	UsesAction        = automationspec.UsesAction
-	StepSpec          = automationspec.StepSpec
-	HTTPAction        = automationspec.HTTPAction
-	BashAction        = automationspec.BashAction
-	BashCacheSpec     = automationspec.BashCacheSpec
-	InputSpec         = automationspec.InputSpec
-	ManualPolicy      = automationspec.ManualPolicy
-	ParseError        = automationspec.ParseError
-	AutomationProblem = automationspec.AutomationProblem
-	UsesRef           = automationspec.UsesRef
+	File               = automationspec.File
+	Automation         = automationspec.Automation
+	Action             = automationspec.Action
+	UsesAction         = automationspec.UsesAction
+	StepSpec           = automationspec.StepSpec
+	HTTPAction         = automationspec.HTTPAction
+	BashAction         = automationspec.BashAction
+	BashCacheSpec      = automationspec.BashCacheSpec
+	InputSpec          = automationspec.InputSpec
+	ManualPolicy       = automationspec.ManualPolicy
+	EventFilter        = automationspec.EventFilter
+	ScheduleSpec       = automationspec.ScheduleSpec
+	InboundWebhookSpec = automationspec.InboundWebhookSpec
+	ParseError         = automationspec.ParseError
+	AutomationProblem  = automationspec.AutomationProblem
+	UsesRef            = automationspec.UsesRef
+)
+
+// Inbound webhook signature schemes.
+const (
+	WebhookSchemeHMACSHA256   = automationspec.WebhookSchemeHMACSHA256
+	WebhookSchemeGitHubSHA256 = automationspec.WebhookSchemeGitHubSHA256
+	WebhookSchemeStripeV1     = automationspec.WebhookSchemeStripeV1
+	WebhookSchemeBearer       = automationspec.WebhookSchemeBearer
+)
+
+// IsIssueEvent reports whether kind is an issue.* automation event.
+var (
+	IsIssueEvent     = automationspec.IsIssueEvent
+	IsNonFileEvent   = automationspec.IsNonFileEvent
+	NextScheduleFire = automationspec.NextScheduleFire
 )
 
 var (

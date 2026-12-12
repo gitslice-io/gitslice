@@ -33,13 +33,26 @@ const (
 	EventChangesetAbandoned = "changeset.abandoned"
 	EventChangesetMirrored  = "changeset.mirrored"
 	EventCheckRunCompleted  = "check_run.completed"
+	EventIssueCreated       = "issue.created"
+	EventIssueUpdated       = "issue.updated"
+	EventIssueCommented     = "issue.commented"
+	EventIssueLabeled       = "issue.labeled"
+	EventIssueAssigned      = "issue.assigned"
+	EventIssueClosed        = "issue.closed"
+	EventIssueReopened      = "issue.reopened"
+	EventSchedule           = "schedule"
+	EventInboundWebhook     = "webhook"
 	EventManual             = "manual"
 )
 
 var eventNames = map[string]bool{
 	EventPush: true, EventTagCreated: true, EventChangesetCreated: true, EventChangesetUpdated: true,
 	EventChangesetApproved: true, EventChangesetSubmitted: true, EventChangesetAbandoned: true,
-	EventChangesetMirrored: true, EventCheckRunCompleted: true, EventManual: true,
+	EventChangesetMirrored: true, EventCheckRunCompleted: true,
+	EventIssueCreated: true, EventIssueUpdated: true, EventIssueCommented: true,
+	EventIssueLabeled: true, EventIssueAssigned: true, EventIssueClosed: true, EventIssueReopened: true,
+	EventSchedule: true, EventInboundWebhook: true,
+	EventManual: true,
 }
 
 // Kinds of change to a file.
@@ -139,6 +152,9 @@ type Automation struct {
 	Paths          []string             `json:"paths,omitempty"`
 	Changes        []string             `json:"changes,omitempty"`
 	Refs           []string             `json:"refs,omitempty"`
+	Filter         *EventFilter         `json:"filter,omitempty"`
+	Schedule       *ScheduleSpec        `json:"schedule,omitempty"`
+	Webhook        *InboundWebhookSpec  `json:"webhook,omitempty"`
 	Inputs         map[string]InputSpec `json:"inputs,omitempty"`
 	Manual         *ManualPolicy        `json:"manual,omitempty"`
 	Secrets        []string             `json:"secrets,omitempty"`
@@ -262,6 +278,9 @@ type rawAutomation struct {
 	Paths       []string                `yaml:"paths"`
 	Changes     []string                `yaml:"changes"`
 	Refs        []string                `yaml:"refs"`
+	Filter      *rawEventFilter         `yaml:"filter"`
+	Schedule    *rawScheduleSpec        `yaml:"schedule"`
+	Webhook     *rawInboundWebhookSpec  `yaml:"webhook"`
 	Inputs      map[string]rawInputSpec `yaml:"inputs"`
 	Manual      *rawManualPolicy        `yaml:"manual"`
 	Secrets     rawSecrets              `yaml:"secrets"`
@@ -498,9 +517,6 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 	}
 	for _, event := range raw.On {
 		event = strings.TrimSpace(event)
-		if event == "schedule" {
-			return t, fmt.Errorf("schedule is not supported yet")
-		}
 		if !eventNames[event] {
 			return t, fmt.Errorf("unknown event %q", event)
 		}
@@ -532,12 +548,27 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 		}
 		t.Refs = appendUnique(t.Refs, ref)
 	}
+	filter, err := parseEventFilter(raw.Filter)
+	if err != nil {
+		return t, err
+	}
+	t.Filter = filter
+	sched, err := parseScheduleSpec(raw.Schedule, t.On)
+	if err != nil {
+		return t, err
+	}
+	t.Schedule = sched
 	secrets, bindings, err := parseSecretSpecs(raw.Secrets)
 	if err != nil {
 		return t, err
 	}
 	t.Secrets = secrets
 	t.SecretBindings = bindings
+	wh, err := parseInboundWebhookSpec(raw.Webhook, t.On, t.Secrets)
+	if err != nil {
+		return t, err
+	}
+	t.Webhook = wh
 	inputs, err := parseInputs(raw.Inputs)
 	if err != nil {
 		return t, err
@@ -593,8 +624,8 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 		return t, fmt.Errorf("concurrency %q (use cancel-superseded, serial, collapse-queued or parallel)", raw.Concurrency)
 	}
 	if group := strings.TrimSpace(raw.ConcurrencyGroup); group != "" {
-		if !groupNamePattern.MatchString(group) {
-			return t, fmt.Errorf("concurrency_group %q: use letters, digits, ., _ and -, at most 64", group)
+		if !validConcurrencyGroupSpec(group) {
+			return t, fmt.Errorf("concurrency_group %q: use letters, digits, ., _, - (or {{event.*}} templates), at most 96", group)
 		}
 		if raw.Concurrency != "" && !IsSerializedConcurrency(raw.Concurrency) {
 			return t, fmt.Errorf("concurrency_group runs one at a time: drop concurrency or set it to serial or collapse-queued")

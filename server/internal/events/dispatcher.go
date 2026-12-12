@@ -31,6 +31,7 @@ type Stores struct {
 	Slices     storage.SliceStore
 	Changesets storage.ChangesetStore
 	Checks     storage.CheckStore
+	Issues     storage.IssueStore
 	Auth       storage.AuthStore
 }
 

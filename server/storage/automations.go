@@ -148,6 +148,31 @@ type AutomationCache struct {
 	ExpiresAt time.Time
 }
 
+// AutomationSchedule persists the next scheduled fire time for a cron automation.
+type AutomationSchedule struct {
+	Account            string
+	Folder             string
+	AutomationID       string
+	CronExpr           string
+	Timezone           string
+	NextFireAt         time.Time
+	LastFiredAt        time.Time
+	DefinitionCommitID string
+	UpdatedAt          time.Time
+}
+
+// InboundWebhook persists a registered authenticated inbound webhook automation.
+type InboundWebhook struct {
+	Account            string
+	Folder             string
+	AutomationID       string
+	SecretName         string
+	SignatureHeader    string
+	SignatureScheme    string
+	DefinitionCommitID string
+	UpdatedAt          time.Time
+}
+
 // AutomationStore keeps trigger runs and their logs.
 type AutomationStore interface {
 	// CreateAutomationRuns inserts runs, skipping any whose (account, trigger,
@@ -215,6 +240,19 @@ type AutomationStore interface {
 	// ListQueuedRunnerRuns returns queued runs targeting a self-hosted runner
 	// label in account, oldest first.
 	ListQueuedRunnerRuns(ctx context.Context, account, runsOn string, limit int) ([]AutomationRun, error)
+	// SyncFolderSchedules replaces the registered cron schedules owned by
+	// (account, folder), preserving next_fire_at for unchanged cron/timezone
+	// entries and removing schedules dropped from .gitslice/automations.yaml.
+	SyncFolderSchedules(ctx context.Context, account, folder string, schedules []AutomationSchedule) error
+	// ClaimDueSchedules returns up to limit schedules with next_fire_at <= now,
+	// advancing each row's last_fired_at and next_fire_at via nextFireFn inside
+	// a locked transaction so multi-replica servers fire each tick once.
+	ClaimDueSchedules(ctx context.Context, now time.Time, limit int, nextFireFn func(AutomationSchedule) (time.Time, error)) ([]AutomationSchedule, error)
+	// SyncFolderInboundWebhooks replaces the registered inbound webhooks owned
+	// by (account, folder).
+	SyncFolderInboundWebhooks(ctx context.Context, account, folder string, webhooks []InboundWebhook) error
+	// GetInboundWebhook looks up a registered inbound webhook by (account, automationID).
+	GetInboundWebhook(ctx context.Context, account, automationID string) (*InboundWebhook, error)
 }
 
 // CheckAnnotation points a check's finding at lines of a file.

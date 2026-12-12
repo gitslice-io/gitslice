@@ -1,0 +1,235 @@
+package automations
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"gitslice.io/gitslice/server/storage"
+)
+
+// scheduleEventData is stored in webhook_events.data for schedule events.
+type scheduleEventData struct {
+	Account      string `json:"account"`
+	Folder       string `json:"folder"`
+	AutomationID string `json:"automation_id"`
+	Cron         string `json:"cron"`
+	Timezone     string `json:"timezone"`
+	ScheduledAt  string `json:"scheduled_at"`
+}
+
+// inboundWebhookEventData is stored in webhook_events.data for webhook events.
+type inboundWebhookEventData struct {
+	Account      string            `json:"account"`
+	Folder       string            `json:"folder"`
+	AutomationID string            `json:"automation_id"`
+	DeliveryID   string            `json:"delivery_id,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	Body         string            `json:"body,omitempty"`
+	JSON         any               `json:"json,omitempty"`
+}
+
+// syncFolderTriggers syncs automation_schedules and inbound_webhooks for one
+// folder whenever its .gitslice/automations.yaml changes on a landed commit.
+func (e *Engine) syncFolderTriggers(ctx context.Context, account, folder, treeID, commitID string) {
+	if e.opts.Tree == nil || e.stores.Automations == nil || account == "" || folder == "" {
+		return
+	}
+	file := strings.TrimRight(folder, "/") + "/" + FileName
+	data, err := e.opts.Tree.ReadFile(ctx, treeID, file)
+	if errors.Is(err, ErrNotFound) {
+		_ = e.stores.Automations.SyncFolderSchedules(ctx, account, folder, nil)
+		_ = e.stores.Automations.SyncFolderInboundWebhooks(ctx, account, folder, nil)
+		return
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "read automations.yaml for trigger sync", "file", file, "error", err)
+		return
+	}
+	parsed, _, err := ParsePartial(data)
+	if err != nil || parsed == nil {
+		return
+	}
+	root := "/" + strings.Trim(account, "/")
+	now := time.Now().UTC()
+	var schedules []storage.AutomationSchedule
+	var webhooks []storage.InboundWebhook
+	for _, name := range sortedNames(parsed.Automations) {
+		t := parsed.Automations[name]
+		id := ID(root, folder, name)
+		if t.Schedule != nil && contains(t.On, EventSchedule) {
+			nextFire, ferr := NextScheduleFire(*t.Schedule, now)
+			if ferr != nil {
+				slog.WarnContext(ctx, "compute schedule next fire", "automation", id, "cron", t.Schedule.Cron, "error", ferr)
+			} else {
+				schedules = append(schedules, storage.AutomationSchedule{
+					Account:            account,
+					Folder:             folder,
+					AutomationID:       id,
+					CronExpr:           t.Schedule.Cron,
+					Timezone:           t.Schedule.Timezone,
+					NextFireAt:         nextFire,
+					DefinitionCommitID: commitID,
+				})
+			}
+		}
+		if t.Webhook != nil && contains(t.On, EventInboundWebhook) {
+			webhooks = append(webhooks, storage.InboundWebhook{
+				Account:            account,
+				Folder:             folder,
+				AutomationID:       id,
+				SecretName:         t.Webhook.Secret,
+				SignatureHeader:    t.Webhook.SignatureHeader,
+				SignatureScheme:    t.Webhook.SignatureScheme,
+				DefinitionCommitID: commitID,
+			})
+		}
+	}
+	if err := e.stores.Automations.SyncFolderSchedules(ctx, account, folder, schedules); err != nil {
+		slog.WarnContext(ctx, "sync folder schedules", "account", account, "folder", folder, "error", err)
+	}
+	if err := e.stores.Automations.SyncFolderInboundWebhooks(ctx, account, folder, webhooks); err != nil {
+		slog.WarnContext(ctx, "sync folder inbound webhooks", "account", account, "folder", folder, "error", err)
+	}
+}
+
+// TickSchedules claims any due cron schedules and emits EventSchedule events.
+func (e *Engine) TickSchedules(ctx context.Context) int {
+	if e.stores.Automations == nil {
+		return 0
+	}
+	now := time.Now().UTC()
+	due, err := e.stores.Automations.ClaimDueSchedules(ctx, now, dueBatch, func(sc storage.AutomationSchedule) (time.Time, error) {
+		return NextScheduleFire(ScheduleSpec{Cron: sc.CronExpr, Timezone: sc.Timezone}, now)
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "claim due schedules", "error", err)
+		}
+		return 0
+	}
+	if len(due) == 0 {
+		return 0
+	}
+	fired := 0
+	for _, sc := range due {
+		raw, err := json.Marshal(scheduleEventData{
+			Account:      sc.Account,
+			Folder:       sc.Folder,
+			AutomationID: sc.AutomationID,
+			Cron:         sc.CronExpr,
+			Timezone:     sc.Timezone,
+			ScheduledAt:  sc.NextFireAt.UTC().Format(time.RFC3339),
+		})
+		if err != nil {
+			continue
+		}
+		ev := storage.Event{
+			Kind:           storage.EventSchedule,
+			TargetRef:      DefaultRef,
+			ActorSubjectID: "system:schedule",
+			Data:           string(raw),
+		}
+		if e.emitEvent != nil {
+			e.emitEvent(ctx, ev)
+			fired++
+		}
+	}
+	return fired
+}
+
+// RecordEvent records an event via the engine's configured event emitter.
+func (e *Engine) RecordEvent(ctx context.Context, ev storage.Event) bool {
+	if e == nil || e.emitEvent == nil {
+		return false
+	}
+	e.emitEvent(ctx, ev)
+	return true
+}
+
+// renderConcurrencyGroup expands {{event.*}} placeholders in a concurrency
+// group template against the event payload and sanitizes the result.
+func renderConcurrencyGroup(tmpl string, payload map[string]any) string {
+	tmpl = strings.TrimSpace(tmpl)
+	if tmpl == "" || !strings.Contains(tmpl, "{{") {
+		return tmpl
+	}
+	var out strings.Builder
+	rest := tmpl
+	for {
+		start := strings.Index(rest, "{{")
+		if start < 0 {
+			out.WriteString(rest)
+			break
+		}
+		out.WriteString(rest[:start])
+		end := strings.Index(rest[start+2:], "}}")
+		if end < 0 {
+			out.WriteString(rest[start:])
+			break
+		}
+		expr := strings.TrimSpace(rest[start+2 : start+2+end])
+		if val, ok := lookupEventExpr(expr, payload); ok && val != "" {
+			out.WriteString(sanitizeGroupSegment(val))
+		}
+		rest = rest[start+2+end+2:]
+	}
+	rendered := strings.Trim(out.String(), "-_.")
+	if len(rendered) > 96 {
+		rendered = rendered[:96]
+	}
+	return rendered
+}
+
+func lookupEventExpr(expr string, payload map[string]any) (string, bool) {
+	path, ok := strings.CutPrefix(expr, "event.")
+	if !ok || path == "" || payload == nil {
+		return "", false
+	}
+	var cur any = payload
+	for _, part := range strings.Split(path, ".") {
+		m, isMap := cur.(map[string]any)
+		if !isMap {
+			return "", false
+		}
+		val, exists := m[part]
+		if !exists || val == nil {
+			return "", false
+		}
+		cur = val
+	}
+	switch v := cur.(type) {
+	case string:
+		return v, true
+	case float64:
+		if v == float64(int64(v)) {
+			return fmt.Sprintf("%d", int64(v)), true
+		}
+		return fmt.Sprintf("%v", v), true
+	case int64:
+		return fmt.Sprintf("%d", v), true
+	case int:
+		return fmt.Sprintf("%d", v), true
+	case bool:
+		return fmt.Sprintf("%t", v), true
+	default:
+		return fmt.Sprintf("%v", v), true
+	}
+}
+
+func sanitizeGroupSegment(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}

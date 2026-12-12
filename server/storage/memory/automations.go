@@ -18,6 +18,8 @@ type AutomationStore struct {
 	logs      map[string][]storage.AutomationRunLog
 	artifacts map[string]storage.AutomationArtifact
 	caches    map[string]storage.AutomationCache
+	schedules map[string]storage.AutomationSchedule
+	webhooks  map[string]storage.InboundWebhook
 }
 
 func NewAutomationStore() *AutomationStore {
@@ -26,6 +28,8 @@ func NewAutomationStore() *AutomationStore {
 		logs:      map[string][]storage.AutomationRunLog{},
 		artifacts: map[string]storage.AutomationArtifact{},
 		caches:    map[string]storage.AutomationCache{},
+		schedules: map[string]storage.AutomationSchedule{},
+		webhooks:  map[string]storage.InboundWebhook{},
 	}
 }
 
@@ -526,4 +530,132 @@ func (s *AutomationStore) ListQueuedRunnerRuns(ctx context.Context, account, run
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+func (s *AutomationStore) SyncFolderSchedules(ctx context.Context, account, folder string, schedules []storage.AutomationSchedule) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	account = strings.TrimSpace(account)
+	folder = strings.TrimSpace(folder)
+	if account == "" || folder == "" {
+		return nil
+	}
+	if s.schedules == nil {
+		s.schedules = map[string]storage.AutomationSchedule{}
+	}
+	now := time.Now().UTC()
+	keep := map[string]bool{}
+	for _, sc := range schedules {
+		id := strings.TrimSpace(sc.AutomationID)
+		if id == "" {
+			continue
+		}
+		key := account + "\x00" + id
+		keep[key] = true
+		tz := strings.TrimSpace(sc.Timezone)
+		if tz == "" {
+			tz = "UTC"
+		}
+		sc.Account = account
+		sc.Folder = folder
+		sc.AutomationID = id
+		sc.Timezone = tz
+		sc.UpdatedAt = now
+		if prev, ok := s.schedules[key]; ok && prev.CronExpr == sc.CronExpr && prev.Timezone == tz && !prev.NextFireAt.IsZero() {
+			sc.NextFireAt = prev.NextFireAt
+			sc.LastFiredAt = prev.LastFiredAt
+		}
+		s.schedules[key] = sc
+	}
+	for k, prev := range s.schedules {
+		if prev.Account == account && prev.Folder == folder && !keep[k] {
+			delete(s.schedules, k)
+		}
+	}
+	return nil
+}
+
+func (s *AutomationStore) ClaimDueSchedules(ctx context.Context, now time.Time, limit int, nextFireFn func(storage.AutomationSchedule) (time.Time, error)) ([]storage.AutomationSchedule, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit <= 0 {
+		limit = 50
+	}
+	now = now.UTC()
+	var due []storage.AutomationSchedule
+	for _, sc := range s.schedules {
+		if !sc.NextFireAt.After(now) {
+			due = append(due, sc)
+		}
+	}
+	sort.Slice(due, func(i, j int) bool {
+		if !due[i].NextFireAt.Equal(due[j].NextFireAt) {
+			return due[i].NextFireAt.Before(due[j].NextFireAt)
+		}
+		return due[i].AutomationID < due[j].AutomationID
+	})
+	if len(due) > limit {
+		due = due[:limit]
+	}
+	for i := range due {
+		key := due[i].Account + "\x00" + due[i].AutomationID
+		nextFire := now.Add(15 * time.Minute)
+		if nextFireFn != nil {
+			if computed, err := nextFireFn(due[i]); err == nil && computed.After(now) {
+				nextFire = computed.UTC()
+			}
+		}
+		updated := due[i]
+		updated.LastFiredAt = now
+		updated.NextFireAt = nextFire
+		updated.UpdatedAt = now
+		s.schedules[key] = updated
+		due[i].LastFiredAt = now
+	}
+	return due, nil
+}
+
+func (s *AutomationStore) SyncFolderInboundWebhooks(ctx context.Context, account, folder string, webhooks []storage.InboundWebhook) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	account = strings.TrimSpace(account)
+	folder = strings.TrimSpace(folder)
+	if account == "" || folder == "" {
+		return nil
+	}
+	if s.webhooks == nil {
+		s.webhooks = map[string]storage.InboundWebhook{}
+	}
+	now := time.Now().UTC()
+	keep := map[string]bool{}
+	for _, wh := range webhooks {
+		id := strings.TrimSpace(wh.AutomationID)
+		if id == "" {
+			continue
+		}
+		key := account + "\x00" + id
+		keep[key] = true
+		wh.Account = account
+		wh.Folder = folder
+		wh.AutomationID = id
+		wh.UpdatedAt = now
+		s.webhooks[key] = wh
+	}
+	for k, prev := range s.webhooks {
+		if prev.Account == account && prev.Folder == folder && !keep[k] {
+			delete(s.webhooks, k)
+		}
+	}
+	return nil
+}
+
+func (s *AutomationStore) GetInboundWebhook(ctx context.Context, account, automationID string) (*storage.InboundWebhook, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	wh, ok := s.webhooks[strings.TrimSpace(account)+"\x00"+strings.TrimSpace(automationID)]
+	if !ok {
+		return nil, storage.ErrNotFound
+	}
+	out := wh
+	return &out, nil
 }

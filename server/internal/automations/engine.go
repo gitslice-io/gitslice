@@ -55,6 +55,7 @@ type Stores struct {
 	Slices      storage.SliceStore
 	Repository  storage.RepositoryStore
 	Checks      storage.CheckStore
+	Issues      storage.IssueStore
 }
 
 // Options configure an Engine.
@@ -85,6 +86,8 @@ type Options struct {
 	DispatchClient *http.Client
 	// Templates resolves action.uses references (tags, commits, access control).
 	Templates TemplateLookup
+	// EmitEvent records newly generated events (such as schedule ticks).
+	EmitEvent func(context.Context, storage.Event)
 }
 
 // RunSpec is what a run keeps of its automation (automation_runs.spec).
@@ -150,6 +153,7 @@ type Engine struct {
 	dispatch  *http.Client
 	launcher  CheckLauncher
 	templates TemplateLookup
+	emitEvent func(context.Context, storage.Event)
 
 	mu          sync.Mutex
 	hasFiles    bool
@@ -180,7 +184,7 @@ func NewEngine(stores Stores, opts Options) *Engine {
 		dispatch = &http.Client{Timeout: dispatchWindow}
 	}
 	opts.DispatchURL = strings.TrimRight(opts.DispatchURL, "/")
-	return &Engine{stores: stores, opts: opts, key: key, client: client, dispatch: dispatch, templates: opts.Templates}
+	return &Engine{stores: stores, opts: opts, key: key, client: client, dispatch: dispatch, templates: opts.Templates, emitEvent: opts.EmitEvent}
 }
 
 // SetCheckLauncher gives the engine what runs check actions.
@@ -191,6 +195,11 @@ func (e *Engine) SetCheckLauncher(l CheckLauncher) {
 // SetTemplateLookup configures how the engine resolves action.uses references.
 func (e *Engine) SetTemplateLookup(l TemplateLookup) {
 	e.templates = l
+}
+
+// SetEventEmitter configures how the engine records events such as cron schedule ticks.
+func (e *Engine) SetEventEmitter(fn func(context.Context, storage.Event)) {
+	e.emitEvent = fn
 }
 
 // SetOnRunChanged wraps the engine's AutomationStore so every run creation,
@@ -305,6 +314,10 @@ type eventInfo struct {
 	authorSubjectID   string
 	psAuthorSubjectID string
 	slice             *corev1.Slice
+	sliceFullName     string
+	labels            []string
+	actorRole         string
+	onlyAutomationID  string
 	mirror            *mirrorPayload
 }
 
@@ -369,6 +382,38 @@ func (e *Engine) describe(ctx context.Context, event storage.Event, entities sto
 			info.changes = ChangesFromPaths(event.ChangedPaths)
 		}
 	}
+	if event.IssueID != "" {
+		issue := entities.Issue
+		if (issue == nil || issue.GetId() != event.IssueID) && e.stores.Issues != nil {
+			var err error
+			issue, err = e.stores.Issues.GetIssue(ctx, event.IssueID)
+			if err != nil {
+				return nil, fmt.Errorf("issue %s: %w", event.IssueID, err)
+			}
+		}
+		if issue != nil {
+			if event.Kind == storage.EventIssueLabeled && event.Data != "" {
+				var extra struct {
+					AddedLabels []string `json:"added_labels"`
+				}
+				if json.Unmarshal([]byte(event.Data), &extra) == nil && len(extra.AddedLabels) > 0 {
+					info.labels = extra.AddedLabels
+				}
+			}
+			if len(info.labels) == 0 {
+				info.labels = append([]string(nil), issue.GetLabels()...)
+			}
+			if info.slice == nil && issue.GetSlice() != nil {
+				if entities.Slice != nil && sliceMatchesRef(entities.Slice, issue.GetSlice()) {
+					info.slice = entities.Slice
+				} else if e.stores.Slices != nil {
+					if resolved, serr := e.stores.Slices.Resolve(ctx, issue.GetSlice()); serr == nil {
+						info.slice = resolved
+					}
+				}
+			}
+		}
+	}
 	if info.account == "" && event.SliceID != "" {
 		slice := entities.Slice
 		if slice == nil || slice.GetId() != event.SliceID {
@@ -382,6 +427,46 @@ func (e *Engine) describe(ctx context.Context, event storage.Event, entities sto
 		info.folders = slice.GetDefinition().GetIncludedPaths()
 		if info.slice == nil {
 			info.slice = slice
+		}
+	}
+	if info.slice != nil {
+		if info.account == "" {
+			info.account = info.slice.GetRef().GetAccount()
+		}
+		if len(info.folders) == 0 {
+			info.folders = info.slice.GetDefinition().GetIncludedPaths()
+		}
+		if ref := info.slice.GetRef(); ref != nil && ref.GetAccount() != "" && ref.GetSlice() != "" {
+			info.sliceFullName = ref.GetAccount() + "/" + ref.GetSlice()
+		}
+	}
+	if event.Kind == storage.EventSchedule && event.Data != "" {
+		var sc scheduleEventData
+		if json.Unmarshal([]byte(event.Data), &sc) == nil && sc.Account != "" {
+			info.account = sc.Account
+			if sc.Folder != "" {
+				info.folders = []string{sc.Folder}
+			}
+			info.onlyAutomationID = sc.AutomationID
+		}
+	}
+	if event.Kind == storage.EventInboundWebhook && event.Data != "" {
+		var wh inboundWebhookEventData
+		if json.Unmarshal([]byte(event.Data), &wh) == nil && wh.Account != "" {
+			info.account = wh.Account
+			if wh.Folder != "" {
+				info.folders = []string{wh.Folder}
+			}
+			info.onlyAutomationID = wh.AutomationID
+		}
+	}
+	if event.ActorSubjectID != "" && e.stores.Auth != nil && info.account != "" {
+		if info.slice != nil {
+			if role, ok, rerr := authz.New(e.stores.Auth).EffectiveRole(ctx, event.ActorSubjectID, info.slice); rerr == nil && ok {
+				info.actorRole = role
+			}
+		} else if role, rerr := e.stores.Auth.AccountRole(ctx, event.ActorSubjectID, info.account); rerr == nil {
+			info.actorRole = role
 		}
 	}
 	if event.Kind == storage.EventChangesetMirrored && event.Data != "" {
@@ -437,13 +522,19 @@ func (e *Engine) FanOut(ctx context.Context, event storage.Event, entities stora
 }
 
 func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities storage.EventEntities, envelope []byte) error {
+	var changedAutomationFolders []string
+	seenAutomationFolder := map[string]bool{}
 	for _, p := range event.ChangedPaths {
 		if strings.HasSuffix(p, "/"+FileName) {
 			// A triggers file landed: stop trusting a cached "none".
 			e.mu.Lock()
 			e.filesCached = time.Time{}
 			e.mu.Unlock()
-			break
+			folder := strings.TrimSuffix(p, "/"+FileName)
+			if folder != "" && !seenAutomationFolder[folder] {
+				seenAutomationFolder[folder] = true
+				changedAutomationFolders = append(changedAutomationFolders, folder)
+			}
 		}
 	}
 	depth, parentAutomation := 0, ""
@@ -495,12 +586,27 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 	if err != nil {
 		return err
 	}
+	if (event.Kind == storage.EventChangesetSubmitted || event.Kind == storage.EventPush) && len(changedAutomationFolders) > 0 {
+		for _, folder := range changedAutomationFolders {
+			e.syncFolderTriggers(ctx, info.account, folder, treeID, headCommit)
+		}
+	}
 	for _, kind := range kinds {
 		eventID := event.ID
 		if kind == EventPush {
 			eventID = event.ID + ".push"
 		}
-		ev := Event{Kind: kind, Account: info.account, Ref: info.ref, Changes: info.changes, Folders: info.folders}
+		ev := Event{
+			Kind:          kind,
+			Account:       info.account,
+			Ref:           info.ref,
+			Changes:       info.changes,
+			Folders:       info.folders,
+			Only:          info.onlyAutomationID,
+			Labels:        info.labels,
+			SliceFullName: info.sliceFullName,
+			ActorRole:     info.actorRole,
+		}
 		matches, problems, err := Resolve(ctx, e.opts.Tree, treeID, ev)
 		if err != nil {
 			return err
@@ -665,13 +771,14 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 	if m.Automation.Action.Kind == ActionBash {
 		runsOn = m.Automation.Action.Bash.RunsOnKey()
 	}
+	concurrencyGroup := renderConcurrencyGroup(m.Automation.ConcurrencyGroup, payload)
 	return storage.AutomationRun{
 		Account: info.account, AutomationID: m.ID, Folder: m.Folder, Action: m.Automation.Action.Kind,
 		EventID: eventID, EventKind: kind, TriggeredBy: triggeredBy, TriggeredByKind: triggeredByKind,
 		ChangesetID: info.changesetID, PatchsetID: info.patchsetID,
 		CommitID: info.commitID, TargetRef: info.ref, DefinitionCommitID: headCommit,
 		TemplateID: templateID, TemplateCommitID: templateCommitID,
-		ConcurrencyGroup: m.Automation.ConcurrencyGroup,
+		ConcurrencyGroup: concurrencyGroup,
 		RunsOn:           runsOn,
 		Spec:             spec, Payload: body, Status: storage.AutomationRunQueued, MaxAttempts: maxAttempts,
 	}, nil
@@ -760,9 +867,10 @@ func (e *Engine) Cancel(ctx context.Context, run storage.AutomationRun, reason s
 	return updated, nil
 }
 
-// Drain settles expired runs, sends due http actions, posts due worker and
-// bash runs to the dispatcher, and prunes old runs hourly.
+// Drain settles expired runs, ticks due cron schedules, sends due http actions,
+// posts due worker and bash runs to the dispatcher, and prunes old runs hourly.
 func (e *Engine) Drain(ctx context.Context) {
+	e.TickSchedules(ctx)
 	e.settleExpired(ctx)
 	e.recoverWaitingPipelines(ctx)
 	due, err := e.stores.Automations.ClaimDueAutomationRuns(ctx, dueBatch, postHold)

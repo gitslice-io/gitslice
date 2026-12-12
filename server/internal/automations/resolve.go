@@ -37,10 +37,17 @@ type Event struct {
 	// folders above them are searched for automations.
 	Changes []Change
 	// Folders are searched, with the folders above them, when the event is
-	// not about files (a tag: the tagging slice's included paths).
+	// not about files (a tag, issue, schedule, or inbound webhook).
 	Folders []string
-	// Only, when set, runs just this trigger id (a manual run).
+	// Only, when set, runs just this trigger id (manual, schedule, or inbound webhook).
 	Only string
+	// Labels holds the relevant issue labels (added labels for issue.labeled,
+	// or current issue labels for other issue.* events).
+	Labels []string
+	// SliceFullName is "account/slice" when the event belongs to a slice.
+	SliceFullName string
+	// ActorRole is the actor's effective role ("admin", "writer", "contributor", "reader").
+	ActorRole string
 }
 
 // Match is a trigger the event sets off.
@@ -129,7 +136,9 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 			id := ID(root, folder, name)
 			if ev.Only != "" {
 				if id == ev.Only {
-					matches = append(matches, Match{ID: id, Name: name, Folder: folder, Automation: t})
+					if ev.Kind == "" || ev.Kind == EventManual || contains(t.On, ev.Kind) {
+						matches = append(matches, Match{ID: id, Name: name, Folder: folder, Automation: t})
+					}
 				}
 				continue
 			}
@@ -156,11 +165,14 @@ func matchAutomation(root, folder string, t Automation, ev Event) ([]Change, boo
 	if len(t.Refs) > 0 && !refMatches(t.Refs, ev.Ref) {
 		return nil, false, nil
 	}
+	if !filterMatches(t.Filter, ev) {
+		return nil, false, nil
+	}
 	if len(ev.Changes) == 0 {
-		// A tag is not about files: it fires in the folders the event names.
-		// A changeset event without files (created before its first
-		// patchset) has nothing to run on.
-		return nil, ev.Kind == EventTagCreated, nil
+		// Non-file events (tags, issues, schedules, inbound webhooks) fire on
+		// matching folder spines directly. A changeset event without files
+		// (created before its first patchset) has nothing to run on.
+		return nil, IsNonFileEvent(ev.Kind), nil
 	}
 	var matched []Change
 	for _, c := range ev.Changes {
@@ -176,6 +188,56 @@ func matchAutomation(root, folder string, t Automation, ev Event) ([]Change, boo
 		}
 	}
 	return matched, len(matched) > 0, nil
+}
+
+func filterMatches(f *EventFilter, ev Event) bool {
+	if f == nil {
+		return true
+	}
+	if len(f.Labels) > 0 {
+		matched := false
+		for _, want := range f.Labels {
+			for _, got := range ev.Labels {
+				if strings.EqualFold(strings.TrimSpace(got), want) {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if len(f.Slices) > 0 {
+		sliceNorm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(ev.SliceFullName), ":", "/"))
+		matched := false
+		for _, want := range f.Slices {
+			if sliceNorm == want {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if len(f.ActorRoles) > 0 {
+		roleNorm := strings.ToLower(strings.TrimSpace(ev.ActorRole))
+		matched := false
+		for _, want := range f.ActorRoles {
+			if roleNorm == want {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 // changeMatches applies a trigger's paths globs to a change under its

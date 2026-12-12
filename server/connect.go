@@ -112,6 +112,14 @@ func newPrincipalConnectHandler(resolve PrincipalResolver, handlers *service.Han
 		}
 		handlers.AutomationRun.ServeCallbackHTTP(w, r)
 	})))
+	// Authenticated inbound webhooks (POST /inbound-webhooks/<account>/<automation_id>).
+	mux.Handle("/inbound-webhooks/", limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlers == nil || handlers.AutomationRun == nil {
+			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
+			return
+		}
+		handlers.AutomationRun.ServeInboundWebhookHTTP(w, r)
+	})))
 	// Self-hosted bash runner job claim (POST /automation-runner/claim, standard bearer auth).
 	mount("/automation-runner/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if handlers.AutomationRun == nil {

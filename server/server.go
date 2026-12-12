@@ -278,6 +278,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Slices:     db.Slices(),
 		Changesets: db.Changesets(),
 		Checks:     db.Checks(),
+		Issues:     db.Issues(),
 		Auth:       db.Auth(),
 	}, events.Options{
 		WebBaseURL:  cfg.webBaseURL(),
@@ -293,7 +294,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Slices:        events.WrapSlices(db.Slices(), dispatcher),
 		Agents:        db.Agents(),
 		Checks:        events.WrapChecks(db.Checks(), dispatcher),
-		Issues:        db.Issues(),
+		Issues:        events.WrapIssues(db.Issues(), dispatcher),
 		Releases:      db.Releases(),
 		CodeIntel:     db.CodeIntel(),
 		Notifications: db.Notifications(),
@@ -307,6 +308,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Slices:      db.Slices(),
 		Repository:  commitRepo,
 		Checks:      stores.Checks,
+		Issues:      db.Issues(),
 	}, automations.Options{
 		Tree:                service.TreeFiles{Repository: commitRepo, Objects: objectStore},
 		DispatchURL:         cfg.Integrations.AutomationDispatchURL,
@@ -315,6 +317,13 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		TokenKey:            cfg.automationTokenKey(),
 		AllowPrivateTargets: cfg.Network.OutboundAllowPrivateTargets,
 		OutboundPolicy:      cfg.outboundPolicy(),
+		EmitEvent: func(evCtx context.Context, ev storage.Event) {
+			if _, err := db.Events().AppendEvent(context.WithoutCancel(evCtx), ev); err != nil {
+				slog.WarnContext(evCtx, "record automation event", "event", ev.Kind, "error", err)
+				return
+			}
+			dispatcher.Nudge()
+		},
 	})
 	// Slice Git mirrors (design/35_git_mirrors.md): the dispatcher's drains
 	// queue and claim pushes; the projector (below) does them.
