@@ -380,6 +380,8 @@ func mergeStrategyToProto(s mergerules.Strategy) configv1.MergeStrategy {
 		return configv1.MergeStrategy_MERGE_STRATEGY_NEWEST
 	case mergerules.Ours:
 		return configv1.MergeStrategy_MERGE_STRATEGY_OURS
+	case mergerules.LWW:
+		return configv1.MergeStrategy_MERGE_STRATEGY_LWW
 	case mergerules.Recheck:
 		return configv1.MergeStrategy_MERGE_STRATEGY_RECHECK
 	case mergerules.Regenerate:

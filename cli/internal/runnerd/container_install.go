@@ -121,7 +121,7 @@ func MissingContainerRuntime(ctx context.Context, p ContainerInstallProbes, pref
 		}
 		return true, info
 	}
-	for _, candidate := range []string{"docker", "podman"} {
+	for _, candidate := range []string{"docker", "podman", checkexec.AppleContainerRuntimeName} {
 		if _, lookErr := p.LookPath(candidate); lookErr == nil {
 			return false, info
 		}
@@ -129,16 +129,21 @@ func MissingContainerRuntime(ctx context.Context, p ContainerInstallProbes, pref
 	return true, info
 }
 
+const appleContainerInstallDocsURL = "https://github.com/apple/container"
+
 // PlanContainerInstall builds a platform-appropriate install plan for podman
-// (default when preferredRuntime is empty/"auto") or docker.
+// (default when preferredRuntime is empty/"auto"), docker, or Apple container.
 func PlanContainerInstall(p ContainerInstallProbes, preferredRuntime string) ContainerInstallPlan {
 	target := "podman"
 	if pref, err := checkexec.ValidateRuntimePreference(preferredRuntime); err == nil && pref != "" {
 		target = pref
 	}
 	docsURL := podmanInstallDocsURL
-	if target == "docker" {
+	switch target {
+	case "docker":
 		docsURL = dockerInstallDocsURL
+	case checkexec.AppleContainerRuntimeName:
+		docsURL = appleContainerInstallDocsURL
 	}
 	plan := ContainerInstallPlan{
 		Runtime: target,
@@ -147,6 +152,9 @@ func PlanContainerInstall(p ContainerInstallProbes, preferredRuntime string) Con
 
 	switch p.OSName {
 	case "linux":
+		if target == checkexec.AppleContainerRuntimeName {
+			return plan
+		}
 		steps := planLinuxContainerInstall(p, target)
 		if len(steps) > 0 {
 			plan.Steps = steps
@@ -154,11 +162,18 @@ func PlanContainerInstall(p ContainerInstallProbes, preferredRuntime string) Con
 		}
 	case "darwin":
 		if _, err := p.LookPath("brew"); err == nil {
-			if target == "docker" {
+			switch target {
+			case "docker":
 				plan.Steps = []ContainerInstallStep{
 					{Name: "brew", Args: []string{"install", "--cask", "docker"}},
 				}
-			} else {
+			case checkexec.AppleContainerRuntimeName:
+				plan.Steps = []ContainerInstallStep{
+					{Name: "brew", Args: []string{"install", "--cask", "container"}},
+					{Name: "container", Args: []string{"system", "kernel", "set", "--recommended"}},
+					{Name: "container", Args: []string{"system", "start"}},
+				}
+			default:
 				plan.Steps = []ContainerInstallStep{
 					{Name: "brew", Args: []string{"install", "podman"}},
 					{Name: "podman", Args: []string{"machine", "init"}},

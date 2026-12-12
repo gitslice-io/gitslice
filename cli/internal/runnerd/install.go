@@ -145,7 +145,7 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 	}
 	runtimePref, err := checkexec.ValidateRuntimePreference(in.ContainerRuntime)
 	if err != nil {
-		return NewError("invalid_args", err.Error(), "Use --container-runtime auto, docker, or podman.")
+		return NewError("invalid_args", err.Error(), "Use --container-runtime auto, docker, podman, or container.")
 	}
 	if p.OSName != "linux" && p.OSName != "darwin" {
 		return NewError("unsupported_platform", "gs runner install supports Linux (systemd) and macOS (launchd)", "")

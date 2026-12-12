@@ -135,6 +135,9 @@ func doctorRuntime(ctx context.Context, p DoctorProbes) DoctorCheck {
 		}
 		return DoctorCheck{Name: "container runtime", Status: "warn", Detail: detail + "; checks with image or build will error"}
 	}
+	if info.IsAppleContainer() {
+		return DoctorCheck{Name: "container runtime", Status: "ok", Detail: "container (Apple Silicon lightweight VM isolation)"}
+	}
 	if info.Rootless {
 		detail := info.Name + " (rootless)"
 		if info.Name == "podman" {

@@ -139,6 +139,7 @@ func runHost(ctx context.Context, workspaceRoot string, spec checks.CheckSpec, t
 type containerRun struct {
 	user           []string          // --user / --userns arguments
 	rootless       bool              // true when running under a rootless container runtime
+	appleContainer bool              // true when running under Apple's native macOS `container` CLI
 	home           bool              // give the check a HOME it can write
 	envFile        string            // 0600 temporary --env-file path, if any
 	network        string            // the run's services network, if any
@@ -228,7 +229,7 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 		cached = preparedCached && (cached || spec.Build == nil)
 	}
 
-	run := containerRun{user: userArgs(rt), rootless: rt.Rootless}
+	run := containerRun{user: userArgs(rt), rootless: rt.Rootless, appleContainer: rt.IsAppleContainer()}
 	run.home = needsHome(ctx, rt, image)
 	cachePaths, err := normalizedContainerCachePaths(spec.Cache)
 	if err != nil {
@@ -456,6 +457,10 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 		return nil, err
 	}
 
+	if run.appleContainer {
+		return appleContainerRunArgs(root, image, containerName, spec, run, cachePaths, memLimit, cpuLimit)
+	}
+
 	args := []string{
 		"run",
 		"--rm",
@@ -530,6 +535,39 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 	return args, nil
 }
 
+// appleContainerRunArgs builds CLI arguments for Apple's native macOS
+// `container` CLI (https://github.com/apple/container). Each container runs in
+// its own lightweight Linux VM with restricted default capabilities, so
+// Docker-only Linux flags (--security-opt, --cap-drop, --pids-limit, --tmpfs)
+// are omitted.
+func appleContainerRunArgs(root, image, containerName string, spec checks.CheckSpec, run containerRun, cachePaths []string, memLimit, cpuLimit string) ([]string, error) {
+	args := []string{
+		"run",
+		"--rm",
+		"--name", containerName,
+		"--memory", memLimit,
+		"--cpus", cpuLimit,
+	}
+	args = append(args, managedContainerLabelArgs()...)
+	args = append(args, "-v", root+":"+containerWorkspacePath)
+	for _, cachePath := range cachePaths {
+		hostDir, ok := run.cacheDirs[cachePath]
+		if !ok {
+			return nil, fmt.Errorf("no cache folder for %s", cachePath)
+		}
+		args = append(args, "-v", hostDir+":"+cachePath)
+	}
+	args = append(args, "-w", containerWorkingDir(spec.WorkingDir))
+	if !spec.Network && !HostNetwork() {
+		args = append(args, "--network", "none")
+	}
+	if run.envFile != "" {
+		args = append(args, "--env-file", run.envFile)
+	}
+	args = append(args, image, "sh", "-c", spec.Run)
+	return args, nil
+}
+
 // checkCacheDirs creates the host folders behind a check's cache paths.
 func checkCacheDirs(spec checks.CheckSpec) (map[string]string, error) {
 	cachePaths, err := normalizedContainerCachePaths(spec.Cache)
@@ -558,7 +596,12 @@ func removeContainer(runtime, name string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), containerCleanupTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, runtime, "rm", "-f", "-v", "--", name)
+	var cmd *exec.Cmd
+	if isAppleContainerBinary(runtime) {
+		cmd = exec.CommandContext(ctx, runtime, "delete", "--force", name)
+	} else {
+		cmd = exec.CommandContext(ctx, runtime, "rm", "-f", "-v", "--", name)
+	}
 	cmd.Env = containerClientEnv()
 	_ = cmd.Run()
 }

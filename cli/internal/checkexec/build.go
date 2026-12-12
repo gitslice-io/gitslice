@@ -438,6 +438,9 @@ func mkdirAllRealInRoot(root *os.Root, relDir string) error {
 // protectedRef (the image just built) is never removed even if BuildKit
 // preserved an older layer creation timestamp.
 func pruneBuiltImages(rt RuntimeInfo, family, protectedRef string) {
+	if rt.IsAppleContainer() {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	lsCmd := exec.CommandContext(ctx, rt.Path, "image", "ls",
@@ -459,7 +462,7 @@ func pruneAllBuiltImages(ctx context.Context, rt RuntimeInfo, keep int) int {
 }
 
 func pruneAllBuiltImagesProtecting(ctx context.Context, rt RuntimeInfo, keep int, protectedRef string) int {
-	if strings.TrimSpace(rt.Path) == "" || keep < 0 {
+	if strings.TrimSpace(rt.Path) == "" || keep < 0 || rt.IsAppleContainer() {
 		return 0
 	}
 	lsCmd := exec.CommandContext(ctx, rt.Path, "image", "ls",

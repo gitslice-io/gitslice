@@ -176,3 +176,61 @@ func TestSyncMergeRuleRegenerateRunsLocalCommandAndRespectsNoRegenerate(t *testi
 		t.Fatalf("plan.MergedFiles = %+v, want regenerated-locally", plan.MergedFiles)
 	}
 }
+
+func TestSyncMergeRuleLWWResolvesBinaryAndTextConflicts(t *testing.T) {
+	root := t.TempDir()
+	cache, err := clientcache.New(filepath.Join(t.TempDir(), "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Runner{}
+
+	mergeYAML := []byte("version: 1\nrules:\n  - paths: [\".agent/**\"]\n    merge: lww\n")
+	cfgFile := putCachedSyncFile(t, cache, "/acme/app/.gitslice/merge.yaml", "acme/app/.gitslice/merge.yaml", mergeYAML)
+
+	// Binary/opaque state file edited on both sides: merge: lww keeps local without conflict.
+	baseBytes := []byte{0x00, 0x01, 0x02}
+	remoteBytes := []byte{0x00, 0x09, 0x09}
+	localBytes := []byte{0x00, 0x07, 0x07}
+	baseFile := putCachedSyncFile(t, cache, "/acme/app/.agent/state.bin", "acme/app/.agent/state.bin", baseBytes)
+	remoteFile := putCachedSyncFile(t, cache, "/acme/app/.agent/state.bin", "acme/app/.agent/state.bin", remoteBytes)
+	localAbs := filepath.Join(root, "acme", "app", ".agent", "state.bin")
+	if err := os.MkdirAll(filepath.Dir(localAbs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(localAbs, localBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	base := BaseSnapshot{Files: map[string]BaseSnapshotFile{"/acme/app/.agent/state.bin": baseFile.BaseSnapshotFile}}
+	current := map[string]workingFile{
+		"/acme/app/.agent/state.bin": {
+			BaseSnapshotFile: BaseSnapshotFile{
+				Path:        "/acme/app/.agent/state.bin",
+				RelPath:     "acme/app/.agent/state.bin",
+				ContentHash: objectid.RawContentHash(localBytes),
+				Mode:        0o100644,
+				Size:        int64(len(localBytes)),
+			},
+			AbsPath: localAbs,
+		},
+	}
+	remote := map[string]remoteWorkspaceFile{
+		"/acme/app/.agent/state.bin":     remoteFile,
+		"/acme/app/.gitslice/merge.yaml": cfgFile,
+	}
+
+	plan := workspaceSyncPlan{
+		LocalPaths: []string{"/acme/app/.agent/state.bin"},
+		Conflicts:  []WorkspaceConflict{{Path: "/acme/app/.agent/state.bin"}},
+	}
+	if err := r.applyWorkspaceSyncMergeStrategyWithOptions(context.Background(), nil, cache, "c1", "c2", workspaceSyncMergeLine, false, base, current, remote, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Conflicts) != 0 {
+		t.Fatalf("expected merge: lww to resolve binary conflict cleanly, got %+v", plan.Conflicts)
+	}
+	if len(plan.RemoteUpserts) != 0 || len(plan.MergedFiles) != 0 {
+		t.Fatalf("expected merge: lww to keep local file intact, got upserts=%v merged=%v", plan.RemoteUpserts, plan.MergedFiles)
+	}
+}

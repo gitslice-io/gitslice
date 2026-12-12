@@ -34,6 +34,7 @@ const (
 	MergeStrategy_MERGE_STRATEGY_AST         MergeStrategy = 6
 	MergeStrategy_MERGE_STRATEGY_LINE        MergeStrategy = 7
 	MergeStrategy_MERGE_STRATEGY_FAIL        MergeStrategy = 8
+	MergeStrategy_MERGE_STRATEGY_LWW         MergeStrategy = 9
 )
 
 // Enum value maps for MergeStrategy.
@@ -48,6 +49,7 @@ var (
 		6: "MERGE_STRATEGY_AST",
 		7: "MERGE_STRATEGY_LINE",
 		8: "MERGE_STRATEGY_FAIL",
+		9: "MERGE_STRATEGY_LWW",
 	}
 	MergeStrategy_value = map[string]int32{
 		"MERGE_STRATEGY_UNSPECIFIED": 0,
@@ -59,6 +61,7 @@ var (
 		"MERGE_STRATEGY_AST":         6,
 		"MERGE_STRATEGY_LINE":        7,
 		"MERGE_STRATEGY_FAIL":        8,
+		"MERGE_STRATEGY_LWW":         9,
 	}
 )
 
@@ -168,7 +171,7 @@ type MergeRule struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Relative doublestar globs (for example, "**", "go.sum", "**/pnpm-lock.yaml") matched against paths under this folder.
 	Paths []string `protobuf:"bytes,1,rep,name=paths,proto3" json:"paths,omitempty"`
-	// Merge and conflict resolution strategy: ast (3-way line merge with AST/structural auto-merge fallback; implicit default), line (strict 3-way text merge only, disables AST/structural auto-merge), fail (never auto-merge when both sides modified the path; always emit a conflict), union (line-set merge), newest (take landed base), ours (keep changeset), recheck (verify merged tree with checks), or regenerate (rebuild from base via check/command).
+	// Merge and conflict resolution strategy: ast (3-way line merge with AST/structural auto-merge fallback; implicit default), line (strict 3-way text merge only, disables AST/structural auto-merge), fail (never auto-merge when both sides modified the path; always emit a conflict), union (line-set merge), newest (take landed base), ours (keep changeset on text conflict), lww (last-writer-wins: incoming writer always wins on text, binary, add/add, and modify/delete conflicts without 3-way merge), recheck (verify merged tree with checks), or regenerate (rebuild from base via check/command).
 	Merge MergeStrategy `protobuf:"varint,2,opt,name=merge,proto3,enum=gitslice.config.v1.MergeStrategy" json:"merge,omitempty"`
 	// Check or automation names from .gitslice/automations.yaml that must re-run and pass on the post-merge tree.
 	Recheck []string `protobuf:"bytes,3,rep,name=recheck,proto3" json:"recheck,omitempty"`
@@ -266,15 +269,15 @@ const file_proto_config_v1_merge_proto_rawDesc = "" +
 	"\x0fmerge_on_submit\x18\x04 \x01(\bH\x00R\rmergeOnSubmit\x88\x01\x01:\xd9\x01\xca\xf3\x18\xd4\x01\n" +
 	"\n" +
 	"merge.yaml\x12\x05merge\x1a\x14.gitslice/merge.yaml\"\bconcepts*\x0eConcepts guide2\x8e\x01Nearest .gitslice/merge.yaml above a path wins (bounded at /<account>), and the first matching rule applies. Always read from the landed base.B\x12\n" +
-	"\x10_merge_on_submit\"\xce\x02\n" +
+	"\x10_merge_on_submit\"\xd3\x02\n" +
 	"\tMergeRule\x12\x1c\n" +
-	"\x05paths\x18\x01 \x03(\tB\x06\xca\xf3\x18\x02\x18\x01R\x05paths\x12\x96\x01\n" +
-	"\x05merge\x18\x02 \x01(\x0e2!.gitslice.config.v1.MergeStrategyB]\xca\xf3\x18Y\x12\x06string\x18\x01*\x03ast*\x04line*\x04fail*\x05union*\x06newest*\x04ours*\arecheck*\n" +
+	"\x05paths\x18\x01 \x03(\tB\x06\xca\xf3\x18\x02\x18\x01R\x05paths\x12\x9b\x01\n" +
+	"\x05merge\x18\x02 \x01(\x0e2!.gitslice.config.v1.MergeStrategyBb\xca\xf3\x18^\x12\x06string\x18\x01*\x03ast*\x04line*\x04fail*\x05union*\x06newest*\x04ours*\x03lww*\arecheck*\n" +
 	"regenerate*\x12regenerate:<check>R\x05merge\x12\x18\n" +
 	"\arecheck\x18\x03 \x03(\tR\arecheck\x12\x18\n" +
 	"\acommand\x18\x04 \x01(\tR\acommand\x12\x14\n" +
 	"\x05check\x18\x05 \x01(\tR\x05check\x12@\n" +
-	"\x16recheck_on_base_change\x18\x06 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x13recheckOnBaseChange*\x82\x02\n" +
+	"\x16recheck_on_base_change\x18\x06 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x13recheckOnBaseChange*\x9a\x02\n" +
 	"\rMergeStrategy\x12\x1e\n" +
 	"\x1aMERGE_STRATEGY_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14MERGE_STRATEGY_UNION\x10\x01\x12\x19\n" +
@@ -284,7 +287,8 @@ const file_proto_config_v1_merge_proto_rawDesc = "" +
 	"\x19MERGE_STRATEGY_REGENERATE\x10\x05\x12\x16\n" +
 	"\x12MERGE_STRATEGY_AST\x10\x06\x12\x17\n" +
 	"\x13MERGE_STRATEGY_LINE\x10\a\x12\x17\n" +
-	"\x13MERGE_STRATEGY_FAIL\x10\bB/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
+	"\x13MERGE_STRATEGY_FAIL\x10\b\x12\x16\n" +
+	"\x12MERGE_STRATEGY_LWW\x10\tB/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
 
 var (
 	file_proto_config_v1_merge_proto_rawDescOnce sync.Once

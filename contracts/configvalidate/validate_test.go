@@ -355,17 +355,19 @@ rules:
     recheck: ["web-unit"]
   - paths: ["migrations/**"]
     merge: fail
+  - paths: [".agent/status.json"]
+    merge: lww
 `)
 
 	res := ValidateFile("web/.gitslice/merge.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
 	if !res.GetValid() {
 		t.Fatalf("expected valid merge file, got issues: %+v", res.GetIssues())
 	}
-	if res.GetEntryCount() != 8 {
-		t.Fatalf("entry_count = %d, want 8", res.GetEntryCount())
+	if res.GetEntryCount() != 9 {
+		t.Fatalf("entry_count = %d, want 9", res.GetEntryCount())
 	}
 	pb := res.GetMerge()
-	if pb == nil || pb.GetVersion() != 1 || pb.GetDir() != "/web" || len(pb.GetRules()) != 8 {
+	if pb == nil || pb.GetVersion() != 1 || pb.GetDir() != "/web" || len(pb.GetRules()) != 9 {
 		t.Fatalf("merge proto = %+v", pb)
 	}
 	wantStrategies := []configv1.MergeStrategy{
@@ -377,6 +379,7 @@ rules:
 		configv1.MergeStrategy_MERGE_STRATEGY_AST,
 		configv1.MergeStrategy_MERGE_STRATEGY_LINE,
 		configv1.MergeStrategy_MERGE_STRATEGY_FAIL,
+		configv1.MergeStrategy_MERGE_STRATEGY_LWW,
 	}
 	for i, want := range wantStrategies {
 		if got := pb.GetRules()[i].GetMerge(); got != want {

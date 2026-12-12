@@ -55,8 +55,12 @@ const (
 	// Newest takes the new base's version: the one that landed last
 	// (lockfiles, generated files).
 	Newest Strategy = "newest"
-	// Ours keeps the change's version.
+	// Ours keeps the change's version when a 3-way text merge conflicts.
 	Ours Strategy = "ours"
+	// LWW (last-writer-wins) always takes the incoming writer's operation
+	// (write or delete) without 3-way merging, so text, binary, add/add, and
+	// modify/delete races on matching paths never emit conflicts.
+	LWW Strategy = "lww"
 	// Recheck never blindly trusts a clean 3-way text merge: overlapping
 	// edits still conflict, and even a clean text merge requires verification
 	// checks to pass on the post-merge tree before submitting.
@@ -154,6 +158,8 @@ func Parse(dir string, data []byte) (*File, error) {
 			s = Newest
 		case mergeRaw == string(Ours):
 			s = Ours
+		case mergeRaw == string(LWW):
+			s = LWW
 		case mergeRaw == string(Recheck):
 			s = Recheck
 		case mergeRaw == string(Regenerate):
@@ -169,7 +175,7 @@ func Parse(dir string, data []byte) (*File, error) {
 			}
 			chk = inlineCheck
 		default:
-			return nil, fmt.Errorf("rule %d: merge must be ast, line, fail, union, newest, ours, recheck, regenerate, or regenerate:<check>, not %q", i+1, r.Merge)
+			return nil, fmt.Errorf("rule %d: merge must be ast, line, fail, union, newest, ours, lww, recheck, regenerate, or regenerate:<check>, not %q", i+1, r.Merge)
 		}
 
 		if s == Regenerate {

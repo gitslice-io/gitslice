@@ -60,7 +60,7 @@ func stageSize() string {
 // The tmpfs is capped at stageSize, since it is held in memory.
 // An empty string means bind-mount root directly at /workspace.
 func workspaceStageTmpfs(rt RuntimeInfo, cachePaths []string) string {
-	if !shouldStageWorkspace(cachePaths) {
+	if rt.IsAppleContainer() || !shouldStageWorkspace(cachePaths) {
 		return ""
 	}
 	size := "size=" + stageSize()

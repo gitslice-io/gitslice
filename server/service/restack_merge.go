@@ -112,6 +112,15 @@ func (s *ChangesetStackService) rebaseEdits(ctx context.Context, cs *corev1.Chan
 			case !newBases[p].GetExists():
 				// Deleted upstream too: nothing left to delete.
 			default:
+				matched, hasRule, err := rules(p)
+				if err != nil {
+					return nil, nil, err
+				}
+				if hasRule && matched.Rule.Strategy == mergerules.LWW {
+					// Last-writer-wins: incoming delete supersedes upstream modification.
+					edits = append(edits, edit)
+					continue
+				}
 				conflicts = append(conflicts, conflict(p, "restack_modify_delete", edit, nil))
 				edits = append(edits, edit)
 			}
@@ -141,9 +150,6 @@ func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Ch
 	if upstream.GetExists() && upstream.GetEntryKind() == "file" && upstream.GetContentHash() == edit.GetContentHash() {
 		return edit, "", nil, nil // the same change landed upstream
 	}
-	if !old.GetExists() || old.GetEntryKind() != "file" || !upstream.GetExists() || upstream.GetEntryKind() != "file" {
-		return edit, "restack_add_delete", nil, nil
-	}
 
 	var matched mergerules.MatchedRule
 	var hasRule bool
@@ -153,6 +159,17 @@ func (s *ChangesetStackService) mergeUpstream(ctx context.Context, cs *corev1.Ch
 		if err != nil {
 			return nil, "", nil, err
 		}
+	}
+
+	// merge: lww (last-writer-wins) always accepts the incoming writer's edit
+	// without 3-way merging, resolving text, binary, add/add, and modify/delete
+	// races cleanly with zero conflicts.
+	if hasRule && matched.Rule.Strategy == mergerules.LWW {
+		return edit, "", nil, nil
+	}
+
+	if !old.GetExists() || old.GetEntryKind() != "file" || !upstream.GetExists() || upstream.GetEntryKind() != "file" {
+		return edit, "restack_add_delete", nil, nil
 	}
 
 	// merge: regenerate NEVER trusts a 3-way text or structured merge (even a

@@ -674,3 +674,70 @@ rules:
 		t.Fatalf("SubmitChangeset(parent) err = %v, want hot file /acme/svc/b.go error", err)
 	}
 }
+
+func TestHotFileMergeLWWResolvesTextBinaryAndAddAddConflicts(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "lww-app"}
+	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/lwwapp"}, "private", 0)
+	if _, err := mem.Slices.SetMergeOnSubmit(ctx, slice.Id, true); err != nil {
+		t.Fatal(err)
+	}
+
+	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/lwwapp/.gitslice/merge.yaml": `version: 1
+rules:
+  - paths: [".agent/**"]
+    merge: lww
+`,
+		"/acme/lwwapp/.agent/status.json": `{"state":"idle"}` + "\n",
+		"/acme/lwwapp/.agent/blob.bin":    "\x00\x01\x02",
+	}, "seed lww rule")
+
+	// Draft B is authored against baseCommit, touching overlapping text, binary, and a new add/add file.
+	csB, psB := createDraftWithEditsForHotMergeTest(t, ctx, handlers, sliceRef, baseCommit, map[string]string{
+		"/acme/lwwapp/.agent/status.json": `{"state":"agent-b"}` + "\n",
+		"/acme/lwwapp/.agent/blob.bin":    "\x00\x09\x09",
+		"/acme/lwwapp/.agent/new.txt":     "from-agent-b\n",
+	}, "agent-b update")
+
+	// Agent A lands conflicting edits to the exact same three files first.
+	landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
+		"/acme/lwwapp/.agent/status.json": `{"state":"agent-a"}` + "\n",
+		"/acme/lwwapp/.agent/blob.bin":    "\x00\x05\x05",
+		"/acme/lwwapp/.agent/new.txt":     "from-agent-a\n",
+	}, "agent-a update")
+
+	// Submitting Agent B must succeed via merge_on_submit + merge: lww with zero conflicts,
+	// and Agent B (the last writer) must win on all three files.
+	sub, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+		ChangesetId:               csB.Id,
+		ExpectedCurrentPatchsetId: psB.Id,
+	})
+	if err != nil {
+		t.Fatalf("SubmitChangeset(agent-b with merge: lww) error = %v", err)
+	}
+	if sub.GetNewRefCommitId() == "" {
+		if _, err := mem.Changesets.PublishPending(ctx, 10); err != nil {
+			t.Fatalf("PublishPending: %v", err)
+		}
+	}
+	head, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]string{
+		"/acme/lwwapp/.agent/status.json": `{"state":"agent-b"}` + "\n",
+		"/acme/lwwapp/.agent/blob.bin":    "\x00\x09\x09",
+		"/acme/lwwapp/.agent/new.txt":     "from-agent-b\n",
+	} {
+		read, err := handlers.Repository.ReadFile(ctx, &corev1.ReadFileRequest{CommitId: head.CommitId, Path: p})
+		if err != nil {
+			t.Fatalf("ReadFile(%s): %v", p, err)
+		}
+		if string(read.GetData()) != want {
+			t.Errorf("ReadFile(%s) = %q, want %q", p, string(read.GetData()), want)
+		}
+	}
+}

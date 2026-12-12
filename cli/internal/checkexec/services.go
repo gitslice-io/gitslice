@@ -58,6 +58,14 @@ func startServices(ctx context.Context, rt RuntimeInfo, spec checks.CheckSpec) (
 	if len(spec.Services) == 0 {
 		return nil, "", nil, nil
 	}
+	if rt.IsAppleContainer() {
+		return nil, "", &Result{
+			Status:     "errored",
+			ExitCode:   -1,
+			Summary:    "service containers require docker or podman (Apple container does not support multi-container service DNS networks)",
+			Unrunnable: true,
+		}, nil
+	}
 	for _, service := range spec.Services {
 		if err := validateServiceSpec(service); err != nil {
 			return nil, "", nil, err
@@ -409,7 +417,7 @@ type managedContainerInfo struct {
 // containers left behind by crashed or killed daemons while leaving containers
 // belonging to live daemon processes untouched.
 func CleanupOrphanedContainers(ctx context.Context, rt RuntimeInfo) int {
-	if strings.TrimSpace(rt.Path) == "" {
+	if strings.TrimSpace(rt.Path) == "" || rt.IsAppleContainer() {
 		return 0
 	}
 	lsCmd := exec.CommandContext(

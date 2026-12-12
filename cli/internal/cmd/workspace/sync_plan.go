@@ -150,6 +150,14 @@ func ApplySyncMergeStrategyWithOptions(ctx context.Context, repo corev1.Reposito
 				continue
 			}
 
+			// merge: lww (last-writer-wins) skips 3-way merging and keeps the
+			// local writer's version cleanly on text, binary, add/add, and
+			// modify/delete races.
+			if hasRule && matched.Rule.Strategy == mergerules.LWW {
+				worktree.RecordSyncRecheck(plan, conflict.Path, matched.Rule.Recheck)
+				continue
+			}
+
 			// merge: fail NEVER auto-merges when both sides modified the path
 			// (not even a clean 3-way line merge); always emit a sync_manual
 			// conflict (with structured hunks if overlapping lines exist).

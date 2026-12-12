@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"gitslice.io/gitslice/contracts/checks"
 )
 
 func TestValidateRuntimePreference(t *testing.T) {
@@ -22,6 +24,8 @@ func TestValidateRuntimePreference(t *testing.T) {
 		{"Docker", "docker", false},
 		{"podman", "podman", false},
 		{" PODMAN ", "podman", false},
+		{"container", "container", false},
+		{" APPLE-CONTAINER ", "container", false},
 		{"nerdctl", "", true},
 	}
 	for _, tc := range cases {
@@ -197,5 +201,78 @@ echo "true"
 	rt = probeRuntime(context.Background(), "podman", binNetavark)
 	if !rt.OK() || !rt.Rootless || rt.PodmanCNI {
 		t.Fatalf("podman netavark probeRuntime = %+v, want OK rootless PodmanCNI=false", rt)
+	}
+}
+
+func TestAppleContainerRuntimeProbeAndArgs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
+
+	// Running Apple container apiserver is detected via `container system status`.
+	dir := t.TempDir()
+	bin := writeFakeRuntimeBin(t, dir, "container", `#!/bin/sh
+if [ "$1" = "system" ] && [ "$2" = "status" ]; then
+  echo "apiserver is running"
+  exit 0
+fi
+exit 1
+`)
+	t.Setenv("PATH", dir)
+	t.Setenv(ContainerRuntimeEnv, "")
+	forgetRuntime()
+	t.Cleanup(forgetRuntime)
+
+	rt := DetectRuntime(context.Background())
+	if !rt.OK() || !rt.IsAppleContainer() || rt.Path != bin {
+		t.Fatalf("DetectRuntime(apple container) = %+v, want OK Apple container", rt)
+	}
+	if args := userArgs(rt); len(args) != 0 {
+		t.Fatalf("userArgs(apple container) = %v, want empty", args)
+	}
+	if tmpfs := workspaceStageTmpfs(rt, nil); tmpfs != "" {
+		t.Fatalf("workspaceStageTmpfs(apple container) = %q, want empty", tmpfs)
+	}
+
+	runArgs, err := containerRunArgs("/tmp/ws", "golang:1.24", "gitslice-run-abc", checks.CheckSpec{
+		Name:       "unit",
+		Image:      "golang:1.24",
+		WorkingDir: "app",
+		Run:        "go test ./...",
+		Memory:     "2g",
+		CPUs:       "2",
+		Network:    false,
+	}, containerRun{appleContainer: true, envFile: "/tmp/env"})
+	if err != nil {
+		t.Fatalf("containerRunArgs(apple container) err = %v", err)
+	}
+	joined := strings.Join(runArgs, " ")
+	for _, want := range []string{"run --rm --name gitslice-run-abc", "--memory 2g", "--cpus 2", "-v /tmp/ws:/workspace", "-w /workspace/app", "--network none", "--env-file /tmp/env", "golang:1.24 sh -c go test ./..."} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("appleContainerRunArgs missing %q:\n%s", want, joined)
+		}
+	}
+	for _, forbid := range []string{"--security-opt", "--cap-drop", "--pids-limit", "--tmpfs", "--userns"} {
+		if strings.Contains(joined, forbid) {
+			t.Errorf("appleContainerRunArgs unexpectedly included Docker-only flag %q:\n%s", forbid, joined)
+		}
+	}
+
+	// Stopped apiserver returns an actionable error mentioning container system start.
+	stoppedDir := t.TempDir()
+	stoppedBin := writeFakeRuntimeBin(t, stoppedDir, "container", "#!/bin/sh\necho 'apiserver is not running'\nexit 1\n")
+	stopped := probeRuntime(context.Background(), AppleContainerRuntimeName, stoppedBin)
+	if stopped.OK() || stopped.Err == nil || !strings.Contains(stopped.Err.Error(), "container system start") {
+		t.Fatalf("stopped Apple container probe = %+v, want error hinting container system start", stopped)
+	}
+
+	// Multi-container services cleanly report Unrunnable under Apple container.
+	_, _, svcRes, svcErr := startServices(context.Background(), rt, checks.CheckSpec{
+		Name:     "e2e",
+		Image:    "golang:1.24",
+		Services: []checks.ServiceSpec{{Name: "postgres", Image: "postgres:16"}},
+	})
+	if svcErr != nil || svcRes == nil || !svcRes.Unrunnable {
+		t.Fatalf("startServices(apple container) = (%+v, %v), want Unrunnable result", svcRes, svcErr)
 	}
 }

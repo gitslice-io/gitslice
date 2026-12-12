@@ -63,7 +63,7 @@ func LookupSyncMergeRule(ctx context.Context, repo corev1.RepositoryServiceClien
 func ApplyMatchedSyncMergeRule(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, oldBaseCommitID, newBaseCommitID string, base workspace.BaseSnapshot, current map[string]WorkingFile, remote map[string]RemoteFile, conflict workspace.Conflict, matched mergerules.MatchedRule, plan *SyncPlan) (bool, error) {
 	remoteFile, remoteOK := remote[conflict.Path]
 	switch matched.Rule.Strategy {
-	case mergerules.Ours:
+	case mergerules.Ours, mergerules.LWW:
 		RecordSyncRecheck(plan, conflict.Path, matched.Rule.Recheck)
 		return true, nil
 	case mergerules.Newest:

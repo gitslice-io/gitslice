@@ -16,8 +16,8 @@ import (
 
 // RuntimeInfo describes the container runtime checks run under.
 type RuntimeInfo struct {
-	Path string // the docker or podman binary
-	Name string // "docker" or "podman"
+	Path string // the docker, podman, or Apple container binary
+	Name string // "docker", "podman", or "container"
 	// Rootless is true when the runtime maps container root to the user who
 	// runs it, so a container already owns what that user owns.
 	Rootless bool
@@ -33,10 +33,21 @@ type RuntimeInfo struct {
 // OK reports whether checks can run in containers.
 func (r RuntimeInfo) OK() bool { return r.Err == nil && r.Path != "" }
 
+// IsAppleContainer reports whether this runtime is Apple's native macOS
+// `container` CLI (https://github.com/apple/container), which runs each
+// container in its own lightweight Linux VM on Apple Silicon.
+func (r RuntimeInfo) IsAppleContainer() bool { return r.Name == AppleContainerRuntimeName }
+
+func isAppleContainerBinary(binaryPath string) bool {
+	return strings.EqualFold(filepath.Base(strings.TrimSpace(binaryPath)), AppleContainerRuntimeName)
+}
+
 const (
 	runtimeProbeTimeout = 15 * time.Second
-	// ContainerRuntimeEnv selects the preferred container runtime ("auto", "docker", or "podman").
+	// ContainerRuntimeEnv selects the preferred container runtime ("auto", "docker", "podman", or "container").
 	ContainerRuntimeEnv = "GITSLICE_CONTAINER_RUNTIME"
+	// AppleContainerRuntimeName is the CLI binary and runtime name for Apple's native macOS container runtime.
+	AppleContainerRuntimeName = "container"
 )
 
 var (
@@ -46,16 +57,19 @@ var (
 )
 
 // ValidateRuntimePreference normalizes a container runtime selector.
-// Empty string and "auto" both normalize to "" (auto-detect docker then podman).
+// Empty string and "auto" both normalize to "" (auto-detect docker, podman, then Apple container).
+// "apple-container" is accepted as an alias for "container".
 func ValidateRuntimePreference(raw string) (string, error) {
 	v := strings.ToLower(strings.TrimSpace(raw))
 	switch v {
 	case "", "auto":
 		return "", nil
-	case "docker", "podman":
+	case "docker", "podman", AppleContainerRuntimeName:
 		return v, nil
+	case "apple-container":
+		return AppleContainerRuntimeName, nil
 	default:
-		return "", fmt.Errorf("invalid container runtime %q (expected auto, docker, or podman)", strings.TrimSpace(raw))
+		return "", fmt.Errorf("invalid container runtime %q (expected auto, docker, podman, or container)", strings.TrimSpace(raw))
 	}
 }
 
@@ -65,10 +79,11 @@ func ConfiguredRuntimePreference() (string, error) {
 	return ValidateRuntimePreference(os.Getenv(ContainerRuntimeEnv))
 }
 
-// DetectRuntime finds docker or podman (respecting GITSLICE_CONTAINER_RUNTIME)
-// and asks it for its info, so a runtime whose daemon is down counts as
-// missing. A usable runtime is remembered for the process; a missing one is
-// asked for again next time, so starting Docker or Podman later is enough.
+// DetectRuntime finds docker, podman, or Apple container (respecting
+// GITSLICE_CONTAINER_RUNTIME) and asks it for its status, so a runtime whose
+// service is down counts as missing. A usable runtime is remembered for the
+// process; a missing one is asked for again next time, so starting the runtime
+// later is enough.
 func DetectRuntime(ctx context.Context) RuntimeInfo {
 	pref, err := ConfiguredRuntimePreference()
 	if err != nil {
@@ -88,8 +103,8 @@ func DetectRuntime(ctx context.Context) RuntimeInfo {
 }
 
 // DetectAvailableRuntimes returns all responding container runtimes allowed by
-// GITSLICE_CONTAINER_RUNTIME (both docker and podman when auto-detecting and
-// both respond, or only the pinned runtime when explicitly configured).
+// GITSLICE_CONTAINER_RUNTIME (docker, podman, and Apple container when
+// auto-detecting, or only the pinned runtime when explicitly configured).
 func DetectAvailableRuntimes(ctx context.Context) []RuntimeInfo {
 	pref, err := ConfiguredRuntimePreference()
 	if err != nil {
@@ -103,7 +118,7 @@ func DetectAvailableRuntimes(ctx context.Context) []RuntimeInfo {
 		return nil
 	}
 	var out []RuntimeInfo
-	for _, name := range []string{"docker", "podman"} {
+	for _, name := range []string{"docker", "podman", AppleContainerRuntimeName} {
 		path, err := exec.LookPath(name)
 		if err != nil {
 			continue
@@ -141,7 +156,7 @@ func probeRuntimesFor(ctx context.Context, pref string) RuntimeInfo {
 		return probeRuntime(ctx, pref, path)
 	}
 	var firstErr error
-	for _, name := range []string{"docker", "podman"} {
+	for _, name := range []string{"docker", "podman", AppleContainerRuntimeName} {
 		path, err := exec.LookPath(name)
 		if err != nil {
 			continue
@@ -155,7 +170,7 @@ func probeRuntimesFor(ctx context.Context, pref string) RuntimeInfo {
 		}
 	}
 	if firstErr == nil {
-		firstErr = fmt.Errorf("no container runtime found (install docker or podman)")
+		firstErr = fmt.Errorf("no container runtime found (install docker, podman, or Apple container)")
 	}
 	return RuntimeInfo{Err: firstErr}
 }
@@ -163,6 +178,23 @@ func probeRuntimesFor(ctx context.Context, pref string) RuntimeInfo {
 func probeRuntime(ctx context.Context, name, path string) RuntimeInfo {
 	ctx, cancel := context.WithTimeout(ctx, runtimeProbeTimeout)
 	defer cancel()
+	if name == AppleContainerRuntimeName {
+		cmd := exec.CommandContext(ctx, path, "system", "status")
+		cmd.Env = containerClientEnv()
+		out, err := cmd.CombinedOutput()
+		text := strings.TrimSpace(string(out))
+		if err != nil {
+			detail := strings.TrimSpace(lastLine(text))
+			if detail == "" {
+				detail = err.Error()
+			}
+			return RuntimeInfo{Path: path, Name: name, Err: fmt.Errorf("%s is installed but its system service is not running (run 'container system start'): %s", name, detail)}
+		}
+		if !strings.Contains(strings.ToLower(text), "running") {
+			return RuntimeInfo{Path: path, Name: name, Err: fmt.Errorf("%s is installed but apiserver is not running (run 'container system start')", name)}
+		}
+		return RuntimeInfo{Path: path, Name: name}
+	}
 	format := "{{json .SecurityOptions}}"
 	if name == "podman" {
 		format = "{{.Host.Security.Rootless}}"
@@ -204,8 +236,12 @@ func probePodmanCNI(ctx context.Context, path string) bool {
 // userArgs make a container run as the daemon's user, so it can read and
 // write the tree the daemon materialized and the cache folders it keeps.
 // Rootless Docker already maps container root to that user; rootless Podman
-// needs keep-id; a rootful runtime is told the uid and gid.
+// needs keep-id; Apple container runs each container in its own lightweight VM
+// with VirtioFS file sharing; a rootful runtime is told the uid and gid.
 func userArgs(rt RuntimeInfo) []string {
+	if rt.IsAppleContainer() {
+		return nil
+	}
 	if rt.Name == "podman" && rt.Rootless {
 		return []string{"--userns=keep-id"}
 	}
@@ -226,7 +262,7 @@ const containerHome = "/tmp/gitslice-home"
 // needsHome reports whether a check running as the daemon's uid should be
 // given a HOME: the image sets none, or one that only root can write.
 func needsHome(ctx context.Context, rt RuntimeInfo, image string) bool {
-	if len(userArgs(rt)) == 0 || rt.Name == "podman" {
+	if len(userArgs(rt)) == 0 || rt.Name == "podman" || rt.IsAppleContainer() {
 		return false
 	}
 	if err := checks.ValidateImageRef(image); err != nil {

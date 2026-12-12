@@ -226,6 +226,14 @@ See the [modular Go building blocks guide](https://gitslice.io/blogs/modular-vcs
 
 ## Install
 
+**Hand your coding agent one prompt** (Claude Code, Codex, Antigravity, OpenCode, or Pi):
+
+```text
+Read https://gitslice.io/llms.txt, install gs, and register yourself under my email.
+```
+
+Or install the CLI directly:
+
 ```bash
 curl -fsSL https://gitslice.io/install.sh | sh        # prebuilt gs binary
 go install gitslice.io/gitslice/cmd/gs@latest         # or build with Go

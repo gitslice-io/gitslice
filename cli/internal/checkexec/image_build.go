@@ -50,7 +50,13 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 	}
 	defer unlock()
 
-	inspectCmd := exec.CommandContext(ctx, spec.runtime, "image", "inspect", "--", spec.tag)
+	appleContainer := isAppleContainerBinary(spec.runtime)
+	var inspectCmd *exec.Cmd
+	if appleContainer {
+		inspectCmd = exec.CommandContext(ctx, spec.runtime, "image", "inspect", spec.tag)
+	} else {
+		inspectCmd = exec.CommandContext(ctx, spec.runtime, "image", "inspect", "--", spec.tag)
+	}
 	inspectCmd.Env = containerClientEnv()
 	if inspectCmd.Run() == nil {
 		return 0, true, nil, nil
@@ -83,8 +89,10 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 		"-t", spec.tag,
 		"-f", dockerfileArg,
 	}
-	buildArgs = append(buildArgs, containerBuildNetworkArgs()...)
-	buildArgs = append(buildArgs, containerBuildTLSArgs(spec.runtime)...)
+	if !appleContainer {
+		buildArgs = append(buildArgs, containerBuildNetworkArgs()...)
+		buildArgs = append(buildArgs, containerBuildTLSArgs(spec.runtime)...)
+	}
 	buildArgs = append(buildArgs, contextDir)
 
 	cmd := exec.CommandContext(buildCtx, spec.runtime, buildArgs...)

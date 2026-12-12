@@ -50,7 +50,7 @@ func newStartCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.C
 	startCmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start a local CI & automation runner daemon (or --events-only push listener)",
-		Args:  clibase.NoArgs("gs runner start [--name NAME] [--events-only] [--once] [--account ACCOUNT] [--label LABEL]... [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--container-runtime auto|docker|podman] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--events-socket PATH|none] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
+		Args:  clibase.NoArgs("gs runner start [--name NAME] [--events-only] [--once] [--account ACCOUNT] [--label LABEL]... [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--container-runtime auto|docker|podman|container] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--events-socket PATH|none] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start.DetachSet = cmd.Flags().Changed("detach-after")
 			start.PollIntervalSet = cmd.Flags().Changed("poll-interval")
@@ -68,7 +68,7 @@ func newStartCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.C
 	startCmd.Flags().StringVar(&start.AgentSandbox, "agent-sandbox", runnerd.AgentSandboxHost, "execution mode for action.agent runs: host (default) or container (env GITSLICE_AGENT_SANDBOX)")
 	startCmd.Flags().DurationVar(&start.PollInterval, "poll-interval", 5*time.Second, "poll interval for runs_on jobs when --account is set")
 	startCmd.Flags().IntVar(&start.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM; env GITSLICE_CHECK_CONCURRENCY)")
-	startCmd.Flags().StringVar(&start.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, or podman (env GITSLICE_CONTAINER_RUNTIME)")
+	startCmd.Flags().StringVar(&start.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, podman, or container (env GITSLICE_CONTAINER_RUNTIME)")
 	startCmd.Flags().DurationVar(&start.IdleTimeout, "idle-timeout", start.IdleTimeout, "disconnect and exit after this much inactivity (0 = never)")
 	startCmd.Flags().DurationVar(&start.DetachAfter, "detach-after", runnerd.DefaultDetachAfter, "detach from the server after this long with nothing to run, and poll for queued work (0 = stay connected; env GITSLICE_RUNNER_DETACH_AFTER). The server then has no stream to hold open and can scale to zero")
 	startCmd.Flags().StringVar(&start.EventsSocket, "events-socket", "", "local Unix socket path for multiplexing gs auto watch push events over this runner's connection (default ~/.gitslice/runner-events.sock; \"none\" to disable; env GITSLICE_RUNNER_EVENTS_SOCK)")
@@ -110,7 +110,7 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	if strings.TrimSpace(in.ContainerRuntime) != "" {
 		pref, err := checkexec.ValidateRuntimePreference(in.ContainerRuntime)
 		if err != nil {
-			return clibase.UserError("invalid_args", err.Error(), "Use --container-runtime auto, docker, or podman.")
+			return clibase.UserError("invalid_args", err.Error(), "Use --container-runtime auto, docker, podman, or container.")
 		}
 		prev, hadPrev := os.LookupEnv(checkexec.ContainerRuntimeEnv)
 		if pref == "" {
@@ -418,7 +418,7 @@ func newInstallCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra
 	cmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install a CI & automation runner (or --events-only listener) as a background user service",
-		Args:  clibase.NoArgs("gs runner install [--name NAME] [--events-only] [--account ACCOUNT] [--label LABEL]... [--concurrency N] [--container-runtime auto|docker|podman] [--poll-interval DURATION] [--detach-after DURATION] [--no-auto-upgrade] [--print]"),
+		Args:  clibase.NoArgs("gs runner install [--name NAME] [--events-only] [--account ACCOUNT] [--label LABEL]... [--concurrency N] [--container-runtime auto|docker|podman|container] [--poll-interval DURATION] [--detach-after DURATION] [--no-auto-upgrade] [--print]"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			in.DetachSet = cmd.Flags().Changed("detach-after")
 			return runInstall(cmd.Context(), app, deps, *opts, in)
@@ -430,7 +430,7 @@ func newInstallCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra
 	cmd.Flags().StringArrayVar(&in.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
 	cmd.Flags().DurationVar(&in.PollInterval, "poll-interval", 0, "optional poll interval for action.bash runs_on jobs when --account is set")
 	cmd.Flags().IntVar(&in.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM)")
-	cmd.Flags().StringVar(&in.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, or podman (env GITSLICE_CONTAINER_RUNTIME)")
+	cmd.Flags().StringVar(&in.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, podman, or container (env GITSLICE_CONTAINER_RUNTIME)")
 	cmd.Flags().DurationVar(&in.DetachAfter, "detach-after", runnerd.DefaultDetachAfter, "detach from the server after this long idle (0 = stay connected)")
 	cmd.Flags().BoolVar(&in.NoAutoUpgrade, "no-auto-upgrade", false, "disable automatic self-upgrade to newer gs releases while idle")
 	cmd.Flags().BoolVar(&in.Print, "print", false, "print the service definition without installing it")
@@ -457,7 +457,7 @@ func runInstall(ctx context.Context, app clibase.App, deps Deps, opts clibase.Op
 		return err
 	}
 	if _, err := checkexec.ValidateRuntimePreference(in.ContainerRuntime); err != nil {
-		return clibase.UserError("invalid_args", err.Error(), "Use --container-runtime auto, docker, or podman.")
+		return clibase.UserError("invalid_args", err.Error(), "Use --container-runtime auto, docker, podman, or container.")
 	}
 	if !in.Print && !in.EventsOnly {
 		maybePromptInstallContainerRuntime(ctx, app, deps, opts, in.ContainerRuntime, in.EventsOnly)
