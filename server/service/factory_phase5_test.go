@@ -152,7 +152,7 @@ func TestDecisionServiceLifecycleNotificationsAndRepoCommit(t *testing.T) {
 	}
 	foundRes := false
 	for _, n := range botNotifs.GetNotifications() {
-		if n.GetKind() == storage.NotificationKindDecisionResolved && strings.Contains(n.GetTitle(), "approve") && strings.Contains(n.GetHref(), "/accounts/factoryorg/factory") {
+		if n.GetKind() == storage.NotificationKindDecisionResolved && strings.Contains(n.GetTitle(), "approve") && n.GetHref() == "/notifications" {
 			foundRes = true
 			break
 		}

@@ -268,7 +268,7 @@ func (s *Service) notifyDecisionRequested(ctx context.Context, d *corev1.Decisio
 	if err != nil {
 		return
 	}
-	href := fmt.Sprintf("/accounts/%s/factory", d.GetAccount())
+	href := "/notifications"
 	for _, m := range members {
 		role := strings.ToLower(strings.TrimSpace(m.Role))
 		if role != "owner" && role != "admin" && role != "writer" {
@@ -306,7 +306,7 @@ func (s *Service) notifyDecisionResolved(ctx context.Context, d *corev1.Decision
 		ActorSubjectID:     actorSubjectID,
 		Title:              title,
 		Body:               d.GetResolutionComment(),
-		Href:               fmt.Sprintf("/accounts/%s/factory", d.GetAccount()),
+		Href:               "/notifications",
 		ChangesetID:        d.GetChangesetId(),
 		Account:            d.GetAccount(),
 		DedupeKey:          "decision.res:" + d.GetId(),
