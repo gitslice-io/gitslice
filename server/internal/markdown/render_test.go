@@ -250,3 +250,32 @@ func TestRenderEmitsDirectRepoImageURLsWhenProvided(t *testing.T) {
 		t.Errorf("forged /repo-images/ srcset survived: %s", forged)
 	}
 }
+
+func TestRenderAutoHeadingIDsAndFragmentLinks(t *testing.T) {
+	source := strings.Join([]string{
+		`<a href="#self-hosting">Self-Hosting</a> · <a href="#benchmarks">Benchmarks</a> · <a href="https://gitslice.io">Site</a>`,
+		``,
+		`## Self-Hosting`,
+		``,
+		`## Benchmarks`,
+		``,
+		`## Install`,
+	}, "\n")
+	out := render(t, source, Options{Directory: "/gitslice/src"})
+	for _, want := range []string{
+		`<h2 id="self-hosting">Self-Hosting</h2>`,
+		`<h2 id="benchmarks">Benchmarks</h2>`,
+		`<h2 id="install">Install</h2>`,
+		`<a href="#self-hosting">Self-Hosting</a>`,
+		`<a href="#benchmarks">Benchmarks</a>`,
+		`href="https://gitslice.io"`,
+		`target="_blank"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rendered output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `href="#self-hosting" target="_blank"`) || strings.Contains(out, `target="_blank" href="#self-hosting"`) {
+		t.Errorf("fragment link unexpectedly opened in new tab:\n%s", out)
+	}
+}

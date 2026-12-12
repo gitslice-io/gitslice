@@ -23,6 +23,7 @@ import (
 	"github.com/microcosm-cc/bluemonday"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/renderer/html"
 	xhtml "golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -47,6 +48,7 @@ type Options struct {
 
 var converter = goldmark.New(
 	goldmark.WithExtensions(extension.GFM),
+	goldmark.WithParserOptions(parser.WithAutoHeadingID()),
 	// READMEs use raw HTML (a centered title, a <picture> logo, <details>);
 	// it is allowed here and made safe by the sanitizer.
 	goldmark.WithRendererOptions(html.WithUnsafe()),
@@ -76,6 +78,8 @@ func newPolicy() *bluemonday.Policy {
 	p.AllowAttrs("media", "type").OnElements("source")
 	p.AllowAttrs("srcset").Matching(safeSrcsetPattern).OnElements("source", "img")
 	p.AllowAttrs("align").OnElements("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "img", "table", "td", "th", "tr")
+	// Auto-generated heading IDs so in-page #anchor links work in rendered READMEs.
+	p.AllowAttrs("id").Matching(regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)).OnElements("h1", "h2", "h3", "h4", "h5", "h6")
 	p.AllowAttrs("open").OnElements("details")
 	// Task lists.
 	p.AllowAttrs("type").Matching(regexp.MustCompile(`^checkbox$`)).OnElements("input")
@@ -119,8 +123,13 @@ func rewrite(rendered []byte, opts Options) (string, error) {
 			switch n.DataAtom {
 			case atom.A:
 				if hasAttr(n, "href") {
-					setAttr(n, "target", "_blank")
-					setAttr(n, "rel", "noopener noreferrer")
+					if strings.HasPrefix(strings.TrimSpace(attr(n, "href")), "#") {
+						removeAttr(n, "target")
+						removeAttr(n, "rel")
+					} else {
+						setAttr(n, "target", "_blank")
+						setAttr(n, "rel", "noopener noreferrer")
+					}
 				}
 			case atom.Img:
 				rewriteImg(n, opts)
