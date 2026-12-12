@@ -121,8 +121,13 @@ type Issue struct {
 	CreatedAt               string                  `protobuf:"bytes,18,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt               string                  `protobuf:"bytes,19,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
 	LinkedChangesets        []*IssueLinkedChangeset `protobuf:"bytes,20,rep,name=linked_changesets,json=linkedChangesets,proto3" json:"linked_changesets,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// Atomic work-lease fields for multi-agent coordination.
+	ClaimedBySubjectId string `protobuf:"bytes,21,opt,name=claimed_by_subject_id,json=claimedBySubjectId,proto3" json:"claimed_by_subject_id,omitempty"`
+	ClaimedByUsername  string `protobuf:"bytes,22,opt,name=claimed_by_username,json=claimedByUsername,proto3" json:"claimed_by_username,omitempty"`
+	ClaimRunId         string `protobuf:"bytes,23,opt,name=claim_run_id,json=claimRunId,proto3" json:"claim_run_id,omitempty"`
+	ClaimExpiresAt     string `protobuf:"bytes,24,opt,name=claim_expires_at,json=claimExpiresAt,proto3" json:"claim_expires_at,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *Issue) Reset() {
@@ -293,6 +298,34 @@ func (x *Issue) GetLinkedChangesets() []*IssueLinkedChangeset {
 		return x.LinkedChangesets
 	}
 	return nil
+}
+
+func (x *Issue) GetClaimedBySubjectId() string {
+	if x != nil {
+		return x.ClaimedBySubjectId
+	}
+	return ""
+}
+
+func (x *Issue) GetClaimedByUsername() string {
+	if x != nil {
+		return x.ClaimedByUsername
+	}
+	return ""
+}
+
+func (x *Issue) GetClaimRunId() string {
+	if x != nil {
+		return x.ClaimRunId
+	}
+	return ""
+}
+
+func (x *Issue) GetClaimExpiresAt() string {
+	if x != nil {
+		return x.ClaimExpiresAt
+	}
+	return ""
 }
 
 type IssueComment struct {
@@ -991,6 +1024,229 @@ func (x *ListIssueCommentsResponse) GetComments() []*IssueComment {
 	return nil
 }
 
+type ClaimIssueRequest struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	IssueId string                 `protobuf:"bytes,1,opt,name=issue_id,json=issueId,proto3" json:"issue_id,omitempty"`
+	Slice   *SliceRef              `protobuf:"bytes,2,opt,name=slice,proto3" json:"slice,omitempty"`
+	Number  int64                  `protobuf:"varint,3,opt,name=number,proto3" json:"number,omitempty"`
+	// Requested lease duration in seconds (default 1800, min 30, max 86400).
+	LeaseSeconds int64 `protobuf:"varint,4,opt,name=lease_seconds,json=leaseSeconds,proto3" json:"lease_seconds,omitempty"`
+	// Optional automation run ID associated with this claim.
+	RunId         string `protobuf:"bytes,5,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClaimIssueRequest) Reset() {
+	*x = ClaimIssueRequest{}
+	mi := &file_proto_core_v1_issue_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClaimIssueRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClaimIssueRequest) ProtoMessage() {}
+
+func (x *ClaimIssueRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_issue_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClaimIssueRequest.ProtoReflect.Descriptor instead.
+func (*ClaimIssueRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_issue_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *ClaimIssueRequest) GetIssueId() string {
+	if x != nil {
+		return x.IssueId
+	}
+	return ""
+}
+
+func (x *ClaimIssueRequest) GetSlice() *SliceRef {
+	if x != nil {
+		return x.Slice
+	}
+	return nil
+}
+
+func (x *ClaimIssueRequest) GetNumber() int64 {
+	if x != nil {
+		return x.Number
+	}
+	return 0
+}
+
+func (x *ClaimIssueRequest) GetLeaseSeconds() int64 {
+	if x != nil {
+		return x.LeaseSeconds
+	}
+	return 0
+}
+
+func (x *ClaimIssueRequest) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
+type RenewIssueClaimRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	IssueId       string                 `protobuf:"bytes,1,opt,name=issue_id,json=issueId,proto3" json:"issue_id,omitempty"`
+	Slice         *SliceRef              `protobuf:"bytes,2,opt,name=slice,proto3" json:"slice,omitempty"`
+	Number        int64                  `protobuf:"varint,3,opt,name=number,proto3" json:"number,omitempty"`
+	LeaseSeconds  int64                  `protobuf:"varint,4,opt,name=lease_seconds,json=leaseSeconds,proto3" json:"lease_seconds,omitempty"`
+	RunId         string                 `protobuf:"bytes,5,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RenewIssueClaimRequest) Reset() {
+	*x = RenewIssueClaimRequest{}
+	mi := &file_proto_core_v1_issue_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RenewIssueClaimRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RenewIssueClaimRequest) ProtoMessage() {}
+
+func (x *RenewIssueClaimRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_issue_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RenewIssueClaimRequest.ProtoReflect.Descriptor instead.
+func (*RenewIssueClaimRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_issue_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *RenewIssueClaimRequest) GetIssueId() string {
+	if x != nil {
+		return x.IssueId
+	}
+	return ""
+}
+
+func (x *RenewIssueClaimRequest) GetSlice() *SliceRef {
+	if x != nil {
+		return x.Slice
+	}
+	return nil
+}
+
+func (x *RenewIssueClaimRequest) GetNumber() int64 {
+	if x != nil {
+		return x.Number
+	}
+	return 0
+}
+
+func (x *RenewIssueClaimRequest) GetLeaseSeconds() int64 {
+	if x != nil {
+		return x.LeaseSeconds
+	}
+	return 0
+}
+
+func (x *RenewIssueClaimRequest) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
+type ReleaseIssueClaimRequest struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	IssueId string                 `protobuf:"bytes,1,opt,name=issue_id,json=issueId,proto3" json:"issue_id,omitempty"`
+	Slice   *SliceRef              `protobuf:"bytes,2,opt,name=slice,proto3" json:"slice,omitempty"`
+	Number  int64                  `protobuf:"varint,3,opt,name=number,proto3" json:"number,omitempty"`
+	// Force release even if held by another subject (requires slice maintainer/admin).
+	Force         bool `protobuf:"varint,4,opt,name=force,proto3" json:"force,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReleaseIssueClaimRequest) Reset() {
+	*x = ReleaseIssueClaimRequest{}
+	mi := &file_proto_core_v1_issue_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReleaseIssueClaimRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReleaseIssueClaimRequest) ProtoMessage() {}
+
+func (x *ReleaseIssueClaimRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_issue_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReleaseIssueClaimRequest.ProtoReflect.Descriptor instead.
+func (*ReleaseIssueClaimRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_issue_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *ReleaseIssueClaimRequest) GetIssueId() string {
+	if x != nil {
+		return x.IssueId
+	}
+	return ""
+}
+
+func (x *ReleaseIssueClaimRequest) GetSlice() *SliceRef {
+	if x != nil {
+		return x.Slice
+	}
+	return nil
+}
+
+func (x *ReleaseIssueClaimRequest) GetNumber() int64 {
+	if x != nil {
+		return x.Number
+	}
+	return 0
+}
+
+func (x *ReleaseIssueClaimRequest) GetForce() bool {
+	if x != nil {
+		return x.Force
+	}
+	return false
+}
+
 var File_proto_core_v1_issue_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_issue_proto_rawDesc = "" +
@@ -1001,7 +1257,7 @@ const file_proto_core_v1_issue_proto_rawDesc = "" +
 	"\x06handle\x18\x02 \x01(\tR\x06handle\x12\x14\n" +
 	"\x05title\x18\x03 \x01(\tR\x05title\x12\x16\n" +
 	"\x06status\x18\x04 \x01(\tR\x06status\x12\x1a\n" +
-	"\brelation\x18\x05 \x01(\tR\brelation\"\x9a\x06\n" +
+	"\brelation\x18\x05 \x01(\tR\brelation\"\xc9\a\n" +
 	"\x05Issue\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x120\n" +
 	"\x05slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x16\n" +
@@ -1025,7 +1281,12 @@ const file_proto_core_v1_issue_proto_rawDesc = "" +
 	"created_at\x18\x12 \x01(\tR\tcreatedAt\x12\x1d\n" +
 	"\n" +
 	"updated_at\x18\x13 \x01(\tR\tupdatedAt\x12S\n" +
-	"\x11linked_changesets\x18\x14 \x03(\v2&.gitslice.core.v1.IssueLinkedChangesetR\x10linkedChangesets\"\xa6\x02\n" +
+	"\x11linked_changesets\x18\x14 \x03(\v2&.gitslice.core.v1.IssueLinkedChangesetR\x10linkedChangesets\x121\n" +
+	"\x15claimed_by_subject_id\x18\x15 \x01(\tR\x12claimedBySubjectId\x12.\n" +
+	"\x13claimed_by_username\x18\x16 \x01(\tR\x11claimedByUsername\x12 \n" +
+	"\fclaim_run_id\x18\x17 \x01(\tR\n" +
+	"claimRunId\x12(\n" +
+	"\x10claim_expires_at\x18\x18 \x01(\tR\x0eclaimExpiresAt\"\xa6\x02\n" +
 	"\fIssueComment\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x19\n" +
 	"\bissue_id\x18\x02 \x01(\tR\aissueId\x12*\n" +
@@ -1088,7 +1349,24 @@ const file_proto_core_v1_issue_proto_rawDesc = "" +
 	"\x05slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x16\n" +
 	"\x06number\x18\x03 \x01(\x03R\x06number\"W\n" +
 	"\x19ListIssueCommentsResponse\x12:\n" +
-	"\bcomments\x18\x01 \x03(\v2\x1e.gitslice.core.v1.IssueCommentR\bcomments2\x9c\x04\n" +
+	"\bcomments\x18\x01 \x03(\v2\x1e.gitslice.core.v1.IssueCommentR\bcomments\"\xb4\x01\n" +
+	"\x11ClaimIssueRequest\x12\x19\n" +
+	"\bissue_id\x18\x01 \x01(\tR\aissueId\x120\n" +
+	"\x05slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x16\n" +
+	"\x06number\x18\x03 \x01(\x03R\x06number\x12#\n" +
+	"\rlease_seconds\x18\x04 \x01(\x03R\fleaseSeconds\x12\x15\n" +
+	"\x06run_id\x18\x05 \x01(\tR\x05runId\"\xb9\x01\n" +
+	"\x16RenewIssueClaimRequest\x12\x19\n" +
+	"\bissue_id\x18\x01 \x01(\tR\aissueId\x120\n" +
+	"\x05slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x16\n" +
+	"\x06number\x18\x03 \x01(\x03R\x06number\x12#\n" +
+	"\rlease_seconds\x18\x04 \x01(\x03R\fleaseSeconds\x12\x15\n" +
+	"\x06run_id\x18\x05 \x01(\tR\x05runId\"\x95\x01\n" +
+	"\x18ReleaseIssueClaimRequest\x12\x19\n" +
+	"\bissue_id\x18\x01 \x01(\tR\aissueId\x120\n" +
+	"\x05slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x16\n" +
+	"\x06number\x18\x03 \x01(\x03R\x06number\x12\x14\n" +
+	"\x05force\x18\x04 \x01(\bR\x05force2\x98\x06\n" +
 	"\fIssueService\x12L\n" +
 	"\vCreateIssue\x12$.gitslice.core.v1.CreateIssueRequest\x1a\x17.gitslice.core.v1.Issue\x12F\n" +
 	"\bGetIssue\x12!.gitslice.core.v1.GetIssueRequest\x1a\x17.gitslice.core.v1.Issue\x12W\n" +
@@ -1096,7 +1374,11 @@ const file_proto_core_v1_issue_proto_rawDesc = "" +
 	"ListIssues\x12#.gitslice.core.v1.ListIssuesRequest\x1a$.gitslice.core.v1.ListIssuesResponse\x12L\n" +
 	"\vUpdateIssue\x12$.gitslice.core.v1.UpdateIssueRequest\x1a\x17.gitslice.core.v1.Issue\x12a\n" +
 	"\x12CreateIssueComment\x12+.gitslice.core.v1.CreateIssueCommentRequest\x1a\x1e.gitslice.core.v1.IssueComment\x12l\n" +
-	"\x11ListIssueComments\x12*.gitslice.core.v1.ListIssueCommentsRequest\x1a+.gitslice.core.v1.ListIssueCommentsResponseB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
+	"\x11ListIssueComments\x12*.gitslice.core.v1.ListIssueCommentsRequest\x1a+.gitslice.core.v1.ListIssueCommentsResponse\x12J\n" +
+	"\n" +
+	"ClaimIssue\x12#.gitslice.core.v1.ClaimIssueRequest\x1a\x17.gitslice.core.v1.Issue\x12T\n" +
+	"\x0fRenewIssueClaim\x12(.gitslice.core.v1.RenewIssueClaimRequest\x1a\x17.gitslice.core.v1.Issue\x12X\n" +
+	"\x11ReleaseIssueClaim\x12*.gitslice.core.v1.ReleaseIssueClaimRequest\x1a\x17.gitslice.core.v1.IssueB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
 
 var (
 	file_proto_core_v1_issue_proto_rawDescOnce sync.Once
@@ -1110,7 +1392,7 @@ func file_proto_core_v1_issue_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_issue_proto_rawDescData
 }
 
-var file_proto_core_v1_issue_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_proto_core_v1_issue_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_proto_core_v1_issue_proto_goTypes = []any{
 	(*IssueLinkedChangeset)(nil),      // 0: gitslice.core.v1.IssueLinkedChangeset
 	(*Issue)(nil),                     // 1: gitslice.core.v1.Issue
@@ -1123,39 +1405,51 @@ var file_proto_core_v1_issue_proto_goTypes = []any{
 	(*CreateIssueCommentRequest)(nil), // 8: gitslice.core.v1.CreateIssueCommentRequest
 	(*ListIssueCommentsRequest)(nil),  // 9: gitslice.core.v1.ListIssueCommentsRequest
 	(*ListIssueCommentsResponse)(nil), // 10: gitslice.core.v1.ListIssueCommentsResponse
-	(*SliceRef)(nil),                  // 11: gitslice.core.v1.SliceRef
-	(*ActorAttribution)(nil),          // 12: gitslice.core.v1.ActorAttribution
+	(*ClaimIssueRequest)(nil),         // 11: gitslice.core.v1.ClaimIssueRequest
+	(*RenewIssueClaimRequest)(nil),    // 12: gitslice.core.v1.RenewIssueClaimRequest
+	(*ReleaseIssueClaimRequest)(nil),  // 13: gitslice.core.v1.ReleaseIssueClaimRequest
+	(*SliceRef)(nil),                  // 14: gitslice.core.v1.SliceRef
+	(*ActorAttribution)(nil),          // 15: gitslice.core.v1.ActorAttribution
 }
 var file_proto_core_v1_issue_proto_depIdxs = []int32{
-	11, // 0: gitslice.core.v1.Issue.slice:type_name -> gitslice.core.v1.SliceRef
-	12, // 1: gitslice.core.v1.Issue.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	14, // 0: gitslice.core.v1.Issue.slice:type_name -> gitslice.core.v1.SliceRef
+	15, // 1: gitslice.core.v1.Issue.attribution:type_name -> gitslice.core.v1.ActorAttribution
 	0,  // 2: gitslice.core.v1.Issue.linked_changesets:type_name -> gitslice.core.v1.IssueLinkedChangeset
-	12, // 3: gitslice.core.v1.IssueComment.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	11, // 4: gitslice.core.v1.CreateIssueRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	11, // 5: gitslice.core.v1.GetIssueRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	11, // 6: gitslice.core.v1.ListIssuesRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	15, // 3: gitslice.core.v1.IssueComment.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	14, // 4: gitslice.core.v1.CreateIssueRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	14, // 5: gitslice.core.v1.GetIssueRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	14, // 6: gitslice.core.v1.ListIssuesRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	1,  // 7: gitslice.core.v1.ListIssuesResponse.issues:type_name -> gitslice.core.v1.Issue
-	11, // 8: gitslice.core.v1.UpdateIssueRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	11, // 9: gitslice.core.v1.CreateIssueCommentRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	11, // 10: gitslice.core.v1.ListIssueCommentsRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	14, // 8: gitslice.core.v1.UpdateIssueRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	14, // 9: gitslice.core.v1.CreateIssueCommentRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	14, // 10: gitslice.core.v1.ListIssueCommentsRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	2,  // 11: gitslice.core.v1.ListIssueCommentsResponse.comments:type_name -> gitslice.core.v1.IssueComment
-	3,  // 12: gitslice.core.v1.IssueService.CreateIssue:input_type -> gitslice.core.v1.CreateIssueRequest
-	4,  // 13: gitslice.core.v1.IssueService.GetIssue:input_type -> gitslice.core.v1.GetIssueRequest
-	5,  // 14: gitslice.core.v1.IssueService.ListIssues:input_type -> gitslice.core.v1.ListIssuesRequest
-	7,  // 15: gitslice.core.v1.IssueService.UpdateIssue:input_type -> gitslice.core.v1.UpdateIssueRequest
-	8,  // 16: gitslice.core.v1.IssueService.CreateIssueComment:input_type -> gitslice.core.v1.CreateIssueCommentRequest
-	9,  // 17: gitslice.core.v1.IssueService.ListIssueComments:input_type -> gitslice.core.v1.ListIssueCommentsRequest
-	1,  // 18: gitslice.core.v1.IssueService.CreateIssue:output_type -> gitslice.core.v1.Issue
-	1,  // 19: gitslice.core.v1.IssueService.GetIssue:output_type -> gitslice.core.v1.Issue
-	6,  // 20: gitslice.core.v1.IssueService.ListIssues:output_type -> gitslice.core.v1.ListIssuesResponse
-	1,  // 21: gitslice.core.v1.IssueService.UpdateIssue:output_type -> gitslice.core.v1.Issue
-	2,  // 22: gitslice.core.v1.IssueService.CreateIssueComment:output_type -> gitslice.core.v1.IssueComment
-	10, // 23: gitslice.core.v1.IssueService.ListIssueComments:output_type -> gitslice.core.v1.ListIssueCommentsResponse
-	18, // [18:24] is the sub-list for method output_type
-	12, // [12:18] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	14, // 12: gitslice.core.v1.ClaimIssueRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	14, // 13: gitslice.core.v1.RenewIssueClaimRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	14, // 14: gitslice.core.v1.ReleaseIssueClaimRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	3,  // 15: gitslice.core.v1.IssueService.CreateIssue:input_type -> gitslice.core.v1.CreateIssueRequest
+	4,  // 16: gitslice.core.v1.IssueService.GetIssue:input_type -> gitslice.core.v1.GetIssueRequest
+	5,  // 17: gitslice.core.v1.IssueService.ListIssues:input_type -> gitslice.core.v1.ListIssuesRequest
+	7,  // 18: gitslice.core.v1.IssueService.UpdateIssue:input_type -> gitslice.core.v1.UpdateIssueRequest
+	8,  // 19: gitslice.core.v1.IssueService.CreateIssueComment:input_type -> gitslice.core.v1.CreateIssueCommentRequest
+	9,  // 20: gitslice.core.v1.IssueService.ListIssueComments:input_type -> gitslice.core.v1.ListIssueCommentsRequest
+	11, // 21: gitslice.core.v1.IssueService.ClaimIssue:input_type -> gitslice.core.v1.ClaimIssueRequest
+	12, // 22: gitslice.core.v1.IssueService.RenewIssueClaim:input_type -> gitslice.core.v1.RenewIssueClaimRequest
+	13, // 23: gitslice.core.v1.IssueService.ReleaseIssueClaim:input_type -> gitslice.core.v1.ReleaseIssueClaimRequest
+	1,  // 24: gitslice.core.v1.IssueService.CreateIssue:output_type -> gitslice.core.v1.Issue
+	1,  // 25: gitslice.core.v1.IssueService.GetIssue:output_type -> gitslice.core.v1.Issue
+	6,  // 26: gitslice.core.v1.IssueService.ListIssues:output_type -> gitslice.core.v1.ListIssuesResponse
+	1,  // 27: gitslice.core.v1.IssueService.UpdateIssue:output_type -> gitslice.core.v1.Issue
+	2,  // 28: gitslice.core.v1.IssueService.CreateIssueComment:output_type -> gitslice.core.v1.IssueComment
+	10, // 29: gitslice.core.v1.IssueService.ListIssueComments:output_type -> gitslice.core.v1.ListIssueCommentsResponse
+	1,  // 30: gitslice.core.v1.IssueService.ClaimIssue:output_type -> gitslice.core.v1.Issue
+	1,  // 31: gitslice.core.v1.IssueService.RenewIssueClaim:output_type -> gitslice.core.v1.Issue
+	1,  // 32: gitslice.core.v1.IssueService.ReleaseIssueClaim:output_type -> gitslice.core.v1.Issue
+	24, // [24:33] is the sub-list for method output_type
+	15, // [15:24] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_issue_proto_init() }
@@ -1171,7 +1465,7 @@ func file_proto_core_v1_issue_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_issue_proto_rawDesc), len(file_proto_core_v1_issue_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

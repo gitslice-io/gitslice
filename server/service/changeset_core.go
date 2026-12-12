@@ -30,6 +30,7 @@ type changesetCore struct {
 	Checks          storage.CheckStore
 	Issues          storage.IssueStore
 	Notifications   storage.NotificationStore
+	AgentPause      storage.AgentPauseStore
 	ObjectStore     ObjectStore
 	Analytics       analytics.Client
 	validator       diffValidator

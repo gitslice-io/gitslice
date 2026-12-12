@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
@@ -254,6 +255,105 @@ func (s *Service) ListIssueComments(ctx context.Context, req *corev1.ListIssueCo
 	return &corev1.ListIssueCommentsResponse{Comments: comments}, nil
 }
 
+func clampIssueLeaseDuration(seconds int64) time.Duration {
+	if seconds <= 0 {
+		return 30 * time.Minute
+	}
+	if seconds < 30 {
+		seconds = 30
+	}
+	if seconds > 24*3600 {
+		seconds = 24 * 3600
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (s *Service) ClaimIssue(ctx context.Context, req *corev1.ClaimIssueRequest) (*corev1.Issue, error) {
+	if s.Issues == nil {
+		return nil, status.Error(codes.Unavailable, "issues are not enabled on this server")
+	}
+	subjectID, err := svckit.RequireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	iss, err := s.loadAuthorizedIssue(ctx, subjectID, req.GetIssueId(), req.GetSlice(), req.GetNumber(), authz.ActionPropose)
+	if err != nil {
+		return nil, err
+	}
+	claimed, err := s.Issues.ClaimIssue(ctx, storage.ClaimIssueInput{
+		ID:             iss.GetId(),
+		ActorSubjectID: subjectID,
+		RunID:          strings.TrimSpace(req.GetRunId()),
+		LeaseDuration:  clampIssueLeaseDuration(req.GetLeaseSeconds()),
+	})
+	if err != nil {
+		return nil, svckit.GRPCError(err)
+	}
+	if err := s.resolveIssueUsers(ctx, claimed); err != nil {
+		return nil, svckit.GRPCError(err)
+	}
+	return claimed, nil
+}
+
+func (s *Service) RenewIssueClaim(ctx context.Context, req *corev1.RenewIssueClaimRequest) (*corev1.Issue, error) {
+	if s.Issues == nil {
+		return nil, status.Error(codes.Unavailable, "issues are not enabled on this server")
+	}
+	subjectID, err := svckit.RequireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	iss, err := s.loadAuthorizedIssue(ctx, subjectID, req.GetIssueId(), req.GetSlice(), req.GetNumber(), authz.ActionPropose)
+	if err != nil {
+		return nil, err
+	}
+	renewed, err := s.Issues.RenewIssueClaim(ctx, storage.RenewIssueClaimInput{
+		ID:             iss.GetId(),
+		ActorSubjectID: subjectID,
+		RunID:          strings.TrimSpace(req.GetRunId()),
+		LeaseDuration:  clampIssueLeaseDuration(req.GetLeaseSeconds()),
+	})
+	if err != nil {
+		return nil, svckit.GRPCError(err)
+	}
+	if err := s.resolveIssueUsers(ctx, renewed); err != nil {
+		return nil, svckit.GRPCError(err)
+	}
+	return renewed, nil
+}
+
+func (s *Service) ReleaseIssueClaim(ctx context.Context, req *corev1.ReleaseIssueClaimRequest) (*corev1.Issue, error) {
+	if s.Issues == nil {
+		return nil, status.Error(codes.Unavailable, "issues are not enabled on this server")
+	}
+	subjectID, err := svckit.RequireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	iss, err := s.loadAuthorizedIssue(ctx, subjectID, req.GetIssueId(), req.GetSlice(), req.GetNumber(), authz.ActionPropose)
+	if err != nil {
+		return nil, err
+	}
+	force := req.GetForce()
+	if force {
+		if _, rerr := svckit.ResolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, iss.GetSlice(), authz.ActionReview); rerr != nil {
+			return nil, status.Error(codes.PermissionDenied, "only a slice maintainer or admin can force-release another subject's claim")
+		}
+	}
+	released, err := s.Issues.ReleaseIssueClaim(ctx, storage.ReleaseIssueClaimInput{
+		ID:             iss.GetId(),
+		ActorSubjectID: subjectID,
+		Force:          force,
+	})
+	if err != nil {
+		return nil, svckit.GRPCError(err)
+	}
+	if err := s.resolveIssueUsers(ctx, released); err != nil {
+		return nil, svckit.GRPCError(err)
+	}
+	return released, nil
+}
+
 func (s *Service) loadAuthorizedIssue(ctx context.Context, subjectID, issueID string, sliceRef *corev1.SliceRef, number int64, action authz.Action) (*corev1.Issue, error) {
 	var iss *corev1.Issue
 	var err error
@@ -311,7 +411,7 @@ func (s *Service) resolveIssueUsers(ctx context.Context, issues ...*corev1.Issue
 		if iss == nil {
 			continue
 		}
-		subjectIDs = append(subjectIDs, iss.AuthorSubjectId, iss.ClosedBySubjectId)
+		subjectIDs = append(subjectIDs, iss.AuthorSubjectId, iss.ClosedBySubjectId, iss.ClaimedBySubjectId)
 		subjectIDs = append(subjectIDs, iss.Assignees...)
 		if iss.Attribution != nil {
 			attrs = append(attrs, iss.Attribution)
@@ -331,6 +431,9 @@ func (s *Service) resolveIssueUsers(ctx context.Context, issues ...*corev1.Issue
 			}
 			if u := usernames[strings.TrimSpace(iss.ClosedBySubjectId)]; u != "" {
 				iss.ClosedByUsername = u
+			}
+			if u := usernames[strings.TrimSpace(iss.ClaimedBySubjectId)]; u != "" {
+				iss.ClaimedByUsername = u
 			}
 			for i, sid := range iss.Assignees {
 				if u := usernames[strings.TrimSpace(sid)]; u != "" {

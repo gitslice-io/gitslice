@@ -103,6 +103,8 @@ type Stores struct {
 	CodeIntel storage.CodeIntelStore
 	// Notifications is optional: without it persisted inbox items are disabled.
 	Notifications storage.NotificationStore
+	// AgentPause is optional: without it autonomous agent kill-switch RPCs are unavailable.
+	AgentPause storage.AgentPauseStore
 	// Blames is optional: without it every blame walks the file's history.
 	Blames storage.BlameStore
 	// Automations is optional: without it the trigger services are unavailable.
@@ -159,6 +161,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		Checks:          stores.Checks,
 		Issues:          stores.Issues,
 		Notifications:   stores.Notifications,
+		AgentPause:      stores.AgentPause,
 		ObjectStore:     objectStore,
 		Analytics:       analyticsClient,
 		validator:       validator,
@@ -255,6 +258,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Agents:          stores.Agents,
 			Blobs:           stores.Blobs,
 			Objects:         objectStore,
+			AgentPause:      stores.AgentPause,
 			Analytics:       analyticsClient,
 			gitMirrorRunner: opts.GitMirrors,
 		},
@@ -299,7 +303,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		},
 		Automation: automationSvc,
 		AutomationRun: &AutomationRunService{
-			Auth: stores.Auth, Agents: stores.Agents, Changesets: stores.Changesets, Blobs: stores.Blobs, Slices: stores.Slices, Repository: stores.Repository, Checks: stores.Checks,
+			Auth: stores.Auth, Agents: stores.Agents, Changesets: stores.Changesets, Blobs: stores.Blobs, Slices: stores.Slices, Issues: stores.Issues, AgentPause: stores.AgentPause, Repository: stores.Repository, Checks: stores.Checks,
 			Automations: stores.Automations, Tree: TreeFiles{Repository: stores.Repository, Objects: objectStore},
 			ChangesetService: changesetSvc,
 			CodeIntel:        codeIntelSvc,
@@ -442,7 +446,7 @@ func (h *Handlers) setAutomationEngine(engine *automations.Engine) {
 	}
 	if engine != nil {
 		engine.SetOnRunFinalized(func(ctx context.Context, finished storage.AutomationRun) {
-			RevokeAutomationRunEphemeralKey(ctx, h.Automation.Auth, finished)
+			CleanupAutomationAgentRun(ctx, h.Automation.Auth, h.AutomationRun.Issues, finished)
 		})
 		if h.Runner != nil && h.Runner.hub != nil {
 			hub := h.Runner.hub

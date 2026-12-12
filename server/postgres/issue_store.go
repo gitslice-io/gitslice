@@ -134,6 +134,7 @@ const issueSelectColumns = `
 	i.id, i.account, i.slice_name, i.number, i.title, i.body, i.status,
 	i.author_subject_id, i.labels, i.assignees,
 	i.closed_by_subject_id, i.closed_by_changeset_id, i.closed_at,
+	i.claimed_by_subject_id, i.claim_run_id, i.claim_expires_at,
 	i.acting_subject_id, i.controller_subject_id, i.key_id, i.daemon_id, i.conversation_id,
 	i.created_at, i.updated_at,
 	(select count(*) from issue_comments ic where ic.issue_id = i.id)
@@ -143,13 +144,14 @@ func scanIssueRow(row scanner) (*corev1.Issue, error) {
 	var iss corev1.Issue
 	var account, sliceName string
 	var labelsJSON, assigneesJSON []byte
-	var closedAt sql.NullTime
+	var closedAt, claimExpiresAt sql.NullTime
 	var attr storage.ActorAttribution
 	var createdAt, updatedAt time.Time
 	if err := row.Scan(
 		&iss.Id, &account, &sliceName, &iss.Number, &iss.Title, &iss.Body, &iss.Status,
 		&iss.AuthorSubjectId, &labelsJSON, &assigneesJSON,
 		&iss.ClosedBySubjectId, &iss.ClosedByChangesetId, &closedAt,
+		&iss.ClaimedBySubjectId, &iss.ClaimRunId, &claimExpiresAt,
 		&attr.ActingSubjectID, &attr.ControllerSubjectID, &attr.KeyID, &attr.DaemonID, &attr.ConversationID,
 		&createdAt, &updatedAt, &iss.CommentCount,
 	); err != nil {
@@ -167,6 +169,14 @@ func scanIssueRow(row scanner) (*corev1.Issue, error) {
 	}
 	if iss.ClosedByChangesetId != "" {
 		iss.ClosedByChangesetHandle = storage.ShortChangesetID(iss.ClosedByChangesetId)
+	}
+	if claimExpiresAt.Valid && claimExpiresAt.Time.After(time.Now().UTC()) {
+		iss.ClaimExpiresAt = formatTime(claimExpiresAt.Time)
+	} else {
+		// Expired claims are surfaced as unclaimed to callers.
+		iss.ClaimedBySubjectId = ""
+		iss.ClaimRunId = ""
+		iss.ClaimExpiresAt = ""
 	}
 	if attr.ActingSubjectID == "" {
 		attr.ActingSubjectID = iss.AuthorSubjectId
@@ -636,4 +646,127 @@ func (s *IssueStore) populateLinkedChangesets(ctx context.Context, issues ...*co
 		}
 		return rows.Err()
 	})
+}
+
+func (s *IssueStore) ClaimIssue(ctx context.Context, in storage.ClaimIssueInput) (*corev1.Issue, error) {
+	id := strings.TrimSpace(in.ID)
+	actor := strings.TrimSpace(in.ActorSubjectID)
+	runID := strings.TrimSpace(in.RunID)
+	if id == "" || actor == "" {
+		return nil, fmt.Errorf("%w: issue id and actor are required", ErrInvalid)
+	}
+	lease := in.LeaseDuration
+	if lease <= 0 {
+		lease = 30 * time.Minute
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	expiresAt := now.Add(lease)
+	res, err := s.db.ExecContext(ctx, `
+		update issues
+		set claimed_by_subject_id = $1,
+		    claim_run_id = $2,
+		    claim_expires_at = $3,
+		    updated_at = $4
+		where id = $5
+		  and status = 'open'
+		  and (
+		      claimed_by_subject_id = ''
+		      or claim_expires_at is null
+		      or claim_expires_at <= $4
+		      or (claimed_by_subject_id = $1 and claim_run_id = $2)
+		  )
+	`, actor, runID, expiresAt, now, id)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		cur, gerr := s.GetIssue(ctx, id)
+		if gerr != nil {
+			return nil, gerr
+		}
+		if cur.GetStatus() != "open" {
+			return nil, fmt.Errorf("%w: issue #%d is %s and cannot be claimed", storage.ErrConflict, cur.GetNumber(), cur.GetStatus())
+		}
+		return nil, fmt.Errorf("%w: issue #%d is already claimed until %s", storage.ErrConflict, cur.GetNumber(), cur.GetClaimExpiresAt())
+	}
+	return s.GetIssue(ctx, id)
+}
+
+func (s *IssueStore) RenewIssueClaim(ctx context.Context, in storage.RenewIssueClaimInput) (*corev1.Issue, error) {
+	id := strings.TrimSpace(in.ID)
+	actor := strings.TrimSpace(in.ActorSubjectID)
+	runID := strings.TrimSpace(in.RunID)
+	if id == "" || actor == "" {
+		return nil, fmt.Errorf("%w: issue id and actor are required", ErrInvalid)
+	}
+	lease := in.LeaseDuration
+	if lease <= 0 {
+		lease = 30 * time.Minute
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	expiresAt := now.Add(lease)
+	res, err := s.db.ExecContext(ctx, `
+		update issues
+		set claim_expires_at = $1,
+		    updated_at = $2
+		where id = $3
+		  and claimed_by_subject_id = $4
+		  and ($5 = '' or claim_run_id = $5)
+		  and claim_expires_at is not null
+		  and claim_expires_at > $2
+	`, expiresAt, now, id, actor, runID)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		if _, gerr := s.GetIssue(ctx, id); gerr != nil {
+			return nil, gerr
+		}
+		return nil, fmt.Errorf("%w: caller does not hold an active claim on this issue", storage.ErrConflict)
+	}
+	return s.GetIssue(ctx, id)
+}
+
+func (s *IssueStore) ReleaseIssueClaim(ctx context.Context, in storage.ReleaseIssueClaimInput) (*corev1.Issue, error) {
+	id := strings.TrimSpace(in.ID)
+	actor := strings.TrimSpace(in.ActorSubjectID)
+	if id == "" || actor == "" {
+		return nil, fmt.Errorf("%w: issue id and actor are required", ErrInvalid)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	var res sql.Result
+	var err error
+	if in.Force {
+		res, err = s.db.ExecContext(ctx, `
+			update issues
+			set claimed_by_subject_id = '',
+			    claim_run_id = '',
+			    claim_expires_at = null,
+			    updated_at = $1
+			where id = $2
+		`, now, id)
+	} else {
+		res, err = s.db.ExecContext(ctx, `
+			update issues
+			set claimed_by_subject_id = '',
+			    claim_run_id = '',
+			    claim_expires_at = null,
+			    updated_at = $1
+			where id = $2
+			  and (claimed_by_subject_id = '' or claimed_by_subject_id = $3 or claim_expires_at is null or claim_expires_at <= $1)
+		`, now, id, actor)
+	}
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		if _, gerr := s.GetIssue(ctx, id); gerr != nil {
+			return nil, gerr
+		}
+		return nil, fmt.Errorf("%w: issue claim is held by another subject", storage.ErrConflict)
+	}
+	return s.GetIssue(ctx, id)
 }

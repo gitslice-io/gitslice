@@ -31,6 +31,7 @@ type agentRunEphemeralKeyState struct {
 	EphemeralKeyID      string `json:"ephemeral_key_id,omitempty"`
 	EphemeralKeyActor   string `json:"ephemeral_key_actor,omitempty"`
 	EphemeralKeyAccount string `json:"ephemeral_key_account,omitempty"`
+	ClaimedIssueID      string `json:"claimed_issue_id,omitempty"`
 }
 
 func callerMatchesAgentHarness(requested string, advertised []string) bool {
@@ -109,11 +110,57 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 		return RunnerJob{}, err
 	}
 
+	// Enforce account + slice kill-switch before minting credentials or starting work.
+	if s.AgentPause != nil {
+		sliceID := ""
+		if targetSlice != nil {
+			sliceID = targetSlice.GetId()
+		}
+		if pst, perr := s.AgentPause.EffectiveAgentPauseState(ctx, claimed.Account, sliceID); perr == nil && pst.AutomationsPaused {
+			msg := "autonomous agents are paused"
+			if pst.Reason != "" {
+				msg += ": " + pst.Reason
+			}
+			return RunnerJob{}, fmt.Errorf("%s", msg)
+		}
+	}
+
 	// Mint ephemeral scoped API key for this run only.
 	timeout := spec.Automation.Timeout
 	if timeout <= 0 {
 		timeout = 20 * time.Minute
 	}
+
+	// Auto-claim triggering issue so concurrent runs/agents cannot duplicate work.
+	var claimedIssueID string
+	if s.Issues != nil {
+		if issMap, ok := payloadMap["issue"].(map[string]any); ok {
+			if issID, _ := issMap["id"].(string); strings.TrimSpace(issID) != "" {
+				issID = strings.TrimSpace(issID)
+				if _, cerr := s.Issues.ClaimIssue(ctx, storage.ClaimIssueInput{
+					ID:             issID,
+					ActorSubjectID: subjectID,
+					RunID:          claimed.ID,
+					LeaseDuration:  timeout + 5*time.Minute,
+				}); cerr != nil {
+					return RunnerJob{}, fmt.Errorf("auto-claim issue %s: %w", issID, cerr)
+				}
+				claimedIssueID = issID
+			}
+		}
+	}
+	releaseOnErr := func() {
+		if claimedIssueID != "" && s.Issues != nil {
+			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = s.Issues.ReleaseIssueClaim(rctx, storage.ReleaseIssueClaimInput{
+				ID:             claimedIssueID,
+				ActorSubjectID: subjectID,
+				Force:          true,
+			})
+		}
+	}
+
 	role := strings.ToLower(strings.TrimSpace(agentSpec.Role))
 	if role == "" || role == "admin" {
 		role = "contributor"
@@ -160,14 +207,17 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 	}
 	key, secretToken, _, _, err := s.Auth.CreateAPIKey(ctx, keyIn)
 	if err != nil {
+		releaseOnErr()
 		return RunnerJob{}, fmt.Errorf("mint ephemeral agent API key: %w", err)
 	}
 
-	// Persist ephemeral key ID in run state so FinishRun / Cancel / expiry always revoke it.
+	// Persist ephemeral key ID and auto-claimed issue in run state so FinishRun /
+	// Cancel / expiry always revoke the token and release the issue claim.
 	if stateBytes, merr := json.Marshal(agentRunEphemeralKeyState{
 		EphemeralKeyID:      key.ID,
 		EphemeralKeyActor:   subjectID,
 		EphemeralKeyAccount: keyIn.AgentAccount,
+		ClaimedIssueID:      claimedIssueID,
 	}); merr == nil {
 		_ = s.Automations.SetAutomationRunState(ctx, claimed.ID, stateBytes)
 	}
@@ -258,15 +308,31 @@ func (s *AutomationRunService) resolveAgentTargetSlice(
 
 // RevokeAutomationRunEphemeralKey revokes the ephemeral API key minted for an
 // action.agent run as soon as the run finishes, cancels, or expires.
-func RevokeAutomationRunEphemeralKey(_ context.Context, auth storage.AuthStore, run storage.AutomationRun) {
-	if auth == nil || run.Action != automations.ActionAgent || len(run.State) == 0 {
+func RevokeAutomationRunEphemeralKey(ctx context.Context, auth storage.AuthStore, run storage.AutomationRun) {
+	CleanupAutomationAgentRun(ctx, auth, nil, run)
+}
+
+// CleanupAutomationAgentRun revokes the ephemeral API key and releases any
+// auto-claimed issue lease held by an action.agent run once it finishes,
+// cancels, or expires.
+func CleanupAutomationAgentRun(_ context.Context, auth storage.AuthStore, issues storage.IssueStore, run storage.AutomationRun) {
+	if run.Action != automations.ActionAgent || len(run.State) == 0 {
 		return
 	}
 	var st agentRunEphemeralKeyState
-	if json.Unmarshal(run.State, &st) != nil || strings.TrimSpace(st.EphemeralKeyID) == "" {
+	if json.Unmarshal(run.State, &st) != nil {
 		return
 	}
-	revokeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, _ = auth.RevokeAPIKey(revokeCtx, st.EphemeralKeyActor, st.EphemeralKeyAccount, st.EphemeralKeyID)
+	if auth != nil && strings.TrimSpace(st.EphemeralKeyID) != "" {
+		_, _ = auth.RevokeAPIKey(cleanCtx, st.EphemeralKeyActor, st.EphemeralKeyAccount, st.EphemeralKeyID)
+	}
+	if issues != nil && strings.TrimSpace(st.ClaimedIssueID) != "" {
+		_, _ = issues.ReleaseIssueClaim(cleanCtx, storage.ReleaseIssueClaimInput{
+			ID:             strings.TrimSpace(st.ClaimedIssueID),
+			ActorSubjectID: st.EphemeralKeyActor,
+			Force:          true,
+		})
+	}
 }

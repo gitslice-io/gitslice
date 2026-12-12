@@ -25,6 +25,7 @@ type SliceService struct {
 	Agents          storage.AgentStore
 	Blobs           storage.BlobStore
 	Objects         ObjectStore
+	AgentPause      storage.AgentPauseStore
 	Analytics       analytics.Client
 	gitMirrorRunner *gitmirror.Runner
 }

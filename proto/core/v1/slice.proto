@@ -80,6 +80,12 @@ service SliceService {
   // ListSharedSlices lists the slices shared with the caller, in other
   // accounts or their own.
   rpc ListSharedSlices(ListSharedSlicesRequest) returns (ListSharedSlicesResponse);
+  // GetAgentPauseState returns the emergency autonomous-agent kill-switch
+  // state for an account or slice.
+  rpc GetAgentPauseState(GetAgentPauseStateRequest) returns (AgentPauseState);
+  // SetAgentPauseState pauses or resumes autonomous agent automation dispatch
+  // and/or agent-authored submits for an account or slice (admin-only).
+  rpc SetAgentPauseState(SetAgentPauseStateRequest) returns (AgentPauseState);
 }
 
 message Tag {
@@ -499,4 +505,32 @@ message AccountCIDaemonsResponse {
   string account = 1;
   repeated string daemon_ids = 2;
   repeated string daemon_names = 3;
+}
+
+message AgentPauseState {
+  // "account" or "slice".
+  string scope_kind = 1;
+  string scope_id = 2;
+  bool automations_paused = 3;
+  bool agent_submits_paused = 4;
+  string reason = 5;
+  string paused_by_subject_id = 6;
+  string paused_by_username = 7;
+  string paused_at = 8;
+  string updated_at = 9;
+}
+
+message GetAgentPauseStateRequest {
+  // Specify either account (account-wide state) or slice (slice-level state;
+  // when slice is set, effective pause reflects both slice and parent account).
+  string account = 1;
+  SliceRef slice = 2;
+}
+
+message SetAgentPauseStateRequest {
+  string account = 1;
+  SliceRef slice = 2;
+  bool automations_paused = 3;
+  bool agent_submits_paused = 4;
+  string reason = 5;
 }

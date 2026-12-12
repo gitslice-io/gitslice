@@ -298,6 +298,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Releases:      db.Releases(),
 		CodeIntel:     db.CodeIntel(),
 		Notifications: db.Notifications(),
+		AgentPause:    db.AgentPause(),
 		Blames:        db.Blames(),
 		Automations:   db.Automations(),
 	}
@@ -309,6 +310,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Repository:  commitRepo,
 		Checks:      stores.Checks,
 		Issues:      db.Issues(),
+		AgentPause:  db.AgentPause(),
 	}, automations.Options{
 		Tree:                service.TreeFiles{Repository: commitRepo, Objects: objectStore},
 		DispatchURL:         cfg.Integrations.AutomationDispatchURL,

@@ -606,6 +606,18 @@ func (a connectIssueServiceAdapter) ListIssueComments(ctx context.Context, req *
 	return connectResponse(a.svc.ListIssueComments(ctx, req.Msg))
 }
 
+func (a connectIssueServiceAdapter) ClaimIssue(ctx context.Context, req *connect.Request[corev1.ClaimIssueRequest]) (*connect.Response[corev1.Issue], error) {
+	return connectResponse(a.svc.ClaimIssue(ctx, req.Msg))
+}
+
+func (a connectIssueServiceAdapter) RenewIssueClaim(ctx context.Context, req *connect.Request[corev1.RenewIssueClaimRequest]) (*connect.Response[corev1.Issue], error) {
+	return connectResponse(a.svc.RenewIssueClaim(ctx, req.Msg))
+}
+
+func (a connectIssueServiceAdapter) ReleaseIssueClaim(ctx context.Context, req *connect.Request[corev1.ReleaseIssueClaimRequest]) (*connect.Response[corev1.Issue], error) {
+	return connectResponse(a.svc.ReleaseIssueClaim(ctx, req.Msg))
+}
+
 type connectNotificationServiceAdapter struct {
 	svc *service.NotificationService
 }
@@ -732,6 +744,10 @@ func (a connectRepositoryServiceAdapter) ImportGitCommitBatch(ctx context.Contex
 
 func (a connectRepositoryServiceAdapter) CompleteGitImport(ctx context.Context, req *connect.Request[corev1.CompleteGitImportRequest]) (*connect.Response[corev1.CompleteGitImportResponse], error) {
 	return connectResponse(a.svc.CompleteGitImport(ctx, req.Msg))
+}
+
+func (a connectRepositoryServiceAdapter) CompareAndSwapFile(ctx context.Context, req *connect.Request[corev1.CompareAndSwapFileRequest]) (*connect.Response[corev1.CompareAndSwapFileResponse], error) {
+	return connectResponse(a.svc.CompareAndSwapFile(ctx, req.Msg))
 }
 
 type connectRunnerServiceAdapter struct {
@@ -912,6 +928,14 @@ func (a connectSliceServiceAdapter) RemoveSliceMember(ctx context.Context, req *
 
 func (a connectSliceServiceAdapter) ListSharedSlices(ctx context.Context, req *connect.Request[corev1.ListSharedSlicesRequest]) (*connect.Response[corev1.ListSharedSlicesResponse], error) {
 	return connectResponse(a.svc.ListSharedSlices(ctx, req.Msg))
+}
+
+func (a connectSliceServiceAdapter) GetAgentPauseState(ctx context.Context, req *connect.Request[corev1.GetAgentPauseStateRequest]) (*connect.Response[corev1.AgentPauseState], error) {
+	return connectResponse(a.svc.GetAgentPauseState(ctx, req.Msg))
+}
+
+func (a connectSliceServiceAdapter) SetAgentPauseState(ctx context.Context, req *connect.Request[corev1.SetAgentPauseStateRequest]) (*connect.Response[corev1.AgentPauseState], error) {
+	return connectResponse(a.svc.SetAgentPauseState(ctx, req.Msg))
 }
 
 type connectWorkspaceServiceAdapter struct {

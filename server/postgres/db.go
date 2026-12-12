@@ -57,6 +57,7 @@ type DB struct {
 	releases       *ReleaseStore
 	codeIntel      *CodeIntelStore
 	notifications  *NotificationStore
+	agentPause     *AgentPauseStore
 	blames         *BlameStore
 	mirrors        *GitMirrorStore
 	packedObjects  *PackedObjectStore
@@ -340,6 +341,11 @@ func (d *DB) Notifications() *NotificationStore {
 	return d.notifications
 }
 
+// AgentPause returns the autonomous-agent kill-switch store.
+func (d *DB) AgentPause() *AgentPauseStore {
+	return d.agentPause
+}
+
 // PackedObjects returns the Postgres byte-range index for packed object storage.
 func (d *DB) PackedObjects() *PackedObjectStore {
 	return d.packedObjects
@@ -384,6 +390,7 @@ func (d *DB) initStores() {
 	d.releases = &ReleaseStore{db: d.db}
 	d.codeIntel = &CodeIntelStore{db: d.db, readPool: d.readPool}
 	d.notifications = &NotificationStore{db: d.db}
+	d.agentPause = &AgentPauseStore{db: d.db}
 	d.blames = &BlameStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
 	d.mirrors = &GitMirrorStore{db: d.db}
 	d.packedObjects = &PackedObjectStore{db: d.db, readPool: d.readPool, writeDB: d.publishDB}

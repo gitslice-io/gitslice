@@ -15,6 +15,15 @@ service IssueService {
   rpc UpdateIssue(UpdateIssueRequest) returns (Issue);
   rpc CreateIssueComment(CreateIssueCommentRequest) returns (IssueComment);
   rpc ListIssueComments(ListIssueCommentsRequest) returns (ListIssueCommentsResponse);
+  // ClaimIssue atomically acquires a time-bounded work lease on an issue so
+  // concurrent agents never duplicate work. Returns FailedPrecondition if
+  // another subject holds an active, unexpired lease.
+  rpc ClaimIssue(ClaimIssueRequest) returns (Issue);
+  // RenewIssueClaim extends an active lease held by the caller.
+  rpc RenewIssueClaim(RenewIssueClaimRequest) returns (Issue);
+  // ReleaseIssueClaim clears an active lease held by the caller (or any lease
+  // when force is true and the caller is a slice maintainer/admin).
+  rpc ReleaseIssueClaim(ReleaseIssueClaimRequest) returns (Issue);
 }
 
 message IssueLinkedChangeset {
@@ -48,6 +57,11 @@ message Issue {
   string created_at = 18;
   string updated_at = 19;
   repeated IssueLinkedChangeset linked_changesets = 20;
+  // Atomic work-lease fields for multi-agent coordination.
+  string claimed_by_subject_id = 21;
+  string claimed_by_username = 22;
+  string claim_run_id = 23;
+  string claim_expires_at = 24;
 }
 
 message IssueComment {
@@ -125,4 +139,30 @@ message ListIssueCommentsRequest {
 
 message ListIssueCommentsResponse {
   repeated IssueComment comments = 1;
+}
+
+message ClaimIssueRequest {
+  string issue_id = 1;
+  SliceRef slice = 2;
+  int64 number = 3;
+  // Requested lease duration in seconds (default 1800, min 30, max 86400).
+  int64 lease_seconds = 4;
+  // Optional automation run ID associated with this claim.
+  string run_id = 5;
+}
+
+message RenewIssueClaimRequest {
+  string issue_id = 1;
+  SliceRef slice = 2;
+  int64 number = 3;
+  int64 lease_seconds = 4;
+  string run_id = 5;
+}
+
+message ReleaseIssueClaimRequest {
+  string issue_id = 1;
+  SliceRef slice = 2;
+  int64 number = 3;
+  // Force release even if held by another subject (requires slice maintainer/admin).
+  bool force = 4;
 }

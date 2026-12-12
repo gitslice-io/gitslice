@@ -49,6 +49,14 @@ const (
 	// IssueServiceListIssueCommentsProcedure is the fully-qualified name of the IssueService's
 	// ListIssueComments RPC.
 	IssueServiceListIssueCommentsProcedure = "/gitslice.core.v1.IssueService/ListIssueComments"
+	// IssueServiceClaimIssueProcedure is the fully-qualified name of the IssueService's ClaimIssue RPC.
+	IssueServiceClaimIssueProcedure = "/gitslice.core.v1.IssueService/ClaimIssue"
+	// IssueServiceRenewIssueClaimProcedure is the fully-qualified name of the IssueService's
+	// RenewIssueClaim RPC.
+	IssueServiceRenewIssueClaimProcedure = "/gitslice.core.v1.IssueService/RenewIssueClaim"
+	// IssueServiceReleaseIssueClaimProcedure is the fully-qualified name of the IssueService's
+	// ReleaseIssueClaim RPC.
+	IssueServiceReleaseIssueClaimProcedure = "/gitslice.core.v1.IssueService/ReleaseIssueClaim"
 )
 
 // IssueServiceClient is a client for the gitslice.core.v1.IssueService service.
@@ -59,6 +67,15 @@ type IssueServiceClient interface {
 	UpdateIssue(context.Context, *connect.Request[v1.UpdateIssueRequest]) (*connect.Response[v1.Issue], error)
 	CreateIssueComment(context.Context, *connect.Request[v1.CreateIssueCommentRequest]) (*connect.Response[v1.IssueComment], error)
 	ListIssueComments(context.Context, *connect.Request[v1.ListIssueCommentsRequest]) (*connect.Response[v1.ListIssueCommentsResponse], error)
+	// ClaimIssue atomically acquires a time-bounded work lease on an issue so
+	// concurrent agents never duplicate work. Returns FailedPrecondition if
+	// another subject holds an active, unexpired lease.
+	ClaimIssue(context.Context, *connect.Request[v1.ClaimIssueRequest]) (*connect.Response[v1.Issue], error)
+	// RenewIssueClaim extends an active lease held by the caller.
+	RenewIssueClaim(context.Context, *connect.Request[v1.RenewIssueClaimRequest]) (*connect.Response[v1.Issue], error)
+	// ReleaseIssueClaim clears an active lease held by the caller (or any lease
+	// when force is true and the caller is a slice maintainer/admin).
+	ReleaseIssueClaim(context.Context, *connect.Request[v1.ReleaseIssueClaimRequest]) (*connect.Response[v1.Issue], error)
 }
 
 // NewIssueServiceClient constructs a client for the gitslice.core.v1.IssueService service. By
@@ -108,6 +125,24 @@ func NewIssueServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(issueServiceMethods.ByName("ListIssueComments")),
 			connect.WithClientOptions(opts...),
 		),
+		claimIssue: connect.NewClient[v1.ClaimIssueRequest, v1.Issue](
+			httpClient,
+			baseURL+IssueServiceClaimIssueProcedure,
+			connect.WithSchema(issueServiceMethods.ByName("ClaimIssue")),
+			connect.WithClientOptions(opts...),
+		),
+		renewIssueClaim: connect.NewClient[v1.RenewIssueClaimRequest, v1.Issue](
+			httpClient,
+			baseURL+IssueServiceRenewIssueClaimProcedure,
+			connect.WithSchema(issueServiceMethods.ByName("RenewIssueClaim")),
+			connect.WithClientOptions(opts...),
+		),
+		releaseIssueClaim: connect.NewClient[v1.ReleaseIssueClaimRequest, v1.Issue](
+			httpClient,
+			baseURL+IssueServiceReleaseIssueClaimProcedure,
+			connect.WithSchema(issueServiceMethods.ByName("ReleaseIssueClaim")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -119,6 +154,9 @@ type issueServiceClient struct {
 	updateIssue        *connect.Client[v1.UpdateIssueRequest, v1.Issue]
 	createIssueComment *connect.Client[v1.CreateIssueCommentRequest, v1.IssueComment]
 	listIssueComments  *connect.Client[v1.ListIssueCommentsRequest, v1.ListIssueCommentsResponse]
+	claimIssue         *connect.Client[v1.ClaimIssueRequest, v1.Issue]
+	renewIssueClaim    *connect.Client[v1.RenewIssueClaimRequest, v1.Issue]
+	releaseIssueClaim  *connect.Client[v1.ReleaseIssueClaimRequest, v1.Issue]
 }
 
 // CreateIssue calls gitslice.core.v1.IssueService.CreateIssue.
@@ -151,6 +189,21 @@ func (c *issueServiceClient) ListIssueComments(ctx context.Context, req *connect
 	return c.listIssueComments.CallUnary(ctx, req)
 }
 
+// ClaimIssue calls gitslice.core.v1.IssueService.ClaimIssue.
+func (c *issueServiceClient) ClaimIssue(ctx context.Context, req *connect.Request[v1.ClaimIssueRequest]) (*connect.Response[v1.Issue], error) {
+	return c.claimIssue.CallUnary(ctx, req)
+}
+
+// RenewIssueClaim calls gitslice.core.v1.IssueService.RenewIssueClaim.
+func (c *issueServiceClient) RenewIssueClaim(ctx context.Context, req *connect.Request[v1.RenewIssueClaimRequest]) (*connect.Response[v1.Issue], error) {
+	return c.renewIssueClaim.CallUnary(ctx, req)
+}
+
+// ReleaseIssueClaim calls gitslice.core.v1.IssueService.ReleaseIssueClaim.
+func (c *issueServiceClient) ReleaseIssueClaim(ctx context.Context, req *connect.Request[v1.ReleaseIssueClaimRequest]) (*connect.Response[v1.Issue], error) {
+	return c.releaseIssueClaim.CallUnary(ctx, req)
+}
+
 // IssueServiceHandler is an implementation of the gitslice.core.v1.IssueService service.
 type IssueServiceHandler interface {
 	CreateIssue(context.Context, *connect.Request[v1.CreateIssueRequest]) (*connect.Response[v1.Issue], error)
@@ -159,6 +212,15 @@ type IssueServiceHandler interface {
 	UpdateIssue(context.Context, *connect.Request[v1.UpdateIssueRequest]) (*connect.Response[v1.Issue], error)
 	CreateIssueComment(context.Context, *connect.Request[v1.CreateIssueCommentRequest]) (*connect.Response[v1.IssueComment], error)
 	ListIssueComments(context.Context, *connect.Request[v1.ListIssueCommentsRequest]) (*connect.Response[v1.ListIssueCommentsResponse], error)
+	// ClaimIssue atomically acquires a time-bounded work lease on an issue so
+	// concurrent agents never duplicate work. Returns FailedPrecondition if
+	// another subject holds an active, unexpired lease.
+	ClaimIssue(context.Context, *connect.Request[v1.ClaimIssueRequest]) (*connect.Response[v1.Issue], error)
+	// RenewIssueClaim extends an active lease held by the caller.
+	RenewIssueClaim(context.Context, *connect.Request[v1.RenewIssueClaimRequest]) (*connect.Response[v1.Issue], error)
+	// ReleaseIssueClaim clears an active lease held by the caller (or any lease
+	// when force is true and the caller is a slice maintainer/admin).
+	ReleaseIssueClaim(context.Context, *connect.Request[v1.ReleaseIssueClaimRequest]) (*connect.Response[v1.Issue], error)
 }
 
 // NewIssueServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -204,6 +266,24 @@ func NewIssueServiceHandler(svc IssueServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(issueServiceMethods.ByName("ListIssueComments")),
 		connect.WithHandlerOptions(opts...),
 	)
+	issueServiceClaimIssueHandler := connect.NewUnaryHandler(
+		IssueServiceClaimIssueProcedure,
+		svc.ClaimIssue,
+		connect.WithSchema(issueServiceMethods.ByName("ClaimIssue")),
+		connect.WithHandlerOptions(opts...),
+	)
+	issueServiceRenewIssueClaimHandler := connect.NewUnaryHandler(
+		IssueServiceRenewIssueClaimProcedure,
+		svc.RenewIssueClaim,
+		connect.WithSchema(issueServiceMethods.ByName("RenewIssueClaim")),
+		connect.WithHandlerOptions(opts...),
+	)
+	issueServiceReleaseIssueClaimHandler := connect.NewUnaryHandler(
+		IssueServiceReleaseIssueClaimProcedure,
+		svc.ReleaseIssueClaim,
+		connect.WithSchema(issueServiceMethods.ByName("ReleaseIssueClaim")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/gitslice.core.v1.IssueService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case IssueServiceCreateIssueProcedure:
@@ -218,6 +298,12 @@ func NewIssueServiceHandler(svc IssueServiceHandler, opts ...connect.HandlerOpti
 			issueServiceCreateIssueCommentHandler.ServeHTTP(w, r)
 		case IssueServiceListIssueCommentsProcedure:
 			issueServiceListIssueCommentsHandler.ServeHTTP(w, r)
+		case IssueServiceClaimIssueProcedure:
+			issueServiceClaimIssueHandler.ServeHTTP(w, r)
+		case IssueServiceRenewIssueClaimProcedure:
+			issueServiceRenewIssueClaimHandler.ServeHTTP(w, r)
+		case IssueServiceReleaseIssueClaimProcedure:
+			issueServiceReleaseIssueClaimHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -249,4 +335,16 @@ func (UnimplementedIssueServiceHandler) CreateIssueComment(context.Context, *con
 
 func (UnimplementedIssueServiceHandler) ListIssueComments(context.Context, *connect.Request[v1.ListIssueCommentsRequest]) (*connect.Response[v1.ListIssueCommentsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.IssueService.ListIssueComments is not implemented"))
+}
+
+func (UnimplementedIssueServiceHandler) ClaimIssue(context.Context, *connect.Request[v1.ClaimIssueRequest]) (*connect.Response[v1.Issue], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.IssueService.ClaimIssue is not implemented"))
+}
+
+func (UnimplementedIssueServiceHandler) RenewIssueClaim(context.Context, *connect.Request[v1.RenewIssueClaimRequest]) (*connect.Response[v1.Issue], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.IssueService.RenewIssueClaim is not implemented"))
+}
+
+func (UnimplementedIssueServiceHandler) ReleaseIssueClaim(context.Context, *connect.Request[v1.ReleaseIssueClaimRequest]) (*connect.Response[v1.Issue], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.IssueService.ReleaseIssueClaim is not implemented"))
 }

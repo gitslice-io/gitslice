@@ -247,6 +247,9 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 	if err := enforceAPIKeyWritePathsForPatchset(ctx, subjectID, currentPatchset(cs)); err != nil {
 		return nil, err
 	}
+	if err := checkAgentSubmitsNotPaused(ctx, s.AgentPause, s.Auth, s.Slices, cs.GetAuthoringSlice(), "", subjectID); err != nil {
+		return nil, err
+	}
 	if err := s.requireNotFollowerProtected(ctx, cs); err != nil {
 		return nil, err
 	}

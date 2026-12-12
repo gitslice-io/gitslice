@@ -3455,6 +3455,163 @@ func (x *SearchCodeResponse) GetDeltaFilesScanned() int64 {
 	return 0
 }
 
+type CompareAndSwapFileRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Slice *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
+	// Canonical global path (e.g. "/acme/state/ledger.json").
+	Path string `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	// Expected current blob_id at target ref head; empty string means create-only.
+	ExpectedBlobId string `protobuf:"bytes,3,opt,name=expected_blob_id,json=expectedBlobId,proto3" json:"expected_blob_id,omitempty"`
+	// New file content.
+	Content []byte `protobuf:"bytes,4,opt,name=content,proto3" json:"content,omitempty"`
+	// Optional commit message / changeset title.
+	Message string `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
+	// Optional file mode ("100644" default or "100755").
+	Mode          string `protobuf:"bytes,6,opt,name=mode,proto3" json:"mode,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompareAndSwapFileRequest) Reset() {
+	*x = CompareAndSwapFileRequest{}
+	mi := &file_proto_core_v1_repository_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompareAndSwapFileRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompareAndSwapFileRequest) ProtoMessage() {}
+
+func (x *CompareAndSwapFileRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_repository_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompareAndSwapFileRequest.ProtoReflect.Descriptor instead.
+func (*CompareAndSwapFileRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *CompareAndSwapFileRequest) GetSlice() *SliceRef {
+	if x != nil {
+		return x.Slice
+	}
+	return nil
+}
+
+func (x *CompareAndSwapFileRequest) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *CompareAndSwapFileRequest) GetExpectedBlobId() string {
+	if x != nil {
+		return x.ExpectedBlobId
+	}
+	return ""
+}
+
+func (x *CompareAndSwapFileRequest) GetContent() []byte {
+	if x != nil {
+		return x.Content
+	}
+	return nil
+}
+
+func (x *CompareAndSwapFileRequest) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *CompareAndSwapFileRequest) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+type CompareAndSwapFileResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CommitId      string                 `protobuf:"bytes,1,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	BlobId        string                 `protobuf:"bytes,2,opt,name=blob_id,json=blobId,proto3" json:"blob_id,omitempty"`
+	ChangesetId   string                 `protobuf:"bytes,3,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	Path          string                 `protobuf:"bytes,4,opt,name=path,proto3" json:"path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompareAndSwapFileResponse) Reset() {
+	*x = CompareAndSwapFileResponse{}
+	mi := &file_proto_core_v1_repository_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompareAndSwapFileResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompareAndSwapFileResponse) ProtoMessage() {}
+
+func (x *CompareAndSwapFileResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_repository_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompareAndSwapFileResponse.ProtoReflect.Descriptor instead.
+func (*CompareAndSwapFileResponse) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_repository_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *CompareAndSwapFileResponse) GetCommitId() string {
+	if x != nil {
+		return x.CommitId
+	}
+	return ""
+}
+
+func (x *CompareAndSwapFileResponse) GetBlobId() string {
+	if x != nil {
+		return x.BlobId
+	}
+	return ""
+}
+
+func (x *CompareAndSwapFileResponse) GetChangesetId() string {
+	if x != nil {
+		return x.ChangesetId
+	}
+	return ""
+}
+
+func (x *CompareAndSwapFileResponse) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
 var File_proto_core_v1_repository_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_repository_proto_rawDesc = "" +
@@ -3745,7 +3902,19 @@ const file_proto_core_v1_repository_proto_rawDesc = "" +
 	"\findex_source\x18\x04 \x01(\tR\vindexSource\x12!\n" +
 	"\fshards_total\x18\x05 \x01(\x05R\vshardsTotal\x12#\n" +
 	"\rshards_routed\x18\x06 \x01(\x05R\fshardsRouted\x12.\n" +
-	"\x13delta_files_scanned\x18\a \x01(\x03R\x11deltaFilesScanned2\xb2\r\n" +
+	"\x13delta_files_scanned\x18\a \x01(\x03R\x11deltaFilesScanned\"\xd3\x01\n" +
+	"\x19CompareAndSwapFileRequest\x120\n" +
+	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x12\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\x12(\n" +
+	"\x10expected_blob_id\x18\x03 \x01(\tR\x0eexpectedBlobId\x12\x18\n" +
+	"\acontent\x18\x04 \x01(\fR\acontent\x12\x18\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\x12\x12\n" +
+	"\x04mode\x18\x06 \x01(\tR\x04mode\"\x89\x01\n" +
+	"\x1aCompareAndSwapFileResponse\x12\x1b\n" +
+	"\tcommit_id\x18\x01 \x01(\tR\bcommitId\x12\x17\n" +
+	"\ablob_id\x18\x02 \x01(\tR\x06blobId\x12!\n" +
+	"\fchangeset_id\x18\x03 \x01(\tR\vchangesetId\x12\x12\n" +
+	"\x04path\x18\x04 \x01(\tR\x04path2\xa3\x0e\n" +
 	"\x11RepositoryService\x12Z\n" +
 	"\vResolvePath\x12$.gitslice.core.v1.ResolvePathRequest\x1a%.gitslice.core.v1.ResolvePathResponse\x12`\n" +
 	"\rListDirectory\x12&.gitslice.core.v1.ListDirectoryRequest\x1a'.gitslice.core.v1.ListDirectoryResponse\x12T\n" +
@@ -3766,7 +3935,8 @@ const file_proto_core_v1_repository_proto_rawDesc = "" +
 	"\x19ImportGitRepositoryStream\x12,.gitslice.core.v1.ImportGitRepositoryRequest\x1a-.gitslice.core.v1.ImportGitRepositoryProgress0\x01\x12c\n" +
 	"\x0eBeginGitImport\x12'.gitslice.core.v1.BeginGitImportRequest\x1a(.gitslice.core.v1.BeginGitImportResponse\x12u\n" +
 	"\x14ImportGitCommitBatch\x12-.gitslice.core.v1.ImportGitCommitBatchRequest\x1a..gitslice.core.v1.ImportGitCommitBatchResponse\x12l\n" +
-	"\x11CompleteGitImport\x12*.gitslice.core.v1.CompleteGitImportRequest\x1a+.gitslice.core.v1.CompleteGitImportResponseB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
+	"\x11CompleteGitImport\x12*.gitslice.core.v1.CompleteGitImportRequest\x1a+.gitslice.core.v1.CompleteGitImportResponse\x12o\n" +
+	"\x12CompareAndSwapFile\x12+.gitslice.core.v1.CompareAndSwapFileRequest\x1a,.gitslice.core.v1.CompareAndSwapFileResponseB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
 
 var (
 	file_proto_core_v1_repository_proto_rawDescOnce sync.Once
@@ -3780,7 +3950,7 @@ func file_proto_core_v1_repository_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_repository_proto_rawDescData
 }
 
-var file_proto_core_v1_repository_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
+var file_proto_core_v1_repository_proto_msgTypes = make([]protoimpl.MessageInfo, 49)
 var file_proto_core_v1_repository_proto_goTypes = []any{
 	(*Ref)(nil),                          // 0: gitslice.core.v1.Ref
 	(*Commit)(nil),                       // 1: gitslice.core.v1.Commit
@@ -3829,94 +3999,99 @@ var file_proto_core_v1_repository_proto_goTypes = []any{
 	(*SearchCodeRequest)(nil),            // 44: gitslice.core.v1.SearchCodeRequest
 	(*SearchCodeMatch)(nil),              // 45: gitslice.core.v1.SearchCodeMatch
 	(*SearchCodeResponse)(nil),           // 46: gitslice.core.v1.SearchCodeResponse
-	(*SliceRef)(nil),                     // 47: gitslice.core.v1.SliceRef
-	(*TreeEntry)(nil),                    // 48: gitslice.core.v1.TreeEntry
-	(*Slice)(nil),                        // 49: gitslice.core.v1.Slice
-	(*FileEdit)(nil),                     // 50: gitslice.core.v1.FileEdit
+	(*CompareAndSwapFileRequest)(nil),    // 47: gitslice.core.v1.CompareAndSwapFileRequest
+	(*CompareAndSwapFileResponse)(nil),   // 48: gitslice.core.v1.CompareAndSwapFileResponse
+	(*SliceRef)(nil),                     // 49: gitslice.core.v1.SliceRef
+	(*TreeEntry)(nil),                    // 50: gitslice.core.v1.TreeEntry
+	(*Slice)(nil),                        // 51: gitslice.core.v1.Slice
+	(*FileEdit)(nil),                     // 52: gitslice.core.v1.FileEdit
 }
 var file_proto_core_v1_repository_proto_depIdxs = []int32{
 	2,  // 0: gitslice.core.v1.Commit.git_import:type_name -> gitslice.core.v1.GitImportInfo
-	47, // 1: gitslice.core.v1.ResolvePathRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	48, // 2: gitslice.core.v1.ResolvePathResponse.entry:type_name -> gitslice.core.v1.TreeEntry
-	47, // 3: gitslice.core.v1.ListDirectoryRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	48, // 4: gitslice.core.v1.ListDirectoryResponse.entries:type_name -> gitslice.core.v1.TreeEntry
-	47, // 5: gitslice.core.v1.ReadTreesRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	48, // 6: gitslice.core.v1.TreeSnapshot.entries:type_name -> gitslice.core.v1.TreeEntry
+	49, // 1: gitslice.core.v1.ResolvePathRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	50, // 2: gitslice.core.v1.ResolvePathResponse.entry:type_name -> gitslice.core.v1.TreeEntry
+	49, // 3: gitslice.core.v1.ListDirectoryRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	50, // 4: gitslice.core.v1.ListDirectoryResponse.entries:type_name -> gitslice.core.v1.TreeEntry
+	49, // 5: gitslice.core.v1.ReadTreesRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	50, // 6: gitslice.core.v1.TreeSnapshot.entries:type_name -> gitslice.core.v1.TreeEntry
 	8,  // 7: gitslice.core.v1.ReadTreesResponse.trees:type_name -> gitslice.core.v1.TreeSnapshot
-	47, // 8: gitslice.core.v1.ReadFileRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	47, // 9: gitslice.core.v1.RenderFileRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	47, // 10: gitslice.core.v1.CheckoutRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	49, // 8: gitslice.core.v1.ReadFileRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	49, // 9: gitslice.core.v1.RenderFileRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	49, // 10: gitslice.core.v1.CheckoutRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	16, // 11: gitslice.core.v1.CheckoutResponse.header:type_name -> gitslice.core.v1.CheckoutHeader
 	17, // 12: gitslice.core.v1.CheckoutResponse.entries:type_name -> gitslice.core.v1.CheckoutEntries
 	19, // 13: gitslice.core.v1.CheckoutResponse.contents:type_name -> gitslice.core.v1.CheckoutContents
 	18, // 14: gitslice.core.v1.CheckoutResponse.removed:type_name -> gitslice.core.v1.CheckoutRemoved
-	49, // 15: gitslice.core.v1.CheckoutHeader.slice:type_name -> gitslice.core.v1.Slice
-	48, // 16: gitslice.core.v1.CheckoutEntries.entries:type_name -> gitslice.core.v1.TreeEntry
+	51, // 15: gitslice.core.v1.CheckoutHeader.slice:type_name -> gitslice.core.v1.Slice
+	50, // 16: gitslice.core.v1.CheckoutEntries.entries:type_name -> gitslice.core.v1.TreeEntry
 	20, // 17: gitslice.core.v1.CheckoutContents.contents:type_name -> gitslice.core.v1.CheckoutContent
-	47, // 18: gitslice.core.v1.ReadFilesRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	49, // 18: gitslice.core.v1.ReadFilesRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	23, // 19: gitslice.core.v1.ReadFilesResponse.files:type_name -> gitslice.core.v1.ReadFilesEntry
-	47, // 20: gitslice.core.v1.ResolveCommitRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	49, // 20: gitslice.core.v1.ResolveCommitRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	1,  // 21: gitslice.core.v1.ResolveCommitResponse.commit:type_name -> gitslice.core.v1.Commit
-	47, // 22: gitslice.core.v1.ListCommitsRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	49, // 22: gitslice.core.v1.ListCommitsRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	1,  // 23: gitslice.core.v1.ListCommitsResponse.commits:type_name -> gitslice.core.v1.Commit
-	47, // 24: gitslice.core.v1.ImportGitRepositoryRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	49, // 24: gitslice.core.v1.ImportGitRepositoryRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
 	31, // 25: gitslice.core.v1.ImportGitRepositoryResponse.commits:type_name -> gitslice.core.v1.ImportedGitCommit
 	32, // 26: gitslice.core.v1.ImportGitRepositoryProgress.result:type_name -> gitslice.core.v1.ImportGitRepositoryResponse
-	47, // 27: gitslice.core.v1.BeginGitImportRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	49, // 27: gitslice.core.v1.BeginGitImportRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
 	31, // 28: gitslice.core.v1.BeginGitImportResponse.completed_commits:type_name -> gitslice.core.v1.ImportedGitCommit
-	48, // 29: gitslice.core.v1.BeginGitImportResponse.mounted_files:type_name -> gitslice.core.v1.TreeEntry
-	50, // 30: gitslice.core.v1.ImportGitCommitInput.edits:type_name -> gitslice.core.v1.FileEdit
-	47, // 31: gitslice.core.v1.ImportGitCommitBatchRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	50, // 29: gitslice.core.v1.BeginGitImportResponse.mounted_files:type_name -> gitslice.core.v1.TreeEntry
+	52, // 30: gitslice.core.v1.ImportGitCommitInput.edits:type_name -> gitslice.core.v1.FileEdit
+	49, // 31: gitslice.core.v1.ImportGitCommitBatchRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
 	36, // 32: gitslice.core.v1.ImportGitCommitBatchRequest.commits:type_name -> gitslice.core.v1.ImportGitCommitInput
 	31, // 33: gitslice.core.v1.ImportGitCommitBatchResponse.commits:type_name -> gitslice.core.v1.ImportedGitCommit
-	47, // 34: gitslice.core.v1.CompleteGitImportRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
-	47, // 35: gitslice.core.v1.BlameFileRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	49, // 34: gitslice.core.v1.CompleteGitImportRequest.authoring_slice:type_name -> gitslice.core.v1.SliceRef
+	49, // 35: gitslice.core.v1.BlameFileRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	42, // 36: gitslice.core.v1.BlameFileResponse.ranges:type_name -> gitslice.core.v1.BlameRange
 	1,  // 37: gitslice.core.v1.BlameFileResponse.commits:type_name -> gitslice.core.v1.Commit
-	47, // 38: gitslice.core.v1.SearchCodeRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	47, // 39: gitslice.core.v1.SearchCodeMatch.slice:type_name -> gitslice.core.v1.SliceRef
+	49, // 38: gitslice.core.v1.SearchCodeRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	49, // 39: gitslice.core.v1.SearchCodeMatch.slice:type_name -> gitslice.core.v1.SliceRef
 	45, // 40: gitslice.core.v1.SearchCodeResponse.matches:type_name -> gitslice.core.v1.SearchCodeMatch
-	3,  // 41: gitslice.core.v1.RepositoryService.ResolvePath:input_type -> gitslice.core.v1.ResolvePathRequest
-	5,  // 42: gitslice.core.v1.RepositoryService.ListDirectory:input_type -> gitslice.core.v1.ListDirectoryRequest
-	7,  // 43: gitslice.core.v1.RepositoryService.ReadTrees:input_type -> gitslice.core.v1.ReadTreesRequest
-	10, // 44: gitslice.core.v1.RepositoryService.ReadFile:input_type -> gitslice.core.v1.ReadFileRequest
-	11, // 45: gitslice.core.v1.RepositoryService.RenderFile:input_type -> gitslice.core.v1.RenderFileRequest
-	21, // 46: gitslice.core.v1.RepositoryService.ReadFiles:input_type -> gitslice.core.v1.ReadFilesRequest
-	14, // 47: gitslice.core.v1.RepositoryService.Checkout:input_type -> gitslice.core.v1.CheckoutRequest
-	24, // 48: gitslice.core.v1.RepositoryService.GetCommit:input_type -> gitslice.core.v1.GetCommitRequest
-	25, // 49: gitslice.core.v1.RepositoryService.ResolveCommit:input_type -> gitslice.core.v1.ResolveCommitRequest
-	27, // 50: gitslice.core.v1.RepositoryService.ListCommits:input_type -> gitslice.core.v1.ListCommitsRequest
-	41, // 51: gitslice.core.v1.RepositoryService.BlameFile:input_type -> gitslice.core.v1.BlameFileRequest
-	44, // 52: gitslice.core.v1.RepositoryService.SearchCode:input_type -> gitslice.core.v1.SearchCodeRequest
-	29, // 53: gitslice.core.v1.RepositoryService.GetRef:input_type -> gitslice.core.v1.GetRefRequest
-	30, // 54: gitslice.core.v1.RepositoryService.ImportGitRepository:input_type -> gitslice.core.v1.ImportGitRepositoryRequest
-	30, // 55: gitslice.core.v1.RepositoryService.ImportGitRepositoryStream:input_type -> gitslice.core.v1.ImportGitRepositoryRequest
-	34, // 56: gitslice.core.v1.RepositoryService.BeginGitImport:input_type -> gitslice.core.v1.BeginGitImportRequest
-	37, // 57: gitslice.core.v1.RepositoryService.ImportGitCommitBatch:input_type -> gitslice.core.v1.ImportGitCommitBatchRequest
-	39, // 58: gitslice.core.v1.RepositoryService.CompleteGitImport:input_type -> gitslice.core.v1.CompleteGitImportRequest
-	4,  // 59: gitslice.core.v1.RepositoryService.ResolvePath:output_type -> gitslice.core.v1.ResolvePathResponse
-	6,  // 60: gitslice.core.v1.RepositoryService.ListDirectory:output_type -> gitslice.core.v1.ListDirectoryResponse
-	9,  // 61: gitslice.core.v1.RepositoryService.ReadTrees:output_type -> gitslice.core.v1.ReadTreesResponse
-	13, // 62: gitslice.core.v1.RepositoryService.ReadFile:output_type -> gitslice.core.v1.ReadFileResponse
-	12, // 63: gitslice.core.v1.RepositoryService.RenderFile:output_type -> gitslice.core.v1.RenderFileResponse
-	22, // 64: gitslice.core.v1.RepositoryService.ReadFiles:output_type -> gitslice.core.v1.ReadFilesResponse
-	15, // 65: gitslice.core.v1.RepositoryService.Checkout:output_type -> gitslice.core.v1.CheckoutResponse
-	1,  // 66: gitslice.core.v1.RepositoryService.GetCommit:output_type -> gitslice.core.v1.Commit
-	26, // 67: gitslice.core.v1.RepositoryService.ResolveCommit:output_type -> gitslice.core.v1.ResolveCommitResponse
-	28, // 68: gitslice.core.v1.RepositoryService.ListCommits:output_type -> gitslice.core.v1.ListCommitsResponse
-	43, // 69: gitslice.core.v1.RepositoryService.BlameFile:output_type -> gitslice.core.v1.BlameFileResponse
-	46, // 70: gitslice.core.v1.RepositoryService.SearchCode:output_type -> gitslice.core.v1.SearchCodeResponse
-	0,  // 71: gitslice.core.v1.RepositoryService.GetRef:output_type -> gitslice.core.v1.Ref
-	32, // 72: gitslice.core.v1.RepositoryService.ImportGitRepository:output_type -> gitslice.core.v1.ImportGitRepositoryResponse
-	33, // 73: gitslice.core.v1.RepositoryService.ImportGitRepositoryStream:output_type -> gitslice.core.v1.ImportGitRepositoryProgress
-	35, // 74: gitslice.core.v1.RepositoryService.BeginGitImport:output_type -> gitslice.core.v1.BeginGitImportResponse
-	38, // 75: gitslice.core.v1.RepositoryService.ImportGitCommitBatch:output_type -> gitslice.core.v1.ImportGitCommitBatchResponse
-	40, // 76: gitslice.core.v1.RepositoryService.CompleteGitImport:output_type -> gitslice.core.v1.CompleteGitImportResponse
-	59, // [59:77] is the sub-list for method output_type
-	41, // [41:59] is the sub-list for method input_type
-	41, // [41:41] is the sub-list for extension type_name
-	41, // [41:41] is the sub-list for extension extendee
-	0,  // [0:41] is the sub-list for field type_name
+	49, // 41: gitslice.core.v1.CompareAndSwapFileRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	3,  // 42: gitslice.core.v1.RepositoryService.ResolvePath:input_type -> gitslice.core.v1.ResolvePathRequest
+	5,  // 43: gitslice.core.v1.RepositoryService.ListDirectory:input_type -> gitslice.core.v1.ListDirectoryRequest
+	7,  // 44: gitslice.core.v1.RepositoryService.ReadTrees:input_type -> gitslice.core.v1.ReadTreesRequest
+	10, // 45: gitslice.core.v1.RepositoryService.ReadFile:input_type -> gitslice.core.v1.ReadFileRequest
+	11, // 46: gitslice.core.v1.RepositoryService.RenderFile:input_type -> gitslice.core.v1.RenderFileRequest
+	21, // 47: gitslice.core.v1.RepositoryService.ReadFiles:input_type -> gitslice.core.v1.ReadFilesRequest
+	14, // 48: gitslice.core.v1.RepositoryService.Checkout:input_type -> gitslice.core.v1.CheckoutRequest
+	24, // 49: gitslice.core.v1.RepositoryService.GetCommit:input_type -> gitslice.core.v1.GetCommitRequest
+	25, // 50: gitslice.core.v1.RepositoryService.ResolveCommit:input_type -> gitslice.core.v1.ResolveCommitRequest
+	27, // 51: gitslice.core.v1.RepositoryService.ListCommits:input_type -> gitslice.core.v1.ListCommitsRequest
+	41, // 52: gitslice.core.v1.RepositoryService.BlameFile:input_type -> gitslice.core.v1.BlameFileRequest
+	44, // 53: gitslice.core.v1.RepositoryService.SearchCode:input_type -> gitslice.core.v1.SearchCodeRequest
+	29, // 54: gitslice.core.v1.RepositoryService.GetRef:input_type -> gitslice.core.v1.GetRefRequest
+	30, // 55: gitslice.core.v1.RepositoryService.ImportGitRepository:input_type -> gitslice.core.v1.ImportGitRepositoryRequest
+	30, // 56: gitslice.core.v1.RepositoryService.ImportGitRepositoryStream:input_type -> gitslice.core.v1.ImportGitRepositoryRequest
+	34, // 57: gitslice.core.v1.RepositoryService.BeginGitImport:input_type -> gitslice.core.v1.BeginGitImportRequest
+	37, // 58: gitslice.core.v1.RepositoryService.ImportGitCommitBatch:input_type -> gitslice.core.v1.ImportGitCommitBatchRequest
+	39, // 59: gitslice.core.v1.RepositoryService.CompleteGitImport:input_type -> gitslice.core.v1.CompleteGitImportRequest
+	47, // 60: gitslice.core.v1.RepositoryService.CompareAndSwapFile:input_type -> gitslice.core.v1.CompareAndSwapFileRequest
+	4,  // 61: gitslice.core.v1.RepositoryService.ResolvePath:output_type -> gitslice.core.v1.ResolvePathResponse
+	6,  // 62: gitslice.core.v1.RepositoryService.ListDirectory:output_type -> gitslice.core.v1.ListDirectoryResponse
+	9,  // 63: gitslice.core.v1.RepositoryService.ReadTrees:output_type -> gitslice.core.v1.ReadTreesResponse
+	13, // 64: gitslice.core.v1.RepositoryService.ReadFile:output_type -> gitslice.core.v1.ReadFileResponse
+	12, // 65: gitslice.core.v1.RepositoryService.RenderFile:output_type -> gitslice.core.v1.RenderFileResponse
+	22, // 66: gitslice.core.v1.RepositoryService.ReadFiles:output_type -> gitslice.core.v1.ReadFilesResponse
+	15, // 67: gitslice.core.v1.RepositoryService.Checkout:output_type -> gitslice.core.v1.CheckoutResponse
+	1,  // 68: gitslice.core.v1.RepositoryService.GetCommit:output_type -> gitslice.core.v1.Commit
+	26, // 69: gitslice.core.v1.RepositoryService.ResolveCommit:output_type -> gitslice.core.v1.ResolveCommitResponse
+	28, // 70: gitslice.core.v1.RepositoryService.ListCommits:output_type -> gitslice.core.v1.ListCommitsResponse
+	43, // 71: gitslice.core.v1.RepositoryService.BlameFile:output_type -> gitslice.core.v1.BlameFileResponse
+	46, // 72: gitslice.core.v1.RepositoryService.SearchCode:output_type -> gitslice.core.v1.SearchCodeResponse
+	0,  // 73: gitslice.core.v1.RepositoryService.GetRef:output_type -> gitslice.core.v1.Ref
+	32, // 74: gitslice.core.v1.RepositoryService.ImportGitRepository:output_type -> gitslice.core.v1.ImportGitRepositoryResponse
+	33, // 75: gitslice.core.v1.RepositoryService.ImportGitRepositoryStream:output_type -> gitslice.core.v1.ImportGitRepositoryProgress
+	35, // 76: gitslice.core.v1.RepositoryService.BeginGitImport:output_type -> gitslice.core.v1.BeginGitImportResponse
+	38, // 77: gitslice.core.v1.RepositoryService.ImportGitCommitBatch:output_type -> gitslice.core.v1.ImportGitCommitBatchResponse
+	40, // 78: gitslice.core.v1.RepositoryService.CompleteGitImport:output_type -> gitslice.core.v1.CompleteGitImportResponse
+	48, // 79: gitslice.core.v1.RepositoryService.CompareAndSwapFile:output_type -> gitslice.core.v1.CompareAndSwapFileResponse
+	61, // [61:80] is the sub-list for method output_type
+	42, // [42:61] is the sub-list for method input_type
+	42, // [42:42] is the sub-list for extension type_name
+	42, // [42:42] is the sub-list for extension extendee
+	0,  // [0:42] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_repository_proto_init() }
@@ -3941,7 +4116,7 @@ func file_proto_core_v1_repository_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_repository_proto_rawDesc), len(file_proto_core_v1_repository_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   47,
+			NumMessages:   49,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

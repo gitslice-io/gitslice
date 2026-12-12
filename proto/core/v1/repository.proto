@@ -55,6 +55,10 @@ service RepositoryService {
   // CompleteGitImport finalizes a client-driven Git import session and drains
   // derived indexes so imported history is queryable immediately.
   rpc CompleteGitImport(CompleteGitImportRequest) returns (CompleteGitImportResponse);
+  // CompareAndSwapFile atomically commits a single-file update when the file's
+  // current blob_id at the slice's target ref matches expected_blob_id (or
+  // when expected_blob_id is empty and the file does not yet exist).
+  rpc CompareAndSwapFile(CompareAndSwapFileRequest) returns (CompareAndSwapFileResponse);
 }
 
 message Ref {
@@ -498,4 +502,25 @@ message SearchCodeResponse {
   int32 shards_total = 5;
   int32 shards_routed = 6;
   int64 delta_files_scanned = 7;
+}
+
+message CompareAndSwapFileRequest {
+  SliceRef slice = 1;
+  // Canonical global path (e.g. "/acme/state/ledger.json").
+  string path = 2;
+  // Expected current blob_id at target ref head; empty string means create-only.
+  string expected_blob_id = 3;
+  // New file content.
+  bytes content = 4;
+  // Optional commit message / changeset title.
+  string message = 5;
+  // Optional file mode ("100644" default or "100755").
+  string mode = 6;
+}
+
+message CompareAndSwapFileResponse {
+  string commit_id = 1;
+  string blob_id = 2;
+  string changeset_id = 3;
+  string path = 4;
 }

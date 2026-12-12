@@ -56,6 +56,7 @@ type Stores struct {
 	Repository  storage.RepositoryStore
 	Checks      storage.CheckStore
 	Issues      storage.IssueStore
+	AgentPause  storage.AgentPauseStore
 }
 
 // Options configure an Engine.
@@ -798,7 +799,21 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 	case ActionAgent:
 		if m.Automation.Action.Agent != nil {
 			runsOn = m.Automation.Action.Agent.RunsOnKey()
-			if !m.Automation.Action.Agent.AllowUntrustedEvent &&
+			if e.stores.AgentPause != nil {
+				sliceID := ""
+				if info.slice != nil {
+					sliceID = info.slice.GetId()
+				}
+				if pst, perr := e.stores.AgentPause.EffectiveAgentPauseState(ctx, info.account, sliceID); perr == nil && pst.AutomationsPaused {
+					runStatus = storage.AutomationRunCanceled
+					runErr = "autonomous agents are paused"
+					if pst.Reason != "" {
+						runErr += ": " + pst.Reason
+					}
+				}
+			}
+			if runStatus == storage.AutomationRunQueued &&
+				!m.Automation.Action.Agent.AllowUntrustedEvent &&
 				kind != EventManual && kind != EventSchedule && kind != EventInboundWebhook &&
 				!strings.HasPrefix(actor, ActorPrefix) && !strings.HasPrefix(actor, legacyActorPrefix) &&
 				info.actorRole != "owner" && info.actorRole != "admin" && info.actorRole != "writer" {

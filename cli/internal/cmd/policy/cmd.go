@@ -150,6 +150,11 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&ref, "ref", "", "read policy definitions at this ref (default refs/global/main)")
 	clibase.WithSchemaOutput[Output](cmd)
+	cmd.AddCommand(
+		newPauseAgentsCommand(app, opts),
+		newResumeAgentsCommand(app, opts),
+		newAgentStatusCommand(app, opts),
+	)
 	return cmd
 }
 

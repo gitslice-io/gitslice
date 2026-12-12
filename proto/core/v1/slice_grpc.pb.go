@@ -46,6 +46,8 @@ const (
 	SliceService_SetSliceMember_FullMethodName              = "/gitslice.core.v1.SliceService/SetSliceMember"
 	SliceService_RemoveSliceMember_FullMethodName           = "/gitslice.core.v1.SliceService/RemoveSliceMember"
 	SliceService_ListSharedSlices_FullMethodName            = "/gitslice.core.v1.SliceService/ListSharedSlices"
+	SliceService_GetAgentPauseState_FullMethodName          = "/gitslice.core.v1.SliceService/GetAgentPauseState"
+	SliceService_SetAgentPauseState_FullMethodName          = "/gitslice.core.v1.SliceService/SetAgentPauseState"
 )
 
 // SliceServiceClient is the client API for SliceService service.
@@ -124,6 +126,12 @@ type SliceServiceClient interface {
 	// ListSharedSlices lists the slices shared with the caller, in other
 	// accounts or their own.
 	ListSharedSlices(ctx context.Context, in *ListSharedSlicesRequest, opts ...grpc.CallOption) (*ListSharedSlicesResponse, error)
+	// GetAgentPauseState returns the emergency autonomous-agent kill-switch
+	// state for an account or slice.
+	GetAgentPauseState(ctx context.Context, in *GetAgentPauseStateRequest, opts ...grpc.CallOption) (*AgentPauseState, error)
+	// SetAgentPauseState pauses or resumes autonomous agent automation dispatch
+	// and/or agent-authored submits for an account or slice (admin-only).
+	SetAgentPauseState(ctx context.Context, in *SetAgentPauseStateRequest, opts ...grpc.CallOption) (*AgentPauseState, error)
 }
 
 type sliceServiceClient struct {
@@ -377,6 +385,24 @@ func (c *sliceServiceClient) ListSharedSlices(ctx context.Context, in *ListShare
 	return out, nil
 }
 
+func (c *sliceServiceClient) GetAgentPauseState(ctx context.Context, in *GetAgentPauseStateRequest, opts ...grpc.CallOption) (*AgentPauseState, error) {
+	out := new(AgentPauseState)
+	err := c.cc.Invoke(ctx, SliceService_GetAgentPauseState_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sliceServiceClient) SetAgentPauseState(ctx context.Context, in *SetAgentPauseStateRequest, opts ...grpc.CallOption) (*AgentPauseState, error) {
+	out := new(AgentPauseState)
+	err := c.cc.Invoke(ctx, SliceService_SetAgentPauseState_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SliceServiceServer is the server API for SliceService service.
 // All implementations should embed UnimplementedSliceServiceServer
 // for forward compatibility
@@ -453,6 +479,12 @@ type SliceServiceServer interface {
 	// ListSharedSlices lists the slices shared with the caller, in other
 	// accounts or their own.
 	ListSharedSlices(context.Context, *ListSharedSlicesRequest) (*ListSharedSlicesResponse, error)
+	// GetAgentPauseState returns the emergency autonomous-agent kill-switch
+	// state for an account or slice.
+	GetAgentPauseState(context.Context, *GetAgentPauseStateRequest) (*AgentPauseState, error)
+	// SetAgentPauseState pauses or resumes autonomous agent automation dispatch
+	// and/or agent-authored submits for an account or slice (admin-only).
+	SetAgentPauseState(context.Context, *SetAgentPauseStateRequest) (*AgentPauseState, error)
 }
 
 // UnimplementedSliceServiceServer should be embedded to have forward compatible implementations.
@@ -539,6 +571,12 @@ func (UnimplementedSliceServiceServer) RemoveSliceMember(context.Context, *Remov
 }
 func (UnimplementedSliceServiceServer) ListSharedSlices(context.Context, *ListSharedSlicesRequest) (*ListSharedSlicesResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListSharedSlices not implemented")
+}
+func (UnimplementedSliceServiceServer) GetAgentPauseState(context.Context, *GetAgentPauseStateRequest) (*AgentPauseState, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetAgentPauseState not implemented")
+}
+func (UnimplementedSliceServiceServer) SetAgentPauseState(context.Context, *SetAgentPauseStateRequest) (*AgentPauseState, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetAgentPauseState not implemented")
 }
 
 // UnsafeSliceServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -1038,6 +1076,42 @@ func _SliceService_ListSharedSlices_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SliceService_GetAgentPauseState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAgentPauseStateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SliceServiceServer).GetAgentPauseState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SliceService_GetAgentPauseState_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SliceServiceServer).GetAgentPauseState(ctx, req.(*GetAgentPauseStateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SliceService_SetAgentPauseState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetAgentPauseStateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SliceServiceServer).SetAgentPauseState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SliceService_SetAgentPauseState_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SliceServiceServer).SetAgentPauseState(ctx, req.(*SetAgentPauseStateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // SliceService_ServiceDesc is the grpc.ServiceDesc for SliceService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1152,6 +1226,14 @@ var SliceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListSharedSlices",
 			Handler:    _SliceService_ListSharedSlices_Handler,
+		},
+		{
+			MethodName: "GetAgentPauseState",
+			Handler:    _SliceService_GetAgentPauseState_Handler,
+		},
+		{
+			MethodName: "SetAgentPauseState",
+			Handler:    _SliceService_SetAgentPauseState_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -25,6 +25,9 @@ const (
 	IssueService_UpdateIssue_FullMethodName        = "/gitslice.core.v1.IssueService/UpdateIssue"
 	IssueService_CreateIssueComment_FullMethodName = "/gitslice.core.v1.IssueService/CreateIssueComment"
 	IssueService_ListIssueComments_FullMethodName  = "/gitslice.core.v1.IssueService/ListIssueComments"
+	IssueService_ClaimIssue_FullMethodName         = "/gitslice.core.v1.IssueService/ClaimIssue"
+	IssueService_RenewIssueClaim_FullMethodName    = "/gitslice.core.v1.IssueService/RenewIssueClaim"
+	IssueService_ReleaseIssueClaim_FullMethodName  = "/gitslice.core.v1.IssueService/ReleaseIssueClaim"
 )
 
 // IssueServiceClient is the client API for IssueService service.
@@ -37,6 +40,15 @@ type IssueServiceClient interface {
 	UpdateIssue(ctx context.Context, in *UpdateIssueRequest, opts ...grpc.CallOption) (*Issue, error)
 	CreateIssueComment(ctx context.Context, in *CreateIssueCommentRequest, opts ...grpc.CallOption) (*IssueComment, error)
 	ListIssueComments(ctx context.Context, in *ListIssueCommentsRequest, opts ...grpc.CallOption) (*ListIssueCommentsResponse, error)
+	// ClaimIssue atomically acquires a time-bounded work lease on an issue so
+	// concurrent agents never duplicate work. Returns FailedPrecondition if
+	// another subject holds an active, unexpired lease.
+	ClaimIssue(ctx context.Context, in *ClaimIssueRequest, opts ...grpc.CallOption) (*Issue, error)
+	// RenewIssueClaim extends an active lease held by the caller.
+	RenewIssueClaim(ctx context.Context, in *RenewIssueClaimRequest, opts ...grpc.CallOption) (*Issue, error)
+	// ReleaseIssueClaim clears an active lease held by the caller (or any lease
+	// when force is true and the caller is a slice maintainer/admin).
+	ReleaseIssueClaim(ctx context.Context, in *ReleaseIssueClaimRequest, opts ...grpc.CallOption) (*Issue, error)
 }
 
 type issueServiceClient struct {
@@ -101,6 +113,33 @@ func (c *issueServiceClient) ListIssueComments(ctx context.Context, in *ListIssu
 	return out, nil
 }
 
+func (c *issueServiceClient) ClaimIssue(ctx context.Context, in *ClaimIssueRequest, opts ...grpc.CallOption) (*Issue, error) {
+	out := new(Issue)
+	err := c.cc.Invoke(ctx, IssueService_ClaimIssue_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *issueServiceClient) RenewIssueClaim(ctx context.Context, in *RenewIssueClaimRequest, opts ...grpc.CallOption) (*Issue, error) {
+	out := new(Issue)
+	err := c.cc.Invoke(ctx, IssueService_RenewIssueClaim_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *issueServiceClient) ReleaseIssueClaim(ctx context.Context, in *ReleaseIssueClaimRequest, opts ...grpc.CallOption) (*Issue, error) {
+	out := new(Issue)
+	err := c.cc.Invoke(ctx, IssueService_ReleaseIssueClaim_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // IssueServiceServer is the server API for IssueService service.
 // All implementations should embed UnimplementedIssueServiceServer
 // for forward compatibility
@@ -111,6 +150,15 @@ type IssueServiceServer interface {
 	UpdateIssue(context.Context, *UpdateIssueRequest) (*Issue, error)
 	CreateIssueComment(context.Context, *CreateIssueCommentRequest) (*IssueComment, error)
 	ListIssueComments(context.Context, *ListIssueCommentsRequest) (*ListIssueCommentsResponse, error)
+	// ClaimIssue atomically acquires a time-bounded work lease on an issue so
+	// concurrent agents never duplicate work. Returns FailedPrecondition if
+	// another subject holds an active, unexpired lease.
+	ClaimIssue(context.Context, *ClaimIssueRequest) (*Issue, error)
+	// RenewIssueClaim extends an active lease held by the caller.
+	RenewIssueClaim(context.Context, *RenewIssueClaimRequest) (*Issue, error)
+	// ReleaseIssueClaim clears an active lease held by the caller (or any lease
+	// when force is true and the caller is a slice maintainer/admin).
+	ReleaseIssueClaim(context.Context, *ReleaseIssueClaimRequest) (*Issue, error)
 }
 
 // UnimplementedIssueServiceServer should be embedded to have forward compatible implementations.
@@ -134,6 +182,15 @@ func (UnimplementedIssueServiceServer) CreateIssueComment(context.Context, *Crea
 }
 func (UnimplementedIssueServiceServer) ListIssueComments(context.Context, *ListIssueCommentsRequest) (*ListIssueCommentsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListIssueComments not implemented")
+}
+func (UnimplementedIssueServiceServer) ClaimIssue(context.Context, *ClaimIssueRequest) (*Issue, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ClaimIssue not implemented")
+}
+func (UnimplementedIssueServiceServer) RenewIssueClaim(context.Context, *RenewIssueClaimRequest) (*Issue, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RenewIssueClaim not implemented")
+}
+func (UnimplementedIssueServiceServer) ReleaseIssueClaim(context.Context, *ReleaseIssueClaimRequest) (*Issue, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReleaseIssueClaim not implemented")
 }
 
 // UnsafeIssueServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -255,6 +312,60 @@ func _IssueService_ListIssueComments_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _IssueService_ClaimIssue_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ClaimIssueRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(IssueServiceServer).ClaimIssue(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: IssueService_ClaimIssue_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(IssueServiceServer).ClaimIssue(ctx, req.(*ClaimIssueRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _IssueService_RenewIssueClaim_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RenewIssueClaimRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(IssueServiceServer).RenewIssueClaim(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: IssueService_RenewIssueClaim_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(IssueServiceServer).RenewIssueClaim(ctx, req.(*RenewIssueClaimRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _IssueService_ReleaseIssueClaim_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReleaseIssueClaimRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(IssueServiceServer).ReleaseIssueClaim(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: IssueService_ReleaseIssueClaim_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(IssueServiceServer).ReleaseIssueClaim(ctx, req.(*ReleaseIssueClaimRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // IssueService_ServiceDesc is the grpc.ServiceDesc for IssueService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -285,6 +396,18 @@ var IssueService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListIssueComments",
 			Handler:    _IssueService_ListIssueComments_Handler,
+		},
+		{
+			MethodName: "ClaimIssue",
+			Handler:    _IssueService_ClaimIssue_Handler,
+		},
+		{
+			MethodName: "RenewIssueClaim",
+			Handler:    _IssueService_RenewIssueClaim_Handler,
+		},
+		{
+			MethodName: "ReleaseIssueClaim",
+			Handler:    _IssueService_ReleaseIssueClaim_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

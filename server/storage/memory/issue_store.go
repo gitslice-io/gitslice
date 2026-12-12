@@ -68,6 +68,11 @@ func (s *IssueStore) CreateIssue(ctx context.Context, in storage.CreateIssueInpu
 
 func (s *IssueStore) cloneIssueLocked(iss *corev1.Issue) *corev1.Issue {
 	out := proto.Clone(iss).(*corev1.Issue)
+	if !memClaimActive(out, time.Now().UTC()) {
+		out.ClaimedBySubjectId = ""
+		out.ClaimRunId = ""
+		out.ClaimExpiresAt = ""
+	}
 	out.CommentCount = int32(len(s.b.issueComments[iss.Id]))
 	out.LinkedChangesets = nil
 	for _, link := range s.b.issueLinks {
@@ -317,4 +322,100 @@ func (s *IssueStore) CloseFixedIssuesForChangeset(_ context.Context, changesetID
 		closed = append(closed, s.cloneIssueLocked(rec.issue))
 	}
 	return closed, nil
+}
+
+func memClaimActive(iss *corev1.Issue, now time.Time) bool {
+	if iss == nil || strings.TrimSpace(iss.ClaimedBySubjectId) == "" || strings.TrimSpace(iss.ClaimExpiresAt) == "" {
+		return false
+	}
+	exp, err := time.Parse(time.RFC3339Nano, iss.ClaimExpiresAt)
+	if err != nil {
+		return false
+	}
+	return exp.After(now)
+}
+
+func (s *IssueStore) ClaimIssue(_ context.Context, in storage.ClaimIssueInput) (*corev1.Issue, error) {
+	id := strings.TrimSpace(in.ID)
+	actor := strings.TrimSpace(in.ActorSubjectID)
+	runID := strings.TrimSpace(in.RunID)
+	if id == "" || actor == "" {
+		return nil, storage.ErrInvalid
+	}
+	lease := in.LeaseDuration
+	if lease <= 0 {
+		lease = 30 * time.Minute
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	rec := s.b.issues[id]
+	if rec == nil {
+		return nil, storage.ErrNotFound
+	}
+	iss := rec.issue
+	if iss.Status != "open" {
+		return nil, fmt.Errorf("%w: issue #%d is %s and cannot be claimed", storage.ErrConflict, iss.Number, iss.Status)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if memClaimActive(iss, now) {
+		if iss.ClaimedBySubjectId != actor || iss.ClaimRunId != runID {
+			return nil, fmt.Errorf("%w: issue #%d is already claimed until %s", storage.ErrConflict, iss.Number, iss.ClaimExpiresAt)
+		}
+	}
+	iss.ClaimedBySubjectId = actor
+	iss.ClaimRunId = runID
+	iss.ClaimExpiresAt = now.Add(lease).Format(time.RFC3339Nano)
+	iss.UpdatedAt = now.Format(time.RFC3339Nano)
+	return s.cloneIssueLocked(iss), nil
+}
+
+func (s *IssueStore) RenewIssueClaim(_ context.Context, in storage.RenewIssueClaimInput) (*corev1.Issue, error) {
+	id := strings.TrimSpace(in.ID)
+	actor := strings.TrimSpace(in.ActorSubjectID)
+	runID := strings.TrimSpace(in.RunID)
+	if id == "" || actor == "" {
+		return nil, storage.ErrInvalid
+	}
+	lease := in.LeaseDuration
+	if lease <= 0 {
+		lease = 30 * time.Minute
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	rec := s.b.issues[id]
+	if rec == nil {
+		return nil, storage.ErrNotFound
+	}
+	iss := rec.issue
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if !memClaimActive(iss, now) || iss.ClaimedBySubjectId != actor || (runID != "" && iss.ClaimRunId != runID) {
+		return nil, fmt.Errorf("%w: caller does not hold an active claim on this issue", storage.ErrConflict)
+	}
+	iss.ClaimExpiresAt = now.Add(lease).Format(time.RFC3339Nano)
+	iss.UpdatedAt = now.Format(time.RFC3339Nano)
+	return s.cloneIssueLocked(iss), nil
+}
+
+func (s *IssueStore) ReleaseIssueClaim(_ context.Context, in storage.ReleaseIssueClaimInput) (*corev1.Issue, error) {
+	id := strings.TrimSpace(in.ID)
+	actor := strings.TrimSpace(in.ActorSubjectID)
+	if id == "" || actor == "" {
+		return nil, storage.ErrInvalid
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	rec := s.b.issues[id]
+	if rec == nil {
+		return nil, storage.ErrNotFound
+	}
+	iss := rec.issue
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if !in.Force && memClaimActive(iss, now) && iss.ClaimedBySubjectId != actor {
+		return nil, fmt.Errorf("%w: issue claim is held by another subject", storage.ErrConflict)
+	}
+	iss.ClaimedBySubjectId = ""
+	iss.ClaimRunId = ""
+	iss.ClaimExpiresAt = ""
+	iss.UpdatedAt = now.Format(time.RFC3339Nano)
+	return s.cloneIssueLocked(iss), nil
 }

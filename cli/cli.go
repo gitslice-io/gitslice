@@ -32,6 +32,7 @@ import (
 	hookscmd "gitslice.io/gitslice/cli/internal/cmd/hooks"
 	"gitslice.io/gitslice/cli/internal/cmd/importcmd"
 	"gitslice.io/gitslice/cli/internal/cmd/intent"
+	"gitslice.io/gitslice/cli/internal/cmd/issue"
 	"gitslice.io/gitslice/cli/internal/cmd/mcp"
 	mountcmd "gitslice.io/gitslice/cli/internal/cmd/mount"
 	"gitslice.io/gitslice/cli/internal/cmd/policy"
@@ -238,6 +239,7 @@ func (r Runner) rootCommand() *cobra.Command {
 		changeset.NewCSCommand(app, opts, r.changesetDeps()),
 		intent.NewCommand(app, opts, intent.Deps{}),
 		tag.NewCommand(app, opts),
+		issue.NewCommand(app, opts),
 	)
 	authDeps := r.authDeps()
 	doctorDeps := r.doctorDeps()

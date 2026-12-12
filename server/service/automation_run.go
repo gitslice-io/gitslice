@@ -43,6 +43,8 @@ type AutomationRunService struct {
 	Changesets       storage.ChangesetStore
 	Blobs            storage.BlobStore
 	Slices           storage.SliceStore
+	Issues           storage.IssueStore
+	AgentPause       storage.AgentPauseStore
 	Repository       storage.RepositoryStore
 	Checks           storage.CheckStore
 	Automations      storage.AutomationStore
@@ -367,7 +369,7 @@ func (s *AutomationRunService) FinishRun(ctx context.Context, req *corev1.Finish
 			}
 			s.Engine.CloseChecks(call.ctx, *updated, "errored", truncate(reason, 500))
 		}
-		RevokeAutomationRunEphemeralKey(ctx, s.Auth, *updated)
+		CleanupAutomationAgentRun(ctx, s.Auth, s.Issues, *updated)
 		s.Engine.OnRunFinished(ctx, *updated)
 	}
 	return automationRunProto(*updated), nil

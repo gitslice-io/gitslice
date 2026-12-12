@@ -110,6 +110,12 @@ const (
 	// SliceServiceListSharedSlicesProcedure is the fully-qualified name of the SliceService's
 	// ListSharedSlices RPC.
 	SliceServiceListSharedSlicesProcedure = "/gitslice.core.v1.SliceService/ListSharedSlices"
+	// SliceServiceGetAgentPauseStateProcedure is the fully-qualified name of the SliceService's
+	// GetAgentPauseState RPC.
+	SliceServiceGetAgentPauseStateProcedure = "/gitslice.core.v1.SliceService/GetAgentPauseState"
+	// SliceServiceSetAgentPauseStateProcedure is the fully-qualified name of the SliceService's
+	// SetAgentPauseState RPC.
+	SliceServiceSetAgentPauseStateProcedure = "/gitslice.core.v1.SliceService/SetAgentPauseState"
 )
 
 // SliceServiceClient is a client for the gitslice.core.v1.SliceService service.
@@ -186,6 +192,12 @@ type SliceServiceClient interface {
 	// ListSharedSlices lists the slices shared with the caller, in other
 	// accounts or their own.
 	ListSharedSlices(context.Context, *connect.Request[v1.ListSharedSlicesRequest]) (*connect.Response[v1.ListSharedSlicesResponse], error)
+	// GetAgentPauseState returns the emergency autonomous-agent kill-switch
+	// state for an account or slice.
+	GetAgentPauseState(context.Context, *connect.Request[v1.GetAgentPauseStateRequest]) (*connect.Response[v1.AgentPauseState], error)
+	// SetAgentPauseState pauses or resumes autonomous agent automation dispatch
+	// and/or agent-authored submits for an account or slice (admin-only).
+	SetAgentPauseState(context.Context, *connect.Request[v1.SetAgentPauseStateRequest]) (*connect.Response[v1.AgentPauseState], error)
 }
 
 // NewSliceServiceClient constructs a client for the gitslice.core.v1.SliceService service. By
@@ -361,6 +373,18 @@ func NewSliceServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(sliceServiceMethods.ByName("ListSharedSlices")),
 			connect.WithClientOptions(opts...),
 		),
+		getAgentPauseState: connect.NewClient[v1.GetAgentPauseStateRequest, v1.AgentPauseState](
+			httpClient,
+			baseURL+SliceServiceGetAgentPauseStateProcedure,
+			connect.WithSchema(sliceServiceMethods.ByName("GetAgentPauseState")),
+			connect.WithClientOptions(opts...),
+		),
+		setAgentPauseState: connect.NewClient[v1.SetAgentPauseStateRequest, v1.AgentPauseState](
+			httpClient,
+			baseURL+SliceServiceSetAgentPauseStateProcedure,
+			connect.WithSchema(sliceServiceMethods.ByName("SetAgentPauseState")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -393,6 +417,8 @@ type sliceServiceClient struct {
 	setSliceMember              *connect.Client[v1.SetSliceMemberRequest, v1.SliceMember]
 	removeSliceMember           *connect.Client[v1.RemoveSliceMemberRequest, v1.Empty]
 	listSharedSlices            *connect.Client[v1.ListSharedSlicesRequest, v1.ListSharedSlicesResponse]
+	getAgentPauseState          *connect.Client[v1.GetAgentPauseStateRequest, v1.AgentPauseState]
+	setAgentPauseState          *connect.Client[v1.SetAgentPauseStateRequest, v1.AgentPauseState]
 }
 
 // CreateSlice calls gitslice.core.v1.SliceService.CreateSlice.
@@ -530,6 +556,16 @@ func (c *sliceServiceClient) ListSharedSlices(ctx context.Context, req *connect.
 	return c.listSharedSlices.CallUnary(ctx, req)
 }
 
+// GetAgentPauseState calls gitslice.core.v1.SliceService.GetAgentPauseState.
+func (c *sliceServiceClient) GetAgentPauseState(ctx context.Context, req *connect.Request[v1.GetAgentPauseStateRequest]) (*connect.Response[v1.AgentPauseState], error) {
+	return c.getAgentPauseState.CallUnary(ctx, req)
+}
+
+// SetAgentPauseState calls gitslice.core.v1.SliceService.SetAgentPauseState.
+func (c *sliceServiceClient) SetAgentPauseState(ctx context.Context, req *connect.Request[v1.SetAgentPauseStateRequest]) (*connect.Response[v1.AgentPauseState], error) {
+	return c.setAgentPauseState.CallUnary(ctx, req)
+}
+
 // SliceServiceHandler is an implementation of the gitslice.core.v1.SliceService service.
 type SliceServiceHandler interface {
 	CreateSlice(context.Context, *connect.Request[v1.CreateSliceRequest]) (*connect.Response[v1.Slice], error)
@@ -604,6 +640,12 @@ type SliceServiceHandler interface {
 	// ListSharedSlices lists the slices shared with the caller, in other
 	// accounts or their own.
 	ListSharedSlices(context.Context, *connect.Request[v1.ListSharedSlicesRequest]) (*connect.Response[v1.ListSharedSlicesResponse], error)
+	// GetAgentPauseState returns the emergency autonomous-agent kill-switch
+	// state for an account or slice.
+	GetAgentPauseState(context.Context, *connect.Request[v1.GetAgentPauseStateRequest]) (*connect.Response[v1.AgentPauseState], error)
+	// SetAgentPauseState pauses or resumes autonomous agent automation dispatch
+	// and/or agent-authored submits for an account or slice (admin-only).
+	SetAgentPauseState(context.Context, *connect.Request[v1.SetAgentPauseStateRequest]) (*connect.Response[v1.AgentPauseState], error)
 }
 
 // NewSliceServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -775,6 +817,18 @@ func NewSliceServiceHandler(svc SliceServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(sliceServiceMethods.ByName("ListSharedSlices")),
 		connect.WithHandlerOptions(opts...),
 	)
+	sliceServiceGetAgentPauseStateHandler := connect.NewUnaryHandler(
+		SliceServiceGetAgentPauseStateProcedure,
+		svc.GetAgentPauseState,
+		connect.WithSchema(sliceServiceMethods.ByName("GetAgentPauseState")),
+		connect.WithHandlerOptions(opts...),
+	)
+	sliceServiceSetAgentPauseStateHandler := connect.NewUnaryHandler(
+		SliceServiceSetAgentPauseStateProcedure,
+		svc.SetAgentPauseState,
+		connect.WithSchema(sliceServiceMethods.ByName("SetAgentPauseState")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/gitslice.core.v1.SliceService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case SliceServiceCreateSliceProcedure:
@@ -831,6 +885,10 @@ func NewSliceServiceHandler(svc SliceServiceHandler, opts ...connect.HandlerOpti
 			sliceServiceRemoveSliceMemberHandler.ServeHTTP(w, r)
 		case SliceServiceListSharedSlicesProcedure:
 			sliceServiceListSharedSlicesHandler.ServeHTTP(w, r)
+		case SliceServiceGetAgentPauseStateProcedure:
+			sliceServiceGetAgentPauseStateHandler.ServeHTTP(w, r)
+		case SliceServiceSetAgentPauseStateProcedure:
+			sliceServiceSetAgentPauseStateHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -946,4 +1004,12 @@ func (UnimplementedSliceServiceHandler) RemoveSliceMember(context.Context, *conn
 
 func (UnimplementedSliceServiceHandler) ListSharedSlices(context.Context, *connect.Request[v1.ListSharedSlicesRequest]) (*connect.Response[v1.ListSharedSlicesResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.SliceService.ListSharedSlices is not implemented"))
+}
+
+func (UnimplementedSliceServiceHandler) GetAgentPauseState(context.Context, *connect.Request[v1.GetAgentPauseStateRequest]) (*connect.Response[v1.AgentPauseState], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.SliceService.GetAgentPauseState is not implemented"))
+}
+
+func (UnimplementedSliceServiceHandler) SetAgentPauseState(context.Context, *connect.Request[v1.SetAgentPauseStateRequest]) (*connect.Response[v1.AgentPauseState], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.SliceService.SetAgentPauseState is not implemented"))
 }
