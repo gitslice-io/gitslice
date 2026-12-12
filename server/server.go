@@ -299,6 +299,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Checks:        events.WrapChecks(db.Checks(), dispatcher),
 		Issues:        events.WrapIssues(db.Issues(), dispatcher),
 		Decisions:     db.Decisions(),
+		Caches:        db.Caches(),
 		Releases:      db.Releases(),
 		CodeIntel:     db.CodeIntel(),
 		Notifications: db.Notifications(),

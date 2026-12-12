@@ -1,0 +1,66 @@
+syntax = "proto3";
+
+package gitslice.config.v1;
+
+import "proto/config/v1/doc_options.proto";
+
+option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
+
+// CacheFile is the canonical schema for .gitslice/cache.yaml.
+// Configures declarative warm build-cache directory mounts hydrated via CoW or lazy mounts.
+message CacheFile {
+  option (file_doc) = {
+    filename: "cache.yaml"
+    slug: "cache"
+    title: ".gitslice/cache.yaml"
+    guide_section: "concepts"
+    guide_label: "Concepts guide"
+    resolution: "Nearest .gitslice/cache.yaml above a workspace folder configures warm build-cache mounts for that folder."
+  };
+
+  // Schema version; must be 1.
+  int32 version = 1 [(field_doc) = {
+    required: true
+    allowed_values: ["1"]
+  }];
+
+  // Owning folder path populated by the parser.
+  string dir = 2 [(field_doc) = {internal: true}];
+
+  // Warm build-cache directory mounts configured for this folder.
+  repeated CacheMount mounts = 3 [(field_doc) = {required: true}];
+}
+
+// CacheMount declares one warm build-cache directory and its snapshot retention policy.
+message CacheMount {
+  // Unique mount identifier (for example, "cargo-target" or "node-modules").
+  string name = 1 [(field_doc) = {required: true}];
+
+  // Relative workspace path where the cache tree is mounted (for example, "target" or "node_modules"). Must not be absolute or traverse outside the workspace.
+  string mount_path = 2 [(field_doc) = {required: true}];
+
+  // Primary cache key template supporting {{os}}, {{arch}}, and {{hash('path')}}.
+  string key = 3 [(field_doc) = {required: true}];
+
+  // Ordered fallback key prefixes tried when an exact match for key is missing (newest matching snapshot wins).
+  repeated string fallback_keys = 4;
+
+  // Snapshot retention TTL (for example, "7d", "14d", or "24h").
+  int64 retention_seconds = 5 [(field_doc) = {
+    yaml_name: "retention"
+    yaml_type: "duration"
+    default_value: "7d"
+  }];
+
+  // Maximum number of live snapshots retained per mount and scope before oldest snapshots are evicted.
+  int32 max_snapshots = 6 [(field_doc) = {default_value: "20"}];
+
+  // Events that commit updated build-cache snapshots: "pass" (after green CI checks) and/or "manual" (explicit gs cache push).
+  repeated string write_on = 7 [(field_doc) = {
+    default_value: "[pass, manual]"
+    allowed_values: [
+      "pass",
+      "manual"
+    ]
+  }];
+}

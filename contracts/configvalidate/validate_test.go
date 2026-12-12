@@ -14,7 +14,7 @@ import (
 )
 
 func TestKindHelpers(t *testing.T) {
-	wantNames := []string{"agent.yaml", "automations.yaml", "hooks.yaml", "owners.yaml", "merge.yaml", "slices/<slice>.yaml"}
+	wantNames := []string{"agent.yaml", "automations.yaml", "cache.yaml", "hooks.yaml", "owners.yaml", "merge.yaml", "slices/<slice>.yaml"}
 	if got := SupportedConfigNames(); !reflect.DeepEqual(got, wantNames) {
 		t.Fatalf("SupportedConfigNames() = %v, want %v", got, wantNames)
 	}
@@ -28,6 +28,7 @@ func TestKindHelpers(t *testing.T) {
 		{"/.gitslice/automations.yaml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, true},
 		{"./.gitslice/checks.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
 		{"/acme/app/.gitslice/agent.yaml", configv1.ConfigKind_CONFIG_KIND_AGENT, true},
+		{"/acme/app/.gitslice/cache.yaml", configv1.ConfigKind_CONFIG_KIND_CACHE, true},
 		{"/acme/app/.gitslice/hooks.yaml", configv1.ConfigKind_CONFIG_KIND_HOOKS, true},
 		{"/acme/app/.gitslice/owners.yaml", configv1.ConfigKind_CONFIG_KIND_OWNERS, true},
 		{`web\.gitslice\merge.yaml`, configv1.ConfigKind_CONFIG_KIND_MERGE, true},
@@ -47,6 +48,7 @@ func TestKindHelpers(t *testing.T) {
 	kindNames := map[configv1.ConfigKind]string{
 		configv1.ConfigKind_CONFIG_KIND_AGENT:       "agent",
 		configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS: "automations",
+		configv1.ConfigKind_CONFIG_KIND_CACHE:       "cache",
 		configv1.ConfigKind_CONFIG_KIND_HOOKS:       "hooks",
 		configv1.ConfigKind_CONFIG_KIND_OWNERS:      "owners",
 		configv1.ConfigKind_CONFIG_KIND_MERGE:       "merge",

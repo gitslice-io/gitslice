@@ -29,6 +29,7 @@ type Stores struct {
 	Notifications *NotificationStore
 	AgentPause    *AgentPauseStore
 	Decisions     *DecisionStore
+	Caches        *CacheStore
 	Blames        *BlameStore
 	GitMirrors    *GitMirrorStore
 	Coordinator   *LeaseStore
@@ -58,6 +59,7 @@ type backend struct {
 	notifications     map[string]storage.Notification
 	agentPauseStates  map[string]storage.AgentPauseState
 	decisions         map[string]*memDecisionRecord
+	cacheSnapshots    map[string]*memCacheSnapshot
 	// blameSnapshots maps a commit id, then a path, to a blame snapshot.
 	blameSnapshots map[string]map[string]storage.BlameSnapshot
 	events         []*memEvent
@@ -298,6 +300,7 @@ func New() *Stores {
 		Notifications: &NotificationStore{b: b},
 		AgentPause:    &AgentPauseStore{b: b},
 		Decisions:     &DecisionStore{b: b},
+		Caches:        &CacheStore{b: b},
 		Blames:        &BlameStore{b: b},
 		GitMirrors:    &GitMirrorStore{b: b},
 		Coordinator:   &LeaseStore{b: b},

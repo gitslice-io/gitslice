@@ -59,6 +59,7 @@ type DB struct {
 	notifications  *NotificationStore
 	agentPause     *AgentPauseStore
 	decisions      *DecisionStore
+	caches         *CacheStore
 	blames         *BlameStore
 	mirrors        *GitMirrorStore
 	packedObjects  *PackedObjectStore
@@ -352,6 +353,11 @@ func (d *DB) Decisions() *DecisionStore {
 	return d.decisions
 }
 
+// Caches returns the warm build-cache snapshot metadata store (RFC 45).
+func (d *DB) Caches() *CacheStore {
+	return d.caches
+}
+
 // PackedObjects returns the Postgres byte-range index for packed object storage.
 func (d *DB) PackedObjects() *PackedObjectStore {
 	return d.packedObjects
@@ -398,6 +404,7 @@ func (d *DB) initStores() {
 	d.notifications = &NotificationStore{db: d.db}
 	d.agentPause = &AgentPauseStore{db: d.db}
 	d.decisions = &DecisionStore{db: d.db}
+	d.caches = &CacheStore{db: d.db, readPool: d.readPool}
 	d.blames = &BlameStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
 	d.mirrors = &GitMirrorStore{db: d.db}
 	d.packedObjects = &PackedObjectStore{db: d.db, readPool: d.readPool, writeDB: d.publishDB}

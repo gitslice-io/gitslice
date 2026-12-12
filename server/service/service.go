@@ -72,6 +72,7 @@ type Handlers struct {
 	Secret       *SecretService
 	Issue        *IssueService
 	Decision     *DecisionService
+	Cache        *CacheService
 	Release      *ReleaseService
 	CodeIntel    *CodeIntelService
 	Notification *NotificationService
@@ -100,6 +101,8 @@ type Stores struct {
 	Issues storage.IssueStore
 	// Decisions is optional: without it HITL DecisionService is unavailable.
 	Decisions storage.DecisionStore
+	// Caches is optional: without it warm build-cache CacheService is unavailable.
+	Caches storage.CacheStore
 	// Releases is optional: without it the ReleaseService is unavailable.
 	Releases storage.ReleaseStore
 	// CodeIntel is optional: without it SCIP index upload/list/delete are unavailable (Tier-1 fallback still works).
@@ -290,6 +293,12 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Agents:        stores.Agents,
 			Decisions:     stores.Decisions,
 			Notifications: stores.Notifications,
+		},
+		Cache: &CacheService{
+			Auth:       stores.Auth,
+			Slices:     stores.Slices,
+			Changesets: stores.Changesets,
+			Caches:     stores.Caches,
 		},
 		Release: &ReleaseService{
 			Auth:        stores.Auth,

@@ -90,6 +90,7 @@ type Backend interface {
 	Notifications() NotificationStore
 	AgentPause() AgentPauseStore
 	Decisions() DecisionStore
+	Caches() CacheStore
 	PackedObjects() packed.Index
 	Coordinator() LeaseCoordinator
 

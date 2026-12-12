@@ -6,6 +6,7 @@ import (
 
 	"gitslice.io/gitslice/contracts/agentconfig"
 	"gitslice.io/gitslice/contracts/automationspec"
+	"gitslice.io/gitslice/contracts/cachecfg"
 	"gitslice.io/gitslice/contracts/checks"
 	"gitslice.io/gitslice/contracts/hooks"
 	"gitslice.io/gitslice/contracts/mergerules"
@@ -435,6 +436,36 @@ func SliceManifestToProto(f *slicemanifest.File) *configv1.SliceManifestFile {
 			OpenPullRequests:    f.Mirror.OpenPullRequests,
 			PrIdentity:          f.Mirror.PRIdentity,
 			RequireUserIdentity: f.Mirror.RequireUserIdentity,
+		}
+	}
+	return out
+}
+
+// CacheToProto converts a parsed cachecfg.File to its canonical protobuf representation.
+func CacheToProto(f *cachecfg.File) *configv1.CacheFile {
+	if f == nil {
+		return nil
+	}
+	out := &configv1.CacheFile{
+		Version: int32(f.Version),
+		Dir:     f.Dir,
+	}
+	if len(f.Mounts) > 0 {
+		out.Mounts = make([]*configv1.CacheMount, 0, len(f.Mounts))
+		for _, m := range f.Mounts {
+			writeOn := make([]string, 0, len(m.WriteOn))
+			for _, w := range m.WriteOn {
+				writeOn = append(writeOn, string(w))
+			}
+			out.Mounts = append(out.Mounts, &configv1.CacheMount{
+				Name:             m.Name,
+				MountPath:        m.MountPath,
+				Key:              m.Key,
+				FallbackKeys:     cloneStrings(m.FallbackKeys),
+				RetentionSeconds: int64(m.Retention.Seconds()),
+				MaxSnapshots:     int32(m.MaxSnapshots),
+				WriteOn:          writeOn,
+			})
 		}
 	}
 	return out

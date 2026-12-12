@@ -1,0 +1,98 @@
+syntax = "proto3";
+
+package gitslice.core.v1;
+
+import "proto/core/v1/common.proto";
+
+option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
+
+// CacheService manages ephemeral warm build-cache snapshots (RFC 45) scoped to
+// slices and isolated between landed "main" snapshots and per-changeset
+// "draft:<id>" namespaces.
+service CacheService {
+  rpc ResolveCache(ResolveCacheRequest) returns (ResolveCacheResponse);
+  rpc CommitCacheSnapshot(CommitCacheSnapshotRequest) returns (CommitCacheSnapshotResponse);
+  rpc ListCacheSnapshots(ListCacheSnapshotsRequest) returns (ListCacheSnapshotsResponse);
+  rpc DeleteCacheSnapshot(DeleteCacheSnapshotRequest) returns (Empty);
+}
+
+message CacheSnapshot {
+  string id = 1;
+  string account = 2;
+  SliceRef slice = 3;
+  string slice_id = 4;
+  string mount_name = 5;
+  string key = 6;
+  // Isolation scope: "main" for landed shared snapshots or "draft:<id>" for
+  // per-changeset draft snapshots.
+  string scope = 7;
+  string root_tree_id = 8;
+  int64 total_bytes = 9;
+  int64 file_count = 10;
+  int64 retention_seconds = 11;
+  string expires_at = 12;
+  string created_by_subject_id = 13;
+  string created_by_username = 14;
+  string created_at = 15;
+  string last_accessed_at = 16;
+  string changeset_id = 17;
+}
+
+message ResolveCacheRequest {
+  SliceRef slice = 1;
+  string mount_name = 2;
+  string key = 3;
+  repeated string fallback_keys = 4;
+  // Optional isolation scope: "" or "main" searches main only; "draft:<id>"
+  // searches the caller's own draft scope and main (never other draft scopes).
+  string scope = 5;
+}
+
+message ResolveCacheResponse {
+  bool hit = 1;
+  bool exact_match = 2;
+  string matched_key = 3;
+  string matched_fallback_prefix = 4;
+  CacheSnapshot snapshot = 5;
+}
+
+message CommitCacheSnapshotRequest {
+  SliceRef slice = 1;
+  string mount_name = 2;
+  string key = 3;
+  // Isolation scope: "" or "main" (requires write/submit permission and landed
+  // changeset when changeset_id is provided) or "draft:<id>".
+  string scope = 4;
+  string root_tree_id = 5;
+  int64 total_bytes = 6;
+  int64 file_count = 7;
+  // Retention TTL in seconds (defaults to 7 days when <= 0).
+  int64 retention_seconds = 8;
+  // Maximum live snapshots retained per (slice, mount_name, scope) (defaults to 20 when <= 0).
+  int32 max_snapshots = 9;
+  // Optional changeset ID associated with this snapshot.
+  string changeset_id = 10;
+}
+
+message CommitCacheSnapshotResponse {
+  CacheSnapshot snapshot = 1;
+  int32 pruned_expired_count = 2;
+  int32 evicted_overflow_count = 3;
+}
+
+message ListCacheSnapshotsRequest {
+  SliceRef slice = 1;
+  string mount_name = 2;
+  string scope = 3;
+  int32 limit = 4;
+  bool include_expired = 5;
+}
+
+message ListCacheSnapshotsResponse {
+  repeated CacheSnapshot snapshots = 1;
+}
+
+message DeleteCacheSnapshotRequest {
+  SliceRef slice = 1;
+  string snapshot_id = 2;
+}

@@ -32,6 +32,7 @@ func mountConnectServices(mount func(string, http.Handler), handlers *service.Ha
 	mount(corev1connect.NewAutomationRunServiceHandler(connectAutomationRunServiceAdapter{svc: handlers.AutomationRun}, automationRunOpts...))
 	mount(corev1connect.NewAutomationServiceHandler(connectAutomationServiceAdapter{svc: handlers.Automation}, opts...))
 	mount(corev1connect.NewBlobServiceHandler(connectBlobServiceAdapter{svc: handlers.Blob}, opts...))
+	mount(corev1connect.NewCacheServiceHandler(connectCacheServiceAdapter{svc: handlers.Cache}, opts...))
 	mount(corev1connect.NewChangesetServiceHandler(connectChangesetServiceAdapter{svc: handlers.Changeset}, opts...))
 	mount(corev1connect.NewChangesetStackServiceHandler(connectChangesetStackServiceAdapter{svc: handlers.Stack}, opts...))
 	mount(corev1connect.NewCheckServiceHandler(connectCheckServiceAdapter{svc: handlers.Check}, opts...))
@@ -373,6 +374,26 @@ func (a connectBlobServiceAdapter) UploadBlobStream(ctx context.Context, stream 
 
 func (a connectBlobServiceAdapter) ReadBlobStream(ctx context.Context, req *connect.Request[corev1.ReadBlobStreamRequest], stream *connect.ServerStream[corev1.ReadBlobChunk]) error {
 	return connectError(a.svc.ReadBlobStream(req.Msg, newConnectServerStream(ctx, stream)))
+}
+
+type connectCacheServiceAdapter struct {
+	svc *service.CacheService
+}
+
+func (a connectCacheServiceAdapter) ResolveCache(ctx context.Context, req *connect.Request[corev1.ResolveCacheRequest]) (*connect.Response[corev1.ResolveCacheResponse], error) {
+	return connectResponse(a.svc.ResolveCache(ctx, req.Msg))
+}
+
+func (a connectCacheServiceAdapter) CommitCacheSnapshot(ctx context.Context, req *connect.Request[corev1.CommitCacheSnapshotRequest]) (*connect.Response[corev1.CommitCacheSnapshotResponse], error) {
+	return connectResponse(a.svc.CommitCacheSnapshot(ctx, req.Msg))
+}
+
+func (a connectCacheServiceAdapter) ListCacheSnapshots(ctx context.Context, req *connect.Request[corev1.ListCacheSnapshotsRequest]) (*connect.Response[corev1.ListCacheSnapshotsResponse], error) {
+	return connectResponse(a.svc.ListCacheSnapshots(ctx, req.Msg))
+}
+
+func (a connectCacheServiceAdapter) DeleteCacheSnapshot(ctx context.Context, req *connect.Request[corev1.DeleteCacheSnapshotRequest]) (*connect.Response[corev1.Empty], error) {
+	return connectResponse(a.svc.DeleteCacheSnapshot(ctx, req.Msg))
 }
 
 type connectChangesetServiceAdapter struct {

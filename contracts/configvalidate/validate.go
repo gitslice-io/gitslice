@@ -12,6 +12,7 @@ import (
 
 	"gitslice.io/gitslice/contracts/agentconfig"
 	"gitslice.io/gitslice/contracts/automationspec"
+	"gitslice.io/gitslice/contracts/cachecfg"
 	"gitslice.io/gitslice/contracts/hooks"
 	"gitslice.io/gitslice/contracts/mergerules"
 	"gitslice.io/gitslice/contracts/owners"
@@ -56,6 +57,7 @@ func SupportedConfigNames() []string {
 	return []string{
 		"agent.yaml",
 		"automations.yaml",
+		"cache.yaml",
 		"hooks.yaml",
 		"owners.yaml",
 		"merge.yaml",
@@ -80,6 +82,8 @@ func KindFromPath(p string) (configv1.ConfigKind, bool) {
 		return configv1.ConfigKind_CONFIG_KIND_AGENT, true
 	case "automations.yaml":
 		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, true
+	case "cache.yaml":
+		return configv1.ConfigKind_CONFIG_KIND_CACHE, true
 	case "hooks.yaml":
 		return configv1.ConfigKind_CONFIG_KIND_HOOKS, true
 	case "owners.yaml":
@@ -98,6 +102,8 @@ func KindName(k configv1.ConfigKind) string {
 		return "agent"
 	case configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS:
 		return "automations"
+	case configv1.ConfigKind_CONFIG_KIND_CACHE:
+		return "cache"
 	case configv1.ConfigKind_CONFIG_KIND_HOOKS:
 		return "hooks"
 	case configv1.ConfigKind_CONFIG_KIND_OWNERS:
@@ -193,7 +199,7 @@ func DetectStandaloneTemplate(p string, data []byte) bool {
 	if _, hasAction := top["action"]; !hasAction {
 		return false
 	}
-	for _, nonTemplate := range []string{"automations", "checks", "hooks", "owners", "rules"} {
+	for _, nonTemplate := range []string{"automations", "checks", "hooks", "mounts", "owners", "rules"} {
 		if _, exists := top[nonTemplate]; exists {
 			return false
 		}
@@ -461,6 +467,28 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 			if opts.IncludeParsed {
 				res.Parsed = &configv1.FileValidationResult_Slice{
 					Slice: SliceManifestToProto(parsed),
+				}
+			}
+		}
+		return res
+
+	case configv1.ConfigKind_CONFIG_KIND_CACHE:
+		folder := folderFromConfigPath(p)
+		parsed, err := cachecfg.Parse(folder, data)
+		if err != nil {
+			addIssue("", err.Error())
+			return res
+		}
+		if parsed != nil {
+			entries := make([]string, 0, len(parsed.Mounts))
+			for _, m := range parsed.Mounts {
+				entries = append(entries, m.Name)
+			}
+			res.Entries = entries
+			res.EntryCount = int32(len(entries))
+			if opts.IncludeParsed {
+				res.Parsed = &configv1.FileValidationResult_Cache{
+					Cache: CacheToProto(parsed),
 				}
 			}
 		}
