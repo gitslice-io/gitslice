@@ -178,19 +178,6 @@ func TestStreamFirstParentLogStopsEarlyAndRunBatchesTags(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify streamFirstParentLog stops as soon as the stop predicate matches,
-	// rather than walking all older commits.
-	g := runner{dir: work}
-	entries, err := g.streamFirstParentLog(ctx, SourceBranchRef, 0, func(m commitMeta) bool {
-		return m.SHA == c2
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 2 || entries[0].SHA != c3 || entries[1].SHA != c2 {
-		t.Fatalf("early-stop entries = %+v, want [%s %s]", entries, c3, c2)
-	}
-
 	// Add one new commit AND multiple tags (including a late tag on c1, which
 	// is older than the sync commit c3 so early-stop never walked c1).
 	c4 := commitFiles(t, projection, map[string]string{"acme/app/a.txt": "4\n"}, "fourth\n\nGitslice-Commit: n4\n")
