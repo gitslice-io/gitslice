@@ -352,7 +352,6 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Auth:         db.Auth(),
 		Repository:   commitRepo,
 		Slices:       db.Slices(),
-		Changesets:   db.Changesets(),
 		Objects:      objectStore,
 		Mirrors:      db.GitMirrors(),
 		MirrorRunner: gitMirrors,
@@ -367,7 +366,6 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	projectorRunner.Register(sliceManifestProjector)
 	projectorRunner.Register(automationEngine.NewTriggerProjector())
 	app.projectorRunner = projectorRunner
-	dispatcher.SetSliceManifests(sliceManifestProjector)
 	dispatcher.SetProjectRef(func(ctx context.Context, ref string) error {
 		_, err := projectorRunner.RunRef(ctx, ref)
 		return err
@@ -719,6 +717,9 @@ func (a *App) runSliceManifestMigration(ctx context.Context) {
 			)
 			if a.indexWorker != nil {
 				a.indexWorker.Nudge()
+			}
+			if a.projectorRunner != nil {
+				a.projectorRunner.Nudge()
 			}
 			if a.commitHydrator != nil {
 				a.commitHydrator.Nudge()

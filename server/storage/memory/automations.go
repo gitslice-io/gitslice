@@ -659,3 +659,33 @@ func (s *AutomationStore) GetInboundWebhook(ctx context.Context, account, automa
 	out := wh
 	return &out, nil
 }
+
+func (s *AutomationStore) ListTriggerFolders(_ context.Context, account string) ([]storage.TriggerFolder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	account = strings.TrimSpace(account)
+	seen := map[string]storage.TriggerFolder{}
+	for _, sc := range s.schedules {
+		if account != "" && sc.Account != account {
+			continue
+		}
+		seen[sc.Account+"\x00"+sc.Folder] = storage.TriggerFolder{Account: sc.Account, Folder: sc.Folder}
+	}
+	for _, wh := range s.webhooks {
+		if account != "" && wh.Account != account {
+			continue
+		}
+		seen[wh.Account+"\x00"+wh.Folder] = storage.TriggerFolder{Account: wh.Account, Folder: wh.Folder}
+	}
+	out := make([]storage.TriggerFolder, 0, len(seen))
+	for _, tf := range seen {
+		out = append(out, tf)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Account != out[j].Account {
+			return out[i].Account < out[j].Account
+		}
+		return out[i].Folder < out[j].Folder
+	})
+	return out, nil
+}

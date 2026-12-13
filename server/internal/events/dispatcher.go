@@ -43,10 +43,6 @@ type Options struct {
 	Automations Automations
 	// Mirrors, when set, queues and pushes slice Git mirrors.
 	Mirrors Mirrors
-	// SliceManifests, when set, projects landed /<account>/.gitslice/slices/<slice>.yaml
-	// files into slice definitions and Git mirror configs before Mirrors runs
-	// (superseded by ProjectRef when a commit-watermark projector.Runner is attached).
-	SliceManifests SliceManifests
 	// ProjectRef runs registered commit-watermark FileProjectors for a landed ref.
 	ProjectRef func(ctx context.Context, ref string) error
 	// Gate pauses timer-driven polls while the server is idle.
@@ -62,12 +58,6 @@ type Options struct {
 type Mirrors interface {
 	FanOut(ctx context.Context, event storage.Event)
 	Drain(ctx context.Context)
-}
-
-// SliceManifests projects landed slice manifest files into slice definitions
-// and Git mirror configurations.
-type SliceManifests interface {
-	FanOut(ctx context.Context, event storage.Event) error
 }
 
 // Triggers turns recorded events into trigger runs and runs them.
@@ -110,12 +100,6 @@ func (d *Dispatcher) SetConsumers(automations Automations, mirrors Mirrors) {
 	d.opts.Mirrors = mirrors
 }
 
-// SetSliceManifests attaches the slice manifest projector consumer to the
-// dispatcher during server wiring, before Run starts.
-func (d *Dispatcher) SetSliceManifests(sm SliceManifests) {
-	d.opts.SliceManifests = sm
-}
-
 // SetProjectRef attaches the commit-watermark FileProjector runner callback to
 // run immediately when commits land (backed by durable checkpoints + bgloop).
 func (d *Dispatcher) SetProjectRef(fn func(ctx context.Context, ref string) error) {
@@ -136,7 +120,7 @@ func (d *Dispatcher) Emit(ctx context.Context, event storage.Event) {
 // trigger is likely to run. Otherwise it only nudges the background loop, so a
 // request that records an event doesn't wait for mirrors.
 func (d *Dispatcher) Flush(ctx context.Context) {
-	if d.opts.Automations == nil && d.opts.Mirrors == nil && d.opts.SliceManifests == nil && d.opts.ProjectRef == nil {
+	if d.opts.Automations == nil && d.opts.Mirrors == nil && d.opts.ProjectRef == nil {
 		return
 	}
 	if d.opts.Automations == nil || !d.opts.Automations.MayHaveAutomations(ctx) {
@@ -266,11 +250,6 @@ func (d *Dispatcher) DrainOnce(ctx context.Context) error {
 				}
 				if err := d.opts.ProjectRef(ctx, targetRef); err != nil {
 					slog.Warn("file projector fan-out", "event", event.ID, "kind", event.Kind, "ref", targetRef, "error", err)
-					transientErr = true
-				}
-			} else if d.opts.SliceManifests != nil {
-				if err := d.opts.SliceManifests.FanOut(ctx, event); err != nil {
-					slog.Warn("slice manifest fan-out", "event", event.ID, "kind", event.Kind, "error", err)
 					transientErr = true
 				}
 			}

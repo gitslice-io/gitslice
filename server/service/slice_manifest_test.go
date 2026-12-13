@@ -11,6 +11,7 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/gitmirror"
+	"gitslice.io/gitslice/server/internal/projector"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 )
@@ -217,24 +218,20 @@ func TestSliceManifestProjectorAndMigration(t *testing.T) {
 	if _, err := mem.Changesets.PublishPending(humanCtx, 8); err != nil {
 		t.Fatal(err)
 	}
-	landedHead, err := mem.Repository.GetRef(humanCtx, storage.DefaultTargetRef)
-	if err != nil {
-		t.Fatal(err)
-	}
-	projector := &SliceManifestProjector{
+	sliceProj := &SliceManifestProjector{
 		Auth:       mem.Auth,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Changesets: mem.Changesets,
 		Objects:    mem.Objects,
 		Mirrors:    mem.GitMirrors,
 	}
-	if err := projector.FanOut(humanCtx, storage.Event{
-		Kind:           storage.EventChangesetSubmitted,
-		CommitID:       landedHead.GetCommitId(),
-		ActorSubjectID: "user_alice",
-	}); err != nil {
-		t.Fatalf("projector.FanOut: %v", err)
+	runner := projector.NewRunner(projector.Config{
+		Repo:        mem.Repository,
+		Checkpoints: mem.Projectors,
+	})
+	runner.Register(sliceProj)
+	if _, err := runner.RunRef(humanCtx, storage.DefaultTargetRef); err != nil {
+		t.Fatalf("runner.RunRef: %v", err)
 	}
 
 	updated, err := mem.Slices.Resolve(humanCtx, &corev1.SliceRef{Account: "acme", Slice: "billing"})
@@ -266,16 +263,8 @@ func TestSliceManifestProjectorAndMigration(t *testing.T) {
 	if _, err := mem.Changesets.PublishPending(humanCtx, 8); err != nil {
 		t.Fatal(err)
 	}
-	freshHead, err := mem.Repository.GetRef(humanCtx, storage.DefaultTargetRef)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := projector.FanOut(humanCtx, storage.Event{
-		Kind:           storage.EventChangesetSubmitted,
-		CommitID:       freshHead.GetCommitId(),
-		ActorSubjectID: "user_alice",
-	}); err != nil {
-		t.Fatalf("projector.FanOut(fresh): %v", err)
+	if _, err := runner.RunRef(humanCtx, storage.DefaultTargetRef); err != nil {
+		t.Fatalf("runner.RunRef(fresh): %v", err)
 	}
 	fresh, err := mem.Slices.Resolve(humanCtx, &corev1.SliceRef{Account: "acme", Slice: "fresh"})
 	if err != nil {

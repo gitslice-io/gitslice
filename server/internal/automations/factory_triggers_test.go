@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/internal/projector"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 )
@@ -130,17 +131,16 @@ automations:
 		},
 	})
 
-	// Simulate landing .gitslice/automations.yaml via EventPush -> syncs schedules & webhooks.
-	pushEv := storage.Event{
-		ID:           "ev_push_1",
-		Kind:         storage.EventPush,
-		SliceID:      slice.Id,
-		TargetRef:    DefaultRef,
+	// Project .gitslice/automations.yaml via TriggerProjector -> syncs schedules & webhooks.
+	if err := engine.NewTriggerProjector().Project(ctx, projector.ProjectRequest{
+		Ref:          DefaultRef,
+		CommitID:     "commit_1",
+		RootTreeID:   "tree_1",
 		ChangedPaths: []string{"/acme/app/.gitslice/automations.yaml"},
+	}); err != nil {
+		t.Fatalf("TriggerProjector.Project: %v", err)
 	}
-	if err := engine.FanOut(ctx, pushEv, storage.EventEntities{Slice: slice}, []byte(`{}`)); err != nil {
-		t.Fatalf("FanOut(push): %v", err)
-	}
+	_ = slice
 
 	// Verify inbound webhook was registered.
 	wh, err := mem.Automations.GetInboundWebhook(ctx, "acme", "app/sentry-hook")
@@ -186,5 +186,55 @@ automations:
 	}
 	if len(runs) != 1 || runs[0].AutomationID != "app/nightly" || runs[0].EventKind != EventSchedule {
 		t.Fatalf("runs = %+v, want 1 run for app/nightly", runs)
+	}
+}
+
+func TestTriggerProjectorFullReconcilePrunesOrphans(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	tree := mapTree{
+		"/acme/active/.gitslice/automations.yaml": `
+version: 1
+automations:
+  hook:
+    on: [webhook]
+    webhook:
+      secret: ACTIVE_SECRET
+    action:
+      bash:
+        run: echo active
+`,
+	}
+	if err := mem.Automations.SyncFolderInboundWebhooks(ctx, "acme", "/acme/orphan", []storage.InboundWebhook{{
+		Account:      "acme",
+		Folder:       "/acme/orphan",
+		AutomationID: "orphan/old-hook",
+		SecretName:   "OLD_SECRET",
+	}}); err != nil {
+		t.Fatalf("seed orphan webhook: %v", err)
+	}
+
+	engine := NewEngine(Stores{
+		Auth:        mem.Auth,
+		Automations: mem.Automations,
+		Repository:  mem.Repository,
+	}, Options{Tree: tree})
+
+	if err := engine.NewTriggerProjector().Project(ctx, projector.ProjectRequest{
+		Ref:          DefaultRef,
+		CommitID:     "commit_full",
+		RootTreeID:   "tree_full",
+		Full:         true,
+		ChangedPaths: []string{"/acme/active/.gitslice/automations.yaml"},
+	}); err != nil {
+		t.Fatalf("TriggerProjector.Project(full): %v", err)
+	}
+
+	if _, err := mem.Automations.GetInboundWebhook(ctx, "acme", "orphan/old-hook"); err == nil {
+		t.Fatal("expected orphaned webhook to be pruned during full reconcile")
+	}
+	wh, err := mem.Automations.GetInboundWebhook(ctx, "acme", "active/hook")
+	if err != nil || wh.SecretName != "ACTIVE_SECRET" {
+		t.Fatalf("active webhook = (%+v, %v), want ACTIVE_SECRET", wh, err)
 	}
 }

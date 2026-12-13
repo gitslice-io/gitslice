@@ -539,19 +539,13 @@ func (e *Engine) FanOut(ctx context.Context, event storage.Event, entities stora
 }
 
 func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities storage.EventEntities, envelope []byte) error {
-	var changedAutomationFolders []string
-	seenAutomationFolder := map[string]bool{}
 	for _, p := range event.ChangedPaths {
 		if strings.HasSuffix(p, "/"+FileName) {
 			// A triggers file landed: stop trusting a cached "none".
 			e.mu.Lock()
 			e.filesCached = time.Time{}
 			e.mu.Unlock()
-			folder := strings.TrimSuffix(p, "/"+FileName)
-			if folder != "" && !seenAutomationFolder[folder] {
-				seenAutomationFolder[folder] = true
-				changedAutomationFolders = append(changedAutomationFolders, folder)
-			}
+			break
 		}
 	}
 	depth, parentAutomation := 0, ""
@@ -602,13 +596,6 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 	treeID, headCommit, err := e.headTree(ctx, info.ref)
 	if err != nil {
 		return err
-	}
-	if (event.Kind == storage.EventChangesetSubmitted || event.Kind == storage.EventPush) && len(changedAutomationFolders) > 0 {
-		for _, folder := range changedAutomationFolders {
-			if err := e.syncFolderTriggers(ctx, info.account, folder, treeID, headCommit); err != nil {
-				return err
-			}
-		}
 	}
 	for _, kind := range kinds {
 		eventID := event.ID

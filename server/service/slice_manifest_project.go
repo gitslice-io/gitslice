@@ -30,7 +30,6 @@ type SliceManifestProjector struct {
 	Auth         storage.AuthStore
 	Repository   storage.RepositoryStore
 	Slices       storage.SliceStore
-	Changesets   storage.ChangesetStore
 	Objects      ObjectStore
 	Mirrors      storage.GitMirrorStore
 	MirrorRunner *gitmirror.Runner
@@ -44,7 +43,7 @@ func (p *SliceManifestProjector) MatchPath(filePath string) bool {
 	return ok
 }
 
-// Project implements projector.FileProjector against the head commit of req.Ref.
+// Project implements projector.FileProjector against the head tree of req.Ref.
 func (p *SliceManifestProjector) Project(ctx context.Context, req projector.ProjectRequest) error {
 	if p == nil || p.Repository == nil || p.Slices == nil || p.Objects == nil {
 		return nil
@@ -53,6 +52,7 @@ func (p *SliceManifestProjector) Project(ctx context.Context, req projector.Proj
 	if actor == "" {
 		actor = "system"
 	}
+	targetRef := strings.TrimSpace(req.Ref)
 	seen := map[string]struct{}{}
 	for _, changedPath := range req.ChangedPaths {
 		acct, slug, ok := slicemanifest.ParseManifestPath(changedPath)
@@ -67,76 +67,8 @@ func (p *SliceManifestProjector) Project(ctx context.Context, req projector.Proj
 			continue
 		}
 		seen[key] = struct{}{}
-		if err := p.ProjectSliceManifest(ctx, acct, slug, actor); err != nil {
+		if err := p.ProjectSliceManifestAtTree(ctx, targetRef, req.RootTreeID, acct, slug, actor); err != nil {
 			slog.WarnContext(ctx, "project slice manifest failed", "account", acct, "slice", slug, "path", changedPath, "error", err)
-			return err
-		}
-	}
-	return nil
-}
-
-// FanOut inspects a recorded event and projects any slice manifest files
-// touched by the landed commit.
-func (p *SliceManifestProjector) FanOut(ctx context.Context, event storage.Event) error {
-	if p == nil || p.Repository == nil || p.Slices == nil || p.Objects == nil {
-		return nil
-	}
-	if event.Kind != storage.EventChangesetSubmitted && event.Kind != storage.EventPush {
-		return nil
-	}
-
-	commitID := strings.TrimSpace(event.CommitID)
-	if commitID == "" && strings.TrimSpace(event.ChangesetID) != "" && p.Changesets != nil {
-		if cs, err := p.Changesets.Get(ctx, event.ChangesetID); err == nil && cs != nil {
-			commitID = strings.TrimSpace(cs.GetCommitId())
-		}
-	}
-	if commitID == "" {
-		return nil
-	}
-
-	commit, err := p.Repository.GetCommit(ctx, commitID)
-	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil
-		}
-		return err
-	}
-
-	type targetManifest struct {
-		account string
-		slice   string
-		path    string
-	}
-	seen := make(map[string]struct{})
-	var targets []targetManifest
-	for _, changedPath := range commit.GetChangedPaths() {
-		acct, slug, ok := slicemanifest.ParseManifestPath(changedPath)
-		if !ok {
-			continue
-		}
-		key := acct + "/" + slug
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		targets = append(targets, targetManifest{account: acct, slice: slug, path: changedPath})
-	}
-	if len(targets) == 0 {
-		return nil
-	}
-
-	actor := strings.TrimSpace(event.ActorSubjectID)
-	if actor == "" {
-		actor = strings.TrimSpace(commit.GetAuthor())
-	}
-	if actor == "" {
-		actor = "system"
-	}
-
-	for _, t := range targets {
-		if err := p.ProjectSliceManifest(ctx, t.account, t.slice, actor); err != nil {
-			slog.WarnContext(ctx, "project slice manifest failed", "account", t.account, "slice", t.slice, "path", t.path, "error", err)
 			return err
 		}
 	}
@@ -164,6 +96,24 @@ func (p *SliceManifestProjector) ProjectSliceManifest(ctx context.Context, accou
 			return nil
 		}
 		return err
+	}
+	return p.ProjectSliceManifestAtTree(ctx, targetRef, rootTreeID, account, slug, actor)
+}
+
+// ProjectSliceManifestAtTree reads /<account>/.gitslice/slices/<slice>.yaml from
+// rootTreeID on targetRef and applies its description, paths, and mirror config
+// into storage.
+func (p *SliceManifestProjector) ProjectSliceManifestAtTree(ctx context.Context, targetRef, rootTreeID, account, slug, actor string) error {
+	if strings.TrimSpace(targetRef) == "" {
+		resolved, refErr := resolveAccountTargetRef(ctx, p.Auth, account, "")
+		if refErr != nil || strings.TrimSpace(resolved) == "" {
+			targetRef = storage.DefaultTargetRef
+		} else {
+			targetRef = resolved
+		}
+	}
+	if strings.TrimSpace(rootTreeID) == "" {
+		return nil
 	}
 
 	manifestPath := slicemanifest.ManifestPath(account, slug)

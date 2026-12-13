@@ -232,3 +232,39 @@ func (s *AutomationStore) GetInboundWebhook(ctx context.Context, account, automa
 	}
 	return &wh, nil
 }
+
+func (s *AutomationStore) ListTriggerFolders(ctx context.Context, account string) ([]storage.TriggerFolder, error) {
+	account = strings.TrimSpace(account)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if account != "" {
+		rows, err = s.db.QueryContext(ctx, `
+			select account, folder from automation_schedules where account = $1
+			union
+			select account, folder from inbound_webhooks where account = $2
+			order by account asc, folder asc
+		`, account, account)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			select account, folder from automation_schedules
+			union
+			select account, folder from inbound_webhooks
+			order by account asc, folder asc
+		`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []storage.TriggerFolder
+	for rows.Next() {
+		var tf storage.TriggerFolder
+		if err := rows.Scan(&tf.Account, &tf.Folder); err != nil {
+			return nil, err
+		}
+		out = append(out, tf)
+	}
+	return out, rows.Err()
+}

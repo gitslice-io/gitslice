@@ -112,7 +112,29 @@ paths:
 		"/acme/billing/.gitslice/automations.yaml": automationsYAML,
 	}, nil, "seed slice manifest and automation triggers")
 
+	// Seed a stale orphaned schedule & webhook for a deleted folder before the
+	// projector has ever run, to verify FullReconcile prunes pre-existing orphans.
+	if err := mem.Automations.SyncFolderSchedules(ctx, "acme", "/acme/deleted-svc", []storage.AutomationSchedule{{
+		Account:      "acme",
+		Folder:       "/acme/deleted-svc",
+		AutomationID: "deleted-svc/stale",
+		CronExpr:     "0 9 * * *",
+		Timezone:     "UTC",
+		NextFireAt:   time.Now().UTC().Add(-time.Hour),
+	}}); err != nil {
+		t.Fatalf("seed stale schedule: %v", err)
+	}
+	if err := mem.Automations.SyncFolderInboundWebhooks(ctx, "acme", "/acme/deleted-svc", []storage.InboundWebhook{{
+		Account:      "acme",
+		Folder:       "/acme/deleted-svc",
+		AutomationID: "deleted-svc/stale-hook",
+		SecretName:   "OLD_SECRET",
+	}}); err != nil {
+		t.Fatalf("seed stale webhook: %v", err)
+	}
+
 	autoEngine := automations.NewEngine(automations.Stores{
+		Auth:        mem.Auth,
 		Repository:  mem.Repository,
 		Automations: mem.Automations,
 	}, automations.Options{
@@ -122,7 +144,6 @@ paths:
 		Auth:       mem.Auth,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Changesets: mem.Changesets,
 		Objects:    mem.Objects,
 		Mirrors:    mem.GitMirrors,
 	}
@@ -134,7 +155,8 @@ paths:
 	runner.Register(sliceProj)
 	runner.Register(autoEngine.NewTriggerProjector())
 
-	// 1. First sweep automatically backfills both projectors from head tree.
+	// 1. First sweep automatically backfills both projectors from head tree and
+	// prunes the stale orphaned folder from SQL.
 	stats, err := runner.RunOnce(ctx)
 	if err != nil {
 		t.Fatalf("first RunOnce: %v", err)
@@ -152,14 +174,17 @@ paths:
 		t.Fatalf("billing description = %q, want %q", sl.GetDescription(), "Billing service slice")
 	}
 
-	// Verify automation schedule and inbound webhook were projected into AutomationStore.
+	// Verify orphaned triggers were pruned and active triggers were projected.
+	if _, err := mem.Automations.GetInboundWebhook(ctx, "acme", "deleted-svc/stale-hook"); err == nil {
+		t.Fatal("expected stale orphaned webhook to be pruned during full reconcile")
+	}
 	wh, err := mem.Automations.GetInboundWebhook(ctx, "acme", "billing/hook")
 	if err != nil || wh == nil || wh.SecretName != "HOOK_SECRET" {
 		t.Fatalf("GetInboundWebhook = (%+v, %v), want HOOK_SECRET", wh, err)
 	}
 	due, err := mem.Automations.ClaimDueSchedules(ctx, time.Now().UTC().Add(48*time.Hour), 10, nil)
 	if err != nil || len(due) != 1 || due[0].AutomationID != "billing/nightly" {
-		t.Fatalf("ClaimDueSchedules = (%+v, %v), want billing/nightly", due, err)
+		t.Fatalf("ClaimDueSchedules = (%+v, %v), want only billing/nightly", due, err)
 	}
 
 	// Verify both durable checkpoints point to c1.

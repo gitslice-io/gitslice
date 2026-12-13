@@ -253,6 +253,17 @@ type AutomationStore interface {
 	SyncFolderInboundWebhooks(ctx context.Context, account, folder string, webhooks []InboundWebhook) error
 	// GetInboundWebhook looks up a registered inbound webhook by (account, automationID).
 	GetInboundWebhook(ctx context.Context, account, automationID string) (*InboundWebhook, error)
+	// ListTriggerFolders returns every distinct (account, folder) pair currently
+	// registered in automation_schedules or inbound_webhooks (filtered to account
+	// when non-empty) so full-reconcile projectors can prune deleted folders.
+	ListTriggerFolders(ctx context.Context, account string) ([]TriggerFolder, error)
+}
+
+// TriggerFolder identifies a folder that currently owns projected schedule or
+// inbound webhook rows in SQL.
+type TriggerFolder struct {
+	Account string
+	Folder  string
 }
 
 // CheckAnnotation points a check's finding at lines of a file.
