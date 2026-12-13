@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"gitslice.io/gitslice/cli/clibase"
@@ -168,6 +170,7 @@ type InitOptions struct {
 	AgentConversationID string
 	ChangesetSelector   string
 	WarmCache           bool
+	TrustHooks          bool
 }
 
 // WarmCacheInitSummary reports best-effort warm build-cache hydration during `gs init --warm-cache`.
@@ -314,6 +317,16 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 	guides := DiscoverWorkspaceAgentGuidesAt(root, slice.Definition.IncludedPaths)
 	ancestorGuides := worktree.HydrateAncestorAgentGuides(callCtx, corev1.NewRepositoryServiceClient(conn), root, commitID, slice.Definition.IncludedPaths)
 	agentConfigs := DiscoverWorkspaceAgentConfigsAt(root, slice.Definition.IncludedPaths)
+	hookConfigs := discoverBaseHookConfigPaths(checkout.Entries)
+	hooksTrusted := false
+	if initOpts.TrustHooks && len(hookConfigs) > 0 && deps.TrustWorkspaceHooks != nil {
+		if trusted, terr := deps.TrustWorkspaceHooks(ctx, root); terr != nil {
+			return terr
+		} else if len(trusted) > 0 {
+			hookConfigs = trusted
+			hooksTrusted = true
+		}
+	}
 	var caseCollisions [][]string
 	if len(checkout.Entries) > 1 && wsmeta.IsCaseInsensitiveDir(gsDir) {
 		filePaths := make([]string, 0, len(checkout.Entries))
@@ -358,6 +371,10 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 		if len(agentConfigs) > 0 {
 			payload["agent_configs"] = agentConfigs
 		}
+		if len(hookConfigs) > 0 {
+			payload["hook_configs"] = hookConfigs
+			payload["hooks_trusted"] = hooksTrusted
+		}
 		if len(caseCollisions) > 0 {
 			payload["case_collisions"] = caseCollisions
 		}
@@ -389,6 +406,13 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 	for _, cfgPath := range agentConfigs {
 		fmt.Fprintf(stdout, "found agent harness config: %s (run 'gs workspace agent-setup' to configure .claude/settings.json)\n", cfgPath)
 	}
+	for _, hookPath := range hookConfigs {
+		if hooksTrusted {
+			fmt.Fprintf(stdout, "trusted workspace hooks: %s\n", hookPath)
+		} else {
+			fmt.Fprintf(stdout, "found workspace hooks: %s (run 'gs hooks trust' or pass --trust-hooks to enable local hooks)\n", hookPath)
+		}
+	}
 	if hydrated.CowClones > 0 {
 		fmt.Fprintf(stdout, "hydrated %d file(s) through cache (%d hit(s), %d miss(es)) [%d copy-on-write]\n", hydrated.FileCount, hydrated.CacheHits, hydrated.CacheMisses, hydrated.CowClones)
 	} else {
@@ -405,6 +429,21 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 		fmt.Fprintf(app.Stderr(), "warning: %d case-colliding path group(s) on this case-insensitive filesystem (e.g. %s); colliding files overwrite each other — use a case-sensitive volume or gs init --lazy if you need all colliding paths\n", len(caseCollisions), strings.Join(examples, "; "))
 	}
 	return nil
+}
+
+func discoverBaseHookConfigPaths(entries []*corev1.TreeEntry) []string {
+	var paths []string
+	for _, entry := range entries {
+		if entry == nil || entry.GetKind() != corev1.EntryKind_ENTRY_KIND_FILE {
+			continue
+		}
+		cleaned := path.Clean("/" + strings.TrimPrefix(strings.TrimSpace(entry.GetPath()), "/"))
+		if path.Base(cleaned) == "hooks.yaml" && path.Base(path.Dir(cleaned)) == ".gitslice" {
+			paths = append(paths, cleaned)
+		}
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 // HydrateWarmCacheBestEffort hydrates .gitslice/cache.yaml mounts inside an

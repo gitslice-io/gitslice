@@ -1022,6 +1022,11 @@ func (r Runner) workspaceDeps() workspacecmd.Deps {
 			return out
 		},
 		RunInitLazyWithChangeset: r.runInitLazyWithChangeset,
+		TrustWorkspaceHooks: func(ctx context.Context, dir string) ([]string, error) {
+			sub := r
+			sub.Dir = dir
+			return hookscmd.TrustWorkspaceBaseHooks(sub.asApp(), sub.hooksDeps(), ctx, dir)
+		},
 		CurrentLazyWorkspace: func() (*workspacecmd.LazyHandle, error) {
 			lw, err := r.currentLazyWorkspace()
 			if err != nil || lw == nil {

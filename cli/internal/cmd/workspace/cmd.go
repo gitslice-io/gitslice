@@ -14,6 +14,7 @@ func NewCommands(app clibase.App, opts *clibase.Options, deps Deps) []*cobra.Com
 	initLazy, initReadOnly, initLazyTree, initBackend := false, false, false, "auto"
 	initChangeset := ""
 	initWarmCache := false
+	initTrustHooks := false
 	var initPrefetch, initRedirects []string
 	initCmd := &cobra.Command{
 		Use:   "init <slice|account:slice> [dir]",
@@ -32,6 +33,10 @@ With --warm-cache, gs init automatically hydrates warm build-cache mounts
 declared in .gitslice/cache.yaml after workspace creation (best-effort on cache
 miss).
 
+With --trust-hooks, gs init immediately trusts any landed base .gitslice/hooks.yaml
+files in the new workspace so local pre-create/pre-modify hooks (such as formatters)
+run automatically.
+
 With --lazy, gs init mounts the slice at dir (default: the current, empty
 directory) as a lazy workspace (Linux FUSE; macOS kext-less local NFSv3 by
 default, or macFUSE with --backend fuse). Only the listing
@@ -48,7 +53,7 @@ with its edits. --prefetch <glob> (relative to the mount, repeatable) fetches
 matching files in the background; --redirect <path> (relative to the mount,
 repeatable) redirects heavy build-output directories onto native local disk;
 --read-only refuses writes.`,
-		Args: clibase.MaxArgs(2, "gs init <slice|account:slice> [dir] [--changeset <id-or-handle>] [--warm-cache]  |  gs init --changeset <id-or-handle> [dir]  |  gs init --lazy <slice|account:slice> [dir]"),
+		Args: clibase.MaxArgs(2, "gs init <slice|account:slice> [dir] [--changeset <id-or-handle>] [--warm-cache] [--trust-hooks]  |  gs init --changeset <id-or-handle> [dir]  |  gs init --lazy <slice|account:slice> [dir]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sliceArg, dirArg, err := ParseInitPositionalArgs(args, initChangeset)
 			if err != nil {
@@ -61,6 +66,7 @@ repeatable) redirects heavy build-output directories onto native local disk;
 				initOpts := InitOptions{
 					ChangesetSelector: initChangeset,
 					WarmCache:         initWarmCache,
+					TrustHooks:        initTrustHooks,
 				}
 				if dirArg != "" {
 					into, err := PrepareInitDir(app.Cwd(), dirArg)
@@ -96,17 +102,28 @@ repeatable) redirects heavy build-output directories onto native local disk;
 			if err := deps.RunInitLazyWithChangeset(cmd.Context(), *opts, sliceArg, dirArg, readOnlySetting, initPrefetch, initRedirects, backendSetting, lazyTreeSetting, initChangeset); err != nil {
 				return err
 			}
-			if initWarmCache {
-				targetDir := app.Cwd()
-				if dirArg != "" {
-					targetDir = dirArg
-					if !filepath.IsAbs(targetDir) {
-						targetDir = filepath.Join(app.Cwd(), targetDir)
-					}
-					targetDir = filepath.Clean(targetDir)
+			targetDir := app.Cwd()
+			if dirArg != "" {
+				targetDir = dirArg
+				if !filepath.IsAbs(targetDir) {
+					targetDir = filepath.Join(app.Cwd(), targetDir)
 				}
+				targetDir = filepath.Clean(targetDir)
+			}
+			if initWarmCache {
 				if subApp, subDeps, werr := deps.withDir(app, targetDir); werr == nil {
 					HydrateWarmCacheBestEffort(subApp, subDeps, cmd.Context(), *opts)
+				}
+			}
+			if initTrustHooks && deps.TrustWorkspaceHooks != nil {
+				trusted, terr := deps.TrustWorkspaceHooks(cmd.Context(), targetDir)
+				if terr != nil {
+					return terr
+				}
+				if !opts.Quiet && !opts.JSONOutput() {
+					for _, p := range trusted {
+						fmt.Fprintf(app.Stdout(), "trusted workspace hooks: %s\n", p)
+					}
 				}
 			}
 			return nil
@@ -114,6 +131,7 @@ repeatable) redirects heavy build-output directories onto native local disk;
 	}
 	initCmd.Flags().StringVar(&initChangeset, "changeset", "", "materialize an open changeset (id or handle) into the new workspace")
 	initCmd.Flags().BoolVar(&initWarmCache, "warm-cache", false, "automatically hydrate warm build-cache mounts declared in .gitslice/cache.yaml after init (best-effort on cache miss)")
+	initCmd.Flags().BoolVar(&initTrustHooks, "trust-hooks", false, "immediately trust landed base .gitslice/hooks.yaml files in the new workspace")
 	initCmd.Flags().BoolVar(&initLazy, "lazy", false, "mount the slice as a lazy workspace (FUSE or local NFSv3) instead of checking it out")
 	initCmd.Flags().BoolVar(&initReadOnly, "read-only", false, "with --lazy, refuse writes")
 	initCmd.Flags().StringArrayVar(&initPrefetch, "prefetch", nil, "with --lazy, fetch files matching this glob (relative to the mount, such as 'acme/app/**/*.go') in the background; repeatable")

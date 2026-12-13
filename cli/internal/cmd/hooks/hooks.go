@@ -320,6 +320,62 @@ func RunStatus(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 	return nil
 }
 
+// TrustWorkspaceBaseHooks discovers and trusts all valid landed base
+// .gitslice/hooks.yaml files in root, returning their slice paths.
+func TrustWorkspaceBaseHooks(app clibase.App, deps Deps, ctx context.Context, root string) ([]string, error) {
+	ws, err := app.ReadWorkspaceConfig()
+	if err != nil {
+		return nil, err
+	}
+	base, err := loadBaseSnapshot(deps, root, ws)
+	if err != nil {
+		return nil, err
+	}
+	cache, err := deps.objectCache()
+	if err != nil {
+		return nil, err
+	}
+	var repo corev1.RepositoryServiceClient
+	if cfg, cfgErr := app.ReadUserConfig(); cfgErr == nil {
+		if conn, dialErr := app.DialServer(ctx, cfg.ServerAddr); dialErr == nil && conn != nil {
+			defer conn.Close()
+			repo = corev1.NewRepositoryServiceClient(conn)
+			ctx = deps.authContext(ctx, cfg)
+		}
+	}
+	files, err := DiscoverBaseHookFiles(app, deps, ctx, repo, cache, root, base)
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, nil
+	}
+	for _, f := range files {
+		if f.Error != "" {
+			return nil, clibase.UserError("invalid_hooks_config", fmt.Sprintf("cannot trust invalid %s: %s", f.Path, f.Error), "Run 'gs validate' to fix the config.")
+		}
+	}
+	wsKey, err := canonicalWorkspaceKey(root)
+	if err != nil {
+		return nil, err
+	}
+	store, err := LoadTrustedHooks(app)
+	if err != nil {
+		return nil, err
+	}
+	trusted := make(map[string]string, len(files))
+	paths := make([]string, 0, len(files))
+	for _, f := range files {
+		trusted[f.Path] = f.Hash
+		paths = append(paths, f.Path)
+	}
+	store.Workspaces[wsKey] = trusted
+	if err := SaveTrustedHooks(app, store); err != nil {
+		return nil, err
+	}
+	return paths, nil
+}
+
 // RunTrust executes `gs hooks trust`.
 func RunTrust(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options) error {
 	ws, err := app.ReadWorkspaceConfig()

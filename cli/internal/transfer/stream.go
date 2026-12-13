@@ -24,10 +24,17 @@ const (
 
 // UploadBlobBytes uploads data via UploadBlob or streams it when above StreamThresholdBytes.
 func UploadBlobBytes(ctx context.Context, blobClient corev1.BlobServiceClient, sliceRef *corev1.SliceRef, contentHash string, data []byte) (*corev1.UploadBlobResponse, error) {
-	if int64(len(data)) > StreamThresholdBytes {
-		return UploadBlobReader(ctx, blobClient, sliceRef, contentHash, int64(len(data)), bytes.NewReader(data))
-	}
-	return blobClient.UploadBlob(ctx, &corev1.UploadBlobRequest{ContentHash: contentHash, Data: data, Slice: sliceRef})
+	var resp *corev1.UploadBlobResponse
+	err := RetryTransient(ctx, DefaultRPCMaxAttempts, func() error {
+		var callErr error
+		if int64(len(data)) > StreamThresholdBytes {
+			resp, callErr = UploadBlobReader(ctx, blobClient, sliceRef, contentHash, int64(len(data)), bytes.NewReader(data))
+		} else {
+			resp, callErr = blobClient.UploadBlob(ctx, &corev1.UploadBlobRequest{ContentHash: contentHash, Data: data, Slice: sliceRef})
+		}
+		return callErr
+	})
+	return resp, err
 }
 
 // UploadBlobReader streams a blob from r via UploadBlobStream.
@@ -70,11 +77,19 @@ func UploadBlobReader(ctx context.Context, blobClient corev1.BlobServiceClient, 
 
 // ReadBlobStreamBytes reads a blob range into memory via ReadBlobStream.
 func ReadBlobStreamBytes(ctx context.Context, blobClient corev1.BlobServiceClient, sliceRef *corev1.SliceRef, contentHash string, offset, length int64) ([]byte, error) {
-	var b bytes.Buffer
-	if err := WriteBlobStream(ctx, blobClient, sliceRef, contentHash, offset, length, &b); err != nil {
+	var out []byte
+	err := RetryTransient(ctx, DefaultRPCMaxAttempts, func() error {
+		var b bytes.Buffer
+		if err := WriteBlobStream(ctx, blobClient, sliceRef, contentHash, offset, length, &b); err != nil {
+			return err
+		}
+		out = b.Bytes()
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	return b.Bytes(), nil
+	return out, nil
 }
 
 // WriteBlobStream streams a blob range into dst via ReadBlobStream.

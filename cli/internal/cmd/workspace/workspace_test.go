@@ -446,6 +446,9 @@ func TestNewCommandsAndStatusCommandMetadata(t *testing.T) {
 	if cmds[0].Name() != "init" || cmds[1].Name() != "workspace" || cmds[2].Name() != "sync" {
 		t.Fatalf("unexpected command names: %s, %s, %s", cmds[0].Name(), cmds[1].Name(), cmds[2].Name())
 	}
+	if cmds[0].Flags().Lookup("trust-hooks") == nil {
+		t.Fatalf("init command missing --trust-hooks flag")
+	}
 	wsCmd := cmds[1]
 	if len(wsCmd.Aliases) != 1 || wsCmd.Aliases[0] != "ws" {
 		t.Fatalf("workspace aliases = %v, want [ws]", wsCmd.Aliases)
@@ -470,5 +473,20 @@ func TestNewCommandsAndStatusCommandMetadata(t *testing.T) {
 	}
 	if statusCmd.Flags().Lookup("local") == nil || statusCmd.Flags().Lookup("relative") == nil {
 		t.Fatalf("status command missing --local or --relative flags")
+	}
+}
+
+func TestDiscoverBaseHookConfigPaths(t *testing.T) {
+	entries := []*corev1.TreeEntry{
+		{Path: "/acme/app/.gitslice/hooks.yaml", Kind: corev1.EntryKind_ENTRY_KIND_FILE},
+		{Path: "/acme/app/.gitslice/automations.yaml", Kind: corev1.EntryKind_ENTRY_KIND_FILE},
+		{Path: "/acme/.gitslice/hooks.yaml", Kind: corev1.EntryKind_ENTRY_KIND_FILE},
+		{Path: "/acme/app/hooks.yaml", Kind: corev1.EntryKind_ENTRY_KIND_FILE},
+		{Path: "/acme/sub/.gitslice/hooks.yaml", Kind: corev1.EntryKind_ENTRY_KIND_DIRECTORY},
+	}
+	got := discoverBaseHookConfigPaths(entries)
+	want := []string{"/acme/.gitslice/hooks.yaml", "/acme/app/.gitslice/hooks.yaml"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("discoverBaseHookConfigPaths = %v, want %v", got, want)
 	}
 }

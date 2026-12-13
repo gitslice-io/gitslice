@@ -14,6 +14,7 @@ import (
 	wsmeta "gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/internal/worktree"
 	"gitslice.io/gitslice/cli/mountd"
+	clientcache "gitslice.io/gitslice/client/cache"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -24,11 +25,14 @@ import (
 // StatusOutput is the structured JSON output for `gs status`.
 type StatusOutput struct {
 	Workspace          string       `json:"workspace"`
+	Root               string       `json:"root,omitempty"`
+	FilesUnder         string       `json:"files_under,omitempty"`
 	ChangedPathCount   int          `json:"changed_path_count"`
 	ChangedPaths       []string     `json:"changed_paths"`
 	Changes            []PathChange `json:"changes"`
 	LinesAdded         int          `json:"lines_added"`
 	LinesRemoved       int          `json:"lines_removed"`
+	UncountedPathCount int          `json:"uncounted_path_count,omitempty"`
 	ConflictCount      int          `json:"conflict_count,omitempty"`
 	ConflictPaths      []string     `json:"conflict_paths,omitempty"`
 	CurrentChangesetID string       `json:"changeset_id,omitempty"`
@@ -303,7 +307,20 @@ func RunStatus(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 	}
 	cache, _ := deps.objectCache(app)
 	changes := SummarizeChanges(edits, found.Base, found.Current, cache)
-	added, removed, _ := ChangeTotals(changes)
+	added, removed, uncounted := ChangeTotals(changes)
+	if uncounted > 0 && !local && !found.Offline && !found.Refused && cache != nil && conn != nil {
+		if hydratedCount := hydrateMissingStatusBaseBlobs(
+			deps.authContext(ctx, cfg),
+			conn,
+			cache,
+			&corev1.SliceRef{Account: ws.Account, Slice: ws.Slice},
+			found.Base,
+			changes,
+		); hydratedCount > 0 {
+			changes = SummarizeChanges(edits, found.Base, found.Current, cache)
+			added, removed, uncounted = ChangeTotals(changes)
+		}
+	}
 	conflictState, hasConflicts, err := deps.readWorkspaceConflictState(app)
 	if err != nil {
 		return err
@@ -312,13 +329,18 @@ func RunStatus(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 	if hasConflicts && conflictState.ChangesetID == state.CurrentChangesetID {
 		conflictPaths = worktree.ConflictStatePaths(conflictState)
 	}
+	wsRoot, _ := workspaceRootFrom(app.Cwd())
+	filesUnder := FilesLocation(ws.IncludedPaths)
 	output := StatusOutput{
 		Workspace:          ws.Account + ":" + ws.Slice,
+		Root:               wsRoot,
+		FilesUnder:         filesUnder,
 		ChangedPathCount:   len(changedPaths),
 		ChangedPaths:       changedPaths,
 		Changes:            changes,
 		LinesAdded:         added,
 		LinesRemoved:       removed,
+		UncountedPathCount: uncounted,
 		ConflictCount:      len(conflictPaths),
 		ConflictPaths:      conflictPaths,
 		CurrentChangesetID: state.CurrentChangesetID,
@@ -363,6 +385,9 @@ func RunStatus(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 	}
 	stdout := app.Stdout()
 	fmt.Fprintf(stdout, "workspace: %s\n", output.Workspace)
+	if output.FilesUnder != "" {
+		fmt.Fprintf(stdout, "files under: %s\n", output.FilesUnder)
+	}
 	if found.Offline {
 		note := "showing this workspace's own edits"
 		if stack != nil {
@@ -383,7 +408,11 @@ func RunStatus(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 		fmt.Fprintln(stdout, "status: clean")
 		return nil
 	}
-	fmt.Fprintf(stdout, "status: %s\n", ChangeHeadline(changes))
+	headline := ChangeHeadline(changes)
+	if uncounted > 0 {
+		headline += fmt.Sprintf(" (%d uncached)", uncounted)
+	}
+	fmt.Fprintf(stdout, "status: %s\n", headline)
 	if output.ConflictCount > 0 {
 		fmt.Fprintf(stdout, "conflicts: %d unresolved path(s)\n", output.ConflictCount)
 		for _, p := range output.ConflictPaths {
@@ -396,6 +425,92 @@ func RunStatus(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 	PrintChangeSummary(stdout, changes, "  ", app.ColorEnabled(opts))
 	PrintOverlapWarnings(stdout, output.OverlapWarnings)
 	return nil
+}
+
+const (
+	statusBaseHydrateMaxBlobs = 64
+	statusBaseHydrateMaxBytes = 16 << 20
+)
+
+// hydrateMissingStatusBaseBlobs best-effort fetches uncached base blobs for
+// uncounted modified/deleted/renamed paths so online `gs status` prints
+// accurate per-file +N -M line counts even after a local cache prune.
+func hydrateMissingStatusBaseBlobs(
+	ctx context.Context,
+	conn *grpc.ClientConn,
+	cache *clientcache.ObjectCache,
+	sliceRef *corev1.SliceRef,
+	base wsmeta.BaseSnapshot,
+	changes []PathChange,
+) int {
+	if conn == nil || cache == nil || len(changes) == 0 {
+		return 0
+	}
+	seen := map[string]struct{}{}
+	var hashes []string
+	var expectedBytes int64
+	for _, c := range changes {
+		if c.Counted || c.Binary {
+			continue
+		}
+		basePath := c.Path
+		if c.Kind == "renamed" && c.OldPath != "" {
+			basePath = c.OldPath
+		}
+		bf, ok := base.Files[basePath]
+		if !ok || bf.ContentHash == "" || cache.Exists(bf.ContentHash) {
+			continue
+		}
+		if bf.Size > 0 && expectedBytes+bf.Size > statusBaseHydrateMaxBytes {
+			continue
+		}
+		if _, dup := seen[bf.ContentHash]; dup {
+			continue
+		}
+		seen[bf.ContentHash] = struct{}{}
+		hashes = append(hashes, bf.ContentHash)
+		if bf.Size > 0 {
+			expectedBytes += bf.Size
+		}
+		if len(hashes) >= statusBaseHydrateMaxBlobs {
+			break
+		}
+	}
+	if len(hashes) == 0 {
+		return 0
+	}
+	callCtx, cancel := context.WithTimeout(ctx, StatusServerTimeout)
+	defer cancel()
+	blobClient := corev1.NewBlobServiceClient(conn)
+	res, err := blobClient.ReadBlobs(callCtx, &corev1.ReadBlobsRequest{
+		Slice:         sliceRef,
+		ContentHashes: hashes,
+	})
+	hydrated := 0
+	if err == nil {
+		for _, entry := range res.GetBlobs() {
+			if entry.GetContentHash() == "" || entry.GetData() == nil {
+				continue
+			}
+			if _, putErr := transfer.PutVerifiedCachedBytes(cache, entry.GetContentHash(), entry.GetContentHash(), entry.GetData()); putErr == nil {
+				hydrated++
+			}
+		}
+		return hydrated
+	}
+	if grpcstatus.Code(err) != codes.Unimplemented {
+		return 0
+	}
+	for _, h := range hashes {
+		data, serr := transfer.ReadBlobStreamBytes(callCtx, blobClient, sliceRef, h, 0, 0)
+		if serr != nil {
+			continue
+		}
+		if _, putErr := transfer.PutVerifiedCachedBytes(cache, h, h, data); putErr == nil {
+			hydrated++
+		}
+	}
+	return hydrated
 }
 
 // relativeChanges shows each path relative to the working directory (gs

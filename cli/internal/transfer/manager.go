@@ -197,12 +197,17 @@ func (tm *Manager) fetchBatch(
 	for i, t := range targets {
 		paths[i] = t.Path
 	}
-	res, err := tm.Repo.ReadFiles(ctx, &corev1.ReadFilesRequest{
-		CommitId:   commitID,
-		RootTreeId: rootTreeID,
-		Paths:      paths,
-		Slice:      tm.SliceRef,
-	}, grpc.UseCompressor(gzip.Name))
+	var res *corev1.ReadFilesResponse
+	err := RetryTransient(ctx, DefaultRPCMaxAttempts, func() error {
+		var callErr error
+		res, callErr = tm.Repo.ReadFiles(ctx, &corev1.ReadFilesRequest{
+			CommitId:   commitID,
+			RootTreeId: rootTreeID,
+			Paths:      paths,
+			Slice:      tm.SliceRef,
+		}, grpc.UseCompressor(gzip.Name))
+		return callErr
+	})
 	if err != nil {
 		code := grpcstatus.Code(err)
 		if code == codes.Unimplemented || code == codes.ResourceExhausted || code == codes.NotFound {
@@ -273,22 +278,29 @@ func (tm *Manager) streamTargetToCache(
 	target RemoteReadTarget,
 ) (int64, bool, error) {
 	if tm.Blob != nil && target.ContentHash != "" && tm.Cache != nil {
-		stream, err := tm.Blob.ReadBlobStream(ctx, &corev1.ReadBlobStreamRequest{
-			Slice:       tm.SliceRef,
-			ContentHash: target.ContentHash,
+		var cachedSize int64
+		err := RetryTransient(ctx, DefaultRPCMaxAttempts, func() error {
+			stream, callErr := tm.Blob.ReadBlobStream(ctx, &corev1.ReadBlobStreamRequest{
+				Slice:       tm.SliceRef,
+				ContentHash: target.ContentHash,
+			})
+			if callErr != nil {
+				return callErr
+			}
+			cached, putErr := tm.Cache.PutReader(NewBlobStreamReader(stream))
+			if putErr != nil {
+				return putErr
+			}
+			if cached.ContentHash != target.ContentHash {
+				return fmt.Errorf("content hash mismatch for %s: got %s, want %s", firstNonEmpty(target.Path, target.ContentHash), cached.ContentHash, target.ContentHash)
+			}
+			cachedSize = cached.Size
+			return nil
 		})
 		if err == nil {
-			cached, putErr := tm.Cache.PutReader(NewBlobStreamReader(stream))
-			if putErr == nil {
-				if cached.ContentHash != target.ContentHash {
-					return 0, false, fmt.Errorf("content hash mismatch for %s: got %s, want %s", firstNonEmpty(target.Path, target.ContentHash), cached.ContentHash, target.ContentHash)
-				}
-				return cached.Size, true, nil
-			}
-			if grpcstatus.Code(putErr) != codes.NotFound && grpcstatus.Code(putErr) != codes.Unimplemented || target.Path == "" {
-				return 0, false, putErr
-			}
-		} else if grpcstatus.Code(err) != codes.NotFound && grpcstatus.Code(err) != codes.Unimplemented || target.Path == "" {
+			return cachedSize, true, nil
+		}
+		if grpcstatus.Code(err) != codes.NotFound && grpcstatus.Code(err) != codes.Unimplemented || target.Path == "" {
 			return 0, false, err
 		}
 	}
@@ -321,12 +333,17 @@ func (tm *Manager) FetchSingleTarget(
 	if !ok || tm.Repo == nil {
 		return nil, false, fmt.Errorf("repository client cannot read %s", target.Path)
 	}
-	read, err := reader.ReadFile(ctx, &corev1.ReadFileRequest{
-		CommitId:   commitID,
-		RootTreeId: rootTreeID,
-		Path:       target.Path,
-		Slice:      tm.SliceRef,
-	}, grpc.UseCompressor(gzip.Name))
+	var read *corev1.ReadFileResponse
+	err := RetryTransient(ctx, DefaultRPCMaxAttempts, func() error {
+		var callErr error
+		read, callErr = reader.ReadFile(ctx, &corev1.ReadFileRequest{
+			CommitId:   commitID,
+			RootTreeId: rootTreeID,
+			Path:       target.Path,
+			Slice:      tm.SliceRef,
+		}, grpc.UseCompressor(gzip.Name))
+		return callErr
+	})
 	resolver, canResolve := tm.Repo.(pathResolver)
 	if grpcstatus.Code(err) == codes.ResourceExhausted && tm.Blob != nil && canResolve {
 		resolved, resErr := resolver.ResolvePath(ctx, &corev1.ResolvePathRequest{
@@ -458,9 +475,14 @@ func (tm *Manager) AttachAndUploadBlobs(
 	const statusBatchSize = 512
 	for start := 0; start < len(hashes); start += statusBatchSize {
 		end := min(start+statusBatchSize, len(hashes))
-		status, err := tm.Blob.GetBlobStatus(ctx, &corev1.GetBlobStatusRequest{
-			ContentHashes: hashes[start:end],
-			Slice:         tm.SliceRef,
+		var status *corev1.GetBlobStatusResponse
+		err := RetryTransient(ctx, DefaultRPCMaxAttempts, func() error {
+			var callErr error
+			status, callErr = tm.Blob.GetBlobStatus(ctx, &corev1.GetBlobStatusRequest{
+				ContentHashes: hashes[start:end],
+				Slice:         tm.SliceRef,
+			})
+			return callErr
 		})
 		if err != nil {
 			if grpcstatus.Code(err) == codes.Unimplemented {
@@ -570,21 +592,32 @@ func (tm *Manager) AttachAndUploadBlobs(
 
 func (tm *Manager) uploadFromSource(ctx context.Context, hash string, src BlobUploadSource) (*corev1.UploadBlobResponse, error) {
 	if src.OpenReader != nil && src.Size > StreamThresholdBytes {
-		rc, size, err := src.OpenReader()
+		var resp *corev1.UploadBlobResponse
+		var usedStream bool
+		err := RetryTransient(ctx, DefaultRPCMaxAttempts, func() error {
+			rc, size, openErr := src.OpenReader()
+			if openErr != nil {
+				return openErr
+			}
+			defer rc.Close()
+			if size <= StreamThresholdBytes {
+				return nil
+			}
+			usedStream = true
+			var callErr error
+			resp, callErr = UploadBlobReader(ctx, tm.Blob, tm.SliceRef, hash, size, rc)
+			return callErr
+		})
 		if err != nil {
 			return nil, err
 		}
-		defer rc.Close()
-		if size > StreamThresholdBytes {
-			return UploadBlobReader(ctx, tm.Blob, tm.SliceRef, hash, size, rc)
+		if usedStream {
+			return resp, nil
 		}
 	}
 	data, err := src.ReadBytes()
 	if err != nil {
 		return nil, err
-	}
-	if int64(len(data)) > StreamThresholdBytes {
-		return UploadBlobReader(ctx, tm.Blob, tm.SliceRef, hash, int64(len(data)), bytes.NewReader(data))
 	}
 	return UploadBlobBytes(ctx, tm.Blob, tm.SliceRef, hash, data)
 }

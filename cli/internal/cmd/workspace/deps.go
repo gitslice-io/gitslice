@@ -134,6 +134,10 @@ type Deps struct {
 	LazyListingAt             func(ctx context.Context, conn *grpc.ClientConn, cfg wsmeta.UserConfig, lw *LazyHandle, commitID string) (*lazyfs.Manifest, error)
 	RebaseLazyWorkspace       func(lw *LazyHandle, newManifest *lazyfs.Manifest, resolve func(edit lazyfs.Edit) mountd.Resolution) (mountd.ControlReply, error)
 	SwitchLazyWorkspace       func(ctx context.Context, conn *grpc.ClientConn, cfg wsmeta.UserConfig, ws wsmeta.Config, lw *LazyHandle, newManifest *lazyfs.Manifest, snapshot wsmeta.BaseSnapshot) error
+
+	// TrustWorkspaceHooks trusts landed base .gitslice/hooks.yaml files in dir
+	// (used by `gs init --trust-hooks`).
+	TrustWorkspaceHooks func(ctx context.Context, dir string) ([]string, error)
 }
 
 func (d Deps) authContext(ctx context.Context, cfg wsmeta.UserConfig) context.Context {

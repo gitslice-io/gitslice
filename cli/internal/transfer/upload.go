@@ -232,7 +232,12 @@ func uploadBlobsInBatches(ctx context.Context, blobClient corev1.BlobServiceClie
 				}
 				req.Blobs[i] = &corev1.UploadBlobsEntry{ContentHash: blob.hash, Data: data}
 			}
-			res, err := blobClient.UploadBlobs(groupCtx, req, grpc.UseCompressor(gzip.Name))
+			var res *corev1.UploadBlobsResponse
+			err := RetryTransient(groupCtx, DefaultRPCMaxAttempts, func() error {
+				var callErr error
+				res, callErr = blobClient.UploadBlobs(groupCtx, req, grpc.UseCompressor(gzip.Name))
+				return callErr
+			})
 			if err != nil {
 				if grpcstatus.Code(err) == codes.Unimplemented {
 					for _, blob := range job {
@@ -268,12 +273,18 @@ func uploadCachedBlob(ctx context.Context, blobClient corev1.BlobServiceClient, 
 		return nil, fmt.Errorf("stat cached object %s: %w", hash, err)
 	}
 	if info.Size() > StreamThresholdBytes {
-		f, err := cache.Open(hash)
-		if err != nil {
-			return nil, fmt.Errorf("open cached object %s: %w", hash, err)
-		}
-		defer f.Close()
-		return UploadBlobReader(ctx, blobClient, sliceRef, hash, info.Size(), f)
+		var resp *corev1.UploadBlobResponse
+		err := RetryTransient(ctx, DefaultRPCMaxAttempts, func() error {
+			f, openErr := cache.Open(hash)
+			if openErr != nil {
+				return fmt.Errorf("open cached object %s: %w", hash, openErr)
+			}
+			defer f.Close()
+			var callErr error
+			resp, callErr = UploadBlobReader(ctx, blobClient, sliceRef, hash, info.Size(), f)
+			return callErr
+		})
+		return resp, err
 	}
 	data, err := cache.Read(hash)
 	if err != nil {

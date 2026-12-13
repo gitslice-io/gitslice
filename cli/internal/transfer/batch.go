@@ -127,10 +127,15 @@ func BatchReadCommitDiffFiles(
 		if len(sub) == 0 {
 			return nil
 		}
-		res, err := repo.ReadFiles(bctx, &corev1.ReadFilesRequest{
-			CommitId: commit.Id,
-			Paths:    sub,
-		}, grpc.UseCompressor(gzip.Name))
+		var res *corev1.ReadFilesResponse
+		err := RetryTransient(bctx, DefaultRPCMaxAttempts, func() error {
+			var callErr error
+			res, callErr = repo.ReadFiles(bctx, &corev1.ReadFilesRequest{
+				CommitId: commit.Id,
+				Paths:    sub,
+			}, grpc.UseCompressor(gzip.Name))
+			return callErr
+		})
 		if err == nil {
 			files := res.GetFiles()
 			mu.Lock()
