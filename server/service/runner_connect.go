@@ -8,6 +8,7 @@ import (
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/runnerhub"
+	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -252,17 +253,22 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 			done := make(chan struct{})
 			eventSubCancel = cancelSub
 			eventSubDone = done
-			deps := watchDeps{
-				Auth:          s.Auth,
-				Changesets:    s.Changesets,
-				Slices:        s.Slices,
-				Checks:        s.Checks,
-				Automations:   s.Automations,
-				Notifications: s.Notifications,
-				AutomationSvc: s.automationSvc,
-				Watch:         s.watch,
+			var authFolderRead notification.AutomationFolderReadAuthorizer
+			if s.automationSvc != nil {
+				authFolderRead = s.automationSvc.ensureAutomationFolderRunReadAccess
 			}
-			opts := watchSessionOptions{
+			deps := notification.WatchDeps{
+				Auth:                          s.Auth,
+				Changesets:                    s.Changesets,
+				Slices:                        s.Slices,
+				Checks:                        s.Checks,
+				Automations:                   s.Automations,
+				Notifications:                 s.Notifications,
+				AuthorizeAutomationFolderRead: authFolderRead,
+				AutomationRunProto:            automationRunProto,
+				Watch:                         s.watch,
+			}
+			opts := notification.WatchSessionOptions{
 				SubjectID:            subjectID,
 				ChangesetIDs:         append([]string(nil), sub.GetChangesetIds()...),
 				AutomationRunIDs:     append([]string(nil), sub.GetAutomationRunIds()...),
@@ -274,7 +280,7 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 			}
 			go func() {
 				defer close(done)
-				_ = runWatchSession(subCtx, deps, opts, daemonEventSink{conn: conn})
+				_ = notification.RunWatchSession(subCtx, deps, opts, daemonEventSink{conn: conn})
 			}()
 		}
 	}

@@ -18,6 +18,7 @@ import (
 	"gitslice.io/gitslice/server/internal/pubsub"
 	"gitslice.io/gitslice/server/internal/runnerhub"
 	"gitslice.io/gitslice/server/internal/searchshard"
+	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
 )
 
@@ -85,7 +86,7 @@ type Handlers struct {
 	gate   *activity.Gate
 	leases storage.LeaseCoordinator
 	nodeID string
-	watch  *watchHub
+	watch  *notification.WatchHub
 }
 
 // Stores supplies the metadata persistence backends required by [New].
@@ -131,11 +132,11 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 	}
 	hub := runnerhub.New()
 	checkLogs := pubsub.NewHub[*corev1.CheckRunLog](256)
-	watch := newWatchHub(opts.ClusterBus)
-	stores.Checks = wrapWatchChecks(stores.Checks, watch)
-	stores.Automations = wrapWatchAutomations(stores.Automations, watch)
-	stores.Notifications = wrapWatchNotifications(stores.Notifications, watch)
-	stores.Changesets = wrapWatchChangesets(stores.Changesets, watch)
+	watch := notification.NewWatchHub(opts.ClusterBus)
+	stores.Checks = notification.WrapCheckStore(stores.Checks, watch)
+	stores.Automations = notification.WrapAutomationStore(stores.Automations, watch)
+	stores.Notifications = notification.WrapNotificationStore(stores.Notifications, watch)
+	stores.Changesets = notification.WrapChangesetStore(stores.Changesets, watch)
 	checkDispatcher := &checkDispatcher{
 		Auth:        stores.Auth,
 		Checks:      stores.Checks,
@@ -310,15 +311,16 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		},
 		CodeIntel: codeIntelSvc,
 		Notification: &NotificationService{
-			Auth:          stores.Auth,
-			Changesets:    stores.Changesets,
-			Slices:        stores.Slices,
-			Checks:        stores.Checks,
-			Automations:   stores.Automations,
-			Notifications: stores.Notifications,
-			AuthService:   authSvc,
-			AutomationSvc: automationSvc,
-			watch:         watch,
+			Auth:                          stores.Auth,
+			Changesets:                    stores.Changesets,
+			Slices:                        stores.Slices,
+			Checks:                        stores.Checks,
+			Automations:                   stores.Automations,
+			Notifications:                 stores.Notifications,
+			ActionItems:                   authSvc,
+			AuthorizeAutomationFolderRead: automationSvc.ensureAutomationFolderRunReadAccess,
+			AutomationRunProto:            automationRunProto,
+			Watch:                         watch,
 		},
 		Automation: automationSvc,
 		AutomationRun: &AutomationRunService{

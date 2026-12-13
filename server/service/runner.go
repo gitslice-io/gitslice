@@ -11,6 +11,7 @@ import (
 	"gitslice.io/gitslice/server/internal/doorbell"
 	"gitslice.io/gitslice/server/internal/pubsub"
 	"gitslice.io/gitslice/server/internal/runnerhub"
+	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -31,7 +32,7 @@ type RunnerService struct {
 
 	hub           *runnerhub.Hub
 	checkLogs     *pubsub.Hub[*corev1.CheckRunLog]
-	watch         *watchHub
+	watch         *notification.WatchHub
 	dispatcher    *checkDispatcher
 	changesets    *ChangesetService
 	automationSvc *AutomationService

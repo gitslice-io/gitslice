@@ -16,6 +16,11 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// checkLogHeartbeatInterval controls how often CheckService.StreamCheckRun
+// emits a keepalive frame during silent build/test stretches (design/44).
+// Variable for deterministic tests.
+var checkLogHeartbeatInterval = 20 * time.Second
+
 // CheckService implements gitslice.core.v1.CheckService for querying and
 // reporting CI check runs, artifacts, and logs on patchsets.
 type CheckService struct {

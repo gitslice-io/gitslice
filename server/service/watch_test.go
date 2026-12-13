@@ -8,6 +8,7 @@ import (
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/clusterbus"
+	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 	"google.golang.org/grpc"
@@ -60,9 +61,9 @@ func (f *fakeConnectStream) Recv() (*corev1.DaemonMessage, error) {
 }
 
 func TestWatchEventsSnapshotLiveCheckAutomationInboxAndHeartbeat(t *testing.T) {
-	prevHB := watchHeartbeatInterval
-	watchHeartbeatInterval = 30 * time.Millisecond
-	t.Cleanup(func() { watchHeartbeatInterval = prevHB })
+	prevHB := notification.WatchHeartbeatInterval
+	notification.WatchHeartbeatInterval = 30 * time.Millisecond
+	t.Cleanup(func() { notification.WatchHeartbeatInterval = prevHB })
 
 	mem := memory.New()
 	mem.AddPersonalAccount("user_alice", "alice")

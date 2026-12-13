@@ -91,9 +91,11 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 	}
 
 	pkgs := listModulePackages(t, serverDir)
+	seenServerPkgs := make(map[string]bool, len(pkgs))
 	for _, pkg := range pkgs {
 		rel := strings.TrimPrefix(pkg.ImportPath, srvMod)
 		rel = strings.TrimPrefix(rel, "/")
+		seenServerPkgs[rel] = true
 
 		// 2. Zero grpc-gateway, cli, client, or contracts/workspace imports anywhere in the server module (including tests).
 		for _, imp := range allPackageImports(pkg) {
@@ -153,7 +155,7 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 			if strings.HasPrefix(rel, "service/") {
 				sub := strings.TrimPrefix(rel, "service/")
 				domain := strings.SplitN(sub, "/", 2)[0]
-				for _, imp := range pkg.Imports {
+				for _, imp := range allPackageImports(pkg) {
 					if imp == srvMod+"/service" {
 						t.Errorf("service domain isolation violation: %s must not import parent %s", pkg.ImportPath, imp)
 					}
@@ -215,6 +217,21 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+
+	// 4b. Registered isolated service domain packages must stay extracted under server/service/<domain>.
+	for _, domainPkg := range []string{
+		"service/cache",
+		"service/codeintel",
+		"service/decision",
+		"service/issue",
+		"service/notification",
+		"service/release",
+		"service/secret",
+	} {
+		if !seenServerPkgs[domainPkg] {
+			t.Errorf("service domain isolation violation: expected isolated domain package %s/%s to exist", srvMod, domainPkg)
 		}
 	}
 
