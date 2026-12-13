@@ -605,7 +605,9 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 	}
 	if (event.Kind == storage.EventChangesetSubmitted || event.Kind == storage.EventPush) && len(changedAutomationFolders) > 0 {
 		for _, folder := range changedAutomationFolders {
-			e.syncFolderTriggers(ctx, info.account, folder, treeID, headCommit)
+			if err := e.syncFolderTriggers(ctx, info.account, folder, treeID, headCommit); err != nil {
+				return err
+			}
 		}
 	}
 	for _, kind := range kinds {

@@ -24,6 +24,8 @@ import (
 	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/objectstore/filesystem"
 	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/server/internal/automations"
+	"gitslice.io/gitslice/server/internal/projector"
 	_ "gitslice.io/gitslice/server/postgres"
 	"gitslice.io/gitslice/server/service"
 	"gitslice.io/gitslice/server/storage"
@@ -137,8 +139,103 @@ func newRootCommand(stdout, stderr io.Writer, jsonMode *bool) *cobra.Command {
 	}
 	compactLogsCmd.Flags().IntVar(&compactBatchSize, "batch-size", compactBatchSize, "number of runs/rows to compact per batch")
 
-	root.AddCommand(rebuildCmd, gcCmd, migrateManifestsCmd, compactLogsCmd)
+	projectCmd := &cobra.Command{
+		Use:   "project",
+		Short: "Inspect and reconcile commit-watermark FileProjectors",
+	}
+	var projStatusName string
+	projectStatusCmd := &cobra.Command{
+		Use:   "status",
+		Short: "Show projector_checkpoints watermarks and last errors",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runAdminProjectStatus(cmd.Context(), stdout, *jsonMode, projStatusName)
+		},
+	}
+	projectStatusCmd.Flags().StringVar(&projStatusName, "projector", "", "filter to one projector name (default: all)")
+
+	var projRecName, projRecRef string
+	projectReconcileCmd := &cobra.Command{
+		Use:   "reconcile",
+		Short: "Force full head-tree reconciliation for registered FileProjectors",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runAdminProjectReconcile(cmd.Context(), stdout, *jsonMode, projRecName, projRecRef)
+		},
+	}
+	projectReconcileCmd.Flags().StringVar(&projRecName, "projector", "", "reconcile only this projector name (default: all)")
+	projectReconcileCmd.Flags().StringVar(&projRecRef, "ref", "", "reconcile only this ref (default: all active refs)")
+	projectCmd.AddCommand(projectStatusCmd, projectReconcileCmd)
+
+	root.AddCommand(rebuildCmd, gcCmd, migrateManifestsCmd, compactLogsCmd, projectCmd)
 	return root
+}
+
+func runAdminProjectStatus(ctx context.Context, stdout io.Writer, jsonOutput bool, projectorName string) error {
+	db, _, err := openAdminStores(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	cps, err := db.Projectors().ListProjectorCheckpoints(ctx, projectorName)
+	if err != nil {
+		return err
+	}
+	if jsonOutput {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]any{"checkpoints": cps})
+	}
+	if len(cps) == 0 {
+		fmt.Fprintln(stdout, "no projector checkpoints recorded")
+		return nil
+	}
+	for _, cp := range cps {
+		line := fmt.Sprintf("%s  ref=%s  v%d  commit=%s  updated=%s",
+			cp.ProjectorName, cp.Ref, cp.SchemaVersion, cp.LastCommitID, cp.UpdatedAt.UTC().Format(time.RFC3339))
+		if cp.LastError != "" {
+			line += "  error=" + cp.LastError
+		}
+		fmt.Fprintln(stdout, line)
+	}
+	return nil
+}
+
+func runAdminProjectReconcile(ctx context.Context, stdout io.Writer, jsonOutput bool, projectorName, targetRef string) error {
+	db, objectStore, err := openAdminStores(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	autoEngine := automations.NewEngine(automations.Stores{
+		Repository:  db.Repository(),
+		Automations: db.Automations(),
+	}, automations.Options{Tree: service.TreeFiles{Repository: db.Repository(), Objects: objectStore}})
+	runner := projector.NewRunner(projector.Config{
+		Repo:        db.Repository(),
+		Checkpoints: db.Projectors(),
+	})
+	runner.Register(&service.SliceManifestProjector{
+		Auth:       db.Auth(),
+		Repository: db.Repository(),
+		Slices:     db.Slices(),
+		Changesets: db.Changesets(),
+		Objects:    objectStore,
+		Mirrors:    db.GitMirrors(),
+	})
+	runner.Register(autoEngine.NewTriggerProjector())
+	stats, err := runner.Reconcile(ctx, projectorName, targetRef)
+	if err != nil {
+		return err
+	}
+	if jsonOutput {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(stats)
+	}
+	fmt.Fprintf(stdout, "reconciled %d ref(s): %d projector pass(es) (%d full), %d checkpoint(s) updated, %d error(s)\n",
+		stats.RefsScanned, stats.ProjectorsRun, stats.FullReconciles, stats.CheckpointsMoved, stats.Errors)
+	return nil
 }
 
 func runAdminCompactLogs(ctx context.Context, stdout io.Writer, jsonOutput bool, batchSize int) error {

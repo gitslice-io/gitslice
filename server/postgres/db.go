@@ -60,6 +60,7 @@ type DB struct {
 	agentPause     *AgentPauseStore
 	decisions      *DecisionStore
 	caches         *CacheStore
+	projectors     *ProjectorStore
 	blames         *BlameStore
 	mirrors        *GitMirrorStore
 	packedObjects  *PackedObjectStore
@@ -358,6 +359,11 @@ func (d *DB) Caches() *CacheStore {
 	return d.caches
 }
 
+// Projectors returns the FileProjector commit-head checkpoint store.
+func (d *DB) Projectors() *ProjectorStore {
+	return d.projectors
+}
+
 // PackedObjects returns the Postgres byte-range index for packed object storage.
 func (d *DB) PackedObjects() *PackedObjectStore {
 	return d.packedObjects
@@ -405,6 +411,7 @@ func (d *DB) initStores() {
 	d.agentPause = &AgentPauseStore{db: d.db}
 	d.decisions = &DecisionStore{db: d.db}
 	d.caches = &CacheStore{db: d.db, readPool: d.readPool}
+	d.projectors = &ProjectorStore{db: d.db}
 	d.blames = &BlameStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
 	d.mirrors = &GitMirrorStore{db: d.db}
 	d.packedObjects = &PackedObjectStore{db: d.db, readPool: d.readPool, writeDB: d.publishDB}

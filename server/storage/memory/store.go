@@ -30,6 +30,7 @@ type Stores struct {
 	AgentPause    *AgentPauseStore
 	Decisions     *DecisionStore
 	Caches        *CacheStore
+	Projectors    *ProjectorStore
 	Blames        *BlameStore
 	GitMirrors    *GitMirrorStore
 	Coordinator   *LeaseStore
@@ -301,6 +302,7 @@ func New() *Stores {
 		AgentPause:    &AgentPauseStore{b: b},
 		Decisions:     &DecisionStore{b: b},
 		Caches:        &CacheStore{b: b},
+		Projectors:    NewProjectorStore(),
 		Blames:        &BlameStore{b: b},
 		GitMirrors:    &GitMirrorStore{b: b},
 		Coordinator:   &LeaseStore{b: b},

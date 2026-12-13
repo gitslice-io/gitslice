@@ -33,26 +33,42 @@ type inboundWebhookEventData struct {
 	JSON         any               `json:"json,omitempty"`
 }
 
+// SyncFolderTriggersAtTree syncs automation_schedules and inbound_webhooks for
+// one folder against treeID/commitID, returning any storage or tree read error
+// so callers (such as the commit-watermark FileProjector runner) can retry
+// without advancing their checkpoint.
+func (e *Engine) SyncFolderTriggersAtTree(ctx context.Context, account, folder, treeID, commitID string) error {
+	return e.syncFolderTriggers(ctx, account, folder, treeID, commitID)
+}
+
 // syncFolderTriggers syncs automation_schedules and inbound_webhooks for one
 // folder whenever its .gitslice/automations.yaml changes on a landed commit.
-func (e *Engine) syncFolderTriggers(ctx context.Context, account, folder, treeID, commitID string) {
+func (e *Engine) syncFolderTriggers(ctx context.Context, account, folder, treeID, commitID string) error {
 	if e.opts.Tree == nil || e.stores.Automations == nil || account == "" || folder == "" {
-		return
+		return nil
 	}
 	file := strings.TrimRight(folder, "/") + "/" + FileName
 	data, err := e.opts.Tree.ReadFile(ctx, treeID, file)
 	if errors.Is(err, ErrNotFound) {
-		_ = e.stores.Automations.SyncFolderSchedules(ctx, account, folder, nil)
-		_ = e.stores.Automations.SyncFolderInboundWebhooks(ctx, account, folder, nil)
-		return
+		if serr := e.stores.Automations.SyncFolderSchedules(ctx, account, folder, nil); serr != nil {
+			return fmt.Errorf("clear folder schedules for %s: %w", folder, serr)
+		}
+		if werr := e.stores.Automations.SyncFolderInboundWebhooks(ctx, account, folder, nil); werr != nil {
+			return fmt.Errorf("clear folder inbound webhooks for %s: %w", folder, werr)
+		}
+		return nil
 	}
 	if err != nil {
-		slog.WarnContext(ctx, "read automations.yaml for trigger sync", "file", file, "error", err)
-		return
+		return fmt.Errorf("read %s for trigger sync: %w", file, err)
 	}
 	parsed, _, err := ParsePartial(data)
 	if err != nil || parsed == nil {
-		return
+		// Invalid landed YAML is deterministic and cannot succeed on retry;
+		// log and skip rather than blocking the projector checkpoint forever.
+		if err != nil {
+			slog.WarnContext(ctx, "skipping invalid automations.yaml during trigger sync", "file", file, "error", err)
+		}
+		return nil
 	}
 	root := "/" + strings.Trim(account, "/")
 	now := time.Now().UTC()
@@ -90,11 +106,12 @@ func (e *Engine) syncFolderTriggers(ctx context.Context, account, folder, treeID
 		}
 	}
 	if err := e.stores.Automations.SyncFolderSchedules(ctx, account, folder, schedules); err != nil {
-		slog.WarnContext(ctx, "sync folder schedules", "account", account, "folder", folder, "error", err)
+		return fmt.Errorf("sync folder schedules for %s: %w", folder, err)
 	}
 	if err := e.stores.Automations.SyncFolderInboundWebhooks(ctx, account, folder, webhooks); err != nil {
-		slog.WarnContext(ctx, "sync folder inbound webhooks", "account", account, "folder", folder, "error", err)
+		return fmt.Errorf("sync folder inbound webhooks for %s: %w", folder, err)
 	}
+	return nil
 }
 
 // TickSchedules claims any due cron schedules and emits EventSchedule events.

@@ -11,7 +11,15 @@ import (
 	"gitslice.io/gitslice/contracts/slicemanifest"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/gitmirror"
+	"gitslice.io/gitslice/server/internal/projector"
 	"gitslice.io/gitslice/server/storage"
+)
+
+const (
+	// SliceManifestProjectorName identifies SliceManifestProjector in projector_checkpoints.
+	SliceManifestProjectorName = "slice_manifests"
+	// SliceManifestProjectorVersion bumps whenever manifest projection logic changes.
+	SliceManifestProjectorVersion = 1
 )
 
 // SliceManifestProjector listens for landed commits touching
@@ -26,6 +34,45 @@ type SliceManifestProjector struct {
 	Objects      ObjectStore
 	Mirrors      storage.GitMirrorStore
 	MirrorRunner *gitmirror.Runner
+}
+
+func (p *SliceManifestProjector) Name() string { return SliceManifestProjectorName }
+func (p *SliceManifestProjector) Version() int { return SliceManifestProjectorVersion }
+
+func (p *SliceManifestProjector) MatchPath(filePath string) bool {
+	_, _, ok := slicemanifest.ParseManifestPath(filePath)
+	return ok
+}
+
+// Project implements projector.FileProjector against the head commit of req.Ref.
+func (p *SliceManifestProjector) Project(ctx context.Context, req projector.ProjectRequest) error {
+	if p == nil || p.Repository == nil || p.Slices == nil || p.Objects == nil {
+		return nil
+	}
+	actor := strings.TrimSpace(req.Actor)
+	if actor == "" {
+		actor = "system"
+	}
+	seen := map[string]struct{}{}
+	for _, changedPath := range req.ChangedPaths {
+		acct, slug, ok := slicemanifest.ParseManifestPath(changedPath)
+		if !ok {
+			continue
+		}
+		if req.Account != "" && acct != req.Account {
+			continue
+		}
+		key := acct + "/" + slug
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		if err := p.ProjectSliceManifest(ctx, acct, slug, actor); err != nil {
+			slog.WarnContext(ctx, "project slice manifest failed", "account", acct, "slice", slug, "path", changedPath, "error", err)
+			return err
+		}
+	}
+	return nil
 }
 
 // FanOut inspects a recorded event and projects any slice manifest files

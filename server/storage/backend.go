@@ -91,6 +91,7 @@ type Backend interface {
 	AgentPause() AgentPauseStore
 	Decisions() DecisionStore
 	Caches() CacheStore
+	Projectors() ProjectorStore
 	PackedObjects() packed.Index
 	Coordinator() LeaseCoordinator
 

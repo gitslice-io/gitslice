@@ -34,6 +34,7 @@ import (
 	"gitslice.io/gitslice/server/internal/events"
 	"gitslice.io/gitslice/server/internal/indexworker"
 	"gitslice.io/gitslice/server/internal/objectstore/r2"
+	"gitslice.io/gitslice/server/internal/projector"
 	"gitslice.io/gitslice/server/internal/qos"
 	"gitslice.io/gitslice/server/internal/ratelimit"
 	"gitslice.io/gitslice/server/internal/searchshard"
@@ -169,6 +170,7 @@ type App struct {
 	lastReadyOKAt time.Time
 
 	dispatcher        *events.Dispatcher
+	projectorRunner   *projector.Runner
 	indexWorker       *indexworker.Worker
 	pubRunner         *bgloop.Runner
 	bus               clusterbus.Bus
@@ -346,7 +348,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Nudge:               dispatcher.Nudge,
 	}
 	dispatcher.SetConsumers(automationEngine, gitMirrors)
-	dispatcher.SetSliceManifests(&service.SliceManifestProjector{
+	sliceManifestProjector := &service.SliceManifestProjector{
 		Auth:         db.Auth(),
 		Repository:   commitRepo,
 		Slices:       db.Slices(),
@@ -354,6 +356,21 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Objects:      objectStore,
 		Mirrors:      db.GitMirrors(),
 		MirrorRunner: gitMirrors,
+	}
+	projectorRunner := projector.NewRunner(projector.Config{
+		Repo:        commitRepo,
+		Checkpoints: db.Projectors(),
+		Coordinator: db.Coordinator(),
+		Owner:       nodeID,
+		Gate:        app.gate,
+	})
+	projectorRunner.Register(sliceManifestProjector)
+	projectorRunner.Register(automationEngine.NewTriggerProjector())
+	app.projectorRunner = projectorRunner
+	dispatcher.SetSliceManifests(sliceManifestProjector)
+	dispatcher.SetProjectRef(func(ctx context.Context, ref string) error {
+		_, err := projectorRunner.RunRef(ctx, ref)
+		return err
 	})
 	app.dispatcher = dispatcher
 
@@ -444,6 +461,9 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		nudge := func() {
 			if app.indexWorker != nil {
 				app.indexWorker.Nudge()
+			}
+			if app.projectorRunner != nil {
+				app.projectorRunner.Nudge()
 			}
 			dispatcher.Nudge()
 			app.commitHydrator.Nudge()
@@ -635,6 +655,9 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 func (a *App) StartWorkers(ctx context.Context) {
 	if a.dispatcher != nil {
 		a.workers.Go(func() { a.dispatcher.Run(ctx) })
+	}
+	if a.projectorRunner != nil {
+		a.workers.Go(func() { a.projectorRunner.Run(ctx) })
 	}
 	if a.infra != nil && a.infra.db != nil && a.infra.objectStore != nil {
 		a.workers.Go(func() { a.runSliceManifestMigration(ctx) })
