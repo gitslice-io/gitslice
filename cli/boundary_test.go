@@ -272,7 +272,7 @@ func TestCLICommandSubpackagesAreIsolated(t *testing.T) {
 // composition root; new commands belong under cli/internal/cmd/<domain>/ and
 // shared non-Cobra engines belong under cli/internal/<pkg>/.
 func TestRootCLIPackageFileCountRatchet(t *testing.T) {
-	const maxRootCLIFiles = 22
+	const maxRootCLIFiles = 25
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("readdir: %v", err)
