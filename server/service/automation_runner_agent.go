@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/storage"
@@ -116,10 +117,14 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 	// Enforce account + slice kill-switch before minting credentials or starting work.
 	if s.AgentPause != nil {
 		sliceID := ""
+		pauseAccount := claimed.Account
 		if targetSlice != nil {
 			sliceID = targetSlice.GetId()
+			if acct := strings.TrimSpace(targetSlice.GetRef().GetAccount()); acct != "" {
+				pauseAccount = acct
+			}
 		}
-		if pst, perr := s.AgentPause.EffectiveAgentPauseState(ctx, claimed.Account, sliceID); perr == nil && pst.AutomationsPaused {
+		if pst, perr := s.AgentPause.EffectiveAgentPauseState(ctx, pauseAccount, sliceID); perr == nil && pst.AutomationsPaused {
 			msg := "autonomous agents are paused"
 			if pst.Reason != "" {
 				msg += ": " + pst.Reason
@@ -180,15 +185,25 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 	}
 	var writePathGlobs []string
 	if len(agentSpec.WritePaths) > 0 {
-		folderPrefix := strings.TrimRight(claimed.Folder, "/")
+		folderPrefix := "/" + strings.Trim(path.Clean("/"+strings.TrimLeft(claimed.Folder, "/")), "/")
 		writePathGlobs = make([]string, 0, len(agentSpec.WritePaths))
 		for _, wp := range agentSpec.WritePaths {
 			wp = strings.TrimSpace(wp)
 			if wp == "" {
 				continue
 			}
+			if strings.Contains(wp, "..") || strings.ContainsRune(wp, '\\') {
+				releaseOnErr()
+				return RunnerJob{}, fmt.Errorf("action.agent.write_paths entry %q is invalid", wp)
+			}
 			if !strings.HasPrefix(wp, "/") {
 				wp = folderPrefix + "/" + strings.TrimLeft(wp, "/")
+			} else {
+				wp = path.Clean(wp)
+			}
+			if folderPrefix != "/" && !paths.Contains(folderPrefix, wp) {
+				releaseOnErr()
+				return RunnerJob{}, fmt.Errorf("action.agent.write_paths entry %q escapes automation folder %s", wp, claimed.Folder)
 			}
 			writePathGlobs = append(writePathGlobs, wp)
 		}
@@ -267,6 +282,41 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 	}, nil
 }
 
+func sliceOverlapsFolder(slice *corev1.Slice, folder string) bool {
+	if slice == nil {
+		return false
+	}
+	cleanFolder := "/" + strings.Trim(path.Clean("/"+strings.TrimLeft(folder, "/")), "/")
+	if cleanFolder == "/" {
+		return false
+	}
+	if sliceIncludesPath(slice, cleanFolder) {
+		return true
+	}
+	for _, inc := range slice.GetDefinition().GetIncludedPaths() {
+		cleanInc := "/" + strings.Trim(path.Clean("/"+strings.TrimLeft(inc, "/")), "/")
+		if cleanInc != "/" && paths.Contains(cleanFolder, cleanInc) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateAgentTargetSlice(slice *corev1.Slice, claimed *storage.AutomationRun) error {
+	if slice == nil || slice.GetRef() == nil {
+		return fmt.Errorf("agent target slice is missing ref")
+	}
+	if !strings.EqualFold(strings.TrimSpace(slice.GetRef().GetAccount()), strings.TrimSpace(claimed.Account)) {
+		return fmt.Errorf("agent target slice %s/%s belongs to account %q, outside automation account %q",
+			slice.GetRef().GetAccount(), slice.GetRef().GetSlice(), slice.GetRef().GetAccount(), claimed.Account)
+	}
+	if !sliceOverlapsFolder(slice, claimed.Folder) {
+		return fmt.Errorf("agent target slice %s/%s does not overlap automation folder %s",
+			slice.GetRef().GetAccount(), slice.GetRef().GetSlice(), claimed.Folder)
+	}
+	return nil
+}
+
 func (s *AutomationRunService) resolveAgentTargetSlice(
 	ctx context.Context,
 	claimed *storage.AutomationRun,
@@ -292,7 +342,10 @@ func (s *AutomationRunService) resolveAgentTargetSlice(
 			if err != nil {
 				return nil, "", fmt.Errorf("resolve agent target slice %s: %w", candidate, err)
 			}
-			return slice, acct + "/" + name, nil
+			if err := validateAgentTargetSlice(slice, claimed); err != nil {
+				return nil, "", err
+			}
+			return slice, slice.GetRef().GetAccount() + "/" + slice.GetRef().GetSlice(), nil
 		}
 	}
 	// Fallback: find covering slice for the automation's folder (preferring non-home slice if present).
@@ -301,6 +354,9 @@ func (s *AutomationRunService) resolveAgentTargetSlice(
 		for _, id := range covering[claimed.Folder] {
 			sl, gerr := s.Slices.Get(ctx, id)
 			if gerr != nil || sl == nil || sl.GetRef() == nil {
+				continue
+			}
+			if validateAgentTargetSlice(sl, claimed) != nil {
 				continue
 			}
 			if fallback == nil {

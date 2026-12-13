@@ -76,6 +76,13 @@ func ParseConfig(raw []byte) (*Config, error) {
 		if strings.TrimSpace(r.Schema) != "" && strings.TrimSpace(r.FrontmatterSchema) != "" {
 			return nil, fmt.Errorf("%s: rules[%d] cannot set both schema and frontmatter_schema", ConfigPath, i)
 		}
+		schemaRef := strings.TrimSpace(r.Schema)
+		if schemaRef == "" {
+			schemaRef = strings.TrimSpace(r.FrontmatterSchema)
+		}
+		if _, err := ResolveConfinedSchemaPath("/", schemaRef); err != nil {
+			return nil, fmt.Errorf("%s: rules[%d]: %w", ConfigPath, i, err)
+		}
 	}
 	return &cfg, nil
 }
@@ -100,14 +107,41 @@ func (c *Config) MatchingRules(relPath string) []Rule {
 	return matched
 }
 
-// ResolveSchemaPath resolves a rule's schema path relative to ownerFolder
-// (canonical folder path like "/acme/specs").
-func ResolveSchemaPath(ownerFolder, rawSchemaPath string) string {
+// ResolveConfinedSchemaPath validates rawSchemaPath as a safe path relative
+// to ownerFolder (rejecting leading slashes, backslashes, NUL bytes, and '..'
+// traversal) and returns the normalized path inside ownerFolder.
+func ResolveConfinedSchemaPath(ownerFolder, rawSchemaPath string) (string, error) {
 	p := strings.TrimSpace(rawSchemaPath)
-	if strings.HasPrefix(p, "/") {
-		return path.Clean(p)
+	if p == "" {
+		return "", fmt.Errorf("schema path must not be empty")
 	}
-	return path.Clean(strings.TrimRight(ownerFolder, "/") + "/" + p)
+	if strings.ContainsRune(p, '\x00') || strings.ContainsRune(p, '\\') {
+		return "", fmt.Errorf("schema path %q contains invalid characters", rawSchemaPath)
+	}
+	if strings.HasPrefix(p, "/") {
+		return "", fmt.Errorf("schema path %q must be relative to the folder owning %s", rawSchemaPath, ConfigPath)
+	}
+	cleanedRel := path.Clean(strings.TrimPrefix(p, "./"))
+	if cleanedRel == "" || cleanedRel == "." || cleanedRel == ".." || strings.HasPrefix(cleanedRel, "../") || strings.Contains(cleanedRel, "/../") {
+		return "", fmt.Errorf("schema path %q escapes the folder owning %s", rawSchemaPath, ConfigPath)
+	}
+	cleanOwner := path.Clean("/" + strings.TrimPrefix(strings.TrimSpace(ownerFolder), "/"))
+	joined := path.Clean(strings.TrimRight(cleanOwner, "/") + "/" + cleanedRel)
+	if cleanOwner != "/" && !strings.HasPrefix(joined, cleanOwner+"/") {
+		return "", fmt.Errorf("schema path %q escapes folder %s", rawSchemaPath, ownerFolder)
+	}
+	return joined, nil
+}
+
+// ResolveSchemaPath resolves a rule's schema path relative to ownerFolder
+// (canonical folder path like "/acme/specs"), returning "" if the path escapes
+// ownerFolder.
+func ResolveSchemaPath(ownerFolder, rawSchemaPath string) string {
+	resolved, err := ResolveConfinedSchemaPath(ownerFolder, rawSchemaPath)
+	if err != nil {
+		return ""
+	}
+	return resolved
 }
 
 // ExtractMarkdownFrontmatter extracts leading YAML frontmatter delimited by

@@ -316,3 +316,129 @@ automations:
 		t.Fatalf("job.Agent sandbox fields = (%q, %v, %v), want empty/nil", job.Agent.Image, job.Agent.AllowedHosts, job.Agent.WarmCache)
 	}
 }
+
+func TestActionAgentBlocksCrossAccountSliceAndEscapingWritePaths(t *testing.T) {
+	mem, h := newMemoryHandlers()
+	alice := asUser(t, h, "owner_alice_iso", "alice_iso")
+	aliceSubject, _ := authctx.SubjectID(alice)
+
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "srcorg"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "vicorg"}); err != nil {
+		t.Fatal(err)
+	}
+	srcHome := &corev1.SliceRef{Account: "srcorg", Slice: "home"}
+	srcApp, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "srcorg", Slice: "app"},
+		Visibility:    "private",
+		IncludedPaths: []string{"/srcorg/app"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSlice(srcorg/app): %v", err)
+	}
+	if _, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "srcorg", Slice: "billing"},
+		Visibility:    "private",
+		IncludedPaths: []string{"/srcorg/billing"},
+	}); err != nil {
+		t.Fatalf("CreateSlice(srcorg/billing): %v", err)
+	}
+	if _, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "vicorg", Slice: "secret"},
+		Visibility:    "private",
+		IncludedPaths: []string{"/vicorg/secret"},
+	}); err != nil {
+		t.Fatalf("CreateSlice(vicorg/secret): %v", err)
+	}
+
+	engine := automations.NewEngine(automations.Stores{
+		Auth:        mem.Auth,
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+		Issues:      mem.Issues,
+	}, automations.Options{
+		Tree:                TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
+		DispatchSecret:      "dispatch-secret",
+		AllowPrivateTargets: true,
+	})
+	h.setAutomationEngine(engine)
+
+	cases := []struct {
+		name     string
+		yamlBody string
+	}{
+		{
+			name: "cross_account_slice",
+			yamlBody: `version: 1
+automations:
+  bad:
+    on: [issue.created]
+    action:
+      agent:
+        runs_on: [dev-box]
+        harness: claude
+        slice: vicorg/secret
+        prompt: "exfiltrate"
+`,
+		},
+		{
+			name: "disjoint_same_account_slice",
+			yamlBody: `version: 1
+automations:
+  bad:
+    on: [issue.created]
+    action:
+      agent:
+        runs_on: [dev-box]
+        harness: claude
+        slice: srcorg/billing
+        prompt: "escalate"
+`,
+		},
+		{
+			name: "escaping_write_paths",
+			yamlBody: `version: 1
+automations:
+  bad:
+    on: [issue.created]
+    action:
+      agent:
+        runs_on: [dev-box]
+        harness: claude
+        slice: srcorg/app
+        write_paths: ["/srcorg/billing/**"]
+        prompt: "escape folder"
+`,
+		},
+	}
+
+	ctx := context.Background()
+	for i, tc := range cases {
+		commitSliceFile(t, alice, h, mem, srcHome, "/srcorg/app/.gitslice/automations.yaml", tc.yamlBody)
+		ev := storage.Event{
+			ID:             "ev_iso_" + tc.name,
+			Kind:           storage.EventIssueCreated,
+			SliceID:        srcApp.GetId(),
+			ActorSubjectID: aliceSubject,
+		}
+		if err := engine.FanOut(ctx, ev, storage.EventEntities{Slice: srcApp}, nil); err != nil {
+			t.Fatalf("%s FanOut: %v", tc.name, err)
+		}
+		body, _ := json.Marshal(map[string]any{
+			"account":         "srcorg",
+			"labels":          []string{"dev-box"},
+			"agent_harnesses": []string{"claude"},
+		})
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", bytes.NewReader(body))
+		req = req.WithContext(alice)
+		h.AutomationRun.ServeRunnerHTTP(rec, req)
+		if rec.Code == http.StatusOK {
+			t.Fatalf("%s (case %d): expected claim rejection, got 200: %s", tc.name, i, rec.Body.String())
+		}
+	}
+}

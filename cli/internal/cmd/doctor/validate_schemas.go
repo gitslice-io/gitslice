@@ -118,7 +118,20 @@ func ValidateWorkspaceFileSchemas(rootDir string) ([]ConfigValidateFileOutput, e
 				if schemaRef == "" {
 					schemaRef = rule.FrontmatterSchema
 				}
-				schemaAbs := filepath.Join(ownerDir, filepath.FromSlash(strings.TrimLeft(schemaRef, "/")))
+				confinedSchema, cerr := fileschema.ResolveConfinedSchemaPath("/", schemaRef)
+				if cerr != nil {
+					fileOut.Valid = false
+					fileOut.Issues = append(fileOut.Issues, ConfigValidateIssueOutput{
+						Path:     displayTarget,
+						Kind:     "schemas",
+						Code:     "schema_invalid_path",
+						Severity: "error",
+						Message:  cerr.Error(),
+						Source:   "local",
+					})
+					continue
+				}
+				schemaAbs := filepath.Join(ownerDir, filepath.FromSlash(strings.TrimPrefix(confinedSchema, "/")))
 				schemaBytes, serr := os.ReadFile(schemaAbs)
 				if serr != nil {
 					fileOut.Valid = false

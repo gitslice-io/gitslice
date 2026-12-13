@@ -81,3 +81,32 @@ func TestValidateFrontmatterAndYAMLAndJSON(t *testing.T) {
 		t.Fatalf("badJSON violations = %+v, want >= 3", v)
 	}
 }
+
+func TestResolveConfinedSchemaPathBlocksTraversalAndAbsolutePaths(t *testing.T) {
+	resolved, err := ResolveConfinedSchemaPath("/acme/docs", ".gitslice/schemas/spec.schema.json")
+	if err != nil || resolved != "/acme/docs/.gitslice/schemas/spec.schema.json" {
+		t.Fatalf("ResolveConfinedSchemaPath(valid) = (%q, %v)", resolved, err)
+	}
+	for _, bad := range []string{
+		"/victim/private/secret.json",
+		"../secret.json",
+		"../../victim/private/secret.json",
+		".",
+		"..\\victim\\secret.json",
+	} {
+		if got, err := ResolveConfinedSchemaPath("/acme/docs", bad); err == nil {
+			t.Fatalf("expected error for escaping schema path %q, got %q", bad, got)
+		}
+		if got := ResolveSchemaPath("/acme/docs", bad); got != "" {
+			t.Fatalf("ResolveSchemaPath(%q) = %q, want empty string", bad, got)
+		}
+	}
+	for _, rawCfg := range []string{
+		"version: 1\nrules:\n  - paths: [\"**/*.json\"]\n    schema: /victim/private/secret.json\n",
+		"version: 1\nrules:\n  - paths: [\"**/*.md\"]\n    frontmatter_schema: ../../victim/private/secret.json\n",
+	} {
+		if _, err := ParseConfig([]byte(rawCfg)); err == nil {
+			t.Fatalf("expected ParseConfig to reject escaping schema path:\n%s", rawCfg)
+		}
+	}
+}

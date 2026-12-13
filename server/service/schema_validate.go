@@ -16,6 +16,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+const maxSchemaValidateBlobBytes = 16 << 20 // 16 MiB
+
 // validateChangesetFileSchemas enforces any governing .gitslice/schemas.yaml
 // rules for every file added or updated in cs's current patchset. Changesets
 // modifying .gitslice/schemas.yaml itself are also parsed so malformed schema
@@ -166,7 +168,10 @@ func (s *ChangesetService) validateChangesetFileSchemas(ctx context.Context, cs 
 							if schemaRef == "" {
 								schemaRef = rule.FrontmatterSchema
 							}
-							schemaPath := fileschema.ResolveSchemaPath(dir, schemaRef)
+							schemaPath, serr := fileschema.ResolveConfinedSchemaPath(dir, schemaRef)
+							if serr != nil {
+								return status.Errorf(codes.FailedPrecondition, "invalid file schema path in %s/%s: %v", dir, fileschema.ConfigPath, serr)
+							}
 							schemaBytes, sok, serr := readOverlayFile(schemaPath)
 							if serr != nil {
 								return grpcError(serr)
@@ -212,7 +217,7 @@ func (s *ChangesetService) readBlobContent(ctx context.Context, blobID, contentH
 				rc, oerr := s.ObjectStore.Get(ctx, loc, 0, 0)
 				if oerr == nil {
 					defer rc.Close()
-					return io.ReadAll(rc)
+					return readBoundedBlob(rc)
 				}
 			}
 		}
@@ -221,8 +226,19 @@ func (s *ChangesetService) readBlobContent(ctx context.Context, blobID, contentH
 		rc, oerr := s.ObjectStore.Get(ctx, objectstore.BlobKey(strings.TrimSpace(contentHash)), 0, 0)
 		if oerr == nil {
 			defer rc.Close()
-			return io.ReadAll(rc)
+			return readBoundedBlob(rc)
 		}
 	}
 	return nil, fmt.Errorf("%w: blob %s not found", storage.ErrNotFound, blobID)
+}
+
+func readBoundedBlob(rc io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(rc, maxSchemaValidateBlobBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxSchemaValidateBlobBytes {
+		return nil, fmt.Errorf("file exceeds maximum schema validation size (%d bytes)", maxSchemaValidateBlobBytes)
+	}
+	return data, nil
 }
