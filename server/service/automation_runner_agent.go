@@ -25,6 +25,9 @@ type RunnerAgentSpec struct {
 	MaxTurns      int32    `json:"max_turns"`
 	Prompt        string   `json:"prompt"`
 	GSToken       string   `json:"gs_token"`
+	Image         string   `json:"image,omitempty"`
+	AllowedHosts  []string `json:"allowed_hosts,omitempty"`
+	WarmCache     *bool    `json:"warm_cache,omitempty"`
 }
 
 type agentRunEphemeralKeyState struct {
@@ -226,6 +229,11 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 	if deadline.IsZero() {
 		deadline = time.Now().Add(timeout)
 	}
+	var warmCache *bool
+	if agentSpec.WarmCache != nil {
+		v := *agentSpec.WarmCache
+		warmCache = &v
+	}
 	return RunnerJob{
 		RunID:              claimed.ID,
 		RunToken:           s.Engine.RunToken(claimed.ID, deadline.Add(time.Hour)),
@@ -252,6 +260,9 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 			MaxTurns:      agentSpec.MaxTurns,
 			Prompt:        renderedPrompt,
 			GSToken:       secretToken,
+			Image:         agentSpec.Image,
+			AllowedHosts:  append([]string(nil), agentSpec.AllowedHosts...),
+			WarmCache:     warmCache,
 		},
 	}, nil
 }

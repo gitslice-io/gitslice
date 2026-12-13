@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"unicode"
 
 	"github.com/bmatcuk/doublestar/v4"
+
+	"gitslice.io/gitslice/contracts/checks"
 )
 
 // ActionAgent executes a local coding/business agent harness on an opted-in
@@ -18,6 +21,7 @@ const (
 	DefaultAgentMaxTurns      = 40
 	MaxAgentMaxTurns          = 200
 	MaxAgentPromptBytes       = 64 << 10
+	MaxAgentAllowedHosts      = 32
 )
 
 // AgentAction configures a Bring-Your-Own-Agent (BYOA) automation run.
@@ -34,6 +38,9 @@ type AgentAction struct {
 	PromptFile          string            `json:"prompt_file,omitempty"`
 	AllowUntrustedEvent bool              `json:"allow_untrusted_trigger,omitempty"`
 	Env                 map[string]string `json:"env,omitempty"`
+	Image               string            `json:"image,omitempty"`
+	AllowedHosts        []string          `json:"allowed_hosts,omitempty"`
+	WarmCache           *bool             `json:"warm_cache,omitempty"`
 }
 
 // HasRunsOn reports whether the agent action declares runner targets.
@@ -63,6 +70,9 @@ type rawAgentAction struct {
 	PromptFile          string            `yaml:"prompt_file"`
 	AllowUntrustedEvent bool              `yaml:"allow_untrusted_trigger"`
 	Env                 map[string]string `yaml:"env"`
+	Image               string            `yaml:"image"`
+	AllowedHosts        []string          `yaml:"allowed_hosts"`
+	WarmCache           *bool             `yaml:"warm_cache"`
 }
 
 var validAgentHarnesses = map[string]bool{
@@ -181,6 +191,36 @@ func parseAgentAction(raw rawAgentAction) (*AgentAction, error) {
 		}
 	}
 
+	for _, r := range raw.Image {
+		if r < 0x20 || r == 0x7f {
+			return nil, fmt.Errorf("action.agent.image: image reference %q contains control characters", raw.Image)
+		}
+	}
+	image := strings.TrimSpace(raw.Image)
+	if image != "" {
+		if err := checks.ValidateImageRef(image); err != nil {
+			return nil, fmt.Errorf("action.agent.image: %w", err)
+		}
+	}
+
+	if len(raw.AllowedHosts) > MaxAgentAllowedHosts {
+		return nil, fmt.Errorf("action.agent.allowed_hosts allows at most %d entries", MaxAgentAllowedHosts)
+	}
+	var allowedHosts []string
+	for _, rawHost := range raw.AllowedHosts {
+		host, err := parseAgentAllowedHost(rawHost)
+		if err != nil {
+			return nil, err
+		}
+		allowedHosts = appendUnique(allowedHosts, host)
+	}
+
+	var warmCache *bool
+	if raw.WarmCache != nil {
+		v := *raw.WarmCache
+		warmCache = &v
+	}
+
 	return &AgentAction{
 		RunsOn:              targets,
 		Harness:             harness,
@@ -194,7 +234,84 @@ func parseAgentAction(raw rawAgentAction) (*AgentAction, error) {
 		PromptFile:          promptFile,
 		AllowUntrustedEvent: raw.AllowUntrustedEvent,
 		Env:                 env,
+		Image:               image,
+		AllowedHosts:        allowedHosts,
+		WarmCache:           warmCache,
 	}, nil
+}
+
+func parseAgentAllowedHost(raw string) (string, error) {
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("action.agent.allowed_hosts entry %q contains control characters", raw)
+		}
+	}
+	host := strings.ToLower(strings.TrimSpace(raw))
+	if host == "" {
+		return "", fmt.Errorf("action.agent.allowed_hosts entry must not be empty")
+	}
+	if strings.Contains(host, "://") {
+		return "", fmt.Errorf("action.agent.allowed_hosts entry %q must not include a URL scheme", raw)
+	}
+	if strings.Contains(host, "/") {
+		return "", fmt.Errorf("action.agent.allowed_hosts entry %q must not include a path", raw)
+	}
+	if strings.Contains(host, ":") {
+		return "", fmt.Errorf("action.agent.allowed_hosts entry %q must not include a port", raw)
+	}
+	for _, r := range host {
+		if unicode.IsSpace(r) {
+			return "", fmt.Errorf("action.agent.allowed_hosts entry %q must not contain whitespace", raw)
+		}
+	}
+	if host == "*" {
+		return "", fmt.Errorf("action.agent.allowed_hosts entry %q must not be a bare wildcard", raw)
+	}
+	base := host
+	if strings.HasPrefix(host, "*.") {
+		base = strings.TrimPrefix(host, "*.")
+		if !strings.Contains(base, ".") {
+			return "", fmt.Errorf("action.agent.allowed_hosts entry %q must include a domain after '*.' (e.g. *.example.com)", raw)
+		}
+	} else if strings.Contains(host, "*") {
+		return "", fmt.Errorf("action.agent.allowed_hosts entry %q has invalid wildcard (only leading '*.' is allowed)", raw)
+	}
+	if strings.Contains(base, "*") {
+		return "", fmt.Errorf("action.agent.allowed_hosts entry %q has invalid wildcard (only leading '*.' is allowed)", raw)
+	}
+	if !isValidAllowedHostname(base) {
+		return "", fmt.Errorf("action.agent.allowed_hosts entry %q is not a valid hostname", raw)
+	}
+	return host, nil
+}
+
+func isValidAllowedHostname(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if !isASCIIAlphaNum(label[0]) || !isASCIIAlphaNum(label[len(label)-1]) {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			b := label[i]
+			if !isASCIIAlphaNum(b) && b != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
 }
 
 // RenderTemplate expands {{event.*}} and {{inputs.*}} placeholders in an

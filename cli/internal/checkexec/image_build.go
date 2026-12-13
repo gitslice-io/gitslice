@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,9 +30,18 @@ type cachedImageBuildSpec struct {
 	tempPattern  string
 	tempErrLabel string
 	phaseLabel   string
-	stdin        io.Reader
 	prepareDir   func(contextDir string) (dockerfileArg string, err error)
 	onBuilt      func()
+}
+
+func writeDockerfileToContext(dockerfile string) func(contextDir string) (string, error) {
+	return func(contextDir string) (string, error) {
+		dfPath := filepath.Join(contextDir, "Dockerfile")
+		if err := os.WriteFile(dfPath, []byte(dockerfile), 0o644); err != nil {
+			return "", fmt.Errorf("write Dockerfile: %w", err)
+		}
+		return dfPath, nil
+	}
 }
 
 // buildCachedContainerImage serializes concurrent builds per image tag, returns
@@ -68,7 +76,7 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 	}
 	defer os.RemoveAll(contextDir)
 
-	dockerfileArg := "-"
+	dockerfileArg := filepath.Join(contextDir, "Dockerfile")
 	if spec.prepareDir != nil {
 		dockerfileArg, err = spec.prepareDir(contextDir)
 		if err != nil {
@@ -83,13 +91,19 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 	buildCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	buildArgs := []string{
-		"build",
-		"--label", spec.label,
+	buildArgs := []string{"build"}
+	if strings.TrimSpace(spec.label) != "" {
+		buildArgs = append(buildArgs, "--label", spec.label)
+	}
+	buildArgs = append(buildArgs,
 		"-t", spec.tag,
 		"-f", dockerfileArg,
-	}
-	if !appleContainer {
+	)
+	if appleContainer {
+		if arch := AppleContainerArch(); arch != "" {
+			buildArgs = append(buildArgs, "--arch", arch)
+		}
+	} else {
 		buildArgs = append(buildArgs, containerBuildNetworkArgs()...)
 		buildArgs = append(buildArgs, containerBuildTLSArgs(spec.runtime)...)
 	}
@@ -97,9 +111,6 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 
 	cmd := exec.CommandContext(buildCtx, spec.runtime, buildArgs...)
 	cmd.Env = containerEnvForBinary(spec.runtime)
-	if spec.stdin != nil {
-		cmd.Stdin = spec.stdin
-	}
 	pg := newProcessGroup(cmd)
 	defer pg.Close()
 	var output cappedBuffer
@@ -145,6 +156,42 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 	return setupMs, false, nil, nil
 }
 
+// BuildCachedDockerfile builds and caches an OCI image from inline Dockerfile
+// content written to an on-disk Dockerfile inside a temporary build context.
+// If the image tag already exists locally, cached is true and setupMs is 0.
+func BuildCachedDockerfile(ctx context.Context, runtimePath, tag, label, dockerfile string, timeout time.Duration) (setupMs int64, cached bool, err error) {
+	if strings.TrimSpace(runtimePath) == "" {
+		return 0, false, fmt.Errorf("container runtime path is required")
+	}
+	if strings.TrimSpace(dockerfile) == "" {
+		return 0, false, fmt.Errorf("dockerfile content is required")
+	}
+	setupMs, cached, result, err := buildCachedContainerImage(ctx, cachedImageBuildSpec{
+		runtime:      runtimePath,
+		tag:          tag,
+		label:        label,
+		timeout:      timeout,
+		tempPattern:  "gitslice-image-build-*",
+		tempErrLabel: "create dockerfile build context",
+		phaseLabel:   "image build",
+		prepareDir:   writeDockerfileToContext(dockerfile),
+	})
+	if err != nil {
+		return setupMs, false, err
+	}
+	if result != nil {
+		msg := strings.TrimSpace(result.Summary)
+		if msg == "" {
+			msg = "image build failed"
+		}
+		if log := strings.TrimSpace(result.Log); log != "" {
+			return setupMs, false, fmt.Errorf("%s: %s", msg, log)
+		}
+		return setupMs, false, errors.New(msg)
+	}
+	return setupMs, cached, nil
+}
+
 func prepareContainerImage(ctx context.Context, runtime, image string, setup []string, timeout time.Duration) (string, int64, bool, *Result, error) {
 	dockerfile, err := setupDockerfile(image, setup)
 	if err != nil {
@@ -159,7 +206,7 @@ func prepareContainerImage(ctx context.Context, runtime, image string, setup []s
 		tempPattern:  "gitslice-ci-context-*",
 		tempErrLabel: "create setup build context",
 		phaseLabel:   "setup",
-		stdin:        strings.NewReader(dockerfile),
+		prepareDir:   writeDockerfileToContext(dockerfile),
 		onBuilt:      func() { pruneSetupImages(runtime) },
 	})
 	return tag, setupMs, cached, result, err
@@ -194,6 +241,9 @@ func ensureBuiltImage(ctx context.Context, rt RuntimeInfo, img builtImage, timeo
 }
 
 func pruneSetupImages(runtime string) {
+	if isAppleContainerBinary(runtime) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	lsCmd := exec.CommandContext(ctx, runtime, "image", "ls",

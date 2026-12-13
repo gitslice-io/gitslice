@@ -3,10 +3,15 @@ package runner
 import (
 	"context"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
+	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/checkexec"
 	"gitslice.io/gitslice/cli/internal/runnerd"
+	"gitslice.io/gitslice/contracts/checks"
 )
 
 type runnerClaimAgent struct {
@@ -19,6 +24,9 @@ type runnerClaimAgent struct {
 	MaxTurns      int32    `json:"max_turns"`
 	Prompt        string   `json:"prompt"`
 	GSToken       string   `json:"gs_token"`
+	Image         string   `json:"image,omitempty"`
+	AllowedHosts  []string `json:"allowed_hosts,omitempty"`
+	WarmCache     *bool    `json:"warm_cache,omitempty"`
 }
 
 type activeRunTracker struct {
@@ -63,13 +71,163 @@ func (t *activeRunTracker) Cancel(runID string) bool {
 }
 
 type pollAgentOptions struct {
-	Harnesses  []string
-	CustomCmd  string
-	Sandbox    string
-	ServerAddr string
-	Insecure   bool
-	WakeCh     <-chan struct{}
-	ActiveRuns *activeRunTracker
+	Harnesses    []string
+	CustomCmd    string
+	Sandbox      string
+	AgentRuntime string
+	Image        string
+	PassEnv      []string
+	EgressAllow  []string
+	UseProxy     *bool
+	Memory       string
+	CPUs         string
+	ServerAddr   string
+	Insecure     bool
+	WakeCh       <-chan struct{}
+	ActiveRuns   *activeRunTracker
+}
+
+type agentFlagInput struct {
+	Harnesses   []string
+	Cmd         string
+	Sandbox     string
+	SandboxSet  bool
+	Runtime     string
+	Image       string
+	PassEnv     []string
+	EgressAllow []string
+	Proxy       bool
+	ProxySet    bool
+	Memory      string
+	MemorySet   bool
+	CPUs        string
+	CPUsSet     bool
+}
+
+type resolvedAgentConfig struct {
+	Harnesses    []string
+	CustomCmd    string
+	Sandbox      string
+	AgentRuntime string
+	Image        string
+	PassEnv      []string
+	EgressAllow  []string
+	Proxy        bool
+	Memory       string
+	CPUs         string
+}
+
+func resolveAgentFlagConfig(in agentFlagInput) (resolvedAgentConfig, error) {
+	agentCmd := strings.TrimSpace(in.Cmd)
+	if agentCmd == "" {
+		agentCmd = strings.TrimSpace(os.Getenv("GITSLICE_AGENT_CMD"))
+	}
+	rawHarnesses := append([]string(nil), in.Harnesses...)
+	if len(rawHarnesses) == 0 {
+		if envH := strings.TrimSpace(os.Getenv("GITSLICE_AGENT_HARNESS")); envH != "" {
+			rawHarnesses = append(rawHarnesses, envH)
+		}
+	}
+	enabledHarnesses, err := runnerd.ParseAgentHarnesses(rawHarnesses, agentCmd != "")
+	if err != nil {
+		return resolvedAgentConfig{}, clibase.UserError("invalid_args", err.Error(), "Use --agent-harness auto, claude, codex, opencode, agy, or custom (with --agent-cmd).")
+	}
+
+	rawSandbox := strings.TrimSpace(in.Sandbox)
+	if !in.SandboxSet {
+		if envS := strings.TrimSpace(os.Getenv("GITSLICE_AGENT_SANDBOX")); envS != "" {
+			rawSandbox = envS
+		}
+	}
+	agentSandbox, err := runnerd.ValidateAgentSandbox(rawSandbox)
+	if err != nil {
+		return resolvedAgentConfig{}, clibase.UserError("invalid_args", err.Error(), "Use --agent-sandbox host or container.")
+	}
+
+	rawRuntime := strings.TrimSpace(in.Runtime)
+	if rawRuntime == "" {
+		rawRuntime = strings.TrimSpace(os.Getenv(runnerd.AgentContainerRuntimeEnv))
+	}
+	agentRuntime, err := checkexec.ValidateRuntimePreference(rawRuntime)
+	if err != nil {
+		return resolvedAgentConfig{}, clibase.UserError("invalid_args", err.Error(), "Use --agent-runtime auto, container, docker, or podman.")
+	}
+
+	agentImage := strings.TrimSpace(in.Image)
+	if agentImage == "" {
+		agentImage = strings.TrimSpace(os.Getenv(runnerd.AgentImageEnv))
+	}
+	if agentImage != "" {
+		if err := checks.ValidateImageRef(agentImage); err != nil {
+			return resolvedAgentConfig{}, clibase.UserError("invalid_args", "invalid --agent-image: "+err.Error(), "")
+		}
+	}
+
+	rawPassEnv := append([]string(nil), in.PassEnv...)
+	if len(rawPassEnv) == 0 {
+		if envP := strings.TrimSpace(os.Getenv(runnerd.AgentPassEnvVar)); envP != "" {
+			rawPassEnv = append(rawPassEnv, envP)
+		}
+	}
+	passEnv, err := runnerd.ParseAgentPassEnv(rawPassEnv)
+	if err != nil {
+		return resolvedAgentConfig{}, clibase.UserError("invalid_args", err.Error(), "")
+	}
+
+	rawEgress := append([]string(nil), in.EgressAllow...)
+	if len(rawEgress) == 0 {
+		if envE := strings.TrimSpace(os.Getenv(runnerd.AgentEgressAllowEnv)); envE != "" {
+			rawEgress = append(rawEgress, envE)
+		}
+	}
+	egressAllow, err := runnerd.ParseAgentEgressAllow(rawEgress)
+	if err != nil {
+		return resolvedAgentConfig{}, clibase.UserError("invalid_args", err.Error(), "")
+	}
+
+	useProxy := true
+	if in.ProxySet {
+		useProxy = in.Proxy
+	} else if parsed, set, perr := runnerd.ParseAgentProxyEnv(os.Getenv(runnerd.AgentProxyEnv)); perr != nil {
+		return resolvedAgentConfig{}, clibase.UserError("invalid_args", perr.Error(), "Set GITSLICE_AGENT_PROXY to true or false.")
+	} else if set {
+		useProxy = parsed
+	}
+
+	rawMemory := strings.TrimSpace(in.Memory)
+	if !in.MemorySet {
+		if envM := strings.TrimSpace(os.Getenv(runnerd.AgentMemoryEnv)); envM != "" {
+			rawMemory = envM
+		}
+	}
+	agentMemory, err := runnerd.ValidateAgentMemory(rawMemory)
+	if err != nil {
+		return resolvedAgentConfig{}, clibase.UserError("invalid_args", err.Error(), "")
+	}
+
+	rawCPUs := strings.TrimSpace(in.CPUs)
+	if !in.CPUsSet {
+		if envC := strings.TrimSpace(os.Getenv(runnerd.AgentCPUsEnv)); envC != "" {
+			rawCPUs = envC
+		}
+	}
+	agentCPUs, err := runnerd.ValidateAgentCPUs(rawCPUs)
+	if err != nil {
+		return resolvedAgentConfig{}, clibase.UserError("invalid_args", err.Error(), "")
+	}
+
+	return resolvedAgentConfig{
+		Harnesses:    enabledHarnesses,
+		CustomCmd:    agentCmd,
+		Sandbox:      agentSandbox,
+		AgentRuntime: agentRuntime,
+		Image:        agentImage,
+		PassEnv:      passEnv,
+		EgressAllow:  egressAllow,
+		Proxy:        useProxy,
+		Memory:       agentMemory,
+		CPUs:         agentCPUs,
+	}, nil
 }
 
 func executeAgentRunnerJob(ctx context.Context, client *http.Client, baseURL string, job *runnerClaimJob, agentOpts pollAgentOptions) error {
@@ -131,6 +289,17 @@ func executeAgentRunnerJob(ctx context.Context, client *http.Client, baseURL str
 	if job.RunToken != "" {
 		maskVals = append(maskVals, job.RunToken)
 	}
+
+	// Prefer job.Agent.Image over runner default --agent-image.
+	image := strings.TrimSpace(job.Agent.Image)
+	if image == "" {
+		image = strings.TrimSpace(agentOpts.Image)
+	}
+	// Merge runner-level --agent-egress-allow with job-level allowed_hosts.
+	allowedHosts := make([]string, 0, len(agentOpts.EgressAllow)+len(job.Agent.AllowedHosts))
+	allowedHosts = append(allowedHosts, agentOpts.EgressAllow...)
+	allowedHosts = append(allowedHosts, job.Agent.AllowedHosts...)
+
 	res := runnerd.ExecuteAgentJob(jobCtx, runnerd.AgentExecOptions{
 		RunID:            job.RunID,
 		Account:          job.Account,
@@ -148,6 +317,14 @@ func executeAgentRunnerJob(ctx context.Context, client *http.Client, baseURL str
 		ServerAddr:       agentOpts.ServerAddr,
 		Insecure:         agentOpts.Insecure,
 		Sandbox:          agentOpts.Sandbox,
+		AgentRuntime:     agentOpts.AgentRuntime,
+		Image:            image,
+		PassEnvKeys:      agentOpts.PassEnv,
+		AllowedHosts:     allowedHosts,
+		UseProxy:         agentOpts.UseProxy,
+		Memory:           agentOpts.Memory,
+		CPUs:             agentOpts.CPUs,
+		WarmCache:        job.Agent.WarmCache,
 		CustomCmd:        agentOpts.CustomCmd,
 		Env:              job.Env,
 		Secrets:          job.Secrets,

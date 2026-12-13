@@ -11,6 +11,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"gitslice.io/gitslice/cli/internal/checkexec"
+	"gitslice.io/gitslice/contracts/checks"
 )
 
 // SupportedAgentHarnesses lists all built-in local coding agent CLIs supported
@@ -22,6 +25,28 @@ var SupportedAgentHarnesses = []string{"claude", "codex", "opencode", "agy"}
 const (
 	AgentSandboxHost      = "host"
 	AgentSandboxContainer = "container"
+
+	// Environment variables for runner-level agent sandbox configuration.
+	AgentContainerRuntimeEnv = "GITSLICE_AGENT_CONTAINER_RUNTIME"
+	AgentImageEnv            = "GITSLICE_AGENT_IMAGE"
+	AgentPassEnvVar          = "GITSLICE_AGENT_PASS_ENV"
+	AgentEgressAllowEnv      = "GITSLICE_AGENT_EGRESS_ALLOW"
+	AgentProxyEnv            = "GITSLICE_AGENT_PROXY"
+	AgentMemoryEnv           = "GITSLICE_AGENT_MEMORY"
+	AgentCPUsEnv             = "GITSLICE_AGENT_CPUS"
+
+	// Default resource limits for sandboxed container agents.
+	DefaultAgentMemory    = "4g"
+	DefaultAgentCPUs      = "2"
+	defaultAgentPIDsLimit = "512"
+
+	// Container-internal paths (all bind mounts are directory-only so Apple
+	// container VirtioFS works reliably).
+	containerWorkspaceDir = "/workspace"
+	containerConfigDir    = "/gitslice/config"
+	containerMetaDir      = "/gitslice/meta"
+	containerPromptFile   = "/gitslice/meta/prompt.md"
+	containerEventFile    = "/gitslice/meta/event.json"
 )
 
 // NormalizeAgentHarness canonicalizes a harness name.
@@ -112,20 +137,156 @@ func ValidateAgentSandbox(raw string) (string, error) {
 	return "", fmt.Errorf("invalid --agent-sandbox %q (use host or container)", raw)
 }
 
+// ParseAgentPassEnv parses repeatable/comma-separated --agent-pass-env keys,
+// validating each key name and deduplicating while preserving order.
+func ParseAgentPassEnv(values []string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, raw := range values {
+		for _, part := range strings.Split(raw, ",") {
+			key := strings.TrimSpace(part)
+			if key == "" {
+				continue
+			}
+			if err := checks.ValidateEnvKey(key); err != nil {
+				return nil, fmt.Errorf("invalid --agent-pass-env key %q: %w", key, err)
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, key)
+		}
+	}
+	return out, nil
+}
+
+// ValidateAgentEgressHost validates one egress allowlist host entry (exact
+// hostname like "registry.npmjs.org" or wildcard like "*.github.com").
+func ValidateAgentEgressHost(raw string) (string, error) {
+	h := strings.ToLower(strings.TrimSpace(raw))
+	if h == "" {
+		return "", fmt.Errorf("egress host is empty")
+	}
+	if strings.ContainsAny(h, " \t\r\n\v\f\x00") {
+		return "", fmt.Errorf("invalid egress host %q: must not contain whitespace or control characters", raw)
+	}
+	if strings.Contains(h, "://") || strings.Contains(h, "/") || strings.Contains(h, ":") {
+		return "", fmt.Errorf("invalid egress host %q: specify a hostname without scheme, port, or path", raw)
+	}
+	if h == "*" {
+		return "", fmt.Errorf("invalid egress host %q: bare wildcard '*' is not allowed", raw)
+	}
+	domain := h
+	if strings.HasPrefix(domain, "*.") {
+		domain = strings.TrimPrefix(domain, "*.")
+		if !strings.Contains(domain, ".") {
+			return "", fmt.Errorf("invalid wildcard egress host %q: must include a domain (e.g. *.github.com)", raw)
+		}
+	} else if strings.Contains(domain, "*") {
+		return "", fmt.Errorf("invalid egress host %q: wildcard is only allowed as a leading '*.' prefix", raw)
+	}
+	labels := strings.Split(domain, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return "", fmt.Errorf("invalid egress host %q", raw)
+		}
+		for _, r := range label {
+			if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-') {
+				return "", fmt.Errorf("invalid egress host %q", raw)
+			}
+		}
+	}
+	return h, nil
+}
+
+// ParseAgentEgressAllow parses repeatable/comma-separated --agent-egress-allow
+// entries, validating and deduplicating them.
+func ParseAgentEgressAllow(values []string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, raw := range values {
+		for _, part := range strings.Split(raw, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			host, err := ValidateAgentEgressHost(trimmed)
+			if err != nil {
+				return nil, err
+			}
+			if seen[host] {
+				continue
+			}
+			seen[host] = true
+			out = append(out, host)
+		}
+	}
+	return out, nil
+}
+
+// ParseAgentProxyEnv parses a boolean env var like GITSLICE_AGENT_PROXY.
+// Returns (value, wasSet, err).
+func ParseAgentProxyEnv(raw string) (bool, bool, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if v == "" {
+		return true, false, nil
+	}
+	switch v {
+	case "1", "true", "yes", "on":
+		return true, true, nil
+	case "0", "false", "no", "off":
+		return false, true, nil
+	default:
+		return false, true, fmt.Errorf("invalid %s value %q (use true or false)", AgentProxyEnv, raw)
+	}
+}
+
+// ValidateAgentMemory validates --agent-memory (empty falls back to DefaultAgentMemory).
+func ValidateAgentMemory(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return DefaultAgentMemory, nil
+	}
+	if _, err := checks.ParseMemoryBytes(v); err != nil {
+		return "", fmt.Errorf("invalid --agent-memory %q: %w", raw, err)
+	}
+	return v, nil
+}
+
+// ValidateAgentCPUs validates --agent-cpus (empty falls back to DefaultAgentCPUs).
+func ValidateAgentCPUs(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return DefaultAgentCPUs, nil
+	}
+	if _, err := checks.ParseCPUs(v); err != nil {
+		return "", fmt.Errorf("invalid --agent-cpus %q: %w", raw, err)
+	}
+	return v, nil
+}
+
 // HarnessCommandSpec describes one local agent invocation.
 type HarnessCommandSpec struct {
-	Harness      string
-	Model        string
-	MaxTurns     int32
-	Prompt       string
-	PromptFile   string
-	EventFile    string
-	WorkDir      string
-	ConfigDir    string
-	CustomCmd    string
-	Sandbox      string
-	ContainerBin string // docker or podman (when Sandbox == "container")
-	BinOverrides map[string]string
+	Harness        string
+	Model          string
+	MaxTurns       int32
+	Prompt         string
+	PromptFile     string
+	EventFile      string
+	WorkDir        string
+	ConfigDir      string
+	MetaDir        string // directory holding prompt.md and event.json
+	CustomCmd      string
+	Sandbox        string
+	Runtime        checkexec.RuntimeInfo // container runtime (when Sandbox == "container")
+	Image          string                // container image (when Sandbox == "container")
+	ContainerName  string                // unique container name (when Sandbox == "container")
+	EnvFile        string                // 0600 --env-file path (when Sandbox == "container")
+	Memory         string                // memory limit (default "4g")
+	CPUs           string                // CPU limit (default "2")
+	AddHostGateway bool                  // pass --add-host=host.docker.internal:host-gateway on Linux Docker
+	BinOverrides   map[string]string
 }
 
 // SelectHarness resolves requested ("auto", "", or a concrete harness) against
@@ -159,6 +320,11 @@ func BuildHarnessCommand(ctx context.Context, spec HarnessCommandSpec) (*exec.Cm
 		bin = override
 	}
 
+	promptFileArg := spec.PromptFile
+	if spec.Sandbox == AgentSandboxContainer {
+		promptFileArg = containerPromptFile
+	}
+
 	var argv []string
 	var stdin io.Reader
 	switch harness {
@@ -182,7 +348,7 @@ func BuildHarnessCommand(ctx context.Context, spec HarnessCommandSpec) (*exec.Cm
 		}
 		argv = append(argv, spec.Prompt)
 	case "agy":
-		argv = []string{bin, "run", "--headless", "--prompt-file", spec.PromptFile}
+		argv = []string{bin, "run", "--headless", "--prompt-file", promptFileArg}
 		if m := strings.TrimSpace(spec.Model); m != "" {
 			argv = append(argv, "--model", m)
 		}
@@ -191,7 +357,7 @@ func BuildHarnessCommand(ctx context.Context, spec HarnessCommandSpec) (*exec.Cm
 		if cmdTmpl == "" {
 			return nil, nil, fmt.Errorf("custom harness requested without --agent-cmd")
 		}
-		if runtime.GOOS == "windows" {
+		if spec.Sandbox != AgentSandboxContainer && runtime.GOOS == "windows" {
 			argv = []string{"cmd", "/C", cmdTmpl}
 		} else {
 			argv = []string{"/bin/sh", "-c", cmdTmpl}
@@ -202,28 +368,81 @@ func BuildHarnessCommand(ctx context.Context, spec HarnessCommandSpec) (*exec.Cm
 	}
 
 	if spec.Sandbox == AgentSandboxContainer {
-		ctr := strings.TrimSpace(spec.ContainerBin)
-		if ctr == "" {
-			runtimes := DetectContainerRuntimes()
-			if len(runtimes) == 0 {
-				return nil, nil, fmt.Errorf("--agent-sandbox container requested, but neither docker nor podman is available")
+		rt := spec.Runtime
+		if !rt.OK() || strings.TrimSpace(rt.Path) == "" {
+			if rt.Err != nil {
+				return nil, nil, fmt.Errorf("--agent-sandbox container: %w", rt.Err)
 			}
-			ctr = runtimes[0]
+			return nil, nil, fmt.Errorf("--agent-sandbox container requested, but no usable container runtime is available")
 		}
-		ctrArgs := []string{
-			"run", "--rm", "-i",
-			"-v", filepath.Clean(spec.WorkDir) + ":/workspace",
-			"-v", filepath.Clean(spec.ConfigDir) + ":/gitslice-config",
-			"-v", filepath.Clean(spec.PromptFile) + ":/gitslice-prompt.md:ro",
-			"-v", filepath.Clean(spec.EventFile) + ":/gitslice-event.json:ro",
-			"-w", "/workspace",
-			"-e", "GS_CONFIG_DIR=/gitslice-config",
-			"-e", "GITSLICE_PROMPT_FILE=/gitslice-prompt.md",
-			"-e", "GITSLICE_EVENT_FILE=/gitslice-event.json",
-			"ubuntu:24.04",
+		image := strings.TrimSpace(spec.Image)
+		if err := checks.ValidateImageRef(image); err != nil {
+			return nil, nil, fmt.Errorf("invalid agent container image: %w", err)
 		}
-		ctrArgs = append(ctrArgs, argv...)
-		cmd := exec.CommandContext(ctx, ctr, ctrArgs...)
+		name := strings.TrimSpace(spec.ContainerName)
+		if name == "" || strings.HasPrefix(name, "-") || strings.ContainsAny(name, " \t\r\n\x00") {
+			return nil, nil, fmt.Errorf("invalid agent container name %q", spec.ContainerName)
+		}
+		mem, err := ValidateAgentMemory(spec.Memory)
+		if err != nil {
+			return nil, nil, err
+		}
+		cpus, err := ValidateAgentCPUs(spec.CPUs)
+		if err != nil {
+			return nil, nil, err
+		}
+		metaDir := strings.TrimSpace(spec.MetaDir)
+		if metaDir == "" && spec.PromptFile != "" {
+			metaDir = filepath.Dir(spec.PromptFile)
+		}
+
+		// Directory-only bind mounts (zero single-file mounts so Apple container
+		// VirtioFS mounts work reliably alongside Docker and Podman).
+		mountArgs := []string{
+			"-v", filepath.Clean(spec.WorkDir) + ":" + containerWorkspaceDir,
+			"-v", filepath.Clean(spec.ConfigDir) + ":" + containerConfigDir,
+			"-v", filepath.Clean(metaDir) + ":" + containerMetaDir + ":ro",
+			"-w", containerWorkspaceDir,
+		}
+		if spec.EnvFile != "" {
+			mountArgs = append(mountArgs, "--env-file", spec.EnvFile)
+		}
+
+		var ctrArgs []string
+		if rt.IsAppleContainer() {
+			ctrArgs = []string{"run", "--rm", "-i", "--name", name}
+			if arch := checkexec.AppleContainerArch(); arch != "" {
+				ctrArgs = append(ctrArgs, "--arch", arch)
+			}
+			ctrArgs = append(ctrArgs,
+				"--cap-drop", "ALL",
+				"--memory", mem,
+				"--cpus", cpus,
+			)
+			ctrArgs = append(ctrArgs, checkexec.ManagedContainerLabelArgs()...)
+			ctrArgs = append(ctrArgs, mountArgs...)
+			ctrArgs = append(ctrArgs, image)
+			ctrArgs = append(ctrArgs, argv...)
+		} else {
+			ctrArgs = []string{
+				"run", "--rm", "-i",
+				"--name", name,
+				"--security-opt=no-new-privileges",
+				"--cap-drop=ALL",
+				"--pids-limit=" + defaultAgentPIDsLimit,
+				"--memory=" + mem,
+				"--cpus=" + cpus,
+			}
+			ctrArgs = append(ctrArgs, checkexec.ManagedContainerLabelArgs()...)
+			if spec.AddHostGateway && rt.Name == "docker" && runtime.GOOS == "linux" {
+				ctrArgs = append(ctrArgs, "--add-host=host.docker.internal:host-gateway")
+			}
+			ctrArgs = append(ctrArgs, mountArgs...)
+			ctrArgs = append(ctrArgs, "--", image)
+			ctrArgs = append(ctrArgs, argv...)
+		}
+
+		cmd := exec.CommandContext(ctx, rt.Path, ctrArgs...)
 		cmd.Dir = spec.WorkDir
 		return cmd, stdin, nil
 	}

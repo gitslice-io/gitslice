@@ -74,6 +74,13 @@ func newPollCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Co
 	var agentHarnesses []string
 	var agentCmd string
 	var agentSandbox string
+	var agentRuntime string
+	var agentImage string
+	var agentPassEnv []string
+	var agentEgressAllow []string
+	var agentProxy bool
+	var agentMemory string
+	var agentCPUs string
 	var pollInterval time.Duration
 	var once bool
 	var serverURL string
@@ -88,29 +95,55 @@ func newPollCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Co
 matching this runner's identity (agent ID, daemon ID, @account/group
 memberships, username, or optional --label). For normal runners, prefer the
 unified command: gs runner start --account <account> [--label <label>] [--agent-harness ...].`,
-		Args: clibase.NoArgs("gs runner poll --account <account> [--daemon-id <id>] [--label <label>]... [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--poll-interval 5s] [--once] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
+		Args: clibase.NoArgs("gs runner poll --account <account> [--daemon-id <id>] [--label <label>]... [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--poll-interval 5s] [--once] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			parsedHarnesses, err := runnerd.ParseAgentHarnesses(agentHarnesses, strings.TrimSpace(agentCmd) != "")
+			agentCfg, err := resolveAgentFlagConfig(agentFlagInput{
+				Harnesses:   agentHarnesses,
+				Cmd:         agentCmd,
+				Sandbox:     agentSandbox,
+				SandboxSet:  cmd.Flags().Changed("agent-sandbox"),
+				Runtime:     agentRuntime,
+				Image:       agentImage,
+				PassEnv:     agentPassEnv,
+				EgressAllow: agentEgressAllow,
+				Proxy:       agentProxy,
+				ProxySet:    cmd.Flags().Changed("agent-proxy"),
+				Memory:      agentMemory,
+				MemorySet:   cmd.Flags().Changed("agent-memory"),
+				CPUs:        agentCPUs,
+				CPUsSet:     cmd.Flags().Changed("agent-cpus"),
+			})
 			if err != nil {
-				return clibase.UserError("invalid_args", err.Error(), "Use --agent-harness auto, claude, codex, opencode, agy, or custom (with --agent-cmd).")
+				return err
 			}
-			sandbox, err := runnerd.ValidateAgentSandbox(agentSandbox)
-			if err != nil {
-				return clibase.UserError("invalid_args", err.Error(), "Use --agent-sandbox host or container.")
-			}
+			useProxy := agentCfg.Proxy
 			return runPoll(cmd.Context(), app, deps, *opts, account, daemonID, labels, pollInterval, once, serverURL, noAutoUpgrade, autoUpgradeInterval, cmd.Flags().Changed("auto-upgrade-interval"), pollAgentOptions{
-				Harnesses: parsedHarnesses,
-				CustomCmd: agentCmd,
-				Sandbox:   sandbox,
+				Harnesses:    agentCfg.Harnesses,
+				CustomCmd:    agentCfg.CustomCmd,
+				Sandbox:      agentCfg.Sandbox,
+				AgentRuntime: agentCfg.AgentRuntime,
+				Image:        agentCfg.Image,
+				PassEnv:      agentCfg.PassEnv,
+				EgressAllow:  agentCfg.EgressAllow,
+				UseProxy:     &useProxy,
+				Memory:       agentCfg.Memory,
+				CPUs:         agentCfg.CPUs,
 			})
 		},
 	}
 	cmd.Flags().StringVar(&account, "account", "", "account slug to claim runs_on jobs for")
 	cmd.Flags().StringVar(&daemonID, "daemon-id", "", "optional runner daemon ID to claim jobs targeted at that runner")
 	cmd.Flags().StringArrayVar(&labels, "label", nil, "optional runner label(s) matching runs_on (admin-authorized)")
-	cmd.Flags().StringArrayVar(&agentHarnesses, "agent-harness", nil, "opt in to local action.agent jobs for one or more harnesses (auto, claude, codex, opencode, agy, custom)")
-	cmd.Flags().StringVar(&agentCmd, "agent-cmd", "", "custom headless agent shell command for --agent-harness custom")
-	cmd.Flags().StringVar(&agentSandbox, "agent-sandbox", runnerd.AgentSandboxHost, "sandbox mode for action.agent runs: host (default) or container")
+	cmd.Flags().StringArrayVar(&agentHarnesses, "agent-harness", nil, "opt in to local action.agent jobs for one or more harnesses (auto, claude, codex, opencode, agy, custom; env GITSLICE_AGENT_HARNESS)")
+	cmd.Flags().StringVar(&agentCmd, "agent-cmd", "", "custom headless agent shell command for --agent-harness custom (env GITSLICE_AGENT_CMD)")
+	cmd.Flags().StringVar(&agentSandbox, "agent-sandbox", runnerd.AgentSandboxHost, "sandbox mode for action.agent runs: host (default) or container (env GITSLICE_AGENT_SANDBOX)")
+	cmd.Flags().StringVar(&agentRuntime, "agent-runtime", "", "container runtime for --agent-sandbox container: auto, container, docker, or podman (env GITSLICE_AGENT_CONTAINER_RUNTIME)")
+	cmd.Flags().StringVar(&agentImage, "agent-image", "", "custom container image for --agent-sandbox container (env GITSLICE_AGENT_IMAGE)")
+	cmd.Flags().StringArrayVar(&agentPassEnv, "agent-pass-env", nil, "extra host env key(s) allowed for sandboxed agents (repeatable or comma-separated; env GITSLICE_AGENT_PASS_ENV)")
+	cmd.Flags().StringArrayVar(&agentEgressAllow, "agent-egress-allow", nil, "extra allowed egress host(s) for the agent sandbox proxy (repeatable or comma-separated; env GITSLICE_AGENT_EGRESS_ALLOW)")
+	cmd.Flags().BoolVar(&agentProxy, "agent-proxy", true, "enable host-side credential-injecting & egress-allowlist proxy in --agent-sandbox container mode (env GITSLICE_AGENT_PROXY)")
+	cmd.Flags().StringVar(&agentMemory, "agent-memory", runnerd.DefaultAgentMemory, "memory limit for sandboxed container agents (env GITSLICE_AGENT_MEMORY)")
+	cmd.Flags().StringVar(&agentCPUs, "agent-cpus", runnerd.DefaultAgentCPUs, "CPU limit for sandboxed container agents (env GITSLICE_AGENT_CPUS)")
 	cmd.Flags().DurationVar(&pollInterval, "poll-interval", 5*time.Second, "poll interval when no job is queued")
 	cmd.Flags().BoolVar(&once, "once", false, "claim and run at most one job, then exit")
 	cmd.Flags().StringVar(&serverURL, "server-url", "", "override HTTP(S) base URL (defaults to signed-in server)")

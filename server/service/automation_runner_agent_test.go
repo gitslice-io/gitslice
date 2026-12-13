@@ -59,6 +59,9 @@ automations:
         write_paths: ["src/**"]
         max_changesets: 2
         max_turns: 25
+        image: ghcr.io/factorg/agent:v1
+        allowed_hosts: ["Registry.NPMJS.org", "*.github.com", "registry.npmjs.org"]
+        warm_cache: false
         prompt: "Fix issue #{{event.issue.number}}: {{event.issue.title}}"
 `)
 
@@ -180,6 +183,16 @@ automations:
 	if job.Agent.Harness != "claude" || job.Agent.Slice != "factorg/app" || job.Agent.Role != "contributor" || job.Agent.MaxChangesets != 2 {
 		t.Fatalf("job.Agent = %+v", job.Agent)
 	}
+	if job.Agent.Image != "ghcr.io/factorg/agent:v1" {
+		t.Fatalf("job.Agent.Image = %q, want ghcr.io/factorg/agent:v1", job.Agent.Image)
+	}
+	wantHosts := []string{"registry.npmjs.org", "*.github.com"}
+	if len(job.Agent.AllowedHosts) != len(wantHosts) || job.Agent.AllowedHosts[0] != wantHosts[0] || job.Agent.AllowedHosts[1] != wantHosts[1] {
+		t.Fatalf("job.Agent.AllowedHosts = %v, want %v", job.Agent.AllowedHosts, wantHosts)
+	}
+	if job.Agent.WarmCache == nil || *job.Agent.WarmCache {
+		t.Fatalf("job.Agent.WarmCache = %v, want *false", job.Agent.WarmCache)
+	}
 	if job.Agent.Prompt != "Fix issue #1: Nil pointer in scheduler" {
 		t.Fatalf("rendered prompt = %q", job.Agent.Prompt)
 	}
@@ -209,5 +222,97 @@ automations:
 	}
 	if _, err := mem.Auth.AuthenticateToken(ctx, job.Agent.GSToken); err == nil {
 		t.Fatal("expected ephemeral API key to be revoked after FinishRun, but it still authenticated!")
+	}
+}
+
+func TestActionAgentRunnerClaimSandboxDefaultsOmitted(t *testing.T) {
+	mem, h := newMemoryHandlers()
+	alice := asUser(t, h, "owner_alice", "alice")
+	aliceSubject, _ := authctx.SubjectID(alice)
+
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "factorg"}); err != nil {
+		t.Fatal(err)
+	}
+	homeRef := &corev1.SliceRef{Account: "factorg", Slice: "home"}
+	appSlice, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "factorg", Slice: "app"},
+		Visibility:    "private",
+		IncludedPaths: []string{"/factorg/app"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSlice: %v", err)
+	}
+
+	commitSliceFile(t, alice, h, mem, homeRef, "/factorg/app/.gitslice/automations.yaml", `version: 1
+automations:
+  minimal:
+    on: [issue.created]
+    action:
+      agent:
+        runs_on: [dev-box]
+        harness: claude
+        slice: factorg/app
+        prompt: "Inspect issue"
+`)
+
+	engine := automations.NewEngine(automations.Stores{
+		Auth:        mem.Auth,
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+		Issues:      mem.Issues,
+	}, automations.Options{
+		Tree:                TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
+		DispatchSecret:      "dispatch-secret",
+		AllowPrivateTargets: true,
+	})
+	h.setAutomationEngine(engine)
+
+	ctx := context.Background()
+	ev := storage.Event{
+		ID:             "ev_minimal",
+		Kind:           storage.EventIssueCreated,
+		SliceID:        appSlice.GetId(),
+		ActorSubjectID: aliceSubject,
+	}
+	envJSON, _ := json.Marshal(map[string]any{
+		"slice": map[string]any{"full_name": "factorg/app"},
+	})
+	if err := engine.FanOut(ctx, ev, storage.EventEntities{Slice: appSlice}, envJSON); err != nil {
+		t.Fatalf("FanOut: %v", err)
+	}
+
+	body, _ := json.Marshal(map[string]any{
+		"account":         "factorg",
+		"labels":          []string{"dev-box"},
+		"agent_harnesses": []string{"claude"},
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", bytes.NewReader(body))
+	req = req.WithContext(alice)
+	h.AutomationRun.ServeRunnerHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("claim = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("unmarshal raw: %v", err)
+	}
+	agentRaw, _ := raw["agent"].(map[string]any)
+	for _, omittedKey := range []string{"image", "allowed_hosts", "warm_cache"} {
+		if _, exists := agentRaw[omittedKey]; exists {
+			t.Fatalf("expected %q to be omitted when unset, got %v", omittedKey, agentRaw[omittedKey])
+		}
+	}
+
+	var job RunnerJob
+	if err := json.Unmarshal(rec.Body.Bytes(), &job); err != nil {
+		t.Fatalf("decode RunnerJob: %v", err)
+	}
+	if job.Agent.Image != "" || len(job.Agent.AllowedHosts) != 0 || job.Agent.WarmCache != nil {
+		t.Fatalf("job.Agent sandbox fields = (%q, %v, %v), want empty/nil", job.Agent.Image, job.Agent.AllowedHosts, job.Agent.WarmCache)
 	}
 }

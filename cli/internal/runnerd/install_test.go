@@ -303,3 +303,89 @@ func TestIsServiceInstalledRunningUnderServiceManagerAndFormatInstallCommand(t *
 		t.Fatalf("FormatInstallCommand = %q, want %q", got, want)
 	}
 }
+
+func TestInstallServiceAgentSandboxOptions(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "config")
+	makeProbes := func(environ []string) ServiceProbes {
+		return ServiceProbes{
+			OSName:       "linux",
+			Executable:   func() (string, error) { return "/opt/gs", nil },
+			EvalSymlinks: func(path string) (string, error) { return path, nil },
+			LookPath:     func(string) (string, error) { return "", os.ErrNotExist },
+			Environ:      func() []string { return environ },
+			UserHome:     func() (string, error) { return home, nil },
+			Command:      func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
+		}
+	}
+
+	var printed bytes.Buffer
+	opts := InstallOptions{
+		Name:             "agent-box",
+		Account:          "acme",
+		AgentHarnesses:   []string{"claude,codex"},
+		AgentSandbox:     "container",
+		AgentRuntime:     "container",
+		AgentImage:       "ghcr.io/acme/agent:v1",
+		AgentPassEnv:     []string{"GITHUB_TOKEN,NPM_TOKEN"},
+		AgentEgressAllow: []string{"registry.npmjs.org,*.github.com"},
+		AgentProxy:       false,
+		AgentProxySet:    true,
+		AgentMemory:      "8g",
+		AgentCPUs:        "4",
+		Print:            true,
+	}
+	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin", "GITSLICE_AGENT_PROXY=true"}), home, home, opts, true, &printed); err != nil {
+		t.Fatalf("InstallService(agent sandbox) error = %v", err)
+	}
+	unit := printed.String()
+	for _, want := range []string{
+		`Environment="GITSLICE_AGENT_CONTAINER_RUNTIME=container"`,
+		`--agent-harness "claude"`,
+		`--agent-harness "codex"`,
+		`--agent-sandbox "container"`,
+		`--agent-image "ghcr.io/acme/agent:v1"`,
+		`--agent-pass-env "GITHUB_TOKEN"`,
+		`--agent-pass-env "NPM_TOKEN"`,
+		`--agent-egress-allow "registry.npmjs.org"`,
+		`--agent-egress-allow "*.github.com"`,
+		`--agent-proxy=false`,
+		`--agent-memory "8g"`,
+		`--agent-cpus "4"`,
+	} {
+		if !strings.Contains(unit, want) {
+			t.Fatalf("systemd unit missing %q:\n%s", want, unit)
+		}
+	}
+	if strings.Contains(unit, "GITSLICE_AGENT_PROXY=") {
+		t.Fatalf("explicit --agent-proxy=false should clear GITSLICE_AGENT_PROXY env:\n%s", unit)
+	}
+
+	// Explicit --agent-runtime auto clears caller-provided GITSLICE_AGENT_CONTAINER_RUNTIME.
+	printed.Reset()
+	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin", "GITSLICE_AGENT_CONTAINER_RUNTIME=docker"}), home, home, InstallOptions{
+		Name:         "auto-agent",
+		AgentRuntime: "auto",
+		Print:        true,
+	}, true, &printed); err != nil {
+		t.Fatalf("InstallService(auto agent runtime) error = %v", err)
+	}
+	if strings.Contains(printed.String(), "GITSLICE_AGENT_CONTAINER_RUNTIME") {
+		t.Fatalf("unit should clear GITSLICE_AGENT_CONTAINER_RUNTIME when auto:\n%s", printed.String())
+	}
+
+	formatted := FormatInstallCommand(opts)
+	for _, want := range []string{
+		"--agent-harness 'claude,codex'",
+		"--agent-sandbox container",
+		"--agent-runtime container",
+		"--agent-image ghcr.io/acme/agent:v1",
+		"--agent-proxy=false",
+		"--agent-memory 8g",
+		"--agent-cpus 4",
+	} {
+		if !strings.Contains(formatted, want) {
+			t.Fatalf("FormatInstallCommand missing %q: %s", want, formatted)
+		}
+	}
+}

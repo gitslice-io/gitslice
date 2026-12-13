@@ -30,6 +30,17 @@ type StartOptions struct {
 	AgentHarnesses         []string
 	AgentCmd               string
 	AgentSandbox           string
+	AgentSandboxSet        bool
+	AgentRuntime           string
+	AgentImage             string
+	AgentPassEnv           []string
+	AgentEgressAllow       []string
+	AgentProxy             bool
+	AgentProxySet          bool
+	AgentMemory            string
+	AgentMemorySet         bool
+	AgentCPUs              string
+	AgentCPUsSet           bool
 	PollInterval           time.Duration
 	PollIntervalSet        bool
 	Concurrency            int
@@ -50,11 +61,15 @@ func newStartCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.C
 	startCmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start a local CI & automation runner daemon (or --events-only push listener)",
-		Args:  clibase.NoArgs("gs runner start [--name NAME] [--events-only] [--once] [--account ACCOUNT] [--label LABEL]... [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--container-runtime auto|docker|podman|container] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--events-socket PATH|none] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
+		Args:  clibase.NoArgs("gs runner start [--name NAME] [--events-only] [--once] [--account ACCOUNT] [--label LABEL]... [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--container-runtime auto|docker|podman|container] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--events-socket PATH|none] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start.DetachSet = cmd.Flags().Changed("detach-after")
 			start.PollIntervalSet = cmd.Flags().Changed("poll-interval")
 			start.AutoUpgradeIntervalSet = cmd.Flags().Changed("auto-upgrade-interval")
+			start.AgentSandboxSet = cmd.Flags().Changed("agent-sandbox")
+			start.AgentProxySet = cmd.Flags().Changed("agent-proxy")
+			start.AgentMemorySet = cmd.Flags().Changed("agent-memory")
+			start.AgentCPUsSet = cmd.Flags().Changed("agent-cpus")
 			return runStart(cmd.Context(), app, deps, *opts, start)
 		},
 	}
@@ -66,6 +81,13 @@ func newStartCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.C
 	startCmd.Flags().StringArrayVar(&start.AgentHarnesses, "agent-harness", nil, "opt in to executing local action.agent jobs for one or more harnesses (auto, claude, codex, opencode, agy, custom; env GITSLICE_AGENT_HARNESS)")
 	startCmd.Flags().StringVar(&start.AgentCmd, "agent-cmd", "", "custom headless agent command template when using --agent-harness custom (env GITSLICE_AGENT_CMD)")
 	startCmd.Flags().StringVar(&start.AgentSandbox, "agent-sandbox", runnerd.AgentSandboxHost, "execution mode for action.agent runs: host (default) or container (env GITSLICE_AGENT_SANDBOX)")
+	startCmd.Flags().StringVar(&start.AgentRuntime, "agent-runtime", "", "container runtime for --agent-sandbox container: auto, container, docker, or podman (env GITSLICE_AGENT_CONTAINER_RUNTIME)")
+	startCmd.Flags().StringVar(&start.AgentImage, "agent-image", "", "custom container image for --agent-sandbox container (env GITSLICE_AGENT_IMAGE)")
+	startCmd.Flags().StringArrayVar(&start.AgentPassEnv, "agent-pass-env", nil, "extra host env key(s) allowed for sandboxed agents (repeatable or comma-separated; env GITSLICE_AGENT_PASS_ENV)")
+	startCmd.Flags().StringArrayVar(&start.AgentEgressAllow, "agent-egress-allow", nil, "extra allowed egress host(s) for the agent sandbox proxy (repeatable or comma-separated; env GITSLICE_AGENT_EGRESS_ALLOW)")
+	startCmd.Flags().BoolVar(&start.AgentProxy, "agent-proxy", true, "enable host-side credential-injecting & egress-allowlist proxy in --agent-sandbox container mode (env GITSLICE_AGENT_PROXY)")
+	startCmd.Flags().StringVar(&start.AgentMemory, "agent-memory", runnerd.DefaultAgentMemory, "memory limit for sandboxed container agents (env GITSLICE_AGENT_MEMORY)")
+	startCmd.Flags().StringVar(&start.AgentCPUs, "agent-cpus", runnerd.DefaultAgentCPUs, "CPU limit for sandboxed container agents (env GITSLICE_AGENT_CPUS)")
 	startCmd.Flags().DurationVar(&start.PollInterval, "poll-interval", 5*time.Second, "poll interval for runs_on jobs when --account is set")
 	startCmd.Flags().IntVar(&start.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM; env GITSLICE_CHECK_CONCURRENCY)")
 	startCmd.Flags().StringVar(&start.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, podman, or container (env GITSLICE_CONTAINER_RUNTIME)")
@@ -85,27 +107,24 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	if in.EventsOnly && strings.TrimSpace(in.Account) != "" {
 		return clibase.UserError("invalid_args", "--events-only cannot be combined with --account", "Omit --events-only if you want this runner to execute CI checks and runs_on jobs.")
 	}
-	agentCmd := strings.TrimSpace(in.AgentCmd)
-	if agentCmd == "" {
-		agentCmd = strings.TrimSpace(os.Getenv("GITSLICE_AGENT_CMD"))
-	}
-	rawHarnesses := append([]string(nil), in.AgentHarnesses...)
-	if len(rawHarnesses) == 0 {
-		if envH := strings.TrimSpace(os.Getenv("GITSLICE_AGENT_HARNESS")); envH != "" {
-			rawHarnesses = append(rawHarnesses, envH)
-		}
-	}
-	enabledHarnesses, err := runnerd.ParseAgentHarnesses(rawHarnesses, agentCmd != "")
+	agentCfg, err := resolveAgentFlagConfig(agentFlagInput{
+		Harnesses:   in.AgentHarnesses,
+		Cmd:         in.AgentCmd,
+		Sandbox:     in.AgentSandbox,
+		SandboxSet:  in.AgentSandboxSet,
+		Runtime:     in.AgentRuntime,
+		Image:       in.AgentImage,
+		PassEnv:     in.AgentPassEnv,
+		EgressAllow: in.AgentEgressAllow,
+		Proxy:       in.AgentProxy,
+		ProxySet:    in.AgentProxySet,
+		Memory:      in.AgentMemory,
+		MemorySet:   in.AgentMemorySet,
+		CPUs:        in.AgentCPUs,
+		CPUsSet:     in.AgentCPUsSet,
+	})
 	if err != nil {
-		return clibase.UserError("invalid_args", err.Error(), "Use --agent-harness auto, claude, codex, opencode, agy, or custom (with --agent-cmd).")
-	}
-	rawSandbox := strings.TrimSpace(in.AgentSandbox)
-	if rawSandbox == "" {
-		rawSandbox = strings.TrimSpace(os.Getenv("GITSLICE_AGENT_SANDBOX"))
-	}
-	agentSandbox, err := runnerd.ValidateAgentSandbox(rawSandbox)
-	if err != nil {
-		return clibase.UserError("invalid_args", err.Error(), "Use --agent-sandbox host or container.")
+		return err
 	}
 	if strings.TrimSpace(in.ContainerRuntime) != "" {
 		pref, err := checkexec.ValidateRuntimePreference(in.ContainerRuntime)
@@ -235,14 +254,22 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 							cancelRun()
 						}
 					}
+					useProxy := agentCfg.Proxy
 					_ = runPollLoop(pollCtx, app, deps, opts, cfg, runnerAccount, daemonID, runnerLabels, in.PollInterval, false, "", nil, onJobDone, pollAgentOptions{
-						Harnesses:  enabledHarnesses,
-						CustomCmd:  agentCmd,
-						Sandbox:    agentSandbox,
-						ServerAddr: cfg.ServerAddr,
-						Insecure:   opts.Insecure || deps.Insecure,
-						WakeCh:     wakeCh,
-						ActiveRuns: activeRuns,
+						Harnesses:    agentCfg.Harnesses,
+						CustomCmd:    agentCfg.CustomCmd,
+						Sandbox:      agentCfg.Sandbox,
+						AgentRuntime: agentCfg.AgentRuntime,
+						Image:        agentCfg.Image,
+						PassEnv:      agentCfg.PassEnv,
+						EgressAllow:  agentCfg.EgressAllow,
+						UseProxy:     &useProxy,
+						Memory:       agentCfg.Memory,
+						CPUs:         agentCfg.CPUs,
+						ServerAddr:   cfg.ServerAddr,
+						Insecure:     opts.Insecure || deps.Insecure,
+						WakeCh:       wakeCh,
+						ActiveRuns:   activeRuns,
 					})
 				}()
 			})
@@ -260,10 +287,17 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	daemon.EventsOnly = in.EventsOnly
 	daemon.Once = in.Once
 	daemon.Labels = runnerLabels
-	daemon.AgentHarnesses = enabledHarnesses
-	if len(enabledHarnesses) > 0 {
-		daemon.AgentSandbox = agentSandbox
+	daemon.AgentHarnesses = agentCfg.Harnesses
+	if len(agentCfg.Harnesses) > 0 {
+		daemon.AgentSandbox = agentCfg.Sandbox
 	}
+	daemon.AgentRuntime = agentCfg.AgentRuntime
+	daemon.AgentImage = agentCfg.Image
+	daemon.AgentPassEnv = agentCfg.PassEnv
+	daemon.AgentEgressAllow = agentCfg.EgressAllow
+	daemon.AgentProxy = agentCfg.Proxy
+	daemon.AgentMemory = agentCfg.Memory
+	daemon.AgentCPUs = agentCfg.CPUs
 	if runnerAccount != "" {
 		daemon.OnRunnerJobReady = func(notice *corev1.RunnerJobReady) {
 			if notice != nil && !strings.EqualFold(notice.GetAccount(), runnerAccount) {
@@ -403,6 +437,17 @@ func maybeHintRunnerInstall(app clibase.App, deps Deps, opts clibase.Options, in
 		Name:             in.Name,
 		Account:          in.Account,
 		Labels:           in.Labels,
+		AgentHarnesses:   in.AgentHarnesses,
+		AgentCmd:         in.AgentCmd,
+		AgentSandbox:     in.AgentSandbox,
+		AgentRuntime:     in.AgentRuntime,
+		AgentImage:       in.AgentImage,
+		AgentPassEnv:     in.AgentPassEnv,
+		AgentEgressAllow: in.AgentEgressAllow,
+		AgentProxy:       in.AgentProxy,
+		AgentProxySet:    in.AgentProxySet,
+		AgentMemory:      in.AgentMemory,
+		AgentCPUs:        in.AgentCPUs,
 		Concurrency:      in.Concurrency,
 		ContainerRuntime: in.ContainerRuntime,
 		NoAutoUpgrade:    in.NoAutoUpgrade,
@@ -414,20 +459,31 @@ func maybeHintRunnerInstall(app clibase.App, deps Deps, opts clibase.Options, in
 }
 
 func newInstallCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
-	in := runnerd.InstallOptions{}
+	in := runnerd.InstallOptions{AgentProxy: true}
 	cmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install a CI & automation runner (or --events-only listener) as a background user service",
-		Args:  clibase.NoArgs("gs runner install [--name NAME] [--events-only] [--account ACCOUNT] [--label LABEL]... [--concurrency N] [--container-runtime auto|docker|podman|container] [--poll-interval DURATION] [--detach-after DURATION] [--no-auto-upgrade] [--print]"),
+		Args:  clibase.NoArgs("gs runner install [--name NAME] [--events-only] [--account ACCOUNT] [--label LABEL]... [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--concurrency N] [--container-runtime auto|docker|podman|container] [--poll-interval DURATION] [--detach-after DURATION] [--no-auto-upgrade] [--print]"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			in.DetachSet = cmd.Flags().Changed("detach-after")
+			in.AgentProxySet = cmd.Flags().Changed("agent-proxy")
 			return runInstall(cmd.Context(), app, deps, *opts, in)
 		},
 	}
 	cmd.Flags().StringVar(&in.Name, "name", "", "runner name (defaults to this machine name)")
 	cmd.Flags().BoolVar(&in.EventsOnly, "events-only", false, "install an event-listener-only daemon (no Docker/Podman required; never executes CI checks)")
-	cmd.Flags().StringVar(&in.Account, "account", "", "also poll action.bash runs_on jobs for this account in the same runner service")
-	cmd.Flags().StringArrayVar(&in.Labels, "label", nil, "optional runner label(s) matching action.bash.runs_on (admin-authorized)")
+	cmd.Flags().StringVar(&in.Account, "account", "", "also poll action.bash and action.agent runs_on jobs for this account in the same runner service")
+	cmd.Flags().StringArrayVar(&in.Labels, "label", nil, "optional runner label(s) matching runs_on (admin-authorized)")
+	cmd.Flags().StringArrayVar(&in.AgentHarnesses, "agent-harness", nil, "opt in to executing local action.agent jobs for one or more harnesses (auto, claude, codex, opencode, agy, custom; env GITSLICE_AGENT_HARNESS)")
+	cmd.Flags().StringVar(&in.AgentCmd, "agent-cmd", "", "custom headless agent command template when using --agent-harness custom (env GITSLICE_AGENT_CMD)")
+	cmd.Flags().StringVar(&in.AgentSandbox, "agent-sandbox", "", "execution mode for action.agent runs: host (default) or container (env GITSLICE_AGENT_SANDBOX)")
+	cmd.Flags().StringVar(&in.AgentRuntime, "agent-runtime", "", "container runtime for --agent-sandbox container: auto, container, docker, or podman (env GITSLICE_AGENT_CONTAINER_RUNTIME)")
+	cmd.Flags().StringVar(&in.AgentImage, "agent-image", "", "custom container image for --agent-sandbox container (env GITSLICE_AGENT_IMAGE)")
+	cmd.Flags().StringArrayVar(&in.AgentPassEnv, "agent-pass-env", nil, "extra host env key(s) allowed for sandboxed agents (repeatable or comma-separated; env GITSLICE_AGENT_PASS_ENV)")
+	cmd.Flags().StringArrayVar(&in.AgentEgressAllow, "agent-egress-allow", nil, "extra allowed egress host(s) for the agent sandbox proxy (repeatable or comma-separated; env GITSLICE_AGENT_EGRESS_ALLOW)")
+	cmd.Flags().BoolVar(&in.AgentProxy, "agent-proxy", true, "enable host-side credential-injecting & egress-allowlist proxy in --agent-sandbox container mode (env GITSLICE_AGENT_PROXY)")
+	cmd.Flags().StringVar(&in.AgentMemory, "agent-memory", "", "memory limit for sandboxed container agents (default 4g; env GITSLICE_AGENT_MEMORY)")
+	cmd.Flags().StringVar(&in.AgentCPUs, "agent-cpus", "", "CPU limit for sandboxed container agents (default 2; env GITSLICE_AGENT_CPUS)")
 	cmd.Flags().DurationVar(&in.PollInterval, "poll-interval", 0, "optional poll interval for action.bash runs_on jobs when --account is set")
 	cmd.Flags().IntVar(&in.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM)")
 	cmd.Flags().StringVar(&in.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, podman, or container (env GITSLICE_CONTAINER_RUNTIME)")
@@ -458,6 +514,9 @@ func runInstall(ctx context.Context, app clibase.App, deps Deps, opts clibase.Op
 	}
 	if _, err := checkexec.ValidateRuntimePreference(in.ContainerRuntime); err != nil {
 		return clibase.UserError("invalid_args", err.Error(), "Use --container-runtime auto, docker, podman, or container.")
+	}
+	if _, err := checkexec.ValidateRuntimePreference(in.AgentRuntime); err != nil {
+		return clibase.UserError("invalid_args", err.Error(), "Use --agent-runtime auto, container, docker, or podman.")
 	}
 	if !in.Print && !in.EventsOnly {
 		maybePromptInstallContainerRuntime(ctx, app, deps, opts, in.ContainerRuntime, in.EventsOnly)

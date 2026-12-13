@@ -318,3 +318,237 @@ func TestContainerBuildTLSArgs(t *testing.T) {
 		t.Fatalf("unset bundle: got %#v, want nil", got)
 	}
 }
+
+func TestBuildCachedDockerfileAndAppleContainerBuild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
+	origArch := runtimeGOARCH
+	t.Cleanup(func() { runtimeGOARCH = origArch })
+
+	// Validation errors.
+	if _, _, err := BuildCachedDockerfile(context.Background(), "", "img:1", "k=v", "FROM busybox\n", time.Minute); err == nil {
+		t.Fatal("BuildCachedDockerfile with empty runtimePath succeeded, want error")
+	}
+	if _, _, err := BuildCachedDockerfile(context.Background(), "/usr/bin/docker", "img:1", "k=v", "  ", time.Minute); err == nil {
+		t.Fatal("BuildCachedDockerfile with empty dockerfile succeeded, want error")
+	}
+	if _, _, err := BuildCachedDockerfile(context.Background(), "/usr/bin/docker", "-bad", "k=v", "FROM busybox\n", time.Minute); err == nil {
+		t.Fatal("BuildCachedDockerfile with invalid tag succeeded, want error")
+	}
+
+	// Fake Apple container binary captures build args and verifies on-disk Dockerfile.
+	binDir := t.TempDir()
+	argsLog := filepath.Join(binDir, "args.log")
+	dfCapture := filepath.Join(binDir, "captured.Dockerfile")
+	marker := filepath.Join(binDir, "built.marker")
+	fakeContainer := writeFakeRuntimeBin(t, binDir, "container", `#!/bin/sh
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  if [ -f "`+marker+`" ]; then
+    exit 0
+  fi
+  exit 1
+fi
+if [ "$1" = "build" ]; then
+  echo "$@" > "`+argsLog+`"
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "-f" ]; then
+      if [ "$arg" = "-" ]; then
+        echo "unexpected stdin dockerfile -f -" >&2
+        exit 2
+      fi
+      cp "$arg" "`+dfCapture+`"
+    fi
+    prev="$arg"
+  done
+  touch "`+marker+`"
+  exit 0
+fi
+exit 1
+`)
+
+	runtimeGOARCH = "arm64"
+	const wantDockerfile = "FROM node:22-bookworm-slim\nRUN echo hello\n"
+	_, cached, err := BuildCachedDockerfile(context.Background(), fakeContainer, "gitslice-agent-sandbox/claude:abc123", "io.gitslice.agent=1", wantDockerfile, 30*time.Second)
+	if err != nil {
+		t.Fatalf("BuildCachedDockerfile(apple container) err = %v", err)
+	}
+	if cached {
+		t.Fatal("first BuildCachedDockerfile() cached = true, want false")
+	}
+	rawArgs, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("read args.log: %v", err)
+	}
+	gotArgs := strings.TrimSpace(string(rawArgs))
+	for _, want := range []string{"build", "--label io.gitslice.agent=1", "-t gitslice-agent-sandbox/claude:abc123", "--arch arm64", "/Dockerfile"} {
+		if !strings.Contains(gotArgs, want) {
+			t.Errorf("apple container build args missing %q:\n%s", want, gotArgs)
+		}
+	}
+	if strings.Contains(gotArgs, "-f -") {
+		t.Errorf("apple container build args unexpectedly used -f -:\n%s", gotArgs)
+	}
+	capturedDF, err := os.ReadFile(dfCapture)
+	if err != nil {
+		t.Fatalf("read captured Dockerfile: %v", err)
+	}
+	if string(capturedDF) != wantDockerfile {
+		t.Fatalf("captured Dockerfile = %q, want %q", string(capturedDF), wantDockerfile)
+	}
+
+	// Second call hits cache (inspect succeeds) without invoking build.
+	if err := os.Remove(argsLog); err != nil {
+		t.Fatal(err)
+	}
+	setupMs, cached, err := BuildCachedDockerfile(context.Background(), fakeContainer, "gitslice-agent-sandbox/claude:abc123", "io.gitslice.agent=1", wantDockerfile, 30*time.Second)
+	if err != nil {
+		t.Fatalf("cached BuildCachedDockerfile() err = %v", err)
+	}
+	if !cached || setupMs != 0 {
+		t.Fatalf("cached BuildCachedDockerfile() = (setupMs=%d, cached=%v), want (0, true)", setupMs, cached)
+	}
+	if _, err := os.Stat(argsLog); !os.IsNotExist(err) {
+		t.Fatalf("cached BuildCachedDockerfile unexpectedly ran build")
+	}
+
+	// Build failure returns an error including build log output.
+	failBin := writeFakeRuntimeBin(t, binDir, "docker-fail", `#!/bin/sh
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  exit 1
+fi
+if [ "$1" = "build" ]; then
+  echo "npm ERR! failed" >&2
+  exit 7
+fi
+exit 0
+`)
+	_, cached, err = BuildCachedDockerfile(context.Background(), failBin, "gitslice-agent-sandbox/fail:1", "", "FROM busybox\n", 30*time.Second)
+	if err == nil || cached {
+		t.Fatalf("failing BuildCachedDockerfile() = (cached=%v, err=%v), want non-nil error", cached, err)
+	}
+	if !strings.Contains(err.Error(), "exit 7") || !strings.Contains(err.Error(), "npm ERR! failed") {
+		t.Fatalf("failing BuildCachedDockerfile() err = %q, want exit 7 and build log", err.Error())
+	}
+
+	// Docker build does not pass --arch and still uses an on-disk Dockerfile.
+	dockerArgsLog := filepath.Join(binDir, "docker-args.log")
+	dockerBin := writeFakeRuntimeBin(t, binDir, "docker", `#!/bin/sh
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  exit 1
+fi
+if [ "$1" = "build" ]; then
+  echo "$@" > "`+dockerArgsLog+`"
+  exit 0
+fi
+exit 0
+`)
+	_, _, err = BuildCachedDockerfile(context.Background(), dockerBin, "gitslice-agent-sandbox/docker:1", "io.gitslice.agent=1", "FROM busybox\n", 30*time.Second)
+	if err != nil {
+		t.Fatalf("BuildCachedDockerfile(docker) err = %v", err)
+	}
+	gotDockerArgs, err := os.ReadFile(dockerArgsLog)
+	if err != nil {
+		t.Fatalf("read docker-args.log: %v", err)
+	}
+	if strings.Contains(string(gotDockerArgs), "--arch") {
+		t.Fatalf("docker build args unexpectedly included --arch: %s", string(gotDockerArgs))
+	}
+	if !strings.Contains(string(gotDockerArgs), "/Dockerfile") || strings.Contains(string(gotDockerArgs), "-f -") {
+		t.Fatalf("docker build args did not use on-disk Dockerfile: %s", string(gotDockerArgs))
+	}
+}
+
+func TestPrepareContainerImageOnDiskDockerfileAndApplePrune(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
+	origArch := runtimeGOARCH
+	runtimeGOARCH = "arm64"
+	t.Cleanup(func() { runtimeGOARCH = origArch })
+
+	// Apple container: prepareContainerImage writes on-disk Dockerfile, passes --arch,
+	// and pruneSetupImages does NOT invoke `image ls`.
+	appleDir := t.TempDir()
+	appleBuildArgs := filepath.Join(appleDir, "build.args")
+	appleDF := filepath.Join(appleDir, "df.txt")
+	appleLsCalled := filepath.Join(appleDir, "ls.called")
+	appleBin := writeFakeRuntimeBin(t, appleDir, "container", `#!/bin/sh
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  exit 1
+fi
+if [ "$1" = "image" ] && [ "$2" = "ls" ]; then
+  touch "`+appleLsCalled+`"
+  exit 0
+fi
+if [ "$1" = "build" ]; then
+  echo "$@" > "`+appleBuildArgs+`"
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "-f" ]; then
+      cp "$arg" "`+appleDF+`"
+    fi
+    prev="$arg"
+  done
+  exit 0
+fi
+exit 1
+`)
+
+	_, _, cached, res, err := prepareContainerImage(context.Background(), appleBin, "alpine:3.20", []string{"apk add git"}, 30*time.Second)
+	if err != nil || res != nil || cached {
+		t.Fatalf("prepareContainerImage(apple) = (cached=%v, res=%+v, err=%v), want clean uncached build", cached, res, err)
+	}
+	gotArgsBytes, err := os.ReadFile(appleBuildArgs)
+	if err != nil {
+		t.Fatalf("read apple build.args: %v", err)
+	}
+	gotArgs := string(gotArgsBytes)
+	if !strings.Contains(gotArgs, "--arch arm64") || !strings.Contains(gotArgs, "/Dockerfile") || strings.Contains(gotArgs, "-f -") {
+		t.Fatalf("prepareContainerImage(apple) args = %q, want --arch arm64 and on-disk Dockerfile", gotArgs)
+	}
+	gotDF, err := os.ReadFile(appleDF)
+	if err != nil {
+		t.Fatalf("read apple df.txt: %v", err)
+	}
+	if want := "FROM alpine:3.20\nRUN apk add git\n"; string(gotDF) != want {
+		t.Fatalf("setup Dockerfile = %q, want %q", string(gotDF), want)
+	}
+	if _, err := os.Stat(appleLsCalled); !os.IsNotExist(err) {
+		t.Fatalf("pruneSetupImages unexpectedly invoked `image ls` on Apple container")
+	}
+
+	// Docker: prepareContainerImage also uses on-disk Dockerfile and DOES run pruneSetupImages (`image ls`).
+	dockerDir := t.TempDir()
+	dockerBuildArgs := filepath.Join(dockerDir, "build.args")
+	dockerLsCalled := filepath.Join(dockerDir, "ls.called")
+	dockerBin := writeFakeRuntimeBin(t, dockerDir, "docker", `#!/bin/sh
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  exit 1
+fi
+if [ "$1" = "image" ] && [ "$2" = "ls" ]; then
+  touch "`+dockerLsCalled+`"
+  exit 0
+fi
+if [ "$1" = "build" ]; then
+  echo "$@" > "`+dockerBuildArgs+`"
+  exit 0
+fi
+exit 0
+`)
+	_, _, cached, res, err = prepareContainerImage(context.Background(), dockerBin, "alpine:3.20", []string{"echo ok"}, 30*time.Second)
+	if err != nil || res != nil || cached {
+		t.Fatalf("prepareContainerImage(docker) = (cached=%v, res=%+v, err=%v), want clean uncached build", cached, res, err)
+	}
+	gotDockerArgs, err := os.ReadFile(dockerBuildArgs)
+	if err != nil {
+		t.Fatalf("read docker build.args: %v", err)
+	}
+	if !strings.Contains(string(gotDockerArgs), "/Dockerfile") || strings.Contains(string(gotDockerArgs), "-f -") || strings.Contains(string(gotDockerArgs), "--arch") {
+		t.Fatalf("prepareContainerImage(docker) args = %q, want on-disk Dockerfile without --arch", string(gotDockerArgs))
+	}
+	if _, err := os.Stat(dockerLsCalled); err != nil {
+		t.Fatalf("pruneSetupImages did not invoke `image ls` on Docker: %v", err)
+	}
+}

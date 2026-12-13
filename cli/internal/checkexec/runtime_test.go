@@ -247,16 +247,53 @@ exit 1
 		t.Fatalf("containerRunArgs(apple container) err = %v", err)
 	}
 	joined := strings.Join(runArgs, " ")
-	for _, want := range []string{"run --rm --name gitslice-run-abc", "--memory 2g", "--cpus 2", "-v /tmp/ws:/workspace", "-w /workspace/app", "--network none", "--env-file /tmp/env", "golang:1.24 sh -c go test ./..."} {
+	wantSubstrs := []string{
+		"run --rm --name gitslice-run-abc",
+		"--cap-drop ALL",
+		"--memory 2g",
+		"--cpus 2",
+		"-v /tmp/ws:/workspace",
+		"-w /workspace/app",
+		"--network none",
+		"--env-file /tmp/env",
+		"golang:1.24 sh -c go test ./...",
+	}
+	if arch := AppleContainerArch(); arch != "" {
+		wantSubstrs = append(wantSubstrs, "--arch "+arch)
+	}
+	for _, want := range wantSubstrs {
 		if !strings.Contains(joined, want) {
 			t.Errorf("appleContainerRunArgs missing %q:\n%s", want, joined)
 		}
 	}
-	for _, forbid := range []string{"--security-opt", "--cap-drop", "--pids-limit", "--tmpfs", "--userns"} {
+	for _, forbid := range []string{"--security-opt", "--pids-limit", "--tmpfs", "--userns"} {
 		if strings.Contains(joined, forbid) {
 			t.Errorf("appleContainerRunArgs unexpectedly included Docker-only flag %q:\n%s", forbid, joined)
 		}
 	}
+
+	// Unsupported host arch omits --arch while keeping --cap-drop ALL.
+	origArch := runtimeGOARCH
+	runtimeGOARCH = "riscv64"
+	t.Cleanup(func() { runtimeGOARCH = origArch })
+	noArchArgs, err := containerRunArgs("/tmp/ws", "golang:1.24", "gitslice-run-abc", checks.CheckSpec{
+		Name:   "unit",
+		Image:  "golang:1.24",
+		Run:    "true",
+		Memory: "2g",
+		CPUs:   "2",
+	}, containerRun{appleContainer: true})
+	if err != nil {
+		t.Fatalf("containerRunArgs(apple container, unsupported arch) err = %v", err)
+	}
+	noArchJoined := strings.Join(noArchArgs, " ")
+	if strings.Contains(noArchJoined, "--arch") {
+		t.Errorf("appleContainerRunArgs unexpectedly included --arch for unsupported arch:\n%s", noArchJoined)
+	}
+	if !strings.Contains(noArchJoined, "--cap-drop ALL") {
+		t.Errorf("appleContainerRunArgs missing --cap-drop ALL:\n%s", noArchJoined)
+	}
+	runtimeGOARCH = origArch
 
 	// Stopped apiserver returns an actionable error mentioning container system start.
 	stoppedDir := t.TempDir()
@@ -274,5 +311,138 @@ exit 1
 	})
 	if svcErr != nil || svcRes == nil || !svcRes.Unrunnable {
 		t.Fatalf("startServices(apple container) = (%+v, %v), want Unrunnable result", svcRes, svcErr)
+	}
+}
+
+func TestAppleContainerArch(t *testing.T) {
+	origArch := runtimeGOARCH
+	t.Cleanup(func() { runtimeGOARCH = origArch })
+
+	cases := []struct {
+		goarch string
+		want   string
+	}{
+		{"arm64", "arm64"},
+		{"amd64", "amd64"},
+		{"386", ""},
+		{"riscv64", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		runtimeGOARCH = tc.goarch
+		if got := AppleContainerArch(); got != tc.want {
+			t.Errorf("AppleContainerArch() with GOARCH=%q = %q, want %q", tc.goarch, got, tc.want)
+		}
+	}
+}
+
+func TestDetectRuntimeForPreferenceAndAgentSandboxRuntime(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
+	origOS, origArch := runtimeGOOS, runtimeGOARCH
+	t.Cleanup(func() {
+		runtimeGOOS = origOS
+		runtimeGOARCH = origArch
+	})
+
+	binDir := t.TempDir()
+	writeFakeRuntimeBin(t, binDir, "docker", "#!/bin/sh\necho '[\"name=seccomp\"]'\n")
+	writeFakeRuntimeBin(t, binDir, "podman", "#!/bin/sh\necho 'true'\n")
+	writeFakeRuntimeBin(t, binDir, "container", `#!/bin/sh
+if [ "$1" = "system" ] && [ "$2" = "status" ]; then
+  echo "apiserver is running"
+  exit 0
+fi
+exit 1
+`)
+	t.Setenv("PATH", binDir)
+	forgetRuntime()
+	t.Cleanup(forgetRuntime)
+
+	// On darwin/arm64: DetectRuntimeForPreference auto prefers docker,
+	// while DetectAgentSandboxRuntime auto prefers Apple container.
+	runtimeGOOS, runtimeGOARCH = "darwin", "arm64"
+	if rt := DetectRuntimeForPreference(context.Background(), "auto"); !rt.OK() || rt.Name != "docker" {
+		t.Fatalf("darwin/arm64 DetectRuntimeForPreference(auto) = %+v, want docker", rt)
+	}
+	if rt := DetectRuntimeForPreference(context.Background(), "apple-container"); !rt.OK() || !rt.IsAppleContainer() {
+		t.Fatalf("DetectRuntimeForPreference(apple-container) = %+v, want container", rt)
+	}
+	if rt := DetectRuntimeForPreference(context.Background(), "invalid"); rt.OK() || rt.Err == nil {
+		t.Fatalf("DetectRuntimeForPreference(invalid) = %+v, want error", rt)
+	}
+
+	if rt := DetectAgentSandboxRuntime(context.Background(), ""); !rt.OK() || !rt.IsAppleContainer() {
+		t.Fatalf("darwin/arm64 DetectAgentSandboxRuntime('') = %+v, want Apple container", rt)
+	}
+	if rt := DetectAgentSandboxRuntime(context.Background(), "auto"); !rt.OK() || !rt.IsAppleContainer() {
+		t.Fatalf("darwin/arm64 DetectAgentSandboxRuntime(auto) = %+v, want Apple container", rt)
+	}
+	if rt := DetectAgentSandboxRuntime(context.Background(), "docker"); !rt.OK() || rt.Name != "docker" {
+		t.Fatalf("darwin/arm64 DetectAgentSandboxRuntime(docker) = %+v, want docker", rt)
+	}
+	if rt := DetectAgentSandboxRuntime(context.Background(), "podman"); !rt.OK() || rt.Name != "podman" {
+		t.Fatalf("darwin/arm64 DetectAgentSandboxRuntime(podman) = %+v, want podman", rt)
+	}
+	if rt := DetectAgentSandboxRuntime(context.Background(), "bogus"); rt.OK() || rt.Err == nil {
+		t.Fatalf("DetectAgentSandboxRuntime(bogus) = %+v, want error", rt)
+	}
+
+	// On linux/amd64, linux/arm64, and darwin/amd64: DetectAgentSandboxRuntime auto prefers docker -> podman -> container.
+	for _, platform := range [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "amd64"}} {
+		runtimeGOOS, runtimeGOARCH = platform[0], platform[1]
+		if rt := DetectAgentSandboxRuntime(context.Background(), "auto"); !rt.OK() || rt.Name != "docker" {
+			t.Fatalf("%s/%s DetectAgentSandboxRuntime(auto) = %+v, want docker", platform[0], platform[1], rt)
+		}
+		if rt := DetectAgentSandboxRuntime(context.Background(), "container"); !rt.OK() || !rt.IsAppleContainer() {
+			t.Fatalf("%s/%s DetectAgentSandboxRuntime(container) = %+v, want container", platform[0], platform[1], rt)
+		}
+	}
+
+	// On darwin/arm64, if Apple container is stopped, DetectAgentSandboxRuntime(auto) falls back to docker.
+	fallbackDir := t.TempDir()
+	writeFakeRuntimeBin(t, fallbackDir, "container", "#!/bin/sh\necho 'apiserver is not running'\nexit 1\n")
+	writeFakeRuntimeBin(t, fallbackDir, "docker", "#!/bin/sh\necho '[\"name=seccomp\"]'\n")
+	t.Setenv("PATH", fallbackDir)
+	runtimeGOOS, runtimeGOARCH = "darwin", "arm64"
+	if rt := DetectAgentSandboxRuntime(context.Background(), "auto"); !rt.OK() || rt.Name != "docker" {
+		t.Fatalf("darwin/arm64 fallback DetectAgentSandboxRuntime(auto) = %+v, want docker", rt)
+	}
+	// Explicit missing runtime fails instead of falling back.
+	if rt := DetectAgentSandboxRuntime(context.Background(), "podman"); rt.OK() || rt.Err == nil || !strings.Contains(rt.Err.Error(), "not found on PATH") {
+		t.Fatalf("missing pinned podman DetectAgentSandboxRuntime = %+v, want not found on PATH error", rt)
+	}
+}
+
+func TestContainerEnvForRuntime(t *testing.T) {
+	t.Setenv("BASH_ENV", "/tmp/evil.sh")
+	t.Setenv("CHECKEXEC_SAFE_TEST_VAR", "ok")
+
+	dockerEnv := ContainerEnvForRuntime(RuntimeInfo{Name: "docker", Path: "/usr/bin/docker"})
+	foundSafe := false
+	for _, entry := range dockerEnv {
+		if strings.HasPrefix(entry, "BASH_ENV=") {
+			t.Fatalf("ContainerEnvForRuntime leaked blocked host env %q", entry)
+		}
+		if entry == "CHECKEXEC_SAFE_TEST_VAR=ok" {
+			foundSafe = true
+		}
+	}
+	if !foundSafe {
+		t.Fatalf("ContainerEnvForRuntime missing safe host env var")
+	}
+
+	// Podman runtime preserves explicit CONTAINERS_REGISTRIES_CONF.
+	t.Setenv("CONTAINERS_REGISTRIES_CONF", "/custom/registries.conf")
+	podmanEnv := ContainerEnvForRuntime(RuntimeInfo{Name: "podman", Path: "/usr/bin/podman"})
+	foundConf := false
+	for _, entry := range podmanEnv {
+		if entry == "CONTAINERS_REGISTRIES_CONF=/custom/registries.conf" {
+			foundConf = true
+		}
+	}
+	if !foundConf {
+		t.Fatalf("ContainerEnvForRuntime(podman) missing CONTAINERS_REGISTRIES_CONF")
 	}
 }

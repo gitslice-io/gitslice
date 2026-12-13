@@ -490,3 +490,83 @@ func TestRunWithLiveOutput(t *testing.T) {
 		t.Fatalf("captured Log = %q, want hello-live", result.Log)
 	}
 }
+
+func TestExportedContainerHelpers(t *testing.T) {
+	// ManagedContainerLabelArgs includes managed and owner_pid labels.
+	labels := ManagedContainerLabelArgs()
+	if !containsArgPair(labels, "--label", managedLabelKey+"=1") {
+		t.Fatalf("ManagedContainerLabelArgs() = %v, want %s=1", labels, managedLabelKey)
+	}
+	foundPID := false
+	for i := 0; i+1 < len(labels); i++ {
+		if labels[i] == "--label" && strings.HasPrefix(labels[i+1], ownerPIDLabelKey+"=") {
+			foundPID = true
+		}
+	}
+	if !foundPID {
+		t.Fatalf("ManagedContainerLabelArgs() = %v, want %s=<pid>", labels, ownerPIDLabelKey)
+	}
+
+	// WriteContainerEnvFile writes sorted key=value pairs and cleans up.
+	emptyPath, emptyCleanup, err := WriteContainerEnvFile(nil, "")
+	if err != nil {
+		t.Fatalf("WriteContainerEnvFile(nil, '') error = %v", err)
+	}
+	if emptyPath != "" {
+		t.Fatalf("WriteContainerEnvFile(nil, '') path = %q, want empty", emptyPath)
+	}
+	emptyCleanup()
+
+	envFile, cleanup, err := WriteContainerEnvFile(map[string]string{"B": "2", "A": "1"}, "/tmp/home")
+	if err != nil {
+		t.Fatalf("WriteContainerEnvFile() error = %v", err)
+	}
+	raw, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("read envFile: %v", err)
+	}
+	if want := "HOME=/tmp/home\nA=1\nB=2\n"; string(raw) != want {
+		t.Fatalf("envFile = %q, want %q", string(raw), want)
+	}
+	cleanup()
+	if _, err := os.Stat(envFile); !os.IsNotExist(err) {
+		t.Fatalf("envFile still exists after cleanup: %v", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	// RemoveContainer invokes `rm -f -v -- <name>` for Docker and `delete --force <name>` for Apple container.
+	binDir := t.TempDir()
+	dockerLog := filepath.Join(binDir, "docker.log")
+	dockerBin := writeFakeRuntimeBin(t, binDir, "docker", "#!/bin/sh\necho \"$@\" > \""+dockerLog+"\"\n")
+	RemoveContainer(dockerBin, "gitslice-agent-123")
+	gotDocker, err := os.ReadFile(dockerLog)
+	if err != nil {
+		t.Fatalf("read docker.log: %v", err)
+	}
+	if got := strings.TrimSpace(string(gotDocker)); got != "rm -f -v -- gitslice-agent-123" {
+		t.Fatalf("RemoveContainer(docker) args = %q, want %q", got, "rm -f -v -- gitslice-agent-123")
+	}
+
+	appleLog := filepath.Join(binDir, "container.log")
+	appleBin := writeFakeRuntimeBin(t, binDir, "container", "#!/bin/sh\necho \"$@\" > \""+appleLog+"\"\n")
+	RemoveContainer(appleBin, "gitslice-agent-456")
+	gotApple, err := os.ReadFile(appleLog)
+	if err != nil {
+		t.Fatalf("read container.log: %v", err)
+	}
+	if got := strings.TrimSpace(string(gotApple)); got != "delete --force gitslice-agent-456" {
+		t.Fatalf("RemoveContainer(container) args = %q, want %q", got, "delete --force gitslice-agent-456")
+	}
+
+	// Invalid container names are ignored without invoking the runtime.
+	invalidLog := filepath.Join(binDir, "invalid.log")
+	invalidBin := writeFakeRuntimeBin(t, binDir, "docker-invalid", "#!/bin/sh\necho \"$@\" > \""+invalidLog+"\"\n")
+	RemoveContainer(invalidBin, "-bad-name")
+	RemoveContainer(invalidBin, "")
+	if _, err := os.Stat(invalidLog); !os.IsNotExist(err) {
+		t.Fatalf("RemoveContainer unexpectedly invoked runtime for invalid container name")
+	}
+}

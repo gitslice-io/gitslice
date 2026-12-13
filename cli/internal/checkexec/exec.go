@@ -537,17 +537,23 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 
 // appleContainerRunArgs builds CLI arguments for Apple's native macOS
 // `container` CLI (https://github.com/apple/container). Each container runs in
-// its own lightweight Linux VM with restricted default capabilities, so
-// Docker-only Linux flags (--security-opt, --cap-drop, --pids-limit, --tmpfs)
-// are omitted.
+// its own lightweight Linux VM; Docker-only Linux flags (--security-opt,
+// --pids-limit, --tmpfs) are omitted, while --arch and --cap-drop ALL are
+// passed (supported by Apple container 1.x).
 func appleContainerRunArgs(root, image, containerName string, spec checks.CheckSpec, run containerRun, cachePaths []string, memLimit, cpuLimit string) ([]string, error) {
 	args := []string{
 		"run",
 		"--rm",
 		"--name", containerName,
+	}
+	if arch := AppleContainerArch(); arch != "" {
+		args = append(args, "--arch", arch)
+	}
+	args = append(args,
+		"--cap-drop", "ALL",
 		"--memory", memLimit,
 		"--cpus", cpuLimit,
-	}
+	)
 	args = append(args, managedContainerLabelArgs()...)
 	args = append(args, "-v", root+":"+containerWorkspacePath)
 	for _, cachePath := range cachePaths {
@@ -587,6 +593,23 @@ func checkCacheDirs(spec checks.CheckSpec) (map[string]string, error) {
 		out[cachePath] = dir
 	}
 	return out, nil
+}
+
+// RemoveContainer removes a container (and its anonymous volumes for Docker/Podman).
+func RemoveContainer(runtimePath, name string) {
+	removeContainer(runtimePath, name)
+}
+
+// WriteContainerEnvFile writes validated container environment variables to a
+// 0600 temporary file suitable for --env-file.
+func WriteContainerEnvFile(env map[string]string, defaultHome string) (string, func(), error) {
+	return writeContainerEnvFile(env, defaultHome)
+}
+
+// ManagedContainerLabelArgs returns the CLI --label arguments identifying a
+// gitslice-managed container and its owner process PID.
+func ManagedContainerLabelArgs() []string {
+	return managedContainerLabelArgs()
 }
 
 // removeContainer removes a container and its anonymous volumes.

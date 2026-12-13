@@ -1109,3 +1109,106 @@ func TestRunnerStartPromptsForContainerRuntimeBeforeDoctor(t *testing.T) {
 		t.Fatalf("doctor still reported missing container runtime after install:\n%s", app.stderr.String())
 	}
 }
+
+func TestAgentSandboxFlagsAndEnvResolution(t *testing.T) {
+	app := &stubApp{home: t.TempDir(), cwd: t.TempDir()}
+	opts := &clibase.Options{Format: "text"}
+	root := NewCommand(app, opts, Deps{})
+
+	wantFlags := []string{
+		"agent-harness",
+		"agent-cmd",
+		"agent-sandbox",
+		"agent-runtime",
+		"agent-image",
+		"agent-pass-env",
+		"agent-egress-allow",
+		"agent-proxy",
+		"agent-memory",
+		"agent-cpus",
+	}
+	for _, subName := range []string{"start", "poll", "install"} {
+		sub, _, err := root.Find([]string{subName})
+		if err != nil {
+			t.Fatalf("find subcommand %s: %v", subName, err)
+		}
+		for _, f := range wantFlags {
+			if sub.Flags().Lookup(f) == nil {
+				t.Fatalf("gs runner %s missing --%s flag", subName, f)
+			}
+		}
+	}
+
+	// Env var fallback when CLI flags are not set.
+	t.Setenv("GITSLICE_AGENT_HARNESS", "claude,codex")
+	t.Setenv("GITSLICE_AGENT_SANDBOX", "container")
+	t.Setenv(runnerd.AgentContainerRuntimeEnv, "container")
+	t.Setenv(runnerd.AgentImageEnv, "ghcr.io/acme/agent:v2")
+	t.Setenv(runnerd.AgentPassEnvVar, "GITHUB_TOKEN,NPM_TOKEN")
+	t.Setenv(runnerd.AgentEgressAllowEnv, "registry.npmjs.org,*.github.com")
+	t.Setenv(runnerd.AgentProxyEnv, "false")
+	t.Setenv(runnerd.AgentMemoryEnv, "8g")
+	t.Setenv(runnerd.AgentCPUsEnv, "4")
+
+	cfg, err := resolveAgentFlagConfig(agentFlagInput{
+		Sandbox: runnerd.AgentSandboxHost,
+		Proxy:   true,
+		Memory:  runnerd.DefaultAgentMemory,
+		CPUs:    runnerd.DefaultAgentCPUs,
+	})
+	if err != nil {
+		t.Fatalf("resolveAgentFlagConfig(env): %v", err)
+	}
+	if !reflect.DeepEqual(cfg.Harnesses, []string{"claude", "codex"}) {
+		t.Fatalf("Harnesses = %v", cfg.Harnesses)
+	}
+	if cfg.Sandbox != runnerd.AgentSandboxContainer || cfg.AgentRuntime != "container" || cfg.Image != "ghcr.io/acme/agent:v2" {
+		t.Fatalf("unexpected sandbox/runtime/image: %+v", cfg)
+	}
+	if !reflect.DeepEqual(cfg.PassEnv, []string{"GITHUB_TOKEN", "NPM_TOKEN"}) {
+		t.Fatalf("PassEnv = %v", cfg.PassEnv)
+	}
+	if !reflect.DeepEqual(cfg.EgressAllow, []string{"registry.npmjs.org", "*.github.com"}) {
+		t.Fatalf("EgressAllow = %v", cfg.EgressAllow)
+	}
+	if cfg.Proxy || cfg.Memory != "8g" || cfg.CPUs != "4" {
+		t.Fatalf("unexpected proxy/memory/cpus: %+v", cfg)
+	}
+
+	// Explicit CLI flags override env vars.
+	cfgOverride, err := resolveAgentFlagConfig(agentFlagInput{
+		Harnesses:  []string{"opencode"},
+		Sandbox:    runnerd.AgentSandboxHost,
+		SandboxSet: true,
+		Runtime:    "docker",
+		Image:      "ghcr.io/acme/custom:v3",
+		Proxy:      true,
+		ProxySet:   true,
+		Memory:     "2g",
+		MemorySet:  true,
+		CPUs:       "1",
+		CPUsSet:    true,
+	})
+	if err != nil {
+		t.Fatalf("resolveAgentFlagConfig(override): %v", err)
+	}
+	if cfgOverride.Sandbox != runnerd.AgentSandboxHost || cfgOverride.AgentRuntime != "docker" || !cfgOverride.Proxy || cfgOverride.Memory != "2g" || cfgOverride.CPUs != "1" {
+		t.Fatalf("CLI override did not take precedence: %+v", cfgOverride)
+	}
+
+	// ClaimJob JSON round-trip for action.agent sandbox fields.
+	raw := `{"run_id":"arun_1","action":"agent","agent":{"harness":"claude","image":"ghcr.io/acme/job:v1","allowed_hosts":["registry.npmjs.org","*.github.com"],"warm_cache":false}}`
+	var job runnerClaimJob
+	if err := json.Unmarshal([]byte(raw), &job); err != nil {
+		t.Fatalf("unmarshal claim job: %v", err)
+	}
+	if job.Agent == nil || job.Agent.Image != "ghcr.io/acme/job:v1" {
+		t.Fatalf("job.Agent = %+v", job.Agent)
+	}
+	if !reflect.DeepEqual(job.Agent.AllowedHosts, []string{"registry.npmjs.org", "*.github.com"}) {
+		t.Fatalf("job.Agent.AllowedHosts = %v", job.Agent.AllowedHosts)
+	}
+	if job.Agent.WarmCache == nil || *job.Agent.WarmCache {
+		t.Fatalf("job.Agent.WarmCache = %v, want false", job.Agent.WarmCache)
+	}
+}

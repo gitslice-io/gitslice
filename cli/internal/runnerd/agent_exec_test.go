@@ -2,6 +2,8 @@ package runnerd
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"gitslice.io/gitslice/cli/internal/checkexec"
 )
 
 func TestParseAgentHarnessesAndSelect(t *testing.T) {
@@ -157,5 +161,652 @@ echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Handling 
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("cancellation took too long: %s", elapsed)
+	}
+}
+
+func TestResolveAgentSandboxImage(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test is unix-only")
+	}
+
+	// Explicit override image is validated and returned directly without building.
+	got, err := ResolveAgentSandboxImage(context.Background(), checkexec.RuntimeInfo{}, "agy", "ghcr.io/acme/agy:v1")
+	if err != nil || got != "ghcr.io/acme/agy:v1" {
+		t.Fatalf("override image = (%q, %v), want (ghcr.io/acme/agy:v1, nil)", got, err)
+	}
+	if _, err := ResolveAgentSandboxImage(context.Background(), checkexec.RuntimeInfo{}, "claude", "-bad-ref"); err == nil {
+		t.Fatal("expected error for invalid override image ref")
+	}
+
+	// agy and custom without an explicit image return actionable errors.
+	for _, h := range []string{"agy", "custom"} {
+		_, err := ResolveAgentSandboxImage(context.Background(), checkexec.RuntimeInfo{Name: "docker", Path: "/bin/true"}, h, "")
+		if err == nil || !strings.Contains(err.Error(), "--agent-image") || !strings.Contains(err.Error(), "action.agent.image") {
+			t.Fatalf("harness %q without image: err = %v, want actionable error mentioning --agent-image and action.agent.image", h, err)
+		}
+	}
+
+	// Built-in npm-installable harnesses generate deterministic Dockerfiles and build via BuildCachedDockerfile.
+	tmpDir := t.TempDir()
+	capturedDockerfile := filepath.Join(tmpDir, "captured.Dockerfile")
+	fakeDocker := filepath.Join(tmpDir, "docker")
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  exit 1
+fi
+if [ "$1" = "build" ]; then
+  df=""
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "-f" ]; then
+      df="$a"
+      break
+    fi
+    prev="$a"
+  done
+  cp "$df" %q
+  exit 0
+fi
+exit 0
+`, capturedDockerfile)
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := checkexec.RuntimeInfo{Name: "docker", Path: fakeDocker}
+	for harness, pkg := range map[string]string{
+		"claude":   "@anthropic-ai/claude-code",
+		"codex":    "@openai/codex",
+		"opencode": "opencode-ai",
+	} {
+		tag, err := ResolveAgentSandboxImage(context.Background(), rt, harness, "")
+		if err != nil {
+			t.Fatalf("ResolveAgentSandboxImage(%s): %v", harness, err)
+		}
+		if !strings.HasPrefix(tag, "gitslice-agent-sandbox/"+harness+":") {
+			t.Fatalf("tag(%s) = %q, want prefix gitslice-agent-sandbox/%s:", harness, tag, harness)
+		}
+		dfBytes, err := os.ReadFile(capturedDockerfile)
+		if err != nil {
+			t.Fatalf("read captured Dockerfile: %v", err)
+		}
+		df := string(dfBytes)
+		if !strings.Contains(df, "FROM node:22-bookworm-slim") || !strings.Contains(df, pkg) {
+			t.Fatalf("Dockerfile for %s missing expected base/pkg:\n%s", harness, df)
+		}
+	}
+}
+
+func writeFakeRuntimeScript(t *testing.T, dir, binName, argsOut, envOut, cfgOut, logOut string, sleepOnRun bool) string {
+	t.Helper()
+	binPath := filepath.Join(dir, binName)
+	sleepBlock := ""
+	if sleepOnRun {
+		sleepBlock = "sleep 30\n"
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+printf '%%s\n' "$*" >> %q
+if [ "${1:-}" = "run" ]; then
+  : > %q
+  prev=""
+  for a in "$@"; do
+    printf '%%s\n' "$a" >> %q
+    if [ "$prev" = "--env-file" ] && [ -f "$a" ]; then
+      cp "$a" %q
+    fi
+    if [ "$prev" = "-v" ]; then
+      host_path="${a%%%%:*}"
+      if [ ! -d "$host_path" ]; then
+        echo "NON_DIR_MOUNT:$host_path" >&2
+        exit 91
+      fi
+      case "$a" in
+        *:/gitslice/config*)
+          if [ -f "$host_path/config.json" ]; then
+            cp "$host_path/config.json" %q
+          fi
+          ;;
+      esac
+    fi
+    prev="$a"
+  done
+  %secho 'agent ran ok'
+  exit 0
+fi
+exit 0
+`, logOut, argsOut, argsOut, envOut, cfgOut, sleepBlock)
+	if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return binPath
+}
+
+func readLines(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	raw := strings.TrimRight(string(data), "\n")
+	if raw == "" {
+		return nil
+	}
+	return strings.Split(raw, "\n")
+}
+
+func parseEnvFileMap(t *testing.T, path string) (map[string]string, string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read env file %s: %v", path, err)
+	}
+	m := map[string]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if ok {
+			m[k] = v
+		}
+	}
+	return m, string(data)
+}
+
+func TestExecuteAgentJobContainerDirectoryMountsAgyAndServerRewrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test is unix-only")
+	}
+
+	tmpDir := t.TempDir()
+	argsOut := filepath.Join(tmpDir, "args.txt")
+	envOut := filepath.Join(tmpDir, "env.txt")
+	cfgOut := filepath.Join(tmpDir, "config.json")
+	logOut := filepath.Join(tmpDir, "log.txt")
+	fakeDocker := writeFakeRuntimeScript(t, tmpDir, "docker", argsOut, envOut, cfgOut, logOut, false)
+
+	rt := checkexec.RuntimeInfo{Name: "docker", Path: fakeDocker}
+	res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+		RunID:             "arun_agy_mounts",
+		Account:           "acme",
+		AutomationID:      "app/triage",
+		Folder:            "/acme/app",
+		EventKind:         "issue.opened",
+		EventJSON:         `{"issue":1}`,
+		Harness:           "agy",
+		EnabledHarnesses:  []string{"agy"},
+		Prompt:            "Triage issue 1",
+		GSToken:           "gsk_ephemeral_agy",
+		ServerAddr:        "127.0.0.1:50051",
+		Insecure:          true,
+		Sandbox:           AgentSandboxContainer,
+		Image:             "ghcr.io/acme/agy-sandbox:v1",
+		SkipWorkspaceInit: true,
+		RuntimeOverride:   &rt,
+	})
+	if res.Err != nil || res.ExitCode != 0 {
+		t.Fatalf("ExecuteAgentJob failed: %+v", res)
+	}
+
+	args := readLines(t, argsOut)
+	joinedArgs := strings.Join(args, " ")
+
+	// Verify directory-only mounts (fake script already failed with exit 91 on any non-directory mount).
+	var mounts []string
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-v" {
+			mounts = append(mounts, args[i+1])
+		}
+	}
+	if len(mounts) != 3 {
+		t.Fatalf("expected exactly 3 directory mounts, got %d: %v", len(mounts), mounts)
+	}
+	for _, wantSuffix := range []string{":/workspace", ":/gitslice/config", ":/gitslice/meta:ro"} {
+		found := false
+		for _, m := range mounts {
+			if strings.HasSuffix(m, wantSuffix) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing mount with suffix %q in %v", wantSuffix, mounts)
+		}
+	}
+
+	// Verify agy receives container-internal /gitslice/meta/prompt.md.
+	if !strings.Contains(joinedArgs, "--prompt-file /gitslice/meta/prompt.md") {
+		t.Fatalf("agy argv missing container prompt path: %s", joinedArgs)
+	}
+
+	// Verify loopback ServerAddr was rewritten for container config.json and env-file.
+	cfgBytes, err := os.ReadFile(cfgOut)
+	if err != nil {
+		t.Fatalf("read captured config.json: %v", err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
+		t.Fatalf("unmarshal config.json: %v", err)
+	}
+	if cfg["server_addr"] != "host.docker.internal:50051" {
+		t.Fatalf("config.json server_addr = %v, want host.docker.internal:50051", cfg["server_addr"])
+	}
+	envMap, _ := parseEnvFileMap(t, envOut)
+	if envMap["GITSLICE_SERVER"] != "host.docker.internal:50051" {
+		t.Fatalf("GITSLICE_SERVER = %q, want host.docker.internal:50051", envMap["GITSLICE_SERVER"])
+	}
+	if envMap["GS_CONFIG_DIR"] != "/gitslice/config" || envMap["GITSLICE_PROMPT_FILE"] != "/gitslice/meta/prompt.md" || envMap["GITSLICE_EVENT_FILE"] != "/gitslice/meta/event.json" {
+		t.Fatalf("unexpected container path env vars: %+v", envMap)
+	}
+
+	// Verify remote ServerAddr (e.g. api.gitslice.io) is left untouched.
+	if got := rewriteServerAddrForContainer("api.gitslice.io:443", "host.docker.internal"); got != "api.gitslice.io:443" {
+		t.Fatalf("remote server_addr rewritten unexpectedly: %q", got)
+	}
+}
+
+func TestExecuteAgentJobContainerEnvFileProxyEnabledAndDisabled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test is unix-only")
+	}
+
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-raw-host-secret-value")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "aws-host-secret-must-not-leak")
+	t.Setenv("EXTRA_TOOL_TOKEN", "extra-token-value-123")
+
+	t.Run("proxy_enabled", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		argsOut := filepath.Join(tmpDir, "args.txt")
+		envOut := filepath.Join(tmpDir, "env.txt")
+		cfgOut := filepath.Join(tmpDir, "config.json")
+		logOut := filepath.Join(tmpDir, "log.txt")
+		fakeDocker := writeFakeRuntimeScript(t, tmpDir, "docker", argsOut, envOut, cfgOut, logOut, false)
+		rt := checkexec.RuntimeInfo{Name: "docker", Path: fakeDocker}
+
+		res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+			RunID:             "arun_proxy_on",
+			Account:           "acme",
+			AutomationID:      "app/fix",
+			Harness:           "claude",
+			EnabledHarnesses:  []string{"claude"},
+			Prompt:            "Fix bug",
+			GSToken:           "gsk_run_tok_1",
+			ServerAddr:        "api.gitslice.io:443",
+			Sandbox:           AgentSandboxContainer,
+			Image:             "ghcr.io/acme/claude:v1",
+			PassEnvKeys:       []string{"EXTRA_TOOL_TOKEN"},
+			AllowedHosts:      []string{"registry.npmjs.org"},
+			SkipWorkspaceInit: true,
+			RuntimeOverride:   &rt,
+		})
+		if res.Err != nil || res.ExitCode != 0 {
+			t.Fatalf("ExecuteAgentJob(proxy_enabled) failed: %+v", res)
+		}
+
+		envMap, rawEnv := parseEnvFileMap(t, envOut)
+		if !strings.HasPrefix(envMap["ANTHROPIC_BASE_URL"], "http://host.docker.internal:") || !strings.HasSuffix(envMap["ANTHROPIC_BASE_URL"], "/llm/anthropic") {
+			t.Fatalf("ANTHROPIC_BASE_URL = %q, want http://host.docker.internal:<port>/llm/anthropic", envMap["ANTHROPIC_BASE_URL"])
+		}
+		if !strings.HasPrefix(envMap["ANTHROPIC_API_KEY"], "gsap_") {
+			t.Fatalf("ANTHROPIC_API_KEY = %q, want dummy gsap_* token", envMap["ANTHROPIC_API_KEY"])
+		}
+		if strings.Contains(rawEnv, "sk-ant-raw-host-secret-value") {
+			t.Fatalf("raw host ANTHROPIC_API_KEY leaked into --env-file:\n%s", rawEnv)
+		}
+		if !strings.HasPrefix(envMap["HTTP_PROXY"], "http://host.docker.internal:") || !strings.HasPrefix(envMap["HTTPS_PROXY"], "http://host.docker.internal:") {
+			t.Fatalf("missing HTTP_PROXY/HTTPS_PROXY in env-file: %+v", envMap)
+		}
+		if envMap["EXTRA_TOOL_TOKEN"] != "extra-token-value-123" {
+			t.Fatalf("non-LLM PassEnvKeys entry missing: got %q", envMap["EXTRA_TOOL_TOKEN"])
+		}
+		if _, leaked := envMap["AWS_SECRET_ACCESS_KEY"]; leaked {
+			t.Fatalf("arbitrary host env AWS_SECRET_ACCESS_KEY leaked into --env-file")
+		}
+	})
+
+	t.Run("proxy_disabled", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		argsOut := filepath.Join(tmpDir, "args.txt")
+		envOut := filepath.Join(tmpDir, "env.txt")
+		cfgOut := filepath.Join(tmpDir, "config.json")
+		logOut := filepath.Join(tmpDir, "log.txt")
+		fakeDocker := writeFakeRuntimeScript(t, tmpDir, "docker", argsOut, envOut, cfgOut, logOut, false)
+		rt := checkexec.RuntimeInfo{Name: "docker", Path: fakeDocker}
+
+		useProxy := false
+		res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+			RunID:             "arun_proxy_off",
+			Account:           "acme",
+			AutomationID:      "app/fix",
+			Harness:           "claude",
+			EnabledHarnesses:  []string{"claude"},
+			Prompt:            "Fix bug",
+			GSToken:           "gsk_run_tok_2",
+			ServerAddr:        "api.gitslice.io:443",
+			Sandbox:           AgentSandboxContainer,
+			Image:             "ghcr.io/acme/claude:v1",
+			PassEnvKeys:       []string{"EXTRA_TOOL_TOKEN"},
+			UseProxy:          &useProxy,
+			SkipWorkspaceInit: true,
+			RuntimeOverride:   &rt,
+		})
+		if res.Err != nil || res.ExitCode != 0 {
+			t.Fatalf("ExecuteAgentJob(proxy_disabled) failed: %+v", res)
+		}
+
+		envMap, _ := parseEnvFileMap(t, envOut)
+		if envMap["ANTHROPIC_API_KEY"] != "sk-ant-raw-host-secret-value" {
+			t.Fatalf("expected allowlisted ANTHROPIC_API_KEY when proxy disabled, got %q", envMap["ANTHROPIC_API_KEY"])
+		}
+		if envMap["EXTRA_TOOL_TOKEN"] != "extra-token-value-123" {
+			t.Fatalf("expected EXTRA_TOOL_TOKEN when proxy disabled, got %q", envMap["EXTRA_TOOL_TOKEN"])
+		}
+		if _, hasProxy := envMap["HTTP_PROXY"]; hasProxy {
+			t.Fatalf("unexpected HTTP_PROXY when proxy disabled")
+		}
+		if _, hasBase := envMap["ANTHROPIC_BASE_URL"]; hasBase {
+			t.Fatalf("unexpected ANTHROPIC_BASE_URL when proxy disabled")
+		}
+		if _, leaked := envMap["AWS_SECRET_ACCESS_KEY"]; leaked {
+			t.Fatalf("arbitrary host env AWS_SECRET_ACCESS_KEY leaked when proxy disabled")
+		}
+	})
+}
+
+func TestExecuteAgentJobDockerHardeningAndCancelCleanup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test is unix-only")
+	}
+
+	tmpDir := t.TempDir()
+	argsOut := filepath.Join(tmpDir, "args.txt")
+	envOut := filepath.Join(tmpDir, "env.txt")
+	cfgOut := filepath.Join(tmpDir, "config.json")
+	logOut := filepath.Join(tmpDir, "log.txt")
+	fakeDocker := writeFakeRuntimeScript(t, tmpDir, "docker", argsOut, envOut, cfgOut, logOut, true)
+	rt := checkexec.RuntimeInfo{Name: "docker", Path: fakeDocker}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+	}()
+
+	res := ExecuteAgentJob(ctx, AgentExecOptions{
+		RunID:             "arun_docker_cancel",
+		Account:           "acme",
+		AutomationID:      "app/fix",
+		Harness:           "claude",
+		EnabledHarnesses:  []string{"claude"},
+		Prompt:            "Fix bug",
+		GSToken:           "gsk_docker_cancel",
+		ServerAddr:        "api.gitslice.io:443",
+		Sandbox:           AgentSandboxContainer,
+		Image:             "ghcr.io/acme/claude:v1",
+		Memory:            "4g",
+		CPUs:              "2",
+		SkipWorkspaceInit: true,
+		RuntimeOverride:   &rt,
+		CancelGracePeriod: 300 * time.Millisecond,
+	})
+	if !res.Canceled || res.Err == nil {
+		t.Fatalf("expected canceled result, got %+v", res)
+	}
+
+	args := readLines(t, argsOut)
+	joined := strings.Join(args, " ")
+	var containerName string
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--name" {
+			containerName = args[i+1]
+			break
+		}
+	}
+	if !strings.HasPrefix(containerName, "gitslice-agent-") {
+		t.Fatalf("container name = %q, want gitslice-agent-*", containerName)
+	}
+	for _, want := range []string{
+		"--rm",
+		"-i",
+		"--security-opt=no-new-privileges",
+		"--cap-drop=ALL",
+		"--pids-limit=512",
+		"--memory=4g",
+		"--cpus=2",
+		"--label gitslice.managed=1",
+		"-w /workspace",
+		"-- ghcr.io/acme/claude:v1",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("docker args missing %q:\n%s", want, joined)
+		}
+	}
+	if runtime.GOOS == "linux" && !strings.Contains(joined, "--add-host=host.docker.internal:host-gateway") {
+		t.Fatalf("Linux docker args missing host-gateway flag:\n%s", joined)
+	}
+
+	logText := strings.Join(readLines(t, logOut), "\n")
+	wantCleanup := "rm -f -v -- " + containerName
+	if !strings.Contains(logText, wantCleanup) {
+		t.Fatalf("docker cancel cleanup missing %q; log:\n%s", wantCleanup, logText)
+	}
+}
+
+func TestExecuteAgentJobAppleContainerHardeningAndCancelCleanup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test is unix-only")
+	}
+
+	tmpDir := t.TempDir()
+	argsOut := filepath.Join(tmpDir, "args.txt")
+	envOut := filepath.Join(tmpDir, "env.txt")
+	cfgOut := filepath.Join(tmpDir, "config.json")
+	logOut := filepath.Join(tmpDir, "log.txt")
+	fakeApple := writeFakeRuntimeScript(t, tmpDir, "container", argsOut, envOut, cfgOut, logOut, true)
+	rt := checkexec.RuntimeInfo{Name: checkexec.AppleContainerRuntimeName, Path: fakeApple}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+	}()
+
+	res := ExecuteAgentJob(ctx, AgentExecOptions{
+		RunID:             "arun_apple_cancel",
+		Account:           "acme",
+		AutomationID:      "app/fix",
+		Harness:           "claude",
+		EnabledHarnesses:  []string{"claude"},
+		Prompt:            "Fix bug",
+		GSToken:           "gsk_apple_cancel",
+		ServerAddr:        "api.gitslice.io:443",
+		Sandbox:           AgentSandboxContainer,
+		Image:             "ghcr.io/acme/claude:v1",
+		Memory:            "6g",
+		CPUs:              "3",
+		SkipWorkspaceInit: true,
+		RuntimeOverride:   &rt,
+		CancelGracePeriod: 300 * time.Millisecond,
+	})
+	if !res.Canceled || res.Err == nil {
+		t.Fatalf("expected canceled result, got %+v", res)
+	}
+
+	args := readLines(t, argsOut)
+	joined := strings.Join(args, " ")
+	var containerName string
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--name" {
+			containerName = args[i+1]
+			break
+		}
+	}
+	if !strings.HasPrefix(containerName, "gitslice-agent-") {
+		t.Fatalf("container name = %q, want gitslice-agent-*", containerName)
+	}
+	wantTokens := []string{
+		"--rm",
+		"-i",
+		"--name " + containerName,
+		"--cap-drop ALL",
+		"--memory 6g",
+		"--cpus 3",
+		"--label gitslice.managed=1",
+		"-w /workspace",
+		"ghcr.io/acme/claude:v1",
+	}
+	if arch := checkexec.AppleContainerArch(); arch != "" {
+		wantTokens = append(wantTokens, "--arch "+arch)
+	}
+	for _, want := range wantTokens {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("Apple container args missing %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "--security-opt=") || strings.Contains(joined, "--pids-limit=") {
+		t.Fatalf("Apple container args should not include Docker-only flags:\n%s", joined)
+	}
+
+	logText := strings.Join(readLines(t, logOut), "\n")
+	wantCleanup := "delete --force " + containerName
+	if !strings.Contains(logText, wantCleanup) {
+		t.Fatalf("Apple container cancel cleanup missing %q; log:\n%s", wantCleanup, logText)
+	}
+}
+
+func TestExecuteAgentJobPodmanHardeningAndProxyHost(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test is unix-only")
+	}
+
+	t.Setenv("OPENAI_API_KEY", "sk-openai-real-key")
+	tmpDir := t.TempDir()
+	argsOut := filepath.Join(tmpDir, "args.txt")
+	envOut := filepath.Join(tmpDir, "env.txt")
+	cfgOut := filepath.Join(tmpDir, "config.json")
+	logOut := filepath.Join(tmpDir, "log.txt")
+	fakePodman := writeFakeRuntimeScript(t, tmpDir, "podman", argsOut, envOut, cfgOut, logOut, false)
+	rt := checkexec.RuntimeInfo{Name: "podman", Path: fakePodman, Rootless: true}
+
+	res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+		RunID:             "arun_podman_1",
+		Account:           "acme",
+		AutomationID:      "app/fix",
+		Harness:           "codex",
+		EnabledHarnesses:  []string{"codex"},
+		Prompt:            "Fix bug",
+		GSToken:           "gsk_podman_tok",
+		ServerAddr:        "api.gitslice.io:443",
+		Sandbox:           AgentSandboxContainer,
+		Image:             "ghcr.io/acme/codex:v1",
+		SkipWorkspaceInit: true,
+		RuntimeOverride:   &rt,
+	})
+	if res.Err != nil || res.ExitCode != 0 {
+		t.Fatalf("ExecuteAgentJob(podman) failed: %+v", res)
+	}
+
+	joined := strings.Join(readLines(t, argsOut), " ")
+	for _, want := range []string{"--security-opt=no-new-privileges", "--cap-drop=ALL", "--pids-limit=512"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("podman args missing %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "host-gateway") {
+		t.Fatalf("podman should not pass Docker-only --add-host=host.docker.internal:host-gateway:\n%s", joined)
+	}
+	envMap, rawEnv := parseEnvFileMap(t, envOut)
+	if !strings.HasPrefix(envMap["OPENAI_BASE_URL"], "http://host.containers.internal:") {
+		t.Fatalf("OPENAI_BASE_URL = %q, want http://host.containers.internal:*", envMap["OPENAI_BASE_URL"])
+	}
+	if strings.Contains(rawEnv, "sk-openai-real-key") {
+		t.Fatalf("raw OPENAI_API_KEY leaked into podman --env-file")
+	}
+}
+
+func TestExecuteAgentJobWarmCacheInitAndFallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake gs test is unix-only")
+	}
+
+	// Fake gs binary that logs invocations and rejects --warm-cache when REJECT_WARM_CACHE=1.
+	tmpDir := t.TempDir()
+	gsLog := filepath.Join(tmpDir, "gs.log")
+	fakeGS := filepath.Join(tmpDir, "gs")
+	gsScript := fmt.Sprintf(`#!/bin/sh
+set -eu
+printf '%%s\n' "$*" >> %q
+if [ "${1:-}" = "init" ] && [ "${2:-}" = "--warm-cache" ] && [ "${REJECT_WARM_CACHE:-0}" = "1" ]; then
+  echo "Error: unknown flag: --warm-cache" >&2
+  exit 1
+fi
+exit 0
+`, gsLog)
+	if err := os.WriteFile(fakeGS, []byte(gsScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Default WarmCache (nil -> true) passes --warm-cache.
+	res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+		RunID:            "arun_warm_default",
+		Harness:          "custom",
+		EnabledHarnesses: []string{"custom"},
+		CustomCmd:        "true",
+		Slice:            "acme/app",
+		GSToken:          "gsk_warm_1",
+		ServerAddr:       "127.0.0.1:50051",
+		GSBin:            fakeGS,
+	})
+	if res.Err != nil {
+		t.Fatalf("default warm-cache run failed: %+v", res)
+	}
+	lines := readLines(t, gsLog)
+	if len(lines) == 0 || lines[0] != "init --warm-cache acme/app ." {
+		t.Fatalf("expected init --warm-cache, got %v", lines)
+	}
+
+	// 2. Unknown --warm-cache flag triggers automatic fallback retry without --warm-cache.
+	_ = os.Remove(gsLog)
+	t.Setenv("REJECT_WARM_CACHE", "1")
+	res = ExecuteAgentJob(context.Background(), AgentExecOptions{
+		RunID:            "arun_warm_fallback",
+		Harness:          "custom",
+		EnabledHarnesses: []string{"custom"},
+		CustomCmd:        "true",
+		Slice:            "acme/app",
+		GSToken:          "gsk_warm_2",
+		ServerAddr:       "127.0.0.1:50051",
+		GSBin:            fakeGS,
+	})
+	if res.Err != nil {
+		t.Fatalf("warm-cache fallback run failed: %+v", res)
+	}
+	lines = readLines(t, gsLog)
+	if len(lines) < 2 || lines[0] != "init --warm-cache acme/app ." || lines[1] != "init acme/app ." {
+		t.Fatalf("expected warm-cache retry fallback, got %v", lines)
+	}
+
+	// 3. Explicit WarmCache=false skips --warm-cache directly.
+	_ = os.Remove(gsLog)
+	warmFalse := false
+	res = ExecuteAgentJob(context.Background(), AgentExecOptions{
+		RunID:            "arun_warm_false",
+		Harness:          "custom",
+		EnabledHarnesses: []string{"custom"},
+		CustomCmd:        "true",
+		Slice:            "acme/app",
+		WarmCache:        &warmFalse,
+		GSToken:          "gsk_warm_3",
+		ServerAddr:       "127.0.0.1:50051",
+		GSBin:            fakeGS,
+	})
+	if res.Err != nil {
+		t.Fatalf("warm-cache=false run failed: %+v", res)
+	}
+	lines = readLines(t, gsLog)
+	if len(lines) == 0 || lines[0] != "init acme/app ." {
+		t.Fatalf("expected plain init without --warm-cache, got %v", lines)
 	}
 }

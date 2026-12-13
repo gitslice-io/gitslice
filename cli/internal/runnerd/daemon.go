@@ -121,16 +121,23 @@ func (h HostCallbacks) objectCache() (*clientcache.ObjectCache, error) {
 
 // Daemon supervises standby polling and CI/automation check runs.
 type Daemon struct {
-	Host           HostCallbacks
-	BaseCtx        context.Context
-	WorkingDir     string
-	SendQueue      *SendQueue
-	Name           string   // registered daemon name, as given
-	Runtime        string   // registered runtime ("automation" or "events")
-	EventsOnly     bool     // listen for push events only; never execute CI checks
-	Labels         []string // optional runner labels (--label / GITSLICE_RUNNER_LABELS)
-	AgentHarnesses []string // local coding agent CLIs opted in via --agent-harness
-	AgentSandbox   string   // "host" (default) or "container"
+	Host             HostCallbacks
+	BaseCtx          context.Context
+	WorkingDir       string
+	SendQueue        *SendQueue
+	Name             string   // registered daemon name, as given
+	Runtime          string   // registered runtime ("automation" or "events")
+	EventsOnly       bool     // listen for push events only; never execute CI checks
+	Labels           []string // optional runner labels (--label / GITSLICE_RUNNER_LABELS)
+	AgentHarnesses   []string // local coding agent CLIs opted in via --agent-harness
+	AgentSandbox     string   // "host" (default) or "container"
+	AgentRuntime     string   // container runtime preference for --agent-sandbox container
+	AgentImage       string   // default container image for --agent-sandbox container
+	AgentPassEnv     []string // extra host env keys allowed for sandboxed agents
+	AgentEgressAllow []string // extra allowed egress hosts for the sandbox proxy
+	AgentProxy       bool     // enables host-side credential-injecting & egress-allowlist proxy
+	AgentMemory      string   // memory limit for sandboxed container agents (default "4g")
+	AgentCPUs        string   // CPU limit for sandboxed container agents (default "2")
 	// OnRunnerJobReady wakes the runner's runs_on claim loop immediately when
 	// the server pushes a RunnerJobReady notice over the Connect stream.
 	OnRunnerJobReady func(*corev1.RunnerJobReady)

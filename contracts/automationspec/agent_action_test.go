@@ -90,3 +90,154 @@ automations:
 		t.Fatal("expected error for missing action.agent.runs_on")
 	}
 }
+
+func TestParseAgentActionSandboxFields(t *testing.T) {
+	t.Run("valid image allowed_hosts and warm_cache false", func(t *testing.T) {
+		raw := `
+version: 1
+automations:
+  sandboxed:
+    on: [manual]
+    action:
+      agent:
+        runs_on: [dev]
+        prompt: run checks
+        image: "  ghcr.io/acme/agent-sandbox:v1.2  "
+        allowed_hosts:
+          - "  Registry.NPMJS.org  "
+          - "*.GitHub.com"
+          - "registry.npmjs.org"
+          - "*.github.com"
+          - "pypi.org"
+        warm_cache: false
+`
+		f, err := Parse([]byte(raw))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		ag := f.Automations["sandboxed"].Action.Agent
+		if ag.Image != "ghcr.io/acme/agent-sandbox:v1.2" {
+			t.Fatalf("Image = %q, want ghcr.io/acme/agent-sandbox:v1.2", ag.Image)
+		}
+		wantHosts := []string{"registry.npmjs.org", "*.github.com", "pypi.org"}
+		if len(ag.AllowedHosts) != len(wantHosts) {
+			t.Fatalf("AllowedHosts = %v, want %v", ag.AllowedHosts, wantHosts)
+		}
+		for i, want := range wantHosts {
+			if ag.AllowedHosts[i] != want {
+				t.Fatalf("AllowedHosts[%d] = %q, want %q", i, ag.AllowedHosts[i], want)
+			}
+		}
+		if ag.WarmCache == nil || *ag.WarmCache {
+			t.Fatalf("WarmCache = %v, want *false", ag.WarmCache)
+		}
+	})
+
+	t.Run("warm_cache omitted is nil and warm_cache true is non-nil", func(t *testing.T) {
+		raw := `
+version: 1
+automations:
+  default-cache:
+    on: [manual]
+    action:
+      agent:
+        runs_on: [dev]
+        prompt: hi
+  explicit-true:
+    on: [manual]
+    action:
+      agent:
+        runs_on: [dev]
+        prompt: hi
+        warm_cache: true
+`
+		f, err := Parse([]byte(raw))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if f.Automations["default-cache"].Action.Agent.WarmCache != nil {
+			t.Fatalf("default WarmCache = %v, want nil", f.Automations["default-cache"].Action.Agent.WarmCache)
+		}
+		wc := f.Automations["explicit-true"].Action.Agent.WarmCache
+		if wc == nil || !*wc {
+			t.Fatalf("explicit WarmCache = %v, want *true", wc)
+		}
+	})
+
+	t.Run("allowed_hosts max 32 boundary", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString("version: 1\nautomations:\n  ok:\n    on: [manual]\n    action:\n      agent:\n        runs_on: [dev]\n        prompt: hi\n        allowed_hosts:\n")
+		for i := 0; i < MaxAgentAllowedHosts; i++ {
+			b.WriteString("          - h")
+			b.WriteString(strings.Repeat("a", 1))
+			b.WriteByte(byte('0' + i/10))
+			b.WriteByte(byte('0' + i%10))
+			b.WriteString(".example.com\n")
+		}
+		f, err := Parse([]byte(b.String()))
+		if err != nil {
+			t.Fatalf("Parse(32 allowed_hosts): %v", err)
+		}
+		if len(f.Automations["ok"].Action.Agent.AllowedHosts) != MaxAgentAllowedHosts {
+			t.Fatalf("len(AllowedHosts) = %d, want %d", len(f.Automations["ok"].Action.Agent.AllowedHosts), MaxAgentAllowedHosts)
+		}
+
+		b.WriteString("          - extra.example.com\n")
+		if _, err := Parse([]byte(b.String())); err == nil {
+			t.Fatal("expected error for 33 allowed_hosts entries")
+		}
+	})
+
+	t.Run("invalid image refs", func(t *testing.T) {
+		badImages := []string{
+			"--privileged",
+			"node:22 evil",
+			"node:22\\n",
+			"node:22\\x00",
+			"ghcr.io/acme/../evil:latest",
+			"ghcr.io/acme/img:bad tag",
+		}
+		for _, img := range badImages {
+			raw := "version: 1\nautomations:\n  bad:\n    on: [manual]\n    action:\n      agent:\n        runs_on: [dev]\n        prompt: hi\n        image: \"" + img + "\"\n"
+			if _, err := Parse([]byte(raw)); err == nil {
+				t.Errorf("expected error for invalid image %q", img)
+			}
+		}
+	})
+
+	t.Run("invalid allowed_hosts", func(t *testing.T) {
+		badHosts := []string{
+			`""`,
+			`"   "`,
+			`"https://registry.npmjs.org"`,
+			`"http://example.com"`,
+			`"registry.npmjs.org/pkg"`,
+			`"registry.npmjs.org:443"`,
+			`"registry .npmjs.org"`,
+			`"registry.npmjs.org\n"`,
+			`"registry.npmjs.org\t"`,
+			`"registry.npmjs.org\x00"`,
+			`"*"`,
+			`"*."`,
+			`"*.com"`,
+			`"*.*"`,
+			`"*.*.github.com"`,
+			`"foo.*.github.com"`,
+			`"*github.com"`,
+			`"foo*.github.com"`,
+			`"*..github.com"`,
+			`".github.com"`,
+			`"github.com."`,
+			`"foo..bar.com"`,
+			`"-bad.example.com"`,
+			`"bad-.example.com"`,
+			`"bad_host.example.com"`,
+		}
+		for _, h := range badHosts {
+			raw := "version: 1\nautomations:\n  bad:\n    on: [manual]\n    action:\n      agent:\n        runs_on: [dev]\n        prompt: hi\n        allowed_hosts: [" + h + "]\n"
+			if _, err := Parse([]byte(raw)); err == nil {
+				t.Errorf("expected error for invalid allowed_hosts entry %s", h)
+			}
+		}
+	})
+}

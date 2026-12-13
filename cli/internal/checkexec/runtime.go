@@ -54,7 +54,21 @@ var (
 	runtimeMu         sync.Mutex
 	runtimeCached     *RuntimeInfo
 	runtimeCachedPref string
+	runtimeGOOS       = runtime.GOOS
+	runtimeGOARCH     = runtime.GOARCH
 )
+
+// AppleContainerArch maps the host CPU architecture to the `--arch` flag value
+// accepted by Apple's native macOS `container` CLI ("arm64" or "amd64"), or ""
+// when the architecture is unsupported.
+func AppleContainerArch() string {
+	switch runtimeGOARCH {
+	case "arm64", "amd64":
+		return runtimeGOARCH
+	default:
+		return ""
+	}
+}
 
 // ValidateRuntimePreference normalizes a container runtime selector.
 // Empty string and "auto" both normalize to "" (auto-detect docker, podman, then Apple container).
@@ -102,6 +116,30 @@ func DetectRuntime(ctx context.Context) RuntimeInfo {
 	return info
 }
 
+// DetectRuntimeForPreference validates pref via ValidateRuntimePreference and
+// probes the requested runtime (or auto-detects docker -> podman -> container
+// when pref is "" or "auto").
+func DetectRuntimeForPreference(ctx context.Context, pref string) RuntimeInfo {
+	normalized, err := ValidateRuntimePreference(pref)
+	if err != nil {
+		return RuntimeInfo{Err: err}
+	}
+	return probeRuntimesInOrder(ctx, normalized, defaultRuntimeOrder(), "")
+}
+
+// DetectAgentSandboxRuntime selects the container runtime for sandboxed agent
+// execution. When pref is an explicit runtime (not "" or "auto"), only that
+// runtime is probed. When auto-detecting on darwin/arm64, Apple's native
+// `container` runtime (hardware microVM per agent) is preferred before docker
+// and podman; on all other platforms docker -> podman -> container is used.
+func DetectAgentSandboxRuntime(ctx context.Context, pref string) RuntimeInfo {
+	normalized, err := ValidateRuntimePreference(pref)
+	if err != nil {
+		return RuntimeInfo{Err: err}
+	}
+	return probeRuntimesInOrder(ctx, normalized, agentSandboxRuntimeOrder(), "")
+}
+
 // DetectAvailableRuntimes returns all responding container runtimes allowed by
 // GITSLICE_CONTAINER_RUNTIME (docker, podman, and Apple container when
 // auto-detecting, or only the pinned runtime when explicitly configured).
@@ -118,7 +156,7 @@ func DetectAvailableRuntimes(ctx context.Context) []RuntimeInfo {
 		return nil
 	}
 	var out []RuntimeInfo
-	for _, name := range []string{"docker", "podman", AppleContainerRuntimeName} {
+	for _, name := range defaultRuntimeOrder() {
 		path, err := exec.LookPath(name)
 		if err != nil {
 			continue
@@ -140,23 +178,44 @@ func DetectAvailableRuntimes(ctx context.Context) []RuntimeInfo {
 	return out
 }
 
+func defaultRuntimeOrder() []string {
+	return []string{"docker", "podman", AppleContainerRuntimeName}
+}
+
+func agentSandboxRuntimeOrder() []string {
+	if runtimeGOOS == "darwin" && runtimeGOARCH == "arm64" {
+		return []string{AppleContainerRuntimeName, "docker", "podman"}
+	}
+	return defaultRuntimeOrder()
+}
+
 func probeRuntimes(ctx context.Context) RuntimeInfo {
 	return probeRuntimesFor(ctx, "")
 }
 
 func probeRuntimesFor(ctx context.Context, pref string) RuntimeInfo {
+	return probeRuntimesInOrder(ctx, pref, defaultRuntimeOrder(), ContainerRuntimeEnv)
+}
+
+func probeRuntimesInOrder(ctx context.Context, pref string, order []string, envHint string) RuntimeInfo {
 	if pref != "" {
 		path, err := exec.LookPath(pref)
 		if err != nil {
+			if envHint != "" {
+				return RuntimeInfo{
+					Name: pref,
+					Err:  fmt.Errorf("configured container runtime %q not found on PATH (%s=%s)", pref, envHint, pref),
+				}
+			}
 			return RuntimeInfo{
 				Name: pref,
-				Err:  fmt.Errorf("configured container runtime %q not found on PATH (%s=%s)", pref, ContainerRuntimeEnv, pref),
+				Err:  fmt.Errorf("configured container runtime %q not found on PATH", pref),
 			}
 		}
 		return probeRuntime(ctx, pref, path)
 	}
 	var firstErr error
-	for _, name := range []string{"docker", "podman", AppleContainerRuntimeName} {
+	for _, name := range order {
 		path, err := exec.LookPath(name)
 		if err != nil {
 			continue
@@ -299,12 +358,18 @@ func lastLine(s string) string {
 	return lines[len(lines)-1]
 }
 
-func containerEnvForRuntime(rt RuntimeInfo) []string {
+// ContainerEnvForRuntime returns the sanitized host environment for invoking rt,
+// adding Podman's unqualified-search-registries fallback when needed.
+func ContainerEnvForRuntime(rt RuntimeInfo) []string {
 	env := containerClientEnv()
 	if rt.Name == "podman" {
 		return podmanClientEnv(env)
 	}
 	return env
+}
+
+func containerEnvForRuntime(rt RuntimeInfo) []string {
+	return ContainerEnvForRuntime(rt)
 }
 
 func containerEnvForBinary(binaryPath string) []string {

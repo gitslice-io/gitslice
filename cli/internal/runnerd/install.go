@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/cli/internal/checkexec"
+	"gitslice.io/gitslice/contracts/checks"
 )
 
 var serviceNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -101,6 +102,17 @@ type InstallOptions struct {
 	Name             string
 	Account          string
 	Labels           []string
+	AgentHarnesses   []string
+	AgentCmd         string
+	AgentSandbox     string
+	AgentRuntime     string
+	AgentImage       string
+	AgentPassEnv     []string
+	AgentEgressAllow []string
+	AgentProxy       bool
+	AgentProxySet    bool
+	AgentMemory      string
+	AgentCPUs        string
 	PollInterval     time.Duration
 	Concurrency      int
 	ContainerRuntime string
@@ -147,6 +159,52 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 	if err != nil {
 		return NewError("invalid_args", err.Error(), "Use --container-runtime auto, docker, podman, or container.")
 	}
+	agentRuntimePref, err := checkexec.ValidateRuntimePreference(in.AgentRuntime)
+	if err != nil {
+		return NewError("invalid_args", err.Error(), "Use --agent-runtime auto, container, docker, or podman.")
+	}
+	var parsedHarnesses []string
+	if len(in.AgentHarnesses) > 0 || strings.TrimSpace(in.AgentCmd) != "" {
+		parsedHarnesses, err = ParseAgentHarnesses(in.AgentHarnesses, strings.TrimSpace(in.AgentCmd) != "")
+		if err != nil {
+			return NewError("invalid_args", err.Error(), "Use --agent-harness auto, claude, codex, opencode, agy, or custom (with --agent-cmd).")
+		}
+	}
+	agentSandbox := ""
+	if strings.TrimSpace(in.AgentSandbox) != "" {
+		agentSandbox, err = ValidateAgentSandbox(in.AgentSandbox)
+		if err != nil {
+			return NewError("invalid_args", err.Error(), "Use --agent-sandbox host or container.")
+		}
+	}
+	agentImage := strings.TrimSpace(in.AgentImage)
+	if agentImage != "" {
+		if err := checks.ValidateImageRef(agentImage); err != nil {
+			return NewError("invalid_args", fmt.Sprintf("invalid --agent-image: %v", err), "")
+		}
+	}
+	agentPassEnv, err := ParseAgentPassEnv(in.AgentPassEnv)
+	if err != nil {
+		return NewError("invalid_args", err.Error(), "")
+	}
+	agentEgressAllow, err := ParseAgentEgressAllow(in.AgentEgressAllow)
+	if err != nil {
+		return NewError("invalid_args", err.Error(), "")
+	}
+	agentMemory := ""
+	if strings.TrimSpace(in.AgentMemory) != "" {
+		agentMemory, err = ValidateAgentMemory(in.AgentMemory)
+		if err != nil {
+			return NewError("invalid_args", err.Error(), "")
+		}
+	}
+	agentCPUs := ""
+	if strings.TrimSpace(in.AgentCPUs) != "" {
+		agentCPUs, err = ValidateAgentCPUs(in.AgentCPUs)
+		if err != nil {
+			return NewError("invalid_args", err.Error(), "")
+		}
+	}
 	if p.OSName != "linux" && p.OSName != "darwin" {
 		return NewError("unsupported_platform", "gs runner install supports Linux (systemd) and macOS (launchd)", "")
 	}
@@ -163,6 +221,11 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 		env[checkexec.ContainerRuntimeEnv] = runtimePref
 	} else if strings.EqualFold(strings.TrimSpace(in.ContainerRuntime), "auto") {
 		delete(env, checkexec.ContainerRuntimeEnv)
+	}
+	if agentRuntimePref != "" {
+		env[AgentContainerRuntimeEnv] = agentRuntimePref
+	} else if strings.EqualFold(strings.TrimSpace(in.AgentRuntime), "auto") {
+		delete(env, AgentContainerRuntimeEnv)
 	}
 	if p.OSName == "darwin" {
 		if err := configureLaunchdDockerEnv(serviceHome, env, !in.Print); err != nil {
@@ -183,6 +246,36 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 		if trimmed := strings.TrimSpace(lbl); trimmed != "" {
 			extraArgs = append(extraArgs, "--label", trimmed)
 		}
+	}
+	for _, h := range parsedHarnesses {
+		extraArgs = append(extraArgs, "--agent-harness", h)
+	}
+	if cmdStr := strings.TrimSpace(in.AgentCmd); cmdStr != "" {
+		extraArgs = append(extraArgs, "--agent-cmd", cmdStr)
+	}
+	if agentSandbox != "" {
+		extraArgs = append(extraArgs, "--agent-sandbox", agentSandbox)
+	}
+	if agentImage != "" {
+		extraArgs = append(extraArgs, "--agent-image", agentImage)
+	}
+	for _, k := range agentPassEnv {
+		extraArgs = append(extraArgs, "--agent-pass-env", k)
+	}
+	for _, host := range agentEgressAllow {
+		extraArgs = append(extraArgs, "--agent-egress-allow", host)
+	}
+	if in.AgentProxySet {
+		delete(env, AgentProxyEnv)
+		if !in.AgentProxy {
+			extraArgs = append(extraArgs, "--agent-proxy=false")
+		}
+	}
+	if agentMemory != "" {
+		extraArgs = append(extraArgs, "--agent-memory", agentMemory)
+	}
+	if agentCPUs != "" {
+		extraArgs = append(extraArgs, "--agent-cpus", agentCPUs)
 	}
 	if in.PollInterval > 0 {
 		extraArgs = append(extraArgs, "--poll-interval", in.PollInterval.String())
@@ -405,6 +498,42 @@ func FormatInstallCommand(in InstallOptions) string {
 		if trimmed := strings.TrimSpace(lbl); trimmed != "" {
 			args = append(args, "--label", shellArg(trimmed))
 		}
+	}
+	for _, h := range in.AgentHarnesses {
+		if trimmed := strings.TrimSpace(h); trimmed != "" {
+			args = append(args, "--agent-harness", shellArg(trimmed))
+		}
+	}
+	if cmdStr := strings.TrimSpace(in.AgentCmd); cmdStr != "" {
+		args = append(args, "--agent-cmd", shellArg(cmdStr))
+	}
+	if sb := strings.ToLower(strings.TrimSpace(in.AgentSandbox)); sb != "" && sb != AgentSandboxHost {
+		args = append(args, "--agent-sandbox", shellArg(sb))
+	}
+	if rt := strings.ToLower(strings.TrimSpace(in.AgentRuntime)); rt != "" && rt != "auto" {
+		args = append(args, "--agent-runtime", shellArg(rt))
+	}
+	if img := strings.TrimSpace(in.AgentImage); img != "" {
+		args = append(args, "--agent-image", shellArg(img))
+	}
+	for _, k := range in.AgentPassEnv {
+		if trimmed := strings.TrimSpace(k); trimmed != "" {
+			args = append(args, "--agent-pass-env", shellArg(trimmed))
+		}
+	}
+	for _, host := range in.AgentEgressAllow {
+		if trimmed := strings.TrimSpace(host); trimmed != "" {
+			args = append(args, "--agent-egress-allow", shellArg(trimmed))
+		}
+	}
+	if in.AgentProxySet && !in.AgentProxy {
+		args = append(args, "--agent-proxy=false")
+	}
+	if mem := strings.TrimSpace(in.AgentMemory); mem != "" && mem != DefaultAgentMemory {
+		args = append(args, "--agent-memory", shellArg(mem))
+	}
+	if cpus := strings.TrimSpace(in.AgentCPUs); cpus != "" && cpus != DefaultAgentCPUs {
+		args = append(args, "--agent-cpus", shellArg(cpus))
 	}
 	if in.PollInterval > 0 {
 		args = append(args, "--poll-interval", in.PollInterval.String())
