@@ -348,7 +348,7 @@ Living holistic design documents in `docs/design/` (see [AGENTS.md](AGENTS.md) f
 - [00_product.md](00_product.md): product overview, users, workflows, and scope
 - [01_gitslice_architecture_design.md](01_gitslice_architecture_design.md): system architecture, binaries, Go modules, edge workers, slice lifecycle, and invariants
 - [02_storage.md](02_storage.md): content-addressed object model, PostgreSQL + MySQL/TiDB schema, R2 + packed store + edge cache, and 3-stage publish
-- [03_core_api.md](03_core_api.md): gRPC and ConnectRPC API specification across all 18 registered services (17 canonical + `AgentService` compatibility alias) plus HTTP/MCP routes
+- [03_core_api.md](03_core_api.md): gRPC and ConnectRPC API specification across all 19 registered services (18 canonical + `AgentService` compatibility alias) plus HTTP/MCP routes
 - [04_cli_design.md](04_cli_design.md): native `gs` CLI, workspaces, onboarding (`gs onboard`/`gs skill`), hooks, feedback, and `gs mcp`
 - [05_git_compatibility.md](05_git_compatibility.md): Git Smart HTTP gateway, projections, and push-to-changeset
 - [06_indexing.md](06_indexing.md): derived indexes, transactional outbox, `server/internal/derived`, `server/internal/commitgraph`, semantic code intelligence (`server/internal/codeintel`), freshness, and rebuilds
@@ -370,6 +370,7 @@ Living holistic design documents in `docs/design/` (see [AGENTS.md](AGENTS.md) f
 - [42_stateless_code_search.md](42_stateless_code_search.md): stateless range-read code search shards (`server/internal/searchshard`) and commit delta overlay
 - [43_file_backed_slice_config.md](43_file_backed_slice_config.md): account-root file-backed slice manifests (`/<account>/.gitslice/slices/<slice>.yaml`) and custom slice path validation
 - [44_agent_push_notifications.md](44_agent_push_notifications.md): push-based agent notifications (`NotificationService.WatchEvents`), stream keepalives, runner event socket, and `gs auto watch`
+- [45_warm_build_cache_and_gc.md](45_warm_build_cache_and_gc.md): warm build-cache slices (`.gitslice/cache.yaml`, `CacheService`), hybrid FastCDC chunking, online object-store GC, and local `gs cache` pruning
 
 Historical and operational references:
 

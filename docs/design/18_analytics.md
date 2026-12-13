@@ -126,19 +126,35 @@ type Client interface {
 | `cli_login_completed` | **server** | — |
 | `agent_registered` | **server** | — |
 | `agent_claimed` | **server** | — |
+| `client_active` | **server** | `client_name`, `client_version`, `client_os`, `client_arch` |
+| `deprecated_rpc_called` | **server** | `method`, `client_name`, `client_version`, `client_os`, `client_arch` |
 | `changeset_merged` | **server** _(deferred)_ | changeset id |
 | `auth_login` | **server** _(deferred)_ | method |
 
 Names and prop keys are declared once in Go (`server/internal/analytics/events.go`)
 and mirrored (plus web-only UI CTA events) in `web/src/analytics/events.ts`.
 
-**Implementation notes (v1 as shipped):**
+**CLI version telemetry & policy enforcement (`contracts/clientversion`):**
 
-- Emission is **service-layer only** — the coarse gRPC interceptor described
-  above is deferred; each event is emitted at the point its operation succeeds,
-  guarded by a real `authctx.SubjectID`. This avoids double-counting and
-  allowlist upkeep. The interceptor can be added later if broad coverage is
-  wanted.
+- Every `gs` CLI, runner, and `mountd` gRPC connection sends a structured
+  `User-Agent` (`gitslice-{cli,runner,mountd}/<ver> (<os>/<arch>)`).
+- Server interceptors record Prometheus counters
+  (`gitslice_client_requests_total`, `gitslice_deprecated_rpc_requests_total`,
+  `gitslice_client_version_policy_total`), emit debounced PostHog
+  `client_active` + `Identify` and `deprecated_rpc_called` (`AgentService/*`)
+  events, and enrich existing service events with client metadata.
+- Operators can warn or enforce minimum CLI versions via
+  `GITSLICE_WARN_CLI_VERSION`, `GITSLICE_MIN_CLI_VERSION`, and
+  `GITSLICE_CLI_DEPRECATION_MESSAGE` (exempting dev builds, `Health`, and
+  `ReleaseService`), surfacing deprecation warnings on CLI stderr.
+
+**Implementation notes:**
+
+- Domain event emission is **service-layer** — each domain write emits its event
+  when the operation succeeds, guarded by a real `authctx.SubjectID`. Client
+  version activity (`client_active`) and deprecated RPC usage
+  (`deprecated_rpc_called`) are recorded by the gRPC/Connect client-version
+  interceptor with debouncing.
 - `changeset_merged` is **deferred**: merge completion happens in the
   publish/storage flow, not a clean service-layer method. `auth_login` is
   **deferred**: web login has no distinct server-side completion signal in the

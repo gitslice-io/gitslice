@@ -49,7 +49,7 @@ The implemented CLI (`cli/cli.go`, `cli/internal/cmd/<domain>/`) organizes comma
 ### 3.1 Workspace, Changeset, and History Workflow (Top-Level)
 
 ```text
-gs init [slice|account:slice] [dir] [--changeset <id-or-handle>] [--warm-cache] [--lazy] [--lazy-tree] [--backend auto|fuse|nfs] [--read-only] [--prefetch <glob>] [--redirect <path>]
+gs init [slice|account:slice] [dir] [--changeset <id-or-handle>] [--warm-cache] [--trust-hooks] [--lazy] [--lazy-tree] [--backend auto|fuse|nfs] [--read-only] [--prefetch <glob>] [--redirect <path>]
 gs status [--local] [--relative]                  # alias: st
 gs diff [commit-or-changeset] [commit] [--against <other-cs>] [--from ps --to ps] [--name-only] [--stat] [-U n]
 gs cs diff [changeset] [--patchset ps] [--from ps --to ps] [--name-only] [--stat] [-U n]
@@ -97,17 +97,19 @@ gs auth ...            # login, status, token, logout, register-agent, keys, gen
 gs claims ...          # list, accept (co-ownership of registered agents)
 gs account ...         # create-org, members, set-member, remove-member, invite, invitations, accept, decline, cancel-invite, use, current, profile, set-profile, runners, set-runner
 gs group ...           # create, list, show, delete, add, rm
-gs slice ...           # alias: slices; create, list, info, paths, history, update, set-runner, secret, delete, rename, archive, unarchive, member, mirror
+gs slice ...           # alias: slices; create, list, info, paths, history, update [--merge-queue-mode], set-runner, secret, delete, rename, archive, unarchive, member, mirror
 gs workspace ...       # alias: ws; info, hydrate, sync, delete, agent-setup (init is hidden compatibility)
 gs cs ...              # alias: changeset; list, show, status, edit, attach-conversation [--from-stdin], detach-conversation, collaborators, handoff, link, explain, versions/patchsets, approve, check, abandon (create/update/submit/diff also exist under cs)
 gs fs ...              # alias: file; ls, cat, mkdir, touch, write, upload, mv, rm
 gs shell               # interactive remote file shell
 gs import <source>     # shallow or deep Git repository import into a mounted path
 gs tag ...             # create, list (immutable slice tags)
+gs issue ...           # list, view, claim, release (slice issues and atomic agent lease claims)
+gs decision ...        # create, list, view, resolve, wait (structured Human-in-the-Loop decisions)
 gs intent ...          # declare, list (ls), clear (rm/delete) path editing intents
-gs runner ...          # start [--events-only|--once], status, stats, expose, unexpose, stop, rename, label, doctor, install [--events-only], uninstall, poll [--once]
+gs runner ...          # start [--events-only|--once|--agent-harness|--agent-sandbox|--agent-runtime|--agent-proxy], status, stats, expose, unexpose, stop, rename, label, doctor, install [--events-only], uninstall, poll [--once]
 gs agent ...           # create (delegated AI coding agent accounts)
-gs policy [folder]     # inspect resolved .gitslice/ rules
+gs policy ...          # [folder] inspect resolved .gitslice/ rules; pause-agents, resume-agents, agent-status
 gs secret ...          # ls/list, create, update, rm/delete/remove, env
 gs auto ...            # aliases: automation, automations; ls/list, runs, show, logs, watch, run, rerun, allow, approve-ci, cancel, inspect, validate
 gs mcp                 # stdio Model Context Protocol server
@@ -279,7 +281,7 @@ Auth credentials are never written under `.gs/`.
 
 ### 5.2 Global Object Cache & `UploadBlobs` Batching
 
-All workspaces and lazy mounts for a local user share a content-addressed object cache (`~/.cache/gitslice/objects/sha256/<2>/<2>/<digest>`, overridable via `GS_CLIENT_CACHE_DIR`). `gs cache status` and `gs cache prune` inspect and prune LRU entries above `GS_CACHE_MAX` (default 10G), never evicting objects pinned by local checkpoints or unresolved sync conflicts or used within the last 6 hours.
+All workspaces and lazy mounts for a local user share a content-addressed object cache (`~/.cache/gitslice/objects/sha256/<2>/<2>/<digest>`, overridable via `GITSLICE_CACHE_DIR` / `GS_CLIENT_CACHE_DIR`). `gs cache stats` and `gs cache prune [--max-size SIZE] [--older-than DURATION] [--dry-run]` inspect and LRU-evict unpinned entries above `GITSLICE_CACHE_MAX_BYTES` / `GS_CACHE_MAX` (default 10 GiB) using CoW/hardlink-safe `os.Remove` while preserving pinned objects (checkpoints, sync conflicts, active lazy mounts) and in-progress `.tmp`/`.partial` files. Warm build-cache mounts declared in `.gitslice/cache.yaml` are managed via `gs init --warm-cache` and `gs cache mount|push|list|delete` ([45_warm_build_cache_and_gc.md](45_warm_build_cache_and_gc.md)).
 
 When scanning and uploading workspace edits (`gs create`, `gs modify`, `gs fs upload`):
 

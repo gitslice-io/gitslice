@@ -1,31 +1,20 @@
-# Design Doc 45: Warm Build-Cache Slices, Content-Defined Chunking (CDC) & Object-Store Compaction
+# 45. Warm Build-Cache Slices, FastCDC Chunking & Object-Store GC
 
-Status: **RFC / Proposed**  
-Date: 2026-12-12  
-Related: `02_storage.md`, `30_lazy_workspaces.md`, `34_automations.md`
+Related: [02_storage.md](02_storage.md), [03_core_api.md](03_core_api.md), [04_cli_design.md](04_cli_design.md), [30_lazy_workspaces.md](30_lazy_workspaces.md), [34_automations.md](34_automations.md).
 
 ---
 
-## 1. Motivation
+## 1. Overview & Motivation
 
-Gitslice already makes **source checkout** nearly instant:
+Gitslice makes **source checkout** sub-second via local CoW (`gs init`) and lazy mounts (`gs init --lazy`). Once source checkout drops below a second, the primary cold-start bottleneck for fleets of coding agents and ephemeral CI runners is **build artifacts and dependency trees** (`target/`, `node_modules/`, `.gocache`, `.venv/`, `.ccache`).
 
-- Local workspaces (`gs init`) share 97–98% of disk blocks via APFS `clonefile` / Linux `FICLONE` with zero FUSE overhead.
-- Ephemeral cloud/CI sandboxes (`gs init --lazy`) mount a 100 GiB monorepo in ~200 ms on ~3 MiB of disk.
+Storing build outputs inside a **source** slice pollutes code history, inflates backup budgets, and conflates immutable provenance with disposable build state. Treating build caches as opaque tarballs loses deduplication across small incremental rebuilds and forces multi-gigabyte transfers on every single-line edit.
 
-Once source checkout drops below a second, the **real cold-start bottleneck** for fleets of coding agents and ephemeral CI runners shifts to **build artifacts and dependency trees**:
+Gitslice separates source and build state with three complementary layers:
 
-- Rust `target/` folders commonly reach 15–60 GiB per workspace.
-- JavaScript/TypeScript `node_modules/` and `.next/` / Vite caches routinely reach 1–5 GiB.
-- Go `GOCACHE` / `GOMODCACHE`, Bazel/Buck output bases, and Python `.venv/` take minutes to cold-populate inside every new sandbox.
-
-Storing build outputs inside the **source** slice is an anti-pattern: it pollutes code history, breaks backups/replication budgets, and conflates immutable source provenance with disposable build state. At the same time, treating build caches as opaque tarballs loses deduplication across small incremental rebuilds and forces multi-gigabyte downloads before the first compiler invocation.
-
-This RFC proposes a clean separation of concerns:
-
-1. **Warm Build-Cache Slices (Ephemeral Artifact Stores):** Separate, TTL-governed versioned trees for build outputs (`target/`, `node_modules/`, `.next/`, `GOCACHE`) mounted *alongside* a source workspace via CoW or lazy FUSE/NFS.
-2. **Optional Content-Defined Chunking (FastCDC):** Sub-file deduplication for large mutable binary artifacts (>256 KiB) in `gitslice.io/gitslice/core/objectstore`, keeping the zero-overhead whole-blob fast path for small source files.
-3. **Reachable-Graph Compaction & Garbage Collection:** Online, lease-coordinated mark-and-sweep GC that reclaims unreferenced chunks/blobs from abandoned changesets, superseded patchsets, and expired build-cache snapshots.
+1. **Warm Build-Cache Slices (`.gitslice/cache.yaml`, `CacheService`):** TTL-governed, snapshot-capped build-artifact trees mounted alongside a source workspace via local CoW (`gs init --warm-cache`, `gs cache mount`) or inside containerized `gs runner` jobs (`cli/internal/checkexec/`, `cli/internal/runnerd/`).
+2. **Hybrid Content-Defined Chunking (FastCDC):** Sub-file deduplication for large binary artifacts (`>= 256 KiB`) in `gitslice.io/gitslice/core/objectstore`, preserving the zero-overhead whole-blob fast path for small source files (`< 256 KiB`).
+3. **Reachable-Graph Object-Store GC & Local Cache Pruning:** Online, lease-coordinated mark-and-sweep GC (`server/storage/object_gc.go`, `run_object_gc`, `gitslice-admin gc`), zstd pack compaction (`core/objectstore/packed.Compact`), and local LRU eviction (`gs cache stats`, `gs cache prune`).
 
 ---
 
@@ -41,7 +30,7 @@ This RFC proposes a clean separation of concerns:
                  └──────────┬──────────┴──────────┬──────────┘
                             │                     │
               source mount  │                     │  warm build mount
-              (CoW / lazy)  │                     │  (CoW / lazy)
+              (CoW / lazy)  │                     │  (CoW / container bind)
                             ▼                     ▼
                  ┌───────────────────────────────────────────┐
                  │       Agent Sandbox / gs runner Job       │
@@ -52,15 +41,15 @@ This RFC proposes a clean separation of concerns:
 
 ### Core Properties
 
-- **Two retention tiers, one client protocol:** Build-cache snapshots use the same content-addressed Merkle tree and `Remote` fetch/upload protocol as source slices, but live in an isolated namespace (`cache/<account>/<slice>/<key>`) with independent storage buckets/prefixes and retention policies.
-- **Zero-copy warm start:** Forking a warm build snapshot for a new agent workspace or CI check copies **0 bytes** on the server and mounts in milliseconds via `--lazy` (streaming only the `.rlib` / `.d` / `.js` files the compiler actually opens) or local CoW clonefile/FICLONE from the host object cache.
-- **Independent writeback:** After a successful build or test run, the agent or `gs runner` commits *only the changed build chunks* back to the build-cache head (using optimistic CAS or LWW per cache key) without touching the source commit graph.
+- **Two retention tiers, one content-addressed protocol:** Warm build snapshots reuse the content-addressed object store (`BlobService.GetBlobStatus`, `UploadBlobs`, `ReadBlobs` with 32-worker `ReadBlobStream` fallback) and `SnapshotManifest` v1 JSON manifests (`contracts/cachecfg/manifest.go`) with strict path validation, confined relative symlink checks, and nanosecond `mtime` preservation (required for Cargo `.fingerprint` freshness).
+- **Zero-copy local warm start:** `cli/internal/warmcache/` hydrates resolved snapshots directly from the host's shared local object cache with SHA-256 verification, CoW cloning (`clonefile`/`FICLONE`), stale-entry cleanup, and `os.Root` containment.
+- **Incremental delta writeback:** `gs cache push` and `gs runner` green-check writeback upload only missing blobs/chunks (capped at 4 MiB / 256 blobs per `UploadBlobs` batch with exponential-backoff retry on transient errors) and skip publishing a new snapshot when the tree is unchanged.
 
 ---
 
-## 3. Declarative Configuration (`.gitslice/cache.yaml` or `.gitslice/automations.yaml`)
+## 3. Declarative Configuration (`.gitslice/cache.yaml`)
 
-Folder owners opt in to warm build-cache mounts declaratively:
+Folder owners opt in to warm build-cache mounts via `.gitslice/cache.yaml` (schema in `proto/config/v1/cache.proto`, parser/validator in `contracts/cachecfg/` and `contracts/configvalidate/`):
 
 ```yaml
 version: 1
@@ -72,7 +61,7 @@ mounts:
       - "rust-{{os}}-{{arch}}-"
     retention: 7d
     max_snapshots: 20
-    write_on: [pass, manual]   # commit updated build tree after green CI or `gs cache push`
+    write_on: [pass, manual]
 
   - name: node-modules
     mount_path: node_modules
@@ -83,84 +72,60 @@ mounts:
     max_snapshots: 10
 ```
 
-### CLI & Runner Workflow
+Validation invariants (`contracts/cachecfg/`):
 
-- **Local agents:**
-  - `gs init acme/app ./agent-1 --warm-cache` (or `gs cache mount` inside an existing workspace) resolves the best matching key (exact lockfile hash first, then newest prefix fallback) and materializes/mounts each build directory via local CoW or `--lazy`.
-  - `gs cache push [name]` uploads changed chunks/entries as a new build snapshot for the resolved key.
-- **Containerized CI & `gs runner`:**
-  - `checkexec` mounts the resolved warm build tree directly at the check's configured cache path (replacing cold empty host folders on first boot of an autoscaled runner VM).
-  - On check pass (`write_on: [pass]`), the runner asynchronously diffs the mounted build dir against its base snapshot and uploads only modified chunks.
+- Rejects absolute paths, Windows drive paths, `..` traversal, reserved directories (`.git`, `.gitslice`), and overlapping `mount_path` prefixes.
+- Bounds `retention` (default `7d`, max `365d`), `max_snapshots` (default `20`, max `1000`), and `write_on` (subset of `[pass, manual]`, default `[pass, manual]`).
+- `ExpandKey` deterministically evaluates `{{os}}`, `{{arch}}`, and `{{hash('path')}}` (confined to the workspace root) and never reads environment variables or secrets.
+
+### API, Storage, CLI & Runner Surfaces
+
+- **gRPC / ConnectRPC (`CacheService`, `proto/core/v1/cache.proto`, `server/service/cache/`):**
+  - `ResolveCache`: checks exact key match first, then ordered `fallback_keys` prefix match (newest live non-expired snapshot wins).
+  - `CommitCacheSnapshot`: persists snapshot metadata (`build_caches` / `cache_snapshots` in `server/postgres/cache_store.go` and `server/storage/memory/cache_store.go`), prunes expired snapshots, and evicts oldest snapshots beyond `max_snapshots`.
+  - `ListCacheSnapshots` and `DeleteCacheSnapshot`: inspect and delete snapshots within a slice.
+- **CLI (`cli/internal/cmd/cache/`, `cli/internal/cmd/workspace/`):**
+  - `gs init <slice> <dir> --warm-cache`: best-effort hydrates `.gitslice/cache.yaml` mounts on checkout.
+  - `gs cache mount`, `gs cache push`, `gs cache list`, `gs cache delete`: manage warm build snapshots directly.
+  - `gs cache stats` and `gs cache prune [--max-size SIZE] [--older-than DURATION] [--dry-run]`: inspect and LRU-evict the local shared object cache (`GITSLICE_CACHE_MAX_BYTES` / `GS_CACHE_MAX`, default 10 GiB) using CoW/hardlink-safe `os.Remove` while preserving pinned and `.tmp`/`.partial` objects.
+- **Containerized CI & `gs runner` (`cli/internal/checkexec/`, `cli/internal/runnerd/`):**
+  - Pre-check hydration resolves and materializes declared mounts and exposes them into Docker/Podman/Apple container jobs via `WithWarmCachePaths`.
+  - On green checks (`write_on: [pass]`), bounded async writeback uploads deltas and flushes before ephemeral workspace cleanup.
 
 ---
 
-## 4. Content-Defined Chunking (FastCDC) in `core/objectstore`
+## 4. Hybrid Content-Defined Chunking (FastCDC)
 
-Whole-file hashing (`sha256(file)`) is ideal for source files (median ~2–4 KiB), where chunking adds metadata overhead with negligible dedup gain. For build outputs (10–200 MiB `.rlib` archives, incremental Cargo `dep-graph.bin`, SQLite caches, webpack/vite bundles), changing a few kilobytes forces re-uploading and storing the entire file.
-
-### Hybrid Threshold Strategy
+Whole-file SHA-256 hashing stays ideal for source files (median 2–4 KiB), while large mutable binaries (`.rlib`, Cargo `dep-graph.bin`, compiled Go/Rust/C binaries, native wheels) benefit from sub-file chunking.
 
 | File Size | Representation | Why |
 | :--- | :--- | :--- |
-| `< 256 KiB` (default) | Single raw blob (`sha256:<hex>`) | Zero chunk-manifest overhead; preserves existing wire & cache fast path |
-| `>= 256 KiB` (opt-in per store/slice) | Chunked blob manifest (`cdc:sha256:<hex>`) | FastCDC rolling hash (min 16 KiB, avg 64 KiB, max 256 KiB) splits large binaries into content-addressed chunks |
+| `< 256 KiB` | Single raw blob (`sha256:<hex>`) | Zero chunk-manifest overhead; preserves existing wire & cache fast path |
+| `>= 256 KiB` | FastCDC chunked manifest + chunks (`blobs/chunks/...`) | Pure-Go Gear-table FastCDC (min 16 KiB, avg 64 KiB, max 256 KiB) eliminates single-blob size ceilings, unlocks sub-file dedup, and serves single-chunk range reads |
 
-### Wire & Storage Compatibility
-
-- **Manifest object:** A small deterministic CBOR/JSON/protobuf list of `(chunk_sha256, byte_len)` pairs stored under the file's logical `content_hash` (or tagged `ChunkedManifest` envelope in `core/objectstore`).
-- **Transparent reads:** `vfs.Snapshot` and `client/lazyfs` stream chunks on demand for range reads (`pread` at offset `N` only fetches the covering 64 KiB chunk, not the full 100 MiB `.rlib`!).
-- **Incremental uploads:** `BatchCheckBlobs` / `UploadBlobs` negotiates missing chunk hashes first, so an incremental Rust rebuild that edits 60 MiB of a 30 GiB `target/` tree uploads ~60 MiB of unique chunks instead of gigabytes.
+- `SnapshotManifest.Chunks` records chunk digests alongside each large file entry so `warmcache` negotiates missing chunks via `GetBlobStatus`, uploads only changed chunks, and downloads via batched `ReadBlobs`.
+- Object-store GC traces both top-level manifest/blob IDs and all referenced FastCDC chunk keys so live chunks are never swept.
 
 ---
 
-## 5. Reachable-Graph Compaction & Garbage Collection
+## 5. Reachable-Graph Object-Store GC & Pack Compaction
 
-Long-running Gitslice deployments accumulate unreachable objects from:
+Unreachable objects accumulate from expired build-cache snapshots, abandoned draft changesets, superseded patchsets, and deleted slices.
 
-- Expired warm build-cache snapshots (beyond `retention` or `max_snapshots`).
-- Abandoned draft changesets and superseded patchsets past retention.
-- Deleted slices or compacted local checkpoints.
-
-### Two-Phase Online Mark-and-Sweep GC
-
-1. **Snapshot Cutoff & Grace Window (`T_grace`, default 24h):**
-   - Any object created after `now() - T_grace` is immune from deletion, preventing races with in-flight `UploadBlobs` calls that haven't yet committed a tree/patchset referencing the blob.
-2. **Distributed Lease-Coordinated Mark (`run_object_gc`):**
-   - Acquire a DB coordinator lease (`storage.WithLease`), mirroring `run_log_compaction`.
-   - Enumerate live roots:
-     - All commits reachable from `refs/global/main`, active slice tags, and slice releases.
-     - All non-expired draft/open changeset patchsets (plus recent closed/abandoned patchsets inside retention).
-     - All active build-cache snapshot heads within `(retention, max_snapshots)`.
-   - Walk Merkle trees incrementally (caching already-visited `tree_id`s in a bloom/hash set so shared subtrees are visited once) to mark reachable `blob_id`s and CDC `chunk_id`s.
-3. **Batched Sweep & Pack Compaction:**
-   - Delete unmarked objects older than `T_grace` from the object store in bounded batches (rate-limited to avoid I/O spikes).
-   - For packed zstd bundles (`core/objectstore/packed`), rewrite packs whose live-byte ratio drops below 50% (compaction), reclaiming dead space while keeping hot sequential reads intact.
-4. **Local Cache GC (`gs cache prune`):**
-   - Extend the client's local shared object cache with LRU eviction bounded by `GITSLICE_CACHE_MAX_BYTES` while respecting active workspace CoW hardlink/clonefile references.
+1. **Snapshot Cutoff & Grace Window (`GracePeriod`, default `24h`):** Any object created within the grace window (or missing a valid timestamp) is skipped to avoid racing in-flight uploads.
+2. **Distributed Lease-Coordinated Mark (`server/storage/object_gc.go`, `run_object_gc` in `server/server.go`):**
+   - Acquires a coordinator lease (`storage.WithLease(..., "run_object_gc", ...)`) and respects `activity.Gate` (idle-when-unused safe).
+   - Enumerates live roots across all refs, slice tags, slice releases, active/recent changesets, `pending_publish`, patchset trees/blobs/edits, and `LiveCacheExtraRootsFunc` (`CacheStore.ListLiveCacheRootTrees`), walking Merkle trees with visited-tree memoization and transitive `BlobID`/`ContentHash`/`StorageLocation`/FastCDC chunk closure.
+   - Fails closed on any mark traversal error before sweeping.
+3. **Batched Sweep & Admin CLI (`cmd/gitslice-admin`):**
+   - Disabled unless `GITSLICE_OBJECT_GC_ENABLED=1`, and defaults to dry-run unless `GITSLICE_OBJECT_GC_APPLY=1` (tunable via `GITSLICE_OBJECT_GC_INTERVAL`, `GITSLICE_OBJECT_GC_GRACE_PERIOD`, `GITSLICE_OBJECT_GC_BATCH_SIZE`, `GITSLICE_OBJECT_GC_MAX_OBJECTS`).
+   - Operators run on-demand sweeps via `gitslice-admin gc --dry-run | --apply [--grace 24h] [--batch-size 500] [--max-objects N] [--json]`.
+4. **Pack Compaction (`core/objectstore/packed.Compact`):** Rewrites sparse zstd packs when live-byte density drops below threshold, reclaiming dead space while keeping live packed reads intact.
 
 ---
 
 ## 6. Security & Isolation Guarantees
 
-- **Cache poisoning prevention:** Build-cache writes from untrusted draft changesets are scoped to a per-changeset/draft namespace; only landed commits on `main` (or admin-approved checks) promote a snapshot to the shared slice build-cache key.
-- **Slice access boundaries:** A build-cache slice inherits the owning slice's read/write ACLs and never crosses account or visibility boundaries.
-- **No secret leakage:** Secret env vars injected into CI checks are never written into cache keys or snapshot metadata.
-
----
-
-## 7. Phased Implementation Plan
-
-| Phase | Scope | Key Deliverables |
-| :--- | :--- | :--- |
-| **Phase 1: Object-Store GC & Local Cache Prune** | `server`, `cli` | Reachable-graph mark-and-sweep GC with 24h grace window, `gitslice-admin gc --dry-run/--apply`, and `gs cache prune` for local object cache. |
-| **Phase 2: FastCDC in `core/objectstore`** | `core`, `vfs`, `client` | Hybrid threshold (`>= 256 KiB`) FastCDC chunking, range-read chunk streaming in `lazyfs`, and chunk-level dedup in `UploadBlobs`. |
-| **Phase 3: Warm Build-Cache Slices** | `proto`, `contracts`, `server`, `cli` | Ephemeral `cache/` snapshot RPCs (`ResolveCache`, `CommitCacheSnapshot`), `.gitslice/cache.yaml` validation, `gs cache mount|push|list|prune`, and `gs init --warm-cache`. |
-| **Phase 4: `gs runner` Warm Build Integration** | `cli/internal/checkexec`, `cli/internal/runnerd` | Automatic warm build mount hydration on autoscaled/ephemeral runners and async delta writeback on green checks. |
-
----
-
-## 8. Success Metrics
-
-- **Cold Rust/TS agent sandbox build time:** >80% reduction in first-build wall time vs. cold `cargo build` / `pnpm install`.
-- **Build-cache storage dedup:** >=15× logical-to-physical compression across 50+ incremental build snapshots.
-- **Reclaim efficiency:** GC + pack compaction reclaims >90% of unreachable bytes from expired build snapshots and abandoned draft patchsets with zero read errors on live history.
+- **Draft-vs-main cache-poisoning isolation:** `main` reads `main` only; `draft:<id>` reads its own draft scope with fallback to `main` (never other drafts). Contributors and unlanded changesets cannot write to `main`, and public non-members cannot write caches.
+- **Slice access boundaries:** Every `CacheService` RPC enforces the owning slice's read/write ACLs and rejects cross-slice snapshot or changeset references.
+- **Path confinement & no secret leakage:** Mount paths and manifest entries are strictly confined inside the workspace (`os.Root`), external symlinks are rejected/skipped, and secret environment variables never enter cache keys or snapshot metadata.

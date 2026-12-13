@@ -42,6 +42,7 @@ Update the owning document when changing behavior, invariants, data models, or a
 | Stateless range-read code search shards (`server/internal/searchshard`) and commit delta overlay | `42_stateless_code_search.md` |
 | Account-root file-backed slice manifests (`/<account>/.gitslice/slices/<slice>.yaml`) and custom slice path rules | `43_file_backed_slice_config.md` |
 | Push-based agent notifications (`NotificationService.WatchEvents`), stream keepalives, runner event socket, `gs auto watch` | `44_agent_push_notifications.md` |
+| Warm build-cache slices (`.gitslice/cache.yaml`, `CacheService`), hybrid FastCDC chunking, online object-store GC, and local `gs cache` pruning | `45_warm_build_cache_and_gc.md` |
 
 ## Document Structure & Reference Hygiene
 
