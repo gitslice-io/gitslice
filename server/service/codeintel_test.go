@@ -363,6 +363,48 @@ func TestCodeIntelThreeTierAndAuthz(t *testing.T) {
 		t.Fatalf("expected PermissionDenied for foreign root_tree_id with valid changeset_id, got %v", err)
 	}
 
+	// Overlapping authorized sub-slice (labs:cmd covering /labs/app/cmd) reuses
+	// labs:app's SCIP index while strictly filtering returned locations to /labs/app/cmd.
+	cmdSliceRef := &corev1.SliceRef{Account: "labs", Slice: "cmd"}
+	if _, err := handlers.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           cmdSliceRef,
+		IncludedPaths: []string{"/labs/app/cmd"},
+		Visibility:    "public",
+	}); err != nil {
+		t.Fatalf("CreateSlice(labs:cmd): %v", err)
+	}
+	subResolved, err := handlers.CodeIntel.ResolveSymbol(bob, &corev1.ResolveSymbolRequest{
+		Slice:    cmdSliceRef,
+		CommitId: "commit_1",
+		Path:     "/labs/app/cmd/main.go",
+		Line:     5,
+		Col:      19,
+	})
+	if err != nil {
+		t.Fatalf("ResolveSymbol(overlapping sub-slice): %v", err)
+	}
+	if subResolved.GetPrecision() != codeIntelPrecisionPrecise || subResolved.GetSymbol() != ifaceSym {
+		t.Fatalf("expected overlapping sub-slice to reuse precise SCIP index, got %+v", subResolved)
+	}
+	// Definitions live in /labs/app/pkg/runner.go (outside labs:cmd) and must be filtered out;
+	// references inside /labs/app/cmd/main.go remain visible.
+	if len(subResolved.GetDefinitions()) != 0 {
+		t.Fatalf("expected out-of-slice definitions filtered out, got %+v", subResolved.GetDefinitions())
+	}
+	if len(subResolved.GetReferences()) != 1 || subResolved.GetReferences()[0].GetPath() != "/labs/app/cmd/main.go" {
+		t.Fatalf("expected in-slice reference in /labs/app/cmd/main.go, got %+v", subResolved.GetReferences())
+	}
+
+	// Private donor slice index must never be reused by an unauthorized viewer on a public slice.
+	privSliceRef := &corev1.SliceRef{Account: "labs", Slice: "private_full"}
+	if _, err := handlers.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           privSliceRef,
+		IncludedPaths: []string{"/labs/app"},
+		Visibility:    "private",
+	}); err != nil {
+		t.Fatalf("CreateSlice(labs:private_full): %v", err)
+	}
+
 	// Non-writer cannot delete; writer Alice can delete.
 	if _, err := handlers.CodeIntel.DeleteCodeIntelIndex(bob, &corev1.DeleteCodeIntelIndexRequest{Id: uploaded.GetId()}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("expected PermissionDenied on Bob delete, got %v", err)
@@ -385,5 +427,37 @@ func TestCodeIntelThreeTierAndAuthz(t *testing.T) {
 	}
 	if afterDelFileCI.GetPrecision() != codeIntelPrecisionHeuristic {
 		t.Fatalf("expected heuristic precision immediately after index deletion, got %+v", afterDelFileCI)
+	}
+
+	// Upload SCIP index ONLY to private_full: owner Alice can reuse it via labs:cmd,
+	// while external viewer Bob must stay on heuristic (no cross-slice private leak).
+	if _, err := handlers.CodeIntel.UploadCodeIntelIndex(alice, &corev1.UploadCodeIntelIndexRequest{
+		Slice:    privSliceRef,
+		CommitId: "commit_1",
+		ScipData: scipBytes,
+	}); err != nil {
+		t.Fatalf("UploadCodeIntelIndex(private_full): %v", err)
+	}
+	bobOnCmd, err := handlers.CodeIntel.GetFileCodeIntel(bob, &corev1.GetFileCodeIntelRequest{
+		Slice:    cmdSliceRef,
+		CommitId: "commit_1",
+		Path:     "/labs/app/cmd/main.go",
+	})
+	if err != nil {
+		t.Fatalf("GetFileCodeIntel(bob on labs:cmd with private donor): %v", err)
+	}
+	if bobOnCmd.GetPrecision() != codeIntelPrecisionHeuristic {
+		t.Fatalf("unauthorized viewer must not reuse private slice SCIP index, got %+v", bobOnCmd)
+	}
+	aliceOnCmd, err := handlers.CodeIntel.GetFileCodeIntel(alice, &corev1.GetFileCodeIntelRequest{
+		Slice:    cmdSliceRef,
+		CommitId: "commit_1",
+		Path:     "/labs/app/cmd/main.go",
+	})
+	if err != nil {
+		t.Fatalf("GetFileCodeIntel(alice on labs:cmd with private donor): %v", err)
+	}
+	if aliceOnCmd.GetPrecision() != codeIntelPrecisionPrecise {
+		t.Fatalf("authorized member should reuse private donor SCIP index, got %+v", aliceOnCmd)
 	}
 }

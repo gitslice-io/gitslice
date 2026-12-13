@@ -36,11 +36,12 @@ const (
 	maxPreviewLen   = 180
 	maxPreviewFiles = 40
 
-	recentIndexListLimit = 50
-	recentIndexCacheTTL  = 10 * time.Second
-	maxCachedBlobBytes   = 512 << 10 // 512 KiB per cached file blob
-	blobCacheMaxBytes    = 16 << 20  // 16 MiB total in-memory blob cache
-	previewConcurrency   = 12
+	recentIndexListLimit  = 50
+	recentIndexCacheTTL   = 10 * time.Second
+	accountSlicesCacheTTL = 15 * time.Second
+	maxCachedBlobBytes    = 512 << 10 // 512 KiB per cached file blob
+	blobCacheMaxBytes     = 16 << 20  // 16 MiB total in-memory blob cache
+	previewConcurrency    = 12
 )
 
 type cachedTreeFile struct {
@@ -54,6 +55,7 @@ type serviceCaches struct {
 	treeFiles     *lru.Cache[string, cachedTreeFile]
 	blobs         *lru.Cache[string, []byte]
 	recentIndexes *lru.Cache[string, []*storage.CodeIntelIndexRecord]
+	accountSlices *lru.Cache[string, []*corev1.Slice]
 }
 
 // Ingester is the minimal SCIP index ingestion contract consumed by trusted
@@ -108,6 +110,7 @@ func (s *Service) caches() *serviceCaches {
 				}),
 			),
 			recentIndexes: lru.New[string, []*storage.CodeIntelIndexRecord](256),
+			accountSlices: lru.New[string, []*corev1.Slice](256),
 		}
 	})
 	return s.cache
@@ -119,6 +122,15 @@ func (s *Service) invalidateSliceIndexesCache(sliceID string) {
 	}
 	if id := strings.TrimSpace(sliceID); id != "" {
 		s.cache.recentIndexes.Delete(id)
+	}
+}
+
+func (s *Service) invalidateAccountSlicesCache(account string) {
+	if s == nil || s.cache == nil {
+		return
+	}
+	if acc := strings.TrimSpace(account); acc != "" {
+		s.cache.accountSlices.Delete(acc)
 	}
 }
 
@@ -228,6 +240,9 @@ func (s *Service) IngestSCIPIndex(
 		return nil, svckit.GRPCError(err)
 	}
 	s.invalidateSliceIndexesCache(slice.GetId())
+	if slice.GetRef() != nil {
+		s.invalidateAccountSlicesCache(slice.GetRef().GetAccount())
+	}
 	s.resolveIndexUsernames(ctx, rec.Index)
 	return rec.Index, nil
 }
@@ -414,32 +429,151 @@ func (s *Service) resolveTarget(
 
 	// Locate Tier-2 exact SCIP index or Tier-3 nearest indexed ancestor using a
 	// single short-TTL cached slice query instead of two DB queries per click.
+	// When the target slice has no direct index (for example a sub-slice like
+	// gitslice:cli or a monorepo umbrella slice like gitslice:home), reuse an
+	// index from an overlapping slice in the same account that covers
+	// canonicalPath and that the caller is also authorized to read.
 	if s.CodeIntel != nil && s.ObjectStore != nil {
-		recent := s.listRecentIndexes(ctx, slice.GetId())
-		if !isDraft && effCommit != "" {
-			for _, rec := range recent {
-				if rec != nil && rec.Index != nil && strings.TrimSpace(rec.Index.GetCommitId()) == effCommit {
-					tgt.scipRecord = rec
-					tgt.exactSCIP = true
-					return tgt, nil
-				}
-			}
-			// Only query the DB specifically for effCommit when the recent window
-			// was saturated (older historical commit lookup).
-			if len(recent) >= recentIndexListLimit {
-				if exact, lerr := s.CodeIntel.ListCodeIntelIndexes(ctx, slice.GetId(), effCommit, 1); lerr == nil && len(exact) > 0 {
-					tgt.scipRecord = exact[0]
-					tgt.exactSCIP = true
-					return tgt, nil
-				}
-			}
+		if rec, exact := s.matchSCIPIndexForSlice(ctx, slice.GetId(), effCommit, isDraft); rec != nil {
+			tgt.scipRecord = rec
+			tgt.exactSCIP = exact
+			return tgt, nil
 		}
-		if len(recent) > 0 {
-			tgt.scipRecord = s.pickNearestAncestorIndex(ctx, effCommit, recent)
-			tgt.exactSCIP = false
+		if rec, exact := s.findOverlappingSliceIndex(ctx, subjectID, slice, canonicalPath, effCommit, isDraft); rec != nil {
+			tgt.scipRecord = rec
+			tgt.exactSCIP = exact
 		}
 	}
 	return tgt, nil
+}
+
+func (s *Service) matchSCIPIndexForSlice(
+	ctx context.Context,
+	sliceID string,
+	effCommit string,
+	isDraft bool,
+) (*storage.CodeIntelIndexRecord, bool) {
+	recent := s.listRecentIndexes(ctx, sliceID)
+	if !isDraft && effCommit != "" {
+		for _, rec := range recent {
+			if rec != nil && rec.Index != nil && strings.TrimSpace(rec.Index.GetCommitId()) == effCommit {
+				return rec, true
+			}
+		}
+		// Only query the DB specifically for effCommit when the recent window
+		// was saturated (older historical commit lookup).
+		if len(recent) >= recentIndexListLimit {
+			if exact, lerr := s.CodeIntel.ListCodeIntelIndexes(ctx, sliceID, effCommit, 1); lerr == nil && len(exact) > 0 {
+				return exact[0], true
+			}
+		}
+	}
+	if len(recent) > 0 {
+		return s.pickNearestAncestorIndex(ctx, effCommit, recent), false
+	}
+	return nil, false
+}
+
+func (s *Service) findOverlappingSliceIndex(
+	ctx context.Context,
+	subjectID string,
+	targetSlice *corev1.Slice,
+	canonicalPath string,
+	effCommit string,
+	isDraft bool,
+) (*storage.CodeIntelIndexRecord, bool) {
+	if s.Slices == nil || targetSlice == nil || targetSlice.GetRef() == nil {
+		return nil, false
+	}
+	account := strings.TrimSpace(targetSlice.GetRef().GetAccount())
+	if account == "" {
+		return nil, false
+	}
+	candidates := s.listAccountSlices(ctx, account)
+	if len(candidates) == 0 {
+		return nil, false
+	}
+
+	var authorizer authz.Authorizer
+	if s.Auth != nil {
+		authorizer = authz.New(s.Auth)
+	}
+
+	var (
+		bestRec         *storage.CodeIntelIndexRecord
+		bestExact       bool
+		bestSpecificity int
+		bestCreatedAt   string
+	)
+	for _, other := range candidates {
+		if other == nil || other.GetId() == "" || other.GetId() == targetSlice.GetId() {
+			continue
+		}
+		if svckit.EnsureRepositoryPathInSlice(other, canonicalPath) != nil {
+			continue
+		}
+		// Strict authorization: caller must also be allowed to read the donor
+		// slice so private slice indexes never leak to unauthorized viewers.
+		if s.Auth != nil && authorizer.Authorize(ctx, subjectID, other, authz.ActionRead) != nil {
+			continue
+		}
+		rec, exact := s.matchSCIPIndexForSlice(ctx, other.GetId(), effCommit, isDraft)
+		if rec == nil {
+			continue
+		}
+		spec := slicePathSpecificity(other, canonicalPath)
+		createdAt := rec.Index.GetCreatedAt()
+		if bestRec == nil ||
+			(exact && !bestExact) ||
+			(exact == bestExact && spec > bestSpecificity) ||
+			(exact == bestExact && spec == bestSpecificity && createdAt > bestCreatedAt) {
+			bestRec = rec
+			bestExact = exact
+			bestSpecificity = spec
+			bestCreatedAt = createdAt
+		}
+	}
+	return bestRec, bestExact
+}
+
+func slicePathSpecificity(slice *corev1.Slice, canonicalPath string) int {
+	if slice == nil || slice.GetDefinition() == nil {
+		return 0
+	}
+	best := 0
+	for _, inc := range slice.GetDefinition().GetIncludedPaths() {
+		clean := strings.TrimSuffix(strings.TrimSpace(inc), "/")
+		if clean == "" {
+			if best < 1 {
+				best = 1
+			}
+			continue
+		}
+		if canonicalPath == clean || strings.HasPrefix(canonicalPath, clean+"/") {
+			if len(clean) > best {
+				best = len(clean)
+			}
+		}
+	}
+	return best
+}
+
+func (s *Service) listAccountSlices(ctx context.Context, account string) []*corev1.Slice {
+	if s == nil || s.Slices == nil || strings.TrimSpace(account) == "" {
+		return nil
+	}
+	key := strings.TrimSpace(account)
+	slices, err := s.caches().accountSlices.GetOrLoad(ctx, key, key, func(loadCtx context.Context) ([]*corev1.Slice, time.Time, bool, error) {
+		listed, _, lerr := s.Slices.ListSorted(loadCtx, key, "all", "", "", 200, false, storage.SliceSortName)
+		if lerr != nil {
+			return nil, time.Time{}, false, lerr
+		}
+		return listed, time.Now().Add(accountSlicesCacheTTL), true, nil
+	})
+	if err != nil {
+		return nil
+	}
+	return slices
 }
 
 func (s *Service) listRecentIndexes(ctx context.Context, sliceID string) []*storage.CodeIntelIndexRecord {
