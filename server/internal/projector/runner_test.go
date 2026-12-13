@@ -184,3 +184,188 @@ func TestRunnerLifecycleFullIncrementalDeleteRetryAndVersionBump(t *testing.T) {
 		t.Fatalf("expected FullReconciles=1 on Reconcile, got %+v", stats)
 	}
 }
+
+func TestRunnerRunRefIncrementalDefersFullReconcile(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddAccount("alice", "acme")
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "app"}
+	if _, err := mem.Slices.Create(ctx, "alice", sliceRef, []string{"/acme/app"}, "private", 0); err != nil {
+		t.Fatalf("Create slice: %v", err)
+	}
+
+	commitEdits(t, mem, sliceRef, []*corev1.FileEdit{
+		{Op: "upsert", Path: "/acme/app/.gitslice/automations.yaml", ContentHash: "sha256:h1", Mode: 0o100644},
+	}, "seed config")
+
+	proj := &recordingProjector{name: "test_triggers", version: 1, suffix: "/.gitslice/automations.yaml"}
+	runner := NewRunner(Config{
+		Repo:        mem.Repository,
+		Checkpoints: mem.Projectors,
+	})
+	runner.Register(proj)
+
+	// Cold start: RunRefIncremental defers the full scan rather than blocking inline.
+	stats, err := runner.RunRefIncremental(ctx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatalf("cold RunRefIncremental: %v", err)
+	}
+	if stats.FullDeferred != 1 || stats.FullReconciles != 0 || len(proj.calls) != 0 {
+		t.Fatalf("expected full reconcile deferred, got stats=%+v calls=%d", stats, len(proj.calls))
+	}
+
+	// Background RunOnce performs the full reconcile and records the checkpoint.
+	stats, err = runner.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if stats.FullReconciles != 1 || len(proj.calls) != 1 {
+		t.Fatalf("expected 1 full reconcile, got stats=%+v calls=%d", stats, len(proj.calls))
+	}
+
+	// Subsequent commit IS projected incrementally by RunRefIncremental.
+	c2 := commitEdits(t, mem, sliceRef, []*corev1.FileEdit{
+		{Op: "upsert", Path: "/acme/app/.gitslice/automations.yaml", ContentHash: "sha256:h2", Mode: 0o100644},
+	}, "update config")
+	stats, err = runner.RunRefIncremental(ctx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatalf("warm RunRefIncremental: %v", err)
+	}
+	if stats.IncrementalRuns != 1 || stats.FullDeferred != 0 || len(proj.calls) != 2 || proj.calls[1].CommitID != c2 {
+		t.Fatalf("expected incremental run on c2, got stats=%+v calls=%+v", stats, proj.calls)
+	}
+
+	// Schema version bump: RunRefIncremental defers the new full reconcile again.
+	proj.version = 2
+	stats, err = runner.RunRefIncremental(ctx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatalf("version bump RunRefIncremental: %v", err)
+	}
+	if stats.FullDeferred != 1 || stats.FullReconciles != 0 || len(proj.calls) != 2 {
+		t.Fatalf("expected version-bump full reconcile deferred, got stats=%+v calls=%d", stats, len(proj.calls))
+	}
+}
+
+type blockingProjector struct {
+	name    string
+	started chan struct{}
+	release chan struct{}
+	calls   int
+}
+
+func (p *blockingProjector) Name() string               { return p.name }
+func (p *blockingProjector) Version() int               { return 1 }
+func (p *blockingProjector) MatchPath(path string) bool { return strings.HasSuffix(path, ".yaml") }
+func (p *blockingProjector) Project(_ context.Context, _ ProjectRequest) error {
+	p.calls++
+	if p.calls == 1 {
+		close(p.started)
+		<-p.release
+	}
+	return nil
+}
+
+func TestRunnerSerializesSameOwnerConcurrentRuns(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddAccount("alice", "acme")
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "app"}
+	if _, err := mem.Slices.Create(ctx, "alice", sliceRef, []string{"/acme/app"}, "private", 0); err != nil {
+		t.Fatalf("Create slice: %v", err)
+	}
+	commitEdits(t, mem, sliceRef, []*corev1.FileEdit{
+		{Op: "upsert", Path: "/acme/app/config.yaml", ContentHash: "sha256:h1", Mode: 0o100644},
+	}, "seed")
+
+	bp := &blockingProjector{
+		name:    "blocking",
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	runner := NewRunner(Config{
+		Repo:        mem.Repository,
+		Checkpoints: mem.Projectors,
+		Coordinator: mem.Coordinator,
+		Owner:       "node-1",
+	})
+	runner.Register(bp)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := runner.RunRef(ctx, storage.DefaultTargetRef)
+		done <- err
+	}()
+	<-bp.started
+
+	// Concurrent non-forced call in the same replica must skip immediately rather
+	// than overlapping or releasing the same-owner distributed lease.
+	stats, err := runner.RunRef(ctx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatalf("concurrent RunRef: %v", err)
+	}
+	if stats.RefsScanned != 0 || bp.calls != 1 {
+		t.Fatalf("expected concurrent RunRef to skip, got stats=%+v calls=%d", stats, bp.calls)
+	}
+
+	close(bp.release)
+	if err := <-done; err != nil {
+		t.Fatalf("first RunRef: %v", err)
+	}
+}
+
+type fastScanProjector struct {
+	recordingProjector
+	scanCalls int
+	scanPaths []string
+}
+
+func (p *fastScanProjector) ScanTree(_ context.Context, _ storage.RepositoryStore, _, _ string) ([]string, error) {
+	p.scanCalls++
+	return p.scanPaths, nil
+}
+
+func TestRunnerUsesFastFullScanAndSharedConcurrentWalk(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddAccount("alice", "acme")
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "app"}
+	if _, err := mem.Slices.Create(ctx, "alice", sliceRef, []string{"/acme/app"}, "private", 0); err != nil {
+		t.Fatalf("Create slice: %v", err)
+	}
+	commitEdits(t, mem, sliceRef, []*corev1.FileEdit{
+		{Op: "upsert", Path: "/acme/app/.gitslice/automations.yaml", ContentHash: "sha256:h1", Mode: 0o100644},
+		{Op: "upsert", Path: "/acme/app/sub/deep/rules.txt", ContentHash: "sha256:h2", Mode: 0o100644},
+		{Op: "upsert", Path: "/acme/app/top.txt", ContentHash: "sha256:h3", Mode: 0o100644},
+	}, "seed multi-depth")
+
+	fast := &fastScanProjector{
+		recordingProjector: recordingProjector{name: "fast_manifests", version: 1, suffix: ".yaml"},
+		scanPaths:          []string{"/acme/.gitslice/slices/app.yaml"},
+	}
+	walk1 := &recordingProjector{name: "walk_auto", version: 1, suffix: "/.gitslice/automations.yaml"}
+	walk2 := &recordingProjector{name: "walk_txt", version: 1, suffix: ".txt"}
+
+	runner := NewRunner(Config{
+		Repo:        mem.Repository,
+		Checkpoints: mem.Projectors,
+	})
+	runner.Register(fast)
+	runner.Register(walk1)
+	runner.Register(walk2)
+
+	stats, err := runner.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if stats.FullReconciles != 3 || fast.scanCalls != 1 {
+		t.Fatalf("unexpected stats=%+v scanCalls=%d", stats, fast.scanCalls)
+	}
+	if len(walk1.calls) != 1 || len(walk1.calls[0].ChangedPaths) != 1 || walk1.calls[0].ChangedPaths[0] != "/acme/app/.gitslice/automations.yaml" {
+		t.Fatalf("walk1 calls = %+v", walk1.calls)
+	}
+	if len(walk2.calls) != 1 || len(walk2.calls[0].ChangedPaths) != 2 ||
+		walk2.calls[0].ChangedPaths[0] != "/acme/app/sub/deep/rules.txt" ||
+		walk2.calls[0].ChangedPaths[1] != "/acme/app/top.txt" {
+		t.Fatalf("walk2 calls = %+v", walk2.calls)
+	}
+}

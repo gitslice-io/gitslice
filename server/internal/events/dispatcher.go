@@ -25,6 +25,11 @@ const (
 	drainWindow   = 30 * time.Second
 )
 
+// projectRefTimeout bounds opportunistic inline FileProjector execution during
+// DrainOnce so a slow projection can never exhaust drainWindow or starve
+// Mirrors / Automations fan-out. Overridable in tests.
+var projectRefTimeout = 5 * time.Second
+
 // Stores are what the dispatcher reads to fan out and describe events.
 type Stores struct {
 	Events     storage.EventStore
@@ -248,9 +253,15 @@ func (d *Dispatcher) DrainOnce(ctx context.Context) error {
 				if targetRef == "" {
 					targetRef = storage.DefaultTargetRef
 				}
-				if err := d.opts.ProjectRef(ctx, targetRef); err != nil {
+				projCtx, projCancel := context.WithTimeout(ctx, projectRefTimeout)
+				err := d.opts.ProjectRef(projCtx, targetRef)
+				projCancel()
+				if err != nil {
+					// ProjectRef is an opportunistic low-latency trigger backed by
+					// durable commit-watermark checkpoints and its own background
+					// runner; log and continue so slow/failing projections never
+					// cancel or stall Mirrors / Automations fan-out.
 					slog.Warn("file projector fan-out", "event", event.ID, "kind", event.Kind, "ref", targetRef, "error", err)
-					transientErr = true
 				}
 			}
 			if d.opts.Mirrors != nil {

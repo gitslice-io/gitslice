@@ -319,3 +319,47 @@ func TestDrainOncePassesPreloadedEntitiesWithoutDuplicateReads(t *testing.T) {
 		t.Fatalf("Checks.GetCheckRun calls = %d, want 1 (no duplicate read in Engine.FanOut)", got)
 	}
 }
+
+func TestDrainOnceIsolatesSlowProjectRefFromAutomationsAndMirrors(t *testing.T) {
+	origTimeout := projectRefTimeout
+	projectRefTimeout = 40 * time.Millisecond
+	t.Cleanup(func() { projectRefTimeout = origTimeout })
+
+	autos := &fakeAutomations{likely: true}
+	mirrors := &fakeMirrors{}
+	d, _, slice := newTestDispatcher(t, autos, mirrors)
+
+	var projectRefTimedOut atomic.Bool
+	d.SetProjectRef(func(ctx context.Context, _ string) error {
+		<-ctx.Done()
+		projectRefTimedOut.Store(true)
+		return ctx.Err()
+	})
+
+	if _, err := d.stores.Events.AppendEvent(context.Background(), storage.Event{
+		Kind:         storage.EventPush,
+		SliceID:      slice.Id,
+		TargetRef:    storage.DefaultTargetRef,
+		ChangedPaths: []string{"/acme/app/main.go"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d.DrainOnce(context.Background()); err != nil {
+		t.Fatalf("DrainOnce: %v", err)
+	}
+	if !projectRefTimedOut.Load() {
+		t.Fatal("expected slow ProjectRef to time out via bounded child context")
+	}
+	if autos.count() != 1 || mirrors.events.Load() != 1 {
+		t.Fatalf("automations = %d, mirrors = %d, want 1 each despite slow ProjectRef", autos.count(), mirrors.events.Load())
+	}
+	// Event must be completed so push automations are not retried indefinitely.
+	remaining, err := d.stores.Events.ClaimEvents(context.Background(), 10, time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimEvents: %v", err)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("expected event completed after ProjectRef timeout, got %d remaining", len(remaining))
+	}
+}

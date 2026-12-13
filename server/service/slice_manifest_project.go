@@ -43,6 +43,51 @@ func (p *SliceManifestProjector) MatchPath(filePath string) bool {
 	return ok
 }
 
+// ScanTree implements projector.FullScanProjector by inspecting only
+// /<account>/.gitslice/slices/ instead of walking the entire repository tree.
+func (p *SliceManifestProjector) ScanTree(ctx context.Context, repo storage.RepositoryStore, rootTreeID, account string) ([]string, error) {
+	if repo == nil || strings.TrimSpace(rootTreeID) == "" {
+		return nil, nil
+	}
+	var acctDirs []string
+	if acct := strings.Trim(strings.TrimSpace(account), "/"); acct != "" {
+		acctDirs = []string{"/" + acct}
+	} else {
+		roots, err := repo.ListDirectoryAtTree(ctx, rootTreeID, "/")
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range roots {
+			if entry.Kind == "directory" && entry.Path != "" {
+				acctDirs = append(acctDirs, entry.Path)
+			}
+		}
+	}
+	var out []string
+	for _, acctDir := range acctDirs {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		entries, err := repo.ListDirectoryAtTree(ctx, rootTreeID, acctDir+"/.gitslice/slices")
+		if errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrInvalid) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if entry.Kind != "directory" && p.MatchPath(entry.Path) {
+				out = append(out, entry.Path)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 // Project implements projector.FileProjector against the head tree of req.Ref.
 func (p *SliceManifestProjector) Project(ctx context.Context, req projector.ProjectRequest) error {
 	if p == nil || p.Repository == nil || p.Slices == nil || p.Objects == nil {

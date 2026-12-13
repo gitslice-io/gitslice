@@ -37,6 +37,14 @@ type FileProjector interface {
 	Project(ctx context.Context, req ProjectRequest) error
 }
 
+// FullScanProjector is optionally implemented by a FileProjector that can
+// locate all matching files in rootTreeID more efficiently than a full
+// repository tree walk (for example, SliceManifestProjector only checks
+// /<account>/.gitslice/slices/).
+type FullScanProjector interface {
+	ScanTree(ctx context.Context, repo storage.RepositoryStore, rootTreeID, account string) ([]string, error)
+}
+
 // AccountFromRef extracts the account slug from refs/accounts/<account>/main,
 // returning "" for refs/global/main or other refs.
 func AccountFromRef(ref string) string {

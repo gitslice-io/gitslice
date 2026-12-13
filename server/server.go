@@ -367,7 +367,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	projectorRunner.Register(automationEngine.NewTriggerProjector())
 	app.projectorRunner = projectorRunner
 	dispatcher.SetProjectRef(func(ctx context.Context, ref string) error {
-		_, err := projectorRunner.RunRef(ctx, ref)
+		_, err := projectorRunner.RunRefIncremental(ctx, ref)
 		return err
 	})
 	app.dispatcher = dispatcher

@@ -219,3 +219,65 @@ paths:
 		t.Fatalf("trigger checkpoint = %+v err=%v, want %s", cp, err, c2)
 	}
 }
+
+type noWalkRepo struct {
+	storage.RepositoryStore
+	t *testing.T
+}
+
+func (r *noWalkRepo) WalkTreeAtTree(context.Context, string, string, string, func(storage.TreeEntry) (bool, error)) error {
+	r.t.Fatalf("unexpected WalkTreeAtTree during SliceManifestProjector full scan")
+	return nil
+}
+
+func TestSliceManifestProjectorFullScanSkipsWalkTree(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddAccount("alice", "acme")
+	homeRef := &corev1.SliceRef{Account: "acme", Slice: "home"}
+
+	putAndCommitProjectorFiles(t, mem, homeRef, map[string]string{
+		"/acme/.gitslice/slices/api.yaml": "version: 1\ndescription: API service\npaths:\n  - /acme/api\n",
+		"/acme/api/main.go":               "package main\n",
+	}, nil, "seed api slice manifest")
+
+	sliceProj := &SliceManifestProjector{
+		Auth:       mem.Auth,
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Objects:    mem.Objects,
+		Mirrors:    mem.GitMirrors,
+	}
+
+	runner := projector.NewRunner(projector.Config{
+		Repo:        &noWalkRepo{RepositoryStore: mem.Repository, t: t},
+		Checkpoints: mem.Projectors,
+	})
+	runner.Register(sliceProj)
+
+	stats, err := runner.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if stats.FullReconciles != 1 || stats.CheckpointsMoved != 1 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+	sl, err := mem.Slices.Resolve(ctx, &corev1.SliceRef{Account: "acme", Slice: "api"})
+	if err != nil || sl.GetDescription() != "API service" {
+		t.Fatalf("Resolve api slice = (%+v, %v), want API service", sl, err)
+	}
+
+	// Verify account-scoped ScanTree returns the exact manifest path without walking.
+	head, err := mem.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatalf("GetRef: %v", err)
+	}
+	rootTreeID, err := mem.Repository.RootTreeForCommit(ctx, head.GetCommitId())
+	if err != nil {
+		t.Fatalf("RootTreeForCommit: %v", err)
+	}
+	scanned, err := sliceProj.ScanTree(ctx, &noWalkRepo{RepositoryStore: mem.Repository, t: t}, rootTreeID, "acme")
+	if err != nil || len(scanned) != 1 || scanned[0] != "/acme/.gitslice/slices/api.yaml" {
+		t.Fatalf("scoped ScanTree = (%v, %v), want [/acme/.gitslice/slices/api.yaml]", scanned, err)
+	}
+}
