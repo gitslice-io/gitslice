@@ -5,20 +5,25 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"os"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"gitslice.io/gitslice/core/objectstore"
+	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/server/storage"
 )
 
 var (
-	_ storage.ObjectGCBackend     = (*Stores)(nil)
-	_ storage.ObjectLister        = (*ObjectStore)(nil)
-	_ storage.ObjectBatchDeleter  = (*ObjectStore)(nil)
-	_ storage.PagedObjectGCSource = (*memoryObjectGCSource)(nil)
+	_ storage.ObjectGCBackend         = (*Stores)(nil)
+	_ storage.ObjectLister            = (*ObjectStore)(nil)
+	_ storage.ObjectBatchDeleter      = (*ObjectStore)(nil)
+	_ storage.PagedObjectGCSource     = (*memoryObjectGCSource)(nil)
+	_ storage.PagedPackedTreeGCSource = (*memoryObjectGCSource)(nil)
+	_ storage.PackedPackGCSource      = (*memoryObjectGCSource)(nil)
 )
 
 type memGCTimestamps struct {
@@ -30,7 +35,34 @@ type memGCTimestamps struct {
 var (
 	memGCTimestampsMu    sync.Mutex
 	memGCTimestampsByRef = map[*backend]*memGCTimestamps{}
+	memPackedSourceMu    sync.Mutex
+	memPackedSourceByRef = map[*backend]storage.PagedPackedTreeGCSource{}
 )
+
+// SetPackedTreeGCSource attaches an optional packed-tree GC source (for
+// example an in-memory packed index in tests) to s without introducing a
+// concrete objectstore/packed driver dependency in package memory.
+func (s *Stores) SetPackedTreeGCSource(src storage.PagedPackedTreeGCSource) {
+	if s == nil || s.backend == nil {
+		return
+	}
+	memPackedSourceMu.Lock()
+	defer memPackedSourceMu.Unlock()
+	if src == nil {
+		delete(memPackedSourceByRef, s.backend)
+		return
+	}
+	memPackedSourceByRef[s.backend] = src
+}
+
+func existingPackedTreeSourceFor(b *backend) storage.PagedPackedTreeGCSource {
+	if b == nil {
+		return nil
+	}
+	memPackedSourceMu.Lock()
+	defer memPackedSourceMu.Unlock()
+	return memPackedSourceByRef[b]
+}
 
 func gcTimestampsFor(b *backend) *memGCTimestamps {
 	memGCTimestampsMu.Lock()
@@ -175,11 +207,12 @@ func (s *Stores) RunObjectGC(ctx context.Context, objects objectstore.Store, opt
 	if objects == nil {
 		objects = s.Objects
 	}
-	return storage.RunObjectGC(ctx, &memoryObjectGCSource{b: s.backend}, objects, opts)
+	return storage.RunObjectGC(ctx, &memoryObjectGCSource{b: s.backend, objects: objects}, objects, opts)
 }
 
 type memoryObjectGCSource struct {
-	b *backend
+	b       *backend
+	objects objectstore.Store
 }
 
 func (m *memoryObjectGCSource) CollectGCRoots(ctx context.Context, _ objectstore.Store, cutoff time.Time) (storage.ObjectGCRoots, error) {
@@ -328,34 +361,64 @@ func (m *memoryObjectGCSource) GetGCCommit(ctx context.Context, commitID string)
 	}, nil
 }
 
-func (m *memoryObjectGCSource) ListGCTreeNode(ctx context.Context, rootTreeID, dirPath, _ string) ([]storage.ObjectGCTreeEntry, error) {
+func (m *memoryObjectGCSource) ListGCTreeNode(ctx context.Context, rootTreeID, dirPath, dirTreeID string) ([]storage.ObjectGCTreeEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	m.b.mu.Lock()
-	defer m.b.mu.Unlock()
 	files, dirs, ok := m.b.filesAndDirsForRootTreeLocked(rootTreeID)
-	if !ok {
-		return nil, storage.ErrNotFound
-	}
-	entries := directoryEntries(dirPath, files, dirs)
-	out := make([]storage.ObjectGCTreeEntry, 0, len(entries))
-	for _, entry := range entries {
-		gcEntry := storage.ObjectGCTreeEntry{
-			Path:        entry.Path,
-			Kind:        entry.Kind,
-			BlobID:      entry.BlobID,
-			ContentHash: entry.ContentHash,
+	m.b.mu.Unlock()
+	if ok && (len(files) > 0 || len(dirs) > 0) {
+		entries := directoryEntries(dirPath, files, dirs)
+		out := make([]storage.ObjectGCTreeEntry, 0, len(entries))
+		for _, entry := range entries {
+			gcEntry := storage.ObjectGCTreeEntry{
+				Path:        entry.Path,
+				Kind:        entry.Kind,
+				BlobID:      entry.BlobID,
+				ContentHash: entry.ContentHash,
+			}
+			if entry.Kind == "directory" {
+				// Compute a deterministic content-addressed subtree hash so
+				// identical subtrees across commits share a TreeID (memoized once)
+				// while differing subtrees get distinct TreeIDs.
+				gcEntry.TreeID = memorySubtreeHash(entry.Path, files, dirs)
+			}
+			out = append(out, gcEntry)
 		}
-		if entry.Kind == "directory" {
-			// Compute a deterministic content-addressed subtree hash so
-			// identical subtrees across commits share a TreeID (memoized once)
-			// while differing subtrees get distinct TreeIDs.
-			gcEntry.TreeID = memorySubtreeHash(entry.Path, files, dirs)
-		}
-		out = append(out, gcEntry)
+		return out, nil
 	}
-	return out, nil
+	if m.objects != nil {
+		targetTreeID := strings.TrimSpace(dirTreeID)
+		targetPath := "/"
+		if targetTreeID == "" {
+			targetTreeID = strings.TrimSpace(rootTreeID)
+			if strings.TrimSpace(dirPath) != "" {
+				targetPath = dirPath
+			}
+		}
+		entries, err := treestore.NewUncached(m.objects).ListDirectory(ctx, targetTreeID, targetPath)
+		if err == nil {
+			out := make([]storage.ObjectGCTreeEntry, 0, len(entries))
+			for _, entry := range entries {
+				out = append(out, storage.ObjectGCTreeEntry{
+					Path:        entry.Path,
+					Kind:        entry.Kind,
+					TreeID:      entry.TreeID,
+					BlobID:      entry.BlobID,
+					ContentHash: entry.ContentHash,
+				})
+			}
+			return out, nil
+		}
+		if !(errors.Is(err, treestore.ErrNotFound) || errors.Is(err, os.ErrNotExist) || errors.Is(err, storage.ErrNotFound)) {
+			return nil, err
+		}
+	}
+	if ok {
+		return nil, nil
+	}
+	return nil, storage.ErrNotFound
 }
 
 func (m *memoryObjectGCSource) ListGCBlobCandidates(ctx context.Context) ([]storage.ObjectGCCandidate, error) {
@@ -426,6 +489,30 @@ func (m *memoryObjectGCSource) DeleteGCBlobs(ctx context.Context, blobIDs []stri
 		ts.deleteBlobTime(id)
 	}
 	return nil
+}
+
+func (m *memoryObjectGCSource) ListGCPackedTreeCandidatesPage(ctx context.Context, afterObjectKey string, limit int) ([]storage.PackedTreeGCCandidate, error) {
+	ps := existingPackedTreeSourceFor(m.b)
+	if ps == nil {
+		return nil, nil
+	}
+	return ps.ListGCPackedTreeCandidatesPage(ctx, afterObjectKey, limit)
+}
+
+func (m *memoryObjectGCSource) DeleteGCPackedTreeKeys(ctx context.Context, objectKeys []string) error {
+	ps := existingPackedTreeSourceFor(m.b)
+	if ps == nil {
+		return nil
+	}
+	return ps.DeleteGCPackedTreeKeys(ctx, objectKeys)
+}
+
+func (m *memoryObjectGCSource) FilterUnreferencedPackKeys(ctx context.Context, packKeys []string) ([]string, error) {
+	ps, ok := existingPackedTreeSourceFor(m.b).(storage.PackedPackGCSource)
+	if !ok || ps == nil {
+		return nil, nil
+	}
+	return ps.FilterUnreferencedPackKeys(ctx, packKeys)
 }
 
 func memorySubtreeHash(dirPath string, files map[string]storage.FileEntry, dirs map[string]struct{}) string {

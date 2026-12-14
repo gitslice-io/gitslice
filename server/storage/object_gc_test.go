@@ -15,7 +15,9 @@ import (
 
 	"gitslice.io/gitslice/contracts/cachecfg"
 	"gitslice.io/gitslice/core/cdc"
+	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
+	"gitslice.io/gitslice/core/treestore"
 )
 
 type fakeGCSource struct {
@@ -1093,5 +1095,682 @@ func TestRunObjectGC_PagedObjectGCSourceMultiPageAndCrossPageClosure(t *testing.
 	}
 	if base.deletedBlobIDs["blob_00000"] || base.deletedBlobIDs["blob_05004"] {
 		t.Fatalf("live cross-page blobs should not be deleted")
+	}
+}
+
+// treeBackedFakeGCSource resolves ListGCTreeNode via a real treestore.Store so
+// tests exercise authentic v1 JSON, v2 leaf, and multi-level v2 Prolly trees.
+type treeBackedFakeGCSource struct {
+	*fakeGCSource
+	trees              *treestore.Store
+	packedTrees        map[string]PackedTreeGCCandidate
+	packedPageLimit    int
+	packedPageCalls    int
+	deletedPackedKeys  [][]string
+	otherPackRefs      map[string]bool // simulates non-tree rows (e.g., blobs) referencing a pack
+	failDeletePacked   error
+	treeFallbackReader ObjectReader
+}
+
+func newTreeBackedFakeGCSource(trees *treestore.Store) *treeBackedFakeGCSource {
+	return &treeBackedFakeGCSource{
+		fakeGCSource:  newFakeGCSource(),
+		trees:         trees,
+		packedTrees:   map[string]PackedTreeGCCandidate{},
+		otherPackRefs: map[string]bool{},
+	}
+}
+
+func (s *treeBackedFakeGCSource) ListGCTreeNode(ctx context.Context, rootTreeID, dirPath, dirTreeID string) ([]ObjectGCTreeEntry, error) {
+	targetID := strings.TrimSpace(dirTreeID)
+	targetPath := "/"
+	if targetID == "" {
+		targetID = strings.TrimSpace(rootTreeID)
+		if strings.TrimSpace(dirPath) != "" {
+			targetPath = dirPath
+		}
+	}
+	entries, err := s.trees.ListDirectory(ctx, targetID, targetPath)
+	if err != nil {
+		if errors.Is(err, treestore.ErrNotFound) || errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	out := make([]ObjectGCTreeEntry, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, ObjectGCTreeEntry{
+			Path:        e.Path,
+			Kind:        e.Kind,
+			TreeID:      e.TreeID,
+			BlobID:      e.BlobID,
+			ContentHash: e.ContentHash,
+		})
+	}
+	return out, nil
+}
+
+func (s *treeBackedFakeGCSource) ListGCPackedTreeCandidatesPage(_ context.Context, afterObjectKey string, limit int) ([]PackedTreeGCCandidate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.packedPageCalls++
+	if s.packedPageLimit > 0 && limit > s.packedPageLimit {
+		limit = s.packedPageLimit
+	}
+	out := make([]PackedTreeGCCandidate, 0, len(s.packedTrees))
+	for k, c := range s.packedTrees {
+		if k > afterObjectKey {
+			out = append(out, c)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ObjectKey < out[j].ObjectKey })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *treeBackedFakeGCSource) DeleteGCPackedTreeKeys(_ context.Context, objectKeys []string) error {
+	if s.failDeletePacked != nil {
+		return s.failDeletePacked
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := append([]string(nil), objectKeys...)
+	s.deletedPackedKeys = append(s.deletedPackedKeys, cp)
+	for _, k := range cp {
+		delete(s.packedTrees, k)
+	}
+	return nil
+}
+
+func (s *treeBackedFakeGCSource) FilterUnreferencedPackKeys(_ context.Context, packKeys []string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	referenced := map[string]bool{}
+	for pk, ok := range s.otherPackRefs {
+		if ok {
+			referenced[pk] = true
+		}
+	}
+	for _, c := range s.packedTrees {
+		if c.PackKey != "" {
+			referenced[c.PackKey] = true
+		}
+	}
+	var unref []string
+	seen := map[string]bool{}
+	for _, pk := range packKeys {
+		if seen[pk] {
+			continue
+		}
+		seen[pk] = true
+		if !referenced[pk] {
+			unref = append(unref, pk)
+		}
+	}
+	sort.Strings(unref)
+	return unref, nil
+}
+
+func (s *treeBackedFakeGCSource) GCTreeObjectReader() ObjectReader {
+	return s.treeFallbackReader
+}
+
+func buildRealTestTree(t *testing.T, ctx context.Context, ts *treestore.Store, files map[string]string) string {
+	t.Helper()
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	edits := make([]treestore.FileEdit, 0, len(paths))
+	for _, p := range paths {
+		data := []byte(files[p])
+		hash := objectid.RawContentHash(data)
+		blobID := objectid.BlobID(data)
+		edits = append(edits, treestore.FileEdit{
+			Op:   "upsert",
+			Path: p,
+			File: &treestore.FileEntry{
+				Path:        p,
+				BlobID:      blobID,
+				ContentHash: hash,
+				Mode:        0o100644,
+				Size:        int64(len(data)),
+			},
+		})
+	}
+	rootID, err := ts.ApplyEdits(ctx, treestore.EmptyRootID(), edits)
+	if err != nil {
+		t.Fatalf("ApplyEdits: %v", err)
+	}
+	return rootID
+}
+
+func setAllObjectModTimes(objs *fakeObjectStore, modTime time.Time) {
+	objs.mu.Lock()
+	defer objs.mu.Unlock()
+	for k := range objs.objects {
+		objs.modTimes[k] = modTime
+	}
+}
+
+func snapshotKeysWithPrefix(objs *fakeObjectStore, prefix string) map[string]bool {
+	objs.mu.Lock()
+	defer objs.mu.Unlock()
+	out := make(map[string]bool)
+	for k := range objs.objects {
+		if strings.HasPrefix(k, prefix) {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+func TestRunObjectGC_SweepsLooseTreesPreservesLiveFlatAndMultiLevelProllyTrees(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	oldTime := now.Add(-48 * time.Hour)
+	recentTime := now.Add(-2 * time.Hour)
+
+	objs := &batchDeleteFakeObjectStore{
+		listingFakeObjectStore: &listingFakeObjectStore{fakeObjectStore: newFakeObjectStore()},
+		failGet:                map[string]error{},
+		failRangeGet:           map[string]error{},
+	}
+
+	// Use tiny Prolly thresholds so 36 entries in one directory reliably create
+	// a height >= 2 multi-level Prolly tree with internal + leaf chunk objects!
+	prollyOpts := treestore.Options{
+		TreeFormat:         treestore.TreeFormatAuto,
+		MaxFlatLeafEntries: 4,
+		MinChunkEntries:    2,
+		TargetChunkEntries: 3,
+		MaxChunkEntries:    4,
+		Uncached:           true,
+	}
+	tsProlly := treestore.NewWithOptions(objs, prollyOpts)
+	tsV1 := treestore.NewWithOptions(objs, treestore.Options{TreeFormat: treestore.TreeFormatV1, Uncached: true})
+	tsV2 := treestore.NewWithOptions(objs, treestore.Options{TreeFormat: treestore.TreeFormatV2, MaxFlatLeafEntries: 16, Uncached: true})
+
+	if err := tsV1.EnsureEmptyRoot(ctx); err != nil {
+		t.Fatalf("EnsureEmptyRoot: %v", err)
+	}
+
+	// 1. Live flat v1 JSON tree (with nested subdirectories).
+	liveFlatV1Root := buildRealTestTree(t, ctx, tsV1, map[string]string{
+		"/flat/a.txt":        "a",
+		"/flat/sub/b.txt":    "b",
+		"/flat/sub/deep/c.t": "c",
+	})
+
+	// 2. Live flat v2 binary leaf tree.
+	liveFlatV2Root := buildRealTestTree(t, ctx, tsV2, map[string]string{
+		"/v2flat/one.go":   "package one",
+		"/v2flat/d/two.go": "package two",
+	})
+
+	// 3. Live multi-level sharded v2 Prolly tree (wide dir with 40 files + subdirs).
+	prollyFiles := make(map[string]string, 44)
+	for i := 0; i < 40; i++ {
+		prollyFiles[fmt.Sprintf("/wide/file_%03d.txt", i)] = fmt.Sprintf("content-%d", i)
+	}
+	prollyFiles["/wide/nested_a/x.go"] = "package a"
+	prollyFiles["/wide/nested_z/y.go"] = "package z"
+	liveProllyRoot := buildRealTestTree(t, ctx, tsProlly, prollyFiles)
+
+	// Confirm the wide directory actually encoded as a v2 internal Prolly node (GST2\x02) with height >= 2!
+	wideEntry, err := tsProlly.GetEntry(ctx, liveProllyRoot, "/wide")
+	if err != nil {
+		t.Fatalf("GetEntry(/wide): %v", err)
+	}
+	wideKey := treestore.Key(wideEntry.TreeID)
+	objs.mu.Lock()
+	wideRaw := append([]byte(nil), objs.objects[wideKey]...)
+	objs.mu.Unlock()
+	if len(wideRaw) < 6 || string(wideRaw[:4]) != "GST2" || wideRaw[4] != 2 || wideRaw[5] < 2 {
+		t.Fatalf("expected /wide to be a height>=2 v2 internal Prolly node, got magic=%q kind=%d height=%d",
+			string(wideRaw[:min(4, len(wideRaw))]), wideRaw[4], wideRaw[5])
+	}
+
+	liveTreeKeysBefore := snapshotKeysWithPrefix(objs.fakeObjectStore, "trees/")
+
+	// 4. Dead abandoned flat + sharded Prolly trees (older than grace window -> MUST be swept!).
+	deadFiles := make(map[string]string, 25)
+	for i := 0; i < 25; i++ {
+		deadFiles[fmt.Sprintf("/abandoned/dead_%03d.txt", i)] = fmt.Sprintf("dead-%d", i)
+	}
+	deadFiles["/abandoned/sub/leaf.txt"] = "dead leaf"
+	_ = buildRealTestTree(t, ctx, tsProlly, deadFiles)
+	setAllObjectModTimes(objs.fakeObjectStore, oldTime)
+
+	allKeysAfterDead := snapshotKeysWithPrefix(objs.fakeObjectStore, "trees/")
+	var deadTreeKeys []string
+	for k := range allKeysAfterDead {
+		if !liveTreeKeysBefore[k] {
+			deadTreeKeys = append(deadTreeKeys, k)
+		}
+	}
+	if len(deadTreeKeys) < 5 {
+		t.Fatalf("expected >=5 dead tree objects (root + internal + leaf chunks + subdir), got %d", len(deadTreeKeys))
+	}
+
+	// 5. Recent unreferenced loose tree (within grace window -> MUST be skipped!).
+	recentTreeKey := treestore.Key("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	objs.putWithTime(recentTreeKey, []byte(`{"version":"gitslice.tree.v1","entries":[]}`), recentTime)
+
+	// 6. Zero-timestamp unreferenced loose tree -> MUST be skipped!
+	zeroTSTreeKey := treestore.Key("sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	objs.putWithTime(zeroTSTreeKey, []byte(`{"version":"gitslice.tree.v1","entries":[]}`), time.Time{})
+
+	// 7. Unsafe traversal key under "trees/" -> MUST NEVER be swept!
+	traversalTreeKey := "trees/../secret/keep.json"
+	objs.putWithTime(traversalTreeKey, []byte("keep"), oldTime)
+
+	src := newTreeBackedFakeGCSource(tsProlly)
+	src.roots = ObjectGCRoots{
+		CommitIDs: []string{"c_v1", "c_v2", "c_prolly"},
+	}
+	src.commits["c_v1"] = ObjectGCCommitInfo{CommitID: "c_v1", RootTreeID: liveFlatV1Root}
+	src.commits["c_v2"] = ObjectGCCommitInfo{CommitID: "c_v2", RootTreeID: liveFlatV2Root}
+	src.commits["c_prolly"] = ObjectGCCommitInfo{CommitID: "c_prolly", RootTreeID: liveProllyRoot}
+
+	// DryRun first.
+	dryStats, err := RunObjectGC(ctx, src, objs, ObjectGCOptions{
+		GracePeriod: 24 * time.Hour,
+		DryRun:      true,
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("dry-run RunObjectGC: %v", err)
+	}
+	if dryStats.ReclaimedObjects != int64(len(deadTreeKeys)) {
+		t.Fatalf("dry-run ReclaimedObjects = %d, want %d (stats=%+v)", dryStats.ReclaimedObjects, len(deadTreeKeys), dryStats)
+	}
+	if dryStats.SkippedGraceWindow != 2 {
+		t.Fatalf("dry-run SkippedGraceWindow = %d, want 2 (recent + zero-ts)", dryStats.SkippedGraceWindow)
+	}
+	if len(objs.deletedKeys) != 0 {
+		t.Fatalf("dry-run deleted keys: %v", objs.deletedKeys)
+	}
+
+	// Apply pass.
+	applyStats, err := RunObjectGC(ctx, src, objs, ObjectGCOptions{
+		GracePeriod: 24 * time.Hour,
+		DryRun:      false,
+		BatchSize:   4,
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("apply RunObjectGC: %v", err)
+	}
+	if applyStats.ReclaimedObjects != dryStats.ReclaimedObjects || applyStats.ReclaimedBytes != dryStats.ReclaimedBytes {
+		t.Fatalf("apply stats (%+v) != dry-run stats (%+v)", applyStats, dryStats)
+	}
+	if applyStats.SkippedGraceWindow != 2 {
+		t.Fatalf("apply SkippedGraceWindow = %d, want 2", applyStats.SkippedGraceWindow)
+	}
+
+	// Every dead tree node must be deleted.
+	for _, k := range deadTreeKeys {
+		if _, err := objs.Get(ctx, k, 0, 0); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("expected dead tree key %s deleted, err=%v", k, err)
+		}
+	}
+
+	// Every live tree object (including EmptyRoot + every internal/leaf Prolly chunk),
+	// grace-window tree, and traversal key must remain intact!
+	for k := range liveTreeKeysBefore {
+		if _, err := objs.Get(ctx, k, 0, 0); err != nil {
+			t.Fatalf("live tree object %s was erroneously deleted: %v", k, err)
+		}
+	}
+	for _, keep := range []string{recentTreeKey, zeroTSTreeKey, traversalTreeKey, treestore.Key(treestore.EmptyRootID())} {
+		if _, err := objs.Get(ctx, keep, 0, 0); err != nil {
+			t.Fatalf("protected object %s was deleted: %v", keep, err)
+		}
+	}
+
+	// VerifyReachable on EVERY live tree confirms 100% integrity of flat v1, flat v2,
+	// and multi-level v2 Prolly trees after GC!
+	for name, rootID := range map[string]string{
+		"flat_v1":     liveFlatV1Root,
+		"flat_v2":     liveFlatV2Root,
+		"prolly_tree": liveProllyRoot,
+	} {
+		rep, err := tsProlly.VerifyReachable(ctx, rootID)
+		if err != nil {
+			t.Fatalf("VerifyReachable(%s) failed after GC: %v", name, err)
+		}
+		if rep.FileCount == 0 {
+			t.Fatalf("VerifyReachable(%s) reported 0 files", name)
+		}
+	}
+}
+
+func TestRunObjectGC_TreeSweepFailClosedOnUnreadableOrCorruptLiveTree(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	oldTime := now.Add(-48 * time.Hour)
+
+	buildCase := func() (*treeBackedFakeGCSource, *batchDeleteFakeObjectStore, string, string, string, string) {
+		objs := &batchDeleteFakeObjectStore{
+			listingFakeObjectStore: &listingFakeObjectStore{fakeObjectStore: newFakeObjectStore()},
+			failGet:                map[string]error{},
+			failRangeGet:           map[string]error{},
+		}
+		// Use a cached treestore so ListGCTreeNode can succeed from cache even
+		// if an underlying tree object becomes unreadable or corrupt in R2!
+		ts := treestore.NewWithOptions(objs, treestore.Options{
+			TreeFormat:         treestore.TreeFormatAuto,
+			MaxFlatLeafEntries: 4,
+			MinChunkEntries:    2,
+			TargetChunkEntries: 3,
+			MaxChunkEntries:    4,
+		})
+		files := make(map[string]string, 12)
+		for i := 0; i < 12; i++ {
+			files[fmt.Sprintf("/dir/f_%02d.txt", i)] = fmt.Sprintf("v-%d", i)
+		}
+		liveRoot := buildRealTestTree(t, ctx, ts, files)
+		// Warm treestore nodeCache for ListGCTreeNode.
+		if _, err := ts.ListTree(ctx, liveRoot, "/"); err != nil {
+			t.Fatalf("warm ListTree: %v", err)
+		}
+		dirEntry, err := ts.GetEntry(ctx, liveRoot, "/dir")
+		if err != nil {
+			t.Fatalf("GetEntry(/dir): %v", err)
+		}
+		dirKey := treestore.Key(dirEntry.TreeID)
+
+		// Find one internal/leaf chunk referenced by /dir.
+		objs.mu.Lock()
+		dirRaw := append([]byte(nil), objs.objects[dirKey]...)
+		objs.mu.Unlock()
+		chunkIDs, err := decodeTreeNodeChildIDs(dirRaw)
+		if err != nil || len(chunkIDs) == 0 {
+			t.Fatalf("expected /dir to have Prolly chunk children, got ids=%v err=%v", chunkIDs, err)
+		}
+		chunkKey := treestore.Key(chunkIDs[0])
+
+		// Add dead loose tree, dead packed tree, and dead blob (older than grace).
+		deadLooseTree := treestore.Key("sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
+		objs.putWithTime(deadLooseTree, []byte(`{"version":"gitslice.tree.v1","entries":[]}`), oldTime)
+		deadPackedTree := treestore.Key("sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
+		deadBlobKey := objectstore.BlobKey("sha256:deadblob01")
+		objs.putWithTime(deadBlobKey, []byte("dead-blob"), oldTime)
+		setAllObjectModTimes(objs.fakeObjectStore, oldTime)
+
+		src := newTreeBackedFakeGCSource(ts)
+		src.roots = ObjectGCRoots{TreeIDs: []string{liveRoot}}
+		src.packedTrees[deadPackedTree] = PackedTreeGCCandidate{
+			ObjectKey: deadPackedTree,
+			PackKey:   "packs/trees/tpk_dead.pack",
+			Size:      128,
+			CreatedAt: oldTime,
+		}
+		src.candidates = []ObjectGCCandidate{{
+			BlobID:          "b_dead",
+			ContentHash:     "sha256:deadblob01",
+			StorageLocation: deadBlobKey,
+			Size:            9,
+			CreatedAt:       oldTime,
+		}}
+		return src, objs, dirKey, chunkKey, deadLooseTree, deadPackedTree
+	}
+
+	// 1. Unreadable live tree node (I/O error) aborts ALL tree sweeping (loose + packed) while still sweeping dead blob.
+	src1, objs1, dirKey1, _, deadLoose1, deadPacked1 := buildCase()
+	objs1.failGet[dirKey1] = errors.New("simulated R2 503")
+	stats1, err := RunObjectGC(ctx, src1, objs1, ObjectGCOptions{GracePeriod: 24 * time.Hour, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("expected safe abort of tree sweep, got err=%v", err)
+	}
+	if stats1.ReclaimedObjects != 1 {
+		t.Fatalf("ReclaimedObjects = %d, want 1 (only dead blob; 0 trees swept)", stats1.ReclaimedObjects)
+	}
+	if _, err := objs1.Get(ctx, deadLoose1, 0, 0); err != nil {
+		t.Fatalf("dead loose tree should NOT be swept when a live tree is unreadable: %v", err)
+	}
+	if _, ok := src1.packedTrees[deadPacked1]; !ok {
+		t.Fatalf("dead packed tree row should NOT be swept when a live tree is unreadable")
+	}
+
+	// 2. Corrupt live Prolly chunk node aborts ALL tree sweeping!
+	src2, objs2, _, chunkKey2, deadLoose2, deadPacked2 := buildCase()
+	objs2.putWithTime(chunkKey2, []byte("GST2\x02corrupt-truncated"), oldTime)
+	stats2, err := RunObjectGC(ctx, src2, objs2, ObjectGCOptions{GracePeriod: 24 * time.Hour, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("expected safe abort on corrupt chunk, got err=%v", err)
+	}
+	if stats2.ReclaimedObjects != 1 {
+		t.Fatalf("ReclaimedObjects = %d, want 1 (0 trees swept on corrupt chunk)", stats2.ReclaimedObjects)
+	}
+	if _, err := objs2.Get(ctx, deadLoose2, 0, 0); err != nil {
+		t.Fatalf("dead loose tree should NOT be swept on corrupt live chunk")
+	}
+	if _, ok := src2.packedTrees[deadPacked2]; !ok {
+		t.Fatalf("dead packed tree row should NOT be swept on corrupt live chunk")
+	}
+
+	// 3. Unknown future tree format magic fails closed!
+	src3, objs3, dirKey3, _, deadLoose3, deadPacked3 := buildCase()
+	objs3.putWithTime(dirKey3, []byte("GST3\x01future-format"), oldTime)
+	stats3, err := RunObjectGC(ctx, src3, objs3, ObjectGCOptions{GracePeriod: 24 * time.Hour, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("expected safe abort on unknown format, got err=%v", err)
+	}
+	if stats3.ReclaimedObjects != 1 {
+		t.Fatalf("ReclaimedObjects = %d, want 1 (0 trees swept on unknown format)", stats3.ReclaimedObjects)
+	}
+	if _, err := objs3.Get(ctx, deadLoose3, 0, 0); err != nil || src3.packedTrees[deadPacked3].ObjectKey == "" {
+		t.Fatalf("expected 0 trees swept on unknown tree format")
+	}
+
+	// 4. Missing live Prolly chunk (ErrNotFound) fails closed!
+	src4, objs4, _, chunkKey4, deadLoose4, deadPacked4 := buildCase()
+	objs4.mu.Lock()
+	delete(objs4.objects, chunkKey4)
+	objs4.mu.Unlock()
+	stats4, err := RunObjectGC(ctx, src4, objs4, ObjectGCOptions{GracePeriod: 24 * time.Hour, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("expected safe abort on missing chunk, got err=%v", err)
+	}
+	if stats4.ReclaimedObjects != 1 {
+		t.Fatalf("ReclaimedObjects = %d, want 1 (0 trees swept on missing chunk)", stats4.ReclaimedObjects)
+	}
+	if _, err := objs4.Get(ctx, deadLoose4, 0, 0); err != nil || src4.packedTrees[deadPacked4].ObjectKey == "" {
+		t.Fatalf("expected 0 trees swept on missing live chunk")
+	}
+}
+
+func TestRunObjectGC_PackedTreesNoWastefulDeletesPaginationGraceWindowAndOrphanPacks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	oldTime := now.Add(-48 * time.Hour)
+	olderTime := now.Add(-72 * time.Hour)
+	recentTime := now.Add(-1 * time.Hour)
+
+	objs := &batchDeleteFakeObjectStore{
+		listingFakeObjectStore: &listingFakeObjectStore{fakeObjectStore: newFakeObjectStore()},
+		failGet:                map[string]error{},
+		failRangeGet:           map[string]error{},
+	}
+	ts := treestore.NewWithOptions(objs, treestore.Options{TreeFormat: treestore.TreeFormatV1, Uncached: true})
+	liveRoot := buildRealTestTree(t, ctx, ts, map[string]string{"/live/a.txt": "hello"})
+	liveRootKey := treestore.Key(liveRoot)
+	liveDirEntry, err := ts.GetEntry(ctx, liveRoot, "/live")
+	if err != nil {
+		t.Fatalf("GetEntry(/live): %v", err)
+	}
+	liveDirKey := treestore.Key(liveDirEntry.TreeID)
+	setAllObjectModTimes(objs.fakeObjectStore, oldTime)
+
+	src := newTreeBackedFakeGCSource(ts)
+	src.packedPageLimit = 2 // force multi-page keyset pagination!
+	src.roots = ObjectGCRoots{TreeIDs: []string{liveRoot}}
+
+	// Packed live tree (in mixed pack) -> MUST remain in packed_objects and keep mixed pack alive!
+	mixedPack := "packs/trees/tpk_mixed.pack"
+	deadPack := "packs/trees/tpk_all_dead.pack"
+	orphanOldPack := "packs/trees/tpk_orphan_old.pack"
+	inflightPack := "packs/trees/tpk_inflight.pack"
+	objs.putWithTime(mixedPack, []byte("mixed-pack-bytes"), oldTime)
+	objs.putWithTime(deadPack, []byte("dead-pack-bytes"), oldTime)
+	objs.putWithTime(orphanOldPack, []byte("orphan-pack-bytes"), olderTime)
+	objs.putWithTime(inflightPack, []byte("inflight-pack-bytes"), recentTime)
+
+	src.packedTrees[liveRootKey] = PackedTreeGCCandidate{ObjectKey: liveRootKey, PackKey: mixedPack, Size: 100, CreatedAt: oldTime}
+	src.packedTrees[liveDirKey] = PackedTreeGCCandidate{ObjectKey: liveDirKey, PackKey: mixedPack, Size: 100, CreatedAt: oldTime}
+
+	// Dead packed-only trees (not stored as loose objects in objs!):
+	deadMixed1 := treestore.Key("sha256:1111111111111111111111111111111111111111111111111111111111111111")
+	deadMixed2 := treestore.Key("sha256:2222222222222222222222222222222222222222222222222222222222222222")
+	deadAll1 := treestore.Key("sha256:3333333333333333333333333333333333333333333333333333333333333333")
+	deadAll2 := treestore.Key("sha256:4444444444444444444444444444444444444444444444444444444444444444")
+	recentPacked := treestore.Key("sha256:5555555555555555555555555555555555555555555555555555555555555555")
+	zeroTSPacked := treestore.Key("sha256:6666666666666666666666666666666666666666666666666666666666666666")
+	dupRecentLoose := treestore.Key("sha256:7777777777777777777777777777777777777777777777777777777777777777")
+
+	src.packedTrees[deadMixed1] = PackedTreeGCCandidate{ObjectKey: deadMixed1, PackKey: mixedPack, Size: 200, CreatedAt: oldTime}
+	src.packedTrees[deadMixed2] = PackedTreeGCCandidate{ObjectKey: deadMixed2, PackKey: mixedPack, Size: 250, CreatedAt: oldTime}
+	src.packedTrees[deadAll1] = PackedTreeGCCandidate{ObjectKey: deadAll1, PackKey: deadPack, Size: 300, CreatedAt: oldTime}
+	src.packedTrees[deadAll2] = PackedTreeGCCandidate{ObjectKey: deadAll2, PackKey: deadPack, Size: 350, CreatedAt: oldTime}
+	src.packedTrees[recentPacked] = PackedTreeGCCandidate{ObjectKey: recentPacked, PackKey: mixedPack, Size: 150, CreatedAt: recentTime}
+	src.packedTrees[zeroTSPacked] = PackedTreeGCCandidate{ObjectKey: zeroTSPacked, PackKey: mixedPack, Size: 150, CreatedAt: time.Time{}}
+	// Present both packed (old) and loose (recent) -> grace window MUST protect both!
+	src.packedTrees[dupRecentLoose] = PackedTreeGCCandidate{ObjectKey: dupRecentLoose, PackKey: mixedPack, Size: 120, CreatedAt: oldTime}
+	objs.putWithTime(dupRecentLoose, []byte(`{"version":"gitslice.tree.v1","entries":[]}`), recentTime)
+
+	// DryRun check.
+	dryStats, err := RunObjectGC(ctx, src, objs, ObjectGCOptions{
+		GracePeriod: 24 * time.Hour,
+		DryRun:      true,
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("dry-run RunObjectGC: %v", err)
+	}
+	// Reclaimable: deadMixed1, deadMixed2, deadAll1, deadAll2 (4 packed trees) + orphanOldPack (1 already-orphaned pack) = 5.
+	wantBytes := int64(200 + 250 + 300 + 350 + len("orphan-pack-bytes"))
+	if dryStats.ReclaimedObjects != 5 || dryStats.ReclaimedBytes != wantBytes {
+		t.Fatalf("dry-run stats = %+v, want 5 objects / %d bytes", dryStats, wantBytes)
+	}
+	// SkippedGraceWindow: recentPacked + zeroTSPacked + dupRecentLoose + inflightPack = 4.
+	if dryStats.SkippedGraceWindow != 4 {
+		t.Fatalf("dry-run SkippedGraceWindow = %d, want 4", dryStats.SkippedGraceWindow)
+	}
+	if src.packedPageCalls < 4 {
+		t.Fatalf("expected multi-page packed tree enumeration (>=4 calls with pageLimit=2), got %d", src.packedPageCalls)
+	}
+
+	// Apply pass.
+	applyStats, err := RunObjectGC(ctx, src, objs, ObjectGCOptions{
+		GracePeriod: 24 * time.Hour,
+		DryRun:      false,
+		BatchSize:   2,
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("apply RunObjectGC: %v", err)
+	}
+	if applyStats.ReclaimedObjects != dryStats.ReclaimedObjects || applyStats.ReclaimedBytes != dryStats.ReclaimedBytes {
+		t.Fatalf("apply stats (%+v) != dry-run stats (%+v)", applyStats, dryStats)
+	}
+
+	// CRITICAL: ZERO Delete/DeleteBatch calls should have been issued for any "trees/" key!
+	for _, deleted := range objs.deletedKeys {
+		if strings.HasPrefix(deleted, "trees/") {
+			t.Fatalf("wasteful object-store Delete issued for packed-only tree key %q (deleted=%v)", deleted, objs.deletedKeys)
+		}
+	}
+	if objs.singleDeletes != 0 {
+		t.Fatalf("singleDeletes = %d, want 0", objs.singleDeletes)
+	}
+
+	// Dead packed tree rows must be removed from packed_objects.
+	for _, dead := range []string{deadMixed1, deadMixed2, deadAll1, deadAll2} {
+		if _, exists := src.packedTrees[dead]; exists {
+			t.Fatalf("expected dead packed tree row %s removed", dead)
+		}
+	}
+	// Live & grace-window packed tree rows must remain.
+	for _, keep := range []string{liveRootKey, liveDirKey, recentPacked, zeroTSPacked, dupRecentLoose} {
+		if _, exists := src.packedTrees[keep]; !exists {
+			t.Fatalf("expected live/grace packed tree row %s preserved", keep)
+		}
+	}
+	// 100%-dead pack and already-orphaned old pack must be deleted; mixed pack and inflight pack preserved!
+	for _, deletedPack := range []string{deadPack, orphanOldPack} {
+		if _, err := objs.Get(ctx, deletedPack, 0, 0); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("expected dead/orphan pack %s deleted, err=%v", deletedPack, err)
+		}
+	}
+	for _, keepPack := range []string{mixedPack, inflightPack} {
+		if _, err := objs.Get(ctx, keepPack, 0, 0); err != nil {
+			t.Fatalf("expected pack %s preserved, err=%v", keepPack, err)
+		}
+	}
+}
+
+func TestRunObjectGC_PackedTreesMaxObjectsDoesNotDeletePartiallyEmptiedPack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+
+	objs := &batchDeleteFakeObjectStore{
+		listingFakeObjectStore: &listingFakeObjectStore{fakeObjectStore: newFakeObjectStore()},
+		failGet:                map[string]error{},
+		failRangeGet:           map[string]error{},
+	}
+	ts := treestore.NewWithOptions(objs, treestore.Options{TreeFormat: treestore.TreeFormatV1, Uncached: true})
+	src := newTreeBackedFakeGCSource(ts)
+
+	packKey := "packs/trees/tpk_bounded.pack"
+	objs.putWithTime(packKey, []byte("pack-data"), now.Add(-72*time.Hour))
+	kOldest := treestore.Key("sha256:0000000000000000000000000000000000000000000000000000000000000001")
+	kMiddle := treestore.Key("sha256:0000000000000000000000000000000000000000000000000000000000000002")
+	kNewest := treestore.Key("sha256:0000000000000000000000000000000000000000000000000000000000000003")
+	src.packedTrees[kMiddle] = PackedTreeGCCandidate{ObjectKey: kMiddle, PackKey: packKey, Size: 20, CreatedAt: now.Add(-48 * time.Hour)}
+	src.packedTrees[kOldest] = PackedTreeGCCandidate{ObjectKey: kOldest, PackKey: packKey, Size: 10, CreatedAt: now.Add(-72 * time.Hour)}
+	src.packedTrees[kNewest] = PackedTreeGCCandidate{ObjectKey: kNewest, PackKey: packKey, Size: 30, CreatedAt: now.Add(-30 * time.Hour)}
+
+	// First pass with MaxObjects=2 sweeps oldest 2 rows ONLY; pack still has 1 row -> MUST remain!
+	stats1, err := RunObjectGC(ctx, src, objs, ObjectGCOptions{
+		GracePeriod: 24 * time.Hour,
+		MaxObjects:  2,
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("first RunObjectGC: %v", err)
+	}
+	if stats1.ReclaimedObjects != 2 || stats1.ReclaimedBytes != 30 {
+		t.Fatalf("first pass = (%d, %d), want (2, 30)", stats1.ReclaimedObjects, stats1.ReclaimedBytes)
+	}
+	if _, ok := src.packedTrees[kNewest]; !ok || len(src.packedTrees) != 1 {
+		t.Fatalf("expected only kNewest remaining, got %v", src.packedTrees)
+	}
+	if _, err := objs.Get(ctx, packKey, 0, 0); err != nil {
+		t.Fatalf("pack %s must NOT be deleted while 1 row remains, err=%v", packKey, err)
+	}
+
+	// Second pass deletes the last row and now reclaims the emptied pack!
+	stats2, err := RunObjectGC(ctx, src, objs, ObjectGCOptions{
+		GracePeriod: 24 * time.Hour,
+		MaxObjects:  2,
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("second RunObjectGC: %v", err)
+	}
+	if stats2.ReclaimedObjects != 1 || stats2.ReclaimedBytes != 30 {
+		t.Fatalf("second pass = (%d, %d), want (1, 30)", stats2.ReclaimedObjects, stats2.ReclaimedBytes)
+	}
+	if _, err := objs.Get(ctx, packKey, 0, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected emptied pack %s deleted on second pass, err=%v", packKey, err)
 	}
 }

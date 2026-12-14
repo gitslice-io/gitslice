@@ -2,6 +2,10 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +19,7 @@ import (
 	"gitslice.io/gitslice/contracts/cachecfg"
 	"gitslice.io/gitslice/core/cdc"
 	"gitslice.io/gitslice/core/objectstore"
+	"gitslice.io/gitslice/core/treestore"
 )
 
 const (
@@ -42,6 +47,24 @@ const (
 
 	cdcManifestProbeBytes = 64
 	maxCDCManifestBytes   = 64 << 20
+	maxTreeNodeBytes      = 64 << 20
+
+	// Binary gitslice.tree.v2 header/flag constants matching core/treestore.
+	treeV2Magic                 = "GST2"
+	treeVersionV1               = "gitslice.tree.v1"
+	treeV2NodeKindLeaf    uint8 = 1
+	treeV2NodeKindInt     uint8 = 2
+	treeV2EntryKindOther  uint8 = 0
+	treeV2EntryKindFile   uint8 = 1
+	treeV2EntryKindDir    uint8 = 2
+	treeV2FlagHasTreeID   uint8 = 1 << 0
+	treeV2FlagTreeIDRaw32 uint8 = 1 << 1
+	treeV2FlagHasBlobID   uint8 = 1 << 2
+	treeV2FlagBlobIDRaw32 uint8 = 1 << 3
+	treeV2FlagHasContent  uint8 = 1 << 4
+	treeV2FlagContentRaw  uint8 = 1 << 5
+	treeV2FlagContentEqB  uint8 = 1 << 6
+	treeV2FlagKnownMask   uint8 = (1 << 7) - 1
 )
 
 // ObjectGCOptions configures an online reachable-graph mark-and-sweep GC pass.
@@ -122,6 +145,42 @@ type ObjectBatchDeleter interface {
 // blobs table into memory at once.
 type PagedObjectGCSource interface {
 	ListGCBlobCandidatesPage(ctx context.Context, afterBlobID string, limit int) ([]ObjectGCCandidate, error)
+}
+
+// PackedTreeGCCandidate represents one packed_objects index row for a "trees/"
+// object inspected during the sweep phase.
+type PackedTreeGCCandidate struct {
+	ObjectKey string
+	PackKey   string
+	Size      int64
+	CreatedAt time.Time
+}
+
+// PagedPackedTreeGCSource is optionally implemented by ObjectGCSource
+// implementations backed by a packed_objects index. RunObjectGC streams
+// "trees/" index rows in bounded keyset pages, skips live and grace-window
+// rows, and removes unreachable rows via DeleteGCPackedTreeKeys without issuing
+// per-key object-store Delete calls for packed-only trees.
+type PagedPackedTreeGCSource interface {
+	ListGCPackedTreeCandidatesPage(ctx context.Context, afterObjectKey string, limit int) ([]PackedTreeGCCandidate, error)
+	DeleteGCPackedTreeKeys(ctx context.Context, objectKeys []string) error
+}
+
+// PackedPackGCSource is optionally implemented alongside PagedPackedTreeGCSource
+// to identify pack keys that no longer have any referencing rows in
+// packed_objects so RunObjectGC can reclaim fully-emptied or orphaned
+// "packs/trees/*.pack" files while leaving partially-live packs for pack
+// compaction.
+type PackedPackGCSource interface {
+	FilterUnreferencedPackKeys(ctx context.Context, packKeys []string) ([]string, error)
+}
+
+// TreeObjectReaderSource is optionally implemented by ObjectGCSource
+// implementations that can supply a fallback ObjectReader (such as a packed
+// tree store) for decoding live tree nodes when the object store passed to
+// RunObjectGC does not wrap the packed index.
+type TreeObjectReaderSource interface {
+	GCTreeObjectReader() ObjectReader
 }
 
 // ObjectGCCandidate represents one metadata-tracked blob candidate inspected
@@ -364,6 +423,11 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 		}
 		mark.visitedTrees[memoKey] = struct{}{}
 		stats.TreesVisited++
+		if tid := strings.TrimSpace(treeID); tid != "" {
+			mark.markTreeID(tid)
+		} else if dirPath == "/" {
+			mark.markTreeID(rootTreeID)
+		}
 		for _, entry := range entries {
 			switch entry.Kind {
 			case "file":
@@ -490,17 +554,35 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 	}
 	stats.LiveBlobs = liveBlobCount
 
-	// Optional loose-object and FastCDC chunk enumeration when the object store
-	// implements ObjectLister. Scoped strictly to canonical loose whole-blob
-	// keys under "blobs/" and FastCDC chunk keys under "blobs/chunks/"
-	// (rejecting any unsafe/traversal keys) so non-blob prefixes (trees, packs,
-	// archived logs, release assets, avatars, conversations) are never touched.
+	// Optional loose-object, FastCDC chunk, and tree-object enumeration when
+	// the object store implements ObjectLister and/or the source implements
+	// PagedPackedTreeGCSource.
 	//
-	// Before sweeping any FastCDC chunk under "blobs/chunks/", every live blob
-	// key (including live warm build-cache snapshots from ExtraRoots) is probed
-	// for FastCDC manifests so no chunk referenced by any live file or warm
-	// cache is ever deleted. If any live manifest cannot be read or decoded,
-	// sweeping "blobs/chunks/" is aborted safely for this pass.
+	// Loose blob/chunk sweeping is scoped strictly to "blobs/" and
+	// "blobs/chunks/". Before sweeping any FastCDC chunk, every live blob key
+	// is probed for FastCDC manifests; any unreadable or corrupt manifest
+	// aborts sweeping "blobs/chunks/" safely for this pass.
+	//
+	// Tree sweeping covers loose "trees/" objects, packed "trees/" index rows
+	// (deleting only packed_objects rows without issuing wasteful per-key
+	// object-store Delete calls), and unreferenced "packs/trees/*.pack" files.
+	// Before sweeping any tree object or pack, every live tree node (including
+	// multi-level v2 binary Prolly-tree internal and leaf chunks) is read and
+	// decoded; any unreadable or corrupt live tree node aborts all tree
+	// sweeping safely for this pass (fail closed).
+	var (
+		looseTreeByKey          map[string]ObjectInfo
+		packedTreeByKey         map[string]PackedTreeGCCandidate
+		listedTreePacksByKey    map[string]ObjectInfo
+		alreadyOrphanedPackKeys []string
+	)
+	packedTreeSource, hasPackedTreeSource := source.(PagedPackedTreeGCSource)
+	packedPackSource, hasPackedPackSource := source.(PackedPackGCSource)
+	var treeFallbackReader ObjectReader
+	if trs, ok := source.(TreeObjectReaderSource); ok {
+		treeFallbackReader = trs.GCTreeObjectReader()
+	}
+
 	if objects != nil {
 		if lister, ok := objects.(ObjectLister); ok {
 			listed, err := lister.ListObjects(ctx, "blobs/")
@@ -574,6 +656,201 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 					}
 				}
 			}
+
+			listedTrees, err := lister.ListObjects(ctx, "trees/")
+			if err != nil {
+				stats.DurationMs = time.Since(startedAt).Milliseconds()
+				return stats, fmt.Errorf("list tree objects: %w", err)
+			}
+			for _, obj := range listedTrees {
+				key := strings.TrimSpace(obj.Key)
+				if !isSafeSweepableTreeKey(key) {
+					continue
+				}
+				if _, alreadySeen := seenLocations[key]; alreadySeen {
+					continue
+				}
+				seenLocations[key] = struct{}{}
+				if looseTreeByKey == nil {
+					looseTreeByKey = make(map[string]ObjectInfo, len(listedTrees))
+				}
+				obj.Key = key
+				looseTreeByKey[key] = obj
+			}
+
+			if hasPackedPackSource {
+				listedPacks, err := lister.ListObjects(ctx, "packs/trees/")
+				if err != nil {
+					stats.DurationMs = time.Since(startedAt).Milliseconds()
+					return stats, fmt.Errorf("list tree pack objects: %w", err)
+				}
+				if len(listedPacks) > 0 {
+					listedTreePacksByKey = make(map[string]ObjectInfo, len(listedPacks))
+					packKeys := make([]string, 0, len(listedPacks))
+					for _, obj := range listedPacks {
+						key := strings.TrimSpace(obj.Key)
+						if !isSafeSweepableTreePackKey(key) {
+							continue
+						}
+						if _, dup := listedTreePacksByKey[key]; dup {
+							continue
+						}
+						obj.Key = key
+						listedTreePacksByKey[key] = obj
+						packKeys = append(packKeys, key)
+					}
+					if len(packKeys) > 0 {
+						alreadyOrphanedPackKeys, err = packedPackSource.FilterUnreferencedPackKeys(ctx, packKeys)
+						if err != nil {
+							stats.DurationMs = time.Since(startedAt).Milliseconds()
+							return stats, fmt.Errorf("check unreferenced tree packs: %w", err)
+						}
+						sort.Strings(alreadyOrphanedPackKeys)
+					}
+				}
+			}
+		}
+	}
+
+	if hasPackedTreeSource {
+		if err := streamGCPackedTreeCandidatePages(ctx, packedTreeSource, DefaultObjectGCCandidatePageSize, func(page []PackedTreeGCCandidate) error {
+			for _, c := range page {
+				key := strings.TrimSpace(c.ObjectKey)
+				if !isSafeSweepableTreeKey(key) {
+					continue
+				}
+				if packedTreeByKey == nil {
+					packedTreeByKey = make(map[string]PackedTreeGCCandidate, len(page))
+				}
+				c.ObjectKey = key
+				c.PackKey = strings.TrimSpace(c.PackKey)
+				packedTreeByKey[key] = c
+			}
+			return nil
+		}); err != nil {
+			stats.DurationMs = time.Since(startedAt).Milliseconds()
+			return stats, fmt.Errorf("list gc packed tree candidates: %w", err)
+		}
+	}
+
+	if len(looseTreeByKey) > 0 || len(packedTreeByKey) > 0 || len(alreadyOrphanedPackKeys) > 0 {
+		hasEligibleTreeCandidate := false
+		for key, obj := range looseTreeByKey {
+			if !mark.isTreeKeyLive(key) && !obj.LastModified.IsZero() && obj.LastModified.Before(cutoff) {
+				hasEligibleTreeCandidate = true
+				break
+			}
+		}
+		if !hasEligibleTreeCandidate {
+			for key, c := range packedTreeByKey {
+				if !mark.isTreeKeyLive(key) && !c.CreatedAt.IsZero() && c.CreatedAt.Before(cutoff) {
+					hasEligibleTreeCandidate = true
+					break
+				}
+			}
+		}
+		if !hasEligibleTreeCandidate {
+			for _, pk := range alreadyOrphanedPackKeys {
+				obj := listedTreePacksByKey[pk]
+				if !obj.LastModified.IsZero() && obj.LastModified.Before(cutoff) {
+					hasEligibleTreeCandidate = true
+					break
+				}
+			}
+		}
+
+		treeSweepSafe := true
+		if hasEligibleTreeCandidate {
+			ok, err := collectLiveTreeNodeKeys(ctx, objects, treeFallbackReader, mark)
+			if err != nil {
+				stats.DurationMs = time.Since(startedAt).Milliseconds()
+				return stats, err
+			}
+			treeSweepSafe = ok
+		}
+
+		if treeSweepSafe {
+			treeKeySet := make(map[string]struct{}, len(looseTreeByKey)+len(packedTreeByKey))
+			for key := range looseTreeByKey {
+				treeKeySet[key] = struct{}{}
+			}
+			for key := range packedTreeByKey {
+				treeKeySet[key] = struct{}{}
+			}
+			allTreeKeys := make([]string, 0, len(treeKeySet))
+			for key := range treeKeySet {
+				allTreeKeys = append(allTreeKeys, key)
+			}
+			sort.Strings(allTreeKeys)
+
+			for _, key := range allTreeKeys {
+				stats.CandidatesScanned++
+				if mark.isTreeKeyLive(key) {
+					continue
+				}
+				looseObj, isLoose := looseTreeByKey[key]
+				packedCand, isPacked := packedTreeByKey[key]
+				switch {
+				case isLoose && !isPacked:
+					if looseObj.LastModified.IsZero() || !looseObj.LastModified.Before(cutoff) {
+						stats.SkippedGraceWindow++
+						continue
+					}
+					reclaimable = append(reclaimable, sweepCandidate{
+						storageLocation: key,
+						size:            looseObj.Size,
+						createdAt:       looseObj.LastModified.UTC(),
+					})
+				case !isLoose && isPacked:
+					if packedCand.CreatedAt.IsZero() || !packedCand.CreatedAt.Before(cutoff) {
+						stats.SkippedGraceWindow++
+						continue
+					}
+					reclaimable = append(reclaimable, sweepCandidate{
+						packedTreeKey: key,
+						packedPackKey: packedCand.PackKey,
+						size:          packedCand.Size,
+						createdAt:     packedCand.CreatedAt.UTC(),
+					})
+				case isLoose && isPacked:
+					// Conservative grace check: if either the loose object or
+					// packed_objects row is recent or lacks a timestamp, skip both.
+					if looseObj.LastModified.IsZero() || !looseObj.LastModified.Before(cutoff) ||
+						packedCand.CreatedAt.IsZero() || !packedCand.CreatedAt.Before(cutoff) {
+						stats.SkippedGraceWindow++
+						continue
+					}
+					ts := looseObj.LastModified.UTC()
+					if packedCand.CreatedAt.UTC().After(ts) {
+						ts = packedCand.CreatedAt.UTC()
+					}
+					size := looseObj.Size
+					if packedCand.Size > 0 {
+						size += packedCand.Size
+					}
+					reclaimable = append(reclaimable, sweepCandidate{
+						storageLocation: key,
+						packedTreeKey:   key,
+						packedPackKey:   packedCand.PackKey,
+						size:            size,
+						createdAt:       ts,
+					})
+				}
+			}
+
+			for _, packKey := range alreadyOrphanedPackKeys {
+				obj := listedTreePacksByKey[packKey]
+				stats.CandidatesScanned++
+				if obj.LastModified.IsZero() || !obj.LastModified.Before(cutoff) {
+					stats.SkippedGraceWindow++
+					continue
+				}
+				reclaimable = append(reclaimable, sweepCandidate{
+					storageLocation: packKey,
+					size:            obj.Size,
+					createdAt:       obj.LastModified.UTC(),
+				})
+			}
 		}
 	}
 
@@ -585,6 +862,9 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 		}
 		if reclaimable[i].storageLocation != reclaimable[j].storageLocation {
 			return reclaimable[i].storageLocation < reclaimable[j].storageLocation
+		}
+		if reclaimable[i].packedTreeKey != reclaimable[j].packedTreeKey {
+			return reclaimable[i].packedTreeKey < reclaimable[j].packedTreeKey
 		}
 		return reclaimable[i].blobID < reclaimable[j].blobID
 	})
@@ -603,12 +883,15 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 		return stats, nil
 	}
 
-	// Batched deletion: remove objects from object storage first (using
+	// Batched deletion: remove loose objects from object storage first (using
 	// ObjectBatchDeleter chunked up to DefaultObjectGCBatchDeleteLimit keys per
 	// call when supported, otherwise single Delete), then delete corresponding
-	// metadata rows in batches of BatchSize.
+	// blob metadata rows and packed_objects tree index rows in batches of
+	// BatchSize. Packed-only trees have storageLocation == "" so no wasteful
+	// per-key object-store Delete calls are issued for them.
 	batchDeleter, hasBatchDeleter := objects.(ObjectBatchDeleter)
 	deletedLocations := make(map[string]struct{}, len(reclaimable))
+	touchedPackKeys := make(map[string]struct{})
 	for start := 0; start < len(reclaimable); start += batchSize {
 		if err := ctx.Err(); err != nil {
 			stats.DurationMs = time.Since(startedAt).Milliseconds()
@@ -619,7 +902,7 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 			end = len(reclaimable)
 		}
 		batch := reclaimable[start:end]
-		deletedBlobIDs := make([]string, 0, len(batch))
+		succeededItems := make([]sweepCandidate, 0, len(batch))
 		var deleteErr error
 
 		if objects != nil && hasBatchDeleter {
@@ -643,7 +926,7 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 				keysToDelete = append(keysToDelete, item.storageLocation)
 			}
 
-			if deleteErr == nil {
+			if deleteErr == nil && len(keysToDelete) > 0 {
 				for kStart := 0; kStart < len(keysToDelete); kStart += DefaultObjectGCBatchDeleteLimit {
 					if err := ctx.Err(); err != nil {
 						deleteErr = err
@@ -672,13 +955,7 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 				} else if deleteErr != nil {
 					continue
 				}
-				if item.blobID != "" {
-					deletedBlobIDs = append(deletedBlobIDs, item.blobID)
-				}
-				stats.ReclaimedObjects++
-				if item.size > 0 {
-					stats.ReclaimedBytes += item.size
-				}
+				succeededItems = append(succeededItems, item)
 			}
 		} else {
 			for _, item := range batch {
@@ -699,13 +976,18 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 						deletedLocations[item.storageLocation] = struct{}{}
 					}
 				}
-				if item.blobID != "" {
-					deletedBlobIDs = append(deletedBlobIDs, item.blobID)
-				}
-				stats.ReclaimedObjects++
-				if item.size > 0 {
-					stats.ReclaimedBytes += item.size
-				}
+				succeededItems = append(succeededItems, item)
+			}
+		}
+
+		deletedBlobIDs := make([]string, 0, len(succeededItems))
+		deletedPackedTreeKeys := make([]string, 0, len(succeededItems))
+		for _, item := range succeededItems {
+			if item.blobID != "" {
+				deletedBlobIDs = append(deletedBlobIDs, item.blobID)
+			}
+			if item.packedTreeKey != "" {
+				deletedPackedTreeKeys = append(deletedPackedTreeKeys, item.packedTreeKey)
 			}
 		}
 
@@ -715,9 +997,64 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 				return stats, fmt.Errorf("delete blob metadata batch: %w", err)
 			}
 		}
+		if len(deletedPackedTreeKeys) > 0 && hasPackedTreeSource {
+			if err := packedTreeSource.DeleteGCPackedTreeKeys(ctx, deletedPackedTreeKeys); err != nil {
+				stats.DurationMs = time.Since(startedAt).Milliseconds()
+				return stats, fmt.Errorf("delete packed tree index batch: %w", err)
+			}
+		}
+		for _, item := range succeededItems {
+			stats.ReclaimedObjects++
+			if item.size > 0 {
+				stats.ReclaimedBytes += item.size
+			}
+			if item.packedPackKey != "" {
+				touchedPackKeys[item.packedPackKey] = struct{}{}
+			}
+		}
 		if deleteErr != nil {
 			stats.DurationMs = time.Since(startedAt).Milliseconds()
 			return stats, deleteErr
+		}
+	}
+
+	// Reclaim any "packs/trees/*.pack" files that became 100% empty after this
+	// pass removed their last packed_objects rows. Partially-live packs still
+	// have rows in packed_objects and are compacted by runPackCompaction.
+	if objects != nil && hasPackedPackSource && len(touchedPackKeys) > 0 {
+		safeTouched := make([]string, 0, len(touchedPackKeys))
+		for pk := range touchedPackKeys {
+			if isSafeSweepableTreePackKey(pk) {
+				safeTouched = append(safeTouched, pk)
+			}
+		}
+		sort.Strings(safeTouched)
+		if len(safeTouched) > 0 {
+			emptiedPacks, err := packedPackSource.FilterUnreferencedPackKeys(ctx, safeTouched)
+			if err != nil {
+				stats.DurationMs = time.Since(startedAt).Milliseconds()
+				return stats, fmt.Errorf("check emptied tree packs: %w", err)
+			}
+			packsToDelete := make([]string, 0, len(emptiedPacks))
+			for _, pk := range emptiedPacks {
+				if !isSafeSweepableTreePackKey(pk) {
+					continue
+				}
+				if hasLister {
+					info, exists := listedTreePacksByKey[pk]
+					if !exists || info.LastModified.IsZero() || !info.LastModified.Before(cutoff) {
+						continue
+					}
+				}
+				packsToDelete = append(packsToDelete, pk)
+			}
+			sort.Strings(packsToDelete)
+			if len(packsToDelete) > 0 {
+				if err := deleteObjectKeys(ctx, objects, batchDeleter, hasBatchDeleter, packsToDelete); err != nil {
+					stats.DurationMs = time.Since(startedAt).Milliseconds()
+					return stats, fmt.Errorf("delete emptied tree packs: %w", err)
+				}
+			}
 		}
 	}
 
@@ -728,6 +1065,8 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 type sweepCandidate struct {
 	blobID          string
 	storageLocation string
+	packedTreeKey   string
+	packedPackKey   string
 	size            int64
 	createdAt       time.Time
 }
@@ -736,6 +1075,8 @@ type objectGCMarkState struct {
 	visitedCommits    map[string]struct{}
 	queuedRootTrees   map[string]struct{}
 	visitedTrees      map[string]struct{}
+	liveTreeIDs       map[string]struct{}
+	liveTreeKeys      map[string]struct{}
 	liveBlobIDs       map[string]struct{}
 	liveContentHashes map[string]struct{}
 	liveObjectKeys    map[string]struct{}
@@ -744,16 +1085,61 @@ type objectGCMarkState struct {
 }
 
 func newObjectGCMarkState() *objectGCMarkState {
-	return &objectGCMarkState{
+	m := &objectGCMarkState{
 		visitedCommits:    map[string]struct{}{},
 		queuedRootTrees:   map[string]struct{}{},
 		visitedTrees:      map[string]struct{}{},
+		liveTreeIDs:       map[string]struct{}{},
+		liveTreeKeys:      map[string]struct{}{},
 		liveBlobIDs:       map[string]struct{}{},
 		liveContentHashes: map[string]struct{}{},
 		liveObjectKeys:    map[string]struct{}{},
 		liveChunkKeys:     map[string]struct{}{},
 		leafChunkBlobKeys: map[string]struct{}{},
 	}
+	// Always retain the canonical empty root tree object written by EnsureEmptyRoot.
+	if emptyKey := treestore.Key(treestore.EmptyRootID()); emptyKey != "" {
+		m.liveTreeKeys[emptyKey] = struct{}{}
+		m.liveObjectKeys[emptyKey] = struct{}{}
+	}
+	return m
+}
+
+func (m *objectGCMarkState) markTreeID(id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	m.liveTreeIDs[id] = struct{}{}
+	if strings.HasPrefix(id, "trees/") {
+		m.liveTreeKeys[id] = struct{}{}
+		m.liveObjectKeys[id] = struct{}{}
+		return
+	}
+	if key := treestore.Key(id); key != "" {
+		m.liveTreeKeys[key] = struct{}{}
+		m.liveObjectKeys[key] = struct{}{}
+	}
+}
+
+func (m *objectGCMarkState) isTreeKeyLive(key string) bool {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return false
+	}
+	if _, ok := m.liveTreeKeys[key]; ok {
+		return true
+	}
+	if _, ok := m.liveObjectKeys[key]; ok {
+		return true
+	}
+	if strings.HasPrefix(key, "trees/") {
+		suffix := strings.TrimPrefix(key, "trees/")
+		if _, ok := m.liveTreeIDs[suffix]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *objectGCMarkState) markChunkHash(hash string) {
@@ -805,6 +1191,9 @@ func (m *objectGCMarkState) markObjectKey(key string) {
 		return
 	}
 	m.liveObjectKeys[key] = struct{}{}
+	if strings.HasPrefix(key, "trees/") {
+		m.liveTreeKeys[key] = struct{}{}
+	}
 	if strings.HasPrefix(key, "blobs/") {
 		suffix := strings.TrimPrefix(key, "blobs/")
 		if suffix != "" {
@@ -1071,6 +1460,440 @@ func isSafeSweepableChunkKey(key string) bool {
 		return false
 	}
 	return strings.HasPrefix(key, "blobs/chunks/") && len(key) > len("blobs/chunks/")
+}
+
+// isSafeSweepableTreeKey permits only safe object keys under "trees/".
+func isSafeSweepableTreeKey(key string) bool {
+	if !isSafeObjectKey(key) {
+		return false
+	}
+	return strings.HasPrefix(key, "trees/") && len(key) > len("trees/")
+}
+
+// isSafeSweepableTreePackKey permits only safe ".pack" object keys under
+// "packs/trees/".
+func isSafeSweepableTreePackKey(key string) bool {
+	if !isSafeObjectKey(key) {
+		return false
+	}
+	return strings.HasPrefix(key, "packs/trees/") &&
+		strings.HasSuffix(key, ".pack") &&
+		len(key) > len("packs/trees/")+len(".pack")
+}
+
+func deleteObjectKeys(ctx context.Context, objects objectstore.Store, batchDeleter ObjectBatchDeleter, hasBatchDeleter bool, keys []string) error {
+	if objects == nil || len(keys) == 0 {
+		return nil
+	}
+	for _, k := range keys {
+		if !isSafeObjectKey(k) {
+			return fmt.Errorf("refusing to delete unsafe object key %q: %w", k, ErrInvalid)
+		}
+	}
+	if hasBatchDeleter {
+		for start := 0; start < len(keys); start += DefaultObjectGCBatchDeleteLimit {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			end := start + DefaultObjectGCBatchDeleteLimit
+			if end > len(keys) {
+				end = len(keys)
+			}
+			chunk := keys[start:end]
+			if err := batchDeleter.DeleteBatch(ctx, chunk); err != nil && !isObjectDeleteNotFound(err) {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, k := range keys {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := objects.Delete(ctx, k); err != nil && !isObjectDeleteNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func streamGCPackedTreeCandidatePages(ctx context.Context, source PagedPackedTreeGCSource, pageSize int, fn func(page []PackedTreeGCCandidate) error) error {
+	if pageSize <= 0 {
+		pageSize = DefaultObjectGCCandidatePageSize
+	}
+	afterKey := ""
+	seenCursors := make(map[string]struct{})
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		page, err := source.ListGCPackedTreeCandidatesPage(ctx, afterKey, pageSize)
+		if err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			return nil
+		}
+		if err := fn(page); err != nil {
+			return err
+		}
+		lastKey := page[len(page)-1].ObjectKey
+		if lastKey == "" {
+			return fmt.Errorf("paged gc packed tree cursor returned empty object key")
+		}
+		if _, dup := seenCursors[lastKey]; dup || lastKey == afterKey {
+			return fmt.Errorf("paged gc packed tree cursor did not advance (%q)", lastKey)
+		}
+		seenCursors[lastKey] = struct{}{}
+		afterKey = lastKey
+	}
+}
+
+// collectLiveTreeNodeKeys walks every marked live tree object key (BFS over
+// both v1 JSON and v2 binary Prolly-tree nodes) to mark all referenced internal
+// chunk nodes and child directory trees live in mark.liveTreeKeys.
+//
+// Returns (true, nil) only when every live tree node (other than an absent
+// canonical empty root tree) was successfully read and decoded. If any live
+// tree node cannot be read or has an unrecognized/corrupt payload, returns
+// (false, nil) so the caller aborts all tree sweeping safely for this pass.
+// Context cancellation returns (false, err).
+func collectLiveTreeNodeKeys(ctx context.Context, objects objectstore.Store, fallback ObjectReader, mark *objectGCMarkState) (bool, error) {
+	emptyRootKey := treestore.Key(treestore.EmptyRootID())
+	queue := make([]string, 0, len(mark.liveTreeKeys))
+	enqueued := make(map[string]struct{}, len(mark.liveTreeKeys))
+	for key := range mark.liveTreeKeys {
+		if !isSafeSweepableTreeKey(key) {
+			continue
+		}
+		queue = append(queue, key)
+		enqueued[key] = struct{}{}
+	}
+	sort.Strings(queue)
+
+	for head := 0; head < len(queue); head++ {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		key := queue[head]
+		if objects == nil && fallback == nil {
+			if key == emptyRootKey {
+				continue
+			}
+			slog.Warn("aborting tree sweep: no object reader available to verify live tree node", "key", key)
+			return false, nil
+		}
+		var (
+			rc  io.ReadCloser
+			err error
+		)
+		if objects != nil {
+			rc, err = objects.Get(ctx, key, 0, 0)
+			if err != nil && isObjectDeleteNotFound(err) && fallback != nil {
+				rc, err = fallback.Get(ctx, key, 0, 0)
+			}
+		} else {
+			rc, err = fallback.Get(ctx, key, 0, 0)
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			if key == emptyRootKey && isObjectDeleteNotFound(err) {
+				continue
+			}
+			slog.Warn("aborting tree sweep: failed to read live tree node", "key", key, "error", err)
+			return false, nil
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(rc, maxTreeNodeBytes+1))
+		_ = rc.Close()
+		if readErr != nil || len(raw) > maxTreeNodeBytes {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			slog.Warn("aborting tree sweep: failed to load live tree node", "key", key, "error", readErr, "bytes", len(raw))
+			return false, nil
+		}
+		childTreeIDs, decErr := decodeTreeNodeChildIDs(raw)
+		if decErr != nil {
+			slog.Warn("aborting tree sweep: failed to decode live tree node", "key", key, "error", decErr)
+			return false, nil
+		}
+		for _, childID := range childTreeIDs {
+			mark.markTreeID(childID)
+			childKey := childID
+			if !strings.HasPrefix(childKey, "trees/") {
+				childKey = treestore.Key(childID)
+			}
+			if !isSafeSweepableTreeKey(childKey) {
+				continue
+			}
+			if _, seen := enqueued[childKey]; !seen {
+				enqueued[childKey] = struct{}{}
+				queue = append(queue, childKey)
+			}
+		}
+	}
+	return true, nil
+}
+
+// decodeTreeNodeChildIDs validates a raw treestore object payload (v1 JSON or
+// v2 binary leaf/internal Prolly-tree node) and returns all child tree IDs
+// referenced by it (v2 internal ChunkTreeIDs or leaf directory entry TreeIDs).
+func decodeTreeNodeChildIDs(data []byte) ([]string, error) {
+	if len(data) == 0 {
+		return nil, fmt.Errorf("empty tree node payload")
+	}
+	if len(data) >= len(treeV2Magic) && string(data[:len(treeV2Magic)]) == treeV2Magic {
+		return decodeTreeV2ChildIDs(data)
+	}
+	trimmed := data
+	for len(trimmed) > 0 && (trimmed[0] == ' ' || trimmed[0] == '\t' || trimmed[0] == '\r' || trimmed[0] == '\n') {
+		trimmed = trimmed[1:]
+	}
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, fmt.Errorf("unrecognized tree payload magic")
+	}
+	var node treestore.Node
+	if err := json.Unmarshal(data, &node); err != nil {
+		return nil, err
+	}
+	if node.Version != "" && node.Version != treeVersionV1 {
+		return nil, fmt.Errorf("unsupported json tree version %q", node.Version)
+	}
+	var children []string
+	for _, entry := range node.Entries {
+		if entry.Kind == "directory" {
+			if tid := strings.TrimSpace(entry.TreeID); tid != "" {
+				children = append(children, tid)
+			}
+		}
+	}
+	return children, nil
+}
+
+func decodeTreeV2ChildIDs(data []byte) ([]string, error) {
+	if len(data) < 5 {
+		return nil, fmt.Errorf("truncated tree v2 header")
+	}
+	kind := data[4]
+	rem := data[5:]
+	switch kind {
+	case treeV2NodeKindLeaf:
+		return decodeTreeV2LeafChildIDs(rem)
+	case treeV2NodeKindInt:
+		return decodeTreeV2InternalChildIDs(rem)
+	default:
+		return nil, fmt.Errorf("unsupported tree v2 node kind %d", kind)
+	}
+}
+
+func decodeTreeV2LeafChildIDs(rem []byte) ([]string, error) {
+	count, rem, err := gcReadUvarint(rem)
+	if err != nil {
+		return nil, fmt.Errorf("tree v2 leaf count: %w", err)
+	}
+	if count > uint64(len(rem))/5 {
+		return nil, fmt.Errorf("tree v2 leaf count %d exceeds payload length %d", count, len(rem))
+	}
+	var (
+		prevName string
+		children []string
+	)
+	for i := 0; i < int(count); i++ {
+		var name string
+		name, rem, err = gcReadLenString(rem)
+		if err != nil {
+			return nil, fmt.Errorf("tree v2 entry %d name: %w", i, err)
+		}
+		if i > 0 && name <= prevName {
+			return nil, fmt.Errorf("tree v2 leaf entries out of order or duplicate at %q", name)
+		}
+		prevName = name
+		if len(rem) < 1 {
+			return nil, fmt.Errorf("tree v2 entry %d truncated kind", i)
+		}
+		kindByte := rem[0]
+		rem = rem[1:]
+		var entryKind string
+		switch kindByte {
+		case treeV2EntryKindFile:
+			entryKind = "file"
+		case treeV2EntryKindDir:
+			entryKind = "directory"
+		case treeV2EntryKindOther:
+			entryKind, rem, err = gcReadLenString(rem)
+			if err != nil {
+				return nil, fmt.Errorf("tree v2 entry %d custom kind: %w", i, err)
+			}
+		default:
+			return nil, fmt.Errorf("tree v2 entry %d unknown kind byte %d", i, kindByte)
+		}
+		var mode uint64
+		mode, rem, err = gcReadUvarint(rem)
+		if err != nil {
+			return nil, fmt.Errorf("tree v2 entry %d mode: %w", i, err)
+		}
+		if mode > uint64(^uint32(0)) {
+			return nil, fmt.Errorf("tree v2 entry %d mode overflow", i)
+		}
+		_, rem, err = gcReadVarint(rem)
+		if err != nil {
+			return nil, fmt.Errorf("tree v2 entry %d size: %w", i, err)
+		}
+		if len(rem) < 1 {
+			return nil, fmt.Errorf("tree v2 entry %d truncated flags", i)
+		}
+		flags := rem[0]
+		rem = rem[1:]
+		if flags&^treeV2FlagKnownMask != 0 {
+			return nil, fmt.Errorf("tree v2 entry %d unknown flags 0x%02x", i, flags)
+		}
+		var treeID string
+		if flags&treeV2FlagHasTreeID != 0 {
+			treeID, rem, err = gcReadDigestOrString(rem, flags&treeV2FlagTreeIDRaw32 != 0)
+			if err != nil {
+				return nil, fmt.Errorf("tree v2 entry %d tree_id: %w", i, err)
+			}
+		}
+		if flags&treeV2FlagHasBlobID != 0 {
+			_, rem, err = gcReadDigestOrString(rem, flags&treeV2FlagBlobIDRaw32 != 0)
+			if err != nil {
+				return nil, fmt.Errorf("tree v2 entry %d blob_id: %w", i, err)
+			}
+		}
+		if flags&treeV2FlagHasContent != 0 {
+			if flags&treeV2FlagContentEqB != 0 {
+				if flags&treeV2FlagHasBlobID == 0 {
+					return nil, fmt.Errorf("tree v2 entry %d sets content_hash==blob_id without blob_id", i)
+				}
+			} else {
+				_, rem, err = gcReadDigestOrString(rem, flags&treeV2FlagContentRaw != 0)
+				if err != nil {
+					return nil, fmt.Errorf("tree v2 entry %d content_hash: %w", i, err)
+				}
+			}
+		}
+		if entryKind == "directory" {
+			if tid := strings.TrimSpace(treeID); tid != "" {
+				children = append(children, tid)
+			}
+		}
+	}
+	if len(rem) != 0 {
+		return nil, fmt.Errorf("tree v2 leaf has %d trailing bytes", len(rem))
+	}
+	return children, nil
+}
+
+func decodeTreeV2InternalChildIDs(rem []byte) ([]string, error) {
+	if len(rem) < 1 {
+		return nil, fmt.Errorf("tree v2 internal truncated height")
+	}
+	height := rem[0]
+	rem = rem[1:]
+	if height == 0 {
+		return nil, fmt.Errorf("tree v2 internal height must be >= 1")
+	}
+	totalEntries, rem, err := gcReadUvarint(rem)
+	if err != nil {
+		return nil, fmt.Errorf("tree v2 internal total entries: %w", err)
+	}
+	chunkCount, rem, err := gcReadUvarint(rem)
+	if err != nil {
+		return nil, fmt.Errorf("tree v2 internal chunk count: %w", err)
+	}
+	if chunkCount == 0 {
+		return nil, fmt.Errorf("tree v2 internal has 0 chunks")
+	}
+	if chunkCount > uint64(len(rem))/35 {
+		return nil, fmt.Errorf("tree v2 internal chunk count %d exceeds payload length %d", chunkCount, len(rem))
+	}
+	children := make([]string, 0, int(chunkCount))
+	var (
+		prevMaxName string
+		sumEntries  uint64
+	)
+	for i := 0; i < int(chunkCount); i++ {
+		var minName, maxName string
+		minName, rem, err = gcReadLenString(rem)
+		if err != nil {
+			return nil, fmt.Errorf("tree v2 chunk %d min_name: %w", i, err)
+		}
+		maxName, rem, err = gcReadLenString(rem)
+		if err != nil {
+			return nil, fmt.Errorf("tree v2 chunk %d max_name: %w", i, err)
+		}
+		if minName == "" || maxName == "" || minName > maxName {
+			return nil, fmt.Errorf("tree v2 chunk %d invalid range [%q, %q]", i, minName, maxName)
+		}
+		if i > 0 && minName <= prevMaxName {
+			return nil, fmt.Errorf("tree v2 chunk %d overlaps previous chunk (%q <= %q)", i, minName, prevMaxName)
+		}
+		prevMaxName = maxName
+		if len(rem) < sha256.Size {
+			return nil, fmt.Errorf("tree v2 chunk %d truncated hash", i)
+		}
+		chunkID := "sha256:" + hex.EncodeToString(rem[:sha256.Size])
+		rem = rem[sha256.Size:]
+		var entryCount uint64
+		entryCount, rem, err = gcReadUvarint(rem)
+		if err != nil {
+			return nil, fmt.Errorf("tree v2 chunk %d entry_count: %w", i, err)
+		}
+		if entryCount == 0 {
+			return nil, fmt.Errorf("tree v2 chunk %d has zero entry_count", i)
+		}
+		if sumEntries+entryCount < sumEntries {
+			return nil, fmt.Errorf("tree v2 internal entry_count overflow")
+		}
+		sumEntries += entryCount
+		children = append(children, chunkID)
+	}
+	if len(rem) != 0 {
+		return nil, fmt.Errorf("tree v2 internal has %d trailing bytes", len(rem))
+	}
+	if sumEntries != totalEntries {
+		return nil, fmt.Errorf("tree v2 internal entry count mismatch: header=%d sum=%d", totalEntries, sumEntries)
+	}
+	return children, nil
+}
+
+func gcReadUvarint(b []byte) (uint64, []byte, error) {
+	v, n := binary.Uvarint(b)
+	if n <= 0 {
+		return 0, nil, fmt.Errorf("invalid uvarint")
+	}
+	return v, b[n:], nil
+}
+
+func gcReadVarint(b []byte) (int64, []byte, error) {
+	v, n := binary.Varint(b)
+	if n <= 0 {
+		return 0, nil, fmt.Errorf("invalid varint")
+	}
+	return v, b[n:], nil
+}
+
+func gcReadLenString(b []byte) (string, []byte, error) {
+	n, rem, err := gcReadUvarint(b)
+	if err != nil {
+		return "", nil, err
+	}
+	if n > uint64(len(rem)) {
+		return "", nil, fmt.Errorf("string length %d exceeds remaining %d bytes", n, len(rem))
+	}
+	return string(rem[:int(n)]), rem[int(n):], nil
+}
+
+func gcReadDigestOrString(b []byte, raw32 bool) (string, []byte, error) {
+	if raw32 {
+		if len(b) < sha256.Size {
+			return "", nil, fmt.Errorf("truncated 32-byte digest")
+		}
+		return "sha256:" + hex.EncodeToString(b[:sha256.Size]), b[sha256.Size:], nil
+	}
+	return gcReadLenString(b)
 }
 
 func isObjectDeleteNotFound(err error) bool {

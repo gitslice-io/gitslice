@@ -4,9 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"gitslice.io/gitslice/core/objectstore/packed"
 	"gitslice.io/gitslice/server/internal/sqldb"
+	"gitslice.io/gitslice/server/storage"
+)
+
+var (
+	_ packed.Index        = (*PackedObjectStore)(nil)
+	_ packed.BatchIndex   = (*PackedObjectStore)(nil)
+	_ packed.CompactIndex = (*PackedObjectStore)(nil)
 )
 
 const (
@@ -138,4 +146,179 @@ func (s *PackedObjectStore) RecordPack(ctx context.Context, packKey string, entr
 func (s *PackedObjectStore) DeleteKey(ctx context.Context, objectKey string) error {
 	_, err := s.db.ExecContext(ctx, `delete from packed_objects where object_key = $1`, objectKey)
 	return err
+}
+
+// DeleteKeys deletes packed_objects index rows for objectKeys in bounded chunks.
+func (s *PackedObjectStore) DeleteKeys(ctx context.Context, objectKeys []string) error {
+	unique := uniqueSortedStrings(objectKeys)
+	if len(unique) == 0 {
+		return nil
+	}
+	return sqldb.ChunkSlice(unique, objectGCDeleteChunkSize, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		_, err := s.db.ExecContext(ctx, `
+			delete from packed_objects
+			where object_key in (`+inSQL+`)
+		`, args...)
+		return err
+	})
+}
+
+// ListTreeCandidatesPage enumerates packed_objects rows under "trees/" in
+// keyset-paginated ascending object_key order for online object GC.
+func (s *PackedObjectStore) ListTreeCandidatesPage(ctx context.Context, afterObjectKey string, limit int) ([]storage.PackedTreeGCCandidate, error) {
+	if limit <= 0 {
+		limit = storage.DefaultObjectGCCandidatePageSize
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		select object_key, pack_key, byte_length, raw_length, created_at
+		from packed_objects
+		where object_key like 'trees/%'
+		  and object_key > $1
+		order by object_key asc
+		limit $2
+	`, afterObjectKey, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]storage.PackedTreeGCCandidate, 0, min(limit, 1024))
+	for rows.Next() {
+		var c storage.PackedTreeGCCandidate
+		var byteLen, rawLen int64
+		if err := rows.Scan(&c.ObjectKey, &c.PackKey, &byteLen, &rawLen, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		if byteLen > 0 {
+			c.Size = byteLen
+		} else if rawLen > 0 {
+			c.Size = rawLen
+		}
+		c.CreatedAt = c.CreatedAt.UTC()
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// FilterUnreferencedPackKeys returns the subset of packKeys that currently have
+// zero referencing rows in packed_objects (checked against primary s.db).
+func (s *PackedObjectStore) FilterUnreferencedPackKeys(ctx context.Context, packKeys []string) ([]string, error) {
+	unique := uniqueSortedStrings(packKeys)
+	if len(unique) == 0 {
+		return nil, nil
+	}
+	referenced := make(map[string]struct{}, len(unique))
+	if err := sqldb.ChunkSlice(unique, packedObjectLookupChunkSize, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select distinct pack_key
+			from packed_objects
+			where pack_key in (`+inSQL+`)
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var pk string
+			if err := rows.Scan(&pk); err != nil {
+				return err
+			}
+			referenced[pk] = struct{}{}
+		}
+		return rows.Err()
+	}); err != nil {
+		return nil, err
+	}
+	var unreferenced []string
+	for _, pk := range unique {
+		if _, ok := referenced[pk]; !ok {
+			unreferenced = append(unreferenced, pk)
+		}
+	}
+	return unreferenced, nil
+}
+
+// ListPacks implements packed.CompactIndex, returning all distinct pack keys
+// currently referenced by packed_objects in ascending order.
+func (s *PackedObjectStore) ListPacks(ctx context.Context) ([]string, error) {
+	return querySlice(ctx, s.db, scanString, `
+		select distinct pack_key
+		from packed_objects
+		order by pack_key asc
+	`)
+}
+
+// ListPackEntries implements packed.CompactIndex, returning all indexed entries
+// currently pointing at packKey.
+func (s *PackedObjectStore) ListPackEntries(ctx context.Context, packKey string) ([]packed.IndexedEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		select object_key, byte_offset, byte_length, codec, raw_length
+		from packed_objects
+		where pack_key = $1
+		order by object_key asc
+	`, packKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []packed.IndexedEntry
+	for rows.Next() {
+		var e packed.IndexedEntry
+		if err := rows.Scan(&e.ObjectKey, &e.Offset, &e.Length, &e.Codec, &e.RawLength); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ReplacePack implements packed.CompactIndex, atomically updating surviving
+// entries to point at newPackKey (preserving their original created_at and
+// never resurrecting concurrently deleted keys) and deleting all remaining rows
+// still pointing at oldPackKey.
+func (s *PackedObjectStore) ReplacePack(ctx context.Context, oldPackKey, newPackKey string, entries []packed.IndexedEntry) error {
+	if len(entries) > 0 && newPackKey == "" {
+		return fmt.Errorf("new pack key is required when replacing pack %q with %d entries", oldPackKey, len(entries))
+	}
+	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		if len(entries) > 0 {
+			query := `
+				update packed_objects
+				set pack_key = $1, byte_offset = $2, byte_length = $3, codec = $4, raw_length = $5
+				where object_key = $6
+			`
+			if oldPackKey != "" {
+				query = `
+					update packed_objects
+					set pack_key = $1, byte_offset = $2, byte_length = $3, codec = $4, raw_length = $5
+					where object_key = $6 and pack_key = $7
+				`
+			}
+			stmt, err := tx.PrepareContext(ctx, query)
+			if err != nil {
+				return err
+			}
+			defer stmt.Close()
+			for _, entry := range entries {
+				var execErr error
+				if oldPackKey != "" {
+					_, execErr = stmt.ExecContext(ctx, newPackKey, entry.Offset, entry.Length, entry.Codec, entry.RawLength, entry.ObjectKey, oldPackKey)
+				} else {
+					_, execErr = stmt.ExecContext(ctx, newPackKey, entry.Offset, entry.Length, entry.Codec, entry.RawLength, entry.ObjectKey)
+				}
+				if execErr != nil {
+					return execErr
+				}
+			}
+		}
+		if oldPackKey != "" && oldPackKey != newPackKey {
+			if _, err := tx.ExecContext(ctx, `delete from packed_objects where pack_key = $1`, oldPackKey); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

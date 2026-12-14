@@ -15,9 +15,12 @@ import (
 )
 
 var (
-	_ storage.ObjectGCBackend     = (*DB)(nil)
-	_ storage.ObjectGCBackend     = (*backendAdapter)(nil)
-	_ storage.PagedObjectGCSource = (*postgresObjectGCSource)(nil)
+	_ storage.ObjectGCBackend         = (*DB)(nil)
+	_ storage.ObjectGCBackend         = (*backendAdapter)(nil)
+	_ storage.PagedObjectGCSource     = (*postgresObjectGCSource)(nil)
+	_ storage.PagedPackedTreeGCSource = (*postgresObjectGCSource)(nil)
+	_ storage.PackedPackGCSource      = (*postgresObjectGCSource)(nil)
+	_ storage.TreeObjectReaderSource  = (*postgresObjectGCSource)(nil)
 )
 
 const objectGCDeleteChunkSize = 500
@@ -441,4 +444,32 @@ func (p *postgresObjectGCSource) DeleteGCBlobs(ctx context.Context, blobIDs []st
 			return err
 		})
 	})
+}
+
+func (p *postgresObjectGCSource) ListGCPackedTreeCandidatesPage(ctx context.Context, afterObjectKey string, limit int) ([]storage.PackedTreeGCCandidate, error) {
+	if p.d == nil || p.d.packedObjects == nil {
+		return nil, nil
+	}
+	return p.d.packedObjects.ListTreeCandidatesPage(ctx, afterObjectKey, limit)
+}
+
+func (p *postgresObjectGCSource) DeleteGCPackedTreeKeys(ctx context.Context, objectKeys []string) error {
+	if p.d == nil || p.d.packedObjects == nil {
+		return nil
+	}
+	return p.d.packedObjects.DeleteKeys(ctx, objectKeys)
+}
+
+func (p *postgresObjectGCSource) FilterUnreferencedPackKeys(ctx context.Context, packKeys []string) ([]string, error) {
+	if p.d == nil || p.d.packedObjects == nil {
+		return nil, nil
+	}
+	return p.d.packedObjects.FilterUnreferencedPackKeys(ctx, packKeys)
+}
+
+func (p *postgresObjectGCSource) GCTreeObjectReader() storage.ObjectReader {
+	if p.d == nil || p.d.changesets == nil || p.d.changesets.trees == nil {
+		return nil
+	}
+	return p.d.changesets.trees.Objects()
 }
