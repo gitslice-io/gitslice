@@ -27,10 +27,6 @@ const (
 	automationCacheTTL      = 14 * 24 * time.Hour
 )
 
-func automationCacheObjectKey(account, sha256Hex string) string {
-	return "automation-caches/" + account + "/" + sha256Hex
-}
-
 // ResolvedBashCache is a concrete cache spec sent to gs-exec / self-hosted
 // runners after server-side ${{ hashFiles(...) }} evaluation.
 type ResolvedBashCache struct {
@@ -218,7 +214,7 @@ func (s *AutomationRunService) handleGetCache(w http.ResponseWriter, r *http.Req
 		writeArchiveError(w, grpcError(err))
 		return
 	}
-	rc, err := s.Tree.Objects.Get(r.Context(), automationCacheObjectKey(call.run.Account, meta.SHA256), 0, 0)
+	rc, err := s.Tree.Objects.Get(r.Context(), storage.AutomationCacheObjectKey(call.run.Account, meta.SHA256), 0, 0)
 	if err != nil {
 		writeArchiveError(w, grpcError(err))
 		return
@@ -253,7 +249,7 @@ func (s *AutomationRunService) handlePutCache(w http.ResponseWriter, r *http.Req
 	}
 	sum := sha256.Sum256(data)
 	sumHex := hex.EncodeToString(sum[:])
-	if err := s.Tree.Objects.Put(r.Context(), automationCacheObjectKey(call.run.Account, sumHex), bytes.NewReader(data)); err != nil {
+	if err := s.Tree.Objects.Put(r.Context(), storage.AutomationCacheObjectKey(call.run.Account, sumHex), bytes.NewReader(data)); err != nil {
 		http.Error(w, "store cache: "+err.Error(), http.StatusInternalServerError)
 		return
 	}

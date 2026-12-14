@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -696,8 +698,23 @@ func (s *AutomationStore) HasAutomationFiles(ctx context.Context) (bool, error) 
 	return exists, err
 }
 
+const automationPruneSQLInChunkSize = 500
+
+type expiredAutomationCacheCandidate struct {
+	accountID   string
+	accountSlug string
+	sha256      string
+}
+
 func (s *AutomationStore) PruneAutomationRuns(ctx context.Context, before time.Time) error {
-	var expiredObjectKeys []string
+	var keysToDelete []string
+	if s.objects != nil {
+		defer func() {
+			deleteAutomationObjectKeys(ctx, s.objects, keysToDelete)
+		}()
+	}
+
+	var runObjectKeys []string
 	if s.objects != nil {
 		rows, err := s.db.QueryContext(ctx, `
 			select log_object_key, data_object_key from automation_runs
@@ -705,20 +722,27 @@ func (s *AutomationStore) PruneAutomationRuns(ctx context.Context, before time.T
 			  and finished_at < $1
 			  and (log_object_key <> '' or data_object_key <> '')
 		`, before)
-		if err == nil {
-			for rows.Next() {
-				var logKey, dataKey string
-				if rows.Scan(&logKey, &dataKey) == nil {
-					if logKey != "" && logKey != storage.EmptyObjectKeySentinel {
-						expiredObjectKeys = append(expiredObjectKeys, logKey)
-					}
-					if dataKey != "" && dataKey != storage.EmptyObjectKeySentinel {
-						expiredObjectKeys = append(expiredObjectKeys, dataKey)
-					}
-				}
-			}
-			_ = rows.Close()
+		if err != nil {
+			return err
 		}
+		for rows.Next() {
+			var logKey, dataKey string
+			if err := rows.Scan(&logKey, &dataKey); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			if key := strings.TrimSpace(logKey); key != "" && key != storage.EmptyObjectKeySentinel {
+				runObjectKeys = append(runObjectKeys, key)
+			}
+			if key := strings.TrimSpace(dataKey); key != "" && key != storage.EmptyObjectKeySentinel {
+				runObjectKeys = append(runObjectKeys, key)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
 	}
 	if _, err := s.db.ExecContext(ctx, `
 		delete from automation_runs
@@ -726,12 +750,234 @@ func (s *AutomationStore) PruneAutomationRuns(ctx context.Context, before time.T
 	`, before); err != nil {
 		return err
 	}
-	for _, key := range expiredObjectKeys {
-		_ = s.objects.Delete(ctx, key)
-	}
-	if _, err := s.db.ExecContext(ctx, `delete from automation_artifacts where expires_at < now()`); err != nil {
+	keysToDelete = append(keysToDelete, runObjectKeys...)
+
+	now := time.Now().UTC()
+	artifactKeys, err := s.pruneExpiredAutomationArtifacts(ctx, now)
+	if err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `delete from automation_caches where expires_at < $1`, time.Now().UTC())
-	return err
+	keysToDelete = append(keysToDelete, artifactKeys...)
+
+	cacheKeys, err := s.pruneExpiredAutomationCaches(ctx, now)
+	if err != nil {
+		return err
+	}
+	keysToDelete = append(keysToDelete, cacheKeys...)
+	return nil
+}
+
+func (s *AutomationStore) pruneExpiredAutomationArtifacts(ctx context.Context, now time.Time) ([]string, error) {
+	var candidates []string
+	if s.objects != nil {
+		rows, err := querySlice(ctx, s.db, scanString, `
+			select distinct sha256
+			from automation_artifacts
+			where expires_at < $1 and sha256 <> ''
+		`, now)
+		if err != nil {
+			return nil, err
+		}
+		seen := make(map[string]struct{}, len(rows))
+		for _, sha := range rows {
+			if strings.TrimSpace(sha) == "" {
+				continue
+			}
+			if _, dup := seen[sha]; dup {
+				continue
+			}
+			seen[sha] = struct{}{}
+			candidates = append(candidates, sha)
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `delete from automation_artifacts where expires_at < $1`, now); err != nil {
+		return nil, err
+	}
+	if s.objects == nil || len(candidates) == 0 {
+		return nil, nil
+	}
+
+	stillReferenced := make(map[string]struct{}, len(candidates))
+	for start := 0; start < len(candidates); start += automationPruneSQLInChunkSize {
+		end := start + automationPruneSQLInChunkSize
+		if end > len(candidates) {
+			end = len(candidates)
+		}
+		inSQL, inArgs := inClauseStrings(1, candidates[start:end])
+		liveSHAs, err := querySlice(ctx, s.db, scanString,
+			`select distinct sha256 from automation_artifacts where sha256 in (`+inSQL+`)`,
+			inArgs...,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for _, sha := range liveSHAs {
+			stillReferenced[sha] = struct{}{}
+		}
+	}
+
+	keys := make([]string, 0, len(candidates))
+	for _, sha := range candidates {
+		if _, live := stillReferenced[sha]; live {
+			continue
+		}
+		keys = append(keys, storage.AutomationArtifactObjectKey(sha))
+	}
+	return keys, nil
+}
+
+func (s *AutomationStore) pruneExpiredAutomationCaches(ctx context.Context, now time.Time) ([]string, error) {
+	var candidates []expiredAutomationCacheCandidate
+	if s.objects != nil {
+		var err error
+		candidates, err = querySlice(ctx, s.db, func(rows *sql.Rows) (expiredAutomationCacheCandidate, error) {
+			var c expiredAutomationCacheCandidate
+			err := rows.Scan(&c.accountID, &c.accountSlug, &c.sha256)
+			return c, err
+		}, `
+			select distinct c.account_id, accounts.slug, c.sha256
+			from automation_caches c
+			join accounts on accounts.id = c.account_id
+			where c.expires_at < $1 and c.sha256 <> ''
+		`, now)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `delete from automation_caches where expires_at < $1`, now); err != nil {
+		return nil, err
+	}
+	if s.objects == nil || len(candidates) == 0 {
+		return nil, nil
+	}
+
+	type accountCacheGroup struct {
+		slug string
+		shas []string
+		seen map[string]struct{}
+	}
+	byAccount := make(map[string]*accountCacheGroup)
+	for _, c := range candidates {
+		if strings.TrimSpace(c.accountID) == "" || strings.TrimSpace(c.accountSlug) == "" || strings.TrimSpace(c.sha256) == "" {
+			continue
+		}
+		g, ok := byAccount[c.accountID]
+		if !ok {
+			g = &accountCacheGroup{
+				slug: c.accountSlug,
+				seen: make(map[string]struct{}),
+			}
+			byAccount[c.accountID] = g
+		}
+		if _, dup := g.seen[c.sha256]; dup {
+			continue
+		}
+		g.seen[c.sha256] = struct{}{}
+		g.shas = append(g.shas, c.sha256)
+	}
+
+	accountIDs := make([]string, 0, len(byAccount))
+	for accountID := range byAccount {
+		accountIDs = append(accountIDs, accountID)
+	}
+	sort.Strings(accountIDs)
+
+	var keys []string
+	for _, accountID := range accountIDs {
+		g := byAccount[accountID]
+		stillReferenced := make(map[string]struct{}, len(g.shas))
+		for start := 0; start < len(g.shas); start += automationPruneSQLInChunkSize {
+			end := start + automationPruneSQLInChunkSize
+			if end > len(g.shas) {
+				end = len(g.shas)
+			}
+			inSQL, inArgs := inClauseStrings(2, g.shas[start:end])
+			args := append([]any{accountID}, inArgs...)
+			liveSHAs, err := querySlice(ctx, s.db, scanString,
+				`select distinct sha256 from automation_caches where account_id = $1 and sha256 in (`+inSQL+`)`,
+				args...,
+			)
+			if err != nil {
+				return nil, err
+			}
+			for _, sha := range liveSHAs {
+				stillReferenced[sha] = struct{}{}
+			}
+		}
+		for _, sha := range g.shas {
+			if _, live := stillReferenced[sha]; live {
+				continue
+			}
+			keys = append(keys, storage.AutomationCacheObjectKey(g.slug, sha))
+		}
+	}
+	return keys, nil
+}
+
+func deleteAutomationObjectKeys(ctx context.Context, objects objectstore.Store, keys []string) {
+	if objects == nil || len(keys) == 0 {
+		return
+	}
+	uniqueKeys := make([]string, 0, len(keys))
+	seen := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		key = strings.TrimSpace(key)
+		if key == "" || key == storage.EmptyObjectKeySentinel {
+			continue
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		uniqueKeys = append(uniqueKeys, key)
+	}
+	if len(uniqueKeys) == 0 {
+		return
+	}
+
+	if batchDeleter, ok := objects.(storage.ObjectBatchDeleter); ok {
+		for start := 0; start < len(uniqueKeys); start += storage.DefaultObjectGCBatchDeleteLimit {
+			if ctx.Err() != nil {
+				return
+			}
+			end := start + storage.DefaultObjectGCBatchDeleteLimit
+			if end > len(uniqueKeys) {
+				end = len(uniqueKeys)
+			}
+			chunk := uniqueKeys[start:end]
+			if err := batchDeleter.DeleteBatch(ctx, chunk); err != nil {
+				slog.Warn("automation prune batch object delete failed; falling back to per-key delete",
+					"keys", len(chunk), "error", err)
+				for _, key := range chunk {
+					if ctx.Err() != nil {
+						return
+					}
+					if derr := objects.Delete(ctx, key); derr != nil && !isAutomationObjectNotFound(derr) {
+						slog.Warn("automation prune object delete failed", "key", key, "error", derr)
+					}
+				}
+			}
+		}
+		return
+	}
+
+	for _, key := range uniqueKeys {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := objects.Delete(ctx, key); err != nil && !isAutomationObjectNotFound(err) {
+			slog.Warn("automation prune object delete failed", "key", key, "error", err)
+		}
+	}
+}
+
+func isAutomationObjectNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, storage.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not found") || strings.Contains(msg, "nosuchkey")
 }

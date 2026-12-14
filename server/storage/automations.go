@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -146,6 +147,20 @@ type AutomationCache struct {
 	SizeBytes int64
 	UpdatedAt time.Time
 	ExpiresAt time.Time
+}
+
+// AutomationArtifactObjectKey returns the canonical content-addressed
+// object-store key for an automation artifact payload identified by its hex
+// SHA-256 digest.
+func AutomationArtifactObjectKey(sha256Hex string) string {
+	return "automation-artifacts/" + strings.TrimSpace(sha256Hex)
+}
+
+// AutomationCacheObjectKey returns the canonical account-scoped,
+// content-addressed object-store key for an automation build cache archive
+// identified by its account slug and hex SHA-256 digest.
+func AutomationCacheObjectKey(account, sha256Hex string) string {
+	return "automation-caches/" + strings.TrimSpace(account) + "/" + strings.TrimSpace(sha256Hex)
 }
 
 // AutomationSchedule persists the next scheduled fire time for a cron automation.

@@ -8,18 +8,28 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/server/storage"
 )
 
 // AutomationStore keeps trigger runs in memory (design/34_triggers.md).
 type AutomationStore struct {
 	mu        sync.Mutex
+	objects   objectstore.Store
 	runs      map[string]*storage.AutomationRun
 	logs      map[string][]storage.AutomationRunLog
 	artifacts map[string]storage.AutomationArtifact
 	caches    map[string]storage.AutomationCache
 	schedules map[string]storage.AutomationSchedule
 	webhooks  map[string]storage.InboundWebhook
+}
+
+// SetObjectStore configures object storage for cleaning up unreferenced
+// expired automation artifact and cache payloads during PruneAutomationRuns.
+func (s *AutomationStore) SetObjectStore(objects objectstore.Store) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.objects = objects
 }
 
 func NewAutomationStore() *AutomationStore {
@@ -384,8 +394,12 @@ func (s *AutomationStore) HasAutomationFiles(ctx context.Context) (bool, error) 
 }
 
 func (s *AutomationStore) PruneAutomationRuns(ctx context.Context, before time.Time) error {
+	type cacheCandidate struct {
+		account string
+		sha256  string
+	}
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := time.Now().UTC()
 	for id, run := range s.runs {
 		if storage.AutomationRunFinal(run.Status) && run.FinishedAt.Before(before) {
@@ -393,17 +407,105 @@ func (s *AutomationStore) PruneAutomationRuns(ctx context.Context, before time.T
 			delete(s.logs, id)
 		}
 	}
+
+	var expiredArtifactSHAs []string
+	seenArtifactSHAs := map[string]struct{}{}
 	for k, art := range s.artifacts {
 		if !art.ExpiresAt.IsZero() && art.ExpiresAt.Before(now) {
+			if sha := strings.TrimSpace(art.SHA256); sha != "" {
+				if _, dup := seenArtifactSHAs[sha]; !dup {
+					seenArtifactSHAs[sha] = struct{}{}
+					expiredArtifactSHAs = append(expiredArtifactSHAs, sha)
+				}
+			}
 			delete(s.artifacts, k)
 		}
 	}
+
+	var expiredCaches []cacheCandidate
+	seenCaches := map[cacheCandidate]struct{}{}
 	for k, c := range s.caches {
 		if !c.ExpiresAt.IsZero() && c.ExpiresAt.Before(now) {
+			acct := strings.TrimSpace(c.Account)
+			sha := strings.TrimSpace(c.SHA256)
+			if acct != "" && sha != "" {
+				cand := cacheCandidate{account: acct, sha256: sha}
+				if _, dup := seenCaches[cand]; !dup {
+					seenCaches[cand] = struct{}{}
+					expiredCaches = append(expiredCaches, cand)
+				}
+			}
 			delete(s.caches, k)
 		}
 	}
+
+	objects := s.objects
+	var keysToDelete []string
+	if objects != nil && (len(expiredArtifactSHAs) > 0 || len(expiredCaches) > 0) {
+		liveArtifactSHAs := make(map[string]struct{}, len(s.artifacts))
+		for _, art := range s.artifacts {
+			if sha := strings.TrimSpace(art.SHA256); sha != "" {
+				liveArtifactSHAs[sha] = struct{}{}
+			}
+		}
+		for _, sha := range expiredArtifactSHAs {
+			if _, live := liveArtifactSHAs[sha]; !live {
+				keysToDelete = append(keysToDelete, storage.AutomationArtifactObjectKey(sha))
+			}
+		}
+
+		liveCaches := make(map[cacheCandidate]struct{}, len(s.caches))
+		for _, c := range s.caches {
+			acct := strings.TrimSpace(c.Account)
+			sha := strings.TrimSpace(c.SHA256)
+			if acct != "" && sha != "" {
+				liveCaches[cacheCandidate{account: acct, sha256: sha}] = struct{}{}
+			}
+		}
+		for _, cand := range expiredCaches {
+			if _, live := liveCaches[cand]; !live {
+				keysToDelete = append(keysToDelete, storage.AutomationCacheObjectKey(cand.account, cand.sha256))
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	deleteMemoryAutomationObjectKeys(ctx, objects, keysToDelete)
 	return nil
+}
+
+func deleteMemoryAutomationObjectKeys(ctx context.Context, objects objectstore.Store, keys []string) {
+	if objects == nil || len(keys) == 0 {
+		return
+	}
+	sort.Strings(keys)
+	if batchDeleter, ok := objects.(storage.ObjectBatchDeleter); ok {
+		for start := 0; start < len(keys); start += storage.DefaultObjectGCBatchDeleteLimit {
+			if ctx.Err() != nil {
+				return
+			}
+			end := start + storage.DefaultObjectGCBatchDeleteLimit
+			if end > len(keys) {
+				end = len(keys)
+			}
+			chunk := keys[start:end]
+			if err := batchDeleter.DeleteBatch(ctx, chunk); err != nil {
+				for _, key := range chunk {
+					if ctx.Err() != nil {
+						return
+					}
+					_ = objects.Delete(ctx, key)
+				}
+			}
+		}
+		return
+	}
+	for _, key := range keys {
+		if ctx.Err() != nil {
+			return
+		}
+		_ = objects.Delete(ctx, key)
+	}
 }
 
 func (s *AutomationStore) PutAutomationArtifact(ctx context.Context, artifact storage.AutomationArtifact) (*storage.AutomationArtifact, error) {

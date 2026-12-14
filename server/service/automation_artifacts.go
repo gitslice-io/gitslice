@@ -29,7 +29,7 @@ const (
 var artifactNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
 func automationArtifactObjectKey(sha256Hex string) string {
-	return "automation-artifacts/" + sha256Hex
+	return storage.AutomationArtifactObjectKey(sha256Hex)
 }
 
 func rootRunIDFor(run *storage.AutomationRun) string {
@@ -182,7 +182,7 @@ func (s *AutomationRunService) handleUploadArtifact(w http.ResponseWriter, r *ht
 
 	sum := sha256.Sum256(data)
 	sumHex := hex.EncodeToString(sum[:])
-	if err := s.Tree.Objects.Put(r.Context(), automationArtifactObjectKey(sumHex), bytes.NewReader(data)); err != nil {
+	if err := s.Tree.Objects.Put(r.Context(), storage.AutomationArtifactObjectKey(sumHex), bytes.NewReader(data)); err != nil {
 		http.Error(w, "store artifact: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -234,7 +234,7 @@ func (s *AutomationRunService) handleDownloadArtifact(w http.ResponseWriter, r *
 		writeArchiveError(w, grpcError(err))
 		return
 	}
-	rc, err := s.Tree.Objects.Get(r.Context(), automationArtifactObjectKey(meta.SHA256), 0, 0)
+	rc, err := s.Tree.Objects.Get(r.Context(), storage.AutomationArtifactObjectKey(meta.SHA256), 0, 0)
 	if err != nil {
 		writeArchiveError(w, grpcError(err))
 		return
