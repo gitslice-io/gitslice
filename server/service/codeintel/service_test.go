@@ -2,9 +2,14 @@ package codeintel
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"testing"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
+	internalcodeintel "gitslice.io/gitslice/server/internal/codeintel"
+	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -49,4 +54,82 @@ func TestServiceValidationAndListEmpty(t *testing.T) {
 	if _, err := svc.IngestSCIPIndex(ctx, slice, "commit_1", "", "", "", nil, "user_alice", nil); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("IngestSCIPIndex empty data = %v, want InvalidArgument", err)
 	}
+}
+
+func TestDeleteCodeIntelIndexDeletesR2Objects(t *testing.T) {
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	mem := memory.New()
+	mem.AddAccount("user_alice", "acme")
+	slice := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "app"}, []string{"/acme/app"}, "public")
+
+	svc := &Service{
+		Auth:        mem.Auth,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Changesets:  mem.Changesets,
+		CodeIntel:   mem.CodeIntel,
+		ObjectStore: mem.Objects,
+	}
+
+	sym := "scip-go gomod example.com/app v0.1.0 pkg/Run()."
+	scipBytes := internalcodeintel.EncodeSCIPIndex(&internalcodeintel.SCIPIndex{
+		Metadata: internalcodeintel.SCIPMetadata{ToolName: "scip-go", ToolVersion: "0.1.0"},
+		Documents: []internalcodeintel.SCIPDocument{
+			{
+				RelativePath: "pkg/run.go",
+				Language:     "go",
+				Symbols: []internalcodeintel.SCIPSymbolInfo{
+					{Symbol: sym, Kind: 17, DisplayName: "Run"},
+				},
+				Occurrences: []internalcodeintel.SCIPOccurrence{
+					{StartLine: 3, StartCol: 6, EndLine: 3, EndCol: 9, Symbol: sym, SymbolRoles: internalcodeintel.RoleDefinition},
+				},
+			},
+		},
+	})
+
+	idx1, err := svc.IngestSCIPIndex(ctx, slice, "commit_1", "", "", "", scipBytes, "user_alice", nil)
+	if err != nil {
+		t.Fatalf("IngestSCIPIndex idx1: %v", err)
+	}
+	idx2, err := svc.IngestSCIPIndex(ctx, slice, "commit_2", "", "", "", scipBytes, "user_alice", nil)
+	if err != nil {
+		t.Fatalf("IngestSCIPIndex idx2: %v", err)
+	}
+
+	root1 := internalcodeintel.RootObjectKey(slice.GetId(), idx1.GetId())
+	root2 := internalcodeintel.RootObjectKey(slice.GetId(), idx2.GetId())
+
+	assertObjectExists := func(key string, wantExists bool) {
+		t.Helper()
+		rc, err := mem.Objects.Get(ctx, key, 0, 0)
+		if wantExists {
+			if err != nil {
+				t.Fatalf("expected object %s to exist, got err=%v", key, err)
+			}
+			_ = rc.Close()
+			return
+		}
+		if err == nil {
+			_ = rc.Close()
+			t.Fatalf("expected object %s to be deleted, but it still exists", key)
+		}
+		if !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("expected not-found for %s, got %v", key, err)
+		}
+	}
+
+	assertObjectExists(root1+"/index.pack", true)
+	assertObjectExists(root1+"/manifest.json.gz", true)
+	assertObjectExists(root2+"/index.pack", true)
+	assertObjectExists(root2+"/manifest.json.gz", true)
+
+	if _, err := svc.DeleteCodeIntelIndex(ctx, &corev1.DeleteCodeIntelIndexRequest{Id: idx1.GetId()}); err != nil {
+		t.Fatalf("DeleteCodeIntelIndex: %v", err)
+	}
+
+	assertObjectExists(root1+"/index.pack", false)
+	assertObjectExists(root1+"/manifest.json.gz", false)
+	assertObjectExists(root2+"/index.pack", true)
+	assertObjectExists(root2+"/manifest.json.gz", true)
 }

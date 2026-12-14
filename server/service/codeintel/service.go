@@ -237,6 +237,7 @@ func (s *Service) IngestSCIPIndex(
 		UploadedBySubjectID: uploadedBySubjectID,
 	})
 	if err != nil {
+		_ = s.shards().DeleteIndex(ctx, rootKey)
 		return nil, svckit.GRPCError(err)
 	}
 	s.invalidateSliceIndexesCache(slice.GetId())
@@ -294,6 +295,9 @@ func (s *Service) DeleteCodeIntelIndex(ctx context.Context, req *corev1.DeleteCo
 	}
 	if err := s.CodeIntel.DeleteCodeIntelIndex(ctx, rec.Index.GetId()); err != nil {
 		return nil, svckit.GRPCError(err)
+	}
+	if s.ObjectStore != nil && strings.TrimSpace(rec.RootObjectKey) != "" {
+		_ = s.shards().DeleteIndex(ctx, rec.RootObjectKey)
 	}
 	s.invalidateSliceIndexesCache(rec.SliceID)
 	return &corev1.Empty{}, nil

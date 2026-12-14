@@ -15,7 +15,6 @@ import (
 	"path"
 	"sort"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"gitslice.io/gitslice/core/objectstore"
@@ -36,21 +35,46 @@ const (
 	// MaxStoredDefsPerSymbol caps stored definitions/implementations per symbol.
 	MaxStoredDefsPerSymbol = 128
 
-	defaultManifestCacheBytes = 4 << 20  // 4 MiB
+	defaultManifestCacheBytes = 16 << 20 // 16 MiB
 	defaultFileCacheBytes     = 32 << 20 // 32 MiB
 	defaultBucketCacheBytes   = 32 << 20 // 32 MiB
+
+	packFileName = "index.pack"
 )
+
+// PackEntry records the byte range of a gzipped JSON shard inside index.pack.
+type PackEntry struct {
+	Offset int64 `json:"o"`
+	Length int64 `json:"l"`
+}
 
 // Manifest summarizes a compiled SCIP index stored under a root ObjectStore key.
 type Manifest struct {
-	Version         int    `json:"v"`
-	IndexerName     string `json:"indexer_name,omitempty"`
-	IndexerVersion  string `json:"indexer_version,omitempty"`
-	DocumentCount   int32  `json:"document_count"`
-	SymbolCount     int32  `json:"symbol_count"`
-	OccurrenceCount int32  `json:"occurrence_count"`
-	BucketCount     int    `json:"bucket_count"`
-	TotalBytes      int64  `json:"total_bytes"`
+	Version         int                  `json:"v"`
+	IndexerName     string               `json:"indexer_name,omitempty"`
+	IndexerVersion  string               `json:"indexer_version,omitempty"`
+	DocumentCount   int32                `json:"document_count"`
+	SymbolCount     int32                `json:"symbol_count"`
+	OccurrenceCount int32                `json:"occurrence_count"`
+	BucketCount     int                  `json:"bucket_count"`
+	TotalBytes      int64                `json:"total_bytes"`
+	PackFile        string               `json:"pack_file,omitempty"`
+	FileOffsets     map[string]PackEntry `json:"file_offsets,omitempty"`
+	BucketOffsets   map[int]PackEntry    `json:"bucket_offsets,omitempty"`
+}
+
+func (m *Manifest) isPacked() bool {
+	if m == nil {
+		return false
+	}
+	return m.Version >= 2 || m.PackFile != "" || len(m.FileOffsets) > 0 || len(m.BucketOffsets) > 0
+}
+
+func (m *Manifest) packKey(rootKey string) string {
+	if m != nil && m.PackFile != "" && !strings.Contains(m.PackFile, "/") && !strings.Contains(m.PackFile, "..") {
+		return rootKey + "/" + m.PackFile
+	}
+	return packObjectKey(rootKey)
 }
 
 // FileOccurrence is a single compact clickable symbol span inside a file shard.
@@ -136,6 +160,10 @@ func RootObjectKey(sliceID, indexID string) string {
 
 func manifestObjectKey(rootKey string) string {
 	return rootKey + "/manifest.json.gz"
+}
+
+func packObjectKey(rootKey string) string {
+	return rootKey + "/" + packFileName
 }
 
 func fileShardObjectKey(rootKey, canonicalPath string) string {
@@ -270,9 +298,7 @@ func NewShardStore(objects objectstore.Store) *ShardStore {
 	return &ShardStore{
 		objects: objects,
 		manifestCache: lru.New[string, *Manifest](256,
-			lru.WithMaxBytes(defaultManifestCacheBytes, func(m *Manifest) int64 {
-				return 512
-			}),
+			lru.WithMaxBytes(defaultManifestCacheBytes, estimateManifestBytes),
 		),
 		fileCache: lru.New[string, *FileShard](2048,
 			lru.WithMaxBytes(defaultFileCacheBytes, estimateFileShardBytes),
@@ -281,6 +307,18 @@ func NewShardStore(objects objectstore.Store) *ShardStore {
 			lru.WithMaxBytes(defaultBucketCacheBytes, estimateSymbolBucketBytes),
 		),
 	}
+}
+
+func estimateManifestBytes(m *Manifest) int64 {
+	if m == nil {
+		return 64
+	}
+	total := int64(256 + len(m.IndexerName) + len(m.IndexerVersion) + len(m.PackFile))
+	for p := range m.FileOffsets {
+		total += int64(len(p) + 48)
+	}
+	total += int64(len(m.BucketOffsets)) * 40
+	return total
 }
 
 func estimateFileShardBytes(s *FileShard) int64 {
@@ -479,30 +517,36 @@ func (s *ShardStore) CompileAndStore(ctx context.Context, rootKey string, idx *S
 		symbolCount++
 	}
 
-	var totalBytes atomic.Int64
-
-	// Write per-file occurrence shards (sorted for O(log N) lookup) and non-empty
-	// symbol buckets concurrently with bounded parallelism so large multi-module
-	// SCIP indexes ingest in a few seconds instead of tens of seconds.
+	// Encode per-file occurrence shards (sorted for O(log N) lookup) and non-empty
+	// symbol buckets concurrently, then pack them into a single indexed pack object
+	// (<rootKey>/index.pack) so an entire SCIP upload uses at most 2 Put calls
+	// (index.pack + manifest.json.gz) instead of O(files + buckets) Puts.
 	filePaths := make([]string, 0, len(fileShards))
 	for p := range fileShards {
 		filePaths = append(filePaths, p)
 	}
 	sort.Strings(filePaths)
 
+	encodedFiles := make([][]byte, len(filePaths))
+	encodedBuckets := make([][]byte, SymbolBucketCount)
+
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(16)
 
-	for _, p := range filePaths {
+	for idx, p := range filePaths {
+		idx := idx
 		p := p
 		fs := fileShards[p]
 		sortFileOccurrences(fs.Occurrences)
 		g.Go(func() error {
-			n, err := s.putGzipJSON(gctx, fileShardObjectKey(rootKey, p), fs)
-			if err != nil {
-				return fmt.Errorf("codeintel: store file shard %s: %w", p, err)
+			if err := gctx.Err(); err != nil {
+				return err
 			}
-			totalBytes.Add(n)
+			raw, err := encodeGzipJSON(fs)
+			if err != nil {
+				return fmt.Errorf("codeintel: encode file shard %s: %w", p, err)
+			}
+			encodedFiles[idx] = raw
 			return nil
 		})
 	}
@@ -514,11 +558,14 @@ func (s *ShardStore) CompileAndStore(ctx context.Context, rootKey string, idx *S
 		i := i
 		bkt := bkt
 		g.Go(func() error {
-			n, err := s.putGzipJSON(gctx, symbolBucketObjectKey(rootKey, i), bkt)
-			if err != nil {
-				return fmt.Errorf("codeintel: store symbol bucket %02d: %w", i, err)
+			if err := gctx.Err(); err != nil {
+				return err
 			}
-			totalBytes.Add(n)
+			raw, err := encodeGzipJSON(bkt)
+			if err != nil {
+				return fmt.Errorf("codeintel: encode symbol bucket %02d: %w", i, err)
+			}
+			encodedBuckets[i] = raw
 			return nil
 		})
 	}
@@ -527,21 +574,74 @@ func (s *ShardStore) CompileAndStore(ctx context.Context, rootKey string, idx *S
 		return nil, err
 	}
 
+	var packSize int
+	for _, b := range encodedFiles {
+		packSize += len(b)
+	}
+	for _, b := range encodedBuckets {
+		packSize += len(b)
+	}
+
+	var (
+		packBuf       bytes.Buffer
+		fileOffsets   map[string]PackEntry
+		bucketOffsets map[int]PackEntry
+		packFile      string
+	)
+	if packSize > 0 {
+		packBuf.Grow(packSize)
+		if len(filePaths) > 0 {
+			fileOffsets = make(map[string]PackEntry, len(filePaths))
+		}
+		for idx, p := range filePaths {
+			raw := encodedFiles[idx]
+			if len(raw) == 0 {
+				continue
+			}
+			off := int64(packBuf.Len())
+			_, _ = packBuf.Write(raw)
+			fileOffsets[p] = PackEntry{Offset: off, Length: int64(len(raw))}
+		}
+		for i, raw := range encodedBuckets {
+			if len(raw) == 0 {
+				continue
+			}
+			if bucketOffsets == nil {
+				bucketOffsets = make(map[int]PackEntry)
+			}
+			off := int64(packBuf.Len())
+			_, _ = packBuf.Write(raw)
+			bucketOffsets[i] = PackEntry{Offset: off, Length: int64(len(raw))}
+		}
+		packFile = packFileName
+		packKey := packObjectKey(rootKey)
+		if err := s.objects.Put(ctx, packKey, bytes.NewReader(packBuf.Bytes())); err != nil {
+			return nil, fmt.Errorf("codeintel: store pack %s: %w", packKey, err)
+		}
+	}
+
+	packBytes := int64(packBuf.Len())
 	manifest := &Manifest{
-		Version:         1,
+		Version:         2,
 		IndexerName:     indexerName,
 		IndexerVersion:  indexerVersion,
 		DocumentCount:   int32(len(fileShards)),
 		SymbolCount:     symbolCount,
 		OccurrenceCount: totalOccurrences,
 		BucketCount:     SymbolBucketCount,
-		TotalBytes:      totalBytes.Load(),
+		TotalBytes:      packBytes,
+		PackFile:        packFile,
+		FileOffsets:     fileOffsets,
+		BucketOffsets:   bucketOffsets,
 	}
 	mn, err := s.putGzipJSON(ctx, manifestObjectKey(rootKey), manifest)
 	if err != nil {
+		if packFile != "" {
+			_ = s.objects.Delete(ctx, packObjectKey(rootKey))
+		}
 		return nil, fmt.Errorf("codeintel: store manifest: %w", err)
 	}
-	finalBytes := totalBytes.Add(mn)
+	finalBytes := packBytes + mn
 
 	return &CompileResult{
 		IndexerName:     indexerName,
@@ -572,6 +672,29 @@ func (s *ShardStore) GetManifest(ctx context.Context, rootKey string) (*Manifest
 	})
 }
 
+// DeleteIndex removes the stored packed index and manifest objects for rootKey
+// from ObjectStore (ignoring not-found errors) and evicts the cached manifest.
+func (s *ShardStore) DeleteIndex(ctx context.Context, rootKey string) error {
+	if s == nil || s.objects == nil {
+		return nil
+	}
+	rootKey = strings.TrimRight(strings.TrimSpace(rootKey), "/")
+	if rootKey == "" {
+		return nil
+	}
+
+	manifestKey := manifestObjectKey(rootKey)
+	s.manifestCache.Delete(manifestKey)
+
+	var errs []error
+	for _, key := range []string{packObjectKey(rootKey), manifestKey} {
+		if err := s.objects.Delete(ctx, key); err != nil && !isObjectNotFound(err) {
+			errs = append(errs, fmt.Errorf("codeintel: delete %s: %w", key, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // GetFileShard reads and caches the occurrence shard for canonicalPath under
 // rootKey. Returns (nil, nil) if the file is not present in this index.
 func (s *ShardStore) GetFileShard(ctx context.Context, rootKey, canonicalPath string) (*FileShard, error) {
@@ -580,7 +703,27 @@ func (s *ShardStore) GetFileShard(ctx context.Context, rootKey, canonicalPath st
 	}
 	key := fileShardObjectKey(rootKey, canonicalPath)
 	shard, err := s.fileCache.GetOrLoad(ctx, key, key, func(loadCtx context.Context) (*FileShard, time.Time, bool, error) {
+		manifest, merr := s.GetManifest(loadCtx, rootKey)
+		if merr != nil && !isObjectNotFound(merr) {
+			return nil, time.Time{}, false, merr
+		}
+
 		var fsShard FileShard
+		if manifest != nil && manifest.isPacked() {
+			entry, ok := manifest.FileOffsets[canonicalPath]
+			if !ok || entry.Length <= 0 {
+				return &FileShard{Path: canonicalPath}, time.Time{}, true, nil
+			}
+			if err := s.getGzipJSONRange(loadCtx, manifest.packKey(rootKey), entry.Offset, entry.Length, &fsShard); err != nil {
+				if isObjectNotFound(err) {
+					return &FileShard{Path: canonicalPath}, time.Time{}, true, nil
+				}
+				return nil, time.Time{}, false, err
+			}
+			return &fsShard, time.Time{}, true, nil
+		}
+
+		// Legacy loose-shard fallback for pre-pack indexes.
 		if err := s.getGzipJSON(loadCtx, key, &fsShard); err != nil {
 			if isObjectNotFound(err) {
 				// Cache negative lookup as an empty shard pointer to avoid repeated misses.
@@ -599,16 +742,35 @@ func (s *ShardStore) GetFileShard(ctx context.Context, rootKey, canonicalPath st
 	return shard, nil
 }
 
-// GetSymbol reads and caches the symbol bucket for symbol under rootKey and
-// returns its SymbolRecord (or nil if absent).
-func (s *ShardStore) GetSymbol(ctx context.Context, rootKey, symbol string) (*SymbolRecord, error) {
-	if s == nil || s.objects == nil || strings.TrimSpace(symbol) == "" {
+// GetSymbolBucket reads and caches hash bucket [0, SymbolBucketCount) under
+// rootKey. Returns (nil, nil) if the bucket is absent or empty.
+func (s *ShardStore) GetSymbolBucket(ctx context.Context, rootKey string, bucket int) (*SymbolBucket, error) {
+	if s == nil || s.objects == nil || bucket < 0 || bucket >= SymbolBucketCount {
 		return nil, nil
 	}
-	bIdx := SymbolBucketIndex(symbol)
-	key := symbolBucketObjectKey(rootKey, bIdx)
+	key := symbolBucketObjectKey(rootKey, bucket)
 	bkt, err := s.bucketCache.GetOrLoad(ctx, key, key, func(loadCtx context.Context) (*SymbolBucket, time.Time, bool, error) {
+		manifest, merr := s.GetManifest(loadCtx, rootKey)
+		if merr != nil && !isObjectNotFound(merr) {
+			return nil, time.Time{}, false, merr
+		}
+
 		var sb SymbolBucket
+		if manifest != nil && manifest.isPacked() {
+			entry, ok := manifest.BucketOffsets[bucket]
+			if !ok || entry.Length <= 0 {
+				return &SymbolBucket{}, time.Time{}, true, nil
+			}
+			if err := s.getGzipJSONRange(loadCtx, manifest.packKey(rootKey), entry.Offset, entry.Length, &sb); err != nil {
+				if isObjectNotFound(err) {
+					return &SymbolBucket{}, time.Time{}, true, nil
+				}
+				return nil, time.Time{}, false, err
+			}
+			return &sb, time.Time{}, true, nil
+		}
+
+		// Legacy loose-bucket fallback for pre-pack indexes.
 		if err := s.getGzipJSON(loadCtx, key, &sb); err != nil {
 			if isObjectNotFound(err) {
 				return &SymbolBucket{}, time.Time{}, true, nil
@@ -620,8 +782,21 @@ func (s *ShardStore) GetSymbol(ctx context.Context, rootKey, symbol string) (*Sy
 	if err != nil {
 		return nil, err
 	}
-	if bkt == nil || bkt.Symbols == nil {
+	if bkt == nil || len(bkt.Symbols) == 0 {
 		return nil, nil
+	}
+	return bkt, nil
+}
+
+// GetSymbol reads and caches the symbol bucket for symbol under rootKey and
+// returns its SymbolRecord (or nil if absent).
+func (s *ShardStore) GetSymbol(ctx context.Context, rootKey, symbol string) (*SymbolRecord, error) {
+	if s == nil || s.objects == nil || strings.TrimSpace(symbol) == "" {
+		return nil, nil
+	}
+	bkt, err := s.GetSymbolBucket(ctx, rootKey, SymbolBucketIndex(symbol))
+	if err != nil || bkt == nil || bkt.Symbols == nil {
+		return nil, err
 	}
 	return bkt.Symbols[symbol], nil
 }
@@ -725,34 +900,53 @@ func sortSymbolLocations(locs []SymbolLocation) {
 	})
 }
 
-func (s *ShardStore) putGzipJSON(ctx context.Context, key string, v any) (int64, error) {
+func encodeGzipJSON(v any) ([]byte, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	var buf bytes.Buffer
 	gw := gzip.NewWriter(&buf)
 	if _, err := gw.Write(raw); err != nil {
 		_ = gw.Close()
-		return 0, err
+		return nil, err
 	}
 	if err := gw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func (s *ShardStore) putGzipJSON(ctx context.Context, key string, v any) (int64, error) {
+	encoded, err := encodeGzipJSON(v)
+	if err != nil {
 		return 0, err
 	}
-	if err := s.objects.Put(ctx, key, bytes.NewReader(buf.Bytes())); err != nil {
+	if err := s.objects.Put(ctx, key, bytes.NewReader(encoded)); err != nil {
 		return 0, err
 	}
-	return int64(buf.Len()), nil
+	return int64(len(encoded)), nil
 }
 
 func (s *ShardStore) getGzipJSON(ctx context.Context, key string, out any) error {
-	rc, err := s.objects.Get(ctx, key, 0, 0)
+	return s.getGzipJSONRange(ctx, key, 0, 0, out)
+}
+
+func (s *ShardStore) getGzipJSONRange(ctx context.Context, key string, offset, length int64, out any) error {
+	if offset < 0 || length < 0 {
+		return fmt.Errorf("codeintel: invalid byte range offset=%d length=%d", offset, length)
+	}
+	rc, err := s.objects.Get(ctx, key, offset, length)
 	if err != nil {
 		return err
 	}
 	defer rc.Close()
 
-	gr, err := gzip.NewReader(rc)
+	var reader io.Reader = rc
+	if length > 0 {
+		reader = io.LimitReader(rc, length)
+	}
+	gr, err := gzip.NewReader(reader)
 	if err != nil {
 		return err
 	}
