@@ -33,6 +33,24 @@ const (
 	// pending_publish rows are retained before background pruning deletes them.
 	DefaultFinishedPendingPublishRetention = 30 * 24 * time.Hour
 
+	// DefaultReadNotificationRetention is how long read notifications are
+	// retained before background pruning deletes them.
+	DefaultReadNotificationRetention = 30 * 24 * time.Hour
+
+	// DefaultUnreadNotificationRetention is how long unread notifications are
+	// retained before background pruning deletes them.
+	DefaultUnreadNotificationRetention = 90 * 24 * time.Hour
+
+	// DefaultCheckRunRetention is how long terminal check_runs and check_results
+	// for closed or orphaned changesets are retained before background pruning
+	// deletes them along with archived check log objects.
+	DefaultCheckRunRetention = 90 * 24 * time.Hour
+
+	// DefaultBlameSnapshotRetention is how long blame_snapshots rows and their
+	// offloaded object-store payloads are retained before background pruning
+	// deletes them (matching the 90d R2 lifecycle TTL on blame/v1/).
+	DefaultBlameSnapshotRetention = 90 * 24 * time.Hour
+
 	// MinOffloadPayloadBytes is the minimum uncompressed JSON payload size for
 	// offloading patchsets and automation-data to object storage. Smaller
 	// payloads stay inline in SQL to avoid Class A Put amplification and
@@ -51,6 +69,11 @@ type ConditionalPutter interface {
 type SQLCompactionStats struct {
 	OutboxRowsDeleted         int64 `json:"outbox_rows_deleted"`
 	PendingPublishRowsDeleted int64 `json:"pending_publish_rows_deleted"`
+	SessionsDeleted           int64 `json:"sessions_deleted"`
+	NotificationsDeleted      int64 `json:"notifications_deleted"`
+	CheckRunsDeleted          int64 `json:"check_runs_deleted"`
+	CheckResultsDeleted       int64 `json:"check_results_deleted"`
+	BlameSnapshotsDeleted     int64 `json:"blame_snapshots_deleted"`
 	BlameSnapshotsOffloaded   int   `json:"blame_snapshots_offloaded"`
 	PatchsetsOffloaded        int   `json:"patchsets_offloaded"`
 	AutomationSpecsOffloaded  int   `json:"automation_specs_offloaded"`
@@ -63,6 +86,11 @@ type SQLCompactionStats struct {
 func (s *SQLCompactionStats) Add(delta SQLCompactionStats) {
 	s.OutboxRowsDeleted += delta.OutboxRowsDeleted
 	s.PendingPublishRowsDeleted += delta.PendingPublishRowsDeleted
+	s.SessionsDeleted += delta.SessionsDeleted
+	s.NotificationsDeleted += delta.NotificationsDeleted
+	s.CheckRunsDeleted += delta.CheckRunsDeleted
+	s.CheckResultsDeleted += delta.CheckResultsDeleted
+	s.BlameSnapshotsDeleted += delta.BlameSnapshotsDeleted
 	s.BlameSnapshotsOffloaded += delta.BlameSnapshotsOffloaded
 	s.PatchsetsOffloaded += delta.PatchsetsOffloaded
 	s.AutomationSpecsOffloaded += delta.AutomationSpecsOffloaded
@@ -75,6 +103,11 @@ func (s *SQLCompactionStats) Add(delta SQLCompactionStats) {
 func (s SQLCompactionStats) TotalItemsProcessed() int64 {
 	return s.OutboxRowsDeleted +
 		s.PendingPublishRowsDeleted +
+		s.SessionsDeleted +
+		s.NotificationsDeleted +
+		s.CheckRunsDeleted +
+		s.CheckResultsDeleted +
+		s.BlameSnapshotsDeleted +
 		int64(s.BlameSnapshotsOffloaded) +
 		int64(s.PatchsetsOffloaded) +
 		int64(s.AutomationSpecsOffloaded) +
@@ -348,4 +381,65 @@ func ReadArchivedAutomationData(ctx context.Context, reader ObjectReader, key st
 		return nil, fmt.Errorf("unmarshal automation data %s: %w", key, err)
 	}
 	return &data, nil
+}
+
+func isArchivedObjectNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isLogObjectNotFound(err) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "notfound")
+}
+
+// DeleteArchivedObjects removes archived SQL offload/log object keys from store,
+// using ObjectBatchDeleter.DeleteBatch (chunked up to DefaultObjectGCBatchDeleteLimit
+// keys per call) when supported and falling back to per-key Delete otherwise.
+// Empty keys, EmptyObjectKeySentinel, and not-found errors are ignored so cleanup
+// stays idempotent even if bucket lifecycle rules already expired the objects.
+func DeleteArchivedObjects(ctx context.Context, store objectstore.Store, keys []string) error {
+	if store == nil || len(keys) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(keys))
+	cleaned := make([]string, 0, len(keys))
+	for _, raw := range keys {
+		key := strings.TrimSpace(raw)
+		if key == "" || key == EmptyObjectKeySentinel {
+			continue
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		cleaned = append(cleaned, key)
+	}
+	if len(cleaned) == 0 {
+		return nil
+	}
+	if bd, ok := store.(ObjectBatchDeleter); ok {
+		for start := 0; start < len(cleaned); start += DefaultObjectGCBatchDeleteLimit {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			end := start + DefaultObjectGCBatchDeleteLimit
+			if end > len(cleaned) {
+				end = len(cleaned)
+			}
+			if err := bd.DeleteBatch(ctx, cleaned[start:end]); err != nil && !isArchivedObjectNotFound(err) {
+				return fmt.Errorf("delete archived objects batch [%d:%d]: %w", start, end, err)
+			}
+		}
+		return nil
+	}
+	for _, key := range cleaned {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := store.Delete(ctx, key); err != nil && !isArchivedObjectNotFound(err) {
+			return fmt.Errorf("delete archived object %s: %w", key, err)
+		}
+	}
+	return nil
 }

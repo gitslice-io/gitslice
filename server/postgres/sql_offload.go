@@ -14,15 +14,23 @@ import (
 	"gitslice.io/gitslice/server/storage"
 )
 
-const defaultSQLCompactionBatchSize = 100
+const (
+	defaultSQLCompactionBatchSize = 100
+	sqlPruneSingleKeyChunkSize    = 500
+	sqlPruneCompositeKeyChunkSize = 200
+)
 
 // CompactSQLStorage runs one bounded maintenance pass across all SQL offload
 // and pruning targets:
 //  1. Prunes processed outbox rows older than outboxBefore.
 //  2. Prunes published/failed pending_publish rows older than pendingBefore.
-//  3. Offloads remaining blame_snapshots bytea blobs to object storage.
-//  4. Offloads remaining patchsets heavy JSONB columns to object storage.
-//  5. Deduplicates/offloads automation_runs.spec and completed
+//  3. Prunes expired sessions, old read/unread notifications, old terminal
+//     check_runs (and their archived log objects) + check_results for closed
+//     or orphaned changesets, and old blame_snapshots (and their offloaded
+//     objects).
+//  4. Offloads remaining blame_snapshots bytea blobs to object storage.
+//  5. Offloads remaining patchsets heavy JSONB columns to object storage.
+//  6. Deduplicates/offloads automation_runs.spec and completed
 //     automation_runs.{payload,state,outputs} to object storage.
 func (d *DB) CompactSQLStorage(ctx context.Context, batchSize int, outboxBefore, pendingBefore time.Time) (storage.SQLCompactionStats, error) {
 	var stats storage.SQLCompactionStats
@@ -36,6 +44,7 @@ func (d *DB) CompactSQLStorage(ctx context.Context, batchSize int, outboxBefore,
 	if pruneLimit > 2000 {
 		pruneLimit = 2000
 	}
+	now := time.Now().UTC()
 
 	if !outboxBefore.IsZero() {
 		deleted, err := d.pruneProcessedOutboxBatch(ctx, outboxBefore, pruneLimit)
@@ -50,6 +59,42 @@ func (d *DB) CompactSQLStorage(ctx context.Context, batchSize int, outboxBefore,
 		if err != nil {
 			return stats, err
 		}
+	}
+	if deleted, err := d.pruneExpiredSessionsBatch(ctx, now, pruneLimit); err != nil {
+		stats.SessionsDeleted += deleted
+		return stats, err
+	} else {
+		stats.SessionsDeleted += deleted
+	}
+	if deleted, err := d.pruneNotificationsBatch(
+		ctx,
+		now.Add(-storage.DefaultReadNotificationRetention),
+		now.Add(-storage.DefaultUnreadNotificationRetention),
+		pruneLimit,
+	); err != nil {
+		stats.NotificationsDeleted += deleted
+		return stats, err
+	} else {
+		stats.NotificationsDeleted += deleted
+	}
+	checkCutoff := now.Add(-storage.DefaultCheckRunRetention)
+	if deleted, err := d.pruneOldCheckRunsBatch(ctx, checkCutoff, batchSize); err != nil {
+		stats.CheckRunsDeleted += deleted
+		return stats, err
+	} else {
+		stats.CheckRunsDeleted += deleted
+	}
+	if deleted, err := d.pruneOldCheckResultsBatch(ctx, checkCutoff, pruneLimit); err != nil {
+		stats.CheckResultsDeleted += deleted
+		return stats, err
+	} else {
+		stats.CheckResultsDeleted += deleted
+	}
+	if deleted, err := d.pruneOldBlameSnapshotsBatch(ctx, now.Add(-storage.DefaultBlameSnapshotRetention), batchSize); err != nil {
+		stats.BlameSnapshotsDeleted += deleted
+		return stats, err
+	} else {
+		stats.BlameSnapshotsDeleted += deleted
 	}
 	if d.logObjects == nil {
 		return stats, nil
@@ -147,6 +192,339 @@ func (d *DB) pruneFinishedPendingPublishBatch(ctx context.Context, before time.T
 	}
 	n, _ := res.RowsAffected()
 	return n, nil
+}
+
+func (d *DB) pruneExpiredSessionsBatch(ctx context.Context, now time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	cutoff := now.UTC()
+	ids, err := querySlice(ctx, d.db, scanString, `
+		select id
+		from sessions
+		where expires_at < $1
+		order by expires_at asc
+		limit $2
+	`, cutoff, limit)
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	var deleted int64
+	err = sqldb.ChunkSlice(ids, sqlPruneSingleKeyChunkSize, func(chunk []string) error {
+		inSQL, inArgs := inClauseStrings(2, chunk)
+		args := make([]any, 0, 1+len(inArgs))
+		args = append(args, cutoff)
+		args = append(args, inArgs...)
+		res, err := d.db.ExecContext(ctx, `delete from sessions where expires_at < $1 and id in (`+inSQL+`)`, args...)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		deleted += n
+		return nil
+	})
+	return deleted, err
+}
+
+func (d *DB) pruneNotificationsBatch(ctx context.Context, readBefore, unreadBefore time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	var deleted int64
+	if !unreadBefore.IsZero() {
+		cutoff := unreadBefore.UTC()
+		ids, err := querySlice(ctx, d.db, scanString, `
+			select id
+			from notifications
+			where created_at < $1
+			order by created_at asc
+			limit $2
+		`, cutoff, limit)
+		if err != nil {
+			return deleted, err
+		}
+		if len(ids) > 0 {
+			if err := sqldb.ChunkSlice(ids, sqlPruneSingleKeyChunkSize, func(chunk []string) error {
+				inSQL, inArgs := inClauseStrings(2, chunk)
+				args := make([]any, 0, 1+len(inArgs))
+				args = append(args, cutoff)
+				args = append(args, inArgs...)
+				res, err := d.db.ExecContext(ctx, `delete from notifications where created_at < $1 and id in (`+inSQL+`)`, args...)
+				if err != nil {
+					return err
+				}
+				n, _ := res.RowsAffected()
+				deleted += n
+				return nil
+			}); err != nil {
+				return deleted, err
+			}
+		}
+	}
+	remaining := limit - int(deleted)
+	if remaining <= 0 || readBefore.IsZero() {
+		return deleted, nil
+	}
+	cutoff := readBefore.UTC()
+	ids, err := querySlice(ctx, d.db, scanString, `
+		select id
+		from notifications
+		where read_at is not null
+		  and created_at < $1
+		order by created_at asc
+		limit $2
+	`, cutoff, remaining)
+	if err != nil || len(ids) == 0 {
+		return deleted, err
+	}
+	err = sqldb.ChunkSlice(ids, sqlPruneSingleKeyChunkSize, func(chunk []string) error {
+		inSQL, inArgs := inClauseStrings(2, chunk)
+		args := make([]any, 0, 1+len(inArgs))
+		args = append(args, cutoff)
+		args = append(args, inArgs...)
+		res, err := d.db.ExecContext(ctx, `delete from notifications where read_at is not null and created_at < $1 and id in (`+inSQL+`)`, args...)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		deleted += n
+		return nil
+	})
+	return deleted, err
+}
+
+func (d *DB) pruneOldCheckRunsBatch(ctx context.Context, before time.Time, limit int) (int64, error) {
+	if limit <= 0 || before.IsZero() {
+		return 0, nil
+	}
+	cutoff := before.UTC()
+	type checkRunCandidate struct {
+		id           string
+		logObjectKey string
+	}
+	scanCandidate := func(rows *sql.Rows) (checkRunCandidate, error) {
+		var c checkRunCandidate
+		err := rows.Scan(&c.id, &c.logObjectKey)
+		return c, err
+	}
+	buildQuery := func(timeCond, orderCol string, batchLimit int) (string, []any) {
+		if d.logObjects == nil {
+			return `
+				select cr.id, cr.log_object_key
+				from check_runs cr
+				left join changesets c on c.id = cr.changeset_id
+				where ` + timeCond + `
+				  and cr.status in ('passed', 'failed', 'errored', 'skipped', 'canceled')
+				  and (c.id is null or lower(c.status) in ('submitted', 'abandoned', 'discarded', 'terminal_discarded', 'terminal-discarded'))
+				  and cr.log_object_key in ('', $2)
+				order by ` + orderCol + ` asc
+				limit $3
+			`, []any{cutoff, storage.EmptyObjectKeySentinel, batchLimit}
+		}
+		return `
+			select cr.id, cr.log_object_key
+			from check_runs cr
+			left join changesets c on c.id = cr.changeset_id
+			where ` + timeCond + `
+			  and cr.status in ('passed', 'failed', 'errored', 'skipped', 'canceled')
+			  and (c.id is null or lower(c.status) in ('submitted', 'abandoned', 'discarded', 'terminal_discarded', 'terminal-discarded'))
+			order by ` + orderCol + ` asc
+			limit $2
+		`, []any{cutoff, batchLimit}
+	}
+
+	q1, a1 := buildQuery(`cr.finished_at < $1`, `cr.finished_at`, limit)
+	candidates, err := querySlice(ctx, d.db, scanCandidate, q1, a1...)
+	if err != nil {
+		return 0, err
+	}
+	if remaining := limit - len(candidates); remaining > 0 {
+		q2, a2 := buildQuery(`cr.finished_at is null and cr.updated_at < $1`, `cr.updated_at`, remaining)
+		nullFinished, err := querySlice(ctx, d.db, scanCandidate, q2, a2...)
+		if err != nil {
+			return 0, err
+		}
+		candidates = append(candidates, nullFinished...)
+	}
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+
+	ids := make([]string, 0, len(candidates))
+	logKeys := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		ids = append(ids, c.id)
+		if c.logObjectKey != "" && c.logObjectKey != storage.EmptyObjectKeySentinel {
+			logKeys = append(logKeys, c.logObjectKey)
+		}
+	}
+	if err := storage.DeleteArchivedObjects(ctx, d.logObjects, logKeys); err != nil {
+		return 0, err
+	}
+
+	var deleted int64
+	if err := execInTx(ctx, d.db, func(tx *sql.Tx) error {
+		deleted = 0
+		if err := sqldb.ChunkSlice(ids, sqlPruneSingleKeyChunkSize, func(chunk []string) error {
+			inSQL, inArgs := inClauseStrings(1, chunk)
+			_, err := tx.ExecContext(ctx, `delete from check_run_logs where run_id in (`+inSQL+`)`, inArgs...)
+			return err
+		}); err != nil {
+			return err
+		}
+		// Detach any older superseded attempts pointing at runs being deleted
+		// so check_runs_superseded_by_run_id_fkey holds on Postgres and MySQL/TiDB.
+		// Set finished_at before status so MySQL's left-to-right SET evaluation
+		// sees the original status and never resurrects a superseded queued/running
+		// row as claimable work.
+		if err := sqldb.ChunkSlice(ids, sqlPruneSingleKeyChunkSize, func(chunk []string) error {
+			inSQL, inArgs := inClauseStrings(1, chunk)
+			_, err := tx.ExecContext(ctx, `
+				update check_runs
+				set superseded_by_run_id = null,
+				    finished_at = case when status in ('queued', 'running') then coalesce(finished_at, updated_at) else finished_at end,
+				    status = case when status in ('queued', 'running') then 'canceled' else status end
+				where superseded_by_run_id in (`+inSQL+`)
+			`, inArgs...)
+			return err
+		}); err != nil {
+			return err
+		}
+		return sqldb.ChunkSlice(ids, sqlPruneSingleKeyChunkSize, func(chunk []string) error {
+			inSQL, inArgs := inClauseStrings(1, chunk)
+			res, err := tx.ExecContext(ctx, `delete from check_runs where id in (`+inSQL+`)`, inArgs...)
+			if err != nil {
+				return err
+			}
+			n, _ := res.RowsAffected()
+			deleted += n
+			return nil
+		})
+	}); err != nil {
+		return 0, err
+	}
+	return deleted, nil
+}
+
+func (d *DB) pruneOldCheckResultsBatch(ctx context.Context, before time.Time, limit int) (int64, error) {
+	if limit <= 0 || before.IsZero() {
+		return 0, nil
+	}
+	cutoff := before.UTC()
+	type checkResultKey struct {
+		changesetID string
+		patchsetID  string
+		checkName   string
+	}
+	keys, err := querySlice(ctx, d.db, func(rows *sql.Rows) (checkResultKey, error) {
+		var k checkResultKey
+		err := rows.Scan(&k.changesetID, &k.patchsetID, &k.checkName)
+		return k, err
+	}, `
+		select cr.changeset_id, cr.patchset_id, cr.check_name
+		from check_results cr
+		left join changesets c on c.id = cr.changeset_id
+		where cr.updated_at < $1
+		  and (c.id is null or lower(c.status) in ('submitted', 'abandoned', 'discarded', 'terminal_discarded', 'terminal-discarded'))
+		order by cr.updated_at asc
+		limit $2
+	`, cutoff, limit)
+	if err != nil || len(keys) == 0 {
+		return 0, err
+	}
+	var deleted int64
+	err = sqldb.ChunkSlice(keys, sqlPruneCompositeKeyChunkSize, func(chunk []checkResultKey) error {
+		args := make([]any, 0, 1+len(chunk)*3)
+		args = append(args, cutoff)
+		for _, k := range chunk {
+			args = append(args, k.changesetID, k.patchsetID, k.checkName)
+		}
+		res, err := d.db.ExecContext(ctx, `
+			delete from check_results
+			where updated_at < $1
+			  and (changeset_id, patchset_id, check_name) in (`+sqldb.ValuesClause(2, len(chunk), 3)+`)
+		`, args...)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		deleted += n
+		return nil
+	})
+	return deleted, err
+}
+
+func (d *DB) pruneOldBlameSnapshotsBatch(ctx context.Context, before time.Time, limit int) (int64, error) {
+	if limit <= 0 || before.IsZero() {
+		return 0, nil
+	}
+	cutoff := before.UTC()
+	type blameCandidate struct {
+		commitID  string
+		path      string
+		objectKey string
+	}
+	var (
+		query string
+		args  []any
+	)
+	if d.logObjects == nil {
+		query = `
+			select commit_id, path, object_key
+			from blame_snapshots
+			where created_at < $1
+			  and object_key in ('', $2)
+			order by created_at asc
+			limit $3
+		`
+		args = []any{cutoff, storage.EmptyObjectKeySentinel, limit}
+	} else {
+		query = `
+			select commit_id, path, object_key
+			from blame_snapshots
+			where created_at < $1
+			order by created_at asc
+			limit $2
+		`
+		args = []any{cutoff, limit}
+	}
+	candidates, err := querySlice(ctx, d.db, func(rows *sql.Rows) (blameCandidate, error) {
+		var c blameCandidate
+		err := rows.Scan(&c.commitID, &c.path, &c.objectKey)
+		return c, err
+	}, query, args...)
+	if err != nil || len(candidates) == 0 {
+		return 0, err
+	}
+	objectKeys := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		if c.objectKey != "" && c.objectKey != storage.EmptyObjectKeySentinel {
+			objectKeys = append(objectKeys, c.objectKey)
+		}
+	}
+	if err := storage.DeleteArchivedObjects(ctx, d.logObjects, objectKeys); err != nil {
+		return 0, err
+	}
+	var deleted int64
+	err = sqldb.ChunkSlice(candidates, sqlPruneCompositeKeyChunkSize, func(chunk []blameCandidate) error {
+		delArgs := make([]any, 0, 1+len(chunk)*2)
+		delArgs = append(delArgs, cutoff)
+		for _, c := range chunk {
+			delArgs = append(delArgs, c.commitID, c.path)
+		}
+		res, err := d.db.ExecContext(ctx, `
+			delete from blame_snapshots
+			where created_at < $1
+			  and (commit_id, path) in (`+sqldb.ValuesClause(2, len(chunk), 2)+`)
+		`, delArgs...)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		deleted += n
+		return nil
+	})
+	return deleted, err
 }
 
 func (s *BlameStore) compactBlameSnapshotsBatch(ctx context.Context, batchSize int) (storage.SQLCompactionStats, error) {
