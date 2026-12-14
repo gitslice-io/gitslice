@@ -20,6 +20,7 @@ import (
 	"gitslice.io/gitslice/server/internal/objectstore/r2"
 	"gitslice.io/gitslice/server/internal/outbound"
 	"gitslice.io/gitslice/server/internal/qos"
+	"gitslice.io/gitslice/server/internal/searchshard"
 	"gitslice.io/gitslice/server/internal/secretbox"
 	"gitslice.io/gitslice/server/storage"
 )
@@ -210,6 +211,19 @@ type WorkersConfig struct {
 	// which a packfile is rewritten (GITSLICE_PACK_COMPACT_MIN_LIVE_RATIO;
 	// default 0.50).
 	PackCompactMinLiveRatio float64
+	// SearchGCEnabled turns on periodic lease-coordinated search shard garbage
+	// collection (GITSLICE_SEARCH_GC_ENABLED; default true, set =0 to disable).
+	SearchGCEnabled bool
+	// SearchGCDryRun computes search shard GC stats without deleting any
+	// objects (GITSLICE_SEARCH_GC_DRY_RUN=1; default false).
+	SearchGCDryRun bool
+	// SearchGCInterval controls how often search shard GC runs
+	// (GITSLICE_SEARCH_GC_INTERVAL; default 6h).
+	SearchGCInterval time.Duration
+	// SearchGCGracePeriod protects recently written search shards, manifests,
+	// and commit pointers from reclamation (GITSLICE_SEARCH_GC_GRACE_PERIOD;
+	// default 24h).
+	SearchGCGracePeriod time.Duration
 }
 
 // RateLimitConfig configures per-subject RPC and per-IP HTTP rate limiting.
@@ -325,6 +339,10 @@ func ConfigFromEnv() Config {
 			PackCompactDryRun:       envEnabled(os.Getenv("GITSLICE_PACK_COMPACT_DRY_RUN")),
 			PackCompactInterval:     durationOrDefault(os.Getenv("GITSLICE_PACK_COMPACT_INTERVAL"), defaultPackCompactInterval),
 			PackCompactMinLiveRatio: floatValueOrDefault(os.Getenv("GITSLICE_PACK_COMPACT_MIN_LIVE_RATIO"), packed.DefaultCompactMinLiveRatio),
+			SearchGCEnabled:         envBoolOrDefault(os.Getenv("GITSLICE_SEARCH_GC_ENABLED"), true),
+			SearchGCDryRun:          envBoolOrDefault(os.Getenv("GITSLICE_SEARCH_GC_DRY_RUN"), false),
+			SearchGCInterval:        positiveDurationOrDefault(os.Getenv("GITSLICE_SEARCH_GC_INTERVAL"), defaultSearchGCInterval),
+			SearchGCGracePeriod:     positiveDurationOrDefault(os.Getenv("GITSLICE_SEARCH_GC_GRACE_PERIOD"), searchshard.DefaultGCGracePeriod),
 		},
 		RateLimit: RateLimitConfig{
 			Disabled: os.Getenv("GITSLICE_RATELIMIT_DISABLED") == "1",
@@ -392,6 +410,12 @@ func (c *Config) ApplyDefaults() {
 		c.Workers.PackCompactMinLiveRatio = packed.DefaultCompactMinLiveRatio
 	} else if c.Workers.PackCompactMinLiveRatio > 1 {
 		c.Workers.PackCompactMinLiveRatio = 1
+	}
+	if c.Workers.SearchGCInterval <= 0 {
+		c.Workers.SearchGCInterval = defaultSearchGCInterval
+	}
+	if c.Workers.SearchGCGracePeriod <= 0 {
+		c.Workers.SearchGCGracePeriod = searchshard.DefaultGCGracePeriod
 	}
 }
 
@@ -766,6 +790,18 @@ func durationOrDefault(value string, fallback time.Duration) time.Duration {
 	}
 	d, err := time.ParseDuration(value)
 	if err != nil || d < 0 {
+		return fallback
+	}
+	return d
+}
+
+func positiveDurationOrDefault(value string, fallback time.Duration) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil || d <= 0 {
 		return fallback
 	}
 	return d

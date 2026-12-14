@@ -1,11 +1,22 @@
 package server
 
 import (
+	"bytes"
+	"context"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"gitslice.io/gitslice/core/objectstore/cache"
+	"gitslice.io/gitslice/core/objectstore/packed"
+	"gitslice.io/gitslice/server/internal/activity"
+	"gitslice.io/gitslice/server/internal/searchshard"
+	"gitslice.io/gitslice/server/storage"
+	"gitslice.io/gitslice/server/storage/memory"
 )
 
 // baseValidConfig returns a Config that passes Validate() so individual tests can
@@ -346,5 +357,311 @@ func TestTreeV2AndPackedLocCacheConfigFromEnvAndValidate(t *testing.T) {
 	negCache.Storage.PackedLocCacheSize = -1
 	if err := negCache.Validate(); err == nil || !strings.Contains(err.Error(), "GITSLICE_PACKED_LOC_CACHE_SIZE") {
 		t.Fatalf("Validate() negative PackedLocCacheSize = %v, want error", err)
+	}
+}
+
+func TestSearchShardGCConfigFromEnvAndDefaults(t *testing.T) {
+	// Default-on with 6h interval, 24h grace period, and dry_run=false.
+	t.Setenv("GITSLICE_SEARCH_GC_ENABLED", "")
+	t.Setenv("GITSLICE_SEARCH_GC_DRY_RUN", "")
+	t.Setenv("GITSLICE_SEARCH_GC_INTERVAL", "")
+	t.Setenv("GITSLICE_SEARCH_GC_GRACE_PERIOD", "")
+
+	defCfg := ConfigFromEnv()
+	if !defCfg.Workers.SearchGCEnabled {
+		t.Fatalf("default SearchGCEnabled = false, want true")
+	}
+	if defCfg.Workers.SearchGCDryRun {
+		t.Fatalf("default SearchGCDryRun = true, want false")
+	}
+	if defCfg.Workers.SearchGCInterval != 6*time.Hour {
+		t.Fatalf("default SearchGCInterval = %v, want 6h", defCfg.Workers.SearchGCInterval)
+	}
+	if defCfg.Workers.SearchGCGracePeriod != 24*time.Hour {
+		t.Fatalf("default SearchGCGracePeriod = %v, want 24h", defCfg.Workers.SearchGCGracePeriod)
+	}
+
+	// Opt-out via =0 and =false.
+	for _, offVal := range []string{"0", "false"} {
+		t.Setenv("GITSLICE_SEARCH_GC_ENABLED", offVal)
+		if cfg := ConfigFromEnv(); cfg.Workers.SearchGCEnabled {
+			t.Fatalf("SearchGCEnabled = true for GITSLICE_SEARCH_GC_ENABLED=%s, want false", offVal)
+		}
+	}
+
+	// Explicit overrides.
+	t.Setenv("GITSLICE_SEARCH_GC_ENABLED", "1")
+	t.Setenv("GITSLICE_SEARCH_GC_DRY_RUN", "1")
+	t.Setenv("GITSLICE_SEARCH_GC_INTERVAL", "30m")
+	t.Setenv("GITSLICE_SEARCH_GC_GRACE_PERIOD", "12h")
+	overCfg := ConfigFromEnv()
+	if !overCfg.Workers.SearchGCEnabled || !overCfg.Workers.SearchGCDryRun {
+		t.Fatalf("unexpected SearchGC booleans: %+v", overCfg.Workers)
+	}
+	if overCfg.Workers.SearchGCInterval != 30*time.Minute {
+		t.Fatalf("SearchGCInterval = %v, want 30m", overCfg.Workers.SearchGCInterval)
+	}
+	if overCfg.Workers.SearchGCGracePeriod != 12*time.Hour {
+		t.Fatalf("SearchGCGracePeriod = %v, want 12h", overCfg.Workers.SearchGCGracePeriod)
+	}
+
+	// Invalid / non-positive durations fall back to safe defaults.
+	t.Setenv("GITSLICE_SEARCH_GC_INTERVAL", "0")
+	t.Setenv("GITSLICE_SEARCH_GC_GRACE_PERIOD", "-5m")
+	fallbackCfg := ConfigFromEnv()
+	if fallbackCfg.Workers.SearchGCInterval != 6*time.Hour {
+		t.Fatalf("invalid SearchGCInterval = %v, want 6h fallback", fallbackCfg.Workers.SearchGCInterval)
+	}
+	if fallbackCfg.Workers.SearchGCGracePeriod != 24*time.Hour {
+		t.Fatalf("invalid SearchGCGracePeriod = %v, want 24h fallback", fallbackCfg.Workers.SearchGCGracePeriod)
+	}
+
+	// ApplyDefaults populates zero durations.
+	var zeroCfg Config
+	zeroCfg.ApplyDefaults()
+	if zeroCfg.Workers.SearchGCInterval != 6*time.Hour || zeroCfg.Workers.SearchGCGracePeriod != 24*time.Hour {
+		t.Fatalf("ApplyDefaults SearchGC durations = (%v, %v), want (6h, 24h)",
+			zeroCfg.Workers.SearchGCInterval, zeroCfg.Workers.SearchGCGracePeriod)
+	}
+}
+
+func TestRunSearchShardGCWorkerLeaseGateAndCacheBypass(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	uncached := packed.New(mem.Objects, &stubPackedIndex{})
+	cached := cache.New(uncached, 1<<20, 64<<10)
+
+	oldTime := time.Now().UTC().Add(-48 * time.Hour)
+	putJSON := func(key string, v any, modTime time.Time) {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("json.Marshal(%s): %v", key, err)
+		}
+		if err := mem.Objects.Put(ctx, key, bytes.NewReader(raw)); err != nil {
+			t.Fatalf("Put(%s): %v", key, err)
+		}
+		mem.SetObjectModTime(key, modTime)
+	}
+	putBytes := func(key string, data []byte, modTime time.Time) {
+		t.Helper()
+		if err := mem.Objects.Put(ctx, key, bytes.NewReader(data)); err != nil {
+			t.Fatalf("Put(%s): %v", key, err)
+		}
+		mem.SetObjectModTime(key, modTime)
+	}
+
+	liveShardID := "sha256:aaaa1111live"
+	staleShardID := "sha256:bbbb2222stale"
+	liveManifestID := "sha256:cccc3333live"
+	staleManifestID := "sha256:dddd4444stale"
+
+	putBytes(searchshard.ShardTOCKey(liveShardID), []byte("live-toc"), oldTime)
+	putBytes(searchshard.ShardDataKey(liveShardID), []byte("live-gidx"), oldTime)
+	putBytes(searchshard.ShardTOCKey(staleShardID), []byte("stale-toc"), oldTime)
+	putBytes(searchshard.ShardDataKey(staleShardID), []byte("stale-gidx"), oldTime)
+	putJSON(searchshard.ManifestKey(liveManifestID), searchshard.Manifest{
+		FormatVersion: searchshard.FormatVersion,
+		TotalFiles:    1,
+		Shards:        []searchshard.ShardMeta{{ShardID: liveShardID, DocCount: 1}},
+	}, oldTime)
+	putJSON(searchshard.ManifestKey(staleManifestID), searchshard.Manifest{
+		FormatVersion: searchshard.FormatVersion,
+		TotalFiles:    1,
+		Shards:        []searchshard.ShardMeta{{ShardID: staleShardID, DocCount: 1}},
+	}, oldTime)
+	putJSON(searchshard.LatestHeadKey, searchshard.CommitManifestPointer{
+		FormatVersion: searchshard.FormatVersion,
+		CommitID:      "sha256:eeee5555live",
+		ManifestID:    liveManifestID,
+		UpdatedAt:     oldTime,
+	}, oldTime)
+
+	// 1. Disabled worker exits immediately without deleting anything.
+	disabledApp := &App{
+		cfg:    Config{Workers: WorkersConfig{SearchGCEnabled: false, SearchGCInterval: 10 * time.Millisecond}},
+		nodeID: "node-disabled",
+		infra: &infra{
+			db:             stubGCBackend{coord: mem.Coordinator},
+			rawObjectStore: mem.Objects,
+			objectStore:    cached,
+		},
+	}
+	disabledDone := make(chan struct{})
+	go func() {
+		defer close(disabledDone)
+		disabledApp.runSearchShardGC(context.Background())
+	}()
+	select {
+	case <-disabledDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("disabled runSearchShardGC did not exit immediately")
+	}
+
+	// 2. Non-listing object store (no rawObjectStore) exits cleanly without hanging.
+	noListApp := &App{
+		cfg:    Config{Workers: WorkersConfig{SearchGCEnabled: true, SearchGCInterval: 10 * time.Millisecond}},
+		nodeID: "node-nolist",
+		infra: &infra{
+			db:          stubGCBackend{coord: mem.Coordinator},
+			objectStore: cached,
+		},
+	}
+	noListDone := make(chan struct{})
+	go func() {
+		defer close(noListDone)
+		noListApp.runSearchShardGC(context.Background())
+	}()
+	select {
+	case <-noListDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("runSearchShardGC on non-listing store did not exit immediately")
+	}
+
+	// 3. Enabled worker respects idle gate and lease "run_search_shard_gc", then sweeps once awake & lease free.
+	gate := activity.NewIdle(time.Hour)
+	held, err := mem.Coordinator.TryAcquireLease(ctx, searchshard.GCLeaseName, "other-replica", time.Minute)
+	if err != nil || !held {
+		t.Fatalf("TryAcquireLease(%s): held=%v err=%v", searchshard.GCLeaseName, held, err)
+	}
+
+	app := &App{
+		cfg: Config{Workers: WorkersConfig{
+			SearchGCEnabled:     true,
+			SearchGCDryRun:      false,
+			SearchGCInterval:    15 * time.Millisecond,
+			SearchGCGracePeriod: 24 * time.Hour,
+		}},
+		nodeID: "node-gc",
+		gate:   gate,
+		infra: &infra{
+			db:                  stubGCBackend{coord: mem.Coordinator},
+			rawObjectStore:      mem.Objects,
+			uncachedObjectStore: uncached,
+			objectStore:         cached,
+		},
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		app.runSearchShardGC(runCtx)
+	}()
+
+	// While idle (and lease held), stale objects must remain untouched.
+	time.Sleep(50 * time.Millisecond)
+	if _, err := mem.Objects.Get(ctx, searchshard.ShardTOCKey(staleShardID), 0, 0); err != nil {
+		cancel()
+		<-workerDone
+		t.Fatalf("expected stale shard preserved while gate idle & lease held, err=%v", err)
+	}
+
+	// Wake activity gate while lease is STILL held -> still must not sweep.
+	endReq := gate.Begin()
+	time.Sleep(50 * time.Millisecond)
+	if _, err := mem.Objects.Get(ctx, searchshard.ShardTOCKey(staleShardID), 0, 0); err != nil {
+		endReq()
+		cancel()
+		<-workerDone
+		t.Fatalf("expected stale shard preserved while lease held by other-replica, err=%v", err)
+	}
+
+	// Release lease -> worker acquires "run_search_shard_gc" and reclaims stale objects.
+	if err := mem.Coordinator.ReleaseLease(ctx, searchshard.GCLeaseName, "other-replica"); err != nil {
+		endReq()
+		cancel()
+		<-workerDone
+		t.Fatalf("ReleaseLease: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_, err1 := mem.Objects.Get(ctx, searchshard.ShardTOCKey(staleShardID), 0, 0)
+		_, err2 := mem.Objects.Get(ctx, searchshard.ManifestKey(staleManifestID), 0, 0)
+		if errors.Is(err1, storage.ErrNotFound) && errors.Is(err2, storage.ErrNotFound) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, err := mem.Objects.Get(ctx, searchshard.ShardTOCKey(staleShardID), 0, 0); !errors.Is(err, storage.ErrNotFound) {
+		endReq()
+		cancel()
+		<-workerDone
+		t.Fatalf("expected stale shard TOC reclaimed after lease release, err=%v", err)
+	}
+	if _, err := mem.Objects.Get(ctx, searchshard.ShardDataKey(staleShardID), 0, 0); !errors.Is(err, storage.ErrNotFound) {
+		endReq()
+		cancel()
+		<-workerDone
+		t.Fatalf("expected stale shard data reclaimed after lease release, err=%v", err)
+	}
+	if _, err := mem.Objects.Get(ctx, searchshard.ManifestKey(staleManifestID), 0, 0); !errors.Is(err, storage.ErrNotFound) {
+		endReq()
+		cancel()
+		<-workerDone
+		t.Fatalf("expected stale manifest reclaimed after lease release, err=%v", err)
+	}
+	for _, keep := range []string{
+		searchshard.LatestHeadKey,
+		searchshard.ManifestKey(liveManifestID),
+		searchshard.ShardTOCKey(liveShardID),
+		searchshard.ShardDataKey(liveShardID),
+	} {
+		if _, err := mem.Objects.Get(ctx, keep, 0, 0); err != nil {
+			endReq()
+			cancel()
+			<-workerDone
+			t.Fatalf("expected live key %s preserved, err=%v", keep, err)
+		}
+	}
+
+	// Update latest.json directly in rawObjectStore to a brand-new manifest (bypassing cache.Store);
+	// stage new shard/manifest with fresh timestamps first so concurrent GC ticks cannot sweep them
+	// before latest.json is updated, then backdate them past grace to verify reachability protection.
+	newShardID := "sha256:ffff6666next"
+	newManifestID := "sha256:77778888next"
+	nowTime := time.Now().UTC()
+	putBytes(searchshard.ShardTOCKey(newShardID), []byte("next-toc"), nowTime)
+	putBytes(searchshard.ShardDataKey(newShardID), []byte("next-gidx"), nowTime)
+	putJSON(searchshard.ManifestKey(newManifestID), searchshard.Manifest{
+		FormatVersion: searchshard.FormatVersion,
+		TotalFiles:    1,
+		Shards:        []searchshard.ShardMeta{{ShardID: newShardID, DocCount: 1}},
+	}, nowTime)
+	putJSON(searchshard.LatestHeadKey, searchshard.CommitManifestPointer{
+		FormatVersion: searchshard.FormatVersion,
+		CommitID:      "sha256:99990000next",
+		ManifestID:    newManifestID,
+		UpdatedAt:     oldTime,
+	}, oldTime)
+	mem.SetObjectModTime(searchshard.ShardTOCKey(newShardID), oldTime)
+	mem.SetObjectModTime(searchshard.ShardDataKey(newShardID), oldTime)
+	mem.SetObjectModTime(searchshard.ManifestKey(newManifestID), oldTime)
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_, err := mem.Objects.Get(ctx, searchshard.ManifestKey(liveManifestID), 0, 0)
+		if errors.Is(err, storage.ErrNotFound) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	endReq()
+	cancel()
+	<-workerDone
+
+	if _, err := mem.Objects.Get(ctx, searchshard.ManifestKey(liveManifestID), 0, 0); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("expected superseded manifest reclaimed on second pass, err=%v", err)
+	}
+	for _, keep := range []string{
+		searchshard.LatestHeadKey,
+		searchshard.ManifestKey(newManifestID),
+		searchshard.ShardTOCKey(newShardID),
+		searchshard.ShardDataKey(newShardID),
+	} {
+		if _, err := mem.Objects.Get(ctx, keep, 0, 0); err != nil {
+			t.Fatalf("expected new live key %s preserved on second pass, err=%v", keep, err)
+		}
 	}
 }

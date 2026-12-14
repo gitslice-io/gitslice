@@ -98,6 +98,7 @@ func (a *App) StartWorkers(ctx context.Context) {
 		a.workers.Go(func() { a.runLogCompaction(ctx) })
 		a.workers.Go(func() { a.runObjectGC(ctx) })
 		a.workers.Go(func() { a.runPackCompaction(ctx) })
+		a.workers.Go(func() { a.runSearchShardGC(ctx) })
 	}
 	if a.indexWorker != nil {
 		a.workers.Go(func() { a.indexWorker.Run(ctx) })
@@ -303,6 +304,9 @@ const (
 	defaultPackCompactInterval = 6 * time.Hour
 	packCompactLeaseDuration   = 10 * time.Minute
 	packCompactLeaseName       = "run_pack_compaction"
+	defaultSearchGCInterval    = 6 * time.Hour
+	searchGCLeaseDuration      = 10 * time.Minute
+	searchGCLeaseName          = searchshard.GCLeaseName
 )
 
 type gcListerStore struct {
@@ -613,6 +617,85 @@ func (a *App) runObjectGC(ctx context.Context) {
 	}
 
 	ticker := time.NewTicker(gcCfg.interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if a.gate != nil && a.gate.Wait(ctx) != nil {
+				return
+			}
+			sweep()
+		}
+	}
+}
+
+func (a *App) buildSearchShardGCOptions(nowFn func() time.Time) searchshard.GCOptions {
+	gracePeriod := a.cfg.Workers.SearchGCGracePeriod
+	if gracePeriod <= 0 {
+		gracePeriod = searchshard.DefaultGCGracePeriod
+	}
+	var ptrObjects objectstore.Store
+	if a != nil && a.infra != nil {
+		ptrObjects = a.infra.rawObjectStore
+	}
+	return searchshard.GCOptions{
+		PointerObjects: ptrObjects,
+		GracePeriod:    gracePeriod,
+		DryRun:         a.cfg.Workers.SearchGCDryRun,
+		Now:            nowFn,
+	}
+}
+
+// runSearchShardGC runs periodic lease-coordinated fail-closed mark-and-sweep
+// garbage collection over search/ shards, manifests, and stale commit pointers
+// (enabled by default; set GITSLICE_SEARCH_GC_ENABLED=0 to disable), waiting on
+// the server's activity gate so idle deployments stay scaled to zero.
+func (a *App) runSearchShardGC(ctx context.Context) {
+	if a == nil || a.infra == nil || a.infra.db == nil || !a.cfg.Workers.SearchGCEnabled {
+		return
+	}
+	store := a.gcObjectStore()
+	if store == nil {
+		return
+	}
+	if _, ok := store.(storage.ObjectLister); !ok {
+		return
+	}
+	interval := a.cfg.Workers.SearchGCInterval
+	if interval <= 0 {
+		interval = defaultSearchGCInterval
+	}
+	opts := a.buildSearchShardGCOptions(nil)
+
+	sweep := func() {
+		storage.WithLease(ctx, a.infra.db.Coordinator(), searchGCLeaseName, a.nodeID, searchGCLeaseDuration, func(leaseCtx context.Context) {
+			runCtx, cancel := context.WithTimeout(leaseCtx, searchGCLeaseDuration-15*time.Second)
+			defer cancel()
+			stats, err := searchshard.RunGC(runCtx, store, opts)
+			if err != nil {
+				if runCtx.Err() == nil {
+					slog.Warn("search shard gc pass failed", "dry_run", opts.DryRun, "error", err)
+				}
+				return
+			}
+			slog.Info("search shard gc pass completed",
+				"dry_run", stats.DryRun,
+				"heads_scanned", stats.HeadsScanned,
+				"recent_commits", stats.RecentCommits,
+				"live_manifests", stats.LiveManifests,
+				"live_shards", stats.LiveShards,
+				"candidates_scanned", stats.CandidatesScanned,
+				"reclaimed_objects", stats.ReclaimedObjects,
+				"reclaimed_bytes", stats.ReclaimedBytes,
+				"skipped_grace_window", stats.SkippedGraceWindow,
+				"duration_ms", stats.DurationMs,
+			)
+		})
+	}
+
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
