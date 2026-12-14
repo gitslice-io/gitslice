@@ -422,7 +422,7 @@ func (a *App) packCompactor() packCompactor {
 }
 
 // runPackCompaction runs periodic lease-coordinated packfile compaction when
-// GITSLICE_PACK_COMPACT_ENABLED=1. It compacts packs whose live-byte ratio
+// PackCompactEnabled is true (default true; disable with GITSLICE_PACK_COMPACT_ENABLED=0). It compacts packs whose live-byte ratio
 // falls below PackCompactMinLiveRatio (default 0.50) and deletes packs with
 // zero surviving indexed entries.
 func (a *App) runPackCompaction(ctx context.Context) {
@@ -509,8 +509,8 @@ type objectGCConfig struct {
 
 func loadObjectGCConfigFromEnv() objectGCConfig {
 	cfg := objectGCConfig{
-		enabled:     parseObjectGCBoolEnv("GITSLICE_OBJECT_GC_ENABLED"),
-		apply:       parseObjectGCBoolEnv("GITSLICE_OBJECT_GC_APPLY"),
+		enabled:     parseObjectGCBoolEnv("GITSLICE_OBJECT_GC_ENABLED", true),
+		apply:       parseObjectGCBoolEnv("GITSLICE_OBJECT_GC_APPLY", true),
 		interval:    defaultObjectGCInterval,
 		gracePeriod: storage.DefaultObjectGCGracePeriod,
 		batchSize:   storage.DefaultObjectGCBatchSize,
@@ -546,13 +546,16 @@ func loadObjectGCConfigFromEnv() objectGCConfig {
 	return cfg
 }
 
-func parseObjectGCBoolEnv(key string) bool {
+func parseObjectGCBoolEnv(key string, fallback bool) bool {
 	raw := strings.TrimSpace(os.Getenv(key))
 	if raw == "" {
-		return false
+		return fallback
 	}
 	v, err := strconv.ParseBool(raw)
-	return err == nil && v
+	if err != nil {
+		return fallback
+	}
+	return v
 }
 
 func (a *App) buildObjectGCOptions(gcCfg objectGCConfig, nowFn func() time.Time) storage.ObjectGCOptions {
@@ -571,9 +574,10 @@ func (a *App) buildObjectGCOptions(gcCfg objectGCConfig, nowFn func() time.Time)
 }
 
 // runObjectGC runs periodic lease-coordinated reachable-graph garbage
-// collection over the configured object store when GITSLICE_OBJECT_GC_ENABLED=1.
-// For safety, it runs in dry-run mode unless GITSLICE_OBJECT_GC_APPLY=1, and
-// waits on the server's activity gate so idle deployments stay scaled to zero.
+// collection over the configured object store (enabled and applying by default;
+// set GITSLICE_OBJECT_GC_ENABLED=0 to disable or GITSLICE_OBJECT_GC_APPLY=0 for
+// dry-run mode), and waits on the server's activity gate so idle deployments
+// stay scaled to zero.
 func (a *App) runObjectGC(ctx context.Context) {
 	gcCfg := loadObjectGCConfigFromEnv()
 	if !gcCfg.enabled {

@@ -118,7 +118,7 @@ Unreachable objects accumulate from expired build-cache snapshots, abandoned dra
    - Enumerates live roots across all refs, slice tags, slice releases, active/recent changesets, `pending_publish`, patchset trees/blobs/edits, and `LiveCacheExtraRootsFunc` (`CacheStore.ListLiveCacheRootTrees`), walking Merkle trees with visited-tree memoization and transitive `BlobID`/`ContentHash`/`StorageLocation`/FastCDC chunk closure.
    - Fails closed on any mark traversal error before sweeping.
 3. **Batched Sweep & Admin CLI (`cmd/gitslice-admin`):**
-   - Disabled unless `GITSLICE_OBJECT_GC_ENABLED=1`, and defaults to dry-run unless `GITSLICE_OBJECT_GC_APPLY=1` (tunable via `GITSLICE_OBJECT_GC_INTERVAL`, `GITSLICE_OBJECT_GC_GRACE_PERIOD`, `GITSLICE_OBJECT_GC_BATCH_SIZE`, `GITSLICE_OBJECT_GC_MAX_OBJECTS`).
+   - Enabled and applying by default (24h grace window, 6h interval); set `GITSLICE_OBJECT_GC_ENABLED=0` to disable or `GITSLICE_OBJECT_GC_APPLY=0` for dry-run mode (tunable via `GITSLICE_OBJECT_GC_INTERVAL`, `GITSLICE_OBJECT_GC_GRACE_PERIOD`, `GITSLICE_OBJECT_GC_BATCH_SIZE`, `GITSLICE_OBJECT_GC_MAX_OBJECTS`). Packfile compaction is also enabled by default (`GITSLICE_PACK_COMPACT_ENABLED=0` to disable).
    - Operators run on-demand sweeps via `gitslice-admin gc --dry-run | --apply [--grace 24h] [--batch-size 500] [--max-objects N] [--json]`.
 4. **Pack Compaction (`core/objectstore/packed.Compact`):** Rewrites sparse zstd packs when live-byte density drops below threshold, reclaiming dead space while keeping live packed reads intact.
 

@@ -198,7 +198,7 @@ type WorkersConfig struct {
 	// once, so it is off until asked for.
 	GitBlobBackfill bool
 	// PackCompactEnabled turns on periodic lease-coordinated packfile
-	// compaction (GITSLICE_PACK_COMPACT_ENABLED=1; default false).
+	// compaction (GITSLICE_PACK_COMPACT_ENABLED; default true, set =0 to disable).
 	PackCompactEnabled bool
 	// PackCompactDryRun computes packfile compaction stats without rewriting
 	// or deleting packs (GITSLICE_PACK_COMPACT_DRY_RUN=1; default false).
@@ -321,7 +321,7 @@ func ConfigFromEnv() Config {
 			SearchShardTargetBytes:  int64ValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_TARGET_BYTES"), 16<<20),
 			SearchShardMaxAutoFiles: intValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_MAX_AUTO_FILES"), 50000),
 			GitBlobBackfill:         os.Getenv("GITSLICE_GIT_BLOB_BACKFILL") == "1",
-			PackCompactEnabled:      envEnabled(os.Getenv("GITSLICE_PACK_COMPACT_ENABLED")),
+			PackCompactEnabled:      envBoolOrDefault(os.Getenv("GITSLICE_PACK_COMPACT_ENABLED"), true),
 			PackCompactDryRun:       envEnabled(os.Getenv("GITSLICE_PACK_COMPACT_DRY_RUN")),
 			PackCompactInterval:     durationOrDefault(os.Getenv("GITSLICE_PACK_COMPACT_INTERVAL"), defaultPackCompactInterval),
 			PackCompactMinLiveRatio: floatValueOrDefault(os.Getenv("GITSLICE_PACK_COMPACT_MIN_LIVE_RATIO"), packed.DefaultCompactMinLiveRatio),
@@ -607,6 +607,18 @@ func envEnabled(value string) bool {
 	default:
 		return false
 	}
+}
+
+func envBoolOrDefault(value string, fallback bool) bool {
+	raw := strings.TrimSpace(value)
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		return fallback
+	}
+	return parsed
 }
 
 func intValueOrDefault(value string, fallback int) int {

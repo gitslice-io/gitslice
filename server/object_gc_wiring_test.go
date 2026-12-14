@@ -276,6 +276,26 @@ func (f *fakePackCompactor) CompactWithOptions(_ context.Context, _ func(string)
 }
 
 func TestRunPackCompactionWiringAndConfig(t *testing.T) {
+	// Default-on with opt-out via =0.
+	t.Setenv("GITSLICE_PACK_COMPACT_ENABLED", "")
+	t.Setenv("GITSLICE_OBJECT_GC_ENABLED", "")
+	t.Setenv("GITSLICE_OBJECT_GC_APPLY", "")
+	if defCfg := ConfigFromEnv(); !defCfg.Workers.PackCompactEnabled || defCfg.Workers.PackCompactDryRun {
+		t.Fatalf("expected default PackCompactEnabled=true, PackCompactDryRun=false, got %+v", defCfg.Workers)
+	}
+	if defGC := loadObjectGCConfigFromEnv(); !defGC.enabled || !defGC.apply {
+		t.Fatalf("expected default object GC enabled=true, apply=true, got %+v", defGC)
+	}
+	t.Setenv("GITSLICE_PACK_COMPACT_ENABLED", "0")
+	t.Setenv("GITSLICE_OBJECT_GC_ENABLED", "0")
+	t.Setenv("GITSLICE_OBJECT_GC_APPLY", "0")
+	if offCfg := ConfigFromEnv(); offCfg.Workers.PackCompactEnabled {
+		t.Fatalf("expected PackCompactEnabled=false when set to 0")
+	}
+	if offGC := loadObjectGCConfigFromEnv(); offGC.enabled || offGC.apply {
+		t.Fatalf("expected object GC enabled=false, apply=false when set to 0, got %+v", offGC)
+	}
+
 	t.Setenv("GITSLICE_PACK_COMPACT_ENABLED", "1")
 	t.Setenv("GITSLICE_PACK_COMPACT_DRY_RUN", "1")
 	t.Setenv("GITSLICE_PACK_COMPACT_INTERVAL", "20ms")
