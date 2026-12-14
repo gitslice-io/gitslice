@@ -18,6 +18,36 @@ import (
 	"gitslice.io/gitslice/server/storage"
 )
 
+const (
+	// DefaultDaemonCheckTimeout is the fallback execution timeout for a
+	// daemon-backed container bash check when the automation omits timeout.
+	DefaultDaemonCheckTimeout = 20 * time.Minute
+	// DefaultDaemonCheckQueueTimeout bounds how long a daemon-backed check may
+	// wait in the CI runner queue before starting. Separating queue wait from
+	// execution timeout prevents bursts of queued checks from timing out before
+	// a runner slot becomes free.
+	DefaultDaemonCheckQueueTimeout = 2 * time.Hour
+	// DaemonCheckExecGrace gives the CI daemon a small cushion past
+	// spec.Automation.Timeout to emit its own timeout exit/logs before the
+	// server's expiry sweeper forcibly terminates the automation run.
+	DaemonCheckExecGrace = 2 * time.Minute
+)
+
+func daemonCheckTimeout(spec RunSpec) time.Duration {
+	if spec.Automation.Timeout > 0 {
+		return spec.Automation.Timeout
+	}
+	return DefaultDaemonCheckTimeout
+}
+
+func daemonCheckQueueDeadline(now time.Time, execTimeout time.Duration) time.Time {
+	wait := DefaultDaemonCheckQueueTimeout
+	if minExec := execTimeout + DaemonCheckExecGrace; minExec > wait {
+		wait = minExec
+	}
+	return now.Add(wait)
+}
+
 // OpenChecks lists a run's checks that are still queued or running.
 func (e *Engine) OpenChecks(ctx context.Context, run storage.AutomationRun) []*corev1.CheckRun {
 	if run.ChangesetID == "" || e.stores.Checks == nil {
@@ -250,11 +280,11 @@ func (e *Engine) launchDaemonBash(ctx context.Context, queued storage.Automation
 		}
 		return
 	}
-	timeout := spec.Automation.Timeout
-	if timeout <= 0 {
-		timeout = 20 * time.Minute
+	timeout := daemonCheckTimeout(spec)
+	update := storage.AutomationRunUpdate{
+		Status:   storage.AutomationRunWaiting,
+		Deadline: daemonCheckQueueDeadline(time.Now(), timeout),
 	}
-	update := storage.AutomationRunUpdate{Status: storage.AutomationRunWaiting, Deadline: time.Now().Add(timeout)}
 	if err != nil {
 		update.Error = err.Error()
 	}
@@ -291,10 +321,11 @@ func (e *Engine) ChecksOutcome(ctx context.Context, run storage.AutomationRun) s
 	return storage.AutomationRunSucceeded
 }
 
-// ReopenForCheckRerun moves a finished check-backed automation run back to
-// waiting when one of its checks is rerun (for example via gs auto rerun,
-// gs check rerun, or AllowPatchsetSecrets), extending its deadline so
-// FinishIfDone settles the updated outcome once the rerun completes.
+// ReopenForCheckRerun moves a finished (or waiting) check-backed automation run
+// back to waiting with a fresh queue-wait deadline when one of its checks is
+// rerun or retried (for example via gs auto rerun, gs check rerun,
+// AllowPatchsetSecrets, or lost-runner recovery), so FinishIfDone settles the
+// updated outcome once the rerun completes.
 func (e *Engine) ReopenForCheckRerun(ctx context.Context, runID string) {
 	if e == nil || e.stores.Automations == nil || strings.TrimSpace(runID) == "" {
 		return
@@ -303,15 +334,14 @@ func (e *Engine) ReopenForCheckRerun(ctx context.Context, runID string) {
 	if err != nil || run == nil || !e.isDaemonBackedRun(ctx, *run) {
 		return
 	}
-	if !storage.AutomationRunFinal(run.Status) {
+	if !storage.AutomationRunFinal(run.Status) && run.Status != storage.AutomationRunWaiting {
 		return
 	}
-	timeout := 30 * time.Minute
 	var spec RunSpec
-	if json.Unmarshal(run.Spec, &spec) == nil && spec.Automation.Timeout > 0 {
-		timeout = spec.Automation.Timeout
-	}
+	_ = json.Unmarshal(run.Spec, &spec)
+	timeout := daemonCheckTimeout(spec)
 	_, _ = e.stores.Automations.UpdateAutomationRun(ctx, run.ID, []string{
+		storage.AutomationRunWaiting,
 		storage.AutomationRunFailed,
 		storage.AutomationRunErrored,
 		storage.AutomationRunTimedOut,
@@ -320,7 +350,38 @@ func (e *Engine) ReopenForCheckRerun(ctx context.Context, runID string) {
 	}, storage.AutomationRunUpdate{
 		Status:   storage.AutomationRunWaiting,
 		Error:    "",
-		Deadline: time.Now().Add(timeout),
+		Deadline: daemonCheckQueueDeadline(time.Now(), timeout),
+	})
+}
+
+// StartCheckExecution switches a waiting daemon-backed automation run from its
+// queue-wait deadline to its execution deadline (spec.Automation.Timeout +
+// DaemonCheckExecGrace) once a CI daemon starts executing its check. When other
+// open checks owned by the same run are still queued, the deadline is never
+// shortened below the existing queue deadline.
+func (e *Engine) StartCheckExecution(ctx context.Context, runID string) {
+	if e == nil || e.stores.Automations == nil || strings.TrimSpace(runID) == "" {
+		return
+	}
+	run, err := e.stores.Automations.GetAutomationRun(ctx, runID)
+	if err != nil || run == nil || run.Status != storage.AutomationRunWaiting || !e.isDaemonBackedRun(ctx, *run) {
+		return
+	}
+	var spec RunSpec
+	_ = json.Unmarshal(run.Spec, &spec)
+	deadline := time.Now().Add(daemonCheckTimeout(spec) + DaemonCheckExecGrace)
+	for _, check := range e.OpenChecks(ctx, *run) {
+		if check.GetStatus() == "queued" {
+			if !run.Deadline.IsZero() && run.Deadline.After(deadline) {
+				deadline = run.Deadline
+			}
+			break
+		}
+	}
+	_, _ = e.stores.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunWaiting}, storage.AutomationRunUpdate{
+		Status:   storage.AutomationRunWaiting,
+		Error:    run.Error,
+		Deadline: deadline,
 	})
 }
 
@@ -344,6 +405,11 @@ func (e *Engine) FinishIfDone(ctx context.Context, runID string) {
 	}
 	outcome := e.ChecksOutcome(ctx, *run)
 	if !isOpen && outcome == run.Status {
+		return
+	}
+	// Preserve timed_out when settleExpired closes open checks as "errored";
+	// only re-settle a timed-out run if a subsequent check rerun passes.
+	if !isOpen && run.Status == storage.AutomationRunTimedOut && outcome != storage.AutomationRunSucceeded {
 		return
 	}
 	errMsg := run.Error
@@ -629,9 +695,13 @@ func (e *Engine) settleExpired(ctx context.Context) {
 				e.OnRunFinished(ctx, *updated)
 			}
 		case storage.AutomationRunWaiting:
-			reason := "timed out waiting for callbacks"
+			reason := e.waitingTimeoutReason(ctx, run)
+			checkSummary := "the trigger run " + reason
+			if e.isDaemonBackedRun(ctx, run) {
+				checkSummary = reason
+			}
 			if updated, err := e.stores.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunWaiting}, storage.AutomationRunUpdate{Status: storage.AutomationRunTimedOut, Error: reason}); err == nil {
-				e.CloseChecks(ctx, *updated, "errored", "the trigger run "+reason)
+				e.CloseChecks(ctx, *updated, "errored", checkSummary)
 				if updated.Action == ActionSteps {
 					e.cancelPipelineChildren(ctx, updated.ID, reason)
 				}
@@ -639,6 +709,21 @@ func (e *Engine) settleExpired(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func (e *Engine) waitingTimeoutReason(ctx context.Context, run storage.AutomationRun) string {
+	if e.isDaemonBackedRun(ctx, run) {
+		for _, check := range e.OpenChecks(ctx, run) {
+			if check.GetStatus() == "running" {
+				return "timed out waiting for CI check to finish"
+			}
+		}
+		return "timed out waiting in runner queue"
+	}
+	if run.Action == ActionSteps {
+		return "timed out waiting for pipeline steps to finish"
+	}
+	return "timed out waiting for callbacks"
 }
 
 // ResolveManual finds a manual-capable automation at the head of ref and

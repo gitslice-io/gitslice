@@ -201,6 +201,9 @@ func (d *checkDispatcher) retryLostRun(ctx context.Context, run *corev1.CheckRun
 		slog.Warn("failed to queue another attempt of a lost check run", "run_id", run.GetId(), "error", err)
 		return
 	}
+	if d.Engine != nil && run.GetAutomationRunId() != "" {
+		d.Engine.ReopenForCheckRerun(ctx, run.GetAutomationRunId())
+	}
 	cls := FlakeClassification{
 		IsTransient: true,
 		Category:    FlakeCategoryRunnerLost,
@@ -447,6 +450,8 @@ func (s *RunnerService) handleCheckRunUpdate(ctx context.Context, daemonID strin
 		}
 		if model.IsTerminalCheckRunStatus(updated.GetStatus()) {
 			terminalRun = updated
+		} else if run.Status == "queued" && updated.GetStatus() == "running" && run.GetAutomationRunId() != "" && s.dispatcher != nil && s.dispatcher.Engine != nil {
+			s.dispatcher.Engine.StartCheckExecution(ctx, run.GetAutomationRunId())
 		}
 		if s.checkLogs != nil {
 			s.checkLogs.Publish(update.RunId, nil)
