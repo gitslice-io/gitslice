@@ -17,6 +17,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
+	"gitslice.io/gitslice/core/objectstore/packed"
 	"gitslice.io/gitslice/core/treestore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/edgefetch"
@@ -846,5 +847,148 @@ func TestEdgeRead_PreservesCORSOriginInVaryHeader(t *testing.T) {
 	batchVary := strings.Join(recBatch.Header().Values("Vary"), ", ")
 	if !strings.Contains(batchVary, "Origin") || !strings.Contains(batchVary, "Accept-Encoding") {
 		t.Fatalf("POST blobs:batch Vary = %q, want both Origin and Accept-Encoding", batchVary)
+	}
+}
+
+type memPackIndex struct {
+	entries map[string]packed.Location
+}
+
+func (m *memPackIndex) Lookup(_ context.Context, key string) (packed.Location, bool, error) {
+	loc, ok := m.entries[key]
+	return loc, ok, nil
+}
+
+func (m *memPackIndex) RecordPack(_ context.Context, packKey string, entries []packed.IndexedEntry) error {
+	if m.entries == nil {
+		m.entries = make(map[string]packed.Location, len(entries))
+	}
+	for _, e := range entries {
+		m.entries[e.ObjectKey] = packed.Location{
+			PackKey:   packKey,
+			Offset:    e.Offset,
+			Length:    e.Length,
+			Codec:     e.Codec,
+			RawLength: e.RawLength,
+		}
+	}
+	return nil
+}
+
+func (m *memPackIndex) DeleteKey(_ context.Context, key string) error {
+	delete(m.entries, key)
+	return nil
+}
+
+func TestEdgeRead_PackedObjectsReturnImmutableCacheHeadersAndStrongETag(t *testing.T) {
+	ctx := context.Background()
+	packIdx := &memPackIndex{}
+	var packedStore *packed.Store
+
+	f := newEdgeTestFixture(t, func(base service.ObjectStore) service.ObjectStore {
+		ps := packed.New(base, packIdx).(*packed.Store)
+		packedStore = ps
+		return &presigningObjectStore{
+			ObjectStore: ps,
+			presignFn: func(ctx context.Context, key string, ttl time.Duration) (string, bool, error) {
+				// Packed objects cannot be presigned as loose R2 objects.
+				if _, ok := packIdx.entries[key]; ok {
+					return "", false, nil
+				}
+				return "https://r2.example.invalid/presigned/" + key, true, nil
+			},
+		}
+	})
+
+	// Move neoBlob and neoTree from loose storage into a packfile so they are
+	// served exclusively via packed.Store range-read unpacking.
+	blobKey := objectstore.BlobKey(f.neoBlobHash)
+	treeKey := treestore.Key(f.neoTreeID)
+	treeRC, err := f.mem.Objects.Get(ctx, treeKey, 0, 0)
+	if err != nil {
+		t.Fatalf("read loose tree: %v", err)
+	}
+	treeBytes, err := io.ReadAll(treeRC)
+	_ = treeRC.Close()
+	if err != nil {
+		t.Fatalf("readAll loose tree: %v", err)
+	}
+
+	if err := packedStore.PutPack(ctx, "packs/test-pack-001.gsp", map[string][]byte{
+		blobKey: f.neoBlobData,
+		treeKey: treeBytes,
+	}); err != nil {
+		t.Fatalf("PutPack: %v", err)
+	}
+	if err := f.mem.Objects.Delete(ctx, blobKey); err != nil {
+		t.Fatalf("delete loose blob: %v", err)
+	}
+	if err := f.mem.Objects.Delete(ctx, treeKey); err != nil {
+		t.Fatalf("delete loose tree: %v", err)
+	}
+
+	code, neoTok := f.mintToken(t, f.bobToken, service.EdgeTokenMintRequest{
+		Account:  "sunny",
+		Slice:    "neo",
+		CommitID: f.commitID,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("mint neo token = %d", code)
+	}
+
+	// Packed blob GET (identity encoding, as sent by Cloudflare edge-cache worker).
+	for _, target := range []string{
+		"/v1/objects/blobs/" + f.neoBlobHash,
+		"/v1/objects/blobs/" + f.neoBlobHash + "?redirect=1",
+	} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Header.Set("Authorization", "Bearer "+neoTok.Token)
+		req.Header.Set("Accept-Encoding", "identity")
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, body=%s", target, rec.Code, rec.Body.String())
+		}
+		if !bytes.Equal(rec.Body.Bytes(), f.neoBlobData) {
+			t.Fatalf("GET %s body mismatch", target)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+			t.Fatalf("GET %s Cache-Control = %q", target, got)
+		}
+		wantETag := `"` + f.neoBlobHash + `"`
+		if got := rec.Header().Get("ETag"); got != wantETag || strings.HasPrefix(got, "W/") {
+			t.Fatalf("GET %s ETag = %q, want strong %q", target, got, wantETag)
+		}
+		if got := rec.Header().Get("Content-Encoding"); got != "" {
+			t.Fatalf("GET %s Content-Encoding = %q, want empty", target, got)
+		}
+	}
+
+	// Packed tree GET (identity encoding, as sent by Cloudflare edge-cache worker).
+	for _, target := range []string{
+		"/v1/objects/trees/" + f.neoTreeID,
+		"/v1/objects/trees/" + f.neoTreeID + "?redirect=1",
+	} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Header.Set("Authorization", "Bearer "+neoTok.Token)
+		req.Header.Set("Accept-Encoding", "identity")
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, body=%s", target, rec.Code, rec.Body.String())
+		}
+		if !bytes.Equal(rec.Body.Bytes(), treeBytes) {
+			t.Fatalf("GET %s body mismatch", target)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+			t.Fatalf("GET %s Cache-Control = %q", target, got)
+		}
+		wantETag := `"` + f.neoTreeID + `"`
+		if got := rec.Header().Get("ETag"); got != wantETag || strings.HasPrefix(got, "W/") {
+			t.Fatalf("GET %s ETag = %q, want strong %q", target, got, wantETag)
+		}
+		if got := rec.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
+			t.Fatalf("GET %s Content-Type = %q", target, got)
+		}
 	}
 }
