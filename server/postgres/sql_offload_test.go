@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +49,8 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 		t.Fatalf("seed outbox: %v", err)
 	}
 
-	// 1b. Patchset + changeset seeded in SQL before object-store offload.
+	// 1b. Patchsets seeded in SQL before object-store offload: one >= 2 KiB
+	// (should offload) and one tiny < 2 KiB (should remain inline).
 	csLegacy, err := store.Changesets().Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
 		AuthoringSlice: &corev1.SliceRef{Account: "acme", Slice: "payment"},
 		TargetRef:      DefaultTargetRef,
@@ -58,16 +60,43 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create legacy changeset: %v", err)
 	}
+	largePaths := make([]string, 0, 32)
+	largeEdits := make([]*corev1.FileEdit, 0, 32)
+	for i := 0; i < 32; i++ {
+		p := fmt.Sprintf("/acme/payment/generated_module_%02d_%s.go", i, strings.Repeat("x", 32))
+		largePaths = append(largePaths, p)
+		largeEdits = append(largeEdits, &corev1.FileEdit{
+			Op: "upsert", Path: p, BlobId: "blob_offload_1", ContentHash: blobHash, Mode: 0o100644,
+		})
+	}
 	psLegacy, err := store.Changesets().AddPatchset(ctx, csLegacy.GetId(), "", &corev1.Patchset{
 		BaseCommitId: head.GetCommitId(),
 		Author:       "user_alice",
-		ChangedPaths: []string{"/acme/payment/version.go"},
-		FileEdits: []*corev1.FileEdit{
-			{Op: "upsert", Path: "/acme/payment/version.go", BlobId: "blob_offload_1", ContentHash: blobHash, Mode: 0o100644},
-		},
+		ChangedPaths: largePaths,
+		FileEdits:    largeEdits,
 	})
 	if err != nil {
 		t.Fatalf("AddPatchset legacy: %v", err)
+	}
+	csTiny, err := store.Changesets().Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
+		AuthoringSlice: &corev1.SliceRef{Account: "acme", Slice: "payment"},
+		TargetRef:      DefaultTargetRef,
+		BaseCommitId:   head.GetCommitId(),
+		Title:          "tiny patchset",
+	})
+	if err != nil {
+		t.Fatalf("Create tiny changeset: %v", err)
+	}
+	psTiny, err := store.Changesets().AddPatchset(ctx, csTiny.GetId(), "", &corev1.Patchset{
+		BaseCommitId: head.GetCommitId(),
+		Author:       "user_alice",
+		ChangedPaths: []string{"/acme/payment/tiny.go"},
+		FileEdits: []*corev1.FileEdit{
+			{Op: "upsert", Path: "/acme/payment/tiny.go", BlobId: "blob_offload_1", ContentHash: blobHash, Mode: 0o100644},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AddPatchset tiny: %v", err)
 	}
 
 	// 1c. pending_publish: old published (prune), recent published (keep), active pending (keep).
@@ -130,7 +159,8 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 
 	// 1e. Historical automation_runs rows sharing an identical spec.
 	sharedSpec := []byte(`{"id":"payment/test","action":{"bash":{"run":"go test ./..."}}}`)
-	runPayload := []byte(`{"event":"changeset.updated","paths":["/acme/payment/version.go"]}`)
+	runPayload := []byte(`{"event":"changeset.updated","paths":["/acme/payment/version.go"],"detail":"` + strings.Repeat("payload-chunk-", 200) + `"}`)
+	tinyRunPayload := []byte(`{"event":"changeset.updated","paths":["/acme/payment/tiny.go"]}`)
 	_, err = store.Automations().CreateAutomationRuns(ctx, []storage.AutomationRun{
 		{
 			ID:           "arun_offload_done_1",
@@ -158,6 +188,19 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 			Spec:         sharedSpec,
 			Payload:      runPayload,
 			Status:       storage.AutomationRunFailed,
+			MaxAttempts:  1,
+		},
+		{
+			ID:           "arun_offload_tiny",
+			Account:      "acme",
+			AutomationID: "payment/test",
+			Folder:       "/acme/payment",
+			Action:       "bash",
+			EventID:      "evt_offload_tiny",
+			EventKind:    "changeset.updated",
+			Spec:         sharedSpec,
+			Payload:      tinyRunPayload,
+			Status:       storage.AutomationRunSucceeded,
 			MaxAttempts:  1,
 		},
 		{
@@ -193,17 +236,17 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 	if stats.BlameSnapshotsOffloaded != 1 {
 		t.Fatalf("BlameSnapshotsOffloaded = %d, want 1", stats.BlameSnapshotsOffloaded)
 	}
-	if stats.PatchsetsOffloaded < 1 {
-		t.Fatalf("PatchsetsOffloaded = %d, want >= 1", stats.PatchsetsOffloaded)
+	if stats.PatchsetsOffloaded != 1 {
+		t.Fatalf("PatchsetsOffloaded = %d, want 1 (tiny patchset must stay inline)", stats.PatchsetsOffloaded)
 	}
-	if stats.AutomationSpecsOffloaded != 3 {
-		t.Fatalf("AutomationSpecsOffloaded = %d, want 3", stats.AutomationSpecsOffloaded)
+	if stats.AutomationSpecsOffloaded != 4 {
+		t.Fatalf("AutomationSpecsOffloaded = %d, want 4", stats.AutomationSpecsOffloaded)
 	}
 	if stats.AutomationDataOffloaded != 2 {
-		t.Fatalf("AutomationDataOffloaded = %d, want 2 (active queued run must stay inline)", stats.AutomationDataOffloaded)
+		t.Fatalf("AutomationDataOffloaded = %d, want 2 (active queued and tiny runs must stay inline)", stats.AutomationDataOffloaded)
 	}
 
-	// Verify SQL columns were actually cleared/pruned.
+	// Verify SQL columns were actually cleared/pruned for large payloads and kept inline for tiny ones.
 	var blameDataLen int
 	if err := store.db.QueryRowContext(ctx, `select octet_length(data) from blame_snapshots where commit_id = $1 and path = $2`,
 		legacyBlame.CommitID, legacyBlame.Path).Scan(&blameDataLen); err != nil || blameDataLen != 0 {
@@ -214,11 +257,17 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 		psLegacy.GetId()).Scan(&psEditsJSON, &psPayloadKey); err != nil || strings.TrimSpace(psEditsJSON) != "[]" || !strings.HasPrefix(psPayloadKey, "patchsets/v1/") {
 		t.Fatalf("expected patchset JSONB cleared & offloaded, got edits=%q key=%q err=%v", psEditsJSON, psPayloadKey, err)
 	}
-	var doneSpecKey, doneDataKey, activeDataKey string
+	var tinyEditsJSON, tinyPayloadKey string
+	if err := store.db.QueryRowContext(ctx, `select file_edits::text, payload_object_key from patchsets where id = $1`,
+		psTiny.GetId()).Scan(&tinyEditsJSON, &tinyPayloadKey); err != nil || strings.TrimSpace(tinyEditsJSON) == "[]" || tinyPayloadKey != "" {
+		t.Fatalf("expected tiny patchset to stay inline in SQL, got edits=%q key=%q err=%v", tinyEditsJSON, tinyPayloadKey, err)
+	}
+	var doneSpecKey, doneDataKey, tinyDataKey, activeDataKey string
 	_ = store.db.QueryRowContext(ctx, `select spec_object_key, data_object_key from automation_runs where id = 'arun_offload_done_1'`).Scan(&doneSpecKey, &doneDataKey)
+	_ = store.db.QueryRowContext(ctx, `select data_object_key from automation_runs where id = 'arun_offload_tiny'`).Scan(&tinyDataKey)
 	_ = store.db.QueryRowContext(ctx, `select data_object_key from automation_runs where id = 'arun_offload_active'`).Scan(&activeDataKey)
-	if !strings.HasPrefix(doneSpecKey, "automation-specs/v1/") || !strings.HasPrefix(doneDataKey, "automation-data/v1/") || activeDataKey != "" {
-		t.Fatalf("unexpected automation keys: doneSpec=%q doneData=%q activeData=%q", doneSpecKey, doneDataKey, activeDataKey)
+	if !strings.HasPrefix(doneSpecKey, "automation-specs/v1/") || !strings.HasPrefix(doneDataKey, "automation-data/v1/") || tinyDataKey != "" || activeDataKey != "" {
+		t.Fatalf("unexpected automation keys: doneSpec=%q doneData=%q tinyData=%q activeData=%q", doneSpecKey, doneDataKey, tinyDataKey, activeDataKey)
 	}
 
 	// Verify transparent reads return identical data.
@@ -227,8 +276,12 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 		t.Fatalf("BlameSnapshots after offload = %+v, err=%v", blames, err)
 	}
 	gotCS, err := store.Changesets().Get(ctx, csLegacy.GetId())
-	if err != nil || len(gotCS.GetPatchsets()) != 1 || len(gotCS.GetPatchsets()[0].GetFileEdits()) != 1 || gotCS.GetPatchsets()[0].GetFileEdits()[0].GetBlobId() != "blob_offload_1" {
+	if err != nil || len(gotCS.GetPatchsets()) != 1 || len(gotCS.GetPatchsets()[0].GetFileEdits()) != len(largeEdits) || gotCS.GetPatchsets()[0].GetFileEdits()[0].GetBlobId() != "blob_offload_1" {
 		t.Fatalf("Changesets().Get after offload = %+v, err=%v", gotCS, err)
+	}
+	gotTinyCS, err := store.Changesets().Get(ctx, csTiny.GetId())
+	if err != nil || len(gotTinyCS.GetPatchsets()) != 1 || len(gotTinyCS.GetPatchsets()[0].GetFileEdits()) != 1 {
+		t.Fatalf("Changesets().Get(tiny) = %+v, err=%v", gotTinyCS, err)
 	}
 	// GC still marks blobs referenced by offloaded patchsets as reachable!
 	gcReport, err := store.ReportUnreachable(ctx, fsStore, storage.GCOptions{})
@@ -241,6 +294,10 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 	gotRun, err := store.Automations().GetAutomationRun(ctx, "arun_offload_done_1")
 	if err != nil || !jsonEqual(gotRun.Spec, sharedSpec) || !jsonEqual(gotRun.Payload, runPayload) || gotRun.Outputs["result"] != "pass" {
 		t.Fatalf("GetAutomationRun after offload = %+v, err=%v", gotRun, err)
+	}
+	gotTinyRun, err := store.Automations().GetAutomationRun(ctx, "arun_offload_tiny")
+	if err != nil || !jsonEqual(gotTinyRun.Spec, sharedSpec) || !jsonEqual(gotTinyRun.Payload, tinyRunPayload) {
+		t.Fatalf("GetAutomationRun(tiny) = %+v, err=%v", gotTinyRun, err)
 	}
 
 	// Second compaction pass must be a no-op (no infinite loop).

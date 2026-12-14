@@ -32,7 +32,20 @@ const (
 	// DefaultFinishedPendingPublishRetention is how long published/failed
 	// pending_publish rows are retained before background pruning deletes them.
 	DefaultFinishedPendingPublishRetention = 30 * 24 * time.Hour
+
+	// MinOffloadPayloadBytes is the minimum uncompressed JSON payload size for
+	// offloading patchsets and automation-data to object storage. Smaller
+	// payloads stay inline in SQL to avoid Class A Put amplification and
+	// thousands of tiny objects.
+	MinOffloadPayloadBytes = 2 << 10 // 2 KiB
 )
+
+// ConditionalPutter is optionally implemented by objectstore.Store
+// implementations that support conditional create-if-absent writes
+// (e.g., S3/R2 PutObject with If-None-Match: *).
+type ConditionalPutter interface {
+	PutIfAbsent(ctx context.Context, key string, r io.Reader) error
+}
 
 // SQLCompactionStats reports work performed by a single CompactSQLStorage pass.
 type SQLCompactionStats struct {
@@ -148,21 +161,50 @@ func IsEmptyJSONBytes(raw []byte) bool {
 		bytes.Equal(trimmed, []byte("[]"))
 }
 
+func gzipBytes(key string, raw []byte) ([]byte, error) {
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	if _, err := gw.Write(raw); err != nil {
+		_ = gw.Close()
+		return nil, fmt.Errorf("compress %s: %w", key, err)
+	}
+	if err := gw.Close(); err != nil {
+		return nil, fmt.Errorf("finalize compressed %s: %w", key, err)
+	}
+	return gzBuf.Bytes(), nil
+}
+
 // WriteGzippedBytes compresses raw with gzip and writes it to key in store.
 func WriteGzippedBytes(ctx context.Context, store objectstore.Store, key string, raw []byte) (rawBytes, compressedBytes int64, err error) {
 	if store == nil {
 		return 0, 0, fmt.Errorf("object store is not configured")
 	}
-	var gzBuf bytes.Buffer
-	gw := gzip.NewWriter(&gzBuf)
-	if _, err := gw.Write(raw); err != nil {
-		_ = gw.Close()
-		return 0, 0, fmt.Errorf("compress %s: %w", key, err)
+	payload, err := gzipBytes(key, raw)
+	if err != nil {
+		return 0, 0, err
 	}
-	if err := gw.Close(); err != nil {
-		return 0, 0, fmt.Errorf("finalize compressed %s: %w", key, err)
+	if err := store.Put(ctx, key, bytes.NewReader(payload)); err != nil {
+		return 0, 0, fmt.Errorf("put %s: %w", key, err)
 	}
-	payload := gzBuf.Bytes()
+	return int64(len(raw)), int64(len(payload)), nil
+}
+
+// WriteGzippedBytesIfAbsent compresses raw with gzip and writes it to key in
+// store using PutIfAbsent when supported, falling back to Put otherwise.
+func WriteGzippedBytesIfAbsent(ctx context.Context, store objectstore.Store, key string, raw []byte) (rawBytes, compressedBytes int64, err error) {
+	if store == nil {
+		return 0, 0, fmt.Errorf("object store is not configured")
+	}
+	payload, err := gzipBytes(key, raw)
+	if err != nil {
+		return 0, 0, err
+	}
+	if cp, ok := store.(ConditionalPutter); ok {
+		if err := cp.PutIfAbsent(ctx, key, bytes.NewReader(payload)); err != nil {
+			return 0, 0, fmt.Errorf("put-if-absent %s: %w", key, err)
+		}
+		return int64(len(raw)), int64(len(payload)), nil
+	}
 	if err := store.Put(ctx, key, bytes.NewReader(payload)); err != nil {
 		return 0, 0, fmt.Errorf("put %s: %w", key, err)
 	}
@@ -209,6 +251,8 @@ func ReadGzippedBytes(ctx context.Context, reader ObjectReader, key string) ([]b
 }
 
 // WriteArchivedPatchsetPayload encodes and stores a patchset's heavy fields in store.
+// Payloads smaller than MinOffloadPayloadBytes are left inline in SQL (returning
+// an empty key with no object-store write).
 func WriteArchivedPatchsetPayload(ctx context.Context, store objectstore.Store, patchsetID string, payload ArchivedPatchsetPayload) (key string, rawBytes, compressedBytes int64, err error) {
 	if payload.IsEmpty() {
 		return EmptyObjectKeySentinel, 0, 0, nil
@@ -216,6 +260,9 @@ func WriteArchivedPatchsetPayload(ctx context.Context, store objectstore.Store, 
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("marshal patchset payload %s: %w", patchsetID, err)
+	}
+	if len(raw) < MinOffloadPayloadBytes {
+		return "", 0, 0, nil
 	}
 	key = PatchsetPayloadObjectKey(patchsetID)
 	rawBytes, compressedBytes, err = WriteGzippedBytes(ctx, store, key, raw)
@@ -241,13 +288,14 @@ func ReadArchivedPatchsetPayload(ctx context.Context, reader ObjectReader, key s
 	return &payload, nil
 }
 
-// WriteArchivedAutomationSpec writes a content-addressed automation spec to store.
+// WriteArchivedAutomationSpec writes a content-addressed automation spec to store
+// using PutIfAbsent when supported to avoid redundant overwrites.
 func WriteArchivedAutomationSpec(ctx context.Context, store objectstore.Store, specJSON []byte) (key string, rawBytes, compressedBytes int64, err error) {
 	if IsEmptyJSONBytes(specJSON) {
 		return EmptyObjectKeySentinel, 0, 0, nil
 	}
 	key = AutomationSpecObjectKey(specJSON)
-	rawBytes, compressedBytes, err = WriteGzippedBytes(ctx, store, key, specJSON)
+	rawBytes, compressedBytes, err = WriteGzippedBytesIfAbsent(ctx, store, key, specJSON)
 	if err != nil {
 		return "", 0, 0, err
 	}
@@ -263,7 +311,9 @@ func ReadArchivedAutomationSpec(ctx context.Context, reader ObjectReader, key st
 }
 
 // WriteArchivedAutomationData encodes and stores a completed automation run's
-// payload, state, and outputs in store.
+// payload, state, and outputs in store. Payloads smaller than
+// MinOffloadPayloadBytes are left inline in SQL (returning an empty key with no
+// object-store write).
 func WriteArchivedAutomationData(ctx context.Context, store objectstore.Store, runID string, data ArchivedAutomationData) (key string, rawBytes, compressedBytes int64, err error) {
 	if data.IsEmpty() {
 		return EmptyObjectKeySentinel, 0, 0, nil
@@ -271,6 +321,9 @@ func WriteArchivedAutomationData(ctx context.Context, store objectstore.Store, r
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("marshal automation data %s: %w", runID, err)
+	}
+	if len(raw) < MinOffloadPayloadBytes {
+		return "", 0, 0, nil
 	}
 	key = AutomationDataObjectKey(runID)
 	rawBytes, compressedBytes, err = WriteGzippedBytes(ctx, store, key, raw)

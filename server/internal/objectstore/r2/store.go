@@ -38,6 +38,12 @@ const (
 	defaultMultipartConcurrency       = 4
 	maxMultipartParts                 = 10000
 	abortMultipartTimeout             = 15 * time.Second
+	maxDeleteBatchSize                = 1000
+)
+
+var (
+	_ storage.ObjectLister      = (*Store)(nil)
+	_ storage.ConditionalPutter = (*Store)(nil)
 )
 
 // Config configures an S3-compatible object store (AWS S3, Cloudflare R2,
@@ -195,6 +201,18 @@ func New(cfg Config) (*Store, error) {
 }
 
 func (s *Store) Put(ctx context.Context, key string, r io.Reader) error {
+	return s.put(ctx, key, r, false)
+}
+
+// PutIfAbsent writes the object only when no object already exists at key
+// (using S3/R2 conditional If-None-Match: *). HTTP 412 PreconditionFailed is
+// treated as a no-op nil error so immutable content-addressed writes avoid
+// redundant overwrites.
+func (s *Store) PutIfAbsent(ctx context.Context, key string, r io.Reader) error {
+	return s.put(ctx, key, r, true)
+}
+
+func (s *Store) put(ctx context.Context, key string, r io.Reader, ifNoneMatch bool) error {
 	if r == nil {
 		return fmt.Errorf("object reader is required")
 	}
@@ -214,15 +232,22 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader) error {
 	if rs, ok := r.(io.ReadSeeker); ok {
 		if size, ok := seekableRemainingSize(rs); ok {
 			if size <= partSize {
-				_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
+				input := &s3.PutObjectInput{
 					Bucket:        aws.String(s.bucket),
 					Key:           aws.String(objectKey),
 					Body:          rs,
 					ContentLength: aws.Int64(size),
-				})
+				}
+				if ifNoneMatch {
+					input.IfNoneMatch = aws.String("*")
+				}
+				_, err = s.client.PutObject(ctx, input)
+				if ifNoneMatch && isPreconditionFailed(err) {
+					return nil
+				}
 				return err
 			}
-			return s.putMultipart(ctx, objectKey, nil, rs)
+			return s.putMultipart(ctx, objectKey, nil, rs, ifNoneMatch)
 		}
 	}
 
@@ -235,16 +260,23 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader) error {
 		return err
 	}
 	if int64(len(first)) <= partSize {
-		_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
+		input := &s3.PutObjectInput{
 			Bucket:        aws.String(s.bucket),
 			Key:           aws.String(objectKey),
 			Body:          bytes.NewReader(first),
 			ContentLength: aws.Int64(int64(len(first))),
-		})
+		}
+		if ifNoneMatch {
+			input.IfNoneMatch = aws.String("*")
+		}
+		_, err = s.client.PutObject(ctx, input)
+		if ifNoneMatch && isPreconditionFailed(err) {
+			return nil
+		}
 		return err
 	}
 	overflow := append([]byte(nil), first[partSize:]...)
-	return s.putMultipart(ctx, objectKey, first[:partSize], io.MultiReader(bytes.NewReader(overflow), r))
+	return s.putMultipart(ctx, objectKey, first[:partSize], io.MultiReader(bytes.NewReader(overflow), r), ifNoneMatch)
 }
 
 type multipartTask struct {
@@ -254,7 +286,7 @@ type multipartTask struct {
 	pooled  bool
 }
 
-func (s *Store) putMultipart(ctx context.Context, objectKey string, firstPart []byte, r io.Reader) error {
+func (s *Store) putMultipart(ctx context.Context, objectKey string, firstPart []byte, r io.Reader, ifNoneMatch bool) error {
 	partSize := s.multipartPartBytes
 	if partSize <= 0 {
 		partSize = defaultMultipartPartBytes
@@ -420,15 +452,22 @@ func (s *Store) putMultipart(ctx context.Context, objectKey string, firstPart []
 		return aws.ToInt32(completed[i].PartNumber) < aws.ToInt32(completed[j].PartNumber)
 	})
 
-	if _, err := s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+	completeIn := &s3.CompleteMultipartUploadInput{
 		Bucket:   aws.String(s.bucket),
 		Key:      aws.String(objectKey),
 		UploadId: aws.String(uploadID),
 		MultipartUpload: &types.CompletedMultipartUpload{
 			Parts: completed,
 		},
-	}); err != nil {
+	}
+	if ifNoneMatch {
+		completeIn.IfNoneMatch = aws.String("*")
+	}
+	if _, err := s.client.CompleteMultipartUpload(ctx, completeIn); err != nil {
 		s.abortMultipart(ctx, objectKey, uploadID)
+		if ifNoneMatch && isPreconditionFailed(err) {
+			return nil
+		}
 		return fmt.Errorf("complete multipart upload: %w", err)
 	}
 	return nil
@@ -539,6 +578,132 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	return err
 }
 
+// ListObjects enumerates all objects under prefix using S3 ListObjectsV2
+// pagination, returning keys relative to the configured store prefix.
+func (s *Store) ListObjects(ctx context.Context, prefix string) ([]storage.ObjectInfo, error) {
+	fullPrefix, stripPrefix, err := resolveListPrefix(s.prefix, prefix)
+	if err != nil {
+		return nil, err
+	}
+	input := &s3.ListObjectsV2Input{
+		Bucket: aws.String(s.bucket),
+	}
+	if fullPrefix != "" {
+		input.Prefix = aws.String(fullPrefix)
+	}
+	paginator := s3.NewListObjectsV2Paginator(s.client, input)
+	var out []storage.ObjectInfo
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list objects %q: %w", prefix, err)
+		}
+		for _, obj := range page.Contents {
+			k := aws.ToString(obj.Key)
+			if stripPrefix != "" {
+				if !strings.HasPrefix(k, stripPrefix) {
+					continue
+				}
+				k = strings.TrimPrefix(k, stripPrefix)
+			}
+			if k == "" {
+				continue
+			}
+			var lastMod time.Time
+			if obj.LastModified != nil {
+				lastMod = obj.LastModified.UTC()
+			}
+			out = append(out, storage.ObjectInfo{
+				Key:          k,
+				Size:         aws.ToInt64(obj.Size),
+				LastModified: lastMod,
+			})
+		}
+	}
+	return out, nil
+}
+
+// DeleteBatch deletes keys in S3 DeleteObjects batches of up to 1,000 keys.
+// Missing keys (NoSuchKey) are ignored; any other per-key failure returns an error.
+func (s *Store) DeleteBatch(ctx context.Context, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(keys))
+	resolved := make([]types.ObjectIdentifier, 0, len(keys))
+	for _, key := range keys {
+		objectKey, err := resolveObjectKey(s.prefix, key)
+		if err != nil {
+			return err
+		}
+		if _, dup := seen[objectKey]; dup {
+			continue
+		}
+		seen[objectKey] = struct{}{}
+		resolved = append(resolved, types.ObjectIdentifier{Key: aws.String(objectKey)})
+	}
+	for start := 0; start < len(resolved); start += maxDeleteBatchSize {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := start + maxDeleteBatchSize
+		if end > len(resolved) {
+			end = len(resolved)
+		}
+		out, err := s.client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+			Bucket: aws.String(s.bucket),
+			Delete: &types.Delete{
+				Objects: resolved[start:end],
+				Quiet:   aws.Bool(true),
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("delete objects batch [%d:%d]: %w", start, end, err)
+		}
+		var failed []string
+		for _, delErr := range out.Errors {
+			code := aws.ToString(delErr.Code)
+			if code == "NoSuchKey" || code == "NotFound" {
+				continue
+			}
+			failed = append(failed, fmt.Sprintf("%s (%s: %s)",
+				aws.ToString(delErr.Key), code, aws.ToString(delErr.Message)))
+		}
+		if len(failed) > 0 {
+			return fmt.Errorf("delete objects batch failed for %d key(s): %s", len(failed), strings.Join(failed, "; "))
+		}
+	}
+	return nil
+}
+
+func resolveListPrefix(storePrefix, keyPrefix string) (fullPrefix, stripPrefix string, err error) {
+	base := ""
+	if trimmedStore := strings.TrimSpace(storePrefix); trimmedStore != "" {
+		base = strings.Trim(path.Clean("/"+trimmedStore), "/")
+		if base != "" {
+			stripPrefix = base + "/"
+		}
+	}
+	raw := strings.TrimPrefix(keyPrefix, "/")
+	if raw == "" {
+		return stripPrefix, stripPrefix, nil
+	}
+	hasTrailingSlash := strings.HasSuffix(raw, "/")
+	cleaned := filepath.Clean(raw)
+	if cleaned == "." {
+		return stripPrefix, stripPrefix, nil
+	}
+	if strings.HasPrefix(cleaned, "..") || filepath.IsAbs(cleaned) {
+		return "", "", fmt.Errorf("invalid object prefix %q", keyPrefix)
+	}
+	cleaned = filepath.ToSlash(cleaned)
+	joined := strings.TrimLeft(path.Join(base, cleaned), "/")
+	if hasTrailingSlash && !strings.HasSuffix(joined, "/") {
+		joined += "/"
+	}
+	return joined, stripPrefix, nil
+}
+
 func resolveObjectKey(prefix, key string) (string, error) {
 	cleaned, err := cleanKey(key)
 	if err != nil {
@@ -589,6 +754,24 @@ func isNotFound(err error) bool {
 		case "NoSuchKey", "NotFound", "404":
 			return true
 		}
+	}
+	return false
+}
+
+func isPreconditionFailed(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "PreconditionFailed", "412":
+			return true
+		}
+	}
+	var respErr *smithyhttp.ResponseError
+	if errors.As(err, &respErr) && respErr.HTTPStatusCode() == http.StatusPreconditionFailed {
+		return true
 	}
 	return false
 }

@@ -206,6 +206,13 @@ func (s *BlameStore) compactBlameSnapshotsBatch(ctx context.Context, batchSize i
 	return stats, nil
 }
 
+func jsonTextLengthExpr(db *sql.DB, col string) string {
+	if isMySQLDB(db) {
+		return "octet_length(coalesce(cast(" + col + " as char), ''))"
+	}
+	return "octet_length(coalesce(cast(" + col + " as text), ''))"
+}
+
 func (s *ChangesetStore) compactPatchsetPayloadsBatch(ctx context.Context, batchSize int) (storage.SQLCompactionStats, error) {
 	var stats storage.SQLCompactionStats
 	if s.objects == nil || batchSize <= 0 {
@@ -215,12 +222,22 @@ func (s *ChangesetStore) compactPatchsetPayloadsBatch(ctx context.Context, batch
 		id      string
 		payload storage.ArchivedPatchsetPayload
 	}
+	payloadLenExpr := strings.Join([]string{
+		jsonTextLengthExpr(s.db, "changed_paths"),
+		jsonTextLengthExpr(s.db, "file_edits"),
+		jsonTextLengthExpr(s.db, "coverage"),
+		jsonTextLengthExpr(s.db, "path_bases"),
+		jsonTextLengthExpr(s.db, "read_set"),
+		jsonTextLengthExpr(s.db, "write_set"),
+		jsonTextLengthExpr(s.db, "conflicts"),
+	}, " + ")
 	rows, err := s.db.QueryContext(ctx, `
 		select id, changed_paths, file_edits, coverage, path_bases, read_set, write_set, conflicts
 		from patchsets
 		where payload_object_key = ''
-		limit $1
-	`, batchSize)
+		  and (`+payloadLenExpr+`) >= $1
+		limit $2
+	`, storage.MinOffloadPayloadBytes, batchSize)
 	if err != nil {
 		return stats, err
 	}
@@ -255,6 +272,9 @@ func (s *ChangesetStore) compactPatchsetPayloadsBatch(ctx context.Context, batch
 		key, rawBytes, compressedBytes, err := storage.WriteArchivedPatchsetPayload(ctx, s.objects, r.id, r.payload)
 		if err != nil {
 			return stats, err
+		}
+		if key == "" {
+			continue
 		}
 		if _, err := s.db.ExecContext(ctx, `
 			update patchsets
@@ -394,6 +414,9 @@ func (s *AutomationStore) compactAutomationRunData(ctx context.Context, runID st
 	if err != nil {
 		return 0, 0, false, err
 	}
+	if key == "" {
+		return 0, 0, false, nil
+	}
 	res, err := s.db.ExecContext(ctx, `
 		update automation_runs
 		set data_object_key = $2, payload = '{}', state = null, outputs = '{}'
@@ -411,13 +434,19 @@ func (s *AutomationStore) compactAutomationDataBatch(ctx context.Context, batchS
 	if s.objects == nil || batchSize <= 0 {
 		return stats, nil
 	}
+	dataLenExpr := strings.Join([]string{
+		jsonTextLengthExpr(s.db, "payload"),
+		jsonTextLengthExpr(s.db, "state"),
+		jsonTextLengthExpr(s.db, "outputs"),
+	}, " + ")
 	runIDs, err := querySlice(ctx, s.db, scanString, `
 		select id
 		from automation_runs
 		where status in ('succeeded', 'failed', 'errored', 'canceled', 'timed_out')
 		  and data_object_key = ''
-		limit $1
-	`, batchSize)
+		  and (`+dataLenExpr+`) >= $1
+		limit $2
+	`, storage.MinOffloadPayloadBytes, batchSize)
 	if err != nil {
 		return stats, err
 	}
