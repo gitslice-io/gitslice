@@ -320,22 +320,22 @@ func BuildHarnessCommand(ctx context.Context, spec HarnessCommandSpec) (*exec.Cm
 		bin = override
 	}
 
-	promptFileArg := spec.PromptFile
-	if spec.Sandbox == AgentSandboxContainer {
-		promptFileArg = containerPromptFile
-	}
-
 	var argv []string
 	var stdin io.Reader
 	switch harness {
 	case "claude":
-		argv = []string{bin, "-p", "--output-format", "stream-json", "--verbose", "--max-turns", strconv.Itoa(int(maxTurns))}
+		argv = []string{bin, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions", "--max-turns", strconv.Itoa(int(maxTurns))}
 		if m := strings.TrimSpace(spec.Model); m != "" {
 			argv = append(argv, "--model", m)
 		}
 		stdin = bytes.NewBufferString(spec.Prompt)
 	case "codex":
-		argv = []string{bin, "exec", "--json"}
+		argv = []string{bin, "exec", "--json", "--skip-git-repo-check"}
+		if spec.Sandbox == AgentSandboxContainer {
+			argv = append(argv, "--dangerously-bypass-approvals-and-sandbox")
+		} else {
+			argv = append(argv, "--sandbox", "workspace-write")
+		}
 		if m := strings.TrimSpace(spec.Model); m != "" {
 			argv = append(argv, "--model", m)
 		}
@@ -348,10 +348,11 @@ func BuildHarnessCommand(ctx context.Context, spec HarnessCommandSpec) (*exec.Cm
 		}
 		argv = append(argv, spec.Prompt)
 	case "agy":
-		argv = []string{bin, "run", "--headless", "--prompt-file", promptFileArg}
+		argv = []string{bin, "--output-format", "stream-json", "--mode", "auto"}
 		if m := strings.TrimSpace(spec.Model); m != "" {
 			argv = append(argv, "--model", m)
 		}
+		argv = append(argv, "-p="+spec.Prompt)
 	case "custom":
 		cmdTmpl := strings.TrimSpace(spec.CustomCmd)
 		if cmdTmpl == "" {
@@ -520,6 +521,39 @@ func FormatHarnessStreamLine(harness, rawLine string) string {
 		}
 		if txt, _ := obj["text"].(string); strings.TrimSpace(txt) != "" {
 			return strings.TrimSpace(txt)
+		}
+	case "agy":
+		eventType, _ := obj["event"].(string)
+		switch eventType {
+		case "init":
+			if initObj, ok := obj["init"].(map[string]any); ok {
+				if model, _ := initObj["model"].(string); strings.TrimSpace(model) != "" {
+					return "[init] model=" + strings.TrimSpace(model)
+				}
+			}
+			return ""
+		case "step_update":
+			if su, ok := obj["step_update"].(map[string]any); ok {
+				if delta, _ := su["text_delta"].(string); strings.TrimSpace(delta) != "" {
+					return strings.TrimSpace(delta)
+				}
+				if stepType, _ := su["step_type"].(string); stepType != "" && stepType != "user_input" && stepType != "agent_response" {
+					if state, _ := su["state"].(string); state == "ACTIVE" {
+						return "[step] " + stepType
+					}
+				}
+			}
+			return ""
+		case "result":
+			if res, ok := obj["result"].(map[string]any); ok {
+				if resp, _ := res["response"].(string); strings.TrimSpace(resp) != "" {
+					return "[result] " + strings.TrimSpace(resp)
+				}
+				if status, _ := res["status"].(string); strings.TrimSpace(status) != "" {
+					return "[result] " + strings.TrimSpace(status)
+				}
+			}
+			return ""
 		}
 	}
 	return trimmed

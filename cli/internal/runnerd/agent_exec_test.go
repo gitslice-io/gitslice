@@ -69,6 +69,68 @@ func TestFormatHarnessStreamLine(t *testing.T) {
 	if got := FormatHarnessStreamLine("agy", "Plain progress line"); got != "Plain progress line" {
 		t.Fatalf("agy format = %q", got)
 	}
+	if got := FormatHarnessStreamLine("agy", `{"event":"init","init":{"model":"gemini-4-neon-medium"}}`); got != "[init] model=gemini-4-neon-medium" {
+		t.Fatalf("agy init format = %q", got)
+	}
+	if got := FormatHarnessStreamLine("agy", `{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":"Auditing commit delta"}}`); got != "Auditing commit delta" {
+		t.Fatalf("agy step_update format = %q", got)
+	}
+	if got := FormatHarnessStreamLine("agy", `{"event":"result","result":{"status":"SUCCESS","response":"Done"}}`); got != "[result] Done" {
+		t.Fatalf("agy result format = %q", got)
+	}
+}
+
+func TestBuildHarnessCommandNonInteractiveFlags(t *testing.T) {
+	ctx := context.Background()
+
+	agyCmd, agyStdin, err := BuildHarnessCommand(ctx, HarnessCommandSpec{
+		Harness: "agy",
+		Model:   "gemini-4-neon-medium",
+		Prompt:  "Audit commits",
+		WorkDir: t.TempDir(),
+		Sandbox: AgentSandboxHost,
+	})
+	if err != nil {
+		t.Fatalf("BuildHarnessCommand(agy): %v", err)
+	}
+	if agyStdin != nil {
+		t.Fatalf("agy should pass prompt via -p=, not stdin")
+	}
+	wantAgy := "agy --output-format stream-json --mode auto --model gemini-4-neon-medium -p=Audit commits"
+	if got := strings.Join(agyCmd.Args, " "); got != wantAgy {
+		t.Fatalf("agy args = %q, want %q", got, wantAgy)
+	}
+
+	claudeCmd, claudeStdin, err := BuildHarnessCommand(ctx, HarnessCommandSpec{
+		Harness:  "claude",
+		Model:    "claude-sonnet-4-6",
+		MaxTurns: 25,
+		Prompt:   "Fix bug",
+		WorkDir:  t.TempDir(),
+		Sandbox:  AgentSandboxHost,
+	})
+	if err != nil || claudeStdin == nil {
+		t.Fatalf("BuildHarnessCommand(claude): (%v, %v)", err, claudeStdin)
+	}
+	wantClaude := "claude -p --output-format stream-json --verbose --permission-mode bypassPermissions --max-turns 25 --model claude-sonnet-4-6"
+	if got := strings.Join(claudeCmd.Args, " "); got != wantClaude {
+		t.Fatalf("claude args = %q, want %q", got, wantClaude)
+	}
+
+	codexHostCmd, codexStdin, err := BuildHarnessCommand(ctx, HarnessCommandSpec{
+		Harness: "codex",
+		Model:   "o4-mini",
+		Prompt:  "Check diff",
+		WorkDir: t.TempDir(),
+		Sandbox: AgentSandboxHost,
+	})
+	if err != nil || codexStdin == nil {
+		t.Fatalf("BuildHarnessCommand(codex host): (%v, %v)", err, codexStdin)
+	}
+	wantCodexHost := "codex exec --json --skip-git-repo-check --sandbox workspace-write --model o4-mini -"
+	if got := strings.Join(codexHostCmd.Args, " "); got != wantCodexHost {
+		t.Fatalf("codex host args = %q, want %q", got, wantCodexHost)
+	}
 }
 
 func TestExecuteAgentJobIsolatedConfigMaskingAndCancel(t *testing.T) {
@@ -249,10 +311,9 @@ func writeFakeRuntimeScript(t *testing.T, dir, binName, argsOut, envOut, cfgOut,
 set -eu
 printf '%%s\n' "$*" >> %q
 if [ "${1:-}" = "run" ]; then
-  : > %q
+  printf '%%s\n' "$@" > %q
   prev=""
   for a in "$@"; do
-    printf '%%s\n' "$a" >> %q
     if [ "$prev" = "--env-file" ] && [ -f "$a" ]; then
       cp "$a" %q
     fi
@@ -276,7 +337,7 @@ if [ "${1:-}" = "run" ]; then
   exit 0
 fi
 exit 0
-`, logOut, argsOut, argsOut, envOut, cfgOut, sleepBlock)
+`, logOut, argsOut, envOut, cfgOut, sleepBlock)
 	if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -376,9 +437,9 @@ func TestExecuteAgentJobContainerDirectoryMountsAgyAndServerRewrite(t *testing.T
 		}
 	}
 
-	// Verify agy receives container-internal /gitslice/meta/prompt.md.
-	if !strings.Contains(joinedArgs, "--prompt-file /gitslice/meta/prompt.md") {
-		t.Fatalf("agy argv missing container prompt path: %s", joinedArgs)
+	// Verify agy receives headless auto-mode flags and prompt argument.
+	if !strings.Contains(joinedArgs, "--output-format stream-json --mode auto -p=Triage issue 1") {
+		t.Fatalf("agy argv missing headless flags/prompt: %s", joinedArgs)
 	}
 
 	// Verify loopback ServerAddr was rewritten for container config.json and env-file.
