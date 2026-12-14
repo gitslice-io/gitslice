@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"gitslice.io/gitslice/contracts/cachecfg"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
+	"gitslice.io/gitslice/core/objectstore/cache"
+	"gitslice.io/gitslice/core/objectstore/packed"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 )
@@ -161,5 +164,194 @@ func TestAppBuildObjectGCOptionsPreservesLiveWarmCacheAndSweepsExpired(t *testin
 		if _, err := mem.Objects.Get(ctx, swept, 0, 0); !errors.Is(err, storage.ErrNotFound) {
 			t.Fatalf("expected expired cache object %s swept, err=%v", swept, err)
 		}
+	}
+}
+
+type stubPackedIndex struct {
+	deleted []string
+}
+
+func (s *stubPackedIndex) Lookup(context.Context, string) (packed.Location, bool, error) {
+	return packed.Location{}, false, nil
+}
+func (s *stubPackedIndex) RecordPack(context.Context, string, []packed.IndexedEntry) error {
+	return nil
+}
+func (s *stubPackedIndex) DeleteKey(_ context.Context, objectKey string) error {
+	s.deleted = append(s.deleted, objectKey)
+	return nil
+}
+
+type stubGCBackend struct {
+	storage.Backend
+	coord     storage.LeaseCoordinator
+	packedIdx packed.Index
+}
+
+func (s stubGCBackend) Coordinator() storage.LeaseCoordinator { return s.coord }
+func (s stubGCBackend) PackedObjects() packed.Index           { return s.packedIdx }
+
+func TestAppGCObjectStoreUnwrapsRawListerAndBatchDeleter(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	packedIdx := &stubPackedIndex{}
+	uncached := packed.New(mem.Objects, packedIdx)
+	cached := cache.New(uncached, 1<<20, 64<<10)
+
+	// Verify cache.New strips ObjectLister and ObjectBatchDeleter directly.
+	if _, ok := cached.(storage.ObjectLister); ok {
+		t.Fatalf("expected cache.Store not to implement ObjectLister directly")
+	}
+	if _, ok := cached.(storage.ObjectBatchDeleter); ok {
+		t.Fatalf("expected cache.Store not to implement ObjectBatchDeleter directly")
+	}
+
+	app := &App{
+		infra: &infra{
+			db:                  stubGCBackend{packedIdx: packedIdx},
+			rawObjectStore:      mem.Objects,
+			uncachedObjectStore: uncached,
+			objectStore:         cached,
+		},
+	}
+
+	gcStore := app.gcObjectStore()
+	lister, ok := gcStore.(storage.ObjectLister)
+	if !ok {
+		t.Fatalf("expected gcObjectStore to implement storage.ObjectLister")
+	}
+	deleter, ok := gcStore.(storage.ObjectBatchDeleter)
+	if !ok {
+		t.Fatalf("expected gcObjectStore to implement storage.ObjectBatchDeleter")
+	}
+
+	blobKey := objectstore.BlobKey("sha256:abcd0123")
+	chunkKey := objectstore.ChunkKey("sha256:ef012345")
+	if err := mem.Objects.Put(ctx, blobKey, bytes.NewReader([]byte("blob"))); err != nil {
+		t.Fatalf("Put blob: %v", err)
+	}
+	if err := mem.Objects.Put(ctx, chunkKey, bytes.NewReader([]byte("chunk"))); err != nil {
+		t.Fatalf("Put chunk: %v", err)
+	}
+
+	listed, err := lister.ListObjects(ctx, "blobs/")
+	if err != nil {
+		t.Fatalf("ListObjects: %v", err)
+	}
+	if len(listed) != 2 {
+		t.Fatalf("ListObjects len = %d, want 2", len(listed))
+	}
+
+	if err := deleter.DeleteBatch(ctx, []string{blobKey, chunkKey}); err != nil {
+		t.Fatalf("DeleteBatch: %v", err)
+	}
+	// Non-chunk blob key must also be deleted from packed index; chunk key skipped.
+	if len(packedIdx.deleted) != 1 || packedIdx.deleted[0] != blobKey {
+		t.Fatalf("packedIdx.deleted = %v, want [%s]", packedIdx.deleted, blobKey)
+	}
+	for _, k := range []string{blobKey, chunkKey} {
+		if _, err := mem.Objects.Get(ctx, k, 0, 0); !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("expected %s deleted via DeleteBatch, err=%v", k, err)
+		}
+	}
+}
+
+type fakePackCompactor struct {
+	objectstore.Store
+	calls    atomic.Int32
+	lastOpts packed.CompactOptions
+	err      error
+	doneCh   chan struct{}
+}
+
+func (f *fakePackCompactor) CompactWithOptions(_ context.Context, _ func(string) bool, opts packed.CompactOptions) (packed.CompactStats, error) {
+	f.lastOpts = opts
+	if f.calls.Add(1) == 1 && f.doneCh != nil {
+		close(f.doneCh)
+	}
+	if f.err != nil {
+		return packed.CompactStats{}, f.err
+	}
+	return packed.CompactStats{PacksScanned: 2, PacksCompacted: 1, BytesReclaimed: 1024}, nil
+}
+
+func TestRunPackCompactionWiringAndConfig(t *testing.T) {
+	t.Setenv("GITSLICE_PACK_COMPACT_ENABLED", "1")
+	t.Setenv("GITSLICE_PACK_COMPACT_DRY_RUN", "1")
+	t.Setenv("GITSLICE_PACK_COMPACT_INTERVAL", "20ms")
+	t.Setenv("GITSLICE_PACK_COMPACT_MIN_LIVE_RATIO", "0.35")
+
+	cfg := ConfigFromEnv()
+	if !cfg.Workers.PackCompactEnabled || !cfg.Workers.PackCompactDryRun {
+		t.Fatalf("expected PackCompactEnabled and PackCompactDryRun true, got %+v", cfg.Workers)
+	}
+	if cfg.Workers.PackCompactInterval != 20*time.Millisecond {
+		t.Fatalf("PackCompactInterval = %v, want 20ms", cfg.Workers.PackCompactInterval)
+	}
+	if cfg.Workers.PackCompactMinLiveRatio != 0.35 {
+		t.Fatalf("PackCompactMinLiveRatio = %v, want 0.35", cfg.Workers.PackCompactMinLiveRatio)
+	}
+
+	mem := memory.New()
+	compactor := &fakePackCompactor{
+		Store:  mem.Objects,
+		doneCh: make(chan struct{}),
+	}
+	app := &App{
+		cfg:    cfg,
+		nodeID: "node-1",
+		infra: &infra{
+			db:                  stubGCBackend{coord: mem.Coordinator},
+			uncachedObjectStore: compactor,
+			objectStore:         mem.Objects,
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		app.runPackCompaction(ctx)
+	}()
+
+	select {
+	case <-compactor.doneCh:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatalf("timed out waiting for runPackCompaction to invoke CompactWithOptions")
+	}
+	cancel()
+	<-done
+
+	if !compactor.lastOpts.DryRun || compactor.lastOpts.MinLiveRatio != 0.35 {
+		t.Fatalf("unexpected CompactOptions: %+v", compactor.lastOpts)
+	}
+
+	// Verify ErrCompactionUnsupported exits the loop cleanly without waiting for ctx cancel.
+	unsupportedCompactor := &fakePackCompactor{
+		Store: mem.Objects,
+		err:   packed.ErrCompactionUnsupported,
+	}
+	app2 := &App{
+		cfg:    cfg,
+		nodeID: "node-2",
+		infra: &infra{
+			db:                  stubGCBackend{coord: mem.Coordinator},
+			uncachedObjectStore: unsupportedCompactor,
+			objectStore:         mem.Objects,
+		},
+	}
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		app2.runPackCompaction(context.Background())
+	}()
+	select {
+	case <-done2:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected runPackCompaction to exit cleanly on ErrCompactionUnsupported")
+	}
+	if unsupportedCompactor.calls.Load() != 1 {
+		t.Fatalf("expected exactly 1 call before exiting on ErrCompactionUnsupported, got %d", unsupportedCompactor.calls.Load())
 	}
 }

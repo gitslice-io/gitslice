@@ -197,6 +197,19 @@ type WorkersConfig struct {
 	// for files uploaded before ids were recorded. It reads every such file
 	// once, so it is off until asked for.
 	GitBlobBackfill bool
+	// PackCompactEnabled turns on periodic lease-coordinated packfile
+	// compaction (GITSLICE_PACK_COMPACT_ENABLED=1; default false).
+	PackCompactEnabled bool
+	// PackCompactDryRun computes packfile compaction stats without rewriting
+	// or deleting packs (GITSLICE_PACK_COMPACT_DRY_RUN=1; default false).
+	PackCompactDryRun bool
+	// PackCompactInterval controls how often packfile compaction runs
+	// (GITSLICE_PACK_COMPACT_INTERVAL; default 6h).
+	PackCompactInterval time.Duration
+	// PackCompactMinLiveRatio is the live-byte ratio threshold in (0, 1] below
+	// which a packfile is rewritten (GITSLICE_PACK_COMPACT_MIN_LIVE_RATIO;
+	// default 0.50).
+	PackCompactMinLiveRatio float64
 }
 
 // RateLimitConfig configures per-subject RPC and per-IP HTTP rate limiting.
@@ -308,6 +321,10 @@ func ConfigFromEnv() Config {
 			SearchShardTargetBytes:  int64ValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_TARGET_BYTES"), 16<<20),
 			SearchShardMaxAutoFiles: intValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_MAX_AUTO_FILES"), 50000),
 			GitBlobBackfill:         os.Getenv("GITSLICE_GIT_BLOB_BACKFILL") == "1",
+			PackCompactEnabled:      envEnabled(os.Getenv("GITSLICE_PACK_COMPACT_ENABLED")),
+			PackCompactDryRun:       envEnabled(os.Getenv("GITSLICE_PACK_COMPACT_DRY_RUN")),
+			PackCompactInterval:     durationOrDefault(os.Getenv("GITSLICE_PACK_COMPACT_INTERVAL"), defaultPackCompactInterval),
+			PackCompactMinLiveRatio: floatValueOrDefault(os.Getenv("GITSLICE_PACK_COMPACT_MIN_LIVE_RATIO"), packed.DefaultCompactMinLiveRatio),
 		},
 		RateLimit: RateLimitConfig{
 			Disabled: os.Getenv("GITSLICE_RATELIMIT_DISABLED") == "1",
@@ -367,6 +384,14 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Workers.IndexBackoffMax <= 0 {
 		c.Workers.IndexBackoffMax = 60 * time.Second
+	}
+	if c.Workers.PackCompactInterval <= 0 {
+		c.Workers.PackCompactInterval = defaultPackCompactInterval
+	}
+	if c.Workers.PackCompactMinLiveRatio <= 0 {
+		c.Workers.PackCompactMinLiveRatio = packed.DefaultCompactMinLiveRatio
+	} else if c.Workers.PackCompactMinLiveRatio > 1 {
+		c.Workers.PackCompactMinLiveRatio = 1
 	}
 }
 

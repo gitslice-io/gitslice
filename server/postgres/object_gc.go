@@ -15,8 +15,9 @@ import (
 )
 
 var (
-	_ storage.ObjectGCBackend = (*DB)(nil)
-	_ storage.ObjectGCBackend = (*backendAdapter)(nil)
+	_ storage.ObjectGCBackend     = (*DB)(nil)
+	_ storage.ObjectGCBackend     = (*backendAdapter)(nil)
+	_ storage.PagedObjectGCSource = (*postgresObjectGCSource)(nil)
 )
 
 const objectGCDeleteChunkSize = 500
@@ -369,6 +370,34 @@ func (p *postgresObjectGCSource) ListGCBlobCandidates(ctx context.Context) ([]st
 	defer rows.Close()
 
 	var out []storage.ObjectGCCandidate
+	for rows.Next() {
+		var c storage.ObjectGCCandidate
+		if err := rows.Scan(&c.BlobID, &c.ContentHash, &c.Size, &c.StorageLocation, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		c.CreatedAt = c.CreatedAt.UTC()
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (p *postgresObjectGCSource) ListGCBlobCandidatesPage(ctx context.Context, afterBlobID string, limit int) ([]storage.ObjectGCCandidate, error) {
+	if limit <= 0 {
+		limit = storage.DefaultObjectGCCandidatePageSize
+	}
+	rows, err := p.d.db.QueryContext(ctx, `
+		select id, content_hash, size, storage_location, created_at
+		from blobs
+		where id > $1
+		order by id asc
+		limit $2
+	`, afterBlobID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]storage.ObjectGCCandidate, 0, min(limit, 1024))
 	for rows.Next() {
 		var c storage.ObjectGCCandidate
 		if err := rows.Scan(&c.BlobID, &c.ContentHash, &c.Size, &c.StorageLocation, &c.CreatedAt); err != nil {

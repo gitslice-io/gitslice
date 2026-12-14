@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/contracts/cachecfg"
+	"gitslice.io/gitslice/core/cdc"
 	"gitslice.io/gitslice/core/objectstore"
 )
 
@@ -562,13 +564,31 @@ func TestRunObjectGC_ProtectsCDCChunksAndRejectsTraversalKeys(t *testing.T) {
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	oldTime := now.Add(-48 * time.Hour)
 
-	// 1. Loose ObjectLister skips FastCDC "blobs/chunks/..." and traversal keys.
+	// 1. Loose ObjectLister sweeps orphaned old chunks and loose blobs, preserves
+	// live CDC chunks referenced by a live manifest, and skips traversal keys.
 	src := newFakeGCSource()
 	objs := &listingFakeObjectStore{fakeObjectStore: newFakeObjectStore()}
-	chunkKey := "blobs/chunks/sha256/ab/cd/abcdef0123456789"
+	liveChunkHash := "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	liveChunkKey := objectstore.ChunkKey(liveChunkHash)
+	orphanChunkKey := "blobs/chunks/sha256/de/ad/deadbeef0123456789"
 	traversalKey := "blobs/../releases/v1/app.tar.gz"
 	safeLooseKey := objectstore.BlobKey("sha256:safeloose")
-	objs.putWithTime(chunkKey, []byte("chunk"), oldTime)
+
+	liveManifest, err := cdc.NewManifest("sha256:1111111111111111111111111111111111111111111111111111111111111111", []cdc.ChunkRef{
+		{Hash: liveChunkHash, Size: 5},
+	})
+	if err != nil {
+		t.Fatalf("cdc.NewManifest: %v", err)
+	}
+	liveManifestBytes, err := liveManifest.EncodeBinary()
+	if err != nil {
+		t.Fatalf("EncodeBinary: %v", err)
+	}
+	liveManifestKey := objectstore.BlobKey(liveManifest.ContentHash)
+	src.roots = ObjectGCRoots{ContentHashes: []string{liveManifest.ContentHash}}
+	objs.putWithTime(liveManifestKey, liveManifestBytes, oldTime)
+	objs.putWithTime(liveChunkKey, []byte("chunk"), oldTime)
+	objs.putWithTime(orphanChunkKey, []byte("orphan"), oldTime)
 	objs.putWithTime(traversalKey, []byte("secret"), oldTime)
 	objs.putWithTime(safeLooseKey, []byte("garbage"), oldTime)
 
@@ -579,11 +599,14 @@ func TestRunObjectGC_ProtectsCDCChunksAndRejectsTraversalKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunObjectGC: %v", err)
 	}
-	if stats.ReclaimedObjects != 1 {
-		t.Fatalf("ReclaimedObjects = %d, want 1 (only safeLooseKey)", stats.ReclaimedObjects)
+	if stats.ReclaimedObjects != 2 {
+		t.Fatalf("ReclaimedObjects = %d, want 2 (safeLooseKey + orphanChunkKey)", stats.ReclaimedObjects)
 	}
-	if _, err := objs.Get(ctx, chunkKey, 0, 0); err != nil {
-		t.Fatalf("FastCDC chunk key was swept: %v", err)
+	if _, err := objs.Get(ctx, liveChunkKey, 0, 0); err != nil {
+		t.Fatalf("live FastCDC chunk key was swept: %v", err)
+	}
+	if _, err := objs.Get(ctx, orphanChunkKey, 0, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("orphaned FastCDC chunk key should have been swept, err=%v", err)
 	}
 	if _, err := objs.Get(ctx, traversalKey, 0, 0); err != nil {
 		t.Fatalf("traversal key should never be swept: %v", err)
@@ -657,5 +680,418 @@ func TestRunObjectGC_ExtraRootsToleratesOSNotExistButCommitTreesFailClosed(t *te
 		Now:         func() time.Time { return now },
 	}); err == nil {
 		t.Fatalf("expected error when real root tree is missing")
+	}
+}
+
+type batchDeleteFakeObjectStore struct {
+	*listingFakeObjectStore
+	deleteBatches [][]string
+	singleDeletes int
+	failBatchAt   int // 1-indexed batch call to fail; 0 disables
+	failGet       map[string]error
+	failRangeGet  map[string]error
+}
+
+func (s *batchDeleteFakeObjectStore) Get(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	s.mu.Lock()
+	err := s.failGet[key]
+	if err == nil && (offset != 0 || length != 0) {
+		err = s.failRangeGet[key]
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return s.listingFakeObjectStore.Get(ctx, key, offset, length)
+}
+
+func (s *batchDeleteFakeObjectStore) Delete(ctx context.Context, key string) error {
+	s.mu.Lock()
+	s.singleDeletes++
+	s.mu.Unlock()
+	return s.listingFakeObjectStore.Delete(ctx, key)
+}
+
+func (s *batchDeleteFakeObjectStore) DeleteBatch(_ context.Context, keys []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	callNum := len(s.deleteBatches) + 1
+	cp := append([]string(nil), keys...)
+	s.deleteBatches = append(s.deleteBatches, cp)
+	if s.failBatchAt > 0 && callNum == s.failBatchAt {
+		return errors.New("simulated DeleteBatch failure")
+	}
+	for _, key := range cp {
+		delete(s.objects, key)
+		delete(s.modTimes, key)
+		s.deletedKeys = append(s.deletedKeys, key)
+	}
+	return nil
+}
+
+func TestRunObjectGC_ObjectBatchDeleterChunksUpTo1000Keys(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	oldTime := now.Add(-48 * time.Hour)
+
+	src := newFakeGCSource()
+	objs := &batchDeleteFakeObjectStore{
+		listingFakeObjectStore: &listingFakeObjectStore{fakeObjectStore: newFakeObjectStore()},
+	}
+
+	const totalDead = 1250
+	for i := 0; i < totalDead; i++ {
+		hash := fmt.Sprintf("sha256:%064x", i+1)
+		loc := objectstore.BlobKey(hash)
+		objs.putWithTime(loc, []byte("x"), oldTime)
+		src.candidates = append(src.candidates, ObjectGCCandidate{
+			BlobID:          fmt.Sprintf("blob_%04d", i),
+			ContentHash:     hash,
+			StorageLocation: loc,
+			Size:            1,
+			CreatedAt:       oldTime,
+		})
+	}
+
+	stats, err := RunObjectGC(ctx, src, objs, ObjectGCOptions{
+		GracePeriod: 24 * time.Hour,
+		BatchSize:   2000, // larger than DefaultObjectGCBatchDeleteLimit (1000)
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("RunObjectGC: %v", err)
+	}
+	if stats.ReclaimedObjects != totalDead {
+		t.Fatalf("ReclaimedObjects = %d, want %d", stats.ReclaimedObjects, totalDead)
+	}
+	if objs.singleDeletes != 0 {
+		t.Fatalf("singleDeletes = %d, want 0 when ObjectBatchDeleter is implemented", objs.singleDeletes)
+	}
+	if len(objs.deleteBatches) != 2 {
+		t.Fatalf("DeleteBatch calls = %d, want 2 (1000 + 250)", len(objs.deleteBatches))
+	}
+	if len(objs.deleteBatches[0]) != DefaultObjectGCBatchDeleteLimit || len(objs.deleteBatches[1]) != 250 {
+		t.Fatalf("DeleteBatch chunk sizes = [%d, %d], want [1000, 250]", len(objs.deleteBatches[0]), len(objs.deleteBatches[1]))
+	}
+	if len(src.deletedBlobIDs) != totalDead {
+		t.Fatalf("deleted metadata rows = %d, want %d", len(src.deletedBlobIDs), totalDead)
+	}
+}
+
+func TestRunObjectGC_FastCDCChunkSweepWarmCacheAndFailSafe(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	oldTime := now.Add(-48 * time.Hour)
+	recentTime := now.Add(-2 * time.Hour)
+
+	makeHash := func(id int) string {
+		return fmt.Sprintf("sha256:%064x", id)
+	}
+	mustEncodeCDC := func(wholeHash string, chunkHashes ...string) []byte {
+		refs := make([]cdc.ChunkRef, 0, len(chunkHashes))
+		for _, ch := range chunkHashes {
+			refs = append(refs, cdc.ChunkRef{Hash: ch, Size: 16})
+		}
+		m, err := cdc.NewManifest(wholeHash, refs)
+		if err != nil {
+			t.Fatalf("cdc.NewManifest: %v", err)
+		}
+		raw, err := m.EncodeBinary()
+		if err != nil {
+			t.Fatalf("EncodeBinary: %v", err)
+		}
+		return raw
+	}
+
+	chunkLiveFile := makeHash(101)
+	chunkShared := makeHash(102)
+	chunkWarmCacheCDC := makeHash(103)
+	chunkWarmCacheEntry := makeHash(104)
+	chunkExpiredOrphan := makeHash(105)
+	chunkRecentOrphan := makeHash(106)
+
+	liveBlobHash := makeHash(201)
+	warmCacheFileHash := makeHash(202)
+	warmCacheManifestHash := makeHash(203)
+	expiredBlobHash := makeHash(204)
+
+	buildFixture := func() (*fakeGCSource, *batchDeleteFakeObjectStore, ObjectGCOptions) {
+		src := newFakeGCSource()
+		objs := &batchDeleteFakeObjectStore{
+			listingFakeObjectStore: &listingFakeObjectStore{fakeObjectStore: newFakeObjectStore()},
+			failGet:                map[string]error{},
+			failRangeGet:           map[string]error{},
+		}
+
+		// Live commit -> tree -> chunked blob (references chunkLiveFile + chunkShared).
+		src.roots = ObjectGCRoots{CommitIDs: []string{"c_live"}}
+		src.commits["c_live"] = ObjectGCCommitInfo{CommitID: "c_live", RootTreeID: "t_live"}
+		src.trees["t_live"] = []ObjectGCTreeEntry{
+			{Path: "/big.bin", Kind: "file", BlobID: "b_live", ContentHash: liveBlobHash},
+		}
+		objs.putWithTime(objectstore.BlobKey(liveBlobHash), mustEncodeCDC(liveBlobHash, chunkLiveFile, chunkShared), oldTime)
+		src.candidates = append(src.candidates, ObjectGCCandidate{
+			BlobID:          "b_live",
+			ContentHash:     liveBlobHash,
+			StorageLocation: objectstore.BlobKey(liveBlobHash),
+			Size:            64,
+			CreatedAt:       oldTime,
+		})
+
+		// Live warm cache SnapshotManifest -> references a CDC-chunked file blob
+		// (chunkShared + chunkWarmCacheCDC) AND a direct entry.Chunks chunk (chunkWarmCacheEntry).
+		objs.putWithTime(objectstore.BlobKey(warmCacheFileHash), mustEncodeCDC(warmCacheFileHash, chunkShared, chunkWarmCacheCDC), oldTime)
+		snapManifest, err := cachecfg.EncodeSnapshotManifest(cachecfg.SnapshotManifest{
+			Entries: []cachecfg.SnapshotManifestEntry{
+				{
+					Path:        "target/lib.rlib",
+					Kind:        cachecfg.SnapshotEntryFile,
+					ContentHash: warmCacheFileHash,
+					Size:        32,
+				},
+				{
+					Path:        "target/direct.o",
+					Kind:        cachecfg.SnapshotEntryFile,
+					ContentHash: makeHash(205),
+					Size:        16,
+					Chunks: []cachecfg.SnapshotManifestChunk{
+						{ContentHash: chunkWarmCacheEntry, Size: 16},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("EncodeSnapshotManifest: %v", err)
+		}
+		objs.putWithTime(objectstore.BlobKey(makeHash(205)), []byte("small-warm-blob"), oldTime)
+		objs.putWithTime(objectstore.BlobKey(warmCacheManifestHash), snapManifest, oldTime)
+
+		// Expired blob manifest referencing chunkShared (must keep!) + chunkExpiredOrphan (must sweep!).
+		objs.putWithTime(objectstore.BlobKey(expiredBlobHash), mustEncodeCDC(expiredBlobHash, chunkShared, chunkExpiredOrphan), oldTime)
+		src.candidates = append(src.candidates, ObjectGCCandidate{
+			BlobID:          "b_expired",
+			ContentHash:     expiredBlobHash,
+			StorageLocation: objectstore.BlobKey(expiredBlobHash),
+			Size:            64,
+			CreatedAt:       oldTime,
+		})
+
+		// Put all chunks.
+		for _, ch := range []string{chunkLiveFile, chunkShared, chunkWarmCacheCDC, chunkWarmCacheEntry, chunkExpiredOrphan} {
+			objs.putWithTime(objectstore.ChunkKey(ch), []byte("0123456789abcdef"), oldTime)
+		}
+		objs.putWithTime(objectstore.ChunkKey(chunkRecentOrphan), []byte("recent-chunk-dat"), recentTime)
+
+		opts := ObjectGCOptions{
+			GracePeriod: 24 * time.Hour,
+			ExtraRoots: func(context.Context) ([]string, error) {
+				return []string{warmCacheManifestHash}, nil
+			},
+			Now: func() time.Time { return now },
+		}
+		return src, objs, opts
+	}
+
+	// 1. Happy path: preserves all live/warm-cache/shared/recent chunks; sweeps expired manifest + expired orphan chunk.
+	src, objs, opts := buildFixture()
+	stats, err := RunObjectGC(ctx, src, objs, opts)
+	if err != nil {
+		t.Fatalf("RunObjectGC happy path: %v", err)
+	}
+	if stats.ReclaimedObjects != 2 {
+		t.Fatalf("ReclaimedObjects = %d, want 2 (b_expired + chunkExpiredOrphan); stats=%+v", stats.ReclaimedObjects, stats)
+	}
+	if stats.SkippedGraceWindow != 1 {
+		t.Fatalf("SkippedGraceWindow = %d, want 1 (chunkRecentOrphan)", stats.SkippedGraceWindow)
+	}
+	for _, keep := range []string{chunkLiveFile, chunkShared, chunkWarmCacheCDC, chunkWarmCacheEntry, chunkRecentOrphan} {
+		if _, err := objs.Get(ctx, objectstore.ChunkKey(keep), 0, 0); err != nil {
+			t.Fatalf("expected live/protected chunk %s preserved, err=%v", keep, err)
+		}
+	}
+	if _, err := objs.Get(ctx, objectstore.ChunkKey(chunkExpiredOrphan), 0, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected expired orphan chunk swept, err=%v", err)
+	}
+
+	// 2. Unreadable live manifest (I/O error) must abort sweeping blobs/chunks/ safely!
+	src2, objs2, opts2 := buildFixture()
+	objs2.failGet[objectstore.BlobKey(liveBlobHash)] = errors.New("simulated R2 timeout")
+	stats2, err := RunObjectGC(ctx, src2, objs2, opts2)
+	if err != nil {
+		t.Fatalf("RunObjectGC unreadable manifest should abort chunk sweep safely, got err=%v", err)
+	}
+	if stats2.ReclaimedObjects != 1 {
+		t.Fatalf("ReclaimedObjects = %d, want 1 (only b_expired; 0 chunks swept)", stats2.ReclaimedObjects)
+	}
+	if _, err := objs2.Get(ctx, objectstore.ChunkKey(chunkExpiredOrphan), 0, 0); err != nil {
+		t.Fatalf("expected 0 chunks swept when a live manifest is unreadable, err=%v", err)
+	}
+
+	// 3. Corrupt live CDC manifest (valid magic, bad CRC/body) must also abort sweeping blobs/chunks/ safely!
+	src3, objs3, opts3 := buildFixture()
+	corrupt := append([]byte{'G', 'S', 'C', 'D', 'C', 'M', 0x00, 0x01}, []byte("corrupted-body-bytes")...)
+	objs3.putWithTime(objectstore.BlobKey(liveBlobHash), corrupt, oldTime)
+	stats3, err := RunObjectGC(ctx, src3, objs3, opts3)
+	if err != nil {
+		t.Fatalf("RunObjectGC corrupt manifest should abort chunk sweep safely, got err=%v", err)
+	}
+	if stats3.ReclaimedObjects != 1 {
+		t.Fatalf("ReclaimedObjects = %d, want 1 (only b_expired; 0 chunks swept)", stats3.ReclaimedObjects)
+	}
+	if _, err := objs3.Get(ctx, objectstore.ChunkKey(chunkExpiredOrphan), 0, 0); err != nil {
+		t.Fatalf("expected 0 chunks swept when a live CDC manifest is corrupt, err=%v", err)
+	}
+
+	// 4. 0-byte live blob whose ranged Get (bytes=0-63) returns HTTP 416 InvalidRange
+	// must fall back to unranged Get(0, 0) and NOT abort chunk sweeping!
+	src4, objs4, opts4 := buildFixture()
+	emptyHash := makeHash(299)
+	emptyKey := objectstore.BlobKey(emptyHash)
+	objs4.putWithTime(emptyKey, []byte{}, oldTime)
+	objs4.failRangeGet[emptyKey] = errors.New("InvalidRange: HTTP 416 on 0-byte object")
+	src4.trees["t_live"] = append(src4.trees["t_live"], ObjectGCTreeEntry{
+		Path: "/empty.txt", Kind: "file", BlobID: "b_empty", ContentHash: emptyHash,
+	})
+	src4.candidates = append(src4.candidates, ObjectGCCandidate{
+		BlobID:          "b_empty",
+		ContentHash:     emptyHash,
+		StorageLocation: emptyKey,
+		Size:            0,
+		CreatedAt:       oldTime,
+	})
+	stats4, err := RunObjectGC(ctx, src4, objs4, opts4)
+	if err != nil {
+		t.Fatalf("RunObjectGC with 0-byte live blob: %v", err)
+	}
+	if stats4.ReclaimedObjects != 2 {
+		t.Fatalf("ReclaimedObjects = %d, want 2 (b_expired + chunkExpiredOrphan); stats=%+v", stats4.ReclaimedObjects, stats4)
+	}
+	if _, err := objs4.Get(ctx, objectstore.ChunkKey(chunkExpiredOrphan), 0, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected expired orphan chunk swept despite 0-byte live blob 416 range error, err=%v", err)
+	}
+
+	// 5. Corrupt warm cache SnapshotManifest (matching LooksLikeSnapshotManifest) must fail closed!
+	src5, objs5, opts5 := buildFixture()
+	objs5.putWithTime(objectstore.BlobKey(warmCacheManifestHash), []byte(`{"format":"`+cachecfg.SnapshotManifestFormat+`","version":1,"entries":"corrupt"}`), oldTime)
+	if _, err := RunObjectGC(ctx, src5, objs5, opts5); err == nil {
+		t.Fatalf("expected error on corrupt warm cache SnapshotManifest")
+	}
+	if _, err := objs5.Get(ctx, objectstore.ChunkKey(chunkExpiredOrphan), 0, 0); err != nil {
+		t.Fatalf("expected 0 deletions when warm cache SnapshotManifest is corrupt, err=%v", err)
+	}
+}
+
+type pagedFakeGCSource struct {
+	*fakeGCSource
+	pageLimit    int // optional cap to force small pages in test
+	pageCalls    int
+	fullListCall bool
+}
+
+func (p *pagedFakeGCSource) ListGCBlobCandidates(ctx context.Context) ([]ObjectGCCandidate, error) {
+	p.fullListCall = true
+	return p.fakeGCSource.ListGCBlobCandidates(ctx)
+}
+
+func (p *pagedFakeGCSource) ListGCBlobCandidatesPage(_ context.Context, afterBlobID string, limit int) ([]ObjectGCCandidate, error) {
+	p.pageCalls++
+	if p.candidatesErr != nil {
+		return nil, p.candidatesErr
+	}
+	if p.pageLimit > 0 && limit > p.pageLimit {
+		limit = p.pageLimit
+	}
+	sorted := make([]ObjectGCCandidate, 0, len(p.candidates))
+	for _, c := range p.candidates {
+		if p.deletedBlobIDs[c.BlobID] {
+			continue
+		}
+		if c.BlobID > afterBlobID {
+			sorted = append(sorted, c)
+		}
+	}
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].BlobID < sorted[j].BlobID })
+	if len(sorted) > limit {
+		sorted = sorted[:limit]
+	}
+	return sorted, nil
+}
+
+func TestRunObjectGC_PagedObjectGCSourceMultiPageAndCrossPageClosure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	oldTime := now.Add(-48 * time.Hour)
+
+	base := newFakeGCSource()
+	src := &pagedFakeGCSource{
+		fakeGCSource: base,
+		// Force tiny pages so we verify multi-page cursor iteration even with few rows.
+		// Note: we simulate 5,005 rows so DefaultObjectGCCandidatePageSize (5,000) naturally spans 2 pages!
+	}
+	objs := newFakeObjectStore()
+
+	// Create 5,005 candidates:
+	// - blob_00000 (on page 1) shares StorageLocation with blob_05004 (on page 2)!
+	// - Only blob_05004 is referenced by BlobID in roots -> cross-page closure MUST protect blob_00000's shared object!
+	// - All other blobs are dead & old -> swept.
+	sharedLoc := objectstore.BlobKey("sha256:sharedcrosspage")
+	objs.putWithTime(sharedLoc, []byte("shared"), oldTime)
+	base.roots = ObjectGCRoots{BlobIDs: []string{"blob_05004"}}
+
+	base.candidates = append(base.candidates, ObjectGCCandidate{
+		BlobID:          "blob_00000",
+		ContentHash:     "sha256:sharedcrosspage",
+		StorageLocation: sharedLoc,
+		Size:            6,
+		CreatedAt:       oldTime,
+	})
+	for i := 1; i < 5004; i++ {
+		h := fmt.Sprintf("sha256:%064x", i)
+		loc := objectstore.BlobKey(h)
+		objs.putWithTime(loc, []byte("d"), oldTime)
+		base.candidates = append(base.candidates, ObjectGCCandidate{
+			BlobID:          fmt.Sprintf("blob_%05d", i),
+			ContentHash:     h,
+			StorageLocation: loc,
+			Size:            1,
+			CreatedAt:       oldTime,
+		})
+	}
+	base.candidates = append(base.candidates, ObjectGCCandidate{
+		BlobID:          "blob_05004",
+		ContentHash:     "sha256:sharedcrosspage",
+		StorageLocation: sharedLoc,
+		Size:            6,
+		CreatedAt:       oldTime,
+	})
+
+	stats, err := RunObjectGC(ctx, src, objs, ObjectGCOptions{
+		GracePeriod: 24 * time.Hour,
+		BatchSize:   1000,
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("RunObjectGC paged: %v", err)
+	}
+	if src.fullListCall {
+		t.Fatalf("expected PagedObjectGCSource to be used instead of ListGCBlobCandidates")
+	}
+	if src.pageCalls < 4 {
+		t.Fatalf("expected at least 4 page calls (>=2 pages x >=2 passes), got %d", src.pageCalls)
+	}
+	if stats.CandidatesScanned != 5005 {
+		t.Fatalf("CandidatesScanned = %d, want 5005", stats.CandidatesScanned)
+	}
+	if stats.ReclaimedObjects != 5003 {
+		t.Fatalf("ReclaimedObjects = %d, want 5003 (preserving blob_00000 and blob_05004)", stats.ReclaimedObjects)
+	}
+	if _, err := objs.Get(ctx, sharedLoc, 0, 0); err != nil {
+		t.Fatalf("shared object across pages was swept: %v", err)
+	}
+	if base.deletedBlobIDs["blob_00000"] || base.deletedBlobIDs["blob_05004"] {
+		t.Fatalf("live cross-page blobs should not be deleted")
 	}
 }

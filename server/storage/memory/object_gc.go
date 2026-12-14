@@ -15,8 +15,10 @@ import (
 )
 
 var (
-	_ storage.ObjectGCBackend = (*Stores)(nil)
-	_ storage.ObjectLister    = (*ObjectStore)(nil)
+	_ storage.ObjectGCBackend     = (*Stores)(nil)
+	_ storage.ObjectLister        = (*ObjectStore)(nil)
+	_ storage.ObjectBatchDeleter  = (*ObjectStore)(nil)
+	_ storage.PagedObjectGCSource = (*memoryObjectGCSource)(nil)
 )
 
 type memGCTimestamps struct {
@@ -138,6 +140,29 @@ func (s *ObjectStore) ListObjects(ctx context.Context, prefix string) ([]storage
 
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out, nil
+}
+
+// DeleteBatch removes multiple in-memory objects in a single lock acquisition
+// for storage.ObjectBatchDeleter.
+func (s *ObjectStore) DeleteBatch(ctx context.Context, keys []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	ts := gcTimestampsFor(s.b)
+	s.b.mu.Lock()
+	for _, key := range keys {
+		delete(s.b.objects, key)
+	}
+	s.b.mu.Unlock()
+	ts.mu.Lock()
+	for _, key := range keys {
+		delete(ts.objectModTimes, key)
+	}
+	ts.mu.Unlock()
+	return nil
 }
 
 // RunObjectGC executes online reachable-graph mark-and-sweep GC against the
@@ -358,6 +383,27 @@ func (m *memoryObjectGCSource) ListGCBlobCandidates(ctx context.Context) ([]stor
 
 	sort.Slice(out, func(i, j int) bool { return out[i].BlobID < out[j].BlobID })
 	return out, nil
+}
+
+func (m *memoryObjectGCSource) ListGCBlobCandidatesPage(ctx context.Context, afterBlobID string, limit int) ([]storage.ObjectGCCandidate, error) {
+	all, err := m.ListGCBlobCandidates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = storage.DefaultObjectGCCandidatePageSize
+	}
+	start := sort.Search(len(all), func(i int) bool {
+		return all[i].BlobID > afterBlobID
+	})
+	if start >= len(all) {
+		return nil, nil
+	}
+	end := start + limit
+	if end > len(all) {
+		end = len(all)
+	}
+	return all[start:end], nil
 }
 
 func (m *memoryObjectGCSource) DeleteGCBlobs(ctx context.Context, blobIDs []string) error {

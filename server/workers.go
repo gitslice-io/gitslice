@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"gitslice.io/gitslice/core/objectstore"
+	"gitslice.io/gitslice/core/objectstore/packed"
 	"gitslice.io/gitslice/server/internal/clusterbus"
 	"gitslice.io/gitslice/server/internal/derived"
 	"gitslice.io/gitslice/server/internal/events"
@@ -95,6 +97,7 @@ func (a *App) StartWorkers(ctx context.Context) {
 		a.workers.Go(func() { a.runSliceManifestMigration(ctx) })
 		a.workers.Go(func() { a.runLogCompaction(ctx) })
 		a.workers.Go(func() { a.runObjectGC(ctx) })
+		a.workers.Go(func() { a.runPackCompaction(ctx) })
 	}
 	if a.indexWorker != nil {
 		a.workers.Go(func() { a.indexWorker.Run(ctx) })
@@ -295,9 +298,205 @@ func (a *App) runLogCompaction(ctx context.Context) {
 }
 
 const (
-	defaultObjectGCInterval = 1 * time.Hour
-	objectGCLeaseDuration   = 5 * time.Minute
+	defaultObjectGCInterval    = 1 * time.Hour
+	objectGCLeaseDuration      = 5 * time.Minute
+	defaultPackCompactInterval = 6 * time.Hour
+	packCompactLeaseDuration   = 10 * time.Minute
+	packCompactLeaseName       = "run_pack_compaction"
 )
+
+type gcListerStore struct {
+	objectstore.Store
+	lister storage.ObjectLister
+}
+
+func (s *gcListerStore) ListObjects(ctx context.Context, prefix string) ([]storage.ObjectInfo, error) {
+	return s.lister.ListObjects(ctx, prefix)
+}
+
+type gcBatchDeleterStore struct {
+	objectstore.Store
+	deleter   storage.ObjectBatchDeleter
+	packedIdx packed.Index
+}
+
+func (s *gcBatchDeleterStore) DeleteBatch(ctx context.Context, keys []string) error {
+	return deleteBatchWithPackedIndex(ctx, s.deleter, s.packedIdx, keys)
+}
+
+type gcListerBatchDeleterStore struct {
+	objectstore.Store
+	lister    storage.ObjectLister
+	deleter   storage.ObjectBatchDeleter
+	packedIdx packed.Index
+}
+
+func (s *gcListerBatchDeleterStore) ListObjects(ctx context.Context, prefix string) ([]storage.ObjectInfo, error) {
+	return s.lister.ListObjects(ctx, prefix)
+}
+
+func (s *gcListerBatchDeleterStore) DeleteBatch(ctx context.Context, keys []string) error {
+	return deleteBatchWithPackedIndex(ctx, s.deleter, s.packedIdx, keys)
+}
+
+func deleteBatchWithPackedIndex(ctx context.Context, deleter storage.ObjectBatchDeleter, packedIdx packed.Index, keys []string) error {
+	if packedIdx != nil {
+		for _, key := range keys {
+			if (strings.HasPrefix(key, "blobs/") && !strings.HasPrefix(key, "blobs/chunks/")) || strings.HasPrefix(key, "trees/") {
+				if err := packedIdx.DeleteKey(ctx, key); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return deleter.DeleteBatch(ctx, keys)
+}
+
+// gcObjectStore returns an objectstore.Store for RunObjectGC that routes reads
+// and single deletes through a.infra.objectStore (cache -> packed -> raw) while
+// exposing optional ObjectLister and ObjectBatchDeleter capabilities from
+// a.infra.rawObjectStore without modifying core wrappers.
+func (a *App) gcObjectStore() objectstore.Store {
+	if a == nil || a.infra == nil {
+		return nil
+	}
+	base := a.infra.objectStore
+	raw := a.infra.rawObjectStore
+	if raw == nil {
+		return base
+	}
+	if base == nil {
+		return raw
+	}
+	lister, hasLister := raw.(storage.ObjectLister)
+	if !hasLister {
+		lister, hasLister = base.(storage.ObjectLister)
+	}
+	deleter, hasDeleter := raw.(storage.ObjectBatchDeleter)
+	if !hasDeleter {
+		deleter, hasDeleter = base.(storage.ObjectBatchDeleter)
+	}
+	var packedIdx packed.Index
+	if a.infra.db != nil {
+		packedIdx = a.infra.db.PackedObjects()
+	}
+	switch {
+	case hasLister && hasDeleter:
+		return &gcListerBatchDeleterStore{
+			Store:     base,
+			lister:    lister,
+			deleter:   deleter,
+			packedIdx: packedIdx,
+		}
+	case hasLister:
+		return &gcListerStore{
+			Store:  base,
+			lister: lister,
+		}
+	case hasDeleter:
+		return &gcBatchDeleterStore{
+			Store:     base,
+			deleter:   deleter,
+			packedIdx: packedIdx,
+		}
+	default:
+		return base
+	}
+}
+
+type packCompactor interface {
+	CompactWithOptions(ctx context.Context, keep func(id string) bool, opts packed.CompactOptions) (packed.CompactStats, error)
+}
+
+func (a *App) packCompactor() packCompactor {
+	if a == nil || a.infra == nil {
+		return nil
+	}
+	if c, ok := a.infra.uncachedObjectStore.(packCompactor); ok {
+		return c
+	}
+	if c, ok := a.infra.objectStore.(packCompactor); ok {
+		return c
+	}
+	return nil
+}
+
+// runPackCompaction runs periodic lease-coordinated packfile compaction when
+// GITSLICE_PACK_COMPACT_ENABLED=1. It compacts packs whose live-byte ratio
+// falls below PackCompactMinLiveRatio (default 0.50) and deletes packs with
+// zero surviving indexed entries.
+func (a *App) runPackCompaction(ctx context.Context) {
+	if !a.cfg.Workers.PackCompactEnabled {
+		return
+	}
+	compactor := a.packCompactor()
+	if compactor == nil {
+		return
+	}
+	interval := a.cfg.Workers.PackCompactInterval
+	if interval <= 0 {
+		interval = defaultPackCompactInterval
+	}
+	minLiveRatio := a.cfg.Workers.PackCompactMinLiveRatio
+	if minLiveRatio <= 0 {
+		minLiveRatio = packed.DefaultCompactMinLiveRatio
+	} else if minLiveRatio > 1 {
+		minLiveRatio = 1
+	}
+	opts := packed.CompactOptions{
+		MinLiveRatio: minLiveRatio,
+		DryRun:       a.cfg.Workers.PackCompactDryRun,
+	}
+
+	compactOnce := func() bool {
+		unsupported := false
+		storage.WithLease(ctx, a.infra.db.Coordinator(), packCompactLeaseName, a.nodeID, packCompactLeaseDuration, func(leaseCtx context.Context) {
+			runCtx, cancel := context.WithTimeout(leaseCtx, packCompactLeaseDuration-15*time.Second)
+			defer cancel()
+			stats, err := compactor.CompactWithOptions(runCtx, nil, opts)
+			if err != nil {
+				if errors.Is(err, packed.ErrCompactionUnsupported) {
+					slog.Info("pack compaction skipped: packed object index does not support compaction")
+					unsupported = true
+					return
+				}
+				if runCtx.Err() == nil {
+					slog.Warn("pack compaction pass failed", "dry_run", opts.DryRun, "error", err)
+				}
+				return
+			}
+			slog.Info("pack compaction pass completed",
+				"dry_run", opts.DryRun,
+				"packs_scanned", stats.PacksScanned,
+				"packs_compacted", stats.PacksCompacted,
+				"packs_deleted", stats.PacksDeleted,
+				"packs_skipped", stats.PacksSkipped,
+				"objects_kept", stats.ObjectsKept,
+				"objects_removed", stats.ObjectsRemoved,
+				"bytes_before", stats.BytesBefore,
+				"bytes_after", stats.BytesAfter,
+				"bytes_reclaimed", stats.BytesReclaimed,
+			)
+		})
+		return !unsupported
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if a.gate != nil && a.gate.Wait(ctx) != nil {
+				return
+			}
+			if !compactOnce() {
+				return
+			}
+		}
+	}
+}
 
 type objectGCConfig struct {
 	enabled     bool
@@ -388,7 +587,7 @@ func (a *App) runObjectGC(ctx context.Context) {
 		storage.WithLease(ctx, a.infra.db.Coordinator(), storage.ObjectGCLeaseName, a.nodeID, objectGCLeaseDuration, func(leaseCtx context.Context) {
 			runCtx, cancel := context.WithTimeout(leaseCtx, objectGCLeaseDuration-15*time.Second)
 			defer cancel()
-			stats, err := gcBackend.RunObjectGC(runCtx, a.infra.objectStore, a.buildObjectGCOptions(gcCfg, nil))
+			stats, err := gcBackend.RunObjectGC(runCtx, a.gcObjectStore(), a.buildObjectGCOptions(gcCfg, nil))
 			if err != nil {
 				if runCtx.Err() == nil {
 					slog.Warn("object store gc pass failed", "dry_run", !gcCfg.apply, "error", err)

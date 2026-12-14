@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/contracts/cachecfg"
+	"gitslice.io/gitslice/core/cdc"
 	"gitslice.io/gitslice/core/objectstore"
 )
 
@@ -25,9 +27,21 @@ const (
 	// sweep batch when DryRun is false.
 	DefaultObjectGCBatchSize = 500
 
+	// DefaultObjectGCBatchDeleteLimit caps how many keys are sent per
+	// ObjectBatchDeleter.DeleteBatch call (matching S3/R2 DeleteObjects'
+	// 1,000-key limit).
+	DefaultObjectGCBatchDeleteLimit = 1000
+
+	// DefaultObjectGCCandidatePageSize is the number of metadata rows fetched
+	// per page when the ObjectGCSource implements PagedObjectGCSource.
+	DefaultObjectGCCandidatePageSize = 5000
+
 	// ObjectGCLeaseName is the distributed worker lease name coordinating
 	// periodic online object-store garbage collection across server replicas.
 	ObjectGCLeaseName = "run_object_gc"
+
+	cdcManifestProbeBytes = 64
+	maxCDCManifestBytes   = 64 << 20
 )
 
 // ObjectGCOptions configures an online reachable-graph mark-and-sweep GC pass.
@@ -90,6 +104,24 @@ type ObjectInfo struct {
 // falls back to sweeping metadata-tracked blob candidates only.
 type ObjectLister interface {
 	ListObjects(ctx context.Context, prefix string) ([]ObjectInfo, error)
+}
+
+// ObjectBatchDeleter is optionally implemented by objectstore.Store
+// implementations that support deleting multiple keys in a single request
+// (such as S3/R2 DeleteObjects). RunObjectGC chunks batch deletes up to
+// DefaultObjectGCBatchDeleteLimit (1,000) keys per call when supported,
+// falling back to per-key Delete otherwise.
+type ObjectBatchDeleter interface {
+	DeleteBatch(ctx context.Context, keys []string) error
+}
+
+// PagedObjectGCSource is optionally implemented by ObjectGCSource
+// implementations that support keyset-paginated enumeration of metadata-tracked
+// blob candidates ordered strictly by BlobID ascending. When implemented,
+// RunObjectGC streams candidates in bounded pages instead of loading the entire
+// blobs table into memory at once.
+type PagedObjectGCSource interface {
+	ListGCBlobCandidatesPage(ctx context.Context, afterBlobID string, limit int) ([]ObjectGCCandidate, error)
 }
 
 // ObjectGCCandidate represents one metadata-tracked blob candidate inspected
@@ -375,36 +407,33 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 		return stats, err
 	}
 
-	// Load candidate blobs from metadata and compute transitive live closure
+	// Stream candidate blobs from metadata (in bounded keyset pages when
+	// PagedObjectGCSource is supported) and compute transitive live closure
 	// across BlobID, ContentHash, and StorageLocation so shared object keys are
 	// never deleted when any live blob points to them.
-	candidates, err := source.ListGCBlobCandidates(ctx)
-	if err != nil {
-		stats.DurationMs = time.Since(startedAt).Milliseconds()
-		return stats, fmt.Errorf("list gc blob candidates: %w", err)
+	_, hasLister := objects.(ObjectLister)
+	var seenLocations map[string]struct{}
+	if hasLister {
+		seenLocations = make(map[string]struct{})
 	}
-
-	mark.closeOverCandidates(candidates)
-
-	liveCandidateBlobIDs := make(map[string]struct{}, len(candidates))
-	seenLocations := make(map[string]struct{}, len(candidates))
+	liveCandidateBlobIDs := make(map[string]struct{})
 	var reclaimable []sweepCandidate
 
-	stats.CandidatesScanned = int64(len(candidates))
-	for _, c := range candidates {
+	classifyCandidate := func(c ObjectGCCandidate) {
+		stats.CandidatesScanned++
 		loc := strings.TrimSpace(c.StorageLocation)
-		if loc != "" {
+		if hasLister && loc != "" {
 			seenLocations[loc] = struct{}{}
 		}
 		if mark.isCandidateLive(c) {
-			if c.BlobID != "" {
-				liveCandidateBlobIDs[c.BlobID] = struct{}{}
+			if id := strings.TrimSpace(c.BlobID); id != "" {
+				liveCandidateBlobIDs[id] = struct{}{}
 			}
-			continue
+			return
 		}
 		if c.CreatedAt.IsZero() || !c.CreatedAt.Before(cutoff) {
 			stats.SkippedGraceWindow++
-			continue
+			return
 		}
 		reclaimable = append(reclaimable, sweepCandidate{
 			blobID:          strings.TrimSpace(c.BlobID),
@@ -412,6 +441,43 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 			size:            c.Size,
 			createdAt:       c.CreatedAt.UTC(),
 		})
+	}
+
+	if pagedSource, ok := source.(PagedObjectGCSource); ok {
+		for {
+			changed := false
+			if err := streamGCCandidatePages(ctx, pagedSource, DefaultObjectGCCandidatePageSize, func(page []ObjectGCCandidate) error {
+				if mark.closeOverCandidatesPass(page) {
+					changed = true
+				}
+				return nil
+			}); err != nil {
+				stats.DurationMs = time.Since(startedAt).Milliseconds()
+				return stats, fmt.Errorf("list gc blob candidates: %w", err)
+			}
+			if !changed {
+				break
+			}
+		}
+		if err := streamGCCandidatePages(ctx, pagedSource, DefaultObjectGCCandidatePageSize, func(page []ObjectGCCandidate) error {
+			for _, c := range page {
+				classifyCandidate(c)
+			}
+			return nil
+		}); err != nil {
+			stats.DurationMs = time.Since(startedAt).Milliseconds()
+			return stats, fmt.Errorf("list gc blob candidates: %w", err)
+		}
+	} else {
+		candidates, err := source.ListGCBlobCandidates(ctx)
+		if err != nil {
+			stats.DurationMs = time.Since(startedAt).Milliseconds()
+			return stats, fmt.Errorf("list gc blob candidates: %w", err)
+		}
+		mark.closeOverCandidates(candidates)
+		for _, c := range candidates {
+			classifyCandidate(c)
+		}
 	}
 
 	// Count live blobs accurately: all live candidates plus any directly marked
@@ -424,12 +490,17 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 	}
 	stats.LiveBlobs = liveBlobCount
 
-	// Optional loose-object enumeration when the object store implements
-	// ObjectLister. Scoped strictly to loose whole-blob keys under "blobs/"
-	// (excluding FastCDC "blobs/chunks/" and any unsafe/traversal keys) so
-	// non-blob prefixes (trees, packs, CDC chunks, archived logs, release
-	// assets, avatars, conversations) are never touched. Falls back safely to
-	// metadata-only sweeping when unsupported.
+	// Optional loose-object and FastCDC chunk enumeration when the object store
+	// implements ObjectLister. Scoped strictly to canonical loose whole-blob
+	// keys under "blobs/" and FastCDC chunk keys under "blobs/chunks/"
+	// (rejecting any unsafe/traversal keys) so non-blob prefixes (trees, packs,
+	// archived logs, release assets, avatars, conversations) are never touched.
+	//
+	// Before sweeping any FastCDC chunk under "blobs/chunks/", every live blob
+	// key (including live warm build-cache snapshots from ExtraRoots) is probed
+	// for FastCDC manifests so no chunk referenced by any live file or warm
+	// cache is ever deleted. If any live manifest cannot be read or decoded,
+	// sweeping "blobs/chunks/" is aborted safely for this pass.
 	if objects != nil {
 		if lister, ok := objects.(ObjectLister); ok {
 			listed, err := lister.ListObjects(ctx, "blobs/")
@@ -437,8 +508,21 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 				stats.DurationMs = time.Since(startedAt).Milliseconds()
 				return stats, fmt.Errorf("list blob objects: %w", err)
 			}
+			var chunkObjects []ObjectInfo
+			hasEligibleChunkCandidate := false
 			for _, obj := range listed {
 				key := strings.TrimSpace(obj.Key)
+				if isSafeSweepableChunkKey(key) {
+					if _, alreadySeen := seenLocations[key]; alreadySeen {
+						continue
+					}
+					seenLocations[key] = struct{}{}
+					chunkObjects = append(chunkObjects, obj)
+					if !mark.isChunkKeyLive(key) && !obj.LastModified.IsZero() && obj.LastModified.Before(cutoff) {
+						hasEligibleChunkCandidate = true
+					}
+					continue
+				}
 				if !isSafeSweepableLooseBlobKey(key) {
 					continue
 				}
@@ -459,6 +543,36 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 					size:            obj.Size,
 					createdAt:       obj.LastModified.UTC(),
 				})
+			}
+
+			if len(chunkObjects) > 0 {
+				chunkSweepSafe := true
+				if hasEligibleChunkCandidate {
+					ok, err := collectLiveCDCChunkKeys(ctx, objects, mark)
+					if err != nil {
+						stats.DurationMs = time.Since(startedAt).Milliseconds()
+						return stats, err
+					}
+					chunkSweepSafe = ok
+				}
+				if chunkSweepSafe {
+					for _, obj := range chunkObjects {
+						key := strings.TrimSpace(obj.Key)
+						stats.CandidatesScanned++
+						if mark.isChunkKeyLive(key) {
+							continue
+						}
+						if obj.LastModified.IsZero() || !obj.LastModified.Before(cutoff) {
+							stats.SkippedGraceWindow++
+							continue
+						}
+						reclaimable = append(reclaimable, sweepCandidate{
+							storageLocation: key,
+							size:            obj.Size,
+							createdAt:       obj.LastModified.UTC(),
+						})
+					}
+				}
 			}
 		}
 	}
@@ -489,8 +603,11 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 		return stats, nil
 	}
 
-	// Batched deletion: remove objects from object storage first, then delete
-	// corresponding metadata rows in batches of BatchSize.
+	// Batched deletion: remove objects from object storage first (using
+	// ObjectBatchDeleter chunked up to DefaultObjectGCBatchDeleteLimit keys per
+	// call when supported, otherwise single Delete), then delete corresponding
+	// metadata rows in batches of BatchSize.
+	batchDeleter, hasBatchDeleter := objects.(ObjectBatchDeleter)
 	deletedLocations := make(map[string]struct{}, len(reclaimable))
 	for start := 0; start < len(reclaimable); start += batchSize {
 		if err := ctx.Err(); err != nil {
@@ -505,30 +622,90 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 		deletedBlobIDs := make([]string, 0, len(batch))
 		var deleteErr error
 
-		for _, item := range batch {
-			if err := ctx.Err(); err != nil {
-				deleteErr = err
-				break
-			}
-			if objects != nil && item.storageLocation != "" {
+		if objects != nil && hasBatchDeleter {
+			keysToDelete := make([]string, 0, len(batch))
+			queuedInBatch := make(map[string]struct{}, len(batch))
+			for _, item := range batch {
+				if item.storageLocation == "" {
+					continue
+				}
 				if !isSafeObjectKey(item.storageLocation) {
 					deleteErr = fmt.Errorf("refusing to delete unsafe object key %q: %w", item.storageLocation, ErrInvalid)
 					break
 				}
-				if _, alreadyDeleted := deletedLocations[item.storageLocation]; !alreadyDeleted {
-					if err := objects.Delete(ctx, item.storageLocation); err != nil && !isObjectDeleteNotFound(err) {
-						deleteErr = fmt.Errorf("delete object %s: %w", item.storageLocation, err)
+				if _, alreadyDeleted := deletedLocations[item.storageLocation]; alreadyDeleted {
+					continue
+				}
+				if _, dup := queuedInBatch[item.storageLocation]; dup {
+					continue
+				}
+				queuedInBatch[item.storageLocation] = struct{}{}
+				keysToDelete = append(keysToDelete, item.storageLocation)
+			}
+
+			if deleteErr == nil {
+				for kStart := 0; kStart < len(keysToDelete); kStart += DefaultObjectGCBatchDeleteLimit {
+					if err := ctx.Err(); err != nil {
+						deleteErr = err
 						break
 					}
-					deletedLocations[item.storageLocation] = struct{}{}
+					kEnd := kStart + DefaultObjectGCBatchDeleteLimit
+					if kEnd > len(keysToDelete) {
+						kEnd = len(keysToDelete)
+					}
+					keyChunk := keysToDelete[kStart:kEnd]
+					if err := batchDeleter.DeleteBatch(ctx, keyChunk); err != nil && !isObjectDeleteNotFound(err) {
+						deleteErr = fmt.Errorf("delete object batch (%d keys): %w", len(keyChunk), err)
+						break
+					}
+					for _, k := range keyChunk {
+						deletedLocations[k] = struct{}{}
+					}
 				}
 			}
-			if item.blobID != "" {
-				deletedBlobIDs = append(deletedBlobIDs, item.blobID)
+
+			for _, item := range batch {
+				if item.storageLocation != "" {
+					if _, ok := deletedLocations[item.storageLocation]; !ok {
+						continue
+					}
+				} else if deleteErr != nil {
+					continue
+				}
+				if item.blobID != "" {
+					deletedBlobIDs = append(deletedBlobIDs, item.blobID)
+				}
+				stats.ReclaimedObjects++
+				if item.size > 0 {
+					stats.ReclaimedBytes += item.size
+				}
 			}
-			stats.ReclaimedObjects++
-			if item.size > 0 {
-				stats.ReclaimedBytes += item.size
+		} else {
+			for _, item := range batch {
+				if err := ctx.Err(); err != nil {
+					deleteErr = err
+					break
+				}
+				if objects != nil && item.storageLocation != "" {
+					if !isSafeObjectKey(item.storageLocation) {
+						deleteErr = fmt.Errorf("refusing to delete unsafe object key %q: %w", item.storageLocation, ErrInvalid)
+						break
+					}
+					if _, alreadyDeleted := deletedLocations[item.storageLocation]; !alreadyDeleted {
+						if err := objects.Delete(ctx, item.storageLocation); err != nil && !isObjectDeleteNotFound(err) {
+							deleteErr = fmt.Errorf("delete object %s: %w", item.storageLocation, err)
+							break
+						}
+						deletedLocations[item.storageLocation] = struct{}{}
+					}
+				}
+				if item.blobID != "" {
+					deletedBlobIDs = append(deletedBlobIDs, item.blobID)
+				}
+				stats.ReclaimedObjects++
+				if item.size > 0 {
+					stats.ReclaimedBytes += item.size
+				}
 			}
 		}
 
@@ -562,6 +739,8 @@ type objectGCMarkState struct {
 	liveBlobIDs       map[string]struct{}
 	liveContentHashes map[string]struct{}
 	liveObjectKeys    map[string]struct{}
+	liveChunkKeys     map[string]struct{}
+	leafChunkBlobKeys map[string]struct{}
 }
 
 func newObjectGCMarkState() *objectGCMarkState {
@@ -572,7 +751,33 @@ func newObjectGCMarkState() *objectGCMarkState {
 		liveBlobIDs:       map[string]struct{}{},
 		liveContentHashes: map[string]struct{}{},
 		liveObjectKeys:    map[string]struct{}{},
+		liveChunkKeys:     map[string]struct{}{},
+		leafChunkBlobKeys: map[string]struct{}{},
 	}
+}
+
+func (m *objectGCMarkState) markChunkHash(hash string) {
+	hash = strings.TrimSpace(hash)
+	if hash == "" {
+		return
+	}
+	if key := objectstore.ChunkKey(hash); key != "" {
+		m.liveChunkKeys[key] = struct{}{}
+	}
+}
+
+func (m *objectGCMarkState) isChunkKeyLive(key string) bool {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return false
+	}
+	if _, ok := m.liveChunkKeys[key]; ok {
+		return true
+	}
+	if _, ok := m.liveObjectKeys[key]; ok {
+		return true
+	}
+	return false
 }
 
 func (m *objectGCMarkState) markBlobID(id string) {
@@ -662,41 +867,161 @@ func (m *objectGCMarkState) isObjectKeyLive(key string) bool {
 }
 
 func (m *objectGCMarkState) closeOverCandidates(candidates []ObjectGCCandidate) {
-	for {
-		changed := false
-		for _, c := range candidates {
-			if !m.isCandidateLive(c) {
-				continue
+	for m.closeOverCandidatesPass(candidates) {
+	}
+}
+
+func (m *objectGCMarkState) closeOverCandidatesPass(candidates []ObjectGCCandidate) bool {
+	changed := false
+	for _, c := range candidates {
+		if !m.isCandidateLive(c) {
+			continue
+		}
+		if id := strings.TrimSpace(c.BlobID); id != "" {
+			if _, ok := m.liveBlobIDs[id]; !ok {
+				m.liveBlobIDs[id] = struct{}{}
+				changed = true
 			}
-			if id := strings.TrimSpace(c.BlobID); id != "" {
-				if _, ok := m.liveBlobIDs[id]; !ok {
-					m.liveBlobIDs[id] = struct{}{}
-					changed = true
-				}
+		}
+		if h := strings.TrimSpace(c.ContentHash); h != "" {
+			if _, ok := m.liveContentHashes[h]; !ok {
+				m.liveContentHashes[h] = struct{}{}
+				changed = true
 			}
-			if h := strings.TrimSpace(c.ContentHash); h != "" {
-				if _, ok := m.liveContentHashes[h]; !ok {
-					m.liveContentHashes[h] = struct{}{}
-					changed = true
-				}
-				if key := objectstore.BlobKey(h); key != "" {
-					if _, ok := m.liveObjectKeys[key]; !ok {
-						m.liveObjectKeys[key] = struct{}{}
-						changed = true
-					}
-				}
-			}
-			if loc := strings.TrimSpace(c.StorageLocation); loc != "" {
-				if _, ok := m.liveObjectKeys[loc]; !ok {
-					m.liveObjectKeys[loc] = struct{}{}
+			if key := objectstore.BlobKey(h); key != "" {
+				if _, ok := m.liveObjectKeys[key]; !ok {
+					m.liveObjectKeys[key] = struct{}{}
 					changed = true
 				}
 			}
 		}
-		if !changed {
-			break
+		if loc := strings.TrimSpace(c.StorageLocation); loc != "" {
+			if _, ok := m.liveObjectKeys[loc]; !ok {
+				m.liveObjectKeys[loc] = struct{}{}
+				changed = true
+			}
 		}
 	}
+	return changed
+}
+
+func streamGCCandidatePages(ctx context.Context, source PagedObjectGCSource, pageSize int, fn func(page []ObjectGCCandidate) error) error {
+	if pageSize <= 0 {
+		pageSize = DefaultObjectGCCandidatePageSize
+	}
+	afterBlobID := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		page, err := source.ListGCBlobCandidatesPage(ctx, afterBlobID, pageSize)
+		if err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			return nil
+		}
+		if err := fn(page); err != nil {
+			return err
+		}
+		lastID := page[len(page)-1].BlobID
+		if lastID == "" || (afterBlobID != "" && lastID <= afterBlobID) {
+			return fmt.Errorf("paged gc candidate cursor did not advance (%q <= %q)", lastID, afterBlobID)
+		}
+		afterBlobID = lastID
+		if len(page) < pageSize {
+			return nil
+		}
+	}
+}
+
+// collectLiveCDCChunkKeys inspects every live blob key in mark.liveObjectKeys
+// for a FastCDC manifest (probing the first 64 bytes before reading full
+// manifests) and marks every referenced chunk key live in mark.liveChunkKeys.
+//
+// Returns (true, nil) only when every live blob was successfully inspected.
+// If any live blob cannot be read or has an unreadable/corrupt CDC manifest,
+// returns (false, nil) so the caller aborts sweeping "blobs/chunks/" safely
+// rather than risking data loss. Context cancellation returns (false, err).
+func collectLiveCDCChunkKeys(ctx context.Context, objects objectstore.Store, mark *objectGCMarkState) (bool, error) {
+	if objects == nil {
+		return false, nil
+	}
+	liveBlobKeys := make([]string, 0, len(mark.liveObjectKeys))
+	for key := range mark.liveObjectKeys {
+		if !isSafeSweepableLooseBlobKey(key) {
+			continue
+		}
+		liveBlobKeys = append(liveBlobKeys, key)
+	}
+	sort.Strings(liveBlobKeys)
+
+	for _, key := range liveBlobKeys {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		rc, err := objects.Get(ctx, key, 0, cdcManifestProbeBytes)
+		if err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			if _, isLeafChunk := mark.leafChunkBlobKeys[key]; isLeafChunk && isObjectDeleteNotFound(err) {
+				continue
+			}
+			// R2/S3 returns HTTP 416 InvalidRange for ranged reads (bytes=0-63)
+			// on 0-byte objects (such as empty files). Fall back to an unranged
+			// Get limited to cdcManifestProbeBytes before aborting chunk sweep.
+			if !isObjectDeleteNotFound(err) {
+				rc, err = objects.Get(ctx, key, 0, 0)
+			}
+			if err != nil {
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
+				slog.Warn("aborting FastCDC chunk sweep: failed to probe live blob manifest", "key", key, "error", err)
+				return false, nil
+			}
+		}
+		probe, readErr := io.ReadAll(io.LimitReader(rc, cdcManifestProbeBytes))
+		_ = rc.Close()
+		if readErr != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			slog.Warn("aborting FastCDC chunk sweep: failed to read live blob manifest probe", "key", key, "error", readErr)
+			return false, nil
+		}
+		if !cdc.HasManifestPrefix(probe) {
+			continue
+		}
+
+		fullRC, err := objects.Get(ctx, key, 0, 0)
+		if err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			slog.Warn("aborting FastCDC chunk sweep: failed to read live CDC manifest", "key", key, "error", err)
+			return false, nil
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(fullRC, maxCDCManifestBytes+1))
+		_ = fullRC.Close()
+		if readErr != nil || len(raw) > maxCDCManifestBytes {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			slog.Warn("aborting FastCDC chunk sweep: failed to load live CDC manifest", "key", key, "error", readErr, "bytes", len(raw))
+			return false, nil
+		}
+		manifest, decErr := cdc.DecodeManifest(raw)
+		if decErr != nil {
+			slog.Warn("aborting FastCDC chunk sweep: failed to decode live CDC manifest", "key", key, "error", decErr)
+			return false, nil
+		}
+		for _, ch := range manifest.Chunks {
+			mark.markChunkHash(ch.Hash)
+		}
+	}
+	return true, nil
 }
 
 func isDirectObjectKeyPrefix(s string) bool {
@@ -737,6 +1062,15 @@ func isSafeSweepableLooseBlobKey(key string) bool {
 		return false
 	}
 	return true
+}
+
+// isSafeSweepableChunkKey permits only canonical FastCDC chunk keys under
+// "blobs/chunks/".
+func isSafeSweepableChunkKey(key string) bool {
+	if !isSafeObjectKey(key) {
+		return false
+	}
+	return strings.HasPrefix(key, "blobs/chunks/") && len(key) > len("blobs/chunks/")
 }
 
 func isObjectDeleteNotFound(err error) bool {
@@ -781,12 +1115,15 @@ func markCacheSnapshotManifestBlobs(ctx context.Context, objects objectstore.Sto
 	if err != nil {
 		return err
 	}
-	if len(raw) > cachecfg.MaxSnapshotManifestBytes || !cachecfg.LooksLikeSnapshotManifest(raw) {
+	if !cachecfg.LooksLikeSnapshotManifest(raw) {
 		return nil
+	}
+	if len(raw) > cachecfg.MaxSnapshotManifestBytes {
+		return fmt.Errorf("warm cache snapshot manifest %s exceeds max size (%d bytes)", key, cachecfg.MaxSnapshotManifestBytes)
 	}
 	manifest, err := cachecfg.DecodeSnapshotManifest(raw)
 	if err != nil {
-		return nil
+		return fmt.Errorf("decode warm cache snapshot manifest %s: %w", key, err)
 	}
 	for _, entry := range manifest.Entries {
 		if entry.Kind == cachecfg.SnapshotEntryFile {
@@ -796,6 +1133,10 @@ func markCacheSnapshotManifestBlobs(ctx context.Context, objects objectstore.Sto
 			for _, ch := range entry.Chunks {
 				if ch.ContentHash != "" {
 					mark.markContentHash(ch.ContentHash)
+					mark.markChunkHash(ch.ContentHash)
+					if blobKey := objectstore.BlobKey(ch.ContentHash); blobKey != "" {
+						mark.leafChunkBlobKeys[blobKey] = struct{}{}
+					}
 				}
 			}
 		}
