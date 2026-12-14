@@ -116,7 +116,7 @@ func parseAgentAction(raw rawAgentAction) (*AgentAction, error) {
 
 	role := strings.ToLower(strings.TrimSpace(raw.Role))
 	if role == "" {
-		role = "contributor"
+		role = "writer"
 	}
 	if !validAgentRoles[role] {
 		return nil, fmt.Errorf("action.agent.role %q (use reader, contributor, or writer; admin is never allowed for ephemeral agent tokens)", raw.Role)

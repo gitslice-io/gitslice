@@ -262,8 +262,7 @@ combined with live actionable items and push event streaming
   `WatchEvents` `[server-stream]` (live check/automation/changeset/inbox push
   events with 20-second keepalive heartbeats)
 - Persisted notification kinds: `changeset.approved`, `changeset.ci_approved`,
-  `changeset.submitted`, `changeset.ci_approval_needed`, `decision.requested`,
-  and `decision.resolved`. When a changeset author is a claimed agent,
+  `changeset.submitted`, and `changeset.ci_approval_needed`. When a changeset author is a claimed agent,
   notifications also fan out to its human controller.
 
 ### 3.13 `AutomationService` (`proto/core/v1/automation.proto`)
@@ -285,14 +284,7 @@ active automation run:
 - Scoped check & repo access: `CreateCheck`, `UpdateCheck`, `ReadFile`,
   `ListDirectory`, `GetChangeset`, `DiffChangeset`
 
-### 3.15 `DecisionService` (`proto/core/v1/decision.proto`)
-Structured Human-in-the-Loop (HITL) decision requests allowing autonomous agents
-to escalate high-leverage choices and park at zero tokens until resolved (with
-optional signed Markdown decision record commits via `CompareAndSwapFile`):
-
-- `CreateDecision`, `GetDecision`, `ListDecisions`, `ResolveDecision`
-
-### 3.16 `CacheService` (`proto/core/v1/cache.proto`)
+### 3.15 `CacheService` (`proto/core/v1/cache.proto`)
 Ephemeral warm build-cache snapshots scoped to slices with `main` vs.
 `draft:<id>` isolation ([45_warm_build_cache_and_gc.md](45_warm_build_cache_and_gc.md)):
 

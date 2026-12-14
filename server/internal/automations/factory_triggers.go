@@ -76,6 +76,9 @@ func (e *Engine) syncFolderTriggers(ctx context.Context, account, folder, treeID
 	var webhooks []storage.InboundWebhook
 	for _, name := range sortedNames(parsed.Automations) {
 		t := parsed.Automations[name]
+		if !t.IsEnabled() {
+			continue
+		}
 		id := ID(root, folder, name)
 		if t.Schedule != nil && contains(t.On, EventSchedule) {
 			nextFire, ferr := NextScheduleFire(*t.Schedule, now)

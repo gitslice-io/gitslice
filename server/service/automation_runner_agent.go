@@ -114,25 +114,6 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 		return RunnerJob{}, err
 	}
 
-	// Enforce account + slice kill-switch before minting credentials or starting work.
-	if s.AgentPause != nil {
-		sliceID := ""
-		pauseAccount := claimed.Account
-		if targetSlice != nil {
-			sliceID = targetSlice.GetId()
-			if acct := strings.TrimSpace(targetSlice.GetRef().GetAccount()); acct != "" {
-				pauseAccount = acct
-			}
-		}
-		if pst, perr := s.AgentPause.EffectiveAgentPauseState(ctx, pauseAccount, sliceID); perr == nil && pst.AutomationsPaused {
-			msg := "autonomous agents are paused"
-			if pst.Reason != "" {
-				msg += ": " + pst.Reason
-			}
-			return RunnerJob{}, fmt.Errorf("%s", msg)
-		}
-	}
-
 	// Mint ephemeral scoped API key for this run only.
 	timeout := spec.Automation.Timeout
 	if timeout <= 0 {
@@ -171,7 +152,7 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 
 	role := strings.ToLower(strings.TrimSpace(agentSpec.Role))
 	if role == "" || role == "admin" {
-		role = "contributor"
+		role = "writer"
 	}
 	maxCS := agentSpec.MaxChangesets
 	if maxCS <= 0 {

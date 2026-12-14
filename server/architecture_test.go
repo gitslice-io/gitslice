@@ -224,7 +224,6 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 	for _, domainPkg := range []string{
 		"service/cache",
 		"service/codeintel",
-		"service/decision",
 		"service/issue",
 		"service/notification",
 		"service/release",

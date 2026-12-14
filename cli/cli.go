@@ -21,7 +21,6 @@ import (
 	codeintelcmd "gitslice.io/gitslice/cli/internal/cmd/codeintel"
 	"gitslice.io/gitslice/cli/internal/cmd/configcmd"
 	"gitslice.io/gitslice/cli/internal/cmd/contextcmd"
-	"gitslice.io/gitslice/cli/internal/cmd/decision"
 	"gitslice.io/gitslice/cli/internal/cmd/doctor"
 	"gitslice.io/gitslice/cli/internal/cmd/feedback"
 	fscmd "gitslice.io/gitslice/cli/internal/cmd/fs"
@@ -232,7 +231,6 @@ func (r Runner) rootCommand() *cobra.Command {
 		intent.NewCommand(app, opts, intent.Deps{}),
 		tag.NewCommand(app, opts),
 		issue.NewCommand(app, opts),
-		decision.NewCommand(app, opts),
 	)
 	authDeps := r.authDeps()
 	doctorDeps := r.doctorDeps()

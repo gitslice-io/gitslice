@@ -240,4 +240,41 @@ automations:
 			}
 		}
 	})
+
+	t.Run("enabled flag and default writer role", func(t *testing.T) {
+		raw := `
+version: 1
+automations:
+  active-agent:
+    on: [manual]
+    action:
+      agent:
+        runs_on: [dev]
+        prompt: fix
+  paused-agent:
+    enabled: false
+    on: [schedule]
+    schedule:
+      cron: "0 * * * *"
+    action:
+      agent:
+        runs_on: [dev]
+        prompt: audit
+`
+		f, err := Parse([]byte(raw))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		active := f.Automations["active-agent"]
+		if !active.IsEnabled() {
+			t.Fatalf("active-agent.IsEnabled() = false, want true")
+		}
+		if active.Action.Agent.Role != "writer" {
+			t.Fatalf("default agent role = %q, want writer", active.Action.Agent.Role)
+		}
+		paused := f.Automations["paused-agent"]
+		if paused.IsEnabled() {
+			t.Fatalf("paused-agent.IsEnabled() = true, want false")
+		}
+	})
 }

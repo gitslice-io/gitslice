@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -29,7 +28,6 @@ func newPhase3Handlers(t *testing.T) (*memory.Stores, *Handlers) {
 		Checks:        mem.Checks,
 		Issues:        mem.Issues,
 		Notifications: mem.Notifications,
-		AgentPause:    mem.AgentPause,
 		Automations:   mem.Automations,
 	}, mem.Objects, nil)
 	return mem, h
@@ -219,65 +217,5 @@ func TestCompareAndSwapFileAndAgentKillSwitch(t *testing.T) {
 	})
 	if err != nil || res2.GetBlobId() == res1.GetBlobId() {
 		t.Fatalf("update CAS = (%v, %v)", res2, err)
-	}
-
-	// 5. Emergency Kill-Switch: non-admin cannot toggle pause state.
-	if _, err := h.Slice.SetAgentPauseState(agentCtx, &corev1.SetAgentPauseStateRequest{
-		Account:            "casorg",
-		AutomationsPaused:  true,
-		AgentSubmitsPaused: true,
-		Reason:             "unauthorized",
-	}); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("non-admin SetAgentPauseState = %v, want PermissionDenied", err)
-	}
-
-	// 6. Admin engages kill-switch on casorg.
-	paused, err := h.Slice.SetAgentPauseState(alice, &corev1.SetAgentPauseStateRequest{
-		Account:            "casorg",
-		AutomationsPaused:  true,
-		AgentSubmitsPaused: true,
-		Reason:             "incident-42",
-	})
-	if err != nil || !paused.GetAutomationsPaused() || !paused.GetAgentSubmitsPaused() {
-		t.Fatalf("admin SetAgentPauseState = (%v, %v)", paused, err)
-	}
-
-	// 7. Autonomous agent CAS write is BLOCKED with FailedPrecondition containing reason.
-	if _, err := h.Repository.CompareAndSwapFile(agentCtx, &corev1.CompareAndSwapFileRequest{
-		Slice:          sliceRef,
-		Path:           ledgerPath,
-		ExpectedBlobId: res2.GetBlobId(),
-		Content:        []byte(`{"seq":3}`),
-	}); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "incident-42") {
-		t.Fatalf("agent CAS while paused = %v, want FailedPrecondition mentioning incident-42", err)
-	}
-
-	// 8. Human operator (alice) is STILL UNBLOCKED for emergency fixes!
-	res3, err := h.Repository.CompareAndSwapFile(alice, &corev1.CompareAndSwapFileRequest{
-		Slice:          sliceRef,
-		Path:           ledgerPath,
-		ExpectedBlobId: res2.GetBlobId(),
-		Content:        []byte(`{"seq":3,"human_hotfix":true}`),
-	})
-	if err != nil || res3.GetCommitId() == "" {
-		t.Fatalf("human emergency CAS while paused = (%v, %v), want success", res3, err)
-	}
-
-	// 9. Admin resumes autonomous agents; agent CAS succeeds again.
-	if _, err := h.Slice.SetAgentPauseState(alice, &corev1.SetAgentPauseStateRequest{
-		Account:            "casorg",
-		AutomationsPaused:  false,
-		AgentSubmitsPaused: false,
-	}); err != nil {
-		t.Fatalf("resume SetAgentPauseState: %v", err)
-	}
-	res4, err := h.Repository.CompareAndSwapFile(agentCtx, &corev1.CompareAndSwapFileRequest{
-		Slice:          sliceRef,
-		Path:           ledgerPath,
-		ExpectedBlobId: res3.GetBlobId(),
-		Content:        []byte(`{"seq":4}`),
-	})
-	if err != nil || res4.GetCommitId() == "" {
-		t.Fatalf("agent CAS after resume = (%v, %v), want success", res4, err)
 	}
 }

@@ -132,6 +132,9 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 		}
 		for _, name := range sortedNames(parsed.Automations) {
 			t := parsed.Automations[name]
+			if !t.IsEnabled() {
+				continue
+			}
 			automationspec.ApplyFolderDockerfileDefault(&t, hasFolderDockerfile)
 			id := ID(root, folder, name)
 			if ev.Only != "" {
@@ -347,6 +350,9 @@ func List(ctx context.Context, tree TreeReader, rootTreeID, account, folder stri
 		}
 		for _, name := range sortedNames(parsed.Automations) {
 			t := parsed.Automations[name]
+			if !t.IsEnabled() {
+				continue
+			}
 			automationspec.ApplyFolderDockerfileDefault(&t, hasFolderDockerfile)
 			matches = append(matches, Match{ID: ID(root, f, name), Name: name, Folder: f, Automation: t})
 		}

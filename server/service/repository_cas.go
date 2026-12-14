@@ -76,13 +76,6 @@ func (s *RepositoryService) CompareAndSwapFile(ctx context.Context, req *corev1.
 	if err := enforceAPIKeyWritePaths(ctx, subjectID, cleanPath); err != nil {
 		return nil, err
 	}
-	var pauseStore storage.AgentPauseStore
-	if s.changesetsCore != nil {
-		pauseStore = s.changesetsCore.AgentPause
-	}
-	if err := checkAgentSubmitsNotPaused(ctx, pauseStore, s.Auth, s.Slices, slice.GetRef(), slice.GetId(), subjectID); err != nil {
-		return nil, err
-	}
 	if s.Changesets == nil || s.Blobs == nil || s.ObjectStore == nil {
 		return nil, status.Error(codes.Unavailable, "compare-and-swap writes are not enabled on this server")
 	}

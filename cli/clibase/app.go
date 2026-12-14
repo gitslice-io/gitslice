@@ -36,7 +36,6 @@ type Session interface {
 	Automation() corev1.AutomationServiceClient
 	Notification() corev1.NotificationServiceClient
 	Issue() corev1.IssueServiceClient
-	Decision() corev1.DecisionServiceClient
 }
 
 // App provides the shared CLI runtime capabilities (IO streams, config/env,

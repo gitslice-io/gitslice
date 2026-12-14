@@ -57,8 +57,6 @@ type DB struct {
 	releases       *ReleaseStore
 	codeIntel      *CodeIntelStore
 	notifications  *NotificationStore
-	agentPause     *AgentPauseStore
-	decisions      *DecisionStore
 	caches         *CacheStore
 	projectors     *ProjectorStore
 	blames         *BlameStore
@@ -344,16 +342,6 @@ func (d *DB) Notifications() *NotificationStore {
 	return d.notifications
 }
 
-// AgentPause returns the autonomous-agent kill-switch store.
-func (d *DB) AgentPause() *AgentPauseStore {
-	return d.agentPause
-}
-
-// Decisions returns the Human-in-the-Loop (HITL) decisions store.
-func (d *DB) Decisions() *DecisionStore {
-	return d.decisions
-}
-
 // Caches returns the warm build-cache snapshot metadata store (RFC 45).
 func (d *DB) Caches() *CacheStore {
 	return d.caches
@@ -408,8 +396,6 @@ func (d *DB) initStores() {
 	d.releases = &ReleaseStore{db: d.db}
 	d.codeIntel = &CodeIntelStore{db: d.db, readPool: d.readPool}
 	d.notifications = &NotificationStore{db: d.db}
-	d.agentPause = &AgentPauseStore{db: d.db}
-	d.decisions = &DecisionStore{db: d.db}
 	d.caches = &CacheStore{db: d.db, readPool: d.readPool}
 	d.projectors = &ProjectorStore{db: d.db}
 	d.blames = &BlameStore{db: d.db, readPool: d.readPool, objects: d.logObjects}

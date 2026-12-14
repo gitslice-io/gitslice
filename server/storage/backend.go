@@ -88,8 +88,6 @@ type Backend interface {
 	Releases() ReleaseStore
 	CodeIntel() CodeIntelStore
 	Notifications() NotificationStore
-	AgentPause() AgentPauseStore
-	Decisions() DecisionStore
 	Caches() CacheStore
 	Projectors() ProjectorStore
 	PackedObjects() packed.Index

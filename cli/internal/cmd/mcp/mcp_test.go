@@ -108,9 +108,6 @@ func (s *stubSession) Notification() corev1.NotificationServiceClient {
 func (s *stubSession) Issue() corev1.IssueServiceClient {
 	return corev1.NewIssueServiceClient(s.conn)
 }
-func (s *stubSession) Decision() corev1.DecisionServiceClient {
-	return corev1.NewDecisionServiceClient(s.conn)
-}
 
 type fakeMCPServer struct {
 	corev1.UnimplementedRepositoryServiceServer

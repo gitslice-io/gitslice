@@ -147,6 +147,7 @@ type File struct {
 
 // Automation is one entry of an automations file.
 type Automation struct {
+	Enabled        *bool                `json:"enabled,omitempty"`
 	Description    string               `json:"description,omitempty"`
 	On             []string             `json:"on"`
 	Paths          []string             `json:"paths,omitempty"`
@@ -174,6 +175,13 @@ type Automation struct {
 	TimeoutExplicit bool          `json:"timeout_explicit,omitempty"`
 	Retry           int           `json:"retry,omitempty"`
 	Action          Action        `json:"action"`
+}
+
+// IsEnabled reports whether this automation is active. Omitting enabled in
+// .gitslice/automations.yaml defaults to true; setting enabled: false pauses
+// all event, schedule, webhook, and manual runs via versioned file control.
+func (a Automation) IsEnabled() bool {
+	return a.Enabled == nil || *a.Enabled
 }
 
 // Action is what an automation does: an HTTP call, a worker script, bash in a
@@ -275,6 +283,7 @@ func (r *rawSecrets) UnmarshalYAML(value *yaml.Node) error {
 }
 
 type rawAutomation struct {
+	Enabled     *bool                   `yaml:"enabled"`
 	Description string                  `yaml:"description"`
 	On          []string                `yaml:"on"`
 	Paths       []string                `yaml:"paths"`
@@ -511,6 +520,10 @@ func hasAnyChangesetEvent(events []string) bool {
 
 func parseAutomation(name string, raw rawAutomation, defaults *Defaults, services map[string]checks.Service) (Automation, error) {
 	var t Automation
+	if raw.Enabled != nil {
+		v := *raw.Enabled
+		t.Enabled = &v
+	}
 	t.Description = strings.TrimSpace(raw.Description)
 	if len(t.Description) > MaxDescriptionLen {
 		return t, fmt.Errorf("description is longer than %d bytes", MaxDescriptionLen)

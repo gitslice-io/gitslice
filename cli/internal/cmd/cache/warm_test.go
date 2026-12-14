@@ -194,7 +194,6 @@ func (s *warmTestSession) Secret() corev1.SecretServiceClient                 { 
 func (s *warmTestSession) Automation() corev1.AutomationServiceClient         { return nil }
 func (s *warmTestSession) Notification() corev1.NotificationServiceClient     { return nil }
 func (s *warmTestSession) Issue() corev1.IssueServiceClient                   { return nil }
-func (s *warmTestSession) Decision() corev1.DecisionServiceClient             { return nil }
 
 type warmTestApp struct {
 	stubApp

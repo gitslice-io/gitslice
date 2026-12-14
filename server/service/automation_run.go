@@ -44,7 +44,6 @@ type AutomationRunService struct {
 	Blobs            storage.BlobStore
 	Slices           storage.SliceStore
 	Issues           storage.IssueStore
-	AgentPause       storage.AgentPauseStore
 	Repository       storage.RepositoryStore
 	Checks           storage.CheckStore
 	Automations      storage.AutomationStore

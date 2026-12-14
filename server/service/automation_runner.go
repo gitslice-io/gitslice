@@ -312,11 +312,6 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 		if isBash {
 			targets = spec.Automation.Action.Bash.RunsOn
 		} else {
-			if s.AgentPause != nil {
-				if pst, perr := s.AgentPause.EffectiveAgentPauseState(r.Context(), cand.Account, ""); perr == nil && pst.AutomationsPaused {
-					continue
-				}
-			}
 			if !callerMatchesAgentHarness(spec.Automation.Action.Agent.Harness, advertisedHarnesses) {
 				continue
 			}

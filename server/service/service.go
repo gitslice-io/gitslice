@@ -72,7 +72,6 @@ type Handlers struct {
 	Check        *CheckService
 	Secret       *SecretService
 	Issue        *IssueService
-	Decision     *DecisionService
 	Cache        *CacheService
 	Release      *ReleaseService
 	CodeIntel    *CodeIntelService
@@ -100,8 +99,6 @@ type Stores struct {
 	Checks     storage.CheckStore
 	// Issues is optional: without it the IssueService is unavailable.
 	Issues storage.IssueStore
-	// Decisions is optional: without it HITL DecisionService is unavailable.
-	Decisions storage.DecisionStore
 	// Caches is optional: without it warm build-cache CacheService is unavailable.
 	Caches storage.CacheStore
 	// Releases is optional: without it the ReleaseService is unavailable.
@@ -110,8 +107,6 @@ type Stores struct {
 	CodeIntel storage.CodeIntelStore
 	// Notifications is optional: without it persisted inbox items are disabled.
 	Notifications storage.NotificationStore
-	// AgentPause is optional: without it autonomous agent kill-switch RPCs are unavailable.
-	AgentPause storage.AgentPauseStore
 	// Blames is optional: without it every blame walks the file's history.
 	Blames storage.BlameStore
 	// Automations is optional: without it the trigger services are unavailable.
@@ -168,7 +163,6 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		Checks:          stores.Checks,
 		Issues:          stores.Issues,
 		Notifications:   stores.Notifications,
-		AgentPause:      stores.AgentPause,
 		ObjectStore:     objectStore,
 		Analytics:       analyticsClient,
 		validator:       validator,
@@ -265,7 +259,6 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Agents:          stores.Agents,
 			Blobs:           stores.Blobs,
 			Objects:         objectStore,
-			AgentPause:      stores.AgentPause,
 			Analytics:       analyticsClient,
 			gitMirrorRunner: opts.GitMirrors,
 		},
@@ -287,13 +280,6 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Slices: stores.Slices,
 			Agents: stores.Agents,
 			Issues: stores.Issues,
-		},
-		Decision: &DecisionService{
-			Auth:          stores.Auth,
-			Slices:        stores.Slices,
-			Agents:        stores.Agents,
-			Decisions:     stores.Decisions,
-			Notifications: stores.Notifications,
 		},
 		Cache: &CacheService{
 			Auth:       stores.Auth,
@@ -324,7 +310,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		},
 		Automation: automationSvc,
 		AutomationRun: &AutomationRunService{
-			Auth: stores.Auth, Agents: stores.Agents, Changesets: stores.Changesets, Blobs: stores.Blobs, Slices: stores.Slices, Issues: stores.Issues, AgentPause: stores.AgentPause, Repository: stores.Repository, Checks: stores.Checks,
+			Auth: stores.Auth, Agents: stores.Agents, Changesets: stores.Changesets, Blobs: stores.Blobs, Slices: stores.Slices, Issues: stores.Issues, Repository: stores.Repository, Checks: stores.Checks,
 			Automations: stores.Automations, Tree: TreeFiles{Repository: stores.Repository, Objects: objectStore},
 			ChangesetService: changesetSvc,
 			CodeIntel:        codeIntelSvc,
@@ -334,18 +320,6 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		leases:    opts.LeaseCoordinator,
 		nodeID:    opts.NodeID,
 		watch:     watch,
-	}
-	h.Decision.CommitDecisionFile = func(ctx context.Context, sliceRef *corev1.SliceRef, filePath string, content []byte, message string) (string, error) {
-		resp, err := h.Repository.CompareAndSwapFile(ctx, &corev1.CompareAndSwapFileRequest{
-			Slice:   sliceRef,
-			Path:    filePath,
-			Content: content,
-			Message: message,
-		})
-		if err != nil {
-			return "", err
-		}
-		return resp.GetCommitId(), nil
 	}
 	checkDispatcher.reuseChecks = changesetSvc.reuseIdenticalTreeChecks
 	if opts.AutomationEngine != nil {
