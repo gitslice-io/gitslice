@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -48,16 +49,31 @@ type oidcHTTPHandler struct {
 	provider   *oidc.Provider
 	auth       storage.AuthStore
 	webBaseURL string
+	webURL     *url.URL
+	proxies    trustedProxies
 	cookieKey  []byte
 	now        func() time.Time
 }
 
 func newOIDCHTTPHandler(provider *oidc.Provider, auth storage.AuthStore, cfg Config) *oidcHTTPHandler {
 	key := deriveOIDCCookieKey(cfg)
+	webBaseURL := strings.TrimRight(strings.TrimSpace(cfg.Network.WebBaseURL), "/")
+	var webURL *url.URL
+	if webBaseURL != "" {
+		if parsed, err := url.Parse(webBaseURL); err == nil && parsed.Host != "" && (parsed.Scheme == "http" || parsed.Scheme == "https") {
+			webURL = parsed
+		}
+	}
+	proxies, err := parseTrustedProxies(cfg.RateLimit.TrustedProxyCIDRs)
+	if err != nil {
+		slog.Warn("invalid GITSLICE_TRUSTED_PROXIES for OIDC handler; falling back to default private proxy trust", "error", err)
+	}
 	return &oidcHTTPHandler{
 		provider:   provider,
 		auth:       auth,
-		webBaseURL: strings.TrimRight(strings.TrimSpace(cfg.Network.WebBaseURL), "/"),
+		webBaseURL: webBaseURL,
+		webURL:     webURL,
+		proxies:    proxies,
 		cookieKey:  key,
 		now:        time.Now,
 	}
@@ -161,7 +177,7 @@ func (h *oidcHTTPHandler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    cookieVal,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   isSecureRequest(r, h.webBaseURL),
+		Secure:   h.isSecureRequest(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(oidcStateTTL.Seconds()),
 	})
@@ -174,7 +190,7 @@ func (h *oidcHTTPHandler) handleCallback(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	secure := isSecureRequest(r, h.webBaseURL)
+	secure := h.isSecureRequest(r)
 	clearCookie := func(name string) {
 		http.SetCookie(w, &http.Cookie{
 			Name:     name,
@@ -288,7 +304,7 @@ func (h *oidcHTTPHandler) handleToken(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !isTrustedOIDCSameOriginPost(r) {
+	if !h.isTrustedOIDCSameOriginPost(r) {
 		writeJSONNoStore(w, http.StatusForbidden, map[string]any{"error": "cross-origin token request rejected"})
 		return
 	}
@@ -329,7 +345,7 @@ func (h *oidcHTTPHandler) handleLogout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !isTrustedOIDCSameOriginPost(r) {
+	if !h.isTrustedOIDCSameOriginPost(r) {
 		writeJSONNoStore(w, http.StatusForbidden, map[string]any{"error": "cross-origin logout request rejected"})
 		return
 	}
@@ -351,7 +367,7 @@ func (h *oidcHTTPHandler) clearSessionCookie(w http.ResponseWriter, r *http.Requ
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   isSecureRequest(r, h.webBaseURL),
+		Secure:   h.isSecureRequest(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	})
@@ -365,12 +381,12 @@ func (h *oidcHTTPHandler) callbackURL(r *http.Request) string {
 		return h.webBaseURL + "/auth/oidc/callback"
 	}
 	scheme := "http"
-	if isSecureRequest(r, "") {
+	if h.isSecureRequest(r) {
 		scheme = "https"
 	}
-	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	host := h.trustedForwardedHost(r)
 	if host == "" {
-		host = r.Host
+		host = parseValidHost(r.Host)
 	}
 	return fmt.Sprintf("%s://%s/auth/oidc/callback", scheme, host)
 }
@@ -432,17 +448,57 @@ func sanitizeReturnTo(raw string) string {
 	return raw
 }
 
-func isSecureRequest(r *http.Request, webBaseURL string) bool {
+func parseValidHost(raw string) string {
+	candidate := strings.TrimSpace(raw)
+	if candidate == "" || strings.ContainsAny(candidate, " \t\r\n/\\?#@,") {
+		return ""
+	}
+	u, err := url.Parse("https://" + candidate)
+	if err != nil || u.Host != candidate || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	return candidate
+}
+
+func (h *oidcHTTPHandler) peerIsTrustedProxy(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	addr, err := netip.ParseAddr(hostFromAddr(r.RemoteAddr))
+	if err != nil {
+		return false
+	}
+	return h.proxies.isTrusted(addr)
+}
+
+func (h *oidcHTTPHandler) trustedForwardedHost(r *http.Request) string {
+	if !h.peerIsTrustedProxy(r) {
+		return ""
+	}
+	raw := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if raw == "" {
+		return ""
+	}
+	if comma := strings.IndexByte(raw, ','); comma >= 0 {
+		raw = raw[:comma]
+	}
+	return parseValidHost(raw)
+}
+
+func (h *oidcHTTPHandler) isSecureRequest(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+	if strings.HasPrefix(strings.ToLower(h.webBaseURL), "https://") {
 		return true
 	}
-	return strings.HasPrefix(strings.ToLower(webBaseURL), "https://")
+	if h.peerIsTrustedProxy(r) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		return true
+	}
+	return false
 }
 
-func isTrustedOIDCSameOriginPost(r *http.Request) bool {
+func (h *oidcHTTPHandler) isTrustedOIDCSameOriginPost(r *http.Request) bool {
 	fetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
 	if fetchSite != "" && fetchSite != "same-origin" && fetchSite != "none" {
 		return false
@@ -455,12 +511,18 @@ func isTrustedOIDCSameOriginPost(r *http.Request) bool {
 		return false
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
-	reqHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if h.webURL != nil && h.webURL.Host != "" {
+		return strings.EqualFold(u.Scheme, h.webURL.Scheme) && strings.EqualFold(u.Host, h.webURL.Host)
+	}
+	reqHost := h.trustedForwardedHost(r)
 	if reqHost == "" {
-		reqHost = r.Host
+		reqHost = parseValidHost(r.Host)
+	}
+	if reqHost == "" {
+		return false
 	}
 	return strings.EqualFold(u.Host, reqHost)
 }

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	neturl "net/url"
 	"path"
 	"strings"
 	"unicode/utf8"
@@ -29,6 +30,24 @@ func terminalCheck(status string) bool {
 	return status != "queued" && status != "running"
 }
 
+func validateCheckDetailsURL(raw string) (string, error) {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return "", nil
+	}
+	if len(u) > maxTriggerDetailsURLBytes {
+		return "", status.Errorf(codes.InvalidArgument, "details_url is longer than %d bytes", maxTriggerDetailsURLBytes)
+	}
+	if strings.IndexFunc(u, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+		return "", status.Error(codes.InvalidArgument, "details_url must not contain control characters")
+	}
+	parsed, err := neturl.Parse(u)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil {
+		return "", status.Error(codes.InvalidArgument, "details_url must be a valid http(s) URL without credentials")
+	}
+	return parsed.String(), nil
+}
+
 func (s *AutomationRunService) CreateCheck(ctx context.Context, req *corev1.CreateAutomationCheckRequest) (*corev1.CheckRun, error) {
 	call, err := s.call(ctx, req.GetRunToken())
 	if err != nil {
@@ -53,6 +72,10 @@ func (s *AutomationRunService) CreateCheck(ctx context.Context, req *corev1.Crea
 	if !automationCheckStatuses[want] {
 		return nil, status.Errorf(codes.InvalidArgument, "check status %q", want)
 	}
+	detailsURL, err := validateCheckDetailsURL(req.GetDetailsUrl())
+	if err != nil {
+		return nil, err
+	}
 	initial := want
 	if terminalCheck(want) {
 		// Only an update records a result for the submit gate.
@@ -65,8 +88,8 @@ func (s *AutomationRunService) CreateCheck(ctx context.Context, req *corev1.Crea
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	summary, url := req.GetSummary(), req.GetDetailsUrl()
-	return s.applyCheck(call, check, want, &summary, &url, req.GetAnnotations(), true)
+	summary := req.GetSummary()
+	return s.applyCheck(call, check, want, &summary, &detailsURL, req.GetAnnotations(), true)
 }
 
 func (s *AutomationRunService) UpdateCheck(ctx context.Context, req *corev1.UpdateAutomationCheckRequest) (*corev1.CheckRun, error) {
@@ -108,11 +131,11 @@ func (s *AutomationRunService) applyCheck(call *runCall, check *corev1.CheckRun,
 			details.Summary = truncate(*summary, maxTriggerSummary)
 		}
 		if url != nil {
-			u := strings.TrimSpace(*url)
-			if u != "" && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
-				return nil, status.Error(codes.InvalidArgument, "details_url must be an http(s) URL")
+			validatedURL, err := validateCheckDetailsURL(*url)
+			if err != nil {
+				return nil, err
 			}
-			details.DetailsURL = u
+			details.DetailsURL = validatedURL
 		}
 		if setAnnotations {
 			details.Annotations = nil
@@ -154,7 +177,10 @@ func (s *AutomationRunService) applyCheck(call *runCall, check *corev1.CheckRun,
 		check = updated
 		// Details went first, but a terminal update writes the summary again.
 		if check.GetDetailsUrl() == "" && url != nil {
-			check.DetailsUrl = *url
+			validatedURL, err := validateCheckDetailsURL(*url)
+			if err == nil {
+				check.DetailsUrl = validatedURL
+			}
 		}
 	}
 	s.finishIfDone(ctx, call.run)

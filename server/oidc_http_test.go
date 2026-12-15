@@ -227,3 +227,68 @@ func TestOIDCHTTPLoginCallbackTokenAndLogoutFlow(t *testing.T) {
 		t.Fatalf("resolve(directJWT) = (%+v, %v), want subject %q", directPrincipal, err, principal.SubjectID)
 	}
 }
+
+func TestOIDCHTTPForwardedHeaderTrustAndValidation(t *testing.T) {
+	p, err := oidc.NewProvider(oidc.Config{
+		IssuerURL:           "https://idp.corp.example",
+		ClientID:            "gitslice-web",
+		ClientSecret:        "secret",
+		AllowInsecureIssuer: true,
+	})
+	if err != nil {
+		t.Fatalf("oidc.NewProvider: %v", err)
+	}
+
+	// Handler without WebBaseURL and default trusted proxies (private/loopback only).
+	hNoBase := newOIDCHTTPHandler(p, memory.New().Auth, Config{})
+
+	// 1. Public untrusted peer cannot spoof X-Forwarded-Host or X-Forwarded-Proto.
+	untrustedReq := httptest.NewRequest(http.MethodPost, "http://gitslice.local/auth/oidc/token", nil)
+	untrustedReq.RemoteAddr = "198.51.100.42:54321"
+	untrustedReq.Header.Set("X-Forwarded-Host", "evil.example")
+	untrustedReq.Header.Set("X-Forwarded-Proto", "https")
+	untrustedReq.Header.Set("Origin", "https://evil.example")
+	if got := hNoBase.callbackURL(untrustedReq); got != "http://gitslice.local/auth/oidc/callback" {
+		t.Fatalf("callbackURL(untrusted peer) = %q, want http://gitslice.local/auth/oidc/callback", got)
+	}
+	if hNoBase.isTrustedOIDCSameOriginPost(untrustedReq) {
+		t.Fatal("expected untrusted peer with spoofed X-Forwarded-Host to be rejected")
+	}
+
+	// 2. Trusted loopback/private proxy may forward a valid host and proto when WebBaseURL is unset.
+	trustedReq := httptest.NewRequest(http.MethodPost, "http://gitslice-server:8080/auth/oidc/token", nil)
+	trustedReq.RemoteAddr = "127.0.0.1:41234"
+	trustedReq.Header.Set("X-Forwarded-Host", "gitslice.corp")
+	trustedReq.Header.Set("X-Forwarded-Proto", "https")
+	trustedReq.Header.Set("Origin", "https://gitslice.corp")
+	if got := hNoBase.callbackURL(trustedReq); got != "https://gitslice.corp/auth/oidc/callback" {
+		t.Fatalf("callbackURL(trusted proxy) = %q, want https://gitslice.corp/auth/oidc/callback", got)
+	}
+	if !hNoBase.isTrustedOIDCSameOriginPost(trustedReq) {
+		t.Fatal("expected trusted proxy with matching Origin to succeed")
+	}
+
+	// 3. Malformed X-Forwarded-Host even from a trusted proxy is ignored and falls back to r.Host.
+	malformedReq := httptest.NewRequest(http.MethodGet, "http://gitslice.local/auth/oidc/login", nil)
+	malformedReq.RemoteAddr = "127.0.0.1:41234"
+	malformedReq.Header.Set("X-Forwarded-Host", "evil.example/steal?x=1")
+	if got := hNoBase.callbackURL(malformedReq); got != "http://gitslice.local/auth/oidc/callback" {
+		t.Fatalf("callbackURL(malformed X-Forwarded-Host) = %q, want http://gitslice.local/auth/oidc/callback", got)
+	}
+
+	// 4. When WebBaseURL is configured, Origin must match WebBaseURL even if X-Forwarded-Host differs.
+	hWithBase := newOIDCHTTPHandler(p, memory.New().Auth, Config{
+		Network: NetworkConfig{WebBaseURL: "https://gitslice.corp"},
+	})
+	overrideReq := httptest.NewRequest(http.MethodPost, "http://gitslice-server:8080/auth/oidc/token", nil)
+	overrideReq.RemoteAddr = "127.0.0.1:41234"
+	overrideReq.Header.Set("X-Forwarded-Host", "evil.example")
+	overrideReq.Header.Set("Origin", "https://evil.example")
+	if hWithBase.isTrustedOIDCSameOriginPost(overrideReq) {
+		t.Fatal("expected WebBaseURL to prevent X-Forwarded-Host override of Origin check")
+	}
+	overrideReq.Header.Set("Origin", "https://gitslice.corp")
+	if !hWithBase.isTrustedOIDCSameOriginPost(overrideReq) {
+		t.Fatal("expected Origin matching WebBaseURL to succeed")
+	}
+}
