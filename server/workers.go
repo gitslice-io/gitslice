@@ -299,10 +299,12 @@ func (a *App) runLogCompaction(ctx context.Context) {
 }
 
 const (
-	defaultObjectGCInterval    = 1 * time.Hour
-	objectGCLeaseDuration      = 5 * time.Minute
-	defaultPackCompactInterval = 6 * time.Hour
-	packCompactLeaseDuration   = 10 * time.Minute
+	defaultObjectGCInterval    = 24 * time.Hour
+	objectGCLeaseDuration      = 2 * time.Minute
+	objectGCPassTimeout        = 60 * time.Minute
+	defaultPackCompactInterval = 24 * time.Hour
+	packCompactLeaseDuration   = 2 * time.Minute
+	packCompactPassTimeout     = 30 * time.Minute
 	packCompactLeaseName       = "run_pack_compaction"
 	defaultSearchGCInterval    = 6 * time.Hour
 	searchGCLeaseDuration      = 10 * time.Minute
@@ -455,8 +457,10 @@ func (a *App) runPackCompaction(ctx context.Context) {
 	compactOnce := func() bool {
 		unsupported := false
 		storage.WithLease(ctx, a.infra.db.Coordinator(), packCompactLeaseName, a.nodeID, packCompactLeaseDuration, func(leaseCtx context.Context) {
-			runCtx, cancel := context.WithTimeout(leaseCtx, packCompactLeaseDuration-15*time.Second)
+			runCtx, cancel := context.WithTimeout(leaseCtx, packCompactPassTimeout)
 			defer cancel()
+			stopRenew := storage.KeepLeaseAlive(runCtx, a.infra.db.Coordinator(), packCompactLeaseName, a.nodeID, packCompactLeaseDuration)
+			defer stopRenew()
 			stats, err := compactor.CompactWithOptions(runCtx, nil, opts)
 			if err != nil {
 				if errors.Is(err, packed.ErrCompactionUnsupported) {
@@ -464,7 +468,7 @@ func (a *App) runPackCompaction(ctx context.Context) {
 					unsupported = true
 					return
 				}
-				if runCtx.Err() == nil {
+				if ctx.Err() == nil {
 					slog.Warn("pack compaction pass failed", "dry_run", opts.DryRun, "error", err)
 				}
 				return
@@ -593,11 +597,13 @@ func (a *App) runObjectGC(ctx context.Context) {
 	}
 	sweep := func() {
 		storage.WithLease(ctx, a.infra.db.Coordinator(), storage.ObjectGCLeaseName, a.nodeID, objectGCLeaseDuration, func(leaseCtx context.Context) {
-			runCtx, cancel := context.WithTimeout(leaseCtx, objectGCLeaseDuration-15*time.Second)
+			runCtx, cancel := context.WithTimeout(leaseCtx, objectGCPassTimeout)
 			defer cancel()
+			stopRenew := storage.KeepLeaseAlive(runCtx, a.infra.db.Coordinator(), storage.ObjectGCLeaseName, a.nodeID, objectGCLeaseDuration)
+			defer stopRenew()
 			stats, err := gcBackend.RunObjectGC(runCtx, a.gcObjectStore(), a.buildObjectGCOptions(gcCfg, nil))
 			if err != nil {
-				if runCtx.Err() == nil {
+				if ctx.Err() == nil {
 					slog.Warn("object store gc pass failed", "dry_run", !gcCfg.apply, "error", err)
 				}
 				return

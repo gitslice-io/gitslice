@@ -560,8 +560,64 @@ func (s *Store) Get(ctx context.Context, key string, offset, length int64) (io.R
 		}
 		return nil, err
 	}
+	if byteRange == "" && out.ContentLength != nil && *out.ContentLength >= 0 {
+		var modTime time.Time
+		if out.LastModified != nil {
+			modTime = out.LastModified.UTC()
+		}
+		return &statReadCloser{
+			ReadCloser: out.Body,
+			info: objectFileInfo{
+				name:    path.Base(objectKey),
+				size:    *out.ContentLength,
+				modTime: modTime,
+			},
+		}, nil
+	}
 	return out.Body, nil
 }
+
+// Stat returns the byte size of key via S3 HeadObject without transferring the
+// object payload.
+func (s *Store) Stat(ctx context.Context, key string) (int64, error) {
+	objectKey, err := resolveObjectKey(s.prefix, key)
+	if err != nil {
+		return 0, err
+	}
+	out, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(objectKey),
+	})
+	if err != nil {
+		if isNotFound(err) {
+			return 0, fmt.Errorf("%w: %w", storage.ErrNotFound, err)
+		}
+		return 0, err
+	}
+	return aws.ToInt64(out.ContentLength), nil
+}
+
+type statReadCloser struct {
+	io.ReadCloser
+	info objectFileInfo
+}
+
+func (r *statReadCloser) Stat() (os.FileInfo, error) {
+	return r.info, nil
+}
+
+type objectFileInfo struct {
+	name    string
+	size    int64
+	modTime time.Time
+}
+
+func (fi objectFileInfo) Name() string       { return fi.name }
+func (fi objectFileInfo) Size() int64        { return fi.size }
+func (fi objectFileInfo) Mode() os.FileMode  { return 0o444 }
+func (fi objectFileInfo) ModTime() time.Time { return fi.modTime }
+func (fi objectFileInfo) IsDir() bool        { return false }
+func (fi objectFileInfo) Sys() any           { return nil }
 
 func (s *Store) Delete(ctx context.Context, key string) error {
 	objectKey, err := resolveObjectKey(s.prefix, key)

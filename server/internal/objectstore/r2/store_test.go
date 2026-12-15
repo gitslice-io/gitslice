@@ -872,3 +872,65 @@ func TestPutIfAbsentSendsIfNoneMatchAndIgnores412(t *testing.T) {
 		t.Fatal("expected HTTP 500 error to propagate")
 	}
 }
+
+func TestGetStatAndHeadObject(t *testing.T) {
+	payload := bytes.Repeat([]byte("a"), 1234)
+	var headCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodHead:
+			headCalls++
+			if r.URL.Path == "/b/env/missing" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer srv.Close()
+
+	store, err := New(Config{
+		Endpoint:        srv.URL,
+		Region:          "auto",
+		Bucket:          "b",
+		Prefix:          "env",
+		AccessKeyID:     "k",
+		SecretAccessKey: "s",
+		UsePathStyle:    true,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	rc, err := store.Get(context.Background(), "packs/blobs/p1.pack", 0, 0)
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	defer rc.Close()
+	statter, ok := rc.(interface{ Stat() (os.FileInfo, error) })
+	if !ok {
+		t.Fatalf("Get() reader %T does not implement Stat() (os.FileInfo, error)", rc)
+	}
+	fi, err := statter.Stat()
+	if err != nil || fi.Size() != int64(len(payload)) {
+		t.Fatalf("Stat() = (%v, %v), want size %d", fi, err, len(payload))
+	}
+
+	sz, err := store.Stat(context.Background(), "packs/blobs/p1.pack")
+	if err != nil || sz != int64(len(payload)) {
+		t.Fatalf("Store.Stat() = (%d, %v), want (%d, nil)", sz, err, len(payload))
+	}
+	if _, err := store.Stat(context.Background(), "missing"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("Store.Stat(missing) err = %v, want storage.ErrNotFound", err)
+	}
+	if headCalls != 2 {
+		t.Fatalf("headCalls = %d, want 2", headCalls)
+	}
+}

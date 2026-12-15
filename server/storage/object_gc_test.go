@@ -1774,3 +1774,74 @@ func TestRunObjectGC_PackedTreesMaxObjectsDoesNotDeletePartiallyEmptiedPack(t *t
 		t.Fatalf("expected emptied pack %s deleted on second pass, err=%v", packKey, err)
 	}
 }
+
+type batchCommitFakeGCSource struct {
+	ObjectGCSource
+	commits     map[string]ObjectGCCommitInfo
+	singleCalls int
+	batchCalls  int
+}
+
+func (b *batchCommitFakeGCSource) GetGCCommit(ctx context.Context, commitID string) (ObjectGCCommitInfo, error) {
+	b.singleCalls++
+	return b.ObjectGCSource.GetGCCommit(ctx, commitID)
+}
+
+func (b *batchCommitFakeGCSource) GetGCCommits(_ context.Context, commitIDs []string) (map[string]ObjectGCCommitInfo, error) {
+	b.batchCalls++
+	out := make(map[string]ObjectGCCommitInfo, len(commitIDs))
+	for _, id := range commitIDs {
+		if info, ok := b.commits[id]; ok {
+			out[id] = info
+		}
+	}
+	return out, nil
+}
+
+func TestRunObjectGC_BatchCommitSourceAndConcurrentTreeWalk(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+
+	objs := newFakeObjectStore()
+	base := newFakeGCSource()
+	base.roots.CommitIDs = []string{"c3"}
+	base.commits["c3"] = ObjectGCCommitInfo{CommitID: "c3", ParentIDs: []string{"c2"}, RootTreeID: "t3"}
+	base.commits["c2"] = ObjectGCCommitInfo{CommitID: "c2", ParentIDs: []string{"c1"}, RootTreeID: "t2"}
+	base.commits["c1"] = ObjectGCCommitInfo{CommitID: "c1", RootTreeID: "t1"}
+	base.trees["t3"] = []ObjectGCTreeEntry{{Path: "/a.txt", Kind: "file", BlobID: "b3", ContentHash: "h3"}}
+	base.trees["t2"] = []ObjectGCTreeEntry{{Path: "/b.txt", Kind: "file", BlobID: "b2", ContentHash: "h2"}}
+	base.trees["t1"] = []ObjectGCTreeEntry{{Path: "/c.txt", Kind: "file", BlobID: "b1", ContentHash: "h1"}}
+	base.candidates = []ObjectGCCandidate{
+		{BlobID: "b1", ContentHash: "h1", StorageLocation: "blobs/h1", Size: 10, CreatedAt: now.Add(-48 * time.Hour)},
+		{BlobID: "b2", ContentHash: "h2", StorageLocation: "blobs/h2", Size: 10, CreatedAt: now.Add(-48 * time.Hour)},
+		{BlobID: "b3", ContentHash: "h3", StorageLocation: "blobs/h3", Size: 10, CreatedAt: now.Add(-48 * time.Hour)},
+		{BlobID: "b_dead", ContentHash: "h_dead", StorageLocation: "blobs/h_dead", Size: 50, CreatedAt: now.Add(-48 * time.Hour)},
+	}
+	for _, k := range []string{"blobs/h1", "blobs/h2", "blobs/h3", "blobs/h_dead"} {
+		if err := objs.Put(ctx, k, bytes.NewReader([]byte("payload"))); err != nil {
+			t.Fatalf("Put(%s): %v", k, err)
+		}
+	}
+
+	src := &batchCommitFakeGCSource{
+		ObjectGCSource: base,
+		commits:        base.commits,
+	}
+	stats, err := RunObjectGC(ctx, src, objs, ObjectGCOptions{
+		GracePeriod: 24 * time.Hour,
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("RunObjectGC: %v", err)
+	}
+	if src.singleCalls != 0 {
+		t.Fatalf("expected 0 single GetGCCommit calls when BatchCommitObjectGCSource is implemented, got %d", src.singleCalls)
+	}
+	if src.batchCalls == 0 {
+		t.Fatalf("expected batched GetGCCommits calls > 0")
+	}
+	if stats.TreesVisited != 3 || stats.LiveBlobs != 3 || stats.ReclaimedObjects != 1 || stats.ReclaimedBytes != 50 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+}

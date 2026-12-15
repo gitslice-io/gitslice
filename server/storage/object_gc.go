@@ -14,6 +14,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gitslice.io/gitslice/contracts/cachecfg"
@@ -40,6 +41,9 @@ const (
 	// DefaultObjectGCCandidatePageSize is the number of metadata rows fetched
 	// per page when the ObjectGCSource implements PagedObjectGCSource.
 	DefaultObjectGCCandidatePageSize = 5000
+
+	objectGCCommitBatchSize     = 1000
+	objectGCTreeWalkConcurrency = 16
 
 	// ObjectGCLeaseName is the distributed worker lease name coordinating
 	// periodic online object-store garbage collection across server replicas.
@@ -249,6 +253,13 @@ type ObjectGCSource interface {
 	DeleteGCBlobs(ctx context.Context, blobIDs []string) error
 }
 
+// BatchCommitObjectGCSource is an optional extension to ObjectGCSource that
+// fetches commit parent links and root tree IDs in batches instead of one SQL
+// round-trip per commit.
+type BatchCommitObjectGCSource interface {
+	GetGCCommits(ctx context.Context, commitIDs []string) (map[string]ObjectGCCommitInfo, error)
+}
+
 // RunObjectGC executes an online reachable-graph mark-and-sweep GC pass.
 //
 // It walks all live commit roots (including full ancestor chains), standalone
@@ -378,13 +389,52 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 	}
 
 	// Walk all reachable commits (BFS over parent links) to collect every live
-	// commit's root tree ID.
-	for head := 0; head < len(commitQueue); head++ {
+	// commit's root tree ID. Use batched commit lookups when supported so large
+	// histories do not issue one query per commit.
+	batchCommitSource, hasBatchCommits := source.(BatchCommitObjectGCSource)
+	for head := 0; head < len(commitQueue); {
 		if err := ctx.Err(); err != nil {
 			stats.DurationMs = time.Since(startedAt).Milliseconds()
 			return stats, err
 		}
+		if hasBatchCommits {
+			batchEnd := min(head+objectGCCommitBatchSize, len(commitQueue))
+			var missing []string
+			for i := head; i < batchEnd; i++ {
+				id := commitQueue[i]
+				if _, ok := prefetchedCommits[id]; !ok {
+					missing = append(missing, id)
+				}
+			}
+			var loaded map[string]ObjectGCCommitInfo
+			if len(missing) > 0 {
+				var err error
+				loaded, err = batchCommitSource.GetGCCommits(ctx, missing)
+				if err != nil {
+					stats.DurationMs = time.Since(startedAt).Milliseconds()
+					return stats, fmt.Errorf("load commits batch: %w", err)
+				}
+			}
+			for i := head; i < batchEnd; i++ {
+				commitID := commitQueue[i]
+				info, ok := prefetchedCommits[commitID]
+				if !ok {
+					info, ok = loaded[commitID]
+					if !ok {
+						stats.DurationMs = time.Since(startedAt).Milliseconds()
+						return stats, fmt.Errorf("load commit %s: %w", commitID, ErrNotFound)
+					}
+				}
+				addRootTree(info.RootTreeID)
+				for _, parentID := range info.ParentIDs {
+					enqueueCommit(parentID)
+				}
+			}
+			head = batchEnd
+			continue
+		}
 		commitID := commitQueue[head]
+		head++
 		info, ok := prefetchedCommits[commitID]
 		if !ok {
 			var err error
@@ -400,8 +450,123 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 		}
 	}
 
-	// Walk all live Merkle trees, memoizing visited tree IDs so shared subtrees
-	// are traversed strictly once.
+	// Walk all live Merkle trees with bounded concurrency, memoizing visited
+	// tree IDs before dispatch so shared subtrees are traversed strictly once.
+	if len(rootTrees) > 0 {
+		type treeWorkItem struct {
+			rootTreeID string
+			dirPath    string
+			treeID     string
+		}
+		walkCtx, walkCancel := context.WithCancel(ctx)
+		defer walkCancel()
+
+		var (
+			workMu   sync.Mutex
+			cond     = sync.NewCond(&workMu)
+			queue    = make([]treeWorkItem, 0, len(rootTrees))
+			active   int
+			firstErr error
+		)
+		enqueueTreeLocked := func(rootTreeID, dirPath, treeID string) {
+			memoKey := strings.TrimSpace(treeID)
+			if memoKey == "" {
+				memoKey = rootTreeID + ":" + dirPath
+			}
+			if _, visited := mark.visitedTrees[memoKey]; visited {
+				return
+			}
+			mark.visitedTrees[memoKey] = struct{}{}
+			queue = append(queue, treeWorkItem{
+				rootTreeID: rootTreeID,
+				dirPath:    dirPath,
+				treeID:     treeID,
+			})
+		}
+		for _, treeID := range rootTrees {
+			enqueueTreeLocked(treeID, "/", treeID)
+		}
+
+		if len(queue) > 0 {
+			stopWatch := make(chan struct{})
+			go func() {
+				select {
+				case <-walkCtx.Done():
+					workMu.Lock()
+					cond.Broadcast()
+					workMu.Unlock()
+				case <-stopWatch:
+				}
+			}()
+
+			workers := min(objectGCTreeWalkConcurrency, len(queue))
+			var wg sync.WaitGroup
+			wg.Add(workers)
+			for w := 0; w < workers; w++ {
+				go func() {
+					defer wg.Done()
+					for {
+						workMu.Lock()
+						for len(queue) == 0 && active > 0 && firstErr == nil && walkCtx.Err() == nil {
+							cond.Wait()
+						}
+						if firstErr != nil || walkCtx.Err() != nil || (len(queue) == 0 && active == 0) {
+							workMu.Unlock()
+							return
+						}
+						item := queue[len(queue)-1]
+						queue = queue[:len(queue)-1]
+						active++
+						workMu.Unlock()
+
+						entries, err := source.ListGCTreeNode(walkCtx, item.rootTreeID, item.dirPath, item.treeID)
+
+						workMu.Lock()
+						active--
+						if err != nil {
+							if firstErr == nil {
+								firstErr = fmt.Errorf("walk tree %s path %s: %w", item.rootTreeID, item.dirPath, err)
+								walkCancel()
+							}
+							cond.Broadcast()
+							workMu.Unlock()
+							return
+						}
+						stats.TreesVisited++
+						if tid := strings.TrimSpace(item.treeID); tid != "" {
+							mark.markTreeID(tid)
+						} else if item.dirPath == "/" {
+							mark.markTreeID(item.rootTreeID)
+						}
+						for _, entry := range entries {
+							switch entry.Kind {
+							case "file":
+								mark.markBlobID(entry.BlobID)
+								mark.markContentHash(entry.ContentHash)
+							case "directory":
+								enqueueTreeLocked(item.rootTreeID, entry.Path, entry.TreeID)
+							}
+						}
+						if len(queue) > 0 || active == 0 {
+							cond.Broadcast()
+						}
+						workMu.Unlock()
+					}
+				}()
+			}
+			wg.Wait()
+			close(stopWatch)
+			if firstErr != nil {
+				stats.DurationMs = time.Since(startedAt).Milliseconds()
+				return stats, firstErr
+			}
+			if err := ctx.Err(); err != nil {
+				stats.DurationMs = time.Since(startedAt).Milliseconds()
+				return stats, err
+			}
+		}
+	}
+
 	var walkTree func(rootTreeID, dirPath, treeID string, allowNotFound bool) error
 	walkTree = func(rootTreeID, dirPath, treeID string, allowNotFound bool) error {
 		memoKey := strings.TrimSpace(treeID)
@@ -440,13 +605,6 @@ func RunObjectGC(ctx context.Context, source ObjectGCSource, objects objectstore
 			}
 		}
 		return nil
-	}
-
-	for _, treeID := range rootTrees {
-		if err := walkTree(treeID, "/", treeID, false); err != nil {
-			stats.DurationMs = time.Since(startedAt).Milliseconds()
-			return stats, err
-		}
 	}
 
 	for _, id := range extraRootsToResolve {
@@ -1569,70 +1727,173 @@ func collectLiveTreeNodeKeys(ctx context.Context, objects objectstore.Store, fal
 		queue = append(queue, key)
 		enqueued[key] = struct{}{}
 	}
+	if len(queue) == 0 {
+		return true, nil
+	}
 	sort.Strings(queue)
 
-	for head := 0; head < len(queue); head++ {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		key := queue[head]
-		if objects == nil && fallback == nil {
+	if objects == nil && fallback == nil {
+		for _, key := range queue {
 			if key == emptyRootKey {
 				continue
 			}
 			slog.Warn("aborting tree sweep: no object reader available to verify live tree node", "key", key)
 			return false, nil
 		}
-		var (
-			rc  io.ReadCloser
-			err error
-		)
-		if objects != nil {
-			rc, err = objects.Get(ctx, key, 0, 0)
-			if err != nil && isObjectDeleteNotFound(err) && fallback != nil {
-				rc, err = fallback.Get(ctx, key, 0, 0)
-			}
-		} else {
-			rc, err = fallback.Get(ctx, key, 0, 0)
+		return true, nil
+	}
+
+	walkCtx, walkCancel := context.WithCancel(ctx)
+	defer walkCancel()
+
+	var (
+		mu       sync.Mutex
+		cond     = sync.NewCond(&mu)
+		active   int
+		aborted  bool
+		fatalErr error
+	)
+	stopWatch := make(chan struct{})
+	go func() {
+		select {
+		case <-walkCtx.Done():
+			mu.Lock()
+			cond.Broadcast()
+			mu.Unlock()
+		case <-stopWatch:
 		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return false, ctx.Err()
+	}()
+
+	workers := min(objectGCTreeWalkConcurrency, len(queue))
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				for len(queue) == 0 && active > 0 && !aborted && fatalErr == nil && walkCtx.Err() == nil {
+					cond.Wait()
+				}
+				if aborted || fatalErr != nil || walkCtx.Err() != nil || (len(queue) == 0 && active == 0) {
+					mu.Unlock()
+					return
+				}
+				key := queue[len(queue)-1]
+				queue = queue[:len(queue)-1]
+				active++
+				mu.Unlock()
+
+				var (
+					rc  io.ReadCloser
+					err error
+				)
+				if objects != nil {
+					rc, err = objects.Get(walkCtx, key, 0, 0)
+					if err != nil && isObjectDeleteNotFound(err) && fallback != nil {
+						rc, err = fallback.Get(walkCtx, key, 0, 0)
+					}
+				} else {
+					rc, err = fallback.Get(walkCtx, key, 0, 0)
+				}
+				if err != nil {
+					mu.Lock()
+					active--
+					if ctx.Err() != nil {
+						if fatalErr == nil {
+							fatalErr = ctx.Err()
+						}
+						walkCancel()
+						cond.Broadcast()
+						mu.Unlock()
+						return
+					}
+					if key == emptyRootKey && isObjectDeleteNotFound(err) {
+						if len(queue) > 0 || active == 0 {
+							cond.Broadcast()
+						}
+						mu.Unlock()
+						continue
+					}
+					if !aborted {
+						slog.Warn("aborting tree sweep: failed to read live tree node", "key", key, "error", err)
+						aborted = true
+						walkCancel()
+					}
+					cond.Broadcast()
+					mu.Unlock()
+					return
+				}
+				raw, readErr := io.ReadAll(io.LimitReader(rc, maxTreeNodeBytes+1))
+				_ = rc.Close()
+				if readErr != nil || len(raw) > maxTreeNodeBytes {
+					mu.Lock()
+					active--
+					if ctx.Err() != nil {
+						if fatalErr == nil {
+							fatalErr = ctx.Err()
+						}
+						walkCancel()
+						cond.Broadcast()
+						mu.Unlock()
+						return
+					}
+					if !aborted {
+						slog.Warn("aborting tree sweep: failed to load live tree node", "key", key, "error", readErr, "bytes", len(raw))
+						aborted = true
+						walkCancel()
+					}
+					cond.Broadcast()
+					mu.Unlock()
+					return
+				}
+				childTreeIDs, decErr := decodeTreeNodeChildIDs(raw)
+				if decErr != nil {
+					mu.Lock()
+					active--
+					if !aborted {
+						slog.Warn("aborting tree sweep: failed to decode live tree node", "key", key, "error", decErr)
+						aborted = true
+						walkCancel()
+					}
+					cond.Broadcast()
+					mu.Unlock()
+					return
+				}
+
+				mu.Lock()
+				active--
+				for _, childID := range childTreeIDs {
+					mark.markTreeID(childID)
+					childKey := childID
+					if !strings.HasPrefix(childKey, "trees/") {
+						childKey = treestore.Key(childID)
+					}
+					if !isSafeSweepableTreeKey(childKey) {
+						continue
+					}
+					if _, seen := enqueued[childKey]; !seen {
+						enqueued[childKey] = struct{}{}
+						queue = append(queue, childKey)
+					}
+				}
+				if len(queue) > 0 || active == 0 {
+					cond.Broadcast()
+				}
+				mu.Unlock()
 			}
-			if key == emptyRootKey && isObjectDeleteNotFound(err) {
-				continue
-			}
-			slog.Warn("aborting tree sweep: failed to read live tree node", "key", key, "error", err)
-			return false, nil
-		}
-		raw, readErr := io.ReadAll(io.LimitReader(rc, maxTreeNodeBytes+1))
-		_ = rc.Close()
-		if readErr != nil || len(raw) > maxTreeNodeBytes {
-			if ctx.Err() != nil {
-				return false, ctx.Err()
-			}
-			slog.Warn("aborting tree sweep: failed to load live tree node", "key", key, "error", readErr, "bytes", len(raw))
-			return false, nil
-		}
-		childTreeIDs, decErr := decodeTreeNodeChildIDs(raw)
-		if decErr != nil {
-			slog.Warn("aborting tree sweep: failed to decode live tree node", "key", key, "error", decErr)
-			return false, nil
-		}
-		for _, childID := range childTreeIDs {
-			mark.markTreeID(childID)
-			childKey := childID
-			if !strings.HasPrefix(childKey, "trees/") {
-				childKey = treestore.Key(childID)
-			}
-			if !isSafeSweepableTreeKey(childKey) {
-				continue
-			}
-			if _, seen := enqueued[childKey]; !seen {
-				enqueued[childKey] = struct{}{}
-				queue = append(queue, childKey)
-			}
-		}
+		}()
+	}
+	wg.Wait()
+	close(stopWatch)
+	if fatalErr != nil {
+		return false, fatalErr
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if aborted {
+		return false, nil
 	}
 	return true, nil
 }

@@ -12,18 +12,24 @@ import (
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/server/internal/sqldb"
 	"gitslice.io/gitslice/server/storage"
+	"golang.org/x/sync/errgroup"
 )
 
 var (
-	_ storage.ObjectGCBackend         = (*DB)(nil)
-	_ storage.ObjectGCBackend         = (*backendAdapter)(nil)
-	_ storage.PagedObjectGCSource     = (*postgresObjectGCSource)(nil)
-	_ storage.PagedPackedTreeGCSource = (*postgresObjectGCSource)(nil)
-	_ storage.PackedPackGCSource      = (*postgresObjectGCSource)(nil)
-	_ storage.TreeObjectReaderSource  = (*postgresObjectGCSource)(nil)
+	_ storage.ObjectGCBackend           = (*DB)(nil)
+	_ storage.ObjectGCBackend           = (*backendAdapter)(nil)
+	_ storage.PagedObjectGCSource       = (*postgresObjectGCSource)(nil)
+	_ storage.PagedPackedTreeGCSource   = (*postgresObjectGCSource)(nil)
+	_ storage.PackedPackGCSource        = (*postgresObjectGCSource)(nil)
+	_ storage.TreeObjectReaderSource    = (*postgresObjectGCSource)(nil)
+	_ storage.BatchCommitObjectGCSource = (*postgresObjectGCSource)(nil)
 )
 
-const objectGCDeleteChunkSize = 500
+const (
+	objectGCDeleteChunkSize      = 500
+	objectGCPatchsetReadWorkers  = 16
+	objectGCCommitQueryChunkSize = 1000
+)
 
 // RunObjectGC executes online reachable-graph mark-and-sweep garbage collection
 // over the SQL metadata tables and the configured objectstore.Store.
@@ -236,23 +242,39 @@ func (p *postgresObjectGCSource) collectPatchsetRoots(ctx context.Context, objec
 		reader = p.d.logObjects
 	}
 
-	for _, item := range scanned {
-		ps := item.patchset
-		if item.payloadKey != "" && item.payloadKey != storage.EmptyObjectKeySentinel {
-			roots.ObjectKeys = append(roots.ObjectKeys, item.payloadKey)
-			if reader != nil {
-				payload, err := storage.ReadArchivedPatchsetPayload(ctx, reader, item.payloadKey)
+	if reader != nil {
+		group, groupCtx := errgroup.WithContext(ctx)
+		group.SetLimit(objectGCPatchsetReadWorkers)
+		for i := range scanned {
+			i := i
+			key := scanned[i].payloadKey
+			if key == "" || key == storage.EmptyObjectKeySentinel {
+				continue
+			}
+			psID := scanned[i].patchset.ID
+			group.Go(func() error {
+				payload, err := storage.ReadArchivedPatchsetPayload(groupCtx, reader, key)
 				if err != nil {
-					return fmt.Errorf("patchset %s archived payload %s: %w", ps.ID, item.payloadKey, err)
+					return fmt.Errorf("patchset %s archived payload %s: %w", psID, key, err)
 				}
 				if payload != nil {
-					ps.FileEdits = payload.FileEdits
-					ps.PathBases = payload.PathBases
-					ps.Conflicts = payload.Conflicts
+					scanned[i].patchset.FileEdits = payload.FileEdits
+					scanned[i].patchset.PathBases = payload.PathBases
+					scanned[i].patchset.Conflicts = payload.Conflicts
 				}
-			}
+				return nil
+			})
 		}
-		appendPatchsetToGCRoots(roots, ps)
+		if err := group.Wait(); err != nil {
+			return err
+		}
+	}
+
+	for _, item := range scanned {
+		if item.payloadKey != "" && item.payloadKey != storage.EmptyObjectKeySentinel {
+			roots.ObjectKeys = append(roots.ObjectKeys, item.payloadKey)
+		}
+		appendPatchsetToGCRoots(roots, item.patchset)
 	}
 	return nil
 }
@@ -327,6 +349,47 @@ func (p *postgresObjectGCSource) GetGCCommit(ctx context.Context, commitID strin
 		ParentIDs:  parentIDs,
 		RootTreeID: rootTreeID,
 	}, nil
+}
+
+func (p *postgresObjectGCSource) GetGCCommits(ctx context.Context, commitIDs []string) (map[string]storage.ObjectGCCommitInfo, error) {
+	unique := uniqueSortedStrings(commitIDs)
+	out := make(map[string]storage.ObjectGCCommitInfo, len(unique))
+	if len(unique) == 0 {
+		return out, nil
+	}
+	err := sqldb.ChunkSlice(unique, objectGCCommitQueryChunkSize, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := p.d.db.QueryContext(ctx, `
+			select id, parent_ids, root_tree_id
+			from commits
+			where id in (`+inSQL+`)
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, rootTreeID string
+			var parentJSON []byte
+			if err := rows.Scan(&id, &parentJSON, &rootTreeID); err != nil {
+				return err
+			}
+			var parentIDs []string
+			if err := decodeJSON(parentJSON, &parentIDs); err != nil {
+				return fmt.Errorf("decode parent_ids for commit %s: %w", id, err)
+			}
+			out[id] = storage.ObjectGCCommitInfo{
+				CommitID:   id,
+				ParentIDs:  parentIDs,
+				RootTreeID: rootTreeID,
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (p *postgresObjectGCSource) ListGCTreeNode(ctx context.Context, rootTreeID, dirPath, dirTreeID string) ([]storage.ObjectGCTreeEntry, error) {

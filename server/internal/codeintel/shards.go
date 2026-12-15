@@ -672,7 +672,8 @@ func (s *ShardStore) GetManifest(ctx context.Context, rootKey string) (*Manifest
 	})
 }
 
-// DeleteIndex removes the stored packed index and manifest objects for rootKey
+// DeleteIndex removes the stored packed index, manifest, and (when the object
+// store supports prefix listing) any legacy loose shard objects for rootKey
 // from ObjectStore (ignoring not-found errors) and evicts the cached manifest.
 func (s *ShardStore) DeleteIndex(ctx context.Context, rootKey string) error {
 	if s == nil || s.objects == nil {
@@ -687,9 +688,47 @@ func (s *ShardStore) DeleteIndex(ctx context.Context, rootKey string) error {
 	s.manifestCache.Delete(manifestKey)
 
 	var errs []error
+	deleted := map[string]struct{}{}
 	for _, key := range []string{packObjectKey(rootKey), manifestKey} {
+		deleted[key] = struct{}{}
 		if err := s.objects.Delete(ctx, key); err != nil && !isObjectNotFound(err) {
 			errs = append(errs, fmt.Errorf("codeintel: delete %s: %w", key, err))
+		}
+	}
+
+	if lister, ok := s.objects.(storage.ObjectLister); ok {
+		listed, err := lister.ListObjects(ctx, rootKey+"/")
+		if err != nil {
+			errs = append(errs, fmt.Errorf("codeintel: list %s: %w", rootKey, err))
+		} else if len(listed) > 0 {
+			remaining := make([]string, 0, len(listed))
+			for _, obj := range listed {
+				key := strings.TrimSpace(obj.Key)
+				if key == "" {
+					continue
+				}
+				if _, already := deleted[key]; already {
+					continue
+				}
+				remaining = append(remaining, key)
+			}
+			if len(remaining) > 0 {
+				if batchDeleter, ok := s.objects.(storage.ObjectBatchDeleter); ok {
+					const chunkSize = 1000
+					for start := 0; start < len(remaining); start += chunkSize {
+						end := min(start+chunkSize, len(remaining))
+						if err := batchDeleter.DeleteBatch(ctx, remaining[start:end]); err != nil {
+							errs = append(errs, fmt.Errorf("codeintel: batch delete %s: %w", rootKey, err))
+						}
+					}
+				} else {
+					for _, key := range remaining {
+						if err := s.objects.Delete(ctx, key); err != nil && !isObjectNotFound(err) {
+							errs = append(errs, fmt.Errorf("codeintel: delete %s: %w", key, err))
+						}
+					}
+				}
+			}
 		}
 	}
 	return errors.Join(errs...)

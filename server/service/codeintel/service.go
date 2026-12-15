@@ -3,6 +3,7 @@ package codeintel
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -36,12 +37,13 @@ const (
 	maxPreviewLen   = 180
 	maxPreviewFiles = 40
 
-	recentIndexListLimit  = 50
-	recentIndexCacheTTL   = 10 * time.Second
-	accountSlicesCacheTTL = 15 * time.Second
-	maxCachedBlobBytes    = 512 << 10 // 512 KiB per cached file blob
-	blobCacheMaxBytes     = 16 << 20  // 16 MiB total in-memory blob cache
-	previewConcurrency    = 12
+	recentIndexListLimit              = 50
+	maxRetainedIndexesPerSliceIndexer = 3
+	recentIndexCacheTTL               = 10 * time.Second
+	accountSlicesCacheTTL             = 15 * time.Second
+	maxCachedBlobBytes                = 512 << 10 // 512 KiB per cached file blob
+	blobCacheMaxBytes                 = 16 << 20  // 16 MiB total in-memory blob cache
+	previewConcurrency                = 12
 )
 
 type cachedTreeFile struct {
@@ -240,12 +242,55 @@ func (s *Service) IngestSCIPIndex(
 		_ = s.shards().DeleteIndex(ctx, rootKey)
 		return nil, svckit.GRPCError(err)
 	}
+	s.pruneSupersededIndexes(ctx, slice.GetId(), compiled.IndexerName)
 	s.invalidateSliceIndexesCache(slice.GetId())
 	if slice.GetRef() != nil {
 		s.invalidateAccountSlicesCache(slice.GetRef().GetAccount())
 	}
 	s.resolveIndexUsernames(ctx, rec.Index)
 	return rec.Index, nil
+}
+
+// pruneSupersededIndexes retains only the newest maxRetainedIndexesPerSliceIndexer
+// SCIP indexes per (sliceID, indexerName), deleting older metadata rows and
+// their object-store payloads so repeated CI uploads do not accumulate unbounded
+// storage. Errors are logged and never fail the triggering upload.
+func (s *Service) pruneSupersededIndexes(ctx context.Context, sliceID, indexerName string) {
+	if s == nil || s.CodeIntel == nil {
+		return
+	}
+	sliceID = strings.TrimSpace(sliceID)
+	if sliceID == "" {
+		return
+	}
+	recs, err := s.CodeIntel.ListCodeIntelIndexes(ctx, sliceID, "", recentIndexListLimit)
+	if err != nil {
+		slog.Warn("codeintel: list indexes for retention pruning failed", "slice_id", sliceID, "error", err)
+		return
+	}
+	wantIndexer := strings.ToLower(strings.TrimSpace(indexerName))
+	kept := 0
+	for _, rec := range recs {
+		if rec == nil || rec.Index == nil {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(rec.Index.GetIndexerName())) != wantIndexer {
+			continue
+		}
+		kept++
+		if kept <= maxRetainedIndexesPerSliceIndexer {
+			continue
+		}
+		if err := s.CodeIntel.DeleteCodeIntelIndex(ctx, rec.Index.GetId()); err != nil && !errors.Is(err, storage.ErrNotFound) {
+			slog.Warn("codeintel: delete superseded index metadata failed", "slice_id", sliceID, "index_id", rec.Index.GetId(), "error", err)
+			continue
+		}
+		if s.ObjectStore != nil && strings.TrimSpace(rec.RootObjectKey) != "" {
+			if err := s.shards().DeleteIndex(ctx, rec.RootObjectKey); err != nil {
+				slog.Warn("codeintel: delete superseded index objects failed", "slice_id", sliceID, "index_id", rec.Index.GetId(), "root_key", rec.RootObjectKey, "error", err)
+			}
+		}
+	}
 }
 
 func (s *Service) ListCodeIntelIndexes(ctx context.Context, req *corev1.ListCodeIntelIndexesRequest) (*corev1.ListCodeIntelIndexesResponse, error) {
