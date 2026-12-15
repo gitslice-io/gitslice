@@ -390,7 +390,9 @@ func hydrateLFSBatchChunk(
 	}
 	req.Header.Set("Accept", lfsMediaType)
 	req.Header.Set("Content-Type", lfsMediaType)
-	if cfg.Target.Token != "" {
+	// Never send the mirror's token to a cross-origin LFS server configured
+	// via repository-controlled .lfsconfig.
+	if cfg.Target.Token != "" && sameCredentialOrigin(cfg.Target.URL, endpoint, policy.AllowPrivate) {
 		user := cfg.Target.Username
 		if user == "" {
 			user = "x-access-token"

@@ -235,3 +235,68 @@ func TestHydrateLFSLocalBareRepo(t *testing.T) {
 		t.Fatalf("hydrated = %+v", hydrated)
 	}
 }
+
+func TestHydrateLFSDoesNotLeakCredentialsToCrossOriginLFSConfig(t *testing.T) {
+	ctx := context.Background()
+	data := []byte("cross-origin public LFS payload")
+	_, ptr := makeLFSPointerBytes(data)
+
+	var seenBatchAuth string
+	var seenDownloadAuth string
+	var external *httptest.Server
+	external = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/lfs/objects/batch":
+			seenBatchAuth = r.Header.Get("Authorization")
+			resp := lfsBatchResponse{
+				Transfer: "basic",
+				Objects: []lfsBatchObjResult{{
+					OID:  ptr.OID,
+					Size: ptr.Size,
+					Actions: &lfsBatchActions{
+						Download: &lfsBatchAction{Href: external.URL + "/dl/" + ptr.OID},
+					},
+				}},
+			}
+			w.Header().Set("Content-Type", lfsMediaType)
+			_ = json.NewEncoder(w).Encode(resp)
+		case "/dl/" + ptr.OID:
+			seenDownloadAuth = r.Header.Get("Authorization")
+			_, _ = w.Write(data)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer external.Close()
+
+	mem := memory.New()
+	objStore, err := filesystem.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hydrated, err := HydrateLFS(ctx, LFSHydrateConfig{
+		Target: Target{
+			URL:        "https://github.com/acme/app.git",
+			Username:   "x-access-token",
+			Token:      "ghp_super_secret_mirror_pat",
+			AllowLocal: true,
+		},
+		LFSConfigURL: external.URL + "/lfs",
+		Policy:       outbound.Policy{AllowPrivate: true},
+		SliceID:      "slc_cross",
+		Blobs:        mem.Blobs,
+		Objects:      objStore,
+	}, []LFSPointer{ptr})
+	if err != nil {
+		t.Fatalf("HydrateLFS cross-origin: %v", err)
+	}
+	if hydrated[ptr.OID].ContentHash != ptr.ContentHash() {
+		t.Fatalf("hydrated = %+v", hydrated)
+	}
+	if seenBatchAuth != "" {
+		t.Fatalf("cross-origin .lfsconfig batch request received Authorization header %q, want empty", seenBatchAuth)
+	}
+	if seenDownloadAuth != "" {
+		t.Fatalf("cross-origin .lfsconfig download request received Authorization header %q, want empty", seenDownloadAuth)
+	}
+}
