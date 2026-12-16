@@ -21,7 +21,7 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// CacheFile is the canonical schema for .gitslice/cache.yaml.
+// CacheFile is the legacy proto schema for standalone cache config.
 // Configures declarative warm build-cache directory mounts hydrated via CoW or lazy mounts.
 type CacheFile struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -190,13 +190,11 @@ var File_proto_config_v1_cache_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_cache_proto_rawDesc = "" +
 	"\n" +
-	"\x1bproto/config/v1/cache.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xc0\x02\n" +
+	"\x1bproto/config/v1/cache.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\x8a\x01\n" +
 	"\tCacheFile\x12#\n" +
 	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12\x18\n" +
 	"\x03dir\x18\x02 \x01(\tB\x06\xca\xf3\x18\x020\x01R\x03dir\x12>\n" +
-	"\x06mounts\x18\x03 \x03(\v2\x1e.gitslice.config.v1.CacheMountB\x06\xca\xf3\x18\x02\x18\x01R\x06mounts:\xb3\x01\xca\xf3\x18\xae\x01\n" +
-	"\n" +
-	"cache.yaml\x12\x05cache\x1a\x14.gitslice/cache.yaml\"\bconcepts*\x0eConcepts guide2iNearest .gitslice/cache.yaml above a workspace folder configures warm build-cache mounts for that folder.\"\xc8\x02\n" +
+	"\x06mounts\x18\x03 \x03(\v2\x1e.gitslice.config.v1.CacheMountB\x06\xca\xf3\x18\x02\x18\x01R\x06mounts\"\xc8\x02\n" +
 	"\n" +
 	"CacheMount\x12\x1a\n" +
 	"\x04name\x18\x01 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x04name\x12%\n" +

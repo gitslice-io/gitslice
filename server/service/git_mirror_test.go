@@ -222,7 +222,7 @@ func TestChangesetMirroredEndToEndDispatchesAndReportsCheck(t *testing.T) {
 	}
 	commitSliceFile(t, alice, h, mem, mirrorRef, "/mirrororg/payment/app.go", "package payment\n")
 	commitSliceFile(t, alice, h, mem, mirrorRef, "/mirrororg/payment/.gitslice/ci.js", "export default async function() {}\n")
-	commitSliceFile(t, alice, h, mem, mirrorRef, "/mirrororg/payment/.gitslice/automations.yaml", `version: 1
+	commitSliceFile(t, alice, h, mem, mirrorRef, "/mirrororg/payment/.gitslice/config.yaml", `version: 1
 automations:
   gh-ci:
     on: [changeset.mirrored]

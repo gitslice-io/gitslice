@@ -303,11 +303,12 @@ func TestMergeOnSubmitRegenerateNeverTrustsStructuredAutoMerge(t *testing.T) {
 	}
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/regen/.gitslice/merge.yaml": `version: 1
-rules:
-  - paths: ["package-lock.json"]
-    merge: regenerate
-    command: "npm install --package-lock-only"
+		"/acme/regen/.gitslice/config.yaml": `version: 1
+merge:
+  rules:
+    - paths: ["package-lock.json"]
+      merge: regenerate
+      command: "npm install --package-lock-only"
 `,
 		"/acme/regen/package-lock.json": "{\n  \"name\": \"x\",\n  \"packages\": {\"a\": \"1.0\"}\n}\n",
 	}, "seed regen json")
@@ -491,15 +492,17 @@ func TheirsFunc(n int) string {
 `
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/app/.gitslice/merge.yaml": `version: 1
-rules:
-  - paths: ["**"]
-    merge: line
+		"/acme/app/.gitslice/config.yaml": `version: 1
+merge:
+  rules:
+    - paths: ["**"]
+      merge: line
 `,
-		"/acme/app/smart/.gitslice/merge.yaml": `version: 1
-rules:
-  - paths: ["**"]
-    merge: ast
+		"/acme/app/smart/.gitslice/config.yaml": `version: 1
+merge:
+  rules:
+    - paths: ["**"]
+      merge: ast
 `,
 		"/acme/app/handler.go":       baseGo,
 		"/acme/app/smart/handler.go": baseGo,
@@ -568,10 +571,11 @@ func TestMergePolicyFailConflictsOnDisjointEditsAndAllowsIdentical(t *testing.T)
 	theirsDisjoint := "line1-theirs\nctx1\nctx2\nctx3\nctx4\nline6\n"
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/ledger/.gitslice/merge.yaml": `version: 1
-rules:
-  - paths: ["**"]
-    merge: fail
+		"/acme/ledger/.gitslice/config.yaml": `version: 1
+merge:
+  rules:
+    - paths: ["**"]
+      merge: fail
 `,
 		"/acme/ledger/rules.txt": baseText,
 		"/acme/ledger/same.txt":  "v1\n",
@@ -675,11 +679,12 @@ func TestRestackRejectsNonAdjacentSemanticHazardsAfterCleanLineMerge(t *testing.
 	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/svc"}, "private", 0)
 
 	mergeYAML := `version: 1
-rules:
-  - paths: ["lineonly/**"]
-    merge: line
-  - paths: ["**"]
-    merge: ast
+merge:
+  rules:
+    - paths: ["lineonly/**"]
+      merge: line
+    - paths: ["**"]
+      merge: ast
 `
 	baseProto := `syntax = "proto3";
 
@@ -715,11 +720,11 @@ func Four() int {
 }
 `
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/svc/.gitslice/merge.yaml":   mergeYAML,
+		"/acme/svc/.gitslice/config.yaml":  mergeYAML,
 		"/acme/svc/profile.proto":          baseProto,
 		"/acme/svc/helpers.go":             baseGo,
 		"/acme/svc/lineonly/profile.proto": baseProto,
-	}, "seed proto, go, and merge.yaml")
+	}, "seed proto, go, and config.yaml")
 
 	stack, err := handlers.Stack.CreateStack(ctx, &corev1.CreateStackRequest{
 		AuthoringSlice: sliceRef,

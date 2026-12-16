@@ -319,7 +319,8 @@ func (b *Backend) validateTouchedConfigs(
 			continue
 		}
 		kind, isKnownConfig := configvalidate.KindFromPath(p)
-		if !isKnownConfig {
+		isLegacyConfig := !isKnownConfig && configvalidate.IsLegacyStandaloneConfigPath(p)
+		if !isKnownConfig && !isLegacyConfig {
 			ext := strings.ToLower(path.Ext(p))
 			if ext != ".yaml" && ext != ".yml" {
 				continue
@@ -332,7 +333,7 @@ func (b *Backend) validateTouchedConfigs(
 		if !found {
 			continue
 		}
-		if !isKnownConfig && !configvalidate.DetectStandaloneTemplate(p, data) {
+		if !isKnownConfig && !isLegacyConfig && !configvalidate.DetectStandaloneTemplate(p, data) {
 			continue
 		}
 		touchedConfigs[p] = true

@@ -106,20 +106,7 @@ func (s *ChangesetService) validateChangesetFileSchemas(ctx context.Context, cs 
 			return cached.cfg, cached.cfgPath, nil
 		}
 		unifiedPath := strings.TrimRight(folder, "/") + "/" + gitslicecfg.UnifiedConfigPath
-		if raw, ok, err := readOverlayFile(unifiedPath); err != nil {
-			return nil, "", err
-		} else if ok {
-			cfg, present, perr := fileschema.ParseUnifiedConfig(raw)
-			if perr != nil {
-				return nil, "", fmt.Errorf("%s: %w", unifiedPath, perr)
-			}
-			if present && cfg != nil {
-				cfgCache[folder] = cachedSchemaCfg{cfg: cfg, cfgPath: unifiedPath}
-				return cfg, unifiedPath, nil
-			}
-		}
-		cfgPath := strings.TrimRight(folder, "/") + "/" + fileschema.ConfigPath
-		raw, ok, err := readOverlayFile(cfgPath)
+		raw, ok, err := readOverlayFile(unifiedPath)
 		if err != nil {
 			return nil, "", err
 		}
@@ -127,12 +114,16 @@ func (s *ChangesetService) validateChangesetFileSchemas(ctx context.Context, cs 
 			cfgCache[folder] = cachedSchemaCfg{}
 			return nil, "", nil
 		}
-		cfg, perr := fileschema.ParseConfig(raw)
+		cfg, present, perr := fileschema.ParseUnifiedConfig(raw)
 		if perr != nil {
-			return nil, "", fmt.Errorf("%s: %w", cfgPath, perr)
+			return nil, "", fmt.Errorf("%s: %w", unifiedPath, perr)
 		}
-		cfgCache[folder] = cachedSchemaCfg{cfg: cfg, cfgPath: cfgPath}
-		return cfg, cfgPath, nil
+		if !present || cfg == nil {
+			cfgCache[folder] = cachedSchemaCfg{}
+			return nil, "", nil
+		}
+		cfgCache[folder] = cachedSchemaCfg{cfg: cfg, cfgPath: unifiedPath}
+		return cfg, unifiedPath, nil
 	}
 
 	var violations []fileschema.Violation

@@ -187,7 +187,6 @@ const (
 // Target kinds accepted by action.bash.runs_on.
 const (
 	RunsOnKindAgent = automationspec.RunsOnKindAgent
-	RunsOnKindGroup = automationspec.RunsOnKindGroup
 	RunsOnKindLabel = automationspec.RunsOnKindLabel
 )
 

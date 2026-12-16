@@ -234,17 +234,18 @@ func TestPushAndHydrateRoundTripWithDedupModesSymlinksAndStaleCleanup(t *testing
 		t.Fatal(err)
 	}
 	cacheYAML := `version: 1
-mounts:
-  - name: cargo-target
-    mount_path: target
-    key: "rust-{{os}}-{{arch}}-{{hash('Cargo.lock')}}"
-    fallback_keys:
-      - "rust-{{os}}-{{arch}}-"
-    retention: 7d
-    max_snapshots: 5
-    write_on: [pass, manual]
+cache:
+  mounts:
+    - name: cargo-target
+      mount_path: target
+      key: "rust-{{os}}-{{arch}}-{{hash('Cargo.lock')}}"
+      fallback_keys:
+        - "rust-{{os}}-{{arch}}-"
+      retention: 7d
+      max_snapshots: 5
+      write_on: [pass, manual]
 `
-	if err := os.WriteFile(filepath.Join(appDirA, ".gitslice", "cache.yaml"), []byte(cacheYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(appDirA, ".gitslice", "config.yaml"), []byte(cacheYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(appDirA, "Cargo.lock"), []byte("lock-v1\n"), 0o644); err != nil {
@@ -322,7 +323,7 @@ mounts:
 	if err := os.MkdirAll(filepath.Join(appDirB, ".gitslice"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(appDirB, ".gitslice", "cache.yaml"), []byte(cacheYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(appDirB, ".gitslice", "config.yaml"), []byte(cacheYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(appDirB, "Cargo.lock"), []byte("lock-v1\n"), 0o644); err != nil {
@@ -427,12 +428,13 @@ func TestHydrateRejectsTamperedBlobAndSymlinkMountPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgYAML := `version: 1
-mounts:
-  - name: build
-    mount_path: dist
-    key: "node-{{os}}-{{arch}}"
+cache:
+  mounts:
+    - name: build
+      mount_path: dist
+      key: "node-{{os}}-{{arch}}"
 `
-	if err := os.WriteFile(filepath.Join(ws, ".gitslice", "cache.yaml"), []byte(cfgYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, ".gitslice", "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(ws, "dist"), 0o755); err != nil {
@@ -460,7 +462,7 @@ mounts:
 	if err := os.MkdirAll(filepath.Join(ws2, ".gitslice"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ws2, ".gitslice", "cache.yaml"), []byte(cfgYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws2, ".gitslice", "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	locs2, _ := DiscoverConfigs(ws2, nil)
@@ -493,17 +495,18 @@ func TestHydrateMountThroughSymlinkedWorkspaceRoot(t *testing.T) {
 
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "app"}
 	cfgYAML := `version: 1
-mounts:
-  - name: build
-    mount_path: target
-    key: "go-{{os}}-{{arch}}"
+cache:
+  mounts:
+    - name: build
+      mount_path: target
+      key: "go-{{os}}-{{arch}}"
 `
 	// Push a snapshot from workspace A.
 	wsA := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(wsA, "acme", "app", ".gitslice"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(wsA, "acme", "app", ".gitslice", "cache.yaml"), []byte(cfgYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(wsA, "acme", "app", ".gitslice", "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(wsA, "acme", "app", "target"), 0o755); err != nil {
@@ -526,7 +529,7 @@ mounts:
 	if err := os.MkdirAll(filepath.Join(realWS, "acme", "app", ".gitslice"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(realWS, "acme", "app", ".gitslice", "cache.yaml"), []byte(cfgYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(realWS, "acme", "app", ".gitslice", "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	linkParent := t.TempDir()
@@ -586,15 +589,15 @@ cache:
 		t.Fatalf("expected unified config.yaml to win, got %+v", locs)
 	}
 
-	// config.yaml without cache section falls back to legacy cache.yaml.
+	// config.yaml without cache section ignores legacy cache.yaml.
 	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 1\nmerge:\n  rules: []\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	locs, err = DiscoverConfigs(wsDir, nil)
 	if err != nil {
-		t.Fatalf("DiscoverConfigs fallback: %v", err)
+		t.Fatalf("DiscoverConfigs without cache section: %v", err)
 	}
-	if len(locs) != 1 || filepath.Base(locs[0].ConfigPath) != "cache.yaml" || locs[0].File.Mounts[0].Name != "legacy-mount" {
-		t.Fatalf("expected fallback to legacy cache.yaml, got %+v", locs)
+	if len(locs) != 0 {
+		t.Fatalf("expected legacy cache.yaml to be ignored, got %+v", locs)
 	}
 }

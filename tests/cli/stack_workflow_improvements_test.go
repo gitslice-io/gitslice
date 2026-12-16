@@ -67,7 +67,7 @@ func TestMultiChangesetSubmitLandsFullPathAndReusesPassingChecks(t *testing.T) {
 
 	counterFile := filepath.Join(t.TempDir(), "ci_invocations.log")
 	autoYAML := "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        run: \"echo run >> " + counterFile + "\"\n"
-	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/automations.yaml", autoYAML)
+	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml", autoYAML)
 	runCLI(t, home, workspace, "create", "-m", "add required check", "--all", "--submit")
 
 	ctx, stop := context.WithCancel(context.Background())
@@ -309,7 +309,7 @@ func TestSubmitReportsAlreadyFailedCheckLogAndFastFailsOnFolderRequiredCheck(t *
 		"        run: \"sleep 8\"",
 		"",
 	}, "\n")
-	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/automations.yaml", autoYAML)
+	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml", autoYAML)
 	runCLI(t, home, workspace, "create", "-m", "folder required checks", "--all", "--submit")
 
 	ctx, stop := context.WithCancel(context.Background())

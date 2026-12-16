@@ -63,7 +63,7 @@ func TestSubmitChangesetFileSchemaValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRef: %v", err)
 	}
-	cfgBytes := []byte("version: 1\nrules:\n  - paths: [\"specs/**/*.md\"]\n    frontmatter_schema: .gitslice/schemas/spec.schema.json\n")
+	cfgBytes := []byte("version: 1\nschemas:\n  rules:\n    - paths: [\"specs/**/*.md\"]\n      frontmatter_schema: .gitslice/schemas/spec.schema.json\n")
 	schemaBytes := []byte(`{"type":"object","required":["title","status"],"properties":{"title":{"type":"string","minLength":3},"status":{"type":"string","enum":["draft","approved"]}}}`)
 	goodSpec := []byte("---\ntitle: Payments\nstatus: approved\n---\n# Payments\n")
 
@@ -83,7 +83,7 @@ func TestSubmitChangesetFileSchemaValidation(t *testing.T) {
 		ChangesetId:  cs1.GetId(),
 		BaseCommitId: headRef.GetCommitId(),
 		FileEdits: []*corev1.FileEdit{
-			{Op: "add", Path: "/schorg/docs/.gitslice/schemas.yaml", BlobId: cfgBlob, ContentHash: cfgHash, Mode: 0o100644},
+			{Op: "add", Path: "/schorg/docs/.gitslice/config.yaml", BlobId: cfgBlob, ContentHash: cfgHash, Mode: 0o100644},
 			{Op: "add", Path: "/schorg/docs/.gitslice/schemas/spec.schema.json", BlobId: schBlob, ContentHash: schHash, Mode: 0o100644},
 			{Op: "add", Path: "/schorg/docs/specs/payments.md", BlobId: goodBlob, ContentHash: goodHash, Mode: 0o100644},
 		},
@@ -180,7 +180,7 @@ func TestSubmitChangesetRejectsCrossTenantSchemaPathOracle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetRef: %v", err)
 		}
-		cfgBytes := []byte("version: 1\nrules:\n  - paths: [\"probe.json\"]\n    schema: " + rawSchemaRef + "\n")
+		cfgBytes := []byte("version: 1\nschemas:\n  rules:\n    - paths: [\"probe.json\"]\n      schema: " + rawSchemaRef + "\n")
 		probeBytes := []byte(`{"secret_flag":1}`)
 		cfgBlob, cfgHash := putTestBlob(t, ctx, mem, attSlice.GetId(), cfgBytes)
 		probeBlob, probeHash := putTestBlob(t, ctx, mem, attSlice.GetId(), probeBytes)
@@ -196,7 +196,7 @@ func TestSubmitChangesetRejectsCrossTenantSchemaPathOracle(t *testing.T) {
 			ChangesetId:  cs.GetId(),
 			BaseCommitId: headRef.GetCommitId(),
 			FileEdits: []*corev1.FileEdit{
-				{Op: "add", Path: "/attorg/docs/.gitslice/schemas.yaml", BlobId: cfgBlob, ContentHash: cfgHash, Mode: 0o100644},
+				{Op: "add", Path: "/attorg/docs/.gitslice/config.yaml", BlobId: cfgBlob, ContentHash: cfgHash, Mode: 0o100644},
 				{Op: "add", Path: "/attorg/docs/probe.json", BlobId: probeBlob, ContentHash: probeHash, Mode: 0o100644},
 			},
 		})
@@ -207,7 +207,7 @@ func TestSubmitChangesetRejectsCrossTenantSchemaPathOracle(t *testing.T) {
 			ChangesetId:               cs.GetId(),
 			ExpectedCurrentPatchsetId: ps.GetId(),
 		})
-		if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "invalid /attorg/docs/.gitslice/schemas.yaml") {
+		if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "invalid /attorg/docs/.gitslice/config.yaml") {
 			t.Fatalf("SubmitChangeset(%s) = %v, want FailedPrecondition rejecting escaping schema config", rawSchemaRef, err)
 		}
 	}

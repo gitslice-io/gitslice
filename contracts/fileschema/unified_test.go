@@ -43,8 +43,7 @@ schemas:
 	if err != nil || !ok || cfgPath != "/acme/app/.gitslice/config.yaml" || got.Rules[0].Schema != "schemas/spec.schema.json" {
 		t.Fatalf("Nearest(unified) = (%q, %+v, %v, %v)", cfgPath, got, ok, err)
 	}
-	cfgPath2, got2, ok, err := resolver.Nearest(context.Background(), "t1", "acme", "/acme/other/a.json")
-	if err != nil || !ok || cfgPath2 != "/acme/.gitslice/schemas.yaml" || got2.Rules[0].Schema != "root.schema.json" {
-		t.Fatalf("Nearest(legacy) = (%q, %+v, %v, %v)", cfgPath2, got2, ok, err)
+	if cfgPath2, got2, ok, err := resolver.Nearest(context.Background(), "t1", "acme", "/acme/other/a.json"); err != nil || ok {
+		t.Fatalf("Nearest(legacy ignored) = (%q, %+v, %v, %v), want not found", cfgPath2, got2, ok, err)
 	}
 }

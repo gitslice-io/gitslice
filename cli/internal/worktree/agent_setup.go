@@ -224,9 +224,8 @@ func FlattenHarnessFlags(flags []string) []string {
 	return out
 }
 
-// findAgentConfigInDir checks dir/.gitslice/config.yaml first (selecting it
-// when it defines an agent section or fails to parse so errors surface), then
-// falls back to legacy dir/.gitslice/agent.yaml.
+// findAgentConfigInDir checks dir/.gitslice/config.yaml, selecting it when it
+// defines an agent section or fails to parse so errors surface.
 func findAgentConfigInDir(dir string) (string, bool) {
 	unified := filepath.Join(dir, ".gitslice", "config.yaml")
 	if info, statErr := os.Stat(unified); statErr == nil && !info.IsDir() {
@@ -239,16 +238,11 @@ func findAgentConfigInDir(dir string) (string, bool) {
 			return unified, true
 		}
 	}
-	legacy := filepath.Join(dir, ".gitslice", "agent.yaml")
-	if info, statErr := os.Stat(legacy); statErr == nil && !info.IsDir() {
-		return legacy, true
-	}
 	return "", false
 }
 
 // ResolveAgentConfigPath locates .gitslice/config.yaml (with an agent section)
-// or legacy .gitslice/agent.yaml from an explicit path, the current directory,
-// or workspace slice roots.
+// from an explicit path, the current directory, or workspace slice roots.
 func ResolveAgentConfigPath(h Host, explicit string) (cfgAbs string, targetDir string, err error) {
 	cwd := h.cwd()
 	if strings.TrimSpace(explicit) != "" {
@@ -259,12 +253,12 @@ func ResolveAgentConfigPath(h Host, explicit string) (cfgAbs string, targetDir s
 		p = filepath.Clean(p)
 		info, statErr := os.Stat(p)
 		if statErr != nil {
-			return "", "", UserError("file_not_found", fmt.Sprintf("cannot read %s: %v", explicit, statErr), "Pass a valid .gitslice/config.yaml or .gitslice/agent.yaml path.")
+			return "", "", UserError("file_not_found", fmt.Sprintf("cannot read %s: %v", explicit, statErr), "Pass a valid .gitslice/config.yaml path.")
 		}
 		if info.IsDir() {
 			found, ok := findAgentConfigInDir(p)
 			if !ok {
-				return "", "", UserError("file_not_found", fmt.Sprintf("no agent config (.gitslice/config.yaml or .gitslice/agent.yaml) under %s", explicit), "Add an agent section to .gitslice/config.yaml or create .gitslice/agent.yaml first.")
+				return "", "", UserError("file_not_found", fmt.Sprintf("no agent config (.gitslice/config.yaml agent section) under %s", explicit), "Add an agent section to .gitslice/config.yaml first.")
 			}
 			p = found
 		}
@@ -298,7 +292,7 @@ func ResolveAgentConfigPath(h Host, explicit string) (cfgAbs string, targetDir s
 		}
 	}
 
-	return "", "", UserError("no_agent_config", "no agent config (.gitslice/config.yaml or .gitslice/agent.yaml) found in the current directory or workspace", "Add an agent section to .gitslice/config.yaml or pass --config <path>.")
+	return "", "", UserError("no_agent_config", "no agent config (.gitslice/config.yaml agent section) found in the current directory or workspace", "Add an agent section to .gitslice/config.yaml or pass --config <path>.")
 }
 
 func configTargetDir(cfgAbs string) string {

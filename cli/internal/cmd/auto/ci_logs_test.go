@@ -199,7 +199,7 @@ func TestRunCIPrintsFailureTailAndLiveProgress(t *testing.T) {
 		}
 	}
 	mustWrite(".gs/slice.json", `{"account":"acme","slice":"app","included_paths":["/acme/app"],"base_commit_id":"sha256:base1"}`)
-	mustWrite("acme/app/.gitslice/automations.yaml", `version: 1
+	mustWrite("acme/app/.gitslice/config.yaml", `version: 1
 automations:
   fail-check:
     on: [changeset.created]

@@ -6,18 +6,9 @@ import "proto/config/v1/doc_options.proto";
 
 option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
 
-// AutomationsFile is the canonical schema for .gitslice/automations.yaml.
+// AutomationsFile is the schema for split .gitslice/automations/*.yaml files and automation parsing results.
 // Declares event-driven CI checks, manual operational runbooks, webhooks, JS workers, bash containers/runners, reusable templates, and multi-step pipelines.
 message AutomationsFile {
-  option (file_doc) = {
-    filename: "automations.yaml"
-    slug: "automations"
-    title: ".gitslice/automations.yaml"
-    guide_section: "automations"
-    guide_label: "Automations guide"
-    resolution: "Always loaded from landed main (never an unsubmitted changeset). Edits to .gitslice/ require admin approval."
-  };
-
   // Schema version; must be 1.
   int32 version = 1 [(field_doc) = {
     required: true
@@ -34,7 +25,7 @@ message AutomationsFile {
   map<string, ServiceSpec> services = 4;
 }
 
-// AutomationDefaults defines file-level defaults inherited by automations in .gitslice/automations.yaml.
+// AutomationDefaults defines file-level defaults inherited by checks and automations in .gitslice/config.yaml.
 message AutomationDefaults {
   // Default self-hosted runner targets for action.bash automations (string or string[]).
   repeated string runs_on = 1 [(field_doc) = {yaml_type: "string | string[]"}];
@@ -344,7 +335,7 @@ message BashAction {
   // Persistent build cache definitions (mount path strings or keyed cache objects; up to 4 keyed entries).
   repeated BashCacheSpec cache = 9;
 
-  // Target self-hosted runners by group (@account/group), runner/agent ID (agent_<hex>), or runner label (up to 16 targets).
+  // Target self-hosted runners by runner label (e.g. prod-vm) or runner/agent ID (agent_<hex>) (up to 16 targets).
   repeated string runs_on = 10 [(field_doc) = {yaml_type: "string | string[]"}];
 
   // OCI container image executed on self-hosted runners (mutually exclusive with build and hosted runtime).

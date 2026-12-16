@@ -93,9 +93,9 @@ func setupLocalContainerCIEnv(t *testing.T, autoYAML, dockerfileContent string) 
 	conn := h.Agent.hub.RegisterDaemon(daemon.GetId(), "inst-local-ci-1", 4)
 	t.Cleanup(func() { h.Agent.hub.UnregisterDaemon(conn) })
 
-	// Seed .gitslice/Dockerfile and .gitslice/automations.yaml on HEAD.
+	// Seed .gitslice/Dockerfile and .gitslice/config.yaml on HEAD.
 	_ = commitFileViaAlice(t, alice, h, mem, paymentRef, "/acme/payment/.gitslice/Dockerfile", dockerfileContent)
-	baseCommit := commitFileViaAlice(t, alice, h, mem, paymentRef, "/acme/payment/.gitslice/automations.yaml", autoYAML)
+	baseCommit := commitFileViaAlice(t, alice, h, mem, paymentRef, "/acme/payment/.gitslice/config.yaml", autoYAML)
 	if err := dispatcher.DrainOnce(ctx); err != nil {
 		t.Fatalf("DrainOnce seed: %v", err)
 	}
@@ -495,7 +495,7 @@ func createPatchsetWithBundledForSlice(t *testing.T, ctx context.Context, h *Han
 func TestLocalContainerCIStaleBaseRespectsCheckConfig(t *testing.T) {
 	const dockerfile = "FROM golang:1.24\n"
 	dfHash := sha256Prefixed(dockerfile)
-	autoYAML := `version: 1
+	configYAML := `version: 1
 defaults:
   required: true
   local_ci: trusted
@@ -509,12 +509,11 @@ automations:
           dockerfile: .gitslice/Dockerfile
           inputs: ["deps.txt"]
         run: go test ./src/...
-`
-	mergeYAML := `version: 1
-rules:
-  - paths: ["hot.lock"]
-    merge: newest
-    recheck_on_base_change: true
+merge:
+  rules:
+    - paths: ["hot.lock"]
+      merge: newest
+      recheck_on_base_change: true
 `
 	cases := []struct {
 		name          string
@@ -557,14 +556,13 @@ rules:
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			mem, h, dispatcher, conn, _, sliceRef, oldBase := setupMultiFolderLocalCIEnv(t, map[string]string{
-				"/acme/payment/.gitslice/Dockerfile":       dockerfile,
-				"/acme/payment/.gitslice/automations.yaml": autoYAML,
-				"/acme/payment/.gitslice/merge.yaml":       mergeYAML,
-				"/acme/payment/deps.txt":                   "dep=1\n",
-				"/acme/payment/hot.lock":                   "lock=1\n",
-				"/acme/payment/src/app.go":                 "package src\nconst V = 1\n",
-				"/acme/payment/src/helper.go":              "package src\nconst H = 1\n",
-				"/acme/other/readme.md":                    "initial\n",
+				"/acme/payment/.gitslice/Dockerfile":  dockerfile,
+				"/acme/payment/.gitslice/config.yaml": configYAML,
+				"/acme/payment/deps.txt":              "dep=1\n",
+				"/acme/payment/hot.lock":              "lock=1\n",
+				"/acme/payment/src/app.go":            "package src\nconst V = 1\n",
+				"/acme/payment/src/helper.go":         "package src\nconst H = 1\n",
+				"/acme/other/readme.md":               "initial\n",
 			})
 			ctx := context.Background()
 			alice := authctx.WithSubjectID(ctx, "user_alice")
@@ -646,11 +644,11 @@ automations:
         run: echo shared
 `
 		mem, h, dispatcher, conn, _, sliceRef, baseCommit := setupMultiFolderLocalCIEnv(t, map[string]string{
-			"/acme/payment/.gitslice/Dockerfile":       dockerfile,
-			"/acme/payment/.gitslice/automations.yaml": autoYAML,
-			"/acme/payment/src/app.go":                 "package src\nconst V = 1\n",
-			"/acme/other/note.txt":                     "v1\n",
-			"/acme/shared/lib.go":                      "package shared\nconst S = 1\n",
+			"/acme/payment/.gitslice/Dockerfile":  dockerfile,
+			"/acme/payment/.gitslice/config.yaml": autoYAML,
+			"/acme/payment/src/app.go":            "package src\nconst V = 1\n",
+			"/acme/other/note.txt":                "v1\n",
+			"/acme/shared/lib.go":                 "package shared\nconst S = 1\n",
 		})
 		ctx := context.Background()
 		alice := authctx.WithSubjectID(ctx, "user_alice")
@@ -748,10 +746,10 @@ automations:
         run: echo unit
 `
 		mem, h, dispatcher, conn, _, sliceRef, baseCommit := setupMultiFolderLocalCIEnv(t, map[string]string{
-			"/acme/payment/.gitslice/Dockerfile":       dockerfile,
-			"/acme/payment/.gitslice/automations.yaml": autoYAML,
-			"/acme/payment/app.go":                     "package payment\nconst V = 1\n",
-			"/acme/other/note.txt":                     "v1\n",
+			"/acme/payment/.gitslice/Dockerfile":  dockerfile,
+			"/acme/payment/.gitslice/config.yaml": autoYAML,
+			"/acme/payment/app.go":                "package payment\nconst V = 1\n",
+			"/acme/other/note.txt":                "v1\n",
 		})
 		ctx := context.Background()
 		alice := authctx.WithSubjectID(ctx, "user_alice")
@@ -803,7 +801,7 @@ automations:
 	})
 
 	t.Run("merge_yaml_recheck_on_base_change_forces_hosted_ci_on_merge_on_submit", func(t *testing.T) {
-		autoYAML := `version: 1
+		configYAML := `version: 1
 defaults:
   required: true
   local_ci: trusted
@@ -813,19 +811,17 @@ automations:
     action:
       bash:
         run: echo unit
-`
-		mergeYAML := `version: 1
-rules:
-  - paths: ["hot.lock"]
-    merge: newest
-    recheck_on_base_change: true
+merge:
+  rules:
+    - paths: ["hot.lock"]
+      merge: newest
+      recheck_on_base_change: true
 `
 		mem, h, dispatcher, conn, slice, sliceRef, baseCommit := setupMultiFolderLocalCIEnv(t, map[string]string{
-			"/acme/payment/.gitslice/Dockerfile":       dockerfile,
-			"/acme/payment/.gitslice/automations.yaml": autoYAML,
-			"/acme/payment/.gitslice/merge.yaml":       mergeYAML,
-			"/acme/payment/hot.lock":                   "v1\n",
-			"/acme/payment/app.go":                     "package payment\nconst V = 1\n",
+			"/acme/payment/.gitslice/Dockerfile":  dockerfile,
+			"/acme/payment/.gitslice/config.yaml": configYAML,
+			"/acme/payment/hot.lock":              "v1\n",
+			"/acme/payment/app.go":                "package payment\nconst V = 1\n",
 		})
 		ctx := context.Background()
 		alice := authctx.WithSubjectID(ctx, "user_alice")
@@ -902,10 +898,10 @@ automations:
         run: echo strict
 `
 		mem, h, dispatcher, conn, _, sliceRef, baseCommit := setupMultiFolderLocalCIEnv(t, map[string]string{
-			"/acme/payment/.gitslice/Dockerfile":       dockerfile,
-			"/acme/payment/.gitslice/automations.yaml": autoYAML,
-			"/acme/payment/app.go":                     "package payment\nconst V = 1\n",
-			"/acme/other/note.txt":                     "v1\n",
+			"/acme/payment/.gitslice/Dockerfile":  dockerfile,
+			"/acme/payment/.gitslice/config.yaml": autoYAML,
+			"/acme/payment/app.go":                "package payment\nconst V = 1\n",
+			"/acme/other/note.txt":                "v1\n",
 		})
 		ctx := context.Background()
 		alice := authctx.WithSubjectID(ctx, "user_alice")
@@ -976,9 +972,9 @@ automations:
         run: echo unit
 `
 	mem, h, dispatcher, conn, slice, sliceRef, baseCommit := setupMultiFolderLocalCIEnv(t, map[string]string{
-		"/acme/payment/.gitslice/Dockerfile":       dfV1,
-		"/acme/payment/.gitslice/automations.yaml": autoYAML,
-		"/acme/payment/app.go":                     "package payment\nconst V = 1\n",
+		"/acme/payment/.gitslice/Dockerfile":  dfV1,
+		"/acme/payment/.gitslice/config.yaml": autoYAML,
+		"/acme/payment/app.go":                "package payment\nconst V = 1\n",
 	})
 	ctx := context.Background()
 	alice := authctx.WithSubjectID(ctx, "user_alice")
@@ -1073,9 +1069,9 @@ automations:
         run: echo unit
 `
 	mem, h, dispatcher, conn, _, sliceRef, baseCommit := setupMultiFolderLocalCIEnv(t, map[string]string{
-		"/acme/payment/.gitslice/Dockerfile":       dockerfile,
-		"/acme/payment/.gitslice/automations.yaml": autoTrusted,
-		"/acme/payment/app.go":                     "package payment\nconst V = 1\n",
+		"/acme/payment/.gitslice/Dockerfile":  dockerfile,
+		"/acme/payment/.gitslice/config.yaml": autoTrusted,
+		"/acme/payment/app.go":                "package payment\nconst V = 1\n",
 	})
 	ctx := context.Background()
 	alice := authctx.WithSubjectID(ctx, "user_alice")
@@ -1095,7 +1091,7 @@ automations:
 
 	// Admin changes local_ci to off on HEAD.
 	_ = landUpstreamBypassingCI(t, alice, mem, h, sliceRef, map[string]string{
-		"/acme/payment/.gitslice/automations.yaml": autoOff,
+		"/acme/payment/.gitslice/config.yaml": autoOff,
 	}, "set local_ci off")
 	if err := dispatcher.DrainOnce(ctx); err != nil {
 		t.Fatal(err)

@@ -221,28 +221,18 @@ func ParseUnifiedNode(dir string, node *yaml.Node) (*File, error) {
 	}
 }
 
-// ParseFile parses either a unified .gitslice/config.yaml or a legacy
-// .gitslice/owners.yaml based on configPath.
+// ParseFile parses the owners section from a unified .gitslice/config.yaml.
 func ParseFile(configPath string, data []byte) (*File, bool, error) {
-	dir := gitslicecfg.ConfigDir(configPath, ConfigName)
-	if gitslicecfg.IsUnifiedConfigPath(configPath) {
-		return ParseConfig(dir, data)
+	if !gitslicecfg.IsUnifiedConfigPath(configPath) {
+		return nil, false, fmt.Errorf("unsupported owners config path %q (use %s)", configPath, gitslicecfg.UnifiedConfigPath)
 	}
-	f, err := Parse(dir, data)
-	if err != nil {
-		return nil, false, err
-	}
-	return f, true, nil
+	dir := gitslicecfg.ConfigDir(configPath, gitslicecfg.UnifiedConfigName)
+	return ParseConfig(dir, data)
 }
 
-// IsConfigPath reports whether p is a unified .gitslice/config.yaml or legacy
-// .gitslice/owners.yaml path.
+// IsConfigPath reports whether p is a unified .gitslice/config.yaml path.
 func IsConfigPath(p string) bool {
-	if gitslicecfg.IsUnifiedConfigPath(p) {
-		return true
-	}
-	cleaned := path.Clean(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/")))
-	return cleaned == ConfigName || strings.HasSuffix(cleaned, "/"+ConfigName)
+	return gitslicecfg.IsUnifiedConfigPath(p)
 }
 
 func buildFile(cleanDir, cfgLabel string, requireHumanReviewForAgents, protectAgentHarness bool, rawRules []rawRule) (*File, error) {
@@ -388,17 +378,16 @@ func (f *File) IsProtectedAgentHarness(p string) bool {
 	return IsAgentHarnessPath(rel)
 }
 
-// ConfigPaths returns the owners config files that could apply to filePath,
-// nearest first, walking up to /<account>/.gitslice/owners.yaml.
+// ConfigPaths returns the unified config files that could apply to filePath,
+// nearest first, walking up to /<account>/.gitslice/config.yaml.
 func ConfigPaths(filePath string) []string {
-	return gitslicecfg.ConfigPaths("", filePath, ConfigName)
+	return gitslicecfg.UnifiedConfigPaths("", filePath)
 }
 
 // NewResolver creates a memoized Resolver[*File] that resolves the owners
-// section from .gitslice/config.yaml first, falling back to legacy
-// .gitslice/owners.yaml during transition.
+// section strictly from .gitslice/config.yaml.
 func NewResolver(read gitslicecfg.ReadConfigFunc) *gitslicecfg.Resolver[*File] {
-	return gitslicecfg.NewSectionResolver(ConfigName, read, ParseConfig, Parse)
+	return gitslicecfg.NewSectionResolver(read, ParseConfig)
 }
 
 // LookupMatchWithResolver finds the nearest owners file in treeID via resolver

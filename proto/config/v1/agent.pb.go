@@ -21,7 +21,7 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// AgentFile is the canonical schema for .gitslice/agent.yaml.
+// AgentFile is the legacy proto schema for standalone agent config.
 // Configures slice-level agent guides, ignore globs, local verify commands, skills, MCP hints, and target harnesses.
 type AgentFile struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -263,7 +263,7 @@ var File_proto_config_v1_agent_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x1bproto/config/v1/agent.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xfe\x04\n" +
+	"\x1bproto/config/v1/agent.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xa3\x03\n" +
 	"\tAgentFile\x12#\n" +
 	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12\x18\n" +
 	"\x03dir\x18\x02 \x01(\tB\x06\xca\xf3\x18\x020\x01R\x03dir\x12\x16\n" +
@@ -272,9 +272,7 @@ const file_proto_config_v1_agent_proto_rawDesc = "" +
 	"\x06verify\x18\x05 \x03(\v2&.gitslice.config.v1.AgentVerifyCommandB%\xca\xf3\x18!\x12\x1f(string | AgentVerifyCommand)[]R\x06verify\x12\x16\n" +
 	"\x06skills\x18\x06 \x03(\tR\x06skills\x12]\n" +
 	"\x03mcp\x18\a \x01(\v2\".gitslice.config.v1.AgentMcpConfigB'\xca\xf3\x18#\x12!boolean | string | AgentMcpConfigR\x03mcp\x12I\n" +
-	"\tharnesses\x18\b \x03(\tB+\xca\xf3\x18'*\x06claude*\x05codex*\x03agy*\bopencode*\x02pi*\x03allR\tharnesses:\xd8\x01\xca\xf3\x18\xd3\x01\n" +
-	"\n" +
-	"agent.yaml\x12\x05agent\x1a\x14.gitslice/agent.yaml\"\x06agents*\fAgents guide2\x91\x01Read from the current directory or workspace slice root by gs workspace agent-setup (override with --config <path>) and validated by gs validate.\"l\n" +
+	"\tharnesses\x18\b \x03(\tB+\xca\xf3\x18'*\x06claude*\x05codex*\x03agy*\bopencode*\x02pi*\x03allR\tharnesses\"l\n" +
 	"\x12AgentVerifyCommand\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\x03run\x18\x02 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x03run\x12(\n" +

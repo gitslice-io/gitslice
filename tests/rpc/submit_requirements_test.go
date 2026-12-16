@@ -272,7 +272,7 @@ func createSubmitRequirementSlice(t *testing.T, ctx context.Context, clients tes
 		for _, name := range requiredChecks {
 			b.WriteString("  " + name + ":\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        run: \"true\"\n")
 		}
-		submitDirectFile(t, ctx, clients, "/acme/payment/"+slug+"/.gitslice/automations.yaml", b.String(), slug+" required checks")
+		submitDirectFile(t, ctx, clients, "/acme/payment/"+slug+"/.gitslice/config.yaml", b.String(), slug+" required checks")
 	}
 	ref := &corev1.SliceRef{Account: "acme", Slice: slug}
 	created, err := slices.CreateSlice(ctx, &corev1.CreateSliceRequest{

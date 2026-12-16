@@ -696,7 +696,6 @@ func (s *AutomationStore) HasAutomationFiles(ctx context.Context) (bool, error) 
 		select exists(
 			select 1 from current_path_entities
 			where path like '%/.gitslice/config.yaml'
-			   or path like '%/.gitslice/automations.yaml'
 			   or path like '%/.gitslice/automations/%.yaml'
 		)
 	`).Scan(&exists)

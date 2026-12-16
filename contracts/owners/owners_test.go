@@ -183,18 +183,18 @@ func TestConfigPaths(t *testing.T) {
 		{
 			in: "/acme/app/api/users.go",
 			want: []string{
-				"/acme/app/api/.gitslice/owners.yaml",
-				"/acme/app/.gitslice/owners.yaml",
-				"/acme/.gitslice/owners.yaml",
+				"/acme/app/api/.gitslice/config.yaml",
+				"/acme/app/.gitslice/config.yaml",
+				"/acme/.gitslice/config.yaml",
 			},
 		},
 		{
 			in:   "/acme/README.md",
-			want: []string{"/acme/.gitslice/owners.yaml"},
+			want: []string{"/acme/.gitslice/config.yaml"},
 		},
 		{
 			in:   "acme/app/main.go",
-			want: []string{"/acme/app/.gitslice/owners.yaml", "/acme/.gitslice/owners.yaml"},
+			want: []string{"/acme/app/.gitslice/config.yaml", "/acme/.gitslice/config.yaml"},
 		},
 		{in: "/acme", want: nil},
 		{in: "/", want: nil},
@@ -210,13 +210,13 @@ func TestConfigPaths(t *testing.T) {
 
 func TestLookupNearestFileWins(t *testing.T) {
 	files := map[string]string{
-		"/acme/.gitslice/owners.yaml": `
+		"/acme/.gitslice/config.yaml": `
 version: 1
 owners:
   - paths: ["**/*.go"]
     owners: ["@acme/platform"]
 `,
-		"/acme/app/.gitslice/owners.yaml": `
+		"/acme/app/.gitslice/config.yaml": `
 version: 1
 owners:
   - paths: ["api/**"]
@@ -239,11 +239,11 @@ owners:
 	if err != nil || !ok {
 		t.Fatalf("LookupMatch(app/api/handler.go) = %+v %v %v", m, ok, err)
 	}
-	if m.ConfigPath != "/acme/app/.gitslice/owners.yaml" || m.RuleIndex != 0 || m.Rule.Require != 2 {
+	if m.ConfigPath != "/acme/app/.gitslice/config.yaml" || m.RuleIndex != 0 || m.Rule.Require != 2 {
 		t.Fatalf("LookupMatch = %+v", m)
 	}
 
-	// Sibling folder without its own owners.yaml falls back to account root.
+	// Sibling folder without its own config.yaml falls back to account root.
 	r, ok, err := Lookup("/acme/lib/util.go", read)
 	if err != nil || !ok || !reflect.DeepEqual(r.Owners, []string{"@acme/platform"}) {
 		t.Fatalf("Lookup(lib/util.go) = %+v %v %v", r, ok, err)
@@ -264,12 +264,12 @@ func TestLookupErrors(t *testing.T) {
 	}
 
 	if _, _, err := Lookup("/acme/app/main.go", func(cfg string) ([]byte, bool, error) {
-		if cfg == "/acme/.gitslice/owners.yaml" {
+		if cfg == "/acme/.gitslice/config.yaml" {
 			return []byte("version: 2\n"), true, nil
 		}
 		return nil, false, nil
 	}); err == nil {
-		t.Fatal("expected parse error from malformed owners.yaml")
+		t.Fatal("expected parse error from malformed config.yaml")
 	}
 }
 

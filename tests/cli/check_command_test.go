@@ -20,7 +20,7 @@ func TestCheckCommandsAndFailingSubmitTail(t *testing.T) {
 	workspace := t.TempDir()
 	loginTestCLI(t, ts, home, workspace)
 	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
-	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/automations.yaml",
+	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml",
 		"version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        run: \"echo first-line; echo check-log-marker; exit 1\"\n")
 	runCLI(t, home, workspace, "create", "--message", "checks", "--all", "--submit")
 

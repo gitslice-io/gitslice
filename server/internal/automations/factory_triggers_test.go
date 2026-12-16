@@ -14,7 +14,7 @@ import (
 
 func TestResolveIssueFiltersAndRenderConcurrencyGroup(t *testing.T) {
 	tree := mapTree{
-		"/acme/app/.gitslice/automations.yaml": `
+		"/acme/app/.gitslice/config.yaml": `
 version: 1
 automations:
   auto-fix:
@@ -93,7 +93,7 @@ func TestScheduleSyncTickAndFanOut(t *testing.T) {
 	slice := mem.PutSlice(ref, []string{"/acme/app"}, "private")
 
 	tree := mapTree{
-		"/acme/app/.gitslice/automations.yaml": `
+		"/acme/app/.gitslice/config.yaml": `
 version: 1
 automations:
   nightly:
@@ -131,12 +131,12 @@ automations:
 		},
 	})
 
-	// Project .gitslice/automations.yaml via TriggerProjector -> syncs schedules & webhooks.
+	// Project .gitslice/config.yaml via TriggerProjector -> syncs schedules & webhooks.
 	if err := engine.NewTriggerProjector().Project(ctx, projector.ProjectRequest{
 		Ref:          DefaultRef,
 		CommitID:     "commit_1",
 		RootTreeID:   "tree_1",
-		ChangedPaths: []string{"/acme/app/.gitslice/automations.yaml"},
+		ChangedPaths: []string{"/acme/app/.gitslice/config.yaml"},
 	}); err != nil {
 		t.Fatalf("TriggerProjector.Project: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestTriggerProjectorFullReconcilePrunesOrphans(t *testing.T) {
 	ctx := context.Background()
 	mem := memory.New()
 	tree := mapTree{
-		"/acme/active/.gitslice/automations.yaml": `
+		"/acme/active/.gitslice/config.yaml": `
 version: 1
 automations:
   hook:
@@ -225,7 +225,7 @@ automations:
 		CommitID:     "commit_full",
 		RootTreeID:   "tree_full",
 		Full:         true,
-		ChangedPaths: []string{"/acme/active/.gitslice/automations.yaml"},
+		ChangedPaths: []string{"/acme/active/.gitslice/config.yaml"},
 	}); err != nil {
 		t.Fatalf("TriggerProjector.Project(full): %v", err)
 	}

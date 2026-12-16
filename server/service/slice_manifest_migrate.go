@@ -311,51 +311,49 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 				break
 			}
 
-			// Propagate legacy merge_on_submit: true into <folder>/.gitslice/merge.yaml
+			// Propagate legacy merge_on_submit: true into <folder>/.gitslice/config.yaml
 			// unless <folder>/.gitslice/config.yaml already declares merge.merge_on_submit.
 			if sl.GetMergeOnSubmit() {
 				for _, dir := range sl.GetDefinition().GetIncludedPaths() {
 					unifiedPath := strings.TrimSuffix(dir, "/") + "/" + gitslicecfg.UnifiedConfigPath
-					if unifiedData, uErr := reader.ReadFile(ctx, rootTreeID, unifiedPath); uErr == nil {
-						if parsedCfg, present, pErr := mergerules.ParseConfig(dir, unifiedData); pErr == nil && present && parsedCfg != nil && parsedCfg.MergeOnSubmit != nil {
-							continue
-						}
-					} else if !errors.Is(uErr, storage.ErrNotFound) {
-						accountFailed = fmt.Errorf("read %s: %w", unifiedPath, uErr)
-						break
-					}
-					mergePath := strings.TrimSuffix(dir, "/") + "/" + mergerules.ConfigName
-					if _, dup := plannedMergePaths[mergePath]; dup {
+					if _, dup := plannedMergePaths[unifiedPath]; dup {
 						continue
 					}
-					existingData, rErr := reader.ReadFile(ctx, rootTreeID, mergePath)
+					existingData, rErr := reader.ReadFile(ctx, rootTreeID, unifiedPath)
 					var nextData []byte
 					if errors.Is(rErr, storage.ErrNotFound) {
-						nextData = []byte("version: 1\nmerge_on_submit: true\n")
+						nextData = []byte("version: 1\nmerge:\n  merge_on_submit: true\n")
 					} else if rErr != nil {
-						accountFailed = fmt.Errorf("read %s: %w", mergePath, rErr)
+						accountFailed = fmt.Errorf("read %s: %w", unifiedPath, rErr)
 						break
 					} else {
-						parsed, pErr := mergerules.Parse(dir, existingData)
-						if pErr != nil || parsed.MergeOnSubmit != nil {
+						parsedCfg, present, pErr := mergerules.ParseConfig(dir, existingData)
+						if pErr != nil {
 							continue
 						}
-						nextData = injectMergeOnSubmitTrue(existingData)
+						if present && parsedCfg != nil && parsedCfg.MergeOnSubmit != nil {
+							continue
+						}
+						if present {
+							// Existing config.yaml already has a merge section without merge_on_submit; skip rewriting arbitrary YAML structure.
+							continue
+						}
+						nextData = appendUnifiedMergeOnSubmitTrue(existingData)
 					}
 					blobID, contentHash, bErr := storeDirectFileBlob(ctx, deps.Blobs, deps.Objects, nextData)
 					if bErr != nil {
-						accountFailed = fmt.Errorf("store merge.yaml blob for %s: %w", mergePath, bErr)
+						accountFailed = fmt.Errorf("store config.yaml blob for %s: %w", unifiedPath, bErr)
 						break
 					}
 					edits = append(edits, storage.DirectFileEdit{
 						Op:          "upsert",
-						Path:        mergePath,
+						Path:        unifiedPath,
 						BlobID:      blobID,
 						ContentHash: contentHash,
 						Size:        int64(len(nextData)),
 						Mode:        0o100644,
 					})
-					plannedMergePaths[mergePath] = struct{}{}
+					plannedMergePaths[unifiedPath] = struct{}{}
 					accountMergeFiles++
 				}
 				if accountFailed != nil {
@@ -387,24 +385,10 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 	return summary, errors.Join(accountErrs...)
 }
 
-func injectMergeOnSubmitTrue(existing []byte) []byte {
+func appendUnifiedMergeOnSubmitTrue(existing []byte) []byte {
 	text := string(existing)
-	lines := strings.Split(text, "\n")
-	out := make([]string, 0, len(lines)+1)
-	inserted := false
-	for _, line := range lines {
-		out = append(out, line)
-		if !inserted && strings.HasPrefix(strings.TrimSpace(line), "version:") {
-			out = append(out, "merge_on_submit: true")
-			inserted = true
-		}
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
 	}
-	if !inserted {
-		out = append([]string{"merge_on_submit: true"}, out...)
-	}
-	joined := strings.Join(out, "\n")
-	if !strings.HasSuffix(joined, "\n") {
-		joined += "\n"
-	}
-	return []byte(joined)
+	return []byte(text + "merge:\n  merge_on_submit: true\n")
 }

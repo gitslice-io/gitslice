@@ -84,10 +84,9 @@ type Problem struct {
 	Message string
 }
 
-// readFolderFile loads a folder's automation/check definitions using unified
-// .gitslice/config.yaml first, falling back to legacy .gitslice/automations.yaml
-// when absent or without automation/check sections, and merging any split files
-// under .gitslice/automations/*.yaml when tree implements DirLister.
+// readFolderFile loads a folder's automation/check definitions from unified
+// .gitslice/config.yaml and merges any split files under
+// .gitslice/automations/*.yaml when tree implements DirLister.
 func readFolderFile(ctx context.Context, tree TreeReader, rootTreeID, folder string) (parsed *File, sourceFile string, fileByName map[string]string, problems []Problem, found bool, err error) {
 	folder = strings.TrimRight(folder, "/")
 	var base *File
@@ -114,29 +113,6 @@ func readFolderFile(ctx context.Context, tree TreeReader, rootTreeID, folder str
 		}
 	} else if !errors.Is(uerr, ErrNotFound) {
 		return nil, "", nil, nil, false, fmt.Errorf("read %s: %w", unifiedFile, uerr)
-	}
-
-	if base == nil && !found {
-		legacyFile := folder + "/" + FileName
-		legacyData, lerr := tree.ReadFile(ctx, rootTreeID, legacyFile)
-		if lerr == nil {
-			found = true
-			sourceFile = legacyFile
-			lParsed, lProblems, perr := ParsePartial(legacyData)
-			if perr != nil {
-				problems = append(problems, Problem{Folder: folder, File: legacyFile, Message: perr.Error()})
-			} else {
-				base = lParsed
-				for name := range lParsed.Automations {
-					fileByName[name] = legacyFile
-				}
-				for _, p := range lProblems {
-					problems = append(problems, Problem{Folder: folder, File: legacyFile, Name: p.Name, Message: p.Message})
-				}
-			}
-		} else if !errors.Is(lerr, ErrNotFound) {
-			return nil, "", nil, nil, false, fmt.Errorf("read %s: %w", legacyFile, lerr)
-		}
 	}
 
 	if lister, ok := tree.(DirLister); ok {
@@ -447,11 +423,12 @@ func List(ctx context.Context, tree TreeReader, rootTreeID, account, folder stri
 			return nil, nil, err
 		}
 		if !found {
-			// A file under the old name is silently not read anywhere else;
-			// say so where automations are listed.
-			legacy := f + "/" + LegacyFileName
-			if _, lerr := tree.ReadFile(ctx, rootTreeID, legacy); lerr == nil {
-				problems = append(problems, Problem{Folder: f, File: legacy, Message: "automations are no longer read from " + LegacyFileName + ": rename it to " + FileName})
+			// Files under legacy names are no longer read; report them where automations are listed.
+			for _, legacyRel := range []string{LegacyFileName, FileName} {
+				legacy := f + "/" + legacyRel
+				if _, lerr := tree.ReadFile(ctx, rootTreeID, legacy); lerr == nil {
+					problems = append(problems, Problem{Folder: f, File: legacy, Message: "automations are no longer read from " + legacyRel + ": migrate into " + gitslicecfg.UnifiedConfigPath})
+				}
 			}
 			continue
 		}

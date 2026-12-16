@@ -139,11 +139,11 @@ func TestPathOwnersReadFromLandedHeadNearestPrecedenceAndClearing(t *testing.T) 
 	}
 
 	// Land account-level owners.yaml requiring alice on everything, plus a nearer
-	// /team/app/api/.gitslice/owners.yaml with a rule for v2/** (bobby), require:0 for
+	// /team/app/api/.gitslice/config.yaml with a rule for v2/** (bobby), require:0 for
 	// public/**, and NO rule for unmatched files inside /team/app/api.
-	commitSliceFile(t, alice, h, mem, homeRef, "/team/.gitslice/owners.yaml",
+	commitSliceFile(t, alice, h, mem, homeRef, "/team/.gitslice/config.yaml",
 		"version: 1\nowners:\n  - paths: [\"**\"]\n    owners: [\"alice\"]\n")
-	headCommit := commitSliceFile(t, alice, h, mem, appRef, "/team/app/api/.gitslice/owners.yaml",
+	headCommit := commitSliceFile(t, alice, h, mem, appRef, "/team/app/api/.gitslice/config.yaml",
 		"version: 1\nowners:\n  - paths: [\"public/**\"]\n    owners: [\"alice\"]\n    require: 0\n  - paths: [\"v2/**\"]\n    owners: [\"bobby\"]\n    require: 1\n")
 
 	// 1. Subfolder file matching nearest rule v2/** needs bobby (NOT alice!).
@@ -151,7 +151,7 @@ func TestPathOwnersReadFromLandedHeadNearestPrecedenceAndClearing(t *testing.T) 
 	//    landed owners.yaml STILL governs AND .gitslice/** also rejects carol.
 	csBypass, psBypass := proposeEdits(t, carol, h, appRef, headCommit, "bypass attempt",
 		upsertEdit(t, carol, h, appRef, "/team/app/api/v2/handler.go", "package v2\n"),
-		upsertEdit(t, carol, h, appRef, "/team/app/api/.gitslice/owners.yaml", "version: 1\nowners:\n  - paths: [\"**\"]\n    owners: [\"carol\"]\n    require: 1\n"),
+		upsertEdit(t, carol, h, appRef, "/team/app/api/.gitslice/config.yaml", "version: 1\nowners:\n  - paths: [\"**\"]\n    owners: [\"carol\"]\n    require: 1\n"),
 	)
 	_, err := h.Changeset.SubmitChangeset(carol, &corev1.SubmitChangesetRequest{ChangesetId: csBypass.Id, ExpectedCurrentPatchsetId: psBypass.Id})
 	wantCode(t, err, codes.FailedPrecondition, "carol bundling own owners.yaml")
@@ -162,7 +162,7 @@ func TestPathOwnersReadFromLandedHeadNearestPrecedenceAndClearing(t *testing.T) 
 	)
 	_, err = h.Changeset.SubmitChangeset(carol, &corev1.SubmitChangesetRequest{ChangesetId: csV2.Id, ExpectedCurrentPatchsetId: psV2.Id})
 	wantCode(t, err, codes.FailedPrecondition, "carol editing v2/** without bobby")
-	if !strings.Contains(err.Error(), "path owner approvals not satisfied") || !strings.Contains(err.Error(), "/team/app/api/.gitslice/owners.yaml") {
+	if !strings.Contains(err.Error(), "path owner approvals not satisfied") || !strings.Contains(err.Error(), "/team/app/api/.gitslice/config.yaml") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	gotBlocked, err := h.Changeset.GetChangeset(carol, &corev1.GetChangesetRequest{ChangesetId: csV2.Id})
@@ -194,10 +194,10 @@ func TestPathOwnersReadFromLandedHeadNearestPrecedenceAndClearing(t *testing.T) 
 	refAfter, _ := h.Repository.GetRef(alice, &corev1.GetRefRequest{RefName: storage.DefaultTargetRef})
 	headCommit = refAfter.CommitId
 
-	// 2. Nearest file /team/app/api/.gitslice/owners.yaml beats /team/.gitslice/owners.yaml:
+	// 2. Nearest file /team/app/api/.gitslice/config.yaml beats /team/.gitslice/config.yaml:
 	//    - public/doc.md has require: 0 -> carol submits without alice.
-	//    - notes.md has no matching rule in nearest file -> no fallback to /team/.gitslice/owners.yaml -> carol submits without alice.
-	//    - /team/app/other.go has no nearer file -> falls back to /team/.gitslice/owners.yaml -> requires alice!
+	//    - notes.md has no matching rule in nearest file -> no fallback to /team/.gitslice/config.yaml -> carol submits without alice.
+	//    - /team/app/other.go has no nearer file -> falls back to /team/.gitslice/config.yaml -> requires alice!
 	csPublic, psPublic := proposeEdits(t, carol, h, appRef, headCommit, "public+unmatched",
 		upsertEdit(t, carol, h, appRef, "/team/app/api/public/doc.md", "hi\n"),
 		upsertEdit(t, carol, h, appRef, "/team/app/api/notes.md", "notes\n"),
@@ -215,9 +215,9 @@ func TestPathOwnersReadFromLandedHeadNearestPrecedenceAndClearing(t *testing.T) 
 		upsertEdit(t, carol, h, appRef, "/team/app/other.go", "package app\n"),
 	)
 	_, err = h.Changeset.SubmitChangeset(carol, &corev1.SubmitChangesetRequest{ChangesetId: csFallback.Id, ExpectedCurrentPatchsetId: psFallback.Id})
-	wantCode(t, err, codes.FailedPrecondition, "carol editing /team/app/other.go governed by /team/.gitslice/owners.yaml")
-	if !strings.Contains(err.Error(), "/team/.gitslice/owners.yaml") {
-		t.Fatalf("expected /team/.gitslice/owners.yaml in error, got: %v", err)
+	wantCode(t, err, codes.FailedPrecondition, "carol editing /team/app/other.go governed by /team/.gitslice/config.yaml")
+	if !strings.Contains(err.Error(), "/team/.gitslice/config.yaml") {
+		t.Fatalf("expected /team/.gitslice/config.yaml in error, got: %v", err)
 	}
 
 	// 3. Invalid owners.yaml uploaded in UpdateChangeset is rejected immediately.
@@ -229,7 +229,7 @@ func TestPathOwnersReadFromLandedHeadNearestPrecedenceAndClearing(t *testing.T) 
 	}
 	_, err = h.Changeset.UpdateChangeset(alice, &corev1.UpdateChangesetRequest{
 		ChangesetId: csBad.Id, BaseCommitId: headCommit,
-		FileEdits: []*corev1.FileEdit{upsertEdit(t, alice, h, appRef, "/team/app/.gitslice/owners.yaml", "version: 2\nowners: []\n")},
+		FileEdits: []*corev1.FileEdit{upsertEdit(t, alice, h, appRef, "/team/app/.gitslice/config.yaml", "version: 2\nowners: []\n")},
 	})
 	wantCode(t, err, codes.InvalidArgument, "UpdateChangeset invalid owners.yaml")
 }
@@ -310,7 +310,7 @@ func TestPathOwnersGroupsControllersUnclaimedSelfOwnAndGitslice(t *testing.T) {
 		SubjectID: unclaimed.SubjectID, SubjectKind: "agent", ControllerSubjectID: "",
 	})
 
-	headCommit := commitSliceFile(t, alice, h, mem, homeRef, "/corp/.gitslice/owners.yaml", `version: 1
+	headCommit := commitSliceFile(t, alice, h, mem, homeRef, "/corp/.gitslice/config.yaml", `version: 1
 owners:
   - paths: ["api/**"]
     owners: ["@corp/api-agents"]
@@ -477,7 +477,7 @@ func TestPathOwnersEnforcedOnRenamesDeletesAndDirectPathOperations(t *testing.T)
 		{Path: "/opsorg/app/folder/sub.go", BlobID: objectid.BlobID(data), ContentHash: hash, Mode: 0o100644, Size: int64(len(data))},
 	}, []string{"/opsorg/app/api/secret.go"})
 
-	headCommit := commitSliceFile(t, alice, h, mem, appRef, "/opsorg/app/.gitslice/owners.yaml",
+	headCommit := commitSliceFile(t, alice, h, mem, appRef, "/opsorg/app/.gitslice/config.yaml",
 		"version: 1\nowners:\n  - paths: [\"api/**\", \"dest/**\"]\n    owners: [\"bobby\"]\n    require: 1\n")
 
 	// 1. Rename out of owned path (/opsorg/app/api/secret.go -> /opsorg/app/public/leaked.go) requires bobby.
@@ -500,7 +500,7 @@ func TestPathOwnersEnforcedOnRenamesDeletesAndDirectPathOperations(t *testing.T)
 	_, err = h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: csDirDel.Id, ExpectedCurrentPatchsetId: psDirDel.Id})
 	wantCode(t, err, codes.FailedPrecondition, "directory delete covering owned files")
 
-	// 3. CopyPath and MovePath direct path operations cannot bypass .gitslice/owners.yaml.
+	// 3. CopyPath and MovePath direct path operations cannot bypass .gitslice/config.yaml.
 	_, err = h.Changeset.CopyPath(alice, &corev1.CopyPathRequest{
 		Slice: appRef, SourcePath: "/opsorg/app/public/readme.md", DestinationPath: "/opsorg/app/dest/readme.md",
 	})
@@ -558,7 +558,7 @@ func TestPathOwnersRequireHumanEnforcedAtSubmitAndStatus(t *testing.T) {
 		SubjectID: aliceBot.AgentSubjectId, SubjectKind: "agent", ControllerSubjectID: aliceID,
 	})
 
-	headCommit := commitSliceFile(t, alice, h, mem, homeRef, "/finops/.gitslice/owners.yaml", `version: 1
+	headCommit := commitSliceFile(t, alice, h, mem, homeRef, "/finops/.gitslice/config.yaml", `version: 1
 owners:
   - paths: ["billing/**"]
     owners: ["alice"]

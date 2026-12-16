@@ -98,15 +98,15 @@ func TestParse(t *testing.T) {
 
 func TestResolve(t *testing.T) {
 	tree := mapTree{
-		"/acme/services/billing/.gitslice/automations.yaml": billingTriggers,
-		"/acme/.gitslice/automations.yaml": `
+		"/acme/services/billing/.gitslice/config.yaml": billingTriggers,
+		"/acme/.gitslice/config.yaml": `
 version: 1
 automations:
   everything:
     on: [push, tag.created]
     action: {worker: all.js}
 `,
-		"/acme/services/.gitslice/automations.yaml": "version: 1\nautomations: [",
+		"/acme/services/.gitslice/config.yaml": "version: 1\nautomations: [",
 	}
 	ctx := context.Background()
 

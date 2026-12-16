@@ -134,15 +134,15 @@ func TestParseRefuses(t *testing.T) {
 
 func TestLookupNearestFileWins(t *testing.T) {
 	files := map[string]string{
-		"/acme/.gitslice/merge.yaml":           "version: 1\nrules:\n  - paths: [\"**/go.sum\"]\n    merge: newest\n",
-		"/acme/app/.gitslice/merge.yaml":       "version: 1\nrules:\n  - paths: [\"**/*.lock\"]\n    merge: ours\n  - paths: [\"**\"]\n    merge: line\n",
-		"/acme/app/smart/.gitslice/merge.yaml": "version: 1\nrules:\n  - paths: [\"**\"]\n    merge: ast\n",
+		"/acme/.gitslice/config.yaml":           "version: 1\nmerge:\n  rules:\n    - paths: [\"**/go.sum\"]\n      merge: newest\n",
+		"/acme/app/.gitslice/config.yaml":       "version: 1\nmerge:\n  rules:\n    - paths: [\"**/*.lock\"]\n      merge: ours\n    - paths: [\"**\"]\n      merge: line\n",
+		"/acme/app/smart/.gitslice/config.yaml": "version: 1\nmerge:\n  rules:\n    - paths: [\"**\"]\n      merge: ast\n",
 	}
 	read := func(p string) ([]byte, bool, error) {
 		d, ok := files[p]
 		return []byte(d), ok, nil
 	}
-	// The nearest file (/acme/app/.gitslice/merge.yaml) matches ** with merge: line (does NOT fall back to /acme).
+	// The nearest file (/acme/app/.gitslice/config.yaml) matches ** with merge: line (does NOT fall back to /acme).
 	if s, ok, err := Lookup("/acme/app/go.sum", read); err != nil || !ok || s != Line {
 		t.Fatalf("Lookup(app/go.sum) = %q %v %v, want line", s, ok, err)
 	}
@@ -156,7 +156,7 @@ func TestLookupNearestFileWins(t *testing.T) {
 	if s, ok, _ := Lookup("/acme/app/x/y.lock", read); !ok || s != Ours {
 		t.Fatalf("Lookup(app/x/y.lock) = %q %v", s, ok)
 	}
-	if got := ConfigPaths("/acme/app/go.sum"); !reflect.DeepEqual(got, []string{"/acme/app/.gitslice/merge.yaml", "/acme/.gitslice/merge.yaml"}) {
+	if got := ConfigPaths("/acme/app/go.sum"); !reflect.DeepEqual(got, []string{"/acme/app/.gitslice/config.yaml", "/acme/.gitslice/config.yaml"}) {
 		t.Fatalf("ConfigPaths = %v", got)
 	}
 }
@@ -200,16 +200,16 @@ func TestParseAndLookupMergeOnSubmit(t *testing.T) {
 	}
 
 	files := map[string]string{
-		"/acme/.gitslice/merge.yaml":            "version: 1\nmerge_on_submit: true\n",
-		"/acme/app/.gitslice/merge.yaml":        "version: 1\nrules:\n  - paths: [\"go.sum\"]\n    merge: union\n",
-		"/acme/app/strict/.gitslice/merge.yaml": "version: 1\nmerge_on_submit: false\n",
+		"/acme/.gitslice/config.yaml":            "version: 1\nmerge:\n  merge_on_submit: true\n",
+		"/acme/app/.gitslice/config.yaml":        "version: 1\nmerge:\n  rules:\n    - paths: [\"go.sum\"]\n      merge: union\n",
+		"/acme/app/strict/.gitslice/config.yaml": "version: 1\nmerge:\n  merge_on_submit: false\n",
 	}
 	resolver := NewResolver(func(_ context.Context, _, cfg string) ([]byte, bool, error) {
 		raw, ok := files[cfg]
 		return []byte(raw), ok, nil
 	})
 
-	// Subfolder with rules-only merge.yaml inherits parent's merge_on_submit: true.
+	// Subfolder with rules-only config.yaml inherits parent's merge_on_submit: true.
 	got, ok, err := LookupMergeOnSubmitWithResolver(context.Background(), resolver, "t1", "acme", "/acme/app/main.go")
 	if err != nil || !ok || !got {
 		t.Fatalf("inherit from parent: got=(%v, %v, %v), want (true, true, nil)", got, ok, err)
@@ -219,7 +219,7 @@ func TestParseAndLookupMergeOnSubmit(t *testing.T) {
 	if err != nil || !ok || got {
 		t.Fatalf("override to false: got=(%v, %v, %v), want (false, true, nil)", got, ok, err)
 	}
-	// Unrelated account without merge.yaml returns ok=false.
+	// Unrelated account without config.yaml returns ok=false.
 	got, ok, err = LookupMergeOnSubmitWithResolver(context.Background(), resolver, "t1", "other", "/other/pkg/a.go")
 	if err != nil || ok || got {
 		t.Fatalf("unset account: got=(%v, %v, %v), want (false, false, nil)", got, ok, err)

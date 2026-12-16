@@ -481,11 +481,10 @@ func BuildLazySyncPlan(
 		}
 	}
 
-	// Populate any .gitslice/config.yaml or legacy .gitslice/merge.yaml files
-	// from newManifest that could govern conflicted paths so
-	// ApplyMatchedSyncMergeRule finds them in sparseRemote.
+	// Populate any .gitslice/config.yaml files from newManifest that could
+	// govern conflicted paths so ApplyMatchedSyncMergeRule finds them in sparseRemote.
 	for _, c := range plan.Conflicts {
-		candidates := gitslicecfg.CandidateConfigPaths(ws.Account, c.Path, mergerules.ConfigName)
+		candidates := gitslicecfg.UnifiedConfigPaths(ws.Account, c.Path)
 		if len(candidates) == 0 {
 			candidates = mergerules.ConfigPaths(c.Path)
 		}

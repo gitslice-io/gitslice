@@ -21,7 +21,7 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// AutomationsFile is the canonical schema for .gitslice/automations.yaml.
+// AutomationsFile is the schema for split .gitslice/automations/*.yaml files and automation parsing results.
 // Declares event-driven CI checks, manual operational runbooks, webhooks, JS workers, bash containers/runners, reusable templates, and multi-step pipelines.
 type AutomationsFile struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -95,7 +95,7 @@ func (x *AutomationsFile) GetServices() map[string]*ServiceSpec {
 	return nil
 }
 
-// AutomationDefaults defines file-level defaults inherited by automations in .gitslice/automations.yaml.
+// AutomationDefaults defines file-level defaults inherited by checks and automations in .gitslice/config.yaml.
 type AutomationDefaults struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Default self-hosted runner targets for action.bash automations (string or string[]).
@@ -870,7 +870,7 @@ type BashAction struct {
 	Env map[string]string `protobuf:"bytes,8,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// Persistent build cache definitions (mount path strings or keyed cache objects; up to 4 keyed entries).
 	Cache []*BashCacheSpec `protobuf:"bytes,9,rep,name=cache,proto3" json:"cache,omitempty"`
-	// Target self-hosted runners by group (@account/group), runner/agent ID (agent_<hex>), or runner label (up to 16 targets).
+	// Target self-hosted runners by runner label (e.g. prod-vm) or runner/agent ID (agent_<hex>) (up to 16 targets).
 	RunsOn []string `protobuf:"bytes,10,rep,name=runs_on,json=runsOn,proto3" json:"runs_on,omitempty"`
 	// OCI container image executed on self-hosted runners (mutually exclusive with build and hosted runtime).
 	Image string `protobuf:"bytes,11,opt,name=image,proto3" json:"image,omitempty"`
@@ -1453,7 +1453,7 @@ var File_proto_config_v1_automations_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_automations_proto_rawDesc = "" +
 	"\n" +
-	"!proto/config/v1/automations.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xb8\x05\n" +
+	"!proto/config/v1/automations.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xe7\x03\n" +
 	"\x0fAutomationsFile\x12#\n" +
 	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12^\n" +
 	"\vautomations\x18\x02 \x03(\v24.gitslice.config.v1.AutomationsFile.AutomationsEntryB\x06\xca\xf3\x18\x02\x18\x01R\vautomations\x12B\n" +
@@ -1464,8 +1464,7 @@ const file_proto_config_v1_automations_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\v2\x1e.gitslice.config.v1.AutomationR\x05value:\x028\x01\x1a\\\n" +
 	"\rServicesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
-	"\x05value\x18\x02 \x01(\v2\x1f.gitslice.config.v1.ServiceSpecR\x05value:\x028\x01:\xce\x01\xca\xf3\x18\xc9\x01\n" +
-	"\x10automations.yaml\x12\vautomations\x1a\x1a.gitslice/automations.yaml\"\vautomations*\x11Automations guide2lAlways loaded from landed main (never an unsubmitted changeset). Edits to .gitslice/ require admin approval.\"\x80\x05\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.gitslice.config.v1.ServiceSpecR\x05value:\x028\x01\"\x80\x05\n" +
 	"\x12AutomationDefaults\x120\n" +
 	"\aruns_on\x18\x01 \x03(\tB\x17\xca\xf3\x18\x13\x12\x11string | string[]R\x06runsOn\x127\n" +
 	"\bcheckout\x18\x02 \x01(\tB\x1b\xca\xf3\x18\x17*\x04none*\x06folder*\aaccountR\bcheckout\x12\x14\n" +

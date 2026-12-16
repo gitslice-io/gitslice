@@ -339,7 +339,7 @@ func TestAncestorGuidesAndAgentSetup(t *testing.T) {
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "agent.yaml"), []byte("version: 1\nignore:\n  - \"dist/**\"\nmcp: true\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 1\nagent:\n  ignore:\n    - \"dist/**\"\n  mcp: true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -660,19 +660,12 @@ func TestAgentSetupUnifiedConfigAndFlatWorkspace(t *testing.T) {
 		t.Fatalf("Guides = %v, want [unified.md]", out.Guides)
 	}
 
-	// If config.yaml has no agent section, fall back to legacy agent.yaml.
+	// If config.yaml has no agent section, legacy agent.yaml is ignored.
 	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 1\nmerge:\n  rules: []\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err = RunAgentSetup(h, AgentSetupParams{DryRun: true})
-	if err != nil {
-		t.Fatalf("RunAgentSetup legacy fallback: %v", err)
-	}
-	if out.ConfigPath != ".gitslice/agent.yaml" {
-		t.Fatalf("ConfigPath = %q, want .gitslice/agent.yaml", out.ConfigPath)
-	}
-	if !reflect.DeepEqual(out.Guides, []string{"legacy.md"}) {
-		t.Fatalf("Guides = %v, want [legacy.md]", out.Guides)
+	if _, err := RunAgentSetup(h, AgentSetupParams{DryRun: true}); err == nil {
+		t.Fatalf("expected legacy agent.yaml to be ignored when config.yaml has no agent section")
 	}
 }
 

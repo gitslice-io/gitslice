@@ -91,7 +91,14 @@ func TestValidateCommandAllKindsAndCrossFileChecks(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
 
-	writeTestConfigFile(t, root, ".gitslice/automations.yaml", `version: 1
+	writeTestConfigFile(t, root, ".gitslice/config.yaml", `version: 1
+owners:
+  - paths: ["**"]
+    owners: ["alice"]
+merge:
+  rules:
+    - paths: ["go.sum"]
+      merge: union
 automations:
   ci:
     on: [changeset.created]
@@ -99,24 +106,15 @@ automations:
     action:
       bash:
         run: go test ./...
-  run-script:
-    on: [push]
-    action:
-      worker: ops/worker.js
+`)
+	writeTestConfigFile(t, root, ".gitslice/automations/run-script.yaml", `version: 1
+on: [push]
+action:
+  worker: ops/worker.js
 `)
 	writeTestConfigFile(t, root, ".gitslice/ops/worker.js", "export default {};\n")
-	writeTestConfigFile(t, root, ".gitslice/owners.yaml", `version: 1
-owners:
-  - paths: ["**"]
-    owners: ["alice"]
-`)
-	writeTestConfigFile(t, root, ".gitslice/merge.yaml", `version: 1
-rules:
-  - paths: ["go.sum"]
-    merge: union
-`)
 
-	// Valid across all 3 config kinds in local mode.
+	// Valid across config.yaml and split automations/*.yaml in local mode.
 	r, stdout, stderr := newTestValidateRunner(root, home, "", "")
 	if err := r.Run(context.Background(), []string{"validate", "--target=local", "--json"}); err != nil {
 		t.Fatalf("gs validate --target=local --json failed: %v\nstderr=%s", err, stderr.String())
@@ -128,11 +126,11 @@ rules:
 	if !out.Valid || out.ErrorCount != 0 || out.WarningCount != 0 || !out.LocalValidated || out.ServerValidated {
 		t.Fatalf("unexpected output: %+v", out)
 	}
-	if len(out.Files) != 3 {
-		t.Fatalf("got %d files, want 3: %+v", len(out.Files), out.Files)
+	if len(out.Files) != 2 {
+		t.Fatalf("got %d files, want 2: %+v", len(out.Files), out.Files)
 	}
 
-	// --kind filter restricts to merge.yaml only.
+	// --kind=merge restricts to config.yaml (which contains a merge: section).
 	r, stdout, stderr = newTestValidateRunner(root, home, "", "")
 	if err := r.Run(context.Background(), []string{"validate", "--offline", "--kind=merge", "--json"}); err != nil {
 		t.Fatalf("gs validate --kind=merge failed: %v\nstderr=%s", err, stderr.String())
@@ -141,12 +139,29 @@ rules:
 	if err := json.Unmarshal(stdout.Bytes(), &mergeOut); err != nil {
 		t.Fatalf("decode JSON: %v", err)
 	}
-	if len(mergeOut.Files) != 1 || mergeOut.Files[0].Kind != "merge" {
-		t.Fatalf("expected only merge.yaml, got %+v", mergeOut.Files)
+	if len(mergeOut.Files) != 1 || mergeOut.Files[0].Kind != "config" || mergeOut.Files[0].Path != ".gitslice/config.yaml" {
+		t.Fatalf("expected only .gitslice/config.yaml, got %+v", mergeOut.Files)
 	}
 
-	// Legacy action.check in automations.yaml is rejected as unknown_field with --severity=error.
-	writeTestConfigFile(t, root, ".gitslice/automations.yaml", `version: 1
+	// Legacy standalone config file (.gitslice/merge.yaml) is rejected with unsupported_config.
+	legacyMerge := writeTestConfigFile(t, root, ".gitslice/merge.yaml", "version: 1\nrules:\n  - paths: [\"go.sum\"]\n    merge: union\n")
+	r, stdout, _ = newTestValidateRunner(root, home, "", "")
+	if err := r.Run(context.Background(), []string{"validate", "--local", "--json"}); err == nil {
+		t.Fatal("expected unsupported_config error for legacy .gitslice/merge.yaml")
+	}
+	var legacyOut doctor.ConfigValidateOutput
+	if uerr := json.Unmarshal(stdout.Bytes(), &legacyOut); uerr != nil {
+		t.Fatalf("decode legacy error JSON: %v\nout=%s", uerr, stdout.String())
+	}
+	if legacyOut.Valid || legacyOut.ErrorCount != 1 || len(legacyOut.Issues) != 1 || legacyOut.Issues[0].Code != configvalidate.CodeUnsupportedConfig {
+		t.Fatalf("expected 1 unsupported_config error, got %+v", legacyOut)
+	}
+	if err := os.Remove(legacyMerge); err != nil {
+		t.Fatal(err)
+	}
+
+	// Legacy action.check in config.yaml automations is rejected as unknown_field with --severity=error.
+	writeTestConfigFile(t, root, ".gitslice/config.yaml", `version: 1
 automations:
   ci:
     on: [changeset.created]
@@ -171,7 +186,7 @@ func TestValidateCommandSeverityWarnVsError(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
 
-	writeTestConfigFile(t, root, ".gitslice/automations.yaml", "version: 1\ndefaults:\n  bogus_field: true\nautomations: {}\n")
+	writeTestConfigFile(t, root, ".gitslice/config.yaml", "version: 1\nautomations: {}\nbogus_field: true\n")
 
 	// --severity=error exits non-zero and reports error.
 	r, stdout, stderr := newTestValidateRunner(root, home, "", "")
@@ -208,18 +223,17 @@ func TestValidateCommandTargetsAndServerSchemaSkew(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
 
-	writeTestConfigFile(t, root, ".gitslice/automations.yaml", `version: 1
-automations:
-  ci:
-    on: [push]
-    action:
-      http:
-        url: https://hooks.example.com/events
+	writeTestConfigFile(t, root, ".gitslice/automations/ci.yaml", `version: 1
+on: [push]
+action:
+  http:
+    url: https://hooks.example.com/events
 `)
-	writeTestConfigFile(t, root, ".gitslice/merge.yaml", `version: 1
-rules:
-  - paths: ["go.sum"]
-    merge: union
+	writeTestConfigFile(t, root, ".gitslice/config.yaml", `version: 1
+merge:
+  rules:
+    - paths: ["go.sum"]
+      merge: union
 `)
 
 	// 1. Live server agreeing with local -> --target=server and --target=both both pass.
@@ -268,7 +282,7 @@ rules:
 			sev = configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR
 		}
 		iss := &configv1.ValidationIssue{
-			Path:     ".gitslice/automations.yaml",
+			Path:     ".gitslice/automations/ci.yaml",
 			Kind:     configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS,
 			Entry:    "ci",
 			Code:     configvalidate.CodeUnknownField,
@@ -282,14 +296,14 @@ rules:
 			Issues:        []*configv1.ValidationIssue{iss},
 			Files: []*configv1.FileValidationResult{
 				{
-					Path:   ".gitslice/automations.yaml",
+					Path:   ".gitslice/automations/ci.yaml",
 					Kind:   configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS,
 					Valid:  sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING,
 					Issues: []*configv1.ValidationIssue{iss},
 				},
 				{
-					Path:       ".gitslice/merge.yaml",
-					Kind:       configv1.ConfigKind_CONFIG_KIND_MERGE,
+					Path:       ".gitslice/config.yaml",
+					Kind:       configv1.ConfigKind_CONFIG_KIND_CONFIG,
 					Valid:      true,
 					EntryCount: 1,
 				},
@@ -354,18 +368,17 @@ func TestValidateCommand404FallbackToAutomationValidate(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
 
-	writeTestConfigFile(t, root, ".gitslice/automations.yaml", `version: 1
-automations:
-  ci:
-    on: [push]
-    action:
-      http:
-        url: https://hooks.example.com/events
+	writeTestConfigFile(t, root, ".gitslice/automations/ci.yaml", `version: 1
+on: [push]
+action:
+  http:
+    url: https://hooks.example.com/events
 `)
-	writeTestConfigFile(t, root, ".gitslice/merge.yaml", `version: 1
-rules:
-  - paths: ["go.sum"]
-    merge: union
+	writeTestConfigFile(t, root, ".gitslice/config.yaml", `version: 1
+merge:
+  rules:
+    - paths: ["go.sum"]
+      merge: union
 `)
 
 	legacyHits := 0
@@ -405,14 +418,14 @@ rules:
 	for _, f := range out.Files {
 		byPath[f.Path] = f
 	}
-	if !byPath[".gitslice/automations.yaml"].ServerValidated {
-		t.Fatalf("expected automations.yaml to be server_validated via fallback: %+v", byPath[".gitslice/automations.yaml"])
+	if !byPath[".gitslice/automations/ci.yaml"].ServerValidated {
+		t.Fatalf("expected automations/ci.yaml to be server_validated via fallback: %+v", byPath[".gitslice/automations/ci.yaml"])
 	}
-	if byPath[".gitslice/merge.yaml"].ServerValidated {
-		t.Fatalf("expected merge.yaml NOT to be server_validated on legacy server: %+v", byPath[".gitslice/merge.yaml"])
+	if byPath[".gitslice/config.yaml"].ServerValidated {
+		t.Fatalf("expected config.yaml NOT to be server_validated on legacy server: %+v", byPath[".gitslice/config.yaml"])
 	}
 
-	// Legacy server rejecting automations.yaml via /automation-validate must surface as server error.
+	// Legacy server rejecting automations/ci.yaml via /automation-validate must surface as server error.
 	legacyRejectSrv := newFakeConfigValidateServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/config/validate" {
 			http.NotFound(w, r)
@@ -445,16 +458,14 @@ func TestAutomationValidateBackwardsCompatibility(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
 
-	writeTestConfigFile(t, root, ".gitslice/automations.yaml", `version: 1
-automations:
-  deploy:
-    on: [manual]
-    action:
-      worker: ops/deploy.js
+	writeTestConfigFile(t, root, ".gitslice/automations/deploy.yaml", `version: 1
+on: [manual]
+action:
+  worker: ops/deploy.js
 `)
 	writeTestConfigFile(t, root, ".gitslice/ops/deploy.js", "export default {};\n")
-	// Also write an invalid merge.yaml to ensure `gs automation validate` only validates automations.yaml.
-	writeTestConfigFile(t, root, ".gitslice/merge.yaml", "version: 99\nrules: []\n")
+	// Also write an invalid slice config to ensure `gs automation validate` only validates automation configs.
+	writeTestConfigFile(t, root, ".gitslice/slices/bad.yaml", "version: 99\n")
 
 	srv := newFakeConfigValidateServer(t, standardConfigValidateHandler(t))
 

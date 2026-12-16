@@ -243,7 +243,7 @@ func TestWorkspaceAgentSetupConversationHooksProjection(t *testing.T) {
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "agent.yaml"), []byte("version: 1\nharnesses: [all]\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 1\nagent:\n  harnesses: [all]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

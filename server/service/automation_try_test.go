@@ -45,7 +45,7 @@ func TestRunAutomationFromChangesetAndDetailsURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs, _ := proposeEdits(t, bobby, h, home, base, "ops: new automations",
-		uploadEdit(t, bobby, h, home, "/tryorg/ops/.gitslice/automations.yaml", `version: 1
+		uploadEdit(t, bobby, h, home, "/tryorg/ops/.gitslice/config.yaml", `version: 1
 automations:
   try-it:
     on: [manual]

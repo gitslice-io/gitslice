@@ -18,7 +18,7 @@ func TestParseUnifiedCIAutomations(t *testing.T) {
 		f, err := Parse([]byte(`
 version: 1
 defaults:
-  runs_on: ["@acme/ci-runners"]
+  runs_on: ["ci-runners"]
   required: true
   timeout: 20m
   build:
@@ -136,7 +136,7 @@ automations:
     on: [push, manual]
     action:
       bash:
-        runs_on: ["@acme/prod-vm"]
+        runs_on: ["prod-vm"]
         checkout: folder
         script: ops/deploy.sh
 `))
@@ -186,7 +186,7 @@ automations:
     on: [changeset.created]
     action:
       bash:
-        runs_on: ["@acme/ci"]
+        runs_on: ["ci"]
         services: [postgres]
         run: go test ./...
 `))
@@ -198,7 +198,7 @@ automations:
 
 func TestRequiredForChangesWithImplicitBashCheck(t *testing.T) {
 	tree := mapTree{
-		"/acme/web/.gitslice/automations.yaml": `
+		"/acme/web/.gitslice/config.yaml": `
 version: 1
 automations:
   build:

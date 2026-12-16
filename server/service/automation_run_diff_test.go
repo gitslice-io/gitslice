@@ -29,7 +29,7 @@ func TestAutomationRunDiffMainReadAndResolvedChangeset(t *testing.T) {
 	commitSliceFile(t, alice, h, mem, homeRef, "/specorg/app/design/42_spec.md", "---\ngitslice_spec: 1\nstatus: active\nscope: [\"service/**\"]\n---\n")
 	commitSliceFile(t, alice, h, mem, homeRef, "/specorg/app/service/quota.go", "package service\n\nfunc Quota() int { return 1 }\n")
 	commitSliceFile(t, alice, h, mem, homeRef, "/specorg/app/.gitslice/spec-gate.js", "export default { async onEvent() {} };\n")
-	commitSliceFile(t, alice, h, mem, homeRef, "/specorg/app/.gitslice/automations.yaml", `version: 1
+	commitSliceFile(t, alice, h, mem, homeRef, "/specorg/app/.gitslice/config.yaml", `version: 1
 automations:
   spec-gate:
     on: [changeset.created, changeset.updated, changeset.approved, manual]

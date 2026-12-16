@@ -92,7 +92,7 @@ func (MergeStrategy) EnumDescriptor() ([]byte, []int) {
 	return file_proto_config_v1_merge_proto_rawDescGZIP(), []int{0}
 }
 
-// MergeFile is the canonical schema for .gitslice/merge.yaml.
+// MergeFile is the legacy proto schema for standalone merge config.
 // Configures per-folder and per-path merge policies (AST/structural, strict line-only, fail-on-both-modified) and hot-file conflict resolution strategies.
 type MergeFile struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -173,7 +173,7 @@ type MergeRule struct {
 	Paths []string `protobuf:"bytes,1,rep,name=paths,proto3" json:"paths,omitempty"`
 	// Merge and conflict resolution strategy: ast (3-way line merge with AST/structural auto-merge fallback; implicit default), line (strict 3-way text merge only, disables AST/structural auto-merge), fail (never auto-merge when both sides modified the path; always emit a conflict), union (line-set merge), newest (take landed base), ours (keep changeset on text conflict), lww (last-writer-wins: incoming writer always wins on text, binary, add/add, and modify/delete conflicts without 3-way merge), recheck (verify merged tree with checks), or regenerate (rebuild from base via check/command).
 	Merge MergeStrategy `protobuf:"varint,2,opt,name=merge,proto3,enum=gitslice.config.v1.MergeStrategy" json:"merge,omitempty"`
-	// Check or automation names from .gitslice/automations.yaml that must re-run and pass on the post-merge tree.
+	// Check or automation names from .gitslice/config.yaml that must re-run and pass on the post-merge tree.
 	Recheck []string `protobuf:"bytes,3,rep,name=recheck,proto3" json:"recheck,omitempty"`
 	// Local shell command executed by gs sync to regenerate the file (only valid with merge: regenerate).
 	Command string `protobuf:"bytes,4,opt,name=command,proto3" json:"command,omitempty"`
@@ -261,14 +261,12 @@ var File_proto_config_v1_merge_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_merge_proto_rawDesc = "" +
 	"\n" +
-	"\x1bproto/config/v1/merge.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\x9c\x03\n" +
+	"\x1bproto/config/v1/merge.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xc0\x01\n" +
 	"\tMergeFile\x12#\n" +
 	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12\x18\n" +
 	"\x03dir\x18\x02 \x01(\tB\x06\xca\xf3\x18\x020\x01R\x03dir\x123\n" +
 	"\x05rules\x18\x03 \x03(\v2\x1d.gitslice.config.v1.MergeRuleR\x05rules\x12+\n" +
-	"\x0fmerge_on_submit\x18\x04 \x01(\bH\x00R\rmergeOnSubmit\x88\x01\x01:\xd9\x01\xca\xf3\x18\xd4\x01\n" +
-	"\n" +
-	"merge.yaml\x12\x05merge\x1a\x14.gitslice/merge.yaml\"\bconcepts*\x0eConcepts guide2\x8e\x01Nearest .gitslice/merge.yaml above a path wins (bounded at /<account>), and the first matching rule applies. Always read from the landed base.B\x12\n" +
+	"\x0fmerge_on_submit\x18\x04 \x01(\bH\x00R\rmergeOnSubmit\x88\x01\x01B\x12\n" +
 	"\x10_merge_on_submit\"\xd3\x02\n" +
 	"\tMergeRule\x12\x1c\n" +
 	"\x05paths\x18\x01 \x03(\tB\x06\xca\xf3\x18\x02\x18\x01R\x05paths\x12\x9b\x01\n" +

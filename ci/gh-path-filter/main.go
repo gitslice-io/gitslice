@@ -58,7 +58,6 @@ var forceAllGlobs = []string{
 	".github/workflows/ci.yml",
 	"ci/gh-path-filter/**",
 	".gitslice/config.yaml",
-	".gitslice/automations.yaml",
 	".gitslice/automations/*.yaml",
 	".gitslice/automations/*.yml",
 }
@@ -129,22 +128,6 @@ func loadAutomationsProto(repoRoot, folder string) (*configv1.AutomationsFile, e
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read %s: %w", unifiedRel, err)
-	}
-
-	if base == nil {
-		legacyRel := filepath.Join(".gitslice", "automations.yaml")
-		if folder != "" {
-			legacyRel = filepath.Join(filepath.FromSlash(folder), legacyRel)
-		}
-		if raw, err := os.ReadFile(filepath.Join(baseDir, ".gitslice", "automations.yaml")); err == nil {
-			parsed, perr := automationspec.Parse(raw)
-			if perr != nil {
-				return nil, fmt.Errorf("parse %s: %w", legacyRel, perr)
-			}
-			base = parsed
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("read %s: %w", legacyRel, err)
-		}
 	}
 
 	splitDir := filepath.Join(baseDir, filepath.FromSlash(gitslicecfg.AutomationsSplitDir))

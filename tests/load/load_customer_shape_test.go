@@ -306,7 +306,7 @@ func TestLoadCustomerShapeHotLockfileLandings(t *testing.T) {
 		t.Fatalf("resolve slice: %v", err)
 	}
 
-	// Seed a 100,000-file repository + realistic lockfile + .gitslice/automations.yaml + .gitslice/merge.yaml.
+	// Seed a 100,000-file repository + realistic lockfile + .gitslice/config.yaml.
 	totalFiles := envInt("GITSLICE_LOAD_HOT_REPO_FILES", 100_000)
 	landings := envInt("GITSLICE_LOAD_HOT_LANDINGS", 160)
 	workers := envInt("GITSLICE_LOAD_HOT_CONCURRENCY", 12)
@@ -323,10 +323,11 @@ func TestLoadCustomerShapeHotLockfileLandings(t *testing.T) {
 	initialLock := lockSeed.String()
 
 	mergeYAML := `version: 1
-rules:
-  - paths: ["pnpm-lock.yaml"]
-    merge: recheck
-    recheck: ["payment/lockfile-verify"]
+merge:
+  rules:
+    - paths: ["pnpm-lock.yaml"]
+      merge: recheck
+      recheck: ["payment/lockfile-verify"]
 `
 
 	// Seed the 100k background files in 2 batches.
@@ -384,7 +385,7 @@ rules:
 	if err != nil {
 		t.Fatal(err)
 	}
-	mergeEdit, err := loadUploadFileEdit(clients, "/acme/payment/.gitslice/merge.yaml", []byte(mergeYAML))
+	mergeEdit, err := loadUploadFileEdit(clients, "/acme/payment/.gitslice/config.yaml", []byte(mergeYAML))
 	if err != nil {
 		t.Fatal(err)
 	}

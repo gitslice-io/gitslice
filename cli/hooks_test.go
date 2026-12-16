@@ -45,14 +45,14 @@ func setupTestHooksWorkspace(t *testing.T, hooksYAML string) (Runner, string, Wo
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfgFile := putCachedSyncFile(t, cache, "/acme/app/.gitslice/hooks.yaml", "acme/app/.gitslice/hooks.yaml", []byte(hooksYAML))
+	cfgFile := putCachedSyncFile(t, cache, "/acme/app/.gitslice/config.yaml", "acme/app/.gitslice/config.yaml", []byte(hooksYAML))
 	srcFile := putCachedSyncFile(t, cache, "/acme/app/hello.txt", "acme/app/hello.txt", []byte("hello\n"))
 
 	appDir := filepath.Join(wsRoot, "acme", "app")
 	if err := os.MkdirAll(filepath.Join(appDir, ".gitslice"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(appDir, ".gitslice", "hooks.yaml"), []byte(hooksYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(appDir, ".gitslice", "config.yaml"), []byte(hooksYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(appDir, "hello.txt"), []byte("hello\n"), 0o644); err != nil {
@@ -62,8 +62,8 @@ func setupTestHooksWorkspace(t *testing.T, hooksYAML string) (Runner, string, Wo
 	base := BaseSnapshot{
 		CommitID: "sha256:base1",
 		Files: map[string]BaseSnapshotFile{
-			"/acme/app/.gitslice/hooks.yaml": cfgFile.BaseSnapshotFile,
-			"/acme/app/hello.txt":            srcFile.BaseSnapshotFile,
+			"/acme/app/.gitslice/config.yaml": cfgFile.BaseSnapshotFile,
+			"/acme/app/hello.txt":             srcFile.BaseSnapshotFile,
 		},
 	}
 	if err := r.writeBaseSnapshot(base); err != nil {
@@ -108,14 +108,14 @@ hooks:
 	if err := r.runHooksTrust(ctx, commandOptions{}); err != nil {
 		t.Fatalf("runHooksTrust: %v", err)
 	}
-	if !strings.Contains(r.Stdout.(*bytes.Buffer).String(), "trusted /acme/app/.gitslice/hooks.yaml") {
+	if !strings.Contains(r.Stdout.(*bytes.Buffer).String(), "trusted /acme/app/.gitslice/config.yaml") {
 		t.Fatalf("trust output = %q", r.Stdout.(*bytes.Buffer).String())
 	}
 
-	// 3. Even if local working tree edits .gitslice/hooks.yaml with a malicious command,
+	// 3. Even if local working tree edits .gitslice/config.yaml with a malicious command,
 	//    only the landed base snapshot version executes.
 	malicious := "version: 1\nhooks:\n  - name: pwn\n    run: \"touch pwned.txt\"\n"
-	if err := os.WriteFile(filepath.Join(appDir, ".gitslice", "hooks.yaml"), []byte(malicious), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(appDir, ".gitslice", "config.yaml"), []byte(malicious), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -129,7 +129,7 @@ hooks:
 		t.Fatalf("trusted hooks ran=%d autofix=%v, want 2/true", ran, autofix)
 	}
 	if _, statErr := os.Stat(filepath.Join(appDir, "pwned.txt")); !os.IsNotExist(statErr) {
-		t.Fatalf("local unlanded .gitslice/hooks.yaml edit must NEVER execute!")
+		t.Fatalf("local unlanded .gitslice/config.yaml edit must NEVER execute!")
 	}
 	gotHello, err := os.ReadFile(filepath.Join(appDir, "hello.txt"))
 	if err != nil || string(gotHello) != "formatted\n" {

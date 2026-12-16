@@ -113,41 +113,26 @@ func ParseUnifiedNode(node *yaml.Node) (*Config, error) {
 	}
 }
 
-// ParseFile parses either a unified .gitslice/config.yaml or legacy
-// .gitslice/schemas.yaml based on configPath.
+// ParseFile parses the schemas section from a unified .gitslice/config.yaml.
 func ParseFile(configPath string, raw []byte) (*Config, bool, error) {
-	if gitslicecfg.IsUnifiedConfigPath(configPath) {
-		return ParseUnifiedConfig(raw)
+	if !gitslicecfg.IsUnifiedConfigPath(configPath) {
+		return nil, false, fmt.Errorf("unsupported schemas config path %q (use %s)", configPath, gitslicecfg.UnifiedConfigPath)
 	}
-	cfg, err := ParseConfig(raw)
-	if err != nil {
-		return nil, false, err
-	}
-	return cfg, true, nil
+	return ParseUnifiedConfig(raw)
 }
 
-// IsConfigPath reports whether p is a unified .gitslice/config.yaml or legacy
-// .gitslice/schemas.yaml path.
+// IsConfigPath reports whether p is a unified .gitslice/config.yaml path.
 func IsConfigPath(p string) bool {
-	if gitslicecfg.IsUnifiedConfigPath(p) {
-		return true
-	}
-	cleaned := path.Clean(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/")))
-	return cleaned == ConfigPath || strings.HasSuffix(cleaned, "/"+ConfigPath)
+	return gitslicecfg.IsUnifiedConfigPath(p)
 }
 
 // NewResolver creates a memoized Resolver[*Config] that resolves the schemas
-// section from .gitslice/config.yaml first, falling back to legacy
-// .gitslice/schemas.yaml during transition.
+// section strictly from .gitslice/config.yaml.
 func NewResolver(read gitslicecfg.ReadConfigFunc) *gitslicecfg.Resolver[*Config] {
 	return gitslicecfg.NewSectionResolver(
-		ConfigPath,
 		read,
 		func(_ string, data []byte) (*Config, bool, error) {
 			return ParseUnifiedConfig(data)
-		},
-		func(_ string, data []byte) (*Config, error) {
-			return ParseConfig(data)
 		},
 	)
 }

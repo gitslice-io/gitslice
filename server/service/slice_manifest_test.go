@@ -179,7 +179,7 @@ func TestSliceManifestProjectorAndMigration(t *testing.T) {
 		t.Fatalf("first migration summary = %+v, want manifests=3 merge=1 accounts=2", summary)
 	}
 
-	// Verify /acme/billing/.gitslice/merge.yaml got merge_on_submit: true.
+	// Verify /acme/billing/.gitslice/config.yaml got merge.merge_on_submit: true.
 	head, err := mem.Repository.GetRef(humanCtx, storage.DefaultTargetRef)
 	if err != nil {
 		t.Fatal(err)
@@ -189,13 +189,13 @@ func TestSliceManifestProjectorAndMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := newGitsliceTreeReader(mem.Repository, mem.Objects, maxMergeRuleFileBytes, "", storage.ErrNotFound)
-	mergeRaw, err := reader.ReadFile(humanCtx, rootTreeID, "/acme/billing/.gitslice/merge.yaml")
+	mergeRaw, err := reader.ReadFile(humanCtx, rootTreeID, "/acme/billing/.gitslice/config.yaml")
 	if err != nil {
-		t.Fatalf("read migrated merge.yaml: %v", err)
+		t.Fatalf("read migrated config.yaml: %v", err)
 	}
-	parsedMerge, err := mergerules.Parse("/acme/billing", mergeRaw)
-	if err != nil || parsedMerge.MergeOnSubmit == nil || !*parsedMerge.MergeOnSubmit {
-		t.Fatalf("migrated merge.yaml = %q (parsed=%+v, err=%v)", string(mergeRaw), parsedMerge, err)
+	parsedMerge, present, err := mergerules.ParseConfig("/acme/billing", mergeRaw)
+	if err != nil || !present || parsedMerge.MergeOnSubmit == nil || !*parsedMerge.MergeOnSubmit {
+		t.Fatalf("migrated config.yaml = %q (present=%v parsed=%+v, err=%v)", string(mergeRaw), present, parsedMerge, err)
 	}
 
 	// Running migration a second time must be a complete no-op.

@@ -88,7 +88,6 @@ type runnerCallerIdentity struct {
 	hasAccountAccess bool
 	labels           map[string]bool
 	trustedLabels    map[string]bool
-	groupCache       map[string]bool
 }
 
 func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account, subjectID string, req runnerClaimRequest) (*runnerCallerIdentity, error) {
@@ -168,15 +167,14 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 		isAdmin:          isAdmin,
 		labels:           labels,
 		trustedLabels:    trustedLabels,
-		groupCache:       map[string]bool{},
 	}, nil
 }
 
 // matchesRunsOn reports whether caller is authorized to execute a job whose
-// action.bash.runs_on lists targets (agent IDs, @account/group agent groups,
-// agent usernames, server-managed daemon labels, or admin-claimed CLI labels).
+// action.bash.runs_on lists targets (agent IDs, agent usernames, server-managed
+// daemon labels, or admin-claimed CLI labels).
 // An empty target list matches any runner with account access (unlabeled default).
-func (s *AutomationRunService) matchesRunsOn(ctx context.Context, caller *runnerCallerIdentity, jobAccount string, targets []string) bool {
+func (s *AutomationRunService) matchesRunsOn(_ context.Context, caller *runnerCallerIdentity, _ string, targets []string) bool {
 	if len(targets) == 0 {
 		return caller.hasAccountAccess
 	}
@@ -191,31 +189,6 @@ func (s *AutomationRunService) matchesRunsOn(ctx context.Context, caller *runner
 				return true
 			}
 			if caller.verifiedDaemonID != "" && caller.verifiedDaemonID == canonical {
-				return true
-			}
-		case automations.RunsOnKindGroup:
-			acct, groupName, ok := storage.ParseGroupRef(canonical)
-			if !ok || !strings.EqualFold(acct, jobAccount) {
-				continue
-			}
-			if member, cached := caller.groupCache[canonical]; cached {
-				if member {
-					return true
-				}
-				continue
-			}
-			group, gerr := s.Auth.GetGroup(ctx, acct, groupName)
-			member := false
-			if gerr == nil && group != nil {
-				for _, m := range group.Members {
-					if strings.EqualFold(strings.TrimSpace(m.SubjectID), caller.subjectID) {
-						member = true
-						break
-					}
-				}
-			}
-			caller.groupCache[canonical] = member
-			if member {
 				return true
 			}
 		case automations.RunsOnKindLabel:
@@ -238,7 +211,7 @@ func (s *AutomationRunService) matchesRunsOn(ctx context.Context, caller *runner
 
 // ServeRunnerHTTP handles POST /automation-runner/claim for automation agents
 // claiming queued action.bash runs_on jobs targeted at their agent ID, daemon
-// ID, @account/group memberships, username, or admin-claimed labels.
+// ID, username, or labels.
 func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := s.ready(); err != nil {
 		writeArchiveError(w, err)
@@ -275,25 +248,11 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 	}
 
 	// Non-admin callers must be a member of the account, own a runner registered
-	// under the account, be a member of an account group, or be explicitly
-	// targeted by a queued job in the account.
+	// under the account, or be explicitly targeted by a queued job in the account.
 	hasAccountAccess := caller.isAdmin || caller.hasAccountDaemon
 	if !hasAccountAccess {
 		if ok, aerr := canAuthorizeAccount(r.Context(), s.Auth, subjectID, account, authz.ActionRead); aerr == nil && ok {
 			hasAccountAccess = true
-		}
-	}
-	if !hasAccountAccess {
-		if groups, gerr := s.Auth.ListGroups(r.Context(), account); gerr == nil {
-			for _, g := range groups {
-				for _, m := range g.Members {
-					if strings.EqualFold(strings.TrimSpace(m.SubjectID), caller.subjectID) {
-						hasAccountAccess = true
-						caller.groupCache[g.Handle] = true
-						break
-					}
-				}
-			}
 		}
 	}
 	caller.hasAccountAccess = hasAccountAccess

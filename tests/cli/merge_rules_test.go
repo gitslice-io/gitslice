@@ -15,8 +15,8 @@ func TestMergeRulesResolveSyncConflicts(t *testing.T) {
 	theirs := t.TempDir()
 	loginTestCLI(t, ts, home, theirs)
 	runCLI(t, home, theirs, "workspace", "init", "acme/payment")
-	writeWorkspaceFile(t, theirs, "acme/payment/.gitslice/merge.yaml",
-		"version: 1\nrules:\n  - paths: [\"**/go.sum\"]\n    merge: union\n  - paths: [\"**/*.lock\"]\n    merge: newest\n")
+	writeWorkspaceFile(t, theirs, "acme/payment/.gitslice/config.yaml",
+		"version: 1\nmerge:\n  rules:\n    - paths: [\"**/go.sum\"]\n      merge: union\n    - paths: [\"**/*.lock\"]\n      merge: newest\n")
 	writeWorkspaceFile(t, theirs, "acme/payment/go.sum", "a v1 h1\nb v1 h1\n")
 	writeWorkspaceFile(t, theirs, "acme/payment/deps.lock", "version 1\n")
 	runCLI(t, home, theirs, "create", "--all", "--message", "rules", "--submit")

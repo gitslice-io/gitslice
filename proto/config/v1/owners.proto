@@ -6,18 +6,9 @@ import "proto/config/v1/doc_options.proto";
 
 option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
 
-// OwnersFile is the canonical schema for .gitslice/owners.yaml.
+// OwnersFile is the legacy proto schema for standalone owners config.
 // Defines path-level review ownership, approval thresholds, and human-review guardrails for coding agents.
 message OwnersFile {
-  option (file_doc) = {
-    filename: "owners.yaml"
-    slug: "owners"
-    title: ".gitslice/owners.yaml"
-    guide_section: "concepts"
-    guide_label: "Concepts guide"
-    resolution: "Nearest .gitslice/owners.yaml above a path decides (bounded at /<account>), and the first matching rule wins. Always read from landed main."
-  };
-
   // Schema version; must be 1.
   int32 version = 1 [(field_doc) = {
     required: true
@@ -33,7 +24,7 @@ message OwnersFile {
   // When true, any changeset authored or co-authored by an agent identity touching paths governed by this file requires at least one human approval.
   bool require_human_review_for_agents = 4 [(field_doc) = {default_value: "false"}];
 
-  // When true, edits to agent harness guides (AGENTS.md, CLAUDE.md), skill directories (.claude/**, .agents/**, .codex/**, .agent/**, .gemini/**, .opencode/**, .pi/**), and .gitslice/{agent,checks,hooks,owners}.yaml require at least one human owner approval (never agent self-approval).
+  // When true, edits to agent harness guides (AGENTS.md, CLAUDE.md), skill directories (.claude/**, .agents/**, .codex/**, .agent/**, .gemini/**, .opencode/**, .pi/**), and .gitslice/config.yaml + .gitslice/automations/** require at least one human owner approval (never agent self-approval).
   bool protect_agent_harness = 5 [(field_doc) = {default_value: "false"}];
 }
 

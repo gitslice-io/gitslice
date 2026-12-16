@@ -23,12 +23,12 @@ func TestBundledCheckRunNonTerminalStatusRecordsErrored(t *testing.T) {
 	autoHash := objectid.RawContentHash(autoFile)
 	mem.PutObject(objectstore.BlobKey(autoHash), autoFile)
 	mem.PutCommitWithFiles("commit_bundled_invalid_checks", []storage.FileEntry{{
-		Path:        "/acme/payment/bundled-invalid/.gitslice/automations.yaml",
+		Path:        "/acme/payment/bundled-invalid/.gitslice/config.yaml",
 		BlobID:      objectid.BlobID(autoFile),
 		ContentHash: autoHash,
 		Mode:        0o100644,
 		Size:        int64(len(autoFile)),
-	}}, []string{"/acme/payment/bundled-invalid/.gitslice/automations.yaml"})
+	}}, []string{"/acme/payment/bundled-invalid/.gitslice/config.yaml"})
 
 	ref, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
 	if err != nil {

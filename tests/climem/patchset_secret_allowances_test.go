@@ -49,12 +49,12 @@ func TestCheckAllowCLIAndSchema(t *testing.T) {
 	autoHash := objectid.RawContentHash(autoYAML)
 	mem.PutObject(objectstore.BlobKey(autoHash), autoYAML)
 	mem.PutCommitWithFiles("commit_cli_allow_seed", []storage.FileEntry{{
-		Path:        "/acme/payment/.gitslice/automations.yaml",
+		Path:        "/acme/payment/.gitslice/config.yaml",
 		BlobID:      objectid.BlobID(autoYAML),
 		ContentHash: autoHash,
 		Mode:        0o100644,
 		Size:        int64(len(autoYAML)),
-	}}, []string{"/acme/payment/.gitslice/automations.yaml"})
+	}}, []string{"/acme/payment/.gitslice/config.yaml"})
 
 	daemon, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
 		SubjectID: "user_alice",

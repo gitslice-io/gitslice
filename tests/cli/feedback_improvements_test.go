@@ -96,7 +96,7 @@ func TestSliceCreateMkdirAndAutomationValidate(t *testing.T) {
 	if err := os.MkdirAll(autoDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	autoFile := filepath.Join(autoDir, "automations.yaml")
+	autoFile := filepath.Join(autoDir, "config.yaml")
 	validYAML := `version: 1
 automations:
   deploy:
@@ -105,7 +105,7 @@ automations:
     concurrency: collapse-queued
     action:
       bash:
-        runs_on: ["@acme/deployers"]
+        runs_on: ["prod-vm"]
         checkout: none
         run: "echo deploying"
 `
@@ -124,7 +124,7 @@ automations:
     network: [proxy.golang.org]
     action:
       bash:
-        runs_on: ["@acme/deployers"]
+        runs_on: ["prod-vm"]
         run: "echo invalid"
 `
 	if err := os.WriteFile(autoFile, []byte(invalidYAML), 0o644); err != nil {
@@ -188,7 +188,7 @@ func TestMintVerifiedServiceTokenChooseUsernameAndAgentGitsliceApprovalDiagnosti
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "automations.yaml"), []byte("version: 1\nautomations:\n  ping:\n    on: [manual]\n    action:\n      bash:\n        run: echo hi\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 1\nautomations:\n  ping:\n    on: [manual]\n    action:\n      bash:\n        run: echo hi\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	csJSON := runCLI(t, agentHome, agentWS, "create", "-m", "agent edits .gitslice", "--all", "--json")

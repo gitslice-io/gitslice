@@ -31,25 +31,26 @@ func TestWorkspaceAgentSetupPreservesExistingClaudeSettingsAndDryRun(t *testing.
 		t.Fatal(err)
 	}
 
-	// Write .gitslice/agent.yaml under the slice root.
+	// Write .gitslice/config.yaml under the slice root.
 	cfgDir := filepath.Join(sliceDir, ".gitslice")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	agentYAML := `version: 1
-guides:
-  - docs/architecture.md
-ignore:
-  - "**/*.pb.go"
-  - "vendor/**"
-verify:
-  - name: unit
-    run: "go test ./..."
-mcp:
-  enabled: true
-  endpoint: https://gitslice.io/mcp
+agent:
+  guides:
+    - docs/architecture.md
+  ignore:
+    - "**/*.pb.go"
+    - "vendor/**"
+  verify:
+    - name: unit
+      run: "go test ./..."
+  mcp:
+    enabled: true
+    endpoint: https://gitslice.io/mcp
 `
-	if err := os.WriteFile(filepath.Join(cfgDir, "agent.yaml"), []byte(agentYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(agentYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -164,17 +165,18 @@ func TestWorkspaceAgentSetupMultiHarnessSkillProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfgPath := filepath.Join(projectDir, ".gitslice", "agent.yaml")
+	cfgPath := filepath.Join(projectDir, ".gitslice", "config.yaml")
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	agentYAML := `version: 1
-harnesses: [all]
-ignore:
-  - "dist/**"
-skills:
-  - plugins/gitslice/skills/gitslice/SKILL.md
-mcp: true
+agent:
+  harnesses: [all]
+  ignore:
+    - "dist/**"
+  skills:
+    - plugins/gitslice/skills/gitslice/SKILL.md
+  mcp: true
 `
 	if err := os.WriteFile(cfgPath, []byte(agentYAML), 0o644); err != nil {
 		t.Fatal(err)
@@ -264,7 +266,7 @@ func TestWorkspaceAgentSetupRejectsCorruptExistingSettings(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(projectDir, ".gitslice"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(projectDir, ".gitslice", "agent.yaml"), []byte("version: 1\nignore: [\"dist/**\"]\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(projectDir, ".gitslice", "config.yaml"), []byte("version: 1\nagent:\n  ignore: [\"dist/**\"]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(projectDir, ".claude"), 0o755); err != nil {

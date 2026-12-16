@@ -382,7 +382,7 @@ func TestWorkspaceInfoAndAgentDiscovery(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "acme", "app", "AGENTS.md"), []byte("guide"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "acme", "app", ".gitslice", "agent.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "acme", "app", ".gitslice", "config.yaml"), []byte("version: 1\nagent:\n  mcp: true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(gsDir, worktree.AncestorGuidesDirName, "acme", "AGENTS.md"), []byte("parent"), 0o444); err != nil {
@@ -403,7 +403,7 @@ func TestWorkspaceInfoAndAgentDiscovery(t *testing.T) {
 	if len(out.AgentGuides) != 1 || out.AgentGuides[0] != "acme/app/AGENTS.md" {
 		t.Fatalf("AgentGuides = %v", out.AgentGuides)
 	}
-	if len(out.AgentConfigs) != 1 || out.AgentConfigs[0] != "acme/app/.gitslice/agent.yaml" {
+	if len(out.AgentConfigs) != 1 || out.AgentConfigs[0] != "acme/app/.gitslice/config.yaml" {
 		t.Fatalf("AgentConfigs = %v", out.AgentConfigs)
 	}
 	if len(out.AncestorAgentGuides) != 1 || out.AncestorAgentGuides[0].SourcePath != "/acme/AGENTS.md" {
@@ -500,8 +500,8 @@ func TestDiscoverBaseHookConfigPaths(t *testing.T) {
 		{Path: "/acme/sub/.gitslice/hooks.yaml", Kind: corev1.EntryKind_ENTRY_KIND_DIRECTORY},
 	}
 	got := discoverBaseHookConfigPaths(root, ws, entries)
-	want := []string{"/acme/.gitslice/hooks.yaml", "/acme/app/.gitslice/config.yaml", "/acme/app/.gitslice/hooks.yaml"}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+	want := []string{"/acme/app/.gitslice/config.yaml"}
+	if len(got) != len(want) || got[0] != want[0] {
 		t.Fatalf("discoverBaseHookConfigPaths = %v, want %v", got, want)
 	}
 }

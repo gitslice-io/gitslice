@@ -136,18 +136,6 @@ func readFolderAutomations(ctx context.Context, tree TreeReader, rootTreeID, fol
 		return nil, fmt.Errorf("read %s: %w", unifiedFile, err)
 	}
 
-	if base == nil {
-		legacyFile := folder + "/" + FileName
-		legacyData, lerr := tree.ReadFile(ctx, rootTreeID, legacyFile)
-		if lerr == nil {
-			if parsed, _, perr := ParsePartial(legacyData); perr == nil {
-				base = parsed
-			}
-		} else if !errors.Is(lerr, ErrNotFound) {
-			return nil, fmt.Errorf("read %s: %w", legacyFile, lerr)
-		}
-	}
-
 	if lister, ok := tree.(DirLister); ok {
 		splitDir := folder + "/" + gitslicecfg.AutomationsSplitDir
 		entries, listErr := lister.ListDir(ctx, rootTreeID, splitDir)

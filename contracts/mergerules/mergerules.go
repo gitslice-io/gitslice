@@ -181,28 +181,18 @@ func ParseUnifiedNode(dir string, node *yaml.Node) (*File, error) {
 	}
 }
 
-// ParseFile parses either a unified .gitslice/config.yaml or legacy
-// .gitslice/merge.yaml based on configPath.
+// ParseFile parses the merge section from a unified .gitslice/config.yaml.
 func ParseFile(configPath string, data []byte) (*File, bool, error) {
-	dir := gitslicecfg.ConfigDir(configPath, ConfigName)
-	if gitslicecfg.IsUnifiedConfigPath(configPath) {
-		return ParseConfig(dir, data)
+	if !gitslicecfg.IsUnifiedConfigPath(configPath) {
+		return nil, false, fmt.Errorf("unsupported merge config path %q (use %s)", configPath, gitslicecfg.UnifiedConfigPath)
 	}
-	f, err := Parse(dir, data)
-	if err != nil {
-		return nil, false, err
-	}
-	return f, true, nil
+	dir := gitslicecfg.ConfigDir(configPath, gitslicecfg.UnifiedConfigName)
+	return ParseConfig(dir, data)
 }
 
-// IsConfigPath reports whether p is a unified .gitslice/config.yaml or legacy
-// .gitslice/merge.yaml path.
+// IsConfigPath reports whether p is a unified .gitslice/config.yaml path.
 func IsConfigPath(p string) bool {
-	if gitslicecfg.IsUnifiedConfigPath(p) {
-		return true
-	}
-	cleaned := strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
-	return cleaned == ConfigName || strings.HasSuffix(cleaned, "/"+ConfigName)
+	return gitslicecfg.IsUnifiedConfigPath(p)
 }
 
 func buildFile(dir string, mergeOnSubmit *bool, rawRules []rawRule) (*File, error) {
@@ -364,17 +354,16 @@ func (f *File) MatchBaseChangeRecheck(p string) (Rule, bool) {
 	return rule, true
 }
 
-// ConfigPaths are the rules files that could apply to p, nearest first,
-// bounded at /<account>/.gitslice/merge.yaml.
+// ConfigPaths returns the unified config files that could apply to p, nearest first,
+// bounded at /<account>/.gitslice/config.yaml.
 func ConfigPaths(p string) []string {
-	return gitslicecfg.ConfigPaths("", p, ConfigName)
+	return gitslicecfg.UnifiedConfigPaths("", p)
 }
 
 // NewResolver creates a memoized Resolver[*File] that resolves the merge
-// section from .gitslice/config.yaml first, falling back to legacy
-// .gitslice/merge.yaml during transition.
+// section strictly from .gitslice/config.yaml.
 func NewResolver(read gitslicecfg.ReadConfigFunc) *gitslicecfg.Resolver[*File] {
-	return gitslicecfg.NewSectionResolver(ConfigName, read, ParseConfig, Parse)
+	return gitslicecfg.NewSectionResolver(read, ParseConfig)
 }
 
 // LookupWithResolver finds the nearest merge rules file in treeID via resolver

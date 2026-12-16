@@ -228,7 +228,7 @@ func TestCacheMountPushListDeleteEndToEnd(t *testing.T) {
 	}
 	defer conn.Close()
 
-	// Seed workspace with .gs/slice.json, .gitslice/cache.yaml, Cargo.lock, and target/
+	// Seed workspace with .gs/slice.json, .gitslice/config.yaml, Cargo.lock, and target/
 	wsRoot := t.TempDir()
 	appDir := filepath.Join(wsRoot, "acme", "app")
 	if err := os.MkdirAll(filepath.Join(wsRoot, ".gs"), 0o755); err != nil {
@@ -246,19 +246,20 @@ func TestCacheMountPushListDeleteEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	cacheYAML := `version: 1
-mounts:
-  - name: cargo-target
-    mount_path: target
-    key: "rust-{{os}}-{{arch}}-{{hash('Cargo.lock')}}"
-    fallback_keys:
-      - "rust-{{os}}-{{arch}}-"
-    write_on: [pass, manual]
-  - name: ci-only
-    mount_path: ci-cache
-    key: "ci-{{os}}-{{arch}}"
-    write_on: [pass]
+cache:
+  mounts:
+    - name: cargo-target
+      mount_path: target
+      key: "rust-{{os}}-{{arch}}-{{hash('Cargo.lock')}}"
+      fallback_keys:
+        - "rust-{{os}}-{{arch}}-"
+      write_on: [pass, manual]
+    - name: ci-only
+      mount_path: ci-cache
+      key: "ci-{{os}}-{{arch}}"
+      write_on: [pass]
 `
-	if err := os.WriteFile(filepath.Join(appDir, ".gitslice", "cache.yaml"), []byte(cacheYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(appDir, ".gitslice", "config.yaml"), []byte(cacheYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(appDir, "Cargo.lock"), []byte("lock-content"), 0o644); err != nil {

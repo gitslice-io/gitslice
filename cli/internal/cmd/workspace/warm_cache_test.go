@@ -130,18 +130,19 @@ func TestInitWarmCacheHydratesOnHitAndSucceedsOnMiss(t *testing.T) {
 	manifestHash := objectid.RawContentHash(manifestBytes)
 
 	cacheYAML := `version: 1
-mounts:
-  - name: cargo-target
-    mount_path: target
-    key: "rust-{{os}}-{{arch}}-{{hash('Cargo.lock')}}"
-    fallback_keys:
-      - "rust-{{os}}-{{arch}}-"
+cache:
+  mounts:
+    - name: cargo-target
+      mount_path: target
+      key: "rust-{{os}}-{{arch}}-{{hash('Cargo.lock')}}"
+      fallback_keys:
+        - "rust-{{os}}-{{arch}}-"
 `
 
 	srv := &fakeInitWarmServer{
 		files: map[string][]byte{
-			"/acme/app/.gitslice/cache.yaml": []byte(cacheYAML),
-			"/acme/app/Cargo.lock":           []byte("lock-v1\n"),
+			"/acme/app/.gitslice/config.yaml": []byte(cacheYAML),
+			"/acme/app/Cargo.lock":            []byte("lock-v1\n"),
 		},
 		blobs: map[string][]byte{
 			artifactHash: artifactData,

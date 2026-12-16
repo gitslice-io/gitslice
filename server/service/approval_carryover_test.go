@@ -22,13 +22,13 @@ func TestGitsliceApprovalCarriedForwardAcrossCleanRestackAndSync(t *testing.T) {
 	}
 	home := &corev1.SliceRef{Account: "carryorg", Slice: "home"}
 	commitSliceFile(t, alice, h, mem, home, "/carryorg/app/README.md", "v1\n")
-	commitSliceFile(t, alice, h, mem, home, "/carryorg/app/.gitslice/automations.yaml", "version: 1\nautomations: {}\n")
+	commitSliceFile(t, alice, h, mem, home, "/carryorg/app/.gitslice/config.yaml", "version: 1\nautomations: {}\n")
 	baseRef, err := mem.Repository.GetRef(alice, "refs/global/main")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Bob creates a 2-changeset stack: parent touches README.md, child touches .gitslice/automations.yaml.
+	// Bob creates a 2-changeset stack: parent touches README.md, child touches .gitslice/config.yaml.
 	stack, err := h.Stack.CreateStack(bob, &corev1.CreateStackRequest{
 		AuthoringSlice: home,
 		TargetRef:      "refs/global/main",
@@ -64,7 +64,7 @@ func TestGitsliceApprovalCarriedForwardAcrossCleanRestackAndSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	childEdit := upsertEdit(t, bob, h, home, "/carryorg/app/.gitslice/automations.yaml", "version: 1\nautomations:\n  ping:\n    on: [manual]\n    action:\n      bash:\n        run: echo hi\n")
+	childEdit := upsertEdit(t, bob, h, home, "/carryorg/app/.gitslice/config.yaml", "version: 1\nautomations:\n  ping:\n    on: [manual]\n    action:\n      bash:\n        run: echo hi\n")
 	if _, err := h.Changeset.UpdateChangeset(bob, &corev1.UpdateChangesetRequest{
 		ChangesetId:              childCS.Id,
 		BaseCommitId:             baseRef.CommitId,
@@ -125,7 +125,7 @@ func TestApprovalCarryoverFailClosedOnContentOrUpstreamChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := &corev1.SliceRef{Account: "failclosedorg", Slice: "home"}
-	commitSliceFile(t, alice, h, mem, home, "/failclosedorg/app/.gitslice/automations.yaml", "version: 1\nautomations: {}\n")
+	commitSliceFile(t, alice, h, mem, home, "/failclosedorg/app/.gitslice/config.yaml", "version: 1\nautomations: {}\n")
 	baseRef, err := mem.Repository.GetRef(alice, "refs/global/main")
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +144,7 @@ func TestApprovalCarryoverFailClosedOnContentOrUpstreamChange(t *testing.T) {
 		ChangesetId:  cs.Id,
 		BaseCommitId: baseRef.CommitId,
 		FileEdits: []*corev1.FileEdit{
-			upsertEdit(t, bob, h, home, "/failclosedorg/app/.gitslice/automations.yaml", "version: 1\nautomations:\n  a:\n    on: [manual]\n    action:\n      bash:\n        run: echo safe\n"),
+			upsertEdit(t, bob, h, home, "/failclosedorg/app/.gitslice/config.yaml", "version: 1\nautomations:\n  a:\n    on: [manual]\n    action:\n      bash:\n        run: echo safe\n"),
 		},
 	})
 	if err != nil {
@@ -166,7 +166,7 @@ func TestApprovalCarryoverFailClosedOnContentOrUpstreamChange(t *testing.T) {
 		BaseCommitId:              headRef.CommitId,
 		PatchsetKind:              "sync",
 		FileEdits: []*corev1.FileEdit{
-			upsertEdit(t, bob, h, home, "/failclosedorg/app/.gitslice/automations.yaml", "version: 1\nautomations:\n  a:\n    on: [manual]\n    action:\n      bash:\n        run: echo sneaky\n"),
+			upsertEdit(t, bob, h, home, "/failclosedorg/app/.gitslice/config.yaml", "version: 1\nautomations:\n  a:\n    on: [manual]\n    action:\n      bash:\n        run: echo sneaky\n"),
 		},
 	})
 	if err != nil {

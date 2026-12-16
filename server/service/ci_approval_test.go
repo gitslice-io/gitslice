@@ -128,7 +128,7 @@ func TestApprovePatchsetCIUnlocksAutomationsChecksAndMirrorWithoutSecrets(t *tes
 	}
 	_ = mem.GitMirrors.FinishGitMirror(ctx, slice.Id, storage.GitMirrorPush{Seq: 1, OK: true, At: time.Now().UTC()})
 
-	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/automations.yaml", `version: 1
+	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/config.yaml", `version: 1
 automations:
   docs-lint:
     on: [changeset.created, changeset.updated]
@@ -418,7 +418,7 @@ func TestAllowPatchsetSecretsUnlocksPublicSliceMirrorAndAutomations(t *testing.T
 	}
 	_ = mem.GitMirrors.FinishGitMirror(ctx, slice.Id, storage.GitMirrorPush{Seq: 1, OK: true, At: time.Now().UTC()})
 
-	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/automations.yaml", `version: 1
+	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/config.yaml", `version: 1
 automations:
   docs-lint:
     on: [changeset.created, changeset.updated]

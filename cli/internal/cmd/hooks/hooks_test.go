@@ -124,16 +124,16 @@ func setupTestHooksWorkspace(t *testing.T, hooksYAML string) (fakeApp, Deps, str
 		Size:        srcObj.Size,
 	}
 	if hooksYAML != "" {
-		if err := os.WriteFile(filepath.Join(appDir, ".gitslice", "hooks.yaml"), []byte(hooksYAML), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(appDir, ".gitslice", "config.yaml"), []byte(hooksYAML), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		cfgObj, err := cache.PutBytes([]byte(hooksYAML))
 		if err != nil {
 			t.Fatal(err)
 		}
-		files["/acme/app/.gitslice/hooks.yaml"] = workspace.BaseSnapshotFile{
-			Path:        "/acme/app/.gitslice/hooks.yaml",
-			RelPath:     "acme/app/.gitslice/hooks.yaml",
+		files["/acme/app/.gitslice/config.yaml"] = workspace.BaseSnapshotFile{
+			Path:        "/acme/app/.gitslice/config.yaml",
+			RelPath:     "acme/app/.gitslice/config.yaml",
 			ContentHash: cfgObj.ContentHash,
 			Mode:        0o100644,
 			Size:        cfgObj.Size,
@@ -210,7 +210,7 @@ hooks:
 	if err != nil {
 		t.Fatalf("TrustStatus: %v", err)
 	}
-	if len(st.Configs) != 1 || st.Configs[0].Trusted || st.Configs[0].Path != "/acme/app/.gitslice/hooks.yaml" {
+	if len(st.Configs) != 1 || st.Configs[0].Trusted || st.Configs[0].Path != "/acme/app/.gitslice/config.yaml" {
 		t.Fatalf("unexpected initial TrustStatus: %+v", st)
 	}
 
@@ -236,9 +236,9 @@ hooks:
 		t.Fatalf("unexpected RunTrust output: %+v", trustOut)
 	}
 
-	// 4. Local unlanded edit to .gitslice/hooks.yaml must NEVER execute.
+	// 4. Local unlanded edit to .gitslice/config.yaml must NEVER execute.
 	malicious := "version: 1\nhooks:\n  - name: pwn\n    run: \"touch pwned.txt\"\n"
-	if err := os.WriteFile(filepath.Join(appDir, ".gitslice", "hooks.yaml"), []byte(malicious), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(appDir, ".gitslice", "config.yaml"), []byte(malicious), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -318,13 +318,13 @@ func TestHooksStatusEmptyAndTrustNotFoundAndHelpers(t *testing.T) {
 		t.Fatalf("expected hooks_not_found, got %v", err)
 	}
 
-	if !IsHooksConfigPath("/acme/app/.gitslice/hooks.yaml") || IsHooksConfigPath("/acme/app/hooks.yaml") {
+	if !IsHooksConfigPath("/acme/app/.gitslice/config.yaml") || IsHooksConfigPath("/acme/app/.gitslice/hooks.yaml") || IsHooksConfigPath("/acme/app/hooks.yaml") {
 		t.Fatal("IsHooksConfigPath mismatch")
 	}
-	if got := FolderForHooksPath("/acme/app/.gitslice/hooks.yaml"); got != "/acme/app" {
+	if got := FolderForHooksPath("/acme/app/.gitslice/config.yaml"); got != "/acme/app" {
 		t.Fatalf("FolderForHooksPath = %q, want /acme/app", got)
 	}
-	if got := FolderForHooksPath("/.gitslice/hooks.yaml"); got != "" {
+	if got := FolderForHooksPath("/.gitslice/config.yaml"); got != "" {
 		t.Fatalf("FolderForHooksPath root = %q, want empty", got)
 	}
 	paths := EditSlicePaths([]*corev1.FileEdit{
@@ -428,7 +428,7 @@ hooks:
 		t.Fatalf("ran-unified.txt = (%q, %v), want \"src/main.go\"", string(gotOut), err)
 	}
 
-	// When config.yaml exists without a hooks section, fall back to legacy hooks.yaml.
+	// When config.yaml exists without a hooks section, legacy hooks.yaml is ignored.
 	noHooksObj, err := cache.PutBytes([]byte("version: 1\nmerge:\n  rules: []\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -438,9 +438,9 @@ hooks:
 	}
 	discovered, err = DiscoverBaseHookFiles(app, deps, ctx, nil, cache, wsRoot, base)
 	if err != nil {
-		t.Fatalf("DiscoverBaseHookFiles fallback: %v", err)
+		t.Fatalf("DiscoverBaseHookFiles without hooks section: %v", err)
 	}
-	if len(discovered) != 1 || discovered[0].Path != "/acme/app/.gitslice/hooks.yaml" {
-		t.Fatalf("expected fallback to legacy hooks.yaml, got %+v", discovered)
+	if len(discovered) != 0 {
+		t.Fatalf("expected legacy hooks.yaml to be ignored, got %+v", discovered)
 	}
 }

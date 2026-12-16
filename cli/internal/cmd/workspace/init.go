@@ -529,18 +529,15 @@ func discoverBaseHookConfigPaths(root string, ws wsmeta.Config, entries []*corev
 			continue
 		}
 		cleaned := path.Clean("/" + strings.TrimPrefix(strings.TrimSpace(entry.GetPath()), "/"))
-		if gitslicecfg.IsUnifiedConfigPath(cleaned) {
-			if rel, err := worktree.RelPath(ws, cleaned); err == nil {
-				if raw, rerr := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel))); rerr == nil {
-					if env, perr := gitslicecfg.ParseUnifiedEnvelope(raw); perr == nil && env.Hooks != nil {
-						paths = append(paths, cleaned)
-					}
-				}
-			}
+		if !gitslicecfg.IsUnifiedConfigPath(cleaned) {
 			continue
 		}
-		if path.Base(cleaned) == "hooks.yaml" && path.Base(path.Dir(cleaned)) == ".gitslice" {
-			paths = append(paths, cleaned)
+		if rel, err := worktree.RelPath(ws, cleaned); err == nil {
+			if raw, rerr := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel))); rerr == nil {
+				if env, perr := gitslicecfg.ParseUnifiedEnvelope(raw); perr == nil && env.Hooks != nil {
+					paths = append(paths, cleaned)
+				}
+			}
 		}
 	}
 	sort.Strings(paths)

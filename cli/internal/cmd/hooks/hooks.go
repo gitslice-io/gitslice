@@ -173,9 +173,8 @@ func readRemoteFileBytes(
 	return read.Data, true, nil
 }
 
-// DiscoverBaseHookFiles finds and parses every hook config in base — preferring
-// unified .gitslice/config.yaml (when it defines a hooks section) over legacy
-// .gitslice/hooks.yaml in the same folder — and annotates each entry with its
+// DiscoverBaseHookFiles finds and parses every .gitslice/config.yaml in base
+// that defines a hooks section, and annotates each entry with its
 // per-workspace trust state.
 func DiscoverBaseHookFiles(
 	app clibase.App,
@@ -186,26 +185,12 @@ func DiscoverBaseHookFiles(
 	root string,
 	base workspace.BaseSnapshot,
 ) ([]DiscoveredFile, error) {
-	type dirCandidates struct {
-		unified string
-		legacy  string
-	}
-	byDir := map[string]*dirCandidates{}
+	byDir := map[string]string{}
 	for p := range base.Files {
-		if !IsHooksConfigPath(p) {
+		if !gitslicecfg.IsUnifiedConfigPath(p) {
 			continue
 		}
-		dir := FolderForHooksPath(p)
-		cand := byDir[dir]
-		if cand == nil {
-			cand = &dirCandidates{}
-			byDir[dir] = cand
-		}
-		if gitslicecfg.IsUnifiedConfigPath(p) {
-			cand.unified = p
-		} else {
-			cand.legacy = p
-		}
+		byDir[FolderForHooksPath(p)] = p
 	}
 	if len(byDir) == 0 {
 		return nil, nil
@@ -228,51 +213,12 @@ func DiscoverBaseHookFiles(
 
 	out := make([]DiscoveredFile, 0, len(dirs))
 	for _, dir := range dirs {
-		cand := byDir[dir]
-		if cand.unified != "" {
-			bf := base.Files[cand.unified]
-			data, exists, readErr := readRemoteFileBytes(deps, ctx, repo, cache, base.CommitID, bf, true)
-			if readErr != nil {
-				out = append(out, DiscoveredFile{
-					Path:  cand.unified,
-					Dir:   dir,
-					Error: readErr.Error(),
-				})
-				continue
-			}
-			if exists {
-				parsed, present, parseErr := hookcontract.ParseFile(cand.unified, data)
-				if parseErr != nil {
-					out = append(out, DiscoveredFile{
-						Path:    cand.unified,
-						Dir:     dir,
-						Hash:    sha256Hex(data),
-						Trusted: trustedMap != nil && trustedMap[cand.unified] == sha256Hex(data),
-						Error:   parseErr.Error(),
-					})
-					continue
-				}
-				if present {
-					hash := sha256Hex(data)
-					out = append(out, DiscoveredFile{
-						Path:    cand.unified,
-						Dir:     dir,
-						Hash:    hash,
-						File:    parsed,
-						Trusted: trustedMap != nil && trustedMap[cand.unified] == hash,
-					})
-					continue
-				}
-			}
-		}
-		if cand.legacy == "" {
-			continue
-		}
-		bf := base.Files[cand.legacy]
+		cfgPath := byDir[dir]
+		bf := base.Files[cfgPath]
 		data, exists, readErr := readRemoteFileBytes(deps, ctx, repo, cache, base.CommitID, bf, true)
 		if readErr != nil {
 			out = append(out, DiscoveredFile{
-				Path:  cand.legacy,
+				Path:  cfgPath,
 				Dir:   dir,
 				Error: readErr.Error(),
 			})
@@ -281,19 +227,29 @@ func DiscoverBaseHookFiles(
 		if !exists {
 			continue
 		}
+		parsed, present, parseErr := hookcontract.ParseFile(cfgPath, data)
+		if parseErr != nil {
+			hash := sha256Hex(data)
+			out = append(out, DiscoveredFile{
+				Path:    cfgPath,
+				Dir:     dir,
+				Hash:    hash,
+				Trusted: trustedMap != nil && trustedMap[cfgPath] == hash,
+				Error:   parseErr.Error(),
+			})
+			continue
+		}
+		if !present {
+			continue
+		}
 		hash := sha256Hex(data)
-		parsed, _, parseErr := hookcontract.ParseFile(cand.legacy, data)
-		item := DiscoveredFile{
-			Path:    cand.legacy,
+		out = append(out, DiscoveredFile{
+			Path:    cfgPath,
 			Dir:     dir,
 			Hash:    hash,
 			File:    parsed,
-			Trusted: trustedMap != nil && trustedMap[cand.legacy] == hash,
-		}
-		if parseErr != nil {
-			item.Error = parseErr.Error()
-		}
-		out = append(out, item)
+			Trusted: trustedMap != nil && trustedMap[cfgPath] == hash,
+		})
 	}
 	return out, nil
 }

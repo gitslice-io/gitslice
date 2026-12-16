@@ -100,23 +100,25 @@ automations:
 		t.Fatalf("ConfigFile = %q, want /acme/.gitslice/config.yaml", matches[0].ConfigFile)
 	}
 
-	// 2. List at /acme/legacy -> sees config.yaml checks+automations, split nightly.yaml, AND legacy-lint!
+	// 2. List at /acme/legacy -> sees config.yaml checks+automations, split nightly.yaml, and flags legacy automations.yaml as a migration problem!
 	listed, listProblems, err := List(ctx, tree, "tree-1", "acme", "/acme/legacy")
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if len(listProblems) != 0 {
-		t.Fatalf("unexpected list problems: %+v", listProblems)
+	if len(listProblems) != 1 || listProblems[0].File != "/acme/legacy/.gitslice/automations.yaml" || !strings.Contains(listProblems[0].Message, "migrate into .gitslice/config.yaml") {
+		t.Fatalf("listProblems = %+v, want migration problem for legacy automations.yaml", listProblems)
 	}
 	gotByID := map[string]string{}
 	for _, m := range listed {
 		gotByID[m.ID] = m.ConfigFile
 	}
 	wantByID := map[string]string{
-		"unit":               "/acme/.gitslice/config.yaml",
-		"notify":             "/acme/.gitslice/config.yaml",
-		"nightly":            "/acme/.gitslice/automations/nightly.yaml",
-		"legacy/legacy-lint": "/acme/legacy/.gitslice/automations.yaml",
+		"unit":    "/acme/.gitslice/config.yaml",
+		"notify":  "/acme/.gitslice/config.yaml",
+		"nightly": "/acme/.gitslice/automations/nightly.yaml",
+	}
+	if len(gotByID) != len(wantByID) {
+		t.Fatalf("List got %+v, want %+v", gotByID, wantByID)
 	}
 	for id, wantFile := range wantByID {
 		if gotByID[id] != wantFile {
@@ -124,30 +126,32 @@ automations:
 		}
 	}
 
-	// 3. RequiredForChanges picks up checks.unit (config.yaml) and legacy/legacy-lint (legacy fallback).
+	// 3. RequiredForChanges picks up checks.unit (config.yaml) and ignores legacy automations.yaml.
 	reqChecks, err := RequiredForChanges(ctx, tree, "tree-1", "acme", DefaultRef, []Change{{Path: "/acme/legacy/a.go", Kind: ChangeModified}})
 	if err != nil {
 		t.Fatalf("RequiredForChanges: %v", err)
 	}
-	if strings.Join(reqChecks, ",") != "legacy/legacy-lint,unit" {
-		t.Fatalf("RequiredForChanges = %v, want [legacy/legacy-lint unit]", reqChecks)
+	if strings.Join(reqChecks, ",") != "unit" {
+		t.Fatalf("RequiredForChanges = %v, want [unit]", reqChecks)
 	}
 
-	// 4. TriggerProjector matches config.yaml, split automations, and legacy automations.yaml, and syncs schedules.
+	// 4. TriggerProjector matches config.yaml and split automations (not legacy automations.yaml), and syncs schedules.
 	mem := memory.New()
 	engine := NewEngine(Stores{Automations: mem.Automations, Auth: mem.Auth}, Options{Tree: tree})
 	tp := engine.NewTriggerProjector()
-	if tp.Version() < 3 {
-		t.Fatalf("TriggerProjectorVersion = %d, want >= 3", tp.Version())
+	if tp.Version() < 4 {
+		t.Fatalf("TriggerProjectorVersion = %d, want >= 4", tp.Version())
 	}
 	for _, p := range []string{
 		"/acme/.gitslice/config.yaml",
 		"/acme/.gitslice/automations/nightly.yaml",
-		"/acme/legacy/.gitslice/automations.yaml",
 	} {
 		if !tp.MatchPath(p) {
 			t.Fatalf("TriggerProjector.MatchPath(%q) = false, want true", p)
 		}
+	}
+	if tp.MatchPath("/acme/legacy/.gitslice/automations.yaml") {
+		t.Fatal("TriggerProjector.MatchPath(legacy automations.yaml) = true, want false")
 	}
 	if err := tp.Project(ctx, projector.ProjectRequest{
 		Account:      "acme",

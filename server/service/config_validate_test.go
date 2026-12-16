@@ -53,8 +53,15 @@ func TestServeConfigValidateHTTPAllKinds(t *testing.T) {
 	validReq := &configv1.ValidateConfigRequest{
 		Files: []*configv1.ConfigFileInput{
 			{
-				Path: ".gitslice/automations.yaml",
+				Path: ".gitslice/config.yaml",
 				Content: []byte(`version: 1
+owners:
+  - paths: ["**"]
+    owners: ["alice"]
+merge:
+  rules:
+    - paths: ["go.sum"]
+      merge: union
 automations:
   ci:
     on: [changeset.created]
@@ -70,19 +77,12 @@ automations:
 `),
 			},
 			{
-				Path: ".gitslice/owners.yaml",
+				Path: ".gitslice/automations/nightly.yaml",
 				Content: []byte(`version: 1
-owners:
-  - paths: ["**"]
-    owners: ["alice"]
-`),
-			},
-			{
-				Path: ".gitslice/merge.yaml",
-				Content: []byte(`version: 1
-rules:
-  - paths: ["go.sum"]
-    merge: union
+on: [manual]
+action:
+  bash:
+    run: echo nightly
 `),
 			},
 		},
@@ -103,8 +103,8 @@ rules:
 		t.Fatalf("expected valid response, got valid=%v err=%d warn=%d issues=%+v",
 			resp.GetValid(), resp.GetErrorCount(), resp.GetWarningCount(), resp.GetIssues())
 	}
-	if len(resp.GetFiles()) != 3 {
-		t.Fatalf("got %d file results, want 3", len(resp.GetFiles()))
+	if len(resp.GetFiles()) != 2 {
+		t.Fatalf("got %d file results, want 2", len(resp.GetFiles()))
 	}
 	for _, f := range resp.GetFiles() {
 		if f.GetParsed() != nil {
@@ -112,11 +112,11 @@ rules:
 		}
 	}
 
-	// Legacy action.check in automations.yaml is rejected as unknown_field.
+	// Legacy action.check in config.yaml is rejected as unknown_field.
 	legacyReq := &configv1.ValidateConfigRequest{
 		Files: []*configv1.ConfigFileInput{
 			{
-				Path: "web/.gitslice/automations.yaml",
+				Path: "web/.gitslice/config.yaml",
 				Content: []byte(`version: 1
 automations:
   ci:
@@ -136,8 +136,22 @@ automations:
 			resp.GetValid(), resp.GetErrorCount(), resp.GetIssues())
 	}
 	iss := resp.GetIssues()[0]
-	if iss.GetCode() != configvalidate.CodeUnknownField || iss.GetPath() != "web/.gitslice/automations.yaml" {
+	if iss.GetCode() != configvalidate.CodeUnknownField || iss.GetPath() != "web/.gitslice/config.yaml" {
 		t.Fatalf("unexpected legacy issue: %+v", iss)
+	}
+
+	// Retired legacy standalone config file is rejected as unsupported_config.
+	retiredReq := &configv1.ValidateConfigRequest{
+		Files: []*configv1.ConfigFileInput{
+			{
+				Path:    ".gitslice/owners.yaml",
+				Content: []byte("version: 1\nowners: []\n"),
+			},
+		},
+	}
+	rec, resp = postConfigValidate(t, svc, ctx, retiredReq)
+	if rec.Code != http.StatusOK || resp.GetValid() || len(resp.GetIssues()) != 1 || resp.GetIssues()[0].GetCode() != configvalidate.CodeUnsupportedConfig {
+		t.Fatalf("retired owners.yaml = (code=%d, resp=%+v), want unsupported_config", rec.Code, resp)
 	}
 }
 
@@ -147,12 +161,12 @@ func TestServeConfigValidateHTTPSeverityAndUnknownFieldLine(t *testing.T) {
 
 	unknownFieldInput := []*configv1.ConfigFileInput{
 		{
-			Path:    ".gitslice/automations.yaml",
-			Content: []byte("version: 1\ndefaults:\n  future_opt: true\nautomations: {}\n"),
+			Path:    ".gitslice/config.yaml",
+			Content: []byte("version: 1\nfuture_opt: true\nautomations: {}\n"),
 		},
 	}
 
-	// Default / ERROR severity -> valid=false, error_count=1, unknown_field at line 3.
+	// Default / ERROR severity -> valid=false, error_count=1, unknown_field at line 2.
 	rec, errResp := postConfigValidate(t, svc, ctx, &configv1.ValidateConfigRequest{
 		Files:    unknownFieldInput,
 		Severity: configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR,
@@ -167,11 +181,11 @@ func TestServeConfigValidateHTTPSeverityAndUnknownFieldLine(t *testing.T) {
 		t.Fatalf("ERROR severity: counts=(err=%d warn=%d), want (1, 0)", errResp.GetErrorCount(), errResp.GetWarningCount())
 	}
 	iss := errResp.GetIssues()[0]
-	if iss.GetCode() != configvalidate.CodeUnknownField || iss.GetLine() != 3 || iss.GetSeverity() != configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
+	if iss.GetCode() != configvalidate.CodeUnknownField || iss.GetLine() != 2 || iss.GetSeverity() != configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
 		t.Fatalf("unexpected ERROR issue: %+v", iss)
 	}
 
-	// WARNING severity -> valid=true, error_count=0, warning_count=1, unknown_field at line 3.
+	// WARNING severity -> valid=true, error_count=0, warning_count=1, unknown_field at line 2.
 	rec, warnResp := postConfigValidate(t, svc, ctx, &configv1.ValidateConfigRequest{
 		Files:    unknownFieldInput,
 		Severity: configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING,
@@ -186,7 +200,7 @@ func TestServeConfigValidateHTTPSeverityAndUnknownFieldLine(t *testing.T) {
 		t.Fatalf("WARNING severity: counts=(err=%d warn=%d), want (0, 1)", warnResp.GetErrorCount(), warnResp.GetWarningCount())
 	}
 	wIss := warnResp.GetIssues()[0]
-	if wIss.GetCode() != configvalidate.CodeUnknownField || wIss.GetLine() != 3 || wIss.GetSeverity() != configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
+	if wIss.GetCode() != configvalidate.CodeUnknownField || wIss.GetLine() != 2 || wIss.GetSeverity() != configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
 		t.Fatalf("unexpected WARNING issue: %+v", wIss)
 	}
 }

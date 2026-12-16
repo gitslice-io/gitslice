@@ -16,13 +16,12 @@ const (
 	TriggerProjectorName = "automation_triggers"
 	// TriggerProjectorVersion bumps whenever projection logic changes to force
 	// an automatic full reconciliation across all refs.
-	TriggerProjectorVersion = 3
+	TriggerProjectorVersion = 4
 )
 
-// TriggerProjector implements projector.FileProjector for */.gitslice/config.yaml,
-// */.gitslice/automations/*.yaml, and legacy */.gitslice/automations.yaml files,
-// keeping automation_schedules and inbound_webhooks durably in sync with each
-// ref's landed head commit.
+// TriggerProjector implements projector.FileProjector for */.gitslice/config.yaml
+// and */.gitslice/automations/*.yaml files, keeping automation_schedules and
+// inbound_webhooks durably in sync with each ref's landed head commit.
 type TriggerProjector struct {
 	engine *Engine
 }
@@ -55,7 +54,7 @@ func (p *TriggerProjector) Project(ctx context.Context, req projector.ProjectReq
 	allPaths = append(allPaths, req.RemovedPaths...)
 
 	for _, filePath := range allPaths {
-		folder := gitslicecfg.ConfigDir(strings.TrimSpace(filePath), FileName)
+		folder := gitslicecfg.ConfigDir(strings.TrimSpace(filePath), gitslicecfg.UnifiedConfigName)
 		if folder == "" {
 			continue
 		}

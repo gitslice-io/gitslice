@@ -325,9 +325,8 @@ func DiscoverWorkspaceAgentGuidesAt(root string, includedPaths []string) []strin
 	return found
 }
 
-// DiscoverWorkspaceAgentConfigsAt locates .gitslice/config.yaml (with an agent
-// section) or legacy .gitslice/agent.yaml files under root and its included
-// slice folders.
+// DiscoverWorkspaceAgentConfigsAt locates .gitslice/config.yaml files (with an
+// agent section) under root and its included slice folders.
 func DiscoverWorkspaceAgentConfigsAt(root string, includedPaths []string) []string {
 	var found []string
 	seen := map[string]bool{}
@@ -336,27 +335,15 @@ func DiscoverWorkspaceAgentConfigsAt(root string, includedPaths []string) []stri
 		if relRoot != "" {
 			unifiedRel = relRoot + "/" + unifiedRel
 		}
-		if !seen[unifiedRel] {
-			full := filepath.Join(root, filepath.FromSlash(unifiedRel))
-			if raw, err := os.ReadFile(full); err == nil {
-				if env, perr := gitslicecfg.ParseUnifiedEnvelope(raw); perr == nil && env.Agent != nil {
-					seen[unifiedRel] = true
-					found = append(found, unifiedRel)
-					continue
-				}
-			}
-		}
-		relPath := ".gitslice/agent.yaml"
-		if relRoot != "" {
-			relPath = relRoot + "/" + relPath
-		}
-		if seen[relPath] {
+		if seen[unifiedRel] {
 			continue
 		}
-		full := filepath.Join(root, filepath.FromSlash(relPath))
-		if info, err := os.Stat(full); err == nil && !info.IsDir() {
-			seen[relPath] = true
-			found = append(found, relPath)
+		full := filepath.Join(root, filepath.FromSlash(unifiedRel))
+		if raw, err := os.ReadFile(full); err == nil {
+			if env, perr := gitslicecfg.ParseUnifiedEnvelope(raw); perr == nil && env.Agent != nil {
+				seen[unifiedRel] = true
+				found = append(found, unifiedRel)
+			}
 		}
 	}
 	return found

@@ -27,12 +27,12 @@ func putChecksForPoolTest(t *testing.T, mem *memory.Stores, names ...string) {
 	hash := objectid.RawContentHash(data)
 	mem.PutObject(objectstore.BlobKey(hash), data)
 	mem.PutCommitWithFiles("commit_with_pool_checks", []storage.FileEntry{{
-		Path:        "/acme/.gitslice/automations.yaml",
+		Path:        "/acme/.gitslice/config.yaml",
 		BlobID:      objectid.BlobID(data),
 		ContentHash: hash,
 		Mode:        0o100644,
 		Size:        int64(len(data)),
-	}}, []string{"/acme/.gitslice/automations.yaml"})
+	}}, []string{"/acme/.gitslice/config.yaml"})
 }
 
 // poolSlice makes a slice whose pool is daemons, each exposed to it.

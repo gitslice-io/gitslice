@@ -18,7 +18,7 @@ automations:
     timeout: 30m
     action:
       agent:
-        runs_on: [local-dev, "@acme/agents"]
+        runs_on: [local-dev, prod-agents]
         harness: claude
         model: claude-sonnet-4-6
         slice: acme/app
@@ -45,7 +45,7 @@ automations:
 	if a.Timeout != 30*time.Minute {
 		t.Fatalf("Timeout = %s, want 30m", a.Timeout)
 	}
-	if ag.RunsOnKey() != "local-dev,@acme/agents" {
+	if ag.RunsOnKey() != "local-dev,prod-agents" {
 		t.Fatalf("RunsOnKey = %q", ag.RunsOnKey())
 	}
 

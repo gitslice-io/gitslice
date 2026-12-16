@@ -54,7 +54,7 @@ func (s *AutomationService) GetFolderPolicy(ctx context.Context, req *corev1.Get
 		CommitId: head.GetCommitId(),
 	}
 
-	// 1. Nearest governing owners config (.gitslice/config.yaml first, legacy .gitslice/owners.yaml fallback).
+	// 1. Nearest governing owners config (.gitslice/config.yaml).
 	ownerReader := newGitsliceTreeReader(s.Repository, s.Tree.Objects, maxAutomationFileBytes, "", automations.ErrNotFound)
 	for _, dir := range gitslicecfg.FolderSpine(account, folder+"/_") {
 		unifiedPath := gitslicecfg.ConfigPathForDir(dir, gitslicecfg.UnifiedConfigPath)
@@ -62,61 +62,32 @@ func (s *AutomationService) GetFolderPolicy(ctx context.Context, req *corev1.Get
 		if readErr != nil {
 			return nil, grpcError(readErr)
 		}
-		if exists {
-			parsed, present, parseErr := owners.ParseConfig(dir, data)
-			if parseErr != nil {
-				out.Problems = append(out.Problems, &corev1.FolderPolicyProblem{
-					Kind:    "owners",
-					Folder:  dir,
-					File:    unifiedPath,
-					Message: parseErr.Error(),
-				})
-				break
-			}
-			if present && parsed != nil {
-				out.OwnerConfigPath = unifiedPath
-				out.OwnerSourceFolder = dir
-				for _, rule := range parsed.Rules {
-					out.OwnerRules = append(out.OwnerRules, &corev1.FolderOwnerRule{
-						Paths:        append([]string(nil), rule.Paths...),
-						Owners:       append([]string(nil), rule.Owners...),
-						Require:      int32(rule.Require),
-						RequireHuman: int32(rule.RequireHuman),
-					})
-				}
-				break
-			}
-		}
-
-		legacyPath := gitslicecfg.ConfigPathForDir(dir, owners.ConfigName)
-		legacyData, legacyExists, legacyReadErr := ownerReader.ReadConfig(ctx, tree, legacyPath)
-		if legacyReadErr != nil {
-			return nil, grpcError(legacyReadErr)
-		}
-		if !legacyExists {
+		if !exists {
 			continue
 		}
-		parsed, parseErr := owners.Parse(dir, legacyData)
+		parsed, present, parseErr := owners.ParseConfig(dir, data)
 		if parseErr != nil {
 			out.Problems = append(out.Problems, &corev1.FolderPolicyProblem{
 				Kind:    "owners",
 				Folder:  dir,
-				File:    legacyPath,
+				File:    unifiedPath,
 				Message: parseErr.Error(),
 			})
 			break
 		}
-		out.OwnerConfigPath = legacyPath
-		out.OwnerSourceFolder = dir
-		for _, rule := range parsed.Rules {
-			out.OwnerRules = append(out.OwnerRules, &corev1.FolderOwnerRule{
-				Paths:        append([]string(nil), rule.Paths...),
-				Owners:       append([]string(nil), rule.Owners...),
-				Require:      int32(rule.Require),
-				RequireHuman: int32(rule.RequireHuman),
-			})
+		if present && parsed != nil {
+			out.OwnerConfigPath = unifiedPath
+			out.OwnerSourceFolder = dir
+			for _, rule := range parsed.Rules {
+				out.OwnerRules = append(out.OwnerRules, &corev1.FolderOwnerRule{
+					Paths:        append([]string(nil), rule.Paths...),
+					Owners:       append([]string(nil), rule.Owners...),
+					Require:      int32(rule.Require),
+					RequireHuman: int32(rule.RequireHuman),
+				})
+			}
+			break
 		}
-		break
 	}
 
 	// 2. Automations along ancestor chain from /<account> down to folder,
@@ -130,7 +101,7 @@ func (s *AutomationService) GetFolderPolicy(ctx context.Context, req *corev1.Get
 		out.Automations = append(out.Automations, automationDefinitionProto(m))
 		cfgPath := m.ConfigFile
 		if cfgPath == "" {
-			cfgPath = strings.TrimSuffix(m.Folder, "/") + "/" + automations.FileName
+			cfgPath = strings.TrimSuffix(m.Folder, "/") + "/" + gitslicecfg.UnifiedConfigPath
 		}
 		runCmd := ""
 		if m.Automation.Action.Bash != nil {

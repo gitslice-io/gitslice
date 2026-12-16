@@ -44,7 +44,7 @@ func TestChangesetMirroredParseResolveAndCheckSkipped(t *testing.T) {
 	}
 
 	tree := mapTree{
-		"/acme/payment/.gitslice/automations.yaml": mirroredAutomationsYAML,
+		"/acme/payment/.gitslice/config.yaml": mirroredAutomationsYAML,
 	}
 	ctx := context.Background()
 
@@ -109,7 +109,7 @@ func TestEngineFanOutChangesetMirroredPayloadAndSupersede(t *testing.T) {
 	}
 
 	tree := mapTree{
-		"/acme/payment/.gitslice/automations.yaml": mirroredAutomationsYAML,
+		"/acme/payment/.gitslice/config.yaml": mirroredAutomationsYAML,
 	}
 	engine := NewEngine(Stores{
 		Automations: mem.Automations,

@@ -53,7 +53,7 @@ func TestManualAutomationRBACInputsAndBashStartAndArchive(t *testing.T) {
 	commitSliceFile(t, alice, h, mem, homeRef, "/autoorg/shared/helper.sh", "echo shared\n")
 	commitSliceFile(t, alice, h, mem, homeRef, "/autoorg/infra/app.txt", "infra-data\n")
 	commitSliceFile(t, alice, h, mem, homeRef, "/autoorg/infra/.gitslice/scripts/deploy.sh", "#!/usr/bin/env bash\necho deployed\n")
-	commitSliceFile(t, alice, h, mem, homeRef, "/autoorg/infra/.gitslice/automations.yaml", `version: 1
+	commitSliceFile(t, alice, h, mem, homeRef, "/autoorg/infra/.gitslice/config.yaml", `version: 1
 automations:
   deploy-prod:
     description: Production deploy
@@ -220,7 +220,7 @@ func TestSharedSliceMemberAutomationListRunFollowAndIsolation(t *testing.T) {
 	})
 
 	homeRef := &corev1.SliceRef{Account: "opsorg", Slice: "home"}
-	commitSliceFile(t, alice, h, mem, homeRef, "/opsorg/app/.gitslice/automations.yaml", `version: 1
+	commitSliceFile(t, alice, h, mem, homeRef, "/opsorg/app/.gitslice/config.yaml", `version: 1
 automations:
   selftest:
     on: [manual]
@@ -230,7 +230,7 @@ automations:
       http:
         url: https://hooks.example.com/selftest
 `)
-	commitSliceFile(t, alice, h, mem, homeRef, "/opsorg/secret/.gitslice/automations.yaml", `version: 1
+	commitSliceFile(t, alice, h, mem, homeRef, "/opsorg/secret/.gitslice/config.yaml", `version: 1
 automations:
   secret-op:
     on: [manual]

@@ -170,7 +170,7 @@ automations:
         url: https://example.com/hook
 `
 	baseCommit := commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/base.txt", "hello\n")
-	baseCommit = commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/.gitslice/automations.yaml", triggersYAML)
+	baseCommit = commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/.gitslice/config.yaml", triggersYAML)
 	if _, err := mem.Automations.CreateAutomationRuns(context.Background(), []storage.AutomationRun{{
 		ID:           "tr_authz_1",
 		Account:      "acme",
@@ -615,7 +615,7 @@ automations:
         image: alpine
         run: echo ok
 `
-	baseCommit := commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/.gitslice/automations.yaml", autoYAML)
+	baseCommit := commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/.gitslice/config.yaml", autoYAML)
 
 	// Create account secret scoped to /acme.
 	if _, err := handlers.Secret.CreateSecret(alice, &corev1.CreateSecretRequest{

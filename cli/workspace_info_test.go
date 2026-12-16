@@ -30,7 +30,7 @@ func TestWorkspaceInfoCheckoutLocal(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "acme", "app", "AGENTS.md"), []byte("# app guide\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "acme", "app", ".gitslice", "agent.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "acme", "app", ".gitslice", "config.yaml"), []byte("version: 1\nagent:\n  mcp: true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(gsDir, ancestorGuidesDirName, "acme", "AGENTS.md"), []byte("# org guide\n"), 0o644); err != nil {
@@ -93,7 +93,7 @@ func TestWorkspaceInfoCheckoutLocal(t *testing.T) {
 	if !reflect.DeepEqual(got.AncestorAgentGuides, wantAnc) {
 		t.Fatalf("ancestor_agent_guides = %+v, want %+v", got.AncestorAgentGuides, wantAnc)
 	}
-	if !reflect.DeepEqual(got.AgentConfigs, []string{"acme/app/.gitslice/agent.yaml"}) {
+	if !reflect.DeepEqual(got.AgentConfigs, []string{"acme/app/.gitslice/config.yaml"}) {
 		t.Fatalf("agent_configs = %+v", got.AgentConfigs)
 	}
 }

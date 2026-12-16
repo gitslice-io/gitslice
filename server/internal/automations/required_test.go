@@ -61,7 +61,7 @@ automations:
 
 func TestRequiredForChanges(t *testing.T) {
 	tree := mapTree{
-		"/acme/.gitslice/automations.yaml": `
+		"/acme/.gitslice/config.yaml": `
 version: 1
 automations:
   root-lint:
@@ -76,7 +76,7 @@ automations:
     action:
       worker: smoke.js
 `,
-		"/acme/payment/.gitslice/automations.yaml": `
+		"/acme/payment/.gitslice/config.yaml": `
 version: 1
 automations:
   github-ci:

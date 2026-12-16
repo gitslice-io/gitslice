@@ -129,7 +129,7 @@ func TestClusterBusCrossReplicaCheckDispatchCancelAndLogs(t *testing.T) {
 	}
 	// Seed automations.yaml in the repository so rebuildRunChecksMessage succeeds.
 	baseCommit := "commit_base_ha"
-	seedPathInMemoryRepo(t, mem, baseCommit, "/acme/payment/.gitslice/automations.yaml", "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    action:\n      bash:\n        image: alpine\n        run: \"echo ok\"\n")
+	seedPathInMemoryRepo(t, mem, baseCommit, "/acme/payment/.gitslice/config.yaml", "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    action:\n      bash:\n        image: alpine\n        run: \"echo ok\"\n")
 
 	// Register daemon and connect it ONLY to podB.
 	daemon, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{

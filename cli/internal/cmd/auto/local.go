@@ -68,19 +68,6 @@ func loadLocalFolderAutomations(folderDir string) (*automationspec.File, error) 
 		return nil, err
 	}
 
-	if base == nil {
-		legacyPath := filepath.Join(folderDir, ".gitslice", "automations.yaml")
-		if data, err := os.ReadFile(legacyPath); err == nil {
-			parsed, _, perr := automationspec.ParsePartial(data)
-			if perr != nil {
-				return nil, clibase.UserError("invalid_automations", fmt.Sprintf("%s: %v", legacyPath, perr), "")
-			}
-			base = parsed
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-	}
-
 	splitDir := filepath.Join(folderDir, filepath.FromSlash(gitslicecfg.AutomationsSplitDir))
 	if entries, err := os.ReadDir(splitDir); err == nil {
 		names := make([]string, 0, len(entries))

@@ -3,7 +3,6 @@ package automationspec
 import (
 	"bytes"
 	"fmt"
-	"path"
 	"sort"
 	"strings"
 
@@ -463,9 +462,8 @@ func ParseSplit(defaultName string, data []byte) (*File, error) {
 	return out, nil
 }
 
-// ParseFilePartial parses automations from a unified .gitslice/config.yaml,
-// a split .gitslice/automations/<name>.yaml, or a legacy .gitslice/automations.yaml
-// based on configPath.
+// ParseFilePartial parses automations from a unified .gitslice/config.yaml or
+// a split .gitslice/automations/<name>.yaml based on configPath.
 func ParseFilePartial(configPath string, data []byte) (*File, []AutomationProblem, bool, error) {
 	if gitslicecfg.IsUnifiedConfigPath(configPath) {
 		return ParseConfigPartial(data)
@@ -474,8 +472,7 @@ func ParseFilePartial(configPath string, data []byte) (*File, []AutomationProble
 		f, probs, err := ParseSplitPartial(gitslicecfg.AutomationSplitName(configPath), data)
 		return f, probs, err == nil, err
 	}
-	f, probs, err := ParsePartial(data)
-	return f, probs, err == nil, err
+	return nil, nil, false, &ParseError{Message: fmt.Sprintf("unsupported automation config path %q (use .gitslice/config.yaml or .gitslice/automations/*.yaml)", configPath)}
 }
 
 // MergeFiles combines a base *File (such as from .gitslice/config.yaml) with
@@ -523,14 +520,10 @@ func MergeFiles(base *File, extras ...*File) (*File, []AutomationProblem) {
 	return out, problems
 }
 
-// IsConfigPath reports whether p is a unified .gitslice/config.yaml, a split
-// .gitslice/automations/<name>.yaml, or a legacy .gitslice/automations.yaml path.
+// IsConfigPath reports whether p is a unified .gitslice/config.yaml or a split
+// .gitslice/automations/<name>.yaml path.
 func IsConfigPath(p string) bool {
-	if gitslicecfg.IsUnifiedConfigPath(p) || gitslicecfg.IsAutomationSplitPath(p) {
-		return true
-	}
-	cleaned := path.Clean(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/")))
-	return cleaned == FileName || strings.HasSuffix(cleaned, "/"+FileName)
+	return gitslicecfg.IsUnifiedConfigPath(p) || gitslicecfg.IsAutomationSplitPath(p)
 }
 
 func decodeMapOfNodes(n *yaml.Node, dst *map[string]yaml.Node) error {

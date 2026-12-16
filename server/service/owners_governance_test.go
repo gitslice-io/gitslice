@@ -60,8 +60,9 @@ func TestOwnersRequireHumanReviewForAgents(t *testing.T) {
 	})
 
 	// 1. File-level require_human_review_for_agents: true (without any explicit owners rules).
-	headCommit := commitSliceFile(t, alice, h, mem, homeRef, "/govorg/.gitslice/owners.yaml", `version: 1
-require_human_review_for_agents: true
+	headCommit := commitSliceFile(t, alice, h, mem, homeRef, "/govorg/.gitslice/config.yaml", `version: 1
+owners:
+  require_human_review_for_agents: true
 `)
 
 	// Human-authored changeset is completely unaffected.
@@ -152,7 +153,7 @@ require_human_review_for_agents: true
 	}
 
 	// 2. Rule-level require_human_review_for_agents: true requires human approval from rule owners.
-	headCommit = commitSliceFile(t, alice, h, mem, homeRef, "/govorg/billing/.gitslice/owners.yaml", `version: 1
+	headCommit = commitSliceFile(t, alice, h, mem, homeRef, "/govorg/billing/.gitslice/config.yaml", `version: 1
 owners:
   - paths: ["**"]
     owners: ["alice", "alice-govbot"]
@@ -247,12 +248,13 @@ func TestOwnersProtectAgentHarness(t *testing.T) {
 		SubjectID: webBot.AgentSubjectId, SubjectKind: "agent", ControllerSubjectID: bobbyID,
 	})
 
-	headCommit := commitSliceFile(t, alice, h, mem, homeRef, "/harnessorg/.gitslice/owners.yaml", `version: 1
-protect_agent_harness: true
+	headCommit := commitSliceFile(t, alice, h, mem, homeRef, "/harnessorg/.gitslice/config.yaml", `version: 1
 owners:
-  - paths: ["web/**"]
-    owners: ["bobby", "web-hbot"]
-    require: 1
+  protect_agent_harness: true
+  rules:
+    - paths: ["web/**"]
+      owners: ["bobby", "web-hbot"]
+      require: 1
 `)
 
 	// 1. Agent editing a non-harness file outside owned rules is unaffected.
@@ -393,20 +395,20 @@ owners:
 	headCommit = ref.CommitId
 
 	// 5. Even if an agent has account admin role, protect_agent_harness blocks self-submitting
-	//    .gitslice/agent.yaml or .gitslice/hooks.yaml without human owner/admin approval!
+	//    .gitslice/config.yaml without human owner/admin approval!
 	if _, err := h.Auth.InviteAccountMember(alice, &corev1.InviteAccountMemberRequest{Account: "harnessorg", Username: "alice-hbot", Role: "admin"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.Auth.RespondToInvitation(aliceBotCtx, &corev1.RespondToInvitationRequest{Account: "harnessorg", Accept: true}); err != nil {
 		t.Fatal(err)
 	}
-	csHarnessCfg, psHarnessCfg := proposeEdits(t, aliceBotCtx, h, homeRef, headCommit, "admin bot edits .gitslice/agent.yaml",
-		upsertEdit(t, aliceBotCtx, h, homeRef, "/harnessorg/.gitslice/agent.yaml", "version: 1\n"),
+	csHarnessCfg, psHarnessCfg := proposeEdits(t, aliceBotCtx, h, homeRef, headCommit, "admin bot edits .gitslice/config.yaml",
+		upsertEdit(t, aliceBotCtx, h, homeRef, "/harnessorg/.gitslice/config.yaml", "version: 1\nagent:\n  guides: []\n"),
 	)
 	_, err = h.Changeset.SubmitChangeset(aliceBotCtx, &corev1.SubmitChangesetRequest{
 		ChangesetId: csHarnessCfg.Id, ExpectedCurrentPatchsetId: psHarnessCfg.Id,
 	})
-	wantCode(t, err, codes.FailedPrecondition, "admin agent self-submitting .gitslice/agent.yaml under protect_agent_harness")
+	wantCode(t, err, codes.FailedPrecondition, "admin agent self-submitting .gitslice/config.yaml under protect_agent_harness")
 	if !strings.Contains(err.Error(), "protect_agent_harness") {
 		t.Fatalf("expected protect_agent_harness in error, got: %v", err)
 	}
@@ -416,6 +418,6 @@ owners:
 	if _, err := h.Changeset.SubmitChangeset(aliceBotCtx, &corev1.SubmitChangesetRequest{
 		ChangesetId: csHarnessCfg.Id, ExpectedCurrentPatchsetId: psHarnessCfg.Id,
 	}); err != nil {
-		t.Fatalf("submit .gitslice/agent.yaml after human owner approval failed: %v", err)
+		t.Fatalf("submit .gitslice/config.yaml after human owner approval failed: %v", err)
 	}
 }

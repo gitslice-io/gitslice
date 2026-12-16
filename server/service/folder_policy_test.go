@@ -27,16 +27,9 @@ func TestGetFolderPolicyAggregatesOwnersChecksTriggersSecretsAndRunners(t *testi
 
 	homeRef := &corev1.SliceRef{Account: "polorg", Slice: "home"}
 
-	// Seed nested configs first, then root automations.yaml (whose required: true
+	// Seed nested config first, then root config.yaml (whose required: true
 	// check would otherwise gate subsequent commits in the same account).
-	commitSliceFile(t, alice, h, mem, homeRef, "/polorg/.gitslice/owners.yaml", `version: 1
-owners:
-  - paths: ["**"]
-    owners: ["alice"]
-    require: 1
-    require_human: 1
-`)
-	commitSliceFile(t, alice, h, mem, homeRef, "/polorg/web/.gitslice/automations.yaml", `version: 1
+	commitSliceFile(t, alice, h, mem, homeRef, "/polorg/web/.gitslice/config.yaml", `version: 1
 automations:
   build:
     on: [changeset.created, changeset.updated]
@@ -51,7 +44,12 @@ automations:
       http:
         url: https://hooks.example.com/deploy
 `)
-	commitSliceFile(t, alice, h, mem, homeRef, "/polorg/.gitslice/automations.yaml", `version: 1
+	commitSliceFile(t, alice, h, mem, homeRef, "/polorg/.gitslice/config.yaml", `version: 1
+owners:
+  - paths: ["**"]
+    owners: ["alice"]
+    require: 1
+    require_human: 1
 automations:
   lint:
     on: [changeset.created, changeset.updated]
@@ -113,7 +111,7 @@ automations:
 	if got.Folder != "/polorg/web/src" || got.Account != "polorg" || got.CommitId == "" {
 		t.Fatalf("header = %+v", got)
 	}
-	if got.OwnerConfigPath != "/polorg/.gitslice/owners.yaml" || got.OwnerSourceFolder != "/polorg" {
+	if got.OwnerConfigPath != "/polorg/.gitslice/config.yaml" || got.OwnerSourceFolder != "/polorg" {
 		t.Fatalf("owners source = %q / %q", got.OwnerConfigPath, got.OwnerSourceFolder)
 	}
 	if len(got.OwnerRules) != 1 || got.OwnerRules[0].Require != 1 || got.OwnerRules[0].RequireHuman != 1 {

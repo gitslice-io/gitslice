@@ -101,7 +101,7 @@ func TestHotFileMergeRecheckForcesCheckOnCleanTextMerge(t *testing.T) {
 	defer handlers.Agent.hub.UnregisterDaemon(conn)
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/hotapp/.gitslice/automations.yaml": `version: 1
+		"/acme/hotapp/.gitslice/config.yaml": `version: 1
 automations:
   lockfile-check:
     on: [manual]
@@ -109,12 +109,11 @@ automations:
       bash:
         image: alpine
         run: "echo verify lockfile"
-`,
-		"/acme/hotapp/.gitslice/merge.yaml": `version: 1
-rules:
-  - paths: ["pnpm-lock.yaml"]
-    merge: recheck
-    recheck: ["hotapp/lockfile-check"]
+merge:
+  rules:
+    - paths: ["pnpm-lock.yaml"]
+      merge: recheck
+      recheck: ["hotapp/lockfile-check"]
 `,
 		"/acme/hotapp/pnpm-lock.yaml": "pkg-a: 1.0\nctx-1\nctx-2\nctx-3\npkg-b: 1.0\n",
 	}, "seed hotapp with recheck rule")
@@ -188,10 +187,11 @@ func TestHotFileMergeRecheckBlocksWhenNoCheckConfigured(t *testing.T) {
 	}
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/nocheck/.gitslice/merge.yaml": `version: 1
-rules:
-  - paths: ["pnpm-lock.yaml"]
-    merge: recheck
+		"/acme/nocheck/.gitslice/config.yaml": `version: 1
+merge:
+  rules:
+    - paths: ["pnpm-lock.yaml"]
+      merge: recheck
 `,
 		"/acme/nocheck/pnpm-lock.yaml": "a: 1\nc1\nc2\nc3\nb: 1\n",
 	}, "seed nocheck")
@@ -223,11 +223,12 @@ func TestHotFileRegenerateWithoutDaemonRefusesCleanTextMerge(t *testing.T) {
 	}
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/regenlocal/.gitslice/merge.yaml": `version: 1
-rules:
-  - paths: ["package-lock.json"]
-    merge: regenerate
-    command: "npm install --package-lock-only"
+		"/acme/regenlocal/.gitslice/config.yaml": `version: 1
+merge:
+  rules:
+    - paths: ["package-lock.json"]
+      merge: regenerate
+      command: "npm install --package-lock-only"
 `,
 		"/acme/regenlocal/package-lock.json": "a: 1\nc1\nc2\nc3\nb: 1\n",
 	}, "seed regenlocal")
@@ -268,7 +269,7 @@ func TestHotFileRegenerateWithCIDaemonCapturesAndWritesBack(t *testing.T) {
 	defer handlers.Agent.hub.UnregisterDaemon(conn)
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/regenci/.gitslice/automations.yaml": `version: 1
+		"/acme/regenci/.gitslice/config.yaml": `version: 1
 automations:
   regen-lockfile:
     on: [manual]
@@ -282,12 +283,11 @@ automations:
       bash:
         image: alpine
         run: "echo verify"
-`,
-		"/acme/regenci/.gitslice/merge.yaml": `version: 1
-rules:
-  - paths: ["package-lock.json"]
-    merge: regenerate:regenci/regen-lockfile
-    recheck: ["regenci/lockfile-check"]
+merge:
+  rules:
+    - paths: ["package-lock.json"]
+      merge: regenerate:regenci/regen-lockfile
+      recheck: ["regenci/lockfile-check"]
 `,
 		"/acme/regenci/package.json":      "{\"deps\": {\"a\": \"1\", \"b\": \"1\"}}\n",
 		"/acme/regenci/package-lock.json": "a=1\nc1\nc2\nc3\nb=1\n",
@@ -417,11 +417,12 @@ func TestHotFileRecheckOnBaseChangeTriggersRebaseForUntouchedChangeset(t *testin
 	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/web", "/acme/other"}, "private", 0)
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/web/.gitslice/merge.yaml": `version: 1
-rules:
-  - paths: ["package-lock.json"]
-    merge: newest
-    recheck_on_base_change: true
+		"/acme/web/.gitslice/config.yaml": `version: 1
+merge:
+  rules:
+    - paths: ["package-lock.json"]
+      merge: newest
+      recheck_on_base_change: true
 `,
 		"/acme/web/package-lock.json": "v1\n",
 		"/acme/web/src/app.ts":        "export const v = 1;\n",
@@ -544,7 +545,7 @@ func TheirsFunc(n int) string {
 `
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/astapp/.gitslice/automations.yaml": `version: 1
+		"/acme/astapp/.gitslice/config.yaml": `version: 1
 automations:
   ast-verify:
     on: [manual]
@@ -552,12 +553,11 @@ automations:
       bash:
         image: alpine
         run: "go test ./..."
-`,
-		"/acme/astapp/.gitslice/merge.yaml": `version: 1
-rules:
-  - paths: ["**/*.go"]
-    merge: ast
-    recheck: ["astapp/ast-verify"]
+merge:
+  rules:
+    - paths: ["**/*.go"]
+      merge: ast
+      recheck: ["astapp/ast-verify"]
 `,
 		"/acme/astapp/handler.go": baseGo,
 	}, "seed astapp with ast + recheck rule")
@@ -626,16 +626,18 @@ func TestMergePolicyLineRecheckOnBaseChangeSubfolderOverride(t *testing.T) {
 	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/svc"}, "private", 0)
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/svc/.gitslice/merge.yaml": `version: 1
-rules:
-  - paths: ["**"]
-    merge: line
-    recheck_on_base_change: true
+		"/acme/svc/.gitslice/config.yaml": `version: 1
+merge:
+  rules:
+    - paths: ["**"]
+      merge: line
+      recheck_on_base_change: true
 `,
-		"/acme/svc/sub/.gitslice/merge.yaml": `version: 1
-rules:
-  - paths: ["**"]
-    merge: ast
+		"/acme/svc/sub/.gitslice/config.yaml": `version: 1
+merge:
+  rules:
+    - paths: ["**"]
+      merge: ast
 `,
 		"/acme/svc/a.go":     "package svc\n",
 		"/acme/svc/b.go":     "package svc\n",
@@ -650,7 +652,7 @@ rules:
 		t.Fatalf("GetChangeset: %v", err)
 	}
 
-	// Landing a change inside /acme/svc/sub/c.go (which overrides merge.yaml without
+	// Landing a change inside /acme/svc/sub/c.go (which overrides config.yaml without
 	// recheck_on_base_change) must NOT block cs.
 	headSub := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
 		"/acme/svc/sub/c.go": "package sub\n// theirs\n",
@@ -659,7 +661,7 @@ rules:
 		t.Fatalf("subfolder without recheck_on_base_change triggered hot base block: %v", err)
 	}
 
-	// Landing a change to /acme/svc/b.go (governed by /acme/svc/.gitslice/merge.yaml)
+	// Landing a change to /acme/svc/b.go (governed by /acme/svc/.gitslice/config.yaml)
 	// MUST block cs with stale-base error.
 	headParent := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
 		"/acme/svc/b.go": "package svc\n// theirs\n",
@@ -686,10 +688,11 @@ func TestHotFileMergeLWWResolvesTextBinaryAndAddAddConflicts(t *testing.T) {
 	}
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/lwwapp/.gitslice/merge.yaml": `version: 1
-rules:
-  - paths: [".agent/**"]
-    merge: lww
+		"/acme/lwwapp/.gitslice/config.yaml": `version: 1
+merge:
+  rules:
+    - paths: [".agent/**"]
+      merge: lww
 `,
 		"/acme/lwwapp/.agent/status.json": `{"state":"idle"}` + "\n",
 		"/acme/lwwapp/.agent/blob.bin":    "\x00\x01\x02",

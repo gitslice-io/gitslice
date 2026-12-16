@@ -130,7 +130,7 @@ func submitSliceChecksFile(t *testing.T, ctx context.Context, clients testCoreCl
 		BaseCommitId: ref.CommitId,
 		FileEdits: []*corev1.FileEdit{
 			{Op: "mkdir", Path: dir + "/.gitslice"},
-			{Op: "add", Path: dir + "/.gitslice/automations.yaml", BlobId: upload.BlobId, ContentHash: upload.ContentHash, Mode: 0o100644},
+			{Op: "add", Path: dir + "/.gitslice/config.yaml", BlobId: upload.BlobId, ContentHash: upload.ContentHash, Mode: 0o100644},
 		},
 	})
 	if err != nil {

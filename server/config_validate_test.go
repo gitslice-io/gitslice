@@ -44,8 +44,8 @@ func TestConfigValidateHTTPMountEndToEnd(t *testing.T) {
 	payload, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(&configv1.ValidateConfigRequest{
 		Files: []*configv1.ConfigFileInput{
 			{
-				Path:    ".gitslice/merge.yaml",
-				Content: []byte("version: 1\nrules:\n  - paths: ['go.sum']\n    merge: union\n"),
+				Path:    ".gitslice/config.yaml",
+				Content: []byte("version: 1\nmerge:\n  rules:\n    - paths: ['go.sum']\n      merge: union\n"),
 			},
 		},
 	})

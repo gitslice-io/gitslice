@@ -233,17 +233,6 @@ func TestUnifiedConfigHelpersAndEnvelope(t *testing.T) {
 		t.Fatalf("ConfigDir(split) = %q, want /acme/app", got)
 	}
 
-	cands := CandidateConfigPaths("acme", "/acme/app/main.go", "owners.yaml")
-	wantCands := []string{
-		"/acme/app/.gitslice/config.yaml",
-		"/acme/app/.gitslice/owners.yaml",
-		"/acme/.gitslice/config.yaml",
-		"/acme/.gitslice/owners.yaml",
-	}
-	if !reflect.DeepEqual(cands, wantCands) {
-		t.Fatalf("CandidateConfigPaths = %v, want %v", cands, wantCands)
-	}
-
 	env, err := ParseUnifiedEnvelope([]byte("version: 1\nowners: []\nhooks: []\n"))
 	if err != nil {
 		t.Fatalf("ParseUnifiedEnvelope valid: %v", err)
@@ -259,13 +248,14 @@ func TestUnifiedConfigHelpersAndEnvelope(t *testing.T) {
 	}
 }
 
-func TestSectionResolverUnifiedFirstWithLegacyFallback(t *testing.T) {
+func TestSectionResolverUnifiedOnly(t *testing.T) {
 	files := map[string]string{
-		"/acme/.gitslice/owners.yaml":     "version: 1\nlegacy-root",
+		"/acme/.gitslice/config.yaml":     "version: 1\nowners:\n  - unified-root\n",
+		"/acme/.gitslice/owners.yaml":     "version: 1\nlegacy-root-ignored",
 		"/acme/app/.gitslice/config.yaml": "version: 1\nowners:\n  - unified-app\n",
-		"/acme/app/.gitslice/owners.yaml": "version: 1\nlegacy-app-shadowed",
+		"/acme/app/.gitslice/owners.yaml": "version: 1\nlegacy-app-ignored",
 		"/acme/sub/.gitslice/config.yaml": "version: 1\nhooks: []\n",
-		"/acme/sub/.gitslice/owners.yaml": "version: 1\nlegacy-sub",
+		"/acme/sub/.gitslice/owners.yaml": "version: 1\nlegacy-sub-ignored",
 	}
 	read := func(_ context.Context, _, p string) ([]byte, bool, error) {
 		v, ok := files[p]
@@ -281,37 +271,29 @@ func TestSectionResolverUnifiedFirstWithLegacyFallback(t *testing.T) {
 		}
 		return dir + ":unified", true, nil
 	}
-	parseLegacy := func(dir string, data []byte) (string, error) {
-		return dir + ":legacy", nil
-	}
 
-	r := NewSectionResolver(".gitslice/owners.yaml", read, parseUnified, parseLegacy)
+	r := NewSectionResolver(read, parseUnified)
 
-	// Unified config.yaml takes precedence over legacy owners.yaml in the same directory.
+	// Unified config.yaml resolves in the same directory.
 	cfgPath, val, ok, err := r.Nearest(context.Background(), "t1", "acme", "/acme/app/api/x.go")
 	if err != nil || !ok || cfgPath != "/acme/app/.gitslice/config.yaml" || val != "/acme/app:unified" {
 		t.Fatalf("app unified = (%q, %q, %v, %v)", cfgPath, val, ok, err)
 	}
 
-	// Directory with config.yaml missing the owners section falls back to legacy owners.yaml.
+	// Directory with config.yaml missing owners ignores legacy owners.yaml and walks up to /acme/.gitslice/config.yaml.
 	cfgPath, val, ok, err = r.Nearest(context.Background(), "t1", "acme", "/acme/sub/x.go")
-	if err != nil || !ok || cfgPath != "/acme/sub/.gitslice/owners.yaml" || val != "/acme/sub:legacy" {
-		t.Fatalf("sub fallback = (%q, %q, %v, %v)", cfgPath, val, ok, err)
+	if err != nil || !ok || cfgPath != "/acme/.gitslice/config.yaml" || val != "/acme:unified" {
+		t.Fatalf("sub walk-up = (%q, %q, %v, %v)", cfgPath, val, ok, err)
 	}
 
-	// Directory without config.yaml walks up to legacy /acme/.gitslice/owners.yaml.
-	cfgPath, val, ok, err = r.Nearest(context.Background(), "t1", "acme", "/acme/other/x.go")
-	if err != nil || !ok || cfgPath != "/acme/.gitslice/owners.yaml" || val != "/acme:legacy" {
-		t.Fatalf("root legacy = (%q, %q, %v, %v)", cfgPath, val, ok, err)
-	}
-
-	// ReadConfigOrLegacy prefers config.yaml when present and falls back when absent.
-	p, _, isUni, found, err := ReadConfigOrLegacy(context.Background(), read, "t1", "/acme/app", "owners.yaml")
-	if err != nil || !found || !isUni || p != "/acme/app/.gitslice/config.yaml" {
-		t.Fatalf("ReadConfigOrLegacy(app) = (%q, %v, %v, %v)", p, isUni, found, err)
-	}
-	p, _, isUni, found, err = ReadConfigOrLegacy(context.Background(), read, "t1", "/acme", "owners.yaml")
-	if err != nil || !found || isUni || p != "/acme/.gitslice/owners.yaml" {
-		t.Fatalf("ReadConfigOrLegacy(acme) = (%q, %v, %v, %v)", p, isUni, found, err)
+	// Legacy-only directory without any ancestor config.yaml resolves nothing.
+	legacyOnly := NewSectionResolver(func(_ context.Context, _, p string) ([]byte, bool, error) {
+		if p == "/acme/.gitslice/owners.yaml" {
+			return []byte("version: 1\n"), true, nil
+		}
+		return nil, false, nil
+	}, parseUnified)
+	if cfgPath, val, ok, err := legacyOnly.Nearest(context.Background(), "t1", "acme", "/acme/other/x.go"); err != nil || ok || cfgPath != "" || val != "" {
+		t.Fatalf("legacy-only = (%q, %q, %v, %v), want not found", cfgPath, val, ok, err)
 	}
 }

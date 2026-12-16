@@ -38,7 +38,7 @@ automations:
           timeout: 30m
           bash:
             runs_on:
-              - "@acme/prod-runners"
+              - prod-vm
               - agent_6fc36549c05b21b07d151dc7a0b98414
             checkout: none
             run: "/opt/gitslice/bin/activate.sh"
@@ -48,12 +48,12 @@ automations:
       bash:
         runs_on: agent_6fc36549c05b21b07d151dc7a0b98414
         run: "echo single"
-  single_group:
+  single_label:
     on: [manual]
     action:
       bash:
-        runs_on: "@acme/deploy-fleet"
-        run: "echo group"
+        runs_on: deploy-fleet
+        run: "echo label"
   hook:
     on: [push]
     concurrency_group: hooks
@@ -80,18 +80,21 @@ automations:
 		t.Fatalf("unexpected build cache: %+v", buildBash.Cache)
 	}
 	rolloutStep := deploy.Action.Steps[1]
-	wantRunsOn := []string{"@acme/prod-runners", "agent_6fc36549c05b21b07d151dc7a0b98414"}
+	wantRunsOn := []string{"prod-vm", "agent_6fc36549c05b21b07d151dc7a0b98414"}
 	if len(rolloutStep.Action.Bash.RunsOn) != len(wantRunsOn) || rolloutStep.Action.Bash.RunsOn[0] != wantRunsOn[0] || rolloutStep.Action.Bash.RunsOn[1] != wantRunsOn[1] || rolloutStep.Timeout != 30*time.Minute {
 		t.Fatalf("unexpected rollout step: %+v", rolloutStep)
 	}
 	if single := file.Automations["single_agent"].Action.Bash.RunsOn; len(single) != 1 || single[0] != "agent_6fc36549c05b21b07d151dc7a0b98414" {
 		t.Fatalf("unexpected single_agent runs_on: %+v", single)
 	}
-	if grp := file.Automations["single_group"].Action.Bash.RunsOn; len(grp) != 1 || grp[0] != "@acme/deploy-fleet" {
-		t.Fatalf("unexpected single_group runs_on: %+v", grp)
+	if lbl := file.Automations["single_label"].Action.Bash.RunsOn; len(lbl) != 1 || lbl[0] != "deploy-fleet" {
+		t.Fatalf("unexpected single_label runs_on: %+v", lbl)
 	}
-	if kind, canon, err := ParseRunsOnTarget("@Acme/Prod-Runners"); err != nil || kind != RunsOnKindGroup || canon != "@acme/prod-runners" {
-		t.Fatalf("ParseRunsOnTarget group = (%q, %q, %v)", kind, canon, err)
+	if _, _, err := ParseRunsOnTarget("@Acme/Prod-Runners"); err == nil || !strings.Contains(err.Error(), "use runner labels (e.g. prod-vm) instead of @account/group") {
+		t.Fatalf("ParseRunsOnTarget group err = %v, want actionable rejection", err)
+	}
+	if kind, canon, err := ParseRunsOnTarget("Prod-VM"); err != nil || kind != RunsOnKindLabel || canon != "prod-vm" {
+		t.Fatalf("ParseRunsOnTarget label = (%q, %q, %v)", kind, canon, err)
 	}
 	if kind, canon, err := ParseRunsOnTarget("agent_6fc36549c05b21b07d151dc7a0b98414"); err != nil || kind != RunsOnKindAgent || canon != "agent_6fc36549c05b21b07d151dc7a0b98414" {
 		t.Fatalf("ParseRunsOnTarget agent = (%q, %q, %v)", kind, canon, err)

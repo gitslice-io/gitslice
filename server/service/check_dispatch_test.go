@@ -144,12 +144,12 @@ automations:
 	autoHash := objectid.RawContentHash(autoFile)
 	mem.PutObject(objectstore.BlobKey(autoHash), autoFile)
 	mem.PutCommitWithFiles("commit_with_root_checks", []storage.FileEntry{{
-		Path:        "/acme/.gitslice/automations.yaml",
+		Path:        "/acme/.gitslice/config.yaml",
 		BlobID:      objectid.BlobID(autoFile),
 		ContentHash: autoHash,
 		Mode:        0o100644,
 		Size:        int64(len(autoFile)),
-	}}, []string{"/acme/.gitslice/automations.yaml"})
+	}}, []string{"/acme/.gitslice/config.yaml"})
 
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "sweep"}
 	sweepSlice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/sweep"}, "private", 0)
@@ -431,12 +431,12 @@ func putRootCheckFileForDispatchTest(t *testing.T, mem *memory.Stores, checkName
 	autoHash := objectid.RawContentHash(autoFile)
 	mem.PutObject(objectstore.BlobKey(autoHash), autoFile)
 	mem.PutCommitWithFiles("commit_with_"+strings.ReplaceAll(checkName, "-", "_")+"_checks", []storage.FileEntry{{
-		Path:        "/acme/.gitslice/automations.yaml",
+		Path:        "/acme/.gitslice/config.yaml",
 		BlobID:      objectid.BlobID(autoFile),
 		ContentHash: autoHash,
 		Mode:        0o100644,
 		Size:        int64(len(autoFile)),
-	}}, []string{"/acme/.gitslice/automations.yaml"})
+	}}, []string{"/acme/.gitslice/config.yaml"})
 }
 
 func createDispatchTestPatchset(t *testing.T, ctx context.Context, handlers *Handlers, sliceRef *corev1.SliceRef, baseCommitID, filePath, content, title string) (*corev1.Changeset, *corev1.Patchset) {
@@ -530,12 +530,12 @@ func TestDispatchWithholdsSecretsOnUnapprovedGitsliceEditsAndIgnoresBundledRequi
 	seedHash := objectid.RawContentHash(seedAuto)
 	mem.PutObject(objectstore.BlobKey(seedHash), seedAuto)
 	mem.PutCommitWithFiles("commit_seed_payment_checks", []storage.FileEntry{{
-		Path:        "/acme/payment/.gitslice/automations.yaml",
+		Path:        "/acme/payment/.gitslice/config.yaml",
 		BlobID:      objectid.BlobID(seedAuto),
 		ContentHash: seedHash,
 		Mode:        0o100644,
 		Size:        int64(len(seedAuto)),
-	}}, []string{"/acme/payment/.gitslice/automations.yaml"})
+	}}, []string{"/acme/payment/.gitslice/config.yaml"})
 
 	ref, err := handlers.Repository.GetRef(alice, &corev1.GetRefRequest{})
 	if err != nil {
@@ -561,7 +561,7 @@ func TestDispatchWithholdsSecretsOnUnapprovedGitsliceEditsAndIgnoresBundledRequi
 		BaseCommitId: ref.CommitId,
 		FileEdits: []*corev1.FileEdit{{
 			Op:          "upsert",
-			Path:        "/acme/payment/.gitslice/automations.yaml",
+			Path:        "/acme/payment/.gitslice/config.yaml",
 			BlobId:      upload.BlobId,
 			ContentHash: upload.ContentHash,
 			Mode:        0o100644,

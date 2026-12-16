@@ -51,7 +51,7 @@ owners:
 		t.Fatalf("ParseConfig(absent) = (%v, %v, %v), want (nil, false, nil)", fNone, present, err)
 	}
 
-	// Dual-read Lookup prefers config.yaml over legacy owners.yaml in same dir, falls back in unmigrated dirs.
+	// Unified-only Lookup reads config.yaml and ignores legacy owners.yaml.
 	files := map[string]string{
 		"/acme/.gitslice/owners.yaml":     "version: 1\nowners:\n  - paths: [\"**\"]\n    owners: [\"legacy-root\"]\n",
 		"/acme/app/.gitslice/config.yaml": "version: 1\nowners:\n  - paths: [\"**\"]\n    owners: [\"unified-app\"]\n",
@@ -66,8 +66,7 @@ owners:
 	if err != nil || !ok || m.ConfigPath != "/acme/app/.gitslice/config.yaml" || !reflect.DeepEqual(m.Rule.Owners, []string{"unified-app"}) {
 		t.Fatalf("LookupMatch(unified) = (%+v, %v, %v)", m, ok, err)
 	}
-	m2, ok, err := LookupMatch("/acme/lib/main.go", read)
-	if err != nil || !ok || m2.ConfigPath != "/acme/.gitslice/owners.yaml" || !reflect.DeepEqual(m2.Rule.Owners, []string{"legacy-root"}) {
-		t.Fatalf("LookupMatch(legacy fallback) = (%+v, %v, %v)", m2, ok, err)
+	if m2, ok, err := LookupMatch("/acme/lib/main.go", read); err != nil || ok {
+		t.Fatalf("LookupMatch(legacy ignored) = (%+v, %v, %v), want not found", m2, ok, err)
 	}
 }

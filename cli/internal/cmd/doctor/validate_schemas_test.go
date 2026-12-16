@@ -21,10 +21,11 @@ func TestValidateWorkspaceFileSchemas(t *testing.T) {
 		}
 	}
 
-	mustWrite(".gitslice/schemas.yaml", `version: 1
-rules:
-  - paths: ["specs/**/*.md"]
-    frontmatter_schema: .gitslice/schemas/spec.schema.json
+	mustWrite(".gitslice/config.yaml", `version: 1
+schemas:
+  rules:
+    - paths: ["specs/**/*.md"]
+      frontmatter_schema: .gitslice/schemas/spec.schema.json
 `)
 	mustWrite(".gitslice/schemas/spec.schema.json", `{
   "type": "object",

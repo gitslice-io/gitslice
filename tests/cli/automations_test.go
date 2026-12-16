@@ -24,7 +24,7 @@ func TestTriggerCommands(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "automations.yaml"), []byte(`version: 1
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(`version: 1
 automations:
   hello:
     on: [manual, push]
@@ -97,7 +97,7 @@ action:
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "automations.yaml"), []byte(`version: 1
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(`version: 1
 automations:
   notify-ops:
     on: [manual]

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	gspaths "gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/automations"
@@ -16,9 +17,10 @@ import (
 )
 
 // checkDefinitionOverlapsUpstream checks whether any upstream changed logical
-// path overlaps an automations.yaml check's `paths:` trigger, defining directory
-// (for subfolder automations without `paths:`), `working_dir`, `include:` paths,
-// or `build:` Dockerfile/inputs.
+// path overlaps a check's `paths:` trigger, defining directory (for subfolder
+// checks without `paths:`), `working_dir`, `include:` paths, or `build:`
+// Dockerfile/inputs declared in `.gitslice/config.yaml` or
+// `.gitslice/automations/*.yaml`.
 func checkDefinitionOverlapsUpstream(
 	ctx context.Context,
 	files TreeFiles,
@@ -33,18 +35,55 @@ func checkDefinitionOverlapsUpstream(
 	if definingDir != "" {
 		folder += "/" + definingDir
 	}
-	cfgPath := folder + "/" + automations.FileName
+	var base *automations.File
+	cfgPath := folder + "/" + gitslicecfg.UnifiedConfigPath
 	data, err := files.ReadFile(ctx, rootTreeID, cfgPath)
-	if errors.Is(err, automations.ErrNotFound) {
-		return false, "", nil
-	}
-	if err != nil {
+	if err == nil {
+		parsed, _, present, perr := automations.ParseConfigPartial(data)
+		if perr != nil {
+			return true, fmt.Sprintf("error parsing %s", cfgPath), perr
+		}
+		if present {
+			base = parsed
+		}
+	} else if !errors.Is(err, automations.ErrNotFound) {
 		return true, fmt.Sprintf("error reading %s", cfgPath), err
 	}
-	file, _, err := automations.ParsePartial(data)
-	if err != nil || file == nil {
-		return true, fmt.Sprintf("error parsing %s", cfgPath), err
+
+	splitDir := folder + "/" + gitslicecfg.AutomationsSplitDir
+	if entries, listErr := files.ListDir(ctx, rootTreeID, splitDir); listErr == nil && len(entries) > 0 {
+		sort.Strings(entries)
+		var extras []*automations.File
+		for _, p := range entries {
+			if !gitslicecfg.IsAutomationSplitPath(p) {
+				continue
+			}
+			splitData, serr := files.ReadFile(ctx, rootTreeID, p)
+			if errors.Is(serr, automations.ErrNotFound) {
+				continue
+			}
+			if serr != nil {
+				return true, fmt.Sprintf("error reading %s", p), serr
+			}
+			sp, _, perr := automations.ParseSplitPartial(gitslicecfg.AutomationSplitName(p), splitData)
+			if perr != nil {
+				return true, fmt.Sprintf("error parsing %s", p), perr
+			}
+			if sp != nil {
+				extras = append(extras, sp)
+			}
+		}
+		if len(extras) > 0 {
+			base, _ = automations.MergeFiles(base, extras...)
+		}
+	} else if listErr != nil && !errors.Is(listErr, automations.ErrNotFound) {
+		return true, fmt.Sprintf("error listing %s", splitDir), listErr
 	}
+
+	if base == nil {
+		return false, "", nil
+	}
+	file := base
 	auto, ok := file.Automations[localName]
 	if !ok {
 		for _, candidate := range file.Automations {

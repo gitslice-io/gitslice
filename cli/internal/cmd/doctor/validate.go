@@ -653,6 +653,9 @@ func discoverConfigFiles(cwd string, targets []string, kindFilter configv1.Confi
 			}
 			k, ok := configvalidate.KindFromPath(walkPath)
 			if !ok {
+				if kindFilter == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED && !legacyAuto && configvalidate.IsLegacyStandaloneConfigPath(walkPath) {
+					addFile(walkPath, configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false)
+				}
 				return nil
 			}
 			if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED && k != kindFilter {
@@ -711,15 +714,15 @@ func discoverConfigFiles(cwd string, targets []string, kindFilter configv1.Confi
 
 	if len(found) == 0 {
 		if legacyAuto {
-			return nil, clibase.UserError("no_automation_files", "no .gitslice/config.yaml, .gitslice/automations/*.yaml, or .gitslice/automations.yaml files found", "Pass a path to .gitslice/config.yaml, .gitslice/automations/*.yaml, or a folder containing one.")
+			return nil, clibase.UserError("no_automation_files", "no .gitslice/config.yaml or .gitslice/automations/*.yaml files found", "Pass a path to .gitslice/config.yaml, .gitslice/automations/*.yaml, or a folder containing one.")
 		}
 		if templateOnly {
 			return nil, clibase.UserError("no_config_files", "no standalone automation template YAML files found", "Pass a template file path or directory (for example: gs validate --kind template templates/).")
 		}
 		if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
-			return nil, clibase.UserError("no_config_files", fmt.Sprintf("no .gitslice/%s.yaml (or .gitslice/config.yaml %s section) found", configvalidate.KindName(kindFilter), configvalidate.KindName(kindFilter)), "Pass an explicit path or directory containing .gitslice/config.yaml or legacy .gitslice/ config files.")
+			return nil, clibase.UserError("no_config_files", fmt.Sprintf("no .gitslice/config.yaml (%s section) found", configvalidate.KindName(kindFilter)), "Pass an explicit path or directory containing .gitslice/config.yaml.")
 		}
-		return nil, clibase.UserError("no_config_files", "no .gitslice/ configuration files found", "Pass an explicit path or directory containing .gitslice/config.yaml, .gitslice/automations/*.yaml, or legacy .gitslice/*.yaml files.")
+		return nil, clibase.UserError("no_config_files", "no .gitslice/ configuration files found", "Pass an explicit path or directory containing .gitslice/config.yaml, .gitslice/automations/*.yaml, or .gitslice/slices/<slice>.yaml.")
 	}
 
 	sort.Slice(found, func(i, j int) bool {

@@ -26,7 +26,7 @@ func TestRPCAllowPatchsetSecretsEndToEnd(t *testing.T) {
 	checks := corev1.NewCheckServiceClient(conn)
 
 	sliceRef := createSubmitRequirementSlice(t, aliceCtx, clients, slices, "sec-allow-rpc", 0, nil)
-	submitDirectFile(t, aliceCtx, clients, "/acme/payment/sec-allow-rpc/.gitslice/automations.yaml", `
+	submitDirectFile(t, aliceCtx, clients, "/acme/payment/sec-allow-rpc/.gitslice/config.yaml", `
 version: 1
 automations:
   unit:
@@ -166,7 +166,7 @@ automations:
 		BaseCommitId: ref.GetCommitId(),
 		FileEdits: []*corev1.FileEdit{{
 			Op:          "upsert",
-			Path:        "/acme/payment/sec-allow-rpc/.gitslice/automations.yaml",
+			Path:        "/acme/payment/sec-allow-rpc/.gitslice/config.yaml",
 			BlobId:      upload3.GetBlobId(),
 			ContentHash: upload3.GetContentHash(),
 			Mode:        0o100644,

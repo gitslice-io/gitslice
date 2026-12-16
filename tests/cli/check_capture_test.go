@@ -13,8 +13,8 @@ func TestChangesetCaptureBundlesChecksForSubmitGate(t *testing.T) {
 	loginTestCLI(t, ts, home, workspace)
 	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
 
-	// Land a folder-level required check in acme/payment/.gitslice/automations.yaml.
-	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/automations.yaml", strings.TrimSpace(`
+	// Land a folder-level required check in acme/payment/.gitslice/config.yaml.
+	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml", strings.TrimSpace(`
 version: 1
 automations:
   check:
@@ -34,7 +34,7 @@ automations:
 	}
 	runCLI(t, home, workspace, "cs", "submit")
 
-	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/automations.yaml", strings.TrimSpace(`
+	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml", strings.TrimSpace(`
 version: 1
 automations:
   check:

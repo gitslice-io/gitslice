@@ -206,11 +206,11 @@ func TestNewDoctorCommandJSON(t *testing.T) {
 func TestNewValidateCommandLocalAndServer(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
-	cfgPath := filepath.Join(root, ".gitslice", "merge.yaml")
+	cfgPath := filepath.Join(root, ".gitslice", "config.yaml")
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfgPath, []byte("version: 1\nrules:\n  - paths: [\"go.sum\"]\n    merge: union\n"), 0o644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("version: 1\nmerge:\n  rules:\n    - paths: [\"go.sum\"]\n      merge: union\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

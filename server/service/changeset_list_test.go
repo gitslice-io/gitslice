@@ -101,7 +101,7 @@ func TestListChangesetsSummaryPopulatesReadinessAndTimestamps(t *testing.T) {
 	}
 
 	seedPathInMemoryRepo(t, mem, "commit_base", "/labs/app/main.go", "package main\n")
-	seedPathInMemoryRepo(t, mem, "commit_base", "/labs/app/.gitslice/automations.yaml", `version: 1
+	seedPathInMemoryRepo(t, mem, "commit_base", "/labs/app/.gitslice/config.yaml", `version: 1
 automations:
   test:
     required: true

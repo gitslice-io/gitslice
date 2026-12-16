@@ -171,14 +171,15 @@ func TestWorkspaceSyncMergeRulesRespectRegenerateAndNewestOverStructuredMerge(t 
 		t.Fatalf("clientcache.Open: %v", err)
 	}
 	workDir := t.TempDir()
-	mergeYAMLPath := "/acme/app/.gitslice/merge.yaml"
+	mergeYAMLPath := "/acme/app/.gitslice/config.yaml"
 	mergeYAML := `version: 1
-rules:
-  - paths: ["package-lock.json"]
-    merge: regenerate
-    command: "echo regen"
-  - paths: ["generated.json"]
-    merge: newest
+merge:
+  rules:
+    - paths: ["package-lock.json"]
+      merge: regenerate
+      command: "echo regen"
+    - paths: ["generated.json"]
+      merge: newest
 `
 	lockPath := "/acme/app/package-lock.json"
 	genPath := "/acme/app/generated.json"
@@ -255,15 +256,17 @@ func TestWorkspaceSyncMergePolicyLineASTAndSubfolderOverride(t *testing.T) {
 	workDir := t.TempDir()
 
 	parentMergeYAML := `version: 1
-rules:
-  - paths: ["**"]
-    merge: line
+merge:
+  rules:
+    - paths: ["**"]
+      merge: line
 `
 	subMergeYAML := `version: 1
-rules:
-  - paths: ["**"]
-    merge: ast
-    recheck: ["smart-verify"]
+merge:
+  rules:
+    - paths: ["**"]
+      merge: ast
+      recheck: ["smart-verify"]
 `
 
 	baseTS := "import { base } from './base';\n\nexport function greet(name: string): string {\n  return base(name);\n}\n"
@@ -306,10 +309,10 @@ rules:
 		subTSPath:    writeLocal(subTSPath, "smart/service.ts", localTS),
 	}
 	remote := map[string]remoteWorkspaceFile{
-		"/acme/app/.gitslice/merge.yaml":       {BaseSnapshotFile: BaseSnapshotFile{Path: "/acme/app/.gitslice/merge.yaml", ContentHash: putCachedSyncBytes(t, cache, parentMergeYAML), Mode: 0o100644}},
-		"/acme/app/smart/.gitslice/merge.yaml": {BaseSnapshotFile: BaseSnapshotFile{Path: "/acme/app/smart/.gitslice/merge.yaml", ContentHash: putCachedSyncBytes(t, cache, subMergeYAML), Mode: 0o100644}},
-		parentTSPath:                           {BaseSnapshotFile: BaseSnapshotFile{Path: parentTSPath, ContentHash: putCachedSyncBytes(t, cache, remoteTS), Mode: 0o100644}},
-		subTSPath:                              {BaseSnapshotFile: BaseSnapshotFile{Path: subTSPath, ContentHash: putCachedSyncBytes(t, cache, remoteTS), Mode: 0o100644}},
+		"/acme/app/.gitslice/config.yaml":       {BaseSnapshotFile: BaseSnapshotFile{Path: "/acme/app/.gitslice/config.yaml", ContentHash: putCachedSyncBytes(t, cache, parentMergeYAML), Mode: 0o100644}},
+		"/acme/app/smart/.gitslice/config.yaml": {BaseSnapshotFile: BaseSnapshotFile{Path: "/acme/app/smart/.gitslice/config.yaml", ContentHash: putCachedSyncBytes(t, cache, subMergeYAML), Mode: 0o100644}},
+		parentTSPath:                            {BaseSnapshotFile: BaseSnapshotFile{Path: parentTSPath, ContentHash: putCachedSyncBytes(t, cache, remoteTS), Mode: 0o100644}},
+		subTSPath:                               {BaseSnapshotFile: BaseSnapshotFile{Path: subTSPath, ContentHash: putCachedSyncBytes(t, cache, remoteTS), Mode: 0o100644}},
 	}
 
 	plan := buildWorkspaceSyncPlan("sha256:old", "sha256:new", baseSnap, current, remote)
@@ -350,9 +353,10 @@ func TestWorkspaceSyncMergePolicyFailOnDisjointAndOverlappingEdits(t *testing.T)
 	workDir := t.TempDir()
 
 	mergeYAML := `version: 1
-rules:
-  - paths: ["**"]
-    merge: fail
+merge:
+  rules:
+    - paths: ["**"]
+      merge: fail
 `
 	writeLocal := func(p, rel, content string) workingFile {
 		t.Helper()
@@ -401,10 +405,10 @@ rules:
 		samePath:     writeLocal(samePath, "same.txt", "v2\n"),
 	}
 	remote := map[string]remoteWorkspaceFile{
-		"/acme/ledger/.gitslice/merge.yaml": {BaseSnapshotFile: BaseSnapshotFile{Path: "/acme/ledger/.gitslice/merge.yaml", ContentHash: putCachedSyncBytes(t, cache, mergeYAML), Mode: 0o100644}},
-		disjointPath:                        {BaseSnapshotFile: BaseSnapshotFile{Path: disjointPath, ContentHash: putCachedSyncBytes(t, cache, remoteDisjoint), Mode: 0o100644}},
-		overlapPath:                         {BaseSnapshotFile: BaseSnapshotFile{Path: overlapPath, ContentHash: putCachedSyncBytes(t, cache, remoteCalc), Mode: 0o100644}},
-		samePath:                            {BaseSnapshotFile: BaseSnapshotFile{Path: samePath, ContentHash: putCachedSyncBytes(t, cache, "v2\n"), Mode: 0o100644}},
+		"/acme/ledger/.gitslice/config.yaml": {BaseSnapshotFile: BaseSnapshotFile{Path: "/acme/ledger/.gitslice/config.yaml", ContentHash: putCachedSyncBytes(t, cache, mergeYAML), Mode: 0o100644}},
+		disjointPath:                         {BaseSnapshotFile: BaseSnapshotFile{Path: disjointPath, ContentHash: putCachedSyncBytes(t, cache, remoteDisjoint), Mode: 0o100644}},
+		overlapPath:                          {BaseSnapshotFile: BaseSnapshotFile{Path: overlapPath, ContentHash: putCachedSyncBytes(t, cache, remoteCalc), Mode: 0o100644}},
+		samePath:                             {BaseSnapshotFile: BaseSnapshotFile{Path: samePath, ContentHash: putCachedSyncBytes(t, cache, "v2\n"), Mode: 0o100644}},
 	}
 
 	plan := buildWorkspaceSyncPlan("sha256:old", "sha256:new", baseSnap, current, remote)
@@ -480,13 +484,14 @@ func TestWorkspaceSyncRejectsNonAdjacentSemanticHazardsAfterCleanLineMerge(t *te
 		}
 	}
 
-	mergeYAMLPath := "/acme/app/.gitslice/merge.yaml"
+	mergeYAMLPath := "/acme/app/.gitslice/config.yaml"
 	mergeYAML := `version: 1
-rules:
-  - paths: ["lineonly/**"]
-    merge: line
-  - paths: ["**"]
-    merge: ast
+merge:
+  rules:
+    - paths: ["lineonly/**"]
+      merge: line
+    - paths: ["**"]
+      merge: ast
 `
 
 	protoPath := "/acme/app/profile.proto"

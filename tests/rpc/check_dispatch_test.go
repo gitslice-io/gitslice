@@ -119,7 +119,7 @@ func TestRPCSecretsReachChecksByFolder(t *testing.T) {
 	agent := corev1.NewAgentServiceClient(conn)
 
 	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "ci-secret-dispatch", 0, nil)
-	submitDirectFile(t, ctx, clients, "/acme/payment/ci-secret-dispatch/.gitslice/automations.yaml", `
+	submitDirectFile(t, ctx, clients, "/acme/payment/ci-secret-dispatch/.gitslice/config.yaml", `
 version: 1
 automations:
   nested:
@@ -344,7 +344,7 @@ func submitAcmeRootChecksFile(t *testing.T, ctx context.Context, clients testCor
 		BaseCommitId: ref.CommitId,
 		FileEdits: []*corev1.FileEdit{
 			{Op: "mkdir", Path: "/acme/.gitslice"},
-			{Op: "add", Path: "/acme/.gitslice/automations.yaml", BlobId: upload.BlobId, ContentHash: upload.ContentHash, Mode: 0o100644},
+			{Op: "add", Path: "/acme/.gitslice/config.yaml", BlobId: upload.BlobId, ContentHash: upload.ContentHash, Mode: 0o100644},
 		},
 	})
 	if err != nil {

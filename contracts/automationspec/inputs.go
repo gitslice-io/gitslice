@@ -12,7 +12,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"gitslice.io/gitslice/contracts/checks"
-	"gitslice.io/gitslice/contracts/model"
 )
 
 // Input types for manual automations.
@@ -80,7 +79,6 @@ const (
 // Target kinds accepted by action.bash.runs_on.
 const (
 	RunsOnKindAgent = "agent"
-	RunsOnKindGroup = "group"
 	RunsOnKindLabel = "label"
 )
 
@@ -130,8 +128,8 @@ type BashAction struct {
 	WorkingDir string            `json:"working_dir"`
 	Env        map[string]string `json:"env,omitempty"`
 	Cache      []BashCacheSpec   `json:"cache,omitempty"`
-	// RunsOn targets automation agents by agent/daemon ID (agent_<hex>),
-	// account agent group (@account/group), or agent username / runner label.
+	// RunsOn targets automation agents by runner label (e.g. prod-vm) or
+	// agent/daemon ID (agent_<hex>).
 	RunsOn []string `json:"runs_on,omitempty"`
 	// Self-hosted container execution fields (require RunsOn).
 	Image            string                    `json:"image,omitempty"`
@@ -181,7 +179,6 @@ var (
 )
 
 // ParseRunsOnTarget validates and classifies one action.bash.runs_on target:
-//   - @<account>/<group>  -> RunsOnKindGroup
 //   - agent_<hex>         -> RunsOnKindAgent
 //   - <label/username>    -> RunsOnKindLabel
 func ParseRunsOnTarget(raw string) (kind, canonical string, err error) {
@@ -190,11 +187,7 @@ func ParseRunsOnTarget(raw string) (kind, canonical string, err error) {
 		return "", "", fmt.Errorf("runs_on target must not be empty")
 	}
 	if strings.HasPrefix(s, "@") {
-		acct, name, perr := model.ParseGroupRefStrict(s)
-		if perr != nil {
-			return "", "", fmt.Errorf("runs_on group %q: %w", raw, perr)
-		}
-		return RunsOnKindGroup, model.FormatGroupHandle(acct, name), nil
+		return "", "", fmt.Errorf("runs_on %q: use runner labels (e.g. prod-vm) instead of @account/group", raw)
 	}
 	lower := strings.ToLower(s)
 	if agentIDPattern.MatchString(lower) {
@@ -203,7 +196,7 @@ func ParseRunsOnTarget(raw string) (kind, canonical string, err error) {
 	if runsOnPattern.MatchString(lower) {
 		return RunsOnKindLabel, lower, nil
 	}
-	return "", "", fmt.Errorf("runs_on %q must be an agent ID (agent_<hex>), an agent group (@account/group), or a label", raw)
+	return "", "", fmt.Errorf("runs_on %q must be a runner label (e.g. prod-vm) or an agent ID (agent_<hex>)", raw)
 }
 
 type rawRunsOn []string

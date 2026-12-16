@@ -20,18 +20,9 @@ enum MergeStrategy {
   MERGE_STRATEGY_LWW = 9;
 }
 
-// MergeFile is the canonical schema for .gitslice/merge.yaml.
+// MergeFile is the legacy proto schema for standalone merge config.
 // Configures per-folder and per-path merge policies (AST/structural, strict line-only, fail-on-both-modified) and hot-file conflict resolution strategies.
 message MergeFile {
-  option (file_doc) = {
-    filename: "merge.yaml"
-    slug: "merge"
-    title: ".gitslice/merge.yaml"
-    guide_section: "concepts"
-    guide_label: "Concepts guide"
-    resolution: "Nearest .gitslice/merge.yaml above a path wins (bounded at /<account>), and the first matching rule applies. Always read from the landed base."
-  };
-
   // Schema version; must be 1.
   int32 version = 1 [(field_doc) = {
     required: true
@@ -71,7 +62,7 @@ message MergeRule {
     ]
   }];
 
-  // Check or automation names from .gitslice/automations.yaml that must re-run and pass on the post-merge tree.
+  // Check or automation names from .gitslice/config.yaml that must re-run and pass on the post-merge tree.
   repeated string recheck = 3;
 
   // Local shell command executed by gs sync to regenerate the file (only valid with merge: regenerate).

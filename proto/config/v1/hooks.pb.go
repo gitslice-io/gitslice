@@ -21,8 +21,8 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// HooksFile is the canonical schema for .gitslice/hooks.yaml.
-// Declares local workspace hooks that run during gs create and gs modify after explicit per-workspace trust.
+// HooksFile is the legacy proto schema for standalone hooks config.
+// Declares local workspace hooks that run during gs push and gs create/modify after explicit per-workspace trust.
 type HooksFile struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Schema version; must be 1.
@@ -190,13 +190,11 @@ var File_proto_config_v1_hooks_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_hooks_proto_rawDesc = "" +
 	"\n" +
-	"\x1bproto/config/v1/hooks.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xd4\x02\n" +
+	"\x1bproto/config/v1/hooks.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"~\n" +
 	"\tHooksFile\x12#\n" +
 	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12\x18\n" +
 	"\x03dir\x18\x02 \x01(\tB\x06\xca\xf3\x18\x020\x01R\x03dir\x122\n" +
-	"\x05hooks\x18\x03 \x03(\v2\x1c.gitslice.config.v1.HookSpecR\x05hooks:\xd3\x01\xca\xf3\x18\xce\x01\n" +
-	"\n" +
-	"hooks.yaml\x12\x05hooks\x1a\x14.gitslice/hooks.yaml\"\tgit-users*\x13For Git Users guide2\x82\x01Always read from the landed base snapshot and requires explicit per-workspace opt-in via gs hooks trust (bypass with --no-verify).\"\xc0\x02\n" +
+	"\x05hooks\x18\x03 \x03(\v2\x1c.gitslice.config.v1.HookSpecR\x05hooks\"\xc0\x02\n" +
 	"\bHookSpec\x12\x1a\n" +
 	"\x04name\x18\x01 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x04name\x12Z\n" +
 	"\x06events\x18\x02 \x03(\tBB\xca\xf3\x18>\"\x18[pre-create, pre-modify]*\n" +

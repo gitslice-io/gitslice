@@ -162,7 +162,7 @@ func syncChangesetOntoHead(t *testing.T, ctx context.Context, handlers *Handlers
 
 func TestOptimisticPushrebasePathDisjointCarryoverLandsImmediately(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "pushrebase-ok", map[string]string{
-		"/acme/.gitslice/automations.yaml": `version: 1
+		"/acme/.gitslice/config.yaml": `version: 1
 automations:
   unit-a:
     on: [changeset.created, changeset.updated]
@@ -266,7 +266,7 @@ drained:
 
 func TestOptimisticPushrebaseCarryoverRefusedOnOverlappingPath(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "pushrebase-overlap", map[string]string{
-		"/acme/.gitslice/automations.yaml": `version: 1
+		"/acme/.gitslice/config.yaml": `version: 1
 automations:
   unit-a:
     on: [changeset.created, changeset.updated]
@@ -322,8 +322,8 @@ func TestOptimisticPushrebaseCarryoverRefusedOnSensitiveFiles(t *testing.T) {
 		path string
 		body string
 	}{
-		{name: "gitslice_automations", path: "/acme/.gitslice/automations.yaml", body: "version: 1\nautomations:\n  unit-a:\n    on: [changeset.created, changeset.updated]\n    required: true\n    paths: [\"svc-a/**\"]\n    action:\n      bash:\n        image: alpine\n        run: \"echo v2\"\n"},
-		{name: "gitslice_owners", path: "/acme/.gitslice/owners.yaml", body: "version: 1\nowners: []\n"},
+		{name: "gitslice_automations", path: "/acme/.gitslice/config.yaml", body: "version: 1\nautomations:\n  unit-a:\n    on: [changeset.created, changeset.updated]\n    required: true\n    paths: [\"svc-a/**\"]\n    action:\n      bash:\n        image: alpine\n        run: \"echo v2\"\n"},
+		{name: "gitslice_owners", path: "/acme/svc-b/.gitslice/config.yaml", body: "version: 1\nowners: []\n"},
 		{name: "go_mod", path: "/acme/go.mod", body: "module example.com/acme\ngo 1.24\n"},
 		{name: "go_sum", path: "/acme/go.sum", body: "example.com/dep v1.0.0 h1:abc\n"},
 		{name: "dockerfile", path: "/acme/Dockerfile", body: "FROM alpine:3.20\n"},
@@ -343,7 +343,7 @@ func TestOptimisticPushrebaseCarryoverRefusedOnSensitiveFiles(t *testing.T) {
 	for _, tc := range sensitiveCases {
 		t.Run(tc.name, func(t *testing.T) {
 			mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "sens-"+tc.name, map[string]string{
-				"/acme/.gitslice/automations.yaml": `version: 1
+				"/acme/.gitslice/config.yaml": `version: 1
 automations:
   unit-a:
     on: [changeset.created, changeset.updated]
@@ -405,7 +405,7 @@ automations:
 
 func TestOptimisticPushrebaseCarryoverRefusedWhenCheckPathsTriggerOverlaps(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "trigger-overlap", map[string]string{
-		"/acme/.gitslice/automations.yaml": `version: 1
+		"/acme/.gitslice/config.yaml": `version: 1
 automations:
   unit-a:
     on: [changeset.created, changeset.updated]
@@ -454,7 +454,7 @@ automations:
 
 func TestOptimisticPushrebaseCarryoverRefusedWhenSubfolderCheckScopeOverlaps(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "subfolder-overlap", map[string]string{
-		"/acme/svc-a/.gitslice/automations.yaml": `version: 1
+		"/acme/svc-a/.gitslice/config.yaml": `version: 1
 automations:
   unit:
     on: [changeset.created, changeset.updated]
@@ -492,7 +492,7 @@ automations:
 
 func TestOptimisticPushrebaseCarryoverRefusedWhenUnfilteredCheckBuildInputChanges(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "build-input", map[string]string{
-		"/acme/.gitslice/automations.yaml": `version: 1
+		"/acme/.gitslice/config.yaml": `version: 1
 automations:
   root-unit:
     on: [changeset.created, changeset.updated]
@@ -548,7 +548,7 @@ func TestOptimisticPushrebaseCarryoverRefusedWhenRequiredCheckMissingOrFailed(t 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "req-"+tc.name, map[string]string{
-				"/acme/.gitslice/automations.yaml": `version: 1
+				"/acme/.gitslice/config.yaml": `version: 1
 automations:
   unit-a:
     on: [changeset.created, changeset.updated]
@@ -629,7 +629,7 @@ func TestCarryoverPolicyAllowlistAndMetadataRoundTrip(t *testing.T) {
 	if sens, _ := policy.IsSensitivePath("/acme/svc-b/worker.go", "acme"); !sens {
 		t.Fatal("expected /acme/svc-b/worker.go to be blocked outside docs/** allowlist")
 	}
-	if sens, _ := policy.IsSensitivePath("/acme/docs/.gitslice/automations.yaml", "acme"); !sens {
+	if sens, _ := policy.IsSensitivePath("/acme/docs/.gitslice/config.yaml", "acme"); !sens {
 		t.Fatal("expected .gitslice path to ALWAYS be blocked even inside docs/** allowlist")
 	}
 
@@ -749,13 +749,13 @@ func TestEffectiveMergeOnSubmitFromMergeYAML(t *testing.T) {
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "billing"}
 	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/billing", "/acme/shared"}, "private", 0)
 
-	// Slice DB flag is off; /acme/billing/.gitslice/merge.yaml turns it on;
-	// /acme/shared/.gitslice/merge.yaml explicitly turns it off.
+	// Slice DB flag is off; /acme/billing/.gitslice/config.yaml turns it on;
+	// /acme/shared/.gitslice/config.yaml explicitly turns it off.
 	head := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/billing/.gitslice/merge.yaml": "version: 1\nmerge_on_submit: true\n",
-		"/acme/billing/svc.go":               "package billing\n",
-		"/acme/shared/.gitslice/merge.yaml":  "version: 1\nmerge_on_submit: false\n",
-		"/acme/shared/money.go":              "package shared\n",
+		"/acme/billing/.gitslice/config.yaml": "version: 1\nmerge:\n  merge_on_submit: true\n",
+		"/acme/billing/svc.go":                "package billing\n",
+		"/acme/shared/.gitslice/config.yaml":  "version: 1\nmerge:\n  merge_on_submit: false\n",
+		"/acme/shared/money.go":               "package shared\n",
 	}, "seed merge_on_submit configs")
 
 	// Touching only /acme/billing -> enabled via .gitslice/merge.yaml even though slice DB flag is false.

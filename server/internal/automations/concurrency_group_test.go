@@ -73,13 +73,13 @@ func TestListReportsLegacyTriggersFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(problems) != 1 || problems[0].File != "/acme/web/.gitslice/triggers.yaml" || !strings.Contains(problems[0].Message, "rename it to .gitslice/automations.yaml") {
-		t.Fatalf("problems = %+v, want one about renaming triggers.yaml", problems)
+	if len(problems) != 1 || problems[0].File != "/acme/web/.gitslice/triggers.yaml" || !strings.Contains(problems[0].Message, "migrate into .gitslice/config.yaml") {
+		t.Fatalf("problems = %+v, want one about migrating triggers.yaml", problems)
 	}
 
-	tree["/acme/web/.gitslice/automations.yaml"] = "version: 1\nautomations: {}\n"
+	tree["/acme/web/.gitslice/config.yaml"] = "version: 1\nautomations: {}\n"
 	if _, problems, _ := List(context.Background(), tree, "root", "acme", "/acme/web"); len(problems) != 0 {
-		t.Fatalf("with automations.yaml present, problems = %+v, want none", problems)
+		t.Fatalf("with config.yaml present, problems = %+v, want none", problems)
 	}
 }
 

@@ -57,18 +57,12 @@ type Options struct {
 // SupportedConfigNames returns the supported file names inside a .gitslice/ directory.
 func SupportedConfigNames() []string {
 	return []string{
-		"agent.yaml",
-		"automations.yaml",
-		"cache.yaml",
 		"config.yaml",
-		"hooks.yaml",
-		"merge.yaml",
-		"owners.yaml",
 		"slices/<slice>.yaml",
 	}
 }
 
-// KindFromPath detects the ConfigKind of a .gitslice/<name> path.
+// KindFromPath detects the ConfigKind of a supported .gitslice/ config path.
 func KindFromPath(p string) (configv1.ConfigKind, bool) {
 	cleaned := cleanSlashPath(p)
 	if cleaned == "" || cleaned == "." || cleaned == "/" {
@@ -83,24 +77,10 @@ func KindFromPath(p string) (configv1.ConfigKind, bool) {
 	if path.Base(path.Dir(cleaned)) != ".gitslice" {
 		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false
 	}
-	switch path.Base(cleaned) {
-	case "config.yaml":
+	if path.Base(cleaned) == "config.yaml" {
 		return configv1.ConfigKind_CONFIG_KIND_CONFIG, true
-	case "agent.yaml":
-		return configv1.ConfigKind_CONFIG_KIND_AGENT, true
-	case "automations.yaml":
-		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, true
-	case "cache.yaml":
-		return configv1.ConfigKind_CONFIG_KIND_CACHE, true
-	case "hooks.yaml":
-		return configv1.ConfigKind_CONFIG_KIND_HOOKS, true
-	case "owners.yaml":
-		return configv1.ConfigKind_CONFIG_KIND_OWNERS, true
-	case "merge.yaml":
-		return configv1.ConfigKind_CONFIG_KIND_MERGE, true
-	default:
-		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false
 	}
+	return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false
 }
 
 // KindName returns the short lowercase name for a ConfigKind.
@@ -481,16 +461,10 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 		return res
 
 	case configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS:
-		var (
-			parsed   *automationspec.File
-			problems []automationspec.AutomationProblem
-			err      error
-		)
-		if gitslicecfg.IsAutomationSplitPath(p) {
-			parsed, problems, err = automationspec.ParseSplitPartial(gitslicecfg.AutomationSplitName(p), data)
-		} else {
-			parsed, problems, err = automationspec.ParsePartial(data)
+		if !gitslicecfg.IsAutomationSplitPath(p) {
+			return unsupportedConfigResult(res, p, kind, sev)
 		}
+		parsed, problems, err := automationspec.ParseSplitPartial(gitslicecfg.AutomationSplitName(p), data)
 		if err != nil {
 			addIssue("", err.Error())
 			return res
@@ -512,113 +486,6 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 			if opts.IncludeParsed {
 				res.Parsed = &configv1.FileValidationResult_Automations{
 					Automations: AutomationsToProto(parsed),
-				}
-			}
-		}
-		return res
-
-	case configv1.ConfigKind_CONFIG_KIND_OWNERS:
-		folder := folderFromConfigPath(p)
-		parsed, err := owners.Parse(folder, data)
-		if err != nil {
-			addIssue("", err.Error())
-			return res
-		}
-		if parsed != nil {
-			entries := make([]string, 0, len(parsed.Rules))
-			for _, rule := range parsed.Rules {
-				entries = append(entries, strings.Join(rule.Paths, ", "))
-			}
-			res.Entries = entries
-			res.EntryCount = int32(len(entries))
-			if opts.IncludeParsed {
-				res.Parsed = &configv1.FileValidationResult_Owners{
-					Owners: OwnersToProto(parsed),
-				}
-			}
-		}
-		return res
-
-	case configv1.ConfigKind_CONFIG_KIND_MERGE:
-		folder := folderFromConfigPath(p)
-		parsed, err := mergerules.Parse(folder, data)
-		if err != nil {
-			addIssue("", err.Error())
-			return res
-		}
-		if parsed != nil {
-			entries := make([]string, 0, len(parsed.Rules)+1)
-			if parsed.MergeOnSubmit != nil {
-				entries = append(entries, fmt.Sprintf("merge_on_submit=%t", *parsed.MergeOnSubmit))
-			}
-			for _, rule := range parsed.Rules {
-				entries = append(entries, strings.Join(rule.Paths, ", "))
-			}
-			res.Entries = entries
-			res.EntryCount = int32(len(entries))
-			if opts.IncludeParsed {
-				res.Parsed = &configv1.FileValidationResult_Merge{
-					Merge: MergeToProto(parsed),
-				}
-			}
-		}
-		return res
-
-	case configv1.ConfigKind_CONFIG_KIND_HOOKS:
-		folder := folderFromConfigPath(p)
-		parsed, err := hooks.Parse(folder, data)
-		if err != nil {
-			addIssue("", err.Error())
-			return res
-		}
-		if parsed != nil {
-			entries := make([]string, 0, len(parsed.Hooks))
-			for _, h := range parsed.Hooks {
-				entries = append(entries, h.Name)
-			}
-			res.Entries = entries
-			res.EntryCount = int32(len(entries))
-			if opts.IncludeParsed {
-				res.Parsed = &configv1.FileValidationResult_Hooks{
-					Hooks: HooksToProto(parsed),
-				}
-			}
-		}
-		return res
-
-	case configv1.ConfigKind_CONFIG_KIND_AGENT:
-		folder := folderFromConfigPath(p)
-		parsed, err := agentconfig.Parse(folder, data)
-		if err != nil {
-			addIssue("", err.Error())
-			return res
-		}
-		if parsed != nil {
-			var entries []string
-			for _, g := range parsed.Guides {
-				entries = append(entries, "guide:"+g)
-			}
-			for _, v := range parsed.Verify {
-				label := v.Name
-				if label == "" {
-					label = v.Run
-				}
-				entries = append(entries, "verify:"+label)
-			}
-			for _, s := range parsed.Skills {
-				entries = append(entries, "skill:"+s)
-			}
-			for _, h := range parsed.Harnesses {
-				entries = append(entries, "harness:"+h)
-			}
-			if parsed.MCP != nil {
-				entries = append(entries, "mcp")
-			}
-			res.Entries = entries
-			res.EntryCount = int32(len(entries))
-			if opts.IncludeParsed {
-				res.Parsed = &configv1.FileValidationResult_Agent{
-					Agent: AgentToProto(parsed),
 				}
 			}
 		}
@@ -651,41 +518,42 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 		}
 		return res
 
-	case configv1.ConfigKind_CONFIG_KIND_CACHE:
-		folder := folderFromConfigPath(p)
-		parsed, err := cachecfg.Parse(folder, data)
-		if err != nil {
-			addIssue("", err.Error())
-			return res
-		}
-		if parsed != nil {
-			entries := make([]string, 0, len(parsed.Mounts))
-			for _, m := range parsed.Mounts {
-				entries = append(entries, m.Name)
-			}
-			res.Entries = entries
-			res.EntryCount = int32(len(entries))
-			if opts.IncludeParsed {
-				res.Parsed = &configv1.FileValidationResult_Cache{
-					Cache: CacheToProto(parsed),
-				}
-			}
-		}
-		return res
-
 	default:
-		issue := &configv1.ValidationIssue{
-			Path:     p,
-			Kind:     kind,
-			Code:     CodeUnsupportedConfig,
-			Severity: sev,
-			Message:  fmt.Sprintf("unsupported config file %q (supported under .gitslice/: %s)", p, strings.Join(SupportedConfigNames(), ", ")),
-		}
-		res.Issues = append(res.Issues, issue)
-		if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
-			res.Valid = false
-		}
-		return res
+		return unsupportedConfigResult(res, p, kind, sev)
+	}
+}
+
+func unsupportedConfigResult(res *configv1.FileValidationResult, p string, kind configv1.ConfigKind, sev configv1.ValidationSeverity) *configv1.FileValidationResult {
+	msg := fmt.Sprintf("unsupported config file %q (supported under .gitslice/: %s, automations/*.yaml)", p, strings.Join(SupportedConfigNames(), ", "))
+	if IsLegacyStandaloneConfigPath(p) {
+		msg = fmt.Sprintf("legacy standalone config file %q is no longer supported; consolidate into .gitslice/config.yaml (supported under .gitslice/: %s, automations/*.yaml)", p, strings.Join(SupportedConfigNames(), ", "))
+	}
+	issue := &configv1.ValidationIssue{
+		Path:     p,
+		Kind:     kind,
+		Code:     CodeUnsupportedConfig,
+		Severity: sev,
+		Message:  msg,
+	}
+	res.Issues = append(res.Issues, issue)
+	if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
+		res.Valid = false
+	}
+	return res
+}
+
+// IsLegacyStandaloneConfigPath reports whether p names a retired standalone
+// .gitslice/{automations,checks,owners,merge,cache,hooks,agent,schemas}.yaml file.
+func IsLegacyStandaloneConfigPath(p string) bool {
+	cleaned := cleanSlashPath(p)
+	if path.Base(path.Dir(cleaned)) != ".gitslice" {
+		return false
+	}
+	switch path.Base(cleaned) {
+	case "automations.yaml", "checks.yaml", "owners.yaml", "merge.yaml", "cache.yaml", "hooks.yaml", "agent.yaml", "schemas.yaml":
+		return true
+	default:
+		return false
 	}
 }
 

@@ -486,26 +486,6 @@ func (d *checkDispatcher) daemonMatchesRunsOn(ctx context.Context, account strin
 			if labels[canonical] {
 				return true
 			}
-		case automations.RunsOnKindGroup:
-			groupLookup, ok := d.Auth.(interface {
-				GetGroup(context.Context, string, string) (*storage.AccountGroup, error)
-			})
-			if !ok || subjectID == "" {
-				continue
-			}
-			acct, groupName, parsed := storage.ParseGroupRef(canonical)
-			if !parsed || (account != "" && !strings.EqualFold(acct, account)) {
-				continue
-			}
-			group, gerr := groupLookup.GetGroup(ctx, acct, groupName)
-			if gerr != nil || group == nil {
-				continue
-			}
-			for _, m := range group.Members {
-				if strings.EqualFold(strings.TrimSpace(m.SubjectID), subjectID) {
-					return true
-				}
-			}
 		}
 	}
 	return false

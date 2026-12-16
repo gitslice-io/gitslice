@@ -227,7 +227,7 @@ automations:
 func TestResolveListAndCheckSkippedIsolateBrokenSibling(t *testing.T) {
 	ctx := context.Background()
 	tree := mapTree{
-		"/acme/.gitslice/automations.yaml": `version: 1
+		"/acme/.gitslice/config.yaml": `version: 1
 automations:
   ci:
     on: [changeset.created, changeset.updated]

@@ -203,7 +203,7 @@ func TestClassifyCheckFailureTransientVsDeterministic(t *testing.T) {
 
 func TestFlakeAutoRetryEnqueuesBoundedRetryAndEnforcesCap(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "flake-cap", map[string]string{
-		"/acme/.gitslice/automations.yaml": `version: 1
+		"/acme/.gitslice/config.yaml": `version: 1
 automations:
   unit:
     on: [changeset.created, changeset.updated]
@@ -314,7 +314,7 @@ doneCheck:
 
 func TestFlakeAutoRetryDeterministicFailureFailsFastImmediately(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "flake-det", map[string]string{
-		"/acme/.gitslice/automations.yaml": `version: 1
+		"/acme/.gitslice/config.yaml": `version: 1
 automations:
   unit:
     on: [changeset.created, changeset.updated]
@@ -387,7 +387,7 @@ done:
 
 func TestFlakeAutoRetrySkipsOptionalChecksWhenRequiredOnly(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "flake-opt", map[string]string{
-		"/acme/.gitslice/automations.yaml": `version: 1
+		"/acme/.gitslice/config.yaml": `version: 1
 automations:
   opt-lint:
     on: [changeset.created, changeset.updated]
@@ -451,7 +451,7 @@ drained:
 
 func TestFlakeAutoRetryExternalCIStartTimeoutWithHook(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "flake-ext", map[string]string{
-		"/acme/.gitslice/automations.yaml": `version: 1
+		"/acme/.gitslice/config.yaml": `version: 1
 automations:
   gh-ci:
     on: [changeset.created, changeset.updated]
@@ -550,7 +550,7 @@ func TestNilDispatcherCheckServicesDoNotShareFlakePolicy(t *testing.T) {
 
 func TestFlakeAutoRetryConfigurableMaxRetriesAndConcurrentRaceSafety(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "flake-conc", map[string]string{
-		"/acme/.gitslice/automations.yaml": `version: 1
+		"/acme/.gitslice/config.yaml": `version: 1
 automations:
   unit:
     on: [changeset.created, changeset.updated]

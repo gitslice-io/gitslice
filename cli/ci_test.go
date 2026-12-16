@@ -56,7 +56,7 @@ func writeCIWorkspaceForTest(t *testing.T, workspace, checkRun string) {
 		t.Fatal(err)
 	}
 	autoYAML := "version: 1\nautomations:\n  check:\n    on: [changeset.created, changeset.updated]\n    action:\n      bash:\n        run: " + strconv.Quote(checkRun) + "\n"
-	if err := os.WriteFile(filepath.Join(cfgDir, "automations.yaml"), []byte(autoYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(autoYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(workspace, "acme", "payment", "app.txt"), []byte("changed\n"), 0o644); err != nil {
@@ -87,10 +87,10 @@ automations:
     required: true
     action:
       bash:
-        runs_on: ["@acme/ci"]
+        runs_on: ["prod-vm"]
         run: "test -f app.txt"
 `
-	if err := os.WriteFile(filepath.Join(cfgDir, "automations.yaml"), []byte(autoYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(autoYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(workspace, "acme", "payment", "app.txt"), []byte("changed\n"), 0o644); err != nil {

@@ -40,7 +40,7 @@ func setupEnhancementsTestEnv(t *testing.T, yamlContent string) (*memory.Stores,
 
 	homeRef := &corev1.SliceRef{Account: "deployorg", Slice: "home"}
 	commitSliceFile(t, alice, h, mem, homeRef, "/deployorg/app/go.sum", "example.com/mod v1.0.0 h1:abc=\n")
-	commitSliceFile(t, alice, h, mem, homeRef, "/deployorg/app/.gitslice/automations.yaml", yamlContent)
+	commitSliceFile(t, alice, h, mem, homeRef, "/deployorg/app/.gitslice/config.yaml", yamlContent)
 
 	head, err := mem.Repository.GetRef(context.Background(), automations.DefaultRef)
 	if err != nil {
@@ -299,18 +299,18 @@ automations:
         runs_on: prod-vm
         checkout: none
         run: "echo deployed-label"
-  deploy-group:
+  deploy-daemon-label:
     on: [manual]
     action:
       bash:
-        runs_on: "@deployorg/prod-runners"
+        runs_on: deploy-fleet
         checkout: none
-        run: "echo deployed-group"
+        run: "echo deployed-daemon-label"
 `
 	mem, engine, autoSvc, runSvc, alice, bob, _ := setupEnhancementsTestEnv(t, yamlCfg)
 	ctx := context.Background()
 
-	// Register two agents: deploy-agent-1 (in @deployorg/prod-runners) and outsider-agent (not in group/org).
+	// Register two agents: deploy-agent-1 (has server-managed daemon label deploy-fleet) and outsider-agent (not in org).
 	agent1, err := mem.Auth.RegisterAgent(ctx, storage.RegisterAgentInput{
 		Username: "deploy-agent-1", OwnerEmail: "alice@example.com", DisplayName: "Deploy Agent 1",
 	})
@@ -326,15 +326,21 @@ automations:
 	agent1Ctx := authctx.WithPrincipal(ctx, authctx.Principal{SubjectID: agent1.SubjectID, SubjectKind: "agent"})
 	outsiderCtx := authctx.WithPrincipal(ctx, authctx.Principal{SubjectID: outsider.SubjectID, SubjectKind: "agent"})
 
-	// Create @deployorg/prod-runners and add deploy-agent-1 (NOT an org admin!).
-	if _, err := mem.Auth.CreateGroup(ctx, "deployorg", "prod-runners", "Production deploy agents", "owner_alice"); err != nil {
-		t.Fatalf("CreateGroup: %v", err)
+	// Register a daemon for deploy-agent-1 under deployorg and authorize server-managed label deploy-fleet (agent1 is NOT an org admin!).
+	agent1Daemon, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
+		SubjectID: agent1.SubjectID,
+		Account:   "deployorg",
+		Name:      "deploy-agent-1-box",
+		Runtime:   "automation-runner",
+	})
+	if err != nil {
+		t.Fatalf("RegisterDaemon agent1: %v", err)
 	}
-	if _, err := mem.Auth.AddGroupMember(ctx, "deployorg", "prod-runners", agent1.SubjectID, "owner_alice"); err != nil {
-		t.Fatalf("AddGroupMember: %v", err)
+	if _, err := mem.Agents.SetDaemonLabels(ctx, agent1Daemon.GetId(), []string{"deploy-fleet"}); err != nil {
+		t.Fatalf("SetDaemonLabels: %v", err)
 	}
 
-	// 1. Test label targeting (admin-only when label != username).
+	// 1. Test label targeting (admin-only when label != username and not server-managed).
 	labelRun, err := autoSvc.RunAutomation(alice, &corev1.RunAutomationRequest{
 		Account: "deployorg", AutomationId: "app/deploy-label",
 	})
@@ -377,31 +383,31 @@ automations:
 		t.Fatalf("unexpected RunnerJob: %+v", labelJob)
 	}
 
-	// 2. Test agent group targeting (@deployorg/prod-runners): non-admin member agent claims with NO --label!
-	groupRun, err := autoSvc.RunAutomation(alice, &corev1.RunAutomationRequest{
-		Account: "deployorg", AutomationId: "app/deploy-group",
+	// 2. Test server-managed daemon label targeting (deploy-fleet): non-admin agent claims with NO --label!
+	fleetRun, err := autoSvc.RunAutomation(alice, &corev1.RunAutomationRequest{
+		Account: "deployorg", AutomationId: "app/deploy-daemon-label",
 	})
 	if err != nil {
-		t.Fatalf("RunAutomation(deploy-group): %v", err)
+		t.Fatalf("RunAutomation(deploy-daemon-label): %v", err)
 	}
-	// Non-member writer ("bobby") does not match @deployorg/prod-runners -> 204.
-	bobGroupReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg"}`)).WithContext(bob)
-	bobGroupRec := httptest.NewRecorder()
-	runSvc.ServeRunnerHTTP(bobGroupRec, bobGroupReq)
-	if bobGroupRec.Code != http.StatusNoContent {
-		t.Fatalf("non-member group claim = %d, want 204", bobGroupRec.Code)
+	// Non-labeled writer ("bobby") does not match deploy-fleet -> 204.
+	bobFleetReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg"}`)).WithContext(bob)
+	bobFleetRec := httptest.NewRecorder()
+	runSvc.ServeRunnerHTTP(bobFleetRec, bobFleetReq)
+	if bobFleetRec.Code != http.StatusNoContent {
+		t.Fatalf("non-labeled writer claim = %d, want 204", bobFleetRec.Code)
 	}
-	// Group member agent1 claims without needing org admin or --label!
+	// Labeled daemon agent1 claims without needing org admin or --label!
 	agent1Req := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg"}`)).WithContext(agent1Ctx)
 	agent1Rec := httptest.NewRecorder()
 	runSvc.ServeRunnerHTTP(agent1Rec, agent1Req)
 	if agent1Rec.Code != http.StatusOK {
 		body, _ := io.ReadAll(agent1Rec.Body)
-		t.Fatalf("group member agent1 claim = %d: %s", agent1Rec.Code, string(body))
+		t.Fatalf("labeled daemon agent1 claim = %d: %s", agent1Rec.Code, string(body))
 	}
-	var groupJob RunnerJob
-	if err := json.Unmarshal(agent1Rec.Body.Bytes(), &groupJob); err != nil || groupJob.RunID != groupRun.GetId() {
-		t.Fatalf("unexpected group RunnerJob: %+v (%v)", groupJob, err)
+	var fleetJob RunnerJob
+	if err := json.Unmarshal(agent1Rec.Body.Bytes(), &fleetJob); err != nil || fleetJob.RunID != fleetRun.GetId() {
+		t.Fatalf("unexpected fleet RunnerJob: %+v (%v)", fleetJob, err)
 	}
 
 	// 3. Test direct agent ID targeting (agent_<hex>): only that exact agent can claim it.
@@ -507,7 +513,7 @@ automations:
 	}
 
 	homeRef := &corev1.SliceRef{Account: "deployorg", Slice: "home"}
-	commitSliceFile(t, alice, h, mem, homeRef, "/deployorg/app/.gitslice/automations.yaml", yamlCfg)
+	commitSliceFile(t, alice, h, mem, homeRef, "/deployorg/app/.gitslice/config.yaml", yamlCfg)
 
 	engine := automations.NewEngine(automations.Stores{
 		Automations: mem.Automations,

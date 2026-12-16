@@ -107,7 +107,7 @@ export default {
   },
 };
 `, "script")
-	submitDirectFile(t, ctx, clients, "/acme/payment/.gitslice/automations.yaml", `
+	submitDirectFile(t, ctx, clients, "/acme/payment/.gitslice/config.yaml", `
 version: 1
 automations:
   ci:

@@ -170,28 +170,18 @@ func ParseUnifiedNode(dir string, node *yaml.Node) (*File, error) {
 	}
 }
 
-// ParseFile parses either a unified .gitslice/config.yaml or legacy
-// .gitslice/cache.yaml based on configPath.
+// ParseFile parses the cache section from a unified .gitslice/config.yaml.
 func ParseFile(configPath string, data []byte) (*File, bool, error) {
-	dir := gitslicecfg.ConfigDir(configPath, ConfigName)
-	if gitslicecfg.IsUnifiedConfigPath(configPath) {
-		return ParseConfig(dir, data)
+	if !gitslicecfg.IsUnifiedConfigPath(configPath) {
+		return nil, false, fmt.Errorf("unsupported cache config path %q (use %s)", configPath, gitslicecfg.UnifiedConfigPath)
 	}
-	f, err := Parse(dir, data)
-	if err != nil {
-		return nil, false, err
-	}
-	return f, true, nil
+	dir := gitslicecfg.ConfigDir(configPath, gitslicecfg.UnifiedConfigName)
+	return ParseConfig(dir, data)
 }
 
-// IsConfigPath reports whether p is a unified .gitslice/config.yaml or legacy
-// .gitslice/cache.yaml path.
+// IsConfigPath reports whether p is a unified .gitslice/config.yaml path.
 func IsConfigPath(p string) bool {
-	if gitslicecfg.IsUnifiedConfigPath(p) {
-		return true
-	}
-	cleaned := path.Clean(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/")))
-	return cleaned == ConfigName || strings.HasSuffix(cleaned, "/"+ConfigName)
+	return gitslicecfg.IsUnifiedConfigPath(p)
 }
 
 func buildFile(dir, prefix string, rawMounts []rawMount) (*File, error) {
@@ -687,16 +677,15 @@ func (m Mount) ReferencedHashPaths() []string {
 	return out
 }
 
-// ConfigPaths returns candidate .gitslice/cache.yaml paths for p, nearest first.
+// ConfigPaths returns candidate .gitslice/config.yaml paths for p, nearest first.
 func ConfigPaths(p string) []string {
-	return gitslicecfg.ConfigPaths("", p, ConfigName)
+	return gitslicecfg.UnifiedConfigPaths("", p)
 }
 
 // NewResolver creates a memoized Resolver[*File] that resolves the cache
-// section from .gitslice/config.yaml first, falling back to legacy
-// .gitslice/cache.yaml during transition.
+// section strictly from .gitslice/config.yaml.
 func NewResolver(read gitslicecfg.ReadConfigFunc) *gitslicecfg.Resolver[*File] {
-	return gitslicecfg.NewSectionResolver(ConfigName, read, ParseConfig, Parse)
+	return gitslicecfg.NewSectionResolver(read, ParseConfig)
 }
 
 // LookupWithResolver finds the nearest .gitslice/cache.yaml above p in treeID.

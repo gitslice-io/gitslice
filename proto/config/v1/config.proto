@@ -21,7 +21,7 @@ message ConfigFile {
     title: ".gitslice/config.yaml"
     guide_section: "concepts"
     guide_label: "Concepts guide"
-    resolution: "Unified per-folder config resolved nearest-first along the folder spine (bounded at /<account>), taking precedence over legacy per-file .gitslice/*.yaml configs. Automations may also be split into .gitslice/automations/*.yaml files."
+    resolution: "Unified per-folder config resolved nearest-first along the folder spine (bounded at /<account>). Automations may also be split into .gitslice/automations/*.yaml files."
   };
 
   // Schema version; must be 1.

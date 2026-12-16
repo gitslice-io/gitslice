@@ -6,18 +6,9 @@ import "proto/config/v1/doc_options.proto";
 
 option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
 
-// CacheFile is the canonical schema for .gitslice/cache.yaml.
+// CacheFile is the legacy proto schema for standalone cache config.
 // Configures declarative warm build-cache directory mounts hydrated via CoW or lazy mounts.
 message CacheFile {
-  option (file_doc) = {
-    filename: "cache.yaml"
-    slug: "cache"
-    title: ".gitslice/cache.yaml"
-    guide_section: "concepts"
-    guide_label: "Concepts guide"
-    resolution: "Nearest .gitslice/cache.yaml above a workspace folder configures warm build-cache mounts for that folder."
-  };
-
   // Schema version; must be 1.
   int32 version = 1 [(field_doc) = {
     required: true

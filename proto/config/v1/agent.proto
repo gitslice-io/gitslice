@@ -6,18 +6,9 @@ import "proto/config/v1/doc_options.proto";
 
 option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
 
-// AgentFile is the canonical schema for .gitslice/agent.yaml.
+// AgentFile is the legacy proto schema for standalone agent config.
 // Configures slice-level agent guides, ignore globs, local verify commands, skills, MCP hints, and target harnesses.
 message AgentFile {
-  option (file_doc) = {
-    filename: "agent.yaml"
-    slug: "agent"
-    title: ".gitslice/agent.yaml"
-    guide_section: "agents"
-    guide_label: "Agents guide"
-    resolution: "Read from the current directory or workspace slice root by gs workspace agent-setup (override with --config <path>) and validated by gs validate."
-  };
-
   // Schema version; must be 1.
   int32 version = 1 [(field_doc) = {
     required: true

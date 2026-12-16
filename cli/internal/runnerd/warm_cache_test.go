@@ -141,17 +141,18 @@ func TestRunnerWarmCacheHydrationGreenWritebackAndDraftIsolation(t *testing.T) {
 		t.Skip("shell command assertions assume POSIX sh")
 	}
 	cacheYAML := `version: 1
-mounts:
-  - name: build-out
-    mount_path: target
-    key: "build-{{os}}-{{arch}}-{{hash('lock.txt')}}"
-    fallback_keys:
-      - "build-{{os}}-{{arch}}-"
-    write_on: [pass]
-  - name: manual-only
-    mount_path: manual-dir
-    key: "manual-{{os}}-{{arch}}"
-    write_on: [manual]
+cache:
+  mounts:
+    - name: build-out
+      mount_path: target
+      key: "build-{{os}}-{{arch}}-{{hash('lock.txt')}}"
+      fallback_keys:
+        - "build-{{os}}-{{arch}}-"
+      write_on: [pass]
+    - name: manual-only
+      mount_path: manual-dir
+      key: "manual-{{os}}-{{arch}}"
+      write_on: [manual]
 `
 	repo := newFakeCheckRepo(
 		map[string][]*corev1.TreeEntry{
@@ -166,12 +167,12 @@ mounts:
 				{Path: "/acme/app/lock.txt", Kind: corev1.EntryKind_ENTRY_KIND_FILE, Mode: 0o644},
 			},
 			"/acme/app/.gitslice": {
-				{Path: "/acme/app/.gitslice/cache.yaml", Kind: corev1.EntryKind_ENTRY_KIND_FILE, Mode: 0o644},
+				{Path: "/acme/app/.gitslice/config.yaml", Kind: corev1.EntryKind_ENTRY_KIND_FILE, Mode: 0o644},
 			},
 		},
 		map[string][]byte{
-			"/acme/app/.gitslice/cache.yaml": []byte(cacheYAML),
-			"/acme/app/lock.txt":             []byte("lock-v1\n"),
+			"/acme/app/.gitslice/config.yaml": []byte(cacheYAML),
+			"/acme/app/lock.txt":              []byte("lock-v1\n"),
 		},
 	)
 	cacheSrv := newFakeRunnerCacheServer()
@@ -361,21 +362,22 @@ func TestWarmCacheWritebackReleasesCheckSlotAndDeduplicatesConcurrentPushes(t *t
 		t.Skip("shell command assertions assume POSIX sh")
 	}
 	cacheYAML := `version: 1
-mounts:
-  - name: build-out
-    mount_path: target
-    key: "build-{{os}}-{{arch}}"
-    write_on: [pass]
+cache:
+  mounts:
+    - name: build-out
+      mount_path: target
+      key: "build-{{os}}-{{arch}}"
+      write_on: [pass]
 `
 	repo := newFakeCheckRepo(
 		map[string][]*corev1.TreeEntry{
 			"/":                   {{Path: "/acme", Kind: corev1.EntryKind_ENTRY_KIND_DIRECTORY}},
 			"/acme":               {{Path: "/acme/app", Kind: corev1.EntryKind_ENTRY_KIND_DIRECTORY}},
 			"/acme/app":           {{Path: "/acme/app/.gitslice", Kind: corev1.EntryKind_ENTRY_KIND_DIRECTORY}},
-			"/acme/app/.gitslice": {{Path: "/acme/app/.gitslice/cache.yaml", Kind: corev1.EntryKind_ENTRY_KIND_FILE, Mode: 0o644}},
+			"/acme/app/.gitslice": {{Path: "/acme/app/.gitslice/config.yaml", Kind: corev1.EntryKind_ENTRY_KIND_FILE, Mode: 0o644}},
 		},
 		map[string][]byte{
-			"/acme/app/.gitslice/cache.yaml": []byte(cacheYAML),
+			"/acme/app/.gitslice/config.yaml": []byte(cacheYAML),
 		},
 	)
 	baseCacheSrv := newFakeRunnerCacheServer()

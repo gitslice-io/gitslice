@@ -42,7 +42,7 @@ func TestActionAgentRunnerClaimEphemeralKeyScopeRevocationAndTrustGate(t *testin
 		t.Fatalf("CreateSlice: %v", err)
 	}
 
-	commitSliceFile(t, alice, h, mem, homeRef, "/factorg/app/.gitslice/automations.yaml", `version: 1
+	commitSliceFile(t, alice, h, mem, homeRef, "/factorg/app/.gitslice/config.yaml", `version: 1
 automations:
   auto-fix:
     on: [issue.labeled, manual]
@@ -243,7 +243,7 @@ func TestActionAgentRunnerClaimSandboxDefaultsOmitted(t *testing.T) {
 		t.Fatalf("CreateSlice: %v", err)
 	}
 
-	commitSliceFile(t, alice, h, mem, homeRef, "/factorg/app/.gitslice/automations.yaml", `version: 1
+	commitSliceFile(t, alice, h, mem, homeRef, "/factorg/app/.gitslice/config.yaml", `version: 1
 automations:
   minimal:
     on: [issue.created]
@@ -418,7 +418,7 @@ automations:
 
 	ctx := context.Background()
 	for i, tc := range cases {
-		commitSliceFile(t, alice, h, mem, srcHome, "/srcorg/app/.gitslice/automations.yaml", tc.yamlBody)
+		commitSliceFile(t, alice, h, mem, srcHome, "/srcorg/app/.gitslice/config.yaml", tc.yamlBody)
 		ev := storage.Event{
 			ID:             "ev_iso_" + tc.name,
 			Kind:           storage.EventIssueCreated,

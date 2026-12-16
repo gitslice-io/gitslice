@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 
-	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gitslice.io/gitslice/server/internal/automations"
 )
 
@@ -18,10 +17,10 @@ type automationValidateResponse struct {
 	Error           string   `json:"error,omitempty"`
 }
 
-// ServeValidateHTTP parses and validates a raw .gitslice/config.yaml,
-// .gitslice/automations/*.yaml, or legacy .gitslice/automations.yaml body
-// against this server's exact automation schema, allowing `gs automation validate`
-// to catch version/schema mismatches before a changeset lands.
+// ServeValidateHTTP parses and validates a raw .gitslice/config.yaml or
+// .gitslice/automations/*.yaml body against this server's exact automation
+// schema, allowing `gs automation validate` to catch version/schema mismatches
+// before a changeset lands.
 func (s *AutomationService) ServeValidateHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -51,16 +50,7 @@ func (s *AutomationService) ServeValidateHTTP(w http.ResponseWriter, r *http.Req
 			parsed = f
 		}
 	} else {
-		parsed, parseErr = automations.Parse(body)
-		if parseErr != nil {
-			if _, envErr := gitslicecfg.ParseUnifiedEnvelope(body); envErr == nil {
-				if cfgFile, _, cfgErr := automations.ParseConfig(body); cfgErr == nil {
-					parsed, parseErr = cfgFile, nil
-				} else {
-					parseErr = cfgErr
-				}
-			}
-		}
+		parsed, _, parseErr = automations.ParseConfig(body)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if parseErr != nil {

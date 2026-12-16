@@ -628,7 +628,7 @@ func TestLandQueueConcurrentEnqueuesCancelsAndCleanShutdownRace(t *testing.T) {
 
 func TestServiceLandQueueEndToEndWithChangesetAndCheckServices(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "svc-landq", map[string]string{
-		"/acme/.gitslice/automations.yaml": `version: 1
+		"/acme/.gitslice/config.yaml": `version: 1
 automations:
   unit:
     on: [changeset.created, changeset.updated]

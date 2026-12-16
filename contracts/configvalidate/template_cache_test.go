@@ -47,7 +47,7 @@ action:
 		t.Fatalf("expected invalid standalone template with on:, got %+v", badRes)
 	}
 
-	// Regular .gitslice/automations.yaml with /root cache path emits warning while staying valid.
+	// .gitslice/config.yaml with /root cache path emits warning while staying valid.
 	autoYAML := []byte(`version: 1
 automations:
   build:
@@ -60,9 +60,9 @@ automations:
             paths: [/root/.cache/go-build]
         run: go build ./...
 `)
-	autoRes := ValidateFile(".gitslice/automations.yaml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, autoYAML, Options{})
+	autoRes := ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, autoYAML, Options{})
 	if !autoRes.GetValid() {
-		t.Fatalf("expected valid automations.yaml with warning, got %+v", autoRes.GetIssues())
+		t.Fatalf("expected valid config.yaml with warning, got %+v", autoRes.GetIssues())
 	}
 	foundWarn := false
 	for _, iss := range autoRes.GetIssues() {
@@ -71,6 +71,6 @@ automations:
 		}
 	}
 	if !foundWarn {
-		t.Fatalf("expected unwritable_cache_path warning on automations.yaml, got %+v", autoRes.GetIssues())
+		t.Fatalf("expected unwritable_cache_path warning on config.yaml, got %+v", autoRes.GetIssues())
 	}
 }

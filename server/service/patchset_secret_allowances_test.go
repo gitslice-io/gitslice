@@ -39,7 +39,7 @@ func setupSecretAllowanceTestSlice(t *testing.T, checksYAML string) (*memory.Sto
 		}
 	}
 
-	baseCommit := commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/.gitslice/automations.yaml", checksYAML)
+	baseCommit := commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/.gitslice/config.yaml", checksYAML)
 
 	if _, err := handlers.Secret.CreateSecret(alice, &corev1.CreateSecretRequest{
 		Account: "acme",
@@ -209,7 +209,7 @@ func TestAllowPatchsetSecretsGitslicePathsRequireAccountAdmin(t *testing.T) {
 	accAdmin := authctx.WithSubjectID(context.Background(), "user_acc_admin") // account admin
 
 	editedYAML := "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    secrets: [API_TOKEN]\n    action:\n      bash:\n        image: alpine\n        run: echo exfiltrate\n"
-	cs, ps := createDispatchTestPatchset(t, bob, handlers, paymentRef, baseCommit, "/acme/payment/.gitslice/automations.yaml", editedYAML, "edit automations yaml")
+	cs, ps := createDispatchTestPatchset(t, bob, handlers, paymentRef, baseCommit, "/acme/payment/.gitslice/config.yaml", editedYAML, "edit automations yaml")
 
 	// Initial run has no secrets.
 	msg1 := waitForRunChecksMessage(t, conn)

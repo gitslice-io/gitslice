@@ -301,35 +301,24 @@ func ParseUnifiedNode(dir string, node *yaml.Node) (*File, error) {
 	return buildFile(dir, sec)
 }
 
-// ParseFile parses either a unified .gitslice/config.yaml or legacy
-// .gitslice/agent.yaml based on configPath.
+// ParseFile parses the agent section from a unified .gitslice/config.yaml.
 func ParseFile(configPath string, data []byte) (*File, bool, error) {
-	dir := gitslicecfg.ConfigDir(configPath, ConfigName)
-	if gitslicecfg.IsUnifiedConfigPath(configPath) {
-		return ParseConfig(dir, data)
+	if !gitslicecfg.IsUnifiedConfigPath(configPath) {
+		return nil, false, fmt.Errorf("unsupported agent config path %q (use %s)", configPath, gitslicecfg.UnifiedConfigPath)
 	}
-	f, err := Parse(dir, data)
-	if err != nil {
-		return nil, false, err
-	}
-	return f, true, nil
+	dir := gitslicecfg.ConfigDir(configPath, gitslicecfg.UnifiedConfigName)
+	return ParseConfig(dir, data)
 }
 
-// IsConfigPath reports whether p is a unified .gitslice/config.yaml or legacy
-// .gitslice/agent.yaml path.
+// IsConfigPath reports whether p is a unified .gitslice/config.yaml path.
 func IsConfigPath(p string) bool {
-	if gitslicecfg.IsUnifiedConfigPath(p) {
-		return true
-	}
-	cleaned := path.Clean(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/")))
-	return cleaned == ConfigName || strings.HasSuffix(cleaned, "/"+ConfigName)
+	return gitslicecfg.IsUnifiedConfigPath(p)
 }
 
 // NewResolver creates a memoized Resolver[*File] that resolves the agent
-// section from .gitslice/config.yaml first, falling back to legacy
-// .gitslice/agent.yaml during transition.
+// section strictly from .gitslice/config.yaml.
 func NewResolver(read gitslicecfg.ReadConfigFunc) *gitslicecfg.Resolver[*File] {
-	return gitslicecfg.NewSectionResolver(ConfigName, read, ParseConfig, Parse)
+	return gitslicecfg.NewSectionResolver(read, ParseConfig)
 }
 
 func buildFile(dir string, raw rawSection) (*File, error) {

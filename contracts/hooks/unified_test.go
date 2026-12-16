@@ -35,8 +35,7 @@ hooks:
 	if err != nil || !ok || cfgPath != "/acme/app/.gitslice/config.yaml" || got.Hooks[0].Name != "format-go" {
 		t.Fatalf("Nearest(unified) = (%q, %+v, %v, %v)", cfgPath, got, ok, err)
 	}
-	cfgPath2, got2, ok, err := resolver.Nearest(context.Background(), "t1", "acme", "/acme/other/main.go")
-	if err != nil || !ok || cfgPath2 != "/acme/.gitslice/hooks.yaml" || got2.Hooks[0].Name != "legacy-root" {
-		t.Fatalf("Nearest(legacy) = (%q, %+v, %v, %v)", cfgPath2, got2, ok, err)
+	if cfgPath2, got2, ok, err := resolver.Nearest(context.Background(), "t1", "acme", "/acme/other/main.go"); err != nil || ok {
+		t.Fatalf("Nearest(legacy ignored) = (%q, %+v, %v, %v), want not found", cfgPath2, got2, ok, err)
 	}
 }

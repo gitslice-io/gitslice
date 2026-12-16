@@ -21,7 +21,7 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// OwnersFile is the canonical schema for .gitslice/owners.yaml.
+// OwnersFile is the legacy proto schema for standalone owners config.
 // Defines path-level review ownership, approval thresholds, and human-review guardrails for coding agents.
 type OwnersFile struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -33,7 +33,7 @@ type OwnersFile struct {
 	Owners []*OwnerRule `protobuf:"bytes,3,rep,name=owners,proto3" json:"owners,omitempty"`
 	// When true, any changeset authored or co-authored by an agent identity touching paths governed by this file requires at least one human approval.
 	RequireHumanReviewForAgents bool `protobuf:"varint,4,opt,name=require_human_review_for_agents,json=requireHumanReviewForAgents,proto3" json:"require_human_review_for_agents,omitempty"`
-	// When true, edits to agent harness guides (AGENTS.md, CLAUDE.md), skill directories (.claude/**, .agents/**, .codex/**, .agent/**, .gemini/**, .opencode/**, .pi/**), and .gitslice/{agent,checks,hooks,owners}.yaml require at least one human owner approval (never agent self-approval).
+	// When true, edits to agent harness guides (AGENTS.md, CLAUDE.md), skill directories (.claude/**, .agents/**, .codex/**, .agent/**, .gemini/**, .opencode/**, .pi/**), and .gitslice/config.yaml + .gitslice/automations/** require at least one human owner approval (never agent self-approval).
 	ProtectAgentHarness bool `protobuf:"varint,5,opt,name=protect_agent_harness,json=protectAgentHarness,proto3" json:"protect_agent_harness,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
@@ -190,15 +190,14 @@ var File_proto_config_v1_owners_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_owners_proto_rawDesc = "" +
 	"\n" +
-	"\x1cproto/config/v1/owners.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xf2\x03\n" +
+	"\x1cproto/config/v1/owners.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\x96\x02\n" +
 	"\n" +
 	"OwnersFile\x12#\n" +
 	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12\x18\n" +
 	"\x03dir\x18\x02 \x01(\tB\x06\xca\xf3\x18\x020\x01R\x03dir\x125\n" +
 	"\x06owners\x18\x03 \x03(\v2\x1d.gitslice.config.v1.OwnerRuleR\x06owners\x12Q\n" +
 	"\x1frequire_human_review_for_agents\x18\x04 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x1brequireHumanReviewForAgents\x12?\n" +
-	"\x15protect_agent_harness\x18\x05 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x13protectAgentHarness:\xd9\x01\xca\xf3\x18\xd4\x01\n" +
-	"\vowners.yaml\x12\x06owners\x1a\x15.gitslice/owners.yaml\"\bconcepts*\x0eConcepts guide2\x8b\x01Nearest .gitslice/owners.yaml above a path decides (bounded at /<account>), and the first matching rule wins. Always read from landed main.\"\xed\x01\n" +
+	"\x15protect_agent_harness\x18\x05 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x13protectAgentHarness\"\xed\x01\n" +
 	"\tOwnerRule\x12\x1c\n" +
 	"\x05paths\x18\x01 \x03(\tB\x06\xca\xf3\x18\x02\x18\x01R\x05paths\x12\x1e\n" +
 	"\x06owners\x18\x02 \x03(\tB\x06\xca\xf3\x18\x02\x18\x01R\x06owners\x12!\n" +

@@ -26,7 +26,7 @@ func TestRPCAutomationBashDaemonChecks(t *testing.T) {
 	checkClient := corev1.NewCheckServiceClient(conn)
 
 	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "trig-ci", 0, nil)
-	submitDirectFile(t, ctx, clients, "/acme/payment/.gitslice/automations.yaml", `
+	submitDirectFile(t, ctx, clients, "/acme/payment/.gitslice/config.yaml", `
 version: 1
 automations:
   unit:

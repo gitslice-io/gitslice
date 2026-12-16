@@ -23,9 +23,9 @@ func TestUnifiedConfigParseAndDualReadLookup(t *testing.T) {
 		t.Fatalf("ParseConfig(absent) = (%+v, %v, %v)", f, ok, err)
 	}
 
-	// Dual-read resolver for both rules and merge_on_submit
+	// Unified-only resolver for both rules and merge_on_submit
 	files := map[string]string{
-		"/acme/.gitslice/merge.yaml":             "version: 1\nmerge_on_submit: true\nrules:\n  - paths: [\"go.sum\"]\n    merge: newest\n",
+		"/acme/.gitslice/config.yaml":            "version: 1\nmerge:\n  merge_on_submit: true\n  rules:\n    - paths: [\"go.sum\"]\n      merge: newest\n",
 		"/acme/app/.gitslice/config.yaml":        "version: 1\nmerge:\n  rules:\n    - paths: [\"go.sum\"]\n      merge: union\n",
 		"/acme/app/strict/.gitslice/config.yaml": "version: 1\nmerge:\n  merge_on_submit: false\n",
 	}
@@ -38,7 +38,7 @@ func TestUnifiedConfigParseAndDualReadLookup(t *testing.T) {
 		t.Fatalf("LookupWithResolver(unified) = (%q, %v, %v), want union", strat, ok, err)
 	}
 	if enabled, ok, err := LookupMergeOnSubmitWithResolver(context.Background(), resolver, "t1", "acme", "/acme/app/go.sum"); err != nil || !ok || !enabled {
-		t.Fatalf("LookupMergeOnSubmit(inherit legacy) = (%v, %v, %v), want (true, true, nil)", enabled, ok, err)
+		t.Fatalf("LookupMergeOnSubmit(inherit parent config.yaml) = (%v, %v, %v), want (true, true, nil)", enabled, ok, err)
 	}
 	if enabled, ok, err := LookupMergeOnSubmitWithResolver(context.Background(), resolver, "t1", "acme", "/acme/app/strict/db.go"); err != nil || !ok || enabled {
 		t.Fatalf("LookupMergeOnSubmit(unified false override) = (%v, %v, %v), want (false, true, nil)", enabled, ok, err)

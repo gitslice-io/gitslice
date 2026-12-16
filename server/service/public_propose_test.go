@@ -126,7 +126,7 @@ func TestPublicSliceProposalsAllowedWithComputeGates(t *testing.T) {
 	// Seed README.md, worker.js, and unified automations.yaml before clearing seed mirror pushes.
 	commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/README.md", "hello\n")
 	commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/worker.js", "export default { async onEvent() {} };\n")
-	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/automations.yaml", `version: 1
+	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/config.yaml", `version: 1
 automations:
   draft-hook:
     on: [changeset.created, changeset.updated, changeset.abandoned]

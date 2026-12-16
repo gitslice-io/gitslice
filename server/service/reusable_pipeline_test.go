@@ -67,7 +67,7 @@ action:
 	// apporg calls /stdorg/cf/deploy-worker@v1.0.0 with remapped secret APP_CF_TOKEN -> CLOUDFLARE_API_TOKEN.
 	appHome := &corev1.SliceRef{Account: "apporg", Slice: "home"}
 	commitSliceFile(t, bobby, h, mem, appHome, "/apporg/billing/worker.ts", "export default {}\n")
-	commitSliceFile(t, bobby, h, mem, appHome, "/apporg/billing/.gitslice/automations.yaml", `version: 1
+	commitSliceFile(t, bobby, h, mem, appHome, "/apporg/billing/.gitslice/config.yaml", `version: 1
 automations:
   deploy:
     description: Deploy billing worker
@@ -187,7 +187,7 @@ action:
     checkout: none
     run: echo build $INPUT_TARGET
 `)
-	commitSliceFile(t, alice, h, mem, home, "/pipeorg/svc/.gitslice/automations.yaml", `version: 1
+	commitSliceFile(t, alice, h, mem, home, "/pipeorg/svc/.gitslice/config.yaml", `version: 1
 automations:
   release:
     on: [manual]

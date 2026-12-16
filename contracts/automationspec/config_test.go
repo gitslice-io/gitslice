@@ -95,17 +95,26 @@ automations:
 		t.Fatalf("ParseConfig(absent) = (%+v, %v, %v)", f, ok, err)
 	}
 
-	// ResolveChangesetBash reads config.yaml + split .gitslice/automations/*.yaml and falls back to legacy automations.yaml.
+	// ResolveChangesetBash reads config.yaml + split .gitslice/automations/*.yaml and ignores legacy automations.yaml.
 	tree := fakeSplitTree{
 		files: map[string]string{
-			"/acme/.gitslice/automations.yaml": `version: 1
+			"/acme/.gitslice/config.yaml": `version: 1
 automations:
-  root-legacy:
+  root-check:
     on: [changeset.created]
     action:
       bash:
         image: alpine:3.20
         run: "echo root"
+`,
+			"/acme/.gitslice/automations.yaml": `version: 1
+automations:
+  root-legacy-ignored:
+    on: [changeset.created]
+    action:
+      bash:
+        image: alpine:3.20
+        run: "echo ignored"
 `,
 			"/acme/app/.gitslice/config.yaml": `version: 1
 checks:
@@ -134,7 +143,7 @@ run: "go vet ./..."
 	if len(matches) != 3 {
 		t.Fatalf("got %d matches, want 3: %+v", len(matches), matches)
 	}
-	wantIDs := []string{"app/app-unit", "app/extra-check", "root-legacy"}
+	wantIDs := []string{"app/app-unit", "app/extra-check", "root-check"}
 	for i, want := range wantIDs {
 		if matches[i].ID != want {
 			t.Errorf("matches[%d].ID = %q, want %q", i, matches[i].ID, want)

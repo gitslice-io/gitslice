@@ -154,42 +154,25 @@ func DiscoverConfigs(workspaceRoot string, searchRoots []string) ([]ConfigLocati
 		if relDir == "" {
 			parseDir = "/"
 		}
-		var (
-			parsed     *cachecfg.File
-			relCfgName string
-		)
-		if data, found, readErr := readCandidate(relDir, gitslicecfg.UnifiedConfigPath); readErr != nil {
+		data, found, readErr := readCandidate(relDir, gitslicecfg.UnifiedConfigPath)
+		if readErr != nil {
 			return nil, readErr
-		} else if found {
-			f, present, parseErr := cachecfg.ParseConfig(parseDir, data)
-			if parseErr != nil {
-				return nil, parseErr
-			}
-			if present {
-				parsed = f
-				relCfgName = gitslicecfg.UnifiedConfigPath
-			}
 		}
-		if parsed == nil {
-			data, found, readErr := readCandidate(relDir, cachecfg.ConfigName)
-			if readErr != nil {
-				return nil, readErr
-			}
-			if !found {
-				continue
-			}
-			f, parseErr := cachecfg.Parse(parseDir, data)
-			if parseErr != nil {
-				return nil, parseErr
-			}
-			parsed = f
-			relCfgName = cachecfg.ConfigName
+		if !found {
+			continue
+		}
+		parsed, present, parseErr := cachecfg.ParseConfig(parseDir, data)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		if !present || parsed == nil {
+			continue
 		}
 		baseDir := realRoot
 		if relDir != "" {
 			baseDir = filepath.Join(realRoot, filepath.FromSlash(relDir))
 		}
-		cfgPath := filepath.Join(baseDir, filepath.FromSlash(relCfgName))
+		cfgPath := filepath.Join(baseDir, filepath.FromSlash(gitslicecfg.UnifiedConfigPath))
 		if _, dup := seenConfigs[cfgPath]; dup {
 			continue
 		}

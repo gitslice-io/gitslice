@@ -44,7 +44,7 @@ func TestGitsliceChangesNeedAnAdminApproval(t *testing.T) {
 
 	// An owner lands one alone.
 	ref, _ = h.Repository.GetRef(alice, &corev1.GetRefRequest{})
-	own, _ := createStandaloneChangesetWithPatchset(t, alice, h, ref.CommitId, "own", "/acme/payment/.gitslice/automations.yaml", "version: 1\nautomations: {}\n")
+	own, _ := createStandaloneChangesetWithPatchset(t, alice, h, ref.CommitId, "own", "/acme/payment/.gitslice/config.yaml", "version: 1\nautomations: {}\n")
 	if _, err := h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: own.Id}); err != nil {
 		t.Fatalf("an owner submitting a .gitslice change: %v", err)
 	}
@@ -155,13 +155,13 @@ func TestFolderRequiredChecksGateSubmitAndResistSpoofing(t *testing.T) {
 	alice, bob := subjectCtx("user_alice"), subjectCtx("user_bob")
 
 	// Slice acme/payment has NO slice-level required_checks.
-	// Configure a folder-level required check in /acme/payment/.gitslice/automations.yaml.
+	// Configure a folder-level required check in /acme/payment/.gitslice/config.yaml.
 	ref, err := h.Repository.GetRef(alice, &corev1.GetRefRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfgCS, _ := createStandaloneChangesetWithPatchset(t, alice, h, ref.CommitId, "add folder required check",
-		"/acme/payment/.gitslice/automations.yaml",
+		"/acme/payment/.gitslice/config.yaml",
 		"version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    required: true\n    paths: [\"src/**\"]\n    action:\n      bash:\n        run: go test ./...\n")
 	if _, err := h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: cfgCS.Id}); err != nil {
 		t.Fatalf("land automations.yaml: %v", err)
@@ -217,7 +217,7 @@ func TestFolderRequiredChecksGateSubmitAndResistSpoofing(t *testing.T) {
 		BaseCommitId: ref.CommitId,
 		FileEdits: []*corev1.FileEdit{
 			{Op: "upsert", Path: "/acme/payment/src/pay.go", BlobId: upCode.BlobId, ContentHash: upCode.ContentHash, Mode: 0o100644},
-			{Op: "upsert", Path: "/acme/payment/.gitslice/automations.yaml", BlobId: upCfg.BlobId, ContentHash: upCfg.ContentHash, Mode: 0o100644},
+			{Op: "upsert", Path: "/acme/payment/.gitslice/config.yaml", BlobId: upCfg.BlobId, ContentHash: upCfg.ContentHash, Mode: 0o100644},
 		},
 	})
 	if err != nil {
@@ -258,7 +258,7 @@ func TestAutomationRequiredChecksGateSubmit(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgCS, _ := createStandaloneChangesetWithPatchset(t, alice, h, ref.CommitId, "add required automation check",
-		"/acme/payment/.gitslice/automations.yaml",
+		"/acme/payment/.gitslice/config.yaml",
 		"version: 1\nautomations:\n  gh-ci:\n    on: [changeset.mirrored]\n    paths: [\"src/**\"]\n    checks: [github-ci]\n    required: true\n    action:\n      worker: ci.js\n")
 	if _, err := h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: cfgCS.Id}); err != nil {
 		t.Fatalf("land automations.yaml: %v", err)

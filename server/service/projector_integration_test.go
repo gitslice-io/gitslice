@@ -108,8 +108,8 @@ paths:
   - /acme/billing
 `
 	c1 := putAndCommitProjectorFiles(t, mem, homeRef, map[string]string{
-		"/acme/.gitslice/slices/billing.yaml":      sliceYAML,
-		"/acme/billing/.gitslice/automations.yaml": automationsYAML,
+		"/acme/.gitslice/slices/billing.yaml": sliceYAML,
+		"/acme/billing/.gitslice/config.yaml": automationsYAML,
 	}, nil, "seed slice manifest and automation triggers")
 
 	// Seed a stale orphaned schedule & webhook for a deleted folder before the
@@ -199,7 +199,7 @@ paths:
 	}
 
 	// 2. Delete automations.yaml -> incremental pass clears webhook & schedule cleanly.
-	c2 := putAndCommitProjectorFiles(t, mem, homeRef, nil, []string{"/acme/billing/.gitslice/automations.yaml"}, "remove automations.yaml")
+	c2 := putAndCommitProjectorFiles(t, mem, homeRef, nil, []string{"/acme/billing/.gitslice/config.yaml"}, "remove automations.yaml")
 	stats, err = runner.RunRef(ctx, storage.DefaultTargetRef)
 	if err != nil {
 		t.Fatalf("delete RunRef: %v", err)

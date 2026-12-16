@@ -34,7 +34,7 @@ func setupAdminCheckOverrideEnv(t *testing.T) (mem *memory.Stores, h *Handlers) 
 		t.Fatal(err)
 	}
 	cfgCS, _ := createStandaloneChangesetWithPatchset(t, alice, handlers, ref.CommitId, "add required automation checks",
-		"/acme/payment/.gitslice/automations.yaml",
+		"/acme/payment/.gitslice/config.yaml",
 		`version: 1
 automations:
   gh-ci:

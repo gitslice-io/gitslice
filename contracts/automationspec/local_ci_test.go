@@ -42,12 +42,12 @@ automations:
     on: [changeset.created, changeset.updated]
     action:
       bash:
-        runs_on: ["@acme/runners"]
+        runs_on: ["prod-vm"]
         run: echo host
 `)
 	tree := mapTreeReader{
-		"/acme/svc/.gitslice/automations.yaml": yamlDoc,
-		"/acme/svc/.gitslice/Dockerfile":       []byte("FROM golang:1.24\n"),
+		"/acme/svc/.gitslice/config.yaml": yamlDoc,
+		"/acme/svc/.gitslice/Dockerfile":  []byte("FROM golang:1.24\n"),
 	}
 	matches, err := ResolveChangesetBash(context.Background(), tree, "", "acme", DefaultRef, []string{"/acme/svc/app.go"})
 	if err != nil {

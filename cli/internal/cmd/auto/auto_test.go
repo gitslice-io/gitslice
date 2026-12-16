@@ -69,7 +69,7 @@ func writeLocalAutomation(t *testing.T, script string) string {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "automations.yaml"), []byte(`version: 1
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(`version: 1
 automations:
   hook:
     on: [manual]

@@ -38,8 +38,7 @@ agent:
 	if err != nil || !ok || cfgPath != "/acme/app/.gitslice/config.yaml" || got.Guides[0] != "docs/arch.md" {
 		t.Fatalf("Nearest(unified) = (%q, %+v, %v, %v)", cfgPath, got, ok, err)
 	}
-	cfgPath2, got2, ok, err := resolver.Nearest(context.Background(), "t1", "acme", "/acme/other/main.go")
-	if err != nil || !ok || cfgPath2 != "/acme/.gitslice/agent.yaml" || got2.Guides[0] != "ROOT.md" {
-		t.Fatalf("Nearest(legacy) = (%q, %+v, %v, %v)", cfgPath2, got2, ok, err)
+	if cfgPath2, got2, ok, err := resolver.Nearest(context.Background(), "t1", "acme", "/acme/other/main.go"); err != nil || ok {
+		t.Fatalf("Nearest(legacy ignored) = (%q, %+v, %v, %v), want not found", cfgPath2, got2, ok, err)
 	}
 }
