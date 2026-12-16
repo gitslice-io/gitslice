@@ -19,6 +19,13 @@ type CacheStore struct {
 	readPool *sql.DB
 }
 
+func (s *CacheStore) readDB() *sql.DB {
+	if s.readPool != nil {
+		return s.readPool
+	}
+	return s.db
+}
+
 const cacheSnapshotSelectColumns = `
 	id, account, slice_id, slice_name, mount_name, cache_key, scope,
 	root_tree_id, total_bytes, file_count, retention_seconds, expires_at,
@@ -73,7 +80,7 @@ func (s *CacheStore) ResolveCache(ctx context.Context, in storage.ResolveCacheIn
 
 	// Pass 1: exact key match in scope priority order.
 	for _, scope := range scopes {
-		snap, err := scanCacheSnapshotRow(s.db.QueryRowContext(ctx, `
+		snap, err := scanCacheSnapshotRow(s.readDB().QueryRowContext(ctx, `
 			select `+cacheSnapshotSelectColumns+`
 			from build_cache_snapshots
 			where slice_id = $1
@@ -124,7 +131,7 @@ func (s *CacheStore) ResolveCache(ctx context.Context, in storage.ResolveCacheIn
 			limit 1
 		`, cacheSnapshotSelectColumns, scopePlaceholders, nowArgIdx)
 
-		snap, err := scanCacheSnapshotRow(s.db.QueryRowContext(ctx, query, args...))
+		snap, err := scanCacheSnapshotRow(s.readDB().QueryRowContext(ctx, query, args...))
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -272,7 +279,7 @@ func (s *CacheStore) GetCacheSnapshot(ctx context.Context, sliceID, snapshotID s
 	if sliceID == "" || snapshotID == "" {
 		return nil, fmt.Errorf("%w: slice_id and snapshot_id are required", ErrInvalid)
 	}
-	snap, err := scanCacheSnapshotRow(s.db.QueryRowContext(ctx, `
+	snap, err := scanCacheSnapshotRow(s.readDB().QueryRowContext(ctx, `
 		select `+cacheSnapshotSelectColumns+`
 		from build_cache_snapshots
 		where slice_id = $1 and id = $2
@@ -310,7 +317,7 @@ func (s *CacheStore) ListCacheSnapshots(ctx context.Context, filter storage.List
 	}
 	args = append(args, limit)
 
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		select `+cacheSnapshotSelectColumns+`
 		from build_cache_snapshots
 		where `+strings.Join(whereParts, " and ")+`
@@ -354,7 +361,7 @@ func (s *CacheStore) DeleteCacheSnapshot(ctx context.Context, sliceID, snapshotI
 
 func (s *CacheStore) ListLiveCacheRootTrees(ctx context.Context, now time.Time) ([]string, error) {
 	t := effectiveSQLCacheNow(now)
-	return querySlice(ctx, s.db, scanString, `
+	return querySlice(ctx, s.readDB(), scanString, `
 		select distinct root_tree_id
 		from build_cache_snapshots
 		where expires_at > $1

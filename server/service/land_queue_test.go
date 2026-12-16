@@ -16,6 +16,7 @@ import (
 	"gitslice.io/gitslice/server/internal/activity"
 	"gitslice.io/gitslice/server/internal/runnerhub"
 	"gitslice.io/gitslice/server/storage"
+	"gitslice.io/gitslice/server/storage/memory"
 )
 
 func TestLandQueueSpeculativeBatchHappyPath(t *testing.T) {
@@ -1210,4 +1211,336 @@ func TestRunnerIdleHeartbeatDefersSQLWhenGateAsleep(t *testing.T) {
 	if !nextAwake.IsZero() || spyAgents.calls.Load() <= beforeWake {
 		t.Fatalf("heartbeat after gate wake did not write SQL: next=%v before=%d after=%d", nextAwake, beforeWake, spyAgents.calls.Load())
 	}
+}
+
+func TestLandQueueDurableCrashRecovery(t *testing.T) {
+	ctx := context.Background()
+	store := memory.NewLandQueueStore()
+	coord := memory.New().Coordinator
+
+	inValidating := make(chan struct{})
+	var validateOnce sync.Once
+	blockingValidator := BatchValidatorFunc(func(vctx context.Context, _ LandQueueKey, _ []LandEntry) (BatchValidationResult, error) {
+		validateOnce.Do(func() { close(inValidating) })
+		<-vctx.Done()
+		return BatchValidationResult{}, vctx.Err()
+	})
+	var landedOnQ1 atomic.Int32
+	q1Lander := BatchLanderFunc(func(_ context.Context, _ LandQueueKey, entry LandEntry) (string, error) {
+		landedOnQ1.Add(1)
+		return "q1-" + entry.ChangesetID, nil
+	})
+
+	// 1. Enqueue two entries on Q1; wait until Q1 is mid-validating cs-1.
+	q1 := NewLandQueue(blockingValidator, q1Lander, LandQueueConfig{
+		MaxBatchSize: 1,
+		BatchWindow:  -1,
+		Store:        store,
+		Coordinator:  coord,
+		NodeID:       "replica-crashed",
+	})
+	e1, err := q1.Enqueue(ctx, LandRequest{
+		Account:                   "acme",
+		Slice:                     "payment",
+		ChangesetID:               "cs-crash-1",
+		ExpectedCurrentPatchsetID: "ps-1",
+		EditedPaths:               []string{"/acme/payment/a.go"},
+		SubmittedBy:               "user_alice",
+	})
+	if err != nil {
+		t.Fatalf("Enqueue(cs-crash-1): %v", err)
+	}
+	<-inValidating
+
+	e2, err := q1.Enqueue(ctx, LandRequest{
+		Account:                   "acme",
+		Slice:                     "payment",
+		ChangesetID:               "cs-crash-2",
+		ExpectedCurrentPatchsetID: "ps-2",
+		EditedPaths:               []string{"/acme/payment/b.go"},
+		SubmittedBy:               "user_bob",
+	})
+	if err != nil {
+		t.Fatalf("Enqueue(cs-crash-2): %v", err)
+	}
+
+	// Verify Store persisted cs-crash-1 as validating and cs-crash-2 as queued.
+	persisted1, err := store.GetLandQueueEntry(ctx, e1.ID)
+	if err != nil || persisted1.State != storage.LandQueueStateValidating {
+		t.Fatalf("store.Get(e1) = %+v, err=%v (want validating)", persisted1, err)
+	}
+	persisted2, err := store.GetLandQueueEntry(ctx, e2.ID)
+	if err != nil || persisted2.State != storage.LandQueueStateQueued {
+		t.Fatalf("store.Get(e2) = %+v, err=%v (want queued)", persisted2, err)
+	}
+
+	// 2. Simulate crash/deploy shutdown of Q1 mid-validating.
+	if err := q1.Close(ctx); err != nil {
+		t.Fatalf("q1.Close: %v", err)
+	}
+	if landedOnQ1.Load() != 0 {
+		t.Fatalf("expected 0 landings on crashed Q1, got %d", landedOnQ1.Load())
+	}
+
+	// Store MUST still have both entries active (not canceled by shutdown!).
+	activeAfterCrash, err := store.ListActiveLandQueueEntries(ctx)
+	if err != nil || len(activeAfterCrash) != 2 {
+		t.Fatalf("ListActiveLandQueueEntries after crash = %+v, err=%v (want 2)", activeAfterCrash, err)
+	}
+
+	// 3. Start a brand-new LandQueue instance Q2 with the same Store & Coordinator,
+	//    call Recover, and verify both entries reset/requeue and land cleanly.
+	var (
+		mu             sync.Mutex
+		landedSubjects = map[string]string{}
+	)
+	q2Lander := BatchLanderFunc(func(lctx context.Context, _ LandQueueKey, entry LandEntry) (string, error) {
+		subj, _ := authctx.SubjectID(lctx)
+		mu.Lock()
+		landedSubjects[entry.ChangesetID] = subj
+		mu.Unlock()
+		return "commit-" + entry.ChangesetID, nil
+	})
+	q2 := NewLandQueue(nil, q2Lander, LandQueueConfig{
+		MaxBatchSize: 4,
+		BatchWindow:  10 * time.Millisecond,
+		Store:        store,
+		Coordinator:  coord,
+		NodeID:       "replica-recovered",
+	})
+	defer q2.Close(context.Background())
+
+	recovered, err := q2.Recover(ctx)
+	if err != nil {
+		t.Fatalf("q2.Recover: %v", err)
+	}
+	if recovered != 2 {
+		t.Fatalf("q2.Recover = %d, want 2", recovered)
+	}
+
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	st1, err := q2.Wait(wctx, "cs-crash-1")
+	if err != nil || st1.State != LandStateLanded || st1.CommitID != "commit-cs-crash-1" {
+		t.Fatalf("Wait(cs-crash-1) = %+v, err=%v", st1, err)
+	}
+	st2, err := q2.Wait(wctx, "cs-crash-2")
+	if err != nil || st2.State != LandStateLanded || st2.CommitID != "commit-cs-crash-2" {
+		t.Fatalf("Wait(cs-crash-2) = %+v, err=%v", st2, err)
+	}
+
+	// Verify submitter identity was restored from persisted SubmittedBy!
+	mu.Lock()
+	if landedSubjects["cs-crash-1"] != "user_alice" || landedSubjects["cs-crash-2"] != "user_bob" {
+		t.Fatalf("recovered lander subjects = %v, want alice/bob", landedSubjects)
+	}
+	mu.Unlock()
+
+	// Verify Store and cluster-wide Get/Status/List reflect landed terminal state.
+	for _, want := range []LandEntry{st1, st2} {
+		gotStore, err := store.GetLandQueueEntry(ctx, want.ID)
+		if err != nil || gotStore.State != storage.LandQueueStateLanded || gotStore.CommitID != want.CommitID || gotStore.FinishedAt == nil {
+			t.Fatalf("store.Get(%s) = %+v, err=%v", want.ID, gotStore, err)
+		}
+		gotByID, err := q2.Get(want.ID)
+		if err != nil || gotByID.State != LandStateLanded {
+			t.Fatalf("q2.Get(%s) = %+v, err=%v", want.ID, gotByID, err)
+		}
+	}
+	remainingActive, err := store.ListActiveLandQueueEntries(ctx)
+	if err != nil || len(remainingActive) != 0 {
+		t.Fatalf("expected 0 active entries after recovery landed, got %+v (err=%v)", remainingActive, err)
+	}
+}
+
+func TestLandQueueMultiReplicaLeaseExclusionAndClusterReads(t *testing.T) {
+	ctx := context.Background()
+	store := memory.NewLandQueueStore()
+	coord := memory.New().Coordinator
+	laneKey := LandQueueKey{Account: "acme", Slice: "shared", TargetRef: storage.DefaultTargetRef}
+
+	var (
+		inFlight     atomic.Int32
+		maxInFlight  atomic.Int32
+		landCountsMu sync.Mutex
+		landCounts   = map[string]int{}
+		validateHold = make(chan struct{})
+		firstEntered = make(chan struct{})
+		firstOnce    sync.Once
+	)
+	recordConcurrency := func() func() {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		return func() { inFlight.Add(-1) }
+	}
+
+	validator := BatchValidatorFunc(func(_ context.Context, _ LandQueueKey, _ []LandEntry) (BatchValidationResult, error) {
+		done := recordConcurrency()
+		defer done()
+		firstOnce.Do(func() { close(firstEntered) })
+		<-validateHold
+		time.Sleep(15 * time.Millisecond)
+		return BatchValidationResult{Passed: true}, nil
+	})
+	lander := BatchLanderFunc(func(_ context.Context, _ LandQueueKey, entry LandEntry) (string, error) {
+		done := recordConcurrency()
+		defer done()
+		landCountsMu.Lock()
+		landCounts[entry.ChangesetID]++
+		landCountsMu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+		return "c-" + entry.ChangesetID, nil
+	})
+
+	replicaA := NewLandQueue(validator, lander, LandQueueConfig{
+		MaxBatchSize:      1,
+		BatchWindow:       -1,
+		Store:             store,
+		Coordinator:       coord,
+		NodeID:            "replica-a",
+		LeaseTTL:          30 * time.Second,
+		LeaseRetryBackoff: 15 * time.Millisecond,
+	})
+	defer replicaA.Close(context.Background())
+
+	replicaB := NewLandQueue(validator, lander, LandQueueConfig{
+		MaxBatchSize:      1,
+		BatchWindow:       -1,
+		Store:             store,
+		Coordinator:       coord,
+		NodeID:            "replica-b",
+		LeaseTTL:          30 * time.Second,
+		LeaseRetryBackoff: 15 * time.Millisecond,
+	})
+	defer replicaB.Close(context.Background())
+
+	// Enqueue cs-a on replicaA (acquires lane lease and blocks inside validator).
+	entryA, err := replicaA.Enqueue(ctx, LandRequest{
+		Account:     laneKey.Account,
+		Slice:       laneKey.Slice,
+		ChangesetID: "cs-a",
+		EditedPaths: []string{"/acme/shared/a.go"},
+		SubmittedBy: "user_alice",
+	})
+	if err != nil {
+		t.Fatalf("replicaA.Enqueue(cs-a): %v", err)
+	}
+	<-firstEntered
+
+	// Enqueue cs-b on replicaB on the SAME lane while replicaA holds the lease.
+	entryB, err := replicaB.Enqueue(ctx, LandRequest{
+		Account:     laneKey.Account,
+		Slice:       laneKey.Slice,
+		ChangesetID: "cs-b",
+		EditedPaths: []string{"/acme/shared/b.go"},
+		SubmittedBy: "user_bob",
+	})
+	if err != nil {
+		t.Fatalf("replicaB.Enqueue(cs-b): %v", err)
+	}
+
+	// Periodic Recover on replicaB while replicaA holds the lane lease MUST NOT
+	// clobber cs-a's validating state or double-process it.
+	if _, err := replicaB.Recover(ctx); err != nil {
+		t.Fatalf("replicaB.Recover while replicaA active: %v", err)
+	}
+
+	// Give replicaB time to attempt lease acquisition and back off.
+	time.Sleep(50 * time.Millisecond)
+	if peak := maxInFlight.Load(); peak != 1 {
+		t.Fatalf("concurrent active workers on same lane = %d, want 1 (lease exclusion violated)", peak)
+	}
+
+	// Cluster-wide reads from replicaB MUST see replicaA's cs-a entry!
+	stAFromB, err := replicaB.Status("cs-a")
+	if err != nil || stAFromB.ID != entryA.ID || stAFromB.State != LandStateValidating {
+		t.Fatalf("replicaB.Status(cs-a) = %+v, err=%v (want validating)", stAFromB, err)
+	}
+	getAFromB, err := replicaB.Get(entryA.ID)
+	if err != nil || getAFromB.ChangesetID != "cs-a" {
+		t.Fatalf("replicaB.Get(entryA) = %+v, err=%v", getAFromB, err)
+	}
+	listFromB := replicaB.List(laneKey, false)
+	if len(listFromB) != 2 {
+		t.Fatalf("replicaB.List(active) len = %d, want 2 (entries=%+v)", len(listFromB), listFromB)
+	}
+
+	// Release validator; both replicas finish sequentially without ever overlapping.
+	close(validateHold)
+
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	finA, err := replicaB.Wait(wctx, "cs-a")
+	if err != nil || finA.State != LandStateLanded {
+		t.Fatalf("replicaB.Wait(cs-a) = %+v, err=%v", finA, err)
+	}
+	finB, err := replicaA.Wait(wctx, "cs-b")
+	if err != nil || finB.State != LandStateLanded || finB.ID != entryB.ID {
+		t.Fatalf("replicaA.Wait(cs-b) = %+v, err=%v", finB, err)
+	}
+
+	if peak := maxInFlight.Load(); peak != 1 {
+		t.Fatalf("max concurrent workers on same lane = %d, want 1", peak)
+	}
+	landCountsMu.Lock()
+	if landCounts["cs-a"] != 1 || landCounts["cs-b"] != 1 {
+		t.Fatalf("unexpected land counts = %v, want exactly 1 each", landCounts)
+	}
+	landCountsMu.Unlock()
+
+	// Verify cross-replica Cancel stops a queued entry before it lands.
+	cancelBlock := make(chan struct{})
+	enteredCancel := make(chan struct{})
+	qBlock := NewLandQueue(BatchValidatorFunc(func(vctx context.Context, _ LandQueueKey, _ []LandEntry) (BatchValidationResult, error) {
+		close(enteredCancel)
+		select {
+		case <-cancelBlock:
+			return BatchValidationResult{Passed: true}, nil
+		case <-vctx.Done():
+			return BatchValidationResult{}, vctx.Err()
+		}
+	}), lander, LandQueueConfig{
+		MaxBatchSize: 1,
+		BatchWindow:  -1,
+		Store:        store,
+		Coordinator:  coord,
+		NodeID:       "replica-cancel-a",
+	})
+	defer qBlock.Close(context.Background())
+
+	qCancelPeer := NewLandQueue(nil, lander, LandQueueConfig{
+		Store:       store,
+		Coordinator: coord,
+		NodeID:      "replica-cancel-b",
+	})
+	defer qCancelPeer.Close(context.Background())
+
+	if _, err := qBlock.Enqueue(ctx, LandRequest{
+		Account:     "acme",
+		Slice:       "cancel-lane",
+		ChangesetID: "cs-xrep-cancel",
+		EditedPaths: []string{"/acme/cancel-lane/a.go"},
+	}); err != nil {
+		t.Fatalf("Enqueue(cs-xrep-cancel): %v", err)
+	}
+	<-enteredCancel
+	canceledEntry, err := qCancelPeer.Cancel("cs-xrep-cancel")
+	if err != nil || canceledEntry.State != LandStateCanceled {
+		t.Fatalf("peer Cancel = %+v, err=%v (want canceled)", canceledEntry, err)
+	}
+	close(cancelBlock)
+	stCanceled, err := qBlock.Wait(wctx, "cs-xrep-cancel")
+	if err != nil || stCanceled.State != LandStateCanceled {
+		t.Fatalf("Wait after peer Cancel = %+v, err=%v (want canceled)", stCanceled, err)
+	}
+	landCountsMu.Lock()
+	if landCounts["cs-xrep-cancel"] != 0 {
+		t.Fatalf("cross-replica canceled entry must never land, got count=%d", landCounts["cs-xrep-cancel"])
+	}
+	landCountsMu.Unlock()
 }

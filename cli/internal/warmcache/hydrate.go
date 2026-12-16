@@ -3,6 +3,7 @@ package warmcache
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -18,6 +19,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/cachecfg"
+	"gitslice.io/gitslice/contracts/edgeclient"
 	"gitslice.io/gitslice/contracts/grpccomp"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -34,12 +36,13 @@ const (
 	hydrateBatchMaxBytes        = 4 << 20
 )
 
-// Clients bundles the RPC clients and local shared object cache used to
-// hydrate and upload warm build-cache snapshots.
+// Clients bundles the RPC clients, optional edge HTTP read client, and local
+// shared object cache used to hydrate and upload warm build-cache snapshots.
 type Clients struct {
 	Cache       corev1.CacheServiceClient
 	Blob        corev1.BlobServiceClient
 	ObjectCache *clientcache.ObjectCache
+	Edge        *edgeclient.Client
 }
 
 // MountOptions customizes warm build-cache hydration.
@@ -140,7 +143,28 @@ func HydrateMount(
 	res.SnapshotID = snap.GetId()
 	res.RootTreeID = snap.GetRootTreeId()
 
-	manifestBytes, _, err := fetchVerifiedBlobBytes(ctx, clients.Blob, clients.ObjectCache, sliceRef, snap.GetRootTreeId(), cachecfg.MaxSnapshotManifestBytes)
+	var edgeDisabled atomic.Bool
+	edgeAvailable := func() bool {
+		return clients.Edge != nil && !edgeDisabled.Load()
+	}
+	noteEdgeError := func(err error) {
+		if transfer.ShouldDisableEdge(err) {
+			edgeDisabled.Store(true)
+			transfer.MarkEdgeUnavailable(clients.Edge)
+		}
+	}
+
+	manifestBytes, _, err := fetchVerifiedBlobBytesWithEdge(
+		ctx,
+		clients.Edge,
+		edgeAvailable,
+		noteEdgeError,
+		clients.Blob,
+		clients.ObjectCache,
+		sliceRef,
+		snap.GetRootTreeId(),
+		cachecfg.MaxSnapshotManifestBytes,
+	)
 	if err != nil {
 		return res, fmt.Errorf("fetch cache manifest %s: %w", snap.GetRootTreeId(), err)
 	}
@@ -278,9 +302,14 @@ func HydrateMount(
 			return nil
 		}
 
+		type fallbackItem struct {
+			hash      string
+			size      int64
+			triedEdge bool
+		}
 		var readBlobsUnsupported atomic.Bool
 		var fallbackMu sync.Mutex
-		var fallbackHashes []string
+		var fallbackItems []fallbackItem
 
 		if len(batches) > 0 {
 			batchGroup, batchCtx := errgroup.WithContext(ctx)
@@ -288,17 +317,56 @@ func HydrateMount(
 			for _, batch := range batches {
 				batch := batch
 				batchGroup.Go(func() error {
-					if readBlobsUnsupported.Load() {
-						fallbackMu.Lock()
-						for _, item := range batch {
-							fallbackHashes = append(fallbackHashes, item.hash)
-						}
-						fallbackMu.Unlock()
-						return nil
-					}
 					hashes := make([]string, len(batch))
 					for i, item := range batch {
 						hashes[i] = item.hash
+					}
+
+					triedEdge := false
+					if edgeAvailable() {
+						edgeHashes := make([]string, 0, len(hashes))
+						nonEdge := make([]string, 0)
+						for _, h := range hashes {
+							if transfer.IsValidEdgeObjectID(h) {
+								edgeHashes = append(edgeHashes, h)
+							} else {
+								nonEdge = append(nonEdge, h)
+							}
+						}
+						if len(edgeHashes) > 0 {
+							triedEdge = true
+							found, _, edgeErr := clients.Edge.GetBlobsBatch(batchCtx, edgeHashes)
+							if edgeErr != nil {
+								if errors.Is(edgeErr, context.Canceled) {
+									return edgeErr
+								}
+								noteEdgeError(edgeErr)
+							} else {
+								remaining := nonEdge
+								for _, h := range edgeHashes {
+									if data, ok := found[h]; ok {
+										if err := storeDownloadedBytes(h, data); err != nil {
+											return err
+										}
+									} else {
+										remaining = append(remaining, h)
+									}
+								}
+								hashes = remaining
+								if len(hashes) == 0 {
+									return nil
+								}
+							}
+						}
+					}
+
+					if readBlobsUnsupported.Load() {
+						fallbackMu.Lock()
+						for _, h := range hashes {
+							fallbackItems = append(fallbackItems, fallbackItem{hash: h, triedEdge: triedEdge})
+						}
+						fallbackMu.Unlock()
+						return nil
 					}
 					var resp *corev1.ReadBlobsResponse
 					err := retryTransient(batchCtx, defaultRPCMaxAttempts, func() error {
@@ -315,8 +383,8 @@ func HydrateMount(
 								readBlobsUnsupported.Store(true)
 							}
 							fallbackMu.Lock()
-							for _, item := range batch {
-								fallbackHashes = append(fallbackHashes, item.hash)
+							for _, h := range hashes {
+								fallbackItems = append(fallbackItems, fallbackItem{hash: h, triedEdge: triedEdge})
 							}
 							fallbackMu.Unlock()
 							return nil
@@ -344,17 +412,31 @@ func HydrateMount(
 		}
 
 		for _, item := range streamOnly {
-			fallbackHashes = append(fallbackHashes, item.hash)
+			fallbackItems = append(fallbackItems, fallbackItem{
+				hash:      item.hash,
+				size:      item.size,
+				triedEdge: false,
+			})
 		}
 
-		if len(fallbackHashes) > 0 {
+		if len(fallbackItems) > 0 {
 			streamWorkers := max(workers, defaultStreamFallbackWorker)
 			streamGroup, streamCtx := errgroup.WithContext(ctx)
 			streamGroup.SetLimit(streamWorkers)
-			for _, h := range fallbackHashes {
-				h := h
+			for _, item := range fallbackItems {
+				item := item
 				streamGroup.Go(func() error {
-					return fetchSingleStream(streamCtx, h)
+					if !item.triedEdge && edgeAvailable() && transfer.IsValidEdgeObjectID(item.hash) && item.size <= transfer.MaxEdgeBlobBytes {
+						data, edgeErr := clients.Edge.GetBlob(streamCtx, item.hash)
+						if edgeErr == nil {
+							return storeDownloadedBytes(item.hash, data)
+						}
+						if errors.Is(edgeErr, context.Canceled) {
+							return edgeErr
+						}
+						noteEdgeError(edgeErr)
+					}
+					return fetchSingleStream(streamCtx, item.hash)
 				})
 			}
 			if err := streamGroup.Wait(); err != nil {
@@ -642,6 +724,50 @@ func hasCachedBlobWithSize(cache *clientcache.ObjectCache, contentHash string, e
 		return false
 	}
 	return true
+}
+
+func fetchVerifiedBlobBytesWithEdge(
+	ctx context.Context,
+	edge *edgeclient.Client,
+	edgeAvailable func() bool,
+	noteEdgeError func(error),
+	blobClient corev1.BlobServiceClient,
+	cache *clientcache.ObjectCache,
+	sliceRef *corev1.SliceRef,
+	contentHash string,
+	maxBytes int64,
+) ([]byte, bool, error) {
+	if cache != nil && cache.Exists(contentHash) {
+		data, err := cache.Read(contentHash)
+		if err == nil && objectid.RawContentHash(data) == contentHash {
+			if maxBytes > 0 && int64(len(data)) > maxBytes {
+				return nil, true, fmt.Errorf("blob %s exceeds limit of %d bytes", contentHash, maxBytes)
+			}
+			return data, true, nil
+		}
+	}
+	if edge != nil && (edgeAvailable == nil || edgeAvailable()) && transfer.IsValidEdgeObjectID(contentHash) {
+		data, err := edge.GetBlob(ctx, contentHash)
+		if err == nil {
+			if maxBytes > 0 && int64(len(data)) > maxBytes {
+				return nil, false, fmt.Errorf("blob %s exceeds limit of %d bytes", contentHash, maxBytes)
+			}
+			if got := objectid.RawContentHash(data); got != contentHash {
+				return nil, false, fmt.Errorf("blob integrity mismatch: expected %s, got %s", contentHash, got)
+			}
+			if cache != nil {
+				_, _ = cache.PutBytes(data)
+			}
+			return data, false, nil
+		}
+		if errors.Is(err, context.Canceled) {
+			return nil, false, err
+		}
+		if noteEdgeError != nil {
+			noteEdgeError(err)
+		}
+	}
+	return fetchVerifiedBlobBytes(ctx, blobClient, cache, sliceRef, contentHash, maxBytes)
 }
 
 func fetchVerifiedBlobBytes(ctx context.Context, blobClient corev1.BlobServiceClient, cache *clientcache.ObjectCache, sliceRef *corev1.SliceRef, contentHash string, maxBytes int64) ([]byte, bool, error) {

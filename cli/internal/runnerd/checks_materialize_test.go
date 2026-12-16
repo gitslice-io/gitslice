@@ -1,16 +1,23 @@
 package runnerd
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"gitslice.io/gitslice/cli/internal/checkexec"
+	"gitslice.io/gitslice/cli/internal/transfer"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
@@ -591,4 +598,277 @@ func TestDaemonMaterializeCheckTreeCoalescesConcurrentSiblings(t *testing.T) {
 	if gotCheckouts != 1 || gotReadFiles != 1 {
 		t.Fatalf("coalesced fetches = (checkout=%d, readFiles=%d), want (1, 1)", gotCheckouts, gotReadFiles)
 	}
+}
+
+type mockRunnerEdgeServer struct {
+	edgeSrv      *httptest.Server
+	r2Srv        *httptest.Server
+	blobs        map[string][]byte
+	redirectIDs  map[string]bool
+	mintStatus   int
+	mintCalls    atomic.Int32
+	batchCalls   atomic.Int32
+	blobGetCalls atomic.Int32
+	r2Calls      atomic.Int32
+	r2SawAuth    atomic.Bool
+}
+
+func newMockRunnerEdgeServer(t *testing.T, blobs map[string][]byte) *mockRunnerEdgeServer {
+	t.Helper()
+	m := &mockRunnerEdgeServer{
+		blobs:       blobs,
+		redirectIDs: map[string]bool{},
+		mintStatus:  http.StatusOK,
+	}
+	m.r2Srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.r2Calls.Add(1)
+		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Gitslice-Edge-Token") != "" {
+			m.r2SawAuth.Store(true)
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/presigned/")
+		data, ok := m.blobs[id]
+		if !ok {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	t.Cleanup(m.r2Srv.Close)
+
+	m.edgeSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1/objects/token":
+			m.mintCalls.Add(1)
+			if m.mintStatus != http.StatusOK {
+				http.Error(w, `{"error":"edge unavailable"}`, m.mintStatus)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":       "gse1.runner.tok",
+				"expires_at":  time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339),
+				"ttl_seconds": 600,
+			})
+		case r.URL.Path == "/v1/objects/blobs:batch":
+			m.batchCalls.Add(1)
+			var req struct {
+				IDs []string `json:"ids"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			buf := make([]byte, 0, 128)
+			buf = append(buf, "GSB1"...)
+			buf = binary.BigEndian.AppendUint32(buf, uint32(len(req.IDs)))
+			for _, id := range req.IDs {
+				buf = binary.BigEndian.AppendUint16(buf, uint16(len(id)))
+				buf = append(buf, id...)
+				if data, ok := m.blobs[id]; ok {
+					buf = append(buf, 0)
+					buf = binary.BigEndian.AppendUint32(buf, uint32(len(data)))
+					buf = append(buf, data...)
+				} else {
+					buf = append(buf, 1)
+					buf = binary.BigEndian.AppendUint32(buf, 0)
+				}
+			}
+			w.Header().Set("Content-Type", "application/vnd.gitslice.batch.v1")
+			_, _ = w.Write(buf)
+		case strings.HasPrefix(r.URL.Path, "/v1/objects/blobs/"):
+			m.blobGetCalls.Add(1)
+			id := strings.TrimPrefix(r.URL.Path, "/v1/objects/blobs/")
+			if m.redirectIDs[id] && r.URL.Query().Get("redirect") == "1" {
+				http.Redirect(w, r, m.r2Srv.URL+"/presigned/"+id, http.StatusTemporaryRedirect)
+				return
+			}
+			data, ok := m.blobs[id]
+			if !ok {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write(data)
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(m.edgeSrv.Close)
+	return m
+}
+
+func TestStreamTree_EdgeHappyPathAnd307Redirect(t *testing.T) {
+	t.Setenv("GS_DISABLE_EDGE_READ", "")
+	small := []byte("small check source\n")
+	large := bytes.Repeat([]byte("R"), int(transfer.StreamThresholdBytes)+4096)
+	smallHash := objectid.RawContentHash(small)
+	largeHash := objectid.RawContentHash(large)
+
+	mkFile := func(p string, data []byte) *corev1.TreeEntry {
+		e := checkFileEntry(p, 0o100644)
+		e.ContentHash = objectid.RawContentHash(data)
+		e.Size = int64(len(data))
+		return e
+	}
+	inner := &batchStreamingCheckRepo{
+		fakeCheckRepo: newFakeCheckRepo(nil, nil),
+		entries: []*corev1.TreeEntry{
+			mkFile("/acme/small.go", small),
+			mkFile("/acme/large.bin", large),
+		},
+		contents: map[string][]byte{
+			"/acme/small.go":  small,
+			"/acme/large.bin": large,
+		},
+	}
+
+	mock := newMockRunnerEdgeServer(t, map[string][]byte{
+		smallHash: small,
+		largeHash: large,
+	})
+	mock.redirectIDs[largeHash] = true
+
+	edgeClient, err := transfer.NewEdgeClient(transfer.EdgeConfig{
+		EdgeURL:  mock.edgeSrv.URL,
+		Token:    "runner-tok",
+		SliceRef: &corev1.SliceRef{Account: "acme", Slice: "app"},
+	})
+	if err != nil || edgeClient == nil {
+		t.Fatalf("NewEdgeClient: (%v, %v)", edgeClient, err)
+	}
+
+	d := newTestCheckDaemon(t)
+	dest := t.TempDir()
+	repo := CheckTreeRepoClient{Account: "acme", Inner: WrapCheckRepoWithEdge(inner, edgeClient)}
+	if err := d.materializeCheckTree(context.Background(), repo, "tree-edge-1", []string{"/"}, dest); err != nil {
+		t.Fatalf("materializeCheckTree via edge: %v", err)
+	}
+
+	if inner.readFilesCalls != 0 || inner.readCallCount() != 0 {
+		t.Fatalf("expected 0 gRPC ReadFiles/ReadFile calls, got readFiles=%d read=%d", inner.readFilesCalls, inner.readCallCount())
+	}
+	if mock.batchCalls.Load() != 1 || mock.blobGetCalls.Load() != 1 || mock.r2Calls.Load() != 1 {
+		t.Fatalf("edge calls = (batch=%d, get=%d, r2=%d), want (1, 1, 1)", mock.batchCalls.Load(), mock.blobGetCalls.Load(), mock.r2Calls.Load())
+	}
+	if mock.r2SawAuth.Load() {
+		t.Fatal("Authorization header leaked across 307 redirect")
+	}
+	assertFileContent(t, filepath.Join(dest, "small.go"), string(small))
+	gotLarge, err := os.ReadFile(filepath.Join(dest, "large.bin"))
+	if err != nil || !bytes.Equal(gotLarge, large) {
+		t.Fatalf("large.bin mismatch: err=%v len=%d", err, len(gotLarge))
+	}
+}
+
+func TestStreamTree_EdgePartialHitAndCircuitBreakerFallback(t *testing.T) {
+	t.Setenv("GS_DISABLE_EDGE_READ", "")
+
+	t.Run("partial hit falls back to gRPC ReadFiles", func(t *testing.T) {
+		hitData := []byte("hit on edge\n")
+		missData := []byte("miss on edge -> grpc\n")
+		hitHash := objectid.RawContentHash(hitData)
+		missHash := objectid.RawContentHash(missData)
+
+		mkFile := func(p string, data []byte) *corev1.TreeEntry {
+			e := checkFileEntry(p, 0o100644)
+			e.ContentHash = objectid.RawContentHash(data)
+			e.Size = int64(len(data))
+			return e
+		}
+		inner := &batchStreamingCheckRepo{
+			fakeCheckRepo: newFakeCheckRepo(nil, nil),
+			entries: []*corev1.TreeEntry{
+				mkFile("/acme/hit.txt", hitData),
+				mkFile("/acme/miss.txt", missData),
+			},
+			contents: map[string][]byte{
+				"/acme/hit.txt":  hitData,
+				"/acme/miss.txt": missData,
+			},
+		}
+		mock := newMockRunnerEdgeServer(t, map[string][]byte{
+			hitHash: hitData,
+		})
+		edgeClient, err := transfer.NewEdgeClient(transfer.EdgeConfig{
+			EdgeURL:  mock.edgeSrv.URL,
+			Token:    "runner-tok",
+			SliceRef: &corev1.SliceRef{Account: "acme", Slice: "app"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		d := newTestCheckDaemon(t)
+		dest := t.TempDir()
+		repo := CheckTreeRepoClient{Account: "acme", Inner: WrapCheckRepoWithEdge(inner, edgeClient)}
+		if err := d.materializeCheckTree(context.Background(), repo, "tree-partial-1", []string{"/"}, dest); err != nil {
+			t.Fatalf("materializeCheckTree partial fallback: %v", err)
+		}
+		if inner.readFilesCalls != 1 || len(inner.readFilesPaths[0]) != 1 || inner.readFilesPaths[0][0] != "/acme/miss.txt" {
+			t.Fatalf("expected ReadFiles only for /acme/miss.txt, got calls=%d paths=%v", inner.readFilesCalls, inner.readFilesPaths)
+		}
+		assertFileContent(t, filepath.Join(dest, "hit.txt"), string(hitData))
+		assertFileContent(t, filepath.Join(dest, "miss.txt"), string(missData))
+		_ = missHash
+	})
+
+	t.Run("404 and 503 trip circuit breaker", func(t *testing.T) {
+		for _, statusCode := range []int{http.StatusNotFound, http.StatusServiceUnavailable} {
+			d1 := []byte("tree one payload\n")
+			d2 := []byte("tree two payload\n")
+			mkFile := func(p string, data []byte) *corev1.TreeEntry {
+				e := checkFileEntry(p, 0o100644)
+				e.ContentHash = objectid.RawContentHash(data)
+				e.Size = int64(len(data))
+				return e
+			}
+			inner := &batchStreamingCheckRepo{
+				fakeCheckRepo: newFakeCheckRepo(nil, nil),
+				entries:       []*corev1.TreeEntry{mkFile("/acme/one.txt", d1)},
+				contents: map[string][]byte{
+					"/acme/one.txt": d1,
+					"/acme/two.txt": d2,
+				},
+			}
+			mock := newMockRunnerEdgeServer(t, nil)
+			mock.mintStatus = statusCode
+			edgeClient, err := transfer.NewEdgeClient(transfer.EdgeConfig{
+				EdgeURL:  mock.edgeSrv.URL,
+				Token:    "runner-tok",
+				SliceRef: &corev1.SliceRef{Account: "acme", Slice: "app"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			d := newTestCheckDaemon(t)
+			repo := CheckTreeRepoClient{Account: "acme", Inner: WrapCheckRepoWithEdge(inner, edgeClient)}
+
+			dest1 := t.TempDir()
+			if err := d.materializeCheckTree(context.Background(), repo, "tree-cb-1", []string{"/"}, dest1); err != nil {
+				t.Fatalf("first materializeCheckTree (status %d): %v", statusCode, err)
+			}
+			assertFileContent(t, filepath.Join(dest1, "one.txt"), string(d1))
+			if mock.mintCalls.Load() != 1 {
+				t.Fatalf("status %d: mintCalls after first run = %d, want 1", statusCode, mock.mintCalls.Load())
+			}
+
+			// Second tree on the same wrapped repo must skip edge due to circuit breaker.
+			inner.entries = []*corev1.TreeEntry{mkFile("/acme/two.txt", d2)}
+			dest2 := t.TempDir()
+			if err := d.materializeCheckTree(context.Background(), repo, "tree-cb-2", []string{"/"}, dest2); err != nil {
+				t.Fatalf("second materializeCheckTree (status %d): %v", statusCode, err)
+			}
+			assertFileContent(t, filepath.Join(dest2, "two.txt"), string(d2))
+			if mock.mintCalls.Load() != 1 {
+				t.Fatalf("status %d: circuit breaker failed, mintCalls = %d, want 1", statusCode, mock.mintCalls.Load())
+			}
+		}
+	})
+
+	t.Run("GS_DISABLE_EDGE_READ=1 disables Daemon.newEdgeClient", func(t *testing.T) {
+		t.Setenv("GS_DISABLE_EDGE_READ", "1")
+		d := newTestCheckDaemon(t)
+		d.Host.ServerAddr = "127.0.0.1:50051"
+		d.Host.Token = "runner-tok"
+		if got := d.newEdgeClient(context.Background(), "", &corev1.SliceRef{Account: "acme", Slice: "app"}, ""); got != nil {
+			t.Fatalf("expected nil edgeclient when GS_DISABLE_EDGE_READ=1, got %v", got)
+		}
+	})
 }

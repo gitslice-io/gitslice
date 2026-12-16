@@ -113,6 +113,9 @@ func (a *App) StartWorkers(ctx context.Context) {
 		a.workers.Go(func() { a.runCommitPublishedBroadcaster(ctx) })
 	}
 	if a.handlers != nil {
+		if a.handlers.LandQueue != nil {
+			a.workers.Go(func() { a.runLandQueueRecovery(ctx) })
+		}
 		for _, worker := range a.handlers.Workers(service.WorkerOptions{
 			DisableBlameWarmer: a.cfg.Workers.DisableBlameWarmer,
 			GitBlobBackfill:    a.cfg.Workers.GitBlobBackfill,
@@ -120,6 +123,54 @@ func (a *App) StartWorkers(ctx context.Context) {
 		}) {
 			worker := worker
 			a.workers.Go(func() { worker(ctx) })
+		}
+	}
+}
+
+const (
+	landQueueRecoveryInterval = 30 * time.Second
+	landQueueRecoveryTimeout  = 30 * time.Second
+)
+
+// runLandQueueRecovery reloads persisted non-terminal land queue entries on
+// startup (after the activity gate wakes) and periodically thereafter so
+// entries survive restarts, deploys, and replica crashes without waking idle
+// scale-to-zero SQL databases.
+func (a *App) runLandQueueRecovery(ctx context.Context) {
+	if a == nil || a.handlers == nil || a.handlers.LandQueue == nil {
+		return
+	}
+	recoverOnce := func() {
+		recCtx, cancel := context.WithTimeout(ctx, landQueueRecoveryTimeout)
+		defer cancel()
+		n, err := a.handlers.LandQueue.Recover(recCtx)
+		if err != nil {
+			if ctx.Err() == nil && !errors.Is(err, service.ErrLandQueueClosed) {
+				slog.Warn("land queue recovery pass failed", "error", err)
+			}
+			return
+		}
+		if n > 0 {
+			slog.Info("recovered persisted land queue entries", "count", n)
+		}
+	}
+
+	if a.gate != nil && a.gate.Wait(ctx) != nil {
+		return
+	}
+	recoverOnce()
+
+	ticker := time.NewTicker(landQueueRecoveryInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if a.gate != nil && a.gate.Wait(ctx) != nil {
+				return
+			}
+			recoverOnce()
 		}
 	}
 }

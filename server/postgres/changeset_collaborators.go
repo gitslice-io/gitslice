@@ -12,13 +12,17 @@ import (
 )
 
 func (s *ChangesetStore) listCollaboratorsForChangesets(ctx context.Context, ids []string) (map[string][]string, error) {
+	return s.listCollaboratorsForChangesetsWith(ctx, s.db, ids)
+}
+
+func (s *ChangesetStore) listCollaboratorsForChangesetsWith(ctx context.Context, q dbtx, ids []string) (map[string][]string, error) {
 	out := make(map[string][]string, len(ids))
 	if len(ids) == 0 {
 		return out, nil
 	}
 	err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := q.QueryContext(ctx, `
 			select changeset_id, subject_id
 			from changeset_collaborators
 			where changeset_id in (`+inSQL+`)

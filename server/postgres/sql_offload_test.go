@@ -1077,3 +1077,144 @@ func TestDeleteArchivedObjectsChunkingAndSQLCompactionStats(t *testing.T) {
 		t.Fatalf("TotalItemsProcessed() = %d, want %d (stats=%+v)", got, want, acc)
 	}
 }
+
+func TestMigration0107LandQueueEntriesValidForPostgresAndMySQL(t *testing.T) {
+	findMigration := func(list []sqlMigration, name string) sqlMigration {
+		t.Helper()
+		for _, m := range list {
+			if m.filename == name {
+				return m
+			}
+		}
+		t.Fatalf("migration %s not found", name)
+		return sqlMigration{}
+	}
+
+	const filename = "0107_land_queue_entries.sql"
+	wantSymbols := []string{
+		"land_queue_entries",
+		"expected_patchset_id",
+		"edited_paths_json",
+		"submitted_by",
+		"validation_attempts",
+		"infra_attempts",
+		"finished_at",
+		"idx_land_queue_entries_lane_state",
+		"idx_land_queue_entries_changeset",
+		"idx_land_queue_entries_finished_at",
+	}
+
+	pg := findMigration(loadMigrationsFor(defaultDialect), filename)
+	if len(pg.statements) == 0 {
+		t.Fatalf("postgres %s has no statements", filename)
+	}
+	pgJoined := strings.Join(pg.statements, ";\n")
+	for _, want := range wantSymbols {
+		if !strings.Contains(pgJoined, want) {
+			t.Fatalf("postgres %s missing %q:\n%s", filename, want, pgJoined)
+		}
+	}
+
+	my := findMigration(loadMigrationsFor(mysqlDialect), filename)
+	if len(my.statements) == 0 {
+		t.Fatalf("mysql %s has no statements", filename)
+	}
+	for i, stmt := range my.statements {
+		var sqlLines []string
+		for _, line := range strings.Split(stmt, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed != "" && !strings.HasPrefix(trimmed, "--") {
+				sqlLines = append(sqlLines, trimmed)
+			}
+		}
+		if len(sqlLines) == 0 {
+			t.Fatalf("mysql %s statement %d is comment-only: %q", filename, i, stmt)
+		}
+		upperSQL := strings.ToUpper(strings.Join(sqlLines, " "))
+		if strings.HasPrefix(upperSQL, "CREATE INDEX") {
+			if strings.Contains(upperSQL, "IF NOT EXISTS") {
+				t.Fatalf("mysql %s CREATE INDEX uses unsupported IF NOT EXISTS: %s", filename, stmt)
+			}
+			if strings.Contains(upperSQL, " WHERE ") {
+				t.Fatalf("mysql %s CREATE INDEX uses unsupported partial WHERE clause: %s", filename, stmt)
+			}
+		}
+		if strings.Contains(upperSQL, " GIN ") || strings.Contains(upperSQL, "USING GIN") {
+			t.Fatalf("mysql %s uses unsupported GIN index: %s", filename, stmt)
+		}
+		if strings.Contains(upperSQL, "JSONB") {
+			t.Fatalf("mysql %s uses unsupported JSONB type: %s", filename, stmt)
+		}
+	}
+	myJoined := strings.Join(my.statements, ";\n")
+	for _, want := range wantSymbols {
+		if !strings.Contains(myJoined, want) {
+			t.Fatalf("mysql %s missing %q:\n%s", filename, want, myJoined)
+		}
+	}
+}
+
+func TestCompactSQLStorage_LandQueueRetention(t *testing.T) {
+	ctx, store := newPostgresTestStore(t)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	old40d := now.Add(-40 * 24 * time.Hour)
+	recent10d := now.Add(-10 * 24 * time.Hour)
+
+	seed := []storage.LandQueueEntry{
+		{
+			ID:          "lq_old_landed",
+			Account:     "acme",
+			SliceName:   "payment",
+			TargetRef:   DefaultTargetRef,
+			ChangesetID: "cs_old_landed",
+			State:       storage.LandQueueStateLanded,
+			CommitID:    "c_old",
+			CreatedAt:   old40d,
+			UpdatedAt:   old40d,
+			FinishedAt:  &old40d,
+		},
+		{
+			ID:          "lq_recent_evicted",
+			Account:     "acme",
+			SliceName:   "payment",
+			TargetRef:   DefaultTargetRef,
+			ChangesetID: "cs_recent_evicted",
+			State:       storage.LandQueueStateEvicted,
+			CreatedAt:   recent10d,
+			UpdatedAt:   recent10d,
+			FinishedAt:  &recent10d,
+		},
+		{
+			ID:          "lq_old_active",
+			Account:     "acme",
+			SliceName:   "payment",
+			TargetRef:   DefaultTargetRef,
+			ChangesetID: "cs_old_active",
+			State:       storage.LandQueueStateQueued,
+			CreatedAt:   old40d,
+			UpdatedAt:   old40d,
+		},
+	}
+	for _, entry := range seed {
+		if err := store.LandQueue().UpsertLandQueueEntry(ctx, entry); err != nil {
+			t.Fatalf("UpsertLandQueueEntry(%s): %v", entry.ID, err)
+		}
+	}
+
+	if _, err := store.CompactSQLStorage(ctx, 100, time.Time{}, time.Time{}); err != nil {
+		t.Fatalf("CompactSQLStorage: %v", err)
+	}
+
+	remaining, err := store.LandQueue().ListLandQueueEntries(ctx, "acme", "payment", DefaultTargetRef, true, 0)
+	if err != nil {
+		t.Fatalf("ListLandQueueEntries: %v", err)
+	}
+	var ids []string
+	for _, e := range remaining {
+		ids = append(ids, e.ID)
+	}
+	if strings.Join(ids, ",") != "lq_old_active,lq_recent_evicted" {
+		t.Fatalf("remaining land_queue_entries = %v, want [lq_old_active lq_recent_evicted]", ids)
+	}
+}

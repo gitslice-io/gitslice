@@ -90,6 +90,7 @@ type Backend interface {
 	Notifications() NotificationStore
 	Caches() CacheStore
 	Projectors() ProjectorStore
+	LandQueue() LandQueueStore
 	PackedObjects() packed.Index
 	Coordinator() LeaseCoordinator
 

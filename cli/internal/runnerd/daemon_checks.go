@@ -45,6 +45,9 @@ func (d *Daemon) HandleRunChecks(req *corev1.RunChecks) {
 	defer conn.Close()
 
 	repo := RepoClient(corev1.NewRepositoryServiceClient(conn))
+	if edge := d.newEdgeClient(baseCtx, serverAddr, req.GetSlice(), ""); edge != nil {
+		repo = WrapCheckRepoWithEdge(repo, edge)
+	}
 	if account := strings.TrimSpace(req.GetSlice().GetAccount()); account != "" {
 		repo = CheckTreeRepoClient{Inner: repo, Account: account}
 	}

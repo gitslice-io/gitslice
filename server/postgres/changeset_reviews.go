@@ -15,7 +15,8 @@ import (
 )
 
 func (s *ChangesetStore) ListReviewThreads(ctx context.Context, changesetID, statusFilter string) ([]*corev1.ReviewThread, error) {
-	changesetID, err := s.resolveChangesetSelector(ctx, changesetID)
+	db := s.readDB()
+	changesetID, err := s.resolveChangesetSelectorWith(ctx, db, changesetID)
 	if err != nil {
 		return nil, err
 	}
@@ -26,7 +27,7 @@ func (s *ChangesetStore) ListReviewThreads(ctx context.Context, changesetID, sta
 
 	var rows *sql.Rows
 	if statusFilter != "" {
-		rows, err = s.db.QueryContext(ctx, `
+		rows, err = db.QueryContext(ctx, `
 			select id, changeset_id, patchset_id, path, side, start_line, end_line, status,
 			       resolved_by_subject_id, resolved_at, created_by_subject_id, created_at, updated_at
 			from changeset_review_threads
@@ -34,7 +35,7 @@ func (s *ChangesetStore) ListReviewThreads(ctx context.Context, changesetID, sta
 			order by created_at asc, id asc
 		`, changesetID, statusFilter)
 	} else {
-		rows, err = s.db.QueryContext(ctx, `
+		rows, err = db.QueryContext(ctx, `
 			select id, changeset_id, patchset_id, path, side, start_line, end_line, status,
 			       resolved_by_subject_id, resolved_at, created_by_subject_id, created_at, updated_at
 			from changeset_review_threads
@@ -68,7 +69,7 @@ func (s *ChangesetStore) ListReviewThreads(ctx context.Context, changesetID, sta
 
 	if err := sqldb.ChunkSlice(threadIDs, 500, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		cRows, err := s.db.QueryContext(ctx, `
+		cRows, err := db.QueryContext(ctx, `
 			select id, thread_id, changeset_id, author_subject_id, body, suggestion,
 			       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id,
 			       created_at, updated_at
@@ -473,11 +474,12 @@ func (s *ChangesetStore) SubmitChangesetReview(ctx context.Context, in storage.S
 }
 
 func (s *ChangesetStore) ListChangesetReviews(ctx context.Context, changesetID string) ([]*corev1.ChangesetReview, error) {
-	changesetID, err := s.resolveChangesetSelector(ctx, changesetID)
+	db := s.readDB()
+	changesetID, err := s.resolveChangesetSelectorWith(ctx, db, changesetID)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := db.QueryContext(ctx, `
 		select id, changeset_id, patchset_id, subject_id, verdict, body,
 		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id,
 		       created_at
@@ -526,10 +528,12 @@ func (s *ChangesetStore) ReviewSummaryCountsByChangesets(ctx context.Context, re
 		return out, nil
 	}
 
+	db := s.readDB()
+
 	// 1. Batched count of open review threads per changeset.
 	if err := sqldb.ChunkSlice(csIDs, 500, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := db.QueryContext(ctx, `
 			select changeset_id, count(*)
 			from changeset_review_threads
 			where changeset_id in (`+inSQL+`) and status = 'open'
@@ -557,7 +561,7 @@ func (s *ChangesetStore) ReviewSummaryCountsByChangesets(ctx context.Context, re
 	// 2. Batched latest review verdict per (changeset, reviewer) on current patchset.
 	if err := sqldb.ChunkSlice(csIDs, 500, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := db.QueryContext(ctx, `
 			select changeset_id, patchset_id, subject_id, verdict
 			from changeset_reviews
 			where changeset_id in (`+inSQL+`) and verdict in ('approved', 'changes_requested')

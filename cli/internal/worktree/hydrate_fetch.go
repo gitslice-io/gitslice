@@ -418,7 +418,9 @@ func (h *Hydrator) fetchBatch(ctx context.Context, hashes []string, misses map[s
 		first := misses[hash][0]
 		targets[i] = transfer.RemoteReadTarget{Path: first.Path, ContentHash: hash, Size: first.Size}
 	}
-	tm := transfer.NewManager(h.repo, nil, nil, h.cache)
+	sliceRef := &corev1.SliceRef{Account: h.WS.Account, Slice: h.WS.Slice}
+	tm := transfer.NewManager(h.repo, h.blob, sliceRef, h.cache)
+	tm.Edge = transfer.EdgeClientFromContext(ctx)
 	if _, err := tm.FetchFilesToCache(ctx, transfer.FetchRequest{CommitID: h.commitID, Targets: targets, SkipExistingCheck: true, Workers: 1}); err != nil {
 		return err
 	}
@@ -458,19 +460,38 @@ func (h *Hydrator) hydrateLargeFile(ctx context.Context, entry *corev1.TreeEntry
 		}
 		return target, dstInfo, info.Size(), cloned, nil
 	}
-	stream, err := h.blob.ReadBlobStream(ctx, &corev1.ReadBlobStreamRequest{
-		Slice:       &corev1.SliceRef{Account: h.WS.Account, Slice: h.WS.Slice},
-		ContentHash: entry.ContentHash,
-	})
-	if err != nil {
-		return "", nil, 0, false, err
+	sliceRef := &corev1.SliceRef{Account: h.WS.Account, Slice: h.WS.Slice}
+	var cached clientcache.Object
+	var err error
+	if edge := transfer.EdgeClientFromContext(ctx); edge != nil && entry.ContentHash != "" && (entry.Size <= 0 || entry.Size <= transfer.MaxEdgeBlobBytes) {
+		tm := transfer.NewManager(h.repo, h.blob, sliceRef, h.cache)
+		tm.Edge = edge
+		if _, ferr := tm.FetchFilesToCache(ctx, transfer.FetchRequest{
+			CommitID:          h.commitID,
+			Targets:           []transfer.RemoteReadTarget{{Path: entry.Path, ContentHash: entry.ContentHash, Size: entry.Size}},
+			SkipExistingCheck: true,
+			Workers:           1,
+		}); ferr == nil {
+			if _, info, ok := h.cache.Lookup(entry.ContentHash); ok {
+				cached = clientcache.Object{ContentHash: entry.ContentHash, Size: info.Size()}
+			}
+		}
 	}
-	cached, err := h.cache.PutReader(transfer.NewBlobStreamReader(stream))
-	if err != nil {
-		return "", nil, 0, false, err
-	}
-	if cached.ContentHash != entry.ContentHash {
-		return "", nil, 0, false, fmt.Errorf("hydrated content hash mismatch for %s: got %s, want %s", entry.Path, cached.ContentHash, entry.ContentHash)
+	if cached.ContentHash == "" {
+		stream, serr := h.blob.ReadBlobStream(ctx, &corev1.ReadBlobStreamRequest{
+			Slice:       sliceRef,
+			ContentHash: entry.ContentHash,
+		})
+		if serr != nil {
+			return "", nil, 0, false, serr
+		}
+		cached, err = h.cache.PutReader(transfer.NewBlobStreamReader(stream))
+		if err != nil {
+			return "", nil, 0, false, err
+		}
+		if cached.ContentHash != entry.ContentHash {
+			return "", nil, 0, false, fmt.Errorf("hydrated content hash mismatch for %s: got %s, want %s", entry.Path, cached.ContentHash, entry.ContentHash)
+		}
 	}
 	h.mu.Lock()
 	h.result.CacheMisses++

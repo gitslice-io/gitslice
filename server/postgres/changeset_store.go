@@ -19,6 +19,7 @@ import (
 
 type ChangesetStore struct {
 	db               *sql.DB
+	readPool         *sql.DB
 	publishDB        *sql.DB
 	trees            *treestore.Store
 	objects          objectstore.Store
@@ -33,6 +34,19 @@ type ChangesetStore struct {
 // publishers such as PublishGitImportBatch.
 func (s *ChangesetStore) SetLeaseCoordinator(coord storage.LeaseCoordinator) {
 	s.leases = coord
+}
+
+func (s *ChangesetStore) readDB() *sql.DB {
+	if s.readPool != nil {
+		return s.readPool
+	}
+	if s.slices != nil && s.slices.readPool != nil {
+		return s.slices.readPool
+	}
+	if s.repository != nil && s.repository.readPool != nil {
+		return s.repository.readPool
+	}
+	return s.db
 }
 
 func (s *ChangesetStore) pubDB() *sql.DB {
@@ -155,12 +169,13 @@ func (s *ChangesetStore) Get(ctx context.Context, changesetID string) (*corev1.C
 // and toSelector (skipping approvals, conversation summaries, and unrelated
 // patchsets).
 func (s *ChangesetStore) GetForDiff(ctx context.Context, changesetID, fromSelector, toSelector string) (*corev1.Changeset, error) {
-	changesetID, err := s.resolveChangesetSelector(ctx, changesetID)
+	db := s.readDB()
+	changesetID, err := s.resolveChangesetSelectorWith(ctx, db, changesetID)
 	if err != nil {
 		return nil, err
 	}
-	d := dialectForDB(s.db)
-	row := s.db.QueryRowContext(ctx, `
+	d := dialectForDB(db)
+	row := db.QueryRowContext(ctx, `
 		select `+changesetRowColumnsFor(d)+`, null
 		from changesets c
 		left join pending_publish p on p.changeset_id = c.id and p.status <> 'failed'
@@ -174,7 +189,7 @@ func (s *ChangesetStore) GetForDiff(ctx context.Context, changesetID, fromSelect
 		return nil, err
 	}
 	if isMySQLDialect(d) {
-		collabsByCS, err := s.listCollaboratorsForChangesets(ctx, []string{cs.Id})
+		collabsByCS, err := s.listCollaboratorsForChangesetsWith(ctx, db, []string{cs.Id})
 		if err != nil {
 			return nil, err
 		}
@@ -183,7 +198,7 @@ func (s *ChangesetStore) GetForDiff(ctx context.Context, changesetID, fromSelect
 		}
 	}
 	if cs.CurrentPatchsetNumber > 0 || cs.CurrentPatchsetId != "" {
-		scanned, err := s.scanPatchsetsForChangeset(ctx, cs.Id)
+		scanned, err := s.scanPatchsetsForChangesetWith(ctx, db, cs.Id)
 		if err != nil {
 			return nil, err
 		}
@@ -365,12 +380,13 @@ func (s *ChangesetStore) listSummaries(ctx context.Context, ids []string) ([]*co
 	if len(ids) == 0 {
 		return []*corev1.Changeset{}, nil
 	}
-	d := dialectForDB(s.db)
+	db := s.readDB()
+	d := dialectForDB(db)
 	byID := map[string]*corev1.Changeset{}
 	approvalCSIDs := make([]string, 0)
 	if err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := db.QueryContext(ctx, `
 			select `+changesetRowColumnsFor(d)+`, cp.submit_requirements
 			from changesets c
 			left join pending_publish p on p.changeset_id = c.id and p.status <> 'failed'
@@ -414,7 +430,7 @@ func (s *ChangesetStore) listSummaries(ctx context.Context, ids []string) ([]*co
 		}
 	}
 	if isMySQLDialect(d) {
-		collabsByCS, err := s.listCollaboratorsForChangesets(ctx, ids)
+		collabsByCS, err := s.listCollaboratorsForChangesetsWith(ctx, db, ids)
 		if err != nil {
 			return nil, err
 		}
@@ -478,7 +494,8 @@ func (s *ChangesetStore) List(ctx context.Context, filter storage.ChangesetListF
 		query += " where " + strings.Join(where, " and ")
 	}
 	query += " order by updated_at desc, id desc limit " + arg(limit+1)
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	db := s.readDB()
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, "", err
 	}
@@ -506,21 +523,25 @@ func (s *ChangesetStore) List(ctx context.Context, filter storage.ChangesetListF
 		out, err := s.listSummaries(ctx, ids)
 		return out, nextToken, err
 	}
-	out, err := s.getManyByIDs(ctx, ids)
+	out, err := s.getManyByIDsWith(ctx, db, ids)
 	return out, nextToken, err
 }
 
 func (s *ChangesetStore) getManyByIDs(ctx context.Context, ids []string) ([]*corev1.Changeset, error) {
+	return s.getManyByIDsWith(ctx, s.db, ids)
+}
+
+func (s *ChangesetStore) getManyByIDsWith(ctx context.Context, q *sql.DB, ids []string) ([]*corev1.Changeset, error) {
 	if len(ids) == 0 {
 		return []*corev1.Changeset{}, nil
 	}
-	d := dialectForDB(s.db)
+	d := dialectForDB(q)
 	byID := make(map[string]*corev1.Changeset, len(ids))
 	patchsetCSIDs := make([]string, 0, len(ids))
 	approvalCSIDs := make([]string, 0)
 	if err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := q.QueryContext(ctx, `
 			select `+changesetRowColumnsFor(d)+`, null
 			from changesets c
 			left join pending_publish p on p.changeset_id = c.id and p.status <> 'failed'
@@ -548,7 +569,7 @@ func (s *ChangesetStore) getManyByIDs(ctx context.Context, ids []string) ([]*cor
 		return nil, err
 	}
 	if isMySQLDialect(d) {
-		collabsByCS, err := s.listCollaboratorsForChangesets(ctx, ids)
+		collabsByCS, err := s.listCollaboratorsForChangesetsWith(ctx, q, ids)
 		if err != nil {
 			return nil, err
 		}
@@ -562,11 +583,11 @@ func (s *ChangesetStore) getManyByIDs(ctx context.Context, ids []string) ([]*cor
 	var convSummariesByPS map[string]*corev1.PatchsetConversationSummary
 	if len(patchsetCSIDs) > 0 {
 		var err error
-		patchsetsByCS, err = s.listPatchsetsForChangesets(ctx, patchsetCSIDs)
+		patchsetsByCS, err = s.listPatchsetsForChangesetsWith(ctx, q, patchsetCSIDs)
 		if err != nil {
 			return nil, err
 		}
-		convSummariesByPS, err = s.listPatchsetConversationSummaries(ctx, patchsetCSIDs)
+		convSummariesByPS, err = s.listPatchsetConversationSummariesWith(ctx, q, patchsetCSIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -612,6 +633,10 @@ func decodeChangesetPageToken(token string) (time.Time, string, error) {
 }
 
 func (s *ChangesetStore) resolveChangesetSelector(ctx context.Context, selector string) (string, error) {
+	return s.resolveChangesetSelectorWith(ctx, s.db, selector)
+}
+
+func (s *ChangesetStore) resolveChangesetSelectorWith(ctx context.Context, q *sql.DB, selector string) (string, error) {
 	prefix, isChangeset := storage.ChangesetIDLookupPrefix(selector)
 	commitPrefix, isCommit := storage.CommitIDLookupPrefix(selector)
 	if !isChangeset && !isCommit {
@@ -621,11 +646,11 @@ func (s *ChangesetStore) resolveChangesetSelector(ctx context.Context, selector 
 	if isChangeset {
 		var err error
 		if len(prefix) == len("cs_")+32 {
-			changesetMatches, err = s.selectChangesetIDs(ctx, `select id from changesets where id = $1`, prefix)
+			changesetMatches, err = s.selectChangesetIDsWith(ctx, q, `select id from changesets where id = $1`, prefix)
 		} else if upper, ok := hexPrefixUpperBound(prefix); ok {
-			changesetMatches, err = s.selectChangesetIDs(ctx, `select id from changesets where id >= $1 and id < $2 and id like $3 escape '\' order by id limit 2`, prefix, upper, escapeLikePrefix(prefix)+"%")
+			changesetMatches, err = s.selectChangesetIDsWith(ctx, q, `select id from changesets where id >= $1 and id < $2 and id like $3 escape '\' order by id limit 2`, prefix, upper, escapeLikePrefix(prefix)+"%")
 		} else {
-			changesetMatches, err = s.selectChangesetIDs(ctx, `select id from changesets where id like $1 escape '\' order by id limit 2`, escapeLikePrefix(prefix)+"%")
+			changesetMatches, err = s.selectChangesetIDsWith(ctx, q, `select id from changesets where id like $1 escape '\' order by id limit 2`, escapeLikePrefix(prefix)+"%")
 		}
 		if err != nil {
 			return "", err
@@ -638,9 +663,9 @@ func (s *ChangesetStore) resolveChangesetSelector(ctx context.Context, selector 
 	if isCommit && len(changesetMatches) == 0 {
 		var err error
 		if len(commitPrefix) == len("sha256:")+64 {
-			commitMatches, err = s.selectChangesetIDs(ctx, `select id from changesets where commit_id = $1 order by id limit 2`, commitPrefix)
+			commitMatches, err = s.selectChangesetIDsWith(ctx, q, `select id from changesets where commit_id = $1 order by id limit 2`, commitPrefix)
 		} else {
-			commitMatches, err = s.selectChangesetIDs(ctx, `select id from changesets where commit_id like $1 order by id limit 2`, commitPrefix+"%")
+			commitMatches, err = s.selectChangesetIDsWith(ctx, q, `select id from changesets where commit_id like $1 order by id limit 2`, commitPrefix+"%")
 		}
 		if err != nil {
 			return "", err
@@ -674,7 +699,11 @@ func hexPrefixUpperBound(prefix string) (string, bool) {
 }
 
 func (s *ChangesetStore) selectChangesetIDs(ctx context.Context, query string, args ...any) ([]string, error) {
-	return querySlice(ctx, s.db, scanString, query, args...)
+	return s.selectChangesetIDsWith(ctx, s.db, query, args...)
+}
+
+func (s *ChangesetStore) selectChangesetIDsWith(ctx context.Context, q *sql.DB, query string, args ...any) ([]string, error) {
+	return querySlice(ctx, q, scanString, query, args...)
 }
 
 func nullString(value string) sql.NullString {

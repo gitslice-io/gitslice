@@ -16,7 +16,15 @@ import (
 )
 
 type ReleaseStore struct {
-	db *sql.DB
+	db       *sql.DB
+	readPool *sql.DB
+}
+
+func (s *ReleaseStore) readDB() *sql.DB {
+	if s.readPool != nil {
+		return s.readPool
+	}
+	return s.db
 }
 
 func releaseAssetDownloadURL(releaseID, name string) string {
@@ -123,7 +131,11 @@ func scanReleaseRow(row scanner) (*corev1.Release, error) {
 }
 
 func (s *ReleaseStore) GetRelease(ctx context.Context, id string) (*corev1.Release, error) {
-	rel, err := scanReleaseRow(s.db.QueryRowContext(ctx, `
+	return s.getReleaseWith(ctx, s.readDB(), id)
+}
+
+func (s *ReleaseStore) getReleaseWith(ctx context.Context, q *sql.DB, id string) (*corev1.Release, error) {
+	rel, err := scanReleaseRow(q.QueryRowContext(ctx, `
 		select `+releaseSelectColumns+`
 		from releases
 		where id = $1
@@ -134,14 +146,15 @@ func (s *ReleaseStore) GetRelease(ctx context.Context, id string) (*corev1.Relea
 	if err != nil {
 		return nil, err
 	}
-	if err := s.populateReleaseAssets(ctx, rel); err != nil {
+	if err := s.populateReleaseAssetsWith(ctx, q, rel); err != nil {
 		return nil, err
 	}
 	return rel, nil
 }
 
 func (s *ReleaseStore) GetReleaseByTag(ctx context.Context, sliceID, tagName string) (*corev1.Release, error) {
-	rel, err := scanReleaseRow(s.db.QueryRowContext(ctx, `
+	db := s.readDB()
+	rel, err := scanReleaseRow(db.QueryRowContext(ctx, `
 		select `+releaseSelectColumns+`
 		from releases
 		where slice_id = $1 and tag_name = $2
@@ -152,7 +165,7 @@ func (s *ReleaseStore) GetReleaseByTag(ctx context.Context, sliceID, tagName str
 	if err != nil {
 		return nil, err
 	}
-	if err := s.populateReleaseAssets(ctx, rel); err != nil {
+	if err := s.populateReleaseAssetsWith(ctx, db, rel); err != nil {
 		return nil, err
 	}
 	return rel, nil
@@ -166,10 +179,11 @@ func (s *ReleaseStore) ListReleases(ctx context.Context, sliceID string, include
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
+	db := s.readDB()
 	var rows *sql.Rows
 	var err error
 	if includeDrafts {
-		rows, err = s.db.QueryContext(ctx, `
+		rows, err = db.QueryContext(ctx, `
 			select `+releaseSelectColumns+`
 			from releases
 			where slice_id = $1
@@ -177,7 +191,7 @@ func (s *ReleaseStore) ListReleases(ctx context.Context, sliceID string, include
 			limit $2
 		`, sliceID, limit)
 	} else {
-		rows, err = s.db.QueryContext(ctx, `
+		rows, err = db.QueryContext(ctx, `
 			select `+releaseSelectColumns+`
 			from releases
 			where slice_id = $1 and draft = false
@@ -200,7 +214,7 @@ func (s *ReleaseStore) ListReleases(ctx context.Context, sliceID string, include
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := s.populateReleaseAssets(ctx, out...); err != nil {
+	if err := s.populateReleaseAssetsWith(ctx, db, out...); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -265,7 +279,7 @@ func (s *ReleaseStore) UpdateRelease(ctx context.Context, in storage.UpdateRelea
 	if err != nil {
 		return nil, err
 	}
-	return s.GetRelease(ctx, id)
+	return s.getReleaseWith(ctx, s.db, id)
 }
 
 func (s *ReleaseStore) DeleteRelease(ctx context.Context, id string) error {
@@ -325,7 +339,7 @@ func (s *ReleaseStore) UpsertReleaseAsset(ctx context.Context, in storage.Upsert
 }
 
 func (s *ReleaseStore) GetReleaseAssetByName(ctx context.Context, releaseID, name string) (*storage.ReleaseAssetRecord, error) {
-	rec, err := scanReleaseAsset(s.db.QueryRowContext(ctx, `
+	rec, err := scanReleaseAsset(s.readDB().QueryRowContext(ctx, `
 		select id, release_id, name, content_type, size_bytes, sha256, object_key, download_count, uploaded_by_subject_id, created_at
 		from release_assets
 		where release_id = $1 and name = $2
@@ -354,6 +368,10 @@ func (s *ReleaseStore) DeleteReleaseAsset(ctx context.Context, releaseID, assetI
 }
 
 func (s *ReleaseStore) populateReleaseAssets(ctx context.Context, releases ...*corev1.Release) error {
+	return s.populateReleaseAssetsWith(ctx, s.readDB(), releases...)
+}
+
+func (s *ReleaseStore) populateReleaseAssetsWith(ctx context.Context, q *sql.DB, releases ...*corev1.Release) error {
 	if len(releases) == 0 {
 		return nil
 	}
@@ -371,7 +389,7 @@ func (s *ReleaseStore) populateReleaseAssets(ctx context.Context, releases ...*c
 	}
 	return sqldb.ChunkSlice(ids, 500, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := q.QueryContext(ctx, `
 			select id, release_id, name, content_type, size_bytes, sha256, object_key, download_count, uploaded_by_subject_id, created_at
 			from release_assets
 			where release_id in (`+inSQL+`)

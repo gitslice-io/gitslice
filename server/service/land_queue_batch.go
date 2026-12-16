@@ -90,11 +90,36 @@ type landTask struct {
 	landCtx context.Context
 }
 
-func (q *LandQueue) prepareLandTasks(batchID string, batch []*landRecord) []landTask {
+func (q *LandQueue) prepareLandTasks(lane *landLane, batchID string, batch []*landRecord) []landTask {
+	// If backed by a durable store, check for cross-replica cancellations or
+	// terminal updates before transitioning entries into landing.
+	if q.cfg.Store != nil {
+		ctx, cancel := context.WithTimeout(q.rootCtx, defaultLandStoreTimeout)
+		for _, rec := range batch {
+			if rec == nil || ctx.Err() != nil {
+				continue
+			}
+			stored, err := q.cfg.Store.GetLandQueueEntry(ctx, rec.entry.ID)
+			if err != nil {
+				continue
+			}
+			remote := fromStorageLandQueueEntry(stored)
+			if !remote.State.IsTerminal() {
+				continue
+			}
+			q.mu.Lock()
+			if !rec.entry.State.IsTerminal() {
+				q.finishRecordLocked(lane, rec, remote.State, remote.CommitID, remote.FailureReason)
+			}
+			q.mu.Unlock()
+		}
+		cancel()
+	}
+
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	now := time.Now().UTC()
 	tasks := make([]landTask, 0, len(batch))
+	toSave := make([]LandEntry, 0, len(batch))
 	for _, rec := range batch {
 		if rec == nil || rec.entry.State.IsTerminal() {
 			continue
@@ -108,15 +133,46 @@ func (q *LandQueue) prepareLandTasks(batchID string, batch []*landRecord) []land
 			landCtx = landValuesContext{Context: q.rootCtx, values: rec.values}
 		}
 		tasks = append(tasks, landTask{rec: rec, snap: snap, landCtx: landCtx})
+		toSave = append(toSave, snap)
 	}
+	q.mu.Unlock()
+	q.persistEntries(toSave)
 	return tasks
+}
+
+func (q *LandQueue) finishLandedRecord(lane *landLane, rec *landRecord, commitID string) {
+	q.mu.Lock()
+	if rec.entry.State.IsTerminal() {
+		q.mu.Unlock()
+		return
+	}
+	now := time.Now().UTC()
+	snap := q.snapshotLocked(rec)
+	q.mu.Unlock()
+
+	snap.State = LandStateLanded
+	snap.Position = 0
+	snap.CommitID = strings.TrimSpace(commitID)
+	snap.FailureReason = ""
+	snap.InfraAttempts = 0
+	snap.UpdatedAt = now
+	completed := now
+	snap.CompletedAt = &completed
+	q.persistEntry(snap)
+
+	q.mu.Lock()
+	if !rec.entry.State.IsTerminal() {
+		rec.entry.InfraAttempts = 0
+		q.finishRecordLocked(lane, rec, LandStateLanded, commitID, "")
+	}
+	q.mu.Unlock()
 }
 
 func (q *LandQueue) landValidatedBatch(lane *landLane, batchID string, batch []*landRecord) error {
 	if q.rootCtx.Err() != nil {
 		return nil
 	}
-	tasks := q.prepareLandTasks(batchID, batch)
+	tasks := q.prepareLandTasks(lane, batchID, batch)
 	if len(tasks) == 0 {
 		return nil
 	}
@@ -133,12 +189,7 @@ func (q *LandQueue) landValidatedBatch(lane *landLane, batchID string, batch []*
 			q.evictRecord(lane, task.rec, err.Error())
 			return nil
 		}
-		q.mu.Lock()
-		if !task.rec.entry.State.IsTerminal() {
-			task.rec.entry.InfraAttempts = 0
-			q.finishRecordLocked(lane, task.rec, LandStateLanded, commitID, "")
-		}
-		q.mu.Unlock()
+		q.finishLandedRecord(lane, task.rec, commitID)
 		return nil
 	}
 
@@ -173,12 +224,7 @@ func (q *LandQueue) landValidatedBatch(lane *landLane, batchID string, batch []*
 				q.evictRecord(lane, task.rec, err.Error())
 				return nil
 			}
-			q.mu.Lock()
-			if !task.rec.entry.State.IsTerminal() {
-				task.rec.entry.InfraAttempts = 0
-				q.finishRecordLocked(lane, task.rec, LandStateLanded, commitID, "")
-			}
-			q.mu.Unlock()
+			q.finishLandedRecord(lane, task.rec, commitID)
 			return nil
 		})
 	}
@@ -221,7 +267,6 @@ func isRetryableLandError(err error) bool {
 
 func (q *LandQueue) beginValidation(lane *landLane, active []*landRecord, bisecting bool) (string, []LandEntry, context.Context, context.CancelFunc) {
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	lane.batchSeq++
 	batchID := fmt.Sprintf("%s#b%d", lane.key.String(), lane.batchSeq)
 	state := LandStateValidating
@@ -247,6 +292,8 @@ func (q *LandQueue) beginValidation(lane *landLane, active []*landRecord, bisect
 		cancel()
 	}
 	lane.cancelCur = cancel
+	q.mu.Unlock()
+	q.persistEntries(snaps)
 	return batchID, snaps, valCtx, cancel
 }
 
@@ -259,20 +306,41 @@ func (q *LandQueue) endValidation(lane *landLane) {
 
 func (q *LandQueue) markState(records []*landRecord, state LandEntryState) {
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	now := time.Now().UTC()
+	toSave := make([]LandEntry, 0, len(records))
 	for _, rec := range records {
 		if !rec.entry.State.IsTerminal() {
 			rec.entry.State = state
 			rec.entry.UpdatedAt = now
+			toSave = append(toSave, q.snapshotLocked(rec))
 		}
 	}
+	q.mu.Unlock()
+	q.persistEntries(toSave)
 }
 
 func (q *LandQueue) evictRecord(lane *landLane, rec *landRecord, reason string) {
 	q.mu.Lock()
-	defer q.mu.Unlock()
+	if rec.entry.State.IsTerminal() {
+		q.mu.Unlock()
+		return
+	}
+	now := time.Now().UTC()
+	snap := q.snapshotLocked(rec)
+	q.mu.Unlock()
+
+	snap.State = LandStateEvicted
+	snap.Position = 0
+	snap.CommitID = ""
+	snap.FailureReason = strings.TrimSpace(reason)
+	snap.UpdatedAt = now
+	completed := now
+	snap.CompletedAt = &completed
+	q.persistEntry(snap)
+
+	q.mu.Lock()
 	q.finishRecordLocked(lane, rec, LandStateEvicted, "", reason)
+	q.mu.Unlock()
 }
 
 func (q *LandQueue) filterActive(records []*landRecord) []*landRecord {

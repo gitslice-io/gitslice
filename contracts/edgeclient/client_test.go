@@ -18,7 +18,6 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	"gitslice.io/gitslice/core/objectid"
-	"gitslice.io/gitslice/core/treestore"
 )
 
 func compressZstd(t *testing.T, data []byte) []byte {
@@ -44,7 +43,7 @@ func compressGzip(t *testing.T, data []byte) []byte {
 	return buf.Bytes()
 }
 
-func buildTestTree(t *testing.T, entries []treestore.Entry) (string, []byte) {
+func buildTestTree(t *testing.T, entries []TreeEntry) (string, []byte) {
 	t.Helper()
 	objEntries := make([]objectid.TreeEntry, 0, len(entries))
 	for _, e := range entries {
@@ -59,7 +58,7 @@ func buildTestTree(t *testing.T, entries []treestore.Entry) (string, []byte) {
 		})
 	}
 	treeID := objectid.TreeID(objEntries)
-	payload, err := json.Marshal(treestore.Node{Version: "gitslice.tree.v1", Entries: entries})
+	payload, err := json.Marshal(TreeNode{Version: "gitslice.tree.v1", Entries: entries})
 	if err != nil {
 		t.Fatalf("marshal tree: %v", err)
 	}
@@ -197,7 +196,7 @@ func TestClient_RedirectStripsAuthHeaderAndVerifiesContent(t *testing.T) {
 	blobBID := objectid.RawContentHash(blobB)
 	corruptID := "sha256:" + strings.Repeat("d", 64)
 
-	treeID, treeBytes := buildTestTree(t, []treestore.Entry{
+	treeID, treeBytes := buildTestTree(t, []TreeEntry{
 		{Name: "a.txt", Kind: "file", Mode: 0o100644, BlobID: objectid.BlobID(blobA), ContentHash: blobAID, Size: int64(len(blobA))},
 	})
 	badTreeID := "sha256:" + strings.Repeat("e", 64)
@@ -306,7 +305,7 @@ func TestClient_BatchGSB1BinaryAndJSONFallback(t *testing.T) {
 	blob2ID := objectid.RawContentHash(blob2)
 	missingID := "sha256:" + strings.Repeat("f", 64)
 
-	tree1ID, tree1Bytes := buildTestTree(t, []treestore.Entry{
+	tree1ID, tree1Bytes := buildTestTree(t, []TreeEntry{
 		{Name: "b1.txt", Kind: "file", Mode: 0o100644, BlobID: objectid.BlobID(blob1), ContentHash: blob1ID, Size: int64(len(blob1))},
 	})
 	missingTreeID := "sha256:" + strings.Repeat("0", 64)

@@ -90,10 +90,15 @@ func (d *Daemon) prepareRunnerWarmCaches(
 
 	scope, changesetID := runnerWarmCacheScope(req.GetChangesetId())
 	objCache, _ := d.Host.objectCache()
+	serverAddr, _ := ResolveRunChecksServerAddr(d.Host.ServerAddr, req.GetServerAddr())
+	if serverAddr == "" {
+		serverAddr = d.Host.ServerAddr
+	}
 	clients := warmcache.Clients{
 		Cache:       corev1.NewCacheServiceClient(conn),
 		Blob:        corev1.NewBlobServiceClient(conn),
 		ObjectCache: objCache,
+		Edge:        d.newEdgeClient(ctx, serverAddr, sliceRef, ""),
 	}
 
 	hydrateCtx, cancel := context.WithTimeout(d.Host.authContext(ctx), defaultWarmCacheHydrateTimeout)

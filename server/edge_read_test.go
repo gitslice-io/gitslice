@@ -10,11 +10,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+	"gitslice.io/gitslice/contracts/edgeclient"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/objectstore/packed"
@@ -1166,5 +1170,211 @@ func TestEdgeRead_PresignRoutingRawStoreAndPackedIndex(t *testing.T) {
 	}
 	if got := recNoRange.Header().Get("Cache-Control"); got != edgeImmutableCacheCtrl {
 		t.Fatalf("no-range fallback Cache-Control = %q, want %q", got, edgeImmutableCacheCtrl)
+	}
+}
+
+type countingObjectStore struct {
+	service.ObjectStore
+	rootTreeKey string
+	getStarted  chan struct{}
+	getRelease  chan struct{}
+	rootGets    atomic.Int32
+}
+
+func (c *countingObjectStore) Get(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	if key == c.rootTreeKey {
+		c.rootGets.Add(1)
+		if c.getStarted != nil {
+			select {
+			case c.getStarted <- struct{}{}:
+			default:
+			}
+		}
+		if c.getRelease != nil {
+			select {
+			case <-c.getRelease:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+	}
+	return c.ObjectStore.Get(ctx, key, offset, length)
+}
+
+func TestEdgeRead_EndToEndWithContractsEdgeClient_RedirectBatchAndSnapshotCache(t *testing.T) {
+	// 1. End-to-end contracts/edgeclient against NewEdgeReadHandler with live
+	// 307 presigned redirect + GSB1 binary zstd batch.
+	var r2Calls atomic.Int32
+	var r2SawAuth atomic.Bool
+	r2Blobs := map[string][]byte{}
+	r2Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r2Calls.Add(1)
+		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Gitslice-Edge-Token") != "" {
+			r2SawAuth.Store(true)
+		}
+		key := strings.TrimPrefix(r.URL.Path, "/r2/")
+		data, ok := r2Blobs[key]
+		if !ok {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(data)
+	}))
+	defer r2Srv.Close()
+
+	f := newEdgeTestFixture(t, func(base service.ObjectStore) service.ObjectStore {
+		return &presigningObjectStore{
+			ObjectStore: base,
+			presignFn: func(_ context.Context, key string, _ time.Duration) (string, bool, error) {
+				if _, ok := r2Blobs[key]; ok {
+					return r2Srv.URL + "/r2/" + key + "?X-Amz-Signature=ok", true, nil
+				}
+				return "", false, nil
+			},
+		}
+	})
+	r2Blobs[objectstore.BlobKey(f.neoBigHash)] = f.neoBigData
+
+	edgeSrv := httptest.NewServer(f.handler)
+	defer edgeSrv.Close()
+
+	preferBinary := true
+	client, err := edgeclient.New(edgeclient.Config{
+		EdgeBaseURL:       edgeSrv.URL,
+		AuthToken:         f.bobToken,
+		Account:           "sunny",
+		Slice:             "neo",
+		CommitID:          f.commitID,
+		AllowRedirect:     true,
+		PreferBinaryBatch: &preferBinary,
+		Now:               func() time.Time { return f.now },
+	})
+	if err != nil {
+		t.Fatalf("edgeclient.New: %v", err)
+	}
+
+	// Single blob with AllowRedirect=true follows 307 to r2Srv, strips Authorization, and verifies SHA-256.
+	gotBig, err := client.GetBlob(context.Background(), f.neoBigHash)
+	if err != nil || !bytes.Equal(gotBig, f.neoBigData) {
+		t.Fatalf("edgeclient.GetBlob(redirect) err=%v len=%d", err, len(gotBig))
+	}
+	if r2Calls.Load() != 1 {
+		t.Fatalf("expected 1 presigned R2 GET, got %d", r2Calls.Load())
+	}
+	if r2SawAuth.Load() {
+		t.Fatal("Authorization header leaked across 307 redirect to presigned R2 server")
+	}
+
+	// GSB1 binary zstd batch fetch for blobs & trees.
+	gotBlobs, missing, err := client.GetBlobsBatch(context.Background(), []string{f.neoBlobHash, f.neoBigHash})
+	if err != nil || len(missing) != 0 || len(gotBlobs) != 2 {
+		t.Fatalf("edgeclient.GetBlobsBatch err=%v missing=%v len=%d", err, missing, len(gotBlobs))
+	}
+	if !bytes.Equal(gotBlobs[f.neoBlobHash], f.neoBlobData) || !bytes.Equal(gotBlobs[f.neoBigHash], f.neoBigData) {
+		t.Fatalf("edgeclient.GetBlobsBatch payload mismatch")
+	}
+
+	gotTrees, missingTrees, err := client.GetTreesBatch(context.Background(), []string{f.neoTreeID, f.neoSubTree})
+	if err != nil || len(missingTrees) != 0 || len(gotTrees) != 2 {
+		t.Fatalf("edgeclient.GetTreesBatch err=%v missing=%v len=%d", err, missingTrees, len(gotTrees))
+	}
+
+	// Cross-slice isolation: private secret slice's blob denied with 403 (non-fallback).
+	if _, err := client.GetBlob(context.Background(), f.secBlobHash); err == nil || edgeclient.ShouldFallback(err) {
+		t.Fatalf("expected non-fallback 403 for private blob, got %v", err)
+	}
+
+	// 2. Cold snapshotCache singleflight deduplication: 64 concurrent cold requests
+	// for the same snapshot must execute only 1 tree walk (no stampede).
+	sfFixture := newEdgeTestFixture(t, nil)
+	countingStore := &countingObjectStore{
+		ObjectStore: sfFixture.mem.Objects,
+		rootTreeKey: treestore.Key(sfFixture.rootTreeID),
+		getStarted:  make(chan struct{}, 1),
+		getRelease:  make(chan struct{}),
+	}
+	sfSvc := &service.EdgeReadService{
+		Auth:        sfFixture.mem.Auth,
+		Blobs:       sfFixture.mem.Blobs,
+		Repository:  &rootTreeRepoOverride{RepositoryStore: sfFixture.mem.Repository, commitRoots: map[string]string{sfFixture.commitID: sfFixture.rootTreeID}},
+		Slices:      sfFixture.mem.Slices,
+		ObjectStore: countingStore,
+		TokenKey:    sfFixture.tokenKey,
+		Now:         func() time.Time { return sfFixture.now },
+	}
+	claims := service.EdgeReadClaims{
+		Account:    "sunny",
+		Slice:      "neo",
+		SliceID:    sfFixture.neoSlice.Id,
+		CommitID:   sfFixture.commitID,
+		RootTreeID: sfFixture.rootTreeID,
+		Kind:       service.EdgeObjectKindTrees,
+	}
+
+	const concurrency = 64
+	errs := make([]error, concurrency)
+	var wg sync.WaitGroup
+	for i := 0; i < concurrency; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			allowed, aErr := sfSvc.AuthorizeTrees(context.Background(), claims, []string{sfFixture.neoTreeID})
+			if aErr != nil {
+				errs[idx] = aErr
+				return
+			}
+			if !allowed[sfFixture.neoTreeID] {
+				errs[idx] = http.ErrNoLocation
+			}
+		}(i)
+	}
+
+	select {
+	case <-countingStore.getStarted:
+	case <-time.After(2 * time.Second):
+		close(countingStore.getRelease)
+		t.Fatal("timed out waiting for singleflight cold tree walk to start")
+	}
+	// Let the remaining 63 goroutines pile onto the singleflight group.
+	time.Sleep(50 * time.Millisecond)
+	close(countingStore.getRelease)
+	wg.Wait()
+
+	for i, e := range errs {
+		if e != nil {
+			t.Fatalf("concurrent AuthorizeTrees[%d] failed: %v", i, e)
+		}
+	}
+	// Each walk touches rootTreeKey once to probe + once inside ts.GetEntry + once inside ts.ListTree = 3 reads.
+	// Without singleflight, 64 concurrent walks would produce 64*3 = 192 reads.
+	if got := countingStore.rootGets.Load(); got > 4 {
+		t.Fatalf("expected singleflight to deduplicate 64 cold walks to 1 walk (<=4 root tree reads), got %d", got)
+	}
+
+	// 3. snapshotCache cap: inserting > 256 distinct snapshots must keep cache bounded at 256.
+	capSvc := &service.EdgeReadService{
+		Auth:        sfFixture.mem.Auth,
+		Blobs:       sfFixture.mem.Blobs,
+		Repository:  sfFixture.mem.Repository,
+		Slices:      sfFixture.mem.Slices,
+		ObjectStore: sfFixture.mem.Objects,
+		TokenKey:    sfFixture.tokenKey,
+		Now:         func() time.Time { return sfFixture.now },
+	}
+	for i := 0; i < 300; i++ {
+		c := service.EdgeReadClaims{
+			Account:    "sunny",
+			Slice:      "neo",
+			SliceID:    sfFixture.neoSlice.Id,
+			RootTreeID: "synthetic-root-" + strconv.Itoa(i),
+			Kind:       service.EdgeObjectKindTrees,
+		}
+		if _, err := capSvc.AuthorizeTrees(context.Background(), c, []string{sfFixture.neoTreeID}); err != nil {
+			t.Fatalf("AuthorizeTrees(%d): %v", i, err)
+		}
+	}
+	if got := capSvc.SnapshotCacheLen(); got != 256 {
+		t.Fatalf("SnapshotCacheLen() after 300 distinct snapshots = %d, want 256", got)
 	}
 }

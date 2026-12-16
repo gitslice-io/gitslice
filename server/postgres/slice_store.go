@@ -478,7 +478,7 @@ func (s *SliceStore) CoveringIDsByPath(ctx context.Context, changedPaths []strin
 	byPrefix := map[string][]string{}
 	if err := sqldb.ChunkSlice(prefixes, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := s.readDB().QueryContext(ctx, `
 			select prefix, slice_id
 			from slice_included_paths
 			where prefix in (`+inSQL+`)
@@ -638,12 +638,13 @@ func scanSlice(row scanner) (*corev1.Slice, error) {
 
 // ListAllSlices returns every active (and optionally archived) slice across all accounts.
 func (s *SliceStore) ListAllSlices(ctx context.Context, includeArchived bool) ([]*corev1.Slice, error) {
-	d := dialectForDB(s.db)
+	db := s.readDB()
+	d := dialectForDB(db)
 	where := "where slices.deleted_at is null"
 	if !includeArchived {
 		where += " and slices.archived_at is null"
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := db.QueryContext(ctx, `
 		select `+sliceSelectColumnsFor(d)+`
 		from slices
 		join accounts on accounts.id = slices.account_id
@@ -665,7 +666,7 @@ func (s *SliceStore) ListAllSlices(ctx context.Context, includeArchived bool) ([
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := s.hydrateSlices(ctx, out); err != nil {
+	if err := s.hydrateSlicesWith(ctx, db, out); err != nil {
 		return nil, err
 	}
 	return out, nil

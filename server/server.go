@@ -355,6 +355,11 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		ClusterBus:         bus,
 		LeaseCoordinator:   db.Coordinator(),
 		NodeID:             nodeID,
+		LandQueue: service.LandQueueConfig{
+			Store:       db.LandQueue(),
+			Coordinator: db.Coordinator(),
+			NodeID:      nodeID,
+		},
 		OnCommitPublished: func(string) {
 			app.commitHydrator.Nudge()
 		},

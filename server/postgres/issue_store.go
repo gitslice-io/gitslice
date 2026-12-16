@@ -16,7 +16,15 @@ import (
 )
 
 type IssueStore struct {
-	db *sql.DB
+	db       *sql.DB
+	readPool *sql.DB
+}
+
+func (s *IssueStore) readDB() *sql.DB {
+	if s.readPool != nil {
+		return s.readPool
+	}
+	return s.db
 }
 
 func normalizeIssueLabels(raw []string) []string {
@@ -188,7 +196,11 @@ func scanIssueRow(row scanner) (*corev1.Issue, error) {
 }
 
 func (s *IssueStore) GetIssue(ctx context.Context, id string) (*corev1.Issue, error) {
-	iss, err := scanIssueRow(s.db.QueryRowContext(ctx, `
+	return s.getIssueWith(ctx, s.readDB(), id)
+}
+
+func (s *IssueStore) getIssueWith(ctx context.Context, q *sql.DB, id string) (*corev1.Issue, error) {
+	iss, err := scanIssueRow(q.QueryRowContext(ctx, `
 		select `+issueSelectColumns+`
 		from issues i
 		where i.id = $1
@@ -199,14 +211,15 @@ func (s *IssueStore) GetIssue(ctx context.Context, id string) (*corev1.Issue, er
 	if err != nil {
 		return nil, err
 	}
-	if err := s.populateLinkedChangesets(ctx, iss); err != nil {
+	if err := s.populateLinkedChangesetsWith(ctx, q, iss); err != nil {
 		return nil, err
 	}
 	return iss, nil
 }
 
 func (s *IssueStore) GetIssueByNumber(ctx context.Context, sliceID string, number int64) (*corev1.Issue, error) {
-	iss, err := scanIssueRow(s.db.QueryRowContext(ctx, `
+	db := s.readDB()
+	iss, err := scanIssueRow(db.QueryRowContext(ctx, `
 		select `+issueSelectColumns+`
 		from issues i
 		where i.slice_id = $1 and i.number = $2
@@ -217,7 +230,7 @@ func (s *IssueStore) GetIssueByNumber(ctx context.Context, sliceID string, numbe
 	if err != nil {
 		return nil, err
 	}
-	if err := s.populateLinkedChangesets(ctx, iss); err != nil {
+	if err := s.populateLinkedChangesetsWith(ctx, db, iss); err != nil {
 		return nil, err
 	}
 	return iss, nil
@@ -237,8 +250,9 @@ func (s *IssueStore) ListIssues(ctx context.Context, filter storage.ListIssuesFi
 		statusFilter = "open"
 	}
 
+	db := s.readDB()
 	var openCount, closedCount int32
-	cRows, err := s.db.QueryContext(ctx, `
+	cRows, err := db.QueryContext(ctx, `
 		select status, count(*)
 		from issues
 		where slice_id = $1
@@ -277,7 +291,7 @@ func (s *IssueStore) ListIssues(ctx context.Context, filter storage.ListIssuesFi
 		where = append(where, fmt.Sprintf("i.author_subject_id = $%d", len(args)))
 	}
 	args = append(args, limit*4)
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := db.QueryContext(ctx, `
 		select `+issueSelectColumns+`
 		from issues i
 		where `+strings.Join(where, " and ")+`
@@ -321,7 +335,7 @@ func (s *IssueStore) ListIssues(ctx context.Context, filter storage.ListIssuesFi
 	if err := rows.Err(); err != nil {
 		return storage.IssueListResult{}, err
 	}
-	if err := s.populateLinkedChangesets(ctx, out...); err != nil {
+	if err := s.populateLinkedChangesetsWith(ctx, db, out...); err != nil {
 		return storage.IssueListResult{}, err
 	}
 	return storage.IssueListResult{
@@ -410,7 +424,7 @@ func (s *IssueStore) UpdateIssue(ctx context.Context, in storage.UpdateIssueInpu
 	if err != nil {
 		return nil, err
 	}
-	return s.GetIssue(ctx, id)
+	return s.getIssueWith(ctx, s.db, id)
 }
 
 func (s *IssueStore) CreateIssueComment(ctx context.Context, issueID, authorSubjectID, body string) (*corev1.IssueComment, error) {
@@ -460,7 +474,7 @@ func (s *IssueStore) CreateIssueComment(ctx context.Context, issueID, authorSubj
 }
 
 func (s *IssueStore) ListIssueComments(ctx context.Context, issueID string) ([]*corev1.IssueComment, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		select id, issue_id, author_subject_id, body,
 		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id,
 		       created_at, updated_at
@@ -593,7 +607,7 @@ func (s *IssueStore) CloseFixedIssuesForChangeset(ctx context.Context, changeset
 	}
 	out := make([]*corev1.Issue, 0, len(closedIDs))
 	for _, id := range closedIDs {
-		if iss, gerr := s.GetIssue(ctx, id); gerr == nil && iss != nil {
+		if iss, gerr := s.getIssueWith(ctx, s.db, id); gerr == nil && iss != nil {
 			out = append(out, iss)
 		}
 	}
@@ -601,6 +615,10 @@ func (s *IssueStore) CloseFixedIssuesForChangeset(ctx context.Context, changeset
 }
 
 func (s *IssueStore) populateLinkedChangesets(ctx context.Context, issues ...*corev1.Issue) error {
+	return s.populateLinkedChangesetsWith(ctx, s.readDB(), issues...)
+}
+
+func (s *IssueStore) populateLinkedChangesetsWith(ctx context.Context, q *sql.DB, issues ...*corev1.Issue) error {
 	if len(issues) == 0 {
 		return nil
 	}
@@ -618,7 +636,7 @@ func (s *IssueStore) populateLinkedChangesets(ctx context.Context, issues ...*co
 	}
 	return sqldb.ChunkSlice(ids, 500, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := q.QueryContext(ctx, `
 			select l.issue_id, c.id, c.title, c.status, l.relation
 			from issue_changeset_links l
 			join changesets c on c.id = l.changeset_id
@@ -681,7 +699,7 @@ func (s *IssueStore) ClaimIssue(ctx context.Context, in storage.ClaimIssueInput)
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		cur, gerr := s.GetIssue(ctx, id)
+		cur, gerr := s.getIssueWith(ctx, s.db, id)
 		if gerr != nil {
 			return nil, gerr
 		}
@@ -690,7 +708,7 @@ func (s *IssueStore) ClaimIssue(ctx context.Context, in storage.ClaimIssueInput)
 		}
 		return nil, fmt.Errorf("%w: issue #%d is already claimed until %s", storage.ErrConflict, cur.GetNumber(), cur.GetClaimExpiresAt())
 	}
-	return s.GetIssue(ctx, id)
+	return s.getIssueWith(ctx, s.db, id)
 }
 
 func (s *IssueStore) RenewIssueClaim(ctx context.Context, in storage.RenewIssueClaimInput) (*corev1.Issue, error) {
@@ -721,12 +739,12 @@ func (s *IssueStore) RenewIssueClaim(ctx context.Context, in storage.RenewIssueC
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		if _, gerr := s.GetIssue(ctx, id); gerr != nil {
+		if _, gerr := s.getIssueWith(ctx, s.db, id); gerr != nil {
 			return nil, gerr
 		}
 		return nil, fmt.Errorf("%w: caller does not hold an active claim on this issue", storage.ErrConflict)
 	}
-	return s.GetIssue(ctx, id)
+	return s.getIssueWith(ctx, s.db, id)
 }
 
 func (s *IssueStore) ReleaseIssueClaim(ctx context.Context, in storage.ReleaseIssueClaimInput) (*corev1.Issue, error) {
@@ -763,10 +781,10 @@ func (s *IssueStore) ReleaseIssueClaim(ctx context.Context, in storage.ReleaseIs
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		if _, gerr := s.GetIssue(ctx, id); gerr != nil {
+		if _, gerr := s.getIssueWith(ctx, s.db, id); gerr != nil {
 			return nil, gerr
 		}
 		return nil, fmt.Errorf("%w: issue claim is held by another subject", storage.ErrConflict)
 	}
-	return s.GetIssue(ctx, id)
+	return s.getIssueWith(ctx, s.db, id)
 }

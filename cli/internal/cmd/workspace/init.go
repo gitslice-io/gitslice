@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/transfer"
 	"gitslice.io/gitslice/cli/internal/warmcache"
 	wsmeta "gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/internal/worktree"
@@ -276,7 +277,16 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 	if err := wsmeta.WriteBaseSnapshot(root, wsmeta.BaseSnapshot{CommitID: commitID, Files: map[string]wsmeta.BaseSnapshotFile{}}); err != nil {
 		return err
 	}
-	hydrated, err := worktree.HydrateListing(callCtx, conn, root, ws, checkout, cache)
+	hydrateCtx := callCtx
+	if edge, edgeErr := transfer.NewEdgeClient(transfer.EdgeConfig{
+		ServerAddr: cfg.ServerAddr,
+		Token:      cfg.Token,
+		SliceRef:   ref,
+		CommitID:   commitID,
+	}); edgeErr == nil && edge != nil {
+		hydrateCtx = transfer.WithEdgeClient(callCtx, edge)
+	}
+	hydrated, err := worktree.HydrateListing(hydrateCtx, conn, root, ws, checkout, cache)
 	if err != nil {
 		return err
 	}
@@ -311,7 +321,7 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 		if target != nil && target.Changeset != nil {
 			changesetID = target.Changeset.Id
 		}
-		summary := hydrateInitWarmCaches(callCtx, conn, cache, root, ref, slice.Definition.IncludedPaths, changesetID)
+		summary := hydrateInitWarmCaches(callCtx, app, cfg, conn, cache, root, ref, slice.Definition.IncludedPaths, changesetID)
 		warmSummary = &summary
 	}
 	guides := DiscoverWorkspaceAgentGuidesAt(root, slice.Definition.IncludedPaths)
@@ -471,6 +481,8 @@ func HydrateWarmCacheBestEffort(app clibase.App, deps Deps, ctx context.Context,
 	defer conn.Close()
 	summary := hydrateInitWarmCaches(
 		deps.authContext(ctx, cfg),
+		app,
+		cfg,
 		conn,
 		cache,
 		root,
@@ -485,6 +497,8 @@ func HydrateWarmCacheBestEffort(app clibase.App, deps Deps, ctx context.Context,
 
 func hydrateInitWarmCaches(
 	ctx context.Context,
+	app clibase.App,
+	cfg wsmeta.UserConfig,
 	conn *grpc.ClientConn,
 	objCache *clientcache.ObjectCache,
 	root string,
@@ -524,6 +538,24 @@ func hydrateInitWarmCaches(
 		Cache:       corev1.NewCacheServiceClient(conn),
 		Blob:        corev1.NewBlobServiceClient(conn),
 		ObjectCache: objCache,
+	}
+	disableEdge := false
+	edgeURL := ""
+	if app != nil {
+		if v := strings.ToLower(strings.TrimSpace(app.Getenv("GS_DISABLE_EDGE_READ"))); v == "1" || v == "true" || v == "yes" {
+			disableEdge = true
+		}
+		edgeURL = app.Getenv("GS_EDGE_URL")
+	}
+	if !disableEdge {
+		if edgeClient, edgeErr := transfer.NewEdgeClient(transfer.EdgeConfig{
+			ServerAddr: cfg.ServerAddr,
+			EdgeURL:    edgeURL,
+			Token:      cfg.Token,
+			SliceRef:   sliceRef,
+		}); edgeErr == nil {
+			clients.Edge = edgeClient
+		}
 	}
 	for _, item := range selected {
 		res, herr := warmcache.HydrateMount(ctx, clients, root, item.Location, item.Mount, sliceRef, scope, warmcache.MountOptions{})
@@ -615,7 +647,16 @@ func RunHydrate(app clibase.App, deps Deps, ctx context.Context, opts clibase.Op
 	if baseCommitID == "" {
 		return clibase.UserError("invalid_workspace_state", "workspace has no base commit", "Run gs init <slice|account:slice> again.")
 	}
-	hydrated, err := worktree.HydrateWorkspacePaths(deps.authContext(ctx, cfg), deps.worktreeHost(app), conn, ws, baseCommitID, requested, cache)
+	hydrateCtx := deps.authContext(ctx, cfg)
+	if edge, edgeErr := transfer.NewEdgeClient(transfer.EdgeConfig{
+		ServerAddr: cfg.ServerAddr,
+		Token:      cfg.Token,
+		SliceRef:   &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice},
+		CommitID:   baseCommitID,
+	}); edgeErr == nil && edge != nil {
+		hydrateCtx = transfer.WithEdgeClient(hydrateCtx, edge)
+	}
+	hydrated, err := worktree.HydrateWorkspacePaths(hydrateCtx, deps.worktreeHost(app), conn, ws, baseCommitID, requested, cache)
 	if err != nil {
 		return err
 	}

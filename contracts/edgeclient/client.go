@@ -28,8 +28,26 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	"gitslice.io/gitslice/core/objectid"
-	"gitslice.io/gitslice/core/treestore"
 )
+
+// TreeNode is the wire representation of a gitslice.tree.v1 directory node
+// returned by /v1/objects/trees/*. Defining it here avoids linking server
+// storage packages (core/treestore) into client binaries such as cmd/gs.
+type TreeNode struct {
+	Version string      `json:"version"`
+	Entries []TreeEntry `json:"entries"`
+}
+
+// TreeEntry is one directory entry inside a [TreeNode].
+type TreeEntry struct {
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	Mode        uint32 `json:"mode,omitempty"`
+	TreeID      string `json:"tree_id,omitempty"`
+	BlobID      string `json:"blob_id,omitempty"`
+	ContentHash string `json:"content_hash,omitempty"`
+	Size        int64  `json:"size,omitempty"`
+}
 
 const (
 	batchBinaryMIME  = "application/vnd.gitslice.batch.v1"
@@ -160,6 +178,14 @@ type Client struct {
 	tokenExpiry   time.Time
 	refreshFlight *tokenRefresh
 	zstdDecPool   sync.Pool
+}
+
+// EdgeBaseURL returns the configured base URL for /v1/objects/* requests.
+func (c *Client) EdgeBaseURL() string {
+	if c == nil {
+		return ""
+	}
+	return c.edgeBaseURL
 }
 
 type tokenRefresh struct {
@@ -450,7 +476,7 @@ func (c *Client) GetBlob(ctx context.Context, blobID string) ([]byte, error) {
 // GetTree fetches a single immutable tree node ("sha256:<64-hex>"),
 // decompresses zstd/gzip, parses the gitslice.tree.v1 JSON, and verifies that
 // the decoded node hashes to treeID.
-func (c *Client) GetTree(ctx context.Context, treeID string) (*treestore.Node, []byte, error) {
+func (c *Client) GetTree(ctx context.Context, treeID string) (*TreeNode, []byte, error) {
 	if err := validateObjectID(treeID); err != nil {
 		return nil, nil, err
 	}
@@ -533,16 +559,16 @@ func (c *Client) GetBlobsBatch(ctx context.Context, blobIDs []string) (map[strin
 
 // GetTreesBatch fetches multiple trees in chunked POST /v1/objects/trees:batch
 // round-trips, verifying the content-addressed TreeID of every received node.
-func (c *Client) GetTreesBatch(ctx context.Context, treeIDs []string) (map[string]*treestore.Node, []string, error) {
+func (c *Client) GetTreesBatch(ctx context.Context, treeIDs []string) (map[string]*TreeNode, []string, error) {
 	if len(treeIDs) == 0 {
-		return map[string]*treestore.Node{}, nil, nil
+		return map[string]*TreeNode{}, nil, nil
 	}
 	unique, err := validateAndDedupeIDs(treeIDs)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	found := make(map[string]*treestore.Node, len(unique))
+	found := make(map[string]*TreeNode, len(unique))
 	var missing []string
 	for start := 0; start < len(unique); start += c.maxBatchItems {
 		end := min(start+c.maxBatchItems, len(unique))
@@ -875,8 +901,8 @@ func decodeJSONBatch(raw []byte, isBlob bool) ([]batchItemResult, error) {
 	return out, nil
 }
 
-func decodeAndVerifyTree(expectedTreeID string, raw []byte) (*treestore.Node, error) {
-	var node treestore.Node
+func decodeAndVerifyTree(expectedTreeID string, raw []byte) (*TreeNode, error) {
+	var node TreeNode
 	if err := json.Unmarshal(raw, &node); err != nil {
 		return nil, fmt.Errorf("decode tree %s: %w", expectedTreeID, err)
 	}

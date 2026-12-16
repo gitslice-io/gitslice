@@ -115,7 +115,7 @@ func (s *ChangesetStore) UpsertPatchsetConversation(ctx context.Context, rec sto
 }
 
 func (s *ChangesetStore) GetPatchsetConversationRecord(ctx context.Context, changesetID, patchsetID string) (*storage.PatchsetConversationRecord, error) {
-	row := s.db.QueryRowContext(ctx, `
+	row := s.readDB().QueryRowContext(ctx, `
 		select changeset_id, patchset_id, harness, harness_version, external_session_id,
 		       models_json, turn_count, mode, redacted, start_cursor, end_cursor,
 		       input_tokens, output_tokens, payload_hash, created_at
@@ -145,13 +145,17 @@ func (s *ChangesetStore) DeletePatchsetConversation(ctx context.Context, changes
 }
 
 func (s *ChangesetStore) listPatchsetConversationSummaries(ctx context.Context, changesetIDs []string) (map[string]*corev1.PatchsetConversationSummary, error) {
+	return s.listPatchsetConversationSummariesWith(ctx, s.db, changesetIDs)
+}
+
+func (s *ChangesetStore) listPatchsetConversationSummariesWith(ctx context.Context, q dbtx, changesetIDs []string) (map[string]*corev1.PatchsetConversationSummary, error) {
 	out := make(map[string]*corev1.PatchsetConversationSummary)
 	if len(changesetIDs) == 0 {
 		return out, nil
 	}
 	err := sqldb.ChunkSlice(changesetIDs, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := q.QueryContext(ctx, `
 			select changeset_id, patchset_id, harness, harness_version, external_session_id,
 			       models_json, turn_count, mode, redacted, start_cursor, end_cursor,
 			       input_tokens, output_tokens, payload_hash, created_at

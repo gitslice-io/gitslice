@@ -6,6 +6,7 @@ import (
 
 	"gitslice.io/gitslice/cli/internal/transfer"
 	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/contracts/edgeclient"
 	"gitslice.io/gitslice/core/diffutil"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -21,6 +22,7 @@ type (
 	TransferManager      = transfer.Manager
 	TransferFetchRequest = transfer.FetchRequest
 	TransferFetchResult  = transfer.FetchResult
+	TransferEdgeConfig   = transfer.EdgeConfig
 	BlobUploadSource     = transfer.BlobUploadSource
 	remoteReadTarget     = transfer.RemoteReadTarget
 	blobAttachStats      = transfer.AttachStats
@@ -37,6 +39,58 @@ const (
 
 func NewTransferManager(repo TransferRepoClient, blob corev1.BlobServiceClient, sliceRef *corev1.SliceRef, cache *clientcache.ObjectCache) *TransferManager {
 	return transfer.NewManager(repo, blob, sliceRef, cache)
+}
+
+// NewEdgeClientForConfig constructs an *edgeclient.Client when cfg.ServerAddr,
+// cfg.Token, and sliceRef are configured and GS_DISABLE_EDGE_READ is not set.
+func NewEdgeClientForConfig(ctx context.Context, cfg UserConfig, sliceRef *corev1.SliceRef, commitID string) *edgeclient.Client {
+	if cfg.ServerAddr == "" || cfg.Token == "" || sliceRef == nil {
+		return nil
+	}
+	edge, err := transfer.NewEdgeClient(transfer.EdgeConfig{
+		ServerAddr: cfg.ServerAddr,
+		Token:      cfg.Token,
+		Insecure:   insecureTransportRequested(insecureFromContext(ctx)),
+		SliceRef:   sliceRef,
+		CommitID:   commitID,
+	})
+	if err != nil {
+		return nil
+	}
+	return edge
+}
+
+// NewTransferManagerWithConfig constructs a TransferManager and attaches an
+// edgeclient when cfg.ServerAddr, cfg.Token, and sliceRef are present.
+func NewTransferManagerWithConfig(
+	ctx context.Context,
+	cfg UserConfig,
+	repo TransferRepoClient,
+	blob corev1.BlobServiceClient,
+	sliceRef *corev1.SliceRef,
+	cache *clientcache.ObjectCache,
+) *TransferManager {
+	tm := transfer.NewManager(repo, blob, sliceRef, cache)
+	tm.Edge = NewEdgeClientForConfig(ctx, cfg, sliceRef, "")
+	return tm
+}
+
+func (s *Session) newTransferManager(sliceRef *corev1.SliceRef, cache *clientcache.ObjectCache) *TransferManager {
+	if s == nil {
+		return transfer.NewManager(nil, nil, sliceRef, cache)
+	}
+	tm := transfer.NewManager(s.Repository(), s.Blob(), sliceRef, cache)
+	if s.cfg.ServerAddr != "" && s.cfg.Token != "" && sliceRef != nil {
+		if edge, err := transfer.NewEdgeClient(transfer.EdgeConfig{
+			ServerAddr: s.cfg.ServerAddr,
+			Token:      s.cfg.Token,
+			Insecure:   insecureTransportRequested(s.r.Insecure || insecureFromContext(s.callCtx)),
+			SliceRef:   sliceRef,
+		}); err == nil && edge != nil {
+			tm.Edge = edge
+		}
+	}
+	return tm
 }
 
 func BlobBytesSources(byHash map[string][]byte) map[string]BlobUploadSource {

@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/cli/internal/checkexec"
+	"gitslice.io/gitslice/cli/internal/transfer"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/edgeclient"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc"
@@ -603,4 +605,28 @@ func (d *Daemon) finishOnce() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+func (d *Daemon) newEdgeClient(ctx context.Context, serverAddr string, sliceRef *corev1.SliceRef, commitID string) *edgeclient.Client {
+	if d == nil || sliceRef == nil {
+		return nil
+	}
+	addr := strings.TrimSpace(serverAddr)
+	if addr == "" {
+		addr = strings.TrimSpace(d.Host.ServerAddr)
+	}
+	if addr == "" || strings.TrimSpace(d.Host.Token) == "" {
+		return nil
+	}
+	edge, err := transfer.NewEdgeClient(transfer.EdgeConfig{
+		ServerAddr: addr,
+		Token:      d.Host.Token,
+		Insecure:   d.Host.Insecure || d.Host.insecureFromContext(ctx),
+		SliceRef:   sliceRef,
+		CommitID:   commitID,
+	})
+	if err != nil {
+		return nil
+	}
+	return edge
 }

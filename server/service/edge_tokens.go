@@ -17,6 +17,7 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/storage"
+	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -37,7 +38,9 @@ const (
 
 	maxEdgeTokenPayloadBytes = 32 << 10
 	maxEdgeTokenClockSkewSec = 60
-	maxSliceSnapshotCache    = 256
+	maxSnapshotCacheEntries  = 256
+	maxSliceSnapshotCache    = maxSnapshotCacheEntries
+	snapshotWalkTimeout      = 30 * time.Second
 	edgeTokenKeyDomain       = "gitslice edge read tokens v1"
 )
 
@@ -340,6 +343,18 @@ type EdgeReadService struct {
 
 	cacheMu       sync.Mutex
 	snapshotCache map[string]sliceSnapshotObjects
+	snapshotOrder []string
+	snapshotGroup singleflight.Group
+}
+
+// SnapshotCacheLen returns the number of cached slice snapshot entries.
+func (s *EdgeReadService) SnapshotCacheLen() int {
+	if s == nil {
+		return 0
+	}
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	return len(s.snapshotCache)
 }
 
 type sliceSnapshotObjects struct {
@@ -729,6 +744,43 @@ func (s *EdgeReadService) resolveSliceSnapshot(
 	}
 	s.cacheMu.Unlock()
 
+	ch := s.snapshotGroup.DoChan(cacheKey, func() (any, error) {
+		s.cacheMu.Lock()
+		if snap, ok := s.snapshotCache[cacheKey]; ok {
+			s.cacheMu.Unlock()
+			return snap, nil
+		}
+		s.cacheMu.Unlock()
+
+		// Detach from leader cancellation so one canceled HTTP request never
+		// aborts a cold tree walk shared by concurrent peers.
+		walkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotWalkTimeout)
+		defer cancel()
+
+		snap, err := s.walkSliceSnapshot(walkCtx, includedPaths, resolvedRoot)
+		if err != nil {
+			return sliceSnapshotObjects{}, err
+		}
+		s.storeSnapshotCacheEntry(cacheKey, snap)
+		return snap, nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return sliceSnapshotObjects{}, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return sliceSnapshotObjects{}, res.Err
+		}
+		return res.Val.(sliceSnapshotObjects), nil
+	}
+}
+
+func (s *EdgeReadService) walkSliceSnapshot(
+	ctx context.Context,
+	includedPaths []string,
+	resolvedRoot string,
+) (sliceSnapshotObjects, error) {
 	snap := sliceSnapshotObjects{
 		trees: make(map[string]struct{}),
 		blobs: make(map[string]struct{}),
@@ -798,14 +850,28 @@ func (s *EdgeReadService) resolveSliceSnapshot(
 		}
 	}
 
+	return snap, nil
+}
+
+func (s *EdgeReadService) storeSnapshotCacheEntry(cacheKey string, snap sliceSnapshotObjects) {
 	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
 	if s.snapshotCache == nil {
-		s.snapshotCache = make(map[string]sliceSnapshotObjects)
-	} else if len(s.snapshotCache) >= maxSliceSnapshotCache {
-		clear(s.snapshotCache)
+		s.snapshotCache = make(map[string]sliceSnapshotObjects, maxSnapshotCacheEntries)
+	}
+	if _, exists := s.snapshotCache[cacheKey]; !exists {
+		for len(s.snapshotCache) >= maxSnapshotCacheEntries && len(s.snapshotOrder) > 0 {
+			oldest := s.snapshotOrder[0]
+			copy(s.snapshotOrder, s.snapshotOrder[1:])
+			s.snapshotOrder[len(s.snapshotOrder)-1] = ""
+			s.snapshotOrder = s.snapshotOrder[:len(s.snapshotOrder)-1]
+			delete(s.snapshotCache, oldest)
+		}
+		if len(s.snapshotCache) >= maxSnapshotCacheEntries {
+			clear(s.snapshotCache)
+			s.snapshotOrder = s.snapshotOrder[:0]
+		}
+		s.snapshotOrder = append(s.snapshotOrder, cacheKey)
 	}
 	s.snapshotCache[cacheKey] = snap
-	s.cacheMu.Unlock()
-
-	return snap, nil
 }

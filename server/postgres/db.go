@@ -59,6 +59,7 @@ type DB struct {
 	notifications  *NotificationStore
 	caches         *CacheStore
 	projectors     *ProjectorStore
+	landQueue      *LandQueueStore
 	blames         *BlameStore
 	mirrors        *GitMirrorStore
 	packedObjects  *PackedObjectStore
@@ -352,6 +353,11 @@ func (d *DB) Projectors() *ProjectorStore {
 	return d.projectors
 }
 
+// LandQueue returns the durable speculative land queue store.
+func (d *DB) LandQueue() *LandQueueStore {
+	return d.landQueue
+}
+
 // PackedObjects returns the Postgres byte-range index for packed object storage.
 func (d *DB) PackedObjects() *PackedObjectStore {
 	return d.packedObjects
@@ -382,6 +388,7 @@ func (d *DB) initStores() {
 	d.slices = &SliceStore{db: d.db, readPool: d.readPool}
 	d.changesets = &ChangesetStore{
 		db:         d.db,
+		readPool:   d.readPool,
 		publishDB:  d.publishDB,
 		objects:    d.logObjects,
 		repository: d.repository,
@@ -392,12 +399,13 @@ func (d *DB) initStores() {
 	d.checks = &CheckStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
 	d.events = &EventStore{db: d.db}
 	d.automations = &AutomationStore{db: d.db, objects: d.logObjects}
-	d.issues = &IssueStore{db: d.db}
-	d.releases = &ReleaseStore{db: d.db}
+	d.issues = &IssueStore{db: d.db, readPool: d.readPool}
+	d.releases = &ReleaseStore{db: d.db, readPool: d.readPool}
 	d.codeIntel = &CodeIntelStore{db: d.db, readPool: d.readPool}
 	d.notifications = &NotificationStore{db: d.db}
 	d.caches = &CacheStore{db: d.db, readPool: d.readPool}
 	d.projectors = &ProjectorStore{db: d.db}
+	d.landQueue = &LandQueueStore{db: d.db, readPool: d.readPool}
 	d.blames = &BlameStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
 	d.mirrors = &GitMirrorStore{db: d.db}
 	d.packedObjects = &PackedObjectStore{db: d.db, readPool: d.readPool, writeDB: d.publishDB}

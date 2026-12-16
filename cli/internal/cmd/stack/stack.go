@@ -405,14 +405,19 @@ func MaterializeWorkspaceSnapshot(app clibase.App, deps Deps, ctx context.Contex
 	if err != nil {
 		return err
 	}
+	repo := corev1.NewRepositoryServiceClient(conn)
 	blob := corev1.NewBlobServiceClient(conn)
 	paths := make([]string, 0, len(snapshot.Files))
+	toWrite := make([]workspace.BaseSnapshotFile, 0, len(snapshot.Files))
 	for p := range snapshot.Files {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
 	for _, p := range paths {
-		file := snapshot.Files[p]
+		toWrite = append(toWrite, snapshot.Files[p])
+	}
+	prefetchSnapshotFiles(deps, ctx, repo, blob, cache, cfg, ws, snapshot.CommitID, toWrite)
+	for _, file := range toWrite {
 		if err := WriteSnapshotFile(deps, ctx, blob, cache, cfg, ws, root, file); err != nil {
 			return err
 		}
@@ -488,14 +493,70 @@ func MaterializeSnapshotDeltaAt(
 	if err != nil {
 		return err
 	}
+	repo := corev1.NewRepositoryServiceClient(conn)
 	blob := corev1.NewBlobServiceClient(conn)
 	sort.Slice(toWrite, func(i, j int) bool { return toWrite[i].Path < toWrite[j].Path })
+	prefetchSnapshotFiles(deps, ctx, repo, blob, cache, cfg, ws, toSnapshot.CommitID, toWrite)
 	for _, file := range toWrite {
 		if err := WriteSnapshotFile(deps, ctx, blob, cache, cfg, ws, root, file); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func prefetchSnapshotFiles(
+	deps Deps,
+	ctx context.Context,
+	repo corev1.RepositoryServiceClient,
+	blob corev1.BlobServiceClient,
+	cache *clientcache.ObjectCache,
+	cfg workspace.UserConfig,
+	ws workspace.Config,
+	commitID string,
+	files []workspace.BaseSnapshotFile,
+) {
+	if cache == nil || len(files) == 0 {
+		return
+	}
+	targets := make([]transfer.RemoteReadTarget, 0, len(files))
+	seen := make(map[string]struct{}, len(files))
+	for _, f := range files {
+		if f.ContentHash == "" {
+			continue
+		}
+		if _, dup := seen[f.ContentHash]; dup {
+			continue
+		}
+		seen[f.ContentHash] = struct{}{}
+		if cache.Exists(f.ContentHash) {
+			continue
+		}
+		targets = append(targets, transfer.RemoteReadTarget{
+			Path:        f.Path,
+			ContentHash: f.ContentHash,
+			Size:        f.Size,
+		})
+	}
+	if len(targets) == 0 {
+		return
+	}
+	sliceRef := &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}
+	tm := transfer.NewManager(repo, blob, sliceRef, cache)
+	if edge, err := transfer.NewEdgeClient(transfer.EdgeConfig{
+		ServerAddr: cfg.ServerAddr,
+		Token:      cfg.Token,
+		SliceRef:   sliceRef,
+		CommitID:   commitID,
+	}); err == nil && edge != nil {
+		tm.Edge = edge
+	}
+	// Best-effort batched prefetch: any file still missing falls back to WriteSnapshotFile.
+	_, _ = tm.FetchFilesToCache(deps.authContext(ctx, cfg), transfer.FetchRequest{
+		CommitID:          commitID,
+		Targets:           targets,
+		SkipExistingCheck: true,
+	})
 }
 
 // WriteSnapshotFile materializes a single snapshot file under root from cache

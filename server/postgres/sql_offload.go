@@ -101,6 +101,11 @@ func (d *DB) CompactSQLStorage(ctx context.Context, batchSize int, outboxBefore,
 	} else {
 		stats.BlameSnapshotsDeleted += deleted
 	}
+	if d.landQueue != nil {
+		if _, err := d.landQueue.PruneTerminalLandQueueEntries(ctx, now.Add(-storage.DefaultLandQueueRetention), pruneLimit); err != nil {
+			return stats, err
+		}
+	}
 	if d.logObjects == nil {
 		return stats, nil
 	}

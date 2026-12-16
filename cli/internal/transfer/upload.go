@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/grpccomp"
+	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
@@ -137,6 +139,56 @@ func ensureCachedBlobFromWorkingFile(cache *clientcache.ObjectCache, hash string
 		return fmt.Errorf("workspace file %s changed before upload: got hash %s, want %s", wf.AbsPath, cached.ContentHash, hash)
 	}
 	return nil
+}
+
+type largeWorkingFile struct {
+	absPath string
+	size    int64
+}
+
+func directLargeWorkingFile(cache *clientcache.ObjectCache, hash string, filesByHash map[string]WorkingFileRef) (largeWorkingFile, bool) {
+	if cache != nil && cache.Exists(hash) {
+		return largeWorkingFile{}, false
+	}
+	wf, ok := filesByHash[hash]
+	if !ok || wf.AbsPath == "" || workspace.IsSymlinkMode(wf.Mode) {
+		return largeWorkingFile{}, false
+	}
+	info, err := os.Stat(wf.AbsPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= StreamThresholdBytes {
+		return largeWorkingFile{}, false
+	}
+	return largeWorkingFile{absPath: wf.AbsPath, size: info.Size()}, true
+}
+
+func uploadLargeWorkingFile(ctx context.Context, blobClient corev1.BlobServiceClient, sliceRef *corev1.SliceRef, hash, absPath string) (*corev1.UploadBlobResponse, error) {
+	var resp *corev1.UploadBlobResponse
+	err := RetryTransient(ctx, DefaultRPCMaxAttempts, func() error {
+		f, err := os.Open(absPath)
+		if err != nil {
+			return fmt.Errorf("open workspace file %s: %w", absPath, err)
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			return fmt.Errorf("stat workspace file %s: %w", absPath, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("workspace file %s is no longer a regular file", absPath)
+		}
+		hasher := objectid.NewBlobHasher()
+		r := io.TeeReader(io.LimitReader(f, info.Size()), hasher)
+		var callErr error
+		resp, callErr = UploadBlobReader(ctx, blobClient, sliceRef, hash, info.Size(), r)
+		if callErr != nil {
+			return callErr
+		}
+		if got := hasher.RawContentHash(); got != hash {
+			return fmt.Errorf("workspace file %s changed before upload: got hash %s, want %s", absPath, got, hash)
+		}
+		return nil
+	})
+	return resp, err
 }
 
 const uploadBatchBytes = 16 << 20

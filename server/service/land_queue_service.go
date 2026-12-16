@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
@@ -151,6 +152,9 @@ func (l *ServiceBatchLander) LandEntry(ctx context.Context, _ LandQueueKey, entr
 	if l == nil || l.Changesets == nil {
 		return "", fmt.Errorf("service batch lander is not configured")
 	}
+	if optionalSubject(ctx) == "" && strings.TrimSpace(entry.SubmittedBy) != "" {
+		ctx = authctx.WithSubjectID(ctx, strings.TrimSpace(entry.SubmittedBy))
+	}
 	res, err := l.Changesets.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
 		ChangesetId:               entry.ChangesetID,
 		ExpectedCurrentPatchsetId: entry.ExpectedCurrentPatchsetID,
@@ -187,6 +191,15 @@ func NewServiceLandQueue(changesets *ChangesetService, checks *CheckService, cfg
 
 // Queue exposes the underlying LandQueue for server-internal callers.
 func (s *ServiceLandQueue) Queue() *LandQueue { return s.queue }
+
+// Recover reloads persisted non-terminal entries from the durable store,
+// resets orphaned in-flight entries to queued, and wakes lane workers.
+func (s *ServiceLandQueue) Recover(ctx context.Context) (int, error) {
+	if s == nil || s.queue == nil {
+		return 0, nil
+	}
+	return s.queue.Recover(ctx)
+}
 
 // Submit authorizes and enqueues an async land intent for changesetID.
 func (s *ServiceLandQueue) Submit(ctx context.Context, changesetID, expectedPatchsetID string) (LandEntry, error) {
@@ -241,7 +254,7 @@ func (s *ServiceLandQueue) Cancel(ctx context.Context, changesetID string) (Land
 	if _, err := s.changesets.getChangesetForAction(ctx, subjectID, changesetID, authz.ActionSubmit); err != nil {
 		return LandEntry{}, err
 	}
-	entry, err := s.queue.Cancel(changesetID)
+	entry, err := s.queue.CancelContext(ctx, changesetID)
 	if err != nil {
 		return entry, landQueueGRPCError(err)
 	}
@@ -253,7 +266,7 @@ func (s *ServiceLandQueue) Status(ctx context.Context, changesetID string) (Land
 	if _, err := s.changesets.getChangesetForAction(ctx, optionalSubject(ctx), changesetID, authz.ActionRead); err != nil {
 		return LandEntry{}, err
 	}
-	entry, err := s.queue.Status(changesetID)
+	entry, err := s.queue.StatusContext(ctx, changesetID)
 	if err != nil {
 		return LandEntry{}, landQueueGRPCError(err)
 	}
@@ -280,7 +293,7 @@ func (s *ServiceLandQueue) List(ctx context.Context, slice *corev1.SliceRef, tar
 	if _, err := resolveAuthorizedSlice(ctx, s.changesets.Auth, s.changesets.Slices, optionalSubject(ctx), slice, authz.ActionRead); err != nil {
 		return nil, err
 	}
-	return s.queue.List(LandQueueKey{Account: slice.GetAccount(), Slice: slice.GetSlice(), TargetRef: targetRef}, includeTerminal), nil
+	return s.queue.ListContext(ctx, LandQueueKey{Account: slice.GetAccount(), Slice: slice.GetSlice(), TargetRef: targetRef}, includeTerminal), nil
 }
 
 // Close shuts the queue down.

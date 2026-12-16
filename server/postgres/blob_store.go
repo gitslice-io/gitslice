@@ -98,9 +98,30 @@ func (s *BlobStore) GetByIDs(ctx context.Context, blobIDs []string) (map[string]
 	if len(blobIDs) == 0 {
 		return out, nil
 	}
-	err := sqldb.ChunkSlice(blobIDs, 1000, func(chunk []string) error {
+	uniqueIDs := uniqueStringsPreservingOrder(blobIDs)
+	if err := getBlobsByIDsFrom(ctx, s.readDB(), uniqueIDs, out); err != nil {
+		return nil, err
+	}
+	if s.readPool != nil && s.readPool != s.db && len(out) < len(uniqueIDs) {
+		missing := make([]string, 0, len(uniqueIDs)-len(out))
+		for _, id := range uniqueIDs {
+			if _, ok := out[id]; !ok {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) > 0 {
+			if err := getBlobsByIDsFrom(ctx, s.db, missing, out); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
+}
+
+func getBlobsByIDsFrom(ctx context.Context, q dbtx, blobIDs []string, out map[string]*corev1.BlobRecord) error {
+	return sqldb.ChunkSlice(blobIDs, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := q.QueryContext(ctx, `
 			select id, content_hash, size, storage_location, state
 			from blobs
 			where id in (`+inSQL+`)
@@ -118,7 +139,6 @@ func (s *BlobStore) GetByIDs(ctx context.Context, blobIDs []string) (map[string]
 		}
 		return rows.Err()
 	})
-	return out, err
 }
 
 func (s *BlobStore) GetByID(ctx context.Context, blobID string) (*corev1.BlobRecord, error) {
@@ -144,7 +164,7 @@ func (s *BlobStore) GetByContentHash(ctx context.Context, hashes []string) ([]*c
 	var out []*corev1.BlobRecord
 	err := sqldb.ChunkSlice(hashes, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := s.readDB().QueryContext(ctx, `
 			select id, content_hash, size, storage_location, state
 			from blobs
 			where content_hash in (`+inSQL+`)
@@ -204,7 +224,7 @@ func (s *BlobStore) SliceAssociations(ctx context.Context, sliceID string, conte
 	err := sqldb.ChunkSlice(contentHashes, 1000, func(chunk []string) error {
 		inSQL, inArgs := inClauseStrings(2, chunk)
 		args := append([]any{sliceID}, inArgs...)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := s.readDB().QueryContext(ctx, `
 			select content_hash
 			from blob_slices
 			where slice_id = $1 and content_hash in (`+inSQL+`)
@@ -234,7 +254,7 @@ func (s *BlobStore) PathsByContentHash(ctx context.Context, contentHashes []stri
 	}
 	err := sqldb.ChunkSlice(contentHashes, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := s.readDB().QueryContext(ctx, `
 			select distinct content_hash, path
 			from path_heads
 			where content_hash in (`+inSQL+`)
@@ -311,7 +331,7 @@ func (s *BlobStore) GitBlobIDs(ctx context.Context, contentHashes []string) (map
 	}
 	err := sqldb.ChunkSlice(contentHashes, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := s.readDB().QueryContext(ctx, `
 			select content_hash, git_blob_id from blobs
 			where content_hash in (`+inSQL+`) and git_blob_id is not null
 		`, args...)
@@ -361,7 +381,7 @@ func (s *BlobStore) BlobsByGitIDs(ctx context.Context, gitBlobIDs []string) (map
 	}
 	err := sqldb.ChunkSlice(gitBlobIDs, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.db.QueryContext(ctx, `
+		rows, err := s.readDB().QueryContext(ctx, `
 			select git_blob_id, id, content_hash, size, storage_location, state
 			from blobs
 			where git_blob_id in (`+inSQL+`)

@@ -3,15 +3,18 @@ package transfer
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/contracts/edgeclient"
 	"gitslice.io/gitslice/contracts/grpccomp"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
@@ -34,12 +37,16 @@ type pathResolver interface {
 }
 
 // Manager unifies batched ReadFiles / ReadBlobStream downloads into the
-// client object cache and GetBlobStatus + UploadBlobs uploads across CLI commands.
+// client object cache (preferring the immutable /v1/objects/* edge HTTP data
+// plane when configured) and GetBlobStatus + UploadBlobs uploads across CLI commands.
 type Manager struct {
 	Repo     RepoClient
 	Blob     corev1.BlobServiceClient
 	SliceRef *corev1.SliceRef
 	Cache    *clientcache.ObjectCache
+	Edge     *edgeclient.Client
+
+	edgeDisabled atomic.Bool
 }
 
 // NewManager constructs a transfer Manager.
@@ -54,6 +61,23 @@ func NewManager(
 		Blob:     blob,
 		SliceRef: sliceRef,
 		Cache:    cache,
+	}
+}
+
+// EdgeDisabled reports whether the Manager tripped its edge read circuit breaker
+// after encountering an unsupported or unavailable /v1/objects/* endpoint.
+func (tm *Manager) EdgeDisabled() bool {
+	return tm != nil && tm.edgeDisabled.Load()
+}
+
+func (tm *Manager) edgeAvailable() bool {
+	return tm != nil && tm.Edge != nil && !tm.edgeDisabled.Load()
+}
+
+func (tm *Manager) noteEdgeError(err error) {
+	if ShouldDisableEdge(err) {
+		tm.edgeDisabled.Store(true)
+		MarkEdgeUnavailable(tm.Edge)
 	}
 }
 
@@ -83,13 +107,15 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// FetchFilesToCache fetches targets into tm.Cache using bounded batched ReadFiles
-// RPCs for small files and ReadBlobStream for large files.
+// FetchFilesToCache fetches targets into tm.Cache using bounded batched fetches
+// (preferring Edge /v1/objects/blobs:batch with transparent ReadFiles fallback)
+// for small files and Edge /v1/objects/blobs/{id} (with 307 presigned redirects)
+// or ReadBlobStream for large files.
 func (tm *Manager) FetchFilesToCache(ctx context.Context, req FetchRequest) (FetchResult, error) {
 	res := FetchResult{
 		UnhashedData: map[string][]byte{},
 	}
-	if (req.CommitID == "" && req.RootTreeID == "") || len(req.Targets) == 0 || (tm.Repo == nil && tm.Blob == nil) {
+	if (req.CommitID == "" && req.RootTreeID == "") || len(req.Targets) == 0 || (tm.Repo == nil && tm.Blob == nil && tm.Edge == nil) {
 		return res, nil
 	}
 
@@ -125,7 +151,7 @@ func (tm *Manager) FetchFilesToCache(ctx context.Context, req FetchRequest) (Fet
 			seenPaths[t.Path] = struct{}{}
 		}
 
-		if (t.Path == "" && t.ContentHash != "") || (t.Size > StreamThresholdBytes && tm.Blob != nil && t.ContentHash != "") {
+		if (t.Path == "" && t.ContentHash != "") || (t.Size > StreamThresholdBytes && (tm.Blob != nil || tm.edgeAvailable()) && t.ContentHash != "") {
 			large = append(large, t)
 			continue
 		}
@@ -203,6 +229,59 @@ func (tm *Manager) FetchFilesToCache(ctx context.Context, req FetchRequest) (Fet
 	return res, nil
 }
 
+func (tm *Manager) fetchBatchViaEdge(
+	ctx context.Context,
+	targets []RemoteReadTarget,
+	mu *sync.Mutex,
+	out *FetchResult,
+) ([]RemoteReadTarget, error) {
+	hashes := make([]string, 0, len(targets))
+	seen := make(map[string]struct{}, len(targets))
+	for _, t := range targets {
+		if !IsValidEdgeObjectID(t.ContentHash) {
+			continue
+		}
+		if _, dup := seen[t.ContentHash]; dup {
+			continue
+		}
+		seen[t.ContentHash] = struct{}{}
+		hashes = append(hashes, t.ContentHash)
+	}
+	if len(hashes) == 0 {
+		return targets, nil
+	}
+
+	found, _, err := tm.Edge.GetBlobsBatch(ctx, hashes)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, err
+		}
+		tm.noteEdgeError(err)
+		return targets, nil
+	}
+
+	remaining := make([]RemoteReadTarget, 0)
+	for _, t := range targets {
+		if !IsValidEdgeObjectID(t.ContentHash) {
+			remaining = append(remaining, t)
+			continue
+		}
+		data, ok := found[t.ContentHash]
+		if !ok {
+			remaining = append(remaining, t)
+			continue
+		}
+		if _, putErr := PutVerifiedCachedBytes(tm.Cache, t.Path, t.ContentHash, data); putErr != nil {
+			return nil, putErr
+		}
+		mu.Lock()
+		out.FetchedFiles++
+		out.FetchedBytes += int64(len(data))
+		mu.Unlock()
+	}
+	return remaining, nil
+}
+
 func (tm *Manager) fetchBatch(
 	ctx context.Context,
 	commitID, rootTreeID string,
@@ -210,6 +289,37 @@ func (tm *Manager) fetchBatch(
 	mu *sync.Mutex,
 	out *FetchResult,
 ) error {
+	if tm.edgeAvailable() && len(targets) > 0 {
+		remaining, edgeErr := tm.fetchBatchViaEdge(ctx, targets, mu, out)
+		if edgeErr != nil {
+			return edgeErr
+		}
+		targets = remaining
+		if len(targets) == 0 {
+			return nil
+		}
+	}
+	if tm.Repo == nil {
+		if tm.Blob == nil {
+			return fmt.Errorf("cannot fetch %d remaining file(s) without repository or blob client", len(targets))
+		}
+		for _, t := range targets {
+			if t.ContentHash != "" && tm.Cache != nil {
+				nBytes, err := tm.streamBlobToCache(ctx, t.ContentHash, t.ContentHash, t.Path)
+				if err != nil {
+					return err
+				}
+				mu.Lock()
+				out.FetchedFiles++
+				out.FetchedBytes += nBytes
+				mu.Unlock()
+				continue
+			}
+			return fmt.Errorf("cannot fetch %s without repository client", firstNonEmpty(t.Path, t.ContentHash))
+		}
+		return nil
+	}
+
 	paths := make([]string, len(targets))
 	for i, t := range targets {
 		paths[i] = t.Path
@@ -338,6 +448,22 @@ func (tm *Manager) streamTargetToCache(
 	commitID, rootTreeID string,
 	target RemoteReadTarget,
 ) (int64, bool, error) {
+	if tm.edgeAvailable() && IsValidEdgeObjectID(target.ContentHash) && target.Size <= MaxEdgeBlobBytes {
+		data, err := tm.Edge.GetBlob(ctx, target.ContentHash)
+		if err == nil {
+			if _, putErr := PutVerifiedCachedBytes(tm.Cache, target.Path, target.ContentHash, data); putErr != nil {
+				return 0, false, putErr
+			}
+			return int64(len(data)), true, nil
+		}
+		if errors.Is(err, context.Canceled) {
+			return 0, false, err
+		}
+		tm.noteEdgeError(err)
+		if tm.Blob == nil && target.Path == "" {
+			return 0, false, err
+		}
+	}
 	if tm.Blob != nil && target.ContentHash != "" && tm.Cache != nil {
 		cachedSize, err := tm.streamBlobToCache(ctx, target.ContentHash, target.ContentHash, target.Path)
 		if err == nil {
@@ -428,7 +554,7 @@ func (tm *Manager) fetchSingleTargetToCache(
 	return int64(len(data)), true, nil
 }
 
-// FetchSingleTarget reads one file via blob stream or unary ReadFile.
+// FetchSingleTarget reads one file via Edge, blob stream, or unary ReadFile.
 // When tm.Cache is configured, ReadBlobStream writes directly into
 // tm.Cache.PutReader via streamBlobToCache instead of buffering through
 // ReadBlobStreamBytes.
@@ -437,6 +563,19 @@ func (tm *Manager) FetchSingleTarget(
 	commitID, rootTreeID string,
 	target RemoteReadTarget,
 ) ([]byte, bool, error) {
+	if tm.edgeAvailable() && IsValidEdgeObjectID(target.ContentHash) && target.Size <= MaxEdgeBlobBytes {
+		data, err := tm.Edge.GetBlob(ctx, target.ContentHash)
+		if err == nil {
+			if _, verifyErr := PutVerifiedCachedBytes(tm.Cache, target.Path, target.ContentHash, data); verifyErr != nil {
+				return nil, false, verifyErr
+			}
+			return data, true, nil
+		}
+		if errors.Is(err, context.Canceled) {
+			return nil, false, err
+		}
+		tm.noteEdgeError(err)
+	}
 	if tm.Blob != nil && target.ContentHash != "" {
 		if tm.Cache != nil {
 			_, err := tm.streamBlobToCache(ctx, target.ContentHash, target.ContentHash, target.Path)
@@ -677,6 +816,17 @@ func (tm *Manager) AttachAndUploadBlobs(
 				read: src.ReadBytes,
 				uploadOne: func() (*corev1.UploadBlobResponse, error) {
 					return tm.uploadFromSource(ctx, h, src)
+				},
+			})
+			continue
+		}
+		if wf, ok := directLargeWorkingFile(tm.Cache, h, filesByHash); ok {
+			pending = append(pending, pendingBlobUpload{
+				hash: h,
+				size: wf.size,
+				read: func() ([]byte, error) { return os.ReadFile(wf.absPath) },
+				uploadOne: func() (*corev1.UploadBlobResponse, error) {
+					return uploadLargeWorkingFile(ctx, tm.Blob, tm.SliceRef, h, wf.absPath)
 				},
 			})
 			continue

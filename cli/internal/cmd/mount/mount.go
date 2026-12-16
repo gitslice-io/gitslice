@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gitslice.io/gitslice/cli/clibase"
@@ -16,6 +17,7 @@ import (
 	"gitslice.io/gitslice/cli/mountd"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
+	"gitslice.io/gitslice/contracts/edgeclient"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 )
@@ -188,15 +190,101 @@ func (c *UserConfigCache) Get() (workspace.UserConfig, error) {
 	return c.app.ReadUserConfig()
 }
 
+type mountEdgeKey struct {
+	serverAddr string
+	edgeURL    string
+	token      string
+	account    string
+	slice      string
+	commitID   string
+	insecure   bool
+}
+
+type mountEdgeEntry struct {
+	client   *edgeclient.Client
+	disabled atomic.Bool
+}
+
+type mountEdgePool struct {
+	getenv   func(string) string
+	insecure bool
+
+	mu      sync.Mutex
+	entries map[mountEdgeKey]*mountEdgeEntry
+}
+
+func newMountEdgePool(app clibase.App, insecure bool) *mountEdgePool {
+	getenv := os.Getenv
+	if app != nil {
+		getenv = app.Getenv
+	}
+	return &mountEdgePool{
+		getenv:   getenv,
+		insecure: insecure,
+		entries:  map[mountEdgeKey]*mountEdgeEntry{},
+	}
+}
+
+func (p *mountEdgePool) lookup(cfg workspace.UserConfig, slice *corev1.SliceRef, commitID string) *mountEdgeEntry {
+	if p == nil || slice == nil {
+		return nil
+	}
+	if v := strings.ToLower(strings.TrimSpace(p.getenv("GS_DISABLE_EDGE_READ"))); v == "1" || v == "true" || v == "yes" {
+		return nil
+	}
+	serverAddr := strings.TrimSpace(cfg.ServerAddr)
+	token := strings.TrimSpace(cfg.Token)
+	account := strings.TrimSpace(slice.GetAccount())
+	sliceName := strings.TrimSpace(slice.GetSlice())
+	if serverAddr == "" || token == "" || account == "" || sliceName == "" {
+		return nil
+	}
+	edgeURL := strings.TrimSpace(p.getenv("GS_EDGE_URL"))
+	key := mountEdgeKey{
+		serverAddr: serverAddr,
+		edgeURL:    edgeURL,
+		token:      token,
+		account:    account,
+		slice:      sliceName,
+		commitID:   strings.TrimSpace(commitID),
+		insecure:   p.insecure,
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if entry, ok := p.entries[key]; ok {
+		return entry
+	}
+	if len(p.entries) >= 32 {
+		clear(p.entries)
+	}
+	client, err := transfer.NewEdgeClient(transfer.EdgeConfig{
+		ServerAddr: serverAddr,
+		EdgeURL:    edgeURL,
+		Token:      token,
+		Insecure:   p.insecure,
+		SliceRef:   slice,
+		CommitID:   key.commitID,
+	})
+	if err != nil || client == nil {
+		return nil
+	}
+	entry := &mountEdgeEntry{client: client}
+	p.entries[key] = entry
+	return entry
+}
+
 // MountEnv builds a mountd.Env wired to app and deps.
 func MountEnv(app clibase.App, deps Deps, ctx context.Context) mountd.Env {
 	cfgCache := NewUserConfigCache(app)
 	mountsRoot := MountsRoot(app, deps)
+	insecure := deps.Insecure || deps.insecureFromContext(ctx)
+	edgePool := newMountEdgePool(app, insecure)
 	return mountd.Env{
 		Home:             deps.Home,
 		MountsRoot:       mountsRoot,
 		RuntimeDir:       RuntimeDir(app, deps),
-		Insecure:         deps.Insecure || deps.insecureFromContext(ctx),
+		Insecure:         insecure,
 		ObjectCache:      deps.ObjectCache,
 		PruneObjectCache: deps.PruneObjectCache,
 		DialLazy:         deps.DialLazy,
@@ -205,8 +293,17 @@ func MountEnv(app clibase.App, deps Deps, ctx context.Context) mountd.Env {
 			if err != nil {
 				return 0, 0, err
 			}
+			var edge *edgeclient.Client
+			edgeEntry := edgePool.lookup(cfg, slice, commitID)
+			if edgeEntry != nil && !edgeEntry.disabled.Load() {
+				edge = edgeEntry.client
+			}
 			// mountd.Fetcher already filtered out cached objects before calling FetchFiles.
-			return FetchBaseFilesWithOptions(deps.authContext(ctx, cfg), conn, slice, commitID, entries, cache, true)
+			files, bytes, edgeDisabled, fetchErr := fetchBaseFilesWithEdge(deps.authContext(ctx, cfg), conn, slice, commitID, entries, cache, true, edge)
+			if edgeDisabled && edgeEntry != nil {
+				edgeEntry.disabled.Store(true)
+			}
+			return files, bytes, fetchErr
 		},
 		WriteLazyWorkspaceInit: func(rec mountd.Record, manifest *lazyfs.Manifest) error {
 			return WriteLazyWorkspaceState(mountsRoot, rec, manifest)
@@ -243,18 +340,24 @@ func RunSupervisorTakeover(app clibase.App, deps Deps, ctx context.Context) erro
 
 // FetchBaseFilesWithOptions fetches entries into cache via transfer.Manager.
 func FetchBaseFilesWithOptions(ctx context.Context, conn *grpc.ClientConn, slice *corev1.SliceRef, commitID string, entries []lazyfs.BaseEntry, cache *clientcache.ObjectCache, skipExistingCheck bool) (int, int64, error) {
+	files, bytes, _, err := fetchBaseFilesWithEdge(ctx, conn, slice, commitID, entries, cache, skipExistingCheck, nil)
+	return files, bytes, err
+}
+
+func fetchBaseFilesWithEdge(ctx context.Context, conn *grpc.ClientConn, slice *corev1.SliceRef, commitID string, entries []lazyfs.BaseEntry, cache *clientcache.ObjectCache, skipExistingCheck bool, edge *edgeclient.Client) (int, int64, bool, error) {
 	targets := make([]transfer.RemoteReadTarget, 0, len(entries))
 	for _, entry := range entries {
 		targets = append(targets, transfer.RemoteReadTarget{Path: entry.Path, ContentHash: entry.ContentHash, Size: entry.Size})
 	}
 	tm := transfer.NewManager(corev1.NewRepositoryServiceClient(conn), corev1.NewBlobServiceClient(conn), slice, cache)
+	tm.Edge = edge
 	res, err := tm.FetchFilesToCache(ctx, transfer.FetchRequest{
 		CommitID:          commitID,
 		Targets:           targets,
 		SkipExistingCheck: skipExistingCheck,
 		Workers:           1,
 	})
-	return res.FetchedFiles, res.FetchedBytes, err
+	return res.FetchedFiles, res.FetchedBytes, tm.EdgeDisabled(), err
 }
 
 // FetchConcurrently fetches uncached entries concurrently across workers.

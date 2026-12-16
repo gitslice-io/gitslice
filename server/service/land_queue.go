@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/storage"
 )
 
@@ -48,6 +51,10 @@ const (
 	defaultLandInfraRetryBackoff  = 250 * time.Millisecond
 	defaultLandInfraRetryMaxDelay = 15 * time.Second
 	defaultLandLaneIdleTimeout    = 2 * time.Minute
+	defaultLandLeaseTTL           = 2 * time.Minute
+	defaultLandLeaseRetryBackoff  = 500 * time.Millisecond
+	defaultLandStoreTimeout       = 5 * time.Second
+	defaultLandWaitPollInterval   = 50 * time.Millisecond
 )
 
 var (
@@ -216,6 +223,20 @@ type LandQueueConfig struct {
 	// LaneIdleTimeout reaps a lane worker after it has been idle this long
 	// (default 2m; <0 disables reaping).
 	LaneIdleTimeout time.Duration
+	// Store optionally persists land queue entries so queued merges survive
+	// server restarts / blue-green deploys and reads are cluster-wide.
+	Store storage.LandQueueStore
+	// Coordinator optionally coordinates per-lane execution across horizontal
+	// replicas using distributed leases ("land_queue:<lane>").
+	Coordinator storage.LeaseCoordinator
+	// NodeID identifies this replica when acquiring per-lane leases.
+	NodeID string
+	// LeaseTTL bounds each per-lane lease (renewed via storage.KeepLeaseAlive;
+	// default 2m).
+	LeaseTTL time.Duration
+	// LeaseRetryBackoff controls how long a lane waits before retrying when
+	// another replica holds the lane lease (default 500ms).
+	LeaseRetryBackoff time.Duration
 }
 
 func normalizeLandQueueConfig(cfg LandQueueConfig) LandQueueConfig {
@@ -253,6 +274,12 @@ func normalizeLandQueueConfig(cfg LandQueueConfig) LandQueueConfig {
 	if cfg.LaneIdleTimeout == 0 {
 		cfg.LaneIdleTimeout = defaultLandLaneIdleTimeout
 	}
+	if cfg.LeaseTTL <= 0 {
+		cfg.LeaseTTL = defaultLandLeaseTTL
+	}
+	if cfg.LeaseRetryBackoff <= 0 {
+		cfg.LeaseRetryBackoff = defaultLandLeaseRetryBackoff
+	}
 	return cfg
 }
 
@@ -275,6 +302,7 @@ type landLane struct {
 	wake       chan struct{}
 	cancelCur  context.CancelFunc
 	batchSeq   uint64
+	started    bool
 }
 
 // landInfraError aborts batch processing so the active batch is requeued.
@@ -286,9 +314,11 @@ func (e *landInfraError) Unwrap() error { return e.err }
 // LandQueue coordinates per-(slice, target_ref) speculative batched landing
 // with automatic binary-search bisection on batch failures.
 type LandQueue struct {
-	cfg       LandQueueConfig
-	validator BatchValidator
-	lander    BatchLander
+	cfg        LandQueueConfig
+	validator  BatchValidator
+	lander     BatchLander
+	instanceID string
+	leaseOwner string
 
 	closingCh  chan struct{}
 	rootCtx    context.Context
@@ -302,6 +332,14 @@ type LandQueue struct {
 	lanes       map[LandQueueKey]*landLane
 	byChangeset map[string]*landRecord
 	terminal    []*landRecord
+}
+
+func newLandQueueInstanceID() string {
+	var raw [4]byte
+	if _, err := rand.Read(raw[:]); err == nil {
+		return hex.EncodeToString(raw[:])
+	}
+	return fmt.Sprintf("%x", time.Now().UnixNano())
 }
 
 // NewLandQueue constructs a LandQueue backed by the given BatchValidator and
@@ -319,15 +357,164 @@ func NewLandQueue(validator BatchValidator, lander BatchLander, cfg LandQueueCon
 			return "", nil
 		})
 	}
+	ncfg := normalizeLandQueueConfig(cfg)
+	instID := newLandQueueInstanceID()
+	owner := strings.TrimSpace(ncfg.NodeID)
+	if owner == "" {
+		owner = "land-" + instID
+	} else {
+		owner = storage.FormatLeaseOwner(owner, "")
+	}
 	return &LandQueue{
-		cfg:         normalizeLandQueueConfig(cfg),
+		cfg:         ncfg,
 		validator:   validator,
 		lander:      lander,
+		instanceID:  instID,
+		leaseOwner:  owner,
 		closingCh:   make(chan struct{}),
 		rootCtx:     rootCtx,
 		rootCancel:  rootCancel,
 		lanes:       make(map[LandQueueKey]*landLane),
 		byChangeset: make(map[string]*landRecord),
+	}
+}
+
+func toStorageLandQueueEntry(e LandEntry) storage.LandQueueEntry {
+	key := normalizeLandQueueKey(e.Key)
+	out := storage.LandQueueEntry{
+		ID:                 strings.TrimSpace(e.ID),
+		Account:            key.Account,
+		SliceName:          key.Slice,
+		TargetRef:          key.TargetRef,
+		ChangesetID:        strings.TrimSpace(e.ChangesetID),
+		ExpectedPatchsetID: strings.TrimSpace(e.ExpectedCurrentPatchsetID),
+		SubmittedBy:        strings.TrimSpace(e.SubmittedBy),
+		State:              string(e.State),
+		BatchID:            strings.TrimSpace(e.BatchID),
+		CommitID:           strings.TrimSpace(e.CommitID),
+		FailureReason:      strings.TrimSpace(e.FailureReason),
+		LastError:          strings.TrimSpace(e.LastError),
+		ValidationAttempts: e.ValidationAttempts,
+		InfraAttempts:      e.InfraAttempts,
+		CreatedAt:          e.EnqueuedAt.UTC(),
+		UpdatedAt:          e.UpdatedAt.UTC(),
+	}
+	if len(e.EditedPaths) > 0 {
+		out.EditedPaths = append([]string(nil), e.EditedPaths...)
+	}
+	if e.CompletedAt != nil && !e.CompletedAt.IsZero() {
+		t := e.CompletedAt.UTC()
+		out.FinishedAt = &t
+	}
+	return out
+}
+
+func fromStorageLandQueueEntry(e storage.LandQueueEntry) LandEntry {
+	out := LandEntry{
+		ID: strings.TrimSpace(e.ID),
+		Key: normalizeLandQueueKey(LandQueueKey{
+			Account:   e.Account,
+			Slice:     e.SliceName,
+			TargetRef: e.TargetRef,
+		}),
+		ChangesetID:               strings.TrimSpace(e.ChangesetID),
+		ExpectedCurrentPatchsetID: strings.TrimSpace(e.ExpectedPatchsetID),
+		EditedPaths:               normalizeLandPaths(e.EditedPaths),
+		SubmittedBy:               strings.TrimSpace(e.SubmittedBy),
+		State:                     LandEntryState(strings.TrimSpace(e.State)),
+		BatchID:                   strings.TrimSpace(e.BatchID),
+		CommitID:                  strings.TrimSpace(e.CommitID),
+		FailureReason:             strings.TrimSpace(e.FailureReason),
+		LastError:                 strings.TrimSpace(e.LastError),
+		ValidationAttempts:        e.ValidationAttempts,
+		InfraAttempts:             e.InfraAttempts,
+		EnqueuedAt:                e.CreatedAt.UTC(),
+		UpdatedAt:                 e.UpdatedAt.UTC(),
+	}
+	if e.FinishedAt != nil && !e.FinishedAt.IsZero() {
+		t := e.FinishedAt.UTC()
+		out.CompletedAt = &t
+	}
+	return out
+}
+
+func (q *LandQueue) persistEntry(e LandEntry) {
+	if q.cfg.Store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), defaultLandStoreTimeout)
+	defer cancel()
+	if err := q.cfg.Store.UpsertLandQueueEntry(ctx, toStorageLandQueueEntry(e)); err != nil {
+		slog.Warn("land queue persist entry failed", "id", e.ID, "changeset_id", e.ChangesetID, "state", e.State, "error", err)
+	}
+}
+
+func (q *LandQueue) persistEntries(entries []LandEntry) {
+	if q.cfg.Store == nil || len(entries) == 0 {
+		return
+	}
+	for _, e := range entries {
+		q.persistEntry(e)
+	}
+}
+
+func pickFresherLandEntry(local, remote LandEntry) LandEntry {
+	if local.ID == remote.ID {
+		if remote.State.IsTerminal() && !local.State.IsTerminal() {
+			return remote
+		}
+		if local.State.IsTerminal() && !remote.State.IsTerminal() {
+			return local
+		}
+		if remote.UpdatedAt.After(local.UpdatedAt) {
+			if remote.Position == 0 && !remote.State.IsTerminal() {
+				remote.Position = local.Position
+			}
+			return remote
+		}
+		return local
+	}
+	if !remote.State.IsTerminal() && local.State.IsTerminal() {
+		return remote
+	}
+	if !local.State.IsTerminal() && remote.State.IsTerminal() {
+		return local
+	}
+	if remote.EnqueuedAt.After(local.EnqueuedAt) {
+		return remote
+	}
+	if local.EnqueuedAt.After(remote.EnqueuedAt) {
+		return local
+	}
+	if remote.UpdatedAt.After(local.UpdatedAt) {
+		return remote
+	}
+	return local
+}
+
+func (q *LandQueue) ensureLaneLocked(key LandQueueKey) (*landLane, bool) {
+	lane, ok := q.lanes[key]
+	if !ok {
+		lane = &landLane{key: key, wake: make(chan struct{}, 1)}
+		q.lanes[key] = lane
+	}
+	startedNow := false
+	if !lane.started {
+		lane.started = true
+		startedNow = true
+		q.wg.Add(1)
+		go q.runLane(lane)
+	}
+	return lane, startedNow
+}
+
+func wakeLane(lane *landLane) {
+	if lane == nil {
+		return
+	}
+	select {
+	case lane.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -352,28 +539,47 @@ func (q *LandQueue) Enqueue(ctx context.Context, req LandRequest) (LandEntry, er
 	if key.Account == "" || key.Slice == "" {
 		return LandEntry{}, fmt.Errorf("%w: account and slice are required", storage.ErrInvalid)
 	}
+	expectedPatchset := strings.TrimSpace(req.ExpectedCurrentPatchsetID)
 	edited := normalizeLandPaths(req.EditedPaths)
 
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	if q.closed {
+		q.mu.Unlock()
 		return LandEntry{}, ErrLandQueueClosed
 	}
 	if existing, ok := q.byChangeset[csID]; ok && !existing.entry.State.IsTerminal() {
 		if existing.entry.Key == key &&
-			(req.ExpectedCurrentPatchsetID == "" || existing.entry.ExpectedCurrentPatchsetID == strings.TrimSpace(req.ExpectedCurrentPatchsetID)) {
-			return q.snapshotLocked(existing), nil
+			(expectedPatchset == "" || existing.entry.ExpectedCurrentPatchsetID == expectedPatchset) {
+			snap := q.snapshotLocked(existing)
+			q.mu.Unlock()
+			return snap, nil
 		}
+		q.mu.Unlock()
 		return LandEntry{}, fmt.Errorf("%w: changeset %s is already active in land queue", storage.ErrConflict, csID)
+	}
+	q.mu.Unlock()
+
+	if q.cfg.Store != nil {
+		stored, err := q.cfg.Store.GetLatestLandQueueEntryByChangeset(ctx, csID)
+		if err == nil && !storage.IsTerminalLandQueueState(stored.State) {
+			se := fromStorageLandQueueEntry(stored)
+			if se.Key == key && (expectedPatchset == "" || se.ExpectedCurrentPatchsetID == expectedPatchset) {
+				return se, nil
+			}
+			return LandEntry{}, fmt.Errorf("%w: changeset %s is already active in land queue", storage.ErrConflict, csID)
+		}
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return LandEntry{}, err
+		}
 	}
 
 	now := time.Now().UTC()
 	rec := &landRecord{
 		entry: LandEntry{
-			ID:                        fmt.Sprintf("land-%d", q.idSeq.Add(1)),
+			ID:                        fmt.Sprintf("land-%s-%d", q.instanceID, q.idSeq.Add(1)),
 			Key:                       key,
 			ChangesetID:               csID,
-			ExpectedCurrentPatchsetID: strings.TrimSpace(req.ExpectedCurrentPatchsetID),
+			ExpectedCurrentPatchsetID: expectedPatchset,
 			EditedPaths:               edited,
 			SubmittedBy:               strings.TrimSpace(req.SubmittedBy),
 			State:                     LandStateQueued,
@@ -384,82 +590,268 @@ func (q *LandQueue) Enqueue(ctx context.Context, req LandRequest) (LandEntry, er
 		values: context.WithoutCancel(ctx),
 	}
 
-	lane, ok := q.lanes[key]
-	if !ok {
-		lane = &landLane{key: key, wake: make(chan struct{}, 1)}
-		q.lanes[key] = lane
-		q.wg.Add(1)
-		go q.runLane(lane)
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return LandEntry{}, ErrLandQueueClosed
 	}
-	lane.queued = append(lane.queued, rec)
+	if existing, ok := q.byChangeset[csID]; ok && !existing.entry.State.IsTerminal() {
+		if existing.entry.Key == key &&
+			(expectedPatchset == "" || existing.entry.ExpectedCurrentPatchsetID == expectedPatchset) {
+			snap := q.snapshotLocked(existing)
+			q.mu.Unlock()
+			return snap, nil
+		}
+		q.mu.Unlock()
+		return LandEntry{}, fmt.Errorf("%w: changeset %s is already active in land queue", storage.ErrConflict, csID)
+	}
 	q.byChangeset[csID] = rec
+	initialSnap := q.snapshotLocked(rec)
+	if q.cfg.Store == nil {
+		lane, _ := q.ensureLaneLocked(key)
+		lane.queued = append(lane.queued, rec)
+		recomputeLandPositions(lane)
+		snap := q.snapshotLocked(rec)
+		wakeLane(lane)
+		q.mu.Unlock()
+		return snap, nil
+	}
+	q.mu.Unlock()
+
+	if err := q.cfg.Store.UpsertLandQueueEntry(ctx, toStorageLandQueueEntry(initialSnap)); err != nil {
+		q.mu.Lock()
+		if q.byChangeset[csID] == rec {
+			delete(q.byChangeset, csID)
+		}
+		q.mu.Unlock()
+		return LandEntry{}, err
+	}
+
+	q.mu.Lock()
+	if rec.entry.State.IsTerminal() {
+		snap := q.snapshotLocked(rec)
+		q.mu.Unlock()
+		return snap, nil
+	}
+	if q.closed {
+		if q.byChangeset[csID] == rec {
+			delete(q.byChangeset, csID)
+		}
+		q.mu.Unlock()
+		return LandEntry{}, ErrLandQueueClosed
+	}
+	lane, _ := q.ensureLaneLocked(key)
+	lane.queued = append(lane.queued, rec)
 	recomputeLandPositions(lane)
 	snap := q.snapshotLocked(rec)
-	select {
-	case lane.wake <- struct{}{}:
-	default:
-	}
+	wakeLane(lane)
+	q.mu.Unlock()
 	return snap, nil
 }
 
 // Cancel cancels a queued, validating, or bisecting entry. A canceled entry
 // is never landed. Entries already landing cannot be canceled.
 func (q *LandQueue) Cancel(changesetID string) (LandEntry, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultLandStoreTimeout)
+	defer cancel()
+	return q.CancelContext(ctx, changesetID)
+}
+
+// CancelContext cancels a queued, validating, or bisecting entry using ctx for
+// durable store updates.
+func (q *LandQueue) CancelContext(ctx context.Context, changesetID string) (LandEntry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	csID := strings.TrimSpace(changesetID)
 	if csID == "" {
 		return LandEntry{}, fmt.Errorf("%w: changeset_id is required", storage.ErrInvalid)
 	}
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	rec, ok := q.byChangeset[csID]
-	if !ok {
-		return LandEntry{}, storage.ErrNotFound
-	}
-	if rec.entry.State.IsTerminal() {
-		return q.snapshotLocked(rec), ErrLandEntryTerminal
-	}
-	if rec.entry.State == LandStateLanding {
-		return q.snapshotLocked(rec), ErrLandEntryLanding
-	}
-	lane := q.lanes[rec.entry.Key]
-	q.finishRecordLocked(lane, rec, LandStateCanceled, "", "canceled by caller")
-	// If every entry inside the running validation is now canceled, stop it.
-	if lane != nil && lane.cancelCur != nil && len(lane.validating) > 0 {
-		anyActive := false
-		for _, r := range lane.validating {
-			if !r.entry.State.IsTerminal() {
-				anyActive = true
-				break
+	if ok {
+		if rec.entry.State.IsTerminal() {
+			snap := q.snapshotLocked(rec)
+			q.mu.Unlock()
+			return snap, ErrLandEntryTerminal
+		}
+		if rec.entry.State == LandStateLanding {
+			snap := q.snapshotLocked(rec)
+			q.mu.Unlock()
+			return snap, ErrLandEntryLanding
+		}
+		lane := q.lanes[rec.entry.Key]
+		q.finishRecordLocked(lane, rec, LandStateCanceled, "", "canceled by caller")
+		// If every entry inside the running validation is now canceled, stop it.
+		if lane != nil && lane.cancelCur != nil && len(lane.validating) > 0 {
+			anyActive := false
+			for _, r := range lane.validating {
+				if !r.entry.State.IsTerminal() {
+					anyActive = true
+					break
+				}
+			}
+			if !anyActive {
+				lane.cancelCur()
 			}
 		}
-		if !anyActive {
-			lane.cancelCur()
-		}
+		snap := q.snapshotLocked(rec)
+		q.mu.Unlock()
+		q.persistEntry(snap)
+		return snap, nil
 	}
-	return q.snapshotLocked(rec), nil
+	q.mu.Unlock()
+
+	if q.cfg.Store == nil {
+		return LandEntry{}, storage.ErrNotFound
+	}
+	stored, err := q.cfg.Store.GetLatestLandQueueEntryByChangeset(ctx, csID)
+	if err != nil {
+		return LandEntry{}, err
+	}
+	se := fromStorageLandQueueEntry(stored)
+	if se.State.IsTerminal() {
+		return se, ErrLandEntryTerminal
+	}
+	if se.State == LandStateLanding {
+		return se, ErrLandEntryLanding
+	}
+	now := time.Now().UTC()
+	se.State = LandStateCanceled
+	se.Position = 0
+	se.FailureReason = "canceled by caller"
+	se.UpdatedAt = now
+	completed := now
+	se.CompletedAt = &completed
+	if err := q.cfg.Store.UpsertLandQueueEntry(ctx, toStorageLandQueueEntry(se)); err != nil {
+		return LandEntry{}, err
+	}
+	return se, nil
 }
 
 // Status returns a snapshot of changesetID's latest land entry.
 func (q *LandQueue) Status(changesetID string) (LandEntry, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultLandStoreTimeout)
+	defer cancel()
+	return q.StatusContext(ctx, changesetID)
+}
+
+// StatusContext returns a snapshot of changesetID's latest land entry, reading
+// from Store when configured so any replica returns cluster-wide state.
+func (q *LandQueue) StatusContext(ctx context.Context, changesetID string) (LandEntry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	csID := strings.TrimSpace(changesetID)
 	if csID == "" {
 		return LandEntry{}, fmt.Errorf("%w: changeset_id is required", storage.ErrInvalid)
 	}
 	q.mu.Lock()
-	defer q.mu.Unlock()
-	rec, ok := q.byChangeset[csID]
-	if !ok {
-		return LandEntry{}, storage.ErrNotFound
+	var (
+		local    LandEntry
+		hasLocal bool
+	)
+	if rec, ok := q.byChangeset[csID]; ok {
+		local = q.snapshotLocked(rec)
+		hasLocal = true
 	}
-	return q.snapshotLocked(rec), nil
+	q.mu.Unlock()
+
+	if q.cfg.Store == nil {
+		if !hasLocal {
+			return LandEntry{}, storage.ErrNotFound
+		}
+		return local, nil
+	}
+	stored, err := q.cfg.Store.GetLatestLandQueueEntryByChangeset(ctx, csID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			if hasLocal {
+				return local, nil
+			}
+			return LandEntry{}, storage.ErrNotFound
+		}
+		if hasLocal {
+			slog.Warn("land queue store status read failed; using in-memory snapshot", "changeset_id", csID, "error", err)
+			return local, nil
+		}
+		return LandEntry{}, err
+	}
+	remote := fromStorageLandQueueEntry(stored)
+	if !hasLocal {
+		return remote, nil
+	}
+	return pickFresherLandEntry(local, remote), nil
 }
 
-// List returns entries for key (or all lanes when key is zero): in-flight
-// entries first, then queued ones in order, then (optionally) retained
-// terminal entries, oldest first.
-func (q *LandQueue) List(key LandQueueKey, includeTerminal bool) []LandEntry {
+// Get returns a snapshot of a land entry by entry ID.
+func (q *LandQueue) Get(id string) (LandEntry, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultLandStoreTimeout)
+	defer cancel()
+	return q.GetContext(ctx, id)
+}
+
+// GetContext returns a snapshot of a land entry by entry ID, reading from
+// Store when configured.
+func (q *LandQueue) GetContext(ctx context.Context, id string) (LandEntry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return LandEntry{}, fmt.Errorf("%w: id is required", storage.ErrInvalid)
+	}
+	var (
+		local    LandEntry
+		hasLocal bool
+	)
 	q.mu.Lock()
-	defer q.mu.Unlock()
+	for _, rec := range q.byChangeset {
+		if rec.entry.ID == id {
+			local = q.snapshotLocked(rec)
+			hasLocal = true
+			break
+		}
+	}
+	if !hasLocal {
+		for _, rec := range q.terminal {
+			if rec.entry.ID == id {
+				local = q.snapshotLocked(rec)
+				hasLocal = true
+				break
+			}
+		}
+	}
+	q.mu.Unlock()
+
+	if q.cfg.Store == nil {
+		if !hasLocal {
+			return LandEntry{}, storage.ErrNotFound
+		}
+		return local, nil
+	}
+	stored, err := q.cfg.Store.GetLandQueueEntry(ctx, id)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			if hasLocal {
+				return local, nil
+			}
+			return LandEntry{}, storage.ErrNotFound
+		}
+		if hasLocal {
+			slog.Warn("land queue store get failed; using in-memory snapshot", "id", id, "error", err)
+			return local, nil
+		}
+		return LandEntry{}, err
+	}
+	remote := fromStorageLandQueueEntry(stored)
+	if !hasLocal {
+		return remote, nil
+	}
+	return pickFresherLandEntry(local, remote), nil
+}
+
+func (q *LandQueue) listLocalLocked(key LandQueueKey, includeTerminal bool) []LandEntry {
 	all := key.isZero()
 	nkey := normalizeLandQueueKey(key)
 
@@ -497,30 +889,322 @@ func (q *LandQueue) List(key LandQueueKey, includeTerminal bool) []LandEntry {
 	return out
 }
 
+// List returns entries for key (or all lanes when key is zero): in-flight
+// entries first, then queued ones in order, then (optionally) retained
+// terminal entries, oldest first.
+func (q *LandQueue) List(key LandQueueKey, includeTerminal bool) []LandEntry {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultLandStoreTimeout)
+	defer cancel()
+	return q.ListContext(ctx, key, includeTerminal)
+}
+
+// ListContext returns entries for key (or all lanes when key is zero), merging
+// Store state when configured so any replica returns cluster-wide entries.
+func (q *LandQueue) ListContext(ctx context.Context, key LandQueueKey, includeTerminal bool) []LandEntry {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	q.mu.Lock()
+	local := q.listLocalLocked(key, includeTerminal)
+	q.mu.Unlock()
+
+	if q.cfg.Store == nil {
+		return local
+	}
+	var account, sliceName, targetRef string
+	if !key.isZero() {
+		nkey := normalizeLandQueueKey(key)
+		account = nkey.Account
+		sliceName = nkey.Slice
+		targetRef = nkey.TargetRef
+	}
+	limit := 0
+	if includeTerminal {
+		limit = q.cfg.MaxRetainedTerminal
+	}
+	stored, err := q.cfg.Store.ListLandQueueEntries(ctx, account, sliceName, targetRef, includeTerminal, limit)
+	if err != nil {
+		slog.Warn("land queue store list failed; using in-memory snapshot", "lane", key.String(), "error", err)
+		return local
+	}
+	merged := make(map[string]LandEntry, len(stored)+len(local))
+	for _, se := range stored {
+		le := fromStorageLandQueueEntry(se)
+		merged[le.ID] = le
+	}
+	for _, le := range local {
+		if existing, ok := merged[le.ID]; ok {
+			merged[le.ID] = pickFresherLandEntry(le, existing)
+		} else {
+			merged[le.ID] = le
+		}
+	}
+	var active, queued, terminal []LandEntry
+	for _, e := range merged {
+		if e.State.IsTerminal() {
+			if includeTerminal {
+				terminal = append(terminal, e)
+			}
+			continue
+		}
+		if e.State == LandStateQueued {
+			queued = append(queued, e)
+		} else {
+			active = append(active, e)
+		}
+	}
+	sortEntries := func(list []LandEntry) {
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].Key.String() != list[j].Key.String() {
+				return list[i].Key.String() < list[j].Key.String()
+			}
+			if !list[i].EnqueuedAt.Equal(list[j].EnqueuedAt) {
+				return list[i].EnqueuedAt.Before(list[j].EnqueuedAt)
+			}
+			return list[i].ID < list[j].ID
+		})
+	}
+	sortEntries(active)
+	sortEntries(queued)
+	sort.Slice(terminal, func(i, j int) bool {
+		if !terminal[i].EnqueuedAt.Equal(terminal[j].EnqueuedAt) {
+			return terminal[i].EnqueuedAt.Before(terminal[j].EnqueuedAt)
+		}
+		return terminal[i].ID < terminal[j].ID
+	})
+	lanePos := make(map[LandQueueKey]int)
+	for i := range queued {
+		lanePos[queued[i].Key]++
+		if queued[i].Position == 0 {
+			queued[i].Position = lanePos[queued[i].Key]
+		}
+	}
+	out := make([]LandEntry, 0, len(active)+len(queued)+len(terminal))
+	out = append(out, active...)
+	out = append(out, queued...)
+	out = append(out, terminal...)
+	return out
+}
+
 // Wait blocks until changesetID reaches a terminal state or ctx is canceled.
 func (q *LandQueue) Wait(ctx context.Context, changesetID string) (LandEntry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	csID := strings.TrimSpace(changesetID)
 	q.mu.Lock()
 	rec, ok := q.byChangeset[csID]
-	if !ok {
+	if ok {
+		if rec.entry.State.IsTerminal() {
+			snap := q.snapshotLocked(rec)
+			q.mu.Unlock()
+			return snap, nil
+		}
+		done := rec.done
 		q.mu.Unlock()
+		if q.cfg.Store == nil {
+			select {
+			case <-done:
+				q.mu.Lock()
+				defer q.mu.Unlock()
+				return q.snapshotLocked(rec), nil
+			case <-ctx.Done():
+				return LandEntry{}, ctx.Err()
+			}
+		}
+		ticker := time.NewTicker(defaultLandWaitPollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				q.mu.Lock()
+				snap := q.snapshotLocked(rec)
+				q.mu.Unlock()
+				return snap, nil
+			case <-ctx.Done():
+				return LandEntry{}, ctx.Err()
+			case <-ticker.C:
+				if st, err := q.StatusContext(ctx, csID); err == nil && st.State.IsTerminal() {
+					return st, nil
+				}
+			}
+		}
+	}
+	q.mu.Unlock()
+
+	if q.cfg.Store == nil {
 		return LandEntry{}, storage.ErrNotFound
 	}
-	if rec.entry.State.IsTerminal() {
-		snap := q.snapshotLocked(rec)
-		q.mu.Unlock()
-		return snap, nil
+	st, err := q.StatusContext(ctx, csID)
+	if err != nil {
+		return LandEntry{}, err
 	}
-	done := rec.done
-	q.mu.Unlock()
-	select {
-	case <-done:
+	if st.State.IsTerminal() {
+		return st, nil
+	}
+	ticker := time.NewTicker(defaultLandWaitPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return LandEntry{}, ctx.Err()
+		case <-ticker.C:
+			st, err := q.StatusContext(ctx, csID)
+			if err != nil {
+				return LandEntry{}, err
+			}
+			if st.State.IsTerminal() {
+				return st, nil
+			}
+		}
+	}
+}
+
+// Recover loads all non-terminal entries from Store, resets any orphaned
+// validating/bisecting/landing entries back to queued (respecting active lane
+// leases held by other replicas), enqueues them into their lanes, and wakes
+// workers. Returns the number of entries recovered into local lanes.
+func (q *LandQueue) Recover(ctx context.Context) (int, error) {
+	if q == nil || q.cfg.Store == nil {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if q.isClosed() {
+		return 0, ErrLandQueueClosed
+	}
+	entries, err := q.cfg.Store.ListActiveLandQueueEntries(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if len(entries) == 0 {
+		return 0, nil
+	}
+
+	// Track per-lane probe leases acquired while resetting orphaned in-flight
+	// entries so we never clobber a lane actively held by another replica.
+	probeHeld := make(map[LandQueueKey]string)
+	probeSkipped := make(map[LandQueueKey]bool)
+	releaseProbes := func() {
+		if q.cfg.Coordinator == nil {
+			return
+		}
+		for key, leaseName := range probeHeld {
+			relCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			if relErr := q.cfg.Coordinator.ReleaseLease(relCtx, leaseName, q.leaseOwner); relErr != nil {
+				slog.Warn("land queue recovery probe lease release failed", "lane", key.String(), "error", relErr)
+			}
+			cancel()
+			delete(probeHeld, key)
+		}
+	}
+	defer releaseProbes()
+
+	var (
+		recovered int
+		wakeLanes = make(map[LandQueueKey]*landLane)
+	)
+	for _, se := range entries {
+		if ctx.Err() != nil {
+			return recovered, ctx.Err()
+		}
+		le := fromStorageLandQueueEntry(se)
+		if le.ID == "" || le.ChangesetID == "" || le.Key.Account == "" || le.Key.Slice == "" || le.State.IsTerminal() {
+			continue
+		}
+		if probeSkipped[le.Key] {
+			continue
+		}
+
 		q.mu.Lock()
-		defer q.mu.Unlock()
-		return q.snapshotLocked(rec), nil
-	case <-ctx.Done():
-		return LandEntry{}, ctx.Err()
+		if q.closed {
+			q.mu.Unlock()
+			return recovered, ErrLandQueueClosed
+		}
+		if existing, ok := q.byChangeset[le.ChangesetID]; ok && !existing.entry.State.IsTerminal() {
+			q.mu.Unlock()
+			continue
+		}
+		q.mu.Unlock()
+
+		if le.State != LandStateQueued {
+			if q.cfg.Coordinator != nil {
+				if _, alreadyHeld := probeHeld[le.Key]; !alreadyHeld {
+					leaseName := storage.LandQueueLeaseName(le.Key.String())
+					acquired, acqErr := q.cfg.Coordinator.TryAcquireLease(ctx, leaseName, q.leaseOwner, q.cfg.LeaseTTL)
+					if acqErr != nil {
+						return recovered, acqErr
+					}
+					if !acquired {
+						// Another replica currently holds this lane's lease and is actively
+						// processing it; leave its SQL state intact.
+						probeSkipped[le.Key] = true
+						continue
+					}
+					probeHeld[le.Key] = leaseName
+				}
+			}
+			le.State = LandStateQueued
+			le.BatchID = ""
+			le.UpdatedAt = time.Now().UTC()
+			if err := q.cfg.Store.UpsertLandQueueEntry(ctx, toStorageLandQueueEntry(le)); err != nil {
+				return recovered, err
+			}
+		}
+
+		valuesCtx := context.Background()
+		if le.SubmittedBy != "" {
+			valuesCtx = authctx.WithSubjectID(valuesCtx, le.SubmittedBy)
+		}
+		rec := &landRecord{
+			entry:  le,
+			done:   make(chan struct{}),
+			values: valuesCtx,
+		}
+
+		q.mu.Lock()
+		if q.closed {
+			q.mu.Unlock()
+			return recovered, ErrLandQueueClosed
+		}
+		if existing, ok := q.byChangeset[le.ChangesetID]; ok && !existing.entry.State.IsTerminal() {
+			q.mu.Unlock()
+			continue
+		}
+		lane, ok := q.lanes[le.Key]
+		if !ok {
+			lane = &landLane{key: le.Key, wake: make(chan struct{}, 1)}
+			q.lanes[le.Key] = lane
+		}
+		lane.queued = append(lane.queued, rec)
+		q.byChangeset[le.ChangesetID] = rec
+		recomputeLandPositions(lane)
+		wakeLanes[le.Key] = lane
+		recovered++
+		q.mu.Unlock()
 	}
+
+	// Release probe leases before launching/waking lane workers so workers can
+	// immediately acquire the per-lane lease without waiting for retry backoff.
+	releaseProbes()
+
+	q.mu.Lock()
+	if !q.closed {
+		for key, lane := range wakeLanes {
+			if q.lanes[key] != lane {
+				continue
+			}
+			if !lane.started {
+				lane.started = true
+				q.wg.Add(1)
+				go q.runLane(lane)
+			}
+			wakeLane(lane)
+		}
+	}
+	q.mu.Unlock()
+	return recovered, nil
 }
 
 // Close stops accepting entries, cancels any in-flight validation, lets active
@@ -604,23 +1288,104 @@ func (q *LandQueue) runLane(lane *landLane) {
 				return
 			}
 		}
-		batch := q.nextCompatibleBatch(lane)
-		if len(batch) == 0 {
-			continue
-		}
-		err := q.processBatch(lane, batch, false)
+		delay := q.runLaneBatchWithLease(lane)
 		if q.isClosed() {
-			return // cancelRemainingOnShutdown cancels everything still active or queued
+			return // cancelRemainingOnShutdown cleans up in-memory state
 		}
-		var infra *landInfraError
-		if errors.As(err, &infra) {
-			delay := q.requeueActiveAfterInfraError(lane, infra.err)
-			if delay > 0 && !q.sleep(delay) {
-				return
+		if delay > 0 && !q.sleep(delay) {
+			return
+		}
+	}
+}
+
+func (q *LandQueue) runLaneBatchWithLease(lane *landLane) time.Duration {
+	if q.cfg.Coordinator != nil {
+		leaseName := storage.LandQueueLeaseName(lane.key.String())
+		acquired, err := q.cfg.Coordinator.TryAcquireLease(q.rootCtx, leaseName, q.leaseOwner, q.cfg.LeaseTTL)
+		if err != nil {
+			if !q.isClosed() {
+				slog.Warn("land queue lane lease acquire failed", "lane", lane.key.String(), "owner", q.leaseOwner, "error", err)
 			}
+			return q.cfg.LeaseRetryBackoff
+		}
+		if !acquired {
+			return q.cfg.LeaseRetryBackoff
+		}
+		stopRenew := storage.KeepLeaseAlive(q.rootCtx, q.cfg.Coordinator, leaseName, q.leaseOwner, q.cfg.LeaseTTL)
+		defer func() {
+			stopRenew()
+			relCtx, relCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer relCancel()
+			if relErr := q.cfg.Coordinator.ReleaseLease(relCtx, leaseName, q.leaseOwner); relErr != nil {
+				slog.Warn("land queue lane lease release failed", "lane", lane.key.String(), "owner", q.leaseOwner, "error", relErr)
+			}
+		}()
+	}
+
+	if q.cfg.Store != nil {
+		q.reconcileLaneFromStore(lane)
+	}
+
+	batch := q.nextCompatibleBatch(lane)
+	if len(batch) == 0 {
+		return 0
+	}
+	err := q.processBatch(lane, batch, false)
+	if q.isClosed() {
+		return 0
+	}
+	var infra *landInfraError
+	if errors.As(err, &infra) {
+		return q.requeueActiveAfterInfraError(lane, infra.err)
+	}
+	q.clearActive(lane)
+	return 0
+}
+
+// reconcileLaneFromStore checks whether any locally queued entries have already
+// reached a terminal state in Store (for example, landed by another replica or
+// canceled via another replica) and updates local state without re-persisting.
+func (q *LandQueue) reconcileLaneFromStore(lane *landLane) {
+	if q.cfg.Store == nil {
+		return
+	}
+	q.mu.Lock()
+	queued := append([]*landRecord(nil), lane.queued...)
+	q.mu.Unlock()
+	if len(queued) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(q.rootCtx, defaultLandStoreTimeout)
+	defer cancel()
+	for _, rec := range queued {
+		if ctx.Err() != nil {
+			return
+		}
+		stored, err := q.cfg.Store.GetLandQueueEntry(ctx, rec.entry.ID)
+		if err != nil {
 			continue
 		}
-		q.clearActive(lane)
+		remote := fromStorageLandQueueEntry(stored)
+		if !remote.State.IsTerminal() {
+			continue
+		}
+		q.mu.Lock()
+		if !rec.entry.State.IsTerminal() {
+			rec.entry.CommitID = remote.CommitID
+			rec.entry.FailureReason = remote.FailureReason
+			rec.entry.LastError = remote.LastError
+			rec.entry.ValidationAttempts = remote.ValidationAttempts
+			rec.entry.InfraAttempts = remote.InfraAttempts
+			q.finishRecordLocked(lane, rec, remote.State, remote.CommitID, remote.FailureReason)
+			if remote.CompletedAt != nil {
+				t := *remote.CompletedAt
+				rec.entry.CompletedAt = &t
+			}
+			if !remote.UpdatedAt.IsZero() {
+				rec.entry.UpdatedAt = remote.UpdatedAt
+			}
+		}
+		q.mu.Unlock()
 	}
 }
 
@@ -664,6 +1429,9 @@ func (q *LandQueue) tryReapLane(lane *landLane) bool {
 func (q *LandQueue) cancelRemainingOnShutdown(lane *landLane) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	// Intentionally do NOT persist LandStateCanceled to Store on shutdown:
+	// unlanded entries stay active in SQL so a surviving replica or restarted
+	// server recovers and lands them cleanly across deploys/restarts.
 	for _, r := range append(append([]*landRecord(nil), lane.active...), lane.queued...) {
 		if !r.entry.State.IsTerminal() {
 			q.finishRecordLocked(lane, r, LandStateCanceled, "", "land queue closed")
@@ -678,13 +1446,18 @@ func (q *LandQueue) cancelRemainingOnShutdown(lane *landLane) {
 // is not goes back to the head of the queue rather than being orphaned.
 func (q *LandQueue) clearActive(lane *landLane) {
 	q.mu.Lock()
-	defer q.mu.Unlock()
-	var leftover []*landRecord
+	now := time.Now().UTC()
+	var (
+		leftover []*landRecord
+		toSave   []LandEntry
+	)
 	for _, r := range lane.active {
 		if !r.entry.State.IsTerminal() {
 			r.entry.State = LandStateQueued
 			r.entry.BatchID = ""
+			r.entry.UpdatedAt = now
 			leftover = append(leftover, r)
+			toSave = append(toSave, q.snapshotLocked(r))
 		}
 	}
 	lane.active = nil
@@ -693,6 +1466,8 @@ func (q *LandQueue) clearActive(lane *landLane) {
 		lane.queued = append(leftover, lane.queued...)
 		recomputeLandPositions(lane)
 	}
+	q.mu.Unlock()
+	q.persistEntries(toSave)
 }
 
 // requeueActiveAfterInfraError puts every non-terminal active entry back at
@@ -700,14 +1475,16 @@ func (q *LandQueue) clearActive(lane *landLane) {
 // out of infrastructure retries as LandStateErrored, and returns the backoff.
 func (q *LandQueue) requeueActiveAfterInfraError(lane *landLane, cause error) time.Duration {
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	msg := "infrastructure error"
 	if cause != nil {
 		msg = cause.Error()
 	}
 	now := time.Now().UTC()
 	maxAttempts := 0
-	var requeue []*landRecord
+	var (
+		requeue []*landRecord
+		toSave  []LandEntry
+	)
 	snapshot := append([]*landRecord(nil), lane.active...)
 	for _, r := range snapshot {
 		if r.entry.State.IsTerminal() {
@@ -718,6 +1495,7 @@ func (q *LandQueue) requeueActiveAfterInfraError(lane *landLane, cause error) ti
 		if r.entry.InfraAttempts > q.cfg.MaxInfraRetries {
 			q.finishRecordLocked(lane, r, LandStateErrored, "",
 				fmt.Sprintf("land infrastructure kept failing after %d attempts (changeset not blamed; enqueue again): %s", r.entry.InfraAttempts, msg))
+			toSave = append(toSave, q.snapshotLocked(r))
 			continue
 		}
 		r.entry.State = LandStateQueued
@@ -727,11 +1505,15 @@ func (q *LandQueue) requeueActiveAfterInfraError(lane *landLane, cause error) ti
 			maxAttempts = r.entry.InfraAttempts
 		}
 		requeue = append(requeue, r)
+		toSave = append(toSave, q.snapshotLocked(r))
 	}
 	lane.active = nil
 	lane.validating = nil
 	lane.queued = append(requeue, lane.queued...)
 	recomputeLandPositions(lane)
+	q.mu.Unlock()
+
+	q.persistEntries(toSave)
 	if len(requeue) == 0 {
 		return 0
 	}

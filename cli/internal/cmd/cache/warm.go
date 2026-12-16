@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/transfer"
 	"gitslice.io/gitslice/cli/internal/warmcache"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/cachecfg"
@@ -140,10 +141,21 @@ func RunMount(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opti
 		Mounts:    make([]warmcache.MountResult, 0, len(selected)),
 	}
 	err = app.WithSession(ctx, func(s clibase.Session) error {
+		cfg := s.Config()
 		clients := warmcache.Clients{
 			Cache:       corev1.NewCacheServiceClient(s.Conn()),
 			Blob:        s.Blob(),
 			ObjectCache: objCache,
+		}
+		if v := strings.ToLower(strings.TrimSpace(app.Getenv("GS_DISABLE_EDGE_READ"))); v != "1" && v != "true" && v != "yes" {
+			if edgeClient, edgeErr := transfer.NewEdgeClient(transfer.EdgeConfig{
+				ServerAddr: cfg.ServerAddr,
+				EdgeURL:    app.Getenv("GS_EDGE_URL"),
+				Token:      cfg.Token,
+				SliceRef:   sliceRef,
+			}); edgeErr == nil {
+				clients.Edge = edgeClient
+			}
 		}
 		for _, item := range selected {
 			res, herr := warmcache.HydrateMount(s.Ctx(), clients, wsRoot, item.Location, item.Mount, sliceRef, scope, warmcache.MountOptions{})

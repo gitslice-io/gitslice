@@ -341,7 +341,11 @@ func hydratePatchsetPayloadForDiff(ctx context.Context, objects objectstore.Stor
 }
 
 func (s *ChangesetStore) scanPatchsetsForChangeset(ctx context.Context, changesetID string) ([]scannedPatchset, error) {
-	return querySlice(ctx, s.db, func(rows *sql.Rows) (scannedPatchset, error) {
+	return s.scanPatchsetsForChangesetWith(ctx, s.readDB(), changesetID)
+}
+
+func (s *ChangesetStore) scanPatchsetsForChangesetWith(ctx context.Context, q dbtx, changesetID string) ([]scannedPatchset, error) {
+	return querySlice(ctx, q, func(rows *sql.Rows) (scannedPatchset, error) {
 		ps, key, err := scanPatchset(rows)
 		return scannedPatchset{patchset: ps, payloadKey: key}, err
 	}, `
@@ -353,6 +357,10 @@ func (s *ChangesetStore) scanPatchsetsForChangeset(ctx context.Context, changese
 }
 
 func (s *ChangesetStore) listPatchsetsForChangesets(ctx context.Context, changesetIDs []string) (map[string][]*corev1.Patchset, error) {
+	return s.listPatchsetsForChangesetsWith(ctx, s.db, changesetIDs)
+}
+
+func (s *ChangesetStore) listPatchsetsForChangesetsWith(ctx context.Context, q dbtx, changesetIDs []string) (map[string][]*corev1.Patchset, error) {
 	out := make(map[string][]*corev1.Patchset, len(changesetIDs))
 	if len(changesetIDs) == 0 {
 		return out, nil
@@ -360,7 +368,7 @@ func (s *ChangesetStore) listPatchsetsForChangesets(ctx context.Context, changes
 	var scanned []scannedPatchset
 	err := sqldb.ChunkSlice(changesetIDs, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		list, err := querySlice(ctx, s.db, func(rows *sql.Rows) (scannedPatchset, error) {
+		list, err := querySlice(ctx, q, func(rows *sql.Rows) (scannedPatchset, error) {
 			ps, key, err := scanPatchset(rows)
 			return scannedPatchset{patchset: ps, payloadKey: key}, err
 		}, `
@@ -393,7 +401,7 @@ func (s *ChangesetStore) AuthoringSlicesForTree(ctx context.Context, rootTreeID 
 	if rootTreeID == "" {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		select c.authoring_account, c.authoring_slice
 		from patchsets p
 		join changesets c on c.id = p.changeset_id
