@@ -31,14 +31,32 @@ func newPhase5Handlers(t *testing.T) (*memory.Stores, *Handlers) {
 
 func TestRepoAutomationsYamlIncludesDogfoodAutoFixIssue(t *testing.T) {
 	repoRoot := filepath.Join("..", "..")
-	autoPath := filepath.Join(repoRoot, ".gitslice", "automations.yaml")
-	raw, err := os.ReadFile(autoPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", autoPath, err)
+	var (
+		f        *automationspec.File
+		autoPath string
+	)
+	unifiedPath := filepath.Join(repoRoot, ".gitslice", "config.yaml")
+	if raw, err := os.ReadFile(unifiedPath); err == nil {
+		parsed, present, perr := automationspec.ParseConfig(raw)
+		if perr != nil {
+			t.Fatalf("automationspec.ParseConfig(%s): %v", unifiedPath, perr)
+		}
+		if present {
+			f = parsed
+			autoPath = unifiedPath
+		}
 	}
-	f, err := automationspec.Parse(raw)
-	if err != nil {
-		t.Fatalf("automationspec.Parse(%s): %v", autoPath, err)
+	if f == nil {
+		autoPath = filepath.Join(repoRoot, ".gitslice", "automations.yaml")
+		raw, err := os.ReadFile(autoPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", autoPath, err)
+		}
+		parsed, err := automationspec.Parse(raw)
+		if err != nil {
+			t.Fatalf("automationspec.Parse(%s): %v", autoPath, err)
+		}
+		f = parsed
 	}
 	found, ok := f.Automations["auto-fix-issue"]
 	if !ok {

@@ -2,45 +2,49 @@ package automations
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
+func hasRepoAutomationsFile(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, ".gitslice", "config.yaml")); err == nil {
+		return true
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".gitslice", "automations.yaml")); err == nil {
+		return true
+	}
+	return false
+}
+
 // TestRepositoryAutomationsFilesParse keeps the repository's own automations
 // files valid. When run inside the full gitslice:home umbrella checkout, it
 // also validates the sibling web/, workers/, and ops/ automations.
 func TestRepositoryAutomationsFilesParse(t *testing.T) {
-	if _, err := os.Stat("../../../.gitslice/automations.yaml"); err != nil {
-		t.Skip("repo .gitslice/automations.yaml not present in standalone server slice")
+	if !hasRepoAutomationsFile("../../..") {
+		t.Skip("repo .gitslice/config.yaml not present in standalone server slice")
 	}
-	required := []string{
-		"../../../.gitslice/automations.yaml",
+	requiredDirs := []string{
+		"../../..",
 	}
-	optionalSiblings := []string{
-		"../../../../web/.gitslice/automations.yaml",
-		"../../../../workers/.gitslice/automations.yaml",
-		"../../../../workers/agents/.gitslice/automations.yaml",
-		"../../../../workers/automation-dispatch/.gitslice/automations.yaml",
-		"../../../../workers/doorbell/.gitslice/automations.yaml",
-		"../../../../workers/edge-cache/.gitslice/automations.yaml",
-		"../../../../ops/.gitslice/automations.yaml",
+	optionalSiblingDirs := []string{
+		"../../../../web",
+		"../../../../workers",
+		"../../../../workers/agents",
+		"../../../../workers/automation-dispatch",
+		"../../../../workers/doorbell",
+		"../../../../workers/edge-cache",
+		"../../../../ops",
 	}
-	paths := append([]string(nil), required...)
-	for _, p := range optionalSiblings {
-		if _, err := os.Stat(p); err == nil {
-			paths = append(paths, p)
+	dirs := append([]string(nil), requiredDirs...)
+	for _, d := range optionalSiblingDirs {
+		if hasRepoAutomationsFile(d) {
+			dirs = append(dirs, d)
 		}
 	}
-	for _, p := range paths {
-		data, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		file, err := Parse(data)
-		if err != nil {
-			t.Fatalf("%s: %v", p, err)
-		}
+	for _, d := range dirs {
+		file, p := loadRepoAutomationsFile(t, d)
 		if len(file.Automations) == 0 {
 			t.Fatalf("%s defines no automations", p)
 		}
@@ -59,24 +63,17 @@ func TestRepositoryDeployRunbooksMatchOpsBuild(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	autoPaths := []string{
-		"../../../.gitslice/automations.yaml",
-		"../../../../ops/.gitslice/automations.yaml",
-		"../../../../workers/.gitslice/automations.yaml",
+	autoDirs := []string{
+		"../../..",
+		"../../../../ops",
+		"../../../../workers",
 	}
 	runbooks := 0
-	for _, ap := range autoPaths {
-		data, err := os.ReadFile(ap)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			t.Fatal(err)
+	for _, dir := range autoDirs {
+		if !hasRepoAutomationsFile(dir) {
+			continue
 		}
-		file, err := Parse(data)
-		if err != nil {
-			t.Fatalf("%s: %v", ap, err)
-		}
+		file, _ := loadRepoAutomationsFile(t, dir)
 		for name, a := range file.Automations {
 			if !slices.Contains(a.Secrets, "OPS_WEBHOOK_URL") && !slices.Contains(a.Secrets, "OPS_WEBHOOK_QUERY") {
 				continue

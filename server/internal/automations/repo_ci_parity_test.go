@@ -3,6 +3,7 @@ package automations
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -14,6 +15,32 @@ import (
 
 	"gopkg.in/yaml.v3"
 )
+
+func loadRepoAutomationsFile(t *testing.T, dir string) (*File, string) {
+	t.Helper()
+	unifiedPath := filepath.Join(dir, ".gitslice", "config.yaml")
+	if raw, err := os.ReadFile(unifiedPath); err == nil {
+		f, present, perr := ParseConfig(raw)
+		if perr != nil {
+			t.Fatalf("parse %s: %v", unifiedPath, perr)
+		}
+		if present {
+			return f, unifiedPath
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read %s: %v", unifiedPath, err)
+	}
+	legacyPath := filepath.Join(dir, ".gitslice", "automations.yaml")
+	raw, err := os.ReadFile(legacyPath)
+	if err != nil {
+		t.Fatalf("read %s (or %s): %v", unifiedPath, legacyPath, err)
+	}
+	f, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("parse %s: %v", legacyPath, err)
+	}
+	return f, legacyPath
+}
 
 type ghWorkflow struct {
 	On struct {
@@ -135,15 +162,8 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 	}
 	wf := loadRepoGitHubCIWorkflow(t, root)
 
-	// 1. Parse root .gitslice/automations.yaml.
-	rootAutoRaw, err := os.ReadFile(filepath.Join(root, ".gitslice", "automations.yaml"))
-	if err != nil {
-		t.Fatalf("read .gitslice/automations.yaml: %v", err)
-	}
-	rootAuto, err := Parse(rootAutoRaw)
-	if err != nil {
-		t.Fatalf("parse .gitslice/automations.yaml: %v", err)
-	}
+	// 1. Parse root .gitslice/config.yaml (with legacy .gitslice/automations.yaml fallback).
+	rootAuto, _ := loadRepoAutomationsFile(t, root)
 
 	// Verify every expected Go CI automation exists, is required, and uses daemon container bash.
 	for _, checkName := range []string{"gofmt", "vet", "test", "build", "proto", "e2e-postgres", "e2e-cli", "e2e-rpc", "e2e-mysql", "e2e-tidb"} {
@@ -294,19 +314,8 @@ func TestRepositoryCIAndGitHubActionsParity(t *testing.T) {
 	}
 	sort.Strings(folderSuites)
 	for _, dir := range folderSuites {
-		autoPath := filepath.Join(root, dir, ".gitslice", "automations.yaml")
+		autoFile, autoPath := loadRepoAutomationsFile(t, filepath.Join(root, dir))
 		dfPath := filepath.Join(root, dir, "ci", "Dockerfile")
-
-		autoBytes, err := os.ReadFile(autoPath)
-		if err != nil {
-			t.Errorf("missing Gitslice CI automation for %s (%s): %v", dir, autoPath, err)
-			continue
-		}
-		autoFile, err := Parse(autoBytes)
-		if err != nil {
-			t.Errorf("parse %s: %v", autoPath, err)
-			continue
-		}
 		requiredCount := 0
 		for name, a := range autoFile.Automations {
 			if !a.Required {
@@ -384,14 +393,7 @@ func TestRepositoryGitHubCIMergeGateParity(t *testing.T) {
 	}
 	sort.Strings(wantCheckNames)
 
-	autoRaw, err := os.ReadFile(filepath.Join(root, ".gitslice", "automations.yaml"))
-	if err != nil {
-		t.Fatalf("read .gitslice/automations.yaml: %v", err)
-	}
-	autoFile, err := Parse(autoRaw)
-	if err != nil {
-		t.Fatalf("parse .gitslice/automations.yaml: %v", err)
-	}
+	autoFile, _ := loadRepoAutomationsFile(t, root)
 	ghCI, ok := autoFile.Automations["github-ci"]
 	if !ok {
 		t.Fatal(".gitslice/automations.yaml missing required 'github-ci' merge-gate automation")
@@ -486,14 +488,7 @@ func TestRepositoryRunnerCrossOSMergeGateParity(t *testing.T) {
 	}
 	sort.Strings(wantCheckNames)
 
-	autoRaw, err := os.ReadFile(filepath.Join(root, ".gitslice", "automations.yaml"))
-	if err != nil {
-		t.Fatalf("read .gitslice/automations.yaml: %v", err)
-	}
-	autoFile, err := Parse(autoRaw)
-	if err != nil {
-		t.Fatalf("parse .gitslice/automations.yaml: %v", err)
-	}
+	autoFile, _ := loadRepoAutomationsFile(t, root)
 	gate, ok := autoFile.Automations["runner-cross-os"]
 	if !ok {
 		t.Fatal(".gitslice/automations.yaml missing required 'runner-cross-os' merge-gate automation")
@@ -571,14 +566,7 @@ func TestGitHubCIPathFilterSyncedWithGitsliceChecks(t *testing.T) {
 		t.Fatalf("parse --dump-rules JSON: %v\n%s", err, dumpOut)
 	}
 
-	rootAutoRaw, err := os.ReadFile(filepath.Join(root, ".gitslice", "automations.yaml"))
-	if err != nil {
-		t.Fatalf("read .gitslice/automations.yaml: %v", err)
-	}
-	rootAuto, err := Parse(rootAutoRaw)
-	if err != nil {
-		t.Fatalf("parse .gitslice/automations.yaml: %v", err)
-	}
+	rootAuto, _ := loadRepoAutomationsFile(t, root)
 
 	checkGroups := map[string][]string{
 		"go":       {"gofmt", "vet", "test", "build"},
