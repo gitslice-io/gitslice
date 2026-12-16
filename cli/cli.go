@@ -99,6 +99,10 @@ func Main(args []string, stdout, stderr io.Writer) int {
 }
 
 func (r Runner) Run(ctx context.Context, args []string) error {
+	if r.Getenv(cache.AutoPruneChildEnv) == "1" {
+		cache.RunAutoPrune(r.asApp(), r.cacheDeps())
+		return nil
+	}
 	ctx = withInsecure(ctx, r.Insecure)
 	ctx, serverNotice := withDeprecationNoticeSink(ctx)
 	args, dir, err := extractDirectoryFlag(args, r.cwd())
@@ -123,7 +127,7 @@ func (r Runner) Run(ctx context.Context, args []string) error {
 	err = r.enhanceCommandError(err)
 	serverNotice.finish(r, expanded)
 	update.finish(r)
-	r.maybePruneObjectCache()
+	cache.SpawnAutoPrune(r.asApp())
 	return err
 }
 

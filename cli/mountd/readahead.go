@@ -142,7 +142,12 @@ func (a *readAhead) trackedPIDCount() int {
 }
 
 // WalkOrder lists the base's files as a depth-first walk of sorted directories.
+// On lazy-tree manifests this returns nil so callers never trigger a full-repo
+// ListDir/ReadTrees crawl.
 func WalkOrder(m *lazyfs.Manifest) []lazyfs.BaseEntry {
+	if m == nil || IsLazyManifest(m) {
+		return nil
+	}
 	var out []lazyfs.BaseEntry
 	var walk func(dir string)
 	walk = func(dir string) {
@@ -164,6 +169,9 @@ func WalkOrder(m *lazyfs.Manifest) []lazyfs.BaseEntry {
 }
 
 func walkOrderPaths(m *lazyfs.Manifest) []string {
+	if m == nil || IsLazyManifest(m) {
+		return nil
+	}
 	var out []string
 	var walk func(dir string)
 	walk = func(dir string) {
@@ -191,7 +199,7 @@ func (f *Fetcher) observeRead(pid uint32, p string) {
 	f.mu.Lock()
 	manifest := f.manifest
 	f.mu.Unlock()
-	if manifest == nil {
+	if manifest == nil || IsLazyManifest(manifest) {
 		return
 	}
 	a := &f.ahead

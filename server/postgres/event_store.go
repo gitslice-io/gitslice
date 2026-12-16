@@ -159,9 +159,35 @@ func (s *EventStore) CompleteEvent(ctx context.Context, eventID string) error {
 	return err
 }
 
+const pruneEventsBatchSize = 1000
+
 func (s *EventStore) PruneEvents(ctx context.Context, before time.Time) error {
-	_, err := s.db.ExecContext(ctx, `delete from webhook_events where fanned_out_at is not null and fanned_out_at < $1`, before)
-	return err
+	cutoff := before.UTC()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ids, err := querySlice(ctx, s.db, scanString, `
+			select id
+			from webhook_events
+			where fanned_out_at is not null and fanned_out_at < $1
+			order by fanned_out_at asc, id asc
+			limit $2
+		`, cutoff, pruneEventsBatchSize)
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		inSQL, inArgs := inClauseStrings(1, ids)
+		if _, err := s.db.ExecContext(ctx, `delete from webhook_events where id in (`+inSQL+`)`, inArgs...); err != nil {
+			return err
+		}
+		if len(ids) < pruneEventsBatchSize {
+			return nil
+		}
+	}
 }
 
 func nonNil(values []string) []string {

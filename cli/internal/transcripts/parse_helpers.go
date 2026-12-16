@@ -2,6 +2,7 @@ package transcripts
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,7 +10,72 @@ import (
 	"strings"
 )
 
+var sessionMetaMarker = []byte(`"session_meta"`)
+
 func openJSONLLines(path string, fn func(lineNum int, raw []byte) error) error {
+	return openJSONLLinesFromFloor(path, nil, fn)
+}
+
+// openJSONLLinesFromFloor streams JSONL object lines from path to fn. When
+// floor names an EventID or Line, historical lines strictly before the floor
+// are fast-scanned as raw bytes (using bytes.Contains for EventID) without
+// invoking fn / json.Unmarshal, allowing multi-hundred-MB logs to skip prior
+// turns in milliseconds.
+func openJSONLLinesFromFloor(path string, floor *CursorPoint, fn func(lineNum int, raw []byte) error) error {
+	if floor != nil && !floor.isEmpty() {
+		if floor.EventID != "" {
+			matched, err := scanJSONLLinesWithFloorNeedle(path, []byte(floor.EventID), fn)
+			if err != nil {
+				return err
+			}
+			if matched {
+				return nil
+			}
+			// EventID not present (e.g. rotated/compacted log): fall back to Line if set, else full scan.
+			if floor.Line > 0 {
+				return scanJSONLLinesFromLine(path, floor.Line, fn)
+			}
+		} else if floor.Line > 0 {
+			return scanJSONLLinesFromLine(path, floor.Line, fn)
+		}
+	}
+	return scanJSONLLinesFromLine(path, 0, fn)
+}
+
+func scanJSONLLinesWithFloorNeedle(path string, needle []byte, fn func(lineNum int, raw []byte) error) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	lineNum := 0
+	reachedFloor := false
+	for scanner.Scan() {
+		lineNum++
+		raw := bytes.TrimSpace(scanner.Bytes())
+		if len(raw) == 0 || raw[0] != '{' {
+			continue
+		}
+		if !reachedFloor {
+			if bytes.Contains(raw, needle) {
+				reachedFloor = true
+			} else if lineNum == 1 && bytes.Contains(raw, sessionMetaMarker) {
+				// Preserve Codex session_meta header on line 1 without parsing turns.
+			} else {
+				continue
+			}
+		}
+		if err := fn(lineNum, raw); err != nil {
+			return reachedFloor, err
+		}
+	}
+	return reachedFloor, scanner.Err()
+}
+
+func scanJSONLLinesFromLine(path string, minLine int, fn func(lineNum int, raw []byte) error) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -21,11 +87,24 @@ func openJSONLLines(path string, fn func(lineNum int, raw []byte) error) error {
 	lineNum := 0
 	for scanner.Scan() {
 		lineNum++
-		raw := strings.TrimSpace(scanner.Text())
-		if raw == "" || raw[0] != '{' {
+		if minLine > 0 && lineNum < minLine {
+			if lineNum != 1 {
+				continue
+			}
+			raw := bytes.TrimSpace(scanner.Bytes())
+			if len(raw) == 0 || raw[0] != '{' || !bytes.Contains(raw, sessionMetaMarker) {
+				continue
+			}
+			if err := fn(lineNum, raw); err != nil {
+				return err
+			}
 			continue
 		}
-		if err := fn(lineNum, []byte(raw)); err != nil {
+		raw := bytes.TrimSpace(scanner.Bytes())
+		if len(raw) == 0 || raw[0] != '{' {
+			continue
+		}
+		if err := fn(lineNum, raw); err != nil {
 			return err
 		}
 	}

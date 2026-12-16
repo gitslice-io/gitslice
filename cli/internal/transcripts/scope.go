@@ -63,12 +63,21 @@ func ExtractScopedSlice(opts ExtractOptions) (*ScopedSlice, error) {
 	transcriptPath := strings.TrimSpace(firstNonEmpty(opts.TranscriptPath, os.Getenv("GS_TRANSCRIPT_PATH")))
 
 	extractFrom := func(h, p string, sc *SessionCursor, requireRelevant bool) (*ScopedSlice, error) {
-		session, err := parseTranscript(h, p)
+		var floor *CursorPoint
+		if sc != nil && !sc.Floor.isEmpty() {
+			floor = sc.Floor
+		}
+		session, err := parseTranscriptWithFloor(h, p, floor)
 		if err != nil {
 			return nil, err
 		}
-		if sc != nil && session.HarnessVersion == "" && sc.HarnessVersion != "" {
-			session.HarnessVersion = sc.HarnessVersion
+		if sc != nil {
+			if session.HarnessVersion == "" && sc.HarnessVersion != "" {
+				session.HarnessVersion = sc.HarnessVersion
+			}
+			if session.ExternalSessionID == "" && sc.SessionID != "" {
+				session.ExternalSessionID = sc.SessionID
+			}
 		}
 		if cursors != nil && sc == nil {
 			sc = cursors.FindSession(session.Harness, session.ExternalSessionID, session.TranscriptPath)
@@ -215,17 +224,21 @@ func finalizeScopedSlice(
 }
 
 func parseTranscript(harness, transcriptPath string) (*SessionTranscript, error) {
+	return parseTranscriptWithFloor(harness, transcriptPath, nil)
+}
+
+func parseTranscriptWithFloor(harness, transcriptPath string, floor *CursorPoint) (*SessionTranscript, error) {
 	switch NormalizeHarness(harness) {
 	case HarnessClaude:
-		return parseClaudeTranscript(transcriptPath)
+		return parseClaudeTranscriptWithFloor(transcriptPath, floor)
 	case HarnessCodex:
-		return parseCodexTranscript(transcriptPath)
+		return parseCodexTranscriptWithFloor(transcriptPath, floor)
 	case HarnessCursor:
-		return parseCursorTranscript(transcriptPath)
+		return parseCursorTranscriptWithFloor(transcriptPath, floor)
 	case HarnessOpenCode:
 		return parseOpenCodeTranscript(transcriptPath)
 	case HarnessAGY:
-		return parseAntigravityTranscript(transcriptPath)
+		return parseAntigravityTranscriptWithFloor(transcriptPath, floor)
 	default:
 		return nil, fmt.Errorf("unsupported harness %q (supported: %s)", harness, strings.Join(SupportedHarnesses, ", "))
 	}

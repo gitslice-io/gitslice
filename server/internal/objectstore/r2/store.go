@@ -39,6 +39,7 @@ const (
 	maxMultipartParts                 = 10000
 	abortMultipartTimeout             = 15 * time.Second
 	maxDeleteBatchSize                = 1000
+	defaultPresignTTL                 = 5 * time.Minute
 )
 
 var (
@@ -63,6 +64,7 @@ type Config struct {
 
 type Store struct {
 	client               *s3.Client
+	presign              *s3.PresignClient
 	bucket               string
 	prefix               string
 	multipartPartBytes   int64
@@ -171,6 +173,9 @@ func New(cfg Config) (*Store, error) {
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 		o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
+			if _, ok := stack.Finalize.Get("Signing"); !ok {
+				return nil
+			}
 			return stack.Finalize.Insert(middleware.FinalizeMiddlewareFunc("stripAcceptEncoding", func(
 				ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler,
 			) (middleware.FinalizeOutput, middleware.Metadata, error) {
@@ -193,6 +198,7 @@ func New(cfg Config) (*Store, error) {
 
 	return &Store{
 		client:               client,
+		presign:              s3.NewPresignClient(client),
 		bucket:               cfg.Bucket,
 		prefix:               cfg.Prefix,
 		multipartPartBytes:   partBytes,
@@ -632,6 +638,53 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 		return nil
 	}
 	return err
+}
+
+func (s *Store) presignClient() *s3.PresignClient {
+	if s.presign != nil {
+		return s.presign
+	}
+	return s3.NewPresignClient(s.client)
+}
+
+// PresignGet generates a short-lived SigV4 presigned GET URL for key, matching
+// server.Presigner.
+func (s *Store) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, bool, error) {
+	return s.PresignGetRange(ctx, key, 0, 0, ttl)
+}
+
+// PresignGetRange generates a short-lived SigV4 presigned GET URL for key with
+// an optional byte range [offset, offset+length).
+func (s *Store) PresignGetRange(ctx context.Context, key string, offset, length int64, ttl time.Duration) (string, bool, error) {
+	if s == nil || s.client == nil {
+		return "", false, nil
+	}
+	objectKey, err := resolveObjectKey(s.prefix, key)
+	if err != nil {
+		return "", false, err
+	}
+	byteRange, err := rangeHeader(offset, length)
+	if err != nil {
+		return "", false, err
+	}
+	if ttl <= 0 {
+		ttl = defaultPresignTTL
+	}
+	input := &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(objectKey),
+	}
+	if byteRange != "" {
+		input.Range = aws.String(byteRange)
+	}
+	req, err := s.presignClient().PresignGetObject(ctx, input, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return "", false, err
+	}
+	if strings.TrimSpace(req.URL) == "" {
+		return "", false, nil
+	}
+	return req.URL, true, nil
 }
 
 // ListObjects enumerates all objects under prefix using S3 ListObjectsV2

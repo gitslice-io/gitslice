@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -19,6 +20,11 @@ const (
 	hydrateAncestryChunk = 4096
 	hydrateBatchSize     = 1000
 	hydratorStepTimeout  = 30 * time.Second
+
+	// DefaultMaxHydratedCommits caps the number of commits Hydrator loads into
+	// the in-memory IdDag so RAM remains bounded on multi-tenant deployments.
+	// Queries on commits beyond the cap fall back transparently to storage.
+	DefaultMaxHydratedCommits = 2_000_000
 )
 
 // CommitParentReader is an optional lightweight interface that storage backends
@@ -46,7 +52,14 @@ func HydrateFromBackend(ctx context.Context, g *IdDag, backend storage.Backend, 
 // yet present in g, inserting them in master-first topological order in
 // bounded bulk batches. Returns the number of newly added commits.
 func Hydrate(ctx context.Context, g *IdDag, repo storage.RepositoryStore, refName string) (int, error) {
+	return hydrateWithLimit(ctx, g, repo, refName, 0)
+}
+
+func hydrateWithLimit(ctx context.Context, g *IdDag, repo storage.RepositoryStore, refName string, maxCommits int) (int, error) {
 	if g == nil || repo == nil {
+		return 0, nil
+	}
+	if maxCommits > 0 && g.Len() >= maxCommits {
 		return 0, nil
 	}
 	refName = strings.TrimSpace(refName)
@@ -63,7 +76,7 @@ func Hydrate(ctx context.Context, g *IdDag, repo storage.RepositoryStore, refNam
 	if ref == nil || strings.TrimSpace(ref.CommitId) == "" {
 		return 0, nil
 	}
-	return SyncCommit(ctx, g, repo, ref.CommitId)
+	return syncCommitWithLimit(ctx, g, repo, ref.CommitId, maxCommits)
 }
 
 // SyncCommit ensures headCommitID and any of its ancestors missing from g are
@@ -76,7 +89,14 @@ func Hydrate(ctx context.Context, g *IdDag, repo storage.RepositoryStore, refNam
 // context cancellation. Any commit with a missing/unreadable parent (and its
 // descendants) is withheld rather than inserted with a truncated parent list.
 func SyncCommit(ctx context.Context, g *IdDag, repo storage.RepositoryStore, headCommitID string) (int, error) {
+	return syncCommitWithLimit(ctx, g, repo, headCommitID, 0)
+}
+
+func syncCommitWithLimit(ctx context.Context, g *IdDag, repo storage.RepositoryStore, headCommitID string, maxCommits int) (int, error) {
 	if g == nil || repo == nil {
+		return 0, nil
+	}
+	if maxCommits > 0 && g.Len() >= maxCommits {
 		return 0, nil
 	}
 	headCommitID = strings.TrimSpace(headCommitID)
@@ -104,6 +124,15 @@ func SyncCommit(ctx context.Context, g *IdDag, repo storage.RepositoryStore, hea
 		end := start + hydrateBatchSize
 		if end > len(spine) {
 			end = len(spine)
+		}
+		if maxCommits > 0 {
+			remaining := maxCommits - g.Len()
+			if remaining <= 0 {
+				return totalAdded, nil
+			}
+			if end-start > remaining {
+				end = start + remaining
+			}
 		}
 		chunkIDs := spine[start:end]
 
@@ -163,12 +192,21 @@ func SyncCommit(ctx context.Context, g *IdDag, repo storage.RepositoryStore, hea
 			// later commits fall back to storage.
 			return totalAdded, nil
 		}
+		if maxCommits > 0 && g.Len()+len(validNodes) > maxCommits {
+			// Adding side branches in this chunk would exceed the configured
+			// safety cap; stop cleanly so IdDag RAM remains bounded.
+			return totalAdded, nil
+		}
 
 		before := g.Len()
 		if err := g.AddBatch(validNodes); err != nil {
 			return totalAdded, err
 		}
 		totalAdded += g.Len() - before
+
+		if maxCommits > 0 && g.Len() >= maxCommits {
+			return totalAdded, nil
+		}
 
 		// If the tip of this chunk was withheld due to a missing parent, stop
 		// rather than attempting later chunks that depend on it.
@@ -400,10 +438,16 @@ func filterCompleteSubgraph(g *IdDag, combined map[string][]string) []CommitNode
 // the startup and publisher hot paths. It triggers once on Run(ctx) and again
 // whenever Nudge() is called, without polling while idle.
 type Hydrator struct {
-	repo    *Repository
-	refName string
-	gate    *activity.Gate
-	nudgeCh chan struct{}
+	repo           *Repository
+	refName        string
+	gate           *activity.Gate
+	nudgeCh        chan struct{}
+	hydrateAllRefs atomic.Bool
+
+	// MaxHydratedCommits bounds the total commits Hydrator loads into IdDag
+	// (default DefaultMaxHydratedCommits = 2,000,000). Commits beyond the cap
+	// fall back transparently to storage.
+	MaxHydratedCommits int
 }
 
 // NewHydrator constructs an asynchronous Hydrator for repo and refName.
@@ -415,11 +459,29 @@ func NewHydrator(repo *Repository, refName string, gate *activity.Gate) *Hydrato
 		refName = storage.DefaultTargetRef
 	}
 	return &Hydrator{
-		repo:    repo,
-		refName: refName,
-		gate:    gate,
-		nudgeCh: make(chan struct{}, 1),
+		repo:               repo,
+		refName:            refName,
+		gate:               gate,
+		nudgeCh:            make(chan struct{}, 1),
+		MaxHydratedCommits: DefaultMaxHydratedCommits,
 	}
+}
+
+// SetHydrateAllRefs configures whether the Hydrator enumerates and syncs
+// refs/global/main and all per-account refs/accounts/*/main refs when the
+// backing RepositoryStore implements storage.RefLister.
+func (h *Hydrator) SetHydrateAllRefs(enabled bool) {
+	if h == nil {
+		return
+	}
+	h.hydrateAllRefs.Store(enabled)
+}
+
+func (h *Hydrator) maxCommits() int {
+	if h == nil || h.MaxHydratedCommits <= 0 {
+		return DefaultMaxHydratedCommits
+	}
+	return h.MaxHydratedCommits
 }
 
 // Nudge schedules an asynchronous incremental sync without blocking the caller.
@@ -458,21 +520,41 @@ func (h *Hydrator) Run(ctx context.Context) {
 }
 
 func (h *Hydrator) syncOnce(ctx context.Context) {
+	if h == nil || h.repo == nil {
+		return
+	}
+	maxCommits := h.maxCommits()
+	if h.repo.dag != nil && maxCommits > 0 && h.repo.dag.Len() >= maxCommits {
+		return
+	}
 	stepCtx, cancel := context.WithTimeout(ctx, hydratorStepTimeout)
 	defer cancel()
-	if h.refName == storage.DefaultTargetRef {
+	if h.hydrateAllRefs.Load() {
 		if lister, ok := h.repo.RepositoryStore.(storage.RefLister); ok {
-			if refs, err := lister.ListRefs(stepCtx); err == nil && len(refs) > 0 {
+			refs, err := lister.ListRefs(stepCtx)
+			if err == nil {
+				sawConfigured := false
 				for _, ref := range refs {
 					if ref == nil {
 						continue
 					}
+					if h.repo.dag != nil && maxCommits > 0 && h.repo.dag.Len() >= maxCommits {
+						slog.Warn("commit graph hydration reached safety cap; remaining commits will fall back to storage",
+							"max_commits", maxCommits, "commits", h.repo.dag.Len())
+						return
+					}
 					refName := strings.TrimSpace(ref.GetName())
 					commitID := strings.TrimSpace(ref.GetCommitId())
-					if refName == "" || commitID == "" || (h.repo.dag != nil && h.repo.dag.HasCommit(commitID)) {
+					if refName == "" || (!storage.IsValidTargetRef(refName) && refName != h.refName) {
 						continue
 					}
-					added, err := h.repo.HydrateCommit(stepCtx, commitID)
+					if refName == h.refName {
+						sawConfigured = true
+					}
+					if commitID == "" || (h.repo.dag != nil && h.repo.dag.HasCommit(commitID)) {
+						continue
+					}
+					added, err := h.repo.hydrateCommitWithLimit(stepCtx, commitID, maxCommits)
 					if err != nil {
 						if ctx.Err() == nil {
 							slog.Warn("commit graph async sync failed; queries will fall back to storage", "ref", refName, "error", err)
@@ -483,11 +565,15 @@ func (h *Hydrator) syncOnce(ctx context.Context) {
 						slog.Info("commit graph synced", "ref", refName, "added", added, "commits", h.repo.dag.Len(), "segments", h.repo.dag.SegmentCount())
 					}
 				}
-				return
+				if sawConfigured || (h.repo.dag != nil && maxCommits > 0 && h.repo.dag.Len() >= maxCommits) {
+					return
+				}
+			} else if ctx.Err() == nil {
+				slog.Warn("commit graph ref listing failed; falling back to primary ref", "ref", h.refName, "error", err)
 			}
 		}
 	}
-	added, err := h.repo.HydrateRef(stepCtx, h.refName)
+	added, err := h.repo.hydrateRefWithLimit(stepCtx, h.refName, maxCommits)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("commit graph async sync failed; queries will fall back to storage", "ref", h.refName, "error", err)
@@ -586,23 +672,31 @@ func (r *Repository) ListGitImportCommitsByGitIDs(ctx context.Context, importID 
 // HydrateRef incrementally synchronizes refName from the underlying store into
 // the in-memory IdDag.
 func (r *Repository) HydrateRef(ctx context.Context, refName string) (int, error) {
+	return r.hydrateRefWithLimit(ctx, refName, 0)
+}
+
+func (r *Repository) hydrateRefWithLimit(ctx context.Context, refName string, maxCommits int) (int, error) {
 	if r == nil || r.dag == nil || r.RepositoryStore == nil {
 		return 0, nil
 	}
 	r.syncMu.Lock()
 	defer r.syncMu.Unlock()
-	return Hydrate(ctx, r.dag, r.RepositoryStore, refName)
+	return hydrateWithLimit(ctx, r.dag, r.RepositoryStore, refName, maxCommits)
 }
 
 // HydrateCommit incrementally synchronizes commitID and its unknown ancestors
 // into the in-memory IdDag without an extra GetRef lookup.
 func (r *Repository) HydrateCommit(ctx context.Context, commitID string) (int, error) {
+	return r.hydrateCommitWithLimit(ctx, commitID, 0)
+}
+
+func (r *Repository) hydrateCommitWithLimit(ctx context.Context, commitID string, maxCommits int) (int, error) {
 	if r == nil || r.dag == nil || r.RepositoryStore == nil {
 		return 0, nil
 	}
 	r.syncMu.Lock()
 	defer r.syncMu.Unlock()
-	return SyncCommit(ctx, r.dag, r.RepositoryStore, commitID)
+	return syncCommitWithLimit(ctx, r.dag, r.RepositoryStore, commitID, maxCommits)
 }
 
 // CommitAncestry serves first-parent ancestry directly from RAM when

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -329,5 +330,147 @@ mounts:
 	updates5 := collectCheckRunUpdates(sq5.Ch, "run-draft-1-rerun")
 	if updates5[len(updates5)-1].GetStatus() != "passed" {
 		t.Fatalf("run-draft-1-rerun did not observe own draft cache: %+v", updates5)
+	}
+}
+
+type blockingCommitCacheServer struct {
+	*fakeRunnerCacheServer
+	commitStarted chan struct{}
+	commitRelease chan struct{}
+}
+
+func (s *blockingCommitCacheServer) CommitCacheSnapshot(ctx context.Context, req *corev1.CommitCacheSnapshotRequest) (*corev1.CommitCacheSnapshotResponse, error) {
+	if s.commitStarted != nil {
+		select {
+		case s.commitStarted <- struct{}{}:
+		default:
+		}
+	}
+	if s.commitRelease != nil {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-s.commitRelease:
+		}
+	}
+	return s.fakeRunnerCacheServer.CommitCacheSnapshot(ctx, req)
+}
+
+func TestWarmCacheWritebackReleasesCheckSlotAndDeduplicatesConcurrentPushes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell command assertions assume POSIX sh")
+	}
+	cacheYAML := `version: 1
+mounts:
+  - name: build-out
+    mount_path: target
+    key: "build-{{os}}-{{arch}}"
+    write_on: [pass]
+`
+	repo := newFakeCheckRepo(
+		map[string][]*corev1.TreeEntry{
+			"/":                   {{Path: "/acme", Kind: corev1.EntryKind_ENTRY_KIND_DIRECTORY}},
+			"/acme":               {{Path: "/acme/app", Kind: corev1.EntryKind_ENTRY_KIND_DIRECTORY}},
+			"/acme/app":           {{Path: "/acme/app/.gitslice", Kind: corev1.EntryKind_ENTRY_KIND_DIRECTORY}},
+			"/acme/app/.gitslice": {{Path: "/acme/app/.gitslice/cache.yaml", Kind: corev1.EntryKind_ENTRY_KIND_FILE, Mode: 0o644}},
+		},
+		map[string][]byte{
+			"/acme/app/.gitslice/cache.yaml": []byte(cacheYAML),
+		},
+	)
+	baseCacheSrv := newFakeRunnerCacheServer()
+	cacheSrv := &blockingCommitCacheServer{
+		fakeRunnerCacheServer: baseCacheSrv,
+		commitStarted:         make(chan struct{}, 4),
+		commitRelease:         make(chan struct{}),
+	}
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	gs := grpc.NewServer()
+	corev1.RegisterRepositoryServiceServer(gs, &fakeCheckRepoServer{repo: repo})
+	corev1.RegisterCacheServiceServer(gs, cacheSrv)
+	corev1.RegisterBlobServiceServer(gs, cacheSrv)
+	go func() { _ = gs.Serve(lis) }()
+	defer gs.Stop()
+	addr := lis.Addr().String()
+
+	sq := &SendQueue{Ch: make(chan *corev1.DaemonMessage, 64), Done: make(chan struct{})}
+	d := newTestCheckDaemon(t)
+	d.Host.ServerAddr = addr
+	d.BaseCtx = context.Background()
+	d.SendQueue = sq
+	d.checkRuns = map[string]context.CancelFunc{}
+	d.CheckSlots = make(chan struct{}, 1)
+
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "app"}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// Run 2 checks through a single CheckSlot: check 2 must start and pass
+		// while check 1's slow warm-cache writeback is still blocked, and check 2's
+		// duplicate writeback for the same (slice, mount, scope) must be skipped.
+		d.HandleRunChecks(&corev1.RunChecks{
+			ChangesetId:  "",
+			ResultTreeId: "tree-1",
+			Slice:        sliceRef,
+			SliceId:      "sl_1",
+			ServerAddr:   addr,
+			Checks: []*corev1.CheckRunSpec{
+				{
+					RunId:            "run-wb-1",
+					Name:             "build-1",
+					WorkingDir:       "app",
+					MaterializePaths: []string{"/app"},
+					Command:          "mkdir -p target && printf one > target/out.bin",
+				},
+				{
+					RunId:            "run-wb-2",
+					Name:             "build-2",
+					WorkingDir:       "app",
+					MaterializePaths: []string{"/app"},
+					Command:          "mkdir -p target && printf two > target/out.bin",
+				},
+			},
+		})
+	}()
+
+	// Wait until check 1's writeback is blocked in CommitCacheSnapshot.
+	select {
+	case <-cacheSrv.commitStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first warm cache writeback to start")
+	}
+
+	// Verify check 2 finishes and emits its terminal passed update WHILE check 1's
+	// writeback is STILL blocked (proving CheckSlots was released before writeback!).
+	deadline := time.After(5 * time.Second)
+	run2Passed := false
+	for !run2Passed {
+		select {
+		case msg := <-sq.Ch:
+			u := msg.GetCheckUpdate()
+			if u != nil && u.GetRunId() == "run-wb-2" && u.GetFinal() && u.GetStatus() == "passed" {
+				run2Passed = true
+			}
+		case <-deadline:
+			close(cacheSrv.commitRelease)
+			t.Fatal("check 2 was blocked by check 1's warm-cache writeback")
+		}
+	}
+
+	close(cacheSrv.commitRelease)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("HandleRunChecks did not return after writeback unblocked")
+	}
+
+	baseCacheSrv.mu.Lock()
+	gotSnapshots := len(baseCacheSrv.snapshots)
+	baseCacheSrv.mu.Unlock()
+	if gotSnapshots != 1 {
+		t.Fatalf("committed snapshots for duplicate concurrent (slice, mount, scope) = %d, want 1", gotSnapshots)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/core/treestore"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/sqldb"
 	"gitslice.io/gitslice/server/storage"
 )
@@ -211,6 +212,11 @@ func (s *ChangesetStore) processOutboxBatchForRef(ctx context.Context, targetRef
 		kind    string
 		payload []byte
 	}
+	// Optimistically pre-hydrate offloaded Patchset payloads for the next
+	// batch outside the locked write transaction so getPatchsetTx does not hit
+	// object storage (R2/S3) while holding worker_leases + outbox row locks.
+	prehydrated := s.prehydrateOutboxPatchsets(ctx, targetRef, lastID, limit)
+
 	d := dialectForDB(s.db)
 	return inTx(ctx, s.db, func(tx *sql.Tx) (outboxBatchStep, error) {
 		if err := lockOutboxProcessorForRefTx(ctx, tx, d, targetRef); err != nil {
@@ -246,8 +252,38 @@ func (s *ChangesetStore) processOutboxBatchForRef(ctx context.Context, targetRef
 			return outboxBatchStep{}, nil
 		}
 
+		// Best-effort batch pre-hydration for any rows that arrived after the
+		// optimistic pre-fetch, before entering the per-row savepoint loop.
+		var missingPatchsetIDs []string
+		for _, row := range batch {
+			if row.kind != outboxKindCommitPublished {
+				continue
+			}
+			var probe struct {
+				PatchsetID string `json:"patchset_id"`
+			}
+			if decodeJSON(row.payload, &probe) == nil && probe.PatchsetID != "" {
+				if _, ok := prehydrated[probe.PatchsetID]; !ok {
+					missingPatchsetIDs = append(missingPatchsetIDs, probe.PatchsetID)
+				}
+			}
+		}
+		if len(missingPatchsetIDs) > 0 {
+			if loaded, loadErr := s.getPatchsets(ctx, tx, missingPatchsetIDs); loadErr == nil {
+				if prehydrated == nil {
+					prehydrated = loaded
+				} else {
+					for id, ps := range loaded {
+						prehydrated[id] = ps
+					}
+				}
+			}
+		}
+
 		step := outboxBatchStep{count: len(batch)}
 		succeededIDs := make([]int64, 0, len(batch))
+		var lastMaterializedRowID int64
+		var lastMaterializedCommitID string
 		for _, row := range batch {
 			step.lastID = row.id
 			var refProbe struct {
@@ -258,7 +294,8 @@ func (s *ChangesetStore) processOutboxBatchForRef(ctx context.Context, targetRef
 			if _, err := tx.ExecContext(ctx, `savepoint outbox_apply`); err != nil {
 				return step, err
 			}
-			if err := s.applyOutboxRowTx(ctx, tx, row.id, row.kind, row.payload); err != nil {
+			materializedCommitID, err := s.applyOutboxRowTx(ctx, tx, row.kind, row.payload, prehydrated)
+			if err != nil {
 				if _, rollbackErr := tx.ExecContext(ctx, `rollback to savepoint outbox_apply`); rollbackErr != nil {
 					return step, fmt.Errorf("rollback failed outbox row %d apply: %w", row.id, rollbackErr)
 				}
@@ -281,6 +318,10 @@ func (s *ChangesetStore) processOutboxBatchForRef(ctx context.Context, targetRef
 				return step, err
 			}
 			succeededIDs = append(succeededIDs, row.id)
+			if materializedCommitID != "" {
+				lastMaterializedRowID = row.id
+				lastMaterializedCommitID = materializedCommitID
+			}
 			if refProbe.CommitID != "" {
 				step.commitIDs = append(step.commitIDs, refProbe.CommitID)
 			}
@@ -299,30 +340,93 @@ func (s *ChangesetStore) processOutboxBatchForRef(ctx context.Context, targetRef
 				return step, err
 			}
 		}
+		// Advance ref_materialized_heads once for the highest contiguous
+		// processed commit in the batch, after marking succeededIDs processed
+		// so hasEarlierUnprocessedOutboxTx only sees genuinely unapplied or
+		// dead-lettered rows ahead of this batch.
+		if lastMaterializedRowID > 0 && lastMaterializedCommitID != "" {
+			hasEarlierPending, err := hasEarlierUnprocessedOutboxTx(ctx, tx, targetRef, lastMaterializedRowID)
+			if err != nil {
+				return step, err
+			}
+			if !hasEarlierPending {
+				if err := setMaterializedHeadTx(ctx, tx, d, targetRef, lastMaterializedCommitID); err != nil {
+					return step, err
+				}
+			}
+		}
 		return step, nil
 	})
 }
 
-func (s *ChangesetStore) applyOutboxRowTx(ctx context.Context, tx *sql.Tx, rowID int64, kind string, raw []byte) error {
+func (s *ChangesetStore) prehydrateOutboxPatchsets(ctx context.Context, targetRef string, lastID int64, limit int) map[string]*corev1.Patchset {
+	rows, err := s.db.QueryContext(ctx, `
+		select kind, payload
+		from outbox
+		where processed_at is null
+		  and failed_at is null
+		  and target_ref = $1
+		  and id > $2
+		order by id
+		limit $3
+	`, targetRef, lastID, limit)
+	if err != nil {
+		return nil
+	}
+	var patchsetIDs []string
+	for rows.Next() {
+		var kind string
+		var raw []byte
+		if err := rows.Scan(&kind, &raw); err != nil {
+			break
+		}
+		if kind != outboxKindCommitPublished {
+			continue
+		}
+		var probe struct {
+			PatchsetID string `json:"patchset_id"`
+		}
+		if decodeJSON(raw, &probe) == nil && probe.PatchsetID != "" {
+			patchsetIDs = append(patchsetIDs, probe.PatchsetID)
+		}
+	}
+	_ = rows.Close()
+	if len(patchsetIDs) == 0 {
+		return nil
+	}
+	loaded, err := s.getPatchsets(ctx, s.db, patchsetIDs)
+	if err != nil {
+		return nil
+	}
+	return loaded
+}
+
+func (s *ChangesetStore) applyOutboxRowTx(ctx context.Context, tx *sql.Tx, kind string, raw []byte, prehydrated map[string]*corev1.Patchset) (string, error) {
 	switch kind {
 	case outboxKindCommitPublished:
 		var payload commitPublishedPayload
 		if err := decodeJSON(raw, &payload); err != nil {
-			return err
+			return "", err
 		}
-		return s.applyCommitPublishedOutboxTx(ctx, tx, rowID, payload)
+		if err := s.applyCommitPublishedOutboxTx(ctx, tx, payload, prehydrated); err != nil {
+			return "", err
+		}
+		return payload.CommitID, nil
 	case outboxKindGitImportBatchPublished:
 		var payload gitImportBatchOutboxPayload
 		if err := decodeJSON(raw, &payload); err != nil {
-			return err
+			return "", err
 		}
-		return s.applyGitImportBatchPublishedOutboxTx(ctx, tx, rowID, payload)
+		if err := s.applyGitImportBatchPublishedOutboxTx(ctx, tx, payload); err != nil {
+			return "", err
+		}
+		return payload.CommitID, nil
 	default:
-		return fmt.Errorf("%w: unknown outbox kind %q", ErrInvalid, kind)
+		return "", fmt.Errorf("%w: unknown outbox kind %q", ErrInvalid, kind)
 	}
 }
 
-func (s *ChangesetStore) applyCommitPublishedOutboxTx(ctx context.Context, tx *sql.Tx, rowID int64, payload commitPublishedPayload) error {
+func (s *ChangesetStore) applyCommitPublishedOutboxTx(ctx context.Context, tx *sql.Tx, payload commitPublishedPayload, prehydrated map[string]*corev1.Patchset) error {
 	if payload.TargetRef == "" || payload.CommitID == "" || payload.BaseCommitID == "" || (payload.PatchsetID == "" && len(payload.FileEdits) == 0 && len(payload.ChangedPaths) > 0) || payload.CommittedAt.IsZero() {
 		return fmt.Errorf("%w: incomplete commit_published payload", ErrInvalid)
 	}
@@ -332,34 +436,23 @@ func (s *ChangesetStore) applyCommitPublishedOutboxTx(ctx context.Context, tx *s
 	}
 	edits := payload.FileEdits
 	if payload.PatchsetID != "" {
-		patchset, err := s.getPatchsetTx(ctx, tx, payload.PatchsetID)
-		if err != nil {
-			return err
+		var patchset *corev1.Patchset
+		if prehydrated != nil {
+			patchset = prehydrated[payload.PatchsetID]
+		}
+		if patchset == nil {
+			var err error
+			patchset, err = s.getPatchsetTx(ctx, tx, payload.PatchsetID)
+			if err != nil {
+				return err
+			}
 		}
 		edits = patchset.FileEdits
 	}
-	if err := s.applyEntityHistoryTx(ctx, tx, payload.TargetRef, payload.BaseCommitID, payload.CommitID, edits, payload.CommittedAt); err != nil {
-		return err
-	}
-	// Do not advance ref_materialized_heads past an earlier unapplied or
-	// dead-lettered outbox row for this ref; reads safely fall back to the
-	// authoritative tree store until RebuildDerivedIndexes reconciles it.
-	hasEarlierPending, err := hasEarlierUnprocessedOutboxTx(ctx, tx, payload.TargetRef, rowID)
-	if err != nil {
-		return err
-	}
-	if hasEarlierPending {
-		return nil
-	}
-	// current_path_entities now reflects payload.CommitID for this ref; advance
-	// the materialized-head marker in the same transaction so the read fast path
-	// can serve head reads. Without this the marker would only ever be set by the
-	// manual RebuildDerivedIndexes admin path and the fast path would never engage
-	// in normal operation.
-	return setMaterializedHeadTx(ctx, tx, d, payload.TargetRef, payload.CommitID)
+	return s.applyEntityHistoryTx(ctx, tx, payload.TargetRef, payload.BaseCommitID, payload.CommitID, edits, payload.CommittedAt)
 }
 
-func (s *ChangesetStore) applyGitImportBatchPublishedOutboxTx(ctx context.Context, tx *sql.Tx, rowID int64, payload gitImportBatchOutboxPayload) error {
+func (s *ChangesetStore) applyGitImportBatchPublishedOutboxTx(ctx context.Context, tx *sql.Tx, payload gitImportBatchOutboxPayload) error {
 	if payload.TargetRef == "" || payload.CommitID == "" || payload.CommittedAt.IsZero() {
 		return fmt.Errorf("%w: incomplete git_import_batch_published payload", ErrInvalid)
 	}
@@ -392,7 +485,7 @@ func (s *ChangesetStore) applyGitImportBatchPublishedOutboxTx(ctx context.Contex
 		return err
 	}
 	now := time.Now().UTC()
-	if err := sqldb.ChunkSlice(payload.Upserts, 500, func(chunk []gitImportBatchOutboxUpsert) error {
+	return sqldb.ChunkSlice(payload.Upserts, 500, func(chunk []gitImportBatchOutboxUpsert) error {
 		type resolvedRow struct {
 			accountID string
 			entityID  string
@@ -450,17 +543,7 @@ func (s *ChangesetStore) applyGitImportBatchPublishedOutboxTx(ctx context.Contex
 		}
 		_, err := tx.ExecContext(ctx, cpeQ, cpeArgs...)
 		return err
-	}); err != nil {
-		return err
-	}
-	hasEarlierPending, err := hasEarlierUnprocessedOutboxTx(ctx, tx, payload.TargetRef, rowID)
-	if err != nil {
-		return err
-	}
-	if hasEarlierPending {
-		return nil
-	}
-	return setMaterializedHeadTx(ctx, tx, d, payload.TargetRef, payload.CommitID)
+	})
 }
 
 func hasEarlierUnprocessedOutboxTx(ctx context.Context, tx *sql.Tx, targetRef string, rowID int64) (bool, error) {

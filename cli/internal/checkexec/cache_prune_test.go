@@ -133,6 +133,7 @@ func TestCleanupOrphanedTempDirs(t *testing.T) {
 	tmp := t.TempDir()
 	now := time.Now()
 	oldTime := now.Add(-4 * time.Hour)
+	veryOldTime := now.Add(-7 * time.Hour)
 
 	mkDir := func(name string, mt time.Time) string {
 		p := filepath.Join(tmp, name)
@@ -156,23 +157,34 @@ func TestCleanupOrphanedTempDirs(t *testing.T) {
 
 	deadCheck := mkDir("gitslice-check-p7000-dead", now)
 	deadHome := mkDir("gs-check-home-p7000-dead", now)
-	liveCheck := mkDir("gitslice-check-p6000-live", oldTime)
-	selfCheck := mkDir("gitslice-check-p5000-self", oldTime)
+	deadAgent := mkDir("gitslice-agent-p7000-run1-dead", now)
+	deadRunner := mkDir("gitslice-runner-p7000-dead", now)
+	deadImageBuild := mkDir("gitslice-image-build-p7000-dead", now)
+	liveCheck := mkDir("gitslice-check-p6000-live", veryOldTime)
+	liveAgent := mkDir("gitslice-agent-p6000-live", veryOldTime)
+	selfCheck := mkDir("gitslice-check-p5000-self", veryOldTime)
 	legacyOld := mkDir("gitslice-check-123456", oldTime)
 	legacyEnvOld := mkFile("gitslice-ci-env-123456", oldTime)
 	legacyFresh := mkDir("gitslice-check-999999", now)
-	unrelated := mkDir("other-app-dir", oldTime)
+	legacyAgentUnder6h := mkDir("gitslice-agent-run-4h", oldTime)
+	legacyAgentOver6h := mkDir("gitslice-agent-run-7h", veryOldTime)
+	legacyRunnerOver6h := mkDir("gitslice-runner-run-7h", veryOldTime)
+	legacyImgBuildOver6h := mkDir("gitslice-image-build-7h", veryOldTime)
+	unrelated := mkDir("other-app-dir", veryOldTime)
 
 	removed := CleanupOrphanedTempDirs(tmp, 2*time.Hour)
-	if removed != 4 {
-		t.Fatalf("CleanupOrphanedTempDirs() = %d, want 4", removed)
+	if removed != 10 {
+		t.Fatalf("CleanupOrphanedTempDirs() = %d, want 10", removed)
 	}
-	for _, gone := range []string{deadCheck, deadHome, legacyOld, legacyEnvOld} {
+	for _, gone := range []string{
+		deadCheck, deadHome, deadAgent, deadRunner, deadImageBuild,
+		legacyOld, legacyEnvOld, legacyAgentOver6h, legacyRunnerOver6h, legacyImgBuildOver6h,
+	} {
 		if _, err := os.Stat(gone); !os.IsNotExist(err) {
 			t.Fatalf("expected %s removed, err=%v", gone, err)
 		}
 	}
-	for _, kept := range []string{liveCheck, selfCheck, legacyFresh, unrelated} {
+	for _, kept := range []string{liveCheck, liveAgent, selfCheck, legacyFresh, legacyAgentUnder6h, unrelated} {
 		if _, err := os.Stat(kept); err != nil {
 			t.Fatalf("expected %s preserved, err=%v", kept, err)
 		}
@@ -317,13 +329,38 @@ exit 0
 		t.Fatalf("unexpected prune calls: %#v", lines)
 	}
 
-	// Podman and disabled env should make zero calls.
+	// Podman should invoke `builder prune -f`, falling back to `image prune -f` when unavailable.
 	_ = os.Remove(callsLog)
-	PruneBuilderCache(context.Background(), RuntimeInfo{Name: "podman", Path: fakeDocker})
+	podmanFallback := filepath.Join(dir, "podman")
+	podmanScript := fmt.Sprintf(`#!/bin/sh
+echo "$*" >> %q
+if [ "$1" = "builder" ]; then
+  echo "unknown command: builder" >&2
+  exit 125
+fi
+exit 0
+`, callsLog)
+	if err := os.WriteFile(podmanFallback, []byte(podmanScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	PruneBuilderCache(context.Background(), RuntimeInfo{Name: "podman", Path: podmanFallback})
+	rawPodman, err := os.ReadFile(callsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	podmanLines := strings.Split(strings.TrimSpace(string(rawPodman)), "\n")
+	if len(podmanLines) != 2 || podmanLines[0] != "builder prune -f" || podmanLines[1] != "image prune -f" {
+		t.Fatalf("podman prune calls = %#v, want [builder prune -f, image prune -f]", podmanLines)
+	}
+
+	// Apple container and disabled env should make zero calls.
+	_ = os.Remove(callsLog)
+	PruneBuilderCache(context.Background(), RuntimeInfo{Name: AppleContainerRuntimeName, Path: fakeDocker})
 	t.Setenv(BuilderCacheMaxEnv, "off")
 	PruneBuilderCache(context.Background(), RuntimeInfo{Name: "docker", Path: fakeDocker})
+	PruneBuilderCache(context.Background(), RuntimeInfo{Name: "podman", Path: podmanFallback})
 	if _, err := os.Stat(callsLog); !os.IsNotExist(err) {
-		t.Fatalf("expected no builder prune calls for podman/off, err=%v", err)
+		t.Fatalf("expected no builder prune calls for container/off, err=%v", err)
 	}
 }
 
@@ -356,7 +393,7 @@ exit 1
 
 	removed := CleanupOrphanedAnonymousVolumes(context.Background(), RuntimeInfo{Name: "docker", Path: fakeDocker})
 	if removed != 2 {
-		t.Fatalf("CleanupOrphanedAnonymousVolumes() = %d, want 2", removed)
+		t.Fatalf("CleanupOrphanedAnonymousVolumes(docker) = %d, want 2", removed)
 	}
 	raw, err := os.ReadFile(removedLog)
 	if err != nil {
@@ -365,11 +402,104 @@ exit 1
 	got := strings.Fields(string(raw))
 	want := []string{"vol-aaa", "vol-bbb"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("removed volumes = %v, want %v", got, want)
+		t.Fatalf("removed docker volumes = %v, want %v", got, want)
 	}
 
-	// Podman should be a no-op.
-	if got := CleanupOrphanedAnonymousVolumes(context.Background(), RuntimeInfo{Name: "podman", Path: fakeDocker}); got != 0 {
-		t.Fatalf("podman CleanupOrphanedAnonymousVolumes() = %d, want 0", got)
+	// Podman removes only anonymous dangling volumes and preserves named volumes.
+	podmanRemovedLog := filepath.Join(dir, "podman-vols.txt")
+	fakePodman := filepath.Join(dir, "podman")
+	podmanScript := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "volume" ] && [ "$2" = "ls" ]; then
+  printf "true\tanon-vol-1\n"
+  printf "false\tnamed-user-db\n"
+  printf "true\tanon-vol-2\n"
+  exit 0
+fi
+if [ "$1" = "volume" ] && [ "$2" = "rm" ]; then
+  last=""
+  for arg in "$@"; do
+    last="$arg"
+  done
+  echo "$last" >> %q
+  exit 0
+fi
+exit 1
+`, podmanRemovedLog)
+	if err := os.WriteFile(fakePodman, []byte(podmanScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := CleanupOrphanedAnonymousVolumes(context.Background(), RuntimeInfo{Name: "podman", Path: fakePodman}); got != 2 {
+		t.Fatalf("podman CleanupOrphanedAnonymousVolumes() = %d, want 2", got)
+	}
+	podmanRaw, err := os.ReadFile(podmanRemovedLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(string(podmanRaw)); !reflect.DeepEqual(got, []string{"anon-vol-1", "anon-vol-2"}) {
+		t.Fatalf("removed podman volumes = %v, want [anon-vol-1 anon-vol-2]", got)
+	}
+
+	// Apple container should be a no-op.
+	if got := CleanupOrphanedAnonymousVolumes(context.Background(), RuntimeInfo{Name: AppleContainerRuntimeName, Path: fakeDocker}); got != 0 {
+		t.Fatalf("apple container CleanupOrphanedAnonymousVolumes() = %d, want 0", got)
+	}
+}
+
+func TestPruneAgentSandboxImages(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
+	dir := t.TempDir()
+	removedLog := filepath.Join(dir, "removed.txt")
+	fakeDocker := filepath.Join(dir, "docker")
+	perHarnessImages := strings.Join([]string{
+		"2026-12-06 12:00:00 -0800 PST\tgitslice-agent-sandbox/claude:fresh",
+		"2026-12-06 11:00:00 -0800 PST\tgitslice-agent-sandbox/claude:aaa1",
+		"2026-12-06 10:00:00 -0800 PST\tgitslice-agent-sandbox/claude:aaa2",
+		"2026-12-06 09:00:00 -0800 PST\tgitslice-agent-sandbox/claude:aaa3",
+		"2026-12-06 08:00:00 -0800 PST\tunrelated/image:v1",
+	}, "\n") + "\n"
+	imgFile := filepath.Join(dir, "images.txt")
+	if err := os.WriteFile(imgFile, []byte(perHarnessImages), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "image" ] && [ "$2" = "ls" ]; then
+  if [ "$4" = "label=io.gitslice.agent.sandbox=claude" ]; then
+    cat %q
+  fi
+  exit 0
+fi
+if [ "$1" = "image" ] && [ "$2" = "rm" ]; then
+  last=""
+  for arg in "$@"; do
+    last="$arg"
+  done
+  echo "$last" >> %q
+  exit 0
+fi
+exit 1
+`, imgFile, removedLog)
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := RuntimeInfo{Name: "docker", Path: fakeDocker}
+	removed := PruneAgentSandboxImages(context.Background(), rt, "claude", "gitslice-agent-sandbox/claude:fresh")
+	if removed != 2 {
+		t.Fatalf("PruneAgentSandboxImages() = %d, want 2", removed)
+	}
+	raw, err := os.ReadFile(removedLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Fields(string(raw))
+	sort.Strings(got)
+	want := []string{
+		"gitslice-agent-sandbox/claude:aaa2",
+		"gitslice-agent-sandbox/claude:aaa3",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("removed agent sandbox images = %v, want %v", got, want)
 	}
 }

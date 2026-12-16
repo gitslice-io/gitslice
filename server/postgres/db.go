@@ -19,7 +19,7 @@ import (
 const (
 	defaultDBMaxOpenConns = 32
 	defaultDBMaxIdleConns = 16
-	publishPoolConns      = 2
+	publishPoolConns      = 4
 	maxPublishPoolConns   = 16
 )
 
@@ -104,8 +104,8 @@ func OpenWithDialectAndOptions(ctx context.Context, dialect sqldb.Dialect, datab
 	}
 	frontendConns := maxConns
 	var publishDB *sql.DB
-	if maxConns >= publishPoolConns*2 {
-		pubConns := min(max(publishPoolConns, maxConns/4), maxPublishPoolConns)
+	if maxConns >= 4 {
+		pubConns := min(max(publishPoolConns, maxConns*3/8), maxPublishPoolConns)
 		if pubConns > maxConns/2 {
 			pubConns = maxConns / 2
 		}

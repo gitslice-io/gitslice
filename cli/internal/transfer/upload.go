@@ -10,11 +10,11 @@ import (
 
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/contracts/grpccomp"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/encoding/gzip"
 	grpcstatus "google.golang.org/grpc/status"
 )
 
@@ -235,7 +235,7 @@ func uploadBlobsInBatches(ctx context.Context, blobClient corev1.BlobServiceClie
 			var res *corev1.UploadBlobsResponse
 			err := RetryTransient(groupCtx, DefaultRPCMaxAttempts, func() error {
 				var callErr error
-				res, callErr = blobClient.UploadBlobs(groupCtx, req, grpc.UseCompressor(gzip.Name))
+				res, callErr = blobClient.UploadBlobs(groupCtx, req, grpc.UseCompressor(grpccomp.ZstdName))
 				return callErr
 			})
 			if err != nil {

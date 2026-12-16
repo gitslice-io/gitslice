@@ -665,3 +665,79 @@ func TestRunSearchShardGCWorkerLeaseGateAndCacheBypass(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigFromEnvProductionDefaultsAndOptOuts(t *testing.T) {
+	// Ensure zero-value Config{} stays untouched for predictable direct-struct tests.
+	var zero Config
+	zero.ApplyDefaults()
+	if zero.Storage.PerAccountRefs || zero.Workers.DisableBlameWarmer || zero.Storage.TreeFormat != "" || zero.Storage.GitCacheMaxBytes != 0 || zero.Storage.DerivedCacheBytes != 0 {
+		t.Fatalf("zero Config{} mutated unexpectedly: Storage=%+v Workers=%+v", zero.Storage, zero.Workers)
+	}
+
+	// Unset env vars should activate all production defaults in ConfigFromEnv.
+	for _, key := range []string{
+		"GITSLICE_PER_ACCOUNT_REFS",
+		"GITSLICE_DISABLE_BLAME_WARMER",
+		"GITSLICE_TREE_FORMAT",
+		"GITSLICE_GIT_CACHE_MAX_BYTES",
+		"GITSLICE_DERIVED_CACHE_BYTES",
+	} {
+		t.Setenv(key, "")
+	}
+	cfg := ConfigFromEnv()
+	if !cfg.Storage.PerAccountRefs {
+		t.Fatal("PerAccountRefs default = false, want true")
+	}
+	if !cfg.Workers.DisableBlameWarmer {
+		t.Fatal("DisableBlameWarmer default = false, want true")
+	}
+	if cfg.Storage.TreeFormat != "v2" {
+		t.Fatalf("TreeFormat default = %q, want v2", cfg.Storage.TreeFormat)
+	}
+	if cfg.Storage.GitCacheMaxBytes != 4<<30 {
+		t.Fatalf("GitCacheMaxBytes default = %d, want %d", cfg.Storage.GitCacheMaxBytes, int64(4<<30))
+	}
+	if cfg.Storage.DerivedCacheBytes != 128<<20 {
+		t.Fatalf("DerivedCacheBytes default = %d, want %d", cfg.Storage.DerivedCacheBytes, int64(128<<20))
+	}
+
+	// Explicit opt-outs ("0", "false", "no", "off") disable PerAccountRefs and DisableBlameWarmer.
+	for _, offVal := range []string{"0", "false", "no", "off", " FALSE "} {
+		t.Setenv("GITSLICE_PER_ACCOUNT_REFS", offVal)
+		t.Setenv("GITSLICE_DISABLE_BLAME_WARMER", offVal)
+		optOut := ConfigFromEnv()
+		if optOut.Storage.PerAccountRefs {
+			t.Fatalf("PerAccountRefs(%q) = true, want false", offVal)
+		}
+		if optOut.Workers.DisableBlameWarmer {
+			t.Fatalf("DisableBlameWarmer(%q) = true, want false", offVal)
+		}
+	}
+
+	// Explicit overrides for TreeFormat, GitCacheMaxBytes=0 (disables eviction), and DerivedCacheBytes.
+	t.Setenv("GITSLICE_TREE_FORMAT", "auto")
+	t.Setenv("GITSLICE_GIT_CACHE_MAX_BYTES", "0")
+	t.Setenv("GITSLICE_DERIVED_CACHE_BYTES", "67108864")
+	override := ConfigFromEnv()
+	if override.Storage.TreeFormat != "auto" {
+		t.Fatalf("TreeFormat override = %q, want auto", override.Storage.TreeFormat)
+	}
+	if override.Storage.GitCacheMaxBytes != 0 {
+		t.Fatalf("GitCacheMaxBytes(0) = %d, want 0", override.Storage.GitCacheMaxBytes)
+	}
+	if override.Storage.DerivedCacheBytes != 67108864 {
+		t.Fatalf("DerivedCacheBytes = %d, want 67108864", override.Storage.DerivedCacheBytes)
+	}
+
+	// Negative byte limits are rejected by Validate().
+	negDerived := baseValidConfig()
+	negDerived.Storage.DerivedCacheBytes = -1
+	if err := negDerived.Validate(); err == nil || !strings.Contains(err.Error(), "GITSLICE_DERIVED_CACHE_BYTES") {
+		t.Fatalf("Validate() negative DerivedCacheBytes = %v, want error", err)
+	}
+	negGit := baseValidConfig()
+	negGit.Storage.GitCacheMaxBytes = -1
+	if err := negGit.Validate(); err == nil || !strings.Contains(err.Error(), "GITSLICE_GIT_CACHE_MAX_BYTES") {
+		t.Fatalf("Validate() negative GitCacheMaxBytes = %v, want error", err)
+	}
+}

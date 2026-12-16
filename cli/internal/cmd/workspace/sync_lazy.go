@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path"
 	"sort"
@@ -12,11 +13,15 @@ import (
 	"gitslice.io/gitslice/cli/clibase"
 	wsmeta "gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/internal/worktree"
+	"gitslice.io/gitslice/cli/mountd"
 	"gitslice.io/gitslice/client/lazyfs"
+	"gitslice.io/gitslice/contracts/grpccomp"
 	"gitslice.io/gitslice/contracts/mergerules"
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 func sameStringSlice(a, b []string) bool {
@@ -216,12 +221,18 @@ func runLazyMovingSync(
 	if err != nil {
 		return err
 	}
-	if lazy.LazyTree {
+	planOldManifest, planNewManifest := oldManifest, newManifest
+	isLazyTree := lazy.LazyTree || mountd.IsLazyManifest(oldManifest) || mountd.IsLazyManifest(newManifest)
+	if isLazyTree {
 		if err := preloadLazyManifestEditDirs(callCtx, oldManifest, newManifest, editsSnap.Raw, reported.Edits); err != nil {
 			return err
 		}
+		planOldManifest, planNewManifest, err = preloadLazyTreeUpstreamChanges(callCtx, repo, ws, lazy, oldBaseCommitID, newBaseCommitID, oldManifest, newManifest)
+		if err != nil {
+			return err
+		}
 	}
-	plan, planBase, current, remoteFiles, err := BuildLazySyncPlan(ws, oldBaseCommitID, newBaseCommitID, oldManifest, newManifest, *reported)
+	plan, planBase, current, remoteFiles, err := BuildLazySyncPlan(ws, oldBaseCommitID, newBaseCommitID, planOldManifest, planNewManifest, *reported)
 	if err != nil {
 		return err
 	}
@@ -267,7 +278,10 @@ func runLazyMovingSync(
 		output.Status = "conflicts"
 	}
 
-	remoteSnapshot := manifestSnapshot(newManifest)
+	var remoteSnapshot wsmeta.BaseSnapshot
+	if !isLazyTree || activeChangeset != nil {
+		remoteSnapshot = manifestSnapshot(planNewManifest)
+	}
 	needsRegen := len(plan.RegenerateTargets) > 0 && len(plan.Conflicts) == 0
 	if needsRegen {
 		if err := SyncLazyWorkspace(deps, callCtx, repo, cache, lazy, newManifest, oldBaseCommitID, newBaseCommitID, planBase, current, remoteFiles, plan, false); err != nil {
@@ -328,8 +342,16 @@ func runLazyMovingSync(
 
 	state.BaseCommitID = newBaseCommitID
 	ws.BaseCommitID = newBaseCommitID
-	if err := deps.commitWorkspaceBase(app, ws, state, remoteSnapshot, conflictUpdate); err != nil {
-		return err
+	if isLazyTree {
+		// On --lazy-tree, NEVER overwrite .gs/base_snapshot.bin with a partial
+		// dump of m.lazy.entries; update slice/state/conflicts metadata only.
+		if err := deps.commitWorkspaceMetadataOnly(app, ws, state, conflictUpdate); err != nil {
+			return err
+		}
+	} else {
+		if err := deps.commitWorkspaceBase(app, ws, state, remoteSnapshot, conflictUpdate); err != nil {
+			return err
+		}
 	}
 	output.AncestorAgentGuides = worktree.HydrateAncestorAgentGuides(callCtx, repo, lazy.Root, newBaseCommitID, ws.IncludedPaths)
 	if len(advisoryDirtyPaths) > 0 {
@@ -531,6 +553,334 @@ func preloadLazyManifestEditDirs(
 		}
 		for _, d := range sortedDirs {
 			if err := m.LoadDir(ctx, d); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, lazyfs.ErrNotDir) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// preloadLazyTreeUpstreamChanges discovers the true upstream changes between
+// oldBaseCommitID and newBaseCommitID for a --lazy-tree workspace (including
+// changes inside directories that have never been loaded yet). It first walks
+// slice-scoped ListCommits (collecting changed_paths without invoking Checkout),
+// falling back to GetCommit or a streaming Checkout delta only if the commit
+// range exceeds the bounded walk cap.
+func preloadLazyTreeUpstreamChanges(
+	ctx context.Context,
+	repo corev1.RepositoryServiceClient,
+	ws wsmeta.Config,
+	lazy *LazyHandle,
+	oldBaseCommitID, newBaseCommitID string,
+	oldManifest, newManifest *lazyfs.Manifest,
+) (*lazyfs.Manifest, *lazyfs.Manifest, error) {
+	if repo == nil || oldBaseCommitID == "" || newBaseCommitID == "" || oldBaseCommitID == newBaseCommitID {
+		return oldManifest, newManifest, nil
+	}
+	sliceRef := &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}
+	changedPaths, complete, supported, err := collectLazyTreeChangedPathsViaCommits(ctx, repo, sliceRef, oldBaseCommitID, newBaseCommitID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if supported && complete {
+		if err := preloadDirsForPaths(ctx, []*lazyfs.Manifest{oldManifest, newManifest}, changedPaths); err != nil {
+			return nil, nil, err
+		}
+		if oldManifest != nil {
+			for _, rp := range changedPaths {
+				if rp == "" || rp == "/" {
+					continue
+				}
+				if entry, exists := oldManifest.Lookup(rp); exists && entry.Kind == lazyfs.KindDir {
+					if err := preloadManifestDirSubtree(ctx, oldManifest, rp); err != nil {
+						return nil, nil, err
+					}
+				}
+			}
+		}
+		return oldManifest, newManifest, nil
+	}
+	if !supported {
+		// Server does not implement ListCommits: try GetCommit(newBaseCommitID),
+		// never forcing a full Checkout stream on --lazy-tree mounts.
+		commit, cerr := repo.GetCommit(ctx, &corev1.GetCommitRequest{CommitId: newBaseCommitID})
+		if cerr != nil {
+			code := grpcstatus.Code(cerr)
+			if code == codes.Unimplemented || code == codes.NotFound || code == codes.PermissionDenied {
+				return oldManifest, newManifest, nil
+			}
+			return nil, nil, cerr
+		}
+		if err := preloadDirsForPaths(ctx, []*lazyfs.Manifest{oldManifest, newManifest}, commit.GetChangedPaths()); err != nil {
+			return nil, nil, err
+		}
+		return oldManifest, newManifest, nil
+	}
+
+	// Range exceeded the bounded ListCommits walk cap: fall back to a streaming
+	// Checkout delta request (still O(delta) when the server supports delta).
+	defHash := ws.DefinitionHash
+	if defHash == "" && lazy != nil {
+		defHash = lazy.Rec.DefinitionHash
+	}
+	delta, changedEntries, removedPaths, ok, err := receiveCheckoutTreeDiff(ctx, repo, sliceRef, newBaseCommitID, oldBaseCommitID, defHash)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !ok {
+		if err := preloadDirsForPaths(ctx, []*lazyfs.Manifest{oldManifest, newManifest}, changedPaths); err != nil {
+			return nil, nil, err
+		}
+		return oldManifest, newManifest, nil
+	}
+	if !delta {
+		fullNew, err := lazyfs.NewManifest(newBaseCommitID, mountd.ManifestEntries(changedEntries))
+		if err != nil {
+			return nil, nil, err
+		}
+		_, oldEntries, _, oldOK, oldErr := receiveCheckoutTreeDiff(ctx, repo, sliceRef, oldBaseCommitID, "", "")
+		if oldErr == nil && oldOK {
+			fullOld, err := lazyfs.NewManifest(oldBaseCommitID, mountd.ManifestEntries(oldEntries))
+			if err != nil {
+				return nil, nil, err
+			}
+			return fullOld, fullNew, nil
+		}
+		paths := make([]string, 0, len(changedEntries))
+		for _, e := range changedEntries {
+			if e != nil && e.GetPath() != "" {
+				paths = append(paths, e.GetPath())
+			}
+		}
+		if err := preloadDirsForPaths(ctx, []*lazyfs.Manifest{oldManifest}, paths); err != nil {
+			return nil, nil, err
+		}
+		return oldManifest, fullNew, nil
+	}
+
+	paths := make([]string, 0, len(changedEntries)+len(removedPaths))
+	for _, e := range changedEntries {
+		if e != nil && e.GetPath() != "" {
+			paths = append(paths, e.GetPath())
+		}
+	}
+	paths = append(paths, removedPaths...)
+	if err := preloadDirsForPaths(ctx, []*lazyfs.Manifest{oldManifest, newManifest}, paths); err != nil {
+		return nil, nil, err
+	}
+	if oldManifest != nil {
+		for _, rp := range removedPaths {
+			if rp == "" || rp == "/" {
+				continue
+			}
+			if entry, exists := oldManifest.Lookup(rp); exists && entry.Kind == lazyfs.KindDir {
+				if err := preloadManifestDirSubtree(ctx, oldManifest, rp); err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+	}
+	return oldManifest, newManifest, nil
+}
+
+const maxLazyTreeCommitWalk = 200
+
+func collectLazyTreeChangedPathsViaCommits(
+	ctx context.Context,
+	repo corev1.RepositoryServiceClient,
+	sliceRef *corev1.SliceRef,
+	oldBaseCommitID, newBaseCommitID string,
+) (paths []string, complete bool, supported bool, err error) {
+	if repo == nil || sliceRef == nil || strings.TrimSpace(sliceRef.GetAccount()) == "" || strings.TrimSpace(sliceRef.GetSlice()) == "" {
+		return nil, false, false, nil
+	}
+	var oldCreatedAt string
+	if oldCommit, oerr := repo.GetCommit(ctx, &corev1.GetCommitRequest{CommitId: oldBaseCommitID}); oerr == nil && oldCommit != nil {
+		oldCreatedAt = strings.TrimSpace(oldCommit.GetCreatedAt())
+	}
+
+	seenPaths := map[string]struct{}{}
+	pageToken := ""
+	visited := 0
+	reachedStart := false
+	for visited < maxLazyTreeCommitWalk {
+		resp, lerr := repo.ListCommits(ctx, &corev1.ListCommitsRequest{
+			RefName:   model.DefaultTargetRef,
+			Limit:     100,
+			Slice:     sliceRef,
+			PageToken: pageToken,
+		})
+		if lerr != nil {
+			switch grpcstatus.Code(lerr) {
+			case codes.Unimplemented, codes.InvalidArgument, codes.NotFound, codes.PermissionDenied:
+				return nil, false, false, nil
+			default:
+				return nil, false, true, lerr
+			}
+		}
+		commits := resp.GetCommits()
+		if len(commits) == 0 {
+			complete = true
+			break
+		}
+		for _, c := range commits {
+			if c == nil {
+				continue
+			}
+			cid := strings.TrimSpace(c.GetId())
+			if cid == oldBaseCommitID {
+				complete = true
+				break
+			}
+			if !reachedStart {
+				if cid == newBaseCommitID {
+					reachedStart = true
+				} else if oldCreatedAt != "" && strings.TrimSpace(c.GetCreatedAt()) != "" && strings.TrimSpace(c.GetCreatedAt()) < oldCreatedAt {
+					complete = true
+					break
+				}
+			}
+			visited++
+			for _, p := range c.GetChangedPaths() {
+				if p != "" {
+					seenPaths[p] = struct{}{}
+				}
+			}
+			for _, parentID := range c.GetParentIds() {
+				if strings.TrimSpace(parentID) == oldBaseCommitID {
+					complete = true
+					break
+				}
+			}
+			if complete || visited >= maxLazyTreeCommitWalk {
+				break
+			}
+		}
+		if complete {
+			break
+		}
+		nextToken := strings.TrimSpace(resp.GetNextPageToken())
+		if nextToken == "" || nextToken == pageToken {
+			complete = true
+			break
+		}
+		pageToken = nextToken
+	}
+
+	out := make([]string, 0, len(seenPaths))
+	for p := range seenPaths {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out, complete, true, nil
+}
+
+func receiveCheckoutTreeDiff(
+	ctx context.Context,
+	repo corev1.RepositoryServiceClient,
+	sliceRef *corev1.SliceRef,
+	commitID, sinceCommitID, sinceDefHash string,
+) (delta bool, entries []*corev1.TreeEntry, removed []string, ok bool, err error) {
+	if repo == nil || sliceRef == nil || strings.TrimSpace(sliceRef.GetAccount()) == "" || strings.TrimSpace(sliceRef.GetSlice()) == "" {
+		return false, nil, nil, false, nil
+	}
+	stream, err := repo.Checkout(ctx, &corev1.CheckoutRequest{
+		Slice:               sliceRef,
+		CommitId:            commitID,
+		IncludeContent:      false,
+		SinceCommitId:       sinceCommitID,
+		SinceDefinitionHash: sinceDefHash,
+	}, grpc.UseCompressor(grpccomp.ZstdName))
+	if err != nil {
+		switch grpcstatus.Code(err) {
+		case codes.Unimplemented, codes.InvalidArgument, codes.NotFound, codes.FailedPrecondition:
+			return false, nil, nil, false, nil
+		default:
+			return false, nil, nil, false, err
+		}
+	}
+	if stream == nil {
+		return false, nil, nil, false, nil
+	}
+	sawHeader := false
+	for {
+		msg, recvErr := stream.Recv()
+		if errors.Is(recvErr, io.EOF) {
+			break
+		}
+		if recvErr != nil {
+			switch grpcstatus.Code(recvErr) {
+			case codes.Unimplemented, codes.InvalidArgument, codes.NotFound, codes.FailedPrecondition:
+				return false, nil, nil, false, nil
+			default:
+				return false, nil, nil, false, recvErr
+			}
+		}
+		switch part := msg.GetPart().(type) {
+		case *corev1.CheckoutResponse_Header:
+			if part.Header != nil {
+				sawHeader = true
+				delta = part.Header.GetDelta()
+			}
+		case *corev1.CheckoutResponse_Entries:
+			entries = append(entries, part.Entries.GetEntries()...)
+		case *corev1.CheckoutResponse_Removed:
+			removed = append(removed, part.Removed.GetPaths()...)
+		}
+	}
+	if !sawHeader {
+		return false, nil, nil, false, nil
+	}
+	return delta, entries, removed, true, nil
+}
+
+func preloadDirsForPaths(ctx context.Context, manifests []*lazyfs.Manifest, paths []string) error {
+	dirs := map[string]struct{}{}
+	for _, p := range paths {
+		if p == "" || p == "/" {
+			continue
+		}
+		d := path.Dir(p)
+		if d != "" && d != "." {
+			dirs[d] = struct{}{}
+		}
+	}
+	if len(dirs) == 0 {
+		return nil
+	}
+	sortedDirs := make([]string, 0, len(dirs))
+	for d := range dirs {
+		sortedDirs = append(sortedDirs, d)
+	}
+	sort.Strings(sortedDirs)
+	for _, m := range manifests {
+		if m == nil {
+			continue
+		}
+		for _, d := range sortedDirs {
+			if err := m.LoadDir(ctx, d); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, lazyfs.ErrNotDir) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func preloadManifestDirSubtree(ctx context.Context, m *lazyfs.Manifest, dir string) error {
+	if err := m.LoadDir(ctx, dir); err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, lazyfs.ErrNotDir) {
+			return nil
+		}
+		return err
+	}
+	for _, name := range m.Children(dir) {
+		child := path.Join(dir, name)
+		entry, ok := m.Lookup(child)
+		if !ok {
+			continue
+		}
+		if entry.Kind == lazyfs.KindDir {
+			if err := preloadManifestDirSubtree(ctx, m, child); err != nil {
 				return err
 			}
 		}

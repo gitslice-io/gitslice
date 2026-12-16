@@ -102,6 +102,12 @@ type Deps struct {
 	// cache pinning). Optional: falls back to writing files directly under .gs/.
 	CommitWorkspaceBase func(ws wsmeta.Config, state wsmeta.State, snapshot wsmeta.BaseSnapshot, conflicts *wsmeta.ConflictState) error
 
+	// CommitWorkspaceMetadata updates .gs/{slice,state}.json and optionally
+	// .gs/conflicts.json WITHOUT rewriting .gs/base_snapshot.bin (used for
+	// --lazy-tree syncs and no-op eager syncs). Optional: falls back to writing
+	// metadata files directly under .gs/.
+	CommitWorkspaceMetadata func(ws wsmeta.Config, state wsmeta.State, conflicts *wsmeta.ConflictState) error
+
 	// ReadWorkspaceConflictState reads .gs/conflicts.json.
 	// Optional: falls back to reading .gs/conflicts.json directly.
 	ReadWorkspaceConflictState func() (wsmeta.ConflictState, bool, error)
@@ -264,6 +270,57 @@ func (d Deps) commitWorkspaceBase(app clibase.App, ws wsmeta.Config, state wsmet
 		return err
 	}
 	if err := wsmeta.WriteBaseSnapshot(root, snapshot); err != nil {
+		return err
+	}
+	if err := wsmeta.WriteJSONFile(filepath.Join(gsDir, "state.json"), state, 0o644); err != nil {
+		return err
+	}
+	if conflicts != nil {
+		h := d.worktreeHost(app)
+		if len(conflicts.Conflicts) > 0 {
+			if h.WriteWorkspaceConflictState != nil {
+				if err := h.WriteWorkspaceConflictState(*conflicts); err != nil {
+					return err
+				}
+			} else if err := wsmeta.WriteJSONFile(filepath.Join(gsDir, "conflicts.json"), *conflicts, 0o644); err != nil {
+				return err
+			}
+		} else {
+			if h.ClearWorkspaceConflictState != nil {
+				if err := h.ClearWorkspaceConflictState(); err != nil {
+					return err
+				}
+			} else if err := os.Remove(filepath.Join(gsDir, "conflicts.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// commitWorkspaceMetadataOnly updates .gs/slice.json, .gs/state.json, and
+// optionally .gs/conflicts.json without overwriting .gs/base_snapshot.bin.
+func (d Deps) commitWorkspaceMetadataOnly(app clibase.App, ws wsmeta.Config, state wsmeta.State, conflicts *wsmeta.ConflictState) error {
+	if d.CommitWorkspaceMetadata != nil {
+		return d.CommitWorkspaceMetadata(ws, state, conflicts)
+	}
+	commitID := clibase.FirstNonEmpty(state.BaseCommitID, ws.BaseCommitID)
+	if commitID != "" {
+		ws.BaseCommitID = commitID
+		state.BaseCommitID = commitID
+	}
+	root, err := workspaceRootFrom(app.Cwd())
+	if err != nil {
+		if !clibase.IsUserErrorCode(err, "not_in_workspace") {
+			return err
+		}
+		root = app.Cwd()
+	}
+	gsDir := filepath.Join(root, ".gs")
+	if err := os.MkdirAll(gsDir, 0o755); err != nil {
+		return err
+	}
+	if err := wsmeta.WriteJSONFile(filepath.Join(gsDir, "slice.json"), ws, 0o644); err != nil {
 		return err
 	}
 	if err := wsmeta.WriteJSONFile(filepath.Join(gsDir, "state.json"), state, 0o644); err != nil {

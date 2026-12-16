@@ -21,6 +21,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"gitslice.io/gitslice/contracts/rpclimits"
 	"gitslice.io/gitslice/core/objectstore"
+	"gitslice.io/gitslice/core/objectstore/packed"
 	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/service"
@@ -63,6 +64,13 @@ type Presigner interface {
 	PresignGet(ctx context.Context, key string, ttl time.Duration) (string, bool, error)
 }
 
+// RangePresigner is an optional interface implemented by object stores (such
+// as an R2/S3 store) that can emit short-lived presigned byte-range GET URLs
+// for uncompressed (CodecRaw) packed objects.
+type RangePresigner interface {
+	PresignGetRange(ctx context.Context, key string, offset, length int64, ttl time.Duration) (string, bool, error)
+}
+
 // EdgeReadHandlerConfig configures the immutable HTTP object read data plane.
 type EdgeReadHandlerConfig struct {
 	ResolvePrincipal PrincipalResolver
@@ -71,20 +79,30 @@ type EdgeReadHandlerConfig struct {
 	Repository       storage.RepositoryStore
 	Slices           storage.SliceStore
 	ObjectStore      service.ObjectStore
-	TokenKey         []byte
-	Now              func() time.Time
-	MaxBatchItems    int
-	MaxBatchBytes    int64
+	// RawObjectStore is the unwrapped backing store (e.g. *r2.Store) checked
+	// for Presigner/RangePresigner so zero-egress redirects work even when
+	// ObjectStore is wrapped by cache.Store and packed.Store.
+	RawObjectStore service.ObjectStore
+	// PackedObjects optionally supplies the packfile location index so
+	// tryPresignRedirect knows whether an object is loose, raw-packed, or
+	// compressed-packed.
+	PackedObjects packed.Index
+	TokenKey      []byte
+	Now           func() time.Time
+	MaxBatchItems int
+	MaxBatchBytes int64
 }
 
 type edgeReadHandler struct {
-	resolve       PrincipalResolver
-	svc           *service.EdgeReadService
-	objectStore   service.ObjectStore
-	maxBatchItems int
-	maxBatchBytes int64
-	zstdPool      sync.Pool
-	gzipPool      sync.Pool
+	resolve        PrincipalResolver
+	svc            *service.EdgeReadService
+	objectStore    service.ObjectStore
+	rawObjectStore service.ObjectStore
+	packedObjects  packed.Index
+	maxBatchItems  int
+	maxBatchBytes  int64
+	zstdPool       sync.Pool
+	gzipPool       sync.Pool
 }
 
 // NewEdgeReadHandler constructs the HTTP handler serving:
@@ -116,9 +134,11 @@ func NewEdgeReadHandler(cfg EdgeReadHandlerConfig) http.Handler {
 			TokenKey:    cfg.TokenKey,
 			Now:         cfg.Now,
 		},
-		objectStore:   cfg.ObjectStore,
-		maxBatchItems: maxItems,
-		maxBatchBytes: maxBytes,
+		objectStore:    cfg.ObjectStore,
+		rawObjectStore: cfg.RawObjectStore,
+		packedObjects:  cfg.PackedObjects,
+		maxBatchItems:  maxItems,
+		maxBatchBytes:  maxBytes,
 	}
 }
 
@@ -698,7 +718,11 @@ func encodeBinaryBatch(items []fetchedBatchObject) []byte {
 }
 
 func (h *edgeReadHandler) tryPresignRedirect(w http.ResponseWriter, r *http.Request, claims service.EdgeReadClaims, objectKey string) bool {
-	presigner, ok := h.objectStore.(Presigner)
+	presignStore := h.rawObjectStore
+	if presignStore == nil {
+		presignStore = h.objectStore
+	}
+	presigner, ok := presignStore.(Presigner)
 	if !ok {
 		return false
 	}
@@ -717,7 +741,30 @@ func (h *edgeReadHandler) tryPresignRedirect(w http.ResponseWriter, r *http.Requ
 	if ttl < edgePresignMinTTL {
 		ttl = edgePresignMinTTL
 	}
-	url, ok, err := presigner.PresignGet(r.Context(), objectKey, ttl)
+	var (
+		url string
+		err error
+	)
+	if h.packedObjects != nil {
+		loc, found, lookupErr := h.packedObjects.Lookup(r.Context(), objectKey)
+		if lookupErr != nil {
+			return false
+		}
+		if found {
+			if loc.Codec != packed.CodecRaw || loc.Offset < 0 || loc.Length <= 0 || strings.TrimSpace(loc.PackKey) == "" {
+				return false
+			}
+			rangePresigner, hasRange := presigner.(RangePresigner)
+			if !hasRange {
+				return false
+			}
+			url, ok, err = rangePresigner.PresignGetRange(r.Context(), loc.PackKey, loc.Offset, loc.Length, ttl)
+		} else {
+			url, ok, err = presigner.PresignGet(r.Context(), objectKey, ttl)
+		}
+	} else {
+		url, ok, err = presigner.PresignGet(r.Context(), objectKey, ttl)
+	}
 	if err != nil || !ok || strings.TrimSpace(url) == "" {
 		return false
 	}

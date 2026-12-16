@@ -107,7 +107,7 @@ func (r Runner) workspaceLazyHandle(lw *lazyWorkspace) *workspacecmd.LazyHandle 
 		Root:       lw.Root,
 		Rec:        lw.Rec,
 		BaseCommit: lw.BaseCommit(),
-		LazyTree:   lw.Rec.LazyTree,
+		LazyTree:   lw.IsLazyTree(),
 		Manifest:   lw.Manifest,
 		Raw:        lw,
 	}
@@ -127,6 +127,29 @@ func (r Runner) workspaceDeps() workspacecmd.Deps {
 		ResolveSliceRefInput: r.resolveSliceRefInput,
 		CommitWorkspaceBase: func(ws WorkspaceConfig, state WorkspaceState, snapshot BaseSnapshot, conflicts *WorkspaceConflictState) error {
 			return (&WorkspaceMetadataStore{r: r}).CommitBase(ws, state, snapshot, conflicts)
+		},
+		CommitWorkspaceMetadata: func(ws WorkspaceConfig, state WorkspaceState, conflicts *WorkspaceConflictState) error {
+			commitID := firstNonEmpty(state.BaseCommitID, ws.BaseCommitID)
+			if commitID != "" {
+				ws.BaseCommitID = commitID
+				state.BaseCommitID = commitID
+			}
+			if err := r.writeWorkspaceConfig(ws); err != nil {
+				return err
+			}
+			if err := r.writeWorkspaceState(state); err != nil {
+				return err
+			}
+			if conflicts != nil {
+				if len(conflicts.Conflicts) > 0 {
+					if err := r.writeWorkspaceConflictState(*conflicts); err != nil {
+						return err
+					}
+				} else if err := r.clearWorkspaceConflictState(); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 		ReadWorkspaceConflictState: r.readWorkspaceConflictState,
 		MaterializeWorkspaceSnapshot: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, snapshot BaseSnapshot) error {

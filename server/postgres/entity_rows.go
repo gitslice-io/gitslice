@@ -378,12 +378,45 @@ func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect,
 }
 
 func markEntitiesDeletedTx(ctx context.Context, tx *sql.Tx, deleted []stagedEntityDeletion) error {
+	if len(deleted) == 0 {
+		return nil
+	}
+	type deleteGroupKey struct {
+		commitID  string
+		accountID string
+	}
+	groups := make(map[deleteGroupKey][]string)
 	for _, item := range deleted {
-		if _, err := tx.ExecContext(ctx, `
-			update fs_entities
-			set deleted_commit_id = $3
-			where account_id = $1 and entity_id = $2
-		`, item.entity.AccountID, item.entity.EntityID, item.commitID); err != nil {
+		k := deleteGroupKey{
+			commitID:  item.commitID,
+			accountID: item.entity.AccountID,
+		}
+		groups[k] = append(groups[k], item.entity.EntityID)
+	}
+	keys := make([]deleteGroupKey, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].accountID != keys[j].accountID {
+			return keys[i].accountID < keys[j].accountID
+		}
+		return keys[i].commitID < keys[j].commitID
+	})
+	for _, k := range keys {
+		entityIDs := uniqueSortedStrings(groups[k])
+		if err := sqldb.ChunkSlice(entityIDs, 500, func(chunk []string) error {
+			inSQL, inArgs := inClauseStrings(3, chunk)
+			args := make([]any, 0, 2+len(inArgs))
+			args = append(args, k.commitID, k.accountID)
+			args = append(args, inArgs...)
+			_, err := tx.ExecContext(ctx, `
+				update fs_entities
+				set deleted_commit_id = $1
+				where account_id = $2 and entity_id in (`+inSQL+`)
+			`, args...)
+			return err
+		}); err != nil {
 			return err
 		}
 	}

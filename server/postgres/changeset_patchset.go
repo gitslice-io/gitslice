@@ -15,6 +15,7 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/sqldb"
 	"gitslice.io/gitslice/server/storage"
+	"golang.org/x/sync/errgroup"
 )
 
 func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedCurrentPatchsetID string, patchset *corev1.Patchset) (*corev1.Patchset, error) {
@@ -71,6 +72,16 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 		}
 	}
 	patchset.ResultTreeId = resultTreeID
+
+	// Optimistically pre-fetch the current patchset (including any offloaded
+	// object-store payload) outside inTx so deduplication does not execute
+	// remote object I/O while holding FOR UPDATE on changesets.
+	var preCurrentPatchset *corev1.Patchset
+	if preCurrentPatchsetID.Valid && preCurrentPatchsetID.String != "" && len(patchset.Conflicts) == 0 {
+		if ps, preErr := s.getPatchset(ctx, s.db, preCurrentPatchsetID.String); preErr == nil {
+			preCurrentPatchset = ps
+		}
+	}
 
 	// Pre-generate the patchset ID and offload heavy JSONB fields to object
 	// storage BEFORE opening the SQL transaction so no remote object I/O runs
@@ -170,9 +181,14 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 			patchset.SubmitRequirements = req
 		}
 		if currentPatchsetID.Valid && len(patchset.Conflicts) == 0 {
-			current, err := s.getPatchsetTx(ctx, tx, currentPatchsetID.String)
-			if err != nil {
-				return nil, err
+			var current *corev1.Patchset
+			if preCurrentPatchset != nil && preCurrentPatchset.Id == currentPatchsetID.String {
+				current = preCurrentPatchset
+			} else {
+				current, err = s.getPatchsetTx(ctx, tx, currentPatchsetID.String)
+				if err != nil {
+					return nil, err
+				}
 			}
 			canDedupe := len(current.Conflicts) == 0 &&
 				current.Kind != "conflict" &&
@@ -453,6 +469,26 @@ func (s *ChangesetStore) getPatchsets(ctx context.Context, queryer dbtx, patchse
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(scanned) > 1 && s.objects != nil {
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(8)
+		for i := range scanned {
+			item := scanned[i]
+			if item.payloadKey == "" || item.payloadKey == storage.EmptyObjectKeySentinel {
+				continue
+			}
+			g.Go(func() error {
+				return hydratePatchsetPayload(gctx, s.objects, item.patchset, item.payloadKey)
+			})
+		}
+		if err := g.Wait(); err != nil {
+			return nil, err
+		}
+		for _, item := range scanned {
+			out[item.patchset.Id] = item.patchset
+		}
+		return out, nil
 	}
 	for _, item := range scanned {
 		if err := hydratePatchsetPayload(ctx, s.objects, item.patchset, item.payloadKey); err != nil {

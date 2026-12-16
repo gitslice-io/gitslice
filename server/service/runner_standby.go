@@ -31,6 +31,14 @@ func (s *RunnerService) StandbyPoll(ctx context.Context, req *corev1.StandbyPoll
 	if !isAutomationDaemonRuntime(req.GetRuntime()) {
 		return nil, status.Error(codes.FailedPrecondition, "only a runner daemon (gs runner start) can wait on standby; stay connected instead")
 	}
+	if s.gate != nil && !s.gate.Awake() {
+		// Server is scaled-to-zero idle: no user traffic has arrived to enqueue
+		// checks, so avoid touching SQL and keep the database asleep.
+		return &corev1.StandbyPollResponse{
+			Pending:     false,
+			PollAfterMs: standbyPollAfter.Milliseconds(),
+		}, nil
+	}
 	account, err := s.daemonAccountForSubject(ctx, subjectID)
 	if err != nil {
 		return nil, err

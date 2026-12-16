@@ -87,3 +87,32 @@ func TestCappedBufferPreservesOmittedFailureExcerpts(t *testing.T) {
 		}
 	}
 }
+
+func TestCappedBufferPreservesNonGoFailureExcerpts(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+	}{
+		{"rust test", "test auth::verify_token ... FAILED\n"},
+		{"rust compiler", "error[E0308]: mismatched types\n"},
+		{"clang", "src/main.c:42:10: error: use of undeclared identifier 'x'\n"},
+		{"typescript", "src/app.ts(10,5): error TS2322: Type 'string' is not assignable to type 'number'.\n"},
+		{"jest", "FAIL src/components/Button.test.tsx\n"},
+		{"node", "TypeError [ERR_INVALID_ARG_TYPE]: The \"path\" argument must be of type string\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var b cappedBuffer
+			_, _ = b.Write(bytes.Repeat([]byte("head line\n"), logHeadBytes/10+5))
+			_, _ = b.Write([]byte(tc.line))
+			noise := []byte("2026/12/01 12:00:00 INFO building target\n")
+			for written := 0; written < MaxLogBytes+64*1024; written += len(noise) {
+				_, _ = b.Write(noise)
+			}
+			got := b.String()
+			if !strings.Contains(got, strings.TrimSpace(tc.line)) {
+				t.Fatalf("truncated log missing %s failure excerpt %q", tc.name, tc.line)
+			}
+		})
+	}
+}

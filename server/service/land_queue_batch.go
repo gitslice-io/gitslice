@@ -6,19 +6,21 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-// processBatch validates a speculative batch and lands it in order on pass;
-// on a real failure it isolates the culprit(s) by binary search while landing
-// the healthy entries. It returns a *landInfraError to abort on an
-// infrastructure error (the caller requeues every active entry).
+// processBatch validates a speculative batch and lands it on pass; on a real
+// failure it isolates the culprit(s) by binary search while landing the healthy
+// entries. It returns a *landInfraError to abort on an infrastructure error
+// (the caller requeues every active entry).
 func (q *LandQueue) processBatch(lane *landLane, batch []*landRecord, bisecting bool) error {
 	active := q.filterActive(batch)
-	if len(active) == 0 || q.rootCtx.Err() != nil {
+	if len(active) == 0 || q.isClosed() {
 		return nil
 	}
 
@@ -27,7 +29,7 @@ func (q *LandQueue) processBatch(lane *landLane, batch []*landRecord, bisecting 
 	timedOut := errors.Is(valCtx.Err(), context.DeadlineExceeded)
 	cancelVal()
 	q.endValidation(lane)
-	if q.rootCtx.Err() != nil {
+	if q.isClosed() {
 		return nil
 	}
 
@@ -82,49 +84,110 @@ func (q *LandQueue) processBatch(lane *landLane, batch []*landRecord, bisecting 
 	return q.processBatch(lane, right, true)
 }
 
-func (q *LandQueue) landValidatedBatch(lane *landLane, batchID string, batch []*landRecord) error {
+type landTask struct {
+	rec     *landRecord
+	snap    LandEntry
+	landCtx context.Context
+}
+
+func (q *LandQueue) prepareLandTasks(batchID string, batch []*landRecord) []landTask {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	now := time.Now().UTC()
+	tasks := make([]landTask, 0, len(batch))
 	for _, rec := range batch {
-		if q.rootCtx.Err() != nil {
-			return nil
-		}
-		q.mu.Lock()
-		if rec.entry.State.IsTerminal() {
-			q.mu.Unlock()
+		if rec == nil || rec.entry.State.IsTerminal() {
 			continue
 		}
 		rec.entry.State = LandStateLanding
 		rec.entry.BatchID = batchID
-		rec.entry.UpdatedAt = time.Now().UTC()
+		rec.entry.UpdatedAt = now
 		snap := q.snapshotLocked(rec)
 		landCtx := context.Context(q.rootCtx)
 		if rec.values != nil {
 			landCtx = landValuesContext{Context: q.rootCtx, values: rec.values}
 		}
-		q.mu.Unlock()
+		tasks = append(tasks, landTask{rec: rec, snap: snap, landCtx: landCtx})
+	}
+	return tasks
+}
 
-		commitID, err := q.lander.LandEntry(landCtx, lane.key, snap)
+func (q *LandQueue) landValidatedBatch(lane *landLane, batchID string, batch []*landRecord) error {
+	if q.rootCtx.Err() != nil {
+		return nil
+	}
+	tasks := q.prepareLandTasks(batchID, batch)
+	if len(tasks) == 0 {
+		return nil
+	}
+	if len(tasks) == 1 {
+		task := tasks[0]
+		commitID, err := q.lander.LandEntry(task.landCtx, lane.key, task.snap)
 		if err != nil {
 			if q.rootCtx.Err() != nil {
 				return nil
 			}
 			if isRetryableLandError(err) {
-				return &landInfraError{err: fmt.Errorf("land %s: %w", rec.entry.ChangesetID, err)}
+				return &landInfraError{err: fmt.Errorf("land %s: %w", task.rec.entry.ChangesetID, err)}
 			}
-			// The entry itself cannot land: evict it, then re-validate the
-			// rest of the batch on the new head before landing it.
-			q.evictRecord(lane, rec, err.Error())
-			rest := q.filterActive(batch)
-			if len(rest) == 0 {
-				return nil
-			}
-			return q.processBatch(lane, rest, true)
+			q.evictRecord(lane, task.rec, err.Error())
+			return nil
 		}
 		q.mu.Lock()
-		if !rec.entry.State.IsTerminal() {
-			rec.entry.InfraAttempts = 0
-			q.finishRecordLocked(lane, rec, LandStateLanded, commitID, "")
+		if !task.rec.entry.State.IsTerminal() {
+			task.rec.entry.InfraAttempts = 0
+			q.finishRecordLocked(lane, task.rec, LandStateLanded, commitID, "")
 		}
 		q.mu.Unlock()
+		return nil
+	}
+
+	// All entries in a multi-entry validated batch have mutually disjoint edited
+	// paths (enforced by nextCompatibleBatch), so they can be submitted
+	// concurrently with bounded parallelism without conflicting on paths.
+	var (
+		infraMu  sync.Mutex
+		infraErr error
+		g        errgroup.Group
+	)
+	g.SetLimit(landBatchConcurrency)
+	for _, task := range tasks {
+		task := task
+		g.Go(func() error {
+			if q.rootCtx.Err() != nil {
+				return nil
+			}
+			commitID, err := q.lander.LandEntry(task.landCtx, lane.key, task.snap)
+			if err != nil {
+				if q.rootCtx.Err() != nil {
+					return nil
+				}
+				if isRetryableLandError(err) {
+					infraMu.Lock()
+					if infraErr == nil {
+						infraErr = fmt.Errorf("land %s: %w", task.rec.entry.ChangesetID, err)
+					}
+					infraMu.Unlock()
+					return nil
+				}
+				q.evictRecord(lane, task.rec, err.Error())
+				return nil
+			}
+			q.mu.Lock()
+			if !task.rec.entry.State.IsTerminal() {
+				task.rec.entry.InfraAttempts = 0
+				q.finishRecordLocked(lane, task.rec, LandStateLanded, commitID, "")
+			}
+			q.mu.Unlock()
+			return nil
+		})
+	}
+	_ = g.Wait()
+	if q.rootCtx.Err() != nil {
+		return nil
+	}
+	if infraErr != nil {
+		return &landInfraError{err: infraErr}
 	}
 	return nil
 }
@@ -180,6 +243,9 @@ func (q *LandQueue) beginValidation(lane *landLane, active []*landRecord, bisect
 	}
 	lane.validating = append([]*landRecord(nil), active...)
 	valCtx, cancel := context.WithTimeout(q.rootCtx, q.cfg.ValidationTimeout)
+	if q.closed {
+		cancel()
+	}
 	lane.cancelCur = cancel
 	return batchID, snaps, valCtx, cancel
 }

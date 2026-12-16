@@ -936,3 +936,92 @@ func TestSnapshotRejectsMaxUint64HighOverflow(t *testing.T) {
 		t.Fatalf("JSON overflow snapshot err = %v, want ErrCorruptSnapshot", err)
 	}
 }
+
+type refListingFakeRepo struct {
+	*fakeRepoStore
+}
+
+func (r *refListingFakeRepo) ListRefs(_ context.Context) ([]*corev1.Ref, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	names := make([]string, 0, len(r.refs))
+	for name := range r.refs {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	out := make([]*corev1.Ref, 0, len(names))
+	for _, name := range names {
+		out = append(out, &corev1.Ref{Name: name, CommitId: r.refs[name]})
+	}
+	return out, nil
+}
+
+func TestHydratorMultiRefAndMaxHydratedCommitsCap(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	base := newFakeRepoStore()
+	// Global main: g0 -> g1 -> g2
+	base.addCommit("g0", nil, now)
+	base.addCommit("g1", []string{"g0"}, now.Add(time.Second))
+	base.addCommit("g2", []string{"g1"}, now.Add(2*time.Second))
+	base.setRef(storage.DefaultTargetRef, "g2")
+
+	// Per-account main refs: alice (a0 -> a1 -> a2), bob (b0 -> b1)
+	base.addCommit("a0", nil, now)
+	base.addCommit("a1", []string{"a0"}, now.Add(time.Second))
+	base.addCommit("a2", []string{"a1"}, now.Add(2*time.Second))
+	base.setRef("refs/accounts/alice/main", "a2")
+
+	base.addCommit("b0", nil, now)
+	base.addCommit("b1", []string{"b0"}, now.Add(time.Second))
+	base.setRef("refs/accounts/bob/main", "b1")
+
+	// Non-main ref should not be hydrated by all-refs mode.
+	base.addCommit("t0", nil, now)
+	base.setRef("refs/tags/v1", "t0")
+
+	repo := &refListingFakeRepo{fakeRepoStore: base}
+
+	// 1. Default (hydrateAllRefs=false) only hydrates refs/global/main.
+	dagSingle := New()
+	wrappedSingle := WrapRepository(repo, dagSingle)
+	hSingle := NewHydrator(wrappedSingle, storage.DefaultTargetRef, nil)
+	if hSingle.MaxHydratedCommits != DefaultMaxHydratedCommits || DefaultMaxHydratedCommits != 2_000_000 {
+		t.Fatalf("Default MaxHydratedCommits = %d (const %d), want 2000000", hSingle.MaxHydratedCommits, DefaultMaxHydratedCommits)
+	}
+	hSingle.syncOnce(ctx)
+	if !dagSingle.HasCommit("g2") || dagSingle.HasCommit("a2") || dagSingle.HasCommit("b1") {
+		t.Fatalf("single-ref hydrate mismatch: has(g2)=%v has(a2)=%v has(b1)=%v", dagSingle.HasCommit("g2"), dagSingle.HasCommit("a2"), dagSingle.HasCommit("b1"))
+	}
+
+	// 2. SetHydrateAllRefs(true) syncs refs/global/main AND all refs/accounts/*/main refs, ignoring refs/tags/v1.
+	dagAll := New()
+	wrappedAll := WrapRepository(repo, dagAll)
+	hAll := NewHydrator(wrappedAll, storage.DefaultTargetRef, nil)
+	hAll.SetHydrateAllRefs(true)
+	hAll.syncOnce(ctx)
+	for _, want := range []string{"g0", "g1", "g2", "a0", "a1", "a2", "b0", "b1"} {
+		if !dagAll.HasCommit(want) {
+			t.Fatalf("all-refs hydrate missing commit %q (len=%d)", want, dagAll.Len())
+		}
+	}
+	if dagAll.HasCommit("t0") {
+		t.Fatal("non-target ref refs/tags/v1 must not be hydrated")
+	}
+
+	// 3. MaxHydratedCommits safety cap bounds IdDag RAM and leaves remaining commits to storage fallback.
+	dagCapped := New()
+	wrappedCapped := WrapRepository(repo, dagCapped)
+	hCapped := NewHydrator(wrappedCapped, storage.DefaultTargetRef, nil)
+	hCapped.SetHydrateAllRefs(true)
+	hCapped.MaxHydratedCommits = 4
+	hCapped.syncOnce(ctx)
+	if dagCapped.Len() != 4 {
+		t.Fatalf("capped IdDag.Len() = %d, want 4", dagCapped.Len())
+	}
+	// Queries on un-hydrated commits still succeed via transparent storage fallback.
+	if anc, err := wrappedCapped.IsAncestor(ctx, "g0", "g2"); err != nil || !anc {
+		t.Fatalf("fallback IsAncestor(g0, g2) = (%v, %v), want (true, nil)", anc, err)
+	}
+}

@@ -172,6 +172,7 @@ type entityHistoryStage struct {
 	paths        []string
 
 	current       map[string]pathEntity
+	missingPaths  map[string]struct{}
 	dirtyUpserts  map[string]pathEntity
 	dirtyDeletes  map[string]struct{}
 	created       []stagedEntityCreation
@@ -206,6 +207,7 @@ func (s *ChangesetStore) newEntityHistoryStageTx(ctx context.Context, tx *sql.Tx
 		baseCommitID: baseCommitID,
 		paths:        paths,
 		current:      current,
+		missingPaths: map[string]struct{}{},
 		dirtyUpserts: map[string]pathEntity{},
 		dirtyDeletes: map[string]struct{}{},
 		accountIDs:   map[string]string{},
@@ -237,8 +239,12 @@ func (stage *entityHistoryStage) ensurePathEntity(ctx context.Context, tx *sql.T
 	if entity, ok := stage.current[p]; ok {
 		return &entity, nil
 	}
+	if _, missing := stage.missingPaths[p]; missing {
+		return nil, nil
+	}
 	entry, err := stage.store.repository.getEntryAtCommitTx(ctx, tx, stage.baseCommitID, p)
 	if errors.Is(err, ErrNotFound) {
+		stage.missingPaths[p] = struct{}{}
 		return nil, nil
 	}
 	if err != nil {
@@ -306,6 +312,7 @@ func (stage *entityHistoryStage) accountIDForPath(ctx context.Context, tx *sql.T
 
 func (stage *entityHistoryStage) upsertCurrentPathEntity(entity pathEntity) {
 	stage.current[entity.Path] = entity
+	delete(stage.missingPaths, entity.Path)
 	stage.dirtyUpserts[entity.Path] = entity
 	delete(stage.dirtyDeletes, entity.Path)
 }
@@ -321,6 +328,7 @@ func (stage *entityHistoryStage) deleteCurrentPathEntity(ctx context.Context, tx
 		return stage.reloadCurrentPathEntities(ctx, tx)
 	}
 	delete(stage.current, p)
+	stage.missingPaths[p] = struct{}{}
 	delete(stage.dirtyUpserts, p)
 	stage.dirtyDeletes[p] = struct{}{}
 	return nil
@@ -384,6 +392,7 @@ func (stage *entityHistoryStage) reloadCurrentPathEntities(ctx context.Context, 
 		return err
 	}
 	stage.current = current
+	stage.missingPaths = map[string]struct{}{}
 	stage.dirtyUpserts = map[string]pathEntity{}
 	stage.dirtyDeletes = map[string]struct{}{}
 	return nil

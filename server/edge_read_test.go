@@ -992,3 +992,179 @@ func TestEdgeRead_PackedObjectsReturnImmutableCacheHeadersAndStrongETag(t *testi
 		}
 	}
 }
+
+type rangePresigningObjectStore struct {
+	service.ObjectStore
+	presignFn      func(ctx context.Context, key string, ttl time.Duration) (string, bool, error)
+	presignRangeFn func(ctx context.Context, key string, offset, length int64, ttl time.Duration) (string, bool, error)
+}
+
+func (p *rangePresigningObjectStore) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, bool, error) {
+	if p.presignFn == nil {
+		return "", false, nil
+	}
+	return p.presignFn(ctx, key, ttl)
+}
+
+func (p *rangePresigningObjectStore) PresignGetRange(ctx context.Context, key string, offset, length int64, ttl time.Duration) (string, bool, error) {
+	if p.presignRangeFn == nil {
+		return "", false, nil
+	}
+	return p.presignRangeFn(ctx, key, offset, length, ttl)
+}
+
+type fakePackedIndex struct {
+	locations map[string]packed.Location
+}
+
+func (f *fakePackedIndex) Lookup(_ context.Context, objectKey string) (packed.Location, bool, error) {
+	loc, ok := f.locations[objectKey]
+	return loc, ok, nil
+}
+
+func (f *fakePackedIndex) RecordPack(_ context.Context, _ string, _ []packed.IndexedEntry) error {
+	return nil
+}
+
+func (f *fakePackedIndex) DeleteKey(_ context.Context, key string) error {
+	delete(f.locations, key)
+	return nil
+}
+
+func TestEdgeRead_PresignRoutingRawStoreAndPackedIndex(t *testing.T) {
+	f := newEdgeTestFixture(t, nil)
+	code, neoTok := f.mintToken(t, f.bobToken, service.EdgeTokenMintRequest{
+		Account:  "sunny",
+		Slice:    "neo",
+		CommitID: f.commitID,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("mint neo token = %d", code)
+	}
+
+	var gotKey string
+	var gotRangeKey string
+	var gotRangeOffset, gotRangeLength int64
+
+	rawStore := &rangePresigningObjectStore{
+		ObjectStore: f.mem.Objects,
+		presignFn: func(_ context.Context, key string, _ time.Duration) (string, bool, error) {
+			gotKey = key
+			return "https://r2.example.invalid/loose/" + key, true, nil
+		},
+		presignRangeFn: func(_ context.Context, key string, offset, length int64, _ time.Duration) (string, bool, error) {
+			gotRangeKey = key
+			gotRangeOffset = offset
+			gotRangeLength = length
+			return "https://r2.example.invalid/range/" + key, true, nil
+		},
+	}
+	idx := &fakePackedIndex{locations: map[string]packed.Location{}}
+	// ObjectStore is plain mem.Objects (does NOT implement Presigner), while
+	// RawObjectStore implements Presigner + RangePresigner.
+	h := NewEdgeReadHandler(EdgeReadHandlerConfig{
+		ResolvePrincipal: f.mem.Auth.AuthenticateToken,
+		Auth:             f.mem.Auth,
+		Blobs:            f.mem.Blobs,
+		Repository:       f.mem.Repository,
+		Slices:           f.mem.Slices,
+		ObjectStore:      f.mem.Objects,
+		RawObjectStore:   rawStore,
+		PackedObjects:    idx,
+		TokenKey:         f.tokenKey,
+		Now:              func() time.Time { return f.now },
+	})
+
+	blobKey := objectstore.BlobKey(f.neoBlobHash)
+
+	// 1. Loose object (!found in packed index) -> 307 via RawObjectStore.PresignGet.
+	reqLoose := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+f.neoBlobHash+"?redirect=1", nil)
+	reqLoose.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	recLoose := httptest.NewRecorder()
+	h.ServeHTTP(recLoose, reqLoose)
+	if recLoose.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("loose redirect status = %d, want 307", recLoose.Code)
+	}
+	if gotKey != blobKey || recLoose.Header().Get("Location") != "https://r2.example.invalid/loose/"+blobKey {
+		t.Fatalf("loose presign gotKey=%q loc=%q", gotKey, recLoose.Header().Get("Location"))
+	}
+
+	// 2. Packed object with CodecRaw -> 307 via RawObjectStore.PresignGetRange.
+	gotKey = ""
+	idx.locations[blobKey] = packed.Location{
+		PackKey: "packs/pack-001.pack",
+		Offset:  128,
+		Length:  int64(len(f.neoBlobData)),
+		Codec:   packed.CodecRaw,
+	}
+	reqRaw := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+f.neoBlobHash+"?redirect=1", nil)
+	reqRaw.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	recRaw := httptest.NewRecorder()
+	h.ServeHTTP(recRaw, reqRaw)
+	if recRaw.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("raw-packed redirect status = %d, want 307", recRaw.Code)
+	}
+	if gotKey != "" {
+		t.Fatalf("expected PresignGetRange instead of PresignGet, gotKey=%q", gotKey)
+	}
+	if gotRangeKey != "packs/pack-001.pack" || gotRangeOffset != 128 || gotRangeLength != int64(len(f.neoBlobData)) {
+		t.Fatalf("range presign args = (%q, %d, %d)", gotRangeKey, gotRangeOffset, gotRangeLength)
+	}
+
+	// 3. Packed object with zstd codec -> falls back to origin streaming with immutable cache headers.
+	gotRangeKey = ""
+	idx.locations[blobKey] = packed.Location{
+		PackKey: "packs/pack-002.pack",
+		Offset:  64,
+		Length:  12,
+		Codec:   "zstd",
+	}
+	reqZstd := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+f.neoBlobHash+"?redirect=1", nil)
+	reqZstd.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	recZstd := httptest.NewRecorder()
+	h.ServeHTTP(recZstd, reqZstd)
+	if recZstd.Code != http.StatusOK || !bytes.Equal(recZstd.Body.Bytes(), f.neoBlobData) {
+		t.Fatalf("zstd-packed fallback = (%d, %q), want (200, %q)", recZstd.Code, recZstd.Body.String(), string(f.neoBlobData))
+	}
+	if got := recZstd.Header().Get("Cache-Control"); got != edgeImmutableCacheCtrl {
+		t.Fatalf("zstd-packed fallback Cache-Control = %q, want %q", got, edgeImmutableCacheCtrl)
+	}
+	if gotKey != "" || gotRangeKey != "" {
+		t.Fatalf("zstd-packed object must not invoke presign: key=%q rangeKey=%q", gotKey, gotRangeKey)
+	}
+
+	// 4. Packed CodecRaw when RawObjectStore does NOT implement RangePresigner -> falls back cleanly to origin.
+	idx.locations[blobKey] = packed.Location{
+		PackKey: "packs/pack-001.pack",
+		Offset:  128,
+		Length:  int64(len(f.neoBlobData)),
+		Codec:   packed.CodecRaw,
+	}
+	noRangeHandler := NewEdgeReadHandler(EdgeReadHandlerConfig{
+		ResolvePrincipal: f.mem.Auth.AuthenticateToken,
+		Auth:             f.mem.Auth,
+		Blobs:            f.mem.Blobs,
+		Repository:       f.mem.Repository,
+		Slices:           f.mem.Slices,
+		ObjectStore:      f.mem.Objects,
+		RawObjectStore: &presigningObjectStore{
+			ObjectStore: f.mem.Objects,
+			presignFn: func(_ context.Context, key string, _ time.Duration) (string, bool, error) {
+				return "https://r2.example.invalid/should-not-be-called/" + key, true, nil
+			},
+		},
+		PackedObjects: idx,
+		TokenKey:      f.tokenKey,
+		Now:           func() time.Time { return f.now },
+	})
+	reqNoRange := httptest.NewRequest(http.MethodGet, "/v1/objects/blobs/"+f.neoBlobHash+"?redirect=1", nil)
+	reqNoRange.Header.Set("Authorization", "Bearer "+neoTok.Token)
+	recNoRange := httptest.NewRecorder()
+	noRangeHandler.ServeHTTP(recNoRange, reqNoRange)
+	if recNoRange.Code != http.StatusOK || !bytes.Equal(recNoRange.Body.Bytes(), f.neoBlobData) {
+		t.Fatalf("no-range fallback = (%d, %q), want (200, %q)", recNoRange.Code, recNoRange.Body.String(), string(f.neoBlobData))
+	}
+	if got := recNoRange.Header().Get("Cache-Control"); got != edgeImmutableCacheCtrl {
+		t.Fatalf("no-range fallback Cache-Control = %q, want %q", got, edgeImmutableCacheCtrl)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -34,10 +35,24 @@ import (
 const (
 	DefaultCacheMax    int64 = 10 << 30
 	CachePruneInterval       = time.Hour
-	// CacheMinAge: an object used this recently is never pruned during automatic
-	// background pruning, so a command that saw an object in the cache can still
-	// read it.
+	// CacheMinAge: an object used this recently is never pruned during the
+	// primary automatic background pruning pass.
 	CacheMinAge = 6 * time.Hour
+	// CachePressureMinAge is the fallback min-age used when the cache still
+	// exceeds MaxBytes after the 6h pass under heavy churn.
+	CachePressureMinAge = 15 * time.Minute
+
+	// ListingsMaxAge and DefaultListingsMaxBytes bound <cacheRoot>/listings/.
+	ListingsMaxAge          = 24 * time.Hour
+	DefaultListingsMaxBytes = int64(256 << 20)
+
+	// StaleMountMaxAge bounds how long unmounted entries under
+	// ~/.local/share/gitslice/mounts/ are kept untouched before cleanup.
+	StaleMountMaxAge = 7 * 24 * time.Hour
+
+	// AutoPruneChildEnv marks a detached background child process spawned to
+	// run automatic cache pruning without delaying CLI exit.
+	AutoPruneChildEnv = "GS_AUTO_PRUNE_CHILD"
 
 	maxRetainedTreeTemplates = 4
 	maxRetainedSnapshots     = 8
@@ -69,6 +84,9 @@ type AuxCacheSummary struct {
 type AuxPruneResult struct {
 	TreesRemoved           int   `json:"trees_removed,omitempty"`
 	SnapshotsRemoved       int   `json:"snapshots_removed,omitempty"`
+	ListingsRemoved        int   `json:"listings_removed,omitempty"`
+	ListingsRemovedBytes   int64 `json:"listings_removed_bytes,omitempty"`
+	StaleMountsRemoved     int   `json:"stale_mounts_removed,omitempty"`
 	CheckCacheRemoved      int   `json:"check_cache_removed,omitempty"`
 	CheckCacheFilesRemoved int   `json:"check_cache_files_removed,omitempty"`
 	CheckCacheBytes        int64 `json:"check_cache_removed_bytes,omitempty"`
@@ -384,7 +402,8 @@ func CachePins(app clibase.App, deps Deps) map[string]bool {
 }
 
 // PruneObjectCache prunes the cache to max (ObjectCacheLimit when max < 0)
-// respecting CacheMinAge for safe background pruning.
+// respecting CacheMinAge (6h) on the primary pass and falling back to a 15m
+// pressure pass if the cache still exceeds max after the 6h pass.
 func PruneObjectCache(app clibase.App, deps Deps, max int64, dryRun bool) (clientcache.PruneResult, int64, error) {
 	if max < 0 {
 		limit, _, err := objectCacheLimit(app)
@@ -401,41 +420,189 @@ func PruneObjectCache(app clibase.App, deps Deps, max int64, dryRun bool) (clien
 		pinsOnce sync.Once
 		pins     map[string]bool
 	)
+	keepFn := func(hash string) bool {
+		pinsOnce.Do(func() {
+			pins = CachePins(app, deps)
+		})
+		return pins[hash]
+	}
 	res, err := c.Prune(clientcache.PruneOptions{
 		MaxBytes: max,
 		MinAge:   CacheMinAge,
-		Keep: func(hash string) bool {
-			pinsOnce.Do(func() {
-				pins = CachePins(app, deps)
-			})
-			return pins[hash]
-		},
-		DryRun: dryRun,
+		Keep:     keepFn,
+		DryRun:   dryRun,
 	})
-	return res, max, err
+	if err != nil {
+		return res, max, err
+	}
+	// Pressure-pass fallback: if the cache is still above max after the 6h
+	// pass (e.g. heavy churn within a single workday), run a 15m pressure pass
+	// directly over remaining objects (clientcache.Prune clamps MinAge to 2h).
+	if max > 0 && res.Bytes-res.RemovedBytes > max {
+		pRemoved, pRemovedBytes, pKept, pErr := pruneObjectsPressurePass(c.Root(), max, res.Bytes-res.RemovedBytes, CachePressureMinAge, keepFn, dryRun)
+		if pErr != nil {
+			return res, max, pErr
+		}
+		res.Removed += pRemoved
+		res.RemovedBytes += pRemovedBytes
+		res.Kept += pKept
+	}
+	return res, max, nil
 }
 
-// MaybePruneObjectCache prunes the cache when the last prune was more than
-// CachePruneInterval ago. It never creates the cache, and it says nothing:
-// a failure leaves the cache as it was.
-func MaybePruneObjectCache(app clibase.App, deps Deps) {
+func pruneObjectsPressurePass(
+	cacheRoot string,
+	maxBytes int64,
+	remainingBytes int64,
+	minAge time.Duration,
+	keep func(contentHash string) bool,
+	dryRun bool,
+) (removed int64, removedBytes int64, kept int64, err error) {
+	scan, err := ScanCacheStats(cacheRoot, true)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if len(scan.Entries) == 0 {
+		return 0, 0, 0, nil
+	}
+	cutoff := time.Now().Add(-minAge)
+	target := maxBytes / 5 * 4
+	if target < 0 {
+		target = 0
+	}
+	sort.Slice(scan.Entries, func(i, j int) bool {
+		if !scan.Entries[i].lastAccess.Equal(scan.Entries[j].lastAccess) {
+			return scan.Entries[i].lastAccess.Before(scan.Entries[j].lastAccess)
+		}
+		return scan.Entries[i].relPath < scan.Entries[j].relPath
+	})
+	dirtyDirs := map[string]struct{}{}
+	objectsRoot := filepath.Join(cacheRoot, "objects")
+	size := remainingBytes
+	for _, obj := range scan.Entries {
+		if size <= target {
+			break
+		}
+		if !obj.lastAccess.Before(cutoff) {
+			break
+		}
+		if keep != nil && obj.contentHash != "" && keep(obj.contentHash) {
+			kept++
+			continue
+		}
+		if !dryRun {
+			if remErr := unlinkCacheObjectSafe(obj.path); remErr != nil && !os.IsNotExist(remErr) {
+				continue
+			}
+			dirtyDirs[filepath.Dir(obj.path)] = struct{}{}
+		}
+		removed++
+		removedBytes += obj.size
+		size -= obj.size
+	}
+	if !dryRun && len(dirtyDirs) > 0 {
+		cleanupEmptyObjectDirs(objectsRoot, dirtyDirs)
+	}
+	return removed, removedBytes, kept, nil
+}
+
+// ClaimAutoPruneWindow checks whether the object cache exists and its
+// prune.stamp is older than CachePruneInterval, touching prune.stamp so
+// concurrent commands do not spawn duplicate pruners.
+func ClaimAutoPruneWindow(app clibase.App) bool {
 	root := ObjectCacheRoot(app)
 	if _, err := os.Stat(filepath.Join(root, "objects")); err != nil {
-		return
+		return false
 	}
 	stamp := filepath.Join(root, "prune.stamp")
 	if info, err := os.Stat(stamp); err == nil && time.Since(info.ModTime()) < CachePruneInterval {
-		return
+		return false
 	}
 	if f, err := os.OpenFile(stamp, os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		_ = f.Close()
 	}
 	now := time.Now()
 	_ = os.Chtimes(stamp, now, now)
+	return true
+}
+
+// RunAutoPrune executes one automatic background prune pass (object cache with
+// 6h + 15m pressure fallback, auxiliary caches including listings, and
+// unmounted stale mount state directories untouched for > 7d).
+func RunAutoPrune(app clibase.App, deps Deps) {
+	root := ObjectCacheRoot(app)
+	if _, err := os.Stat(filepath.Join(root, "objects")); err != nil {
+		return
+	}
 	res, limit, err := PruneObjectCache(app, deps, -1, false)
 	if err == nil && limit > 0 {
 		_ = PruneAuxCaches(root, checkCacheDir(app, root), limit, res.Bytes-res.RemovedBytes, CacheMinAge, false)
 	}
+	_ = PruneStaleMounts(resolveMountsRoot(app, deps), StaleMountMaxAge, false)
+}
+
+// MaybePruneObjectCache prunes the cache when the last prune was more than
+// CachePruneInterval ago. It never creates the cache, and it says nothing:
+// a failure leaves the cache as it was.
+func MaybePruneObjectCache(app clibase.App, deps Deps) {
+	if !ClaimAutoPruneWindow(app) {
+		return
+	}
+	RunAutoPrune(app, deps)
+}
+
+var autoPruneExecutable = os.Executable
+
+// SpawnAutoPrune launches automatic cache pruning in a detached background
+// child process (GS_AUTO_PRUNE_CHILD=1) so CLI commands exit immediately.
+// Returns true if a child process was started.
+func SpawnAutoPrune(app clibase.App) bool {
+	if lookupEnv(app, AutoPruneChildEnv) == "1" {
+		return false
+	}
+	if !ClaimAutoPruneWindow(app) {
+		return false
+	}
+	exe, err := autoPruneExecutable()
+	if err != nil || exe == "" {
+		return false
+	}
+	if strings.HasSuffix(filepath.Base(exe), ".test") {
+		return false
+	}
+	cmd := exec.Command(exe)
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	env := append([]string(nil), os.Environ()...)
+	if app != nil {
+		if home := strings.TrimSpace(app.HomeDir()); home != "" {
+			env = append(env, "HOME="+home)
+		}
+		for _, key := range []string{
+			"GS_CLIENT_CACHE_DIR",
+			"GITSLICE_CLIENT_CACHE_DIR",
+			"GITSLICE_CACHE_DIR",
+			"GS_CACHE_MAX",
+			"GITSLICE_CACHE_MAX_BYTES",
+			"XDG_DATA_HOME",
+			"XDG_CACHE_HOME",
+		} {
+			if v := strings.TrimSpace(app.Getenv(key)); v != "" {
+				env = append(env, key+"="+v)
+			}
+		}
+	}
+	env = append(env, AutoPruneChildEnv+"=1")
+	cmd.Env = env
+	detachAutoPruneCmd(cmd)
+	if err := cmd.Start(); err != nil {
+		return false
+	}
+	if cmd.Process != nil {
+		_ = cmd.Process.Release()
+	}
+	return true
 }
 
 func checkCacheDir(app clibase.App, cacheRoot string) string {
@@ -660,7 +827,140 @@ func PruneAuxCaches(cacheRoot, checkCacheRoot string, maxBytes, objectBytesRemai
 			}
 		}
 	}
+
+	// 4. Prune <cacheRoot>/listings/: delete files older than 24h and cap total bytes.
+	listingsDir := filepath.Join(cacheRoot, "listings")
+	if _, err := os.Stat(listingsDir); err == nil {
+		type listingItem struct {
+			path    string
+			modTime time.Time
+			size    int64
+		}
+		var items []listingItem
+		var totalBytes int64
+		_ = filepath.WalkDir(listingsDir, func(p string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil || d.IsDir() {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil || !info.Mode().IsRegular() {
+				return nil
+			}
+			items = append(items, listingItem{path: p, modTime: info.ModTime(), size: info.Size()})
+			totalBytes += info.Size()
+			return nil
+		})
+		listingsCap := DefaultListingsMaxBytes
+		if maxBytes > 0 {
+			quarter := maxBytes / 4
+			if quarter < 1 {
+				quarter = 1
+			}
+			if quarter < listingsCap {
+				listingsCap = quarter
+			}
+		}
+		// Sort oldest first so both age eviction and byte-cap eviction drop oldest entries.
+		sort.Slice(items, func(i, j int) bool {
+			if !items[i].modTime.Equal(items[j].modTime) {
+				return items[i].modTime.Before(items[j].modTime)
+			}
+			return items[i].path < items[j].path
+		})
+		removedDirs := map[string]struct{}{}
+		for _, item := range items {
+			expired := now.Sub(item.modTime) > ListingsMaxAge
+			overCap := totalBytes > listingsCap
+			if !expired && !overCap {
+				break
+			}
+			res.ListingsRemoved++
+			res.ListingsRemovedBytes += item.size
+			totalBytes -= item.size
+			if !dryRun {
+				if os.Remove(item.path) == nil {
+					removedDirs[filepath.Dir(item.path)] = struct{}{}
+				}
+			}
+		}
+		if !dryRun && len(removedDirs) > 0 {
+			cleanListings := filepath.Clean(listingsDir)
+			for dir := range removedDirs {
+				cur := filepath.Clean(dir)
+				for cur != cleanListings && cur != "." && strings.HasPrefix(cur, cleanListings+string(filepath.Separator)) {
+					if os.Remove(cur) != nil {
+						break
+					}
+					cur = filepath.Dir(cur)
+				}
+			}
+		}
+	}
 	return res
+}
+
+// PruneStaleMounts removes unmounted lazy-workspace state directories under
+// mountsRoot that have not been touched for more than maxAge (default 7d).
+func PruneStaleMounts(mountsRoot string, maxAge time.Duration, dryRun bool) int {
+	if mountsRoot == "" || maxAge <= 0 {
+		return 0
+	}
+	entries, err := os.ReadDir(mountsRoot)
+	if err != nil {
+		return 0
+	}
+	now := time.Now()
+	removed := 0
+	for _, entry := range entries {
+		if !entry.IsDir() || !mountd.IsValidID(entry.Name()) {
+			continue
+		}
+		stateDir := mountd.StateDir(mountsRoot, entry.Name())
+		if rec, err := mountd.ReadRecord(mountsRoot, entry.Name()); err == nil && rec.MountPath != "" {
+			if mountd.IsMounted(rec.MountPath) {
+				continue
+			}
+		}
+		newest := newestMountStateMtime(stateDir)
+		if newest.IsZero() || now.Sub(newest) <= maxAge {
+			continue
+		}
+		removed++
+		if !dryRun {
+			_ = RemoveAllWritable(stateDir)
+		}
+	}
+	return removed
+}
+
+func newestMountStateMtime(stateDir string) time.Time {
+	var newest time.Time
+	update := func(t time.Time) {
+		if t.After(newest) {
+			newest = t
+		}
+	}
+	if info, err := os.Stat(stateDir); err == nil {
+		update(info.ModTime())
+	}
+	for _, sub := range []string{"mount.json", "local", "gs", "checkpoints"} {
+		p := filepath.Join(stateDir, sub)
+		info, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		update(info.ModTime())
+		if info.IsDir() {
+			if children, err := os.ReadDir(p); err == nil {
+				for _, child := range children {
+					if ci, err := child.Info(); err == nil {
+						update(ci.ModTime())
+					}
+				}
+			}
+		}
+	}
+	return newest
 }
 
 func humanBytes(n int64) string {

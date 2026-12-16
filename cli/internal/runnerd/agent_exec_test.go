@@ -303,6 +303,7 @@ exit 0
 func writeFakeRuntimeScript(t *testing.T, dir, binName, argsOut, envOut, cfgOut, logOut string, sleepOnRun bool) string {
 	t.Helper()
 	binPath := filepath.Join(dir, binName)
+	argsTmp := argsOut + ".tmp"
 	sleepBlock := ""
 	if sleepOnRun {
 		sleepBlock = "sleep 30\n"
@@ -333,11 +334,12 @@ if [ "${1:-}" = "run" ]; then
     fi
     prev="$a"
   done
+  mv %q %q
   %secho 'agent ran ok'
   exit 0
 fi
 exit 0
-`, logOut, argsOut, envOut, cfgOut, sleepBlock)
+`, logOut, argsTmp, envOut, cfgOut, argsTmp, argsOut, sleepBlock)
 	if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -355,6 +357,18 @@ func readLines(t *testing.T, path string) []string {
 		return nil
 	}
 	return strings.Split(raw, "\n")
+}
+
+func waitForFileAndCancel(path string, cancel context.CancelFunc) {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			cancel()
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
 }
 
 func parseEnvFileMap(t *testing.T, path string) (map[string]string, string) {
@@ -590,10 +604,7 @@ func TestExecuteAgentJobDockerHardeningAndCancelCleanup(t *testing.T) {
 	rt := checkexec.RuntimeInfo{Name: "docker", Path: fakeDocker}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		cancel()
-	}()
+	go waitForFileAndCancel(argsOut, cancel)
 
 	res := ExecuteAgentJob(ctx, AgentExecOptions{
 		RunID:             "arun_docker_cancel",
@@ -669,10 +680,7 @@ func TestExecuteAgentJobAppleContainerHardeningAndCancelCleanup(t *testing.T) {
 	rt := checkexec.RuntimeInfo{Name: checkexec.AppleContainerRuntimeName, Path: fakeApple}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		cancel()
-	}()
+	go waitForFileAndCancel(argsOut, cancel)
 
 	res := ExecuteAgentJob(ctx, AgentExecOptions{
 		RunID:             "arun_apple_cancel",

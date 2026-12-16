@@ -476,6 +476,61 @@ func pruneAllBuiltImagesProtecting(ctx context.Context, rt RuntimeInfo, keep int
 	return pruneImageListingProtecting(ctx, rt.Path, string(out), keep, protectedRef)
 }
 
+const (
+	// AgentSandboxImageLabelKey tags cached agent sandbox images built for a harness.
+	AgentSandboxImageLabelKey        = "io.gitslice.agent.sandbox"
+	agentSandboxImageRepoPrefix      = "gitslice-agent-sandbox/"
+	keptAgentSandboxImagesPerHarness = 2
+	keptTotalAgentSandboxImages      = 6
+)
+
+// PruneAgentSandboxImages bounds cached gitslice-agent-sandbox/<harness>:<hash>
+// images per harness and globally across all harnesses while protecting
+// protectedRef (the image just built).
+func PruneAgentSandboxImages(ctx context.Context, rt RuntimeInfo, harness, protectedRef string) int {
+	if strings.TrimSpace(rt.Path) == "" || rt.IsAppleContainer() {
+		return 0
+	}
+	removed := 0
+	if h := strings.TrimSpace(harness); h != "" {
+		lsCmd := exec.CommandContext(ctx, rt.Path, "image", "ls",
+			"--filter", "label="+AgentSandboxImageLabelKey+"="+h,
+			"--format", "{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}")
+		lsCmd.Env = containerClientEnv()
+		if out, err := lsCmd.Output(); err == nil {
+			filtered := filterImageListingByRepoPrefix(string(out), agentSandboxImageRepoPrefix)
+			removed += pruneImageListingProtecting(ctx, rt.Path, filtered, keptAgentSandboxImagesPerHarness, protectedRef)
+		}
+	}
+	lsAll := exec.CommandContext(ctx, rt.Path, "image", "ls",
+		"--filter", "label="+AgentSandboxImageLabelKey,
+		"--format", "{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}")
+	lsAll.Env = containerClientEnv()
+	if out, err := lsAll.Output(); err == nil {
+		filtered := filterImageListingByRepoPrefix(string(out), agentSandboxImageRepoPrefix)
+		removed += pruneImageListingProtecting(ctx, rt.Path, filtered, keptTotalAgentSandboxImages, protectedRef)
+	}
+	return removed
+}
+
+func filterImageListingByRepoPrefix(raw, repoPrefix string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var kept []string
+	for _, line := range strings.Split(trimmed, "\n") {
+		_, ref, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(strings.TrimSpace(ref), repoPrefix) {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
 // BuilderCacheMaxBytes returns the configured Docker BuildKit cache limit
 // (defaultBuilderCacheMaxBytes when unset, 0 when disabled via "0" or "off").
 func BuilderCacheMaxBytes() (int64, error) {
@@ -489,27 +544,42 @@ func BuilderCacheMaxBytes() (int64, error) {
 	return checks.ParseMemoryBytes(raw)
 }
 
-// PruneBuilderCache bounds Docker's BuildKit cache to BuilderCacheMaxBytes.
-// No-op for Podman or when disabled.
+// PruneBuilderCache bounds Docker's BuildKit cache to BuilderCacheMaxBytes and
+// prunes dangling build cache layers on Podman. No-op when disabled or on
+// unsupported runtimes.
 func PruneBuilderCache(ctx context.Context, rt RuntimeInfo) {
-	if strings.TrimSpace(rt.Path) == "" || rt.Name != "docker" {
+	if strings.TrimSpace(rt.Path) == "" {
 		return
 	}
 	limitBytes, err := BuilderCacheMaxBytes()
 	if err != nil || limitBytes <= 0 {
 		return
 	}
-	limitArg := strconv.FormatInt(limitBytes, 10)
-	cmd := exec.CommandContext(ctx, rt.Path, "builder", "prune", "-f", "--max-used-space", limitArg)
-	cmd.Env = containerClientEnv()
-	out, err := cmd.CombinedOutput()
-	if err == nil {
-		return
-	}
-	// Older Docker CLIs expose --keep-storage instead of --max-used-space.
-	if strings.Contains(strings.ToLower(string(out)), "unknown flag") {
-		fallback := exec.CommandContext(ctx, rt.Path, "builder", "prune", "-f", "--keep-storage", limitArg)
-		fallback.Env = containerClientEnv()
+	switch rt.Name {
+	case "docker":
+		limitArg := strconv.FormatInt(limitBytes, 10)
+		cmd := exec.CommandContext(ctx, rt.Path, "builder", "prune", "-f", "--max-used-space", limitArg)
+		cmd.Env = containerClientEnv()
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return
+		}
+		// Older Docker CLIs expose --keep-storage instead of --max-used-space.
+		if strings.Contains(strings.ToLower(string(out)), "unknown flag") {
+			fallback := exec.CommandContext(ctx, rt.Path, "builder", "prune", "-f", "--keep-storage", limitArg)
+			fallback.Env = containerClientEnv()
+			_ = fallback.Run()
+		}
+	case "podman":
+		cmd := exec.CommandContext(ctx, rt.Path, "builder", "prune", "-f")
+		cmd.Env = containerEnvForRuntime(rt)
+		if cmd.Run() == nil {
+			return
+		}
+		// Older Podman versions lack `builder prune`; prune only dangling
+		// intermediate build layers without touching tagged images.
+		fallback := exec.CommandContext(ctx, rt.Path, "image", "prune", "-f")
+		fallback.Env = containerEnvForRuntime(rt)
 		_ = fallback.Run()
 	}
 }

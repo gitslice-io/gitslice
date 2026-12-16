@@ -2,6 +2,9 @@ package warmcache
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -16,13 +19,13 @@ import (
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/cachecfg"
+	"gitslice.io/gitslice/contracts/grpccomp"
 	"gitslice.io/gitslice/core/cdc"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/encoding/gzip"
 	grpcstatus "google.golang.org/grpc/status"
 )
 
@@ -241,6 +244,8 @@ type pendingRegularFile struct {
 	perm          uint32
 	size          int64
 	mtimeUnixNano int64
+	ino           uint64
+	ctimeUnixNano int64
 }
 
 func scanMountDirectory(ctx context.Context, mountDir string, objCache *clientcache.ObjectCache, workers int) (capturedMount, error) {
@@ -320,12 +325,15 @@ func scanMountDirectory(ctx context.Context, mountDir string, objCache *clientca
 			if mtimeNs < 0 {
 				mtimeNs = 0
 			}
+			ino, ctimeNs := fileStatIdentity(info)
 			regularFiles = append(regularFiles, pendingRegularFile{
 				absPath:       p,
 				slashRel:      slashRel,
 				perm:          perm,
 				size:          info.Size(),
 				mtimeUnixNano: mtimeNs,
+				ino:           ino,
+				ctimeUnixNano: ctimeNs,
 			})
 		default:
 			// Skip special files (sockets, FIFOs, device nodes).
@@ -345,11 +353,16 @@ func scanMountDirectory(ctx context.Context, mountDir string, objCache *clientca
 		}
 	}
 
+	statCachePath := warmCacheStatIndexPath(objCache, mountDir)
+	prevStat := loadWarmCacheStatIndex(statCachePath)
+
 	type scannedFile struct {
-		entry   cachecfg.SnapshotManifestEntry
-		blobs   map[string]localBlobSource
-		size    int64
-		chunked bool
+		entry         cachecfg.SnapshotManifestEntry
+		blobs         map[string]localBlobSource
+		size          int64
+		chunked       bool
+		ino           uint64
+		ctimeUnixNano int64
 	}
 	scanned := make([]scannedFile, len(regularFiles))
 	chunker := cdc.NewChunker(cdc.Options{})
@@ -362,16 +375,68 @@ func scanMountDirectory(ctx context.Context, mountDir string, objCache *clientca
 			if err := gctx.Err(); err != nil {
 				return err
 			}
+			// Fast path: reuse cached (contentHash, chunks) when (relPath, size, mtimeNS, mode, ino, ctimeNS) match.
+			if rf.mtimeUnixNano > 0 {
+				if cached, ok := prevStat.Entries[rf.slashRel]; ok &&
+					cached.Size == rf.size &&
+					cached.MtimeUnixNano == rf.mtimeUnixNano &&
+					cached.Mode == rf.perm &&
+					cached.Ino == rf.ino &&
+					cached.CtimeUnixNano == rf.ctimeUnixNano &&
+					cached.ContentHash != "" {
+					if rf.size >= chunkThresholdBytes && len(cached.Chunks) > 0 {
+						if chunkSources, valid := buildChunkSourcesFromStat(rf.absPath, rf.size, cached.Chunks); valid {
+							scanned[i] = scannedFile{
+								entry: cachecfg.SnapshotManifestEntry{
+									Path:          rf.slashRel,
+									Kind:          cachecfg.SnapshotEntryFile,
+									ContentHash:   cached.ContentHash,
+									Chunks:        append([]cachecfg.SnapshotManifestChunk(nil), cached.Chunks...),
+									Mode:          rf.perm,
+									Size:          rf.size,
+									MtimeUnixNano: rf.mtimeUnixNano,
+								},
+								blobs:         chunkSources,
+								size:          rf.size,
+								chunked:       true,
+								ino:           rf.ino,
+								ctimeUnixNano: rf.ctimeUnixNano,
+							}
+							return nil
+						}
+					} else if rf.size < chunkThresholdBytes && len(cached.Chunks) == 0 {
+						scanned[i] = scannedFile{
+							entry: cachecfg.SnapshotManifestEntry{
+								Path:          rf.slashRel,
+								Kind:          cachecfg.SnapshotEntryFile,
+								ContentHash:   cached.ContentHash,
+								Mode:          rf.perm,
+								Size:          rf.size,
+								MtimeUnixNano: rf.mtimeUnixNano,
+							},
+							blobs: map[string]localBlobSource{
+								cached.ContentHash: {
+									absPath: rf.absPath,
+									size:    rf.size,
+								},
+							},
+							size:          rf.size,
+							ino:           rf.ino,
+							ctimeUnixNano: rf.ctimeUnixNano,
+						}
+						return nil
+					}
+				}
+			}
+
 			if rf.size >= chunkThresholdBytes {
 				contentHash, actualSize, chunks, chunkSources, err := chunkLocalFile(rf.absPath, chunker)
 				if err != nil {
 					return fmt.Errorf("chunk %q: %w", rf.slashRel, err)
 				}
-				if objCache != nil && !objCache.Exists(contentHash) {
-					// Populate local shared cache so subsequent warm local mounts on
-					// the same host hit local CoW/copy without reassembling chunks.
-					_, _ = objCache.PutFile(rf.absPath)
-				}
+				// Skip objCache.PutFile for chunked files (>= 256 KiB): chunks are
+				// streamed directly from disk on upload and directly into mountDir
+				// on hydration, avoiding 3x read/hash + whole-file cache duplication.
 				scanned[i] = scannedFile{
 					entry: cachecfg.SnapshotManifestEntry{
 						Path:          rf.slashRel,
@@ -382,9 +447,11 @@ func scanMountDirectory(ctx context.Context, mountDir string, objCache *clientca
 						Size:          actualSize,
 						MtimeUnixNano: rf.mtimeUnixNano,
 					},
-					blobs:   chunkSources,
-					size:    actualSize,
-					chunked: true,
+					blobs:         chunkSources,
+					size:          actualSize,
+					chunked:       true,
+					ino:           rf.ino,
+					ctimeUnixNano: rf.ctimeUnixNano,
 				}
 				return nil
 			}
@@ -420,7 +487,9 @@ func scanMountDirectory(ctx context.Context, mountDir string, objCache *clientca
 						size:    size,
 					},
 				},
-				size: size,
+				size:          size,
+				ino:           rf.ino,
+				ctimeUnixNano: rf.ctimeUnixNano,
 			}
 			return nil
 		})
@@ -429,6 +498,10 @@ func scanMountDirectory(ctx context.Context, mountDir string, objCache *clientca
 		return capturedMount{}, err
 	}
 
+	nextStat := warmCacheStatIndex{
+		Version: 1,
+		Entries: make(map[string]warmCacheStatEntry, len(scanned)),
+	}
 	for _, sf := range scanned {
 		out.entries = append(out.entries, sf.entry)
 		out.fileCount++
@@ -441,6 +514,20 @@ func scanMountDirectory(ctx context.Context, mountDir string, objCache *clientca
 				out.blobsByHash[h] = src
 			}
 		}
+		if sf.entry.MtimeUnixNano > 0 && sf.entry.ContentHash != "" {
+			nextStat.Entries[sf.entry.Path] = warmCacheStatEntry{
+				Size:          sf.entry.Size,
+				MtimeUnixNano: sf.entry.MtimeUnixNano,
+				Mode:          sf.entry.Mode,
+				Ino:           sf.ino,
+				CtimeUnixNano: sf.ctimeUnixNano,
+				ContentHash:   sf.entry.ContentHash,
+				Chunks:        sf.entry.Chunks,
+			}
+		}
+	}
+	if statCachePath != "" {
+		saveWarmCacheStatIndex(statCachePath, nextStat)
 	}
 
 	// Preserve empty directories explicitly.
@@ -458,6 +545,103 @@ func scanMountDirectory(ctx context.Context, mountDir string, objCache *clientca
 		}
 	}
 	return out, nil
+}
+
+type warmCacheStatIndex struct {
+	Version int                           `json:"version"`
+	Entries map[string]warmCacheStatEntry `json:"entries"`
+}
+
+type warmCacheStatEntry struct {
+	Size          int64                            `json:"size"`
+	MtimeUnixNano int64                            `json:"mtime_unix_nano"`
+	Mode          uint32                           `json:"mode"`
+	Ino           uint64                           `json:"ino,omitempty"`
+	CtimeUnixNano int64                            `json:"ctime_unix_nano,omitempty"`
+	ContentHash   string                           `json:"content_hash"`
+	Chunks        []cachecfg.SnapshotManifestChunk `json:"chunks,omitempty"`
+}
+
+func warmCacheStatIndexPath(objCache *clientcache.ObjectCache, mountDir string) string {
+	if objCache == nil || objCache.Root() == "" || mountDir == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(mountDir)
+	if err != nil {
+		abs = filepath.Clean(mountDir)
+	}
+	sum := sha256.Sum256([]byte(abs))
+	return filepath.Join(objCache.Root(), "warmcache-stat", hex.EncodeToString(sum[:16])+".json")
+}
+
+func loadWarmCacheStatIndex(p string) warmCacheStatIndex {
+	empty := warmCacheStatIndex{Version: 1, Entries: map[string]warmCacheStatEntry{}}
+	if p == "" {
+		return empty
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return empty
+	}
+	var idx warmCacheStatIndex
+	if err := json.Unmarshal(raw, &idx); err != nil || idx.Version != 1 || idx.Entries == nil {
+		return empty
+	}
+	return idx
+}
+
+func saveWarmCacheStatIndex(p string, idx warmCacheStatIndex) {
+	if p == "" {
+		return
+	}
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	raw, err := json.Marshal(idx)
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".stat-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := os.Rename(tmpPath, p); err != nil {
+		_ = os.Remove(tmpPath)
+	}
+}
+
+func buildChunkSourcesFromStat(absPath string, expectedSize int64, chunks []cachecfg.SnapshotManifestChunk) (map[string]localBlobSource, bool) {
+	sources := make(map[string]localBlobSource, len(chunks))
+	var offset int64
+	for _, ch := range chunks {
+		if ch.ContentHash == "" || ch.Size <= 0 {
+			return nil, false
+		}
+		if _, exists := sources[ch.ContentHash]; !exists {
+			sources[ch.ContentHash] = localBlobSource{
+				absPath: absPath,
+				offset:  offset,
+				isSlice: true,
+				size:    ch.Size,
+			}
+		}
+		offset += ch.Size
+	}
+	if offset != expectedSize {
+		return nil, false
+	}
+	return sources, true
 }
 
 func chunkLocalFile(p string, chunker *cdc.Chunker) (string, int64, []cachecfg.SnapshotManifestChunk, map[string]localBlobSource, error) {
@@ -662,7 +846,7 @@ func uploadMissingBlobs(
 				_, rpcErr := blobClient.UploadBlobs(groupCtx, &corev1.UploadBlobsRequest{
 					Slice: sliceRef,
 					Blobs: entries,
-				}, grpc.UseCompressor(gzip.Name))
+				}, grpc.UseCompressor(grpccomp.ZstdName))
 				if rpcErr != nil && grpcstatus.Code(rpcErr) == codes.Unimplemented {
 					for _, e := range entries {
 						if oneErr := retryTransient(groupCtx, defaultRPCMaxAttempts, func() error {

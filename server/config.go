@@ -17,6 +17,7 @@ import (
 	"gitslice.io/gitslice/server/internal/auth/clerk"
 	"gitslice.io/gitslice/server/internal/auth/oidc"
 	"gitslice.io/gitslice/server/internal/clusterbus"
+	"gitslice.io/gitslice/server/internal/derived"
 	"gitslice.io/gitslice/server/internal/objectstore/r2"
 	"gitslice.io/gitslice/server/internal/outbound"
 	"gitslice.io/gitslice/server/internal/qos"
@@ -126,16 +127,19 @@ type StorageConfig struct {
 	ReadDatabaseURL string
 	// ReadMaxOpenConns caps open connections on the read-replica pool
 	// (GITSLICE_READ_DB_MAX_OPEN_CONNS). Zero uses the backend default.
-	ReadMaxOpenConns   int
-	RunMigrations      bool
-	ObjectStoreType    string
-	ObjectStoreRoot    string
-	RequireR2          bool
-	ObjectCacheBytes   int64
+	ReadMaxOpenConns int
+	RunMigrations    bool
+	ObjectStoreType  string
+	ObjectStoreRoot  string
+	RequireR2        bool
+	ObjectCacheBytes int64
+	// DerivedCacheBytes bounds the total estimated in-memory byte budget across
+	// derived.Manager's LRU caches (GITSLICE_DERIVED_CACHE_BYTES; default 128 MiB).
+	DerivedCacheBytes  int64
 	ObjectStoreLatency time.Duration
 	R2                 r2.Config
 	// TreeFormat selects the Merkle tree node format written on mutations
-	// (GITSLICE_TREE_FORMAT: "auto" (default), "v1", or "v2").
+	// (GITSLICE_TREE_FORMAT: "v2" (default), "auto", or "v1").
 	TreeFormat string
 	// TreeMaxFlatEntries sets the directory entry threshold above which "auto"
 	// and "v2" modes write chunked binary gitslice.tree.v2 Prolly-tree nodes
@@ -145,12 +149,15 @@ type StorageConfig struct {
 	// LRU cache in entries (GITSLICE_PACKED_LOC_CACHE_SIZE; default 524288).
 	PackedLocCacheSize int
 	GitCacheRoot       string
-	GitCacheMaxBytes   int64
-	SecretsKey         string
-	RequireSecretsKey  bool
+	// GitCacheMaxBytes caps the on-disk Git projection cache size
+	// (GITSLICE_GIT_CACHE_MAX_BYTES; default 4 GiB in ConfigFromEnv, 0 disables eviction).
+	GitCacheMaxBytes  int64
+	SecretsKey        string
+	RequireSecretsKey bool
 	// PerAccountRefs initializes newly created accounts with an isolated
 	// refs/accounts/<account>/main ref instead of sharing refs/global/main
-	// (GITSLICE_PER_ACCOUNT_REFS=1; default false).
+	// (GITSLICE_PER_ACCOUNT_REFS; default true in ConfigFromEnv; set to
+	// 0/false/no/off to disable).
 	PerAccountRefs bool
 }
 
@@ -182,7 +189,10 @@ type WorkersConfig struct {
 	IndexBackoffMax       time.Duration
 	DisableAsyncPublisher bool
 	DisableIndexWorker    bool
-	DisableBlameWarmer    bool
+	// DisableBlameWarmer disables eager background blame warming in favor of
+	// lazy on-demand blame (GITSLICE_DISABLE_BLAME_WARMER; default true in
+	// ConfigFromEnv; set to 0/false/no/off to enable the eager warmer).
+	DisableBlameWarmer bool
 	// DisableSearchShard turns off stateless searchshard indexing and query
 	// acceleration (GITSLICE_DISABLE_SEARCHSHARD=1).
 	DisableSearchShard bool
@@ -300,16 +310,17 @@ func ConfigFromEnv() Config {
 			ObjectStoreRoot:    os.Getenv("GITSLICE_OBJECT_STORE_ROOT"),
 			RequireR2:          os.Getenv("GITSLICE_REQUIRE_R2") == "1" || os.Getenv("GITSLICE_REQUIRE_DURABLE_STORE") == "1",
 			ObjectCacheBytes:   int64ValueOrDefault(os.Getenv("GITSLICE_OBJECT_CACHE_BYTES"), 256<<20),
+			DerivedCacheBytes:  int64ValueOrDefault(os.Getenv("GITSLICE_DERIVED_CACHE_BYTES"), derived.DefaultMaxCacheBytes),
 			ObjectStoreLatency: millisecondsDuration(os.Getenv("GITSLICE_OBJECT_STORE_LATENCY_MS")),
 			R2:                 r2.ConfigFromEnv(),
-			TreeFormat:         strings.ToLower(strings.TrimSpace(os.Getenv("GITSLICE_TREE_FORMAT"))),
+			TreeFormat:         valueOrDefault(strings.ToLower(strings.TrimSpace(os.Getenv("GITSLICE_TREE_FORMAT"))), "v2"),
 			TreeMaxFlatEntries: intValueOrDefault(strings.TrimSpace(os.Getenv("GITSLICE_TREE_MAX_FLAT_ENTRIES")), treestore.DefaultMaxFlatLeafEntries),
 			PackedLocCacheSize: intValueOrDefault(strings.TrimSpace(os.Getenv("GITSLICE_PACKED_LOC_CACHE_SIZE")), packed.DefaultLocCacheSize),
 			GitCacheRoot:       os.Getenv("GITSLICE_GIT_CACHE_ROOT"),
-			GitCacheMaxBytes:   int64ValueOrDefault(os.Getenv("GITSLICE_GIT_CACHE_MAX_BYTES"), 0),
+			GitCacheMaxBytes:   int64ValueOrDefault(os.Getenv("GITSLICE_GIT_CACHE_MAX_BYTES"), 4<<30),
 			SecretsKey:         os.Getenv("GITSLICE_SECRETS_KEY"),
 			RequireSecretsKey:  os.Getenv("GITSLICE_REQUIRE_SECRETS_KEY") == "1",
-			PerAccountRefs:     envEnabled(os.Getenv("GITSLICE_PER_ACCOUNT_REFS")),
+			PerAccountRefs:     envBoolOrDefault(os.Getenv("GITSLICE_PER_ACCOUNT_REFS"), true),
 		},
 		Auth: AuthConfig{
 			Provider:           os.Getenv("AUTH_PROVIDER"),
@@ -329,7 +340,7 @@ func ConfigFromEnv() Config {
 			IndexBackoffMax:         time.Duration(intValueOrDefault(os.Getenv("GITSLICE_INDEX_BACKOFF_MAX_MS"), 60000)) * time.Millisecond,
 			DisableAsyncPublisher:   os.Getenv("GITSLICE_DISABLE_ASYNC_PUBLISHER") == "1",
 			DisableIndexWorker:      os.Getenv("GITSLICE_DISABLE_INDEX_WORKER") == "1",
-			DisableBlameWarmer:      os.Getenv("GITSLICE_DISABLE_BLAME_WARMER") == "1",
+			DisableBlameWarmer:      envBoolOrDefault(os.Getenv("GITSLICE_DISABLE_BLAME_WARMER"), true),
 			DisableSearchShard:      os.Getenv("GITSLICE_DISABLE_SEARCHSHARD") == "1",
 			SearchShardTOCCacheSize: intValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_TOC_CACHE_SIZE"), 128),
 			SearchShardTargetBytes:  int64ValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_TARGET_BYTES"), 16<<20),
@@ -524,6 +535,12 @@ func (c Config) Validate() error {
 	if c.Storage.PackedLocCacheSize < 0 {
 		return fmt.Errorf("GITSLICE_PACKED_LOC_CACHE_SIZE must be non-negative")
 	}
+	if c.Storage.DerivedCacheBytes < 0 {
+		return fmt.Errorf("GITSLICE_DERIVED_CACHE_BYTES must be non-negative")
+	}
+	if c.Storage.GitCacheMaxBytes < 0 {
+		return fmt.Errorf("GITSLICE_GIT_CACHE_MAX_BYTES must be non-negative")
+	}
 	// In production the object store must be durable S3/R2. GITSLICE_REQUIRE_DURABLE_STORE=1
 	// (or GITSLICE_REQUIRE_R2=1) makes a non-durable store a hard startup failure so a config
 	// slip can't silently route writes to the ephemeral filesystem store.
@@ -634,9 +651,15 @@ func envEnabled(value string) bool {
 }
 
 func envBoolOrDefault(value string, fallback bool) bool {
-	raw := strings.TrimSpace(value)
+	raw := strings.ToLower(strings.TrimSpace(value))
 	if raw == "" {
 		return fallback
+	}
+	switch raw {
+	case "yes", "on":
+		return true
+	case "no", "off":
+		return false
 	}
 	parsed, err := strconv.ParseBool(raw)
 	if err != nil {

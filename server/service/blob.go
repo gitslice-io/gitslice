@@ -228,10 +228,18 @@ func (s *BlobService) uploadBlobs(ctx context.Context, sliceRef *corev1.SliceRef
 			return nil, grpcError(err)
 		}
 	}
-	if err := s.Blobs.UpsertMany(ctx, rows); err != nil {
-		return nil, grpcError(err)
+	if bw, ok := s.Blobs.(interface {
+		UpsertManyWithGitBlobIDs(context.Context, []storage.BlobUpsert, map[string]string) error
+	}); ok {
+		if err := bw.UpsertManyWithGitBlobIDs(ctx, rows, gitIDs); err != nil {
+			return nil, grpcError(err)
+		}
+	} else {
+		if err := s.Blobs.UpsertMany(ctx, rows); err != nil {
+			return nil, grpcError(err)
+		}
+		s.recordGitBlobIDs(ctx, gitIDs)
 	}
-	s.recordGitBlobIDs(ctx, gitIDs)
 	if err := s.Blobs.AssociateSlices(ctx, slice.Id, hashes); err != nil {
 		return nil, grpcError(err)
 	}

@@ -59,7 +59,7 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 	})
 	db.SetTreeStore(treeStore)
 	if archiver, ok := db.(storage.LogArchiver); ok {
-		archiver.SetLogObjectStore(objectStore)
+		archiver.SetLogObjectStore(uncachedObjectStore)
 	}
 	return &infra{
 		db:                  db,

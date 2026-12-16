@@ -39,6 +39,47 @@ func runWorkspaceSyncWithDriver(
 	host := deps.worktreeHost(app)
 	localDirtyPaths := worktree.ChangedPathsFromSnapshot(base, current)
 	advisoryDirtyPaths := append([]string(nil), localDirtyPaths...)
+	// No-op fast path: when oldBaseCommitID already equals newBaseCommitID and
+	// there is no active stack, nothing changed upstream — skip
+	// RemoteWorkspaceFiles and avoid rewriting .gs/base_snapshot.bin.
+	if oldBaseCommitID != "" && oldBaseCommitID == newBaseCommitID && state.ActiveStackID == "" {
+		_, hasConflicts, err := deps.readWorkspaceConflictState(app)
+		if err != nil {
+			return err
+		}
+		if hasConflicts || state.BaseCommitID != newBaseCommitID || ws.BaseCommitID != newBaseCommitID {
+			state.BaseCommitID = newBaseCommitID
+			ws.BaseCommitID = newBaseCommitID
+			var conflictClear *wsmeta.ConflictState
+			if hasConflicts {
+				conflictClear = &wsmeta.ConflictState{}
+			}
+			if err := deps.commitWorkspaceMetadataOnly(app, ws, state, conflictClear); err != nil {
+				return err
+			}
+		}
+		output := SyncOutput{
+			Workspace:            ws.Account + ":" + ws.Slice,
+			PreviousBaseCommitID: oldBaseCommitID,
+			NewBaseCommitID:      newBaseCommitID,
+			Status:               "up_to_date",
+			LocalPaths:           localDirtyPaths,
+			LocalPathCount:       len(localDirtyPaths),
+			MergeStrategy:        mergeStrategy,
+		}
+		if len(advisoryDirtyPaths) > 0 {
+			sliceRef := &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}
+			output.OverlapWarnings = deps.collectPathOverlapWarnings(
+				ctx,
+				conn,
+				cfg,
+				sliceRef,
+				advisoryDirtyPaths,
+				ExcludeChangesetIDsFromStack(state.CurrentChangesetID, nil),
+			)
+		}
+		return WriteSyncOutput(app, opts, oldBaseCommitID, newBaseCommitID, output)
+	}
 	planBase := base
 	landedStack := false
 	var activeStack *corev1.ChangesetStack
@@ -313,7 +354,11 @@ func runWorkspaceSyncWithDriver(
 	// atomically right after disk/mountd advances to newBaseCommitID.
 	state.BaseCommitID = newBaseCommitID
 	ws.BaseCommitID = newBaseCommitID
-	if err := deps.commitWorkspaceBase(app, ws, state, remoteSnapshot, conflictUpdate); err != nil {
+	if lazyDriver, ok := driver.(*lazySyncDriver); ok && lazyDriver.lazy != nil && lazyDriver.lazy.LazyTree {
+		if err := deps.commitWorkspaceMetadataOnly(app, ws, state, conflictUpdate); err != nil {
+			return err
+		}
+	} else if err := deps.commitWorkspaceBase(app, ws, state, remoteSnapshot, conflictUpdate); err != nil {
 		return err
 	}
 	output.AncestorAgentGuides = worktree.HydrateAncestorAgentGuides(callCtx, repo, root, newBaseCommitID, ws.IncludedPaths)

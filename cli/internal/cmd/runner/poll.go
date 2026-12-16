@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -260,7 +261,7 @@ func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibas
 			}
 		}
 
-		timer := time.NewTimer(pollInterval)
+		timer := time.NewTimer(effectivePollInterval(pollInterval, aOpts))
 		select {
 		case <-runCtx.Done():
 			timer.Stop()
@@ -270,6 +271,21 @@ func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibas
 		case <-timer.C:
 		}
 	}
+}
+
+const pushConnectedFallbackPollInterval = 2 * time.Minute
+
+func effectivePollInterval(pollInterval time.Duration, aOpts pollAgentOptions) time.Duration {
+	if aOpts.WakeCh != nil && aOpts.PushConnected != nil && aOpts.PushConnected() {
+		fallback := aOpts.PushFallbackInterval
+		if fallback <= 0 {
+			fallback = pushConnectedFallbackPollInterval
+		}
+		if fallback > pollInterval {
+			return fallback
+		}
+	}
+	return pollInterval
 }
 
 // ServerHTTPBaseURL resolves a Gitslice gRPC/HTTP server address into its
@@ -360,7 +376,7 @@ func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, 
 	}
 	defer bridgeSrv.Close()
 
-	tmpDir, err := os.MkdirTemp("", "gitslice-runner-"+job.RunID+"-*")
+	tmpDir, err := os.MkdirTemp("", checkexec.CheckTempDirPattern("gitslice-runner"))
 	if err != nil {
 		return err
 	}
@@ -461,12 +477,16 @@ func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, 
 	}
 	cmd.Env = env
 
-	var outBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &outBuf
+	logStreamer := newAsyncRunLogStreamer(client, baseURL, job.RunToken)
+	stdoutW := newLineLogWriter("stdout", masker, logStreamer)
+	stderrW := newLineLogWriter("stderr", masker, logStreamer)
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
 	runErr := checkexec.RunManagedCommand(cmd)
 
-	streamRunnerLogs(client, baseURL, job.RunToken, outBuf.String(), masker)
+	stdoutW.Flush()
+	stderrW.Flush()
+	logStreamer.Close()
 
 	outcome := "succeeded"
 	errText := ""
@@ -486,6 +506,205 @@ func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, 
 	})
 }
 
+const (
+	runLogBatchMaxLines   = 500
+	runLogFlushInterval   = time.Second
+	runLogMaxPendingLines = 10000
+	runLogMaxLineBytes    = 64 * 1024
+)
+
+// asyncRunLogStreamer batches run log lines asynchronously in a single
+// background goroutine so neither bash nor agent subprocess stdio pipes ever
+// block on HTTP AppendRunLog latency or retry backoff.
+type asyncRunLogStreamer struct {
+	client        *http.Client
+	baseURL       string
+	runToken      string
+	batchSize     int
+	flushInterval time.Duration
+	maxPending    int
+
+	mu      sync.Mutex
+	pending []map[string]string
+	dropped int
+
+	flushCh   chan struct{}
+	stopCh    chan struct{}
+	doneCh    chan struct{}
+	closeOnce sync.Once
+}
+
+func newAsyncRunLogStreamer(client *http.Client, baseURL, runToken string) *asyncRunLogStreamer {
+	return newAsyncRunLogStreamerWithConfig(client, baseURL, runToken, runLogBatchMaxLines, runLogFlushInterval, runLogMaxPendingLines)
+}
+
+func newAsyncRunLogStreamerWithConfig(client *http.Client, baseURL, runToken string, batchSize int, flushInterval time.Duration, maxPending int) *asyncRunLogStreamer {
+	if batchSize <= 0 {
+		batchSize = runLogBatchMaxLines
+	}
+	if flushInterval <= 0 {
+		flushInterval = runLogFlushInterval
+	}
+	if maxPending < batchSize {
+		maxPending = batchSize * 4
+	}
+	s := &asyncRunLogStreamer{
+		client:        client,
+		baseURL:       baseURL,
+		runToken:      runToken,
+		batchSize:     batchSize,
+		flushInterval: flushInterval,
+		maxPending:    maxPending,
+		flushCh:       make(chan struct{}, 1),
+		stopCh:        make(chan struct{}),
+		doneCh:        make(chan struct{}),
+	}
+	go s.run()
+	return s
+}
+
+func (s *asyncRunLogStreamer) Enqueue(stream, text string) {
+	s.mu.Lock()
+	if len(s.pending) >= s.maxPending {
+		s.dropped++
+		s.mu.Unlock()
+		return
+	}
+	s.pending = append(s.pending, map[string]string{"stream": stream, "text": text})
+	shouldSignal := len(s.pending) >= s.batchSize
+	s.mu.Unlock()
+	if shouldSignal {
+		select {
+		case s.flushCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *asyncRunLogStreamer) Close() {
+	s.closeOnce.Do(func() {
+		close(s.stopCh)
+	})
+	<-s.doneCh
+}
+
+func (s *asyncRunLogStreamer) run() {
+	defer close(s.doneCh)
+	ticker := time.NewTicker(s.flushInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.flushCh:
+			s.drain(false)
+		case <-ticker.C:
+			s.drain(true)
+		case <-s.stopCh:
+			s.drain(true)
+			return
+		}
+	}
+}
+
+func (s *asyncRunLogStreamer) drain(flushPartial bool) {
+	for {
+		s.mu.Lock()
+		if !flushPartial && len(s.pending) < s.batchSize {
+			s.mu.Unlock()
+			return
+		}
+		if len(s.pending) == 0 && s.dropped == 0 {
+			s.mu.Unlock()
+			return
+		}
+		var batch []map[string]string
+		if s.dropped > 0 {
+			batch = append(batch, map[string]string{
+				"stream": "stderr",
+				"text":   fmt.Sprintf("[runner] dropped %d log line(s) while log upload was backed up", s.dropped),
+			})
+			s.dropped = 0
+		}
+		take := min(len(s.pending), s.batchSize)
+		if take > 0 {
+			batch = append(batch, s.pending[:take]...)
+			remaining := len(s.pending) - take
+			if remaining == 0 {
+				s.pending = nil
+			} else {
+				copy(s.pending, s.pending[take:])
+				for i := remaining; i < len(s.pending); i++ {
+					s.pending[i] = nil
+				}
+				s.pending = s.pending[:remaining]
+			}
+		}
+		s.mu.Unlock()
+		if len(batch) > 0 {
+			_ = callRunnerRPC(context.Background(), s.client, s.baseURL, "AppendRunLog", map[string]any{
+				"runToken": s.runToken,
+				"lines":    batch,
+			})
+		}
+	}
+}
+
+type lineLogWriter struct {
+	stream   string
+	masker   *secretmask.Masker
+	streamer *asyncRunLogStreamer
+	mu       sync.Mutex
+	partial  []byte
+}
+
+func newLineLogWriter(stream string, masker *secretmask.Masker, streamer *asyncRunLogStreamer) *lineLogWriter {
+	return &lineLogWriter{
+		stream:   stream,
+		masker:   masker,
+		streamer: streamer,
+	}
+}
+
+func (w *lineLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	total := len(p)
+	for len(p) > 0 {
+		if nl := bytes.IndexByte(p, '\n'); nl >= 0 {
+			w.partial = append(w.partial, p[:nl]...)
+			w.emitLocked()
+			p = p[nl+1:]
+			continue
+		}
+		room := runLogMaxLineBytes - len(w.partial)
+		if len(p) >= room {
+			w.partial = append(w.partial, p[:room]...)
+			w.emitLocked()
+			p = p[room:]
+			continue
+		}
+		w.partial = append(w.partial, p...)
+		break
+	}
+	return total, nil
+}
+
+func (w *lineLogWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.partial) > 0 {
+		w.emitLocked()
+	}
+}
+
+func (w *lineLogWriter) emitLocked() {
+	line := strings.TrimSuffix(string(w.partial), "\r")
+	w.partial = w.partial[:0]
+	if w.masker != nil {
+		line = w.masker.Mask(line)
+	}
+	w.streamer.Enqueue(w.stream, line)
+}
+
 func streamRunnerLogs(client *http.Client, baseURL, runToken, text string, masker *secretmask.Masker) {
 	if text == "" {
 		return
@@ -495,7 +714,7 @@ func streamRunnerLogs(client *http.Client, baseURL, runToken, text string, maske
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		lines = append(lines, map[string]string{"stream": "stdout", "text": masker.Mask(scanner.Text())})
-		if len(lines) >= 100 {
+		if len(lines) >= runLogBatchMaxLines {
 			_ = callRunnerRPC(context.Background(), client, baseURL, "AppendRunLog", map[string]any{
 				"runToken": runToken, "lines": lines,
 			})

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"io"
 
+	"gitslice.io/gitslice/contracts/grpccomp"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"google.golang.org/grpc"
 )
 
 const (
@@ -20,6 +22,9 @@ const (
 	BatchFiles   = 256
 	BatchBytes   = 4 << 20
 	BatchWorkers = 4
+
+	// LargeDownloadWorkers bounds parallel > 4 MiB streaming blob downloads.
+	LargeDownloadWorkers = 8
 )
 
 // UploadBlobBytes uploads data via UploadBlob or streams it when above StreamThresholdBytes.
@@ -39,7 +44,7 @@ func UploadBlobBytes(ctx context.Context, blobClient corev1.BlobServiceClient, s
 
 // UploadBlobReader streams a blob from r via UploadBlobStream.
 func UploadBlobReader(ctx context.Context, blobClient corev1.BlobServiceClient, sliceRef *corev1.SliceRef, contentHash string, size int64, r io.Reader) (*corev1.UploadBlobResponse, error) {
-	stream, err := blobClient.UploadBlobStream(ctx)
+	stream, err := blobClient.UploadBlobStream(ctx, grpc.UseCompressor(grpccomp.ZstdName))
 	if err != nil {
 		return nil, err
 	}

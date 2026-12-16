@@ -13,12 +13,12 @@ import (
 	"gitslice.io/gitslice/cli/internal/transfer"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/contracts/grpccomp"
 	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/encoding/gzip"
 )
 
 // ReceivedCheckout is what a Checkout stream gave: the slice, the commit and
@@ -114,7 +114,7 @@ func receiveCheckoutStreamWithOptions(ctx context.Context, conn *grpc.ClientConn
 			req.SinceCommitId, req.SinceDefinitionHash = base.CommitID, base.DefinitionHash
 		}
 	}
-	stream, err := corev1.NewRepositoryServiceClient(conn).Checkout(streamCtx, req, grpc.UseCompressor(gzip.Name))
+	stream, err := corev1.NewRepositoryServiceClient(conn).Checkout(streamCtx, req, grpc.UseCompressor(grpccomp.ZstdName))
 	if err != nil {
 		return nil, err
 	}
@@ -343,8 +343,45 @@ func (h *Hydrator) materialize(ctx context.Context) error {
 		}
 	}
 
-	for _, entry := range largeMisses {
-		if err := h.writeLargeFile(ctx, entry); err != nil {
+	if len(largeMisses) > 0 {
+		// Group duplicate large blobs by content hash so each unique >4 MiB
+		// blob is streamed once, and run up to 8 large downloads in parallel.
+		largeByHash := make(map[string][]*corev1.TreeEntry, len(largeMisses))
+		largeOrder := make([]string, 0, len(largeMisses))
+		for _, entry := range largeMisses {
+			if _, seen := largeByHash[entry.ContentHash]; !seen {
+				largeOrder = append(largeOrder, entry.ContentHash)
+			}
+			largeByHash[entry.ContentHash] = append(largeByHash[entry.ContentHash], entry)
+		}
+		largeGroup, largeCtx := errgroup.WithContext(ctx)
+		limit := transfer.LargeDownloadWorkers
+		if len(largeOrder) < limit {
+			limit = len(largeOrder)
+		}
+		largeGroup.SetLimit(limit)
+		for _, hash := range largeOrder {
+			entries := largeByHash[hash]
+			largeGroup.Go(func() error {
+				if err := h.writeLargeFile(largeCtx, entries[0]); err != nil {
+					return err
+				}
+				if len(entries) > 1 {
+					srcPath, info, ok := h.cache.Lookup(entries[0].ContentHash)
+					for _, dup := range entries[1:] {
+						if ok {
+							if err := h.cloneCachedFile(dup, srcPath, info, info.Size()); err != nil {
+								return err
+							}
+						} else if err := h.writeLargeFile(largeCtx, dup); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			})
+		}
+		if err := largeGroup.Wait(); err != nil {
 			return err
 		}
 	}

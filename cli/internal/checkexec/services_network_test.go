@@ -73,6 +73,9 @@ func TestCleanupOrphanedContainers(t *testing.T) {
 	psOutput := strings.Join([]string{
 		"gitslice-run-dead\trunning\t7000\tgitslice-net-dead",
 		"gitslice-svc-dead\trunning\t7000\tgitslice-net-dead",
+		"gitslice-agent-dead\trunning\t7000\tbridge",
+		"gitslice-agent-exited\texited\t\tbridge",
+		"gitslice-agent-live\trunning\t6000\tbridge",
 		"gitslice-run-live\trunning\t6000\tgitslice-net-live",
 		"gitslice-svc-live\trunning\t6000\tgitslice-net-live",
 		"gitslice-svc-self\trunning\t5000\tgitslice-net-self",
@@ -108,8 +111,8 @@ exit 1
 
 	rt := RuntimeInfo{Name: "docker", Path: fakeDocker}
 	removed := CleanupOrphanedContainers(context.Background(), rt)
-	if removed != 4 {
-		t.Fatalf("CleanupOrphanedContainers() = %d, want 4", removed)
+	if removed != 6 {
+		t.Fatalf("CleanupOrphanedContainers() = %d, want 6", removed)
 	}
 
 	raw, err := os.ReadFile(removedLog)
@@ -119,6 +122,8 @@ exit 1
 	got := strings.Fields(string(raw))
 	sort.Strings(got)
 	want := []string{
+		"gitslice-agent-dead",
+		"gitslice-agent-exited",
 		"gitslice-run-dead",
 		"gitslice-run-legacy-exited",
 		"gitslice-svc-dead",
@@ -126,6 +131,65 @@ exit 1
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("removed containers = %v, want %v", got, want)
+	}
+}
+
+func TestCleanupOrphanedAppleContainers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
+	origPID := currentPIDFn
+	origAlive := pidAliveFunc
+	currentPIDFn = func() int { return 5000 }
+	pidAliveFunc = func(pid int) bool { return pid == 5000 || pid == 6000 }
+	t.Cleanup(func() {
+		currentPIDFn = origPID
+		pidAliveFunc = origAlive
+	})
+
+	dir := t.TempDir()
+	removedLog := filepath.Join(dir, "removed.txt")
+	jsonFile := filepath.Join(dir, "ls.json")
+	lsJSON := `[
+		{"status":"running","configuration":{"id":"gitslice-agent-dead","labels":{"gitslice.owner_pid":"7000"}}},
+		{"status":"running","configuration":{"id":"gitslice-agent-live","labels":{"gitslice.owner_pid":"6000"}}},
+		{"status":"stopped","configuration":{"id":"gitslice-run-stopped","labels":{}}},
+		{"status":"running","configuration":{"id":"gitslice-run-untagged","labels":{}}},
+		{"status":"stopped","configuration":{"id":"user-dev-vm","labels":{"gitslice.owner_pid":"7000"}}}
+	]`
+	if err := os.WriteFile(jsonFile, []byte(lsJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeContainer := filepath.Join(dir, "container")
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "ls" ] && [ "$3" = "--format" ]; then
+  cat %q
+  exit 0
+fi
+if [ "$1" = "rm" ] && [ "$2" = "--force" ]; then
+  echo "$3" >> %q
+  exit 0
+fi
+exit 1
+`, jsonFile, removedLog)
+	if err := os.WriteFile(fakeContainer, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := RuntimeInfo{Name: AppleContainerRuntimeName, Path: fakeContainer}
+	removed := CleanupOrphanedContainers(context.Background(), rt)
+	if removed != 2 {
+		t.Fatalf("CleanupOrphanedContainers(apple container) = %d, want 2", removed)
+	}
+	raw, err := os.ReadFile(removedLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Fields(string(raw))
+	sort.Strings(got)
+	want := []string{"gitslice-agent-dead", "gitslice-run-stopped"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("removed Apple containers = %v, want %v", got, want)
 	}
 }
 

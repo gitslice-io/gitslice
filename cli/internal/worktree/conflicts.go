@@ -93,12 +93,102 @@ func ConflictContent(ctx context.Context, repo corev1.RepositoryServiceClient, c
 	return ConflictContentInRoot(ctx, repo, cache, "", oldBaseCommitID, newBaseCommitID, base, current, remote, conflict)
 }
 
+const (
+	// MaxTextConflictBytes caps the per-side file size eligible for in-memory
+	// 3-way text conflict marker materialization or line merging.
+	MaxTextConflictBytes = int64(16 << 20)
+	// BinaryProbeBytes is the header prefix inspected for NUL bytes before
+	// loading full files into memory.
+	BinaryProbeBytes = 8 << 10
+)
+
+// ProbeFileTextEligible checks size (<= MaxTextConflictBytes) and probes up to
+// BinaryProbeBytes for NUL bytes without loading the full file into memory.
+// Returns (eligible, binaryDetected).
+func ProbeFileTextEligible(cache *clientcache.ObjectCache, absPath, contentHash string, mode uint32, declaredSize int64) (bool, bool) {
+	if declaredSize > MaxTextConflictBytes {
+		return false, probeHeaderBinary(cache, absPath, contentHash, mode)
+	}
+	if absPath != "" && !workspace.IsSymlinkMode(mode) {
+		if info, err := os.Stat(absPath); err == nil {
+			if info.Size() > MaxTextConflictBytes {
+				return false, probePathBinary(absPath)
+			}
+			if probePathBinary(absPath) {
+				return false, true
+			}
+			return true, false
+		}
+	}
+	if cache != nil && contentHash != "" {
+		if _, info, ok := cache.Lookup(contentHash); ok {
+			if info.Size() > MaxTextConflictBytes {
+				return false, probeCacheBinary(cache, contentHash)
+			}
+			if probeCacheBinary(cache, contentHash) {
+				return false, true
+			}
+			return true, false
+		}
+	}
+	return true, false
+}
+
+func probeHeaderBinary(cache *clientcache.ObjectCache, absPath, contentHash string, mode uint32) bool {
+	if absPath != "" && !workspace.IsSymlinkMode(mode) {
+		return probePathBinary(absPath)
+	}
+	if cache != nil && contentHash != "" {
+		return probeCacheBinary(cache, contentHash)
+	}
+	return false
+}
+
+func probePathBinary(p string) bool {
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return probeReaderBinary(f)
+}
+
+func probeCacheBinary(cache *clientcache.ObjectCache, hash string) bool {
+	f, err := cache.Open(hash)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return probeReaderBinary(f)
+}
+
+func probeReaderBinary(r io.Reader) bool {
+	var buf [BinaryProbeBytes]byte
+	n, _ := io.ReadFull(r, buf[:])
+	return bytes.IndexByte(buf[:n], 0) >= 0
+}
+
 // ConflictContentInRoot builds 3-way conflict marker bytes while confining
 // local reads to root when non-empty.
 func ConflictContentInRoot(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, root, oldBaseCommitID, newBaseCommitID string, base workspace.BaseSnapshot, current map[string]WorkingFile, remote map[string]RemoteFile, conflict workspace.Conflict) ([]byte, uint32, bool, error) {
 	baseFile, baseOK := base.Files[conflict.Path]
 	localFile, localOK := current[conflict.Path]
 	remoteFile, remoteOK := remote[conflict.Path]
+	if baseOK {
+		if ok, _ := ProbeFileTextEligible(cache, "", baseFile.ContentHash, baseFile.Mode, baseFile.Size); !ok {
+			return nil, 0, false, nil
+		}
+	}
+	if localOK {
+		if ok, _ := ProbeFileTextEligible(cache, localFile.AbsPath, localFile.ContentHash, localFile.Mode, localFile.Size); !ok {
+			return nil, 0, false, nil
+		}
+	}
+	if remoteOK {
+		if ok, _ := ProbeFileTextEligible(cache, "", remoteFile.ContentHash, remoteFile.Mode, remoteFile.Size); !ok {
+			return nil, 0, false, nil
+		}
+	}
 	baseData, baseExists, err := RemoteFileBytes(ctx, repo, cache, oldBaseCommitID, baseFile, baseOK)
 	if err != nil {
 		return nil, 0, false, err

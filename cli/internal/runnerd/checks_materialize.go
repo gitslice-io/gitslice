@@ -6,13 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 
+	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
@@ -47,13 +46,6 @@ type CheckTreeWriter struct {
 	WriteFile func(root, rel string, mode uint32, r io.Reader) (string, int64, error)
 }
 
-func defaultCheckTreeWriter() CheckTreeWriter {
-	return CheckTreeWriter{
-		EnsureDir: defaultEnsureConfinedDir,
-		WriteFile: defaultWriteConfinedFile,
-	}
-}
-
 func MaterializeCheckTree(ctx context.Context, repo RepoClient, cache *clientcache.ObjectCache, fetchBatch BatchFetcherFunc, writer CheckTreeWriter, rootTreeID string, paths []string, destRoot string) error {
 	if repo == nil {
 		return fmt.Errorf("repository client is required")
@@ -64,15 +56,6 @@ func MaterializeCheckTree(ctx context.Context, repo RepoClient, cache *clientcac
 	if strings.TrimSpace(destRoot) == "" {
 		return fmt.Errorf("destination root is required")
 	}
-	if writer.EnsureDir == nil || writer.WriteFile == nil {
-		def := defaultCheckTreeWriter()
-		if writer.EnsureDir == nil {
-			writer.EnsureDir = def.EnsureDir
-		}
-		if writer.WriteFile == nil {
-			writer.WriteFile = def.WriteFile
-		}
-	}
 	prefixes, err := NormalizeCheckMaterializePrefixes(paths)
 	if err != nil {
 		return err
@@ -80,27 +63,72 @@ func MaterializeCheckTree(ctx context.Context, repo RepoClient, cache *clientcac
 	if len(prefixes) == 0 {
 		prefixes = []string{"/"}
 	}
+	plan, err := fetchCheckTreePlan(ctx, repo, cache, fetchBatch, rootTreeID, prefixes)
+	if err != nil {
+		return err
+	}
+	return materializeCheckTreePlan(ctx, repo, cache, writer, rootTreeID, plan, destRoot)
+}
+
+func fetchCheckTreePlan(
+	ctx context.Context,
+	repo RepoClient,
+	cache *clientcache.ObjectCache,
+	fetchBatch BatchFetcherFunc,
+	rootTreeID string,
+	prefixes []string,
+) (*CheckMaterializePlan, error) {
 	tree, ok := repo.(CheckTreeRepoClient)
 	if !ok {
 		tree = CheckTreeRepoClient{Inner: repo}
 	}
 	plan := NewCheckMaterializePlan()
-	err = tree.StreamTree(ctx, rootTreeID, prefixes, plan, cache)
+	err := tree.StreamTree(ctx, rootTreeID, prefixes, plan, cache)
 	switch {
 	case errors.Is(err, ErrNoTreeCheckout):
 		plan = NewCheckMaterializePlan()
 		if err := walkCheckTree(ctx, repo, rootTreeID, prefixes, plan); err != nil {
-			return err
+			return nil, err
 		}
 	case err != nil:
-		return err
+		return nil, err
 	}
+	files := plan.SortedFiles()
+	if err := prefetchCheckFiles(ctx, repo, cache, fetchBatch, rootTreeID, files); err != nil {
+		return nil, err
+	}
+	return plan, nil
+}
+
+func materializeCheckTreePlan(
+	ctx context.Context,
+	repo RepoClient,
+	cache *clientcache.ObjectCache,
+	writer CheckTreeWriter,
+	rootTreeID string,
+	plan *CheckMaterializePlan,
+	destRoot string,
+) error {
+	var cw *workspace.ConfinedWriter
+	if writer.EnsureDir == nil || writer.WriteFile == nil {
+		var err error
+		cw, err = workspace.NewConfinedWriter(destRoot)
+		if err != nil {
+			return err
+		}
+		defer cw.Close()
+	}
+
 	for _, dir := range plan.SortedDirs() {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if dir == "/" {
-			if _, err := writer.EnsureDir(destRoot, "."); err != nil {
+			if writer.EnsureDir != nil {
+				if _, err := writer.EnsureDir(destRoot, "."); err != nil {
+					return err
+				}
+			} else if _, err := cw.EnsureDir("."); err != nil {
 				return err
 			}
 			continue
@@ -108,20 +136,22 @@ func MaterializeCheckTree(ctx context.Context, repo RepoClient, cache *clientcac
 		if _, err := CheckTreeLocalPath(destRoot, dir); err != nil {
 			return err
 		}
-		if _, err := writer.EnsureDir(destRoot, dir); err != nil {
+		if writer.EnsureDir != nil {
+			if _, err := writer.EnsureDir(destRoot, dir); err != nil {
+				return err
+			}
+		} else if _, err := cw.EnsureDir(dir); err != nil {
 			return err
 		}
 	}
+
 	files := plan.SortedFiles()
-	if err := prefetchCheckFiles(ctx, repo, cache, fetchBatch, rootTreeID, files); err != nil {
-		return err
-	}
 	g, groupCtx := errgroup.WithContext(ctx)
 	g.SetLimit(CheckMaterializeReadConcurrency)
 	for _, entry := range files {
 		entry := entry
 		g.Go(func() error {
-			return materializeCheckFile(groupCtx, repo, cache, writer, rootTreeID, entry, destRoot)
+			return materializeCheckFile(groupCtx, repo, cache, writer, cw, rootTreeID, entry, destRoot)
 		})
 	}
 	return g.Wait()
@@ -303,10 +333,18 @@ func prefetchCheckFiles(ctx context.Context, repo RepoClient, cache *clientcache
 			return nil
 		}
 	}
+	seen := make(map[string]struct{}, len(files))
 	var targets []BatchReadTarget
 	for _, entry := range files {
 		hash := entry.GetContentHash()
-		if hash == "" || cache.Exists(hash) {
+		if hash == "" {
+			continue
+		}
+		if _, dup := seen[hash]; dup {
+			continue
+		}
+		seen[hash] = struct{}{}
+		if cache.Exists(hash) {
 			continue
 		}
 		entryPath, err := entryLogicalPath(entry)
@@ -321,7 +359,16 @@ func prefetchCheckFiles(ctx context.Context, repo RepoClient, cache *clientcache
 	return fetchBatch(ctx, rf, cache, rootTreeID, targets, CheckMaterializeReadConcurrency/8)
 }
 
-func materializeCheckFile(ctx context.Context, repo RepoClient, cache *clientcache.ObjectCache, writer CheckTreeWriter, rootTreeID string, entry *corev1.TreeEntry, destRoot string) error {
+func materializeCheckFile(
+	ctx context.Context,
+	repo RepoClient,
+	cache *clientcache.ObjectCache,
+	writer CheckTreeWriter,
+	cw *workspace.ConfinedWriter,
+	rootTreeID string,
+	entry *corev1.TreeEntry,
+	destRoot string,
+) error {
 	entryPath, err := entryLogicalPath(entry)
 	if err != nil {
 		return err
@@ -329,148 +376,55 @@ func materializeCheckFile(ctx context.Context, repo RepoClient, cache *clientcac
 	if _, err := CheckTreeTarget(destRoot, entryPath); err != nil {
 		return err
 	}
-	data, err := materializeCheckFileBytes(ctx, repo, cache, rootTreeID, entryPath, entry.GetContentHash())
-	if err != nil {
-		return err
-	}
 	mode := entry.GetMode()
 	if mode == 0 {
 		mode = 0o100644
 	}
-	_, _, err = writer.WriteFile(destRoot, entryPath, mode, bytes.NewReader(data))
-	return err
-}
+	contentHash := entry.GetContentHash()
 
-func materializeCheckFileBytes(ctx context.Context, repo RepoClient, cache *clientcache.ObjectCache, rootTreeID, entryPath, contentHash string) ([]byte, error) {
+	// Fast path: clone/copy directly from the local ObjectCache without
+	// allocating a full-file []byte slice in RAM or reopening os.Root per file.
 	if contentHash != "" && cache != nil {
-		if cache.Exists(contentHash) {
-			return cache.Read(contentHash)
+		if writer.WriteFile == nil {
+			if srcPath, srcInfo, ok := cache.Lookup(contentHash); ok {
+				_, _, _, err := cw.CloneFromFileWithInfo(entryPath, mode, srcPath, srcInfo)
+				return err
+			}
+		} else {
+			if f, err := cache.Open(contentHash); err == nil {
+				_, _, writeErr := writer.WriteFile(destRoot, entryPath, mode, f)
+				closeErr := f.Close()
+				if writeErr != nil {
+					return writeErr
+				}
+				return closeErr
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
-		read, err := repo.ReadFile(ctx, &corev1.ReadFileRequest{
-			RootTreeId: rootTreeID,
-			Path:       logicalAbsPath(entryPath),
-		})
-		if err != nil {
-			return nil, err
-		}
-		cached, err := cache.PutBytes(read.GetData())
-		if err != nil {
-			return nil, err
-		}
-		if cached.ContentHash != contentHash {
-			return nil, fmt.Errorf("check materialize content hash mismatch for %s: got %s, want %s", entryPath, cached.ContentHash, contentHash)
-		}
-		return read.GetData(), nil
 	}
+
 	read, err := repo.ReadFile(ctx, &corev1.ReadFileRequest{
 		RootTreeId: rootTreeID,
 		Path:       logicalAbsPath(entryPath),
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return read.GetData(), nil
-}
-
-func defaultEnsureConfinedDir(root, relDir string) (string, error) {
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(absRoot, 0o755); err != nil {
-		return "", err
-	}
-	normalized := strings.Trim(strings.TrimSpace(strings.ReplaceAll(relDir, "\\", "/")), "/")
-	if normalized == "" || normalized == "." {
-		return absRoot, nil
-	}
-	target, err := CheckTreeLocalPath(absRoot, normalized)
-	if err != nil {
-		return "", err
-	}
-	osRoot, err := os.OpenRoot(absRoot)
-	if err != nil {
-		return "", err
-	}
-	defer osRoot.Close()
-	rel, err := filepath.Rel(absRoot, target)
-	if err != nil {
-		return "", err
-	}
-	if err := mkdirAllInRoot(osRoot, rel); err != nil {
-		return "", err
-	}
-	return target, nil
-}
-
-func defaultWriteConfinedFile(root, rel string, mode uint32, r io.Reader) (string, int64, error) {
-	target, err := CheckTreeTarget(root, rel)
-	if err != nil {
-		return "", 0, err
-	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return "", 0, err
-	}
-	osRoot, err := os.OpenRoot(absRoot)
-	if err != nil {
-		return "", 0, err
-	}
-	defer osRoot.Close()
-	osRel, err := filepath.Rel(absRoot, target)
-	if err != nil {
-		return "", 0, err
-	}
-	if dir := filepath.Dir(osRel); dir != "." {
-		if err := mkdirAllInRoot(osRoot, dir); err != nil {
-			return "", 0, err
-		}
-	}
-	fileMode := fs.FileMode(0o644)
-	if mode&0o111 != 0 {
-		fileMode = 0o755
-	}
-	f, err := osRoot.OpenFile(osRel, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, fileMode)
-	if err != nil {
-		return "", 0, err
-	}
-	n, copyErr := io.Copy(f, r)
-	_ = f.Chmod(fileMode)
-	closeErr := f.Close()
-	if copyErr != nil {
-		return target, n, copyErr
-	}
-	return target, n, closeErr
-}
-
-func mkdirAllInRoot(osRoot *os.Root, osRel string) error {
-	if osRel == "" || osRel == "." {
-		return nil
-	}
-	var cur string
-	for _, part := range strings.Split(filepath.ToSlash(osRel), "/") {
-		if part == "" || part == "." {
-			continue
-		}
-		if part == ".." || part == ".gs" {
-			return fmt.Errorf("refusing confined directory component %q", part)
-		}
-		if cur == "" {
-			cur = part
-		} else {
-			cur = filepath.Join(cur, part)
-		}
-		if info, err := osRoot.Lstat(cur); err == nil {
-			if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
-				return fmt.Errorf("refusing to traverse non-directory ancestor %q", cur)
-			}
-			continue
-		} else if !errors.Is(err, os.ErrNotExist) {
+	data := read.GetData()
+	if contentHash != "" && cache != nil {
+		cached, err := cache.PutBytes(data)
+		if err != nil {
 			return err
 		}
-		if mkErr := osRoot.Mkdir(cur, 0o755); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
-			return mkErr
+		if cached.ContentHash != contentHash {
+			return fmt.Errorf("check materialize content hash mismatch for %s: got %s, want %s", entryPath, cached.ContentHash, contentHash)
 		}
 	}
-	return nil
+	if writer.WriteFile != nil {
+		_, _, err = writer.WriteFile(destRoot, entryPath, mode, bytes.NewReader(data))
+		return err
+	}
+	_, _, _, err = cw.WriteFromReader(entryPath, mode, bytes.NewReader(data))
+	return err
 }

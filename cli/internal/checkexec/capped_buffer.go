@@ -141,15 +141,28 @@ func isFailureExcerptLine(line string) bool {
 	if trimmed == "" {
 		return false
 	}
-	for _, marker := range []string{
+	for _, prefix := range []string{
 		"--- FAIL:",
 		"FAIL\t",
 		"FAIL:",
+		"FAIL ",
 		"panic:",
 		"fatal error:",
 		"AssertionError",
 	} {
-		if strings.HasPrefix(trimmed, marker) || strings.Contains(trimmed, "--- FAIL:") {
+		if strings.HasPrefix(trimmed, prefix) {
+			return true
+		}
+	}
+	for _, substr := range []string{
+		"--- FAIL:",
+		"FAILED",
+		"error[E",
+		"error: ",
+		"error TS",
+		"ERR_",
+	} {
+		if strings.Contains(trimmed, substr) {
 			return true
 		}
 	}

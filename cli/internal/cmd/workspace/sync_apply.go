@@ -2,7 +2,10 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"path"
+	"sort"
 
 	"gitslice.io/gitslice/cli/clibase"
 	wsmeta "gitslice.io/gitslice/cli/internal/workspace"
@@ -247,5 +250,55 @@ func SyncLazyWorkspace(deps Deps, ctx context.Context, repo corev1.RepositorySer
 		}
 		return mountd.Resolution{Keep: true}
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if lazy != nil && lazy.LazyTree && deps.CallMountDaemon != nil {
+		if invalidatePaths := collectLazyInvalidationPaths(plan); len(invalidatePaths) > 0 {
+			if _, invErr := deps.CallMountDaemon(lazy.ID, mountd.ControlRequest{
+				Op:    "invalidate",
+				Paths: invalidatePaths,
+			}); invErr != nil && !errors.Is(invErr, mountd.ErrUnreachable) {
+				return invErr
+			}
+		}
+	}
+	return nil
+}
+
+func collectLazyInvalidationPaths(plan worktree.SyncPlan) []string {
+	seen := make(map[string]struct{}, len(plan.UpdatedPaths)+len(plan.RemoteUpserts)+len(plan.RemoteDeletes)+len(plan.MergedPaths)+len(plan.Conflicts))
+	add := func(p string) {
+		if p == "" || p == "/" {
+			return
+		}
+		seen[p] = struct{}{}
+		for dir := path.Dir(p); dir != "" && dir != "." && dir != "/"; dir = path.Dir(dir) {
+			seen[dir] = struct{}{}
+		}
+	}
+	for _, p := range plan.UpdatedPaths {
+		add(p)
+	}
+	for _, f := range plan.RemoteUpserts {
+		add(f.Path)
+	}
+	for _, p := range plan.RemoteDeletes {
+		add(p)
+	}
+	for _, p := range plan.MergedPaths {
+		add(p)
+	}
+	for _, c := range plan.Conflicts {
+		add(c.Path)
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
 }

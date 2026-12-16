@@ -236,6 +236,7 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	wakeCh := make(chan struct{}, 1)
 	activeRuns := newActiveRunTracker()
 	host := buildHostCallbacks(app, deps, cfg, opts)
+	var daemon *runnerd.Daemon
 	var runnerOnce sync.Once
 	var runnerWG sync.WaitGroup
 	if runnerAccount != "" {
@@ -256,20 +257,22 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 					}
 					useProxy := agentCfg.Proxy
 					_ = runPollLoop(pollCtx, app, deps, opts, cfg, runnerAccount, daemonID, runnerLabels, in.PollInterval, false, "", nil, onJobDone, pollAgentOptions{
-						Harnesses:    agentCfg.Harnesses,
-						CustomCmd:    agentCfg.CustomCmd,
-						Sandbox:      agentCfg.Sandbox,
-						AgentRuntime: agentCfg.AgentRuntime,
-						Image:        agentCfg.Image,
-						PassEnv:      agentCfg.PassEnv,
-						EgressAllow:  agentCfg.EgressAllow,
-						UseProxy:     &useProxy,
-						Memory:       agentCfg.Memory,
-						CPUs:         agentCfg.CPUs,
-						ServerAddr:   cfg.ServerAddr,
-						Insecure:     opts.Insecure || deps.Insecure,
-						WakeCh:       wakeCh,
-						ActiveRuns:   activeRuns,
+						Harnesses:            agentCfg.Harnesses,
+						CustomCmd:            agentCfg.CustomCmd,
+						Sandbox:              agentCfg.Sandbox,
+						AgentRuntime:         agentCfg.AgentRuntime,
+						Image:                agentCfg.Image,
+						PassEnv:              agentCfg.PassEnv,
+						EgressAllow:          agentCfg.EgressAllow,
+						UseProxy:             &useProxy,
+						Memory:               agentCfg.Memory,
+						CPUs:                 agentCfg.CPUs,
+						ServerAddr:           cfg.ServerAddr,
+						Insecure:             opts.Insecure || deps.Insecure,
+						WakeCh:               wakeCh,
+						PushConnected:        func() bool { return daemon != nil && daemon.Connected() },
+						PushFallbackInterval: pushConnectedFallbackPollInterval,
+						ActiveRuns:           activeRuns,
 					})
 				}()
 			})
@@ -280,7 +283,7 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 		}
 	}
 
-	daemon := runnerd.NewDaemon(runCtx, host)
+	daemon = runnerd.NewDaemon(runCtx, host)
 	daemon.WorkingDir = root
 	daemon.Name = in.Name
 	daemon.Runtime = runtimeName
@@ -367,7 +370,9 @@ func buildHostCallbacks(app clibase.App, deps Deps, cfg workspace.UserConfig, op
 			})
 			return err
 		},
-		CheckTreeWriter: deps.checkTreeWriter(),
+		// Leave CheckTreeWriter zero so runnerd.MaterializeCheckTree reuses a
+		// single workspace.ConfinedWriter (one os.Root, memoized directories,
+		// and CoW/kernel cloning from ObjectCache) per check tree.
 		ReportOnline: func(daemonID string) error {
 			if opts.JSONOutput() {
 				return app.WriteJSONOutput(opts, map[string]string{

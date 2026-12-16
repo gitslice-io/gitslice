@@ -111,6 +111,10 @@ func agyTranscriptMentionsWorkspace(path, wsRoot, cwd string) bool {
 }
 
 func parseAntigravityTranscript(path string) (*SessionTranscript, error) {
+	return parseAntigravityTranscriptWithFloor(path, nil)
+}
+
+func parseAntigravityTranscriptWithFloor(path string, floor *CursorPoint) (*SessionTranscript, error) {
 	session := &SessionTranscript{
 		Harness:        HarnessAGY,
 		TranscriptPath: path,
@@ -125,7 +129,7 @@ func parseAntigravityTranscript(path string) (*SessionTranscript, error) {
 	}
 
 	activeModel := ""
-	err := openJSONLLines(path, func(lineNum int, raw []byte) error {
+	err := openJSONLLinesFromFloor(path, floor, func(lineNum int, raw []byte) error {
 		var m map[string]any
 		if err := json.Unmarshal(raw, &m); err != nil {
 			return nil

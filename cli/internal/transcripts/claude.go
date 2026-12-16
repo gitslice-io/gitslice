@@ -78,6 +78,10 @@ type claudeLine struct {
 }
 
 func parseClaudeTranscript(path string) (*SessionTranscript, error) {
+	return parseClaudeTranscriptWithFloor(path, nil)
+}
+
+func parseClaudeTranscriptWithFloor(path string, floor *CursorPoint) (*SessionTranscript, error) {
 	session := &SessionTranscript{
 		Harness:        HarnessClaude,
 		TranscriptPath: path,
@@ -88,7 +92,7 @@ func parseClaudeTranscript(path string) (*SessionTranscript, error) {
 	msgIdxByID := map[string]int{}
 	toolIdxByUseID := map[string][2]int{} // tool_use_id -> [turnIdx, callIdx]
 
-	err := openJSONLLines(path, func(lineNum int, raw []byte) error {
+	err := openJSONLLinesFromFloor(path, floor, func(lineNum int, raw []byte) error {
 		var entry claudeLine
 		if err := json.Unmarshal(raw, &entry); err != nil {
 			return nil

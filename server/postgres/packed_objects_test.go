@@ -3,14 +3,17 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/core/objectstore/filesystem"
 	"gitslice.io/gitslice/core/objectstore/packed"
 	"gitslice.io/gitslice/core/treestore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -365,4 +368,150 @@ func TestPackedObjectStoreCompactIndexAndGCQueries(t *testing.T) {
 			t.Fatalf("cold Get(%s) mismatch: err=%v len=%d want=%d", k, err, len(got), len(sparseObjs[k]))
 		}
 	}
+}
+
+type fakeRows struct {
+	cols []string
+	data [][]driver.Value
+	pos  int
+}
+
+func (r *fakeRows) Columns() []string { return r.cols }
+
+func (r *fakeRows) Close() error { return nil }
+
+func (r *fakeRows) Next(dest []driver.Value) error {
+	if r.pos >= len(r.data) {
+		return io.EOF
+	}
+	copy(dest, r.data[r.pos])
+	r.pos++
+	return nil
+}
+
+func makeRandomBytesForPackTest(seed int64, size int) []byte {
+	rng := rand.New(rand.NewSource(seed))
+	b := make([]byte, size)
+	_, _ = rng.Read(b)
+	return b
+}
+
+func runPackedCompactionScenario(t *testing.T, ctx context.Context, fsStore *filesystem.Store, idx *PackedObjectStore) {
+	t.Helper()
+	store := packed.New(fsStore, idx).(*packed.Store)
+
+	// Pack 1 (sparse: 20% live -> compacted into a smaller pack).
+	liveObjects := map[string][]byte{}
+	deadKeys := []string{}
+	p1 := map[string][]byte{}
+	for i := 0; i < 10; i++ {
+		k := fmt.Sprintf("blobs/sha256/p1-%02d", i)
+		payload := makeRandomBytesForPackTest(int64(i+1), 4096)
+		p1[k] = payload
+		if i < 2 {
+			liveObjects[k] = payload
+		} else {
+			deadKeys = append(deadKeys, k)
+		}
+	}
+	if err := store.PutPack(ctx, "packs/blobs/p1.pack", p1); err != nil {
+		t.Fatalf("PutPack p1: %v", err)
+	}
+
+	// Pack 2 (dense: 80% live -> skipped).
+	p2 := map[string][]byte{}
+	for i := 0; i < 5; i++ {
+		k := fmt.Sprintf("blobs/sha256/p2-%02d", i)
+		payload := makeRandomBytesForPackTest(int64(i+100), 4096)
+		p2[k] = payload
+		if i < 4 {
+			liveObjects[k] = payload
+		} else {
+			deadKeys = append(deadKeys, k)
+		}
+	}
+	if err := store.PutPack(ctx, "packs/blobs/p2.pack", p2); err != nil {
+		t.Fatalf("PutPack p2: %v", err)
+	}
+
+	// Pack 3 (0% live trees -> deleted outright).
+	p3 := map[string][]byte{
+		"trees/sha256/dead-tree-1": []byte(strings.Repeat("dead-tree-1 ", 100)),
+		"trees/sha256/dead-tree-2": []byte(strings.Repeat("dead-tree-2 ", 100)),
+	}
+	for k := range p3 {
+		deadKeys = append(deadKeys, k)
+	}
+	if err := store.PutPack(ctx, "packs/trees/p3.pack", p3); err != nil {
+		t.Fatalf("PutPack p3: %v", err)
+	}
+
+	stats, err := store.Compact(ctx, func(id string) bool {
+		_, ok := liveObjects[id]
+		return ok
+	})
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if stats.PacksScanned != 3 || stats.PacksCompacted != 1 || stats.PacksDeleted != 1 || stats.PacksSkipped != 1 {
+		t.Fatalf("unexpected CompactStats: %+v", stats)
+	}
+	if stats.BytesReclaimed <= 0 {
+		t.Fatalf("expected BytesReclaimed > 0, got %+v", stats)
+	}
+
+	// Verify old sparse pack and fully dead pack were removed from index and filesystem.
+	packsAfter, err := idx.ListPacks(ctx)
+	if err != nil {
+		t.Fatalf("ListPacks after compact: %v", err)
+	}
+	if len(packsAfter) != 2 {
+		t.Fatalf("packsAfter = %v, want 2 (compacted p1 + untouched p2)", packsAfter)
+	}
+	for _, pk := range packsAfter {
+		if pk == "packs/blobs/p1.pack" || pk == "packs/trees/p3.pack" {
+			t.Fatalf("expected old pack %s to be replaced/deleted, still in %v", pk, packsAfter)
+		}
+	}
+	if _, err := fsStore.Get(ctx, "packs/blobs/p1.pack", 0, 0); err == nil {
+		t.Fatal("expected old p1.pack deleted from backing store")
+	}
+	if _, err := fsStore.Get(ctx, "packs/trees/p3.pack", 0, 0); err == nil {
+		t.Fatal("expected dead p3.pack deleted from backing store")
+	}
+
+	// Verify all live objects remain readable from a cold packed.Store instance.
+	cold := packed.New(fsStore, idx)
+	for k, want := range liveObjects {
+		rc, err := cold.Get(ctx, k, 0, 0)
+		if err != nil {
+			t.Fatalf("cold Get(%s) after compact: %v", k, err)
+		}
+		got, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatalf("read cold Get(%s): %v", k, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("cold Get(%s) payload mismatch", k)
+		}
+	}
+
+	// Verify dead keys from compacted/deleted packs are removed from the index.
+	for _, k := range deadKeys {
+		if strings.HasPrefix(k, "blobs/sha256/p2-") {
+			continue // p2 was skipped (dense)
+		}
+		if _, found, err := idx.Lookup(ctx, k); err != nil {
+			t.Fatalf("Lookup(%s): %v", k, err)
+		} else if found {
+			t.Fatalf("expected dead key %s to be absent from packed_objects index", k)
+		}
+	}
+}
+
+func TestPackedObjectStoreCompactionEndToEnd_Postgres(t *testing.T) {
+	t.Parallel()
+	ctx, store, fsStore := newPostgresTestStoreWithObjects(t)
+	runPackedCompactionScenario(t, ctx, fsStore, store.PackedObjects())
 }

@@ -54,6 +54,9 @@ type PruneOutput struct {
 	Entries                []PruneEntry `json:"entries,omitempty"`
 	TreesRemoved           int          `json:"trees_removed,omitempty"`
 	SnapshotsRemoved       int          `json:"snapshots_removed,omitempty"`
+	ListingsRemoved        int          `json:"listings_removed,omitempty"`
+	ListingsRemovedBytes   int64        `json:"listings_removed_bytes,omitempty"`
+	StaleMountsRemoved     int          `json:"stale_mounts_removed,omitempty"`
 	CheckCacheRemoved      int          `json:"check_cache_removed,omitempty"`
 	CheckCacheFilesRemoved int          `json:"check_cache_files_removed,omitempty"`
 	CheckCacheRemovedBytes int64        `json:"check_cache_removed_bytes,omitempty"`
@@ -255,6 +258,7 @@ func RunPruneWithOptions(app clibase.App, deps Deps, opts clibase.Options, prune
 		auxLimit = 0
 	}
 	aux := PruneAuxCaches(cacheRoot, checkCacheDir(app, cacheRoot), auxLimit, remainingBytes, auxMinAge, pruneOpts.DryRun)
+	aux.StaleMountsRemoved = PruneStaleMounts(resolveMountsRoot(app, deps), StaleMountMaxAge, pruneOpts.DryRun)
 
 	out := PruneOutput{
 		Path:                   cacheRoot,
@@ -272,6 +276,9 @@ func RunPruneWithOptions(app clibase.App, deps Deps, opts clibase.Options, prune
 		Entries:                entriesOut,
 		TreesRemoved:           aux.TreesRemoved,
 		SnapshotsRemoved:       aux.SnapshotsRemoved,
+		ListingsRemoved:        aux.ListingsRemoved,
+		ListingsRemovedBytes:   aux.ListingsRemovedBytes,
+		StaleMountsRemoved:     aux.StaleMountsRemoved,
 		CheckCacheRemoved:      aux.CheckCacheRemoved,
 		CheckCacheFilesRemoved: aux.CheckCacheFilesRemoved,
 		CheckCacheRemovedBytes: aux.CheckCacheBytes,
@@ -286,7 +293,7 @@ func RunPruneWithOptions(app clibase.App, deps Deps, opts clibase.Options, prune
 		verb = "would remove"
 	}
 	w := app.Stdout()
-	auxChanged := aux.CheckCacheRemoved > 0 || aux.CheckCacheFilesRemoved > 0 || aux.TreesRemoved > 0 || aux.SnapshotsRemoved > 0
+	auxChanged := aux.CheckCacheRemoved > 0 || aux.CheckCacheFilesRemoved > 0 || aux.TreesRemoved > 0 || aux.SnapshotsRemoved > 0 || aux.ListingsRemoved > 0 || aux.StaleMountsRemoved > 0
 	switch {
 	case olderThan == 0 && maxBytes <= 0:
 		fmt.Fprintf(w, "cache limit is off; %d objects (%s) kept\n", scan.Objects, humanBytes(scan.Bytes))

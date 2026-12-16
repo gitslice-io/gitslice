@@ -21,7 +21,7 @@ type agentWorkspaceLayout struct {
 }
 
 func prepareAgentWorkspace(opts AgentExecOptions, sandbox string) (agentWorkspaceLayout, error) {
-	tmpDir, err := os.MkdirTemp("", "gitslice-agent-"+sanitizeTempSegment(opts.RunID)+"-*")
+	tmpDir, err := os.MkdirTemp("", fmt.Sprintf("gitslice-agent-p%d-%s-*", os.Getpid(), sanitizeTempSegment(opts.RunID)))
 	if err != nil {
 		return agentWorkspaceLayout{}, fmt.Errorf("create temp dir: %w", err)
 	}

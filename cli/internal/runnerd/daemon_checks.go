@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"gitslice.io/gitslice/cli/internal/checkexec"
+	clientcache "gitslice.io/gitslice/client/cache"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 )
@@ -54,12 +55,13 @@ func (d *Daemon) HandleRunChecks(req *corev1.RunChecks) {
 	}
 	next := make(chan *corev1.CheckRunSpec)
 	var wg sync.WaitGroup
+	var wbWG sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for spec := range next {
-				d.handleCheckRunSpec(req, conn, repo, spec)
+				d.handleCheckRunSpec(req, conn, repo, spec, &wbWG)
 			}
 		}()
 	}
@@ -68,9 +70,10 @@ func (d *Daemon) HandleRunChecks(req *corev1.RunChecks) {
 	}
 	close(next)
 	wg.Wait()
+	wbWG.Wait()
 }
 
-func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, conn *grpc.ClientConn, repo RepoClient, spec *corev1.CheckRunSpec) {
+func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, conn *grpc.ClientConn, repo RepoClient, spec *corev1.CheckRunSpec, wbWG *sync.WaitGroup) {
 	if spec == nil || strings.TrimSpace(spec.GetRunId()) == "" {
 		return
 	}
@@ -90,10 +93,18 @@ func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, conn *grpc.ClientConn
 	}
 
 	seq := int64(0)
+	slotHeld := false
+	releaseSlot := func() {
+		if slotHeld {
+			slotHeld = false
+			<-d.CheckSlots
+		}
+	}
+	defer releaseSlot()
 	if d.CheckSlots != nil {
 		select {
 		case d.CheckSlots <- struct{}{}:
-			defer func() { <-d.CheckSlots }()
+			slotHeld = true
 		case <-runCtx.Done():
 			emitTerminal(&seq, "canceled", -1, "canceled")
 			return
@@ -108,7 +119,11 @@ func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, conn *grpc.ClientConn
 		return
 	}
 	_ = os.Chmod(tempDir, 0o700)
+	tempDirOwned := true
 	defer func() {
+		if !tempDirOwned {
+			return
+		}
 		if err := os.RemoveAll(tempDir); err != nil {
 			fmt.Fprintf(d.Host.stderr(), "check workspace remove failed for %s: %v\n", tempDir, err)
 		}
@@ -179,9 +194,31 @@ func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, conn *grpc.ClientConn
 			return
 		}
 	}
+	var claimedWB []claimedWarmWriteback
+	if result.Status == "passed" && warmState != nil && warmState.hasEligibleWriteback() {
+		claimedWB = d.claimRunnerWarmCacheWritebacks(warmState)
+	}
 	d.emitCheckRunTerminalWithFiles(spec.GetRunId(), &seq, result.Status, result.ExitCode, masker.Mask(OneLineSummary(result.Summary)), captured)
-	if result.Status == "passed" && warmState != nil {
-		d.flushRunnerWarmCacheWriteback(baseCtx, warmState, masker.Mask)
+	// Release the execution slot immediately before non-critical warm-cache
+	// writeback so queued checks are never blocked waiting on cache uploads.
+	releaseSlot()
+	if len(claimedWB) > 0 {
+		if wbWG != nil {
+			tempDirOwned = false
+			dirToRemove := tempDir
+			wbWG.Add(1)
+			go func() {
+				defer wbWG.Done()
+				defer func() {
+					if err := os.RemoveAll(dirToRemove); err != nil {
+						fmt.Fprintf(d.Host.stderr(), "check workspace remove failed for %s: %v\n", dirToRemove, err)
+					}
+				}()
+				d.flushClaimedWarmCacheWritebacks(baseCtx, warmState, claimedWB, masker.Mask)
+			}()
+		} else {
+			d.flushClaimedWarmCacheWritebacks(baseCtx, warmState, claimedWB, masker.Mask)
+		}
 	}
 }
 
@@ -267,11 +304,66 @@ func captureCheckOutputs(workspaceRoot string, capturePaths []string) ([]*corev1
 }
 
 func (d *Daemon) materializeCheckTree(ctx context.Context, repo RepoClient, rootTreeID string, paths []string, destRoot string) error {
+	if repo == nil {
+		return fmt.Errorf("repository client is required")
+	}
+	if strings.TrimSpace(rootTreeID) == "" {
+		return fmt.Errorf("root tree id is required")
+	}
+	if strings.TrimSpace(destRoot) == "" {
+		return fmt.Errorf("destination root is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	prefixes, err := NormalizeCheckMaterializePrefixes(paths)
+	if err != nil {
+		return err
+	}
+	if len(prefixes) == 0 {
+		prefixes = []string{"/"}
+	}
 	cache, err := d.Host.objectCache()
 	if err != nil {
 		return err
 	}
-	return MaterializeCheckTree(ctx, repo, cache, d.Host.FetchCheckBatch, d.Host.CheckTreeWriter, rootTreeID, paths, destRoot)
+	plan, err := d.fetchCheckTreePlanCoalesced(ctx, repo, cache, rootTreeID, prefixes)
+	if err != nil {
+		return err
+	}
+	return materializeCheckTreePlan(ctx, repo, cache, d.Host.CheckTreeWriter, rootTreeID, plan, destRoot)
+}
+
+func (d *Daemon) fetchCheckTreePlanCoalesced(
+	ctx context.Context,
+	repo RepoClient,
+	cache *clientcache.ObjectCache,
+	rootTreeID string,
+	prefixes []string,
+) (*CheckMaterializePlan, error) {
+	account := ""
+	if tree, ok := repo.(CheckTreeRepoClient); ok {
+		account = strings.TrimSpace(tree.Account)
+	}
+	key := account + "\x00" + strings.TrimSpace(rootTreeID) + "\x00" + strings.Join(prefixes, "\x00")
+	ch := d.treeFetchFlight.DoChan(key, func() (any, error) {
+		flightCtx, flightCancel := context.WithCancel(context.WithoutCancel(ctx))
+		defer flightCancel()
+		if d.BaseCtx != nil {
+			stop := context.AfterFunc(d.BaseCtx, flightCancel)
+			defer stop()
+		}
+		return fetchCheckTreePlan(flightCtx, repo, cache, d.Host.FetchCheckBatch, rootTreeID, prefixes)
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.(*CheckMaterializePlan), nil
+	}
 }
 
 func (d *Daemon) emitSetupFailureForRunChecks(req *corev1.RunChecks, err error) {

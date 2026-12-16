@@ -25,9 +25,12 @@ const (
 	defaultTreeCacheSize       = 16384
 	defaultNodeCacheSize       = 16384
 	defaultSymbolFileCacheSize = 16384
-	defaultMaxCacheBytes       = int64(256 << 20) // 256 MiB total across Manager LRUs
-	defaultMaxTreeDepth        = 256
-	defaultGlobalDeriveLimit   = 64
+	// DefaultMaxCacheBytes is the default total estimated in-memory byte budget
+	// (128 MiB) across Manager's commit, tree, skeleton-node, and symbol-file LRUs.
+	DefaultMaxCacheBytes     = int64(128 << 20)
+	defaultMaxCacheBytes     = DefaultMaxCacheBytes
+	defaultMaxTreeDepth      = 256
+	defaultGlobalDeriveLimit = 64
 
 	// DefaultMCPMaxColdDeriveDirs caps synchronous cold subtree derivations
 	// during inline MCP symbol/reference fallback queries so a cold 1M-file
@@ -56,7 +59,7 @@ type Config struct {
 	// cache used to avoid re-reading/re-parsing unchanged sibling files (default 16384).
 	SymbolFileCacheSize int
 	// MaxCacheBytes bounds the total estimated in-memory byte footprint across
-	// commitCache, treeCache, nodeCache, and symbolFileCache (default 256 MiB).
+	// commitCache, treeCache, nodeCache, and symbolFileCache (default 128 MiB).
 	MaxCacheBytes int64
 }
 
@@ -90,9 +93,10 @@ type coldDeriveBudget struct {
 // singleflight deduplication, incremental subtree reuse, ObjectStore
 // persistence, and online backfill.
 type Manager struct {
-	objects objectstore.Store
-	commits CommitStore
-	trees   *treestore.Store
+	objects       objectstore.Store
+	commits       CommitStore
+	trees         *treestore.Store
+	maxCacheBytes int64
 
 	mu       sync.RWMutex
 	derivers map[string]Deriver
@@ -147,10 +151,11 @@ func NewManager(cfg Config) (*Manager, error) {
 	}
 	treeBytes, symFileBytes, nodeBytes, commitBytes := partitionCacheBytes(maxCacheBytes)
 	return &Manager{
-		objects:  cfg.Objects,
-		commits:  cfg.Commits,
-		trees:    trees,
-		derivers: make(map[string]Deriver),
+		objects:       cfg.Objects,
+		commits:       cfg.Commits,
+		trees:         trees,
+		maxCacheBytes: maxCacheBytes,
+		derivers:      make(map[string]Deriver),
 		commitCache: lru.New[commitCacheKey, any](
 			commitCap,
 			lru.WithMaxBytes(commitBytes, estimateDerivedValueBytes),
@@ -170,6 +175,14 @@ func NewManager(cfg Config) (*Manager, error) {
 		),
 		deriveSem: make(chan struct{}, defaultGlobalDeriveLimit),
 	}, nil
+}
+
+// MaxCacheBytes returns the total configured byte budget across Manager's LRUs.
+func (m *Manager) MaxCacheBytes() int64 {
+	if m == nil {
+		return 0
+	}
+	return m.maxCacheBytes
 }
 
 // Close cancels any in-flight derived singleflight loads across all internal

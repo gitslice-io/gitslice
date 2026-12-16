@@ -164,6 +164,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	commitRepo := commitgraph.WrapRepository(db.Repository(), graph)
 	app.commitGraph = graph
 	app.commitHydrator = commitgraph.NewHydrator(commitRepo, storage.DefaultTargetRef, app.gate)
+	app.commitHydrator.SetHydrateAllRefs(true)
 
 	// Build the event dispatcher and wrapped stores before constructing
 	// consumers (automationEngine, gitMirrors), then attach consumers before
@@ -264,9 +265,10 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	// into both indexworker (async background derivation) and RepositoryService
 	// (on-demand read helpers).
 	derivedMgr, err := derived.NewDefaultManager(derived.Config{
-		Objects: objectStore,
-		Commits: commitRepo,
-		Trees:   inf.treeStore,
+		Objects:       objectStore,
+		Commits:       commitRepo,
+		Trees:         inf.treeStore,
+		MaxCacheBytes: cfg.Storage.DerivedCacheBytes,
 	})
 	if err != nil {
 		return nil, err
@@ -442,6 +444,8 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Repository:       commitRepo,
 		Slices:           db.Slices(),
 		ObjectStore:      objectStore,
+		RawObjectStore:   inf.rawObjectStore,
+		PackedObjects:    db.PackedObjects(),
 		TokenKey:         service.DeriveEdgeTokenKey(cfg.Storage.SecretsKey),
 	})
 	gatewayMux = mountEdgeReadRoutes(gatewayMux, limiters.httpIPMiddleware()(qosCtrl.HTTPMiddleware()(withCORS(edgeReadHandler, cfg.Network.HTTPAllowedOrigin))))

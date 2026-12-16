@@ -6,12 +6,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"gitslice.io/gitslice/cli/internal/checkexec"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestMaterializeCheckTreeFetchesNestedPrefix(t *testing.T) {
@@ -371,4 +375,220 @@ func TestMaterializeCheckTreeWalksOnAnOlderServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertFileContent(t, filepath.Join(dest, "backend", "run.sh"), "walked\n")
+}
+
+type batchStreamingCheckRepo struct {
+	*fakeCheckRepo
+	mu              sync.Mutex
+	entries         []*corev1.TreeEntry
+	contents        map[string][]byte
+	checkoutCalls   int
+	includeContents []bool
+	readFilesCalls  int
+	readFilesPaths  [][]string
+	readFilesUnimpl bool
+	checkoutStarted chan struct{}
+	checkoutRelease chan struct{}
+}
+
+func (r *batchStreamingCheckRepo) Checkout(ctx context.Context, in *corev1.CheckoutRequest, opts ...grpc.CallOption) (corev1.RepositoryService_CheckoutClient, error) {
+	r.mu.Lock()
+	r.checkoutCalls++
+	r.includeContents = append(r.includeContents, in.GetIncludeContent())
+	started := r.checkoutStarted
+	release := r.checkoutRelease
+	r.mu.Unlock()
+	if started != nil {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+	}
+	if release != nil {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-release:
+		}
+	}
+	msgs := []*corev1.CheckoutResponse{
+		{Part: &corev1.CheckoutResponse_Header{Header: &corev1.CheckoutHeader{}}},
+		{Part: &corev1.CheckoutResponse_Entries{Entries: &corev1.CheckoutEntries{Entries: r.entries}}},
+	}
+	if in.GetIncludeContent() {
+		var cs []*corev1.CheckoutContent
+		seen := map[string]bool{}
+		for _, e := range r.entries {
+			if e.GetKind() != corev1.EntryKind_ENTRY_KIND_FILE || seen[e.GetContentHash()] {
+				continue
+			}
+			seen[e.GetContentHash()] = true
+			if data, ok := r.contents[e.GetPath()]; ok {
+				cs = append(cs, &corev1.CheckoutContent{ContentHash: e.GetContentHash(), Data: data})
+			}
+		}
+		msgs = append(msgs, &corev1.CheckoutResponse{Part: &corev1.CheckoutResponse_Contents{Contents: &corev1.CheckoutContents{Contents: cs}}})
+	}
+	return &cannedCheckout{msgs: msgs}, nil
+}
+
+func (r *batchStreamingCheckRepo) ReadFiles(ctx context.Context, req *corev1.ReadFilesRequest, opts ...grpc.CallOption) (*corev1.ReadFilesResponse, error) {
+	r.mu.Lock()
+	r.readFilesCalls++
+	r.readFilesPaths = append(r.readFilesPaths, append([]string(nil), req.GetPaths()...))
+	unimpl := r.readFilesUnimpl
+	r.mu.Unlock()
+	if unimpl {
+		return nil, status.Error(codes.Unimplemented, "ReadFiles not implemented")
+	}
+	files := make([]*corev1.ReadFilesEntry, 0, len(req.GetPaths()))
+	for _, p := range req.GetPaths() {
+		data, ok := r.contents[p]
+		if !ok {
+			return nil, status.Errorf(codes.NotFound, "missing %s", p)
+		}
+		files = append(files, &corev1.ReadFilesEntry{
+			Path:        p,
+			Data:        data,
+			ContentHash: objectid.RawContentHash(data),
+		})
+	}
+	return &corev1.ReadFilesResponse{Files: files}, nil
+}
+
+func TestStreamTreeFetchesOnlyMissingBlobsAndDeduplicatesHashes(t *testing.T) {
+	cachedData := []byte("already cached\n")
+	missingData := []byte("shared missing content\n")
+	mkFile := func(p string, data []byte) *corev1.TreeEntry {
+		e := checkFileEntry(p, 0o100644)
+		e.ContentHash = objectid.RawContentHash(data)
+		e.Size = int64(len(data))
+		return e
+	}
+	inner := &batchStreamingCheckRepo{
+		fakeCheckRepo: newFakeCheckRepo(nil, nil),
+		entries: []*corev1.TreeEntry{
+			mkFile("/acme/cached.txt", cachedData),
+			mkFile("/acme/dup1.txt", missingData),
+			mkFile("/acme/dup2.txt", missingData),
+		},
+		contents: map[string][]byte{
+			"/acme/cached.txt": cachedData,
+			"/acme/dup1.txt":   missingData,
+			"/acme/dup2.txt":   missingData,
+		},
+	}
+
+	d := newTestCheckDaemon(t)
+	cache, err := d.Host.objectCache()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.PutBytes(cachedData); err != nil {
+		t.Fatal(err)
+	}
+
+	dest1 := t.TempDir()
+	repo := CheckTreeRepoClient{Account: "acme", Inner: inner}
+	if err := d.materializeCheckTree(context.Background(), repo, "tree-1", []string{"/"}, dest1); err != nil {
+		t.Fatalf("first materializeCheckTree: %v", err)
+	}
+	if len(inner.includeContents) != 1 || inner.includeContents[0] {
+		t.Fatalf("Checkout IncludeContent calls = %v, want [false]", inner.includeContents)
+	}
+	if inner.readFilesCalls != 1 || len(inner.readFilesPaths[0]) != 1 {
+		t.Fatalf("ReadFiles calls = %d paths=%v, want 1 call with 1 deduplicated missing blob", inner.readFilesCalls, inner.readFilesPaths)
+	}
+	assertFileContent(t, filepath.Join(dest1, "cached.txt"), string(cachedData))
+	assertFileContent(t, filepath.Join(dest1, "dup1.txt"), string(missingData))
+	assertFileContent(t, filepath.Join(dest1, "dup2.txt"), string(missingData))
+
+	// Second run on warm cache transfers 0 blobs via ReadFiles or ReadFile.
+	dest2 := t.TempDir()
+	if err := d.materializeCheckTree(context.Background(), repo, "tree-1", []string{"/"}, dest2); err != nil {
+		t.Fatalf("second materializeCheckTree: %v", err)
+	}
+	if inner.readFilesCalls != 1 || inner.readCallCount() != 0 {
+		t.Fatalf("warm cache run triggered extra downloads: readFilesCalls=%d readCalls=%d", inner.readFilesCalls, inner.readCallCount())
+	}
+	assertFileContent(t, filepath.Join(dest2, "dup2.txt"), string(missingData))
+}
+
+func TestStreamTreeFallsBackToIncludeContentWhenReadFilesUnimplemented(t *testing.T) {
+	body := []byte("fallback body\n")
+	entry := checkFileEntry("/acme/app.go", 0o100644)
+	entry.ContentHash = objectid.RawContentHash(body)
+	entry.Size = int64(len(body))
+	inner := &batchStreamingCheckRepo{
+		fakeCheckRepo:   newFakeCheckRepo(nil, nil),
+		entries:         []*corev1.TreeEntry{entry},
+		contents:        map[string][]byte{"/acme/app.go": body},
+		readFilesUnimpl: true,
+	}
+
+	d := newTestCheckDaemon(t)
+	dest := t.TempDir()
+	repo := CheckTreeRepoClient{Account: "acme", Inner: inner}
+	if err := d.materializeCheckTree(context.Background(), repo, "tree-1", []string{"/"}, dest); err != nil {
+		t.Fatalf("materializeCheckTree fallback: %v", err)
+	}
+	if len(inner.includeContents) != 2 || inner.includeContents[0] || !inner.includeContents[1] {
+		t.Fatalf("Checkout IncludeContent sequence = %v, want [false true]", inner.includeContents)
+	}
+	assertFileContent(t, filepath.Join(dest, "app.go"), string(body))
+}
+
+func TestDaemonMaterializeCheckTreeCoalescesConcurrentSiblings(t *testing.T) {
+	body := []byte("shared tree payload\n")
+	entry := checkFileEntry("/acme/main.go", 0o100644)
+	entry.ContentHash = objectid.RawContentHash(body)
+	entry.Size = int64(len(body))
+	inner := &batchStreamingCheckRepo{
+		fakeCheckRepo:   newFakeCheckRepo(nil, nil),
+		entries:         []*corev1.TreeEntry{entry},
+		contents:        map[string][]byte{"/acme/main.go": body},
+		checkoutStarted: make(chan struct{}, 4),
+		checkoutRelease: make(chan struct{}),
+	}
+
+	d := newTestCheckDaemon(t)
+	repo := CheckTreeRepoClient{Account: "acme", Inner: inner}
+
+	const siblings = 4
+	dests := make([]string, siblings)
+	errs := make([]error, siblings)
+	var wg sync.WaitGroup
+	for i := 0; i < siblings; i++ {
+		dests[i] = t.TempDir()
+		wg.Add(1)
+		go func(idx int, dest string) {
+			defer wg.Done()
+			errs[idx] = d.materializeCheckTree(context.Background(), repo, "tree-sf-1", []string{"/"}, dest)
+		}(i, dests[i])
+	}
+
+	select {
+	case <-inner.checkoutStarted:
+	case <-time.After(2 * time.Second):
+		close(inner.checkoutRelease)
+		t.Fatal("timed out waiting for singleflight Checkout to start")
+	}
+	// Let sibling goroutines join the in-flight singleflight call.
+	time.Sleep(50 * time.Millisecond)
+	close(inner.checkoutRelease)
+	wg.Wait()
+
+	for i := 0; i < siblings; i++ {
+		if errs[i] != nil {
+			t.Fatalf("sibling %d materializeCheckTree error: %v", i, errs[i])
+		}
+		assertFileContent(t, filepath.Join(dests[i], "main.go"), string(body))
+	}
+	inner.mu.Lock()
+	gotCheckouts := inner.checkoutCalls
+	gotReadFiles := inner.readFilesCalls
+	inner.mu.Unlock()
+	if gotCheckouts != 1 || gotReadFiles != 1 {
+		t.Fatalf("coalesced fetches = (checkout=%d, readFiles=%d), want (1, 1)", gotCheckouts, gotReadFiles)
+	}
 }

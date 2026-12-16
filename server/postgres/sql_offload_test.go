@@ -39,16 +39,18 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 	}
 
 	// 1. Seed pre-existing SQL rows BEFORE SetLogObjectStore is enabled.
-	// 1a. Outbox: old processed (should prune), recent processed (keep), unprocessed (keep).
+	// 1a. Outbox: old processed (prune), old dead-lettered (prune), recent processed (keep), recent dead-lettered (keep), unprocessed (keep).
 	now := time.Now().UTC()
 	oldTime := now.Add(-10 * 24 * time.Hour)
 	recentTime := now.Add(-12 * time.Hour)
 	if _, err := store.db.ExecContext(ctx, `
-		insert into outbox (kind, target_ref, payload, created_at, processed_at)
+		insert into outbox (kind, target_ref, payload, created_at, processed_at, failed_at)
 		values
-			('commit_published', $1, '{"old":true}', $2, $2),
-			('commit_published', $1, '{"recent":true}', $3, $3),
-			('commit_published', $1, '{"pending":true}', $2, null)
+			('commit_published', $1, '{"old":true}', $2, $2, null),
+			('commit_published', $1, '{"old_dead":true}', $2, null, $2),
+			('commit_published', $1, '{"recent":true}', $3, $3, null),
+			('commit_published', $1, '{"recent_dead":true}', $3, null, $3),
+			('commit_published', $1, '{"pending":true}', $2, null, null)
 	`, DefaultTargetRef, oldTime, recentTime); err != nil {
 		t.Fatalf("seed outbox: %v", err)
 	}
@@ -225,14 +227,37 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 		t.Fatalf("CreateAutomationRuns legacy: %v", err)
 	}
 
+	// 1f. Check runs: old terminal (>90d) with archived log object + SQL log row,
+	// recent terminal (<90d), and active running check run.
+	oldCheckTime := now.Add(-100 * 24 * time.Hour)
+	oldCheckLogKey := "check-logs/v1/run_old_terminal.ndjson.gz"
+	if err := fsStore.Put(ctx, oldCheckLogKey, bytes.NewReader([]byte("old log"))); err != nil {
+		t.Fatalf("Put old check log: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `
+		insert into check_runs (id, changeset_id, patchset_id, check_name, provenance, attempt, status, started_at, finished_at, created_at, log_object_key)
+		values
+			('run_old_terminal', 'cs_missing_orphan', 'ps_missing_orphan', 'unit', 'ci', 1, 'passed', $3, $3, $3, $4),
+			('run_recent_terminal', $1, $2, 'lint', 'ci', 1, 'failed', $5, $5, $5, ''),
+			('run_active', $1, $2, 'build', 'ci', 1, 'running', $3, null, $3, '')
+	`, csLegacy.GetId(), psLegacy.GetId(), oldCheckTime, oldCheckLogKey, recentTime); err != nil {
+		t.Fatalf("seed check_runs: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `
+		insert into check_run_logs (id, run_id, seq, stream, chunk)
+		values ('log_old_1', 'run_old_terminal', 1, 'stdout', 'ok')
+	`); err != nil {
+		t.Fatalf("seed check_run_logs: %v", err)
+	}
+
 	// 2. Enable object-store offload and run CompactSQLStorage.
 	store.SetLogObjectStore(fsStore)
 	stats, err := store.CompactSQLStorage(ctx, 100, now.Add(-7*24*time.Hour), now.Add(-30*24*time.Hour))
 	if err != nil {
 		t.Fatalf("CompactSQLStorage: %v", err)
 	}
-	if stats.OutboxRowsDeleted != 1 {
-		t.Fatalf("OutboxRowsDeleted = %d, want 1 (stats=%+v)", stats.OutboxRowsDeleted, stats)
+	if stats.OutboxRowsDeleted != 2 {
+		t.Fatalf("OutboxRowsDeleted = %d, want 2 (1 processed + 1 dead-letter; stats=%+v)", stats.OutboxRowsDeleted, stats)
 	}
 	if stats.PendingPublishRowsDeleted != 1 {
 		t.Fatalf("PendingPublishRowsDeleted = %d, want 1 (stats=%+v)", stats.PendingPublishRowsDeleted, stats)
@@ -248,6 +273,13 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 	}
 	if stats.AutomationDataOffloaded != 2 {
 		t.Fatalf("AutomationDataOffloaded = %d, want 2 (active queued and tiny runs must stay inline)", stats.AutomationDataOffloaded)
+	}
+	var remainingCheckRuns int
+	if err := store.db.QueryRowContext(ctx, `select count(*) from check_runs where id in ('run_old_terminal', 'run_recent_terminal', 'run_active')`).Scan(&remainingCheckRuns); err != nil || remainingCheckRuns != 2 {
+		t.Fatalf("remaining seeded check_runs = %d (err=%v), want 2 (run_old_terminal pruned)", remainingCheckRuns, err)
+	}
+	if _, err := fsStore.Get(ctx, oldCheckLogKey, 0, 0); err == nil {
+		t.Fatalf("expected pruned check_run log object %q to be deleted", oldCheckLogKey)
 	}
 
 	// Verify SQL columns were actually cleared/pruned for large payloads and kept inline for tiny ones.
@@ -352,6 +384,83 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 		t.Fatalf("expected PruneAutomationRuns to preserve shared content-addressed spec object %q: %v", doneSpecKey, err)
 	} else {
 		_ = rc.Close()
+	}
+}
+
+func TestMigration0104ScalabilityIndexesValidForPostgresAndMySQL(t *testing.T) {
+	findMigration := func(list []sqlMigration, name string) sqlMigration {
+		t.Helper()
+		for _, m := range list {
+			if m.filename == name {
+				return m
+			}
+		}
+		t.Fatalf("migration %s not found", name)
+		return sqlMigration{}
+	}
+
+	const filename = "0106_scalability_indexes_and_retention.sql"
+	pg := findMigration(loadMigrationsFor(defaultDialect), filename)
+	pgJoined := strings.Join(pg.statements, ";\n")
+	for _, want := range []string{
+		"idx_blame_snapshots_inline_data",
+		"idx_patchsets_unoffloaded_payload",
+		"idx_automation_runs_unoffloaded_spec",
+		"idx_automation_runs_unoffloaded_data",
+		"idx_automation_runs_finished_at",
+		"idx_pending_publish_finished_updated_at",
+		"idx_webhook_events_fanned_out_at",
+		"idx_outbox_ref_unprocessed",
+		"idx_outbox_processed_at",
+		"idx_outbox_failed_at",
+	} {
+		if !strings.Contains(pgJoined, want) {
+			t.Fatalf("postgres %s missing %q:\n%s", filename, want, pgJoined)
+		}
+	}
+
+	my := findMigration(loadMigrationsFor(mysqlDialect), filename)
+	if len(my.statements) == 0 {
+		t.Fatalf("mysql %s has no statements", filename)
+	}
+	for i, stmt := range my.statements {
+		var sqlLines []string
+		for _, line := range strings.Split(stmt, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed != "" && !strings.HasPrefix(trimmed, "--") {
+				sqlLines = append(sqlLines, trimmed)
+			}
+		}
+		if len(sqlLines) == 0 {
+			t.Fatalf("mysql %s statement %d is comment-only: %q", filename, i, stmt)
+		}
+		upperSQL := strings.ToUpper(strings.Join(sqlLines, " "))
+		if strings.Contains(upperSQL, "IF NOT EXISTS") {
+			t.Fatalf("mysql %s uses unsupported IF NOT EXISTS: %s", filename, stmt)
+		}
+		if strings.Contains(upperSQL, " WHERE ") {
+			t.Fatalf("mysql %s uses unsupported partial index WHERE clause: %s", filename, stmt)
+		}
+		if strings.Contains(upperSQL, " GIN ") || strings.Contains(upperSQL, "USING GIN") {
+			t.Fatalf("mysql %s uses unsupported GIN index: %s", filename, stmt)
+		}
+	}
+	myJoined := strings.Join(my.statements, ";\n")
+	for _, want := range []string{
+		"idx_blame_snapshots_unoffloaded",
+		"idx_patchsets_unoffloaded_payload",
+		"idx_automation_runs_unoffloaded_spec",
+		"idx_automation_runs_unoffloaded_data",
+		"idx_automation_runs_finished_at",
+		"idx_pending_publish_finished_updated_at",
+		"idx_webhook_events_fanned_out_at",
+		"idx_outbox_processed_at",
+		"idx_outbox_failed_at",
+		"idx_check_runs_finished_at",
+	} {
+		if !strings.Contains(myJoined, want) {
+			t.Fatalf("mysql %s missing %q:\n%s", filename, want, myJoined)
+		}
 	}
 }
 

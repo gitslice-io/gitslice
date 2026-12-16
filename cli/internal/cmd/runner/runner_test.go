@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1210,5 +1211,219 @@ func TestAgentSandboxFlagsAndEnvResolution(t *testing.T) {
 	}
 	if job.Agent.WarmCache == nil || *job.Agent.WarmCache {
 		t.Fatalf("job.Agent.WarmCache = %v, want false", job.Agent.WarmCache)
+	}
+}
+
+func TestEffectivePollIntervalAndPushWakeup(t *testing.T) {
+	// Standalone poll (no PushConnected/WakeCh) stays at configured pollInterval.
+	if got := effectivePollInterval(5*time.Second, pollAgentOptions{}); got != 5*time.Second {
+		t.Fatalf("standalone effectivePollInterval = %v, want 5s", got)
+	}
+
+	wakeCh := make(chan struct{}, 1)
+	connected := true
+	opts := pollAgentOptions{
+		WakeCh:        wakeCh,
+		PushConnected: func() bool { return connected },
+	}
+	if got := effectivePollInterval(5*time.Second, opts); got != 2*time.Minute {
+		t.Fatalf("push-connected effectivePollInterval = %v, want 2m", got)
+	}
+	if got := effectivePollInterval(3*time.Minute, opts); got != 3*time.Minute {
+		t.Fatalf("larger pollInterval effectivePollInterval = %v, want 3m", got)
+	}
+
+	connected = false
+	if got := effectivePollInterval(5*time.Second, opts); got != 5*time.Second {
+		t.Fatalf("disconnected effectivePollInterval = %v, want 5s", got)
+	}
+
+	// Verify runPollLoop wakes immediately via WakeCh even while backed off to 2m.
+	claims := make(chan struct{}, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/automation-runner/claim" {
+			select {
+			case claims <- struct{}{}:
+			default:
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	// Isolate PATH and container runtime preference so claimRunnerJob's runtime
+	// probe never spawns slow cold docker/podman info subprocesses on CI hosts.
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv(checkexec.ContainerRuntimeEnv, "")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app := &stubApp{home: t.TempDir(), cwd: t.TempDir(), version: "test"}
+	done := make(chan error, 1)
+	connected = true
+	go func() {
+		done <- runPollLoop(ctx, app, Deps{}, clibase.Options{Quiet: true}, workspace.UserConfig{
+			ServerAddr: srv.URL,
+			Token:      "tok",
+		}, "acme", "d1", nil, 5*time.Second, false, srv.URL, nil, nil, pollAgentOptions{
+			WakeCh:               wakeCh,
+			PushConnected:        func() bool { return connected },
+			PushFallbackInterval: 2 * time.Minute,
+		})
+	}()
+
+	select {
+	case <-claims:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial claim")
+	}
+
+	// Trigger push wakeup; second claim must arrive immediately without waiting 2m.
+	wakeCh <- struct{}{}
+	select {
+	case <-claims:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for WakeCh-triggered claim")
+	}
+	cancel()
+	<-done
+}
+
+func TestExecuteRunnerJobStreamsAsyncBatchedLogs(t *testing.T) {
+	var mu sync.Mutex
+	var batches [][]map[string]string
+	var finishedOutcome string
+	var finishSawAllLogs bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		switch r.URL.Path {
+		case "/gitslice.core.v1.AutomationRunService/AppendRunLog":
+			rawLines, _ := payload["lines"].([]any)
+			batch := make([]map[string]string, 0, len(rawLines))
+			for _, item := range rawLines {
+				m, _ := item.(map[string]any)
+				s, _ := m["stream"].(string)
+				txt, _ := m["text"].(string)
+				batch = append(batch, map[string]string{"stream": s, "text": txt})
+			}
+			mu.Lock()
+			batches = append(batches, batch)
+			mu.Unlock()
+		case "/gitslice.core.v1.AutomationRunService/FinishRun":
+			mu.Lock()
+			total := 0
+			for _, b := range batches {
+				total += len(b)
+			}
+			finishSawAllLogs = total == 1201
+			finishedOutcome, _ = payload["outcome"].(string)
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	job := &runnerClaimJob{
+		RunID:        "run-stream-1",
+		RunToken:     "secret-run-token",
+		Account:      "acme",
+		AutomationID: "auto-1",
+		Checkout:     "none",
+		Secrets:      map[string]string{"MY_SECRET": "topsecret42"},
+		Script:       `i=1; while [ $i -le 1200 ]; do echo "line-$i topsecret42"; i=$((i+1)); done; echo "err-line" >&2`,
+	}
+	if err := executeRunnerJob(context.Background(), srv.Client(), srv.URL, job); err != nil {
+		t.Fatalf("executeRunnerJob: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if finishedOutcome != "succeeded" {
+		t.Fatalf("outcome = %q, want succeeded", finishedOutcome)
+	}
+	if !finishSawAllLogs {
+		t.Fatalf("FinishRun arrived before all 1201 log lines were flushed (batches=%d)", len(batches))
+	}
+	if len(batches) > 4 {
+		t.Fatalf("AppendRunLog POST count = %d, want <= 4 (500-line batches)", len(batches))
+	}
+	foundMasked := false
+	foundStderr := false
+	for _, b := range batches {
+		for _, line := range b {
+			if strings.Contains(line["text"], "topsecret42") {
+				t.Fatalf("unmasked secret leaked in log line: %q", line["text"])
+			}
+			if line["text"] == "line-1 ***" {
+				foundMasked = true
+			}
+			if line["stream"] == "stderr" && line["text"] == "err-line" {
+				foundStderr = true
+			}
+		}
+	}
+	if !foundMasked || !foundStderr {
+		t.Fatalf("expected masked stdout and stderr lines (foundMasked=%v foundStderr=%v)", foundMasked, foundStderr)
+	}
+}
+
+func TestAsyncRunLogStreamerDoesNotBlockEnqueueDuringSlowHTTP(t *testing.T) {
+	firstReqStarted := make(chan struct{}, 1)
+	releaseHTTP := make(chan struct{})
+	var mu sync.Mutex
+	var received int
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case firstReqStarted <- struct{}{}:
+		default:
+		}
+		<-releaseHTTP
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if lines, ok := payload["lines"].([]any); ok {
+			mu.Lock()
+			received += len(lines)
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	streamer := newAsyncRunLogStreamerWithConfig(srv.Client(), srv.URL, "tok", 10, 50*time.Millisecond, 1000)
+
+	// Trigger first flush while HTTP server is stalled, then enqueue 100 more lines.
+	start := time.Now()
+	for i := 0; i < 10; i++ {
+		streamer.Enqueue("stdout", "batch-1")
+	}
+	select {
+	case <-firstReqStarted:
+	case <-time.After(2 * time.Second):
+		close(releaseHTTP)
+		t.Fatal("timed out waiting for background HTTP flush to start")
+	}
+	for i := 0; i < 100; i++ {
+		streamer.Enqueue("stdout", "non-blocking")
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		close(releaseHTTP)
+		t.Fatalf("Enqueue blocked during stalled HTTP flush: %v", elapsed)
+	}
+
+	close(releaseHTTP)
+	streamer.Close()
+
+	mu.Lock()
+	got := received
+	mu.Unlock()
+	if got != 110 {
+		t.Fatalf("received lines after Close() = %d, want 110", got)
 	}
 }

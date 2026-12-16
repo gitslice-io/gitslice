@@ -40,6 +40,7 @@ import (
 const (
 	defaultLandMaxBatchSize       = 6
 	maxLandBatchSizeLimit         = 64
+	landBatchConcurrency          = 8
 	defaultLandBatchWindow        = 25 * time.Millisecond
 	defaultLandValidationTimeout  = 5 * time.Minute
 	defaultLandRetainedTerminal   = 1024
@@ -289,6 +290,7 @@ type LandQueue struct {
 	validator BatchValidator
 	lander    BatchLander
 
+	closingCh  chan struct{}
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
 	wg         sync.WaitGroup
@@ -321,6 +323,7 @@ func NewLandQueue(validator BatchValidator, lander BatchLander, cfg LandQueueCon
 		cfg:         normalizeLandQueueConfig(cfg),
 		validator:   validator,
 		lander:      lander,
+		closingCh:   make(chan struct{}),
 		rootCtx:     rootCtx,
 		rootCancel:  rootCancel,
 		lanes:       make(map[LandQueueKey]*landLane),
@@ -520,19 +523,19 @@ func (q *LandQueue) Wait(ctx context.Context, changesetID string) (LandEntry, er
 	}
 }
 
-// Close stops accepting entries, cancels every non-terminal entry (queued,
-// validating, or waiting in a bisection half), and waits for lane workers to
-// exit (or ctx to expire).
+// Close stops accepting entries, cancels any in-flight validation, lets active
+// lanes finish their in-flight landing batch within ctx, cancels remaining
+// queued entries, and waits for lane workers to exit (or ctx to expire).
 func (q *LandQueue) Close(ctx context.Context) error {
 	q.mu.Lock()
 	if !q.closed {
 		q.closed = true
+		close(q.closingCh)
 		for _, lane := range q.lanes {
 			if lane.cancelCur != nil {
 				lane.cancelCur()
 			}
 		}
-		q.rootCancel()
 	}
 	q.mu.Unlock()
 
@@ -543,13 +546,25 @@ func (q *LandQueue) Close(ctx context.Context) error {
 	}()
 	if ctx == nil {
 		<-done
+		q.rootCancel()
 		return nil
 	}
 	select {
 	case <-done:
+		q.rootCancel()
 		return nil
 	case <-ctx.Done():
+		q.rootCancel()
 		return ctx.Err()
+	}
+}
+
+func (q *LandQueue) isClosed() bool {
+	select {
+	case <-q.closingCh:
+		return true
+	default:
+		return q.rootCtx.Err() != nil
 	}
 }
 
@@ -558,7 +573,7 @@ func (q *LandQueue) runLane(lane *landLane) {
 	defer q.cancelRemainingOnShutdown(lane)
 
 	for {
-		if q.rootCtx.Err() != nil {
+		if q.isClosed() {
 			return
 		}
 		if q.queuedCount(lane) == 0 {
@@ -569,6 +584,9 @@ func (q *LandQueue) runLane(lane *landLane) {
 				idle = idleTimer.C
 			}
 			select {
+			case <-q.closingCh:
+				stopTimer(idleTimer)
+				return
 			case <-q.rootCtx.Done():
 				stopTimer(idleTimer)
 				return
@@ -591,8 +609,8 @@ func (q *LandQueue) runLane(lane *landLane) {
 			continue
 		}
 		err := q.processBatch(lane, batch, false)
-		if q.rootCtx.Err() != nil {
-			return // cancelRemainingOnShutdown cancels everything still active
+		if q.isClosed() {
+			return // cancelRemainingOnShutdown cancels everything still active or queued
 		}
 		var infra *landInfraError
 		if errors.As(err, &infra) {
@@ -617,6 +635,8 @@ func (q *LandQueue) sleep(d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
+	case <-q.closingCh:
+		return false
 	case <-q.rootCtx.Done():
 		return false
 	case <-timer.C:

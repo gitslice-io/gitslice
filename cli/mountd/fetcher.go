@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gitslice.io/gitslice/cli/internal/transfer"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
 	qos "gitslice.io/gitslice/contracts/qoswire"
@@ -30,7 +31,7 @@ const (
 	LargeFileBytes            = 4 << 20
 	FetchTimeout              = 60 * time.Second
 	FetchConcurrency          = 4
-	OutageWindow              = 5 * time.Second
+	OutageWindow              = 500 * time.Millisecond
 )
 
 var (
@@ -180,6 +181,27 @@ func (f *Fetcher) SetAccessTracker(tracker *ProcessAccessTracker) {
 	f.access.Store(tracker)
 }
 
+// IsLazyManifest reports whether m is backed by an on-demand TreeLoader.
+func IsLazyManifest(m *lazyfs.Manifest) bool {
+	if m == nil {
+		return false
+	}
+	if lm, ok := any(m).(interface{ IsLazy() bool }); ok {
+		return lm.IsLazy()
+	}
+	// lazyfs.Manifest.LoadDir returns nil immediately for eager manifests
+	// (loader == nil) before validating dirPath, whereas lazy manifests
+	// validate dirPath first and return fs.ErrInvalid for "" without I/O.
+	return errors.Is(m.LoadDir(context.Background(), ""), fs.ErrInvalid)
+}
+
+func (f *Fetcher) isLazyBase() bool {
+	f.mu.Lock()
+	m := f.manifest
+	f.mu.Unlock()
+	return IsLazyManifest(m)
+}
+
 // Fetch implements fusefs.Fetcher.
 func (f *Fetcher) Fetch(ctx context.Context, p string, attr lazyfs.Attr) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
@@ -188,7 +210,7 @@ func (f *Fetcher) Fetch(ctx context.Context, p string, attr lazyfs.Attr) (string
 	pid := f.callerPID(ctx)
 	tracker := f.access.Load()
 	if f.cache.Exists(attr.ContentHash) {
-		if !f.readAheadOff && f.ahead.active.Load() {
+		if !f.readAheadOff && f.ahead.active.Load() && !f.isLazyBase() {
 			f.observeRead(pid, p)
 		}
 		path, err := f.cache.Path(attr.ContentHash)
@@ -201,7 +223,7 @@ func (f *Fetcher) Fetch(ctx context.Context, p string, attr lazyfs.Attr) (string
 		}
 		return path, false, err
 	}
-	if !f.readAheadOff {
+	if !f.readAheadOff && !f.isLazyBase() {
 		f.ahead.missEpoch.Add(1)
 		f.ahead.active.Store(true)
 		f.observeRead(pid, p)
@@ -522,6 +544,7 @@ func (f *Fetcher) finishBatch(batch []lazyfs.BaseEntry, call *fetchCall, files i
 		for _, entry := range batch {
 			f.completed[entry.ContentHash] = true
 		}
+		f.downUntil = time.Time{}
 	}
 	for _, entry := range batch {
 		delete(f.inflight, entry.ContentHash)
@@ -536,13 +559,14 @@ func (f *Fetcher) finishBatch(batch []lazyfs.BaseEntry, call *fetchCall, files i
 	close(call.done)
 }
 
-// RetryUnavailable retries fn on transient gRPC Unavailable and
+// RetryUnavailable retries fn on transient gRPC/transport errors and
 // ResourceExhausted (QoS shed) errors with pauses.
 func RetryUnavailable(ctx context.Context, pauses []time.Duration, fn func() error) error {
 	err := fn()
 	for _, pause := range pauses {
 		code := grpcstatus.Code(err)
-		if err == nil || (code != codes.Unavailable && code != codes.ResourceExhausted) || ctx.Err() != nil {
+		retryable := code == codes.Unavailable || code == codes.ResourceExhausted || transfer.IsTransientRPCError(err)
+		if err == nil || !retryable || ctx.Err() != nil {
 			return err
 		}
 		timer := time.NewTimer(pause)
@@ -561,8 +585,17 @@ func (f *Fetcher) gatherCandidates(manifest *lazyfs.Manifest, byHash map[string]
 	if manifest == nil {
 		return lazyfs.BaseEntry{Kind: lazyfs.KindFile, Size: size, ContentHash: hash}, nil, nil
 	}
+	lazy := IsLazyManifest(manifest)
+	if lazy && p == "" {
+		return lazyfs.BaseEntry{Kind: lazyfs.KindFile, Size: size, ContentHash: hash}, nil, nil
+	}
 	entry, ok := manifest.Lookup(p)
 	if !ok || entry.Kind != lazyfs.KindFile || entry.ContentHash != hash {
+		if lazy {
+			// On lazy-tree manifests, never scan the entire manifest to build a
+			// global byHash index; fall back to a hash-only fetch.
+			return lazyfs.BaseEntry{Kind: lazyfs.KindFile, Size: size, ContentHash: hash}, nil, nil
+		}
 		if byHash == nil {
 			built := map[string]string{}
 			manifest.Files(func(e lazyfs.BaseEntry) {

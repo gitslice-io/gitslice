@@ -52,6 +52,11 @@ func (d *DB) CompactSQLStorage(ctx context.Context, batchSize int, outboxBefore,
 		if err != nil {
 			return stats, err
 		}
+		deadDeleted, err := d.pruneFailedOutboxBatch(ctx, outboxBefore, pruneLimit)
+		stats.OutboxRowsDeleted += deadDeleted
+		if err != nil {
+			return stats, err
+		}
 	}
 	if !pendingBefore.IsZero() {
 		deleted, err := d.pruneFinishedPendingPublishBatch(ctx, pendingBefore, pruneLimit)
@@ -138,7 +143,48 @@ func (d *DB) pruneProcessedOutboxBatch(ctx context.Context, before time.Time, li
 		from outbox
 		where processed_at is not null
 		  and processed_at < $1
-		order by id asc
+		order by processed_at asc, id asc
+		limit $2
+	`, before.UTC(), limit)
+	if err != nil {
+		return 0, err
+	}
+	var ids []any
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	res, err := d.db.ExecContext(ctx, `delete from outbox where id in (`+sqldb.InClause(1, len(ids))+`)`, ids...)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+func (d *DB) pruneFailedOutboxBatch(ctx context.Context, before time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	rows, err := d.db.QueryContext(ctx, `
+		select id
+		from outbox
+		where failed_at is not null
+		  and failed_at < $1
+		order by failed_at asc, id asc
 		limit $2
 	`, before.UTC(), limit)
 	if err != nil {

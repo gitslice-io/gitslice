@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"gitslice.io/gitslice/contracts/checks"
 )
@@ -444,5 +445,85 @@ func TestContainerEnvForRuntime(t *testing.T) {
 	}
 	if !foundConf {
 		t.Fatalf("ContainerEnvForRuntime(podman) missing CONTAINERS_REGISTRIES_CONF")
+	}
+}
+
+func TestDetectAvailableRuntimesTTLCacheAndNeedsHomeCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
+	dir := t.TempDir()
+	infoCalls := filepath.Join(dir, "info.log")
+	inspectCalls := filepath.Join(dir, "inspect.log")
+	dockerBin := writeFakeRuntimeBin(t, dir, "docker", `#!/bin/sh
+if [ "$1" = "info" ]; then
+  echo call >> "`+infoCalls+`"
+  echo '["name=seccomp"]'
+  exit 0
+fi
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  echo "$*" >> "`+inspectCalls+`"
+  echo "HOME=/home/dev"
+  exit 0
+fi
+exit 1
+`)
+	t.Setenv("PATH", dir)
+	t.Setenv(ContainerRuntimeEnv, "")
+	forgetRuntime()
+	t.Cleanup(forgetRuntime)
+
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	origNow := runtimeNowFn
+	runtimeNowFn = func() time.Time { return now }
+	t.Cleanup(func() { runtimeNowFn = origNow })
+
+	// Repeated calls within 5m TTL should probe docker info only once.
+	for i := 0; i < 5; i++ {
+		all := DetectAvailableRuntimes(context.Background())
+		if len(all) != 1 || all[0].Name != "docker" {
+			t.Fatalf("call %d DetectAvailableRuntimes = %+v, want [docker]", i, all)
+		}
+	}
+	raw, err := os.ReadFile(infoCalls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := len(strings.Fields(string(raw))); count != 1 {
+		t.Fatalf("docker info calls within TTL = %d, want 1", count)
+	}
+
+	// Advancing past 5m TTL triggers a fresh probe.
+	now = now.Add(availableRuntimesCacheTTL + time.Second)
+	_ = DetectAvailableRuntimes(context.Background())
+	raw, _ = os.ReadFile(infoCalls)
+	if count := len(strings.Fields(string(raw))); count != 2 {
+		t.Fatalf("docker info calls after TTL expiry = %d, want 2", count)
+	}
+
+	// Changing PATH invalidates cache immediately without forgetRuntime.
+	dir2 := t.TempDir()
+	writeFakeRuntimeBin(t, dir2, "podman", "#!/bin/sh\necho 'true'\n")
+	t.Setenv("PATH", dir2)
+	all := DetectAvailableRuntimes(context.Background())
+	if len(all) != 1 || all[0].Name != "podman" {
+		t.Fatalf("DetectAvailableRuntimes after PATH swap = %+v, want [podman]", all)
+	}
+
+	// needsHome caches image inspect results by (runtimePath, image).
+	rt := RuntimeInfo{Name: "docker", Path: dockerBin, Rootless: false}
+	if len(userArgs(rt)) > 0 {
+		for i := 0; i < 4; i++ {
+			if got := needsHome(context.Background(), rt, "golang:1.24"); got {
+				t.Fatalf("needsHome(HOME=/home/dev) = true, want false")
+			}
+		}
+		insRaw, err := os.ReadFile(inspectCalls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count := len(strings.Split(strings.TrimSpace(string(insRaw)), "\n")); count != 1 {
+			t.Fatalf("docker image inspect calls = %d, want 1 (cached)", count)
+		}
 	}
 }

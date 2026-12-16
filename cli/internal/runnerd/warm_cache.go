@@ -142,28 +142,100 @@ func (d *Daemon) prepareRunnerWarmCaches(
 	return state
 }
 
+func (s *runnerWarmCacheState) hasEligibleWriteback() bool {
+	if s == nil {
+		return false
+	}
+	for _, m := range s.mounts {
+		if m.selection.Mount.AllowsWriteOn(cachecfg.WriteOnPass) {
+			return true
+		}
+	}
+	return false
+}
+
+func warmWritebackKey(sliceRef *corev1.SliceRef, mountName, scope string) string {
+	return fmt.Sprintf("%s/%s\x00%s\x00%s",
+		strings.TrimSpace(sliceRef.GetAccount()),
+		strings.TrimSpace(sliceRef.GetSlice()),
+		strings.TrimSpace(mountName),
+		strings.TrimSpace(scope),
+	)
+}
+
+func (d *Daemon) tryClaimWarmWriteback(key string) (func(), bool) {
+	d.warmWritebackMu.Lock()
+	defer d.warmWritebackMu.Unlock()
+	if d.warmWritebackInFlight == nil {
+		d.warmWritebackInFlight = map[string]struct{}{}
+	}
+	if _, exists := d.warmWritebackInFlight[key]; exists {
+		return nil, false
+	}
+	d.warmWritebackInFlight[key] = struct{}{}
+	return func() {
+		d.warmWritebackMu.Lock()
+		delete(d.warmWritebackInFlight, key)
+		d.warmWritebackMu.Unlock()
+	}, true
+}
+
+func (d *Daemon) warmWritebackSemaphore() chan struct{} {
+	d.warmWritebackMu.Lock()
+	defer d.warmWritebackMu.Unlock()
+	if d.warmWritebackSlots == nil {
+		d.warmWritebackSlots = make(chan struct{}, defaultWarmCacheWritebackWorkers)
+	}
+	return d.warmWritebackSlots
+}
+
+type claimedWarmWriteback struct {
+	mount   hydratedRunnerMount
+	release func()
+}
+
+func (d *Daemon) claimRunnerWarmCacheWritebacks(state *runnerWarmCacheState) []claimedWarmWriteback {
+	if state == nil || len(state.mounts) == 0 {
+		return nil
+	}
+	var claimed []claimedWarmWriteback
+	for _, m := range state.mounts {
+		if !m.selection.Mount.AllowsWriteOn(cachecfg.WriteOnPass) {
+			continue
+		}
+		wbKey := warmWritebackKey(state.sliceRef, m.selection.Mount.Name, state.scope)
+		releaseKey, ok := d.tryClaimWarmWriteback(wbKey)
+		if !ok {
+			continue
+		}
+		claimed = append(claimed, claimedWarmWriteback{mount: m, release: releaseKey})
+	}
+	return claimed
+}
+
 // flushRunnerWarmCacheWriteback asynchronously uploads updated warm build-cache
-// mounts (those whose write_on includes "pass") using bounded concurrency and
-// waits for all uploads to flush cleanly before ephemeral workspace cleanup.
+// mounts (those whose write_on includes "pass") using bounded concurrency,
+// deduplicating concurrent writebacks for the same (slice, mount, scope) key,
+// and waits for all uploads to flush cleanly before ephemeral workspace cleanup.
 // Never includes check env vars or secrets in cache keys or metadata.
 func (d *Daemon) flushRunnerWarmCacheWriteback(
 	baseCtx context.Context,
 	state *runnerWarmCacheState,
 	mask func(string) string,
 ) {
-	if state == nil || len(state.mounts) == 0 {
-		return
-	}
-	var eligible []hydratedRunnerMount
-	for _, m := range state.mounts {
-		if m.selection.Mount.AllowsWriteOn(cachecfg.WriteOnPass) {
-			eligible = append(eligible, m)
-		}
-	}
-	if len(eligible) == 0 {
-		return
-	}
+	claimed := d.claimRunnerWarmCacheWritebacks(state)
+	d.flushClaimedWarmCacheWritebacks(baseCtx, state, claimed, mask)
+}
 
+func (d *Daemon) flushClaimedWarmCacheWritebacks(
+	baseCtx context.Context,
+	state *runnerWarmCacheState,
+	claimed []claimedWarmWriteback,
+	mask func(string) string,
+) {
+	if state == nil || len(claimed) == 0 {
+		return
+	}
 	timeout := defaultWarmCacheWritebackTimeout
 	if baseCtx == nil {
 		baseCtx = context.Background()
@@ -171,11 +243,20 @@ func (d *Daemon) flushRunnerWarmCacheWriteback(
 	wbCtx, cancel := context.WithTimeout(d.Host.authContext(baseCtx), timeout)
 	defer cancel()
 
+	sem := d.warmWritebackSemaphore()
 	g, groupCtx := errgroup.WithContext(wbCtx)
 	g.SetLimit(defaultWarmCacheWritebackWorkers)
-	for _, m := range eligible {
-		m := m
+	for _, item := range claimed {
+		item := item
 		g.Go(func() error {
+			defer item.release()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-groupCtx.Done():
+				return nil
+			}
+			m := item.mount
 			_, err := warmcache.PushMount(groupCtx, state.clients, state.workspaceRoot, m.selection.Location, m.selection.Mount, state.sliceRef, state.scope, warmcache.PushOptions{
 				ChangesetID:    state.changesetID,
 				Trigger:        cachecfg.WriteOnPass,

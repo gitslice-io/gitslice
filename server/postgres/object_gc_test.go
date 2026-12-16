@@ -3,14 +3,18 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,6 +64,406 @@ func TestPostgresObjectGCUnitHelpers(t *testing.T) {
 	}
 	if len(roots.ContentHashes) != 5 {
 		t.Fatalf("ContentHashes = %v, want 5 entries", roots.ContentHashes)
+	}
+}
+
+type fakeGCChangesetRow struct {
+	id           string
+	status       string
+	baseCommitID string
+	commitID     string
+	updatedAt    time.Time
+}
+
+type fakeGCPatchsetRow struct {
+	id               string
+	changesetID      string
+	baseCommitID     string
+	payloadObjectKey string
+}
+
+type fakeGCCommitRow struct {
+	id         string
+	parentJSON []byte
+	rootTreeID string
+}
+
+type fakeObjectGCSQLState struct {
+	mu               sync.Mutex
+	changesets       []fakeGCChangesetRow
+	patchsets        []fakeGCPatchsetRow
+	commits          map[string]fakeGCCommitRow
+	blobs            []storage.ObjectGCCandidate
+	readQueryCount   atomic.Int64
+	primaryQueries   atomic.Int64
+	commitBatchCalls atomic.Int64
+	blobPageCalls    atomic.Int64
+	recordedQueries  []string
+}
+
+type fakeObjectGCConnector struct {
+	state  *fakeObjectGCSQLState
+	isRead bool
+}
+
+func (c *fakeObjectGCConnector) Connect(context.Context) (driver.Conn, error) {
+	return &fakeObjectGCConn{state: c.state, isRead: c.isRead}, nil
+}
+
+func (c *fakeObjectGCConnector) Driver() driver.Driver { return nil }
+
+type fakeObjectGCConn struct {
+	state  *fakeObjectGCSQLState
+	isRead bool
+}
+
+func (c *fakeObjectGCConn) Prepare(string) (driver.Stmt, error) { return nil, driver.ErrSkip }
+func (c *fakeObjectGCConn) Close() error                        { return nil }
+func (c *fakeObjectGCConn) Begin() (driver.Tx, error)           { return nil, driver.ErrSkip }
+
+func (c *fakeObjectGCConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if c.isRead {
+		c.state.readQueryCount.Add(1)
+	} else {
+		c.state.primaryQueries.Add(1)
+	}
+	norm := strings.ToLower(strings.Join(strings.Fields(query), " "))
+	c.state.mu.Lock()
+	c.state.recordedQueries = append(c.state.recordedQueries, norm)
+	c.state.mu.Unlock()
+
+	switch {
+	case strings.Contains(norm, "from refs"),
+		strings.Contains(norm, "from slice_tags"),
+		strings.Contains(norm, "from releases"),
+		strings.Contains(norm, "from release_assets"):
+		return &fakeRows{cols: []string{"col"}}, nil
+	case strings.Contains(norm, "pending_publish"):
+		if strings.Contains(norm, "from patchsets p") {
+			return &fakeRows{cols: []string{"id", "changeset_id", "base_commit_id", "file_edits", "path_bases", "conflicts", "base_tree_id", "result_tree_id", "payload_object_key"}}, nil
+		}
+		return &fakeRows{cols: []string{"base_ref_commit_id", "commit_id"}}, nil
+	case strings.Contains(norm, "from changesets") && !strings.Contains(norm, "from patchsets"):
+		cutoff := args[0].Value.(time.Time)
+		var data [][]driver.Value
+		for _, cs := range c.state.changesets {
+			if matchesChangesetGCFilter(cs, cutoff) {
+				data = append(data, []driver.Value{cs.id, cs.baseCommitID, cs.commitID})
+			}
+		}
+		return &fakeRows{cols: []string{"id", "base_commit_id", "commit_id"}, data: data}, nil
+	case strings.Contains(norm, "from patchsets p join changesets c"):
+		cutoff := args[0].Value.(time.Time)
+		csByID := make(map[string]fakeGCChangesetRow, len(c.state.changesets))
+		for _, cs := range c.state.changesets {
+			csByID[cs.id] = cs
+		}
+		var data [][]driver.Value
+		for _, ps := range c.state.patchsets {
+			cs, ok := csByID[ps.changesetID]
+			if !ok || !matchesChangesetGCFilter(cs, cutoff) {
+				continue
+			}
+			data = append(data, []driver.Value{
+				ps.id, ps.changesetID, ps.baseCommitID,
+				[]byte("[]"), []byte("[]"), []byte("[]"),
+				"", "", ps.payloadObjectKey,
+			})
+		}
+		return &fakeRows{cols: []string{"id", "changeset_id", "base_commit_id", "file_edits", "path_bases", "conflicts", "base_tree_id", "result_tree_id", "payload_object_key"}, data: data}, nil
+	case strings.Contains(norm, "from commits where id in"):
+		c.state.commitBatchCalls.Add(1)
+		var data [][]driver.Value
+		for _, arg := range args {
+			id := arg.Value.(string)
+			if row, ok := c.state.commits[id]; ok {
+				data = append(data, []driver.Value{row.id, row.parentJSON, row.rootTreeID})
+			}
+		}
+		return &fakeRows{cols: []string{"id", "parent_ids", "root_tree_id"}, data: data}, nil
+	case strings.Contains(norm, "from blobs where id >"):
+		c.state.blobPageCalls.Add(1)
+		cursor := args[0].Value.(string)
+		limit := int(args[1].Value.(int64))
+		sorted := append([]storage.ObjectGCCandidate(nil), c.state.blobs...)
+		sort.Slice(sorted, func(i, j int) bool { return sorted[i].BlobID < sorted[j].BlobID })
+		var data [][]driver.Value
+		for _, b := range sorted {
+			if b.BlobID <= cursor {
+				continue
+			}
+			data = append(data, []driver.Value{b.BlobID, b.ContentHash, b.Size, b.StorageLocation, b.CreatedAt})
+			if len(data) >= limit {
+				break
+			}
+		}
+		return &fakeRows{cols: []string{"id", "content_hash", "size", "storage_location", "created_at"}, data: data}, nil
+	default:
+		return nil, fmt.Errorf("unexpected query: %s", norm)
+	}
+}
+
+func matchesChangesetGCFilter(cs fakeGCChangesetRow, cutoff time.Time) bool {
+	st := strings.ToLower(cs.status)
+	switch st {
+	case "submitted":
+		return strings.TrimSpace(cs.commitID) == ""
+	case "abandoned", "discarded", "terminal_discarded", "terminal-discarded", "rejected", "closed", "cancelled", "canceled":
+		return !cs.updatedAt.Before(cutoff)
+	default:
+		return true
+	}
+}
+
+type concurrencyTrackingObjectStore struct {
+	base    objectstore.Store
+	delay   time.Duration
+	mu      sync.Mutex
+	reads   map[string]int
+	current int32
+	peak    int32
+}
+
+func (s *concurrencyTrackingObjectStore) Put(ctx context.Context, key string, r io.Reader) error {
+	return s.base.Put(ctx, key, r)
+}
+
+func (s *concurrencyTrackingObjectStore) Delete(ctx context.Context, key string) error {
+	return s.base.Delete(ctx, key)
+}
+
+func (s *concurrencyTrackingObjectStore) Get(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	cur := atomic.AddInt32(&s.current, 1)
+	for {
+		prev := atomic.LoadInt32(&s.peak)
+		if cur <= prev || atomic.CompareAndSwapInt32(&s.peak, prev, cur) {
+			break
+		}
+	}
+	defer atomic.AddInt32(&s.current, -1)
+
+	if s.delay > 0 {
+		time.Sleep(s.delay)
+	}
+	s.mu.Lock()
+	s.reads[key]++
+	s.mu.Unlock()
+	return s.base.Get(ctx, key, offset, length)
+}
+
+func TestObjectGC_SubmittedExclusionConcurrentHydrationAndBatchStore_Unit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	cutoff := now.Add(-24 * time.Hour)
+
+	fsStore, err := filesystem.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	trackedObjs := &concurrencyTrackingObjectStore{
+		base:  fsStore,
+		delay: 5 * time.Millisecond,
+		reads: map[string]int{},
+	}
+
+	state := &fakeObjectGCSQLState{
+		commits: map[string]fakeGCCommitRow{},
+	}
+
+	padPath := "/" + strings.Repeat("p/", 2500) + "file.go"
+
+	// 1. Landed 'submitted' changeset WITH commit_id -> offloaded patchset MUST NOT be read!
+	submittedKey, _, _, err := storage.WriteArchivedPatchsetPayload(ctx, fsStore, "ps_submitted", storage.ArchivedPatchsetPayload{
+		FileEdits: []*corev1.FileEdit{{Path: padPath, BlobId: "blob_submitted_superseded", ContentHash: "sha256:subdead"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.changesets = append(state.changesets, fakeGCChangesetRow{
+		id:           "cs_submitted_landed",
+		status:       "submitted",
+		baseCommitID: "c_old",
+		commitID:     "c_landed",
+		updatedAt:    now, // even if recent, landed submitted patchsets must not be hydrated!
+	})
+	state.patchsets = append(state.patchsets, fakeGCPatchsetRow{
+		id:               "ps_submitted",
+		changesetID:      "cs_submitted_landed",
+		baseCommitID:     "c_old",
+		payloadObjectKey: submittedKey,
+	})
+
+	// 2. Edge-case 'submitted' changeset with EMPTY commit_id -> MUST be hydrated!
+	edgeKey, _, _, err := storage.WriteArchivedPatchsetPayload(ctx, fsStore, "ps_submitted_empty", storage.ArchivedPatchsetPayload{
+		FileEdits: []*corev1.FileEdit{{Path: padPath, BlobId: "blob_submitted_edge", ContentHash: "sha256:subedge"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.changesets = append(state.changesets, fakeGCChangesetRow{
+		id:           "cs_submitted_empty_commit",
+		status:       "submitted",
+		baseCommitID: "c_base",
+		commitID:     "",
+		updatedAt:    now.Add(-48 * time.Hour),
+	})
+	state.patchsets = append(state.patchsets, fakeGCPatchsetRow{
+		id:               "ps_submitted_empty",
+		changesetID:      "cs_submitted_empty_commit",
+		baseCommitID:     "c_base",
+		payloadObjectKey: edgeKey,
+	})
+
+	// 3. 20 active draft changesets with offloaded patchsets -> hydrated concurrently with limit 16!
+	for i := 0; i < 20; i++ {
+		psID := fmt.Sprintf("ps_draft_%02d", i)
+		csID := fmt.Sprintf("cs_draft_%02d", i)
+		blobID := fmt.Sprintf("blob_draft_%02d", i)
+		k, _, _, err := storage.WriteArchivedPatchsetPayload(ctx, fsStore, psID, storage.ArchivedPatchsetPayload{
+			FileEdits: []*corev1.FileEdit{{Path: padPath, BlobId: blobID, ContentHash: fmt.Sprintf("sha256:draft%02d", i)}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.changesets = append(state.changesets, fakeGCChangesetRow{
+			id:           csID,
+			status:       "draft",
+			baseCommitID: "c_base",
+			updatedAt:    now.Add(-72 * time.Hour),
+		})
+		state.patchsets = append(state.patchsets, fakeGCPatchsetRow{
+			id:               psID,
+			changesetID:      csID,
+			baseCommitID:     "c_base",
+			payloadObjectKey: k,
+		})
+	}
+
+	// 4. Populate 1,250 commits for GetGCCommits chunking test (1000 + 250).
+	commitIDs := make([]string, 0, 1250)
+	for i := 0; i < 1250; i++ {
+		id := fmt.Sprintf("commit_%04d", i)
+		commitIDs = append(commitIDs, id)
+		state.commits[id] = fakeGCCommitRow{
+			id:         id,
+			parentJSON: []byte(`["parent_0"]`),
+			rootTreeID: fmt.Sprintf("tree_%04d", i),
+		}
+	}
+
+	// 5. Populate 7 blobs for ListGCBlobCandidatesPage keyset pagination (pageSize=3 -> 3 pages: 3, 3, 1).
+	for i := 0; i < 7; i++ {
+		state.blobs = append(state.blobs, storage.ObjectGCCandidate{
+			BlobID:          fmt.Sprintf("blob_%02d", i),
+			ContentHash:     fmt.Sprintf("sha256:hash%02d", i),
+			Size:            int64(100 + i),
+			StorageLocation: fmt.Sprintf("blobs/sha256/ha/sh/hash%02d", i),
+			CreatedAt:       now.Add(-48 * time.Hour),
+		})
+	}
+
+	primaryDB := sql.OpenDB(&fakeObjectGCConnector{state: state, isRead: false})
+	t.Cleanup(func() { _ = primaryDB.Close() })
+	readDB := sql.OpenDB(&fakeObjectGCConnector{state: state, isRead: true})
+	t.Cleanup(func() { _ = readDB.Close() })
+
+	db := &DB{db: primaryDB, readPool: readDB}
+	src := &postgresObjectGCSource{d: db}
+
+	// Verify CollectGCRoots excludes landed submitted patchset and concurrently hydrates active + edge-case patchsets.
+	roots, err := src.CollectGCRoots(ctx, trackedObjs, cutoff)
+	if err != nil {
+		t.Fatalf("CollectGCRoots: %v", err)
+	}
+	if trackedObjs.reads[submittedKey] != 0 {
+		t.Fatalf("landed submitted patchset %s should NOT be hydrated, got %d reads", submittedKey, trackedObjs.reads[submittedKey])
+	}
+	if trackedObjs.reads[edgeKey] != 1 {
+		t.Fatalf("submitted-with-empty-commit patchset %s should be hydrated once, got %d", edgeKey, trackedObjs.reads[edgeKey])
+	}
+	if peak := atomic.LoadInt32(&trackedObjs.peak); peak < 2 || peak > objectGCPatchsetReadWorkers {
+		t.Fatalf("expected bounded concurrent hydration (2..%d), got peak=%d", objectGCPatchsetReadWorkers, peak)
+	}
+	blobSet := map[string]bool{}
+	for _, b := range roots.BlobIDs {
+		blobSet[b] = true
+	}
+	if blobSet["blob_submitted_superseded"] {
+		t.Fatal("superseded blob from landed submitted changeset should not be in roots")
+	}
+	if !blobSet["blob_submitted_edge"] || !blobSet["blob_draft_00"] || !blobSet["blob_draft_19"] {
+		t.Fatalf("expected active draft and edge-case submitted blobs in roots, got %d blobs", len(roots.BlobIDs))
+	}
+
+	// Verify SQL filter strings include required statuses and edge-case submitted check.
+	var sawChangesetSQL, sawPatchsetSQL bool
+	for _, q := range state.recordedQueries {
+		if strings.Contains(q, "from changesets where") {
+			sawChangesetSQL = true
+			for _, wantToken := range []string{"'submitted'", "'abandoned'", "'discarded'", "'rejected'", "'closed'", "'cancelled'", "'canceled'", "coalesce(commit_id, '') = ''"} {
+				if !strings.Contains(q, wantToken) {
+					t.Fatalf("changesets GC SQL missing %s: %s", wantToken, q)
+				}
+			}
+		}
+		if strings.Contains(q, "from patchsets p join changesets c where") || strings.Contains(q, "from patchsets p join changesets c on c.id = p.changeset_id where") {
+			sawPatchsetSQL = true
+			for _, wantToken := range []string{"'submitted'", "'abandoned'", "'discarded'", "'rejected'", "'closed'", "'cancelled'", "'canceled'", "coalesce(c.commit_id, '') = ''"} {
+				if !strings.Contains(q, wantToken) {
+					t.Fatalf("patchsets GC SQL missing %s: %s", wantToken, q)
+				}
+			}
+		}
+	}
+	if !sawChangesetSQL || !sawPatchsetSQL {
+		t.Fatalf("expected both changesets and patchsets SQL queries recorded (cs=%v ps=%v)", sawChangesetSQL, sawPatchsetSQL)
+	}
+
+	// Verify GetGCCommits chunks into 2 queries (1000 + 250) on readDB().
+	commitsOut, err := src.GetGCCommits(ctx, commitIDs)
+	if err != nil {
+		t.Fatalf("GetGCCommits: %v", err)
+	}
+	if len(commitsOut) != 1250 {
+		t.Fatalf("GetGCCommits len = %d, want 1250", len(commitsOut))
+	}
+	if got := state.commitBatchCalls.Load(); got != 2 {
+		t.Fatalf("GetGCCommits issued %d SQL batches, want 2 (1000 + 250)", got)
+	}
+	if c1249, ok := commitsOut["commit_1249"]; !ok || c1249.RootTreeID != "tree_1249" {
+		t.Fatalf("unexpected commit_1249: %+v", c1249)
+	}
+
+	// Verify ListGCBlobCandidatesPage streams keyset pages (3, 3, 1) on readDB().
+	var pages [][]string
+	after := ""
+	for {
+		page, err := src.ListGCBlobCandidatesPage(ctx, after, 3)
+		if err != nil {
+			t.Fatalf("ListGCBlobCandidatesPage: %v", err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		ids := make([]string, len(page))
+		for i, b := range page {
+			ids[i] = b.BlobID
+		}
+		pages = append(pages, ids)
+		after = page[len(page)-1].BlobID
+		if len(page) < 3 {
+			break
+		}
+	}
+	if len(pages) != 3 || len(pages[0]) != 3 || len(pages[1]) != 3 || len(pages[2]) != 1 {
+		t.Fatalf("ListGCBlobCandidatesPage pages = %v, want sizes [3, 3, 1]", pages)
+	}
+	if state.blobPageCalls.Load() != 3 {
+		t.Fatalf("blobPageCalls = %d, want 3", state.blobPageCalls.Load())
+	}
+	if state.primaryQueries.Load() != 0 || state.readQueryCount.Load() == 0 {
+		t.Fatalf("expected all GC root/batch/walk reads on readDB (read=%d primary=%d)", state.readQueryCount.Load(), state.primaryQueries.Load())
 	}
 }
 

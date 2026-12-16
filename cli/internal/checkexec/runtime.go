@@ -44,18 +44,38 @@ func isAppleContainerBinary(binaryPath string) bool {
 
 const (
 	runtimeProbeTimeout = 15 * time.Second
+	// availableRuntimesCacheTTL bounds how long DetectAvailableRuntimes caches
+	// probe results so frequent metadata/poll calls do not re-spawn docker/podman
+	// info subprocesses thousands of times per day.
+	availableRuntimesCacheTTL = 5 * time.Minute
 	// ContainerRuntimeEnv selects the preferred container runtime ("auto", "docker", "podman", or "container").
 	ContainerRuntimeEnv = "GITSLICE_CONTAINER_RUNTIME"
 	// AppleContainerRuntimeName is the CLI binary and runtime name for Apple's native macOS container runtime.
 	AppleContainerRuntimeName = "container"
 )
 
+type availableRuntimesCacheKey struct {
+	pref string
+	path string
+}
+
+type needsHomeCacheKey struct {
+	runtimePath string
+	image       string
+}
+
 var (
-	runtimeMu         sync.Mutex
-	runtimeCached     *RuntimeInfo
-	runtimeCachedPref string
-	runtimeGOOS       = runtime.GOOS
-	runtimeGOARCH     = runtime.GOARCH
+	runtimeMu          sync.Mutex
+	runtimeCached      *RuntimeInfo
+	runtimeCachedPref  string
+	runtimeCachedPath  string
+	availRuntimesCache []RuntimeInfo
+	availRuntimesKey   availableRuntimesCacheKey
+	availRuntimesAt    time.Time
+	runtimeNowFn       = time.Now
+	needsHomeCache     sync.Map // needsHomeCacheKey -> bool
+	runtimeGOOS        = runtime.GOOS
+	runtimeGOARCH      = runtime.GOARCH
 )
 
 // AppleContainerArch maps the host CPU architecture to the `--arch` flag value
@@ -103,15 +123,17 @@ func DetectRuntime(ctx context.Context) RuntimeInfo {
 	if err != nil {
 		return RuntimeInfo{Err: err}
 	}
+	pathEnv := os.Getenv("PATH")
 	runtimeMu.Lock()
 	defer runtimeMu.Unlock()
-	if runtimeCached != nil && runtimeCachedPref == pref {
+	if runtimeCached != nil && runtimeCachedPref == pref && runtimeCachedPath == pathEnv {
 		return *runtimeCached
 	}
 	info := probeRuntimesFor(ctx, pref)
 	if info.OK() {
 		runtimeCached = &info
 		runtimeCachedPref = pref
+		runtimeCachedPath = pathEnv
 	}
 	return info
 }
@@ -143,38 +165,55 @@ func DetectAgentSandboxRuntime(ctx context.Context, pref string) RuntimeInfo {
 // DetectAvailableRuntimes returns all responding container runtimes allowed by
 // GITSLICE_CONTAINER_RUNTIME (docker, podman, and Apple container when
 // auto-detecting, or only the pinned runtime when explicitly configured).
+// Results are cached for availableRuntimesCacheTTL keyed by
+// (GITSLICE_CONTAINER_RUNTIME, PATH) so repeated poll/metadata calls avoid
+// redundant subprocess probes while tests changing env vars see fresh results.
 func DetectAvailableRuntimes(ctx context.Context) []RuntimeInfo {
 	pref, err := ConfiguredRuntimePreference()
 	if err != nil {
 		return nil
 	}
+	key := availableRuntimesCacheKey{pref: pref, path: os.Getenv("PATH")}
+	runtimeMu.Lock()
+	if !availRuntimesAt.IsZero() && availRuntimesKey == key && runtimeNowFn().Sub(availRuntimesAt) < availableRuntimesCacheTTL {
+		cached := append([]RuntimeInfo(nil), availRuntimesCache...)
+		runtimeMu.Unlock()
+		return cached
+	}
+	runtimeMu.Unlock()
+
+	var out []RuntimeInfo
 	if pref != "" {
 		info := DetectRuntime(ctx)
 		if info.OK() {
-			return []RuntimeInfo{info}
+			out = []RuntimeInfo{info}
 		}
-		return nil
+	} else {
+		for _, name := range defaultRuntimeOrder() {
+			path, err := exec.LookPath(name)
+			if err != nil {
+				continue
+			}
+			info := probeRuntime(ctx, name, path)
+			if info.OK() {
+				out = append(out, info)
+			}
+		}
 	}
-	var out []RuntimeInfo
-	for _, name := range defaultRuntimeOrder() {
-		path, err := exec.LookPath(name)
-		if err != nil {
-			continue
-		}
-		info := probeRuntime(ctx, name, path)
-		if info.OK() {
-			out = append(out, info)
-		}
-	}
-	if len(out) > 0 {
-		runtimeMu.Lock()
-		if runtimeCached == nil || runtimeCachedPref != "" {
+
+	runtimeMu.Lock()
+	availRuntimesCache = append([]RuntimeInfo(nil), out...)
+	availRuntimesKey = key
+	availRuntimesAt = runtimeNowFn()
+	if len(out) > 0 && pref == "" {
+		if runtimeCached == nil || runtimeCachedPref != "" || runtimeCachedPath != key.path {
 			first := out[0]
 			runtimeCached = &first
 			runtimeCachedPref = ""
+			runtimeCachedPath = key.path
 		}
-		runtimeMu.Unlock()
 	}
+	runtimeMu.Unlock()
 	return out
 }
 
@@ -327,18 +366,25 @@ func needsHome(ctx context.Context, rt RuntimeInfo, image string) bool {
 	if err := checks.ValidateImageRef(image); err != nil {
 		return false
 	}
+	key := needsHomeCacheKey{runtimePath: rt.Path, image: image}
+	if cached, ok := needsHomeCache.Load(key); ok {
+		return cached.(bool)
+	}
 	cmd := exec.CommandContext(ctx, rt.Path, "image", "inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", "--", image)
 	cmd.Env = containerClientEnv()
 	out, err := cmd.Output()
 	if err != nil {
 		return true
 	}
+	need := true
 	for _, line := range strings.Split(string(out), "\n") {
 		if home, ok := strings.CutPrefix(strings.TrimSpace(line), "HOME="); ok {
-			return home == "" || home == "/" || home == "/root"
+			need = home == "" || home == "/" || home == "/root"
+			break
 		}
 	}
-	return true
+	needsHomeCache.Store(key, need)
+	return need
 }
 
 // CacheRoot is where the folders behind a check's cache paths live.
@@ -475,7 +521,12 @@ func ensurePodmanFallbackRegistriesConf() (string, error) {
 // forgetRuntime drops the remembered runtime, for tests that change PATH.
 func forgetRuntime() {
 	runtimeMu.Lock()
-	defer runtimeMu.Unlock()
 	runtimeCached = nil
 	runtimeCachedPref = ""
+	runtimeCachedPath = ""
+	availRuntimesCache = nil
+	availRuntimesKey = availableRuntimesCacheKey{}
+	availRuntimesAt = time.Time{}
+	runtimeMu.Unlock()
+	needsHomeCache.Clear()
 }

@@ -53,8 +53,40 @@ type StackEntryOutput struct {
 }
 
 // SummarizeChanges labels each edit against base and counts its lines from
-// content already on this machine; it never reads from the server.
+// content already on this machine; it never reads from the server. Files larger
+// than 16 MiB or with NUL bytes in their first 8 KiB are treated as large/binary
+// without loading multi-GB buffers into memory.
 func SummarizeChanges(edits []*corev1.FileEdit, base wsmeta.BaseSnapshot, current map[string]worktree.WorkingFile, cache *clientcache.ObjectCache) []PathChange {
+	probeBase := func(p string) (present, available, eligible, binary bool) {
+		file, ok := base.Files[p]
+		if !ok {
+			return false, true, true, false
+		}
+		if file.Size > worktree.MaxTextConflictBytes {
+			_, bin := worktree.ProbeFileTextEligible(cache, "", file.ContentHash, file.Mode, file.Size)
+			return true, true, false, bin
+		}
+		if cache == nil || !cache.Exists(file.ContentHash) {
+			return true, false, false, false
+		}
+		elig, bin := worktree.ProbeFileTextEligible(cache, "", file.ContentHash, file.Mode, file.Size)
+		return true, true, elig, bin
+	}
+	probeCurrent := func(p string) (present, available, eligible, binary bool) {
+		file, ok := current[p]
+		if !ok {
+			return false, true, true, false
+		}
+		if file.Size > worktree.MaxTextConflictBytes {
+			_, bin := worktree.ProbeFileTextEligible(cache, file.AbsPath, file.ContentHash, file.Mode, file.Size)
+			return true, true, false, bin
+		}
+		if file.AbsPath == "" && (cache == nil || !cache.Exists(file.ContentHash)) {
+			return true, false, false, false
+		}
+		elig, bin := worktree.ProbeFileTextEligible(cache, file.AbsPath, file.ContentHash, file.Mode, file.Size)
+		return true, true, elig, bin
+	}
 	baseData := func(p string) ([]byte, bool) {
 		file, ok := base.Files[p]
 		if !ok {
@@ -99,10 +131,31 @@ func SummarizeChanges(edits []*corev1.FileEdit, base wsmeta.BaseSnapshot, curren
 				change.Kind = "added"
 			}
 		}
+		_, oldAvail, oldElig, oldBin := probeBase(oldPath)
+		newAvail, newElig, newBin := true, true, false
+		if edit.Op != "delete" {
+			_, newAvail, newElig, newBin = probeCurrent(edit.Path)
+		}
+		if oldBin || newBin {
+			change.Binary = true
+			change.Counted = false
+			out = append(out, change)
+			continue
+		}
+		if !oldElig || !newElig {
+			// Over 16 MiB (or ineligible for in-memory text diff): never read full file into RAM.
+			change.Counted = false
+			out = append(out, change)
+			continue
+		}
+		if !oldAvail || !newAvail {
+			out = append(out, change)
+			continue
+		}
 		oldData, oldOK := baseData(oldPath)
-		newData, newOK := currentData(edit.Path)
-		if edit.Op == "delete" {
-			newData, newOK = nil, true
+		newData, newOK := []byte(nil), true
+		if edit.Op != "delete" {
+			newData, newOK = currentData(edit.Path)
 		}
 		if oldOK && newOK {
 			change.Added, change.Removed, change.Binary = diffutil.LineStats(oldData, newData)

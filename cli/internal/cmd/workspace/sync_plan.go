@@ -210,11 +210,27 @@ func ApplySyncMergeStrategyWithOptions(ctx context.Context, repo corev1.Reposito
 	return nil
 }
 
+func canLineMergeConflictSides(cache *clientcache.ObjectCache, baseFile wsmeta.BaseSnapshotFile, localFile worktree.WorkingFile, remoteFile worktree.RemoteFile) bool {
+	if ok, _ := worktree.ProbeFileTextEligible(cache, "", baseFile.ContentHash, baseFile.Mode, baseFile.Size); !ok {
+		return false
+	}
+	if ok, _ := worktree.ProbeFileTextEligible(cache, localFile.AbsPath, localFile.ContentHash, localFile.Mode, localFile.Size); !ok {
+		return false
+	}
+	if ok, _ := worktree.ProbeFileTextEligible(cache, "", remoteFile.ContentHash, remoteFile.Mode, remoteFile.Size); !ok {
+		return false
+	}
+	return true
+}
+
 func workspaceConflictHunks(ctx context.Context, repo corev1.RepositoryServiceClient, cache *clientcache.ObjectCache, oldBaseCommitID, newBaseCommitID string, base wsmeta.BaseSnapshot, current map[string]worktree.WorkingFile, remote map[string]worktree.RemoteFile, conflict wsmeta.Conflict) ([]wsmeta.ConflictHunk, error) {
 	baseFile, baseOK := base.Files[conflict.Path]
 	localFile, localOK := current[conflict.Path]
 	remoteFile, remoteOK := remote[conflict.Path]
 	if !baseOK || !localOK || !remoteOK {
+		return nil, nil
+	}
+	if !canLineMergeConflictSides(cache, baseFile, localFile, remoteFile) {
 		return nil, nil
 	}
 	baseData, baseExists, err := worktree.RemoteFileBytes(ctx, repo, cache, oldBaseCommitID, baseFile, true)
@@ -284,6 +300,9 @@ func tryLineMergeWorkspaceConflictWithOptions(ctx context.Context, repo corev1.R
 	localMode := worktree.NormalizedSnapshotMode(localFile.Mode)
 	remoteMode := worktree.NormalizedSnapshotMode(remoteFile.Mode)
 	if baseMode != localMode || baseMode != remoteMode {
+		return worktree.MergedFile{}, nil, false, nil
+	}
+	if !canLineMergeConflictSides(cache, baseFile, localFile, remoteFile) {
 		return worktree.MergedFile{}, nil, false, nil
 	}
 	baseData, baseExists, err := worktree.RemoteFileBytes(ctx, repo, cache, oldBaseCommitID, baseFile, true)

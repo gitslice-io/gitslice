@@ -57,13 +57,17 @@ func discoverCursorTranscript(wsRoot, cwd, homeDir string) (string, bool) {
 }
 
 func parseCursorTranscript(path string) (*SessionTranscript, error) {
+	return parseCursorTranscriptWithFloor(path, nil)
+}
+
+func parseCursorTranscriptWithFloor(path string, floor *CursorPoint) (*SessionTranscript, error) {
 	session := &SessionTranscript{
 		Harness:        HarnessCursor,
 		TranscriptPath: path,
 	}
 	activeModel := ""
 
-	err := openJSONLLines(path, func(lineNum int, raw []byte) error {
+	err := openJSONLLinesFromFloor(path, floor, func(lineNum int, raw []byte) error {
 		var m map[string]any
 		if err := json.Unmarshal(raw, &m); err != nil {
 			return nil

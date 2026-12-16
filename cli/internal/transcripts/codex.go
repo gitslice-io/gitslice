@@ -81,6 +81,10 @@ func codexSessionMatchesWorkspace(path, wsRoot, cwd string) bool {
 }
 
 func parseCodexTranscript(path string) (*SessionTranscript, error) {
+	return parseCodexTranscriptWithFloor(path, nil)
+}
+
+func parseCodexTranscriptWithFloor(path string, floor *CursorPoint) (*SessionTranscript, error) {
 	session := &SessionTranscript{
 		Harness:        HarnessCodex,
 		TranscriptPath: path,
@@ -88,7 +92,7 @@ func parseCodexTranscript(path string) (*SessionTranscript, error) {
 	activeModel := ""
 	callIdxByID := map[string][2]int{}
 
-	err := openJSONLLines(path, func(lineNum int, raw []byte) error {
+	err := openJSONLLinesFromFloor(path, floor, func(lineNum int, raw []byte) error {
 		var env struct {
 			ID        string         `json:"id"`
 			Timestamp string         `json:"timestamp"`

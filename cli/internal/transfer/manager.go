@@ -12,11 +12,11 @@ import (
 	"time"
 
 	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/contracts/grpccomp"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/encoding/gzip"
 	grpcstatus "google.golang.org/grpc/status"
 )
 
@@ -132,14 +132,32 @@ func (tm *Manager) FetchFilesToCache(ctx context.Context, req FetchRequest) (Fet
 		small = append(small, t)
 	}
 
-	for _, t := range large {
-		nBytes, fetched, err := tm.streamTargetToCache(ctx, req.CommitID, req.RootTreeID, t)
-		if err != nil {
-			return res, err
+	var mu sync.Mutex
+	if len(large) > 0 {
+		largeGroup, largeCtx := errgroup.WithContext(ctx)
+		largeLimit := LargeDownloadWorkers
+		if len(large) < largeLimit {
+			largeLimit = len(large)
 		}
-		if fetched {
-			res.FetchedFiles++
-			res.FetchedBytes += nBytes
+		largeGroup.SetLimit(largeLimit)
+		for _, t := range large {
+			target := t
+			largeGroup.Go(func() error {
+				nBytes, fetched, err := tm.streamTargetToCache(largeCtx, req.CommitID, req.RootTreeID, target)
+				if err != nil {
+					return err
+				}
+				if fetched {
+					mu.Lock()
+					res.FetchedFiles++
+					res.FetchedBytes += nBytes
+					mu.Unlock()
+				}
+				return nil
+			})
+		}
+		if err := largeGroup.Wait(); err != nil {
+			return res, err
 		}
 	}
 
@@ -171,7 +189,6 @@ func (tm *Manager) FetchFilesToCache(ctx context.Context, req FetchRequest) (Fet
 		workers = BatchWorkers
 	}
 
-	var mu sync.Mutex
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(workers)
 	for _, b := range batches {
@@ -205,13 +222,26 @@ func (tm *Manager) fetchBatch(
 			RootTreeId: rootTreeID,
 			Paths:      paths,
 			Slice:      tm.SliceRef,
-		}, grpc.UseCompressor(gzip.Name))
+		}, grpc.UseCompressor(grpccomp.ZstdName))
 		return callErr
 	})
 	if err != nil {
 		code := grpcstatus.Code(err)
 		if code == codes.Unimplemented || code == codes.ResourceExhausted || code == codes.NotFound {
 			for _, t := range targets {
+				if t.ContentHash != "" && tm.Cache != nil {
+					nBytes, ok, singleErr := tm.fetchSingleTargetToCache(ctx, commitID, rootTreeID, t)
+					if singleErr != nil {
+						return singleErr
+					}
+					if ok {
+						mu.Lock()
+						out.FetchedFiles++
+						out.FetchedBytes += nBytes
+						mu.Unlock()
+					}
+					continue
+				}
 				data, ok, singleErr := tm.FetchSingleTarget(ctx, commitID, rootTreeID, t)
 				if singleErr != nil {
 					return singleErr
@@ -272,31 +302,44 @@ func (tm *Manager) fetchBatch(
 	return nil
 }
 
+// streamBlobToCache streams a single blob directly from ReadBlobStream into
+// tm.Cache via PutReader without buffering the entire payload in memory.
+func (tm *Manager) streamBlobToCache(ctx context.Context, contentHash, expectedHash, pathLabel string) (int64, error) {
+	if expectedHash == "" {
+		expectedHash = contentHash
+	}
+	var cachedSize int64
+	err := RetryTransient(ctx, DefaultRPCMaxAttempts, func() error {
+		stream, callErr := tm.Blob.ReadBlobStream(ctx, &corev1.ReadBlobStreamRequest{
+			Slice:       tm.SliceRef,
+			ContentHash: contentHash,
+		})
+		if callErr != nil {
+			return callErr
+		}
+		cached, putErr := tm.Cache.PutReader(NewBlobStreamReader(stream))
+		if putErr != nil {
+			return putErr
+		}
+		if expectedHash != "" && cached.ContentHash != expectedHash {
+			return fmt.Errorf("content hash mismatch for %s: got %s, want %s", firstNonEmpty(pathLabel, expectedHash), cached.ContentHash, expectedHash)
+		}
+		cachedSize = cached.Size
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return cachedSize, nil
+}
+
 func (tm *Manager) streamTargetToCache(
 	ctx context.Context,
 	commitID, rootTreeID string,
 	target RemoteReadTarget,
 ) (int64, bool, error) {
 	if tm.Blob != nil && target.ContentHash != "" && tm.Cache != nil {
-		var cachedSize int64
-		err := RetryTransient(ctx, DefaultRPCMaxAttempts, func() error {
-			stream, callErr := tm.Blob.ReadBlobStream(ctx, &corev1.ReadBlobStreamRequest{
-				Slice:       tm.SliceRef,
-				ContentHash: target.ContentHash,
-			})
-			if callErr != nil {
-				return callErr
-			}
-			cached, putErr := tm.Cache.PutReader(NewBlobStreamReader(stream))
-			if putErr != nil {
-				return putErr
-			}
-			if cached.ContentHash != target.ContentHash {
-				return fmt.Errorf("content hash mismatch for %s: got %s, want %s", firstNonEmpty(target.Path, target.ContentHash), cached.ContentHash, target.ContentHash)
-			}
-			cachedSize = cached.Size
-			return nil
-		})
+		cachedSize, err := tm.streamBlobToCache(ctx, target.ContentHash, target.ContentHash, target.Path)
 		if err == nil {
 			return cachedSize, true, nil
 		}
@@ -307,26 +350,117 @@ func (tm *Manager) streamTargetToCache(
 	if target.Path == "" {
 		return 0, false, fmt.Errorf("cannot fetch hash-only target %s without BlobServiceClient", target.ContentHash)
 	}
+	if tm.Cache != nil && target.ContentHash != "" {
+		return tm.fetchSingleTargetToCache(ctx, commitID, rootTreeID, target)
+	}
 	data, ok, err := tm.FetchSingleTarget(ctx, commitID, rootTreeID, target)
 	return int64(len(data)), ok, err
 }
 
+// fetchSingleTargetToCache stores one target into tm.Cache without keeping a
+// multi-GB []byte buffer in RAM for streamed blobs.
+func (tm *Manager) fetchSingleTargetToCache(
+	ctx context.Context,
+	commitID, rootTreeID string,
+	target RemoteReadTarget,
+) (int64, bool, error) {
+	if tm.Blob != nil && target.ContentHash != "" && tm.Cache != nil {
+		cachedSize, err := tm.streamBlobToCache(ctx, target.ContentHash, target.ContentHash, target.Path)
+		if err == nil {
+			return cachedSize, true, nil
+		}
+		if grpcstatus.Code(err) != codes.NotFound && grpcstatus.Code(err) != codes.Unimplemented {
+			return 0, false, err
+		}
+	}
+	reader, ok := tm.Repo.(fileReader)
+	if !ok || tm.Repo == nil {
+		return 0, false, fmt.Errorf("repository client cannot read %s", target.Path)
+	}
+	var read *corev1.ReadFileResponse
+	err := RetryTransient(ctx, DefaultRPCMaxAttempts, func() error {
+		var callErr error
+		read, callErr = reader.ReadFile(ctx, &corev1.ReadFileRequest{
+			CommitId:   commitID,
+			RootTreeId: rootTreeID,
+			Path:       target.Path,
+			Slice:      tm.SliceRef,
+		}, grpc.UseCompressor(grpccomp.ZstdName))
+		return callErr
+	})
+	resolver, canResolve := tm.Repo.(pathResolver)
+	if grpcstatus.Code(err) == codes.ResourceExhausted && tm.Blob != nil && canResolve {
+		resolved, resErr := resolver.ResolvePath(ctx, &corev1.ResolvePathRequest{
+			CommitId: commitID,
+			Path:     target.Path,
+			Slice:    tm.SliceRef,
+		})
+		if grpcstatus.Code(resErr) == codes.NotFound {
+			return 0, false, nil
+		}
+		if resErr != nil {
+			return 0, false, resErr
+		}
+		hash := resolved.GetEntry().GetContentHash()
+		if hash == "" {
+			return 0, false, err
+		}
+		expected := target.ContentHash
+		if expected == "" {
+			expected = hash
+		}
+		cachedSize, streamErr := tm.streamBlobToCache(ctx, hash, expected, target.Path)
+		if streamErr != nil {
+			return 0, false, streamErr
+		}
+		return cachedSize, true, nil
+	}
+	if grpcstatus.Code(err) == codes.NotFound {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	data := read.GetData()
+	if _, verifyErr := PutVerifiedCachedBytes(tm.Cache, target.Path, target.ContentHash, data); verifyErr != nil {
+		return 0, false, verifyErr
+	}
+	return int64(len(data)), true, nil
+}
+
 // FetchSingleTarget reads one file via blob stream or unary ReadFile.
+// When tm.Cache is configured, ReadBlobStream writes directly into
+// tm.Cache.PutReader via streamBlobToCache instead of buffering through
+// ReadBlobStreamBytes.
 func (tm *Manager) FetchSingleTarget(
 	ctx context.Context,
 	commitID, rootTreeID string,
 	target RemoteReadTarget,
 ) ([]byte, bool, error) {
 	if tm.Blob != nil && target.ContentHash != "" {
-		data, err := ReadBlobStreamBytes(ctx, tm.Blob, tm.SliceRef, target.ContentHash, 0, 0)
-		if err == nil {
-			if _, verifyErr := PutVerifiedCachedBytes(tm.Cache, target.Path, target.ContentHash, data); verifyErr != nil {
-				return nil, false, verifyErr
+		if tm.Cache != nil {
+			_, err := tm.streamBlobToCache(ctx, target.ContentHash, target.ContentHash, target.Path)
+			if err == nil {
+				data, readErr := tm.Cache.Read(target.ContentHash)
+				if readErr != nil {
+					return nil, false, readErr
+				}
+				return data, true, nil
 			}
-			return data, true, nil
-		}
-		if grpcstatus.Code(err) != codes.NotFound && grpcstatus.Code(err) != codes.Unimplemented {
-			return nil, false, err
+			if grpcstatus.Code(err) != codes.NotFound && grpcstatus.Code(err) != codes.Unimplemented {
+				return nil, false, err
+			}
+		} else {
+			data, err := ReadBlobStreamBytes(ctx, tm.Blob, tm.SliceRef, target.ContentHash, 0, 0)
+			if err == nil {
+				if _, verifyErr := PutVerifiedCachedBytes(tm.Cache, target.Path, target.ContentHash, data); verifyErr != nil {
+					return nil, false, verifyErr
+				}
+				return data, true, nil
+			}
+			if grpcstatus.Code(err) != codes.NotFound && grpcstatus.Code(err) != codes.Unimplemented {
+				return nil, false, err
+			}
 		}
 	}
 	reader, ok := tm.Repo.(fileReader)
@@ -341,7 +475,7 @@ func (tm *Manager) FetchSingleTarget(
 			RootTreeId: rootTreeID,
 			Path:       target.Path,
 			Slice:      tm.SliceRef,
-		}, grpc.UseCompressor(gzip.Name))
+		}, grpc.UseCompressor(grpccomp.ZstdName))
 		return callErr
 	})
 	resolver, canResolve := tm.Repo.(pathResolver)
@@ -364,6 +498,16 @@ func (tm *Manager) FetchSingleTarget(
 		expected := target.ContentHash
 		if expected == "" {
 			expected = hash
+		}
+		if tm.Cache != nil {
+			if _, streamErr := tm.streamBlobToCache(ctx, hash, expected, target.Path); streamErr != nil {
+				return nil, false, streamErr
+			}
+			data, readErr := tm.Cache.Read(expected)
+			if readErr != nil {
+				return nil, false, readErr
+			}
+			return data, true, nil
 		}
 		data, streamErr := ReadBlobStreamBytes(ctx, tm.Blob, tm.SliceRef, hash, 0, 0)
 		if streamErr != nil {

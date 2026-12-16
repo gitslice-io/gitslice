@@ -6,13 +6,13 @@ import (
 	"sync"
 
 	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/contracts/grpccomp"
 	"gitslice.io/gitslice/core/diffutil"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/encoding/gzip"
 	grpcstatus "google.golang.org/grpc/status"
 )
 
@@ -133,7 +133,7 @@ func BatchReadCommitDiffFiles(
 			res, callErr = repo.ReadFiles(bctx, &corev1.ReadFilesRequest{
 				CommitId: commit.Id,
 				Paths:    sub,
-			}, grpc.UseCompressor(gzip.Name))
+			}, grpc.UseCompressor(grpccomp.ZstdName))
 			return callErr
 		})
 		if err == nil {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"gitslice.io/gitslice/cli/internal/checkexec"
 	"gitslice.io/gitslice/contracts/checks"
@@ -17,7 +18,7 @@ const (
 	// cached sandbox images for built-in npm-installable coding agent harnesses.
 	DefaultAgentBaseImage = "node:22-bookworm-slim"
 
-	agentSandboxImageLabelPrefix = "io.gitslice.agent.sandbox="
+	agentSandboxImageLabelPrefix = checkexec.AgentSandboxImageLabelKey + "="
 )
 
 // ResolveAgentSandboxImage returns the container image to run for a sandboxed
@@ -51,15 +52,21 @@ func ResolveAgentSandboxImage(ctx context.Context, rt checkexec.RuntimeInfo, har
 	}
 
 	tag := agentSandboxImageTag(h, dockerfile)
-	if _, _, err := checkexec.BuildCachedDockerfile(
+	_, cached, err := checkexec.BuildCachedDockerfile(
 		ctx,
 		rt.Path,
 		tag,
 		agentSandboxImageLabelPrefix+h,
 		dockerfile,
 		checks.DefaultBuildTimeout,
-	); err != nil {
+	)
+	if err != nil {
 		return "", fmt.Errorf("build agent sandbox image %s: %w", tag, err)
+	}
+	if !cached {
+		pruneCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		checkexec.PruneAgentSandboxImages(pruneCtx, rt, h, tag)
+		cancel()
 	}
 	return tag, nil
 }

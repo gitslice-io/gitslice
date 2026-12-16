@@ -97,7 +97,10 @@ func TestMiddlewareExemptsProbesMetricsOptionsAndDaemonStreams(t *testing.T) {
 		httptest.NewRequest(http.MethodGet, "/readyz", nil),
 		httptest.NewRequest(http.MethodPost, "/grpc.health.v1.Health/Check", nil),
 		httptest.NewRequest(http.MethodPost, "/grpc.health.v1.Health/Watch", nil),
+		httptest.NewRequest(http.MethodPost, RunnerConnectPath, nil),
+		httptest.NewRequest(http.MethodPost, RunnerStandbyPollPath, nil),
 		httptest.NewRequest(http.MethodPost, DaemonConnectPath, nil),
+		httptest.NewRequest(http.MethodPost, DaemonStandbyPollPath, nil),
 	}
 	for _, req := range exempt {
 		rec := httptest.NewRecorder()

@@ -143,6 +143,10 @@ func addPathHeadRefreshPath(seen map[string]bool, p string, recursiveSelf, inclu
 }
 
 func applyPathHeadEditsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, changesetID, patchsetID string, edits []*corev1.FileEdit) error {
+	return applyPathHeadEditsWithLockedHeadsTx(ctx, tx, d, targetRef, changesetID, patchsetID, edits, lockedPathHeads{})
+}
+
+func applyPathHeadEditsWithLockedHeadsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, changesetID, patchsetID string, edits []*corev1.FileEdit, prelocked lockedPathHeads) error {
 	targetRef = normalizeTargetRef(targetRef)
 	writeSet := make(map[string]struct{}, len(edits)*2)
 	writePaths := make([]string, 0, len(edits)*2)
@@ -165,19 +169,42 @@ func applyPathHeadEditsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targ
 			}
 		}
 	}
+	heads := make(map[string]PathHead, len(prelocked.heads)+len(writePaths)+len(ancestorPaths))
+	for p, head := range prelocked.heads {
+		heads[p] = head
+	}
+	missingAncestorPaths := make([]string, 0, len(ancestorPaths))
+	for _, p := range uniqueSortedStrings(ancestorPaths) {
+		if _, alreadyLocked := heads[p]; !alreadyLocked {
+			missingAncestorPaths = append(missingAncestorPaths, p)
+		}
+	}
+	missingWritePaths := make([]string, 0, len(writePaths))
+	for _, p := range uniqueSortedStrings(writePaths) {
+		if _, alreadyExclusive := prelocked.exclusive[p]; !alreadyExclusive {
+			missingWritePaths = append(missingWritePaths, p)
+		}
+	}
 	// Existing ancestor directories are only checked for existence by
 	// ensureAncestorDirs and skipped when already present; locking them
 	// FOR SHARE avoids serializing disjoint file submits on a shared parent.
-	heads, err := getPathHeadsSharedTx(ctx, tx, d, targetRef, uniqueSortedStrings(ancestorPaths))
-	if err != nil {
-		return err
+	if len(missingAncestorPaths) > 0 {
+		ancestorHeads, err := getPathHeadsSharedTx(ctx, tx, d, targetRef, missingAncestorPaths)
+		if err != nil {
+			return err
+		}
+		for p, head := range ancestorHeads {
+			heads[p] = head
+		}
 	}
-	writeHeads, err := getPathHeadsTx(ctx, tx, targetRef, uniqueSortedStrings(writePaths))
-	if err != nil {
-		return err
-	}
-	for p, head := range writeHeads {
-		heads[p] = head
+	if len(missingWritePaths) > 0 {
+		writeHeads, err := getPathHeadsTx(ctx, tx, targetRef, missingWritePaths)
+		if err != nil {
+			return err
+		}
+		for p, head := range writeHeads {
+			heads[p] = head
+		}
 	}
 	blobs, err := getBlobsTx(ctx, tx, blobIDsForEdits(edits))
 	if err != nil {

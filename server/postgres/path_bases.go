@@ -14,7 +14,12 @@ func isSharedAncestorPathBaseCheck(check string) bool {
 	return check == "ancestor_not_file" || check == "ancestor_dir_exists"
 }
 
-func (s *ChangesetStore) validateAcceptedPathBasesTx(ctx context.Context, tx *sql.Tx, targetRef, currentCommitID string, bases []*corev1.PathBase) error {
+type lockedPathHeads struct {
+	heads     map[string]PathHead
+	exclusive map[string]struct{}
+}
+
+func (s *ChangesetStore) validateAcceptedPathBasesTx(ctx context.Context, tx *sql.Tx, targetRef, currentCommitID string, bases []*corev1.PathBase) (lockedPathHeads, error) {
 	targetRef = normalizeTargetRef(targetRef)
 	exclusiveSet := make(map[string]struct{}, len(bases))
 	for _, base := range bases {
@@ -41,14 +46,16 @@ func (s *ChangesetStore) validateAcceptedPathBasesTx(ctx context.Context, tx *sq
 	d := dialectForDB(s.db)
 	heads, err := getPathHeadsSharedTx(ctx, tx, d, targetRef, sharedPaths)
 	if err != nil {
-		return err
+		return lockedPathHeads{}, err
 	}
 	exclusiveHeads, err := getPathHeadsTx(ctx, tx, targetRef, exclusivePaths)
 	if err != nil {
-		return err
+		return lockedPathHeads{}, err
 	}
+	lockedExclusive := make(map[string]struct{}, len(exclusivePaths))
 	for p, head := range exclusiveHeads {
 		heads[p] = head
+		lockedExclusive[p] = struct{}{}
 	}
 
 	missingShared := make([]string, 0)
@@ -71,36 +78,37 @@ func (s *ChangesetStore) validateAcceptedPathBasesTx(ctx context.Context, tx *sq
 
 		initialHeads, err := s.initialAcceptedPathHeadsTx(ctx, tx, targetRef, currentCommitID, missingPaths)
 		if err != nil {
-			return err
+			return lockedPathHeads{}, err
 		}
 		if err := insertInitialPathHeadsTx(ctx, tx, d, targetRef, initialHeads); err != nil {
-			return err
+			return lockedPathHeads{}, err
 		}
 		initShared, err := getPathHeadsSharedTx(ctx, tx, d, targetRef, missingShared)
 		if err != nil {
-			return err
+			return lockedPathHeads{}, err
 		}
 		for p, head := range initShared {
 			heads[p] = head
 		}
 		initExclusive, err := getPathHeadsTx(ctx, tx, targetRef, missingExclusive)
 		if err != nil {
-			return err
+			return lockedPathHeads{}, err
 		}
 		for p, head := range initExclusive {
 			heads[p] = head
+			lockedExclusive[p] = struct{}{}
 		}
 	}
 	for _, base := range bases {
 		head, ok := heads[base.Path]
 		if !ok {
-			return ErrNotFound
+			return lockedPathHeads{}, ErrNotFound
 		}
 		if err := validateAcceptedPathBase(head, base); err != nil {
-			return err
+			return lockedPathHeads{}, err
 		}
 	}
-	return nil
+	return lockedPathHeads{heads: heads, exclusive: lockedExclusive}, nil
 }
 
 func (s *ChangesetStore) initialAcceptedPathHeadsTx(ctx context.Context, tx *sql.Tx, targetRef, currentCommitID string, paths []string) ([]PathHead, error) {

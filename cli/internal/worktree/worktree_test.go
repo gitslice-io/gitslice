@@ -17,6 +17,8 @@ import (
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 func TestUserErrorAndTranslation(t *testing.T) {
@@ -384,6 +386,10 @@ type fakePaginatedRepo struct {
 
 func (f *fakePaginatedRepo) ListDirectory(_ context.Context, req *corev1.ListDirectoryRequest, _ ...grpc.CallOption) (*corev1.ListDirectoryResponse, error) {
 	return f.pages[req.Cursor], nil
+}
+
+func (f *fakePaginatedRepo) Checkout(_ context.Context, _ *corev1.CheckoutRequest, _ ...grpc.CallOption) (corev1.RepositoryService_CheckoutClient, error) {
+	return nil, grpcstatus.Error(codes.Unimplemented, "unimplemented in fakePaginatedRepo")
 }
 
 func TestListDirectoryPages(t *testing.T) {

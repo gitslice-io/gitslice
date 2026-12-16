@@ -15,6 +15,7 @@ import (
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/checks"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -209,20 +210,33 @@ type Daemon struct {
 	maintenanceRunning     bool
 	lastDiskMaintenanceAt  time.Time
 	diskMaintenanceEnabled atomic.Bool
+
+	// treeFetchFlight coalesces concurrent commit tree/blob fetches across
+	// sibling checks on the same ResultTreeId.
+	treeFetchFlight singleflight.Group
+
+	// warmWritebackMu guards deduplication of concurrent warm-cache writebacks
+	// for the same (slice, mount, scope) key and lazy initialization of
+	// warmWritebackSlots.
+	warmWritebackMu       sync.Mutex
+	warmWritebackInFlight map[string]struct{}
+	warmWritebackSlots    chan struct{}
 }
 
 // NewDaemon constructs a Daemon with initialized state maps and instance ID.
 func NewDaemon(baseCtx context.Context, host HostCallbacks) *Daemon {
 	return &Daemon{
-		Host:            host,
-		BaseCtx:         baseCtx,
-		checkRuns:       map[string]context.CancelFunc{},
-		recentCheckRuns: map[string]struct{}{},
-		CheckSlots:      CheckSlotsFromEnv(),
-		InstanceID:      NewInstanceID(),
-		eventRelay:      newEventRelayHub(),
-		wakeStandby:     make(chan struct{}, 1),
-		connectedCh:     make(chan struct{}),
+		Host:                  host,
+		BaseCtx:               baseCtx,
+		checkRuns:             map[string]context.CancelFunc{},
+		recentCheckRuns:       map[string]struct{}{},
+		CheckSlots:            CheckSlotsFromEnv(),
+		InstanceID:            NewInstanceID(),
+		eventRelay:            newEventRelayHub(),
+		wakeStandby:           make(chan struct{}, 1),
+		connectedCh:           make(chan struct{}),
+		warmWritebackInFlight: map[string]struct{}{},
+		warmWritebackSlots:    make(chan struct{}, defaultWarmCacheWritebackWorkers),
 	}
 }
 
@@ -482,6 +496,18 @@ func (d *Daemon) CurrentDaemonID() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.DaemonID
+}
+
+// Connected reports whether the daemon currently holds an active gRPC Connect
+// push stream (as opposed to detached standby or reconnecting).
+func (d *Daemon) Connected() bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	connected := d.SendQueue != nil
+	d.mu.Unlock()
+	return connected
 }
 
 // UpgradedBinaryPath returns the binary path installed when Run returned

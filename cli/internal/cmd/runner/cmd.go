@@ -113,17 +113,6 @@ func (d Deps) envServerAddr(app clibase.App) func() string {
 	}
 }
 
-func (d Deps) checkTreeWriter() runnerd.CheckTreeWriter {
-	w := d.CheckTreeWriter
-	if w.EnsureDir == nil {
-		w.EnsureDir = workspace.EnsureConfinedDir
-	}
-	if w.WriteFile == nil {
-		w.WriteFile = workspace.WriteConfinedFile
-	}
-	return w
-}
-
 // MetadataOutput is the structured JSON representation of runner host metadata.
 type MetadataOutput struct {
 	OS                string   `json:"os,omitempty"`

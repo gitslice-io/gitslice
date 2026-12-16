@@ -71,20 +71,22 @@ func (t *activeRunTracker) Cancel(runID string) bool {
 }
 
 type pollAgentOptions struct {
-	Harnesses    []string
-	CustomCmd    string
-	Sandbox      string
-	AgentRuntime string
-	Image        string
-	PassEnv      []string
-	EgressAllow  []string
-	UseProxy     *bool
-	Memory       string
-	CPUs         string
-	ServerAddr   string
-	Insecure     bool
-	WakeCh       <-chan struct{}
-	ActiveRuns   *activeRunTracker
+	Harnesses            []string
+	CustomCmd            string
+	Sandbox              string
+	AgentRuntime         string
+	Image                string
+	PassEnv              []string
+	EgressAllow          []string
+	UseProxy             *bool
+	Memory               string
+	CPUs                 string
+	ServerAddr           string
+	Insecure             bool
+	WakeCh               <-chan struct{}
+	PushConnected        func() bool
+	PushFallbackInterval time.Duration
+	ActiveRuns           *activeRunTracker
 }
 
 type agentFlagInput struct {
@@ -245,40 +247,7 @@ func executeAgentRunnerJob(ctx context.Context, client *http.Client, baseURL str
 	agentOpts.ActiveRuns.Register(job.RunID, cancelJob)
 	defer agentOpts.ActiveRuns.Unregister(job.RunID)
 
-	var logMu sync.Mutex
-	var logBuf []map[string]string
-	flushLogs := func() {
-		logMu.Lock()
-		if len(logBuf) == 0 {
-			logMu.Unlock()
-			return
-		}
-		batch := logBuf
-		logBuf = nil
-		logMu.Unlock()
-		_ = callRunnerRPC(context.Background(), client, baseURL, "AppendRunLog", map[string]any{
-			"runToken": job.RunToken,
-			"lines":    batch,
-		})
-	}
-
-	stopFlusher := make(chan struct{})
-	var flusherWG sync.WaitGroup
-	flusherWG.Add(1)
-	go func() {
-		defer flusherWG.Done()
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				flushLogs()
-			case <-stopFlusher:
-				flushLogs()
-				return
-			}
-		}
-	}()
+	logStreamer := newAsyncRunLogStreamer(client, baseURL, job.RunToken)
 
 	timeout := 20 * time.Minute
 	if job.TimeoutMs > 0 {
@@ -331,18 +300,11 @@ func executeAgentRunnerJob(ctx context.Context, client *http.Client, baseURL str
 		SecretMaskValues: maskVals,
 		Timeout:          timeout,
 		OnLogLine: func(stream, line string) {
-			logMu.Lock()
-			logBuf = append(logBuf, map[string]string{"stream": stream, "text": line})
-			shouldFlush := len(logBuf) >= 20
-			logMu.Unlock()
-			if shouldFlush {
-				flushLogs()
-			}
+			logStreamer.Enqueue(stream, line)
 		},
 	})
 
-	close(stopFlusher)
-	flusherWG.Wait()
+	logStreamer.Close()
 
 	for k, v := range res.Outputs {
 		if k == "" || v == "" {

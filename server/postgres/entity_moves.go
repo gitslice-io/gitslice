@@ -12,11 +12,14 @@ import (
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/sqldb"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
 	maxSimilarityMoveCandidates = 64
 	maxSimilarityBlobBytes      = 512 << 10 // 512 KiB
+	similarityCacheMaxBlobBytes = 4 << 20   // 4 MiB: match cache.Store full-object caching threshold
+	similarityFetchConcurrency  = 8
 	minMoveSimilarity           = 0.50
 	minExactCopyBytes           = 128
 )
@@ -514,7 +517,12 @@ func (s *ChangesetStore) readSimilarityBlobsTx(ctx context.Context, tx *sql.Tx, 
 	if len(hashes) == 0 || s.objects == nil {
 		return nil, nil
 	}
-	locations := make(map[string]string, len(hashes))
+	type blobTarget struct {
+		hash string
+		loc  string
+		size int64
+	}
+	locations := make(map[string]blobTarget, len(hashes))
 	err := sqldb.ChunkSlice(hashes, 500, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
 		rows, err := tx.QueryContext(ctx, `
@@ -539,29 +547,60 @@ func (s *ChangesetStore) readSimilarityBlobsTx(ctx context.Context, tx *sql.Tx, 
 			if sz <= 0 || sz > maxSimilarityBlobBytes || strings.TrimSpace(loc) == "" {
 				continue
 			}
-			locations[h] = loc
+			locations[h] = blobTarget{hash: h, loc: loc, size: sz}
 		}
 		return rows.Err()
 	})
 	if err != nil {
 		return nil, err
 	}
+	if len(locations) == 0 {
+		return map[string][]byte{}, nil
+	}
 
-	out := make(map[string][]byte, len(locations))
-	for h, loc := range locations {
-		rc, err := s.objects.Get(ctx, loc, 0, maxSimilarityBlobBytes)
-		if err != nil {
-			continue
+	targets := make([]blobTarget, 0, len(locations))
+	for _, h := range hashes {
+		if t, ok := locations[h]; ok {
+			targets = append(targets, t)
 		}
-		data, err := io.ReadAll(io.LimitReader(rc, maxSimilarityBlobBytes+1))
-		_ = rc.Close()
-		if err != nil || len(data) == 0 || len(data) > maxSimilarityBlobBytes {
-			continue
+	}
+
+	fetched := make([][]byte, len(targets))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(similarityFetchConcurrency)
+	for i, target := range targets {
+		i, target := i, target
+		g.Go(func() error {
+			if gctx.Err() != nil {
+				return nil
+			}
+			readLen := int64(maxSimilarityBlobBytes)
+			if target.size <= similarityCacheMaxBlobBytes {
+				readLen = 0
+			}
+			rc, err := s.objects.Get(gctx, target.loc, 0, readLen)
+			if err != nil {
+				return nil
+			}
+			data, err := io.ReadAll(io.LimitReader(rc, maxSimilarityBlobBytes+1))
+			_ = rc.Close()
+			if err != nil || len(data) == 0 || len(data) > maxSimilarityBlobBytes {
+				return nil
+			}
+			if bytes.IndexByte(data, 0) >= 0 {
+				return nil // skip binary blobs
+			}
+			fetched[i] = data
+			return nil
+		})
+	}
+	_ = g.Wait()
+
+	out := make(map[string][]byte, len(targets))
+	for i, target := range targets {
+		if fetched[i] != nil {
+			out[target.hash] = fetched[i]
 		}
-		if bytes.IndexByte(data, 0) >= 0 {
-			continue // skip binary blobs
-		}
-		out[h] = data
 	}
 	return out, nil
 }

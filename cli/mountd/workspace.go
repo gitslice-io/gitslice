@@ -445,6 +445,22 @@ func (w *AttachedWorkspace) moveLayers(req ControlRequest, reply *ControlReply) 
 	if staleKeepNew != "" {
 		RemoveStaleManifests(w.env.MountsRoot, w.rec.ID, staleKeepNew, staleKeepPrev)
 	}
+	if len(req.Paths) > 0 {
+		seen := make(map[string]struct{}, len(changed)+len(req.Paths))
+		for _, p := range changed {
+			seen[p] = struct{}{}
+		}
+		for _, p := range req.Paths {
+			if p == "" {
+				continue
+			}
+			if _, ok := seen[p]; !ok {
+				seen[p] = struct{}{}
+				changed = append(changed, p)
+			}
+		}
+		sort.Strings(changed)
+	}
 	w.invalidatePaths(changed)
 	if w.hasRedirects() {
 		w.applyAllRedirects()
@@ -954,6 +970,11 @@ func (w *AttachedWorkspace) Handle(req ControlRequest) (reply ControlReply) {
 		reply.CurrentSeq = log.CurrentSeq
 		reply.Truncated = log.Truncated
 		reply.Events = log.Events
+	case "invalidate":
+		if len(req.Paths) > 0 {
+			w.invalidatePaths(req.Paths)
+			reply.Changed = len(req.Paths)
+		}
 	case "unmount":
 		go w.Unmount()
 	}

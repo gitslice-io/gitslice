@@ -2,6 +2,7 @@ package checkexec
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 const (
 	networkNamePrefix          = "gitslice-net-"
 	serviceNamePrefix          = "gitslice-svc-"
+	agentContainerNamePrefix   = "gitslice-agent-"
 	managedLabelKey            = "gitslice.managed"
 	ownerPIDLabelKey           = "gitslice.owner_pid"
 	defaultServiceReadyTimeout = 60 * time.Second
@@ -351,11 +353,11 @@ func isNetworkPoolExhausted(msg string) bool {
 		strings.Contains(lower, "pool overlaps with other one")
 }
 
-// CleanupOrphanedResources removes orphaned gitslice-run-* / gitslice-svc-*
-// containers, unused gitslice-net-* networks, dangling anonymous volumes, and
-// excess built CI images on the detected container runtime. Containers owned
-// by a live daemon process and resources attached to active containers are
-// left untouched.
+// CleanupOrphanedResources removes orphaned gitslice-run-* / gitslice-svc-* /
+// gitslice-agent-* containers, unused gitslice-net-* networks, dangling
+// anonymous volumes, and excess built CI / agent sandbox images on the detected
+// container runtime. Containers owned by a live daemon process and resources
+// attached to active containers are left untouched.
 func CleanupOrphanedResources(ctx context.Context) int {
 	rt := DetectRuntime(ctx)
 	if strings.TrimSpace(rt.Path) == "" {
@@ -365,44 +367,118 @@ func CleanupOrphanedResources(ctx context.Context) int {
 	removed += CleanupOrphanedNetworks(ctx, rt)
 	removed += CleanupOrphanedAnonymousVolumes(ctx, rt)
 	removed += pruneAllBuiltImages(ctx, rt, keptTotalBuiltImages)
+	removed += PruneAgentSandboxImages(ctx, rt, "", "")
 	PruneBuilderCache(ctx, rt)
 	return removed
 }
 
-// CleanupOrphanedAnonymousVolumes removes unreferenced anonymous Docker
-// volumes (dangling=true + com.docker.volume.anonymous) left behind when DB
-// service containers such as postgres, mysql, or tidb were interrupted before
-// normal `rm -f -v` cleanup ran. Named volumes and any volume attached to a
-// container are never touched.
+// CleanupOrphanedAnonymousVolumes removes unreferenced anonymous Docker or
+// Podman volumes left behind when DB service containers such as postgres,
+// mysql, or tidb were interrupted before normal `rm -f -v` cleanup ran. Named
+// volumes and any volume attached to a container are never touched.
 func CleanupOrphanedAnonymousVolumes(ctx context.Context, rt RuntimeInfo) int {
-	if strings.TrimSpace(rt.Path) == "" || rt.Name != "docker" {
+	if strings.TrimSpace(rt.Path) == "" {
 		return 0
 	}
-	lsCmd := exec.CommandContext(
-		ctx,
-		rt.Path,
-		"volume", "ls", "-q",
-		"--filter", "dangling=true",
-		"--filter", "label=com.docker.volume.anonymous",
-	)
-	lsCmd.Env = containerClientEnv()
-	out, err := lsCmd.Output()
-	if err != nil {
+	var names []string
+	switch rt.Name {
+	case "docker":
+		lsCmd := exec.CommandContext(
+			ctx,
+			rt.Path,
+			"volume", "ls", "-q",
+			"--filter", "dangling=true",
+			"--filter", "label=com.docker.volume.anonymous",
+		)
+		lsCmd.Env = containerClientEnv()
+		out, err := lsCmd.Output()
+		if err != nil {
+			return 0
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			if name := strings.TrimSpace(line); name != "" {
+				names = append(names, name)
+			}
+		}
+	case "podman":
+		lsCmd := exec.CommandContext(
+			ctx,
+			rt.Path,
+			"volume", "ls",
+			"--filter", "dangling=true",
+			"--format", "{{.Anonymous}}\t{{.Name}}",
+		)
+		lsCmd.Env = containerEnvForRuntime(rt)
+		if out, err := lsCmd.Output(); err == nil {
+			for _, rawLine := range strings.Split(string(out), "\n") {
+				line := strings.TrimSpace(rawLine)
+				if line == "" {
+					continue
+				}
+				anonStr, name, ok := strings.Cut(line, "\t")
+				if !ok || !strings.EqualFold(strings.TrimSpace(anonStr), "true") {
+					continue
+				}
+				if name = strings.TrimSpace(name); name != "" {
+					names = append(names, name)
+				}
+			}
+		} else {
+			// Fallback for older Podman releases without the .Anonymous template field:
+			// remove only dangling volumes whose names are 64-char hex anonymous IDs.
+			fallbackCmd := exec.CommandContext(
+				ctx,
+				rt.Path,
+				"volume", "ls", "-q",
+				"--filter", "dangling=true",
+			)
+			fallbackCmd.Env = containerEnvForRuntime(rt)
+			fallbackOut, fallbackErr := fallbackCmd.Output()
+			if fallbackErr != nil {
+				return 0
+			}
+			for _, line := range strings.Split(string(fallbackOut), "\n") {
+				name := strings.TrimSpace(line)
+				if isAnonymousHexVolumeName(name) {
+					names = append(names, name)
+				}
+			}
+		}
+	default:
 		return 0
 	}
+
 	removed := 0
-	for _, line := range strings.Split(string(out), "\n") {
-		name := strings.TrimSpace(line)
+	for _, name := range names {
 		if name == "" || strings.HasPrefix(name, "-") || strings.ContainsAny(name, " \t\r\n\x00") {
 			continue
 		}
 		rmCmd := exec.CommandContext(ctx, rt.Path, "volume", "rm", "--", name)
-		rmCmd.Env = containerClientEnv()
+		rmCmd.Env = containerEnvForRuntime(rt)
 		if rmCmd.Run() == nil {
 			removed++
 		}
 	}
 	return removed
+}
+
+func isAnonymousHexVolumeName(name string) bool {
+	if len(name) != 64 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isManagedContainerName(name string) bool {
+	return strings.HasPrefix(name, containerNamePrefix) ||
+		strings.HasPrefix(name, serviceNamePrefix) ||
+		strings.HasPrefix(name, agentContainerNamePrefix)
 }
 
 type managedContainerInfo struct {
@@ -413,12 +489,15 @@ type managedContainerInfo struct {
 	networks    []string
 }
 
-// CleanupOrphanedContainers removes gitslice-run-* and gitslice-svc-*
-// containers left behind by crashed or killed daemons while leaving containers
-// belonging to live daemon processes untouched.
+// CleanupOrphanedContainers removes gitslice-run-*, gitslice-svc-*, and
+// gitslice-agent-* containers left behind by crashed or killed daemons while
+// leaving containers belonging to live daemon processes untouched.
 func CleanupOrphanedContainers(ctx context.Context, rt RuntimeInfo) int {
-	if strings.TrimSpace(rt.Path) == "" || rt.IsAppleContainer() {
+	if strings.TrimSpace(rt.Path) == "" {
 		return 0
+	}
+	if rt.IsAppleContainer() {
+		return cleanupOrphanedAppleContainers(ctx, rt)
 	}
 	lsCmd := exec.CommandContext(
 		ctx,
@@ -444,7 +523,7 @@ func CleanupOrphanedContainers(ctx context.Context, rt RuntimeInfo) int {
 		}
 		fields := strings.Split(line, "\t")
 		name := strings.TrimSpace(fields[0])
-		if !strings.HasPrefix(name, containerNamePrefix) && !strings.HasPrefix(name, serviceNamePrefix) {
+		if !isManagedContainerName(name) {
 			continue
 		}
 		state := ""
@@ -500,6 +579,120 @@ func CleanupOrphanedContainers(ctx context.Context, rt RuntimeInfo) int {
 	return removed
 }
 
+type appleContainerJSONEntry struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Status        string            `json:"status"`
+	State         string            `json:"state"`
+	Labels        map[string]string `json:"labels"`
+	Configuration *struct {
+		ID     string            `json:"id"`
+		Labels map[string]string `json:"labels"`
+	} `json:"configuration"`
+}
+
+func cleanupOrphanedAppleContainers(ctx context.Context, rt RuntimeInfo) int {
+	selfPID := currentPIDFn()
+	containers := listAppleManagedContainers(ctx, rt)
+	removed := 0
+	for _, c := range containers {
+		if !isOrphanedManagedContainer(c, selfPID, nil) {
+			continue
+		}
+		if c.name == "" || strings.HasPrefix(c.name, "-") || strings.ContainsAny(c.name, " \t\r\n\x00") {
+			continue
+		}
+		rmCmd := exec.CommandContext(ctx, rt.Path, "rm", "--force", c.name)
+		rmCmd.Env = containerClientEnv()
+		if rmCmd.Run() == nil {
+			removed++
+			continue
+		}
+		delCmd := exec.CommandContext(ctx, rt.Path, "delete", "--force", c.name)
+		delCmd.Env = containerClientEnv()
+		if delCmd.Run() == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+func listAppleManagedContainers(ctx context.Context, rt RuntimeInfo) []managedContainerInfo {
+	jsonCmd := exec.CommandContext(ctx, rt.Path, "ls", "-a", "--format", "json")
+	jsonCmd.Env = containerClientEnv()
+	if out, err := jsonCmd.Output(); err == nil {
+		var entries []appleContainerJSONEntry
+		if json.Unmarshal(out, &entries) == nil {
+			var containers []managedContainerInfo
+			for _, e := range entries {
+				name := strings.TrimSpace(e.ID)
+				if e.Configuration != nil && strings.TrimSpace(e.Configuration.ID) != "" {
+					name = strings.TrimSpace(e.Configuration.ID)
+				}
+				if name == "" {
+					name = strings.TrimSpace(e.Name)
+				}
+				if !isManagedContainerName(name) {
+					continue
+				}
+				state := strings.ToLower(strings.TrimSpace(firstNonEmptyString(e.Status, e.State)))
+				labels := e.Labels
+				if e.Configuration != nil && len(e.Configuration.Labels) > 0 {
+					labels = e.Configuration.Labels
+				}
+				ownerPID := 0
+				hasOwnerPID := false
+				if labels != nil {
+					if parsed, parseErr := strconv.Atoi(strings.TrimSpace(labels[ownerPIDLabelKey])); parseErr == nil && parsed > 0 {
+						ownerPID = parsed
+						hasOwnerPID = true
+					}
+				}
+				containers = append(containers, managedContainerInfo{
+					name:        name,
+					state:       state,
+					ownerPID:    ownerPID,
+					hasOwnerPID: hasOwnerPID,
+				})
+			}
+			return containers
+		}
+	}
+
+	// Plain-text fallback when `--format json` is unavailable: only prune
+	// non-running gitslice-* containers since owner PID labels are not visible.
+	lsCmd := exec.CommandContext(ctx, rt.Path, "ls", "-a")
+	lsCmd.Env = containerClientEnv()
+	out, err := lsCmd.Output()
+	if err != nil {
+		return nil
+	}
+	var containers []managedContainerInfo
+	for _, rawLine := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(rawLine)
+		if len(fields) == 0 {
+			continue
+		}
+		name := fields[0]
+		if !isManagedContainerName(name) {
+			continue
+		}
+		state := "running"
+		for _, tok := range fields[1:] {
+			lower := strings.ToLower(tok)
+			switch lower {
+			case "running", "stopped", "exited", "dead", "created":
+				state = lower
+			}
+		}
+		containers = append(containers, managedContainerInfo{
+			name:  name,
+			state: state,
+		})
+	}
+	return containers
+}
+
 func isOrphanedManagedContainer(c managedContainerInfo, selfPID int, liveRunNetworks map[string]struct{}) bool {
 	if c.hasOwnerPID {
 		if c.ownerPID == selfPID {
@@ -532,7 +725,7 @@ func isOrphanedManagedContainer(c managedContainerInfo, selfPID int, liveRunNetw
 // networks created by prior runs. Only networks with no active containers can
 // be removed by the runtime, so concurrent checks are never disturbed.
 func CleanupOrphanedNetworks(ctx context.Context, rt RuntimeInfo) int {
-	if strings.TrimSpace(rt.Path) == "" {
+	if strings.TrimSpace(rt.Path) == "" || rt.IsAppleContainer() {
 		return 0
 	}
 	lsCmd := exec.CommandContext(ctx, rt.Path, "network", "ls", "--filter", "name=^"+networkNamePrefix, "--format", "{{.Name}}")

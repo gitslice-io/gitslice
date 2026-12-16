@@ -216,6 +216,11 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 		}
 		switch p := msg.Payload.(type) {
 		case *corev1.DaemonMessage_Heartbeat:
+			if !conn.HasRuns() && s.gate != nil && !s.gate.Awake() {
+				// Scale-to-zero idle mode: defer SQL heartbeats until real
+				// traffic wakes the gate so an idle runner never wakes SQL.
+				continue
+			}
 			now := time.Now()
 			nextIdleAt := s.daemonHeartbeat(ctx, daemon.Id, conn, idleStatusAt, now)
 			if nextIdleAt.IsZero() {
@@ -302,11 +307,16 @@ func (s daemonEventSink) Send(ev *corev1.WatchEvent) error {
 
 // daemonHeartbeat records a heartbeat on a daemon's Connect stream. While the
 // server is busy, or the process runs checks, it marks the daemon online and
-// renews the process's claims on its check runs. Otherwise it leaves the
-// database alone except every idleDaemonStatusEvery, when it marks the daemon
-// online until the next such write is due. It returns when it last made that
-// idle write (zero after a busy heartbeat).
+// renews the process's claims on its check runs. When an explicit ActivityGate
+// is configured and asleep with no active runs, SQL heartbeats are deferred
+// entirely until the gate wakes. Otherwise it leaves the database alone except
+// every idleDaemonStatusEvery, when it marks the daemon online until the next
+// such write is due. It returns when it last made that idle write (zero after
+// a busy heartbeat).
 func (s *RunnerService) daemonHeartbeat(ctx context.Context, daemonID string, conn *runnerhub.DaemonConn, idleStatusAt, now time.Time) time.Time {
+	if !conn.HasRuns() && s.gate != nil && !s.gate.Awake() {
+		return idleStatusAt
+	}
 	if s.activityGate().Awake() || conn.HasRuns() {
 		if !idleStatusAt.IsZero() {
 			// Clear the long idle standby horizon now that this stream is busy

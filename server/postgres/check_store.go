@@ -117,14 +117,15 @@ func (s *CheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInpu
 	return s.GetCheckRun(ctx, runID)
 }
 
-const checkRunSelectColumns = `id, changeset_id, patchset_id, check_name, coalesce(daemon_id, ''), coalesce((select coalesce(nullif(d.label, ''), d.name) from agent_daemons d where d.id = check_runs.daemon_id), ''), provenance,
-		       attempt, status, exit_code, coalesce(summary, ''), started_at, finished_at, duration_ms, created_at, coalesce(automation_run_id, ''), coalesce(details_url, ''), annotations`
+const checkRunSelectColumns = `check_runs.id, check_runs.changeset_id, check_runs.patchset_id, check_runs.check_name, coalesce(check_runs.daemon_id, ''), coalesce(nullif(d.label, ''), d.name, ''), check_runs.provenance,
+		       check_runs.attempt, check_runs.status, check_runs.exit_code, coalesce(check_runs.summary, ''), check_runs.started_at, check_runs.finished_at, check_runs.duration_ms, check_runs.created_at, coalesce(check_runs.automation_run_id, ''), coalesce(check_runs.details_url, ''), check_runs.annotations`
+
+const checkRunFrom = ` from check_runs left join agent_daemons d on d.id = check_runs.daemon_id `
 
 func (s *CheckStore) GetCheckRun(ctx context.Context, runID string) (*corev1.CheckRun, error) {
 	row := s.db.QueryRowContext(ctx, `
-		select `+checkRunSelectColumns+`
-		from check_runs
-		where id = $1
+		select `+checkRunSelectColumns+checkRunFrom+`
+		where check_runs.id = $1
 	`, strings.TrimSpace(runID))
 	return scanCheckRun(row)
 }
@@ -138,12 +139,11 @@ func (s *CheckStore) ListCheckRuns(ctx context.Context, changesetID, patchsetID 
 	return querySlice(ctx, s.db, func(rows *sql.Rows) (*corev1.CheckRun, error) {
 		return scanCheckRun(rows)
 	}, `
-		select `+checkRunSelectColumns+`
-		from check_runs
-		where superseded_by_run_id is null
-		  and ($1 = '' or changeset_id = $1)
-		  and ($2 = '' or patchset_id = $2)
-		order by patchset_id asc, check_name asc, attempt asc
+		select `+checkRunSelectColumns+checkRunFrom+`
+		where check_runs.superseded_by_run_id is null
+		  and ($1 = '' or check_runs.changeset_id = $1)
+		  and ($2 = '' or check_runs.patchset_id = $2)
+		order by check_runs.patchset_id asc, check_runs.check_name asc, check_runs.attempt asc
 	`, changesetID, patchsetID)
 }
 
@@ -204,12 +204,11 @@ func (s *CheckStore) ListRunsByDaemonStatus(ctx context.Context, daemonID, statu
 	return querySlice(ctx, s.db, func(rows *sql.Rows) (*corev1.CheckRun, error) {
 		return scanCheckRun(rows)
 	}, `
-		select `+checkRunSelectColumns+`
-		from check_runs
-		where superseded_by_run_id is null
-		  and daemon_id = $1
-		  and status = $2
-		order by created_at asc, id asc
+		select `+checkRunSelectColumns+checkRunFrom+`
+		where check_runs.superseded_by_run_id is null
+		  and check_runs.daemon_id = $1
+		  and check_runs.status = $2
+		order by check_runs.created_at asc, check_runs.id asc
 	`, daemonID, normalizedStatus)
 }
 
@@ -392,9 +391,8 @@ func (s *CheckStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context, chan
 		return querySlice(ctx, tx, func(rows *sql.Rows) (*corev1.CheckRun, error) {
 			return scanCheckRun(rows)
 		}, `
-			select `+checkRunSelectColumns+`
-			from check_runs
-			where id in (`+inSQL+`)
+			select `+checkRunSelectColumns+checkRunFrom+`
+			where check_runs.id in (`+inSQL+`)
 		`, inArgs...)
 	})
 }

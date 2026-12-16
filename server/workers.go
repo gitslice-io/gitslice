@@ -125,6 +125,9 @@ func (a *App) StartWorkers(ctx context.Context) {
 }
 
 func (a *App) runSliceManifestMigration(ctx context.Context) {
+	if a.gate != nil && a.gate.Wait(ctx) != nil {
+		return
+	}
 	storage.WithLease(ctx, a.infra.db.Coordinator(), "slice_manifest_migration", a.nodeID, 2*time.Minute, func(leaseCtx context.Context) {
 		summary, err := service.MigrateAllSliceManifests(leaseCtx, service.SliceManifestMigrationDeps{
 			Auth:       a.infra.db.Auth(),
@@ -280,7 +283,11 @@ func (a *App) runLogCompaction(ctx context.Context) {
 		}
 	}
 
-	// Run an initial drain on startup to clean up any pre-existing SQL log rows.
+	// Run an initial drain once the activity gate wakes (immediately when
+	// always-awake) so a cold-booted scale-to-zero server does not wake SQL.
+	if a.gate != nil && a.gate.Wait(ctx) != nil {
+		return
+	}
 	drain()
 
 	ticker := time.NewTicker(logCompactionInterval)

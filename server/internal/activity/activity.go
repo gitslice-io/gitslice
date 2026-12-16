@@ -27,8 +27,10 @@ import (
 // stays connected. Messages that carry work (check updates, event subscriptions)
 // count as activity one by one; see service.RunnerService.
 const (
-	RunnerConnectPath = "/gitslice.core.v1.RunnerService/Connect"
-	DaemonConnectPath = "/gitslice.core.v1.AgentService/Connect"
+	RunnerConnectPath     = "/gitslice.core.v1.RunnerService/Connect"
+	RunnerStandbyPollPath = "/gitslice.core.v1.RunnerService/StandbyPoll"
+	DaemonConnectPath     = "/gitslice.core.v1.AgentService/Connect"
+	DaemonStandbyPollPath = "/gitslice.core.v1.AgentService/StandbyPoll"
 )
 
 // IdleAfter is how long after the last request ends the loops keep going.
@@ -168,7 +170,7 @@ func isExemptRequest(r *http.Request) bool {
 		return true
 	}
 	switch r.URL.Path {
-	case "/metrics", "/healthz", "/readyz", RunnerConnectPath, DaemonConnectPath:
+	case "/metrics", "/healthz", "/readyz", RunnerConnectPath, RunnerStandbyPollPath, DaemonConnectPath, DaemonStandbyPollPath:
 		return true
 	}
 	return strings.HasPrefix(r.URL.Path, "/grpc.health.v1.Health/")

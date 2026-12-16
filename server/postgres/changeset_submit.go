@@ -34,9 +34,22 @@ func (s *ChangesetStore) submit(ctx context.Context, changesetID, expectedCurren
 	if err != nil {
 		return nil, err
 	}
+	// Optimistically pre-fetch the current patchset (including any offloaded
+	// object-store payload) outside the write transaction so no remote object
+	// I/O executes while holding FOR UPDATE row locks.
+	var prefetchedPatchset *corev1.Patchset
+	prePatchsetID := expectedCurrentPatchsetID
+	if prePatchsetID == "" {
+		_ = s.db.QueryRowContext(ctx, `select coalesce(current_patchset_id, '') from changesets where id = $1`, changesetID).Scan(&prePatchsetID)
+	}
+	if prePatchsetID != "" {
+		if ps, preErr := s.getPatchset(ctx, s.db, prePatchsetID); preErr == nil {
+			prefetchedPatchset = ps
+		}
+	}
 retry:
 	for attempt := 0; attempt < submitRetryAttempts; attempt++ {
-		res, err = s.submitOnce(ctx, changesetID, expectedCurrentPatchsetID, extraCheckStatuses, extraRequiredChecks, bypassRequirements)
+		res, err = s.submitOnce(ctx, changesetID, expectedCurrentPatchsetID, prefetchedPatchset, extraCheckStatuses, extraRequiredChecks, bypassRequirements)
 		if err == nil || !isRetryableSerializationError(err) || attempt == submitRetryAttempts-1 {
 			break
 		}
@@ -56,7 +69,7 @@ retry:
 	return res, err
 }
 
-func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCurrentPatchsetID string, extraCheckStatuses map[string]string, extraRequiredChecks []string, bypassRequirements bool) (*corev1.SubmitChangesetResponse, error) {
+func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCurrentPatchsetID string, prefetchedPatchset *corev1.Patchset, extraCheckStatuses map[string]string, extraRequiredChecks []string, bypassRequirements bool) (*corev1.SubmitChangesetResponse, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -118,9 +131,14 @@ func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCu
 	if err := storage.ValidateSubmitDraftHeader(cs.Status, cs.CurrentPatchsetID, expectedCurrentPatchsetID); err != nil {
 		return nil, err
 	}
-	patchset, err := s.getPatchsetTx(ctx, tx, cs.CurrentPatchsetID)
-	if err != nil {
-		return nil, err
+	var patchset *corev1.Patchset
+	if prefetchedPatchset != nil && prefetchedPatchset.Id == cs.CurrentPatchsetID {
+		patchset = prefetchedPatchset
+	} else {
+		patchset, err = s.getPatchsetTx(ctx, tx, cs.CurrentPatchsetID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var parentStatus, parentCurrentPatchsetID string
 	if cs.ParentChangesetID.Valid {
@@ -222,14 +240,15 @@ func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCu
 	if err != nil {
 		return nil, err
 	}
-	if err := s.validateAcceptedPathBasesTx(ctx, tx, cs.TargetRef, currentCommitID, patchset.PathBases); err != nil {
+	lockedHeads, err := s.validateAcceptedPathBasesTx(ctx, tx, cs.TargetRef, currentCommitID, patchset.PathBases)
+	if err != nil {
 		if !errors.Is(err, ErrConflict) {
 			return nil, err
 		}
 		return nil, blockSubmitTx(ctx, tx, cs.ID, storage.SubmitBlockCodeStalePathBase, storage.StaleBaseReason)
 	}
 	d := dialectForDB(s.db)
-	if err := applyPathHeadEditsTx(ctx, tx, d, cs.TargetRef, cs.ID, patchset.Id, patchset.FileEdits); err != nil {
+	if err := applyPathHeadEditsWithLockedHeadsTx(ctx, tx, d, cs.TargetRef, cs.ID, patchset.Id, patchset.FileEdits, lockedHeads); err != nil {
 		return nil, err
 	}
 	pendingID, err := objectid.RandomID("pub")

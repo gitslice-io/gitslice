@@ -33,6 +33,12 @@ const (
 	// them. Tagged entries (gitslice-check-p<pid>-*) are removed as soon as
 	// their owning PID is no longer alive.
 	DefaultOrphanTempMaxAge = 2 * time.Hour
+
+	// DefaultOrphanAgentTempMaxAge bounds how long legacy untagged
+	// gitslice-agent-*, gitslice-runner-*, and gitslice-image-build-* temp
+	// directories may sit before cleanup sweeps them (longer than check temp
+	// dirs because agent runs may legitimately run for several hours).
+	DefaultOrphanAgentTempMaxAge = 6 * time.Hour
 )
 
 // CheckCachePruneResult summarizes a PruneCheckCache pass.
@@ -227,6 +233,11 @@ func removeAllWritable(root string) error {
 var pidTaggedTempPrefixes = []string{
 	"gitslice-check-",
 	"gs-check-home-",
+	"gitslice-agent-",
+	"gitslice-runner-",
+	"gitslice-image-build-",
+	"gitslice-ci-build-",
+	"gitslice-ci-context-",
 }
 
 var legacyTempPrefixes = []string{
@@ -237,11 +248,20 @@ var legacyTempPrefixes = []string{
 	"gitslice-ci-context-",
 }
 
+var longRunningLegacyTempPrefixes = []string{
+	"gitslice-agent-",
+	"gitslice-runner-",
+	"gitslice-image-build-",
+}
+
 // CleanupOrphanedTempDirs sweeps leaked runner temp workspaces and helper
-// files in tempRoot. Entries carrying a dead owner PID (gitslice-check-p<pid>-*
-// or gs-check-home-p<pid>-*) are removed immediately; legacy untagged entries
-// are removed once older than legacyMaxAge. Entries owned by the current
-// process or another live PID are never removed.
+// files in tempRoot. Entries carrying a dead owner PID (e.g.
+// gitslice-check-p<pid>-*, gitslice-agent-p<pid>-*, gitslice-runner-p<pid>-*,
+// gitslice-image-build-p<pid>-*, gs-check-home-p<pid>-*) are removed
+// immediately; legacy untagged check entries are removed once older than
+// legacyMaxAge; legacy untagged agent/runner/image-build entries are removed
+// once older than max(legacyMaxAge, DefaultOrphanAgentTempMaxAge). Entries
+// owned by the current process or another live PID are never removed.
 func CleanupOrphanedTempDirs(tempRoot string, legacyMaxAge time.Duration) int {
 	if strings.TrimSpace(tempRoot) == "" {
 		tempRoot = os.TempDir()
@@ -264,14 +284,23 @@ func CleanupOrphanedTempDirs(tempRoot string, legacyMaxAge time.Duration) int {
 			}
 			continue
 		}
-		if !matchesLegacyTempPrefix(name) {
+		var maxAge time.Duration
+		switch {
+		case matchesLegacyTempPrefix(name):
+			maxAge = legacyMaxAge
+		case matchesLongRunningLegacyTempPrefix(name):
+			maxAge = DefaultOrphanAgentTempMaxAge
+			if legacyMaxAge > maxAge {
+				maxAge = legacyMaxAge
+			}
+		default:
 			continue
 		}
 		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
-		if legacyMaxAge > 0 && now.Sub(info.ModTime()) < legacyMaxAge {
+		if maxAge > 0 && now.Sub(info.ModTime()) < maxAge {
 			continue
 		}
 		if removeAllWritable(filepath.Join(tempRoot, name)) == nil {
@@ -303,6 +332,15 @@ func parseTaggedTempOwnerPID(name string) (int, bool) {
 
 func matchesLegacyTempPrefix(name string) bool {
 	for _, prefix := range legacyTempPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesLongRunningLegacyTempPrefix(name string) bool {
+	for _, prefix := range longRunningLegacyTempPrefixes {
 		if strings.HasPrefix(name, prefix) {
 			return true
 		}

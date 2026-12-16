@@ -54,9 +54,10 @@ type postgresObjectGCSource struct {
 
 func (p *postgresObjectGCSource) CollectGCRoots(ctx context.Context, objects objectstore.Store, cutoff time.Time) (storage.ObjectGCRoots, error) {
 	var roots storage.ObjectGCRoots
+	rdb := p.d.readDB()
 
 	// 1. All refs (refs/global/main, per-account refs, etc.).
-	refCommits, err := querySlice(ctx, p.d.db, scanString, `select commit_id from refs order by name`)
+	refCommits, err := querySlice(ctx, rdb, scanString, `select commit_id from refs order by name`)
 	if err != nil {
 		return roots, fmt.Errorf("load ref gc roots: %w", err)
 	}
@@ -68,7 +69,7 @@ func (p *postgresObjectGCSource) CollectGCRoots(ctx context.Context, objects obj
 	}
 
 	// 2. All slice tags.
-	tagCommits, err := querySlice(ctx, p.d.db, scanString, `
+	tagCommits, err := querySlice(ctx, rdb, scanString, `
 		select commit_id
 		from slice_tags
 		where commit_id <> ''
@@ -85,7 +86,7 @@ func (p *postgresObjectGCSource) CollectGCRoots(ctx context.Context, objects obj
 	}
 
 	// 3. All slice releases and their downloadable release assets.
-	releaseCommits, err := querySlice(ctx, p.d.db, scanString, `
+	releaseCommits, err := querySlice(ctx, rdb, scanString, `
 		select commit_id
 		from releases
 		where commit_id <> ''
@@ -100,7 +101,7 @@ func (p *postgresObjectGCSource) CollectGCRoots(ctx context.Context, objects obj
 			roots.CommitIDs = append(roots.CommitIDs, id)
 		}
 	}
-	releaseAssetKeys, err := querySlice(ctx, p.d.db, scanString, `
+	releaseAssetKeys, err := querySlice(ctx, rdb, scanString, `
 		select object_key
 		from release_assets
 		where object_key <> ''
@@ -115,7 +116,7 @@ func (p *postgresObjectGCSource) CollectGCRoots(ctx context.Context, objects obj
 		}
 	}
 
-	// 4. Open, draft, submitted, and recently abandoned/discarded changesets.
+	// 4. Open, draft, unlanded submitted, and recently abandoned/discarded changesets.
 	if err := p.collectChangesetRoots(ctx, objects, cutoff, &roots); err != nil {
 		return roots, err
 	}
@@ -129,11 +130,15 @@ func (p *postgresObjectGCSource) CollectGCRoots(ctx context.Context, objects obj
 }
 
 func (p *postgresObjectGCSource) collectChangesetRoots(ctx context.Context, objects objectstore.Store, cutoff time.Time, roots *storage.ObjectGCRoots) error {
-	rows, err := p.d.db.QueryContext(ctx, `
+	rdb := p.d.readDB()
+	rows, err := rdb.QueryContext(ctx, `
 		select id, base_commit_id, coalesce(commit_id, '')
 		from changesets
-		where lower(status) not in ('abandoned', 'discarded', 'terminal_discarded', 'terminal-discarded')
-		   or updated_at >= $1
+		where (
+			lower(status) not in ('submitted', 'abandoned', 'discarded', 'terminal_discarded', 'terminal-discarded', 'rejected', 'closed', 'cancelled', 'canceled')
+			or (lower(status) = 'submitted' and coalesce(commit_id, '') = '')
+			or (lower(status) <> 'submitted' and updated_at >= $1)
+		)
 		order by created_at, id
 	`, cutoff.UTC())
 	if err != nil {
@@ -165,14 +170,17 @@ func (p *postgresObjectGCSource) collectChangesetRoots(ctx context.Context, obje
 		       p.conflicts, p.base_tree_id, p.result_tree_id, p.payload_object_key
 		from patchsets p
 		join changesets c on c.id = p.changeset_id
-		where lower(c.status) not in ('abandoned', 'discarded', 'terminal_discarded', 'terminal-discarded')
-		   or c.updated_at >= $1
+		where (
+			lower(c.status) not in ('submitted', 'abandoned', 'discarded', 'terminal_discarded', 'terminal-discarded', 'rejected', 'closed', 'cancelled', 'canceled')
+			or (lower(c.status) = 'submitted' and coalesce(c.commit_id, '') = '')
+			or (lower(c.status) <> 'submitted' and c.updated_at >= $1)
+		)
 		order by c.created_at, c.id, p.number, p.id
 	`, cutoff.UTC())
 }
 
 func (p *postgresObjectGCSource) collectPendingPublishRoots(ctx context.Context, objects objectstore.Store, roots *storage.ObjectGCRoots) error {
-	rows, err := p.d.db.QueryContext(ctx, `
+	rows, err := p.d.readDB().QueryContext(ctx, `
 		select base_ref_commit_id, coalesce(commit_id, '')
 		from pending_publish
 		where status <> 'failed'
@@ -213,7 +221,7 @@ func (p *postgresObjectGCSource) collectPendingPublishRoots(ctx context.Context,
 }
 
 func (p *postgresObjectGCSource) collectPatchsetRoots(ctx context.Context, objects objectstore.Store, roots *storage.ObjectGCRoots, query string, args ...any) error {
-	rows, err := p.d.db.QueryContext(ctx, query, args...)
+	rows, err := p.d.readDB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("load patchset gc roots: %w", err)
 	}
@@ -329,7 +337,7 @@ func appendPatchsetToGCRoots(roots *storage.ObjectGCRoots, ps gcPatchsetRoot) {
 func (p *postgresObjectGCSource) GetGCCommit(ctx context.Context, commitID string) (storage.ObjectGCCommitInfo, error) {
 	var parentJSON []byte
 	var rootTreeID string
-	err := p.d.db.QueryRowContext(ctx, `
+	err := p.d.readDB().QueryRowContext(ctx, `
 		select parent_ids, root_tree_id
 		from commits
 		where id = $1
@@ -359,7 +367,7 @@ func (p *postgresObjectGCSource) GetGCCommits(ctx context.Context, commitIDs []s
 	}
 	err := sqldb.ChunkSlice(unique, objectGCCommitQueryChunkSize, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := p.d.db.QueryContext(ctx, `
+		rows, err := p.d.readDB().QueryContext(ctx, `
 			select id, parent_ids, root_tree_id
 			from commits
 			where id in (`+inSQL+`)
@@ -425,7 +433,7 @@ func (p *postgresObjectGCSource) ListGCTreeNode(ctx context.Context, rootTreeID,
 }
 
 func (p *postgresObjectGCSource) ListGCBlobCandidates(ctx context.Context) ([]storage.ObjectGCCandidate, error) {
-	rows, err := p.d.db.QueryContext(ctx, `
+	rows, err := p.d.readDB().QueryContext(ctx, `
 		select id, content_hash, size, storage_location, created_at
 		from blobs
 		order by created_at, id
@@ -451,7 +459,7 @@ func (p *postgresObjectGCSource) ListGCBlobCandidatesPage(ctx context.Context, a
 	if limit <= 0 {
 		limit = storage.DefaultObjectGCCandidatePageSize
 	}
-	rows, err := p.d.db.QueryContext(ctx, `
+	rows, err := p.d.readDB().QueryContext(ctx, `
 		select id, content_hash, size, storage_location, created_at
 		from blobs
 		where id > $1

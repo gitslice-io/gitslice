@@ -11,6 +11,10 @@ import (
 	"testing"
 	"time"
 
+	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
+	"gitslice.io/gitslice/server/internal/activity"
+	"gitslice.io/gitslice/server/internal/runnerhub"
 	"gitslice.io/gitslice/server/storage"
 )
 
@@ -72,8 +76,9 @@ func TestLandQueueSpeculativeBatchHappyPath(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
+	slices.Sort(landedOrder)
 	if !slices.Equal(landedOrder, wantOrder) {
-		t.Fatalf("landed order = %v, want %v", landedOrder, wantOrder)
+		t.Fatalf("landed set = %v, want %v", landedOrder, wantOrder)
 	}
 	if len(validatedSizes) != 1 || validatedSizes[0] != 6 {
 		t.Fatalf("validated batch sizes = %v, want single speculative batch [6]", validatedSizes)
@@ -154,8 +159,9 @@ func TestLandQueueBinarySearchBisectSingleCulprit(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	wantLanded := []string{"cs-0", "cs-1", "cs-2", "cs-3", "cs-4", "cs-6", "cs-7"}
+	slices.Sort(landedOrder)
 	if !slices.Equal(landedOrder, wantLanded) {
-		t.Fatalf("landed order = %v, want %v", landedOrder, wantLanded)
+		t.Fatalf("landed set = %v, want %v", landedOrder, wantLanded)
 	}
 	// For 8 items with 1 culprit: [0..7] fail, [0..3] pass, [4..7] fail, [4,5] fail, [4] pass, [5] fail, [6,7] pass = 7 validations.
 	if validateCalls != 7 {
@@ -226,8 +232,9 @@ func TestLandQueueBinarySearchBisectMultipleCulprits(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	want := []string{"cs-0", "cs-2", "cs-3", "cs-4", "cs-5", "cs-7"}
+	slices.Sort(landedOrder)
 	if !slices.Equal(landedOrder, want) {
-		t.Fatalf("landed order = %v, want %v", landedOrder, want)
+		t.Fatalf("landed set = %v, want %v", landedOrder, want)
 	}
 }
 
@@ -480,6 +487,7 @@ func TestLandQueueCancelMidValidationNeverLandsCanceledEntry(t *testing.T) {
 	if slices.Contains(landedOrder, "cs-2") {
 		t.Fatalf("canceled cs-2 MUST NEVER be landed; landedOrder = %v", landedOrder)
 	}
+	slices.Sort(landedOrder)
 	if !slices.Equal(landedOrder, []string{"cs-1", "cs-3"}) {
 		t.Fatalf("landedOrder = %v, want [cs-1 cs-3]", landedOrder)
 	}
@@ -535,6 +543,7 @@ func TestLandQueueLandFailureEvictsAndRescuesRemaining(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	slices.Sort(landedOrder)
 	if !slices.Equal(landedOrder, []string{"cs-1", "cs-3"}) {
 		t.Fatalf("landedOrder = %v, want [cs-1 cs-3]", landedOrder)
 	}
@@ -922,5 +931,283 @@ func TestLandQueueReapsIdleLaneAndRespawns(t *testing.T) {
 	}
 	if st, err := q.Wait(ctx, "cs-2"); err != nil || st.State != LandStateLanded {
 		t.Fatalf("cs-2 after lane respawn = %+v, err=%v", st, err)
+	}
+}
+
+func TestLandQueueParallelDisjointLanding(t *testing.T) {
+	const batchSize = 12
+	var (
+		active        atomic.Int32
+		maxConcurrent atomic.Int32
+		reachedFour   = make(chan struct{})
+		releaseOnce   sync.Once
+	)
+	lander := BatchLanderFunc(func(_ context.Context, _ LandQueueKey, entry LandEntry) (string, error) {
+		cur := active.Add(1)
+		defer active.Add(-1)
+		for {
+			prev := maxConcurrent.Load()
+			if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		if cur >= 4 {
+			releaseOnce.Do(func() { close(reachedFour) })
+		}
+		select {
+		case <-reachedFour:
+		case <-time.After(2 * time.Second):
+		}
+		return "c-" + entry.ChangesetID, nil
+	})
+
+	q := NewLandQueue(nil, lander, LandQueueConfig{
+		MaxBatchSize: batchSize,
+		BatchWindow:  30 * time.Millisecond,
+	})
+	defer q.Close(context.Background())
+
+	ctx := context.Background()
+	for i := 0; i < batchSize; i++ {
+		if _, err := q.Enqueue(ctx, LandRequest{
+			Account:     "acme",
+			Slice:       "parallel",
+			ChangesetID: fmt.Sprintf("cs-%02d", i),
+			EditedPaths: []string{fmt.Sprintf("/acme/p%02d/file.go", i)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for i := 0; i < batchSize; i++ {
+		st, err := q.Wait(wctx, fmt.Sprintf("cs-%02d", i))
+		if err != nil || st.State != LandStateLanded {
+			t.Fatalf("cs-%02d = %+v, err=%v", i, st, err)
+		}
+	}
+	peak := maxConcurrent.Load()
+	if peak < 4 {
+		t.Fatalf("peak concurrent LandEntry calls = %d, want >= 4", peak)
+	}
+	if peak > landBatchConcurrency {
+		t.Fatalf("peak concurrent LandEntry calls = %d, exceeded limit %d", peak, landBatchConcurrency)
+	}
+}
+
+func TestLandQueueCloseLetsInFlightBatchFinish(t *testing.T) {
+	t.Run("drains_in_flight_and_cancels_queued", func(t *testing.T) {
+		inLanding := make(chan struct{})
+		releaseLanding := make(chan struct{})
+		var landingCount atomic.Int32
+
+		lander := BatchLanderFunc(func(ctx context.Context, _ LandQueueKey, entry LandEntry) (string, error) {
+			if landingCount.Add(1) == 2 {
+				close(inLanding)
+			}
+			select {
+			case <-releaseLanding:
+				return "c-" + entry.ChangesetID, nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		})
+
+		q := NewLandQueue(nil, lander, LandQueueConfig{
+			MaxBatchSize: 2,
+			BatchWindow:  20 * time.Millisecond,
+		})
+
+		ctx := context.Background()
+		for _, id := range []string{"cs-1", "cs-2", "cs-3"} {
+			if _, err := q.Enqueue(ctx, LandRequest{
+				Account:     "acme",
+				Slice:       "drain",
+				ChangesetID: id,
+				EditedPaths: []string{"/acme/" + id + ".go"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Wait until batch 1 (cs-1, cs-2) is actively landing while cs-3 stays queued.
+		<-inLanding
+
+		closeDone := make(chan error, 1)
+		go func() {
+			closeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			closeDone <- q.Close(closeCtx)
+		}()
+
+		// Give Close() time to enter wait state and verify in-flight landing isn't aborted immediately.
+		time.Sleep(30 * time.Millisecond)
+		close(releaseLanding)
+
+		if err := <-closeDone; err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		st1, _ := q.Status("cs-1")
+		st2, _ := q.Status("cs-2")
+		st3, _ := q.Status("cs-3")
+		if st1.State != LandStateLanded || st2.State != LandStateLanded {
+			t.Fatalf("in-flight batch must finish landing: cs-1=%+v cs-2=%+v", st1, st2)
+		}
+		if st3.State != LandStateCanceled {
+			t.Fatalf("queued entry after Close must be canceled, got %+v", st3)
+		}
+	})
+
+	t.Run("cancels_in_flight_when_close_ctx_expires", func(t *testing.T) {
+		started := make(chan struct{})
+		canceled := make(chan struct{})
+		lander := BatchLanderFunc(func(ctx context.Context, _ LandQueueKey, _ LandEntry) (string, error) {
+			close(started)
+			<-ctx.Done()
+			close(canceled)
+			return "", ctx.Err()
+		})
+		q := NewLandQueue(nil, lander, LandQueueConfig{MaxBatchSize: 1, BatchWindow: -1})
+		if _, err := q.Enqueue(context.Background(), LandRequest{
+			Account: "acme", Slice: "timeout", ChangesetID: "cs-stuck", EditedPaths: []string{"/acme/a.go"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		<-started
+
+		shortCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer cancel()
+		if err := q.Close(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Close(shortCtx) = %v, want context.DeadlineExceeded", err)
+		}
+		select {
+		case <-canceled:
+		case <-time.After(time.Second):
+			t.Fatal("in-flight LandEntry context was not canceled after Close ctx expired")
+		}
+	})
+}
+
+type failingAgentStore struct {
+	storage.AgentStore
+	calls atomic.Int32
+}
+
+func (f *failingAgentStore) RegisterDaemon(ctx context.Context, in storage.AgentDaemonInput) (*corev1.AgentDaemon, error) {
+	f.calls.Add(1)
+	return f.AgentStore.RegisterDaemon(ctx, in)
+}
+
+func (f *failingAgentStore) SetDaemonStatus(ctx context.Context, daemonID, st string) error {
+	f.calls.Add(1)
+	return f.AgentStore.SetDaemonStatus(ctx, daemonID, st)
+}
+
+func (f *failingAgentStore) SetDaemonStandby(ctx context.Context, daemonID string, until time.Time) error {
+	f.calls.Add(1)
+	return f.AgentStore.SetDaemonStandby(ctx, daemonID, until)
+}
+
+func TestStandbyPollIdleGateSkipsSQL(t *testing.T) {
+	mem, _ := newMemoryHandlers()
+	spyAgents := &failingAgentStore{AgentStore: mem.Agents}
+	gate := activity.NewIdle(time.Minute)
+	handlers := New(Stores{
+		Auth:       mem.Auth,
+		Blobs:      mem.Blobs,
+		Changesets: mem.Changesets,
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Agents:     spyAgents,
+		Checks:     mem.Checks,
+	}, mem.Objects, nil, Options{
+		ActivityGate: gate,
+	})
+
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	// While gate is asleep, StandbyPoll must return Pending: false with zero SQL calls.
+	resp, err := handlers.Runner.StandbyPoll(ctx, &corev1.StandbyPollRequest{
+		Name:    "ci-idle",
+		Runtime: automationDaemonRuntime,
+	})
+	if err != nil {
+		t.Fatalf("StandbyPoll while idle: %v", err)
+	}
+	if resp.GetPending() {
+		t.Fatalf("StandbyPoll while idle Pending = true, want false")
+	}
+	if resp.GetPollAfterMs() <= 0 {
+		t.Fatalf("StandbyPoll while idle PollAfterMs = %d, want > 0", resp.GetPollAfterMs())
+	}
+	if got := spyAgents.calls.Load(); got != 0 {
+		t.Fatalf("StandbyPoll while idle made %d AgentStore calls, want 0", got)
+	}
+
+	// Once traffic wakes the gate, StandbyPoll registers and queries SQL normally.
+	gate.Begin()()
+	respAwake, err := handlers.Runner.StandbyPoll(ctx, &corev1.StandbyPollRequest{
+		Name:    "ci-idle",
+		Runtime: automationDaemonRuntime,
+	})
+	if err != nil {
+		t.Fatalf("StandbyPoll while awake: %v", err)
+	}
+	if respAwake.GetDaemonId() == "" || spyAgents.calls.Load() == 0 {
+		t.Fatalf("StandbyPoll while awake did not register daemon: resp=%+v calls=%d", respAwake, spyAgents.calls.Load())
+	}
+}
+
+func TestRunnerIdleHeartbeatDefersSQLWhenGateAsleep(t *testing.T) {
+	mem, _ := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	daemon, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
+		SubjectID: "user_alice", Account: "acme", Name: "sleep-runner", Runtime: automationDaemonRuntime,
+	})
+	if err != nil {
+		t.Fatalf("RegisterDaemon: %v", err)
+	}
+	spyAgents := &failingAgentStore{AgentStore: mem.Agents}
+	gate := activity.NewIdle(time.Minute)
+	handlers := New(Stores{
+		Auth:       mem.Auth,
+		Blobs:      mem.Blobs,
+		Changesets: mem.Changesets,
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Agents:     spyAgents,
+		Checks:     mem.Checks,
+	}, mem.Objects, nil, Options{
+		ActivityGate: gate,
+	})
+
+	conn := &runnerhub.DaemonConn{DaemonID: daemon.Id, Instance: daemon.Id + "/1"}
+	now := time.Now()
+
+	// Even past idleDaemonStatusEvery, an asleep explicit gate with no active runs defers SQL writes.
+	next := handlers.Runner.daemonHeartbeat(ctx, daemon.Id, conn, time.Time{}, now)
+	if !next.IsZero() || spyAgents.calls.Load() != 0 {
+		t.Fatalf("idle heartbeat with asleep gate wrote SQL: next=%v calls=%d", next, spyAgents.calls.Load())
+	}
+	next2 := handlers.Runner.daemonHeartbeat(ctx, daemon.Id, conn, now, now.Add(2*idleDaemonStatusEvery))
+	if !next2.Equal(now) || spyAgents.calls.Load() != 0 {
+		t.Fatalf("hourly heartbeat with asleep gate wrote SQL: next=%v calls=%d", next2, spyAgents.calls.Load())
+	}
+
+	// Active runs still renew SQL status even while gate is asleep.
+	conn.TrackRun("run_active")
+	nextRun := handlers.Runner.daemonHeartbeat(ctx, daemon.Id, conn, now, now.Add(3*idleDaemonStatusEvery))
+	conn.UntrackRun("run_active")
+	if !nextRun.IsZero() || spyAgents.calls.Load() == 0 {
+		t.Fatalf("heartbeat with active run should write SQL: next=%v calls=%d", nextRun, spyAgents.calls.Load())
+	}
+
+	// Waking the gate resumes normal SQL heartbeat updates.
+	beforeWake := spyAgents.calls.Load()
+	gate.Begin()()
+	nextAwake := handlers.Runner.daemonHeartbeat(ctx, daemon.Id, conn, time.Time{}, now.Add(4*idleDaemonStatusEvery))
+	if !nextAwake.IsZero() || spyAgents.calls.Load() <= beforeWake {
+		t.Fatalf("heartbeat after gate wake did not write SQL: next=%v before=%d after=%d", nextAwake, beforeWake, spyAgents.calls.Load())
 	}
 }

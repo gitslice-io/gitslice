@@ -3,13 +3,17 @@ package worktree
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/contracts/grpccomp"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 )
@@ -68,9 +72,15 @@ func ListDirectoryPages(ctx context.Context, repo corev1.RepositoryServiceClient
 	}
 }
 
-// RemoteWorkspaceFiles lists all files in ws at commitID, using recursive
-// ListDirectory when supported by the server and falling back to tree walk.
+// RemoteWorkspaceFiles lists all files in ws at commitID, using streaming
+// Checkout(IncludeContent: false) with zstd compression when supported and
+// falling back to paginated ListDirectory / tree walk otherwise.
 func RemoteWorkspaceFiles(ctx context.Context, repo corev1.RepositoryServiceClient, ws workspace.Config, commitID string) (map[string]RemoteFile, error) {
+	if out, ok, err := checkoutRemoteWorkspaceFiles(ctx, repo, ws, commitID); err != nil {
+		return nil, err
+	} else if ok {
+		return out, nil
+	}
 	out := map[string]RemoteFile{}
 	for _, includedPath := range ws.IncludedPaths {
 		listed, err := listRemoteWorkspacePath(ctx, repo, ws, commitID, includedPath, out)
@@ -85,6 +95,84 @@ func RemoteWorkspaceFiles(ctx context.Context, repo corev1.RepositoryServiceClie
 		}
 	}
 	return out, nil
+}
+
+func safeCheckout(ctx context.Context, repo corev1.RepositoryServiceClient, req *corev1.CheckoutRequest, opts ...grpc.CallOption) (stream corev1.RepositoryService_CheckoutClient, err error) {
+	defer func() {
+		if recover() != nil {
+			stream = nil
+			err = grpcstatus.Error(codes.Unimplemented, "checkout unavailable")
+		}
+	}()
+	return repo.Checkout(ctx, req, opts...)
+}
+
+func checkoutRemoteWorkspaceFiles(ctx context.Context, repo corev1.RepositoryServiceClient, ws workspace.Config, commitID string) (map[string]RemoteFile, bool, error) {
+	if repo == nil || strings.TrimSpace(ws.Account) == "" || strings.TrimSpace(ws.Slice) == "" {
+		return nil, false, nil
+	}
+	stream, err := safeCheckout(ctx, repo, &corev1.CheckoutRequest{
+		Slice:          &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice},
+		CommitId:       commitID,
+		IncludeContent: false,
+	}, grpc.UseCompressor(grpccomp.ZstdName))
+	if err != nil {
+		switch grpcstatus.Code(err) {
+		case codes.Unimplemented, codes.InvalidArgument, codes.NotFound:
+			return nil, false, nil
+		default:
+			return nil, false, err
+		}
+	}
+	if stream == nil {
+		return nil, false, nil
+	}
+	out := map[string]RemoteFile{}
+	sawHeader := false
+	for {
+		msg, recvErr := stream.Recv()
+		if errors.Is(recvErr, io.EOF) {
+			break
+		}
+		if recvErr != nil {
+			switch grpcstatus.Code(recvErr) {
+			case codes.Unimplemented, codes.InvalidArgument, codes.NotFound:
+				return nil, false, nil
+			default:
+				return nil, false, recvErr
+			}
+		}
+		switch part := msg.GetPart().(type) {
+		case *corev1.CheckoutResponse_Header:
+			if part.Header != nil {
+				sawHeader = true
+			}
+		case *corev1.CheckoutResponse_Entries:
+			for _, entry := range part.Entries.GetEntries() {
+				if entry.GetKind() != corev1.EntryKind_ENTRY_KIND_FILE {
+					continue
+				}
+				rel, err := RelPath(ws, entry.Path)
+				if err != nil {
+					return nil, false, err
+				}
+				out[entry.Path] = RemoteFile{
+					BaseSnapshotFile: workspace.BaseSnapshotFile{
+						Path:        entry.Path,
+						RelPath:     rel,
+						ContentHash: entry.ContentHash,
+						Mode:        NormalizedSnapshotMode(entry.Mode),
+						Size:        entry.Size,
+					},
+					Entry: entry,
+				}
+			}
+		}
+	}
+	if !sawHeader {
+		return nil, false, nil
+	}
+	return out, true, nil
 }
 
 // listRemoteWorkspacePath adds the files at and under globalPath from one

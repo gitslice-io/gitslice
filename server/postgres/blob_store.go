@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sort"
+	"strings"
 
 	"gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/sqldb"
@@ -38,6 +40,12 @@ func (s *BlobStore) Upsert(ctx context.Context, blobID, contentHash string, size
 // UpsertMany is Upsert for many blobs in one statement. Rows are deduplicated
 // and sorted by id, so concurrent batches lock rows in the same order.
 func (s *BlobStore) UpsertMany(ctx context.Context, blobs []storage.BlobUpsert) error {
+	return s.UpsertManyWithGitBlobIDs(ctx, blobs, nil)
+}
+
+// UpsertManyWithGitBlobIDs upserts blobs and populates git_blob_id in the same
+// batched statement, preserving any existing non-empty git_blob_id on conflict.
+func (s *BlobStore) UpsertManyWithGitBlobIDs(ctx context.Context, blobs []storage.BlobUpsert, gitIDs map[string]string) error {
 	byID := make(map[string]storage.BlobUpsert, len(blobs))
 	for _, blob := range blobs {
 		byID[blob.ID] = blob
@@ -52,17 +60,33 @@ func (s *BlobStore) UpsertMany(ctx context.Context, blobs []storage.BlobUpsert) 
 	sort.Strings(ids)
 	d := dialectForDB(s.db)
 	return sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
-		q := d.UpsertDoUpdateSQL(
-			"blobs",
-			[]string{"id", "content_hash", "size", "storage_location", "state"},
-			[]string{"id"},
-			[]string{"content_hash", "size", "storage_location", "state"},
-			len(chunk),
-		)
-		args := make([]any, 0, len(chunk)*5)
+		valuesSQL := sqldb.ValuesClause(1, len(chunk), 6)
+		var q string
+		if isMySQLDialect(d) {
+			q = `insert into blobs(id, content_hash, size, storage_location, state, git_blob_id) values ` + valuesSQL + `
+				on duplicate key update
+					content_hash = values(content_hash),
+					size = values(size),
+					storage_location = values(storage_location),
+					state = values(state),
+					git_blob_id = coalesce(nullif(values(git_blob_id), ''), git_blob_id)`
+		} else {
+			q = `insert into blobs(id, content_hash, size, storage_location, state, git_blob_id) values ` + valuesSQL + `
+				on conflict (id) do update set
+					content_hash = excluded.content_hash,
+					size = excluded.size,
+					storage_location = excluded.storage_location,
+					state = excluded.state,
+					git_blob_id = coalesce(nullif(excluded.git_blob_id, ''), blobs.git_blob_id)`
+		}
+		args := make([]any, 0, len(chunk)*6)
 		for _, id := range chunk {
 			b := byID[id]
-			args = append(args, id, b.ContentHash, b.Size, b.StorageLocation, "available")
+			var gitID any
+			if gitIDs != nil {
+				gitID = nullString(gitIDs[b.ContentHash])
+			}
+			args = append(args, id, b.ContentHash, b.Size, b.StorageLocation, "available", gitID)
 		}
 		_, err := s.db.ExecContext(ctx, q, args...)
 		return err
@@ -242,16 +266,41 @@ func (s *BlobStore) SetGitBlobIDs(ctx context.Context, ids map[string]string) er
 		hashes = append(hashes, contentHash)
 	}
 	sort.Strings(hashes)
+	d := dialectForDB(s.db)
 	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
-		for _, contentHash := range hashes {
-			if _, err := tx.ExecContext(ctx, `
-				update blobs set git_blob_id = $2
-				where content_hash = $1
-			`, contentHash, ids[contentHash]); err != nil {
+		return sqldb.ChunkSlice(hashes, 500, func(chunk []string) error {
+			if isMySQLDialect(d) {
+				var b strings.Builder
+				b.WriteString("update blobs set git_blob_id = case content_hash")
+				args := make([]any, 0, len(chunk)*3)
+				paramIdx := 1
+				for _, h := range chunk {
+					fmt.Fprintf(&b, " when $%d then $%d", paramIdx, paramIdx+1)
+					args = append(args, h, ids[h])
+					paramIdx += 2
+				}
+				b.WriteString(" else git_blob_id end where content_hash in (")
+				b.WriteString(sqldb.InClause(paramIdx, len(chunk)))
+				b.WriteString(")")
+				for _, h := range chunk {
+					args = append(args, h)
+				}
+				_, err := tx.ExecContext(ctx, b.String(), args...)
 				return err
 			}
-		}
-		return nil
+			valuesSQL := sqldb.ValuesClause(1, len(chunk), 2)
+			args := make([]any, 0, len(chunk)*2)
+			for _, h := range chunk {
+				args = append(args, h, ids[h])
+			}
+			_, err := tx.ExecContext(ctx, `
+				update blobs as b
+				set git_blob_id = v.git_blob_id
+				from (values `+valuesSQL+`) as v(content_hash, git_blob_id)
+				where b.content_hash = v.content_hash
+			`, args...)
+			return err
+		})
 	})
 }
 
