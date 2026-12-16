@@ -342,7 +342,8 @@ func (s *ChangesetService) landPathOperationOnRef(ctx context.Context, subjectID
 		}
 		return nil, grpcError(err)
 	}
-	s.captureChangesetSubmitted(ctx, cs)
+	cs.CurrentPatchsetId = patchset.Id
+	s.emitChangesetSubmitted(ctx, cs, subjectID)
 	commitID, err := s.waitForPathOperationPublished(ctx, cs.Id, destRef)
 	if err != nil {
 		return nil, err

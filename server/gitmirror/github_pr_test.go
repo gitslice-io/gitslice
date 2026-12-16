@@ -460,12 +460,19 @@ func TestLandThroughGitHub_SquashTrailerReconcilesWithoutAPICall(t *testing.T) {
 			}},
 		}, nil
 	})
+	var notified []string
+	runner.SetOnChangesetSubmitted(func(_ context.Context, changesetID string) {
+		notified = append(notified, changesetID)
+	})
 	if err := runner.Run(ctx, "acme", "app"); err != nil {
 		t.Fatalf("runner.Run: %v", err)
 	}
 	afterCS, _ := mem.Changesets.Get(ctx, cs.GetId())
 	if afterCS.GetStatus() != "submitted" || afterCS.GetCommitId() != "sha256:squash_ingested_42" {
 		t.Fatalf("expected submitted via trailer match, got status=%q commit=%q", afterCS.GetStatus(), afterCS.GetCommitId())
+	}
+	if len(notified) != 1 || notified[0] != cs.GetId() {
+		t.Fatalf("OnChangesetSubmitted = %v, want [%s]", notified, cs.GetId())
 	}
 	gh.mu.Lock()
 	if gh.getCalls != 0 {

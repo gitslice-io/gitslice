@@ -408,6 +408,7 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 		if err := s.requireNotFollowerProtected(ctx, cs); err != nil {
 			return nil, err
 		}
+		emitSubmitted := cs.Status != "pending_publish" && cs.Status != "submitted"
 
 		parentBlocked := (initialEntry.ParentChangesetId != "" && blockedAncestors[initialEntry.ParentChangesetId]) ||
 			(cs.ParentChangesetId != "" && blockedAncestors[cs.ParentChangesetId])
@@ -611,8 +612,8 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 			})
 			continue
 		}
-		if cs.Status != "pending_publish" && cs.Status != "submitted" {
-			changesets.captureChangesetSubmitted(ctx, cs)
+		if emitSubmitted {
+			s.emitChangesetSubmitted(ctx, cs, subjectID)
 		}
 		if res.Status == "submitted" {
 			advancedAncestors[entryID] = true

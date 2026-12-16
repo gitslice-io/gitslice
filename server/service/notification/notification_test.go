@@ -253,3 +253,91 @@ func TestDeliveryHelpersAndTruncation(t *testing.T) {
 		t.Fatalf("expected exactly 1 ci_approval_needed notification, got %d", ciNeeded)
 	}
 }
+
+func TestNotifyChangesetSubmittedIncludesSelfControllerAndExternalMerge(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddPersonalAccount("user_human", "human")
+	mem.AddAccountRole("user_human", "acme", "owner")
+
+	delegated, err := mem.Auth.CreateDelegatedAgent(ctx, storage.CreateDelegatedAgentInput{
+		ActorID:     "user_human",
+		Username:    "botuser",
+		DisplayName: "Bot User",
+	})
+	if err != nil {
+		t.Fatalf("CreateDelegatedAgent: %v", err)
+	}
+	enrolled, err := mem.Auth.EnrollAgent(ctx, storage.EnrollAgentInput{
+		ActorID:     "user_human",
+		Account:     "acme",
+		Name:        "ci-bot",
+		DisplayName: "CI Bot",
+		Role:        "writer",
+	})
+	if err != nil {
+		t.Fatalf("EnrollAccountAgent: %v", err)
+	}
+
+	slice := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "docs"}, []string{"/acme/docs"}, "private")
+	makeCS := func(id string, num int64, author, title string) *corev1.Changeset {
+		return &corev1.Changeset{
+			Id:                id,
+			Number:            num,
+			Author:            author,
+			Title:             title,
+			CurrentPatchsetId: "ps_" + id,
+			AuthoringSlice:    slice.GetRef(),
+		}
+	}
+
+	// 1. Human lands their own changeset -> human still gets a landing notification.
+	NotifyChangesetSubmitted(ctx, mem.Auth, mem.Notifications, makeCS("cs_self", 10, "user_human", "Self change"), "user_human")
+
+	// 2. Human controller lands delegated agent's changeset -> both agent and human receive 1 deduplicated notification.
+	NotifyChangesetSubmitted(ctx, mem.Auth, mem.Notifications, makeCS("cs_ctrl", 11, delegated.AgentSubjectID, "Agent change"), "user_human")
+
+	// 3. Delegated agent lands its own changeset -> both agent and human controller receive a notification.
+	NotifyChangesetSubmitted(ctx, mem.Auth, mem.Notifications, makeCS("cs_agent", 12, delegated.AgentSubjectID, "Bot self land"), delegated.AgentSubjectID)
+
+	// 4. Enrolled account agent (no personal account) lands changeset -> title uses DisplayName instead of raw subject ID.
+	NotifyChangesetSubmitted(ctx, mem.Auth, mem.Notifications, makeCS("cs_enrolled", 13, enrolled.AgentSubjectID, "Enrolled change"), enrolled.AgentSubjectID)
+
+	// 5. External GitHub PR merge (empty submitter) -> author and controller receive clean "#14 landed" title.
+	NotifyChangesetSubmitted(ctx, mem.Auth, mem.Notifications, makeCS("cs_ext", 14, delegated.AgentSubjectID, "External PR"), "")
+
+	humanItems, humanUnread, err := mem.Notifications.ListNotifications(ctx, "user_human", false, 20)
+	if err != nil {
+		t.Fatalf("ListNotifications human: %v", err)
+	}
+	if humanUnread != 5 || len(humanItems) != 5 {
+		t.Fatalf("expected 5 landing notifications for human, got unread=%d items=%+v", humanUnread, humanItems)
+	}
+	titlesByCS := map[string]string{}
+	for _, n := range humanItems {
+		if n.Kind != storage.NotificationKindChangesetSubmitted {
+			t.Fatalf("unexpected kind %q in %+v", n.Kind, n)
+		}
+		titlesByCS[n.ChangesetID] = n.Title
+	}
+	wantTitles := map[string]string{
+		"cs_self":     "human landed #10",
+		"cs_ctrl":     "human landed #11",
+		"cs_agent":    "botuser landed #12",
+		"cs_enrolled": "CI Bot landed #13",
+		"cs_ext":      "#14 landed",
+	}
+	for csID, wantTitle := range wantTitles {
+		if got := titlesByCS[csID]; got != wantTitle {
+			t.Fatalf("human title for %s = %q, want %q", csID, got, wantTitle)
+		}
+	}
+
+	agentItems, agentUnread, err := mem.Notifications.ListNotifications(ctx, delegated.AgentSubjectID, false, 20)
+	if err != nil {
+		t.Fatalf("ListNotifications delegated agent: %v", err)
+	}
+	if agentUnread != 3 || len(agentItems) != 3 {
+		t.Fatalf("expected 3 landing notifications for delegated agent, got unread=%d items=%+v", agentUnread, agentItems)
+	}
+}

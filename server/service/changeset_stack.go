@@ -114,6 +114,9 @@ func (s *ChangesetStackService) AddStackEntry(ctx context.Context, req *corev1.A
 		releaseQuota()
 		return nil, grpcError(err)
 	}
+	if slice, sliceErr := s.Slices.Resolve(ctx, stack.AuthoringSlice); sliceErr == nil && slice != nil {
+		s.syncChangesetIssueLinks(ctx, slice.GetId(), cs)
+	}
 	if err := s.resolveChangesetAuthors(ctx, cs); err != nil {
 		return nil, grpcError(err)
 	}

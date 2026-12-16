@@ -607,6 +607,9 @@ func (r *Runner) reconcileMergedPullRequests(ctx context.Context, slice *corev1.
 				"pr", prUpdate.Number,
 				"git_sha", mergeCommitSHA,
 				"native_commit", nativeCommitID)
+			if onSubmitted := r.onChangesetSubmitted(); onSubmitted != nil {
+				onSubmitted(ctx, task.ChangesetID)
+			}
 			if err := r.Mirrors.EnqueueChangesetMirror(ctx, slice.GetId(), task.ChangesetID, task.PatchsetID, storage.GitMirrorChangesetActionDelete); err != nil {
 				slog.WarnContext(ctx, "enqueue merged draft ref cleanup", "slice", mirror.Account+"/"+mirror.Slice, "changeset", task.ChangesetID, "error", err)
 			} else {

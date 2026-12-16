@@ -323,6 +323,9 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		watch:     watch,
 	}
 	checkDispatcher.reuseChecks = changesetSvc.reuseIdenticalTreeChecks
+	if opts.GitMirrors != nil {
+		opts.GitMirrors.SetOnChangesetSubmitted(changesetSvc.NotifyExternalSubmitted)
+	}
 	if opts.AutomationEngine != nil {
 		h.setAutomationEngine(opts.AutomationEngine)
 	}

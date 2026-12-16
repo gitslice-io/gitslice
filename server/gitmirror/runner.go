@@ -144,6 +144,9 @@ type Runner struct {
 	OutboundPolicy outbound.Policy
 	// Nudge asks the dispatcher to drain soon.
 	Nudge func()
+	// OnChangesetSubmitted is invoked after MarkSubmittedFromExternal transitions
+	// a draft changeset to submitted (for example, after an external GitHub PR merge).
+	OnChangesetSubmitted func(ctx context.Context, changesetID string)
 	// Now replaces the clock (tests).
 	Now func() time.Time
 
@@ -152,8 +155,9 @@ type Runner struct {
 	changesetLease      time.Duration
 	changesetLeaseRenew time.Duration
 
-	// mu guards Push, Pull, Request, and ChangesetPusher, which the server may
-	// set via SetPusher / SetPuller / SetChangesetPusher.
+	// mu guards Push, Pull, Request, ChangesetPusher, and OnChangesetSubmitted,
+	// which the server may set via SetPusher / SetPuller / SetChangesetPusher /
+	// SetOnChangesetSubmitted.
 	mu sync.Mutex
 }
 
@@ -178,6 +182,13 @@ func (r *Runner) SetChangesetPusher(p ChangesetPusher) {
 	r.ChangesetPusher = p
 }
 
+// SetOnChangesetSubmitted sets OnChangesetSubmitted while drains may be running.
+func (r *Runner) SetOnChangesetSubmitted(fn func(ctx context.Context, changesetID string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.OnChangesetSubmitted = fn
+}
+
 func (r *Runner) pusher() (PushFunc, func(account, slice string)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -194,6 +205,12 @@ func (r *Runner) changesetPusher() ChangesetPusher {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.ChangesetPusher
+}
+
+func (r *Runner) onChangesetSubmitted() func(ctx context.Context, changesetID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.OnChangesetSubmitted
 }
 
 func (r *Runner) prClient() GitHubPRClient {

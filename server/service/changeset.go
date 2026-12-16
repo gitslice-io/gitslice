@@ -303,9 +303,7 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 		}
 	}
 	if emitSubmitted {
-		s.captureChangesetSubmitted(ctx, cs)
-		notifyChangesetSubmitted(ctx, s.Auth, s.Notifications, cs, subjectID)
-		s.closeFixedIssuesOnSubmit(ctx, cs, subjectID)
+		s.emitChangesetSubmitted(ctx, cs, subjectID)
 	}
 	return res, nil
 }
@@ -319,13 +317,29 @@ func (s *ChangesetService) submitPatchset(ctx context.Context, changesetID, expe
 	})
 }
 
-func (s *ChangesetService) captureChangesetSubmitted(ctx context.Context, cs *corev1.Changeset) {
-	if cs == nil {
+func (c *changesetCore) emitChangesetSubmitted(ctx context.Context, cs *corev1.Changeset, submitterSubjectID string) {
+	if c == nil || cs == nil {
 		return
 	}
-	captureAnalytics(ctx, s.Analytics, analytics.EventChangesetSubmitted, map[string]any{
+	captureAnalytics(ctx, c.Analytics, analytics.EventChangesetSubmitted, map[string]any{
 		analytics.PropChangesetID: cs.Id,
 	})
+	notifyChangesetSubmitted(ctx, c.Auth, c.Notifications, cs, submitterSubjectID)
+	c.closeFixedIssuesOnSubmit(ctx, cs, submitterSubjectID)
+}
+
+// NotifyExternalSubmitted emits landing side effects (analytics, in-app
+// notifications, and issue auto-close) after an external merge path such as a
+// mirrored GitHub pull request transitions a changeset to submitted.
+func (s *ChangesetService) NotifyExternalSubmitted(ctx context.Context, changesetID string) {
+	if s == nil || s.Changesets == nil || strings.TrimSpace(changesetID) == "" {
+		return
+	}
+	cs, err := s.Changesets.Get(ctx, changesetID)
+	if err != nil || cs == nil {
+		return
+	}
+	s.emitChangesetSubmitted(ctx, cs, "")
 }
 
 // UpdateChangesetInfo changes a changeset's title and description while it is

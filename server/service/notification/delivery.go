@@ -44,8 +44,8 @@ func ToProto(ctx context.Context, dir svckit.SubjectDirectory, n storage.Notific
 }
 
 // ExpandRecipients returns deduplicated subject IDs for primaries plus any
-// human controller owning a claimed agent in primaries, excluding
-// actorSubjectID so users never notify themselves.
+// human controller owning a claimed agent in primaries, excluding non-empty
+// actorSubjectID when self-notifications should be suppressed.
 func ExpandRecipients(ctx context.Context, auth svckit.RoleAndSubjectStore, primaries []string, actorSubjectID string) []string {
 	actorSubjectID = strings.TrimSpace(actorSubjectID)
 	seen := map[string]struct{}{}
@@ -101,13 +101,24 @@ func ChangesetHref(cs *corev1.Changeset) string {
 	return "/cs/" + model.ShortChangesetID(cs.GetId())
 }
 
-// ActorDisplayName resolves the actor's username with a fallback to the trimmed subject ID.
+// ActorDisplayName resolves the actor's username with a fallback to the subject's
+// display name and finally the trimmed subject ID.
 func ActorDisplayName(ctx context.Context, auth svckit.RoleAndSubjectStore, subjectID string) string {
-	name := svckit.NewSubjectDirectory(auth).BestEffortUsername(ctx, subjectID)
-	if name == "" {
-		return strings.TrimSpace(subjectID)
+	id := strings.TrimSpace(subjectID)
+	if id == "" {
+		return ""
 	}
-	return name
+	if name := svckit.NewSubjectDirectory(auth).BestEffortUsername(ctx, id); name != "" {
+		return name
+	}
+	if auth != nil {
+		if subjects, err := auth.SubjectsByIDs(ctx, []string{id}); err == nil {
+			if dn := strings.TrimSpace(subjects[id].DisplayName); dn != "" {
+				return dn
+			}
+		}
+	}
+	return id
 }
 
 // Deliver persists a notification template for each recipient, logging best-effort warnings on failure.
@@ -243,18 +254,23 @@ func NotifyPatchsetCIApproved(ctx context.Context, auth svckit.RoleAndSubjectSto
 	})
 }
 
-// NotifyChangesetSubmitted notifies the changeset author (and controller) when landed by another subject.
+// NotifyChangesetSubmitted notifies the changeset author, submitter, and their
+// controllers when a changeset lands (including self-landed changesets).
 func NotifyChangesetSubmitted(ctx context.Context, auth svckit.RoleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, submitterSubjectID string) {
 	if store == nil || cs == nil {
 		return
 	}
-	recipients := ExpandRecipients(ctx, auth, []string{cs.GetAuthor()}, submitterSubjectID)
+	submitterSubjectID = strings.TrimSpace(submitterSubjectID)
+	recipients := ExpandRecipients(ctx, auth, []string{cs.GetAuthor(), submitterSubjectID}, "")
 	if len(recipients) == 0 {
 		return
 	}
 	submitter := ActorDisplayName(ctx, auth, submitterSubjectID)
 	label := ChangesetShortLabel(cs)
 	title := fmt.Sprintf("%s landed %s", submitter, label)
+	if submitter == "" {
+		title = fmt.Sprintf("%s landed", label)
+	}
 	body := strings.TrimSpace(cs.GetTitle())
 	Deliver(ctx, store, recipients, storage.Notification{
 		Kind:           storage.NotificationKindChangesetSubmitted,
