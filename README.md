@@ -38,20 +38,20 @@ Gitslice is open-source, Git-compatible source infrastructure built to sit along
 ### Try alongside GitHub today (zero flag-day migration)
 
 ```console
-$ gs slice mirror set acme/app --mode follow --open-prs \
+$ gs slice mirror set acme:app --mode follow --open-prs \
     --url https://github.com/acme/app.git --token-secret GITHUB_TOKEN
-$ gs init acme/app ./agent-12                  # APFS/XFS CoW: 98% less disk, zero FUSE
-$ cd agent-12 && $EDITOR acme/app/authorize.go
-$ gs create --all -m "Tighten authorization"
-created 8b4ee46085 · opened GitHub PR #418 -> acme/app (runs your Actions & merge queue)
+$ gs init acme:app ./agent-12                  # flat single-path CoW checkout: 98% less disk, zero FUSE
+$ cd agent-12 && $EDITOR authorize.go
+$ gs push -m "Tighten authorization"
+pushed 8b4ee46085 v1 · opened GitHub PR #418 -> acme/app (runs your Actions & merge queue)
 ```
 
 ### Sub-second cold checkout for ephemeral cloud sandboxes & CI
 
 ```console
-$ gs init --lazy orbit/monorepo /sandbox/work  # ~200 ms cold mount on ~3 MiB disk; streams on read
-$ gs checkpoint -m "tests green"               # instant local snapshot; gs fork / gs rewind
-$ gs create --all --message "Fix backoff" --submit
+$ gs init --lazy orbit:monorepo /sandbox/work  # ~200 ms cold mount on ~3 MiB disk; streams trees & files on demand
+$ gs push -m "Fix backoff"                     # creates v1 (or pushes v2 onto active changeset)
+$ gs land --wait                               # enqueues in server land queue; auto-merges when green
 ```
 
 ## Why Gitslice
@@ -59,10 +59,10 @@ $ gs create --all --message "Fix backoff" --submit
 Most teams adopting coding agents don't hit merge-queue limits first — they fill laptop SSDs with full worktree copies, burn minutes cloning repos inside cold cloud containers, refuse a flag-day switch off GitHub PRs, and get bitten by clean text merges that corrupt lockfiles.
 
 1. **100 agent workspaces on one laptop — zero FUSE.** Standard `gs init` uses native **APFS `clonefile`** on macOS and **`FICLONE`** on Linux XFS/Btrfs plus CoW-shared binary metadata. On the 97,390-file Linux kernel, each workspace uses **36.5 MiB** on APFS (**98.1% less disk** than 1,912 MiB full copies) with **no macFUSE, no kernel extension, no reboot**, and native compiler read speed ([benchmarks](https://gitslice.io/blogs/cow-shared-storage-workspaces)).
-2. **Extreme fast checkout when cold start matters.** In ephemeral cloud agent sandboxes, autoscaled CI runners, and burst multi-agent fan-out (where there is no warm local disk cache), `gs init --lazy` mounts a **100 GiB monorepo in ~200 ms on ~3 MiB of disk** and streams only the files actually opened — without forcing agents to guess `git sparse-checkout` cones up front. `gs checkpoint`, `gs rewind`, and `gs fork` make speculative experimentation reversible.
+2. **Extreme fast checkout when cold start matters.** In ephemeral cloud agent sandboxes, autoscaled CI runners, and burst multi-agent fan-out (where there is no warm local disk cache), `gs init --lazy` mounts a **100 GiB monorepo in ~200 ms on ~3 MiB of disk** and streams directory trees and files only when accessed — without forcing agents to guess `git sparse-checkout` cones up front.
 3. **Adopt alongside GitHub with zero workflow change.** Run any slice in **follower mode (`--mode follow --open-prs`)** so GitHub remains your source of truth. Webhooks and polling ingest `main` continuously — automatically hydrating **Git LFS** binaries and **submodules** — while draft changesets open real GitHub PRs (preserving untouched LFS pointers and `160000` submodule gitlinks) that go through your existing reviews, Actions, and merge queue ([Git mirrors guide](https://gitslice.io/blogs/slice-git-mirrors)).
-4. **Hot-file & lockfile safety + parallel landing.** A clean 3-way text merge of `package-lock.json`, `pnpm-lock.yaml`, or `Cargo.lock` can still be semantically wrong. Per-path `.gitslice/merge.yaml` rules enforce **`merge: recheck`**, **`merge: regenerate`** (automatically running your regenerator via CI daemon writeback or locally in `gs sync`), and **`recheck_on_base_change: true`**. When you outgrow a serialized merge queue, path-scoped parallel admission lets disjoint changes land with **0 push retries**.
-5. **Server-enforced gates & built for agents.** Browserless registration (`gs auth register-agent`), native CLI (`gs`) and zero-checkout stdio MCP (`gs mcp`), encrypted folder secrets, admin-approved `.gitslice/` policy files, and folder-scoped CI & automation runners (`gs runner start`).
+4. **Hot-file & lockfile safety + parallel landing.** A clean 3-way text merge of `package-lock.json`, `pnpm-lock.yaml`, or `Cargo.lock` can still be semantically wrong. Per-path `.gitslice/config.yaml` (`merge:`) rules enforce **`merge: recheck`**, **`merge: regenerate`** (automatically running your regenerator via CI daemon writeback or locally in `gs sync`), and **`recheck_on_base_change: true`**. When you outgrow a serialized merge queue, path-scoped parallel admission lets disjoint changes land with **0 push retries**.
+5. **Server-enforced gates & built for agents.** Account-owned agent enrollment (`gs agent enroll`), native CLI (`gs`) and zero-checkout stdio/HTTP MCP (`gs mcp`), encrypted folder secrets, admin-approved `.gitslice/config.yaml` policy files, and label-first CI & automation runners (`gs runner start --account <acct> --label ci`).
 
 ## Benchmarks
 

@@ -73,6 +73,7 @@ var (
 func Extract(protoDir string) ([]ConfigFileDocData, error) {
 	// Ensure configv1 descriptors are linked and registered.
 	_ = configv1.File_proto_config_v1_doc_options_proto
+	_ = configv1.File_proto_config_v1_config_proto
 
 	type rootEntry struct {
 		fileDesc protoreflect.FileDescriptor
@@ -102,7 +103,16 @@ func Extract(protoDir string) ([]ConfigFileDocData, error) {
 	}
 
 	sort.Slice(roots, func(i, j int) bool {
-		return roots[i].fileDoc.GetFilename() < roots[j].fileDoc.GetFilename()
+		fi, fj := roots[i].fileDoc.GetFilename(), roots[j].fileDoc.GetFilename()
+		if fi != fj {
+			if fi == "config.yaml" {
+				return true
+			}
+			if fj == "config.yaml" {
+				return false
+			}
+		}
+		return fi < fj
 	})
 
 	out := make([]ConfigFileDocData, 0, len(roots))

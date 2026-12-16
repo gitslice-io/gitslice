@@ -739,55 +739,6 @@ func TestWorkspaceSyncReconcilesLandedAndRevertedStackFiles(t *testing.T) {
 	}
 }
 
-// Item 6a: Checkpoint allocation uses O_CREATE|O_EXCL retry loop so concurrent writes never clobber.
-func TestWriteExclusiveCheckpointFileConcurrentAllocations(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "checkpoints")
-	const n = 20
-	var wg sync.WaitGroup
-	errs := make(chan error, n)
-	numbers := make(chan int, n)
-	for i := 0; i < n; i++ {
-		i := i
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			cp := checkpointRecord{
-				CreatedAt:  "2026-11-29T00:00:00Z",
-				Message:    fmt.Sprintf("cp-%d", i),
-				BaseCommit: "cmt_1",
-			}
-			if err := writeExclusiveCheckpointFile(dir, 1, &cp); err != nil {
-				errs <- err
-				return
-			}
-			numbers <- cp.Number
-		}()
-	}
-	wg.Wait()
-	close(errs)
-	close(numbers)
-	for err := range errs {
-		t.Fatalf("concurrent writeExclusiveCheckpointFile failed: %v", err)
-	}
-	seen := map[int]bool{}
-	for num := range numbers {
-		if seen[num] {
-			t.Fatalf("duplicate checkpoint number allocated: %d", num)
-		}
-		seen[num] = true
-	}
-	if len(seen) != n {
-		t.Fatalf("allocated %d unique numbers, want %d", len(seen), n)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != n {
-		t.Fatalf("found %d checkpoint files, want %d", len(entries), n)
-	}
-}
-
 type fakeFailingHydrateInitServer struct {
 	corev1.UnimplementedSliceServiceServer
 	corev1.UnimplementedRepositoryServiceServer

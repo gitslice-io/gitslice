@@ -38,6 +38,7 @@ type changesetCore struct {
 	gitMirrorRunner *gitmirror.Runner
 	mergeLocks      keylock.Locker
 	diffFlight      singleflight.Group
+	landQueue       *ServiceLandQueue
 	Leases          storage.LeaseCoordinator
 	NodeID          string
 }

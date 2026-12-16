@@ -149,7 +149,7 @@ func TestModifyWithSyncUploadsSinglePatchsetOnNewBase(t *testing.T) {
 	if err := initR.Run(ctx, []string{"init", "alice:app", wsDir}); err != nil {
 		t.Fatalf("gs init: %v\n%s", err, errBuf.String())
 	}
-	localFile := filepath.Join(wsDir, "alice", "app", "local.txt")
+	localFile := filepath.Join(wsDir, "local.txt")
 	if err := os.WriteFile(localFile, []byte("draft 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestModifyWithSyncUploadsSinglePatchsetOnNewBase(t *testing.T) {
 	}
 
 	// Verify both remote.txt and updated local.txt are present on disk.
-	remoteBytes, err := os.ReadFile(filepath.Join(wsDir, "alice", "app", "remote.txt"))
+	remoteBytes, err := os.ReadFile(filepath.Join(wsDir, "remote.txt"))
 	if err != nil || string(remoteBytes) != "from main\n" {
 		t.Fatalf("remote.txt = (%q, %v), want %q", string(remoteBytes), err, "from main\n")
 	}

@@ -13,6 +13,8 @@ import (
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/workspace"
+	"gitslice.io/gitslice/contracts/configvalidate"
+	configv1 "gitslice.io/gitslice/proto/config/v1"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -191,9 +193,15 @@ func TestBuildMigrateSnippets(t *testing.T) {
 		!strings.Contains(auto, "# checks:") {
 		t.Fatalf("unexpected default automations snippet:\n%s", auto)
 	}
+	if res := configvalidate.ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_CONFIG, []byte(auto), configvalidate.Options{}); !res.GetValid() {
+		t.Fatalf("default snippet must validate as unified .gitslice/config.yaml, issues=%+v", res.GetIssues())
+	}
 	custom := BuildMigrateAutomationsSnippet("ci", "PAT", "/custom/ref", "unit,lint")
 	if !strings.Contains(custom, `checks: "unit,lint"`) || !strings.Contains(custom, "GITHUB_TOKEN: PAT") {
 		t.Fatalf("unexpected custom automations snippet:\n%s", custom)
+	}
+	if res := configvalidate.ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_CONFIG, []byte(custom), configvalidate.Options{}); !res.GetValid() {
+		t.Fatalf("custom snippet must validate as unified .gitslice/config.yaml, issues=%+v", res.GetIssues())
 	}
 }
 
@@ -216,7 +224,7 @@ func TestMigrateGitHubDryRunJSONAndText(t *testing.T) {
 	if err := json.Unmarshal(app.stdout.Bytes(), &got); err != nil {
 		t.Fatalf("unmarshal json: %v\n%s", err, app.stdout.String())
 	}
-	if got.Repository != "acme/payments" || got.Slice != "acme/payments" || got.MountPath != "/acme/payments" || !got.DryRun {
+	if got.Repository != "acme/payments" || got.Slice != "acme:payments" || got.MountPath != "/acme/payments" || !got.DryRun {
 		t.Fatalf("unexpected dry-run result: %+v", got)
 	}
 	if !strings.Contains(got.WorkflowSnippet, `"ci/cs-*"`) {
@@ -233,8 +241,11 @@ func TestMigrateGitHubDryRunJSONAndText(t *testing.T) {
 	if err := cmdText.Execute(); err != nil {
 		t.Fatalf("migrate github --dry-run text: %v", err)
 	}
-	if !strings.Contains(app.stdout.String(), "gs slice mirror rm acme/payments") {
+	if !strings.Contains(app.stdout.String(), "gs slice mirror rm acme:payments") {
 		t.Fatalf("expected reversibility note in text output:\n%s", app.stdout.String())
+	}
+	if !strings.Contains(app.stdout.String(), ".gitslice/config.yaml") {
+		t.Fatalf("expected unified .gitslice/config.yaml instruction in text output:\n%s", app.stdout.String())
 	}
 }
 

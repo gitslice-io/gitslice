@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
@@ -75,15 +74,6 @@ type StackStore interface {
 	MoveStackEntry(ctx context.Context, req *corev1.MoveStackEntryRequest) (*corev1.ChangesetStack, error)
 	ReparentStackEntry(ctx context.Context, req *corev1.ReparentStackEntryRequest) (*corev1.ChangesetStack, error)
 	DetachStackEntry(ctx context.Context, subjectID string, req *corev1.DetachStackEntryRequest) (*corev1.DetachStackEntryResponse, error)
-}
-
-// PathIntentStore manages advisory path intents (design/36 section 6).
-type PathIntentStore interface {
-	CreatePathIntent(ctx context.Context, intent PathIntent) (*PathIntent, error)
-	GetPathIntent(ctx context.Context, intentID string) (*PathIntent, error)
-	ListPathIntents(ctx context.Context, sliceID string, now time.Time) ([]PathIntent, error)
-	DeletePathIntent(ctx context.Context, intentID string) error
-	LinkPathIntentsToChangeset(ctx context.Context, intentIDs []string, subjectID, sliceID, changesetID string) error
 }
 
 // SliceSecretStore manages account- and slice-scoped secrets (design/33_secrets.md).

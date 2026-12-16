@@ -116,6 +116,33 @@ func applyLocalCheckResources(spec *checks.CheckSpec, cfg workspace.UserConfig, 
 	}
 }
 
+func rebaseCheckSpecForWorkspace(ws workspace.Config, spec checks.CheckSpec) checks.CheckSpec {
+	if !workspace.IsFlat(ws) {
+		return spec
+	}
+	rebasePath := func(logical string) string {
+		trimmed := strings.TrimSpace(logical)
+		if trimmed == "" || trimmed == "." {
+			return trimmed
+		}
+		rel, err := workspace.RelPath(ws, cleanDiskLogicalPath(trimmed))
+		if err != nil {
+			return trimmed
+		}
+		if rel == "" || rel == "." {
+			return "/"
+		}
+		return "/" + strings.TrimPrefix(rel, "/")
+	}
+	spec.WorkingDir = rebasePath(spec.WorkingDir)
+	if spec.Build != nil {
+		buildCopy := *spec.Build
+		buildCopy.ContextDir = rebasePath(buildCopy.ContextDir)
+		spec.Build = &buildCopy
+	}
+	return spec
+}
+
 // RunCI executes local workspace checks for uncommitted workspace edits (`gs ci`).
 func RunCI(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options) error {
 	return RunCIWithOptions(app, deps, ctx, opts, CIOptions{})
@@ -365,6 +392,7 @@ func runWorkspaceChecks(ctx context.Context, app clibase.App, opts clibase.Optio
 			})
 			continue
 		}
+		spec = rebaseCheckSpecForWorkspace(ws, spec)
 		applyLocalCheckResources(&spec, userCfg, ciOpts)
 		if app != nil && !opts.Quiet && !opts.JSONOutput() {
 			if ciOpts.Stream {
@@ -486,6 +514,41 @@ func (r WorkspaceDiskTreeReader) ReadFile(ctx context.Context, _ string, logical
 	return nil, automationspec.ErrNotFound
 }
 
+// ListDir implements automationspec.DirLister so ResolveChangesetBash also
+// discovers split automation files under .gitslice/automations/*.yaml.
+func (r WorkspaceDiskTreeReader) ListDir(ctx context.Context, _ string, dirPath string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cleaned := cleanDiskLogicalPath(dirPath)
+	for _, rel := range r.candidateRelPaths(cleaned) {
+		if rel == "" {
+			continue
+		}
+		target, err := workspaceDiskPath(r.Root, rel)
+		if err != nil {
+			return nil, err
+		}
+		entries, err := os.ReadDir(target)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		out := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			out = append(out, path.Join(cleaned, e.Name()))
+		}
+		sort.Strings(out)
+		return out, nil
+	}
+	return nil, automationspec.ErrNotFound
+}
+
 func (r WorkspaceDiskTreeReader) candidateRelPaths(logicalPath string) []string {
 	cleaned := cleanDiskLogicalPath(logicalPath)
 	var candidates []string
@@ -577,8 +640,9 @@ func changedPathsFromEdits(edits []*corev1.FileEdit) []string {
 }
 
 // ResolveLocalBashAutomations resolves changeset-triggered action.bash
-// automations from .gitslice/automations.yaml in the local workspace for `gs ci`
-// and changeset check waiting.
+// automations and checks from .gitslice/config.yaml (with legacy
+// .gitslice/automations.yaml fallback) plus .gitslice/automations/*.yaml split
+// files in the local workspace for `gs ci` and changeset check waiting.
 func ResolveLocalBashAutomations(
 	ctx context.Context,
 	disk WorkspaceDiskTreeReader,

@@ -3,7 +3,6 @@ package cli_test
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -61,7 +60,7 @@ func TestDeleteUpdateConflicts(t *testing.T) {
 			updateWorkspace := t.TempDir()
 			runCLI(t, home, deleteWorkspace, "workspace", "init", "acme/payment")
 			runCLI(t, home, updateWorkspace, "workspace", "init", "acme/payment")
-			if err := os.Remove(filepath.Join(deleteWorkspace, "acme", "payment", "du.go")); err != nil {
+			if err := os.Remove(workspaceDiskPath(deleteWorkspace, "acme/payment/du.go")); err != nil {
 				t.Fatal(err)
 			}
 			writeWorkspaceFile(t, updateWorkspace, "acme/payment/du.go", "package payment\nconst Value = 2\n")

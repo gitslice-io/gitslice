@@ -519,7 +519,6 @@ func TestIntegrationLazyManifestWithRPCTreeLoaderEndToEnd(t *testing.T) {
 		Slice:      "repo",
 		MountPath:  filepath.Join(t.TempDir(), "mnt"),
 		BaseCommit: "commit-lazy-1",
-		LazyTree:   true,
 	}
 
 	// Open with NO manifest file on disk: must fetch only "/" via RPCTreeLoader!
@@ -600,7 +599,6 @@ func TestIntegrationLazyManifestOverFlatOnDiskManifest(t *testing.T) {
 		Slice:      "repo",
 		MountPath:  filepath.Join(t.TempDir(), "mnt"),
 		BaseCommit: "commit-flat-1",
-		LazyTree:   true,
 	}
 
 	w, _, _, err := env.openWorkspaceLayers(context.Background(), rec, func(string, ...any) {})
@@ -791,5 +789,181 @@ func TestDefaultNFSAvailableCachesOnceAndNFSAdapterInodePruner(t *testing.T) {
 	var pruner inodePruner = emptyAdapter
 	if pruner.ActiveInodes() != 0 || pruner.PruneInodes(10) != 0 {
 		t.Fatalf("empty nfsMountedAdapter inodePruner methods returned non-zero")
+	}
+}
+
+func TestFlatLazyMountEndToEndAndBackwardCompatRecord(t *testing.T) {
+	mountsRoot := t.TempDir()
+	cache, err := clientcache.New(filepath.Join(t.TempDir(), "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "0123456789abcdef"
+	stateDir := StateDir(mountsRoot, id)
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Backward compatibility: an existing mount.json with legacy "lazy_tree": true
+	// and no "layout"/"root_prefix" must still unmarshal cleanly as nested.
+	legacyJSON := `{"id":"0123456789abcdef","account":"acme","slice":"app","mount_path":"/tmp/mnt","server_addr":"127.0.0.1:9999","base_commit":"c1","files":1,"created_at":"2026-01-01T00:00:00Z","lazy_tree":true}`
+	if err := os.WriteFile(filepath.Join(stateDir, "mount.json"), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyRec, err := ReadRecord(mountsRoot, id)
+	if err != nil {
+		t.Fatalf("ReadRecord legacy mount.json: %v", err)
+	}
+	if legacyRec.IsFlat() {
+		t.Fatalf("legacy record without layout should not be flat: %+v", legacyRec)
+	}
+
+	mainData := []byte("package main\n")
+	subData := []byte("package sub\n")
+	tmpHashCache, err := clientcache.New(filepath.Join(t.TempDir(), "hash-cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainObj, err := tmpHashCache.PutBytes(mainData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subObj, err := tmpHashCache.PutBytes(subData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainHash := mainObj.ContentHash
+	subHash := subObj.ContentHash
+
+	lister := &integrationFakeDirLister{
+		dirs: map[string][]*corev1.TreeEntry{
+			"/acme/app": {
+				{Path: "/acme/app/main.go", Kind: corev1.EntryKind_ENTRY_KIND_FILE, Mode: 0o100644, Size: int64(len(mainData)), ContentHash: mainHash},
+				{Path: "/acme/app/sub", Kind: corev1.EntryKind_ENTRY_KIND_DIRECTORY},
+			},
+			"/acme/app/sub": {
+				{Path: "/acme/app/sub/a.go", Kind: corev1.EntryKind_ENTRY_KIND_FILE, Mode: 0o100644, Size: int64(len(subData)), ContentHash: subHash},
+			},
+		},
+	}
+	var fetchedPaths []string
+	var fetchMu sync.Mutex
+	env := Env{
+		MountsRoot: mountsRoot,
+		ObjectCache: func() (*clientcache.ObjectCache, error) {
+			return cache, nil
+		},
+		TreeLoader: NewRPCTreeLoader(lister, &corev1.SliceRef{Account: "acme", Slice: "app"}),
+		FetchFiles: func(_ context.Context, _ *grpc.ClientConn, _ *corev1.SliceRef, _ string, entries []lazyfs.BaseEntry, c *clientcache.ObjectCache) (int, int64, error) {
+			fetchMu.Lock()
+			defer fetchMu.Unlock()
+			var n int
+			var total int64
+			for _, e := range entries {
+				fetchedPaths = append(fetchedPaths, e.Path)
+				switch e.ContentHash {
+				case mainHash:
+					if _, err := c.PutBytes(mainData); err != nil {
+						return n, total, err
+					}
+					n++
+					total += int64(len(mainData))
+				case subHash:
+					if _, err := c.PutBytes(subData); err != nil {
+						return n, total, err
+					}
+					n++
+					total += int64(len(subData))
+				}
+			}
+			return n, total, nil
+		},
+	}
+	rec := Record{
+		ID:            id,
+		Account:       "acme",
+		Slice:         "app",
+		MountPath:     filepath.Join(t.TempDir(), "mnt"),
+		BaseCommit:    "commit-flat-1",
+		IncludedPaths: []string{"/acme/app"},
+		Layout:        LayoutFlat,
+		RootPrefix:    "/acme/app",
+	}
+
+	w, _, _, err := env.openWorkspaceLayers(context.Background(), rec, func(string, ...any) {})
+	if err != nil {
+		t.Fatalf("openWorkspaceLayers flat: %v", err)
+	}
+	defer w.Close()
+
+	// VFS exposes files directly at mount root (no /acme/app prefix).
+	if _, err := w.layer.Stat("/main.go"); err != nil {
+		t.Fatalf("expected /main.go directly at VFS root in flat mount: %v", err)
+	}
+	if _, err := w.layer.Stat("/acme/app/main.go"); err == nil {
+		t.Fatal("did not expect nested /acme/app/main.go in flat mount VFS")
+	}
+
+	// Stat + Fetch on /sub/a.go triggers lazy dir load for /acme/app/sub and
+	// translates the VFS path back to canonical /acme/app/sub/a.go for FetchFiles.
+	subAttr, err := w.layer.Stat("/sub/a.go")
+	if err != nil {
+		t.Fatalf("layer.Stat(/sub/a.go): %v", err)
+	}
+	if _, fetched, err := w.fetcher.Fetch(context.Background(), "/sub/a.go", subAttr); err != nil || !fetched {
+		t.Fatalf("fetcher.Fetch(/sub/a.go) = (fetched=%v, err=%v), want (true, nil)", fetched, err)
+	}
+	got, err := w.layer.ReadFile(context.Background(), "/sub/a.go")
+	if err != nil || string(got) != string(subData) {
+		t.Fatalf("layer.ReadFile(/sub/a.go) = (%q, %v), want (%q, nil)", got, err, subData)
+	}
+	fetchMu.Lock()
+	gotFetched := append([]string(nil), fetchedPaths...)
+	fetchMu.Unlock()
+	if len(gotFetched) != 1 || gotFetched[0] != "/acme/app/sub/a.go" {
+		t.Fatalf("Fetcher sent paths %v, want [/acme/app/sub/a.go]", gotFetched)
+	}
+
+	// Editing /main.go in VFS reports canonical global path /acme/app/main.go over control IPC.
+	if err := w.layer.WriteFile("/main.go", []byte("package main // edited\n"), 0o100644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	editsReply := w.Handle(ControlRequest{Op: "edits"})
+	if editsReply.Error != "" {
+		t.Fatalf("edits error: %s", editsReply.Error)
+	}
+	if len(editsReply.Edits) != 1 || editsReply.Edits[0].Path != "/acme/app/main.go" {
+		t.Fatalf("edits = %+v, want single edit at /acme/app/main.go", editsReply.Edits)
+	}
+	bf, ok := editsReply.BaseFiles["/acme/app/main.go"]
+	if !ok || bf.Path != "/acme/app/main.go" || bf.RelPath != "main.go" {
+		t.Fatalf("BaseFiles[/acme/app/main.go] = (%+v, %v), want Path=/acme/app/main.go RelPath=main.go", bf, ok)
+	}
+
+	// Switch using canonical global path updates VFS file cleanly.
+	switchedData := []byte("package main // switched\n")
+	switchedObj, err := cache.PutBytes(switchedData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switchReply := w.Handle(ControlRequest{
+		Op:     "switch",
+		Expect: editsReply.Edits,
+		Diff: map[string]*lazyfs.BaseEntry{
+			"/acme/app/main.go": {
+				Path:        "/acme/app/main.go",
+				Kind:        lazyfs.KindFile,
+				Mode:        lazyfs.ModeFile,
+				Size:        int64(len(switchedData)),
+				ContentHash: switchedObj.ContentHash,
+			},
+		},
+	})
+	if switchReply.Error != "" {
+		t.Fatalf("switch error: %s", switchReply.Error)
+	}
+	gotAfterSwitch, err := w.layer.ReadFile(context.Background(), "/main.go")
+	if err != nil || string(gotAfterSwitch) != string(switchedData) {
+		t.Fatalf("after switch ReadFile(/main.go) = (%q, %v), want (%q, nil)", gotAfterSwitch, err, switchedData)
 	}
 }

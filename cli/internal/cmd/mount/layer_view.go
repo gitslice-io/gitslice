@@ -37,9 +37,11 @@ func WriteLazyWorkspaceState(mountsRoot string, rec mountd.Record, manifest *laz
 		DefinitionHash: rec.DefinitionHash,
 		IncludedPaths:  rec.IncludedPaths,
 		BaseCommitID:   rec.BaseCommit,
+		Layout:         rec.Layout,
+		RootPrefix:     rec.RootPrefix,
 		ConversationID: rec.ConversationID,
 	}
-	base := ManifestSnapshot(manifest)
+	base := manifestSnapshotForRecord(rec, ws, manifest)
 	if err := workspace.WriteCompactJSONFile(filepath.Join(dir, "base_snapshot.json"), base, 0o644); err != nil {
 		return err
 	}
@@ -65,6 +67,29 @@ func RefuseInLazyWorkspace(cwd, what, instead string) error {
 		return nil
 	}
 	return clibase.UserError("lazy_workspace_unsupported", what+" does not apply to a lazy workspace (gs mount)", instead)
+}
+
+func manifestSnapshotForRecord(rec mountd.Record, ws workspace.Config, manifest *lazyfs.Manifest) workspace.BaseSnapshot {
+	snapshot := workspace.BaseSnapshot{CommitID: manifest.CommitID(), Files: map[string]workspace.BaseSnapshotFile{}}
+	prefix := rec.EffectiveRootPrefix()
+	manifest.Files(func(entry lazyfs.BaseEntry) {
+		globalPath := entry.Path
+		if prefix != "" && !strings.HasPrefix(globalPath, prefix+"/") && globalPath != prefix {
+			globalPath = rec.VFSToGlobalPath(globalPath)
+		}
+		relPath, err := workspace.RelPath(ws, globalPath)
+		if err != nil {
+			relPath = strings.TrimPrefix(globalPath, "/")
+		}
+		snapshot.Files[globalPath] = workspace.BaseSnapshotFile{
+			Path:        globalPath,
+			RelPath:     relPath,
+			ContentHash: entry.ContentHash,
+			Mode:        entry.Mode,
+			Size:        entry.Size,
+		}
+	})
+	return snapshot
 }
 
 // ManifestSnapshot converts manifest into a workspace.BaseSnapshot.
@@ -198,18 +223,38 @@ func (v *DaemonLayerView) offlineEdits() ([]lazyfs.Edit, *lazyfs.Manifest, error
 			return nil, nil, err
 		}
 	}
+	layerManifest := manifest
+	if prefix := rec.EffectiveRootPrefix(); prefix != "" {
+		var entries []lazyfs.BaseEntry
+		manifest.Files(func(entry lazyfs.BaseEntry) {
+			entries = append(entries, entry)
+		})
+		vfsEntries := mountd.FilterEntriesForRootPrefix(prefix, entries)
+		layerManifest, err = lazyfs.NewManifest(manifest.CommitID(), vfsEntries)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	cache, err := v.deps.objectCache()
 	if err != nil {
 		return nil, nil, err
 	}
-	layer, err := lazyfs.Open(local, manifest, mountd.CacheContent{Cache: cache}, lazyfs.Options{NoSync: true})
+	layer, err := lazyfs.Open(local, layerManifest, mountd.CacheContent{Cache: cache}, lazyfs.Options{NoSync: true})
 	if err != nil {
 		return nil, nil, err
 	}
 	defer layer.Close()
-	edits, err := layer.Edits()
+	rawEdits, err := layer.Edits()
 	if err != nil {
 		return nil, nil, err
+	}
+	edits := rawEdits
+	if rec.IsFlat() && len(rawEdits) > 0 {
+		edits = make([]lazyfs.Edit, len(rawEdits))
+		for i, ed := range rawEdits {
+			ed.Path = rec.VFSToGlobalPath(ed.Path)
+			edits[i] = ed
+		}
 	}
 	editByPath := make(map[string]lazyfs.Edit, len(edits))
 	for _, edit := range edits {
@@ -270,7 +315,11 @@ func (v *DaemonLayerView) ReadFile(ctx context.Context, p string) ([]byte, error
 	if v.offlineRead != nil {
 		return v.offlineRead(ctx, p)
 	}
-	rel, err := cleanConfinedRelPath(strings.TrimPrefix(p, "/"))
+	vfsPath, ok := v.rec.GlobalToVFSPath(p)
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	rel, err := cleanConfinedRelPath(strings.TrimPrefix(vfsPath, "/"))
 	if err != nil {
 		return nil, err
 	}

@@ -8,6 +8,7 @@ import (
 	"gitslice.io/gitslice/contracts/automationspec"
 	"gitslice.io/gitslice/contracts/cachecfg"
 	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/fileschema"
 	"gitslice.io/gitslice/contracts/hooks"
 	"gitslice.io/gitslice/contracts/mergerules"
 	"gitslice.io/gitslice/contracts/owners"
@@ -466,6 +467,94 @@ func CacheToProto(f *cachecfg.File) *configv1.CacheFile {
 				MaxSnapshots:     int32(m.MaxSnapshots),
 				WriteOn:          writeOn,
 			})
+		}
+	}
+	return out
+}
+
+// OwnersSectionToProto converts a parsed owners.File to its ConfigFile OwnersSection representation.
+func OwnersSectionToProto(f *owners.File) *configv1.OwnersSection {
+	if f == nil {
+		return nil
+	}
+	pb := OwnersToProto(f)
+	return &configv1.OwnersSection{
+		Rules:                       pb.GetOwners(),
+		RequireHumanReviewForAgents: pb.GetRequireHumanReviewForAgents(),
+		ProtectAgentHarness:         pb.GetProtectAgentHarness(),
+	}
+}
+
+// MergeSectionToProto converts a parsed mergerules.File to its ConfigFile MergeSection representation.
+func MergeSectionToProto(f *mergerules.File) *configv1.MergeSection {
+	if f == nil {
+		return nil
+	}
+	pb := MergeToProto(f)
+	return &configv1.MergeSection{
+		MergeOnSubmit: pb.MergeOnSubmit,
+		Rules:         pb.GetRules(),
+	}
+}
+
+// CacheSectionToProto converts a parsed cachecfg.File to its ConfigFile CacheSection representation.
+func CacheSectionToProto(f *cachecfg.File) *configv1.CacheSection {
+	if f == nil {
+		return nil
+	}
+	pb := CacheToProto(f)
+	return &configv1.CacheSection{
+		Mounts: pb.GetMounts(),
+	}
+}
+
+// AgentSectionToProto converts a parsed agentconfig.File to its ConfigFile AgentSection representation.
+func AgentSectionToProto(f *agentconfig.File) *configv1.AgentSection {
+	if f == nil {
+		return nil
+	}
+	pb := AgentToProto(f)
+	return &configv1.AgentSection{
+		Guides:    pb.GetGuides(),
+		Ignore:    pb.GetIgnore(),
+		Verify:    pb.GetVerify(),
+		Skills:    pb.GetSkills(),
+		Mcp:       pb.GetMcp(),
+		Harnesses: pb.GetHarnesses(),
+	}
+}
+
+// SchemasSectionToProto converts a parsed fileschema.Config to its ConfigFile SchemasSection representation.
+func SchemasSectionToProto(c *fileschema.Config) *configv1.SchemasSection {
+	if c == nil {
+		return nil
+	}
+	out := &configv1.SchemasSection{}
+	if len(c.Rules) > 0 {
+		out.Rules = make([]*configv1.FileSchemaRule, 0, len(c.Rules))
+		for _, r := range c.Rules {
+			out.Rules = append(out.Rules, &configv1.FileSchemaRule{
+				Paths:             cloneStrings(r.Paths),
+				Schema:            r.Schema,
+				FrontmatterSchema: r.FrontmatterSchema,
+			})
+		}
+	}
+	return out
+}
+
+func servicesToProto(services map[string]checks.Service) map[string]*configv1.ServiceSpec {
+	if len(services) == 0 {
+		return nil
+	}
+	out := make(map[string]*configv1.ServiceSpec, len(services))
+	for name, svc := range services {
+		out[name] = &configv1.ServiceSpec{
+			Image:          svc.Image,
+			Env:            cloneStringMap(svc.Env),
+			Ready:          svc.Ready,
+			ReadyTimeoutMs: svc.ReadyTimeout.Milliseconds(),
+			Memory:         svc.Memory,
 		}
 	}
 	return out

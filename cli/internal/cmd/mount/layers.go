@@ -3,7 +3,6 @@ package mount
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"path"
 	"sort"
@@ -15,6 +14,8 @@ import (
 	"gitslice.io/gitslice/client/lazyfs"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 // Moving a lazy workspace's layers (design/30_lazy_workspaces.md, "Moving the
@@ -66,14 +67,9 @@ func CurrentLazyWorkspace(app clibase.App, deps Deps) (*LazyWorkspace, error) {
 	return &LazyWorkspace{app: app, deps: deps, ID: id, Root: root, Rec: rec}, nil
 }
 
-// IsLazyTree reports whether lw uses on-demand directory tree loading.
-func (lw *LazyWorkspace) IsLazyTree() bool {
-	return lw != nil && (lw.Rec.LazyTree || IsLazyTreeEnv(lw.app.Getenv))
-}
-
 // LazyEditsSnapshot holds the result of a single "edits" IPC to the mount
-// daemon, reusable across checkpointing, dirty checking, rebase, and switch
-// within one command invocation.
+// daemon, reusable across dirty checking, rebase, and switch within one
+// command invocation.
 type LazyEditsSnapshot struct {
 	Raw        []lazyfs.Edit
 	BaseCommit string
@@ -208,37 +204,38 @@ func (lw *LazyWorkspace) LayerView() *DaemonLayerView {
 	return NewDaemonLayerView(lw.app, lw.deps, lw.Rec, lw.Root, lw.Manifest)
 }
 
-// LazyListingAt returns the slice's listing at commitID, stored where the daemon
-// reads it when moving the workspace there. For LazyTree workspaces it loads
-// only the root directory via ReadTrees/ListDirectory and attaches an on-demand
-// RPCTreeLoader so gs sync never triggers a full Checkout listing download.
+// LazyListingAt returns the slice's on-demand lazy-tree manifest at commitID,
+// stored where the daemon reads it when moving the workspace there. All lazy
+// workspaces load directories on demand via ReadTrees/ListDirectory instead of
+// downloading a full Checkout listing.
 func LazyListingAt(app clibase.App, deps Deps, ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, lw *LazyWorkspace, commitID string) (*lazyfs.Manifest, error) {
-	if lw.IsLazyTree() {
-		return LazyTreeManifestAt(app, deps, ctx, conn, cfg, lw, commitID)
-	}
-	if commitID == lw.BaseCommit() {
+	if conn == nil && commitID == lw.BaseCommit() {
 		return lw.BaseManifest()
 	}
-	cache, err := deps.objectCache()
-	if err != nil {
+	manifest, err := LazyTreeManifestAt(app, deps, ctx, conn, cfg, lw, commitID)
+	if err == nil {
+		return manifest, nil
+	}
+	if grpcstatus.Code(err) != codes.Unimplemented || deps.ReceiveCheckoutListingAt == nil {
 		return nil, err
 	}
-	if deps.ReceiveCheckoutListingAt == nil {
-		return nil, clibase.UserError("unsupported", "checkout listing callback is not configured", "")
+	cache, cacheErr := deps.objectCache()
+	if cacheErr != nil {
+		return nil, cacheErr
 	}
-	checkout, err := deps.ReceiveCheckoutListingAt(deps.authContext(ctx, cfg), conn, lw.Rec.Ref(), commitID, cache)
-	if err != nil {
-		return nil, err
+	co, coErr := deps.ReceiveCheckoutListingAt(deps.authContext(ctx, cfg), conn, lw.Rec.Ref(), commitID, cache)
+	if coErr != nil {
+		return nil, coErr
 	}
-	entries := mountd.ManifestEntries(checkout.Entries)
-	manifest, err := lazyfs.NewManifest(checkout.CommitID, entries)
-	if err != nil {
-		return nil, err
+	entries := mountd.ManifestEntries(co.Entries)
+	full, mErr := lazyfs.NewManifest(commitID, entries)
+	if mErr != nil {
+		return nil, mErr
 	}
-	if err := WriteManifest(ManifestPath(app, deps, lw.ID, checkout.CommitID), entries); err != nil {
-		return nil, err
+	if wErr := WriteManifest(ManifestPath(app, deps, lw.ID, commitID), entries); wErr != nil {
+		return nil, wErr
 	}
-	return manifest, nil
+	return full, nil
 }
 
 // LazyTreeManifestAt loads a lazy-tree manifest at commitID with an attached ConnTreeLoader.
@@ -254,12 +251,8 @@ func LazyTreeManifestAt(app clibase.App, deps Deps, ctx context.Context, conn *g
 		err         error
 	)
 	if commitID == lw.BaseCommit() {
-		if lw.Rec.LazyTree {
-			rootEntries, err = mountd.ReadManifestEntries(ManifestPath(app, deps, lw.ID, commitID))
-			if errors.Is(err, fs.ErrNotExist) {
-				rootEntries, err = loader.ListDir(deps.authContext(ctx, cfg), commitID, "/")
-			}
-		} else {
+		rootEntries, err = mountd.ReadManifestEntries(ManifestPath(app, deps, lw.ID, commitID))
+		if errors.Is(err, fs.ErrNotExist) {
 			rootEntries, err = loader.ListDir(deps.authContext(ctx, cfg), commitID, "/")
 		}
 		if err != nil {
@@ -354,9 +347,6 @@ func RebaseLazyWorkspace(app clibase.App, deps Deps, lw *LazyWorkspace, newManif
 			return mountd.ControlReply{}, err
 		}
 	}
-	if deps.AutoCheckpoint != nil {
-		deps.AutoCheckpoint(context.Background(), lw, "before gs moved the workspace to "+clibase.ShortID(newManifest.CommitID()), editsSnap)
-	}
 	resolutions := map[string]mountd.Resolution{}
 	for _, edit := range editsSnap.Raw {
 		if !lazyfs.NeedsMerge(edit, oldManifest, newManifest) {
@@ -371,21 +361,17 @@ func RebaseLazyWorkspace(app clibase.App, deps Deps, lw *LazyWorkspace, newManif
 		return reply, err
 	}
 	lw.Manifest = newManifest
-	lw.LazyManifest = lw.IsLazyTree()
+	lw.LazyManifest = mountd.IsLazyManifest(newManifest)
 	lw.Rec.BaseCommit = newManifest.CommitID()
 	lw.EditsCache = nil
 	return reply, nil
 }
 
 // SwitchOptions configures SwitchLazyWorkspaceWithDiff so callers can reuse
-// pre-fetched edits, reported edit paths, and checkpoint state.
+// pre-fetched edits and reported edit paths.
 type SwitchOptions struct {
-	EditsSnap                 *LazyEditsSnapshot
-	ReportedEditPaths         map[string]bool
-	ReportedPayload           any
-	ExistingCheckpoints       any
-	ExistingCheckpointsLoaded bool
-	SkipAutoCheckpoint        bool
+	EditsSnap         *LazyEditsSnapshot
+	ReportedEditPaths map[string]bool
 }
 
 // SwitchLazyWorkspaceWithDiff applies a precomputed diff to a lazy workspace
@@ -418,16 +404,10 @@ func SwitchLazyWorkspaceWithDiff(
 		}
 	}
 	reportedPaths := opts.ReportedEditPaths
-	reportedPayload := opts.ReportedPayload
 	if reportedPaths == nil && deps.ComputeReportedEdits != nil {
-		reportedPaths, reportedPayload, err = deps.ComputeReportedEdits(ctx, lw, ws, editsSnap)
+		reportedPaths, err = deps.ComputeReportedEdits(ctx, lw, ws, editsSnap)
 		if err != nil {
 			return err
-		}
-	}
-	if !opts.SkipAutoCheckpoint && deps.TakeSwitchCheckpoint != nil {
-		if err := deps.TakeSwitchCheckpoint(ctx, lw, ws, "before gs replaced the workspace's files", opts.ExistingCheckpoints, opts.ExistingCheckpointsLoaded, reportedPayload); err != nil {
-			fmt.Fprintf(app.Stderr(), "warning: no checkpoint before replacing the workspace's files: %v\n", err)
 		}
 	}
 	var keep []string

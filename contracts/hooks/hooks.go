@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gopkg.in/yaml.v3"
 )
 
@@ -76,20 +77,26 @@ type MatchedHook struct {
 	MatchedPaths []string
 }
 
-type rawFile struct {
-	Version int `yaml:"version"`
-	Hooks   []struct {
-		Name       string   `yaml:"name"`
-		Events     []string `yaml:"events"`
-		Paths      []string `yaml:"paths"`
-		Run        string   `yaml:"run"`
-		WorkingDir string   `yaml:"working_dir"`
-		Timeout    string   `yaml:"timeout"`
-		Autofix    bool     `yaml:"autofix"`
-	} `yaml:"hooks"`
+type rawHook struct {
+	Name       string   `yaml:"name"`
+	Events     []string `yaml:"events"`
+	Paths      []string `yaml:"paths"`
+	Run        string   `yaml:"run"`
+	WorkingDir string   `yaml:"working_dir"`
+	Timeout    string   `yaml:"timeout"`
+	Autofix    bool     `yaml:"autofix"`
 }
 
-// Parse reads a .gitslice/hooks.yaml file for folder dir.
+type rawFile struct {
+	Version int       `yaml:"version"`
+	Hooks   []rawHook `yaml:"hooks"`
+}
+
+type rawUnifiedSection struct {
+	Hooks []rawHook `yaml:"hooks"`
+}
+
+// Parse reads a legacy .gitslice/hooks.yaml file for folder dir.
 func Parse(dir string, data []byte) (*File, error) {
 	var raw rawFile
 	dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -100,9 +107,92 @@ func Parse(dir string, data []byte) (*File, error) {
 	if raw.Version != 1 {
 		return nil, fmt.Errorf("%s/%s: version must be 1", strings.TrimSuffix(dir, "/"), ConfigName)
 	}
+	return buildFile(dir, raw.Hooks)
+}
+
+// ParseConfig extracts and validates the hooks section from a unified
+// .gitslice/config.yaml document for folder dir. Returns (nil, false, nil)
+// when the hooks section is absent.
+func ParseConfig(dir string, data []byte) (*File, bool, error) {
+	env, err := gitslicecfg.ParseUnifiedEnvelope(data)
+	if err != nil {
+		return nil, false, err
+	}
+	if env.Hooks == nil {
+		return nil, false, nil
+	}
+	f, err := ParseUnifiedNode(dir, env.Hooks)
+	if err != nil {
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+// ParseUnifiedNode parses the raw YAML node of the top-level "hooks" section
+// inside .gitslice/config.yaml. Accepts either a sequence of hooks or a mapping
+// with a "hooks" key.
+func ParseUnifiedNode(dir string, node *yaml.Node) (*File, error) {
+	cfgLabel := strings.TrimSuffix(dir, "/") + "/" + gitslicecfg.UnifiedConfigPath
+	resolved, err := gitslicecfg.CloneNodeWithoutAliases(node)
+	if err != nil {
+		return nil, fmt.Errorf("%s: hooks: %w", cfgLabel, err)
+	}
+	if resolved == nil || resolved.Kind == 0 {
+		return buildFile(dir, nil)
+	}
+	switch resolved.Kind {
+	case yaml.SequenceNode:
+		var list []rawHook
+		if err := gitslicecfg.DecodeNodeStrict(resolved, &list); err != nil {
+			return nil, fmt.Errorf("%s: hooks: %w", cfgLabel, err)
+		}
+		return buildFile(dir, list)
+	case yaml.MappingNode:
+		var sec rawUnifiedSection
+		if err := gitslicecfg.DecodeNodeStrict(resolved, &sec); err != nil {
+			return nil, fmt.Errorf("%s: hooks: %w", cfgLabel, err)
+		}
+		return buildFile(dir, sec.Hooks)
+	default:
+		return nil, fmt.Errorf("%s: hooks must be a list of hooks or mapping", cfgLabel)
+	}
+}
+
+// ParseFile parses either a unified .gitslice/config.yaml or legacy
+// .gitslice/hooks.yaml based on configPath.
+func ParseFile(configPath string, data []byte) (*File, bool, error) {
+	dir := gitslicecfg.ConfigDir(configPath, ConfigName)
+	if gitslicecfg.IsUnifiedConfigPath(configPath) {
+		return ParseConfig(dir, data)
+	}
+	f, err := Parse(dir, data)
+	if err != nil {
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+// IsConfigPath reports whether p is a unified .gitslice/config.yaml or legacy
+// .gitslice/hooks.yaml path.
+func IsConfigPath(p string) bool {
+	if gitslicecfg.IsUnifiedConfigPath(p) {
+		return true
+	}
+	cleaned := path.Clean(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/")))
+	return cleaned == ConfigName || strings.HasSuffix(cleaned, "/"+ConfigName)
+}
+
+// NewResolver creates a memoized Resolver[*File] that resolves the hooks
+// section from .gitslice/config.yaml first, falling back to legacy
+// .gitslice/hooks.yaml during transition.
+func NewResolver(read gitslicecfg.ReadConfigFunc) *gitslicecfg.Resolver[*File] {
+	return gitslicecfg.NewSectionResolver(ConfigName, read, ParseConfig, Parse)
+}
+
+func buildFile(dir string, rawHooks []rawHook) (*File, error) {
 	out := &File{Dir: cleanFolder(dir)}
-	seenNames := make(map[string]struct{}, len(raw.Hooks))
-	for i, h := range raw.Hooks {
+	seenNames := make(map[string]struct{}, len(rawHooks))
+	for i, h := range rawHooks {
 		name := strings.TrimSpace(h.Name)
 		if !validHookName.MatchString(name) {
 			return nil, fmt.Errorf("hook %d: name %q must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", i+1, h.Name)

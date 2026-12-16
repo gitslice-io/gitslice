@@ -116,7 +116,7 @@ func RunChangesetStatus(app clibase.App, deps Deps, ctx context.Context, opts cl
 			fmt.Fprintf(app.Stdout(), "submit_blocked_reason: %s\n", DisplaySubmitBlockedReason(cs.SubmitBlockedReason))
 		}
 		if cs.CurrentPatchsetNumber > 0 {
-			fmt.Fprintf(app.Stdout(), "patchset: %d\n", cs.CurrentPatchsetNumber)
+			fmt.Fprintf(app.Stdout(), "revision: v%d\n", cs.CurrentPatchsetNumber)
 		}
 		PrintSubmitRequirements(app.Stdout(), CurrentPatchsetSubmitRequirements(cs))
 		if len(output.Checks) > 0 {

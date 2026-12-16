@@ -91,8 +91,8 @@ func BuildMigrateWorkflowSnippet(branch, refPrefix string) string {
 	return fmt.Sprintf("on:\n  pull_request:\n  push:\n    branches:\n      - %s\n      - \"%s*\"\n", branch, refPrefix)
 }
 
-// BuildMigrateAutomationsSnippet builds the `.gitslice/automations.yaml` snippet
-// for gating `gs submit` on GitHub Actions CI.
+// BuildMigrateAutomationsSnippet builds the unified `.gitslice/config.yaml`
+// snippet for gating `gs land` / `gs submit` on GitHub Actions CI.
 func BuildMigrateAutomationsSnippet(checkName, tokenSecret, templateRef, ghChecks string) string {
 	if checkName == "" {
 		checkName = "github-ci"
@@ -197,7 +197,7 @@ func runMigrateGitHub(app clibase.App, deps Deps, ctx context.Context, opts clib
 	if checkName == "" {
 		checkName = "github-ci"
 	}
-	sliceFull := account + "/" + sliceSlug
+	sliceFull := account + ":" + sliceSlug
 	res := MigrateGitHubResult{
 		Repository:         owner + "/" + repo,
 		MirrorURL:          cloneURL,
@@ -329,13 +329,13 @@ func writeMigrateGitHubText(w io.Writer, res MigrateGitHubResult) {
 	for i, step := range res.Steps {
 		fmt.Fprintf(w, "  %d. %s\n", i+1, step)
 	}
-	fmt.Fprintln(w, "\nNext steps to keep your existing GitHub Actions gating gs submit:")
+	fmt.Fprintln(w, "\nNext steps to keep your existing GitHub Actions gating gs land / gs submit:")
 	fmt.Fprintln(w, "1. Add the mirrored draft branch pattern to your GitHub workflow (.github/workflows/ci.yml):")
 	fmt.Fprintln(w)
 	for _, line := range strings.Split(strings.TrimRight(res.WorkflowSnippet, "\n"), "\n") {
 		fmt.Fprintf(w, "   %s\n", line)
 	}
-	fmt.Fprintln(w, "\n2. Add .gitslice/automations.yaml in the slice root (required: true gates gs submit directly from config):")
+	fmt.Fprintln(w, "\n2. Add .gitslice/config.yaml in the slice root (required: true gates gs land / gs submit directly from config):")
 	fmt.Fprintln(w)
 	for _, line := range strings.Split(strings.TrimRight(res.AutomationsSnippet, "\n"), "\n") {
 		fmt.Fprintf(w, "   %s\n", line)

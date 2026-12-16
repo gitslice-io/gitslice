@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gitslice.io/gitslice/contracts/owners"
 	gspaths "gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -16,8 +17,9 @@ import (
 )
 
 // GetFolderPolicy returns the effective folder policy at a canonical folder:
-// nearest .gitslice/owners.yaml, inherited .gitslice/checks.yaml definitions
-// (including required gates), inherited .gitslice/automations.yaml triggers,
+// nearest governing owners config (.gitslice/config.yaml or legacy
+// .gitslice/owners.yaml), inherited checks/automations (.gitslice/config.yaml,
+// .gitslice/automations/*.yaml, or legacy .gitslice/automations.yaml),
 // effective folder secrets (scoped by caller authorization), and the account's
 // default CI runner pool.
 func (s *AutomationService) GetFolderPolicy(ctx context.Context, req *corev1.GetFolderPolicyRequest) (*corev1.FolderPolicyResponse, error) {
@@ -52,29 +54,60 @@ func (s *AutomationService) GetFolderPolicy(ctx context.Context, req *corev1.Get
 		CommitId: head.GetCommitId(),
 	}
 
-	// 1. Nearest .gitslice/owners.yaml governing this folder.
+	// 1. Nearest governing owners config (.gitslice/config.yaml first, legacy .gitslice/owners.yaml fallback).
 	ownerReader := newGitsliceTreeReader(s.Repository, s.Tree.Objects, maxAutomationFileBytes, "", automations.ErrNotFound)
-	for _, cfgPath := range owners.ConfigPaths(folder + "/_") {
-		data, exists, readErr := ownerReader.ReadConfig(ctx, tree, cfgPath)
+	for _, dir := range gitslicecfg.FolderSpine(account, folder+"/_") {
+		unifiedPath := gitslicecfg.ConfigPathForDir(dir, gitslicecfg.UnifiedConfigPath)
+		data, exists, readErr := ownerReader.ReadConfig(ctx, tree, unifiedPath)
 		if readErr != nil {
 			return nil, grpcError(readErr)
 		}
-		if !exists {
+		if exists {
+			parsed, present, parseErr := owners.ParseConfig(dir, data)
+			if parseErr != nil {
+				out.Problems = append(out.Problems, &corev1.FolderPolicyProblem{
+					Kind:    "owners",
+					Folder:  dir,
+					File:    unifiedPath,
+					Message: parseErr.Error(),
+				})
+				break
+			}
+			if present && parsed != nil {
+				out.OwnerConfigPath = unifiedPath
+				out.OwnerSourceFolder = dir
+				for _, rule := range parsed.Rules {
+					out.OwnerRules = append(out.OwnerRules, &corev1.FolderOwnerRule{
+						Paths:        append([]string(nil), rule.Paths...),
+						Owners:       append([]string(nil), rule.Owners...),
+						Require:      int32(rule.Require),
+						RequireHuman: int32(rule.RequireHuman),
+					})
+				}
+				break
+			}
+		}
+
+		legacyPath := gitslicecfg.ConfigPathForDir(dir, owners.ConfigName)
+		legacyData, legacyExists, legacyReadErr := ownerReader.ReadConfig(ctx, tree, legacyPath)
+		if legacyReadErr != nil {
+			return nil, grpcError(legacyReadErr)
+		}
+		if !legacyExists {
 			continue
 		}
-		sourceFolder := strings.TrimSuffix(cfgPath, "/"+owners.ConfigName)
-		parsed, parseErr := owners.Parse(sourceFolder, data)
+		parsed, parseErr := owners.Parse(dir, legacyData)
 		if parseErr != nil {
 			out.Problems = append(out.Problems, &corev1.FolderPolicyProblem{
 				Kind:    "owners",
-				Folder:  sourceFolder,
-				File:    cfgPath,
+				Folder:  dir,
+				File:    legacyPath,
 				Message: parseErr.Error(),
 			})
 			break
 		}
-		out.OwnerConfigPath = cfgPath
-		out.OwnerSourceFolder = sourceFolder
+		out.OwnerConfigPath = legacyPath
+		out.OwnerSourceFolder = dir
 		for _, rule := range parsed.Rules {
 			out.OwnerRules = append(out.OwnerRules, &corev1.FolderOwnerRule{
 				Paths:        append([]string(nil), rule.Paths...),
@@ -95,7 +128,10 @@ func (s *AutomationService) GetFolderPolicy(ctx context.Context, req *corev1.Get
 	for _, m := range matches {
 		m = s.enrichAutomationMatch(ctx, account, head.GetCommitId(), tree, m)
 		out.Automations = append(out.Automations, automationDefinitionProto(m))
-		cfgPath := strings.TrimSuffix(m.Folder, "/") + "/" + automations.FileName
+		cfgPath := m.ConfigFile
+		if cfgPath == "" {
+			cfgPath = strings.TrimSuffix(m.Folder, "/") + "/" + automations.FileName
+		}
 		runCmd := ""
 		if m.Automation.Action.Bash != nil {
 			runCmd = m.Automation.Action.Bash.Run

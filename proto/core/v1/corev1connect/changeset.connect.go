@@ -80,15 +80,18 @@ const (
 	// ChangesetServiceMovePathProcedure is the fully-qualified name of the ChangesetService's MovePath
 	// RPC.
 	ChangesetServiceMovePathProcedure = "/gitslice.core.v1.ChangesetService/MovePath"
-	// ChangesetServiceCreatePathIntentProcedure is the fully-qualified name of the ChangesetService's
-	// CreatePathIntent RPC.
-	ChangesetServiceCreatePathIntentProcedure = "/gitslice.core.v1.ChangesetService/CreatePathIntent"
-	// ChangesetServiceListPathIntentsProcedure is the fully-qualified name of the ChangesetService's
-	// ListPathIntents RPC.
-	ChangesetServiceListPathIntentsProcedure = "/gitslice.core.v1.ChangesetService/ListPathIntents"
-	// ChangesetServiceDeletePathIntentProcedure is the fully-qualified name of the ChangesetService's
-	// DeletePathIntent RPC.
-	ChangesetServiceDeletePathIntentProcedure = "/gitslice.core.v1.ChangesetService/DeletePathIntent"
+	// ChangesetServiceEnqueueLandProcedure is the fully-qualified name of the ChangesetService's
+	// EnqueueLand RPC.
+	ChangesetServiceEnqueueLandProcedure = "/gitslice.core.v1.ChangesetService/EnqueueLand"
+	// ChangesetServiceGetLandStatusProcedure is the fully-qualified name of the ChangesetService's
+	// GetLandStatus RPC.
+	ChangesetServiceGetLandStatusProcedure = "/gitslice.core.v1.ChangesetService/GetLandStatus"
+	// ChangesetServiceListLandQueueProcedure is the fully-qualified name of the ChangesetService's
+	// ListLandQueue RPC.
+	ChangesetServiceListLandQueueProcedure = "/gitslice.core.v1.ChangesetService/ListLandQueue"
+	// ChangesetServiceCancelLandProcedure is the fully-qualified name of the ChangesetService's
+	// CancelLand RPC.
+	ChangesetServiceCancelLandProcedure = "/gitslice.core.v1.ChangesetService/CancelLand"
 	// ChangesetServiceAttachPatchsetConversationProcedure is the fully-qualified name of the
 	// ChangesetService's AttachPatchsetConversation RPC.
 	ChangesetServiceAttachPatchsetConversationProcedure = "/gitslice.core.v1.ChangesetService/AttachPatchsetConversation"
@@ -170,9 +173,15 @@ type ChangesetServiceClient interface {
 	HandoffChangeset(context.Context, *connect.Request[v1.HandoffChangesetRequest]) (*connect.Response[v1.Changeset], error)
 	CopyPath(context.Context, *connect.Request[v1.CopyPathRequest]) (*connect.Response[v1.PathOperationResponse], error)
 	MovePath(context.Context, *connect.Request[v1.MovePathRequest]) (*connect.Response[v1.PathOperationResponse], error)
-	CreatePathIntent(context.Context, *connect.Request[v1.CreatePathIntentRequest]) (*connect.Response[v1.PathIntent], error)
-	ListPathIntents(context.Context, *connect.Request[v1.ListPathIntentsRequest]) (*connect.Response[v1.ListPathIntentsResponse], error)
-	DeletePathIntent(context.Context, *connect.Request[v1.DeletePathIntentRequest]) (*connect.Response[v1.Empty], error)
+	// Removed RPCs: CreatePathIntent, ListPathIntents, DeletePathIntent
+	// (replaced by automatic draft-changeset path overlap warnings).
+	// Speculative batched land queue RPCs: enqueue a changeset for async
+	// validated landing, inspect its queue state/position, list entries in a
+	// slice lane, or cancel a queued entry before it begins landing.
+	EnqueueLand(context.Context, *connect.Request[v1.EnqueueLandRequest]) (*connect.Response[v1.LandQueueEntry], error)
+	GetLandStatus(context.Context, *connect.Request[v1.GetLandStatusRequest]) (*connect.Response[v1.LandQueueEntry], error)
+	ListLandQueue(context.Context, *connect.Request[v1.ListLandQueueRequest]) (*connect.Response[v1.ListLandQueueResponse], error)
+	CancelLand(context.Context, *connect.Request[v1.CancelLandRequest]) (*connect.Response[v1.LandQueueEntry], error)
 	// AttachPatchsetConversation attaches a strictly scoped agent conversation
 	// transcript slice (with harness version and per-reply model metadata) to a
 	// changeset patchset.
@@ -294,22 +303,28 @@ func NewChangesetServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			connect.WithSchema(changesetServiceMethods.ByName("MovePath")),
 			connect.WithClientOptions(opts...),
 		),
-		createPathIntent: connect.NewClient[v1.CreatePathIntentRequest, v1.PathIntent](
+		enqueueLand: connect.NewClient[v1.EnqueueLandRequest, v1.LandQueueEntry](
 			httpClient,
-			baseURL+ChangesetServiceCreatePathIntentProcedure,
-			connect.WithSchema(changesetServiceMethods.ByName("CreatePathIntent")),
+			baseURL+ChangesetServiceEnqueueLandProcedure,
+			connect.WithSchema(changesetServiceMethods.ByName("EnqueueLand")),
 			connect.WithClientOptions(opts...),
 		),
-		listPathIntents: connect.NewClient[v1.ListPathIntentsRequest, v1.ListPathIntentsResponse](
+		getLandStatus: connect.NewClient[v1.GetLandStatusRequest, v1.LandQueueEntry](
 			httpClient,
-			baseURL+ChangesetServiceListPathIntentsProcedure,
-			connect.WithSchema(changesetServiceMethods.ByName("ListPathIntents")),
+			baseURL+ChangesetServiceGetLandStatusProcedure,
+			connect.WithSchema(changesetServiceMethods.ByName("GetLandStatus")),
 			connect.WithClientOptions(opts...),
 		),
-		deletePathIntent: connect.NewClient[v1.DeletePathIntentRequest, v1.Empty](
+		listLandQueue: connect.NewClient[v1.ListLandQueueRequest, v1.ListLandQueueResponse](
 			httpClient,
-			baseURL+ChangesetServiceDeletePathIntentProcedure,
-			connect.WithSchema(changesetServiceMethods.ByName("DeletePathIntent")),
+			baseURL+ChangesetServiceListLandQueueProcedure,
+			connect.WithSchema(changesetServiceMethods.ByName("ListLandQueue")),
+			connect.WithClientOptions(opts...),
+		),
+		cancelLand: connect.NewClient[v1.CancelLandRequest, v1.LandQueueEntry](
+			httpClient,
+			baseURL+ChangesetServiceCancelLandProcedure,
+			connect.WithSchema(changesetServiceMethods.ByName("CancelLand")),
 			connect.WithClientOptions(opts...),
 		),
 		attachPatchsetConversation: connect.NewClient[v1.AttachPatchsetConversationRequest, v1.PatchsetConversationSummary](
@@ -386,9 +401,10 @@ type changesetServiceClient struct {
 	handoffChangeset            *connect.Client[v1.HandoffChangesetRequest, v1.Changeset]
 	copyPath                    *connect.Client[v1.CopyPathRequest, v1.PathOperationResponse]
 	movePath                    *connect.Client[v1.MovePathRequest, v1.PathOperationResponse]
-	createPathIntent            *connect.Client[v1.CreatePathIntentRequest, v1.PathIntent]
-	listPathIntents             *connect.Client[v1.ListPathIntentsRequest, v1.ListPathIntentsResponse]
-	deletePathIntent            *connect.Client[v1.DeletePathIntentRequest, v1.Empty]
+	enqueueLand                 *connect.Client[v1.EnqueueLandRequest, v1.LandQueueEntry]
+	getLandStatus               *connect.Client[v1.GetLandStatusRequest, v1.LandQueueEntry]
+	listLandQueue               *connect.Client[v1.ListLandQueueRequest, v1.ListLandQueueResponse]
+	cancelLand                  *connect.Client[v1.CancelLandRequest, v1.LandQueueEntry]
 	attachPatchsetConversation  *connect.Client[v1.AttachPatchsetConversationRequest, v1.PatchsetConversationSummary]
 	getPatchsetConversation     *connect.Client[v1.GetPatchsetConversationRequest, v1.GetPatchsetConversationResponse]
 	deletePatchsetConversation  *connect.Client[v1.DeletePatchsetConversationRequest, v1.Empty]
@@ -475,19 +491,24 @@ func (c *changesetServiceClient) MovePath(ctx context.Context, req *connect.Requ
 	return c.movePath.CallUnary(ctx, req)
 }
 
-// CreatePathIntent calls gitslice.core.v1.ChangesetService.CreatePathIntent.
-func (c *changesetServiceClient) CreatePathIntent(ctx context.Context, req *connect.Request[v1.CreatePathIntentRequest]) (*connect.Response[v1.PathIntent], error) {
-	return c.createPathIntent.CallUnary(ctx, req)
+// EnqueueLand calls gitslice.core.v1.ChangesetService.EnqueueLand.
+func (c *changesetServiceClient) EnqueueLand(ctx context.Context, req *connect.Request[v1.EnqueueLandRequest]) (*connect.Response[v1.LandQueueEntry], error) {
+	return c.enqueueLand.CallUnary(ctx, req)
 }
 
-// ListPathIntents calls gitslice.core.v1.ChangesetService.ListPathIntents.
-func (c *changesetServiceClient) ListPathIntents(ctx context.Context, req *connect.Request[v1.ListPathIntentsRequest]) (*connect.Response[v1.ListPathIntentsResponse], error) {
-	return c.listPathIntents.CallUnary(ctx, req)
+// GetLandStatus calls gitslice.core.v1.ChangesetService.GetLandStatus.
+func (c *changesetServiceClient) GetLandStatus(ctx context.Context, req *connect.Request[v1.GetLandStatusRequest]) (*connect.Response[v1.LandQueueEntry], error) {
+	return c.getLandStatus.CallUnary(ctx, req)
 }
 
-// DeletePathIntent calls gitslice.core.v1.ChangesetService.DeletePathIntent.
-func (c *changesetServiceClient) DeletePathIntent(ctx context.Context, req *connect.Request[v1.DeletePathIntentRequest]) (*connect.Response[v1.Empty], error) {
-	return c.deletePathIntent.CallUnary(ctx, req)
+// ListLandQueue calls gitslice.core.v1.ChangesetService.ListLandQueue.
+func (c *changesetServiceClient) ListLandQueue(ctx context.Context, req *connect.Request[v1.ListLandQueueRequest]) (*connect.Response[v1.ListLandQueueResponse], error) {
+	return c.listLandQueue.CallUnary(ctx, req)
+}
+
+// CancelLand calls gitslice.core.v1.ChangesetService.CancelLand.
+func (c *changesetServiceClient) CancelLand(ctx context.Context, req *connect.Request[v1.CancelLandRequest]) (*connect.Response[v1.LandQueueEntry], error) {
+	return c.cancelLand.CallUnary(ctx, req)
 }
 
 // AttachPatchsetConversation calls gitslice.core.v1.ChangesetService.AttachPatchsetConversation.
@@ -560,9 +581,15 @@ type ChangesetServiceHandler interface {
 	HandoffChangeset(context.Context, *connect.Request[v1.HandoffChangesetRequest]) (*connect.Response[v1.Changeset], error)
 	CopyPath(context.Context, *connect.Request[v1.CopyPathRequest]) (*connect.Response[v1.PathOperationResponse], error)
 	MovePath(context.Context, *connect.Request[v1.MovePathRequest]) (*connect.Response[v1.PathOperationResponse], error)
-	CreatePathIntent(context.Context, *connect.Request[v1.CreatePathIntentRequest]) (*connect.Response[v1.PathIntent], error)
-	ListPathIntents(context.Context, *connect.Request[v1.ListPathIntentsRequest]) (*connect.Response[v1.ListPathIntentsResponse], error)
-	DeletePathIntent(context.Context, *connect.Request[v1.DeletePathIntentRequest]) (*connect.Response[v1.Empty], error)
+	// Removed RPCs: CreatePathIntent, ListPathIntents, DeletePathIntent
+	// (replaced by automatic draft-changeset path overlap warnings).
+	// Speculative batched land queue RPCs: enqueue a changeset for async
+	// validated landing, inspect its queue state/position, list entries in a
+	// slice lane, or cancel a queued entry before it begins landing.
+	EnqueueLand(context.Context, *connect.Request[v1.EnqueueLandRequest]) (*connect.Response[v1.LandQueueEntry], error)
+	GetLandStatus(context.Context, *connect.Request[v1.GetLandStatusRequest]) (*connect.Response[v1.LandQueueEntry], error)
+	ListLandQueue(context.Context, *connect.Request[v1.ListLandQueueRequest]) (*connect.Response[v1.ListLandQueueResponse], error)
+	CancelLand(context.Context, *connect.Request[v1.CancelLandRequest]) (*connect.Response[v1.LandQueueEntry], error)
 	// AttachPatchsetConversation attaches a strictly scoped agent conversation
 	// transcript slice (with harness version and per-reply model metadata) to a
 	// changeset patchset.
@@ -680,22 +707,28 @@ func NewChangesetServiceHandler(svc ChangesetServiceHandler, opts ...connect.Han
 		connect.WithSchema(changesetServiceMethods.ByName("MovePath")),
 		connect.WithHandlerOptions(opts...),
 	)
-	changesetServiceCreatePathIntentHandler := connect.NewUnaryHandler(
-		ChangesetServiceCreatePathIntentProcedure,
-		svc.CreatePathIntent,
-		connect.WithSchema(changesetServiceMethods.ByName("CreatePathIntent")),
+	changesetServiceEnqueueLandHandler := connect.NewUnaryHandler(
+		ChangesetServiceEnqueueLandProcedure,
+		svc.EnqueueLand,
+		connect.WithSchema(changesetServiceMethods.ByName("EnqueueLand")),
 		connect.WithHandlerOptions(opts...),
 	)
-	changesetServiceListPathIntentsHandler := connect.NewUnaryHandler(
-		ChangesetServiceListPathIntentsProcedure,
-		svc.ListPathIntents,
-		connect.WithSchema(changesetServiceMethods.ByName("ListPathIntents")),
+	changesetServiceGetLandStatusHandler := connect.NewUnaryHandler(
+		ChangesetServiceGetLandStatusProcedure,
+		svc.GetLandStatus,
+		connect.WithSchema(changesetServiceMethods.ByName("GetLandStatus")),
 		connect.WithHandlerOptions(opts...),
 	)
-	changesetServiceDeletePathIntentHandler := connect.NewUnaryHandler(
-		ChangesetServiceDeletePathIntentProcedure,
-		svc.DeletePathIntent,
-		connect.WithSchema(changesetServiceMethods.ByName("DeletePathIntent")),
+	changesetServiceListLandQueueHandler := connect.NewUnaryHandler(
+		ChangesetServiceListLandQueueProcedure,
+		svc.ListLandQueue,
+		connect.WithSchema(changesetServiceMethods.ByName("ListLandQueue")),
+		connect.WithHandlerOptions(opts...),
+	)
+	changesetServiceCancelLandHandler := connect.NewUnaryHandler(
+		ChangesetServiceCancelLandProcedure,
+		svc.CancelLand,
+		connect.WithSchema(changesetServiceMethods.ByName("CancelLand")),
 		connect.WithHandlerOptions(opts...),
 	)
 	changesetServiceAttachPatchsetConversationHandler := connect.NewUnaryHandler(
@@ -784,12 +817,14 @@ func NewChangesetServiceHandler(svc ChangesetServiceHandler, opts ...connect.Han
 			changesetServiceCopyPathHandler.ServeHTTP(w, r)
 		case ChangesetServiceMovePathProcedure:
 			changesetServiceMovePathHandler.ServeHTTP(w, r)
-		case ChangesetServiceCreatePathIntentProcedure:
-			changesetServiceCreatePathIntentHandler.ServeHTTP(w, r)
-		case ChangesetServiceListPathIntentsProcedure:
-			changesetServiceListPathIntentsHandler.ServeHTTP(w, r)
-		case ChangesetServiceDeletePathIntentProcedure:
-			changesetServiceDeletePathIntentHandler.ServeHTTP(w, r)
+		case ChangesetServiceEnqueueLandProcedure:
+			changesetServiceEnqueueLandHandler.ServeHTTP(w, r)
+		case ChangesetServiceGetLandStatusProcedure:
+			changesetServiceGetLandStatusHandler.ServeHTTP(w, r)
+		case ChangesetServiceListLandQueueProcedure:
+			changesetServiceListLandQueueHandler.ServeHTTP(w, r)
+		case ChangesetServiceCancelLandProcedure:
+			changesetServiceCancelLandHandler.ServeHTTP(w, r)
 		case ChangesetServiceAttachPatchsetConversationProcedure:
 			changesetServiceAttachPatchsetConversationHandler.ServeHTTP(w, r)
 		case ChangesetServiceGetPatchsetConversationProcedure:
@@ -877,16 +912,20 @@ func (UnimplementedChangesetServiceHandler) MovePath(context.Context, *connect.R
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.MovePath is not implemented"))
 }
 
-func (UnimplementedChangesetServiceHandler) CreatePathIntent(context.Context, *connect.Request[v1.CreatePathIntentRequest]) (*connect.Response[v1.PathIntent], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.CreatePathIntent is not implemented"))
+func (UnimplementedChangesetServiceHandler) EnqueueLand(context.Context, *connect.Request[v1.EnqueueLandRequest]) (*connect.Response[v1.LandQueueEntry], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.EnqueueLand is not implemented"))
 }
 
-func (UnimplementedChangesetServiceHandler) ListPathIntents(context.Context, *connect.Request[v1.ListPathIntentsRequest]) (*connect.Response[v1.ListPathIntentsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.ListPathIntents is not implemented"))
+func (UnimplementedChangesetServiceHandler) GetLandStatus(context.Context, *connect.Request[v1.GetLandStatusRequest]) (*connect.Response[v1.LandQueueEntry], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.GetLandStatus is not implemented"))
 }
 
-func (UnimplementedChangesetServiceHandler) DeletePathIntent(context.Context, *connect.Request[v1.DeletePathIntentRequest]) (*connect.Response[v1.Empty], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.DeletePathIntent is not implemented"))
+func (UnimplementedChangesetServiceHandler) ListLandQueue(context.Context, *connect.Request[v1.ListLandQueueRequest]) (*connect.Response[v1.ListLandQueueResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.ListLandQueue is not implemented"))
+}
+
+func (UnimplementedChangesetServiceHandler) CancelLand(context.Context, *connect.Request[v1.CancelLandRequest]) (*connect.Response[v1.LandQueueEntry], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.CancelLand is not implemented"))
 }
 
 func (UnimplementedChangesetServiceHandler) AttachPatchsetConversation(context.Context, *connect.Request[v1.AttachPatchsetConversationRequest]) (*connect.Response[v1.PatchsetConversationSummary], error) {

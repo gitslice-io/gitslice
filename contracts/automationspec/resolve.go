@@ -10,6 +10,7 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	gspaths "gitslice.io/gitslice/core/paths"
 )
 
@@ -24,6 +25,14 @@ type TreeReader interface {
 	ReadFile(ctx context.Context, rootTreeID, logicalPath string) ([]byte, error)
 }
 
+// DirLister is an optional extension of TreeReader that lists canonical file
+// paths directly under dirPath (e.g. "/account/dir/.gitslice/automations").
+// When implemented, ResolveChangesetBash also loads split automation files from
+// .gitslice/automations/*.yaml.
+type DirLister interface {
+	ListDir(ctx context.Context, rootTreeID, dirPath string) ([]string, error)
+}
+
 // LocalMatch is an automation matched against a local workspace's changed paths.
 type LocalMatch struct {
 	ID         string
@@ -32,7 +41,9 @@ type LocalMatch struct {
 	Automation Automation
 }
 
-// ResolveChangesetBash reads .gitslice/automations.yaml along the folder spines
+// ResolveChangesetBash reads .gitslice/config.yaml (falling back to legacy
+// .gitslice/automations.yaml when absent or without automations/checks) plus
+// any optional .gitslice/automations/*.yaml split files along the folder spines
 // of changedPaths and returns matching changeset-triggered action.bash
 // automations, sorted by ID.
 func ResolveChangesetBash(ctx context.Context, tree TreeReader, rootTreeID, account, ref string, changedPaths []string) ([]LocalMatch, error) {
@@ -60,16 +71,11 @@ func ResolveChangesetBash(ctx context.Context, tree TreeReader, rootTreeID, acco
 
 	var matches []LocalMatch
 	for _, folder := range folders {
-		file := folder + "/" + FileName
-		data, err := tree.ReadFile(ctx, rootTreeID, file)
-		if errors.Is(err, ErrNotFound) {
-			continue
-		}
+		parsed, err := readFolderAutomations(ctx, tree, rootTreeID, folder)
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", file, err)
+			return nil, err
 		}
-		parsed, _, err := ParsePartial(data)
-		if err != nil {
+		if parsed == nil || len(parsed.Automations) == 0 {
 			continue
 		}
 		_, dfErr := tree.ReadFile(ctx, rootTreeID, folder+"/"+DockerfileName)
@@ -115,6 +121,63 @@ func ResolveChangesetBash(ctx context.Context, tree TreeReader, rootTreeID, acco
 	}
 	sort.Slice(matches, func(i, j int) bool { return matches[i].ID < matches[j].ID })
 	return matches, nil
+}
+
+func readFolderAutomations(ctx context.Context, tree TreeReader, rootTreeID, folder string) (*File, error) {
+	var base *File
+
+	unifiedFile := folder + "/" + gitslicecfg.UnifiedConfigPath
+	data, err := tree.ReadFile(ctx, rootTreeID, unifiedFile)
+	if err == nil {
+		if parsed, _, present, perr := ParseConfigPartial(data); perr == nil && present {
+			base = parsed
+		}
+	} else if !errors.Is(err, ErrNotFound) {
+		return nil, fmt.Errorf("read %s: %w", unifiedFile, err)
+	}
+
+	if base == nil {
+		legacyFile := folder + "/" + FileName
+		legacyData, lerr := tree.ReadFile(ctx, rootTreeID, legacyFile)
+		if lerr == nil {
+			if parsed, _, perr := ParsePartial(legacyData); perr == nil {
+				base = parsed
+			}
+		} else if !errors.Is(lerr, ErrNotFound) {
+			return nil, fmt.Errorf("read %s: %w", legacyFile, lerr)
+		}
+	}
+
+	if lister, ok := tree.(DirLister); ok {
+		splitDir := folder + "/" + gitslicecfg.AutomationsSplitDir
+		entries, listErr := lister.ListDir(ctx, rootTreeID, splitDir)
+		if listErr != nil && !errors.Is(listErr, ErrNotFound) {
+			return nil, fmt.Errorf("list %s: %w", splitDir, listErr)
+		}
+		if len(entries) > 0 {
+			sort.Strings(entries)
+			var extras []*File
+			for _, p := range entries {
+				if !gitslicecfg.IsAutomationSplitPath(p) {
+					continue
+				}
+				splitData, serr := tree.ReadFile(ctx, rootTreeID, p)
+				if errors.Is(serr, ErrNotFound) {
+					continue
+				}
+				if serr != nil {
+					return nil, fmt.Errorf("read %s: %w", p, serr)
+				}
+				if splitParsed, _, perr := ParseSplitPartial(gitslicecfg.AutomationSplitName(p), splitData); perr == nil && splitParsed != nil {
+					extras = append(extras, splitParsed)
+				}
+			}
+			if len(extras) > 0 {
+				base, _ = MergeFiles(base, extras...)
+			}
+		}
+	}
+	return base, nil
 }
 
 func hasChangesetTrigger(on []string) bool {

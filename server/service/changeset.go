@@ -85,7 +85,6 @@ func (s *ChangesetService) CreateChangeset(ctx context.Context, req *corev1.Crea
 		releaseQuota()
 		return nil, grpcError(err)
 	}
-	s.linkMatchingIntents(ctx, slice.GetId(), subjectID, cs.GetId(), cs.GetTitle(), cs.GetDescription(), nil)
 	s.syncChangesetIssueLinks(ctx, slice.GetId(), cs)
 	if err := s.resolveAuthors(ctx, cs); err != nil {
 		return nil, grpcError(err)
@@ -348,7 +347,6 @@ func (s *ChangesetService) UpdateChangesetInfo(ctx context.Context, req *corev1.
 		return nil, grpcError(err)
 	}
 	if slice, sliceErr := s.Slices.Resolve(ctx, updated.GetAuthoringSlice()); sliceErr == nil && slice != nil {
-		s.linkMatchingIntents(ctx, slice.GetId(), updated.GetAuthor(), updated.GetId(), updated.GetTitle(), updated.GetDescription(), updated.GetAffectedPaths())
 		s.syncChangesetIssueLinks(ctx, slice.GetId(), updated)
 		// Keep auto-opened GitHub PR title/body in sync after title or description edits.
 		if s.gitMirrorRunner != nil && s.gitMirrorRunner.Mirrors != nil && updated.GetStatus() == "draft" {

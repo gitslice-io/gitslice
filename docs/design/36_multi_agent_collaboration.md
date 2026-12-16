@@ -174,22 +174,26 @@ alter table api_keys
   add column conversation_id text not null default ''; -- set for per-conversation child keys
 ```
 
-- `gs auth keys create --slice acme/payment --role contributor --expires 7d`.
-- **Delegated agents.** A signed-in person can create an agent subject that
-  they control, with no separate email claim:
-  `gs agent create release-bot --slice acme/payment --role writer`. The agent
-  is added to the slice with that role, and the person gets its first key.
-  This is the "agents acting on behalf of an existing human account"
-  case that was originally out of scope when agent signup shipped.
-- **Daemon and conversation keys.** A `gs runner` daemon gets its own key,
-  limited to the slices it's exposed to. For each **conversation** (note:
-  per-check-run child keys are not implemented; child keys are minted for
-  conversations only) it mints a child key that expires with the run (at most
-  12 h), names that one slice, and has the role the conversation was started
-  with (default `contributor`). That key goes into the agent's environment as
-  `GS_TOKEN`, and `HOME` points at a run folder with no saved login. The agent
-  can then touch only its own slice, with only its role, for only as long as
-  the run.
+- `gs auth keys create --slice acme:payment --role contributor --expires 7d`.
+- **Account-owned agent enrollment (`gs agent enroll`, primary).** An account
+  owner or admin enrolls an agent directly inside their account in one RPC
+  (`AuthService.EnrollAgent`), with no separate `<agent>:home` account or
+  `/claims` flow:
+  `gs agent enroll --account acme --name release-bot --role contributor --slice acme:payment --write-path 'src/**' --max-changesets 3 --expires 720h`.
+  The server creates the agent subject inside `acme`, attaches the requested
+  slice memberships, and mints a scoped capability API key once.
+  (`gs agent create` remains as a compatibility path for standalone delegated
+  agents.)
+- **Daemon and conversation keys.** A `gs runner` daemon belonging to an
+  account matches label-targeted `runs_on` jobs across that account's slices
+  automatically without per-slice `gs runner expose` (`expose` is only required
+  for cross-account sharing). For each **conversation** (note: per-check-run
+  child keys are not implemented; child keys are minted for conversations only)
+  it mints a child key that expires with the run (at most 12 h), names that one
+  slice, and has the role the conversation was started with (default
+  `contributor`). That key goes into the agent's environment as `GS_TOKEN`, and
+  `HOME` points at a run folder with no saved login. The agent can then touch
+  only its own slice, with only its role, for only as long as the run.
   **Limit:** the agent still runs as the daemon's OS user, so it can read
   the daemon's own saved login by its path (`~/.gitslice/config.json`); a
   separate `HOME` only stops it being used by default. That login should be
@@ -200,57 +204,61 @@ alter table api_keys
 
 ### 5. Path owners inside a slice
 
-`.gitslice/owners.yaml`, read like `merge.yaml` (design/07 §7.5): from the
-new base, the nearest file wins, and the change can't change the rules of
-its own review.
+Configured under `owners:` in `.gitslice/config.yaml` (with transitional legacy
+fallback to `.gitslice/owners.yaml`), read like merge rules (design/07 §7.5):
+from the new base, the nearest file wins, and the change can't change the rules
+of its own review.
 
 ```yaml
 version: 1
-require_human_review_for_agents: true   # require >=1 human approval whenever an agent authors/co-authors
-protect_agent_harness: true             # require human owner approval on agent guides, skills, and harness configs
 owners:
-  - paths: ["api/**"]
-    owners: ["@acme/api-agents", "alice"]
-  - paths: ["web/**"]
-    owners: ["web-agent", "bob"]
-    require: 1          # approvals from these owners, counted by controller
-    require_human_review_for_agents: true # optional per-rule human review for agent authors
+  require_human_review_for_agents: true   # require >=1 human approval whenever an agent authors/co-authors
+  protect_agent_harness: true             # require human owner approval on agent guides, skills, and harness configs
+  rules:
+    - paths: ["api/**"]
+      owners: ["@acme/api-agents", "alice"]
+    - paths: ["web/**"]
+      owners: ["web-agent", "bob"]
+      require: 1          # approvals from these owners, counted by controller
+      require_human_review_for_agents: true # optional per-rule human review for agent authors
 ```
 
 - A changeset that touches owned paths needs approvals from those owners.
   Authors who own every path they touched need none from themselves.
 - `.gitslice/**` is implicitly owned by the account's owners and admins,
   which is today's rule.
-- **`require_human_review_for_agents: true`** (file-level or per-rule): leaves
-  human-authored changesets unaffected, while blocking agent-authored
+- **`require_human_review_for_agents: true`** (section-level or per-rule):
+  leaves human-authored changesets unaffected, while blocking agent-authored
   changesets until at least one human (`Kind == "user"`) approves (other agents
-  never satisfy this gate). File-level accepts any human reviewer; rule-level
+  never satisfy this gate). Section-level accepts any human reviewer; rule-level
   requires a human from that rule's `owners`.
 - **`protect_agent_harness: true`**: automatically requires at least one human
   owner approval (never agent self-approval) for edits to agent instruction
   guides (`AGENTS.md`, `**/AGENTS.md`, `CLAUDE.md`, `**/CLAUDE.md`),
   multi-harness skill/config directories (`.claude/**`, `.agents/**`,
   `.codex/**`, `.agent/**`, `.gemini/**`, `.opencode/**`, `.pi/**` at root or
-  nested), and harness config files (`.gitslice/hooks.yaml`,
-  `.gitslice/automations.yaml`, `.gitslice/owners.yaml`, `.gitslice/agent.yaml`).
+  nested), and harness config files (`.gitslice/config.yaml`,
+  `.gitslice/automations/**`, and legacy `.gitslice/{hooks,automations,owners,agent}.yaml`).
   Paths matching an explicit rule use that rule's owners; unmatched paths and
   `.gitslice/` harness files fall back to account owners/admins.
 - **Groups** (`@account/name`, account-level lists of subjects) let several
   agents share one area. Groups can also be slice members.
 
-### 6. Coordination: path intents
+### 6. Coordination: automatic peer draft overlap warnings
 
-Advisory, not enforced:
+Advisory, automatic, and zero-ceremony (manual `gs intent` / `path_intents`
+have been removed):
 
-- `gs intent acme/payment/api/** --for 2h -m "refactor auth"` records that an
-  agent is working there.
-- `gs status`, `gs sync` and `gs create` warn when the workspace's edits
-  overlap another subject's open intent or open changeset, and name them.
-- Intents expire and disappear when the changeset that mentions them lands.
-
-This turns "learn about the conflict at submit time" into "see who else is
-there before starting". It needs no new permission: anyone who can read the
-slice sees its intents.
+- `gs status`, `gs diff`, `gs sync`, `gs push`, and MCP `validate_changeset`
+  query open draft changesets on the slice (`ChangesetService.ListChangesets`
+  with `statuses: ["draft"]`, `summary: true`) and match `AffectedPaths` via
+  `contracts/intents.FindPathOverlaps`.
+- Whenever local edits overlap another subject's open draft changeset, the CLI
+  prints a non-blocking warning naming the peer changeset, author, and
+  overlapping paths.
+- Because open drafts already declare exact touched paths and disappear when
+  landed or abandoned, teams and agents get early collision visibility with no
+  separate reservation table or TTL management.
 
 ### 7. Audit
 
@@ -266,14 +274,15 @@ The changeset page shows "web-agent (for nic) via my-ci, conversation …".
 ## API and CLI summary
 
 ```bash
-gs slice share acme/payment web-agent --role contributor
-gs slice update acme/payment --required-human-approvals 1
+gs agent enroll --account acme --name release-bot --role contributor --slice acme:payment
+gs slice share acme:payment web-agent --role contributor
+gs slice update acme:payment --required-human-approvals 1
 gs cs collaborators add <cs> api-agent
 gs cs handoff <cs> bob
-gs auto allow <cs>                      # writer: run this contributor patchset's checks with secrets
-gs agent create release-bot --slice acme/payment --role writer
-gs auth keys create --slice acme/payment --role contributor --expires 7d
-gs intent 'acme/payment/api/**' --for 2h -m "refactor auth"
+gs auto allow <cs>                      # writer: run this contributor revision's checks with secrets
+gs auth keys create --slice acme:payment --role contributor --expires 7d
+gs status                               # automatically warns on overlapping peer open drafts
+gs diff                                 # also surfaces overlapping peer open drafts
 ```
 
 ## Key Invariants

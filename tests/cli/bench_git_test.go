@@ -81,7 +81,7 @@ func TestBenchmarkAgainstGit(t *testing.T) {
 			// init, add, commit).
 			importHome, importWS := newHome(), t.TempDir()
 			runCLI(t, importHome, importWS, "workspace", "init", account+"/home")
-			benchWriteFixture(t, filepath.Join(importWS, account), fixture)
+			benchWriteFixture(t, workspaceDiskPath(importWS, account), fixture)
 			start := time.Now()
 			out := runCLI(t, importHome, importWS, "create", "--all", "--message", "import", "--submit", "--json")
 			record("gs/import", start)
@@ -109,7 +109,7 @@ func TestBenchmarkAgainstGit(t *testing.T) {
 			start = time.Now()
 			runCLI(t, fullHome, fullWS, "workspace", "init", account+"/home")
 			record("gs/full", start)
-			benchCheckTree(t, filepath.Join(fullWS, account), fixture, "")
+			benchCheckTree(t, workspaceDiskPath(fullWS, account), fixture, "")
 			gitFull := filepath.Join(t.TempDir(), "clone")
 			settle()
 			start = time.Now()
@@ -125,7 +125,7 @@ func TestBenchmarkAgainstGit(t *testing.T) {
 			start = time.Now()
 			runCLI(t, sparseHome, sparseWS, "workspace", "init", account+"/dir0000")
 			record("gs/sparse", start)
-			benchCheckTree(t, filepath.Join(sparseWS, account), fixture, "dir0000/")
+			benchCheckTree(t, workspaceDiskPath(sparseWS, account+"/dir0000"), fixture, "dir0000/")
 			gitSparse := filepath.Join(t.TempDir(), "sparse")
 			settle()
 			start = time.Now()
@@ -139,7 +139,7 @@ func TestBenchmarkAgainstGit(t *testing.T) {
 			// index.
 			time.Sleep(1100 * time.Millisecond)
 			changed := benchPath(dirs/2, 0)
-			benchFlipByte(t, filepath.Join(fullWS, account, changed))
+			benchFlipByte(t, filepath.Join(workspaceDiskPath(fullWS, account), changed))
 			settle()
 			start = time.Now()
 			runCLI(t, fullHome, fullWS, "create", "--all", "--message", "change one file")
@@ -295,16 +295,18 @@ func benchWriteFixture(t *testing.T, root string, fixture map[string][]byte) {
 }
 
 // benchCheckTree checks that root holds exactly the fixture files under
-// prefix ("" for all), byte for byte, ignoring .git.
+// prefix ("" for all), byte for byte, ignoring .git and .gs.
 func benchCheckTree(t *testing.T, root string, fixture map[string][]byte, prefix string) {
 	t.Helper()
+	_, gsErr := os.Stat(filepath.Join(root, ".gs", "slice.json"))
+	isFlatGS := gsErr == nil && prefix != ""
 	seen := 0
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" {
+			if d.Name() == ".git" || d.Name() == ".gs" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -314,6 +316,9 @@ func benchCheckTree(t *testing.T, root string, fixture map[string][]byte, prefix
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if isFlatGS && !strings.HasPrefix(rel, prefix) {
+			rel = prefix + rel
+		}
 		want, ok := fixture[rel]
 		if !ok || !strings.HasPrefix(rel, prefix) {
 			return fmt.Errorf("unexpected file %s", rel)

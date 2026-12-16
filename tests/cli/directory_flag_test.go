@@ -18,7 +18,7 @@ func TestDirectoryFlagAndInitIntoDir(t *testing.T) {
 	loginTestCLI(t, ts, home, parent)
 
 	out := runCLI(t, home, parent, "init", "acme/payment", "pay")
-	if !strings.Contains(out, "initialized workspace for acme:payment") || !strings.Contains(out, "files are under ./acme/payment") {
+	if !strings.Contains(out, "initialized workspace for acme:payment") || !strings.Contains(out, "files are under ./") {
 		t.Fatalf("gs init <slice> <dir> =\n%s", out)
 	}
 	workspace := filepath.Join(parent, "pay")

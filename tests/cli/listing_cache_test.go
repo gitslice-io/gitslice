@@ -93,7 +93,7 @@ func TestCheckoutListingCache(t *testing.T) {
 	}
 	cached := t.TempDir()
 	runCLI(t, home, cached, "init", "acme/payment")
-	if _, err := os.Stat(filepath.Join(cached, "acme/payment/drop.txt")); err == nil {
+	if _, err := os.Stat(workspaceDiskPath(cached, "acme/payment/drop.txt")); err == nil {
 		t.Fatal("the checkout did not use the cached listing")
 	}
 	assertWorkspaceFile(t, cached, "acme/payment/keep.txt", "keep\n")
@@ -136,7 +136,7 @@ func TestCheckoutListingDelta(t *testing.T) {
 	runCLI(t, home, work, "sync")
 	writeWorkspaceFile(t, work, "acme/payment/edit.txt", "after\n")
 	writeWorkspaceFile(t, work, "acme/payment/new/added.txt", "added\n")
-	if err := os.RemoveAll(filepath.Join(work, "acme/payment/old")); err != nil {
+	if err := os.RemoveAll(workspaceDiskPath(work, "acme/payment/old")); err != nil {
 		t.Fatal(err)
 	}
 	runCLI(t, home, work, "create", "--all", "--message", "second", "--submit")
@@ -146,10 +146,10 @@ func TestCheckoutListingDelta(t *testing.T) {
 	assertWorkspaceFile(t, next, "acme/payment/keep.txt", "keep\n")
 	assertWorkspaceFile(t, next, "acme/payment/edit.txt", "after\n")
 	assertWorkspaceFile(t, next, "acme/payment/new/added.txt", "added\n")
-	if _, err := os.Stat(filepath.Join(next, "acme/payment/old")); err == nil {
+	if _, err := os.Stat(workspaceDiskPath(next, "acme/payment/old")); err == nil {
 		t.Fatal("old/ was removed upstream but is in the new workspace")
 	}
-	if _, err := os.Stat(filepath.Join(next, "acme/payment/marker.txt")); err == nil {
+	if _, err := os.Stat(workspaceDiskPath(next, "acme/payment/marker.txt")); err == nil {
 		t.Fatal("marker.txt is in the new workspace: the checkout did not start from the cached listing")
 	}
 }

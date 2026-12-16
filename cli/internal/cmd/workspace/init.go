@@ -15,6 +15,7 @@ import (
 	wsmeta "gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/internal/worktree"
 	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
@@ -74,9 +75,68 @@ func PrepareInitDir(cwd, dir string) (string, error) {
 	return dir, nil
 }
 
-// FilesLocation says where a checked-out slice's files are, relative to the
-// workspace root, when the slice has a single root folder (files appear at
-// their full path, such as ./acme/app). Returns "" otherwise.
+// Auto-sizing thresholds for `gs init` when neither --lazy nor --eager is given.
+const (
+	AutoLazyFileCountThreshold  int64 = 50_000
+	AutoLazyTotalBytesThreshold int64 = 1 << 30 // 1 GiB
+)
+
+// ShouldAutoSelectLazyForSlice reports whether slice metadata exceeds the
+// auto-sizing thresholds for automatically selecting a unified lazy mount.
+func ShouldAutoSelectLazyForSlice(slice *corev1.Slice) bool {
+	if slice == nil {
+		return false
+	}
+	return slice.GetEstimatedFileCount() >= AutoLazyFileCountThreshold ||
+		slice.GetEstimatedTotalBytes() >= AutoLazyTotalBytesThreshold
+}
+
+func shouldAutoSelectLazy(ctx context.Context, app clibase.App, deps Deps, sliceArg, changesetSelector string) (bool, int64, int64) {
+	cfg, err := app.ReadUserConfig()
+	if err != nil {
+		return false, 0, 0
+	}
+	conn, err := app.DialServer(ctx, cfg.ServerAddr)
+	if err != nil {
+		return false, 0, 0
+	}
+	defer conn.Close()
+	callCtx := deps.authContext(ctx, cfg)
+	_, ref, err := ResolveInitChangesetTarget(app, deps, callCtx, cfg, conn, sliceArg, changesetSelector)
+	if err != nil || ref == nil {
+		return false, 0, 0
+	}
+	slice, err := corev1.NewSliceServiceClient(conn).ResolveSlice(callCtx, &corev1.ResolveSliceRequest{Ref: ref})
+	if err != nil || slice == nil {
+		return false, 0, 0
+	}
+	if !ShouldAutoSelectLazyForSlice(slice) {
+		return false, 0, 0
+	}
+	return true, slice.GetEstimatedFileCount(), slice.GetEstimatedTotalBytes()
+}
+
+func formatAutoLazyBytes(n int64) string {
+	const (
+		kiB = 1024
+		miB = 1024 * kiB
+		giB = 1024 * miB
+	)
+	switch {
+	case n >= giB:
+		return fmt.Sprintf("%.1f GiB", float64(n)/float64(giB))
+	case n >= miB:
+		return fmt.Sprintf("%.1f MiB", float64(n)/float64(miB))
+	case n >= kiB:
+		return fmt.Sprintf("%.1f KiB", float64(n)/float64(kiB))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+// FilesLocation says where a nested checked-out slice's files are, relative to
+// the workspace root, when the slice has a single root folder (such as
+// ./acme/app). Returns "" otherwise.
 func FilesLocation(includedPaths []string) string {
 	if len(includedPaths) != 1 {
 		return ""
@@ -86,6 +146,15 @@ func FilesLocation(includedPaths []string) string {
 		return ""
 	}
 	return "./" + p
+}
+
+// FilesLocationForLayout reports where slice files live relative to the
+// workspace root, returning "./" for flat single-path workspaces.
+func FilesLocationForLayout(includedPaths []string, layout string) string {
+	if layout == wsmeta.LayoutFlat {
+		return "./"
+	}
+	return FilesLocation(includedPaths)
 }
 
 // InitChangesetTarget describes an open changeset and its stack resolved for
@@ -172,6 +241,7 @@ type InitOptions struct {
 	ChangesetSelector   string
 	WarmCache           bool
 	TrustHooks          bool
+	PreserveRoot        bool
 }
 
 // WarmCacheInitSummary reports best-effort warm build-cache hydration during `gs init --warm-cache`.
@@ -236,12 +306,18 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 		return err
 	}
 	slice, commitID := checkout.Slice, checkout.CommitID
+	layout, rootPrefix := wsmeta.DefaultLayout(slice.Definition.IncludedPaths)
+	if initOpts.PreserveRoot {
+		layout, rootPrefix = wsmeta.LayoutNested, ""
+	}
 	ws := wsmeta.Config{
 		Account:        ref.Account,
 		Slice:          ref.Slice,
 		SliceID:        slice.Id,
 		DefinitionHash: slice.DefinitionHash,
 		IncludedPaths:  slice.Definition.IncludedPaths,
+		Layout:         layout,
+		RootPrefix:     rootPrefix,
 		BaseCommitID:   commitID,
 		ConversationID: strings.TrimSpace(agentConversationID),
 	}
@@ -321,13 +397,13 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 		if target != nil && target.Changeset != nil {
 			changesetID = target.Changeset.Id
 		}
-		summary := hydrateInitWarmCaches(callCtx, app, cfg, conn, cache, root, ref, slice.Definition.IncludedPaths, changesetID)
+		summary := hydrateInitWarmCaches(callCtx, app, cfg, conn, cache, root, ref, ws, changesetID)
 		warmSummary = &summary
 	}
 	guides := DiscoverWorkspaceAgentGuidesAt(root, slice.Definition.IncludedPaths)
 	ancestorGuides := worktree.HydrateAncestorAgentGuides(callCtx, corev1.NewRepositoryServiceClient(conn), root, commitID, slice.Definition.IncludedPaths)
 	agentConfigs := DiscoverWorkspaceAgentConfigsAt(root, slice.Definition.IncludedPaths)
-	hookConfigs := discoverBaseHookConfigPaths(checkout.Entries)
+	hookConfigs := discoverBaseHookConfigPaths(root, ws, checkout.Entries)
 	hooksTrusted := false
 	if initOpts.TrustHooks && len(hookConfigs) > 0 && deps.TrustWorkspaceHooks != nil {
 		if trusted, terr := deps.TrustWorkspaceHooks(ctx, root); terr != nil {
@@ -347,6 +423,7 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 		}
 		caseCollisions = wsmeta.FindCaseCollisions(filePaths)
 	}
+	filesUnder := FilesLocationForLayout(slice.Definition.IncludedPaths, ws.Layout)
 	if opts.JSONOutput() {
 		payload := map[string]any{
 			"kind":                "checkout",
@@ -358,7 +435,11 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 			"client_object_cache": cache.Root(),
 			"hydrated":            hydrated,
 			"included_paths":      slice.Definition.IncludedPaths,
-			"files_under":         FilesLocation(slice.Definition.IncludedPaths),
+			"layout":              ws.Layout,
+			"files_under":         filesUnder,
+		}
+		if ws.RootPrefix != "" {
+			payload["root_prefix"] = ws.RootPrefix
 		}
 		if target != nil {
 			payload["changeset_id"] = target.Changeset.Id
@@ -400,12 +481,12 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 	fmt.Fprintf(stdout, "initialized workspace for %s:%s\n", ref.Account, ref.Slice)
 	if target != nil {
 		fmt.Fprintf(stdout, "active changeset: %s\n", clibase.FirstNonEmpty(displayChangesetID(target.Changeset), target.Changeset.Id))
-		if target.Changeset.StackId != "" {
+		if target.Changeset.StackId != "" && target.Stack != nil && len(target.Stack.Entries) > 1 {
 			fmt.Fprintf(stdout, "dependencies: %s\n", target.Changeset.StackId)
 		}
 	}
-	if where := FilesLocation(slice.Definition.IncludedPaths); where != "" {
-		fmt.Fprintf(stdout, "files are under %s\n", where)
+	if filesUnder != "" {
+		fmt.Fprintf(stdout, "files are under %s\n", filesUnder)
 	}
 	for _, guide := range guides {
 		fmt.Fprintf(stdout, "found agent guide: %s\n", guide)
@@ -441,13 +522,23 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 	return nil
 }
 
-func discoverBaseHookConfigPaths(entries []*corev1.TreeEntry) []string {
+func discoverBaseHookConfigPaths(root string, ws wsmeta.Config, entries []*corev1.TreeEntry) []string {
 	var paths []string
 	for _, entry := range entries {
 		if entry == nil || entry.GetKind() != corev1.EntryKind_ENTRY_KIND_FILE {
 			continue
 		}
 		cleaned := path.Clean("/" + strings.TrimPrefix(strings.TrimSpace(entry.GetPath()), "/"))
+		if gitslicecfg.IsUnifiedConfigPath(cleaned) {
+			if rel, err := worktree.RelPath(ws, cleaned); err == nil {
+				if raw, rerr := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel))); rerr == nil {
+					if env, perr := gitslicecfg.ParseUnifiedEnvelope(raw); perr == nil && env.Hooks != nil {
+						paths = append(paths, cleaned)
+					}
+				}
+			}
+			continue
+		}
 		if path.Base(cleaned) == "hooks.yaml" && path.Base(path.Dir(cleaned)) == ".gitslice" {
 			paths = append(paths, cleaned)
 		}
@@ -456,8 +547,9 @@ func discoverBaseHookConfigPaths(entries []*corev1.TreeEntry) []string {
 	return paths
 }
 
-// HydrateWarmCacheBestEffort hydrates .gitslice/cache.yaml mounts inside an
-// already-initialized workspace (for example after `gs init --lazy --warm-cache`).
+// HydrateWarmCacheBestEffort hydrates .gitslice/config.yaml cache mounts (or
+// legacy .gitslice/cache.yaml) inside an already-initialized workspace (for
+// example after `gs init --lazy --warm-cache`).
 func HydrateWarmCacheBestEffort(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options) {
 	cfg, ws, state, err := loadLocalState(app)
 	if err != nil {
@@ -487,7 +579,7 @@ func HydrateWarmCacheBestEffort(app clibase.App, deps Deps, ctx context.Context,
 		cache,
 		root,
 		&corev1.SliceRef{Account: ws.Account, Slice: ws.Slice},
-		ws.IncludedPaths,
+		ws,
 		state.CurrentChangesetID,
 	)
 	if !opts.Quiet && !opts.JSONOutput() {
@@ -503,7 +595,7 @@ func hydrateInitWarmCaches(
 	objCache *clientcache.ObjectCache,
 	root string,
 	sliceRef *corev1.SliceRef,
-	includedPaths []string,
+	ws wsmeta.Config,
 	changesetID string,
 ) WarmCacheInitSummary {
 	scope, err := warmcache.ResolveScope("", changesetID)
@@ -514,12 +606,13 @@ func hydrateInitWarmCaches(
 		Scope:  scope,
 		Mounts: []warmcache.MountResult{},
 	}
-	searchRoots := make([]string, 0, len(includedPaths))
-	for _, p := range includedPaths {
-		rel := strings.TrimPrefix(strings.TrimSpace(p), "/")
-		if rel != "" {
-			searchRoots = append(searchRoots, rel)
+	searchRoots := make([]string, 0, len(ws.IncludedPaths))
+	for _, p := range ws.IncludedPaths {
+		rel, rerr := worktree.RelPath(ws, p)
+		if rerr != nil {
+			continue
 		}
+		searchRoots = append(searchRoots, rel)
 	}
 	locs, err := warmcache.DiscoverConfigs(root, searchRoots)
 	if err != nil {
@@ -578,7 +671,7 @@ func hydrateInitWarmCaches(
 
 func printWarmCacheInitSummary(stdout, stderr interface{ Write([]byte) (int, error) }, summary WarmCacheInitSummary) {
 	if len(summary.Mounts) == 0 && len(summary.Warnings) == 0 {
-		fmt.Fprintf(stdout, "warm cache: no .gitslice/cache.yaml mounts found\n")
+		fmt.Fprintf(stdout, "warm cache: no cache mounts found in .gitslice/config.yaml or .gitslice/cache.yaml\n")
 		return
 	}
 	for _, m := range summary.Mounts {

@@ -58,12 +58,19 @@ func BaseSnapshotJSONPath(root string) string {
 }
 
 // BaseSnapshotCacheKey computes a deterministic cache key for a full slice
-// base snapshot at (sliceID, definitionHash, commitID, fileCount).
-func BaseSnapshotCacheKey(sliceID, definitionHash, commitID string, fileCount int) string {
+// base snapshot at (sliceID, definitionHash, commitID, fileCount, layout, rootPrefix).
+// Legacy nested workspaces (layout == "" && rootPrefix == "") preserve the
+// original v1 key format; flat workspaces fold layout and normalized rootPrefix
+// into the hash so nested and flat snapshots never collide.
+func BaseSnapshotCacheKey(sliceID, definitionHash, commitID string, fileCount int, layout, rootPrefix string) string {
 	if sliceID == "" || definitionHash == "" || commitID == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("gsbs-v1|%s|%s|%s|%d", sliceID, definitionHash, commitID, fileCount)))
+	payload := fmt.Sprintf("gsbs-v1|%s|%s|%s|%d", sliceID, definitionHash, commitID, fileCount)
+	if layout != "" || rootPrefix != "" {
+		payload += fmt.Sprintf("|%s|%s", layout, NormalizeRootPrefix(rootPrefix))
+	}
+	sum := sha256.Sum256([]byte(payload))
 	return hex.EncodeToString(sum[:])
 }
 

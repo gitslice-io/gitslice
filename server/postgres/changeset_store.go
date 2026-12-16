@@ -752,13 +752,13 @@ func (s *ChangesetStore) UpdateInfo(ctx context.Context, changesetID string, tit
 
 func (s *ChangesetStore) Abandon(ctx context.Context, changesetID string) error {
 	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
-		var status, stackID, sliceID, authorSubjectID, title, description string
+		var status, stackID string
 		err := tx.QueryRowContext(ctx, `
-			select status, coalesce(stack_id, ''), authoring_slice_id, author_subject_id, title, coalesce(description, '')
+			select status, coalesce(stack_id, '')
 			from changesets
 			where id = $1
 			for update
-		`, changesetID).Scan(&status, &stackID, &sliceID, &authorSubjectID, &title, &description)
+		`, changesetID).Scan(&status, &stackID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -796,9 +796,6 @@ func (s *ChangesetStore) Abandon(ctx context.Context, changesetID string) error 
 		if affected == 0 {
 			return ErrConflict
 		}
-		if err := clearAbandonedPathIntentsTx(ctx, tx, changesetID, sliceID, authorSubjectID, title, description); err != nil {
-			return err
-		}
 		if err := refreshStackRootAndActiveTx(ctx, tx, stackID, ""); err != nil {
 			return err
 		}
@@ -817,13 +814,13 @@ func (s *ChangesetStore) MarkSubmittedFromExternal(ctx context.Context, changese
 	}
 	var transitioned bool
 	err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
-		var status, stackID, sliceID, authorSubjectID, title, description string
+		var status, stackID string
 		err := tx.QueryRowContext(ctx, `
-			select status, coalesce(stack_id, ''), authoring_slice_id, author_subject_id, title, coalesce(description, '')
+			select status, coalesce(stack_id, '')
 			from changesets
 			where id = $1
 			for update
-		`, changesetID).Scan(&status, &stackID, &sliceID, &authorSubjectID, &title, &description)
+		`, changesetID).Scan(&status, &stackID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -852,16 +849,6 @@ func (s *ChangesetStore) MarkSubmittedFromExternal(ctx context.Context, changese
 			return nil
 		}
 		transitioned = true
-		if err := clearSubmittedPathIntentsTx(ctx, tx, []submittedChangesetUpdate{{
-			ChangesetID:      changesetID,
-			CommitID:         commitID,
-			AuthoringSliceID: sliceID,
-			Author:           authorSubjectID,
-			Title:            title,
-			Description:      description,
-		}}); err != nil {
-			return err
-		}
 		if err := refreshStackRootAndActiveTx(ctx, tx, stackID, ""); err != nil {
 			return err
 		}

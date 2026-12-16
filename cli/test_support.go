@@ -12,7 +12,6 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/contextcmd"
 	fscmd "gitslice.io/gitslice/cli/internal/cmd/fs"
 	"gitslice.io/gitslice/cli/internal/cmd/group"
-	"gitslice.io/gitslice/cli/internal/cmd/intent"
 	"gitslice.io/gitslice/cli/internal/cmd/slice"
 	stackcmd "gitslice.io/gitslice/cli/internal/cmd/stack"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -32,7 +31,6 @@ type (
 	TestFileMutationOutput           = fscmd.FileMutationOutput
 	TestGroupOutput                  = group.Output
 	TestOnboardOutput                = auth.OnboardOutput
-	TestPathIntentOutput             = intent.PathIntentOutput
 	TestPendingClaimOutput           = claims.PendingClaimOutput
 	TestSliceDefinitionVersionOutput = slice.DefinitionVersionOutput
 	TestSliceMembersOutput           = slice.MembersOutput

@@ -2,10 +2,8 @@ package cli
 
 import (
 	"context"
-	"fmt"
 	"net"
 
-	"gitslice.io/gitslice/cli/internal/cmd/checkpoint"
 	mountcmd "gitslice.io/gitslice/cli/internal/cmd/mount"
 	workspacecmd "gitslice.io/gitslice/cli/internal/cmd/workspace"
 	"gitslice.io/gitslice/cli/mountd"
@@ -97,44 +95,17 @@ func (r Runner) mountDeps() mountcmd.Deps {
 			meta.AgentConfigs = workspacecmd.DiscoverWorkspaceAgentConfigsAt(mountPath, includedPaths)
 			return meta
 		},
-		ComputeReportedEdits: func(ctx context.Context, lw *mountcmd.LazyWorkspace, ws WorkspaceConfig, snap *mountcmd.LazyEditsSnapshot) (map[string]bool, any, error) {
+		ComputeReportedEdits: func(ctx context.Context, lw *mountcmd.LazyWorkspace, ws WorkspaceConfig, snap *mountcmd.LazyEditsSnapshot) (map[string]bool, error) {
 			reported, err := reportedEditsFromSnapshot(ctx, lw, ws, snap)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			pathsMap := make(map[string]bool, len(reported.Edits))
 			for _, edit := range reported.Edits {
 				pathsMap[edit.Path] = true
 			}
-			return pathsMap, reported, nil
+			return pathsMap, nil
 		},
-		TakeSwitchCheckpoint: func(ctx context.Context, lw *mountcmd.LazyWorkspace, ws WorkspaceConfig, message string, existing any, existingLoaded bool, reportedPayload any) error {
-			var existingRecords []checkpointRecord
-			if existing != nil {
-				existingRecords, _ = existing.([]checkpointRecord)
-			}
-			var reported *workspaceEdits
-			if reportedPayload != nil {
-				reported, _ = reportedPayload.(*workspaceEdits)
-			}
-			_, _, _, err := r.takeCheckpointWithState(ctx, lw, ws, message, true, existingRecords, existingLoaded, reported)
-			return err
-		},
-		AutoCheckpoint: func(ctx context.Context, lw *mountcmd.LazyWorkspace, reason string, snap *mountcmd.LazyEditsSnapshot) {
-			var precomputed *workspaceEdits
-			if snap != nil {
-				if ws, err := r.readWorkspaceConfig(); err == nil {
-					if reported, err := reportedEditsFromSnapshot(ctx, lw, ws, snap); err == nil {
-						precomputed = reported
-					}
-				}
-			}
-			r.autoCheckpointWithEdits(ctx, lw, reason, precomputed)
-		},
-		RunCheckpoint:     r.runCheckpoint,
-		RunCheckpointList: r.runCheckpointList,
-		RunRewind:         r.runRewind,
-		RunFork:           r.runFork,
 	}
 }
 
@@ -248,22 +219,8 @@ func (r Runner) switchLazyWorkspace(ctx context.Context, conn *grpc.ClientConn, 
 func (r Runner) lazyFileEditsDiff(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, lw *lazyWorkspace, newManifest *lazyfs.Manifest, edits []*corev1.FileEdit) (map[string]*lazyfs.BaseEntry, error) {
 	return mountcmd.LazyFileEditsDiff(r.mountDeps(), ctx, conn, cfg, ws, lw, newManifest, edits)
 }
-func (r Runner) lazyCheckpointEditsDiff(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, lw *lazyWorkspace, newManifest *lazyfs.Manifest, edits []checkpointEdit) (map[string]*lazyfs.BaseEntry, error) {
-	converted := make([]mountcmd.CheckpointEdit, len(edits))
-	for i, e := range edits {
-		converted[i] = mountcmd.CheckpointEdit{Op: e.Op, Path: e.Path, ContentHash: e.ContentHash, Mode: e.Mode}
-	}
-	return mountcmd.LazyCheckpointEditsDiff(r.mountDeps(), ctx, conn, cfg, ws, lw, newManifest, converted)
-}
-func (r Runner) lazyCrossBaseCheckpointDiff(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, oldManifest, newManifest *lazyfs.Manifest, edits []checkpointEdit) (map[string]*lazyfs.BaseEntry, error) {
-	converted := make([]mountcmd.CheckpointEdit, len(edits))
-	for i, e := range edits {
-		converted[i] = mountcmd.CheckpointEdit{Op: e.Op, Path: e.Path, ContentHash: e.ContentHash, Mode: e.Mode}
-	}
-	return mountcmd.LazyCrossBaseCheckpointDiff(r.mountDeps(), ctx, conn, cfg, ws, oldManifest, newManifest, converted)
-}
-func (r Runner) runInitLazyWithChangeset(ctx context.Context, opts commandOptions, sliceArg, dirArg string, readOnly *bool, prefetch, redirects []string, backend *string, lazyTree *bool, changeset string) error {
-	return mountcmd.RunInitLazyWithChangeset(r.asApp(), r.mountDeps(), ctx, opts, sliceArg, dirArg, readOnly, prefetch, redirects, backend, lazyTree, changeset)
+func (r Runner) runInitLazyWithChangeset(ctx context.Context, opts commandOptions, sliceArg, dirArg string, readOnly *bool, prefetch, redirects []string, backend *string, changeset string) error {
+	return mountcmd.RunInitLazyWithChangeset(r.asApp(), r.mountDeps(), ctx, opts, sliceArg, dirArg, readOnly, prefetch, redirects, backend, changeset)
 }
 func (r Runner) runMount(ctx context.Context, opts commandOptions, sliceArg, dirArg, workspaceID string, foreground, debug bool, readOnly *bool, prefetch []string, agentConversationID string) error {
 	return mountcmd.RunMount(r.asApp(), r.mountDeps(), ctx, opts, sliceArg, dirArg, workspaceID, foreground, debug, readOnly, prefetch, agentConversationID)
@@ -349,186 +306,3 @@ func (r Runner) lazyRemote() (UserConfig, *grpc.ClientConn, error) {
 	conn, err := r.dialServerLazy(context.Background(), cfg.ServerAddr)
 	return cfg, conn, err
 }
-
-func lazyHandleFromWorkspace(lw *lazyWorkspace) *checkpoint.LazyHandle {
-	if lw == nil {
-		return nil
-	}
-	return &checkpoint.LazyHandle{
-		ID:         lw.ID,
-		Root:       lw.Root,
-		Rec:        lw.Rec,
-		BaseCommit: lw.BaseCommit(),
-		Manifest:   lw.Manifest,
-		Raw:        lw,
-	}
-}
-
-func lazyWorkspaceFromHandle(h *checkpoint.LazyHandle) *lazyWorkspace {
-	if h == nil {
-		return nil
-	}
-	if lw, ok := h.Raw.(*lazyWorkspace); ok && lw != nil {
-		if h.Manifest != nil {
-			lw.Manifest = h.Manifest
-		}
-		return lw
-	}
-	return nil
-}
-
-func (r Runner) checkpointDeps() checkpoint.Deps {
-	return checkpoint.Deps{
-		CurrentLazyWorkspace: func(dir string) (*checkpoint.LazyHandle, error) {
-			sub := r
-			if dir != "" {
-				sub.Dir = dir
-			}
-			lw, err := sub.currentLazyWorkspace()
-			if err != nil || lw == nil {
-				return nil, err
-			}
-			return lazyHandleFromWorkspace(lw), nil
-		},
-		LazyWorkspaceAt:      r.lazyWorkspaceAt,
-		UnmountLazyWorkspace: r.unmountLazyWorkspace,
-		SwitchLazyWorkspaceWithDiff: func(ctx context.Context, lw *checkpoint.LazyHandle, ws WorkspaceConfig, newManifest *lazyfs.Manifest, diff map[string]*lazyfs.BaseEntry, opts checkpoint.SwitchOptions) error {
-			realLW := lazyWorkspaceFromHandle(lw)
-			if realLW == nil {
-				sub := r
-				sub.Dir = lw.Root
-				var err error
-				realLW, err = sub.currentLazyWorkspace()
-				if err != nil || realLW == nil {
-					return fmt.Errorf("cannot resolve lazy workspace at %s: %v", lw.Root, err)
-				}
-				if lw.Manifest != nil {
-					realLW.Manifest = lw.Manifest
-				}
-			}
-			var editsSnap *lazyEditsSnapshot
-			if opts.EditsSnap != nil {
-				editsSnap, _ = opts.EditsSnap.(*lazyEditsSnapshot)
-			}
-			return r.switchLazyWorkspaceWithDiff(ctx, realLW, ws, newManifest, diff, lazySwitchOptions{
-				EditsSnap:                 editsSnap,
-				ReportedEditPaths:         opts.ReportedEditPaths,
-				ReportedPayload:           opts.ReportedPayload,
-				ExistingCheckpoints:       opts.ExistingCheckpoints,
-				ExistingCheckpointsLoaded: opts.ExistingCheckpointsLoaded,
-				SkipAutoCheckpoint:        opts.SkipAutoCheckpoint,
-			})
-		},
-		LazyCheckpointEditsDiff: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, lw *checkpoint.LazyHandle, targetManifest *lazyfs.Manifest, edits []checkpoint.Edit) (map[string]*lazyfs.BaseEntry, error) {
-			realLW := lazyWorkspaceFromHandle(lw)
-			return r.lazyCheckpointEditsDiff(ctx, conn, cfg, ws, realLW, targetManifest, edits)
-		},
-		LazyCrossBaseCheckpointDiff: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, oldManifest, newManifest *lazyfs.Manifest, edits []checkpoint.Edit) (map[string]*lazyfs.BaseEntry, error) {
-			return r.lazyCrossBaseCheckpointDiff(ctx, conn, cfg, ws, oldManifest, newManifest, edits)
-		},
-		FetchEditsSnapshot: func(lw *checkpoint.LazyHandle) (any, error) {
-			realLW := lazyWorkspaceFromHandle(lw)
-			if realLW == nil {
-				return nil, fmt.Errorf("missing lazy workspace handle")
-			}
-			return realLW.FetchEditsSnapshot()
-		},
-		ComputeReportedEdits: func(ctx context.Context, lw *checkpoint.LazyHandle, ws WorkspaceConfig, editsSnap any) (*checkpoint.ReportedEdits, error) {
-			realLW := lazyWorkspaceFromHandle(lw)
-			if realLW == nil {
-				return nil, fmt.Errorf("missing lazy workspace handle")
-			}
-			if snap, ok := editsSnap.(*lazyEditsSnapshot); ok && snap != nil {
-				reported, err := reportedEditsFromSnapshot(ctx, realLW, ws, snap)
-				if err != nil {
-					return nil, err
-				}
-				return &checkpoint.ReportedEdits{Edits: reported.Edits, Payload: reported}, nil
-			}
-			source := overlayEditSource{
-				FS:           realLW.LayerView(),
-				WS:           ws,
-				MountRoot:    realLW.Root,
-				UseLayerBase: true,
-			}
-			found, err := source.Edits(ctx, BaseSnapshot{CommitID: realLW.BaseCommit()}, 0)
-			if err != nil {
-				return nil, err
-			}
-			return &checkpoint.ReportedEdits{Edits: found.Edits, Payload: &found}, nil
-		},
-		MountFork: func(ctx context.Context, opts commandOptions, sliceArg, dirArg, workspaceID string) error {
-			return r.runMount(ctx, opts, sliceArg, dirArg, workspaceID, false, false, nil, nil, "")
-		},
-		LoadManifest:            r.loadMountManifest,
-		WriteMountRecord:        r.writeMountRecord,
-		WriteLazyWorkspaceState: r.writeLazyWorkspaceState,
-		CheckMountDir:           checkMountDir,
-		ForceUnmount:            forceUnmount,
-		IsMounted:               isMounted,
-		MountsRoot:              r.mountsRoot,
-		MountStateDir:           r.mountStateDir,
-		MountManifestPath:       r.mountManifestPath,
-		LazyRemote:              r.lazyRemote,
-		ReceiveCheckoutListingAt: func(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef, commitID string, cache *clientcache.ObjectCache) (*checkpoint.CheckoutListing, error) {
-			co, err := receiveCheckoutListingAt(ctx, conn, ref, commitID, cache)
-			if err != nil {
-				return nil, err
-			}
-			return &checkpoint.CheckoutListing{
-				Slice:    co.Slice,
-				CommitID: co.CommitID,
-				Entries:  co.Entries,
-			}, nil
-		},
-		ObjectCache: r.objectCache,
-		AuthContext: authContext,
-		LazyListingAt: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, lw *checkpoint.LazyHandle, commitID string) (*lazyfs.Manifest, error) {
-			return r.lazyListingAt(ctx, conn, cfg, lazyWorkspaceFromHandle(lw), commitID)
-		},
-		CommitWorkspaceBase: func(dir string, ws WorkspaceConfig, state WorkspaceState, snapshot BaseSnapshot) error {
-			sub := r
-			sub.Dir = dir
-			return sub.commitWorkspaceBase(ws, state, snapshot)
-		},
-		ReadWorkspaceConfigAt: func(dir string) (WorkspaceConfig, error) {
-			sub := r
-			sub.Dir = dir
-			return sub.readWorkspaceConfig()
-		},
-		WriteManifest:       writeManifest,
-		ListingRetryBackoff: listingRetryBackoff,
-	}
-}
-
-func (r Runner) runCheckpoint(ctx context.Context, opts commandOptions, message string) error {
-	return checkpoint.RunCheckpoint(r.asApp(), r.checkpointDeps(), ctx, opts, message)
-}
-func (r Runner) runCheckpointList(opts commandOptions) error {
-	return checkpoint.RunCheckpointList(r.asApp(), r.checkpointDeps(), opts)
-}
-func (r Runner) runRewind(ctx context.Context, opts commandOptions, selector string) error {
-	return checkpoint.RunRewind(r.asApp(), r.checkpointDeps(), ctx, opts, selector)
-}
-func (r Runner) runFork(ctx context.Context, opts commandOptions, selector, dir string) error {
-	return checkpoint.RunFork(r.asApp(), r.checkpointDeps(), ctx, opts, selector, dir)
-}
-func (r Runner) takeCheckpoint(ctx context.Context, lw *lazyWorkspace, ws WorkspaceConfig, message string, auto bool) (checkpointRecord, bool, error) {
-	return checkpoint.TakeCheckpoint(r.asApp(), r.checkpointDeps(), ctx, lazyHandleFromWorkspace(lw), ws, message, auto)
-}
-func (r Runner) takeCheckpointWithState(ctx context.Context, lw *lazyWorkspace, ws WorkspaceConfig, message string, auto bool, existing []checkpointRecord, existingLoaded bool, precomputed *workspaceEdits) (checkpointRecord, bool, []checkpointRecord, error) {
-	var rep *checkpoint.ReportedEdits
-	if precomputed != nil {
-		rep = &checkpoint.ReportedEdits{Edits: precomputed.Edits, Payload: precomputed}
-	}
-	return checkpoint.TakeCheckpointWithState(r.asApp(), r.checkpointDeps(), ctx, lazyHandleFromWorkspace(lw), ws, message, auto, existing, existingLoaded, rep)
-}
-func (r Runner) autoCheckpointWithEdits(ctx context.Context, lw *lazyWorkspace, reason string, precomputed *workspaceEdits) {
-	var rep *checkpoint.ReportedEdits
-	if precomputed != nil {
-		rep = &checkpoint.ReportedEdits{Edits: precomputed.Edits, Payload: precomputed}
-	}
-	checkpoint.AutoCheckpointWithEdits(r.asApp(), r.checkpointDeps(), ctx, lazyHandleFromWorkspace(lw), reason, rep)
-}
-
-var _ = fmt.Sprintf

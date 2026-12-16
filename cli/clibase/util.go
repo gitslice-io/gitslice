@@ -103,7 +103,8 @@ func ParseSliceRef(value string) (*corev1.SliceRef, error) {
 }
 
 // WorkspaceFolder resolves a canonical folder path (/acme/x) or a directory
-// inside a gitslice workspace rooted relative to cwd.
+// inside a gitslice workspace rooted relative to cwd (supporting both flat and
+// nested workspace layouts).
 func WorkspaceFolder(cwd, raw string) (string, error) {
 	if strings.HasPrefix(strings.TrimSpace(raw), "/") {
 		folder, err := paths.CanonicalPrefix(strings.TrimSpace(raw))
@@ -121,7 +122,22 @@ func WorkspaceFolder(cwd, raw string) (string, error) {
 		return "", UserError("path_required", "not in a gitslice workspace", "Pass a canonical folder, such as /acme/services.")
 	}
 	rel, err := filepath.Rel(root, dir)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return "", UserError("path_required", "cannot tell which folder that is", "Pass a canonical folder, such as /acme/services.")
+	}
+	var ws workspace.Config
+	if readErr := workspace.ReadJSONFile(filepath.Join(root, ".gs", "slice.json"), &ws); readErr == nil && workspace.IsFlat(ws) {
+		prefix := workspace.EffectiveRootPrefix(ws)
+		if rel == "." {
+			return prefix, nil
+		}
+		folder, err := paths.CanonicalPrefix(prefix + "/" + filepath.ToSlash(rel))
+		if err != nil {
+			return "", UserError("invalid_argument", err.Error(), "")
+		}
+		return folder, nil
+	}
+	if rel == "." {
 		return "", UserError("path_required", "cannot tell which folder that is", "Pass a canonical folder, such as /acme/services.")
 	}
 	folder, err := paths.CanonicalPrefix("/" + filepath.ToSlash(rel))

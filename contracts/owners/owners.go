@@ -72,10 +72,14 @@ var AgentHarnessPatterns = []string{
 	"**/.gitslice/hooks.yaml",
 	".gitslice/automations.yaml",
 	"**/.gitslice/automations.yaml",
+	".gitslice/automations/**",
+	"**/.gitslice/automations/**",
 	".gitslice/owners.yaml",
 	"**/.gitslice/owners.yaml",
 	".gitslice/agent.yaml",
 	"**/.gitslice/agent.yaml",
+	".gitslice/config.yaml",
+	"**/.gitslice/config.yaml",
 }
 
 // Rule is one entry of an owners file.
@@ -120,21 +124,30 @@ func (b *strictBool) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
+type rawRule struct {
+	Paths                       []string   `yaml:"paths"`
+	Owners                      []string   `yaml:"owners"`
+	Require                     *int       `yaml:"require"`
+	RequireHuman                *int       `yaml:"require_human"`
+	RequireHumanReviewForAgents strictBool `yaml:"require_human_review_for_agents"`
+}
+
 type rawFile struct {
 	Version                     int        `yaml:"version"`
 	RequireHumanReviewForAgents strictBool `yaml:"require_human_review_for_agents"`
 	ProtectAgentHarness         strictBool `yaml:"protect_agent_harness"`
-	Owners                      []struct {
-		Paths                       []string   `yaml:"paths"`
-		Owners                      []string   `yaml:"owners"`
-		Require                     *int       `yaml:"require"`
-		RequireHuman                *int       `yaml:"require_human"`
-		RequireHumanReviewForAgents strictBool `yaml:"require_human_review_for_agents"`
-	} `yaml:"owners"`
+	Owners                      []rawRule  `yaml:"owners"`
 }
 
-// Parse reads the owners file of folder dir (an absolute folder path such as
-// /acme/app or /acme).
+type rawUnifiedSection struct {
+	RequireHumanReviewForAgents strictBool `yaml:"require_human_review_for_agents"`
+	ProtectAgentHarness         strictBool `yaml:"protect_agent_harness"`
+	Rules                       []rawRule  `yaml:"rules"`
+	Owners                      []rawRule  `yaml:"owners"`
+}
+
+// Parse reads the legacy .gitslice/owners.yaml file of folder dir (an absolute
+// folder path such as /acme/app or /acme).
 func Parse(dir string, data []byte) (*File, error) {
 	cleanDir := normalizeDir(dir)
 	cfgLabel := strings.TrimSuffix(cleanDir, "/") + "/" + ConfigName
@@ -148,13 +161,97 @@ func Parse(dir string, data []byte) (*File, error) {
 	if raw.Version != 1 {
 		return nil, fmt.Errorf("%s: version must be 1", cfgLabel)
 	}
+	return buildFile(cleanDir, cfgLabel, bool(raw.RequireHumanReviewForAgents), bool(raw.ProtectAgentHarness), raw.Owners)
+}
 
+// ParseConfig extracts and validates the owners section from a unified
+// .gitslice/config.yaml document for folder dir. It returns (nil, false, nil)
+// when the owners section is absent.
+func ParseConfig(dir string, data []byte) (*File, bool, error) {
+	env, err := gitslicecfg.ParseUnifiedEnvelope(data)
+	if err != nil {
+		return nil, false, err
+	}
+	if env.Owners == nil {
+		return nil, false, nil
+	}
+	f, err := ParseUnifiedNode(dir, env.Owners)
+	if err != nil {
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+// ParseUnifiedNode parses the raw YAML node of the top-level "owners" section
+// inside .gitslice/config.yaml. Accepts either a sequence of owner rules or a
+// mapping with optional guardrails and rules/owners list.
+func ParseUnifiedNode(dir string, node *yaml.Node) (*File, error) {
+	cleanDir := normalizeDir(dir)
+	cfgLabel := strings.TrimSuffix(cleanDir, "/") + "/" + gitslicecfg.UnifiedConfigPath
+
+	resolved, err := gitslicecfg.CloneNodeWithoutAliases(node)
+	if err != nil {
+		return nil, fmt.Errorf("%s: owners: %w", cfgLabel, err)
+	}
+	if resolved == nil || resolved.Kind == 0 {
+		return buildFile(cleanDir, cfgLabel, false, false, nil)
+	}
+	switch resolved.Kind {
+	case yaml.SequenceNode:
+		var rules []rawRule
+		if err := gitslicecfg.DecodeNodeStrict(resolved, &rules); err != nil {
+			return nil, fmt.Errorf("%s: owners: %w", cfgLabel, err)
+		}
+		return buildFile(cleanDir, cfgLabel, false, false, rules)
+	case yaml.MappingNode:
+		var sec rawUnifiedSection
+		if err := gitslicecfg.DecodeNodeStrict(resolved, &sec); err != nil {
+			return nil, fmt.Errorf("%s: owners: %w", cfgLabel, err)
+		}
+		if len(sec.Rules) > 0 && len(sec.Owners) > 0 {
+			return nil, fmt.Errorf("%s: owners: cannot specify both rules and owners", cfgLabel)
+		}
+		rules := sec.Rules
+		if rules == nil {
+			rules = sec.Owners
+		}
+		return buildFile(cleanDir, cfgLabel, bool(sec.RequireHumanReviewForAgents), bool(sec.ProtectAgentHarness), rules)
+	default:
+		return nil, fmt.Errorf("%s: owners must be a list of rules or a mapping", cfgLabel)
+	}
+}
+
+// ParseFile parses either a unified .gitslice/config.yaml or a legacy
+// .gitslice/owners.yaml based on configPath.
+func ParseFile(configPath string, data []byte) (*File, bool, error) {
+	dir := gitslicecfg.ConfigDir(configPath, ConfigName)
+	if gitslicecfg.IsUnifiedConfigPath(configPath) {
+		return ParseConfig(dir, data)
+	}
+	f, err := Parse(dir, data)
+	if err != nil {
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+// IsConfigPath reports whether p is a unified .gitslice/config.yaml or legacy
+// .gitslice/owners.yaml path.
+func IsConfigPath(p string) bool {
+	if gitslicecfg.IsUnifiedConfigPath(p) {
+		return true
+	}
+	cleaned := path.Clean(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/")))
+	return cleaned == ConfigName || strings.HasSuffix(cleaned, "/"+ConfigName)
+}
+
+func buildFile(cleanDir, cfgLabel string, requireHumanReviewForAgents, protectAgentHarness bool, rawRules []rawRule) (*File, error) {
 	out := &File{
 		Dir:                         cleanDir,
-		RequireHumanReviewForAgents: bool(raw.RequireHumanReviewForAgents),
-		ProtectAgentHarness:         bool(raw.ProtectAgentHarness),
+		RequireHumanReviewForAgents: requireHumanReviewForAgents,
+		ProtectAgentHarness:         protectAgentHarness,
 	}
-	for i, r := range raw.Owners {
+	for i, r := range rawRules {
 		if len(r.Paths) == 0 {
 			return nil, fmt.Errorf("%s: rule %d: paths is required", cfgLabel, i+1)
 		}
@@ -297,9 +394,11 @@ func ConfigPaths(filePath string) []string {
 	return gitslicecfg.ConfigPaths("", filePath, ConfigName)
 }
 
-// NewResolver creates a memoized Resolver[*File] for .gitslice/owners.yaml.
+// NewResolver creates a memoized Resolver[*File] that resolves the owners
+// section from .gitslice/config.yaml first, falling back to legacy
+// .gitslice/owners.yaml during transition.
 func NewResolver(read gitslicecfg.ReadConfigFunc) *gitslicecfg.Resolver[*File] {
-	return gitslicecfg.NewResolver(ConfigName, read, Parse)
+	return gitslicecfg.NewSectionResolver(ConfigName, read, ParseConfig, Parse)
 }
 
 // LookupMatchWithResolver finds the nearest owners file in treeID via resolver

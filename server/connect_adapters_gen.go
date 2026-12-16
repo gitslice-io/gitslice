@@ -191,6 +191,10 @@ func (a connectAuthServiceAdapter) CreateDelegatedAgent(ctx context.Context, req
 	return connectResponse(a.svc.CreateDelegatedAgent(ctx, req.Msg))
 }
 
+func (a connectAuthServiceAdapter) EnrollAgent(ctx context.Context, req *connect.Request[corev1.EnrollAgentRequest]) (*connect.Response[corev1.EnrollAgentResponse], error) {
+	return connectResponse(a.svc.EnrollAgent(ctx, req.Msg))
+}
+
 func (a connectAuthServiceAdapter) CreateAgentInvite(ctx context.Context, req *connect.Request[corev1.CreateAgentInviteRequest]) (*connect.Response[corev1.CreateAgentInviteResponse], error) {
 	return connectResponse(a.svc.CreateAgentInvite(ctx, req.Msg))
 }
@@ -463,16 +467,20 @@ func (a connectChangesetServiceAdapter) MovePath(ctx context.Context, req *conne
 	return connectResponse(a.svc.MovePath(ctx, req.Msg))
 }
 
-func (a connectChangesetServiceAdapter) CreatePathIntent(ctx context.Context, req *connect.Request[corev1.CreatePathIntentRequest]) (*connect.Response[corev1.PathIntent], error) {
-	return connectResponse(a.svc.CreatePathIntent(ctx, req.Msg))
+func (a connectChangesetServiceAdapter) EnqueueLand(ctx context.Context, req *connect.Request[corev1.EnqueueLandRequest]) (*connect.Response[corev1.LandQueueEntry], error) {
+	return connectResponse(a.svc.EnqueueLand(ctx, req.Msg))
 }
 
-func (a connectChangesetServiceAdapter) ListPathIntents(ctx context.Context, req *connect.Request[corev1.ListPathIntentsRequest]) (*connect.Response[corev1.ListPathIntentsResponse], error) {
-	return connectResponse(a.svc.ListPathIntents(ctx, req.Msg))
+func (a connectChangesetServiceAdapter) GetLandStatus(ctx context.Context, req *connect.Request[corev1.GetLandStatusRequest]) (*connect.Response[corev1.LandQueueEntry], error) {
+	return connectResponse(a.svc.GetLandStatus(ctx, req.Msg))
 }
 
-func (a connectChangesetServiceAdapter) DeletePathIntent(ctx context.Context, req *connect.Request[corev1.DeletePathIntentRequest]) (*connect.Response[corev1.Empty], error) {
-	return connectResponse(a.svc.DeletePathIntent(ctx, req.Msg))
+func (a connectChangesetServiceAdapter) ListLandQueue(ctx context.Context, req *connect.Request[corev1.ListLandQueueRequest]) (*connect.Response[corev1.ListLandQueueResponse], error) {
+	return connectResponse(a.svc.ListLandQueue(ctx, req.Msg))
+}
+
+func (a connectChangesetServiceAdapter) CancelLand(ctx context.Context, req *connect.Request[corev1.CancelLandRequest]) (*connect.Response[corev1.LandQueueEntry], error) {
+	return connectResponse(a.svc.CancelLand(ctx, req.Msg))
 }
 
 func (a connectChangesetServiceAdapter) AttachPatchsetConversation(ctx context.Context, req *connect.Request[corev1.AttachPatchsetConversationRequest]) (*connect.Response[corev1.PatchsetConversationSummary], error) {

@@ -1,7 +1,6 @@
 package cli_test
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -39,7 +38,7 @@ func TestStatusWithoutWriteAccess(t *testing.T) {
 		t.Fatalf("gs status --local =\n%s", out)
 	}
 	// --relative names paths as a shell in the current directory would.
-	rel := runCLI(t, reader, filepath.Join(readerWS, "owner-agent", "docs"), "status", "--local", "--relative")
+	rel := runCLI(t, reader, workspaceDiskPath(readerWS, "owner-agent/docs"), "status", "--local", "--relative")
 	if !strings.Contains(rel, "modified  readme.md") || strings.Contains(rel, "/owner-agent/docs/readme.md") {
 		t.Fatalf("gs status --relative =\n%s", rel)
 	}

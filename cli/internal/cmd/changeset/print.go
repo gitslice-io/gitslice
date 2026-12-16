@@ -62,7 +62,7 @@ func PrintChangesetDetails(w io.Writer, cs *corev1.Changeset, explain bool) {
 		fmt.Fprintf(w, "base_commit: %s\n", cs.BaseCommitId)
 	}
 	if cs.CurrentPatchsetNumber > 0 {
-		fmt.Fprintf(w, "current_patchset: %d\n", cs.CurrentPatchsetNumber)
+		fmt.Fprintf(w, "revision: v%d\n", cs.CurrentPatchsetNumber)
 	}
 	if cs.CommitId != "" {
 		fmt.Fprintf(w, "commit: %s\n", cs.CommitId)
@@ -103,7 +103,7 @@ func PrintChangesetOneLine(w io.Writer, cs *corev1.Changeset) {
 	if title == "" {
 		title = "(untitled)"
 	}
-	fmt.Fprintf(w, "  %s %s patchset=%d %s\n", clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id), cs.Status, cs.CurrentPatchsetNumber, title)
+	fmt.Fprintf(w, "  %s %s v%d %s\n", clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id), cs.Status, cs.CurrentPatchsetNumber, title)
 }
 
 // PrintPatchsets prints patchset summaries without ANSI color.
@@ -113,7 +113,7 @@ func PrintPatchsets(w io.Writer, cs *corev1.Changeset) {
 
 // PrintPatchsetsColor prints patchset summaries with optional ANSI color.
 func PrintPatchsetsColor(w io.Writer, cs *corev1.Changeset, color bool) {
-	fmt.Fprintln(w, "patchsets:")
+	fmt.Fprintln(w, "revisions:")
 	if len(cs.Patchsets) == 0 {
 		fmt.Fprintln(w, "  none")
 		return
@@ -124,7 +124,7 @@ func PrintPatchsetsColor(w io.Writer, cs *corev1.Changeset, color bool) {
 			current = " current"
 		}
 		changed := PatchsetChangedPaths(patchset)
-		number := clibase.Colorize(color, clibase.AnsiYellow, fmt.Sprintf("%d", patchset.Number))
+		number := clibase.Colorize(color, clibase.AnsiYellow, fmt.Sprintf("v%d", patchset.Number))
 		current = clibase.Colorize(color, clibase.AnsiGreen, current)
 		psActor := model.FormatActorAttribution(patchset.GetAttribution(), patchset.GetAuthor())
 		csActor := model.FormatActorAttribution(EffectiveChangesetAttribution(cs), cs.GetAuthor())

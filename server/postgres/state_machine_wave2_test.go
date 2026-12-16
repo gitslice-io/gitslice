@@ -3,7 +3,6 @@ package postgres
 import (
 	"errors"
 	"testing"
-	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
@@ -124,13 +123,9 @@ func TestOutboxRetryCeilingDeadLettersBrokenRowAndGuardsMaterializedHead(t *test
 	}
 }
 
-func TestPostgresEnsureDirectoriesAndPathIntentsAndCheckDetailsGuards(t *testing.T) {
+func TestPostgresEnsureDirectoriesAndCheckDetailsGuards(t *testing.T) {
 	t.Parallel()
 	ctx, store := newPostgresTestStore(t)
-	slice, err := store.Slices().Resolve(ctx, &corev1.SliceRef{Account: "acme", Slice: "payment"})
-	if err != nil {
-		t.Fatalf("Resolve acme/payment: %v", err)
-	}
 	base := getTestRef(t, ctx, store)
 	blobID, blobHash := upsertTestBlob(t, ctx, store, "a\n")
 
@@ -145,14 +140,6 @@ func TestPostgresEnsureDirectoriesAndPathIntentsAndCheckDetailsGuards(t *testing
 	// EnsureDirectories on /acme/payment/sub must reject with ErrConflict while provisional path_heads exist.
 	if _, err := store.Repository().EnsureDirectories(ctx, "user_alice", []string{"/acme/payment/sub"}, "mkdir"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("EnsureDirectories vs provisional path_heads err = %v, want ErrConflict", err)
-	}
-
-	// CreatePathIntent against non-draft changeset must fail with ErrConflict.
-	if _, err := store.Changesets().CreatePathIntent(ctx, storage.PathIntent{
-		SliceID: slice.Id, Account: "acme", Slice: "payment", SubjectID: "user_alice",
-		Pattern: "/acme/payment/**", ChangesetID: ps.ChangesetId, ExpiresAt: time.Now().Add(time.Hour),
-	}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("CreatePathIntent for pending_publish cs err = %v, want ErrConflict", err)
 	}
 
 	// CheckRun: SetCheckRunDetails on terminal check must fail with ErrConflict.

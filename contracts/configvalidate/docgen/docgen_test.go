@@ -18,9 +18,21 @@ func TestExtractConfigDocs(t *testing.T) {
 		bySlug[f.Slug] = f
 	}
 
-	for _, slug := range []string{"agent", "automations", "hooks", "merge", "owners"} {
+	if len(files) == 0 || files[0].Filename != "config.yaml" {
+		t.Fatalf("expected config.yaml first in extracted docs, got %+v", files)
+	}
+
+	for _, slug := range []string{"config", "agent", "automations", "cache", "hooks", "merge", "owners", "slice"} {
 		if _, ok := bySlug[slug]; !ok {
 			t.Fatalf("missing generated config file for slug %q", slug)
+		}
+	}
+
+	cfgDoc := bySlug["config"]
+	cfgTopKeys := fieldKeys(cfgDoc.Objects[0].Fields)
+	for _, want := range []string{"version", "owners", "merge", "cache", "hooks", "agent", "schemas", "defaults", "services", "checks", "automations"} {
+		if !slices.Contains(cfgTopKeys, want) {
+			t.Errorf("ConfigFile missing expected top-level YAML key %q (got %v)", want, cfgTopKeys)
 		}
 	}
 

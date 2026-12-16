@@ -14,7 +14,7 @@ import (
 )
 
 func TestKindHelpers(t *testing.T) {
-	wantNames := []string{"agent.yaml", "automations.yaml", "cache.yaml", "hooks.yaml", "owners.yaml", "merge.yaml", "slices/<slice>.yaml"}
+	wantNames := []string{"agent.yaml", "automations.yaml", "cache.yaml", "config.yaml", "hooks.yaml", "merge.yaml", "owners.yaml", "slices/<slice>.yaml"}
 	if got := SupportedConfigNames(); !reflect.DeepEqual(got, wantNames) {
 		t.Fatalf("SupportedConfigNames() = %v, want %v", got, wantNames)
 	}
@@ -24,8 +24,12 @@ func TestKindHelpers(t *testing.T) {
 		kind configv1.ConfigKind
 		ok   bool
 	}{
+		{".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_CONFIG, true},
+		{"/acme/app/.gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_CONFIG, true},
 		{".gitslice/automations.yaml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, true},
 		{"/.gitslice/automations.yaml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, true},
+		{".gitslice/automations/ci.yaml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, true},
+		{"/acme/app/.gitslice/automations/deploy.yml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, true},
 		{"./.gitslice/checks.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
 		{"/acme/app/.gitslice/agent.yaml", configv1.ConfigKind_CONFIG_KIND_AGENT, true},
 		{"/acme/app/.gitslice/cache.yaml", configv1.ConfigKind_CONFIG_KIND_CACHE, true},
@@ -35,6 +39,7 @@ func TestKindHelpers(t *testing.T) {
 		{"automations.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
 		{"docs/automations.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
 		{".gitslice/nested/automations.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{".gitslice/automations/sub/ci.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
 		{".gitslice/unknown.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
 		{"", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
 	}
@@ -46,6 +51,7 @@ func TestKindHelpers(t *testing.T) {
 	}
 
 	kindNames := map[configv1.ConfigKind]string{
+		configv1.ConfigKind_CONFIG_KIND_CONFIG:      "config",
 		configv1.ConfigKind_CONFIG_KIND_AGENT:       "agent",
 		configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS: "automations",
 		configv1.ConfigKind_CONFIG_KIND_CACHE:       "cache",
@@ -728,6 +734,12 @@ func TestRepositoryConfigFilesValidateAndRoundTrip(t *testing.T) {
 				continue
 			}
 			assertProtoRoundTrip(t, f.GetSlice())
+		case configv1.ConfigKind_CONFIG_KIND_CONFIG:
+			if f.GetConfig() == nil {
+				t.Errorf("file %s missing parsed ConfigFile", f.GetPath())
+				continue
+			}
+			assertProtoRoundTrip(t, f.GetConfig())
 		default:
 			t.Errorf("unexpected kind %v for %s", f.GetKind(), f.GetPath())
 		}
@@ -735,6 +747,132 @@ func TestRepositoryConfigFilesValidateAndRoundTrip(t *testing.T) {
 
 	// Also verify ValidateConfigResponse itself round-trips cleanly via protobuf.
 	assertProtoRoundTrip(t, resp)
+}
+
+func TestValidateUnifiedConfigAndSplitFiles(t *testing.T) {
+	src := []byte(`version: 1
+owners:
+  require_human_review_for_agents: true
+  protect_agent_harness: true
+  rules:
+    - paths: ["api/**"]
+      owners: ["alice", "@acme/api"]
+      require: 2
+merge:
+  merge_on_submit: true
+  rules:
+    - paths: ["go.sum"]
+      merge: union
+cache:
+  mounts:
+    - name: go-build
+      mount_path: .cache/go
+      key: "go-{{os}}-{{arch}}-{{hash('go.sum')}}"
+hooks:
+  - name: fmt
+    events: [pre-create, pre-modify]
+    paths: ["**/*.go"]
+    run: "gofmt -w $GS_CHANGED_FILES"
+    autofix: true
+agent:
+  guides: ["docs/arch.md"]
+  harnesses: [claude, codex]
+  verify:
+    - "go test ./..."
+  mcp:
+    enabled: true
+    endpoint: stdio
+schemas:
+  - paths: ["specs/*.yaml"]
+    schema: "schemas/spec.schema.json"
+defaults:
+  timeout: "15m"
+services:
+  postgres:
+    image: postgres:16
+checks:
+  unit:
+    paths: ["**/*.go"]
+    image: golang:1.25
+    run: "go test ./..."
+automations:
+  release:
+    on: [manual]
+    action:
+      bash:
+        runs_on: [prod-vm]
+        run: "./scripts/release.sh"
+`)
+	res := ValidateFile("/acme/app/.gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
+	if !res.GetValid() {
+		t.Fatalf("expected valid config.yaml, got issues: %+v", res.GetIssues())
+	}
+	if res.GetKind() != configv1.ConfigKind_CONFIG_KIND_CONFIG {
+		t.Fatalf("Kind = %v, want CONFIG_KIND_CONFIG", res.GetKind())
+	}
+	cfg := res.GetConfig()
+	if cfg == nil {
+		t.Fatal("expected parsed ConfigFile proto")
+	}
+	if cfg.GetOwners() == nil || !cfg.GetOwners().GetProtectAgentHarness() || len(cfg.GetOwners().GetRules()) != 1 {
+		t.Fatalf("unexpected OwnersSection: %+v", cfg.GetOwners())
+	}
+	if cfg.GetMerge() == nil || !cfg.GetMerge().GetMergeOnSubmit() || len(cfg.GetMerge().GetRules()) != 1 {
+		t.Fatalf("unexpected MergeSection: %+v", cfg.GetMerge())
+	}
+	if cfg.GetCache() == nil || len(cfg.GetCache().GetMounts()) != 1 {
+		t.Fatalf("unexpected CacheSection: %+v", cfg.GetCache())
+	}
+	if len(cfg.GetHooks()) != 1 || cfg.GetHooks()[0].GetName() != "fmt" {
+		t.Fatalf("unexpected Hooks: %+v", cfg.GetHooks())
+	}
+	if cfg.GetAgent() == nil || len(cfg.GetAgent().GetGuides()) != 1 {
+		t.Fatalf("unexpected AgentSection: %+v", cfg.GetAgent())
+	}
+	if cfg.GetSchemas() == nil || len(cfg.GetSchemas().GetRules()) != 1 {
+		t.Fatalf("unexpected SchemasSection: %+v", cfg.GetSchemas())
+	}
+	if cfg.GetChecks()["unit"] == nil || !cfg.GetChecks()["unit"].GetRequired() {
+		t.Fatalf("unexpected Checks: %+v", cfg.GetChecks())
+	}
+	if cfg.GetAutomations()["release"] == nil {
+		t.Fatalf("unexpected Automations: %+v", cfg.GetAutomations())
+	}
+	assertProtoRoundTrip(t, cfg)
+
+	// Unknown top-level key rejected with CodeUnknownField.
+	badTop := ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte("version: 1\nbogus_key: 123\n"), Options{})
+	if badTop.GetValid() || len(badTop.GetIssues()) == 0 || badTop.GetIssues()[0].GetCode() != CodeUnknownField {
+		t.Fatalf("expected unknown_field error, got %+v", badTop.GetIssues())
+	}
+
+	// Multiple failing sections are all reported in a single pass.
+	multiErr := ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte(`version: 1
+owners:
+  - paths: []
+    owners: ["alice"]
+merge:
+  - paths: ["go.sum"]
+    merge: bogus
+`), Options{})
+	if multiErr.GetValid() || len(multiErr.GetIssues()) != 2 {
+		t.Fatalf("expected 2 section issues, got valid=%v issues=%+v", multiErr.GetValid(), multiErr.GetIssues())
+	}
+
+	// Split automation file under .gitslice/automations/*.yaml validates cleanly.
+	splitRes := ValidateFile("/acme/app/.gitslice/automations/deploy.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte(`version: 1
+on: [manual]
+action:
+  bash:
+    runs_on: [prod-vm]
+    run: ./deploy.sh
+`), Options{IncludeParsed: true})
+	if !splitRes.GetValid() || splitRes.GetKind() != configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS {
+		t.Fatalf("split automation file failed: valid=%v kind=%v issues=%+v", splitRes.GetValid(), splitRes.GetKind(), splitRes.GetIssues())
+	}
+	if splitRes.GetAutomations().GetAutomations()["deploy"] == nil {
+		t.Fatalf("expected split automation keyed by filename 'deploy', got %+v", splitRes.GetAutomations())
+	}
 }
 
 func assertProtoRoundTrip(t *testing.T, msg proto.Message) {

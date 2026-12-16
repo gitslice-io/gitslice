@@ -32,10 +32,10 @@ func TestScanWorkspaceFilesIncludesUserDotPaths(t *testing.T) {
 	write("acme/payment/.env", "APP_ENV=test\n")
 	write("acme/payment/.github/workflows/ci.yml", "name: ci\n")
 	write("acme/payment/src/.keep", "")
+	write("acme/payment/.gitslice/config.yaml", "version: 1\n")
 	write(".gs/slice.json", "{}")
 	write(".gs/state.json", "{}")
 	write(".git/config", "[core]\n")
-	write(".gitslice/cache", "local\n")
 
 	r := Runner{Home: t.TempDir(), Dir: wsDir}
 	files, err := r.scanWorkspaceFiles(WorkspaceConfig{
@@ -51,6 +51,7 @@ func TestScanWorkspaceFilesIncludesUserDotPaths(t *testing.T) {
 		"/acme/payment/.env",
 		"/acme/payment/.github/workflows/ci.yml",
 		"/acme/payment/src/.keep",
+		"/acme/payment/.gitslice/config.yaml",
 	} {
 		if _, ok := files[want]; !ok {
 			t.Fatalf("scan missing %s; got paths %#v", want, files)
@@ -59,7 +60,6 @@ func TestScanWorkspaceFilesIncludesUserDotPaths(t *testing.T) {
 	for _, notWant := range []string{
 		"/acme/payment/.gs/state.json",
 		"/acme/payment/.git/config",
-		"/acme/payment/.gitslice/cache",
 	} {
 		if _, ok := files[notWant]; ok {
 			t.Fatalf("scan included workspace metadata path %s: %#v", notWant, files[notWant])

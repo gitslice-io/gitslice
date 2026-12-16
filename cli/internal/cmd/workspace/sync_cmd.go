@@ -308,7 +308,7 @@ func WriteSyncOutput(app clibase.App, opts clibase.Options, oldBaseCommitID, new
 		fmt.Fprintf(stdout, "your uncommitted edits were copied to %s first\n", output.BackupDir)
 	}
 	if output.PatchsetID != "" {
-		fmt.Fprintf(stdout, "created sync patchset %d for %s\n", output.PatchsetNumber, clibase.FirstNonEmpty(model.ShortChangesetID(output.ChangesetID), output.ChangesetID))
+		fmt.Fprintf(stdout, "created sync v%d for %s\n", output.PatchsetNumber, clibase.FirstNonEmpty(model.ShortChangesetID(output.ChangesetID), output.ChangesetID))
 	}
 	if len(output.RestackedChangesets) > 0 {
 		fmt.Fprintf(stdout, "updated: %s\n", strings.Join(output.RestackedChangesets, ", "))
@@ -346,7 +346,7 @@ func SyncConflictsError(count int) error {
 	if count == 0 {
 		return nil
 	}
-	return clibase.UserError("sync_conflicts", fmt.Sprintf("sync left %d path(s) with conflict markers", count), "Resolve the conflicts, then run gs modify (or gs restack --continue).")
+	return clibase.UserError("sync_conflicts", fmt.Sprintf("sync left %d path(s) with conflict markers", count), "Resolve the conflicts, then run gs push (or gs update-dependents --continue).")
 }
 
 func activeWorkspaceChangeset(ctx context.Context, client corev1.ChangesetServiceClient, state wsmeta.State) (*corev1.Changeset, error) {

@@ -433,17 +433,20 @@ func discoverWorkspaceCacheConfigs(app clibase.App, wsRoot string, ws workspace.
 		}
 	}
 	for _, p := range ws.IncludedPaths {
-		rel := strings.TrimPrefix(strings.TrimSpace(p), "/")
-		if rel != "" {
+		rel, relErr := workspace.RelPath(ws, p)
+		if relErr != nil {
+			rel = strings.TrimPrefix(strings.TrimSpace(p), "/")
+		}
+		if rel != "" && rel != "." {
 			searchRoots = append(searchRoots, rel)
 		}
 	}
 	locs, err := warmcache.DiscoverConfigs(wsRoot, searchRoots)
 	if err != nil {
-		return nil, clibase.UserError("invalid_cache_config", err.Error(), "Fix .gitslice/cache.yaml and validate with gs validate --kind cache.")
+		return nil, clibase.UserError("invalid_cache_config", err.Error(), "Fix .gitslice/config.yaml (or .gitslice/cache.yaml) and validate with gs validate.")
 	}
 	if len(locs) == 0 {
-		return nil, clibase.UserError("no_cache_config", "no .gitslice/cache.yaml found in this workspace", "Add a .gitslice/cache.yaml file declaring warm build-cache mounts.")
+		return nil, clibase.UserError("no_cache_config", "no warm cache config (.gitslice/config.yaml cache section or .gitslice/cache.yaml) found in this workspace", "Add a cache section to .gitslice/config.yaml declaring warm build-cache mounts.")
 	}
 	return locs, nil
 }

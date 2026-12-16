@@ -298,11 +298,13 @@ func StackOutputFromProto(stack *corev1.ChangesetStack) StackOutput {
 
 // PrintWorkspaceStack formats the dependency tree as gs status shows it.
 func PrintWorkspaceStack(w io.Writer, stack *corev1.ChangesetStack, activeChangesetID string) {
-	header := "dependencies: " + stack.Id
-	if stack.Status != "" {
-		header += " (" + stack.Status + ")"
+	if len(stack.Entries) > 1 {
+		header := "dependencies: " + stack.Id
+		if stack.Status != "" {
+			header += " (" + stack.Status + ")"
+		}
+		fmt.Fprintln(w, header)
 	}
-	fmt.Fprintln(w, header)
 	if active := clibase.FirstNonEmpty(activeChangesetID, stack.ActiveEntryId); active != "" {
 		fmt.Fprintf(w, "active: %s\n", clibase.FirstNonEmpty(model.ShortChangesetID(active), active))
 	}
@@ -324,7 +326,7 @@ func PrintWorkspaceStack(w io.Writer, stack *corev1.ChangesetStack, activeChange
 		}
 		prefix := strings.Repeat("  ", int(entry.Depth)+1)
 		if patchset > 0 {
-			fmt.Fprintf(w, "%s%s patchset %d %s\n", prefix, label, patchset, status)
+			fmt.Fprintf(w, "%s%s v%d %s\n", prefix, label, patchset, status)
 		} else {
 			fmt.Fprintf(w, "%s%s %s\n", prefix, label, status)
 		}

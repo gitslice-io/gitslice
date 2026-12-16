@@ -25,7 +25,8 @@ func treeCloneDisabled() bool {
 }
 
 // TreeTemplateCacheKey computes a deterministic cache key for a materialized
-// full-slice tree template.
-func TreeTemplateCacheKey(sliceID, definitionHash, commitID string, fileCount int) string {
-	return BaseSnapshotCacheKey(sliceID, definitionHash, commitID, fileCount)
+// full-slice tree template, incorporating workspace layout and rootPrefix so
+// nested and flat tree templates never collide.
+func TreeTemplateCacheKey(sliceID, definitionHash, commitID string, fileCount int, layout, rootPrefix string) string {
+	return BaseSnapshotCacheKey(sliceID, definitionHash, commitID, fileCount, layout, rootPrefix)
 }

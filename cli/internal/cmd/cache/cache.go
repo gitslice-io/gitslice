@@ -28,9 +28,9 @@ import (
 // (GS_CACHE_MAX / GITSLICE_CACHE_MAX_BYTES, default DefaultCacheMax):
 // automatically at most once per CachePruneInterval, after a command or from
 // the mount supervisor, and on demand with gs cache prune. Content only this
-// machine has is pinned: what lazy workspaces' checkpoints, active lazyfs
-// entryRefs, and any workspace's sync conflicts name (design/30_lazy_workspaces.md,
-// "The client cache"; design/45_warm_build_cache_and_gc.md, Section 5.4).
+// machine has is pinned: active lazyfs entryRefs and any workspace's sync
+// conflicts (design/30_lazy_workspaces.md, "The client cache";
+// design/45_warm_build_cache_and_gc.md, Section 5.4).
 
 const (
 	DefaultCacheMax    int64 = 10 << 30
@@ -65,10 +65,6 @@ type Deps struct {
 	Home string
 	// MountsRoot optionally overrides the lazy mounts root directory.
 	MountsRoot func() string
-	// CheckpointHashes optionally returns pinned content hashes from checkpoints
-	// for a given lazy workspace mount ID. When nil, checkpoint JSON files under
-	// <mountStateDir>/checkpoints are scanned directly.
-	CheckpointHashes func(mountID string) ([]string, error)
 }
 
 // AuxCacheSummary summarizes non-object caches stored alongside the object cache.
@@ -306,37 +302,9 @@ func resolveMountsRoot(app clibase.App, deps Deps) string {
 	return filepath.Join(home, ".local", "share", "gitslice", "mounts")
 }
 
-func readCheckpointHashes(stateDir string) []string {
-	cpDir := filepath.Join(stateDir, "checkpoints")
-	entries, err := os.ReadDir(cpDir)
-	if err != nil {
-		return nil
-	}
-	var hashes []string
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		var cp struct {
-			Edits []struct {
-				ContentHash string `json:"content_hash"`
-			} `json:"edits"`
-		}
-		if err := workspace.ReadJSONFile(filepath.Join(cpDir, entry.Name()), &cp); err != nil {
-			continue
-		}
-		for _, edit := range cp.Edits {
-			if edit.ContentHash != "" {
-				hashes = append(hashes, edit.ContentHash)
-			}
-		}
-	}
-	return hashes
-}
-
-// CachePins returns the content hashes the cache must keep: lazy workspaces'
-// checkpoints, active lazyfs entryRefs, and the sides of every recorded sync
-// conflict. A pointer to a workspace whose .gs is gone is dropped.
+// CachePins returns the content hashes the cache must keep: active lazyfs
+// entryRefs and the sides of every recorded sync conflict. A pointer to a
+// workspace whose .gs is gone is dropped.
 func CachePins(app clibase.App, deps Deps) map[string]bool {
 	if cachePinsHook != nil {
 		cachePinsHook()
@@ -364,17 +332,6 @@ func CachePins(app clibase.App, deps Deps) map[string]bool {
 			}
 			addConflicts(filepath.Join(mountd.GsDir(mountsRoot, ws.Name()), "conflicts.json"))
 			stateDir := mountd.StateDir(mountsRoot, ws.Name())
-			var cpHashes []string
-			if deps.CheckpointHashes != nil {
-				cpHashes, _ = deps.CheckpointHashes(ws.Name())
-			} else {
-				cpHashes = readCheckpointHashes(stateDir)
-			}
-			for _, h := range cpHashes {
-				if h != "" {
-					pins[h] = true
-				}
-			}
 			if hashes, err := lazyfs.ReferencedHashes(filepath.Join(stateDir, "local")); err == nil {
 				for _, h := range hashes {
 					if h != "" {
@@ -943,7 +900,7 @@ func newestMountStateMtime(stateDir string) time.Time {
 	if info, err := os.Stat(stateDir); err == nil {
 		update(info.ModTime())
 	}
-	for _, sub := range []string{"mount.json", "local", "gs", "checkpoints"} {
+	for _, sub := range []string{"mount.json", "local", "gs"} {
 		p := filepath.Join(stateDir, sub)
 		info, err := os.Stat(p)
 		if err != nil {

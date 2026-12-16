@@ -21,6 +21,7 @@ import (
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/configvalidate"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
 	"google.golang.org/protobuf/encoding/protojson"
 )
@@ -91,9 +92,10 @@ func NewValidateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 		Use:     "validate [path...]",
 		Aliases: []string{"lint"},
 		Short:   "Validate .gitslice/ config files locally and against the connected server",
-		Long: "Validate .gitslice/{agent,automations,checks,hooks,owners,merge}.yaml files (default: all supported\n" +
-			"config files in the current directory or workspace) for YAML syntax, canonical schema\n" +
-			"rules, cross-file check references, and live server schema compatibility.\n\n" +
+		Long: "Validate .gitslice/config.yaml, .gitslice/automations/*.yaml, and transitional legacy\n" +
+			".gitslice/{agent,automations,cache,hooks,owners,merge,schemas}.yaml / .gitslice/slices/<slice>.yaml\n" +
+			"files (default: all supported config files in the current directory or workspace) for YAML\n" +
+			"syntax, canonical schema rules, local script paths, and live server schema compatibility.\n\n" +
 			"Use --target=both (default) to check both the local CLI schema and the connected server,\n" +
 			"--target=local (or --offline/--local) for offline checks, or --target=server to require\n" +
 			"server-side validation. Use --severity=warn to report issues as warnings and exit 0.",
@@ -120,7 +122,7 @@ func NewValidateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 	cmd.Flags().BoolVar(&offline, "offline", false, "validate locally only (alias for --target=local)")
 	cmd.Flags().BoolVar(&local, "local", false, "validate locally only (alias for --target=local)")
 	cmd.Flags().BoolVar(&strictServer, "strict-server", false, "fail if the connected server cannot verify compatibility")
-	cmd.Flags().StringVar(&kind, "kind", "", "limit validation to one config kind: agent, automations, checks, hooks, owners, merge, or template")
+	cmd.Flags().StringVar(&kind, "kind", "", "limit validation to one config kind: config, agent, automations, cache, hooks, owners, merge, schemas, slice, or template")
 	clibase.WithSchemaOutput[ConfigValidateOutput](cmd)
 	return cmd
 }
@@ -249,14 +251,26 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 	if err != nil {
 		return ConfigValidateOutput{}, err
 	}
-	kindFilter, templateOnly, err := parseValidateKind(params.Kind)
+	kindFilter, templateOnly, schemasOnly, err := parseValidateKind(params.Kind)
 	if err != nil {
 		return ConfigValidateOutput{}, err
 	}
 
-	discovered, err := discoverConfigFiles(app.Cwd(), params.Targets, kindFilter, templateOnly, params.LegacyAutomationMode)
-	if err != nil {
-		return ConfigValidateOutput{}, err
+	var discovered []discoveredConfigFile
+	if !schemasOnly {
+		discovered, err = discoverConfigFiles(app.Cwd(), params.Targets, kindFilter, templateOnly, params.LegacyAutomationMode)
+		if err != nil {
+			// If no standard config files were found (e.g. a workspace with only legacy
+			// .gitslice/schemas.yaml), check workspace file schemas before failing.
+			if clibase.IsUserErrorCode(err, "no_config_files") && !templateOnly && kindFilter == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED && !params.LegacyAutomationMode {
+				if schemaResults, serr := ValidateWorkspaceFileSchemas(app.Cwd()); serr == nil && len(schemaResults) > 0 {
+					err = nil
+				}
+			}
+			if err != nil {
+				return ConfigValidateOutput{}, err
+			}
+		}
 	}
 
 	inputs := make([]*configv1.ConfigFileInput, 0, len(discovered))
@@ -355,7 +369,7 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 
 	var topServerWarning string
 	var serverValidatedAny bool
-	if runServer {
+	if runServer && len(inputs) > 0 {
 		cfg, cfgErr := app.ReadUserConfig()
 		if cfgErr != nil || strings.TrimSpace(cfg.Token) == "" || strings.TrimSpace(cfg.ServerAddr) == "" {
 			if targetName == "server" {
@@ -444,12 +458,33 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 		}
 	}
 
-	if runLocal && !params.LegacyAutomationMode && (strings.TrimSpace(params.Kind) == "" || strings.EqualFold(strings.TrimSpace(params.Kind), "schemas")) {
+	if runLocal && !params.LegacyAutomationMode && (strings.TrimSpace(params.Kind) == "" || schemasOnly || kindFilter == configv1.ConfigKind_CONFIG_KIND_CONFIG) {
 		if schemaResults, serr := ValidateWorkspaceFileSchemas(app.Cwd()); serr == nil {
 			for i := range schemaResults {
 				sr := schemaResults[i]
+				if protoSev == configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
+					for j := range sr.Issues {
+						sr.Issues[j].Severity = "warning"
+					}
+				}
+				if existing := byPath[sr.Path]; existing != nil {
+					for _, iss := range sr.Issues {
+						if iss.Code == "schema_config_invalid" && len(existing.Issues) > 0 {
+							continue
+						}
+						mergeFileIssue(existing, iss)
+					}
+					continue
+				}
+				if kindFilter == configv1.ConfigKind_CONFIG_KIND_CONFIG && sr.Kind != "config" {
+					continue
+				}
 				fileResults = append(fileResults, &sr)
+				byPath[sr.Path] = &sr
 			}
+		}
+		if schemasOnly && len(fileResults) == 0 {
+			return ConfigValidateOutput{}, clibase.UserError("no_config_files", "no file schema rules found in .gitslice/config.yaml or .gitslice/schemas.yaml", "Add a schemas: section to .gitslice/config.yaml (or a legacy .gitslice/schemas.yaml file).")
 		}
 	}
 
@@ -507,24 +542,63 @@ func parseValidateTarget(raw string) (string, error) {
 	}
 }
 
-func parseValidateKind(raw string) (configv1.ConfigKind, bool, error) {
+func parseValidateKind(raw string) (kind configv1.ConfigKind, templateOnly bool, schemasOnly bool, err error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "":
-		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, nil
+		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, false, nil
+	case "config":
+		return configv1.ConfigKind_CONFIG_KIND_CONFIG, false, false, nil
 	case "agent":
-		return configv1.ConfigKind_CONFIG_KIND_AGENT, false, nil
+		return configv1.ConfigKind_CONFIG_KIND_AGENT, false, false, nil
 	case "automations", "automation":
-		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, false, nil
+		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, false, false, nil
+	case "cache":
+		return configv1.ConfigKind_CONFIG_KIND_CACHE, false, false, nil
 	case "hooks", "hook":
-		return configv1.ConfigKind_CONFIG_KIND_HOOKS, false, nil
+		return configv1.ConfigKind_CONFIG_KIND_HOOKS, false, false, nil
 	case "owners", "owner":
-		return configv1.ConfigKind_CONFIG_KIND_OWNERS, false, nil
+		return configv1.ConfigKind_CONFIG_KIND_OWNERS, false, false, nil
 	case "merge":
-		return configv1.ConfigKind_CONFIG_KIND_MERGE, false, nil
+		return configv1.ConfigKind_CONFIG_KIND_MERGE, false, false, nil
+	case "slice", "slices":
+		return configv1.ConfigKind_CONFIG_KIND_SLICE, false, false, nil
+	case "schemas", "schema":
+		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, true, nil
 	case "template", "templates":
-		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, true, nil
+		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, true, false, nil
 	default:
-		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, clibase.UserError("invalid_argument", fmt.Sprintf("invalid --kind %q", raw), "Use agent, automations, hooks, owners, merge, or template.")
+		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, false, clibase.UserError("invalid_argument", fmt.Sprintf("invalid --kind %q", raw), "Use config, agent, automations, cache, hooks, owners, merge, schemas, slice, or template.")
+	}
+}
+
+func unifiedConfigMatchesKindFilter(absPath string, kindFilter configv1.ConfigKind) bool {
+	if kindFilter == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED || kindFilter == configv1.ConfigKind_CONFIG_KIND_CONFIG {
+		return true
+	}
+	raw, err := os.ReadFile(absPath)
+	if err != nil {
+		return false
+	}
+	env, err := gitslicecfg.ParseUnifiedEnvelope(raw)
+	if err != nil {
+		// Include broken config.yaml so syntax/version errors are surfaced rather than hidden.
+		return true
+	}
+	switch kindFilter {
+	case configv1.ConfigKind_CONFIG_KIND_OWNERS:
+		return env.Owners != nil
+	case configv1.ConfigKind_CONFIG_KIND_MERGE:
+		return env.Merge != nil
+	case configv1.ConfigKind_CONFIG_KIND_CACHE:
+		return env.Cache != nil
+	case configv1.ConfigKind_CONFIG_KIND_HOOKS:
+		return env.Hooks != nil
+	case configv1.ConfigKind_CONFIG_KIND_AGENT:
+		return env.Agent != nil
+	case configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS:
+		return env.Defaults != nil || env.Services != nil || env.Checks != nil || env.Automations != nil
+	default:
+		return false
 	}
 }
 
@@ -582,6 +656,9 @@ func discoverConfigFiles(cwd string, targets []string, kindFilter configv1.Confi
 				return nil
 			}
 			if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED && k != kindFilter {
+				if k == configv1.ConfigKind_CONFIG_KIND_CONFIG && unifiedConfigMatchesKindFilter(walkPath, kindFilter) {
+					addFile(walkPath, k, false)
+				}
 				return nil
 			}
 			addFile(walkPath, k, false)
@@ -611,6 +688,10 @@ func discoverConfigFiles(cwd string, targets []string, kindFilter configv1.Confi
 			}
 			detected, ok := configvalidate.KindFromPath(p)
 			if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
+				if ok && detected == configv1.ConfigKind_CONFIG_KIND_CONFIG {
+					addFile(p, detected, false)
+					continue
+				}
 				if ok && detected != kindFilter {
 					continue
 				}
@@ -630,15 +711,15 @@ func discoverConfigFiles(cwd string, targets []string, kindFilter configv1.Confi
 
 	if len(found) == 0 {
 		if legacyAuto {
-			return nil, clibase.UserError("no_automation_files", "no .gitslice/automations.yaml files found", "Pass a path to .gitslice/automations.yaml or a folder containing one.")
+			return nil, clibase.UserError("no_automation_files", "no .gitslice/config.yaml, .gitslice/automations/*.yaml, or .gitslice/automations.yaml files found", "Pass a path to .gitslice/config.yaml, .gitslice/automations/*.yaml, or a folder containing one.")
 		}
 		if templateOnly {
 			return nil, clibase.UserError("no_config_files", "no standalone automation template YAML files found", "Pass a template file path or directory (for example: gs validate --kind template templates/).")
 		}
 		if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
-			return nil, clibase.UserError("no_config_files", fmt.Sprintf("no .gitslice/%s.yaml files found", configvalidate.KindName(kindFilter)), "Pass an explicit path or directory containing .gitslice/ config files.")
+			return nil, clibase.UserError("no_config_files", fmt.Sprintf("no .gitslice/%s.yaml (or .gitslice/config.yaml %s section) found", configvalidate.KindName(kindFilter), configvalidate.KindName(kindFilter)), "Pass an explicit path or directory containing .gitslice/config.yaml or legacy .gitslice/ config files.")
 		}
-		return nil, clibase.UserError("no_config_files", "no .gitslice/ configuration files found", "Pass an explicit path or directory containing .gitslice/{agent,automations,checks,hooks,owners,merge}.yaml files.")
+		return nil, clibase.UserError("no_config_files", "no .gitslice/ configuration files found", "Pass an explicit path or directory containing .gitslice/config.yaml, .gitslice/automations/*.yaml, or legacy .gitslice/*.yaml files.")
 	}
 
 	sort.Slice(found, func(i, j int) bool {
@@ -651,16 +732,18 @@ func discoverConfigFiles(cwd string, targets []string, kindFilter configv1.Confi
 }
 
 func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationResult, sev configv1.ValidationSeverity) {
-	if absPath == "" || res == nil || res.GetAutomations() == nil {
+	if absPath == "" || res == nil {
 		return
 	}
 	scriptBaseDir := filepath.Dir(absPath)
-	autos := res.GetAutomations().GetAutomations()
-	names := make([]string, 0, len(autos))
-	for name := range autos {
-		names = append(names, name)
+	if gitslicecfg.IsAutomationSplitPath(absPath) {
+		scriptBaseDir = filepath.Dir(scriptBaseDir)
 	}
-	sort.Strings(names)
+
+	issueKind := res.GetKind()
+	if issueKind == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
+		issueKind = configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS
+	}
 
 	checkScript := func(entry, prefix, rel string) {
 		rel = strings.TrimSpace(rel)
@@ -675,7 +758,7 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 		if _, err := os.Stat(onDisk); err != nil {
 			res.Issues = append(res.Issues, &configv1.ValidationIssue{
 				Path:     res.GetPath(),
-				Kind:     configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS,
+				Kind:     issueKind,
 				Entry:    entry,
 				Code:     "missing_script",
 				Severity: sev,
@@ -687,30 +770,48 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 		}
 	}
 
-	for _, name := range names {
-		a := autos[name]
-		if a == nil || a.GetAction() == nil {
-			continue
+	checkMap := func(label string, autos map[string]*configv1.Automation) {
+		if len(autos) == 0 {
+			return
 		}
-		act := a.GetAction()
-		if act.GetWorker() != "" {
-			checkScript(name, "automation "+name, act.GetWorker())
+		names := make([]string, 0, len(autos))
+		for name := range autos {
+			names = append(names, name)
 		}
-		if act.GetBash() != nil && act.GetBash().GetScript() != "" {
-			checkScript(name, "automation "+name, act.GetBash().GetScript())
-		}
-		for _, step := range act.GetSteps() {
-			if step == nil || step.GetAction() == nil {
+		sort.Strings(names)
+		for _, name := range names {
+			a := autos[name]
+			if a == nil || a.GetAction() == nil {
 				continue
 			}
-			prefix := fmt.Sprintf("automation %s: step %s", name, step.GetId())
-			if step.GetAction().GetWorker() != "" {
-				checkScript(name, prefix, step.GetAction().GetWorker())
+			act := a.GetAction()
+			if act.GetWorker() != "" {
+				checkScript(name, label+" "+name, act.GetWorker())
 			}
-			if step.GetAction().GetBash() != nil && step.GetAction().GetBash().GetScript() != "" {
-				checkScript(name, prefix, step.GetAction().GetBash().GetScript())
+			if act.GetBash() != nil && act.GetBash().GetScript() != "" {
+				checkScript(name, label+" "+name, act.GetBash().GetScript())
+			}
+			for _, step := range act.GetSteps() {
+				if step == nil || step.GetAction() == nil {
+					continue
+				}
+				prefix := fmt.Sprintf("%s %s: step %s", label, name, step.GetId())
+				if step.GetAction().GetWorker() != "" {
+					checkScript(name, prefix, step.GetAction().GetWorker())
+				}
+				if step.GetAction().GetBash() != nil && step.GetAction().GetBash().GetScript() != "" {
+					checkScript(name, prefix, step.GetAction().GetBash().GetScript())
+				}
 			}
 		}
+	}
+
+	if res.GetAutomations() != nil {
+		checkMap("automation", res.GetAutomations().GetAutomations())
+	}
+	if cfg := res.GetConfig(); cfg != nil {
+		checkMap("check", cfg.GetChecks())
+		checkMap("automation", cfg.GetAutomations())
 	}
 }
 

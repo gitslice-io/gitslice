@@ -3,10 +3,15 @@ package mountd
 import (
 	"container/list"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -103,6 +108,52 @@ func WithTreeLoaderRetryBackoff(pauses []time.Duration) TreeLoaderOption {
 		l.retryBackoff = append([]time.Duration(nil), pauses...)
 		l.customBackoff = true
 	}
+}
+
+// WithTreeLoaderRootPrefix configures RPCTreeLoader for a flat lazy mount:
+// VFS paths passed to ListDir (e.g. "/", "/src") are translated under prefix
+// (e.g. "/acme/app", "/acme/app/src") for RPCs, and returned entries are
+// translated back to VFS paths.
+func WithTreeLoaderRootPrefix(prefix string) TreeLoaderOption {
+	return func(l *RPCTreeLoader) {
+		l.rootPrefix = normalizeRootPrefix(prefix)
+	}
+}
+
+// WithTreeLoaderDiskCache enables persistent content-addressed caching of
+// immutable (commitID, dirPath) listings under dir so visited and prefetched
+// directories remain browsable across offline remounts.
+func WithTreeLoaderDiskCache(dir string) TreeLoaderOption {
+	return func(l *RPCTreeLoader) {
+		l.diskCacheDir = strings.TrimSpace(dir)
+	}
+}
+
+type prefixTreeLoader struct {
+	inner  lazyfs.TreeLoader
+	prefix string
+}
+
+func (p prefixTreeLoader) ListDir(ctx context.Context, commitID, dirPath string) ([]lazyfs.BaseEntry, error) {
+	cleanDir, err := validateTreeLoaderDirPath(dirPath)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := p.inner.ListDir(ctx, commitID, vfsToGlobalPath(p.prefix, cleanDir))
+	if err != nil {
+		return nil, err
+	}
+	return FilterEntriesForRootPrefix(p.prefix, entries), nil
+}
+
+// WrapTreeLoaderRootPrefix wraps loader to translate VFS paths beneath prefix
+// when prefix is non-empty.
+func WrapTreeLoaderRootPrefix(loader lazyfs.TreeLoader, prefix string) lazyfs.TreeLoader {
+	prefix = normalizeRootPrefix(prefix)
+	if loader == nil || prefix == "" {
+		return loader
+	}
+	return prefixTreeLoader{inner: loader, prefix: prefix}
 }
 
 type dirCacheKey struct {
@@ -264,6 +315,8 @@ type RPCTreeLoader struct {
 	client               DirectoryLister
 	subtreeClient        SubtreeReader
 	slice                *corev1.SliceRef
+	rootPrefix           string
+	diskCacheDir         string
 	authCtx              func(context.Context) (context.Context, error)
 	pageSize             int32
 	prefetchDepth        int32
@@ -347,6 +400,79 @@ func (l *RPCTreeLoader) CachedDirCount() int {
 	return l.cache.len()
 }
 
+// PersistCacheToDisk writes all currently cached immutable directory snapshots
+// to dir so subsequent mounts can serve them offline.
+func (l *RPCTreeLoader) PersistCacheToDisk(dir string) {
+	if l == nil || l.cache == nil || strings.TrimSpace(dir) == "" {
+		return
+	}
+	l.cache.mu.Lock()
+	snaps := make([]cachedDirEntry, 0, len(l.cache.items))
+	for _, el := range l.cache.items {
+		snap := el.Value.(*cachedDirEntry)
+		snaps = append(snaps, cachedDirEntry{
+			key:     snap.key,
+			treeID:  snap.treeID,
+			entries: append([]lazyfs.BaseEntry(nil), snap.entries...),
+		})
+	}
+	l.cache.mu.Unlock()
+	for _, snap := range snaps {
+		writeDiskDirCache(dir, snap.key.commitID, snap.key.dirPath, snap.entries)
+	}
+}
+
+func diskDirCachePath(dir, commitID, vfsDir string) string {
+	sum := sha256.Sum256([]byte(commitID + "\x00" + vfsDir))
+	return filepath.Join(dir, hex.EncodeToString(sum[:])+".json")
+}
+
+func readDiskDirCache(dir, commitID, vfsDir string) ([]lazyfs.BaseEntry, bool) {
+	if dir == "" || commitID == "" {
+		return nil, false
+	}
+	raw, err := os.ReadFile(diskDirCachePath(dir, commitID, vfsDir))
+	if err != nil {
+		return nil, false
+	}
+	var entries []lazyfs.BaseEntry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, false
+	}
+	return entries, true
+}
+
+func writeDiskDirCache(dir, commitID, vfsDir string, entries []lazyfs.BaseEntry) {
+	if dir == "" || commitID == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	raw, err := json.Marshal(entries)
+	if err != nil {
+		return
+	}
+	dst := diskDirCachePath(dir, commitID, vfsDir)
+	tmp, err := os.CreateTemp(dir, ".dircache-*")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		_ = os.Remove(tmpName)
+	}
+}
+
 // ListDir fetches the direct children of dirPath at commitID. It first checks
 // the local prefetch cache, then tries ReadTrees (prefetching descendant
 // directories up to prefetchDepth), and transparently falls back to paginated
@@ -366,6 +492,10 @@ func (l *RPCTreeLoader) ListDir(ctx context.Context, commitID, dirPath string) (
 		return nil, err
 	}
 	if entries, ok := l.cache.get(commitID, cleanDir); ok {
+		return entries, nil
+	}
+	if entries, ok := readDiskDirCache(l.diskCacheDir, commitID, cleanDir); ok {
+		l.cache.put(commitID, cleanDir, "", entries)
 		return entries, nil
 	}
 
@@ -399,10 +529,11 @@ func (l *RPCTreeLoader) listDirViaReadTrees(ctx context.Context, commitID, clean
 	if maxNodes <= 0 {
 		maxNodes = DefaultTreeLoaderMaxNodes
 	}
+	remoteDir := vfsToGlobalPath(l.rootPrefix, cleanDir)
 	req := &corev1.ReadTreesRequest{
 		Slice:          l.slice,
 		CommitId:       commitID,
-		Path:           cleanDir,
+		Path:           remoteDir,
 		MaxDepth:       l.prefetchDepth,
 		MaxNodes:       maxNodes,
 		ExcludeTreeIds: l.cache.descendantTreeIDs(commitID, cleanDir, maxTreeLoaderExcludeIDs),
@@ -431,13 +562,20 @@ func (l *RPCTreeLoader) listDirViaReadTrees(ctx context.Context, commitID, clean
 		if snap == nil || snap.GetTruncated() {
 			continue
 		}
-		snapDir, pathErr := validateTreeLoaderDirPath(snap.GetPath())
+		snapGlobalDir, pathErr := validateTreeLoaderDirPath(snap.GetPath())
 		if pathErr != nil {
 			continue
 		}
-		converted := convertDirEntries(snapDir, snap.GetEntries())
-		l.cache.put(commitID, snapDir, snap.GetTreeId(), converted)
-		if snapDir == cleanDir {
+		snapVFSDir, ok := globalToVFSPath(l.rootPrefix, snapGlobalDir)
+		if !ok {
+			continue
+		}
+		converted := FilterEntriesForRootPrefix(l.rootPrefix, convertDirEntries(snapGlobalDir, snap.GetEntries()))
+		l.cache.put(commitID, snapVFSDir, snap.GetTreeId(), converted)
+		if l.diskCacheDir != "" {
+			writeDiskDirCache(l.diskCacheDir, commitID, snapVFSDir, converted)
+		}
+		if snapVFSDir == cleanDir {
 			targetEntries = converted
 			targetComplete = true
 		}
@@ -455,6 +593,7 @@ func (l *RPCTreeLoader) listDirViaListDirectory(callCtx context.Context, commitI
 	if pageSize <= 0 {
 		pageSize = DefaultTreeLoaderPageSize
 	}
+	remoteDir := vfsToGlobalPath(l.rootPrefix, cleanDir)
 
 	var all []*corev1.TreeEntry
 	cursor := ""
@@ -464,7 +603,7 @@ func (l *RPCTreeLoader) listDirViaListDirectory(callCtx context.Context, commitI
 		}
 		req := &corev1.ListDirectoryRequest{
 			CommitId:  commitID,
-			Path:      cleanDir,
+			Path:      remoteDir,
 			Cursor:    cursor,
 			PageSize:  pageSize,
 			Slice:     l.slice,
@@ -495,7 +634,11 @@ func (l *RPCTreeLoader) listDirViaListDirectory(callCtx context.Context, commitI
 		cursor = nextCursor
 	}
 
-	return convertDirEntries(cleanDir, all), nil
+	entries := FilterEntriesForRootPrefix(l.rootPrefix, convertDirEntries(remoteDir, all))
+	if l.diskCacheDir != "" {
+		writeDiskDirCache(l.diskCacheDir, commitID, cleanDir, entries)
+	}
+	return entries, nil
 }
 
 func convertDirEntries(cleanDir string, raw []*corev1.TreeEntry) []lazyfs.BaseEntry {

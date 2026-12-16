@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"fmt"
+	"path"
 	"strings"
 
 	"gitslice.io/gitslice/cli/internal/workspace"
@@ -34,6 +35,9 @@ func InputToGlobalPath(ws workspace.Config, value string) (string, error) {
 		return "", fmt.Errorf("workspace has no included paths")
 	}
 	if value == "" || value == "." {
+		if prefix := workspace.EffectiveRootPrefix(ws); prefix != "" {
+			return prefix, nil
+		}
 		return CanonicalIncludedRoot(ws.IncludedPaths[0])
 	}
 	if strings.HasPrefix(value, "/") {
@@ -54,6 +58,10 @@ func InputToGlobalPath(ws workspace.Config, value string) (string, error) {
 
 // RelativePathToGlobalPath resolves a workspace-relative path to a canonical
 // global path inside ws.
+//
+// In flat single-path workspaces, value is unconditionally resolved beneath
+// workspace.EffectiveRootPrefix(ws) without calling paths.FromWorkspacePath so
+// subdirectories that share the account name cannot collide or be rejected.
 func RelativePathToGlobalPath(ws workspace.Config, value string) (string, error) {
 	value = strings.TrimSpace(strings.ReplaceAll(value, "\\", "/"))
 	if len(ws.IncludedPaths) == 0 {
@@ -61,6 +69,27 @@ func RelativePathToGlobalPath(ws workspace.Config, value string) (string, error)
 	}
 	if err := EnsureNotReservedGsPath(value); err != nil {
 		return "", err
+	}
+	if prefix := workspace.EffectiveRootPrefix(ws); prefix != "" {
+		rel := strings.TrimPrefix(value, "/")
+		if rel != "" && rel != "." {
+			cleanedPlain := path.Clean(rel)
+			if cleanedPlain == ".." || strings.HasPrefix(cleanedPlain, "../") {
+				return "", UserError("outside_slice", "path is outside the workspace slice: "+value, "Use a path under the workspace's bound slice.")
+			}
+		}
+		cleanedRel := path.Clean("/" + rel)
+		globalPath := prefix
+		if cleanedRel != "/" {
+			globalPath = prefix + cleanedRel
+		}
+		if err := EnsureNotReservedGsPath(globalPath); err != nil {
+			return "", err
+		}
+		if !paths.InAnyPrefix(ws.IncludedPaths, globalPath) {
+			return "", UserError("outside_slice", "path is outside the workspace slice: "+globalPath, "Use a path under the workspace's bound slice.")
+		}
+		return globalPath, nil
 	}
 	canonicalRel, err := workspace.CleanGlobalPath(value)
 	if err == nil && paths.InAnyPrefix(ws.IncludedPaths, canonicalRel) {
@@ -85,19 +114,9 @@ func RelativePathToGlobalPath(ws workspace.Config, value string) (string, error)
 // RelPath maps a canonical global path inside ws to its slash-separated
 // workspace-relative path.
 func RelPath(ws workspace.Config, globalPath string) (string, error) {
-	cleaned, err := workspace.CleanGlobalPath(globalPath)
+	rel, err := workspace.RelPath(ws, globalPath)
 	if err != nil {
-		return "", err
+		return "", TranslateWorkspaceError(err)
 	}
-	if err := EnsureNotReservedGsPath(cleaned); err != nil {
-		return "", err
-	}
-	if paths.InAnyPrefix(ws.IncludedPaths, cleaned) {
-		rel := strings.TrimPrefix(cleaned, "/")
-		if rel == "" {
-			return "", UserError("outside_slice", "path is outside the workspace slice: "+globalPath, "Use a file path under the workspace's bound slice.")
-		}
-		return rel, nil
-	}
-	return "", UserError("outside_slice", "path is outside the workspace slice: "+globalPath, "Use a path under the workspace's bound slice.")
+	return rel, nil
 }

@@ -76,6 +76,7 @@ type backend struct {
 	apiKeyRecords map[string]*memoryAPIKey
 	// agentRegistrations maps an agent subject id to its registration.
 	agentRegistrations map[string]agentRegistration
+	enrolledAgentNames map[string]string
 	// agentInvites maps invite id -> invite record, and agentInviteByHash maps token hash -> invite id.
 	agentInvites      map[string]*memAgentInvite
 	agentInviteByHash map[string]string
@@ -118,7 +119,6 @@ type backend struct {
 	nextPendingSeq        int64
 	approvals             map[string]map[string]struct{}
 	checkResults          map[string]map[string]string
-	pathIntents           map[string]storage.PathIntent
 
 	imports         map[string]*storage.GitImportRecord
 	importsByKey    map[string]string
@@ -220,6 +220,7 @@ func New() *Stores {
 		apiKeys:                 map[string]string{},
 		apiKeyRecords:           map[string]*memoryAPIKey{},
 		agentRegistrations:      map[string]agentRegistration{},
+		enrolledAgentNames:      map[string]string{},
 		agentInvites:            map[string]*memAgentInvite{},
 		agentInviteByHash:       map[string]string{},
 		externalIdentities:      map[string]externalIdentity{},
@@ -251,7 +252,6 @@ func New() *Stores {
 		pendingSequence:         map[string]int64{},
 		approvals:               map[string]map[string]struct{}{},
 		checkResults:            map[string]map[string]string{},
-		pathIntents:             map[string]storage.PathIntent{},
 		imports:                 map[string]*storage.GitImportRecord{},
 		importsByKey:            map[string]string{},
 		importedCommits:         map[string][]storage.GitImportedCommitRecord{},

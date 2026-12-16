@@ -136,7 +136,7 @@ func TestNewCommandsTreeAndAnnotations(t *testing.T) {
 	root := &cobra.Command{Use: "gs"}
 	root.AddCommand(cmds...)
 
-	wantNames := []string{"mount", "unmount", "fetch", "restore", "mountd", "checkpoint", "rewind", "fork"}
+	wantNames := []string{"mount", "unmount", "fetch", "restore", "mountd"}
 	if len(cmds) != len(wantNames) {
 		t.Fatalf("len(NewCommands) = %d, want %d", len(cmds), len(wantNames))
 	}
@@ -158,10 +158,13 @@ func TestNewCommandsTreeAndAnnotations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, flagName := range []string{"foreground", "workspace", "read-only", "prefetch", "redirect", "backend", "lazy-tree", "ensure", "debug-fuse", "agent-conversation"} {
+	for _, flagName := range []string{"foreground", "workspace", "read-only", "prefetch", "redirect", "backend", "ensure", "debug-fuse", "agent-conversation"} {
 		if mountCmd.Flags().Lookup(flagName) == nil {
 			t.Fatalf("mount missing --%s flag", flagName)
 		}
+	}
+	if mountCmd.Flags().Lookup("lazy-tree") != nil {
+		t.Fatal("mount must not expose removed --lazy-tree flag")
 	}
 	for _, hiddenFlag := range []string{"debug-fuse", "agent-conversation"} {
 		if !mountCmd.Flags().Lookup(hiddenFlag).Hidden {
@@ -413,6 +416,19 @@ func TestCreateMountRecordBuildsManifestInMemoryAndWritesCompactSnapshot(t *test
 	}
 	if snap.CommitID != checkout.CommitID || len(snap.Files) != 2 {
 		t.Fatalf("unexpected snapshot: %+v", snap)
+	}
+	if rec.Layout != mountd.LayoutFlat || rec.RootPrefix != "/acme/app" {
+		t.Fatalf("single-path CreateMountRecord Layout=%q RootPrefix=%q, want (flat, /acme/app)", rec.Layout, rec.RootPrefix)
+	}
+	if gotRel := snap.Files["/acme/app/main.go"].RelPath; gotRel != "main.go" {
+		t.Fatalf("flat base_snapshot.json RelPath = %q, want main.go", gotRel)
+	}
+	var persistedWS workspace.Config
+	if err := workspace.ReadJSONFile(filepath.Join(gsDir, "slice.json"), &persistedWS); err != nil {
+		t.Fatalf("read slice.json: %v", err)
+	}
+	if persistedWS.Layout != workspace.LayoutFlat || persistedWS.RootPrefix != "/acme/app" {
+		t.Fatalf("slice.json Layout=%q RootPrefix=%q, want (flat, /acme/app)", persistedWS.Layout, persistedWS.RootPrefix)
 	}
 }
 

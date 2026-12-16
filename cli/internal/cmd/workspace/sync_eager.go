@@ -8,6 +8,7 @@ import (
 	"gitslice.io/gitslice/cli/clibase"
 	wsmeta "gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/internal/worktree"
+	"gitslice.io/gitslice/cli/mountd"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 )
@@ -354,7 +355,7 @@ func runWorkspaceSyncWithDriver(
 	// atomically right after disk/mountd advances to newBaseCommitID.
 	state.BaseCommitID = newBaseCommitID
 	ws.BaseCommitID = newBaseCommitID
-	if lazyDriver, ok := driver.(*lazySyncDriver); ok && lazyDriver.lazy != nil && lazyDriver.lazy.LazyTree {
+	if lazyDriver, ok := driver.(*lazySyncDriver); ok && lazyDriver.lazy != nil && mountd.IsLazyManifest(lazyDriver.newManifest) {
 		if err := deps.commitWorkspaceMetadataOnly(app, ws, state, conflictUpdate); err != nil {
 			return err
 		}

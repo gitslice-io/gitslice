@@ -551,3 +551,50 @@ mounts:
 		t.Fatalf("hydrated file via symlinked root = %q, err=%v", got, err)
 	}
 }
+
+func TestDiscoverConfigsUnifiedConfigPrecedenceAndFallback(t *testing.T) {
+	wsDir := t.TempDir()
+	cfgDir := filepath.Join(wsDir, ".gitslice")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyYAML := `version: 1
+mounts:
+  - name: legacy-mount
+    mount_path: target
+    key: "legacy-{{os}}-{{arch}}"
+`
+	unifiedYAML := `version: 1
+cache:
+  mounts:
+    - name: unified-mount
+      mount_path: target
+      key: "unified-{{os}}-{{arch}}"
+`
+	if err := os.WriteFile(filepath.Join(cfgDir, "cache.yaml"), []byte(legacyYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(unifiedYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	locs, err := DiscoverConfigs(wsDir, nil)
+	if err != nil {
+		t.Fatalf("DiscoverConfigs unified: %v", err)
+	}
+	if len(locs) != 1 || filepath.Base(locs[0].ConfigPath) != "config.yaml" || locs[0].File.Mounts[0].Name != "unified-mount" {
+		t.Fatalf("expected unified config.yaml to win, got %+v", locs)
+	}
+
+	// config.yaml without cache section falls back to legacy cache.yaml.
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 1\nmerge:\n  rules: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	locs, err = DiscoverConfigs(wsDir, nil)
+	if err != nil {
+		t.Fatalf("DiscoverConfigs fallback: %v", err)
+	}
+	if len(locs) != 1 || filepath.Base(locs[0].ConfigPath) != "cache.yaml" || locs[0].File.Mounts[0].Name != "legacy-mount" {
+		t.Fatalf("expected fallback to legacy cache.yaml, got %+v", locs)
+	}
+}

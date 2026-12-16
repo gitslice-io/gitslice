@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 
 	"gitslice.io/gitslice/contracts/model"
@@ -448,6 +449,124 @@ func currentPatchset(cs *corev1.Changeset) *corev1.Patchset {
 	return cs.Patchsets[len(cs.Patchsets)-1]
 }
 
+func (b *Backend) landChangeset(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Changeset     string `json:"changeset"`
+		AutoMerge     *bool  `json:"auto_merge"`
+		WaitForChecks *bool  `json:"wait_for_checks"`
+		Status        bool   `json:"status"`
+		Cancel        bool   `json:"cancel"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, badArgs(err)
+	}
+	csArg := strings.TrimSpace(args.Changeset)
+	if csArg == "" {
+		return nil, newUserError("changeset_required", "land_changeset requires changeset", "Pass a changeset id or handle.")
+	}
+	if args.Status && args.Cancel {
+		return nil, newUserError("invalid_arguments", "pass at most one of status or cancel", "")
+	}
+	cs, err := b.changesets().GetChangeset(b.ctx(ctx), &corev1.GetChangesetRequest{ChangesetId: csArg})
+	if err != nil {
+		return nil, err
+	}
+	out := b.changesetHeader(cs)
+	lq := b.landQueue()
+	if args.Status {
+		if lq == nil {
+			return nil, newUserError("land_queue_unavailable", "land queue is not available on this server", "Use get_changeset instead.")
+		}
+		entry, err := lq.GetLandStatus(b.ctx(ctx), &corev1.GetLandStatusRequest{ChangesetId: cs.GetId()})
+		if err != nil {
+			if grpcstatus.Code(err) == codes.Unimplemented {
+				return nil, newUserError("land_queue_unavailable", "server does not support the land queue yet", "Use get_changeset instead.")
+			}
+			return nil, err
+		}
+		mergeLandQueueEntryOutput(out, entry)
+		return out, nil
+	}
+	if args.Cancel {
+		if lq == nil {
+			return nil, newUserError("land_queue_unavailable", "land queue is not available on this server", "")
+		}
+		entry, err := lq.CancelLand(b.ctx(ctx), &corev1.CancelLandRequest{ChangesetId: cs.GetId()})
+		if err != nil {
+			if grpcstatus.Code(err) == codes.Unimplemented {
+				return nil, newUserError("land_queue_unavailable", "server does not support the land queue yet", "")
+			}
+			return nil, err
+		}
+		mergeLandQueueEntryOutput(out, entry)
+		return out, nil
+	}
+	autoMerge := true
+	if args.AutoMerge != nil {
+		autoMerge = *args.AutoMerge
+	}
+	waitForChecks := true
+	if args.WaitForChecks != nil {
+		waitForChecks = *args.WaitForChecks
+	}
+	if lq != nil {
+		entry, err := lq.EnqueueLand(b.ctx(ctx), &corev1.EnqueueLandRequest{
+			ChangesetId:               cs.GetId(),
+			ExpectedCurrentPatchsetId: cs.GetCurrentPatchsetId(),
+			AutoMerge:                 autoMerge,
+			WaitForChecks:             waitForChecks,
+		})
+		if err == nil {
+			mergeLandQueueEntryOutput(out, entry)
+			return out, nil
+		}
+		if grpcstatus.Code(err) != codes.Unimplemented {
+			return nil, err
+		}
+	}
+	// Graceful fallback to direct SubmitChangeset when land queue is not exposed.
+	for key, value := range b.submit(ctx, cs.GetId(), cs.GetCurrentPatchsetId()) {
+		out[key] = value
+	}
+	return out, nil
+}
+
+func mergeLandQueueEntryOutput(out map[string]any, entry *corev1.LandQueueEntry) {
+	if entry == nil {
+		return
+	}
+	if entry.GetId() != "" {
+		out["land_entry_id"] = entry.GetId()
+	}
+	if entry.GetState() != "" {
+		out["status"] = entry.GetState()
+		out["state"] = entry.GetState()
+	}
+	if entry.GetPosition() > 0 {
+		out["position"] = entry.GetPosition()
+	}
+	if entry.GetCommitId() != "" {
+		out["commit_id"] = entry.GetCommitId()
+	}
+	if entry.GetFailureReason() != "" {
+		out["failure_reason"] = entry.GetFailureReason()
+	}
+	if entry.GetLastError() != "" {
+		out["last_error"] = entry.GetLastError()
+	}
+	out["auto_merge"] = entry.GetAutoMerge()
+	out["wait_for_checks"] = entry.GetWaitForChecks()
+	if entry.GetEnqueuedAt() != "" {
+		out["enqueued_at"] = entry.GetEnqueuedAt()
+	}
+	if entry.GetUpdatedAt() != "" {
+		out["updated_at"] = entry.GetUpdatedAt()
+	}
+	if entry.GetCompletedAt() != "" {
+		out["completed_at"] = entry.GetCompletedAt()
+	}
+}
+
 func (b *Backend) submitChangeset(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
 		Changeset string `json:"changeset"`
@@ -473,7 +592,7 @@ func (b *Backend) submitChangeset(ctx context.Context, raw json.RawMessage) (any
 		if revisions >= 2 {
 			out["reflection_suggested"] = true
 			out["reflection_hint"] = fmt.Sprintf(
-				"changeset landed after %d patchsets; reflect on what changed during review/CI and offer to propose any reusable guardrail in AGENTS.md or .gitslice/hooks.yaml as a separate draft changeset.",
+				"changeset landed after %d revisions; reflect on what changed during review/CI and offer to propose any reusable guardrail in AGENTS.md or .gitslice/config.yaml as a separate draft changeset.",
 				revisions,
 			)
 		}

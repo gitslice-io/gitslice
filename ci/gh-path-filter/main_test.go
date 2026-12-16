@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -108,5 +109,82 @@ func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
 				t.Errorf("files=%v enabled jobs = %v, want %v", tc.files, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestEvaluateJobsUnifiedConfigAndSplitAutomations(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite(".gitslice/config.yaml", `version: 1
+checks:
+  gofmt:
+    paths: ["**/*.go"]
+    run: "gofmt -l ."
+  vet:
+    paths: ["**/*.go"]
+    run: "go vet ./..."
+  test:
+    paths: ["**/*.go"]
+    run: "go test ./..."
+  build:
+    paths: ["**/*.go"]
+    run: "go build ./..."
+  proto:
+    paths: ["proto/**"]
+    run: "buf lint"
+  e2e-postgres:
+    paths: ["server/**"]
+    run: "go test ./server/..."
+  e2e-cli:
+    paths: ["cli/**"]
+    run: "go test ./cli/..."
+  e2e-rpc:
+    paths: ["server/**"]
+    run: "go test ./server/..."
+`)
+	mustWrite(".gitslice/automations/db.yaml", `version: 1
+checks:
+  e2e-mysql:
+    paths: ["server/postgres/**"]
+    run: "go test -tags mysql ./..."
+  e2e-tidb:
+    paths: ["server/postgres/**"]
+    run: "go test -tags tidb ./..."
+`)
+
+	got, err := evaluateJobs(context.Background(), dir, []string{"server/postgres/store.go"}, false)
+	if err != nil {
+		t.Fatalf("evaluateJobs unified+split: %v", err)
+	}
+	for _, wantTrue := range []string{"go", "postgres", "mysql", "tidb"} {
+		if !got[wantTrue] {
+			t.Errorf("expected %s=true, got %+v", wantTrue, got)
+		}
+	}
+	if got["proto"] {
+		t.Errorf("expected proto=false, got %+v", got)
+	}
+
+	// Touching .gitslice/config.yaml or a split automation file forces all jobs.
+	for _, cfgFile := range []string{".gitslice/config.yaml", ".gitslice/automations/db.yaml"} {
+		all, err := evaluateJobs(context.Background(), dir, []string{cfgFile}, false)
+		if err != nil {
+			t.Fatalf("evaluateJobs(%s): %v", cfgFile, err)
+		}
+		for k, v := range all {
+			if !v {
+				t.Errorf("%s should force %s=true", cfgFile, k)
+			}
+		}
 	}
 }

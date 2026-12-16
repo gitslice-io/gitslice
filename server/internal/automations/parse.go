@@ -254,6 +254,39 @@ func Parse(data []byte) (*File, error) {
 	return automationspec.Parse(data)
 }
 
+// ParseConfigPartial extracts and validates defaults, services, checks, and
+// automations from a unified .gitslice/config.yaml file.
+func ParseConfigPartial(data []byte) (*File, []AutomationProblem, bool, error) {
+	return automationspec.ParseConfigPartial(data)
+}
+
+// ParseConfig strictly parses automation/check sections from .gitslice/config.yaml.
+func ParseConfig(data []byte) (*File, bool, error) {
+	return automationspec.ParseConfig(data)
+}
+
+// ParseSplitPartial parses a split automation file under .gitslice/automations/*.yaml.
+func ParseSplitPartial(defaultName string, data []byte) (*File, []AutomationProblem, error) {
+	return automationspec.ParseSplitPartial(defaultName, data)
+}
+
+// ParseFilePartial parses any automation-bearing config path (config.yaml,
+// automations.yaml, or .gitslice/automations/*.yaml).
+func ParseFilePartial(configPath string, data []byte) (*File, []AutomationProblem, bool, error) {
+	return automationspec.ParseFilePartial(configPath, data)
+}
+
+// MergeFiles merges split automation files onto a base File, reporting duplicates as problems.
+func MergeFiles(base *File, extras ...*File) (*File, []AutomationProblem) {
+	return automationspec.MergeFiles(base, extras...)
+}
+
+// IsConfigPath reports whether p is .gitslice/config.yaml, .gitslice/automations.yaml,
+// or .gitslice/automations/*.yaml.
+func IsConfigPath(p string) bool {
+	return automationspec.IsConfigPath(p)
+}
+
 // ParseTemplate parses and validates a standalone reusable automation template
 // YAML file outside .gitslice/.
 func ParseTemplate(data []byte) (Automation, error) {

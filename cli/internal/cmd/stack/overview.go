@@ -152,11 +152,13 @@ func RunOverview(app clibase.App, deps Deps, ctx context.Context, opts clibase.O
 
 // PrintOverviewText writes the human-readable `gs stack` overview for out.
 func PrintOverviewText(w io.Writer, out StackOverviewOutput) {
-	header := "stack: " + out.DependencyID
-	if out.Status != "" {
-		header += " (" + out.Status + ")"
+	if len(out.Entries) > 1 {
+		header := "stack: " + out.DependencyID
+		if out.Status != "" {
+			header += " (" + out.Status + ")"
+		}
+		fmt.Fprintln(w, header)
 	}
-	fmt.Fprintln(w, header)
 	if len(out.Entries) == 0 {
 		fmt.Fprintln(w, "  none")
 		return
@@ -169,7 +171,7 @@ func PrintOverviewText(w io.Writer, out StackOverviewOutput) {
 		indent := strings.Repeat("  ", int(item.Depth))
 		line := fmt.Sprintf("%s%s%s", indent, marker, item.ChangesetHandle)
 		if item.PatchsetNumber > 0 {
-			line += fmt.Sprintf("  ps%d", item.PatchsetNumber)
+			line += fmt.Sprintf("  v%d", item.PatchsetNumber)
 		}
 		line += "  " + item.Status
 		if item.State == "needs_base_update" && item.Status != "needs_base_update" {

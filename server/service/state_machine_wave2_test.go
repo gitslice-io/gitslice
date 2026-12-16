@@ -199,7 +199,7 @@ func TestAddPatchsetRejectsStaleParentPatchsetAndClosedStackAttach(t *testing.T)
 	}
 }
 
-func TestPathIntentRenameArchivedControllerAndNonDraftGuard(t *testing.T) {
+func TestAcceptClaimSetsAddedByUsername(t *testing.T) {
 	mem, handlers := newMemoryHandlers()
 	aliceCtx := authctx.WithSubjectID(context.Background(), "user_alice")
 	if _, err := mem.Auth.ChooseUsername(aliceCtx, "user_alice", "alice"); err != nil {
@@ -246,69 +246,6 @@ func TestPathIntentRenameArchivedControllerAndNonDraftGuard(t *testing.T) {
 	}
 	if foundAddedBy != "alice" {
 		t.Fatalf("AcceptClaim member AddedBy = %q, want username \"alice\"", foundAddedBy)
-	}
-
-	botCtx := authctx.WithSubjectID(context.Background(), agentReg.SubjectID)
-	intent, err := handlers.Changeset.CreatePathIntent(botCtx, &corev1.CreatePathIntentRequest{
-		Slice:   slice.Ref,
-		Pattern: "/team/payments/**",
-		Message: "working",
-	})
-	if err != nil {
-		t.Fatalf("CreatePathIntent: %v", err)
-	}
-
-	// Rename slice and verify path_intents slice slug updated.
-	renamed, err := handlers.Slice.RenameSlice(aliceCtx, &corev1.RenameSliceRequest{
-		Slice:   slice.Ref,
-		NewName: "billing",
-	})
-	if err != nil {
-		t.Fatalf("RenameSlice: %v", err)
-	}
-	gotIntent, err := mem.Changesets.GetPathIntent(aliceCtx, intent.Id)
-	if err != nil {
-		t.Fatalf("GetPathIntent: %v", err)
-	}
-	if gotIntent.Slice != "billing" {
-		t.Fatalf("intent.Slice after RenameSlice = %q, want billing", gotIntent.Slice)
-	}
-
-	// Archive slice and verify controller can still delete bot's intent on an archived slice.
-	if _, err := mem.Slices.SetArchived(aliceCtx, renamed.Id, true); err != nil {
-		t.Fatalf("SetArchived: %v", err)
-	}
-	if _, err := handlers.Changeset.DeletePathIntent(aliceCtx, &corev1.DeletePathIntentRequest{IntentId: intent.Id}); err != nil {
-		t.Fatalf("DeletePathIntent on archived slice: %v", err)
-	}
-
-	// CreatePathIntent linking an abandoned changeset must fail at store level with ErrConflict.
-	if _, err := mem.Slices.SetArchived(aliceCtx, renamed.Id, false); err != nil {
-		t.Fatalf("SetArchived(false): %v", err)
-	}
-	ref, _ := handlers.Repository.GetRef(aliceCtx, &corev1.GetRefRequest{})
-	cs, err := handlers.Changeset.CreateChangeset(aliceCtx, &corev1.CreateChangesetRequest{
-		AuthoringSlice: renamed.Ref,
-		BaseCommitId:   ref.CommitId,
-		Title:          "abandoned cs",
-	})
-	if err != nil {
-		t.Fatalf("CreateChangeset: %v", err)
-	}
-	if _, err := handlers.Changeset.AbandonChangeset(aliceCtx, &corev1.AbandonChangesetRequest{ChangesetId: cs.Id}); err != nil {
-		t.Fatalf("AbandonChangeset: %v", err)
-	}
-	_, err = mem.Changesets.CreatePathIntent(aliceCtx, storage.PathIntent{
-		SliceID:     renamed.Id,
-		Account:     "team",
-		Slice:       "billing",
-		SubjectID:   "user_alice",
-		Pattern:     "/team/payments/a.go",
-		ChangesetID: cs.Id,
-		ExpiresAt:   time.Now().Add(time.Hour),
-	})
-	if !errors.Is(err, storage.ErrConflict) {
-		t.Fatalf("CreatePathIntent for abandoned changeset err = %v, want ErrConflict", err)
 	}
 }
 

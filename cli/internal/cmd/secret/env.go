@@ -154,15 +154,14 @@ func secretEnvFolder(templatePath, folder string) (string, error) {
 		return "", err
 	}
 	dir := filepath.Dir(abs)
-	root, err := workspace.FindRoot(dir)
-	if err != nil {
+	if _, err := workspace.FindRoot(dir); err != nil {
 		return "", clibase.UserError("path_required", "cannot tell which folder "+templatePath+" belongs to: it is not in a gitslice workspace", "Pass --path /<account>/<folder>, or --slice.")
 	}
-	rel, err := filepath.Rel(root, dir)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+	wsFolder, err := clibase.WorkspaceFolder(dir, "")
+	if err != nil {
 		return "", clibase.UserError("path_required", "cannot tell which folder "+templatePath+" belongs to", "Pass --path /<account>/<folder>, or --slice.")
 	}
-	return secretPathFlag("/" + filepath.ToSlash(rel))
+	return secretPathFlag(wsFolder)
 }
 
 func writePrivateFile(path string, data []byte) error {

@@ -14,6 +14,30 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
+// workspaceDiskPath resolves rel inside workspace, stripping a matching
+// "<root_prefix>/" prefix when workspace is a flat single-path Gitslice
+// workspace (.gs/slice.json has layout=="flat"). Git clones (no .gs/slice.json),
+// nested workspaces, and already-flat relative paths are returned unchanged.
+func workspaceDiskPath(workspace, rel string) string {
+	slashRel := strings.TrimPrefix(filepath.ToSlash(rel), "/")
+	var ws struct {
+		Layout     string `json:"layout"`
+		RootPrefix string `json:"root_prefix"`
+	}
+	if err := readJSONFile(filepath.Join(workspace, ".gs", "slice.json"), &ws); err == nil && ws.Layout == "flat" {
+		prefix := strings.Trim(strings.TrimSpace(ws.RootPrefix), "/")
+		if prefix != "" {
+			if slashRel == prefix {
+				return workspace
+			}
+			if strings.HasPrefix(slashRel, prefix+"/") {
+				slashRel = strings.TrimPrefix(slashRel, prefix+"/")
+			}
+		}
+	}
+	return filepath.Join(workspace, filepath.FromSlash(slashRel))
+}
+
 func writeWorkspaceFile(t *testing.T, workspace, rel, content string) {
 	t.Helper()
 	writeWorkspaceFileBytes(t, workspace, rel, []byte(content))
@@ -21,7 +45,7 @@ func writeWorkspaceFile(t *testing.T, workspace, rel, content string) {
 
 func writeWorkspaceFileBytes(t *testing.T, workspace, rel string, content []byte) {
 	t.Helper()
-	path := filepath.Join(workspace, filepath.FromSlash(rel))
+	path := workspaceDiskPath(workspace, rel)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +56,7 @@ func writeWorkspaceFileBytes(t *testing.T, workspace, rel string, content []byte
 
 func assertWorkspaceFile(t *testing.T, workspace, rel, want string) {
 	t.Helper()
-	got, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(rel)))
+	got, err := os.ReadFile(workspaceDiskPath(workspace, rel))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +67,7 @@ func assertWorkspaceFile(t *testing.T, workspace, rel, want string) {
 
 func assertWorkspaceDir(t *testing.T, workspace, rel string) {
 	t.Helper()
-	info, err := os.Stat(filepath.Join(workspace, filepath.FromSlash(rel)))
+	info, err := os.Stat(workspaceDiskPath(workspace, rel))
 	if err != nil {
 		t.Fatal(err)
 	}

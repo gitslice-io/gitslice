@@ -1154,6 +1154,37 @@ func TestMigration0107LandQueueEntriesValidForPostgresAndMySQL(t *testing.T) {
 	}
 }
 
+func TestMigration0108DropPathIntentsValidForPostgresAndMySQL(t *testing.T) {
+	findMigration := func(list []sqlMigration, name string) sqlMigration {
+		t.Helper()
+		for _, m := range list {
+			if m.filename == name {
+				return m
+			}
+		}
+		t.Fatalf("migration %s not found", name)
+		return sqlMigration{}
+	}
+
+	const filename = "0108_drop_path_intents.sql"
+	for _, tc := range []struct {
+		name       string
+		migrations []sqlMigration
+	}{
+		{name: "postgres", migrations: loadMigrationsFor(defaultDialect)},
+		{name: "mysql", migrations: loadMigrationsFor(mysqlDialect)},
+	} {
+		m := findMigration(tc.migrations, filename)
+		if len(m.statements) == 0 {
+			t.Fatalf("%s %s has no statements", tc.name, filename)
+		}
+		joined := strings.Join(m.statements, ";\n")
+		if !strings.Contains(strings.ToUpper(joined), "DROP TABLE IF EXISTS PATH_INTENTS") {
+			t.Fatalf("%s %s missing DROP TABLE IF EXISTS path_intents:\n%s", tc.name, filename, joined)
+		}
+	}
+}
+
 func TestCompactSQLStorage_LandQueueRetention(t *testing.T) {
 	ctx, store := newPostgresTestStore(t)
 

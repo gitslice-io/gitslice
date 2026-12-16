@@ -79,7 +79,7 @@ func TestStatusLabelsChangesAndWorksOffline(t *testing.T) {
 	runCLI(t, home, workspace, "create", "--message", "first", "--all")
 	writeWorkspaceFile(t, workspace, "acme/payment/keep.go", "package payment\n\nconst A = 10\nconst B = 2\n")
 	writeWorkspaceFile(t, workspace, "acme/payment/new.md", "# new\n\nline\n")
-	if err := os.Remove(filepath.Join(workspace, "acme/payment/gone.txt")); err != nil {
+	if err := os.Remove(workspaceDiskPath(workspace, "acme/payment/gone.txt")); err != nil {
 		t.Fatal(err)
 	}
 	runCLI(t, home, workspace, "create", "--message", "second", "--all")

@@ -231,6 +231,107 @@ func (s *AuthStore) CreateDelegatedAgent(ctx context.Context, in storage.CreateD
 	}, nil
 }
 
+// EnrollAgent creates an agent subject directly enrolled in an existing account
+// with no separate personal account or claim flow, optionally grants slice
+// memberships, and mints its initial scoped capability API key.
+func (s *AuthStore) EnrollAgent(ctx context.Context, in storage.EnrollAgentInput) (*storage.EnrollAgentResult, error) {
+	actorID := strings.TrimSpace(in.ActorID)
+	if actorID == "" {
+		return nil, storage.ErrUnauthenticated
+	}
+	account := strings.ToLower(strings.TrimSpace(in.Account))
+	if account == "" {
+		return nil, fmt.Errorf("%w: account is required", storage.ErrInvalid)
+	}
+	name, err := normalizeSignupUsername(in.Name)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", storage.ErrInvalid, err)
+	}
+	displayName, err := storage.NormalizeDelegatedAgentDisplayName(in.DisplayName, name)
+	if err != nil {
+		return nil, err
+	}
+	role, err := storage.NormalizeEnrollAgentRole(in.Role)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	keyIn, err := storage.NormalizeCreateAPIKeyInput(storage.CreateAPIKeyInput{
+		ActorID:            actorID,
+		Name:               "default",
+		HasSliceScope:      in.HasSliceScope,
+		SliceIDs:           in.SliceIDs,
+		WritePathGlobs:     in.WritePathGlobs,
+		MaxChangesets:      in.MaxChangesets,
+		DelegatorSubjectID: actorID,
+		ExpiresAt:          in.ExpiresAt,
+	}, now)
+	if err != nil {
+		return nil, err
+	}
+	agentSubjectID, err := objectid.RandomID("agent")
+	if err != nil {
+		return nil, err
+	}
+	secret, err := objectid.RandomID(strings.TrimSuffix(storage.APIKeyPrefix, "_"))
+	if err != nil {
+		return nil, err
+	}
+
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	actor, ok := s.b.subjects[actorID]
+	if !ok {
+		return nil, storage.ErrUnauthenticated
+	}
+	if actor.Kind != "user" {
+		return nil, fmt.Errorf("%w: only human users can enroll agents", storage.ErrUnauthorized)
+	}
+	if !s.b.orgAccounts[account] && !s.b.accountSlugTakenLocked(account) {
+		return nil, fmt.Errorf("%w: account %q not found", storage.ErrNotFound, account)
+	}
+	actorRole := strings.ToLower(strings.TrimSpace(s.b.accountMembers[actorID][account]))
+	if actorRole != "owner" && actorRole != "admin" {
+		return nil, fmt.Errorf("%w: account owner or admin role required", storage.ErrUnauthorized)
+	}
+	if s.b.enrolledAgentNames == nil {
+		s.b.enrolledAgentNames = map[string]string{}
+	}
+	agentKey := account + "/" + name
+	if _, exists := s.b.enrolledAgentNames[agentKey]; exists {
+		return nil, fmt.Errorf("%w: agent %q is already enrolled in account %q", storage.ErrConflict, name, account)
+	}
+
+	s.b.subjects[agentSubjectID] = storage.Subject{
+		ID:                  agentSubjectID,
+		Kind:                "agent",
+		ControllerSubjectID: actorID,
+		DisplayName:         displayName,
+	}
+	s.b.enrolledAgentNames[agentKey] = agentSubjectID
+	s.b.addAccountRoleLocked(agentSubjectID, account, role)
+
+	for _, sliceID := range keyIn.SliceIDs {
+		if s.b.sliceMembers[sliceID] == nil {
+			s.b.sliceMembers[sliceID] = map[string]memSliceMember{}
+		}
+		s.b.sliceMembers[sliceID][agentSubjectID] = memSliceMember{
+			role:      role,
+			addedBy:   actorID,
+			createdAt: now,
+		}
+	}
+	key := s.b.addAPIKeyRecordLocked(keyIn, agentSubjectID, secret)
+	return &storage.EnrollAgentResult{
+		AgentSubjectID: agentSubjectID,
+		Username:       name,
+		Account:        account,
+		Role:           role,
+		Key:            key,
+		Secret:         secret,
+	}, nil
+}
+
 func (s *AuthStore) ListOwnedAgents(ctx context.Context, subjectID string) ([]storage.OwnedAgent, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()

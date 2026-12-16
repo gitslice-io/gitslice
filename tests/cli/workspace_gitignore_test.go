@@ -53,7 +53,7 @@ func TestWorkspaceHonorsGitignore(t *testing.T) {
 
 	workspace := t.TempDir()
 	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
-	dir := filepath.Join(workspace, "acme", "payment", "app")
+	dir := workspaceDiskPath(workspace, "acme/payment/app")
 	if _, err := os.Stat(filepath.Join(dir, "keep.log")); err != nil {
 		t.Fatalf("tracked keep.log should be materialized: %v", err)
 	}

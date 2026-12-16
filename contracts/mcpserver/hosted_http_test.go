@@ -148,10 +148,6 @@ func (f *fakeHostedChangesets) ListChangesets(_ context.Context, _ *corev1.ListC
 	return &corev1.ListChangesetsResponse{}, nil
 }
 
-func (f *fakeHostedChangesets) ListPathIntents(_ context.Context, _ *corev1.ListPathIntentsRequest) (*corev1.ListPathIntentsResponse, error) {
-	return &corev1.ListPathIntentsResponse{}, nil
-}
-
 func (f *fakeHostedChangesets) SubmitChangeset(_ context.Context, _ *corev1.SubmitChangesetRequest) (*corev1.SubmitChangesetResponse, error) {
 	return &corev1.SubmitChangesetResponse{
 		Status:   "submitted",

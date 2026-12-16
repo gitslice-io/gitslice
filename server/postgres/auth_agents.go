@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -211,6 +212,227 @@ func (s *AuthStore) CreateDelegatedAgent(ctx context.Context, in storage.CreateD
 			},
 			Secret: token,
 			Role:   sliceRole,
+		}, nil
+	})
+}
+
+// EnrollAgent creates an agent subject directly enrolled in an existing account
+// without creating a separate personal account or claim flow, optionally grants
+// slice memberships, and mints its initial scoped capability API key.
+func (s *AuthStore) EnrollAgent(ctx context.Context, in storage.EnrollAgentInput) (*storage.EnrollAgentResult, error) {
+	actorID := strings.TrimSpace(in.ActorID)
+	if actorID == "" {
+		return nil, ErrUnauthenticated
+	}
+	account := strings.ToLower(strings.TrimSpace(in.Account))
+	if account == "" {
+		return nil, fmt.Errorf("%w: account is required", ErrInvalid)
+	}
+	name, err := normalizeSignupUsername(in.Name)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	displayName, err := storage.NormalizeDelegatedAgentDisplayName(in.DisplayName, name)
+	if err != nil {
+		return nil, err
+	}
+	role, err := storage.NormalizeEnrollAgentRole(in.Role)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	normalized, err := storage.NormalizeCreateAPIKeyInput(storage.CreateAPIKeyInput{
+		ActorID:            actorID,
+		Name:               "default",
+		HasSliceScope:      in.HasSliceScope,
+		SliceIDs:           in.SliceIDs,
+		WritePathGlobs:     in.WritePathGlobs,
+		MaxChangesets:      in.MaxChangesets,
+		DelegatorSubjectID: actorID,
+		ExpiresAt:          in.ExpiresAt,
+	}, now)
+	if err != nil {
+		return nil, err
+	}
+	agentSubjectID, err := objectid.RandomID("agent")
+	if err != nil {
+		return nil, err
+	}
+	secret, keyID, hashedToken, err := newAPIKey()
+	if err != nil {
+		return nil, err
+	}
+
+	return inTx(ctx, s.db, func(tx *sql.Tx) (*storage.EnrollAgentResult, error) {
+		var actorKind string
+		err := tx.QueryRowContext(ctx, `select kind from subjects where id = $1`, actorID).Scan(&actorKind)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrUnauthenticated
+		}
+		if err != nil {
+			return nil, err
+		}
+		if actorKind != "user" {
+			return nil, fmt.Errorf("%w: only human users can enroll agents", ErrUnauthorized)
+		}
+
+		var accountID string
+		err = tx.QueryRowContext(ctx, `select id from accounts where slug = $1`, account).Scan(&accountID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: account %q not found", ErrNotFound, account)
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		var actorRole string
+		err = tx.QueryRowContext(ctx, `
+			select role from account_memberships
+			where account_id = $1 and subject_id = $2
+			order by case role
+				when 'owner' then 1
+				when 'admin' then 2
+				else 3
+			end
+			limit 1
+		`, accountID, actorID).Scan(&actorRole)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: account owner or admin role required", ErrUnauthorized)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if actorRole != "owner" && actorRole != "admin" {
+			return nil, fmt.Errorf("%w: account owner or admin role required", ErrUnauthorized)
+		}
+
+		externalSubject := account + "/" + name
+		var existingID string
+		err = tx.QueryRowContext(ctx, `
+			select id from subjects
+			where external_provider = 'account_agent' and external_subject = $1
+			limit 1
+		`, externalSubject).Scan(&existingID)
+		if err == nil && existingID != "" {
+			return nil, fmt.Errorf("%w: agent %q is already enrolled in account %q", ErrConflict, name, account)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			insert into subjects(id, kind, external_provider, external_subject, display_name, controller_subject_id, created_at)
+			values ($1, 'agent', 'account_agent', $2, $3, $4, now())
+		`, agentSubjectID, externalSubject, displayName, actorID); err != nil {
+			return nil, err
+		}
+
+		dialect := dialectForDB(s.db)
+		if _, err := tx.ExecContext(ctx, upsertDoNothingValuesSQL(
+			dialect,
+			"account_memberships",
+			[]string{"account_id", "subject_id", "role", "created_at"},
+			[]string{"$1", "$2", "$3", "now()"},
+			nil,
+		), accountID, agentSubjectID, role); err != nil {
+			return nil, err
+		}
+
+		for _, sliceID := range normalized.SliceIDs {
+			if _, err := tx.ExecContext(ctx, upsertDoUpdateValuesSQL(
+				dialect,
+				"slice_members",
+				[]string{"slice_id", "subject_id", "role", "added_by", "created_at"},
+				[]string{"$1", "$2", "$3", "$4", "now()"},
+				[]string{"slice_id", "subject_id"},
+				[]string{"role", "added_by"},
+				nil,
+			), sliceID, agentSubjectID, role, actorID); err != nil {
+				return nil, err
+			}
+		}
+
+		var expiresAt sql.NullTime
+		if !normalized.ExpiresAt.IsZero() {
+			expiresAt = sql.NullTime{Time: normalized.ExpiresAt, Valid: true}
+		}
+		var sliceIDsArg []string
+		if normalized.HasSliceScope {
+			sliceIDsArg = slices.Clone(normalized.SliceIDs)
+			if sliceIDsArg == nil {
+				sliceIDsArg = []string{}
+			}
+		}
+		writePathsArg := slices.Clone(normalized.WritePathGlobs)
+		if writePathsArg == nil {
+			writePathsArg = []string{}
+		}
+
+		var key storage.APIKey
+		if isMySQLDialect(dialect) {
+			var sliceIDsJSON any
+			if normalized.HasSliceScope {
+				encoded, err := encodeJSON(sliceIDsArg)
+				if err != nil {
+					return nil, err
+				}
+				sliceIDsJSON = encoded
+			}
+			writePathsJSON, err := encodeJSON(writePathsArg)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				insert into api_keys(
+					id, subject_id, name, token_hash, created_at, expires_at,
+					slice_ids, max_role, parent_key_id, purpose, daemon_id, conversation_id,
+					write_path_globs, max_changesets, delegator_subject_id
+				)
+				values (
+					$1, $2, $3, $4, now(), $5,
+					$6, nullif($7, ''), nullif($8, ''), $9, $10, $11,
+					$12, $13, $14
+				)
+			`, keyID, agentSubjectID, normalized.Name, hashedToken, expiresAt,
+				sliceIDsJSON, normalized.MaxRole, normalized.ParentKeyID,
+				normalized.Purpose, normalized.DaemonID, normalized.ConversationID,
+				writePathsJSON, normalized.MaxChangesets, normalized.DelegatorSubjectID,
+			); err != nil {
+				return nil, err
+			}
+			key, err = scanAPIKey(tx.QueryRowContext(ctx, `
+				select `+apiKeyColumnsFor(dialect)+` from api_keys where id = $1
+			`, keyID))
+		} else {
+			key, err = scanAPIKey(tx.QueryRowContext(ctx, `
+				insert into api_keys(
+					id, subject_id, name, token_hash, created_at, expires_at,
+					slice_ids, max_role, parent_key_id, purpose, daemon_id, conversation_id,
+					write_path_globs, max_changesets, delegator_subject_id
+				)
+				values (
+					$1, $2, $3, $4, now(), $5,
+					case when $6::boolean then coalesce($7::text[], '{}'::text[]) else null end,
+					nullif($8, ''), nullif($9, ''), $10, $11, $12,
+					coalesce($13::text[], '{}'::text[]), $14, $15
+				)
+				returning `+apiKeyColumnsFor(dialect),
+				keyID, agentSubjectID, normalized.Name, hashedToken, expiresAt,
+				normalized.HasSliceScope, sliceIDsArg, normalized.MaxRole, normalized.ParentKeyID,
+				normalized.Purpose, normalized.DaemonID, normalized.ConversationID,
+				writePathsArg, normalized.MaxChangesets, normalized.DelegatorSubjectID,
+			))
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &storage.EnrollAgentResult{
+			AgentSubjectID: agentSubjectID,
+			Username:       name,
+			Account:        account,
+			Role:           role,
+			Key:            key,
+			Secret:         secret,
 		}, nil
 	})
 }

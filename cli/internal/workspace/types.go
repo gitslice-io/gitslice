@@ -91,6 +91,16 @@ func (c *UserConfig) SetAttachConversation(enabled bool) {
 	c.AttachConversation = &v
 }
 
+const (
+	// LayoutNested is the legacy workspace layout where files live under
+	// <root>/<account>/<path>. An empty Layout in persisted .gs/slice.json
+	// defaults to LayoutNested so existing checkouts remain readable.
+	LayoutNested = ""
+	// LayoutFlat places a single-path slice's files directly at the workspace
+	// root by stripping RootPrefix (e.g. "/acme/app/main.go" -> "main.go").
+	LayoutFlat = "flat"
+)
+
 // Config is the slice binding persisted at .gs/slice.json.
 type Config struct {
 	Account        string   `json:"account"`
@@ -99,6 +109,12 @@ type Config struct {
 	DefinitionHash string   `json:"definition_hash"`
 	IncludedPaths  []string `json:"included_paths"`
 	BaseCommitID   string   `json:"base_commit_id"`
+	// Layout selects how canonical slice paths map onto the local working tree
+	// ("" = legacy nested, "flat" = single-path slice rooted directly at root).
+	Layout string `json:"layout,omitempty"`
+	// RootPrefix is the canonical included folder stripped in LayoutFlat mode
+	// (e.g. "/acme/app"). Empty for nested or root ("/") slices.
+	RootPrefix string `json:"root_prefix,omitempty"`
 	// ConversationID links changesets authored in this workspace to an agent
 	// conversation (set when an agent daemon hydrates a conversation workspace).
 	ConversationID string `json:"conversation_id,omitempty"`

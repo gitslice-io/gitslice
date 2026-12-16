@@ -68,9 +68,6 @@ func RunContractSuite(t *testing.T, newFixture func(t *testing.T) Fixture) {
 	t.Run("GroupAndSliceMemberEffectiveRoles", func(t *testing.T) {
 		testGroupAndSliceMemberEffectiveRoles(t, newFixture(t))
 	})
-	t.Run("PathIntentsLifecycle", func(t *testing.T) {
-		testPathIntentsLifecycle(t, newFixture(t))
-	})
 	t.Run("WorkerLeaseCoordination", func(t *testing.T) {
 		testWorkerLeaseCoordination(t, newFixture(t))
 	})
@@ -603,41 +600,6 @@ func testGroupAndSliceMemberEffectiveRoles(t *testing.T, f Fixture) {
 	}
 	if len(groups) != 1 || len(groups[0].Members) != 1 {
 		t.Fatalf("unexpected ListGroups result: %+v", groups)
-	}
-}
-
-func testPathIntentsLifecycle(t *testing.T, f Fixture) {
-	ctx := context.Background()
-	now := time.Now().UTC()
-	intent, err := f.Changesets.CreatePathIntent(ctx, storage.PathIntent{
-		SliceID:   f.SliceID,
-		SubjectID: f.AuthorID,
-		Pattern:   f.PathPrefix + "/intent/**",
-		Message:   "working on module",
-		ExpiresAt: now.Add(time.Hour),
-	})
-	if err != nil {
-		t.Fatalf("CreatePathIntent: %v", err)
-	}
-	list, err := f.Changesets.ListPathIntents(ctx, f.SliceID, now)
-	if err != nil {
-		t.Fatalf("ListPathIntents: %v", err)
-	}
-	if len(list) != 1 || list[0].ID != intent.ID {
-		t.Fatalf("unexpected ListPathIntents: %+v", list)
-	}
-
-	// Expired intent is filtered out when queried after ExpiresAt.
-	expiredList, err := f.Changesets.ListPathIntents(ctx, f.SliceID, now.Add(2*time.Hour))
-	if err != nil {
-		t.Fatalf("ListPathIntents(expired): %v", err)
-	}
-	if len(expiredList) != 0 {
-		t.Fatalf("expected 0 expired intents, got %d", len(expiredList))
-	}
-
-	if err := f.Changesets.DeletePathIntent(ctx, intent.ID); err != nil {
-		t.Fatalf("DeletePathIntent: %v", err)
 	}
 }
 

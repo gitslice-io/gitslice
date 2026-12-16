@@ -41,7 +41,7 @@ func runMountFetch(app clibase.App, deps Deps, ctx context.Context, opts clibase
 		if err != nil || strings.HasPrefix(rel, "..") {
 			return clibase.UserError("outside_workspace", arg+" is outside the lazy workspace at "+rec.MountPath, "Name paths inside it.")
 		}
-		prefixes = append(prefixes, "/"+filepath.ToSlash(strings.TrimPrefix(rel, ".")))
+		prefixes = append(prefixes, rec.VFSToGlobalPath("/"+filepath.ToSlash(strings.TrimPrefix(rel, "."))))
 	}
 	var wanted []lazyfs.BaseEntry
 	manifest.Files(func(entry lazyfs.BaseEntry) {
@@ -124,11 +124,6 @@ func RunRestore(app clibase.App, deps Deps, ctx context.Context, opts clibase.Op
 			}
 		}
 	}
-	if deps.AutoCheckpoint != nil {
-		if lw, err := CurrentLazyWorkspace(app, deps); err == nil && lw != nil {
-			deps.AutoCheckpoint(ctx, lw, "before gs restore", nil)
-		}
-	}
 	reply, err := CallDaemon(app, deps, id, req)
 	if err != nil {
 		return clibase.UserError("restore_failed", err.Error(), "Is the workspace mounted? gs mount status "+root)
@@ -189,7 +184,7 @@ func runMountDiscard(app clibase.App, deps Deps, ctx context.Context, opts cliba
 // RunInitLazyWithChangeset implements `gs init --lazy`: it creates a lazy
 // workspace for the slice and mounts it at dir, or at the current directory
 // when none is given.
-func RunInitLazyWithChangeset(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, sliceArg, dirArg string, readOnly *bool, prefetch, redirects []string, backend *string, lazyTree *bool, changeset string) error {
+func RunInitLazyWithChangeset(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, sliceArg, dirArg string, readOnly *bool, prefetch, redirects []string, backend *string, changeset string) error {
 	atCurrent := strings.TrimSpace(dirArg) == ""
 	if atCurrent {
 		dirArg = app.Cwd()
@@ -201,7 +196,6 @@ func RunInitLazyWithChangeset(app clibase.App, deps Deps, ctx context.Context, o
 		Prefetch:     prefetch,
 		Redirects:    redirects,
 		Backend:      backend,
-		LazyTree:     lazyTree,
 		ChangesetArg: changeset,
 	}); err != nil {
 		return err

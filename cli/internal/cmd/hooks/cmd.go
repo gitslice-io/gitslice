@@ -82,12 +82,12 @@ type ManualRunOutput struct {
 func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
 	hooksCmd := &cobra.Command{
 		Use:   "hooks",
-		Short: "Inspect, trust, or run local workspace hooks (.gitslice/hooks.yaml)",
-		Long: "Manage local workspace hooks defined in .gitslice/hooks.yaml.\n\n" +
+		Short: "Inspect, trust, or run local workspace hooks (.gitslice/config.yaml)",
+		Long: "Manage local workspace hooks defined in .gitslice/config.yaml (or legacy .gitslice/hooks.yaml).\n\n" +
 			"Hooks are always read from the workspace's landed base snapshot (never unreviewed\n" +
 			"local edits) and must be explicitly trusted per workspace with 'gs hooks trust'\n" +
-			"before 'gs create' or 'gs modify' will run them. Pass --no-verify on 'gs create'\n" +
-			"or 'gs modify' to bypass hooks for a single command.",
+			"before 'gs push' / 'gs create' / 'gs modify' will run them. Pass --no-verify to\n" +
+			"bypass hooks for a single command.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return RunStatus(app, deps, cmd.Context(), *opts)
 		},
@@ -95,7 +95,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 
 	statusCmd := &cobra.Command{
 		Use:   "status",
-		Short: "List .gitslice/hooks.yaml files in the workspace base and their trust status",
+		Short: "List hook configs in the workspace base and their trust status",
 		Args:  clibase.NoArgs("gs hooks status [--json]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return RunStatus(app, deps, cmd.Context(), *opts)
@@ -104,7 +104,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 
 	trustCmd := &cobra.Command{
 		Use:   "trust",
-		Short: "Trust the current base .gitslice/hooks.yaml file(s) for this workspace",
+		Short: "Trust the current base hook config file(s) for this workspace",
 		Args:  clibase.NoArgs("gs hooks trust [--json]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return RunTrust(app, deps, cmd.Context(), *opts)

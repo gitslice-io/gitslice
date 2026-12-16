@@ -27,7 +27,6 @@ type LazyHandle struct {
 	Root       string
 	Rec        mountd.Record
 	BaseCommit string
-	LazyTree   bool
 	Manifest   *lazyfs.Manifest
 	Raw        any
 }
@@ -104,7 +103,7 @@ type Deps struct {
 
 	// CommitWorkspaceMetadata updates .gs/{slice,state}.json and optionally
 	// .gs/conflicts.json WITHOUT rewriting .gs/base_snapshot.bin (used for
-	// --lazy-tree syncs and no-op eager syncs). Optional: falls back to writing
+	// lazy workspace syncs and no-op eager syncs). Optional: falls back to writing
 	// metadata files directly under .gs/.
 	CommitWorkspaceMetadata func(ws wsmeta.Config, state wsmeta.State, conflicts *wsmeta.ConflictState) error
 
@@ -117,29 +116,31 @@ type Deps struct {
 	MaterializeWorkspaceSnapshot func(ctx context.Context, conn *grpc.ClientConn, cfg wsmeta.UserConfig, ws wsmeta.Config, snapshot wsmeta.BaseSnapshot) error
 	MaterializeSnapshotDeltaAt   func(ctx context.Context, conn *grpc.ClientConn, cfg wsmeta.UserConfig, ws wsmeta.Config, root string, fromSnapshot, toSnapshot wsmeta.BaseSnapshot, onlyPaths map[string]bool) error
 
-	// CollectPathOverlapWarnings queries active path intents and open changesets
+	// CollectPathOverlapWarnings queries open draft changesets
 	// for advisory overlap warnings. Optional: no warnings when nil.
 	CollectPathOverlapWarnings func(ctx context.Context, conn *grpc.ClientConn, cfg wsmeta.UserConfig, sliceRef *corev1.SliceRef, targetPaths, excludeChangesetIDs []string) []OverlapWarningOutput
 
 	// Lazy workspace / mount callbacks (bridged from internal/cmd/mount).
-	RunInitLazyWithChangeset  func(ctx context.Context, opts clibase.Options, sliceArg, dirArg string, readOnly *bool, prefetch, redirects []string, backend *string, lazyTree *bool, changeset string) error
-	CurrentLazyWorkspace      func() (*LazyHandle, error)
-	LazyWorkspaceAt           func(dir string) (mountd.Record, bool)
-	MountRecords              func() ([]mountd.Record, error)
-	UnmountLazyWorkspace      func(rec mountd.Record) error
-	IsMounted                 func(path string) bool
-	CallMountDaemon           func(id string, req mountd.ControlRequest) (mountd.ControlReply, error)
-	MountStateDir             func(id string) string
-	MountGsDir                func(id string) string
-	MountManifestPath         func(id, commitID string) string
-	LoadMountManifest         func(rec mountd.Record) (*lazyfs.Manifest, error)
-	FetchEditsSnapshot        func(lw *LazyHandle) (*LazyEditsSnapshot, error)
-	SetLazyEditsCache         func(lw *LazyHandle, snap *LazyEditsSnapshot)
-	ReportedEditsFromSnapshot func(ctx context.Context, lw *LazyHandle, ws wsmeta.Config, snap *LazyEditsSnapshot) (*worktree.Edits, error)
-	LazyBaseManifest          func(lw *LazyHandle) (*lazyfs.Manifest, error)
-	LazyListingAt             func(ctx context.Context, conn *grpc.ClientConn, cfg wsmeta.UserConfig, lw *LazyHandle, commitID string) (*lazyfs.Manifest, error)
-	RebaseLazyWorkspace       func(lw *LazyHandle, newManifest *lazyfs.Manifest, resolve func(edit lazyfs.Edit) mountd.Resolution) (mountd.ControlReply, error)
-	SwitchLazyWorkspace       func(ctx context.Context, conn *grpc.ClientConn, cfg wsmeta.UserConfig, ws wsmeta.Config, lw *LazyHandle, newManifest *lazyfs.Manifest, snapshot wsmeta.BaseSnapshot) error
+	RunInitLazyWithChangeset    func(ctx context.Context, opts clibase.Options, sliceArg, dirArg string, readOnly *bool, prefetch, redirects []string, backend *string, changeset string) error
+	CurrentLazyWorkspace        func() (*LazyHandle, error)
+	LazyWorkspaceAt             func(dir string) (mountd.Record, bool)
+	MountRecords                func() ([]mountd.Record, error)
+	UnmountLazyWorkspace        func(rec mountd.Record) error
+	IsMounted                   func(path string) bool
+	CallMountDaemon             func(id string, req mountd.ControlRequest) (mountd.ControlReply, error)
+	MountStateDir               func(id string) string
+	MountGsDir                  func(id string) string
+	MountManifestPath           func(id, commitID string) string
+	LoadMountManifest           func(rec mountd.Record) (*lazyfs.Manifest, error)
+	FetchEditsSnapshot          func(lw *LazyHandle) (*LazyEditsSnapshot, error)
+	SetLazyEditsCache           func(lw *LazyHandle, snap *LazyEditsSnapshot)
+	ReportedEditsFromSnapshot   func(ctx context.Context, lw *LazyHandle, ws wsmeta.Config, snap *LazyEditsSnapshot) (*worktree.Edits, error)
+	LazyBaseManifest            func(lw *LazyHandle) (*lazyfs.Manifest, error)
+	LazyListingAt               func(ctx context.Context, conn *grpc.ClientConn, cfg wsmeta.UserConfig, lw *LazyHandle, commitID string) (*lazyfs.Manifest, error)
+	RebaseLazyWorkspace         func(lw *LazyHandle, newManifest *lazyfs.Manifest, resolve func(edit lazyfs.Edit) mountd.Resolution) (mountd.ControlReply, error)
+	SwitchLazyWorkspace         func(ctx context.Context, conn *grpc.ClientConn, cfg wsmeta.UserConfig, ws wsmeta.Config, lw *LazyHandle, newManifest *lazyfs.Manifest, snapshot wsmeta.BaseSnapshot) error
+	LazyFileEditsDiff           func(ctx context.Context, conn *grpc.ClientConn, cfg wsmeta.UserConfig, ws wsmeta.Config, lw *LazyHandle, newManifest *lazyfs.Manifest, edits []*corev1.FileEdit) (map[string]*lazyfs.BaseEntry, error)
+	SwitchLazyWorkspaceWithDiff func(ctx context.Context, lw *LazyHandle, ws wsmeta.Config, newManifest *lazyfs.Manifest, diff map[string]*lazyfs.BaseEntry) error
 
 	// TrustWorkspaceHooks trusts landed base .gitslice/hooks.yaml files in dir
 	// (used by `gs init --trust-hooks`).

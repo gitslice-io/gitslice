@@ -33,7 +33,6 @@ type RunOptions struct {
 	Redirects           []string
 	AgentConversationID string
 	Backend             *string
-	LazyTree            *bool
 	ChangesetArg        string
 	Ensure              bool
 }
@@ -48,7 +47,7 @@ func ParseFlagRedirects(raw []string) ([]mountd.Redirect, error) {
 	for _, item := range raw {
 		norm, err := mountd.NormalizeRedirectPath(item)
 		if err != nil {
-			return nil, clibase.UserError("invalid_redirect_path", "invalid --redirect path "+item+": "+err.Error(), "Use a clean mount-relative path, such as 'acme/app/target' (not /, .., or .gs).")
+			return nil, clibase.UserError("invalid_redirect_path", "invalid --redirect path "+item+": "+err.Error(), "Use a clean mount-relative path, such as 'target' (not /, .., or .gs).")
 		}
 		if seen[norm] {
 			continue
@@ -77,7 +76,7 @@ func MergeRedirects(rec mountd.Record, requested []mountd.Redirect) ([]mountd.Re
 	for _, cand := range requested {
 		validated, err := mountd.ValidateRedirect(rec, cand)
 		if err != nil {
-			return nil, nil, false, clibase.UserError("invalid_redirect_path", err.Error(), "Use a clean mount-relative path, such as 'acme/app/target'.")
+			return nil, nil, false, clibase.UserError("invalid_redirect_path", err.Error(), "Use a clean mount-relative path, such as 'target'.")
 		}
 		if err := mountd.CheckRedirectOverlap(merged, validated.Path); err != nil {
 			return nil, nil, false, clibase.UserError("invalid_redirect_path", err.Error(), "Remove the overlapping redirect first.")
@@ -94,19 +93,6 @@ func MergeRedirects(rec mountd.Record, requested []mountd.Redirect) ([]mountd.Re
 	}
 	sort.Slice(merged, func(i, j int) bool { return merged[i].Path < merged[j].Path })
 	return merged, added, true, nil
-}
-
-// IsLazyTreeEnv reports whether GS_LAZY_TREE enables on-demand tree loading.
-func IsLazyTreeEnv(getenv func(string) string) bool {
-	if getenv == nil {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(getenv("GS_LAZY_TREE"))) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
 }
 
 // RunMount mounts or re-attaches a lazy workspace using common positional and flag parameters.
@@ -132,7 +118,7 @@ func RunMountWithOptions(app clibase.App, deps Deps, ctx context.Context, opts c
 	}
 	for _, pattern := range prefetch {
 		if !doublestar.ValidatePattern(pattern) {
-			return clibase.UserError("invalid_args", "invalid --prefetch pattern "+pattern, "Use a glob relative to the mount, such as 'acme/app/**/*.go'.")
+			return clibase.UserError("invalid_args", "invalid --prefetch pattern "+pattern, "Use a glob relative to the mount, such as 'src/**/*.go'.")
 		}
 	}
 	requestedRedirects, err := ParseFlagRedirects(cfg.Redirects)
@@ -162,8 +148,7 @@ func RunMountWithOptions(app clibase.App, deps Deps, ctx context.Context, opts c
 			return err
 		}
 	}
-	wantLazyTree := (cfg.LazyTree != nil && *cfg.LazyTree) || IsLazyTreeEnv(app.Getenv)
-	rec, created, target, err := mountRecordForWithChangeset(app, deps, ctx, sliceArg, dir, workspaceID, strings.TrimSpace(agentConversationID), strings.TrimSpace(cfg.ChangesetArg), wantLazyTree, !opts.Quiet && !opts.JSONOutput())
+	rec, created, target, err := mountRecordForWithChangeset(app, deps, ctx, sliceArg, dir, workspaceID, strings.TrimSpace(agentConversationID), strings.TrimSpace(cfg.ChangesetArg), !opts.Quiet && !opts.JSONOutput())
 	if err != nil {
 		return err
 	}
@@ -244,10 +229,6 @@ func RunMountWithOptions(app clibase.App, deps Deps, ctx context.Context, opts c
 		rec.Backend = *normalizedBackend
 		recChanged = true
 	}
-	if cfg.LazyTree != nil && *cfg.LazyTree != rec.LazyTree {
-		rec.LazyTree = *cfg.LazyTree
-		recChanged = true
-	}
 	if recChanged {
 		if err := WriteRecord(app, deps, rec); err != nil {
 			return err
@@ -293,7 +274,7 @@ func writeMountOutput(app clibase.App, deps Deps, opts clibase.Options, rec moun
 		return app.WriteJSONOutput(opts, buildMountJSONPayload(app, deps, rec, target, liveStatus, alreadyMounted))
 	}
 	if !opts.Quiet {
-		mode := "edits stay on this machine until gs create"
+		mode := "edits stay on this machine until gs push"
 		if rec.ReadOnly {
 			mode = "read-only"
 		}
@@ -336,15 +317,18 @@ func buildMountJSONPayload(app clibase.App, deps Deps, rec mountd.Record, target
 	}
 	if len(rec.IncludedPaths) > 0 {
 		payload["included_paths"] = rec.IncludedPaths
-		if where := workspaceFilesLocation(rec.IncludedPaths); where != "" {
+		if where := workspaceFilesLocationForRecord(rec); where != "" {
 			payload["files_under"] = where
 		}
 	}
+	if rec.Layout != "" {
+		payload["layout"] = rec.Layout
+	}
+	if rec.RootPrefix != "" {
+		payload["root_prefix"] = rec.RootPrefix
+	}
 	if rec.ReadOnly {
 		payload["read_only"] = true
-	}
-	if rec.LazyTree {
-		payload["lazy_tree"] = true
 	}
 	if alreadyMounted {
 		payload["already_mounted"] = true
@@ -409,6 +393,8 @@ func applyInitChangesetToLazyWorkspace(app clibase.App, deps Deps, ctx context.C
 		DefinitionHash: rec.DefinitionHash,
 		IncludedPaths:  rec.IncludedPaths,
 		BaseCommitID:   rec.BaseCommit,
+		Layout:         rec.Layout,
+		RootPrefix:     rec.RootPrefix,
 		ConversationID: rec.ConversationID,
 	}
 	if deps.ResolveStackAncestorEdits == nil {
@@ -423,7 +409,7 @@ func applyInitChangesetToLazyWorkspace(app clibase.App, deps Deps, ctx context.C
 	if err != nil {
 		return err
 	}
-	if err := SwitchLazyWorkspaceWithDiff(app, deps, ctx, lw, ws, nil, diff, SwitchOptions{SkipAutoCheckpoint: true}); err != nil {
+	if err := SwitchLazyWorkspaceWithDiff(app, deps, ctx, lw, ws, nil, diff, SwitchOptions{}); err != nil {
 		return err
 	}
 	gsDir := GsDir(app, deps, rec.ID)
@@ -444,7 +430,7 @@ func applyInitChangesetToLazyWorkspace(app clibase.App, deps Deps, ctx context.C
 
 // mountRecordForWithChangeset returns the workspace to mount at dir: the one
 // named, the one last mounted at dir, or a new one for the slice.
-func mountRecordForWithChangeset(app clibase.App, deps Deps, ctx context.Context, sliceArg, dir, workspaceID, conversationID, changesetArg string, lazyTree, progress bool) (rec mountd.Record, created bool, target *InitChangesetTarget, err error) {
+func mountRecordForWithChangeset(app clibase.App, deps Deps, ctx context.Context, sliceArg, dir, workspaceID, conversationID, changesetArg string, progress bool) (rec mountd.Record, created bool, target *InitChangesetTarget, err error) {
 	if workspaceID != "" {
 		found, err := ReadRecord(app, deps, workspaceID)
 		if err != nil {
@@ -508,41 +494,32 @@ func mountRecordForWithChangeset(app clibase.App, deps Deps, ctx context.Context
 	if target != nil {
 		checkoutCommitID = target.BaseCommitID
 	}
-	if lazyTree {
-		headerFn := receiveCheckoutHeaderAt
-		if deps.ReceiveCheckoutHeaderAt != nil {
-			headerFn = deps.ReceiveCheckoutHeaderAt
-		}
-		var hdr *CheckoutListing
-		if err = mountd.RetryUnavailable(callCtx, ListingRetryBackoff, func() (err error) {
-			hdr, err = headerFn(callCtx, conn, ref, checkoutCommitID)
-			return err
-		}); err != nil {
-			return rec, false, nil, err
-		}
-		loader := mountd.NewConnTreeLoader(conn, ref)
-		rootEntries, listErr := loader.ListDir(callCtx, hdr.CommitID, "/")
-		if listErr != nil {
-			return rec, false, nil, listErr
-		}
-		rec, created, err = CreateLazyTreeMountRecord(app, deps, cfg.ServerAddr, dir, conversationID, hdr, rootEntries)
-		return rec, created, target, err
+	headerFn := receiveCheckoutHeaderAt
+	if deps.ReceiveCheckoutHeaderAt != nil {
+		headerFn = deps.ReceiveCheckoutHeaderAt
 	}
-	cache, err := deps.objectCache()
-	if err != nil {
-		return rec, false, nil, err
-	}
-	if deps.ReceiveCheckoutListingAt == nil {
-		return rec, false, nil, clibase.UserError("unsupported", "checkout listing callback is not configured", "")
-	}
-	var checkout *CheckoutListing
+	var hdr *CheckoutListing
 	if err = mountd.RetryUnavailable(callCtx, ListingRetryBackoff, func() (err error) {
-		checkout, err = deps.ReceiveCheckoutListingAt(callCtx, conn, ref, checkoutCommitID, cache)
+		hdr, err = headerFn(callCtx, conn, ref, checkoutCommitID)
 		return err
 	}); err != nil {
 		return rec, false, nil, err
 	}
-	rec, created, err = CreateMountRecord(app, deps, cfg.ServerAddr, dir, conversationID, checkout)
+	includedPaths := hdr.Slice.GetDefinition().GetIncludedPaths()
+	_, rootPrefix := workspace.DefaultLayout(includedPaths)
+	var loaderOpts []mountd.TreeLoaderOption
+	if rootPrefix != "" {
+		loaderOpts = append(loaderOpts, mountd.WithTreeLoaderRootPrefix(rootPrefix))
+	}
+	loader := mountd.NewConnTreeLoader(conn, ref, loaderOpts...)
+	rootEntries, listErr := loader.ListDir(callCtx, hdr.CommitID, "/")
+	if listErr != nil {
+		return rec, false, nil, listErr
+	}
+	rec, created, err = CreateLazyTreeMountRecord(app, deps, cfg.ServerAddr, dir, conversationID, hdr, rootEntries)
+	if err == nil {
+		loader.PersistCacheToDisk(filepath.Join(StateDir(app, deps, rec.ID), "dircache"))
+	}
 	return rec, created, target, err
 }
 
@@ -572,12 +549,11 @@ func receiveCheckoutHeaderAt(ctx context.Context, conn *grpc.ClientConn, ref *co
 	}, nil
 }
 
-// CreateLazyTreeMountRecord writes the mount record, root manifest, and .gs metadata for a --lazy-tree workspace.
+// CreateLazyTreeMountRecord writes the mount record, root manifest, and .gs
+// metadata for a newly initialized lazy workspace.
 func CreateLazyTreeMountRecord(app clibase.App, deps Deps, serverAddr, dir, conversationID string, hdr *CheckoutListing, rootEntries []lazyfs.BaseEntry) (rec mountd.Record, created bool, err error) {
-	manifest, err := lazyfs.NewManifest(hdr.CommitID, rootEntries)
-	if err != nil {
-		return rec, false, err
-	}
+	includedPaths := hdr.Slice.GetDefinition().GetIncludedPaths()
+	layout, rootPrefix := workspace.DefaultLayout(includedPaths)
 	id, err := mountd.NewID()
 	if err != nil {
 		return rec, false, err
@@ -591,13 +567,29 @@ func CreateLazyTreeMountRecord(app clibase.App, deps Deps, serverAddr, dir, conv
 			_ = os.RemoveAll(state)
 		}
 	}()
-	if err := WriteManifest(ManifestPath(app, deps, id, hdr.CommitID), rootEntries); err != nil {
+	// Store global-path entries in the on-disk manifest so loadWorkspaceManifest's
+	// FilterEntriesForRootPrefix works consistently with CreateMountRecord.
+	globalEntries := make([]lazyfs.BaseEntry, len(rootEntries))
+	for i, entry := range rootEntries {
+		if rootPrefix != "" && entry.Path != rootPrefix && !strings.HasPrefix(entry.Path, rootPrefix+"/") {
+			entry.Path = rootPrefix + "/" + strings.TrimPrefix(entry.Path, "/")
+		}
+		globalEntries[i] = entry
+	}
+	vfsEntries := mountd.FilterEntriesForRootPrefix(rootPrefix, globalEntries)
+	manifest, err := lazyfs.NewManifest(hdr.CommitID, vfsEntries)
+	if err != nil {
 		return rec, false, err
 	}
-	files := 0
-	for _, entry := range rootEntries {
-		if entry.Kind != lazyfs.KindDir {
-			files++
+	if err := WriteManifest(ManifestPath(app, deps, id, hdr.CommitID), globalEntries); err != nil {
+		return rec, false, err
+	}
+	files := int(hdr.Slice.GetEstimatedFileCount())
+	if files <= 0 {
+		for _, entry := range vfsEntries {
+			if entry.Kind != lazyfs.KindDir {
+				files++
+			}
 		}
 	}
 	rec = mountd.Record{
@@ -611,8 +603,9 @@ func CreateLazyTreeMountRecord(app clibase.App, deps Deps, serverAddr, dir, conv
 		CreatedAt:      time.Now().UTC().Format(time.RFC3339),
 		SliceID:        hdr.Slice.GetId(),
 		DefinitionHash: hdr.Slice.GetDefinitionHash(),
-		IncludedPaths:  hdr.Slice.GetDefinition().GetIncludedPaths(),
-		LazyTree:       true,
+		IncludedPaths:  includedPaths,
+		Layout:         layout,
+		RootPrefix:     rootPrefix,
 		ConversationID: conversationID,
 	}
 	if err = WriteRecord(app, deps, rec); err != nil {
@@ -653,6 +646,8 @@ func CreateMountRecord(app clibase.App, deps Deps, serverAddr, dir, conversation
 			files++
 		}
 	}
+	includedPaths := checkout.Slice.GetDefinition().GetIncludedPaths()
+	layout, rootPrefix := workspace.DefaultLayout(includedPaths)
 	rec = mountd.Record{
 		ID:             id,
 		Account:        checkout.Slice.GetRef().GetAccount(),
@@ -664,7 +659,9 @@ func CreateMountRecord(app clibase.App, deps Deps, serverAddr, dir, conversation
 		CreatedAt:      time.Now().UTC().Format(time.RFC3339),
 		SliceID:        checkout.Slice.GetId(),
 		DefinitionHash: checkout.Slice.GetDefinitionHash(),
-		IncludedPaths:  checkout.Slice.GetDefinition().GetIncludedPaths(),
+		IncludedPaths:  includedPaths,
+		Layout:         layout,
+		RootPrefix:     rootPrefix,
 		ConversationID: conversationID,
 	}
 	if err = WriteRecord(app, deps, rec); err != nil {

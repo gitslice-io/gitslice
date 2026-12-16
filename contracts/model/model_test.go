@@ -16,8 +16,14 @@ func TestModelHandlesRolesAndAttribution(t *testing.T) {
 	if prefix, ok := CommitIDLookupPrefix("01234567"); !ok || prefix != "sha256:01234567" {
 		t.Fatalf("CommitIDLookupPrefix = %q, %v", prefix, ok)
 	}
+	if got := SliceHandle(&corev1.SliceRef{Account: "acme", Slice: "payment"}); got != "acme:payment" {
+		t.Fatalf("SliceHandle = %q, want acme:payment", got)
+	}
 	if acc, sl, ok := SplitSliceHandle("acme:payment"); !ok || acc != "acme" || sl != "payment" {
-		t.Fatalf("SplitSliceHandle = %q, %q, %v", acc, sl, ok)
+		t.Fatalf("SplitSliceHandle(colon) = %q, %q, %v", acc, sl, ok)
+	}
+	if acc, sl, ok := SplitSliceHandle("acme/payment"); !ok || acc != "acme" || sl != "payment" {
+		t.Fatalf("SplitSliceHandle(slash) = %q, %q, %v", acc, sl, ok)
 	}
 	if AccountRoleRank("owner") >= AccountRoleRank("reader") || SliceRoleRank("admin") >= SliceRoleRank("reader") {
 		t.Fatal("unexpected role rank order")

@@ -11,7 +11,6 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/browse"
 	"gitslice.io/gitslice/cli/internal/cmd/cache"
 	"gitslice.io/gitslice/cli/internal/cmd/changeset"
-	"gitslice.io/gitslice/cli/internal/cmd/checkpoint"
 	"gitslice.io/gitslice/cli/internal/cmd/contextcmd"
 	"gitslice.io/gitslice/cli/internal/cmd/doctor"
 	fscmd "gitslice.io/gitslice/cli/internal/cmd/fs"
@@ -306,8 +305,6 @@ func (r Runner) hooksDeps() hookscmd.Deps {
 	}
 }
 
-var _ = checkpoint.MaxAutoCheckpoints
-
 func (r Runner) historyDeps() history.Deps {
 	return history.Deps{
 		AuthContext:                authContext,
@@ -327,6 +324,21 @@ func (r Runner) historyDeps() history.Deps {
 			}, nil
 		},
 		ReadWorkingFile: readWorkingFile,
+		CollectPathOverlapWarnings: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, sliceRef *corev1.SliceRef, targetPaths, excludeChangesetIDs []string) []history.OverlapWarningOutput {
+			warnings := r.collectPathOverlapWarnings(ctx, conn, cfg, sliceRef, targetPaths, excludeChangesetIDs)
+			out := make([]history.OverlapWarningOutput, len(warnings))
+			for i, w := range warnings {
+				out[i] = history.OverlapWarningOutput{
+					Kind:         w.Kind,
+					ID:           w.ID,
+					Owner:        w.Owner,
+					Message:      w.Message,
+					MatchedPaths: w.MatchedPaths,
+					Summary:      w.Summary,
+				}
+			}
+			return out
+		},
 		ShowChangeset: func(ctx context.Context, opts clibase.Options, requestedID string, showOpts history.CommitShowOptions) error {
 			return changeset.RunShowChangeset(r.asApp(), r.changesetDeps(), ctx, opts, requestedID, changeset.ShowOptions{
 				Full:        showOpts.Full,

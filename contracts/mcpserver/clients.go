@@ -27,8 +27,15 @@ type ChangesetClient interface {
 	AbandonChangeset(ctx context.Context, req *corev1.AbandonChangesetRequest) (*corev1.Empty, error)
 	GetChangeset(ctx context.Context, req *corev1.GetChangesetRequest) (*corev1.Changeset, error)
 	ListChangesets(ctx context.Context, req *corev1.ListChangesetsRequest) (*corev1.ListChangesetsResponse, error)
-	ListPathIntents(ctx context.Context, req *corev1.ListPathIntentsRequest) (*corev1.ListPathIntentsResponse, error)
 	SubmitChangeset(ctx context.Context, req *corev1.SubmitChangesetRequest) (*corev1.SubmitChangesetResponse, error)
+}
+
+// LandQueueClient exposes the optional ChangesetService land-queue RPCs.
+type LandQueueClient interface {
+	EnqueueLand(ctx context.Context, req *corev1.EnqueueLandRequest) (*corev1.LandQueueEntry, error)
+	GetLandStatus(ctx context.Context, req *corev1.GetLandStatusRequest) (*corev1.LandQueueEntry, error)
+	ListLandQueue(ctx context.Context, req *corev1.ListLandQueueRequest) (*corev1.ListLandQueueResponse, error)
+	CancelLand(ctx context.Context, req *corev1.CancelLandRequest) (*corev1.LandQueueEntry, error)
 }
 
 type CheckClient interface {
@@ -90,11 +97,23 @@ func (g grpcChangesetClient) GetChangeset(ctx context.Context, req *corev1.GetCh
 func (g grpcChangesetClient) ListChangesets(ctx context.Context, req *corev1.ListChangesetsRequest) (*corev1.ListChangesetsResponse, error) {
 	return g.c.ListChangesets(ctx, req)
 }
-func (g grpcChangesetClient) ListPathIntents(ctx context.Context, req *corev1.ListPathIntentsRequest) (*corev1.ListPathIntentsResponse, error) {
-	return g.c.ListPathIntents(ctx, req)
-}
 func (g grpcChangesetClient) SubmitChangeset(ctx context.Context, req *corev1.SubmitChangesetRequest) (*corev1.SubmitChangesetResponse, error) {
 	return g.c.SubmitChangeset(ctx, req)
+}
+
+type grpcLandQueueClient struct{ c corev1.ChangesetServiceClient }
+
+func (g grpcLandQueueClient) EnqueueLand(ctx context.Context, req *corev1.EnqueueLandRequest) (*corev1.LandQueueEntry, error) {
+	return g.c.EnqueueLand(ctx, req)
+}
+func (g grpcLandQueueClient) GetLandStatus(ctx context.Context, req *corev1.GetLandStatusRequest) (*corev1.LandQueueEntry, error) {
+	return g.c.GetLandStatus(ctx, req)
+}
+func (g grpcLandQueueClient) ListLandQueue(ctx context.Context, req *corev1.ListLandQueueRequest) (*corev1.ListLandQueueResponse, error) {
+	return g.c.ListLandQueue(ctx, req)
+}
+func (g grpcLandQueueClient) CancelLand(ctx context.Context, req *corev1.CancelLandRequest) (*corev1.LandQueueEntry, error) {
+	return g.c.CancelLand(ctx, req)
 }
 
 type grpcCheckClient struct{ c corev1.CheckServiceClient }
@@ -151,6 +170,19 @@ func (b *Backend) changesets() ChangesetClient {
 		return b.deps.Changesets
 	}
 	return grpcChangesetClient{c: corev1.NewChangesetServiceClient(b.deps.Conn)}
+}
+
+func (b *Backend) landQueue() LandQueueClient {
+	if b.deps.LandQueue != nil {
+		return b.deps.LandQueue
+	}
+	if lq, ok := b.deps.Changesets.(LandQueueClient); ok {
+		return lq
+	}
+	if b.deps.Conn == nil {
+		return nil
+	}
+	return grpcLandQueueClient{c: corev1.NewChangesetServiceClient(b.deps.Conn)}
 }
 
 func (b *Backend) checks() CheckClient {

@@ -597,7 +597,6 @@ func (s *ChangesetStore) Abandon(ctx context.Context, changesetID string) error 
 		}
 	}
 	cs.Status = "abandoned"
-	s.b.clearAbandonedPathIntentsLocked(cs)
 	if stack := s.b.stacks[strings.TrimSpace(cs.StackId)]; stack != nil {
 		s.b.refreshStackRootAndActiveLocked(stack, "")
 	}
@@ -629,11 +628,6 @@ func (s *ChangesetStore) MarkSubmittedFromExternal(ctx context.Context, changese
 	cs.Status = "submitted"
 	cs.CommitId = commitID
 	cs.SubmitBlockedReason = ""
-	var changedPaths []string
-	if ps := currentPatchset(cs); ps != nil {
-		changedPaths = ps.ChangedPaths
-	}
-	s.b.clearSubmittedPathIntentsLocked(cs, changedPaths)
 	if stack := s.b.stacks[strings.TrimSpace(cs.StackId)]; stack != nil {
 		s.b.refreshStackRootAndActiveLocked(stack, "")
 	}

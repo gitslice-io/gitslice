@@ -3,32 +3,31 @@
 Lazy workspaces mount a slice directly via FUSE (`client/fusefs`, Linux and
 macFUSE) or pure-Go kext-less local NFSv3 loopback (`client/nfsfs`,
 `--backend auto|fuse|nfs`), backed by the shared overlay engine
-(`client/lazyfs`) and mount supervisor (`cli/mountd`). Files fetch on
-first read, local edits stay on disk until `gs create` / `gs modify`, and
-`gs mount restart` performs zero-downtime `SCM_RIGHTS` FD handover.
+(`client/lazyfs`) and mount supervisor (`cli/mountd`). Every `--lazy` mount
+loads directory listings and file contents on demand (there is no separate
+`--lazy-tree` flag), local edits stay on disk until `gs push` (or `gs create` /
+`gs modify`), and `gs mount restart` performs zero-downtime `SCM_RIGHTS` FD
+handover.
 
 ## Goal
 
-Open a slice in seconds whatever its content size, read files only when
-something reads them, and keep every edit on the local machine until the user
-creates a changeset. (Mounting costs the listing, which grows with the number
-of files, not their size: 2.6 s for 4,508 files, 58.6 MB, cold, from 35-195 ms
-away. A file's first read costs a server round trip; a walk of the whole tree is
-read ahead of, and `gs fetch` first is fastest for work known to read
-everything; design/28_benchmarks.md,
-"Opening a workspace".)
+Open a slice in seconds whatever its file count or content size, read directory
+trees and files only when something accesses them, and keep every edit on the
+local machine until the user pushes a changeset. (Auto-sized `gs init` picks a
+copy-on-write checkout for small/medium slices and automatically selects a
+unified `--lazy` mount for large slices based on `Slice.estimated_file_count` /
+`estimated_total_bytes`; override anytime with `--eager` or `--lazy`.)
 
-`gs init` checks out every file a slice includes. Since the streamed `Checkout`
-(design/28) that takes 2.7 s for `gitslice/gitslice` (779 files) from a cold
-cache, but it still grows with the slice, so a slice of 100,000 files means
-minutes and gigabytes before the first edit. A lazy workspace pays for the
-listing up front and for each file's content on first read.
+`gs init --eager` checks out every file a slice includes via CoW cloning from
+the shared cache. For very large slices (100,000+ files), a unified `--lazy`
+workspace fetches only the checkout header and root listing up front, then
+loads subdirectories and file contents on first access.
 
 The second requirement is as important as the first: **a lazy workspace never
 sends an edit anywhere on its own.** Writing, renaming or deleting a file
 changes a local layer only. Content leaves the machine when, and only when, the
-user runs `gs create` or `gs modify` (or a tool they configured runs it for
-them, see "Agents" below).
+user runs `gs push` (or compatibility aliases `gs create` / `gs modify`, or a
+tool they configured runs it for them, see "Agents" below).
 
 ## Non-goals
 
@@ -37,50 +36,56 @@ them, see "Agents" below).
 - Sharing one mount between users (`allow_other`), or between machines.
 - Changing the server, the storage model or any RPC. Everything here is client
   side and uses the read RPCs that exist (`Checkout`, `ReadFiles`,
-  `ReadBlobStream`, `ListDirectory`) and the write path `gs create` already uses.
+  `ReadBlobStream`, `ListDirectory`) and the write path `gs push` already uses.
 
 ## User experience
 
 ```bash
-gs init --lazy gitslice/gitslice ~/src/gitslice   # about 1 s; no file content yet
+gs init --lazy gitslice:src ~/src/gitslice    # mounts immediately; flat root for single-path slices
 cd ~/src/gitslice
-cat gitslice/gitslice/README.md               # fetched on first read, then cached
-$EDITOR gitslice/gitslice/service/slice.go    # edit stays in the local layer
-gs status                                     # lists local edits; reads nothing it does not need
-gs diff                                       # local only
-gs create --message "service: ..."            # now, and only now, content is uploaded
+cat README.md                                 # fetched on first read, then cached
+$EDITOR server/service/slice.go               # edit stays in the local layer
+gs status                                     # lists local edits + peer draft overlaps
+gs diff                                       # local diff + peer draft overlaps
+gs push -m "service: ..."                     # now, and only now, content is uploaded (v1)
+gs land --wait                                # enqueues in server land queue
 gs sync                                       # moves the base; untouched files cost nothing
 gs down; gs up                                # switch changesets: references, nothing fetched
 gs unmount ~/src/gitslice                     # edits survive; gs mount ~/src/gitslice picks them up again
 ```
 
-- `gs init --lazy <slice> [dir] [--prefetch <glob>...] [--redirect <path>...] [--read-only]` creates a
-  lazy workspace and mounts it at dir (default: the current, empty directory,
-  after which the shell that ran it must `cd "$PWD"` to leave the directory
-  underneath the mount). `gs mount <dir>` mounts an existing one again after an
-  unmount or a reboot (`--ensure` succeeds as a no-op if already mounted and
-  healthy), and `gs mount <slice> <dir> [--foreground]` still creates
-  one, as an alias of `init --lazy`. The directory must be empty and not inside a
-  `gs init` workspace or another mount (its `.gs` would hide theirs). A directory that
-  cannot be used is refused before anything is made, so it leaves nothing in
-  `gs mount list`. Mounting the same directory again re-attaches
-  the same workspace (found by the mount path in its `mount.json`), edits
-  included. `--prefetch` patterns (relative to the mount) are kept in
-  `mount.json`: the daemon fetches matching files in the background when it
-  mounts and after every base move. `--redirect <path>` (repeatable, mount-relative)
-  configures native-disk build-output redirections up front and persists them in
+- `gs init --lazy <slice> [dir] [--preserve-root] [--prefetch <glob>...] [--redirect <path>...] [--read-only]`
+  creates a lazy workspace and mounts it at dir (default: the current, empty
+  directory, after which the shell that ran it must `cd "$PWD"` to leave the
+  directory underneath the mount). Single-path slices project files flat at the
+  workspace root by default (`Layout: "flat"`, `RootPrefix: included_paths[0]`
+  stored in `mount.json` and `.gs/slice.json`; pass `--preserve-root` for the
+  legacy `<account>/<dir>/` layout, which multi-path slices and existing
+  on-disk mounts continue to use). `gs mount <dir>` mounts an existing one again
+  after an unmount or a reboot (`--ensure` succeeds as a no-op if already
+  mounted and healthy), and `gs mount <slice> <dir> [--foreground]` still
+  creates one, as an alias of `init --lazy`. The directory must be empty and not
+  inside a `gs init` workspace or another mount (its `.gs` would hide theirs). A
+  directory that cannot be used is refused before anything is made, so it leaves
+  nothing in `gs mount list`. Mounting the same directory again re-attaches the
+  same workspace (found by the mount path in its `mount.json`), edits included.
+  `--prefetch` patterns (relative to the mount) are kept in `mount.json`: the
+  daemon fetches matching files in the background when it mounts and after every
+  base move. `--redirect <path>` (repeatable, mount-relative) configures
+  native-disk build-output redirections up front and persists them in
   `mount.json`. With `--json`, both `gs init --lazy` and `gs init` emit a
-  unified envelope (`kind`, `root`, `workspace`, `slice_ref`, `base_commit_id`,
-  `included_paths`, `files_under`, `agent_guides`, `ancestor_agent_guides`).
+  unified envelope (`kind`, `layout`, `root`, `workspace`, `slice_ref`,
+  `base_commit_id`, `included_paths`, `files_under`, `agent_guides`,
+  `ancestor_agent_guides`).
 - `gs unmount <dir>` flushes and unmounts. Local edits are kept.
 - `gs fetch [path...]` warms the cache for paths (default: everything), for work
   offline or before a build.
 - `gs mount status [--json]` reports the base commit, the local edits, cache
   hits and misses, bytes fetched, fetches in flight and the last error.
 - `gs workspace info [dir] [--local] [--json]` inspects local workspace metadata
-  (`kind`, `root`, `slice_ref`, `files_under`, `mounted`, `backend`, active
-  `changeset_id`/`stack_id`, `redirects`, guides) from any subdirectory with
-  zero network calls.
+  (`kind`, `layout`, `root`, `slice_ref`, `files_under`, `mounted`, `backend`,
+  active `changeset_id`/`stack_id`, `redirects`, guides) from any subdirectory
+  with zero network calls.
 - `gs restore <path>... | --all` drops local edits in lazy workspaces (not yet
   implemented for eager `gs init` workspaces, and there is no `--ignored` flag
   yet).
@@ -92,8 +97,8 @@ gs unmount ~/src/gitslice                     # edits survive; gs mount ~/src/gi
   edits, after asking (or with `--yes`).
 
 Every other workspace command works inside a mount unchanged: `status`, `diff`,
-`create`, `modify`, `submit`, `sync`, the stack commands (`switch`, `up`,
-`down`, ...), `ci`, `blame`.
+`push`, `land`, `sync`, the stack commands (`switch`, `up`, `down`, ...), `ci`,
+`blame`.
 
 ## Design
 
@@ -101,11 +106,13 @@ Every other workspace command works inside a mount unchanged: `status`, `diff`,
 
 A mounted workspace shows one directory tree made of two layers:
 
-- **Base layer (read-only):** the slice at the base commit. Its listing is the
-  manifest `Checkout` returns without content: every path with its kind, mode,
-  size and content hash. It is immutable for a given commit, so the kernel may
-  cache it freely. File content comes from the shared content-addressed client
-  cache (`~/.cache/gitslice`), filled on demand and checked against its hash.
+- **Base layer (read-only):** the slice at the base commit. Its listing is
+  loaded on demand via `lazyfs.NewLazyManifest` and `RPCTreeLoader`
+  (`ListDirectory` with singleflight deduplication): every path carries its
+  kind, mode, size and content hash. It is immutable for a given commit, so the
+  kernel may cache it freely. File content comes from the shared
+  content-addressed client cache (`~/.cache/gitslice`), filled on demand and
+  checked against its hash.
 - **Local layer (read-write):** everything the user changed, on local disk only.
 
 The merged view is the local layer over the base layer, as in overlayfs. The
@@ -133,7 +140,7 @@ had not yet synced, as on any disk.
 
 ```text
 ~/.local/share/gitslice/mounts/<id>/      id: random, fixed when the workspace is created
-  mount.json       slice, mount path, created and last-mounted times (what gs mount list reads)
+  mount.json       slice, layout, root_prefix, mount path, created and last-mounted times
   gs/              the workspace's .gs (slice.json, state.json, base snapshot, conflicts)
   manifest-<commit> base layer listing of each base commit in use (the
                    previous one is kept for one more move, for a command that
@@ -145,29 +152,7 @@ had not yet synced, as on any disk.
 ```
 
 The mount serves `<dir>/.gs` as a pass-through of `gs/`, so every command finds
-its workspace as it does today. Nothing under `.gs` is ever part of an edit
-(changeset 435a3c7d75 already skips `.gs` at any depth).
-
-### Checkpoints
-
-A checkpoint is the workspace's edits saved on this machine: what `gs status`
-would report (upserts by content hash and mode, deletes), with the base
-commit, in `<state>/checkpoints/<n>.json`. The content is the client object
-cache's, which never evicts, so nothing is uploaded and a checkpoint costs a
-few hundred bytes per edit. `gs checkpoint [-m]` takes one. gs takes one by
-itself before anything replaces the local layer: `switchLazyWorkspace`
-(switch, sync onto a changeset, rewind, fork), `rebaseLazyWorkspace` (sync)
-and `gs restore`; an automatic one that would repeat the newest is skipped,
-and the newest 50 automatic ones are kept.
-
-`gs rewind [n]` shows checkpoint `n` (default: the newest that differs from
-now) with `switchLazyWorkspace` over the same base: its files as references,
-so nothing is fetched, and ignored files (build output) stay. What it replaces
-is checkpointed first, so a rewind is undone by another. A checkpoint taken
-before `gs sync` moved the workspace is not rewound in place (the workspace's
-changesets moved on too): `gs fork n <dir>` mounts a new lazy workspace of the
-slice at the checkpoint's base and shows the checkpoint there, as a starting
-point of its own.
+its workspace as it does today. Nothing under `.gs` is ever part of an edit.
 
 ### Multiple workspaces
 
@@ -355,9 +340,8 @@ landed), and later ones stay. In a tree, the next `gs sync` does it.
 ### The client cache
 
 The content cache is shared by every workspace and mount on the machine and
-is content addressed, so anything in it can be fetched again, with two
-exceptions: content only this machine has, which is the content a lazy
-workspace's checkpoints name and the sides of a sync conflict
+is content addressed, so anything in it can be fetched again, with one
+exception: content only this machine has, namely the sides of a sync conflict
 (`.gs/conflicts.json`). It is pruned, least recently used first, once it is
 larger than `GS_CACHE_MAX` (default 10 GiB; `off` never prunes), down to four
 fifths of that:
@@ -368,13 +352,13 @@ fifths of that:
 - An object used in the last six hours is never removed, so a command that
   saw an object in the cache can still read it. That can leave the cache over
   its limit for a while.
-- Pinned objects are never removed: the edits of every lazy workspace's
-  checkpoints, and every conflict side in a lazy workspace's state or in a
-  workspace whose conflicts a pointer under `~/.cache/gitslice/pins` names
-  (written with the conflicts; dropped when that workspace is gone).
+- Pinned objects are never removed: every conflict side in a lazy workspace's
+  state or in a workspace whose conflicts a pointer under
+  `~/.cache/gitslice/pins` names (written with the conflicts; dropped when that
+  workspace is gone), plus active `lazyfs` references.
 - Pruning runs after any command, and in the mount supervisor, at most once
-  an hour (`prune.stamp`), and on demand with `gs cache prune [--max SIZE]
-  [--dry-run]`. `gs cache status` reports size, limit and pins.
+  an hour (`prune.stamp`), and on demand with `gs cache prune [--max-size SIZE]
+  [--dry-run]`. `gs cache stats` reports size, limit and pins.
 
 Listings are kept beside the content, at most 16 per slice
 (`listings/<slice>/`), as the base of the next delta (see "Moving the base").
@@ -411,12 +395,12 @@ tool's output outside the mount (Go already does: its build cache is in
 
 ### Agents
 
-Coding agents running in fresh sandboxes use `gs init --lazy <slice> <dir>`
+Coding agents running in fresh sandboxes use `gs init <slice> <dir>` (which
+auto-sizes to `--lazy` for large slices) or `gs init --lazy <slice> <dir>`
 directly. Because local writes stay in `local/` and capture reads the local
-index on `gs create` / `gs modify`, agent turns only pay for the files they
-touch rather than a full tree walk. Local checkpoints (`gs checkpoint`,
-`gs rewind`, `gs fork`) let agents snapshot and branch speculative work without
-duplicating the repository.
+index on `gs push`, agent turns only pay for the files they touch rather than a
+full tree walk, and shared object-cache storage makes parallel workspaces
+(`gs init --changeset <cs> <dir>`) nearly free.
 
 ### Platforms
 
@@ -562,10 +546,12 @@ duplicating the repository.
      loopback and falls back to macFUSE if local NFSv3 is unavailable (pass
      `--backend fuse` to force macFUSE).
 
-7. **Lazy on-demand directory loading (`--lazy-tree` / `GS_LAZY_TREE`) & graceful `mountd` restart (`gs mount restart`)**:
-   - `--lazy-tree` (or `GS_LAZY_TREE=1`) fetches only the checkout header and
-     root directory entries up front, wiring `lazyfs.NewLazyManifest` with the
-     read-only `RPCTreeLoader` (`ListDirectory` RPC with singleflight dedup and
+7. **Unified on-demand directory loading & graceful `mountd` restart (`gs mount restart`)**:
+   - Every `--lazy` mount unconditionally uses lazy on-demand directory loading
+     (there is no separate `--lazy-tree` flag; existing `mount.json` records
+     upgrade cleanly): it fetches only the checkout header and root directory
+     entries up front, wiring `lazyfs.NewLazyManifest` with the read-only
+     `RPCTreeLoader` (`ListDirectory` RPC with singleflight dedup and
      `Manifest.EvictDir` support).
    - `gs mount restart` spawns `gs mountd --takeover`, which performs a
      peer-UID-verified (`SO_PEERCRED`/`LOCAL_PEERCRED`), length-prefixed

@@ -68,3 +68,44 @@ func TestStatCacheRoundTrip(t *testing.T) {
 		t.Fatal("Hash matched wrong size")
 	}
 }
+
+func TestDefaultLayoutAndFlatRelPath(t *testing.T) {
+	layout, prefix := DefaultLayout([]string{"/acme/app"})
+	if layout != LayoutFlat || prefix != "/acme/app" {
+		t.Fatalf("DefaultLayout([/acme/app]) = (%q, %q), want (flat, /acme/app)", layout, prefix)
+	}
+	if l, p := DefaultLayout([]string{"/"}); l != LayoutNested || p != "" {
+		t.Fatalf("DefaultLayout([/]) = (%q, %q), want (\"\", \"\")", l, p)
+	}
+	if l, p := DefaultLayout([]string{"/acme/a", "/acme/b"}); l != LayoutNested || p != "" {
+		t.Fatalf("DefaultLayout(multi) = (%q, %q), want (\"\", \"\")", l, p)
+	}
+
+	legacy := Config{Account: "acme", Slice: "app", IncludedPaths: []string{"/acme/app"}}
+	if IsFlat(legacy) {
+		t.Fatal("legacy config without Layout should not be flat")
+	}
+	if rel, err := RelPath(legacy, "/acme/app/src/main.go"); err != nil || rel != "acme/app/src/main.go" {
+		t.Fatalf("legacy RelPath = (%q, %v), want (acme/app/src/main.go, nil)", rel, err)
+	}
+
+	flat := Config{Account: "acme", Slice: "app", IncludedPaths: []string{"/acme/app"}, Layout: LayoutFlat, RootPrefix: "/acme/app"}
+	if !IsFlat(flat) {
+		t.Fatal("flat config should be flat")
+	}
+	if rel, err := RelPath(flat, "/acme/app/src/main.go"); err != nil || rel != "src/main.go" {
+		t.Fatalf("flat RelPath file = (%q, %v), want (src/main.go, nil)", rel, err)
+	}
+	if rel, err := RelPath(flat, "/acme/app/.gitslice/config.yaml"); err != nil || rel != ".gitslice/config.yaml" {
+		t.Fatalf("flat RelPath .gitslice = (%q, %v), want (.gitslice/config.yaml, nil)", rel, err)
+	}
+	if rel, err := RelPath(flat, "/acme/app"); err != nil || rel != "" {
+		t.Fatalf("flat RelPath root = (%q, %v), want (\"\", nil)", rel, err)
+	}
+	if _, err := RelPath(flat, "/acme/other/main.go"); !errors.Is(err, ErrOutsideSlice) {
+		t.Fatalf("flat RelPath outside = %v, want ErrOutsideSlice", err)
+	}
+	if _, err := RelPath(flat, "/acme/app/.gs/slice.json"); !errors.Is(err, ErrReservedPath) {
+		t.Fatalf("flat RelPath .gs = %v, want ErrReservedPath", err)
+	}
+}

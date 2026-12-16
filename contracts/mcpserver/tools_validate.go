@@ -8,7 +8,6 @@ import (
 	"path"
 	"sort"
 	"strings"
-	"time"
 
 	"gitslice.io/gitslice/contracts/configvalidate"
 	"gitslice.io/gitslice/contracts/intents"
@@ -421,29 +420,7 @@ func (b *Backend) collectValidationOverlaps(ctx context.Context, sliceRef *corev
 	if len(checkedPaths) == 0 || sliceRef == nil {
 		return out
 	}
-	now := time.Now().UTC()
 	csClient := b.changesets()
-
-	var active []intents.ActiveIntent
-	if intentResp, err := csClient.ListPathIntents(b.ctx(ctx), &corev1.ListPathIntentsRequest{Slice: sliceRef}); err == nil && intentResp != nil {
-		for _, item := range intentResp.GetIntents() {
-			exp, _ := time.Parse(time.RFC3339, item.GetExpiresAt())
-			owner := firstNonEmpty(item.GetUsername(), item.GetSubjectId())
-			if ctrl := strings.TrimSpace(item.GetControllerUsername()); ctrl != "" && owner != "" && ctrl != owner {
-				owner = owner + " (controller: " + ctrl + ")"
-			}
-			active = append(active, intents.ActiveIntent{
-				ID:               item.GetId(),
-				SliceID:          item.GetSliceId(),
-				Pattern:          item.GetPattern(),
-				Message:          item.GetMessage(),
-				CreatorSubjectID: item.GetSubjectId(),
-				CreatorName:      owner,
-				ChangesetID:      item.GetChangesetId(),
-				ExpiresAt:        exp,
-			})
-		}
-	}
 
 	var openCS []intents.OpenChangeset
 	if csResp, err := csClient.ListChangesets(b.ctx(ctx), &corev1.ListChangesetsRequest{
@@ -462,16 +439,15 @@ func (b *Backend) collectValidationOverlaps(ctx context.Context, sliceRef *corev
 		}
 	}
 
-	warnings := intents.FindPathOverlaps(checkedPaths, active, openCS, intents.OverlapOptions{
+	warnings := intents.FindPathOverlaps(checkedPaths, openCS, intents.OverlapOptions{
 		ExcludeChangesetIDs: excludeIDs,
-		Now:                 now,
 	})
 	for _, w := range warnings {
 		row := map[string]any{
 			"kind":          w.Kind,
 			"id":            w.ID,
 			"matched_paths": nonNilStrings(w.MatchedPaths),
-			"summary":       intents.FormatWarningLine(w, now),
+			"summary":       intents.FormatWarningLine(w),
 		}
 		if w.Kind == "changeset" {
 			if handle := model.ShortChangesetID(w.ID); handle != "" {
@@ -481,14 +457,8 @@ func (b *Backend) collectValidationOverlaps(ctx context.Context, sliceRef *corev
 		if w.Owner != "" {
 			row["owner"] = w.Owner
 		}
-		if w.Pattern != "" {
-			row["pattern"] = w.Pattern
-		}
 		if w.Message != "" {
 			row["message"] = w.Message
-		}
-		if !w.ExpiresAt.IsZero() {
-			row["expires_at"] = w.ExpiresAt.UTC().Format(time.RFC3339)
 		}
 		out = append(out, row)
 	}

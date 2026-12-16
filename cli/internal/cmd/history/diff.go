@@ -3,6 +3,7 @@ package history
 import (
 	"context"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -20,11 +21,21 @@ import (
 
 // WorkspaceDiffOutput is the JSON payload for `gs diff` on a workspace.
 type WorkspaceDiffOutput struct {
-	Workspace        string   `json:"workspace"`
-	BaseCommitID     string   `json:"base_commit_id"`
-	ChangedPathCount int      `json:"changed_path_count"`
-	ChangedPaths     []string `json:"changed_paths"`
-	Diff             string   `json:"diff,omitempty"`
+	Workspace        string                 `json:"workspace"`
+	BaseCommitID     string                 `json:"base_commit_id"`
+	ChangedPathCount int                    `json:"changed_path_count"`
+	ChangedPaths     []string               `json:"changed_paths"`
+	Diff             string                 `json:"diff,omitempty"`
+	OverlapWarnings  []OverlapWarningOutput `json:"overlap_warnings,omitempty"`
+}
+
+// PrintOverlapWarnings writes non-empty advisory overlap warning summaries to w.
+func PrintOverlapWarnings(w io.Writer, warnings []OverlapWarningOutput) {
+	for _, item := range warnings {
+		if strings.TrimSpace(item.Summary) != "" {
+			fmt.Fprintln(w, item.Summary)
+		}
+	}
 }
 
 func isHexCommitPrefix(s string) bool {
@@ -239,6 +250,21 @@ func RunWorkspaceDiff(app clibase.App, deps Deps, ctx context.Context, opts clib
 		edits = filtered
 	}
 	changed := ChangedPathsFromEdits(edits)
+	var overlapWarnings []OverlapWarningOutput
+	if len(changed) > 0 && deps.CollectPathOverlapWarnings != nil && ws.Account != "" && ws.Slice != "" {
+		var excludeIDs []string
+		if id := strings.TrimSpace(state.CurrentChangesetID); id != "" {
+			excludeIDs = []string{id}
+		}
+		overlapWarnings = deps.CollectPathOverlapWarnings(
+			ctx,
+			conn,
+			cfg,
+			&corev1.SliceRef{Account: ws.Account, Slice: ws.Slice},
+			changed,
+			excludeIDs,
+		)
+	}
 	if opts.JSONOutput() {
 		diffText, err := workspaceDiffText(app, deps, ctx, conn, cfg, ws, base, baseCommitID, current, changed)
 		if err != nil {
@@ -250,6 +276,7 @@ func RunWorkspaceDiff(app clibase.App, deps Deps, ctx context.Context, opts clib
 			ChangedPathCount: len(changed),
 			ChangedPaths:     changed,
 			Diff:             diffText,
+			OverlapWarnings:  overlapWarnings,
 		})
 	}
 	if opts.Quiet {
@@ -257,6 +284,7 @@ func RunWorkspaceDiff(app clibase.App, deps Deps, ctx context.Context, opts clib
 	}
 	if nameOnly {
 		PrintPathListColor(app.Stdout(), changed, app.ColorEnabled(opts))
+		PrintOverlapWarnings(app.Stderr(), overlapWarnings)
 		return nil
 	}
 	if stat {
@@ -264,13 +292,18 @@ func RunWorkspaceDiff(app clibase.App, deps Deps, ctx context.Context, opts clib
 		changes := SummarizeChanges(edits, base, current, cache, deps.ReadWorkingFile)
 		fmt.Fprintln(app.Stdout(), ChangeHeadline(changes))
 		PrintChangeSummary(app.Stdout(), changes, "  ", app.ColorEnabled(opts))
+		PrintOverlapWarnings(app.Stderr(), overlapWarnings)
 		return nil
 	}
 	diffText, err := workspaceDiffText(app, deps, ctx, conn, cfg, ws, base, baseCommitID, current, changed)
 	if err != nil {
 		return err
 	}
-	return WriteDiffOutput(app.Stdout(), diffText, diffCtx, app.ColorEnabled(opts))
+	if err := WriteDiffOutput(app.Stdout(), diffText, diffCtx, app.ColorEnabled(opts)); err != nil {
+		return err
+	}
+	PrintOverlapWarnings(app.Stderr(), overlapWarnings)
+	return nil
 }
 
 func workspaceDiffText(app clibase.App, deps Deps, ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, ws workspace.Config, base workspace.BaseSnapshot, baseCommitID string, current map[string]WorkingFile, changed []string) (string, error) {

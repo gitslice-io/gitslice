@@ -136,9 +136,9 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 		Use:   "policy [folder]",
 		Short: "Show effective owners, checks, automations, secrets, and CI runners for a folder (default: current directory)",
 		Long: "Inspect the effective policy of a canonical folder (such as /acme/services/billing) or the current\n" +
-			"directory inside a workspace: nearest .gitslice/owners.yaml rules, inherited .gitslice/automations.yaml\n" +
-			"automations and projected CI checks (including required gates), effective secrets,\n" +
-			"and the account's default runner pool.",
+			"directory inside a workspace: nearest .gitslice/config.yaml (owners, checks, automations) and\n" +
+			".gitslice/automations/*.yaml split files (with transitional legacy .gitslice/{owners,automations}.yaml\n" +
+			"fallback), effective secrets, and the account's default runner pool.",
 		Args: clibase.MaxArgs(1, "gs policy [folder] [--ref <ref>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			folder := ""

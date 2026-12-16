@@ -98,21 +98,28 @@ type File struct {
 	Rules         []Rule
 }
 
-type rawFile struct {
-	Version       int   `yaml:"version"`
-	MergeOnSubmit *bool `yaml:"merge_on_submit"`
-	Rules         []struct {
-		Paths               []string `yaml:"paths"`
-		Merge               string   `yaml:"merge"`
-		Recheck             []string `yaml:"recheck"`
-		Command             string   `yaml:"command"`
-		Check               string   `yaml:"check"`
-		RecheckOnBaseChange bool     `yaml:"recheck_on_base_change"`
-	} `yaml:"rules"`
+type rawRule struct {
+	Paths               []string `yaml:"paths"`
+	Merge               string   `yaml:"merge"`
+	Recheck             []string `yaml:"recheck"`
+	Command             string   `yaml:"command"`
+	Check               string   `yaml:"check"`
+	RecheckOnBaseChange bool     `yaml:"recheck_on_base_change"`
 }
 
-// Parse reads the rules file of folder dir (an absolute slice path such as
-// /acme/app).
+type rawFile struct {
+	Version       int       `yaml:"version"`
+	MergeOnSubmit *bool     `yaml:"merge_on_submit"`
+	Rules         []rawRule `yaml:"rules"`
+}
+
+type rawUnifiedSection struct {
+	MergeOnSubmit *bool     `yaml:"merge_on_submit"`
+	Rules         []rawRule `yaml:"rules"`
+}
+
+// Parse reads the legacy .gitslice/merge.yaml file of folder dir (an absolute
+// slice path such as /acme/app).
 func Parse(dir string, data []byte) (*File, error) {
 	var raw rawFile
 	dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -123,12 +130,88 @@ func Parse(dir string, data []byte) (*File, error) {
 	if raw.Version != 1 {
 		return nil, fmt.Errorf("%s/%s: version must be 1", strings.TrimSuffix(dir, "/"), ConfigName)
 	}
+	return buildFile(dir, raw.MergeOnSubmit, raw.Rules)
+}
+
+// ParseConfig extracts and validates the merge section from a unified
+// .gitslice/config.yaml document for folder dir. Returns (nil, false, nil)
+// when the merge section is absent.
+func ParseConfig(dir string, data []byte) (*File, bool, error) {
+	env, err := gitslicecfg.ParseUnifiedEnvelope(data)
+	if err != nil {
+		return nil, false, err
+	}
+	if env.Merge == nil {
+		return nil, false, nil
+	}
+	f, err := ParseUnifiedNode(dir, env.Merge)
+	if err != nil {
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+// ParseUnifiedNode parses the raw YAML node of the top-level "merge" section
+// inside .gitslice/config.yaml. Accepts either a mapping with merge_on_submit
+// and rules, or a bare sequence of merge rules.
+func ParseUnifiedNode(dir string, node *yaml.Node) (*File, error) {
+	cfgLabel := strings.TrimSuffix(dir, "/") + "/" + gitslicecfg.UnifiedConfigPath
+	resolved, err := gitslicecfg.CloneNodeWithoutAliases(node)
+	if err != nil {
+		return nil, fmt.Errorf("%s: merge: %w", cfgLabel, err)
+	}
+	if resolved == nil || resolved.Kind == 0 {
+		return buildFile(dir, nil, nil)
+	}
+	switch resolved.Kind {
+	case yaml.SequenceNode:
+		var rules []rawRule
+		if err := gitslicecfg.DecodeNodeStrict(resolved, &rules); err != nil {
+			return nil, fmt.Errorf("%s: merge: %w", cfgLabel, err)
+		}
+		return buildFile(dir, nil, rules)
+	case yaml.MappingNode:
+		var sec rawUnifiedSection
+		if err := gitslicecfg.DecodeNodeStrict(resolved, &sec); err != nil {
+			return nil, fmt.Errorf("%s: merge: %w", cfgLabel, err)
+		}
+		return buildFile(dir, sec.MergeOnSubmit, sec.Rules)
+	default:
+		return nil, fmt.Errorf("%s: merge must be a mapping or list of rules", cfgLabel)
+	}
+}
+
+// ParseFile parses either a unified .gitslice/config.yaml or legacy
+// .gitslice/merge.yaml based on configPath.
+func ParseFile(configPath string, data []byte) (*File, bool, error) {
+	dir := gitslicecfg.ConfigDir(configPath, ConfigName)
+	if gitslicecfg.IsUnifiedConfigPath(configPath) {
+		return ParseConfig(dir, data)
+	}
+	f, err := Parse(dir, data)
+	if err != nil {
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+// IsConfigPath reports whether p is a unified .gitslice/config.yaml or legacy
+// .gitslice/merge.yaml path.
+func IsConfigPath(p string) bool {
+	if gitslicecfg.IsUnifiedConfigPath(p) {
+		return true
+	}
+	cleaned := strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+	return cleaned == ConfigName || strings.HasSuffix(cleaned, "/"+ConfigName)
+}
+
+func buildFile(dir string, mergeOnSubmit *bool, rawRules []rawRule) (*File, error) {
 	out := &File{Dir: dir}
-	if raw.MergeOnSubmit != nil {
-		v := *raw.MergeOnSubmit
+	if mergeOnSubmit != nil {
+		v := *mergeOnSubmit
 		out.MergeOnSubmit = &v
 	}
-	for i, r := range raw.Rules {
+	for i, r := range rawRules {
 		if len(r.Paths) == 0 {
 			return nil, fmt.Errorf("rule %d: paths is required", i+1)
 		}
@@ -287,9 +370,11 @@ func ConfigPaths(p string) []string {
 	return gitslicecfg.ConfigPaths("", p, ConfigName)
 }
 
-// NewResolver creates a memoized Resolver[*File] for .gitslice/merge.yaml.
+// NewResolver creates a memoized Resolver[*File] that resolves the merge
+// section from .gitslice/config.yaml first, falling back to legacy
+// .gitslice/merge.yaml during transition.
 func NewResolver(read gitslicecfg.ReadConfigFunc) *gitslicecfg.Resolver[*File] {
-	return gitslicecfg.NewResolver(ConfigName, read, Parse)
+	return gitslicecfg.NewSectionResolver(ConfigName, read, ParseConfig, Parse)
 }
 
 // LookupWithResolver finds the nearest merge rules file in treeID via resolver
@@ -316,15 +401,16 @@ func LookupRuleWithResolver(ctx context.Context, resolver *gitslicecfg.Resolver[
 	return MatchedRule{Dir: f.Dir, Rule: r}, true, nil
 }
 
-// LookupMergeOnSubmitWithResolver walks candidate .gitslice/merge.yaml files
-// above p (nearest-first, bounded at /<account>) and returns the first explicit
+// LookupMergeOnSubmitWithResolver walks candidate folders above p
+// (nearest-first, bounded at /<account>), checking .gitslice/config.yaml first
+// with legacy .gitslice/merge.yaml fallback, and returns the first explicit
 // merge_on_submit setting. ok is false when no ancestor sets merge_on_submit.
 func LookupMergeOnSubmitWithResolver(ctx context.Context, resolver *gitslicecfg.Resolver[*File], treeID, account, p string) (enabled bool, ok bool, err error) {
 	if resolver == nil {
 		return false, false, nil
 	}
-	for _, cfgPath := range gitslicecfg.ConfigPaths(account, p, ConfigName) {
-		f, exists, loadErr := resolver.Resolve(ctx, treeID, cfgPath)
+	for _, dir := range gitslicecfg.FolderSpine(account, p) {
+		_, f, exists, loadErr := resolver.ResolveInDir(ctx, treeID, dir)
 		if loadErr != nil {
 			return false, false, loadErr
 		}

@@ -444,8 +444,15 @@ func BackupUncommittedEdits(root string, logicalPaths []string) (string, error) 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
+	var ws Config
+	hasWS := ReadJSONFile(filepath.Join(root, ".gs", "slice.json"), &ws) == nil
 	for _, p := range logicalPaths {
 		name := strings.TrimPrefix(p, "/")
+		if hasWS && IsFlat(ws) {
+			if mapped, err := RelPath(ws, p); err == nil && mapped != "" {
+				name = mapped
+			}
+		}
 		data, err := ReadConfinedFile(root, name)
 		if err != nil {
 			if os.IsNotExist(err) {

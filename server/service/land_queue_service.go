@@ -83,13 +83,14 @@ func (v *ServiceBatchValidator) ValidateBatch(ctx context.Context, key LandQueue
 		}
 		batchPaths = append(batchPaths, edited...)
 
-		extra, err := v.Changesets.submitExtras(ctx, cs)
+		extra, err := v.Changesets.submitExtras(ctx, cs, entry.OverrideChecks...)
 		if err != nil {
 			if isSubmitRefusal(err) {
 				return fail(entry, false, "%s", status.Convert(err).Message())
 			}
 			return BatchValidationResult{}, fmt.Errorf("submit requirements for %s: %w", entry.ChangesetID, err)
 		}
+		applyAdminCheckOverrides(&extra, entry.OverrideChecks)
 		required := map[string]struct{}{}
 		for _, list := range [][]string{cs.GetSubmitRequirements().GetRequiredChecks(), cur.GetSubmitRequirements().GetRequiredChecks(), extra.RequiredChecks} {
 			for _, name := range list {
@@ -117,9 +118,25 @@ func (v *ServiceBatchValidator) ValidateBatch(ctx context.Context, key LandQueue
 			}
 			run := latest[name]
 			if run == nil {
+				if entry.WaitForChecks {
+					return BatchValidationResult{
+						Passed:            false,
+						PendingChecks:     true,
+						FailedChangesetID: entry.ChangesetID,
+						FailureReason:     fmt.Sprintf("waiting for required check %q to start", name),
+					}, nil
+				}
 				return fail(entry, false, "required check %q has no result", name)
 			}
 			if run.GetStatus() != "passed" {
+				if entry.WaitForChecks && isPendingCheckStatus(run.GetStatus()) {
+					return BatchValidationResult{
+						Passed:            false,
+						PendingChecks:     true,
+						FailedChangesetID: entry.ChangesetID,
+						FailureReason:     fmt.Sprintf("waiting for required check %q (%s)", name, run.GetStatus()),
+					}, nil
+				}
 				return fail(entry, false, "required check %q status is %s", name, run.GetStatus())
 			}
 		}
@@ -128,6 +145,15 @@ func (v *ServiceBatchValidator) ValidateBatch(ctx context.Context, key LandQueue
 		return v.TipValidator.ValidateBatch(ctx, key, batch)
 	}
 	return BatchValidationResult{Passed: true}, nil
+}
+
+func isPendingCheckStatus(st string) bool {
+	switch strings.ToLower(strings.TrimSpace(st)) {
+	case "queued", "running", "pending":
+		return true
+	default:
+		return false
+	}
 }
 
 // isSubmitRefusal reports whether err is a deliberate refusal about the
@@ -155,9 +181,14 @@ func (l *ServiceBatchLander) LandEntry(ctx context.Context, _ LandQueueKey, entr
 	if optionalSubject(ctx) == "" && strings.TrimSpace(entry.SubmittedBy) != "" {
 		ctx = authctx.WithSubjectID(ctx, strings.TrimSpace(entry.SubmittedBy))
 	}
+	if entry.AutoMerge {
+		ctx = withForceAutoMerge(ctx)
+	}
 	res, err := l.Changesets.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
 		ChangesetId:               entry.ChangesetID,
 		ExpectedCurrentPatchsetId: entry.ExpectedCurrentPatchsetID,
+		OverrideChecks:            entry.OverrideChecks,
+		OverrideReason:            entry.OverrideReason,
 	})
 	if err != nil {
 		return "", err
@@ -174,6 +205,16 @@ func (l *ServiceBatchLander) LandEntry(ctx context.Context, _ LandQueueKey, entr
 type ServiceLandQueue struct {
 	queue      *LandQueue
 	changesets *ChangesetService
+}
+
+// LandSubmitOptions configures an authorized ServiceLandQueue.SubmitWithOptions call.
+type LandSubmitOptions struct {
+	ChangesetID               string
+	ExpectedCurrentPatchsetID string
+	AutoMerge                 bool
+	WaitForChecks             bool
+	OverrideChecks            []string
+	OverrideReason            string
 }
 
 // NewServiceLandQueue constructs a LandQueue wired to ChangesetService and
@@ -203,6 +244,72 @@ func (s *ServiceLandQueue) Recover(ctx context.Context) (int, error) {
 
 // Submit authorizes and enqueues an async land intent for changesetID.
 func (s *ServiceLandQueue) Submit(ctx context.Context, changesetID, expectedPatchsetID string) (LandEntry, error) {
+	return s.SubmitWithOptions(ctx, LandSubmitOptions{
+		ChangesetID:               changesetID,
+		ExpectedCurrentPatchsetID: expectedPatchsetID,
+	})
+}
+
+// SubmitWithOptions authorizes and enqueues an async land intent with full RPC options.
+func (s *ServiceLandQueue) SubmitWithOptions(ctx context.Context, opts LandSubmitOptions) (LandEntry, error) {
+	if s == nil || s.queue == nil || s.changesets == nil {
+		return LandEntry{}, status.Error(codes.FailedPrecondition, "land queue is not configured")
+	}
+	subjectID, err := requireSubject(ctx)
+	if err != nil {
+		return LandEntry{}, err
+	}
+	cs, err := s.changesets.getChangesetForAction(ctx, subjectID, opts.ChangesetID, authz.ActionSubmit)
+	if err != nil {
+		return LandEntry{}, err
+	}
+	cur := currentPatchset(cs)
+	if err := enforceAPIKeyWritePathsForPatchset(ctx, subjectID, cur); err != nil {
+		return LandEntry{}, err
+	}
+	if err := s.changesets.requireNotFollowerProtected(ctx, cs); err != nil {
+		return LandEntry{}, err
+	}
+	if cs.GetStatus() != "draft" {
+		return LandEntry{}, status.Errorf(codes.FailedPrecondition, "cannot queue %s changeset for landing", cs.GetStatus())
+	}
+	if cur == nil {
+		return LandEntry{}, status.Error(codes.FailedPrecondition, "changeset has no patchset")
+	}
+	if expected := acceptedExpectedPatchset(cs, opts.ExpectedCurrentPatchsetID); expected != "" && expected != cur.GetId() {
+		return LandEntry{}, status.Error(codes.Aborted, "changeset patchset changed")
+	}
+	if len(cur.GetConflicts()) > 0 {
+		return LandEntry{}, status.Errorf(codes.FailedPrecondition, "changeset has unresolved conflicts at %s", conflictPathList(cur.GetConflicts()))
+	}
+	if len(cur.GetFileEdits()) == 0 && len(cur.GetChangedPaths()) == 0 {
+		return LandEntry{}, status.Error(codes.FailedPrecondition, "changeset has no changes to submit")
+	}
+	overrideChecks, err := authorizeAndNormalizeOverrideChecks(ctx, s.changesets.Auth, subjectID, cs.GetAuthoringSlice().GetAccount(), opts.OverrideChecks)
+	if err != nil {
+		return LandEntry{}, err
+	}
+	entry, err := s.queue.Enqueue(ctx, LandRequest{
+		Account:                   cs.GetAuthoringSlice().GetAccount(),
+		Slice:                     cs.GetAuthoringSlice().GetSlice(),
+		TargetRef:                 cs.GetTargetRef(),
+		ChangesetID:               cs.GetId(),
+		ExpectedCurrentPatchsetID: cur.GetId(),
+		EditedPaths:               collectPatchsetEditedPaths(cur),
+		SubmittedBy:               subjectID,
+		AutoMerge:                 opts.AutoMerge,
+		WaitForChecks:             opts.WaitForChecks,
+		OverrideChecks:            overrideChecks,
+		OverrideReason:            strings.TrimSpace(opts.OverrideReason),
+	})
+	if err != nil {
+		return LandEntry{}, landQueueGRPCError(err)
+	}
+	return entry, nil
+}
+
+// Cancel authorizes and cancels a queued land intent.
+func (s *ServiceLandQueue) Cancel(ctx context.Context, changesetID string) (LandEntry, error) {
 	if s == nil || s.queue == nil || s.changesets == nil {
 		return LandEntry{}, status.Error(codes.FailedPrecondition, "land queue is not configured")
 	}
@@ -214,47 +321,7 @@ func (s *ServiceLandQueue) Submit(ctx context.Context, changesetID, expectedPatc
 	if err != nil {
 		return LandEntry{}, err
 	}
-	if err := s.changesets.requireNotFollowerProtected(ctx, cs); err != nil {
-		return LandEntry{}, err
-	}
-	if cs.GetStatus() != "draft" {
-		return LandEntry{}, status.Errorf(codes.FailedPrecondition, "cannot queue %s changeset for landing", cs.GetStatus())
-	}
-	cur := currentPatchset(cs)
-	if cur == nil {
-		return LandEntry{}, status.Error(codes.FailedPrecondition, "changeset has no patchset")
-	}
-	if expected := acceptedExpectedPatchset(cs, expectedPatchsetID); expected != "" && expected != cur.GetId() {
-		return LandEntry{}, status.Error(codes.Aborted, "changeset patchset changed")
-	}
-	if len(cur.GetConflicts()) > 0 {
-		return LandEntry{}, status.Errorf(codes.FailedPrecondition, "changeset has unresolved conflicts at %s", conflictPathList(cur.GetConflicts()))
-	}
-	entry, err := s.queue.Enqueue(ctx, LandRequest{
-		Account:                   cs.GetAuthoringSlice().GetAccount(),
-		Slice:                     cs.GetAuthoringSlice().GetSlice(),
-		TargetRef:                 cs.GetTargetRef(),
-		ChangesetID:               cs.GetId(),
-		ExpectedCurrentPatchsetID: cur.GetId(),
-		EditedPaths:               collectPatchsetEditedPaths(cur),
-		SubmittedBy:               subjectID,
-	})
-	if err != nil {
-		return LandEntry{}, landQueueGRPCError(err)
-	}
-	return entry, nil
-}
-
-// Cancel authorizes and cancels a queued land intent.
-func (s *ServiceLandQueue) Cancel(ctx context.Context, changesetID string) (LandEntry, error) {
-	subjectID, err := requireSubject(ctx)
-	if err != nil {
-		return LandEntry{}, err
-	}
-	if _, err := s.changesets.getChangesetForAction(ctx, subjectID, changesetID, authz.ActionSubmit); err != nil {
-		return LandEntry{}, err
-	}
-	entry, err := s.queue.CancelContext(ctx, changesetID)
+	entry, err := s.queue.CancelContext(ctx, cs.GetId())
 	if err != nil {
 		return entry, landQueueGRPCError(err)
 	}
@@ -263,22 +330,54 @@ func (s *ServiceLandQueue) Cancel(ctx context.Context, changesetID string) (Land
 
 // Status returns the land entry of a changeset the caller may read.
 func (s *ServiceLandQueue) Status(ctx context.Context, changesetID string) (LandEntry, error) {
-	if _, err := s.changesets.getChangesetForAction(ctx, optionalSubject(ctx), changesetID, authz.ActionRead); err != nil {
+	if s == nil || s.queue == nil || s.changesets == nil {
+		return LandEntry{}, status.Error(codes.FailedPrecondition, "land queue is not configured")
+	}
+	cs, err := s.changesets.getChangesetForAction(ctx, optionalSubject(ctx), changesetID, authz.ActionRead)
+	if err != nil {
 		return LandEntry{}, err
 	}
-	entry, err := s.queue.StatusContext(ctx, changesetID)
+	entry, err := s.queue.StatusContext(ctx, cs.GetId())
 	if err != nil {
 		return LandEntry{}, landQueueGRPCError(err)
 	}
 	return entry, nil
 }
 
+// Get returns a specific land queue entry by entry ID if the caller may read its changeset/slice.
+func (s *ServiceLandQueue) Get(ctx context.Context, entryID string) (LandEntry, error) {
+	if s == nil || s.queue == nil || s.changesets == nil {
+		return LandEntry{}, status.Error(codes.FailedPrecondition, "land queue is not configured")
+	}
+	entry, err := s.queue.GetContext(ctx, entryID)
+	if err != nil {
+		return LandEntry{}, landQueueGRPCError(err)
+	}
+	if _, err := s.changesets.getChangesetForAction(ctx, optionalSubject(ctx), entry.ChangesetID, authz.ActionRead); err != nil {
+		if status.Code(err) == codes.NotFound && entry.Key.Account != "" && entry.Key.Slice != "" {
+			if _, sliceErr := resolveAuthorizedSlice(ctx, s.changesets.Auth, s.changesets.Slices, optionalSubject(ctx), &corev1.SliceRef{
+				Account: entry.Key.Account,
+				Slice:   entry.Key.Slice,
+			}, authz.ActionRead); sliceErr != nil {
+				return LandEntry{}, sliceErr
+			}
+		} else {
+			return LandEntry{}, err
+		}
+	}
+	return entry, nil
+}
+
 // Wait blocks until a changeset the caller may read finishes landing.
 func (s *ServiceLandQueue) Wait(ctx context.Context, changesetID string) (LandEntry, error) {
-	if _, err := s.changesets.getChangesetForAction(ctx, optionalSubject(ctx), changesetID, authz.ActionRead); err != nil {
+	if s == nil || s.queue == nil || s.changesets == nil {
+		return LandEntry{}, status.Error(codes.FailedPrecondition, "land queue is not configured")
+	}
+	cs, err := s.changesets.getChangesetForAction(ctx, optionalSubject(ctx), changesetID, authz.ActionRead)
+	if err != nil {
 		return LandEntry{}, err
 	}
-	entry, err := s.queue.Wait(ctx, changesetID)
+	entry, err := s.queue.Wait(ctx, cs.GetId())
 	if err != nil {
 		return LandEntry{}, landQueueGRPCError(err)
 	}
@@ -287,13 +386,18 @@ func (s *ServiceLandQueue) Wait(ctx context.Context, changesetID string) (LandEn
 
 // List lists the land lane of a slice the caller may read.
 func (s *ServiceLandQueue) List(ctx context.Context, slice *corev1.SliceRef, targetRef string, includeTerminal bool) ([]LandEntry, error) {
+	if s == nil || s.queue == nil || s.changesets == nil {
+		return nil, status.Error(codes.FailedPrecondition, "land queue is not configured")
+	}
 	if slice == nil {
 		return nil, status.Error(codes.InvalidArgument, "slice is required")
 	}
-	if _, err := resolveAuthorizedSlice(ctx, s.changesets.Auth, s.changesets.Slices, optionalSubject(ctx), slice, authz.ActionRead); err != nil {
+	resolved, err := resolveAuthorizedSlice(ctx, s.changesets.Auth, s.changesets.Slices, optionalSubject(ctx), slice, authz.ActionRead)
+	if err != nil {
 		return nil, err
 	}
-	return s.queue.ListContext(ctx, LandQueueKey{Account: slice.GetAccount(), Slice: slice.GetSlice(), TargetRef: targetRef}, includeTerminal), nil
+	ref := resolved.GetRef()
+	return s.queue.ListContext(ctx, LandQueueKey{Account: ref.GetAccount(), Slice: ref.GetSlice(), TargetRef: targetRef}, includeTerminal), nil
 }
 
 // Close shuts the queue down.

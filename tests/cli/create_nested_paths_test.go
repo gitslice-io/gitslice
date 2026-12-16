@@ -2,7 +2,6 @@ package cli_test
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -25,7 +24,7 @@ func TestCreateLeavesOutACopiedWorkspace(t *testing.T) {
 	writeWorkspaceFile(t, workspace, "acme/payment/deep/.gs/state.json", "{}")
 	writeWorkspaceFile(t, workspace, "acme/payment/real.go", "package payment\nconst Real = 1\n")
 	_, stderr := runCLIStreams(t, home, workspace, "create", "--all", "--message", "real change", "--submit")
-	if !strings.Contains(stderr, "skipping acme/payment/copy: it is another gs workspace") {
+	if !strings.Contains(stderr, "skipping copy: it is another gs workspace") {
 		t.Fatalf("no warning about the copied workspace: %q", stderr)
 	}
 
@@ -33,7 +32,7 @@ func TestCreateLeavesOutACopiedWorkspace(t *testing.T) {
 	runCLI(t, home, verify, "workspace", "init", "acme/payment")
 	assertWorkspaceFile(t, verify, "acme/payment/real.go", "package payment\nconst Real = 1\n")
 	for _, rel := range []string{"acme/payment/copy", "acme/payment/deep/.gs"} {
-		if _, err := os.Stat(filepath.Join(verify, filepath.FromSlash(rel))); err == nil {
+		if _, err := os.Stat(workspaceDiskPath(verify, rel)); err == nil {
 			t.Fatalf("%s was committed", rel)
 		}
 	}

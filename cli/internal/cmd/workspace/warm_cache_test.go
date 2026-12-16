@@ -186,7 +186,7 @@ mounts:
 	if err := RunInitWithOptions(appHit, deps, context.Background(), opts, "acme:app", InitOptions{WarmCache: true}); err != nil {
 		t.Fatalf("RunInitWithOptions hit: %v", err)
 	}
-	gotArtifact, err := os.ReadFile(filepath.Join(dirHit, "acme", "app", "target", "debug", "libapp.rlib"))
+	gotArtifact, err := os.ReadFile(filepath.Join(dirHit, "target", "debug", "libapp.rlib"))
 	if err != nil || string(gotArtifact) != string(artifactData) {
 		t.Fatalf("hydrated warm cache artifact = %q, err=%v", gotArtifact, err)
 	}
@@ -212,7 +212,7 @@ mounts:
 	if err := RunInitWithOptions(appMiss, deps, context.Background(), clibase.Options{Format: "text"}, "acme:app", InitOptions{WarmCache: true}); err != nil {
 		t.Fatalf("RunInitWithOptions miss should succeed best-effort: %v", err)
 	}
-	if !strings.Contains(appMiss.stdout.String(), "warm cache cargo-target (acme/app/target): miss (cold build)") {
+	if !strings.Contains(appMiss.stdout.String(), "warm cache cargo-target (target): miss (cold build)") {
 		t.Fatalf("expected clear miss message in stdout, got:\n%s", appMiss.stdout.String())
 	}
 }

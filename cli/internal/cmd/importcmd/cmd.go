@@ -95,7 +95,7 @@ func NewImportCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.
 	importCmd := &cobra.Command{
 		Use:   "import <source>",
 		Short: "Import a Git repository under a mounted path",
-		Args:  clibase.ExactArgs(1, "gs import <source> --mount /acme/payment/vendor/repo [--slice payment|acme/payment] [--mode shallow|deep] [--local]"),
+		Args:  clibase.ExactArgs(1, "gs import <source> --mount /acme/payment/vendor/repo [--slice payment|acme:payment] [--mode shallow|deep] [--local]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := importMode
 			if importDeep {
@@ -136,9 +136,9 @@ func NewMigrateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra
 			"  2. Creates a dedicated slice over that folder.\n" +
 			"  3. Stores your GitHub PAT as a slice secret (when --token-env or --token-file is given).\n" +
 			"  4. Configures continuous Git mirroring back to GitHub (with --mirror-changesets enabled).\n" +
-			"  5. Prints the exact 2-line GitHub Actions branch rule and .gitslice/automations.yaml snippet\n" +
-			"     to keep your existing GitHub Actions gating gs submit.\n\n" +
-			"Everything is reversible with `gs slice mirror rm <account>/<slice>`.",
+			"  5. Prints the exact 2-line GitHub Actions branch rule and .gitslice/config.yaml snippet\n" +
+			"     to keep your existing GitHub Actions gating gs land / gs submit.\n\n" +
+			"Everything is reversible with `gs slice mirror rm <account>:<slice>`.",
 		Args: clibase.ExactArgs(1, "gs migrate github <owner/repo|https://github.com/owner/repo>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runMigrateGitHub(app, deps, cmd.Context(), *opts, args[0], m)

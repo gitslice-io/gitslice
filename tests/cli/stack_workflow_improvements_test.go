@@ -215,7 +215,7 @@ func TestStackMoveSwapBeforeReorderAndFlagAliases(t *testing.T) {
 
 	// Test -m shorthand on gs insert and --title alias on gs detach!
 	runCLI(t, home, workspace, "switch", csC)
-	if err := os.Remove(filepath.Join(workspace, "acme/payment/c.go")); err != nil {
+	if err := os.Remove(workspaceDiskPath(workspace, "acme/payment/c.go")); err != nil {
 		t.Fatal(err)
 	}
 	writeWorkspaceFile(t, workspace, "acme/payment/mid.go", "package payment\nconst Mid = 9\n")

@@ -51,7 +51,10 @@ func TestCachedTreeCloneIsolationAndStatCache(t *testing.T) {
 	}
 	WriteStatCacheWithBase(ws1, map[string]StatCacheEntry{"repo/sub/hello.txt": statEntry}, snap.Files)
 
-	key := TreeTemplateCacheKey("slice_1", "def_1", "sha256:c1", 2)
+	key := TreeTemplateCacheKey("slice_1", "def_1", "sha256:c1", 2, "", "")
+	if flatKey := TreeTemplateCacheKey("slice_1", "def_1", "sha256:c1", 2, LayoutFlat, "/repo"); flatKey == key {
+		t.Fatalf("TreeTemplateCacheKey collided between nested and flat layouts: %q", key)
+	}
 	SaveCachedTree(cacheRoot, key, ws1, TreeTemplateMeta{
 		SliceID:        "slice_1",
 		DefinitionHash: "def_1",

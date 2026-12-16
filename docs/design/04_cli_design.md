@@ -24,17 +24,18 @@ Related documents:
 The CLI is Gitslice-native, not a thin wrapper around Git. Gitslice has
 first-class concepts that Git does not own:
 
-- account-rooted global paths
-- slices (`account:slice`, with `account/slice` accepted as an alias)
-- changesets and patchsets
-- server-side submit validation, required checks, and approvals
+- account-rooted global paths (projected flat at the workspace root for single-path slices by default, with `--preserve-root` available for legacy nesting)
+- slices (`account:slice` canonical, with `account/slice` accepted as an alias)
+- changesets and revisions (`v1`, `v2`, …; stored as patchsets)
+- queue-first server-side landing (`gs land`) with validation, required checks, and approvals
 - Git projection as a boundary compatibility layer
-- lazy FUSE workspaces with local checkpoints, rewind, and fork
+- auto-sized workspaces (`--eager` CoW checkouts and unified `--lazy` FUSE/NFS mounts)
+- unified `.gitslice/config.yaml` folder configuration
 - conflict state as explicit patchset data
 
 ## 2. Core UX Rules
 
-1. The user works in a sparse Gitslice workspace (full checkout or lazy FUSE mount), not a full global checkout.
+1. The user works in a sparse Gitslice workspace (auto-sized CoW checkout or unified `--lazy` FUSE/NFS mount), not a full global checkout.
 2. Each workspace is bound to exactly one slice.
 3. The bound workspace slice is the authoring slice for changesets created from that workspace.
 4. If local edits are not fully contained by the bound slice, the CLI stops and asks the user to move that work to another workspace.
@@ -49,14 +50,13 @@ The implemented CLI (`cli/cli.go`, `cli/internal/cmd/<domain>/`) organizes comma
 ### 3.1 Workspace, Changeset, and History Workflow (Top-Level)
 
 ```text
-gs init [slice|account:slice] [dir] [--changeset <id-or-handle>] [--warm-cache] [--trust-hooks] [--lazy] [--lazy-tree] [--backend auto|fuse|nfs] [--read-only] [--prefetch <glob>] [--redirect <path>]
-gs status [--local] [--relative]                  # alias: st
+gs init [slice|account:slice] [dir] [--eager | --lazy] [--preserve-root] [--changeset <id-or-handle>] [--warm-cache] [--trust-hooks] [--backend auto|fuse|nfs] [--read-only] [--prefetch <glob>] [--redirect <path>]
+gs status [--local] [--relative]                  # alias: st (prints automatic peer draft overlap warnings)
 gs diff [commit-or-changeset] [commit] [--against <other-cs>] [--from ps --to ps] [--name-only] [--stat] [-U n]
 gs cs diff [changeset] [--patchset ps] [--from ps --to ps] [--name-only] [--stat] [-U n]
 gs sync [--merge line|manual|ours|theirs]
-gs create -m <title> [--description ...] [--base cs] [--root] [--sibling] [--all] [--submit] [--if-changed|--allow-empty] [--yes]
-gs modify [--all] [-m <title>] [--no-update-dependents] [--submit] [--watch-timeout 15m]
-gs submit [changeset] [--with-dependencies] [--subtree <cs>] [--no-watch] [--watch-timeout 15m]
+gs push [-m <title>] [-d <text>] [--new] [--land] [--all] [--if-changed] [--yes] [--no-verify] [--no-local-ci]
+gs land [changeset] [--wait] [--status] [--list] [--cancel] [--no-push] [--auto-merge] [--override-check <name>] [--override-reason <text>]
 gs stack [dependency-tree]
 gs deps [dependency-tree]
 gs update-dependents [changeset] [--children|--all|--continue]   # alias: gs restack
@@ -76,17 +76,16 @@ gs ci [--stream] [--cpus <n>] [--memory <size>]      # run workspace checks loca
 gs ci logs [check] [--all] [--tail n]                # print saved logs from the last local gs ci run
 ```
 
+(`gs create`, `gs modify`, and `gs submit` remain available as compatibility aliases for `gs push` and `gs land`.)
+
 ### 3.2 Lazy Workspaces & Local Cache
 
 ```text
-gs mount <dir> | <slice> <dir> [--workspace id] [--ensure] [--foreground] [--read-only] [--prefetch <glob>] [--redirect <path>]
+gs mount <dir> | <slice> <dir> [--workspace id] [--ensure] [--foreground] [--preserve-root] [--read-only] [--prefetch <glob>] [--redirect <path>]
 gs mount list | status [dir|id] | discard <dir|id> --yes | redirect add|list|remove|fixup
 gs unmount <dir|id>
 gs fetch [path...] [--workspace id|dir]
 gs restore <path>... | --all
-gs checkpoint [-m <message>] | list
-gs rewind [checkpoint]
-gs fork <checkpoint> <dir>
 gs cache [stats | status | prune [--max-size SIZE] [--older-than DURATION] [--dry-run] | mount [--name <name>] [--scope main|draft:<id>] | push [--name <name>] [--scope main|draft:<id>] [--changeset <id>] [--force] | list [--name <name>] [--scope <scope>] [--slice <slice>] [--limit <n>] [--include-expired] | delete <snapshot-id> [--slice <slice>]]
 ```
 
@@ -94,7 +93,7 @@ gs cache [stats | status | prune [--max-size SIZE] [--older-than DURATION] [--dr
 
 ```text
 gs auth ...            # login, status, token, logout, register-agent, keys, gen-service-key, mint-service-token
-gs claims ...          # list, accept (co-ownership of registered agents)
+gs claims ...          # list, accept (co-ownership of self-registered agents)
 gs account ...         # create-org, members, set-member, remove-member, invite, invitations, accept, decline, cancel-invite, use, current, profile, set-profile, runners, set-runner
 gs group ...           # create, list, show, delete, add, rm
 gs slice ...           # alias: slices; create, list, info, paths, history, update [--merge-queue-mode], set-runner, secret, delete, rename, archive, unarchive, member, mirror
@@ -105,10 +104,9 @@ gs shell               # interactive remote file shell
 gs import <source>     # shallow or deep Git repository import into a mounted path
 gs tag ...             # create, list (immutable slice tags)
 gs issue ...           # list, view, claim, release (slice issues and atomic agent lease claims)
-gs intent ...          # declare, list (ls), clear (rm/delete) path editing intents
-gs runner ...          # start [--events-only|--once|--agent-harness|--agent-sandbox|--agent-runtime|--agent-proxy], status, stats, expose, unexpose, stop, rename, label, doctor, install [--events-only], uninstall, poll [--once]
-gs agent ...           # create (delegated AI coding agent accounts)
-gs policy ...          # [folder] inspect resolved .gitslice/ rules
+gs runner ...          # start [--account --label|--events-only|--once|--agent-harness|--agent-sandbox|--agent-runtime|--agent-proxy], status, stats, expose (cross-account), unexpose, stop, rename, label, doctor, install [--account --label|--events-only], uninstall, poll [--once]
+gs agent ...           # enroll (primary account-owned agent onboarding), create (compatibility)
+gs policy ...          # [folder] inspect resolved .gitslice/config.yaml rules
 gs secret ...          # ls/list, create, update, rm/delete/remove, env
 gs auto ...            # aliases: automation, automations; ls/list, runs, show, logs, watch, run, rerun, allow, approve-ci, cancel, inspect, validate
 gs mcp                 # stdio Model Context Protocol server
@@ -144,9 +142,9 @@ gs auth login
 gs init nico:home ./home
 cd home
 gs status
-gs create -m "update notes"
+gs push -m "update notes"
 gs diff
-gs submit
+gs land --wait
 ```
 
 ## 4. Auth, Accounts, and Context
@@ -244,27 +242,28 @@ User aliases expand the first command token once before Cobra flag parsing (no s
 
 ## 5. Workspaces, Object Cache, and Upload Batching
 
-### 5.1 Full Checkouts & Lazy Workspaces
+### 5.1 Auto-Sized Checkouts, Flat Single-Path Layout & Unified Lazy Workspaces
 
 ```bash
-gs init <slice|account:slice> [dir]
+gs init <slice|account:slice> [dir] [--eager | --lazy] [--preserve-root]
 gs init [slice|account:slice] [dir] --changeset <id-or-handle>
-gs init --lazy <slice|account:slice> [dir] [--changeset <id-or-handle>] [--read-only] [--prefetch <glob>]
+gs init --lazy <slice|account:slice> [dir] [--preserve-root] [--changeset <id-or-handle>] [--read-only] [--prefetch <glob>]
 gs workspace hydrate <path> [path...]
 gs workspace delete [dir] [--force]
 gs workspace agent-setup [--harness claude|codex|agy|opencode|pi|all] [--config <path>] [--dry-run]
 gs sync [--merge line|manual|ours|theirs]
 ```
 
-- **Full checkout (`gs init`)**: requires an empty target directory (creating `[dir]` if provided), binds the workspace to one slice, hydrates included paths through the global object cache, and preserves canonical account-rooted paths below the workspace root (e.g. `/nic/hello/readme.md` -> `nic/hello/readme.md`).
-- **Materialize an open changeset (`gs init --changeset <id-or-handle>`)**: initializes a fresh workspace directly at the changeset's base commit (inferring the slice when omitted), hydrates its base plus effective edits through the changeset, and records `ActiveStackID`, `CurrentChangesetID`, and `CurrentPatchsetID` in `.gs/state.json` (also works with `--lazy`).
-- **Lazy workspace (`gs init --lazy`)**: mounts the slice via FUSE on Linux and macOS (see [30_lazy_workspaces.md](30_lazy_workspaces.md)). Only the directory listing is fetched upfront; file contents are fetched on first read with tree-walk readahead and stored in the shared object cache. Local edits stay in the workspace's local overlay until `gs create` or `gs modify`. A single background supervisor (`gs mountd`) serves all lazy workspaces for the user and exits when the last is unmounted. `gs mount`, `gs unmount`, `gs fetch`, `gs restore`, `gs checkpoint`, `gs rewind`, and `gs fork` manage lazy mounts and local edit checkpoints.
+- **Auto-sized `gs init` (`--eager` / `--lazy`)**: requires an empty target directory (creating `[dir]` if provided) and binds the workspace to one slice. When neither `--eager` nor `--lazy` is passed, `gs init` inspects `Slice.estimated_file_count` / `estimated_total_bytes` to choose a copy-on-write shared-cache checkout for small/medium slices or a unified `--lazy` mount for large slices.
+- **Flat single-path layout (`--preserve-root`)**: when a slice has a single included folder (`len(included_paths) == 1 && included_paths[0] != "/"`), new workspaces default to flat layout (`Layout: "flat"`, `RootPrefix: included_paths[0]` in `.gs/slice.json` / `mount.json`), projecting files directly at the workspace root (`README.md` instead of `acme/app/README.md`). Pass `--preserve-root` to opt into the legacy account-rooted layout; multi-path slices and existing on-disk workspaces (`Layout: ""`) keep account-rooted paths automatically.
+- **Materialize an open changeset (`gs init --changeset <id-or-handle>`)**: initializes a fresh workspace directly at the changeset's base commit (inferring the slice when omitted), hydrates its base plus effective edits through the changeset, and records `ActiveStackID`, `CurrentChangesetID`, and `CurrentPatchsetID` in `.gs/state.json` (also works with `--eager` / `--lazy` / `--preserve-root`).
+- **Unified lazy workspace (`gs init --lazy`)**: mounts the slice via kext-less local NFSv3 on macOS or FUSE 3 on Linux (see [30_lazy_workspaces.md](30_lazy_workspaces.md)). Directory listings and file contents load on demand (no separate `--lazy-tree` flag) with tree-walk readahead and a shared object cache. Local edits stay in the workspace's local overlay until `gs push` (or `gs create` / `gs modify`). A single background supervisor (`gs mountd`) serves all lazy workspaces for the user and exits when the last is unmounted. `gs mount`, `gs unmount`, `gs fetch`, and `gs restore` manage lazy mounts.
 
 Workspace metadata under `.gs/`:
 
 ```text
 .gs/
-  slice.json          # bound slice ref, slice_id, definition hash
+  slice.json          # bound slice ref, slice_id, layout, root_prefix, definition hash
   state.json          # base commit, active changeset/stack state
   base_snapshot.json  # hydrated file manifest for the base commit
   stat_cache.json     # path -> (size, mtime, mode, content_hash) to skip rehashing unchanged files
@@ -274,30 +273,31 @@ Workspace metadata under `.gs/`:
 
 When a slice's `included_paths` are nested under parent folders (e.g., `/acme/payments/checkout`), `gs init` best-effort reads ancestor `AGENTS.md` and `CLAUDE.md` files via `RepositoryService.ReadFile` (skipping `NotFound` / `PermissionDenied`, with zero extra RPCs for root-level slices), materializes them read-only (`0444`) under `.gs/ancestor-guides/<relpath>`, and refreshes them on `gs sync`.
 
-`gs workspace agent-setup` parses `.gitslice/agent.yaml` (validated by `gs validate --kind agent`) and projects `ignore` globs and MCP hints into `.claude/settings.json` while preserving existing user settings, and symlinks configured `skills` into the selected coding agent harness directories (`claude`, `codex`, `agy`, `opencode`, `pi`, or `all`). Supports `--dry-run` and `--json`.
+`gs workspace agent-setup` parses `.gitslice/config.yaml` (`agent:` section, with legacy `.gitslice/agent.yaml` fallback; validated by `gs validate`) and projects `ignore` globs and MCP hints into `.claude/settings.json` while preserving existing user settings, and symlinks configured `skills` into the selected coding agent harness directories (`claude`, `codex`, `agy`, `opencode`, `pi`, or `all`). Supports `--dry-run` and `--json`.
 
 Auth credentials are never written under `.gs/`.
 
 ### 5.2 Global Object Cache & `UploadBlobs` Batching
 
-All workspaces and lazy mounts for a local user share a content-addressed object cache (`~/.cache/gitslice/objects/sha256/<2>/<2>/<digest>`, overridable via `GITSLICE_CACHE_DIR` / `GS_CLIENT_CACHE_DIR`). `gs cache stats` and `gs cache prune [--max-size SIZE] [--older-than DURATION] [--dry-run]` inspect and LRU-evict unpinned entries above `GITSLICE_CACHE_MAX_BYTES` / `GS_CACHE_MAX` (default 10 GiB) using CoW/hardlink-safe `os.Remove` while preserving pinned objects (checkpoints, sync conflicts, active lazy mounts) and in-progress `.tmp`/`.partial` files. Warm build-cache mounts declared in `.gitslice/cache.yaml` are managed via `gs init --warm-cache` and `gs cache mount|push|list|delete` ([45_warm_build_cache_and_gc.md](45_warm_build_cache_and_gc.md)).
+All workspaces and lazy mounts for a local user share a content-addressed object cache (`~/.cache/gitslice/objects/sha256/<2>/<2>/<digest>`, overridable via `GITSLICE_CACHE_DIR` / `GS_CLIENT_CACHE_DIR`). `gs cache stats` and `gs cache prune [--max-size SIZE] [--older-than DURATION] [--dry-run]` inspect and LRU-evict unpinned entries above `GITSLICE_CACHE_MAX_BYTES` / `GS_CACHE_MAX` (default 10 GiB) using CoW/hardlink-safe `os.Remove` while preserving pinned objects (sync conflicts, active lazy mounts) and in-progress `.tmp`/`.partial` files. Warm build-cache mounts declared in `.gitslice/config.yaml` (`cache:` section, or legacy `.gitslice/cache.yaml`) are managed via `gs init --warm-cache` and `gs cache mount|push|list|delete` ([45_warm_build_cache_and_gc.md](45_warm_build_cache_and_gc.md)).
 
-When scanning and uploading workspace edits (`gs create`, `gs modify`, `gs fs upload`):
+When scanning and uploading workspace edits (`gs push`, `gs create`, `gs modify`, `gs fs upload`):
 
 1. **Stat cache**: `.gs/stat_cache.json` records each path's size, mtime, mode, and SHA-256 content hash so unchanged files are not re-read on every scan (see [28_benchmarks.md](28_benchmarks.md)).
 2. **Bounded hashing**: changed files are hashed with a bounded worker pool into the global object cache.
 3. **Batch availability check**: `BlobService.GetBlobStatus` checks which content hashes the server already has for the slice.
 4. **Batched & streaming upload** (`cli/internal/transfer/upload.go`): missing small blobs are grouped into gzip-compressed `BlobService.UploadBlobs` batches (up to 256 blobs or 4 MiB per call) and uploaded concurrently (default `min(max(4, 2*NumCPU), 16)` workers). Blobs larger than the stream threshold use `BlobService.UploadBlobStream`. If a server returns `Unimplemented` for `UploadBlobs`, the CLI falls back transparently to individual `UploadBlob` calls.
 
-### 5.3 Workspace Sync (`gs sync`)
+### 5.3 Workspace Sync (`gs sync`) & Automatic Draft Overlap Warnings
 
 `gs sync` advances the workspace to the latest accepted `refs/global/main` head (or restacks the workspace's dependency tree via `ChangesetStackService.Restack` when an active draft changeset is part of a dependency tree).
 
-Sync compares base `B`, local `L`, and remote `R`, defaulting to `--merge line` (with `manual`, `ours`, and `theirs` also supported) and applying `.gitslice/merge.yaml` rules where configured (including local `merge: regenerate` commands unless `--no-regenerate` is passed; see [07_conflict_resolution.md](07_conflict_resolution.md#75-merge-rules-for-lockfiles-and-generated-files)):
+Sync compares base `B`, local `L`, and remote `R`, defaulting to `--merge line` (with `manual`, `ours`, and `theirs` also supported) and applying `.gitslice/config.yaml` (`merge:` rules, with legacy `.gitslice/merge.yaml` fallback, including local `merge: regenerate` commands unless `--no-regenerate` is passed; see [07_conflict_resolution.md](07_conflict_resolution.md#75-merge-rules-for-lockfiles-and-generated-files)):
 
 - Non-conflicting remote updates are applied in place; non-conflicting local edits are preserved; non-overlapping text edits are three-way merged.
 - Remaining conflicts are materialized (conflict markers for text files, preserved local content plus side metadata in `.gs/conflicts.json` for binary/delete-modify/directory conflicts) and `gs sync` exits with code `3`.
-- When an active draft changeset exists, `gs sync` records a new sync/rebase patchset on the server (marked as a `conflict` patchset if unresolved conflicts remain). After resolving conflicts locally, `gs modify` creates a clean patchset and clears `.gs/conflicts.json`.
+- When an active draft changeset exists, `gs sync` records a new sync/rebase revision on the server (marked as a `conflict` patchset if unresolved conflicts remain). After resolving conflicts locally, `gs push` creates a clean revision and clears `.gs/conflicts.json`.
+- **Automatic peer draft overlap warnings**: `gs status`, `gs diff`, `gs sync`, and `gs push` automatically query open draft changesets on the slice (`ChangesetService.ListChangesets`) and warn non-blockingly whenever local edits overlap another author's open draft (replacing manual `gs intent`).
 
 ## 6. Slice Commands (`gs slice`)
 
@@ -329,7 +329,7 @@ gs slice delete <slice|account:slice> --yes
 
 ## 7. Changeset & Dependency Commands
 
-Top-level verbs are the primary day-to-day workflow (`gs create`, `gs modify`, `gs submit`, `gs deps`, `gs update-dependents`, `gs switch`, `gs up`, `gs down`, `gs top`, `gs bottom`, `gs move`, `gs insert`, `gs detach`), complemented by `gs cs` subcommands for inspection, editing metadata, collaboration, approval, and administration:
+Top-level verbs are the primary day-to-day workflow (`gs push`, `gs land`, `gs stack`, `gs deps`, `gs update-dependents`, `gs switch`, `gs up`, `gs down`, `gs top`, `gs bottom`, `gs move`, `gs reorder`, `gs insert`, `gs detach`), complemented by `gs cs` subcommands for inspection, editing metadata, collaboration, approval, and administration (with `gs create`, `gs modify`, and `gs submit` kept as compatibility aliases):
 
 ```bash
 gs cs list [--slice <slice>] [--status <status>] [--limit n]
@@ -348,20 +348,20 @@ gs cs abandon [changeset] [--reason <reason>]
 
 (`gs cs create`, `gs cs update`, `gs cs submit`, and `gs cs diff` also remain available under `gs cs`.)
 
-### 7.1 Changeset Display IDs (`ShortChangesetID`)
+### 7.1 Changeset Display IDs (`ShortChangesetID`) & Revision Labels (`v1`, `v2`)
 
-User-facing text output, web links, and Git push messages identify changesets by their **10-character hex prefix** (`model.ShortChangesetID`, i.e. the first 10 hex characters after `cs_`, such as `97048df407`). Patchsets are displayed as `<short-id>.<number>` (e.g. `97048df407.2`) or by patchset number within a changeset (`1`, `2 current`).
+User-facing text output, web links, and Git push messages identify changesets by their **10-character hex prefix** (`model.ShortChangesetID`, i.e. the first 10 hex characters after `cs_`, such as `97048df407`). Revisions (patchsets) are displayed as `v1`, `v2`, … (and `<short-id>.<number>` when addressed explicitly). Single-changeset workspaces omit redundant `dependencies: stk_*` / `stack: stk_*` lines until a second stacked changeset exists.
 
 - Canonical `cs_...` and `ps_...` IDs remain API/storage identifiers and are accepted anywhere a changeset or patchset selector is expected.
 - Every command that creates or lands a changeset prints the short changeset ID and its web link (`view: https://gitslice.io/cs/<short-id>`). When a commit is created, the commit ID is printed separately and labelled as a commit, not a changeset ID.
 - `gs cs link` and server changeset lookups also resolve a landed commit's ID (full or 12-char prefix) to the changeset that landed it.
 
-### 7.2 Create, Modify, and Submit Behavior
+### 7.2 `gs push` and Queue-First `gs land` Behavior
 
-- **No-op protection**: with no workspace edits, `gs create` (and `gs cs create`) fails with `nothing_to_change`. Pass `--if-changed` to exit 0 as a no-op (useful in scheduled jobs) or `--allow-empty` to create an empty changeset explicitly.
-- **One-step `--submit`**: `gs create --submit` and `gs modify --submit` wait for required checks that have not yet reported (polling every 5s up to `--watch-timeout`, default `15m`), submit, and wait for publish. Non-transient blockers (failing checks, missing approvals) return immediately with exit code `1` (`submit_blocked`) while leaving the changeset open.
-- **Waiting for publish**: `gs submit` waits until the changeset reaches `submitted` status by default; `--no-watch` returns immediately after submit admission (`pending_publish`), and `gs cs status --watch` resumes waiting.
-- **Dependent changesets**: see [15_stacked_changesets.md](15_stacked_changesets.md) for the full base/dependent workflow (`--base`, `--root`, `--sibling`, `gs deps`, `gs update-dependents`, `gs move`, `gs insert`, `gs detach`).
+- **Unified `gs push`**: creates a new changeset (`v1`) when no active changeset is checked out, or pushes a new revision (`v2`, `v3`, …) onto the active changeset and restacks dependents. Pass `--new` to stack a new child changeset onto the active draft, `--land` to enqueue landing immediately, or `--if-changed` to exit 0 cleanly when there are no pending edits.
+- **Queue-first `gs land`**: pushes dirty local edits first (unless `--no-push`), then calls `ChangesetService.EnqueueLand` so the SQL-backed `LandQueue` lands the changeset onto `refs/global/main` as soon as required checks and approvals turn green (with `--wait` to stream progress until landed, `--status` / `--list` / `--cancel` for queue management, `--auto-merge`, `--override-check` / `--override-reason` for account admins, and graceful fallback to `SubmitChangeset` on older servers).
+- **Compatibility aliases (`gs create`, `gs modify`, `gs submit`)**: remain supported for existing scripts and automation hooks.
+- **Dependent changesets**: see [15_stacked_changesets.md](15_stacked_changesets.md) for the full base/dependent workflow (`--new`, `--base`, `--root`, `--sibling`, `gs stack`, `gs deps`, `gs update-dependents`, `gs move`, `gs reorder`, `gs insert`, `gs detach`).
 
 ## 8. Remote Files (`gs fs`, `gs shell`) & Import (`gs import`)
 
@@ -461,10 +461,10 @@ Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18
 ### 10.6 Per-User GitHub Identity (`gs auth github`) & Native Local Hooks (`gs hooks`)
 
 - **`gs auth github [--from-gh | --token TOKEN | --token-stdin | --status | --delete] [--host github.com]`**: links, inspects, or disconnects a user's encrypted, host-bound GitHub personal access token for per-user PR attribution on mirrored slices (`--pr-identity` / `--require-user-identity` on `gs slice mirror set`; see [35_git_mirrors.md](35_git_mirrors.md)).
-- **`gs hooks status | trust | untrust | run [pre-create|pre-modify|commit-msg]`**: manages local workspace hooks defined in `.gitslice/hooks.yaml` (validated by `gs validate`, `contracts/hooks`, `proto/config/v1/hooks.proto`).
+- **`gs hooks status | trust | untrust | run [pre-create|pre-modify|commit-msg]`**: manages local workspace hooks defined under `hooks:` in `.gitslice/config.yaml` (with legacy `.gitslice/hooks.yaml` fallback; validated by `gs validate`, `contracts/hooks`, `proto/config/v1/hooks.proto`).
   - Hooks are always loaded from the workspace's **landed base snapshot** (never unreviewed local working-tree edits) and never run until explicitly opted in per workspace via `gs hooks trust` (stored by canonical workspace root + SHA-256 hash in `trusted_hooks.json`).
-  - Matching trusted hooks run during `gs create` (`pre-create`, `commit-msg`) and `gs modify` (`pre-modify`, `commit-msg` when `-m` is supplied) with `GS_HOOK_EVENT`, `GS_HOOK_NAME`, `GS_WORKSPACE_ROOT`, `GS_CHANGED_FILES`, and `GS_MESSAGE`.
-  - Hooks with `autofix: true` trigger an automatic edit re-scan after exiting 0 so formatted files are included in the uploaded patchset. Pass `--no-verify` on `gs create` or `gs modify` to bypass local hooks.
+  - Matching trusted hooks run during `gs push` (and compatibility aliases `gs create` / `gs modify`) with `GS_HOOK_EVENT`, `GS_HOOK_NAME`, `GS_WORKSPACE_ROOT`, `GS_CHANGED_FILES`, and `GS_MESSAGE`.
+  - Hooks with `autofix: true` trigger an automatic edit re-scan after exiting 0 so formatted files are included in the uploaded revision. Pass `--no-verify` on `gs push` / `gs create` / `gs modify` to bypass local hooks.
 
 ## 11. Output Formatting, Help Topics, and Exit Codes
 
@@ -487,8 +487,8 @@ Stable exit codes:
 
 The following commands and capabilities are planned or deferred and are **not** part of the currently implemented CLI:
 
-- **Local operation log & undo (`gs op log|show|undo|restore`)**: durable local operation log for full checkouts (lazy workspaces already provide local `gs checkpoint` / `gs rewind` / `gs fork`).
-- **History-rewriting & conflict helpers (`gs split`, `gs squash`, `gs rebase`, `gs describe`, `gs resolve`, `gs diff --conflicts`)**: dedicated commands beyond `gs sync`, `gs modify`, `gs cs edit`, and dependency-tree operations.
+- **Local operation log & undo (`gs op log|show|undo|restore`)**: durable local operation log for workspaces.
+- **History-rewriting & conflict helpers (`gs split`, `gs squash`, `gs rebase`, `gs describe`, `gs resolve`, `gs diff --conflicts`)**: dedicated commands beyond `gs sync`, `gs push`, `gs cs edit`, and dependency-tree operations.
 - **Structured query language**: revset/fileset filter expressions such as `gs cs list -r 'touches(/acme/payment/**)'` or `gs diff -f '/acme/payment/**/*.go'`.
 - **Workspace helpers**: `gs workspace status`, `gs workspace dehydrate`, `gs workspace root`.
 - **Filesystem watcher & background pre-upload**: continuous daemon/CLI watching for pre-uploading blobs during edits (see `design/archive/18_agent_workspace_preupload.md`).

@@ -91,9 +91,10 @@ type ListEntry struct {
 	Files         int      `json:"files"`
 	IncludedPaths []string `json:"included_paths,omitempty"`
 	FilesUnder    string   `json:"files_under,omitempty"`
+	Layout        string   `json:"layout,omitempty"`
+	RootPrefix    string   `json:"root_prefix,omitempty"`
 	Backend       string   `json:"backend,omitempty"`
 	ReadOnly      bool     `json:"read_only,omitempty"`
-	LazyTree      bool     `json:"lazy_tree,omitempty"`
 	ChangesetID   string   `json:"changeset_id,omitempty"`
 	StackID       string   `json:"stack_id,omitempty"`
 	Redirects     []string `json:"redirects,omitempty"`
@@ -118,10 +119,11 @@ func runMountList(app clibase.App, deps Deps, opts clibase.Options) error {
 			BaseCommitID:  rec.BaseCommit,
 			Files:         rec.Files,
 			IncludedPaths: rec.IncludedPaths,
-			FilesUnder:    workspaceFilesLocation(rec.IncludedPaths),
+			FilesUnder:    workspaceFilesLocationForRecord(rec),
+			Layout:        rec.Layout,
+			RootPrefix:    rec.RootPrefix,
 			Backend:       clibase.FirstNonEmpty(rec.Backend, mountd.BackendAuto),
 			ReadOnly:      rec.ReadOnly,
-			LazyTree:      rec.LazyTree,
 			ChangesetID:   wsState.CurrentChangesetID,
 			StackID:       wsState.ActiveStackID,
 			Redirects:     RedirectPaths(rec.Redirects),
@@ -163,7 +165,11 @@ func runMountStatus(app clibase.App, deps Deps, ctx context.Context, opts clibas
 		if got, err := CallDaemon(app, deps, rec.ID, mountd.ControlRequest{Op: "edits"}); err == nil {
 			count := 0
 			for _, edit := range got.Edits {
-				if mountd.IsRedirectedPath(rec.Redirects, edit.Path) {
+				checkPath := edit.Path
+				if vfsPath, ok := rec.GlobalToVFSPath(edit.Path); ok {
+					checkPath = vfsPath
+				}
+				if mountd.IsRedirectedPath(rec.Redirects, checkPath) {
 					continue
 				}
 				count++

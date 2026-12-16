@@ -293,6 +293,6 @@ func runStats(app clibase.App, deps Deps, opts clibase.Options) error {
 		fmt.Fprintf(w, "check-cache: %s\n", humanBytes(aux.CheckCacheBytes))
 	}
 	fmt.Fprintf(w, "total: %s\n", humanBytes(totalBytes))
-	fmt.Fprintf(w, "limit: %s (%s)\npinned: %d (checkpoints and sync conflicts; never pruned)\n", maxStr, limitLabel, len(pins))
+	fmt.Fprintf(w, "limit: %s (%s)\npinned: %d (sync conflicts and active lazyfs refs; never pruned)\n", maxStr, limitLabel, len(pins))
 	return nil
 }

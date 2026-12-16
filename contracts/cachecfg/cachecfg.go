@@ -90,6 +90,10 @@ type rawFile struct {
 	Mounts  []rawMount `yaml:"mounts"`
 }
 
+type rawUnifiedSection struct {
+	Mounts []rawMount `yaml:"mounts"`
+}
+
 type rawMount struct {
 	Name         string    `yaml:"name"`
 	MountPath    string    `yaml:"mount_path"`
@@ -100,7 +104,7 @@ type rawMount struct {
 	WriteOn      *[]string `yaml:"write_on"`
 }
 
-// Parse parses and strictly validates a .gitslice/cache.yaml document for folder dir.
+// Parse parses and strictly validates a legacy .gitslice/cache.yaml document for folder dir.
 func Parse(dir string, data []byte) (*File, error) {
 	prefix := strings.TrimSuffix(dir, "/") + "/" + ConfigName
 	if len(bytes.TrimSpace(data)) == 0 {
@@ -115,19 +119,95 @@ func Parse(dir string, data []byte) (*File, error) {
 	if raw.Version != 1 {
 		return nil, fmt.Errorf("%s: version must be 1", prefix)
 	}
-	if len(raw.Mounts) == 0 {
+	return buildFile(dir, prefix, raw.Mounts)
+}
+
+// ParseConfig extracts and validates the cache section from a unified
+// .gitslice/config.yaml document for folder dir. Returns (nil, false, nil)
+// when the cache section is absent.
+func ParseConfig(dir string, data []byte) (*File, bool, error) {
+	env, err := gitslicecfg.ParseUnifiedEnvelope(data)
+	if err != nil {
+		return nil, false, err
+	}
+	if env.Cache == nil {
+		return nil, false, nil
+	}
+	f, err := ParseUnifiedNode(dir, env.Cache)
+	if err != nil {
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+// ParseUnifiedNode parses the raw YAML node of the top-level "cache" section
+// inside .gitslice/config.yaml. Accepts either a mapping with mounts or a bare
+// sequence of cache mounts.
+func ParseUnifiedNode(dir string, node *yaml.Node) (*File, error) {
+	prefix := strings.TrimSuffix(dir, "/") + "/" + gitslicecfg.UnifiedConfigPath
+	resolved, err := gitslicecfg.CloneNodeWithoutAliases(node)
+	if err != nil {
+		return nil, fmt.Errorf("%s: cache: %w", prefix, err)
+	}
+	if resolved == nil || resolved.Kind == 0 {
+		return nil, fmt.Errorf("%s: mounts must contain at least one mount", prefix)
+	}
+	switch resolved.Kind {
+	case yaml.SequenceNode:
+		var mounts []rawMount
+		if err := gitslicecfg.DecodeNodeStrict(resolved, &mounts); err != nil {
+			return nil, fmt.Errorf("%s: cache: %w", prefix, err)
+		}
+		return buildFile(dir, prefix, mounts)
+	case yaml.MappingNode:
+		var sec rawUnifiedSection
+		if err := gitslicecfg.DecodeNodeStrict(resolved, &sec); err != nil {
+			return nil, fmt.Errorf("%s: cache: %w", prefix, err)
+		}
+		return buildFile(dir, prefix, sec.Mounts)
+	default:
+		return nil, fmt.Errorf("%s: cache must be a mapping or list of mounts", prefix)
+	}
+}
+
+// ParseFile parses either a unified .gitslice/config.yaml or legacy
+// .gitslice/cache.yaml based on configPath.
+func ParseFile(configPath string, data []byte) (*File, bool, error) {
+	dir := gitslicecfg.ConfigDir(configPath, ConfigName)
+	if gitslicecfg.IsUnifiedConfigPath(configPath) {
+		return ParseConfig(dir, data)
+	}
+	f, err := Parse(dir, data)
+	if err != nil {
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+// IsConfigPath reports whether p is a unified .gitslice/config.yaml or legacy
+// .gitslice/cache.yaml path.
+func IsConfigPath(p string) bool {
+	if gitslicecfg.IsUnifiedConfigPath(p) {
+		return true
+	}
+	cleaned := path.Clean(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/")))
+	return cleaned == ConfigName || strings.HasSuffix(cleaned, "/"+ConfigName)
+}
+
+func buildFile(dir, prefix string, rawMounts []rawMount) (*File, error) {
+	if len(rawMounts) == 0 {
 		return nil, fmt.Errorf("%s: mounts must contain at least one mount", prefix)
 	}
 
 	out := &File{
 		Version: 1,
 		Dir:     dir,
-		Mounts:  make([]Mount, 0, len(raw.Mounts)),
+		Mounts:  make([]Mount, 0, len(rawMounts)),
 	}
-	seenNames := make(map[string]struct{}, len(raw.Mounts))
-	seenPaths := make([]string, 0, len(raw.Mounts))
+	seenNames := make(map[string]struct{}, len(rawMounts))
+	seenPaths := make([]string, 0, len(rawMounts))
 
-	for i, rm := range raw.Mounts {
+	for i, rm := range rawMounts {
 		idx := i + 1
 		name := strings.TrimSpace(rm.Name)
 		if err := ValidateMountName(name); err != nil {
@@ -612,9 +692,11 @@ func ConfigPaths(p string) []string {
 	return gitslicecfg.ConfigPaths("", p, ConfigName)
 }
 
-// NewResolver creates a memoized Resolver[*File] for .gitslice/cache.yaml.
+// NewResolver creates a memoized Resolver[*File] that resolves the cache
+// section from .gitslice/config.yaml first, falling back to legacy
+// .gitslice/cache.yaml during transition.
 func NewResolver(read gitslicecfg.ReadConfigFunc) *gitslicecfg.Resolver[*File] {
-	return gitslicecfg.NewResolver(ConfigName, read, Parse)
+	return gitslicecfg.NewSectionResolver(ConfigName, read, ParseConfig, Parse)
 }
 
 // LookupWithResolver finds the nearest .gitslice/cache.yaml above p in treeID.

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
@@ -15,6 +17,23 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+const (
+	sliceSizeEstimateMaxFiles = 50_001
+	sliceSizeEstimateTimeout  = 50 * time.Millisecond
+	sliceSizeCacheMaxEntries  = 256
+)
+
+type sliceSizeCacheKey struct {
+	rootTreeID  string
+	sliceID     string
+	includedKey string
+}
+
+type sliceSizeEstimate struct {
+	fileCount  int64
+	totalBytes int64
+}
 
 // SliceService implements gitslice.core.v1.SliceService for creating,
 // resolving, updating, sharing, tagging, and mirroring slices.
@@ -27,6 +46,9 @@ type SliceService struct {
 	Objects         ObjectStore
 	Analytics       analytics.Client
 	gitMirrorRunner *gitmirror.Runner
+
+	sizeMu    sync.RWMutex
+	sizeCache map[sliceSizeCacheKey]sliceSizeEstimate
 }
 
 func (s *SliceService) CreateSlice(ctx context.Context, req *corev1.CreateSliceRequest) (*corev1.Slice, error) {
@@ -118,7 +140,12 @@ func (s *SliceService) ResolveSlice(ctx context.Context, req *corev1.ResolveSlic
 	if err != nil {
 		return nil, err
 	}
-	return resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, ref, authz.ActionRead)
+	slice, err := resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, ref, authz.ActionRead)
+	if err != nil {
+		return nil, err
+	}
+	s.populateSliceSizeEstimate(ctx, slice)
+	return slice, nil
 }
 
 func (s *SliceService) GetSlice(ctx context.Context, req *corev1.GetSliceRequest) (*corev1.Slice, error) {
@@ -130,7 +157,101 @@ func (s *SliceService) GetSlice(ctx context.Context, req *corev1.GetSliceRequest
 	if err := authorize(ctx, s.Auth, subjectID, slice, authz.ActionRead); err != nil {
 		return nil, err
 	}
+	s.populateSliceSizeEstimate(ctx, slice)
 	return slice, nil
+}
+
+// populateSliceSizeEstimate sets EstimatedFileCount and EstimatedTotalBytes on
+// slice using a bounded, short-timeout walk of the slice's HEAD tree cached by
+// (rootTreeID, sliceID, definitionVersion). If the repo is cold or the walk
+// exceeds its time budget, it skips gracefully so ResolveSlice stays fast.
+func (s *SliceService) populateSliceSizeEstimate(ctx context.Context, slice *corev1.Slice) {
+	if s == nil || s.Repository == nil || slice == nil {
+		return
+	}
+	included := slice.GetDefinition().GetIncludedPaths()
+	if len(included) == 0 {
+		return
+	}
+	targetRef, err := resolveSliceTargetRef(ctx, s.Auth, slice, "")
+	if err != nil || strings.TrimSpace(targetRef) == "" {
+		return
+	}
+	head, err := s.Repository.GetRef(ctx, targetRef)
+	if err != nil || head == nil || strings.TrimSpace(head.GetCommitId()) == "" {
+		return
+	}
+	rootTreeID, err := s.Repository.RootTreeForCommit(ctx, head.GetCommitId())
+	if err != nil || strings.TrimSpace(rootTreeID) == "" {
+		return
+	}
+	cacheKey := sliceSizeCacheKey{
+		rootTreeID:  rootTreeID,
+		sliceID:     slice.GetId(),
+		includedKey: strings.Join(included, "\x00"),
+	}
+	s.sizeMu.RLock()
+	if cached, ok := s.sizeCache[cacheKey]; ok {
+		s.sizeMu.RUnlock()
+		fc, tb := cached.fileCount, cached.totalBytes
+		slice.EstimatedFileCount = &fc
+		slice.EstimatedTotalBytes = &tb
+		return
+	}
+	s.sizeMu.RUnlock()
+
+	estCtx, cancel := context.WithTimeout(ctx, sliceSizeEstimateTimeout)
+	defer cancel()
+
+	var (
+		fileCount  int64
+		totalBytes int64
+		seen       map[string]struct{}
+	)
+	if len(included) > 1 {
+		seen = make(map[string]struct{}, 64)
+	}
+	for _, prefix := range included {
+		if fileCount >= sliceSizeEstimateMaxFiles {
+			break
+		}
+		walkErr := s.Repository.WalkTreeAtTree(estCtx, rootTreeID, prefix, "", func(entry storage.TreeEntry) (bool, error) {
+			if entry.Kind == "dir" {
+				return true, nil
+			}
+			if seen != nil {
+				if _, dup := seen[entry.Path]; dup {
+					return true, nil
+				}
+				seen[entry.Path] = struct{}{}
+			}
+			fileCount++
+			if entry.Size > 0 {
+				totalBytes += entry.Size
+			}
+			if fileCount >= sliceSizeEstimateMaxFiles {
+				return false, nil
+			}
+			return true, nil
+		})
+		if walkErr != nil && !errors.Is(walkErr, storage.ErrNotFound) {
+			return
+		}
+		if estCtx.Err() != nil && fileCount < sliceSizeEstimateMaxFiles {
+			return
+		}
+	}
+
+	s.sizeMu.Lock()
+	if s.sizeCache == nil || len(s.sizeCache) >= sliceSizeCacheMaxEntries {
+		s.sizeCache = make(map[sliceSizeCacheKey]sliceSizeEstimate, 32)
+	}
+	s.sizeCache[cacheKey] = sliceSizeEstimate{fileCount: fileCount, totalBytes: totalBytes}
+	s.sizeMu.Unlock()
+
+	fc, tb := fileCount, totalBytes
+	slice.EstimatedFileCount = &fc
+	slice.EstimatedTotalBytes = &tb
 }
 
 const (

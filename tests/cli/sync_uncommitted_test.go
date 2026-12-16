@@ -37,7 +37,7 @@ func TestSyncMergesUncommittedEdits(t *testing.T) {
 	assertWorkspaceFile(t, mine, "acme/payment/shared.txt", "ONE\ntwo\nthree\nfour\nFIVE\n")
 	assertWorkspaceFile(t, mine, "acme/payment/mine.txt", "only mine\n")
 	assertWorkspaceFile(t, mine, "acme/payment/theirs.txt", "theirs\n")
-	backups, _ := filepath.Glob(filepath.Join(mine, ".gs", "sync-backup", "*", "acme", "payment", "shared.txt"))
+	backups, _ := filepath.Glob(filepath.Join(mine, ".gs", "sync-backup", "*", "shared.txt"))
 	if len(backups) != 1 {
 		t.Fatalf("backups = %v", backups)
 	}

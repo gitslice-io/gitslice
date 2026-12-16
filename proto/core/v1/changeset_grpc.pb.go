@@ -34,9 +34,10 @@ const (
 	ChangesetService_HandoffChangeset_FullMethodName            = "/gitslice.core.v1.ChangesetService/HandoffChangeset"
 	ChangesetService_CopyPath_FullMethodName                    = "/gitslice.core.v1.ChangesetService/CopyPath"
 	ChangesetService_MovePath_FullMethodName                    = "/gitslice.core.v1.ChangesetService/MovePath"
-	ChangesetService_CreatePathIntent_FullMethodName            = "/gitslice.core.v1.ChangesetService/CreatePathIntent"
-	ChangesetService_ListPathIntents_FullMethodName             = "/gitslice.core.v1.ChangesetService/ListPathIntents"
-	ChangesetService_DeletePathIntent_FullMethodName            = "/gitslice.core.v1.ChangesetService/DeletePathIntent"
+	ChangesetService_EnqueueLand_FullMethodName                 = "/gitslice.core.v1.ChangesetService/EnqueueLand"
+	ChangesetService_GetLandStatus_FullMethodName               = "/gitslice.core.v1.ChangesetService/GetLandStatus"
+	ChangesetService_ListLandQueue_FullMethodName               = "/gitslice.core.v1.ChangesetService/ListLandQueue"
+	ChangesetService_CancelLand_FullMethodName                  = "/gitslice.core.v1.ChangesetService/CancelLand"
 	ChangesetService_AttachPatchsetConversation_FullMethodName  = "/gitslice.core.v1.ChangesetService/AttachPatchsetConversation"
 	ChangesetService_GetPatchsetConversation_FullMethodName     = "/gitslice.core.v1.ChangesetService/GetPatchsetConversation"
 	ChangesetService_DeletePatchsetConversation_FullMethodName  = "/gitslice.core.v1.ChangesetService/DeletePatchsetConversation"
@@ -75,9 +76,15 @@ type ChangesetServiceClient interface {
 	HandoffChangeset(ctx context.Context, in *HandoffChangesetRequest, opts ...grpc.CallOption) (*Changeset, error)
 	CopyPath(ctx context.Context, in *CopyPathRequest, opts ...grpc.CallOption) (*PathOperationResponse, error)
 	MovePath(ctx context.Context, in *MovePathRequest, opts ...grpc.CallOption) (*PathOperationResponse, error)
-	CreatePathIntent(ctx context.Context, in *CreatePathIntentRequest, opts ...grpc.CallOption) (*PathIntent, error)
-	ListPathIntents(ctx context.Context, in *ListPathIntentsRequest, opts ...grpc.CallOption) (*ListPathIntentsResponse, error)
-	DeletePathIntent(ctx context.Context, in *DeletePathIntentRequest, opts ...grpc.CallOption) (*Empty, error)
+	// Removed RPCs: CreatePathIntent, ListPathIntents, DeletePathIntent
+	// (replaced by automatic draft-changeset path overlap warnings).
+	// Speculative batched land queue RPCs: enqueue a changeset for async
+	// validated landing, inspect its queue state/position, list entries in a
+	// slice lane, or cancel a queued entry before it begins landing.
+	EnqueueLand(ctx context.Context, in *EnqueueLandRequest, opts ...grpc.CallOption) (*LandQueueEntry, error)
+	GetLandStatus(ctx context.Context, in *GetLandStatusRequest, opts ...grpc.CallOption) (*LandQueueEntry, error)
+	ListLandQueue(ctx context.Context, in *ListLandQueueRequest, opts ...grpc.CallOption) (*ListLandQueueResponse, error)
+	CancelLand(ctx context.Context, in *CancelLandRequest, opts ...grpc.CallOption) (*LandQueueEntry, error)
 	// AttachPatchsetConversation attaches a strictly scoped agent conversation
 	// transcript slice (with harness version and per-reply model metadata) to a
 	// changeset patchset.
@@ -241,27 +248,36 @@ func (c *changesetServiceClient) MovePath(ctx context.Context, in *MovePathReque
 	return out, nil
 }
 
-func (c *changesetServiceClient) CreatePathIntent(ctx context.Context, in *CreatePathIntentRequest, opts ...grpc.CallOption) (*PathIntent, error) {
-	out := new(PathIntent)
-	err := c.cc.Invoke(ctx, ChangesetService_CreatePathIntent_FullMethodName, in, out, opts...)
+func (c *changesetServiceClient) EnqueueLand(ctx context.Context, in *EnqueueLandRequest, opts ...grpc.CallOption) (*LandQueueEntry, error) {
+	out := new(LandQueueEntry)
+	err := c.cc.Invoke(ctx, ChangesetService_EnqueueLand_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *changesetServiceClient) ListPathIntents(ctx context.Context, in *ListPathIntentsRequest, opts ...grpc.CallOption) (*ListPathIntentsResponse, error) {
-	out := new(ListPathIntentsResponse)
-	err := c.cc.Invoke(ctx, ChangesetService_ListPathIntents_FullMethodName, in, out, opts...)
+func (c *changesetServiceClient) GetLandStatus(ctx context.Context, in *GetLandStatusRequest, opts ...grpc.CallOption) (*LandQueueEntry, error) {
+	out := new(LandQueueEntry)
+	err := c.cc.Invoke(ctx, ChangesetService_GetLandStatus_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *changesetServiceClient) DeletePathIntent(ctx context.Context, in *DeletePathIntentRequest, opts ...grpc.CallOption) (*Empty, error) {
-	out := new(Empty)
-	err := c.cc.Invoke(ctx, ChangesetService_DeletePathIntent_FullMethodName, in, out, opts...)
+func (c *changesetServiceClient) ListLandQueue(ctx context.Context, in *ListLandQueueRequest, opts ...grpc.CallOption) (*ListLandQueueResponse, error) {
+	out := new(ListLandQueueResponse)
+	err := c.cc.Invoke(ctx, ChangesetService_ListLandQueue_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *changesetServiceClient) CancelLand(ctx context.Context, in *CancelLandRequest, opts ...grpc.CallOption) (*LandQueueEntry, error) {
+	out := new(LandQueueEntry)
+	err := c.cc.Invoke(ctx, ChangesetService_CancelLand_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -376,9 +392,15 @@ type ChangesetServiceServer interface {
 	HandoffChangeset(context.Context, *HandoffChangesetRequest) (*Changeset, error)
 	CopyPath(context.Context, *CopyPathRequest) (*PathOperationResponse, error)
 	MovePath(context.Context, *MovePathRequest) (*PathOperationResponse, error)
-	CreatePathIntent(context.Context, *CreatePathIntentRequest) (*PathIntent, error)
-	ListPathIntents(context.Context, *ListPathIntentsRequest) (*ListPathIntentsResponse, error)
-	DeletePathIntent(context.Context, *DeletePathIntentRequest) (*Empty, error)
+	// Removed RPCs: CreatePathIntent, ListPathIntents, DeletePathIntent
+	// (replaced by automatic draft-changeset path overlap warnings).
+	// Speculative batched land queue RPCs: enqueue a changeset for async
+	// validated landing, inspect its queue state/position, list entries in a
+	// slice lane, or cancel a queued entry before it begins landing.
+	EnqueueLand(context.Context, *EnqueueLandRequest) (*LandQueueEntry, error)
+	GetLandStatus(context.Context, *GetLandStatusRequest) (*LandQueueEntry, error)
+	ListLandQueue(context.Context, *ListLandQueueRequest) (*ListLandQueueResponse, error)
+	CancelLand(context.Context, *CancelLandRequest) (*LandQueueEntry, error)
 	// AttachPatchsetConversation attaches a strictly scoped agent conversation
 	// transcript slice (with harness version and per-reply model metadata) to a
 	// changeset patchset.
@@ -448,14 +470,17 @@ func (UnimplementedChangesetServiceServer) CopyPath(context.Context, *CopyPathRe
 func (UnimplementedChangesetServiceServer) MovePath(context.Context, *MovePathRequest) (*PathOperationResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method MovePath not implemented")
 }
-func (UnimplementedChangesetServiceServer) CreatePathIntent(context.Context, *CreatePathIntentRequest) (*PathIntent, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method CreatePathIntent not implemented")
+func (UnimplementedChangesetServiceServer) EnqueueLand(context.Context, *EnqueueLandRequest) (*LandQueueEntry, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method EnqueueLand not implemented")
 }
-func (UnimplementedChangesetServiceServer) ListPathIntents(context.Context, *ListPathIntentsRequest) (*ListPathIntentsResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ListPathIntents not implemented")
+func (UnimplementedChangesetServiceServer) GetLandStatus(context.Context, *GetLandStatusRequest) (*LandQueueEntry, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetLandStatus not implemented")
 }
-func (UnimplementedChangesetServiceServer) DeletePathIntent(context.Context, *DeletePathIntentRequest) (*Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method DeletePathIntent not implemented")
+func (UnimplementedChangesetServiceServer) ListLandQueue(context.Context, *ListLandQueueRequest) (*ListLandQueueResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListLandQueue not implemented")
+}
+func (UnimplementedChangesetServiceServer) CancelLand(context.Context, *CancelLandRequest) (*LandQueueEntry, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CancelLand not implemented")
 }
 func (UnimplementedChangesetServiceServer) AttachPatchsetConversation(context.Context, *AttachPatchsetConversationRequest) (*PatchsetConversationSummary, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method AttachPatchsetConversation not implemented")
@@ -766,56 +791,74 @@ func _ChangesetService_MovePath_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
-func _ChangesetService_CreatePathIntent_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(CreatePathIntentRequest)
+func _ChangesetService_EnqueueLand_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EnqueueLandRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ChangesetServiceServer).CreatePathIntent(ctx, in)
+		return srv.(ChangesetServiceServer).EnqueueLand(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: ChangesetService_CreatePathIntent_FullMethodName,
+		FullMethod: ChangesetService_EnqueueLand_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ChangesetServiceServer).CreatePathIntent(ctx, req.(*CreatePathIntentRequest))
+		return srv.(ChangesetServiceServer).EnqueueLand(ctx, req.(*EnqueueLandRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _ChangesetService_ListPathIntents_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ListPathIntentsRequest)
+func _ChangesetService_GetLandStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetLandStatusRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ChangesetServiceServer).ListPathIntents(ctx, in)
+		return srv.(ChangesetServiceServer).GetLandStatus(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: ChangesetService_ListPathIntents_FullMethodName,
+		FullMethod: ChangesetService_GetLandStatus_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ChangesetServiceServer).ListPathIntents(ctx, req.(*ListPathIntentsRequest))
+		return srv.(ChangesetServiceServer).GetLandStatus(ctx, req.(*GetLandStatusRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _ChangesetService_DeletePathIntent_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(DeletePathIntentRequest)
+func _ChangesetService_ListLandQueue_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListLandQueueRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ChangesetServiceServer).DeletePathIntent(ctx, in)
+		return srv.(ChangesetServiceServer).ListLandQueue(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: ChangesetService_DeletePathIntent_FullMethodName,
+		FullMethod: ChangesetService_ListLandQueue_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ChangesetServiceServer).DeletePathIntent(ctx, req.(*DeletePathIntentRequest))
+		return srv.(ChangesetServiceServer).ListLandQueue(ctx, req.(*ListLandQueueRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ChangesetService_CancelLand_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelLandRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).CancelLand(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_CancelLand_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).CancelLand(ctx, req.(*CancelLandRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1050,16 +1093,20 @@ var ChangesetService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _ChangesetService_MovePath_Handler,
 		},
 		{
-			MethodName: "CreatePathIntent",
-			Handler:    _ChangesetService_CreatePathIntent_Handler,
+			MethodName: "EnqueueLand",
+			Handler:    _ChangesetService_EnqueueLand_Handler,
 		},
 		{
-			MethodName: "ListPathIntents",
-			Handler:    _ChangesetService_ListPathIntents_Handler,
+			MethodName: "GetLandStatus",
+			Handler:    _ChangesetService_GetLandStatus_Handler,
 		},
 		{
-			MethodName: "DeletePathIntent",
-			Handler:    _ChangesetService_DeletePathIntent_Handler,
+			MethodName: "ListLandQueue",
+			Handler:    _ChangesetService_ListLandQueue_Handler,
+		},
+		{
+			MethodName: "CancelLand",
+			Handler:    _ChangesetService_CancelLand_Handler,
 		},
 		{
 			MethodName: "AttachPatchsetConversation",

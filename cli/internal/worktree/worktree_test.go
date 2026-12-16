@@ -540,3 +540,168 @@ func TestEffectiveWorkspaceEditsAndComposeLazy(t *testing.T) {
 		}
 	}
 }
+
+func TestFlatWorkspacePathsAndScanGotchas(t *testing.T) {
+	ws := workspace.Config{
+		Account:       "acme",
+		Slice:         "app",
+		IncludedPaths: []string{"/acme/app"},
+		Layout:        workspace.LayoutFlat,
+		RootPrefix:    "/acme/app",
+	}
+
+	// Gotcha #1: a subdir named after the account ("acme/") inside a flat slice
+	// must unconditionally prepend RootPrefix instead of matching account prefix.
+	got, err := RelativePathToGlobalPath(ws, "acme/sub.go")
+	if err != nil || got != "/acme/app/acme/sub.go" {
+		t.Fatalf("RelativePathToGlobalPath(acme/sub.go) = (%q, %v), want (/acme/app/acme/sub.go, nil)", got, err)
+	}
+	got, err = InputToGlobalPath(ws, "src/main.go")
+	if err != nil || got != "/acme/app/src/main.go" {
+		t.Fatalf("InputToGlobalPath(src/main.go) = (%q, %v), want (/acme/app/src/main.go, nil)", got, err)
+	}
+	got, err = InputToGlobalPath(ws, "/acme/app/src/main.go")
+	if err != nil || got != "/acme/app/src/main.go" {
+		t.Fatalf("InputToGlobalPath(/acme/app/src/main.go) = (%q, %v), want (/acme/app/src/main.go, nil)", got, err)
+	}
+	if _, err := RelativePathToGlobalPath(ws, "../escape.go"); !IsUserErrorCode(err, "outside_slice") {
+		t.Fatalf("RelativePathToGlobalPath(../escape.go) = %v, want outside_slice", err)
+	}
+
+	// Gotcha #2: top-level .gitslice/config.yaml must NOT be skipped in flat workspaces.
+	if ShouldSkip(".gitslice", nil) || ShouldSkip(".gitslice/config.yaml", nil) {
+		t.Fatal("ShouldSkip must not skip .gitslice in flat workspaces")
+	}
+	if !ShouldSkip(".gs", nil) || !ShouldSkip(".git", nil) {
+		t.Fatal("ShouldSkip must still skip .gs and .git")
+	}
+
+	wsDir := t.TempDir()
+	homeDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wsDir, ".gs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.WriteJSONFile(filepath.Join(wsDir, ".gs", "slice.json"), ws, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wsDir, ".gitslice"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".gitslice", "config.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wsDir, "acme"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "acme", "sub.go"), []byte("package acme\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := Host{Dir: wsDir, Home: homeDir}
+	files, err := ScanFiles(h, ws)
+	if err != nil {
+		t.Fatalf("ScanFiles flat: %v", err)
+	}
+	if f, ok := files["/acme/app/.gitslice/config.yaml"]; !ok || f.RelPath != ".gitslice/config.yaml" {
+		t.Fatalf("expected .gitslice/config.yaml scanned at /acme/app/.gitslice/config.yaml, got %+v", files)
+	}
+	if f, ok := files["/acme/app/acme/sub.go"]; !ok || f.RelPath != "acme/sub.go" {
+		t.Fatalf("expected acme/sub.go scanned at /acme/app/acme/sub.go, got %+v", files)
+	}
+
+	// MakeDirectory on the flat root must be a no-op.
+	writer, err := workspace.NewConfinedWriter(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	hyd := &Hydrator{Root: wsDir, WS: ws, writer: writer}
+	if err := hyd.MakeDirectory("/acme/app"); err != nil {
+		t.Fatalf("MakeDirectory(/acme/app) on flat workspace failed: %v", err)
+	}
+}
+
+func TestAgentSetupUnifiedConfigAndFlatWorkspace(t *testing.T) {
+	wsDir := t.TempDir()
+	ws := workspace.Config{
+		Account:       "acme",
+		Slice:         "app",
+		IncludedPaths: []string{"/acme/app"},
+		Layout:        workspace.LayoutFlat,
+		RootPrefix:    "/acme/app",
+	}
+	if err := os.MkdirAll(filepath.Join(wsDir, ".gs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.WriteJSONFile(filepath.Join(wsDir, ".gs", "slice.json"), ws, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgDir := filepath.Join(wsDir, ".gitslice")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Legacy agent.yaml exists, plus unified config.yaml with agent section -> unified wins.
+	if err := os.WriteFile(filepath.Join(cfgDir, "agent.yaml"), []byte("version: 1\nguides:\n  - legacy.md\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 1\nagent:\n  guides:\n    - unified.md\n  ignore:\n    - \"dist/**\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := Host{Dir: wsDir}
+	out, err := RunAgentSetup(h, AgentSetupParams{DryRun: true})
+	if err != nil {
+		t.Fatalf("RunAgentSetup unified: %v", err)
+	}
+	if out.ConfigPath != ".gitslice/config.yaml" {
+		t.Fatalf("ConfigPath = %q, want .gitslice/config.yaml", out.ConfigPath)
+	}
+	if !reflect.DeepEqual(out.Guides, []string{"unified.md"}) {
+		t.Fatalf("Guides = %v, want [unified.md]", out.Guides)
+	}
+
+	// If config.yaml has no agent section, fall back to legacy agent.yaml.
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 1\nmerge:\n  rules: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = RunAgentSetup(h, AgentSetupParams{DryRun: true})
+	if err != nil {
+		t.Fatalf("RunAgentSetup legacy fallback: %v", err)
+	}
+	if out.ConfigPath != ".gitslice/agent.yaml" {
+		t.Fatalf("ConfigPath = %q, want .gitslice/agent.yaml", out.ConfigPath)
+	}
+	if !reflect.DeepEqual(out.Guides, []string{"legacy.md"}) {
+		t.Fatalf("Guides = %v, want [legacy.md]", out.Guides)
+	}
+}
+
+func TestLookupSyncMergeRuleUnifiedConfig(t *testing.T) {
+	cache, err := clientcache.New(filepath.Join(t.TempDir(), "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unifiedYAML := []byte("version: 1\nmerge:\n  rules:\n    - paths: [\"go.sum\"]\n      merge: union\n")
+	obj, err := cache.PutBytes(unifiedYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := map[string]RemoteFile{
+		"/acme/app/.gitslice/config.yaml": {
+			BaseSnapshotFile: workspace.BaseSnapshotFile{
+				Path:        "/acme/app/.gitslice/config.yaml",
+				RelPath:     ".gitslice/config.yaml",
+				ContentHash: obj.ContentHash,
+				Mode:        0o100644,
+				Size:        int64(len(unifiedYAML)),
+			},
+		},
+	}
+	matched, ok, err := LookupSyncMergeRule(context.Background(), nil, cache, "commit-1", remote, "/acme/app/go.sum")
+	if err != nil || !ok {
+		t.Fatalf("LookupSyncMergeRule = (%+v, %v, %v), want matched", matched, ok, err)
+	}
+	if matched.Rule.Strategy != mergerules.Union {
+		t.Fatalf("strategy = %q, want union", matched.Rule.Strategy)
+	}
+}

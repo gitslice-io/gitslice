@@ -13,7 +13,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 		Short: "Inspect or prune the local object cache and manage warm build-cache snapshots",
 		Long: "Inspect or prune this machine's shared local object cache (~/.cache/gitslice, or " +
 			"GITSLICE_CACHE_DIR / GS_CLIENT_CACHE_DIR, bounded by GITSLICE_CACHE_MAX_BYTES / GS_CACHE_MAX) " +
-			"and hydrate, push, list, or delete remote warm build-cache snapshots configured in .gitslice/cache.yaml.",
+			"and hydrate, push, list, or delete remote warm build-cache snapshots configured in .gitslice/config.yaml (or legacy .gitslice/cache.yaml).",
 		Args: clibase.NoArgs("gs cache stats|status|prune|mount|push|list|delete"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return RunStatus(app, deps, *opts)
@@ -52,7 +52,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 		Short: "Evict least-recently-used cached objects by size limit or age cutoff",
 		Long: "Evict least-recently-used objects from the local object cache until total size is under --max-size " +
 			"(defaulting to GITSLICE_CACHE_MAX_BYTES / GS_CACHE_MAX, or 10GiB) and/or older than --older-than. " +
-			"In-progress .tmp files and pinned objects (checkpoints, sync conflicts, active lazyfs references) are " +
+			"In-progress .tmp files and pinned objects (sync conflicts, active lazyfs references) are " +
 			"always preserved. Unlinking cached objects is CoW/hardlink-safe and leaves active workspaces intact.",
 		Args: clibase.NoArgs("gs cache prune [--max-size SIZE] [--older-than DURATION] [--dry-run]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -86,8 +86,8 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	)
 	mountCmd := &cobra.Command{
 		Use:   "mount",
-		Short: "Hydrate warm build-cache mount(s) from .gitslice/cache.yaml into the workspace",
-		Long: "Resolve and materialize warm build-cache snapshots declared in .gitslice/cache.yaml " +
+		Short: "Hydrate warm build-cache mount(s) from .gitslice/config.yaml into the workspace",
+		Long: "Resolve and materialize warm build-cache snapshots declared in .gitslice/config.yaml (or legacy .gitslice/cache.yaml) " +
 			"(exact lockfile key first, then fallback key prefixes) into each mount_path using CoW cloning when supported. " +
 			"Defaults to draft:<active-changeset> when a draft changeset is active (reading own draft then main), or main otherwise.",
 		Args: clibase.NoArgs("gs cache mount [--name <name>] [--scope main|draft:<id>]"),
@@ -98,7 +98,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 			})
 		},
 	}
-	mountCmd.Flags().StringVar(&mountName, "name", "", "hydrate only the named mount from .gitslice/cache.yaml")
+	mountCmd.Flags().StringVar(&mountName, "name", "", "hydrate only the named mount from .gitslice/config.yaml (or .gitslice/cache.yaml)")
 	mountCmd.Flags().StringVar(&mountScope, "scope", "", "isolation scope to read (main or draft:<id>; defaults to active draft or main)")
 	clibase.WithSchemaOutput[MountOutput](mountCmd)
 	cacheCmd.AddCommand(mountCmd)
@@ -112,7 +112,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	pushCmd := &cobra.Command{
 		Use:   "push",
 		Short: "Upload and commit warm build-cache snapshot(s) from local mount directories",
-		Long: "Scan local build directories declared in .gitslice/cache.yaml, upload only missing content-addressed blobs, " +
+		Long: "Scan local build directories declared in .gitslice/config.yaml (or legacy .gitslice/cache.yaml), upload only missing content-addressed blobs, " +
 			"and commit warm build-cache snapshots via CacheService. Honors write_on: [manual] unless --force is passed. " +
 			"Defaults to draft:<changeset-id> when --changeset or an active changeset is present, or main otherwise.",
 		Args: clibase.NoArgs("gs cache push [--name <name>] [--scope main|draft:<id>] [--changeset <id>] [--force]"),
@@ -125,7 +125,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 			})
 		},
 	}
-	pushCmd.Flags().StringVar(&pushName, "name", "", "push only the named mount from .gitslice/cache.yaml")
+	pushCmd.Flags().StringVar(&pushName, "name", "", "push only the named mount from .gitslice/config.yaml (or .gitslice/cache.yaml)")
 	pushCmd.Flags().StringVar(&pushScope, "scope", "", "target isolation scope (main or draft:<id>; defaults to draft:<changeset> or main)")
 	pushCmd.Flags().StringVar(&pushChangeset, "changeset", "", "associate snapshot with a changeset ID")
 	pushCmd.Flags().BoolVar(&pushForce, "force", false, "push even if the mount's write_on policy omits manual")

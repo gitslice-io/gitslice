@@ -270,3 +270,19 @@ func NormalizeDelegatedAgentDisplayName(displayName, fallback string) (string, e
 func NormalizeDelegatedAgentSliceRole(sliceID, role string) (string, error) {
 	return model.NormalizeDelegatedAgentSliceRole(sliceID, role)
 }
+
+// NormalizeEnrollAgentRole validates the account/slice role granted by
+// EnrollAgent. Empty defaults to "contributor"; allowed values are
+// "reader", "contributor", "writer", and "admin".
+func NormalizeEnrollAgentRole(role string) (string, error) {
+	role = strings.ToLower(strings.TrimSpace(role))
+	if role == "" {
+		return "contributor", nil
+	}
+	switch role {
+	case "reader", "contributor", "writer", "admin":
+		return role, nil
+	default:
+		return "", fmt.Errorf("%w: invalid role %q (expected reader, contributor, writer, or admin)", ErrInvalid, role)
+	}
+}

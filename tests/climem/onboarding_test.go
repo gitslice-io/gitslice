@@ -135,7 +135,7 @@ func TestOnboardInvitesAndInitAgentGuideEndToEnd(t *testing.T) {
 	if onboardRes.Status != "joined" || onboardRes.Account != "deploy-bot" || onboardRes.WorkspaceDir != wsDir || len(onboardRes.SkillInstalled) == 0 {
 		t.Fatalf("unexpected onboard output: %+v", onboardRes)
 	}
-	if _, err := os.Stat(filepath.Join(wsDir, "alice", "app", "AGENTS.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(wsDir, "AGENTS.md")); err != nil {
 		t.Fatalf("expected AGENTS.md checked out in workspace: %v", err)
 	}
 

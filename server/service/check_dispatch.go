@@ -150,23 +150,75 @@ func (d *checkDispatcher) handOut(ctx context.Context, daemonID string) {
 }
 
 // effectiveCIDaemonPool returns the slice's explicit CI daemon pool if set,
-// else falls back to the account-level CI daemon pool.
+// else the account-level CI daemon pool, else all non-events-only runners
+// belonging to the slice's account (preferring unlabeled or "ci"-labeled
+// runners first for default jobs) without requiring per-slice ExposeRunner.
 func (d *checkDispatcher) effectiveCIDaemonPool(ctx context.Context, slice *corev1.Slice) ([]string, bool) {
 	if pool := storage.CIDaemonPool(slice); len(pool) > 0 {
 		return pool, false
 	}
-	if d == nil || d.Slices == nil || slice == nil {
+	if d == nil || slice == nil {
 		return nil, false
 	}
 	account := strings.TrimSpace(slice.GetRef().GetAccount())
 	if account == "" {
 		return nil, false
 	}
-	pool, _, err := d.Slices.AccountCIDaemons(ctx, account)
-	if err != nil || len(pool) == 0 {
-		return nil, false
+	if d.Slices != nil {
+		if pool, _, err := d.Slices.AccountCIDaemons(ctx, account); err == nil && len(pool) > 0 {
+			return pool, true
+		}
 	}
-	return pool, true
+	if pool := d.sameAccountDaemonPool(ctx, account); len(pool) > 0 {
+		return pool, true
+	}
+	return nil, false
+}
+
+// sameAccountDaemonPool lists all non-events-only runners belonging to account,
+// ordering general/unlabeled and "ci"-labeled runners before specialized ones.
+func (d *checkDispatcher) sameAccountDaemonPool(ctx context.Context, account string) []string {
+	if d == nil || d.Agents == nil || strings.TrimSpace(account) == "" {
+		return nil
+	}
+	daemons, err := d.Agents.ListDaemonsForAccounts(ctx, []string{account})
+	if err != nil || len(daemons) == 0 {
+		return nil
+	}
+	var primary, specialized []string
+	for _, daemon := range daemons {
+		if daemon == nil || strings.TrimSpace(daemon.GetId()) == "" {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(daemon.GetAccount()), account) {
+			continue
+		}
+		if isEventsOnlyDaemonRuntime(daemon.GetRuntime()) {
+			continue
+		}
+		if isGeneralCIRunner(daemon) {
+			primary = append(primary, daemon.GetId())
+		} else {
+			specialized = append(specialized, daemon.GetId())
+		}
+	}
+	return append(primary, specialized...)
+}
+
+func isGeneralCIRunner(daemon *corev1.AgentDaemon) bool {
+	if daemon == nil {
+		return false
+	}
+	labels := daemon.GetLabels()
+	if len(labels) == 0 {
+		return true
+	}
+	for _, l := range labels {
+		if strings.EqualFold(strings.TrimSpace(l), "ci") {
+			return true
+		}
+	}
+	return false
 }
 
 // MatchesPoolRunsOn reports whether any daemon in the changeset slice's
@@ -309,7 +361,22 @@ func (d *checkDispatcher) pickDaemonForLoad(ctx context.Context, slice *corev1.S
 }
 
 func (d *checkDispatcher) pickDaemonForLoadAndTargets(ctx context.Context, slice *corev1.Slice, extraLoad map[string]int, targets []string) (string, string) {
+	account := strings.TrimSpace(slice.GetRef().GetAccount())
 	pool, fromAccount := d.effectiveCIDaemonPool(ctx, slice)
+	if len(targets) > 0 && account != "" {
+		if extra := d.sameAccountDaemonPool(ctx, account); len(extra) > 0 {
+			seen := make(map[string]struct{}, len(pool)+len(extra))
+			for _, id := range pool {
+				seen[id] = struct{}{}
+			}
+			for _, id := range extra {
+				if _, dup := seen[id]; !dup {
+					seen[id] = struct{}{}
+					pool = append(pool, id)
+				}
+			}
+		}
+	}
 	if len(pool) == 0 {
 		return "", ""
 	}
@@ -321,7 +388,6 @@ func (d *checkDispatcher) pickDaemonForLoadAndTargets(ctx context.Context, slice
 			subjectsByID, _ = d.Agents.DaemonSubjects(ctx, pool)
 		}
 	}
-	account := strings.TrimSpace(slice.GetRef().GetAccount())
 	firstRefusal, fallback := "", ""
 	var best daemonCandidate
 	haveBest := false
@@ -335,7 +401,8 @@ func (d *checkDispatcher) pickDaemonForLoadAndTargets(ctx context.Context, slice
 				continue
 			}
 		}
-		if !fromAccount {
+		sameAccount := daemon != nil && account != "" && strings.EqualFold(strings.TrimSpace(daemon.GetAccount()), account)
+		if !fromAccount && !sameAccount {
 			if refusal := d.ciDaemonRefusal(ctx, slice.GetId(), daemonID); refusal != "" {
 				if firstRefusal == "" {
 					firstRefusal = refusal
@@ -548,23 +615,29 @@ func (d *checkDispatcher) ciDaemonRefusal(ctx context.Context, sliceID, daemonID
 }
 
 // ciDaemonRefusalForSlice checks whether daemonID is still authorized to run
-// checks for slice: either explicitly exposed to slice (when slice sets its own
-// pool or has an exposure) or still listed in the account's CI runner pool.
+// checks for slice: either explicitly exposed to slice, listed in the account's
+// CI runner pool, or registered directly under the slice's own account.
 func (d *checkDispatcher) ciDaemonRefusalForSlice(ctx context.Context, slice *corev1.Slice, daemonID string) string {
 	daemonID = strings.TrimSpace(daemonID)
 	if d == nil || daemonID == "" || slice == nil {
 		return ""
 	}
+	account := strings.TrimSpace(slice.GetRef().GetAccount())
+	if d.Agents != nil && account != "" {
+		if daemon, err := d.Agents.GetDaemon(ctx, daemonID); err == nil && daemon != nil {
+			if strings.EqualFold(strings.TrimSpace(daemon.GetAccount()), account) && !isEventsOnlyDaemonRuntime(daemon.GetRuntime()) {
+				return ""
+			}
+		}
+	}
 	if len(storage.CIDaemonPool(slice)) > 0 {
 		return d.ciDaemonRefusal(ctx, slice.GetId(), daemonID)
 	}
-	if d.Slices != nil {
-		if account := strings.TrimSpace(slice.GetRef().GetAccount()); account != "" {
-			if pool, _, err := d.Slices.AccountCIDaemons(ctx, account); err == nil {
-				for _, id := range pool {
-					if id == daemonID {
-						return ""
-					}
+	if d.Slices != nil && account != "" {
+		if pool, _, err := d.Slices.AccountCIDaemons(ctx, account); err == nil {
+			for _, id := range pool {
+				if id == daemonID {
+					return ""
 				}
 			}
 		}

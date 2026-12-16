@@ -461,3 +461,78 @@ func TestAutomationPromptNonInteractiveChecks(t *testing.T) {
 		t.Fatalf("with --yes err = %v", err)
 	}
 }
+
+func TestFindLocalAutomationUnifiedAndSplit(t *testing.T) {
+	root := t.TempDir()
+	gsDir := filepath.Join(root, "acme", "ops", ".gitslice")
+	if err := os.MkdirAll(filepath.Join(gsDir, "automations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gsDir, "config.yaml"), []byte(`version: 1
+automations:
+  deploy:
+    on: [manual]
+    secrets: [DEPLOY_TOKEN]
+    action:
+      worker: deploy.js
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gsDir, "automations", "notify.yaml"), []byte(`version: 1
+on: [manual]
+action:
+  worker: notify.js
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	folder, gotRoot, name, def, err := findLocalAutomation(filepath.Join(root, "acme", "ops"), "acme", "ops/deploy")
+	if err != nil {
+		t.Fatalf("findLocalAutomation unified: %v", err)
+	}
+	if folder != filepath.Join(root, "acme", "ops") || gotRoot != root || name != "deploy" || def.Action.Worker != "deploy.js" {
+		t.Fatalf("unified = (%s, %s, %s, %+v)", folder, gotRoot, name, def)
+	}
+
+	_, _, splitName, splitDef, err := findLocalAutomation(filepath.Join(root, "acme", "ops"), "acme", "ops/notify")
+	if err != nil {
+		t.Fatalf("findLocalAutomation split: %v", err)
+	}
+	if splitName != "notify" || splitDef.Action.Worker != "notify.js" {
+		t.Fatalf("split = (%s, %+v)", splitName, splitDef)
+	}
+}
+
+func TestResolveLocalBashAutomationsUnifiedAndSplit(t *testing.T) {
+	root := t.TempDir()
+	gsDir := filepath.Join(root, "acme", "app", ".gitslice")
+	if err := os.MkdirAll(filepath.Join(gsDir, "automations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gsDir, "config.yaml"), []byte(`version: 1
+checks:
+  unit:
+    paths: ["**/*.go"]
+    run: "go test ./..."
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gsDir, "automations", "lint.yaml"), []byte(`version: 1
+paths: ["**/*.go"]
+run: "go vet ./..."
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	disk := WorkspaceDiskTreeReader{Root: root, IncludedPaths: []string{"/acme/app"}}
+	specs, skipped := ResolveLocalBashAutomations(context.Background(), disk, []string{"/acme/app/main.go"})
+	if len(skipped) != 0 {
+		t.Fatalf("unexpected skipped: %+v", skipped)
+	}
+	if len(specs) != 2 {
+		t.Fatalf("specs = %+v, want 2 (app/lint and app/unit)", specs)
+	}
+	if specs[0].Name != "app/lint" || specs[1].Name != "app/unit" {
+		t.Fatalf("spec names = [%s, %s], want [app/lint, app/unit]", specs[0].Name, specs[1].Name)
+	}
+}

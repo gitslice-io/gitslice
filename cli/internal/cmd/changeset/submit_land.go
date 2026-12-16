@@ -62,11 +62,23 @@ func PostSubmitBaseSnapshot(app clibase.App, deps Deps, ws workspace.Config, lan
 
 // ManifestSnapshot converts manifest into a workspace.BaseSnapshot.
 func ManifestSnapshot(manifest *lazyfs.Manifest) workspace.BaseSnapshot {
+	return ManifestSnapshotForWorkspace(workspace.Config{}, manifest)
+}
+
+// ManifestSnapshotForWorkspace converts manifest into a workspace.BaseSnapshot
+// using ws's layout (flat or nested) for each entry's RelPath.
+func ManifestSnapshotForWorkspace(ws workspace.Config, manifest *lazyfs.Manifest) workspace.BaseSnapshot {
 	snapshot := workspace.BaseSnapshot{CommitID: manifest.CommitID(), Files: map[string]workspace.BaseSnapshotFile{}}
 	manifest.Files(func(entry lazyfs.BaseEntry) {
+		rel := strings.TrimPrefix(entry.Path, "/")
+		if ws.Layout != "" || len(ws.IncludedPaths) > 0 {
+			if computed, err := worktree.RelPath(ws, entry.Path); err == nil {
+				rel = computed
+			}
+		}
 		snapshot.Files[entry.Path] = workspace.BaseSnapshotFile{
 			Path:        entry.Path,
-			RelPath:     strings.TrimPrefix(entry.Path, "/"),
+			RelPath:     rel,
 			ContentHash: entry.ContentHash,
 			Mode:        entry.Mode,
 			Size:        entry.Size,
@@ -111,7 +123,7 @@ func LandLazyWorkspace(app clibase.App, deps Deps, ctx context.Context, conn *gr
 	}); err != nil {
 		return err
 	}
-	return deps.commitWorkspaceBase(app, ws, state, ManifestSnapshot(manifest))
+	return deps.commitWorkspaceBase(app, ws, state, ManifestSnapshotForWorkspace(ws, manifest))
 }
 
 // PatchLazyManifestForCleanSubmit builds and persists manifest-<commitID>

@@ -249,7 +249,7 @@ func RunRestackContinue(app clibase.App, deps Deps, ctx context.Context, opts cl
 	if opts.Quiet {
 		return nil
 	}
-	fmt.Fprintf(app.Stdout(), "resolved %s (patchset %d)\n", clibase.FirstNonEmpty(displayChangesetID(cs), resolvedID), patchset.Number)
+	fmt.Fprintf(app.Stdout(), "resolved %s (v%d)\n", clibase.FirstNonEmpty(displayChangesetID(cs), resolvedID), patchset.Number)
 	if len(ids) > 1 {
 		fmt.Fprintf(app.Stdout(), "updated: %s\n", strings.Join(ids[1:], ", "))
 	}

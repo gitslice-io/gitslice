@@ -28,7 +28,6 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/history"
 	hookscmd "gitslice.io/gitslice/cli/internal/cmd/hooks"
 	"gitslice.io/gitslice/cli/internal/cmd/importcmd"
-	"gitslice.io/gitslice/cli/internal/cmd/intent"
 	"gitslice.io/gitslice/cli/internal/cmd/issue"
 	"gitslice.io/gitslice/cli/internal/cmd/mcp"
 	mountcmd "gitslice.io/gitslice/cli/internal/cmd/mount"
@@ -138,7 +137,7 @@ func (r Runner) rootCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "gs",
 		Short:         "Gitslice native CLI",
-		Example:       "  gs auth signup --username nico\n  gs shell\n  gs fs upload ./notes /nico/notes --recursive\n  gs init nico/home\n  gs status\n  gs create --message \"update notes\"\n  gs diff\n  gs submit",
+		Example:       "  gs auth signup --username nico\n  gs shell\n  gs fs upload ./notes /nico/notes --recursive\n  gs init nico:home\n  gs status\n  gs push --message \"update notes\"\n  gs diff\n  gs land",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -232,7 +231,6 @@ func (r Runner) rootCommand() *cobra.Command {
 	addGroup(groupChangesets, stackcmd.NewCommands(app, opts, r.stackDeps())...)
 	addGroup(groupChangesets,
 		changeset.NewCSCommand(app, opts, r.changesetDeps()),
-		intent.NewCommand(app, opts, intent.Deps{}),
 		tag.NewCommand(app, opts),
 		issue.NewCommand(app, opts),
 	)

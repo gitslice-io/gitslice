@@ -97,9 +97,8 @@ func TestSchemaCommandEmitsMachineReadableContract(t *testing.T) {
 		"gs sync",
 		"gs workspace sync",
 		"gs ci",
-		"gs create",
-		"gs modify",
-		"gs submit [changeset]",
+		"gs push",
+		"gs land [changeset]",
 		"gs deps [dependency-tree]",
 		"gs update-dependents [changeset]",
 		"gs switch <changeset>",
@@ -131,6 +130,7 @@ func TestSchemaCommandEmitsMachineReadableContract(t *testing.T) {
 		"gs slice mirror <slice|account:slice>",
 		"gs slice secret set <slice|account:slice> <NAME> [value]",
 		"gs slice set-runner <slice|account:slice> <daemon-id>",
+		"gs agent enroll [name]",
 		"gs agent create <name>",
 		"gs runner start",
 		"gs runner status",
@@ -159,13 +159,17 @@ func TestSchemaCommandEmitsMachineReadableContract(t *testing.T) {
 		"gs agent stop",
 		"gs agent doctor",
 		"gs agent install",
+		"gs checkpoint",
+		"gs rewind",
+		"gs fork",
+		"gs intent",
 	} {
 		if uses[removed] {
 			t.Fatalf("schema still includes removed command %q", removed)
 		}
 	}
 	for use, wantFlags := range map[string][]string{
-		"gs init <slice|account:slice> [dir]": {"--lazy", "--read-only", "--prefetch"},
+		"gs init <slice|account:slice> [dir]": {"--lazy", "--eager", "--preserve-root", "--read-only", "--prefetch"},
 		"gs status":                           {"--local", "--relative"},
 		"gs cs list":                          {"--slice", "--status", "--limit"},
 		"gs fs write <absolute-path> (--text text|--stdin)": {"--no-submit", "--text", "--stdin"},
@@ -384,7 +388,7 @@ func TestSchemaOutputAnnotatedCommandsBindMachineOutputAndJSONRendering(t *testi
 		"gs group create",
 		"gs group rm",
 		"gs group show",
-		"gs intent",
+		"gs agent enroll",
 		"gs policy",
 		"gs slice create",
 		"gs slice info",

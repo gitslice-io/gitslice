@@ -1,8 +1,9 @@
 // Command gh-path-filter evaluates which GitHub Actions CI jobs should run for
-// a set of changed repository files by loading `.gitslice/automations.yaml`
-// files through Gitslice's compiled protobuf schema
-// (`proto/config/v1.AutomationsFile`) and resolving matches via
-// `internal/automationspec.ResolveChangesetBash`.
+// a set of changed repository files by loading `.gitslice/config.yaml` (with
+// transitional fallback to `.gitslice/automations.yaml`) plus optional split
+// `.gitslice/automations/*.yaml` files through Gitslice's compiled protobuf
+// schema (`proto/config/v1.AutomationsFile`) and resolving matches via
+// `contracts/automationspec.ResolveChangesetBash`.
 package main
 
 import (
@@ -21,6 +22,7 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 	"gitslice.io/gitslice/contracts/automationspec"
 	"gitslice.io/gitslice/contracts/configvalidate"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
 )
 
@@ -55,7 +57,10 @@ var folderCheckJobs = map[string]string{}
 var forceAllGlobs = []string{
 	".github/workflows/ci.yml",
 	"ci/gh-path-filter/**",
+	".gitslice/config.yaml",
 	".gitslice/automations.yaml",
+	".gitslice/automations/*.yaml",
+	".gitslice/automations/*.yml",
 }
 
 type osTreeReader struct {
@@ -76,20 +81,112 @@ func (r osTreeReader) ReadFile(_ context.Context, _, logicalPath string) ([]byte
 	return data, err
 }
 
+func (r osTreeReader) ListDir(_ context.Context, _, dirPath string) ([]string, error) {
+	cleaned := path.Clean("/" + strings.TrimPrefix(dirPath, "/"))
+	rel := strings.TrimPrefix(cleaned, "/"+repoFilterAccount)
+	rel = strings.TrimPrefix(rel, "/")
+	target := r.repoRoot
+	if rel != "" {
+		target = filepath.Join(r.repoRoot, filepath.FromSlash(rel))
+	}
+	entries, err := os.ReadDir(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, automationspec.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		out = append(out, path.Join(cleaned, e.Name()))
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 func loadAutomationsProto(repoRoot, folder string) (*configv1.AutomationsFile, error) {
-	rel := filepath.Join(".gitslice", "automations.yaml")
+	baseDir := repoRoot
 	if folder != "" {
-		rel = filepath.Join(filepath.FromSlash(folder), ".gitslice", "automations.yaml")
+		baseDir = filepath.Join(repoRoot, filepath.FromSlash(folder))
 	}
-	raw, err := os.ReadFile(filepath.Join(repoRoot, rel))
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", rel, err)
+
+	var base *automationspec.File
+
+	unifiedRel := filepath.Join(".gitslice", gitslicecfg.UnifiedConfigName)
+	if folder != "" {
+		unifiedRel = filepath.Join(filepath.FromSlash(folder), unifiedRel)
 	}
-	parsed, err := automationspec.Parse(raw)
-	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", rel, err)
+	if raw, err := os.ReadFile(filepath.Join(baseDir, ".gitslice", gitslicecfg.UnifiedConfigName)); err == nil {
+		parsed, present, perr := automationspec.ParseConfig(raw)
+		if perr != nil {
+			return nil, fmt.Errorf("parse %s: %w", unifiedRel, perr)
+		}
+		if present {
+			base = parsed
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read %s: %w", unifiedRel, err)
 	}
-	return configvalidate.AutomationsToProto(parsed), nil
+
+	if base == nil {
+		legacyRel := filepath.Join(".gitslice", "automations.yaml")
+		if folder != "" {
+			legacyRel = filepath.Join(filepath.FromSlash(folder), legacyRel)
+		}
+		if raw, err := os.ReadFile(filepath.Join(baseDir, ".gitslice", "automations.yaml")); err == nil {
+			parsed, perr := automationspec.Parse(raw)
+			if perr != nil {
+				return nil, fmt.Errorf("parse %s: %w", legacyRel, perr)
+			}
+			base = parsed
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("read %s: %w", legacyRel, err)
+		}
+	}
+
+	splitDir := filepath.Join(baseDir, filepath.FromSlash(gitslicecfg.AutomationsSplitDir))
+	if entries, err := os.ReadDir(splitDir); err == nil {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if !e.IsDir() {
+				names = append(names, e.Name())
+			}
+		}
+		sort.Strings(names)
+		var extras []*automationspec.File
+		for _, entryName := range names {
+			splitPath := filepath.Join(splitDir, entryName)
+			if !gitslicecfg.IsAutomationSplitPath(filepath.ToSlash(splitPath)) {
+				continue
+			}
+			raw, rerr := os.ReadFile(splitPath)
+			if rerr != nil {
+				return nil, fmt.Errorf("read %s: %w", splitPath, rerr)
+			}
+			parsed, perr := automationspec.ParseSplit(gitslicecfg.AutomationSplitName(filepath.ToSlash(splitPath)), raw)
+			if perr != nil {
+				return nil, fmt.Errorf("parse %s: %w", splitPath, perr)
+			}
+			extras = append(extras, parsed)
+		}
+		if len(extras) > 0 {
+			var probs []automationspec.AutomationProblem
+			base, probs = automationspec.MergeFiles(base, extras...)
+			if len(probs) > 0 {
+				return nil, fmt.Errorf("merge %s: %s", splitDir, probs[0].Message)
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read %s: %w", splitDir, err)
+	}
+
+	if base == nil {
+		return nil, fmt.Errorf("read %s: %w", unifiedRel, os.ErrNotExist)
+	}
+	return configvalidate.AutomationsToProto(base), nil
 }
 
 func dedupeStrings(items []string) []string {
@@ -118,7 +215,7 @@ func loadJobPatterns(repoRoot string) (map[string][]string, error) {
 		for _, checkName := range group.checkNames {
 			auto, ok := rootAutos[checkName]
 			if !ok {
-				return nil, fmt.Errorf(".gitslice/automations.yaml missing automation %q required by job %q", checkName, jobKey)
+				return nil, fmt.Errorf(".gitslice/config.yaml (or .gitslice/automations.yaml) missing automation %q required by job %q", checkName, jobKey)
 			}
 			if len(auto.GetPaths()) == 0 {
 				globs = append(globs, "**")
@@ -312,7 +409,7 @@ func writeGitHubOutput(path string, results map[string]bool) error {
 }
 
 func main() {
-	repoRootFlag := flag.String("repo-root", ".", "Repository root containing .gitslice/automations.yaml")
+	repoRootFlag := flag.String("repo-root", ".", "Repository root containing .gitslice/config.yaml (or legacy .gitslice/automations.yaml)")
 	allFlag := flag.Bool("all", false, "Enable every job unconditionally")
 	dumpRulesFlag := flag.Bool("dump-rules", false, "Print proto-derived job->glob rules as JSON and exit")
 	jsonFlag := flag.Bool("json", false, "Print evaluated job booleans as JSON")

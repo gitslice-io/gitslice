@@ -316,8 +316,13 @@ type Slice struct {
 	CiDaemonNames []string `protobuf:"bytes,14,rep,name=ci_daemon_names,json=ciDaemonNames,proto3" json:"ci_daemon_names,omitempty"`
 	// merge_queue_mode: "off" (default) or "path_disjoint_auto_rebase".
 	MergeQueueMode string `protobuf:"bytes,15,opt,name=merge_queue_mode,json=mergeQueueMode,proto3" json:"merge_queue_mode,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Estimated number of files and total content bytes in the slice at HEAD.
+	// Populated by ResolveSlice/GetSlice when available so clients like `gs init`
+	// can auto-select lazy vs eager checkout without extra round-trips.
+	EstimatedFileCount  *int64 `protobuf:"varint,16,opt,name=estimated_file_count,json=estimatedFileCount,proto3,oneof" json:"estimated_file_count,omitempty"`
+	EstimatedTotalBytes *int64 `protobuf:"varint,17,opt,name=estimated_total_bytes,json=estimatedTotalBytes,proto3,oneof" json:"estimated_total_bytes,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *Slice) Reset() {
@@ -453,6 +458,20 @@ func (x *Slice) GetMergeQueueMode() string {
 		return x.MergeQueueMode
 	}
 	return ""
+}
+
+func (x *Slice) GetEstimatedFileCount() int64 {
+	if x != nil && x.EstimatedFileCount != nil {
+		return *x.EstimatedFileCount
+	}
+	return 0
+}
+
+func (x *Slice) GetEstimatedTotalBytes() int64 {
+	if x != nil && x.EstimatedTotalBytes != nil {
+		return *x.EstimatedTotalBytes
+	}
+	return 0
 }
 
 type SliceDefinition struct {
@@ -3308,7 +3327,7 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\x0fListTagsRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"=\n" +
 	"\x10ListTagsResponse\x12)\n" +
-	"\x04tags\x18\x01 \x03(\v2\x15.gitslice.core.v1.TagR\x04tags\"\xc1\x04\n" +
+	"\x04tags\x18\x01 \x03(\v2\x15.gitslice.core.v1.TagR\x04tags\"\xe4\x05\n" +
 	"\x05Slice\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12,\n" +
 	"\x03ref\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x03ref\x12A\n" +
@@ -3329,7 +3348,11 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\x10last_activity_at\x18\f \x01(\tR\x0elastActivityAt\x12\"\n" +
 	"\rci_daemon_ids\x18\r \x03(\tR\vciDaemonIds\x12&\n" +
 	"\x0fci_daemon_names\x18\x0e \x03(\tR\rciDaemonNames\x12(\n" +
-	"\x10merge_queue_mode\x18\x0f \x01(\tR\x0emergeQueueMode\"\xab\x02\n" +
+	"\x10merge_queue_mode\x18\x0f \x01(\tR\x0emergeQueueMode\x125\n" +
+	"\x14estimated_file_count\x18\x10 \x01(\x03H\x00R\x12estimatedFileCount\x88\x01\x01\x127\n" +
+	"\x15estimated_total_bytes\x18\x11 \x01(\x03H\x01R\x13estimatedTotalBytes\x88\x01\x01B\x17\n" +
+	"\x15_estimated_file_countB\x18\n" +
+	"\x16_estimated_total_bytes\"\xab\x02\n" +
 	"\x0fSliceDefinition\x12\x19\n" +
 	"\bslice_id\x18\x01 \x01(\tR\asliceId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x03R\aversion\x12%\n" +
@@ -3762,6 +3785,7 @@ func file_proto_core_v1_slice_proto_init() {
 		return
 	}
 	file_proto_core_v1_common_proto_init()
+	file_proto_core_v1_slice_proto_msgTypes[4].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

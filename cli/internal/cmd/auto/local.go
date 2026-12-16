@@ -10,11 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"gitslice.io/gitslice/cli/clibase"
-	"gopkg.in/yaml.v3"
+	"gitslice.io/gitslice/contracts/automationspec"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 )
 
 //go:embed automation_local_harness.mjs
@@ -26,20 +28,15 @@ const localWholeURLSecretMessage = "a secret cannot be the whole URL of a fetch:
 	"Write the scheme and host in the script and put the secret in the path, query or a header, " +
 	"such as fetch(`https://api.example.com/hook?${gs.secret(\"HOOK_QUERY\")}`)."
 
-// localAutomationsFile is the part of .gitslice/automations.yaml a local
-// run needs. The server's parser (internal/automations) stays out of gs.
-type localAutomationsFile struct {
-	Automations map[string]localAutomation `yaml:"automations"`
-}
-
+// localAutomation is the subset of an automation definition a local worker run needs.
 type localAutomation struct {
-	On      []string `yaml:"on"`
-	Secrets []string `yaml:"secrets"`
-	Reveal  []string `yaml:"reveal"`
-	Network []string `yaml:"network"`
+	On      []string
+	Secrets []string
+	Reveal  []string
+	Network []string
 	Action  struct {
-		Worker string `yaml:"worker"`
-	} `yaml:"action"`
+		Worker string
+	}
 }
 
 type localAutomationConfig struct {
@@ -55,10 +52,80 @@ type localAutomationConfig struct {
 	WholeURLMessage string            `json:"wholeUrlMessage"`
 }
 
-// findLocalAutomation finds the .gitslice/automations.yaml above dir that
-// defines automationID in account: the folder <root>/<account>/<id's dir>.
-// It returns the folder's directory, the workspace root (the directory the
-// account's folders are in) and the automation.
+func loadLocalFolderAutomations(folderDir string) (*automationspec.File, error) {
+	var base *automationspec.File
+
+	unifiedPath := filepath.Join(folderDir, ".gitslice", gitslicecfg.UnifiedConfigName)
+	if data, err := os.ReadFile(unifiedPath); err == nil {
+		parsed, _, present, perr := automationspec.ParseConfigPartial(data)
+		if perr != nil {
+			return nil, clibase.UserError("invalid_automations", fmt.Sprintf("%s: %v", unifiedPath, perr), "")
+		}
+		if present {
+			base = parsed
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	if base == nil {
+		legacyPath := filepath.Join(folderDir, ".gitslice", "automations.yaml")
+		if data, err := os.ReadFile(legacyPath); err == nil {
+			parsed, _, perr := automationspec.ParsePartial(data)
+			if perr != nil {
+				return nil, clibase.UserError("invalid_automations", fmt.Sprintf("%s: %v", legacyPath, perr), "")
+			}
+			base = parsed
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+
+	splitDir := filepath.Join(folderDir, filepath.FromSlash(gitslicecfg.AutomationsSplitDir))
+	if entries, err := os.ReadDir(splitDir); err == nil {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if !e.IsDir() {
+				names = append(names, e.Name())
+			}
+		}
+		sort.Strings(names)
+		var extras []*automationspec.File
+		for _, entryName := range names {
+			splitPath := filepath.Join(splitDir, entryName)
+			if !gitslicecfg.IsAutomationSplitPath(filepath.ToSlash(splitPath)) {
+				continue
+			}
+			data, rerr := os.ReadFile(splitPath)
+			if rerr != nil {
+				if errors.Is(rerr, os.ErrNotExist) {
+					continue
+				}
+				return nil, rerr
+			}
+			parsed, _, perr := automationspec.ParseSplitPartial(gitslicecfg.AutomationSplitName(filepath.ToSlash(splitPath)), data)
+			if perr != nil {
+				return nil, clibase.UserError("invalid_automations", fmt.Sprintf("%s: %v", splitPath, perr), "")
+			}
+			if parsed != nil {
+				extras = append(extras, parsed)
+			}
+		}
+		if len(extras) > 0 {
+			base, _ = automationspec.MergeFiles(base, extras...)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	return base, nil
+}
+
+// findLocalAutomation finds the automation definition above dir that defines
+// automationID in account — checking unified .gitslice/config.yaml first,
+// falling back to legacy .gitslice/automations.yaml, and merging optional
+// .gitslice/automations/*.yaml split files. It returns the folder's directory,
+// the workspace root, the local automation name, and the automation.
 func findLocalAutomation(dir, account, automationID string) (string, string, string, localAutomation, error) {
 	id := strings.Trim(strings.TrimSpace(automationID), "/")
 	idDir, name := "", id
@@ -71,17 +138,20 @@ func findLocalAutomation(dir, account, automationID string) (string, string, str
 	}
 	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
 		if strings.HasSuffix(d, suffix) {
-			data, err := os.ReadFile(filepath.Join(d, ".gitslice", "automations.yaml"))
-			if err == nil {
-				var file localAutomationsFile
-				if err := yaml.Unmarshal(data, &file); err != nil {
-					return "", "", "", localAutomation{}, clibase.UserError("invalid_automations", fmt.Sprintf("%s: %v", filepath.Join(d, ".gitslice", "automations.yaml"), err), "")
-				}
-				if a, ok := file.Automations[name]; ok {
-					return d, strings.TrimSuffix(d, suffix), name, a, nil
-				}
-			} else if !errors.Is(err, os.ErrNotExist) {
+			file, err := loadLocalFolderAutomations(d)
+			if err != nil {
 				return "", "", "", localAutomation{}, err
+			}
+			if file != nil {
+				if a, ok := file.Automations[name]; ok {
+					var la localAutomation
+					la.On = append([]string(nil), a.On...)
+					la.Secrets = append([]string(nil), a.Secrets...)
+					la.Reveal = append([]string(nil), a.Reveal...)
+					la.Network = append([]string(nil), a.Network...)
+					la.Action.Worker = a.Action.Worker
+					return d, strings.TrimSuffix(d, suffix), name, la, nil
+				}
 			}
 		}
 		if filepath.Dir(d) == d {
@@ -89,7 +159,7 @@ func findLocalAutomation(dir, account, automationID string) (string, string, str
 		}
 	}
 	return "", "", "", localAutomation{}, clibase.UserError("automation_not_found",
-		fmt.Sprintf("no .gitslice/automations.yaml defining %s at /%s/%s in or above %s", name, account, idDir, dir),
+		fmt.Sprintf("no .gitslice/config.yaml, .gitslice/automations/*.yaml, or .gitslice/automations.yaml defining %s at /%s/%s in or above %s", name, account, idDir, dir),
 		"Run gs automation run --local from inside the workspace that has the automation's folder.")
 }
 

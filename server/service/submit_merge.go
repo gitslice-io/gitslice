@@ -73,9 +73,13 @@ func (s *ChangesetService) mergeStaleOnSubmit(ctx context.Context, cs *corev1.Ch
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	mergeEnabled, err := s.effectiveMergeOnSubmit(ctx, slice, cs, head.GetCommitId())
-	if err != nil {
-		return nil, err
+	mergeEnabled := forceAutoMergeFromContext(ctx)
+	if !mergeEnabled {
+		var err error
+		mergeEnabled, err = s.effectiveMergeOnSubmit(ctx, slice, cs, head.GetCommitId())
+		if err != nil {
+			return nil, err
+		}
 	}
 	if !mergeEnabled {
 		return nil, nil
@@ -427,4 +431,18 @@ func (s *ChangesetService) overlappingPathsSinceBase(ctx context.Context, baseCo
 		}
 	}
 	return overlap
+}
+
+type forceAutoMergeCtxKey struct{}
+
+func withForceAutoMerge(ctx context.Context) context.Context {
+	return context.WithValue(ctx, forceAutoMergeCtxKey{}, true)
+}
+
+func forceAutoMergeFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(forceAutoMergeCtxKey{}).(bool)
+	return v
 }

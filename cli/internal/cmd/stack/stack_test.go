@@ -249,7 +249,7 @@ func TestStackPrintAndOutputFromProto(t *testing.T) {
 		"status: open\n",
 		"active: aaaaaaaaaa\n",
 		"changesets:\n",
-		"  aaaaaaaaaa patchset 1 draft\n",
+		"  aaaaaaaaaa v1 draft\n",
 		"    bbbbbbbbbb needs_base_update\n",
 	} {
 		if !strings.Contains(got, want) {
@@ -262,6 +262,27 @@ func TestStackPrintAndOutputFromProto(t *testing.T) {
 	wsGot := buf.String()
 	if !strings.HasPrefix(wsGot, "dependencies: stk_1 (open)\n") {
 		t.Fatalf("PrintWorkspaceStack header mismatch:\n%s", wsGot)
+	}
+
+	// Single-changeset stack hides internal dependencies: stk_* header.
+	singleSt := &corev1.ChangesetStack{
+		Id:            "stk_single",
+		Status:        "open",
+		ActiveEntryId: "cs_aaaaaaaaaa",
+		Entries:       st.Entries[:1],
+	}
+	buf.Reset()
+	PrintStackWithActive(&buf, singleSt, "cs_aaaaaaaaaa")
+	if strings.Contains(buf.String(), "stk_single") || strings.Contains(buf.String(), "dependencies:") {
+		t.Fatalf("single-CS PrintStackWithActive should hide stk_*: %s", buf.String())
+	}
+	if !strings.Contains(buf.String(), "  aaaaaaaaaa v1 draft\n") {
+		t.Fatalf("single-CS PrintStackWithActive missing v1 entry: %s", buf.String())
+	}
+	buf.Reset()
+	PrintWorkspaceStack(&buf, singleSt, "cs_aaaaaaaaaa")
+	if strings.Contains(buf.String(), "stk_single") || strings.Contains(buf.String(), "dependencies:") {
+		t.Fatalf("single-CS PrintWorkspaceStack should hide stk_*: %s", buf.String())
 	}
 }
 
@@ -337,14 +358,41 @@ func TestOverviewFormattingAndSummaries(t *testing.T) {
 	got := buf.String()
 	for _, want := range []string{
 		"stack: stk_1 (open)\n",
-		"  cs_1  ps1  draft  \"Base change\"\n",
+		"  cs_1  v1  draft  \"Base change\"\n",
 		"    checks: 2/2 passed  |  https://gitslice.io/cs/cs_1\n",
-		"  * cs_2  ps2  draft (needs_base_update)  \"Dependent change\"\n",
+		"  * cs_2  v2  draft (needs_base_update)  \"Dependent change\"\n",
 		"      approvals: requires 1\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("PrintOverviewText missing %q in:\n%s", want, got)
 		}
+	}
+
+	// Single-changeset overview hides stack: stk_* header.
+	buf.Reset()
+	PrintOverviewText(&buf, StackOverviewOutput{
+		DependencyID:      "stk_only1",
+		Status:            "open",
+		ActiveChangesetID: "cs_1",
+		Entries: []StackOverviewEntry{
+			{
+				ChangesetID:     "cs_1",
+				ChangesetHandle: "cs_1",
+				Active:          true,
+				Depth:           0,
+				PatchsetNumber:  1,
+				Status:          "draft",
+				State:           "clean",
+				Title:           "Solo change",
+			},
+		},
+	})
+	soloGot := buf.String()
+	if strings.Contains(soloGot, "stk_only1") || strings.Contains(soloGot, "stack:") {
+		t.Fatalf("single-CS PrintOverviewText should hide stack header:\n%s", soloGot)
+	}
+	if !strings.Contains(soloGot, "* cs_1  v1  draft  \"Solo change\"\n") {
+		t.Fatalf("single-CS PrintOverviewText missing v1 entry:\n%s", soloGot)
 	}
 }
 

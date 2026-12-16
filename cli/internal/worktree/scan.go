@@ -468,7 +468,7 @@ func ShouldSkip(rel string, _ fs.DirEntry) bool {
 		first = first[:idx]
 	}
 	switch first {
-	case ".git", ".gs", ".gitslice":
+	case ".git", ".gs":
 		return true
 	default:
 		return false

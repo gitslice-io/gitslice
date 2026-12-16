@@ -120,7 +120,7 @@ func TestInsecureIsPerRunNotProcessGlobal(t *testing.T) {
 
 func TestCaptureResultSummary(t *testing.T) {
 	got := captureResult{Outcome: captureCaptured, ChangesetID: "cs_abcdef1234567890", PatchsetNumber: 3}.Summary()
-	if got != "captured changeset abcdef1234 patchset 3" {
+	if got != "captured changeset abcdef1234 v3" {
 		t.Fatalf("Summary = %q", got)
 	}
 }

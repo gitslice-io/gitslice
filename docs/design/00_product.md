@@ -95,8 +95,10 @@ Gitslice supports:
 - human users (authenticated via Clerk / OIDC in web and browser-assisted CLI
   login)
 - organization groups (`@account/group`) for slice membership and approver gates
-- agent identities (self-registered via `gs auth register-agent` and claimable
-  by a human, or created as delegated agents)
+- account-owned agent identities enrolled directly in an account via
+  `gs agent enroll` (`AuthService.EnrollAgent`, with no separate `<agent>:home`
+  account or `/claims` flow; self-registration via `gs auth register-agent` and
+  `/claims` remains available for external/self-service agents)
 - scoped API keys (`AuthService.CreateApiKey`) for CI, scripts, and automation
 - per-run bearer tokens for isolated automation executions (`AutomationRunService`)
 
@@ -111,12 +113,12 @@ Human CLI login uses a browser-backed polling flow:
 gs auth login           # browser-backed CLI login
 gs auth status          # show active subject, accounts, and server
 gs auth logout          # clear local credentials
-gs auth register-agent  # register an agent identity (claimable by a human)
+gs agent enroll --account acme --name ci-bot --role contributor --slice acme:payment
 ```
 
 Long-lived credentials are stored outside workspace directories (in the user's
-CLI config/credential store). Agents and CI can also authenticate with scoped
-API keys or delegated agent credentials.
+CLI config/credential store). Agents and CI authenticate with scoped capability
+API keys minted by `gs agent enroll` or `gs auth keys create`.
 
 ### 4.3 Account Memberships And Roles
 
@@ -126,7 +128,7 @@ Users can belong to multiple accounts. A request against a slice resolves:
 authenticated principal
   -> account memberships & account groups
   -> slice visibility & slice roles
-  -> submit requirements (slice definition + .gitslice/ folder configs)
+  -> submit requirements (slice definition + .gitslice/config.yaml)
 ```
 
 Account roles:
@@ -141,7 +143,8 @@ Slice roles (assigned directly or via `@account/group`):
 - `owner`: manages slice lifecycle, visibility, members, and all settings
 - `admin`: manages slice definition, submit settings, members, CI daemons, and
   Git mirrors
-- `writer`: can create, modify, and submit changesets from the slice
+- `writer`: can push, approve, and land changesets from the slice
+- `contributor`: can open changesets and push revisions (CI runs secretless until allowed)
 - `reader`: can read the slice and view changesets
 
 ### 4.4 Authorization Rules
@@ -156,10 +159,12 @@ Read authorization:
 
 Write authorization:
 
-- a caller must have `writer` (or higher) access on the authoring slice
+- a caller must have `contributor` (for draft revisions) or `writer` (to land)
+  access on the authoring slice
 - every changed path must be included by the authoring slice
-- submit must pass slice submit settings, folder-level `.gitslice/owners.yaml`
-  and `.gitslice/automations.yaml` requirements, and path-head freshness checks
+- landing must pass slice submit settings, folder-level `.gitslice/config.yaml`
+  (`owners:`, `checks:`, `automations:`, `schemas:`, `merge:`), and path-head
+  freshness checks
 
 ### 4.5 Git Authentication
 
@@ -174,34 +179,40 @@ Account
   under account slugs, for example `/acme/payment`.
 
 Slice
-: A repository-like view over one account's source graph. A slice owns
-  visibility, roles, included paths, submit settings, CI daemon pool bindings,
-  Git mirror configuration, and Git URL identity.
+: A repository-like view over one account's source graph, addressed canonically
+  as `account:slice` (for example `acme:payment`; `account/slice` is accepted as
+  an input alias). A slice owns visibility, roles, included paths, submit
+  settings, CI daemon pool bindings, Git mirror configuration, and Git URL
+  identity.
 
 Workspace
-: A local working area bound to exactly one slice. Workspaces support eager
-  sparse hydration (`gs init`) or lazy on-demand FUSE hydration
-  (`gs init --lazy`).
+: A local working area bound to exactly one slice. Auto-sized `gs init` picks a
+  copy-on-write checkout (`--eager`) for small/medium slices or a unified
+  on-demand lazy mount (`--lazy`) for large slices. Single-path slices project
+  files flat at the workspace root by default (`--preserve-root` restores legacy
+  `<account>/<dir>/` nesting, which multi-path slices use automatically).
 
 Changeset
-: The unit of review and submission. It contains immutable patchsets, review
-  state, collaborator/handoff metadata, submit requirements, and submit status.
-  User-facing surfaces identify changesets by a shareable handle of the form
-  `account/slice@number` (for example `acme/payment@42`). Multiple dependent
-  changesets can be organized into a **Changeset Stack**.
+: The unit of review and landing. It contains immutable revisions (`v1`, `v2`,
+  …; stored as patchsets), review state, collaborator/handoff metadata, submit
+  requirements, and land-queue/submit status. User-facing surfaces identify
+  changesets by a shareable handle or short ID (`cs_<hex>`). Multiple dependent
+  changesets can be organized into a **Changeset Stack** (single-changeset
+  workspaces hide redundant `stk_*` stack headers).
 
-Patchset
-: An immutable version of a changeset's proposed file edits. Referenced as
-  `<changeset-handle>.<patchset-number>`, for example `acme/payment@42.2`.
+Patchset (Revision)
+: An immutable revision (`v1`, `v2`, …) of a changeset's proposed file edits.
 
-Submit settings & `.gitslice/` configs
+Submit settings & `.gitslice/config.yaml`
 : Account-root slice manifests (`/<account>/.gitslice/slices/<slice>.yaml` for
   `description`, `paths`, and `mirror`; see `design/43_file_backed_slice_config.md`)
-  combined with hierarchical in-tree `.gitslice/` folder configs (`owners.yaml`,
-  `automations.yaml`, `merge.yaml` including `merge_on_submit`, `hooks.yaml`,
-  `agent.yaml`) govern slice definitions, approvals, CI checks, auto-merge
-  strategies, and event-driven automations. Visibility, RBAC, secrets, runners,
-  and lifecycle stay in the server database.
+  combined with unified hierarchical `.gitslice/config.yaml` folder configs
+  (`checks`, `automations`, `owners`, `merge` including `merge_on_submit`,
+  `cache`, `hooks`, `agent`, `schemas` — plus optional `.gitslice/automations/*.yaml`
+  split files and transitional legacy per-file fallbacks) govern slice
+  definitions, approvals, CI checks, auto-merge strategies, and event-driven
+  automations. Visibility, RBAC, secrets, runners, and lifecycle stay in the
+  server database.
 
 Git projection & mirrors
 : A Git-compatible repository view generated from a slice for clone, fetch, and
@@ -214,33 +225,38 @@ Git projection & mirrors
 
 ```bash
 gs auth login
-gs init acme/payment            # or: gs init --lazy acme/payment
+gs init acme:payment            # auto-sized (override with --eager or --lazy); flat root for single-path slices
 # edit files
-gs status
+gs status                       # shows local edits + automatic peer open-draft overlap warnings
 gs diff
-gs create -m "Add payment retry"
+gs push -m "Add payment retry"  # creates v1 (or pushes v2 onto active changeset; --new stacks a child)
 # iterate after review
-gs modify
+gs push
 gs sync
-gs submit
+gs land --wait                  # enqueues in server land queue; auto-merges when checks & approvals turn green
 ```
 
-The CLI snapshots local edits into a changeset patchset, uploads missing blobs,
-and submits through server-side validation and asynchronous batched commit
-publication.
+The CLI snapshots local edits into a changeset revision, uploads missing blobs,
+and enqueues landing through the server land queue (`EnqueueLand`) with
+validation and asynchronous batched commit publication (`gs create`, `gs modify`,
+and `gs submit` remain as compatibility aliases).
 
 ### 6.2 Agent & MCP Workflow
 
 Coding agents can work through the same native workspace and changeset flow:
 
-- `gs auth register-agent` registers a dedicated agent identity.
-- `gs mcp` exposes workspace, diff, changeset, stack, check, and path-intent
-  operations over the Model Context Protocol.
-- Local CI & automation runners (`gs runner`, `RunnerService.Connect`) execute
-  containerized checks and `runs_on` jobs and multiplex real-time push
-  notifications (`gs auto watch`, `NotificationService.WatchEvents`).
-- Multi-agent collaboration uses explicit collaborators, handoffs, and advisory
-  path intents (`CreatePathIntent` / `ListPathIntents`).
+- `gs agent enroll --account <acct> --name <name>` enrolls an account-owned
+  agent and mints a scoped capability key in one step.
+- `gs mcp` (and hosted `/mcp`) exposes workspace-less code exploration, search,
+  semantic navigation, changeset, stack, and validation operations over the
+  Model Context Protocol.
+- Label-first local CI & automation runners (`gs runner install --account <acct> --label ci`)
+  execute containerized checks and `runs_on` jobs across the account's slices
+  without per-slice `expose`, and multiplex real-time push notifications
+  (`gs auto watch`, `NotificationService.WatchEvents`).
+- Multi-agent collaboration uses explicit collaborators, handoffs, atomic issue
+  claims, and automatic peer open-draft overlap warnings in `gs status`,
+  `gs diff`, `gs sync`, `gs push`, and MCP `validate_changeset`.
 
 ### 6.3 Git Compatibility Workflow
 
@@ -255,10 +271,9 @@ The Git gateway translates the pushed diff into a native changeset and patchset.
 Direct pushes to protected accepted refs are rejected or routed through
 changeset creation.
 
-### 6.4 Submit Settings And `.gitslice/` Folder Configs
+### 6.4 Submit Settings And `.gitslice/config.yaml` Folder Configs
 
-Slice-level submit settings live on the versioned `SliceDefinition` (and slice
-metadata for `merge_on_submit`):
+Slice-level submit settings live on the versioned `SliceDefinition`:
 
 ```yaml
 # SliceDefinition fields
@@ -267,31 +282,32 @@ required_human_approvals: 1
 approvers: "@acme/payment-owners"
 required_checks:
   - unit-tests
-# Slice flag
-merge_on_submit: true
 ```
 
-In addition to slice-level settings, teams can place declarative configuration
-files inside `.gitslice/` directories anywhere in the source tree. The server
-walks ancestor directories from each changed path up to the account root
-(`contracts/gitslicecfg`):
+In addition to slice-level settings, teams place a unified `.gitslice/config.yaml`
+inside any directory in the source tree. The server walks ancestor directories
+from each changed path up to the account root (`contracts/gitslicecfg`), falling
+back per section to legacy `.gitslice/*.yaml` files during transition:
 
-- **`.gitslice/owners.yaml`**: path-scoped code owners and approval rules for
-  files under that subtree.
-- **`.gitslice/automations.yaml`**: declarative CI checks, event-driven
-  workflows, and manual automations (bash containers on slice/account CI daemon
-  pools, Cloudflare Containers, self-hosted `runs_on` runners, JavaScript
-  Dynamic Workers, HTTP targets, and reusable pipelines).
-- **`.gitslice/merge.yaml`**: per-path merge strategies used during server-side
-  merge-on-submit and restack operations.
+- **`owners:`**: path-scoped code owners, approval rules, and agent review
+  guardrails (`require_human_review_for_agents`, `protect_agent_harness`).
+- **`checks:` & `automations:`** (plus optional `.gitslice/automations/*.yaml`
+  split files): declarative CI checks (`checks:` defaults to `required: true`
+  and top-level bash shorthand), event-driven workflows, and manual runbooks
+  with label-first `runs_on` routing.
+- **`merge:`**: `merge_on_submit` and per-path merge strategies used during
+  server-side merge-on-submit and restack operations.
+- **`cache:` / `hooks:` / `agent:` / `schemas:`**: warm build-cache mounts,
+  local workspace hooks, coding-agent harness projection, and JSON Schema file
+  validation rules.
 
-### 6.5 Submit Workflow
+### 6.5 Land Queue & Submit Workflow
 
 ```text
-changeset
+changeset (gs land / EnqueueLand)
   -> resolve changed paths & authoring slice containment
-  -> resolve slice submit settings + .gitslice/owners.yaml + .gitslice/automations.yaml
-  -> verify approvals & required checks
+  -> resolve slice submit settings + .gitslice/config.yaml (owners, checks, schemas, merge)
+  -> wait/verify approvals & required checks in SQL-backed LandQueue
   -> optional server-side merge_on_submit if path bases drifted
   -> durable path-head CAS + enqueue pending_publish row
   -> async target-ref publisher (3-stage batched tree build & CAS ref update)
@@ -364,11 +380,11 @@ Living holistic design documents in `docs/design/` (see [AGENTS.md](AGENTS.md) f
 - [28_benchmarks.md](28_benchmarks.md): performance benchmark methodology and baselines
 - [30_lazy_workspaces.md](30_lazy_workspaces.md): lazy FUSE/NFS workspaces (`gs init --lazy`, `gs mountd`, `client/lazyfs`, `client/fusefs`, `client/nfsfs`)
 - [33_secrets.md](33_secrets.md): encrypted secrets, slice/path scoping, and patchset secret allowances
-- [34_automations.md](34_automations.md): `.gitslice/automations.yaml`, CI checks, runner pools (`cli/internal/runnerd/`), `workers/doorbell/`, `workers/automation-dispatch/`, `BashRunner` containers, and pipelines
+- [34_automations.md](34_automations.md): `.gitslice/config.yaml` (`checks:`, `automations:`, and `.gitslice/automations/*.yaml`), CI checks, label-first runner pools (`cli/internal/runnerd/`), `workers/doorbell/`, `workers/automation-dispatch/`, `BashRunner` containers, and pipelines
 - [35_git_mirrors.md](35_git_mirrors.md): outbound/follower Git mirrors and GitHub PR mirroring
-- [36_multi_agent_collaboration.md](36_multi_agent_collaboration.md): collaborators, handoffs, `.gitslice/owners.yaml`, and advisory path intents
+- [36_multi_agent_collaboration.md](36_multi_agent_collaboration.md): `gs agent enroll`, collaborators, handoffs, `.gitslice/config.yaml` (`owners:`), and automatic peer draft overlap warnings
 - [42_stateless_code_search.md](42_stateless_code_search.md): stateless range-read code search shards (`server/internal/searchshard`) and commit delta overlay
-- [43_file_backed_slice_config.md](43_file_backed_slice_config.md): account-root file-backed slice manifests (`/<account>/.gitslice/slices/<slice>.yaml`) and custom slice path validation
+- [43_file_backed_slice_config.md](43_file_backed_slice_config.md): unified `.gitslice/config.yaml` folder policy, account-root file-backed slice manifests (`/<account>/.gitslice/slices/<slice>.yaml`), and custom slice path validation
 - [44_agent_push_notifications.md](44_agent_push_notifications.md): push-based agent notifications (`NotificationService.WatchEvents`), stream keepalives, runner event socket, and `gs auto watch`
 - [45_warm_build_cache_and_gc.md](45_warm_build_cache_and_gc.md): warm build-cache slices (`.gitslice/cache.yaml`, `CacheService`), hybrid FastCDC chunking, online object-store GC, and local `gs cache` pruning
 

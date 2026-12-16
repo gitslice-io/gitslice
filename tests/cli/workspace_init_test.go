@@ -90,7 +90,7 @@ func TestWorkspaceCommandsWorkFromSubdirectories(t *testing.T) {
 	loginTestCLI(t, ts, home, workspace)
 	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
 
-	subdir := filepath.Join(workspace, "acme", "payment", "pkg")
+	subdir := workspaceDiskPath(workspace, "acme/payment/pkg")
 	if err := os.MkdirAll(subdir, 0o755); err != nil {
 		t.Fatal(err)
 	}

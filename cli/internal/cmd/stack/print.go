@@ -78,8 +78,10 @@ func PrintStack(w io.Writer, st *corev1.ChangesetStack) {
 // PrintStackWithActive writes a human-readable summary of st to w, highlighting
 // activeChangesetID (falling back to st.ActiveEntryId).
 func PrintStackWithActive(w io.Writer, st *corev1.ChangesetStack, activeChangesetID string) {
-	fmt.Fprintf(w, "dependencies: %s\n", st.Id)
-	fmt.Fprintf(w, "status: %s\n", st.Status)
+	if len(st.GetEntries()) > 1 {
+		fmt.Fprintf(w, "dependencies: %s\n", st.Id)
+		fmt.Fprintf(w, "status: %s\n", st.Status)
+	}
 	if active := clibase.FirstNonEmpty(activeChangesetID, st.ActiveEntryId); active != "" {
 		fmt.Fprintf(w, "active: %s\n", clibase.FirstNonEmpty(model.ShortChangesetID(active), active))
 	}
@@ -87,15 +89,17 @@ func PrintStackWithActive(w io.Writer, st *corev1.ChangesetStack, activeChangese
 }
 
 // PrintWorkspaceStack is the dependency tree as gs status shows it: one
-// header line with the tree's state (so "status:" is left to the
+// header line with the tree's state when stacked (so "status:" is left to the
 // workspace's own changes), the workspace's active changeset, and the
-// changesets.
+// changesets. Single-changeset stacks omit the internal stk_* header.
 func PrintWorkspaceStack(w io.Writer, st *corev1.ChangesetStack, activeChangesetID string) {
-	header := "dependencies: " + st.Id
-	if st.Status != "" {
-		header += " (" + st.Status + ")"
+	if len(st.GetEntries()) > 1 {
+		header := "dependencies: " + st.Id
+		if st.Status != "" {
+			header += " (" + st.Status + ")"
+		}
+		fmt.Fprintln(w, header)
 	}
-	fmt.Fprintln(w, header)
 	if active := clibase.FirstNonEmpty(activeChangesetID, st.ActiveEntryId); active != "" {
 		fmt.Fprintf(w, "active: %s\n", clibase.FirstNonEmpty(model.ShortChangesetID(active), active))
 	}
@@ -122,7 +126,7 @@ func PrintStackEntries(w io.Writer, st *corev1.ChangesetStack) {
 		}
 		prefix := strings.Repeat("  ", int(entry.Depth)+1)
 		if patchset > 0 {
-			fmt.Fprintf(w, "%s%s patchset %d %s\n", prefix, label, patchset, status)
+			fmt.Fprintf(w, "%s%s v%d %s\n", prefix, label, patchset, status)
 		} else {
 			fmt.Fprintf(w, "%s%s %s\n", prefix, label, status)
 		}

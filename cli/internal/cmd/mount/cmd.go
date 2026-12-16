@@ -11,7 +11,6 @@ import (
 	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/mountd"
 	clientcache "gitslice.io/gitslice/client/cache"
-	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 )
@@ -30,15 +29,6 @@ type CheckoutListing struct {
 	Slice    *corev1.Slice
 	CommitID string
 	Entries  []*corev1.TreeEntry
-}
-
-// CheckpointEdit describes a single file upsert or delete recorded in a
-// local lazy-workspace checkpoint.
-type CheckpointEdit struct {
-	Op          string `json:"op"` // upsert or delete
-	Path        string `json:"path"`
-	ContentHash string `json:"content_hash,omitempty"`
-	Mode        uint32 `json:"mode,omitempty"`
 }
 
 // AncestorAgentGuide describes a hydrated ancestor guide mirrored under .gs.
@@ -79,7 +69,7 @@ type Deps struct {
 
 	// ReceiveCheckoutListingAt fetches the slice listing at commitID (or head when empty).
 	ReceiveCheckoutListingAt func(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef, commitID string, cache *clientcache.ObjectCache) (*CheckoutListing, error)
-	// ReceiveCheckoutHeaderAt optionally overrides unary header resolution for --lazy-tree.
+	// ReceiveCheckoutHeaderAt optionally overrides unary header resolution for lazy mounts.
 	ReceiveCheckoutHeaderAt func(ctx context.Context, conn *grpc.ClientConn, ref *corev1.SliceRef, commitID string) (*CheckoutListing, error)
 	// ResolveInitChangesetTarget resolves sliceArg and optional --changeset for gs init --lazy / gs mount.
 	ResolveInitChangesetTarget func(ctx context.Context, cfg workspace.UserConfig, conn *grpc.ClientConn, sliceArg, changesetArg string) (*InitChangesetTarget, *corev1.SliceRef, error)
@@ -91,18 +81,8 @@ type Deps struct {
 	DiscoverAgentMetadata func(mountPath, gsDir string, includedPaths []string) AgentMetadata
 
 	// ComputeReportedEdits computes .gitignore- and redirect-filtered workspace edit
-	// paths for SwitchLazyWorkspaceWithDiff and returns an opaque payload for checkpointing.
-	ComputeReportedEdits func(ctx context.Context, lw *LazyWorkspace, ws workspace.Config, snap *LazyEditsSnapshot) (reportedPaths map[string]bool, reportedPayload any, err error)
-	// TakeSwitchCheckpoint saves an automatic checkpoint before replacing workspace files.
-	TakeSwitchCheckpoint func(ctx context.Context, lw *LazyWorkspace, ws workspace.Config, message string, existing any, existingLoaded bool, reportedPayload any) error
-	// AutoCheckpoint saves a best-effort automatic checkpoint before restore or rebase.
-	AutoCheckpoint func(ctx context.Context, lw *LazyWorkspace, reason string, snap *LazyEditsSnapshot)
-
-	// Delegated sibling commands built alongside mount in NewCommands.
-	RunCheckpoint     func(ctx context.Context, opts clibase.Options, message string) error
-	RunCheckpointList func(opts clibase.Options) error
-	RunRewind         func(ctx context.Context, opts clibase.Options, selector string) error
-	RunFork           func(ctx context.Context, opts clibase.Options, selector, dir string) error
+	// paths for SwitchLazyWorkspaceWithDiff.
+	ComputeReportedEdits func(ctx context.Context, lw *LazyWorkspace, ws workspace.Config, snap *LazyEditsSnapshot) (reportedPaths map[string]bool, err error)
 }
 
 func (d Deps) insecureFromContext(ctx context.Context) bool {
@@ -127,10 +107,9 @@ func (d Deps) objectCache() (*clientcache.ObjectCache, error) {
 }
 
 // NewCommands builds gs mount (with list, status, discard, restart, top,
-// changes, and redirect), gs unmount, gs fetch, gs restore, hidden gs mountd,
-// gs checkpoint, gs rewind, and gs fork.
+// changes, and redirect), gs unmount, gs fetch, gs restore, and hidden gs mountd.
 func NewCommands(app clibase.App, opts *clibase.Options, deps Deps) []*cobra.Command {
-	foreground, workspaceID, debug, readOnly, lazyTree, ensure, backend, agentConversationID := false, "", false, false, false, false, "auto", ""
+	foreground, workspaceID, debug, readOnly, ensure, backend, agentConversationID := false, "", false, false, false, "auto", ""
 	var prefetch, redirects []string
 	mountCmd := &cobra.Command{
 		Use:   "mount <dir>",
@@ -187,10 +166,6 @@ them all; gs mount discard deletes one.`,
 			if cmd.Flags().Changed("backend") {
 				backendSetting = &backend
 			}
-			var lazyTreeSetting *bool
-			if cmd.Flags().Changed("lazy-tree") {
-				lazyTreeSetting = &lazyTree
-			}
 			return RunMountWithOptions(app, deps, cmd.Context(), *opts, RunOptions{
 				SliceArg:            slice,
 				DirArg:              dir,
@@ -202,7 +177,6 @@ them all; gs mount discard deletes one.`,
 				Redirects:           redirectSetting,
 				AgentConversationID: agentConversationID,
 				Backend:             backendSetting,
-				LazyTree:            lazyTreeSetting,
 				Ensure:              ensure,
 			})
 		},
@@ -210,10 +184,9 @@ them all; gs mount discard deletes one.`,
 	mountCmd.Flags().BoolVar(&foreground, "foreground", false, "serve the mount in this process instead of a background daemon")
 	mountCmd.Flags().StringVar(&workspaceID, "workspace", "", "re-attach the lazy workspace with this id (from gs mount list)")
 	mountCmd.Flags().BoolVar(&readOnly, "read-only", false, "refuse writes")
-	mountCmd.Flags().StringArrayVar(&prefetch, "prefetch", nil, "fetch files matching this glob (relative to the mount, such as 'acme/app/**/*.go') in the background; repeatable; kept for later mounts")
-	mountCmd.Flags().StringArrayVar(&redirects, "redirect", nil, "redirect a mount-relative build-output path (such as 'acme/app/target') onto native local disk; repeatable; kept for later mounts")
+	mountCmd.Flags().StringArrayVar(&prefetch, "prefetch", nil, "fetch files matching this glob (relative to the mount, such as 'src/**/*.go') in the background; repeatable; kept for later mounts")
+	mountCmd.Flags().StringArrayVar(&redirects, "redirect", nil, "redirect a mount-relative build-output path (such as 'target') onto native local disk; repeatable; kept for later mounts")
 	mountCmd.Flags().StringVar(&backend, "backend", "auto", "mount backend: auto, fuse, or nfs (macOS auto defaults to local NFSv3; Linux auto uses FUSE)")
-	mountCmd.Flags().BoolVar(&lazyTree, "lazy-tree", false, "load subdirectories on demand via ListDirectory instead of fetching the full tree listing up front")
 	mountCmd.Flags().BoolVar(&ensure, "ensure", false, "succeed without error if the workspace is already mounted and healthy")
 	mountCmd.Flags().BoolVar(&debug, "debug-fuse", false, "log every FUSE request (with --foreground)")
 	_ = mountCmd.Flags().MarkHidden("debug-fuse")
@@ -402,63 +375,7 @@ them all; gs mount discard deletes one.`,
 		},
 	}
 	mountdCmd.Flags().BoolVar(&mountdTakeover, "takeover", false, "gracefully take over live mounts from an already-running mount supervisor")
-	checkpointMessage := ""
-	checkpointCmd := &cobra.Command{
-		Use:   "checkpoint",
-		Short: "Save a lazy workspace's edits on this machine, to rewind to or fork later",
-		Long: "gs checkpoint saves the workspace's edits (what gs status reports) on this machine; nothing is uploaded. " +
-			"gs also takes one by itself before sync, switch, restore and rewind replace the workspace's files. " +
-			"gs rewind [n] puts the workspace back to a checkpoint, and gs fork <n> <dir> mounts a new workspace from one.",
-		Args: clibase.NoArgs("gs checkpoint [-m message]"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if deps.RunCheckpoint == nil {
-				return clibase.UserError("unsupported", "checkpoint command is not configured", "")
-			}
-			return deps.RunCheckpoint(cmd.Context(), *opts, checkpointMessage)
-		},
-	}
-	checkpointCmd.Flags().StringVarP(&checkpointMessage, "message", "m", "", "what the checkpoint is, for gs checkpoint list")
-	checkpointCmd.AddCommand(&cobra.Command{
-		Use:   "list",
-		Short: "List the workspace's checkpoints, newest first",
-		Args:  clibase.NoArgs("gs checkpoint list"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if deps.RunCheckpointList == nil {
-				return clibase.UserError("unsupported", "checkpoint list command is not configured", "")
-			}
-			return deps.RunCheckpointList(*opts)
-		},
-	})
-	rewindCmd := &cobra.Command{
-		Use:   "rewind [checkpoint]",
-		Short: "Put a lazy workspace back to a checkpoint (default: the newest that differs from now)",
-		Long: "gs rewind replaces the workspace's edits with a checkpoint's, on the same base. What it replaces is " +
-			"saved as a checkpoint first, so a rewind can be undone with another. A checkpoint from before gs sync moved " +
-			"the workspace is opened with gs fork instead.",
-		Args: clibase.MaxArgs(1, "gs rewind [checkpoint]"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if deps.RunRewind == nil {
-				return clibase.UserError("unsupported", "rewind command is not configured", "")
-			}
-			selector := ""
-			if len(args) == 1 {
-				selector = args[0]
-			}
-			return deps.RunRewind(cmd.Context(), *opts, selector)
-		},
-	}
-	forkCmd := &cobra.Command{
-		Use:   "fork <checkpoint> <dir>",
-		Short: "Mount a new lazy workspace at dir showing a checkpoint, on the base it was taken on",
-		Args:  clibase.ExactArgs(2, "gs fork <checkpoint> <dir>"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if deps.RunFork == nil {
-				return clibase.UserError("unsupported", "fork command is not configured", "")
-			}
-			return deps.RunFork(cmd.Context(), *opts, args[0], args[1])
-		},
-	}
-	return []*cobra.Command{mountCmd, unmountCmd, fetchCmd, restoreCmd, mountdCmd, checkpointCmd, rewindCmd, forkCmd}
+	return []*cobra.Command{mountCmd, unmountCmd, fetchCmd, restoreCmd, mountdCmd}
 }
 
 type withCwdApp struct {
@@ -506,21 +423,11 @@ func workspaceRootFrom(dir string) (string, error) {
 }
 
 func workspaceRelPath(ws workspace.Config, globalPath string) (string, error) {
-	cleaned, err := workspace.CleanGlobalPath(globalPath)
+	rel, err := workspace.RelPath(ws, globalPath)
 	if err != nil {
-		return "", err
+		return "", translateWorkspaceError(err)
 	}
-	if err := ensureNotReservedGsPath(cleaned); err != nil {
-		return "", err
-	}
-	if paths.InAnyPrefix(ws.IncludedPaths, cleaned) {
-		rel := strings.TrimPrefix(cleaned, "/")
-		if rel == "" {
-			return "", clibase.UserError("outside_slice", "path is outside the workspace slice: "+globalPath, "Use a file path under the workspace's bound slice.")
-		}
-		return rel, nil
-	}
-	return "", clibase.UserError("outside_slice", "path is outside the workspace slice: "+globalPath, "Use a path under the workspace's bound slice.")
+	return rel, nil
 }
 
 func normalizedSnapshotMode(mode uint32) uint32 {
@@ -555,6 +462,13 @@ func workspaceFilesLocation(includedPaths []string) string {
 		return ""
 	}
 	return "./" + p
+}
+
+func workspaceFilesLocationForRecord(rec mountd.Record) string {
+	if rec.IsFlat() {
+		return "./"
+	}
+	return workspaceFilesLocation(rec.IncludedPaths)
 }
 
 // RedirectPaths returns sorted configured redirect paths for JSON output.

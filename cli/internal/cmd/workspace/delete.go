@@ -29,10 +29,10 @@ type DeleteOutput struct {
 }
 
 // RunDelete removes a workspace from this machine: a lazy one is unmounted,
-// its state (local edits, checkpoints) deleted and its empty mount directory
-// removed; a checkout's directory is removed. It refuses while the workspace
-// has local edits no changeset holds, unless force says to discard them: what
-// was created or submitted is on the server and is not lost.
+// its local state deleted and its empty mount directory removed; a checkout's
+// directory is removed. It refuses while the workspace has local edits no
+// changeset holds, unless force says to discard them: what was pushed or landed
+// is on the server and is not lost.
 func RunDelete(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, dirArg string, force bool) error {
 	dir := strings.TrimSpace(dirArg)
 	if dir == "" {
@@ -440,7 +440,7 @@ func localEditsError(dir string, paths []string) error {
 	}
 	return clibase.UserError("local_edits",
 		fmt.Sprintf("%s has %d local %s that no changeset holds: %s%s", dir, len(paths), noun, strings.Join(shown, ", "), more),
-		"Run gs create to keep them (or gs checkpoint, in a lazy workspace), or gs workspace delete "+dir+" --force to discard them.")
+		"Run gs push to keep them, or gs workspace delete "+dir+" --force to discard them.")
 }
 
 func reportWorkspaceDelete(app clibase.App, opts clibase.Options, out DeleteOutput, removedDir bool) error {

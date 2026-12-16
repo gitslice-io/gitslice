@@ -107,10 +107,10 @@ func TestCrossWorkspaceCreateBaseAttachesToParentStackAndStandaloneDraft(t *test
 	// Workspace 1 creates parent changeset modifying shared.txt and adding parent.txt.
 	ws1 := filepath.Join(t.TempDir(), "ws1")
 	env.mustRun(env.home, "init", "alice:app", ws1)
-	if err := os.WriteFile(filepath.Join(ws1, "alice", "app", "shared.txt"), []byte("from-parent\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws1, "shared.txt"), []byte("from-parent\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ws1, "alice", "app", "parent.txt"), []byte("parent-only\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws1, "parent.txt"), []byte("parent-only\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var parentOut cli.TestChangesetOutput
@@ -125,7 +125,7 @@ func TestCrossWorkspaceCreateBaseAttachesToParentStackAndStandaloneDraft(t *test
 	// Workspace 2 is a fresh workspace (ActiveStackID == "") without parent's edits on disk.
 	ws2 := filepath.Join(t.TempDir(), "ws2")
 	env.mustRun(env.home, "init", "alice:app", ws2)
-	if err := os.WriteFile(filepath.Join(ws2, "alice", "app", "child.txt"), []byte("from-child\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws2, "child.txt"), []byte("from-child\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var childOut cli.TestChangesetOutput
@@ -148,10 +148,10 @@ func TestCrossWorkspaceCreateBaseAttachesToParentStackAndStandaloneDraft(t *test
 		t.Fatalf("child edits = %v, want [/alice/app/child.txt]", got)
 	}
 	// Untouched parent files must now be materialized in ws2 so ws2 matches the effective tree.
-	if data, err := os.ReadFile(filepath.Join(ws2, "alice", "app", "shared.txt")); err != nil || string(data) != "from-parent\n" {
+	if data, err := os.ReadFile(filepath.Join(ws2, "shared.txt")); err != nil || string(data) != "from-parent\n" {
 		t.Fatalf("ws2 shared.txt = (%q, %v), want from-parent", string(data), err)
 	}
-	if data, err := os.ReadFile(filepath.Join(ws2, "alice", "app", "parent.txt")); err != nil || string(data) != "parent-only\n" {
+	if data, err := os.ReadFile(filepath.Join(ws2, "parent.txt")); err != nil || string(data) != "parent-only\n" {
 		t.Fatalf("ws2 parent.txt = (%q, %v), want parent-only", string(data), err)
 	}
 	// Local workspace state points to parent's stack and the new child changeset.
@@ -167,7 +167,7 @@ func TestCrossWorkspaceCreateBaseAttachesToParentStackAndStandaloneDraft(t *test
 	// Workspace 3 starts on a standalone draft (gs cs create), and Workspace 4 stacks on it via --base.
 	ws3 := filepath.Join(t.TempDir(), "ws3")
 	env.mustRun(env.home, "init", "alice:app", ws3)
-	if err := os.WriteFile(filepath.Join(ws3, "alice", "app", "standalone.txt"), []byte("solo\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws3, "standalone.txt"), []byte("solo\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var soloOut cli.TestChangesetOutput
@@ -179,7 +179,7 @@ func TestCrossWorkspaceCreateBaseAttachesToParentStackAndStandaloneDraft(t *test
 	}
 	ws4 := filepath.Join(t.TempDir(), "ws4")
 	env.mustRun(env.home, "init", "alice:app", ws4)
-	if err := os.WriteFile(filepath.Join(ws4, "alice", "app", "on_solo.txt"), []byte("stacked\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws4, "on_solo.txt"), []byte("stacked\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var onSoloOut cli.TestChangesetOutput
@@ -215,17 +215,17 @@ func TestInitChangesetMaterializesOpenChangesetAndStackState(t *testing.T) {
 	// Author a 2-layer stack (layer1 -> layer2) in ws1.
 	ws1 := filepath.Join(t.TempDir(), "ws1")
 	env.mustRun(env.home, "init", "alice:app", ws1)
-	if err := os.WriteFile(filepath.Join(ws1, "alice", "app", "base.txt"), []byte("layer1-edit\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws1, "base.txt"), []byte("layer1-edit\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ws1, "alice", "app", "layer1.txt"), []byte("l1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws1, "layer1.txt"), []byte("l1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var l1Out cli.TestChangesetOutput
 	if err := json.Unmarshal([]byte(env.mustRun(ws1, "create", "-m", "layer 1", "--json")), &l1Out); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ws1, "alice", "app", "layer2.txt"), []byte("l2\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws1, "layer2.txt"), []byte("l2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var l2Out cli.TestChangesetOutput
@@ -257,16 +257,16 @@ func TestInitChangesetMaterializesOpenChangesetAndStackState(t *testing.T) {
 
 	// Verify base + layer1 + layer2 files are hydrated on disk, and later_on_main.txt is NOT.
 	for rel, want := range map[string]string{
-		"alice/app/base.txt":   "layer1-edit\n",
-		"alice/app/layer1.txt": "l1\n",
-		"alice/app/layer2.txt": "l2\n",
+		"base.txt":   "layer1-edit\n",
+		"layer1.txt": "l1\n",
+		"layer2.txt": "l2\n",
 	} {
 		data, err := os.ReadFile(filepath.Join(ws2, filepath.FromSlash(rel)))
 		if err != nil || string(data) != want {
 			t.Fatalf("%s = (%q, %v), want %q", rel, string(data), err, want)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(ws2, "alice", "app", "later_on_main.txt")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(ws2, "later_on_main.txt")); !os.IsNotExist(err) {
 		t.Fatalf("later_on_main.txt should not exist in workspace initialized at stack base commit")
 	}
 
@@ -281,7 +281,7 @@ func TestInitChangesetMaterializesOpenChangesetAndStackState(t *testing.T) {
 	}
 
 	// Verify we can immediately stack layer 3 on top inside ws2!
-	if err := os.WriteFile(filepath.Join(ws2, "alice", "app", "layer3.txt"), []byte("l3\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws2, "layer3.txt"), []byte("l3\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var l3Out cli.TestChangesetOutput
@@ -323,14 +323,14 @@ func TestMoveOntoChangesetInAnotherStackUpdatesWorkspaceAndRestacks(t *testing.T
 	// Workspace 1 creates stack A: a1 -> a2 at commit 1.
 	ws1 := filepath.Join(t.TempDir(), "ws1")
 	env.mustRun(env.home, "init", "alice:app", ws1)
-	if err := os.WriteFile(filepath.Join(ws1, "alice", "app", "a1.txt"), []byte("a1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws1, "a1.txt"), []byte("a1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var a1Out cli.TestChangesetOutput
 	if err := json.Unmarshal([]byte(env.mustRun(ws1, "create", "-m", "a1", "--json")), &a1Out); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ws1, "alice", "app", "a2.txt"), []byte("a2\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws1, "a2.txt"), []byte("a2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var a2Out cli.TestChangesetOutput
@@ -344,7 +344,7 @@ func TestMoveOntoChangesetInAnotherStackUpdatesWorkspaceAndRestacks(t *testing.T
 	// Workspace 2 creates stack B: b1 at newerCommit.
 	ws2 := filepath.Join(t.TempDir(), "ws2")
 	env.mustRun(env.home, "init", "alice:app", ws2)
-	if err := os.WriteFile(filepath.Join(ws2, "alice", "app", "b1.txt"), []byte("b1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws2, "b1.txt"), []byte("b1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var b1Out cli.TestChangesetOutput
@@ -379,9 +379,9 @@ func TestMoveOntoChangesetInAnotherStackUpdatesWorkspaceAndRestacks(t *testing.T
 		t.Fatalf("ws1 state after cross-stack move = %+v, want stack=%q cs=%q base=%q", st1, b1Out.StackID, a1Out.ChangesetID, newerCommit)
 	}
 	for rel, want := range map[string]string{
-		"alice/app/main2.txt": "main2\n",
-		"alice/app/b1.txt":    "b1\n",
-		"alice/app/a1.txt":    "a1\n",
+		"main2.txt": "main2\n",
+		"b1.txt":    "b1\n",
+		"a1.txt":    "a1\n",
 	} {
 		data, err := os.ReadFile(filepath.Join(ws1, filepath.FromSlash(rel)))
 		if err != nil || string(data) != want {

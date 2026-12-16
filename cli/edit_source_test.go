@@ -405,19 +405,6 @@ func TestLiveMountEditsAvoidManifestReloadAndFallbackOffline(t *testing.T) {
 		t.Fatalf("ignored debug.log leaked into live edits:\n%s", liveDesc)
 	}
 
-	// Verify takeCheckpoint (useLayerBase: true) also works without manifest on disk.
-	lw, err := r.currentLazyWorkspace()
-	if err != nil || lw == nil {
-		t.Fatalf("currentLazyWorkspace = %v, %v", lw, err)
-	}
-	cp, created, err := r.takeCheckpoint(ctx, lw, ws, "live checkpoint", false)
-	if err != nil || !created {
-		t.Fatalf("takeCheckpoint without manifest on disk = (%+v, %v, %v)", cp, created, err)
-	}
-	if len(cp.Edits) != 4 {
-		t.Fatalf("checkpoint edits = %d, want 4", len(cp.Edits))
-	}
-
 	// Unmount (stop control socket and close live layer), restore manifest on
 	// disk, and verify unmounted offline fallback produces identical edits.
 	closeListener()
@@ -453,20 +440,6 @@ func TestLazyReservedGsAndSymlinkConfinement(t *testing.T) {
 	cache, err := clientcache.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
-	}
-	manifest, err := lazyfs.NewManifest("commit-1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// checkpointSnapshot must reject .gs and nested .gs paths.
-	for _, badPath := range []string{"/.gs/config", "/acme/app/.gs/slice.json"} {
-		if _, err := checkpointSnapshot(manifest, checkpointRecord{
-			BaseCommit: "commit-1",
-			Edits:      []checkpointEdit{{Op: "upsert", Path: badPath, Mode: 0o100644}},
-		}); err == nil {
-			t.Fatalf("checkpointSnapshot accepted reserved path %q", badPath)
-		}
 	}
 
 	// readWorkingFile must refuse symlink escape when Mode is a regular file.

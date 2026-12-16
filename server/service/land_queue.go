@@ -137,6 +137,10 @@ type LandRequest struct {
 	ExpectedCurrentPatchsetID string
 	EditedPaths               []string
 	SubmittedBy               string
+	AutoMerge                 bool
+	WaitForChecks             bool
+	OverrideChecks            []string
+	OverrideReason            string
 }
 
 // LandEntry is an immutable snapshot of an entry in the LandQueue.
@@ -158,6 +162,10 @@ type LandEntry struct {
 	EnqueuedAt                time.Time
 	UpdatedAt                 time.Time
 	CompletedAt               *time.Time
+	AutoMerge                 bool
+	WaitForChecks             bool
+	OverrideChecks            []string
+	OverrideReason            string
 }
 
 // BatchValidationResult is the outcome of validating a speculative batch tip.
@@ -169,6 +177,10 @@ type BatchValidationResult struct {
 	// empty on a failed multi-entry batch, LandQueue bisects the batch.
 	FailedChangesetID string
 	Conflict          bool
+	// PendingChecks indicates the culprit entry has wait_for_checks enabled
+	// and is waiting for in-progress required checks to complete, so it should
+	// stay queued without being evicted or counting as an infra error.
+	PendingChecks bool
 }
 
 // BatchValidator validates a speculative batch tip applied in order on top of
@@ -585,6 +597,10 @@ func (q *LandQueue) Enqueue(ctx context.Context, req LandRequest) (LandEntry, er
 			State:                     LandStateQueued,
 			EnqueuedAt:                now,
 			UpdatedAt:                 now,
+			AutoMerge:                 req.AutoMerge,
+			WaitForChecks:             req.WaitForChecks,
+			OverrideChecks:            append([]string(nil), req.OverrideChecks...),
+			OverrideReason:            strings.TrimSpace(req.OverrideReason),
 		},
 		done:   make(chan struct{}),
 		values: context.WithoutCancel(ctx),
@@ -1334,12 +1350,75 @@ func (q *LandQueue) runLaneBatchWithLease(lane *landLane) time.Duration {
 	if q.isClosed() {
 		return 0
 	}
+	var waitErr *landWaitError
+	if errors.As(err, &waitErr) {
+		return q.requeueActiveAfterWait(lane)
+	}
 	var infra *landInfraError
 	if errors.As(err, &infra) {
 		return q.requeueActiveAfterInfraError(lane, infra.err)
 	}
 	q.clearActive(lane)
 	return 0
+}
+
+type landWaitError struct {
+	reason string
+}
+
+func (e *landWaitError) Error() string { return e.reason }
+
+func (q *LandQueue) requeueWaitingRecord(lane *landLane, rec *landRecord) {
+	q.mu.Lock()
+	if rec == nil || rec.entry.State.IsTerminal() {
+		q.mu.Unlock()
+		return
+	}
+	now := time.Now().UTC()
+	rec.entry.State = LandStateQueued
+	rec.entry.BatchID = ""
+	rec.entry.UpdatedAt = now
+	lane.active = removeLandRecord(lane.active, rec)
+	lane.queued = append(lane.queued, rec)
+	recomputeLandPositions(lane)
+	snap := q.snapshotLocked(rec)
+	q.mu.Unlock()
+	q.persistEntry(snap)
+}
+
+func (q *LandQueue) requeueActiveAfterWait(lane *landLane) time.Duration {
+	q.mu.Lock()
+	now := time.Now().UTC()
+	var (
+		requeue []*landRecord
+		toSave  []LandEntry
+	)
+	snapshot := append([]*landRecord(nil), lane.active...)
+	for _, r := range snapshot {
+		if r.entry.State.IsTerminal() {
+			continue
+		}
+		r.entry.State = LandStateQueued
+		r.entry.BatchID = ""
+		r.entry.UpdatedAt = now
+		requeue = append(requeue, r)
+		toSave = append(toSave, q.snapshotLocked(r))
+	}
+	lane.active = nil
+	lane.validating = nil
+	lane.queued = append(requeue, lane.queued...)
+	recomputeLandPositions(lane)
+	q.mu.Unlock()
+
+	q.persistEntries(toSave)
+	if len(requeue) == 0 {
+		return 0
+	}
+	delay := q.cfg.InfraRetryBackoff
+	if delay <= 0 {
+		delay = defaultLandInfraRetryBackoff
+	}
+	return delay
 }
 
 // reconcileLaneFromStore checks whether any locally queued entries have already

@@ -12,6 +12,7 @@ import (
 	wsmeta "gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/internal/worktree"
 	"gitslice.io/gitslice/cli/mountd"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 )
 
 // InfoOutput is the structured JSON output for `gs workspace info`.
@@ -23,12 +24,13 @@ type InfoOutput struct {
 	SliceID             string                        `json:"slice_id,omitempty"`
 	BaseCommitID        string                        `json:"base_commit_id"`
 	IncludedPaths       []string                      `json:"included_paths,omitempty"`
+	Layout              string                        `json:"layout,omitempty"`
+	RootPrefix          string                        `json:"root_prefix,omitempty"`
 	FilesUnder          string                        `json:"files_under,omitempty"`
 	MountID             string                        `json:"mount_id,omitempty"`
 	Mounted             *bool                         `json:"mounted,omitempty"`
 	Backend             string                        `json:"backend,omitempty"`
 	ReadOnly            bool                          `json:"read_only,omitempty"`
-	LazyTree            bool                          `json:"lazy_tree,omitempty"`
 	ChangesetID         string                        `json:"changeset_id,omitempty"`
 	PatchsetID          string                        `json:"patchset_id,omitempty"`
 	StackID             string                        `json:"stack_id,omitempty"`
@@ -139,7 +141,9 @@ func InspectLocal(app clibase.App, deps Deps, dir string) (InfoOutput, error) {
 		SliceID:             ws.SliceID,
 		BaseCommitID:        baseCommit,
 		IncludedPaths:       ws.IncludedPaths,
-		FilesUnder:          FilesLocation(ws.IncludedPaths),
+		Layout:              ws.Layout,
+		RootPrefix:          ws.RootPrefix,
+		FilesUnder:          FilesLocationForLayout(ws.IncludedPaths, ws.Layout),
 		ChangesetID:         state.CurrentChangesetID,
 		PatchsetID:          state.CurrentPatchsetID,
 		StackID:             state.ActiveStackID,
@@ -176,12 +180,13 @@ func InspectLazyLocal(deps Deps, rec mountd.Record) InfoOutput {
 		SliceID:             rec.SliceID,
 		BaseCommitID:        baseCommit,
 		IncludedPaths:       rec.IncludedPaths,
-		FilesUnder:          FilesLocation(rec.IncludedPaths),
+		Layout:              rec.Layout,
+		RootPrefix:          rec.RootPrefix,
+		FilesUnder:          FilesLocationForLayout(rec.IncludedPaths, rec.Layout),
 		MountID:             rec.ID,
 		Mounted:             &mounted,
 		Backend:             backend,
 		ReadOnly:            rec.ReadOnly,
-		LazyTree:            rec.LazyTree,
 		ChangesetID:         state.CurrentChangesetID,
 		PatchsetID:          state.CurrentPatchsetID,
 		StackID:             state.ActiveStackID,
@@ -269,21 +274,39 @@ func ListLocalAncestorAgentGuides(gsDir string) []worktree.AncestorAgentGuide {
 	return out
 }
 
+func workspaceSearchRoots(root string, includedPaths []string) []string {
+	var ws wsmeta.Config
+	isFlat := wsmeta.ReadJSONFile(filepath.Join(root, ".gs", "slice.json"), &ws) == nil && wsmeta.IsFlat(ws)
+	roots := make([]string, 0, len(includedPaths)+1)
+	if isFlat {
+		roots = append(roots, "")
+	}
+	for _, p := range includedPaths {
+		var rel string
+		if isFlat {
+			if r, err := worktree.RelPath(ws, p); err == nil {
+				rel = r
+			}
+		} else {
+			rel = strings.TrimPrefix(strings.TrimSpace(p), "/")
+		}
+		if rel != "" {
+			roots = append(roots, rel)
+		}
+	}
+	if !isFlat {
+		roots = append(roots, "")
+	}
+	return roots
+}
+
 // DiscoverWorkspaceAgentGuidesAt locates AGENTS.md, CLAUDE.md, and GEMINI.md
 // files under root and its included slice folders.
 func DiscoverWorkspaceAgentGuidesAt(root string, includedPaths []string) []string {
 	var found []string
 	seen := map[string]bool{}
 	guideNames := []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"}
-	roots := make([]string, 0, len(includedPaths)+1)
-	for _, p := range includedPaths {
-		rel := strings.TrimPrefix(strings.TrimSpace(p), "/")
-		if rel != "" {
-			roots = append(roots, rel)
-		}
-	}
-	roots = append(roots, "")
-	for _, relRoot := range roots {
+	for _, relRoot := range workspaceSearchRoots(root, includedPaths) {
 		for _, name := range guideNames {
 			relPath := name
 			if relRoot != "" {
@@ -302,20 +325,27 @@ func DiscoverWorkspaceAgentGuidesAt(root string, includedPaths []string) []strin
 	return found
 }
 
-// DiscoverWorkspaceAgentConfigsAt locates .gitslice/agent.yaml files under root
-// and its included slice folders.
+// DiscoverWorkspaceAgentConfigsAt locates .gitslice/config.yaml (with an agent
+// section) or legacy .gitslice/agent.yaml files under root and its included
+// slice folders.
 func DiscoverWorkspaceAgentConfigsAt(root string, includedPaths []string) []string {
 	var found []string
 	seen := map[string]bool{}
-	roots := make([]string, 0, len(includedPaths)+1)
-	for _, p := range includedPaths {
-		rel := strings.TrimPrefix(strings.TrimSpace(p), "/")
-		if rel != "" {
-			roots = append(roots, rel)
+	for _, relRoot := range workspaceSearchRoots(root, includedPaths) {
+		unifiedRel := gitslicecfg.UnifiedConfigPath
+		if relRoot != "" {
+			unifiedRel = relRoot + "/" + unifiedRel
 		}
-	}
-	roots = append(roots, "")
-	for _, relRoot := range roots {
+		if !seen[unifiedRel] {
+			full := filepath.Join(root, filepath.FromSlash(unifiedRel))
+			if raw, err := os.ReadFile(full); err == nil {
+				if env, perr := gitslicecfg.ParseUnifiedEnvelope(raw); perr == nil && env.Agent != nil {
+					seen[unifiedRel] = true
+					found = append(found, unifiedRel)
+					continue
+				}
+			}
+		}
 		relPath := ".gitslice/agent.yaml"
 		if relRoot != "" {
 			relPath = relRoot + "/" + relPath

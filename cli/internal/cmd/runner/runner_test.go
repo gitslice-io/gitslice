@@ -1427,3 +1427,41 @@ func TestAsyncRunLogStreamerDoesNotBlockEnqueueDuringSlowHTTP(t *testing.T) {
 		t.Fatalf("received lines after Close() = %d, want 110", got)
 	}
 }
+
+func TestRunnerLabelFirstHelpAndOnlineOutput(t *testing.T) {
+	app := &stubApp{home: t.TempDir(), cwd: t.TempDir()}
+	opts := &clibase.Options{Format: "text"}
+	cmd := NewCommand(app, opts, Deps{})
+
+	startCmd, _, err := cmd.Find([]string{"start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(startCmd.Long, "--account <account> --label <label>") || !strings.Contains(startCmd.Long, "without calling gs runner expose") {
+		t.Fatalf("start Long missing label-first guidance:\n%s", startCmd.Long)
+	}
+
+	installCmd, _, err := cmd.Find([]string{"install"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(installCmd.Long, "--account <account> --label <label>") || !strings.Contains(installCmd.Long, "cross-account sharing") {
+		t.Fatalf("install Long missing label-first guidance:\n%s", installCmd.Long)
+	}
+
+	exposeCmd, _, err := cmd.Find([]string{"expose"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(exposeCmd.Long, "cross-account sharing") || !strings.Contains(exposeCmd.Long, "Within the same account") {
+		t.Fatalf("expose Long missing cross-account clarification:\n%s", exposeCmd.Long)
+	}
+
+	host := buildHostCallbacks(app, Deps{}, workspace.UserConfig{}, clibase.Options{}, "acme", []string{"linux", "gpu"})
+	if err := host.ReportOnline("daemon_1"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(app.stdout.String(), "runner daemon_1 online (account acme, labels: linux, gpu; matches runs_on within acme without gs runner expose)") {
+		t.Fatalf("unexpected online output: %q", app.stdout.String())
+	}
+}

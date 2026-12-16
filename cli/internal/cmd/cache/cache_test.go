@@ -110,7 +110,7 @@ func TestParseByteSizeAndLimit(t *testing.T) {
 	}
 }
 
-func TestCachePinsProtectsConflictsCheckpointsAndLazyEntryRefs(t *testing.T) {
+func TestCachePinsProtectsConflictsAndLazyEntryRefs(t *testing.T) {
 	home := t.TempDir()
 	cacheDir := t.TempDir()
 	t.Setenv("GS_CLIENT_CACHE_DIR", cacheDir)
@@ -128,10 +128,6 @@ func TestCachePinsProtectsConflictsCheckpointsAndLazyEntryRefs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinnedCheckpoint, err := c.PutBytes([]byte("checkpoint-content"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	evictable, err := c.PutBytes([]byte("unpinned-old-object"))
 	if err != nil {
 		t.Fatal(err)
@@ -139,7 +135,7 @@ func TestCachePinsProtectsConflictsCheckpointsAndLazyEntryRefs(t *testing.T) {
 
 	// Age all objects past CacheMinAge.
 	oldTime := time.Now().Add(-24 * time.Hour)
-	for _, h := range []string{pinnedEntry.ContentHash, pinnedConflict.ContentHash, pinnedCheckpoint.ContentHash, evictable.ContentHash} {
+	for _, h := range []string{pinnedEntry.ContentHash, pinnedConflict.ContentHash, evictable.ContentHash} {
 		p, err := c.Path(h)
 		if err != nil {
 			t.Fatal(err)
@@ -162,7 +158,7 @@ func TestCachePinsProtectsConflictsCheckpointsAndLazyEntryRefs(t *testing.T) {
 	}
 	PinConflictContent(app, conflictsPath)
 
-	// 2. Register a lazy workspace with active local/index entryRef and a checkpoint.
+	// 2. Register a lazy workspace with active local/index entryRef.
 	mountsRoot := filepath.Join(home, ".local", "share", "gitslice", "mounts")
 	id := "0123456789abcdef"
 	stateDir := mountd.StateDir(mountsRoot, id)
@@ -175,21 +171,11 @@ func TestCachePinsProtectsConflictsCheckpointsAndLazyEntryRefs(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := fs.Switch(base, map[string]*lazyfs.BaseEntry{
-		"/rewound.txt": {Path: "/rewound.txt", Kind: lazyfs.KindFile, Mode: lazyfs.ModeFile, Size: pinnedEntry.Size, ContentHash: pinnedEntry.ContentHash},
+		"/active.txt": {Path: "/active.txt", Kind: lazyfs.KindFile, Mode: lazyfs.ModeFile, Size: pinnedEntry.Size, ContentHash: pinnedEntry.ContentHash},
 	}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := fs.Close(); err != nil {
-		t.Fatal(err)
-	}
-	cpDir := filepath.Join(stateDir, "checkpoints")
-	if err := os.MkdirAll(cpDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := workspace.WriteJSONFile(filepath.Join(cpDir, "0001.json"), map[string]any{
-		"number": 1,
-		"edits":  []map[string]any{{"op": "upsert", "path": "/a.txt", "content_hash": pinnedCheckpoint.ContentHash}},
-	}, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -212,7 +198,7 @@ func TestCachePinsProtectsConflictsCheckpointsAndLazyEntryRefs(t *testing.T) {
 	if got := hookCalls.Load(); got != 1 {
 		t.Fatalf("CachePins called %d times, want 1", got)
 	}
-	for _, h := range []string{pinnedEntry.ContentHash, pinnedConflict.ContentHash, pinnedCheckpoint.ContentHash} {
+	for _, h := range []string{pinnedEntry.ContentHash, pinnedConflict.ContentHash} {
 		if !c.Exists(h) {
 			t.Fatalf("pinned object %s was evicted", h)
 		}

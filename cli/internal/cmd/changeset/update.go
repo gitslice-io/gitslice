@@ -79,7 +79,7 @@ func RunChangesetUpdate(app clibase.App, deps Deps, ctx context.Context, opts cl
 			})
 		}
 		if !opts.Quiet {
-			fmt.Fprintln(app.Stdout(), "no changes since last patchset")
+			fmt.Fprintln(app.Stdout(), "no changes since last revision")
 		}
 		return nil
 	}
@@ -108,7 +108,7 @@ func RunChangesetUpdate(app clibase.App, deps Deps, ctx context.Context, opts cl
 	if opts.Quiet {
 		return nil
 	}
-	fmt.Fprintf(app.Stdout(), "updated changeset %s patchset %d\n", label, patchset.Number)
+	fmt.Fprintf(app.Stdout(), "updated changeset %s v%d\n", label, patchset.Number)
 	if webURL != "" {
 		fmt.Fprintf(app.Stdout(), "view: %s\n", webURL)
 	}
@@ -393,7 +393,7 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 	if opts.Quiet {
 		return nil
 	}
-	fmt.Fprintf(app.Stdout(), "updated %s patchset %d\n", clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id), patchset.Number)
+	fmt.Fprintf(app.Stdout(), "updated %s v%d\n", clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id), patchset.Number)
 	if link := clibase.WebResourceURL("/cs/" + clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id)); link != "" {
 		fmt.Fprintf(app.Stdout(), "view: %s\n", link)
 	}
@@ -597,7 +597,7 @@ func RunStackModifyWithSync(app clibase.App, deps Deps, ctx context.Context, opt
 		}
 	} else if !opts.Quiet {
 		fmt.Fprintf(app.Stdout(), "synced %s:%s from %s to %s\n", ws.Account, ws.Slice, clibase.ShortID(oldBaseCommitID), clibase.ShortID(newBaseCommitID))
-		fmt.Fprintf(app.Stdout(), "updated %s patchset %d\n", label, patchset.Number)
+		fmt.Fprintf(app.Stdout(), "updated %s v%d\n", label, patchset.Number)
 		if link := clibase.WebResourceURL("/cs/" + label); link != "" {
 			fmt.Fprintf(app.Stdout(), "view: %s\n", link)
 		}

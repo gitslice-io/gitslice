@@ -238,12 +238,12 @@ func ValidateName(name string) error {
 
 var baseReservedAliasNames = []string{
 	"account", "agent", "alias", "auth", "auto", "automation", "blame", "bottom",
-	"browse", "cache", "cfg", "changeset", "checkpoint", "ci", "claims", "completion",
+	"browse", "cache", "cfg", "changeset", "ci", "claims", "completion",
 	"config", "context", "create", "cs", "ctx", "deps", "detach", "diff", "doctor",
-	"down", "feedback", "fetch", "file", "fork", "fs", "group", "help", "hooks",
-	"import", "init", "insert", "intent", "log", "mcp", "migrate", "modify", "mount",
-	"mountd", "move", "onboard", "policy", "reorder", "repo", "repository", "restore",
-	"rewind", "rpc", "runner", "schema", "search", "secret", "shell", "show", "skill",
+	"down", "feedback", "fetch", "file", "fs", "group", "help", "hooks",
+	"import", "init", "insert", "land", "log", "mcp", "migrate", "modify", "mount",
+	"mountd", "move", "onboard", "policy", "push", "reorder", "repo", "repository", "restore",
+	"rpc", "runner", "schema", "search", "secret", "shell", "show", "skill",
 	"slice", "slices", "st", "status", "submit", "switch", "sync", "tag", "top",
 	"unmount", "up", "update-dependents", "upgrade", "validate", "version",
 	"workspace", "ws", "__complete", "__completeNoDesc",

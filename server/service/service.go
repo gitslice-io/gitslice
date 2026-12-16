@@ -225,6 +225,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		onCommitPublished: opts.OnCommitPublished,
 	}
 	landQueue := NewServiceLandQueue(changesetSvc, checkSvc, opts.LandQueue)
+	csCore.landQueue = landQueue
 	codeIntelSvc := &CodeIntelService{
 		Auth:        stores.Auth,
 		Slices:      stores.Slices,

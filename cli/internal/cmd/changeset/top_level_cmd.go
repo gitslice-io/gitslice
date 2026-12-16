@@ -7,14 +7,197 @@ import (
 	"gitslice.io/gitslice/cli/clibase"
 )
 
-// NewTopLevelCommands builds the top-level `gs create`, `gs modify`, and
-// `gs submit` commands.
+// NewTopLevelCommands builds the top-level changeset commands: public `gs push`
+// and `gs land`, plus hidden compatibility aliases `gs create`, `gs modify`,
+// and `gs submit`.
 func NewTopLevelCommands(app clibase.App, opts *clibase.Options, deps Deps) []*cobra.Command {
 	return []*cobra.Command{
+		NewTopLevelPushCommand(app, opts, deps),
+		NewTopLevelLandCommand(app, opts, deps),
 		newTopLevelCreateCommand(app, opts, deps),
 		newTopLevelModifyCommand(app, opts, deps),
 		newTopLevelSubmitCommand(app, opts, deps),
 	}
+}
+
+// NewTopLevelPushCommand builds top-level `gs push`.
+func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
+	pushMessage := ""
+	pushTitle := ""
+	pushDescription := ""
+	pushDescriptionFile := ""
+	pushNew := false
+	pushParent := ""
+	pushRoot := false
+	pushSibling := false
+	pushAll := false
+	pushExclude := []string(nil)
+	pushSync := false
+	pushNoRestack := false
+	pushLand := false
+	pushSubmit := false
+	pushWait := false
+	pushAutoMerge := true
+	pushNoVerify := false
+	pushLocalCI := false
+	pushNoLocalCI := false
+	pushWatchTimeout := "15m"
+	var pushOverrideChecks []string
+	pushOverrideReason := ""
+	pushEmpty := EmptyChangesetOptions{}
+	pushReview := ReviewOptions{}
+	pushConv := ConversationAttachOptions{}
+	cmd := &cobra.Command{
+		Use:   "push",
+		Short: "Create a changeset or push a new revision to the active changeset",
+		Long: "Push workspace edits to Gitslice. If no changeset is active in the workspace, gs push creates one; " +
+			"if an open changeset is already active, gs push uploads a new revision (v2, v3, ...) onto it. " +
+			"Pass --new to start a new stacked child changeset on top of the active one, or --land to enqueue it " +
+			"in the land queue right after pushing.",
+		Args: clibase.NoArgs("gs push [-m title] [--description text] [--new] [--land | --submit] [--wait] [--all] [--exclude glob]... [--if-changed | --allow-empty] [--yes]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := pushConv.Validate(); err != nil {
+				return err
+			}
+			msg, err := clibase.ReconcileTitleMessageFlags(cmd, "message", pushMessage, "title", pushTitle)
+			if err != nil {
+				return err
+			}
+			description, err := ChangesetDescriptionFlag(app.Stdin(), pushDescription, pushDescriptionFile)
+			if err != nil {
+				return err
+			}
+			descriptionSet := cmd.Flags().Changed("description") || cmd.Flags().Changed("description-file")
+			landEnabled := pushLand || pushSubmit
+			var watchTimeout time.Duration
+			if landEnabled || cmd.Flags().Changed("watch-timeout") {
+				watchTimeout, err = clibase.ParsePositiveDurationFlag("watch-timeout", pushWatchTimeout)
+				if err != nil {
+					return err
+				}
+			}
+			d, err := deps.withExcludePatterns(pushExclude)
+			if err != nil {
+				return err
+			}
+			d.LocalCI = pushLocalCI
+			d.NoLocalCI = pushNoLocalCI || (landEnabled && !pushLocalCI)
+			d.Conversation = pushConv
+			d.OverrideChecks = pushOverrideChecks
+			d.OverrideReason = pushOverrideReason
+			return RunPush(app, d, cmd.Context(), *opts, PushOptions{
+				Message:        msg,
+				Description:    description,
+				DescriptionSet: descriptionSet,
+				New:            pushNew,
+				Parent:         pushParent,
+				Root:           pushRoot,
+				Sibling:        pushSibling,
+				All:            pushAll,
+				Sync:           pushSync,
+				NoRestack:      pushNoRestack,
+				NoVerify:       pushNoVerify,
+				Land:           landEnabled,
+				Wait:           pushWait,
+				WatchTimeout:   watchTimeout,
+				AutoMerge:      pushAutoMerge,
+				Empty:          pushEmpty,
+				Review:         pushReview,
+			})
+		},
+	}
+	cmd.Flags().StringVarP(&pushMessage, "message", "m", pushMessage, "changeset title (or new title when updating the active changeset)")
+	cmd.Flags().StringVar(&pushTitle, "title", pushTitle, "alias for --message")
+	cmd.Flags().StringVarP(&pushDescription, "description", "d", pushDescription, "changeset description (Markdown)")
+	cmd.Flags().StringVar(&pushDescriptionFile, "description-file", pushDescriptionFile, "read the description from a file, or from standard input with -")
+	cmd.Flags().BoolVar(&pushNew, "new", pushNew, "create a new stacked child changeset instead of updating the active one")
+	cmd.Flags().StringVar(&pushParent, "base", pushParent, "base changeset id or handle (creates a new changeset stacked on it)")
+	cmd.Flags().BoolVar(&pushRoot, "root", pushRoot, "start a new dependency tree instead of stacking on the active changeset")
+	cmd.Flags().BoolVar(&pushSibling, "sibling", pushSibling, "create a sibling of the active changeset")
+	cmd.Flags().BoolVar(&pushAll, "all", pushAll, "snapshot all current workspace edits")
+	cmd.Flags().StringArrayVar(&pushExclude, "exclude", nil, "exclude matching path or glob (repeatable)")
+	cmd.Flags().BoolVar(&pushSync, "sync", pushSync, "when updating, sync workspace onto the latest remote base and upload one revision")
+	cmd.Flags().BoolVar(&pushNoRestack, "no-update-dependents", pushNoRestack, "when updating, do not restack dependent changesets")
+	cmd.Flags().BoolVar(&pushLand, "land", pushLand, "enqueue the changeset in the land queue after pushing")
+	cmd.Flags().BoolVar(&pushSubmit, "submit", pushSubmit, "alias for --land")
+	cmd.Flags().BoolVar(&pushWait, "wait", pushWait, "with --land, wait until the changeset finishes landing")
+	cmd.Flags().BoolVar(&pushAutoMerge, "auto-merge", pushAutoMerge, "with --land, allow automatic merge/rebase onto the latest base if stale")
+	cmd.Flags().StringVar(&pushWatchTimeout, "watch-timeout", pushWatchTimeout, "with --land --wait, how long to wait for landing")
+	cmd.Flags().BoolVar(&pushNoVerify, "no-verify", pushNoVerify, "skip local .gitslice/config.yaml hooks")
+	cmd.Flags().BoolVar(&pushLocalCI, "local-ci", pushLocalCI, "run containerized CI checks locally (.gitslice/Dockerfile) and upload results + logs")
+	cmd.Flags().BoolVar(&pushNoLocalCI, "no-local-ci", pushNoLocalCI, "do not attach cached local container check results from gs ci")
+	cmd.Flags().StringArrayVar(&pushOverrideChecks, "override-check", nil, "with --land, account-admin override for a specific required check (repeatable)")
+	cmd.Flags().StringVar(&pushOverrideReason, "override-reason", pushOverrideReason, "with --land, optional audit reason recorded with --override-check")
+	pushEmpty.AddFlags(cmd)
+	pushReview.AddFlags(cmd)
+	pushConv.AddFlags(cmd)
+	return cmd
+}
+
+// NewTopLevelLandCommand builds top-level queue-first `gs land`.
+func NewTopLevelLandCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
+	landNoPush := false
+	landMessage := ""
+	landWait := false
+	landWatchTimeout := "15m"
+	landStatus := false
+	landList := false
+	landIncludeTerminal := false
+	landSlice := ""
+	landCancel := false
+	landAutoMerge := true
+	landWaitAll := false
+	var landOverrideChecks []string
+	landOverrideReason := ""
+	cmd := &cobra.Command{
+		Use:   "land [changeset]",
+		Short: "Enqueue a changeset to auto-merge once checks and approvals pass",
+		Long: "Push any dirty local edits (unless --no-push) and enqueue the changeset in the server land queue " +
+			"so it auto-merges as soon as required checks and approvals turn green. Use --wait to block until landed, " +
+			"--status to inspect queue state, --list to inspect the slice's land queue, or --cancel to dequeue.",
+		Args: clibase.MaxArgs(1, "gs land [changeset] [--no-push] [-m title] [--wait] [--status | --list | --cancel] [--auto-merge] [--override-check <check>] [--override-reason <reason>]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := ""
+			if len(args) > 0 {
+				id = args[0]
+			}
+			watchTimeout, err := clibase.ParsePositiveDurationFlag("watch-timeout", landWatchTimeout)
+			if err != nil {
+				return err
+			}
+			d := deps
+			d.WaitAllChecks = landWaitAll
+			d.OverrideChecks = landOverrideChecks
+			d.OverrideReason = landOverrideReason
+			return RunLand(app, d, cmd.Context(), *opts, id, LandOptions{
+				NoPush:          landNoPush,
+				Message:         landMessage,
+				Wait:            landWait,
+				WatchTimeout:    watchTimeout,
+				Status:          landStatus,
+				List:            landList,
+				IncludeTerminal: landIncludeTerminal,
+				Slice:           landSlice,
+				Cancel:          landCancel,
+				AutoMerge:       landAutoMerge,
+				WaitForChecks:   true,
+			})
+		},
+	}
+	cmd.Flags().BoolVar(&landNoPush, "no-push", landNoPush, "do not push dirty local workspace edits before enqueueing")
+	cmd.Flags().StringVarP(&landMessage, "message", "m", landMessage, "title to use if auto-push creates a new changeset")
+	cmd.Flags().BoolVar(&landWait, "wait", landWait, "wait until the land queue entry reaches a terminal state")
+	cmd.Flags().StringVar(&landWatchTimeout, "watch-timeout", landWatchTimeout, "maximum time to wait when --wait is set")
+	cmd.Flags().BoolVar(&landStatus, "status", landStatus, "show current land queue status for the changeset")
+	cmd.Flags().BoolVar(&landList, "list", landList, "list entries in the slice's land queue")
+	cmd.Flags().BoolVar(&landIncludeTerminal, "include-terminal", landIncludeTerminal, "with --list, include landed/evicted/errored/canceled entries")
+	cmd.Flags().StringVar(&landSlice, "slice", landSlice, "with --list, slice to inspect (account:slice, defaults to workspace slice)")
+	cmd.Flags().BoolVar(&landCancel, "cancel", landCancel, "cancel a queued land request for the changeset")
+	cmd.Flags().BoolVar(&landAutoMerge, "auto-merge", landAutoMerge, "allow automatic merge/rebase onto the latest base if stale")
+	cmd.Flags().BoolVar(&landWaitAll, "wait-all", landWaitAll, "wait for all in-flight required checks when falling back to direct submit")
+	cmd.Flags().StringArrayVar(&landOverrideChecks, "override-check", nil, "account-admin override for a specific required check on this land (repeatable)")
+	cmd.Flags().StringVar(&landOverrideReason, "override-reason", landOverrideReason, "optional audit reason recorded with --override-check")
+	return cmd
 }
 
 func newTopLevelCreateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
@@ -36,8 +219,9 @@ func newTopLevelCreateCommand(app clibase.App, opts *clibase.Options, deps Deps)
 	createReview := ReviewOptions{}
 	createConv := ConversationAttachOptions{}
 	cmd := &cobra.Command{
-		Use:   "create",
-		Short: "Create a changeset from workspace edits",
+		Use:    "create",
+		Short:  "Create a changeset from workspace edits (alias for gs push --new)",
+		Hidden: true,
 		Long: "Create a changeset from workspace edits. With --submit, also submit it: gs create waits for " +
 			"required checks that have no result yet (up to --watch-timeout), submits, and waits for it to land. " +
 			"A file's path in the changeset is its path in the workspace; no flag re-bases paths. When files would be " +
@@ -108,9 +292,10 @@ func newTopLevelModifyCommand(app clibase.App, opts *clibase.Options, deps Deps)
 	modifyWatchTimeout := "15m"
 	modifyConv := ConversationAttachOptions{}
 	cmd := &cobra.Command{
-		Use:   "modify",
-		Short: "Create a new patchset for the active changeset",
-		Long: "Create a new patchset for the active changeset from workspace edits. With --sync, sync onto the latest remote base and upload one patchset in a single step. With --submit, also submit it: " +
+		Use:    "modify",
+		Short:  "Create a new revision for the active changeset (alias for gs push)",
+		Hidden: true,
+		Long: "Create a new revision for the active changeset from workspace edits. With --sync, sync onto the latest remote base and upload one revision in a single step. With --submit, also submit it: " +
 			"gs modify waits for required checks that have no result yet (up to --watch-timeout), submits, and waits for it to land.",
 		Args: clibase.NoArgs("gs modify [--all] [--exclude glob]... [-m title] [--local-ci | --no-local-ci] [--sync] [--no-update-dependents] [--no-verify] [--submit] [--watch-timeout 15m]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -174,9 +359,10 @@ func newTopLevelSubmitCommand(app clibase.App, opts *clibase.Options, deps Deps)
 	var submitOverrideChecks []string
 	submitOverrideReason := ""
 	cmd := &cobra.Command{
-		Use:   "submit [changeset]",
-		Short: "Submit the active changeset or dependent changesets",
-		Args:  clibase.MaxArgs(1, "gs submit [changeset] [--stack | --with-dependencies] [--subtree changeset] [--no-watch] [--wait-all] [--override-check <check>] [--override-reason <reason>]"),
+		Use:    "submit [changeset]",
+		Short:  "Submit the active changeset or dependent changesets (compatibility alias; prefer gs land)",
+		Hidden: true,
+		Args:   clibase.MaxArgs(1, "gs submit [changeset] [--stack | --with-dependencies] [--subtree changeset] [--no-watch] [--wait-all] [--override-check <check>] [--override-reason <reason>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := ""
 			if len(args) > 0 {

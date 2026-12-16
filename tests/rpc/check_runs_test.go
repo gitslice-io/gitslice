@@ -187,12 +187,26 @@ func TestRPCCheckRunShowsItsDaemonByName(t *testing.T) {
 	shown := func() string {
 		t.Helper()
 		list, err := checks.ListCheckRuns(ctx, &corev1.ListCheckRunsRequest{ChangesetId: changesetID})
-		if err != nil || len(list.Runs) != 1 {
+		if err != nil || len(list.Runs) == 0 {
 			t.Fatalf("ListCheckRuns = %v, %v", list, err)
 		}
+		var matched *corev1.CheckRun
+		for _, r := range list.Runs {
+			if r.Id == run.Id {
+				matched = r
+			}
+		}
+		if matched == nil {
+			t.Fatalf("ListCheckRuns missing run %q: %v", run.Id, list)
+		}
 		got, err := checks.GetCheckRun(ctx, &corev1.GetCheckRunRequest{RunId: run.Id})
-		if err != nil || got.DaemonId != daemonID || got.DaemonName != list.Runs[0].DaemonName {
-			t.Fatalf("GetCheckRun = %+v, %v; ListCheckRuns shows %q", got, err, list.Runs[0].DaemonName)
+		if err != nil || got.DaemonId != daemonID || got.DaemonName != matched.DaemonName {
+			t.Fatalf("GetCheckRun = %+v, %v; ListCheckRuns shows %q", got, err, matched.DaemonName)
+		}
+		for _, r := range list.Runs {
+			if r.DaemonId == daemonID && r.DaemonName != got.DaemonName {
+				t.Fatalf("ListCheckRuns run %q shows daemon %q, want %q", r.Id, r.DaemonName, got.DaemonName)
+			}
 		}
 		return got.DaemonName
 	}

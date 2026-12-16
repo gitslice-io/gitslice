@@ -3,7 +3,6 @@ package automations
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -42,14 +41,17 @@ func (e *Engine) SyncFolderTriggersAtTree(ctx context.Context, account, folder, 
 }
 
 // syncFolderTriggers syncs automation_schedules and inbound_webhooks for one
-// folder whenever its .gitslice/automations.yaml changes on a landed commit.
+// folder whenever its .gitslice/config.yaml, .gitslice/automations/*.yaml, or
+// legacy .gitslice/automations.yaml changes on a landed commit.
 func (e *Engine) syncFolderTriggers(ctx context.Context, account, folder, treeID, commitID string) error {
 	if e.opts.Tree == nil || e.stores.Automations == nil || account == "" || folder == "" {
 		return nil
 	}
-	file := strings.TrimRight(folder, "/") + "/" + FileName
-	data, err := e.opts.Tree.ReadFile(ctx, treeID, file)
-	if errors.Is(err, ErrNotFound) {
+	parsed, file, _, problems, found, err := readFolderFile(ctx, e.opts.Tree, treeID, folder)
+	if err != nil {
+		return fmt.Errorf("read %s for trigger sync: %w", folder, err)
+	}
+	if !found {
 		if serr := e.stores.Automations.SyncFolderSchedules(ctx, account, folder, nil); serr != nil {
 			return fmt.Errorf("clear folder schedules for %s: %w", folder, serr)
 		}
@@ -58,15 +60,11 @@ func (e *Engine) syncFolderTriggers(ctx context.Context, account, folder, treeID
 		}
 		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("read %s for trigger sync: %w", file, err)
-	}
-	parsed, _, err := ParsePartial(data)
-	if err != nil || parsed == nil {
+	if parsed == nil {
 		// Invalid landed YAML is deterministic and cannot succeed on retry;
 		// log and skip rather than blocking the projector checkpoint forever.
-		if err != nil {
-			slog.WarnContext(ctx, "skipping invalid automations.yaml during trigger sync", "file", file, "error", err)
+		if len(problems) > 0 {
+			slog.WarnContext(ctx, "skipping invalid automations config during trigger sync", "file", file, "error", problems[0].Message)
 		}
 		return nil
 	}

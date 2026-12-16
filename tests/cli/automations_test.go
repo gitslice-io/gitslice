@@ -20,7 +20,7 @@ func TestTriggerCommands(t *testing.T) {
 	if out := runCLI(t, home, payment, "auto", "ls", "/acme/payment"); !strings.Contains(out, "no automations apply at /acme/payment") {
 		t.Fatalf("auto ls with none = %q", out)
 	}
-	dir := filepath.Join(payment, "acme", "payment", ".gitslice")
+	dir := workspaceDiskPath(payment, "acme/payment/.gitslice")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ automations:
 	if out := runCLI(t, home, payment, "automation", "ls"); !strings.Contains(out, "payment/hello") {
 		t.Fatalf("automation ls at workspace root = %q", out)
 	}
-	if out := runCLI(t, home, filepath.Join(payment, "acme", "payment"), "automation", "ls"); !strings.Contains(out, "payment/hello") {
+	if out := runCLI(t, home, workspaceDiskPath(payment, "acme/payment"), "automation", "ls"); !strings.Contains(out, "payment/hello") {
 		t.Fatalf("automation ls in the workspace = %q", out)
 	}
 	// Inside the workspace, gs auto run resolves the workspace's account and unqualified automation name.
@@ -78,11 +78,11 @@ func TestReusableTemplatesAndPipelinesCLI(t *testing.T) {
 	loginTestCLI(t, ts, home, ws)
 	runCLI(t, home, ws, "workspace", "init", "acme/payment")
 
-	dir := filepath.Join(ws, "acme", "payment", ".gitslice")
+	dir := workspaceDiskPath(ws, "acme/payment/.gitslice")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	tmplDir := filepath.Join(ws, "acme", "payment", "templates")
+	tmplDir := workspaceDiskPath(ws, "acme/payment/templates")
 	if err := os.MkdirAll(tmplDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

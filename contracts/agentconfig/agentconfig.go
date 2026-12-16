@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gopkg.in/yaml.v3"
 )
 
@@ -221,6 +222,15 @@ func (r *rawMCPConfig) UnmarshalYAML(value *yaml.Node) error {
 	}
 }
 
+type rawSection struct {
+	Guides    []string         `yaml:"guides"`
+	Ignore    []string         `yaml:"ignore"`
+	Verify    []rawVerifyEntry `yaml:"verify"`
+	Skills    []string         `yaml:"skills"`
+	MCP       *rawMCPConfig    `yaml:"mcp"`
+	Harnesses []string         `yaml:"harnesses"`
+}
+
 type rawFile struct {
 	Version   int              `yaml:"version"`
 	Guides    []string         `yaml:"guides"`
@@ -231,7 +241,7 @@ type rawFile struct {
 	Harnesses []string         `yaml:"harnesses"`
 }
 
-// Parse reads and validates a .gitslice/agent.yaml file for folder dir.
+// Parse reads and validates a legacy .gitslice/agent.yaml file for folder dir.
 func Parse(dir string, data []byte) (*File, error) {
 	var raw rawFile
 	dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -242,7 +252,87 @@ func Parse(dir string, data []byte) (*File, error) {
 	if raw.Version != 1 {
 		return nil, fmt.Errorf("%s/%s: version must be 1", strings.TrimSuffix(dir, "/"), ConfigName)
 	}
+	return buildFile(dir, rawSection{
+		Guides:    raw.Guides,
+		Ignore:    raw.Ignore,
+		Verify:    raw.Verify,
+		Skills:    raw.Skills,
+		MCP:       raw.MCP,
+		Harnesses: raw.Harnesses,
+	})
+}
 
+// ParseConfig extracts and validates the agent section from a unified
+// .gitslice/config.yaml document for folder dir. Returns (nil, false, nil)
+// when the agent section is absent.
+func ParseConfig(dir string, data []byte) (*File, bool, error) {
+	env, err := gitslicecfg.ParseUnifiedEnvelope(data)
+	if err != nil {
+		return nil, false, err
+	}
+	if env.Agent == nil {
+		return nil, false, nil
+	}
+	f, err := ParseUnifiedNode(dir, env.Agent)
+	if err != nil {
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+// ParseUnifiedNode parses the raw YAML node of the top-level "agent" section
+// inside .gitslice/config.yaml.
+func ParseUnifiedNode(dir string, node *yaml.Node) (*File, error) {
+	cfgLabel := strings.TrimSuffix(dir, "/") + "/" + gitslicecfg.UnifiedConfigPath
+	resolved, err := gitslicecfg.CloneNodeWithoutAliases(node)
+	if err != nil {
+		return nil, fmt.Errorf("%s: agent: %w", cfgLabel, err)
+	}
+	if resolved == nil || resolved.Kind == 0 {
+		return buildFile(dir, rawSection{})
+	}
+	if resolved.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s: agent must be a mapping", cfgLabel)
+	}
+	var sec rawSection
+	if err := gitslicecfg.DecodeNodeStrict(resolved, &sec); err != nil {
+		return nil, fmt.Errorf("%s: agent: %w", cfgLabel, err)
+	}
+	return buildFile(dir, sec)
+}
+
+// ParseFile parses either a unified .gitslice/config.yaml or legacy
+// .gitslice/agent.yaml based on configPath.
+func ParseFile(configPath string, data []byte) (*File, bool, error) {
+	dir := gitslicecfg.ConfigDir(configPath, ConfigName)
+	if gitslicecfg.IsUnifiedConfigPath(configPath) {
+		return ParseConfig(dir, data)
+	}
+	f, err := Parse(dir, data)
+	if err != nil {
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+// IsConfigPath reports whether p is a unified .gitslice/config.yaml or legacy
+// .gitslice/agent.yaml path.
+func IsConfigPath(p string) bool {
+	if gitslicecfg.IsUnifiedConfigPath(p) {
+		return true
+	}
+	cleaned := path.Clean(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/")))
+	return cleaned == ConfigName || strings.HasSuffix(cleaned, "/"+ConfigName)
+}
+
+// NewResolver creates a memoized Resolver[*File] that resolves the agent
+// section from .gitslice/config.yaml first, falling back to legacy
+// .gitslice/agent.yaml during transition.
+func NewResolver(read gitslicecfg.ReadConfigFunc) *gitslicecfg.Resolver[*File] {
+	return gitslicecfg.NewSectionResolver(ConfigName, read, ParseConfig, Parse)
+}
+
+func buildFile(dir string, raw rawSection) (*File, error) {
 	out := &File{
 		Dir: cleanFolder(dir),
 	}

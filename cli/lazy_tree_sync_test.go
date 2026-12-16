@@ -293,7 +293,6 @@ func TestLazyTreeSyncRebasesWithoutCallingCheckout(t *testing.T) {
 		BaseCommit:     "commit-1",
 		DefinitionHash: "def-1",
 		IncludedPaths:  []string{"/acme/app"},
-		LazyTree:       true,
 	}
 	if err := r.writeMountRecord(rec); err != nil {
 		t.Fatal(err)

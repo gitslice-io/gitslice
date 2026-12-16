@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gitslice.io/gitslice/server/internal/projector"
 	"gitslice.io/gitslice/server/storage"
 )
@@ -15,12 +16,13 @@ const (
 	TriggerProjectorName = "automation_triggers"
 	// TriggerProjectorVersion bumps whenever projection logic changes to force
 	// an automatic full reconciliation across all refs.
-	TriggerProjectorVersion = 2
+	TriggerProjectorVersion = 3
 )
 
-// TriggerProjector implements projector.FileProjector for */.gitslice/automations.yaml
-// files, keeping automation_schedules and inbound_webhooks durably in sync with
-// each ref's landed head commit.
+// TriggerProjector implements projector.FileProjector for */.gitslice/config.yaml,
+// */.gitslice/automations/*.yaml, and legacy */.gitslice/automations.yaml files,
+// keeping automation_schedules and inbound_webhooks durably in sync with each
+// ref's landed head commit.
 type TriggerProjector struct {
 	engine *Engine
 }
@@ -34,7 +36,7 @@ func (p *TriggerProjector) Name() string { return TriggerProjectorName }
 func (p *TriggerProjector) Version() int { return TriggerProjectorVersion }
 
 func (p *TriggerProjector) MatchPath(filePath string) bool {
-	return strings.HasSuffix(strings.TrimSpace(filePath), "/"+FileName)
+	return IsConfigPath(filePath)
 }
 
 func (p *TriggerProjector) Project(ctx context.Context, req projector.ProjectRequest) error {
@@ -53,7 +55,7 @@ func (p *TriggerProjector) Project(ctx context.Context, req projector.ProjectReq
 	allPaths = append(allPaths, req.RemovedPaths...)
 
 	for _, filePath := range allPaths {
-		folder := strings.TrimSuffix(strings.TrimSpace(filePath), "/"+FileName)
+		folder := gitslicecfg.ConfigDir(strings.TrimSpace(filePath), FileName)
 		if folder == "" {
 			continue
 		}

@@ -432,12 +432,16 @@ func ManifestRemoteFiles(ws wsmeta.Config, manifest *lazyfs.Manifest) (map[strin
 	return out, err
 }
 
-func manifestSnapshot(manifest *lazyfs.Manifest) wsmeta.BaseSnapshot {
+func manifestSnapshot(ws wsmeta.Config, manifest *lazyfs.Manifest) wsmeta.BaseSnapshot {
 	snapshot := wsmeta.BaseSnapshot{CommitID: manifest.CommitID(), Files: map[string]wsmeta.BaseSnapshotFile{}}
 	manifest.Files(func(entry lazyfs.BaseEntry) {
+		rel, err := worktree.RelPath(ws, entry.Path)
+		if err != nil {
+			rel = strings.TrimPrefix(entry.Path, "/")
+		}
 		snapshot.Files[entry.Path] = wsmeta.BaseSnapshotFile{
 			Path:        entry.Path,
-			RelPath:     strings.TrimPrefix(entry.Path, "/"),
+			RelPath:     rel,
 			ContentHash: entry.ContentHash,
 			Mode:        entry.Mode,
 			Size:        entry.Size,

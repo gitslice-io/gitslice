@@ -69,7 +69,7 @@ func TestSecretsScopedToFolders(t *testing.T) {
 
 	// A value piped to gs slice secret set makes a secret on the slice's folder.
 	runCLIStreamsWithInput(t, home, payment, "mine\n", "slice", "secret", "set", "acme/payment", "OWN_TOKEN")
-	_, stderr = runCLIFails(t, home, payment, "secret", "create", "X", "--account", "acme")
+	_, stderr = runCLIFails(t, home, t.TempDir(), "secret", "create", "X", "--account", "acme")
 	if !strings.Contains(stderr, "--path") {
 		t.Fatalf("secret create without a scope: %s", stderr)
 	}
@@ -96,7 +96,7 @@ func TestSecretEnvFillsATemplate(t *testing.T) {
 	runCLIStreamsWithInput(t, home, payment, "web-only\n", "secret", "create", "WEB_TOKEN", "--account", "acme", "--path", "/acme/payment/web")
 
 	// In a workspace, the template's folder picks the secrets.
-	webDir := filepath.Join(payment, "acme", "payment", "web")
+	webDir := workspaceDiskPath(payment, "acme/payment/web")
 	if err := os.MkdirAll(webDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

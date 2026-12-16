@@ -261,7 +261,16 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	runnerCmd := &cobra.Command{
 		Use:   "runner",
 		Short: "Run, install, and manage local CI & automation runners",
-		RunE:  clibase.RequireSubcommand("runner"),
+		Long: `Run, install, and manage CI and automation runners for an account.
+
+Primary label-first flow:
+  gs runner start --account <account> --label <label>
+  gs runner install --account <account> --label <label>
+
+Within the same account, runners match runs_on labels directly without calling
+gs runner expose. Use gs runner label to update trusted labels without restart,
+and reserve gs runner expose for cross-account sharing only.`,
+		RunE: clibase.RequireSubcommand("runner"),
 	}
 	clibase.MarkSchemaGroup(runnerCmd)
 

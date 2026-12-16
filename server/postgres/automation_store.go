@@ -693,7 +693,12 @@ func (s *AutomationStore) ListAutomationRunLogs(ctx context.Context, id string, 
 func (s *AutomationStore) HasAutomationFiles(ctx context.Context) (bool, error) {
 	var exists bool
 	err := s.db.QueryRowContext(ctx, `
-		select exists(select 1 from current_path_entities where path like '%/.gitslice/automations.yaml')
+		select exists(
+			select 1 from current_path_entities
+			where path like '%/.gitslice/config.yaml'
+			   or path like '%/.gitslice/automations.yaml'
+			   or path like '%/.gitslice/automations/%.yaml'
+		)
 	`).Scan(&exists)
 	return exists, err
 }

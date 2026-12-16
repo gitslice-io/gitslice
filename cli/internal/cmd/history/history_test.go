@@ -479,3 +479,72 @@ func TestRunDiffAgainstTwoChangesets(t *testing.T) {
 		t.Fatalf("unexpected diff text:\n%s", out.Diff)
 	}
 }
+
+func TestRunWorkspaceDiffOverlapWarnings(t *testing.T) {
+	ws := workspace.Config{Account: "acme", Slice: "app", BaseCommitID: "base-1", IncludedPaths: []string{"/acme/app"}}
+	state := workspace.State{BaseCommitID: "base-1", CurrentChangesetID: "cs_self123456"}
+	var gotPaths []string
+	var gotExclude []string
+	var gotSlice *corev1.SliceRef
+
+	deps := Deps{
+		DialServerLazy: func(context.Context, string) (*grpc.ClientConn, error) { return nil, nil },
+		LoadLocalState: func() (workspace.UserConfig, workspace.Config, workspace.State, error) {
+			return workspace.UserConfig{}, ws, state, nil
+		},
+		LoadWorkspaceEdits: func(context.Context, *grpc.ClientConn, workspace.UserConfig, workspace.Config, workspace.State) (LocalEdits, error) {
+			return LocalEdits{
+				Base: workspace.BaseSnapshot{CommitID: "base-1"},
+				Edits: []*corev1.FileEdit{
+					{Op: "upsert", Path: "/acme/app/shared.go"},
+				},
+				Current: map[string]WorkingFile{
+					"/acme/app/shared.go": {BaseSnapshotFile: workspace.BaseSnapshotFile{Path: "/acme/app/shared.go"}},
+				},
+			}, nil
+		},
+		CollectPathOverlapWarnings: func(_ context.Context, _ *grpc.ClientConn, _ workspace.UserConfig, sliceRef *corev1.SliceRef, targetPaths, excludeIDs []string) []OverlapWarningOutput {
+			gotSlice = sliceRef
+			gotPaths = append([]string(nil), targetPaths...)
+			gotExclude = append([]string(nil), excludeIDs...)
+			return []OverlapWarningOutput{{
+				Kind:         "changeset",
+				ID:           "cs_peer999999",
+				Owner:        "bob",
+				Message:      "Refactor shared",
+				MatchedPaths: []string{"/acme/app/shared.go"},
+				Summary:      `warning: 1 path (/acme/app/shared.go) overlap open changeset peer999999 by bob: "Refactor shared"`,
+			}}
+		},
+	}
+
+	// 1. --name-only prints paths to stdout and advisory overlap warning to stderr.
+	app := &fakeApp{}
+	if err := RunWorkspaceDiff(app, deps, context.Background(), clibase.Options{Format: "text"}, nil, true, false, clibase.DiffContext{}); err != nil {
+		t.Fatalf("RunWorkspaceDiff --name-only failed: %v", err)
+	}
+	if strings.TrimSpace(app.stdout.String()) != "/acme/app/shared.go" {
+		t.Fatalf("stdout = %q, want only changed path", app.stdout.String())
+	}
+	if !strings.Contains(app.stderr.String(), "warning: 1 path (/acme/app/shared.go) overlap open changeset peer999999") {
+		t.Fatalf("stderr missing overlap warning: %q", app.stderr.String())
+	}
+	if gotSlice == nil || gotSlice.GetAccount() != "acme" || gotSlice.GetSlice() != "app" {
+		t.Fatalf("gotSlice = %+v", gotSlice)
+	}
+	if !reflect.DeepEqual(gotPaths, []string{"/acme/app/shared.go"}) {
+		t.Fatalf("gotPaths = %v", gotPaths)
+	}
+	if !reflect.DeepEqual(gotExclude, []string{"cs_self123456"}) {
+		t.Fatalf("gotExclude = %v, want [cs_self123456]", gotExclude)
+	}
+
+	// 2. --quiet suppresses warnings.
+	appQuiet := &fakeApp{}
+	if err := RunWorkspaceDiff(appQuiet, deps, context.Background(), clibase.Options{Format: "text", Quiet: true}, nil, true, false, clibase.DiffContext{}); err != nil {
+		t.Fatalf("RunWorkspaceDiff --quiet failed: %v", err)
+	}
+	if appQuiet.stdout.Len() != 0 || appQuiet.stderr.Len() != 0 {
+		t.Fatalf("expected silent output with --quiet, got stdout=%q stderr=%q", appQuiet.stdout.String(), appQuiet.stderr.String())
+	}
+}

@@ -237,9 +237,8 @@ func TestLazyTreeSyncDetectsAndInvalidatesUnloadedDirectoryEdit(t *testing.T) {
 	lazy := &LazyHandle{
 		ID:         "0123456789abcdef",
 		Root:       wsDir,
-		Rec:        mountd.Record{ID: "0123456789abcdef", BaseCommit: "c1", DefinitionHash: "def-1", LazyTree: true},
+		Rec:        mountd.Record{ID: "0123456789abcdef", BaseCommit: "c1", DefinitionHash: "def-1"},
 		BaseCommit: "c1",
-		LazyTree:   true,
 	}
 
 	repo := corev1.NewRepositoryServiceClient(conn)

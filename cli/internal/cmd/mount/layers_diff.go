@@ -16,190 +16,6 @@ import (
 	"google.golang.org/grpc"
 )
 
-// LazyCheckpointEditsDiff builds a lazyfs.FS.Switch diff directly from k
-// checkpoint edits in O(k) without expanding an N-entry BaseSnapshot. It avoids
-// reading the base manifest from disk whenever all file sizes are known in the
-// local object cache.
-func LazyCheckpointEditsDiff(
-	deps Deps,
-	ctx context.Context,
-	conn *grpc.ClientConn,
-	cfg workspace.UserConfig,
-	ws workspace.Config,
-	lw *LazyWorkspace,
-	targetManifest *lazyfs.Manifest,
-	edits []CheckpointEdit,
-) (map[string]*lazyfs.BaseEntry, error) {
-	if len(edits) == 0 {
-		return map[string]*lazyfs.BaseEntry{}, nil
-	}
-	cache, err := deps.objectCache()
-	if err != nil {
-		return nil, err
-	}
-	diff := make(map[string]*lazyfs.BaseEntry, len(edits))
-	sizes := make(map[string]int64, len(edits))
-	var unknown []string
-	var blob corev1.BlobServiceClient
-	if conn != nil {
-		blob = corev1.NewBlobServiceClient(conn)
-	}
-	sliceRef := &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}
-	for _, edit := range edits {
-		if err := ensureNotReservedGsPath(edit.Path); err != nil {
-			return nil, err
-		}
-		if edit.Op == "delete" {
-			diff[edit.Path] = nil
-			continue
-		}
-		if workspace.IsSymlinkMode(edit.Mode) {
-			target, err := ReadSnapshotContent(deps.authContext(ctx, cfg), blob, cache, sliceRef, edit.ContentHash)
-			if err != nil {
-				return nil, fmt.Errorf("symlink %s: %w", edit.Path, err)
-			}
-			diff[edit.Path] = &lazyfs.BaseEntry{
-				Path:        edit.Path,
-				Kind:        lazyfs.KindSymlink,
-				Mode:        lazyfs.ModeSymlink,
-				Size:        int64(len(target)),
-				ContentHash: edit.ContentHash,
-				Target:      string(target),
-			}
-			continue
-		}
-		diff[edit.Path] = &lazyfs.BaseEntry{
-			Path:        edit.Path,
-			Kind:        lazyfs.KindFile,
-			Mode:        normalizedSnapshotMode(edit.Mode),
-			ContentHash: edit.ContentHash,
-		}
-		recordLazyEntrySizeCandidate(cache, sizes, &unknown, edit.ContentHash)
-	}
-	loadManifest := func() (*lazyfs.Manifest, error) {
-		if targetManifest != nil {
-			return targetManifest, nil
-		}
-		if lw == nil {
-			return nil, nil
-		}
-		return lw.BaseManifest()
-	}
-	if err := resolveLazyDiffSizes(deps, ctx, conn, cfg, ws, loadManifest, diff, sizes, unknown); err != nil {
-		return nil, err
-	}
-	return diff, nil
-}
-
-// LazyCrossBaseCheckpointDiff computes the lazyfs.FS.Switch diff to display
-// (sourceManifest + edits) on top of targetManifest without allocating an
-// N-entry BaseSnapshot copy.
-func LazyCrossBaseCheckpointDiff(
-	deps Deps,
-	ctx context.Context,
-	conn *grpc.ClientConn,
-	cfg workspace.UserConfig,
-	ws workspace.Config,
-	sourceManifest, targetManifest *lazyfs.Manifest,
-	edits []CheckpointEdit,
-) (map[string]*lazyfs.BaseEntry, error) {
-	if sourceManifest == nil || targetManifest == nil {
-		return nil, fmt.Errorf("source and target manifests are required")
-	}
-	if sourceManifest.CommitID() == targetManifest.CommitID() {
-		return LazyCheckpointEditsDiff(deps, ctx, conn, cfg, ws, nil, targetManifest, edits)
-	}
-	editByPath := make(map[string]CheckpointEdit, len(edits))
-	for _, edit := range edits {
-		if err := ensureNotReservedGsPath(edit.Path); err != nil {
-			return nil, err
-		}
-		editByPath[edit.Path] = edit
-	}
-	diff := map[string]*lazyfs.BaseEntry{}
-	sourceManifest.Files(func(src lazyfs.BaseEntry) {
-		if _, overridden := editByPath[src.Path]; overridden {
-			return
-		}
-		dst, inDst := targetManifest.Lookup(src.Path)
-		if inDst && dst.Kind == src.Kind && dst.ContentHash == src.ContentHash && sameWorkspaceMode(dst.Mode, src.Mode) {
-			return
-		}
-		copied := src
-		diff[src.Path] = &copied
-	})
-	targetManifest.Files(func(dst lazyfs.BaseEntry) {
-		if _, overridden := editByPath[dst.Path]; overridden {
-			return
-		}
-		if src, inSrc := sourceManifest.Lookup(dst.Path); !inSrc || src.Kind == lazyfs.KindDir {
-			diff[dst.Path] = nil
-		}
-	})
-	if len(edits) == 0 {
-		return diff, nil
-	}
-	cache, err := deps.objectCache()
-	if err != nil {
-		return nil, err
-	}
-	sizes := make(map[string]int64, len(edits))
-	var unknown []string
-	var blob corev1.BlobServiceClient
-	if conn != nil {
-		blob = corev1.NewBlobServiceClient(conn)
-	}
-	sliceRef := &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}
-	for _, edit := range edits {
-		dst, inDst := targetManifest.Lookup(edit.Path)
-		if edit.Op == "delete" {
-			if inDst && dst.Kind != lazyfs.KindDir {
-				diff[edit.Path] = nil
-			}
-			continue
-		}
-		if workspace.IsSymlinkMode(edit.Mode) {
-			if inDst && dst.Kind == lazyfs.KindSymlink && dst.ContentHash == edit.ContentHash {
-				continue
-			}
-			target, err := ReadSnapshotContent(deps.authContext(ctx, cfg), blob, cache, sliceRef, edit.ContentHash)
-			if err != nil {
-				return nil, fmt.Errorf("symlink %s: %w", edit.Path, err)
-			}
-			diff[edit.Path] = &lazyfs.BaseEntry{
-				Path:        edit.Path,
-				Kind:        lazyfs.KindSymlink,
-				Mode:        lazyfs.ModeSymlink,
-				Size:        int64(len(target)),
-				ContentHash: edit.ContentHash,
-				Target:      string(target),
-			}
-			continue
-		}
-		if inDst && dst.Kind == lazyfs.KindFile && dst.ContentHash == edit.ContentHash && sameWorkspaceMode(dst.Mode, edit.Mode) {
-			continue
-		}
-		diff[edit.Path] = &lazyfs.BaseEntry{
-			Path:        edit.Path,
-			Kind:        lazyfs.KindFile,
-			Mode:        normalizedSnapshotMode(edit.Mode),
-			ContentHash: edit.ContentHash,
-		}
-		if src, inSrc := sourceManifest.Lookup(edit.Path); inSrc && src.Kind == lazyfs.KindFile && src.ContentHash == edit.ContentHash {
-			sizes[edit.ContentHash] = src.Size
-		} else {
-			recordLazyEntrySizeCandidate(cache, sizes, &unknown, edit.ContentHash)
-		}
-	}
-	loadManifest := func() (*lazyfs.Manifest, error) {
-		return targetManifest, nil
-	}
-	if err := resolveLazyDiffSizes(deps, ctx, conn, cfg, ws, loadManifest, diff, sizes, unknown); err != nil {
-		return nil, err
-	}
-	return diff, nil
-}
-
 // LazyFileEditsDiff converts ordered changeset FileEdits (e.g. ancestor edits
 // in a dependency stack) into a lazyfs.FS.Switch diff in O(k) without building
 // an N-entry BaseSnapshot.
@@ -326,7 +142,7 @@ func ApplyAncestorEditsDelta(
 			if err != nil {
 				return nil, err
 			}
-			matches := collectBaseEntriesMatching(m, delta, edit.OldPath)
+			matches := collectBaseEntriesMatching(ws, m, delta, edit.OldPath)
 			moved := make(map[string]*workspace.BaseSnapshotFile, len(matches))
 			oldTrim := strings.TrimRight(edit.OldPath, "/")
 			newTrim := strings.TrimRight(edit.Path, "/")
@@ -369,7 +185,7 @@ func ApplyAncestorEditsDelta(
 			if err != nil {
 				return nil, err
 			}
-			matches := collectBaseEntriesMatching(m, delta, edit.OldPath)
+			matches := collectBaseEntriesMatching(ws, m, delta, edit.OldPath)
 			copiedMap := make(map[string]*workspace.BaseSnapshotFile, len(matches))
 			oldTrim := strings.TrimRight(edit.OldPath, "/")
 			newTrim := strings.TrimRight(edit.Path, "/")
@@ -440,9 +256,15 @@ func manifestFilesUnderDir(m *lazyfs.Manifest, dir string) []lazyfs.BaseEntry {
 	return out
 }
 
-func collectBaseEntriesMatching(m *lazyfs.Manifest, delta map[string]*workspace.BaseSnapshotFile, oldPath string) map[string]workspace.BaseSnapshotFile {
+func collectBaseEntriesMatching(ws workspace.Config, m *lazyfs.Manifest, delta map[string]*workspace.BaseSnapshotFile, oldPath string) map[string]workspace.BaseSnapshotFile {
 	out := map[string]workspace.BaseSnapshotFile{}
 	oldPrefix := strings.TrimRight(oldPath, "/") + "/"
+	relFor := func(p string) string {
+		if r, err := workspaceRelPath(ws, p); err == nil {
+			return r
+		}
+		return strings.TrimPrefix(p, "/")
+	}
 	if entry, ok := m.Lookup(oldPath); ok {
 		if entry.Kind == lazyfs.KindDir {
 			for _, child := range manifestFilesUnderDir(m, oldPath) {
@@ -451,7 +273,7 @@ func collectBaseEntriesMatching(m *lazyfs.Manifest, delta map[string]*workspace.
 				}
 				out[child.Path] = workspace.BaseSnapshotFile{
 					Path:        child.Path,
-					RelPath:     strings.TrimPrefix(child.Path, "/"),
+					RelPath:     relFor(child.Path),
 					ContentHash: child.ContentHash,
 					Mode:        child.Mode,
 					Size:        child.Size,
@@ -460,7 +282,7 @@ func collectBaseEntriesMatching(m *lazyfs.Manifest, delta map[string]*workspace.
 		} else if _, overridden := delta[entry.Path]; !overridden {
 			out[entry.Path] = workspace.BaseSnapshotFile{
 				Path:        entry.Path,
-				RelPath:     strings.TrimPrefix(entry.Path, "/"),
+				RelPath:     relFor(entry.Path),
 				ContentHash: entry.ContentHash,
 				Mode:        entry.Mode,
 				Size:        entry.Size,

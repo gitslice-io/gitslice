@@ -44,6 +44,16 @@ func NormalizeMountBackend(raw string) (string, error) {
 	}
 }
 
+const (
+	// LayoutNested is the legacy mount layout where files appear under
+	// <mount>/<account>/<path>. Empty Layout in persisted mount.json defaults
+	// to LayoutNested so existing mounts stay readable.
+	LayoutNested = ""
+	// LayoutFlat places a single-path slice directly at the mount root by
+	// stripping RootPrefix (e.g. "/acme/app/main.go" -> "/main.go" in VFS).
+	LayoutFlat = "flat"
+)
+
 // Record is a lazy workspace's mount.json.
 type Record struct {
 	ID             string     `json:"id"`
@@ -58,9 +68,10 @@ type Record struct {
 	SliceID        string     `json:"slice_id,omitempty"`
 	DefinitionHash string     `json:"definition_hash,omitempty"`
 	IncludedPaths  []string   `json:"included_paths,omitempty"`
+	Layout         string     `json:"layout,omitempty"`
+	RootPrefix     string     `json:"root_prefix,omitempty"`
 	ReadOnly       bool       `json:"read_only,omitempty"`
 	Backend        string     `json:"backend,omitempty"`
-	LazyTree       bool       `json:"lazy_tree,omitempty"`
 	ConversationID string     `json:"conversation_id,omitempty"`
 	Prefetch       []string   `json:"prefetch,omitempty"`
 	Redirects      []Redirect `json:"redirects,omitempty"`
@@ -68,6 +79,129 @@ type Record struct {
 
 func (rec Record) Ref() *corev1.SliceRef {
 	return &corev1.SliceRef{Account: rec.Account, Slice: rec.Slice}
+}
+
+func normalizeRootPrefix(value string) string {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(value, "\\", "/"))
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.HasPrefix(trimmed, "/") {
+		trimmed = "/" + trimmed
+	}
+	cleaned := cleanSlashGlobalPath(trimmed)
+	if cleaned == "/" {
+		return ""
+	}
+	return strings.TrimSuffix(cleaned, "/")
+}
+
+func cleanSlashGlobalPath(p string) string {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+	if trimmed == "" {
+		return "/"
+	}
+	if !strings.HasPrefix(trimmed, "/") {
+		trimmed = "/" + trimmed
+	}
+	var parts []string
+	for _, seg := range strings.Split(trimmed, "/") {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if len(parts) > 0 {
+				parts = parts[:len(parts)-1]
+			}
+		default:
+			parts = append(parts, seg)
+		}
+	}
+	if len(parts) == 0 {
+		return "/"
+	}
+	return "/" + strings.Join(parts, "/")
+}
+
+// EffectiveRootPrefix returns the canonical prefix stripped for flat mounts,
+// or "" for legacy nested mounts.
+func (rec Record) EffectiveRootPrefix() string {
+	if rec.Layout != LayoutFlat {
+		return ""
+	}
+	if p := normalizeRootPrefix(rec.RootPrefix); p != "" {
+		return p
+	}
+	if len(rec.IncludedPaths) == 1 {
+		return normalizeRootPrefix(rec.IncludedPaths[0])
+	}
+	return ""
+}
+
+// IsFlat reports whether rec mounts a single-path slice directly at the mount root.
+func (rec Record) IsFlat() bool {
+	return rec.EffectiveRootPrefix() != ""
+}
+
+// GlobalToVFSPath translates a canonical global path (e.g. "/acme/app/main.go")
+// into its VFS path inside lazyfs ("/main.go" for flat mounts, unchanged for
+// nested mounts). Returns ok=false if globalPath lies outside a flat mount's prefix.
+func (rec Record) GlobalToVFSPath(globalPath string) (string, bool) {
+	return globalToVFSPath(rec.EffectiveRootPrefix(), globalPath)
+}
+
+// VFSToGlobalPath translates a lazyfs VFS path (e.g. "/main.go") back into a
+// canonical global path ("/acme/app/main.go" for flat mounts, unchanged for
+// nested mounts).
+func (rec Record) VFSToGlobalPath(vfsPath string) string {
+	return vfsToGlobalPath(rec.EffectiveRootPrefix(), vfsPath)
+}
+
+func globalToVFSPath(prefix, globalPath string) (string, bool) {
+	cleaned := cleanSlashGlobalPath(globalPath)
+	prefix = normalizeRootPrefix(prefix)
+	if prefix == "" {
+		return cleaned, true
+	}
+	if cleaned == prefix {
+		return "/", true
+	}
+	if strings.HasPrefix(cleaned, prefix+"/") {
+		return strings.TrimPrefix(cleaned, prefix), true
+	}
+	return "", false
+}
+
+func vfsToGlobalPath(prefix, vfsPath string) string {
+	cleaned := cleanSlashGlobalPath(vfsPath)
+	prefix = normalizeRootPrefix(prefix)
+	if prefix == "" {
+		return cleaned
+	}
+	if cleaned == "/" {
+		return prefix
+	}
+	return prefix + cleaned
+}
+
+// FilterEntriesForRootPrefix translates canonical BaseEntry paths into VFS
+// paths for prefix (dropping entries outside prefix or equal to prefix itself).
+// When prefix is empty, entries is returned as-is.
+func FilterEntriesForRootPrefix(prefix string, entries []lazyfs.BaseEntry) []lazyfs.BaseEntry {
+	prefix = normalizeRootPrefix(prefix)
+	if prefix == "" {
+		return entries
+	}
+	out := make([]lazyfs.BaseEntry, 0, len(entries))
+	for _, entry := range entries {
+		vfsPath, ok := globalToVFSPath(prefix, entry.Path)
+		if !ok || vfsPath == "/" {
+			continue
+		}
+		entry.Path = vfsPath
+		out = append(out, entry)
+	}
+	return out
 }
 
 // PrefetchEntries returns the base files matching patterns that cache lacks.

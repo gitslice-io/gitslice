@@ -11,62 +11,77 @@ import (
 
 // NewCommands builds gs init, gs workspace, and gs sync.
 func NewCommands(app clibase.App, opts *clibase.Options, deps Deps) []*cobra.Command {
-	initLazy, initReadOnly, initLazyTree, initBackend := false, false, false, "auto"
+	initLazy, initEager, initPreserveRoot, initReadOnly, initBackend := false, false, false, false, "auto"
 	initChangeset := ""
 	initWarmCache := false
 	initTrustHooks := false
 	var initPrefetch, initRedirects []string
 	initCmd := &cobra.Command{
 		Use:   "init <slice|account:slice> [dir]",
-		Short: "Create a workspace for a slice: check it out here, or with --lazy mount it",
+		Short: "Create a workspace for a slice (auto-sizes eager checkout vs --lazy mount)",
 		Long: `Create a workspace for one slice.
 
-Without --lazy, gs init checks the slice out into dir (created if missing) or
-the current directory, which must be empty: every file is downloaded, which
-grows with the slice.
+By default, gs init checks the slice's size and automatically chooses a fast
+eager checkout for normal slices or a unified --lazy mount for large slices
+(50,000+ files or 1 GiB+). Pass --eager to force a full checkout or --lazy to
+force a lazy mount.
+
+Single-path slices (for example /acme/app) check out flat at the workspace root
+by default so files appear directly at ./README.md. Pass --preserve-root to nest
+files under ./<account>/<folder> (the default for multi-path slices).
 
 With --changeset <id-or-handle>, gs init materializes an open changeset directly
 into the new workspace at its base commit with its effective edits applied and
 sets it as the active changeset (inferring the slice when omitted).
 
 With --warm-cache, gs init automatically hydrates warm build-cache mounts
-declared in .gitslice/cache.yaml after workspace creation (best-effort on cache
-miss).
+declared in .gitslice/config.yaml (or legacy .gitslice/cache.yaml) after
+workspace creation (best-effort on cache miss).
 
-With --trust-hooks, gs init immediately trusts any landed base .gitslice/hooks.yaml
-files in the new workspace so local pre-create/pre-modify hooks (such as formatters)
-run automatically.
+With --trust-hooks, gs init immediately trusts any landed base hooks in
+.gitslice/config.yaml (or legacy .gitslice/hooks.yaml) so local pre-push hooks
+(such as formatters) run automatically.
 
 With --lazy, gs init mounts the slice at dir (default: the current, empty
-directory) as a lazy workspace (Linux FUSE; macOS kext-less local NFSv3 by
-default, or macFUSE with --backend fuse). Only the listing
-is fetched, which takes seconds and grows with the number of files, not their
-size (2.6 s for 4,500 files, cold); a file's content is fetched the first time
-something reads it, and kept in the local cache shared by every workspace on
-this machine. A walk of the tree (grep -r, rg, a build) is read ahead of; for
-work that reads everything, gs fetch first is fastest. Your edits stay on this machine, in the workspace's
-local layer, until you run gs create. Every other command works as in a checkout
-(status, diff, create, sync, switch). The workspace is served by one background
-process shared by all your lazy workspaces, which exits when the last is
-unmounted. After a reboot or gs unmount, gs mount <dir> brings the workspace back
-with its edits. --prefetch <glob> (relative to the mount, repeatable) fetches
-matching files in the background; --redirect <path> (relative to the mount,
-repeatable) redirects heavy build-output directories onto native local disk;
---read-only refuses writes.`,
-		Args: clibase.MaxArgs(2, "gs init <slice|account:slice> [dir] [--changeset <id-or-handle>] [--warm-cache] [--trust-hooks]  |  gs init --changeset <id-or-handle> [dir]  |  gs init --lazy <slice|account:slice> [dir]"),
+directory) as a unified lazy workspace (Linux FUSE; macOS kext-less local NFSv3
+by default, or macFUSE with --backend fuse). Directories and file contents load
+on demand and share the local cache across every workspace on this machine. Your
+edits stay in the workspace's local layer until you run gs push. After a reboot
+or gs unmount, gs mount <dir> brings the workspace back with its edits.
+--prefetch <glob> (relative to the mount, repeatable) fetches matching files in
+the background; --redirect <path> (relative to the mount, repeatable) redirects
+heavy build-output directories onto native local disk; --read-only refuses
+writes.`,
+		Args: clibase.MaxArgs(2, "gs init <slice|account:slice> [dir] [--eager|--lazy] [--preserve-root] [--changeset <id-or-handle>] [--warm-cache] [--trust-hooks]  |  gs init --changeset <id-or-handle> [dir]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sliceArg, dirArg, err := ParseInitPositionalArgs(args, initChangeset)
 			if err != nil {
 				return err
 			}
+			if initLazy && initEager {
+				return clibase.UserError("invalid_args", "cannot combine --lazy and --eager", "Pass either --lazy or --eager (or omit both for auto-sizing).")
+			}
+			useLazy := initLazy
 			if !initLazy {
-				if initReadOnly || len(initPrefetch) > 0 || len(initRedirects) > 0 || cmd.Flags().Changed("backend") || initLazyTree {
-					return clibase.UserError("invalid_args", "--read-only, --prefetch, --redirect, --backend, and --lazy-tree apply to lazy workspaces only", "Add --lazy.")
+				if initReadOnly || len(initPrefetch) > 0 || len(initRedirects) > 0 || cmd.Flags().Changed("backend") {
+					return clibase.UserError("invalid_args", "--read-only, --prefetch, --redirect, and --backend apply to lazy workspaces only", "Add --lazy.")
 				}
+				if !initEager && !initPreserveRoot && deps.RunInitLazyWithChangeset != nil {
+					if autoLazy, estFiles, estBytes := shouldAutoSelectLazy(cmd.Context(), app, deps, sliceArg, initChangeset); autoLazy {
+						useLazy = true
+						if !opts.Quiet && !opts.JSONOutput() {
+							fmt.Fprintf(app.Stderr(), "auto-selecting --lazy mount for large slice (%d files, %s); pass --eager to force a full checkout\n",
+								estFiles, formatAutoLazyBytes(estBytes))
+						}
+					}
+				}
+			}
+			if !useLazy {
 				initOpts := InitOptions{
 					ChangesetSelector: initChangeset,
 					WarmCache:         initWarmCache,
 					TrustHooks:        initTrustHooks,
+					PreserveRoot:      initPreserveRoot,
 				}
 				if dirArg != "" {
 					into, err := PrepareInitDir(app.Cwd(), dirArg)
@@ -95,11 +110,7 @@ repeatable) redirects heavy build-output directories onto native local disk;
 			if cmd.Flags().Changed("backend") {
 				backendSetting = &initBackend
 			}
-			var lazyTreeSetting *bool
-			if cmd.Flags().Changed("lazy-tree") {
-				lazyTreeSetting = &initLazyTree
-			}
-			if err := deps.RunInitLazyWithChangeset(cmd.Context(), *opts, sliceArg, dirArg, readOnlySetting, initPrefetch, initRedirects, backendSetting, lazyTreeSetting, initChangeset); err != nil {
+			if err := deps.RunInitLazyWithChangeset(cmd.Context(), *opts, sliceArg, dirArg, readOnlySetting, initPrefetch, initRedirects, backendSetting, initChangeset); err != nil {
 				return err
 			}
 			targetDir := app.Cwd()
@@ -130,14 +141,15 @@ repeatable) redirects heavy build-output directories onto native local disk;
 		},
 	}
 	initCmd.Flags().StringVar(&initChangeset, "changeset", "", "materialize an open changeset (id or handle) into the new workspace")
-	initCmd.Flags().BoolVar(&initWarmCache, "warm-cache", false, "automatically hydrate warm build-cache mounts declared in .gitslice/cache.yaml after init (best-effort on cache miss)")
-	initCmd.Flags().BoolVar(&initTrustHooks, "trust-hooks", false, "immediately trust landed base .gitslice/hooks.yaml files in the new workspace")
-	initCmd.Flags().BoolVar(&initLazy, "lazy", false, "mount the slice as a lazy workspace (FUSE or local NFSv3) instead of checking it out")
+	initCmd.Flags().BoolVar(&initWarmCache, "warm-cache", false, "automatically hydrate warm build-cache mounts declared in .gitslice/config.yaml (or .gitslice/cache.yaml) after init (best-effort on cache miss)")
+	initCmd.Flags().BoolVar(&initTrustHooks, "trust-hooks", false, "immediately trust landed base hooks in .gitslice/config.yaml (or .gitslice/hooks.yaml) in the new workspace")
+	initCmd.Flags().BoolVar(&initLazy, "lazy", false, "mount the slice as a unified lazy workspace (FUSE or local NFSv3) instead of checking it out")
+	initCmd.Flags().BoolVar(&initEager, "eager", false, "force a full eager checkout even for large slices")
+	initCmd.Flags().BoolVar(&initPreserveRoot, "preserve-root", false, "nest single-path slice files under ./<account>/<folder> instead of flat at workspace root")
 	initCmd.Flags().BoolVar(&initReadOnly, "read-only", false, "with --lazy, refuse writes")
-	initCmd.Flags().StringArrayVar(&initPrefetch, "prefetch", nil, "with --lazy, fetch files matching this glob (relative to the mount, such as 'acme/app/**/*.go') in the background; repeatable")
-	initCmd.Flags().StringArrayVar(&initRedirects, "redirect", nil, "with --lazy, redirect a mount-relative build-output path (such as 'acme/app/target') onto native local disk; repeatable")
+	initCmd.Flags().StringArrayVar(&initPrefetch, "prefetch", nil, "with --lazy, fetch files matching this glob (relative to the mount, such as '**/*.go') in the background; repeatable")
+	initCmd.Flags().StringArrayVar(&initRedirects, "redirect", nil, "with --lazy, redirect a mount-relative build-output path (such as 'target') onto native local disk; repeatable")
 	initCmd.Flags().StringVar(&initBackend, "backend", "auto", "with --lazy, mount backend: auto, fuse, or nfs (macOS auto defaults to local NFSv3; Linux auto uses FUSE)")
-	initCmd.Flags().BoolVar(&initLazyTree, "lazy-tree", false, "with --lazy, load subdirectories on demand via ListDirectory")
 
 	workspaceCmd := &cobra.Command{
 		Use:     "workspace",
@@ -147,15 +159,20 @@ repeatable) redirects heavy build-output directories onto native local disk;
 	}
 	clibase.MarkSchemaGroup(workspaceCmd)
 	workspaceInitConvID := ""
+	workspaceInitPreserveRoot := false
 	workspaceInitCmd := &cobra.Command{
 		Use:    "init <slice|account:slice>",
 		Short:  "Bind the current directory to a slice",
 		Hidden: true,
 		Args:   clibase.ExactArgs(1, "gs workspace init <slice|account:slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return RunInit(app, deps, cmd.Context(), *opts, args[0], workspaceInitConvID)
+			return RunInitWithOptions(app, deps, cmd.Context(), *opts, args[0], InitOptions{
+				AgentConversationID: workspaceInitConvID,
+				PreserveRoot:        workspaceInitPreserveRoot,
+			})
 		},
 	}
+	workspaceInitCmd.Flags().BoolVar(&workspaceInitPreserveRoot, "preserve-root", false, "nest single-path slice files under ./<account>/<folder> instead of flat at workspace root")
 	workspaceInitCmd.Flags().StringVar(&workspaceInitConvID, "agent-conversation", "", "link changesets in this workspace to an agent conversation id")
 	_ = workspaceInitCmd.Flags().MarkHidden("agent-conversation")
 	workspaceHydrateCmd := &cobra.Command{
@@ -180,20 +197,20 @@ repeatable) redirects heavy build-output directories onto native local disk;
 		},
 	}
 	workspaceSyncCmd.Flags().StringVar(&workspaceSyncMerge, "merge", DefaultSyncMergeStrategy, "merge strategy for same-path changes: line, manual, ours, or theirs")
-	workspaceSyncCmd.Flags().BoolVar(&workspaceSyncNoRegen, "no-regenerate", false, "skip running merge: regenerate commands from .gitslice/merge.yaml")
+	workspaceSyncCmd.Flags().BoolVar(&workspaceSyncNoRegen, "no-regenerate", false, "skip running merge: regenerate commands from .gitslice/config.yaml (or .gitslice/merge.yaml)")
 	workspaceDeleteForce := false
 	workspaceDeleteCmd := &cobra.Command{
 		Use:     "delete [dir]",
 		Aliases: []string{"rm", "remove"},
 		Short:   "Delete a workspace from this machine: unmount a lazy one, or remove a checkout",
 		Long: `Delete a workspace from this machine (default: the one at the current
-directory). A lazy workspace is unmounted, its local state (edits, checkpoints)
+directory). A lazy workspace is unmounted, its local state (local edits)
 deleted, and its mount directory removed if it is empty. A checkout's directory
 is removed, with everything in it.
 
 It refuses while the workspace has local edits that no changeset holds, and
-names them: run gs create to keep them, or pass --force to discard them.
-Changesets already created or submitted are on the server and are not touched.
+names them: run gs push to keep them, or pass --force to discard them.
+Changesets already created or landed are on the server and are not touched.
 Pass the workspace's own directory, not a folder inside it.`,
 		Args: clibase.MaxArgs(1, "gs workspace delete [dir] [--force]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -212,12 +229,13 @@ Pass the workspace's own directory, not a folder inside it.`,
 	agentSetupConvHooks := false
 	workspaceAgentSetupCmd := &cobra.Command{
 		Use:   "agent-setup",
-		Short: "Project .gitslice/agent.yaml into local coding agent harness settings and skill links",
-		Long: `Project a slice's .gitslice/agent.yaml configuration into local coding agent
-harness files while preserving existing user settings.
+		Short: "Project .gitslice/config.yaml agent section (or .gitslice/agent.yaml) into local coding agent harness settings and skill links",
+		Long: `Project a slice's agent configuration from .gitslice/config.yaml (or legacy
+.gitslice/agent.yaml) into local coding agent harness files while preserving
+existing user settings.
 
 For Claude Code (--harness claude, the default unless harnesses is set in
-.gitslice/agent.yaml), merges ignore globs into .claude/settings.json
+the agent config), merges ignore globs into .claude/settings.json
 permissions.deny and sets MCP hints without overwriting existing keys.
 
 With --conversation-hooks, also projects lightweight cursor-tracking hooks
@@ -242,7 +260,7 @@ skill directory:
 		},
 	}
 	workspaceAgentSetupCmd.Flags().StringArrayVar(&agentSetupHarnesses, "harness", nil, "target harness(es): claude, codex, agy, opencode, pi, or all (repeatable or comma-separated)")
-	workspaceAgentSetupCmd.Flags().StringVar(&agentSetupConfig, "config", "", "path to .gitslice/agent.yaml (defaults to current dir or workspace slice root)")
+	workspaceAgentSetupCmd.Flags().StringVar(&agentSetupConfig, "config", "", "path to .gitslice/config.yaml or .gitslice/agent.yaml (defaults to current dir or workspace slice root)")
 	workspaceAgentSetupCmd.Flags().BoolVar(&agentSetupConvHooks, "conversation-hooks", false, "install lightweight local hooks to track changeset conversation boundaries (Claude Code, Codex CLI, Cursor)")
 	workspaceAgentSetupCmd.Flags().BoolVar(&agentSetupDryRun, "dry-run", false, "preview changes without writing settings, hooks, or skill symlinks")
 	clibase.WithSchemaOutput[worktree.AgentSetupOutput](workspaceAgentSetupCmd)
@@ -294,7 +312,7 @@ mount (mounted or unmounted) or an eager checkout workspace.`,
 		},
 	}
 	syncCmd.Flags().StringVar(&syncMerge, "merge", DefaultSyncMergeStrategy, "merge strategy for same-path changes: line, manual, ours, or theirs")
-	syncCmd.Flags().BoolVar(&syncNoRegen, "no-regenerate", false, "skip running merge: regenerate commands from .gitslice/merge.yaml")
+	syncCmd.Flags().BoolVar(&syncNoRegen, "no-regenerate", false, "skip running merge: regenerate commands from .gitslice/config.yaml (or .gitslice/merge.yaml)")
 
 	return []*cobra.Command{initCmd, workspaceCmd, syncCmd}
 }

@@ -18,8 +18,9 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-// ConfigValidateParams configures a delegated .gitslice/automations.yaml
-// validation request bridged through Deps.EvaluateConfigValidation.
+// ConfigValidateParams configures a delegated .gitslice/config.yaml /
+// .gitslice/automations/*.yaml validation request bridged through
+// Deps.EvaluateConfigValidation.
 type ConfigValidateParams struct {
 	Targets              []string
 	Severity             string
@@ -60,7 +61,7 @@ type Deps struct {
 	// AuthContext attaches the user's bearer token to ctx for direct gRPC calls/streams.
 	// Optional: falls back to attaching Bearer <cfg.Token> metadata when nil.
 	AuthContext func(ctx context.Context, cfg workspace.UserConfig) context.Context
-	// EvaluateConfigValidation runs .gitslice/automations.yaml validation (bridged to doctor by root cli).
+	// EvaluateConfigValidation runs automation/config validation (bridged to doctor by root cli).
 	EvaluateConfigValidation func(ctx context.Context, opts clibase.Options, params ConfigValidateParams) (ConfigValidateResult, error)
 	// WorkspaceSnapshotEdits computes uncommitted workspace edits for `gs ci`.
 	WorkspaceSnapshotEdits func(ctx context.Context, ws workspace.Config) ([]*corev1.FileEdit, error)
@@ -129,8 +130,9 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 		Use:     "auto",
 		Aliases: []string{"automation", "automations"},
 		Short:   "Show folder automations and their runs; run manual automations, inspect logs, rerun, and allow secrets",
-		Long: "An automation is defined in <folder>/.gitslice/automations.yaml and runs on folder events or manually:\n" +
-			"CI checks in containers, self-hosted bash runners, Cloudflare Containers, JS workers, webhooks, templates, and pipelines. See gs help automations.",
+		Long: "Automations and checks are defined in <folder>/.gitslice/config.yaml (or split <folder>/.gitslice/automations/*.yaml,\n" +
+			"with legacy .gitslice/automations.yaml fallback) and run on folder events or manually: CI checks in containers,\n" +
+			"self-hosted bash runners, Cloudflare Containers, JS workers, webhooks, templates, and pipelines. See gs help automations.",
 		RunE: clibase.RequireSubcommand("auto"),
 	}
 	clibase.MarkSchemaGroup(autoCmd)
@@ -344,10 +346,10 @@ Before an automation lands, try it in one of two ways:
 	validateCmd := &cobra.Command{
 		Use:     "validate [path...]",
 		Aliases: []string{"lint"},
-		Short:   "Validate .gitslice/automations.yaml locally and against the connected server",
-		Long: "Validate one or more .gitslice/automations.yaml files (default: all automation files in the current\n" +
-			"folder or workspace) for YAML syntax, action/step rules, script paths, and compatibility with the\n" +
-			"currently connected Gitslice server.",
+		Short:   "Validate .gitslice/config.yaml and .gitslice/automations/*.yaml locally and against the connected server",
+		Long: "Validate automation and check definitions in .gitslice/config.yaml, .gitslice/automations/*.yaml,\n" +
+			"or legacy .gitslice/automations.yaml (default: all automation config files in the current folder\n" +
+			"or workspace) for YAML syntax, action/step rules, script paths, and server compatibility.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runValidate(app, deps, cmd.Context(), *opts, args, validateOffline, validateStrictServer, validateSeverity)

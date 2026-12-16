@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/contracts/fileschema"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
@@ -18,10 +19,11 @@ import (
 
 const maxSchemaValidateBlobBytes = 16 << 20 // 16 MiB
 
-// validateChangesetFileSchemas enforces any governing .gitslice/schemas.yaml
-// rules for every file added or updated in cs's current patchset. Changesets
-// modifying .gitslice/schemas.yaml itself are also parsed so malformed schema
-// configs cannot land.
+// validateChangesetFileSchemas enforces any governing schemas rules from
+// .gitslice/config.yaml (falling back to legacy .gitslice/schemas.yaml) for
+// every file added or updated in cs's current patchset. Changesets modifying
+// .gitslice/config.yaml or .gitslice/schemas.yaml themselves are also parsed
+// so malformed schema configs cannot land.
 func (s *ChangesetService) validateChangesetFileSchemas(ctx context.Context, cs *corev1.Changeset, headCommitID string) error {
 	if s == nil || s.Repository == nil || s.ObjectStore == nil || cs == nil {
 		return nil
@@ -94,26 +96,43 @@ func (s *ChangesetService) validateChangesetFileSchemas(ctx context.Context, cs 
 		return data, true, nil
 	}
 
-	cfgCache := make(map[string]*fileschema.Config)
-	loadSchemasAt := func(folder string) (*fileschema.Config, error) {
-		if cfg, seen := cfgCache[folder]; seen {
-			return cfg, nil
+	type cachedSchemaCfg struct {
+		cfg     *fileschema.Config
+		cfgPath string
+	}
+	cfgCache := make(map[string]cachedSchemaCfg)
+	loadSchemasAt := func(folder string) (*fileschema.Config, string, error) {
+		if cached, seen := cfgCache[folder]; seen {
+			return cached.cfg, cached.cfgPath, nil
+		}
+		unifiedPath := strings.TrimRight(folder, "/") + "/" + gitslicecfg.UnifiedConfigPath
+		if raw, ok, err := readOverlayFile(unifiedPath); err != nil {
+			return nil, "", err
+		} else if ok {
+			cfg, present, perr := fileschema.ParseUnifiedConfig(raw)
+			if perr != nil {
+				return nil, "", fmt.Errorf("%s: %w", unifiedPath, perr)
+			}
+			if present && cfg != nil {
+				cfgCache[folder] = cachedSchemaCfg{cfg: cfg, cfgPath: unifiedPath}
+				return cfg, unifiedPath, nil
+			}
 		}
 		cfgPath := strings.TrimRight(folder, "/") + "/" + fileschema.ConfigPath
 		raw, ok, err := readOverlayFile(cfgPath)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if !ok {
-			cfgCache[folder] = nil
-			return nil, nil
+			cfgCache[folder] = cachedSchemaCfg{}
+			return nil, "", nil
 		}
 		cfg, perr := fileschema.ParseConfig(raw)
 		if perr != nil {
-			return nil, fmt.Errorf("%s: %w", cfgPath, perr)
+			return nil, "", fmt.Errorf("%s: %w", cfgPath, perr)
 		}
-		cfgCache[folder] = cfg
-		return cfg, nil
+		cfgCache[folder] = cachedSchemaCfg{cfg: cfg, cfgPath: cfgPath}
+		return cfg, cfgPath, nil
 	}
 
 	var violations []fileschema.Violation
@@ -130,14 +149,14 @@ func (s *ChangesetService) validateChangesetFileSchemas(ctx context.Context, cs 
 			continue
 		}
 
-		// If this edit modifies a .gitslice/schemas.yaml file, validate its syntax.
-		if strings.HasSuffix(p, "/"+fileschema.ConfigPath) {
+		// If this edit modifies .gitslice/config.yaml or .gitslice/schemas.yaml, validate its schema syntax.
+		if fileschema.IsConfigPath(p) {
 			raw, ok, err := readOverlayFile(p)
 			if err != nil {
 				return grpcError(err)
 			}
 			if ok {
-				if _, perr := fileschema.ParseConfig(raw); perr != nil {
+				if _, _, perr := fileschema.ParseFile(p, raw); perr != nil {
 					return status.Errorf(codes.FailedPrecondition, "invalid %s: %v", p, perr)
 				}
 			}
@@ -150,7 +169,7 @@ func (s *ChangesetService) validateChangesetFileSchemas(ctx context.Context, cs 
 
 		// Walk ancestor folders up to accountRoot collecting matching schema rules.
 		for dir := path.Dir(p); strings.HasPrefix(dir, accountRoot); dir = path.Dir(dir) {
-			cfg, err := loadSchemasAt(dir)
+			cfg, sourceCfgPath, err := loadSchemasAt(dir)
 			if err != nil {
 				return status.Errorf(codes.FailedPrecondition, "file schema config error: %v", err)
 			}
@@ -170,14 +189,14 @@ func (s *ChangesetService) validateChangesetFileSchemas(ctx context.Context, cs 
 							}
 							schemaPath, serr := fileschema.ResolveConfinedSchemaPath(dir, schemaRef)
 							if serr != nil {
-								return status.Errorf(codes.FailedPrecondition, "invalid file schema path in %s/%s: %v", dir, fileschema.ConfigPath, serr)
+								return status.Errorf(codes.FailedPrecondition, "invalid file schema path in %s: %v", sourceCfgPath, serr)
 							}
 							schemaBytes, sok, serr := readOverlayFile(schemaPath)
 							if serr != nil {
 								return grpcError(serr)
 							}
 							if !sok {
-								return status.Errorf(codes.FailedPrecondition, "file schema %s referenced by %s/%s not found", schemaPath, dir, fileschema.ConfigPath)
+								return status.Errorf(codes.FailedPrecondition, "file schema %s referenced by %s not found", schemaPath, sourceCfgPath)
 							}
 							violations = append(violations, fileschema.ValidateFile(rule, schemaBytes, p, content)...)
 						}

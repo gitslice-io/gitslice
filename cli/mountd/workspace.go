@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bmatcuk/doublestar/v4"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -93,10 +94,6 @@ func MountTimeoutHint(goos string) string {
 	return "The kernel did not answer the FUSE mount. Check that /dev/fuse exists, fusermount3 is installed (package fuse3) and you may use it, then try again. Without FUSE, use gs init."
 }
 
-func useLazyTree(rec Record) bool {
-	return rec.LazyTree || isEnvEnabled("GS_LAZY_TREE")
-}
-
 func rootLevelEntries(entries []lazyfs.BaseEntry) []lazyfs.BaseEntry {
 	explicit := make(map[string]lazyfs.BaseEntry, min(len(entries), 64))
 	synthDirs := make(map[string]bool)
@@ -135,31 +132,47 @@ func rootLevelEntries(entries []lazyfs.BaseEntry) []lazyfs.BaseEntry {
 }
 
 func (e Env) loadWorkspaceManifest(ctx context.Context, rec Record, conn *grpc.ClientConn, sliceRef *corev1.SliceRef) (*lazyfs.Manifest, error) {
-	if !useLazyTree(rec) {
-		return LoadManifest(e.MountsRoot, rec)
-	}
+	prefix := rec.EffectiveRootPrefix()
 	loader := e.TreeLoader
+	if loader != nil && prefix != "" {
+		loader = WrapTreeLoaderRootPrefix(loader, prefix)
+	}
 	if loader == nil && conn != nil {
 		var opts []TreeLoaderOption
 		if e.AuthContext != nil {
 			opts = append(opts, WithTreeLoaderAuth(e.AuthContext))
 		}
+		if prefix != "" {
+			opts = append(opts, WithTreeLoaderRootPrefix(prefix))
+		}
+		if e.MountsRoot != "" && IsValidID(rec.ID) {
+			opts = append(opts, WithTreeLoaderDiskCache(filepath.Join(StateDir(e.MountsRoot, rec.ID), "dircache")))
+		}
 		loader = NewConnTreeLoader(conn, sliceRef, opts...)
 	}
 	if loader == nil {
-		return LoadManifest(e.MountsRoot, rec)
+		entries, err := ReadManifestEntries(ManifestPath(e.MountsRoot, rec.ID, rec.BaseCommit))
+		if errors.Is(err, fs.ErrNotExist) {
+			entries, err = ReadManifestEntries(filepath.Join(StateDir(e.MountsRoot, rec.ID), "manifest"))
+		}
+		if err != nil {
+			return nil, err
+		}
+		return lazyfs.NewManifest(rec.BaseCommit, FilterEntriesForRootPrefix(prefix, entries))
 	}
 	entries, err := ReadManifestEntries(ManifestPath(e.MountsRoot, rec.ID, rec.BaseCommit))
 	if errors.Is(err, fs.ErrNotExist) {
 		entries, err = ReadManifestEntries(filepath.Join(StateDir(e.MountsRoot, rec.ID), "manifest"))
 	}
 	if err == nil {
-		return lazyfs.NewLazyManifest(rec.BaseCommit, rootLevelEntries(entries), loader)
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
+		vfsEntries := FilterEntriesForRootPrefix(prefix, entries)
+		if prefix == "" || len(vfsEntries) > 0 {
+			return lazyfs.NewLazyManifest(rec.BaseCommit, rootLevelEntries(vfsEntries), loader)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	// No manifest file on disk: load only the root directory lazily via RPC.
+	// No usable VFS root entries on disk: load the root directory lazily via RPC.
 	rootEntries, loadErr := loader.ListDir(ctx, rec.BaseCommit, "/")
 	if loadErr != nil {
 		return nil, loadErr
@@ -180,7 +193,7 @@ func (e Env) openWorkspaceLayers(ctx context.Context, rec Record, logf func(form
 		return nil, nil, "", err
 	}
 	if recorded, err := lazyfs.RecordedBase(local); err == nil && recorded != "" && recorded != rec.BaseCommit {
-		if _, err := os.Stat(ManifestPath(e.MountsRoot, rec.ID, recorded)); err == nil || useLazyTree(rec) {
+		if _, err := os.Stat(ManifestPath(e.MountsRoot, rec.ID, recorded)); err == nil || e.TreeLoader != nil || e.DialLazy != nil {
 			rec.BaseCommit = recorded
 		}
 	}
@@ -213,8 +226,8 @@ func (e Env) openWorkspaceLayers(ctx context.Context, rec Record, logf func(form
 		closeConn()
 		return nil, nil, "", err
 	}
-	baseFiles, baseDigest := ManifestSummary(manifest)
-	if !useLazyTree(rec) || rec.Files == 0 {
+	baseFiles, baseDigest := manifestSummaryForRecord(rec, manifest)
+	if !IsLazyManifest(manifest) || rec.Files == 0 {
 		rec.Files = baseFiles
 	}
 	var fetchFn FetchFunc
@@ -224,6 +237,7 @@ func (e Env) openWorkspaceLayers(ctx context.Context, rec Record, logf func(form
 		}
 	}
 	fetcher := NewFetcher(conn, sliceRef, cache, manifest, fetchFn)
+	fetcher.SetRootPrefix(rec.EffectiveRootPrefix())
 	pidFn := e.ContextPID
 	if pidFn == nil {
 		pidFn = defaultContextPID
@@ -332,6 +346,7 @@ func (w *AttachedWorkspace) prefetch(manifest *lazyfs.Manifest) {
 		return
 	}
 	go func() {
+		expandManifestDirsForPrefetch(w.ctx, manifest, w.rec.Prefetch)
 		entries := PrefetchEntries(manifest, w.rec.Prefetch, w.cache)
 		if len(entries) == 0 {
 			return
@@ -346,13 +361,113 @@ func (w *AttachedWorkspace) prefetch(manifest *lazyfs.Manifest) {
 	}()
 }
 
-func (w *AttachedWorkspace) loadCommitManifest(commitID string) (*lazyfs.Manifest, error) {
-	if useLazyTree(w.rec) {
-		recCopy := w.rec
-		recCopy.BaseCommit = commitID
-		return w.env.loadWorkspaceManifest(w.ctx, recCopy, w.conn, w.rec.Ref())
+// expandManifestDirsForPrefetch loads lazy directory subtrees that could contain
+// files matching patterns so PrefetchEntries can discover files below the root.
+func expandManifestDirsForPrefetch(ctx context.Context, manifest *lazyfs.Manifest, patterns []string) {
+	if manifest == nil || len(patterns) == 0 || !IsLazyManifest(manifest) {
+		return
 	}
-	return ReadManifest(ManifestPath(w.env.MountsRoot, w.rec.ID, commitID), commitID)
+	const maxExpandedDirs = 1024
+	queue := []string{"/"}
+	visited := map[string]bool{"/": true}
+	for len(queue) > 0 && len(visited) < maxExpandedDirs {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		dir := queue[0]
+		queue = queue[1:]
+		if err := manifest.LoadDir(ctx, dir); err != nil {
+			continue
+		}
+		for _, name := range manifest.Children(dir) {
+			child := "/" + name
+			if dir != "/" {
+				child = dir + "/" + name
+			}
+			entry, ok := manifest.Lookup(child)
+			if !ok || entry.Kind != lazyfs.KindDir || visited[child] {
+				continue
+			}
+			if dirCouldMatchPrefetchPatterns(strings.TrimPrefix(child, "/"), patterns) {
+				visited[child] = true
+				queue = append(queue, child)
+			}
+		}
+	}
+}
+
+func dirCouldMatchPrefetchPatterns(relDir string, patterns []string) bool {
+	if relDir == "" {
+		return true
+	}
+	dSegs := strings.Split(relDir, "/")
+	for _, raw := range patterns {
+		p := strings.TrimPrefix(strings.TrimSpace(raw), "/")
+		if p == "" {
+			continue
+		}
+		if ok, _ := doublestar.Match(p, relDir); ok {
+			return true
+		}
+		if ok, _ := doublestar.Match(p, relDir+"/"); ok {
+			return true
+		}
+		pSegs := strings.Split(p, "/")
+		matched := true
+		for i := 0; i < len(dSegs) && i < len(pSegs); i++ {
+			if pSegs[i] == "**" {
+				return true
+			}
+			if ok, _ := doublestar.Match(pSegs[i], dSegs[i]); !ok {
+				matched = false
+				break
+			}
+		}
+		if matched && len(pSegs) >= len(dSegs) {
+			return true
+		}
+	}
+	return false
+}
+
+func manifestSummaryForRecord(rec Record, manifest *lazyfs.Manifest) (files int, digest string) {
+	if !rec.IsFlat() {
+		return ManifestSummary(manifest)
+	}
+	if manifest == nil {
+		return 0, ""
+	}
+	var sum1, sum2, xor1 uint64
+	manifest.Files(func(entry lazyfs.BaseEntry) {
+		files++
+		s1, s2 := MultisetFileHash(rec.VFSToGlobalPath(entry.Path), entry.ContentHash, entry.Mode)
+		sum1 += s1
+		sum2 += s2
+		xor1 ^= s1
+	})
+	return files, fmt.Sprintf("%d:%016x:%016x:%016x", files, sum1, sum2, xor1)
+}
+
+func (w *AttachedWorkspace) loadCommitManifest(commitID string) (*lazyfs.Manifest, error) {
+	recCopy := w.rec
+	recCopy.BaseCommit = commitID
+	return w.env.loadWorkspaceManifest(w.ctx, recCopy, w.conn, w.rec.Ref())
+}
+
+func (w *AttachedWorkspace) mapControlPathsToVFS(paths []string) []string {
+	if !w.rec.IsFlat() || len(paths) == 0 {
+		return paths
+	}
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if vfsPath, ok := w.rec.GlobalToVFSPath(p); ok {
+			out = append(out, vfsPath)
+		}
+	}
+	return out
 }
 
 func (w *AttachedWorkspace) moveLayers(req ControlRequest, reply *ControlReply) error {
@@ -367,7 +482,7 @@ func (w *AttachedWorkspace) moveLayers(req ControlRequest, reply *ControlReply) 
 			return fmt.Errorf("no listing of %s for this workspace: %w", req.Commit, err)
 		}
 		loadedBase = m
-		loadedFiles, loadedDigest = ManifestSummary(m)
+		loadedFiles, loadedDigest = manifestSummaryForRecord(w.rec, m)
 	}
 
 	w.moveMu.Lock()
@@ -385,7 +500,7 @@ func (w *AttachedWorkspace) moveLayers(req ControlRequest, reply *ControlReply) 
 				return fmt.Errorf("no listing of %s for this workspace: %w", req.Commit, err)
 			}
 			loadedBase = m
-			loadedFiles, loadedDigest = ManifestSummary(m)
+			loadedFiles, loadedDigest = manifestSummaryForRecord(w.rec, m)
 			w.moveMu.Lock()
 			newBase = w.layer.Base()
 			if req.Commit != newBase.CommitID() {
@@ -394,23 +509,32 @@ func (w *AttachedWorkspace) moveLayers(req ControlRequest, reply *ControlReply) 
 			} else {
 				newFiles, newDigest = w.rec.Files, w.cachedBaseDigest
 				if newDigest == "" {
-					newFiles, newDigest = ManifestSummary(newBase)
+					newFiles, newDigest = manifestSummaryForRecord(w.rec, newBase)
 				}
 			}
 		}
 	} else {
 		newFiles, newDigest = w.rec.Files, w.cachedBaseDigest
 		if newDigest == "" {
-			newFiles, newDigest = ManifestSummary(newBase)
+			newFiles, newDigest = manifestSummaryForRecord(w.rec, newBase)
 		}
 	}
 
 	var changed []string
 	if req.Op == "rebase" {
 		result, err := w.layer.Rebase(context.Background(), newBase, func(ctx context.Context, c lazyfs.MergeCase) (lazyfs.MergeResult, error) {
-			res, ok := req.Resolutions[c.Path]
-			if !ok || c.Ours == nil || res.Ours != EditFingerprint(*c.Ours) {
-				return lazyfs.MergeResult{}, fmt.Errorf("%w: %s", lazyfs.ErrChanged, c.Path)
+			globalPath := w.rec.VFSToGlobalPath(c.Path)
+			res, ok := req.Resolutions[globalPath]
+			if !ok {
+				res, ok = req.Resolutions[c.Path]
+			}
+			if !ok || c.Ours == nil {
+				return lazyfs.MergeResult{}, fmt.Errorf("%w: %s", lazyfs.ErrChanged, globalPath)
+			}
+			oursCanon := *c.Ours
+			oursCanon.Path = globalPath
+			if res.Ours != EditFingerprint(oursCanon) && res.Ours != EditFingerprint(*c.Ours) {
+				return lazyfs.MergeResult{}, fmt.Errorf("%w: %s", lazyfs.ErrChanged, globalPath)
 			}
 			return res.Result(), nil
 		})
@@ -418,10 +542,54 @@ func (w *AttachedWorkspace) moveLayers(req ControlRequest, reply *ControlReply) 
 			w.moveMu.Unlock()
 			return err
 		}
-		reply.Conflicts, changed = result.Conflicts, result.Changed
+		if w.rec.IsFlat() && len(result.Conflicts) > 0 {
+			conflicts := make([]string, len(result.Conflicts))
+			for i, p := range result.Conflicts {
+				conflicts[i] = w.rec.VFSToGlobalPath(p)
+			}
+			reply.Conflicts = conflicts
+		} else {
+			reply.Conflicts = result.Conflicts
+		}
+		changed = result.Changed
 	} else {
+		diff := req.Diff
+		keep := req.Keep
+		expect := req.Expect
+		if w.rec.IsFlat() {
+			if len(req.Diff) > 0 {
+				diff = make(map[string]*lazyfs.BaseEntry, len(req.Diff))
+				for p, entry := range req.Diff {
+					vfsPath, ok := w.rec.GlobalToVFSPath(p)
+					if !ok || vfsPath == "/" {
+						continue
+					}
+					if entry == nil {
+						diff[vfsPath] = nil
+						continue
+					}
+					copied := *entry
+					copied.Path = vfsPath
+					diff[vfsPath] = &copied
+				}
+			}
+			if len(req.Keep) > 0 {
+				keep = w.mapControlPathsToVFS(req.Keep)
+			}
+			if len(req.Expect) > 0 {
+				expect = make([]lazyfs.Edit, 0, len(req.Expect))
+				for _, ed := range req.Expect {
+					vfsPath, ok := w.rec.GlobalToVFSPath(ed.Path)
+					if !ok || vfsPath == "/" {
+						continue
+					}
+					ed.Path = vfsPath
+					expect = append(expect, ed)
+				}
+			}
+		}
 		var err error
-		if changed, err = w.layer.Switch(newBase, req.Diff, req.Keep, req.Expect); err != nil {
+		if changed, err = w.layer.Switch(newBase, diff, keep, expect); err != nil {
 			w.moveMu.Unlock()
 			return err
 		}
@@ -445,12 +613,13 @@ func (w *AttachedWorkspace) moveLayers(req ControlRequest, reply *ControlReply) 
 	if staleKeepNew != "" {
 		RemoveStaleManifests(w.env.MountsRoot, w.rec.ID, staleKeepNew, staleKeepPrev)
 	}
-	if len(req.Paths) > 0 {
-		seen := make(map[string]struct{}, len(changed)+len(req.Paths))
+	reqPaths := w.mapControlPathsToVFS(req.Paths)
+	if len(reqPaths) > 0 {
+		seen := make(map[string]struct{}, len(changed)+len(reqPaths))
 		for _, p := range changed {
 			seen[p] = struct{}{}
 		}
-		for _, p := range req.Paths {
+		for _, p := range reqPaths {
 			if p == "" {
 				continue
 			}
@@ -681,15 +850,20 @@ func (w *AttachedWorkspace) handleRedirectRemove(req ControlRequest, reply *Cont
 
 // PopulateReplyBaseFiles fills reply.BaseFilesDigest and reply.BaseFiles for edited paths.
 func PopulateReplyBaseFiles(reply *ControlReply, manifest *lazyfs.Manifest, digest string, edits []lazyfs.Edit) {
+	populateReplyBaseFilesForRecord(Record{}, reply, manifest, digest, edits)
+}
+
+func populateReplyBaseFilesForRecord(rec Record, reply *ControlReply, manifest *lazyfs.Manifest, digest string, vfsEdits []lazyfs.Edit) {
 	reply.BaseFilesDigest = digest
-	if manifest == nil || len(edits) == 0 {
+	if manifest == nil || len(vfsEdits) == 0 {
 		return
 	}
-	baseFiles := make(map[string]BaseFile, len(edits))
-	for _, edit := range edits {
+	baseFiles := make(map[string]BaseFile, len(vfsEdits))
+	for _, edit := range vfsEdits {
 		if entry, ok := manifest.Lookup(edit.Path); ok && entry.Kind != lazyfs.KindDir {
-			baseFiles[edit.Path] = BaseFile{
-				Path:        entry.Path,
+			globalPath := rec.VFSToGlobalPath(entry.Path)
+			baseFiles[globalPath] = BaseFile{
+				Path:        globalPath,
 				RelPath:     strings.TrimPrefix(entry.Path, "/"),
 				ContentHash: entry.ContentHash,
 				Mode:        entry.Mode,
@@ -887,12 +1061,22 @@ func (w *AttachedWorkspace) Handle(req ControlRequest) (reply ControlReply) {
 	case "edits":
 		w.moveMu.RLock()
 		base := w.layer.Base()
-		edits, err := w.layer.Edits()
+		rawEdits, err := w.layer.Edits()
 		digest := w.cachedBaseDigest
+		rec := w.rec
 		if err == nil {
 			reply.BaseCommit = base.CommitID()
-			reply.Edits = edits
-			PopulateReplyBaseFiles(&reply, base, digest, edits)
+			if rec.IsFlat() && len(rawEdits) > 0 {
+				canonEdits := make([]lazyfs.Edit, len(rawEdits))
+				for i, ed := range rawEdits {
+					ed.Path = rec.VFSToGlobalPath(ed.Path)
+					canonEdits[i] = ed
+				}
+				reply.Edits = canonEdits
+			} else {
+				reply.Edits = rawEdits
+			}
+			populateReplyBaseFilesForRecord(rec, &reply, base, digest, rawEdits)
 		}
 		w.moveMu.RUnlock()
 		if err != nil {
@@ -969,11 +1153,26 @@ func (w *AttachedWorkspace) Handle(req ControlRequest) (reply ControlReply) {
 		}
 		reply.CurrentSeq = log.CurrentSeq
 		reply.Truncated = log.Truncated
-		reply.Events = log.Events
+		if w.rec.IsFlat() && len(log.Events) > 0 {
+			evs := make([]ChangeEvent, len(log.Events))
+			for i, ev := range log.Events {
+				if ev.Path != "" {
+					ev.Path = w.rec.VFSToGlobalPath(ev.Path)
+				}
+				if ev.OldPath != "" {
+					ev.OldPath = w.rec.VFSToGlobalPath(ev.OldPath)
+				}
+				evs[i] = ev
+			}
+			reply.Events = evs
+		} else {
+			reply.Events = log.Events
+		}
 	case "invalidate":
-		if len(req.Paths) > 0 {
-			w.invalidatePaths(req.Paths)
-			reply.Changed = len(req.Paths)
+		paths := w.mapControlPathsToVFS(req.Paths)
+		if len(paths) > 0 {
+			w.invalidatePaths(paths)
+			reply.Changed = len(paths)
 		}
 	case "unmount":
 		go w.Unmount()

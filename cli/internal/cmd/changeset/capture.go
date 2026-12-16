@@ -43,7 +43,7 @@ type CaptureResult struct {
 // Summary is the one line gs cs capture prints for a new patchset.
 func (c CaptureResult) Summary() string {
 	label := clibase.FirstNonEmpty(model.ShortChangesetID(c.ChangesetID), c.ChangesetID)
-	return fmt.Sprintf("captured changeset %s patchset %d", label, c.PatchsetNumber)
+	return fmt.Sprintf("captured changeset %s v%d", label, c.PatchsetNumber)
 }
 
 // RunChangesetCapture snapshots the current workspace edits and records them as a

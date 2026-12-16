@@ -83,6 +83,7 @@ type runnerCallerIdentity struct {
 	subjectID        string
 	username         string
 	verifiedDaemonID string
+	hasAccountDaemon bool
 	isAdmin          bool
 	hasAccountAccess bool
 	labels           map[string]bool
@@ -96,6 +97,7 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 		return nil, err
 	}
 	verifiedDaemonID := ""
+	hasAccountDaemon := false
 	trustedLabels := map[string]bool{}
 	addTrusted := func(values ...string) {
 		for _, raw := range values {
@@ -124,7 +126,9 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 		// Only honor server-managed labels from a daemon belonging to this
 		// account (never transplant labels from a personal or foreign daemon).
 		if strings.EqualFold(strings.TrimSpace(daemon.GetAccount()), account) {
+			hasAccountDaemon = true
 			addTrusted(daemon.GetLabels()...)
+			addTrusted(daemon.GetName(), daemon.GetDisplayName())
 		}
 		if meta := daemon.GetMetadata(); meta != nil {
 			addDeclared(meta.GetOs(), meta.GetArch())
@@ -141,7 +145,9 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 				if reqName != "" && !strings.EqualFold(d.GetName(), reqName) {
 					continue
 				}
+				hasAccountDaemon = true
 				addTrusted(d.GetLabels()...)
+				addTrusted(d.GetName(), d.GetDisplayName())
 				if meta := d.GetMetadata(); meta != nil {
 					addDeclared(meta.GetOs(), meta.GetArch())
 				}
@@ -158,6 +164,7 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 		subjectID:        strings.ToLower(strings.TrimSpace(subjectID)),
 		username:         username,
 		verifiedDaemonID: verifiedDaemonID,
+		hasAccountDaemon: hasAccountDaemon,
 		isAdmin:          isAdmin,
 		labels:           labels,
 		trustedLabels:    trustedLabels,
@@ -168,7 +175,11 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 // matchesRunsOn reports whether caller is authorized to execute a job whose
 // action.bash.runs_on lists targets (agent IDs, @account/group agent groups,
 // agent usernames, server-managed daemon labels, or admin-claimed CLI labels).
+// An empty target list matches any runner with account access (unlabeled default).
 func (s *AutomationRunService) matchesRunsOn(ctx context.Context, caller *runnerCallerIdentity, jobAccount string, targets []string) bool {
+	if len(targets) == 0 {
+		return caller.hasAccountAccess
+	}
 	for _, raw := range targets {
 		kind, canonical, err := automations.ParseRunsOnTarget(raw)
 		if err != nil {
@@ -263,9 +274,10 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	// Non-admin callers must be either a member of the account, a member of an
-	// account group, or explicitly targeted by a queued job in the account.
-	hasAccountAccess := caller.isAdmin
+	// Non-admin callers must be a member of the account, own a runner registered
+	// under the account, be a member of an account group, or be explicitly
+	// targeted by a queued job in the account.
+	hasAccountAccess := caller.isAdmin || caller.hasAccountDaemon
 	if !hasAccountAccess {
 		if ok, aerr := canAuthorizeAccount(r.Context(), s.Auth, subjectID, account, authz.ActionRead); aerr == nil && ok {
 			hasAccountAccess = true
@@ -303,7 +315,7 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 		if err := json.Unmarshal(cand.Spec, &spec); err != nil {
 			continue
 		}
-		isBash := spec.Automation.Action.Kind == automations.ActionBash && spec.Automation.Action.Bash.HasRunsOn()
+		isBash := spec.Automation.Action.Kind == automations.ActionBash
 		isAgent := spec.Automation.Action.Kind == automations.ActionAgent && spec.Automation.Action.Agent.HasRunsOn()
 		if !isBash && !isAgent {
 			continue

@@ -40,6 +40,7 @@ type BackendDeps struct {
 	Slices            SliceClient
 	Repo              RepositoryClient
 	Changesets        ChangesetClient
+	LandQueue         LandQueueClient // optional; enables queue-first land_changeset (also auto-detected on Changesets or Conn)
 	Checks            CheckClient
 	Stacks            StackClient
 	CodeIntel         CodeIntelClient     // optional; enables go_to_definition, symbol_hover, and semantic find_references
@@ -291,7 +292,7 @@ func (b *Backend) Tools() []Tool {
 		{
 			Name: "validate_changeset",
 			Description: "Dry-run validate either an existing open changeset, a candidate set of edits, or both (dry-run overlay on an existing changeset) without mutating server state. " +
-				"Runs .gitslice/*.yaml schema validation (checks, hooks, automations, owners, merge, agent), checks slice path bounds and path overlaps against open changesets and active path intents, " +
+				"Runs .gitslice/config.yaml (and legacy .gitslice/*.yaml / .gitslice/automations/*.yaml) schema validation, checks slice path bounds and peer open-draft path overlaps, " +
 				"and reports current submit readiness (approvals, checks, conflicts, submit_blocked_reason) for an existing changeset.",
 			InputSchema: Schema(nil, map[string]any{
 				"changeset":        Str("Optional existing changeset id or handle to validate (and report submit readiness for)."),
@@ -314,8 +315,21 @@ func (b *Backend) Tools() []Tool {
 			Call: b.getChangeset,
 		},
 		{
+			Name: "land_changeset",
+			Description: "Queue-first land for a changeset: enqueues it in the land queue to auto-merge as soon as required checks and approvals pass (with status and cancel queries). " +
+				"Falls back to direct submit_changeset on older servers that do not expose the land queue.",
+			InputSchema: Schema([]string{"changeset"}, map[string]any{
+				"changeset":       Str("Changeset id or handle."),
+				"auto_merge":      map[string]any{"type": "boolean", "description": "Allow automatic merge/rebase onto the latest base if stale (default true)."},
+				"wait_for_checks": map[string]any{"type": "boolean", "description": "Keep queued while required checks are still running (default true)."},
+				"status":          map[string]any{"type": "boolean", "description": "Query the changeset's current land queue status instead of enqueueing."},
+				"cancel":          map[string]any{"type": "boolean", "description": "Cancel an active land queue entry for this changeset."},
+			}),
+			Call: b.landChangeset,
+		},
+		{
 			Name:        "submit_changeset",
-			Description: "Submit a changeset. If it is refused, the answer says why (status blocked, blocked_reason) and the changeset stays open.",
+			Description: "Submit a changeset directly. Prefer land_changeset for queue-first auto-merge. If refused, the answer says why (status blocked, blocked_reason) and the changeset stays open.",
 			InputSchema: Schema([]string{"changeset"}, map[string]any{
 				"changeset": Str("Changeset id or handle."),
 			}),

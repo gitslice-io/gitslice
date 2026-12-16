@@ -477,16 +477,47 @@ func TestNewCommandsAndStatusCommandMetadata(t *testing.T) {
 }
 
 func TestDiscoverBaseHookConfigPaths(t *testing.T) {
+	root := t.TempDir()
+	ws := wsmeta.Config{
+		Account:       "acme",
+		Slice:         "app",
+		IncludedPaths: []string{"/acme/app"},
+		Layout:        wsmeta.LayoutFlat,
+		RootPrefix:    "/acme/app",
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".gitslice"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".gitslice", "config.yaml"), []byte("version: 1\nhooks:\n  - name: fmt\n    on: [pre-create]\n    run: gofmt -w .\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	entries := []*corev1.TreeEntry{
+		{Path: "/acme/app/.gitslice/config.yaml", Kind: corev1.EntryKind_ENTRY_KIND_FILE},
 		{Path: "/acme/app/.gitslice/hooks.yaml", Kind: corev1.EntryKind_ENTRY_KIND_FILE},
 		{Path: "/acme/app/.gitslice/automations.yaml", Kind: corev1.EntryKind_ENTRY_KIND_FILE},
 		{Path: "/acme/.gitslice/hooks.yaml", Kind: corev1.EntryKind_ENTRY_KIND_FILE},
 		{Path: "/acme/app/hooks.yaml", Kind: corev1.EntryKind_ENTRY_KIND_FILE},
 		{Path: "/acme/sub/.gitslice/hooks.yaml", Kind: corev1.EntryKind_ENTRY_KIND_DIRECTORY},
 	}
-	got := discoverBaseHookConfigPaths(entries)
-	want := []string{"/acme/.gitslice/hooks.yaml", "/acme/app/.gitslice/hooks.yaml"}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+	got := discoverBaseHookConfigPaths(root, ws, entries)
+	want := []string{"/acme/.gitslice/hooks.yaml", "/acme/app/.gitslice/config.yaml", "/acme/app/.gitslice/hooks.yaml"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
 		t.Fatalf("discoverBaseHookConfigPaths = %v, want %v", got, want)
+	}
+}
+
+func TestShouldAutoSelectLazyForSlice(t *testing.T) {
+	i64 := func(v int64) *int64 { return &v }
+	if ShouldAutoSelectLazyForSlice(nil) {
+		t.Fatal("nil slice should not auto-select lazy")
+	}
+	if ShouldAutoSelectLazyForSlice(&corev1.Slice{EstimatedFileCount: i64(1000), EstimatedTotalBytes: i64(10 << 20)}) {
+		t.Fatal("small slice should stay eager")
+	}
+	if !ShouldAutoSelectLazyForSlice(&corev1.Slice{EstimatedFileCount: i64(AutoLazyFileCountThreshold)}) {
+		t.Fatal("50k files slice should auto-select lazy")
+	}
+	if !ShouldAutoSelectLazyForSlice(&corev1.Slice{EstimatedTotalBytes: i64(AutoLazyTotalBytesThreshold)}) {
+		t.Fatal("1 GiB slice should auto-select lazy")
 	}
 }

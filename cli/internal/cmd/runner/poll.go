@@ -91,11 +91,11 @@ func newPollCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Co
 	cmd := &cobra.Command{
 		Use:    "poll",
 		Hidden: true,
-		Short:  "Run a lightweight HTTP poller for action.bash and action.agent runs_on jobs (prefer gs runner start --account)",
+		Short:  "Run a lightweight HTTP poller for action.bash and action.agent runs_on jobs (prefer gs runner start --account --label)",
 		Long: `Poll Gitslice over outbound HTTPS for queued action.bash and action.agent runs_on jobs
-matching this runner's identity (agent ID, daemon ID, @account/group
-memberships, username, or optional --label). For normal runners, prefer the
-unified command: gs runner start --account <account> [--label <label>] [--agent-harness ...].`,
+matching this runner's labels or identity. For normal runners, prefer the
+primary unified command:
+  gs runner start --account <account> --label <label> [--agent-harness ...]`,
 		Args: clibase.NoArgs("gs runner poll --account <account> [--daemon-id <id>] [--label <label>]... [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--poll-interval 5s] [--once] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			agentCfg, err := resolveAgentFlagConfig(agentFlagInput{

@@ -338,3 +338,109 @@ func TestHooksStatusEmptyAndTrustNotFoundAndHelpers(t *testing.T) {
 		t.Fatalf("EditSlicePaths = %v, want [/a /b]", paths)
 	}
 }
+
+func TestHooksUnifiedConfigPrecedenceAndFlatWorkspace(t *testing.T) {
+	if !IsHooksConfigPath("/acme/app/.gitslice/config.yaml") {
+		t.Fatal("IsHooksConfigPath should match .gitslice/config.yaml")
+	}
+	if got := FolderForHooksPath("/acme/app/.gitslice/config.yaml"); got != "/acme/app" {
+		t.Fatalf("FolderForHooksPath(config.yaml) = %q, want /acme/app", got)
+	}
+
+	homeDir := t.TempDir()
+	wsRoot := t.TempDir()
+	ws := workspace.Config{
+		Account:       "acme",
+		Slice:         "app",
+		IncludedPaths: []string{"/acme/app"},
+		BaseCommitID:  "commit-1",
+		Layout:        workspace.LayoutFlat,
+		RootPrefix:    "/acme/app",
+	}
+	if err := os.MkdirAll(filepath.Join(wsRoot, ".gs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.WriteJSONFile(filepath.Join(wsRoot, ".gs", "slice.json"), ws, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cache, err := clientcache.New(filepath.Join(homeDir, "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unifiedYAML := `version: 1
+hooks:
+  - name: unified-hook
+    events: [pre-create]
+    paths: ["**/*.go"]
+    run: "echo \"$GS_CHANGED_FILES\" > ran-unified.txt"
+`
+	legacyYAML := `version: 1
+hooks:
+  - name: legacy-hook
+    events: [pre-create]
+    paths: ["**/*.go"]
+    run: "echo \"$GS_CHANGED_FILES\" > ran-legacy.txt"
+`
+	uObj, err := cache.PutBytes([]byte(unifiedYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lObj, err := cache.PutBytes([]byte(legacyYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := workspace.BaseSnapshot{
+		CommitID: "commit-1",
+		Files: map[string]workspace.BaseSnapshotFile{
+			"/acme/app/.gitslice/config.yaml": {Path: "/acme/app/.gitslice/config.yaml", RelPath: ".gitslice/config.yaml", ContentHash: uObj.ContentHash, Mode: 0o100644},
+			"/acme/app/.gitslice/hooks.yaml":  {Path: "/acme/app/.gitslice/hooks.yaml", RelPath: ".gitslice/hooks.yaml", ContentHash: lObj.ContentHash, Mode: 0o100644},
+		},
+	}
+	if err := workspace.WriteBaseSnapshot(wsRoot, base); err != nil {
+		t.Fatal(err)
+	}
+
+	app := newFakeApp(homeDir, wsRoot)
+	deps := Deps{ObjectCache: func() (*clientcache.ObjectCache, error) { return cache, nil }}
+	ctx := context.Background()
+
+	// Unified config.yaml takes precedence over legacy hooks.yaml in the same folder.
+	discovered, err := DiscoverBaseHookFiles(app, deps, ctx, nil, cache, wsRoot, base)
+	if err != nil {
+		t.Fatalf("DiscoverBaseHookFiles: %v", err)
+	}
+	if len(discovered) != 1 || discovered[0].Path != "/acme/app/.gitslice/config.yaml" {
+		t.Fatalf("expected only unified config.yaml, got %+v", discovered)
+	}
+
+	// Trust and run hook in flat workspace: GS_CHANGED_FILES must be flat ("src/main.go").
+	if _, err := TrustWorkspaceBaseHooks(app, deps, ctx, wsRoot); err != nil {
+		t.Fatalf("TrustWorkspaceBaseHooks: %v", err)
+	}
+	ran, _, err := RunLocalHooks(app, deps, ctx, clibase.Options{}, nil, workspace.UserConfig{}, ws, wsRoot, base,
+		[]hookcontract.Event{hookcontract.EventPreCreate}, []string{"/acme/app/src/main.go"}, "", false)
+	if err != nil || ran != 1 {
+		t.Fatalf("RunLocalHooks = (%d, %v), want (1, nil)", ran, err)
+	}
+	gotOut, err := os.ReadFile(filepath.Join(wsRoot, "ran-unified.txt"))
+	if err != nil || strings.TrimSpace(string(gotOut)) != "src/main.go" {
+		t.Fatalf("ran-unified.txt = (%q, %v), want \"src/main.go\"", string(gotOut), err)
+	}
+
+	// When config.yaml exists without a hooks section, fall back to legacy hooks.yaml.
+	noHooksObj, err := cache.PutBytes([]byte("version: 1\nmerge:\n  rules: []\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.Files["/acme/app/.gitslice/config.yaml"] = workspace.BaseSnapshotFile{
+		Path: "/acme/app/.gitslice/config.yaml", RelPath: ".gitslice/config.yaml", ContentHash: noHooksObj.ContentHash, Mode: 0o100644,
+	}
+	discovered, err = DiscoverBaseHookFiles(app, deps, ctx, nil, cache, wsRoot, base)
+	if err != nil {
+		t.Fatalf("DiscoverBaseHookFiles fallback: %v", err)
+	}
+	if len(discovered) != 1 || discovered[0].Path != "/acme/app/.gitslice/hooks.yaml" {
+		t.Fatalf("expected fallback to legacy hooks.yaml, got %+v", discovered)
+	}
+}

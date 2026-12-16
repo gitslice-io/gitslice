@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/contracts/automationspec"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	gspaths "gitslice.io/gitslice/core/paths"
 )
 
@@ -19,6 +20,10 @@ var ErrNotFound = errors.New("not found")
 type TreeReader interface {
 	ReadFile(ctx context.Context, rootTreeID, path string) ([]byte, error)
 }
+
+// DirLister is an optional extension of TreeReader that lists canonical file
+// paths directly under dirPath (e.g. "/account/dir/.gitslice/automations").
+type DirLister = automationspec.DirLister
 
 // Change is one changed file, at canonical paths.
 type Change struct {
@@ -57,7 +62,11 @@ type Match struct {
 	ID   string
 	Name string
 	// Folder is the canonical folder that holds the .gitslice folder.
-	Folder     string
+	Folder string
+	// ConfigFile is the canonical config path that defined this automation
+	// (e.g. "/acme/.gitslice/config.yaml", "/acme/.gitslice/automations/deploy.yaml",
+	// or legacy "/acme/.gitslice/automations.yaml").
+	ConfigFile string
 	Automation Automation
 	// Changes are the event's changes this trigger matched.
 	Changes []Change
@@ -73,6 +82,114 @@ type Problem struct {
 	File    string
 	Name    string
 	Message string
+}
+
+// readFolderFile loads a folder's automation/check definitions using unified
+// .gitslice/config.yaml first, falling back to legacy .gitslice/automations.yaml
+// when absent or without automation/check sections, and merging any split files
+// under .gitslice/automations/*.yaml when tree implements DirLister.
+func readFolderFile(ctx context.Context, tree TreeReader, rootTreeID, folder string) (parsed *File, sourceFile string, fileByName map[string]string, problems []Problem, found bool, err error) {
+	folder = strings.TrimRight(folder, "/")
+	var base *File
+	fileByName = map[string]string{}
+
+	unifiedFile := folder + "/" + gitslicecfg.UnifiedConfigPath
+	unifiedData, uerr := tree.ReadFile(ctx, rootTreeID, unifiedFile)
+	if uerr == nil {
+		uParsed, uProblems, present, perr := ParseConfigPartial(unifiedData)
+		if perr != nil {
+			found = true
+			sourceFile = unifiedFile
+			problems = append(problems, Problem{Folder: folder, File: unifiedFile, Message: perr.Error()})
+		} else if present {
+			found = true
+			sourceFile = unifiedFile
+			base = uParsed
+			for name := range uParsed.Automations {
+				fileByName[name] = unifiedFile
+			}
+			for _, p := range uProblems {
+				problems = append(problems, Problem{Folder: folder, File: unifiedFile, Name: p.Name, Message: p.Message})
+			}
+		}
+	} else if !errors.Is(uerr, ErrNotFound) {
+		return nil, "", nil, nil, false, fmt.Errorf("read %s: %w", unifiedFile, uerr)
+	}
+
+	if base == nil && !found {
+		legacyFile := folder + "/" + FileName
+		legacyData, lerr := tree.ReadFile(ctx, rootTreeID, legacyFile)
+		if lerr == nil {
+			found = true
+			sourceFile = legacyFile
+			lParsed, lProblems, perr := ParsePartial(legacyData)
+			if perr != nil {
+				problems = append(problems, Problem{Folder: folder, File: legacyFile, Message: perr.Error()})
+			} else {
+				base = lParsed
+				for name := range lParsed.Automations {
+					fileByName[name] = legacyFile
+				}
+				for _, p := range lProblems {
+					problems = append(problems, Problem{Folder: folder, File: legacyFile, Name: p.Name, Message: p.Message})
+				}
+			}
+		} else if !errors.Is(lerr, ErrNotFound) {
+			return nil, "", nil, nil, false, fmt.Errorf("read %s: %w", legacyFile, lerr)
+		}
+	}
+
+	if lister, ok := tree.(DirLister); ok {
+		splitDir := folder + "/" + gitslicecfg.AutomationsSplitDir
+		entries, listErr := lister.ListDir(ctx, rootTreeID, splitDir)
+		if listErr != nil && !errors.Is(listErr, ErrNotFound) {
+			return nil, "", nil, nil, false, fmt.Errorf("list %s: %w", splitDir, listErr)
+		}
+		if len(entries) > 0 {
+			sort.Strings(entries)
+			var extras []*File
+			for _, p := range entries {
+				if !gitslicecfg.IsAutomationSplitPath(p) {
+					continue
+				}
+				splitData, serr := tree.ReadFile(ctx, rootTreeID, p)
+				if errors.Is(serr, ErrNotFound) {
+					continue
+				}
+				if serr != nil {
+					return nil, "", nil, nil, false, fmt.Errorf("read %s: %w", p, serr)
+				}
+				found = true
+				if sourceFile == "" {
+					sourceFile = p
+				}
+				splitParsed, splitProblems, perr := ParseSplitPartial(gitslicecfg.AutomationSplitName(p), splitData)
+				if perr != nil {
+					problems = append(problems, Problem{Folder: folder, File: p, Message: perr.Error()})
+					continue
+				}
+				for _, sp := range splitProblems {
+					problems = append(problems, Problem{Folder: folder, File: p, Name: sp.Name, Message: sp.Message})
+				}
+				if splitParsed != nil {
+					for name := range splitParsed.Automations {
+						if _, exists := fileByName[name]; !exists {
+							fileByName[name] = p
+						}
+					}
+					extras = append(extras, splitParsed)
+				}
+			}
+			if len(extras) > 0 {
+				var mergeProblems []AutomationProblem
+				base, mergeProblems = MergeFiles(base, extras...)
+				for _, mp := range mergeProblems {
+					problems = append(problems, Problem{Folder: folder, File: splitDir, Name: mp.Name, Message: mp.Message})
+				}
+			}
+		}
+	}
+	return base, sourceFile, fileByName, problems, found, nil
 }
 
 // Resolve reads the triggers files on the event's folders from the tree and
@@ -109,49 +226,50 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 	var matches []Match
 	var problems []Problem
 	for _, folder := range folders {
-		file := folder + "/" + FileName
-		data, err := tree.ReadFile(ctx, rootTreeID, file)
-		if errors.Is(err, ErrNotFound) {
+		parsed, file, fileByName, folderProblems, found, err := readFolderFile(ctx, tree, rootTreeID, folder)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !found {
 			continue
 		}
-		if err != nil {
-			return nil, nil, fmt.Errorf("read %s: %w", file, err)
+		for _, p := range folderProblems {
+			if ev.Only != "" && p.Name != "" && ID(root, folder, p.Name) != ev.Only {
+				continue
+			}
+			problems = append(problems, p)
 		}
-		parsed, parseProblems, err := ParsePartial(data)
-		if err != nil {
-			problems = append(problems, Problem{Folder: folder, File: file, Message: err.Error()})
+		if parsed == nil {
 			continue
 		}
 		_, dfErr := tree.ReadFile(ctx, rootTreeID, folder+"/"+DockerfileName)
 		hasFolderDockerfile := dfErr == nil
-		for _, p := range parseProblems {
-			if ev.Only != "" && ID(root, folder, p.Name) != ev.Only {
-				continue
-			}
-			problems = append(problems, Problem{Folder: folder, File: file, Name: p.Name, Message: p.Message})
-		}
 		for _, name := range sortedNames(parsed.Automations) {
 			t := parsed.Automations[name]
 			if !t.IsEnabled() {
 				continue
 			}
 			automationspec.ApplyFolderDockerfileDefault(&t, hasFolderDockerfile)
+			cfgFile := fileByName[name]
+			if cfgFile == "" {
+				cfgFile = file
+			}
 			id := ID(root, folder, name)
 			if ev.Only != "" {
 				if id == ev.Only {
 					if ev.Kind == "" || ev.Kind == EventManual || contains(t.On, ev.Kind) {
-						matches = append(matches, Match{ID: id, Name: name, Folder: folder, Automation: t})
+						matches = append(matches, Match{ID: id, Name: name, Folder: folder, ConfigFile: cfgFile, Automation: t})
 					}
 				}
 				continue
 			}
 			changes, ok, err := matchAutomation(root, folder, t, ev)
 			if err != nil {
-				problems = append(problems, Problem{Folder: folder, File: file, Name: name, Message: fmt.Sprintf("automation %s: %v", name, err)})
+				problems = append(problems, Problem{Folder: folder, File: cfgFile, Name: name, Message: fmt.Sprintf("automation %s: %v", name, err)})
 				continue
 			}
 			if ok {
-				matches = append(matches, Match{ID: id, Name: name, Folder: folder, Automation: t, Changes: changes})
+				matches = append(matches, Match{ID: id, Name: name, Folder: folder, ConfigFile: cfgFile, Automation: t, Changes: changes})
 			}
 		}
 	}
@@ -324,9 +442,11 @@ func List(ctx context.Context, tree TreeReader, rootTreeID, account, folder stri
 	var matches []Match
 	var problems []Problem
 	for _, f := range folderSpine(root, strings.TrimRight(folder, "/")+"/x") {
-		file := f + "/" + FileName
-		data, err := tree.ReadFile(ctx, rootTreeID, file)
-		if errors.Is(err, ErrNotFound) {
+		parsed, file, fileByName, folderProblems, found, err := readFolderFile(ctx, tree, rootTreeID, f)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !found {
 			// A file under the old name is silently not read anywhere else;
 			// say so where automations are listed.
 			legacy := f + "/" + LegacyFileName
@@ -335,26 +455,23 @@ func List(ctx context.Context, tree TreeReader, rootTreeID, account, folder stri
 			}
 			continue
 		}
-		if err != nil {
-			return nil, nil, fmt.Errorf("read %s: %w", file, err)
-		}
-		parsed, parseProblems, err := ParsePartial(data)
-		if err != nil {
-			problems = append(problems, Problem{Folder: f, File: file, Message: err.Error()})
+		problems = append(problems, folderProblems...)
+		if parsed == nil {
 			continue
 		}
 		_, dfErr := tree.ReadFile(ctx, rootTreeID, f+"/"+DockerfileName)
 		hasFolderDockerfile := dfErr == nil
-		for _, p := range parseProblems {
-			problems = append(problems, Problem{Folder: f, File: file, Name: p.Name, Message: p.Message})
-		}
 		for _, name := range sortedNames(parsed.Automations) {
 			t := parsed.Automations[name]
 			if !t.IsEnabled() {
 				continue
 			}
 			automationspec.ApplyFolderDockerfileDefault(&t, hasFolderDockerfile)
-			matches = append(matches, Match{ID: ID(root, f, name), Name: name, Folder: f, Automation: t})
+			cfgFile := fileByName[name]
+			if cfgFile == "" {
+				cfgFile = file
+			}
+			matches = append(matches, Match{ID: ID(root, f, name), Name: name, Folder: f, ConfigFile: cfgFile, Automation: t})
 		}
 	}
 	return matches, problems, nil
@@ -373,15 +490,11 @@ func CheckSkipped(ctx context.Context, tree TreeReader, rootTreeID, account, ref
 	root := "/" + strings.Trim(account, "/")
 	folder := FolderOf(account, checkID)
 	_, checkName := splitID(checkID)
-	data, err := tree.ReadFile(ctx, rootTreeID, folder+"/"+FileName)
-	if errors.Is(err, ErrNotFound) {
-		return false, false, nil
-	}
+	parsed, _, _, _, found, err := readFolderFile(ctx, tree, rootTreeID, folder)
 	if err != nil {
 		return false, false, err
 	}
-	parsed, _, err := ParsePartial(data)
-	if err != nil {
+	if !found || parsed == nil {
 		return false, false, nil
 	}
 	for _, name := range sortedNames(parsed.Automations) {
@@ -407,7 +520,8 @@ func CheckSkipped(ctx context.Context, tree TreeReader, rootTreeID, account, ref
 }
 
 // RequiredForChanges returns the sorted, deduplicated qualified check IDs
-// declared by automations marked `required: true` in `.gitslice/automations.yaml`
+// declared by automations marked `required: true` in `.gitslice/config.yaml`,
+// `.gitslice/automations/*.yaml`, or legacy `.gitslice/automations.yaml`
 // files on the changes' ancestor folders that would fire for at least one
 // open-changeset event on those changes.
 func RequiredForChanges(ctx context.Context, tree TreeReader, rootTreeID, account, ref string, changes []Change) ([]string, error) {
@@ -439,16 +553,11 @@ func RequiredForChanges(ctx context.Context, tree TreeReader, rootTreeID, accoun
 	seenCheck := map[string]struct{}{}
 	var required []string
 	for _, folder := range folders {
-		file := folder + "/" + FileName
-		data, err := tree.ReadFile(ctx, rootTreeID, file)
-		if errors.Is(err, ErrNotFound) {
-			continue
-		}
+		parsed, _, _, _, found, err := readFolderFile(ctx, tree, rootTreeID, folder)
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", file, err)
+			return nil, err
 		}
-		parsed, _, err := ParsePartial(data)
-		if err != nil {
+		if !found || parsed == nil {
 			continue
 		}
 		for _, name := range sortedNames(parsed.Automations) {

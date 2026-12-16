@@ -109,6 +109,8 @@ const (
 	// AuthServiceCreateDelegatedAgentProcedure is the fully-qualified name of the AuthService's
 	// CreateDelegatedAgent RPC.
 	AuthServiceCreateDelegatedAgentProcedure = "/gitslice.core.v1.AuthService/CreateDelegatedAgent"
+	// AuthServiceEnrollAgentProcedure is the fully-qualified name of the AuthService's EnrollAgent RPC.
+	AuthServiceEnrollAgentProcedure = "/gitslice.core.v1.AuthService/EnrollAgent"
 	// AuthServiceCreateAgentInviteProcedure is the fully-qualified name of the AuthService's
 	// CreateAgentInvite RPC.
 	AuthServiceCreateAgentInviteProcedure = "/gitslice.core.v1.AuthService/CreateAgentInvite"
@@ -223,6 +225,10 @@ type AuthServiceClient interface {
 	// human caller, optionally adds it to a slice with a role, and returns its
 	// initial API key once.
 	CreateDelegatedAgent(context.Context, *connect.Request[v1.CreateDelegatedAgentRequest]) (*connect.Response[v1.CreateDelegatedAgentResponse], error)
+	// EnrollAgent enrolls an agent directly inside an account owned or
+	// administered by the caller and mints its initial scoped API key without
+	// creating a separate personal <agent>/home account or claim flow.
+	EnrollAgent(context.Context, *connect.Request[v1.EnrollAgentRequest]) (*connect.Response[v1.EnrollAgentResponse], error)
 	// CreateAgentInvite mints a short-lived, single-use join token ("gsi_...")
 	// that lets an agent register itself as a co-owned, controller-bound agent
 	// and optionally receive access to a slice in one step.
@@ -428,6 +434,12 @@ func NewAuthServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(authServiceMethods.ByName("CreateDelegatedAgent")),
 			connect.WithClientOptions(opts...),
 		),
+		enrollAgent: connect.NewClient[v1.EnrollAgentRequest, v1.EnrollAgentResponse](
+			httpClient,
+			baseURL+AuthServiceEnrollAgentProcedure,
+			connect.WithSchema(authServiceMethods.ByName("EnrollAgent")),
+			connect.WithClientOptions(opts...),
+		),
 		createAgentInvite: connect.NewClient[v1.CreateAgentInviteRequest, v1.CreateAgentInviteResponse](
 			httpClient,
 			baseURL+AuthServiceCreateAgentInviteProcedure,
@@ -537,6 +549,7 @@ type authServiceClient struct {
 	updateAccountProfile    *connect.Client[v1.UpdateAccountProfileRequest, v1.AccountProfile]
 	setAccountAvatar        *connect.Client[v1.SetAccountAvatarRequest, v1.AccountProfile]
 	createDelegatedAgent    *connect.Client[v1.CreateDelegatedAgentRequest, v1.CreateDelegatedAgentResponse]
+	enrollAgent             *connect.Client[v1.EnrollAgentRequest, v1.EnrollAgentResponse]
 	createAgentInvite       *connect.Client[v1.CreateAgentInviteRequest, v1.CreateAgentInviteResponse]
 	listAgentInvites        *connect.Client[v1.ListAgentInvitesRequest, v1.ListAgentInvitesResponse]
 	revokeAgentInvite       *connect.Client[v1.RevokeAgentInviteRequest, v1.Empty]
@@ -682,6 +695,11 @@ func (c *authServiceClient) CreateDelegatedAgent(ctx context.Context, req *conne
 	return c.createDelegatedAgent.CallUnary(ctx, req)
 }
 
+// EnrollAgent calls gitslice.core.v1.AuthService.EnrollAgent.
+func (c *authServiceClient) EnrollAgent(ctx context.Context, req *connect.Request[v1.EnrollAgentRequest]) (*connect.Response[v1.EnrollAgentResponse], error) {
+	return c.enrollAgent.CallUnary(ctx, req)
+}
+
 // CreateAgentInvite calls gitslice.core.v1.AuthService.CreateAgentInvite.
 func (c *authServiceClient) CreateAgentInvite(ctx context.Context, req *connect.Request[v1.CreateAgentInviteRequest]) (*connect.Response[v1.CreateAgentInviteResponse], error) {
 	return c.createAgentInvite.CallUnary(ctx, req)
@@ -824,6 +842,10 @@ type AuthServiceHandler interface {
 	// human caller, optionally adds it to a slice with a role, and returns its
 	// initial API key once.
 	CreateDelegatedAgent(context.Context, *connect.Request[v1.CreateDelegatedAgentRequest]) (*connect.Response[v1.CreateDelegatedAgentResponse], error)
+	// EnrollAgent enrolls an agent directly inside an account owned or
+	// administered by the caller and mints its initial scoped API key without
+	// creating a separate personal <agent>/home account or claim flow.
+	EnrollAgent(context.Context, *connect.Request[v1.EnrollAgentRequest]) (*connect.Response[v1.EnrollAgentResponse], error)
 	// CreateAgentInvite mints a short-lived, single-use join token ("gsi_...")
 	// that lets an agent register itself as a co-owned, controller-bound agent
 	// and optionally receive access to a slice in one step.
@@ -1025,6 +1047,12 @@ func NewAuthServiceHandler(svc AuthServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(authServiceMethods.ByName("CreateDelegatedAgent")),
 		connect.WithHandlerOptions(opts...),
 	)
+	authServiceEnrollAgentHandler := connect.NewUnaryHandler(
+		AuthServiceEnrollAgentProcedure,
+		svc.EnrollAgent,
+		connect.WithSchema(authServiceMethods.ByName("EnrollAgent")),
+		connect.WithHandlerOptions(opts...),
+	)
 	authServiceCreateAgentInviteHandler := connect.NewUnaryHandler(
 		AuthServiceCreateAgentInviteProcedure,
 		svc.CreateAgentInvite,
@@ -1157,6 +1185,8 @@ func NewAuthServiceHandler(svc AuthServiceHandler, opts ...connect.HandlerOption
 			authServiceSetAccountAvatarHandler.ServeHTTP(w, r)
 		case AuthServiceCreateDelegatedAgentProcedure:
 			authServiceCreateDelegatedAgentHandler.ServeHTTP(w, r)
+		case AuthServiceEnrollAgentProcedure:
+			authServiceEnrollAgentHandler.ServeHTTP(w, r)
 		case AuthServiceCreateAgentInviteProcedure:
 			authServiceCreateAgentInviteHandler.ServeHTTP(w, r)
 		case AuthServiceListAgentInvitesProcedure:
@@ -1294,6 +1324,10 @@ func (UnimplementedAuthServiceHandler) SetAccountAvatar(context.Context, *connec
 
 func (UnimplementedAuthServiceHandler) CreateDelegatedAgent(context.Context, *connect.Request[v1.CreateDelegatedAgentRequest]) (*connect.Response[v1.CreateDelegatedAgentResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AuthService.CreateDelegatedAgent is not implemented"))
+}
+
+func (UnimplementedAuthServiceHandler) EnrollAgent(context.Context, *connect.Request[v1.EnrollAgentRequest]) (*connect.Response[v1.EnrollAgentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.AuthService.EnrollAgent is not implemented"))
 }
 
 func (UnimplementedAuthServiceHandler) CreateAgentInvite(context.Context, *connect.Request[v1.CreateAgentInviteRequest]) (*connect.Response[v1.CreateAgentInviteResponse], error) {

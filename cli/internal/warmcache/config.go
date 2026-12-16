@@ -14,6 +14,7 @@ import (
 
 	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/cachecfg"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 )
 
 const (
@@ -25,11 +26,13 @@ const (
 
 var validDraftIDRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
-// ConfigLocation describes one parsed .gitslice/cache.yaml file within a workspace.
+// ConfigLocation describes one parsed warm build-cache config file
+// (.gitslice/config.yaml with a cache section, or legacy .gitslice/cache.yaml)
+// within a workspace.
 type ConfigLocation struct {
-	// ConfigPath is the absolute path to .gitslice/cache.yaml on disk.
+	// ConfigPath is the absolute path to the config file on disk.
 	ConfigPath string
-	// BaseDir is the absolute folder containing .gitslice/cache.yaml;
+	// BaseDir is the absolute folder containing .gitslice/;
 	// mount_path and {{hash('...')}} paths are resolved relative to BaseDir.
 	BaseDir string
 	// RelDir is BaseDir relative to the workspace root using forward slashes ("." at root).
@@ -65,10 +68,12 @@ func ResolveScope(explicitScope, changesetID string) (string, error) {
 	return "", fmt.Errorf("invalid cache scope %q (must be %q or %q<id>)", scope, ScopeMain, ScopeDraftPrefix)
 }
 
-// DiscoverConfigs finds and parses .gitslice/cache.yaml files strictly within
+// DiscoverConfigs finds and parses warm cache configs strictly within
 // workspaceRoot across searchRoots (paths relative to workspaceRoot, such as
 // slice included_paths or the check working directory). For each searchRoot,
 // ancestor directories up to workspaceRoot are also checked (nearest first).
+// In each directory, unified .gitslice/config.yaml (when it defines a cache
+// section) takes precedence over legacy .gitslice/cache.yaml.
 func DiscoverConfigs(workspaceRoot string, searchRoots []string) ([]ConfigLocation, error) {
 	absRoot, err := filepath.Abs(workspaceRoot)
 	if err != nil {
@@ -114,49 +119,77 @@ func DiscoverConfigs(workspaceRoot string, searchRoots []string) ([]ConfigLocati
 	}
 	defer rootFS.Close()
 
+	readCandidate := func(relDir, relCfgName string) ([]byte, bool, error) {
+		relCfg := relCfgName
+		if relDir != "" {
+			relCfg = relDir + "/" + relCfgName
+		}
+		osRelCfg := filepath.FromSlash(relCfg)
+		info, statErr := rootFS.Lstat(osRelCfg)
+		if statErr != nil {
+			return nil, false, nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil, false, fmt.Errorf("%s must be a regular file inside the workspace", relCfg)
+		}
+		f, openErr := rootFS.Open(osRelCfg)
+		if openErr != nil {
+			return nil, false, fmt.Errorf("open %s: %w", relCfg, openErr)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(f, 1<<20))
+		_ = f.Close()
+		if readErr != nil {
+			return nil, false, fmt.Errorf("read %s: %w", relCfg, readErr)
+		}
+		return data, true, nil
+	}
+
 	var locs []ConfigLocation
 	seenConfigs := map[string]struct{}{}
 	for _, relDir := range candidateDirs {
 		if relDir != "" && workspace.HasReservedGsSegment(relDir) {
 			continue
 		}
-		relCfg := cachecfg.ConfigName
-		if relDir != "" {
-			relCfg = relDir + "/" + cachecfg.ConfigName
-		}
-		osRelCfg := filepath.FromSlash(relCfg)
-		info, statErr := rootFS.Lstat(osRelCfg)
-		if statErr != nil {
-			if os.IsNotExist(statErr) {
-				continue
-			}
-			continue
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("%s must be a regular file inside the workspace", relCfg)
-		}
-		f, openErr := rootFS.Open(osRelCfg)
-		if openErr != nil {
-			return nil, fmt.Errorf("open %s: %w", relCfg, openErr)
-		}
-		data, readErr := io.ReadAll(io.LimitReader(f, 1<<20))
-		_ = f.Close()
-		if readErr != nil {
-			return nil, fmt.Errorf("read %s: %w", relCfg, readErr)
-		}
 		parseDir := "/" + relDir
 		if relDir == "" {
 			parseDir = "/"
 		}
-		parsed, parseErr := cachecfg.Parse(parseDir, data)
-		if parseErr != nil {
-			return nil, parseErr
+		var (
+			parsed     *cachecfg.File
+			relCfgName string
+		)
+		if data, found, readErr := readCandidate(relDir, gitslicecfg.UnifiedConfigPath); readErr != nil {
+			return nil, readErr
+		} else if found {
+			f, present, parseErr := cachecfg.ParseConfig(parseDir, data)
+			if parseErr != nil {
+				return nil, parseErr
+			}
+			if present {
+				parsed = f
+				relCfgName = gitslicecfg.UnifiedConfigPath
+			}
+		}
+		if parsed == nil {
+			data, found, readErr := readCandidate(relDir, cachecfg.ConfigName)
+			if readErr != nil {
+				return nil, readErr
+			}
+			if !found {
+				continue
+			}
+			f, parseErr := cachecfg.Parse(parseDir, data)
+			if parseErr != nil {
+				return nil, parseErr
+			}
+			parsed = f
+			relCfgName = cachecfg.ConfigName
 		}
 		baseDir := realRoot
 		if relDir != "" {
 			baseDir = filepath.Join(realRoot, filepath.FromSlash(relDir))
 		}
-		cfgPath := filepath.Join(baseDir, filepath.FromSlash(cachecfg.ConfigName))
+		cfgPath := filepath.Join(baseDir, filepath.FromSlash(relCfgName))
 		if _, dup := seenConfigs[cfgPath]; dup {
 			continue
 		}
@@ -216,7 +249,7 @@ func SelectMounts(locs []ConfigLocation, mountName string) ([]MountSelection, er
 		}
 		sort.Strings(available)
 		if len(available) == 0 {
-			return nil, fmt.Errorf("cache mount %q not found (no mounts declared in .gitslice/cache.yaml)", want)
+			return nil, fmt.Errorf("cache mount %q not found (no mounts declared in .gitslice/config.yaml or .gitslice/cache.yaml)", want)
 		}
 		return nil, fmt.Errorf("cache mount %q not found (available: %s)", want, strings.Join(available, ", "))
 	}

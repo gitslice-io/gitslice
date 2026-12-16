@@ -57,6 +57,19 @@ func (q *LandQueue) processBatch(lane *landLane, batch []*landRecord, bisecting 
 	if reason == "" {
 		reason = "speculative batch validation failed"
 	}
+	if res.PendingChecks {
+		if culpritID := strings.TrimSpace(res.FailedChangesetID); culpritID != "" && len(stillActive) > 1 {
+			if idx := findRecordByChangeset(stillActive, culpritID); idx >= 0 {
+				waiting := stillActive[idx]
+				rest := make([]*landRecord, 0, len(stillActive)-1)
+				rest = append(rest, stillActive[:idx]...)
+				rest = append(rest, stillActive[idx+1:]...)
+				q.requeueWaitingRecord(lane, waiting)
+				return q.processBatch(lane, rest, bisecting)
+			}
+		}
+		return &landWaitError{reason: reason}
+	}
 	if len(stillActive) == 1 {
 		q.evictRecord(lane, stillActive[0], reason)
 		return nil
@@ -397,6 +410,9 @@ func (q *LandQueue) snapshotLocked(rec *landRecord) LandEntry {
 	cp := rec.entry
 	if len(rec.entry.EditedPaths) > 0 {
 		cp.EditedPaths = append([]string(nil), rec.entry.EditedPaths...)
+	}
+	if len(rec.entry.OverrideChecks) > 0 {
+		cp.OverrideChecks = append([]string(nil), rec.entry.OverrideChecks...)
 	}
 	if rec.entry.CompletedAt != nil {
 		t := *rec.entry.CompletedAt

@@ -84,6 +84,10 @@ service AuthService {
   // human caller, optionally adds it to a slice with a role, and returns its
   // initial API key once.
   rpc CreateDelegatedAgent(CreateDelegatedAgentRequest) returns (CreateDelegatedAgentResponse);
+  // EnrollAgent enrolls an agent directly inside an account owned or
+  // administered by the caller and mints its initial scoped API key without
+  // creating a separate personal <agent>/home account or claim flow.
+  rpc EnrollAgent(EnrollAgentRequest) returns (EnrollAgentResponse);
   // CreateAgentInvite mints a short-lived, single-use join token ("gsi_...")
   // that lets an agent register itself as a co-owned, controller-bound agent
   // and optionally receive access to a slice in one step.
@@ -528,6 +532,40 @@ message CreateDelegatedAgentResponse {
   string secret = 4;
   SliceRef slice = 5;
   string role = 6;
+}
+
+message EnrollAgentRequest {
+  // Owning account slug (personal or organization). Defaults to the caller's
+  // personal account when empty.
+  string account = 1;
+  // Agent identifier slug within the account (e.g. "ci-bot", "review-agent").
+  string name = 2;
+  // Optional human-readable display name. Defaults to name.
+  string display_name = 3;
+  // Account/slice role granted to the agent: "reader", "contributor" (default),
+  // "writer", or "admin".
+  string role = 4;
+  // Optional "<account>/<slice>" refs to restrict the minted API key and grant
+  // slice access to.
+  repeated string slices = 5;
+  // Optional canonical (or single-slice-relative) path globs restricting writes.
+  repeated string write_paths = 6;
+  // Optional maximum number of changesets the minted key may create; 0 means unlimited.
+  int32 max_changesets = 7;
+  // Optional key lifetime in seconds from creation; <= 0 means no explicit expiry.
+  int64 expires_in_seconds = 8;
+}
+
+message EnrollAgentResponse {
+  string agent_subject_id = 1;
+  string username = 2;
+  string account = 3;
+  string role = 4;
+  // Plaintext initial API key ("gsk_..."). Returned only once; the server keeps a hash.
+  string api_key = 5;
+  string key_id = 6;
+  // RFC 3339 expiry timestamp; empty when the key has no explicit expiry.
+  string expires_at = 7;
 }
 
 // AgentInvite describes a short-lived, single-use join invite minted by a

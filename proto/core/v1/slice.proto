@@ -149,6 +149,11 @@ message Slice {
   repeated string ci_daemon_names = 14;
   // merge_queue_mode: "off" (default) or "path_disjoint_auto_rebase".
   string merge_queue_mode = 15;
+  // Estimated number of files and total content bytes in the slice at HEAD.
+  // Populated by ResolveSlice/GetSlice when available so clients like `gs init`
+  // can auto-select lazy vs eager checkout without extra round-trips.
+  optional int64 estimated_file_count = 16;
+  optional int64 estimated_total_bytes = 17;
 }
 
 message SliceDefinition {

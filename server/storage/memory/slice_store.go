@@ -412,11 +412,6 @@ func (s *SliceStore) Delete(ctx context.Context, sliceID string) error {
 	delete(s.b.sliceMembers, sliceID)
 	delete(s.b.sliceGroupMembers, sliceID)
 	delete(s.b.sliceTags, sliceID)
-	for id, intent := range s.b.pathIntents {
-		if intent.SliceID == sliceID {
-			delete(s.b.pathIntents, id)
-		}
-	}
 	return nil
 }
 

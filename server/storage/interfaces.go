@@ -31,6 +31,7 @@ type AuthStore interface {
 	UsernamesForSubjects(ctx context.Context, subjectIDs []string) (map[string]string, error)
 	RegisterAgent(ctx context.Context, in RegisterAgentInput) (*RegisteredAgent, error)
 	CreateDelegatedAgent(ctx context.Context, in CreateDelegatedAgentInput) (*CreateDelegatedAgentResult, error)
+	EnrollAgent(ctx context.Context, in EnrollAgentInput) (*EnrollAgentResult, error)
 	CreateAgentInvite(ctx context.Context, in CreateAgentInviteInput) (*CreateAgentInviteResult, error)
 	ListAgentInvites(ctx context.Context, actorID string) ([]AgentInvite, error)
 	RevokeAgentInvite(ctx context.Context, actorID, inviteID string) error
@@ -74,7 +75,6 @@ type BlobStore interface {
 
 type ChangesetStore interface {
 	StackStore
-	PathIntentStore
 	ChangesetReviewStore
 
 	Create(ctx context.Context, subjectID string, req *corev1.CreateChangesetRequest) (*corev1.Changeset, error)

@@ -5,6 +5,7 @@ package gitslice.config.v1;
 import "proto/config/v1/agent.proto";
 import "proto/config/v1/automations.proto";
 import "proto/config/v1/cache.proto";
+import "proto/config/v1/config.proto";
 import "proto/config/v1/hooks.proto";
 import "proto/config/v1/merge.proto";
 import "proto/config/v1/owners.proto";
@@ -24,6 +25,7 @@ enum ConfigKind {
   CONFIG_KIND_AGENT = 6;
   CONFIG_KIND_SLICE = 7;
   CONFIG_KIND_CACHE = 8;
+  CONFIG_KIND_CONFIG = 9;
 }
 
 // ValidationSeverity controls how validation diagnostics are reported.
@@ -77,6 +79,7 @@ message FileValidationResult {
     AgentFile agent = 12;
     SliceManifestFile slice = 13;
     CacheFile cache = 14;
+    ConfigFile config = 15;
   }
 }
 

@@ -26,6 +26,17 @@ type LocalEdits struct {
 	Current map[string]WorkingFile
 }
 
+// OverlapWarningOutput is the structured representation of an advisory peer
+// open-draft overlap warning emitted by `gs diff`.
+type OverlapWarningOutput struct {
+	Kind         string   `json:"kind"`
+	ID           string   `json:"id"`
+	Owner        string   `json:"owner,omitempty"`
+	Message      string   `json:"message,omitempty"`
+	MatchedPaths []string `json:"matched_paths,omitempty"`
+	Summary      string   `json:"summary"`
+}
+
 // Deps supplies host CLI callbacks that are not on clibase.App so package
 // history stays isolated from root cli and sibling command packages.
 type Deps struct {
@@ -54,6 +65,9 @@ type Deps struct {
 	ShowChangeset func(ctx context.Context, opts clibase.Options, requestedID string, showOpts CommitShowOptions) error
 	// DiffChangeset renders a changeset diff for `gs diff <changeset>` (or --from/--to / commit fallback).
 	DiffChangeset func(ctx context.Context, opts clibase.Options, requestedID, patchset, from, to string, pathArgs []string, nameOnly, stat bool, diffCtx clibase.DiffContext) error
+	// CollectPathOverlapWarnings queries peer open draft changesets on sliceRef
+	// for edits overlapping targetPaths (best-effort, non-blocking).
+	CollectPathOverlapWarnings func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, sliceRef *corev1.SliceRef, targetPaths, excludeChangesetIDs []string) []OverlapWarningOutput
 }
 
 // NewCommands builds the gs log, gs show, and gs diff commands.

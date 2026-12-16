@@ -71,7 +71,7 @@ func HydrateListing(ctx context.Context, conn *grpc.ClientConn, root string, ws 
 	}
 	treeKey := ""
 	if cache != nil && fileCount > 0 {
-		treeKey = workspace.TreeTemplateCacheKey(ws.SliceID, ws.DefinitionHash, checkout.CommitID, fileCount)
+		treeKey = workspace.TreeTemplateCacheKey(ws.SliceID, ws.DefinitionHash, checkout.CommitID, fileCount, ws.Layout, workspace.EffectiveRootPrefix(ws))
 		if meta, ok, _ := workspace.TryCloneCachedTree(cache.Root(), treeKey, root); ok {
 			return HydrateResult{
 				FileCount:  meta.FileCount,
@@ -174,7 +174,7 @@ func HydrateWithRoot(ctx context.Context, conn *grpc.ClientConn, root string, ws
 	cacheRoot, snapKey := "", ""
 	if fullSlice && startedEmpty && cache != nil {
 		cacheRoot = cache.Root()
-		snapKey = workspace.BaseSnapshotCacheKey(ws.SliceID, ws.DefinitionHash, hydrator.base.CommitID, len(hydrator.base.Files))
+		snapKey = workspace.BaseSnapshotCacheKey(ws.SliceID, ws.DefinitionHash, hydrator.base.CommitID, len(hydrator.base.Files), ws.Layout, workspace.EffectiveRootPrefix(ws))
 	}
 	if err := workspace.WriteBaseSnapshotCached(root, hydrator.base, cacheRoot, snapKey); err != nil {
 		return HydrateResult{}, err
@@ -272,6 +272,9 @@ func (h *Hydrator) MakeDirectory(globalPath string) error {
 	if err != nil {
 		return err
 	}
+	if rel == "" {
+		return nil
+	}
 	_, err = h.writer.EnsureDir(rel)
 	return TranslateWorkspaceError(err)
 }
@@ -285,6 +288,9 @@ func (h *Hydrator) fileRelAndMode(entry *corev1.TreeEntry) (string, uint32, erro
 	rel, err := RelPath(h.WS, entry.Path)
 	if err != nil {
 		return "", 0, err
+	}
+	if rel == "" {
+		return "", 0, UserError("outside_slice", "path is outside the workspace slice: "+entry.Path, "Use a file path under the workspace's bound slice.")
 	}
 	if err := EnsureNotReservedGsPath(rel); err != nil {
 		return "", 0, err

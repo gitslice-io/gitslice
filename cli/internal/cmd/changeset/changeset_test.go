@@ -103,13 +103,43 @@ func TestCommandTreeFlagsAndSchemaAnnotations(t *testing.T) {
 	}
 
 	top := NewTopLevelCommands(app, opts, Deps{})
-	if len(top) != 3 {
-		t.Fatalf("len(NewTopLevelCommands) = %d, want 3", len(top))
+	if len(top) != 5 {
+		t.Fatalf("len(NewTopLevelCommands) = %d, want 5", len(top))
 	}
-	if top[0].Name() != "create" || top[1].Name() != "modify" || top[2].Name() != "submit" {
-		t.Fatalf("top-level command names = [%s, %s, %s]", top[0].Name(), top[1].Name(), top[2].Name())
+	wantTop := []struct {
+		name   string
+		hidden bool
+	}{
+		{"push", false},
+		{"land", false},
+		{"create", true},
+		{"modify", true},
+		{"submit", true},
 	}
-	if f := top[0].Flags().ShorthandLookup("d"); f == nil || f.Name != "description" {
+	for i, w := range wantTop {
+		if top[i].Name() != w.name || top[i].Hidden != w.hidden {
+			t.Fatalf("top[%d] = (%q, hidden=%v), want (%q, hidden=%v)", i, top[i].Name(), top[i].Hidden, w.name, w.hidden)
+		}
+	}
+	pushCmd := top[0]
+	for _, flagName := range []string{"new", "message", "description", "land", "submit", "all", "if-changed", "yes", "wait", "auto-merge"} {
+		if pushCmd.Flags().Lookup(flagName) == nil {
+			t.Fatalf("push missing flag --%s", flagName)
+		}
+	}
+	if f := pushCmd.Flags().ShorthandLookup("m"); f == nil || f.Name != "message" {
+		t.Fatalf("push -m shorthand = %v, want message", f)
+	}
+	if f := pushCmd.Flags().ShorthandLookup("d"); f == nil || f.Name != "description" {
+		t.Fatalf("push -d shorthand = %v, want description", f)
+	}
+	landCmd := top[1]
+	for _, flagName := range []string{"no-push", "wait", "status", "list", "cancel", "auto-merge", "override-check", "override-reason"} {
+		if landCmd.Flags().Lookup(flagName) == nil {
+			t.Fatalf("land missing flag --%s", flagName)
+		}
+	}
+	if f := top[2].Flags().ShorthandLookup("d"); f == nil || f.Name != "description" {
 		t.Fatalf("create -d shorthand = %v, want description", f)
 	}
 	csCreate, _, _ := csCmd.Find([]string{"create"})
@@ -234,7 +264,7 @@ func TestEditReviewHelpers(t *testing.T) {
 
 func TestCaptureSummaryAndDiagnostics(t *testing.T) {
 	got := CaptureResult{Outcome: CaptureCaptured, ChangesetID: "cs_abcdef1234567890", PatchsetNumber: 3}.Summary()
-	want := "captured changeset abcdef1234 patchset 3"
+	want := "captured changeset abcdef1234 v3"
 	if got != want {
 		t.Fatalf("Summary() = %q, want %q", got, want)
 	}
@@ -280,12 +310,21 @@ func TestPrintAndSelectorHelpers(t *testing.T) {
 		"title: Add feature",
 		"  line 1\n\n  line 2",
 		"authoring_slice: acme:app",
+		"revision: v2",
+		"revisions:\n",
+		"  v1 changed=1",
+		"  v2 current changed=2",
 		"required_approvals: 1",
 		"required_checks: ci/test",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("PrintChangesetDetails missing %q:\n%s", want, text)
 		}
+	}
+	out.Reset()
+	PrintChangesetOneLine(&out, cs)
+	if !strings.Contains(out.String(), "1234567890 draft v2 Add feature") {
+		t.Fatalf("PrintChangesetOneLine = %q", out.String())
 	}
 
 	if got := CurrentPatchset(cs); got == nil || got.Id != "ps_2" {

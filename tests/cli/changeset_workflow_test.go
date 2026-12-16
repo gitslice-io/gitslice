@@ -77,7 +77,7 @@ func TestChangesetWorkflowCommandsAndServerDiff(t *testing.T) {
 		t.Fatalf("duplicate create did not prompt update:\n%s", createAgainErr)
 	}
 	show := runCLI(t, home, workspace, "cs", "show")
-	for _, want := range []string{changesetSelector, "title: workflow commands", "patchsets:", "/acme/payment/workflow.go"} {
+	for _, want := range []string{changesetSelector, "title: workflow commands", "revisions:", "/acme/payment/workflow.go"} {
 		if !strings.Contains(show, want) {
 			t.Fatalf("cs show missing %q:\n%s", want, show)
 		}
@@ -181,7 +181,7 @@ func TestOutsideSliceEditRejected(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()
 	loginTestCLI(t, ts, home, workspace)
-	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
+	runCLI(t, home, workspace, "workspace", "init", "--preserve-root", "acme/payment")
 	writeWorkspaceFile(t, workspace, "acme/backend/app.go", "package backend\n")
 	_, stderr := runCLIFails(t, home, workspace, "status")
 	if !strings.Contains(stderr, "outside the workspace slice") {
@@ -301,22 +301,22 @@ func TestChangesetCaptureCreatesThenUpdates(t *testing.T) {
 
 	writeWorkspaceFile(t, workspace, "capture_one.go", "package payment\nconst One = 1\n")
 	first := runCLI(t, home, workspace, "cs", "capture", "--title", "agent work")
-	if !strings.Contains(first, "patchset 1") {
-		t.Fatalf("expected first capture to create patchset 1, got:\n%s", first)
+	if !strings.Contains(first, "v1") {
+		t.Fatalf("expected first capture to create v1, got:\n%s", first)
 	}
 
 	writeWorkspaceFile(t, workspace, "capture_two.go", "package payment\nconst Two = 2\n")
 	second := runCLI(t, home, workspace, "cs", "capture")
-	if !strings.Contains(second, "patchset 2") {
-		t.Fatalf("expected second capture to add patchset 2, got:\n%s", second)
+	if !strings.Contains(second, "v2") {
+		t.Fatalf("expected second capture to add v2, got:\n%s", second)
 	}
 
 	third := runCLI(t, home, workspace, "cs", "capture")
 	if !strings.Contains(third, "no changes to capture") {
 		t.Fatalf("expected repeated capture to be a no-op, got:\n%s", third)
 	}
-	if strings.Contains(third, "patchset 3") {
-		t.Fatalf("repeated capture created patchset 3:\n%s", third)
+	if strings.Contains(third, "v3") {
+		t.Fatalf("repeated capture created v3:\n%s", third)
 	}
 
 	// The captures must land on the same changeset, and the no-op capture must
@@ -337,7 +337,7 @@ func TestChangesetCaptureCreatesThenUpdates(t *testing.T) {
 	// Simulate the agent daemon's per-turn workspace, which reuses the linked
 	// changeset but does not carry the local current-patchset id forward. A
 	// repeat capture with no edits must still be a no-op (detected against the
-	// server's current patchset), not a phantom "captured patchset 2".
+	// server's current patchset), not a phantom "captured v2".
 	statePath := filepath.Join(workspace, ".gs", "state.json")
 	var st map[string]any
 	if err := readJSONFile(statePath, &st); err != nil {
@@ -355,7 +355,7 @@ func TestChangesetCaptureCreatesThenUpdates(t *testing.T) {
 	if !strings.Contains(noopAfterReset, "no changes to capture") {
 		t.Fatalf("expected no-op capture after losing local patchset id, got:\n%s", noopAfterReset)
 	}
-	if strings.Contains(noopAfterReset, "patchset 3") {
+	if strings.Contains(noopAfterReset, "v3") {
 		t.Fatalf("capture after losing local patchset id created a phantom patchset:\n%s", noopAfterReset)
 	}
 }

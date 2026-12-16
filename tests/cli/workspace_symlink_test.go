@@ -44,7 +44,7 @@ func TestWorkspacePreservesSymlinks(t *testing.T) {
 
 	workspace := t.TempDir()
 	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
-	dir := filepath.Join(workspace, "acme", "payment", "sym")
+	dir := workspaceDiskPath(workspace, "acme/payment/sym")
 	if link, err := os.Readlink(filepath.Join(dir, "link.md")); err != nil || link != "target.md" {
 		t.Fatalf("link.md should be a symlink to target.md, got %q, %v", link, err)
 	}

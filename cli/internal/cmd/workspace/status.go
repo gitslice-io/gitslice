@@ -330,7 +330,7 @@ func RunStatus(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 		conflictPaths = worktree.ConflictStatePaths(conflictState)
 	}
 	wsRoot, _ := workspaceRootFrom(app.Cwd())
-	filesUnder := FilesLocation(ws.IncludedPaths)
+	filesUnder := FilesLocationForLayout(ws.IncludedPaths, ws.Layout)
 	output := StatusOutput{
 		Workspace:          ws.Account + ":" + ws.Slice,
 		Root:               wsRoot,
@@ -420,7 +420,7 @@ func RunStatus(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 		}
 	}
 	if relative {
-		changes = relativeChanges(app, changes)
+		changes = relativeChanges(app, ws, changes)
 	}
 	PrintChangeSummary(stdout, changes, "  ", app.ColorEnabled(opts))
 	PrintOverlapWarnings(stdout, output.OverlapWarnings)
@@ -515,7 +515,7 @@ func hydrateMissingStatusBaseBlobs(
 
 // relativeChanges shows each path relative to the working directory (gs
 // status --relative), as a shell there would name it.
-func relativeChanges(app clibase.App, changes []PathChange) []PathChange {
+func relativeChanges(app clibase.App, ws wsmeta.Config, changes []PathChange) []PathChange {
 	root, err := workspaceRootFrom(app.Cwd())
 	if err != nil {
 		return changes
@@ -525,7 +525,11 @@ func relativeChanges(app clibase.App, changes []PathChange) []PathChange {
 		if p == "" {
 			return p
 		}
-		out, err := filepath.Rel(cwd, filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(p, "/"))))
+		wsRel, rerr := worktree.RelPath(ws, p)
+		if rerr != nil {
+			wsRel = strings.TrimPrefix(p, "/")
+		}
+		out, err := filepath.Rel(cwd, filepath.Join(root, filepath.FromSlash(wsRel)))
 		if err != nil {
 			return p
 		}

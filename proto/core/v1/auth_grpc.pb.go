@@ -45,6 +45,7 @@ const (
 	AuthService_UpdateAccountProfile_FullMethodName    = "/gitslice.core.v1.AuthService/UpdateAccountProfile"
 	AuthService_SetAccountAvatar_FullMethodName        = "/gitslice.core.v1.AuthService/SetAccountAvatar"
 	AuthService_CreateDelegatedAgent_FullMethodName    = "/gitslice.core.v1.AuthService/CreateDelegatedAgent"
+	AuthService_EnrollAgent_FullMethodName             = "/gitslice.core.v1.AuthService/EnrollAgent"
 	AuthService_CreateAgentInvite_FullMethodName       = "/gitslice.core.v1.AuthService/CreateAgentInvite"
 	AuthService_ListAgentInvites_FullMethodName        = "/gitslice.core.v1.AuthService/ListAgentInvites"
 	AuthService_RevokeAgentInvite_FullMethodName       = "/gitslice.core.v1.AuthService/RevokeAgentInvite"
@@ -139,6 +140,10 @@ type AuthServiceClient interface {
 	// human caller, optionally adds it to a slice with a role, and returns its
 	// initial API key once.
 	CreateDelegatedAgent(ctx context.Context, in *CreateDelegatedAgentRequest, opts ...grpc.CallOption) (*CreateDelegatedAgentResponse, error)
+	// EnrollAgent enrolls an agent directly inside an account owned or
+	// administered by the caller and mints its initial scoped API key without
+	// creating a separate personal <agent>/home account or claim flow.
+	EnrollAgent(ctx context.Context, in *EnrollAgentRequest, opts ...grpc.CallOption) (*EnrollAgentResponse, error)
 	// CreateAgentInvite mints a short-lived, single-use join token ("gsi_...")
 	// that lets an agent register itself as a co-owned, controller-bound agent
 	// and optionally receive access to a slice in one step.
@@ -419,6 +424,15 @@ func (c *authServiceClient) CreateDelegatedAgent(ctx context.Context, in *Create
 	return out, nil
 }
 
+func (c *authServiceClient) EnrollAgent(ctx context.Context, in *EnrollAgentRequest, opts ...grpc.CallOption) (*EnrollAgentResponse, error) {
+	out := new(EnrollAgentResponse)
+	err := c.cc.Invoke(ctx, AuthService_EnrollAgent_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *authServiceClient) CreateAgentInvite(ctx context.Context, in *CreateAgentInviteRequest, opts ...grpc.CallOption) (*CreateAgentInviteResponse, error) {
 	out := new(CreateAgentInviteResponse)
 	err := c.cc.Invoke(ctx, AuthService_CreateAgentInvite_FullMethodName, in, out, opts...)
@@ -615,6 +629,10 @@ type AuthServiceServer interface {
 	// human caller, optionally adds it to a slice with a role, and returns its
 	// initial API key once.
 	CreateDelegatedAgent(context.Context, *CreateDelegatedAgentRequest) (*CreateDelegatedAgentResponse, error)
+	// EnrollAgent enrolls an agent directly inside an account owned or
+	// administered by the caller and mints its initial scoped API key without
+	// creating a separate personal <agent>/home account or claim flow.
+	EnrollAgent(context.Context, *EnrollAgentRequest) (*EnrollAgentResponse, error)
 	// CreateAgentInvite mints a short-lived, single-use join token ("gsi_...")
 	// that lets an agent register itself as a co-owned, controller-bound agent
 	// and optionally receive access to a slice in one step.
@@ -734,6 +752,9 @@ func (UnimplementedAuthServiceServer) SetAccountAvatar(context.Context, *SetAcco
 }
 func (UnimplementedAuthServiceServer) CreateDelegatedAgent(context.Context, *CreateDelegatedAgentRequest) (*CreateDelegatedAgentResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CreateDelegatedAgent not implemented")
+}
+func (UnimplementedAuthServiceServer) EnrollAgent(context.Context, *EnrollAgentRequest) (*EnrollAgentResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method EnrollAgent not implemented")
 }
 func (UnimplementedAuthServiceServer) CreateAgentInvite(context.Context, *CreateAgentInviteRequest) (*CreateAgentInviteResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CreateAgentInvite not implemented")
@@ -1254,6 +1275,24 @@ func _AuthService_CreateDelegatedAgent_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AuthService_EnrollAgent_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EnrollAgentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).EnrollAgent(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_EnrollAgent_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).EnrollAgent(ctx, req.(*EnrollAgentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AuthService_CreateAgentInvite_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CreateAgentInviteRequest)
 	if err := dec(in); err != nil {
@@ -1598,6 +1637,10 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CreateDelegatedAgent",
 			Handler:    _AuthService_CreateDelegatedAgent_Handler,
+		},
+		{
+			MethodName: "EnrollAgent",
+			Handler:    _AuthService_EnrollAgent_Handler,
 		},
 		{
 			MethodName: "CreateAgentInvite",

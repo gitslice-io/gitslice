@@ -15,6 +15,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/worktree"
 	"gitslice.io/gitslice/cli/mountd"
 	"gitslice.io/gitslice/client/lazyfs"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gitslice.io/gitslice/contracts/grpccomp"
 	"gitslice.io/gitslice/contracts/mergerules"
 	"gitslice.io/gitslice/contracts/model"
@@ -135,21 +136,17 @@ func runLazyWorkspaceSync(app clibase.App, deps Deps, ctx context.Context, opts 
 		base = *loadedBase
 	} else if oldBaseCommitID == lazy.EffectiveBaseCommit() {
 		var oldManifest *lazyfs.Manifest
-		if lazy.LazyTree {
-			if deps.LazyListingAt == nil {
-				return fmt.Errorf("lazy listing callback is not configured")
-			}
+		if deps.LazyListingAt != nil {
 			oldManifest, err = deps.LazyListingAt(ctx, conn, cfg, lazy, oldBaseCommitID)
-		} else {
-			if deps.LazyBaseManifest == nil {
-				return fmt.Errorf("lazy base manifest callback is not configured")
-			}
+		} else if deps.LazyBaseManifest != nil {
 			oldManifest, err = deps.LazyBaseManifest(lazy)
+		} else {
+			return fmt.Errorf("lazy listing callback is not configured")
 		}
 		if err != nil {
 			return err
 		}
-		base = manifestSnapshot(oldManifest)
+		base = manifestSnapshot(ws, oldManifest)
 	} else {
 		base, err = readBaseSnapshot(app)
 		if err != nil {
@@ -186,21 +183,13 @@ func runLazyMovingSync(
 		return err
 	}
 	// Cache the single "edits" IPC result on lazy so RebaseLazyWorkspace reuses
-	// it for both autoCheckpoint and NeedsMerge checks without extra IPCs.
+	// it without extra IPCs.
 	if deps.SetLazyEditsCache != nil {
 		deps.SetLazyEditsCache(lazy, editsSnap)
 		defer deps.SetLazyEditsCache(lazy, nil)
 	}
 
-	var oldManifest *lazyfs.Manifest
-	if lazy.LazyTree {
-		oldManifest, err = deps.LazyListingAt(ctx, conn, cfg, lazy, oldBaseCommitID)
-	} else {
-		if deps.LazyBaseManifest == nil {
-			return fmt.Errorf("lazy base manifest callback is not configured")
-		}
-		oldManifest, err = deps.LazyBaseManifest(lazy)
-	}
+	oldManifest, err := deps.LazyListingAt(ctx, conn, cfg, lazy, oldBaseCommitID)
 	if err != nil {
 		return err
 	}
@@ -222,8 +211,8 @@ func runLazyMovingSync(
 		return err
 	}
 	planOldManifest, planNewManifest := oldManifest, newManifest
-	isLazyTree := lazy.LazyTree || mountd.IsLazyManifest(oldManifest) || mountd.IsLazyManifest(newManifest)
-	if isLazyTree {
+	isLazyManifest := mountd.IsLazyManifest(newManifest)
+	if isLazyManifest {
 		if err := preloadLazyManifestEditDirs(callCtx, oldManifest, newManifest, editsSnap.Raw, reported.Edits); err != nil {
 			return err
 		}
@@ -249,7 +238,7 @@ func runLazyMovingSync(
 		return clibase.UserError(
 			"sync_needs_changeset",
 			fmt.Sprintf("the latest commit conflicts with %d of your uncommitted edits (%s); nothing was changed", len(paths), strings.Join(paths, ", ")),
-			"Run gs create --message <title> first, then run gs sync again: the conflicts are then recorded on the changeset.",
+			"Run gs push --message <title> first, then run gs sync again: the conflicts are then recorded on the changeset.",
 		)
 	}
 
@@ -279,8 +268,8 @@ func runLazyMovingSync(
 	}
 
 	var remoteSnapshot wsmeta.BaseSnapshot
-	if !isLazyTree || activeChangeset != nil {
-		remoteSnapshot = manifestSnapshot(planNewManifest)
+	if !isLazyManifest || activeChangeset != nil {
+		remoteSnapshot = manifestSnapshot(ws, planNewManifest)
 	}
 	needsRegen := len(plan.RegenerateTargets) > 0 && len(plan.Conflicts) == 0
 	if needsRegen {
@@ -342,8 +331,8 @@ func runLazyMovingSync(
 
 	state.BaseCommitID = newBaseCommitID
 	ws.BaseCommitID = newBaseCommitID
-	if isLazyTree {
-		// On --lazy-tree, NEVER overwrite .gs/base_snapshot.bin with a partial
+	if isLazyManifest {
+		// On lazy-tree manifests, NEVER overwrite .gs/base_snapshot.bin with a partial
 		// dump of m.lazy.entries; update slice/state/conflicts metadata only.
 		if err := deps.commitWorkspaceMetadataOnly(app, ws, state, conflictUpdate); err != nil {
 			return err
@@ -425,10 +414,14 @@ func BuildLazySyncPlan(
 			remoteOK   bool
 		)
 		if oldEntry, ok := oldManifest.Lookup(p); ok && oldEntry.Kind != lazyfs.KindDir {
+			baseRel, rerr := worktree.RelPath(ws, oldEntry.Path)
+			if rerr != nil {
+				baseRel = strings.TrimPrefix(oldEntry.Path, "/")
+			}
 			baseOK = true
 			baseFile = wsmeta.BaseSnapshotFile{
 				Path:        oldEntry.Path,
-				RelPath:     strings.TrimPrefix(oldEntry.Path, "/"),
+				RelPath:     baseRel,
 				ContentHash: oldEntry.ContentHash,
 				Mode:        oldEntry.Mode,
 				Size:        oldEntry.Size,
@@ -488,10 +481,15 @@ func BuildLazySyncPlan(
 		}
 	}
 
-	// Populate any .gitslice/merge.yaml files from newManifest that could govern
-	// conflicted paths so ApplyMatchedSyncMergeRule finds them in sparseRemote.
+	// Populate any .gitslice/config.yaml or legacy .gitslice/merge.yaml files
+	// from newManifest that could govern conflicted paths so
+	// ApplyMatchedSyncMergeRule finds them in sparseRemote.
 	for _, c := range plan.Conflicts {
-		for _, cfgPath := range mergerules.ConfigPaths(c.Path) {
+		candidates := gitslicecfg.CandidateConfigPaths(ws.Account, c.Path, mergerules.ConfigName)
+		if len(candidates) == 0 {
+			candidates = mergerules.ConfigPaths(c.Path)
+		}
+		for _, cfgPath := range candidates {
 			if _, ok := sparseRemote[cfgPath]; ok {
 				continue
 			}

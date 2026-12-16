@@ -71,8 +71,9 @@ type AgentSetupParams struct {
 	ConversationHooks bool
 }
 
-// RunAgentSetup resolves .gitslice/agent.yaml, projects harness settings and
-// skill symlinks (or previews them when DryRun is true), and returns the output.
+// RunAgentSetup resolves .gitslice/config.yaml (agent section) or legacy
+// .gitslice/agent.yaml, projects harness settings and skill symlinks (or
+// previews them when DryRun is true), and returns the output.
 func RunAgentSetup(h Host, params AgentSetupParams) (AgentSetupOutput, error) {
 	cfgAbsPath, targetDir, err := ResolveAgentConfigPath(h, params.ConfigPath)
 	if err != nil {
@@ -80,11 +81,14 @@ func RunAgentSetup(h Host, params AgentSetupParams) (AgentSetupOutput, error) {
 	}
 	raw, err := os.ReadFile(cfgAbsPath)
 	if err != nil {
-		return AgentSetupOutput{}, UserError("file_not_found", fmt.Sprintf("cannot read %s: %v", cfgAbsPath, err), "Create .gitslice/agent.yaml or pass --config <path>.")
+		return AgentSetupOutput{}, UserError("file_not_found", fmt.Sprintf("cannot read %s: %v", cfgAbsPath, err), "Create .gitslice/config.yaml (or .gitslice/agent.yaml) or pass --config <path>.")
 	}
-	parsed, err := agentconfig.Parse("", raw)
+	parsed, ok, err := agentconfig.ParseFile(filepath.ToSlash(cfgAbsPath), raw)
 	if err != nil {
-		return AgentSetupOutput{}, UserError("invalid_config", err.Error(), "Run gs validate --kind agent to inspect config errors.")
+		return AgentSetupOutput{}, UserError("invalid_config", err.Error(), "Run gs validate to inspect config errors.")
+	}
+	if !ok || parsed == nil {
+		return AgentSetupOutput{}, UserError("no_agent_config", fmt.Sprintf("%s does not define an agent section", cfgAbsPath), "Add an agent section to .gitslice/config.yaml or create .gitslice/agent.yaml.")
 	}
 
 	rawHarnesses := FlattenHarnessFlags(params.Harnesses)
@@ -220,8 +224,31 @@ func FlattenHarnessFlags(flags []string) []string {
 	return out
 }
 
-// ResolveAgentConfigPath locates .gitslice/agent.yaml from an explicit path,
-// the current directory, or workspace slice roots.
+// findAgentConfigInDir checks dir/.gitslice/config.yaml first (selecting it
+// when it defines an agent section or fails to parse so errors surface), then
+// falls back to legacy dir/.gitslice/agent.yaml.
+func findAgentConfigInDir(dir string) (string, bool) {
+	unified := filepath.Join(dir, ".gitslice", "config.yaml")
+	if info, statErr := os.Stat(unified); statErr == nil && !info.IsDir() {
+		raw, readErr := os.ReadFile(unified)
+		if readErr != nil {
+			return unified, true
+		}
+		_, present, parseErr := agentconfig.ParseConfig("", raw)
+		if present || parseErr != nil {
+			return unified, true
+		}
+	}
+	legacy := filepath.Join(dir, ".gitslice", "agent.yaml")
+	if info, statErr := os.Stat(legacy); statErr == nil && !info.IsDir() {
+		return legacy, true
+	}
+	return "", false
+}
+
+// ResolveAgentConfigPath locates .gitslice/config.yaml (with an agent section)
+// or legacy .gitslice/agent.yaml from an explicit path, the current directory,
+// or workspace slice roots.
 func ResolveAgentConfigPath(h Host, explicit string) (cfgAbs string, targetDir string, err error) {
 	cwd := h.cwd()
 	if strings.TrimSpace(explicit) != "" {
@@ -232,41 +259,46 @@ func ResolveAgentConfigPath(h Host, explicit string) (cfgAbs string, targetDir s
 		p = filepath.Clean(p)
 		info, statErr := os.Stat(p)
 		if statErr != nil {
-			return "", "", UserError("file_not_found", fmt.Sprintf("cannot read %s: %v", explicit, statErr), "Pass a valid .gitslice/agent.yaml path.")
+			return "", "", UserError("file_not_found", fmt.Sprintf("cannot read %s: %v", explicit, statErr), "Pass a valid .gitslice/config.yaml or .gitslice/agent.yaml path.")
 		}
 		if info.IsDir() {
-			p = filepath.Join(p, ".gitslice", "agent.yaml")
-			if _, statErr := os.Stat(p); statErr != nil {
-				return "", "", UserError("file_not_found", fmt.Sprintf("no .gitslice/agent.yaml under %s", explicit), "Create .gitslice/agent.yaml first.")
+			found, ok := findAgentConfigInDir(p)
+			if !ok {
+				return "", "", UserError("file_not_found", fmt.Sprintf("no agent config (.gitslice/config.yaml or .gitslice/agent.yaml) under %s", explicit), "Add an agent section to .gitslice/config.yaml or create .gitslice/agent.yaml first.")
 			}
+			p = found
 		}
 		return p, configTargetDir(p), nil
 	}
 
 	// 1. Check current directory directly.
-	direct := filepath.Join(cwd, ".gitslice", "agent.yaml")
-	if info, statErr := os.Stat(direct); statErr == nil && !info.IsDir() {
-		return direct, cwd, nil
+	if found, ok := findAgentConfigInDir(cwd); ok {
+		return found, cwd, nil
 	}
 
 	// 2. Check workspace slice roots if inside a Gitslice workspace.
 	if wsRoot, wsErr := h.workspaceRoot(); wsErr == nil {
 		if ws, cfgErr := h.readWorkspaceConfig(); cfgErr == nil {
 			for _, inc := range ws.IncludedPaths {
-				rel := strings.TrimPrefix(strings.TrimSpace(inc), "/")
-				candidate := filepath.Join(wsRoot, filepath.FromSlash(rel), ".gitslice", "agent.yaml")
-				if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
-					return candidate, configTargetDir(candidate), nil
+				rel, relErr := RelPath(ws, inc)
+				if relErr != nil {
+					rel = strings.TrimPrefix(strings.TrimSpace(inc), "/")
+				}
+				dir := wsRoot
+				if rel != "" && rel != "." {
+					dir = filepath.Join(wsRoot, filepath.FromSlash(rel))
+				}
+				if found, ok := findAgentConfigInDir(dir); ok {
+					return found, configTargetDir(found), nil
 				}
 			}
 		}
-		rootCfg := filepath.Join(wsRoot, ".gitslice", "agent.yaml")
-		if info, statErr := os.Stat(rootCfg); statErr == nil && !info.IsDir() {
-			return rootCfg, wsRoot, nil
+		if found, ok := findAgentConfigInDir(wsRoot); ok {
+			return found, wsRoot, nil
 		}
 	}
 
-	return "", "", UserError("no_agent_config", "no .gitslice/agent.yaml found in the current directory or workspace", "Create .gitslice/agent.yaml or pass --config <path>.")
+	return "", "", UserError("no_agent_config", "no agent config (.gitslice/config.yaml or .gitslice/agent.yaml) found in the current directory or workspace", "Add an agent section to .gitslice/config.yaml or pass --config <path>.")
 }
 
 func configTargetDir(cfgAbs string) string {

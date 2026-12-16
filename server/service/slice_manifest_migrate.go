@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gitslice.io/gitslice/contracts/mergerules"
 	"gitslice.io/gitslice/contracts/slicemanifest"
 	"gitslice.io/gitslice/core/objectid"
@@ -310,9 +311,19 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 				break
 			}
 
-			// Propagate legacy merge_on_submit: true into <folder>/.gitslice/merge.yaml.
+			// Propagate legacy merge_on_submit: true into <folder>/.gitslice/merge.yaml
+			// unless <folder>/.gitslice/config.yaml already declares merge.merge_on_submit.
 			if sl.GetMergeOnSubmit() {
 				for _, dir := range sl.GetDefinition().GetIncludedPaths() {
+					unifiedPath := strings.TrimSuffix(dir, "/") + "/" + gitslicecfg.UnifiedConfigPath
+					if unifiedData, uErr := reader.ReadFile(ctx, rootTreeID, unifiedPath); uErr == nil {
+						if parsedCfg, present, pErr := mergerules.ParseConfig(dir, unifiedData); pErr == nil && present && parsedCfg != nil && parsedCfg.MergeOnSubmit != nil {
+							continue
+						}
+					} else if !errors.Is(uErr, storage.ErrNotFound) {
+						accountFailed = fmt.Errorf("read %s: %w", unifiedPath, uErr)
+						break
+					}
 					mergePath := strings.TrimSuffix(dir, "/") + "/" + mergerules.ConfigName
 					if _, dup := plannedMergePaths[mergePath]; dup {
 						continue

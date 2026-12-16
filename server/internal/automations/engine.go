@@ -539,8 +539,8 @@ func (e *Engine) FanOut(ctx context.Context, event storage.Event, entities stora
 
 func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities storage.EventEntities, envelope []byte) error {
 	for _, p := range event.ChangedPaths {
-		if strings.HasSuffix(p, "/"+FileName) {
-			// A triggers file landed: stop trusting a cached "none".
+		if IsConfigPath(p) {
+			// A triggers/config file landed: stop trusting a cached "none".
 			e.mu.Lock()
 			e.filesCached = time.Time{}
 			e.mu.Unlock()

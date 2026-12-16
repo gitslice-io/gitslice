@@ -52,7 +52,6 @@ func TestCmdGSBinaryDoesNotLinkServerStorageStack(t *testing.T) {
 		"gitslice.io/gitslice/cli/internal/cmd/browse":     false,
 		"gitslice.io/gitslice/cli/internal/cmd/cache":      false,
 		"gitslice.io/gitslice/cli/internal/cmd/changeset":  false,
-		"gitslice.io/gitslice/cli/internal/cmd/checkpoint": false,
 		"gitslice.io/gitslice/cli/internal/cmd/claims":     false,
 		"gitslice.io/gitslice/cli/internal/cmd/configcmd":  false,
 		"gitslice.io/gitslice/cli/internal/cmd/contextcmd": false,

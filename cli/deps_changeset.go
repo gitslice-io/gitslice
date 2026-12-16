@@ -46,7 +46,7 @@ func (a changesetLazyAdapter) ApplyCrossWorkspaceEdits(ctx context.Context, conn
 	if err != nil {
 		return err
 	}
-	return a.r.switchLazyWorkspaceWithDiff(ctx, a.lw, ws, nil, diff, lazySwitchOptions{EditsSnap: editsSnap, SkipAutoCheckpoint: true})
+	return a.r.switchLazyWorkspaceWithDiff(ctx, a.lw, ws, nil, diff, lazySwitchOptions{EditsSnap: editsSnap})
 }
 
 func (r Runner) workspaceRequiredChecksForChangeset(ctx context.Context, cs *corev1.Changeset) map[string]bool {

@@ -135,9 +135,13 @@ func (s OverlayEditSource) Edits(ctx context.Context, base workspace.BaseSnapsho
 			baseFiles = make(map[string]workspace.BaseSnapshotFile, len(states))
 			for p := range states {
 				if entry, ok := m.Lookup(p); ok && entry.Kind != lazyfs.KindDir {
+					relPath, relErr := RelPath(s.WS, entry.Path)
+					if relErr != nil {
+						relPath = strings.TrimPrefix(entry.Path, "/")
+					}
 					baseFiles[p] = workspace.BaseSnapshotFile{
 						Path:        entry.Path,
-						RelPath:     strings.TrimPrefix(entry.Path, "/"),
+						RelPath:     relPath,
 						ContentHash: entry.ContentHash,
 						Mode:        entry.Mode,
 						Size:        entry.Size,
@@ -231,14 +235,17 @@ func (s OverlayEditSource) Edits(ctx context.Context, base workspace.BaseSnapsho
 	found.Files = map[string]WorkingFile{}
 	var ignore *workspace.Ignore
 	for _, p := range paths {
-		if len(redirects) > 0 && mountd.IsRedirectedPath(redirects, p) {
-			continue
-		}
 		state := states[p]
 		baseFile, tracked := lookupBase(p)
 		rel, err := RelPath(s.WS, p)
 		if err != nil {
+			if len(redirects) > 0 && mountd.IsRedirectedPath(redirects, p) {
+				continue
+			}
 			return found, err
+		}
+		if len(redirects) > 0 && mountd.IsRedirectedPath(redirects, rel) {
+			continue
 		}
 		if state.exists && !tracked {
 			if ShouldSkip(rel, nil) {
@@ -343,7 +350,7 @@ func (s OverlayEditSource) applyAncestorEditsDelta(loadManifest func() (*lazyfs.
 			if err != nil {
 				return nil, err
 			}
-			matches := collectBaseEntriesMatching(m, delta, edit.OldPath)
+			matches := collectBaseEntriesMatching(s.WS, m, delta, edit.OldPath)
 			moved := make(map[string]*workspace.BaseSnapshotFile, len(matches))
 			oldTrim := strings.TrimRight(edit.OldPath, "/")
 			newTrim := strings.TrimRight(edit.Path, "/")
@@ -386,7 +393,7 @@ func (s OverlayEditSource) applyAncestorEditsDelta(loadManifest func() (*lazyfs.
 			if err != nil {
 				return nil, err
 			}
-			matches := collectBaseEntriesMatching(m, delta, edit.OldPath)
+			matches := collectBaseEntriesMatching(s.WS, m, delta, edit.OldPath)
 			copiedMap := make(map[string]*workspace.BaseSnapshotFile, len(matches))
 			oldTrim := strings.TrimRight(edit.OldPath, "/")
 			newTrim := strings.TrimRight(edit.Path, "/")
@@ -458,9 +465,15 @@ func manifestFilesUnderDir(m *lazyfs.Manifest, dir string) []lazyfs.BaseEntry {
 	return out
 }
 
-func collectBaseEntriesMatching(m *lazyfs.Manifest, delta map[string]*workspace.BaseSnapshotFile, oldPath string) map[string]workspace.BaseSnapshotFile {
+func collectBaseEntriesMatching(ws workspace.Config, m *lazyfs.Manifest, delta map[string]*workspace.BaseSnapshotFile, oldPath string) map[string]workspace.BaseSnapshotFile {
 	out := map[string]workspace.BaseSnapshotFile{}
 	oldPrefix := strings.TrimRight(oldPath, "/") + "/"
+	relFor := func(p string) string {
+		if r, err := RelPath(ws, p); err == nil {
+			return r
+		}
+		return strings.TrimPrefix(p, "/")
+	}
 	if entry, ok := m.Lookup(oldPath); ok {
 		if entry.Kind == lazyfs.KindDir {
 			for _, child := range manifestFilesUnderDir(m, oldPath) {
@@ -469,7 +482,7 @@ func collectBaseEntriesMatching(m *lazyfs.Manifest, delta map[string]*workspace.
 				}
 				out[child.Path] = workspace.BaseSnapshotFile{
 					Path:        child.Path,
-					RelPath:     strings.TrimPrefix(child.Path, "/"),
+					RelPath:     relFor(child.Path),
 					ContentHash: child.ContentHash,
 					Mode:        child.Mode,
 					Size:        child.Size,
@@ -478,7 +491,7 @@ func collectBaseEntriesMatching(m *lazyfs.Manifest, delta map[string]*workspace.
 		} else if _, overridden := delta[entry.Path]; !overridden {
 			out[entry.Path] = workspace.BaseSnapshotFile{
 				Path:        entry.Path,
-				RelPath:     strings.TrimPrefix(entry.Path, "/"),
+				RelPath:     relFor(entry.Path),
 				ContentHash: entry.ContentHash,
 				Mode:        entry.Mode,
 				Size:        entry.Size,

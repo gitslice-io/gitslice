@@ -20,7 +20,6 @@ type fakeChangesetMCP struct {
 	treeFiles     map[string]map[string][]byte // rootTreeID -> path -> data
 	changesets    map[string]*corev1.Changeset
 	openList      []*corev1.Changeset
-	intents       []*corev1.PathIntent
 	checkRuns     map[string][]*corev1.CheckRun // changesetID -> runs
 
 	createCalls   []*corev1.CreateChangesetRequest
@@ -183,10 +182,6 @@ func (f *fakeChangesetMCP) GetChangeset(_ context.Context, req *corev1.GetChange
 
 func (f *fakeChangesetMCP) ListChangesets(_ context.Context, _ *corev1.ListChangesetsRequest) (*corev1.ListChangesetsResponse, error) {
 	return &corev1.ListChangesetsResponse{Changesets: f.openList}, nil
-}
-
-func (f *fakeChangesetMCP) ListPathIntents(_ context.Context, _ *corev1.ListPathIntentsRequest) (*corev1.ListPathIntentsResponse, error) {
-	return &corev1.ListPathIntentsResponse{Intents: f.intents}, nil
 }
 
 func (f *fakeChangesetMCP) SubmitChangeset(_ context.Context, req *corev1.SubmitChangesetRequest) (*corev1.SubmitChangesetResponse, error) {
@@ -826,5 +821,128 @@ func TestUpdateChangeset_StackedAndStaleParentAndSubmit(t *testing.T) {
 	lastUpd := f.updateCalls[len(f.updateCalls)-1]
 	if lastUpd.GetBasePatchsetId() != "ps_parent_2" {
 		t.Fatalf("expected BasePatchsetId=ps_parent_2, got %q", lastUpd.GetBasePatchsetId())
+	}
+}
+
+type fakeLandQueueMCP struct {
+	enqueueCalls []*corev1.EnqueueLandRequest
+	statusCalls  []*corev1.GetLandStatusRequest
+	cancelCalls  []*corev1.CancelLandRequest
+	enqueueResp  *corev1.LandQueueEntry
+	enqueueErr   error
+	statusResp   *corev1.LandQueueEntry
+	cancelResp   *corev1.LandQueueEntry
+}
+
+func (f *fakeLandQueueMCP) EnqueueLand(_ context.Context, req *corev1.EnqueueLandRequest) (*corev1.LandQueueEntry, error) {
+	f.enqueueCalls = append(f.enqueueCalls, req)
+	if f.enqueueErr != nil {
+		return nil, f.enqueueErr
+	}
+	return f.enqueueResp, nil
+}
+
+func (f *fakeLandQueueMCP) GetLandStatus(_ context.Context, req *corev1.GetLandStatusRequest) (*corev1.LandQueueEntry, error) {
+	f.statusCalls = append(f.statusCalls, req)
+	return f.statusResp, nil
+}
+
+func (f *fakeLandQueueMCP) ListLandQueue(_ context.Context, _ *corev1.ListLandQueueRequest) (*corev1.ListLandQueueResponse, error) {
+	return &corev1.ListLandQueueResponse{}, nil
+}
+
+func (f *fakeLandQueueMCP) CancelLand(_ context.Context, req *corev1.CancelLandRequest) (*corev1.LandQueueEntry, error) {
+	f.cancelCalls = append(f.cancelCalls, req)
+	return f.cancelResp, nil
+}
+
+func TestLandChangeset_QueueAndFallback(t *testing.T) {
+	f := newFakeChangesetMCP()
+	f.changesets["cs_land123456"] = &corev1.Changeset{
+		Id:                "cs_land123456",
+		Title:             "Queue me",
+		Status:            "draft",
+		CurrentPatchsetId: "ps_1",
+	}
+	lq := &fakeLandQueueMCP{
+		enqueueResp: &corev1.LandQueueEntry{
+			Id:            "lq_1",
+			ChangesetId:   "cs_land123456",
+			State:         "queued",
+			Position:      2,
+			AutoMerge:     true,
+			WaitForChecks: true,
+		},
+		statusResp: &corev1.LandQueueEntry{
+			Id:          "lq_1",
+			ChangesetId: "cs_land123456",
+			State:       "landed",
+			CommitId:    "commit-q-landed",
+		},
+		cancelResp: &corev1.LandQueueEntry{
+			Id:          "lq_1",
+			ChangesetId: "cs_land123456",
+			State:       "canceled",
+		},
+	}
+
+	b := f.backend()
+	b.deps.LandQueue = lq
+
+	// 1. Enqueue defaults auto_merge=true, wait_for_checks=true.
+	res, err := b.landChangeset(context.Background(), mustMarshalArgs(t, map[string]any{
+		"changeset": "cs_land123456",
+	}))
+	if err != nil {
+		t.Fatalf("landChangeset enqueue failed: %v", err)
+	}
+	out := res.(map[string]any)
+	if out["status"] != "queued" || out["land_entry_id"] != "lq_1" || out["position"] != int32(2) {
+		t.Fatalf("unexpected enqueue output: %+v", out)
+	}
+	if len(lq.enqueueCalls) != 1 || !lq.enqueueCalls[0].GetAutoMerge() || !lq.enqueueCalls[0].GetWaitForChecks() {
+		t.Fatalf("unexpected enqueue req: %+v", lq.enqueueCalls)
+	}
+
+	// 2. Status query.
+	res, err = b.landChangeset(context.Background(), mustMarshalArgs(t, map[string]any{
+		"changeset": "cs_land123456",
+		"status":    true,
+	}))
+	if err != nil {
+		t.Fatalf("landChangeset status failed: %v", err)
+	}
+	out = res.(map[string]any)
+	if out["status"] != "landed" || out["commit_id"] != "commit-q-landed" {
+		t.Fatalf("unexpected status output: %+v", out)
+	}
+
+	// 3. Cancel.
+	res, err = b.landChangeset(context.Background(), mustMarshalArgs(t, map[string]any{
+		"changeset": "cs_land123456",
+		"cancel":    true,
+	}))
+	if err != nil {
+		t.Fatalf("landChangeset cancel failed: %v", err)
+	}
+	out = res.(map[string]any)
+	if out["status"] != "canceled" {
+		t.Fatalf("unexpected cancel output: %+v", out)
+	}
+
+	// 4. Graceful fallback to SubmitChangeset when EnqueueLand returns Unimplemented.
+	lq.enqueueErr = grpcstatus.Error(codes.Unimplemented, "not implemented")
+	res, err = b.landChangeset(context.Background(), mustMarshalArgs(t, map[string]any{
+		"changeset": "cs_land123456",
+	}))
+	if err != nil {
+		t.Fatalf("landChangeset fallback failed: %v", err)
+	}
+	out = res.(map[string]any)
+	if out["status"] != "submitted" || out["commit_id"] != "commit-landed" {
+		t.Fatalf("unexpected fallback output: %+v", out)
+	}
+	if len(f.submitCalls) != 1 {
+		t.Fatalf("expected 1 SubmitChangeset fallback call, got %d", len(f.submitCalls))
 	}
 }

@@ -141,15 +141,15 @@ func TestMountServesASliceLazily(t *testing.T) {
 
 	// Listing costs nothing; the first read of a file fetches it and the small
 	// files beside it.
-	entries, err := os.ReadDir(filepath.Join(dir, "acme", "payment", "src"))
+	entries, err := os.ReadDir(workspaceDiskPath(dir, "acme/payment/src"))
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("listing src = %v, %v", entries, err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "acme", "payment", "src", "main.go"))
+	data, err := os.ReadFile(workspaceDiskPath(dir, "acme/payment/src/main.go"))
 	if err != nil || string(data) != "package main\n" {
 		t.Fatalf("read main.go = %q, %v", data, err)
 	}
-	data, err = os.ReadFile(filepath.Join(dir, "acme", "payment", "src", "util.go"))
+	data, err = os.ReadFile(workspaceDiskPath(dir, "acme/payment/src/util.go"))
 	if err != nil || string(data) != "package main // util\n" {
 		t.Fatalf("read util.go = %q, %v", data, err)
 	}
@@ -157,12 +157,12 @@ func TestMountServesASliceLazily(t *testing.T) {
 	if status.Daemon.Fetches != 0 && status.Daemon.Fetches != 1 {
 		t.Fatalf("reading two files of one directory fetched %d times, want at most one", status.Daemon.Fetches)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "acme", "payment", "README.md"), []byte("x"), 0o644); !errors.Is(err, syscall.EROFS) {
+	if err := os.WriteFile(workspaceDiskPath(dir, "acme/payment/README.md"), []byte("x"), 0o644); !errors.Is(err, syscall.EROFS) {
 		t.Fatalf("write: err = %v, want EROFS", err)
 	}
 
 	// gs fetch warms the rest from inside the mount.
-	out := runCLI(t, home, filepath.Join(dir, "acme", "payment"), "fetch")
+	out := runCLI(t, home, workspaceDiskPath(dir, "acme/payment"), "fetch")
 	if !strings.Contains(out, "fetched ") {
 		t.Fatalf("gs fetch output: %s", out)
 	}
@@ -192,7 +192,7 @@ func TestMountServesASliceLazily(t *testing.T) {
 	if status.ID != id {
 		t.Fatalf("remount made a new workspace %s, want %s", status.ID, id)
 	}
-	if data, err := os.ReadFile(filepath.Join(dir, "acme", "payment", "docs", "guide.md")); err != nil || string(data) != "# Guide\n" {
+	if data, err := os.ReadFile(workspaceDiskPath(dir, "acme/payment/docs/guide.md")); err != nil || string(data) != "# Guide\n" {
 		t.Fatalf("read guide.md after remount = %q, %v", data, err)
 	}
 	readStatus()
@@ -227,7 +227,7 @@ func TestMountKeepsEditsLocalUntilCreate(t *testing.T) {
 
 	dir := filepath.Join(t.TempDir(), "payment")
 	startMount(t, home, workspace, "acme/payment", dir)
-	app := filepath.Join(dir, "acme", "payment")
+	app := workspaceDiskPath(dir, "acme/payment")
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -347,8 +347,8 @@ func TestMountSyncsAndSwitchesThroughItsLayers(t *testing.T) {
 	mountHome := t.TempDir()
 	loginTestCLI(t, ts, mountHome, upstream)
 	dir := filepath.Join(t.TempDir(), "payment")
-	startMount(t, mountHome, upstream, "--prefetch", "acme/payment/src/**", "acme/payment", dir)
-	app := filepath.Join(dir, "acme", "payment")
+	startMount(t, mountHome, upstream, "--prefetch", "src/**", "acme/payment", dir)
+	app := workspaceDiskPath(dir, "acme/payment")
 	// --prefetch fetches src/ in the background, before anything reads it.
 	for i := 0; ; i++ {
 		var status struct {
@@ -398,7 +398,7 @@ func TestMountSyncsAndSwitchesThroughItsLayers(t *testing.T) {
 			writeWorkspaceFile(t, upstream, "acme/payment/"+rel, content)
 		}
 		for _, rel := range remove {
-			if err := os.Remove(filepath.Join(upstream, "acme", "payment", rel)); err != nil {
+			if err := os.Remove(workspaceDiskPath(upstream, "acme/payment/"+rel)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -531,7 +531,7 @@ func TestMountSyncMergesAChangesetOutsideATree(t *testing.T) {
 	loginTestCLI(t, ts, mountHome, upstream)
 	dir := filepath.Join(t.TempDir(), "payment")
 	startMount(t, mountHome, upstream, "acme/payment", dir)
-	app := filepath.Join(dir, "acme", "payment")
+	app := workspaceDiskPath(dir, "acme/payment")
 	write := func(rel, content string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(app, rel), []byte(content), 0o644); err != nil {
@@ -648,7 +648,7 @@ func TestMountWorksWithoutTheServer(t *testing.T) {
 	loginTestCLI(t, ts, mountHome, upstream)
 	dir := filepath.Join(t.TempDir(), "payment")
 	startMount(t, mountHome, upstream, "acme/payment", dir)
-	app := filepath.Join(dir, "acme", "payment")
+	app := workspaceDiskPath(dir, "acme/payment")
 	if data, err := os.ReadFile(filepath.Join(app, "src", "main.go")); err != nil || string(data) != "package main\n" {
 		t.Fatalf("read main.go online = %q, %v", data, err)
 	}
@@ -759,7 +759,7 @@ func TestMountSupervisorServesEveryMountInOneProcess(t *testing.T) {
 			t.Fatalf("gs mount %s: %s", dir, out)
 		}
 	}
-	appA, appB := filepath.Join(dirA, "acme", "payment"), filepath.Join(dirB, "acme", "payment")
+	appA, appB := workspaceDiskPath(dirA, "acme/payment"), workspaceDiskPath(dirB, "acme/payment")
 
 	// Both serve the slice, from the one process, with layers of their own.
 	for _, app := range []string{appA, appB} {
@@ -860,7 +860,7 @@ func TestInitLazyCreatesAMountAndMountBringsItBack(t *testing.T) {
 	if out := runCLI(t, mountHome, elsewhere, "init", "--lazy", "acme/payment", dir); !strings.Contains(out, "mounted acme:payment at "+dir) || strings.Contains(out, "cd \"$PWD\"") {
 		t.Fatalf("gs init --lazy <slice> <dir>: %s", out)
 	}
-	app := filepath.Join(dir, "acme", "payment")
+	app := workspaceDiskPath(dir, "acme/payment")
 	if data, err := os.ReadFile(filepath.Join(app, "src", "main.go")); err != nil || string(data) != "package main\n" {
 		t.Fatalf("read through the new mount = %q, %v", data, err)
 	}
@@ -887,11 +887,11 @@ func TestInitLazyCreatesAMountAndMountBringsItBack(t *testing.T) {
 
 	// At the current directory, with a prefetch: the shell has to re-enter it.
 	here := t.TempDir()
-	out := runCLI(t, mountHome, here, "init", "--lazy", "--prefetch", "acme/payment/docs/**", "acme/payment")
+	out := runCLI(t, mountHome, here, "init", "--lazy", "--prefetch", "docs/**", "acme/payment")
 	if !strings.Contains(out, "mounted acme:payment at "+here) || !strings.Contains(out, "cd \"$PWD\"") {
 		t.Fatalf("gs init --lazy <slice>: %s", out)
 	}
-	if data, err := os.ReadFile(filepath.Join(here, "acme", "payment", "docs", "guide.md")); err != nil || string(data) != "# Guide\n" {
+	if data, err := os.ReadFile(workspaceDiskPath(here, "acme/payment/docs/guide.md")); err != nil || string(data) != "# Guide\n" {
 		t.Fatalf("read through the mount at the current directory = %q, %v", data, err)
 	}
 	runCLI(t, mountHome, elsewhere, "unmount", here)

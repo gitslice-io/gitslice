@@ -3,7 +3,6 @@ package cli_test
 import (
 	"bytes"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -52,7 +51,7 @@ func TestMinimalCLIJourney(t *testing.T) {
 	}
 	hydratedWorkspace := t.TempDir()
 	runCLI(t, home, hydratedWorkspace, "init", "acme/payment")
-	gotLarge, err := os.ReadFile(filepath.Join(hydratedWorkspace, "acme", "payment", "large.txt"))
+	gotLarge, err := os.ReadFile(workspaceDiskPath(hydratedWorkspace, "acme/payment/large.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}

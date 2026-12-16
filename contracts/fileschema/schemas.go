@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gopkg.in/yaml.v3"
 )
 
@@ -22,6 +23,10 @@ const ConfigPath = ".gitslice/schemas.yaml"
 type Config struct {
 	Version int    `yaml:"version"`
 	Rules   []Rule `yaml:"rules"`
+}
+
+type rawUnifiedSection struct {
+	Rules []Rule `yaml:"rules"`
 }
 
 // Rule binds path globs (relative to the folder owning .gitslice/schemas.yaml)
@@ -47,7 +52,7 @@ func (v Violation) Error() string {
 	return fmt.Sprintf("%s: %s", v.File, v.Message)
 }
 
-// ParseConfig parses and validates a .gitslice/schemas.yaml document.
+// ParseConfig parses and validates a legacy .gitslice/schemas.yaml document.
 func ParseConfig(raw []byte) (*Config, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
@@ -58,33 +63,127 @@ func ParseConfig(raw []byte) (*Config, error) {
 	if cfg.Version != 1 {
 		return nil, fmt.Errorf("%s: unsupported version %d (must be 1)", ConfigPath, cfg.Version)
 	}
+	return validateConfig(ConfigPath, cfg.Rules)
+}
+
+// ParseUnifiedConfig extracts and validates the schemas section from a unified
+// .gitslice/config.yaml document. Returns (nil, false, nil) when the schemas
+// section is absent.
+func ParseUnifiedConfig(raw []byte) (*Config, bool, error) {
+	env, err := gitslicecfg.ParseUnifiedEnvelope(raw)
+	if err != nil {
+		return nil, false, err
+	}
+	if env.Schemas == nil {
+		return nil, false, nil
+	}
+	cfg, err := ParseUnifiedNode(env.Schemas)
+	if err != nil {
+		return nil, false, err
+	}
+	return cfg, true, nil
+}
+
+// ParseUnifiedNode parses the raw YAML node of the top-level "schemas" section
+// inside .gitslice/config.yaml. Accepts either a sequence of rules or a mapping
+// with a "rules" key.
+func ParseUnifiedNode(node *yaml.Node) (*Config, error) {
+	resolved, err := gitslicecfg.CloneNodeWithoutAliases(node)
+	if err != nil {
+		return nil, fmt.Errorf("%s: schemas: %w", gitslicecfg.UnifiedConfigPath, err)
+	}
+	if resolved == nil || resolved.Kind == 0 {
+		return validateConfig(gitslicecfg.UnifiedConfigPath, nil)
+	}
+	switch resolved.Kind {
+	case yaml.SequenceNode:
+		var rules []Rule
+		if err := gitslicecfg.DecodeNodeStrict(resolved, &rules); err != nil {
+			return nil, fmt.Errorf("%s: schemas: %w", gitslicecfg.UnifiedConfigPath, err)
+		}
+		return validateConfig(gitslicecfg.UnifiedConfigPath, rules)
+	case yaml.MappingNode:
+		var sec rawUnifiedSection
+		if err := gitslicecfg.DecodeNodeStrict(resolved, &sec); err != nil {
+			return nil, fmt.Errorf("%s: schemas: %w", gitslicecfg.UnifiedConfigPath, err)
+		}
+		return validateConfig(gitslicecfg.UnifiedConfigPath, sec.Rules)
+	default:
+		return nil, fmt.Errorf("%s: schemas must be a list of rules or a mapping", gitslicecfg.UnifiedConfigPath)
+	}
+}
+
+// ParseFile parses either a unified .gitslice/config.yaml or legacy
+// .gitslice/schemas.yaml based on configPath.
+func ParseFile(configPath string, raw []byte) (*Config, bool, error) {
+	if gitslicecfg.IsUnifiedConfigPath(configPath) {
+		return ParseUnifiedConfig(raw)
+	}
+	cfg, err := ParseConfig(raw)
+	if err != nil {
+		return nil, false, err
+	}
+	return cfg, true, nil
+}
+
+// IsConfigPath reports whether p is a unified .gitslice/config.yaml or legacy
+// .gitslice/schemas.yaml path.
+func IsConfigPath(p string) bool {
+	if gitslicecfg.IsUnifiedConfigPath(p) {
+		return true
+	}
+	cleaned := path.Clean(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/")))
+	return cleaned == ConfigPath || strings.HasSuffix(cleaned, "/"+ConfigPath)
+}
+
+// NewResolver creates a memoized Resolver[*Config] that resolves the schemas
+// section from .gitslice/config.yaml first, falling back to legacy
+// .gitslice/schemas.yaml during transition.
+func NewResolver(read gitslicecfg.ReadConfigFunc) *gitslicecfg.Resolver[*Config] {
+	return gitslicecfg.NewSectionResolver(
+		ConfigPath,
+		read,
+		func(_ string, data []byte) (*Config, bool, error) {
+			return ParseUnifiedConfig(data)
+		},
+		func(_ string, data []byte) (*Config, error) {
+			return ParseConfig(data)
+		},
+	)
+}
+
+func validateConfig(label string, rules []Rule) (*Config, error) {
+	cfg := &Config{
+		Version: 1,
+		Rules:   rules,
+	}
 	for i, r := range cfg.Rules {
 		if len(r.Paths) == 0 {
-			return nil, fmt.Errorf("%s: rules[%d].paths must be non-empty", ConfigPath, i)
+			return nil, fmt.Errorf("%s: rules[%d].paths must be non-empty", label, i)
 		}
 		for _, p := range r.Paths {
 			if strings.TrimSpace(p) == "" {
-				return nil, fmt.Errorf("%s: rules[%d].paths contains an empty glob", ConfigPath, i)
+				return nil, fmt.Errorf("%s: rules[%d].paths contains an empty glob", label, i)
 			}
 			if _, err := doublestar.Match(p, "a"); err != nil {
-				return nil, fmt.Errorf("%s: rules[%d] invalid glob %q: %w", ConfigPath, i, p, err)
+				return nil, fmt.Errorf("%s: rules[%d] invalid glob %q: %w", label, i, p, err)
 			}
 		}
 		if strings.TrimSpace(r.Schema) == "" && strings.TrimSpace(r.FrontmatterSchema) == "" {
-			return nil, fmt.Errorf("%s: rules[%d] must set schema or frontmatter_schema", ConfigPath, i)
+			return nil, fmt.Errorf("%s: rules[%d] must set schema or frontmatter_schema", label, i)
 		}
 		if strings.TrimSpace(r.Schema) != "" && strings.TrimSpace(r.FrontmatterSchema) != "" {
-			return nil, fmt.Errorf("%s: rules[%d] cannot set both schema and frontmatter_schema", ConfigPath, i)
+			return nil, fmt.Errorf("%s: rules[%d] cannot set both schema and frontmatter_schema", label, i)
 		}
 		schemaRef := strings.TrimSpace(r.Schema)
 		if schemaRef == "" {
 			schemaRef = strings.TrimSpace(r.FrontmatterSchema)
 		}
 		if _, err := ResolveConfinedSchemaPath("/", schemaRef); err != nil {
-			return nil, fmt.Errorf("%s: rules[%d]: %w", ConfigPath, i, err)
+			return nil, fmt.Errorf("%s: rules[%d]: %w", label, i, err)
 		}
 	}
-	return &cfg, nil
+	return cfg, nil
 }
 
 // MatchingRules returns every rule in cfg whose path globs match relPath

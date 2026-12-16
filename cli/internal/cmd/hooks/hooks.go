@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -22,20 +21,22 @@ import (
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	hookcontract "gitslice.io/gitslice/contracts/hooks"
 	"gitslice.io/gitslice/core/objectid"
-	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-// TrustStore holds per-workspace trusted .gitslice/hooks.yaml content hashes.
+// TrustStore holds per-workspace trusted hook config content hashes
+// (.gitslice/config.yaml or legacy .gitslice/hooks.yaml).
 type TrustStore struct {
 	// Workspaces maps absWorkspaceRoot -> configSlicePath -> sha256Hex.
 	Workspaces map[string]map[string]string `json:"workspaces"`
 }
 
-// DiscoveredFile represents a .gitslice/hooks.yaml file discovered in the
-// workspace's landed base snapshot along with its parse and trust state.
+// DiscoveredFile represents a hook config file (.gitslice/config.yaml with a
+// hooks section, or legacy .gitslice/hooks.yaml) discovered in the workspace's
+// landed base snapshot along with its parse and trust state.
 type DiscoveredFile struct {
 	Path    string
 	Dir     string
@@ -99,16 +100,16 @@ func canonicalWorkspaceKey(root string) (string, error) {
 	return abs, nil
 }
 
-// IsHooksConfigPath reports whether p is a .gitslice/hooks.yaml path.
+// IsHooksConfigPath reports whether p is a unified .gitslice/config.yaml or
+// legacy .gitslice/hooks.yaml path.
 func IsHooksConfigPath(p string) bool {
-	cleaned := path.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
-	return path.Base(cleaned) == "hooks.yaml" && path.Base(path.Dir(cleaned)) == ".gitslice"
+	return hookcontract.IsConfigPath(p)
 }
 
-// FolderForHooksPath returns the owning slice folder for a .gitslice/hooks.yaml path.
+// FolderForHooksPath returns the owning slice folder for a .gitslice/config.yaml
+// or legacy .gitslice/hooks.yaml path.
 func FolderForHooksPath(p string) string {
-	cleaned := path.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
-	dir := path.Dir(path.Dir(cleaned))
+	dir := gitslicecfg.ConfigDir(p, hookcontract.ConfigName)
 	if dir == "." || dir == "/" {
 		return ""
 	}
@@ -172,8 +173,10 @@ func readRemoteFileBytes(
 	return read.Data, true, nil
 }
 
-// DiscoverBaseHookFiles finds and parses every .gitslice/hooks.yaml file in base
-// and annotates each entry with its per-workspace trust state.
+// DiscoverBaseHookFiles finds and parses every hook config in base — preferring
+// unified .gitslice/config.yaml (when it defines a hooks section) over legacy
+// .gitslice/hooks.yaml in the same folder — and annotates each entry with its
+// per-workspace trust state.
 func DiscoverBaseHookFiles(
 	app clibase.App,
 	deps Deps,
@@ -183,16 +186,35 @@ func DiscoverBaseHookFiles(
 	root string,
 	base workspace.BaseSnapshot,
 ) ([]DiscoveredFile, error) {
-	var cfgPaths []string
+	type dirCandidates struct {
+		unified string
+		legacy  string
+	}
+	byDir := map[string]*dirCandidates{}
 	for p := range base.Files {
-		if IsHooksConfigPath(p) {
-			cfgPaths = append(cfgPaths, p)
+		if !IsHooksConfigPath(p) {
+			continue
+		}
+		dir := FolderForHooksPath(p)
+		cand := byDir[dir]
+		if cand == nil {
+			cand = &dirCandidates{}
+			byDir[dir] = cand
+		}
+		if gitslicecfg.IsUnifiedConfigPath(p) {
+			cand.unified = p
+		} else {
+			cand.legacy = p
 		}
 	}
-	if len(cfgPaths) == 0 {
+	if len(byDir) == 0 {
 		return nil, nil
 	}
-	sort.Strings(cfgPaths)
+	dirs := make([]string, 0, len(byDir))
+	for dir := range byDir {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
 
 	wsKey, err := canonicalWorkspaceKey(root)
 	if err != nil {
@@ -204,15 +226,55 @@ func DiscoverBaseHookFiles(
 	}
 	trustedMap := trustStore.Workspaces[wsKey]
 
-	out := make([]DiscoveredFile, 0, len(cfgPaths))
-	for _, cfgPath := range cfgPaths {
-		bf := base.Files[cfgPath]
-		data, exists, err := readRemoteFileBytes(deps, ctx, repo, cache, base.CommitID, bf, true)
-		if err != nil {
+	out := make([]DiscoveredFile, 0, len(dirs))
+	for _, dir := range dirs {
+		cand := byDir[dir]
+		if cand.unified != "" {
+			bf := base.Files[cand.unified]
+			data, exists, readErr := readRemoteFileBytes(deps, ctx, repo, cache, base.CommitID, bf, true)
+			if readErr != nil {
+				out = append(out, DiscoveredFile{
+					Path:  cand.unified,
+					Dir:   dir,
+					Error: readErr.Error(),
+				})
+				continue
+			}
+			if exists {
+				parsed, present, parseErr := hookcontract.ParseFile(cand.unified, data)
+				if parseErr != nil {
+					out = append(out, DiscoveredFile{
+						Path:    cand.unified,
+						Dir:     dir,
+						Hash:    sha256Hex(data),
+						Trusted: trustedMap != nil && trustedMap[cand.unified] == sha256Hex(data),
+						Error:   parseErr.Error(),
+					})
+					continue
+				}
+				if present {
+					hash := sha256Hex(data)
+					out = append(out, DiscoveredFile{
+						Path:    cand.unified,
+						Dir:     dir,
+						Hash:    hash,
+						File:    parsed,
+						Trusted: trustedMap != nil && trustedMap[cand.unified] == hash,
+					})
+					continue
+				}
+			}
+		}
+		if cand.legacy == "" {
+			continue
+		}
+		bf := base.Files[cand.legacy]
+		data, exists, readErr := readRemoteFileBytes(deps, ctx, repo, cache, base.CommitID, bf, true)
+		if readErr != nil {
 			out = append(out, DiscoveredFile{
-				Path:  cfgPath,
-				Dir:   FolderForHooksPath(cfgPath),
-				Error: err.Error(),
+				Path:  cand.legacy,
+				Dir:   dir,
+				Error: readErr.Error(),
 			})
 			continue
 		}
@@ -220,14 +282,13 @@ func DiscoverBaseHookFiles(
 			continue
 		}
 		hash := sha256Hex(data)
-		dir := FolderForHooksPath(cfgPath)
-		parsed, parseErr := hookcontract.Parse(dir, data)
+		parsed, _, parseErr := hookcontract.ParseFile(cand.legacy, data)
 		item := DiscoveredFile{
-			Path:    cfgPath,
+			Path:    cand.legacy,
 			Dir:     dir,
 			Hash:    hash,
 			File:    parsed,
-			Trusted: trustedMap != nil && trustedMap[cfgPath] == hash,
+			Trusted: trustedMap != nil && trustedMap[cand.legacy] == hash,
 		}
 		if parseErr != nil {
 			item.Error = parseErr.Error()
@@ -729,19 +790,9 @@ func workspaceRootFrom(dir string) (string, error) {
 }
 
 func workspaceRelPath(ws workspace.Config, globalPath string) (string, error) {
-	cleaned, err := workspace.CleanGlobalPath(globalPath)
+	rel, err := workspace.RelPath(ws, globalPath)
 	if err != nil {
-		return "", err
+		return "", translateWorkspaceError(err)
 	}
-	if err := translateWorkspaceError(workspace.EnsureNotReservedGsPath(cleaned)); err != nil {
-		return "", err
-	}
-	if paths.InAnyPrefix(ws.IncludedPaths, cleaned) {
-		rel := strings.TrimPrefix(cleaned, "/")
-		if rel == "" {
-			return "", clibase.UserError("outside_slice", "path is outside the workspace slice: "+globalPath, "Use a file path under the workspace's bound slice.")
-		}
-		return rel, nil
-	}
-	return "", clibase.UserError("outside_slice", "path is outside the workspace slice: "+globalPath, "Use a file path under the workspace's bound slice.")
+	return rel, nil
 }

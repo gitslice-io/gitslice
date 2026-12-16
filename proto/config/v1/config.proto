@@ -1,0 +1,140 @@
+syntax = "proto3";
+
+package gitslice.config.v1;
+
+import "proto/config/v1/agent.proto";
+import "proto/config/v1/automations.proto";
+import "proto/config/v1/cache.proto";
+import "proto/config/v1/doc_options.proto";
+import "proto/config/v1/hooks.proto";
+import "proto/config/v1/merge.proto";
+import "proto/config/v1/owners.proto";
+
+option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
+
+// ConfigFile is the canonical schema for .gitslice/config.yaml.
+// Unified per-folder configuration combining path ownership, merge policies, warm build caches, local hooks, agent harness settings, file schema validation rules, CI checks, and automations.
+message ConfigFile {
+  option (file_doc) = {
+    filename: "config.yaml"
+    slug: "config"
+    title: ".gitslice/config.yaml"
+    guide_section: "concepts"
+    guide_label: "Concepts guide"
+    resolution: "Unified per-folder config resolved nearest-first along the folder spine (bounded at /<account>), taking precedence over legacy per-file .gitslice/*.yaml configs. Automations may also be split into .gitslice/automations/*.yaml files."
+  };
+
+  // Schema version; must be 1.
+  int32 version = 1 [(field_doc) = {
+    required: true
+    allowed_values: ["1"]
+  }];
+
+  // Owning folder path populated by the parser.
+  string dir = 2 [(field_doc) = {internal: true}];
+
+  // Path-level review ownership rules and human-review guardrails (accepts either a list of OwnerRule entries or an OwnersSection object).
+  OwnersSection owners = 3 [(field_doc) = {yaml_type: "OwnerRule[] | OwnersSection"}];
+
+  // Per-folder and per-path merge policies and hot-file conflict resolution strategies (accepts either a MergeSection object or a list of MergeRule entries).
+  MergeSection merge = 4 [(field_doc) = {yaml_type: "MergeSection | MergeRule[]"}];
+
+  // Declarative warm build-cache directory mounts (accepts either a CacheSection object or a list of CacheMount entries).
+  CacheSection cache = 5 [(field_doc) = {yaml_type: "CacheSection | CacheMount[]"}];
+
+  // Ordered list of local workspace hooks executed on matching lifecycle events.
+  repeated HookSpec hooks = 6;
+
+  // Slice-level coding agent guides, ignore globs, verification commands, skills, MCP hints, and target harnesses.
+  AgentSection agent = 7;
+
+  // JSON Schema validation rules for JSON, YAML, and Markdown frontmatter files (accepts either a list of FileSchemaRule entries or a SchemasSection object).
+  SchemasSection schemas = 8 [(field_doc) = {yaml_type: "FileSchemaRule[] | SchemasSection"}];
+
+  // Optional default settings inherited by entries in checks and automations unless overridden.
+  AutomationDefaults defaults = 9;
+
+  // Map of DNS-safe sidecar host name to sidecar container spec for containerized bash checks and automations.
+  map<string, ServiceSpec> services = 10;
+
+  // Map of local CI check ID to check definition (defaults to on: [changeset.created, changeset.updated] and required: true, and supports top-level run/script bash shorthand).
+  map<string, Automation> checks = 11;
+
+  // Map of local automation ID to event-driven, scheduled, webhook, or manual automation definition.
+  map<string, Automation> automations = 12;
+}
+
+// OwnersSection configures path-level review ownership and agent review guardrails inside .gitslice/config.yaml.
+message OwnersSection {
+  // Ordered list of path ownership and approval threshold rules (first matching rule per path wins).
+  repeated OwnerRule rules = 1;
+
+  // When true, any changeset authored or co-authored by an agent identity touching paths governed by this folder requires at least one human approval.
+  bool require_human_review_for_agents = 2 [(field_doc) = {default_value: "false"}];
+
+  // When true, edits to agent harness guides, skill directories, and .gitslice/ config files require at least one human owner approval (never agent self-approval).
+  bool protect_agent_harness = 3 [(field_doc) = {default_value: "false"}];
+}
+
+// MergeSection configures merge policies and hot-file conflict resolution strategies inside .gitslice/config.yaml.
+message MergeSection {
+  // When true, stale changesets touching paths governed by this folder auto-merge onto the latest base on submit. When false, auto-merge on submit is explicitly disabled even if an ancestor folder enables it.
+  optional bool merge_on_submit = 1;
+
+  // Ordered list of path-based merge policy and hot-file conflict resolution rules (first matching rule wins).
+  repeated MergeRule rules = 2;
+}
+
+// CacheSection configures declarative warm build-cache directory mounts inside .gitslice/config.yaml.
+message CacheSection {
+  // Warm build-cache directory mounts configured for this folder.
+  repeated CacheMount mounts = 1 [(field_doc) = {required: true}];
+}
+
+// AgentSection configures slice-level agent guides, ignore globs, verification commands, skills, MCP hints, and target harnesses inside .gitslice/config.yaml.
+message AgentSection {
+  // Extra relative guide file paths (inside this folder) surfaced alongside AGENTS.md and CLAUDE.md.
+  repeated string guides = 1;
+
+  // Relative doublestar globs (for example, "**/*.pb.go") projected into coding agent ignore settings.
+  repeated string ignore = 2;
+
+  // Fast local verification commands recommended to agents. Each entry accepts a bare shell command string or an AgentVerifyCommand object.
+  repeated AgentVerifyCommand verify = 3 [(field_doc) = {yaml_type: "(string | AgentVerifyCommand)[]"}];
+
+  // Relative paths to skill directories or SKILL.md files symlinked into configured coding agent harnesses by gs workspace agent-setup.
+  repeated string skills = 4;
+
+  // MCP server configuration hints. Accepts a boolean, an endpoint string ("stdio" or http(s):// URL), or an AgentMcpConfig object.
+  AgentMcpConfig mcp = 5 [(field_doc) = {yaml_type: "boolean | string | AgentMcpConfig"}];
+
+  // Target coding agent harnesses for skill and settings projection ("antigravity" is accepted as an alias for "agy").
+  repeated string harnesses = 6 [(field_doc) = {
+    allowed_values: [
+      "claude",
+      "codex",
+      "agy",
+      "opencode",
+      "pi",
+      "all"
+    ]
+  }];
+}
+
+// SchemasSection configures JSON Schema file validation rules inside .gitslice/config.yaml.
+message SchemasSection {
+  // Ordered list of path-to-JSON-Schema validation rules.
+  repeated FileSchemaRule rules = 1 [(field_doc) = {required: true}];
+}
+
+// FileSchemaRule binds relative path globs to a JSON Schema file for document or Markdown frontmatter validation.
+message FileSchemaRule {
+  // Relative doublestar globs matched against files under this folder.
+  repeated string paths = 1 [(field_doc) = {required: true}];
+
+  // Relative path to a JSON Schema file validating matching JSON or YAML documents (mutually exclusive with frontmatter_schema).
+  string schema = 2;
+
+  // Relative path to a JSON Schema file validating YAML frontmatter in matching Markdown documents (mutually exclusive with schema).
+  string frontmatter_schema = 3;
+}

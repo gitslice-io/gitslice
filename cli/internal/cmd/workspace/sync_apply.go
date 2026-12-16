@@ -135,6 +135,24 @@ func (d *lazySyncDriver) ApplySyncPlan(_, callCtx context.Context, repo corev1.R
 }
 
 func (d *lazySyncDriver) ApplyStackSnapshot(ctx context.Context, conn *grpc.ClientConn, cfg wsmeta.UserConfig, ws wsmeta.Config, activeStack *corev1.ChangesetStack, state *wsmeta.State, newBaseCommitID string, remoteSnapshot wsmeta.BaseSnapshot) error {
+	if d.deps.LazyFileEditsDiff != nil && d.deps.SwitchLazyWorkspaceWithDiff != nil {
+		if state.CurrentChangesetID != "" {
+			if entry := StackEntryByChangesetSelector(activeStack, state.CurrentChangesetID); entry != nil && entry.Changeset != nil {
+				state.CurrentPatchsetID = entry.Changeset.CurrentPatchsetId
+			}
+			activeStack.BaseCommitId = newBaseCommitID
+			ancestorEdits, err := worktree.ResolveStackAncestorEdits(ctx, d.deps.worktreeHost(d.app), conn, cfg, newBaseCommitID, activeStack, state.CurrentChangesetID)
+			if err != nil {
+				return err
+			}
+			diff, err := d.deps.LazyFileEditsDiff(ctx, conn, cfg, ws, d.lazy, d.newManifest, ancestorEdits)
+			if err != nil {
+				return err
+			}
+			return d.deps.SwitchLazyWorkspaceWithDiff(ctx, d.lazy, ws, d.newManifest, diff)
+		}
+		return d.deps.SwitchLazyWorkspaceWithDiff(ctx, d.lazy, ws, d.newManifest, map[string]*lazyfs.BaseEntry{})
+	}
 	if d.deps.SwitchLazyWorkspace == nil {
 		return fmt.Errorf("lazy workspace switch callback is not configured")
 	}
@@ -253,7 +271,7 @@ func SyncLazyWorkspace(deps Deps, ctx context.Context, repo corev1.RepositorySer
 	if err != nil {
 		return err
 	}
-	if lazy != nil && lazy.LazyTree && deps.CallMountDaemon != nil {
+	if lazy != nil && deps.CallMountDaemon != nil {
 		if invalidatePaths := collectLazyInvalidationPaths(plan); len(invalidatePaths) > 0 {
 			if _, invErr := deps.CallMountDaemon(lazy.ID, mountd.ControlRequest{
 				Op:    "invalidate",

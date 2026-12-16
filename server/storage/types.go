@@ -219,6 +219,31 @@ type CreateDelegatedAgentResult struct {
 	Role           string
 }
 
+// EnrollAgentInput specifies parameters for directly enrolling an agent inside
+// an existing account without creating a separate personal account or claim flow.
+type EnrollAgentInput struct {
+	ActorID        string
+	Account        string
+	Name           string
+	DisplayName    string
+	Role           string
+	SliceIDs       []string
+	HasSliceScope  bool
+	WritePathGlobs []string
+	MaxChangesets  int32
+	ExpiresAt      time.Time
+}
+
+// EnrollAgentResult describes the newly enrolled account-owned agent and its initial API key.
+type EnrollAgentResult struct {
+	AgentSubjectID string
+	Username       string
+	Account        string
+	Role           string
+	Key            APIKey
+	Secret         string
+}
+
 type FileEntry struct {
 	Path        string
 	BlobID      string
@@ -340,21 +365,6 @@ type CurrentPathEntity struct {
 	Kind        string
 	ContentHash string
 	Mode        uint32
-}
-
-// PathIntent records an advisory reservation on a canonical path or glob
-// pattern inside a slice (design/36 section 6).
-type PathIntent struct {
-	ID          string
-	SliceID     string
-	Account     string
-	Slice       string
-	SubjectID   string
-	Pattern     string
-	Message     string
-	ChangesetID string
-	ExpiresAt   time.Time
-	CreatedAt   time.Time
 }
 
 // PatchsetConversationRecord stores the metadata row and content-addressed

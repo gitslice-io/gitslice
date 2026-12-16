@@ -650,8 +650,9 @@ func formatMatchedPathList(matchedPaths []string) string {
 	}
 }
 
-// validateOwnersConfigEdits validates any uploaded or copied .gitslice/owners.yaml
-// file edit on patchset creation so invalid owner configs cannot be staged.
+// validateOwnersConfigEdits validates any uploaded or copied .gitslice/config.yaml
+// or legacy .gitslice/owners.yaml file edit on patchset creation so invalid
+// owner configs cannot be staged.
 func (s *ChangesetService) validateOwnersConfigEdits(ctx context.Context, baseTreeID string, edits []*corev1.FileEdit) error {
 	if len(edits) == 0 {
 		return nil
@@ -662,7 +663,7 @@ func (s *ChangesetService) validateOwnersConfigEdits(ctx context.Context, baseTr
 			continue
 		}
 		p := strings.TrimSpace(edit.GetPath())
-		if !strings.HasSuffix(p, "/"+owners.ConfigName) {
+		if !owners.IsConfigPath(p) {
 			continue
 		}
 		op := strings.ToLower(strings.TrimSpace(edit.GetOp()))
@@ -684,7 +685,7 @@ func (s *ChangesetService) validateOwnersConfigEdits(ctx context.Context, baseTr
 			continue
 		}
 		p := strings.TrimSpace(edit.GetPath())
-		if !strings.HasSuffix(p, "/"+owners.ConfigName) {
+		if !owners.IsConfigPath(p) {
 			continue
 		}
 		op := strings.ToLower(strings.TrimSpace(edit.GetOp()))
@@ -719,8 +720,7 @@ func (s *ChangesetService) validateOwnersConfigEdits(ctx context.Context, baseTr
 				return grpcError(err)
 			}
 		}
-		dir := strings.TrimSuffix(p, "/"+owners.ConfigName)
-		if _, err := owners.Parse(dir, data); err != nil {
+		if _, _, err := owners.ParseFile(p, data); err != nil {
 			return status.Error(codes.InvalidArgument, err.Error())
 		}
 	}

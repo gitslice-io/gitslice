@@ -19,7 +19,7 @@ func TestShowChangesetAndModifySubmit(t *testing.T) {
 
 	writeWorkspaceFile(t, workspace, "ergonomics.go", "package payment\nconst Ergonomics = 1\n")
 	out := runCLI(t, home, workspace, "create", "--all", "-m", "ergonomics first")
-	handle := regexp.MustCompile(`created ([0-9a-f]{10}) patchset 1`).FindStringSubmatch(out)
+	handle := regexp.MustCompile(`created ([0-9a-f]{10}) v1`).FindStringSubmatch(out)
 	if handle == nil {
 		t.Fatalf("create output has no changeset handle:\n%s", out)
 	}

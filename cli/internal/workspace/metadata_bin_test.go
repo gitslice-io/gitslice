@@ -46,7 +46,11 @@ func TestBaseSnapshotBinaryRoundTripCachedAndLegacyFallback(t *testing.T) {
 		}
 	}
 
-	key := BaseSnapshotCacheKey("slice-1", "def-1", snap.CommitID, len(snap.Files))
+	key := BaseSnapshotCacheKey("slice-1", "def-1", snap.CommitID, len(snap.Files), "", "")
+	flatKey := BaseSnapshotCacheKey("slice-1", "def-1", snap.CommitID, len(snap.Files), LayoutFlat, "/acme/app")
+	if key == "" || flatKey == "" || key == flatKey {
+		t.Fatalf("expected distinct non-empty cache keys for nested (%q) vs flat (%q)", key, flatKey)
+	}
 	if err := WriteBaseSnapshotCached(ws1, snap, cacheRoot, key); err != nil {
 		t.Fatalf("WriteBaseSnapshotCached ws1: %v", err)
 	}

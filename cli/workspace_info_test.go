@@ -121,7 +121,6 @@ func TestWorkspaceInfoLazyLocalAndMountListEnriched(t *testing.T) {
 		Files:         42,
 		IncludedPaths: []string{"/acme/app"},
 		Backend:       mountd.BackendNFS,
-		LazyTree:      true,
 		Redirects: []mountd.Redirect{
 			{Path: "acme/app/target", Type: mountd.RedirectTypeAuto},
 		},
@@ -161,7 +160,7 @@ func TestWorkspaceInfoLazyLocalAndMountListEnriched(t *testing.T) {
 	if info.Mounted == nil || *info.Mounted {
 		t.Fatalf("mounted = %v, want false", info.Mounted)
 	}
-	if info.Backend != mountd.BackendNFS || !info.LazyTree || info.FilesUnder != "./acme/app" {
+	if info.Backend != mountd.BackendNFS || info.FilesUnder != "./acme/app" {
 		t.Fatalf("unexpected lazy metadata: %+v", info)
 	}
 	if info.ChangesetID != "cs_lazy" || info.StackID != "stk_lazy" {
@@ -187,7 +186,7 @@ func TestWorkspaceInfoLazyLocalAndMountListEnriched(t *testing.T) {
 		t.Fatalf("len(workspaces) = %d, want 1", len(listResp.Workspaces))
 	}
 	entry := listResp.Workspaces[0]
-	if entry.SliceRef != "acme/app" || entry.FilesUnder != "./acme/app" || entry.Backend != mountd.BackendNFS || !entry.LazyTree {
+	if entry.SliceRef != "acme/app" || entry.FilesUnder != "./acme/app" || entry.Backend != mountd.BackendNFS {
 		t.Fatalf("unexpected mount list entry: %+v", entry)
 	}
 	if entry.ChangesetID != "cs_lazy" || entry.StackID != "stk_lazy" || !reflect.DeepEqual(entry.Redirects, []string{"acme/app/target"}) {

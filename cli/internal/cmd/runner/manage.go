@@ -18,28 +18,30 @@ func newStatusCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	statusCmd := &cobra.Command{
 		Use:   "status",
 		Short: "List runners for the signed-in account",
-		Long: `List the runners you started and those of agents you own, with the slices that
-use each as their runner and the slices each is exposed to. With --slice, also
-list the runners their owners exposed to that slice: the ones you can choose from
-with gs slice set-runner.`,
-		Args: clibase.NoArgs("gs runner status [--slice <slice>] [--format text|json] [--json]"),
+		Long: `List the runners you started and those of agents in your accounts, along with
+their labels, CI slices, and any cross-account slice exposures. Within the same
+account, runners match runs_on labels directly without gs runner expose. With
+--slice, also list cross-account runners exposed to that slice.`,
+		Args: clibase.NoArgs("gs runner status [--slice <slice|account:slice>] [--format text|json] [--json]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runStatus(cmd.Context(), app, *opts, statusSlice)
 		},
 	}
-	statusCmd.Flags().StringVar(&statusSlice, "slice", "", "also list the runners exposed to this slice, which you own or administer")
+	statusCmd.Flags().StringVar(&statusSlice, "slice", "", "also list cross-account runners exposed to this slice, which you own or administer")
 	return statusCmd
 }
 
 func newExposeCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	return &cobra.Command{
 		Use:   "expose <runner> <slice>",
-		Short: "Let a slice's owners choose a runner of yours for CI & automations",
-		Long: `A runner executes a slice's checks and receives its secrets, so you decide which
-slices yours is exposed to. Once you expose it, the owners and admins of that
-slice can choose it with gs slice set-runner. You must be able to read the
-slice. gs runner unexpose withdraws it: the slice's checks are then refused until
-it names another runner.`,
+		Short: "Share a runner across accounts so another account's slice can choose it",
+		Long: `Share a runner of yours with a slice in another account.
+
+Within the same account, runners match runs_on labels directly (via
+gs runner start --account <acct> --label <label> or gs runner label) and do NOT
+need gs runner expose. Use expose only for cross-account sharing: once exposed,
+the owners and admins of that external slice can select it. You must be able to
+read the slice. gs runner unexpose withdraws cross-account sharing.`,
 		Args: clibase.ExactArgs(2, "gs runner expose <runner> <slice|account:slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runExpose(cmd.Context(), app, *opts, args[0], args[1], true)
@@ -50,8 +52,10 @@ it names another runner.`,
 func newUnexposeCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	return &cobra.Command{
 		Use:   "unexpose <runner> <slice>",
-		Short: "Stop offering a runner of yours to a slice",
-		Args:  clibase.ExactArgs(2, "gs runner unexpose <runner> <slice|account:slice>"),
+		Short: "Stop sharing a runner across accounts with a slice",
+		Long: `Withdraw cross-account sharing of a runner with a slice in another account.
+Within the same account, manage label routing with gs runner label instead.`,
+		Args: clibase.ExactArgs(2, "gs runner unexpose <runner> <slice|account:slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runExpose(cmd.Context(), app, *opts, args[0], args[1], false)
 		},
@@ -105,8 +109,9 @@ func newLabelCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 		Use:   "label <runner> [label...]",
 		Short: "Set, add, remove, or clear server-managed purpose labels on a runner",
 		Long: `Manage trusted purpose labels (such as ci, deploy, prod-vm, macos, gpu) on a
-runner without restarting it. Labels assigned here are honored by automation
-runs_on routing and label-filtered CI checks even for non-admin runner agents.`,
+runner without restarting it. Labels are the primary routing selector for
+runs_on checks and automations within an account — matching runners receive
+work directly without calling gs runner expose.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			labels := args[1:]

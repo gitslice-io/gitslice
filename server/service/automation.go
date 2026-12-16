@@ -41,6 +41,29 @@ func (t TreeFiles) ReadFile(ctx context.Context, rootTreeID, p string) ([]byte, 
 	return data, err
 }
 
+// ListDir implements automations.DirLister so split automation files under
+// .gitslice/automations/*.yaml are discovered alongside .gitslice/config.yaml.
+func (t TreeFiles) ListDir(ctx context.Context, rootTreeID, dirPath string) ([]string, error) {
+	if t.Repository == nil {
+		return nil, fmt.Errorf("tree reader is not configured")
+	}
+	entries, err := t.Repository.ListDirectoryAtTree(ctx, rootTreeID, dirPath)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, automations.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Kind == "dir" || strings.TrimSpace(entry.Path) == "" {
+			continue
+		}
+		out = append(out, entry.Path)
+	}
+	return out, nil
+}
+
 // AutomationService shows triggers and their runs, and runs them by hand.
 type AutomationService struct {
 	Auth        storage.AuthStore

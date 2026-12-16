@@ -12,8 +12,9 @@ import (
 
 const maxConfigValidateBytes = 4 << 20
 
-// ServeConfigValidateHTTP validates one or more .gitslice/{automations,checks,owners,merge}.yaml
-// files against this server's canonical config schemas and cross-file rules.
+// ServeConfigValidateHTTP validates one or more .gitslice/config.yaml,
+// .gitslice/automations/*.yaml, or legacy .gitslice/*.yaml files against this
+// server's canonical config schemas and cross-file rules.
 func (s *AutomationService) ServeConfigValidateHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)

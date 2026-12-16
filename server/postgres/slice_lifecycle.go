@@ -73,9 +73,6 @@ func (s *SliceStore) Rename(ctx context.Context, sliceID, newName string) (*core
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `update path_intents set slice_slug = $2 where slice_id = $1`, sliceID, newName); err != nil {
-			return err
-		}
 		return nil
 	}); err != nil {
 		return nil, err
@@ -188,7 +185,6 @@ func (s *SliceStore) Retire(ctx context.Context, sliceID string) error {
 		for _, stmt := range []string{
 			`delete from slice_included_paths where slice_id = $1`,
 			`delete from slice_git_mirrors where slice_id = $1`,
-			`delete from path_intents where slice_id = $1`,
 			`update slices set deleted_at = now(), updated_at = now() where id = $1`,
 		} {
 			if _, err := tx.ExecContext(ctx, stmt, sliceID); err != nil {

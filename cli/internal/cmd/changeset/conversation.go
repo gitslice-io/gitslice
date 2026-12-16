@@ -208,7 +208,7 @@ func RunAttachConversation(
 		if opts.Quiet {
 			return nil
 		}
-		fmt.Fprintf(app.Stdout(), "attached conversation to %s patchset %d (%s)\n", label, ps.Number, formatConversationBrief(out))
+		fmt.Fprintf(app.Stdout(), "attached conversation to %s v%d (%s)\n", label, ps.Number, formatConversationBrief(out))
 		if webURL != "" {
 			fmt.Fprintf(app.Stdout(), "view: %s\n", webURL)
 		}
@@ -261,7 +261,7 @@ func RunDetachConversation(
 			return nil
 		}
 		label := clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id)
-		fmt.Fprintf(app.Stdout(), "detached conversation from %s patchset %d\n", label, ps.Number)
+		fmt.Fprintf(app.Stdout(), "detached conversation from %s v%d\n", label, ps.Number)
 		return nil
 	})
 }
@@ -429,7 +429,7 @@ func formatConversationSummaryLine(summary *corev1.PatchsetConversationSummary) 
 }
 
 func printAttachConversationPreview(w io.Writer, label string, out AttachConversationOutput, scoped *transcripts.ScopedSlice) {
-	fmt.Fprintf(w, "[dry-run] conversation slice for %s patchset %d\n", label, out.PatchsetNumber)
+	fmt.Fprintf(w, "[dry-run] conversation slice for %s v%d\n", label, out.PatchsetNumber)
 	fmt.Fprintf(w, "  harness: %s", out.Harness)
 	if out.HarnessVersion != "" {
 		fmt.Fprintf(w, " %s", out.HarnessVersion)

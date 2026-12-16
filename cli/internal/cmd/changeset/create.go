@@ -171,7 +171,7 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 	if opts.Quiet {
 		return nil
 	}
-	fmt.Fprintf(app.Stdout(), "created changeset %s patchset %d\n", label, patchset.Number)
+	fmt.Fprintf(app.Stdout(), "created changeset %s v%d\n", label, patchset.Number)
 	if webURL != "" {
 		fmt.Fprintf(app.Stdout(), "view: %s\n", webURL)
 	}
@@ -698,14 +698,16 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 	}
 	label := clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id)
 	if !opts.JSONOutput() && !opts.Quiet {
-		fmt.Fprintf(app.Stdout(), "created %s patchset %d\n", label, patchset.Number)
+		fmt.Fprintf(app.Stdout(), "created %s v%d\n", label, patchset.Number)
 		if link != "" {
 			fmt.Fprintf(app.Stdout(), "view: %s\n", link)
 		}
 		if convOut != nil {
 			fmt.Fprintf(app.Stdout(), "conversation: %s\n", formatConversationBrief(*convOut))
 		}
-		fmt.Fprintf(app.Stdout(), "dependencies: %s\n", stackID)
+		if activeStack != nil && len(activeStack.GetEntries()) > 1 {
+			fmt.Fprintf(app.Stdout(), "dependencies: %s\n", stackID)
+		}
 		PrintOverlapWarnings(app.Stdout(), warnings)
 		if !submit.Enabled {
 			WriteCreateAutomationsHint(app, deps, ctx, conn, cfg, cs.Id, label)

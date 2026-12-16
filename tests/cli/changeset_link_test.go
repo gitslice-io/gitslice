@@ -133,7 +133,7 @@ func TestCLIShowsWhichIDsHaveAPage(t *testing.T) {
 
 	writeWorkspaceFile(t, workspace, "pages.go", "package payment\nconst Pages = 1\n")
 	created := runCLI(t, home, workspace, "create", "--all", "--message", "pages")
-	match := regexp.MustCompile(`(?m)^created ([0-9a-f]+) patchset 1\nview: (\S+)$`).FindStringSubmatch(created)
+	match := regexp.MustCompile(`(?m)^created ([0-9a-f]+) v1\nview: (\S+)$`).FindStringSubmatch(created)
 	if match == nil || !strings.HasSuffix(match[2], "/cs/"+match[1]) {
 		t.Fatalf("cs create should print the changeset link:\n%s", created)
 	}

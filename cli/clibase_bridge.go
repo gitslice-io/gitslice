@@ -7,13 +7,11 @@ import (
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
-	"gitslice.io/gitslice/cli/internal/cmd/checkpoint"
 	"gitslice.io/gitslice/cli/internal/cmd/history"
 	hookscmd "gitslice.io/gitslice/cli/internal/cmd/hooks"
 	"gitslice.io/gitslice/cli/internal/cmd/intent"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
-	"gitslice.io/gitslice/client/lazyfs"
 	hookcontract "gitslice.io/gitslice/contracts/hooks"
 	"gitslice.io/gitslice/core/diffutil"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -211,21 +209,6 @@ func (r Runner) runHooksUntrust(opts commandOptions) error {
 }
 func (r Runner) loadWorkspaceBaseSnapshotForHooks(ws WorkspaceConfig) (BaseSnapshot, error) {
 	return r.hooksDeps().LoadBaseSnapshot(ws)
-}
-
-type (
-	checkpointRecord = checkpoint.Record
-	checkpointEdit   = checkpoint.Edit
-)
-
-func shortCommitLabel(commit string) string {
-	return checkpoint.ShortCommitLabel(commit)
-}
-func checkpointSnapshot(base *lazyfs.Manifest, cp checkpointRecord) (BaseSnapshot, error) {
-	return checkpoint.CheckpointSnapshot(base, cp)
-}
-func writeExclusiveCheckpointFile(dir string, startNumber int, cp *checkpointRecord) error {
-	return checkpoint.WriteExclusiveCheckpointFile(dir, startNumber, cp)
 }
 
 var _ clibase.Session = (*Session)(nil)

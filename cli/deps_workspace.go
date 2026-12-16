@@ -107,7 +107,6 @@ func (r Runner) workspaceLazyHandle(lw *lazyWorkspace) *workspacecmd.LazyHandle 
 		Root:       lw.Root,
 		Rec:        lw.Rec,
 		BaseCommit: lw.BaseCommit(),
-		LazyTree:   lw.IsLazyTree(),
 		Manifest:   lw.Manifest,
 		Raw:        lw,
 	}
@@ -273,6 +272,14 @@ func (r Runner) workspaceDeps() workspacecmd.Deps {
 		SwitchLazyWorkspace: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, h *workspacecmd.LazyHandle, newManifest *lazyfs.Manifest, snapshot BaseSnapshot) error {
 			lw, _ := h.Raw.(*lazyWorkspace)
 			return r.switchLazyWorkspace(ctx, conn, cfg, ws, lw, newManifest, snapshot)
+		},
+		LazyFileEditsDiff: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, h *workspacecmd.LazyHandle, newManifest *lazyfs.Manifest, edits []*corev1.FileEdit) (map[string]*lazyfs.BaseEntry, error) {
+			lw, _ := h.Raw.(*lazyWorkspace)
+			return r.lazyFileEditsDiff(ctx, conn, cfg, ws, lw, newManifest, edits)
+		},
+		SwitchLazyWorkspaceWithDiff: func(ctx context.Context, h *workspacecmd.LazyHandle, ws WorkspaceConfig, newManifest *lazyfs.Manifest, diff map[string]*lazyfs.BaseEntry) error {
+			lw, _ := h.Raw.(*lazyWorkspace)
+			return r.switchLazyWorkspaceWithDiff(ctx, lw, ws, newManifest, diff, lazySwitchOptions{})
 		},
 	}
 }

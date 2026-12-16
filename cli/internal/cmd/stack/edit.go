@@ -474,7 +474,7 @@ func RunInsert(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 	if opts.Quiet {
 		return nil
 	}
-	fmt.Fprintf(app.Stdout(), "inserted %s patchset %d\n", clibase.FirstNonEmpty(displayChangesetID(inserted), inserted.Id), patchset.Number)
+	fmt.Fprintf(app.Stdout(), "inserted %s v%d\n", clibase.FirstNonEmpty(displayChangesetID(inserted), inserted.Id), patchset.Number)
 	if firstConflict != nil {
 		fmt.Fprintf(app.Stdout(), "conflicts: %s\n", clibase.FirstNonEmpty(model.ShortChangesetID(firstConflict.Id), firstConflict.Id))
 	}

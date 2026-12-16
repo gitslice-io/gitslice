@@ -128,7 +128,9 @@ func TestAccountCIDaemonPoolDispatchesChecksAcrossSlicesAndAllowsOverride(t *tes
 		t.Fatalf("runs2 = %+v, %v; want override daemon %s", runs2, err, overrideDaemon.Id)
 	}
 
-	// Clearing the slice override reverts to the account pool, and removing the account runner refuses queued runs.
+	// Clearing the slice override and removing the explicit account CI pool entry
+	// still allows same-account runners belonging to team without ExposeRunner,
+	// while an unexposed runner from another account is refused.
 	if _, err := handlers.Slice.SetSliceCIDaemon(alice, &corev1.SetSliceCIDaemonRequest{Slice: webRef}); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +143,16 @@ func TestAccountCIDaemonPoolDispatchesChecksAcrossSlicesAndAllowsOverride(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if refusal := handlers.Agent.dispatcher.ciDaemonRefusalForSlice(authctx.WithSubjectID(context.Background(), "user_alice"), sliceObj, acctDaemon.Id); refusal == "" {
-		t.Fatalf("expected removed account runner to be refused on rebuild")
+	if refusal := handlers.Agent.dispatcher.ciDaemonRefusalForSlice(authctx.WithSubjectID(context.Background(), "user_alice"), sliceObj, acctDaemon.Id); refusal != "" {
+		t.Fatalf("expected same-account runner to stay eligible without ExposeRunner, got refusal: %s", refusal)
+	}
+	foreignDaemon, err := mem.Agents.RegisterDaemon(bob, storage.AgentDaemonInput{
+		SubjectID: "user_bob", Account: "bobby", Name: "bob-personal-ci", Runtime: "ci",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refusal := handlers.Agent.dispatcher.ciDaemonRefusalForSlice(authctx.WithSubjectID(context.Background(), "user_alice"), sliceObj, foreignDaemon.Id); refusal == "" {
+		t.Fatalf("expected unexposed cross-account runner to be refused on rebuild")
 	}
 }
