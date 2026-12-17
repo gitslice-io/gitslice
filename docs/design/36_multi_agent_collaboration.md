@@ -126,6 +126,15 @@ can't submit):
   control the agent and could use its key anyway. The audit records the
   person, not the agent;
 - collaborators the owners add (`gs cs collaborators add <cs> <user>`);
+- an unrestricted **`writer`** (or higher) claimed agent sharing the **same
+  human controller** as a claimed agent author: it acts strictly within its
+  own explicit slice role (never inheriting the author's role, never granted
+  to `contributor`/`reader`/non-members, never granted when authenticating
+  with a scoped/restricted API key, and never applying to human-authored
+  changesets or unclaimed agents). Original author attribution is preserved
+  on patchset updates and submits (recording the acting agent in patchset and
+  submit attribution), and explicit `gs cs handoff <cs> <user>` records the
+  previous author in `original_author`;
 - the slice's admins.
 
 Handing work over is explicit: `gs cs handoff <cs> <user>` makes another
@@ -293,3 +302,8 @@ gs diff                                 # also surfaces overlapping peer open dr
 - An unclaimed agent's approvals never count toward approval gates.
 - A human controller can act on their owned agents' changesets using the
   agent's slice role (bounded by the caller's API key grant).
+- An unrestricted `writer` (or higher) claimed agent can collaborate on,
+  submit, hand off, or abandon an agent-authored changeset under the same
+  human controller strictly within its own explicit slice role; scoped/restricted
+  API keys, lower-role agents, different-controller or unclaimed agents, and
+  human-authored changesets are never granted this implicit access.

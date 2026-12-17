@@ -173,7 +173,9 @@ func requireTargetProposeAccess(ctx context.Context, auth storage.AuthStore, tar
 //   - All other actions (ActionPropose, ActionSubmit, etc.) require the caller
 //     to own cs — cs.Author, controller(cs.Author) acting with the higher of
 //     their own role and cs.Author's role, cs.Collaborators within their own
-//     slice role, or a slice/account admin (ActionActOnAnyChangeset).
+//     slice role, an unrestricted claimed writer+ agent sharing the same human
+//     controller as a claimed agent cs.Author (within its own slice role), or a
+//     slice/account admin (ActionActOnAnyChangeset).
 func (s *ChangesetService) authorizeChangesetForAction(ctx context.Context, subjectID string, cs *corev1.Changeset, action authz.Action) (*corev1.Changeset, error) {
 	cs, _, err := s.authorizeChangesetWithSliceForAction(ctx, subjectID, cs, action)
 	return cs, err
@@ -221,7 +223,7 @@ func (s *ChangesetService) authorizeChangesetWithSliceForAction(ctx context.Cont
 	}
 
 	// 2. Controller of cs.Author (acts with the higher of controller's role and cs.Author's role).
-	isCtrl, err := isControllerOfSubject(ctx, s.Auth, subjectID, authorID)
+	isCtrl, sameCtrlAgent, err := lookupControllerRelation(ctx, s.Auth, subjectID, authorID)
 	if err != nil {
 		return nil, nil, grpcError(err)
 	}
@@ -242,7 +244,25 @@ func (s *ChangesetService) authorizeChangesetWithSliceForAction(ctx context.Cont
 		return cs, slice, nil
 	}
 
-	// 4. Slice or account admin (ActionActOnAnyChangeset). Check admin role
+	// 4. Same-controller writer agent: an unrestricted claimed agent sharing
+	// the same human controller as a claimed agent author may act on the
+	// changeset strictly within its own slice role when it holds explicit
+	// writer (ActionSubmit) capability on the authoring slice.
+	if sameCtrlAgent {
+		allowed, err := canCollaborateAsSameControllerWriterAgent(ctx, s.Auth, subjectID, slice)
+		if err != nil {
+			return nil, nil, grpcError(err)
+		}
+		if allowed {
+			if err := authorize(ctx, s.Auth, subjectID, slice, action); err != nil {
+				return nil, nil, err
+			}
+			storage.PopulateChangesetHandles(cs)
+			return cs, slice, nil
+		}
+	}
+
+	// 5. Slice or account admin (ActionActOnAnyChangeset). Check admin role
 	// ignoring archived first so an admin on an archived slice gets the
 	// archived FailedPrecondition error from authorize rather than PermissionDenied.
 	if authz.New(s.Auth).AuthorizeAllowArchived(ctx, subjectID, slice, authz.ActionActOnAnyChangeset) == nil {
@@ -253,7 +273,7 @@ func (s *ChangesetService) authorizeChangesetWithSliceForAction(ctx context.Cont
 		return cs, slice, nil
 	}
 
-	return nil, nil, status.Errorf(codes.PermissionDenied, "only its author, the person an agent author works for, a collaborator or a slice admin may change, submit or abandon changeset %s; ask the author to add you (gs cs collaborators add %s <you>) or hand it over (gs cs handoff %s <you>)", changesetLabel(cs), changesetLabel(cs), changesetLabel(cs))
+	return nil, nil, status.Errorf(codes.PermissionDenied, "only its author, the person an agent author works for, an unrestricted writer agent with the same controller, a collaborator or a slice admin may change, submit or abandon changeset %s; ask the author to add you (gs cs collaborators add %s <you>) or hand it over (gs cs handoff %s <you>)", changesetLabel(cs), changesetLabel(cs), changesetLabel(cs))
 }
 
 func (s *ChangesetService) getChangesetForAction(ctx context.Context, subjectID, changesetID string, action authz.Action) (*corev1.Changeset, error) {
@@ -292,6 +312,58 @@ func isControllerOfSubject(ctx context.Context, auth storage.AuthStore, actorSub
 		return false, err
 	}
 	return strings.TrimSpace(subjects[targetSubjectID].ControllerSubjectID) == actorSubjectID, nil
+}
+
+// lookupControllerRelation reports in a single subject lookup whether
+// actorSubjectID directly controls targetSubjectID (isController) and whether
+// both are distinct claimed agents sharing the same non-empty human controller
+// (sameControllerAgent). Human targets and unclaimed agents always yield
+// sameControllerAgent == false.
+func lookupControllerRelation(ctx context.Context, auth storage.AuthStore, actorSubjectID, targetSubjectID string) (isController, sameControllerAgent bool, err error) {
+	actorSubjectID = strings.TrimSpace(actorSubjectID)
+	targetSubjectID = strings.TrimSpace(targetSubjectID)
+	if actorSubjectID == "" || targetSubjectID == "" || actorSubjectID == targetSubjectID || auth == nil {
+		return false, false, nil
+	}
+	subjects, err := auth.SubjectsByIDs(ctx, []string{actorSubjectID, targetSubjectID})
+	if err != nil {
+		return false, false, err
+	}
+	target, okTarget := subjects[targetSubjectID]
+	if !okTarget {
+		return false, false, nil
+	}
+	targetCtrl := strings.TrimSpace(target.ControllerSubjectID)
+	if targetCtrl == actorSubjectID {
+		return true, false, nil
+	}
+	actor, okActor := subjects[actorSubjectID]
+	if !okActor {
+		return false, false, nil
+	}
+	if !strings.EqualFold(strings.TrimSpace(actor.Kind), "agent") ||
+		!strings.EqualFold(strings.TrimSpace(target.Kind), "agent") {
+		return false, false, nil
+	}
+	actorCtrl := strings.TrimSpace(actor.ControllerSubjectID)
+	if actorCtrl == "" || targetCtrl == "" {
+		return false, false, nil
+	}
+	if actorCtrl == actorSubjectID || targetCtrl == targetSubjectID {
+		return false, false, nil
+	}
+	return false, actorCtrl == targetCtrl, nil
+}
+
+// canCollaborateAsSameControllerWriterAgent verifies the credential and slice
+// role prerequisites for implicit same-controller sibling-agent collaboration:
+// the caller must not authenticate with a scoped/restricted API key and must
+// hold explicit writer+ (ActionSubmit) capability on slice.
+func canCollaborateAsSameControllerWriterAgent(ctx context.Context, auth storage.RoleLookupStore, subjectID string, slice *corev1.Slice) (bool, error) {
+	if hasRestrictedKey(ctx, subjectID) {
+		return false, nil
+	}
+	return authz.New(auth).HasExplicitCapability(ctx, subjectID, slice, authz.ActionSubmit)
 }
 
 func authorizeWithDelegation(ctx context.Context, auth storage.AuthStore, actorSubjectID, delegatedSubjectID string, slice *corev1.Slice, action authz.Action) error {

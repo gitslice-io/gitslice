@@ -332,17 +332,26 @@ func (s *ChangesetStackService) authorizeStackCreatorOrAdmin(ctx context.Context
 	if subjectID == createdBy {
 		return authorize(ctx, s.Auth, subjectID, slice, action)
 	}
-	isCtrl, err := isControllerOfSubject(ctx, s.Auth, subjectID, createdBy)
+	isCtrl, sameCtrlAgent, err := lookupControllerRelation(ctx, s.Auth, subjectID, createdBy)
 	if err != nil {
 		return grpcError(err)
 	}
 	if isCtrl {
 		return authorizeWithDelegation(ctx, s.Auth, subjectID, createdBy, slice, action)
 	}
+	if sameCtrlAgent {
+		allowed, err := canCollaborateAsSameControllerWriterAgent(ctx, s.Auth, subjectID, slice)
+		if err != nil {
+			return grpcError(err)
+		}
+		if allowed {
+			return authorize(ctx, s.Auth, subjectID, slice, action)
+		}
+	}
 	if authz.New(s.Auth).AuthorizeAllowArchived(ctx, subjectID, slice, authz.ActionActOnAnyChangeset) == nil {
 		return authorize(ctx, s.Auth, subjectID, slice, action)
 	}
-	return status.Error(codes.PermissionDenied, "only its creator, the person an agent creator works for, an owner of one of its changesets or a slice admin may change this stack")
+	return status.Error(codes.PermissionDenied, "only its creator, the person an agent creator works for, an unrestricted writer agent with the same controller, an owner of one of its changesets or a slice admin may change this stack")
 }
 
 func (s *ChangesetStackService) authorizeStackOwner(ctx context.Context, subjectID string, stack *corev1.ChangesetStack, action authz.Action) error {

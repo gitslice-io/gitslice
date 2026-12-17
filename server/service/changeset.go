@@ -463,9 +463,17 @@ func (s *ChangesetService) ReportCheckResult(ctx context.Context, req *corev1.Re
 			return nil, status.Errorf(codes.PermissionDenied, "check %q is gated by CI or automations and cannot be marked passing manually (account admins can override with --override or gs submit --override-check %s)", checkName, checkName)
 		}
 		if s.isRequiredCheck(ctx, cs, slice, patchset, checkName) {
-			isController, _ := isControllerOfSubject(ctx, s.Auth, subjectID, cs.GetAuthor())
+			isController, sameCtrlCS, _ := lookupControllerRelation(ctx, s.Auth, subjectID, cs.GetAuthor())
+			sameCtrlPS := false
+			if patchset != nil {
+				psCtrl, psSame, _ := lookupControllerRelation(ctx, s.Auth, subjectID, patchset.GetAuthor())
+				isController = isController || psCtrl
+				sameCtrlPS = psSame
+			}
 			isAuthor := subjectID == strings.TrimSpace(cs.GetAuthor()) ||
 				isController ||
+				sameCtrlCS ||
+				sameCtrlPS ||
 				hasCollaboratorSubject(cs, subjectID) ||
 				(patchset != nil && subjectID == strings.TrimSpace(patchset.GetAuthor()))
 			if isAuthor && s.hasCIDaemonForSlice(ctx, slice) {
