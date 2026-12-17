@@ -369,8 +369,44 @@ func OutputBytes(ctx context.Context, dir string, args ...string) ([]byte, error
 
 // Run executes git with GIT_ALLOW_PROTOCOL pinned to allowProtocol.
 func Run(ctx context.Context, dir, allowProtocol string, args ...string) error {
+	return runGit(ctx, dir, allowProtocol, "", args...)
+}
+
+// runGit executes git with GIT_ALLOW_PROTOCOL pinned to allowProtocol and an
+// optional loopback HTTP proxy configured via GIT_CONFIG_* environment
+// variables (so proxy credentials never appear in argv or error messages).
+func runGit(ctx context.Context, dir, allowProtocol, proxyURL string, args ...string) error {
 	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Env = append(os.Environ(), "GIT_ALLOW_PROTOCOL="+allowProtocol)
+	env := make([]string, 0, len(os.Environ())+6)
+	for _, kv := range os.Environ() {
+		switch {
+		case strings.HasPrefix(kv, "GIT_ALLOW_PROTOCOL="):
+			continue
+		case proxyURL != "" && (strings.HasPrefix(kv, "GIT_CONFIG_COUNT=") ||
+			strings.HasPrefix(kv, "GIT_CONFIG_KEY_") ||
+			strings.HasPrefix(kv, "GIT_CONFIG_VALUE_") ||
+			strings.HasPrefix(kv, "NO_PROXY=") ||
+			strings.HasPrefix(kv, "no_proxy=") ||
+			strings.HasPrefix(kv, "HTTP_PROXY=") ||
+			strings.HasPrefix(kv, "http_proxy=") ||
+			strings.HasPrefix(kv, "HTTPS_PROXY=") ||
+			strings.HasPrefix(kv, "https_proxy=") ||
+			strings.HasPrefix(kv, "ALL_PROXY=") ||
+			strings.HasPrefix(kv, "all_proxy=")):
+			continue
+		default:
+			env = append(env, kv)
+		}
+	}
+	env = append(env, "GIT_ALLOW_PROTOCOL="+allowProtocol)
+	if proxyURL != "" {
+		env = append(env,
+			"GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_KEY_0=http.proxy",
+			"GIT_CONFIG_VALUE_0="+proxyURL,
+		)
+	}
+	cmd.Env = env
 	if dir != "" {
 		cmd.Dir = dir
 	}

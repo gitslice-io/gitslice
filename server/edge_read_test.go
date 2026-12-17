@@ -409,13 +409,13 @@ func TestEdgeRead_SingleBlobHeadersCompressionRedirectAndIsolation(t *testing.T)
 	if !bytes.Equal(rec.Body.Bytes(), f.neoBlobData) {
 		t.Fatalf("body mismatch: got %q, want %q", rec.Body.String(), string(f.neoBlobData))
 	}
-	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+	if got := rec.Header().Get("Cache-Control"); got != "private, max-age=31536000, immutable" {
 		t.Fatalf("Cache-Control = %q", got)
 	}
 	if got := rec.Header().Get("ETag"); got != `"`+f.neoBlobHash+`"` {
 		t.Fatalf("ETag = %q", got)
 	}
-	if got := rec.Header().Get("Vary"); got != "Accept-Encoding" {
+	if got := strings.Join(rec.Header().Values("Vary"), ", "); got != "Authorization, X-Gitslice-Edge-Token, Accept-Encoding" {
 		t.Fatalf("Vary = %q", got)
 	}
 	if got := rec.Header().Get("Content-Length"); got != "20" {
@@ -571,7 +571,7 @@ func TestEdgeRead_TreesStrictSubtreeIsolation(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET allowed tree %s = %d, body=%s", tid, rec.Code, rec.Body.String())
 		}
-		if got := rec.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		if got := rec.Header().Get("Cache-Control"); got != "private, max-age=31536000, immutable" {
 			t.Fatalf("Cache-Control = %q", got)
 		}
 		var node treestore.Node
@@ -956,7 +956,7 @@ func TestEdgeRead_PackedObjectsReturnImmutableCacheHeadersAndStrongETag(t *testi
 		if !bytes.Equal(rec.Body.Bytes(), f.neoBlobData) {
 			t.Fatalf("GET %s body mismatch", target)
 		}
-		if got := rec.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		if got := rec.Header().Get("Cache-Control"); got != "private, max-age=31536000, immutable" {
 			t.Fatalf("GET %s Cache-Control = %q", target, got)
 		}
 		wantETag := `"` + f.neoBlobHash + `"`
@@ -984,7 +984,7 @@ func TestEdgeRead_PackedObjectsReturnImmutableCacheHeadersAndStrongETag(t *testi
 		if !bytes.Equal(rec.Body.Bytes(), treeBytes) {
 			t.Fatalf("GET %s body mismatch", target)
 		}
-		if got := rec.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		if got := rec.Header().Get("Cache-Control"); got != "private, max-age=31536000, immutable" {
 			t.Fatalf("GET %s Cache-Control = %q", target, got)
 		}
 		wantETag := `"` + f.neoTreeID + `"`

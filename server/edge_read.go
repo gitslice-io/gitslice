@@ -40,7 +40,7 @@ const (
 	edgeTreesBatchPath     = "/v1/objects/trees:batch"
 	edgeBatchBinaryMIME    = "application/vnd.gitslice.batch.v1"
 	edgeBatchBinaryMagic   = "GSB1"
-	edgeImmutableCacheCtrl = "public, max-age=31536000, immutable"
+	edgeImmutableCacheCtrl = "private, max-age=31536000, immutable"
 
 	// EdgeBatchMaxItems caps the number of object IDs per :batch request.
 	EdgeBatchMaxItems = 256
@@ -894,6 +894,8 @@ func acceptsMediaType(acceptHeader, target string) bool {
 func setImmutableHeaders(w http.ResponseWriter, etag string) {
 	w.Header().Set("Cache-Control", edgeImmutableCacheCtrl)
 	w.Header().Set("ETag", etag)
+	appendVaryHeader(w.Header(), "Authorization")
+	appendVaryHeader(w.Header(), "X-Gitslice-Edge-Token")
 	appendVaryHeader(w.Header(), "Accept-Encoding")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 }

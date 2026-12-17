@@ -147,15 +147,29 @@ func (c *CloneCache) startLocked(e *cachedClone, source string, local, fetch boo
 			close(e.ready)
 			c.mu.Unlock()
 		}()
+		runFn := c.run
+		if host, port, needsPin := customRemoteTarget(source, local); needsPin {
+			proxy, perr := startPinnedConnectProxy(host, port)
+			if perr != nil {
+				err = perr
+				completed = true
+				return
+			}
+			defer proxy.Close()
+			proxyURL := proxy.ProxyURL()
+			runFn = func(ctx context.Context, dir, allowProtocol string, args ...string) error {
+				return runGit(ctx, dir, allowProtocol, proxyURL, args...)
+			}
+		}
 		if fetch {
-			err = c.run(ctx, e.dir, allowProtocol, "-c", "http.followRedirects=false", "fetch", "--quiet", "--prune", "--force", "--", source, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
+			err = runFn(ctx, e.dir, allowProtocol, "-c", "http.followRedirects=false", "fetch", "--quiet", "--prune", "--force", "--", source, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
 		} else {
 			_ = os.RemoveAll(e.dir)
 			args := []string{"-c", "http.followRedirects=false", "clone", "--quiet", "--bare"}
 			if !local {
 				args = append(args, "--no-local")
 			}
-			err = c.run(ctx, "", allowProtocol, append(args, "--", source, e.dir)...)
+			err = runFn(ctx, "", allowProtocol, append(args, "--", source, e.dir)...)
 			if err != nil {
 				_ = os.RemoveAll(e.dir)
 			}
@@ -251,7 +265,17 @@ func Clone(ctx context.Context, source, mode string, maxCommits int, local bool)
 		args = append(args, "--depth", strconv.Itoa(maxCommits))
 	}
 	args = append(args, "--", source, repoDir)
-	if err := Run(ctx, "", allowProtocol, args...); err != nil {
+	proxyURL := ""
+	if host, port, needsPin := customRemoteTarget(source, local); needsPin {
+		proxy, perr := startPinnedConnectProxy(host, port)
+		if perr != nil {
+			cleanup()
+			return "", nil, perr
+		}
+		defer proxy.Close()
+		proxyURL = proxy.ProxyURL()
+	}
+	if err := runGit(ctx, "", allowProtocol, proxyURL, args...); err != nil {
 		cleanup()
 		return "", nil, err
 	}
