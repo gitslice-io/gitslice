@@ -407,8 +407,8 @@ func TestRepositoryGitHubCIMergeGateParity(t *testing.T) {
 	if !slices.Contains(ghCI.Checks, "github-ci") {
 		t.Errorf("github-ci checks = %v, must declare [github-ci] so it blocks gs submit", ghCI.Checks)
 	}
-	if ghCI.Action.Kind != ActionUses || ghCI.Action.Uses == nil || ghCI.Action.Uses.Ref != "/gitslice/automations/github-actions-ci" {
-		t.Fatalf("github-ci action = %+v, want uses /gitslice/automations/github-actions-ci", ghCI.Action)
+	if ghCI.Action.Kind != ActionUses || ghCI.Action.Uses == nil || ghCI.Action.Uses.Ref != "//gitslice/automations/github-actions-ci" {
+		t.Fatalf("github-ci action = %+v, want uses //gitslice/automations/github-actions-ci", ghCI.Action)
 	}
 	if got := ghCI.Action.Uses.With["check_name"]; got != "github-ci" {
 		t.Errorf("github-ci with.check_name = %q, want \"github-ci\"", got)
@@ -502,8 +502,8 @@ func TestRepositoryRunnerCrossOSMergeGateParity(t *testing.T) {
 	if !slices.Contains(gate.Checks, "runner-cross-os") {
 		t.Errorf("runner-cross-os checks = %v, must declare [runner-cross-os]", gate.Checks)
 	}
-	if gate.Action.Kind != ActionUses || gate.Action.Uses == nil || gate.Action.Uses.Ref != "/gitslice/automations/github-actions-ci" {
-		t.Fatalf("runner-cross-os action = %+v, want uses /gitslice/automations/github-actions-ci", gate.Action)
+	if gate.Action.Kind != ActionUses || gate.Action.Uses == nil || gate.Action.Uses.Ref != "//gitslice/automations/github-actions-ci" {
+		t.Fatalf("runner-cross-os action = %+v, want uses //gitslice/automations/github-actions-ci", gate.Action)
 	}
 	if got := gate.Action.Uses.With["check_name"]; got != "runner-cross-os" {
 		t.Errorf("runner-cross-os with.check_name = %q, want \"runner-cross-os\"", got)

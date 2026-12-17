@@ -1,6 +1,6 @@
 # Auto-Fix Issue #{{event.issue.number}}: {{event.issue.title}}
 
-You are running inside an isolated disposable workspace of `gitslice:gitslice` triggered by the `auto-fix` label on issue #{{event.issue.number}}.
+You are running inside an isolated disposable workspace of `gitslice/gitslice` triggered by the `auto-fix` label on issue #{{event.issue.number}}.
 
 ## Issue Details
 - **Title:** {{event.issue.title}}

@@ -1,4 +1,4 @@
-# Unified folder config for /gitslice/src (path owners, local hooks, CI checks, and automations).
+# Unified folder config for //gitslice/src (path owners, local hooks, CI checks, and automations).
 version: 1
 
 # Path owners for gitslice/gitslice (design/36 section 5).
@@ -220,11 +220,11 @@ automations:
         run: '(cd server && GITSLICE_TEST_MYSQL_URL="tidb://root@tidb:4000/test" GOWORK=off go test -count=1 ./postgres -run "TestNormalizeMySQLDSN|TestMySQL")'
 
   # Native Gitslice CLI releases: triggered when a vX.Y.Z tag is created on
-  # gitslice:cli (or invoked manually with a tag input). Cross-compiles gs for
+  # gitslice/cli (or invoked manually with a tag input). Cross-compiles gs for
   # all 6 OS/arch targets from ./cli on prod-vm runners and publishes
-  # the release and assets directly to gitslice:cli via ReleaseService.
+  # the release and assets directly to gitslice/cli via ReleaseService.
   release:
-    description: Build and publish a gs CLI release to gitslice:cli Releases when a vX.Y.Z tag is created
+    description: Build and publish a gs CLI release to gitslice/cli Releases when a vX.Y.Z tag is created
     on: [tag.created, manual]
     manual:
       roles: [admin, writer]
@@ -423,7 +423,7 @@ automations:
           	must(err)
 
           	if status == http.StatusConflict || strings.Contains(string(respBody), "already_exists") {
-          		fmt.Printf("release %s already exists on gitslice:cli; fetching existing release\n", tag)
+          		fmt.Printf("release %s already exists on gitslice/cli; fetching existing release\n", tag)
           		status, respBody, err = connectPost(client, apiBase, token, "/gitslice.core.v1.ReleaseService/GetRelease", map[string]any{
           			"slice":   sliceRef,
           			"tagName": tag,
@@ -442,7 +442,7 @@ automations:
           	if rel.ID == "" {
           		must(fmt.Errorf("ReleaseService returned empty release id: %s", string(respBody)))
           	}
-          	fmt.Printf("publishing assets to gitslice:cli release %s (id=%s)\n", tag, rel.ID)
+          	fmt.Printf("publishing assets to gitslice/cli release %s (id=%s)\n", tag, rel.ID)
 
           	entries, err := os.ReadDir(distDir)
           	must(err)
@@ -573,11 +573,11 @@ automations:
           (cd "$OUT" && sha256sum gs_* install.sh > checksums.txt)
           cat "$OUT/checksums.txt"
 
-          echo "== publishing to gitslice:cli Releases"
+          echo "== publishing to gitslice/cli Releases"
           "$STAGE/releasehelper" publish "https://api.gitslice.io" "$TAG" "$COMMIT" "$STAGE/message" "$OUT"
 
   auto-release-cli:
-    description: Automatically tag a new gs CLI patch release (vX.Y.Z) on gitslice:cli with a 6-hour cooldown after CLI landings (triggering src/release)
+    description: Automatically tag a new gs CLI patch release (vX.Y.Z) on gitslice/cli with a 6-hour cooldown after CLI landings (triggering src/release)
     on: [push, manual]
     paths:
       - cmd/gs/**
@@ -670,7 +670,7 @@ automations:
       GITHUB_TOKEN: GITSLICE_MIRROR
     network: [api.github.com]
     action:
-      uses: /gitslice/automations/github-actions-ci
+      uses: //gitslice/automations/github-actions-ci
       with:
         check_name: github-ci
         checks: "Detect changed paths, Go tests and build, Protobuf checks, PostgreSQL e2e tests, MySQL 8.0 storage tests, TiDB storage tests"
@@ -696,7 +696,7 @@ automations:
       GITHUB_TOKEN: GITSLICE_MIRROR
     network: [api.github.com]
     action:
-      uses: /gitslice/automations/github-actions-ci
+      uses: //gitslice/automations/github-actions-ci
       with:
         check_name: runner-cross-os
         checks: "Runner tests (ubuntu-latest), Runner tests (macos-latest), Runner tests (windows-latest), Linux container runtime (docker), Linux container runtime (podman)"
@@ -707,7 +707,7 @@ automations:
   # Fast V8 Worker dependency-boundary gate: enforces Go module and layer
   # walls on changed files with inline line annotations before CI finishes.
   dependency-boundaries:
-    description: Enforce Go module and layer dependency boundaries on changed files via /gitslice/automations/forbid-deps
+    description: Enforce Go module and layer dependency boundaries on changed files via //gitslice/automations/forbid-deps
     on: [changeset.created, changeset.updated]
     paths:
       - "proto/**"
@@ -718,7 +718,7 @@ automations:
     checks: [dependency-boundaries]
     timeout: 1m
     action:
-      uses: /gitslice/automations/forbid-deps
+      uses: //gitslice/automations/forbid-deps
       with:
         check_name: dependency-boundaries
         rules_json: |
@@ -733,9 +733,9 @@ automations:
                 "gitslice.io/gitslice/contracts",
                 "gitslice.io/gitslice/server",
                 "gitslice.io/gitslice/cli",
-                "/gitslice/src/contracts",
-                "/gitslice/src/server",
-                "/gitslice/src/cli"
+                "//gitslice/src/contracts",
+                "//gitslice/src/server",
+                "//gitslice/src/cli"
               ],
               "reason": "proto must remain a leaf schema module with zero internal Gitslice dependencies"
             },
@@ -745,7 +745,7 @@ automations:
               "forbid": [
                 "gitslice.io/gitslice/server",
                 "gitslice.io/gitslice/vfs",
-                "/gitslice/src/server",
+                "//gitslice/src/server",
                 "github.com/jackc/pgx",
                 "github.com/aws/aws-sdk-go-v2"
               ],
@@ -756,7 +756,7 @@ automations:
               "from": ["server/**"],
               "forbid": [
                 "gitslice.io/gitslice/cli",
-                "/gitslice/src/cli",
+                "//gitslice/src/cli",
                 "gitslice.io/gitslice/client"
               ],
               "reason": "Server packages must never import CLI or client packages"
@@ -769,35 +769,35 @@ automations:
                 "gitslice.io/gitslice/cli",
                 "gitslice.io/gitslice/client",
                 "gitslice.io/gitslice/vfs",
-                "/gitslice/src/server",
-                "/gitslice/src/cli"
+                "//gitslice/src/server",
+                "//gitslice/src/cli"
               ],
               "reason": "Contracts must remain a clean wire/schema layer without server, CLI, client, or VFS dependencies"
             },
             {
               "name": "service-no-postgres",
               "from": ["server/service/**"],
-              "forbid": ["/gitslice/src/server/postgres"],
+              "forbid": ["//gitslice/src/server/postgres"],
               "reason": "server/service must depend on server/storage interfaces, not concrete postgres drivers"
             },
             {
               "name": "storage-layer-isolation",
               "from": ["server/storage/**"],
               "forbid": [
-                "/gitslice/src/server/postgres",
-                "/gitslice/src/server/service",
-                "/gitslice/src/server/internal/events",
-                "/gitslice/src/server/internal/automations"
+                "//gitslice/src/server/postgres",
+                "//gitslice/src/server/service",
+                "//gitslice/src/server/internal/events",
+                "//gitslice/src/server/internal/automations"
               ],
               "reason": "server/storage must remain decoupled from postgres, service, events, and automations"
             }
           ]
 
   # Non-blocking zero-token SCIP code intelligence indexing for Go modules:
-  # runs scip-go via the reusable /gitslice/automations/codeintel-scip template
+  # runs scip-go via the reusable //gitslice/automations/codeintel-scip template
   # and uploads automatically over the scoped run bridge (zero secrets needed).
   codeintel-go:
-    description: "Generate and upload Go SCIP code intelligence index for gitslice:gitslice"
+    description: "Generate and upload Go SCIP code intelligence index for gitslice/gitslice"
     on: [push, manual]
     paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work"]
     required: false
@@ -808,9 +808,9 @@ automations:
     concurrency: collapse-queued
     timeout: 15m
     action:
-      uses: /gitslice/automations/codeintel-scip
+      uses: //gitslice/automations/codeintel-scip
       with:
-        slice: gitslice:gitslice
+        slice: gitslice/gitslice
 
   # Dogfood Software Factory BYOA automation: when a maintainer applies the
   # `auto-fix` label to a gitslice/gitslice issue, dispatch a local coding agent
@@ -831,7 +831,7 @@ automations:
       agent:
         runs_on: [coding-agent]
         harness: auto
-        slice: gitslice:gitslice
+        slice: gitslice/gitslice
         role: contributor
         max_changesets: 2
         max_turns: 40

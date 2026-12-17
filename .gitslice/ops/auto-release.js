@@ -1,9 +1,9 @@
 // Cloudflare Worker automation for auto-release-cli (.gitslice/automations.yaml).
 //
 // On push events touching CLI code paths, enforces a 6-hour cooldown since the
-// latest vX.Y.Z tag on gitslice:cli (bypassed on manual runs) and cuts the next
+// latest vX.Y.Z tag on gitslice/cli (bypassed on manual runs) and cuts the next
 // patch tag via SliceService/CreateTag, which triggers src/release to cross-compile
-// gs and publish the release notes and assets directly to gitslice:cli Releases.
+// gs and publish the release notes and assets directly to gitslice/cli Releases.
 
 export const API_BASE = "https://api.gitslice.io";
 export const SLICE_ACCOUNT = "gitslice";

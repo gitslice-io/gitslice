@@ -116,7 +116,7 @@ describe("auto-release-cli worker", () => {
     assert.deepEqual(result, { action: "skipped", reason: "already_tagged", tag: "v0.4.47" });
   });
 
-  it("cuts next tag on gitslice:cli after cooldown expires without opening web changesets", async () => {
+  it("cuts next tag on gitslice/cli after cooldown expires without opening web changesets", async () => {
     const lastTagMs = Date.parse("2026-12-08T06:00:00Z");
     const now = lastTagMs + COOLDOWN_MS + 60_000;
     const gs = fakeGs();
