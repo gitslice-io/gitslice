@@ -29,42 +29,40 @@ func TestPixelIsStablePerNameAndDiffersBetweenNames(t *testing.T) {
 	}
 }
 
-func TestPixelIsAMirroredSpriteInsideItsMargin(t *testing.T) {
-	for _, name := range []string{"alice", "bob", "gitslice", "x"} {
-		img, err := png.Decode(bytes.NewReader(Pixel(name)))
+func TestPixelRendersDistinctSliceStrataInsideCircleCrop(t *testing.T) {
+	for _, name := range []string{"alice", "bob", "gitslice", "slices", "anti-agent", "x"} {
+		raw := Pixel(name)
+		img, err := png.Decode(bytes.NewReader(raw))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if img.Bounds().Dx() != PixelSize || img.Bounds().Dy() != PixelSize {
 			t.Fatalf("%s: size %v, want %dx%d", name, img.Bounds(), PixelSize, PixelSize)
 		}
-		background := img.At(0, 0)
-		filled := 0
-		for row := 0; row < gridSize; row++ {
-			for col := 0; col < gridSize; col++ {
-				c := cellColor(img, row, col)
-				mirror := cellColor(img, row, gridSize-1-col)
-				if c != mirror {
-					t.Fatalf("%s: cell %d,%d is not mirrored", name, row, col)
+		// Count distinct opaque colors visible inside the inscribed circle
+		// (matching rounded-full user/agent crops) to ensure multi-tone strata
+		// and smooth anti-aliased seams rather than a flat single-color square.
+		seenColors := map[color.RGBA]struct{}{}
+		cx, cy := float64(PixelSize)*0.5, float64(PixelSize)*0.5
+		r2 := (cx - 4) * (cx - 4)
+		for y := 0; y < PixelSize; y += 2 {
+			for x := 0; x < PixelSize; x += 2 {
+				dx := float64(x) + 0.5 - cx
+				dy := float64(y) + 0.5 - cy
+				if dx*dx+dy*dy > r2 {
+					continue
 				}
-				inMargin := row < margin || col < margin || row >= gridSize-margin || col >= gridSize-margin
-				if inMargin && c != background {
-					t.Fatalf("%s: margin cell %d,%d is drawn", name, row, col)
+				r, g, b, a := img.At(x, y).RGBA()
+				if a>>8 != 255 {
+					t.Fatalf("%s: pixel (%d,%d) alpha = %d, want 255", name, x, y, a>>8)
 				}
-				if c != background {
-					filled++
-				}
+				seenColors[color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: 255}] = struct{}{}
 			}
 		}
-		cells := spriteSize * spriteSize
-		if filled < cells/4 || filled > cells*3/4 {
-			t.Fatalf("%s: %d of %d cells drawn; want between a quarter and three quarters", name, filled, cells)
+		if len(seenColors) < 4 {
+			t.Fatalf("%s: only %d distinct colors inside circle crop; want multi-tone Slice Strata with anti-aliased edges", name, len(seenColors))
 		}
 	}
-}
-
-func cellColor(img image.Image, row, col int) color.Color {
-	return img.At(col*cellPixels+cellPixels/2, row*cellPixels+cellPixels/2)
 }
 
 func TestNormalizeCropsTheCenterSquareAndScalesIt(t *testing.T) {

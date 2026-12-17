@@ -20,8 +20,9 @@ const (
 	// Without one (or with an old one), a change shows within minutes.
 	avatarMaxAge = "public, max-age=300"
 	// avatarGeneratedVersion is what clients send as ?v= for an account they
-	// know shows its generated picture.
-	avatarGeneratedVersion = "none"
+	// know shows its generated picture. Bump when the generator changes so
+	// immutable edge/browser caches roll over cleanly.
+	avatarGeneratedVersion = "v2"
 )
 
 // NewHandler serves account pictures:

@@ -36,13 +36,15 @@ func TestNewHandler(t *testing.T) {
 		{"/avatars/anna.png?v=abc123", "png of anna", avatarImmutableMaxAge, http.StatusOK},
 		// An old version still gets the current picture, briefly cached.
 		{"/avatars/anna.png?v=old", "png of anna", avatarMaxAge, http.StatusOK},
-		{"/avatars/anna.png?v=none", "png of anna", avatarMaxAge, http.StatusOK},
-		// A generated picture never changes for its name.
-		{"/avatars/bob-2.png?v=none", "png of bob-2", avatarImmutableMaxAge, http.StatusOK},
+		{"/avatars/anna.png?v=v2", "png of anna", avatarMaxAge, http.StatusOK},
+		// A generated picture is cached immutably for its current generator token,
+		// while legacy ?v=none requests still serve the new picture with short cache.
+		{"/avatars/bob-2.png?v=v2", "png of bob-2", avatarImmutableMaxAge, http.StatusOK},
+		{"/avatars/bob-2.png?v=none", "png of bob-2", avatarMaxAge, http.StatusOK},
 		// Maximum valid username length succeeds.
 		{"/avatars/" + maxName + ".png", "png of " + maxName, avatarMaxAge, http.StatusOK},
 		// Transient backend errors must return 503 no-store rather than caching a wrong fallback.
-		{"/avatars/flaky.png?v=none", "", "no-store", http.StatusServiceUnavailable},
+		{"/avatars/flaky.png?v=v2", "", "no-store", http.StatusServiceUnavailable},
 		{"/avatars/flaky.png?v=abc123", "", "no-store", http.StatusServiceUnavailable},
 		{"/avatars/Anna.png", "", "", http.StatusNotFound},
 		{"/avatars/anna", "", "", http.StatusNotFound},
