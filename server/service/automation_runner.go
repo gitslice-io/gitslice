@@ -227,6 +227,10 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 		writeArchiveError(w, err)
 		return
 	}
+	if err := requireUnrestrictedKey(r.Context(), subjectID); err != nil {
+		writeArchiveError(w, err)
+		return
+	}
 	if s.Auth == nil {
 		http.Error(w, "auth store is not configured", http.StatusServiceUnavailable)
 		return

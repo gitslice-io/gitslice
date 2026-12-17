@@ -262,6 +262,13 @@ func TestScopedAndChildAPIKeysServiceEndToEnd(t *testing.T) {
 			DisplayName: "hijacked",
 		})
 		wantCode(t, err, codes.PermissionDenied, label+" RenameDaemon")
+		_, err = handlers.Agent.StandbyPoll(kctx, &corev1.StandbyPollRequest{
+			Name:    "d-personal",
+			Runtime: ciDaemonRuntime,
+		})
+		wantCode(t, err, codes.PermissionDenied, label+" StandbyPoll")
+		err = handlers.Agent.connectStream(newFakeAgentConnectStream(kctx))
+		wantCode(t, err, codes.PermissionDenied, label+" Connect")
 		if _, _, mErr := manageableDaemon(kctx, mem.Auth, mem.Agents, owner, personalDaemon.Id); mErr == nil {
 			t.Fatalf("%s manageableDaemon unexpectedly succeeded", label)
 		}

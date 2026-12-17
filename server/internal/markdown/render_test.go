@@ -251,6 +251,49 @@ func TestRenderEmitsDirectRepoImageURLsWhenProvided(t *testing.T) {
 	}
 }
 
+func TestRenderStripsForgedDataRepoImageAttributes(t *testing.T) {
+	opts := Options{Directory: "/acme/app/docs", Root: "/acme/app"}
+	cases := []struct {
+		name   string
+		source string
+		forbid string
+	}{
+		{
+			name:   "bare img with forged data-repo-image",
+			source: `<img data-repo-image="/victim/private/secret.png" alt="x">`,
+			forbid: "data-repo-image",
+		},
+		{
+			name:   "external img with forged data-repo-image",
+			source: `<img src="https://cdn.example.com/a.png" data-repo-image="/victim/private/secret.png">`,
+			forbid: "data-repo-image",
+		},
+		{
+			name:   "escaped relative img with forged data-repo-image",
+			source: `<img src="../../../../../etc/passwd" data-repo-image="/victim/private/secret.png">`,
+			forbid: "data-repo-image",
+		},
+		{
+			name:   "source without srcset carrying forged data-repo-srcset",
+			source: `<picture><source media="(prefers-color-scheme: dark)" data-repo-srcset="/victim/private/dark.png"><img src="https://cdn.example.com/a.png"></picture>`,
+			forbid: "data-repo-srcset",
+		},
+		{
+			name:   "source with external srcset carrying forged data-repo-srcset",
+			source: `<picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.example.com/dark.png" data-repo-srcset="/victim/private/dark.png"><img src="https://cdn.example.com/a.png"></picture>`,
+			forbid: "data-repo-srcset",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := render(t, tc.source, opts)
+			if strings.Contains(out, tc.forbid) || strings.Contains(out, "/victim/") {
+				t.Fatalf("%q survived sanitization as %q", tc.source, out)
+			}
+		})
+	}
+}
+
 func TestRenderAutoHeadingIDsAndFragmentLinks(t *testing.T) {
 	source := strings.Join([]string{
 		`<a href="#self-hosting">Self-Hosting</a> · <a href="#benchmarks">Benchmarks</a> · <a href="https://gitslice.io">Site</a>`,

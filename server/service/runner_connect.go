@@ -59,6 +59,9 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 	if err != nil {
 		return err
 	}
+	if err := requireUnrestrictedKey(ctx, subjectID); err != nil {
+		return err
+	}
 	first, err := stream.Recv()
 	if errors.Is(err, io.EOF) {
 		return status.Error(codes.InvalidArgument, "register message is required")

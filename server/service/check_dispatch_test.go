@@ -606,3 +606,130 @@ func TestDispatchWithholdsSecretsOnUnapprovedGitsliceEditsAndIgnoresBundledRequi
 		t.Fatalf("approved .gitslice rerun API_TOKEN = %q, want super-secret-value", got)
 	}
 }
+
+func TestCheckDispatchBlocksNonAdminRunsOnLabelSpoofing(t *testing.T) {
+	mem, h := newMemoryHandlers()
+	ctx := context.Background()
+
+	alice := asUser(t, h, "user_alice", "alice")
+	bob := asUser(t, h, "user_bob", "bobby")
+
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "dispatchorg"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Auth.InviteAccountMember(alice, &corev1.InviteAccountMemberRequest{
+		Account: "dispatchorg", Username: "bobby", Role: "writer",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Auth.RespondToInvitation(bob, &corev1.RespondToInvitationRequest{
+		Account: "dispatchorg", Accept: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sliceRef := &corev1.SliceRef{Account: "dispatchorg", Slice: "app"}
+	sliceObj, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref: sliceRef, IncludedPaths: []string{"/dispatchorg/app"}, Visibility: "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bobID := optionalSubject(bob)
+	aliceID := optionalSubject(alice)
+
+	// 1. Non-admin personal daemon with spoofed Metadata.Os/Arch/Labels,
+	//    personal SetRunnerLabels, Name, and DisplayName must never match
+	//    org runs_on labels even if exposed and added to the slice pool.
+	bobPersonal, err := mem.Agents.RegisterDaemon(bob, storage.AgentDaemonInput{
+		SubjectID: bobID,
+		Account:   "bobby",
+		Name:      "prod-vm",
+		Runtime:   "ci",
+		Metadata: &corev1.RunnerMetadata{
+			Os:     "prod-vm",
+			Arch:   "deploy-arch",
+			Labels: []string{"prod-vm", "gpu"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Agents.SetDaemonLabels(bob, bobPersonal.Id, []string{"prod-vm"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Agent.RenameRunner(bob, &corev1.RenameDaemonRequest{
+		DaemonId: bobPersonal.Id, DisplayName: "prod-vm",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Agent.ExposeRunner(bob, &corev1.ExposeDaemonRequest{
+		DaemonId: bobPersonal.Id, Slice: sliceRef,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Slice.SetSliceCIDaemon(alice, &corev1.SetSliceCIDaemonRequest{
+		Slice: sliceRef, DaemonId: bobPersonal.Id,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sliceObj, err = mem.Slices.Resolve(alice, sliceRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"prod-vm", "deploy-arch", "gpu"} {
+		if picked, _ := h.Agent.dispatcher.pickDaemonForTargets(ctx, sliceObj, []string{target}); picked != "" {
+			t.Fatalf("non-admin personal daemon matched runs_on %q (picked=%q), want empty", target, picked)
+		}
+	}
+
+	// 2. Non-admin same-account daemon must NOT match spoofed Metadata.Os/Arch/Labels,
+	//    but MUST match admin-managed daemon.Labels.
+	orgAgentDaemon, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
+		SubjectID: bobID,
+		Account:   "dispatchorg",
+		Name:      "shared-ci",
+		Runtime:   "ci",
+		Metadata: &corev1.RunnerMetadata{
+			Os:     "prod-vm",
+			Arch:   "secret-arch",
+			Labels: []string{"prod-vm"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Agents.SetDaemonLabels(alice, orgAgentDaemon.Id, []string{"staging"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"prod-vm", "secret-arch"} {
+		if picked, _ := h.Agent.dispatcher.pickDaemonForTargets(ctx, sliceObj, []string{target}); picked != "" {
+			t.Fatalf("non-admin same-account daemon spoofed runs_on %q (picked=%q), want empty", target, picked)
+		}
+	}
+	if picked, refusal := h.Agent.dispatcher.pickDaemonForTargets(ctx, sliceObj, []string{"staging"}); picked != orgAgentDaemon.Id || refusal != "" {
+		t.Fatalf("non-admin same-account daemon with admin label 'staging' = (%q, %q), want (%q, \"\")", picked, refusal, orgAgentDaemon.Id)
+	}
+
+	// 3. Account admin daemon legitimately matches metadata.os and metadata.labels.
+	adminDaemon, err := mem.Agents.RegisterDaemon(alice, storage.AgentDaemonInput{
+		SubjectID: aliceID,
+		Account:   "dispatchorg",
+		Name:      "admin-box",
+		Runtime:   "ci",
+		Metadata: &corev1.RunnerMetadata{
+			Os:     "linux",
+			Arch:   "arm64",
+			Labels: []string{"prod-vm"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"prod-vm", "linux", "arm64"} {
+		if picked, refusal := h.Agent.dispatcher.pickDaemonForTargets(ctx, sliceObj, []string{target}); picked != adminDaemon.Id || refusal != "" {
+			t.Fatalf("admin daemon runs_on %q = (%q, %q), want (%q, \"\")", target, picked, refusal, adminDaemon.Id)
+		}
+	}
+}

@@ -152,6 +152,9 @@ func rewrite(rendered []byte, opts Options) (string, error) {
 }
 
 func rewriteImg(n *xhtml.Node, opts Options) {
+	// Always clear attacker-supplied marker attributes from raw HTML; only this
+	// rewriter may emit data-repo-image for validated repository image paths.
+	removeAttr(n, "data-repo-image")
 	if hasAttr(n, "src") {
 		src := strings.TrimSpace(attr(n, "src"))
 		if hasExplicitScheme(src) {
@@ -195,6 +198,9 @@ func rewriteImg(n *xhtml.Node, opts Options) {
 }
 
 func rewriteSource(n *xhtml.Node, opts Options) {
+	// Always clear attacker-supplied marker attributes from raw HTML; only this
+	// rewriter may emit data-repo-srcset for validated repository image paths.
+	removeAttr(n, "data-repo-srcset")
 	if !hasAttr(n, "srcset") {
 		return
 	}

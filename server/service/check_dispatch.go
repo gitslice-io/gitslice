@@ -448,29 +448,34 @@ func (d *checkDispatcher) daemonMatchesRunsOn(ctx context.Context, account strin
 			labels[v] = true
 		}
 	}
-	for _, l := range daemon.GetLabels() {
-		addLabel(l)
-	}
-	if meta := daemon.GetMetadata(); meta != nil {
-		// Only trust client-reported --label metadata for account admins (matching
-		// service/automation_runner.go); non-admin runners rely on server-managed
-		// daemon.Labels set via SetRunnerLabels.
-		trustSelfLabels := false
-		if subjectID != "" && account != "" && d.Auth != nil {
-			if ok, err := canAuthorizeAccount(ctx, d.Auth, subjectID, account, authz.ActionAdmin); err == nil && ok {
-				trustSelfLabels = true
-			}
+	// Only honor server-managed daemon labels/names from a daemon belonging to
+	// this account (or owned by an account admin) so a non-admin cannot
+	// transplant labels from a personal or foreign daemon. Only trust
+	// client-reported metadata (labels, os, arch) for account admins (matching
+	// service/automation_runner.go).
+	sameAccount := account != "" && strings.EqualFold(strings.TrimSpace(daemon.GetAccount()), account)
+	trustSelfLabels := false
+	if subjectID != "" && account != "" && d.Auth != nil {
+		if ok, err := canAuthorizeAccount(ctx, d.Auth, subjectID, account, authz.ActionAdmin); err == nil && ok {
+			trustSelfLabels = true
 		}
-		if trustSelfLabels {
+	}
+	if sameAccount || trustSelfLabels {
+		for _, l := range daemon.GetLabels() {
+			addLabel(l)
+		}
+		addLabel(daemon.GetName())
+		addLabel(daemon.GetDisplayName())
+	}
+	if trustSelfLabels {
+		if meta := daemon.GetMetadata(); meta != nil {
 			for _, l := range meta.GetLabels() {
 				addLabel(l)
 			}
+			addLabel(meta.GetOs())
+			addLabel(meta.GetArch())
 		}
-		addLabel(meta.GetOs())
-		addLabel(meta.GetArch())
 	}
-	addLabel(daemon.GetName())
-	addLabel(daemon.GetDisplayName())
 
 	for _, raw := range targets {
 		kind, canonical, err := automations.ParseRunsOnTarget(raw)

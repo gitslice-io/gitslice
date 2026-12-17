@@ -410,6 +410,53 @@ automations:
 		t.Fatalf("unexpected fleet RunnerJob: %+v (%v)", fleetJob, err)
 	}
 
+	// Restricted/scoped API keys for agent1 (e.g. an ephemeral action.agent key)
+	// must never be allowed to claim queued runner jobs, even without daemon_id.
+	fleetRun2, err := autoSvc.RunAutomation(alice, &corev1.RunAutomationRequest{
+		Account: "deployorg", AutomationId: "app/deploy-daemon-label",
+	})
+	if err != nil {
+		t.Fatalf("RunAutomation(deploy-daemon-label #2): %v", err)
+	}
+	scopedAgentKey, _, _, _, err := mem.Auth.CreateAPIKey(ctx, storage.CreateAPIKeyInput{
+		ActorID:       agent1.SubjectID,
+		Name:          "scoped-agent-ephemeral",
+		HasSliceScope: true,
+		SliceIDs:      []string{"slice_other"},
+		MaxRole:       "contributor",
+	})
+	if err != nil {
+		t.Fatalf("CreateAPIKey(scoped agent1): %v", err)
+	}
+	scopedAgentCtx := authctx.WithPrincipal(ctx, authctx.Principal{
+		SubjectID:     agent1.SubjectID,
+		SubjectKind:   "agent",
+		KeyID:         scopedAgentKey.ID,
+		HasSliceScope: true,
+		SliceIDs:      []string{"slice_other"},
+		MaxRole:       "contributor",
+	})
+	scopedReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg"}`)).WithContext(scopedAgentCtx)
+	scopedRec := httptest.NewRecorder()
+	runSvc.ServeRunnerHTTP(scopedRec, scopedReq)
+	if scopedRec.Code != http.StatusForbidden {
+		t.Fatalf("scoped API key runner claim = %d (body=%s), want 403", scopedRec.Code, scopedRec.Body.String())
+	}
+	// Verify fleetRun2 remained queued and can still be claimed by the unrestricted runner.
+	if runAfter, err := mem.Automations.GetAutomationRun(ctx, fleetRun2.GetId()); err != nil || runAfter.Status != storage.AutomationRunQueued {
+		t.Fatalf("fleetRun2 status after rejected scoped claim = %+v (err=%v), want queued", runAfter, err)
+	}
+	agent1Req2 := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg"}`)).WithContext(agent1Ctx)
+	agent1Rec2 := httptest.NewRecorder()
+	runSvc.ServeRunnerHTTP(agent1Rec2, agent1Req2)
+	if agent1Rec2.Code != http.StatusOK {
+		t.Fatalf("unrestricted agent1 claim for fleetRun2 = %d: %s", agent1Rec2.Code, agent1Rec2.Body.String())
+	}
+	var fleetJob2 RunnerJob
+	if err := json.Unmarshal(agent1Rec2.Body.Bytes(), &fleetJob2); err != nil || fleetJob2.RunID != fleetRun2.GetId() {
+		t.Fatalf("unexpected fleetJob2 RunnerJob: %+v (%v)", fleetJob2, err)
+	}
+
 	// 3. Test direct agent ID targeting (agent_<hex>): only that exact agent can claim it.
 	directSpec, _ := json.Marshal(automations.RunSpec{
 		Name: "deploy-direct",
