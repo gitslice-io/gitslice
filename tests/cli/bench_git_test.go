@@ -192,10 +192,12 @@ func benchSettle(t *testing.T, db *sql.DB) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if syncPath, err := exec.LookPath("sync"); err == nil {
-		_ = exec.Command(syncPath).Run()
+	if os.Getenv("GITSLICE_BENCH") != "" {
+		if syncPath, err := exec.LookPath("sync"); err == nil {
+			_ = exec.Command(syncPath).Run()
+		}
+		benchWaitForIdleCPU(t)
 	}
-	benchWaitForIdleCPU(t)
 }
 
 // benchWaitForIdleCPU waits (up to two minutes) until the machine is mostly
@@ -295,7 +297,7 @@ func benchWriteFixture(t *testing.T, root string, fixture map[string][]byte) {
 }
 
 // benchCheckTree checks that root holds exactly the fixture files under
-// prefix ("" for all), byte for byte, ignoring .git and .gs.
+// prefix ("" for all), byte for byte, ignoring .git, .gs, and .gitslice.
 func benchCheckTree(t *testing.T, root string, fixture map[string][]byte, prefix string) {
 	t.Helper()
 	_, gsErr := os.Stat(filepath.Join(root, ".gs", "slice.json"))
@@ -306,7 +308,7 @@ func benchCheckTree(t *testing.T, root string, fixture map[string][]byte, prefix
 			return err
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" || d.Name() == ".gs" {
+			if d.Name() == ".git" || d.Name() == ".gs" || d.Name() == ".gitslice" {
 				return filepath.SkipDir
 			}
 			return nil
