@@ -21,7 +21,7 @@ Scoped rules, wiring conventions, and test commands for the `gs` CLI (`gitslice.
 - **Plaintext / non-loopback (`connection.go`):** `GS_INSECURE=1` (or `--insecure`) enables plaintext gRPC/HTTP connections to non-loopback hosts. Always clear `GS_INSECURE` via `t.Setenv("GS_INSECURE", "")` in transport security tests.
 - **Custom corporate root CAs (`tls_roots.go`):** `gs` explicitly loads `SSL_CERT_FILE`, `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH`, `CURL_CA_BUNDLE`, and `SSL_CERT_DIR` onto both gRPC `tls.Config.RootCAs` and `http.DefaultTransport` because Go's `crypto/x509` ignores `SSL_CERT_FILE` on macOS and Windows. Preserve this when adding new HTTP/gRPC clients.
 - **Air-gapped & cache env vars:** `GS_DISABLE_SELF_UPDATE=1`, `GS_NO_UPDATE_CHECK=1`, `GS_RELEASES_BASE_URL`, `GS_CACHE_MAX`.
-- **Workspace hooks (`cli/internal/cmd/hooks/`):** hooks run only from the landed base snapshot after explicit `gs hooks trust` — never execute unlanded local `.gitslice/hooks.yaml` edits.
+- **Workspace hooks (`cli/internal/cmd/hooks/`):** hooks run only from the landed base snapshot after explicit `gs hooks trust` (or `gs hooks trust --slice <account/slice>`) — never execute unlanded local `.gitslice/config.yaml` hook edits.
 - **Cross-OS build tags:** macOS/Linux-specific code (FUSE, APFS CoW, Unix sockets) must keep Windows/stub counterparts compiling cleanly.
 
 ## Scoped Test & Build Commands

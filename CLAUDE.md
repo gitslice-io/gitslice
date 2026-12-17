@@ -9,13 +9,14 @@ up new tasks while codex does the heavy editing in the background.
 `gitslice/gitslice` (https://gitslice.io/slices/gitslice/gitslice). GitHub
 `gitslice-io/gitslice` is a read-only copy that only the slice's Git mirror
 writes; production builds and deploys from Gitslice, not from it. Never push to it or open pull
-requests there (`design/21_self_hosting.md`).
+requests there (`docs/design/21_self_hosting.md`).
 
 See [AGENTS.md](AGENTS.md) for project architecture, rules, build/test commands,
-and design docs (plus subdirectory `AGENTS.md` guides in `web/`,
-`internal/postgres/`, `internal/cli/`, `deploy/`, and canonical on-demand skills
-in `.agents/skills/` symlinked into `.claude/skills/`, `.codex/skills/`,
-`.agent/skills/`, `.gemini/skills/`, `.opencode/skills/`, and `.pi/skills/`).
+and design docs (plus subdirectory `AGENTS.md` guides in `server/postgres/`,
+`cli/`, `deploy/`, `docs/design/`, sibling `../web/AGENTS.md`, and canonical
+on-demand skills in `.agents/skills/` symlinked into `.claude/skills/`,
+`.codex/skills/`, `.agent/skills/`, `.gemini/skills/`, `.opencode/skills/`,
+and `.pi/skills/`).
 This file governs *how the work is divided*.
 
 ## Core directive
@@ -46,14 +47,15 @@ submit.
 Run codex non-interactively, scoped to a workspace, in the background:
 
 ```bash
-mkdir ../gs-<task> && (cd ../gs-<task> && gs init gitslice/gitslice)
+gs init gitslice/gitslice ../gs-<task>
 codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check \
-  --cd /abs/path/to/gs-<task>/gitslice/src "$(cat /tmp/<task>_prompt.md)" \
+  --cd /abs/path/to/gs-<task> "$(cat /tmp/<task>_prompt.md)" \
   > /tmp/<task>.log 2>&1            # run with run_in_background so you stay free
 ```
 
-The module root is `gitslice/` inside the workspace. A workspace has
-no `.git`, hence `--skip-git-repo-check`.
+Single-path slices check out flat at the workspace root (`./`); check the
+`files are under ...` line printed by `gs init` if using `--preserve-root` or
+`gitslice/home`. A workspace has no `.git`, hence `--skip-git-repo-check`.
 
 Prompt-writing rules (this is where quality comes from):
 
@@ -114,22 +116,23 @@ opencode rules:
 - Run `gs sync` before submitting when the base may have moved. Overlapping
   edits fail at submit with a path-base conflict.
 - **Delete workspaces** once their changesets are submitted or abandoned
-  (`rm -rf ../gs-<task>`).
+  (`gs workspace delete ../gs-<task>`).
 
 ## The main agent always owns
 
 - **Final build, test and lint** in the workspace. Don't trust codex's word
   alone: re-run. `gs ci` runs the slice's checks, `gs validate --local` checks
-  `.gitslice/*.yaml` configs, and `.gitslice/hooks.yaml` runs fast local
-  pre-create/pre-modify checks once trusted (`gs hooks trust`). For e2e tests,
-  export the DB URL directly (`GITSLICE_TEST_DATABASE_URL=...`), because the
-  Makefile's `-include env.local` does not parse quoted values.
+  `.gitslice/*.yaml` configs, and `.gitslice/config.yaml` `hooks:` runs fast
+  local pre-create/pre-modify checks once trusted (`gs hooks trust` or
+  `gs hooks trust --slice gitslice/gitslice`). For e2e tests, export the DB URL
+  directly (`GITSLICE_TEST_DATABASE_URL=...`), because the Makefile's
+  `-include env.local` does not parse quoted values.
 - **Changesets, submits and deploys.**
   - Submit only after the required checks pass; the slice's CI daemon runs
     them on every patchset.
   - Title changesets like commit subjects (`area: summary`).
   - Deploys build from Gitslice `main` itself (see the deployment runbooks in
-    `.gitslice/automations.yaml`).
+    `.gitslice/config.yaml`).
 - **Verification of behavior**, not just compilation, when feasible.
 
 ## Don't
@@ -143,7 +146,7 @@ opencode rules:
 Review this file, root `AGENTS.md`, subdirectory `AGENTS.md` guides,
 `.agents/skills/` (and multi-harness symlinks under `.claude/`, `.codex/`,
 `.agent/`, `.gemini/`, `.opencode/`, `.pi/`), `.claude/settings.json`, and
-`.gitslice/hooks.yaml` once a quarter:
+`.gitslice/config.yaml` once a quarter:
 - Prune stale paths, commands, or workflows that no longer match the repo.
 - Keep root `AGENTS.md` lean (<180 lines) and subdirectory guides focused (<100 lines).
 - Re-run every documented verification command and parity test to confirm they still pass.

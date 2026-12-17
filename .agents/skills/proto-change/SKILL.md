@@ -18,7 +18,7 @@ Use this skill whenever editing `proto/core/v1/*.proto` or `proto/config/v1/*.pr
 Run from `gitslice/src/` (downloads the exact pinned `buf` CLI and Go protoc plugins from `ci/proto/versions.env` into `.tmp/proto-tools` automatically):
 
 ```bash
-# Format and lint .proto files (also enforced by .gitslice/hooks.yaml and CI):
+# Format and lint .proto files (also enforced by .gitslice/config.yaml hooks and CI):
 make proto-fmt
 make proto-lint
 

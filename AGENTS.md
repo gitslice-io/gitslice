@@ -42,9 +42,9 @@ Canonical skills live in `.agents/skills/` and are symlinked into `.claude/skill
 
 The canonical source is the public slice `gitslice/gitslice` on Gitslice (`docs/design/21_self_hosting.md`). GitHub is a read-only mirror — never push to it or open pull requests there.
 
-1. Work in a dedicated workspace: `gs init gitslice/gitslice` in an empty directory (repo root is `gitslice/src/` inside it).
-2. Run slice checks with `gs ci` (local hooks live in `.gitslice/hooks.yaml`; trust once with `gs hooks trust`).
-3. Run `gs sync` before submitting when the base may have moved, then land changes via `gs create` and `gs submit`.
+1. Work in a dedicated workspace: `gs init gitslice/gitslice` in an empty directory (single-path checkout puts repo root flat at `./`, or `gitslice/src/` with `--preserve-root` / inside `gitslice/home`).
+2. Run slice checks with `gs ci` (local hooks live in `.gitslice/config.yaml`; trust once with `gs hooks trust` or `gs hooks trust --slice gitslice/gitslice`).
+3. Run `gs sync` before submitting when the base may have moved, then land changes via `gs push` / `gs land --wait` (or `gs create` / `gs submit`).
 
 ## Architecture Rules
 
@@ -78,13 +78,13 @@ The database (Neon) and server (Cloud Run) must be able to go idle and scale to 
 
 ## Feature Surface Checklist
 
-Update every affected surface in the same changeset (see `.agents/skills/doc-and-skill-sync/SKILL.md` for full checklists; `web/` lives in the sibling `gitslice/web` slice under `//gitslice/web`):
+Update every affected surface in the same changeset (see `.agents/skills/doc-and-skill-sync/SKILL.md` for full checklists; `web/` lives in the sibling `gitslice/web` slice under `//gitslice/web` and `plugins/` under `//gitslice/plugins`):
 
-- **CLI command or flag (`cli/`, `cli/internal/cmd/`):** update `web/src/routes/doc/cliReferenceData.ts`, relevant `web/src/routes/doc/` + `docData.ts`, `docs/design/04_cli_design.md`, and `web/public/SKILL.md`.
-- **`.gitslice/*.yaml` config:** update `proto/config/v1/`, `contracts/configvalidate/`, `web/src/routes/doc/`, `web/public/SKILL.md`, and matching `docs/design/*.md`.
+- **CLI command or flag (`cli/`, `cli/internal/cmd/`):** update `web/src/routes/doc/cliReferenceData.ts`, relevant `web/src/routes/doc/` + `docData.ts`, `docs/design/04_cli_design.md`, `web/public/SKILL.md` (and `plugins/gitslice/skills/gitslice/SKILL.md`), and `web/public/llms.txt`.
+- **`.gitslice/*.yaml` config:** update `proto/config/v1/`, `contracts/configvalidate/`, `web/src/routes/doc/`, `web/public/SKILL.md` (and `plugins/gitslice/skills/gitslice/SKILL.md`), `web/public/llms.txt`, and matching `docs/design/*.md`.
 - **Protobuf RPC or message (`proto/**/*.proto`):** follow `.agents/skills/proto-change/SKILL.md` (`make proto`, `go generate ./server`, `web/src/api/types.ts`, `docs/design/*.md`).
 - **SQL schema migration:** follow `.agents/skills/sql-migration/SKILL.md` (matching `0080+` files in both `server/postgres/migrations/` and `server/postgres/migrations_mysql/`).
-- **Major workflow or feature launch:** update relevant `web/src/routes/blog/content/` posts (user-facing language; every `<slug>.md` must include a matching `1200x630` PNG OG card at `web/public/blog/og/<slug>.png`, enforced by `web/src/routes/blog/renderPost.test.ts`).
+- **Major workflow or feature launch:** update relevant `web/src/routes/blog/content/` posts (user-facing language; every `<slug>.md` must include a matching `1200x630` PNG OG card at `web/public/blog/og/<slug>.png`, enforced by `web/src/routes/blog/renderPost.test.ts`) and keep landing/trust pages (`web/src/routes/LandingPage.tsx`, `PricingPage.tsx`, `SecurityPage.tsx`, `ChangelogPage.tsx`) in sync.
 
 ## Changeset Descriptions
 
@@ -92,7 +92,7 @@ Record the goal, key decisions/tradeoffs, verification findings, and exact verif
 
 ## Production Deployment & Rollback
 
-Coding agents with `writer` or `admin` role on `gitslice/gitslice` can inspect rollout status and trigger production deployments or rollbacks directly through `gs auto` (defined in `.gitslice/automations.yaml` and sibling slices `//gitslice/ops`, `//gitslice/web`, and `//gitslice/workers`) without holding local GCP or Cloudflare credentials — deployment secrets stay inside the automation runner and platform tokens.
+Coding agents with `writer` or `admin` role on `gitslice/gitslice` can inspect rollout status and trigger production deployments or rollbacks directly through `gs auto` (defined in `.gitslice/config.yaml` and sibling slices `//gitslice/ops`, `//gitslice/web`, and `//gitslice/workers`) without holding local GCP or Cloudflare credentials — deployment secrets stay inside the automation runner and platform tokens.
 
 - **Inspect rollout status & logs:** `gs auto list`, `gs auto runs`, `gs auto logs <run-id>`
 - **Automatic on push to `main`:**
@@ -115,7 +115,7 @@ go build ./cmd/...
 gs validate --local
 ```
 
-Fast parity gates (also enforced locally by `.gitslice/hooks.yaml`):
+Fast parity gates (also enforced locally by `.gitslice/config.yaml` hooks):
 
 ```bash
 (cd server && GOWORK=off go test -count=1 ./postgres -run TestPostgresAndMySQLMigrationsParity)

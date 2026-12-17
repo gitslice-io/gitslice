@@ -28,14 +28,14 @@ Every server-owned path must route to `gitslice-server` and never fall through t
 
 ## Scoped Validation & E2E Commands
 
-Run from `gitslice/`:
+Run from `gitslice/src/` (flat checkout root `./`):
 
 ```bash
 # Fast offline check of Caddyfile (h2c + routes) and Helm ingress.yaml parity
-go test -count=1 ./server -run TestSelfHostedDeployRoutingConfigs
+(cd server && GOWORK=off go test -count=1 . -run TestSelfHostedDeployRoutingConfigs)
 
 # In-process single-host end-to-end test (OIDC, ConnectRPC, /v1/objects/*, logout)
-go test -count=1 ./server -run TestSelfHostedSingleHostEndToEnd
+(cd server && GOWORK=off go test -count=1 . -run TestSelfHostedSingleHostEndToEnd)
 ```
 
 Against a running Docker Compose stack (`cd deploy/docker-compose && cp -n .env.example .env && docker compose up -d --build`):

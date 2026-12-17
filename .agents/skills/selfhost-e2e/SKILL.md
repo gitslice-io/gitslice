@@ -11,10 +11,10 @@ Use this skill when changing self-hosted deployment configs (`deploy/`), OIDC au
 
 ```bash
 # Verifies Caddyfile (h2c + all server routes) and Helm ingress.yaml parity
-go test -count=1 ./server -run TestSelfHostedDeployRoutingConfigs
+(cd server && GOWORK=off go test -count=1 . -run TestSelfHostedDeployRoutingConfigs)
 
 # In-process single-host topology E2E (mock Dex OIDC, ConnectRPC, /v1/objects/*, logout)
-go test -count=1 ./server -run TestSelfHostedSingleHostEndToEnd
+(cd server && GOWORK=off go test -count=1 . -run TestSelfHostedSingleHostEndToEnd)
 ```
 
 ## 2. Start Local Docker Compose Stack
