@@ -178,7 +178,7 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 	if convOut != nil {
 		fmt.Fprintf(app.Stdout(), "conversation: %s\n", formatConversationBrief(*convOut))
 	}
-	PrintOverlapWarnings(app.Stdout(), warnings)
+	printOverlapWarningsVerbose(app.Stdout(), warnings, opts.Verbose)
 	WriteCreateAutomationsHint(app, deps, ctx, conn, cfg, cs.Id, label)
 	return nil
 }
@@ -708,7 +708,7 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		if activeStack != nil && len(activeStack.GetEntries()) > 1 {
 			fmt.Fprintf(app.Stdout(), "dependencies: %s\n", stackID)
 		}
-		PrintOverlapWarnings(app.Stdout(), warnings)
+		printOverlapWarningsVerbose(app.Stdout(), warnings, opts.Verbose)
 		if !submit.Enabled {
 			WriteCreateAutomationsHint(app, deps, ctx, conn, cfg, cs.Id, label)
 		}
@@ -850,4 +850,19 @@ func RejectPreStackWorkspaceState(state workspace.State) error {
 		)
 	}
 	return nil
+}
+
+func printOverlapWarningsVerbose(w io.Writer, warnings []OverlapWarningOutput, verbose bool) {
+	items := make([]clibase.OverlapWarningItem, len(warnings))
+	for i, item := range warnings {
+		items[i] = clibase.OverlapWarningItem{
+			Kind:         item.Kind,
+			ID:           item.ID,
+			Owner:        item.Owner,
+			Message:      item.Message,
+			MatchedPaths: item.MatchedPaths,
+			Summary:      item.Summary,
+		}
+	}
+	clibase.PrintOverlapWarnings(w, items, verbose)
 }

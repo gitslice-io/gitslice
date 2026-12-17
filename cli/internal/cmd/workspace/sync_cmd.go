@@ -335,7 +335,7 @@ func WriteSyncOutput(app clibase.App, opts clibase.Options, oldBaseCommitID, new
 	for _, guide := range output.AncestorAgentGuides {
 		fmt.Fprintf(stdout, "inherited ancestor agent guide: %s (from %s)\n", guide.LocalPath, guide.SourcePath)
 	}
-	PrintOverlapWarnings(stdout, output.OverlapWarnings)
+	PrintOverlapWarningsVerbose(stdout, output.OverlapWarnings, opts.Verbose)
 	return SyncConflictsError(output.ConflictCount)
 }
 

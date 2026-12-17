@@ -50,24 +50,27 @@ func (d Deps) objectCache() (*clientcache.ObjectCache, error) {
 // StatusOutput is the structured JSON output for `gs hooks`, `gs hooks status`,
 // and `gs hooks trust`.
 type StatusOutput struct {
-	Workspace string            `json:"workspace"`
+	Workspace string            `json:"workspace,omitempty"`
+	Slice     string            `json:"slice,omitempty"`
 	Configs   []ConfigStatusOut `json:"configs"`
 }
 
 // ConfigStatusOut describes one discovered .gitslice/hooks.yaml file in the
 // workspace base snapshot.
 type ConfigStatusOut struct {
-	Path    string   `json:"path"`
-	Dir     string   `json:"dir"`
-	Hash    string   `json:"hash"`
-	Trusted bool     `json:"trusted"`
-	Hooks   []string `json:"hooks,omitempty"`
-	Error   string   `json:"error,omitempty"`
+	Path       string   `json:"path"`
+	Dir        string   `json:"dir"`
+	Hash       string   `json:"hash"`
+	Trusted    bool     `json:"trusted"`
+	TrustScope string   `json:"trust_scope,omitempty"`
+	Hooks      []string `json:"hooks,omitempty"`
+	Error      string   `json:"error,omitempty"`
 }
 
 // UntrustOutput is the structured JSON output for `gs hooks untrust`.
 type UntrustOutput struct {
-	Workspace string `json:"workspace"`
+	Workspace string `json:"workspace,omitempty"`
+	Slice     string `json:"slice,omitempty"`
 	Trusted   bool   `json:"trusted"`
 }
 
@@ -86,8 +89,10 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 		Long: "Manage local workspace hooks defined in .gitslice/config.yaml (or legacy .gitslice/hooks.yaml).\n\n" +
 			"Hooks are always read from the workspace's landed base snapshot (never unreviewed\n" +
 			"local edits) and must be explicitly trusted per workspace with 'gs hooks trust'\n" +
-			"before 'gs push' / 'gs create' / 'gs modify' will run them. Pass --no-verify to\n" +
-			"bypass hooks for a single command.",
+			"(or per slice on this machine with 'gs hooks trust --slice <account/slice>')\n" +
+			"before 'gs push' / 'gs create' / 'gs modify' will run them. Trust is pinned to\n" +
+			"the SHA-256 hash of each hook config file and re-prompts whenever the config\n" +
+			"changes. Pass --no-verify to bypass hooks for a single command.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return RunStatus(app, deps, cmd.Context(), *opts)
 		},
@@ -102,23 +107,27 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 		},
 	}
 
+	trustSlice := ""
 	trustCmd := &cobra.Command{
 		Use:   "trust",
-		Short: "Trust the current base hook config file(s) for this workspace",
-		Args:  clibase.NoArgs("gs hooks trust [--json]"),
+		Short: "Trust the current base hook config file(s) for this workspace or slice",
+		Args:  clibase.NoArgs("gs hooks trust [--slice <account/slice>] [--json]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return RunTrust(app, deps, cmd.Context(), *opts)
+			return RunTrustWithSlice(app, deps, cmd.Context(), *opts, trustSlice)
 		},
 	}
+	trustCmd.Flags().StringVar(&trustSlice, "slice", "", "trust landed hook config hashes for all workspaces of account/slice on this machine")
 
+	untrustSlice := ""
 	untrustCmd := &cobra.Command{
 		Use:   "untrust",
-		Short: "Revoke local hook trust for this workspace",
-		Args:  clibase.NoArgs("gs hooks untrust [--json]"),
+		Short: "Revoke local hook trust for this workspace or slice",
+		Args:  clibase.NoArgs("gs hooks untrust [--slice <account/slice>] [--json]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return RunUntrust(app, *opts)
+			return RunUntrustWithSlice(app, *opts, untrustSlice)
 		},
 	}
+	untrustCmd.Flags().StringVar(&untrustSlice, "slice", "", "revoke slice-level hook trust for account/slice")
 
 	runMsg := ""
 	runCmd := &cobra.Command{

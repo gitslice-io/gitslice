@@ -404,6 +404,7 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 	ancestorGuides := worktree.HydrateAncestorAgentGuides(callCtx, corev1.NewRepositoryServiceClient(conn), root, commitID, slice.Definition.IncludedPaths)
 	agentConfigs := DiscoverWorkspaceAgentConfigsAt(root, slice.Definition.IncludedPaths)
 	hookConfigs := discoverBaseHookConfigPaths(root, ws, checkout.Entries)
+	trustedHookMap := map[string]bool{}
 	hooksTrusted := false
 	if initOpts.TrustHooks && len(hookConfigs) > 0 && deps.TrustWorkspaceHooks != nil {
 		if trusted, terr := deps.TrustWorkspaceHooks(ctx, root); terr != nil {
@@ -411,6 +412,21 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 		} else if len(trusted) > 0 {
 			hookConfigs = trusted
 			hooksTrusted = true
+			for _, p := range trusted {
+				trustedHookMap[p] = true
+			}
+		}
+	} else if len(hookConfigs) > 0 && deps.TrustedHookPaths != nil {
+		if existing, terr := deps.TrustedHookPaths(ctx, root); terr == nil && len(existing) > 0 {
+			trustedHookMap = existing
+			allTrusted := true
+			for _, p := range hookConfigs {
+				if !trustedHookMap[p] {
+					allTrusted = false
+					break
+				}
+			}
+			hooksTrusted = allTrusted
 		}
 	}
 	var caseCollisions [][]string
@@ -498,7 +514,7 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 		fmt.Fprintf(stdout, "found agent harness config: %s (run 'gs workspace agent-setup' to configure .claude/settings.json)\n", cfgPath)
 	}
 	for _, hookPath := range hookConfigs {
-		if hooksTrusted {
+		if hooksTrusted || trustedHookMap[hookPath] {
 			fmt.Fprintf(stdout, "trusted workspace hooks: %s\n", hookPath)
 		} else {
 			fmt.Fprintf(stdout, "found workspace hooks: %s (run 'gs hooks trust' or pass --trust-hooks to enable local hooks)\n", hookPath)

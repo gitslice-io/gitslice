@@ -2,7 +2,6 @@ package intent
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -141,7 +140,7 @@ func toOverlapWarningOutputs(warnings []intents.OverlapWarning) []OverlapWarning
 	if len(warnings) == 0 {
 		return nil
 	}
-	out := make([]OverlapWarningOutput, 0, len(warnings))
+	items := make([]clibase.OverlapWarningItem, 0, len(warnings))
 	for _, w := range warnings {
 		displayID := w.ID
 		if w.Kind == "changeset" {
@@ -149,7 +148,7 @@ func toOverlapWarningOutputs(warnings []intents.OverlapWarning) []OverlapWarning
 		}
 		formatted := w
 		formatted.ID = displayID
-		out = append(out, OverlapWarningOutput{
+		items = append(items, clibase.OverlapWarningItem{
 			Kind:         w.Kind,
 			ID:           w.ID,
 			Owner:        w.Owner,
@@ -158,14 +157,45 @@ func toOverlapWarningOutputs(warnings []intents.OverlapWarning) []OverlapWarning
 			Summary:      intents.FormatWarningLine(formatted),
 		})
 	}
+	deduped := clibase.DeduplicateOverlapWarnings(items)
+	out := make([]OverlapWarningOutput, 0, len(deduped))
+	for _, item := range deduped {
+		out = append(out, OverlapWarningOutput{
+			Kind:         item.Kind,
+			ID:           item.ID,
+			Owner:        item.Owner,
+			Message:      item.Message,
+			MatchedPaths: item.MatchedPaths,
+			Summary:      item.Summary,
+		})
+	}
 	return out
 }
 
-// PrintOverlapWarnings writes non-empty warning summaries to w.
-func PrintOverlapWarnings(w io.Writer, warnings []OverlapWarningOutput) {
-	for _, item := range warnings {
-		if strings.TrimSpace(item.Summary) != "" {
-			fmt.Fprintln(w, item.Summary)
+func overlapItems(warnings []OverlapWarningOutput) []clibase.OverlapWarningItem {
+	items := make([]clibase.OverlapWarningItem, len(warnings))
+	for i, w := range warnings {
+		items[i] = clibase.OverlapWarningItem{
+			Kind:         w.Kind,
+			ID:           w.ID,
+			Owner:        w.Owner,
+			Message:      w.Message,
+			MatchedPaths: w.MatchedPaths,
+			Summary:      w.Summary,
 		}
 	}
+	return items
+}
+
+// PrintOverlapWarnings writes deduplicated advisory overlap warnings to w in
+// compact summary form (one line when multiple peer changesets overlap).
+func PrintOverlapWarnings(w io.Writer, warnings []OverlapWarningOutput) {
+	PrintOverlapWarningsVerbose(w, warnings, false)
+}
+
+// PrintOverlapWarningsVerbose writes deduplicated advisory overlap warnings to
+// w, using a single compact summary line by default and the full per-changeset
+// list when verbose is true.
+func PrintOverlapWarningsVerbose(w io.Writer, warnings []OverlapWarningOutput, verbose bool) {
+	clibase.PrintOverlapWarnings(w, overlapItems(warnings), verbose)
 }

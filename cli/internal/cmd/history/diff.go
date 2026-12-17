@@ -29,13 +29,28 @@ type WorkspaceDiffOutput struct {
 	OverlapWarnings  []OverlapWarningOutput `json:"overlap_warnings,omitempty"`
 }
 
-// PrintOverlapWarnings writes non-empty advisory overlap warning summaries to w.
+// PrintOverlapWarnings writes deduplicated advisory overlap warnings to w in
+// compact summary form by default.
 func PrintOverlapWarnings(w io.Writer, warnings []OverlapWarningOutput) {
-	for _, item := range warnings {
-		if strings.TrimSpace(item.Summary) != "" {
-			fmt.Fprintln(w, item.Summary)
+	PrintOverlapWarningsVerbose(w, warnings, false)
+}
+
+// PrintOverlapWarningsVerbose writes deduplicated advisory overlap warnings to
+// w, showing a single compact summary line by default and the full
+// per-changeset list when verbose is true.
+func PrintOverlapWarningsVerbose(w io.Writer, warnings []OverlapWarningOutput, verbose bool) {
+	items := make([]clibase.OverlapWarningItem, len(warnings))
+	for i, item := range warnings {
+		items[i] = clibase.OverlapWarningItem{
+			Kind:         item.Kind,
+			ID:           item.ID,
+			Owner:        item.Owner,
+			Message:      item.Message,
+			MatchedPaths: item.MatchedPaths,
+			Summary:      item.Summary,
 		}
 	}
+	clibase.PrintOverlapWarnings(w, items, verbose)
 }
 
 func isHexCommitPrefix(s string) bool {
@@ -284,7 +299,7 @@ func RunWorkspaceDiff(app clibase.App, deps Deps, ctx context.Context, opts clib
 	}
 	if nameOnly {
 		PrintPathListColor(app.Stdout(), changed, app.ColorEnabled(opts))
-		PrintOverlapWarnings(app.Stderr(), overlapWarnings)
+		PrintOverlapWarningsVerbose(app.Stderr(), overlapWarnings, opts.Verbose)
 		return nil
 	}
 	if stat {
@@ -292,7 +307,7 @@ func RunWorkspaceDiff(app clibase.App, deps Deps, ctx context.Context, opts clib
 		changes := SummarizeChanges(edits, base, current, cache, deps.ReadWorkingFile)
 		fmt.Fprintln(app.Stdout(), ChangeHeadline(changes))
 		PrintChangeSummary(app.Stdout(), changes, "  ", app.ColorEnabled(opts))
-		PrintOverlapWarnings(app.Stderr(), overlapWarnings)
+		PrintOverlapWarningsVerbose(app.Stderr(), overlapWarnings, opts.Verbose)
 		return nil
 	}
 	diffText, err := workspaceDiffText(app, deps, ctx, conn, cfg, ws, base, baseCommitID, current, changed)
@@ -302,7 +317,7 @@ func RunWorkspaceDiff(app clibase.App, deps Deps, ctx context.Context, opts clib
 	if err := WriteDiffOutput(app.Stdout(), diffText, diffCtx, app.ColorEnabled(opts)); err != nil {
 		return err
 	}
-	PrintOverlapWarnings(app.Stderr(), overlapWarnings)
+	PrintOverlapWarningsVerbose(app.Stderr(), overlapWarnings, opts.Verbose)
 	return nil
 }
 

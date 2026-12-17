@@ -20,6 +20,7 @@ import (
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/workspace"
+	"gitslice.io/gitslice/cli/internal/worktree"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/gitslicecfg"
 	hookcontract "gitslice.io/gitslice/contracts/hooks"
@@ -27,23 +28,26 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-// TrustStore holds per-workspace trusted hook config content hashes
-// (.gitslice/config.yaml or legacy .gitslice/hooks.yaml).
+// TrustStore holds per-workspace and per-slice trusted hook config content
+// hashes (.gitslice/config.yaml or legacy .gitslice/hooks.yaml).
 type TrustStore struct {
 	// Workspaces maps absWorkspaceRoot -> configSlicePath -> sha256Hex.
 	Workspaces map[string]map[string]string `json:"workspaces"`
+	// Slices maps canonical "account/slice" -> configSlicePath -> sha256Hex.
+	Slices map[string]map[string]string `json:"slices,omitempty"`
 }
 
 // DiscoveredFile represents a hook config file (.gitslice/config.yaml with a
 // hooks section, or legacy .gitslice/hooks.yaml) discovered in the workspace's
 // landed base snapshot along with its parse and trust state.
 type DiscoveredFile struct {
-	Path    string
-	Dir     string
-	Hash    string
-	File    *hookcontract.File
-	Trusted bool
-	Error   string
+	Path       string
+	Dir        string
+	Hash       string
+	File       *hookcontract.File
+	Trusted    bool
+	TrustScope string
+	Error      string
 }
 
 // TrustedHooksPath returns the path to the per-user trusted_hooks.json store.
@@ -56,17 +60,26 @@ func LoadTrustedHooks(app clibase.App) (TrustStore, error) {
 	p := TrustedHooksPath(app)
 	raw, err := os.ReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
-		return TrustStore{Workspaces: map[string]map[string]string{}}, nil
+		return TrustStore{
+			Workspaces: map[string]map[string]string{},
+			Slices:     map[string]map[string]string{},
+		}, nil
 	}
 	if err != nil {
 		return TrustStore{}, err
 	}
 	var store TrustStore
 	if err := json.Unmarshal(raw, &store); err != nil {
-		return TrustStore{Workspaces: map[string]map[string]string{}}, nil
+		return TrustStore{
+			Workspaces: map[string]map[string]string{},
+			Slices:     map[string]map[string]string{},
+		}, nil
 	}
 	if store.Workspaces == nil {
 		store.Workspaces = map[string]map[string]string{}
+	}
+	if store.Slices == nil {
+		store.Slices = map[string]map[string]string{}
 	}
 	return store, nil
 }
@@ -98,6 +111,32 @@ func canonicalWorkspaceKey(root string) (string, error) {
 		return resolved, nil
 	}
 	return abs, nil
+}
+
+func canonicalSliceKey(account, slice string) string {
+	account = strings.TrimSpace(account)
+	slice = strings.TrimSpace(slice)
+	if account == "" || slice == "" {
+		return ""
+	}
+	return account + "/" + slice
+}
+
+func parseExplicitSliceKey(raw string) (account, slice, key string, ok bool) {
+	trimmed := strings.Trim(strings.TrimSpace(raw), "/")
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n\\") {
+		return "", "", "", false
+	}
+	parts := strings.Split(trimmed, "/")
+	if len(parts) != 2 {
+		return "", "", "", false
+	}
+	account = strings.TrimSpace(parts[0])
+	slice = strings.TrimSpace(parts[1])
+	if account == "" || slice == "" || account == "." || account == ".." || slice == "." || slice == ".." {
+		return "", "", "", false
+	}
+	return account, slice, account + "/" + slice, true
 }
 
 // IsHooksConfigPath reports whether p is a unified .gitslice/config.yaml or
@@ -175,7 +214,7 @@ func readRemoteFileBytes(
 
 // DiscoverBaseHookFiles finds and parses every .gitslice/config.yaml in base
 // that defines a hooks section, and annotates each entry with its
-// per-workspace trust state.
+// per-workspace or per-slice trust state.
 func DiscoverBaseHookFiles(
 	app clibase.App,
 	deps Deps,
@@ -183,6 +222,32 @@ func DiscoverBaseHookFiles(
 	repo corev1.RepositoryServiceClient,
 	cache *clientcache.ObjectCache,
 	root string,
+	base workspace.BaseSnapshot,
+) ([]DiscoveredFile, error) {
+	wsKey := ""
+	sliceKey := ""
+	if strings.TrimSpace(root) != "" {
+		var err error
+		wsKey, err = canonicalWorkspaceKey(root)
+		if err != nil {
+			return nil, err
+		}
+		var ws workspace.Config
+		if err := workspace.ReadJSONFile(filepath.Join(root, ".gs", "slice.json"), &ws); err == nil {
+			sliceKey = canonicalSliceKey(ws.Account, ws.Slice)
+		}
+	}
+	return discoverBaseHookFilesWithKeys(app, deps, ctx, repo, cache, wsKey, sliceKey, base)
+}
+
+func discoverBaseHookFilesWithKeys(
+	app clibase.App,
+	deps Deps,
+	ctx context.Context,
+	repo corev1.RepositoryServiceClient,
+	cache *clientcache.ObjectCache,
+	wsKey string,
+	sliceKey string,
 	base workspace.BaseSnapshot,
 ) ([]DiscoveredFile, error) {
 	byDir := map[string]string{}
@@ -201,15 +266,27 @@ func DiscoverBaseHookFiles(
 	}
 	sort.Strings(dirs)
 
-	wsKey, err := canonicalWorkspaceKey(root)
-	if err != nil {
-		return nil, err
-	}
 	trustStore, err := LoadTrustedHooks(app)
 	if err != nil {
 		return nil, err
 	}
-	trustedMap := trustStore.Workspaces[wsKey]
+	var trustedWS map[string]string
+	if wsKey != "" {
+		trustedWS = trustStore.Workspaces[wsKey]
+	}
+	var trustedSlice map[string]string
+	if sliceKey != "" {
+		trustedSlice = trustStore.Slices[sliceKey]
+	}
+	trustCheck := func(cfgPath, hash string) (bool, string) {
+		if trustedWS != nil && trustedWS[cfgPath] == hash {
+			return true, "workspace"
+		}
+		if trustedSlice != nil && trustedSlice[cfgPath] == hash {
+			return true, "slice"
+		}
+		return false, ""
+	}
 
 	out := make([]DiscoveredFile, 0, len(dirs))
 	for _, dir := range dirs {
@@ -230,12 +307,14 @@ func DiscoverBaseHookFiles(
 		parsed, present, parseErr := hookcontract.ParseFile(cfgPath, data)
 		if parseErr != nil {
 			hash := sha256Hex(data)
+			trusted, scope := trustCheck(cfgPath, hash)
 			out = append(out, DiscoveredFile{
-				Path:    cfgPath,
-				Dir:     dir,
-				Hash:    hash,
-				Trusted: trustedMap != nil && trustedMap[cfgPath] == hash,
-				Error:   parseErr.Error(),
+				Path:       cfgPath,
+				Dir:        dir,
+				Hash:       hash,
+				Trusted:    trusted,
+				TrustScope: scope,
+				Error:      parseErr.Error(),
 			})
 			continue
 		}
@@ -243,12 +322,14 @@ func DiscoverBaseHookFiles(
 			continue
 		}
 		hash := sha256Hex(data)
+		trusted, scope := trustCheck(cfgPath, hash)
 		out = append(out, DiscoveredFile{
-			Path:    cfgPath,
-			Dir:     dir,
-			Hash:    hash,
-			File:    parsed,
-			Trusted: trustedMap != nil && trustedMap[cfgPath] == hash,
+			Path:       cfgPath,
+			Dir:        dir,
+			Hash:       hash,
+			File:       parsed,
+			Trusted:    trusted,
+			TrustScope: scope,
 		})
 	}
 	return out, nil
@@ -287,15 +368,17 @@ func TrustStatus(app clibase.App, deps Deps, ctx context.Context) (StatusOutput,
 	}
 	out := StatusOutput{
 		Workspace: root,
+		Slice:     canonicalSliceKey(ws.Account, ws.Slice),
 		Configs:   make([]ConfigStatusOut, 0, len(files)),
 	}
 	for _, f := range files {
 		entry := ConfigStatusOut{
-			Path:    f.Path,
-			Dir:     f.Dir,
-			Hash:    f.Hash,
-			Trusted: f.Trusted,
-			Error:   f.Error,
+			Path:       f.Path,
+			Dir:        f.Dir,
+			Hash:       f.Hash,
+			Trusted:    f.Trusted,
+			TrustScope: f.TrustScope,
+			Error:      f.Error,
 		}
 		if f.File != nil {
 			for _, h := range f.File.Hooks {
@@ -326,7 +409,11 @@ func RunStatus(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 	for _, c := range out.Configs {
 		state := "untrusted"
 		if c.Trusted {
-			state = "trusted"
+			if c.TrustScope == "slice" {
+				state = "trusted (slice)"
+			} else {
+				state = "trusted"
+			}
 		}
 		if c.Error != "" {
 			fmt.Fprintf(app.Stdout(), "%s  invalid (%s)\n", c.Path, c.Error)
@@ -335,6 +422,42 @@ func RunStatus(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 		fmt.Fprintf(app.Stdout(), "%s  %s  hooks: %s\n", c.Path, state, strings.Join(c.Hooks, ", "))
 	}
 	return nil
+}
+
+// TrustedWorkspaceBaseHookPaths reports which valid landed base hook config
+// files in root are already trusted (by workspace or slice-level hash).
+func TrustedWorkspaceBaseHookPaths(app clibase.App, deps Deps, ctx context.Context, root string) (map[string]bool, error) {
+	var ws workspace.Config
+	if err := workspace.ReadJSONFile(filepath.Join(root, ".gs", "slice.json"), &ws); err != nil {
+		return nil, err
+	}
+	base, err := loadBaseSnapshot(deps, root, ws)
+	if err != nil {
+		return nil, err
+	}
+	cache, err := deps.objectCache()
+	if err != nil {
+		return nil, err
+	}
+	var repo corev1.RepositoryServiceClient
+	if cfg, cfgErr := app.ReadUserConfig(); cfgErr == nil {
+		if conn, dialErr := app.DialServer(ctx, cfg.ServerAddr); dialErr == nil && conn != nil {
+			defer conn.Close()
+			repo = corev1.NewRepositoryServiceClient(conn)
+			ctx = deps.authContext(ctx, cfg)
+		}
+	}
+	files, err := DiscoverBaseHookFiles(app, deps, ctx, repo, cache, root, base)
+	if err != nil {
+		return nil, err
+	}
+	trusted := make(map[string]bool, len(files))
+	for _, f := range files {
+		if f.Error == "" && f.Trusted {
+			trusted[f.Path] = true
+		}
+	}
+	return trusted, nil
 }
 
 // TrustWorkspaceBaseHooks discovers and trusts all valid landed base
@@ -393,8 +516,22 @@ func TrustWorkspaceBaseHooks(app clibase.App, deps Deps, ctx context.Context, ro
 	return paths, nil
 }
 
-// RunTrust executes `gs hooks trust`.
+// RunTrust executes `gs hooks trust` for the current workspace.
 func RunTrust(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options) error {
+	return RunTrustWithSlice(app, deps, ctx, opts, "")
+}
+
+// RunTrustWithSlice executes `gs hooks trust [--slice <account/slice>]`.
+// When rawSlice is empty, trust is recorded for the current workspace only.
+// When rawSlice is set, trust is recorded per slice in trusted_hooks.json,
+// pinned to each config file's SHA-256 content hash so future workspaces for
+// that slice trust unchanged configs automatically and re-prompt if any hash
+// changes.
+func RunTrustWithSlice(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, rawSlice string) error {
+	rawSlice = strings.TrimSpace(rawSlice)
+	if rawSlice != "" {
+		return runTrustSlice(app, deps, ctx, opts, rawSlice)
+	}
 	ws, err := app.ReadWorkspaceConfig()
 	if err != nil {
 		return err
@@ -450,10 +587,11 @@ func RunTrust(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opti
 	}
 	out := StatusOutput{
 		Workspace: root,
+		Slice:     canonicalSliceKey(ws.Account, ws.Slice),
 		Configs:   make([]ConfigStatusOut, 0, len(files)),
 	}
 	for _, f := range files {
-		entry := ConfigStatusOut{Path: f.Path, Dir: f.Dir, Hash: f.Hash, Trusted: true}
+		entry := ConfigStatusOut{Path: f.Path, Dir: f.Dir, Hash: f.Hash, Trusted: true, TrustScope: "workspace"}
 		if f.File != nil {
 			for _, h := range f.File.Hooks {
 				entry.Hooks = append(entry.Hooks, h.Name)
@@ -472,8 +610,193 @@ func RunTrust(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opti
 	return nil
 }
 
-// RunUntrust executes `gs hooks untrust`.
+func runTrustSlice(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, rawSlice string) error {
+	var files []DiscoveredFile
+	var sliceKey string
+	usedLocalWorkspace := false
+
+	// Prefer the current workspace's landed base snapshot if it matches rawSlice
+	// (avoids redundant RPCs and works offline with a warm cache).
+	if ws, wsErr := app.ReadWorkspaceConfig(); wsErr == nil {
+		wsSliceKey := canonicalSliceKey(ws.Account, ws.Slice)
+		_, _, parsedKey, parsedOK := parseExplicitSliceKey(rawSlice)
+		matchesWS := (parsedOK && parsedKey == wsSliceKey) ||
+			(!strings.Contains(rawSlice, "/") && strings.TrimSpace(rawSlice) == strings.TrimSpace(ws.Slice) && wsSliceKey != "")
+		if matchesWS {
+			root, rootErr := workspaceRootFrom(app.Cwd())
+			if rootErr != nil {
+				return rootErr
+			}
+			base, baseErr := loadBaseSnapshot(deps, root, ws)
+			if baseErr != nil {
+				return baseErr
+			}
+			cache, cacheErr := deps.objectCache()
+			if cacheErr != nil {
+				return cacheErr
+			}
+			var repo corev1.RepositoryServiceClient
+			callCtx := ctx
+			if cfg, cfgErr := app.ReadUserConfig(); cfgErr == nil {
+				if conn, dialErr := app.DialServer(ctx, cfg.ServerAddr); dialErr == nil && conn != nil {
+					defer conn.Close()
+					repo = corev1.NewRepositoryServiceClient(conn)
+					callCtx = deps.authContext(ctx, cfg)
+				}
+			}
+			discovered, dErr := DiscoverBaseHookFiles(app, deps, callCtx, repo, cache, root, base)
+			if dErr != nil {
+				return dErr
+			}
+			files = discovered
+			sliceKey = wsSliceKey
+			usedLocalWorkspace = true
+		}
+	}
+
+	if !usedLocalWorkspace {
+		var err error
+		sliceKey, files, err = discoverRemoteSliceHookFiles(app, deps, ctx, rawSlice)
+		if err != nil {
+			return err
+		}
+	}
+
+	if len(files) == 0 {
+		return clibase.UserError("hooks_not_found", fmt.Sprintf("no .gitslice/hooks.yaml files found in landed snapshot for %s", sliceKey),
+			"Land a .gitslice/config.yaml with a hooks section first (hooks are read from landed snapshots, never unreviewed local edits).")
+	}
+	for _, f := range files {
+		if f.Error != "" {
+			return clibase.UserError("invalid_hooks_config", fmt.Sprintf("cannot trust invalid %s: %s", f.Path, f.Error), "Run 'gs validate' to fix the config.")
+		}
+	}
+	store, err := LoadTrustedHooks(app)
+	if err != nil {
+		return err
+	}
+	trusted := make(map[string]string, len(files))
+	for _, f := range files {
+		trusted[f.Path] = f.Hash
+	}
+	store.Slices[sliceKey] = trusted
+	if err := SaveTrustedHooks(app, store); err != nil {
+		return err
+	}
+	out := StatusOutput{
+		Slice:   sliceKey,
+		Configs: make([]ConfigStatusOut, 0, len(files)),
+	}
+	for _, f := range files {
+		entry := ConfigStatusOut{Path: f.Path, Dir: f.Dir, Hash: f.Hash, Trusted: true, TrustScope: "slice"}
+		if f.File != nil {
+			for _, h := range f.File.Hooks {
+				entry.Hooks = append(entry.Hooks, h.Name)
+			}
+		}
+		out.Configs = append(out.Configs, entry)
+	}
+	if opts.JSONOutput() {
+		return app.WriteJSONOutput(opts, out)
+	}
+	if !opts.Quiet {
+		for _, c := range out.Configs {
+			fmt.Fprintf(app.Stdout(), "trusted %s for slice %s (%s)\n", c.Path, sliceKey, strings.Join(c.Hooks, ", "))
+		}
+	}
+	return nil
+}
+
+func discoverRemoteSliceHookFiles(app clibase.App, deps Deps, ctx context.Context, rawSlice string) (string, []DiscoveredFile, error) {
+	cache, err := deps.objectCache()
+	if err != nil {
+		return "", nil, err
+	}
+	var sliceKey string
+	var files []DiscoveredFile
+	err = app.WithSession(ctx, func(s clibase.Session) error {
+		ref, rerr := s.ResolveSliceRef(rawSlice, false)
+		if rerr != nil {
+			return rerr
+		}
+		resolved, serr := s.Slice().ResolveSlice(s.Ctx(), &corev1.ResolveSliceRequest{Ref: ref})
+		if serr != nil {
+			return serr
+		}
+		account := clibase.FirstNonEmpty(resolved.GetRef().GetAccount(), ref.GetAccount())
+		sliceName := clibase.FirstNonEmpty(resolved.GetRef().GetSlice(), ref.GetSlice())
+		sliceKey = canonicalSliceKey(account, sliceName)
+		if sliceKey == "" {
+			return clibase.UserError("invalid_slice", fmt.Sprintf("invalid slice reference %q", rawSlice), "Use <account/slice>.")
+		}
+		headRef, gerr := s.Repository().GetRef(s.Ctx(), &corev1.GetRefRequest{RefName: "refs/global/main"})
+		if gerr != nil {
+			return gerr
+		}
+		commitID := headRef.GetCommitId()
+		virtualWS := workspace.Config{
+			Account:       account,
+			Slice:         sliceName,
+			IncludedPaths: resolved.GetDefinition().GetIncludedPaths(),
+		}
+		remoteFiles, lerr := worktree.RemoteWorkspaceFiles(s.Ctx(), s.Repository(), virtualWS, commitID)
+		if lerr != nil {
+			return lerr
+		}
+		base := workspace.BaseSnapshot{
+			CommitID: commitID,
+			Files:    make(map[string]workspace.BaseSnapshotFile),
+		}
+		for p, rf := range remoteFiles {
+			if gitslicecfg.IsUnifiedConfigPath(p) {
+				base.Files[p] = rf.BaseSnapshotFile
+			}
+		}
+		discovered, derr := discoverBaseHookFilesWithKeys(app, deps, s.Ctx(), s.Repository(), cache, "", sliceKey, base)
+		if derr != nil {
+			return derr
+		}
+		files = discovered
+		return nil
+	})
+	return sliceKey, files, err
+}
+
+// RunUntrust executes `gs hooks untrust` for the current workspace.
 func RunUntrust(app clibase.App, opts clibase.Options) error {
+	return RunUntrustWithSlice(app, opts, "")
+}
+
+// RunUntrustWithSlice executes `gs hooks untrust [--slice <account/slice>]`.
+func RunUntrustWithSlice(app clibase.App, opts clibase.Options, rawSlice string) error {
+	rawSlice = strings.TrimSpace(rawSlice)
+	if rawSlice != "" {
+		_, _, sliceKey, ok := parseExplicitSliceKey(rawSlice)
+		if !ok {
+			if ws, wsErr := app.ReadWorkspaceConfig(); wsErr == nil && !strings.Contains(rawSlice, "/") && strings.TrimSpace(rawSlice) == strings.TrimSpace(ws.Slice) {
+				sliceKey = canonicalSliceKey(ws.Account, ws.Slice)
+				ok = sliceKey != ""
+			}
+		}
+		if !ok {
+			return clibase.UserError("invalid_slice", fmt.Sprintf("invalid slice reference %q", rawSlice), "Pass --slice <account/slice>.")
+		}
+		store, err := LoadTrustedHooks(app)
+		if err != nil {
+			return err
+		}
+		delete(store.Slices, sliceKey)
+		if err := SaveTrustedHooks(app, store); err != nil {
+			return err
+		}
+		if opts.JSONOutput() {
+			return app.WriteJSONOutput(opts, UntrustOutput{Slice: sliceKey, Trusted: false})
+		}
+		if !opts.Quiet {
+			fmt.Fprintf(app.Stdout(), "untrusted local hooks for slice %s\n", sliceKey)
+		}
+		return nil
+	}
 	root, err := workspaceRootFrom(app.Cwd())
 	if err != nil {
 		return err

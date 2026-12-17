@@ -126,3 +126,56 @@ func TestExcludeChangesetIDsFromStack(t *testing.T) {
 		t.Fatalf("ExcludeChangesetIDsFromStack = %v, want %v", ids, want)
 	}
 }
+
+func TestOverlapWarningsDeduplicateCompactAndVerbose(t *testing.T) {
+	fake := &fakeChangesetServer{
+		changesets: []*corev1.Changeset{
+			{
+				Id:            "cs_peer_11111111",
+				Title:         "First peer",
+				Author:        "bob",
+				AffectedPaths: []string{"/acme/app/a.go"},
+			},
+			// Duplicate entry for the same changeset ID must be deduplicated.
+			{
+				Id:            "cs_peer_11111111",
+				Title:         "First peer",
+				Author:        "bob",
+				AffectedPaths: []string{"/acme/app/b.go"},
+			},
+			{
+				Id:            "cs_peer_22222222",
+				Title:         "Second peer",
+				Author:        "carol",
+				AffectedPaths: []string{"/acme/app/a.go"},
+			},
+		},
+	}
+	conn := startFakeChangesetConn(t, fake)
+	warnings := CollectPathOverlapWarnings(
+		context.Background(),
+		nil,
+		conn,
+		workspace.UserConfig{Token: "tok_test"},
+		&corev1.SliceRef{Account: "acme", Slice: "app"},
+		[]string{"/acme/app/a.go", "/acme/app/b.go"},
+		nil,
+	)
+	if len(warnings) != 2 {
+		t.Fatalf("len(warnings) = %d, want 2 deduplicated warnings: %+v", len(warnings), warnings)
+	}
+
+	var compact bytes.Buffer
+	PrintOverlapWarnings(&compact, warnings)
+	compactLines := strings.Split(strings.TrimSpace(compact.String()), "\n")
+	if len(compactLines) != 1 || !strings.Contains(compactLines[0], "overlap 2 open changesets") || !strings.Contains(compactLines[0], "--verbose") {
+		t.Fatalf("compact output = %q", compact.String())
+	}
+
+	var verbose bytes.Buffer
+	PrintOverlapWarningsVerbose(&verbose, warnings, true)
+	verboseLines := strings.Split(strings.TrimSpace(verbose.String()), "\n")
+	if len(verboseLines) != 2 || !strings.Contains(verbose.String(), "First peer") || !strings.Contains(verbose.String(), "Second peer") {
+		t.Fatalf("verbose output = %q", verbose.String())
+	}
+}

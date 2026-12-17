@@ -32,11 +32,12 @@ func NewCSCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comm
 	csAbandonCmd := newCSAbandonCommand(app, opts, deps)
 	csListCmd := newCSListCommand(app, opts, deps)
 	csEditCmd := newCSEditCommand(app, opts, deps)
+	csApplyCmd := newCSApplyCommand(app, opts, deps)
 	csAttachConvCmd := newCSAttachConversationCommand(app, opts, deps)
 	csDetachConvCmd := newCSDetachConversationCommand(app, opts, deps)
 
 	clibase.MarkSchemaExcluded(csCreateCmd, csUpdateCmd, csSubmitCmd, csDiffCmd)
-	csCmd.AddCommand(csEditCmd, csAttachConvCmd, csDetachConvCmd, collaboratorsCommand(app, opts, deps), handoffCommand(app, opts, deps))
+	csCmd.AddCommand(csEditCmd, csApplyCmd, csAttachConvCmd, csDetachConvCmd, collaboratorsCommand(app, opts, deps), handoffCommand(app, opts, deps))
 	csCmd.AddCommand(csCreateCmd, csCaptureCmd, csUpdateCmd, csSubmitCmd, csStatusCmd, csShowCmd, csLinkCmd, csExplainCmd, csVersionsCmd, csDiffCmd, csApproveCmd, csCheckCmd, csAbandonCmd, csListCmd)
 
 	return csCmd

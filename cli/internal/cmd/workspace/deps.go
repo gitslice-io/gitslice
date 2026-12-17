@@ -145,6 +145,9 @@ type Deps struct {
 	// TrustWorkspaceHooks trusts landed base .gitslice/hooks.yaml files in dir
 	// (used by `gs init --trust-hooks`).
 	TrustWorkspaceHooks func(ctx context.Context, dir string) ([]string, error)
+	// TrustedHookPaths checks which landed base hook config paths in dir are
+	// already trusted (e.g. via slice-level trust in trusted_hooks.json).
+	TrustedHookPaths func(ctx context.Context, dir string) (map[string]bool, error)
 }
 
 func (d Deps) authContext(ctx context.Context, cfg wsmeta.UserConfig) context.Context {

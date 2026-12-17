@@ -423,7 +423,7 @@ func RunStatus(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 		changes = relativeChanges(app, ws, changes)
 	}
 	PrintChangeSummary(stdout, changes, "  ", app.ColorEnabled(opts))
-	PrintOverlapWarnings(stdout, output.OverlapWarnings)
+	PrintOverlapWarningsVerbose(stdout, output.OverlapWarnings, opts.Verbose)
 	return nil
 }
 

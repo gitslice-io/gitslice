@@ -414,11 +414,26 @@ func ExcludeChangesetIDsFromStack(currentChangesetID string, stack *corev1.Chang
 	return ids
 }
 
-// PrintOverlapWarnings writes non-empty warning summaries to w.
+// PrintOverlapWarnings writes deduplicated advisory overlap warnings to w in
+// compact summary form by default.
 func PrintOverlapWarnings(w io.Writer, warnings []OverlapWarningOutput) {
-	for _, item := range warnings {
-		if strings.TrimSpace(item.Summary) != "" {
-			fmt.Fprintln(w, item.Summary)
+	PrintOverlapWarningsVerbose(w, warnings, false)
+}
+
+// PrintOverlapWarningsVerbose writes deduplicated advisory overlap warnings to
+// w, showing a single compact summary line by default and the full
+// per-changeset list when verbose is true.
+func PrintOverlapWarningsVerbose(w io.Writer, warnings []OverlapWarningOutput, verbose bool) {
+	items := make([]clibase.OverlapWarningItem, len(warnings))
+	for i, item := range warnings {
+		items[i] = clibase.OverlapWarningItem{
+			Kind:         item.Kind,
+			ID:           item.ID,
+			Owner:        item.Owner,
+			Message:      item.Message,
+			MatchedPaths: item.MatchedPaths,
+			Summary:      item.Summary,
 		}
 	}
+	clibase.PrintOverlapWarnings(w, items, verbose)
 }

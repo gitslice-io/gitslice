@@ -521,3 +521,57 @@ func TestShouldAutoSelectLazyForSlice(t *testing.T) {
 		t.Fatal("1 GiB slice should auto-select lazy")
 	}
 }
+
+func TestWriteSyncOutputCompactAndVerboseOverlapWarnings(t *testing.T) {
+	warnings := []OverlapWarningOutput{
+		{
+			Kind:         "changeset",
+			ID:           "cs_peer_11111111",
+			Owner:        "bob",
+			MatchedPaths: []string{"/acme/app/shared.go"},
+			Summary:      `warning: 1 path (/acme/app/shared.go) overlap open changeset peer_11111 by bob: "First"`,
+		},
+		{
+			Kind:         "changeset",
+			ID:           "cs_peer_22222222",
+			Owner:        "carol",
+			MatchedPaths: []string{"/acme/app/shared.go"},
+			Summary:      `warning: 1 path (/acme/app/shared.go) overlap open changeset peer_22222 by carol: "Second"`,
+		},
+	}
+	syncOut := SyncOutput{
+		Workspace:       "acme/app",
+		Status:          "synced",
+		OverlapWarnings: warnings,
+	}
+
+	// Default (non-verbose): single compact summary line.
+	appDefault := &stubApp{}
+	if err := WriteSyncOutput(appDefault, clibase.Options{}, "sha256:old1", "sha256:new2", syncOut); err != nil {
+		t.Fatalf("WriteSyncOutput default: %v", err)
+	}
+	var defaultWarnLines []string
+	for _, line := range strings.Split(strings.TrimSpace(appDefault.stdout.String()), "\n") {
+		if strings.HasPrefix(line, "warning:") {
+			defaultWarnLines = append(defaultWarnLines, line)
+		}
+	}
+	if len(defaultWarnLines) != 1 || !strings.Contains(defaultWarnLines[0], "overlap 2 open changesets") || !strings.Contains(defaultWarnLines[0], "--verbose") {
+		t.Fatalf("default warning lines = %v", defaultWarnLines)
+	}
+
+	// With --verbose: full per-changeset warning lines.
+	appVerbose := &stubApp{}
+	if err := WriteSyncOutput(appVerbose, clibase.Options{Verbose: true}, "sha256:old1", "sha256:new2", syncOut); err != nil {
+		t.Fatalf("WriteSyncOutput verbose: %v", err)
+	}
+	var verboseWarnLines []string
+	for _, line := range strings.Split(strings.TrimSpace(appVerbose.stdout.String()), "\n") {
+		if strings.HasPrefix(line, "warning:") {
+			verboseWarnLines = append(verboseWarnLines, line)
+		}
+	}
+	if len(verboseWarnLines) != 2 {
+		t.Fatalf("verbose warning lines = %v, want 2", verboseWarnLines)
+	}
+}

@@ -180,6 +180,11 @@ func (r Runner) workspaceDeps() workspacecmd.Deps {
 			sub.Dir = dir
 			return hookscmd.TrustWorkspaceBaseHooks(sub.asApp(), sub.hooksDeps(), ctx, dir)
 		},
+		TrustedHookPaths: func(ctx context.Context, dir string) (map[string]bool, error) {
+			sub := r
+			sub.Dir = dir
+			return hookscmd.TrustedWorkspaceBaseHookPaths(sub.asApp(), sub.hooksDeps(), ctx, dir)
+		},
 		CurrentLazyWorkspace: func() (*workspacecmd.LazyHandle, error) {
 			lw, err := r.currentLazyWorkspace()
 			if err != nil || lw == nil {
