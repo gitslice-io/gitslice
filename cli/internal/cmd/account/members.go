@@ -59,8 +59,8 @@ func accountNotFoundError(s clibase.Session, account string, err error) error {
 	if listErr == nil {
 		var refs, labels []string
 		for _, sl := range res.GetSlices() {
-			ref := sl.GetSlice().GetRef().GetAccount() + ":" + sl.GetSlice().GetRef().GetSlice()
-			if strings.HasPrefix(ref, account+":") {
+			ref := sl.GetSlice().GetRef().GetAccount() + "/" + sl.GetSlice().GetRef().GetSlice()
+			if strings.HasPrefix(ref, account+"/") {
 				refs = append(refs, ref)
 				labels = append(labels, fmt.Sprintf("%s (%s)", ref, sl.GetRole()))
 			}

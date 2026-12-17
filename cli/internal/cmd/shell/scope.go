@@ -43,7 +43,7 @@ func shellScope(app clibase.App, deps Deps, s clibase.Session, sliceRef string) 
 	if err != nil {
 		return "", "", false, nil, nil, err
 	}
-	return rootPath, ws.Account + ":" + ws.Slice, true, nil, slice, nil
+	return rootPath, ws.Account + "/" + ws.Slice, true, nil, slice, nil
 }
 
 func explicitShellScope(s clibase.Session, sliceRef string) (rootPath, scopeLabel string, workspaceScoped bool, syntheticDirs map[string]*corev1.TreeEntry, mutationSlice *corev1.Slice, err error) {
@@ -56,10 +56,10 @@ func explicitShellScope(s clibase.Session, sliceRef string) (rootPath, scopeLabe
 		return "", "", false, nil, nil, err
 	}
 	if slice.Definition == nil || len(slice.Definition.IncludedPaths) == 0 {
-		return "", "", false, nil, nil, fmt.Errorf("slice %s:%s has no included paths", ref.Account, ref.Slice)
+		return "", "", false, nil, nil, fmt.Errorf("slice %s/%s has no included paths", ref.Account, ref.Slice)
 	}
 	rootPath = "/"
-	return rootPath, ref.Account + ":" + ref.Slice, true, nil, slice, nil
+	return rootPath, ref.Account + "/" + ref.Slice, true, nil, slice, nil
 }
 
 func shellProjectionRoots(sliceRef string, slice *corev1.Slice, workspaceScoped bool) ([]string, error) {
@@ -101,7 +101,7 @@ func personalHomeShellScope(deps Deps, s clibase.Session) (string, map[string]*c
 		}
 		homeRoot = root
 	}
-	return accountSlug + ":home", map[string]*corev1.TreeEntry{
+	return accountSlug + "/home", map[string]*corev1.TreeEntry{
 		homeRoot: {
 			Path: homeRoot,
 			Name: path.Base(homeRoot),

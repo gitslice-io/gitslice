@@ -774,7 +774,7 @@ func longestIncludedPrefixLen(sl *corev1.Slice, p string) int {
 
 // preferSearchSlice prefers non-"home" slices over "home" when a dedicated
 // project slice covers the path, then longer (more specific) included paths,
-// then lexicographical account:slice for deterministic link targets.
+// then lexicographical account/slice for deterministic link targets.
 func preferSearchSlice(a *corev1.Slice, aLen int, b *corev1.Slice, bLen int) bool {
 	aHome := a.GetRef().GetSlice() == "home"
 	bHome := b.GetRef().GetSlice() == "home"

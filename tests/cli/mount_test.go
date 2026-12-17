@@ -166,7 +166,7 @@ func TestMountServesASliceLazily(t *testing.T) {
 	if !strings.Contains(out, "fetched ") {
 		t.Fatalf("gs fetch output: %s", out)
 	}
-	if list := runCLI(t, home, workspace, "mount", "list"); !strings.Contains(list, id) || !strings.Contains(list, "acme:payment") || !strings.Contains(list, "mounted,") {
+	if list := runCLI(t, home, workspace, "mount", "list"); !strings.Contains(list, id) || !strings.Contains(list, "acme/payment") || !strings.Contains(list, "mounted,") {
 		t.Fatalf("gs mount list:\n%s", list)
 	}
 
@@ -755,7 +755,7 @@ func TestMountSupervisorServesEveryMountInOneProcess(t *testing.T) {
 	root := t.TempDir()
 	dirA, dirB := filepath.Join(root, "a"), filepath.Join(root, "b")
 	for _, dir := range []string{dirA, dirB} {
-		if out := runCLI(t, mountHome, upstream, "mount", "acme/payment", dir); !strings.Contains(out, "mounted acme:payment at "+dir) {
+		if out := runCLI(t, mountHome, upstream, "mount", "acme/payment", dir); !strings.Contains(out, "mounted acme/payment at "+dir) {
 			t.Fatalf("gs mount %s: %s", dir, out)
 		}
 	}
@@ -857,7 +857,7 @@ func TestInitLazyCreatesAMountAndMountBringsItBack(t *testing.T) {
 
 	// At a directory.
 	dir := filepath.Join(t.TempDir(), "payment")
-	if out := runCLI(t, mountHome, elsewhere, "init", "--lazy", "acme/payment", dir); !strings.Contains(out, "mounted acme:payment at "+dir) || strings.Contains(out, "cd \"$PWD\"") {
+	if out := runCLI(t, mountHome, elsewhere, "init", "--lazy", "acme/payment", dir); !strings.Contains(out, "mounted acme/payment at "+dir) || strings.Contains(out, "cd \"$PWD\"") {
 		t.Fatalf("gs init --lazy <slice> <dir>: %s", out)
 	}
 	app := workspaceDiskPath(dir, "acme/payment")
@@ -877,7 +877,7 @@ func TestInitLazyCreatesAMountAndMountBringsItBack(t *testing.T) {
 
 	// gs mount <dir> brings it back after an unmount.
 	runCLI(t, mountHome, elsewhere, "unmount", dir)
-	if out := runCLI(t, mountHome, elsewhere, "mount", dir); !strings.Contains(out, "mounted acme:payment at "+dir) {
+	if out := runCLI(t, mountHome, elsewhere, "mount", dir); !strings.Contains(out, "mounted acme/payment at "+dir) {
 		t.Fatalf("gs mount <dir>: %s", out)
 	}
 	if data, err := os.ReadFile(filepath.Join(app, "src", "later.go")); err != nil || string(data) != "package main // later\n" {
@@ -888,7 +888,7 @@ func TestInitLazyCreatesAMountAndMountBringsItBack(t *testing.T) {
 	// At the current directory, with a prefetch: the shell has to re-enter it.
 	here := t.TempDir()
 	out := runCLI(t, mountHome, here, "init", "--lazy", "--prefetch", "docs/**", "acme/payment")
-	if !strings.Contains(out, "mounted acme:payment at "+here) || !strings.Contains(out, "cd \"$PWD\"") {
+	if !strings.Contains(out, "mounted acme/payment at "+here) || !strings.Contains(out, "cd \"$PWD\"") {
 		t.Fatalf("gs init --lazy <slice>: %s", out)
 	}
 	if data, err := os.ReadFile(workspaceDiskPath(here, "acme/payment/docs/guide.md")); err != nil || string(data) != "# Guide\n" {

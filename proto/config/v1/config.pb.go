@@ -537,7 +537,7 @@ var File_proto_config_v1_config_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_config_proto_rawDesc = "" +
 	"\n" +
-	"\x1cproto/config/v1/config.proto\x12\x12gitslice.config.v1\x1a\x1bproto/config/v1/agent.proto\x1a!proto/config/v1/automations.proto\x1a\x1bproto/config/v1/cache.proto\x1a!proto/config/v1/doc_options.proto\x1a\x1bproto/config/v1/hooks.proto\x1a\x1bproto/config/v1/merge.proto\x1a\x1cproto/config/v1/owners.proto\"\xe7\n" +
+	"\x1cproto/config/v1/config.proto\x12\x12gitslice.config.v1\x1a\x1bproto/config/v1/agent.proto\x1a!proto/config/v1/automations.proto\x1a\x1bproto/config/v1/cache.proto\x1a!proto/config/v1/doc_options.proto\x1a\x1bproto/config/v1/hooks.proto\x1a\x1bproto/config/v1/merge.proto\x1a\x1cproto/config/v1/owners.proto\"\xe8\n" +
 	"\n" +
 	"\n" +
 	"ConfigFile\x12#\n" +
@@ -562,8 +562,8 @@ const file_proto_config_v1_config_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\v2\x1e.gitslice.config.v1.AutomationR\x05value:\x028\x01\x1a^\n" +
 	"\x10AutomationsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x124\n" +
-	"\x05value\x18\x02 \x01(\v2\x1e.gitslice.config.v1.AutomationR\x05value:\x028\x01:\xf5\x01\xca\xf3\x18\xf0\x01\n" +
-	"\vconfig.yaml\x12\x06config\x1a\x15.gitslice/config.yaml\"\bconcepts*\x0eConcepts guide2\xa7\x01Unified per-folder config resolved nearest-first along the folder spine (bounded at /<account>). Automations may also be split into .gitslice/automations/*.yaml files.\"\xd8\x01\n" +
+	"\x05value\x18\x02 \x01(\v2\x1e.gitslice.config.v1.AutomationR\x05value:\x028\x01:\xf6\x01\xca\xf3\x18\xf1\x01\n" +
+	"\vconfig.yaml\x12\x06config\x1a\x15.gitslice/config.yaml\"\bconcepts*\x0eConcepts guide2\xa8\x01Unified per-folder config resolved nearest-first along the folder spine (bounded at //<account>). Automations may also be split into .gitslice/automations/*.yaml files.\"\xd8\x01\n" +
 	"\rOwnersSection\x123\n" +
 	"\x05rules\x18\x01 \x03(\v2\x1d.gitslice.config.v1.OwnerRuleR\x05rules\x12Q\n" +
 	"\x1frequire_human_review_for_agents\x18\x02 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x1brequireHumanReviewForAgents\x12?\n" +

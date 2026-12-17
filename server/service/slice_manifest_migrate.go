@@ -169,7 +169,7 @@ func (s *SliceService) moveSliceManifest(ctx context.Context, subjectID, account
 	_, err = committer.CommitEditsOnRef(ctx, targetRef, subjectID, []storage.DirectFileEdit{
 		{Op: "delete", Path: oldPath},
 		{Op: "upsert", Path: newPath, BlobID: blobID, ContentHash: contentHash, Size: int64(len(data)), Mode: 0o100644},
-	}, fmt.Sprintf("Rename slice manifest %s:%s -> %s", account, oldSlug, renamed.GetRef().GetSlice()))
+	}, fmt.Sprintf("Rename slice manifest %s/%s -> %s", account, oldSlug, renamed.GetRef().GetSlice()))
 	if err != nil {
 		slog.WarnContext(ctx, "move slice manifest failed", "old", oldPath, "new", newPath, "error", err)
 	}
@@ -193,13 +193,13 @@ func (s *SliceService) deleteSliceManifest(ctx context.Context, subjectID string
 	manifestPath := slicemanifest.ManifestPath(slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
 	_, err = committer.CommitEditsOnRef(ctx, targetRef, subjectID, []storage.DirectFileEdit{
 		{Op: "delete", Path: manifestPath},
-	}, fmt.Sprintf("Remove slice manifest for deleted slice %s:%s", slice.GetRef().GetAccount(), slice.GetRef().GetSlice()))
+	}, fmt.Sprintf("Remove slice manifest for deleted slice %s/%s", slice.GetRef().GetAccount(), slice.GetRef().GetSlice()))
 	if err != nil {
 		slog.WarnContext(ctx, "delete slice manifest failed", "path", manifestPath, "error", err)
 	}
 }
 
-// MigrateAllSliceManifests materializes /<account>/.gitslice/slices/<slice>.yaml
+// MigrateAllSliceManifests materializes //<account>/.gitslice/slices/<slice>.yaml
 // for every existing slice that does not yet have one, and propagates legacy
 // merge_on_submit: true settings into <folder>/.gitslice/merge.yaml.
 // It is strictly idempotent: slices that already have a manifest are skipped.
@@ -289,12 +289,12 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 			} else if errors.Is(getErr, storage.ErrNotFound) {
 				data, mErr := slicemanifest.Marshal(manifestFromSliceAndMirror(sl, mirrorsBySliceID[sl.GetId()]))
 				if mErr != nil {
-					accountFailed = fmt.Errorf("marshal manifest for %s:%s: %w", account, sl.GetRef().GetSlice(), mErr)
+					accountFailed = fmt.Errorf("marshal manifest for %s/%s: %w", account, sl.GetRef().GetSlice(), mErr)
 					break
 				}
 				blobID, contentHash, bErr := storeDirectFileBlob(ctx, deps.Blobs, deps.Objects, data)
 				if bErr != nil {
-					accountFailed = fmt.Errorf("store manifest blob for %s:%s: %w", account, sl.GetRef().GetSlice(), bErr)
+					accountFailed = fmt.Errorf("store manifest blob for %s/%s: %w", account, sl.GetRef().GetSlice(), bErr)
 					break
 				}
 				edits = append(edits, storage.DirectFileEdit{

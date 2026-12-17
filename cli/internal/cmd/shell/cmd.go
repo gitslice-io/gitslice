@@ -25,7 +25,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	shellCmd := &cobra.Command{
 		Use:   "shell",
 		Short: "Browse server-side files",
-		Args:  clibase.NoArgs("gs shell [--slice slice|account:slice] [--commit commit-id]"),
+		Args:  clibase.NoArgs("gs shell [--slice slice|account/slice] [--commit commit-id]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runShell(app, deps, cmd.Context(), *opts, shellCommit, shellSlice)
 		},

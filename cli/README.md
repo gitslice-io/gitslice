@@ -1,26 +1,26 @@
-# Gitslice CLI (`gitslice:cli`)
+# Gitslice CLI (`gitslice/cli`)
 
 The standalone `gs` command-line client, local workspace engine, FUSE/NFS mount daemon (`mountd`), MCP stdio server (`gs mcp`), and local CI & automation runner daemon (`gs runner`).
 
-- **Public slice:** [`gitslice:cli`](https://gitslice.io/slices/gitslice/cli)
+- **Public slice:** [`gitslice/cli`](https://gitslice.io/slices/gitslice/cli)
 - **Go module:** `gitslice.io/gitslice/cli` (builds and tests standalone with `GOWORK=off`, zero server/DB/cloud dependencies)
 
 ## Slice Composition
 
-The `gitslice:cli` slice includes only the 3 Go modules required to build and test `gs` standalone (consuming released `gitslice.io/gitslice/core` and `gitslice.io/gitslice/client` modules from their standalone slices) — no `server/`, `vfs/`, `web/`, `workers/`, `ops/`, or database drivers:
+The `gitslice/cli` slice includes only the 3 Go modules required to build and test `gs` standalone (consuming released `gitslice.io/gitslice/core` and `gitslice.io/gitslice/client` modules from their standalone slices) — no `server/`, `vfs/`, `web/`, `workers/`, `ops/`, or database drivers:
 
 | Path | Module | Responsibility |
 | --- | --- | --- |
-| `/gitslice/src/proto` | `gitslice.io/gitslice/proto` | Protobuf API (`proto/core/v1`) and `.gitslice/*.yaml` config schemas (`proto/config/v1`) |
-| `/gitslice/src/contracts` | `gitslice.io/gitslice/contracts` | Shared wire/config contracts (`configvalidate`, `automationspec`, `hooks`, `owners`, `mergerules`, `mcpserver`, `qoswire`, `servicetoken`) |
-| `/gitslice/src/cli` | `gitslice.io/gitslice/cli` | Cobra CLI, `mountd`, `clibase`, subcommands (`cmd/*`), and runner/check execution (`internal/*`) |
+| `//gitslice/src/proto` | `gitslice.io/gitslice/proto` | Protobuf API (`proto/core/v1`) and `.gitslice/*.yaml` config schemas (`proto/config/v1`) |
+| `//gitslice/src/contracts` | `gitslice.io/gitslice/contracts` | Shared wire/config contracts (`configvalidate`, `automationspec`, `hooks`, `owners`, `mergerules`, `mcpserver`, `qoswire`, `servicetoken`) |
+| `//gitslice/src/cli` | `gitslice.io/gitslice/cli` | Cobra CLI, `mountd`, `clibase`, subcommands (`cmd/*`), and runner/check execution (`internal/*`) |
 
 ## Quick Start
 
 Check out only the narrow CLI slice:
 
 ```bash
-gs init gitslice:cli ./gitslice-cli
+gs init gitslice/cli ./gitslice-cli
 cd gitslice-cli/gitslice/src/cli
 ```
 
@@ -58,8 +58,8 @@ curl -fsSL https://gitslice.io/install.sh | sh
 
 ## Related Public Slices
 
-- [`gitslice:gitslice`](https://gitslice.io/slices/gitslice/gitslice) — Full Go core repository (includes cross-boundary `tests/cli`, `tests/climem`, `tests/rpc`)
-- [`gitslice:core`](https://gitslice.io/slices/gitslice/core) — Standalone Go storage primitives (`gitslice.io/gitslice/core`)
-- [`gitslice:client`](https://gitslice.io/slices/gitslice/client) — Standalone Go client/workspace/lazyfs/FUSE/NFS libraries (`gitslice.io/gitslice/client`)
-- [`gitslice:server`](https://gitslice.io/slices/gitslice/server) — Narrow standalone Go server slice
-- [`gitslice:plugins`](https://gitslice.io/slices/gitslice/plugins) — Coding-agent plugin bundle & `SKILL.md`
+- [`gitslice/gitslice`](https://gitslice.io/slices/gitslice/gitslice) — Full Go core repository (includes cross-boundary `tests/cli`, `tests/climem`, `tests/rpc`)
+- [`gitslice/core`](https://gitslice.io/slices/gitslice/core) — Standalone Go storage primitives (`gitslice.io/gitslice/core`)
+- [`gitslice/client`](https://gitslice.io/slices/gitslice/client) — Standalone Go client/workspace/lazyfs/FUSE/NFS libraries (`gitslice.io/gitslice/client`)
+- [`gitslice/server`](https://gitslice.io/slices/gitslice/server) — Narrow standalone Go server slice
+- [`gitslice/plugins`](https://gitslice.io/slices/gitslice/plugins) — Coding-agent plugin bundle & `SKILL.md`

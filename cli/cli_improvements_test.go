@@ -381,7 +381,7 @@ func TestSearchCommandDefaultsToWorkspaceSliceAndSupportsFlags(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &parsed); err != nil {
 		t.Fatalf("invalid search JSON output: %v\n%s", err, stdout.String())
 	}
-	if len(parsed.Matches) != 1 || parsed.Matches[0].Slice != "gitslice:gitslice" {
+	if len(parsed.Matches) != 1 || parsed.Matches[0].Slice != "gitslice/gitslice" {
 		t.Fatalf("unexpected JSON search output: %+v", parsed)
 	}
 }

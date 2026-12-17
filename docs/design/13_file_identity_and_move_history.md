@@ -15,8 +15,8 @@ Related documents:
 
 Path-based history is not enough.
 
-If a file starts at `/nic/app/auth.go` and later moves to
-`/nic/services/auth/auth.go`, a history query for the new path should still
+If a file starts at `//nic/app/auth.go` and later moves to
+`//nic/services/auth/auth.go`, a history query for the new path should still
 find the older commits that touched the same logical file. A path is only a
 location; the object whose history must be preserved is the file or directory
 entity.
@@ -161,7 +161,8 @@ Representative `change_kind` values: `added`, `modified`, `deleted`, `moved`,
 ### 3.4 Directory Moves
 
 A directory move records a single directory entity move row
-(`old_path = /nic/old`, `path = /nic/new`) rather than expanding into one
+(`old_path = /nic/old`, `path = /nic/new` in internal storage, corresponding to
+`//nic/old` → `//nic/new`) rather than expanding into one
 `commit_entity_changes` row per descendant. File history queries follow the
 file entity and also include ancestor directory move events.
 

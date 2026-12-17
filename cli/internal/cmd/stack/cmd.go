@@ -413,7 +413,7 @@ func (d Deps) workspaceRoot(app clibase.App) (string, error) {
 		}
 	}
 	if app == nil {
-		return "", clibase.UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account:slice>.")
+		return "", clibase.UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account/slice>.")
 	}
 	root, err := workspace.FindRoot(app.Cwd())
 	return root, worktree.TranslateWorkspaceError(err)

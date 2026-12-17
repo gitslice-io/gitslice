@@ -22,7 +22,7 @@ type Deps struct {
 	// When nil, returns ctx unchanged.
 	AuthContext func(ctx context.Context, cfg workspace.UserConfig) context.Context
 
-	// ResolveSliceRefInput resolves an explicit account:slice / account/slice or
+	// ResolveSliceRefInput resolves an explicit account/slice / legacy account:slice or
 	// bare slice slug against the signed-in account. When nil, falls back to
 	// parsing qualified refs and querying AuthService for bare slice slugs.
 	ResolveSliceRefInput func(ctx context.Context, cfg workspace.UserConfig, conn *grpc.ClientConn, value string) (*corev1.SliceRef, error)
@@ -57,7 +57,7 @@ func (d Deps) resolveSliceRefInput(ctx context.Context, cfg workspace.UserConfig
 	account, err := defaultSliceAccount(ctx, cfg, conn)
 	if err != nil {
 		if clibase.IsUserErrorCode(err, "account_required") {
-			return nil, clibase.UserError("account_required", "account is required for bare slice ref "+slug, "Use account:slice or run gs auth status to check the signed-in account.")
+			return nil, clibase.UserError("account_required", "account is required for bare slice ref "+slug, "Use account/slice or run gs auth status to check the signed-in account.")
 		}
 		return nil, err
 	}
@@ -95,7 +95,7 @@ func NewImportCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.
 	importCmd := &cobra.Command{
 		Use:   "import <source>",
 		Short: "Import a Git repository under a mounted path",
-		Args:  clibase.ExactArgs(1, "gs import <source> --mount /acme/payment/vendor/repo [--slice payment|acme:payment] [--mode shallow|deep] [--local]"),
+		Args:  clibase.ExactArgs(1, "gs import <source> --mount //acme/payment/vendor/repo [--slice payment|acme/payment] [--mode shallow|deep] [--local]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := importMode
 			if importDeep {
@@ -108,7 +108,7 @@ func NewImportCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.
 		},
 	}
 	importCmd.Flags().StringVar(&importMountPath, "mount", importMountPath, "absolute Gitslice path where the repository should be mounted")
-	importCmd.Flags().StringVar(&importSlice, "slice", importSlice, "authoring slice; defaults to the mount path's account home slice (e.g. /nic/... -> nic:home)")
+	importCmd.Flags().StringVar(&importSlice, "slice", importSlice, "authoring slice; defaults to the mount path's account home slice (e.g. //nic/... -> nic/home)")
 	importCmd.Flags().StringVar(&importMode, "mode", importMode, "import mode: shallow or deep")
 	importCmd.Flags().BoolVar(&importDeep, "deep", importDeep, "import every reachable Git commit")
 	importCmd.Flags().IntVar(&importMaxCommits, "max-commits", importMaxCommits, "maximum recent commits to import in deep mode")
@@ -138,7 +138,7 @@ func NewMigrateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra
 			"  4. Configures continuous Git mirroring back to GitHub (with --mirror-changesets enabled).\n" +
 			"  5. Prints the exact 2-line GitHub Actions branch rule and .gitslice/config.yaml snippet\n" +
 			"     to keep your existing GitHub Actions gating gs land / gs submit.\n\n" +
-			"Everything is reversible with `gs slice mirror rm <account>:<slice>`.",
+			"Everything is reversible with `gs slice mirror rm <account>/<slice>`.",
 		Args: clibase.ExactArgs(1, "gs migrate github <owner/repo|https://github.com/owner/repo>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runMigrateGitHub(app, deps, cmd.Context(), *opts, args[0], m)
@@ -146,7 +146,7 @@ func NewMigrateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra
 	}
 	ghCmd.Flags().StringVar(&m.account, "account", "", "target Gitslice account (defaults to your active account)")
 	ghCmd.Flags().StringVar(&m.slice, "slice", "", "slice slug to create (defaults to the GitHub repository name)")
-	ghCmd.Flags().StringVar(&m.mountPath, "path", "", "mount path in Gitslice (defaults to /<account>/<slice>)")
+	ghCmd.Flags().StringVar(&m.mountPath, "path", "", "mount path in Gitslice (defaults to //<account>/<slice>)")
 	ghCmd.Flags().StringVar(&m.branch, "branch", "main", "GitHub default branch to mirror")
 	ghCmd.Flags().StringVar(&m.visibility, "visibility", "private", "slice visibility: private or public")
 	ghCmd.Flags().StringVar(&m.tokenSecret, "token-secret", "GITHUB_MIRROR_TOKEN", "slice secret name for the GitHub fine-grained PAT")

@@ -142,7 +142,7 @@ func sliceRefFromWorkspace(ref *corev1.WorkspaceRef) (*corev1.SliceRef, error) {
 	}
 	account, slice, ok := storage.SplitSliceHandle(ref.Id)
 	if !ok {
-		return nil, fmt.Errorf("workspace id must be account:slice")
+		return nil, fmt.Errorf("workspace id must be account/slice")
 	}
 	return &corev1.SliceRef{Account: account, Slice: slice}, nil
 }

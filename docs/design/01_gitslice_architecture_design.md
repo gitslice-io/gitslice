@@ -68,15 +68,15 @@ Gitslice runs a **single Go server binary** for all control-plane, data-plane,
 and Git-gateway traffic, paired with focused CLI/runner binaries, reusable Go
 modules (`proto/`, `core/`, `contracts/`, `vfs/`, `client/`, `client/fusefs/`,
 `client/nfsfs/`, `server/`, `cli/`), sibling slices for Cloudflare edge workers
-(`/gitslice/workers`), the web app (`/gitslice/web`), production ops
-(`/gitslice/ops`), and editor/harness plugins (`/gitslice/plugins`), plus
+(`//gitslice/workers`), the web app (`//gitslice/web`), production ops
+(`//gitslice/ops`), and editor/harness plugins (`//gitslice/plugins`), plus
 self-hosted packaging (`deploy/`).
 
 ### 2.1 Go Binaries (`cmd/`, `server/cmd/`, `cli/cmd/`)
 
 - **`cmd/gitslice-server`** (`server/cmd/gitslice-server`, `server/server.go`):
   the production server (deployed on a single managed Linux VM via
-  `/gitslice/ops/vm/` behind Cloudflare Tunnel, or self-hosted via `deploy/`
+  `//gitslice/ops/vm/` behind Cloudflare Tunnel, or self-hosted via `deploy/`
   Docker Compose / Helm). Multiplexes HTTP/2 `h2c` gRPC and HTTP/1.1+HTTP/2 on
   a single listener (with optional separate `HTTPAddr` / `GitHTTPAddr`
   listeners):
@@ -109,23 +109,23 @@ self-hosted packaging (`deploy/`).
 
 ### 2.2 Cloudflare Edge Components (Sibling Slices)
 
-- **`/gitslice/web` (`gitslice:web`)**: TanStack Start SSR web application
+- **`//gitslice/web` (`gitslice/web`)**: TanStack Start SSR web application
   deployed on Cloudflare Workers, communicating with `gitslice-server` via
   ConnectRPC (`@connectrpc/connect-web`) and Clerk or self-hosted OIDC
   authentication.
-- **`/gitslice/workers/doorbell/` (`gitslice:workers`)**: Cloudflare Worker
+- **`//gitslice/workers/doorbell/` (`gitslice/workers`)**: Cloudflare Worker
   with Durable Objects (`Bell` for hibernating WebSockets that wake detached CI
   daemons when checks are queued, and `Runner` for Cloudflare-hosted container
   CI runners).
-- **`/gitslice/workers/automation-dispatch/` (`gitslice:workers`)**: Cloudflare
+- **`//gitslice/workers/automation-dispatch/` (`gitslice/workers`)**: Cloudflare
   Worker for `.gitslice/automations.yaml` execution: runs JavaScript
   automations in isolated Dynamic Workers (`LOADER`) and bash automations in
   single-run `BashRunner` Durable Object Containers booting the standalone
   pure-stdlib `gs-exec` PID 1 container runner.
-- **`/gitslice/workers/edge-cache/` (`gitslice:workers`)**: Immutable edge
+- **`//gitslice/workers/edge-cache/` (`gitslice/workers`)**: Immutable edge
   object cache Worker (`objects.gitslice.io`) serving signed read requests for
   content-addressed blobs and tree objects directly from R2 at the edge.
-- **`/gitslice/workers/agents/` (`gitslice:workers`)**: Experimental Cloudflare
+- **`//gitslice/workers/agents/` (`gitslice/workers`)**: Experimental Cloudflare
   Artifacts agent workflow prototype (historical design archived in
   `docs/design/archive/22_agents_on_artifacts.md`).
 
@@ -186,28 +186,33 @@ HTTP/gRPC/Git traffic:
 
 ### 3.1 Accounts Own Top-Level Namespaces
 
-Every file and directory has one canonical absolute global path rooted under a
+Every file and directory has one canonical global depot path rooted under a
 globally unique account slug:
 
 ```text
-/{account}/...
+//{account}/...
 ```
 
-Examples: `/nicholas/services/identity/auth.go`, `/acme/payment/api/handler.go`.
-Account kind (`user` or `org`) is metadata, not part of the path. There are no
-`/users`, `/orgs`, `/shared`, or `/system` prefixes.
+Examples: `//nicholas/services/identity/auth.go`, `//acme/payment/api/handler.go`.
+User-facing CLI, config, and UI surfaces use `//{account}/...` (and `//{account}`
+for the account root), accepting single-slash `/{account}/...` as a
+backwards-compatible input alias. Internally, persisted Merkle trees, database
+rows, indexes, and RPC wire payloads store normalized single-slash
+`/{account}/...`. Account kind (`user` or `org`) is metadata, not part of the
+path. There are no `/users`, `/orgs`, `/shared`, or `/system` prefixes.
 
 ### 3.2 Slices Are Repository-Like Projections
 
-A slice (`{account}/{slice}`) is a versioned projection over one or more
+A slice (`{account}/{slice}`, with `{account}:{slice}` accepted as a
+backwards-compatible input alias) is a versioned projection over one or more
 canonical `included_paths` within its owning account (for example, the default
-personal slice `nic/home` includes `/nic`). Slices never remap paths to custom
-mount aliases; checkouts and Git projections preserve the canonical path layout
-minus the leading `/`.
+personal slice `nic/home` includes `//nic`, stored internally as `/nic`). Slices
+never remap paths to custom mount aliases; checkouts and Git projections
+preserve the canonical path layout minus the leading `//` (or `/`).
 
 A versioned `SliceDefinition` holds:
 
-- `included_paths`: canonical prefixes under `/{account}`
+- `included_paths`: canonical prefixes under `//{account}` (stored internally as `/{account}`)
 - `visibility`: `private`, `account`, or `public`
 - `required_approvals` and `required_human_approvals`
 - `approvers`: optional `@account/group` whose approvals satisfy approval gates
@@ -264,7 +269,8 @@ Account owners and admins manage slice lifecycle via `server/service/slice_lifec
 In addition to slice-level metadata, Gitslice supports hierarchical in-tree
 configuration files inside `.gitslice/` directories (`contracts/gitslicecfg`).
 For any changed path, the server walks ancestor directories up to the account
-root (`/{account}/.../.gitslice/<file>`) with bounded reads and memoized YAML
+root (`//{account}/.../.gitslice/<file>`, stored internally as
+`/{account}/.../.gitslice/<file>`) with bounded reads and memoized YAML
 parsing:
 
 - **`.gitslice/owners.yaml`**: path-scoped code owners and approval requirements
@@ -378,7 +384,7 @@ lock:
 subsystems wired in `server/server.go`, `server/service/service.go`, and
 `cli/mountd/`:
 
-- **Edge Immutable Read Data Plane** (`server/service/edge_tokens.go`, `server/edge_read.go`, `/gitslice/workers/edge-cache/`, `client/edgefetch/`):
+- **Edge Immutable Read Data Plane** (`server/service/edge_tokens.go`, `server/edge_read.go`, `//gitslice/workers/edge-cache/`, `client/edgefetch/`):
   Short-lived HMAC-SHA256 slice-scoped capability tokens (`POST /v1/objects/token`)
   authorize cacheable HTTP reads (`GET /v1/objects/{blobs,trees}/{id}` with
   `Cache-Control: public, max-age=31536000, immutable` and `POST :batch` in

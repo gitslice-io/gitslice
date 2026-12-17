@@ -105,13 +105,13 @@ func TestFromProtoAndPrint(t *testing.T) {
 	}
 	text := stdout.String()
 	for _, want := range []string{
-		"folder: /acme/web",
-		"source: /acme/.gitslice/owners.yaml",
+		"folder: //acme/web",
+		"source: //acme/.gitslice/owners.yaml",
 		"require=1 require_human=1",
-		"lint [required, from /acme]",
+		"lint [required, from //acme]",
 		"web/build\tnpm run build",
 		"web/deploy\ton push,manual\thttp https://hooks.example.com/deploy",
-		"SHARED_KEY\t(inherited from /acme)",
+		"SHARED_KEY\t(inherited from //acme)",
 		"WEB_TOKEN\t(defined here)",
 		"1. org-ci (daemon_1)",
 	} {

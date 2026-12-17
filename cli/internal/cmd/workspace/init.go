@@ -27,7 +27,7 @@ func ParseInitPositionalArgs(args []string, changeset string) (sliceArg, dirArg 
 	switch len(args) {
 	case 0:
 		if !hasChangeset {
-			return "", "", clibase.UserError("invalid_args", "init requires a slice argument", "Usage: gs init <slice|account:slice> [dir]  |  gs init --changeset <id-or-handle> [dir]")
+			return "", "", clibase.UserError("invalid_args", "init requires a slice argument", "Usage: gs init <slice|account/slice> [dir]  |  gs init --changeset <id-or-handle> [dir]")
 		}
 		return "", "", nil
 	case 1:
@@ -39,7 +39,7 @@ func ParseInitPositionalArgs(args []string, changeset string) (sliceArg, dirArg 
 	case 2:
 		return strings.TrimSpace(args[0]), strings.TrimSpace(args[1]), nil
 	default:
-		return "", "", clibase.UserError("invalid_args", "too many arguments", "Usage: gs init <slice|account:slice> [dir] [--changeset <id-or-handle>]")
+		return "", "", clibase.UserError("invalid_args", "too many arguments", "Usage: gs init <slice|account/slice> [dir] [--changeset <id-or-handle>]")
 	}
 }
 
@@ -203,7 +203,7 @@ func ResolveInitChangesetTarget(app clibase.App, deps Deps, ctx context.Context,
 		if ref.Account != cs.AuthoringSlice.Account || ref.Slice != cs.AuthoringSlice.Slice {
 			return nil, nil, clibase.UserError(
 				"slice_mismatch",
-				fmt.Sprintf("changeset %s belongs to %s:%s, not %s:%s", label, cs.AuthoringSlice.Account, cs.AuthoringSlice.Slice, ref.Account, ref.Slice),
+				fmt.Sprintf("changeset %s belongs to %s/%s, not %s/%s", label, cs.AuthoringSlice.Account, cs.AuthoringSlice.Slice, ref.Account, ref.Slice),
 				"Pass the matching slice or omit the slice argument when using --changeset.",
 			)
 		}
@@ -428,7 +428,7 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 		payload := map[string]any{
 			"kind":                "checkout",
 			"root":                root,
-			"workspace":           ref.Account + ":" + ref.Slice,
+			"workspace":           ref.Account + "/" + ref.Slice,
 			"slice_ref":           ref.Account + "/" + ref.Slice,
 			"slice_id":            slice.Id,
 			"base_commit_id":      commitID,
@@ -478,7 +478,7 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 		return nil
 	}
 	stdout := app.Stdout()
-	fmt.Fprintf(stdout, "initialized workspace for %s:%s\n", ref.Account, ref.Slice)
+	fmt.Fprintf(stdout, "initialized workspace for %s/%s\n", ref.Account, ref.Slice)
 	if target != nil {
 		fmt.Fprintf(stdout, "active changeset: %s\n", clibase.FirstNonEmpty(displayChangesetID(target.Changeset), target.Changeset.Id))
 		if target.Changeset.StackId != "" && target.Stack != nil && len(target.Stack.Entries) > 1 {
@@ -709,7 +709,7 @@ func RequireEmptyInitDir(app clibase.App) error {
 	if len(entries) == 0 {
 		return nil
 	}
-	return clibase.UserError("workspace_not_empty", "workspace init requires an empty directory", "Create a new empty directory and run gs init <slice|account:slice> there.")
+	return clibase.UserError("workspace_not_empty", "workspace init requires an empty directory", "Create a new empty directory and run gs init <slice|account/slice> there.")
 }
 
 // RunHydrate hydrates requested workspace paths through the client object cache.
@@ -735,7 +735,7 @@ func RunHydrate(app clibase.App, deps Deps, ctx context.Context, opts clibase.Op
 		baseCommitID = ws.BaseCommitID
 	}
 	if baseCommitID == "" {
-		return clibase.UserError("invalid_workspace_state", "workspace has no base commit", "Run gs init <slice|account:slice> again.")
+		return clibase.UserError("invalid_workspace_state", "workspace has no base commit", "Run gs init <slice|account/slice> again.")
 	}
 	hydrateCtx := deps.authContext(ctx, cfg)
 	if edge, edgeErr := transfer.NewEdgeClient(transfer.EdgeConfig{
@@ -752,7 +752,7 @@ func RunHydrate(app clibase.App, deps Deps, ctx context.Context, opts clibase.Op
 	}
 	if opts.JSONOutput() {
 		return app.WriteJSONOutput(opts, map[string]any{
-			"workspace":           ws.Account + ":" + ws.Slice,
+			"workspace":           ws.Account + "/" + ws.Slice,
 			"base_commit_id":      baseCommitID,
 			"client_object_cache": cache.Root(),
 			"hydrated":            hydrated,

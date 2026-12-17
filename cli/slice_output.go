@@ -29,7 +29,7 @@ func parseSliceRef(value string) (*corev1.SliceRef, error) {
 
 func (r Runner) resolveSliceRefInput(ctx context.Context, cfg UserConfig, conn *grpc.ClientConn, value string) (*corev1.SliceRef, error) {
 	value = strings.TrimSpace(value)
-	// A qualified handle uses account:slice (or legacy account/slice); a bare
+	// A qualified handle uses account/slice (or legacy account:slice); a bare
 	// token is a slice slug expanded against the signed-in account.
 	if strings.ContainsAny(value, ":/") {
 		return parseSliceRef(value)
@@ -42,7 +42,7 @@ func (r Runner) resolveSliceRefInput(ctx context.Context, cfg UserConfig, conn *
 	if err != nil {
 		var cmdErr commandError
 		if errors.As(err, &cmdErr) && cmdErr.Code == "account_required" {
-			return nil, userError("account_required", "account is required for bare slice ref "+slug, "Use account:slice or run gs auth status to check the signed-in account.")
+			return nil, userError("account_required", "account is required for bare slice ref "+slug, "Use account/slice or run gs auth status to check the signed-in account.")
 		}
 		return nil, err
 	}

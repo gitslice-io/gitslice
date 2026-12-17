@@ -132,14 +132,15 @@ func (x *Secret) GetUpdatedAt() string {
 // it, so widen it with care.
 type SecretScope struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Deprecated, accepted on writes only: the account root, /<account>.
+	// Deprecated, accepted on writes only: the account root, //<account>.
 	AllSlices bool `protobuf:"varint,1,opt,name=all_slices,json=allSlices,proto3" json:"all_slices,omitempty"`
 	// Deprecated, accepted on writes only: each slice's included paths. A ref
 	// with no account means the secret's own.
 	Slices []*SliceRef `protobuf:"bytes,2,rep,name=slices,proto3" json:"slices,omitempty"`
-	// Canonical folders inside /<account>, such as /acme or
-	// /acme/services/billing; 1 to 50. On writes, merged with what all_slices
-	// and slices stand for. Replies carry only this field.
+	// Canonical folders inside //<account>, such as //acme or
+	// //acme/services/billing (single-slash /<account>/... is also accepted on
+	// writes and used on the wire); 1 to 50. On writes, merged with what
+	// all_slices and slices stand for. Replies carry only this field.
 	Paths         []string `protobuf:"bytes,3,rep,name=paths,proto3" json:"paths,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -506,8 +507,8 @@ func (x *DeleteSecretRequest) GetId() string {
 
 type RevealSecretsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// A canonical folder, such as /acme/web; its account's owners and admins
-	// may ask.
+	// A canonical folder, such as //acme/web (single-slash /acme/web is also
+	// accepted); its account's owners and admins may ask.
 	Path string `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
 	// The names wanted: at least one, at most 100.
 	Names         []string `protobuf:"bytes,2,rep,name=names,proto3" json:"names,omitempty"`

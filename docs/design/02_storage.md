@@ -64,7 +64,7 @@ Everything except mutable `refs` (and operational/workflow rows) is immutable.
     immutable decoded `treestore.Node` structs keyed by `tree_id`. Because tree
     nodes are content-addressed, cached nodes never go stale; writers copy on
     mutation.
-  - **Immutable edge object cache (`/gitslice/workers/edge-cache/`, `objects.gitslice.io`)**:
+  - **Immutable edge object cache (`//gitslice/workers/edge-cache/`, `objects.gitslice.io`)**:
     serves signed content-addressed reads directly from R2 at Cloudflare's edge
     for fast workspace hydration and lazy mounts.
 
@@ -235,22 +235,27 @@ the caller's visible commit set before reading objects.
 
 ## 3. Canonical Path Rules (`core/paths/paths.go`)
 
-All paths stored in trees, commits, patchsets, and indexes are canonical
-account-rooted POSIX paths:
+User-facing depot paths use `//{account}/{segment}...` (and `//{account}` for
+the account root), with single-slash `/{account}/...` accepted as a
+backwards-compatible input alias. Internally, Merkle trees, database rows,
+indexes, and RPC wire payloads store normalized single-slash account-rooted
+POSIX paths (`/{account}/{segment}...`):
 
-- **`Canonical(p)`**: normalizes `\` to `/`, prepends `/` if missing, runs
-  `path.Clean`, rejects empty strings, `.` / `..` segments, root escapes, and
-  requires **at least 2 segments** (`/{account}/{segment}...`).
+- **`Canonical(p)`**: accepts either `//{account}/...` or `/{account}/...`,
+  normalizes `\` to `/`, collapses a leading `//` depot prefix to `/`, prepends
+  `/` if missing, runs `path.Clean`, rejects empty strings, `.` / `..` segments,
+  and root escapes, and requires **at least 2 segments** (`/{account}/{segment}...`).
 - **`CanonicalPrefix(p)`**: applies the same normalization and safety checks
   but permits a **single segment** (`/{account}`), used for personal home
-  slices (`nic/home` → `/nic`) and prefix-scoped queries.
-- **`Contains(prefix, p)`**: strict path-boundary prefix check (`p == prefix`
-  or `strings.HasPrefix(p, prefix+"/")`), preventing `/acme/pay` from matching
-  `/acme/payment`.
+  slices (`nic/home` → `//nic`, stored internally as `/nic`) and prefix-scoped
+  queries.
+- **`Contains(prefix, p)`**: strict path-boundary prefix check on normalized
+  internal paths (`p == prefix` or `strings.HasPrefix(p, prefix+"/")`),
+  preventing `/acme/pay` from matching `/acme/payment`.
 - **`AncestorPrefixes(p)`**: expands `/a/b/c` into `["/a", "/a/b", "/a/b/c"]`
   for covering-slice and `.gitslice/` config lookups.
 - **`FromWorkspacePath(includedPrefix, workspacePath)`**: maps a local
-  workspace-relative path back to its canonical global path.
+  workspace-relative path back to its normalized internal path.
 
 ---
 
@@ -268,9 +273,10 @@ updated_at, updated_by)` advanced only by conditional compare-and-swap (CAS) on
   accounts).
   - Each account ref's commit `root_tree_id` is a 1-entry root tree `/`
     containing only `<account> -> <account_subtree_id>` (or an empty root tree
-    when new). Because canonical `/<account>/...` paths are preserved unchanged,
-    slices, workspaces, CLI clients, MCP tools, Git projection,
-    and derived/search indexes require zero path-format changes.
+    when new). Because internal `/<account>/...` paths (presented to users as
+    `//<account>/...`) are preserved unchanged, slices, workspaces, CLI clients,
+    MCP tools, Git projection, and derived/search indexes require zero
+    path-format changes.
   - `accounts.default_target_ref` records each account's active main ref
     (`refs/global/main` by default). Single-account slices transparently resolve
     an empty `target_ref` or legacy `"refs/global/main"` to the account's
@@ -474,7 +480,7 @@ Content-addressed blobs and tree nodes (`sha256:<64-lowercase-hex>`) support
 two high-throughput read paths alongside standard gRPC `ReadFiles`/`ListDirectory`:
 
 1. **HTTP Edge Read Data Plane** (`server/service/edge_tokens.go`, `server/edge_read.go`,
-   `/gitslice/workers/edge-cache/`, `client/edgefetch/`):
+   `//gitslice/workers/edge-cache/`, `client/edgefetch/`):
    - Clients exchange normal bearer credentials at `POST /v1/objects/token` for
      an HMAC-SHA256 slice-scoped capability token (`gse1.<payload>.<sig>`, TTL
      30s–15m, optional `allowed_objects` allowlist).

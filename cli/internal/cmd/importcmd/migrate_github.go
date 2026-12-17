@@ -183,7 +183,7 @@ func runMigrateGitHub(app clibase.App, deps Deps, ctx context.Context, opts clib
 	}
 	canonicalMount, err := paths.Canonical(mountPath)
 	if err != nil {
-		return clibase.UserError("invalid_mount", fmt.Sprintf("invalid --path %q: %v", mountPath, err), "Use /<account>/<folder>.")
+		return clibase.UserError("invalid_mount", fmt.Sprintf("invalid --path %q: %v", mountPath, err), "Use //<account>/<folder>.")
 	}
 	branch := strings.TrimSpace(m.branch)
 	if branch == "" {
@@ -197,7 +197,8 @@ func runMigrateGitHub(app clibase.App, deps Deps, ctx context.Context, opts clib
 	if checkName == "" {
 		checkName = "github-ci"
 	}
-	sliceFull := account + ":" + sliceSlug
+	sliceFull := account + "/" + sliceSlug
+	displayMount := clibase.FormatDepotPath(canonicalMount)
 	res := MigrateGitHubResult{
 		Repository:         owner + "/" + repo,
 		MirrorURL:          cloneURL,
@@ -219,11 +220,11 @@ func runMigrateGitHub(app clibase.App, deps Deps, ctx context.Context, opts clib
 			if m.shallow {
 				mode = "snapshot"
 			}
-			res.Steps = append(res.Steps, fmt.Sprintf("import %s into %s (mode=%s)", cloneURL, canonicalMount, mode))
+			res.Steps = append(res.Steps, fmt.Sprintf("import %s into %s (mode=%s)", cloneURL, displayMount, mode))
 		}
-		res.Steps = append(res.Steps, fmt.Sprintf("ensure slice %s covering %s (%s)", sliceFull, canonicalMount, m.visibility))
+		res.Steps = append(res.Steps, fmt.Sprintf("ensure slice %s covering %s (%s)", sliceFull, displayMount, m.visibility))
 		if m.tokenEnv != "" || m.tokenFile != "" {
-			res.Steps = append(res.Steps, fmt.Sprintf("store secret %s scoped to %s", res.TokenSecret, canonicalMount))
+			res.Steps = append(res.Steps, fmt.Sprintf("store secret %s scoped to %s", res.TokenSecret, displayMount))
 		}
 		res.Steps = append(res.Steps, fmt.Sprintf("enable Git mirror -> %s (branch=%s, mirror_changesets=%t, prefix=%s)", cloneURL, branch, m.mirrorChangesets, refPrefix))
 		return writeMigrateGitHubOutput(app, opts, res)
@@ -246,10 +247,10 @@ func runMigrateGitHub(app clibase.App, deps Deps, ctx context.Context, opts clib
 		importOpts.JQ = ""
 		importOpts.Template = ""
 		importOpts.Quiet = opts.Quiet || opts.JSONOutput()
-		if err := runImportGitRepository(app, deps, ctx, importOpts, cloneURL, canonicalMount, account+":home", mode, 0, true, 3); err != nil {
+		if err := runImportGitRepository(app, deps, ctx, importOpts, cloneURL, canonicalMount, account+"/home", mode, 0, true, 3); err != nil {
 			return err
 		}
-		res.Steps = append(res.Steps, fmt.Sprintf("imported %s into %s", cloneURL, canonicalMount))
+		res.Steps = append(res.Steps, fmt.Sprintf("imported %s into %s", cloneURL, displayMount))
 	}
 
 	// Steps 2-5 via authenticated session.
@@ -324,7 +325,7 @@ func writeMigrateGitHubText(w io.Writer, res MigrateGitHubResult) {
 	if res.DryRun {
 		fmt.Fprintf(w, "Dry run — planned GitHub migration for %s -> %s:\n", res.Repository, res.Slice)
 	} else {
-		fmt.Fprintf(w, "Migrated %s -> %s (%s)\n", res.Repository, res.Slice, res.MountPath)
+		fmt.Fprintf(w, "Migrated %s -> %s (%s)\n", res.Repository, res.Slice, clibase.FormatDepotPath(res.MountPath))
 	}
 	for i, step := range res.Steps {
 		fmt.Fprintf(w, "  %d. %s\n", i+1, step)

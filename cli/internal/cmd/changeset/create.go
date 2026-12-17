@@ -298,7 +298,7 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		if parent.AuthoringSlice != nil && (parent.AuthoringSlice.Account != ws.Account || parent.AuthoringSlice.Slice != ws.Slice) {
 			return clibase.UserError(
 				"slice_mismatch",
-				fmt.Sprintf("base changeset %s belongs to %s:%s, not %s:%s", clibase.FirstNonEmpty(DisplayChangesetID(parent), parent.Id), parent.AuthoringSlice.Account, parent.AuthoringSlice.Slice, ws.Account, ws.Slice),
+				fmt.Sprintf("base changeset %s belongs to %s/%s, not %s/%s", clibase.FirstNonEmpty(DisplayChangesetID(parent), parent.Id), parent.AuthoringSlice.Account, parent.AuthoringSlice.Slice, ws.Account, ws.Slice),
 				"Workspaces cannot stack across slices.",
 			)
 		}

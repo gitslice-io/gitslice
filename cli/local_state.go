@@ -203,7 +203,7 @@ func (r Runner) readWorkspaceConfig() (WorkspaceConfig, error) {
 	}
 	if err := readJSONFile(filepath.Join(root, ".gs", "slice.json"), &cfg); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return cfg, userError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account:slice>.")
+			return cfg, userError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account/slice>.")
 		}
 		return cfg, err
 	}

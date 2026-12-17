@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 
+	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -61,10 +62,10 @@ func resolveSliceRoots(s Slice, rawPath string) ([]string, error) {
 	// the slice's included folder, and reject absolute paths outside the slice.
 	if !strings.HasPrefix(trimmed, "/") {
 		if len(s.Included) == 1 && !repoPathContains(cleanRepoPath(s.Included[0]), resolved) {
-			return nil, newUserError("path_outside_slice", "path escapes slice folder: "+trimmed, "Use a path inside "+cleanRepoPath(s.Included[0])+".")
+			return nil, newUserError("path_outside_slice", "path escapes slice folder: "+trimmed, "Use a path inside "+model.FormatDepotPath(cleanRepoPath(s.Included[0]))+".")
 		}
 	} else if len(s.Included) > 0 && !repoPathVisibleInSlice(s.Included, resolved) {
-		return nil, newUserError("path_outside_slice", "path "+resolved+" is outside slice included paths", "Use a path inside "+strings.Join(s.Included, " or ")+".")
+		return nil, newUserError("path_outside_slice", "path "+model.FormatDepotPath(resolved)+" is outside slice included paths", "Use a path inside "+strings.Join(model.FormatDepotPaths(s.Included), " or ")+".")
 	}
 	return []string{resolved}, nil
 }

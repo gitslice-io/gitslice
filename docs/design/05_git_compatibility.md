@@ -74,9 +74,10 @@ in memory).
 
 ### 4.1 Path Layout
 
-Gitslice canonical paths are account-rooted (e.g. `/nicholas/services/identity/auth.go`).
-Inside a cloned slice repository, the checkout preserves the canonical path
-layout minus the leading slash:
+Gitslice canonical depot paths are account-rooted (e.g.
+`//nicholas/services/identity/auth.go`, stored internally as
+`/nicholas/services/identity/auth.go`). Inside a cloned slice repository, the
+checkout preserves the canonical path layout minus the leading `//` (or `/`):
 
 ```text
 identity/
@@ -109,7 +110,7 @@ Native `refs/global/main` projects to `refs/heads/main`.
 Immutable slice tags (`SliceService.CreateTag` / `ListTags`, `gs tag create | list`, stored in `slice_tags`) are projected as lightweight Git tags (`server/gitcompat/projection_tags.go`):
 
 - Each tag points `refs/tags/<name>` at the projected Git commit for the newest qualifying native commit at or before the tagged native commit.
-- **Go subdirectory semver copy**: for a slice with a single included path (e.g. `/acme/payment`), semver tags (`vX.Y.Z...`) are also published as `refs/tags/<path>/<name>` (e.g. `refs/tags/acme/payment/v1.2.0`), allowing Go toolchains to resolve modules rooted at the slice's canonical subdirectory.
+- **Go subdirectory semver copy**: for a slice with a single included path (e.g. `//acme/payment`), semver tags (`vX.Y.Z...`) are also published as `refs/tags/<path>/<name>` (e.g. `refs/tags/acme/payment/v1.2.0`), allowing Go toolchains to resolve modules rooted at the slice's canonical subdirectory.
 - A tag targeting a commit newer than the projection's processed head is published once the projection advances to that commit.
 
 ## 5. Lazy Go Pack Builder & On-Demand Hydration

@@ -57,7 +57,7 @@ func runLazyWorkspaceSync(app clibase.App, deps Deps, ctx context.Context, opts 
 		oldBaseCommitID = snap.CommitID
 	}
 	if oldBaseCommitID == "" {
-		return clibase.UserError("invalid_workspace_state", "workspace has no base commit", "Run gs init <slice|account:slice> again.")
+		return clibase.UserError("invalid_workspace_state", "workspace has no base commit", "Run gs init <slice|account/slice> again.")
 	}
 	conn, err := app.DialServer(ctx, cfg.ServerAddr)
 	if err != nil {
@@ -98,7 +98,7 @@ func runLazyWorkspaceSync(app clibase.App, deps Deps, ctx context.Context, opts 
 			}
 			localDirtyPaths := ChangedPathsFromEdits(reported.Edits)
 			output := SyncOutput{
-				Workspace:            ws.Account + ":" + ws.Slice,
+				Workspace:            ws.Account + "/" + ws.Slice,
 				PreviousBaseCommitID: oldBaseCommitID,
 				NewBaseCommitID:      newBaseCommitID,
 				Status:               "up_to_date",
@@ -243,7 +243,7 @@ func runLazyMovingSync(
 	}
 
 	output := SyncOutput{
-		Workspace:            ws.Account + ":" + ws.Slice,
+		Workspace:            ws.Account + "/" + ws.Slice,
 		PreviousBaseCommitID: oldBaseCommitID,
 		NewBaseCommitID:      newBaseCommitID,
 		Status:               "synced",

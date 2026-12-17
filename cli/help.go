@@ -142,16 +142,18 @@ Commands may print additional structured error details on stderr when --json,
 		Summary: "Account-rooted path rules",
 		Body: `Paths
 
-Server paths are canonical account-rooted paths:
+Server paths are canonical account-rooted depot paths starting with //:
 
-  /nic/notes/readme.md
-  /acme/payment/app.go
+  //nic/notes/readme.md
+  //acme/payment/app.go
+
+Legacy single-slash /account/path forms are still accepted on CLI input.
 
 gs fs commands always require absolute server paths and are scoped to the
-signed-in user's home slice. For user nic, mutations must stay under /nic.
+signed-in user's home slice. For user nic, mutations must stay under //nic.
 
 Workspaces materialize canonical account-rooted paths below the workspace root.
-A server file at /nic/hello/readme.md appears locally as:
+A server file at //nic/hello/readme.md appears locally as:
 
   nic/hello/readme.md
 
@@ -177,12 +179,12 @@ The reserved home slice is created by signup:
 
   nic/home
 
-The home slice covers the account root /nic, not /nic/home. Custom personal
+The home slice covers the account root //nic, not //nic/home. Custom personal
 slices use other slugs and must cover existing paths under the same account,
 for example:
 
-  nic/dotfiles -> /nic/dotfiles
-  nic/tools    -> /nic/tools
+  nic/dotfiles -> //nic/dotfiles
+  nic/tools    -> //nic/tools
 
 Workspaces bind to exactly one slice. Changesets created from a workspace use
 that bound slice as the authoring slice.
@@ -278,15 +280,15 @@ whichever slice's change runs it. The account's owners and admins manage secrets
 with gs secret or on the account's Secrets page in the web app. No page shows a
 value; only owners and admins can read one back with gs secret env (see Local env files).
 
-  printf %s "$TOKEN" | gs secret create DEPLOY_TOKEN --path /acme/api --path /acme/worker
-  printf %s "$TOKEN" | gs secret create NPM_TOKEN --path /acme
+  printf %s "$TOKEN" | gs secret create DEPLOY_TOKEN --path //acme/api --path //acme/worker
+  printf %s "$TOKEN" | gs secret create NPM_TOKEN --path //acme
   printf %s "$TOKEN" | gs secret create WEB_TOKEN --slice web
   gs secret ls [--account acme]
-  gs secret update <secret-id> --add-path /acme/web
+  gs secret update <secret-id> --add-path //acme/web
   printf %s "$NEW" | gs secret update <secret-id> --value
   gs secret rm <secret-id>
 
---path takes an absolute folder; /acme is the whole account. --slice is short
+--path takes an absolute folder; //acme is the whole account. --slice is short
 for the folders the slice includes. In a terminal, leave out the pipe and type
 the value; it is not echoed.
 
@@ -297,14 +299,14 @@ Local env files
   gs secret env gitslice/gitslice/env.prod.template -o .env.prod
 
   In a workspace the template's folder is found from where it sits; elsewhere
-  pass --path /account/folder. The file is written with mode 600, values are
+  pass --path //account/folder. The file is written with mode 600, values are
   never printed to a terminal, and the server logs who read which names.
   Nobody else can read a value.
 
 Folders and precedence
   A folder has at most one secret of each name. Where several secrets of one
-  name apply, the one on the closest folder wins: DEPLOY_TOKEN on /acme/web
-  overrides DEPLOY_TOKEN on /acme for checks under /acme/web.
+  name apply, the one on the closest folder wins: DEPLOY_TOKEN on //acme/web
+  overrides DEPLOY_TOKEN on //acme for checks under //acme/web.
 
   gs slice secret set/rm/ls work on one slice's folders. set changes a secret
   that only those folders have, or creates one there; rm takes the slice's

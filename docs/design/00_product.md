@@ -73,20 +73,22 @@ Gitslice product behavior follows these principles:
 ## 4. Account And Auth Model
 
 Accounts are both namespace owners and collaboration containers. Every
-source-path root belongs to exactly one account:
+user-facing depot path root belongs to exactly one account:
 
 ```text
-/{account}/...
+//{account}/...
 ```
 
 An account represents:
 
-- a personal user account, such as `/nicholas`
-- an organization account, such as `/acme`
+- a personal user account, such as `//nicholas`
+- an organization account, such as `//acme`
 
-Account kind is metadata, not encoded in the path. Gitslice does not use
-`/users` or `/orgs` prefixes. Because paths are rooted directly under account
-slugs, the auth service maintains a globally unique slug registry.
+Single-slash `/{account}/...` is accepted as a backwards-compatible input alias
+and is the normalized form stored internally in Merkle trees, database rows, and
+RPC payloads. Account kind is metadata, not encoded in the path. Gitslice does
+not use `/users` or `/orgs` prefixes. Because paths are rooted directly under
+account slugs, the auth service maintains a globally unique slug registry.
 
 ### 4.1 Identity Types
 
@@ -96,7 +98,7 @@ Gitslice supports:
   login)
 - organization groups (`@account/group`) for slice membership and approver gates
 - account-owned agent identities enrolled directly in an account via
-  `gs agent enroll` (`AuthService.EnrollAgent`, with no separate `<agent>:home`
+  `gs agent enroll` (`AuthService.EnrollAgent`, with no separate `<agent>/home`
   account or `/claims` flow; self-registration via `gs auth register-agent` and
   `/claims` remains available for external/self-service agents)
 - scoped API keys (`AuthService.CreateApiKey`) for CI, scripts, and automation
@@ -113,7 +115,7 @@ Human CLI login uses a browser-backed polling flow:
 gs auth login           # browser-backed CLI login
 gs auth status          # show active subject, accounts, and server
 gs auth logout          # clear local credentials
-gs agent enroll --account acme --name ci-bot --role contributor --slice acme:payment
+gs agent enroll --account acme --name ci-bot --role contributor --slice acme/payment
 ```
 
 Long-lived credentials are stored outside workspace directories (in the user's
@@ -175,13 +177,16 @@ never bypasses changesets or submit validation.
 ## 5. Core Product Objects
 
 Account
-: A globally unique user or organization namespace. Paths are rooted directly
-  under account slugs, for example `/acme/payment`.
+: A globally unique user or organization namespace. User-facing depot paths are
+  rooted directly under account slugs, for example `//acme/payment` (with
+  single-slash `/acme/payment` accepted as an input alias and used in internal
+  storage).
 
 Slice
 : A repository-like view over one account's source graph, addressed canonically
-  as `account:slice` (for example `acme:payment`; `account/slice` is accepted as
-  an input alias). A slice owns visibility, roles, included paths, submit
+  as `account/slice` (for example `acme/payment`; `account:slice` is accepted as
+  a backwards-compatible input alias, and bare `<slice>` expands to the active
+  or signed-in account). A slice owns visibility, roles, included paths, submit
   settings, CI daemon pool bindings, Git mirror configuration, and Git URL
   identity.
 
@@ -204,7 +209,7 @@ Patchset (Revision)
 : An immutable revision (`v1`, `v2`, …) of a changeset's proposed file edits.
 
 Submit settings & `.gitslice/config.yaml`
-: Account-root slice manifests (`/<account>/.gitslice/slices/<slice>.yaml` for
+: Account-root slice manifests (`//<account>/.gitslice/slices/<slice>.yaml` for
   `description`, `paths`, and `mirror`; see `design/43_file_backed_slice_config.md`)
   combined with unified hierarchical `.gitslice/config.yaml` folder configs
   (`checks`, `automations`, `owners`, `merge` including `merge_on_submit`,
@@ -225,7 +230,7 @@ Git projection & mirrors
 
 ```bash
 gs auth login
-gs init acme:payment            # auto-sized (override with --eager or --lazy); flat root for single-path slices
+gs init acme/payment            # auto-sized (override with --eager or --lazy); flat root for single-path slices
 # edit files
 gs status                       # shows local edits + automatic peer open-draft overlap warnings
 gs diff
@@ -384,7 +389,7 @@ Living holistic design documents in `docs/design/` (see [AGENTS.md](AGENTS.md) f
 - [35_git_mirrors.md](35_git_mirrors.md): outbound/follower Git mirrors and GitHub PR mirroring
 - [36_multi_agent_collaboration.md](36_multi_agent_collaboration.md): `gs agent enroll`, collaborators, handoffs, `.gitslice/config.yaml` (`owners:`), and automatic peer draft overlap warnings
 - [42_stateless_code_search.md](42_stateless_code_search.md): stateless range-read code search shards (`server/internal/searchshard`) and commit delta overlay
-- [43_file_backed_slice_config.md](43_file_backed_slice_config.md): unified `.gitslice/config.yaml` folder policy, account-root file-backed slice manifests (`/<account>/.gitslice/slices/<slice>.yaml`), and custom slice path validation
+- [43_file_backed_slice_config.md](43_file_backed_slice_config.md): unified `.gitslice/config.yaml` folder policy, account-root file-backed slice manifests (`//<account>/.gitslice/slices/<slice>.yaml`), and custom slice path validation
 - [44_agent_push_notifications.md](44_agent_push_notifications.md): push-based agent notifications (`NotificationService.WatchEvents`), stream keepalives, runner event socket, and `gs auto watch`
 - [45_warm_build_cache_and_gc.md](45_warm_build_cache_and_gc.md): warm build-cache slices (`.gitslice/cache.yaml`, `CacheService`), hybrid FastCDC chunking, online object-store GC, and local `gs cache` pruning
 

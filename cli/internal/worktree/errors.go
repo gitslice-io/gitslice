@@ -75,10 +75,10 @@ func TranslateWorkspaceError(err error) error {
 	var damaged *workspace.DamagedError
 	if errors.As(err, &damaged) {
 		return UserError("workspace_damaged", damaged.Error(),
-			"Restore .gs/slice.json, or move the files you want to keep out and run gs init <slice|account:slice> in a new empty directory.")
+			"Restore .gs/slice.json, or move the files you want to keep out and run gs init <slice|account/slice> in a new empty directory.")
 	}
 	if errors.Is(err, workspace.ErrNotInWorkspace) {
-		return UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account:slice>.")
+		return UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account/slice>.")
 	}
 	var outside *workspace.OutsideSliceError
 	if errors.As(err, &outside) {
@@ -237,7 +237,7 @@ func (h Host) readWorkspaceConfig() (workspace.Config, error) {
 	}
 	if err := workspace.ReadJSONFile(filepath.Join(root, ".gs", "slice.json"), &cfg); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return cfg, UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account:slice>.")
+			return cfg, UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account/slice>.")
 		}
 		return cfg, err
 	}

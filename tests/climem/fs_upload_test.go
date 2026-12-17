@@ -105,7 +105,7 @@ func TestFSUploadWriteAndMkdirAreIdempotent(t *testing.T) {
 	if err := textRunner.Run(ctx, []string{"fs", "upload", srcDir, "/alice/bundle", "--recursive", "--no-submit"}); err != nil {
 		t.Fatalf("second upload text failed: %v\n%s", err, textErr.String())
 	}
-	if !strings.Contains(textOut.String(), "already up to date in alice:home") {
+	if !strings.Contains(textOut.String(), "already up to date in alice/home") {
 		t.Fatalf("second upload text = %q, want already up to date", textOut.String())
 	}
 	secondJSON := runAndDecode("fs", "upload", srcDir, "/alice/bundle", "--recursive", "--no-submit")

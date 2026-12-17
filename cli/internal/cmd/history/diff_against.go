@@ -80,7 +80,7 @@ func RunDiffAgainst(app clibase.App, deps Deps, ctx context.Context, opts clibas
 			if lerr != nil {
 				return lerr
 			}
-			sourceLabel = ws.Account + ":" + ws.Slice
+			sourceLabel = ws.Account + "/" + ws.Slice
 			ourPaths = ChangedPathsFromEdits(found.Edits)
 			// If workspace has no unstaged edits on disk, fall back to the active changeset's paths.
 			if len(ourPaths) == 0 && state.CurrentChangesetID != "" {

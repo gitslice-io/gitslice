@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -70,7 +71,7 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 		Short: "Search source code across a slice, an account, or all accessible accounts",
 		Long: "Search file contents on the server using stateless sharded trigram indexes.\n" +
 			"Inside a workspace, defaults to the workspace's slice unless --account or --all is passed.",
-		Args: clibase.ExactArgs(1, "gs search <query> [--slice account:slice | --account slug | --all] [--path prefix] [--glob pattern] [--regex] [--case-sensitive] [--include-ignored] [--limit n]"),
+		Args: clibase.ExactArgs(1, "gs search <query> [--slice account/slice | --account slug | --all] [--path prefix] [--glob pattern] [--regex] [--case-sensitive] [--include-ignored] [--limit n]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSearch(app, cmd.Context(), *opts, cliOptions{
 				Query:          args[0],
@@ -87,7 +88,7 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&sliceArg, "slice", "", "scope search to this slice (account:slice or account/slice)")
+	cmd.Flags().StringVar(&sliceArg, "slice", "", "scope search to this slice (account/slice)")
 	cmd.Flags().StringVar(&accountArg, "account", "", "scope search to this account slug")
 	cmd.Flags().BoolVar(&allAccounts, "all", false, "search across all accounts and shared slices you can read")
 	cmd.Flags().StringVar(&commitID, "commit", "", "search at this commit id (default: refs/global/main head)")
@@ -116,10 +117,15 @@ func runSearch(app clibase.App, ctx context.Context, opts clibase.Options, cfg c
 		return clibase.UserError("invalid_args", "pass at most one of --slice, --account, or --all", "Choose one search scope or omit all three to default to the current workspace slice.")
 	}
 
+	pathPrefix := strings.TrimSpace(cfg.PathPrefix)
+	if strings.HasPrefix(pathPrefix, "//") {
+		pathPrefix = path.Clean("/" + strings.TrimLeft(pathPrefix, "/"))
+	}
+
 	req := &corev1.SearchCodeRequest{
 		Query:          cfg.Query,
 		CommitId:       strings.TrimSpace(cfg.CommitID),
-		PathPrefix:     strings.TrimSpace(cfg.PathPrefix),
+		PathPrefix:     pathPrefix,
 		Glob:           strings.TrimSpace(cfg.Glob),
 		Regex:          cfg.Regex,
 		CaseSensitive:  cfg.CaseSensitive,
@@ -162,7 +168,7 @@ func runSearch(app clibase.App, ctx context.Context, opts clibase.Options, cfg c
 	for _, m := range resp.GetMatches() {
 		sliceLabel := ""
 		if sl := m.GetSlice(); sl != nil && sl.GetAccount() != "" && sl.GetSlice() != "" {
-			sliceLabel = sl.GetAccount() + ":" + sl.GetSlice()
+			sliceLabel = sl.GetAccount() + "/" + sl.GetSlice()
 		}
 		matches = append(matches, MatchOutput{
 			Path:   m.GetPath(),

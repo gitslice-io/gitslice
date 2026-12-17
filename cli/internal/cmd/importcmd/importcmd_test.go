@@ -224,7 +224,7 @@ func TestMigrateGitHubDryRunJSONAndText(t *testing.T) {
 	if err := json.Unmarshal(app.stdout.Bytes(), &got); err != nil {
 		t.Fatalf("unmarshal json: %v\n%s", err, app.stdout.String())
 	}
-	if got.Repository != "acme/payments" || got.Slice != "acme:payments" || got.MountPath != "/acme/payments" || !got.DryRun {
+	if got.Repository != "acme/payments" || got.Slice != "acme/payments" || got.MountPath != "/acme/payments" || !got.DryRun {
 		t.Fatalf("unexpected dry-run result: %+v", got)
 	}
 	if !strings.Contains(got.WorkflowSnippet, `"ci/cs-*"`) {
@@ -241,7 +241,7 @@ func TestMigrateGitHubDryRunJSONAndText(t *testing.T) {
 	if err := cmdText.Execute(); err != nil {
 		t.Fatalf("migrate github --dry-run text: %v", err)
 	}
-	if !strings.Contains(app.stdout.String(), "gs slice mirror rm acme:payments") {
+	if !strings.Contains(app.stdout.String(), "gs slice mirror rm acme/payments") {
 		t.Fatalf("expected reversibility note in text output:\n%s", app.stdout.String())
 	}
 	if !strings.Contains(app.stdout.String(), ".gitslice/config.yaml") {

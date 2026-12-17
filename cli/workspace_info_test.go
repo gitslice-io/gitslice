@@ -74,7 +74,7 @@ func TestWorkspaceInfoCheckoutLocal(t *testing.T) {
 	if got.Root != root {
 		t.Fatalf("root = %q, want %q", got.Root, root)
 	}
-	if got.Workspace != "acme:app" || got.SliceRef != "acme/app" || got.SliceID != "slc_123" {
+	if got.Workspace != "acme/app" || got.SliceRef != "acme/app" || got.SliceID != "slc_123" {
 		t.Fatalf("unexpected slice identity: %+v", got)
 	}
 	if got.BaseCommitID != "sha256:base2" {

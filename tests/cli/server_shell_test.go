@@ -32,8 +32,8 @@ func TestServerShellInspectsServerFilesWithoutLocalFile(t *testing.T) {
 		t.Fatalf("expected empty shell stderr, got:\n%s", stderr)
 	}
 	for _, want := range []string{
-		"server shell: acme:payment @",
-		"gs acme:payment:/> /",
+		"server shell: acme/payment @",
+		"gs acme/payment:/> /",
 		"server_only.go",
 		"package payment\nconst ServerOnly = true\n",
 		"kind: file",
@@ -70,7 +70,7 @@ func TestServerShellNavigationAndSliceBoundary(t *testing.T) {
 	}, "\n")+"\n", "shell")
 	for _, want := range []string{
 		"nested/",
-		"gs acme:payment:/nested> /nested",
+		"gs acme/payment:/nested> /nested",
 		"a.go",
 		"deep/",
 		"package nested\nconst A = true\n",
@@ -148,7 +148,7 @@ func TestServerShellRunsOutsideWorkspace(t *testing.T) {
 		t.Fatalf("expected empty shell stderr, got:\n%s", stderr)
 	}
 	for _, want := range []string{
-		"server shell: acme:home @",
+		"server shell: acme/home @",
 		"gs /> /",
 		"acme/",
 		"payment/",
@@ -196,10 +196,10 @@ func TestServerShellAttachesExplicitSlice(t *testing.T) {
 		"quit",
 	}, "\n")+"\n", "shell", "--slice", "acme/new-slice")
 	for _, want := range []string{
-		"server shell: acme:new-slice @",
-		"gs acme:new-slice:/> /",
-		"gs acme:new-slice:/acme> /acme",
-		"gs acme:new-slice:/acme/payment/custom> /acme/payment/custom",
+		"server shell: acme/new-slice @",
+		"gs acme/new-slice:/> /",
+		"gs acme/new-slice:/acme> /acme",
+		"gs acme/new-slice:/acme/payment/custom> /acme/payment/custom",
 		"acme/",
 		"payment/",
 		"custom/",

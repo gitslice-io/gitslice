@@ -75,7 +75,7 @@ func TestRPCCopyAndMovePathLandWithoutReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertCommitMessages(t, history.Commits, "Move /acme/payment/copyreq/vendor/lib/sub to /acme/payment/copyreq/vendor/sub")
+	assertCommitMessages(t, history.Commits, "Move //acme/payment/copyreq/vendor/lib/sub to //acme/payment/copyreq/vendor/sub")
 
 	_, err = clients.changeset.CopyPath(ctx, &corev1.CopyPathRequest{
 		Slice:           sliceRef,

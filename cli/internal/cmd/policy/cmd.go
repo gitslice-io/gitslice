@@ -135,7 +135,7 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "policy [folder]",
 		Short: "Show effective owners, checks, automations, secrets, and CI runners for a folder (default: current directory)",
-		Long: "Inspect the effective policy of a canonical folder (such as /acme/services/billing) or the current\n" +
+		Long: "Inspect the effective policy of a canonical folder (such as //acme/services/billing) or the current\n" +
 			"directory inside a workspace: nearest .gitslice/config.yaml (owners, checks, automations) and\n" +
 			".gitslice/automations/*.yaml split files (with transitional legacy .gitslice/{owners,automations}.yaml\n" +
 			"fallback), effective secrets, and the account's default runner pool.",
@@ -231,7 +231,7 @@ func FromProto(resp *corev1.FolderPolicyResponse) Output {
 
 // Print renders a folder policy in human-readable text format.
 func Print(stdout, stderr io.Writer, out Output) error {
-	fmt.Fprintf(stdout, "folder: %s\n", out.Folder)
+	fmt.Fprintf(stdout, "folder: %s\n", clibase.FormatDepotPath(out.Folder))
 	if out.CommitID != "" {
 		fmt.Fprintf(stdout, "commit: %s\n", out.CommitID)
 	}
@@ -241,7 +241,7 @@ func Print(stdout, stderr io.Writer, out Output) error {
 		fmt.Fprintln(stdout, "  (none)")
 	} else {
 		if out.OwnerConfigPath != "" {
-			fmt.Fprintf(stdout, "  source: %s\n", out.OwnerConfigPath)
+			fmt.Fprintf(stdout, "  source: %s\n", clibase.FormatDepotPath(out.OwnerConfigPath))
 		}
 		for _, rule := range out.OwnerRules {
 			gate := fmt.Sprintf("require=%d", rule.Require)
@@ -265,7 +265,7 @@ func Print(stdout, stderr io.Writer, out Output) error {
 				tags = append(tags, "automation-started")
 			}
 			if chk.Folder != "" && chk.Folder != out.Folder {
-				tags = append(tags, "from "+chk.Folder)
+				tags = append(tags, "from "+clibase.FormatDepotPath(chk.Folder))
 			}
 			suffix := ""
 			if len(tags) > 0 {
@@ -292,7 +292,7 @@ func Print(stdout, stderr io.Writer, out Output) error {
 			if sec.SourceFolder != "" {
 				origin := "defined here"
 				if sec.SourceFolder != out.Folder {
-					origin = "inherited from " + sec.SourceFolder
+					origin = "inherited from " + clibase.FormatDepotPath(sec.SourceFolder)
 				}
 				fmt.Fprintf(stdout, "  %s\t(%s)\n", sec.Name, origin)
 			} else {

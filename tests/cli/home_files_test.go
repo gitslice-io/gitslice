@@ -22,12 +22,12 @@ func TestCLISignupShellDefaultsToPersonalHome(t *testing.T) {
 	runCLI(t, home, outsideWorkspace, "fs", "mkdir", "/other-user/docs")
 	runCLISignupThroughWeb(t, home, outsideWorkspace, ts, "shell_user")
 	initOutput := runCLI(t, home, homeWorkspace, "init", "home")
-	if !strings.Contains(initOutput, "initialized workspace for shell-user:home") {
+	if !strings.Contains(initOutput, "initialized workspace for shell-user/home") {
 		t.Fatalf("unexpected home workspace init output:\n%s", initOutput)
 	}
 	paths := strings.TrimSpace(runCLI(t, home, outsideWorkspace, "slice", "paths", "home"))
-	if paths != "/shell-user" {
-		t.Fatalf("bare slice paths = %q, want /shell-user", paths)
+	if paths != "//shell-user" {
+		t.Fatalf("bare slice paths = %q, want //shell-user", paths)
 	}
 	stdout, stderr := runCLIStreamsWithInput(t, home, outsideWorkspace, strings.Join([]string{
 		"pwd",
@@ -37,11 +37,11 @@ func TestCLISignupShellDefaultsToPersonalHome(t *testing.T) {
 		"pwd",
 		"quit",
 	}, "\n")+"\n", "shell")
-	if !strings.Contains(stderr, "path is outside the attached slice: /other-user") {
+	if !strings.Contains(stderr, "path is outside the attached slice: //other-user") {
 		t.Fatalf("expected other-user to be hidden from shell-user home shell, got stderr:\n%s", stderr)
 	}
 	for _, want := range []string{
-		"server shell: shell-user:home @",
+		"server shell: shell-user/home @",
 		"shell-user/",
 		"/shell-user",
 	} {
@@ -56,7 +56,7 @@ func TestCLISignupShellDefaultsToPersonalHome(t *testing.T) {
 	if explicitStderr != "" {
 		t.Fatalf("expected empty explicit bare-slice shell stderr, got:\n%s", explicitStderr)
 	}
-	if !strings.Contains(explicit, "server shell: shell-user:home @") || !strings.Contains(explicit, "/") {
+	if !strings.Contains(explicit, "server shell: shell-user/home @") || !strings.Contains(explicit, "/") {
 		t.Fatalf("explicit bare-slice shell output missing home scope:\n%s", explicit)
 	}
 }
@@ -84,7 +84,7 @@ func TestCLIFileAndShellMutationsStayInHome(t *testing.T) {
 		}
 	}
 	defaultFSList, defaultFSListStderr := runCLIStreams(t, home, dir, "fs", "ls")
-	if !strings.Contains(defaultFSListStderr, "remote: listing file-user:home at /file-user") {
+	if !strings.Contains(defaultFSListStderr, "remote: listing file-user/home at //file-user") {
 		t.Fatalf("default fs ls stderr should name the remote home root, got:\n%s", defaultFSListStderr)
 	}
 	for _, want := range []string{"archive/", "docs/"} {
@@ -202,7 +202,7 @@ func TestCLIUploadLargeDirectory(t *testing.T) {
 
 	output := runCLI(t, home, dir, "fs", "upload", sourceRoot, "/upload-user/bulk", "--recursive", "--concurrency", "8")
 	wantChangedPaths := totalFiles + 10
-	wantSummary := fmt.Sprintf("uploaded %d paths in upload-user:home", wantChangedPaths)
+	wantSummary := fmt.Sprintf("uploaded %d paths in upload-user/home", wantChangedPaths)
 	if !strings.Contains(output, wantSummary) {
 		t.Fatalf("unexpected upload output:\n%s", output)
 	}
@@ -254,11 +254,11 @@ func TestCLIUploadLargeDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	repeatDir := runCLI(t, home, dir, "fs", "upload", sourceRoot, "/upload-user/bulk", "--recursive", "--concurrency", "8")
-	if !strings.Contains(repeatDir, "already up to date in upload-user:home") {
+	if !strings.Contains(repeatDir, "already up to date in upload-user/home") {
 		t.Fatalf("repeat directory upload output = %q, want already up to date", repeatDir)
 	}
 	repeatSingle := runCLI(t, home, dir, "fs", "upload", singleFile, "/upload-user/single.txt")
-	if !strings.Contains(repeatSingle, "already up to date in upload-user:home") {
+	if !strings.Contains(repeatSingle, "already up to date in upload-user/home") {
 		t.Fatalf("repeat single upload output = %q, want already up to date", repeatSingle)
 	}
 	refAfterRepeat, err := repo.GetRef(ctx, &corev1.GetRefRequest{})
@@ -274,8 +274,8 @@ func TestCLIUploadLargeDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	partialOutput := runCLI(t, home, dir, "fs", "upload", sourceRoot, "/upload-user/bulk", "--recursive", "--concurrency", "8")
-	if !strings.Contains(partialOutput, "uploaded "+lastRemotePath+" in upload-user:home") {
-		t.Fatalf("partial directory upload should upload only %s, got:\n%s", lastRemotePath, partialOutput)
+	if !strings.Contains(partialOutput, "uploaded /"+lastRemotePath+" in upload-user/home") {
+		t.Fatalf("partial directory upload should upload only /%s, got:\n%s", lastRemotePath, partialOutput)
 	}
 
 	_, stderr = runCLIFails(t, home, dir, "fs", "upload", singleFile, "/alice/hack.txt")
@@ -311,7 +311,7 @@ func TestCLIFSUploadSyncDiffAndRecursiveList(t *testing.T) {
 	// Dry-run previews additions without creating any remote state.
 	dryOut := runCLI(t, home, dir, "fs", "upload", src, "/sync-user/proj", "-r",
 		"--exclude", ".DS_Store", "--exclude", "sub/local.sh", "--dry-run")
-	if !strings.Contains(dryOut, "dry-run for sync-user:home: 2 to add, 0 to modify, 0 to delete, 0 unchanged") {
+	if !strings.Contains(dryOut, "dry-run for sync-user/home: 2 to add, 0 to modify, 0 to delete, 0 unchanged") {
 		t.Fatalf("unexpected dry-run output:\n%s", dryOut)
 	}
 	if _, stderr := runCLIFails(t, home, dir, "fs", "ls", "/sync-user/proj"); !strings.Contains(strings.ToLower(stderr), "not found") {
@@ -321,7 +321,7 @@ func TestCLIFSUploadSyncDiffAndRecursiveList(t *testing.T) {
 	// Real upload with --exclude and custom -m message.
 	upOut := runCLI(t, home, dir, "fs", "upload", src, "/sync-user/proj", "-r",
 		"--exclude", ".DS_Store", "--exclude", "sub/local.sh", "-m", "initial proj upload")
-	if !strings.Contains(upOut, "uploaded /sync-user/proj/README.md, /sync-user/proj/sub/app.js") {
+	if !strings.Contains(upOut, "uploaded //sync-user/proj/README.md, //sync-user/proj/sub/app.js") {
 		t.Fatalf("unexpected upload output:\n%s", upOut)
 	}
 	// Slice history is indexed asynchronously after fs upload publishes, so wait
@@ -353,7 +353,7 @@ func TestCLIFSUploadSyncDiffAndRecursiveList(t *testing.T) {
 	// Re-uploading unchanged tree skips all files and creates no changeset.
 	noopOut := runCLI(t, home, dir, "fs", "upload", src, "/sync-user/proj", "-r",
 		"--exclude", ".DS_Store", "--exclude", "sub/local.sh")
-	if !strings.Contains(noopOut, "already up to date in sync-user:home (no changes to upload; 2 unchanged)") {
+	if !strings.Contains(noopOut, "already up to date in sync-user/home (no changes to upload; 2 unchanged)") {
 		t.Fatalf("expected up-to-date message on unchanged upload, got:\n%s", noopOut)
 	}
 
@@ -378,9 +378,9 @@ func TestCLIFSUploadSyncDiffAndRecursiveList(t *testing.T) {
 	diffOut := runCLI(t, home, dir, "fs", "diff", src, "/sync-user/proj",
 		"--exclude", ".DS_Store", "--exclude", "sub/local.sh")
 	for _, want := range []string{
-		"A  /sync-user/proj/new.txt",
-		"M  /sync-user/proj/README.md",
-		"D  /sync-user/proj/sub/app.js",
+		"A  //sync-user/proj/new.txt",
+		"M  //sync-user/proj/README.md",
+		"D  //sync-user/proj/sub/app.js",
 		"1 added, 1 modified, 1 deleted, 0 unchanged",
 	} {
 		if !strings.Contains(diffOut, want) {
@@ -391,7 +391,7 @@ func TestCLIFSUploadSyncDiffAndRecursiveList(t *testing.T) {
 	// Upload with --delete mirrors the local changes cleanly.
 	syncOut := runCLI(t, home, dir, "fs", "upload", src, "/sync-user/proj", "-r",
 		"--exclude", ".DS_Store", "--exclude", "sub/local.sh", "--delete", "-m", "sync proj")
-	if !strings.Contains(syncOut, "uploaded /sync-user/proj/README.md, /sync-user/proj/new.txt, /sync-user/proj/sub/app.js") {
+	if !strings.Contains(syncOut, "uploaded //sync-user/proj/README.md, //sync-user/proj/new.txt, //sync-user/proj/sub/app.js") {
 		t.Fatalf("unexpected sync upload output:\n%s", syncOut)
 	}
 	if got := runCLI(t, home, dir, "fs", "cat", "/sync-user/proj/README.md"); got != "v2\n" {

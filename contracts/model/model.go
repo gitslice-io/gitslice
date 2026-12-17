@@ -109,23 +109,40 @@ func CommitIDLookupPrefix(selector string) (prefix string, ok bool) {
 	return "sha256:" + body, true
 }
 
-// SliceHandle is the canonical global slice identity, account:slice.
+// SliceHandle is the canonical global slice identity, account/slice.
 func SliceHandle(ref *corev1.SliceRef) string {
 	if ref == nil || ref.Account == "" || ref.Slice == "" {
 		return ""
 	}
-	return ref.Account + ":" + ref.Slice
+	return ref.Account + "/" + ref.Slice
 }
 
-// SplitSliceHandle parses an "account:slice" handle, also accepting the legacy
-// "account/slice" form for backward compatibility.
+// FormatSliceRef formats an account and slice slug as canonical account/slice.
+func FormatSliceRef(account, slice string) string {
+	account = strings.TrimSpace(account)
+	slice = strings.TrimSpace(slice)
+	if account == "" || slice == "" {
+		return ""
+	}
+	return account + "/" + slice
+}
+
+// SplitSliceHandle parses an "account/slice" handle, also accepting the legacy
+// "account:slice" form for backward compatibility. Paths with leading slashes or
+// additional separators (such as "//account/path" or "a/b/c") return ok=false.
 func SplitSliceHandle(ref string) (account, slice string, ok bool) {
 	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.HasPrefix(ref, "/") {
+		return "", "", false
+	}
 	sep := "/"
 	if strings.Contains(ref, ":") {
+		if strings.Contains(ref, "/") {
+			return "", "", false
+		}
 		sep = ":"
 	}
-	parts := strings.SplitN(ref, sep, 2)
+	parts := strings.Split(ref, sep)
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return "", "", false
 	}

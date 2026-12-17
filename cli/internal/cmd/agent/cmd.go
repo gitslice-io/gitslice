@@ -53,10 +53,10 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 		Long: `Enroll and manage AI coding and automation agents directly inside an account.
 
 Primary onboarding flow:
-  gs agent enroll --account <account> --name <name> [--role contributor] [--slice <account>:<slice>] [--expires 720h]
+  gs agent enroll --account <account> --name <name> [--role contributor] [--slice <account>/<slice>] [--expires 720h]
 
 Enrolled agents belong to the target account immediately with a scoped API key —
-no separate <agent>:home account or /claims handoff is required.`,
+no separate <agent>/home account or /claims handoff is required.`,
 		RunE: clibase.RequireSubcommand("agent"),
 	}
 	clibase.MarkSchemaGroup(agentCmd)
@@ -73,7 +73,7 @@ func newEnrollCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 		Use:   "enroll [name]",
 		Short: "Enroll an account-scoped agent and print its scoped API key once",
 		Long: `Enroll an agent directly inside an account you own or administer and mint its
-initial scoped API key in one step (no separate <agent>:home account or /claims
+initial scoped API key in one step (no separate <agent>/home account or /claims
 handoff).
 
 By default the agent receives the "contributor" role (can create and update
@@ -82,7 +82,7 @@ draft changesets, never land directly). Use --slice, --write-path,
 
 The plaintext API key is printed once to stdout (with details on stderr) so it
 can be captured in scripts; with --json the output carries "api_key".`,
-		Args: clibase.MaxArgs(1, "gs agent enroll --account <acct> --name <name> [--display-name TEXT] [--role contributor|reader|writer|admin] [--slice account:slice]... [--write-path GLOB]... [--max-changesets N] [--expires 720h] [--json]"),
+		Args: clibase.MaxArgs(1, "gs agent enroll --account <acct> --name <name> [--display-name TEXT] [--role contributor|reader|writer|admin] [--slice account/slice]... [--write-path GLOB]... [--max-changesets N] [--expires 720h] [--json]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			positional := ""
 			if len(args) == 1 {
@@ -95,7 +95,7 @@ can be captured in scripts; with --json the output carries "api_key".`,
 	cmd.Flags().StringVar(&in.Name, "name", "", "agent identifier slug within the account (e.g. ci-bot, review-agent)")
 	cmd.Flags().StringVar(&in.DisplayName, "display-name", "", "human-readable display name for the agent")
 	cmd.Flags().StringVar(&in.Role, "role", "contributor", "account/slice role: contributor (default), reader, writer, or admin")
-	cmd.Flags().StringArrayVar(&in.Slices, "slice", nil, "optional slice(s) to restrict the minted API key and grant access to (<account>:<slice>; repeatable)")
+	cmd.Flags().StringArrayVar(&in.Slices, "slice", nil, "optional slice(s) to restrict the minted API key and grant access to (<account>/<slice>; repeatable)")
 	cmd.Flags().StringArrayVar(&in.WritePaths, "write-path", nil, "optional path glob(s) restricting writes (repeatable)")
 	cmd.Flags().Int32Var(&in.MaxChangesets, "max-changesets", 0, "optional maximum number of changesets the minted key may create (0 = unlimited)")
 	cmd.Flags().StringVar(&in.Expires, "expires", "", "optional key lifetime as a duration (e.g. 24h, 720h, or 30d)")
@@ -115,7 +115,7 @@ func runEnroll(app clibase.App, ctx context.Context, opts clibase.Options, posit
 	}
 	if name == "" {
 		return clibase.UserError("agent_name_required", "agent name is required",
-			"Usage: gs agent enroll --account <acct> --name <name> [--display-name TEXT] [--role contributor|reader|writer|admin] [--slice account:slice]... [--write-path GLOB]... [--max-changesets N] [--expires 720h]")
+			"Usage: gs agent enroll --account <acct> --name <name> [--display-name TEXT] [--role contributor|reader|writer|admin] [--slice account/slice]... [--write-path GLOB]... [--max-changesets N] [--expires 720h]")
 	}
 
 	role, err := normalizeEnrollRole(in.Role)
@@ -310,12 +310,12 @@ or admin; default contributor), and prints its initial API key once to stdout
 
 For new agents, prefer account-scoped enrollment:
   gs agent enroll --account <acct> --name <name>`,
-		Args: clibase.ExactArgs(1, "gs agent create <name> [--slice account:slice] [--role reader|contributor|writer|admin] [--display-name text] [--json]"),
+		Args: clibase.ExactArgs(1, "gs agent create <name> [--slice account/slice] [--role reader|contributor|writer|admin] [--display-name text] [--json]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runCreate(app, cmd.Context(), *opts, args[0], createOpts)
 		},
 	}
-	cmd.Flags().StringVar(&createOpts.Slice, "slice", "", "add the new agent to a slice (<account>:<slice>)")
+	cmd.Flags().StringVar(&createOpts.Slice, "slice", "", "add the new agent to a slice (<account>/<slice>)")
 	cmd.Flags().StringVar(&createOpts.Role, "role", "", "role on --slice: reader, contributor (default when --slice is set), writer, or admin")
 	cmd.Flags().StringVar(&createOpts.DisplayName, "display-name", "", "human-readable display name for the agent")
 	return cmd
@@ -324,12 +324,12 @@ For new agents, prefer account-scoped enrollment:
 func runCreate(app clibase.App, ctx context.Context, opts clibase.Options, name string, in createOptions) error {
 	username := strings.TrimSpace(name)
 	if username == "" {
-		return clibase.UserError("agent_name_required", "agent name is required", "Usage: gs agent create <name> [--slice account:slice] [--role reader|contributor|writer|admin] [--display-name text]")
+		return clibase.UserError("agent_name_required", "agent name is required", "Usage: gs agent create <name> [--slice account/slice] [--role reader|contributor|writer|admin] [--display-name text]")
 	}
 	sliceInput := strings.TrimSpace(in.Slice)
 	roleInput := strings.TrimSpace(in.Role)
 	if roleInput != "" && sliceInput == "" {
-		return clibase.UserError("slice_required", "--role requires --slice", "Pass --slice <account:slice> together with --role.")
+		return clibase.UserError("slice_required", "--role requires --slice", "Pass --slice <account/slice> together with --role.")
 	}
 	normalizedRole := ""
 	if sliceInput != "" {

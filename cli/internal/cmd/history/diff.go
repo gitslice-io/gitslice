@@ -237,7 +237,7 @@ func RunWorkspaceDiff(app clibase.App, deps Deps, ctx context.Context, opts clib
 		baseCommitID = ws.BaseCommitID
 	}
 	if baseCommitID == "" {
-		return clibase.UserError("invalid_workspace_state", "workspace has no base commit", "Run gs init <slice|account:slice> again.")
+		return clibase.UserError("invalid_workspace_state", "workspace has no base commit", "Run gs init <slice|account/slice> again.")
 	}
 	edits, current := found.Edits, found.Current
 	if len(pathArgs) > 0 {
@@ -271,7 +271,7 @@ func RunWorkspaceDiff(app clibase.App, deps Deps, ctx context.Context, opts clib
 			return err
 		}
 		return app.WriteJSONOutput(opts, WorkspaceDiffOutput{
-			Workspace:        ws.Account + ":" + ws.Slice,
+			Workspace:        ws.Account + "/" + ws.Slice,
 			BaseCommitID:     baseCommitID,
 			ChangedPathCount: len(changed),
 			ChangedPaths:     changed,

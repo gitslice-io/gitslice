@@ -1,15 +1,15 @@
 # 21. Operations, Deployment & Self-Hosting
 
-Gitslice is self-hosted in the public slice `gitslice/gitslice` (canonical path
-`/gitslice/gitslice`), runs production on a single managed Linux VM (`ops/vm/`)
-backed by Cloudflare R2 and Cloudflare Workers (`workers/`), and also ships
-zero-SaaS third-party self-hosting distributions (`deploy/` Docker Compose and
-Kubernetes Helm chart).
+Gitslice is self-hosted in the public slice `gitslice/gitslice` (canonical depot
+path `//gitslice/gitslice`), runs production on a single managed Linux VM
+(`ops/vm/`) backed by Cloudflare R2 and Cloudflare Workers (`workers/`), and
+also ships zero-SaaS third-party self-hosting distributions (`deploy/` Docker
+Compose and Kubernetes Helm chart).
 
 ## Canonical Source & Daily Loop
 
 - **Organization & slice:** Organization `gitslice`, public slice
-  `gitslice/gitslice` (path `/gitslice/gitslice`).
+  `gitslice/gitslice` (depot path `//gitslice/gitslice`).
 - **Workspace:** `gs init gitslice/gitslice` materializes the repository under
   `gitslice/`.
 - **CI checks:** Defined directly in `.gitslice/automations.yaml` (and subtree
@@ -124,23 +124,23 @@ dependencies (see `deploy/AGENTS.md` and `deploy/README.md`):
 
 ## Native CLI Releases
 
-CLI releases are built directly on Gitslice from `gitslice:cli` tags and served
+CLI releases are built directly on Gitslice from `gitslice/cli` tags and served
 through Gitslice's native `ReleaseService` (with transparent R2 fallback for
 historical pre-`v0.4.47` releases):
 
-1. **Tag natively:** `auto-release-cli` (or `gs tag create vX.Y.Z --slice gitslice/cli -m "..."`) creates a `vX.Y.Z` tag on `gitslice:cli`.
+1. **Tag natively:** `auto-release-cli` (or `gs tag create vX.Y.Z --slice gitslice/cli -m "..."`) creates a `vX.Y.Z` tag on `gitslice/cli`.
 2. **Automated build (`src/release`):**
    - `tag.created` (or a manual run with `tag=vX.Y.Z`) triggers `release` in
      `.gitslice/automations.yaml` on `@gitslice/prod-vm-runners`
      (`concurrency_group: releases`).
    - Cross-compiles all 6 OS/arch targets from `./cli` (`./cmd/gs`), smoke-tests
      `gs_linux_amd64`, fetches `install.sh`, computes `checksums.txt`, creates
-     or reuses the release on `gitslice:cli` via `ReleaseService/CreateRelease`,
+     or reuses the release on `gitslice/cli` via `ReleaseService/CreateRelease`,
      and uploads all assets via `PUT /v1/releases/{id}/assets/{name}` (uploading
      `checksums.txt` last for atomic `/releases/latest` visibility).
 3. **Serving (`web/src/server/releases.ts`):** `gitslice.io/releases/latest`,
    `/releases/tag/<tag>`, `/releases/download/<tag>/<asset>`, and
-   `/releases/latest/download/<asset>` serve directly from `gitslice:cli`'s
+   `/releases/latest/download/<asset>` serve directly from `gitslice/cli`'s
    `ReleaseService`, falling back to the `RELEASES` R2 bucket for pre-migration
    tags. `install.sh` and `gs upgrade` download directly from `gitslice.io`,
    with `go install` fallback.

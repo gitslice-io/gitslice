@@ -270,7 +270,7 @@ func validateSlicePathBounds(s Slice, checkedPaths []string) []map[string]any {
 			violations = append(violations, map[string]any{
 				"path":    p,
 				"code":    "outside_slice_bounds",
-				"message": fmt.Sprintf("path %s is outside slice %s included paths (%s)", p, sliceLabel, strings.Join(s.Included, ", ")),
+				"message": fmt.Sprintf("path %s is outside slice %s included paths (%s)", model.FormatDepotPath(p), sliceLabel, strings.Join(model.FormatDepotPaths(s.Included), ", ")),
 			})
 		}
 	}

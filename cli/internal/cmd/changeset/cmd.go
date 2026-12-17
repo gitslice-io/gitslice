@@ -349,7 +349,7 @@ func newCSListCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List changesets for a slice",
-		Args:  clibase.NoArgs("gs cs list [--slice slice|account:slice] [--status status]"),
+		Args:  clibase.NoArgs("gs cs list [--slice slice|account/slice] [--status status]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return RunChangesetList(app, deps, cmd.Context(), *opts, csListSlice, csListStatus, csListLimit)
 		},

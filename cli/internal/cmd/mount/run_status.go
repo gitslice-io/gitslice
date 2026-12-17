@@ -29,7 +29,7 @@ func RunUnmount(app clibase.App, deps Deps, ctx context.Context, opts clibase.Op
 		return app.WriteJSONOutput(opts, map[string]any{"id": rec.ID, "mount_path": rec.MountPath, "unmounted": true})
 	}
 	if !opts.Quiet {
-		fmt.Fprintf(app.Stdout(), "unmounted %s; the workspace is kept (gs mount %s:%s %s re-attaches it, gs workspace delete %s deletes it)\n", rec.MountPath, rec.Account, rec.Slice, rec.MountPath, rec.MountPath)
+		fmt.Fprintf(app.Stdout(), "unmounted %s; the workspace is kept (gs mount %s/%s %s re-attaches it, gs workspace delete %s deletes it)\n", rec.MountPath, rec.Account, rec.Slice, rec.MountPath, rec.MountPath)
 	}
 	return nil
 }
@@ -111,7 +111,7 @@ func runMountList(app clibase.App, deps Deps, opts clibase.Options) error {
 		_ = workspace.ReadJSONFile(filepath.Join(GsDir(app, deps, rec.ID), "state.json"), &wsState)
 		out = append(out, ListEntry{
 			ID:            rec.ID,
-			Ref:           rec.Account + ":" + rec.Slice,
+			Ref:           rec.Account + "/" + rec.Slice,
 			SliceRef:      rec.Account + "/" + rec.Slice,
 			MountPath:     rec.MountPath,
 			Mounted:       IsMounted(rec.MountPath),
@@ -178,7 +178,7 @@ func runMountStatus(app clibase.App, deps Deps, ctx context.Context, opts clibas
 		}
 	}
 	if opts.JSONOutput() {
-		payload := map[string]any{"id": rec.ID, "ref": rec.Account + ":" + rec.Slice, "mount_path": rec.MountPath, "mounted": mounted, "read_only": rec.ReadOnly, "base_commit": rec.BaseCommit, "files": rec.Files, "prefetch": rec.Prefetch, "daemon": status}
+		payload := map[string]any{"id": rec.ID, "ref": rec.Account + "/" + rec.Slice, "mount_path": rec.MountPath, "mounted": mounted, "read_only": rec.ReadOnly, "base_commit": rec.BaseCommit, "files": rec.Files, "prefetch": rec.Prefetch, "daemon": status}
 		if localEdits >= 0 {
 			payload["local_edits"] = localEdits
 		}
@@ -194,7 +194,7 @@ func runMountStatus(app clibase.App, deps Deps, ctx context.Context, opts clibas
 	case mounted:
 		state = "mounted"
 	}
-	fmt.Fprintf(app.Stdout(), "%s:%s at %s: %s\n", rec.Account, rec.Slice, rec.MountPath, state)
+	fmt.Fprintf(app.Stdout(), "%s/%s at %s: %s\n", rec.Account, rec.Slice, rec.MountPath, state)
 	fmt.Fprintf(app.Stdout(), "workspace %s, base commit %s, %d files\n", rec.ID, clibase.ShortID(rec.BaseCommit), rec.Files)
 	if localEdits >= 0 {
 		fmt.Fprintf(app.Stdout(), "%d local edit(s), on this machine only until gs create (gs status lists them)\n", localEdits)

@@ -211,16 +211,16 @@ func TestShellScopeModes(t *testing.T) {
 		}},
 	}
 
-	// 1. Explicit --slice
+	// 1. Explicit --slice (legacy account:slice input still resolves to canonical account/slice)
 	app := &stubApp{wsCfgErr: clibase.UserError("not_in_workspace", "not in workspace", "")}
 	root, label, scoped, synth, mutSlice, err := shellScope(app, Deps{}, sess, "acme:app")
-	if err != nil || root != "/" || label != "acme:app" || !scoped || synth != nil || mutSlice != appSlice {
+	if err != nil || root != "/" || label != "acme/app" || !scoped || synth != nil || mutSlice != appSlice {
 		t.Fatalf("explicit scope = (%q, %q, %v, %v, %v, %v)", root, label, scoped, synth, mutSlice, err)
 	}
 
 	// 2. Outside workspace -> default personal home slice
 	root, label, scoped, synth, mutSlice, err = shellScope(app, Deps{}, sess, "")
-	if err != nil || root != "/" || label != "nic:home" || scoped || mutSlice != homeSlice || synth["/nic"] == nil {
+	if err != nil || root != "/" || label != "nic/home" || scoped || mutSlice != homeSlice || synth["/nic"] == nil {
 		t.Fatalf("personal home scope = (%q, %q, %v, %v, %v, %v)", root, label, scoped, synth, mutSlice, err)
 	}
 
@@ -238,7 +238,7 @@ func TestShellScopeModes(t *testing.T) {
 	// 4. Inside workspace -> workspace slice root
 	wsApp := &stubApp{wsCfg: workspace.Config{Account: "acme", Slice: "app", IncludedPaths: []string{"/acme/app"}}}
 	root, label, scoped, synth, mutSlice, err = shellScope(wsApp, Deps{}, sess, "")
-	if err != nil || root != "/acme/app" || label != "acme:app" || !scoped || synth != nil || mutSlice != appSlice {
+	if err != nil || root != "/acme/app" || label != "acme/app" || !scoped || synth != nil || mutSlice != appSlice {
 		t.Fatalf("workspace scope = (%q, %q, %v, %v, %v, %v)", root, label, scoped, synth, mutSlice, err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -122,25 +123,10 @@ func getChangeset(app clibase.App, deps Deps, ctx context.Context, cfg workspace
 func resolveBrowseTarget(app clibase.App, deps Deps, ctx context.Context, rawTarget, rawPath string) (browseTarget, error) {
 	target := strings.TrimSpace(rawTarget)
 	pathArg := strings.TrimSpace(rawPath)
-	if strings.Contains(target, "://") {
-		return browseTarget{}, clibase.UserError("invalid_args", "gs browse takes a slice, path, or page, not a full URL", "Pass account:slice, /account/path, or a page such as cs/<id>.")
-	}
 
-	// account:slice [--path p]
-	if strings.Contains(target, ":") {
-		ref, err := clibase.ParseSliceRef(target)
-		if err != nil {
-			return browseTarget{}, err
-		}
-		out := browseTarget{account: ref.Account, slice: ref.Slice}
-		if pathArg != "" {
-			abs, err := browseAbsolutePath(app, pathArg)
-			if err != nil {
-				return browseTarget{}, err
-			}
-			out.path = abs
-		}
-		return out, nil
+	// 1. Reject full URLs.
+	if strings.Contains(target, "://") {
+		return browseTarget{}, clibase.UserError("invalid_args", "gs browse takes a slice, path, or page, not a full URL", "Pass account/slice, //account/path, or a page such as cs/<id>.")
 	}
 
 	// No target: --path alone, the workspace slice, or the web home page.
@@ -153,11 +139,40 @@ func resolveBrowseTarget(app clibase.App, deps Deps, ctx context.Context, rawTar
 		}
 		return browseTarget{route: ""}, nil
 	}
-	if pathArg != "" {
-		return browseTarget{}, clibase.UserError("invalid_args", "--path needs a slice target", "Use gs browse account:slice --path /account/path, or pass the path as the target.")
+
+	// 2. "//..." is unambiguously a depot path (even if the first segment
+	// matches a web route such as //doc/foo or //slices/foo).
+	if strings.HasPrefix(target, "//") {
+		if pathArg != "" {
+			return browseTarget{}, clibase.UserError("invalid_args", "--path needs a slice target", "Use gs browse account/slice --path //account/path, or pass the path as the target.")
+		}
+		return browseTargetForPath(app, deps, ctx, target)
 	}
 
-	// A web app page, as-is.
+	// 3. Explicit --path requires target to be a slice ref (account/slice or
+	// legacy account:slice).
+	if pathArg != "" {
+		ref, err := clibase.ParseSliceRef(target)
+		if err != nil {
+			return browseTarget{}, clibase.UserError("invalid_args", "--path needs a slice target", "Use gs browse account/slice --path //account/path, or pass the path as the target.")
+		}
+		abs, err := browseAbsolutePath(app, pathArg)
+		if err != nil {
+			return browseTarget{}, err
+		}
+		return browseTarget{account: ref.Account, slice: ref.Slice, path: abs}, nil
+	}
+
+	// 4. Legacy account:slice.
+	if strings.Contains(target, ":") {
+		ref, err := clibase.ParseSliceRef(target)
+		if err != nil {
+			return browseTarget{}, err
+		}
+		return browseTarget{account: ref.Account, slice: ref.Slice}, nil
+	}
+
+	// 5. Web app route prefix.
 	first := strings.SplitN(strings.TrimLeft(strings.SplitN(target, "?", 2)[0], "/"), "/", 2)[0]
 	if webAppRoutePrefixes[first] {
 		route := strings.TrimLeft(target, "/")
@@ -181,7 +196,29 @@ func resolveBrowseTarget(app clibase.App, deps Deps, ctx context.Context, rawTar
 		return browseTarget{route: route}, nil
 	}
 
-	// Otherwise a source path: absolute (/account/...) or workspace-relative.
+	// 6. Legacy single-slash depot path (/account/path).
+	if strings.HasPrefix(target, "/") {
+		return browseTargetForPath(app, deps, ctx, target)
+	}
+
+	// 7. Local workspace path: explicit ./ or ../ prefix, or an existing file
+	// or directory inside a workspace.
+	if target == "." || target == ".." || strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../") {
+		return browseTargetForPath(app, deps, ctx, target)
+	}
+	if _, wsErr := workspace.FindRoot(app.Cwd()); wsErr == nil {
+		if _, statErr := os.Stat(filepath.Join(app.Cwd(), filepath.FromSlash(target))); statErr == nil {
+			return browseTargetForPath(app, deps, ctx, target)
+		}
+	}
+
+	// 8. Canonical account/slice handle when both segments are valid slugs.
+	if ref, err := clibase.ParseSliceRef(target); err == nil {
+		return browseTarget{account: ref.Account, slice: ref.Slice}, nil
+	}
+
+	// 9. Fallback: treat as a workspace-relative source path (produces helpful
+	// error outside a workspace).
 	return browseTargetForPath(app, deps, ctx, target)
 }
 
@@ -194,23 +231,29 @@ func browseRoutePathParam(route string) string {
 	if err != nil {
 		return ""
 	}
-	return values.Get("path")
+	p := values.Get("path")
+	if strings.HasPrefix(p, "//") {
+		if canonical, err := paths.CanonicalPrefix(p); err == nil {
+			return canonical
+		}
+	}
+	return p
 }
 
-// browseAbsolutePath turns an absolute (/account/...) or workspace-relative
-// path into a canonical global path.
+// browseAbsolutePath turns a depot path (//account/... or legacy /account/...)
+// or workspace-relative path into an internal canonical single-slash path.
 func browseAbsolutePath(app clibase.App, p string) (string, error) {
 	if strings.HasPrefix(p, "/") {
 		canonical, err := paths.CanonicalPrefix(p)
 		if err != nil {
-			return "", clibase.UserError("invalid_path", err.Error(), "Pass a path like /account/dir/file.go.")
+			return "", clibase.UserError("invalid_path", err.Error(), "Pass a path like //account/dir/file.go.")
 		}
 		return canonical, nil
 	}
 	root, err := workspace.FindRoot(app.Cwd())
 	if err != nil {
-		return "", clibase.UserError("invalid_path", fmt.Sprintf("%q is not a slice (account:slice), a source path (/account/...), or a web page", p),
-			"Relative paths only work inside a gs workspace. Examples: gs browse heibot:home, gs browse /heibot/pricing, gs browse cs/<id>.")
+		return "", clibase.UserError("invalid_path", fmt.Sprintf("%q is not a slice (account/slice), a depot path (//account/...), or a web page", p),
+			"Relative paths only work inside a gs workspace. Examples: gs browse heibot/home, gs browse //heibot/pricing, gs browse cs/<id>.")
 	}
 	abs := p
 	if !filepath.IsAbs(abs) {
@@ -218,7 +261,18 @@ func browseAbsolutePath(app clibase.App, p string) (string, error) {
 	}
 	rel, err := filepath.Rel(root, abs)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", clibase.UserError("invalid_path", fmt.Sprintf("%q is outside the current workspace", p), "Pass an absolute source path such as /account/dir instead.")
+		return "", clibase.UserError("invalid_path", fmt.Sprintf("%q is outside the current workspace", p), "Pass a depot path such as //account/dir instead.")
+	}
+	if ws, wsErr := app.ReadWorkspaceConfig(); wsErr == nil && workspace.IsFlat(ws) {
+		prefix := workspace.EffectiveRootPrefix(ws)
+		if rel == "." {
+			return prefix, nil
+		}
+		canonical, err := paths.CanonicalPrefix(prefix + "/" + filepath.ToSlash(rel))
+		if err != nil {
+			return "", clibase.UserError("invalid_path", err.Error(), "Pass a path inside the workspace's account directory.")
+		}
+		return canonical, nil
 	}
 	canonical, err := paths.CanonicalPrefix("/" + filepath.ToSlash(rel))
 	if err != nil {
@@ -322,13 +376,13 @@ func browseNotes(app clibase.App, deps Deps, ctx context.Context, t browseTarget
 				Slice:    &corev1.SliceRef{Account: t.account, Slice: t.slice},
 			})
 			if grpcstatus.Code(err) == codes.NotFound {
-				notes = append(notes, fmt.Sprintf("warning: %s does not exist in %s at the latest published commit (unsubmitted or still-publishing changes are not visible yet).", t.path, name))
+				notes = append(notes, fmt.Sprintf("warning: %s does not exist in %s at the latest published commit (unsubmitted or still-publishing changes are not visible yet).", clibase.FormatDepotPath(t.path), name))
 			}
 		}
 	}
 	if sl.GetDefinition().GetVisibility() == "private" {
 		notes = append(notes, fmt.Sprintf("note: %s is private: the link only works for signed-in members of %s; others see a sign-in prompt.\n"+
-			"      To share it with anyone: gs slice update %s:%s --visibility public", name, t.account, t.account, t.slice))
+			"      To share it with anyone: gs slice update %s/%s --visibility public", name, t.account, t.account, t.slice))
 	}
 	return notes
 }

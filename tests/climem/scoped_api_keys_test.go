@@ -207,7 +207,7 @@ func TestCLICapabilityLeaseFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("keys list: %v\n%s", err, listText)
 	}
-	for _, want := range []string{"WRITE PATHS", "QUOTA", "/alice/project/src/**,/alice/project/docs/*.md", "0/3"} {
+	for _, want := range []string{"WRITE PATHS", "QUOTA", "//alice/project/src/**,//alice/project/docs/*.md", "0/3"} {
 		if !strings.Contains(listText, want) {
 			t.Fatalf("keys list missing %q:\n%s", want, listText)
 		}

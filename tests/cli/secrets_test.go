@@ -35,12 +35,12 @@ func TestSecretsScopedToFolders(t *testing.T) {
 		t.Fatal("secret create printed the value")
 	}
 
-	out = runCLI(t, home, payment, "secret", "update", created.ID, "--add-path", "/acme/web/")
-	if !strings.Contains(out, "/acme/payment,/acme/web") {
+	out = runCLI(t, home, payment, "secret", "update", created.ID, "--add-path", "//acme/web/")
+	if !strings.Contains(out, "//acme/payment,//acme/web") {
 		t.Fatalf("secret update --add-path = %q", out)
 	}
 	out = runCLI(t, home, payment, "secret", "ls", "--account", "acme")
-	if !strings.Contains(out, created.ID) || !strings.Contains(out, "DEPLOY_TOKEN") || !strings.Contains(out, "/acme/payment,/acme/web") {
+	if !strings.Contains(out, created.ID) || !strings.Contains(out, "DEPLOY_TOKEN") || !strings.Contains(out, "//acme/payment,//acme/web") {
 		t.Fatalf("secret ls = %q", out)
 	}
 
@@ -49,7 +49,7 @@ func TestSecretsScopedToFolders(t *testing.T) {
 		t.Fatalf("slice secret ls = %q", out)
 	}
 	_, stderr := runCLIFails(t, home, payment, "slice", "secret", "set", "acme/payment", "DEPLOY_TOKEN", "other")
-	if !strings.Contains(stderr, "also applies to /acme/web") {
+	if !strings.Contains(stderr, "also applies to //acme/web") {
 		t.Fatalf("slice secret set of a shared secret: %s", stderr)
 	}
 	runCLI(t, home, payment, "slice", "secret", "rm", "acme/payment", "DEPLOY_TOKEN")
@@ -74,7 +74,7 @@ func TestSecretsScopedToFolders(t *testing.T) {
 		t.Fatalf("secret create without a scope: %s", stderr)
 	}
 	_, stderr = runCLIFails(t, home, payment, "secret", "create", "X", "--account", "acme", "--path", "web")
-	if !strings.Contains(stderr, "must be absolute") {
+	if !strings.Contains(stderr, "must be a depot path starting with //") {
 		t.Fatalf("secret create with a relative path: %s", stderr)
 	}
 	runCLI(t, home, payment, "secret", "rm", created.ID)

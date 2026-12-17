@@ -8,7 +8,7 @@
 // # Quick Start
 //
 //	gs auth login                      # authenticate with gitslice.io
-//	gs init <account>:<slice> ./work   # check out a slice workspace (add --lazy for FUSE)
+//	gs init <account>/<slice> ./work   # check out a slice workspace (add --lazy for FUSE)
 //	cd ./work
 //	gs status                          # inspect local modifications
 //	gs diff                            # review changes against the base snapshot

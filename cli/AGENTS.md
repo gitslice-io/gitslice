@@ -14,7 +14,7 @@ Scoped rules, wiring conventions, and test commands for the `gs` CLI (`gitslice.
 
 1. Implement the command behavior and Cobra wiring in its matching `cli/internal/cmd/<domain>/` package, and register it from `cli.go` if adding a new top-level command.
 2. For machine-readable `--json` output, bind output structs via `clibase` schema helpers (`schema_test.go` verifies `gs schema` coverage).
-3. Update `web/src/routes/doc/cliReferenceData.ts` in the sibling `gitslice:web` slice (enforced by `TestPublicCommandsAreDocumentedInCLIReference` in `cli/doc_parity_test.go` when `/gitslice/web` is present), plus the relevant `web/src/routes/doc/` page, `docs/design/04_cli_design.md`, and `web/public/SKILL.md` (see `.agents/skills/doc-and-skill-sync/SKILL.md`).
+3. Update `web/src/routes/doc/cliReferenceData.ts` in the sibling `gitslice/web` slice (enforced by `TestPublicCommandsAreDocumentedInCLIReference` in `cli/doc_parity_test.go` when `//gitslice/web` is present), plus the relevant `web/src/routes/doc/` page, `docs/design/04_cli_design.md`, and `web/public/SKILL.md` (see `.agents/skills/doc-and-skill-sync/SKILL.md`).
 
 ## Transport, TLS & Runtime Gotchas
 

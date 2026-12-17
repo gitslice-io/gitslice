@@ -34,8 +34,8 @@ func resolveIssueSliceRef(app clibase.App, rawSlice string) (*corev1.SliceRef, e
 		return clibase.ParseSliceRef(s)
 	}
 	cfg, err := app.ReadWorkspaceConfig()
-	if err == nil && strings.TrimSpace(cfg.Slice) != "" {
-		return clibase.ParseSliceRef(cfg.Slice)
+	if err == nil && strings.TrimSpace(cfg.Account) != "" && strings.TrimSpace(cfg.Slice) != "" {
+		return &corev1.SliceRef{Account: cfg.Account, Slice: cfg.Slice}, nil
 	}
 	return nil, clibase.UserError(
 		"missing_slice",

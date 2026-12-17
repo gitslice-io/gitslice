@@ -237,12 +237,12 @@ func RunMountWithOptions(app clibase.App, deps Deps, ctx context.Context, opts c
 	if foreground {
 		return ServeMount(app, deps, ctx, rec, debug, func() {
 			if !opts.Quiet && !opts.JSONOutput() {
-				fmt.Fprintf(app.Stderr(), "mounted %s:%s at %s; serving until gs unmount\n", rec.Account, rec.Slice, dir)
+				fmt.Fprintf(app.Stderr(), "mounted %s/%s at %s; serving until gs unmount\n", rec.Account, rec.Slice, dir)
 			}
 		})
 	}
 	if !opts.Quiet && !opts.JSONOutput() {
-		fmt.Fprintf(app.Stderr(), "mounting %s:%s (%d files) at %s...\n", rec.Account, rec.Slice, rec.Files, dir)
+		fmt.Fprintf(app.Stderr(), "mounting %s/%s (%d files) at %s...\n", rec.Account, rec.Slice, rec.Files, dir)
 	}
 	if err := AttachViaSupervisor(app, deps, rec); err != nil {
 		return err
@@ -282,7 +282,7 @@ func writeMountOutput(app clibase.App, deps Deps, opts clibase.Options, rec moun
 		if alreadyMounted {
 			verb = "already mounted"
 		}
-		fmt.Fprintf(app.Stdout(), "%s %s:%s at %s (%d files, fetched on first read; %s)\n", verb, rec.Account, rec.Slice, rec.MountPath, rec.Files, mode)
+		fmt.Fprintf(app.Stdout(), "%s %s/%s at %s (%d files, fetched on first read; %s)\n", verb, rec.Account, rec.Slice, rec.MountPath, rec.Files, mode)
 		if target != nil {
 			fmt.Fprintf(app.Stdout(), "active changeset: %s\n", clibase.FirstNonEmpty(displayChangesetID(target.Changeset), target.Changeset.Id))
 			if target.Changeset.StackId != "" {
@@ -303,8 +303,8 @@ func buildMountJSONPayload(app clibase.App, deps Deps, rec mountd.Record, target
 		"kind":           "lazy",
 		"root":           rec.MountPath,
 		"id":             rec.ID,
-		"ref":            rec.Account + ":" + rec.Slice,
-		"workspace":      rec.Account + ":" + rec.Slice,
+		"ref":            rec.Account + "/" + rec.Slice,
+		"workspace":      rec.Account + "/" + rec.Slice,
 		"slice_ref":      rec.Account + "/" + rec.Slice,
 		"mount_path":     rec.MountPath,
 		"base_commit":    rec.BaseCommit,
@@ -450,7 +450,7 @@ func mountRecordForWithChangeset(app clibase.App, deps Deps, ctx context.Context
 		}
 		for _, existing := range records {
 			if existing.MountPath == dir && existing.ID != found.ID {
-				return rec, false, nil, clibase.UserError("mount_path_in_use", dir+" belongs to the lazy workspace of "+existing.Account+":"+existing.Slice, "Use another directory, or discard the other workspace first.")
+				return rec, false, nil, clibase.UserError("mount_path_in_use", dir+" belongs to the lazy workspace of "+existing.Account+"/"+existing.Slice, "Use another directory, or discard the other workspace first.")
 			}
 		}
 		return found, false, nil, nil
@@ -462,13 +462,13 @@ func mountRecordForWithChangeset(app clibase.App, deps Deps, ctx context.Context
 	for _, existing := range records {
 		if existing.MountPath == dir {
 			if sliceArg != "" && !strings.EqualFold(strings.ReplaceAll(sliceArg, "/", ":"), existing.Account+":"+existing.Slice) && !strings.EqualFold(sliceArg, existing.Slice) {
-				return rec, false, nil, clibase.UserError("mount_path_in_use", dir+" belongs to the lazy workspace of "+existing.Account+":"+existing.Slice, "Use another directory, or gs mount "+existing.Account+":"+existing.Slice+" "+dir+" to re-attach it.")
+				return rec, false, nil, clibase.UserError("mount_path_in_use", dir+" belongs to the lazy workspace of "+existing.Account+"/"+existing.Slice, "Use another directory, or gs mount "+existing.Account+"/"+existing.Slice+" "+dir+" to re-attach it.")
 			}
 			return existing, false, nil, nil
 		}
 	}
 	if sliceArg == "" && changesetArg == "" {
-		return rec, false, nil, clibase.UserError("slice_required", "no lazy workspace at "+dir, "Run gs mount <slice|account:slice> "+dir+".")
+		return rec, false, nil, clibase.UserError("slice_required", "no lazy workspace at "+dir, "Run gs mount <slice|account/slice> "+dir+".")
 	}
 	cfg, err := app.ReadUserConfig()
 	if err != nil {
@@ -488,7 +488,7 @@ func mountRecordForWithChangeset(app clibase.App, deps Deps, ctx context.Context
 		return rec, false, nil, err
 	}
 	if progress {
-		fmt.Fprintf(app.Stderr(), "listing %s:%s...\n", ref.Account, ref.Slice)
+		fmt.Fprintf(app.Stderr(), "listing %s/%s...\n", ref.Account, ref.Slice)
 	}
 	checkoutCommitID := ""
 	if target != nil {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/automations"
@@ -293,7 +294,7 @@ func validateAgentTargetSlice(slice *corev1.Slice, claimed *storage.AutomationRu
 	}
 	if !sliceOverlapsFolder(slice, claimed.Folder) {
 		return fmt.Errorf("agent target slice %s/%s does not overlap automation folder %s",
-			slice.GetRef().GetAccount(), slice.GetRef().GetSlice(), claimed.Folder)
+			slice.GetRef().GetAccount(), slice.GetRef().GetSlice(), model.FormatDepotPath(claimed.Folder))
 	}
 	return nil
 }
@@ -316,9 +317,7 @@ func (s *AutomationRunService) resolveAgentTargetSlice(
 		}
 	}
 	if candidate != "" {
-		norm := strings.ReplaceAll(candidate, ":", "/")
-		acct, name, ok := strings.Cut(norm, "/")
-		if ok && acct != "" && name != "" {
+		if acct, name, ok := model.SplitSliceHandle(candidate); ok {
 			slice, err := s.Slices.Resolve(ctx, &corev1.SliceRef{Account: acct, Slice: name})
 			if err != nil {
 				return nil, "", fmt.Errorf("resolve agent target slice %s: %w", candidate, err)
@@ -351,7 +350,7 @@ func (s *AutomationRunService) resolveAgentTargetSlice(
 			return fallback, fallback.GetRef().GetAccount() + "/" + fallback.GetRef().GetSlice(), nil
 		}
 	}
-	return nil, "", fmt.Errorf("action.agent could not resolve a target slice for %s; set action.agent.slice explicitly", claimed.Folder)
+	return nil, "", fmt.Errorf("action.agent could not resolve a target slice for %s; set action.agent.slice explicitly", model.FormatDepotPath(claimed.Folder))
 }
 
 // RevokeAutomationRunEphemeralKey revokes the ephemeral API key minted for an

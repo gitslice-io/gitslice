@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
@@ -87,7 +88,7 @@ func (s *AutomationRunService) resolveArtifactRootRunID(r *http.Request, call *r
 		return "", grpcError(err)
 	}
 	if target.Account != call.run.Account || target.Folder != call.run.Folder {
-		return "", status.Errorf(codes.PermissionDenied, "run %s is outside %s:%s", requestedRunID, call.run.Account, call.run.Folder)
+		return "", status.Errorf(codes.PermissionDenied, "run %s is outside %s", requestedRunID, model.FormatDepotPath(call.run.Folder))
 	}
 	return rootRunIDFor(target), nil
 }

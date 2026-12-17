@@ -13,7 +13,7 @@ For agents connecting to Gitslice as an MCP tool server, see `gs mcp` (`contract
 
 ### Architecture & Outbound Relay
 
-A runner daemon (`gs runner start`) runs on a laptop, build host, or VM behind NAT with no inbound network ports. It holds an outbound bidirectional gRPC stream (`RunnerService.Connect`) to the central Gitslice server, or detaches into zero-idle standby via `StandbyPoll` and the Cloudflare Doorbell Worker (`/gitslice/workers/doorbell/`).
+A runner daemon (`gs runner start`) runs on a laptop, build host, or VM behind NAT with no inbound network ports. It holds an outbound bidirectional gRPC stream (`RunnerService.Connect`) to the central Gitslice server, or detaches into zero-idle standby via `StandbyPoll` and the Cloudflare Doorbell Worker (`//gitslice/workers/doorbell/`).
 
 All check runs, automation jobs, and local push event subscriptions for a runner multiplex over that runner's connection, keyed by run ID.
 
@@ -39,7 +39,7 @@ All check runs, automation jobs, and local push event subscriptions for a runner
   - Long-lived `Connect` streams are exempt from idle-activity gating (`activity.RunnerConnectPath` and legacy `activity.DaemonConnectPath`), and idle heartbeats write to PostgreSQL once an hour rather than every 20 seconds.
 - **StandbyPoll & Cloudflare Doorbell (`cli/internal/runnerd/doorbell.go`, `daemon_standby.go`, `server/service/doorbell.go`):**
   - After `--detach-after` (env `GITSLICE_RUNNER_DETACH_AFTER`; `0` disables detaching), an idle runner closes `Connect` cleanly and enters `StandbyPoll`.
-  - `StandbyPollResponse` returns a signed `doorbell_url` / token (3-hour HMAC-signed lifetime) for `/gitslice/workers/doorbell/`.
+  - `StandbyPollResponse` returns a signed `doorbell_url` / token (3-hour HMAC-signed lifetime) for `//gitslice/workers/doorbell/`.
   - The runner holds a lightweight WebSocket open to the Doorbell Worker and only issues a safety `StandbyPoll` once per hour. When a check or automation job is queued for that runner, the server rings the Doorbell Worker (`server/service/doorbell.go`), waking the runner to reconnect `Connect` and claim the work immediately. Because PostgreSQL remains the durable queue, a lost ring only delays pickup until the next safety poll.
 
 ### Data Model (`server/postgres/`)

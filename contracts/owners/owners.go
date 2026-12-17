@@ -91,8 +91,8 @@ type Rule struct {
 	RequireHumanReviewForAgents bool
 }
 
-// File is a parsed owners file, for the folder Dir (an absolute slice folder
-// path such as /acme/app or /acme).
+// File is a parsed owners file, for the folder Dir (such as //acme/app or
+// //acme; stored internally as /acme/app or /acme).
 type File struct {
 	Dir                         string
 	Rules                       []Rule
@@ -146,8 +146,8 @@ type rawUnifiedSection struct {
 	Owners                      []rawRule  `yaml:"owners"`
 }
 
-// Parse reads the legacy .gitslice/owners.yaml file of folder dir (an absolute
-// folder path such as /acme/app or /acme).
+// Parse reads the legacy .gitslice/owners.yaml file of folder dir (such as
+// //acme/app or //acme; internally /acme/app or /acme).
 func Parse(dir string, data []byte) (*File, error) {
 	cleanDir := normalizeDir(dir)
 	cfgLabel := strings.TrimSuffix(cleanDir, "/") + "/" + ConfigName
@@ -379,7 +379,7 @@ func (f *File) IsProtectedAgentHarness(p string) bool {
 }
 
 // ConfigPaths returns the unified config files that could apply to filePath,
-// nearest first, walking up to /<account>/.gitslice/config.yaml.
+// nearest first, walking up to //<account>/.gitslice/config.yaml.
 func ConfigPaths(filePath string) []string {
 	return gitslicecfg.UnifiedConfigPaths("", filePath)
 }

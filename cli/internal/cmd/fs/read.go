@@ -99,8 +99,8 @@ func runList(app clibase.App, ctx context.Context, opts clibase.Options, request
 		}
 		color := app.ColorEnabled(opts)
 		if usingDefaultPath && !opts.JSONOutput() && !opts.Quiet {
-			scope := slice.Ref.Account + ":" + slice.Ref.Slice
-			fmt.Fprintf(app.Stderr(), "%s listing %s at %s\n", clibase.Colorize(color, clibase.AnsiDim, "remote:"), scope, p)
+			scope := slice.Ref.Account + "/" + slice.Ref.Slice
+			fmt.Fprintf(app.Stderr(), "%s listing %s at %s\n", clibase.Colorize(color, clibase.AnsiDim, "remote:"), scope, clibase.FormatDepotPath(p))
 		}
 		callCtx := s.Ctx()
 		repo := s.Repository()
@@ -138,7 +138,7 @@ func runList(app clibase.App, ctx context.Context, opts clibase.Options, request
 		if opts.JSONOutput() {
 			out := ListOutput{
 				Path:     p,
-				Slice:    slice.Ref.Account + ":" + slice.Ref.Slice,
+				Slice:    slice.Ref.Account + "/" + slice.Ref.Slice,
 				CommitID: commitID,
 				Entries:  make([]EntryOutput, 0, len(entries)),
 			}
@@ -312,7 +312,7 @@ func runCat(app clibase.App, ctx context.Context, opts clibase.Options, requeste
 			return err
 		}
 		if resolved.Entry == nil || resolved.Entry.Kind != corev1.EntryKind_ENTRY_KIND_FILE {
-			return fmt.Errorf("%s is not a file", p)
+			return fmt.Errorf("%s is not a file", clibase.FormatDepotPath(p))
 		}
 		if resolved.Entry.Size > transfer.StreamThresholdBytes && resolved.Entry.ContentHash != "" {
 			blobClient := s.Blob()
@@ -323,7 +323,7 @@ func runCat(app clibase.App, ctx context.Context, opts clibase.Options, requeste
 				}
 				return app.WriteJSONOutput(opts, CatOutput{
 					Path:        p,
-					Slice:       slice.Ref.Account + ":" + slice.Ref.Slice,
+					Slice:       slice.Ref.Account + "/" + slice.Ref.Slice,
 					CommitID:    commitID,
 					ContentHash: resolved.Entry.ContentHash,
 					DataBase64:  base64.StdEncoding.EncodeToString(data),
@@ -341,7 +341,7 @@ func runCat(app clibase.App, ctx context.Context, opts clibase.Options, requeste
 		if opts.JSONOutput() {
 			return app.WriteJSONOutput(opts, CatOutput{
 				Path:        p,
-				Slice:       slice.Ref.Account + ":" + slice.Ref.Slice,
+				Slice:       slice.Ref.Account + "/" + slice.Ref.Slice,
 				CommitID:    commitID,
 				ContentHash: read.ContentHash,
 				DataBase64:  base64.StdEncoding.EncodeToString(read.Data),

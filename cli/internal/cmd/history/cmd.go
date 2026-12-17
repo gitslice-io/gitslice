@@ -87,7 +87,7 @@ func NewCommands(app clibase.App, opts *clibase.Options, deps Deps) []*cobra.Com
 	logCmd := &cobra.Command{
 		Use:   "log [-- <path>]",
 		Short: "List native commits",
-		Args:  clibase.MaxArgs(1, "gs log [-- <path>] [--slice slice|account:slice] [--limit 20]"),
+		Args:  clibase.MaxArgs(1, "gs log [-- <path>] [--slice slice|account/slice] [--limit 20]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			pathFilter := logPath
 			if len(args) == 1 {
@@ -246,7 +246,7 @@ func (d Deps) loadLocalState(app clibase.App) (workspace.UserConfig, workspace.C
 	}
 	root, err := workspace.FindRoot(app.Cwd())
 	if err != nil {
-		return workspace.UserConfig{}, workspace.Config{}, workspace.State{}, clibase.UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account:slice>.")
+		return workspace.UserConfig{}, workspace.Config{}, workspace.State{}, clibase.UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account/slice>.")
 	}
 	var state workspace.State
 	if err := workspace.ReadJSONFile(filepath.Join(root, ".gs", "state.json"), &state); err != nil && !errors.Is(err, os.ErrNotExist) {

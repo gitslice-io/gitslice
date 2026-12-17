@@ -122,7 +122,7 @@ func RunLand(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 	}
 	if landOpts.List {
 		if strings.TrimSpace(requestedID) != "" {
-			return clibase.UserError("invalid_args", "--list does not take a changeset argument", "Usage: gs land --list [--slice account:slice] [--include-terminal]")
+			return clibase.UserError("invalid_args", "--list does not take a changeset argument", "Usage: gs land --list [--slice account/slice] [--include-terminal]")
 		}
 		return RunLandList(app, deps, ctx, opts, landOpts.Slice, landOpts.IncludeTerminal)
 	}
@@ -261,7 +261,7 @@ func RunLandList(app clibase.App, deps Deps, ctx context.Context, opts clibase.O
 		FallbackToWorkspace: true,
 		MissingCode:         "missing_slice",
 		MissingMessage:      "land --list needs a slice outside a workspace",
-		MissingHint:         "Run gs land --list --slice <account:slice>.",
+		MissingHint:         "Run gs land --list --slice <account/slice>.",
 	}, func(s clibase.Session, ref *corev1.SliceRef) error {
 		res, err := corev1.NewChangesetServiceClient(s.Conn()).ListLandQueue(s.Ctx(), &corev1.ListLandQueueRequest{
 			Slice:           ref,

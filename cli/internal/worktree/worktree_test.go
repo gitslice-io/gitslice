@@ -55,8 +55,8 @@ func TestWorkspacePathsAndConfinement(t *testing.T) {
 		Slice:         "app",
 		IncludedPaths: []string{"/acme/app"},
 	}
-	if ref := WorkspaceRef(ws); ref.Id != "acme:app" {
-		t.Fatalf("WorkspaceRef = %q, want acme:app", ref.Id)
+	if ref := WorkspaceRef(ws); ref.Id != "acme/app" {
+		t.Fatalf("WorkspaceRef = %q, want acme/app", ref.Id)
 	}
 	got, err := InputToGlobalPath(ws, "src/main.go")
 	if err != nil || got != "/acme/app/src/main.go" {

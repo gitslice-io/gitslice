@@ -38,9 +38,9 @@ Gitslice is open-source, Git-compatible source infrastructure built to sit along
 ### Try alongside GitHub today (zero flag-day migration)
 
 ```console
-$ gs slice mirror set acme:app --mode follow --open-prs \
+$ gs slice mirror set acme/app --mode follow --open-prs \
     --url https://github.com/acme/app.git --token-secret GITHUB_TOKEN
-$ gs init acme:app ./agent-12                  # flat single-path CoW checkout: 98% less disk, zero FUSE
+$ gs init acme/app ./agent-12                  # flat single-path CoW checkout: 98% less disk, zero FUSE
 $ cd agent-12 && $EDITOR authorize.go
 $ gs push -m "Tighten authorization"
 pushed 8b4ee46085 v1 · opened GitHub PR #418 -> acme/app (runs your Actions & merge queue)
@@ -49,7 +49,7 @@ pushed 8b4ee46085 v1 · opened GitHub PR #418 -> acme/app (runs your Actions & m
 ### Sub-second cold checkout for ephemeral cloud sandboxes & CI
 
 ```console
-$ gs init --lazy orbit:monorepo /sandbox/work  # ~200 ms cold mount on ~3 MiB disk; streams trees & files on demand
+$ gs init --lazy orbit/monorepo /sandbox/work  # ~200 ms cold mount on ~3 MiB disk; streams trees & files on demand
 $ gs push -m "Fix backoff"                     # creates v1 (or pushes v2 onto active changeset)
 $ gs land --wait                               # enqueues in server land queue; auto-merges when green
 ```
@@ -133,8 +133,8 @@ Run Gitslice in your own VPC or Kubernetes cluster with **any OIDC provider**, *
 ### Docker Compose
 
 ```bash
-gs init gitslice:gitslice ./gitslice-src
-gs init gitslice:web ./gitslice-web
+gs init gitslice/gitslice ./gitslice-src
+gs init gitslice/web ./gitslice-web
 cd gitslice-src/gitslice/src/deploy/docker-compose
 cp .env.example .env
 GITSLICE_WEB_CONTEXT=../../../../../gitslice-web/gitslice/web docker compose up -d --build
@@ -143,7 +143,7 @@ GITSLICE_WEB_CONTEXT=../../../../../gitslice-web/gitslice/web docker compose up 
 ### Kubernetes (Helm)
 
 ```bash
-gs init gitslice:deploy ./gitslice-deploy
+gs init gitslice/deploy ./gitslice-deploy
 helm upgrade --install gitslice ./gitslice-deploy/gitslice/src/deploy/helm/gitslice \
   --namespace gitslice --create-namespace \
   -f your-values.yaml
@@ -170,7 +170,7 @@ Every push to `main` is verified automatically on both Gitslice CI and [GitHub A
 
 - **Go unit & build checks:** `gofmt`, standalone `GOWORK=off go vet ./...` and `go test ./...` across all 5 in-repo Go modules (`proto`, `contracts`, `server`, `cli`, root — consuming `core`, `vfs`, and `client*` from their standalone sibling slices), `go build ./cmd/...`, plus macOS and Windows cross-compilation.
 - **Database E2E suites:** PostgreSQL 16 (`server/postgres`, `tests/cli`, `tests/rpc`), MySQL 8.0, and TiDB storage conformance tests.
-- **Disjoint sibling slices:** [`gitslice:web`](https://gitslice.io/slices/gitslice/web) and [`gitslice:workers`](https://gitslice.io/slices/gitslice/workers) run their own self-contained CI and deploy automations in their own slices ([why we split into disjoint slices](https://gitslice.io/blogs/disjoint-slices-real-boundaries)).
+- **Disjoint sibling slices:** [`gitslice/web`](https://gitslice.io/slices/gitslice/web) and [`gitslice/workers`](https://gitslice.io/slices/gitslice/workers) run their own self-contained CI and deploy automations in their own slices ([why we split into disjoint slices](https://gitslice.io/blogs/disjoint-slices-real-boundaries)).
 
 ## How It Works
 
@@ -247,17 +247,17 @@ Gitslice itself is organized into disjoint public slices so contributors and cod
 
 | Slice | Paths | What It Contains |
 | --- | --- | --- |
-| **[`gitslice:gitslice`](https://gitslice.io/slices/gitslice/gitslice)** | `/gitslice/src` | Full Go product core (5 Go modules: `proto`, `contracts`, `server`, `cli`, root), `ci/`, `deploy/`, `docs/`, and cross-boundary E2E `tests/` (mirrored to GitHub) |
-| **[`gitslice:cli`](https://gitslice.io/slices/gitslice/cli)** | `/gitslice/src/{proto,contracts,cli}` | Narrow standalone `gs` CLI, `mountd`, `gs mcp`, and local runner daemon (zero server/VFS/DB deps) |
-| **[`gitslice:server`](https://gitslice.io/slices/gitslice/server)** | `/gitslice/src/{proto,contracts,server}` | Narrow standalone Go server, RPC services, Postgres/MySQL/TiDB stores, and Git mirror |
-| **[`gitslice:core`](https://gitslice.io/slices/gitslice/core)** | `/gitslice/core` | Independently released Go storage kernel (`gitslice.io/gitslice/core`) |
-| **[`gitslice:vfs`](https://gitslice.io/slices/gitslice/vfs)** | `/gitslice/vfs` | Independently released Go Versioned File System library (`gitslice.io/gitslice/vfs`) |
-| **[`gitslice:client`](https://gitslice.io/slices/gitslice/client)** | `/gitslice/client` | Independently released Go client/workspace/lazyfs/FUSE/NFS libraries (`gitslice.io/gitslice/client*`) |
-| **[`gitslice:web`](https://gitslice.io/slices/gitslice/web)** | `/gitslice/web` | TanStack Start / React / Vite web app, `/doc`, and `/blogs` |
-| **[`gitslice:workers`](https://gitslice.io/slices/gitslice/workers)** | `/gitslice/workers` | Hosted edge Workers (`agents`, `automation-dispatch` + pure-stdlib `gs-exec`, `doorbell`, `edge-cache`) |
-| **[`gitslice:plugins`](https://gitslice.io/slices/gitslice/plugins)** | `/gitslice/plugins` | Official coding-agent plugin bundle (Claude Code, Codex, Antigravity, OpenCode, Pi) |
-| **[`gitslice:deploy`](https://gitslice.io/slices/gitslice/deploy)** | `/gitslice/src/deploy` | Self-hosted Docker Compose + Caddy and Kubernetes Helm chart |
-| **[`gitslice:automations`](https://gitslice.io/slices/gitslice/automations)** | `/gitslice/automations` | Official first-party reusable automation templates (Slack, GitHub Actions, Linear, Vercel, Cloudflare) |
+| **[`gitslice/gitslice`](https://gitslice.io/slices/gitslice/gitslice)** | `//gitslice/src` | Full Go product core (5 Go modules: `proto`, `contracts`, `server`, `cli`, root), `ci/`, `deploy/`, `docs/`, and cross-boundary E2E `tests/` (mirrored to GitHub) |
+| **[`gitslice/cli`](https://gitslice.io/slices/gitslice/cli)** | `//gitslice/src/{proto,contracts,cli}` | Narrow standalone `gs` CLI, `mountd`, `gs mcp`, and local runner daemon (zero server/VFS/DB deps) |
+| **[`gitslice/server`](https://gitslice.io/slices/gitslice/server)** | `//gitslice/src/{proto,contracts,server}` | Narrow standalone Go server, RPC services, Postgres/MySQL/TiDB stores, and Git mirror |
+| **[`gitslice/core`](https://gitslice.io/slices/gitslice/core)** | `//gitslice/core` | Independently released Go storage kernel (`gitslice.io/gitslice/core`) |
+| **[`gitslice/vfs`](https://gitslice.io/slices/gitslice/vfs)** | `//gitslice/vfs` | Independently released Go Versioned File System library (`gitslice.io/gitslice/vfs`) |
+| **[`gitslice/client`](https://gitslice.io/slices/gitslice/client)** | `//gitslice/client` | Independently released Go client/workspace/lazyfs/FUSE/NFS libraries (`gitslice.io/gitslice/client*`) |
+| **[`gitslice/web`](https://gitslice.io/slices/gitslice/web)** | `//gitslice/web` | TanStack Start / React / Vite web app, `/doc`, and `/blogs` |
+| **[`gitslice/workers`](https://gitslice.io/slices/gitslice/workers)** | `//gitslice/workers` | Hosted edge Workers (`agents`, `automation-dispatch` + pure-stdlib `gs-exec`, `doorbell`, `edge-cache`) |
+| **[`gitslice/plugins`](https://gitslice.io/slices/gitslice/plugins)** | `//gitslice/plugins` | Official coding-agent plugin bundle (Claude Code, Codex, Antigravity, OpenCode, Pi) |
+| **[`gitslice/deploy`](https://gitslice.io/slices/gitslice/deploy)** | `//gitslice/src/deploy` | Self-hosted Docker Compose + Caddy and Kubernetes Helm chart |
+| **[`gitslice/automations`](https://gitslice.io/slices/gitslice/automations)** | `//gitslice/automations` | Official first-party reusable automation templates (Slack, GitHub Actions, Linear, Vercel, Cloudflare) |
 
 ## Where the Source Lives
 

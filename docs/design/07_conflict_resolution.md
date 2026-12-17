@@ -87,8 +87,8 @@ Submit freshness also checks non-path inputs:
 
 - the authoring slice definition hash (`source_slice_definition_hash`)
 
-Write sets are compared with path-prefix semantics. A delete of `/acme/lib`
-conflicts with a modify under `/acme/lib/a.go`, even though the exact strings
+Write sets are compared with path-prefix semantics. A delete of `//acme/lib`
+conflicts with a modify under `//acme/lib/a.go`, even though the exact strings
 differ.
 
 ## 4. Conflict Classes
@@ -888,8 +888,8 @@ To keep high-velocity landing fast without weakening submit safety:
 
 Overlapping slices do not duplicate files. They project the same global path.
 
-If slice X and slice Y both include `/acme/lib/a.go`, a submit from slice X
-that changes `/acme/lib/a.go` updates the accepted global target ref. Slice Y
+If slice X and slice Y both include `//acme/lib/a.go`, a submit from slice X
+that changes `//acme/lib/a.go` updates the accepted global target ref. Slice Y
 sees the new content the next time it syncs or fetches its projection.
 
 Conflict checks are path-based, not slice-based:

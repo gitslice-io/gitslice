@@ -96,18 +96,18 @@ func runLocalGitImport(
 		return err
 	}
 	if mountPath == "" {
-		return clibase.UserError("missing_mount", "missing import mount path", "Use --mount /account/path, for example --mount /nic/gitslice.")
+		return clibase.UserError("missing_mount", "missing import mount path", "Use --mount //account/path, for example --mount //nic/gitslice.")
 	}
 	mountPath, err = paths.Canonical(mountPath)
 	if err != nil {
-		return clibase.UserError("invalid_mount", "invalid import mount path", "Use --mount /account/path, for example --mount /nic/gitslice.")
+		return clibase.UserError("invalid_mount", "invalid import mount path", "Use --mount //account/path, for example --mount //nic/gitslice.")
 	}
 	if sliceRef == "" {
 		account, err := ImportAccountFromMount(mountPath)
 		if err != nil {
 			return err
 		}
-		sliceRef = account + ":home"
+		sliceRef = account + "/home"
 	}
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if mode == "" {

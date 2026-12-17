@@ -56,7 +56,7 @@ func TestRunnerRenameNamesARunnerEverywhereItIsShown(t *testing.T) {
 		}
 		return out.Daemons[0]
 	}
-	if d := status(); d.ID != id || d.Name != "grok-bot-ci" || d.DisplayName != "" || !d.Mine || len(d.CISlices) != 1 || d.CISlices[0] != "acme:payment" {
+	if d := status(); d.ID != id || d.Name != "grok-bot-ci" || d.DisplayName != "" || !d.Mine || len(d.CISlices) != 1 || d.CISlices[0] != "acme/payment" {
 		t.Fatalf("before renaming: %+v", d)
 	}
 
@@ -67,7 +67,7 @@ func TestRunnerRenameNamesARunnerEverywhereItIsShown(t *testing.T) {
 	if d := status(); d.DisplayName != "Main CI" || d.Name != "grok-bot-ci" {
 		t.Fatalf("after renaming: %+v", d)
 	}
-	if text := runCLI(t, home, workspace, "runner", "status"); !strings.Contains(text, "Main CI (grok-bot-ci)") || !strings.Contains(text, "acme:payment") {
+	if text := runCLI(t, home, workspace, "runner", "status"); !strings.Contains(text, "Main CI (grok-bot-ci)") || !strings.Contains(text, "acme/payment") {
 		t.Fatalf("gs runner status:\n%s", text)
 	}
 	if show := runCLI(t, home, workspace, "slice", "info", "acme/payment"); !strings.Contains(show, "ci_daemon: Main CI") {
@@ -134,13 +134,13 @@ func TestRunnerExposeListsAndWithdrawsSlices(t *testing.T) {
 	if got := exposedTo(); len(got) != 0 {
 		t.Fatalf("exposed before anything: %v", got)
 	}
-	if out := runCLI(t, home, workspace, "runner", "expose", "expose-ci", "acme/payment"); !strings.Contains(out, "exposed to acme:payment") {
+	if out := runCLI(t, home, workspace, "runner", "expose", "expose-ci", "acme/payment"); !strings.Contains(out, "exposed to acme/payment") {
 		t.Fatalf("gs runner expose: %s", out)
 	}
-	if got := exposedTo(); len(got) != 1 || got[0] != "acme:payment" {
+	if got := exposedTo(); len(got) != 1 || got[0] != "acme/payment" {
 		t.Fatalf("exposed after expose: %v", got)
 	}
-	if text := runCLI(t, home, workspace, "runner", "status"); !strings.Contains(text, "EXPOSED_TO") || !strings.Contains(text, "acme:payment") {
+	if text := runCLI(t, home, workspace, "runner", "status"); !strings.Contains(text, "EXPOSED_TO") || !strings.Contains(text, "acme/payment") {
 		t.Fatalf("gs runner status:\n%s", text)
 	}
 	if text := runCLI(t, home, workspace, "runner", "status", "--slice", "acme/payment"); !strings.Contains(text, "expose-ci") {

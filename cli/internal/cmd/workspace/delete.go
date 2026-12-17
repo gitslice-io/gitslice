@@ -92,7 +92,7 @@ func deleteLazyWorkspace(app clibase.App, deps Deps, ctx context.Context, opts c
 	// The mount directory itself, now that nothing is mounted on it: only if
 	// it is empty, never what someone put there.
 	removedDir := os.Remove(rec.MountPath) == nil || errors.Is(statErr(rec.MountPath), os.ErrNotExist)
-	return reportWorkspaceDelete(app, opts, DeleteOutput{Path: rec.MountPath, Kind: "lazy", Slice: rec.Account + ":" + rec.Slice, Deleted: true, Discarded: len(edits)}, removedDir)
+	return reportWorkspaceDelete(app, opts, DeleteOutput{Path: rec.MountPath, Kind: "lazy", Slice: rec.Account + "/" + rec.Slice, Deleted: true, Discarded: len(edits)}, removedDir)
 }
 
 // unheldLazyEdits drops the edits that a changeset of the workspace's
@@ -333,7 +333,7 @@ func deleteCheckoutWorkspace(app clibase.App, deps Deps, ctx context.Context, op
 	if err := os.RemoveAll(root); err != nil {
 		return err
 	}
-	return reportWorkspaceDelete(app, opts, DeleteOutput{Path: root, Kind: "checkout", Slice: ws.Account + ":" + ws.Slice, Deleted: true, Discarded: len(paths)}, true)
+	return reportWorkspaceDelete(app, opts, DeleteOutput{Path: root, Kind: "checkout", Slice: ws.Account + "/" + ws.Slice, Deleted: true, Discarded: len(paths)}, true)
 }
 
 // checkoutEditPaths lists the paths a checkout workspace changed that no

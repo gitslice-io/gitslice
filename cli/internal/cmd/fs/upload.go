@@ -101,7 +101,7 @@ func runUpload(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 		allChanged = append(allChanged, diff.DeletedPaths...)
 		sort.Strings(allChanged)
 
-		sliceName := mutator.slice.Ref.Account + ":" + mutator.slice.Ref.Slice
+		sliceName := mutator.slice.Ref.Account + "/" + mutator.slice.Ref.Slice
 		if uploadOpts.DryRun {
 			out := FileMutationOutput{
 				Operation:     "upload",
@@ -123,13 +123,13 @@ func runUpload(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 			}
 			color := app.ColorEnabled(opts)
 			for _, p := range diff.AddedPaths {
-				fmt.Fprintf(app.Stdout(), "%s  %s\n", clibase.Colorize(color, clibase.AnsiGreen, "A"), p)
+				fmt.Fprintf(app.Stdout(), "%s  %s\n", clibase.Colorize(color, clibase.AnsiGreen, "A"), clibase.FormatDepotPath(p))
 			}
 			for _, p := range diff.ModifiedPaths {
-				fmt.Fprintf(app.Stdout(), "%s  %s\n", clibase.Colorize(color, clibase.AnsiYellow, "M"), p)
+				fmt.Fprintf(app.Stdout(), "%s  %s\n", clibase.Colorize(color, clibase.AnsiYellow, "M"), clibase.FormatDepotPath(p))
 			}
 			for _, p := range diff.DeletedPaths {
-				fmt.Fprintf(app.Stdout(), "%s  %s\n", clibase.Colorize(color, clibase.AnsiRed, "D"), p)
+				fmt.Fprintf(app.Stdout(), "%s  %s\n", clibase.Colorize(color, clibase.AnsiRed, "D"), clibase.FormatDepotPath(p))
 			}
 			fmt.Fprintf(app.Stdout(), "dry-run for %s: %d to add, %d to modify, %d to delete, %d unchanged\n",
 				sliceName, len(diff.AddedPaths), len(diff.ModifiedPaths), len(diff.DeletedPaths), diff.UnchangedCount)

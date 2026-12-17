@@ -24,8 +24,8 @@ Related documents:
 The CLI is Gitslice-native, not a thin wrapper around Git. Gitslice has
 first-class concepts that Git does not own:
 
-- account-rooted global paths (projected flat at the workspace root for single-path slices by default, with `--preserve-root` available for legacy nesting)
-- slices (`account:slice` canonical, with `account/slice` accepted as an alias)
+- account-rooted global depot paths (`//account/path`, with single-slash `/account/path` accepted as an alias; projected flat at the workspace root for single-path slices by default, with `--preserve-root` available for legacy nesting)
+- slices (`account/slice` canonical, with `account:slice` accepted as a backwards-compatible alias)
 - changesets and revisions (`v1`, `v2`, …; stored as patchsets)
 - queue-first server-side landing (`gs land`) with validation, required checks, and approvals
 - Git projection as a boundary compatibility layer
@@ -50,7 +50,7 @@ The implemented CLI (`cli/cli.go`, `cli/internal/cmd/<domain>/`) organizes comma
 ### 3.1 Workspace, Changeset, and History Workflow (Top-Level)
 
 ```text
-gs init [slice|account:slice] [dir] [--eager | --lazy] [--preserve-root] [--changeset <id-or-handle>] [--warm-cache] [--trust-hooks] [--backend auto|fuse|nfs] [--read-only] [--prefetch <glob>] [--redirect <path>]
+gs init [slice|account/slice] [dir] [--eager | --lazy] [--preserve-root] [--changeset <id-or-handle>] [--warm-cache] [--trust-hooks] [--backend auto|fuse|nfs] [--read-only] [--prefetch <glob>] [--redirect <path>]
 gs status [--local] [--relative]                  # alias: st (prints automatic peer draft overlap warnings)
 gs diff [commit-or-changeset] [commit] [--against <other-cs>] [--from ps --to ps] [--name-only] [--stat] [-U n]
 gs cs diff [changeset] [--patchset ps] [--from ps --to ps] [--name-only] [--stat] [-U n]
@@ -139,7 +139,7 @@ End-to-end quickstart workflow:
 
 ```bash
 gs auth login
-gs init nico:home ./home
+gs init nico/home ./home
 cd home
 gs status
 gs push -m "update notes"
@@ -176,7 +176,7 @@ the browser session; `--open` launches the URL in the local browser; `--json`
 returns `{account, agent_subject_id, key, expires_at, url, revoke_command}`.
 
 - `gs auth login` authenticates via the browser-based Clerk device/callback flow by default (`--clerk`), or non-interactively with `--clerk-token` (passing `-` reads the JWT from stdin). Legacy dev-only `--dev-user` and `gs auth signup` commands have been removed.
-- `gs auth register-agent` registers an autonomous agent with its own personal account, `<username>:home` slice, and long-lived API key without a browser. The key is saved directly to `~/.gitslice/config.json` and never printed. `--email` designates a human who can later claim co-ownership via `gs claims list` / `gs claims accept` or `<web-url>/claims`. Interrupted registrations resume cleanly on retry.
+- `gs auth register-agent` registers an autonomous agent with its own personal account, `<username>/home` slice, and long-lived API key without a browser. The key is saved directly to `~/.gitslice/config.json` and never printed. `--email` designates a human who can later claim co-ownership via `gs claims list` / `gs claims accept` or `<web-url>/claims`. Interrupted registrations resume cleanly on retry.
 - `gs auth keys` manages scoped API keys and ephemeral task-scoped capability leases (`list`, `create`, `revoke`, `use-key`). `gs auth keys create` accepts `--slice` (repeatable), `--role`, `--write-path <glob>` (repeatable canonical or single-slice-relative doublestar globs), `--max-changesets <n>` (`0` = unlimited), `--expires`, and `--purpose`. `gs auth keys list` prints `WRITE PATHS` and `QUOTA` (`used/max`) alongside slice scope, role, parent, and expiry, and exposes `write_paths`, `max_changesets`, `changesets_used`, and `delegator_subject_id` in `--json` output.
 - `gs auth gen-service-key` and `gs auth mint-service-token` generate Ed25519 keypairs and short-lived service JWTs for automated testing and service accounts without Clerk.
 - `gs auth status` validates the saved credential against `AuthService.GetAuthStatus` and prints non-secret status (`signed_in`, `server_addr`, `subject_id`, `reason`). It never prints the token.
@@ -197,12 +197,12 @@ gs context --json
 Slice resolution precedence for slice-aware commands:
 
 ```text
-1. explicit command flag (--slice <slice|account:slice>)
+1. explicit command flag (--slice <slice|account/slice>)
 2. current workspace slice (nearest ancestor containing .gs/slice.json)
-3. active/personal default (<account>:home)
+3. active/personal default (<account>/home)
 ```
 
-Slice references use `account:slice` as the canonical form (e.g. `acme:payment`, `nic:home`) and accept `account/slice` as a CLI alias. A bare `<slice>` slug expands to the active or signed-in account (e.g. `tools` -> `nic:tools`).
+Slice references use `account/slice` as the canonical form (e.g. `acme/payment`, `nic/home`) and accept `account:slice` as a backwards-compatible CLI alias. A bare `<slice>` slug expands to the active or signed-in account (e.g. `tools` -> `nic/tools`). User-facing depot paths use `//account/path` (e.g. `//acme/payment`, `//nic` for the account root) and accept single-slash `/account/path` as a backwards-compatible input alias.
 
 ### 4.3 Config & Environment (`gs config`)
 
@@ -245,9 +245,9 @@ User aliases expand the first command token once before Cobra flag parsing (no s
 ### 5.1 Auto-Sized Checkouts, Flat Single-Path Layout & Unified Lazy Workspaces
 
 ```bash
-gs init <slice|account:slice> [dir] [--eager | --lazy] [--preserve-root]
-gs init [slice|account:slice] [dir] --changeset <id-or-handle>
-gs init --lazy <slice|account:slice> [dir] [--preserve-root] [--changeset <id-or-handle>] [--read-only] [--prefetch <glob>]
+gs init <slice|account/slice> [dir] [--eager | --lazy] [--preserve-root]
+gs init [slice|account/slice] [dir] --changeset <id-or-handle>
+gs init --lazy <slice|account/slice> [dir] [--preserve-root] [--changeset <id-or-handle>] [--read-only] [--prefetch <glob>]
 gs workspace hydrate <path> [path...]
 gs workspace delete [dir] [--force]
 gs workspace agent-setup [--harness claude|codex|agy|opencode|pi|all] [--config <path>] [--dry-run]
@@ -271,7 +271,7 @@ Workspace metadata under `.gs/`:
   ancestor-guides/    # read-only (0444) AGENTS.md / CLAUDE.md inherited from parent folders of nested slices
 ```
 
-When a slice's `included_paths` are nested under parent folders (e.g., `/acme/payments/checkout`), `gs init` best-effort reads ancestor `AGENTS.md` and `CLAUDE.md` files via `RepositoryService.ReadFile` (skipping `NotFound` / `PermissionDenied`, with zero extra RPCs for root-level slices), materializes them read-only (`0444`) under `.gs/ancestor-guides/<relpath>`, and refreshes them on `gs sync`.
+When a slice's `included_paths` are nested under parent folders (e.g., `//acme/payments/checkout`), `gs init` best-effort reads ancestor `AGENTS.md` and `CLAUDE.md` files via `RepositoryService.ReadFile` (skipping `NotFound` / `PermissionDenied`, with zero extra RPCs for root-level slices), materializes them read-only (`0444`) under `.gs/ancestor-guides/<relpath>`, and refreshes them on `gs sync`.
 
 `gs workspace agent-setup` parses `.gitslice/config.yaml` (`agent:` section, with legacy `.gitslice/agent.yaml` fallback; validated by `gs validate`) and projects `ignore` globs and MCP hints into `.claude/settings.json` while preserving existing user settings, and symlinks configured `skills` into the selected coding agent harness directories (`claude`, `codex`, `agy`, `opencode`, `pi`, or `all`). Supports `--dry-run` and `--json`.
 
@@ -302,29 +302,29 @@ Sync compares base `B`, local `L`, and remote `R`, defaulting to `--merge line` 
 ## 6. Slice Commands (`gs slice`)
 
 ```bash
-gs slice create <slice|account:slice> [--include /account/path] [--visibility private|public] \
+gs slice create <slice|account/slice> [--include //account/path] [--visibility private|public] \
   [--required-approvals n] [--required-human-approvals n] [--required-check name] \
   [--approvers @account/group] [--description text]
 gs slice list [account] [--shared] [--archived]
-gs slice info <slice|account:slice>
-gs slice paths <slice|account:slice>
-gs slice history <slice|account:slice> [--page-size n]
-gs slice update <slice|account:slice> [--include ...] [--visibility private|public] \
+gs slice info <slice|account/slice>
+gs slice paths <slice|account/slice>
+gs slice history <slice|account/slice> [--page-size n]
+gs slice update <slice|account/slice> [--include ...] [--visibility private|public] \
   [--required-approvals n] [--required-human-approvals n] [--required-check name] \
   [--clear-required-checks] [--approvers @account/group] [--description text] \
   [--merge-on-submit on|off]
-gs slice set-runner <slice|account:slice> <daemon-id> [--add|--remove]
-gs slice secret set|rm|ls <slice|account:slice> ...
+gs slice set-runner <slice|account/slice> <daemon-id> [--add|--remove]
+gs slice secret set|rm|ls <slice|account/slice> ...
 gs slice member ...
 gs slice mirror ...
-gs slice rename <slice|account:slice> <new-name>
-gs slice archive <slice|account:slice>
-gs slice unarchive <slice|account:slice>
-gs slice delete <slice|account:slice> --yes
+gs slice rename <slice|account/slice> <new-name>
+gs slice archive <slice|account/slice>
+gs slice unarchive <slice|account/slice>
+gs slice delete <slice|account/slice> --yes
 ```
 
 - Visibility is `private` (default) or `public`.
-- If `--include` is omitted on create, it defaults to `/<account>/<slice>` (or `/<account>` for the reserved `home` slice).
+- If `--include` is omitted on create, it defaults to `//<account>/<slice>` (or `//<account>` for the reserved `home` slice).
 - Slice lifecycle operations (`rename`, `archive`, `unarchive`, `delete`) are specified in [01_gitslice_architecture_design.md](01_gitslice_architecture_design.md) (`gs slice rename` inside a workspace also updates `.gs/slice.json`); outbound/follower Git mirrors (`gs slice mirror`) are in [35_git_mirrors.md](35_git_mirrors.md).
 
 ## 7. Changeset & Dependency Commands
@@ -369,21 +369,21 @@ User-facing text output, web links, and Git push messages identify changesets by
 
 ```bash
 gs fs ls [remote-path]
-gs fs cat <absolute-path>
-gs fs mkdir <absolute-path>
-gs fs touch <absolute-path>
-gs fs write <absolute-path> (--text <text> | --stdin)
-gs fs upload <local-path> <absolute-remote-path> [--recursive] [--concurrency n]
-gs fs mv <absolute-old-path> <absolute-new-path>
-gs fs rm <absolute-path>
+gs fs cat <depot-path>
+gs fs mkdir <depot-path>
+gs fs touch <depot-path>
+gs fs write <depot-path> (--text <text> | --stdin)
+gs fs upload <local-path> <remote-depot-path> [--recursive] [--concurrency n]
+gs fs mv <old-depot-path> <new-depot-path>
+gs fs rm <depot-path>
 ```
 
-`gs fs` operates on absolute canonical paths in the signed-in user's personal home slice. Each mutation creates and submits a changeset immediately; `--no-submit` leaves the changeset open for review. Deleting the last file under a directory also removes the now-empty directory and any emptied ancestors.
+`gs fs` operates on canonical depot paths (`//account/path`, with single-slash `/account/path` accepted as an alias) in the signed-in user's personal home slice. Each mutation creates and submits a changeset immediately; `--no-submit` leaves the changeset open for review. Deleting the last file under a directory also removes the now-empty directory and any emptied ancestors.
 
 ### 8.2 `gs shell`
 
 ```bash
-gs shell [--slice <slice|account:slice>] [--commit <commit-id>]
+gs shell [--slice <slice|account/slice>] [--commit <commit-id>]
 ```
 
 Interactive shell for inspecting and making single-file edits against server-side files (`pwd`, `ls`, `cd`, `cat`, `stat`, `mkdir`, `write`, `touch`, `mv`, `rm`, `ref`, `help`, `exit`/`quit`). Runs without a local workspace, defaults to the workspace slice or personal home slice, and is read-only when pinned with `--commit`.
@@ -391,7 +391,7 @@ Interactive shell for inspecting and making single-file edits against server-sid
 ### 8.3 `gs import`
 
 ```bash
-gs import <source> --mount /account/path [--slice <slice>] [--mode shallow|deep] [--deep] [--max-commits n] [--resume] [--retries n]
+gs import <source> --mount //account/path [--slice <slice>] [--mode shallow|deep] [--deep] [--max-commits n] [--resume] [--retries n]
 ```
 
 Server-side Git repository import (`shallow` imports `HEAD` as one commit; `deep` replays commits chronologically using tree diffs). Accepts URLs, SSH sources, local paths, or GitHub `owner/repo` shorthand. Streams progress to stderr in text mode and supports automatic reconnect/resume (`--retries`).
@@ -425,10 +425,10 @@ gs rpc call <service>/<method> ['{...}' | --request '{...}'] [--server <addr>] [
 ### 10.2 Browser Handoff (`gs browse`)
 
 ```bash
-gs browse [account:slice | /account/path | workspace/path | web-page] [--path <path>] [--web-url <url>] [--print]
+gs browse [account/slice | //account/path | workspace/path | web-page] [--path <path>] [--web-url <url>] [--print]
 ```
 
-`gs browse` resolves a target (current workspace slice, `account:slice`, canonical `/account/path`, workspace-relative path, or web page such as `cs/<id>`, `slices/...`, `doc/...`, `claims`, `changesets`) and opens it in the browser (or prints the URL with `--print`). `--path` opens a specific file or directory inside a slice.
+`gs browse` resolves a target (current workspace slice, `account/slice`, canonical `//account/path`, workspace-relative path, or web page such as `cs/<id>`, `slices/...`, `doc/...`, `claims`, `changesets`) and opens it in the browser (or prints the URL with `--print`). `--path` opens a specific file or directory inside a slice.
 
 When signed in, `gs browse` validates targets against the server before opening or printing:
 
@@ -438,7 +438,7 @@ When signed in, `gs browse` validates targets against the server before opening 
 ### 10.3 MCP Server (`gs mcp` & Hosted `/mcp`)
 
 ```bash
-gs mcp [--slice account:slice]
+gs mcp [--slice account/slice]
 ```
 
 Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18`, `2025-03-26`, `2024-11-05`) — and mirrored remotely as a stateless Streamable HTTP endpoint at `POST https://gitslice.io/mcp` (see [03_core_api.md](03_core_api.md)) — exposing `read_file`, `list_directory`, `codebase_map`, `search_code`, `find_symbols`, `find_references`, `search`, `history`, `blame`, `create_changeset`, `update_changeset`, `validate_changeset`, `get_changeset`, `submit_changeset`, `get_stack`, `restack`, and `submit_stack` so MCP-capable agents can map, search, inspect symbols, and edit slices at exact commits without a local workspace.
@@ -452,7 +452,7 @@ Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18
 
 ### 10.5 Doctor (`gs doctor`), Upgrade (`gs upgrade`), Version, Feedback, Completion
 
-- `gs doctor [account:slice] [--json]`: checks version, config, server gRPC health & latency, auth token kind/validity, workspace conflict/staleness state, FUSE availability, and slice visibility/access. Exits `1` if any check fails.
+- `gs doctor [account/slice] [--json]`: checks version, config, server gRPC health & latency, auth token kind/validity, workspace conflict/staleness state, FUSE availability, and slice visibility/access. Exits `1` if any check fails.
 - `gs upgrade [--check] [--version <tag>] [--force] [--path <gs>]`: downloads release archives from `https://gitslice.io/releases/`, verifies SHA-256 checksums, smoke-tests `gs version --json`, and atomically swaps the binary. Daily background release checks print a one-line notice on stderr when a newer version is available (skipped for `--json`, `--quiet`, source builds, and `GS_NO_UPDATE_CHECK=1`).
 - `gs version [--json]`: prints version, commit, build date, Go version, and dirty state.
 - `gs feedback [message] [--title ...] [--category bug|idea|docs|other] [--context k=v] [--slice account/slice] [--stdin] | list [--mine] [--status all] | resolve <number-or-id> --note "..." [--reopen]`: creates, lists, and resolves product feedback as slice issues on `gitslice/gitslice` (labeled `feedback` + category, overridable via `--slice` or `GITSLICE_FEEDBACK_SLICE`) with automatic `gs_version`/`os`/`arch`/`workspace` context (`IssueService` in [03_core_api.md](03_core_api.md)).
@@ -489,6 +489,6 @@ The following commands and capabilities are planned or deferred and are **not** 
 
 - **Local operation log & undo (`gs op log|show|undo|restore`)**: durable local operation log for workspaces.
 - **History-rewriting & conflict helpers (`gs split`, `gs squash`, `gs rebase`, `gs describe`, `gs resolve`, `gs diff --conflicts`)**: dedicated commands beyond `gs sync`, `gs push`, `gs cs edit`, and dependency-tree operations.
-- **Structured query language**: revset/fileset filter expressions such as `gs cs list -r 'touches(/acme/payment/**)'` or `gs diff -f '/acme/payment/**/*.go'`.
+- **Structured query language**: revset/fileset filter expressions such as `gs cs list -r 'touches(//acme/payment/**)'` or `gs diff -f '//acme/payment/**/*.go'`.
 - **Workspace helpers**: `gs workspace status`, `gs workspace dehydrate`, `gs workspace root`.
 - **Filesystem watcher & background pre-upload**: continuous daemon/CLI watching for pre-uploading blobs during edits (see `design/archive/18_agent_workspace_preupload.md`).

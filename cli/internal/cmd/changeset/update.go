@@ -446,7 +446,7 @@ func RunStackModifyWithSync(app clibase.App, deps Deps, ctx context.Context, opt
 		}
 	}
 	if oldBaseCommitID == "" {
-		return clibase.UserError("invalid_workspace_state", "workspace has no base commit", "Run gs init <slice|account:slice> again.")
+		return clibase.UserError("invalid_workspace_state", "workspace has no base commit", "Run gs init <slice|account/slice> again.")
 	}
 
 	conn, err := app.DialServer(ctx, cfg.ServerAddr)
@@ -596,7 +596,7 @@ func RunStackModifyWithSync(app clibase.App, deps Deps, ctx context.Context, opt
 			return err
 		}
 	} else if !opts.Quiet {
-		fmt.Fprintf(app.Stdout(), "synced %s:%s from %s to %s\n", ws.Account, ws.Slice, clibase.ShortID(oldBaseCommitID), clibase.ShortID(newBaseCommitID))
+		fmt.Fprintf(app.Stdout(), "synced %s/%s from %s to %s\n", ws.Account, ws.Slice, clibase.ShortID(oldBaseCommitID), clibase.ShortID(newBaseCommitID))
 		fmt.Fprintf(app.Stdout(), "updated %s v%d\n", label, patchset.Number)
 		if link := clibase.WebResourceURL("/cs/" + label); link != "" {
 			fmt.Fprintf(app.Stdout(), "view: %s\n", link)

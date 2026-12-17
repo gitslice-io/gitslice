@@ -103,7 +103,7 @@ func (b *Backend) Tools() []Tool {
 			Name:        "read_file",
 			Description: "Read a file from a slice at its latest commit. Text comes back as text (up to 512 KiB, truncated beyond, with start_line/end_line to read a part); a binary file is reported, not returned.",
 			InputSchema: Schema([]string{"path"}, map[string]any{
-				"path":       Str("Repository path, such as /acme/app/main.go, or relative to the slice's folder."),
+				"path":       Str("Depot path, such as //acme/app/main.go (or /acme/app/main.go), or relative to the slice's folder."),
 				"slice":      Str(sliceArg),
 				"start_line": map[string]any{"type": "integer", "description": "First line to return, 1-based."},
 				"end_line":   map[string]any{"type": "integer", "description": "Last line to return."},
@@ -182,7 +182,7 @@ func (b *Backend) Tools() []Tool {
 			InputSchema: Schema([]string{"path", "line", "col"}, map[string]any{
 				"slice":        Str(sliceArg),
 				"commit":       Str("Optional commit id; defaults to current HEAD."),
-				"path":         Str("Repository path, such as /acme/app/main.go, or relative to the slice's folder."),
+				"path":         Str("Depot path, such as //acme/app/main.go (or /acme/app/main.go), or relative to the slice's folder."),
 				"line":         map[string]any{"type": "integer", "description": "1-based line number."},
 				"col":          map[string]any{"type": "integer", "description": "1-based column number."},
 				"symbol_hint":  Str("Optional identifier hint at (line, col)."),
@@ -197,7 +197,7 @@ func (b *Backend) Tools() []Tool {
 			InputSchema: Schema([]string{"path", "line", "col"}, map[string]any{
 				"slice":        Str(sliceArg),
 				"commit":       Str("Optional commit id; defaults to current HEAD."),
-				"path":         Str("Repository path, such as /acme/app/main.go, or relative to the slice's folder."),
+				"path":         Str("Depot path, such as //acme/app/main.go (or /acme/app/main.go), or relative to the slice's folder."),
 				"line":         map[string]any{"type": "integer", "description": "1-based line number."},
 				"col":          map[string]any{"type": "integer", "description": "1-based column number."},
 				"symbol_hint":  Str("Optional identifier hint at (line, col)."),
@@ -429,18 +429,20 @@ func (b *Backend) fetchSingle(ctx context.Context, slice *corev1.SliceRef, commi
 	return nil, false, newUserError("file_read_unavailable", "file reads are not configured on this MCP server", "")
 }
 
-// RepoPath makes p a repository path: absolute as given, or inside the slice's
-// folder when the slice has one.
+// RepoPath makes p an internal canonical repository path: accepting either
+// //account/path or /account/path as given, or joining relative paths inside
+// the slice's single included folder.
 func (s Slice) RepoPath(p string) (string, error) {
 	p = strings.TrimSpace(p)
 	if strings.HasPrefix(p, "/") {
 		return path.Clean(p), nil
 	}
 	if len(s.Included) != 1 {
+		formatted := model.FormatDepotPaths(s.Included)
 		if p == "" {
-			return "", newUserError("path_required", "this slice has several folders; name one", "Use an absolute path such as "+strings.Join(s.Included, " or ")+".")
+			return "", newUserError("path_required", "this slice has several folders; name one", "Use a depot path such as "+strings.Join(formatted, " or ")+".")
 		}
-		return "", newUserError("absolute_path_required", "use an absolute path in a slice with several folders", "Such as "+strings.Join(s.Included, " or ")+".")
+		return "", newUserError("absolute_path_required", "use a depot path in a slice with several folders", "Such as "+strings.Join(formatted, " or ")+".")
 	}
 	return path.Clean(path.Join(s.Included[0], p)), nil
 }

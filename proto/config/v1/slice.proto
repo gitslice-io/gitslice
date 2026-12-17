@@ -6,7 +6,7 @@ import "proto/config/v1/doc_options.proto";
 
 option go_package = "gitslice.io/gitslice/proto/config/v1;configv1";
 
-// SliceManifestFile is the canonical schema for /<account>/.gitslice/slices/<slice>.yaml.
+// SliceManifestFile is the canonical schema for //<account>/.gitslice/slices/<slice>.yaml.
 // Declares a slice's description, included folder paths, and optional Git mirror configuration.
 // Visibility, members/RBAC, secret values, and runtime mirror state stay in the server database.
 message SliceManifestFile {
@@ -16,7 +16,7 @@ message SliceManifestFile {
     title: ".gitslice/slices/<slice>.yaml"
     guide_section: "concepts"
     guide_label: "Concepts guide"
-    resolution: "Lives at /<account>/.gitslice/slices/<slice>.yaml in the account root (<account>:home). Always read from the landed head; custom slices cannot include /<account> or /<account>/.gitslice/**. Edits require account admin approval (and human admin approval when widening a public/shared slice or changing mirror target/secrets)."
+    resolution: "Lives at //<account>/.gitslice/slices/<slice>.yaml in the account root (<account>/home). Always read from the landed head; custom slices cannot include //<account> or //<account>/.gitslice/**. Edits require account admin approval (and human admin approval when widening a public/shared slice or changing mirror target/secrets)."
   };
 
   // Schema version; must be 1.
@@ -34,7 +34,7 @@ message SliceManifestFile {
   // Short note shown on the slice's page (max 500 characters).
   string description = 4;
 
-  // Canonical subdirectory paths included in this slice (all under /<account>/<dir>, non-overlapping). Custom slices cannot include the account root /<account> or /<account>/.gitslice/**; the home slice is locked to ["/<account>"].
+  // Canonical subdirectory depot paths included in this slice (all under //<account>/<dir>, non-overlapping; single-slash /<account>/<dir> is also accepted). Custom slices cannot include the account root //<account> or //<account>/.gitslice/**; the home slice is locked to ["//<account>"].
   repeated string paths = 5 [(field_doc) = {required: true}];
 
   // Optional Git mirror configuration synchronizing this slice with an external Git repository.

@@ -33,7 +33,7 @@ func TestResolveSliceRefInputRejectsBareSliceWithoutAccount(t *testing.T) {
 	if !isUserErrorCode(err, "account_required") {
 		t.Fatalf("expected account_required, got %T: %v", err, err)
 	}
-	if !strings.Contains(err.Error(), "account:slice") || !strings.Contains(err.Error(), "gs auth status") {
+	if !strings.Contains(err.Error(), "account/slice") || !strings.Contains(err.Error(), "gs auth status") {
 		t.Fatalf("expected bare slice recovery hint, got:\n%v", err)
 	}
 }

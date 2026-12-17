@@ -23,7 +23,7 @@ import (
 func ImportAccountFromMount(mountPath string) (string, error) {
 	canonical, err := paths.Canonical(mountPath)
 	if err != nil {
-		return "", clibase.UserError("invalid_mount", "invalid import mount path", "Use --mount /account/path, for example --mount /nic/gitslice.")
+		return "", clibase.UserError("invalid_mount", "invalid import mount path", "Use --mount //account/path, for example --mount //nic/gitslice.")
 	}
 	return strings.Split(strings.Trim(canonical, "/"), "/")[0], nil
 }
@@ -34,18 +34,25 @@ func runImportGitRepository(app clibase.App, deps Deps, ctx context.Context, opt
 		return err
 	}
 	if mountPath == "" {
-		return clibase.UserError("missing_mount", "missing import mount path", "Use --mount /account/path, for example --mount /nic/gitslice.")
+		return clibase.UserError("missing_mount", "missing import mount path", "Use --mount //account/path, for example --mount //nic/gitslice.")
+	}
+	if model.IsDepotPath(mountPath) {
+		canonical, err := paths.Canonical(mountPath)
+		if err != nil {
+			return clibase.UserError("invalid_mount", "invalid import mount path", "Use --mount //account/path, for example --mount //nic/gitslice.")
+		}
+		mountPath = canonical
 	}
 	if sliceRef == "" {
 		// Default the authoring slice from the mount path's account: its home
-		// slice covers the account root (/<account>), so it always covers the
+		// slice covers the account root (//<account>), so it always covers the
 		// mount. This lets `gs import` run outside a workspace and without an
 		// explicit --slice. Pass --slice to author through a narrower slice.
 		account, err := ImportAccountFromMount(mountPath)
 		if err != nil {
 			return err
 		}
-		sliceRef = account + ":home"
+		sliceRef = account + "/home"
 	}
 	if maxCommits < 0 {
 		return clibase.UserError("invalid_max_commits", "max commits must be non-negative", "Use --max-commits 0 for no limit.")
@@ -267,7 +274,7 @@ func importAttempt(ctx context.Context, client corev1.RepositoryServiceClient, r
 
 func printImportSummary(w io.Writer, res *corev1.ImportGitRepositoryResponse) {
 	fmt.Fprintf(w, "imported %d commit(s) from %s\n", len(res.Commits), res.Source)
-	fmt.Fprintf(w, "mount: %s\n", res.MountPath)
+	fmt.Fprintf(w, "mount: %s\n", clibase.FormatDepotPath(res.MountPath))
 	fmt.Fprintf(w, "mode: %s\n", res.Mode)
 	fmt.Fprintf(w, "final commit: %s\n", res.FinalCommitId)
 	for _, commit := range res.Commits {

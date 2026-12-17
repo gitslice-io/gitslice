@@ -9,10 +9,10 @@ Use this skill whenever a change adds or alters user-facing CLI commands/flags, 
 
 ## 1. CLI Command or Flag (`cli/`, `cli/internal/cmd/`)
 
-- Update `web/src/routes/doc/cliReferenceData.ts` in the sibling `gitslice:web` slice (`/gitslice/web`) so every public command and alias is documented (checked by `cli/doc_parity_test.go`).
+- Update `web/src/routes/doc/cliReferenceData.ts` in the sibling `gitslice/web` slice (`//gitslice/web`) so every public command and alias is documented (checked by `cli/doc_parity_test.go`).
 - Update the matching doc page under `web/src/routes/doc/` and its sidebar/TOC entry in `web/src/routes/doc/docData.ts` (checked by `web/src/routes/DocPage.test.tsx`).
 - Update `docs/design/04_cli_design.md` (and any feature-specific `docs/design/*.md`, following `docs/design/AGENTS.md`).
-- Update `web/public/SKILL.md` (and `/gitslice/plugins/gitslice/skills/gitslice/SKILL.md`) if the command or flag changes how agents operate Gitslice.
+- Update `web/public/SKILL.md` (and `//gitslice/plugins/gitslice/skills/gitslice/SKILL.md`) if the command or flag changes how agents operate Gitslice.
 
 ## 2. `.gitslice/*.yaml` Config Schema
 
@@ -22,7 +22,7 @@ Use this skill whenever a change adds or alters user-facing CLI commands/flags, 
 
 ## 3. Major Workflow or Feature Launch (Blog)
 
-- Update or add relevant posts under `web/src/routes/blog/content/` (`gitslice:web`).
+- Update or add relevant posts under `web/src/routes/blog/content/` (`gitslice/web`).
 - Use user-facing product language only — `web/src/routes/blog/renderPost.test.ts` fails if posts mention internal infra (`Cloud Run`, `Cloudflare Workers`, `Cloud Build`, `scale to zero`) or link to invalid doc section IDs.
 
 ## 4. Changeset Description & Design Docs

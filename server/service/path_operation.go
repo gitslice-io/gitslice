@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/contracts/gitslicecfg"
+	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/analytics"
@@ -42,14 +43,14 @@ func (s *ChangesetService) CopyPath(ctx context.Context, req *corev1.CopyPathReq
 	var readable []string
 	if !paths.InAnyPrefix(slice.GetDefinition().GetIncludedPaths(), source) {
 		if req.GetSourceSlice() == nil {
-			return nil, status.Errorf(codes.InvalidArgument, "%s is outside slice %s/%s; name the slice it is read through (source_slice)", source, slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
+			return nil, status.Errorf(codes.InvalidArgument, "%s is outside slice %s/%s; name the slice it is read through (source_slice)", model.FormatDepotPath(source), slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
 		}
 		sourceSlice, err := resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.GetSourceSlice(), authz.ActionRead)
 		if err != nil {
 			return nil, err
 		}
 		if !paths.InAnyPrefix(sourceSlice.GetDefinition().GetIncludedPaths(), source) {
-			return nil, status.Errorf(codes.FailedPrecondition, "%s is outside slice %s/%s", source, sourceSlice.GetRef().GetAccount(), sourceSlice.GetRef().GetSlice())
+			return nil, status.Errorf(codes.FailedPrecondition, "%s is outside slice %s/%s", model.FormatDepotPath(source), sourceSlice.GetRef().GetAccount(), sourceSlice.GetRef().GetSlice())
 		}
 		def := slice.GetDefinition()
 		if def.GetRequiredApprovals() > 0 || def.GetRequiredHumanApprovals() > 0 {
@@ -62,7 +63,7 @@ func (s *ChangesetService) CopyPath(ctx context.Context, req *corev1.CopyPathReq
 		readable = []string{source}
 	}
 	edit := &corev1.FileEdit{Op: "copy", OldPath: source, Path: destination}
-	return s.landPathOperationOnRef(ctx, subjectID, slice, destRef, sourceRef, edit, readable, fmt.Sprintf("Copy %s to %s", source, destination))
+	return s.landPathOperationOnRef(ctx, subjectID, slice, destRef, sourceRef, edit, readable, fmt.Sprintf("Copy %s to %s", model.FormatDepotPath(source), model.FormatDepotPath(destination)))
 }
 
 // MovePath moves a file or folder within its slice and lands it at once.
@@ -77,20 +78,20 @@ func (s *ChangesetService) MovePath(ctx context.Context, req *corev1.MovePathReq
 	}
 	included := slice.GetDefinition().GetIncludedPaths()
 	if !paths.InAnyPrefix(included, source) {
-		return nil, status.Errorf(codes.FailedPrecondition, "%s is outside slice %s/%s; a move can't leave its slice", source, slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
+		return nil, status.Errorf(codes.FailedPrecondition, "%s is outside slice %s/%s; a move can't leave its slice", model.FormatDepotPath(source), slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
 	}
 	if isIncludedPath(included, source) {
-		return nil, status.Errorf(codes.FailedPrecondition, "%s is one of the slice's included paths; change the slice definition to move it", source)
+		return nil, status.Errorf(codes.FailedPrecondition, "%s is one of the slice's included paths; change the slice definition to move it", model.FormatDepotPath(source))
 	}
 	if paths.Contains(source, destination) {
-		return nil, status.Errorf(codes.InvalidArgument, "can't move %s into itself", source)
+		return nil, status.Errorf(codes.InvalidArgument, "can't move %s into itself", model.FormatDepotPath(source))
 	}
 	targetRef, err := resolveSliceTargetRef(ctx, s.Auth, slice, "")
 	if err != nil {
 		return nil, err
 	}
 	edit := &corev1.FileEdit{Op: "rename", OldPath: source, Path: destination}
-	return s.landPathOperationOnRef(ctx, subjectID, slice, targetRef, targetRef, edit, nil, fmt.Sprintf("Move %s to %s", source, destination))
+	return s.landPathOperationOnRef(ctx, subjectID, slice, targetRef, targetRef, edit, nil, fmt.Sprintf("Move %s to %s", model.FormatDepotPath(source), model.FormatDepotPath(destination)))
 }
 
 // pathOperationTarget authorizes the caller to write slice and checks the two
@@ -117,10 +118,10 @@ func (s *ChangesetService) pathOperationTarget(ctx context.Context, subjectID st
 	}
 	included := slice.GetDefinition().GetIncludedPaths()
 	if !paths.InAnyPrefix(included, destination) {
-		return nil, "", "", status.Errorf(codes.FailedPrecondition, "%s is outside slice %s/%s", destination, slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
+		return nil, "", "", status.Errorf(codes.FailedPrecondition, "%s is outside slice %s/%s", model.FormatDepotPath(destination), slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
 	}
 	if isIncludedPath(included, destination) {
-		return nil, "", "", status.Errorf(codes.FailedPrecondition, "%s is one of the slice's included paths; choose a path inside it", destination)
+		return nil, "", "", status.Errorf(codes.FailedPrecondition, "%s is one of the slice's included paths; choose a path inside it", model.FormatDepotPath(destination))
 	}
 	if gitslicecfg.TouchesGitslice(source) || gitslicecfg.TouchesGitslice(destination) {
 		return nil, "", "", status.Error(codes.FailedPrecondition, ".gitslice configuration paths cannot be copied or moved directly; use a changeset")
@@ -260,7 +261,7 @@ func (s *ChangesetService) landPathOperationOnRef(ctx context.Context, subjectID
 	} else {
 		if _, err := s.Repository.GetEntry(ctx, baseCommitID, edit.OldPath); err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
-				return nil, status.Errorf(codes.NotFound, "%s does not exist", edit.OldPath)
+				return nil, status.Errorf(codes.NotFound, "%s does not exist", model.FormatDepotPath(edit.OldPath))
 			}
 			return nil, grpcError(err)
 		}
@@ -280,7 +281,7 @@ func (s *ChangesetService) landPathOperationOnRef(ctx context.Context, subjectID
 		return nil, status.Error(codes.FailedPrecondition, ".gitslice configuration paths cannot be copied or moved directly; use a changeset")
 	}
 	if _, err := s.Repository.GetEntry(ctx, baseCommitID, edit.Path); err == nil {
-		return nil, status.Errorf(codes.AlreadyExists, "%s already exists", edit.Path)
+		return nil, status.Errorf(codes.AlreadyExists, "%s already exists", model.FormatDepotPath(edit.Path))
 	} else if !errors.Is(err, storage.ErrNotFound) {
 		return nil, grpcError(err)
 	}

@@ -278,3 +278,67 @@ automations:
 		}
 	})
 }
+
+func TestParseUsesRefDepotSyntax(t *testing.T) {
+	depotRef, err := ParseUsesRef("//acme/templates/deploy@v1.2.0")
+	if err != nil {
+		t.Fatalf("ParseUsesRef(//...): %v", err)
+	}
+	legacyRef, err := ParseUsesRef("/acme/templates/deploy@v1.2.0")
+	if err != nil {
+		t.Fatalf("ParseUsesRef(/...): %v", err)
+	}
+	if depotRef.Account != "acme" || depotRef.Folder != "/acme/templates" || depotRef.Name != "deploy" || depotRef.ID != "templates/deploy" || depotRef.Pin != "v1.2.0" || depotRef.PinKind != "tag" {
+		t.Fatalf("depotRef = %+v", depotRef)
+	}
+	if depotRef.Account != legacyRef.Account || depotRef.Folder != legacyRef.Folder || depotRef.Name != legacyRef.Name || depotRef.ID != legacyRef.ID || depotRef.Pin != legacyRef.Pin {
+		t.Fatalf("depotRef != legacyRef: %+v vs %+v", depotRef, legacyRef)
+	}
+
+	if _, err := ParseUsesRef("acme/templates/deploy"); err == nil || !strings.Contains(err.Error(), "//<account>/...") {
+		t.Fatalf("ParseUsesRef(relative) err = %v, want //<account>/... hint", err)
+	}
+}
+
+func TestParseAgentActionDepotWritePathsAndSlice(t *testing.T) {
+	raw := `
+version: 1
+automations:
+  depot-agent:
+    on: [manual]
+    action:
+      agent:
+        runs_on: [dev]
+        slice: acme:app
+        write_paths:
+          - "//acme/app/src/**"
+          - "/acme/app/src/**"
+          - "//acme/app/tests/**"
+          - "docs/**"
+        prompt: fix tests
+`
+	f, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	ag := f.Automations["depot-agent"].Action.Agent
+	if ag.Slice != "acme/app" {
+		t.Fatalf("Slice = %q, want acme/app", ag.Slice)
+	}
+	wantWritePaths := []string{"/acme/app/src/**", "/acme/app/tests/**", "docs/**"}
+	if len(ag.WritePaths) != len(wantWritePaths) {
+		t.Fatalf("WritePaths = %v, want %v", ag.WritePaths, wantWritePaths)
+	}
+	for i, want := range wantWritePaths {
+		if ag.WritePaths[i] != want {
+			t.Fatalf("WritePaths[%d] = %q, want %q", i, ag.WritePaths[i], want)
+		}
+	}
+
+	for _, bad := range []string{`"//"`, `"/"`, `"//acme/../other/**"`} {
+		badYAML := "version: 1\nautomations:\n  bad:\n    on: [manual]\n    action:\n      agent:\n        runs_on: [dev]\n        write_paths: [" + bad + "]\n        prompt: hi\n"
+		if _, err := Parse([]byte(badYAML)); err == nil {
+			t.Errorf("expected error for invalid write_paths %s", bad)
+		}
+	}
+}

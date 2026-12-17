@@ -241,7 +241,7 @@ func classifyErrorBody(err error, mcpMode bool) errorBody {
 		body.Hint = "Run gs auth login or gs onboard --email <owner-email>."
 	case strings.Contains(msg, "not in a gitslice workspace"):
 		body.Code = "not_in_workspace"
-		body.Hint = "Run gs init <slice|account:slice>."
+		body.Hint = "Run gs init <slice|account/slice>."
 	case strings.Contains(msg, "outside slice"):
 		body.Code = "outside_slice"
 	case strings.Contains(msg, "FailedPrecondition"), strings.Contains(strings.ToLower(msg), "conflict"):

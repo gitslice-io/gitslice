@@ -794,7 +794,7 @@ func (s *Supervisor) Attach(id string) SupervisorReply {
 	if listener != nil {
 		go ServeMountControl(listener, s.wrapWorkspaceHandle(w))
 	}
-	s.logger.Printf("mounted %s:%s (%s) at %s", rec.Account, rec.Slice, id, rec.MountPath)
+	s.logger.Printf("mounted %s/%s (%s) at %s", rec.Account, rec.Slice, id, rec.MountPath)
 	go s.watchWorkspace(id, rec.MountPath, w)
 	return SupervisorReply{PID: os.Getpid()}
 }

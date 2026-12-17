@@ -110,7 +110,7 @@ func RunCILogs(app clibase.App, opts clibase.Options, target string, showAll boo
 
 	if opts.JSONOutput() {
 		return app.WriteJSONOutput(opts, CILogsOutput{
-			Workspace:   ws.Account + ":" + ws.Slice,
+			Workspace:   ws.Account + "/" + ws.Slice,
 			CreatedAt:   file.CreatedAt,
 			Fingerprint: file.Fingerprint,
 			Runs:        entries,

@@ -14,7 +14,14 @@ func TestNormalizeSecretPaths(t *testing.T) {
 	if want := []string{"/acme", "/acme/api", "/acme/web"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("NormalizeSecretPaths = %v, want %v", got, want)
 	}
-	for _, bad := range [][]string{nil, {" "}, {"/"}, {"/acmex"}, {"/other"}, {"/acme/../other"}} {
+	gotDepot, err := NormalizeSecretPaths("acme", []string{"//acme/web/", " //acme ", "//acme/api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotDepot, got) {
+		t.Fatalf("NormalizeSecretPaths(depot) = %v, want %v", gotDepot, got)
+	}
+	for _, bad := range [][]string{nil, {" "}, {"/"}, {"//"}, {"/acmex"}, {"/other"}, {"//other"}, {"/acme/../other"}, {"//acme/../other"}} {
 		if _, err := NormalizeSecretPaths("acme", bad); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("NormalizeSecretPaths(%q) = %v, want ErrInvalid", bad, err)
 		}

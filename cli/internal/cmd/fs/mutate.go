@@ -201,7 +201,7 @@ func (m *Mutator) ApplyWithOptions(ctx context.Context, opts clibase.Options, op
 	if applyOpts.NoSubmit {
 		output := FileMutationOutput{
 			Operation:    operation,
-			Slice:        m.slice.Ref.Account + ":" + m.slice.Ref.Slice,
+			Slice:        m.slice.Ref.Account + "/" + m.slice.Ref.Slice,
 			Changeset:    handle,
 			ChangesetID:  cs.Id,
 			ChangesetURL: clibase.WebResourceURL("/cs/" + handle),
@@ -242,7 +242,7 @@ func (m *Mutator) ApplyWithOptions(ctx context.Context, opts clibase.Options, op
 	}
 	output := FileMutationOutput{
 		Operation:      operation,
-		Slice:          m.slice.Ref.Account + ":" + m.slice.Ref.Slice,
+		Slice:          m.slice.Ref.Account + "/" + m.slice.Ref.Slice,
 		Changeset:      handle,
 		ChangesetID:    cs.Id,
 		ChangesetURL:   clibase.WebResourceURL("/cs/" + handle),
@@ -281,7 +281,7 @@ func (m *Mutator) WriteUpToDate(opts clibase.Options, operation string) error {
 func (m *Mutator) WriteUpToDateWithSkipped(opts clibase.Options, operation string, skipped int) error {
 	output := FileMutationOutput{
 		Operation:    operation,
-		Slice:        m.slice.Ref.Account + ":" + m.slice.Ref.Slice,
+		Slice:        m.slice.Ref.Account + "/" + m.slice.Ref.Slice,
 		UpToDate:     true,
 		ChangedPaths: []string{},
 		SkippedPaths: skipped,
@@ -410,7 +410,7 @@ func NormalizeHomePath(slice *corev1.Slice, value string, allowRoot bool) (strin
 		if slice != nil && slice.Ref != nil && slice.Ref.Account != "" {
 			account = slice.Ref.Account
 		}
-		return "", clibase.UserError("invalid_path", "gs fs paths must be absolute: "+value, "Use an absolute path such as /"+account+"/notes/readme.md.")
+		return "", clibase.UserError("invalid_path", "gs fs paths must be absolute: "+value, "Use an absolute path such as //"+account+"/notes/readme.md.")
 	}
 	cleaned, err := workspace.CleanGlobalPath(value)
 	if err != nil {
@@ -428,11 +428,11 @@ func NormalizeHomePath(slice *corev1.Slice, value string, allowRoot bool) (strin
 			continue
 		}
 		if cleaned == root && !allowRoot {
-			return "", clibase.UserError("invalid_path", "cannot mutate the home root: "+cleaned, "Choose a path under "+root+".")
+			return "", clibase.UserError("invalid_path", "cannot mutate the home root: "+clibase.FormatDepotPath(cleaned), "Choose a path under "+clibase.FormatDepotPath(root)+".")
 		}
 		return cleaned, nil
 	}
-	return "", clibase.UserError("outside_home", "path is outside the home slice: "+cleaned, "Use a path under "+strings.TrimRight(slice.Definition.IncludedPaths[0], "/")+".")
+	return "", clibase.UserError("outside_home", "path is outside the home slice: "+clibase.FormatDepotPath(cleaned), "Use a path under "+clibase.FormatDepotPath(slice.Definition.IncludedPaths[0])+".")
 }
 
 // HomeSliceRoot returns the canonical root path of the home slice.
@@ -475,7 +475,7 @@ func changedPathsSummary(changed []string) string {
 		return "0 paths"
 	}
 	if len(changed) <= 5 {
-		return strings.Join(changed, ", ")
+		return strings.Join(clibase.FormatDepotPaths(changed), ", ")
 	}
 	return fmt.Sprintf("%d paths", len(changed))
 }

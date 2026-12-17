@@ -1,5 +1,5 @@
 // Package slicemanifest parses, validates, and formats account-root slice
-// configuration manifests at /<account>/.gitslice/slices/<slice>.yaml
+// configuration manifests at //<account>/.gitslice/slices/<slice>.yaml
 // (docs/design/43_file_backed_slice_config.md).
 //
 // A slice manifest stores declarative slice settings (description, included
@@ -19,12 +19,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/paths"
 	"gopkg.in/yaml.v3"
 )
 
 const (
-	// DirSegment is the folder under /<account>/.gitslice/ holding slice manifests.
+	// DirSegment is the folder under //<account>/.gitslice/ holding slice manifests.
 	DirSegment = "slices"
 
 	// MaxDescriptionRunes bounds a slice description.
@@ -40,7 +41,7 @@ var (
 	secretNamePattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 )
 
-// File is a parsed /<account>/.gitslice/slices/<slice>.yaml manifest.
+// File is a parsed //<account>/.gitslice/slices/<slice>.yaml manifest.
 type File struct {
 	Account     string
 	Slice       string
@@ -87,8 +88,8 @@ type rawMirror struct {
 	RequireUserIdentity bool   `yaml:"require_user_identity,omitempty"`
 }
 
-// ManifestPath returns the canonical repository path for a slice manifest:
-// /<account>/.gitslice/slices/<slice>.yaml.
+// ManifestPath returns the internal canonical repository path for a slice
+// manifest: /<account>/.gitslice/slices/<slice>.yaml.
 func ManifestPath(account, slice string) string {
 	account = strings.ToLower(strings.Trim(strings.TrimSpace(account), "/"))
 	slice = strings.ToLower(strings.Trim(strings.TrimSpace(slice), "/"))
@@ -96,8 +97,9 @@ func ManifestPath(account, slice string) string {
 }
 
 // ParseManifestPath parses a repository path of the form
-// /<account>/.gitslice/slices/<slice>.yaml and returns (account, slice, true).
-// Paths nested deeper, outside /<account>/.gitslice/slices/, or with invalid
+// //<account>/.gitslice/slices/<slice>.yaml (or /<account>/.gitslice/slices/<slice>.yaml)
+// and returns (account, slice, true).
+// Paths nested deeper, outside //<account>/.gitslice/slices/, or with invalid
 // slugs return ("", "", false).
 func ParseManifestPath(rawPath string) (account, slice string, ok bool) {
 	cleaned := strings.TrimSpace(strings.ReplaceAll(rawPath, "\\", "/"))
@@ -139,8 +141,10 @@ func IsManifestPath(rawPath string) bool {
 }
 
 // Parse reads and strictly validates a slice manifest YAML document.
-// When account and slice are non-empty, paths are checked to stay within
-// /<account> and home is locked to ["/<account>"].
+// Both //account/dir and legacy /account/dir are accepted and normalized to
+// internal single-slash /account/dir paths. When account and slice are
+// non-empty, paths are checked to stay within //<account> and home is locked
+// to ["//<account>"].
 func Parse(account, slice string, data []byte) (*File, error) {
 	var raw rawFile
 	dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -181,7 +185,8 @@ func Parse(account, slice string, data []byte) (*File, error) {
 	}, nil
 }
 
-// Marshal renders a File to deterministic, canonical YAML.
+// Marshal renders a File to deterministic, canonical YAML using user-facing
+// depot path syntax ("//<account>/<dir>").
 func Marshal(f *File) ([]byte, error) {
 	if f == nil {
 		return nil, fmt.Errorf("slice manifest is nil")
@@ -189,7 +194,7 @@ func Marshal(f *File) ([]byte, error) {
 	raw := rawFile{
 		Version:     1,
 		Description: strings.TrimSpace(f.Description),
-		Paths:       append([]string(nil), f.Paths...),
+		Paths:       model.FormatDepotPaths(f.Paths),
 	}
 	if f.Mirror != nil && strings.TrimSpace(f.Mirror.URL) != "" {
 		mode := strings.TrimSpace(f.Mirror.Mode)
@@ -269,15 +274,15 @@ func normalizePaths(account, slice string, raw []string) ([]string, error) {
 		if account != "" {
 			prefix := "/" + account
 			if canon != prefix && !strings.HasPrefix(canon, prefix+"/") {
-				return nil, fmt.Errorf("path %q must stay under %s", canon, prefix)
+				return nil, fmt.Errorf("path %q must stay under %s", model.FormatDepotPath(canon), model.FormatDepotPath(prefix))
 			}
 		}
 		if slice != "home" {
 			if len(segments) < 2 {
-				return nil, fmt.Errorf("custom slice cannot include account root %q; choose a subdirectory under %s", canon, canon)
+				return nil, fmt.Errorf("custom slice cannot include account root %q; choose a subdirectory under %s", model.FormatDepotPath(canon), model.FormatDepotPath(canon))
 			}
 			if segments[1] == ".gitslice" {
-				return nil, fmt.Errorf("custom slice cannot include %q; account-root .gitslice configuration is managed through home", canon)
+				return nil, fmt.Errorf("custom slice cannot include %q; account-root .gitslice configuration is managed through home", model.FormatDepotPath(canon))
 			}
 		}
 		if _, dup := seen[canon]; dup {
@@ -290,14 +295,14 @@ func normalizePaths(account, slice string, raw []string) ([]string, error) {
 	for i := 0; i < len(out); i++ {
 		for j := i + 1; j < len(out); j++ {
 			if strings.HasPrefix(out[j], out[i]+"/") {
-				return nil, fmt.Errorf("paths %q and %q overlap", out[i], out[j])
+				return nil, fmt.Errorf("paths %q and %q overlap", model.FormatDepotPath(out[i]), model.FormatDepotPath(out[j]))
 			}
 		}
 	}
 	if slice == "home" && account != "" {
 		want := "/" + account
 		if len(out) != 1 || out[0] != want {
-			return nil, fmt.Errorf("the home slice paths must be [%q]", want)
+			return nil, fmt.Errorf("the home slice paths must be [%q]", model.FormatDepotPath(want))
 		}
 	}
 	return out, nil

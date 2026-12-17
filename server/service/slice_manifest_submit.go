@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 
+	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/contracts/slicemanifest"
 	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -20,7 +21,7 @@ import (
 const maxSliceManifestBytes = 256 << 10
 
 // validateAndAuthorizeSliceManifests validates any edits under
-// /<account>/.gitslice/slices/ in cs before submit and enforces the human-admin
+// //<account>/.gitslice/slices/ in cs before submit and enforces the human-admin
 // escalation gate (docs/design/43_file_backed_slice_config.md) whenever a
 // changeset widens included paths on a public/shared slice or adds/changes Git
 // mirror targets or credentials.
@@ -64,7 +65,7 @@ func (s *ChangesetService) validateAndAuthorizeSliceManifests(ctx context.Contex
 			}
 			account, slug, ok := slicemanifest.ParseManifestPath(candidatePath)
 			if !ok {
-				return status.Errorf(codes.InvalidArgument, "invalid slice manifest path %q (expected /<account>/.gitslice/slices/<slice>.yaml)", candidatePath)
+				return status.Errorf(codes.InvalidArgument, "invalid slice manifest path %q (expected //<account>/.gitslice/slices/<slice>.yaml)", model.FormatDepotPath(candidatePath))
 			}
 
 			// Deletes (or renames moving a manifest out of place) cannot silently
@@ -73,8 +74,8 @@ func (s *ChangesetService) validateAndAuthorizeSliceManifests(ctx context.Contex
 			if isDelete {
 				if existing, err := s.Slices.Resolve(ctx, &corev1.SliceRef{Account: account, Slice: slug}); err == nil && existing != nil && existing.GetRef().GetSlice() == slug {
 					return status.Errorf(codes.FailedPrecondition,
-						"cannot delete slice manifest %s for active slice %s:%s; delete the slice via Slice Settings or gs slice delete",
-						candidatePath, account, slug)
+						"cannot delete slice manifest %s for active slice %s/%s; delete the slice via Slice Settings or gs slice delete",
+						model.FormatDepotPath(candidatePath), account, slug)
 				} else if err != nil && !errors.Is(err, storage.ErrNotFound) {
 					return grpcError(err)
 				}
@@ -90,7 +91,7 @@ func (s *ChangesetService) validateAndAuthorizeSliceManifests(ctx context.Contex
 			}
 			manifest, err := slicemanifest.Parse(account, slug, data)
 			if err != nil {
-				return status.Errorf(codes.InvalidArgument, "%s: %v", candidatePath, err)
+				return status.Errorf(codes.InvalidArgument, "%s: %v", model.FormatDepotPath(candidatePath), err)
 			}
 			ref := &corev1.SliceRef{Account: account, Slice: slug}
 			validatedDef, err := s.Slices.ValidateSliceDefinition(ref, &corev1.SliceDefinition{
@@ -104,13 +105,13 @@ func (s *ChangesetService) validateAndAuthorizeSliceManifests(ctx context.Contex
 			var existing *corev1.Slice
 			if resolved, rErr := s.Slices.Resolve(ctx, ref); rErr == nil && resolved != nil {
 				if resolved.GetRef().GetSlice() != slug {
-					return status.Errorf(codes.FailedPrecondition, "slice name %s:%s is reserved by former name of %s:%s", account, slug, resolved.GetRef().GetAccount(), resolved.GetRef().GetSlice())
+					return status.Errorf(codes.FailedPrecondition, "slice name %s/%s is reserved by former name of %s/%s", account, slug, resolved.GetRef().GetAccount(), resolved.GetRef().GetSlice())
 				}
 				existing = resolved
 			} else if !errors.Is(rErr, storage.ErrNotFound) {
 				return grpcError(rErr)
 			} else if _, retErr := s.Slices.ResolveRetired(ctx, ref); retErr == nil {
-				return status.Errorf(codes.FailedPrecondition, "slice name %s:%s is reserved", account, slug)
+				return status.Errorf(codes.FailedPrecondition, "slice name %s/%s is reserved", account, slug)
 			} else if !errors.Is(retErr, storage.ErrNotFound) {
 				return grpcError(retErr)
 			}
@@ -119,11 +120,11 @@ func (s *ChangesetService) validateAndAuthorizeSliceManifests(ctx context.Contex
 			if manifest.Mirror != nil && s.gitMirrorRunner != nil {
 				target, urlErr := s.gitMirrorRunner.ValidateURL(manifest.Mirror.URL)
 				if urlErr != nil {
-					return status.Errorf(codes.InvalidArgument, "%s: mirror.url: %v", candidatePath, urlErr)
+					return status.Errorf(codes.InvalidArgument, "%s: mirror.url: %v", model.FormatDepotPath(candidatePath), urlErr)
 				}
 				if manifest.Mirror.OpenPullRequests {
 					if owner, repo := gitmirror.ParseOwnerRepo(target); owner == "" || repo == "" {
-						return status.Errorf(codes.InvalidArgument, "%s: mirror.open_pull_requests requires an https repository URL with owner and repo", candidatePath)
+						return status.Errorf(codes.InvalidArgument, "%s: mirror.open_pull_requests requires an https repository URL with owner and repo", model.FormatDepotPath(candidatePath))
 					}
 				}
 				candidateSlice := &corev1.Slice{
@@ -133,12 +134,12 @@ func (s *ChangesetService) validateAndAuthorizeSliceManifests(ctx context.Contex
 				}
 				if manifest.Mirror.TokenSecret != "" {
 					if _, secErr := s.gitMirrorRunner.SecretAt(ctx, candidateSlice, manifest.Mirror.TokenSecret); secErr != nil {
-						return status.Errorf(codes.FailedPrecondition, "%s: mirror.token_secret: %v", candidatePath, secErr)
+						return status.Errorf(codes.FailedPrecondition, "%s: mirror.token_secret: %v", model.FormatDepotPath(candidatePath), secErr)
 					}
 				}
 				if manifest.Mirror.WebhookSecret != "" {
 					if _, secErr := s.gitMirrorRunner.SecretAt(ctx, candidateSlice, manifest.Mirror.WebhookSecret); secErr != nil {
-						return status.Errorf(codes.FailedPrecondition, "%s: mirror.webhook_secret: %v", candidatePath, secErr)
+						return status.Errorf(codes.FailedPrecondition, "%s: mirror.webhook_secret: %v", model.FormatDepotPath(candidatePath), secErr)
 					}
 				}
 			}
@@ -193,7 +194,7 @@ func (s *ChangesetService) readPatchsetEditBytes(ctx context.Context, edit *core
 		}
 	}
 	if contentHash == "" {
-		return nil, status.Errorf(codes.InvalidArgument, "%s: missing blob content hash", edit.GetPath())
+		return nil, status.Errorf(codes.InvalidArgument, "%s: missing blob content hash", model.FormatDepotPath(edit.GetPath()))
 	}
 	rc, err := s.ObjectStore.Get(ctx, objectstore.BlobKey(contentHash), 0, maxSliceManifestBytes+1)
 	if err != nil {
@@ -205,7 +206,7 @@ func (s *ChangesetService) readPatchsetEditBytes(ctx context.Context, edit *core
 		return nil, grpcError(err)
 	}
 	if len(data) > maxSliceManifestBytes {
-		return nil, status.Errorf(codes.InvalidArgument, "%s: exceeds %d byte slice manifest limit", edit.GetPath(), maxSliceManifestBytes)
+		return nil, status.Errorf(codes.InvalidArgument, "%s: exceeds %d byte slice manifest limit", model.FormatDepotPath(edit.GetPath()), maxSliceManifestBytes)
 	}
 	return data, nil
 }
@@ -225,7 +226,7 @@ func (s *ChangesetService) sliceManifestHumanApprovalReason(
 			}
 		}
 		if isExposed && pathsWidenCoverage(existing.GetDefinition().GetIncludedPaths(), candidate.Paths) {
-			return fmt.Sprintf("widening included paths on public or shared slice %s:%s via %s requires human owner/admin approval", account, slug, manifestPath), nil
+			return fmt.Sprintf("widening included paths on public or shared slice %s/%s via %s requires human owner/admin approval", account, slug, model.FormatDepotPath(manifestPath)), nil
 		}
 	}
 
@@ -244,7 +245,7 @@ func (s *ChangesetService) sliceManifestHumanApprovalReason(
 			oldMirror.EffectiveMode() != candidate.Mirror.Mode ||
 			strings.TrimSpace(oldMirror.TokenSecret) != strings.TrimSpace(candidate.Mirror.TokenSecret) ||
 			strings.TrimSpace(oldMirror.WebhookSecret) != strings.TrimSpace(candidate.Mirror.WebhookSecret) {
-			return fmt.Sprintf("adding or changing Git mirror target or credentials for %s:%s via %s requires human owner/admin approval", account, slug, manifestPath), nil
+			return fmt.Sprintf("adding or changing Git mirror target or credentials for %s/%s via %s requires human owner/admin approval", account, slug, model.FormatDepotPath(manifestPath)), nil
 		}
 	}
 

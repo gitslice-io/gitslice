@@ -87,7 +87,7 @@ func TestSliceCreateMkdirAndAutomationValidate(t *testing.T) {
 
 	// 1. `gs slice create --mkdir` creates missing included directories in one step.
 	out := runCLI(t, home, work, "slice", "create", "acme:billing", "--include", "/acme/billing", "--mkdir")
-	if !strings.Contains(out, "created slice acme:billing") {
+	if !strings.Contains(out, "created slice acme/billing") {
 		t.Fatalf("unexpected slice create --mkdir output:\n%s", out)
 	}
 

@@ -41,11 +41,11 @@ For folder-scoped secrets, see [33_secrets.md](33_secrets.md).
   `/organizations/new`).
 - **Home slice**: every personal and organization account automatically
   provisions a private `<account>/home` slice whose `included_paths` is
-  `/<account>` (the account root, not `/<account>/home`). Custom slices under
-  the account use other URL-safe slugs (e.g. `acme/payment`) covering
-  subdirectories under `/<account>/<dir>` — custom slices cannot include the
-  account root `/<account>` or `/<account>/.gitslice/**`, which remain reserved
-  for `<account>/home`.
+  `//<account>` (the account root, stored internally as `/<account>`, not
+  `//<account>/home`). Custom slices under the account use other URL-safe slugs
+  (e.g. `acme/payment`) covering subdirectories under `//<account>/<dir>` —
+  custom slices cannot include the account root `//<account>` or
+  `//<account>/.gitslice/**`, which remain reserved for `<account>/home`.
 - **Username rules (`contracts/usernames`)**: lowercased, `_` converted to `-`,
   4–63 ASCII chars `[a-z0-9-]`, no leading/trailing hyphen. Self-service signup
   and organization creation reject names in the maintained reservation list;
@@ -374,9 +374,10 @@ All slice and account access checks flow through `server/internal/authz.Authoriz
    read access (public or shared) to a slice covering that path via
    `CoveringIDsByPath`.
 9. **Folder-scoped secrets**: Secrets belong to an account and are scoped to
-   folder prefixes under `/<account>/...` (managed at
-   `/accounts/$account/secrets` and `gs slice secret` by account owners/admins;
-   see [33_secrets.md](33_secrets.md)). Contributors' checks run
+   folder prefixes under `//<account>/...` (stored internally as
+   `/<account>/...`, managed at `/accounts/$account/secrets` and
+   `gs slice secret` by account owners/admins; see
+   [33_secrets.md](33_secrets.md)). Contributors' checks run
    without secrets unless a writer explicitly allows that patchset.
 
 ## 7. Agent Web Sessions (`gs auth web-login`)

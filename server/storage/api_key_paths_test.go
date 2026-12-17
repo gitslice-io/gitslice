@@ -26,12 +26,33 @@ func TestNormalizeAPIKeyWritePaths(t *testing.T) {
 		}
 	}
 
+	gotDepot, err := NormalizeAPIKeyWritePaths([]string{
+		" //acme/app/src/ ",
+		"//acme/app/src/**",
+		"//acme/app/docs/*.md",
+		"//acme/app/main.go",
+	})
+	if err != nil {
+		t.Fatalf("NormalizeAPIKeyWritePaths(depot): %v", err)
+	}
+	wantDepot := []string{"/acme/app/src/**", "/acme/app/docs/*.md", "/acme/app/main.go"}
+	if len(gotDepot) != len(wantDepot) {
+		t.Fatalf("gotDepot %v, want %v", gotDepot, wantDepot)
+	}
+	for i := range wantDepot {
+		if gotDepot[i] != wantDepot[i] {
+			t.Fatalf("gotDepot[%d] = %q, want %q", i, gotDepot[i], wantDepot[i])
+		}
+	}
+
 	invalid := []string{
 		"",
 		"   ",
 		"/",
+		"//",
 		"org/app/src/**",
 		"/org/app/../secret/**",
+		"//acme/app/../secret/**",
 		"/org/app/./src/**",
 		`/org/app\src/**`,
 		"!/org/app/secret/**",

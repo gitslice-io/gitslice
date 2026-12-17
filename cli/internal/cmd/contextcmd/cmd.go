@@ -108,7 +108,7 @@ func Run(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options) 
 		if stateErr != nil {
 			return stateErr
 		}
-		ref := ws.Account + ":" + ws.Slice
+		ref := ws.Account + "/" + ws.Slice
 		out.Workspace = &WorkspaceOutput{
 			Root:               root,
 			Ref:                ref,
@@ -127,7 +127,7 @@ func Run(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options) 
 	} else if !clibase.IsUserErrorCode(err, "not_in_workspace") {
 		return err
 	} else if authStatus.SignedIn && len(authStatus.Accounts) > 0 {
-		out.ActiveSlice = authStatus.Accounts[0] + ":home"
+		out.ActiveSlice = authStatus.Accounts[0] + "/home"
 		out.ActiveSliceSource = "signed_in_home"
 	}
 	if opts.JSONOutput() {
@@ -212,10 +212,10 @@ func translateWorkspaceError(err error) error {
 	var damaged *workspace.DamagedError
 	if errors.As(err, &damaged) {
 		return clibase.UserError("workspace_damaged", damaged.Error(),
-			"Restore .gs/slice.json, or move the files you want to keep out and run gs init <slice|account:slice> in a new empty directory.")
+			"Restore .gs/slice.json, or move the files you want to keep out and run gs init <slice|account/slice> in a new empty directory.")
 	}
 	if errors.Is(err, workspace.ErrNotInWorkspace) {
-		return clibase.UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account:slice>.")
+		return clibase.UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account/slice>.")
 	}
 	var outside *workspace.OutsideSliceError
 	if errors.As(err, &outside) {

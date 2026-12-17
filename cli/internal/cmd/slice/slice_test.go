@@ -200,7 +200,7 @@ func TestOutputJSONAndText(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := buf.String()
-	for _, want := range []string{"ref: acme:api", "id: sl_1", "merge_on_submit: on", "approvers: @acme/reviewers", "/acme/api"} {
+	for _, want := range []string{"ref: acme/api", "id: sl_1", "merge_on_submit: on", "approvers: @acme/reviewers", "//acme/api"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("WriteText output missing %q:\n%s", want, text)
 		}

@@ -103,7 +103,7 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 			return runUpload(app, cmd.Context(), *opts, upSlice, args[0], upCommit, upIndexer, upIndexerVer, upPathPrefix, upNoCompress)
 		},
 	}
-	uploadCmd.Flags().StringVar(&upSlice, "slice", "", "target slice (account/slice or account:slice); defaults to workspace slice")
+	uploadCmd.Flags().StringVar(&upSlice, "slice", "", "target slice (account/slice); defaults to workspace slice")
 	uploadCmd.Flags().StringVar(&upCommit, "commit", "", "commit id to attach the index to (defaults to GITSLICE_COMMIT or slice head)")
 	uploadCmd.Flags().StringVar(&upIndexer, "indexer", "", "override indexer name (defaults to SCIP metadata)")
 	uploadCmd.Flags().StringVar(&upIndexerVer, "indexer-version", "", "override indexer version (defaults to SCIP metadata)")
@@ -290,7 +290,9 @@ func runResolve(
 	}
 	return clibase.WithSliceSession(app, ctx, slice, true, func(s clibase.Session, ref *corev1.SliceRef) error {
 		canonicalPath := rawPath
-		if !strings.HasPrefix(canonicalPath, "/") {
+		if strings.HasPrefix(canonicalPath, "/") {
+			canonicalPath = path.Clean("/" + strings.TrimLeft(canonicalPath, "/"))
+		} else {
 			resolved, rerr := s.Slice().ResolveSlice(s.Ctx(), &corev1.ResolveSliceRequest{Ref: ref})
 			if rerr == nil && resolved.GetDefinition() != nil && len(resolved.GetDefinition().GetIncludedPaths()) == 1 {
 				base := strings.TrimSuffix(resolved.GetDefinition().GetIncludedPaths()[0], "/")

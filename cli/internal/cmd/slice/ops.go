@@ -133,7 +133,7 @@ func runList(app clibase.App, ctx context.Context, opts clibase.Options, account
 					fmt.Fprintf(app.Stdout(), "  %s\n", sl.Ref)
 				}
 				fmt.Fprintf(app.Stdout(), "    visibility: %s\n", sl.Visibility)
-				fmt.Fprintf(app.Stdout(), "    included paths: %s\n", strings.Join(sl.IncludedPaths, ", "))
+				fmt.Fprintf(app.Stdout(), "    included paths: %s\n", strings.Join(clibase.FormatDepotPaths(sl.IncludedPaths), ", "))
 				fmt.Fprintf(app.Stdout(), "    required approvals: %d\n", sl.RequiredApprovals)
 				if sl.RequiredHumanApprovals > 0 {
 					fmt.Fprintf(app.Stdout(), "    required human approvals: %d\n", sl.RequiredHumanApprovals)
@@ -193,7 +193,7 @@ func runPaths(app clibase.App, ctx context.Context, opts clibase.Options, sliceR
 		return nil
 	}
 	for _, p := range out.IncludedPaths {
-		fmt.Fprintln(app.Stdout(), p)
+		fmt.Fprintln(app.Stdout(), clibase.FormatDepotPath(p))
 	}
 	return nil
 }
@@ -237,7 +237,7 @@ func runHistory(app clibase.App, ctx context.Context, opts clibase.Options, slic
 			fmt.Fprintf(app.Stdout(), "  version: %d\n", version.Version)
 			fmt.Fprintf(app.Stdout(), "    definition_hash: %s\n", version.DefinitionHash)
 			fmt.Fprintf(app.Stdout(), "    visibility: %s\n", version.Visibility)
-			fmt.Fprintf(app.Stdout(), "    included_paths: %s\n", strings.Join(version.IncludedPaths, ", "))
+			fmt.Fprintf(app.Stdout(), "    included_paths: %s\n", strings.Join(clibase.FormatDepotPaths(version.IncludedPaths), ", "))
 			fmt.Fprintf(app.Stdout(), "    required_approvals: %d\n", version.RequiredApprovals)
 			fmt.Fprintf(app.Stdout(), "    required_human_approvals: %d\n", version.RequiredHumanApprovals)
 			if version.Approvers != "" {

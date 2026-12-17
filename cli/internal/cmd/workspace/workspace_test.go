@@ -397,7 +397,7 @@ func TestWorkspaceInfoAndAgentDiscovery(t *testing.T) {
 	if err := json.Unmarshal(app.stdout.Bytes(), &out); err != nil {
 		t.Fatalf("unmarshal InfoOutput: %v", err)
 	}
-	if out.Kind != "checkout" || out.Workspace != "acme:app" || out.FilesUnder != "./acme/app" || out.ChangesetID != "cs_42" {
+	if out.Kind != "checkout" || out.Workspace != "acme/app" || out.FilesUnder != "./acme/app" || out.ChangesetID != "cs_42" {
 		t.Fatalf("unexpected InfoOutput: %+v", out)
 	}
 	if len(out.AgentGuides) != 1 || out.AgentGuides[0] != "acme/app/AGENTS.md" {

@@ -22,9 +22,9 @@ func NewSliceCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	clibase.MarkSchemaGroup(sliceSecretCmd)
 
 	sliceSecretSetCmd := &cobra.Command{
-		Use:   "set <slice|account:slice> <NAME> [value]",
+		Use:   "set <slice|account/slice> <NAME> [value]",
 		Short: "Set a CI secret of this slice only, reading the value from stdin",
-		Args:  clibase.RangeArgs(2, 3, "gs slice secret set <slice|account:slice> <NAME> < value"),
+		Args:  clibase.RangeArgs(2, 3, "gs slice secret set <slice|account/slice> <NAME> < value"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 3 {
 				fmt.Fprintln(cmd.ErrOrStderr(), "note: a value on the command line is kept in shell history; pipe it in instead: printf %s \"$VALUE\" | gs slice secret set "+args[0]+" "+args[1])
@@ -35,19 +35,19 @@ func NewSliceCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	}
 
 	sliceSecretRemoveCmd := &cobra.Command{
-		Use:     "rm <slice|account:slice> <NAME>",
+		Use:     "rm <slice|account/slice> <NAME>",
 		Aliases: []string{"delete", "remove"},
 		Short:   "Remove a CI secret from this slice",
-		Args:    clibase.ExactArgs(2, "gs slice secret rm <slice|account:slice> <NAME>"),
+		Args:    clibase.ExactArgs(2, "gs slice secret rm <slice|account/slice> <NAME>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSliceSecretRemove(app, cmd.Context(), *opts, args[0], args[1])
 		},
 	}
 
 	sliceSecretListCmd := &cobra.Command{
-		Use:   "ls <slice|account:slice>",
+		Use:   "ls <slice|account/slice>",
 		Short: "List the names of the CI secrets that reach this slice",
-		Args:  clibase.ExactArgs(1, "gs slice secret ls <slice|account:slice>"),
+		Args:  clibase.ExactArgs(1, "gs slice secret ls <slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSliceSecretList(app, cmd.Context(), *opts, args[0])
 		},

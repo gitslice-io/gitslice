@@ -136,7 +136,7 @@ func RunMount(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opti
 	}
 	sliceRef := &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}
 	out := MountOutput{
-		Workspace: ws.Account + ":" + ws.Slice,
+		Workspace: ws.Account + "/" + ws.Slice,
 		Scope:     scope,
 		Mounts:    make([]warmcache.MountResult, 0, len(selected)),
 	}
@@ -231,7 +231,7 @@ func RunPush(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 	}
 	sliceRef := &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}
 	out := PushOutput{
-		Workspace: ws.Account + ":" + ws.Slice,
+		Workspace: ws.Account + "/" + ws.Slice,
 		Scope:     scope,
 		Mounts:    make([]warmcache.PushResult, 0, len(selected)),
 	}
@@ -307,7 +307,7 @@ func RunList(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 			return clibase.WithDomainErrorHints(err, warmCacheErrorHints)
 		}
 		out = ListOutput{
-			Slice:     sliceRef.GetAccount() + ":" + sliceRef.GetSlice(),
+			Slice:     sliceRef.GetAccount() + "/" + sliceRef.GetSlice(),
 			MountName: strings.TrimSpace(cmdOpts.Name),
 			Scope:     scope,
 			Snapshots: make([]SnapshotOutput, 0, len(resp.GetSnapshots())),
@@ -360,7 +360,7 @@ func RunDelete(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 			return clibase.WithDomainErrorHints(err, warmCacheErrorHints)
 		}
 		out = DeleteOutput{
-			Slice:      sliceRef.GetAccount() + ":" + sliceRef.GetSlice(),
+			Slice:      sliceRef.GetAccount() + "/" + sliceRef.GetSlice(),
 			SnapshotID: snapshotID,
 			Deleted:    true,
 		}
@@ -385,7 +385,7 @@ func snapshotOutputFromProto(snap *corev1.CacheSnapshot) SnapshotOutput {
 	}
 	sliceStr := ""
 	if sl := snap.GetSlice(); sl != nil && sl.GetAccount() != "" && sl.GetSlice() != "" {
-		sliceStr = sl.GetAccount() + ":" + sl.GetSlice()
+		sliceStr = sl.GetAccount() + "/" + sl.GetSlice()
 	}
 	createdBy := strings.TrimSpace(snap.GetCreatedByUsername())
 	if createdBy == "" {

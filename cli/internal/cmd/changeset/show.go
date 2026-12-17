@@ -266,7 +266,7 @@ func RunChangesetList(app clibase.App, deps Deps, ctx context.Context, opts clib
 		FallbackToWorkspace: true,
 		MissingCode:         "missing_slice",
 		MissingMessage:      "changeset list needs a slice outside a workspace",
-		MissingHint:         "Run gs cs list --slice <slice|account:slice>.",
+		MissingHint:         "Run gs cs list --slice <slice|account/slice>.",
 	}, func(s clibase.Session, ref *corev1.SliceRef) error {
 		res, err := s.Changeset().ListChangesets(s.Ctx(), &corev1.ListChangesetsRequest{
 			AuthoringSlice: ref,
@@ -285,7 +285,7 @@ func RunChangesetList(app clibase.App, deps Deps, ctx context.Context, opts clib
 		if opts.Quiet {
 			return nil
 		}
-		label := ref.Account + ":" + ref.Slice
+		label := ref.Account + "/" + ref.Slice
 		if statusFilter != "" {
 			fmt.Fprintf(app.Stdout(), "changesets for %s status=%s:\n", label, statusFilter)
 		} else {

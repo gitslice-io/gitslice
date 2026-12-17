@@ -145,9 +145,14 @@ func TestSliceRepoPath(t *testing.T) {
 	if p, err := one.RepoPath("/acme/app/x/../y"); err != nil || p != "/acme/app/y" {
 		t.Fatalf("absolute = %q, %v", p, err)
 	}
+	if p, err := one.RepoPath("//acme/app/src/main.go"); err != nil || p != "/acme/app/src/main.go" {
+		t.Fatalf("depot = %q, %v", p, err)
+	}
 	two := Slice{Included: []string{"/acme/a", "/acme/b"}}
 	if _, err := two.RepoPath("main.go"); err == nil {
 		t.Fatal("a relative path in a slice with two folders was accepted")
+	} else if !strings.Contains(err.Error(), "//acme/a or //acme/b") {
+		t.Fatalf("expected //acme/a or //acme/b hint, got %v", err)
 	}
 }
 

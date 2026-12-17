@@ -6,13 +6,14 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/internal/workspace"
+	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
 // WorkspaceRef returns the WorkspaceRef identifier for ws.
 func WorkspaceRef(ws workspace.Config) *corev1.WorkspaceRef {
-	return &corev1.WorkspaceRef{Id: ws.Account + ":" + ws.Slice}
+	return &corev1.WorkspaceRef{Id: ws.Account + "/" + ws.Slice}
 }
 
 // CanonicalIncludedRoot normalizes an included slice root path.
@@ -49,7 +50,7 @@ func InputToGlobalPath(ws workspace.Config, value string) (string, error) {
 			return "", err
 		}
 		if !paths.InAnyPrefix(ws.IncludedPaths, globalPath) {
-			return "", UserError("outside_slice", "path is outside the workspace slice: "+globalPath, "Use a path under the workspace's bound slice.")
+			return "", UserError("outside_slice", "path is outside the workspace slice: "+model.FormatDepotPath(globalPath), "Use a path under the workspace's bound slice.")
 		}
 		return globalPath, nil
 	}
@@ -87,7 +88,7 @@ func RelativePathToGlobalPath(ws workspace.Config, value string) (string, error)
 			return "", err
 		}
 		if !paths.InAnyPrefix(ws.IncludedPaths, globalPath) {
-			return "", UserError("outside_slice", "path is outside the workspace slice: "+globalPath, "Use a path under the workspace's bound slice.")
+			return "", UserError("outside_slice", "path is outside the workspace slice: "+model.FormatDepotPath(globalPath), "Use a path under the workspace's bound slice.")
 		}
 		return globalPath, nil
 	}
@@ -106,7 +107,7 @@ func RelativePathToGlobalPath(ws workspace.Config, value string) (string, error)
 		return "", err
 	}
 	if !paths.InAnyPrefix(ws.IncludedPaths, globalPath) {
-		return "", UserError("outside_slice", "path is outside the workspace slice: "+globalPath, "Use a path under the workspace's bound slice.")
+		return "", UserError("outside_slice", "path is outside the workspace slice: "+model.FormatDepotPath(globalPath), "Use a path under the workspace's bound slice.")
 	}
 	return globalPath, nil
 }

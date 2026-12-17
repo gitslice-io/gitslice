@@ -40,7 +40,7 @@ func runMountChanges(app clibase.App, deps Deps, ctx context.Context, opts cliba
 	}
 	out := ChangesOutput{
 		ID:         rec.ID,
-		Ref:        rec.Account + ":" + rec.Slice,
+		Ref:        rec.Account + "/" + rec.Slice,
 		MountPath:  rec.MountPath,
 		CurrentSeq: reply.CurrentSeq,
 		Truncated:  reply.Truncated,

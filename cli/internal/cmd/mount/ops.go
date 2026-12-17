@@ -176,7 +176,7 @@ func runMountDiscard(app clibase.App, deps Deps, ctx context.Context, opts cliba
 		return app.WriteJSONOutput(opts, map[string]any{"id": rec.ID, "discarded": true})
 	}
 	if !opts.Quiet {
-		fmt.Fprintf(app.Stdout(), "discarded lazy workspace %s (%s:%s at %s)\n", rec.ID, rec.Account, rec.Slice, rec.MountPath)
+		fmt.Fprintf(app.Stdout(), "discarded lazy workspace %s (%s/%s at %s)\n", rec.ID, rec.Account, rec.Slice, rec.MountPath)
 	}
 	return nil
 }

@@ -349,7 +349,7 @@ type GetAuthStatusResponse struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	SubjectId string                 `protobuf:"bytes,1,opt,name=subject_id,json=subjectId,proto3" json:"subject_id,omitempty"`
 	// Account slugs the authenticated subject belongs to. The first is the
-	// subject's personal account, whose "home" slice covers "/<account>".
+	// subject's personal account, whose "home" slice covers "//<account>".
 	Accounts []string `protobuf:"bytes,2,rep,name=accounts,proto3" json:"accounts,omitempty"`
 	// True when the subject has no personal account yet and must choose a
 	// username before using account-scoped features.

@@ -43,10 +43,10 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 		Long: `List a remote directory or file in the signed-in home slice.
 
 If no path is provided, gs lists the signed-in home slice root. For user nic,
-that default remote path is /nic, not the local ~/ directory.
+that default remote path is //nic, not the local ~/ directory.
 
 When a path is provided it must be an absolute remote path under the signed-in
-home slice root, for example /nic/notes.`,
+home slice root, for example //nic/notes.`,
 		Args: clibase.MaxArgs(1, "gs fs ls [remote-path]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p := ""
@@ -65,7 +65,7 @@ home slice root, for example /nic/notes.`,
 	fsCatCmd := &cobra.Command{
 		Use:   "cat <absolute-path>",
 		Short: "Print a remote file",
-		Args:  clibase.ExactArgs(1, "gs fs cat /account/path"),
+		Args:  clibase.ExactArgs(1, "gs fs cat //account/path"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runCat(app, cmd.Context(), *opts, args[0])
 		},
@@ -74,7 +74,7 @@ home slice root, for example /nic/notes.`,
 	fsMkdirCmd := &cobra.Command{
 		Use:   "mkdir <absolute-path>",
 		Short: "Create a remote directory",
-		Args:  clibase.ExactArgs(1, "gs fs mkdir /account/path"),
+		Args:  clibase.ExactArgs(1, "gs fs mkdir //account/path"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runMkdir(app, deps, cmd.Context(), *opts, args[0], fsNoSubmit)
 		},
@@ -83,7 +83,7 @@ home slice root, for example /nic/notes.`,
 	fsTouchCmd := &cobra.Command{
 		Use:   "touch <absolute-path>",
 		Short: "Create an empty remote file",
-		Args:  clibase.ExactArgs(1, "gs fs touch /account/path"),
+		Args:  clibase.ExactArgs(1, "gs fs touch //account/path"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runWrite(app, deps, cmd.Context(), *opts, args[0], nil, fsNoSubmit)
 		},
@@ -94,10 +94,10 @@ home slice root, for example /nic/notes.`,
 	fsWriteCmd := &cobra.Command{
 		Use:   "write <absolute-path> (--text text|--stdin)",
 		Short: "Create or replace a remote file",
-		Args:  clibase.ExactArgs(1, "gs fs write /account/path --text text"),
+		Args:  clibase.ExactArgs(1, "gs fs write //account/path --text text"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if fsWriteStdin && fsWriteText != "" {
-				return clibase.UserError("invalid_args", "use --text or --stdin, not both", "Run gs fs write /account/path --text text.")
+				return clibase.UserError("invalid_args", "use --text or --stdin, not both", "Run gs fs write //account/path --text text.")
 			}
 			if !fsWriteStdin && fsWriteText == "" {
 				return clibase.UserError("invalid_args", "file content is required", "Pass --text text or --stdin.")
@@ -132,7 +132,7 @@ home slice root, for example /nic/notes.`,
 			"Files whose content hash and mode already match the remote slice are skipped\n" +
 			"unless --force is set. Use --exclude to omit paths (repeatable), --dry-run to\n" +
 			"preview changes, and --delete with --recursive to remove remote files absent locally.",
-		Args: clibase.ExactArgs(2, "gs fs upload ./local /account/path [--recursive]"),
+		Args: clibase.ExactArgs(2, "gs fs upload ./local //account/path [--recursive]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runUpload(app, deps, cmd.Context(), *opts, args[0], args[1], uploadOptions{
 				Recursive:   fsUploadRecursive,
@@ -158,7 +158,7 @@ home slice root, for example /nic/notes.`,
 	fsDiffCmd := &cobra.Command{
 		Use:   "diff <local-path> <absolute-remote-path>",
 		Short: "Compare a local file or directory against a remote home slice path",
-		Args:  clibase.ExactArgs(2, "gs fs diff ./local /account/path [--exclude glob]"),
+		Args:  clibase.ExactArgs(2, "gs fs diff ./local //account/path [--exclude glob]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runDiff(app, cmd.Context(), *opts, args[0], args[1], diffOptions{
 				Exclude: fsDiffExclude,
@@ -171,7 +171,7 @@ home slice root, for example /nic/notes.`,
 	fsMvCmd := &cobra.Command{
 		Use:   "mv <absolute-old-path> <absolute-new-path>",
 		Short: "Rename or move a remote file or directory",
-		Args:  clibase.ExactArgs(2, "gs fs mv /account/old /account/new"),
+		Args:  clibase.ExactArgs(2, "gs fs mv //account/old //account/new"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runMove(app, deps, cmd.Context(), *opts, args[0], args[1], fsNoSubmit)
 		},
@@ -180,7 +180,7 @@ home slice root, for example /nic/notes.`,
 	fsRmCmd := &cobra.Command{
 		Use:   "rm <absolute-path>",
 		Short: "Delete a remote file or directory",
-		Args:  clibase.ExactArgs(1, "gs fs rm /account/path"),
+		Args:  clibase.ExactArgs(1, "gs fs rm //account/path"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runRemove(app, deps, cmd.Context(), *opts, args[0], fsNoSubmit)
 		},

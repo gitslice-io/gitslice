@@ -34,19 +34,19 @@ func TestSliceRenameKeepsTheOldNameWorking(t *testing.T) {
 	runCLI(t, home, before, "workspace", "init", "acme/bot-channels")
 
 	out := runCLI(t, home, workspace, "slice", "rename", "acme/bot-channels", "botparley")
-	for _, want := range []string{"renamed slice acme:bot-channels to acme:botparley", "old name acme:bot-channels still resolves"} {
+	for _, want := range []string{"renamed slice acme/bot-channels to acme/botparley", "old name acme/bot-channels still resolves"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("rename output missing %q:\n%s", want, out)
 		}
 	}
 	info := runCLI(t, home, workspace, "slice", "info", "acme/bot-channels")
-	for _, want := range []string{"ref: acme:botparley", "former_names: bot-channels"} {
+	for _, want := range []string{"ref: acme/botparley", "former_names: bot-channels"} {
 		if !strings.Contains(info, want) {
 			t.Fatalf("info through the old name missing %q:\n%s", want, info)
 		}
 	}
 	list := runCLI(t, home, workspace, "slice", "list", "acme")
-	if !strings.Contains(list, "acme:botparley") || strings.Contains(list, "acme:bot-channels\n") {
+	if !strings.Contains(list, "acme/botparley") || strings.Contains(list, "acme/bot-channels\n") {
 		t.Fatalf("list after rename:\n%s", list)
 	}
 	_, stderr := runCLIFails(t, home, workspace, "slice", "create", "acme/bot-channels", "--include", "/acme/payment/bot-channels")
@@ -105,13 +105,13 @@ func TestSliceArchiveHidesAndFreezes(t *testing.T) {
 	slice := t.TempDir()
 	runCLI(t, home, slice, "workspace", "init", "acme/old-ideas")
 
-	if out := runCLI(t, home, workspace, "slice", "archive", "acme/old-ideas"); !strings.Contains(out, "archived slice acme:old-ideas") {
+	if out := runCLI(t, home, workspace, "slice", "archive", "acme/old-ideas"); !strings.Contains(out, "archived slice acme/old-ideas") {
 		t.Fatalf("archive output:\n%s", out)
 	}
 	if list := runCLI(t, home, workspace, "slice", "list", "acme"); strings.Contains(list, "old-ideas") {
 		t.Fatalf("an archived slice is listed:\n%s", list)
 	}
-	if list := runCLI(t, home, workspace, "slice", "list", "acme", "--archived"); !strings.Contains(list, "acme:old-ideas (archived)") {
+	if list := runCLI(t, home, workspace, "slice", "list", "acme", "--archived"); !strings.Contains(list, "acme/old-ideas (archived)") {
 		t.Fatalf("--archived should list it:\n%s", list)
 	}
 	var archived struct {
@@ -126,10 +126,10 @@ func TestSliceArchiveHidesAndFreezes(t *testing.T) {
 		t.Fatalf("a change in an archived slice: %s", stderr)
 	}
 
-	if out := runCLI(t, home, workspace, "slice", "unarchive", "acme/old-ideas"); !strings.Contains(out, "unarchived slice acme:old-ideas") {
+	if out := runCLI(t, home, workspace, "slice", "unarchive", "acme/old-ideas"); !strings.Contains(out, "unarchived slice acme/old-ideas") {
 		t.Fatalf("unarchive output:\n%s", out)
 	}
-	if list := runCLI(t, home, workspace, "slice", "list", "acme"); !strings.Contains(list, "acme:old-ideas") {
+	if list := runCLI(t, home, workspace, "slice", "list", "acme"); !strings.Contains(list, "acme/old-ideas") {
 		t.Fatalf("an unarchived slice should be listed:\n%s", list)
 	}
 	runCLI(t, home, slice, "create", "--all", "--message", "idea", "--submit")
@@ -159,7 +159,7 @@ func TestSliceDeleteWithChangesetsKeepsHistory(t *testing.T) {
 	runCLI(t, home, slice, "cs", "abandon")
 
 	out := runCLI(t, home, workspace, "slice", "delete", "acme/scratch", "--yes")
-	for _, want := range []string{"deleted slice acme:scratch", "its changesets remain"} {
+	for _, want := range []string{"deleted slice acme/scratch", "its changesets remain"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("delete output missing %q:\n%s", want, out)
 		}

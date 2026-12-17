@@ -247,7 +247,7 @@ func (d Deps) workspaceRoot(app clibase.App) (string, error) {
 	}
 	root, err := workspace.FindRoot(app.Cwd())
 	if err != nil {
-		return "", clibase.UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account:slice>.")
+		return "", clibase.UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account/slice>.")
 	}
 	return root, nil
 }
@@ -466,7 +466,7 @@ func (d Deps) withSliceSessionOpts(app clibase.App, ctx context.Context, rawSlic
 			return clibase.UserError(
 				clibase.FirstNonEmpty(opts.MissingCode, "slice_required"),
 				clibase.FirstNonEmpty(opts.MissingMessage, "--slice is required outside a workspace"),
-				clibase.FirstNonEmpty(opts.MissingHint, "Pass --slice account:slice."),
+				clibase.FirstNonEmpty(opts.MissingHint, "Pass --slice account/slice."),
 			)
 		}
 		preResolved = &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice}

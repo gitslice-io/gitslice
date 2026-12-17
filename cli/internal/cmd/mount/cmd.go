@@ -141,7 +141,7 @@ Mounting the same directory again re-attaches the same workspace, edits
 included; --workspace <id> re-attaches one at another path; --ensure succeeds as
 a no-op when the directory is already mounted and healthy. gs mount list shows
 them all; gs mount discard deletes one.`,
-		Args: clibase.RangeArgs(1, 2, "gs mount <dir>  |  gs mount --workspace <id> <dir>  |  gs mount <slice|account:slice> <dir>"),
+		Args: clibase.RangeArgs(1, 2, "gs mount <dir>  |  gs mount --workspace <id> <dir>  |  gs mount <slice|account/slice> <dir>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			slice, dir := "", args[0]
 			if len(args) == 2 {
@@ -396,10 +396,10 @@ func translateWorkspaceError(err error) error {
 	var damaged *workspace.DamagedError
 	if errors.As(err, &damaged) {
 		return clibase.UserError("workspace_damaged", damaged.Error(),
-			"Restore .gs/slice.json, or move the files you want to keep out and run gs init <slice|account:slice> in a new empty directory.")
+			"Restore .gs/slice.json, or move the files you want to keep out and run gs init <slice|account/slice> in a new empty directory.")
 	}
 	if errors.Is(err, workspace.ErrNotInWorkspace) {
-		return clibase.UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account:slice>.")
+		return clibase.UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account/slice>.")
 	}
 	var outside *workspace.OutsideSliceError
 	if errors.As(err, &outside) {

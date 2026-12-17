@@ -91,7 +91,7 @@ func RunSyncWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 	}
 	oldBaseCommitID := clibase.FirstNonEmpty(state.BaseCommitID, base.CommitID, ws.BaseCommitID)
 	if oldBaseCommitID == "" {
-		return clibase.UserError("invalid_workspace_state", "workspace has no base commit", "Run gs init <slice|account:slice> again.")
+		return clibase.UserError("invalid_workspace_state", "workspace has no base commit", "Run gs init <slice|account/slice> again.")
 	}
 	conn, err := app.DialServer(ctx, cfg.ServerAddr)
 	if err != nil {

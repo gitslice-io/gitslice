@@ -41,7 +41,7 @@ PATH="$PWD/.tmp/proto-tools:$PATH" buf generate --template buf.gen.web.yaml --pa
 
 ## 3. Sync Downstream Surfaces
 
-- **Web types:** if new `proto/core/v1` types are used by the web UI (in sibling `/gitslice/web`), export aliases in `web/src/api/types.ts` / `web/src/api/types/*.ts`.
+- **Web types:** if new `proto/core/v1` types are used by the web UI (in sibling `//gitslice/web`), export aliases in `web/src/api/types.ts` / `web/src/api/types/*.ts`.
 - **Config validation:** if `proto/config/v1/*.proto` changed, update `contracts/configvalidate/` (`convert.go`, `validate.go`, `validate_test.go`) and document the config in `web/src/routes/doc/` (`TestSupportedConfigsAreDocumentedInWebDocs`).
 - **Design docs:** update the corresponding `docs/design/*.md` (e.g. `docs/design/03_core_api.md`).
 

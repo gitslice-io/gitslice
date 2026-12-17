@@ -91,7 +91,7 @@ func TestFileCommandsNameTheChangesetLink(t *testing.T) {
 
 	out := runCLI(t, home, dir, "fs", "write", "/acme/payment/fs-link.txt", "--text", "hello\n")
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	first := regexp.MustCompile(`^wrote /acme/payment/fs-link\.txt in \S+ through changeset ([0-9a-f]+)$`).FindStringSubmatch(lines[0])
+	first := regexp.MustCompile(`^wrote //acme/payment/fs-link\.txt in \S+ through changeset ([0-9a-f]+)$`).FindStringSubmatch(lines[0])
 	if first == nil || len(lines) < 3 {
 		t.Fatalf("fs write output should name the changeset:\n%s", out)
 	}

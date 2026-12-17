@@ -213,7 +213,7 @@ Executed directly by the Go server (`server/internal/automations/engine.go` +
   `action.steps` pipeline. This eliminates boilerplate JS callback workers for
   standard webhook handoffs.
 
-### 2. `worker` (Cloudflare Dynamic Workers — `/gitslice/workers/automation-dispatch/`)
+### 2. `worker` (Cloudflare Dynamic Workers — `//gitslice/workers/automation-dispatch/`)
 
 ```
 Go server (gitslice-server)                   Cloudflare (triggers.gitslice.io)
@@ -247,7 +247,7 @@ Go server (gitslice-server)                   Cloudflare (triggers.gitslice.io)
   - `gs.waitForCallback()`, `gs.finish()`, `gs.fail(message)` (ends run as
     `failed` without stack trace), `gs.setDetailsUrl(url)` (`https://`, ≤2048 B),
     `gs.setOutput(key, value)` (for pipelines/inspection), `gs.idempotencyKey(label)`
-- **Sealed secrets & `globalOutbound` Gate (`/gitslice/workers/automation-dispatch/src/gate.ts`, `crypto.ts`):**
+- **Sealed secrets & `globalOutbound` Gate (`//gitslice/workers/automation-dispatch/src/gate.ts`, `crypto.ts`):**
   - `gs.secret("NAME")` returns an AES-GCM sealed placeholder
     `gs-secret:v1:<sealed>` whose AAD binds it to `code_hash` and the run's
     deadline (`exp`). Plaintext secrets never enter the V8 isolate unless listed
@@ -277,19 +277,19 @@ on one of three targets determined by its fields:
   onto patchset `CheckRun` rows and logs.
 - **Neither set** → single-run Cloudflare Containers
   (`scheduling_policy: "durable_object"`) managed by the `BashRunner` Durable
-  Object in `/gitslice/workers/automation-dispatch/src/bash_runner.ts` (falling
+  Object in `//gitslice/workers/automation-dispatch/src/bash_runner.ts` (falling
   back to slice/account CI daemons on self-hosted servers without a Cloudflare
   dispatcher configured for changeset-scoped runs).
 
 #### Cloudflare Containers (`BashRunner` DO + standalone `gs-exec`)
 
-- **Curated container runtimes (`/gitslice/workers/automation-dispatch/containers/`):** Five
+- **Curated container runtimes (`//gitslice/workers/automation-dispatch/containers/`):** Five
   digest-pinned images declared in `wrangler.jsonc`, each bundling `gs-exec`
   and symlinked `gs-auto`:
   - `base`, `node`, `python`, `go`, and `cloud` (`gcloud`, `aws`, `kubectl`,
     `psql`, `gh`, `terraform`).
   - Container sizes: `lite`, `basic`, `standard-1`, `standard-2`.
-- **Bootstrap & privilege drop (`gs-exec` in `/gitslice/workers/automation-dispatch/`):**
+- **Bootstrap & privilege drop (`gs-exec` in `//gitslice/workers/automation-dispatch/`):**
   1. `BashRunner` calls `StartRun` and keeps secrets in Worker/DO RAM only
      (never persisted to DO SQLite). Non-revealed secrets are sealed with
      `gs-secret:v1:`.
@@ -320,7 +320,7 @@ on one of three targets determined by its fields:
 - **Limits & teardown:** Default timeout `5m`, max `15m`; up to
   `MaxActiveBashPerAccount = 4` concurrent bash runs per account (within the
   20 active automations/account cap). Double secret masking in both `GsBridge`
-  (`/gitslice/workers/automation-dispatch/src/mask.ts`) and `AutomationRunService`
+  (`//gitslice/workers/automation-dispatch/src/mask.ts`) and `AutomationRunService`
   (`contracts/secretmask`). `BashRunner` calls `ctx.container.destroy()`
   immediately on `/finish`, `/cancel`, or its watchdog alarm (`timeout + 15s`).
 
@@ -399,8 +399,8 @@ deploy-server:
   enforcing per-document containment inside both the target slice and run
   folder, requiring CI approval for untrusted external public-slice draft runs,
   and requiring an account admin for unlanded `--from-changeset` definitions).
-  First-party templates `/gitslice/automations/codeintel-scip` and
-  `/gitslice/automations/codeintel-scip-ts` use this mechanism out of the box.
+  First-party templates `//gitslice/automations/codeintel-scip` and
+  `//gitslice/automations/codeintel-scip-ts` use this mechanism out of the box.
 
 #### Persistent Build Caches (`action.bash.cache` & `/automation-cache`)
 - **Declaration:** Up to `4` cache entries per bash step, each with `key`
@@ -467,7 +467,7 @@ deploy-server:
   terminal outcome** (`succeeded`, `failed`, or `errored`) as idempotent and
   returns the persisted `AutomationRun` (`200 OK`) instead of
   `FailedPrecondition`.
-- `/gitslice/workers/automation-dispatch` (`Api.call`), `gs-exec`, and
+- `//gitslice/workers/automation-dispatch` (`Api.call`), `gs-exec`, and
   `gs runner poll` retry transient network errors and HTTP `429`/`502`/`503`/`504`
   responses on run lifecycle calls (`AppendRunLog`, `SetRunOutput`,
   `SetRunDetailsUrl`, `FinishRun`) with bounded exponential backoff (~30 s
@@ -480,7 +480,7 @@ deploy-server:
 
 Reusable automation templates live as standalone YAML files in any regular
 folder **outside** `.gitslice/` (for example,
-`/<account>/templates/<name>.yaml`, with optional relative `bash.script` or
+`//<account>/templates/<name>.yaml`, with optional relative `bash.script` or
 `worker` files beside them). Because standalone templates cannot attach to
 events or auto-fire on their own, they do not require `.gitslice/`
 owner/admin approval to author or iterate on; callers still bind them inside
@@ -492,7 +492,7 @@ registry). Standalone templates use `version: 1` with `description`, `inputs`,
 `checks:`, `concurrency:`) and nested `uses:` / `steps:` are rejected.
 
 ```yaml
-# /acme/platform/templates/deploy-cloudrun.yaml (standalone template, outside .gitslice/)
+# //acme/platform/templates/deploy-cloudrun.yaml (standalone template, outside .gitslice/)
 version: 1
 description: Deploy a service to Google Cloud Run
 inputs:
@@ -505,20 +505,22 @@ action:
     runtime: cloud
     script: deploy-cloudrun.sh
 
-# /acme/services/billing/.gitslice/automations.yaml (caller)
+# //acme/services/billing/.gitslice/automations.yaml (caller)
 secrets:
   GCP_SA_KEY: BILLING_PROD_GCP_KEY   # template slot -> caller folder secret
 reveal: [BILLING_PROD_GCP_KEY]       # explicit caller opt-in
 egress: direct                       # explicit caller opt-in
 action:
-  uses: /acme/platform/templates/deploy-cloudrun@v1.2.0
+  uses: //acme/platform/templates/deploy-cloudrun@v1.2.0
   with:
     service: billing-api
 ```
 
 - **Reference grammar (`contracts/automationspec/templates.go:ParseUsesRef`):**
-  `/<account>[/<folder>...]/<name>[@<tag>|@sha256:<commit>]`, resolving to
-  `/<account>[/<folder>...]/<name>.yaml` (any `.gitslice` path segment is
+  `//<account>[/<folder>...]/<name>[@<tag>|@sha256:<commit>]` (single-slash
+  `/<account>/...` is accepted as a backwards-compatible input alias),
+  resolving to `//<account>[/<folder>...]/<name>.yaml` (stored internally as
+  `/<account>[/<folder>...]/<name>.yaml`; any `.gitslice` path segment is
   rejected). Same-account unpinned refs resolve live from the caller's target
   tree; `@<tag>` resolves via immutable slice tags covering the template
   folder; `@sha256:<commit>` resolves directly from that commit's tree.
@@ -552,7 +554,7 @@ action:
     - id: build
       bash: { runtime: go, checkout: folder, run: "gs-auto set-output image gcr.io/acme/app:v1" }
     - id: deploy
-      uses: /acme/platform/templates/deploy-cloudrun@v1.2.0
+      uses: //acme/platform/templates/deploy-cloudrun@v1.2.0
       with: { service: app, image: "${{ steps.build.outputs.image }}" }
     - id: notify
       if: always
@@ -747,7 +749,7 @@ To let scale-to-zero deployments idle without open gRPC streams:
    `GITSLICE_RUNNER_DETACH_AFTER`, `0` disables) probes `StandbyPoll`, sends
    `Detach`, and closes `Connect` without going offline. Without a doorbell, it
    polls `StandbyPoll` every 30 s and reconnects when runs are queued.
-2. **Cloudflare Doorbell (`/gitslice/workers/doorbell/`, `cli/internal/runnerd/doorbell.go`):**
+2. **Cloudflare Doorbell (`//gitslice/workers/doorbell/`, `cli/internal/runnerd/doorbell.go`):**
    One `Bell` Durable Object per runner holds hibernating WebSockets. When
    `handOut` leaves queued runs unclaimed, the server POSTs HMAC-signed `/ring`
    to the Worker (up to 3 retries), waking the runner immediately.
@@ -755,7 +757,7 @@ To let scale-to-zero deployments idle without open gRPC streams:
    (`gsdb1.<daemon>.<exp>.<hmac>`) and sets `agent_daemons.standby_until`
    (+3 min grace). If the WebSocket drops, the runner falls back to 30 s
    `StandbyPoll` intervals.
-3. **Cloudflare On-Demand Runners (`/gitslice/workers/doorbell/runner/`):** Exposes a
+3. **Cloudflare On-Demand Runners (`//gitslice/workers/doorbell/runner/`):** Exposes a
    `Runner` Container class (`docker:28-dind` + `gs`, `standard-4`,
    `MAX_RUNNERS = 4`). A `/ring` for `RUNNER_DAEMON_ID` boots an ephemeral
    container with `GITSLICE_CHECK_HOST_NETWORK=1` and `--idle-timeout 90s` to
@@ -830,7 +832,7 @@ Two workflows allow testing draft automations without landing to `main`:
 | Container execution engine & runner | `cli/internal/checkexec/`, `cli/internal/runnerd/` (`daemon_standby.go`, `doorbell.go`, `doctor.go`, `install.go`, `autoupgrade.go`, `events_socket.go`) |
 | Event bus & outbound SSRF/HMAC | `server/internal/events/`, `server/internal/outbound/` |
 | Storage & schema | `server/postgres/` (`trigger_runs`, `trigger_run_logs`, `check_runs`, `check_run_logs`, `slice_ci_daemons`, `account_ci_daemons`, `patchset_secret_allowances`, `events`, `automation_states`, `automation_artifacts` in `0001_baseline.sql`) |
-| Cloudflare dispatcher, containers, `gs-exec` & doorbell | `/gitslice/workers/automation-dispatch/`, `/gitslice/workers/doorbell/` |
+| Cloudflare dispatcher, containers, `gs-exec` & doorbell | `//gitslice/workers/automation-dispatch/`, `//gitslice/workers/doorbell/` |
 | Local worker test harness | `cli/internal/cmd/auto/automation_local_harness.mjs` |
 
 ## Future Work

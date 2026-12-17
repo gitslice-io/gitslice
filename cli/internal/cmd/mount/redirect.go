@@ -130,7 +130,7 @@ func runMountRedirectAdd(app clibase.App, deps Deps, ctx context.Context, opts c
 		}
 		out := RedirectChangeOutput{
 			ID:        rec.ID,
-			Ref:       rec.Account + ":" + rec.Slice,
+			Ref:       rec.Account + "/" + rec.Slice,
 			MountPath: rec.MountPath,
 			Mounted:   true,
 			Path:      candidate.Path,
@@ -184,7 +184,7 @@ func runMountRedirectAdd(app clibase.App, deps Deps, ctx context.Context, opts c
 	}
 	out := RedirectChangeOutput{
 		ID:        rec.ID,
-		Ref:       rec.Account + ":" + rec.Slice,
+		Ref:       rec.Account + "/" + rec.Slice,
 		MountPath: rec.MountPath,
 		Mounted:   false,
 		Path:      candidate.Path,
@@ -217,7 +217,7 @@ func runMountRedirectList(app clibase.App, deps Deps, ctx context.Context, opts 
 	}
 	out := RedirectListOutput{
 		ID:        rec.ID,
-		Ref:       rec.Account + ":" + rec.Slice,
+		Ref:       rec.Account + "/" + rec.Slice,
 		MountPath: rec.MountPath,
 		Mounted:   mounted,
 		Redirects: statuses,
@@ -271,7 +271,7 @@ func runMountRedirectRemove(app clibase.App, deps Deps, ctx context.Context, opt
 		}
 		out := RedirectChangeOutput{
 			ID:        rec.ID,
-			Ref:       rec.Account + ":" + rec.Slice,
+			Ref:       rec.Account + "/" + rec.Slice,
 			MountPath: rec.MountPath,
 			Mounted:   true,
 			Path:      relPath,
@@ -308,7 +308,7 @@ func runMountRedirectRemove(app clibase.App, deps Deps, ctx context.Context, opt
 	}
 	out := RedirectChangeOutput{
 		ID:        rec.ID,
-		Ref:       rec.Account + ":" + rec.Slice,
+		Ref:       rec.Account + "/" + rec.Slice,
 		MountPath: rec.MountPath,
 		Mounted:   false,
 		Path:      relPath,
@@ -340,7 +340,7 @@ func runMountRedirectFixup(app clibase.App, deps Deps, ctx context.Context, opts
 	}
 	out := RedirectListOutput{
 		ID:        rec.ID,
-		Ref:       rec.Account + ":" + rec.Slice,
+		Ref:       rec.Account + "/" + rec.Slice,
 		MountPath: rec.MountPath,
 		Mounted:   true,
 		Redirects: redirects,

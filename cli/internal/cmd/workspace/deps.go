@@ -92,8 +92,8 @@ type Deps struct {
 	// ObjectCache opens this machine's shared client object cache.
 	ObjectCache func() (*clientcache.ObjectCache, error)
 
-	// ResolveSliceRefInput resolves a slice argument (slice, account:slice,
-	// account/slice) against the user's active/default account.
+	// ResolveSliceRefInput resolves a slice argument (slice, account/slice,
+	// legacy account:slice) against the user's active/default account.
 	ResolveSliceRefInput func(ctx context.Context, cfg wsmeta.UserConfig, conn *grpc.ClientConn, value string) (*corev1.SliceRef, error)
 
 	// CommitWorkspaceBase atomically updates .gs/{slice,base_snapshot,state}.json

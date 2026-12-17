@@ -172,6 +172,6 @@ gs blame <path> --lines 10,20   # just those lines (shorthand: -L 10,20)
 gs blame <path> --json          # ranges and commits
 ```
 
-Paths are workspace-relative inside a workspace, or account-rooted
-(`/account/...`). Inside a workspace the read goes through its slice;
-`--slice` picks another.
+Paths are workspace-relative inside a workspace, or account-rooted depot paths
+(`//account/...`, with single-slash `/account/...` accepted as an alias). Inside
+a workspace the read goes through its slice; `--slice` picks another.

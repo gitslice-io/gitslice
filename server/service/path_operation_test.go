@@ -69,7 +69,7 @@ func TestCopyPathLandsAFolderWithoutTheSlicesRequirements(t *testing.T) {
 	if res.GetCommitId() == "" || res.GetChangeset().GetStatus() != "submitted" {
 		t.Fatalf("response = %#v, want a published commit", res)
 	}
-	if got := res.GetChangeset().GetTitle(); got != "Copy /acme/payment/lib to /acme/payment/vendor/lib" {
+	if got := res.GetChangeset().GetTitle(); got != "Copy //acme/payment/lib to //acme/payment/vendor/lib" {
 		t.Fatalf("title = %q", got)
 	}
 	for _, p := range []string{"/acme/payment/lib/a.go", "/acme/payment/vendor/lib/a.go", "/acme/payment/vendor/lib/sub/b.sh"} {

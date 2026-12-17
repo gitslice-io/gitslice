@@ -58,7 +58,7 @@ func TestAgentCreateCLICreatesDelegatedAgentAndEnvTokenWorksWithoutConfig(t *tes
 	if err := json.Unmarshal([]byte(stdout), &created); err != nil {
 		t.Fatalf("unmarshal agent create JSON: %v\n%s", err, stdout)
 	}
-	if created.Account != "deploy-bot" || created.Slice != "owner:app" || created.Role != "reader" ||
+	if created.Account != "deploy-bot" || created.Slice != "owner/app" || created.Role != "reader" ||
 		created.Key.ID == "" || !strings.HasPrefix(created.Secret, storage.APIKeyPrefix) {
 		t.Fatalf("unexpected agent create output: %+v", created)
 	}
@@ -71,7 +71,7 @@ func TestAgentCreateCLICreatesDelegatedAgentAndEnvTokenWorksWithoutConfig(t *tes
 	if !strings.HasPrefix(plainSecret, storage.APIKeyPrefix) || strings.ContainsAny(plainSecret, " \n") {
 		t.Fatalf("plain stdout = %q, want bare API key secret", plainOut)
 	}
-	if !strings.Contains(plainErr, "Added to owner:app as contributor.") {
+	if !strings.Contains(plainErr, "Added to owner/app as contributor.") {
 		t.Fatalf("stderr = %q, want default contributor message", plainErr)
 	}
 

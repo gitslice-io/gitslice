@@ -41,7 +41,7 @@ tool they configured runs it for them, see "Agents" below).
 ## User experience
 
 ```bash
-gs init --lazy gitslice:src ~/src/gitslice    # mounts immediately; flat root for single-path slices
+gs init --lazy gitslice/src ~/src/gitslice    # mounts immediately; flat root for single-path slices
 cd ~/src/gitslice
 cat README.md                                 # fetched on first read, then cached
 $EDITOR server/service/slice.go               # edit stays in the local layer

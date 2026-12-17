@@ -100,9 +100,9 @@ func (s *SliceService) CreateSlice(ctx context.Context, req *corev1.CreateSliceR
 		return nil, err
 	}
 	if len(missing) > 0 {
-		msg := fmt.Sprintf("Create directory for slice %s:%s", ref.Account, ref.Slice)
+		msg := fmt.Sprintf("Create directory for slice %s/%s", ref.Account, ref.Slice)
 		if len(missing) > 1 {
-			msg = fmt.Sprintf("Create directories for slice %s:%s", ref.Account, ref.Slice)
+			msg = fmt.Sprintf("Create directories for slice %s/%s", ref.Account, ref.Slice)
 		}
 		targetRef, refErr := resolveSliceTargetRef(ctx, s.Auth, &corev1.Slice{Ref: ref, Definition: def}, "")
 		if refErr != nil {
@@ -126,7 +126,7 @@ func (s *SliceService) CreateSlice(ctx context.Context, req *corev1.CreateSliceR
 		}
 	}
 	if slice != nil {
-		s.syncSliceManifest(ctx, subjectID, slice, fmt.Sprintf("Create slice manifest for %s:%s", ref.Account, ref.Slice))
+		s.syncSliceManifest(ctx, subjectID, slice, fmt.Sprintf("Create slice manifest for %s/%s", ref.Account, ref.Slice))
 		captureAnalytics(ctx, s.Analytics, analytics.EventSliceCreated, map[string]any{
 			analytics.PropSliceID: slice.Id,
 		})
@@ -407,7 +407,7 @@ func (s *SliceService) UpdateSliceDefinition(ctx context.Context, req *corev1.Up
 	}
 	if !sameStringSet(current.Definition.GetIncludedPaths(), definition.GetIncludedPaths()) {
 		if updated, getErr := s.Slices.Get(ctx, req.SliceId); getErr == nil && updated != nil {
-			s.syncSliceManifest(ctx, subjectID, updated, fmt.Sprintf("Update slice manifest paths for %s:%s", updated.GetRef().GetAccount(), updated.GetRef().GetSlice()))
+			s.syncSliceManifest(ctx, subjectID, updated, fmt.Sprintf("Update slice manifest paths for %s/%s", updated.GetRef().GetAccount(), updated.GetRef().GetSlice()))
 		}
 	}
 	return definition, nil

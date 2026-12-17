@@ -20,9 +20,10 @@ const (
 )
 
 // NormalizeAPIKeyWritePath validates and canonicalizes one API key write-path
-// glob pattern. Patterns must be canonical slash-separated repo path globs
-// starting with '/', without backslashes, control characters, negation ('!'),
-// or '.' / '..' traversal segments. A trailing '/' is normalized to '/**'.
+// glob pattern. Patterns must be canonical slash-separated depot path globs
+// starting with '//' (or '/'), without backslashes, control characters,
+// negation ('!'), or '.' / '..' traversal segments. A trailing '/' is
+// normalized to '/**'. Returned globs use internal single-slash '/account/...'.
 func NormalizeAPIKeyWritePath(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -46,7 +47,7 @@ func NormalizeAPIKeyWritePath(raw string) (string, error) {
 		return "", fmt.Errorf("%w: write_path negation ('!') is not supported", ErrInvalid)
 	}
 	if !strings.HasPrefix(trimmed, "/") {
-		return "", fmt.Errorf("%w: write_path %q must start with '/'", ErrInvalid, trimmed)
+		return "", fmt.Errorf("%w: write_path %q must start with '//' (or '/')", ErrInvalid, trimmed)
 	}
 
 	hasTrailingSlash := strings.HasSuffix(trimmed, "/")
@@ -55,7 +56,7 @@ func NormalizeAPIKeyWritePath(raw string) (string, error) {
 	}
 	trimmed = strings.TrimRight(trimmed, "/")
 	if trimmed == "" {
-		return "", fmt.Errorf("%w: write_path cannot target root '/'", ErrInvalid)
+		return "", fmt.Errorf("%w: write_path cannot target root '//' (or '/')", ErrInvalid)
 	}
 
 	segments := strings.Split(trimmed[1:], "/")

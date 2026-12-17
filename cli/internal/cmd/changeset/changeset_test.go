@@ -309,7 +309,7 @@ func TestPrintAndSelectorHelpers(t *testing.T) {
 		"changeset: 1234567890",
 		"title: Add feature",
 		"  line 1\n\n  line 2",
-		"authoring_slice: acme:app",
+		"authoring_slice: acme/app",
 		"revision: v2",
 		"revisions:\n",
 		"  v1 changed=1",

@@ -63,10 +63,10 @@ func TestContextReportsAuthAndWorkspace(t *testing.T) {
 	if got.Workspace == nil {
 		t.Fatalf("expected workspace context: %#v", got)
 	}
-	if got.Workspace.Root != workspace || got.Workspace.Ref != "acme:payment" || got.Workspace.BaseCommitID != "cmt_state" {
+	if got.Workspace.Root != workspace || got.Workspace.Ref != "acme/payment" || got.Workspace.BaseCommitID != "cmt_state" {
 		t.Fatalf("unexpected workspace context: %#v", got.Workspace)
 	}
-	if got.ActiveSlice != "acme:payment" || got.ActiveSliceSource != "workspace" {
+	if got.ActiveSlice != "acme/payment" || got.ActiveSliceSource != "workspace" {
 		t.Fatalf("unexpected active slice: %#v", got)
 	}
 }

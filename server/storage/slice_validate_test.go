@@ -42,13 +42,23 @@ func TestValidateSliceDefinition(t *testing.T) {
 	if err != nil || len(homeDef.IncludedPaths) != 1 || homeDef.IncludedPaths[0] != "/nic" {
 		t.Fatalf("home slice root failed: %+v, err=%v", homeDef, err)
 	}
+	depotDef, err := ValidateSliceDefinition(&corev1.SliceRef{Account: "acme", Slice: "app"}, &corev1.SliceDefinition{IncludedPaths: []string{"//acme/app", "/acme/app"}})
+	if err != nil || len(depotDef.IncludedPaths) != 1 || depotDef.IncludedPaths[0] != "/acme/app" {
+		t.Fatalf("depot slice path normalization failed: %+v, err=%v", depotDef, err)
+	}
+	depotHomeDef, err := ValidateSliceDefinition(&corev1.SliceRef{Account: "acme", Slice: "home"}, &corev1.SliceDefinition{IncludedPaths: []string{"//acme"}})
+	if err != nil || len(depotHomeDef.IncludedPaths) != 1 || depotHomeDef.IncludedPaths[0] != "/acme" {
+		t.Fatalf("depot home slice root normalization failed: %+v, err=%v", depotHomeDef, err)
+	}
 	for _, tc := range []struct {
 		name string
 		ref  *corev1.SliceRef
 		path string
 	}{
 		{"custom slice own account root", &corev1.SliceRef{Account: "nic", Slice: "nic"}, "/nic"},
+		{"custom slice own depot account root", &corev1.SliceRef{Account: "nic", Slice: "nic"}, "//nic"},
 		{"custom slice account-root .gitslice", &corev1.SliceRef{Account: "nic", Slice: "tools"}, "/nic/.gitslice"},
+		{"custom slice depot account-root .gitslice", &corev1.SliceRef{Account: "nic", Slice: "tools"}, "//nic/.gitslice"},
 		{"custom slice account-root .gitslice/slices", &corev1.SliceRef{Account: "nic", Slice: "tools"}, "/nic/.gitslice/slices"},
 	} {
 		if _, err := ValidateSliceDefinition(tc.ref, &corev1.SliceDefinition{IncludedPaths: []string{tc.path}}); !errors.Is(err, ErrInvalid) {

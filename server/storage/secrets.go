@@ -24,8 +24,8 @@ type Secret struct {
 	// Account is the owning account's name.
 	Account string
 	Name    string
-	// Paths are the canonical folders it applies to, with everything below
-	// them, sorted. Each is inside /<Account>.
+	// Paths are the internal canonical folders it applies to, with everything
+	// below them, sorted. Each is inside //<Account> (stored as /<Account>).
 	Paths []string
 	// Subject ids.
 	CreatedBy string
@@ -42,9 +42,10 @@ type SliceSecret struct {
 	Paths    []string
 }
 
-// NormalizeSecretPaths cleans a secret's folders: each becomes canonical
-// (/acme/services/billing), must lie inside /<account>, and repeats go. The
-// result is sorted. At least one path and at most MaxSecretPaths.
+// NormalizeSecretPaths cleans a secret's folders: accepts //acme/services/billing
+// or /acme/services/billing, normalizes each to internal single-slash
+// /acme/services/billing inside /<account>, and deduplicates/sorts.
+// At least one path and at most MaxSecretPaths.
 func NormalizeSecretPaths(account string, in []string) ([]string, error) {
 	account = strings.TrimSpace(account)
 	root := "/" + account
@@ -60,7 +61,7 @@ func NormalizeSecretPaths(account string, in []string) ([]string, error) {
 			return nil, fmt.Errorf("%w: secret path %q: %v", ErrInvalid, raw, err)
 		}
 		if !paths.Contains(root, cleaned) {
-			return nil, fmt.Errorf("%w: secret path %s is outside account %s; it must be %s or a folder under it", ErrInvalid, cleaned, account, root)
+			return nil, fmt.Errorf("%w: secret path %s is outside account %s; it must be %s or a folder under it", ErrInvalid, model.FormatDepotPath(cleaned), account, model.FormatDepotPath(root))
 		}
 		if !seen[cleaned] {
 			seen[cleaned] = true
@@ -150,7 +151,7 @@ func PlanSetSliceSecret(name string, slicePaths []string, named []Secret) (Slice
 			var others []string
 			for _, p := range secret.Paths {
 				if !PathsWithin([]string{p}, slicePaths) {
-					others = append(others, p)
+					others = append(others, model.FormatDepotPath(p))
 				}
 			}
 			return SliceSecretEdit{}, fmt.Errorf("%w: %s on this slice comes from secret %s, which also applies to %s; change it there with gs secret, or take this slice's folders out of it first", ErrConflict, name, secret.ID, strings.Join(others, ", "))

@@ -124,7 +124,7 @@ func InspectLocal(app clibase.App, deps Deps, dir string) (InfoOutput, error) {
 	} else {
 		if err := wsmeta.ReadJSONFile(filepath.Join(root, ".gs", "slice.json"), &ws); err != nil {
 			if os.IsNotExist(err) {
-				return InfoOutput{}, clibase.UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account:slice>.")
+				return InfoOutput{}, clibase.UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account/slice>.")
 			}
 			return InfoOutput{}, err
 		}
@@ -136,7 +136,7 @@ func InspectLocal(app clibase.App, deps Deps, dir string) (InfoOutput, error) {
 	return InfoOutput{
 		Kind:                "checkout",
 		Root:                root,
-		Workspace:           ws.Account + ":" + ws.Slice,
+		Workspace:           ws.Account + "/" + ws.Slice,
 		SliceRef:            ws.Account + "/" + ws.Slice,
 		SliceID:             ws.SliceID,
 		BaseCommitID:        baseCommit,
@@ -175,7 +175,7 @@ func InspectLazyLocal(deps Deps, rec mountd.Record) InfoOutput {
 	out := InfoOutput{
 		Kind:                "lazy",
 		Root:                rec.MountPath,
-		Workspace:           rec.Account + ":" + rec.Slice,
+		Workspace:           rec.Account + "/" + rec.Slice,
 		SliceRef:            rec.Account + "/" + rec.Slice,
 		SliceID:             rec.SliceID,
 		BaseCommitID:        baseCommit,

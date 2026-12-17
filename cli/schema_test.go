@@ -91,8 +91,8 @@ func TestSchemaCommandEmitsMachineReadableContract(t *testing.T) {
 		"gs auth logout",
 		"gs alias list",
 		"gs alias set <name> <command>",
-		"gs browse [account:slice | /account/path | workspace/path | web-page]",
-		"gs init <slice|account:slice> [dir]",
+		"gs browse [account/slice | //account/path | workspace/path | web-page]",
+		"gs init <slice|account/slice> [dir]",
 		"gs import <source>",
 		"gs sync",
 		"gs workspace sync",
@@ -127,9 +127,9 @@ func TestSchemaCommandEmitsMachineReadableContract(t *testing.T) {
 		"gs tag create <name>",
 		"gs secret ls",
 		"gs auto ls [folder]",
-		"gs slice mirror <slice|account:slice>",
-		"gs slice secret set <slice|account:slice> <NAME> [value]",
-		"gs slice set-runner <slice|account:slice> <daemon-id>",
+		"gs slice mirror <slice|account/slice>",
+		"gs slice secret set <slice|account/slice> <NAME> [value]",
+		"gs slice set-runner <slice|account/slice> <daemon-id>",
 		"gs agent enroll [name]",
 		"gs agent create <name>",
 		"gs runner start",
@@ -169,7 +169,7 @@ func TestSchemaCommandEmitsMachineReadableContract(t *testing.T) {
 		}
 	}
 	for use, wantFlags := range map[string][]string{
-		"gs init <slice|account:slice> [dir]": {"--lazy", "--eager", "--preserve-root", "--read-only", "--prefetch"},
+		"gs init <slice|account/slice> [dir]": {"--lazy", "--eager", "--preserve-root", "--read-only", "--prefetch"},
 		"gs status":                           {"--local", "--relative"},
 		"gs cs list":                          {"--slice", "--status", "--limit"},
 		"gs fs write <absolute-path> (--text text|--stdin)": {"--no-submit", "--text", "--stdin"},

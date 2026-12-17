@@ -148,7 +148,7 @@ func (r *Runner) enqueueChangesetMirror(ctx context.Context, event storage.Event
 	// Collect candidate slice mirrors: the authoring slice plus any slice whose
 	// included paths cover the changeset's edited paths (so changesets authored
 	// in narrow or umbrella slices still mirror draft refs on a covering slice
-	// that has mirror_changesets enabled, e.g. gitslice:cli -> gitslice:gitslice).
+	// that has mirror_changesets enabled, e.g. gitslice/cli -> gitslice/gitslice).
 	candidateIDs := make([]string, 0, 4)
 	seen := map[string]struct{}{}
 	addCandidate := func(id string) {

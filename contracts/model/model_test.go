@@ -16,14 +16,22 @@ func TestModelHandlesRolesAndAttribution(t *testing.T) {
 	if prefix, ok := CommitIDLookupPrefix("01234567"); !ok || prefix != "sha256:01234567" {
 		t.Fatalf("CommitIDLookupPrefix = %q, %v", prefix, ok)
 	}
-	if got := SliceHandle(&corev1.SliceRef{Account: "acme", Slice: "payment"}); got != "acme:payment" {
-		t.Fatalf("SliceHandle = %q, want acme:payment", got)
+	if got := SliceHandle(&corev1.SliceRef{Account: "acme", Slice: "payment"}); got != "acme/payment" {
+		t.Fatalf("SliceHandle = %q, want acme/payment", got)
+	}
+	if got := FormatSliceRef(" acme ", " payment "); got != "acme/payment" {
+		t.Fatalf("FormatSliceRef = %q, want acme/payment", got)
 	}
 	if acc, sl, ok := SplitSliceHandle("acme:payment"); !ok || acc != "acme" || sl != "payment" {
 		t.Fatalf("SplitSliceHandle(colon) = %q, %q, %v", acc, sl, ok)
 	}
 	if acc, sl, ok := SplitSliceHandle("acme/payment"); !ok || acc != "acme" || sl != "payment" {
 		t.Fatalf("SplitSliceHandle(slash) = %q, %q, %v", acc, sl, ok)
+	}
+	for _, bad := range []string{"", "acme", "//acme/payment", "/acme/payment", "acme/payment/extra", "acme:payment:extra", "acme:payment/foo"} {
+		if acc, sl, ok := SplitSliceHandle(bad); ok {
+			t.Fatalf("SplitSliceHandle(%q) = (%q, %q, true), want false", bad, acc, sl)
+		}
 	}
 	if AccountRoleRank("owner") >= AccountRoleRank("reader") || SliceRoleRank("admin") >= SliceRoleRank("reader") {
 		t.Fatal("unexpected role rank order")

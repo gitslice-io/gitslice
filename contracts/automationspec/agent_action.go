@@ -9,6 +9,7 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 
 	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/model"
 )
 
 // ActionAgent executes a local coding/business agent harness on an opted-in
@@ -128,8 +129,12 @@ func parseAgentAction(raw rawAgentAction) (*AgentAction, error) {
 		if wp == "" {
 			continue
 		}
-		if strings.Contains(wp, "..") || !doublestar.ValidatePattern(strings.TrimPrefix(wp, "/")) {
+		trimmed := strings.TrimLeft(wp, "/")
+		if trimmed == "" || strings.Contains(wp, "..") || !doublestar.ValidatePattern(trimmed) {
 			return nil, fmt.Errorf("action.agent.write_paths invalid glob %q", wp)
+		}
+		if strings.HasPrefix(wp, "//") {
+			wp = "/" + trimmed
 		}
 		writePaths = appendUnique(writePaths, wp)
 	}
@@ -171,12 +176,11 @@ func parseAgentAction(raw rawAgentAction) (*AgentAction, error) {
 
 	slice := strings.TrimSpace(raw.Slice)
 	if slice != "" {
-		norm := strings.ReplaceAll(slice, ":", "/")
-		parts := strings.Split(norm, "/")
-		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		acct, slug, ok := model.SplitSliceHandle(slice)
+		if !ok {
 			return nil, fmt.Errorf("action.agent.slice %q must be account/slice", raw.Slice)
 		}
-		slice = norm
+		slice = model.FormatSliceRef(acct, slug)
 	}
 
 	var env map[string]string

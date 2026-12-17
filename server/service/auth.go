@@ -435,7 +435,7 @@ func (s *AuthService) CreateDelegatedAgent(ctx context.Context, req *corev1.Crea
 }
 
 // EnrollAgent directly enrolls an agent inside an account owned or administered
-// by the caller without creating a separate personal <agent>:home account or
+// by the caller without creating a separate personal <agent>/home account or
 // claim flow, optionally grants slice memberships, and mints a scoped
 // capability API key.
 func (s *AuthService) EnrollAgent(ctx context.Context, req *corev1.EnrollAgentRequest) (*corev1.EnrollAgentResponse, error) {

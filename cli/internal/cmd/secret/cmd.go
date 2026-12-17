@@ -16,8 +16,8 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 		Use:   "secret",
 		Short: "Manage the secrets an account passes to CI checks, by folder",
 		Long: "A secret is a value Gitslice keeps encrypted and passes, as an environment variable named after it, to the\n" +
-			"CI checks defined in the folders it applies to and everything below them (--path /acme/services, or\n" +
-			"--path /acme for the whole account; --slice is short for a slice's folders). Where two secrets of one name\n" +
+			"CI checks defined in the folders it applies to and everything below them (--path //acme/services, or\n" +
+			"--path //acme for the whole account; --slice is short for a slice's folders). Where two secrets of one name\n" +
 			"apply, the one on the closer folder wins. Values are read from stdin, or typed hidden in a terminal. Only\n" +
 			"the account's owners and admins manage its secrets, and only they can read values back, into a local env\n" +
 			"file (gs secret env). See gs help secrets.",
@@ -49,7 +49,7 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 			if !sf.set() {
 				folder, err := clibase.WorkspaceFolder(app.Cwd(), "")
 				if err != nil {
-					return clibase.UserError("scope_required", "choose the folders it applies to with --path (or run inside a workspace folder)", "A secret reaches the CI checks and automations defined in its folders and below them; --path /<account> applies it to the whole account.")
+					return clibase.UserError("scope_required", "choose the folders it applies to with --path (or run inside a workspace folder)", "A secret reaches the CI checks and automations defined in its folders and below them; --path //<account> applies it to the whole account.")
 				}
 				sf.paths = []string{folder}
 				if strings.TrimSpace(targetAccount) == "" {
@@ -62,7 +62,7 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 		},
 	}
 	createCmd.Flags().StringVar(&createAccount, "account", "", "the account that owns it (default: inferred from folder or your active account)")
-	create.register(createCmd, "a folder it applies to, with everything below it, such as /acme/services (default: current workspace folder; repeatable)", "deprecated: prefer --path; targets the folders of a slice (repeatable)")
+	create.register(createCmd, "a folder it applies to, with everything below it, such as //acme/services (default: current workspace folder; repeatable)", "deprecated: prefer --path; targets the folders of a slice (repeatable)")
 
 	var updateValue bool
 	var updateAccount string
@@ -117,7 +117,7 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 			return runEnv(app, cmd.Context(), *opts, args[0], envPath, envSlice, envOutput, envForce)
 		},
 	}
-	envCmd.Flags().StringVar(&envPath, "path", "", "the folder whose secrets fill the template, such as /acme/web (default: the template's folder in the workspace)")
+	envCmd.Flags().StringVar(&envPath, "path", "", "the folder whose secrets fill the template, such as //acme/web (default: the template's folder in the workspace)")
 	envCmd.Flags().StringVar(&envSlice, "slice", "", "fill it with the secrets at a slice's folders instead")
 	envCmd.Flags().StringVarP(&envOutput, "output", "o", "", "file to write (mode 600); - or empty for stdout, when it is not a terminal")
 	envCmd.Flags().BoolVar(&envForce, "force", false, "replace the output file if it exists")
@@ -135,7 +135,7 @@ type scopeFlags struct {
 func (f *scopeFlags) register(cmd *cobra.Command, pathUsage, sliceUsage string) {
 	cmd.Flags().StringArrayVar(&f.paths, "path", nil, pathUsage)
 	cmd.Flags().StringArrayVar(&f.slices, "slice", nil, sliceUsage)
-	cmd.Flags().BoolVar(&f.allSlices, "all-slices", false, "apply it to the whole account (same as --path /<account>)")
+	cmd.Flags().BoolVar(&f.allSlices, "all-slices", false, "apply it to the whole account (same as --path //<account>)")
 	_ = cmd.Flags().MarkHidden("all-slices")
 }
 
@@ -165,7 +165,7 @@ func (f scopeFlags) scope(account string) (*corev1.SecretScope, error) {
 func secretPathFlag(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if !strings.HasPrefix(raw, "/") {
-		return "", clibase.UserError("invalid_argument", "--path "+raw+" must be absolute, starting with /<account>", "For example --path /acme/services, or --path /acme for the whole account.")
+		return "", clibase.UserError("invalid_argument", "--path "+raw+" must be a depot path starting with //<account>", "For example --path //acme/services, or --path //acme for the whole account.")
 	}
 	p, err := paths.CanonicalPrefix(raw)
 	if err != nil {

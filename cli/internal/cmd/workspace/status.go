@@ -332,7 +332,7 @@ func RunStatus(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 	wsRoot, _ := workspaceRootFrom(app.Cwd())
 	filesUnder := FilesLocationForLayout(ws.IncludedPaths, ws.Layout)
 	output := StatusOutput{
-		Workspace:          ws.Account + ":" + ws.Slice,
+		Workspace:          ws.Account + "/" + ws.Slice,
 		Root:               wsRoot,
 		FilesUnder:         filesUnder,
 		ChangedPathCount:   len(changedPaths),

@@ -51,14 +51,14 @@ type SharedOutput struct {
 func newMemberCommands(app clibase.App, opts *clibase.Options) []*cobra.Command {
 	var shareRole string
 	shareCmd := &cobra.Command{
-		Use:   "share <slice|account:slice> <username|@account/group>",
+		Use:   "share <slice|account/slice> <username|@account/group>",
 		Short: "Give a person, agent, or account group a role on one slice (reader, contributor, writer or admin)",
 		Long: "Give a person, agent, or account group (@account/name) a role on one slice, without adding them to the account that owns it:\n" +
 			"reader (read and clone), contributor (propose changesets and patchsets with secretless CI),\n" +
 			"writer (submit, approve, tag and run CI with secrets) or admin (also manage the slice's\n" +
 			"members). Changing the role runs share again. The slice's definition, CI daemon\n" +
 			"and secrets stay with the account's owners and admins.",
-		Args: clibase.ExactArgs(2, "gs slice share <slice|account:slice> <username|@account/group> [--role reader|contributor|writer|admin]"),
+		Args: clibase.ExactArgs(2, "gs slice share <slice|account/slice> <username|@account/group> [--role reader|contributor|writer|admin]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runShare(app, cmd.Context(), *opts, args[0], args[1], shareRole)
 		},
@@ -66,26 +66,26 @@ func newMemberCommands(app clibase.App, opts *clibase.Options) []*cobra.Command 
 	shareCmd.Flags().StringVar(&shareRole, "role", "writer", "reader, contributor, writer or admin")
 
 	unshareCmd := &cobra.Command{
-		Use:     "unshare <slice|account:slice> <username|@account/group>",
+		Use:     "unshare <slice|account/slice> <username|@account/group>",
 		Aliases: []string{"revoke"},
 		Short:   "Take away a user's, agent's, or group's role on a slice",
-		Args:    clibase.ExactArgs(2, "gs slice unshare <slice|account:slice> <username|@account/group>"),
+		Args:    clibase.ExactArgs(2, "gs slice unshare <slice|account/slice> <username|@account/group>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runRemoveMember(app, cmd.Context(), *opts, args[0], args[1])
 		},
 	}
 	leaveCmd := &cobra.Command{
-		Use:   "leave <slice|account:slice>",
+		Use:   "leave <slice|account/slice>",
 		Short: "Give up your role on a slice shared with you",
-		Args:  clibase.ExactArgs(1, "gs slice leave <slice|account:slice>"),
+		Args:  clibase.ExactArgs(1, "gs slice leave <slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runRemoveMember(app, cmd.Context(), *opts, args[0], "")
 		},
 	}
 	membersCmd := &cobra.Command{
-		Use:   "members <slice|account:slice>",
+		Use:   "members <slice|account/slice>",
 		Short: "List who a slice is shared with",
-		Args:  clibase.ExactArgs(1, "gs slice members <slice|account:slice>"),
+		Args:  clibase.ExactArgs(1, "gs slice members <slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runMembers(app, cmd.Context(), *opts, args[0])
 		},
@@ -110,7 +110,7 @@ func runShare(app clibase.App, ctx context.Context, opts clibase.Options, sliceV
 			label := ref.Account + "/" + ref.Slice
 			fmt.Fprintf(app.Stdout(), "shared %s with %s as %s\n", label, out.Username, out.Role)
 			if ref.Slice == "home" {
-				fmt.Fprintf(app.Stdout(), "note: %s/home covers everything in /%s; a narrower slice shares less\n", ref.Account, ref.Account)
+				fmt.Fprintf(app.Stdout(), "note: %s/home covers everything in //%s; a narrower slice shares less\n", ref.Account, ref.Account)
 			}
 			if strings.HasPrefix(out.Username, "@") {
 				fmt.Fprintf(app.Stdout(), "members of %s can now run: gs init %s\n", out.Username, label)
@@ -224,7 +224,7 @@ func writeSharedSlicesText(w io.Writer, shared []SharedOutput) {
 	fmt.Fprintln(w, "shared with you:")
 	for _, sl := range shared {
 		fmt.Fprintf(w, "  %s (%s)\n", sl.Ref, sl.Role)
-		fmt.Fprintf(w, "    included paths: %s\n", strings.Join(sl.IncludedPaths, ", "))
+		fmt.Fprintf(w, "    included paths: %s\n", strings.Join(clibase.FormatDepotPaths(sl.IncludedPaths), ", "))
 	}
 }
 

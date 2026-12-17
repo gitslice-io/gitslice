@@ -178,7 +178,7 @@ func RunCIWithOptions(app clibase.App, deps Deps, ctx context.Context, opts clib
 
 	if opts.JSONOutput() {
 		return app.WriteJSONOutput(opts, CIOutput{
-			Workspace:        ws.Account + ":" + ws.Slice,
+			Workspace:        ws.Account + "/" + ws.Slice,
 			ChangedPathCount: len(changedPaths),
 			ChangedPaths:     changedPaths,
 			Results:          results,

@@ -60,7 +60,7 @@ func runMountTop(app clibase.App, deps Deps, ctx context.Context, opts clibase.O
 		}
 		return TopOutput{
 			ID:        rec.ID,
-			Ref:       rec.Account + ":" + rec.Slice,
+			Ref:       rec.Account + "/" + rec.Slice,
 			MountPath: rec.MountPath,
 			PID:       reply.PID,
 			Processes: procs,

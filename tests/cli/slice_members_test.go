@@ -44,17 +44,17 @@ func TestSliceShareBetweenAgents(t *testing.T) {
 	}
 
 	// bob finds it, checks it out, and lands a change.
-	if list := runCLI(t, bob, t.TempDir(), "slice", "list"); !strings.Contains(list, "shared with you:\n  alice-agent:project (writer)") {
+	if list := runCLI(t, bob, t.TempDir(), "slice", "list"); !strings.Contains(list, "shared with you:\n  alice-agent/project (writer)") {
 		t.Fatalf("bob's slice list:\n%s", list)
 	}
 	// Asking about alice's account says what bob does have of it.
 	if _, err := runCLIResult(bob, t.TempDir(), "account", "members", "alice-agent"); err == nil ||
-		!strings.Contains(err.Error(), "you are not a member of account alice-agent, but it shares alice-agent:project (writer) with you") {
+		!strings.Contains(err.Error(), "you are not a member of account alice-agent, but it shares alice-agent/project (writer) with you") {
 		t.Fatalf("bob's account members: %v", err)
 	}
 	// gs auth status lists all of bob's access in one answer.
 	if status := runCLI(t, bob, t.TempDir(), "auth", "status"); !strings.Contains(status, "accounts: bob-agent (personal, admin)") ||
-		!strings.Contains(status, "shared with you: alice-agent:project (writer)") {
+		!strings.Contains(status, "shared with you: alice-agent/project (writer)") {
 		t.Fatalf("bob's auth status:\n%s", status)
 	}
 	var status struct {
@@ -69,7 +69,7 @@ func TestSliceShareBetweenAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(status.Memberships) != 1 || status.Memberships[0].Account != "bob-agent" || status.Memberships[0].Role != "admin" ||
-		len(status.SharedSlices) != 1 || status.SharedSlices[0].Slice != "alice-agent:project" || status.SharedSlices[0].Role != "writer" {
+		len(status.SharedSlices) != 1 || status.SharedSlices[0].Slice != "alice-agent/project" || status.SharedSlices[0].Role != "writer" {
 		t.Fatalf("bob's auth status --json: %+v", status)
 	}
 	bobWS := t.TempDir()

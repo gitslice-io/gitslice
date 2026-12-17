@@ -3,6 +3,7 @@ package secret
 import (
 	"strings"
 
+	"gitslice.io/gitslice/cli/clibase"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -34,5 +35,5 @@ func scopeLabel(s output) string {
 	if len(s.Paths) == 0 {
 		return "no folders"
 	}
-	return strings.Join(s.Paths, ",")
+	return strings.Join(clibase.FormatDepotPaths(s.Paths), ",")
 }

@@ -137,7 +137,7 @@ func (r Runner) rootCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "gs",
 		Short:         "Gitslice native CLI",
-		Example:       "  gs auth signup --username nico\n  gs shell\n  gs fs upload ./notes /nico/notes --recursive\n  gs init nico:home\n  gs status\n  gs push --message \"update notes\"\n  gs diff\n  gs land",
+		Example:       "  gs auth signup --username nico\n  gs shell\n  gs fs upload ./notes //nico/notes --recursive\n  gs init nico/home\n  gs status\n  gs push --message \"update notes\"\n  gs diff\n  gs land",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {

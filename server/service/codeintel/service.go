@@ -479,7 +479,7 @@ func (s *Service) resolveTarget(
 	// Locate Tier-2 exact SCIP index or Tier-3 nearest indexed ancestor using a
 	// single short-TTL cached slice query instead of two DB queries per click.
 	// When the target slice has no direct index (for example a sub-slice like
-	// gitslice:cli or a monorepo umbrella slice like gitslice:home), reuse an
+	// gitslice/cli or a monorepo umbrella slice like gitslice/home), reuse an
 	// index from an overlapping slice in the same account that covers
 	// canonicalPath and that the caller is also authorized to read.
 	if s.CodeIntel != nil && s.ObjectStore != nil {

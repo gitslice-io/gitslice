@@ -59,7 +59,7 @@ func runDiff(app clibase.App, ctx context.Context, opts clibase.Options, localPa
 		out := DiffOutput{
 			LocalPath:      source,
 			RemotePath:     plan.RemoteRoot,
-			Slice:          slice.Ref.Account + ":" + slice.Ref.Slice,
+			Slice:          slice.Ref.Account + "/" + slice.Ref.Slice,
 			CommitID:       commitID,
 			InSync:         inSync,
 			Added:          added,
@@ -71,13 +71,13 @@ func runDiff(app clibase.App, ctx context.Context, opts clibase.Options, localPa
 		return clibase.WriteSchemaOutput(app.Stdout(), opts, out, func() error {
 			color := app.ColorEnabled(opts)
 			for _, p := range out.Added {
-				fmt.Fprintf(app.Stdout(), "%s  %s\n", clibase.Colorize(color, clibase.AnsiGreen, "A"), p)
+				fmt.Fprintf(app.Stdout(), "%s  %s\n", clibase.Colorize(color, clibase.AnsiGreen, "A"), clibase.FormatDepotPath(p))
 			}
 			for _, p := range out.Modified {
-				fmt.Fprintf(app.Stdout(), "%s  %s\n", clibase.Colorize(color, clibase.AnsiYellow, "M"), p)
+				fmt.Fprintf(app.Stdout(), "%s  %s\n", clibase.Colorize(color, clibase.AnsiYellow, "M"), clibase.FormatDepotPath(p))
 			}
 			for _, p := range out.Deleted {
-				fmt.Fprintf(app.Stdout(), "%s  %s\n", clibase.Colorize(color, clibase.AnsiRed, "D"), p)
+				fmt.Fprintf(app.Stdout(), "%s  %s\n", clibase.Colorize(color, clibase.AnsiRed, "D"), clibase.FormatDepotPath(p))
 			}
 			if inSync {
 				fmt.Fprintf(app.Stdout(), "in sync (%d unchanged)\n", out.UnchangedCount)

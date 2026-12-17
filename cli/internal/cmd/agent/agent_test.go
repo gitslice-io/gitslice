@@ -130,8 +130,8 @@ func TestEnrollCommandFullOptionsAndJSON(t *testing.T) {
 	if req.GetAccount() != "acme" || req.GetName() != "ci-bot" || req.GetDisplayName() != "CI Bot" || req.GetRole() != "writer" {
 		t.Fatalf("unexpected basic request fields: %+v", req)
 	}
-	if !reflect.DeepEqual(req.GetSlices(), []string{"acme:app", "acme:ops"}) {
-		t.Fatalf("slices = %v, want [acme:app acme:ops]", req.GetSlices())
+	if !reflect.DeepEqual(req.GetSlices(), []string{"acme/app", "acme/ops"}) {
+		t.Fatalf("slices = %v, want [acme/app acme/ops]", req.GetSlices())
 	}
 	if !reflect.DeepEqual(req.GetWritePaths(), []string{"src/**", "docs/**"}) {
 		t.Fatalf("write_paths = %v", req.GetWritePaths())

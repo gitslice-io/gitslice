@@ -60,7 +60,7 @@ func runWorkspaceSyncWithDriver(
 			}
 		}
 		output := SyncOutput{
-			Workspace:            ws.Account + ":" + ws.Slice,
+			Workspace:            ws.Account + "/" + ws.Slice,
 			PreviousBaseCommitID: oldBaseCommitID,
 			NewBaseCommitID:      newBaseCommitID,
 			Status:               "up_to_date",
@@ -179,7 +179,7 @@ func runWorkspaceSyncWithDriver(
 
 	remoteSnapshot := wsmeta.BaseSnapshot{CommitID: newBaseCommitID, Files: worktree.RemoteBaseSnapshotFiles(remoteFiles)}
 	output := SyncOutput{
-		Workspace:            ws.Account + ":" + ws.Slice,
+		Workspace:            ws.Account + "/" + ws.Slice,
 		PreviousBaseCommitID: oldBaseCommitID,
 		NewBaseCommitID:      newBaseCommitID,
 		Status:               "synced",

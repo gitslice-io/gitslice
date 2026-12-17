@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 )
@@ -98,5 +99,38 @@ func TestProgressReporterNoopWithoutSink(t *testing.T) {
 	p.Finish()
 	if !strings.Contains(buf.String(), "syncing 2/2 files (100%)") {
 		t.Fatalf("progress output = %q", buf.String())
+	}
+}
+
+func TestSliceHandlesAndDepotPaths(t *testing.T) {
+	if got := SliceRefLabel(&corev1.SliceRef{Account: "acme", Slice: "payment"}); got != "acme/payment" {
+		t.Fatalf("SliceRefLabel = %q, want acme/payment", got)
+	}
+	if got := SliceRefLabel(nil); got != "" {
+		t.Fatalf("SliceRefLabel(nil) = %q, want empty", got)
+	}
+	for _, raw := range []string{"acme/payment", "acme:payment"} {
+		ref, err := ParseSliceRef(raw)
+		if err != nil {
+			t.Fatalf("ParseSliceRef(%q) failed: %v", raw, err)
+		}
+		if ref.Account != "acme" || ref.Slice != "payment" {
+			t.Fatalf("ParseSliceRef(%q) = %+v, want acme/payment", raw, ref)
+		}
+	}
+	if _, err := ParseSliceRef("//acme/payment"); !IsUserErrorCode(err, "invalid_slice_ref") {
+		t.Fatalf("ParseSliceRef(//acme/payment) = %v, want invalid_slice_ref", err)
+	}
+	if got := FormatDepotPath("/acme/app/main.go"); got != "//acme/app/main.go" {
+		t.Fatalf("FormatDepotPath = %q, want //acme/app/main.go", got)
+	}
+	if got := FormatDepotGlob("/acme/app/**"); got != "//acme/app/**" {
+		t.Fatalf("FormatDepotGlob = %q, want //acme/app/**", got)
+	}
+	for _, raw := range []string{"//acme/services", "/acme/services"} {
+		folder, err := WorkspaceFolder(t.TempDir(), raw)
+		if err != nil || folder != "/acme/services" {
+			t.Fatalf("WorkspaceFolder(%q) = (%q, %v), want (/acme/services, nil)", raw, folder, err)
+		}
 	}
 }

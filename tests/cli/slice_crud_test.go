@@ -26,15 +26,15 @@ func TestCLISliceCRUD(t *testing.T) {
 	runCLI(t, home, workspace, "cs", "create", "--title", "slice crud seed")
 	runCLI(t, home, workspace, "cs", "submit")
 
-	newDirCreated := runCLI(t, home, workspace, "slice", "create", "acme/newdir", "--include", "/acme/payment/newdir")
-	for _, want := range []string{"created slice acme:newdir", "/acme/payment/newdir"} {
+	newDirCreated := runCLI(t, home, workspace, "slice", "create", "acme/newdir", "--include", "//acme/payment/newdir")
+	for _, want := range []string{"created slice acme/newdir", "//acme/payment/newdir"} {
 		if !strings.Contains(newDirCreated, want) {
 			t.Fatalf("new-dir slice create output missing %q:\n%s", want, newDirCreated)
 		}
 	}
 
 	created := runCLI(t, home, workspace, "slice", "create", "acme/docs", "--include", "/acme/payment/docs", "--visibility", "private")
-	for _, want := range []string{"created slice acme:docs", "visibility: private", "/acme/payment/docs"} {
+	for _, want := range []string{"created slice acme/docs", "visibility: private", "//acme/payment/docs"} {
 		if !strings.Contains(created, want) {
 			t.Fatalf("created slice output missing %q:\n%s", want, created)
 		}
@@ -53,14 +53,14 @@ func TestCLISliceCRUD(t *testing.T) {
 	}
 
 	listed := runCLI(t, home, workspace, "slice", "list", "acme")
-	for _, want := range []string{"slices for account acme:", "acme:payment", "acme:docs", "visibility: private", "included paths: /acme/payment/docs"} {
+	for _, want := range []string{"slices for account acme:", "acme/payment", "acme/docs", "visibility: private", "included paths: //acme/payment/docs"} {
 		if !strings.Contains(listed, want) {
 			t.Fatalf("slice list output missing %q:\n%s", want, listed)
 		}
 	}
 
 	info := runCLI(t, home, workspace, "slice", "info", "acme/docs")
-	for _, want := range []string{"ref: acme:docs", "id: slice_", "definition_hash:"} {
+	for _, want := range []string{"ref: acme/docs", "id: slice_", "definition_hash:"} {
 		if !strings.Contains(info, want) {
 			t.Fatalf("slice info output missing %q:\n%s", want, info)
 		}
@@ -72,21 +72,21 @@ func TestCLISliceCRUD(t *testing.T) {
 	}
 
 	paths := strings.TrimSpace(runCLI(t, home, workspace, "slice", "paths", "acme/docs"))
-	if paths != "/acme/payment/docs" {
-		t.Fatalf("slice paths = %q, want /acme/payment/docs", paths)
+	if paths != "//acme/payment/docs" {
+		t.Fatalf("slice paths = %q, want //acme/payment/docs", paths)
 	}
 
 	runCLI(t, home, workspace, "slice", "create", "acme/multi", "--include", "/acme/payment/multi-a,/acme/payment/multi-b")
 	multiPaths := strings.TrimSpace(runCLI(t, home, workspace, "slice", "paths", "acme/multi"))
-	if multiPaths != "/acme/payment/multi-a\n/acme/payment/multi-b" {
+	if multiPaths != "//acme/payment/multi-a\n//acme/payment/multi-b" {
 		t.Fatalf("comma-separated slice paths = %q, want two paths", multiPaths)
 	}
 
 	updated := runCLI(t, home, workspace, "slice", "update", "acme/docs",
-		"--include", "/acme/payment/docs,/acme/payment/docs/archive",
+		"--include", "//acme/payment/docs,//acme/payment/docs/archive",
 		"--visibility", "public",
 	)
-	for _, want := range []string{"updated slice acme:docs", "visibility: public", "/acme/payment/docs/archive"} {
+	for _, want := range []string{"updated slice acme/docs", "visibility: public", "//acme/payment/docs/archive"} {
 		if !strings.Contains(updated, want) {
 			t.Fatalf("slice update output missing %q:\n%s", want, updated)
 		}
@@ -98,7 +98,7 @@ func TestCLISliceCRUD(t *testing.T) {
 	}
 
 	deleted := runCLI(t, home, workspace, "slice", "delete", "acme/docs", "--yes")
-	if !strings.Contains(deleted, "deleted slice acme:docs") {
+	if !strings.Contains(deleted, "deleted slice acme/docs") {
 		t.Fatalf("unexpected delete output:\n%s", deleted)
 	}
 	_, stderr = runCLIFails(t, home, workspace, "slice", "info", "acme/docs")

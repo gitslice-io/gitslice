@@ -174,12 +174,12 @@ alter table api_keys
   add column conversation_id text not null default ''; -- set for per-conversation child keys
 ```
 
-- `gs auth keys create --slice acme:payment --role contributor --expires 7d`.
+- `gs auth keys create --slice acme/payment --role contributor --expires 7d`.
 - **Account-owned agent enrollment (`gs agent enroll`, primary).** An account
   owner or admin enrolls an agent directly inside their account in one RPC
-  (`AuthService.EnrollAgent`), with no separate `<agent>:home` account or
+  (`AuthService.EnrollAgent`), with no separate `<agent>/home` account or
   `/claims` flow:
-  `gs agent enroll --account acme --name release-bot --role contributor --slice acme:payment --write-path 'src/**' --max-changesets 3 --expires 720h`.
+  `gs agent enroll --account acme --name release-bot --role contributor --slice acme/payment --write-path 'src/**' --max-changesets 3 --expires 720h`.
   The server creates the agent subject inside `acme`, attaches the requested
   slice memberships, and mints a scoped capability API key once.
   (`gs agent create` remains as a compatibility path for standalone delegated
@@ -274,13 +274,13 @@ The changeset page shows "web-agent (for nic) via my-ci, conversation …".
 ## API and CLI summary
 
 ```bash
-gs agent enroll --account acme --name release-bot --role contributor --slice acme:payment
-gs slice share acme:payment web-agent --role contributor
-gs slice update acme:payment --required-human-approvals 1
+gs agent enroll --account acme --name release-bot --role contributor --slice acme/payment
+gs slice share acme/payment web-agent --role contributor
+gs slice update acme/payment --required-human-approvals 1
 gs cs collaborators add <cs> api-agent
 gs cs handoff <cs> bob
 gs auto allow <cs>                      # writer: run this contributor revision's checks with secrets
-gs auth keys create --slice acme:payment --role contributor --expires 7d
+gs auth keys create --slice acme/payment --role contributor --expires 7d
 gs status                               # automatically warns on overlapping peer open drafts
 gs diff                                 # also surfaces overlapping peer open drafts
 ```

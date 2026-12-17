@@ -136,10 +136,10 @@ func TestContextInsideWorkspaceJSONAndText(t *testing.T) {
 	if !got.SignedIn || got.SubjectID != "user_alice" || got.ServerAddr != "127.0.0.1:50051" {
 		t.Fatalf("unexpected auth fields: %+v", got)
 	}
-	if got.Workspace == nil || got.Workspace.Root != wsRoot || got.Workspace.Ref != "acme:payment" || got.Workspace.BaseCommitID != "cmt_state" {
+	if got.Workspace == nil || got.Workspace.Root != wsRoot || got.Workspace.Ref != "acme/payment" || got.Workspace.BaseCommitID != "cmt_state" {
 		t.Fatalf("unexpected workspace: %+v", got.Workspace)
 	}
-	if got.ActiveSlice != "acme:payment" || got.ActiveSliceSource != "workspace" {
+	if got.ActiveSlice != "acme/payment" || got.ActiveSliceSource != "workspace" {
 		t.Fatalf("unexpected active slice: %+v", got)
 	}
 
@@ -153,9 +153,9 @@ func TestContextInsideWorkspaceJSONAndText(t *testing.T) {
 	for _, want := range []string{
 		"auth: signed in as user_alice",
 		"workspace: " + wsRoot,
-		"workspace_slice: acme:payment",
+		"workspace_slice: acme/payment",
 		"base_commit: cmt_state",
-		"active_slice: acme:payment (workspace)",
+		"active_slice: acme/payment (workspace)",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("text output missing %q:\n%s", want, text)
@@ -193,7 +193,7 @@ func TestContextOutsideWorkspaceInvitationsAndAuthError(t *testing.T) {
 	}
 	text := app.stdout.String()
 	if !strings.Contains(text, "workspace: none") ||
-		!strings.Contains(text, "active_slice: bob:home (signed_in_home)") ||
+		!strings.Contains(text, "active_slice: bob/home (signed_in_home)") ||
 		!strings.Contains(text, "pending_invitations: acmeorg (admin)") {
 		t.Fatalf("unexpected text output:\n%s", text)
 	}

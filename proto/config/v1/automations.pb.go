@@ -1261,7 +1261,7 @@ func (x *BashCacheSpec) GetPaths() []string {
 // UsesAction invokes a reusable on:[call] automation template.
 type UsesAction struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Path and optional pinned ref/tag to a reusable template YAML file (for example, "/gitslice/automations/github-actions-ci").
+	// Path and optional pinned ref/tag to a reusable template YAML file (for example, "//gitslice/automations/github-actions-ci").
 	Ref string `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
 	// Input values passed to the reusable template (values support ${{ inputs.* }} and ${{ steps.* }} expressions).
 	With          map[string]string `protobuf:"bytes,2,rep,name=with,proto3" json:"with,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`

@@ -191,7 +191,7 @@ func NewTopLevelLandCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 	cmd.Flags().BoolVar(&landStatus, "status", landStatus, "show current land queue status for the changeset")
 	cmd.Flags().BoolVar(&landList, "list", landList, "list entries in the slice's land queue")
 	cmd.Flags().BoolVar(&landIncludeTerminal, "include-terminal", landIncludeTerminal, "with --list, include landed/evicted/errored/canceled entries")
-	cmd.Flags().StringVar(&landSlice, "slice", landSlice, "with --list, slice to inspect (account:slice, defaults to workspace slice)")
+	cmd.Flags().StringVar(&landSlice, "slice", landSlice, "with --list, slice to inspect (account/slice, defaults to workspace slice)")
 	cmd.Flags().BoolVar(&landCancel, "cancel", landCancel, "cancel a queued land request for the changeset")
 	cmd.Flags().BoolVar(&landAutoMerge, "auto-merge", landAutoMerge, "allow automatic merge/rebase onto the latest base if stale")
 	cmd.Flags().BoolVar(&landWaitAll, "wait-all", landWaitAll, "wait for all in-flight required checks when falling back to direct submit")

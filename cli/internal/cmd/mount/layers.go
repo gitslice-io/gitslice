@@ -191,7 +191,7 @@ func (lw *LazyWorkspace) BaseManifest() (*lazyfs.Manifest, error) {
 func (lw *LazyWorkspace) Call(req mountd.ControlRequest) (mountd.ControlReply, error) {
 	reply, err := CallDaemon(lw.app, lw.deps, lw.ID, req)
 	if errors.Is(err, mountd.ErrUnreachable) {
-		return reply, clibase.UserError("lazy_workspace_not_mounted", "cannot reach the mount of the lazy workspace at "+lw.Root+": "+err.Error(), "Mount it again: gs mount "+lw.Rec.Account+":"+lw.Rec.Slice+" "+lw.Root+".")
+		return reply, clibase.UserError("lazy_workspace_not_mounted", "cannot reach the mount of the lazy workspace at "+lw.Root+": "+err.Error(), "Mount it again: gs mount "+lw.Rec.Account+"/"+lw.Rec.Slice+" "+lw.Root+".")
 	}
 	if err != nil && strings.Contains(err.Error(), lazyfs.ErrChanged.Error()) {
 		return reply, clibase.UserError("workspace_changed", "files in the workspace changed while gs was moving it: "+err.Error(), "Nothing was changed; run the command again.")

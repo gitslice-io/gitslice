@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
@@ -321,7 +322,7 @@ func (s *AutomationRunService) resolveRunCodeIntelSlice(
 			return nil, grpcError(err)
 		}
 		if !sliceOverlapsRunFolder(slice, runFolder) {
-			return nil, status.Errorf(codes.PermissionDenied, "slice %s/%s does not overlap automation folder %s", slice.GetRef().GetAccount(), slice.GetRef().GetSlice(), runFolder)
+			return nil, status.Errorf(codes.PermissionDenied, "slice %s/%s does not overlap automation folder %s", slice.GetRef().GetAccount(), slice.GetRef().GetSlice(), model.FormatDepotPath(runFolder))
 		}
 		return slice, nil
 	}

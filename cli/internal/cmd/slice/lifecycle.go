@@ -14,30 +14,30 @@ import (
 // newLifecycleCommands builds gs slice rename, archive and unarchive.
 func newLifecycleCommands(app clibase.App, opts *clibase.Options) []*cobra.Command {
 	renameCmd := &cobra.Command{
-		Use:   "rename <slice|account:slice> <new-name>",
+		Use:   "rename <slice|account/slice> <new-name>",
 		Short: "Rename a slice",
 		Long: "Rename a slice within its account. Its history, members, settings and changesets move with it. " +
 			"The old name keeps working: it resolves to the slice, so Git URLs, Go import paths and existing " +
 			"workspaces do not break, and it stays reserved so no other slice can take it.",
-		Args: clibase.ExactArgs(2, "gs slice rename <slice|account:slice> <new-name>"),
+		Args: clibase.ExactArgs(2, "gs slice rename <slice|account/slice> <new-name>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runRename(app, cmd.Context(), *opts, args[0], args[1])
 		},
 	}
 	archiveCmd := &cobra.Command{
-		Use:   "archive <slice|account:slice>",
+		Use:   "archive <slice|account/slice>",
 		Short: "Archive a slice",
 		Long: "Hide a slice from listings and make it read-only. Its history stays readable and its name stays " +
 			"reserved. gs slice unarchive restores it; gs slice list --archived lists archived slices.",
-		Args: clibase.ExactArgs(1, "gs slice archive <slice|account:slice>"),
+		Args: clibase.ExactArgs(1, "gs slice archive <slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runArchive(app, cmd.Context(), *opts, args[0], true)
 		},
 	}
 	unarchiveCmd := &cobra.Command{
-		Use:   "unarchive <slice|account:slice>",
+		Use:   "unarchive <slice|account/slice>",
 		Short: "Restore an archived slice",
-		Args:  clibase.ExactArgs(1, "gs slice unarchive <slice|account:slice>"),
+		Args:  clibase.ExactArgs(1, "gs slice unarchive <slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runArchive(app, cmd.Context(), *opts, args[0], false)
 		},

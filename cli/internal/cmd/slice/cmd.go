@@ -38,9 +38,9 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	sliceCreateDescription := ""
 	sliceCreateMkdir := false
 	sliceCreateCmd := &cobra.Command{
-		Use:   "create <slice|account:slice>",
+		Use:   "create <slice|account/slice>",
 		Short: "Create a slice",
-		Args:  clibase.ExactArgs(1, "gs slice create <slice|account:slice> [--include /account/path] [--mkdir] [--visibility private|public] [--required-approvals n] [--required-human-approvals n] [--approvers @account/group] [--description text]"),
+		Args:  clibase.ExactArgs(1, "gs slice create <slice|account/slice> [--include //account/path] [--mkdir] [--visibility private|public] [--required-approvals n] [--required-human-approvals n] [--approvers @account/group] [--description text]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runCreate(app, deps, cmd.Context(), *opts, args[0], sliceCreateIncludes, sliceCreateMkdir, sliceCreateVisibility, sliceCreateRequiredApprovals, sliceCreateRequiredHumanApprovals, sliceCreateApprovers, sliceCreateDescription)
 		},
@@ -71,18 +71,18 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	sliceListCmd.Flags().BoolVar(&sliceListArchived, "archived", false, "include archived slices")
 
 	sliceInfoCmd := &cobra.Command{
-		Use:   "info <slice|account:slice>",
+		Use:   "info <slice|account/slice>",
 		Short: "Show slice metadata",
-		Args:  clibase.ExactArgs(1, "gs slice info <slice|account:slice>"),
+		Args:  clibase.ExactArgs(1, "gs slice info <slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runInfo(app, cmd.Context(), *opts, args[0])
 		},
 	}
 
 	slicePathsCmd := &cobra.Command{
-		Use:   "paths <slice|account:slice>",
+		Use:   "paths <slice|account/slice>",
 		Short: "Show slice included paths",
-		Args:  clibase.ExactArgs(1, "gs slice paths <slice|account:slice>"),
+		Args:  clibase.ExactArgs(1, "gs slice paths <slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runPaths(app, cmd.Context(), *opts, args[0])
 		},
@@ -90,9 +90,9 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 
 	sliceHistoryPageSize := 50
 	sliceHistoryCmd := &cobra.Command{
-		Use:   "history <slice|account:slice>",
+		Use:   "history <slice|account/slice>",
 		Short: "Show slice definition history",
-		Args:  clibase.ExactArgs(1, "gs slice history <slice|account:slice> [--page-size n]"),
+		Args:  clibase.ExactArgs(1, "gs slice history <slice|account/slice> [--page-size n]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runHistory(app, cmd.Context(), *opts, args[0], sliceHistoryPageSize)
 		},
@@ -108,9 +108,9 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	var sliceUpdateIncludes []string
 	sliceUpdateDescription := ""
 	sliceUpdateCmd := &cobra.Command{
-		Use:   "update <slice|account:slice>",
+		Use:   "update <slice|account/slice>",
 		Short: "Update slice included paths, visibility, submit settings or description",
-		Args:  clibase.ExactArgs(1, "gs slice update <slice|account:slice> [--include /account/path] [--visibility private|public] [--required-approvals n] [--required-human-approvals n] [--approvers @account/group] [--description text] [--merge-on-submit on|off] [--merge-queue-mode off|path_disjoint_auto_rebase]"),
+		Args:  clibase.ExactArgs(1, "gs slice update <slice|account/slice> [--include //account/path] [--visibility private|public] [--required-approvals n] [--required-human-approvals n] [--approvers @account/group] [--description text] [--merge-on-submit on|off] [--merge-queue-mode off|path_disjoint_auto_rebase]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			visibilityChanged := cmd.Flags().Changed("visibility")
 			includesChanged := cmd.Flags().Changed("include")
@@ -151,12 +151,12 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 
 	sliceDeleteYes := false
 	sliceDeleteCmd := &cobra.Command{
-		Use:   "delete <slice|account:slice>",
+		Use:   "delete <slice|account/slice>",
 		Short: "Delete a slice",
 		Long: "Delete a slice. A slice that has changesets can be deleted too when none of them is open and every path it " +
 			"includes is covered by another slice or holds no files: the changesets stay, so history stays readable " +
 			"on the paths, and the name stays reserved. To hide a slice but keep it, use gs slice archive.",
-		Args: clibase.ExactArgs(1, "gs slice delete <slice|account:slice> --yes"),
+		Args: clibase.ExactArgs(1, "gs slice delete <slice|account/slice> --yes"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runDelete(app, cmd.Context(), *opts, args[0], sliceDeleteYes)
 		},
@@ -165,13 +165,13 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 
 	var ciDaemonAdd, ciDaemonRemove bool
 	sliceSetCIDaemonCmd := &cobra.Command{
-		Use:   "set-runner <slice|account:slice> <daemon-id>",
+		Use:   "set-runner <slice|account/slice> <daemon-id>",
 		Short: "Set the slice runner, or add/remove one in its pool",
 		Long: "Set the runner that executes the slice's containerized automations and checks. A slice can have\n" +
 			"a pool of runners: --add appends one and --remove takes one out. Each run goes to the first\n" +
 			"runner of the pool that is online, and a run waiting on a runner that went away moves to the\n" +
 			"next one. An empty daemon id (\"\") clears the pool.",
-		Args: clibase.ExactArgs(2, "gs slice set-runner <slice|account:slice> <daemon-id> [--add|--remove]"),
+		Args: clibase.ExactArgs(2, "gs slice set-runner <slice|account/slice> <daemon-id> [--add|--remove]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if ciDaemonAdd && ciDaemonRemove {
 				return clibase.UserError("invalid_args", "--add and --remove cannot be used together", "Run the command once for each.")

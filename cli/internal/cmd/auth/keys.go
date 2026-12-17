@@ -84,7 +84,7 @@ Everything else goes to stderr. With --json the object carries "secret".`,
 	keysCreateCmd.Flags().StringVar(&createAgent, "agent", "", "the agent's account name; omit to create a key for yourself")
 	keysCreateCmd.Flags().StringVar(&createName, "name", "", "a label for the key, up to 64 characters (default \"key\")")
 	keysCreateCmd.Flags().StringArrayVar(&createSlices, "slice", nil, "limit key access to a slice (<account>/<slice>); repeatable")
-	keysCreateCmd.Flags().StringArrayVar(&createWritePaths, "write-path", nil, "limit writes to a canonical or single-slice-relative glob (e.g. '/acme/app/src/**' or 'src/**'); repeatable")
+	keysCreateCmd.Flags().StringArrayVar(&createWritePaths, "write-path", nil, "limit writes to a depot or single-slice-relative glob (e.g. '//acme/app/src/**' or 'src/**'); repeatable")
 	keysCreateCmd.Flags().Int32Var(&createMaxChangesets, "max-changesets", 0, "maximum number of changesets this key may create (0 = unlimited)")
 	keysCreateCmd.Flags().StringVar(&createRole, "role", "", "cap maximum role to reader, contributor, or writer")
 	keysCreateCmd.Flags().StringVar(&createExpires, "expires", "", "key lifetime as a duration (e.g. 24h or 7d)")
@@ -224,7 +224,15 @@ func runKeysList(app clibase.App, ctx context.Context, opts clibase.Options, age
 		}
 		writePaths := "-"
 		if len(key.WritePaths) > 0 {
-			writePaths = strings.Join(key.WritePaths, ",")
+			formatted := make([]string, len(key.WritePaths))
+			for i, wp := range key.WritePaths {
+				if strings.HasPrefix(wp, "/") {
+					formatted[i] = clibase.FormatDepotGlob(wp)
+				} else {
+					formatted[i] = wp
+				}
+			}
+			writePaths = strings.Join(formatted, ",")
 		}
 		role := key.MaxRole
 		if role == "" {
@@ -273,6 +281,14 @@ func runKeysCreate(app clibase.App, ctx context.Context, opts clibase.Options, c
 	if err != nil {
 		return clibase.UserError("invalid_role", err.Error(), "Use reader, contributor, or writer.")
 	}
+	wireWritePaths := make([]string, len(createOpts.WritePaths))
+	for i, wp := range createOpts.WritePaths {
+		trimmed := strings.TrimSpace(wp)
+		if strings.HasPrefix(trimmed, "//") {
+			trimmed = "/" + strings.TrimLeft(trimmed, "/")
+		}
+		wireWritePaths[i] = trimmed
+	}
 	var resp *corev1.CreateApiKeyResponse
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
 		var err error
@@ -280,7 +296,7 @@ func runKeysCreate(app clibase.App, ctx context.Context, opts clibase.Options, c
 			Agent:            createOpts.Agent,
 			Name:             createOpts.Name,
 			Slices:           createOpts.Slices,
-			WritePaths:       createOpts.WritePaths,
+			WritePaths:       wireWritePaths,
 			MaxChangesets:    createOpts.MaxChangesets,
 			MaxRole:          maxRole,
 			ExpiresInSeconds: expiresInSeconds,

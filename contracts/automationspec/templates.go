@@ -12,13 +12,13 @@ import (
 )
 
 // UsesRef is a parsed action.uses reference:
-// /<account>[/<dir>...]/<name>[@<tag>|@sha256:<hex>]
-// pointing to the standalone template file /<account>[/<dir>...]/<name>.yaml
-// outside .gitslice/.
+// //<account>[/<dir>...]/<name>[@<tag>|@sha256:<hex>] (single-slash
+// /<account>/... is also accepted) pointing to the standalone template file
+// //<account>[/<dir>...]/<name>.yaml outside .gitslice/.
 type UsesRef struct {
 	Raw     string
 	Account string
-	Folder  string // canonical folder holding <name>.yaml
+	Folder  string // internal canonical folder holding <name>.yaml
 	Name    string // template file base name (without .yaml)
 	ID      string // "<rel>/<name>" relative to account root (or "<name>" at root)
 	Pin     string // "", tag name, or "sha256:<hex>"
@@ -43,7 +43,8 @@ func ValidOutputKey(key string) bool {
 	return outputKeyPattern.MatchString(strings.TrimSpace(key))
 }
 
-// ParseUsesRef parses /<account>[/<dir>...]/<name>[@<tag>|@sha256:<hex>].
+// ParseUsesRef parses //<account>[/<dir>...]/<name>[@<tag>|@sha256:<hex>]
+// (also accepting single-slash /<account>/... for backward compatibility).
 func ParseUsesRef(raw string) (UsesRef, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -59,7 +60,7 @@ func ParseUsesRef(raw string) (UsesRef, error) {
 		}
 	}
 	if !strings.HasPrefix(pathPart, "/") {
-		return UsesRef{}, fmt.Errorf("uses %q: must start with /<account>/...", raw)
+		return UsesRef{}, fmt.Errorf("uses %q: must start with //<account>/... (or /<account>/...)", raw)
 	}
 	if strings.Contains(pathPart, "..") {
 		return UsesRef{}, fmt.Errorf("uses %q: must not contain ..", raw)
@@ -70,7 +71,7 @@ func ParseUsesRef(raw string) (UsesRef, error) {
 	}
 	segs := strings.Split(strings.TrimPrefix(clean, "/"), "/")
 	if len(segs) < 2 {
-		return UsesRef{}, fmt.Errorf("uses %q: expected /<account>[/<folder>]/<name>", raw)
+		return UsesRef{}, fmt.Errorf("uses %q: expected //<account>[/<folder>]/<name>", raw)
 	}
 	for _, seg := range segs {
 		if seg == ".gitslice" {
@@ -431,7 +432,7 @@ type rawTemplateAction struct {
 }
 
 // ParseTemplate parses and validates a standalone reusable automation template
-// YAML file (e.g. /<account>/templates/<name>.yaml). Standalone templates live
+// YAML file (e.g. //<account>/templates/<name>.yaml). Standalone templates live
 // outside .gitslice/ and can only be invoked via action.uses; event triggers,
 // paths, manual policies, checks, concurrency, and nested uses/steps are
 // rejected.

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -60,7 +61,14 @@ func expandSliceIncludedPaths(values []string) ([]string, error) {
 		for _, part := range parts {
 			part = strings.TrimSpace(part)
 			if part == "" {
-				return nil, clibase.UserError("invalid_include", "included path is required", "Pass each included path as --include /account/path, or separate multiple paths with commas.")
+				return nil, clibase.UserError("invalid_include", "included path is required", "Pass each included path as --include //account/path, or separate multiple paths with commas.")
+			}
+			if model.IsDepotPath(part) {
+				normalized, err := model.NormalizeDepotPrefix(part)
+				if err != nil {
+					return nil, clibase.UserError("invalid_include", err.Error(), "Pass each included path as --include //account/path, or separate multiple paths with commas.")
+				}
+				part = normalized
 			}
 			out = append(out, part)
 		}
@@ -116,7 +124,7 @@ func WriteText(w io.Writer, sl *corev1.Slice) error {
 	fmt.Fprintf(w, "definition_hash: %s\n", out.DefinitionHash)
 	fmt.Fprintln(w, "included_paths:")
 	for _, p := range out.IncludedPaths {
-		fmt.Fprintf(w, "  %s\n", p)
+		fmt.Fprintf(w, "  %s\n", clibase.FormatDepotPath(p))
 	}
 	return nil
 }

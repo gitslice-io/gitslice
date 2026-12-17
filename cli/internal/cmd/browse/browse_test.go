@@ -145,11 +145,19 @@ func TestBrowseTargetResolutionAndWorkspaceRelativePaths(t *testing.T) {
 		want string
 	}{
 		{"home page", nil, "https://gitslice.test/"},
-		{"slice ref", []string{"heibot:home"}, "https://gitslice.test/slices/heibot/home"},
-		{"slice ref with path", []string{"heibot:home", "--path", "/heibot/jev-pricing"}, "https://gitslice.test/slices/heibot/home?path=%2Fheibot%2Fjev-pricing"},
-		{"absolute source path", []string{"/heibot/jev-pricing"}, "https://gitslice.test/slices/heibot/home?path=%2Fheibot%2Fjev-pricing"},
-		{"path flag only", []string{"--path", "/heibot/jev-pricing/README.md"}, "https://gitslice.test/slices/heibot/home?path=%2Fheibot%2Fjev-pricing%2FREADME.md"},
-		{"web page", []string{"cs/abc123"}, "https://gitslice.test/cs/abc123"},
+		{"canonical slice ref", []string{"acme/app"}, "https://gitslice.test/slices/acme/app"},
+		{"legacy slice ref", []string{"acme:app"}, "https://gitslice.test/slices/acme/app"},
+		{"legacy slice ref heibot", []string{"heibot:home"}, "https://gitslice.test/slices/heibot/home"},
+		{"canonical slice ref with depot path", []string{"acme/app", "--path", "//acme/app/main.go"}, "https://gitslice.test/slices/acme/app?path=%2Facme%2Fapp%2Fmain.go"},
+		{"legacy slice ref with legacy path", []string{"heibot:home", "--path", "/heibot/jev-pricing"}, "https://gitslice.test/slices/heibot/home?path=%2Fheibot%2Fjev-pricing"},
+		{"canonical depot path", []string{"//acme/app/main.go"}, "https://gitslice.test/slices/acme/home?path=%2Facme%2Fapp%2Fmain.go"},
+		{"depot path matching web route prefix", []string{"//doc/foo"}, "https://gitslice.test/slices/doc/home?path=%2Fdoc%2Ffoo"},
+		{"depot path matching slices route prefix", []string{"//slices/foo"}, "https://gitslice.test/slices/slices/home?path=%2Fslices%2Ffoo"},
+		{"legacy absolute source path", []string{"/acme/app/main.go"}, "https://gitslice.test/slices/acme/home?path=%2Facme%2Fapp%2Fmain.go"},
+		{"legacy absolute source path heibot", []string{"/heibot/jev-pricing"}, "https://gitslice.test/slices/heibot/home?path=%2Fheibot%2Fjev-pricing"},
+		{"path flag only", []string{"--path", "//heibot/jev-pricing/README.md"}, "https://gitslice.test/slices/heibot/home?path=%2Fheibot%2Fjev-pricing%2FREADME.md"},
+		{"web page cs", []string{"cs/abc123"}, "https://gitslice.test/cs/abc123"},
+		{"web page doc", []string{"doc/concepts"}, "https://gitslice.test/doc/concepts"},
 		{"slice page route", []string{"slices/heibot/home?path=/heibot/x"}, "https://gitslice.test/slices/heibot/home?path=%2Fheibot%2Fx"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -176,8 +184,11 @@ func TestBrowseTargetResolutionAndWorkspaceRelativePaths(t *testing.T) {
 	if _, _, err := execBrowse(t, app, clibase.Options{}, Deps{}, "--print", "/heibot/a", "--path", "/heibot/b"); !clibase.IsUserErrorCode(err, "invalid_args") {
 		t.Fatalf("--path with non-slice target err = %v; want invalid_args", err)
 	}
+	if _, _, err := execBrowse(t, app, clibase.Options{}, Deps{}, "--print", "//heibot/a", "--path", "//heibot/b"); !clibase.IsUserErrorCode(err, "invalid_args") {
+		t.Fatalf("--path with depot path target err = %v; want invalid_args", err)
+	}
 
-	// Workspace-relative path resolution.
+	// Workspace-relative path resolution (nested workspace).
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, ".gs"), 0o755); err != nil {
 		t.Fatal(err)
@@ -187,7 +198,10 @@ func TestBrowseTargetResolutionAndWorkspaceRelativePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	sub := filepath.Join(root, "heibot", "jev-pricing")
-	if err := os.MkdirAll(sub, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(sub, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "src", "foo"), []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	wsApp := &stubApp{
@@ -202,6 +216,30 @@ func TestBrowseTargetResolutionAndWorkspaceRelativePaths(t *testing.T) {
 	got, _, err = execBrowse(t, wsApp, clibase.Options{}, Deps{}, "--print", "--web-url", "https://gitslice.test", "model.py")
 	if err != nil || got != "https://gitslice.test/slices/heibot/pricing?path=%2Fheibot%2Fjev-pricing%2Fmodel.py" {
 		t.Fatalf("browse relative = %q, %v", got, err)
+	}
+	// Existing local file matching two-segment slug shape ("src/foo") resolves as a local workspace path, not slice src/foo.
+	got, _, err = execBrowse(t, wsApp, clibase.Options{}, Deps{}, "--print", "--web-url", "https://gitslice.test", "src/foo")
+	if err != nil || got != "https://gitslice.test/slices/heibot/pricing?path=%2Fheibot%2Fjev-pricing%2Fsrc%2Ffoo" {
+		t.Fatalf("browse local existing src/foo = %q, %v", got, err)
+	}
+
+	// Flat workspace: acme/app --path main.go resolves relative to the workspace root prefix.
+	flatRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(flatRoot, ".gs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	flatCfg := workspace.Config{Account: "acme", Slice: "app", Layout: workspace.LayoutFlat, RootPrefix: "/acme/app", IncludedPaths: []string{"/acme/app"}}
+	if err := workspace.WriteJSONFile(filepath.Join(flatRoot, ".gs", "slice.json"), flatCfg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	flatApp := &stubApp{
+		cwd:        flatRoot,
+		userCfgErr: clibase.UserError("not_logged_in", "not logged in", ""),
+		wsCfg:      flatCfg,
+	}
+	got, _, err = execBrowse(t, flatApp, clibase.Options{}, Deps{}, "--print", "--web-url", "https://gitslice.test", "acme/app", "--path", "main.go")
+	if err != nil || got != "https://gitslice.test/slices/acme/app?path=%2Facme%2Fapp%2Fmain.go" {
+		t.Fatalf("browse acme/app --path main.go = %q, %v", got, err)
 	}
 }
 

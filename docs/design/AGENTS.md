@@ -25,22 +25,22 @@ Update the owning document when changing behavior, invariants, data models, or a
 | Git Smart HTTP gateway, projections, push-to-changeset | `05_git_compatibility.md` |
 | Derived indexes, transactional outbox, `server/internal/derived`, `server/internal/commitgraph` | `06_indexing.md` |
 | Per-path CAS, conflict detection, batched submit, `merge_on_submit`, `.gitslice/merge.yaml`, AST/semantic merge | `07_conflict_resolution.md` |
-| Web app (`/gitslice/web`), TanStack Start SSR, routing, design system | `11_web_interface_design.md` |
+| Web app (`//gitslice/web`), TanStack Start SSR, routing, design system | `11_web_interface_design.md` |
 | Accounts, Clerk/OIDC auth, agent registration/claims/invites, API keys, orgs, `server/internal/authz` | `12_account_auth.md` |
 | Stable file/directory identity and move-following history | `13_file_identity_and_move_history.md` |
 | Stacked / dependent changesets, restacking, ordered stack submit | `15_stacked_changesets.md` |
 | Self-hosted runner daemons (`RunnerService` / `cli/internal/runnerd/`), standby doorbell, and scoped patchset conversation attachments | `16_bring_your_own_agent.md` |
 | Product analytics (PostHog) | `18_analytics.md` |
-| Self-hosting, production deployment (Single-VM `/gitslice/ops/vm/`, `deploy/` Compose/Helm), releases, ops | `21_self_hosting.md` |
+| Self-hosting, production deployment (Single-VM `//gitslice/ops/vm/`, `deploy/` Compose/Helm), releases, ops | `21_self_hosting.md` |
 | Line-level blame snapshots and warmer | `27_blame.md` |
 | Benchmark methodology and latest baselines | `28_benchmarks.md` |
 | Lazy workspaces (`gs init --lazy`, `client/lazyfs`, `client/fusefs`, `client/nfsfs`, `cli/mountd`) | `30_lazy_workspaces.md` |
 | Encrypted secrets, scoping, masking, check/automation injection | `33_secrets.md` |
-| `.gitslice/automations.yaml`, CI checks, runner pools (`cli/internal/runnerd/`), `server/internal/events`, `/gitslice/workers/automation-dispatch/`, `/gitslice/workers/doorbell/`, pipelines & templates | `34_automations.md` |
+| `.gitslice/automations.yaml`, CI checks, runner pools (`cli/internal/runnerd/`), `server/internal/events`, `//gitslice/workers/automation-dispatch/`, `//gitslice/workers/doorbell/`, pipelines & templates | `34_automations.md` |
 | Outbound/follower Git mirrors and GitHub PR mirroring | `35_git_mirrors.md` |
 | Multi-agent collaboration, collaborators, handoffs, owners, advisory path intents | `36_multi_agent_collaboration.md` |
 | Stateless range-read code search shards (`server/internal/searchshard`) and commit delta overlay | `42_stateless_code_search.md` |
-| Account-root file-backed slice manifests (`/<account>/.gitslice/slices/<slice>.yaml`) and custom slice path rules | `43_file_backed_slice_config.md` |
+| Account-root file-backed slice manifests (`//<account>/.gitslice/slices/<slice>.yaml`) and custom slice path rules | `43_file_backed_slice_config.md` |
 | Push-based agent notifications (`NotificationService.WatchEvents`), stream keepalives, runner event socket, `gs auto watch` | `44_agent_push_notifications.md` |
 | Warm build-cache slices (`.gitslice/cache.yaml`, `CacheService`), hybrid FastCDC chunking, online object-store GC, and local `gs cache` pruning | `45_warm_build_cache_and_gc.md` |
 

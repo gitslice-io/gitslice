@@ -417,7 +417,7 @@ message BashCacheSpec {
 
 // UsesAction invokes a reusable on:[call] automation template.
 message UsesAction {
-  // Path and optional pinned ref/tag to a reusable template YAML file (for example, "/gitslice/automations/github-actions-ci").
+  // Path and optional pinned ref/tag to a reusable template YAML file (for example, "//gitslice/automations/github-actions-ci").
   string ref = 1 [(field_doc) = {yaml_name: "uses"}];
 
   // Input values passed to the reusable template (values support ${{ inputs.* }} and ${{ steps.* }} expressions).

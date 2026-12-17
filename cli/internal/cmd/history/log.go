@@ -213,7 +213,7 @@ func ResolveCommitLogPath(app clibase.App, deps Deps, raw string) (string, error
 	ws, err := app.ReadWorkspaceConfig()
 	if err != nil {
 		if clibase.IsUserErrorCode(err, "not_in_workspace") {
-			return "", clibase.UserError("invalid_args", "relative log paths require a workspace", "Pass an absolute account-rooted path such as /account/project or run gs log from inside a workspace.")
+			return "", clibase.UserError("invalid_args", "relative log paths require a workspace", "Pass an absolute depot path such as //account/project or run gs log from inside a workspace.")
 		}
 		return "", err
 	}

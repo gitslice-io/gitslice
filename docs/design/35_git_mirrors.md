@@ -14,8 +14,8 @@ and landings, tags, and draft updates propagate automatically.
    `git clone` gives you: one repository with one main branch (the slice's
    default target) and its tags. A mirror maps one slice to one repository. Its
    declarative config (URL, mode, branch, secret *names*) lives in the
-   account-root manifest `/<account>/.gitslice/slices/<slice>.yaml` (outside
-   every custom slice's folders, managed through `<account>:home`; see
+   account-root manifest `//<account>/.gitslice/slices/<slice>.yaml` (outside
+   every custom slice's folders, managed through `<account>/home`; see
    `design/43_file_backed_slice_config.md`), and any changeset adding or
    modifying `mirror.url`, `mirror.mode`, `mirror.token_secret`, or
    `mirror.webhook_secret` requires human account owner/admin approval so a
@@ -25,7 +25,7 @@ and landings, tags, and draft updates propagate automatically.
    `git clone` (design/23), and its image has `git`. A Cloudflare Worker has
    neither `git` nor the CPU time to build packs.
 3. **What is pushed is the slice's projection, rooted like `ops/mirror`.**
-   When the slice has a single root folder (`/gitslice/gitslice`), that folder
+   When the slice has a single root folder (`//gitslice/gitslice`), that folder
    becomes the repository root, as `ops/mirror -subdir` does and as the Go tag
    copies already assume. A slice of several folders is pushed with full
    paths. History is the first-parent history of the default target; each
@@ -58,7 +58,7 @@ gs slice mirror rm acme/app
 - **The user name** sent with the token defaults to `x-access-token`
   (GitHub). GitLab and others take `--username`.
 - **The branch** defaults to `main`.
-- **The web app** links directly to `/<account>/.gitslice/slices/<slice>.yaml`
+- **The web app** links directly to `//<account>/.gitslice/slices/<slice>.yaml`
   from Slice Settings ("Configuration") and shows read-only mirror sync status
   plus "Push now" / "Sync now" triggers.
 - Owners and admins of the slice's account may see and change it, as for
@@ -99,7 +99,7 @@ pushing, `pushed_seq` records what the last good push covered.
    projection's refs. The projection never sees the remote's objects, so they
    cannot end up in its covers.
 3. `ls-remote` reads the remote branch and tags; the branch is fetched.
-4. `server/gitmirror` (the exporter, shared with `/gitslice/ops/mirror`) finds
+4. `server/gitmirror` (the exporter, shared with `//gitslice/ops/mirror`) finds
    the sync point and writes the new commits.
 5. A lazily built projection has commits and trees but not every file
    ([05_git_compatibility.md](05_git_compatibility.md)). Before pushing, the
@@ -117,13 +117,13 @@ is preserved).
 
 | Part | Code |
 | --- | --- |
-| Exporter (shared with `/gitslice/ops/mirror`) | `server/gitmirror` |
+| Exporter (shared with `//gitslice/ops/mirror`) | `server/gitmirror` |
 | Work repository, hydration, credentials | `server/gitcompat/git_mirror.go` |
 | Self request `POST /git/_internal/mirror` | `server/gitcompat/internal_http.go` |
 | Queue, retries, RPCs | `server/service/git_mirror.go`; hooked into `server/internal/events/dispatcher.go` (`Options.Mirrors`) |
 | Storage | `storage.GitMirrorStore` (`server/postgres/git_mirror_store.go`, `server/storage/memory/git_mirrors.go`), `storage.GitHubIdentityStore` (`server/postgres/auth_github.go`, `server/storage/memory/auth_github.go`) |
 | CLI | `cli/internal/cmd/slice/mirror.go` (`gs slice mirror`), `cli/internal/cmd/auth/github.go` (`gs auth github`) |
-| Web | `/gitslice/web/src/components/slices/SliceGitMirrorPanel.tsx`, `/gitslice/web/src/routes/account/GitHubIdentityPanel.tsx` |
+| Web | `//gitslice/web/src/components/slices/SliceGitMirrorPanel.tsx`, `//gitslice/web/src/routes/account/GitHubIdentityPanel.tsx` |
 | Tests | `server/gitmirror` (incl. `github_identity_test.go`), `server/gitcompat/git_mirror_test.go`, `server/service/git_mirror_test.go`, `server/service/auth_github_test.go`, `server/postgres/git_mirror_store_test.go`, `tests/cli/slice_git_mirror_test.go` |
 
 ## Security
@@ -148,7 +148,7 @@ is preserved).
 workflow. Switching:
 
 1. Create `GITHUB_MIRROR_TOKEN` (Contents read/write on
-   `gitslice-io/gitslice` only) on `/gitslice/gitslice`
+   `gitslice-io/gitslice` only) on `//gitslice/gitslice`
    (`gs slice secret set gitslice/gitslice GITHUB_MIRROR_TOKEN`).
 2. `gs slice mirror set gitslice/gitslice --url
    https://github.com/gitslice-io/gitslice.git --token-secret

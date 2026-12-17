@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/contracts/gitslicecfg"
+	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -24,7 +25,7 @@ const maxCASFileBytes = 16 * 1024 * 1024 // 16 MiB
 func cleanCASRepoPath(raw string) (string, error) {
 	p := strings.TrimSpace(raw)
 	if p == "" || !strings.HasPrefix(p, "/") {
-		return "", fmt.Errorf("path must start with '/'")
+		return "", fmt.Errorf("path must start with '//' (or '/')")
 	}
 	cleaned := path.Clean(p)
 	if cleaned == "/" || cleaned == "." || !strings.HasPrefix(cleaned, "/") || strings.Contains(p, "..") {
@@ -71,7 +72,7 @@ func (s *RepositoryService) CompareAndSwapFile(ctx context.Context, req *corev1.
 		return nil, err
 	}
 	if !sliceIncludesPath(slice, cleanPath) {
-		return nil, status.Errorf(codes.PermissionDenied, "path %s is outside slice %s/%s", cleanPath, slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
+		return nil, status.Errorf(codes.PermissionDenied, "path %s is outside slice %s/%s", model.FormatDepotPath(cleanPath), slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
 	}
 	if err := enforceAPIKeyWritePaths(ctx, subjectID, cleanPath); err != nil {
 		return nil, err

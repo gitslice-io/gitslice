@@ -44,7 +44,7 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 		Short: "Show which commit and changeset last changed each line of a file",
 		Long: "Show which commit, and the changeset that landed it, last changed each line of a file at the\n" +
 			"latest commit, following the file across moves. Paths are workspace-relative inside a workspace,\n" +
-			"or account-rooted (/account/...). --json gives line ranges and the commits they name.",
+			"or account-rooted (//account/...). --json gives line ranges and the commits they name.",
 		Args: clibase.ExactArgs(1, "gs blame <path> [--lines start,end] [--slice account/slice]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runBlame(app, cmd.Context(), *opts, args[0], slice, lines)

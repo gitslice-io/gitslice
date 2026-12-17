@@ -159,8 +159,8 @@ func (s *Server) dispatch(ctx context.Context, req request) (any, *rpcError) {
 			"protocolVersion": version,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo":      map[string]any{"name": "gitslice", "version": s.Version},
-			"instructions": "Gitslice tools work on slices of one repository without a checkout. Paths are repository paths " +
-				"such as /acme/app/main.go; a path without a leading slash is taken inside the slice's included folder. " +
+			"instructions": "Gitslice tools work on slices of one repository without a checkout. Paths are depot paths " +
+				"such as //acme/app/main.go (single-slash /acme/app/main.go is also accepted); a path without a leading slash is taken inside the slice's included folder. " +
 				"Changes are changesets: create_changeset makes one (supporting op: \"patch\" search-and-replace as well as " +
 				"write/delete/move/copy/mkdir, and submit: true), update_changeset pushes a new patchset to an open draft " +
 				"(defaulting to overlay mode so untouched edits from the prior patchset are preserved), validate_changeset " +

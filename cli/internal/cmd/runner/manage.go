@@ -22,7 +22,7 @@ func newStatusCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 their labels, CI slices, and any cross-account slice exposures. Within the same
 account, runners match runs_on labels directly without gs runner expose. With
 --slice, also list cross-account runners exposed to that slice.`,
-		Args: clibase.NoArgs("gs runner status [--slice <slice|account:slice>] [--format text|json] [--json]"),
+		Args: clibase.NoArgs("gs runner status [--slice <slice|account/slice>] [--format text|json] [--json]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runStatus(cmd.Context(), app, *opts, statusSlice)
 		},
@@ -42,7 +42,7 @@ gs runner start --account <acct> --label <label> or gs runner label) and do NOT
 need gs runner expose. Use expose only for cross-account sharing: once exposed,
 the owners and admins of that external slice can select it. You must be able to
 read the slice. gs runner unexpose withdraws cross-account sharing.`,
-		Args: clibase.ExactArgs(2, "gs runner expose <runner> <slice|account:slice>"),
+		Args: clibase.ExactArgs(2, "gs runner expose <runner> <slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runExpose(cmd.Context(), app, *opts, args[0], args[1], true)
 		},
@@ -55,7 +55,7 @@ func newUnexposeCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 		Short: "Stop sharing a runner across accounts with a slice",
 		Long: `Withdraw cross-account sharing of a runner with a slice in another account.
 Within the same account, manage label routing with gs runner label instead.`,
-		Args: clibase.ExactArgs(2, "gs runner unexpose <runner> <slice|account:slice>"),
+		Args: clibase.ExactArgs(2, "gs runner unexpose <runner> <slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runExpose(cmd.Context(), app, *opts, args[0], args[1], false)
 		},

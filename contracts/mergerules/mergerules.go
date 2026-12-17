@@ -118,8 +118,8 @@ type rawUnifiedSection struct {
 	Rules         []rawRule `yaml:"rules"`
 }
 
-// Parse reads the legacy .gitslice/merge.yaml file of folder dir (an absolute
-// slice path such as /acme/app).
+// Parse reads the legacy .gitslice/merge.yaml file of folder dir (such as
+// //acme/app; internally /acme/app).
 func Parse(dir string, data []byte) (*File, error) {
 	var raw rawFile
 	dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -355,7 +355,7 @@ func (f *File) MatchBaseChangeRecheck(p string) (Rule, bool) {
 }
 
 // ConfigPaths returns the unified config files that could apply to p, nearest first,
-// bounded at /<account>/.gitslice/config.yaml.
+// bounded at //<account>/.gitslice/config.yaml.
 func ConfigPaths(p string) []string {
 	return gitslicecfg.UnifiedConfigPaths("", p)
 }
@@ -391,7 +391,7 @@ func LookupRuleWithResolver(ctx context.Context, resolver *gitslicecfg.Resolver[
 }
 
 // LookupMergeOnSubmitWithResolver walks candidate folders above p
-// (nearest-first, bounded at /<account>), checking .gitslice/config.yaml first
+// (nearest-first, bounded at //<account>), checking .gitslice/config.yaml first
 // with legacy .gitslice/merge.yaml fallback, and returns the first explicit
 // merge_on_submit setting. ok is false when no ancestor sets merge_on_submit.
 func LookupMergeOnSubmitWithResolver(ctx context.Context, resolver *gitslicecfg.Resolver[*File], treeID, account, p string) (enabled bool, ok bool, err error) {

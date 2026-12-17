@@ -17,7 +17,7 @@ const defaultChangesetRefPrefix = "gitslice/cs-"
 // newMirrorCommand builds gs slice mirror (design/35_git_mirrors.md).
 func newMirrorCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	mirrorCmd := &cobra.Command{
-		Use:   "mirror <slice|account:slice>",
+		Use:   "mirror <slice|account/slice>",
 		Short: "Show, set or push the slice's Git mirror (a copy on GitHub or elsewhere)",
 		Long: "A slice can keep a copy of itself in a Git repository elsewhere, such as GitHub, as a backup\n" +
 			"and for people who read code there. The server pushes every landing and every tag within\n" +
@@ -29,7 +29,7 @@ func newMirrorCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 			"  gs slice mirror set acme/app --url https://github.com/acme/app.git --token-secret GITHUB_MIRROR_TOKEN\n" +
 			"For GitHub, use a fine-grained token with Contents read and write on that one repository.\n" +
 			"Owners and admins of the slice's account manage mirrors.",
-		Args: clibase.ExactArgs(1, "gs slice mirror <slice|account:slice>"),
+		Args: clibase.ExactArgs(1, "gs slice mirror <slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runMirrorShow(app, cmd.Context(), *opts, args[0])
 		},
@@ -38,9 +38,9 @@ func newMirrorCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	var pollInterval int32
 	var mirrorChangesets, openPRs, requireUserIdentity bool
 	setCmd := &cobra.Command{
-		Use:   "set <slice|account:slice> --url <https-url> [--mode push|follow] [--token-secret NAME] [--branch main] [--username name] [--webhook-secret NAME] [--poll-interval SECONDS] [--mirror-changesets] [--open-prs] [--pr-identity author|controller|mirror] [--require-user-identity] [--changeset-ref-prefix PREFIX]",
+		Use:   "set <slice|account/slice> --url <https-url> [--mode push|follow] [--token-secret NAME] [--branch main] [--username name] [--webhook-secret NAME] [--poll-interval SECONDS] [--mirror-changesets] [--open-prs] [--pr-identity author|controller|mirror] [--require-user-identity] [--changeset-ref-prefix PREFIX]",
 		Short: "Configure a slice's Git mirror (push Gitslice -> Git or follow Git -> Gitslice)",
-		Args:  clibase.ExactArgs(1, "gs slice mirror set <slice|account:slice> --url https://github.com/acme/app.git --token-secret GITHUB_MIRROR_TOKEN"),
+		Args:  clibase.ExactArgs(1, "gs slice mirror set <slice|account/slice> --url https://github.com/acme/app.git --token-secret GITHUB_MIRROR_TOKEN"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if url == "" {
 				return clibase.UserError("invalid_args", "--url is required", "Pass the repository's https URL, such as --url https://github.com/acme/app.git.")
@@ -74,19 +74,19 @@ func newMirrorCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	setCmd.Flags().BoolVar(&requireUserIdentity, "require-user-identity", false, "require authors to link a GitHub identity via 'gs auth github' instead of falling back to the shared mirror token")
 	setCmd.Flags().StringVar(&changesetRefPrefix, "changeset-ref-prefix", "", "branch prefix for mirrored draft changesets (default "+defaultChangesetRefPrefix+")")
 	pushCmd := &cobra.Command{
-		Use:     "push <slice|account:slice>",
+		Use:     "push <slice|account/slice>",
 		Aliases: []string{"sync"},
 		Short:   "Push or sync the slice's mirror now, without waiting for a retry or poll",
-		Args:    clibase.ExactArgs(1, "gs slice mirror push <slice|account:slice>"),
+		Args:    clibase.ExactArgs(1, "gs slice mirror push <slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runMirrorPush(app, cmd.Context(), *opts, args[0])
 		},
 	}
 	removeCmd := &cobra.Command{
-		Use:     "rm <slice|account:slice>",
+		Use:     "rm <slice|account/slice>",
 		Aliases: []string{"remove", "delete"},
 		Short:   "Stop mirroring the slice (the remote keeps what it has)",
-		Args:    clibase.ExactArgs(1, "gs slice mirror rm <slice|account:slice>"),
+		Args:    clibase.ExactArgs(1, "gs slice mirror rm <slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runMirrorRemove(app, cmd.Context(), *opts, args[0])
 		},

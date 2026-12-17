@@ -541,7 +541,7 @@ func TestRunLand_AutoPushQueueWaitStatusListCancelAndFallback(t *testing.T) {
 	if err := RunLand(app, deps, context.Background(), clibase.Options{Format: "text"}, "", LandOptions{List: true}); err != nil {
 		t.Fatalf("RunLand --list failed: %v", err)
 	}
-	if !strings.Contains(app.stdout.String(), "land queue for acme:app") || !strings.Contains(app.stdout.String(), "1000000001  queued  pos=1") {
+	if !strings.Contains(app.stdout.String(), "land queue for acme/app") || !strings.Contains(app.stdout.String(), "1000000001  queued  pos=1") {
 		t.Fatalf("unexpected --list output:\n%s", app.stdout.String())
 	}
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -137,16 +138,16 @@ func canonicalSliceIncludedPath(ref *corev1.SliceRef, value string) (string, err
 			return "", fmt.Errorf("%w: %v", ErrInvalid, err)
 		}
 		if ref.Slice != "home" {
-			return "", fmt.Errorf("%w: custom slice cannot include account root %s; choose a subdirectory under /%s (use %s:home for the account root)", ErrInvalid, accountRoot, ref.Account, ref.Account)
+			return "", fmt.Errorf("%w: custom slice cannot include account root %s; choose a subdirectory under %s (use %s/home for the account root)", ErrInvalid, model.FormatDepotPath(accountRoot), model.FormatDepotPath("/"+ref.Account), ref.Account)
 		}
 		cleaned = accountRoot
 	}
 	segments := strings.Split(strings.Trim(cleaned, "/"), "/")
 	if len(segments) == 0 || segments[0] != ref.Account {
-		return "", fmt.Errorf("%w: included path %s must be under /%s", ErrInvalid, cleaned, ref.Account)
+		return "", fmt.Errorf("%w: included path %s must be under %s", ErrInvalid, model.FormatDepotPath(cleaned), model.FormatDepotPath("/"+ref.Account))
 	}
 	if ref.Slice != "home" && len(segments) >= 2 && segments[1] == ".gitslice" {
-		return "", fmt.Errorf("%w: custom slice cannot include %s; account-root .gitslice configuration is managed through %s:home", ErrInvalid, cleaned, ref.Account)
+		return "", fmt.Errorf("%w: custom slice cannot include %s; account-root .gitslice configuration is managed through %s/home", ErrInvalid, model.FormatDepotPath(cleaned), ref.Account)
 	}
 	return cleaned, nil
 }

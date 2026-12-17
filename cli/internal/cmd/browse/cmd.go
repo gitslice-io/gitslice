@@ -33,23 +33,23 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	browsePrint := false
 	browsePath := ""
 	browseCmd := &cobra.Command{
-		Use:   "browse [account:slice | /account/path | workspace/path | web-page]",
+		Use:   "browse [account/slice | //account/path | workspace/path | web-page]",
 		Short: "Open the Gitslice web UI for a slice, path, or page",
 		Long: `Open (or with --print, print) the web UI link for a target.
 
 Targets:
-  (none)              the current workspace's slice, or the web home page
-  account:slice       a slice; add --path to open a file or directory in it
-  /account/some/path  a source path; opened in the most specific slice you
-                      can see that includes it (the account's home slice
-                      otherwise)
-  some/path           a path relative to the current workspace directory
+  (none)               the current workspace's slice, or the web home page
+  account/slice        a slice; add --path to open a file or directory in it
+  //account/some/path  a depot path; opened in the most specific slice you
+                       can see that includes it (the account's home slice
+                       otherwise)
+  some/path            a path relative to the current workspace directory
   cs/<id>, slices/..., doc/..., claims, changesets, conversations
-                      a web app page, as-is
+                       a web app page, as-is
 
 For slice links it checks, when signed in, that the slice and path exist and
 warns on stderr if the slice is private (only signed-in members can open it).`,
-		Args: clibase.MaxArgs(1, "gs browse [account:slice | /account/path | workspace/path | web-page] [--path /account/path] [--web-url url] [--print]"),
+		Args: clibase.MaxArgs(1, "gs browse [account/slice | //account/path | workspace/path | web-page] [--path //account/path] [--web-url url] [--print]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target := ""
 			if len(args) > 0 {
@@ -58,7 +58,7 @@ warns on stderr if the slice is private (only signed-in members can open it).`,
 			return runBrowse(app, deps, cmd.Context(), *opts, browseWebURL, target, browsePath, browsePrint)
 		},
 	}
-	browseCmd.Flags().StringVar(&browsePath, "path", "", "file or directory to open inside the slice (absolute /account/... or workspace-relative)")
+	browseCmd.Flags().StringVar(&browsePath, "path", "", "file or directory to open inside the slice (depot //account/... or workspace-relative)")
 	browseCmd.Flags().StringVar(&browseWebURL, "web-url", browseWebURL, "web UI base URL")
 	browseCmd.Flags().BoolVar(&browsePrint, "print", browsePrint, "print the URL instead of opening a browser")
 

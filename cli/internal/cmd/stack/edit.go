@@ -128,7 +128,7 @@ func RunMoveWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 			if parent.AuthoringSlice != nil && (parent.AuthoringSlice.Account != ws.Account || parent.AuthoringSlice.Slice != ws.Slice) {
 				return clibase.UserError(
 					"slice_mismatch",
-					fmt.Sprintf("target changeset %s belongs to %s:%s, not %s:%s", clibase.FirstNonEmpty(displayChangesetID(parent), parent.Id), parent.AuthoringSlice.Account, parent.AuthoringSlice.Slice, ws.Account, ws.Slice),
+					fmt.Sprintf("target changeset %s belongs to %s/%s, not %s/%s", clibase.FirstNonEmpty(displayChangesetID(parent), parent.Id), parent.AuthoringSlice.Account, parent.AuthoringSlice.Slice, ws.Account, ws.Slice),
 					"Cannot move a changeset onto a changeset in a different slice.",
 				)
 			}

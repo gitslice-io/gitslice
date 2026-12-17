@@ -9,32 +9,33 @@ it names and everything below them.**
 
 | Before | Now |
 | --- | --- |
-| All slices of account `acme` | `/acme` (the account root) |
-| Slice `acme/api`, which includes `/acme/api` | `/acme/api` |
-| (not possible) | `/acme/services/billing` |
+| All slices of account `acme` | `//acme` (the account root) |
+| Slice `acme/api`, which includes `//acme/api` | `//acme/api` |
+| (not possible) | `//acme/services/billing` |
 
 ## Model
 
 ```
 secret
   id            sec_…
-  account       the account that owns it; every path is inside /<account>
+  account       the account that owns it; every path is inside //<account>
   name          ^[A-Z_][A-Z0-9_]*$, the environment variable name; never changes
   value         sealed with secretbox (`enc:v2:` GCM AAD; reads `enc:v1:` too); returned only by the reveal calls, to account admins
-  paths         1 to 50 canonical folders, such as /acme or /acme/services/billing
+  paths         1 to 50 canonical folders, such as //acme or //acme/services/billing
   created_by / updated_by / created_at / updated_at
 ```
 
-- **Paths.** Absolute and canonical, like a slice's included paths
-  (`paths.CanonicalPrefix`): `/acme/services/billing`, no trailing slash. The
-  first segment must be the secret's account, so a secret never reaches
-  another account's code. The account root (`/acme`) is allowed. A folder does
-  not have to exist yet.
+- **Paths.** Canonical depot folders, like a slice's included paths
+  (`paths.CanonicalPrefix`): `//acme/services/billing`, no trailing slash
+  (single-slash `/acme/services/billing` is accepted as an input alias and used
+  in internal storage and RPC payloads). The first segment must be the secret's
+  account, so a secret never reaches another account's code. The account root
+  (`//acme`) is allowed. A folder does not have to exist yet.
 - **Where a secret applies.** At folder `F`, the secrets that apply are those
   with a path that is `F` or an ancestor of `F`.
 - **Precedence.** For each name, the secret whose path is the **longest**
-  prefix of `F` wins. So `DEPLOY_TOKEN` at `/acme` is a default and
-  `DEPLOY_TOKEN` at `/acme/web` overrides it under `/acme/web`. This replaces
+  prefix of `F` wins. So `DEPLOY_TOKEN` at `//acme` is a default and
+  `DEPLOY_TOKEN` at `//acme/web` overrides it under `//acme/web`. This replaces
   "a slice-listed secret beats an all-slices one".
 - **One secret per name per path.** Two secrets with the same name may not
   list the same path (`FailedPrecondition`, naming the secret that has it).
@@ -50,7 +51,7 @@ secret
 
 | Consumer | Folder it asks for |
 | --- | --- |
-| A CI check (`action.bash`) | The folder of the `automations.yaml` that defines it: the directory part of the check id (`web/build` → `/<account>/web`; a root check `test` → `/<account>`) |
+| A CI check (`action.bash`) | The folder of the `automations.yaml` that defines it: the directory part of the check id (`web/build` → `//<account>/web`; a root check `test` → `//<account>`) |
 | Masking a check's output | The same folder as the check |
 | `gs secret env` | The folder that holds the template, or `--path` |
 | `RevealSliceSecrets` (older CLIs) | The slice's included paths (see Compatibility) |
@@ -81,7 +82,7 @@ Exposure is what users need to understand. A secret at path `P` reaches:
   or a folder inside it. Such a writer can add a check that prints the value.
 
 This is wider than a slice scope was: a writer of a slice that includes only
-`/acme/services/billing` can read a secret at `/acme/services`. The account's
+`//acme/services/billing` can read a secret at `//acme/services`. The account's
 admins still decide all of it, because only they create slices, change their
 included paths and choose their CI daemons. The web form, `gs help secrets`,
 the Secrets doc and `SecretScope`'s proto comment say this next to the path
@@ -167,10 +168,11 @@ message SecretScope {
 }
 ```
 
-- **Writes.** The server turns a scope into paths: `paths` as given,
-  `all_slices` as `/<account>`, and each slice in `slices` as its included
-  paths, all merged. Older CLIs (`--slice`, `--all-slices`) therefore keep
-  working. Replies carry only `paths`.
+- **Writes.** The server turns a scope into normalized internal paths: `paths`
+  as given (accepting `//<account>/...` or `/<account>/...`), `all_slices` as
+  `/<account>` (user-facing `//<account>`), and each slice in `slices` as its
+  included paths, all merged. Older CLIs (`--slice`, `--all-slices`) therefore
+  keep working. Replies carry only `paths`.
 - **`RevealSecrets(path, names)`** returns the values of the named secrets that
   apply at `path`, plus the names none does. The caller must be an owner or
   admin of the path's account. 1 to 100 names.
@@ -225,17 +227,17 @@ gs secret env <template> [--path <folder> | --slice <slice>] -o <file> [--force]
 gs slice secret set|rm|ls <slice> ...
 ```
 
-- **Paths.** `--path` takes an absolute folder (`/acme/services/billing`;
-  `/acme` is the whole account). A relative one is refused rather than
-  guessed: in account `gitslice`, `gitslice/web` could mean `/gitslice/web` or
-  `/gitslice/gitslice/web`. The API refuses relative paths too. `--slice` is a
-  shortcut for the slice's included paths. `--all-slices` is kept hidden, as
-  the account root.
+- **Paths.** `--path` takes a canonical depot folder (`//acme/services/billing`;
+  `//acme` is the whole account; single-slash `/acme/...` is accepted as an
+  alias). A relative one is refused rather than guessed: in account `gitslice`,
+  `gitslice/web` could mean `//gitslice/web` or `//gitslice/gitslice/web`. The
+  API refuses relative paths too. `--slice` is a shortcut for the slice's
+  included paths. `--all-slices` is kept hidden, as the account root.
 - **Values.** Read from stdin, minus one trailing newline, or typed hidden when
   stdin is a terminal; never taken as an argument.
 - **`gs secret env`.** Without flags, it asks for the folder that holds the
   template, worked out from the workspace (`gitslice/gitslice/env.prod.template`
-  in a workspace → `/gitslice/gitslice`), through `RevealSecrets`. `--slice`
+  in a workspace → `//gitslice/gitslice`), through `RevealSecrets`. `--slice`
   uses `RevealSliceSecrets`.
 - **Help.** `gs help secrets` explains folders, precedence and exposure.
 
@@ -286,7 +288,7 @@ admins generate the file from a workspace:
 gs secret env gitslice/gitslice/env.prod.template -o .env.prod
 ```
 
-The template sits in `/gitslice/gitslice`, so the secrets that apply there fill
+The template sits in `//gitslice/gitslice`, so the secrets that apply there fill
 it. Access rules enforce: values only to account admins, each call logged
 (`secrets revealed`, with the subject, the path, and the names), never printed
 to a terminal, the file written with mode 600, nothing written when a secret is
@@ -323,7 +325,7 @@ Both ends replace secret values with `***` in a check's log and summary
 - **CLI** (`tests/cli/secrets_test.go`, `cli/internal/cmd/secret/`):
   `--path`, relative paths, `--slice`, `ls`, and `gs secret env` finding the
   template's folder.
-- **Web** (`/gitslice/web/src/components/secrets/Secrets.test.tsx`): listing
+- **Web** (`//gitslice/web/src/components/secrets/Secrets.test.tsx`): listing
   folders, creating with folders, the slice panel's preset folders.
 
 ## Security Enforcement & Future Work

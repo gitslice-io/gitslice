@@ -17,7 +17,7 @@ func NewCommands(app clibase.App, opts *clibase.Options, deps Deps) []*cobra.Com
 	initTrustHooks := false
 	var initPrefetch, initRedirects []string
 	initCmd := &cobra.Command{
-		Use:   "init <slice|account:slice> [dir]",
+		Use:   "init <slice|account/slice> [dir]",
 		Short: "Create a workspace for a slice (auto-sizes eager checkout vs --lazy mount)",
 		Long: `Create a workspace for one slice.
 
@@ -26,7 +26,7 @@ eager checkout for normal slices or a unified --lazy mount for large slices
 (50,000+ files or 1 GiB+). Pass --eager to force a full checkout or --lazy to
 force a lazy mount.
 
-Single-path slices (for example /acme/app) check out flat at the workspace root
+Single-path slices (for example //acme/app) check out flat at the workspace root
 by default so files appear directly at ./README.md. Pass --preserve-root to nest
 files under ./<account>/<folder> (the default for multi-path slices).
 
@@ -52,7 +52,7 @@ or gs unmount, gs mount <dir> brings the workspace back with its edits.
 the background; --redirect <path> (relative to the mount, repeatable) redirects
 heavy build-output directories onto native local disk; --read-only refuses
 writes.`,
-		Args: clibase.MaxArgs(2, "gs init <slice|account:slice> [dir] [--eager|--lazy] [--preserve-root] [--changeset <id-or-handle>] [--warm-cache] [--trust-hooks]  |  gs init --changeset <id-or-handle> [dir]"),
+		Args: clibase.MaxArgs(2, "gs init <slice|account/slice> [dir] [--eager|--lazy] [--preserve-root] [--changeset <id-or-handle>] [--warm-cache] [--trust-hooks]  |  gs init --changeset <id-or-handle> [dir]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sliceArg, dirArg, err := ParseInitPositionalArgs(args, initChangeset)
 			if err != nil {
@@ -161,10 +161,10 @@ writes.`,
 	workspaceInitConvID := ""
 	workspaceInitPreserveRoot := false
 	workspaceInitCmd := &cobra.Command{
-		Use:    "init <slice|account:slice>",
+		Use:    "init <slice|account/slice>",
 		Short:  "Bind the current directory to a slice",
 		Hidden: true,
-		Args:   clibase.ExactArgs(1, "gs workspace init <slice|account:slice>"),
+		Args:   clibase.ExactArgs(1, "gs workspace init <slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return RunInitWithOptions(app, deps, cmd.Context(), *opts, args[0], InitOptions{
 				AgentConversationID: workspaceInitConvID,
