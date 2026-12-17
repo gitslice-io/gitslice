@@ -15,6 +15,13 @@ import (
 // PrintChangesetDetails prints a human-readable summary of cs, optionally
 // including validation/explain details.
 func PrintChangesetDetails(w io.Writer, cs *corev1.Changeset, explain bool) {
+	PrintChangesetDetailsWithOptions(w, cs, explain, ShowFlags{}, nil)
+}
+
+// PrintChangesetDetailsWithOptions prints a human-readable summary of cs with
+// optional compaction flags (--brief/--no-edits), readiness checklist, and
+// validation/explain details.
+func PrintChangesetDetailsWithOptions(w io.Writer, cs *corev1.Changeset, explain bool, flags ShowFlags, readiness *ReadinessSummary) {
 	fmt.Fprintf(w, "changeset: %s\n", clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id))
 	fmt.Fprintf(w, "status: %s\n", cs.Status)
 	if cs.SubmitBlockedReason != "" {
@@ -23,7 +30,7 @@ func PrintChangesetDetails(w io.Writer, cs *corev1.Changeset, explain bool) {
 	if cs.Title != "" {
 		fmt.Fprintf(w, "title: %s\n", cs.Title)
 	}
-	if cs.Description != "" {
+	if cs.Description != "" && !flags.Brief {
 		fmt.Fprintf(w, "description:\n%s\n", IndentLines(cs.Description, "  "))
 	}
 	authorLine := model.FormatActorAttribution(EffectiveChangesetAttribution(cs), cs.Author)
@@ -80,11 +87,15 @@ func PrintChangesetDetails(w io.Writer, cs *corev1.Changeset, explain bool) {
 			fmt.Fprintf(w, "github_pr: #%d (%s)\n", pr.GetNumber(), state)
 		}
 	}
-	if len(cs.AffectedPaths) > 0 && !sameAsOnlyPatchsetPaths(cs) {
+	if readiness != nil {
+		PrintReadinessSummary(w, readiness)
+	}
+	omitPaths := flags.Brief || flags.NoEdits
+	if len(cs.AffectedPaths) > 0 && !omitPaths && !sameAsOnlyPatchsetPaths(cs) {
 		fmt.Fprintln(w, "affected_paths:")
 		printIndentedPaths(w, cs.AffectedPaths, "  ")
 	}
-	PrintPatchsets(w, cs)
+	printPatchsetsColor(w, cs, false, omitPaths)
 	if explain {
 		PrintChangesetExplain(w, cs)
 	}
@@ -108,11 +119,15 @@ func PrintChangesetOneLine(w io.Writer, cs *corev1.Changeset) {
 
 // PrintPatchsets prints patchset summaries without ANSI color.
 func PrintPatchsets(w io.Writer, cs *corev1.Changeset) {
-	PrintPatchsetsColor(w, cs, false)
+	printPatchsetsColor(w, cs, false, false)
 }
 
 // PrintPatchsetsColor prints patchset summaries with optional ANSI color.
 func PrintPatchsetsColor(w io.Writer, cs *corev1.Changeset, color bool) {
+	printPatchsetsColor(w, cs, color, false)
+}
+
+func printPatchsetsColor(w io.Writer, cs *corev1.Changeset, color, omitPaths bool) {
 	fmt.Fprintln(w, "revisions:")
 	if len(cs.Patchsets) == 0 {
 		fmt.Fprintln(w, "  none")
@@ -136,7 +151,7 @@ func PrintPatchsetsColor(w io.Writer, cs *corev1.Changeset, color bool) {
 		if convLine := formatConversationSummaryLine(patchset.GetConversationSummary()); convLine != "" {
 			fmt.Fprintf(w, "    conversation: %s\n", convLine)
 		}
-		if len(changed) > 0 {
+		if !omitPaths && len(changed) > 0 {
 			printIndentedPathsColor(w, changed, "    ", color)
 		}
 	}

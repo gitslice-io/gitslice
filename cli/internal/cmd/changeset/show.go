@@ -36,9 +36,17 @@ type ChangesetOutput struct {
 	Submit *SubmitDependenciesOutput `json:"submit,omitempty"`
 	// Checks are the current patchset's check runs (gs cs status), the
 	// latest attempt of each.
-	Checks          []CheckOutput             `json:"checks,omitempty"`
-	OverlapWarnings []OverlapWarningOutput    `json:"overlap_warnings,omitempty"`
-	Conversation    *AttachConversationOutput `json:"conversation,omitempty"`
+	Checks           []CheckOutput                    `json:"checks,omitempty"`
+	ApprovalStatus   *corev1.ApprovalStatus           `json:"approval_status,omitempty"`
+	CIApprovalStatus *corev1.PatchsetCIApprovalStatus `json:"ci_approval_status,omitempty"`
+	Readiness        *ReadinessSummary                `json:"readiness,omitempty"`
+	OverlapWarnings  []OverlapWarningOutput           `json:"overlap_warnings,omitempty"`
+	Conversation     *AttachConversationOutput        `json:"conversation,omitempty"`
+}
+
+type changesetShowJSON struct {
+	*corev1.Changeset
+	Readiness *ReadinessSummary `json:"readiness,omitempty"`
 }
 
 // CheckOutput summarizes a single check run on a patchset.
@@ -60,9 +68,18 @@ func CurrentPatchsetChecks(ctx context.Context, conn *grpc.ClientConn, changeset
 	if err != nil {
 		return nil
 	}
-	latest := mcpserver.LatestPatchsetCheckRuns(res.GetRuns(), patchsetID)
-	out := make([]CheckOutput, 0, len(latest))
-	for _, run := range latest {
+	return checkOutputsFromRuns(mcpserver.LatestPatchsetCheckRuns(res.GetRuns(), patchsetID))
+}
+
+func checkOutputsFromRuns(runs []*corev1.CheckRun) []CheckOutput {
+	if len(runs) == 0 {
+		return nil
+	}
+	out := make([]CheckOutput, 0, len(runs))
+	for _, run := range runs {
+		if run == nil {
+			continue
+		}
 		out = append(out, CheckOutput{Name: run.GetCheckName(), Status: run.GetStatus(), RunID: run.GetId(), Daemon: run.GetDaemonName()})
 	}
 	return out
@@ -93,11 +110,15 @@ func RunChangesetStatus(app clibase.App, deps Deps, ctx context.Context, opts cl
 			SubmittedAttribution: cs.SubmittedAttribution,
 			SubmitBlockedReason:  DisplaySubmitBlockedReason(cs.SubmitBlockedReason),
 			SubmitRequirements:   CurrentPatchsetSubmitRequirements(cs),
+			ApprovalStatus:       cs.GetApprovalStatus(),
+			CIApprovalStatus:     cs.GetCiApprovalStatus(),
 			Title:                cs.Title,
 			Description:          cs.Description,
 		}
-		if cs.Status != "submitted" && cs.Status != "abandoned" {
-			output.Checks = CurrentPatchsetChecks(s.Ctx(), s.Conn(), cs.Id, cs.CurrentPatchsetId)
+		if !isTerminalChangesetStatus(cs.Status) {
+			readinessData := FetchReadinessData(s.Ctx(), s, cs)
+			output.Checks = checkOutputsFromRuns(readinessData.CheckRuns)
+			output.Readiness = BuildReadinessSummary(cs, readinessData)
 		}
 		if opts.JSONOutput() {
 			return app.WriteJSONOutput(opts, output)
@@ -119,7 +140,9 @@ func RunChangesetStatus(app clibase.App, deps Deps, ctx context.Context, opts cl
 			fmt.Fprintf(app.Stdout(), "revision: v%d\n", cs.CurrentPatchsetNumber)
 		}
 		PrintSubmitRequirements(app.Stdout(), CurrentPatchsetSubmitRequirements(cs))
-		if len(output.Checks) > 0 {
+		if output.Readiness != nil {
+			PrintReadinessSummary(app.Stdout(), output.Readiness)
+		} else if len(output.Checks) > 0 {
 			fmt.Fprintln(app.Stdout(), "checks:")
 			for _, check := range output.Checks {
 				if check.Daemon != "" {
@@ -143,19 +166,37 @@ func RunShowChangeset(app clibase.App, deps Deps, ctx context.Context, opts clib
 
 // RunChangesetShow shows changeset details for requestedID.
 func RunChangesetShow(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, requestedID string) error {
+	return RunChangesetShowWithFlags(app, deps, ctx, opts, requestedID, ShowFlags{})
+}
+
+// RunChangesetShowWithFlags shows changeset details for requestedID with optional
+// output compaction flags (--brief / --no-edits).
+func RunChangesetShowWithFlags(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, requestedID string, flags ShowFlags) error {
 	return deps.withChangesetSession(app, ctx, requestedID, func(s clibase.Session, target Target) error {
 		cs, err := s.GetChangeset(target.ChangesetID)
 		if err != nil {
 			return err
 		}
 		cs.SubmitBlockedReason = DisplaySubmitBlockedReason(cs.SubmitBlockedReason)
+		var readiness *ReadinessSummary
+		if !isTerminalChangesetStatus(cs.Status) {
+			readinessData := FetchReadinessData(s.Ctx(), s, cs)
+			readiness = BuildReadinessSummary(cs, readinessData)
+		}
+		displayCS := CompactChangesetForShow(cs, flags)
 		if opts.JSONOutput() {
-			return app.WriteJSONOutput(opts, cs)
+			if readiness != nil {
+				return app.WriteJSONOutput(opts, changesetShowJSON{
+					Changeset: displayCS,
+					Readiness: readiness,
+				})
+			}
+			return app.WriteJSONOutput(opts, displayCS)
 		}
 		if opts.Quiet {
 			return nil
 		}
-		PrintChangesetDetails(app.Stdout(), cs, false)
+		PrintChangesetDetailsWithOptions(app.Stdout(), displayCS, false, flags, readiness)
 		return nil
 	})
 }
@@ -168,13 +209,24 @@ func RunChangesetExplain(app clibase.App, deps Deps, ctx context.Context, opts c
 			return err
 		}
 		cs.SubmitBlockedReason = DisplaySubmitBlockedReason(cs.SubmitBlockedReason)
+		var readiness *ReadinessSummary
+		if !isTerminalChangesetStatus(cs.Status) {
+			readinessData := FetchReadinessData(s.Ctx(), s, cs)
+			readiness = BuildReadinessSummary(cs, readinessData)
+		}
 		if opts.JSONOutput() {
+			if readiness != nil {
+				return app.WriteJSONOutput(opts, changesetShowJSON{
+					Changeset: cs,
+					Readiness: readiness,
+				})
+			}
 			return app.WriteJSONOutput(opts, cs)
 		}
 		if opts.Quiet {
 			return nil
 		}
-		PrintChangesetDetails(app.Stdout(), cs, true)
+		PrintChangesetDetailsWithOptions(app.Stdout(), cs, true, ShowFlags{}, readiness)
 		return nil
 	})
 }

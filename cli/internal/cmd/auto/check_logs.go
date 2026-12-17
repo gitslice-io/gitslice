@@ -16,36 +16,45 @@ import (
 	"google.golang.org/grpc"
 )
 
-func runCheckLogs(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, changeset, target string, follow bool, tail int, grepPattern string, grepContext int) error {
-	var re *regexp.Regexp
-	if strings.TrimSpace(grepPattern) != "" {
-		var err error
-		re, err = regexp.Compile(grepPattern)
-		if err != nil {
-			return clibase.UserError("invalid_args", fmt.Sprintf("invalid --grep regular expression %q: %v", grepPattern, err), "Pass a valid Go regular expression to --grep.")
-		}
-		if grepContext < 0 {
-			return clibase.UserError("invalid_args", "--context must be zero or greater", "Pass a non-negative integer to --context.")
-		}
+func runCheckLogs(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, changeset, target string, follow bool, filter LogFilterOptions) error {
+	re, err := filter.Validate()
+	if err != nil {
+		return err
 	}
 	return app.WithSession(ctx, func(s clibase.Session) error {
 		run, err := resolveCheckRun(app, deps, s, changeset, target)
 		if err != nil {
 			return err
 		}
-		if re != nil || tail > 0 {
-			text, err := checkRunLog(deps, ctx, s.Conn(), s.Config(), run, follow)
+		if filter.Active() || opts.JSONOutput() {
+			raw, err := checkRunLog(deps, ctx, s.Conn(), s.Config(), run, follow)
 			if err != nil {
 				return err
 			}
-			if re != nil {
-				text = GrepLines(text, re, grepContext)
+			text := FilterLogText(raw, filter, re)
+			if opts.JSONOutput() {
+				payload := map[string]any{
+					"run_id":     run.GetId(),
+					"check_name": run.GetCheckName(),
+					"status":     run.GetStatus(),
+					"log":        text,
+				}
+				if filter.Failures {
+					payload["failures_only"] = true
+				}
+				return app.WriteJSONOutput(opts, payload)
 			}
-			if tail > 0 {
-				text = tailLines(text, tail)
+			if opts.Quiet {
+				return nil
+			}
+			if filter.Failures && text == "" && strings.TrimSpace(raw) != "" {
+				fmt.Fprintln(app.Stderr(), "note: no failure lines matched; omit --failures or pass --tail <n> to inspect the log")
 			}
 			_, err = io.WriteString(app.Stdout(), text)
 			return err
+		}
+		if opts.Quiet {
+			return nil
 		}
 		return streamCheckRunLog(deps, ctx, s.Conn(), s.Config(), run, follow, app.Stdout())
 	})

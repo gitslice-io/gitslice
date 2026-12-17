@@ -205,18 +205,26 @@ func newCSStatusCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 }
 
 func newCSShowCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
-	return &cobra.Command{
+	csShowBrief := false
+	csShowNoEdits := false
+	cmd := &cobra.Command{
 		Use:   "show [changeset]",
 		Short: "Show changeset details",
-		Args:  clibase.MaxArgs(1, "gs cs show [changeset]"),
+		Args:  clibase.MaxArgs(1, "gs cs show [changeset] [--brief] [--no-edits]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := ""
 			if len(args) > 0 {
 				id = args[0]
 			}
-			return RunChangesetShow(app, deps, cmd.Context(), *opts, id)
+			return RunChangesetShowWithFlags(app, deps, cmd.Context(), *opts, id, ShowFlags{
+				Brief:   csShowBrief,
+				NoEdits: csShowNoEdits,
+			})
 		},
 	}
+	cmd.Flags().BoolVar(&csShowBrief, "brief", csShowBrief, "show a compact summary (with --json, omits patchsets[].file_edits, coverage, path_bases, read_set, and write_set)")
+	cmd.Flags().BoolVar(&csShowNoEdits, "no-edits", csShowNoEdits, "omit per-file edit listings (with --json, omits patchsets[].file_edits and coverage)")
+	return cmd
 }
 
 func newCSLinkCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {

@@ -183,30 +183,37 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 		},
 	}
 
-	var logsFollow bool
+	var logsFollow, logsFailures bool
 	var logsChangeset, logsEvent, logsGrep string
 	var logsTail, logsContext int
 	logsCmd := &cobra.Command{
 		Use:   "logs [changeset] <run-id|automation>",
 		Short: "Print an automation or check run's log (by run id, or by changeset and automation name)",
-		Args:  clibase.RangeArgs(0, 2, "gs automation logs <run-id> [--follow] [--tail n] [--grep pattern] [--context n] | gs automation logs --changeset <id> [automation] [--event push] [--follow]"),
+		Args:  clibase.RangeArgs(0, 2, "gs automation logs <run-id> [--follow] [--tail n] [--failures] [--grep pattern] [--context n] | gs automation logs --changeset <id> [automation] [--event push] [--follow]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cs, target, err := resolveAutomationLogsArgs(logsChangeset, args)
 			if err != nil {
 				return err
 			}
-			if strings.HasPrefix(target, "run_") {
-				return runCheckLogs(app, deps, cmd.Context(), *opts, cs, target, logsFollow, logsTail, logsGrep, logsContext)
+			filter := LogFilterOptions{
+				Tail:        logsTail,
+				Grep:        logsGrep,
+				GrepContext: logsContext,
+				Failures:    logsFailures,
 			}
-			return runLogsFiltered(app, deps, cmd.Context(), *opts, cs, target, logsEvent, logsFollow, logsTail, logsGrep, logsContext)
+			if strings.HasPrefix(target, "run_") {
+				return runCheckLogs(app, deps, cmd.Context(), *opts, cs, target, logsFollow, filter)
+			}
+			return runLogsFiltered(app, deps, cmd.Context(), *opts, cs, target, logsEvent, logsFollow, filter)
 		},
 	}
 	logsCmd.Flags().StringVar(&logsChangeset, "changeset", "", "resolve the automation run belonging to this changeset")
 	logsCmd.Flags().StringVar(&logsEvent, "event", "", "with --changeset, filter by event kind (e.g. push)")
 	logsCmd.Flags().BoolVarP(&logsFollow, "follow", "f", false, "stream logs until the run finishes")
 	logsCmd.Flags().IntVar(&logsTail, "tail", 0, "print only the last n lines")
+	logsCmd.Flags().BoolVar(&logsFailures, "failures", false, "extract failing test and error excerpts while omitting INFO/DEBUG noise")
 	logsCmd.Flags().StringVar(&logsGrep, "grep", "", "print only lines matching this regular expression")
-	logsCmd.Flags().IntVar(&logsContext, "context", 0, "with --grep, include n lines of surrounding context")
+	logsCmd.Flags().IntVar(&logsContext, "context", 0, "with --grep or --failures, include n lines of surrounding context")
 
 	var runAccount, runRef, runChangeset string
 	var runInputs []string

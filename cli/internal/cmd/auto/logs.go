@@ -3,7 +3,6 @@ package auto
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -255,35 +254,25 @@ func linkedCheckRunForAutomation(app clibase.App, ctx context.Context, runID str
 	return checkRunID
 }
 
-func runLogsFiltered(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, changeset, target, eventKind string, follow bool, tail int, grepPattern string, grepContext int) error {
-	if tail < 0 {
-		return clibase.UserError("invalid_args", "--tail must be non-negative", "Pass --tail <n> with n >= 0.")
-	}
-	if grepContext < 0 {
-		return clibase.UserError("invalid_args", "--context must be non-negative", "Pass --context <n> with n >= 0.")
-	}
-	var re *regexp.Regexp
-	if strings.TrimSpace(grepPattern) != "" {
-		var err error
-		re, err = regexp.Compile(grepPattern)
-		if err != nil {
-			return clibase.UserError("invalid_args", fmt.Sprintf("invalid --grep regular expression %q: %v", grepPattern, err), "Pass a valid Go regular expression to --grep.")
-		}
+func runLogsFiltered(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, changeset, target, eventKind string, follow bool, filter LogFilterOptions) error {
+	re, err := filter.Validate()
+	if err != nil {
+		return err
 	}
 	runID, collapsedFrom, err := resolveAutomationLogRun(app, ctx, changeset, target, eventKind, follow)
 	if err != nil {
 		if target != "" && !strings.HasPrefix(target, "arun_") {
-			return runCheckLogs(app, deps, ctx, opts, changeset, target, follow, tail, grepPattern, grepContext)
+			return runCheckLogs(app, deps, ctx, opts, changeset, target, follow, filter)
 		}
 		return err
 	}
 	if strings.HasPrefix(runID, "run_") {
-		return runCheckLogs(app, deps, ctx, opts, changeset, runID, follow, tail, grepPattern, grepContext)
+		return runCheckLogs(app, deps, ctx, opts, changeset, runID, follow, filter)
 	}
 	if linked := linkedCheckRunForAutomation(app, ctx, runID); linked != "" {
-		return runCheckLogs(app, deps, ctx, opts, changeset, linked, follow, tail, grepPattern, grepContext)
+		return runCheckLogs(app, deps, ctx, opts, changeset, linked, follow, filter)
 	}
-	if re == nil && tail == 0 {
+	if !filter.Active() {
 		return streamResolvedAutomationLogs(app, ctx, opts, changeset, runID, collapsedFrom, follow)
 	}
 	if collapsedFrom != "" && !opts.Quiet && !opts.JSONOutput() {
@@ -310,17 +299,22 @@ func runLogsFiltered(app clibase.App, deps Deps, ctx context.Context, opts cliba
 	for _, l := range all {
 		b.WriteString(l.Chunk)
 	}
-	text := b.String()
-	if re != nil {
-		text = GrepLines(text, re, grepContext)
-	}
-	if tail > 0 {
-		text = tailLines(text, tail)
-	}
+	raw := b.String()
+	text := FilterLogText(raw, filter, re)
 	if opts.JSONOutput() {
-		return app.WriteJSONOutput(opts, map[string]any{"run_id": runID, "log": text})
+		payload := map[string]any{"run_id": runID, "log": text}
+		if collapsedFrom != "" {
+			payload["collapsed_from"] = collapsedFrom
+		}
+		if filter.Failures {
+			payload["failures_only"] = true
+		}
+		return app.WriteJSONOutput(opts, payload)
 	}
 	if !opts.Quiet {
+		if filter.Failures && text == "" && strings.TrimSpace(raw) != "" {
+			fmt.Fprintln(app.Stderr(), "note: no failure lines matched; omit --failures or pass --tail <n> to inspect the log")
+		}
 		fmt.Fprint(app.Stdout(), text)
 	}
 	return nil
