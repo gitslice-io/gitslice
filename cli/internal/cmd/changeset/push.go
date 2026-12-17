@@ -27,6 +27,7 @@ type PushOptions struct {
 	NoVerify       bool
 	Land           bool
 	Wait           bool
+	NoWatch        bool
 	WatchTimeout   time.Duration
 	AutoMerge      bool
 	Empty          EmptyChangesetOptions
@@ -140,6 +141,7 @@ func RunPush(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 	return RunLand(app, deps, ctx, opts, "", LandOptions{
 		NoPush:           true,
 		Wait:             pushOpts.Wait,
+		NoWatch:          pushOpts.NoWatch,
 		WatchTimeout:     pushOpts.WatchTimeout,
 		AutoMerge:        pushOpts.AutoMerge,
 		WaitForChecks:    true,

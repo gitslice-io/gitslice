@@ -160,6 +160,29 @@ func (r Runner) autoDeps() auto.Deps {
 			}
 			return target.ChangesetID, nil
 		},
+		LandChangeset: func(ctx context.Context, opts clibase.Options, changesetID string, landOpts auto.LandRelandOptions) (auto.LandRelandResult, error) {
+			out, err := changeset.RunLandEntry(r.asApp(), r.changesetDeps(), ctx, opts, changesetID, changeset.LandOptions{
+				NoPush:         true,
+				Wait:           landOpts.Wait,
+				NoWatch:        landOpts.NoWatch,
+				WatchTimeout:   landOpts.WatchTimeout,
+				AutoMerge:      landOpts.AutoMerge,
+				WaitForChecks:  true,
+				SuppressOutput: landOpts.SuppressOutput,
+			})
+			return auto.LandRelandResult{
+				ID:            out.ID,
+				ChangesetID:   out.ChangesetID,
+				Changeset:     out.Changeset,
+				State:         out.State,
+				Position:      out.Position,
+				CommitID:      out.CommitID,
+				TargetRef:     out.TargetRef,
+				FailureReason: out.FailureReason,
+				LastError:     out.LastError,
+				WebURL:        out.WebURL,
+			}, err
+		},
 	}
 }
 

@@ -71,6 +71,9 @@ type Deps struct {
 	// ResolveChangesetID resolves requestedID (falling back to workspace current changeset)
 	// inside an active session. Optional: falls back to local workspace state resolution.
 	ResolveChangesetID func(s clibase.Session, requestedID string) (string, error)
+	// LandChangeset enqueues (and optionally watches) a changeset in the land
+	// queue for `gs auto rerun --reland` (bridged to changeset.RunLandEntry by root cli).
+	LandChangeset func(ctx context.Context, opts clibase.Options, changesetID string, landOpts LandRelandOptions) (LandRelandResult, error)
 }
 
 func (d Deps) authContext(ctx context.Context, cfg workspace.UserConfig) context.Context {
@@ -106,7 +109,9 @@ func (d Deps) withChangesetSession(app clibase.App, ctx context.Context, request
 func resolveLocalChangesetID(app clibase.App, requestedID string) (string, error) {
 	requestedID = strings.TrimSpace(requestedID)
 	if requestedID != "" {
-		if _, err := app.ReadWorkspaceConfig(); err != nil && !clibase.IsUserErrorCode(err, "not_in_workspace") {
+		if _, err := app.ReadWorkspaceConfig(); err != nil &&
+			!clibase.IsUserErrorCode(err, "not_in_workspace") &&
+			!errors.Is(err, workspace.ErrNotInWorkspace) {
 			return "", err
 		}
 		return requestedID, nil
@@ -253,38 +258,62 @@ Before an automation lands, try it in one of two ways:
 	runCmd.Flags().StringArrayVar(&runSecrets, "secret", nil, "with --local: NAME=value for a secret the automation lists (repeatable)")
 	runCmd.Flags().StringArrayVar(&runCallbacks, "callback", nil, "with --local: a file whose contents are POSTed to onCallback after onEvent (repeatable, in order)")
 
-	var rerunFailed bool
+	var rerunFailed, rerunReland, rerunWait, rerunNoWatch bool
 	var rerunChangeset string
+	rerunWatchTimeout := "15m"
 	rerunCmd := &cobra.Command{
 		Use:   "rerun [changeset] [run-id|automation]",
-		Short: "Run a finished automation/check run again, or rerun all --failed runs on a changeset",
-		Args:  clibase.RangeArgs(0, 2, "gs automation rerun <run-id> | gs automation rerun [changeset] <automation> | gs automation rerun [changeset] --failed"),
+		Short: "Rerun a check or automation by name or run id, or rerun all --failed runs on a changeset",
+		Long: "Rerun a check or automation on a changeset by check/automation name (no run_... id or local workspace required " +
+			"when --changeset or a positional changeset id is passed), by explicit run id (run_... / arun_...), " +
+			"or rerun all failed runs on the current patchset with --failed.\n\n" +
+			"Pass --reland to automatically enqueue the changeset in the land queue so it auto-merges once checks pass; " +
+			"combine --reland with --wait or --watch-timeout to block with live check progress until landed or evicted.",
+		Args: clibase.RangeArgs(0, 2, "gs automation rerun <run-id> [--reland] | gs automation rerun [--changeset <id>] <check-or-automation> [--reland] | gs automation rerun [--changeset <id>] --failed [--reland [--wait | --no-watch] [--watch-timeout 15m]]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if rerunFailed {
-				cs := strings.TrimSpace(rerunChangeset)
-				if len(args) > 1 {
-					return clibase.UserError("invalid_args", "cannot pass a specific run-id together with --failed", "Usage: gs automation rerun [changeset] --failed")
+			watchTimeoutChanged := cmd.Flags().Changed("watch-timeout")
+			if !rerunReland && (rerunWait || rerunNoWatch || watchTimeoutChanged) {
+				return clibase.UserError(
+					"invalid_args",
+					"--wait, --no-watch, and --watch-timeout on gs auto rerun require --reland",
+					"Pass --reland to enqueue and watch landing, or use gs auto watch <changeset> to watch check runs.",
+				)
+			}
+			if rerunWait && rerunNoWatch {
+				return clibase.UserError(
+					"invalid_args",
+					"cannot use --wait and --no-watch together",
+					"Pass --wait (or --watch-timeout) with --reland to block until landed, or --no-watch to enqueue and return immediately.",
+				)
+			}
+			effectiveWait := false
+			var watchTimeout time.Duration
+			if rerunReland {
+				if !rerunNoWatch {
+					effectiveWait = rerunWait || watchTimeoutChanged
 				}
-				if len(args) == 1 {
-					if cs != "" {
-						return clibase.UserError("invalid_args", "changeset was provided both positionally and with --changeset", "Usage: gs automation rerun [changeset] --failed")
-					}
-					cs = strings.TrimSpace(args[0])
+				var err error
+				watchTimeout, err = clibase.ParsePositiveDurationFlag("watch-timeout", rerunWatchTimeout)
+				if err != nil {
+					return err
 				}
-				return runRerunFailed(app, deps, cmd.Context(), *opts, cs)
 			}
-			cs, target, err := ResolveCheckCommandArgs(rerunChangeset, args, "gs auto rerun [changeset] <run-id|automation>")
-			if err != nil {
-				return err
-			}
-			if strings.HasPrefix(target, "arun_") {
-				return runAction(app, cmd.Context(), *opts, target, "rerun")
-			}
-			return runCheckRerun(app, deps, cmd.Context(), *opts, cs, target)
+			return runRerunCommand(app, deps, cmd.Context(), *opts, args, RerunOptions{
+				Changeset:    rerunChangeset,
+				Failed:       rerunFailed,
+				Reland:       rerunReland,
+				Wait:         effectiveWait,
+				NoWatch:      rerunNoWatch,
+				WatchTimeout: watchTimeout,
+			})
 		},
 	}
-	rerunCmd.Flags().BoolVar(&rerunFailed, "failed", false, "rerun all failed or errored automation/check runs on the changeset")
-	rerunCmd.Flags().StringVar(&rerunChangeset, "changeset", "", "changeset to rerun automations for (default: active workspace changeset)")
+	rerunCmd.Flags().BoolVar(&rerunFailed, "failed", false, "rerun all failed or errored check and automation runs on the changeset")
+	rerunCmd.Flags().StringVar(&rerunChangeset, "changeset", "", "changeset to rerun checks or automations for (default: active workspace changeset)")
+	rerunCmd.Flags().BoolVar(&rerunReland, "reland", false, "enqueue the changeset in the land queue after rerunning so it auto-merges once checks pass")
+	rerunCmd.Flags().BoolVar(&rerunWait, "wait", false, "with --reland, block with live check progress until landed or evicted")
+	rerunCmd.Flags().BoolVar(&rerunNoWatch, "no-watch", false, "with --reland, return immediately after enqueueing without waiting")
+	rerunCmd.Flags().StringVar(&rerunWatchTimeout, "watch-timeout", rerunWatchTimeout, "with --reland, maximum time to wait for checks and landing (implies --wait unless --no-watch is set)")
 
 	var allowPatchset string
 	allowCmd := &cobra.Command{

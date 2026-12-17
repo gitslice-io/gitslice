@@ -114,13 +114,9 @@ func resolveCheckRunConn(deps Deps, ctx context.Context, conn *grpc.ClientConn, 
 }
 
 func matchCheckRunByName(runs []*corev1.CheckRun, target string) (*corev1.CheckRun, error) {
-	var matches []*corev1.CheckRun
-	for _, run := range runs {
-		name := run.GetCheckName()
-		if name == target || name[strings.LastIndex(name, "/")+1:] == target {
-			matches = append(matches, run)
-		}
-	}
+	matches := matchNameExactOrPathSuffix(runs, target, func(run *corev1.CheckRun) string {
+		return run.GetCheckName()
+	})
 	switch len(matches) {
 	case 1:
 		return matches[0], nil
@@ -131,106 +127,12 @@ func matchCheckRunByName(runs []*corev1.CheckRun, target string) (*corev1.CheckR
 		}
 		return nil, clibase.UserError("check_not_found", "no check "+target+" on the changeset's current patchset", "Checks there: "+clibase.FirstNonEmpty(strings.Join(names, ", "), "none")+". gs auto runs shows them.")
 	default:
-		return nil, clibase.UserError("ambiguous_check", "more than one check is called "+target, "Use the full name or the run id from gs auto runs.")
+		names := make([]string, 0, len(matches))
+		for _, m := range matches {
+			names = append(names, m.GetCheckName())
+		}
+		return nil, clibase.UserError("ambiguous_check", "more than one check is called "+target+" ("+strings.Join(names, ", ")+")", "Use the full name or the run id from gs auto runs.")
 	}
-}
-
-func runCheckRerun(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, changeset, target string) error {
-	return app.WithSession(ctx, func(s clibase.Session) error {
-		run, err := resolveCheckRun(app, deps, s, changeset, target)
-		if err != nil {
-			return err
-		}
-		next, err := s.Check().RerunCheck(s.Ctx(), &corev1.RerunCheckRequest{RunId: run.GetId()})
-		if err != nil {
-			return err
-		}
-		out := CheckRunOutput{Name: next.GetCheckName(), Status: next.GetStatus(), RunID: next.GetId(), Attempt: next.GetAttempt()}
-		if opts.JSONOutput() {
-			return app.WriteJSONOutput(opts, out)
-		}
-		if !opts.Quiet {
-			fmt.Fprintf(app.Stdout(), "rerunning %s as %s (attempt %d); gs auto logs %s --follow to watch\n", out.Name, out.RunID, out.Attempt, out.RunID)
-		}
-		return nil
-	})
-}
-
-func runCheckRerunFailed(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, changeset string) error {
-	return app.WithSession(ctx, func(s clibase.Session) error {
-		cs, runs, err := latestCheckRuns(app, deps, s, changeset)
-		if err != nil {
-			return err
-		}
-		csLabel := clibase.FirstNonEmpty(displayChangesetID(cs), cs.GetId())
-		var failed []*corev1.CheckRun
-		for _, run := range runs {
-			if run != nil && isFailedCheckStatus(run.GetStatus()) {
-				failed = append(failed, run)
-			}
-		}
-		if len(failed) == 0 {
-			if opts.JSONOutput() {
-				return app.WriteJSONOutput(opts, map[string]any{
-					"changeset":    csLabel,
-					"rerun_checks": []CheckRunOutput{},
-				})
-			}
-			if !opts.Quiet {
-				fmt.Fprintf(app.Stdout(), "no failed checks on %s's current patchset\n", csLabel)
-			}
-			return nil
-		}
-		type skippedCheck struct {
-			Name  string `json:"name"`
-			RunID string `json:"run_id"`
-			Error string `json:"error"`
-		}
-		rerun := make([]CheckRunOutput, 0, len(failed))
-		var skipped []skippedCheck
-		for _, run := range failed {
-			next, rerr := s.Check().RerunCheck(s.Ctx(), &corev1.RerunCheckRequest{RunId: run.GetId()})
-			if rerr != nil {
-				skipped = append(skipped, skippedCheck{
-					Name:  run.GetCheckName(),
-					RunID: run.GetId(),
-					Error: grpcBlockReason(rerr),
-				})
-				continue
-			}
-			rerun = append(rerun, CheckRunOutput{
-				Name:    next.GetCheckName(),
-				Status:  next.GetStatus(),
-				RunID:   next.GetId(),
-				Attempt: next.GetAttempt(),
-			})
-		}
-		if opts.JSONOutput() {
-			payload := map[string]any{
-				"changeset":    csLabel,
-				"rerun_checks": rerun,
-			}
-			if len(skipped) > 0 {
-				payload["skipped"] = skipped
-			}
-			if err := app.WriteJSONOutput(opts, payload); err != nil {
-				return err
-			}
-		} else if !opts.Quiet {
-			for _, out := range rerun {
-				fmt.Fprintf(app.Stdout(), "rerunning %s as %s (attempt %d); gs auto logs %s --follow to watch\n", out.Name, out.RunID, out.Attempt, out.RunID)
-			}
-			for _, sk := range skipped {
-				fmt.Fprintf(app.Stderr(), "could not rerun %s (%s): %s\n", sk.Name, sk.RunID, sk.Error)
-			}
-		}
-		if len(rerun) == 0 && len(skipped) > 0 {
-			return clibase.UserError("rerun_failed",
-				fmt.Sprintf("could not rerun any of the %d failed check(s) on %s", len(skipped), csLabel),
-				"External checks such as github-ci require a new patchset or retrying from their provider.")
-		}
-		return nil
-	})
 }
 
 func runCheckAllow(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, requested, patchsetID string) error {

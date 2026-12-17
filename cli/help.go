@@ -243,7 +243,7 @@ folder-scoped secrets. Its action is:
   gs auto show <run-id>                      # show a run (and child steps for pipelines)
   gs auto logs <run-id> [--follow] [--tail n] [--grep pat]
   gs auto run <id> [-i k=v]... [--yes] [-f]  # invoke a manual automation
-  gs auto rerun <run-id> | --failed          # rerun one run or all failed runs on a changeset
+  gs auto rerun [--changeset <id>] <check|run-id> | --failed [--reland [--wait]]  # rerun & optionally reland
   gs auto allow [changeset]                  # allow folder secrets on a draft patchset
   gs auto cancel <run-id>
 

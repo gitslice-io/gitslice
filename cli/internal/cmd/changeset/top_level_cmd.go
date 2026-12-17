@@ -37,6 +37,7 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 	pushLand := false
 	pushSubmit := false
 	pushWait := false
+	pushNoWatch := false
 	pushAutoMerge := true
 	pushNoVerify := false
 	pushLocalCI := false
@@ -53,8 +54,8 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 		Long: "Push workspace edits to Gitslice. If no changeset is active in the workspace, gs push creates one; " +
 			"if an open changeset is already active, gs push uploads a new revision (v2, v3, ...) onto it. " +
 			"Pass --new to start a new stacked child changeset on top of the active one, or --land to enqueue it " +
-			"in the land queue right after pushing.",
-		Args: clibase.NoArgs("gs push [-m title] [--description text] [--new] [--land | --submit] [--wait] [--all] [--exclude glob]... [--if-changed | --allow-empty] [--yes]"),
+			"in the land queue right after pushing (returns immediately by default; pass --wait or --watch-timeout to block with live check progress).",
+		Args: clibase.NoArgs("gs push [-m title] [--description text] [--new] [--land | --submit] [--wait | --no-watch] [--watch-timeout 15m] [--all] [--exclude glob]... [--if-changed | --allow-empty] [--yes]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := pushConv.Validate(); err != nil {
 				return err
@@ -69,8 +70,13 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 			}
 			descriptionSet := cmd.Flags().Changed("description") || cmd.Flags().Changed("description-file")
 			landEnabled := pushLand || pushSubmit
+			watchTimeoutChanged := cmd.Flags().Changed("watch-timeout")
+			effectiveWait, err := ResolveLandWatchFlags(pushWait, pushNoWatch, watchTimeoutChanged)
+			if err != nil {
+				return err
+			}
 			var watchTimeout time.Duration
-			if landEnabled || cmd.Flags().Changed("watch-timeout") {
+			if landEnabled || watchTimeoutChanged {
 				watchTimeout, err = clibase.ParsePositiveDurationFlag("watch-timeout", pushWatchTimeout)
 				if err != nil {
 					return err
@@ -98,7 +104,8 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 				NoRestack:      pushNoRestack,
 				NoVerify:       pushNoVerify,
 				Land:           landEnabled,
-				Wait:           pushWait,
+				Wait:           effectiveWait,
+				NoWatch:        pushNoWatch,
 				WatchTimeout:   watchTimeout,
 				AutoMerge:      pushAutoMerge,
 				Empty:          pushEmpty,
@@ -120,9 +127,10 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 	cmd.Flags().BoolVar(&pushNoRestack, "no-update-dependents", pushNoRestack, "when updating, do not restack dependent changesets")
 	cmd.Flags().BoolVar(&pushLand, "land", pushLand, "enqueue the changeset in the land queue after pushing")
 	cmd.Flags().BoolVar(&pushSubmit, "submit", pushSubmit, "alias for --land")
-	cmd.Flags().BoolVar(&pushWait, "wait", pushWait, "with --land, wait until the changeset finishes landing")
+	cmd.Flags().BoolVar(&pushWait, "wait", pushWait, "with --land, block with live check progress until landed or evicted")
+	cmd.Flags().BoolVar(&pushNoWatch, "no-watch", pushNoWatch, "with --land, return immediately after enqueueing without waiting")
 	cmd.Flags().BoolVar(&pushAutoMerge, "auto-merge", pushAutoMerge, "with --land, allow automatic merge/rebase onto the latest base if stale")
-	cmd.Flags().StringVar(&pushWatchTimeout, "watch-timeout", pushWatchTimeout, "with --land --wait, how long to wait for landing")
+	cmd.Flags().StringVar(&pushWatchTimeout, "watch-timeout", pushWatchTimeout, "with --land, maximum time to wait for checks and landing (implies --wait unless --no-watch is set)")
 	cmd.Flags().BoolVar(&pushNoVerify, "no-verify", pushNoVerify, "skip local .gitslice/config.yaml hooks")
 	cmd.Flags().BoolVar(&pushLocalCI, "local-ci", pushLocalCI, "run containerized CI checks locally (.gitslice/Dockerfile) and upload results + logs")
 	cmd.Flags().BoolVar(&pushNoLocalCI, "no-local-ci", pushNoLocalCI, "do not attach cached local container check results from gs ci")
@@ -139,6 +147,7 @@ func NewTopLevelLandCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 	landNoPush := false
 	landMessage := ""
 	landWait := false
+	landNoWatch := false
 	landWatchTimeout := "15m"
 	landStatus := false
 	landList := false
@@ -147,19 +156,28 @@ func NewTopLevelLandCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 	landCancel := false
 	landAutoMerge := true
 	landWaitAll := false
+	landRetryFailed := false
 	var landOverrideChecks []string
 	landOverrideReason := ""
 	cmd := &cobra.Command{
 		Use:   "land [changeset]",
 		Short: "Enqueue a changeset to auto-merge once checks and approvals pass",
 		Long: "Push any dirty local edits (unless --no-push) and enqueue the changeset in the server land queue " +
-			"so it auto-merges as soon as required checks and approvals turn green. Use --wait to block until landed, " +
-			"--status to inspect queue state, --list to inspect the slice's land queue, or --cancel to dequeue.",
-		Args: clibase.MaxArgs(1, "gs land [changeset] [--no-push] [-m title] [--wait] [--status | --list | --cancel] [--auto-merge] [--override-check <check>] [--override-reason <reason>]"),
+			"so it auto-merges as soon as required checks and approvals turn green.\n\n" +
+			"By default (or with --no-watch), gs land enqueues and returns immediately. " +
+			"Pass --wait or an explicit --watch-timeout (for example --watch-timeout 25m) to block with live check " +
+			"progress until the changeset reaches a terminal state (landed or evicted). " +
+			"Pass --retry-failed to rerun failed checks on the current patchset before enqueueing. " +
+			"Use --status to inspect queue state, --list to inspect the slice's land queue, or --cancel to dequeue.",
+		Args: clibase.MaxArgs(1, "gs land [changeset] [--no-push] [-m title] [--retry-failed] [--wait | --no-watch] [--watch-timeout 15m] [--status | --list | --cancel] [--auto-merge] [--override-check <check>] [--override-reason <reason>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := ""
 			if len(args) > 0 {
 				id = args[0]
+			}
+			effectiveWait, err := ResolveLandWatchFlags(landWait, landNoWatch, cmd.Flags().Changed("watch-timeout"))
+			if err != nil {
+				return err
 			}
 			watchTimeout, err := clibase.ParsePositiveDurationFlag("watch-timeout", landWatchTimeout)
 			if err != nil {
@@ -172,7 +190,8 @@ func NewTopLevelLandCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 			return RunLand(app, d, cmd.Context(), *opts, id, LandOptions{
 				NoPush:          landNoPush,
 				Message:         landMessage,
-				Wait:            landWait,
+				Wait:            effectiveWait,
+				NoWatch:         landNoWatch,
 				WatchTimeout:    watchTimeout,
 				Status:          landStatus,
 				List:            landList,
@@ -181,13 +200,16 @@ func NewTopLevelLandCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 				Cancel:          landCancel,
 				AutoMerge:       landAutoMerge,
 				WaitForChecks:   true,
+				RetryFailed:     landRetryFailed,
 			})
 		},
 	}
 	cmd.Flags().BoolVar(&landNoPush, "no-push", landNoPush, "do not push dirty local workspace edits before enqueueing")
 	cmd.Flags().StringVarP(&landMessage, "message", "m", landMessage, "title to use if auto-push creates a new changeset")
-	cmd.Flags().BoolVar(&landWait, "wait", landWait, "wait until the land queue entry reaches a terminal state")
-	cmd.Flags().StringVar(&landWatchTimeout, "watch-timeout", landWatchTimeout, "maximum time to wait when --wait is set")
+	cmd.Flags().BoolVar(&landWait, "wait", landWait, "block with live check progress until the land queue entry reaches a terminal state (landed or evicted)")
+	cmd.Flags().BoolVar(&landNoWatch, "no-watch", landNoWatch, "return immediately after enqueueing without waiting (default fast enqueue)")
+	cmd.Flags().StringVar(&landWatchTimeout, "watch-timeout", landWatchTimeout, "maximum time to wait for checks and landing (implies --wait unless --no-watch is set)")
+	cmd.Flags().BoolVar(&landRetryFailed, "retry-failed", landRetryFailed, "rerun failed checks on the current patchset before enqueueing to land")
 	cmd.Flags().BoolVar(&landStatus, "status", landStatus, "show current land queue status for the changeset")
 	cmd.Flags().BoolVar(&landList, "list", landList, "list entries in the slice's land queue")
 	cmd.Flags().BoolVar(&landIncludeTerminal, "include-terminal", landIncludeTerminal, "with --list, include landed/evicted/errored/canceled entries")
@@ -353,6 +375,7 @@ func newTopLevelSubmitCommand(app clibase.App, opts *clibase.Options, deps Deps)
 	submitStack := false
 	submitStackAlias := false
 	submitSubtree := ""
+	submitWait := false
 	submitNoWatch := false
 	submitWaitAll := false
 	submitWatchTimeout := "15m"
@@ -362,11 +385,18 @@ func newTopLevelSubmitCommand(app clibase.App, opts *clibase.Options, deps Deps)
 		Use:    "submit [changeset]",
 		Short:  "Submit the active changeset or dependent changesets (compatibility alias; prefer gs land)",
 		Hidden: true,
-		Args:   clibase.MaxArgs(1, "gs submit [changeset] [--stack | --with-dependencies] [--subtree changeset] [--no-watch] [--wait-all] [--override-check <check>] [--override-reason <reason>]"),
+		Long: "Submit the active changeset or dependent changesets directly. Watches required checks and publish " +
+			"by default (up to --watch-timeout); pass --no-watch to return after submit is accepted without waiting. " +
+			"Prefer gs land (fast enqueue by default; pass --wait or --watch-timeout to block with live check progress).",
+		Args: clibase.MaxArgs(1, "gs submit [changeset] [--stack | --with-dependencies] [--subtree changeset] [--wait | --no-watch] [--watch-timeout 15m] [--wait-all] [--override-check <check>] [--override-reason <reason>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := ""
 			if len(args) > 0 {
 				id = args[0]
+			}
+			watch, err := ResolveSubmitWatchFlags(submitWait, submitNoWatch)
+			if err != nil {
+				return err
 			}
 			watchTimeout, err := clibase.ParsePositiveDurationFlag("watch-timeout", submitWatchTimeout)
 			if err != nil {
@@ -376,12 +406,13 @@ func newTopLevelSubmitCommand(app clibase.App, opts *clibase.Options, deps Deps)
 			d.WaitAllChecks = submitWaitAll
 			d.OverrideChecks = submitOverrideChecks
 			d.OverrideReason = submitOverrideReason
-			return RunStackSubmit(app, d, cmd.Context(), *opts, id, submitStack || submitStackAlias, submitSubtree, !submitNoWatch, watchTimeout)
+			return RunStackSubmit(app, d, cmd.Context(), *opts, id, submitStack || submitStackAlias, submitSubtree, watch, watchTimeout)
 		},
 	}
 	cmd.Flags().BoolVar(&submitStackAlias, "stack", submitStackAlias, "submit the entire stack together (alias for --with-dependencies)")
 	cmd.Flags().BoolVar(&submitStack, "with-dependencies", submitStack, "submit dependent changesets together")
 	cmd.Flags().StringVar(&submitSubtree, "subtree", submitSubtree, "submit one dependency subtree")
+	cmd.Flags().BoolVar(&submitWait, "wait", submitWait, "watch required checks and wait for publish (default on gs submit)")
 	cmd.Flags().BoolVar(&submitNoWatch, "no-watch", submitNoWatch, "return after submit is accepted without waiting for publish")
 	cmd.Flags().BoolVar(&submitWaitAll, "wait-all", submitWaitAll, "wait for all in-flight required checks to finish before reporting failures")
 	cmd.Flags().StringVar(&submitWatchTimeout, "watch-timeout", submitWatchTimeout, "maximum time to wait for required checks that have not reported, and for publish")

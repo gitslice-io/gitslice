@@ -187,11 +187,51 @@ func (r Runner) changesetDeps() changeset.Deps {
 			auto.PrintCheckRunLogTail(r.asApp(), r.autoDeps(), ctx, conn, cfg, run)
 		},
 		WorkspaceRequiredChecksForChangeset: r.workspaceRequiredChecksForChangeset,
-		FilterDiffPaths:                     history.FilterDiffPaths,
-		FilterUnifiedDiffByPaths:            history.FilterUnifiedDiffByPaths,
-		PrintPathListColor:                  history.PrintPathListColor,
-		PrintUnifiedDiffStatColor:           history.PrintUnifiedDiffStatColor,
-		CompactUnifiedDiff:                  history.CompactUnifiedDiff,
+		RerunFailedChecks: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, cs *corev1.Changeset) (changeset.RetryFailedResult, error) {
+			callCtx := authContext(ctx, cfg)
+			res, err := auto.RerunFailedOnChangeset(
+				callCtx,
+				corev1.NewCheckServiceClient(conn),
+				corev1.NewAutomationServiceClient(conn),
+				cs,
+			)
+			if err != nil {
+				return changeset.RetryFailedResult{}, err
+			}
+			out := changeset.RetryFailedResult{
+				Checks:      make([]changeset.RerunCheckSummary, 0, len(res.Checks)),
+				Automations: make([]changeset.RerunAutomationSummary, 0, len(res.Automations)),
+				Skipped:     make([]changeset.SkippedRerunSummary, 0, len(res.Skipped)),
+			}
+			for _, c := range res.Checks {
+				out.Checks = append(out.Checks, changeset.RerunCheckSummary{
+					Name:    c.Name,
+					RunID:   c.RunID,
+					Status:  c.Status,
+					Attempt: c.Attempt,
+				})
+			}
+			for _, a := range res.Automations {
+				out.Automations = append(out.Automations, changeset.RerunAutomationSummary{
+					ID:           a.GetId(),
+					AutomationID: a.GetAutomationId(),
+					Status:       a.GetStatus(),
+				})
+			}
+			for _, sk := range res.Skipped {
+				out.Skipped = append(out.Skipped, changeset.SkippedRerunSummary{
+					Name:  sk.Name,
+					RunID: sk.RunID,
+					Error: sk.Error,
+				})
+			}
+			return out, nil
+		},
+		FilterDiffPaths:           history.FilterDiffPaths,
+		FilterUnifiedDiffByPaths:  history.FilterUnifiedDiffByPaths,
+		PrintPathListColor:        history.PrintPathListColor,
+		PrintUnifiedDiffStatColor: history.PrintUnifiedDiffStatColor,
+		CompactUnifiedDiff:        history.CompactUnifiedDiff,
 		MaterializeWorkspaceSnapshot: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, snapshot BaseSnapshot) error {
 			return stackcmd.MaterializeWorkspaceSnapshot(r.asApp(), r.stackDeps(), ctx, conn, cfg, ws, snapshot)
 		},

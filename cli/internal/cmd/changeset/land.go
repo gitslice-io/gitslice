@@ -22,6 +22,7 @@ type LandOptions struct {
 	NoPush           bool
 	Message          string
 	Wait             bool
+	NoWatch          bool
 	WatchTimeout     time.Duration
 	Status           bool
 	List             bool
@@ -30,28 +31,33 @@ type LandOptions struct {
 	Cancel           bool
 	AutoMerge        bool
 	WaitForChecks    bool
+	RetryFailed      bool
 	PushedBeforeLand bool
+	SuppressOutput   bool
 }
 
 // LandQueueEntryOutput is the structured JSON output for `gs land`,
 // `gs land --status`, and `gs land --cancel`.
 type LandQueueEntryOutput struct {
-	ID               string `json:"id,omitempty"`
-	ChangesetID      string `json:"changeset_id"`
-	Changeset        string `json:"changeset"`
-	State            string `json:"state"`
-	Position         int32  `json:"position,omitempty"`
-	CommitID         string `json:"commit_id,omitempty"`
-	TargetRef        string `json:"target_ref,omitempty"`
-	FailureReason    string `json:"failure_reason,omitempty"`
-	LastError        string `json:"last_error,omitempty"`
-	AutoMerge        bool   `json:"auto_merge"`
-	WaitForChecks    bool   `json:"wait_for_checks"`
-	EnqueuedAt       string `json:"enqueued_at,omitempty"`
-	UpdatedAt        string `json:"updated_at,omitempty"`
-	CompletedAt      string `json:"completed_at,omitempty"`
-	WebURL           string `json:"web_url,omitempty"`
-	PushedBeforeLand bool   `json:"pushed,omitempty"`
+	ID               string                   `json:"id,omitempty"`
+	ChangesetID      string                   `json:"changeset_id"`
+	Changeset        string                   `json:"changeset"`
+	State            string                   `json:"state"`
+	Position         int32                    `json:"position,omitempty"`
+	CommitID         string                   `json:"commit_id,omitempty"`
+	TargetRef        string                   `json:"target_ref,omitempty"`
+	FailureReason    string                   `json:"failure_reason,omitempty"`
+	LastError        string                   `json:"last_error,omitempty"`
+	AutoMerge        bool                     `json:"auto_merge"`
+	WaitForChecks    bool                     `json:"wait_for_checks"`
+	EnqueuedAt       string                   `json:"enqueued_at,omitempty"`
+	UpdatedAt        string                   `json:"updated_at,omitempty"`
+	CompletedAt      string                   `json:"completed_at,omitempty"`
+	WebURL           string                   `json:"web_url,omitempty"`
+	PushedBeforeLand bool                     `json:"pushed,omitempty"`
+	RerunChecks      []RerunCheckSummary      `json:"rerun_checks,omitempty"`
+	RerunAutomations []RerunAutomationSummary `json:"rerun_automations,omitempty"`
+	SkippedReruns    []SkippedRerunSummary    `json:"skipped_reruns,omitempty"`
 }
 
 // LandQueueListOutput is the structured JSON output for `gs land --list`.
@@ -63,7 +69,7 @@ type LandQueueListOutput struct {
 
 func isTerminalLandState(state string) bool {
 	switch strings.ToLower(strings.TrimSpace(state)) {
-	case "landed", "evicted", "errored", "canceled":
+	case "landed", "submitted", "evicted", "errored", "canceled":
 		return true
 	default:
 		return false
@@ -100,9 +106,11 @@ func landQueueEntryOutputFromProto(entry *corev1.LandQueueEntry, pushed bool) La
 //   - `--status`: queries land queue status for the changeset (`GetLandStatus`).
 //   - `--cancel`: cancels the queued land request (`CancelLand`).
 //   - default: pushes any dirty local workspace edits first (unless `--no-push`),
-//     then calls `EnqueueLand` to auto-merge once required checks and approvals
-//     turn green, with graceful fallback to `SubmitChangeset` if the server
-//     returns `Unimplemented`.
+//     optionally retries failed checks (`--retry-failed`), then calls
+//     `EnqueueLand` to auto-merge once required checks and approvals turn green
+//     (blocking with live check progress when `--wait` or `--watch-timeout` is
+//     set), with graceful fallback to `SubmitChangeset` if the server returns
+//     `Unimplemented`.
 func RunLand(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, requestedID string, landOpts LandOptions) error {
 	modeCount := 0
 	if landOpts.Status {
@@ -116,6 +124,12 @@ func RunLand(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 	}
 	if modeCount > 1 {
 		return clibase.UserError("invalid_args", "use at most one of --status, --list, or --cancel", "")
+	}
+	if landOpts.RetryFailed && modeCount > 0 {
+		return clibase.UserError("invalid_args", "--retry-failed cannot be used with --status, --list, or --cancel", "Usage: gs land [changeset] --retry-failed [--wait] [--watch-timeout 15m]")
+	}
+	if landOpts.Wait && landOpts.NoWatch {
+		return clibase.UserError("invalid_args", "cannot use --wait and --no-watch together", "Pass --wait (or --watch-timeout) to block until landed, or --no-watch to enqueue and return immediately.")
 	}
 	if landOpts.WatchTimeout <= 0 {
 		landOpts.WatchTimeout = 15 * time.Minute
@@ -133,11 +147,27 @@ func RunLand(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 		return RunLandCancel(app, deps, ctx, opts, requestedID)
 	}
 
+	_, err := RunLandEntry(app, deps, ctx, opts, requestedID, landOpts)
+	return err
+}
+
+// RunLandEntry executes the enqueue/watch path of `gs land` and returns the
+// structured LandQueueEntryOutput. Callers such as `gs auto rerun --reland`
+// can set LandOptions.SuppressOutput in JSON mode to combine the land result
+// into a single JSON response.
+func RunLandEntry(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, requestedID string, landOpts LandOptions) (LandQueueEntryOutput, error) {
+	if landOpts.Wait && landOpts.NoWatch {
+		return LandQueueEntryOutput{}, clibase.UserError("invalid_args", "cannot use --wait and --no-watch together", "Pass --wait (or --watch-timeout) to block until landed, or --no-watch to enqueue and return immediately.")
+	}
+	if landOpts.WatchTimeout <= 0 {
+		landOpts.WatchTimeout = 15 * time.Minute
+	}
+
 	pushed := landOpts.PushedBeforeLand
 	if !landOpts.NoPush {
 		didPush, err := autoPushDirtyWorkspaceBeforeLand(app, deps, ctx, opts, requestedID, landOpts.Message)
 		if err != nil {
-			return err
+			return LandQueueEntryOutput{}, err
 		}
 		if didPush {
 			pushed = true
@@ -146,7 +176,7 @@ func RunLand(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 
 	target, err := deps.resolveChangesetTarget(app, requestedID)
 	if err != nil {
-		return err
+		return LandQueueEntryOutput{}, err
 	}
 	cfg, ws, state := target.Config, target.Workspace, target.State
 	changesetID := target.ChangesetID
@@ -155,7 +185,7 @@ func RunLand(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 
 	conn, err := app.DialServer(ctx, cfg.ServerAddr)
 	if err != nil {
-		return err
+		return LandQueueEntryOutput{}, err
 	}
 	defer conn.Close()
 	callCtx := deps.authContext(ctx, cfg)
@@ -163,7 +193,7 @@ func RunLand(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 
 	cs, err := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: changesetID})
 	if err != nil {
-		return err
+		return LandQueueEntryOutput{}, err
 	}
 	expectedPatchsetID := cs.CurrentPatchsetId
 	if usingWorkspaceCurrent && state.CurrentPatchsetID != "" {
@@ -172,10 +202,18 @@ func RunLand(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 	if usingWorkspaceCurrent && hasWorkspace {
 		conflictState, hasConflicts, err := deps.readWorkspaceConflictState(app)
 		if err != nil {
-			return err
+			return LandQueueEntryOutput{}, err
 		}
 		if hasConflicts && conflictState.ChangesetID == cs.Id && (conflictState.PatchsetID == "" || conflictState.PatchsetID == expectedPatchsetID) {
-			return clibase.UserError("unresolved_conflicts", "workspace has unresolved sync conflicts", "Resolve conflicts and run gs push before landing.")
+			return LandQueueEntryOutput{}, clibase.UserError("unresolved_conflicts", "workspace has unresolved sync conflicts", "Resolve conflicts and run gs push before landing.")
+		}
+	}
+
+	var retryRes RetryFailedResult
+	if landOpts.RetryFailed {
+		retryRes, err = retryFailedBeforeLand(app, deps, ctx, opts, conn, cfg, cs)
+		if err != nil {
+			return LandQueueEntryOutput{}, err
 		}
 	}
 
@@ -189,44 +227,73 @@ func RunLand(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 	})
 	if err != nil {
 		if grpcstatus.Code(err) == codes.Unimplemented {
-			if !opts.Quiet && !opts.JSONOutput() {
+			if !opts.Quiet && !opts.JSONOutput() && !landOpts.SuppressOutput {
 				fmt.Fprintln(app.Stderr(), "server does not support land queue yet; falling back to direct submit")
 			}
-			return RunStackSubmit(app, deps, ctx, opts, requestedID, false, "", true, landOpts.WatchTimeout)
+			fallbackWatch := !landOpts.NoWatch
+			submitOpts := opts
+			if landOpts.SuppressOutput {
+				submitOpts.Quiet = true
+				submitOpts.Format = "text"
+			}
+			if subErr := RunStackSubmit(app, deps, ctx, submitOpts, requestedID, false, "", fallbackWatch, landOpts.WatchTimeout); subErr != nil {
+				return LandQueueEntryOutput{}, subErr
+			}
+			handle := clibase.FirstNonEmpty(model.ShortChangesetID(cs.Id), cs.Id)
+			out := LandQueueEntryOutput{
+				ChangesetID:      cs.Id,
+				Changeset:        handle,
+				State:            "landed",
+				TargetRef:        cs.GetTargetRef(),
+				AutoMerge:        landOpts.AutoMerge,
+				WaitForChecks:    landOpts.WaitForChecks,
+				WebURL:           clibase.WebResourceURL("/cs/" + handle),
+				PushedBeforeLand: pushed,
+				RerunChecks:      retryRes.Checks,
+				RerunAutomations: retryRes.Automations,
+				SkippedReruns:    retryRes.Skipped,
+			}
+			return out, nil
 		}
-		return err
+		return LandQueueEntryOutput{}, err
 	}
 
 	if landOpts.Wait && !isTerminalLandState(entry.GetState()) {
-		entry, err = waitForLandEntry(app, deps, ctx, opts, changesetClient, cfg, cs.Id, entry, landOpts.WatchTimeout)
+		entry, err = waitForLandEntry(app, deps, ctx, opts, conn, cfg, cs.Id, entry, landOpts.WatchTimeout)
 		if err != nil {
-			return err
+			return landQueueEntryOutputFromProto(entry, pushed), err
 		}
 	}
 
-	if entry.GetState() == "landed" && usingWorkspaceCurrent && hasWorkspace {
+	if isLandedState(entry.GetState()) && usingWorkspaceCurrent && hasWorkspace {
 		advanceWorkspaceAfterLand(app, deps, ctx, opts, conn, cfg, ws, state, changesetClient, cs, expectedPatchsetID, entry.GetCommitId())
 	}
 
 	out := landQueueEntryOutputFromProto(entry, pushed)
-	if err := writeLandEntryOutput(app, opts, out, false); err != nil {
-		return err
-	}
-	if entry.GetState() == "landed" && !opts.Quiet && !opts.JSONOutput() {
-		postAutomations := FetchPostSubmitAutomations(deps, ctx, conn, cfg, cs.Id)
-		WritePostSubmitAutomationsHint(app, out.Changeset, postAutomations)
+	out.RerunChecks = retryRes.Checks
+	out.RerunAutomations = retryRes.Automations
+	out.SkippedReruns = retryRes.Skipped
+
+	if !landOpts.SuppressOutput {
+		if err := writeLandEntryOutput(app, opts, out, false); err != nil {
+			return out, err
+		}
+		if isLandedState(entry.GetState()) && !opts.Quiet && !opts.JSONOutput() {
+			postAutomations := FetchPostSubmitAutomations(deps, ctx, conn, cfg, cs.Id)
+			WritePostSubmitAutomationsHint(app, out.Changeset, postAutomations)
+		}
 	}
 	if landOpts.Wait {
 		if err := terminalLandFailureError(entry); err != nil {
-			return err
+			return out, err
 		}
 	}
-	return nil
+	return out, nil
 }
 
 // RunLandStatus queries `ChangesetService.GetLandStatus` for requestedID (or
-// the active workspace changeset), optionally polling until terminal when wait
-// is true.
+// the active workspace changeset), optionally watching with live check progress
+// until terminal when wait is true.
 func RunLandStatus(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, requestedID string, wait bool, watchTimeout time.Duration) error {
 	return deps.withChangesetSession(app, ctx, requestedID, func(s clibase.Session, target Target) error {
 		changesetClient := corev1.NewChangesetServiceClient(s.Conn())
@@ -238,7 +305,7 @@ func RunLandStatus(app clibase.App, deps Deps, ctx context.Context, opts clibase
 			return err
 		}
 		if wait && !isTerminalLandState(entry.GetState()) {
-			entry, err = waitForLandEntry(app, deps, ctx, opts, changesetClient, s.Config(), target.ChangesetID, entry, watchTimeout)
+			entry, err = waitForLandEntry(app, deps, ctx, opts, s.Conn(), s.Config(), target.ChangesetID, entry, watchTimeout)
 			if err != nil {
 				return err
 			}
@@ -337,70 +404,24 @@ func RunLandCancel(app clibase.App, deps Deps, ctx context.Context, opts clibase
 	})
 }
 
-func waitForLandEntry(
-	app clibase.App,
-	deps Deps,
-	ctx context.Context,
-	opts clibase.Options,
-	client corev1.ChangesetServiceClient,
-	cfg workspace.UserConfig,
-	changesetID string,
-	initial *corev1.LandQueueEntry,
-	timeout time.Duration,
-) (*corev1.LandQueueEntry, error) {
-	waitCfg := resolveWaitConfig(deps.ChangesetWait)
-	deadline := time.Now().Add(timeout)
-	entry := initial
-	lastState := entry.GetState()
-	step := 0
-	for !isTerminalLandState(entry.GetState()) {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return entry, clibase.UserError(
-				"land_wait_timeout",
-				fmt.Sprintf("timed out waiting for %s to land (last state: %s)", clibase.FirstNonEmpty(entry.GetChangesetHandle(), model.ShortChangesetID(changesetID), changesetID), entry.GetState()),
-				"Run gs land --status to check progress.",
-			)
-		}
-		delay := waitCfg.PublishPollDelay(step, "pending_publish")
-		step++
-		if delay > remaining {
-			delay = remaining
-		}
-		if err := waitCfg.Sleep(ctx, delay); err != nil {
-			return entry, err
-		}
-		next, err := client.GetLandStatus(deps.authContext(ctx, cfg), &corev1.GetLandStatusRequest{
-			ChangesetId: changesetID,
-			EntryId:     entry.GetId(),
-		})
-		if err != nil {
-			return entry, err
-		}
-		entry = next
-		if entry.GetState() != lastState && !opts.Quiet && !opts.JSONOutput() {
-			label := clibase.FirstNonEmpty(entry.GetChangesetHandle(), model.ShortChangesetID(changesetID), changesetID)
-			fmt.Fprintf(app.Stderr(), "land %s: %s\n", label, entry.GetState())
-			lastState = entry.GetState()
-		}
-	}
-	return entry, nil
-}
-
 func terminalLandFailureError(entry *corev1.LandQueueEntry) error {
 	if entry == nil {
 		return nil
 	}
 	state := strings.ToLower(strings.TrimSpace(entry.GetState()))
-	if state == "" || state == "landed" || !isTerminalLandState(state) {
+	if state == "" || isLandedState(state) || !isTerminalLandState(state) {
 		return nil
 	}
 	reason := clibase.FirstNonEmpty(entry.GetFailureReason(), entry.GetLastError(), state)
 	handle := clibase.FirstNonEmpty(entry.GetChangesetHandle(), model.ShortChangesetID(entry.GetChangesetId()), entry.GetChangesetId())
+	hint := "Fix the issue, push a new revision with gs push, and run gs land again."
+	if isCheckFailureLandReason(reason) {
+		hint = fmt.Sprintf("Run gs auto rerun --changeset %s --failed --reland --wait (or gs land %s --retry-failed --wait) to retry failed checks and land once green, or push a fix with gs push.", handle, handle)
+	}
 	return clibase.UserError(
 		"land_"+state,
 		fmt.Sprintf("changeset %s did not land (%s): %s", handle, state, reason),
-		"Fix the issue, push a new revision with gs push, and run gs land again.",
+		hint,
 	)
 }
 
@@ -411,8 +432,8 @@ func writeLandEntryOutput(app clibase.App, opts clibase.Options, out LandQueueEn
 	if opts.Quiet {
 		return nil
 	}
-	switch out.State {
-	case "landed":
+	switch strings.ToLower(strings.TrimSpace(out.State)) {
+	case "landed", "submitted":
 		if out.TargetRef != "" {
 			fmt.Fprintf(app.Stdout(), "landed %s to %s\n", out.Changeset, out.TargetRef)
 		} else {
@@ -448,7 +469,7 @@ func writeLandEntryOutput(app clibase.App, opts clibase.Options, out LandQueueEn
 			fmt.Fprintf(app.Stdout(), "view: %s\n", out.WebURL)
 		}
 		if !statusOnly {
-			fmt.Fprintf(app.Stdout(), "hint: Run gs land --status %s to check progress, or gs land --cancel %s to cancel.\n", out.Changeset, out.Changeset)
+			fmt.Fprintf(app.Stdout(), "hint: Run gs land --status %s --wait to watch progress, or gs land --cancel %s to cancel.\n", out.Changeset, out.Changeset)
 		}
 	}
 	return nil

@@ -164,6 +164,7 @@ type Deps struct {
 	StartChangesetPushWakeup            func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, changesetID string) (<-chan struct{}, func())
 	PrintCheckRunLogTail                func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, run *corev1.CheckRun)
 	WorkspaceRequiredChecksForChangeset func(ctx context.Context, cs *corev1.Changeset) map[string]bool
+	RerunFailedChecks                   func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, cs *corev1.Changeset) (RetryFailedResult, error)
 
 	// Diff formatting helpers from history package (used by `gs cs diff`).
 	FilterDiffPaths           func(ws workspace.Config, hasWS bool, allPaths []string, pathArgs []string) []string
