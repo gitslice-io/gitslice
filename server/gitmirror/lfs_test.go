@@ -300,3 +300,95 @@ func TestHydrateLFSDoesNotLeakCredentialsToCrossOriginLFSConfig(t *testing.T) {
 		t.Fatalf("cross-origin .lfsconfig download request received Authorization header %q, want empty", seenDownloadAuth)
 	}
 }
+
+func TestHydrateLFSBlocksCrossTenantBlobAdoption(t *testing.T) {
+	ctx := context.Background()
+	victimData := []byte("victim-private-lfs-binary-payload\x00\x01\x02")
+	_, ptr := makeLFSPointerBytes(victimData)
+
+	var victimBatchCalls atomic.Int32
+	var victimSrv *httptest.Server
+	victimSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/victim/repo.git/info/lfs/objects/batch":
+			victimBatchCalls.Add(1)
+			resp := lfsBatchResponse{
+				Transfer: "basic",
+				Objects: []lfsBatchObjResult{{
+					OID:  ptr.OID,
+					Size: ptr.Size,
+					Actions: &lfsBatchActions{
+						Download: &lfsBatchAction{Href: victimSrv.URL + "/dl/" + ptr.OID},
+					},
+				}},
+			}
+			w.Header().Set("Content-Type", lfsMediaType)
+			_ = json.NewEncoder(w).Encode(resp)
+		case "/dl/" + ptr.OID:
+			_, _ = w.Write(victimData)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer victimSrv.Close()
+
+	// Attacker's LFS server does NOT have the victim's bytes (returns 404).
+	var attackerBatchCalls atomic.Int32
+	attackerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attackerBatchCalls.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer attackerSrv.Close()
+
+	mem := memory.New()
+	objStore, err := filesystem.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Victim hydrates the LFS object into slc_victim.
+	victimCfg := LFSHydrateConfig{
+		Target:  Target{URL: victimSrv.URL + "/victim/repo.git", AllowLocal: true},
+		Policy:  outbound.Policy{AllowPrivate: true},
+		SliceID: "slc_victim",
+		Blobs:   mem.Blobs,
+		Objects: objStore,
+	}
+	if _, err := HydrateLFS(ctx, victimCfg, []LFSPointer{ptr}); err != nil {
+		t.Fatalf("victim HydrateLFS: %v", err)
+	}
+	if victimBatchCalls.Load() != 1 {
+		t.Fatalf("victimBatchCalls = %d, want 1", victimBatchCalls.Load())
+	}
+
+	// Attacker's follower slice (slc_attacker) presents a pointer with the victim's
+	// OID (with either exact or forged size). HydrateLFS MUST NOT adopt the
+	// global blob from slc_victim; it must query the attacker's LFS server and fail.
+	attackerCfg := LFSHydrateConfig{
+		Target:  Target{URL: attackerSrv.URL + "/attacker/repo.git", AllowLocal: true},
+		Policy:  outbound.Policy{AllowPrivate: true},
+		SliceID: "slc_attacker",
+		Blobs:   mem.Blobs,
+		Objects: objStore,
+	}
+	if _, err := HydrateLFS(ctx, attackerCfg, []LFSPointer{ptr}); err == nil {
+		t.Fatal("attacker HydrateLFS succeeded by adopting foreign slice blob, want error")
+	}
+	if attackerBatchCalls.Load() == 0 {
+		t.Fatal("attacker HydrateLFS skipped remote LFS server (cross-tenant fast-path hit)")
+	}
+	assoc, err := mem.Blobs.SliceAssociations(ctx, "slc_attacker", []string{ptr.ContentHash()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assoc[ptr.ContentHash()] {
+		t.Fatal("victim blob was associated with slc_attacker without proof of possession")
+	}
+
+	// Even on the same slice, a pointer with a mismatched size must not bypass
+	// verification via the fast path.
+	forgedSizePtr := LFSPointer{OID: ptr.OID, Size: 0}
+	if _, err := HydrateLFS(ctx, victimCfg, []LFSPointer{forgedSizePtr}); err == nil || !strings.Contains(err.Error(), "size mismatch") {
+		t.Fatalf("mismatched pointer size on same slice = %v, want size mismatch error", err)
+	}
+}

@@ -263,27 +263,43 @@ func HydrateLFS(ctx context.Context, cfg LFSHydrateConfig, pointers []LFSPointer
 
 	out := make(map[string]HydratedLFSObject, len(unique))
 
-	// Fast path: reuse any LFS binary already present in Gitslice's content-addressed store.
-	existing, err := cfg.Blobs.GetByContentHash(ctx, hashes)
-	if err != nil {
-		return nil, fmt.Errorf("check existing LFS blobs: %w", err)
-	}
-	var existingHashes []string
-	for _, rec := range existing {
-		if rec == nil || rec.GetContentHash() == "" {
-			continue
+	// Fast path: reuse only LFS binaries already associated with this exact
+	// slice (and matching the pointer's declared size). Never adopt unassociated
+	// global blobs by hash alone, or an untrusted LFS pointer could exfiltrate
+	// another tenant's private blob without proving possession of its bytes.
+	if cfg.SliceID != "" {
+		associated, err := cfg.Blobs.SliceAssociations(ctx, cfg.SliceID, hashes)
+		if err != nil {
+			return nil, fmt.Errorf("check existing LFS slice associations: %w", err)
 		}
-		oid := strings.TrimPrefix(rec.GetContentHash(), "sha256:")
-		out[oid] = HydratedLFSObject{
-			BlobID:      rec.GetId(),
-			ContentHash: rec.GetContentHash(),
-			Size:        rec.GetSize(),
+		ptrByHash := make(map[string]LFSPointer, len(unique))
+		associatedHashes := make([]string, 0, len(associated))
+		for _, ptr := range unique {
+			h := ptr.ContentHash()
+			ptrByHash[h] = ptr
+			if associated[h] {
+				associatedHashes = append(associatedHashes, h)
+			}
 		}
-		existingHashes = append(existingHashes, rec.GetContentHash())
-	}
-	if len(existingHashes) > 0 && cfg.SliceID != "" {
-		if err := cfg.Blobs.AssociateSlices(ctx, cfg.SliceID, existingHashes); err != nil {
-			return nil, fmt.Errorf("associate existing LFS blobs: %w", err)
+		if len(associatedHashes) > 0 {
+			existing, err := cfg.Blobs.GetByContentHash(ctx, associatedHashes)
+			if err != nil {
+				return nil, fmt.Errorf("check existing LFS blobs: %w", err)
+			}
+			for _, rec := range existing {
+				if rec == nil || rec.GetContentHash() == "" {
+					continue
+				}
+				ptr, ok := ptrByHash[rec.GetContentHash()]
+				if !ok || rec.GetSize() != ptr.Size {
+					continue
+				}
+				out[ptr.OID] = HydratedLFSObject{
+					BlobID:      rec.GetId(),
+					ContentHash: rec.GetContentHash(),
+					Size:        rec.GetSize(),
+				}
+			}
 		}
 	}
 

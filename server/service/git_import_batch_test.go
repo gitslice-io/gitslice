@@ -189,3 +189,97 @@ func TestImportGitCommitBatchEnforcesMountBoundsAndRequirements(t *testing.T) {
 		t.Fatalf("edit outside mount_path = %v, want FailedPrecondition", err)
 	}
 }
+
+func TestImportGitCommitBatchBlocksCrossTenantBlobAdoption(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	authoringRef := &corev1.SliceRef{Account: "acme", Slice: "authoring"}
+	unrelatedRef := &corev1.SliceRef{Account: "acme", Slice: "unrelated"}
+	mem.PutSlice(authoringRef, []string{"/acme/authoring"}, "private")
+	mem.PutSlice(unrelatedRef, []string{"/acme/unrelated"}, "private")
+
+	secretBytes := []byte("private-tenant-secret-payload\n")
+	foreignBlob, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{
+		Slice: unrelatedRef,
+		Data:  secretBytes,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	targetPath := "/acme/authoring/repo/stolen.txt"
+	// Referencing a blob uploaded only to an unrelated slice must be rejected
+	// with the same FailedPrecondition error as a missing blob (no exfiltration
+	// and no cross-tenant existence oracle).
+	_, errForeign := handlers.Repository.ImportGitCommitBatch(ctx, &corev1.ImportGitCommitBatchRequest{
+		AuthoringSlice: authoringRef,
+		MountPath:      "/acme/authoring/repo",
+		Commits: []*corev1.ImportGitCommitInput{{
+			GitCommitId: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			Position:    1,
+			Message:     "claim foreign blob",
+			Edits: []*corev1.FileEdit{{
+				Op:          "upsert",
+				Path:        targetPath,
+				BlobId:      foreignBlob.BlobId,
+				ContentHash: foreignBlob.ContentHash,
+				Mode:        0o100644,
+			}},
+		}},
+	})
+	assertEditBlobUnavailable(t, errForeign, targetPath)
+
+	missingBytes := []byte("never-uploaded-anywhere\n")
+	_, errMissing := handlers.Repository.ImportGitCommitBatch(ctx, &corev1.ImportGitCommitBatchRequest{
+		AuthoringSlice: authoringRef,
+		MountPath:      "/acme/authoring/repo",
+		Commits: []*corev1.ImportGitCommitInput{{
+			GitCommitId: "cccccccccccccccccccccccccccccccccccccccc",
+			Position:    1,
+			Message:     "claim missing blob",
+			Edits: []*corev1.FileEdit{{
+				Op:          "upsert",
+				Path:        targetPath,
+				BlobId:      objectid.BlobID(missingBytes),
+				ContentHash: objectid.RawContentHash(missingBytes),
+				Mode:        0o100644,
+			}},
+		}},
+	})
+	assertEditBlobUnavailable(t, errMissing, targetPath)
+	if errForeign.Error() != errMissing.Error() {
+		t.Fatalf("foreign vs missing error differed (existence oracle): foreign=%q missing=%q", errForeign.Error(), errMissing.Error())
+	}
+
+	// Once the caller uploads the bytes to authoringRef (proving possession),
+	// ImportGitCommitBatch succeeds.
+	ownedBlob, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{
+		Slice: authoringRef,
+		Data:  secretBytes,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := handlers.Repository.ImportGitCommitBatch(ctx, &corev1.ImportGitCommitBatchRequest{
+		AuthoringSlice: authoringRef,
+		MountPath:      "/acme/authoring/repo",
+		Commits: []*corev1.ImportGitCommitInput{{
+			GitCommitId: "dddddddddddddddddddddddddddddddddddddddd",
+			Position:    1,
+			Message:     "import owned blob",
+			Edits: []*corev1.FileEdit{{
+				Op:          "upsert",
+				Path:        targetPath,
+				BlobId:      ownedBlob.BlobId,
+				ContentHash: ownedBlob.ContentHash,
+				Mode:        0o100644,
+			}},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("ImportGitCommitBatch with uploaded blob failed: %v", err)
+	}
+	if res.FinalCommitId == "" {
+		t.Fatal("expected non-empty FinalCommitId")
+	}
+}

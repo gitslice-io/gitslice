@@ -259,6 +259,9 @@ func (s *RepositoryService) ImportGitCommitBatch(ctx context.Context, req *corev
 		})
 	}
 
+	if err := requireEditBlobsAccessible(ctx, s.Blobs, slice, allNormalizedEdits); err != nil {
+		return nil, err
+	}
 	if err := s.validator.hydrateBlobsMetadata(ctx, allNormalizedEdits); err != nil {
 		return nil, err
 	}
