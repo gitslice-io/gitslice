@@ -346,7 +346,7 @@ end-to-end disjoint landings (8 workers, including publish).
 Reads and slice-scoped listings stay single-digit milliseconds from 100k to 1M
 files because directory lookups only traverse the touched path's tree spine.
 
-### 2. High-velocity landings with 25% hot-lockfile contention & `.gitslice/merge.yaml` rules
+### 2. High-velocity landings with 25% hot-lockfile contention & `.gitslice/config.yaml` (`merge:`) rules
 
 Reproduce with:
 
@@ -360,7 +360,7 @@ GITSLICE_TEST_DATABASE_URL=... \
 ```
 
 On a 100,000-file repository with a 1,000-line `pnpm-lock.yaml` and a
-`.gitslice/merge.yaml` rule (`merge: recheck`, `recheck: ["payment/lockfile-verify"]`),
+`.gitslice/config.yaml` `merge:` rule (`merge: recheck`, `recheck: ["payment/lockfile-verify"]`),
 12 concurrent workers land 160 changesets starting from a shared base: **75%
 (120)** edit disjoint service files, while **25% (40)** also edit non-overlapping
 package stanzas of `pnpm-lock.yaml` (the case where a naive 3-way text merge
@@ -375,7 +375,7 @@ Notes:
 - **Disjoint landings stay completely unaffected** (0 retries, 0 lockfile
   rechecks, 93 ms p50) even during a 25% hot-lockfile burst.
 - **Zero silent text-merged lockfiles:** every overlapping lockfile merge
-  triggered `payment/lockfile-verify` via `.gitslice/merge.yaml` before
+  triggered `payment/lockfile-verify` via `.gitslice/config.yaml` (`merge:`) before
   landing, and all 40 package bumps were verified present in the final
   `pnpm-lock.yaml` plus full `VerifyIntegrity` across 326 commits and 4.4M tree
   entries.

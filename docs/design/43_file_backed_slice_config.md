@@ -10,13 +10,13 @@ A Gitslice slice is a named projection over **1..N directories** (for example `i
 
 | Layer | Location | Owned Settings | Notes |
 |---|---|---|---|
-| **Folder policy (unified)** | `<dir>/.gitslice/config.yaml` (plus optional `<dir>/.gitslice/automations/*.yaml` split files; transitional legacy fallback to per-file `<dir>/.gitslice/{automations,owners,merge,cache,hooks,agent,schemas}.yaml`) | `checks`, `automations` (incl. label-first `runs_on`), `defaults`, `services`, `owners`, `merge` (incl. `merge_on_submit`), `cache`, `hooks`, `agent`, `schemas` | Resolved per touched path (nearest ancestor up to `//<account>/.gitslice/`), with `config.yaml` taking precedence over legacy per-file configs in the same folder, independent of which slice authored the change. |
+| **Folder policy (unified)** | `<dir>/.gitslice/config.yaml` (plus optional `<dir>/.gitslice/automations/*.yaml` split files) | `checks`, `automations` (incl. label-first `runs_on`), `defaults`, `services`, `owners`, `merge` (incl. `merge_on_submit`), `cache`, `hooks`, `agent`, `schemas` | Resolved per touched path (nearest ancestor up to `//<account>/.gitslice/`), independent of which slice authored the change. |
 | **Slice manifest** | `//<account>/.gitslice/slices/<slice>.yaml` (lives in `<account>/home`) | **`description`**, **`paths`** (`included_paths`), **`mirror`** (declarative Git mirror spec referencing secret *names* only) | Unambiguous 1:1 file per slice regardless of how many folders it spans; never leaks into sub-slice projections or overlaps other slices. |
 | **Control plane (DB)** | Postgres (never in files) | **`visibility`** (`private` / `public`), **Members / RBAC**, **Secret values**, **Runner registrations**, **Lifecycle** (rename / archive / delete + `former_names`), **Mirror runtime state** (`last_pushed_commit`, `pending`, `last_error`) | Authz must run before reading tree blobs; visibility & RBAC need instant revocation without a changeset/CI cycle; secret values and mutable sync cursors do not belong in version history. |
 
 ## Folder `merge_on_submit` (`.gitslice/config.yaml`)
 
-`merge.merge_on_submit: true | false` in `.gitslice/config.yaml` (or legacy top-level `merge_on_submit` in `.gitslice/merge.yaml`) controls whether stale changesets auto-merge onto the latest base on land/submit:
+`merge.merge_on_submit: true | false` in `.gitslice/config.yaml` controls whether stale changesets auto-merge onto the latest base on land/submit:
 
 ```yaml
 version: 1
@@ -28,7 +28,7 @@ merge:
 ```
 
 Resolution at land/submit time:
-1. Read `.gitslice/config.yaml` (falling back to `.gitslice/merge.yaml` when absent) from the landed head commit (never from the draft patchset).
+1. Read `.gitslice/config.yaml` from the landed head commit (never from the draft patchset).
 2. For each touched path in the changeset, walk nearest-first up to `//<account>/.gitslice/` and take the first folder whose `merge` config explicitly sets `merge_on_submit`.
 3. Across all touched paths, **strictest wins**: if *any* touched path resolves to `false`, auto-merge on submit is disabled. Otherwise if *any* resolves to `true`, it is enabled.
 4. When no touched path's folder config sets `merge_on_submit`, fall back to the legacy `Slice.merge_on_submit` column for backwards compatibility.

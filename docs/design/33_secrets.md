@@ -335,7 +335,7 @@ Both ends replace secret values with `***` in a check's log and summary
   unapproved draft patchsets touching `.gitslice/` or authored by non-writers
   withhold CI secrets until allowed via `AllowPatchsetSecrets` / `gs auto allow`
   (`server/service/check_secrets.go`).
-- **Automations:** Folder-scoped `.gitslice/automations.yaml` runs read secrets
+- **Automations:** Folder-scoped `.gitslice/config.yaml` (`automations:` / `checks:` and split `.gitslice/automations/*.yaml`) runs read secrets
   at their defining folder ([34_automations.md](34_automations.md)).
 - **Encryption AAD:** Ciphertexts use `enc:v2:` AES-GCM with AAD binding
   (`server/internal/secretbox/secretbox.go`).

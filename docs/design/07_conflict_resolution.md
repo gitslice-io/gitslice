@@ -2,7 +2,7 @@
 
 This document defines how Gitslice detects conflicts, tracks per-path base
 predicates, batches independent changesets, restacks dependent changesets,
-and applies merge-on-submit and `.gitslice/merge.yaml` rules.
+and applies merge-on-submit and `.gitslice/config.yaml` (`merge:`) rules.
 
 Related documents:
 
@@ -279,7 +279,7 @@ HCL/Terraform `.tf`/`.hcl`/`.tfvars`, Starlark/Bazel/Buck
 GNU Make `Makefile`/`GNUmakefile`/`.mk`, CMake `CMakeLists.txt`/`.cmake`,
 pip requirements `requirements.txt`/`requirements-*.txt`/`requirements_*.txt`,
 INI `.ini`/`.cfg`, Java `.properties`, XML/XHTML `.xml`/`.xhtml`, HTML
-`.html`/`.htm`, or Markdown `.md`) and no explicit `.gitslice/merge.yaml` rule
+`.html`/`.htm`, or Markdown `.md`) and no explicit `.gitslice/config.yaml` (`merge:`) rule
 overrides it (`fail` never auto-merges; `line` skips AST/structural fallback;
 `ast` and `recheck` allow it; `regenerate` never trusts auto-merge;
 `union`/`newest`/`ours` take precedence), `gs sync` attempts the same
@@ -328,7 +328,7 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
   binary/size checks via `vfs.ReadMergeableText` and pluggable `vfs.MergeHooks`
   for server rules). A clean merge is first checked by post-line-merge semantic
   hazard validation (`contracts/merge.ValidateMerged`) unless overridden by a
-  non-AST `.gitslice/merge.yaml` rule (`line`, `union`, `newest`, `ours`,
+  non-AST `.gitslice/config.yaml` (`merge:`) rule (`line`, `union`, `newest`, `ours`,
   `regenerate`, or `fail`): if distant non-overlapping edits introduce a syntax
   error or
   semantic collision not present in base (such as duplicate Protobuf wire tags
@@ -353,7 +353,7 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
   mixed HTML/PHP templates, Scala 3 significant-indentation blocks, pip VCS
   URLs, or HTML5 optional closing tags never false-positive). A validated
   clean merge becomes the edit; if lines overlap:
-  1. When no `.gitslice/merge.yaml` rule overrides it (or the rule is
+  1. When no `.gitslice/config.yaml` (`merge:`) rule overrides it (or the rule is
      `ast` or `recheck`), a deterministic, fail-safe structured auto-merge
      (`contracts/merge.TryAutoMerge`, also guarded by `ValidateMerged`) is
      attempted:
@@ -607,7 +607,7 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
        merger emitting canonical sorted lines for distinct additions/removals,
        failing safe whenever both sides carry differing checksums for the same
        `(module, version)` or any line is malformed (while respecting explicit
-       `.gitslice/merge.yaml` overrides such as `union` or `regenerate`).
+       `.gitslice/config.yaml` (`merge:`) overrides such as `union` or `regenerate`).
      - **HCL / Terraform (`.tf`, `.hcl`, `.tfvars`)**: pure-Go HCL2 structural
        parser (handling `#`, `//`, `/* */` comments, template-interpolated
        quoted strings, `<<EOF`/`<<-EOF` heredocs, and balanced delimiters)
@@ -665,7 +665,7 @@ edited path's recorded base (`PathBase.entry_fingerprint`) with the new base:
        additions of or edits to distinct sections cleanly while falling back
        safely on overlapping edits inside the same section, conflicting
        frontmatter keys, or unclosed fenced code blocks.
-     - `.gitslice/merge.yaml` rules take precedence: `fail` **never**
+     - `.gitslice/config.yaml` (`merge:`) rules take precedence: `fail` **never**
        auto-merges when both sides modified the file (emitting `restack_manual` /
        `sync_manual`, while still allowing identical changes); `line` runs strict
        3-way text merge only and explicitly skips `contracts/merge.TryAutoMerge`;
@@ -708,7 +708,7 @@ instead:
 - The submit is tried as always. Only the stale-base refusal triggers a merge;
   a missing approval or check does not.
 - The current patchset is taken onto the latest head of the target ref by the
-  restack merge (§7.3, `rebaseEdits`, honoring `.gitslice/merge.yaml` rules in
+  restack merge (§7.3, `rebaseEdits`, honoring `.gitslice/config.yaml` `merge:` rules in
   §7.5): unchanged-upstream edits are replayed, and text files both sides
   changed are merged line by line.
 - Any conflict refuses the submit with the paths (up to five, then a count) and
@@ -732,45 +732,46 @@ What lands includes upstream's changes, so the workspace's files are not the
 new base: `gs submit` notes that the server merged the changeset and leaves the
 workspace's base as it was, for `gs sync` to bring the merge in cleanly.
 
-### 7.5 Per-Folder Merge Policies & Hot-File Rules (`.gitslice/merge.yaml`)
+### 7.5 Per-Folder Merge Policies & Hot-File Rules (`.gitslice/config.yaml` `merge:`)
 
 Folders can control both general merge policies (`ast`, `line`, `fail`) and
 hot-file conflict resolution for files that merge poorly line by line or can
 produce a textually "clean" 3-way merge that is still semantically wrong
 (lockfiles, generated code, schemas). Configure per-folder and per-path rules
-in `.gitslice/merge.yaml`:
+under `merge:` in `.gitslice/config.yaml`:
 
 ```yaml
 version: 1
-rules:
-  - paths: ["go.sum", "**/go.sum"]
-    merge: union      # the new base's lines, minus those the change removed, plus those it added
-  - paths: ["**/pnpm-lock.yaml"]
-    merge: recheck    # never blindly trust a clean text merge; require checks on the merged tree
-    recheck: ["lockfile-check"]
-  - paths: ["**/package-lock.json"]
-    merge: regenerate:regen-lockfile   # or `merge: regenerate` + `check: regen-lockfile`
-    command: "npm install --package-lock-only"   # runs locally on `gs sync` (skip with --no-regenerate)
-    recheck: ["lockfile-check"]
-    recheck_on_base_change: true       # if this hot file moved on base, rebase & re-check before submit
-  - paths: ["**/*.pb.go"]
-    merge: newest     # the new base's version
-  - paths: ["docs/generated/**"]
-    merge: ours       # the change's version
-  - paths: ["migrations/**"]
-    merge: fail       # never auto-merge when both sides modified the file (not even disjoint edits)
-  - paths: ["strict/**"]
-    merge: line       # strict 3-way text merge only (disables AST/structural auto-merge)
-  - paths: ["**"]
-    merge: ast        # 3-way text merge + AST/structural fallback (implicit default)
-    recheck: ["unit"] # optional checks required after merges under this rule
+merge:
+  rules:
+    - paths: ["go.sum", "**/go.sum"]
+      merge: union      # the new base's lines, minus those the change removed, plus those it added
+    - paths: ["**/pnpm-lock.yaml"]
+      merge: recheck    # never blindly trust a clean text merge; require checks on the merged tree
+      recheck: ["lockfile-check"]
+    - paths: ["**/package-lock.json"]
+      merge: regenerate:regen-lockfile   # or `merge: regenerate` + `check: regen-lockfile`
+      command: "npm install --package-lock-only"   # runs locally on `gs sync` (skip with --no-regenerate)
+      recheck: ["lockfile-check"]
+      recheck_on_base_change: true       # if this hot file moved on base, rebase & re-check before submit
+    - paths: ["**/*.pb.go"]
+      merge: newest     # the new base's version
+    - paths: ["docs/generated/**"]
+      merge: ours       # the change's version
+    - paths: ["migrations/**"]
+      merge: fail       # never auto-merge when both sides modified the file (not even disjoint edits)
+    - paths: ["strict/**"]
+      merge: line       # strict 3-way text merge only (disables AST/structural auto-merge)
+    - paths: ["**"]
+      merge: ast        # 3-way text merge + AST/structural fallback (implicit default)
+      recheck: ["unit"] # optional checks required after merges under this rule
 ```
 
 - Patterns are doublestar globs relative to the folder holding `.gitslice`.
-  The nearest `merge.yaml` above a path decides, and in it the first matching
-  rule wins. A parent folder can set `paths: ["**"]` with `merge: line` to
-  disable AST auto-merge across a subtree, while a subfolder's own
-  `.gitslice/merge.yaml` can override back to `merge: ast`.
+  The nearest `.gitslice/config.yaml` with `merge:` rules above a path decides,
+  and in it the first matching rule wins. A parent folder can set `paths: ["**"]`
+  with `merge: line` to disable AST auto-merge across a subtree, while a
+  subfolder's own `.gitslice/config.yaml` can override back to `merge: ast`.
 - They are read from the new base, which has landed: a change cannot set the
   rules of its own merge.
 - `ast` runs 3-way line merge with AST/structural auto-merge fallback
@@ -805,7 +806,7 @@ rules:
   version and regenerates the matched path(s):
   - **Server (`merge_on_submit` / restack):** When `check` is set and the slice
     has a CI daemon defining that `action.bash` automation in
-    `.gitslice/automations.yaml`, the server creates the `submit_merge` patchset
+    `.gitslice/config.yaml`, the server creates the `submit_merge` patchset
     and dispatches the check with `capture_paths`. When the check passes, the
     daemon returns the regenerated file contents in `CheckRunUpdate.captured_files`
     and the server — after strictly validating every path against the landed
@@ -822,7 +823,7 @@ rules:
   stale (`stale_path_base`) even if the changeset did not touch that file —
   triggering `merge_on_submit` rebase + CI re-run (or prompting `gs sync`)
   without invalidating unrelated slices when the global root hash moves.
-  Subfolder `.gitslice/merge.yaml` overrides are respected when evaluating base
+  Subfolder `.gitslice/config.yaml` (`merge:`) overrides are respected when evaluating base
   changes.
 
 Code: `contracts/mergerules`; `server/service/merge_rules_eval.go`,
@@ -850,7 +851,7 @@ To keep high-velocity landing fast without weakening submit safety:
         `go.mod`/`go.sum`, `vendor/**`, `Dockerfile*`, `Containerfile*`,
         `Makefile`, `ci/**`, `.github/**`, `package.json`, `pnpm-lock.yaml`,
         etc., plus optional allowlist);
-     3. No `.gitslice/merge.yaml` `recheck`/`regenerate` rule fired;
+     3. No `.gitslice/config.yaml` (`merge:`) `recheck`/`regenerate` rule fired;
      4. Every required check on the new head passed on the prior patchset (and
         any `"self"` provenance check on a CI-daemon slice remains eligible
         under the check's landed `local_ci` configuration — `trusted` or

@@ -1,19 +1,19 @@
 # 21. Operations, Deployment & Self-Hosting
 
 Gitslice is self-hosted in the public slice `gitslice/gitslice` (canonical depot
-path `//gitslice/gitslice`), runs production on a single managed Linux VM
-(`ops/vm/`) backed by Cloudflare R2 and Cloudflare Workers (`workers/`), and
+path `//gitslice/src`), runs production on a single managed Linux VM
+(`//gitslice/ops/vm/`) backed by Cloudflare R2 and Cloudflare Workers (`//gitslice/workers/`), and
 also ships zero-SaaS third-party self-hosting distributions (`deploy/` Docker
 Compose and Kubernetes Helm chart).
 
 ## Canonical Source & Daily Loop
 
 - **Organization & slice:** Organization `gitslice`, public slice
-  `gitslice/gitslice` (depot path `//gitslice/gitslice`).
-- **Workspace:** `gs init gitslice/gitslice` materializes the repository under
-  `gitslice/`.
-- **CI checks:** Defined directly in `.gitslice/automations.yaml` (and subtree
-  `web/.gitslice/automations.yaml`, `workers/*/.gitslice/automations.yaml`) as
+  `gitslice/gitslice` (depot path `//gitslice/src`).
+- **Workspace:** `gs init gitslice/gitslice` checks out flat at `./` by default
+  (pass `--preserve-root` for `gitslice/src/`).
+- **CI checks:** Defined directly in `.gitslice/config.yaml` (and sibling
+  `//gitslice/web/.gitslice/config.yaml`, `//gitslice/workers/.gitslice/config.yaml`) as
   daemon-container `action.bash` automations on the account's CI runner pool
   ([34_automations.md](34_automations.md)). Required checks gate submit
   (`gofmt`, `vet`, `test`, `build`, `proto`, `e2e-postgres`, `e2e-cli`,
@@ -79,10 +79,10 @@ and serverless automation/CI dispatch run on Cloudflare:
   takes encrypted off-site backups to a dedicated R2 backup bucket with
   out-of-band encryption keys and ~15-minute VM rebuild RTO.
 
-### Automated Deploys From Gitslice (`.gitslice/automations.yaml`)
+### Automated Deploys From Gitslice (`.gitslice/config.yaml`)
 
 Production deployments run directly from `gitslice/gitslice` `main` on the
-production VM runner pool (`@gitslice/prod-vm-runners`):
+production VM runner pool (`runs_on: [prod-vm]`):
 
 - **Server (`deploy-server-vm`, `rollback-server-vm`, `concurrency_group: prod-vm-server`):**
   1. Triggered automatically on landings touching Go/ops paths (`on: [push, manual]`,
@@ -99,7 +99,7 @@ production VM runner pool (`@gitslice/prod-vm-runners`):
   - `deploy-web` (`on: [push, manual]`, `paths: [web/**]`), `rollback-web`,
     `deploy-dispatcher`, `deploy-dispatcher-images`, `deploy-doorbell`,
     `deploy-edge-cache`, `sync-edge-cache-secret`, and `cloudflare-selftest` run
-    `.gitslice/ops/cloudflare.sh` on `@gitslice/prod-vm-runners` with
+    `.gitslice/ops/cloudflare.sh` on `runs_on: [prod-vm]` with
     `CLOUDFLARE_API_TOKEN` and per-worker concurrency groups so unrelated
     deploys never block each other.
 
@@ -131,7 +131,7 @@ historical pre-`v0.4.47` releases):
 1. **Tag natively:** `auto-release-cli` (or `gs tag create vX.Y.Z --slice gitslice/cli -m "..."`) creates a `vX.Y.Z` tag on `gitslice/cli`.
 2. **Automated build (`src/release`):**
    - `tag.created` (or a manual run with `tag=vX.Y.Z`) triggers `release` in
-     `.gitslice/automations.yaml` on `@gitslice/prod-vm-runners`
+     `.gitslice/config.yaml` on `runs_on: [prod-vm]`
      (`concurrency_group: releases`).
    - Cross-compiles all 6 OS/arch targets from `./cli` (`./cmd/gs`), smoke-tests
      `gs_linux_amd64`, fetches `install.sh`, computes `checksums.txt`, creates

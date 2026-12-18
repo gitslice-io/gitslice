@@ -11,9 +11,10 @@
 One folder-scoped system for CI checks, event-driven workflows, manual
 operational runbooks, reusable templates, and multi-step pipelines:
 
-- Any folder can declare `<dir>/.gitslice/automations.yaml`. Changes anywhere
-  under that folder cascade up to the account root, just like
-  `.gitslice/owners.yaml` and folder-scoped secrets ([33_secrets.md](33_secrets.md)).
+- Any folder can declare `<dir>/.gitslice/config.yaml` (`automations:` and
+  `checks:` sections, plus optional `<dir>/.gitslice/automations/*.yaml` split
+  files). Changes anywhere under that folder cascade up to the account root,
+  just like `owners:` and folder-scoped secrets ([33_secrets.md](33_secrets.md)).
 - Five action types share one engine, run log, and security model: `http`,
   `worker` (Cloudflare Dynamic Workers), `bash` (Cloudflare Containers,
   slice/account CI daemon pools, or `runs_on` automation agents), `uses`
@@ -28,10 +29,10 @@ operational runbooks, reusable templates, and multi-step pipelines:
   layer (`server/internal/outbound`) live on underneath automations and Git
   mirrors.
 
-## Configuration (`.gitslice/automations.yaml`)
+## Configuration (`.gitslice/config.yaml`)
 
 ```yaml
-# services/billing/.gitslice/automations.yaml
+# services/billing/.gitslice/config.yaml
 version: 1
 
 defaults:
@@ -103,7 +104,7 @@ automations:
 | `required` | no | Marks a changeset-triggered automation as a required submit gate; defaults `checks: [<name>]` and `checkout: folder` on `action.bash`. |
 | `paths` | no | Globs relative to the defining folder or `/`-absolute, with `!` exclusions. Empty ⇒ any change under the folder. |
 | `changes` | no | File change kinds (`added`, `modified`, `deleted`, `moved`). Default: all. |
-| `refs` | no | Target refs (`main` ⇒ `refs/global/main`). Default: slice default target. |
+| `refs` | no | Target refs (`main` ⇒ account default ref `refs/accounts/<account>/main`, or legacy `refs/global/main`). Default: slice default target. |
 | `inputs` | no | Typed manual/template inputs (`string`, `choice`, `boolean`, `number`, `description`, `required`, `default`, `options`, `pattern`). |
 | `manual` | no | Access policy for `manual` runs: `roles` (`[admin]` or `[admin, writer]`), `require_human: true`, `confirm: "..."`. |
 | `secrets` | no | List of secret names at the defining folder (`[FOO]`), or mapping `{ TEMPLATE_SLOT: CALLER_SECRET }` for `action.uses`. |
@@ -120,8 +121,9 @@ automations:
 ### Security Boundaries on Definitions
 
 1. **Landed definitions for changeset events.** For `changeset.*` events,
-   `automations.yaml` and scripts are always read from the **target ref's head**
-   (`refs/global/main`), never from the draft patchset — preventing unreviewed
+   `.gitslice/config.yaml` (and split `.gitslice/automations/*.yaml` and scripts)
+   are always read from the **target ref's head**
+   (`refs/accounts/<account>/main`), never from the draft patchset — preventing unreviewed
    edits from exfiltrating folder secrets.
 2. **`.gitslice/` admin approval (`server/service/automation_submit.go`).** Any
    changeset adding, modifying, or deleting a file under `.gitslice/` requires
@@ -158,7 +160,7 @@ publisher transaction for `changeset.submitted`):
   dispatch halts past event `depth > 3`.
 - **Throttled-host drain (`server/internal/events/dispatcher.go`):** Requests that
   record events drain inline for up to 2 s when automations exist (checked via
-  a 30 s cache reset on `.gitslice/automations.yaml` landings). A background
+  a 30 s cache reset on `.gitslice/config.yaml` landings). A background
   sweep handles retries and timeouts while the server is active, pausing under
   `server/internal/activity` so Cloud Run and Neon scale to zero.
 - **Deduplication & claims:** `trigger_runs` enforces uniqueness on
@@ -353,7 +355,7 @@ deploy-server:
       - id: deploy
         bash:
           runs_on:
-            - "@gitslice/prod-runners"
+            - "prod-vm"
             - agent_6fc36549c05b21b07d151dc7a0b98414
           checkout: none
           run: |
@@ -484,7 +486,7 @@ folder **outside** `.gitslice/` (for example,
 `worker` files beside them). Because standalone templates cannot attach to
 events or auto-fire on their own, they do not require `.gitslice/`
 owner/admin approval to author or iterate on; callers still bind them inside
-their own `.gitslice/automations.yaml` under caller-bounded security ceilings
+their own `.gitslice/config.yaml` under caller-bounded security ceilings
 and version pins (immutable slice tags or commit SHAs, with no separate
 registry). Standalone templates use `version: 1` with `description`, `inputs`,
 `secrets`, `reveal`, `network`, `egress`, `timeout`, `retry`, and `action`
@@ -505,7 +507,7 @@ action:
     runtime: cloud
     script: deploy-cloudrun.sh
 
-# //acme/services/billing/.gitslice/automations.yaml (caller)
+# //acme/services/billing/.gitslice/config.yaml (caller)
 secrets:
   GCP_SA_KEY: BILLING_PROD_GCP_KEY   # template slot -> caller folder secret
 reveal: [BILLING_PROD_GCP_KEY]       # explicit caller opt-in
@@ -603,7 +605,7 @@ gate interface on a patchset.
   `gs cs check` can record local check results; server-owned automations
   (`worker`, `http`, `runs_on`, cloud containers, or any check with an assigned
   CI daemon) cannot be spoofed by client uploads.
-- **Merge-rule rechecks (`.gitslice/merge.yaml`):** When an auto-merge or
+- **Merge-rule rechecks (`.gitslice/config.yaml` `merge:`):** When an auto-merge or
   regenerate patchset (`submit_merge` / `submit_regenerate`) lands a hot file
   covered by `recheck:` or `regenerate:`, `dispatchMergeRuleChecks` dispatches
   the named `action.bash` automations on the daemon pool.
@@ -820,7 +822,7 @@ Two workflows allow testing draft automations without landing to `main`:
 - `gs auto approve-ci [changeset]` — approve secretless CI and draft mirroring on an external public-slice patchset
 - `gs auto cancel <run>` — cancel a queued, running, or waiting run
 - `gs auto inspect <uses-ref> [--account <account>]` — inspect a reusable template
-- `gs auto validate [path...]` — validate `.gitslice/automations.yaml` and standalone templates
+- `gs auto validate [path...]` — validate `.gitslice/config.yaml` (`automations:` / `checks:`), split `.gitslice/automations/*.yaml`, and standalone templates
 
 ### Code Layout
 

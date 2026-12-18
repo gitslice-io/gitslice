@@ -15,7 +15,7 @@ hood, the implemented gRPC API (`ChangesetStackService` in
 Related documents:
 
 - [04_cli_design.md](04_cli_design.md): native CLI command tree
-- [07_conflict_resolution.md](07_conflict_resolution.md): restack three-way merge (§7.3) and `.gitslice/merge.yaml` (§7.5)
+- [07_conflict_resolution.md](07_conflict_resolution.md): restack three-way merge (§7.3) and `.gitslice/config.yaml` `merge:` rules (§7.5)
 
 ## 1. Goals
 
@@ -214,7 +214,7 @@ Rules:
   `from_patchset` and `to_patchset`); it never mutates base metadata.
 - Updating a base changeset triggers restack (`ChangesetStackService.Restack`),
   creating new dependent patchsets derived from the new base patchset's
-  `result_tree_id` using three-way line merge and `.gitslice/merge.yaml` rules
+  `result_tree_id` using three-way line merge and `.gitslice/config.yaml` (`merge:`) rules
   (see [07_conflict_resolution.md](07_conflict_resolution.md#73-restacking-a-dependency-tree)).
 - Preview trees and submit validation always use the stored patchset base.
 
@@ -275,7 +275,7 @@ Key behavior:
   updates followed by a single `Restack`.
 - `gs sync` in a workspace with a dependency tree reconstructs pre-sync
   snapshots across any already-landed ancestors, advances the active entry to
-  the next open changeset, and restacks onto the latest `refs/global/main` head
+  the next open changeset, and restacks onto the latest `refs/accounts/<account>/main` head
   without requiring manual `gs detach`.
 - Text output says `dependency tree`, `base changeset`, `dependent changeset`,
   and `needs update`, displaying 10-char `ShortChangesetID` handles (`gs stack`

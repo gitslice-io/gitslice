@@ -336,7 +336,7 @@ eliminate cross-tenant contention across `refs`, `path_heads`,
    inserts), verifies `lockedCommitID == claim.OriginalCommitID` (resetting
    claims on CAS mismatch), locks the changesets, inserts `commits`, applies
    `path_heads` mutations scoped to `claim.TargetRef`, marks `pending_publish`
-   rows published and changesets `submitted`, clears `path_intents`, refreshes
+   rows published and changesets `submitted`, refreshes
    stack statuses, inserts `outbox` and event rows, and updates `refs` with CAS
    (`WHERE name = $3 AND commit_id = $4`).
 5. **Per-Ref Outbox & Derived Indexing (`server/postgres/outbox.go`,
@@ -397,7 +397,7 @@ land as paired `0080+` migration files (enforced offline by
 - `changeset_review_threads`, `changeset_review_comments`, `changeset_reviews`
   (inline review threads and structured review verdicts)
 - `changeset_stacks`, `changeset_stack_entries`
-- `changeset_collaborators`, `path_intents`
+- `changeset_collaborators`
 
 ### 6.5 Agents, CI Checks, Secrets, Automations & Feedback
 - `agent_daemons`, `daemon_slice_exposures`
@@ -428,9 +428,9 @@ implementation for fast service tests:
     groups.
   - `BlobStore`: blob upsert/lookup, slice associations, content-hash path
     lookups, and Git blob SHA-1 mappings.
-  - `ChangesetStore` (embeds `StackStore`, `PathIntentStore`): changeset CRUD,
+  - `ChangesetStore` (embeds `StackStore`): changeset CRUD,
     patchsets, approvals, check results, submit admission, `PublishPending`,
-    collaborators, handoff, stacks, and path intents.
+    collaborators, handoff, and stacks.
   - `DerivedIndexStore`: `ProcessOutbox`, `OutboxDepth`, `WaitForOutboxDrain`,
     and `RebuildDerivedIndexes`.
   - `RepositoryStore`: refs, commit/tree reads (`GetEntryAtTree`,

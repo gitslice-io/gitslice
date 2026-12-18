@@ -25,11 +25,11 @@ Companion documents:
 
 - [00_product.md](00_product.md): product overview, workflows, and full document map
 - [02_storage.md](02_storage.md): object model, SQL schema (PostgreSQL + MySQL/TiDB), R2 + caches, and 3-stage publish
-- [03_core_api.md](03_core_api.md): gRPC and ConnectRPC API across all 15 registered services plus HTTP/MCP routes
+- [03_core_api.md](03_core_api.md): gRPC and ConnectRPC API across all 18 registered services plus HTTP/MCP routes
 - [04_cli_design.md](04_cli_design.md): native `gs` CLI, workspaces, onboarding, and `gs mcp`
 - [05_git_compatibility.md](05_git_compatibility.md): Git Smart HTTP gateway, projections, and push-to-changeset
 - [06_indexing.md](06_indexing.md): derived indexes, transactional outbox, and rebuilds
-- [07_conflict_resolution.md](07_conflict_resolution.md): per-path conflict detection, `merge_on_submit`, `.gitslice/merge.yaml`, and batched submit
+- [07_conflict_resolution.md](07_conflict_resolution.md): per-path conflict detection, `merge_on_submit`, `.gitslice/config.yaml` (`merge:`), and batched submit
 - [13_file_identity_and_move_history.md](13_file_identity_and_move_history.md): stable file/directory identity and move history
 - [21_self_hosting.md](21_self_hosting.md): production Single-VM deployment, `deploy/` self-hosting, and operations
 - [42_stateless_code_search.md](42_stateless_code_search.md): stateless range-read code search shards and commit delta overlay
@@ -80,10 +80,11 @@ self-hosted packaging (`deploy/`).
   Docker Compose / Helm). Multiplexes HTTP/2 `h2c` gRPC and HTTP/1.1+HTTP/2 on
   a single listener (with optional separate `HTTPAddr` / `GitHTTPAddr`
   listeners):
-  - **15 gRPC services** registered in `server/grpc.go` (14 canonical services:
+  - **18 gRPC services** registered in `server/grpc.go` (17 canonical services:
     `AuthService`, `RepositoryService`, `BlobService`, `SliceService`,
     `WorkspaceService`, `ChangesetService`, `ChangesetStackService`,
     `RunnerService`, `CheckService`, `SecretService`, `IssueService`,
+    `CacheService`, `ReleaseService`, `CodeIntelService`,
     `NotificationService`, `AutomationService`, `AutomationRunService`, plus
     wire-compatible `AgentService` forwarding to `RunnerService`) alongside
     standard `grpc.health.v1.Health`.
@@ -118,7 +119,7 @@ self-hosted packaging (`deploy/`).
   daemons when checks are queued, and `Runner` for Cloudflare-hosted container
   CI runners).
 - **`//gitslice/workers/automation-dispatch/` (`gitslice/workers`)**: Cloudflare
-  Worker for `.gitslice/automations.yaml` execution: runs JavaScript
+  Worker for `.gitslice/config.yaml` (`automations:` / `checks:`) execution: runs JavaScript
   automations in isolated Dynamic Workers (`LOADER`) and bash automations in
   single-run `BashRunner` Durable Object Containers booting the standalone
   pure-stdlib `gs-exec` PID 1 container runner.
@@ -257,7 +258,8 @@ Account owners and admins manage slice lifecycle via `server/service/slice_lifec
 - **Delete / Retire (`SliceService.DeleteSlice`, `gs slice delete`):** A slice
   with no changesets is hard-deleted. A slice with historical changesets is
   soft-retired (`slices.deleted_at`) once no open changesets remain and every
-  included path is either empty at `refs/global/main` or covered by another
+  included path is either empty at `refs/accounts/<account>/main` (or
+  `refs/global/main` for multi-account slices) or covered by another
   non-archived slice. Retired slices stop resolving, listing, and covering paths,
   while historical changesets remain readable and folder-scoped secrets remain
   unaffected.
@@ -273,17 +275,16 @@ root (`//{account}/.../.gitslice/<file>`, stored internally as
 `/{account}/.../.gitslice/<file>`) with bounded reads and memoized YAML
 parsing:
 
-- **`.gitslice/owners.yaml`**: path-scoped code owners and approval requirements
-  for files under that directory.
-- **`.gitslice/automations.yaml`**: declarative CI checks, event-driven
-  workflows, and manual automations (`bash` containers on slice/account CI
-  daemon pools, Cloudflare Containers, or self-hosted `runs_on` runners;
-  `worker` JS scripts; `http` targets; and reusable pipelines).
-- **`.gitslice/merge.yaml`**: per-path merge strategies applied during
-  server-side `merge_on_submit` and stack restack operations.
-- **`.gitslice/hooks.yaml` & `.gitslice/agent.yaml`**: opt-in local workspace
-  hooks (`gs hooks trust`) and slice-level agent harness/skill projection
-  (`gs workspace agent-setup`).
+- **`.gitslice/config.yaml`** (with optional `.gitslice/automations/*.yaml` split files):
+  unified per-folder configuration holding `owners:` (path-scoped code owners
+  and approval requirements), `checks:` and `automations:` (declarative CI
+  checks, event-driven workflows, and manual runbooks on label-targeted
+  `runs_on` runners, Cloudflare Containers, Dynamic Workers, HTTP hooks, or
+  BYOA agents), `merge:` (per-path merge strategies and `merge_on_submit`
+  applied during server-side merge and stack restack), `cache:` (warm
+  build-cache mounts), `schemas:` (file schema validation), and `hooks:` /
+  `agent:` (opt-in local workspace hooks via `gs hooks trust` and slice-level
+  agent harness/skill projection via `gs workspace agent-setup`).
 
 ---
 
@@ -314,7 +315,7 @@ changesets and immutable patchsets.
 - **Stacks**: dependent changesets can be grouped in a `ChangesetStack`
   (`ChangesetStackService`) with ordered restacking and stack submission.
 - **Collaboration**: changesets support explicit collaborators, author handoffs,
-  and advisory path intents (`path_intents`) for multi-agent coordination.
+  and automatic peer draft overlap warnings for multi-agent coordination.
 
 ### 6.1 Changeset Statuses And `submit_blocked_code`
 
@@ -337,9 +338,9 @@ When a `draft` changeset cannot submit, the server records a typed
 - `requirements_changed`: the authoring slice definition or `.gitslice/`
   requirements changed while the changeset was open, or a changed path fell
   outside the latest slice definition.
-- `approvals_missing`: required slice or `.gitslice/owners.yaml` approvals
+- `approvals_missing`: required slice or `.gitslice/config.yaml` (`owners:`) approvals
   (including `required_human_approvals` / `approvers` group) are not satisfied.
-- `checks_missing`: one or more required slice or `.gitslice/automations.yaml`
+- `checks_missing`: one or more required slice or `.gitslice/config.yaml` (`checks:` / `automations:`)
   checks have not passed on the current patchset.
 - `blocked_on_parent`: a stacked changeset's parent in the stack has not yet
   submitted.
@@ -357,10 +358,10 @@ admit non-conflicting changesets concurrently without holding a global commit
 lock:
 
 1. **Admission (`SubmitChangeset`)**: validates authoring slice containment,
-   slice definition + `.gitslice/owners.yaml` + `.gitslice/automations.yaml`
+   slice definition + `.gitslice/config.yaml` (`owners:`, `checks:`, `automations:`)
    requirements, approvals, and checks. If path bases drifted and
    `merge_on_submit` is enabled, the server attempts a three-way merge (guided
-   by `.gitslice/merge.yaml`) to produce a fresh patchset. Otherwise it performs
+   by `.gitslice/config.yaml` `merge:` rules) to produce a fresh patchset. Otherwise it performs
    durable **path-head CAS** on `path_heads`, advances each changed path's
    accepted fingerprint, marks the changeset `pending_publish`, and inserts a
    `pending_publish` row in one PostgreSQL transaction.
@@ -447,7 +448,8 @@ The following items are intentionally **not implemented** in the current system
 and remain future design extensions:
 
 - **Path locks** (`gs lock`): explicit write locks for high-risk paths or large
-  binaries (superseded for agent coordination by advisory `path_intents`).
+  binaries (superseded for agent coordination by automatic peer draft overlap
+  warnings).
 - **Multi-region replication**: active-passive or active-active regional
   metadata/object replication (current production runs single-region Neon
   PostgreSQL + globally distributed Cloudflare R2 and edge Workers).

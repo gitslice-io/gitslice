@@ -7,7 +7,7 @@ app, and Git Smart HTTP layer.
 
 It consolidates the former `20_agent_signup_and_claim.md` and
 `26_slice_members.md` (now archived under `design/archive/`). For multi-agent
-approval policies, changeset ownership, `.gitslice/owners.yaml`, and audit
+approval policies, changeset ownership, `.gitslice/config.yaml` (`owners:`), and audit
 attribution, see [36_multi_agent_collaboration.md](36_multi_agent_collaboration.md).
 For folder-scoped secrets, see [33_secrets.md](33_secrets.md).
 
@@ -296,7 +296,7 @@ Accounts can define named groups of subjects (humans and agents) managed via
 - `CreateGroup`, `GetGroup`, `ListGroups`, `DeleteGroup`, `AddGroupMember`,
   `RemoveGroupMember`.
 - Groups are referenced as `@<account>/<group>` in slice membership grants
-  (`SetSliceMember`) and in `.gitslice/owners.yaml` path-ownership rules.
+  (`SetSliceMember`) and in `.gitslice/config.yaml` (`owners:`) path-ownership rules.
 
 ### 5.3 Profiles & Avatars
 

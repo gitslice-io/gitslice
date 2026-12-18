@@ -135,16 +135,16 @@ Run Gitslice in your own VPC or Kubernetes cluster with **any OIDC provider**, *
 ```bash
 gs init gitslice/gitslice ./gitslice-src
 gs init gitslice/web ./gitslice-web
-cd gitslice-src/gitslice/src/deploy/docker-compose
+cd gitslice-src/deploy/docker-compose
 cp .env.example .env
-GITSLICE_WEB_CONTEXT=../../../../../gitslice-web/gitslice/web docker compose up -d --build
+GITSLICE_WEB_CONTEXT=../../../gitslice-web docker compose up -d --build
 ```
 
 ### Kubernetes (Helm)
 
 ```bash
 gs init gitslice/deploy ./gitslice-deploy
-helm upgrade --install gitslice ./gitslice-deploy/gitslice/src/deploy/helm/gitslice \
+helm upgrade --install gitslice ./gitslice-deploy/helm/gitslice \
   --namespace gitslice --create-namespace \
   -f your-values.yaml
 ```
@@ -177,7 +177,7 @@ Every push to `main` is verified automatically on both Gitslice CI and [GitHub A
 ```text
   laptop (APFS/XFS CoW · no FUSE) ──┐
   cloud sandbox (--lazy · 200 ms) ──┼─► ┌─────────────── Gitslice server ───────────────┐
-  zero-checkout agent (gs mcp)   ───┘   │  changeset ─► hot-file rules (.gitslice/merge)│
+  zero-checkout agent (gs mcp)   ───┘   │  changeset ─► hot-file rules (config.yaml)    │
                                         │       │              │                         │
                                         │   patchsets      required checks ◄── CI daemon │
                                         │       │          and approvals    (any machine)│
@@ -192,7 +192,7 @@ Every push to `main` is verified automatically on both Gitslice CI and [GitHub A
 
 - **Slice:** a named set of paths in the global graph, with its own visibility, required checks, and approvals.
 - **Changeset:** the unit of review and submit. Every iteration is an immutable **patchset**.
-- **Hot-file rules (`.gitslice/merge.yaml`):** per-path `recheck`, CI/local `regenerate`, and `recheck_on_base_change` rules so lockfiles and generated files never land broken after a text merge.
+- **Hot-file rules (`.gitslice/config.yaml` `merge:`):** per-path `recheck`, CI/local `regenerate`, and `recheck_on_base_change` rules so lockfiles and generated files never land broken after a text merge.
 - **Submit:** validates touched paths against head, enforces required checks and approvals, merges or regenerates where configured, and publishes atomically to the global graph (or lands through a GitHub PR in follower mode).
 - **Runner daemon:** runs folder-scoped checks, regenerators, and `runs_on` automations in containers on any machine (`gs runner start`) and reports results to the server.
 
@@ -203,24 +203,25 @@ Every push to `main` is verified automatically on both Gitslice CI and [GitHub A
 | 10–100 local agent worktrees | full copy per worktree (1.9 GiB × N) or manual sparse-checkout cones | **APFS/XFS CoW shares 98% of blocks automatically (no FUSE)** |
 | Cold cloud sandboxes & CI | minutes to clone gigabytes before reading file #1 | **`gs init --lazy` mounts 100 GiB in ~200 ms on ~3 MiB disk** |
 | Incremental adoption | flag-day switch required for most new VCS tools | **Follower mode + `--open-prs` keeps GitHub as source of truth (LFS & submodules included)** |
-| Hot lockfiles & generated files | clean 3-way text merge can still corrupt lockfiles | **Per-path `.gitslice/merge.yaml`: `recheck`, CI/local `regenerate`, `recheck_on_base_change`** |
+| Hot lockfiles & generated files | clean 3-way text merge can still corrupt lockfiles | **Per-path `.gitslice/config.yaml` (`merge:`): `recheck`, CI/local `regenerate`, `recheck_on_base_change`** |
 | Many writers on one branch | each push races; losers rebase and retry | disjoint paths land independently; same-file edits merge on submit |
 | Rules for landing | branch protection and CI on the host | slice & folder requirements enforced where the commit is made |
-| Agent identity & tooling | tokens issued by a person; shell + `git` | browserless agent signup, `gs`, `gs mcp`, checkpoints, `GS_TRACE` |
+| Agent identity & tooling | tokens issued by a person; shell + `git` | browserless `gs onboard`, `gs`, hosted & stdio `gs mcp`, `v1`/`v2` revisions, `GS_TRACE` |
 | Small repo, one developer | **faster and simpler: use Git** | more machinery than you need |
 
 Gitslice is for teams and platforms running fleets of coding agents (and humans) on real repositories; for a single developer on a small repo, plain Git is simpler.
 
 ## Reusable Go Modules
 
-Building your own version control system, versioned storage engine, or coding-agent sandbox? Gitslice's core engine is split into four standalone, Apache-2.0 Go modules with clean interfaces and no database, gRPC, or Protobuf lock-in:
+Building your own version control system, versioned storage engine, or coding-agent sandbox? Gitslice's core engine is split into standalone, Apache-2.0 Go modules with clean interfaces and no database, gRPC, or Protobuf lock-in:
 
 | Module | What It Provides |
 | :--- | :--- |
 | **`gitslice.io/gitslice/core`** | Content addressing (`objectid`), path algebra (`paths`), Myers diff & 3-way line merge (`diffutil`), `objectstore` (+ zstd `packed` bundles), and immutable Merkle `treestore` |
 | **`gitslice.io/gitslice/vfs`** | Versioned File System (used by `gitslice-server` via SQL `MetaStore` and embeddable with `vfs/memory`): immutable `Snapshot`/`io/fs.FS` views, bounded tree/subtree reads, transactional multi-file/multi-dir commits, pluggable 3-way merge (`MergeFile`), path-scoped `View` slices, move-aware `Log`, and backwards early-terminating `vfs/blame` |
 | **`gitslice.io/gitslice/client`** | Transport-agnostic 4-method `Remote` interface, shared local object `cache`, sibling-batched `fetcher`, materialized `workspace` (`Init`/`Status`/`Diff`/`Sync`/`Commit`), and FUSE-free copy-on-write `lazyfs` |
-| **`gitslice.io/gitslice/client/fusefs`** | Optional Linux/macOS FUSE mount adapter over `client/lazyfs` |
+| **`gitslice.io/gitslice/client/fusefs`** | Optional Linux/macOS FUSE 3 mount adapter over `client/lazyfs` |
+| **`gitslice.io/gitslice/client/nfsfs`** | Kext-less macOS loopback NFSv3 mount adapter over `client/lazyfs` (no macFUSE required) |
 
 See the [modular Go building blocks guide](https://gitslice.io/blogs/modular-vcs-go-building-blocks) for complete working examples.
 
@@ -265,14 +266,14 @@ Gitslice itself is organized into disjoint public slices so contributors and cod
 
 - Browse: https://gitslice.io/slices/gitslice/gitslice
 - Clone: `git clone https://gitslice.io/git/gitslice/gitslice.git` (clones keep the account-rooted layout, so the module is under `gitslice/src/`).
-- Contribute: `gs init gitslice/gitslice`, then `gs create` and `gs submit` (or `gs init --lazy gitslice/gitslice <dir>` on Linux/macOS with FUSE). Git users can also push `HEAD:refs/changes/new` to create a changeset.
+- Contribute: `gs init gitslice/gitslice`, then `gs push` and `gs land --wait` (or `gs init --lazy gitslice/gitslice <dir>` using macOS loopback NFSv3 or Linux FUSE 3). Git users can also push `HEAD:refs/changes/new` to create a changeset.
 
 Every change lands on Gitslice first and is continuously mirrored onto `main` here. Do not push or merge directly to `main` on GitHub: the mirror is fast-forward only and refuses to overwrite unmirrored commits ([docs/design/21_self_hosting.md](docs/design/21_self_hosting.md)).
 
 ## Learn More
 
 - **Start:** [gitslice.io/doc](https://gitslice.io/doc) · [CoW workspaces benchmark](https://gitslice.io/blogs/cow-shared-storage-workspaces) · [GitHub follower & PRs](https://gitslice.io/blogs/slice-git-mirrors) · [Self-hosting guide](https://gitslice.io/blogs/self-hosting-agent-scale) · [llms.txt](https://gitslice.io/llms.txt)
-- **Design docs:** [conflict resolution & merge.yaml](docs/design/07_conflict_resolution.md) · [Git mirrors & follower mode](docs/design/35_git_mirrors.md) · [lazy workspaces & checkpoints](docs/design/30_lazy_workspaces.md) · [CLI & `gs mcp`](docs/design/04_cli_design.md) · [automations & CI](docs/design/34_automations.md) · [benchmarks](docs/design/28_benchmarks.md)
+- **Design docs:** [conflict resolution & merge rules](docs/design/07_conflict_resolution.md) · [Git mirrors & follower mode](docs/design/35_git_mirrors.md) · [lazy workspaces](docs/design/30_lazy_workspaces.md) · [CLI & `gs mcp`](docs/design/04_cli_design.md) · [automations & CI](docs/design/34_automations.md) · [benchmarks](docs/design/28_benchmarks.md)
 - **Feedback:** `gs feedback "what went wrong or would help"`
 
 ## License

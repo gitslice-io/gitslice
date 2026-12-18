@@ -213,8 +213,7 @@ alter table api_keys
 
 ### 5. Path owners inside a slice
 
-Configured under `owners:` in `.gitslice/config.yaml` (with transitional legacy
-fallback to `.gitslice/owners.yaml`), read like merge rules (design/07 §7.5):
+Configured under `owners:` in `.gitslice/config.yaml`, read like merge rules (design/07 §7.5):
 from the new base, the nearest file wins, and the change can't change the rules
 of its own review.
 

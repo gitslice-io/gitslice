@@ -5,7 +5,7 @@ This document describes two closely related host-machine capabilities:
 1. **Self-hosted runner daemons (`gs runner`, `RunnerService`, `cli/internal/runnerd/`)** that execute folder-scoped CI checks, regenerators, and `runs_on` automations on user-owned machines behind NAT.
 2. **Scoped patchset conversation attachments (`ChangesetService`, `cli/internal/transcripts/`)** that let external coding-agent harnesses attach strictly the conversation slice that produced a specific patchset.
 
-For agents connecting to Gitslice as an MCP tool server, see `gs mcp` (`contracts/mcpserver/`, [03_core_api.md](03_core_api.md)) and [04_cli_design.md](04_cli_design.md). For `.gitslice/automations.yaml` execution, check dispatch, and `runs_on` targeting, see [34_automations.md](34_automations.md).
+For agents connecting to Gitslice as an MCP tool server, see `gs mcp` (`contracts/mcpserver/`, [03_core_api.md](03_core_api.md)) and [04_cli_design.md](04_cli_design.md). For `.gitslice/config.yaml` (`automations:` / `checks:`) execution, check dispatch, and `runs_on` targeting, see [34_automations.md](34_automations.md).
 
 ---
 

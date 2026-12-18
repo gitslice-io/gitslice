@@ -12,7 +12,7 @@ Storing build outputs inside a **source** slice pollutes code history, inflates 
 
 Gitslice separates source and build state with three complementary layers:
 
-1. **Warm Build-Cache Slices (`.gitslice/cache.yaml`, `CacheService`):** TTL-governed, snapshot-capped build-artifact trees mounted alongside a source workspace via local CoW (`gs init --warm-cache`, `gs cache mount`) or inside containerized `gs runner` jobs (`cli/internal/checkexec/`, `cli/internal/runnerd/`).
+1. **Warm Build-Cache Slices (`.gitslice/config.yaml` `cache:`, `CacheService`):** TTL-governed, snapshot-capped build-artifact trees mounted alongside a source workspace via local CoW (`gs init --warm-cache`, `gs cache mount`) or inside containerized `gs runner` jobs (`cli/internal/checkexec/`, `cli/internal/runnerd/`).
 2. **Hybrid Content-Defined Chunking (FastCDC):** Sub-file deduplication for large binary artifacts (`>= 256 KiB`) in `gitslice.io/gitslice/core/objectstore`, preserving the zero-overhead whole-blob fast path for small source files (`< 256 KiB`).
 3. **Reachable-Graph Object-Store GC & Local Cache Pruning:** Online, lease-coordinated mark-and-sweep GC (`server/storage/object_gc.go`, `run_object_gc`, `gitslice-admin gc`), zstd pack compaction (`core/objectstore/packed.Compact`), and local LRU eviction (`gs cache stats`, `gs cache prune`).
 
@@ -47,29 +47,30 @@ Gitslice separates source and build state with three complementary layers:
 
 ---
 
-## 3. Declarative Configuration (`.gitslice/cache.yaml`)
+## 3. Declarative Configuration (`.gitslice/config.yaml` `cache:`)
 
-Folder owners opt in to warm build-cache mounts via `.gitslice/cache.yaml` (schema in `proto/config/v1/cache.proto`, parser/validator in `contracts/cachecfg/` and `contracts/configvalidate/`):
+Folder owners opt in to warm build-cache mounts under `cache:` in `.gitslice/config.yaml` (schema in `proto/config/v1/cache.proto`, parser/validator in `contracts/cachecfg/` and `contracts/configvalidate/`):
 
 ```yaml
 version: 1
-mounts:
-  - name: cargo-target
-    mount_path: target
-    key: "rust-{{os}}-{{arch}}-{{hash('Cargo.lock')}}"
-    fallback_keys:
-      - "rust-{{os}}-{{arch}}-"
-    retention: 7d
-    max_snapshots: 20
-    write_on: [pass, manual]
+cache:
+  mounts:
+    - name: cargo-target
+      mount_path: target
+      key: "rust-{{os}}-{{arch}}-{{hash('Cargo.lock')}}"
+      fallback_keys:
+        - "rust-{{os}}-{{arch}}-"
+      retention: 7d
+      max_snapshots: 20
+      write_on: [pass, manual]
 
-  - name: node-modules
-    mount_path: node_modules
-    key: "pnpm-{{os}}-{{arch}}-{{hash('pnpm-lock.yaml')}}"
-    fallback_keys:
-      - "pnpm-{{os}}-{{arch}}-"
-    retention: 14d
-    max_snapshots: 10
+    - name: node-modules
+      mount_path: node_modules
+      key: "pnpm-{{os}}-{{arch}}-{{hash('pnpm-lock.yaml')}}"
+      fallback_keys:
+        - "pnpm-{{os}}-{{arch}}-"
+      retention: 14d
+      max_snapshots: 10
 ```
 
 Validation invariants (`contracts/cachecfg/`):
@@ -85,7 +86,7 @@ Validation invariants (`contracts/cachecfg/`):
   - `CommitCacheSnapshot`: persists snapshot metadata (`build_caches` / `cache_snapshots` in `server/postgres/cache_store.go` and `server/storage/memory/cache_store.go`), prunes expired snapshots, and evicts oldest snapshots beyond `max_snapshots`.
   - `ListCacheSnapshots` and `DeleteCacheSnapshot`: inspect and delete snapshots within a slice.
 - **CLI (`cli/internal/cmd/cache/`, `cli/internal/cmd/workspace/`):**
-  - `gs init <slice> <dir> --warm-cache`: best-effort hydrates `.gitslice/cache.yaml` mounts on checkout.
+  - `gs init <slice> <dir> --warm-cache`: best-effort hydrates `.gitslice/config.yaml` `cache:` mounts on checkout.
   - `gs cache mount`, `gs cache push`, `gs cache list`, `gs cache delete`: manage warm build snapshots directly.
   - `gs cache stats` and `gs cache prune [--max-size SIZE] [--older-than DURATION] [--dry-run]`: inspect and LRU-evict the local shared object cache (`GITSLICE_CACHE_MAX_BYTES` / `GS_CACHE_MAX`, default 10 GiB) using CoW/hardlink-safe `os.Remove` while preserving pinned and `.tmp`/`.partial` objects.
 - **Containerized CI & `gs runner` (`cli/internal/checkexec/`, `cli/internal/runnerd/`):**
