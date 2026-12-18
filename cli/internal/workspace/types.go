@@ -76,6 +76,9 @@ type UserConfig struct {
 	// LocalCIMemory overrides the default container memory limit for local
 	// `gs ci` runs (e.g. "8g"). Empty uses the default container limit.
 	LocalCIMemory string `json:"local_ci_memory,omitempty"`
+	// FeedbackPrompt controls automatic session-friction reflection nudges:
+	// "ask" (default), "auto" (agents may file feedback directly), or "off".
+	FeedbackPrompt string `json:"feedback_prompt,omitempty"`
 }
 
 // AttachConversationEnabled reports whether automatic scoped conversation

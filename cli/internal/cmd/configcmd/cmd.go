@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/friction"
 	"gitslice.io/gitslice/cli/internal/transcripts"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/checks"
@@ -25,6 +26,7 @@ type output struct {
 	LocalCI             *bool  `json:"local_ci,omitempty"`
 	LocalCICPUs         string `json:"local_ci_cpus,omitempty"`
 	LocalCIMemory       string `json:"local_ci_memory,omitempty"`
+	FeedbackPrompt      string `json:"feedback_prompt,omitempty"`
 }
 
 // NewCommand builds the `gs config` command group.
@@ -101,6 +103,9 @@ func runList(app clibase.App, opts clibase.Options) error {
 	if out.LocalCIMemory != "" {
 		fmt.Fprintf(app.Stdout(), "local_ci_memory: %s\n", out.LocalCIMemory)
 	}
+	if out.FeedbackPrompt != "" {
+		fmt.Fprintf(app.Stdout(), "feedback_prompt: %s\n", out.FeedbackPrompt)
+	}
 	return nil
 }
 
@@ -136,10 +141,16 @@ func runGet(app clibase.App, opts clibase.Options, key string) error {
 		value = out.LocalCICPUs
 	case "local_ci_memory":
 		value = out.LocalCIMemory
+	case "feedback_prompt":
+		if out.FeedbackPrompt != "" {
+			value = out.FeedbackPrompt
+		} else {
+			value = friction.ModeAsk
+		}
 	case "token":
 		return clibase.UserError("secret_config_key", "token is secret and cannot be printed by config", "Run gs auth token only when a script needs the bearer token, or gs auth status for non-secret auth state.")
 	default:
-		return clibase.UserError("unknown_config_key", "unknown config key "+key, "Supported keys: config_path, server_addr, subject_id, token_present, attach_conversation, conversation_mode, conversation_harness, local_ci, local_ci_cpus, local_ci_memory.")
+		return clibase.UserError("unknown_config_key", "unknown config key "+key, "Supported keys: config_path, server_addr, subject_id, token_present, attach_conversation, conversation_mode, conversation_harness, local_ci, local_ci_cpus, local_ci_memory, feedback_prompt.")
 	}
 	if opts.JSONOutput() {
 		return app.WriteJSONOutput(opts, map[string]any{key: value})
@@ -220,10 +231,18 @@ func runSet(app clibase.App, opts clibase.Options, key, value string) error {
 			}
 			cfg.LocalCIMemory = checks.FormatMemoryBytes(parsed)
 		}
+	case "feedback_prompt":
+		if strings.EqualFold(value, "default") {
+			cfg.FeedbackPrompt = ""
+		} else if mode, ok := friction.NormalizeMode(value); ok {
+			cfg.FeedbackPrompt = mode
+		} else {
+			return clibase.UserError("invalid_config_value", "feedback_prompt must be ask, auto, or off", "Use gs config set feedback_prompt ask, auto, or off.")
+		}
 	case "subject_id", "token", "token_present", "config_path":
 		return clibase.UserError("readonly_config_key", "config key "+key+" is read-only", "Use gs auth login or gs auth signup to update authentication state.")
 	default:
-		return clibase.UserError("unknown_config_key", "unknown config key "+key, "Supported writable keys: server_addr, attach_conversation, conversation_mode, conversation_harness, local_ci, local_ci_cpus, local_ci_memory.")
+		return clibase.UserError("unknown_config_key", "unknown config key "+key, "Supported writable keys: server_addr, attach_conversation, conversation_mode, conversation_harness, local_ci, local_ci_cpus, local_ci_memory, feedback_prompt.")
 	}
 	if err := app.WriteUserConfig(cfg); err != nil {
 		return err
@@ -259,5 +278,6 @@ func outputFromUserConfig(configPath string, cfg workspace.UserConfig) output {
 		LocalCI:             cfg.LocalCI,
 		LocalCICPUs:         cfg.LocalCICPUs,
 		LocalCIMemory:       cfg.LocalCIMemory,
+		FeedbackPrompt:      cfg.FeedbackPrompt,
 	}
 }

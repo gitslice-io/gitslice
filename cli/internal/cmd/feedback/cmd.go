@@ -2,17 +2,22 @@ package feedback
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/friction"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
@@ -54,11 +59,20 @@ type listOutput struct {
 }
 
 type sendOptions struct {
-	category string
-	title    string
-	slice    string
-	stdin    bool
-	context  []string
+	category       string
+	title          string
+	slice          string
+	stdin          bool
+	context        []string
+	attachFriction bool
+	noDedupe       bool
+}
+
+type checkSessionOutput struct {
+	HasFriction bool             `json:"has_friction"`
+	Mode        string           `json:"mode"`
+	Entries     []friction.Entry `json:"entries,omitempty"`
+	Prompt      string           `json:"prompt,omitempty"`
 }
 
 // NewCommand builds the `gs feedback` command group backed by IssueService on
@@ -71,6 +85,8 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 		cmd.Flags().StringVar(&send.slice, "slice", "", "target slice for feedback issues (default: gitslice/gitslice)")
 		cmd.Flags().BoolVar(&send.stdin, "stdin", false, "read the feedback from stdin")
 		cmd.Flags().StringArrayVar(&send.context, "context", nil, "extra context as key=value, such as command=\"gs sync\"; repeatable")
+		cmd.Flags().BoolVar(&send.attachFriction, "attach-friction", false, "attach sanitized recent gs CLI errors from this session")
+		cmd.Flags().BoolVar(&send.noDedupe, "no-dedupe", false, "always file a new issue instead of adding a comment to a matching open feedback issue")
 	}
 	feedbackCmd := &cobra.Command{
 		Use:   "feedback [message]",
@@ -134,8 +150,22 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	resolveCmd.Flags().StringVar(&resolveSlice, "slice", "", "target slice for feedback issues (default: gitslice/gitslice)")
 	resolveCmd.Flags().BoolVar(&resolveReopen, "reopen", false, "reopen the feedback issue instead")
 
+	var checkWindow, checkCooldown string
+	var checkNoMark bool
+	checkCmd := &cobra.Command{
+		Use:   "check-session",
+		Short: "Check for recent gs CLI friction in this workspace and print a reflection prompt if needed",
+		Args:  clibase.NoArgs("gs feedback check-session [--window 30m] [--cooldown 15m] [--no-mark]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runCheckSession(app, *opts, checkWindow, checkCooldown, checkNoMark)
+		},
+	}
+	checkCmd.Flags().StringVar(&checkWindow, "window", "30m", "how far back to inspect session CLI errors")
+	checkCmd.Flags().StringVar(&checkCooldown, "cooldown", "15m", "minimum interval between prompts for the same workspace")
+	checkCmd.Flags().BoolVar(&checkNoMark, "no-mark", false, "do not update the last-prompted timestamp")
+
 	clibase.WithSchemaOutput[listOutput](listCmd)
-	feedbackCmd.AddCommand(sendCmd, listCmd, resolveCmd)
+	feedbackCmd.AddCommand(sendCmd, listCmd, resolveCmd, checkCmd)
 	return feedbackCmd
 }
 
@@ -180,8 +210,22 @@ func runSend(app clibase.App, ctx context.Context, opts clibase.Options, args []
 		"os":         runtime.GOOS,
 		"arch":       runtime.GOARCH,
 	}
+	if h := detectAgentHarness(app); h != "" {
+		feedbackContext["harness"] = h
+	}
+	wsLabel := ""
 	if ws, err := app.ReadWorkspaceConfig(); err == nil && ws.Account != "" {
-		feedbackContext["workspace"] = ws.Account + "/" + ws.Slice
+		wsLabel = ws.Account + "/" + ws.Slice
+		feedbackContext["workspace"] = wsLabel
+	}
+	configDir := filepath.Dir(app.UserConfigPath())
+	wsKey := friction.WorkspaceKey(wsLabel, app.Cwd())
+	if send.attachFriction {
+		if recent := friction.RecentEntries(configDir, wsKey, friction.DefaultWindow, time.Now()); len(recent) > 0 {
+			if summary := friction.SummarizeForContext(recent); summary != "" {
+				feedbackContext["recent_friction"] = summary
+			}
+		}
 	}
 	for _, pair := range send.context {
 		key, value, ok := strings.Cut(pair, "=")
@@ -197,22 +241,42 @@ func runSend(app clibase.App, ctx context.Context, opts clibase.Options, args []
 		}
 		feedbackContext[key] = value
 	}
-	if len(feedbackContext) > maxContextEntries {
-		return clibase.UserError("feedback_rejected", fmt.Sprintf("context has %d entries; the limit is %d", len(feedbackContext), maxContextEntries), "")
-	}
-
 	title := strings.TrimSpace(send.title)
 	if title == "" {
 		title = deriveTitle(body)
 	}
+	dedupeKey := computeDedupeKey(category, title, feedbackContext)
+	if !send.noDedupe && dedupeKey != "" && len(feedbackContext) < maxContextEntries {
+		feedbackContext["feedback_key"] = dedupeKey
+	}
+	if len(feedbackContext) > maxContextEntries {
+		return clibase.UserError("feedback_rejected", fmt.Sprintf("context has %d entries; the limit is %d", len(feedbackContext), maxContextEntries), "")
+	}
+
 	issueBody := formatIssueBody(body, feedbackContext)
 	labels := []string{feedbackLabel, category}
 
 	var created *corev1.Issue
+	deduped := false
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
 		sliceRef, err := resolveFeedbackSlice(app, s, send.slice)
 		if err != nil {
 			return err
+		}
+		if !send.noDedupe {
+			if match := findDuplicateFeedbackIssue(s, sliceRef, dedupeKey, title); match != nil {
+				commentBody := formatOccurrenceComment(body, feedbackContext)
+				if _, cerr := s.Issue().CreateIssueComment(s.Ctx(), &corev1.CreateIssueCommentRequest{
+					IssueId: match.GetId(),
+					Slice:   sliceRef,
+					Number:  match.GetNumber(),
+					Body:    commentBody,
+				}); cerr == nil {
+					created = match
+					deduped = true
+					return nil
+				}
+			}
 		}
 		created, err = s.Issue().CreateIssue(s.Ctx(), &corev1.CreateIssueRequest{
 			Slice:  sliceRef,
@@ -225,6 +289,8 @@ func runSend(app clibase.App, ctx context.Context, opts clibase.Options, args []
 		return err
 	}
 
+	_ = friction.ClearWorkspace(configDir, wsKey)
+
 	out := toOutput(created, nil)
 	if opts.JSONOutput() {
 		return app.WriteJSONOutput(opts, out)
@@ -232,9 +298,114 @@ func runSend(app clibase.App, ctx context.Context, opts clibase.Options, args []
 	if opts.Quiet {
 		return nil
 	}
-	fmt.Fprintf(app.Stdout(), "sent feedback #%d (%s, %s). Thank you.\n", out.Number, out.Category, out.ID)
+	if deduped {
+		fmt.Fprintf(app.Stdout(), "added occurrence comment to existing feedback #%d (%s, %s). Thank you.\n", out.Number, out.Category, out.ID)
+	} else {
+		fmt.Fprintf(app.Stdout(), "sent feedback #%d (%s, %s). Thank you.\n", out.Number, out.Category, out.ID)
+	}
 	fmt.Fprintln(app.Stdout(), "The Gitslice team reads every piece; gs feedback list --mine shows their answer.")
 	return nil
+}
+
+func runCheckSession(app clibase.App, opts clibase.Options, rawWindow, rawCooldown string, noMark bool) error {
+	window, err := clibase.ParsePositiveDurationFlag("window", rawWindow)
+	if err != nil {
+		return err
+	}
+	cooldown, err := clibase.ParsePositiveDurationFlag("cooldown", rawCooldown)
+	if err != nil {
+		return err
+	}
+	cfg, _ := app.ReadPartialUserConfig()
+	mode := friction.EffectiveMode(app.Getenv("GITSLICE_FEEDBACK_PROMPT"), cfg.FeedbackPrompt)
+	wsLabel := ""
+	if ws, werr := app.ReadWorkspaceConfig(); werr == nil && ws.Account != "" {
+		wsLabel = ws.Account + "/" + ws.Slice
+	}
+	configDir := filepath.Dir(app.UserConfigPath())
+	wsKey := friction.WorkspaceKey(wsLabel, app.Cwd())
+	now := time.Now()
+	out := checkSessionOutput{Mode: mode}
+	if mode != friction.ModeOff {
+		if entries, ok := friction.PendingSessionFriction(configDir, wsKey, window, cooldown, now); ok {
+			out.HasFriction = true
+			out.Entries = entries
+			out.Prompt = friction.FormatNudge(entries, mode)
+			if !noMark {
+				_ = friction.MarkPrompted(configDir, wsKey, now)
+			}
+		}
+	}
+	if opts.JSONOutput() {
+		return app.WriteJSONOutput(opts, out)
+	}
+	if opts.Quiet || !out.HasFriction {
+		return nil
+	}
+	fmt.Fprintln(app.Stdout(), out.Prompt)
+	return nil
+}
+
+func detectAgentHarness(app clibase.App) string {
+	for _, key := range []string{"GITSLICE_HARNESS", "GS_CONVERSATION_HARNESS"} {
+		if v := strings.TrimSpace(app.Getenv(key)); v != "" {
+			return strings.ToLower(v)
+		}
+	}
+	switch {
+	case strings.TrimSpace(app.Getenv("AGY_CONVERSATION_ID")) != "" || strings.TrimSpace(app.Getenv("ANTIGRAVITY_CONVERSATION_ID")) != "":
+		return "agy"
+	case strings.TrimSpace(app.Getenv("CLAUDE_SESSION_ID")) != "" || strings.TrimSpace(app.Getenv("CLAUDECODE")) != "":
+		return "claude"
+	case strings.TrimSpace(app.Getenv("CODEX_THREAD_ID")) != "" || strings.TrimSpace(app.Getenv("CODEX_SESSION_ID")) != "":
+		return "codex"
+	case strings.TrimSpace(app.Getenv("OPENCODE_SESSION_ID")) != "":
+		return "opencode"
+	default:
+		return ""
+	}
+}
+
+func computeDedupeKey(category, title string, ctxMap map[string]string) string {
+	normTitle := strings.ToLower(strings.Join(strings.Fields(title), " "))
+	cmd := strings.ToLower(strings.TrimSpace(ctxMap["command"]))
+	if normTitle == "" && cmd == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(category + "\x00" + cmd + "\x00" + normTitle))
+	return hex.EncodeToString(sum[:8])
+}
+
+func findDuplicateFeedbackIssue(s clibase.Session, sliceRef *corev1.SliceRef, dedupeKey, title string) *corev1.Issue {
+	res, err := s.Issue().ListIssues(s.Ctx(), &corev1.ListIssuesRequest{
+		Slice:  sliceRef,
+		Status: "open",
+		Label:  feedbackLabel,
+		Limit:  50,
+	})
+	if err != nil {
+		return nil
+	}
+	normTitle := strings.ToLower(strings.Join(strings.Fields(title), " "))
+	for _, iss := range res.GetIssues() {
+		if iss == nil {
+			continue
+		}
+		if dedupeKey != "" {
+			_, existingCtx := splitIssueBody(iss.GetBody())
+			if existingCtx["feedback_key"] == dedupeKey {
+				return iss
+			}
+		}
+		if normTitle != "" && strings.ToLower(strings.Join(strings.Fields(iss.GetTitle()), " ")) == normTitle {
+			return iss
+		}
+	}
+	return nil
+}
+
+func formatOccurrenceComment(body string, ctxMap map[string]string) string {
+	return "Additional occurrence:\n\n" + formatIssueBody(body, ctxMap)
 }
 
 func runList(app clibase.App, ctx context.Context, opts clibase.Options, mine bool, rawStatus, rawCategory, rawSlice string, limit int) error {

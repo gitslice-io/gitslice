@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"time"
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
@@ -44,6 +46,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/tag"
 	"gitslice.io/gitslice/cli/internal/cmd/upgrade"
 	workspacecmd "gitslice.io/gitslice/cli/internal/cmd/workspace"
+	"gitslice.io/gitslice/cli/internal/friction"
 	"gitslice.io/gitslice/cli/internal/runnerd"
 	"google.golang.org/grpc"
 )
@@ -124,10 +127,54 @@ func (r Runner) Run(ctx context.Context, args []string) error {
 	err = enhanceFlagError(root, expanded, err)
 	err = enhanceUnknownCommandError(root, expanded, err)
 	err = r.enhanceCommandError(err)
+	r.handleSessionFriction(expanded, err)
 	serverNotice.finish(r, expanded)
 	update.finish(r)
 	cache.SpawnAutoPrune(r.asApp())
 	return err
+}
+
+func (r Runner) handleSessionFriction(args []string, runErr error) {
+	app := r.asApp()
+	cfgPath := app.UserConfigPath()
+	if cfgPath == "" {
+		return
+	}
+	configDir := filepath.Dir(cfgPath)
+	wsLabel := ""
+	if ws, err := app.ReadWorkspaceConfig(); err == nil && ws.Account != "" {
+		wsLabel = ws.Account + "/" + ws.Slice
+	}
+	wsKey := friction.WorkspaceKey(wsLabel, r.cwd())
+	now := time.Now()
+	if runErr != nil {
+		classified := classifyError(runErr)
+		_ = friction.RecordError(configDir, wsKey, args, classified.Error.Code, classified.Error.Message, now)
+		return
+	}
+	if !friction.IsMilestoneCommand(args) || clibase.WantsJSON(args) || hasQuietArg(args) {
+		return
+	}
+	cfg, _ := app.ReadPartialUserConfig()
+	mode := friction.EffectiveMode(r.Getenv("GITSLICE_FEEDBACK_PROMPT"), cfg.FeedbackPrompt)
+	if mode == friction.ModeOff {
+		return
+	}
+	entries, ok := friction.PendingSessionFriction(configDir, wsKey, friction.DefaultWindow, friction.DefaultCooldown, now)
+	if !ok {
+		return
+	}
+	_ = friction.MarkPrompted(configDir, wsKey, now)
+	fmt.Fprintln(r.stderr(), friction.FormatNudge(entries, mode))
+}
+
+func hasQuietArg(args []string) bool {
+	for _, a := range args {
+		if a == "--quiet" || a == "-q" {
+			return true
+		}
+	}
+	return false
 }
 
 func (r Runner) rootCommand() *cobra.Command {

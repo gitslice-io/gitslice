@@ -144,4 +144,27 @@ func TestConfigLocalCIAndConversationHarnessKeys(t *testing.T) {
 	if app.cfg.LocalCI != nil || app.cfg.ConversationHarness != "" {
 		t.Fatalf("expected cleared local_ci and conversation_harness, got (%v, %q)", app.cfg.LocalCI, app.cfg.ConversationHarness)
 	}
+
+	if err := runSet(app, opts, "feedback_prompt", "auto"); err != nil {
+		t.Fatalf("set feedback_prompt: %v", err)
+	}
+	if app.cfg.FeedbackPrompt != "auto" {
+		t.Fatalf("FeedbackPrompt = %q, want auto", app.cfg.FeedbackPrompt)
+	}
+	app.stdout.Reset()
+	if err := runGet(app, opts, "feedback_prompt"); err != nil {
+		t.Fatalf("get feedback_prompt: %v", err)
+	}
+	if strings.TrimSpace(app.stdout.String()) != "auto" {
+		t.Fatalf("get feedback_prompt = %q, want auto", app.stdout.String())
+	}
+	if err := runSet(app, opts, "feedback_prompt", "bogus"); !clibase.IsUserErrorCode(err, "invalid_config_value") {
+		t.Fatalf("expected invalid_config_value for bad feedback_prompt, got %v", err)
+	}
+	if err := runSet(app, opts, "feedback_prompt", "off"); err != nil {
+		t.Fatalf("set feedback_prompt off: %v", err)
+	}
+	if app.cfg.FeedbackPrompt != "off" {
+		t.Fatalf("FeedbackPrompt = %q, want off", app.cfg.FeedbackPrompt)
+	}
 }
