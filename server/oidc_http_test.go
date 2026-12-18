@@ -291,4 +291,23 @@ func TestOIDCHTTPForwardedHeaderTrustAndValidation(t *testing.T) {
 	if !hWithBase.isTrustedOIDCSameOriginPost(overrideReq) {
 		t.Fatal("expected Origin matching WebBaseURL to succeed")
 	}
+
+	// 5. Cross-origin Origin is rejected even when X-Gitslice-OIDC-Auth is present and Sec-Fetch-Site is omitted.
+	headerWithBadOrigin := httptest.NewRequest(http.MethodPost, "http://gitslice-server:8080/auth/oidc/token", nil)
+	headerWithBadOrigin.RemoteAddr = "127.0.0.1:41234"
+	headerWithBadOrigin.Header.Set(oidcAuthHeader, "1")
+	headerWithBadOrigin.Header.Set("Origin", "https://evil.example")
+	if hWithBase.isTrustedOIDCSameOriginPost(headerWithBadOrigin) {
+		t.Fatal("expected cross-origin Origin with custom header to be rejected")
+	}
+
+	// 6. Scheme mismatch is rejected when WebBaseURL is unset.
+	schemeMismatchReq := httptest.NewRequest(http.MethodPost, "http://gitslice-server:8080/auth/oidc/token", nil)
+	schemeMismatchReq.RemoteAddr = "127.0.0.1:41234"
+	schemeMismatchReq.Header.Set("X-Forwarded-Host", "gitslice.corp")
+	schemeMismatchReq.Header.Set("X-Forwarded-Proto", "https")
+	schemeMismatchReq.Header.Set("Origin", "http://gitslice.corp")
+	if hNoBase.isTrustedOIDCSameOriginPost(schemeMismatchReq) {
+		t.Fatal("expected Origin scheme mismatch against HTTPS request to be rejected")
+	}
 }

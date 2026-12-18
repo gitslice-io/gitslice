@@ -503,19 +503,21 @@ func (h *oidcHTTPHandler) isTrustedOIDCSameOriginPost(r *http.Request) bool {
 	if fetchSite != "" && fetchSite != "same-origin" && fetchSite != "none" {
 		return false
 	}
-	if r.Header.Get(oidcAuthHeader) == "1" {
-		return true
-	}
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
-		return false
+		return r.Header.Get(oidcAuthHeader) == "1"
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
 	if h.webURL != nil && h.webURL.Host != "" {
 		return strings.EqualFold(u.Scheme, h.webURL.Scheme) && strings.EqualFold(u.Host, h.webURL.Host)
+	}
+	expectedScheme := "http"
+	if h.isSecureRequest(r) {
+		expectedScheme = "https"
 	}
 	reqHost := h.trustedForwardedHost(r)
 	if reqHost == "" {
@@ -524,7 +526,7 @@ func (h *oidcHTTPHandler) isTrustedOIDCSameOriginPost(r *http.Request) bool {
 	if reqHost == "" {
 		return false
 	}
-	return strings.EqualFold(u.Host, reqHost)
+	return strings.EqualFold(u.Scheme, expectedScheme) && strings.EqualFold(u.Host, reqHost)
 }
 
 func writeJSONNoStore(w http.ResponseWriter, status int, body any) {
