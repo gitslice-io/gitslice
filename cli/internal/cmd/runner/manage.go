@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/runnerd"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
@@ -15,18 +16,21 @@ import (
 
 func newStatusCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	statusSlice := ""
+	statusAccount := ""
 	statusCmd := &cobra.Command{
-		Use:   "status",
-		Short: "List runners for the signed-in account",
+		Use:     "status",
+		Aliases: []string{"list", "ls"},
+		Short:   "List runners for the signed-in account",
 		Long: `List the runners you started and those of agents in your accounts, along with
 their labels, CI slices, and any cross-account slice exposures. Within the same
 account, runners match runs_on labels directly without gs runner expose. With
 --slice, also list cross-account runners exposed to that slice.`,
-		Args: clibase.NoArgs("gs runner status [--slice <slice|account/slice>] [--format text|json] [--json]"),
+		Args: clibase.NoArgs("gs runner status [--account <account>] [--slice <slice|account/slice>] [--format text|json] [--json]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runStatus(cmd.Context(), app, *opts, statusSlice)
+			return runStatus(cmd.Context(), app, *opts, statusAccount, statusSlice)
 		},
 	}
+	statusCmd.Flags().StringVar(&statusAccount, "account", "", "filter runners by account")
 	statusCmd.Flags().StringVar(&statusSlice, "slice", "", "also list cross-account runners exposed to this slice, which you own or administer")
 	return statusCmd
 }
@@ -62,13 +66,32 @@ Within the same account, manage label routing with gs runner label instead.`,
 	}
 }
 
-func newStopCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
+func newStopCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
 	return &cobra.Command{
-		Use:   "stop",
-		Short: "Explain how to stop the local runner daemon",
-		Args:  clibase.NoArgs("gs runner stop"),
+		Use:   "stop [name]",
+		Short: "Stop an installed background runner service (or explain how to stop a foreground runner)",
+		Args:  clibase.MaxArgs(1, "gs runner stop [name]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runStop(app, *opts)
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			return runStop(cmd.Context(), app, *opts, deps, name)
+		},
+	}
+}
+
+func newRestartCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
+	return &cobra.Command{
+		Use:   "restart [name]",
+		Short: "Restart an installed background runner service",
+		Args:  clibase.MaxArgs(1, "gs runner restart [name]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			return runRestart(cmd.Context(), app, *opts, deps, name)
 		},
 	}
 }
@@ -155,7 +178,8 @@ only manageable runner (or only online manageable runner).`,
 	return statsCmd
 }
 
-func runStatus(ctx context.Context, app clibase.App, opts clibase.Options, forSlice string) error {
+func runStatus(ctx context.Context, app clibase.App, opts clibase.Options, filterAccount, forSlice string) error {
+	filterAccount = strings.TrimSpace(filterAccount)
 	var res *corev1.ListDaemonsResponse
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
 		request := &corev1.ListDaemonsRequest{}
@@ -173,6 +197,9 @@ func runStatus(ctx context.Context, app clibase.App, opts clibase.Options, forSl
 	}
 	out := StatusOutput{Daemons: make([]DaemonOutput, 0, len(res.GetDaemons()))}
 	for _, daemon := range res.GetDaemons() {
+		if filterAccount != "" && !strings.EqualFold(strings.TrimSpace(daemon.GetAccount()), filterAccount) {
+			continue
+		}
 		out.Daemons = append(out.Daemons, daemonToOutput(daemon))
 	}
 	if opts.JSONOutput() {
@@ -643,10 +670,24 @@ func pickRunner(daemons []*corev1.AgentDaemon, selector string) (*corev1.AgentDa
 	return nil, clibase.UserError("ambiguous_daemon", selector+" names more than one runner: "+strings.Join(ids, ", "), "Use the runner's id.")
 }
 
-func runStop(app clibase.App, opts clibase.Options) error {
+func runStop(ctx context.Context, app clibase.App, opts clibase.Options, deps Deps, requestedName string) error {
+	quiet := opts.Quiet || opts.JSONOutput()
+	name, stopped, err := runnerd.StopService(ctx, runnerd.MergeServiceProbes(deps.ServiceProbes), app.HomeDir(), requestedName, quiet, app.Stdout())
+	if err != nil {
+		return err
+	}
+	if stopped {
+		if opts.JSONOutput() {
+			return app.WriteJSONOutput(opts, map[string]string{
+				"status": "stopped",
+				"name":   name,
+			})
+		}
+		return nil
+	}
 	out := map[string]string{
 		"status": "manual",
-		"hint":   "runners stop when their gs runner start process receives Ctrl-C; installed runners stop with gs runner uninstall <name>",
+		"hint":   "runners stop when their gs runner start process receives Ctrl-C; installed runners stop with gs runner stop [name] or gs runner uninstall [name]",
 	}
 	if opts.JSONOutput() {
 		return app.WriteJSONOutput(opts, out)
@@ -654,8 +695,23 @@ func runStop(app clibase.App, opts clibase.Options) error {
 	if opts.Quiet {
 		return nil
 	}
-	if _, err := fmt.Fprintln(app.Stdout(), "runners stop when their gs runner start process receives Ctrl-C; installed runners stop with gs runner uninstall <name>"); err != nil {
+	if _, err := fmt.Fprintln(app.Stdout(), out["hint"]); err != nil {
 		return err
+	}
+	return nil
+}
+
+func runRestart(ctx context.Context, app clibase.App, opts clibase.Options, deps Deps, requestedName string) error {
+	quiet := opts.Quiet || opts.JSONOutput()
+	name, err := runnerd.RestartService(ctx, runnerd.MergeServiceProbes(deps.ServiceProbes), app.HomeDir(), requestedName, quiet, app.Stdout())
+	if err != nil {
+		return err
+	}
+	if opts.JSONOutput() {
+		return app.WriteJSONOutput(opts, map[string]string{
+			"status": "restarted",
+			"name":   name,
+		})
 	}
 	return nil
 }

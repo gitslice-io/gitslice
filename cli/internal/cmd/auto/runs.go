@@ -6,48 +6,64 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"gitslice.io/gitslice/cli/clibase"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-func runRuns(app clibase.App, ctx context.Context, opts clibase.Options, account, automation, changeset, eventKind string, limit int) error {
-	automation = strings.TrimSpace(automation)
-	eventKind = strings.TrimSpace(eventKind)
-	var resp *corev1.ListAutomationRunsResponse
-	if err := app.WithSession(ctx, func(s clibase.Session) error {
-		reqLimit := int32(limit)
-		if eventKind != "" && reqLimit > 0 && reqLimit < 200 {
-			reqLimit = 200
+var runsWatchEmptyGrace = 10 * time.Second
+
+func formatAutomationRunLine(run AutomationRunOutput) string {
+	line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s", run.ID, run.Status, run.Automation, run.Event, run.CreatedAt)
+	if run.Duration != "" {
+		line += "\t" + run.Duration
+	}
+	if run.TriggeredBy != "" {
+		line += "\tby " + run.TriggeredBy
+	}
+	if run.Error != "" {
+		line += "\t" + oneLineSummary(run.Error)
+	}
+	return line
+}
+
+func listFilteredAutomationRuns(
+	app clibase.App,
+	s clibase.Session,
+	account, automation, changeset, eventKind string,
+	limit int,
+) ([]*corev1.AutomationRun, error) {
+	reqLimit := int32(limit)
+	if eventKind != "" && reqLimit > 0 && reqLimit < 200 {
+		reqLimit = 200
+	}
+	req := &corev1.ListAutomationRunsRequest{Limit: reqLimit}
+	if changeset != "" {
+		id, err := fullAutomationChangesetID(s, changeset)
+		if err != nil {
+			return nil, err
 		}
-		req := &corev1.ListAutomationRunsRequest{Limit: reqLimit}
-		if changeset != "" {
-			id, err := fullAutomationChangesetID(s, changeset)
-			if err != nil {
-				return err
-			}
-			req.ChangesetId = id
-			// Only pass exact automation_id to the server if it already looks like a
-			// full path; otherwise filter client-side so short names like "deploy-web" match.
-			if strings.Contains(automation, "/") {
-				req.AutomationId = automation
-			}
-		} else {
-			var err error
-			if req.Account, err = resolveAutomationAccount(app, s, account); err != nil {
-				return err
-			}
+		req.ChangesetId = id
+		// Only pass exact automation_id to the server if it already looks like a
+		// full path; otherwise filter client-side so short names like "deploy-web" match.
+		if strings.Contains(automation, "/") {
 			req.AutomationId = automation
-			if req.AutomationId != "" && !strings.Contains(req.AutomationId, "/") {
-				resolvedID, _ := resolveAutomationIDAndDef(app, s, req.Account, req.AutomationId, "", false)
-				req.AutomationId = resolvedID
-			}
 		}
+	} else {
 		var err error
-		resp, err = s.Automation().ListAutomationRuns(s.Ctx(), req)
-		return WrapError(err)
-	}); err != nil {
-		return err
+		if req.Account, err = resolveAutomationAccount(app, s, account); err != nil {
+			return nil, err
+		}
+		req.AutomationId = automation
+		if req.AutomationId != "" && !strings.Contains(req.AutomationId, "/") {
+			resolvedID, _ := resolveAutomationIDAndDef(app, s, req.Account, req.AutomationId, "", false)
+			req.AutomationId = resolvedID
+		}
+	}
+	resp, err := s.Automation().ListAutomationRuns(s.Ctx(), req)
+	if err != nil {
+		return nil, WrapError(err)
 	}
 	filtered := make([]*corev1.AutomationRun, 0, len(resp.Runs))
 	for _, run := range resp.Runs {
@@ -62,32 +78,109 @@ func runRuns(app clibase.App, ctx context.Context, opts clibase.Options, account
 			break
 		}
 	}
-	out := make([]AutomationRunOutput, 0, len(filtered))
-	for _, run := range filtered {
-		out = append(out, automationRunToOutput(run))
+	return filtered, nil
+}
+
+func runRuns(app clibase.App, ctx context.Context, opts clibase.Options, account, automation, changeset, eventKind string, limit int, watch bool, timeout time.Duration) error {
+	automation = strings.TrimSpace(automation)
+	eventKind = strings.TrimSpace(eventKind)
+	if !watch {
+		var filtered []*corev1.AutomationRun
+		if err := app.WithSession(ctx, func(s clibase.Session) error {
+			var err error
+			filtered, err = listFilteredAutomationRuns(app, s, account, automation, changeset, eventKind, limit)
+			return err
+		}); err != nil {
+			return err
+		}
+		out := make([]AutomationRunOutput, 0, len(filtered))
+		for _, run := range filtered {
+			out = append(out, automationRunToOutput(run))
+		}
+		if opts.JSONOutput() {
+			return app.WriteJSONOutput(opts, map[string]any{"runs": out})
+		}
+		if opts.Quiet {
+			return nil
+		}
+		if len(out) == 0 {
+			fmt.Fprintln(app.Stdout(), "no automation runs")
+			return nil
+		}
+		for _, run := range out {
+			fmt.Fprintln(app.Stdout(), formatAutomationRunLine(run))
+		}
+		return nil
+	}
+
+	watchCtx := ctx
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		watchCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
+	seenStatus := map[string]string{}
+	startTime := time.Now()
+	var finalRuns []*corev1.AutomationRun
+	err := app.WithSession(watchCtx, func(s clibase.Session) error {
+		for {
+			filtered, err := listFilteredAutomationRuns(app, s, account, automation, changeset, eventKind, limit)
+			if err != nil {
+				return err
+			}
+			finalRuns = filtered
+			allFinal := len(filtered) > 0
+			for _, run := range filtered {
+				out := automationRunToOutput(run)
+				if prev, ok := seenStatus[out.ID]; !ok || prev != out.Status {
+					seenStatus[out.ID] = out.Status
+					if !opts.JSONOutput() && !opts.Quiet {
+						fmt.Fprintln(app.Stdout(), formatAutomationRunLine(out))
+					}
+				}
+				if !automationRunFinal(run.GetStatus()) {
+					allFinal = false
+				}
+			}
+			if allFinal {
+				return nil
+			}
+			if len(filtered) == 0 && time.Since(startTime) >= runsWatchEmptyGrace {
+				return nil
+			}
+			select {
+			case <-watchCtx.Done():
+				if watchCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+					return clibase.UserError("timeout", fmt.Sprintf("timed out after %s waiting for automation runs to finish", timeout), "Pass a longer --timeout or inspect in-flight runs with gs auto runs.")
+				}
+				return watchCtx.Err()
+			case <-time.After(autoFollowPollInterval):
+			}
+		}
+	})
+	if err != nil {
+		return err
+	}
+
+	out := make([]AutomationRunOutput, 0, len(finalRuns))
+	var failed []string
+	for _, run := range finalRuns {
+		item := automationRunToOutput(run)
+		out = append(out, item)
+		if !strings.EqualFold(item.Status, "succeeded") {
+			failed = append(failed, fmt.Sprintf("%s (%s)", item.Automation, item.Status))
+		}
 	}
 	if opts.JSONOutput() {
-		return app.WriteJSONOutput(opts, map[string]any{"runs": out})
-	}
-	if opts.Quiet {
-		return nil
-	}
-	if len(out) == 0 {
+		if err := app.WriteJSONOutput(opts, map[string]any{"runs": out}); err != nil {
+			return err
+		}
+	} else if !opts.Quiet && len(out) == 0 {
 		fmt.Fprintln(app.Stdout(), "no automation runs")
-		return nil
 	}
-	for _, run := range out {
-		line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s", run.ID, run.Status, run.Automation, run.Event, run.CreatedAt)
-		if run.Duration != "" {
-			line += "\t" + run.Duration
-		}
-		if run.TriggeredBy != "" {
-			line += "\tby " + run.TriggeredBy
-		}
-		if run.Error != "" {
-			line += "\t" + oneLineSummary(run.Error)
-		}
-		fmt.Fprintln(app.Stdout(), line)
+	if len(failed) > 0 {
+		return clibase.UserError("automation_failed", "automation run(s) did not succeed: "+strings.Join(failed, ", "), "Inspect logs with gs auto logs <run-id>.")
 	}
 	return nil
 }

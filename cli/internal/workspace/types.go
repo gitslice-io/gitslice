@@ -103,6 +103,12 @@ func (c UserConfig) LocalCIEnabled() bool {
 	return c.LocalCI != nil && *c.LocalCI
 }
 
+// SetLocalCI records an explicit true or false default for local_ci in user config.
+func (c *UserConfig) SetLocalCI(enabled bool) {
+	v := enabled
+	c.LocalCI = &v
+}
+
 const (
 	// LayoutNested is the legacy workspace layout where files live under
 	// <root>/<account>/<path>. An empty Layout in persisted .gs/slice.json

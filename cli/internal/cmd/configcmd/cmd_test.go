@@ -97,3 +97,51 @@ func TestConfigLocalCIResourceKeys(t *testing.T) {
 		t.Fatalf("expected cleared local_ci_* after reset, got (%q, %q)", app.cfg.LocalCICPUs, app.cfg.LocalCIMemory)
 	}
 }
+
+func TestConfigLocalCIAndConversationHarnessKeys(t *testing.T) {
+	app := &stubConfigApp{home: t.TempDir()}
+	opts := clibase.Options{Format: "text"}
+
+	if err := runSet(app, opts, "local_ci", "true"); err != nil {
+		t.Fatalf("set local_ci: %v", err)
+	}
+	if err := runSet(app, opts, "conversation_harness", "agy"); err != nil {
+		t.Fatalf("set conversation_harness: %v", err)
+	}
+	if !app.cfg.LocalCIEnabled() || app.cfg.ConversationHarness != "agy" {
+		t.Fatalf("cfg = (local_ci=%v, harness=%q), want (true, agy)", app.cfg.LocalCIEnabled(), app.cfg.ConversationHarness)
+	}
+
+	app.stdout.Reset()
+	if err := runList(app, opts); err != nil {
+		t.Fatalf("runList: %v", err)
+	}
+	if !strings.Contains(app.stdout.String(), "local_ci: true") || !strings.Contains(app.stdout.String(), "conversation_harness: agy") {
+		t.Fatalf("list output missing local_ci/conversation_harness:\n%s", app.stdout.String())
+	}
+
+	app.stdout.Reset()
+	if err := runGet(app, opts, "local_ci"); err != nil {
+		t.Fatalf("runGet local_ci: %v", err)
+	}
+	if strings.TrimSpace(app.stdout.String()) != "true" {
+		t.Fatalf("get local_ci = %q, want true", app.stdout.String())
+	}
+
+	if err := runSet(app, opts, "local_ci", "maybe"); !clibase.IsUserErrorCode(err, "invalid_config_value") {
+		t.Fatalf("expected invalid_config_value for bad local_ci, got %v", err)
+	}
+	if err := runSet(app, opts, "conversation_harness", "unknown-tool"); !clibase.IsUserErrorCode(err, "invalid_config_value") {
+		t.Fatalf("expected invalid_config_value for bad conversation_harness, got %v", err)
+	}
+
+	if err := runSet(app, opts, "local_ci", "auto"); err != nil {
+		t.Fatalf("reset local_ci: %v", err)
+	}
+	if err := runSet(app, opts, "conversation_harness", "auto"); err != nil {
+		t.Fatalf("reset conversation_harness: %v", err)
+	}
+	if app.cfg.LocalCI != nil || app.cfg.ConversationHarness != "" {
+		t.Fatalf("expected cleared local_ci and conversation_harness, got (%v, %q)", app.cfg.LocalCI, app.cfg.ConversationHarness)
+	}
+}

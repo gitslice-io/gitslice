@@ -354,8 +354,8 @@ func attachAutomationTranscriptIfMissing(
 	changesetID string,
 	masker *agentLogMasker,
 ) {
-	normHarness := transcripts.NormalizeHarness(harness)
-	if normHarness == "" || strings.TrimSpace(changesetID) == "" {
+	normHarness, ok := transcripts.SupportedHarness(harness)
+	if !ok || strings.TrimSpace(changesetID) == "" {
 		return
 	}
 	gsBin := resolveGSBinary(opts.GSBin)

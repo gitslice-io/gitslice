@@ -156,7 +156,7 @@ func writeIsolatedGSConfig(configDir, serverAddr, token string, insecure bool, h
 		"attach_conversation": true,
 		"conversation_mode":   "messages",
 	}
-	if normHarness := transcripts.NormalizeHarness(harness); normHarness != "" {
+	if normHarness, ok := transcripts.SupportedHarness(harness); ok {
 		cfgPayload["conversation_harness"] = normHarness
 	}
 	if enableLocalCI {
@@ -206,7 +206,7 @@ func buildIsolatedAgentEnv(parentEnv []string, configDir, eventFile, promptFile 
 		"GITSLICE_HARNESS="+harness,
 		"GITSLICE_LOCAL_CI=1",
 	)
-	if normHarness := transcripts.NormalizeHarness(harness); normHarness != "" {
+	if normHarness, ok := transcripts.SupportedHarness(harness); ok {
 		env = append(env, "GS_CONVERSATION_HARNESS="+normHarness)
 	}
 	if opts.Slice != "" {
@@ -250,7 +250,7 @@ func buildMinimalContainerAgentEnv(serverAddr string, opts AgentExecOptions, har
 		"GITSLICE_PROMPT_FILE":   containerPromptFile,
 		"GITSLICE_HARNESS":       harness,
 	}
-	if normHarness := transcripts.NormalizeHarness(harness); normHarness != "" {
+	if normHarness, ok := transcripts.SupportedHarness(harness); ok {
 		env["GS_CONVERSATION_HARNESS"] = normHarness
 	}
 	if opts.Slice != "" {

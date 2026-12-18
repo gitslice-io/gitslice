@@ -158,14 +158,24 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	}
 	lsCmd.Flags().StringVar(&lsRef, "ref", "", "read the definitions at this ref (default refs/global/main)")
 
-	var runsAccount, runsAuto, runsChangeset, runsEvent string
+	var runsAccount, runsAuto, runsChangeset, runsEvent, runsTimeout string
 	var runsLimit int
+	var runsWatch bool
 	runsCmd := &cobra.Command{
 		Use:   "runs",
 		Short: "List automation runs of a changeset, an automation or an account, newest first",
-		Args:  clibase.NoArgs("gs automation runs [--changeset <id>] [--automation <id>] [--event <kind>] [--account <account>] [--limit n]"),
+		Args:  clibase.NoArgs("gs automation runs [--changeset <id>] [--automation <id>] [--event <kind>] [--account <account>] [--limit n] [--watch] [--timeout 15m]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runRuns(app, cmd.Context(), *opts, runsAccount, runsAuto, runsChangeset, runsEvent, runsLimit)
+			var timeout time.Duration
+			if runsWatch || cmd.Flags().Changed("timeout") {
+				var err error
+				timeout, err = clibase.ParsePositiveDurationFlag("timeout", runsTimeout)
+				if err != nil {
+					return err
+				}
+				runsWatch = true
+			}
+			return runRuns(app, cmd.Context(), *opts, runsAccount, runsAuto, runsChangeset, runsEvent, runsLimit, runsWatch, timeout)
 		},
 	}
 	runsCmd.Flags().StringVar(&runsChangeset, "changeset", "", "runs about this changeset")
@@ -173,6 +183,8 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	runsCmd.Flags().StringVar(&runsEvent, "event", "", "filter runs by event kind, such as push or changeset.created")
 	runsCmd.Flags().StringVar(&runsAccount, "account", "", "the account (default: the workspace's account, else your active account)")
 	runsCmd.Flags().IntVar(&runsLimit, "limit", 20, "how many runs")
+	runsCmd.Flags().BoolVarP(&runsWatch, "watch", "w", false, "poll until all matching runs finish and exit non-zero if any fail")
+	runsCmd.Flags().StringVar(&runsTimeout, "timeout", "15m", "with --watch, maximum time to wait for runs to finish (implies --watch)")
 
 	showCmd := &cobra.Command{
 		Use:   "show <run-id>",

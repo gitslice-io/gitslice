@@ -202,8 +202,9 @@ func TestFormatRunnerStatus24HAndCompactMS(t *testing.T) {
 }
 
 func TestRunnerStopJSONAndText(t *testing.T) {
-	app := &stubApp{}
-	if err := runStop(app, clibase.Options{Format: "json"}); err != nil {
+	app := &stubApp{home: t.TempDir()}
+	deps := Deps{ServiceProbes: &runnerd.ServiceProbes{OSName: "darwin"}}
+	if err := runStop(context.Background(), app, clibase.Options{Format: "json"}, deps, ""); err != nil {
 		t.Fatal(err)
 	}
 	var out map[string]string
@@ -215,7 +216,7 @@ func TestRunnerStopJSONAndText(t *testing.T) {
 	}
 
 	app.stdout.Reset()
-	if err := runStop(app, clibase.Options{}); err != nil {
+	if err := runStop(context.Background(), app, clibase.Options{}, deps, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(app.stdout.String(), "Ctrl-C") {
@@ -1463,5 +1464,61 @@ func TestRunnerLabelFirstHelpAndOnlineOutput(t *testing.T) {
 	}
 	if !strings.Contains(app.stdout.String(), "runner daemon_1 online (account acme, labels: linux, gpu; matches runs_on within acme without gs runner expose)") {
 		t.Fatalf("unexpected online output: %q", app.stdout.String())
+	}
+}
+
+func TestRunnerListAliasRestartAndStopCommands(t *testing.T) {
+	home := t.TempDir()
+	var ran []string
+	deps := Deps{
+		ServiceProbes: &runnerd.ServiceProbes{
+			OSName: "darwin",
+			UID:    func() int { return 501 },
+			Command: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				ran = append(ran, name+" "+strings.Join(args, " "))
+				return nil, nil
+			},
+		},
+	}
+	app := &stubApp{home: home, cwd: home}
+	opts := &clibase.Options{Format: "text"}
+	root := NewCommand(app, opts, deps)
+
+	for _, alias := range []string{"status", "list", "ls"} {
+		sub, _, err := root.Find([]string{alias})
+		if err != nil {
+			t.Fatalf("Find(%q): %v", alias, err)
+		}
+		if sub.Name() != "status" {
+			t.Fatalf("Find(%q) resolved to %q, want status", alias, sub.Name())
+		}
+		if sub.Flags().Lookup("account") == nil {
+			t.Fatalf("gs runner %s missing --account flag", alias)
+		}
+	}
+
+	// Create fake plist so restart and stop operate on the installed service.
+	plist := runnerd.ServiceFilePath("darwin", home, "my-mac")
+	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plist, []byte("<plist/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	root.SetArgs([]string{"restart", "my-mac"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("gs runner restart my-mac: %v", err)
+	}
+	root.SetArgs([]string{"stop", "my-mac"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("gs runner stop my-mac: %v", err)
+	}
+	if len(ran) != 2 || ran[0] != "launchctl kickstart -k gui/501/io.gitslice.runner.my-mac" || ran[1] != "launchctl bootout gui/501/io.gitslice.runner.my-mac" {
+		t.Fatalf("unexpected service commands: %v", ran)
+	}
+	out := app.stdout.String()
+	if !strings.Contains(out, "restarted runner my-mac") || !strings.Contains(out, "stopped runner my-mac") {
+		t.Fatalf("unexpected stdout:\n%s", out)
 	}
 }

@@ -378,6 +378,102 @@ func UninstallService(ctx context.Context, p ServiceProbes, home, requestedName 
 	return nil
 }
 
+// RestartService restarts an installed user-level runner service (launchd on
+// macOS, systemd --user on Linux) and returns the resolved runner name.
+func RestartService(ctx context.Context, p ServiceProbes, home, requestedName string, quiet bool, stdout io.Writer) (string, error) {
+	name, err := NormalizedServiceName(requestedName)
+	if err != nil {
+		return "", err
+	}
+	if p.OSName != "linux" && p.OSName != "darwin" {
+		return "", NewError("unsupported_platform", "gs runner restart supports Linux (systemd) and macOS (launchd)", "")
+	}
+	serviceHome, err := ServiceHome(p, home)
+	if err != nil {
+		return "", err
+	}
+	path := ServiceFilePath(p.OSName, serviceHome, name)
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return "", NewError("runner_not_installed", "no installed runner named "+name, "Run gs runner install to register a background runner service.")
+		}
+		return "", err
+	}
+	if p.OSName == "linux" {
+		unit := SystemdUnitName(name)
+		if out, err := p.Command(ctx, "systemctl", "--user", "restart", unit); err != nil {
+			return "", serviceCommandError("systemctl --user restart "+unit, out, err)
+		}
+	} else {
+		domain := fmt.Sprintf("gui/%d", p.UID())
+		target := fmt.Sprintf("%s/%s", domain, LaunchdLabel(name))
+		if out, err := p.Command(ctx, "launchctl", "kickstart", "-k", target); err != nil {
+			// If the agent was stopped (booted out), bootstrap the plist again.
+			if bout, berr := p.Command(ctx, "launchctl", "bootstrap", domain, path); berr != nil {
+				combined := append(append([]byte{}, out...), '\n')
+				combined = append(combined, bout...)
+				return "", serviceCommandError("launchctl kickstart -k "+target, combined, err)
+			}
+		}
+	}
+	if !quiet {
+		fmt.Fprintf(stdout, "restarted runner %s\n", name)
+	}
+	return name, nil
+}
+
+// StopService stops an installed user-level runner service without removing
+// its unit/plist file. When requestedName is empty and no installed service
+// exists for the default host name, it returns ("", false, nil) so callers can
+// fall back to foreground-stop guidance.
+func StopService(ctx context.Context, p ServiceProbes, home, requestedName string, quiet bool, stdout io.Writer) (string, bool, error) {
+	name, err := NormalizedServiceName(requestedName)
+	if err != nil {
+		if strings.TrimSpace(requestedName) == "" {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if p.OSName != "linux" && p.OSName != "darwin" {
+		if strings.TrimSpace(requestedName) == "" {
+			return "", false, nil
+		}
+		return "", false, NewError("unsupported_platform", "gs runner stop supports Linux (systemd) and macOS (launchd) for installed services", "")
+	}
+	serviceHome, err := ServiceHome(p, home)
+	if err != nil {
+		return "", false, err
+	}
+	path := ServiceFilePath(p.OSName, serviceHome, name)
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			if strings.TrimSpace(requestedName) == "" {
+				return "", false, nil
+			}
+			return "", false, NewError("runner_not_installed", "no installed runner named "+name, "")
+		}
+		return "", false, err
+	}
+	if p.OSName == "linux" {
+		unit := SystemdUnitName(name)
+		if out, err := p.Command(ctx, "systemctl", "--user", "stop", unit); err != nil {
+			return "", false, serviceCommandError("systemctl --user stop "+unit, out, err)
+		}
+	} else {
+		target := fmt.Sprintf("gui/%d/%s", p.UID(), LaunchdLabel(name))
+		if out, err := p.Command(ctx, "launchctl", "bootout", target); err != nil {
+			lower := strings.ToLower(string(out))
+			if !strings.Contains(lower, "could not find service") && !strings.Contains(lower, "no such process") {
+				return "", false, serviceCommandError("launchctl bootout "+target, out, err)
+			}
+		}
+	}
+	if !quiet {
+		fmt.Fprintf(stdout, "stopped runner %s\n", name)
+	}
+	return name, true, nil
+}
+
 func ServiceExecutable(p ServiceProbes) (string, error) {
 	path, err := p.Executable()
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/transcripts"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/checks"
 )
@@ -14,14 +15,16 @@ import (
 type Output = output
 
 type output struct {
-	ConfigPath         string `json:"config_path"`
-	ServerAddr         string `json:"server_addr,omitempty"`
-	SubjectID          string `json:"subject_id,omitempty"`
-	TokenPresent       bool   `json:"token_present"`
-	AttachConversation *bool  `json:"attach_conversation,omitempty"`
-	ConversationMode   string `json:"conversation_mode,omitempty"`
-	LocalCICPUs        string `json:"local_ci_cpus,omitempty"`
-	LocalCIMemory      string `json:"local_ci_memory,omitempty"`
+	ConfigPath          string `json:"config_path"`
+	ServerAddr          string `json:"server_addr,omitempty"`
+	SubjectID           string `json:"subject_id,omitempty"`
+	TokenPresent        bool   `json:"token_present"`
+	AttachConversation  *bool  `json:"attach_conversation,omitempty"`
+	ConversationMode    string `json:"conversation_mode,omitempty"`
+	ConversationHarness string `json:"conversation_harness,omitempty"`
+	LocalCI             *bool  `json:"local_ci,omitempty"`
+	LocalCICPUs         string `json:"local_ci_cpus,omitempty"`
+	LocalCIMemory       string `json:"local_ci_memory,omitempty"`
 }
 
 // NewCommand builds the `gs config` command group.
@@ -86,6 +89,12 @@ func runList(app clibase.App, opts clibase.Options) error {
 	if out.ConversationMode != "" {
 		fmt.Fprintf(app.Stdout(), "conversation_mode: %s\n", out.ConversationMode)
 	}
+	if out.ConversationHarness != "" {
+		fmt.Fprintf(app.Stdout(), "conversation_harness: %s\n", out.ConversationHarness)
+	}
+	if out.LocalCI != nil {
+		fmt.Fprintf(app.Stdout(), "local_ci: %t\n", *out.LocalCI)
+	}
 	if out.LocalCICPUs != "" {
 		fmt.Fprintf(app.Stdout(), "local_ci_cpus: %s\n", out.LocalCICPUs)
 	}
@@ -119,6 +128,10 @@ func runGet(app clibase.App, opts clibase.Options, key string) error {
 		} else {
 			value = "messages"
 		}
+	case "conversation_harness":
+		value = out.ConversationHarness
+	case "local_ci":
+		value = out.LocalCI != nil && *out.LocalCI
 	case "local_ci_cpus":
 		value = out.LocalCICPUs
 	case "local_ci_memory":
@@ -126,7 +139,7 @@ func runGet(app clibase.App, opts clibase.Options, key string) error {
 	case "token":
 		return clibase.UserError("secret_config_key", "token is secret and cannot be printed by config", "Run gs auth token only when a script needs the bearer token, or gs auth status for non-secret auth state.")
 	default:
-		return clibase.UserError("unknown_config_key", "unknown config key "+key, "Supported keys: config_path, server_addr, subject_id, token_present, attach_conversation, conversation_mode, local_ci_cpus, local_ci_memory.")
+		return clibase.UserError("unknown_config_key", "unknown config key "+key, "Supported keys: config_path, server_addr, subject_id, token_present, attach_conversation, conversation_mode, conversation_harness, local_ci, local_ci_cpus, local_ci_memory.")
 	}
 	if opts.JSONOutput() {
 		return app.WriteJSONOutput(opts, map[string]any{key: value})
@@ -166,6 +179,27 @@ func runSet(app clibase.App, opts clibase.Options, key, value string) error {
 			return clibase.UserError("invalid_config_value", "conversation_mode must be messages or full", "Use gs config set conversation_mode messages or full.")
 		}
 		cfg.ConversationMode = mode
+	case "conversation_harness":
+		if strings.EqualFold(value, "auto") || strings.EqualFold(value, "default") || strings.EqualFold(value, "none") {
+			cfg.ConversationHarness = ""
+		} else {
+			norm, ok := transcripts.SupportedHarness(value)
+			if !ok {
+				return clibase.UserError("invalid_config_value", fmt.Sprintf("unsupported conversation_harness %q", value), "Use claude, codex, cursor, opencode, agy, or auto to reset.")
+			}
+			cfg.ConversationHarness = norm
+		}
+	case "local_ci":
+		switch strings.ToLower(value) {
+		case "true", "1", "yes", "on":
+			cfg.SetLocalCI(true)
+		case "false", "0", "no", "off":
+			cfg.SetLocalCI(false)
+		case "auto", "default":
+			cfg.LocalCI = nil
+		default:
+			return clibase.UserError("invalid_config_value", "local_ci must be true, false, or auto", "Use gs config set local_ci true, false, or auto.")
+		}
 	case "local_ci_cpus":
 		if strings.EqualFold(value, "auto") || strings.EqualFold(value, "default") {
 			cfg.LocalCICPUs = ""
@@ -189,7 +223,7 @@ func runSet(app clibase.App, opts clibase.Options, key, value string) error {
 	case "subject_id", "token", "token_present", "config_path":
 		return clibase.UserError("readonly_config_key", "config key "+key+" is read-only", "Use gs auth login or gs auth signup to update authentication state.")
 	default:
-		return clibase.UserError("unknown_config_key", "unknown config key "+key, "Supported writable keys: server_addr, attach_conversation, conversation_mode, local_ci_cpus, local_ci_memory.")
+		return clibase.UserError("unknown_config_key", "unknown config key "+key, "Supported writable keys: server_addr, attach_conversation, conversation_mode, conversation_harness, local_ci, local_ci_cpus, local_ci_memory.")
 	}
 	if err := app.WriteUserConfig(cfg); err != nil {
 		return err
@@ -215,13 +249,15 @@ func buildOutput(app clibase.App) (output, error) {
 
 func outputFromUserConfig(configPath string, cfg workspace.UserConfig) output {
 	return output{
-		ConfigPath:         configPath,
-		ServerAddr:         cfg.ServerAddr,
-		SubjectID:          cfg.SubjectID,
-		TokenPresent:       cfg.Token != "",
-		AttachConversation: cfg.AttachConversation,
-		ConversationMode:   cfg.ConversationMode,
-		LocalCICPUs:        cfg.LocalCICPUs,
-		LocalCIMemory:      cfg.LocalCIMemory,
+		ConfigPath:          configPath,
+		ServerAddr:          cfg.ServerAddr,
+		SubjectID:           cfg.SubjectID,
+		TokenPresent:        cfg.Token != "",
+		AttachConversation:  cfg.AttachConversation,
+		ConversationMode:    cfg.ConversationMode,
+		ConversationHarness: cfg.ConversationHarness,
+		LocalCI:             cfg.LocalCI,
+		LocalCICPUs:         cfg.LocalCICPUs,
+		LocalCIMemory:       cfg.LocalCIMemory,
 	}
 }

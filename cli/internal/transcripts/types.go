@@ -47,6 +47,18 @@ func NormalizeHarness(raw string) string {
 	}
 }
 
+// SupportedHarness normalizes raw and reports whether it is one of the
+// built-in supported harnesses (claude, codex, cursor, opencode, agy).
+func SupportedHarness(raw string) (string, bool) {
+	norm := NormalizeHarness(raw)
+	for _, h := range SupportedHarnesses {
+		if norm == h {
+			return norm, true
+		}
+	}
+	return "", false
+}
+
 // ToolCall describes a single tool invocation observed inside an assistant turn.
 type ToolCall struct {
 	Name    string
