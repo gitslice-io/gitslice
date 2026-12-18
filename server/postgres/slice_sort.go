@@ -50,9 +50,9 @@ func (s *SliceStore) listSortedKeyset(ctx context.Context, account, visibilityMo
 	if visibilityMode == "visible" {
 		sharedWith = strings.TrimSpace(subjectID)
 	}
-	sortTsExpr := "slices.created_at"
+	sortTsExpr := "base.sort_created_at"
 	if sortOrder == storage.SliceSortActive {
-		sortTsExpr = "coalesce(latest.last_submitted_at, slices.created_at)"
+		sortTsExpr = "base.active_at"
 	}
 	curIsHome := 0
 	if cur.IsHome {
@@ -60,21 +60,18 @@ func (s *SliceStore) listSortedKeyset(ctx context.Context, account, visibilityMo
 	}
 	db := s.readDB()
 	query := `
-		with candidates as (
+		with base as (
 			select ` + sliceSelectColumnsFor(dialectForDB(db)) + `,
 			       slices.created_at as sort_created_at,
-			       coalesce(latest.last_submitted_at, slices.created_at) as active_at,
+			       coalesce((
+			           select max(c.updated_at)
+			           from changesets c
+			           where c.authoring_slice_id = slices.id and c.status = 'submitted'
+			       ), slices.created_at) as active_at,
 			       case when slices.slug = 'home' then 1 else 0 end as sort_is_home,
-			       ` + sortTsExpr + ` as sort_ts,
 			       slices.slug as sort_slug
 			from slices
 			join accounts on accounts.id = slices.account_id
-			left join (
-				select authoring_slice_id, max(updated_at) as last_submitted_at
-				from changesets
-				where status = 'submitted'
-				group by authoring_slice_id
-			) latest on latest.authoring_slice_id = slices.id
 			where accounts.slug = $1 and slices.deleted_at is null
 			  and ($4 or slices.archived_at is null)
 			  and (not $2 or slices.visibility = 'public' or ($3 <> '' and (
@@ -86,8 +83,18 @@ func (s *SliceStore) listSortedKeyset(ctx context.Context, account, visibilityMo
 					where sgm.slice_id = slices.id and agm.subject_id = $3
 				)
 			  )))
+		),
+		candidates as (
+			select base.*,
+			       ` + sortTsExpr + ` as sort_ts
+			from base
 		)
-		select *
+		select id, account_slug, slice_slug, version, definition_hash,
+		       ci_daemon_id, ci_daemon_name, visibility, included_paths,
+		       required_approvals, required_human_approvals, approvers_group,
+		       is_archived, description, merge_on_submit, merge_queue_mode,
+		       ci_daemons_json, aliases_json,
+		       sort_created_at, active_at, sort_is_home, sort_ts, sort_slug
 		from candidates
 		where (
 			not $5
