@@ -879,3 +879,151 @@ exit 0
 		t.Fatalf("expected plain init without --warm-cache, got %v", lines)
 	}
 }
+
+func TestAgentIsolatedConfigAndEnvEnableTranscriptAndLocalCI(t *testing.T) {
+	dir := t.TempDir()
+	hostCfgDir := filepath.Join(dir, "host-cfg")
+	if err := os.MkdirAll(hostCfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeIsolatedGSConfig(hostCfgDir, "api.gitslice.io:443", "gsk_ephemeral", false, "agy", true); err != nil {
+		t.Fatalf("writeIsolatedGSConfig(host): %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(hostCfgDir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hostCfg map[string]any
+	if err := json.Unmarshal(raw, &hostCfg); err != nil {
+		t.Fatal(err)
+	}
+	if hostCfg["attach_conversation"] != true || hostCfg["conversation_mode"] != "messages" || hostCfg["conversation_harness"] != "agy" || hostCfg["local_ci"] != true {
+		t.Fatalf("unexpected host isolated config: %+v", hostCfg)
+	}
+
+	ctrCfgDir := filepath.Join(dir, "ctr-cfg")
+	if err := os.MkdirAll(ctrCfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeIsolatedGSConfig(ctrCfgDir, "api.gitslice.io:443", "gsk_ephemeral", false, "claude", false); err != nil {
+		t.Fatalf("writeIsolatedGSConfig(container): %v", err)
+	}
+	rawCtr, err := os.ReadFile(filepath.Join(ctrCfgDir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ctrCfg map[string]any
+	if err := json.Unmarshal(rawCtr, &ctrCfg); err != nil {
+		t.Fatal(err)
+	}
+	if ctrCfg["attach_conversation"] != true || ctrCfg["conversation_harness"] != "claude" {
+		t.Fatalf("unexpected container isolated config: %+v", ctrCfg)
+	}
+	if _, exists := ctrCfg["local_ci"]; exists {
+		t.Fatalf("expected container config to omit local_ci, got %+v", ctrCfg)
+	}
+
+	parentEnv := []string{
+		"PATH=/usr/bin",
+		"GS_TOKEN=host_secret",
+		"AGY_CONVERSATION_ID=parent-conv-should-be-stripped",
+		"CLAUDE_SESSION_ID=parent-claude-should-be-stripped",
+		"GS_TRANSCRIPT_PATH=/tmp/parent-transcript.jsonl",
+	}
+	env := buildIsolatedAgentEnv(parentEnv, hostCfgDir, "/tmp/event.json", "/tmp/prompt.md", AgentExecOptions{
+		RunID:      "arun_1",
+		GSToken:    "gsk_ephemeral",
+		ServerAddr: "api.gitslice.io:443",
+	}, "agy")
+	envMap := parseHostEnvMap(env)
+	if envMap["GS_CONVERSATION_HARNESS"] != "agy" || envMap["GITSLICE_LOCAL_CI"] != "1" {
+		t.Fatalf("expected GS_CONVERSATION_HARNESS=agy and GITSLICE_LOCAL_CI=1, got %+v", envMap)
+	}
+	for _, stripped := range []string{"AGY_CONVERSATION_ID", "CLAUDE_SESSION_ID", "GS_TRANSCRIPT_PATH"} {
+		if v, ok := envMap[stripped]; ok {
+			t.Fatalf("expected parent %s to be stripped, got %q", stripped, v)
+		}
+	}
+}
+
+func TestExtractHarnessSessionID(t *testing.T) {
+	cases := []struct {
+		harness string
+		line    string
+		want    string
+	}{
+		{"agy", `{"event":"init","init":{"conversation_id":"conv-agy-1","model":"gemini-3"}}`, "conv-agy-1"},
+		{"claude", `{"type":"system","session_id":"sess-claude-2"}`, "sess-claude-2"},
+		{"codex", `{"type":"thread.started","thread_id":"thr-codex-3"}`, "thr-codex-3"},
+		{"opencode", `{"type":"text","sessionID":"ses-oc-4"}`, "ses-oc-4"},
+		{"agy", `plain text line`, ""},
+	}
+	for _, tc := range cases {
+		if got := ExtractHarnessSessionID(tc.harness, tc.line); got != tc.want {
+			t.Errorf("ExtractHarnessSessionID(%q, %q) = %q, want %q", tc.harness, tc.line, got, tc.want)
+		}
+	}
+}
+
+func TestExecuteAgentJobDetectsStateJSONAndRunsPostRunTranscriptAttach(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test is unix-only")
+	}
+	dir := t.TempDir()
+	gsLog := filepath.Join(dir, "gs.log")
+	gsEnvLog := filepath.Join(dir, "gs.env")
+	fakeGS := filepath.Join(dir, "gs")
+	gsScript := fmt.Sprintf(`#!/bin/sh
+set -eu
+printf '%%s\n' "$*" >> %q
+printf 'AGY_CONVERSATION_ID=%%s\nGS_CONVERSATION_HARNESS=%%s\nGITSLICE_LOCAL_CI=%%s\n' "${AGY_CONVERSATION_ID:-}" "${GS_CONVERSATION_HARNESS:-}" "${GITSLICE_LOCAL_CI:-}" > %q
+echo "attached conversation"
+`, gsLog, gsEnvLog)
+	if err := os.WriteFile(fakeGS, []byte(gsScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeAgy := filepath.Join(dir, "agy")
+	agyScript := `#!/bin/sh
+set -eu
+echo '{"event":"init","init":{"conversation_id":"conv-agy-99","model":"gemini-3"}}'
+mkdir -p .gs
+printf '{"current_changeset_id":"cs_state_42","base_commit_id":"c1"}\n' > .gs/state.json
+echo '{"event":"result","result":{"response":"done"}}'
+`
+	if err := os.WriteFile(fakeAgy, []byte(agyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+		RunID:             "arun_attach_1",
+		Harness:           "agy",
+		EnabledHarnesses:  []string{"agy"},
+		SkipWorkspaceInit: true,
+		GSToken:           "gsk_attach_1",
+		ServerAddr:        "127.0.0.1:50051",
+		GSBin:             fakeGS,
+		BinOverrides:      map[string]string{"agy": fakeAgy},
+	})
+	if res.Err != nil {
+		t.Fatalf("ExecuteAgentJob failed: %+v", res)
+	}
+	if res.ChangesetID != "cs_state_42" || res.Outputs["changeset_id"] != "cs_state_42" {
+		t.Fatalf("detected changeset = (%q, %+v), want cs_state_42", res.ChangesetID, res.Outputs)
+	}
+	lines := readLines(t, gsLog)
+	wantCmd := "cs attach-conversation cs_state_42 --if-missing --harness agy"
+	if len(lines) != 1 || lines[0] != wantCmd {
+		t.Fatalf("post-run gs invocations = %v, want [%q]", lines, wantCmd)
+	}
+	envBytes, err := os.ReadFile(gsEnvLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envText := string(envBytes)
+	if !strings.Contains(envText, "AGY_CONVERSATION_ID=conv-agy-99") ||
+		!strings.Contains(envText, "GS_CONVERSATION_HARNESS=agy") ||
+		!strings.Contains(envText, "GITSLICE_LOCAL_CI=1") {
+		t.Fatalf("unexpected post-run env:\n%s", envText)
+	}
+}

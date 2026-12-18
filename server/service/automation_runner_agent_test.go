@@ -442,3 +442,152 @@ automations:
 		}
 	}
 }
+
+func TestActionAgentChangesetsAutomaticallyLinkToAutomationRun(t *testing.T) {
+	mem, h := newMemoryHandlers()
+	alice := asUser(t, h, "owner_alice", "alice")
+	aliceSubject, _ := authctx.SubjectID(alice)
+
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "linkorg"}); err != nil {
+		t.Fatal(err)
+	}
+	homeRef := &corev1.SliceRef{Account: "linkorg", Slice: "home"}
+	appSlice, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "linkorg", Slice: "app"},
+		Visibility:    "private",
+		IncludedPaths: []string{"/linkorg/app"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSlice: %v", err)
+	}
+
+	commitSliceFile(t, alice, h, mem, homeRef, "/linkorg/app/.gitslice/config.yaml", `version: 1
+automations:
+  daily-fix:
+    on: [issue.created]
+    action:
+      agent:
+        runs_on: [dev-box]
+        harness: agy
+        slice: linkorg/app
+        role: writer
+        max_changesets: 3
+        prompt: "Fix issues"
+`)
+
+	engine := automations.NewEngine(automations.Stores{
+		Auth:        mem.Auth,
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+		Issues:      mem.Issues,
+	}, automations.Options{
+		Tree:                TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
+		DispatchSecret:      "dispatch-secret",
+		AllowPrivateTargets: true,
+	})
+	h.setAutomationEngine(engine)
+
+	ctx := context.Background()
+	manualEv := storage.Event{
+		ID:             "ev_manual_link",
+		Kind:           storage.EventIssueCreated,
+		SliceID:        appSlice.GetId(),
+		ActorSubjectID: aliceSubject,
+	}
+	if err := engine.FanOut(ctx, manualEv, storage.EventEntities{Slice: appSlice}, nil); err != nil {
+		t.Fatalf("FanOut: %v", err)
+	}
+
+	claimBody, _ := json.Marshal(map[string]any{
+		"account":         "linkorg",
+		"labels":          []string{"dev-box"},
+		"agent_harnesses": []string{"agy"},
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", bytes.NewReader(claimBody))
+	req = req.WithContext(alice)
+	h.AutomationRun.ServeRunnerHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("claim status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var job RunnerJob
+	if err := json.Unmarshal(rec.Body.Bytes(), &job); err != nil {
+		t.Fatalf("decode claimed job: %v", err)
+	}
+	if job.Agent == nil || job.Agent.GSToken == "" {
+		t.Fatalf("expected ephemeral agent token, got %+v", job.Agent)
+	}
+
+	principal, err := mem.Auth.AuthenticateToken(ctx, job.Agent.GSToken)
+	if err != nil {
+		t.Fatalf("AuthenticateToken: %v", err)
+	}
+	agentCtx := authctx.WithPrincipal(ctx, *principal)
+
+	// 1. First changeset via CreateChangeset automatically links changeset_id.
+	cs1, err := h.Changeset.CreateChangeset(agentCtx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: appSlice.GetRef(),
+		Title:          "Agent fix 1",
+	})
+	if err != nil {
+		t.Fatalf("CreateChangeset #1: %v", err)
+	}
+	run, err := mem.Automations.GetAutomationRun(ctx, job.RunID)
+	if err != nil {
+		t.Fatalf("GetAutomationRun #1: %v", err)
+	}
+	if run.Outputs["changeset_id"] != cs1.GetId() {
+		t.Fatalf("outputs[changeset_id] = %q, want %q", run.Outputs["changeset_id"], cs1.GetId())
+	}
+	if run.Outputs["changeset_ids"] != "" {
+		t.Fatalf("outputs[changeset_ids] = %q, want empty for single changeset", run.Outputs["changeset_ids"])
+	}
+
+	// Verify agent ephemeral key author is trusted for local_ci: trusted.
+	if !h.Changeset.isTrustedLocalCIAuthor(ctx, cs1, appSlice, &corev1.Patchset{Author: principal.SubjectID}) {
+		t.Fatalf("expected agent automation changeset author %q to be trusted for local CI", principal.SubjectID)
+	}
+
+	// 2. Second changeset via CreateStack + AddStackEntry links both into changeset_ids while preserving changeset_id.
+	stack, err := h.Stack.CreateStack(agentCtx, &corev1.CreateStackRequest{
+		AuthoringSlice: appSlice.GetRef(),
+		Title:          "Agent stack",
+	})
+	if err != nil {
+		t.Fatalf("CreateStack: %v", err)
+	}
+	cs2, err := h.Stack.AddStackEntry(agentCtx, &corev1.AddStackEntryRequest{
+		StackId: stack.GetId(),
+		Title:   "Agent stacked fix 2",
+	})
+	if err != nil {
+		t.Fatalf("AddStackEntry: %v", err)
+	}
+	run, err = mem.Automations.GetAutomationRun(ctx, job.RunID)
+	if err != nil {
+		t.Fatalf("GetAutomationRun #2: %v", err)
+	}
+	wantJoined := cs1.GetId() + "," + cs2.GetId()
+	if run.Outputs["changeset_id"] != cs1.GetId() || run.Outputs["changeset_ids"] != wantJoined {
+		t.Fatalf("outputs after 2 changesets = %+v, want changeset_id=%q changeset_ids=%q", run.Outputs, cs1.GetId(), wantJoined)
+	}
+
+	// 3. Subsequent SetRunOutput(changeset_id=cs2) from runner preserves cs1 & cs2 without clobbering.
+	if _, err := h.AutomationRun.SetRunOutput(ctx, &corev1.SetAutomationRunOutputRequest{
+		RunToken: job.RunToken,
+		Key:      "changeset_id",
+		Value:    cs2.GetId(),
+	}); err != nil {
+		t.Fatalf("SetRunOutput: %v", err)
+	}
+	run, err = mem.Automations.GetAutomationRun(ctx, job.RunID)
+	if err != nil {
+		t.Fatalf("GetAutomationRun #3: %v", err)
+	}
+	if run.Outputs["changeset_id"] != cs1.GetId() || run.Outputs["changeset_ids"] != wantJoined {
+		t.Fatalf("outputs after SetRunOutput = %+v, want changeset_id=%q changeset_ids=%q", run.Outputs, cs1.GetId(), wantJoined)
+	}
+}

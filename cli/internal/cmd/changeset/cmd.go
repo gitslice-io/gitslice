@@ -411,6 +411,7 @@ func newCSAttachConversationCommand(app clibase.App, opts *clibase.Options, deps
 	attachConvFromCursor := ""
 	attachConvFromStdin := false
 	attachConvDryRun := false
+	attachConvIfMissing := false
 	cmd := &cobra.Command{
 		Use:     "attach-conversation [changeset]",
 		Aliases: []string{"attach-conv"},
@@ -424,7 +425,7 @@ func newCSAttachConversationCommand(app clibase.App, opts *clibase.Options, deps
 			if len(args) > 0 {
 				id = args[0]
 			}
-			return RunAttachConversation(app, deps, cmd.Context(), *opts, id, attachConvPatchset, attachConvHarness, attachConvTranscript, attachConvMode, attachConvFromCursor, attachConvFromStdin, attachConvDryRun)
+			return RunAttachConversation(app, deps, cmd.Context(), *opts, id, attachConvPatchset, attachConvHarness, attachConvTranscript, attachConvMode, attachConvFromCursor, attachConvFromStdin, attachConvDryRun, attachConvIfMissing)
 		},
 	}
 	cmd.Flags().StringVar(&attachConvPatchset, "patchset", "", "target patchset number or id (defaults to current patchset)")
@@ -434,6 +435,7 @@ func newCSAttachConversationCommand(app clibase.App, opts *clibase.Options, deps
 	cmd.Flags().StringVar(&attachConvFromCursor, "from-cursor", "", "explicit starting event ID inside the session transcript")
 	cmd.Flags().BoolVar(&attachConvFromStdin, "from-stdin", false, "read conversation turns (JSON, JSONL, or plain text/Markdown) from standard input")
 	cmd.Flags().BoolVar(&attachConvDryRun, "dry-run", false, "preview the extracted conversation slice without uploading or advancing the workspace cursor")
+	cmd.Flags().BoolVar(&attachConvIfMissing, "if-missing", false, "skip attachment if the target patchset already has an attached conversation")
 	clibase.WithSchemaOutput[AttachConversationOutput](cmd)
 	return cmd
 }

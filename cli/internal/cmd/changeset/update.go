@@ -308,7 +308,7 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 				cacheEdits = composed
 			}
 		}
-		bundledCheckRuns, berr := deps.ResolveBundledCheckRuns(ctx, opts, ws, cacheBaseCommitID, cacheEdits, edits, deps.LocalCI, deps.NoLocalCI)
+		bundledCheckRuns, berr := deps.resolveBundledCheckRuns(app, ctx, opts, cfg, ws, cacheBaseCommitID, cacheEdits, edits, false)
 		if berr != nil {
 			return berr
 		}

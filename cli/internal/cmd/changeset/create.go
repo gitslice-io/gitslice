@@ -115,8 +115,7 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 	}
 	var bundledCheckRuns []*corev1.BundledCheckRun
 	if deps.ResolveBundledCheckRuns != nil {
-		skipLocal := deps.NoLocalCI || (submit.Enabled && !deps.LocalCI)
-		bundledCheckRuns, err = deps.ResolveBundledCheckRuns(ctx, opts, ws, state.BaseCommitID, edits, edits, deps.LocalCI, skipLocal)
+		bundledCheckRuns, err = deps.resolveBundledCheckRuns(app, ctx, opts, cfg, ws, state.BaseCommitID, edits, edits, submit.Enabled)
 		if err != nil {
 			return err
 		}
@@ -609,7 +608,6 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 	}
 	var bundledCheckRuns []*corev1.BundledCheckRun
 	if deps.ResolveBundledCheckRuns != nil {
-		skipLocal := deps.NoLocalCI || (submit.Enabled && !deps.LocalCI)
 		cacheBaseCommitID := clibase.FirstNonEmpty(state.BaseCommitID, baseCommitID, ws.BaseCommitID)
 		cacheEdits := edits
 		if isLazyWorkspace {
@@ -626,7 +624,7 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 				cacheEdits = composed
 			}
 		}
-		bundledCheckRuns, err = deps.ResolveBundledCheckRuns(ctx, opts, ws, cacheBaseCommitID, cacheEdits, edits, deps.LocalCI, skipLocal)
+		bundledCheckRuns, err = deps.resolveBundledCheckRuns(app, ctx, opts, cfg, ws, cacheBaseCommitID, cacheEdits, edits, submit.Enabled)
 		if err != nil {
 			return err
 		}

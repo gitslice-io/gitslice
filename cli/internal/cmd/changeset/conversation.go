@@ -93,7 +93,9 @@ func RunAttachConversation(
 	fromCursor string,
 	fromStdin bool,
 	dryRun bool,
+	ifMissing ...bool,
 ) error {
+	skipIfAttached := len(ifMissing) > 0 && ifMissing[0]
 	if fromStdin && strings.TrimSpace(transcriptPath) != "" {
 		return clibase.UserError("invalid_args", "use --from-stdin or --transcript, not both", "")
 	}
@@ -117,6 +119,31 @@ func RunAttachConversation(
 		ps, err := selectPatchsetForConversation(cs, patchsetSelector)
 		if err != nil {
 			return err
+		}
+		if skipIfAttached && ps.GetConversationSummary() != nil {
+			summary := ps.GetConversationSummary()
+			if opts.JSONOutput() {
+				return app.WriteJSONOutput(opts, AttachConversationOutput{
+					ChangesetID:       cs.Id,
+					PatchsetID:        ps.Id,
+					PatchsetNumber:    ps.Number,
+					Harness:           summary.GetHarness(),
+					HarnessVersion:    summary.GetHarnessVersion(),
+					ExternalSessionID: summary.GetExternalSessionId(),
+					Mode:              summary.GetMode(),
+					TurnCount:         summary.GetTurnCount(),
+					ModelsUsed:        summary.GetModels(),
+					StartCursor:       summary.GetStartCursor(),
+					EndCursor:         summary.GetEndCursor(),
+					TotalInputTokens:  summary.GetInputTokens(),
+					TotalOutputTokens: summary.GetOutputTokens(),
+					Redacted:          summary.GetRedacted(),
+				})
+			}
+			return nil
+		}
+		if strings.TrimSpace(harness) == "" {
+			harness = strings.TrimSpace(target.Config.ConversationHarness)
 		}
 		if mode == "" {
 			mode = strings.TrimSpace(target.Config.ConversationMode)
@@ -302,10 +329,15 @@ func maybeAttachOrAdvanceConversation(
 		mode = "messages"
 	}
 
+	harness := strings.TrimSpace(convOpts.Harness)
+	if harness == "" {
+		harness = strings.TrimSpace(cfg.ConversationHarness)
+	}
+
 	scoped, err := transcripts.ExtractScopedSlice(transcripts.ExtractOptions{
 		WorkspaceRoot:  wsRoot,
 		CWD:            app.Cwd(),
-		Harness:        convOpts.Harness,
+		Harness:        harness,
 		TranscriptPath: convOpts.TranscriptPath,
 		Mode:           mode,
 		FromCursor:     convOpts.FromCursor,

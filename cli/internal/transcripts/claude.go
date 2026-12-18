@@ -28,13 +28,12 @@ func discoverClaudeTranscript(wsRoot, cwd, homeDir string) (string, bool) {
 	var dirs []string
 	seen := map[string]bool{}
 	addDir := func(p string) {
-		if p == "" {
-			return
-		}
-		encoded := filepath.Join(projectsRoot, encodeClaudeProjectDir(p))
-		if !seen[encoded] {
-			seen[encoded] = true
-			dirs = append(dirs, encoded)
+		for _, variant := range canonicalPathVariants(p) {
+			encoded := filepath.Join(projectsRoot, encodeClaudeProjectDir(variant))
+			if !seen[encoded] {
+				seen[encoded] = true
+				dirs = append(dirs, encoded)
+			}
 		}
 	}
 	addDir(cwd)

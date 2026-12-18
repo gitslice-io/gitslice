@@ -87,7 +87,8 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 				return err
 			}
 			d.LocalCI = pushLocalCI
-			d.NoLocalCI = pushNoLocalCI || (landEnabled && !pushLocalCI)
+			d.NoLocalCI = pushNoLocalCI
+			d.SkipLocalCIByDefault = landEnabled
 			d.Conversation = pushConv
 			d.OverrideChecks = pushOverrideChecks
 			d.OverrideReason = pushOverrideReason
@@ -339,7 +340,8 @@ func newTopLevelModifyCommand(app clibase.App, opts *clibase.Options, deps Deps)
 				return err
 			}
 			d.LocalCI = modifyLocalCI
-			d.NoLocalCI = modifyNoLocalCI || (modifySubmit && !modifyLocalCI)
+			d.NoLocalCI = modifyNoLocalCI
+			d.SkipLocalCIByDefault = modifySubmit
 			d.Conversation = modifyConv
 			if modifySync {
 				if err := RunStackModifyWithSync(app, d, cmd.Context(), *opts, msg, modifyNoRestack, modifyAll); err != nil {

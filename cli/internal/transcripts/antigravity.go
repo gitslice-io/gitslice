@@ -98,13 +98,10 @@ func agyTranscriptMentionsWorkspace(path, wsRoot, cwd string) bool {
 	}
 	s := string(raw)
 	for _, target := range []string{wsRoot, cwd} {
-		target = strings.TrimSpace(target)
-		if target == "" {
-			continue
-		}
-		cleaned := filepath.Clean(target)
-		if strings.Contains(s, cleaned) || strings.Contains(s, filepath.ToSlash(cleaned)) {
-			return true
+		for _, variant := range canonicalPathVariants(target) {
+			if strings.Contains(s, variant) || strings.Contains(s, filepath.ToSlash(variant)) {
+				return true
+			}
 		}
 	}
 	return false

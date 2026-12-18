@@ -73,7 +73,7 @@ func prepareAgentContainerLaunch(
 	bindAddr, containerHost := DefaultAgentProxyBindAndHost(rt.Name)
 	containerServerAddr := rewriteServerAddrForContainer(opts.ServerAddr, containerHost)
 	if containerServerAddr != opts.ServerAddr {
-		if err := writeIsolatedGSConfig(ws.configDir, containerServerAddr, opts.GSToken, opts.Insecure); err != nil {
+		if err := writeIsolatedGSConfig(ws.configDir, containerServerAddr, opts.GSToken, opts.Insecure, harness, false); err != nil {
 			return agentContainerLaunch{}, fmt.Errorf("rewrite isolated container gs config: %w", err)
 		}
 	}

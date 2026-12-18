@@ -236,16 +236,40 @@ func pathUnderRoot(candidate, root string) bool {
 // belongs to this workspace. It intentionally requires sessionCWD to be inside
 // wsRoot (never matching an ancestor directory like $HOME or / that merely
 // contains wsRoot).
+func canonicalPathVariants(p string) []string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return nil
+	}
+	cleaned := filepath.Clean(p)
+	out := []string{cleaned}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		resolved = filepath.Clean(resolved)
+		if resolved != "" && resolved != cleaned {
+			out = append(out, resolved)
+		}
+	}
+	return out
+}
+
 func sessionCWDMatchesWorkspace(sessionCWD, wsRoot, cwd string) bool {
 	sessionCWD = strings.TrimSpace(sessionCWD)
 	if sessionCWD == "" || !filepath.IsAbs(sessionCWD) {
 		return false
 	}
-	if strings.TrimSpace(wsRoot) != "" {
-		return pathUnderRoot(sessionCWD, wsRoot)
+	target := strings.TrimSpace(wsRoot)
+	if target == "" {
+		target = strings.TrimSpace(cwd)
 	}
-	if strings.TrimSpace(cwd) != "" {
-		return pathUnderRoot(sessionCWD, cwd)
+	if target == "" {
+		return false
+	}
+	for _, s := range canonicalPathVariants(sessionCWD) {
+		for _, r := range canonicalPathVariants(target) {
+			if pathUnderRoot(s, r) {
+				return true
+			}
+		}
 	}
 	return false
 }

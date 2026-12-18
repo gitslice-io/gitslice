@@ -124,6 +124,9 @@ type Deps struct {
 	LocalCI bool
 	// NoLocalCI skips attaching cached local container check results (`--no-local-ci`).
 	NoLocalCI bool
+	// SkipLocalCIByDefault skips reusing cached local CI results when submitting/landing
+	// unless LocalCI, config local_ci, or GITSLICE_LOCAL_CI explicitly requests local CI.
+	SkipLocalCIByDefault bool
 	// ChangesetWait overrides polling intervals and sleep for tests.
 	ChangesetWait *WaitConfig
 	// Conversation configures optional scoped agent-conversation attachment
@@ -201,6 +204,62 @@ func (d Deps) withExcludePatterns(raw []string) (Deps, error) {
 	}
 	d.ExcludePatterns = patterns
 	return d, nil
+}
+
+func envBoolTruthy(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+// resolveEffectiveLocalCI computes whether this push/create/modify should run
+// local containerized checks, skip local CI altogether, or fail-soft when
+// enabled via config/env default rather than an explicit --local-ci flag.
+func (d Deps) resolveEffectiveLocalCI(cfg workspace.UserConfig, submitEnabled bool) (runLocalCI, noLocalCI, bestEffort bool) {
+	if d.NoLocalCI {
+		return false, true, false
+	}
+	if d.LocalCI {
+		return true, false, false
+	}
+	if cfg.LocalCIEnabled() || envBoolTruthy(os.Getenv("GITSLICE_LOCAL_CI")) {
+		return true, false, true
+	}
+	if submitEnabled || d.SkipLocalCIByDefault {
+		return false, true, false
+	}
+	return false, false, false
+}
+
+func (d Deps) resolveBundledCheckRuns(
+	app clibase.App,
+	ctx context.Context,
+	opts clibase.Options,
+	cfg workspace.UserConfig,
+	ws workspace.Config,
+	cacheBaseCommitID string,
+	cacheEdits []*corev1.FileEdit,
+	patchsetEdits []*corev1.FileEdit,
+	submitEnabled bool,
+) ([]*corev1.BundledCheckRun, error) {
+	if d.ResolveBundledCheckRuns == nil {
+		return nil, nil
+	}
+	runLocalCI, noLocalCI, bestEffort := d.resolveEffectiveLocalCI(cfg, submitEnabled)
+	runs, err := d.ResolveBundledCheckRuns(ctx, opts, ws, cacheBaseCommitID, cacheEdits, patchsetEdits, runLocalCI, noLocalCI)
+	if err != nil {
+		if bestEffort {
+			if !opts.Quiet && !opts.JSONOutput() {
+				fmt.Fprintf(app.Stderr(), "warning: local CI skipped (%v); leaving checks to hosted CI\n", err)
+			}
+			return nil, nil
+		}
+		return nil, err
+	}
+	return runs, nil
 }
 
 func (d Deps) authContext(ctx context.Context, cfg workspace.UserConfig) context.Context {

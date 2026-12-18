@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"gitslice.io/gitslice/cli/internal/transcripts"
 )
 
 type agentWorkspaceLayout struct {
@@ -20,10 +22,15 @@ type agentWorkspaceLayout struct {
 	promptText string
 }
 
-func prepareAgentWorkspace(opts AgentExecOptions, sandbox string) (agentWorkspaceLayout, error) {
+func prepareAgentWorkspace(opts AgentExecOptions, harness, sandbox string) (agentWorkspaceLayout, error) {
 	tmpDir, err := os.MkdirTemp("", fmt.Sprintf("gitslice-agent-p%d-%s-*", os.Getpid(), sanitizeTempSegment(opts.RunID)))
 	if err != nil {
 		return agentWorkspaceLayout{}, fmt.Errorf("create temp dir: %w", err)
+	}
+	// Resolve symlinks (e.g. macOS /var -> /private/var) so the workspace root
+	// matches the canonical CWD recorded by coding-agent harnesses in transcripts.
+	if resolved, rerr := filepath.EvalSymlinks(tmpDir); rerr == nil && resolved != "" {
+		tmpDir = resolved
 	}
 	cleanupOnErr := true
 	defer func() {
@@ -45,8 +52,10 @@ func prepareAgentWorkspace(opts AgentExecOptions, sandbox string) (agentWorkspac
 		return agentWorkspaceLayout{}, err
 	}
 
-	// Write isolated GS_CONFIG_DIR/config.json containing ONLY the ephemeral run token.
-	if err := writeIsolatedGSConfig(configDir, opts.ServerAddr, opts.GSToken, opts.Insecure); err != nil {
+	// Write isolated GS_CONFIG_DIR/config.json containing ONLY the ephemeral run token,
+	// plus automatic conversation attachment and (on host runners) local container CI.
+	enableLocalCI := sandbox != AgentSandboxContainer
+	if err := writeIsolatedGSConfig(configDir, opts.ServerAddr, opts.GSToken, opts.Insecure, harness, enableLocalCI); err != nil {
 		return agentWorkspaceLayout{}, fmt.Errorf("write isolated gs config: %w", err)
 	}
 
@@ -139,11 +148,19 @@ func hydrateAgentWorkspace(
 	return nil
 }
 
-func writeIsolatedGSConfig(configDir, serverAddr, token string, insecure bool) error {
+func writeIsolatedGSConfig(configDir, serverAddr, token string, insecure bool, harness string, enableLocalCI bool) error {
 	cfgPayload := map[string]any{
-		"server_addr": serverAddr,
-		"token":       token,
-		"insecure":    insecure,
+		"server_addr":         serverAddr,
+		"token":               token,
+		"insecure":            insecure,
+		"attach_conversation": true,
+		"conversation_mode":   "messages",
+	}
+	if normHarness := transcripts.NormalizeHarness(harness); normHarness != "" {
+		cfgPayload["conversation_harness"] = normHarness
+	}
+	if enableLocalCI {
+		cfgPayload["local_ci"] = true
 	}
 	cfgBytes, err := json.MarshalIndent(cfgPayload, "", "  ")
 	if err != nil {
@@ -162,7 +179,13 @@ func buildIsolatedAgentEnv(parentEnv []string, configDir, eventFile, promptFile 
 			continue
 		}
 		upper := strings.ToUpper(k)
-		if upper == "GS_TOKEN" || upper == "GITSLICE_TOKEN" || upper == "GS_CONFIG_DIR" || upper == "GITSLICE_CONFIG_DIR" || upper == "GITSLICE_API_KEY" {
+		switch upper {
+		case "GS_TOKEN", "GITSLICE_TOKEN", "GS_CONFIG_DIR", "GITSLICE_CONFIG_DIR", "GITSLICE_API_KEY",
+			"GS_CONVERSATION_HARNESS", "GS_TRANSCRIPT_PATH",
+			"AGY_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID", "AGY_TRANSCRIPT_PATH", "ANTIGRAVITY_TRANSCRIPT_PATH",
+			"CLAUDE_SESSION_ID", "CLAUDE_TRANSCRIPT_PATH",
+			"CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TRANSCRIPT_PATH",
+			"OPENCODE_SESSION_ID", "OPENCODE_TRANSCRIPT_PATH":
 			continue
 		}
 		env = append(env, entry)
@@ -181,7 +204,11 @@ func buildIsolatedAgentEnv(parentEnv []string, configDir, eventFile, promptFile 
 		"GITSLICE_EVENT_FILE="+eventFile,
 		"GITSLICE_PROMPT_FILE="+promptFile,
 		"GITSLICE_HARNESS="+harness,
+		"GITSLICE_LOCAL_CI=1",
 	)
+	if normHarness := transcripts.NormalizeHarness(harness); normHarness != "" {
+		env = append(env, "GS_CONVERSATION_HARNESS="+normHarness)
+	}
 	if opts.Slice != "" {
 		env = append(env, "GITSLICE_SLICE="+opts.Slice)
 	}
@@ -222,6 +249,9 @@ func buildMinimalContainerAgentEnv(serverAddr string, opts AgentExecOptions, har
 		"GITSLICE_EVENT_FILE":    containerEventFile,
 		"GITSLICE_PROMPT_FILE":   containerPromptFile,
 		"GITSLICE_HARNESS":       harness,
+	}
+	if normHarness := transcripts.NormalizeHarness(harness); normHarness != "" {
+		env["GS_CONVERSATION_HARNESS"] = normHarness
 	}
 	if opts.Slice != "" {
 		env["GITSLICE_SLICE"] = opts.Slice

@@ -64,6 +64,12 @@ type UserConfig struct {
 	AttachConversation *bool `json:"attach_conversation,omitempty"`
 	// ConversationMode selects the default capture verbosity ("messages" or "full").
 	ConversationMode string `json:"conversation_mode,omitempty"`
+	// ConversationHarness pins the default coding-agent harness (claude, codex,
+	// cursor, opencode, agy) for automatic conversation attachment.
+	ConversationHarness string `json:"conversation_harness,omitempty"`
+	// LocalCI enables automatic containerized local CI execution and result
+	// upload on gs push / gs create / gs modify unless --no-local-ci is passed.
+	LocalCI *bool `json:"local_ci,omitempty"`
 	// LocalCICPUs overrides the default container CPU limit for local `gs ci`
 	// runs (e.g. "4", "8"). Empty uses the host-scaled local default.
 	LocalCICPUs string `json:"local_ci_cpus,omitempty"`
@@ -89,6 +95,12 @@ func (c UserConfig) AttachConversationConfigured() bool {
 func (c *UserConfig) SetAttachConversation(enabled bool) {
 	v := enabled
 	c.AttachConversation = &v
+}
+
+// LocalCIEnabled reports whether automatic containerized local CI execution
+// and upload is enabled in user config.
+func (c UserConfig) LocalCIEnabled() bool {
+	return c.LocalCI != nil && *c.LocalCI
 }
 
 const (

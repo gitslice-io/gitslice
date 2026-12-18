@@ -117,6 +117,7 @@ func (s *ChangesetStackService) AddStackEntry(ctx context.Context, req *corev1.A
 	if slice, sliceErr := s.Slices.Resolve(ctx, stack.AuthoringSlice); sliceErr == nil && slice != nil {
 		s.syncChangesetIssueLinks(ctx, slice.GetId(), cs)
 	}
+	s.recordAutomationRunChangeset(ctx, cs.GetId())
 	if err := s.resolveChangesetAuthors(ctx, cs); err != nil {
 		return nil, grpcError(err)
 	}

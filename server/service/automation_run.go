@@ -493,6 +493,20 @@ func (s *AutomationRunService) SetRunOutput(ctx context.Context, req *corev1.Set
 			val = secretmask.New(secretValuesOf(folderSecrets)).Mask(val)
 		}
 	}
+	if key == "changeset_id" && strings.TrimSpace(val) != "" && strings.TrimSpace(existing["changeset_id"]) != "" {
+		primaryID, joinedIDs := mergeAutomationChangesetOutputs(existing, val)
+		if primaryID != "" && existing["changeset_id"] != primaryID {
+			if err := s.Automations.SetAutomationRunOutput(ctx, call.run.ID, "changeset_id", primaryID); err != nil {
+				return nil, grpcError(err)
+			}
+		}
+		if joinedIDs != "" && existing["changeset_ids"] != joinedIDs {
+			if err := s.Automations.SetAutomationRunOutput(ctx, call.run.ID, "changeset_ids", joinedIDs); err != nil {
+				return nil, grpcError(err)
+			}
+		}
+		return &corev1.Empty{}, nil
+	}
 	if err := s.Automations.SetAutomationRunOutput(ctx, call.run.ID, key, val); err != nil {
 		return nil, grpcError(err)
 	}

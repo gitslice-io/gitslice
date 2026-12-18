@@ -558,3 +558,41 @@ func FormatHarnessStreamLine(harness, rawLine string) string {
 	}
 	return trimmed
 }
+
+// ExtractHarnessSessionID inspects a raw JSON stream line emitted by a harness
+// and returns the harness's session/conversation/thread ID when present.
+func ExtractHarnessSessionID(harness, rawLine string) string {
+	trimmed := strings.TrimSpace(rawLine)
+	if !strings.HasPrefix(trimmed, "{") {
+		return ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return ""
+	}
+	pick := func(m map[string]any, keys ...string) string {
+		for _, k := range keys {
+			if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	switch NormalizeAgentHarness(harness) {
+	case "agy":
+		if initObj, ok := obj["init"].(map[string]any); ok {
+			if id := pick(initObj, "conversation_id", "conversationId", "session_id", "sessionId"); id != "" {
+				return id
+			}
+		}
+		return pick(obj, "conversation_id", "conversationId", "session_id", "sessionId")
+	case "claude":
+		return pick(obj, "session_id", "sessionId")
+	case "codex":
+		return pick(obj, "thread_id", "threadId", "session_id", "sessionId")
+	case "opencode":
+		return pick(obj, "sessionID", "session_id", "sessionId")
+	default:
+		return ""
+	}
+}

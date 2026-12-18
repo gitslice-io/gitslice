@@ -8,8 +8,10 @@ import (
 
 	"gitslice.io/gitslice/contracts/keylock"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/gitmirror"
 	"gitslice.io/gitslice/server/internal/analytics"
+	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/storage"
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc/codes"
@@ -30,6 +32,7 @@ type changesetCore struct {
 	Checks          storage.CheckStore
 	Issues          storage.IssueStore
 	Notifications   storage.NotificationStore
+	Automations     storage.AutomationStore
 	ObjectStore     ObjectStore
 	Analytics       analytics.Client
 	validator       diffValidator
@@ -174,4 +177,73 @@ func (c *changesetCore) blobs() *BlobService {
 		Slices:      c.Slices,
 		ObjectStore: c.ObjectStore,
 	}
+}
+
+// recordAutomationRunChangeset links a newly created changeset back to the
+// originating automation run when the caller authenticated with an ephemeral
+// automation run API key (Purpose == "automation:<run_id>"). It is best-effort
+// so changeset creation is never blocked by output bookkeeping.
+func (c *changesetCore) recordAutomationRunChangeset(ctx context.Context, changesetID string) {
+	if c == nil || c.Automations == nil {
+		return
+	}
+	changesetID = strings.TrimSpace(changesetID)
+	if changesetID == "" {
+		return
+	}
+	p, ok := authctx.PrincipalFrom(ctx)
+	if !ok {
+		return
+	}
+	purpose := strings.TrimSpace(p.Purpose)
+	if !strings.HasPrefix(purpose, automations.ActorPrefix) {
+		return
+	}
+	runID := strings.TrimSpace(strings.TrimPrefix(purpose, automations.ActorPrefix))
+	if runID == "" {
+		return
+	}
+	run, err := c.Automations.GetAutomationRun(ctx, runID)
+	if err != nil || run == nil || storage.AutomationRunFinal(run.Status) {
+		return
+	}
+	primaryID, joinedIDs := mergeAutomationChangesetOutputs(run.Outputs, changesetID)
+	if primaryID != "" && run.Outputs["changeset_id"] != primaryID {
+		_ = c.Automations.SetAutomationRunOutput(ctx, run.ID, "changeset_id", primaryID)
+	}
+	if joinedIDs != "" && run.Outputs["changeset_ids"] != joinedIDs {
+		_ = c.Automations.SetAutomationRunOutput(ctx, run.ID, "changeset_ids", joinedIDs)
+	}
+}
+
+// mergeAutomationChangesetOutputs computes the updated `changeset_id` (first
+// created changeset) and optional `changeset_ids` (comma-separated list when
+// more than one changeset is created in the same run) without losing earlier IDs.
+func mergeAutomationChangesetOutputs(existing map[string]string, changesetID string) (primaryID, joinedIDs string) {
+	changesetID = strings.TrimSpace(changesetID)
+	var ids []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if existing != nil {
+		add(existing["changeset_id"])
+		for _, part := range strings.Split(existing["changeset_ids"], ",") {
+			add(part)
+		}
+	}
+	add(changesetID)
+	if len(ids) == 0 {
+		return "", ""
+	}
+	primaryID = ids[0]
+	if len(ids) > 1 {
+		joinedIDs = strings.Join(ids, ",")
+	}
+	return primaryID, joinedIDs
 }

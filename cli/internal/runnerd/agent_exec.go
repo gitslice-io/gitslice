@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/cli/internal/checkexec"
+	"gitslice.io/gitslice/cli/internal/transcripts"
 	"gitslice.io/gitslice/contracts/secretmask"
 )
 
@@ -141,7 +142,7 @@ func ExecuteAgentJob(ctx context.Context, opts AgentExecOptions) AgentExecResult
 
 	masker := newAgentLogMasker(opts)
 
-	ws, err := prepareAgentWorkspace(opts, sandbox)
+	ws, err := prepareAgentWorkspace(opts, harness, sandbox)
 	if err != nil {
 		return AgentExecResult{Harness: harness, Sandbox: sandbox, Err: err, ExitCode: 1}
 	}
@@ -198,7 +199,7 @@ func ExecuteAgentJob(ctx context.Context, opts AgentExecOptions) AgentExecResult
 		cmd.Env = baseEnv
 	}
 
-	return runAgentCommand(ctx, runCtx, cmd, stdin, cleanupContainer, harness, sandbox, timeout, opts, ws.workDir, masker)
+	return runAgentCommand(ctx, runCtx, cmd, stdin, cleanupContainer, harness, sandbox, timeout, opts, ws.workDir, baseEnv, masker)
 }
 
 func runAgentCommand(
@@ -212,6 +213,7 @@ func runAgentCommand(
 	timeout time.Duration,
 	opts AgentExecOptions,
 	workDir string,
+	baseEnv []string,
 	masker *agentLogMasker,
 ) AgentExecResult {
 	if stdin != nil {
@@ -247,15 +249,29 @@ func runAgentCommand(
 		}
 	}()
 
+	var sessionMu sync.Mutex
+	capturedSessionID := ""
+	recordSessionID := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		sessionMu.Lock()
+		if capturedSessionID == "" {
+			capturedSessionID = id
+		}
+		sessionMu.Unlock()
+	}
+
 	var streamWG sync.WaitGroup
 	streamWG.Add(2)
 	go func() {
 		defer streamWG.Done()
-		streamHarnessOutput(stdoutPipe, harness, "stdout", masker.emit)
+		streamHarnessOutput(stdoutPipe, harness, "stdout", masker.emit, recordSessionID)
 	}()
 	go func() {
 		defer streamWG.Done()
-		streamHarnessOutput(stderrPipe, harness, "stderr", masker.emit)
+		streamHarnessOutput(stderrPipe, harness, "stderr", masker.emit, nil)
 	}()
 
 	streamWG.Wait()
@@ -299,36 +315,109 @@ func runAgentCommand(
 	if csID := detectWorkspaceChangesetID(workDir); csID != "" {
 		res.ChangesetID = csID
 		res.Outputs["changeset_id"] = csID
+		if sandbox != AgentSandboxContainer {
+			attachAutomationTranscriptIfMissing(opts, workDir, baseEnv, harness, capturedSessionID, csID, masker)
+		}
 	}
 
 	return res
 }
 
-func streamHarnessOutput(r io.Reader, harness, stream string, emit func(stream, line string)) {
+func streamHarnessOutput(r io.Reader, harness, stream string, emit func(stream, line string), onSessionID func(string)) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
-		line := FormatHarnessStreamLine(harness, scanner.Text())
+		raw := scanner.Text()
+		if onSessionID != nil {
+			if sid := ExtractHarnessSessionID(harness, raw); sid != "" {
+				onSessionID(sid)
+			}
+		}
+		line := FormatHarnessStreamLine(harness, raw)
 		if line != "" {
 			emit(stream, line)
 		}
 	}
 }
 
-func detectWorkspaceChangesetID(workDir string) string {
-	data, err := os.ReadFile(filepath.Join(workDir, ".gs", "workspace.json"))
+// attachAutomationTranscriptIfMissing is a post-run safety net for host-mode
+// agent automations: if a harness flushed its transcript lazily or created a
+// changeset without attaching the conversation during `gs push`, attach it
+// before the disposable workspace is removed. Uses `--if-missing` so an
+// already-attached scoped conversation is never overwritten.
+func attachAutomationTranscriptIfMissing(
+	opts AgentExecOptions,
+	workDir string,
+	baseEnv []string,
+	harness string,
+	sessionID string,
+	changesetID string,
+	masker *agentLogMasker,
+) {
+	normHarness := transcripts.NormalizeHarness(harness)
+	if normHarness == "" || strings.TrimSpace(changesetID) == "" {
+		return
+	}
+	gsBin := resolveGSBinary(opts.GSBin)
+	if gsBin == "" {
+		return
+	}
+	attachCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	args := []string{"cs", "attach-conversation", changesetID, "--if-missing", "--harness", normHarness}
+	if opts.Insecure {
+		args = append([]string{"--insecure"}, args...)
+	}
+	cmd := exec.CommandContext(attachCtx, gsBin, args...)
+	cmd.Dir = workDir
+	env := append([]string(nil), baseEnv...)
+	if sid := strings.TrimSpace(sessionID); sid != "" {
+		switch normHarness {
+		case transcripts.HarnessAGY:
+			env = append(env, "AGY_CONVERSATION_ID="+sid)
+		case transcripts.HarnessClaude:
+			env = append(env, "CLAUDE_SESSION_ID="+sid)
+		case transcripts.HarnessCodex:
+			env = append(env, "CODEX_THREAD_ID="+sid)
+		case transcripts.HarnessOpenCode:
+			env = append(env, "OPENCODE_SESSION_ID="+sid)
+		}
+	}
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return ""
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		masker.emit("stderr", fmt.Sprintf("[runner] post-run transcript attach skipped for %s: %s", changesetID, msg))
+		return
 	}
-	var meta struct {
-		CurrentChangesetID string `json:"current_changeset_id"`
-		ChangesetID        string `json:"changeset_id"`
+	if msg := strings.TrimSpace(string(out)); msg != "" {
+		masker.emit("stdout", "[runner] "+msg)
 	}
-	if json.Unmarshal(data, &meta) != nil {
-		return ""
+}
+
+func detectWorkspaceChangesetID(workDir string) string {
+	for _, rel := range []string{filepath.Join(".gs", "state.json"), filepath.Join(".gs", "workspace.json")} {
+		data, err := os.ReadFile(filepath.Join(workDir, rel))
+		if err != nil {
+			continue
+		}
+		var meta struct {
+			CurrentChangesetID string `json:"current_changeset_id"`
+			ChangesetID        string `json:"changeset_id"`
+		}
+		if json.Unmarshal(data, &meta) != nil {
+			continue
+		}
+		if strings.TrimSpace(meta.CurrentChangesetID) != "" {
+			return strings.TrimSpace(meta.CurrentChangesetID)
+		}
+		if strings.TrimSpace(meta.ChangesetID) != "" {
+			return strings.TrimSpace(meta.ChangesetID)
+		}
 	}
-	if meta.CurrentChangesetID != "" {
-		return meta.CurrentChangesetID
-	}
-	return meta.ChangesetID
+	return ""
 }

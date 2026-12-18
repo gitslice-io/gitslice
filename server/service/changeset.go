@@ -86,6 +86,7 @@ func (s *ChangesetService) CreateChangeset(ctx context.Context, req *corev1.Crea
 		return nil, grpcError(err)
 	}
 	s.syncChangesetIssueLinks(ctx, slice.GetId(), cs)
+	s.recordAutomationRunChangeset(ctx, cs.GetId())
 	if err := s.resolveAuthors(ctx, cs); err != nil {
 		return nil, grpcError(err)
 	}

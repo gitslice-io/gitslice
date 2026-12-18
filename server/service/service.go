@@ -163,6 +163,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		Checks:          stores.Checks,
 		Issues:          stores.Issues,
 		Notifications:   stores.Notifications,
+		Automations:     stores.Automations,
 		ObjectStore:     objectStore,
 		Analytics:       analyticsClient,
 		validator:       validator,
