@@ -181,11 +181,30 @@ func (l *streamLimitReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+var errStopPeek = errors.New("stop scip metadata peek")
+
 // StreamSCIP streams a raw or gzip-compressed SCIP protobuf payload in pure Go
 // using protowire, invoking visitor callbacks per top-level field without
 // decompressing the entire payload into memory.
 func StreamSCIP(data []byte, visitor SCIPVisitor) error {
 	return streamSCIPWithLimit(data, MaxDecompressedSCIPBytes, visitor)
+}
+
+// PeekSCIPMetadata reads the SCIP metadata header from raw or gzip-compressed
+// SCIP bytes and stops as soon as metadata is seen, avoiding decoding documents
+// in standard protobuf field order.
+func PeekSCIPMetadata(data []byte) (SCIPMetadata, error) {
+	var meta SCIPMetadata
+	err := StreamSCIP(data, SCIPVisitor{
+		OnMetadata: func(m SCIPMetadata) error {
+			meta = m
+			return errStopPeek
+		},
+	})
+	if err != nil && !errors.Is(err, errStopPeek) {
+		return SCIPMetadata{}, err
+	}
+	return meta, nil
 }
 
 func streamSCIPWithLimit(data []byte, maxDecompressed int64, visitor SCIPVisitor) error {

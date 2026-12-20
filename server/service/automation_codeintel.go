@@ -38,6 +38,9 @@ type runCodeIntelOptions struct {
 	PathPrefix     string
 	IndexerName    string
 	IndexerVersion string
+	BaseIndexID    string
+	BaseCommitID   string
+	DeletedPaths   []string
 }
 
 type runCodeIntelEventPayload struct {
@@ -52,12 +55,22 @@ type runCodeIntelEventPayload struct {
 	} `json:"definition"`
 }
 
-// ServeCodeIntelHTTP handles POST/PUT /automation-codeintel for active
+type resolvedRunCodeIntelScope struct {
+	runFolder  string
+	slice      *corev1.Slice
+	pathPrefix string
+	allowPath  func(canonicalPath string) bool
+}
+
+// ServeCodeIntelHTTP handles GET/POST/PUT /automation-codeintel for active
 // automation runs, authenticated strictly by Authorization: Bearer <run_token>.
-// This allows Gitslice automations to upload SCIP code intelligence indexes
-// with zero user-configured API tokens or folder secrets.
+// GET returns the latest matching packed SCIP index (so incremental indexers
+// can diff from its commit_id and base_index_id); POST/PUT ingests either a
+// full SCIP payload or an incremental delta (base_index_id / base_commit_id +
+// optional delete_path). This allows Gitslice automations to manage SCIP code
+// intelligence with zero user-configured API tokens or folder secrets.
 func (s *AutomationRunService) ServeCodeIntelHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost && r.Method != http.MethodPut {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost && r.Method != http.MethodPut {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -76,6 +89,41 @@ func (s *AutomationRunService) ServeCodeIntelHTTP(w http.ResponseWriter, r *http
 		return
 	}
 
+	q := r.URL.Query()
+	opts := runCodeIntelOptions{
+		Slice:          q.Get("slice"),
+		CommitID:       q.Get("commit_id"),
+		PathPrefix:     q.Get("path_prefix"),
+		IndexerName:    q.Get("indexer"),
+		IndexerVersion: q.Get("indexer_version"),
+		BaseIndexID:    q.Get("base_index_id"),
+		BaseCommitID:   q.Get("base_commit_id"),
+		DeletedPaths:   cleanDeletePathParams(q["delete_path"]),
+	}
+
+	if r.Method == http.MethodGet {
+		latest, diff, err := s.latestRunCodeIntel(r.Context(), call, opts)
+		if err != nil {
+			writeArchiveError(w, err)
+			return
+		}
+		var indexPayload any
+		if latest != nil && latest.Index != nil {
+			m := runCodeIntelResponseJSON(latest.Index)
+			if latest.PathPrefix != "" {
+				m["path_prefix"] = latest.PathPrefix
+			}
+			indexPayload = m
+		}
+		resp := map[string]any{"index": indexPayload}
+		if diff != nil {
+			resp["diff"] = diff
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+
 	data, err := io.ReadAll(io.LimitReader(r.Body, codeintel.MaxCompressedUploadBytes+1))
 	if err != nil {
 		http.Error(w, "read SCIP body: "+err.Error(), http.StatusBadRequest)
@@ -86,20 +134,26 @@ func (s *AutomationRunService) ServeCodeIntelHTTP(w http.ResponseWriter, r *http
 		return
 	}
 
-	q := r.URL.Query()
-	idx, err := s.ingestRunCodeIntel(r.Context(), call, data, runCodeIntelOptions{
-		Slice:          q.Get("slice"),
-		CommitID:       q.Get("commit_id"),
-		PathPrefix:     q.Get("path_prefix"),
-		IndexerName:    q.Get("indexer"),
-		IndexerVersion: q.Get("indexer_version"),
-	})
+	idx, err := s.ingestRunCodeIntel(r.Context(), call, data, opts)
 	if err != nil {
 		writeArchiveError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(runCodeIntelResponseJSON(idx))
+}
+
+func cleanDeletePathParams(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func runCodeIntelResponseJSON(idx *corev1.CodeIntelIndex) map[string]any {
@@ -125,16 +179,11 @@ func runCodeIntelResponseJSON(idx *corev1.CodeIntelIndex) map[string]any {
 	}
 }
 
-// ingestRunCodeIntel validates run-scoped security boundaries (run token,
-// trusted definition/draft CI approval, same-account folder-overlapping slice,
-// run commit binding, and per-document folder containment) and compiles/stores
-// the SCIP index through CodeIntelService.
-func (s *AutomationRunService) ingestRunCodeIntel(
+func (s *AutomationRunService) resolveRunCodeIntelScope(
 	ctx context.Context,
 	call *runCall,
-	scipData []byte,
 	opts runCodeIntelOptions,
-) (*corev1.CodeIntelIndex, error) {
+) (*resolvedRunCodeIntelScope, error) {
 	if s.CodeIntel == nil {
 		return nil, status.Error(codes.Unavailable, "code intelligence storage is not enabled on this server")
 	}
@@ -174,8 +223,37 @@ func (s *AutomationRunService) ingestRunCodeIntel(
 		return nil, err
 	}
 
-	// 4. Bind commit_id strictly to the run's authoritative commit (never accept
-	// an arbitrary caller-supplied commit_id).
+	// 4. Resolve path_prefix cleanly (explicit override > input > derived workdir/folder subpath).
+	pathPrefix, err := resolveRunCodeIntelPathPrefix(runFolder, slice, opts.PathPrefix, call.spec.Inputs)
+	if err != nil {
+		return nil, err
+	}
+
+	// 5. Enforce per-document containment inside BOTH the target slice AND runFolder
+	// so a subfolder automation can never read or poison sibling directories in a broader slice.
+	allowPath := func(canonicalPath string) bool {
+		return ensureRepositoryPathInSlice(slice, canonicalPath) == nil && pathWithinFolder(canonicalPath, runFolder)
+	}
+
+	return &resolvedRunCodeIntelScope{
+		runFolder:  runFolder,
+		slice:      slice,
+		pathPrefix: pathPrefix,
+		allowPath:  allowPath,
+	}, nil
+}
+
+const maxCodeIntelDiffPaths = 2000
+
+type runCodeIntelDiff struct {
+	BaseCommitID string   `json:"base_commit_id"`
+	HeadCommitID string   `json:"head_commit_id"`
+	ChangedPaths []string `json:"changed_paths"`
+	DeletedPaths []string `json:"deleted_paths"`
+	Truncated    bool     `json:"truncated,omitempty"`
+}
+
+func (s *AutomationRunService) resolveRunCodeIntelCommitID(ctx context.Context, run *storage.AutomationRun, slice *corev1.Slice) string {
 	commitID := strings.TrimSpace(run.CommitID)
 	if commitID == "" {
 		commitID = strings.TrimSpace(run.DefinitionCommitID)
@@ -188,6 +266,168 @@ func (s *AutomationRunService) ingestRunCodeIntel(
 			}
 		}
 	}
+	return commitID
+}
+
+func (s *AutomationRunService) computeRunCodeIntelDiff(
+	ctx context.Context,
+	scope *resolvedRunCodeIntelScope,
+	baseCommitID, headCommitID string,
+) *runCodeIntelDiff {
+	baseCommitID = strings.TrimSpace(baseCommitID)
+	headCommitID = strings.TrimSpace(headCommitID)
+	if s.Repository == nil || scope == nil || baseCommitID == "" || headCommitID == "" {
+		return nil
+	}
+	if baseCommitID == headCommitID {
+		return &runCodeIntelDiff{
+			BaseCommitID: baseCommitID,
+			HeadCommitID: headCommitID,
+			ChangedPaths: []string{},
+			DeletedPaths: []string{},
+		}
+	}
+	oldTree, err := s.Repository.RootTreeForCommit(ctx, baseCommitID)
+	if err != nil || strings.TrimSpace(oldTree) == "" {
+		return nil
+	}
+	newTree, err := s.Repository.RootTreeForCommit(ctx, headCommitID)
+	if err != nil || strings.TrimSpace(newTree) == "" {
+		return nil
+	}
+	changedEntries, removedPaths, err := s.Repository.DiffTreeAtTree(ctx, oldTree, newTree, scope.runFolder)
+	if err != nil {
+		return nil
+	}
+
+	folderPrefix := strings.TrimRight(scope.runFolder, "/") + "/"
+	toRelative := func(canonical string) (string, bool) {
+		if !scope.allowPath(canonical) {
+			return "", false
+		}
+		rel, ok := strings.CutPrefix(canonical, folderPrefix)
+		if !ok || rel == "" {
+			return "", false
+		}
+		return rel, true
+	}
+
+	diff := &runCodeIntelDiff{
+		BaseCommitID: baseCommitID,
+		HeadCommitID: headCommitID,
+		ChangedPaths: []string{},
+		DeletedPaths: []string{},
+	}
+	changedSeen := make(map[string]struct{}, len(changedEntries))
+	for _, entry := range changedEntries {
+		if entry.Kind == "directory" {
+			continue
+		}
+		rel, ok := toRelative(entry.Path)
+		if !ok {
+			continue
+		}
+		if _, dup := changedSeen[rel]; dup {
+			continue
+		}
+		if len(diff.ChangedPaths) >= maxCodeIntelDiffPaths {
+			diff.Truncated = true
+			break
+		}
+		changedSeen[rel] = struct{}{}
+		diff.ChangedPaths = append(diff.ChangedPaths, rel)
+	}
+
+	deletedSeen := make(map[string]struct{}, len(removedPaths))
+	addDeleted := func(canonical string) {
+		if diff.Truncated {
+			return
+		}
+		rel, ok := toRelative(canonical)
+		if !ok {
+			return
+		}
+		if _, dup := deletedSeen[rel]; dup {
+			return
+		}
+		if len(diff.DeletedPaths) >= maxCodeIntelDiffPaths {
+			diff.Truncated = true
+			return
+		}
+		deletedSeen[rel] = struct{}{}
+		diff.DeletedPaths = append(diff.DeletedPaths, rel)
+	}
+	for _, removed := range removedPaths {
+		if diff.Truncated {
+			break
+		}
+		entry, gerr := s.Repository.GetEntryAtTree(ctx, oldTree, removed)
+		if gerr == nil && entry != nil && entry.Kind == "directory" {
+			children, lerr := s.Repository.ListTreeAtTree(ctx, oldTree, removed)
+			if lerr != nil {
+				diff.Truncated = true
+				break
+			}
+			for _, child := range children {
+				if child.Kind == "directory" {
+					continue
+				}
+				addDeleted(child.Path)
+			}
+			continue
+		}
+		addDeleted(removed)
+	}
+
+	sort.Strings(diff.ChangedPaths)
+	sort.Strings(diff.DeletedPaths)
+	return diff
+}
+
+func (s *AutomationRunService) latestRunCodeIntel(
+	ctx context.Context,
+	call *runCall,
+	opts runCodeIntelOptions,
+) (*CodeIntelLatestIndex, *runCodeIntelDiff, error) {
+	scope, err := s.resolveRunCodeIntelScope(ctx, call, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	latest, err := s.CodeIntel.LatestSCIPIndex(
+		ctx,
+		scope.slice,
+		strings.TrimSpace(opts.IndexerName),
+		scope.pathPrefix,
+		scope.allowPath,
+	)
+	if err != nil || latest == nil || latest.Index == nil {
+		return latest, nil, err
+	}
+	headCommitID := s.resolveRunCodeIntelCommitID(ctx, call.run, scope.slice)
+	diff := s.computeRunCodeIntelDiff(ctx, scope, latest.Index.GetCommitId(), headCommitID)
+	return latest, diff, nil
+}
+
+// ingestRunCodeIntel validates run-scoped security boundaries (run token,
+// trusted definition/draft CI approval, same-account folder-overlapping slice,
+// run commit binding, and per-document folder containment) and compiles/stores
+// the full or delta SCIP index through CodeIntelService.
+func (s *AutomationRunService) ingestRunCodeIntel(
+	ctx context.Context,
+	call *runCall,
+	scipData []byte,
+	opts runCodeIntelOptions,
+) (*corev1.CodeIntelIndex, error) {
+	scope, err := s.resolveRunCodeIntelScope(ctx, call, opts)
+	if err != nil {
+		return nil, err
+	}
+	run := call.run
+	slice := scope.slice
+
+	// Bind commit_id strictly to the run's authoritative commit (never accept
+	// an arbitrary caller-supplied commit_id).
+	commitID := s.resolveRunCodeIntelCommitID(ctx, run, slice)
 	if commitID == "" {
 		return nil, status.Error(codes.FailedPrecondition, "automation run has no commit_id to attach code intelligence to")
 	}
@@ -195,31 +435,38 @@ func (s *AutomationRunService) ingestRunCodeIntel(
 		return nil, status.Errorf(codes.PermissionDenied, "run token for commit %s cannot upload code intelligence for commit %s", commitID, reqCommit)
 	}
 
-	// 5. Resolve path_prefix cleanly (explicit override > input > derived workdir/folder subpath).
-	pathPrefix, err := resolveRunCodeIntelPathPrefix(runFolder, slice, opts.PathPrefix, call.spec.Inputs)
-	if err != nil {
-		return nil, err
-	}
-
 	indexerName := strings.TrimSpace(opts.IndexerName)
 	indexerVersion := strings.TrimSpace(opts.IndexerVersion)
 
-	// 6. Enforce per-document containment inside BOTH the target slice AND runFolder
-	// so a subfolder automation can never poison sibling directories in a broader slice.
-	allowPath := func(canonicalPath string) bool {
-		return ensureRepositoryPathInSlice(slice, canonicalPath) == nil && pathWithinFolder(canonicalPath, runFolder)
+	if strings.TrimSpace(opts.BaseIndexID) != "" || strings.TrimSpace(opts.BaseCommitID) != "" || len(opts.DeletedPaths) > 0 {
+		return s.CodeIntel.IngestSCIPDelta(
+			ctx,
+			slice,
+			commitID,
+			scope.pathPrefix,
+			indexerName,
+			indexerVersion,
+			scipData,
+			CodeIntelDeltaOptions{
+				BaseIndexID:  strings.TrimSpace(opts.BaseIndexID),
+				BaseCommitID: strings.TrimSpace(opts.BaseCommitID),
+				DeletedPaths: opts.DeletedPaths,
+			},
+			automations.ActorPrefix+run.ID,
+			scope.allowPath,
+		)
 	}
 
 	return s.CodeIntel.IngestSCIPIndex(
 		ctx,
 		slice,
 		commitID,
-		pathPrefix,
+		scope.pathPrefix,
 		indexerName,
 		indexerVersion,
 		scipData,
 		automations.ActorPrefix+run.ID,
-		allowPath,
+		scope.allowPath,
 	)
 }
 

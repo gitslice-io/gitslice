@@ -60,6 +60,27 @@ type serviceCaches struct {
 	accountSlices *lru.Cache[string, []*corev1.Slice]
 }
 
+// DeltaIngestOptions configures incremental SCIP delta ingestion on top of an
+// existing packed index on the same slice.
+type DeltaIngestOptions struct {
+	// BaseIndexID selects a specific base index on the same slice, or "latest"
+	// to resolve the newest compatible index for (slice, indexer, pathPrefix).
+	BaseIndexID string
+	// BaseCommitID selects the newest compatible index on the same slice
+	// attached to this commit ID when BaseIndexID is empty.
+	BaseCommitID string
+	// DeletedPaths lists repository-relative, prefix-relative, or canonical
+	// paths removed since the base index commit.
+	DeletedPaths []string
+}
+
+// LatestIndexInfo summarizes the newest matching packed SCIP index alongside
+// its normalized manifest path prefix.
+type LatestIndexInfo struct {
+	Index      *corev1.CodeIntelIndex
+	PathPrefix string
+}
+
 // Ingester is the minimal SCIP index ingestion contract consumed by trusted
 // automation run handlers (e.g., AutomationRunService.ServeCodeIntelHTTP).
 type Ingester interface {
@@ -71,6 +92,21 @@ type Ingester interface {
 		uploadedBySubjectID string,
 		allowPath func(canonicalPath string) bool,
 	) (*corev1.CodeIntelIndex, error)
+	IngestSCIPDelta(
+		ctx context.Context,
+		slice *corev1.Slice,
+		commitID, pathPrefix, indexerName, indexerVersion string,
+		scipData []byte,
+		delta DeltaIngestOptions,
+		uploadedBySubjectID string,
+		allowPath func(canonicalPath string) bool,
+	) (*corev1.CodeIntelIndex, error)
+	LatestSCIPIndex(
+		ctx context.Context,
+		slice *corev1.Slice,
+		indexerName, pathPrefix string,
+		allowPath func(canonicalPath string) bool,
+	) (*LatestIndexInfo, error)
 }
 
 // Service implements gitslice.core.v1.CodeIntelService with 3-tier resolution:

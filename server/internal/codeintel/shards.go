@@ -64,6 +64,11 @@ type Manifest struct {
 	BucketOffsets   map[int]PackEntry    `json:"bucket_offsets,omitempty"`
 }
 
+// IsPacked reports whether this manifest describes a v2+ packed index.pack.
+func (m *Manifest) IsPacked() bool {
+	return m.isPacked()
+}
+
 func (m *Manifest) isPacked() bool {
 	if m == nil {
 		return false
@@ -147,6 +152,7 @@ type CompileOptions struct {
 type CompileResult struct {
 	IndexerName     string
 	IndexerVersion  string
+	PathPrefix      string
 	DocumentCount   int32
 	SymbolCount     int32
 	OccurrenceCount int32
@@ -552,12 +558,15 @@ func (s *ShardStore) CompileAndStore(ctx context.Context, rootKey string, idx *S
 	return s.storeCompiled(ctx, rootKey, c)
 }
 
-func (s *ShardStore) storeCompiled(ctx context.Context, rootKey string, c *scipCompiler) (*CompileResult, error) {
+func (c *scipCompiler) wireImplementations() {
 	// Wire implementation relationships: if concrete symbol C implements
 	// interface symbol I, add C's definitions to I.Implementations.
 	for ifaceSym, implSyms := range c.implLinks {
 		ifaceRec := c.ensureSym(ifaceSym)
 		seen := make(map[string]struct{}, len(ifaceRec.Implementations))
+		for _, defLoc := range ifaceRec.Implementations {
+			seen[fmt.Sprintf("%s:%d:%d", defLoc.Path, defLoc.StartLine, defLoc.StartCol)] = struct{}{}
+		}
 		for _, implSym := range implSyms {
 			implRec := c.symMeta[implSym]
 			if implRec == nil {
@@ -575,6 +584,10 @@ func (s *ShardStore) storeCompiled(ctx context.Context, rootKey string, c *scipC
 			}
 		}
 	}
+}
+
+func (s *ShardStore) storeCompiled(ctx context.Context, rootKey string, c *scipCompiler) (*CompileResult, error) {
+	c.wireImplementations()
 
 	// Finalize display names/kinds and partition symbols into 64 hash buckets.
 	buckets := make([]*SymbolBucket, SymbolBucketCount)
@@ -728,6 +741,7 @@ func (s *ShardStore) storeCompiled(ctx context.Context, rootKey string, c *scipC
 	return &CompileResult{
 		IndexerName:     c.indexerName,
 		IndexerVersion:  c.indexerVersion,
+		PathPrefix:      manifest.PathPrefix,
 		DocumentCount:   int32(len(c.fileShards)),
 		SymbolCount:     symbolCount,
 		OccurrenceCount: int32(c.totalOccurrences),

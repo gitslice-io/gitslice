@@ -10,6 +10,12 @@ type CodeIntelService = codeintel.Service
 // AutomationRunService without coupling to the full CodeIntelService RPC surface.
 type CodeIntelIngester = codeintel.Ingester
 
+// CodeIntelDeltaOptions configures incremental delta SCIP ingestion.
+type CodeIntelDeltaOptions = codeintel.DeltaIngestOptions
+
+// CodeIntelLatestIndex summarizes the latest matching SCIP index for a scope.
+type CodeIntelLatestIndex = codeintel.LatestIndexInfo
+
 const (
 	codeIntelPrecisionPrecise       = codeintel.PrecisionPrecise
 	codeIntelPrecisionPreciseMapped = codeintel.PrecisionPreciseMapped

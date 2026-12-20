@@ -448,3 +448,293 @@ func TestAutomationCodeIntelZeroTokenUploadAndSecurity(t *testing.T) {
 		t.Fatalf("unlanded DefinitionTree non-admin upload = %d, want 403 (%s)", unlandedTreeRec.Code, unlandedTreeRec.Body.String())
 	}
 }
+
+func TestAutomationCodeIntelDeltaAndLatestHTTP(t *testing.T) {
+	mem, h := newMemoryHandlers()
+	alice := asUser(t, h, "owner_alice", "alice")
+
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "deltaorg"}); err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+	homeRef := &corev1.SliceRef{Account: "deltaorg", Slice: "home"}
+	commitSliceFile(t, alice, h, mem, homeRef, "/deltaorg/app/main.go", "package main\nfunc MainFn() {}\n")
+	commitSliceFile(t, alice, h, mem, homeRef, "/deltaorg/app/old.go", "package main\nfunc OldFn() {}\n")
+	commitSliceFile(t, alice, h, mem, homeRef, "/deltaorg/app/extra.go", "package main\nfunc ExtraFn() {}\n")
+	commitSliceFile(t, alice, h, mem, homeRef, "/deltaorg/secret/keys.go", "package secret\nfunc Key() {}\n")
+
+	appRef := &corev1.SliceRef{Account: "deltaorg", Slice: "app"}
+	if _, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           appRef,
+		IncludedPaths: []string{"/deltaorg/app"},
+		Visibility:    "public",
+	}); err != nil {
+		t.Fatalf("CreateSlice(app): %v", err)
+	}
+	secretRef := &corev1.SliceRef{Account: "deltaorg", Slice: "secret"}
+	if _, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           secretRef,
+		IncludedPaths: []string{"/deltaorg/secret"},
+		Visibility:    "private",
+	}); err != nil {
+		t.Fatalf("CreateSlice(secret): %v", err)
+	}
+
+	head, err := mem.Repository.GetRef(context.Background(), automations.DefaultRef)
+	if err != nil {
+		t.Fatalf("GetRef: %v", err)
+	}
+	headCommit := head.GetCommitId()
+
+	engine := automations.NewEngine(automations.Stores{
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+		Auth:        mem.Auth,
+	}, automations.Options{
+		Tree:                h.Automation.Tree,
+		CallbackBaseURL:     "https://api.gitslice.io",
+		DispatchSecret:      "delta-dispatch-secret",
+		AllowPrivateTargets: true,
+	})
+	h.setAutomationEngine(engine)
+
+	ctx := context.Background()
+	appSpec, _ := json.Marshal(automations.RunSpec{Name: "codeintel-go"})
+	if _, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{
+		{
+			ID:                 "trun_delta_1",
+			Account:            "deltaorg",
+			AutomationID:       "app/codeintel-go",
+			Folder:             "/deltaorg/app",
+			Action:             automations.ActionBash,
+			EventID:            "ev_delta_1",
+			EventKind:          automations.EventPush,
+			CommitID:           headCommit,
+			DefinitionCommitID: headCommit,
+			Status:             storage.AutomationRunRunning,
+			Spec:               appSpec,
+			Payload:            []byte(`{}`),
+		},
+	}); err != nil {
+		t.Fatalf("CreateAutomationRuns: %v", err)
+	}
+	tok := engine.RunToken("trun_delta_1", time.Now().Add(time.Hour))
+
+	// 1. GET /automation-codeintel before any upload returns {"index": null}.
+	getReq := httptest.NewRequest(http.MethodGet, "/automation-codeintel?indexer=scip-go", nil)
+	getReq.Header.Set("Authorization", "Bearer "+tok)
+	getRec := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /automation-codeintel (empty) = %d: %s", getRec.Code, getRec.Body.String())
+	}
+	var latestResp struct {
+		Index map[string]any `json:"index"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &latestResp); err != nil {
+		t.Fatalf("decode empty latest: %v", err)
+	}
+	if latestResp.Index != nil {
+		t.Fatalf("expected null index before upload, got %+v", latestResp.Index)
+	}
+
+	// 2. Upload initial 2-file full index (main.go + old.go).
+	fullSCIP := gzipPayload(t, codeintel.EncodeSCIPIndex(&codeintel.SCIPIndex{
+		Metadata: codeintel.SCIPMetadata{ToolName: "scip-go", ToolVersion: "0.1.25"},
+		Documents: []codeintel.SCIPDocument{
+			{
+				RelativePath: "main.go",
+				Language:     "go",
+				Occurrences:  []codeintel.SCIPOccurrence{{StartLine: 2, StartCol: 6, EndLine: 2, EndCol: 12, Symbol: "sym-main", SymbolRoles: codeintel.RoleDefinition}},
+			},
+			{
+				RelativePath: "old.go",
+				Language:     "go",
+				Occurrences:  []codeintel.SCIPOccurrence{{StartLine: 2, StartCol: 6, EndLine: 2, EndCol: 11, Symbol: "sym-old", SymbolRoles: codeintel.RoleDefinition}},
+			},
+		},
+	}))
+	fullReq := httptest.NewRequest(http.MethodPost, "/automation-codeintel", bytes.NewReader(fullSCIP))
+	fullReq.Header.Set("Authorization", "Bearer "+tok)
+	fullRec := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(fullRec, fullReq)
+	if fullRec.Code != http.StatusOK {
+		t.Fatalf("POST full = %d: %s", fullRec.Code, fullRec.Body.String())
+	}
+	var fullOut map[string]any
+	_ = json.Unmarshal(fullRec.Body.Bytes(), &fullOut)
+	baseID, _ := fullOut["id"].(string)
+	if baseID == "" || fullOut["document_count"] != float64(2) {
+		t.Fatalf("unexpected full upload response: %+v", fullOut)
+	}
+
+	// 3. GET /automation-codeintel now returns the uploaded base index.
+	getReq2 := httptest.NewRequest(http.MethodGet, "/automation-codeintel?indexer=scip-go", nil)
+	getReq2.Header.Set("Authorization", "Bearer "+tok)
+	getRec2 := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(getRec2, getReq2)
+	if getRec2.Code != http.StatusOK {
+		t.Fatalf("GET /automation-codeintel = %d: %s", getRec2.Code, getRec2.Body.String())
+	}
+	latestResp.Index = nil
+	if err := json.Unmarshal(getRec2.Body.Bytes(), &latestResp); err != nil {
+		t.Fatalf("decode latest: %v", err)
+	}
+	if latestResp.Index == nil || latestResp.Index["id"] != baseID || latestResp.Index["commit_id"] != headCommit {
+		t.Fatalf("unexpected latest index: %+v", latestResp.Index)
+	}
+
+	// 4. Incremental delta: add extra.go and delete old.go on top of baseID.
+	deltaSCIP := buildTestSCIPBytes(t, "extra.go", "sym-extra")
+	deltaReq := httptest.NewRequest(http.MethodPost, "/automation-codeintel?base_index_id="+baseID+"&delete_path=old.go", bytes.NewReader(deltaSCIP))
+	deltaReq.Header.Set("Authorization", "Bearer "+tok)
+	deltaRec := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(deltaRec, deltaReq)
+	if deltaRec.Code != http.StatusOK {
+		t.Fatalf("POST delta = %d: %s", deltaRec.Code, deltaRec.Body.String())
+	}
+	var deltaOut map[string]any
+	_ = json.Unmarshal(deltaRec.Body.Bytes(), &deltaOut)
+	if deltaOut["document_count"] != float64(2) {
+		t.Fatalf("delta document_count = %v, want 2 (main.go + extra.go)", deltaOut["document_count"])
+	}
+
+	// 5. Delete-only delta (empty body) with base_index_id=latest removes extra.go.
+	delOnlyReq := httptest.NewRequest(http.MethodPost, "/automation-codeintel?base_index_id=latest&indexer=scip-go&delete_path=extra.go", nil)
+	delOnlyReq.Header.Set("Authorization", "Bearer "+tok)
+	delOnlyRec := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(delOnlyRec, delOnlyReq)
+	if delOnlyRec.Code != http.StatusOK {
+		t.Fatalf("POST delete-only delta = %d: %s", delOnlyRec.Code, delOnlyRec.Body.String())
+	}
+	var delOnlyOut map[string]any
+	_ = json.Unmarshal(delOnlyRec.Body.Bytes(), &delOnlyOut)
+	if delOnlyOut["document_count"] != float64(1) {
+		t.Fatalf("delete-only document_count = %v, want 1 (main.go)", delOnlyOut["document_count"])
+	}
+
+	// 6. Security: traversal delete_path rejected with 400.
+	travReq := httptest.NewRequest(http.MethodPost, "/automation-codeintel?base_index_id=latest&indexer=scip-go&delete_path=../secret/keys.go", nil)
+	travReq.Header.Set("Authorization", "Bearer "+tok)
+	travRec := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(travRec, travReq)
+	if travRec.Code != http.StatusBadRequest {
+		t.Fatalf("traversal delete_path = %d, want 400 (%s)", travRec.Code, travRec.Body.String())
+	}
+
+	// 7. Security: delete_path without base_index_id/base_commit_id rejected with 400.
+	noBaseReq := httptest.NewRequest(http.MethodPost, "/automation-codeintel?delete_path=main.go", nil)
+	noBaseReq.Header.Set("Authorization", "Bearer "+tok)
+	noBaseRec := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(noBaseRec, noBaseReq)
+	if noBaseRec.Code != http.StatusBadRequest {
+		t.Fatalf("delete_path without base = %d, want 400 (%s)", noBaseRec.Code, noBaseRec.Body.String())
+	}
+
+	// 8. Security: cross-slice base_index_id rejected with 404.
+	secretIdx, err := h.CodeIntel.UploadCodeIntelIndex(alice, &corev1.UploadCodeIntelIndexRequest{
+		Slice:    secretRef,
+		CommitId: headCommit,
+		ScipData: buildTestSCIPBytes(t, "keys.go", "sym-key"),
+	})
+	if err != nil {
+		t.Fatalf("UploadCodeIntelIndex(secret): %v", err)
+	}
+	crossReq := httptest.NewRequest(http.MethodPost, "/automation-codeintel?base_index_id="+secretIdx.GetId(), bytes.NewReader(deltaSCIP))
+	crossReq.Header.Set("Authorization", "Bearer "+tok)
+	crossRec := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(crossRec, crossReq)
+	if crossRec.Code != http.StatusNotFound {
+		t.Fatalf("cross-slice base_index_id = %d, want 404 (%s)", crossRec.Code, crossRec.Body.String())
+	}
+
+	// 9. GET /automation-codeintel returns exact folder-relative diff (changed_paths + deleted_paths)
+	// between the latest indexed commit and a newer run commit, excluding sibling folders.
+	commitSliceFile(t, alice, h, mem, homeRef, "/deltaorg/app/sub/new.go", "package sub\nfunc NewFn() {}\n")
+	commitSliceFile(t, alice, h, mem, homeRef, "/deltaorg/secret/other.go", "package secret\nfunc Other() {}\n")
+	// Delete /deltaorg/app/old.go in a follow-up commit.
+	curRef, err := h.Repository.GetRef(alice, &corev1.GetRefRequest{RefName: storage.DefaultTargetRef})
+	if err != nil {
+		t.Fatalf("GetRef(before delete): %v", err)
+	}
+	delCS, err := h.Changeset.CreateChangeset(alice, &corev1.CreateChangesetRequest{
+		AuthoringSlice: homeRef,
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   curRef.GetCommitId(),
+		Title:          "delete old.go",
+	})
+	if err != nil {
+		t.Fatalf("CreateChangeset(delete old.go): %v", err)
+	}
+	delPS, err := h.Changeset.UpdateChangeset(alice, &corev1.UpdateChangesetRequest{
+		ChangesetId:  delCS.GetId(),
+		BaseCommitId: curRef.GetCommitId(),
+		FileEdits: []*corev1.FileEdit{
+			{Op: "delete", Path: "/deltaorg/app/old.go"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateChangeset(delete old.go): %v", err)
+	}
+	if _, err := h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{
+		ChangesetId:               delCS.GetId(),
+		ExpectedCurrentPatchsetId: delPS.GetId(),
+	}); err != nil {
+		t.Fatalf("SubmitChangeset(delete old.go): %v", err)
+	}
+	if _, err := mem.Changesets.PublishPending(alice, 16); err != nil {
+		t.Fatalf("PublishPending(delete old.go): %v", err)
+	}
+	head2, err := mem.Repository.GetRef(ctx, automations.DefaultRef)
+	if err != nil {
+		t.Fatalf("GetRef(head2): %v", err)
+	}
+	headCommit2 := head2.GetCommitId()
+	if _, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{
+		{
+			ID:                 "trun_delta_2",
+			Account:            "deltaorg",
+			AutomationID:       "app/codeintel-go",
+			Folder:             "/deltaorg/app",
+			Action:             automations.ActionBash,
+			EventID:            "ev_delta_2",
+			EventKind:          automations.EventPush,
+			CommitID:           headCommit2,
+			DefinitionCommitID: headCommit2,
+			Status:             storage.AutomationRunRunning,
+			Spec:               appSpec,
+			Payload:            []byte(`{}`),
+		},
+	}); err != nil {
+		t.Fatalf("CreateAutomationRuns(run2): %v", err)
+	}
+	tok2 := engine.RunToken("trun_delta_2", time.Now().Add(time.Hour))
+	diffReq := httptest.NewRequest(http.MethodGet, "/automation-codeintel?indexer=scip-go", nil)
+	diffReq.Header.Set("Authorization", "Bearer "+tok2)
+	diffRec := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(diffRec, diffReq)
+	if diffRec.Code != http.StatusOK {
+		t.Fatalf("GET /automation-codeintel (diff) = %d: %s", diffRec.Code, diffRec.Body.String())
+	}
+	var diffPayload struct {
+		Index map[string]any    `json:"index"`
+		Diff  *runCodeIntelDiff `json:"diff"`
+	}
+	if err := json.Unmarshal(diffRec.Body.Bytes(), &diffPayload); err != nil {
+		t.Fatalf("decode diff response: %v", err)
+	}
+	if diffPayload.Diff == nil {
+		t.Fatalf("expected non-nil diff in GET /automation-codeintel response: %s", diffRec.Body.String())
+	}
+	if diffPayload.Diff.BaseCommitID != headCommit || diffPayload.Diff.HeadCommitID != headCommit2 {
+		t.Fatalf("diff commits = %s -> %s, want %s -> %s", diffPayload.Diff.BaseCommitID, diffPayload.Diff.HeadCommitID, headCommit, headCommit2)
+	}
+	if len(diffPayload.Diff.ChangedPaths) != 1 || diffPayload.Diff.ChangedPaths[0] != "sub/new.go" {
+		t.Fatalf("diff changed_paths = %v, want [sub/new.go] (sibling /deltaorg/secret must be excluded)", diffPayload.Diff.ChangedPaths)
+	}
+	if len(diffPayload.Diff.DeletedPaths) != 1 || diffPayload.Diff.DeletedPaths[0] != "old.go" {
+		t.Fatalf("diff deleted_paths = %v, want [old.go]", diffPayload.Diff.DeletedPaths)
+	}
+}

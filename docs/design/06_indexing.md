@@ -265,18 +265,27 @@ timers (strictly idle-when-unused) across three unified precision tiers:
      (bounded at 128 MiB compressed / 512 MiB decompressed / 10M occurrences).
    - Native Gitslice automations (both hosted containers and networked
      self-hosted runner container jobs via a token-gated `GITSLICE_BRIDGE_URL`)
-     upload with **zero user tokens or folder secrets** via
-     `POST`/`PUT /automation-codeintel`
+     manage SCIP indexes with **zero user tokens or folder secrets** via
+     `GET`/`POST`/`PUT /automation-codeintel`
      (`server/service/automation_codeintel.go`) or automatically when uploading
      an artifact named `codeintel[-<label>].scip[.gz]` to
      `PUT /automation-artifacts/{name}` (`server/service/automation_artifacts.go`).
-     Run-scoped ingestion authenticates strictly with the short-lived
-     `run_token` and enforces account/folder slice containment (auto-resolving
-     the most specific covering slice when omitted), exact run-commit binding,
-     `path_prefix`/`workdir` traversal protection, per-document containment
-     inside both the target slice and automation folder, draft CI-approval
-     trust, and account-admin authorization for unlanded `--from-changeset`
-     definitions.
+     `GET /automation-codeintel` returns the newest matching packed index for
+     `(slice, indexer, path_prefix)` along with a server-computed `diff`
+     (`changed_paths`, `deleted_paths`, `truncated`) from `DiffTreeAtTree`
+     between the last indexed commit and the run's commit (scoped strictly to
+     `runFolder` and `slice`), so container jobs without `.git` history can
+     index only affected packages/files; `POST`/`PUT /automation-codeintel` accepts either a full SCIP
+     payload or an incremental delta (`base_index_id=<id|latest>` or
+     `base_commit_id=<commit>` plus repeatable `delete_path=<path>`, including
+     delete-only updates with an empty body). Run-scoped requests authenticate
+     strictly with the short-lived `run_token` and enforce account/folder slice
+     containment (auto-resolving the most specific covering slice when omitted),
+     exact run-commit binding, `path_prefix`/`workdir` and `delete_path`
+     traversal protection, per-document containment inside both the target
+     slice and automation folder, same-slice base-index isolation, draft
+     CI-approval trust, and account-admin authorization for unlanded
+     `--from-changeset` definitions.
    - `server/internal/codeintel/scip.go` stream-decodes the SCIP protobuf wire
      format directly from raw or gzip streams via `protowire` (`StreamSCIP`),
      normalizing 3- and 4-element ranges to 1-based coordinates, namespacing
@@ -284,10 +293,16 @@ timers (strictly idle-when-unused) across three unified precision tiers:
      slice's `included_paths` (and outside the automation folder for run-scoped
      uploads) on the fly without materializing the full decompressed payload in
      memory.
-   - `server/internal/codeintel/shards.go` compiles the index into immutable,
+   - `server/internal/codeintel/shards.go` compiles full indexes into immutable,
      packed gzip-compressed JSON shards (`index.pack` + `manifest.json.gz`,
      including normalized `path_prefix` and `file_offsets`) in `ObjectStore`
      under `codeintel/<slice_id>/<index_id>/`.
+     `server/internal/codeintel/delta.go` (`CompileAndStoreSCIPDelta`) patches
+     an existing v2 packed base index into a new self-contained `index.pack` by
+     copying raw compressed bytes directly for untouched file shards and
+     unmodified symbol buckets while pruning/merging only affected files,
+     symbols, local variables, and implementations—avoiding cross-index GC
+     chains or read amplification.
    - Multiple language/subtree indexes (for example `scip-typescript`,
      `rust-analyzer`, `scip-python`, or distinct `path_prefix` subprojects)
      coexist on the same slice: retention pruning keeps the newest 3 indexes per

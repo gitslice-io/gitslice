@@ -405,3 +405,163 @@ func TestIngestSCIPIndexPrunesPerIndexerAndPathPrefix(t *testing.T) {
 		t.Fatalf("expected e2e scip-typescript index %s to be preserved across turbo uploads", e2eIdx.GetId())
 	}
 }
+
+func TestIngestSCIPDeltaAndLatestSCIPIndex(t *testing.T) {
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	mem := memory.New()
+	mem.AddAccount("user_alice", "okou")
+	sliceA := mem.PutSlice(&corev1.SliceRef{Account: "okou", Slice: "okou"}, []string{"/okou/okou"}, "public")
+	sliceB := mem.PutSlice(&corev1.SliceRef{Account: "okou", Slice: "secret"}, []string{"/okou/secret"}, "private")
+
+	svc := &Service{
+		Auth:        mem.Auth,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Changesets:  mem.Changesets,
+		CodeIntel:   mem.CodeIntel,
+		ObjectStore: mem.Objects,
+	}
+
+	const (
+		tsSymA = "scip-typescript npm @okou/core 1.0.0 a.ts/Alpha()."
+		tsSymB = "scip-typescript npm @okou/core 1.0.0 b.ts/Beta()."
+		rsSym  = "scip-rust cargo engine 0.1.0 lib/Run()."
+	)
+
+	baseTS := internalcodeintel.EncodeSCIPIndex(&internalcodeintel.SCIPIndex{
+		Metadata: internalcodeintel.SCIPMetadata{ToolName: "scip-typescript", ToolVersion: "0.6.2"},
+		Documents: []internalcodeintel.SCIPDocument{
+			{
+				RelativePath: "packages/core/a.ts",
+				Language:     "typescript",
+				Symbols:      []internalcodeintel.SCIPSymbolInfo{{Symbol: tsSymA, Kind: 17, DisplayName: "Alpha"}},
+				Occurrences: []internalcodeintel.SCIPOccurrence{
+					{StartLine: 1, StartCol: 1, EndLine: 1, EndCol: 6, Symbol: tsSymA, SymbolRoles: internalcodeintel.RoleDefinition},
+				},
+			},
+			{
+				RelativePath: "packages/core/b.ts",
+				Language:     "typescript",
+				Symbols:      []internalcodeintel.SCIPSymbolInfo{{Symbol: tsSymB, Kind: 17, DisplayName: "Beta"}},
+				Occurrences: []internalcodeintel.SCIPOccurrence{
+					{StartLine: 1, StartCol: 1, EndLine: 1, EndCol: 5, Symbol: tsSymB, SymbolRoles: internalcodeintel.RoleDefinition},
+					{StartLine: 2, StartCol: 1, EndLine: 2, EndCol: 6, Symbol: tsSymA},
+				},
+			},
+		},
+	})
+	baseRS := internalcodeintel.EncodeSCIPIndex(&internalcodeintel.SCIPIndex{
+		Metadata: internalcodeintel.SCIPMetadata{ToolName: "rust-analyzer", ToolVersion: "0.3.0"},
+		Documents: []internalcodeintel.SCIPDocument{
+			{
+				RelativePath: "engine/src/lib.rs",
+				Language:     "rust",
+				Symbols:      []internalcodeintel.SCIPSymbolInfo{{Symbol: rsSym, Kind: 17, DisplayName: "Run"}},
+				Occurrences: []internalcodeintel.SCIPOccurrence{
+					{StartLine: 1, StartCol: 1, EndLine: 1, EndCol: 4, Symbol: rsSym, SymbolRoles: internalcodeintel.RoleDefinition},
+				},
+			},
+		},
+	})
+
+	tsIdx1, err := svc.IngestSCIPIndex(ctx, sliceA, "commit_1", "turbo", "", "", baseTS, "user_alice", nil)
+	if err != nil {
+		t.Fatalf("IngestSCIPIndex(ts): %v", err)
+	}
+	rsIdx1, err := svc.IngestSCIPIndex(ctx, sliceA, "commit_1", "crates", "", "", baseRS, "user_alice", nil)
+	if err != nil {
+		t.Fatalf("IngestSCIPIndex(rs): %v", err)
+	}
+	secretIdx, err := svc.IngestSCIPIndex(ctx, sliceB, "commit_1", "", "", "", internalcodeintel.EncodeSCIPIndex(&internalcodeintel.SCIPIndex{
+		Metadata: internalcodeintel.SCIPMetadata{ToolName: "scip-typescript", ToolVersion: "0.6.2"},
+		Documents: []internalcodeintel.SCIPDocument{{
+			RelativePath: "keys.ts",
+			Language:     "typescript",
+			Occurrences:  []internalcodeintel.SCIPOccurrence{{StartLine: 1, StartCol: 1, EndLine: 1, EndCol: 4, Symbol: "secret-sym", SymbolRoles: internalcodeintel.RoleDefinition}},
+		}},
+	}), "user_alice", nil)
+	if err != nil {
+		t.Fatalf("IngestSCIPIndex(secret): %v", err)
+	}
+
+	// LatestSCIPIndex returns distinct latest indexes per (indexer, pathPrefix).
+	latestTS, err := svc.LatestSCIPIndex(ctx, sliceA, "scip-typescript", "turbo", nil)
+	if err != nil || latestTS == nil || latestTS.Index.GetId() != tsIdx1.GetId() || latestTS.PathPrefix != "turbo" {
+		t.Fatalf("LatestSCIPIndex(ts, turbo) = %+v, err=%v", latestTS, err)
+	}
+	latestRS, err := svc.LatestSCIPIndex(ctx, sliceA, "rust-analyzer", "crates", nil)
+	if err != nil || latestRS == nil || latestRS.Index.GetId() != rsIdx1.GetId() || latestRS.PathPrefix != "crates" {
+		t.Fatalf("LatestSCIPIndex(rs, crates) = %+v, err=%v", latestRS, err)
+	}
+	if none, err := svc.LatestSCIPIndex(ctx, sliceA, "scip-python", "py", nil); err != nil || none != nil {
+		t.Fatalf("LatestSCIPIndex(missing) = %+v, err=%v; want nil", none, err)
+	}
+
+	// Delta upload with BaseIndexID="latest" (without specifying indexerName; auto-peeks scip-typescript).
+	deltaTS := internalcodeintel.EncodeSCIPIndex(&internalcodeintel.SCIPIndex{
+		Metadata: internalcodeintel.SCIPMetadata{ToolName: "scip-typescript", ToolVersion: "0.6.2"},
+		Documents: []internalcodeintel.SCIPDocument{
+			{
+				RelativePath: "packages/core/a.ts",
+				Language:     "typescript",
+				Symbols:      []internalcodeintel.SCIPSymbolInfo{{Symbol: tsSymA, Kind: 17, DisplayName: "Alpha", Documentation: []string{"Updated Alpha"}}},
+				Occurrences: []internalcodeintel.SCIPOccurrence{
+					{StartLine: 4, StartCol: 1, EndLine: 4, EndCol: 6, Symbol: tsSymA, SymbolRoles: internalcodeintel.RoleDefinition},
+				},
+			},
+		},
+	})
+	tsIdx2, err := svc.IngestSCIPDelta(ctx, sliceA, "commit_2", "turbo", "", "", deltaTS, DeltaIngestOptions{
+		BaseIndexID:  "latest",
+		DeletedPaths: []string{"packages/core/b.ts"},
+	}, "user_alice", nil)
+	if err != nil {
+		t.Fatalf("IngestSCIPDelta(latest): %v", err)
+	}
+	if tsIdx2.GetDocumentCount() != 1 || tsIdx2.GetOccurrenceCount() != 1 {
+		t.Fatalf("delta index counts = docs=%d occ=%d, want 1/1", tsIdx2.GetDocumentCount(), tsIdx2.GetOccurrenceCount())
+	}
+
+	// Verify commit_2 resolves updated Alpha at line 4, b.ts is gone, and crates Rust index is untouched.
+	respA, err := svc.GetFileCodeIntel(ctx, &corev1.GetFileCodeIntelRequest{
+		Slice:    sliceA.GetRef(),
+		CommitId: "commit_2",
+		Path:     "/okou/okou/turbo/packages/core/a.ts",
+	})
+	if err != nil {
+		t.Fatalf("GetFileCodeIntel(a.ts): %v", err)
+	}
+	if respA.GetPrecision() != PrecisionPrecise || len(respA.GetOccurrences()) != 1 || respA.GetOccurrences()[0].GetStartLine() != 4 {
+		t.Fatalf("GetFileCodeIntel(a.ts) = %+v, want precise line 4", respA)
+	}
+	respRS, err := svc.GetFileCodeIntel(ctx, &corev1.GetFileCodeIntelRequest{
+		Slice:    sliceA.GetRef(),
+		CommitId: "commit_1",
+		Path:     "/okou/okou/crates/engine/src/lib.rs",
+	})
+	if err != nil || respRS.GetPrecision() != PrecisionPrecise {
+		t.Fatalf("GetFileCodeIntel(lib.rs) = %+v, err=%v; want precise", respRS, err)
+	}
+
+	// Delta by BaseCommitID works.
+	tsIdx3, err := svc.IngestSCIPDelta(ctx, sliceA, "commit_3", "turbo", "scip-typescript", "", deltaTS, DeltaIngestOptions{
+		BaseCommitID: "commit_2",
+	}, "user_alice", nil)
+	if err != nil || tsIdx3.GetDocumentCount() != 1 {
+		t.Fatalf("IngestSCIPDelta(base_commit_id) = %+v, err=%v", tsIdx3, err)
+	}
+
+	// Security: cross-slice BaseIndexID must return NotFound (never leak or clone another slice's index).
+	if _, err := svc.IngestSCIPDelta(ctx, sliceA, "commit_4", "", "", "", deltaTS, DeltaIngestOptions{
+		BaseIndexID: secretIdx.GetId(),
+	}, "user_alice", nil); status.Code(err) != codes.NotFound {
+		t.Fatalf("cross-slice BaseIndexID err = %v, want NotFound", err)
+	}
+
+	// Missing base must return NotFound (never silently overwrite full index with partial delta).
+	if _, err := svc.IngestSCIPDelta(ctx, sliceA, "commit_4", "nonexistent", "", "", deltaTS, DeltaIngestOptions{
+		BaseIndexID: "latest",
+	}, "user_alice", nil); status.Code(err) != codes.NotFound {
+		t.Fatalf("missing base err = %v, want NotFound", err)
+	}
+}
