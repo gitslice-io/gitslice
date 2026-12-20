@@ -40,9 +40,20 @@ type Entry struct {
 	Message   string `json:"message,omitempty"`
 }
 
-type promptState struct {
-	LastPrompted map[string]string `json:"last_prompted,omitempty"`
+type recentCommand struct {
+	Timestamp string `json:"ts"`
+	Command   string `json:"command"`
 }
+
+type promptState struct {
+	LastPrompted   map[string]string          `json:"last_prompted,omitempty"`
+	RecentCommands map[string][]recentCommand `json:"recent_commands,omitempty"`
+}
+
+const (
+	maxRecentCommands = 6
+	behaviorWindow    = 10 * time.Minute
+)
 
 // NormalizeMode validates a feedback_prompt setting ("ask", "auto", "off").
 func NormalizeMode(raw string) (string, bool) {
@@ -158,7 +169,8 @@ func isKnownBoolFlag(flag string) bool {
 		"--submit", "--land", "--wait", "--no-watch", "--local-ci", "--no-local-ci",
 		"--attach-conversation", "--no-attach-conversation", "--dry-run", "--stdin",
 		"--json", "--help", "--version", "--if-changed", "--allow-empty", "--sync",
-		"--mine", "--failures", "--reland", "--failed", "--if-missing", "--attach-friction":
+		"--mine", "--failures", "--reland", "--failed", "--if-missing", "--attach-friction",
+		"--local", "--offline", "--queued":
 		return true
 	default:
 		return false
@@ -168,6 +180,13 @@ func isKnownBoolFlag(flag string) bool {
 // ShouldRecord reports whether a CLI failure represents actionable Gitslice
 // CLI/backend friction rather than normal control flow or help/feedback usage.
 func ShouldRecord(args []string, errCode string) bool {
+	return ShouldRecordError(args, errCode, "")
+}
+
+// ShouldRecordError reports whether a CLI failure represents actionable
+// Gitslice CLI/backend friction rather than normal user/repo test failures,
+// expected config validation errors, transient network/DNS blips, or help usage.
+func ShouldRecordError(args []string, errCode, errMsg string) bool {
 	if len(args) == 0 {
 		return false
 	}
@@ -181,27 +200,92 @@ func ShouldRecord(args []string, errCode string) bool {
 			return false
 		}
 	}
-	switch strings.ToLower(strings.TrimSpace(errCode)) {
-	case "", "nothing_to_change", "not_in_workspace", "auth_required", "unauthenticated", "canceled", "user_aborted":
+	code := strings.ToLower(strings.TrimSpace(errCode))
+	switch code {
+	case "",
+		// Normal workflow / auth / control-flow outcomes.
+		"nothing_to_change", "not_in_workspace", "no_current_changeset",
+		"auth_required", "unauthenticated", "not_logged_in",
+		"canceled", "user_aborted", "confirmation_required",
+		"permission_denied", "forbidden", "not_found", "conflict", "already_exists",
+		"approval_required", "unresolved_conflicts", "parent_landed_needs_sync",
+		// Expected user/repo test & schema validation failures.
+		"automation_failed", "check_failed", "checks_failed", "ci_failed",
+		"invalid_config", "invalid_automations", "validation_failed",
+		"schema_validation_failed", "file_schema_failed",
+		// Transient transport / DNS failures.
+		"deadline_exceeded", "unavailable", "server_unreachable",
+		"network_error", "dns_error", "connection_refused":
 		return false
-	default:
-		return true
 	}
+	lowerMsg := strings.ToLower(strings.TrimSpace(errMsg))
+	if isTransientTransportMessage(lowerMsg) {
+		return false
+	}
+	// Normal remote check/test failures (e.g. pytest/ruff/vitest exiting non-zero)
+	// are repo failures, not gs CLI friction. Keep internal runner errors
+	// ("ended with status errored") so real runner bugs are still captured.
+	if isNormalAutomationTestFailure(args, lowerMsg) {
+		return false
+	}
+	return true
+}
+
+func isTransientTransportMessage(lowerMsg string) bool {
+	if lowerMsg == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"context deadline exceeded",
+		"server misbehaving",
+		"no such host",
+		"temporary failure in name resolution",
+		"connection refused",
+		"connection reset by peer",
+		"i/o timeout",
+		"network is unreachable",
+		"tls handshake timeout",
+	} {
+		if strings.Contains(lowerMsg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNormalAutomationTestFailure(args []string, lowerMsg string) bool {
+	if len(args) == 0 || lowerMsg == "" {
+		return false
+	}
+	first := strings.ToLower(strings.TrimSpace(args[0]))
+	if first == "ci" {
+		return strings.Contains(lowerMsg, "check(s) failed") || strings.Contains(lowerMsg, "checks failed")
+	}
+	if first == "auto" || first == "automation" || first == "automations" {
+		// Keep runner/system errors ("status errored"); skip normal test script failures.
+		if strings.Contains(lowerMsg, "ended with status failed") ||
+			strings.Contains(lowerMsg, "did not succeed") {
+			return true
+		}
+	}
+	return false
 }
 
 // IsMilestoneCommand reports whether args invoked a completion milestone
 // command where a one-line session-friction nudge is appropriate.
+// Mid-iteration commands like `gs modify` are excluded so nudges surface at
+// task-completion milestones rather than interrupting active debugging.
 func IsMilestoneCommand(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(args[0])) {
-	case "push", "land", "submit", "create", "modify":
+	case "push", "land", "submit", "create":
 		return true
 	}
 	if strings.EqualFold(strings.TrimSpace(args[0]), "cs") && len(args) >= 2 {
 		switch strings.ToLower(strings.TrimSpace(args[1])) {
-		case "create", "update", "submit", "land":
+		case "create", "submit", "land":
 			return true
 		}
 	}
@@ -212,16 +296,133 @@ func IsMilestoneCommand(args []string) bool {
 // keeping the file bounded to maxLogEntries.
 func RecordError(configDir, workspaceKey string, args []string, errCode, errMsg string, now time.Time) error {
 	configDir = strings.TrimSpace(configDir)
-	if configDir == "" || !ShouldRecord(args, errCode) {
+	if configDir == "" || !ShouldRecordError(args, errCode, errMsg) {
 		return nil
 	}
+	return appendFrictionEntry(configDir, workspaceKey, SanitizeCommand(args), errCode, errMsg, now)
+}
+
+// RecordSuccess updates the workspace's recent-command ring buffer and records
+// behavioral UX friction when a sequence of successful commands reveals a
+// rough edge (for example, `gs modify -m` immediately followed by `gs cs edit -m`
+// to restore an accidentally overwritten title).
+func RecordSuccess(configDir, workspaceKey string, args []string, now time.Time) error {
+	configDir = strings.TrimSpace(configDir)
+	if configDir == "" || len(args) == 0 {
+		return nil
+	}
+	first := strings.ToLower(strings.TrimSpace(args[0]))
+	switch first {
+	case "feedback", "help", "version", "completion", "__complete":
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	cmd := SanitizeCommand(args)
+	st := readState(configDir)
+	if st.RecentCommands == nil {
+		st.RecentCommands = map[string][]recentCommand{}
+	}
+	cutoff := now.UTC().Add(-behaviorWindow)
+	prev := st.RecentCommands[workspaceKey]
+	var fresh []recentCommand
+	for _, rc := range prev {
+		if ts, err := time.Parse(time.RFC3339, rc.Timestamp); err == nil && !ts.Before(cutoff) {
+			fresh = append(fresh, rc)
+		}
+	}
+
+	if code, msg := detectBehavioralFriction(fresh, cmd); code != "" {
+		_ = appendFrictionEntry(configDir, workspaceKey, cmd, code, msg, now)
+	}
+
+	fresh = append(fresh, recentCommand{
+		Timestamp: now.UTC().Format(time.RFC3339),
+		Command:   cmd,
+	})
+	if len(fresh) > maxRecentCommands {
+		fresh = fresh[len(fresh)-maxRecentCommands:]
+	}
+	st.RecentCommands[workspaceKey] = fresh
+	return writeState(configDir, st)
+}
+
+func detectBehavioralFriction(recent []recentCommand, current string) (code, msg string) {
+	if len(recent) == 0 {
+		return "", ""
+	}
+	// Pattern 1: `gs modify -m/--message/--title` followed shortly by
+	// `gs cs edit -m/--message/--title` suggests an accidental title overwrite.
+	if isChangesetRetitleCommand(current) {
+		for i := len(recent) - 1; i >= 0; i-- {
+			if isModifyWithMessageCommand(recent[i].Command) {
+				return "behavior_title_overwrite", "gs modify -m followed by gs cs edit -m (possible accidental title overwrite)"
+			}
+		}
+	}
+	// Pattern 2: `gs auto run --follow --json` followed by `gs auto watch`
+	// suggests `--follow` did not wait under `--json`.
+	if strings.HasPrefix(current, "gs auto watch") || strings.HasPrefix(current, "gs automation watch") {
+		for i := len(recent) - 1; i >= 0; i-- {
+			prev := recent[i].Command
+			if (strings.HasPrefix(prev, "gs auto run") || strings.HasPrefix(prev, "gs automation run")) &&
+				hasFlagToken(prev, "--follow", "-f") && hasFlagToken(prev, "--json") {
+				return "behavior_ignored_flag", "gs auto run --follow --json followed by gs auto watch"
+			}
+		}
+	}
+	// Pattern 3: `gs validate` / `gs auto validate` retried switching between
+	// `--local` and `--offline`.
+	if isValidateCommand(current) && hasFlagToken(current, "--local", "--offline") {
+		curHasLocal := hasFlagToken(current, "--local")
+		curHasOffline := hasFlagToken(current, "--offline")
+		for i := len(recent) - 1; i >= 0; i-- {
+			prev := recent[i].Command
+			if !isValidateCommand(prev) {
+				continue
+			}
+			if (curHasLocal && hasFlagToken(prev, "--offline")) || (curHasOffline && hasFlagToken(prev, "--local")) {
+				return "behavior_flag_mismatch", "retried validate switching between --local and --offline"
+			}
+		}
+	}
+	return "", ""
+}
+
+func isModifyWithMessageCommand(cmd string) bool {
+	return strings.HasPrefix(cmd, "gs modify") && hasFlagToken(cmd, "-m", "--message", "--title")
+}
+
+func isChangesetRetitleCommand(cmd string) bool {
+	return (strings.HasPrefix(cmd, "gs cs edit") || strings.HasPrefix(cmd, "gs changeset edit")) &&
+		hasFlagToken(cmd, "-m", "--message", "--title")
+}
+
+func isValidateCommand(cmd string) bool {
+	return strings.HasPrefix(cmd, "gs validate") || strings.HasPrefix(cmd, "gs auto validate") || strings.HasPrefix(cmd, "gs automation validate")
+}
+
+func hasFlagToken(cmd string, flags ...string) bool {
+	fields := strings.Fields(cmd)
+	for _, field := range fields {
+		for _, flag := range flags {
+			if field == flag {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func appendFrictionEntry(configDir, workspaceKey, sanitizedCmd, errCode, errMsg string, now time.Time) error {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	entry := Entry{
 		Timestamp: now.UTC().Format(time.RFC3339),
 		Workspace: workspaceKey,
-		Command:   SanitizeCommand(args),
+		Command:   sanitizedCmd,
 		ErrorCode: strings.TrimSpace(errCode),
 		Message:   scrubMessage(errMsg),
 	}
@@ -359,7 +560,18 @@ func FormatNudge(entries []Entry, mode string) string {
 	}
 	cmds := uniqueCommands(entries, 3)
 	cmdList := strings.Join(cmds, ", ")
-	countLabel := fmt.Sprintf("%d gs CLI error", len(entries))
+	hasBehavior := false
+	for _, e := range entries {
+		if strings.HasPrefix(e.ErrorCode, "behavior_") {
+			hasBehavior = true
+			break
+		}
+	}
+	noun := "gs CLI error"
+	if hasBehavior {
+		noun = "gs friction signal"
+	}
+	countLabel := fmt.Sprintf("%d %s", len(entries), noun)
 	if len(entries) != 1 {
 		countLabel += "s"
 	}

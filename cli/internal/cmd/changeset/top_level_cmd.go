@@ -358,7 +358,7 @@ func newTopLevelModifyCommand(app clibase.App, opts *clibase.Options, deps Deps)
 			return RunStackSubmit(app, d, cmd.Context(), *opts, "", false, "", true, timeout)
 		},
 	}
-	cmd.Flags().StringVarP(&modifyMessage, "message", "m", modifyMessage, "new title for the changeset (as gs cs edit --title)")
+	cmd.Flags().StringVarP(&modifyMessage, "message", "m", modifyMessage, "replace the changeset title (omit to keep the existing title)")
 	cmd.Flags().StringVar(&modifyTitle, "title", modifyTitle, "alias for --message")
 	cmd.Flags().BoolVar(&modifySync, "sync", modifySync, "sync workspace onto the latest remote base and upload one patchset")
 	cmd.Flags().BoolVar(&modifySubmit, "submit", modifySubmit, "submit the changeset once required checks pass, and wait for it to land")

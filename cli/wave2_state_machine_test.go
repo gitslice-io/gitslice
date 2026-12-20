@@ -512,6 +512,19 @@ func (f *fakeCaptureCreateStackServer) UpdateChangeset(_ context.Context, req *c
 	return ps, nil
 }
 
+func (f *fakeCaptureCreateStackServer) UpdateChangesetInfo(_ context.Context, req *corev1.UpdateChangesetInfoRequest) (*corev1.Changeset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cs, ok := f.changesets[req.GetChangesetId()]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "not found")
+	}
+	if req.Title != nil {
+		cs.Title = *req.Title
+	}
+	return cs, nil
+}
+
 func (f *fakeCaptureCreateStackServer) GetBlobStatus(_ context.Context, _ *corev1.GetBlobStatusRequest) (*corev1.GetBlobStatusResponse, error) {
 	return &corev1.GetBlobStatusResponse{}, nil
 }
@@ -608,6 +621,17 @@ func TestChangesetCaptureAndCreateActiveStackIDCompatibility(t *testing.T) {
 	}
 	if err := rCreate.runStackModify(context.Background(), commandOptions{Format: "text"}, "", true, false); err != nil {
 		t.Fatalf("gs modify after gs cs create failed: %v", err)
+	}
+	if err := os.WriteFile(createFile, []byte("package payment\nconst S = 3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var retitleOut bytes.Buffer
+	rCreate.Stdout = &retitleOut
+	if err := rCreate.runStackModify(context.Background(), commandOptions{Format: "text"}, "renamed standalone", true, false); err != nil {
+		t.Fatalf("gs modify -m after gs cs create failed: %v", err)
+	}
+	if !strings.Contains(retitleOut.String(), "retitled: standalone -> renamed standalone") {
+		t.Fatalf("expected retitled notice in gs modify -m output, got %q", retitleOut.String())
 	}
 	// Mark standalone changeset submitted on server; gs create must now start a fresh stack.
 	srv.mu.Lock()

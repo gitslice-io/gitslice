@@ -152,6 +152,7 @@ func (r Runner) handleSessionFriction(args []string, runErr error) {
 		_ = friction.RecordError(configDir, wsKey, args, classified.Error.Code, classified.Error.Message, now)
 		return
 	}
+	_ = friction.RecordSuccess(configDir, wsKey, args, now)
 	if !friction.IsMilestoneCommand(args) || clibase.WantsJSON(args) || hasQuietArg(args) {
 		return
 	}

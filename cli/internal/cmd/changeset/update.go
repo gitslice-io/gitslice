@@ -335,11 +335,16 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 	if err != nil {
 		return err
 	}
+	previousTitle := strings.TrimSpace(cs.GetTitle())
+	retitledTo := ""
 	if title := strings.TrimSpace(message); title != "" {
 		// --message retitles the changeset, as gs cs edit --title does, once
 		// the new patchset is in.
 		if _, err := changesetClient.UpdateChangesetInfo(callCtx, &corev1.UpdateChangesetInfoRequest{ChangesetId: cs.Id, Title: &title}); err != nil {
 			return err
+		}
+		if previousTitle != "" && previousTitle != title {
+			retitledTo = title
 		}
 	}
 	restacked := []string{}
@@ -394,6 +399,9 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		return nil
 	}
 	fmt.Fprintf(app.Stdout(), "updated %s v%d\n", clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id), patchset.Number)
+	if retitledTo != "" {
+		fmt.Fprintf(app.Stdout(), "retitled: %s -> %s\n", previousTitle, retitledTo)
+	}
 	if link := clibase.WebResourceURL("/cs/" + clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id)); link != "" {
 		fmt.Fprintf(app.Stdout(), "view: %s\n", link)
 	}
@@ -529,9 +537,14 @@ func RunStackModifyWithSync(app clibase.App, deps Deps, ctx context.Context, opt
 	if err != nil {
 		return err
 	}
+	previousTitle := strings.TrimSpace(cs.GetTitle())
+	retitledTo := ""
 	if title := strings.TrimSpace(message); title != "" {
 		if _, err := changesetClient.UpdateChangesetInfo(callCtx, &corev1.UpdateChangesetInfoRequest{ChangesetId: cs.Id, Title: &title}); err != nil {
 			return err
+		}
+		if previousTitle != "" && previousTitle != title {
+			retitledTo = title
 		}
 	}
 
@@ -598,6 +611,9 @@ func RunStackModifyWithSync(app clibase.App, deps Deps, ctx context.Context, opt
 	} else if !opts.Quiet {
 		fmt.Fprintf(app.Stdout(), "synced %s/%s from %s to %s\n", ws.Account, ws.Slice, clibase.ShortID(oldBaseCommitID), clibase.ShortID(newBaseCommitID))
 		fmt.Fprintf(app.Stdout(), "updated %s v%d\n", label, patchset.Number)
+		if retitledTo != "" {
+			fmt.Fprintf(app.Stdout(), "retitled: %s -> %s\n", previousTitle, retitledTo)
+		}
 		if link := clibase.WebResourceURL("/cs/" + label); link != "" {
 			fmt.Fprintf(app.Stdout(), "view: %s\n", link)
 		}

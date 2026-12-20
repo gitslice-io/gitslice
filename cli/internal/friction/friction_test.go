@@ -75,3 +75,112 @@ func TestRecordPendingCooldownAndClear(t *testing.T) {
 		t.Fatalf("expected cleared workspace entries, got %+v", entries)
 	}
 }
+
+func TestShouldRecordErrorFiltersNonCLIFriction(t *testing.T) {
+	ignored := []struct {
+		name string
+		args []string
+		code string
+		msg  string
+	}{
+		{"automation test failure code", []string{"auto", "watch", "arun_1"}, "automation_failed", "automation run arun_1 ended with status failed"},
+		{"automation test failure msg", []string{"auto", "run", "tests", "--follow"}, "command_failed", "automation run arun_1 ended with status failed"},
+		{"ci check failure", []string{"ci"}, "command_failed", "2 check(s) failed"},
+		{"config validation", []string{"validate", "--local"}, "invalid_config", "1 validation error"},
+		{"transient dns", []string{"auto", "runs"}, "command_failed", "lookup api.gitslice.io: server misbehaving"},
+		{"context deadline", []string{"auto", "logs", "arun_1"}, "command_failed", "context deadline exceeded"},
+		{"approval gate", []string{"land"}, "approval_required", "approval required"},
+	}
+	for _, tc := range ignored {
+		if ShouldRecordError(tc.args, tc.code, tc.msg) {
+			t.Errorf("%s: ShouldRecordError(%v, %q, %q) = true, want false", tc.name, tc.args, tc.code, tc.msg)
+		}
+	}
+
+	recorded := []struct {
+		name string
+		args []string
+		code string
+		msg  string
+	}{
+		{"unknown flag", []string{"auto", "validate", "--local"}, "unknown_flag", "unknown flag: --local"},
+		{"runner internal error", []string{"auto", "watch", "arun_1"}, "command_failed", "automation run arun_1 ended with status errored"},
+		{"missing subcommand", []string{"runner", "list"}, "missing_subcommand", "missing runner subcommand"},
+	}
+	for _, tc := range recorded {
+		if !ShouldRecordError(tc.args, tc.code, tc.msg) {
+			t.Errorf("%s: ShouldRecordError(%v, %q, %q) = false, want true", tc.name, tc.args, tc.code, tc.msg)
+		}
+	}
+}
+
+func TestRecordSuccessDetectsBehavioralFriction(t *testing.T) {
+	cfgDir := t.TempDir()
+	ws := WorkspaceKey("okou-ai/okou", "/tmp/work")
+	t0 := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	// Pattern 1: gs modify -m followed by gs cs edit -m.
+	if err := RecordSuccess(cfgDir, ws, []string{"modify", "--all", "-m", "fix formatting"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordSuccess(cfgDir, ws, []string{"cs", "edit", "cs_1", "-m", "restore title"}, t0.Add(30*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pattern 2: gs auto run --follow --json followed by gs auto watch.
+	if err := RecordSuccess(cfgDir, ws, []string{"auto", "run", "lint", "--follow", "--json"}, t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordSuccess(cfgDir, ws, []string{"auto", "watch", "arun_1"}, t0.Add(90*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pattern 3: switching validate between --local and --offline.
+	if err := RecordSuccess(cfgDir, ws, []string{"validate", "--local"}, t0.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordSuccess(cfgDir, ws, []string{"auto", "validate", "--offline"}, t0.Add(150*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, ok := PendingSessionFriction(cfgDir, ws, DefaultWindow, DefaultCooldown, t0.Add(3*time.Minute))
+	if !ok || len(entries) != 3 {
+		t.Fatalf("pending = (%+v, %v), want 3 behavioral entries", entries, ok)
+	}
+	wantCodes := []string{"behavior_title_overwrite", "behavior_ignored_flag", "behavior_flag_mismatch"}
+	for i, want := range wantCodes {
+		if entries[i].ErrorCode != want {
+			t.Errorf("entries[%d].ErrorCode = %q, want %q", i, entries[i].ErrorCode, want)
+		}
+	}
+	nudge := FormatNudge(entries, ModeAuto)
+	if !strings.Contains(nudge, "3 gs friction signals") {
+		t.Fatalf("expected behavioral nudge label, got %q", nudge)
+	}
+}
+
+func TestIsMilestoneCommandExcludesMidIterationModify(t *testing.T) {
+	for _, yes := range [][]string{
+		{"create", "--all"},
+		{"push", "--all"},
+		{"land"},
+		{"submit"},
+		{"cs", "create"},
+		{"cs", "submit"},
+		{"cs", "land"},
+	} {
+		if !IsMilestoneCommand(yes) {
+			t.Errorf("IsMilestoneCommand(%v) = false, want true", yes)
+		}
+	}
+	for _, no := range [][]string{
+		{"modify", "--all"},
+		{"cs", "update"},
+		{"auto", "runs"},
+		{"status"},
+	} {
+		if IsMilestoneCommand(no) {
+			t.Errorf("IsMilestoneCommand(%v) = true, want false", no)
+		}
+	}
+}
