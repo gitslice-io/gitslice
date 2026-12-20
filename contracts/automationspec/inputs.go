@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"
 
 	"gitslice.io/gitslice/contracts/checks"
@@ -863,6 +864,7 @@ func parseCheckoutPaths(field string, raw []string) ([]string, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
+	isExclude := strings.HasSuffix(field, ".exclude")
 	var out []string
 	for _, p := range raw {
 		p = strings.TrimSpace(p)
@@ -874,7 +876,13 @@ func parseCheckoutPaths(field string, raw []string) ([]string, error) {
 				return nil, fmt.Errorf("%s %q must not contain ..", field, p)
 			}
 		}
-		out = appendUnique(out, path.Clean(p))
+		cleaned := path.Clean(p)
+		if isExclude && strings.ContainsAny(cleaned, "*?[{") {
+			if !doublestar.ValidatePattern(cleaned) {
+				return nil, fmt.Errorf("%s contains invalid glob pattern %q", field, p)
+			}
+		}
+		out = appendUnique(out, cleaned)
 	}
 	return out, nil
 }

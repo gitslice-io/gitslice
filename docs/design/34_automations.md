@@ -303,10 +303,18 @@ on one of three targets determined by its fields:
   4. `gs-exec` writes secrets to `/run/secrets/<NAME>` (`mode 0400`, exported
      as `$GITSLICE_SECRETS_DIR`), injects `$<NAME>`, `$INPUT_<UPPER_SNAKE>`,
      and `$GITSLICE_*` env vars.
-  5. When `checkout: folder|account` is set, `gs-exec` fetches the landed tree
-     archive from `GET http://gitslice.internal/archive` → Go server
+  5. When `checkout: folder|account` is set, ephemeral containers fetch the
+     landed tree archive from `GET http://gitslice.internal/archive` → Go server
      `/automation-archive` (`server/service/automation_archive.go`, capped at
-     20,000 files / 256 MiB).
+     20,000 files / 256 MiB). Self-hosted `gs runner` agents use the
+     content-addressed endpoints `GET /automation-archive/manifest` (up to
+     250,000 files, no total byte cap) and `POST /automation-archive/blobs`
+     (batched `tar.gz` keyed by `content_hash`), reusing the runner's local
+     `ObjectCache` across runs and materializing workspaces via
+     `workspace.ConfinedWriter` (copy-on-write reflinks where supported), with
+     automatic fallback to `GET /automation-archive` on older servers.
+     `exclude:` accepts both directory prefixes and doublestar globs; explicit
+     `include:` paths override `exclude:`.
   6. `gs-exec` drops privileges to UID `10001` (`runner`) and executes
      `bash -euo pipefail`.
   7. Helper CLI inside the container: `gs-auto set-output <key> <value>` and

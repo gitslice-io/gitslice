@@ -24,6 +24,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/checkexec"
 	"gitslice.io/gitslice/cli/internal/runnerd"
 	"gitslice.io/gitslice/cli/internal/workspace"
+	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/automationspec"
 	"gitslice.io/gitslice/contracts/checks"
 	"gitslice.io/gitslice/contracts/secretmask"
@@ -212,6 +213,12 @@ func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibas
 	aOpts.Insecure = opts.Insecure || deps.Insecure
 
 	client := &http.Client{Timeout: 60 * time.Second}
+	var objCache *clientcache.ObjectCache
+	if openCache := deps.objectCache(app); openCache != nil {
+		if c, cerr := openCache(); cerr == nil {
+			objCache = c
+		}
+	}
 	if !opts.Quiet {
 		if len(aOpts.Harnesses) > 0 {
 			fmt.Fprintf(app.Stderr(), "runner listening for %s against %s (agent harnesses: %s, sandbox: %s)\n", account, baseURL, strings.Join(aOpts.Harnesses, ","), clibase.FirstNonEmpty(aOpts.Sandbox, runnerd.AgentSandboxHost))
@@ -240,7 +247,7 @@ func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibas
 			if job.Action == automationspec.ActionAgent || job.Agent != nil {
 				execErr = executeAgentRunnerJob(runCtx, client, baseURL, job, aOpts)
 			} else {
-				execErr = executeRunnerJob(runCtx, client, baseURL, job)
+				execErr = executeRunnerJobWithCache(runCtx, client, baseURL, job, objCache)
 			}
 			if execErr != nil && !opts.Quiet {
 				fmt.Fprintf(app.Stderr(), "run %s error: %v\n", job.RunID, execErr)
@@ -358,6 +365,10 @@ func claimRunnerJob(ctx context.Context, client *http.Client, baseURL, version, 
 }
 
 func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, job *runnerClaimJob) error {
+	return executeRunnerJobWithCache(ctx, client, baseURL, job, nil)
+}
+
+func executeRunnerJobWithCache(ctx context.Context, client *http.Client, baseURL string, job *runnerClaimJob, objCache *clientcache.ObjectCache) error {
 	secretVals := make([]string, 0, len(job.Secrets)+1)
 	for _, v := range job.Secrets {
 		secretVals = append(secretVals, v)
@@ -404,7 +415,7 @@ func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, 
 	_ = os.WriteFile(eventPath, []byte(eventJSON), 0o600)
 
 	if job.Checkout != "" && job.Checkout != "none" {
-		if err := fetchAndExtractRunnerArchive(ctx, client, baseURL, job.RunToken, workRoot); err != nil {
+		if err := checkoutRunnerWorkspace(ctx, client, baseURL, job.RunToken, workRoot, objCache); err != nil {
 			_ = callRunnerRPC(context.Background(), client, baseURL, "FinishRun", map[string]any{
 				"runToken": job.RunToken, "outcome": "errored", "error": masker.Mask("checkout failed: " + err.Error()), "finish": true,
 			})
@@ -507,7 +518,8 @@ func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, 
 }
 
 const (
-	runLogBatchMaxLines   = 500
+	runLogBatchMaxLines   = 200
+	runLogBatchMaxBytes   = 512 << 10
 	runLogFlushInterval   = time.Second
 	runLogMaxPendingLines = 10000
 	runLogMaxLineBytes    = 64 * 1024
@@ -624,7 +636,17 @@ func (s *asyncRunLogStreamer) drain(flushPartial bool) {
 			})
 			s.dropped = 0
 		}
-		take := min(len(s.pending), s.batchSize)
+		maxTake := min(len(s.pending), s.batchSize-len(batch))
+		take := 0
+		batchBytes := 0
+		for take < maxTake {
+			lineBytes := len(s.pending[take]["text"]) + 32
+			if take > 0 && batchBytes+lineBytes > runLogBatchMaxBytes {
+				break
+			}
+			batchBytes += lineBytes
+			take++
+		}
 		if take > 0 {
 			batch = append(batch, s.pending[:take]...)
 			remaining := len(s.pending) - take
@@ -710,22 +732,29 @@ func streamRunnerLogs(client *http.Client, baseURL, runToken, text string, maske
 		return
 	}
 	var lines []map[string]string
-	scanner := bufio.NewScanner(strings.NewReader(text))
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		lines = append(lines, map[string]string{"stream": "stdout", "text": masker.Mask(scanner.Text())})
-		if len(lines) >= runLogBatchMaxLines {
-			_ = callRunnerRPC(context.Background(), client, baseURL, "AppendRunLog", map[string]any{
-				"runToken": runToken, "lines": lines,
-			})
-			lines = nil
+	batchBytes := 0
+	flush := func() {
+		if len(lines) == 0 {
+			return
 		}
-	}
-	if len(lines) > 0 {
 		_ = callRunnerRPC(context.Background(), client, baseURL, "AppendRunLog", map[string]any{
 			"runToken": runToken, "lines": lines,
 		})
+		lines = nil
+		batchBytes = 0
 	}
+	scanner := bufio.NewScanner(strings.NewReader(text))
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		masked := masker.Mask(scanner.Text())
+		lineBytes := len(masked) + 32
+		if len(lines) > 0 && (len(lines) >= runLogBatchMaxLines || batchBytes+lineBytes > runLogBatchMaxBytes) {
+			flush()
+		}
+		lines = append(lines, map[string]string{"stream": "stdout", "text": masked})
+		batchBytes += lineBytes
+	}
+	flush()
 }
 
 func executeContainerRunnerJob(ctx context.Context, client *http.Client, baseURL, workRoot string, job *runnerClaimJob, timeout time.Duration, masker *secretmask.Masker) error {

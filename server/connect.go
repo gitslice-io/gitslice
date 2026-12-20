@@ -68,14 +68,16 @@ func newPrincipalConnectHandler(resolve PrincipalResolver, handlers *service.Han
 		}
 		handlers.Repository.ServePublicImageHTTP(w, r)
 	})))
-	// Bash automation checkout archive; authenticated by per-run bearer token.
-	mux.Handle("/automation-archive", limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Bash automation checkout archive (/automation-archive, /automation-archive/manifest, /automation-archive/blobs); authenticated by per-run bearer token.
+	archiveHandler := limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if handlers == nil || handlers.AutomationRun == nil {
 			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
 			return
 		}
 		handlers.AutomationRun.ServeArchiveHTTP(w, r)
-	})))
+	}))
+	mux.Handle("/automation-archive", archiveHandler)
+	mux.Handle("/automation-archive/", archiveHandler)
 	// Automation run artifacts (PUT/GET /automation-artifacts/{name}, GET /automation-artifacts).
 	artifactsHandler := limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if handlers.AutomationRun == nil {

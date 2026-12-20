@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/checkexec"
 	"gitslice.io/gitslice/cli/internal/runnerd"
 	"gitslice.io/gitslice/cli/internal/workspace"
+	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/secretmask"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
@@ -1350,12 +1353,15 @@ func TestExecuteRunnerJobStreamsAsyncBatchedLogs(t *testing.T) {
 	if !finishSawAllLogs {
 		t.Fatalf("FinishRun arrived before all 1201 log lines were flushed (batches=%d)", len(batches))
 	}
-	if len(batches) > 4 {
-		t.Fatalf("AppendRunLog POST count = %d, want <= 4 (500-line batches)", len(batches))
+	if len(batches) > 8 {
+		t.Fatalf("AppendRunLog POST count = %d, want <= 8 (200-line batches)", len(batches))
 	}
 	foundMasked := false
 	foundStderr := false
 	for _, b := range batches {
+		if len(b) > runLogBatchMaxLines {
+			t.Fatalf("AppendRunLog batch has %d lines, want <= %d", len(b), runLogBatchMaxLines)
+		}
 		for _, line := range b {
 			if strings.Contains(line["text"], "topsecret42") {
 				t.Fatalf("unmasked secret leaked in log line: %q", line["text"])
@@ -1520,5 +1526,163 @@ func TestRunnerListAliasRestartAndStopCommands(t *testing.T) {
 	out := app.stdout.String()
 	if !strings.Contains(out, "restarted runner my-mac") || !strings.Contains(out, "stopped runner my-mac") {
 		t.Fatalf("unexpected stdout:\n%s", out)
+	}
+}
+
+func TestCheckoutRunnerWorkspaceUsesObjectCacheAndFallback(t *testing.T) {
+	// Populate a temporary object cache first solely to compute canonical content hashes.
+	seedCache, err := clientcache.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	objA, err := seedCache.PutBytes([]byte("hello from cached checkout\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	objB, err := seedCache.PutBytes([]byte("second file\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobsByHash := map[string][]byte{
+		objA.ContentHash: []byte("hello from cached checkout\n"),
+		objB.ContentHash: []byte("second file\n"),
+	}
+
+	var manifestCalls atomic.Int32
+	var blobCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok-cache" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/automation-archive/manifest":
+			manifestCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(runnerArchiveManifestResponse{
+				Checkout: "folder",
+				Entries: []runnerArchiveManifestEntry{
+					{Path: "app/a.txt", ContentHash: objA.ContentHash, Mode: 0o644, Size: int64(len(blobsByHash[objA.ContentHash]))},
+					{Path: "app/sub/b.sh", ContentHash: objB.ContentHash, Mode: 0o755, Size: int64(len(blobsByHash[objB.ContentHash]))},
+				},
+			})
+		case "/automation-archive/blobs":
+			blobCalls.Add(1)
+			var req struct {
+				Hashes []string `json:"hashes"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/gzip")
+			gz := gzip.NewWriter(w)
+			tw := tar.NewWriter(gz)
+			for _, h := range req.Hashes {
+				data := blobsByHash[h]
+				_ = tw.WriteHeader(&tar.Header{Name: h, Mode: 0o644, Size: int64(len(data))})
+				_, _ = tw.Write(data)
+			}
+			_ = tw.Close()
+			_ = gz.Close()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	objCache, err := clientcache.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Cold run: fetches manifest + blobs into cache and materializes workRoot1.
+	workRoot1 := filepath.Join(t.TempDir(), "work1")
+	if err := os.MkdirAll(workRoot1, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkoutRunnerWorkspace(context.Background(), srv.Client(), srv.URL, "tok-cache", workRoot1, objCache); err != nil {
+		t.Fatalf("cold checkoutRunnerWorkspace: %v", err)
+	}
+	if manifestCalls.Load() != 1 || blobCalls.Load() != 1 {
+		t.Fatalf("cold calls = (manifest=%d, blobs=%d), want (1, 1)", manifestCalls.Load(), blobCalls.Load())
+	}
+	if got, err := os.ReadFile(filepath.Join(workRoot1, "app", "a.txt")); err != nil || string(got) != "hello from cached checkout\n" {
+		t.Fatalf("work1 app/a.txt = (%q, %v)", string(got), err)
+	}
+
+	// Warm run: hits manifest ONLY (0 blob requests) and materializes from cache.
+	workRoot2 := filepath.Join(t.TempDir(), "work2")
+	if err := os.MkdirAll(workRoot2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkoutRunnerWorkspace(context.Background(), srv.Client(), srv.URL, "tok-cache", workRoot2, objCache); err != nil {
+		t.Fatalf("warm checkoutRunnerWorkspace: %v", err)
+	}
+	if manifestCalls.Load() != 2 || blobCalls.Load() != 1 {
+		t.Fatalf("warm calls = (manifest=%d, blobs=%d), want (2, 1)", manifestCalls.Load(), blobCalls.Load())
+	}
+	if got, err := os.ReadFile(filepath.Join(workRoot2, "app", "sub", "b.sh")); err != nil || string(got) != "second file\n" {
+		t.Fatalf("work2 app/sub/b.sh = (%q, %v)", string(got), err)
+	}
+
+	// Legacy server without /automation-archive/manifest (404) falls back to GET /automation-archive.
+	var legacyTar bytes.Buffer
+	gz := gzip.NewWriter(&legacyTar)
+	tw := tar.NewWriter(gz)
+	legacyContent := []byte("legacy tarball\n")
+	_ = tw.WriteHeader(&tar.Header{Name: "app/legacy.txt", Mode: 0o644, Size: int64(len(legacyContent))})
+	_, _ = tw.Write(legacyContent)
+	_ = tw.Close()
+	_ = gz.Close()
+
+	legacySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/automation-archive" {
+			_, _ = w.Write(legacyTar.Bytes())
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer legacySrv.Close()
+
+	workRoot3 := filepath.Join(t.TempDir(), "work3")
+	if err := os.MkdirAll(workRoot3, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkoutRunnerWorkspace(context.Background(), legacySrv.Client(), legacySrv.URL, "tok-cache", workRoot3, objCache); err != nil {
+		t.Fatalf("legacy fallback checkoutRunnerWorkspace: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(workRoot3, "app", "legacy.txt")); err != nil || string(got) != "legacy tarball\n" {
+		t.Fatalf("work3 app/legacy.txt = (%q, %v)", string(got), err)
+	}
+}
+
+func TestStreamRunnerLogsBatchesAt200Lines(t *testing.T) {
+	var batchSizes []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Lines []map[string]string `json:"lines"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if len(body.Lines) > 200 {
+			http.Error(w, "at most 200 lines at a time", http.StatusBadRequest)
+			return
+		}
+		batchSizes = append(batchSizes, len(body.Lines))
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	var sb strings.Builder
+	for i := 0; i < 450; i++ {
+		fmt.Fprintf(&sb, "line %d\n", i)
+	}
+	streamRunnerLogs(srv.Client(), srv.URL, "tok-logs", sb.String(), secretmask.New(nil))
+	want := []int{200, 200, 50}
+	if !reflect.DeepEqual(batchSizes, want) {
+		t.Fatalf("batchSizes = %v, want %v", batchSizes, want)
 	}
 }

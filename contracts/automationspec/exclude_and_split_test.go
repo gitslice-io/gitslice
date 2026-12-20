@@ -87,6 +87,40 @@ automations:
 	if err == nil || !strings.Contains(err.Error(), "must not contain ..") {
 		t.Fatalf("exclude traversal error = %v, want rejection", err)
 	}
+
+	// Glob patterns in exclude are accepted; invalid glob syntax is rejected.
+	globFile, _, err := ParseConfig([]byte(`version: 1
+automations:
+  glob-ok:
+    on: [manual]
+    action:
+      bash:
+        checkout: folder
+        exclude:
+          - packages/db/src/migrations/meta/*_snapshot.json
+          - "**/*.snap"
+        run: echo hi
+`))
+	if err != nil {
+		t.Fatalf("valid glob exclude rejected: %v", err)
+	}
+	wantGlobs := []string{"packages/db/src/migrations/meta/*_snapshot.json", "**/*.snap"}
+	if got := globFile.Automations["glob-ok"].Action.Bash.Exclude; !reflect.DeepEqual(got, wantGlobs) {
+		t.Fatalf("glob-ok.Exclude = %v, want %v", got, wantGlobs)
+	}
+	_, _, err = ParseConfig([]byte(`version: 1
+automations:
+  glob-bad:
+    on: [manual]
+    action:
+      bash:
+        checkout: folder
+        exclude: ["[unclosed"]
+        run: echo hi
+`))
+	if err == nil || !strings.Contains(err.Error(), "invalid glob pattern") {
+		t.Fatalf("malformed glob exclude error = %v, want rejection", err)
+	}
 }
 
 func TestParseSplitPartialWithBaseInheritsDefaultsAndServices(t *testing.T) {

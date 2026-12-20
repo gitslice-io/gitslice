@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +13,9 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"gitslice.io/gitslice/core/objectstore"
 	gspaths "gitslice.io/gitslice/core/paths"
 	"gitslice.io/gitslice/server/internal/automations"
@@ -22,36 +25,139 @@ import (
 )
 
 const (
+	// Tarball checkout caps for ephemeral/legacy clients (GET /automation-archive).
 	maxAutomationArchiveFiles = 20_000
 	maxAutomationArchiveBytes = 256 << 20 // 256 MiB uncompressed
+
+	// Content-addressed runner checkout limits (GET /automation-archive/manifest,
+	// POST /automation-archive/blobs). Self-hosted runners reuse their local
+	// ObjectCache across runs and fetch only missing blobs in bounded batches, so
+	// total repository size is not capped at 256 MiB.
+	maxAutomationManifestFiles    = 250_000
+	maxAutomationBlobBatchHashes  = 512
+	maxAutomationBlobBatchBytes   = 64 << 20  // 64 MiB uncompressed per batch
+	maxAutomationSingleBlobBytes  = 256 << 20 // max single file blob
+	maxAutomationBlobReqBodyBytes = 1 << 20
+	maxCachedArchiveManifests     = 64
+	cachedArchiveManifestTTL      = 30 * time.Minute
 )
 
-// ServeArchiveHTTP streams a tar.gz checkout archive for an active bash
-// automation run, authenticated strictly by Authorization: Bearer <run_token>.
+type cachedArchiveManifest struct {
+	rootTreeID string
+	byHash     map[string]storage.TreeEntry
+	storedAt   time.Time
+}
+
+type archiveManifestEntry struct {
+	Path        string `json:"path"`
+	ContentHash string `json:"content_hash"`
+	Mode        uint32 `json:"mode"`
+	Size        int64  `json:"size"`
+}
+
+type archiveManifestResponse struct {
+	Checkout string                 `json:"checkout"`
+	Entries  []archiveManifestEntry `json:"entries"`
+}
+
+type archiveBlobsRequest struct {
+	Hashes []string `json:"hashes"`
+}
+
+// ServeArchiveHTTP handles per-run bearer-authenticated checkout requests for
+// active bash automation runs:
+//   - GET  /automation-archive           : full tar.gz stream (capped at 256 MiB / 20k files)
+//   - GET  /automation-archive/manifest  : content-addressed file manifest (JSON, optional gzip)
+//   - POST /automation-archive/blobs     : tar.gz stream of requested content-addressed blobs
 func (s *AutomationRunService) ServeArchiveHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
+	sub := strings.TrimPrefix(r.URL.Path, "/automation-archive")
+	switch sub {
+	case "", "/":
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		s.serveArchiveTarball(w, r)
+	case "/manifest":
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		s.serveArchiveManifest(w, r)
+	case "/blobs":
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		s.serveArchiveBlobs(w, r)
+	default:
+		http.NotFound(w, r)
 	}
+}
+
+func (s *AutomationRunService) authenticateArchiveRequest(r *http.Request) (*runCall, *automations.BashAction, error) {
 	token, ok := strings.CutPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")
 	if !ok || strings.TrimSpace(token) == "" {
-		http.Error(w, "missing bearer run token", http.StatusUnauthorized)
-		return
+		return nil, nil, status.Error(codes.Unauthenticated, "missing bearer run token")
 	}
 	call, err := s.call(r.Context(), strings.TrimSpace(token))
+	if err != nil {
+		return nil, nil, err
+	}
+	if call.spec.Automation.Action.Kind != automations.ActionBash || call.spec.Automation.Action.Bash == nil {
+		return nil, nil, status.Error(codes.InvalidArgument, "archive is only available for bash automations")
+	}
+	if s.Repository == nil || s.Tree.Objects == nil {
+		return nil, nil, status.Error(codes.Unavailable, "tree storage is not configured")
+	}
+	return call, call.spec.Automation.Action.Bash, nil
+}
+
+func (s *AutomationRunService) resolveArchiveRootTree(ctx context.Context, call *runCall) (string, error) {
+	// Always check out a landed tree (never an unapproved draft patchset).
+	commitID := call.run.DefinitionCommitID
+	if (call.run.EventKind == automations.EventPush || call.run.EventKind == automations.EventTagCreated) && call.run.CommitID != "" {
+		commitID = call.run.CommitID
+	}
+	// A run tried from an open changeset (--from-changeset) checks out that
+	// changeset's tree, which its script also came from; only those allowed
+	// to run unlanded definitions start such runs.
+	if call.spec.DefinitionTree != "" {
+		return call.spec.DefinitionTree, nil
+	}
+	rootTreeID, err := s.Repository.RootTreeForCommit(ctx, commitID)
+	if err != nil {
+		return "", grpcError(err)
+	}
+	return rootTreeID, nil
+}
+
+func (s *AutomationRunService) resolveRunEntries(ctx context.Context, call *runCall, bash *automations.BashAction, maxFiles int, maxBytes int64) (string, []storage.TreeEntry, error) {
+	rootTreeID, err := s.resolveArchiveRootTree(ctx, call)
+	if err != nil {
+		return "", nil, err
+	}
+	basePrefixes, includePrefixes, err := checkoutPrefixes(call.run.Account, call.run.Folder, bash)
+	if err != nil {
+		return "", nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	excludes, err := checkoutExcludes(call.run.Account, call.run.Folder, bash)
+	if err != nil {
+		return "", nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	entries, err := s.collectArchiveEntries(ctx, rootTreeID, call.run.Account, basePrefixes, includePrefixes, excludes, maxFiles, maxBytes)
+	if err != nil {
+		return "", nil, err
+	}
+	return rootTreeID, entries, nil
+}
+
+func (s *AutomationRunService) serveArchiveTarball(w http.ResponseWriter, r *http.Request) {
+	call, bash, err := s.authenticateArchiveRequest(r)
 	if err != nil {
 		writeArchiveError(w, err)
 		return
 	}
-	if call.spec.Automation.Action.Kind != automations.ActionBash || call.spec.Automation.Action.Bash == nil {
-		http.Error(w, "archive is only available for bash automations", http.StatusBadRequest)
-		return
-	}
-	if s.Repository == nil || s.Tree.Objects == nil {
-		http.Error(w, "tree storage is not configured", http.StatusServiceUnavailable)
-		return
-	}
-	bash := call.spec.Automation.Action.Bash
 	if bash.Checkout == automations.BashCheckoutNone {
 		w.Header().Set("Content-Type", "application/gzip")
 		gz := gzip.NewWriter(w)
@@ -61,35 +167,7 @@ func (s *AutomationRunService) ServeArchiveHTTP(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	// Always check out a landed tree (never an unapproved draft patchset).
-	commitID := call.run.DefinitionCommitID
-	if (call.run.EventKind == automations.EventPush || call.run.EventKind == automations.EventTagCreated) && call.run.CommitID != "" {
-		commitID = call.run.CommitID
-	}
-	// A run tried from an open changeset (--from-changeset) checks out that
-	// changeset's tree, which its script also came from; only those allowed
-	// to run unlanded definitions start such runs.
-	rootTreeID := call.spec.DefinitionTree
-	if rootTreeID == "" {
-		var err error
-		if rootTreeID, err = s.Repository.RootTreeForCommit(r.Context(), commitID); err != nil {
-			writeArchiveError(w, grpcError(err))
-			return
-		}
-	}
-
-	prefixes, err := checkoutPrefixes(call.run.Account, call.run.Folder, bash)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	excludes, err := checkoutExcludes(call.run.Account, call.run.Folder, bash)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	entries, err := s.collectArchiveEntries(r.Context(), rootTreeID, call.run.Account, prefixes, excludes)
+	_, entries, err := s.resolveRunEntries(r.Context(), call, bash, maxAutomationArchiveFiles, maxAutomationArchiveBytes)
 	if err != nil {
 		writeArchiveError(w, err)
 		return
@@ -148,6 +226,221 @@ func (s *AutomationRunService) ServeArchiveHTTP(w http.ResponseWriter, r *http.R
 	}
 	_ = tw.Close()
 	_ = gz.Close()
+}
+
+func (s *AutomationRunService) serveArchiveManifest(w http.ResponseWriter, r *http.Request) {
+	call, bash, err := s.authenticateArchiveRequest(r)
+	if err != nil {
+		writeArchiveError(w, err)
+		return
+	}
+	if bash.Checkout == automations.BashCheckoutNone {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(archiveManifestResponse{Checkout: automations.BashCheckoutNone, Entries: []archiveManifestEntry{}})
+		return
+	}
+
+	rootTreeID, entries, err := s.resolveRunEntries(r.Context(), call, bash, maxAutomationManifestFiles, 0)
+	if err != nil {
+		writeArchiveError(w, err)
+		return
+	}
+
+	accountPrefix := "/" + call.run.Account + "/"
+	manifestEntries := make([]archiveManifestEntry, 0, len(entries))
+	byHash := make(map[string]storage.TreeEntry, len(entries))
+	for _, entry := range entries {
+		rel := strings.TrimPrefix(entry.Path, accountPrefix)
+		if rel == "" || rel == entry.Path || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..") {
+			continue
+		}
+		mode := entry.Mode & 0o777
+		if mode == 0 {
+			mode = 0o644
+		}
+		manifestEntries = append(manifestEntries, archiveManifestEntry{
+			Path:        rel,
+			ContentHash: entry.ContentHash,
+			Mode:        mode,
+			Size:        entry.Size,
+		})
+		if _, exists := byHash[entry.ContentHash]; !exists {
+			byHash[entry.ContentHash] = entry
+		}
+	}
+	s.cacheRunArchiveManifest(call.run.ID, rootTreeID, byHash)
+
+	w.Header().Set("Content-Type", "application/json")
+	resp := archiveManifestResponse{
+		Checkout: bash.Checkout,
+		Entries:  manifestEntries,
+	}
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		gz := gzip.NewWriter(w)
+		_ = json.NewEncoder(gz).Encode(resp)
+		_ = gz.Close()
+		return
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (s *AutomationRunService) serveArchiveBlobs(w http.ResponseWriter, r *http.Request) {
+	call, bash, err := s.authenticateArchiveRequest(r)
+	if err != nil {
+		writeArchiveError(w, err)
+		return
+	}
+	if bash.Checkout == automations.BashCheckoutNone {
+		http.Error(w, "checkout is disabled for this run", http.StatusBadRequest)
+		return
+	}
+	var req archiveBlobsRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAutomationBlobReqBodyBytes)).Decode(&req); err != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return
+	}
+	if len(req.Hashes) == 0 {
+		http.Error(w, "hashes must not be empty", http.StatusBadRequest)
+		return
+	}
+	if len(req.Hashes) > maxAutomationBlobBatchHashes {
+		http.Error(w, fmt.Sprintf("at most %d hashes per batch", maxAutomationBlobBatchHashes), http.StatusBadRequest)
+		return
+	}
+
+	rootTreeID, err := s.resolveArchiveRootTree(r.Context(), call)
+	if err != nil {
+		writeArchiveError(w, err)
+		return
+	}
+	allowed, ok := s.getCachedRunArchiveManifest(call.run.ID, rootTreeID)
+	if !ok {
+		_, entries, err := s.resolveRunEntries(r.Context(), call, bash, maxAutomationManifestFiles, 0)
+		if err != nil {
+			writeArchiveError(w, err)
+			return
+		}
+		accountPrefix := "/" + call.run.Account + "/"
+		allowed = make(map[string]storage.TreeEntry, len(entries))
+		for _, entry := range entries {
+			rel := strings.TrimPrefix(entry.Path, accountPrefix)
+			if rel == "" || rel == entry.Path || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..") {
+				continue
+			}
+			if _, exists := allowed[entry.ContentHash]; !exists {
+				allowed[entry.ContentHash] = entry
+			}
+		}
+		s.cacheRunArchiveManifest(call.run.ID, rootTreeID, allowed)
+	}
+
+	seen := make(map[string]struct{}, len(req.Hashes))
+	selected := make([]storage.TreeEntry, 0, len(req.Hashes))
+	var batchBytes int64
+	for _, rawHash := range req.Hashes {
+		h := strings.TrimSpace(rawHash)
+		if h == "" {
+			continue
+		}
+		if _, dup := seen[h]; dup {
+			continue
+		}
+		seen[h] = struct{}{}
+		entry, exists := allowed[h]
+		if !exists {
+			http.Error(w, fmt.Sprintf("blob %q is not in this run's checkout scope", h), http.StatusForbidden)
+			return
+		}
+		if entry.Size < 0 || entry.Size > maxAutomationSingleBlobBytes {
+			http.Error(w, fmt.Sprintf("blob %q exceeds %d MiB single-file limit", h, maxAutomationSingleBlobBytes>>20), http.StatusRequestEntityTooLarge)
+			return
+		}
+		if len(selected) > 0 && batchBytes+entry.Size > maxAutomationBlobBatchBytes {
+			http.Error(w, fmt.Sprintf("blob batch exceeds %d MiB limit; split into smaller batches", maxAutomationBlobBatchBytes>>20), http.StatusRequestEntityTooLarge)
+			return
+		}
+		batchBytes += entry.Size
+		selected = append(selected, entry)
+	}
+
+	w.Header().Set("Content-Type", "application/gzip")
+	gz := gzip.NewWriter(w)
+	tw := tar.NewWriter(gz)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	blobs, next := s.prefetchArchiveBlobs(ctx, selected)
+	for i, entry := range selected {
+		blob := <-blobs[i]
+		next()
+		if blob.err != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			return
+		}
+		hdr := &tar.Header{
+			Name: entry.ContentHash,
+			Mode: 0o644,
+			Size: entry.Size,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			return
+		}
+		if _, err := io.CopyN(tw, bytes.NewReader(blob.data), entry.Size); err != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			return
+		}
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+}
+
+func (s *AutomationRunService) cacheRunArchiveManifest(runID, rootTreeID string, byHash map[string]storage.TreeEntry) {
+	if runID == "" || rootTreeID == "" {
+		return
+	}
+	now := time.Now()
+	s.archiveManifestMu.Lock()
+	defer s.archiveManifestMu.Unlock()
+	if s.archiveManifests == nil {
+		s.archiveManifests = make(map[string]cachedArchiveManifest)
+	}
+	for id, item := range s.archiveManifests {
+		if now.Sub(item.storedAt) > cachedArchiveManifestTTL {
+			delete(s.archiveManifests, id)
+		}
+	}
+	if len(s.archiveManifests) >= maxCachedArchiveManifests {
+		var oldestID string
+		var oldestTime time.Time
+		for id, item := range s.archiveManifests {
+			if oldestID == "" || item.storedAt.Before(oldestTime) {
+				oldestID = id
+				oldestTime = item.storedAt
+			}
+		}
+		if oldestID != "" {
+			delete(s.archiveManifests, oldestID)
+		}
+	}
+	s.archiveManifests[runID] = cachedArchiveManifest{
+		rootTreeID: rootTreeID,
+		byHash:     byHash,
+		storedAt:   now,
+	}
+}
+
+func (s *AutomationRunService) getCachedRunArchiveManifest(runID, rootTreeID string) (map[string]storage.TreeEntry, bool) {
+	s.archiveManifestMu.Lock()
+	defer s.archiveManifestMu.Unlock()
+	item, ok := s.archiveManifests[runID]
+	if !ok || item.rootTreeID != rootTreeID || time.Since(item.storedAt) > cachedArchiveManifestTTL {
+		return nil, false
+	}
+	return item.byHash, true
 }
 
 // archiveBlob is one prefetched file of a checkout archive.
@@ -211,12 +504,13 @@ func (s *AutomationRunService) readArchiveBlob(ctx context.Context, entry storag
 	return archiveBlob{data: data}
 }
 
-func checkoutPrefixes(account, folder string, bash *automations.BashAction) ([]string, error) {
+func checkoutPrefixes(account, folder string, bash *automations.BashAction) (basePrefixes []string, includePrefixes []string, err error) {
 	accountRoot := "/" + strings.Trim(account, "/")
 	if bash.Checkout == automations.BashCheckoutAccount {
-		return []string{accountRoot}, nil
+		basePrefixes = []string{accountRoot}
+	} else {
+		basePrefixes = []string{folder}
 	}
-	prefixes := []string{folder}
 	for _, raw := range bash.Include {
 		target := raw
 		if !strings.HasPrefix(target, "/") {
@@ -224,14 +518,14 @@ func checkoutPrefixes(account, folder string, bash *automations.BashAction) ([]s
 		}
 		canonical, err := gspaths.CanonicalPrefix(target)
 		if err != nil {
-			return nil, fmt.Errorf("include path %q: %w", raw, err)
+			return nil, nil, fmt.Errorf("include path %q: %w", raw, err)
 		}
 		if !gspaths.Contains(accountRoot, canonical) {
-			return nil, fmt.Errorf("include path %q is outside account %s", raw, account)
+			return nil, nil, fmt.Errorf("include path %q is outside account %s", raw, account)
 		}
-		prefixes = append(prefixes, canonical)
+		includePrefixes = append(includePrefixes, canonical)
 	}
-	return prefixes, nil
+	return basePrefixes, includePrefixes, nil
 }
 
 func checkoutExcludes(account, folder string, bash *automations.BashAction) ([]string, error) {
@@ -241,11 +535,25 @@ func checkoutExcludes(account, folder string, bash *automations.BashAction) ([]s
 	accountRoot := "/" + strings.Trim(account, "/")
 	excludes := make([]string, 0, len(bash.Exclude))
 	for _, raw := range bash.Exclude {
-		target := raw
+		target := strings.TrimSpace(raw)
 		if !strings.HasPrefix(target, "/") {
 			target = path.Join(folder, target)
 		}
-		canonical, err := gspaths.CanonicalPrefix(target)
+		cleaned := path.Clean(target)
+		if !strings.HasPrefix(cleaned, "/") {
+			cleaned = "/" + cleaned
+		}
+		if !gspaths.Contains(accountRoot, cleaned) {
+			return nil, fmt.Errorf("exclude path %q is outside account %s", raw, account)
+		}
+		if strings.ContainsAny(cleaned, "*?[{") {
+			if !doublestar.ValidatePattern(cleaned) {
+				return nil, fmt.Errorf("exclude path %q has invalid glob pattern", raw)
+			}
+			excludes = append(excludes, cleaned)
+			continue
+		}
+		canonical, err := gspaths.CanonicalPrefix(cleaned)
 		if err != nil {
 			return nil, fmt.Errorf("exclude path %q: %w", raw, err)
 		}
@@ -259,6 +567,15 @@ func checkoutExcludes(account, folder string, bash *automations.BashAction) ([]s
 
 func pathExcluded(canonicalPath string, excludes []string) bool {
 	for _, excl := range excludes {
+		if strings.ContainsAny(excl, "*?[{") {
+			if ok, _ := doublestar.Match(excl, canonicalPath); ok {
+				return true
+			}
+			if ok, _ := doublestar.Match(excl+"/**", canonicalPath); ok {
+				return true
+			}
+			continue
+		}
 		if gspaths.Contains(excl, canonicalPath) {
 			return true
 		}
@@ -266,45 +583,59 @@ func pathExcluded(canonicalPath string, excludes []string) bool {
 	return false
 }
 
-func (s *AutomationRunService) collectArchiveEntries(ctx context.Context, rootTreeID, account string, prefixes, excludes []string) ([]storage.TreeEntry, error) {
+func (s *AutomationRunService) collectArchiveEntries(ctx context.Context, rootTreeID, account string, basePrefixes, includePrefixes, excludes []string, maxFiles int, maxBytes int64) ([]storage.TreeEntry, error) {
 	seen := map[string]storage.TreeEntry{}
 	var totalBytes int64
-	for _, prefix := range prefixes {
-		if pathExcluded(prefix, excludes) {
-			continue
+	addPrefix := func(prefix string, applyExcludes bool) error {
+		if applyExcludes && pathExcluded(prefix, excludes) {
+			return nil
 		}
 		list, err := s.Repository.ListTreeAtTree(ctx, rootTreeID, prefix)
 		if errors.Is(err, storage.ErrNotFound) {
 			// Single-file include fallback.
 			entry, getErr := s.Repository.GetEntryAtTree(ctx, rootTreeID, prefix)
 			if errors.Is(getErr, storage.ErrNotFound) {
-				continue
+				return nil
 			}
 			if getErr != nil {
-				return nil, grpcError(getErr)
+				return grpcError(getErr)
 			}
 			list = []storage.TreeEntry{*entry}
 		} else if err != nil {
-			return nil, grpcError(err)
+			return grpcError(err)
 		}
 		for _, entry := range list {
 			if entry.Kind == "tree" || entry.Kind == "dir" || entry.Kind == "directory" || entry.ContentHash == "" {
 				continue
 			}
-			if pathExcluded(entry.Path, excludes) {
+			if applyExcludes && pathExcluded(entry.Path, excludes) {
 				continue
 			}
 			if _, exists := seen[entry.Path]; exists {
 				continue
 			}
-			if len(seen) >= maxAutomationArchiveFiles {
-				return nil, status.Errorf(codes.ResourceExhausted, "checkout exceeds %d files; set checkout: none, add exclude paths, or narrow folder", maxAutomationArchiveFiles)
+			if maxFiles > 0 && len(seen) >= maxFiles {
+				return status.Errorf(codes.ResourceExhausted, "checkout exceeds %d files; set checkout: none, add exclude paths, or narrow folder", maxFiles)
 			}
-			if entry.Size < 0 || totalBytes+entry.Size > maxAutomationArchiveBytes {
-				return nil, status.Errorf(codes.ResourceExhausted, "checkout exceeds %d MiB; set checkout: none, add exclude paths, or narrow folder", maxAutomationArchiveBytes>>20)
+			if entry.Size < 0 || (maxBytes > 0 && totalBytes+entry.Size > maxBytes) {
+				return status.Errorf(codes.ResourceExhausted, "checkout exceeds %d MiB; set checkout: none, add exclude paths, or narrow folder", maxBytes>>20)
 			}
 			totalBytes += entry.Size
 			seen[entry.Path] = entry
+		}
+		return nil
+	}
+	for _, prefix := range basePrefixes {
+		if err := addPrefix(prefix, true); err != nil {
+			return nil, err
+		}
+	}
+	// Explicit include paths override exclude patterns so callers can exclude a
+	// large directory while keeping specific files inside it (e.g. a manifest or
+	// migration journal).
+	for _, prefix := range includePrefixes {
+		if err := addPrefix(prefix, false); err != nil {
+			return nil, err
 		}
 	}
 	out := make([]storage.TreeEntry, 0, len(seen))

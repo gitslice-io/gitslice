@@ -29,7 +29,7 @@ const (
 	maxTriggerModuleBytes = 1 << 20
 	maxTriggerStateBytes  = 64 << 10
 	maxTriggerLogLine     = 4 << 10
-	maxTriggerLogLines    = 200
+	maxTriggerLogLines    = 500
 	maxTriggerSummary     = 64 << 10
 	maxTriggerDiffBytes   = 4 << 20
 )
@@ -54,6 +54,9 @@ type AutomationRunService struct {
 
 	runnerPresenceMu   sync.Mutex
 	runnerPresenceSeen map[string]time.Time
+
+	archiveManifestMu sync.Mutex
+	archiveManifests  map[string]cachedArchiveManifest
 }
 
 func (s *AutomationRunService) ready() error {
