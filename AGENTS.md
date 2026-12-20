@@ -25,6 +25,7 @@ Sibling domains and independently released Go library slices live outside `//git
 - `//gitslice/web` (`gitslice/web`) — TanStack Start / React web app, docs, and blog (**uses `pnpm`**).
 - `//gitslice/workers` (`gitslice/workers`) — Hosted Cloudflare Workers (`agents`, `automation-dispatch` + standalone `gs-exec`, `doorbell`, `edge-cache`).
 - `//gitslice/ops` (`gitslice/ops`) — Production VM runbooks, Cloud Build pipelines, release scripts, and `ops/mirror`.
+- `//gitslice/loops` (`gitslice/loops`) — Private slice housing prompts, state ledgers, and daily reports for autonomous self-improvement engineering loops (separate from production `//gitslice/ops`).
 - `//gitslice/plugins` (`gitslice/plugins`) — First-party Gitslice IDE/agent plugins.
 - Narrow Go slices inside `//gitslice/src`: `gitslice/server` (`proto`, `contracts`, `server`) and `gitslice/cli` (`proto`, `contracts`, `cli`). `server/` consumes released `gitslice.io/gitslice/core` and `gitslice.io/gitslice/vfs`; `cli/` consumes released `gitslice.io/gitslice/core` and `gitslice.io/gitslice/client*` and stays independent of `server/` and `vfs/`.
 
