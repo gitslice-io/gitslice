@@ -996,13 +996,34 @@ func FindOccurrenceAt(shard *FileShard, line, col int32) (FileOccurrence, bool) 
 			continue
 		}
 		span := occurrenceSpan(o)
-		if !bestFound || span < bestSpan || (span == bestSpan && o.IsDefinition() && !best.IsDefinition()) {
+		if !bestFound || span < bestSpan || (span == bestSpan && preferOccurrence(o, best)) {
 			best = o
 			bestFound = true
 			bestSpan = span
 		}
 	}
 	return best, bestFound
+}
+
+// preferOccurrence breaks ties between two occurrences covering the exact same
+// source span. In JVM/Kotlin SCIP indexes, declarations like `enum class Foo`
+// or `data class Bar(val x: Int)` emit both the primary type/property symbol
+// (`Foo#`) and compiler-synthesized members (`Foo#<init>().`, `Foo#values().`,
+// `Bar#getX().`) on the same span. Prefer definitions, then non-generated
+// symbols, then the shorter enclosing symbol name.
+func preferOccurrence(cand, cur FileOccurrence) bool {
+	if cand.IsDefinition() != cur.IsDefinition() {
+		return cand.IsDefinition()
+	}
+	candGen := cand.SymbolRoles&RoleGenerated != 0
+	curGen := cur.SymbolRoles&RoleGenerated != 0
+	if candGen != curGen {
+		return !candGen
+	}
+	if len(cand.Symbol) != len(cur.Symbol) {
+		return len(cand.Symbol) < len(cur.Symbol)
+	}
+	return cand.Symbol < cur.Symbol
 }
 
 func occurrenceContains(o FileOccurrence, line, col int32) bool {

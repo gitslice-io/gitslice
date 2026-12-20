@@ -585,9 +585,11 @@ func decodeSCIPDocument(b []byte) (SCIPDocument, error) {
 
 func decodeSCIPOccurrence(b []byte) (SCIPOccurrence, bool, error) {
 	var (
-		occ    SCIPOccurrence
-		ranges [4]int32
-		rLen   int
+		occ           SCIPOccurrence
+		ranges        [4]int32
+		rLen          int
+		typedRanges   [4]int32
+		hasTypedRange bool
 	)
 	for len(b) > 0 {
 		num, typ, n := protowire.ConsumeTag(b)
@@ -596,7 +598,7 @@ func decodeSCIPOccurrence(b []byte) (SCIPOccurrence, bool, error) {
 		}
 		b = b[n:]
 		switch num {
-		case 1: // repeated int32 range (packed or unpacked)
+		case 1: // repeated int32 range (deprecated, packed or unpacked)
 			if typ == protowire.BytesType {
 				v, m := protowire.ConsumeBytes(b)
 				if m < 0 {
@@ -667,6 +669,36 @@ func decodeSCIPOccurrence(b []byte) (SCIPOccurrence, bool, error) {
 			}
 			b = b[m:]
 			occ.SyntaxKind = int32(v)
+		case 8: // SingleLineRange single_line_range (oneof typed_range)
+			if typ != protowire.BytesType {
+				return occ, false, fmt.Errorf("%w: occurrence.single_line_range wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return occ, false, fmt.Errorf("%w: occurrence.single_line_range: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			sl, sc, ec, err := decodeSCIPSingleLineRange(v)
+			if err != nil {
+				return occ, false, err
+			}
+			typedRanges = [4]int32{sl, sc, sl, ec}
+			hasTypedRange = true
+		case 9: // MultiLineRange multi_line_range (oneof typed_range)
+			if typ != protowire.BytesType {
+				return occ, false, fmt.Errorf("%w: occurrence.multi_line_range wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return occ, false, fmt.Errorf("%w: occurrence.multi_line_range: %v", ErrInvalidSCIP, protowire.ParseError(m))
+			}
+			b = b[m:]
+			sl, sc, el, ec, err := decodeSCIPMultiLineRange(v)
+			if err != nil {
+				return occ, false, err
+			}
+			typedRanges = [4]int32{sl, sc, el, ec}
+			hasTypedRange = true
 		default:
 			m := protowire.ConsumeFieldValue(num, typ, b)
 			if m < 0 {
@@ -680,6 +712,19 @@ func decodeSCIPOccurrence(b []byte) (SCIPOccurrence, bool, error) {
 	if strings.TrimSpace(occ.Symbol) == "" {
 		return occ, false, nil
 	}
+	// Per scip.proto, typed_range (single_line_range / multi_line_range) takes
+	// precedence over the deprecated repeated int32 range field.
+	if hasTypedRange {
+		sl, sc, el, ec := typedRanges[0], typedRanges[1], typedRanges[2], typedRanges[3]
+		if sl < 0 || sc < 0 || el < sl || ec < 0 || (el == sl && ec < sc) {
+			return occ, false, nil
+		}
+		occ.StartLine = sl + 1
+		occ.StartCol = sc + 1
+		occ.EndLine = el + 1
+		occ.EndCol = ec + 1
+		return occ, true, nil
+	}
 	switch rLen {
 	case 3:
 		// [startLine, startChar, endChar] (0-based) -> 1-based
@@ -692,7 +737,7 @@ func decodeSCIPOccurrence(b []byte) (SCIPOccurrence, bool, error) {
 		occ.EndCol = ranges[2] + 1
 	case 4:
 		// [startLine, startChar, endLine, endChar] (0-based) -> 1-based
-		if ranges[0] < 0 || ranges[1] < 0 || ranges[2] < ranges[0] || ranges[3] < 0 {
+		if ranges[0] < 0 || ranges[1] < 0 || ranges[2] < ranges[0] || ranges[3] < 0 || (ranges[2] == ranges[0] && ranges[3] < ranges[1]) {
 			return occ, false, nil
 		}
 		occ.StartLine = ranges[0] + 1
@@ -703,6 +748,80 @@ func decodeSCIPOccurrence(b []byte) (SCIPOccurrence, bool, error) {
 		return occ, false, nil
 	}
 	return occ, true, nil
+}
+
+func decodeSCIPSingleLineRange(b []byte) (line, startChar, endChar int32, err error) {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return 0, 0, 0, fmt.Errorf("%w: single_line_range tag: %v", ErrInvalidSCIP, protowire.ParseError(n))
+		}
+		b = b[n:]
+		switch num {
+		case 1, 2, 3:
+			if typ != protowire.VarintType {
+				return 0, 0, 0, fmt.Errorf("%w: single_line_range field %d wire type %d", ErrInvalidSCIP, num, typ)
+			}
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				return 0, 0, 0, fmt.Errorf("%w: single_line_range field %d: %v", ErrInvalidSCIP, num, protowire.ParseError(m))
+			}
+			b = b[m:]
+			switch num {
+			case 1:
+				line = int32(v)
+			case 2:
+				startChar = int32(v)
+			case 3:
+				endChar = int32(v)
+			}
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return 0, 0, 0, fmt.Errorf("%w: skip single_line_range field %d: %v", ErrInvalidSCIP, num, protowire.ParseError(m))
+			}
+			b = b[m:]
+		}
+	}
+	return line, startChar, endChar, nil
+}
+
+func decodeSCIPMultiLineRange(b []byte) (startLine, startChar, endLine, endChar int32, err error) {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return 0, 0, 0, 0, fmt.Errorf("%w: multi_line_range tag: %v", ErrInvalidSCIP, protowire.ParseError(n))
+		}
+		b = b[n:]
+		switch num {
+		case 1, 2, 3, 4:
+			if typ != protowire.VarintType {
+				return 0, 0, 0, 0, fmt.Errorf("%w: multi_line_range field %d wire type %d", ErrInvalidSCIP, num, typ)
+			}
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				return 0, 0, 0, 0, fmt.Errorf("%w: multi_line_range field %d: %v", ErrInvalidSCIP, num, protowire.ParseError(m))
+			}
+			b = b[m:]
+			switch num {
+			case 1:
+				startLine = int32(v)
+			case 2:
+				startChar = int32(v)
+			case 3:
+				endLine = int32(v)
+			case 4:
+				endChar = int32(v)
+			}
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return 0, 0, 0, 0, fmt.Errorf("%w: skip multi_line_range field %d: %v", ErrInvalidSCIP, num, protowire.ParseError(m))
+			}
+			b = b[m:]
+		}
+	}
+	return startLine, startChar, endLine, endChar, nil
 }
 
 func decodeSCIPSymbolInfo(b []byte) (SCIPSymbolInfo, error) {
