@@ -158,7 +158,10 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 	}
 	addDeclared(req.Label)
 	addDeclared(req.Labels...)
-	username := strings.ToLower(strings.TrimSpace(newSubjectDirectory(s.Auth).bestEffortUsername(ctx, subjectID)))
+	username := ""
+	if isAdmin {
+		username = strings.ToLower(strings.TrimSpace(newSubjectDirectory(s.Auth).bestEffortUsername(ctx, subjectID)))
+	}
 	return &runnerCallerIdentity{
 		subjectID:        strings.ToLower(strings.TrimSpace(subjectID)),
 		username:         username,
@@ -171,12 +174,12 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 }
 
 // matchesRunsOn reports whether caller is authorized to execute a job whose
-// action.bash.runs_on lists targets (agent IDs, agent usernames, server-managed
-// daemon labels, or admin-claimed CLI labels).
-// An empty target list matches any runner with account access (unlabeled default).
+// action.bash.runs_on or action.agent.runs_on lists targets (agent/daemon IDs,
+// server-managed daemon labels, or admin-claimed CLI labels).
+// An empty target list matches only account admins or enrolled account daemons.
 func (s *AutomationRunService) matchesRunsOn(_ context.Context, caller *runnerCallerIdentity, _ string, targets []string) bool {
 	if len(targets) == 0 {
-		return caller.hasAccountAccess
+		return caller.isAdmin || caller.hasAccountDaemon
 	}
 	for _, raw := range targets {
 		kind, canonical, err := automations.ParseRunsOnTarget(raw)
@@ -192,11 +195,8 @@ func (s *AutomationRunService) matchesRunsOn(_ context.Context, caller *runnerCa
 				return true
 			}
 		case automations.RunsOnKindLabel:
-			if !caller.hasAccountAccess {
+			if !caller.isAdmin && !caller.hasAccountDaemon {
 				continue
-			}
-			if caller.username != "" && caller.username == canonical {
-				return true
 			}
 			if caller.trustedLabels[canonical] {
 				return true
@@ -210,8 +210,8 @@ func (s *AutomationRunService) matchesRunsOn(_ context.Context, caller *runnerCa
 }
 
 // ServeRunnerHTTP handles POST /automation-runner/claim for automation agents
-// claiming queued action.bash runs_on jobs targeted at their agent ID, daemon
-// ID, username, or labels.
+// claiming queued action.bash or action.agent runs_on jobs targeted at their
+// agent ID, daemon ID, or authorized labels.
 func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := s.ready(); err != nil {
 		writeArchiveError(w, err)

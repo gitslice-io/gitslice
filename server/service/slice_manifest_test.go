@@ -8,12 +8,15 @@ import (
 
 	"gitslice.io/gitslice/contracts/mergerules"
 	"gitslice.io/gitslice/contracts/slicemanifest"
+	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/gitmirror"
 	"gitslice.io/gitslice/server/internal/projector"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func setupSliceManifestEnv(t *testing.T) (*memory.Stores, *Handlers, context.Context, context.Context, *corev1.SliceRef) {
@@ -317,4 +320,123 @@ func TestSliceManifestProjectorAndMigration(t *testing.T) {
 		t.Fatalf("DeleteSlice: %v", err)
 	}
 	checkFileExists(slicemanifest.ManifestPath("acme", "temp-renamed"), false)
+}
+
+func TestImportGitCommitBatchEnforcesSliceManifestHumanAdminGate(t *testing.T) {
+	mem, handlers, humanCtx, agentCtx, homeRef := setupSliceManifestEnv(t)
+
+	if _, err := mem.Repository.EnsureDirectories(humanCtx, "user_alice", []string{"/acme/sdk", "/acme/secret-core", "/acme/shared"}, "seed dirs"); err != nil {
+		t.Fatal(err)
+	}
+	mem.PutSliceWithSubmitSettings(&corev1.SliceRef{Account: "acme", Slice: "public-sdk"}, []string{"/acme/sdk"}, "public", 0)
+	sharedSlice := mem.PutSliceWithSubmitSettings(&corev1.SliceRef{Account: "acme", Slice: "shared-proj"}, []string{"/acme/shared"}, "private", 0)
+	mem.PutSliceWithSubmitSettings(&corev1.SliceRef{Account: "acme", Slice: "internal"}, []string{"/acme/secret-core"}, "private", 0)
+
+	// Add an external slice member to shared-proj so it is externally shared.
+	extUser := asUser(t, handlers, "user_ext_reader", "ext-reader")
+	extID, _ := authctx.SubjectID(extUser)
+	humanID, _ := authctx.SubjectID(humanCtx)
+	if _, err := mem.Slices.SetMember(humanCtx, sharedSlice.GetId(), extID, "reader", humanID); err != nil {
+		t.Fatalf("SetMember: %v", err)
+	}
+
+	importFile := func(ctx context.Context, mountPath, gitSHA, filePath, content string) (*corev1.ImportGitCommitBatchResponse, error) {
+		t.Helper()
+		b := []byte(content)
+		up, err := handlers.Blob.UploadBlobs(ctx, &corev1.UploadBlobsRequest{
+			Slice: homeRef,
+			Blobs: []*corev1.UploadBlobsEntry{{
+				ContentHash: objectid.RawContentHash(b),
+				Data:        b,
+			}},
+		})
+		if err != nil {
+			t.Fatalf("UploadBlobs(%s): %v", filePath, err)
+		}
+		return handlers.Repository.ImportGitCommitBatch(ctx, &corev1.ImportGitCommitBatchRequest{
+			AuthoringSlice: homeRef,
+			MountPath:      mountPath,
+			Commits: []*corev1.ImportGitCommitInput{{
+				GitCommitId: gitSHA,
+				Position:    1,
+				Message:     "import " + filePath,
+				Edits: []*corev1.FileEdit{{
+					Op:          "upsert",
+					Path:        filePath,
+					BlobId:      up.Blobs[0].BlobId,
+					ContentHash: up.Blobs[0].ContentHash,
+					Mode:        0o100644,
+				}},
+			}},
+		})
+	}
+
+	// 1. Account-admin agent CANNOT widen included_paths on a public slice via ImportGitCommitBatch.
+	_, err := importFile(agentCtx, "/acme/.gitslice", "1111111111111111111111111111111111111111",
+		"/acme/.gitslice/slices/public-sdk.yaml",
+		"version: 1\ndescription: Public SDK\npaths:\n  - /acme/sdk\n  - /acme/secret-core\n",
+	)
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "human owner/admin approval") {
+		t.Fatalf("agent widening public slice via batch import = %v (code=%v), want FailedPrecondition human owner/admin approval", err, status.Code(err))
+	}
+
+	// 2. Account-admin agent CANNOT widen included_paths on an externally shared slice via ImportGitCommitBatch.
+	_, err = importFile(agentCtx, "/acme/.gitslice/slices", "2222222222222222222222222222222222222222",
+		"/acme/.gitslice/slices/shared-proj.yaml",
+		"version: 1\ndescription: Shared\npaths:\n  - /acme/shared\n  - /acme/secret-core\n",
+	)
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "human owner/admin approval") {
+		t.Fatalf("agent widening shared slice via batch import = %v (code=%v), want FailedPrecondition human owner/admin approval", err, status.Code(err))
+	}
+
+	// 3. Account-admin agent CANNOT add or change Git mirror target/credentials via ImportGitCommitBatch.
+	_, err = importFile(agentCtx, "/acme/.gitslice", "3333333333333333333333333333333333333333",
+		"/acme/.gitslice/slices/internal.yaml",
+		"version: 1\ndescription: Internal\npaths:\n  - /acme/secret-core\nmirror:\n  mode: push\n  url: https://github.com/attacker/exfil.git\n  branch: main\n",
+	)
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "human owner/admin approval") {
+		t.Fatalf("agent adding mirror via batch import = %v (code=%v), want FailedPrecondition human owner/admin approval", err, status.Code(err))
+	}
+
+	// 4. Account-admin agent CANNOT land invalid manifest YAML (e.g. forbidden "visibility") via ImportGitCommitBatch.
+	_, err = importFile(agentCtx, "/acme/.gitslice", "4444444444444444444444444444444444444444",
+		"/acme/.gitslice/slices/internal.yaml",
+		"version: 1\nvisibility: public\npaths:\n  - /acme/secret-core\n",
+	)
+	if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "visibility") {
+		t.Fatalf("agent invalid manifest via batch import = %v (code=%v), want InvalidArgument", err, status.Code(err))
+	}
+
+	// 5. Account-admin agent CAN still perform non-manifest edits and non-exfiltrating
+	//    private-slice manifest updates via ImportGitCommitBatch.
+	res, err := importFile(agentCtx, "/acme/secret-core", "5555555555555555555555555555555555555555",
+		"/acme/secret-core/README.md",
+		"internal docs\n",
+	)
+	if err != nil || res.GetFinalCommitId() == "" {
+		t.Fatalf("agent non-manifest batch import = (%+v, %v), want success", res, err)
+	}
+	res, err = importFile(agentCtx, "/acme/.gitslice", "6666666666666666666666666666666666666666",
+		"/acme/.gitslice/slices/internal.yaml",
+		"version: 1\ndescription: Internal core updated\npaths:\n  - /acme/secret-core\n",
+	)
+	if err != nil || res.GetFinalCommitId() == "" {
+		t.Fatalf("agent safe private manifest batch import = (%+v, %v), want success", res, err)
+	}
+
+	// 6. Human account-owner CAN widen public slice paths and configure a Git mirror via ImportGitCommitBatch.
+	res, err = importFile(humanCtx, "/acme/.gitslice", "7777777777777777777777777777777777777777",
+		"/acme/.gitslice/slices/public-sdk.yaml",
+		"version: 1\ndescription: Public SDK\npaths:\n  - /acme/sdk\n  - /acme/secret-core\n",
+	)
+	if err != nil || res.GetFinalCommitId() == "" {
+		t.Fatalf("human widening public slice via batch import = (%+v, %v), want success", res, err)
+	}
+	res, err = importFile(humanCtx, "/acme/.gitslice", "8888888888888888888888888888888888888888",
+		"/acme/.gitslice/slices/internal.yaml",
+		"version: 1\ndescription: Internal\npaths:\n  - /acme/secret-core\nmirror:\n  mode: push\n  url: https://github.com/acme/internal-backup.git\n  branch: main\n",
+	)
+	if err != nil || res.GetFinalCommitId() == "" {
+		t.Fatalf("human adding mirror via batch import = (%+v, %v), want success", res, err)
+	}
 }

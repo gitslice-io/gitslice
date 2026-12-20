@@ -17,7 +17,7 @@ import (
 )
 
 func (s *ChangesetService) recordRequirementBlock(ctx context.Context, cs *corev1.Changeset, reason string) {
-	if cs == nil || reason == "" || s.Changesets == nil {
+	if cs == nil || strings.TrimSpace(cs.GetId()) == "" || reason == "" || s.Changesets == nil {
 		return
 	}
 	patchsetID := cs.GetCurrentPatchsetId()

@@ -47,9 +47,11 @@ func (s *ChangesetService) validateAndAuthorizeSliceManifests(ctx context.Contex
 		if err != nil {
 			return grpcError(err)
 		}
-		approvers, err = s.Changesets.ApprovalSubjects(ctx, cs.GetId(), patchset.GetId())
-		if err != nil {
-			return grpcError(err)
+		if cs.GetId() != "" && patchset.GetId() != "" && s.Changesets != nil {
+			approvers, err = s.Changesets.ApprovalSubjects(ctx, cs.GetId(), patchset.GetId())
+			if err != nil {
+				return grpcError(err)
+			}
 		}
 		loadedAuth = true
 		return nil

@@ -276,8 +276,10 @@ func (s *RepositoryService) ImportGitCommitBatch(ctx context.Context, req *corev
 		return nil, err
 	}
 
-	// Enforce .gitslice/ admin approval and .gitslice/owners.yaml path-owner
-	// approval across every path touched by this batch, matching direct submit.
+	// Enforce .gitslice/ admin approval, slice manifest validation & human-admin
+	// escalation gates, folder required checks, and .gitslice/owners.yaml
+	// path-owner approval across every path touched by this batch, matching
+	// direct submit.
 	allChangedPaths := make([]string, 0, len(allChangedSet))
 	for p := range allChangedSet {
 		allChangedPaths = append(allChangedPaths, p)
@@ -349,7 +351,11 @@ func (s *RepositoryService) requireImportBatchApprovals(
 	if touched, err := rules.patchsetTouchedGitslicePathForSubmit(ctx, ps, headCommitID); err != nil {
 		return grpcError(err)
 	} else if touched != "" {
-		ownerSubjects, err := rules.accountAdminSubjects(ctx, slice.Ref.Account)
+		account := slice.Ref.Account
+		if segs := strings.Split(strings.TrimPrefix(strings.TrimSpace(touched), "/"), "/"); len(segs) >= 2 && segs[0] != "" {
+			account = segs[0]
+		}
+		ownerSubjects, err := rules.accountAdminSubjects(ctx, account)
 		if err != nil {
 			return grpcError(err)
 		}
@@ -362,8 +368,16 @@ func (s *RepositoryService) requireImportBatchApprovals(
 			return res.err
 		}
 		if res.count < 1 {
-			return status.Errorf(codes.FailedPrecondition, ".gitslice configuration path %s requires an owner or admin of %s", touched, slice.Ref.Account)
+			return status.Errorf(codes.FailedPrecondition, ".gitslice configuration path %s requires an owner or admin of %s", touched, account)
 		}
+	}
+	cs := &corev1.Changeset{
+		Author:         subjectID,
+		AuthoringSlice: slice.Ref,
+		Patchsets:      []*corev1.Patchset{ps},
+	}
+	if err := rules.validateAndAuthorizeSliceManifests(ctx, cs, headCommitID); err != nil {
+		return grpcError(err)
 	}
 	if folderRequired, err := rules.folderRequiredChecksForPaths(ctx, slice.Ref.Account, headCommitID, changedPaths); err != nil {
 		return grpcError(err)

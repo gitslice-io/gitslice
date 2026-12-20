@@ -653,3 +653,194 @@ automations:
 		t.Fatalf("admin OS claim status = %d body=%s, want 200", aliceOSRec.Code, aliceOSRec.Body.String())
 	}
 }
+
+func TestRunnerClaimBlocksOrgMemberUsernameLabelCollision(t *testing.T) {
+	yamlCfg := `
+version: 1
+automations:
+  prod-deploy:
+    on: [manual]
+    secrets: [DEPLOY_KEY]
+    action:
+      bash:
+        runs_on: [prod-vm]
+        checkout: none
+        run: "echo prod-deploy"
+  sec-triage:
+    on: [manual]
+    action:
+      agent:
+        runs_on: [security-agent]
+        harness: claude
+        slice: deployorg/app
+        role: contributor
+        prompt: "Triage alert"
+`
+	mem, h := newMemoryHandlers()
+	ctx := context.Background()
+	alice := asUser(t, h, "owner_alice", "alice")
+	prodVMReader := asUser(t, h, "user_prod_vm", "prod-vm")
+	secAgentWriter := asUser(t, h, "user_sec_agent", "security-agent")
+
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "deployorg"}); err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+	for _, m := range []struct {
+		username string
+		role     string
+		ctx      context.Context
+	}{
+		{username: "prod-vm", role: "reader", ctx: prodVMReader},
+		{username: "security-agent", role: "writer", ctx: secAgentWriter},
+	} {
+		if _, err := h.Auth.InviteAccountMember(alice, &corev1.InviteAccountMemberRequest{
+			Account:  "deployorg",
+			Username: m.username,
+			Role:     m.role,
+		}); err != nil {
+			t.Fatalf("InviteAccountMember(%s): %v", m.username, err)
+		}
+		if _, err := h.Auth.RespondToInvitation(m.ctx, &corev1.RespondToInvitationRequest{
+			Account: "deployorg",
+			Accept:  true,
+		}); err != nil {
+			t.Fatalf("RespondToInvitation(%s): %v", m.username, err)
+		}
+	}
+
+	homeRef := &corev1.SliceRef{Account: "deployorg", Slice: "home"}
+	if _, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "deployorg", Slice: "app"},
+		Visibility:    "private",
+		IncludedPaths: []string{"/deployorg/app"},
+	}); err != nil {
+		t.Fatalf("CreateSlice(deployorg/app): %v", err)
+	}
+	commitSliceFile(t, alice, h, mem, homeRef, "/deployorg/app/.gitslice/config.yaml", yamlCfg)
+
+	engine := automations.NewEngine(automations.Stores{
+		Auth:        mem.Auth,
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+	}, automations.Options{
+		Tree:                h.Automation.Tree,
+		CallbackBaseURL:     "https://api.gitslice.io",
+		DispatchSecret:      "runner-collision-test-secret",
+		AllowPrivateTargets: true,
+	})
+	h.Automation.Automations = mem.Automations
+	h.AutomationRun.Automations = mem.Automations
+	h.setAutomationEngine(engine)
+
+	if _, err := h.Secret.CreateSecret(alice, &corev1.CreateSecretRequest{
+		Account: "deployorg",
+		Name:    "DEPLOY_KEY",
+		Value:   "super-secret-prod-key",
+		Scope:   &corev1.SecretScope{Paths: []string{"/deployorg/app"}},
+	}); err != nil {
+		t.Fatalf("CreateSecret: %v", err)
+	}
+
+	bashRun, err := h.Automation.RunAutomation(alice, &corev1.RunAutomationRequest{
+		Account: "deployorg", AutomationId: "app/prod-deploy",
+	})
+	if err != nil {
+		t.Fatalf("RunAutomation(prod-deploy): %v", err)
+	}
+	agentRun, err := h.Automation.RunAutomation(alice, &corev1.RunAutomationRequest{
+		Account: "deployorg", AutomationId: "app/sec-triage",
+	})
+	if err != nil {
+		t.Fatalf("RunAutomation(sec-triage): %v", err)
+	}
+
+	// 1. Non-admin org reader whose username == "prod-vm" MUST NOT claim the
+	//    runs_on: [prod-vm] bash job (neither with nor without explicit label).
+	for _, body := range []string{
+		`{"account":"deployorg"}`,
+		`{"account":"deployorg","label":"prod-vm","labels":["prod-vm"]}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(body)).WithContext(prodVMReader)
+		rec := httptest.NewRecorder()
+		h.AutomationRun.ServeRunnerHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("org reader username==prod-vm claim(%s) = %d body=%s, want 204", body, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "super-secret-prod-key") {
+			t.Fatalf("secret leaked to username-colliding reader")
+		}
+	}
+
+	// 2. Non-admin org writer whose username == "security-agent" MUST NOT claim
+	//    the runs_on: [security-agent] agent job or receive a minted ephemeral key.
+	for _, body := range []string{
+		`{"account":"deployorg","agent_harnesses":["claude"]}`,
+		`{"account":"deployorg","label":"security-agent","agent_harnesses":["claude"]}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(body)).WithContext(secAgentWriter)
+		rec := httptest.NewRecorder()
+		h.AutomationRun.ServeRunnerHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("org writer username==security-agent claim(%s) = %d body=%s, want 204", body, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "gsk_") {
+			t.Fatalf("ephemeral token leaked to username-colliding writer")
+		}
+	}
+
+	// Verify both runs remained queued.
+	for _, id := range []string{bashRun.GetId(), agentRun.GetId()} {
+		stored, err := mem.Automations.GetAutomationRun(ctx, id)
+		if err != nil || stored.Status != storage.AutomationRunQueued {
+			t.Fatalf("run %s after blocked claims = (%+v, %v), want queued", id, stored, err)
+		}
+	}
+
+	// 3. A legitimately enrolled non-admin runner daemon with server-managed label
+	//    "prod-vm" CAN claim the prod-deploy job.
+	enrolledAgent, err := mem.Auth.RegisterAgent(ctx, storage.RegisterAgentInput{
+		Username: "fleet-worker-1", OwnerEmail: "alice@example.com", DisplayName: "Fleet Worker 1",
+	})
+	if err != nil {
+		t.Fatalf("RegisterAgent: %v", err)
+	}
+	enrolledDaemon, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
+		SubjectID: enrolledAgent.SubjectID,
+		Account:   "deployorg",
+		Name:      "fleet-box-1",
+		Runtime:   "automation-runner",
+	})
+	if err != nil {
+		t.Fatalf("RegisterDaemon: %v", err)
+	}
+	if _, err := mem.Agents.SetDaemonLabels(ctx, enrolledDaemon.GetId(), []string{"prod-vm"}); err != nil {
+		t.Fatalf("SetDaemonLabels: %v", err)
+	}
+	enrolledCtx := authctx.WithPrincipal(ctx, authctx.Principal{SubjectID: enrolledAgent.SubjectID, SubjectKind: "agent"})
+	enrolledReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg"}`)).WithContext(enrolledCtx)
+	enrolledRec := httptest.NewRecorder()
+	h.AutomationRun.ServeRunnerHTTP(enrolledRec, enrolledReq)
+	if enrolledRec.Code != http.StatusOK {
+		t.Fatalf("enrolled daemon claim = %d body=%s, want 200", enrolledRec.Code, enrolledRec.Body.String())
+	}
+	var claimedBash RunnerJob
+	if err := json.Unmarshal(enrolledRec.Body.Bytes(), &claimedBash); err != nil || claimedBash.RunID != bashRun.GetId() || claimedBash.Secrets["DEPLOY_KEY"] != "super-secret-prod-key" {
+		t.Fatalf("unexpected enrolled daemon RunnerJob: %+v (%v)", claimedBash, err)
+	}
+
+	// 4. Account admin explicitly claiming label "security-agent" with matching
+	//    harness CAN claim the agent job.
+	adminReq := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg","label":"security-agent","agent_harnesses":["claude"]}`)).WithContext(alice)
+	adminRec := httptest.NewRecorder()
+	h.AutomationRun.ServeRunnerHTTP(adminRec, adminReq)
+	if adminRec.Code != http.StatusOK {
+		t.Fatalf("admin agent claim = %d body=%s, want 200", adminRec.Code, adminRec.Body.String())
+	}
+	var claimedAgent RunnerJob
+	if err := json.Unmarshal(adminRec.Body.Bytes(), &claimedAgent); err != nil || claimedAgent.RunID != agentRun.GetId() {
+		t.Fatalf("unexpected admin agent RunnerJob: %+v (%v)", claimedAgent, err)
+	}
+}
