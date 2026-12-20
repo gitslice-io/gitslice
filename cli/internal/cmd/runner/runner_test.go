@@ -1526,16 +1526,21 @@ func TestMultiAccountInstallAndAccountStatusFilter(t *testing.T) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		gotPayloads = append(gotPayloads, body)
+		w.Header().Set(latestCLIVersionHeader, "v0.9.1")
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv(checkexec.ContainerRuntimeEnv, "")
 
-	if _, err := claimRunnerJob(context.Background(), srv.Client(), srv.URL, "dev", "tok", []string{"gitslice", "okou-ai"}, "d1", []string{"ci"}, nil, ""); err != nil {
+	_, latestCLI, err := claimRunnerJob(context.Background(), srv.Client(), srv.URL, "dev", "tok", []string{"gitslice", "okou-ai"}, "d1", []string{"ci"}, nil, "")
+	if err != nil {
 		t.Fatalf("multi-account claimRunnerJob: %v", err)
 	}
-	if _, err := claimRunnerJob(context.Background(), srv.Client(), srv.URL, "dev", "tok", nil, "d1", nil, nil, ""); err != nil {
+	if latestCLI != "v0.9.1" {
+		t.Fatalf("latestCLI = %q, want v0.9.1", latestCLI)
+	}
+	if _, _, err := claimRunnerJob(context.Background(), srv.Client(), srv.URL, "dev", "tok", nil, "d1", nil, nil, ""); err != nil {
 		t.Fatalf("auto-discovery claimRunnerJob: %v", err)
 	}
 	if len(gotPayloads) != 2 {

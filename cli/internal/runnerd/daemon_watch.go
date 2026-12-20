@@ -15,6 +15,7 @@ func (d *Daemon) markActivity() {
 func (d *Daemon) beginWork() {
 	d.idleMu.Lock()
 	d.activeWork++
+	d.activeWorkCount.Store(int32(d.activeWork))
 	d.lastActivity = time.Now()
 	d.idleMu.Unlock()
 }
@@ -24,8 +25,13 @@ func (d *Daemon) endWork() {
 	if d.activeWork > 0 {
 		d.activeWork--
 	}
+	active := d.activeWork
+	d.activeWorkCount.Store(int32(active))
 	d.lastActivity = time.Now()
 	d.idleMu.Unlock()
+	if active == 0 {
+		d.NotifyIdle()
+	}
 }
 
 func (d *Daemon) BeginWork() { d.beginWork() }

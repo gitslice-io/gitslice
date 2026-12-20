@@ -364,6 +364,89 @@ exit 0
 	}
 }
 
+func TestCheckCacheUsedBytes(t *testing.T) {
+	if _, ok := CheckCacheUsedBytes(""); ok {
+		t.Fatal("expected empty root to return ok=false")
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	if got, ok := CheckCacheUsedBytes(missing); !ok || got != 0 {
+		t.Fatalf("missing dir = (%d, %v), want (0, true)", got, ok)
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "go-build", "00"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go-build", "00", "a"), make([]byte, 1234), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go-build", "b"), make([]byte, 766), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Symlink(filepath.Join(root, "go-build", "b"), filepath.Join(root, "go-build", "link"))
+	}
+	if got, ok := CheckCacheUsedBytes(root); !ok || got != 2000 {
+		t.Fatalf("CheckCacheUsedBytes(root) = (%d, %v), want (2000, true)", got, ok)
+	}
+	regularFile := filepath.Join(root, "go-build", "b")
+	if _, ok := CheckCacheUsedBytes(regularFile); ok {
+		t.Fatal("expected non-dir file path to return ok=false")
+	}
+}
+
+func TestBuilderCacheUsedBytesAndParsing(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want int64
+		ok   bool
+	}{
+		{"0B", 0, true},
+		{"512B", 512, true},
+		{"10kB", 10000, true},
+		{"1.5GiB", 1610612736, true},
+		{"12.5GB (40%)", 12500000000, true},
+		{"256MB", 256000000, true},
+		{"", 0, false},
+		{"unknown", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := parseHumanByteSize(tc.raw)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("parseHumanByteSize(%q) = (%d, %v), want (%d, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake runtime test requires unix")
+	}
+	dir := t.TempDir()
+	fakeDocker := filepath.Join(dir, "docker")
+	dockerScript := `#!/bin/sh
+printf 'Images\t2.4GB\nContainers\t12MB\nBuild Cache\t12.5GB\n'
+`
+	if err := os.WriteFile(fakeDocker, []byte(dockerScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := BuilderCacheUsedBytes(context.Background(), RuntimeInfo{Name: "docker", Path: fakeDocker})
+	if !ok || got != 12500000000 {
+		t.Fatalf("BuilderCacheUsedBytes(docker) = (%d, %v), want (12500000000, true)", got, ok)
+	}
+
+	fakePodmanNoCache := filepath.Join(dir, "podman")
+	podmanScript := `#!/bin/sh
+printf 'Images\t1.0GB\nContainers\t0B\n'
+`
+	if err := os.WriteFile(fakePodmanNoCache, []byte(podmanScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := BuilderCacheUsedBytes(context.Background(), RuntimeInfo{Name: "podman", Path: fakePodmanNoCache}); ok {
+		t.Fatal("expected ok=false when podman df has no Build Cache row")
+	}
+	if _, ok := BuilderCacheUsedBytes(context.Background(), RuntimeInfo{Name: AppleContainerRuntimeName, Path: fakeDocker}); ok {
+		t.Fatal("expected ok=false for unsupported Apple container runtime")
+	}
+}
+
 func TestCleanupOrphanedAnonymousVolumes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fake runtime test requires unix")

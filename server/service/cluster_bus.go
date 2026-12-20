@@ -85,6 +85,14 @@ func (s *RunnerService) runClusterBus(ctx context.Context) {
 			if s.watch != nil {
 				s.watch.HandleClusterSignal(sig)
 			}
+		case clusterbus.KindCLIReleaseReady:
+			if sig.Target == "" {
+				return
+			}
+			tag := sig.Target
+			runAsync(func(sigCtx context.Context) {
+				s.handleCLIReleaseReadySignal(sigCtx, tag)
+			})
 		case clusterbus.KindBusReconnected:
 			if s.checkLogs != nil {
 				s.checkLogs.PublishAll(nil)

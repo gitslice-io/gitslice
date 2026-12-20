@@ -8,6 +8,7 @@ import (
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // standbyPollAfter is how long a detached daemon waits between polls. It sets
@@ -38,8 +39,9 @@ func (s *RunnerService) StandbyPoll(ctx context.Context, req *corev1.StandbyPoll
 		// Server is scaled-to-zero idle: no user traffic has arrived to enqueue
 		// checks, so avoid touching SQL and keep the database asleep.
 		return &corev1.StandbyPollResponse{
-			Pending:     false,
-			PollAfterMs: standbyPollAfter.Milliseconds(),
+			Pending:          false,
+			PollAfterMs:      standbyPollAfter.Milliseconds(),
+			LatestCliVersion: s.cachedLatestCLIVersion(),
 		}, nil
 	}
 	account, err := s.daemonAccountForSubject(ctx, subjectID)
@@ -88,9 +90,10 @@ func (s *RunnerService) StandbyPoll(ctx context.Context, req *corev1.StandbyPoll
 		}
 	}
 	resp := &corev1.StandbyPollResponse{
-		DaemonId:    daemon.Id,
-		Pending:     pending,
-		PollAfterMs: standbyPollAfter.Milliseconds(),
+		DaemonId:         daemon.Id,
+		Pending:          pending,
+		PollAfterMs:      standbyPollAfter.Milliseconds(),
+		LatestCliVersion: s.LatestCLIVersion(ctx),
 	}
 	if s.doorbell != nil {
 		// The daemon waits on the doorbell and polls only as a safety net
@@ -106,6 +109,9 @@ func (s *RunnerService) StandbyPoll(ctx context.Context, req *corev1.StandbyPoll
 			// stale after DaemonStaleAfter and appear offline.
 			resp.SafetyPollAfterMs = doorbellSafetyPoll.Milliseconds()
 			standbyUntil = now.Add(doorbellSafetyPoll + doorbellStandbyGrace)
+			s.trackStandbyDaemon(daemon.Id, req.GetVersion(), standbyUntil)
+		} else {
+			s.untrackStandbyDaemon(daemon.Id)
 		}
 		if err := s.Agents.SetDaemonStandby(ctx, daemon.Id, standbyUntil); err != nil {
 			return nil, grpcError(err)
@@ -122,20 +128,9 @@ func mergeRunnerMetadata(meta *corev1.RunnerMetadata, runtimes []string, allowHo
 	if meta == nil {
 		return nil
 	}
-	out := &corev1.RunnerMetadata{
-		Os:                meta.GetOs(),
-		Arch:              meta.GetArch(),
-		OsVersion:         meta.GetOsVersion(),
-		CpuCores:          meta.GetCpuCores(),
-		CpuModel:          meta.GetCpuModel(),
-		MemoryBytes:       meta.GetMemoryBytes(),
-		DiskFreeBytes:     meta.GetDiskFreeBytes(),
-		ContainerRuntimes: append([]string(nil), meta.GetContainerRuntimes()...),
-		AllowHostExec:     meta.GetAllowHostExec(),
-		CheckConcurrency:  meta.GetCheckConcurrency(),
-		Labels:            append([]string(nil), meta.GetLabels()...),
-		Hostname:          meta.GetHostname(),
-		UptimeSeconds:     meta.GetUptimeSeconds(),
+	out, ok := proto.Clone(meta).(*corev1.RunnerMetadata)
+	if !ok || out == nil {
+		return nil
 	}
 	if len(out.ContainerRuntimes) == 0 && len(runtimes) > 0 {
 		out.ContainerRuntimes = append([]string(nil), runtimes...)

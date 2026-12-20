@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"strings"
+	"sync"
+	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/activity"
@@ -28,6 +30,7 @@ type RunnerService struct {
 	Checks        storage.CheckStore
 	Automations   storage.AutomationStore
 	Notifications storage.NotificationStore
+	Releases      storage.ReleaseStore
 	ObjectStore   ObjectStore
 
 	hub           *runnerhub.Hub
@@ -44,6 +47,16 @@ type RunnerService struct {
 	leases            storage.LeaseCoordinator
 	nodeID            string
 	onCommitPublished func(targetRef string)
+
+	cliUpdateMu        sync.RWMutex
+	latestCLIVersion   string
+	latestCLICheckedAt time.Time
+
+	eventsConnsMu sync.Mutex
+	eventsConns   map[*runnerhub.DaemonConn]struct{}
+
+	standbyMu      sync.Mutex
+	standbyDaemons map[string]standbyDaemonState
 }
 
 func (s *RunnerService) activityGate() *activity.Gate {

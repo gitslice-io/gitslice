@@ -172,10 +172,11 @@ type Daemon struct {
 	pollConn            *grpc.ClientConn
 	Quiet               bool
 
-	idleMu       sync.Mutex
-	lastActivity time.Time
-	activeWork   int
-	idleShutdown bool
+	idleMu          sync.Mutex
+	lastActivity    time.Time
+	activeWork      int
+	activeWorkCount atomic.Int32
+	idleShutdown    bool
 
 	// CheckSlots bounds how many checks run at once
 	// (GITSLICE_CHECK_CONCURRENCY); nil runs every dispatched check at once.
@@ -198,6 +199,7 @@ type Daemon struct {
 	AutoUpgrade    *AutoUpgrader
 	upgradeDrain   atomic.Bool
 	upgradedBinary atomic.Value // string
+	upgradeWake    chan struct{}
 
 	// Once enables ephemeral mode: handle a single dispatched check batch,
 	// wait for terminal check updates to be acknowledged by the server, and
@@ -244,6 +246,7 @@ func NewDaemon(baseCtx context.Context, host HostCallbacks) *Daemon {
 		InstanceID:            NewInstanceID(),
 		eventRelay:            newEventRelayHub(),
 		wakeStandby:           make(chan struct{}, 1),
+		upgradeWake:           make(chan struct{}, 1),
 		connectedCh:           make(chan struct{}),
 		warmWritebackInFlight: map[string]struct{}{},
 		warmWritebackSlots:    make(chan struct{}, defaultWarmCacheWritebackWorkers),
@@ -437,6 +440,7 @@ func (d *Daemon) ServeConnection(ctx context.Context, name, runtimeName string, 
 	}()
 
 	d.SetDaemonID(ack.GetDaemonId())
+	d.notifyCLIUpdate(ack.GetLatestCliVersion())
 	lastInbound := NewInboundState(time.Now())
 	if reportOnline {
 		if d.Host.ReportOnline != nil {
@@ -541,7 +545,56 @@ func (d *Daemon) tryAutoUpgrade(ctx context.Context) bool {
 	return true
 }
 
+// notifyCLIUpdate latches a server-pushed CLI release tag and immediately
+// triggers an upgrade drain if the runner is currently idle.
+func (d *Daemon) notifyCLIUpdate(tag string) {
+	if d == nil || d.AutoUpgrade == nil || strings.TrimSpace(tag) == "" {
+		return
+	}
+	if d.AutoUpgrade.NotifyAvailable(tag) {
+		d.triggerUpgradeIfIdle()
+	}
+}
+
+// NotifyIdle signals that in-flight runner work (checks, automation jobs, or
+// event watchers) may have reached zero so any latched CLI update upgrades
+// immediately without waiting for the next periodic check interval.
+func (d *Daemon) NotifyIdle() {
+	if d == nil {
+		return
+	}
+	d.triggerUpgradeIfIdle()
+}
+
+func (d *Daemon) triggerUpgradeIfIdle() {
+	if d == nil || d.AutoUpgrade == nil || !d.AutoUpgrade.HasPending() || !d.ChecksIdle() {
+		return
+	}
+	if d.upgradeWake != nil {
+		select {
+		case d.upgradeWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func (d *Daemon) runAutoUpgradeWatch(ctx context.Context, cancelConn context.CancelFunc) {
+	tryDrain := func() bool {
+		if !d.AutoUpgrade.Due() || !d.ChecksIdle() {
+			return false
+		}
+		// Close the Connect stream cleanly first so the server cannot
+		// dispatch a new check while the binary is being replaced.
+		d.upgradeDrain.Store(true)
+		cancelConn()
+		return true
+	}
+	// If the server already advertised a newer release at registration time
+	// (or a pending update was latched before reconnect), upgrade immediately
+	// when idle without waiting for a ticker.
+	if d.AutoUpgrade.HasPending() && tryDrain() {
+		return
+	}
 	every := min(max(d.AutoUpgrade.Interval()/4, 5*time.Second), 5*time.Minute)
 	if d.AutoUpgrade.Interval() < every {
 		every = max(d.AutoUpgrade.Interval(), 10*time.Millisecond)
@@ -552,15 +605,14 @@ func (d *Daemon) runAutoUpgradeWatch(ctx context.Context, cancelConn context.Can
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			if !d.AutoUpgrade.Due() || !d.ChecksIdle() {
-				continue
+		case <-d.upgradeWake:
+			if tryDrain() {
+				return
 			}
-			// Close the Connect stream cleanly first so the server cannot
-			// dispatch a new check while the binary is being replaced.
-			d.upgradeDrain.Store(true)
-			cancelConn()
-			return
+		case <-ticker.C:
+			if tryDrain() {
+				return
+			}
 		}
 	}
 }

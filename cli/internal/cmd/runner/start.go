@@ -341,6 +341,10 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 		daemon.ExternalBusy = func() bool {
 			return activeRuns.Count() > 0
 		}
+		activeRuns.SetOnIdle(func() {
+			runnerd.InvalidateRunnerCacheUsageCache()
+			daemon.NotifyIdle()
+		})
 	}
 	if !in.EventsOnly {
 		concurrency := in.Concurrency

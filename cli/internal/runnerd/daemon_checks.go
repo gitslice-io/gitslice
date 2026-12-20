@@ -29,7 +29,9 @@ func (d *Daemon) HandleRunChecks(req *corev1.RunChecks) {
 	d.activeCheckHandlers.Add(1)
 	defer func() {
 		d.activeCheckHandlers.Add(-1)
+		InvalidateRunnerCacheUsageCache()
 		d.maybeTriggerDiskMaintenance()
+		d.NotifyIdle()
 	}()
 	baseCtx := d.checkBaseContext()
 	serverAddr, err := ResolveRunChecksServerAddr(d.Host.ServerAddr, req.GetServerAddr())

@@ -24,7 +24,7 @@ const (
 )
 
 func (d *Daemon) ChecksIdle() bool {
-	if d.activeCheckHandlers.Load() > 0 || d.HasEventSubscribers() || (d.ExternalBusy != nil && d.ExternalBusy()) {
+	if d.activeWorkCount.Load() > 0 || d.activeCheckHandlers.Load() > 0 || d.HasEventSubscribers() || (d.ExternalBusy != nil && d.ExternalBusy()) {
 		return false
 	}
 	d.mu.Lock()
@@ -73,8 +73,10 @@ func (d *Daemon) TryDetach(ctx context.Context) DetachResult {
 	case err != nil:
 		return DetachLater
 	case resp.GetPending():
+		d.notifyCLIUpdate(resp.GetLatestCliVersion())
 		return DetachLater
 	}
+	d.notifyCLIUpdate(resp.GetLatestCliVersion())
 	d.mu.Lock()
 	if !d.ChecksIdleLocked() {
 		d.mu.Unlock()
@@ -91,7 +93,7 @@ func (d *Daemon) TryDetach(ctx context.Context) DetachResult {
 
 // ChecksIdleLocked must be called with d.mu held.
 func (d *Daemon) ChecksIdleLocked() bool {
-	if d.activeCheckHandlers.Load() > 0 || d.HasEventSubscribers() || (d.ExternalBusy != nil && d.ExternalBusy()) {
+	if d.activeWorkCount.Load() > 0 || d.activeCheckHandlers.Load() > 0 || d.HasEventSubscribers() || (d.ExternalBusy != nil && d.ExternalBusy()) {
 		return false
 	}
 	return len(d.checkRuns) == 0 && len(d.checkRunOutboxes) == 0
@@ -140,10 +142,12 @@ func (d *Daemon) Standby(ctx context.Context) error {
 			wait = StandbyRetryWait(failures)
 			d.say(fmt.Sprintf("standby poll failed: %v; trying again in %s", err, wait.Round(time.Second)))
 		case resp.GetPending():
+			d.notifyCLIUpdate(resp.GetLatestCliVersion())
 			d.say("a check is queued: connecting")
 			d.notifyStandbyChange()
 			return nil
 		default:
+			d.notifyCLIUpdate(resp.GetLatestCliVersion())
 			failures = 0
 			if resp.GetPollAfterMs() > 0 {
 				wait = time.Duration(resp.GetPollAfterMs()) * time.Millisecond

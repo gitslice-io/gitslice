@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gitslice.io/gitslice/contracts/clientversion"
 	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
@@ -39,6 +40,46 @@ type Service struct {
 	Agents      storage.AgentStore
 	Releases    storage.ReleaseStore
 	ObjectStore objectstore.Store
+	// OnCLIReleaseReady is invoked when a non-draft, non-prerelease gs CLI
+	// release on gitslice/cli has its checksums.txt uploaded (the final asset
+	// published by release workflows), enabling event-driven runner upgrades.
+	OnCLIReleaseReady func(ctx context.Context, tag string)
+}
+
+const (
+	cliReleaseAccount   = "gitslice"
+	cliReleaseSlice     = "cli"
+	cliReleaseChecksums = "checksums.txt"
+)
+
+func (s *Service) maybeNotifyCLIReleaseReady(ctx context.Context, rel *corev1.Release, uploadedAssetName string) {
+	if s == nil || s.OnCLIReleaseReady == nil || rel == nil {
+		return
+	}
+	if rel.GetDraft() || rel.GetPrerelease() {
+		return
+	}
+	ref := rel.GetSlice()
+	if ref == nil || !strings.EqualFold(strings.TrimSpace(ref.GetAccount()), cliReleaseAccount) || !strings.EqualFold(strings.TrimSpace(ref.GetSlice()), cliReleaseSlice) {
+		return
+	}
+	normTag, ok := clientversion.NormalizeSemver(strings.TrimSpace(rel.GetTagName()))
+	if !ok || strings.Contains(normTag, "-") {
+		return
+	}
+	ready := strings.EqualFold(strings.TrimSpace(uploadedAssetName), cliReleaseChecksums)
+	if !ready {
+		for _, a := range rel.GetAssets() {
+			if a != nil && strings.EqualFold(strings.TrimSpace(a.GetName()), cliReleaseChecksums) {
+				ready = true
+				break
+			}
+		}
+	}
+	if !ready {
+		return
+	}
+	s.OnCLIReleaseReady(ctx, normTag)
 }
 
 func releaseAssetObjectKey(sha256Hex string) string {
@@ -226,6 +267,9 @@ func (s *Service) UpdateRelease(ctx context.Context, req *corev1.UpdateReleaseRe
 	if err := s.resolveReleaseUsers(ctx, updated); err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	if rel.GetDraft() && !updated.GetDraft() {
+		s.maybeNotifyCLIReleaseReady(ctx, updated, "")
+	}
 	return updated, nil
 }
 
@@ -297,6 +341,7 @@ func (s *Service) UploadReleaseAsset(ctx context.Context, req *corev1.UploadRele
 			asset.UploadedByUsername = u
 		}
 	}
+	s.maybeNotifyCLIReleaseReady(ctx, rel, name)
 	return asset, nil
 }
 
@@ -445,6 +490,7 @@ func (s *Service) ServeAssetHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to record asset", http.StatusInternalServerError)
 			return
 		}
+		s.maybeNotifyCLIReleaseReady(ctx, rel, assetName)
 		w.WriteHeader(http.StatusCreated)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

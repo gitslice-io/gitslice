@@ -75,6 +75,22 @@ func runCIRunners(app clibase.App, ctx context.Context, opts clibase.Options, ac
 							item.MemoryBytes = m.GetMemoryBytes()
 							item.DiskFreeBytes = m.GetDiskFreeBytes()
 							item.ContainerRuntimes = append([]string(nil), m.GetContainerRuntimes()...)
+							if m.CheckCacheMaxBytes != nil {
+								v := *m.CheckCacheMaxBytes
+								item.CheckCacheMaxBytes = &v
+							}
+							if m.CheckCacheUsedBytes != nil {
+								v := *m.CheckCacheUsedBytes
+								item.CheckCacheUsedBytes = &v
+							}
+							if m.BuilderCacheMaxBytes != nil {
+								v := *m.BuilderCacheMaxBytes
+								item.BuilderCacheMaxBytes = &v
+							}
+							if m.BuilderCacheUsedBytes != nil {
+								v := *m.BuilderCacheUsedBytes
+								item.BuilderCacheUsedBytes = &v
+							}
 						}
 					}
 					details = append(details, item)

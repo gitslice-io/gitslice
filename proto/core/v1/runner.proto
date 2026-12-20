@@ -109,6 +109,18 @@ message RunnerMetadata {
   repeated string agent_harnesses = 14;
   // agent_sandbox reports the agent execution sandbox mode ("host" or "container").
   string agent_sandbox = 15;
+  // check_cache_max_bytes is the configured check-cache byte cap
+  // (0 means unlimited/off; unset means unreported by an older runner).
+  optional int64 check_cache_max_bytes = 16;
+  // check_cache_used_bytes is the current regular-file bytes under the
+  // runner's check-cache directory (unset when unreported).
+  optional int64 check_cache_used_bytes = 17;
+  // builder_cache_max_bytes is the configured container builder cache byte cap
+  // (0 means unlimited/off; unset means unreported by an older runner).
+  optional int64 builder_cache_max_bytes = 18;
+  // builder_cache_used_bytes is the current container builder cache usage in
+  // bytes (unset when unavailable or unreported).
+  optional int64 builder_cache_used_bytes = 19;
 }
 
 message RunnerStatsSummary {
@@ -254,6 +266,10 @@ message StandbyPollResponse {
   string doorbell_url = 4;
   string doorbell_token = 5;
   int64 safety_poll_after_ms = 6;
+  // latest_cli_version is the newest published gs CLI release tag known to the
+  // server (e.g. "v0.4.50"), empty when unknown. Runners use this to trigger an
+  // immediate idle auto-upgrade without separate periodic release polling.
+  string latest_cli_version = 7;
 }
 
 message RegisterDaemon {
@@ -294,7 +310,14 @@ message ServerMessage {
     // cancel_automation_run instructs a connected runner daemon to cancel an
     // in-flight local automation run immediately.
     CancelAutomationRun cancel_automation_run = 14;
+    // cli_update_available pushes a newly published gs CLI release tag to
+    // connected runners so they upgrade immediately once idle.
+    CliUpdateAvailable cli_update_available = 15;
   }
+}
+
+message CliUpdateAvailable {
+  string latest_version = 1;
 }
 
 message RunnerJobReady {
@@ -310,6 +333,9 @@ message CancelAutomationRun {
 
 message DaemonRegistered {
   string daemon_id = 1;
+  // latest_cli_version is the newest published gs CLI release tag known to the
+  // server at registration time (empty when unknown).
+  string latest_cli_version = 2;
 }
 
 message Ping {}

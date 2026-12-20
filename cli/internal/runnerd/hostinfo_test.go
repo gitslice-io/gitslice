@@ -4,7 +4,9 @@ import (
 	"reflect"
 	"runtime"
 	"testing"
+	"time"
 
+	"gitslice.io/gitslice/cli/internal/checkexec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -139,5 +141,145 @@ func TestDefaultCheckConcurrencyForAndCheckSlotsFor(t *testing.T) {
 	}
 	if got := CheckSlotsFor(-1); got != nil {
 		t.Fatalf("CheckSlotsFor(-1) = %v, want nil", got)
+	}
+}
+
+func TestCollectRunnerMetadataCacheTelemetryAndTTL(t *testing.T) {
+	origNow := runnerCacheNowFn
+	origCheck := measureCheckCacheUsedFn
+	origBuilder := measureBuilderCacheUsedFn
+	t.Cleanup(func() {
+		runnerCacheNowFn = origNow
+		measureCheckCacheUsedFn = origCheck
+		measureBuilderCacheUsedFn = origBuilder
+		runnerCacheUsage.mu.Lock()
+		runnerCacheUsage.hasSnapshot = false
+		runnerCacheUsage.invalidated = false
+		runnerCacheUsage.checkUsed = nil
+		runnerCacheUsage.builderUsed = nil
+		runnerCacheUsage.mu.Unlock()
+	})
+
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	runnerCacheNowFn = func() time.Time { return now }
+
+	checkCalls := 0
+	builderCalls := 0
+	var checkBytes int64 = 18 << 30
+	var builderBytes int64 = 12 << 30
+	measureCheckCacheUsedFn = func() *int64 {
+		checkCalls++
+		return int64Ptr(checkBytes)
+	}
+	measureBuilderCacheUsedFn = func([]string) *int64 {
+		builderCalls++
+		return int64Ptr(builderBytes)
+	}
+	runnerCacheUsage.mu.Lock()
+	runnerCacheUsage.hasSnapshot = false
+	runnerCacheUsage.invalidated = false
+	runnerCacheUsage.mu.Unlock()
+
+	// Configured explicit caps (200g / 50g).
+	t.Setenv(checkexec.CheckCacheMaxEnv, "200g")
+	t.Setenv(checkexec.BuilderCacheMaxEnv, "50g")
+	meta := CollectRunnerMetadata(nil, []string{"docker"}, false, 2)
+	if meta.CheckCacheMaxBytes == nil || *meta.CheckCacheMaxBytes != 200<<30 {
+		t.Fatalf("CheckCacheMaxBytes = %v, want %d", meta.CheckCacheMaxBytes, int64(200<<30))
+	}
+	if meta.BuilderCacheMaxBytes == nil || *meta.BuilderCacheMaxBytes != 50<<30 {
+		t.Fatalf("BuilderCacheMaxBytes = %v, want %d", meta.BuilderCacheMaxBytes, int64(50<<30))
+	}
+	if meta.CheckCacheUsedBytes == nil || *meta.CheckCacheUsedBytes != 18<<30 {
+		t.Fatalf("CheckCacheUsedBytes = %v, want %d", meta.CheckCacheUsedBytes, int64(18<<30))
+	}
+	if meta.BuilderCacheUsedBytes == nil || *meta.BuilderCacheUsedBytes != 12<<30 {
+		t.Fatalf("BuilderCacheUsedBytes = %v, want %d", meta.BuilderCacheUsedBytes, int64(12<<30))
+	}
+	if checkCalls != 1 || builderCalls != 1 {
+		t.Fatalf("initial measure calls = (%d, %d), want (1, 1)", checkCalls, builderCalls)
+	}
+
+	// Within TTL (30s): usage stays cached without re-measuring, while max caps
+	// still reflect current config (0/"off" => explicit 0 = unlimited).
+	now = now.Add(30 * time.Second)
+	checkBytes = 99 << 30
+	t.Setenv(checkexec.CheckCacheMaxEnv, "off")
+	t.Setenv(checkexec.BuilderCacheMaxEnv, "0")
+	meta2 := CollectRunnerMetadata(nil, []string{"docker"}, false, 2)
+	if checkCalls != 1 || builderCalls != 1 {
+		t.Fatalf("cached measure calls = (%d, %d), want (1, 1)", checkCalls, builderCalls)
+	}
+	if meta2.CheckCacheMaxBytes == nil || *meta2.CheckCacheMaxBytes != 0 {
+		t.Fatalf("CheckCacheMaxBytes(off) = %v, want non-nil 0", meta2.CheckCacheMaxBytes)
+	}
+	if meta2.BuilderCacheMaxBytes == nil || *meta2.BuilderCacheMaxBytes != 0 {
+		t.Fatalf("BuilderCacheMaxBytes(0) = %v, want non-nil 0", meta2.BuilderCacheMaxBytes)
+	}
+	if meta2.CheckCacheUsedBytes == nil || *meta2.CheckCacheUsedBytes != 18<<30 {
+		t.Fatalf("expected cached CheckCacheUsedBytes 18GiB, got %v", meta2.CheckCacheUsedBytes)
+	}
+
+	// InvalidateCache forces immediate refresh even inside TTL.
+	InvalidateRunnerCacheUsageCache()
+	meta3 := CollectRunnerMetadata(nil, []string{"docker"}, false, 2)
+	if checkCalls != 2 || builderCalls != 2 {
+		t.Fatalf("after invalidate calls = (%d, %d), want (2, 2)", checkCalls, builderCalls)
+	}
+	if meta3.CheckCacheUsedBytes == nil || *meta3.CheckCacheUsedBytes != 99<<30 {
+		t.Fatalf("refreshed CheckCacheUsedBytes = %v, want 99GiB", meta3.CheckCacheUsedBytes)
+	}
+
+	// After TTL expires, refreshes automatically; invalid env leaves max nil.
+	now = now.Add(runnerCacheUsageTTL + time.Second)
+	t.Setenv(checkexec.CheckCacheMaxEnv, "not-a-size")
+	t.Setenv(checkexec.BuilderCacheMaxEnv, "bogus")
+	meta4 := CollectRunnerMetadata(nil, []string{"docker"}, false, 2)
+	if checkCalls != 3 || builderCalls != 3 {
+		t.Fatalf("after TTL calls = (%d, %d), want (3, 3)", checkCalls, builderCalls)
+	}
+	if meta4.CheckCacheMaxBytes != nil || meta4.BuilderCacheMaxBytes != nil {
+		t.Fatalf("malformed env should leave max nil, got check=%v builder=%v", meta4.CheckCacheMaxBytes, meta4.BuilderCacheMaxBytes)
+	}
+}
+
+func TestFormatRunnerCacheSummaryAndSpec(t *testing.T) {
+	if got := FormatRunnerCacheSummary(&corev1.RunnerMetadata{}); got != "" {
+		t.Fatalf("empty cache summary = %q, want empty", got)
+	}
+	checkUsed := int64(18 << 30)
+	checkMax := int64(200 << 30)
+	builderUsed := int64(12 << 30)
+	builderMax := int64(50 << 30)
+	zero := int64(0)
+
+	got := FormatRunnerCacheSummary(&corev1.RunnerMetadata{
+		CheckCacheUsedBytes:   &checkUsed,
+		CheckCacheMaxBytes:    &checkMax,
+		BuilderCacheUsedBytes: &builderUsed,
+		BuilderCacheMaxBytes:  &builderMax,
+	})
+	if want := "check 18 GiB / 200 GiB, builder 12 GiB / 50 GiB"; got != want {
+		t.Fatalf("FormatRunnerCacheSummary = %q, want %q", got, want)
+	}
+
+	gotUnlimited := FormatRunnerCacheSummary(&corev1.RunnerMetadata{
+		CheckCacheUsedBytes:  &zero,
+		CheckCacheMaxBytes:   &zero,
+		BuilderCacheMaxBytes: &builderMax,
+	})
+	if want := "check 0 B / unlimited, builder 50 GiB max"; gotUnlimited != want {
+		t.Fatalf("FormatRunnerCacheSummary(unlimited) = %q, want %q", gotUnlimited, want)
+	}
+
+	spec := FormatRunnerSpec(&corev1.RunnerMetadata{
+		Os:                  "linux",
+		Arch:                "amd64",
+		CpuCores:            4,
+		CheckCacheUsedBytes: &checkUsed,
+		CheckCacheMaxBytes:  &checkMax,
+	})
+	if want := "linux · amd64 · 4c · cache check 18 GiB / 200 GiB"; spec != want {
+		t.Fatalf("FormatRunnerSpec(with cache) = %q, want %q", spec, want)
 	}
 }

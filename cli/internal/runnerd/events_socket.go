@@ -468,6 +468,7 @@ func (d *Daemon) serveLocalEventConn(ctx context.Context, conn net.Conn) {
 	defer func() {
 		d.eventRelay.remove(sub.id)
 		d.syncEventSubscriptions(ctx)
+		d.NotifyIdle()
 	}()
 
 	if !writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: true, DaemonID: daemonID}) {

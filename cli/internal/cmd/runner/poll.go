@@ -239,7 +239,10 @@ func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibas
 			shouldClaim = false
 		}
 		if shouldClaim {
-			job, err := claimRunnerJob(runCtx, client, baseURL, app.Version(), cfg.Token, accounts, daemonID, labels, aOpts.Harnesses, aOpts.Sandbox)
+			job, latestCLI, err := claimRunnerJob(runCtx, client, baseURL, app.Version(), cfg.Token, accounts, daemonID, labels, aOpts.Harnesses, aOpts.Sandbox)
+			if latestCLI != "" && upgrader != nil {
+				upgrader.NotifyAvailable(latestCLI)
+			}
 			if err != nil {
 				if runCtx.Err() != nil {
 					return nil
@@ -273,6 +276,11 @@ func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibas
 				}
 				if once {
 					return nil
+				}
+				if upgrader != nil && upgrader.HasPending() {
+					if _, binPath, upgraded := upgrader.MaybeUpgrade(runCtx); upgraded {
+						return runnerd.RestartUpgradedRunner(binPath, os.Args, os.Environ())
+					}
 				}
 				continue
 			} else if once {
@@ -336,7 +344,9 @@ func ServerHTTPBaseURL(serverAddr string, allowInsecure bool) string {
 	return "https://" + addr
 }
 
-func claimRunnerJob(ctx context.Context, client *http.Client, baseURL, version, token string, accounts []string, daemonID string, labels []string, agentHarnesses []string, agentSandbox string) (*runnerClaimJob, error) {
+const latestCLIVersionHeader = "X-Gitslice-Latest-CLI-Version"
+
+func claimRunnerJob(ctx context.Context, client *http.Client, baseURL, version, token string, accounts []string, daemonID string, labels []string, agentHarnesses []string, agentSandbox string) (*runnerClaimJob, string, error) {
 	payload := map[string]any{
 		"version": version,
 	}
@@ -365,27 +375,28 @@ func claimRunnerJob(ctx context.Context, client *http.Client, baseURL, version, 
 	body, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/automation-runner/claim", bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer resp.Body.Close()
+	latestCLI := strings.TrimSpace(resp.Header.Get(latestCLIVersionHeader))
 	if resp.StatusCode == http.StatusNoContent {
-		return nil, nil
+		return nil, latestCLI, nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return nil, latestCLI, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 	var job runnerClaimJob
 	if err := json.NewDecoder(resp.Body).Decode(&job); err != nil {
-		return nil, err
+		return nil, latestCLI, err
 	}
-	return &job, nil
+	return &job, latestCLI, nil
 }
 
 func executeRunnerJob(ctx context.Context, client *http.Client, baseURL string, job *runnerClaimJob) error {

@@ -18,21 +18,25 @@ import (
 const runnerPresenceRefreshInterval = 30 * time.Second
 
 type runnerClaimMetadata struct {
-	OS                string   `json:"os,omitempty"`
-	Arch              string   `json:"arch,omitempty"`
-	OSVersion         string   `json:"os_version,omitempty"`
-	CPUCores          int32    `json:"cpu_cores,omitempty"`
-	CPUModel          string   `json:"cpu_model,omitempty"`
-	MemoryBytes       int64    `json:"memory_bytes,omitempty"`
-	DiskFreeBytes     int64    `json:"disk_free_bytes,omitempty"`
-	ContainerRuntimes []string `json:"container_runtimes,omitempty"`
-	AllowHostExec     bool     `json:"allow_host_exec,omitempty"`
-	CheckConcurrency  int32    `json:"check_concurrency,omitempty"`
-	Labels            []string `json:"labels,omitempty"`
-	Hostname          string   `json:"hostname,omitempty"`
-	UptimeSeconds     int64    `json:"uptime_seconds,omitempty"`
-	AgentHarnesses    []string `json:"agent_harnesses,omitempty"`
-	AgentSandbox      string   `json:"agent_sandbox,omitempty"`
+	OS                    string   `json:"os,omitempty"`
+	Arch                  string   `json:"arch,omitempty"`
+	OSVersion             string   `json:"os_version,omitempty"`
+	CPUCores              int32    `json:"cpu_cores,omitempty"`
+	CPUModel              string   `json:"cpu_model,omitempty"`
+	MemoryBytes           int64    `json:"memory_bytes,omitempty"`
+	DiskFreeBytes         int64    `json:"disk_free_bytes,omitempty"`
+	ContainerRuntimes     []string `json:"container_runtimes,omitempty"`
+	AllowHostExec         bool     `json:"allow_host_exec,omitempty"`
+	CheckConcurrency      int32    `json:"check_concurrency,omitempty"`
+	Labels                []string `json:"labels,omitempty"`
+	Hostname              string   `json:"hostname,omitempty"`
+	UptimeSeconds         int64    `json:"uptime_seconds,omitempty"`
+	AgentHarnesses        []string `json:"agent_harnesses,omitempty"`
+	AgentSandbox          string   `json:"agent_sandbox,omitempty"`
+	CheckCacheMaxBytes    *int64   `json:"check_cache_max_bytes,omitempty"`
+	CheckCacheUsedBytes   *int64   `json:"check_cache_used_bytes,omitempty"`
+	BuilderCacheMaxBytes  *int64   `json:"builder_cache_max_bytes,omitempty"`
+	BuilderCacheUsedBytes *int64   `json:"builder_cache_used_bytes,omitempty"`
 }
 
 type runnerClaimRequest struct {
@@ -247,6 +251,11 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 		return
 	}
 	accounts := normalizeAccountSlugs(req.Account, req.Accounts)
+	if s.latestCLIVersion != nil {
+		if latest := strings.TrimSpace(s.latestCLIVersion(r.Context())); latest != "" {
+			w.Header().Set(HeaderLatestCLIVersion, latest)
+		}
+	}
 	if len(accounts) == 0 {
 		daemonID := strings.TrimSpace(req.DaemonID)
 		if daemonID == "" {
@@ -437,21 +446,25 @@ func (m *runnerClaimMetadata) toProto(extraLabel string, extraLabels []string) *
 	var out corev1.RunnerMetadata
 	if m != nil {
 		out = corev1.RunnerMetadata{
-			Os:                m.OS,
-			Arch:              m.Arch,
-			OsVersion:         m.OSVersion,
-			CpuCores:          m.CPUCores,
-			CpuModel:          m.CPUModel,
-			MemoryBytes:       m.MemoryBytes,
-			DiskFreeBytes:     m.DiskFreeBytes,
-			ContainerRuntimes: append([]string(nil), m.ContainerRuntimes...),
-			AllowHostExec:     m.AllowHostExec,
-			CheckConcurrency:  m.CheckConcurrency,
-			Labels:            append([]string(nil), m.Labels...),
-			Hostname:          m.Hostname,
-			UptimeSeconds:     m.UptimeSeconds,
-			AgentHarnesses:    append([]string(nil), m.AgentHarnesses...),
-			AgentSandbox:      m.AgentSandbox,
+			Os:                    m.OS,
+			Arch:                  m.Arch,
+			OsVersion:             m.OSVersion,
+			CpuCores:              m.CPUCores,
+			CpuModel:              m.CPUModel,
+			MemoryBytes:           m.MemoryBytes,
+			DiskFreeBytes:         m.DiskFreeBytes,
+			ContainerRuntimes:     append([]string(nil), m.ContainerRuntimes...),
+			AllowHostExec:         m.AllowHostExec,
+			CheckConcurrency:      m.CheckConcurrency,
+			Labels:                append([]string(nil), m.Labels...),
+			Hostname:              m.Hostname,
+			UptimeSeconds:         m.UptimeSeconds,
+			AgentHarnesses:        append([]string(nil), m.AgentHarnesses...),
+			AgentSandbox:          m.AgentSandbox,
+			CheckCacheMaxBytes:    m.CheckCacheMaxBytes,
+			CheckCacheUsedBytes:   m.CheckCacheUsedBytes,
+			BuilderCacheMaxBytes:  m.BuilderCacheMaxBytes,
+			BuilderCacheUsedBytes: m.BuilderCacheUsedBytes,
 		}
 	}
 	if strings.TrimSpace(extraLabel) != "" {

@@ -15,20 +15,24 @@ type chooseUsernameOutput struct {
 }
 
 type ciRunnerDetail struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name,omitempty"`
-	Status            string   `json:"status,omitempty"`
-	Runtime           string   `json:"runtime,omitempty"`
-	Version           string   `json:"version,omitempty"`
-	Spec              string   `json:"spec,omitempty"`
-	OS                string   `json:"os,omitempty"`
-	Arch              string   `json:"arch,omitempty"`
-	OSVersion         string   `json:"os_version,omitempty"`
-	CPUCores          int32    `json:"cpu_cores,omitempty"`
-	MemoryBytes       int64    `json:"memory_bytes,omitempty"`
-	DiskFreeBytes     int64    `json:"disk_free_bytes,omitempty"`
-	ContainerRuntimes []string `json:"container_runtimes,omitempty"`
-	Labels            []string `json:"labels,omitempty"`
+	ID                    string   `json:"id"`
+	Name                  string   `json:"name,omitempty"`
+	Status                string   `json:"status,omitempty"`
+	Runtime               string   `json:"runtime,omitempty"`
+	Version               string   `json:"version,omitempty"`
+	Spec                  string   `json:"spec,omitempty"`
+	OS                    string   `json:"os,omitempty"`
+	Arch                  string   `json:"arch,omitempty"`
+	OSVersion             string   `json:"os_version,omitempty"`
+	CPUCores              int32    `json:"cpu_cores,omitempty"`
+	MemoryBytes           int64    `json:"memory_bytes,omitempty"`
+	DiskFreeBytes         int64    `json:"disk_free_bytes,omitempty"`
+	ContainerRuntimes     []string `json:"container_runtimes,omitempty"`
+	Labels                []string `json:"labels,omitempty"`
+	CheckCacheMaxBytes    *int64   `json:"check_cache_max_bytes,omitempty"`
+	CheckCacheUsedBytes   *int64   `json:"check_cache_used_bytes,omitempty"`
+	BuilderCacheMaxBytes  *int64   `json:"builder_cache_max_bytes,omitempty"`
+	BuilderCacheUsedBytes *int64   `json:"builder_cache_used_bytes,omitempty"`
 }
 
 type ciRunnersOutput struct {

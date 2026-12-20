@@ -115,21 +115,25 @@ func (d Deps) envServerAddr(app clibase.App) func() string {
 
 // MetadataOutput is the structured JSON representation of runner host metadata.
 type MetadataOutput struct {
-	OS                string   `json:"os,omitempty"`
-	Arch              string   `json:"arch,omitempty"`
-	OSVersion         string   `json:"os_version,omitempty"`
-	CPUCores          int32    `json:"cpu_cores,omitempty"`
-	CPUModel          string   `json:"cpu_model,omitempty"`
-	MemoryBytes       int64    `json:"memory_bytes,omitempty"`
-	DiskFreeBytes     int64    `json:"disk_free_bytes,omitempty"`
-	ContainerRuntimes []string `json:"container_runtimes,omitempty"`
-	AllowHostExec     bool     `json:"allow_host_exec,omitempty"`
-	CheckConcurrency  int32    `json:"check_concurrency,omitempty"`
-	Labels            []string `json:"labels,omitempty"`
-	Hostname          string   `json:"hostname,omitempty"`
-	UptimeSeconds     int64    `json:"uptime_seconds,omitempty"`
-	AgentHarnesses    []string `json:"agent_harnesses,omitempty"`
-	AgentSandbox      string   `json:"agent_sandbox,omitempty"`
+	OS                    string   `json:"os,omitempty"`
+	Arch                  string   `json:"arch,omitempty"`
+	OSVersion             string   `json:"os_version,omitempty"`
+	CPUCores              int32    `json:"cpu_cores,omitempty"`
+	CPUModel              string   `json:"cpu_model,omitempty"`
+	MemoryBytes           int64    `json:"memory_bytes,omitempty"`
+	DiskFreeBytes         int64    `json:"disk_free_bytes,omitempty"`
+	ContainerRuntimes     []string `json:"container_runtimes,omitempty"`
+	AllowHostExec         bool     `json:"allow_host_exec,omitempty"`
+	CheckConcurrency      int32    `json:"check_concurrency,omitempty"`
+	Labels                []string `json:"labels,omitempty"`
+	Hostname              string   `json:"hostname,omitempty"`
+	UptimeSeconds         int64    `json:"uptime_seconds,omitempty"`
+	AgentHarnesses        []string `json:"agent_harnesses,omitempty"`
+	AgentSandbox          string   `json:"agent_sandbox,omitempty"`
+	CheckCacheMaxBytes    *int64   `json:"check_cache_max_bytes,omitempty"`
+	CheckCacheUsedBytes   *int64   `json:"check_cache_used_bytes,omitempty"`
+	BuilderCacheMaxBytes  *int64   `json:"builder_cache_max_bytes,omitempty"`
+	BuilderCacheUsedBytes *int64   `json:"builder_cache_used_bytes,omitempty"`
 }
 
 // StatsSummaryOutput is the structured JSON summary of runner check statistics.
@@ -187,22 +191,34 @@ func metadataToOutput(m *corev1.RunnerMetadata) *MetadataOutput {
 		return nil
 	}
 	return &MetadataOutput{
-		OS:                m.GetOs(),
-		Arch:              m.GetArch(),
-		OSVersion:         m.GetOsVersion(),
-		CPUCores:          m.GetCpuCores(),
-		CPUModel:          m.GetCpuModel(),
-		MemoryBytes:       m.GetMemoryBytes(),
-		DiskFreeBytes:     m.GetDiskFreeBytes(),
-		ContainerRuntimes: append([]string(nil), m.GetContainerRuntimes()...),
-		AllowHostExec:     m.GetAllowHostExec(),
-		CheckConcurrency:  m.GetCheckConcurrency(),
-		Labels:            append([]string(nil), m.GetLabels()...),
-		Hostname:          m.GetHostname(),
-		UptimeSeconds:     m.GetUptimeSeconds(),
-		AgentHarnesses:    append([]string(nil), m.GetAgentHarnesses()...),
-		AgentSandbox:      m.GetAgentSandbox(),
+		OS:                    m.GetOs(),
+		Arch:                  m.GetArch(),
+		OSVersion:             m.GetOsVersion(),
+		CPUCores:              m.GetCpuCores(),
+		CPUModel:              m.GetCpuModel(),
+		MemoryBytes:           m.GetMemoryBytes(),
+		DiskFreeBytes:         m.GetDiskFreeBytes(),
+		ContainerRuntimes:     append([]string(nil), m.GetContainerRuntimes()...),
+		AllowHostExec:         m.GetAllowHostExec(),
+		CheckConcurrency:      m.GetCheckConcurrency(),
+		Labels:                append([]string(nil), m.GetLabels()...),
+		Hostname:              m.GetHostname(),
+		UptimeSeconds:         m.GetUptimeSeconds(),
+		AgentHarnesses:        append([]string(nil), m.GetAgentHarnesses()...),
+		AgentSandbox:          m.GetAgentSandbox(),
+		CheckCacheMaxBytes:    cloneOptionalInt64(m.CheckCacheMaxBytes),
+		CheckCacheUsedBytes:   cloneOptionalInt64(m.CheckCacheUsedBytes),
+		BuilderCacheMaxBytes:  cloneOptionalInt64(m.BuilderCacheMaxBytes),
+		BuilderCacheUsedBytes: cloneOptionalInt64(m.BuilderCacheUsedBytes),
 	}
+}
+
+func cloneOptionalInt64(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 func statsSummaryToOutput(s *corev1.RunnerStatsSummary) *StatsSummaryOutput {

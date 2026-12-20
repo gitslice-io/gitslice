@@ -81,6 +81,8 @@ type AutoUpgrader struct {
 
 	mu                  sync.Mutex
 	lastChecked         time.Time
+	pendingTag          string
+	state               autoUpgradeState
 	permanentlyDisabled bool
 }
 
@@ -163,11 +165,66 @@ func (u *AutoUpgrader) Interval() time.Duration {
 	return u.cfg.Interval
 }
 
-// Due reports whether enough time has elapsed since the last check to probe for
-// a newer release.
+// NotifyAvailable records a release tag advertised over a server push or
+// long-poll channel. It returns true when tag is a newer upgrade candidate
+// that is not currently suppressed by retry backoff and can upgrade as soon as
+// the runner is idle. When the advertised tag matches or is older than the
+// running version, it marks the periodic check window satisfied so the runner
+// avoids redundant HTTP polling.
+func (u *AutoUpgrader) NotifyAvailable(tag string) bool {
+	if !u.Enabled() {
+		return false
+	}
+	tag = strings.TrimSpace(tag)
+	if tag == "" || selfupdate.ValidateReleaseTag(tag) != nil {
+		return false
+	}
+	now := u.now()
+	if !u.isUpgradeCandidate(tag) {
+		u.mu.Lock()
+		if !u.permanentlyDisabled {
+			u.lastChecked = now
+		}
+		u.mu.Unlock()
+		return false
+	}
+	u.mu.Lock()
+	if u.permanentlyDisabled {
+		u.mu.Unlock()
+		return false
+	}
+	if u.pendingTag == "" || selfupdate.NewerVersion(tag, u.pendingTag) || (isDevRunnerVersion(u.cfg.CurrentVersion) && u.pendingTag != tag) {
+		u.pendingTag = tag
+	}
+	pending := u.pendingTag
+	u.mu.Unlock()
+	return !u.inBackoff(pending, now)
+}
+
+// HasPending reports whether a newer CLI release has been latched and is ready
+// to install immediately once idle (not currently suppressed by retry backoff).
+func (u *AutoUpgrader) HasPending() bool {
+	if !u.Enabled() {
+		return false
+	}
+	u.mu.Lock()
+	disabled := u.permanentlyDisabled
+	pending := u.pendingTag
+	u.mu.Unlock()
+	if disabled || pending == "" {
+		return false
+	}
+	return !u.inBackoff(pending, u.now())
+}
+
+// Due reports whether an upgrade check or latched pending upgrade should run
+// now while idle.
 func (u *AutoUpgrader) Due() bool {
 	if !u.Enabled() {
 		return false
+	}
+	if u.HasPending() {
+		return true
 	}
 	now := u.now()
 	u.mu.Lock()
@@ -181,22 +238,39 @@ func (u *AutoUpgrader) Due() bool {
 	return now.Sub(u.lastChecked) >= u.cfg.Interval
 }
 
-// MaybeUpgrade checks if a newer gs release is available and, if so, verifies
-// and atomically installs it. Callers MUST invoke MaybeUpgrade only when the
-// runner is idle (no in-flight checks or jobs). It returns (tag, binaryPath,
-// true) only when a new binary was installed and a restart is required.
+// MaybeUpgrade checks if a newer gs release is available (using a pushed
+// pending tag immediately when present, or falling back to periodic release
+// lookup once Interval elapses) and, if so, verifies and atomically installs
+// it. Callers MUST invoke MaybeUpgrade only when the runner is idle (no
+// in-flight checks or jobs). It returns (tag, binaryPath, true) only when a
+// new binary was installed and a restart is required.
 func (u *AutoUpgrader) MaybeUpgrade(ctx context.Context) (string, string, bool) {
 	if !u.Enabled() {
 		return "", "", false
 	}
 	now := u.now()
 	u.mu.Lock()
-	if u.permanentlyDisabled || (!u.lastChecked.IsZero() && now.Sub(u.lastChecked) < u.cfg.Interval) {
+	if u.permanentlyDisabled {
 		u.mu.Unlock()
 		return "", "", false
 	}
-	u.lastChecked = now
+	pending := u.pendingTag
+	periodicDue := u.lastChecked.IsZero() || now.Sub(u.lastChecked) >= u.cfg.Interval
 	u.mu.Unlock()
+
+	usePending := pending != "" && !u.inBackoff(pending, now)
+	if !usePending && !periodicDue {
+		return "", "", false
+	}
+	if !usePending {
+		u.mu.Lock()
+		if u.permanentlyDisabled || (!u.lastChecked.IsZero() && now.Sub(u.lastChecked) < u.cfg.Interval) {
+			u.mu.Unlock()
+			return "", "", false
+		}
+		u.lastChecked = now
+		u.mu.Unlock()
+	}
 
 	binaryPath, err := u.resolveBinary()
 	if err != nil {
@@ -212,26 +286,21 @@ func (u *AutoUpgrader) MaybeUpgrade(ctx context.Context) (string, string, bool) 
 		return "", "", false
 	}
 
-	lookupCtx, cancelLookup := context.WithTimeout(ctx, autoUpgradeLookupTimeout)
-	defer cancelLookup()
-	latest, err := u.lookupLatest(lookupCtx)
-	if err != nil {
-		return "", "", false
+	latest := pending
+	if !usePending {
+		lookupCtx, cancelLookup := context.WithTimeout(ctx, autoUpgradeLookupTimeout)
+		defer cancelLookup()
+		var lookupErr error
+		latest, lookupErr = u.lookupLatest(lookupCtx)
+		if lookupErr != nil {
+			return "", "", false
+		}
 	}
 	latest = strings.TrimSpace(latest)
 	if latest == "" {
 		return "", "", false
 	}
-	if err := selfupdate.ValidateReleaseTag(latest); err != nil {
-		return "", "", false
-	}
-
-	current := strings.TrimSpace(u.cfg.CurrentVersion)
-	if selfupdate.SameVersion(current, latest) {
-		return "", "", false
-	}
-	// Release builds only upgrade forward (never downgrade a newer binary).
-	if !isDevRunnerVersion(current) && !selfupdate.NewerVersion(latest, current) {
+	if !u.isUpgradeCandidate(latest) {
 		return "", "", false
 	}
 
@@ -244,25 +313,67 @@ func (u *AutoUpgrader) MaybeUpgrade(ctx context.Context) (string, string, bool) 
 	}
 
 	// Record the attempt before installing so a crash/rollback loop backs off.
+	// Reset consecutive failures when advancing to a different release tag so
+	// failures on an older broken release do not carry a long backoff onto a
+	// newer release's first attempt.
+	if state.LastAttemptedTag != latest {
+		state.ConsecutiveFails = 0
+	}
 	state.LastAttemptedTag = latest
 	state.LastAttemptedAt = now.UTC()
 	u.writeState(state)
 
+	current := strings.TrimSpace(u.cfg.CurrentVersion)
 	u.say(fmt.Sprintf("runner auto-upgrade: upgrading gs %s -> %s (%s)", firstNonEmptyRunner(current, "dev"), latest, binaryPath))
 
 	installCtx, cancelInstall := context.WithTimeout(ctx, autoUpgradeInstallTimeout)
 	defer cancelInstall()
 	if err := u.install(installCtx, latest, binaryPath); err != nil {
+		u.mu.Lock()
+		u.lastChecked = now
+		u.mu.Unlock()
 		state.ConsecutiveFails++
 		u.writeState(state)
 		u.say(fmt.Sprintf("runner auto-upgrade failed (%s -> %s): %v; continuing on current version", firstNonEmptyRunner(current, "dev"), latest, err))
 		return "", "", false
 	}
 
+	u.mu.Lock()
+	if u.pendingTag == latest {
+		u.pendingTag = ""
+	}
+	u.lastChecked = now
+	u.mu.Unlock()
 	state.ConsecutiveFails = 0
 	u.writeState(state)
 	u.say(fmt.Sprintf("runner auto-upgrade: upgraded gs %s -> %s; restarting", firstNonEmptyRunner(current, "dev"), latest))
 	return latest, binaryPath, true
+}
+
+func (u *AutoUpgrader) isUpgradeCandidate(tag string) bool {
+	if err := selfupdate.ValidateReleaseTag(tag); err != nil {
+		return false
+	}
+	current := strings.TrimSpace(u.cfg.CurrentVersion)
+	if selfupdate.SameVersion(current, tag) {
+		return false
+	}
+	// Release builds only upgrade forward (never downgrade a newer binary).
+	if !isDevRunnerVersion(current) && !selfupdate.NewerVersion(tag, current) {
+		return false
+	}
+	return true
+}
+
+func (u *AutoUpgrader) inBackoff(tag string, now time.Time) bool {
+	if tag == "" {
+		return false
+	}
+	state := u.readState()
+	if state.LastAttemptedTag == tag && !state.LastAttemptedAt.IsZero() {
+		return now.Sub(state.LastAttemptedAt) < autoUpgradeBackoff(state.ConsecutiveFails)
+	}
+	return false
 }
 
 func (u *AutoUpgrader) now() time.Time {
@@ -346,20 +457,36 @@ func (u *AutoUpgrader) statePath() string {
 }
 
 func (u *AutoUpgrader) readState() autoUpgradeState {
+	u.mu.Lock()
+	mem := u.state
+	u.mu.Unlock()
+
 	path := u.statePath()
 	if path == "" {
-		return autoUpgradeState{}
+		return mem
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return autoUpgradeState{}
+		return mem
 	}
-	var st autoUpgradeState
-	_ = json.Unmarshal(raw, &st)
-	return st
+	var disk autoUpgradeState
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		return mem
+	}
+	if mem.LastAttemptedAt.IsZero() || disk.LastAttemptedAt.After(mem.LastAttemptedAt) || (disk.LastAttemptedAt.Equal(mem.LastAttemptedAt) && disk.ConsecutiveFails > mem.ConsecutiveFails) {
+		u.mu.Lock()
+		u.state = disk
+		u.mu.Unlock()
+		return disk
+	}
+	return mem
 }
 
 func (u *AutoUpgrader) writeState(st autoUpgradeState) {
+	u.mu.Lock()
+	u.state = st
+	u.mu.Unlock()
+
 	path := u.statePath()
 	if path == "" {
 		return

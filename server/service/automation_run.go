@@ -57,6 +57,8 @@ type AutomationRunService struct {
 
 	archiveManifestMu sync.Mutex
 	archiveManifests  map[string]cachedArchiveManifest
+
+	latestCLIVersion func(context.Context) string
 }
 
 func (s *AutomationRunService) ready() error {

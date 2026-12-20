@@ -52,21 +52,25 @@ func NormalizeRunnerMetadata(m *corev1.RunnerMetadata) *corev1.RunnerMetadata {
 		return nil
 	}
 	out := &corev1.RunnerMetadata{
-		Os:                clampLowerString(m.GetOs(), 32),
-		Arch:              clampLowerString(m.GetArch(), 32),
-		OsVersion:         clampTrimString(m.GetOsVersion(), maxRunnerMetaStringLen),
-		CpuCores:          max(m.GetCpuCores(), 0),
-		CpuModel:          clampTrimString(m.GetCpuModel(), maxRunnerMetaStringLen),
-		MemoryBytes:       max(m.GetMemoryBytes(), 0),
-		DiskFreeBytes:     max(m.GetDiskFreeBytes(), 0),
-		ContainerRuntimes: normalizeMetaSlice(m.GetContainerRuntimes(), maxRunnerMetaRuntimes, 32),
-		AllowHostExec:     m.GetAllowHostExec(),
-		CheckConcurrency:  max(m.GetCheckConcurrency(), 0),
-		Labels:            normalizeMetaSlice(m.GetLabels(), maxRunnerMetaLabels, maxRunnerMetaLabelLen),
-		Hostname:          clampTrimString(m.GetHostname(), maxRunnerMetaStringLen),
-		UptimeSeconds:     max(m.GetUptimeSeconds(), 0),
-		AgentHarnesses:    normalizeMetaSlice(m.GetAgentHarnesses(), 16, 32),
-		AgentSandbox:      clampLowerString(m.GetAgentSandbox(), 32),
+		Os:                    clampLowerString(m.GetOs(), 32),
+		Arch:                  clampLowerString(m.GetArch(), 32),
+		OsVersion:             clampTrimString(m.GetOsVersion(), maxRunnerMetaStringLen),
+		CpuCores:              max(m.GetCpuCores(), 0),
+		CpuModel:              clampTrimString(m.GetCpuModel(), maxRunnerMetaStringLen),
+		MemoryBytes:           max(m.GetMemoryBytes(), 0),
+		DiskFreeBytes:         max(m.GetDiskFreeBytes(), 0),
+		ContainerRuntimes:     normalizeMetaSlice(m.GetContainerRuntimes(), maxRunnerMetaRuntimes, 32),
+		AllowHostExec:         m.GetAllowHostExec(),
+		CheckConcurrency:      max(m.GetCheckConcurrency(), 0),
+		Labels:                normalizeMetaSlice(m.GetLabels(), maxRunnerMetaLabels, maxRunnerMetaLabelLen),
+		Hostname:              clampTrimString(m.GetHostname(), maxRunnerMetaStringLen),
+		UptimeSeconds:         max(m.GetUptimeSeconds(), 0),
+		AgentHarnesses:        normalizeMetaSlice(m.GetAgentHarnesses(), 16, 32),
+		AgentSandbox:          clampLowerString(m.GetAgentSandbox(), 32),
+		CheckCacheMaxBytes:    cloneOptionalNonNegativeInt64(m.CheckCacheMaxBytes),
+		CheckCacheUsedBytes:   cloneOptionalNonNegativeInt64(m.CheckCacheUsedBytes),
+		BuilderCacheMaxBytes:  cloneOptionalNonNegativeInt64(m.BuilderCacheMaxBytes),
+		BuilderCacheUsedBytes: cloneOptionalNonNegativeInt64(m.BuilderCacheUsedBytes),
 	}
 	if out.Os == "" &&
 		out.Arch == "" &&
@@ -82,10 +86,22 @@ func NormalizeRunnerMetadata(m *corev1.RunnerMetadata) *corev1.RunnerMetadata {
 		out.Hostname == "" &&
 		out.UptimeSeconds == 0 &&
 		len(out.AgentHarnesses) == 0 &&
-		out.AgentSandbox == "" {
+		out.AgentSandbox == "" &&
+		out.CheckCacheMaxBytes == nil &&
+		out.CheckCacheUsedBytes == nil &&
+		out.BuilderCacheMaxBytes == nil &&
+		out.BuilderCacheUsedBytes == nil {
 		return nil
 	}
 	return out
+}
+
+func cloneOptionalNonNegativeInt64(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	v := max(*p, 0)
+	return &v
 }
 
 // MarshalRunnerMetadata encodes runner metadata as compact JSON suitable for

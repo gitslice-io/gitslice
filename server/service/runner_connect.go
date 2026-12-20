@@ -102,8 +102,10 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 			Send:     make(chan *corev1.ServerMessage, 64),
 			Done:     make(chan struct{}),
 		}
+		s.registerEventsConn(conn)
 	} else {
 		conn = s.hub.RegisterDaemon(daemon.Id, storage.InstanceKey(daemon.Id, reg.GetInstanceId()), capacity)
+		s.untrackStandbyDaemon(daemon.Id)
 	}
 	var lastConnLeaseAt time.Time
 	if s.leases != nil && !eventsOnly {
@@ -118,6 +120,7 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 	defer func() {
 		unregistered := true
 		if eventsOnly {
+			s.unregisterEventsConn(conn)
 			close(conn.Done)
 		} else {
 			unregistered = s.hub.UnregisterDaemon(conn)
@@ -152,7 +155,10 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 	}()
 
 	if err := stream.Send(&corev1.ServerMessage{
-		Payload: &corev1.ServerMessage_Registered{Registered: &corev1.DaemonRegistered{DaemonId: daemon.Id}},
+		Payload: &corev1.ServerMessage_Registered{Registered: &corev1.DaemonRegistered{
+			DaemonId:         daemon.Id,
+			LatestCliVersion: s.LatestCLIVersion(ctx),
+		}},
 	}); err != nil {
 		return grpcError(err)
 	}

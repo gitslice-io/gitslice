@@ -70,6 +70,7 @@ func (d *Daemon) runDiskMaintenanceLocked(ctx context.Context, startup bool) {
 			prunedCache = checkexec.PruneCheckCache(cacheRoot, maxBytes, checkexec.DefaultCheckCacheMinFileAge, false)
 		}
 	}
+	InvalidateRunnerCacheUsageCache()
 
 	if d.Quiet {
 		return

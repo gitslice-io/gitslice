@@ -52,6 +52,10 @@ func (d *Daemon) HandleServerMessage(ctx context.Context, cancel context.CancelF
 		if d.OnCancelAutomationRun != nil && payload.CancelAutomationRun != nil {
 			go d.OnCancelAutomationRun(payload.CancelAutomationRun)
 		}
+	case *corev1.ServerMessage_CliUpdateAvailable:
+		if payload.CliUpdateAvailable != nil {
+			d.notifyCLIUpdate(payload.CliUpdateAvailable.GetLatestVersion())
+		}
 	}
 }
 

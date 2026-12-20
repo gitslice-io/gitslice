@@ -235,5 +235,6 @@ func (d *Daemon) HandleCheckRunAck(ack *corev1.CheckRunAck) {
 	outbox.OutMu.Unlock()
 	if ackedTerminal {
 		d.maybeFinishOnce()
+		d.NotifyIdle()
 	}
 }

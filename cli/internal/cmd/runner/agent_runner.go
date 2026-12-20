@@ -32,10 +32,20 @@ type runnerClaimAgent struct {
 type activeRunTracker struct {
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
+	onIdle  func()
 }
 
 func newActiveRunTracker() *activeRunTracker {
 	return &activeRunTracker{cancels: map[string]context.CancelFunc{}}
+}
+
+func (t *activeRunTracker) SetOnIdle(fn func()) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.onIdle = fn
+	t.mu.Unlock()
 }
 
 func (t *activeRunTracker) Register(runID string, cancel context.CancelFunc) {
@@ -53,7 +63,12 @@ func (t *activeRunTracker) Unregister(runID string) {
 	}
 	t.mu.Lock()
 	delete(t.cancels, runID)
+	idle := len(t.cancels) == 0
+	onIdle := t.onIdle
 	t.mu.Unlock()
+	if idle && onIdle != nil {
+		onIdle()
+	}
 }
 
 func (t *activeRunTracker) Cancel(runID string) bool {

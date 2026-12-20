@@ -34,6 +34,10 @@ const (
 	// KindNotification wakes live WatchEvents / Connect inbox subscribers for
 	// Target (recipient subject ID) when a notification is created.
 	KindNotification = "notification.created"
+	// KindCLIReleaseReady broadcasts a newly published gs CLI release tag
+	// (Target) so every replica pushes CliUpdateAvailable to connected runners
+	// and wakes detached doorbell runners without per-runner polling.
+	KindCLIReleaseReady = "cli.release_ready"
 	// KindBusReconnected is emitted locally after a remote bus listener
 	// reconnects so subscribers can catch up from durable storage.
 	KindBusReconnected = "bus.reconnected"

@@ -544,6 +544,93 @@ func BuilderCacheMaxBytes() (int64, error) {
 	return checks.ParseMemoryBytes(raw)
 }
 
+// BuilderCacheUsedBytes queries the container runtime for its current build
+// cache size in bytes. Returns (0, false) on unsupported runtimes, timeouts,
+// or when the runtime does not report a Build Cache row.
+func BuilderCacheUsedBytes(ctx context.Context, rt RuntimeInfo) (int64, bool) {
+	if strings.TrimSpace(rt.Path) == "" {
+		return 0, false
+	}
+	switch rt.Name {
+	case "docker", "podman":
+	default:
+		return 0, false
+	}
+	cmd := exec.CommandContext(ctx, rt.Path, "system", "df", "--format", "{{.Type}}\t{{.Size}}")
+	if rt.Name == "docker" {
+		cmd.Env = containerClientEnv()
+	} else {
+		cmd.Env = containerEnvForRuntime(rt)
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, false
+	}
+	return parseBuilderCacheDFOutput(string(out))
+}
+
+func parseBuilderCacheDFOutput(raw string) (int64, bool) {
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		kind, sizeStr, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(kind), "build cache") {
+			continue
+		}
+		return parseHumanByteSize(sizeStr)
+	}
+	return 0, false
+}
+
+func parseHumanByteSize(raw string) (int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	// Strip optional parenthetical percentage suffix (e.g. "1.2GB (50%)").
+	if idx := strings.IndexByte(s, '('); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	// Split numeric prefix from unit suffix.
+	cut := 0
+	for cut < len(s) && ((s[cut] >= '0' && s[cut] <= '9') || s[cut] == '.') {
+		cut++
+	}
+	if cut == 0 {
+		return 0, false
+	}
+	val, err := strconv.ParseFloat(s[:cut], 64)
+	if err != nil || val < 0 {
+		return 0, false
+	}
+	unit := strings.ToLower(strings.TrimSpace(s[cut:]))
+	var mult float64
+	switch unit {
+	case "", "b":
+		mult = 1
+	case "kb":
+		mult = 1000
+	case "kib":
+		mult = 1024
+	case "mb":
+		mult = 1000 * 1000
+	case "mib":
+		mult = 1024 * 1024
+	case "gb":
+		mult = 1000 * 1000 * 1000
+	case "gib":
+		mult = 1024 * 1024 * 1024
+	case "tb":
+		mult = 1000 * 1000 * 1000 * 1000
+	case "tib":
+		mult = 1024 * 1024 * 1024 * 1024
+	default:
+		return 0, false
+	}
+	return int64(val*mult + 0.5), true
+}
+
 // PruneBuilderCache bounds Docker's BuildKit cache to BuilderCacheMaxBytes and
 // prunes dangling build cache layers on Podman. No-op when disabled or on
 // unsupported runtimes.

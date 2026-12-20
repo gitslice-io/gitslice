@@ -61,6 +61,40 @@ func CheckCacheMaxBytes() (int64, error) {
 	return checks.ParseMemoryBytes(raw)
 }
 
+// CheckCacheUsedBytes returns the total regular-file bytes currently stored
+// under root (typically the runner's check-cache directory). A non-existent
+// directory reports (0, true); an empty path or non-directory reports (0, false).
+func CheckCacheUsedBytes(root string) (int64, bool) {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return 0, false
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, true
+		}
+		return 0, false
+	}
+	if !info.IsDir() {
+		return 0, false
+	}
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() {
+			return nil
+		}
+		if fi, infoErr := d.Info(); infoErr == nil && fi.Size() > 0 {
+			total += fi.Size()
+		}
+		return nil
+	})
+	return total, true
+}
+
 // CheckTempDirPattern returns an os.MkdirTemp pattern stamped with the current
 // process PID so orphaned temp directories from crashed runners can be
 // identified and removed safely without touching live sibling runners.
