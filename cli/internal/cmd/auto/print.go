@@ -160,6 +160,15 @@ func automationActionSummary(t AutomationOutput) string {
 	}
 }
 
+type RunMetricsOutput struct {
+	SetupMs     int64  `json:"setup_ms,omitempty"`
+	RunMs       int64  `json:"run_ms,omitempty"`
+	ImageCached bool   `json:"image_cached,omitempty"`
+	CacheHits   int32  `json:"cache_hits,omitempty"`
+	CacheMisses int32  `json:"cache_misses,omitempty"`
+	Runtime     string `json:"runtime,omitempty"`
+}
+
 type AutomationRunOutput struct {
 	ID               string                `json:"id"`
 	Automation       string                `json:"automation"`
@@ -181,6 +190,8 @@ type AutomationRunOutput struct {
 	FinishedAt       string                `json:"finished_at,omitempty"`
 	Duration         string                `json:"duration,omitempty"`
 	DurationMs       int64                 `json:"duration_ms,omitempty"`
+	QueueMs          int64                 `json:"queue_ms,omitempty"`
+	Metrics          *RunMetricsOutput     `json:"metrics,omitempty"`
 	Definition       string                `json:"definition_commit,omitempty"`
 	DetailsURL       string                `json:"details_url,omitempty"`
 	TemplateID       string                `json:"template_id,omitempty"`
@@ -243,6 +254,72 @@ func computeRunDuration(startedAt, createdAt, finishedAt, status string, now tim
 	return "", 0
 }
 
+func computeRunQueueMs(createdAt, startedAt string) int64 {
+	cStr := strings.TrimSpace(createdAt)
+	sStr := strings.TrimSpace(startedAt)
+	if cStr == "" || sStr == "" {
+		return 0
+	}
+	created, err := time.Parse(time.RFC3339Nano, cStr)
+	if err != nil {
+		return 0
+	}
+	started, err := time.Parse(time.RFC3339Nano, sStr)
+	if err != nil {
+		return 0
+	}
+	d := started.Sub(created)
+	if d <= 0 {
+		return 0
+	}
+	return d.Milliseconds()
+}
+
+func runMetricsToOutput(m *corev1.RunMetrics) *RunMetricsOutput {
+	if m == nil {
+		return nil
+	}
+	if m.GetSetupMs() <= 0 && m.GetRunMs() <= 0 && !m.GetImageCached() && m.GetCacheHits() <= 0 && m.GetCacheMisses() <= 0 && strings.TrimSpace(m.GetRuntime()) == "" {
+		return nil
+	}
+	return &RunMetricsOutput{
+		SetupMs:     m.GetSetupMs(),
+		RunMs:       m.GetRunMs(),
+		ImageCached: m.GetImageCached(),
+		CacheHits:   m.GetCacheHits(),
+		CacheMisses: m.GetCacheMisses(),
+		Runtime:     strings.TrimSpace(m.GetRuntime()),
+	}
+}
+
+func formatRunMetricsSummary(m *RunMetricsOutput) string {
+	if m == nil {
+		return ""
+	}
+	var parts []string
+	if m.SetupMs > 0 {
+		parts = append(parts, "setup "+formatCompactDuration(time.Duration(m.SetupMs)*time.Millisecond))
+	}
+	if m.RunMs > 0 {
+		parts = append(parts, "exec "+formatCompactDuration(time.Duration(m.RunMs)*time.Millisecond))
+	}
+	if total := m.CacheHits + m.CacheMisses; total > 0 {
+		parts = append(parts, fmt.Sprintf("cache %d/%d warm", m.CacheHits, total))
+	}
+	if m.ImageCached {
+		parts = append(parts, "image cached")
+	}
+	summary := strings.Join(parts, ", ")
+	if m.Runtime != "" {
+		if summary != "" {
+			summary += " (" + m.Runtime + ")"
+		} else {
+			summary = m.Runtime
+		}
+	}
+	return summary
+}
+
 func automationRunToOutput(run *corev1.AutomationRun) AutomationRunOutput {
 	durStr, durMs := computeRunDuration(run.StartedAt, run.CreatedAt, run.FinishedAt, run.Status, time.Now().UTC())
 	return AutomationRunOutput{
@@ -250,7 +327,8 @@ func automationRunToOutput(run *corev1.AutomationRun) AutomationRunOutput {
 		TriggeredBy: run.TriggeredBy, TriggeredByKind: run.TriggeredByKind, Inputs: run.Inputs, Outputs: run.Outputs,
 		Changeset: model.ShortChangesetID(run.ChangesetId), Attempt: run.Attempt, MaxAttempts: run.MaxAttempts,
 		Error: run.Error, QueueReason: run.GetQueueReason(), CreatedAt: run.CreatedAt, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
-		Duration: durStr, DurationMs: durMs, Definition: run.DefinitionCommitId,
+		Duration: durStr, DurationMs: durMs, QueueMs: computeRunQueueMs(run.CreatedAt, run.StartedAt),
+		Metrics: runMetricsToOutput(run.GetMetrics()), Definition: run.DefinitionCommitId,
 		DetailsURL: run.DetailsUrl, TemplateID: run.TemplateId, TemplateCommitID: run.TemplateCommitId,
 		ParentRunID: run.ParentRunId, StepIndex: run.StepIndex, StepID: run.StepId,
 	}
@@ -333,6 +411,12 @@ func printAutomationRunDetails(app clibase.App, out AutomationRunOutput) {
 	}
 	if out.Duration != "" {
 		fmt.Fprintf(app.Stdout(), "duration: %s\n", out.Duration)
+	}
+	if out.QueueMs > 0 {
+		fmt.Fprintf(app.Stdout(), "queue: %s\n", formatCompactDuration(time.Duration(out.QueueMs)*time.Millisecond))
+	}
+	if summary := formatRunMetricsSummary(out.Metrics); summary != "" {
+		fmt.Fprintf(app.Stdout(), "metrics: %s\n", summary)
 	}
 	if out.DetailsURL != "" {
 		fmt.Fprintf(app.Stdout(), "details: %s\n", out.DetailsURL)

@@ -239,14 +239,19 @@ func ValidateTemplateFile(p string, data []byte, opts Options) *configv1.FileVal
 	}
 	tmpl, err := automationspec.ParseTemplate(data)
 	if err != nil {
+		msg := err.Error()
+		code := classifyErrorCode(msg)
+		if code == CodeUnknownField {
+			msg = annotateUnknownFieldMessage(msg)
+		}
 		res.Issues = append(res.Issues, &configv1.ValidationIssue{
 			Path:     p,
 			Kind:     configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS,
 			Entry:    name,
-			Code:     classifyErrorCode(err.Error()),
+			Code:     code,
 			Severity: sev,
-			Message:  err.Error(),
-			Line:     extractLine(err.Error()),
+			Message:  msg,
+			Line:     extractLine(msg),
 		})
 		if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
 			res.Valid = false
@@ -311,11 +316,15 @@ func validateFileInternalWithBase(p string, kind configv1.ConfigKind, data []byt
 	}
 
 	addIssue := func(entry, msg string) {
+		code := classifyErrorCode(msg)
+		if code == CodeUnknownField {
+			msg = annotateUnknownFieldMessage(msg)
+		}
 		issue := &configv1.ValidationIssue{
 			Path:     p,
 			Kind:     kind,
 			Entry:    entry,
-			Code:     classifyErrorCode(msg),
+			Code:     code,
 			Severity: sev,
 			Message:  msg,
 			Line:     extractLine(msg),
@@ -605,6 +614,42 @@ func classifyErrorCode(msg string) string {
 		return CodeSyntaxError
 	}
 	return CodeSchemaError
+}
+
+var unknownFieldDetailPattern = regexp.MustCompile(`field ([^\s]+) not found in type ([^\s;,\n]+)`)
+
+func annotateUnknownFieldMessage(msg string) string {
+	matches := unknownFieldDetailPattern.FindStringSubmatch(msg)
+	if len(matches) != 3 {
+		return msg
+	}
+	field := strings.ToLower(strings.Trim(matches[1], `"'`))
+	typeName := strings.ToLower(strings.Trim(matches[2], `"'`))
+	hint := unknownFieldHint(field, typeName)
+	if hint == "" || strings.Contains(msg, hint) {
+		return msg
+	}
+	return msg + " (" + hint + ")"
+}
+
+func unknownFieldHint(field, typeName string) string {
+	switch field {
+	case "collapse_queued", "collapse-queued", "cancel_in_progress", "cancel-in-progress", "cancel_superseded", "cancel-superseded", "serial":
+		return "hint: use concurrency: cancel-superseded | collapse-queued | serial | parallel"
+	case "runs-on":
+		return "hint: use runs_on (with underscore)"
+	case "working-dir", "working_directory", "workdir":
+		return "hint: use working_dir"
+	case "timeout_minutes", "timeout-minutes":
+		return "hint: use timeout (e.g. \"20m\")"
+	case "needs", "depends_on", "depends-on":
+		return "hint: compose sequential stages with action.steps"
+	case "if":
+		if strings.Contains(typeName, "rawautomation") {
+			return "hint: use paths/changes filters at automation level, or step-level if:"
+		}
+	}
+	return ""
 }
 
 func extractLine(msg string) int32 {

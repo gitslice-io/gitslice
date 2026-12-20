@@ -18,11 +18,12 @@ type fakeFollowServer struct {
 	corev1.UnimplementedCheckServiceServer
 	corev1.UnimplementedAutomationServiceServer
 
-	mu       sync.Mutex
-	getCalls int
-	listRuns func(call int) []*corev1.AutomationRun
-	getRun   func(call int, id string) *corev1.AutomationRun
-	logs     func(call int, id string, afterSeq int64) []*corev1.AutomationRunLog
+	mu          sync.Mutex
+	getCalls    int
+	canceledIDs []string
+	listRuns    func(call int) []*corev1.AutomationRun
+	getRun      func(call int, id string) *corev1.AutomationRun
+	logs        func(call int, id string, afterSeq int64) []*corev1.AutomationRunLog
 }
 
 func (s *fakeFollowServer) GetChangeset(_ context.Context, req *corev1.GetChangesetRequest) (*corev1.Changeset, error) {
@@ -219,5 +220,179 @@ func TestAutoRunsWatchPollsUntilTerminal(t *testing.T) {
 	err := runRuns(app, context.Background(), clibase.Options{Format: "text"}, "", "", "79ad586afc", "push", 20, true, 5*time.Second)
 	if !clibase.IsUserErrorCode(err, "automation_failed") {
 		t.Fatalf("expected automation_failed for failed watched run, got %v", err)
+	}
+}
+
+func (s *fakeFollowServer) RunAutomation(_ context.Context, req *corev1.RunAutomationRequest) (*corev1.AutomationRun, error) {
+	return &corev1.AutomationRun{
+		Id:           "arun_follow_json",
+		AutomationId: req.GetAutomationId(),
+		Status:       "queued",
+		CreatedAt:    "2026-12-20T00:00:00Z",
+	}, nil
+}
+
+func (s *fakeFollowServer) CancelAutomationRun(_ context.Context, req *corev1.CancelAutomationRunRequest) (*corev1.AutomationRun, error) {
+	s.mu.Lock()
+	s.canceledIDs = append(s.canceledIDs, req.GetRunId())
+	s.mu.Unlock()
+	return &corev1.AutomationRun{
+		Id:           req.GetRunId(),
+		AutomationId: "tests/unit",
+		Status:       "canceled",
+		CreatedAt:    "2026-12-20T00:00:00Z",
+	}, nil
+}
+
+func TestAutoShowSurfacesMetricsAndQueueMs(t *testing.T) {
+	srv := &fakeFollowServer{
+		getRun: func(_ int, id string) *corev1.AutomationRun {
+			return &corev1.AutomationRun{
+				Id:           id,
+				AutomationId: "turbo/lint",
+				Status:       "succeeded",
+				Action:       "bash",
+				EventKind:    "changeset.created",
+				CreatedAt:    "2026-12-20T00:00:00Z",
+				StartedAt:    "2026-12-20T00:00:05Z",
+				FinishedAt:   "2026-12-20T00:00:45Z",
+				Metrics: &corev1.RunMetrics{
+					SetupMs:     3000,
+					RunMs:       37000,
+					ImageCached: true,
+					CacheHits:   2,
+					CacheMisses: 1,
+					Runtime:     "container",
+				},
+			}
+		},
+	}
+	app, cleanup := startFakeFollowApp(t, srv)
+	defer cleanup()
+
+	if err := runShow(app, context.Background(), clibase.Options{Format: "text"}, "arun_m1"); err != nil {
+		t.Fatalf("runShow(text): %v", err)
+	}
+	text := app.stdout.String()
+	for _, want := range []string{"queue: 5s", "metrics: setup 3s, exec 37s, cache 2/3 warm, image cached (container)"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("runShow text missing %q:\n%s", want, text)
+		}
+	}
+
+	app.stdout.Reset()
+	if err := runShow(app, context.Background(), clibase.Options{Format: "json"}, "arun_m1"); err != nil {
+		t.Fatalf("runShow(json): %v", err)
+	}
+	jsonOut := app.stdout.String()
+	for _, want := range []string{`"queue_ms": 5000`, `"setup_ms": 3000`, `"run_ms": 37000`, `"cache_hits": 2`, `"cache_misses": 1`, `"image_cached": true`} {
+		if !strings.Contains(jsonOut, want) {
+			t.Fatalf("runShow json missing %q:\n%s", want, jsonOut)
+		}
+	}
+}
+
+func TestAutoRunFollowJSONWaitsForFinalRun(t *testing.T) {
+	prevPoll := autoFollowPollInterval
+	autoFollowPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { autoFollowPollInterval = prevPoll })
+
+	srv := &fakeFollowServer{
+		getRun: func(call int, id string) *corev1.AutomationRun {
+			status := "running"
+			if call >= 2 {
+				status = "succeeded"
+			}
+			return &corev1.AutomationRun{
+				Id:           id,
+				AutomationId: "turbo/lint",
+				Status:       status,
+				CreatedAt:    "2026-12-20T00:00:00Z",
+				StartedAt:    "2026-12-20T00:00:01Z",
+				FinishedAt:   "2026-12-20T00:00:11Z",
+			}
+		},
+		logs: func(_ int, _ string, _ int64) []*corev1.AutomationRunLog { return nil },
+	}
+	app, cleanup := startFakeFollowApp(t, srv)
+	defer cleanup()
+
+	if err := runRun(app, context.Background(), clibase.Options{Format: "json"}, "okou-ai", "turbo/lint", "", "", "", nil, true, true); err != nil {
+		t.Fatalf("runRun(--follow --json): %v", err)
+	}
+	got := app.stdout.String()
+	if !strings.Contains(got, `"status": "succeeded"`) || !strings.Contains(got, `"id": "arun_follow_json"`) {
+		t.Fatalf("expected final succeeded JSON payload, got:\n%s", got)
+	}
+}
+
+func TestAutoRunsLimitValidation(t *testing.T) {
+	app := newStubApp(t.TempDir())
+	for _, bad := range []int{0, -5, 201, 500} {
+		err := runRuns(app, context.Background(), clibase.Options{Format: "text"}, "", "", "", "", bad, false, 0)
+		if !clibase.IsUserErrorCode(err, "invalid_argument") {
+			t.Fatalf("limit=%d: expected invalid_argument error, got %v", bad, err)
+		}
+	}
+}
+
+func TestAutoCancelBulkByChangesetAndQueued(t *testing.T) {
+	srv := &fakeFollowServer{
+		listRuns: func(_ int) []*corev1.AutomationRun {
+			return []*corev1.AutomationRun{
+				{Id: "arun_q1", AutomationId: "tests/unit", Status: "queued"},
+				{Id: "arun_r1", AutomationId: "tests/e2e", Status: "running"},
+				{Id: "arun_s1", AutomationId: "tests/lint", Status: "succeeded"},
+			}
+		},
+	}
+	app, cleanup := startFakeFollowApp(t, srv)
+	defer cleanup()
+
+	if err := runCancelBulk(app, context.Background(), clibase.Options{Format: "text"}, "79ad586afc", "", true); err != nil {
+		t.Fatalf("runCancelBulk(--queued): %v", err)
+	}
+	if len(srv.canceledIDs) != 1 || srv.canceledIDs[0] != "arun_q1" {
+		t.Fatalf("canceledIDs(--queued) = %v, want [arun_q1]", srv.canceledIDs)
+	}
+
+	srv.canceledIDs = nil
+	app.stdout.Reset()
+	if err := runCancelBulk(app, context.Background(), clibase.Options{Format: "json"}, "79ad586afc", "", false); err != nil {
+		t.Fatalf("runCancelBulk(all open): %v", err)
+	}
+	if len(srv.canceledIDs) != 2 {
+		t.Fatalf("canceledIDs(all open) = %v, want 2 runs", srv.canceledIDs)
+	}
+	if !strings.Contains(app.stdout.String(), `"count": 2`) {
+		t.Fatalf("expected JSON count 2, got:\n%s", app.stdout.String())
+	}
+}
+
+func TestAutoCommandValidateLocalAndCancelFlags(t *testing.T) {
+	app := newStubApp(t.TempDir())
+	opts := clibase.Options{Format: "text"}
+	cmd := NewCommand(app, &opts, Deps{})
+
+	validateCmd, _, err := cmd.Find([]string{"validate"})
+	if err != nil {
+		t.Fatalf("find validate: %v", err)
+	}
+	if validateCmd.Flags().Lookup("local") == nil {
+		t.Fatal("expected --local flag on gs auto validate")
+	}
+
+	cancelCmd, _, err := cmd.Find([]string{"cancel"})
+	if err != nil {
+		t.Fatalf("find cancel: %v", err)
+	}
+	for _, flag := range []string{"changeset", "queued", "automation"} {
+		if cancelCmd.Flags().Lookup(flag) == nil {
+			t.Fatalf("expected --%s flag on gs auto cancel", flag)
+		}
+	}
+	cmd.SetArgs([]string{"cancel"})
+	if err := cmd.ExecuteContext(context.Background()); !clibase.IsUserErrorCode(err, "invalid_args") {
+		t.Fatalf("gs auto cancel with no args/flags: got %v, want invalid_args", err)
 	}
 }

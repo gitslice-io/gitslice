@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -890,5 +891,62 @@ func assertProtoRoundTrip(t *testing.T, msg proto.Message) {
 	}
 	if !proto.Equal(msg, clone) {
 		t.Fatalf("proto round-trip mismatch for %T:\nwant: %v\ngot:  %v", msg, msg, clone)
+	}
+}
+
+func TestValidateUnknownFieldHints(t *testing.T) {
+	cases := []struct {
+		name     string
+		yaml     string
+		wantHint string
+	}{
+		{
+			name: "collapse_queued suggests concurrency",
+			yaml: `version: 1
+on: [changeset.created]
+collapse_queued: true
+action:
+  bash:
+    run: echo ok
+`,
+			wantHint: "concurrency: cancel-superseded | collapse-queued | serial | parallel",
+		},
+		{
+			name: "runs-on suggests runs_on",
+			yaml: `version: 1
+on: [manual]
+action:
+  bash:
+    runs-on: [ci]
+    run: echo ok
+`,
+			wantHint: "use runs_on (with underscore)",
+		},
+		{
+			name: "timeout_minutes suggests timeout",
+			yaml: `version: 1
+on: [manual]
+timeout_minutes: 15
+action:
+  bash:
+    run: echo ok
+`,
+			wantHint: `use timeout (e.g. "20m")`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := ValidateFile("/acme/app/.gitslice/automations/test.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte(tc.yaml), Options{})
+			if res.GetValid() || len(res.GetIssues()) == 0 {
+				t.Fatalf("expected unknown_field error, got valid=%v issues=%+v", res.GetValid(), res.GetIssues())
+			}
+			got := res.GetIssues()[0]
+			if got.GetCode() != CodeUnknownField {
+				t.Fatalf("code = %q, want %q (msg=%q)", got.GetCode(), CodeUnknownField, got.GetMessage())
+			}
+			if !strings.Contains(got.GetMessage(), tc.wantHint) {
+				t.Fatalf("message = %q, want hint containing %q", got.GetMessage(), tc.wantHint)
+			}
+		})
 	}
 }

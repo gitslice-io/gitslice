@@ -177,6 +177,12 @@ func (s *rerunStubSession) Check() corev1.CheckServiceClient {
 func (s *rerunStubSession) Automation() corev1.AutomationServiceClient {
 	return corev1.NewAutomationServiceClient(s.conn)
 }
+func (s *rerunStubSession) ResolveAccount(raw string) (string, error) {
+	if strings.TrimSpace(raw) != "" {
+		return strings.TrimSpace(raw), nil
+	}
+	return "gitslice", nil
+}
 func (s *rerunStubSession) GetChangeset(id string) (*corev1.Changeset, error) {
 	return corev1.NewChangesetServiceClient(s.conn).GetChangeset(s.ctx, &corev1.GetChangesetRequest{ChangesetId: id})
 }

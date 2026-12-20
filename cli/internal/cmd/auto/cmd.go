@@ -366,14 +366,38 @@ Before an automation lands, try it in one of two ways:
 	approveCICmd.Flags().StringVar(&approveCIPatchset, "patchset", "", "specific patchset ID (default: current patchset)")
 	clibase.WithSchemaOutput[ApprovePatchsetCIOutput](approveCICmd)
 
+	var cancelChangeset, cancelAutomation string
+	var cancelQueued bool
 	cancelCmd := &cobra.Command{
-		Use:   "cancel <run-id>",
-		Short: "Cancel an automation run that has not finished",
-		Args:  clibase.ExactArgs(1, "gs automation cancel <run-id>"),
+		Use:   "cancel [run-id]",
+		Short: "Cancel an automation run, or bulk-cancel open runs on a changeset",
+		Args:  clibase.MaxArgs(1, "gs automation cancel <run-id> | gs automation cancel --changeset <id> [--queued] [--automation <name>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runAction(app, cmd.Context(), *opts, args[0], "cancel")
+			cs := strings.TrimSpace(cancelChangeset)
+			autoFilter := strings.TrimSpace(cancelAutomation)
+			if len(args) == 1 {
+				if cs != "" || cancelQueued || autoFilter != "" {
+					return clibase.UserError(
+						"invalid_args",
+						"cannot combine a positional <run-id> with --changeset, --queued, or --automation",
+						"Pass either <run-id> or --changeset <id> [--queued] [--automation <name>].",
+					)
+				}
+				return runAction(app, cmd.Context(), *opts, args[0], "cancel")
+			}
+			if cs == "" {
+				return clibase.UserError(
+					"invalid_args",
+					"specify a <run-id> or --changeset <id>",
+					"Usage: gs automation cancel <run-id> | gs automation cancel --changeset <id> [--queued] [--automation <name>]",
+				)
+			}
+			return runCancelBulk(app, cmd.Context(), *opts, cs, autoFilter, cancelQueued)
 		},
 	}
+	cancelCmd.Flags().StringVar(&cancelChangeset, "changeset", "", "cancel open automation runs belonging to this changeset")
+	cancelCmd.Flags().BoolVar(&cancelQueued, "queued", false, "with --changeset, cancel only queued runs (leave running jobs untouched)")
+	cancelCmd.Flags().StringVar(&cancelAutomation, "automation", "", "with --changeset, cancel only runs matching this automation name or id")
 
 	var inspectAccount string
 	inspectCmd := &cobra.Command{
@@ -389,7 +413,7 @@ Before an automation lands, try it in one of two ways:
 	}
 	inspectCmd.Flags().StringVar(&inspectAccount, "account", "", "caller account for unpinned same-account lookup")
 
-	var validateOffline, validateStrictServer bool
+	var validateOffline, validateLocal, validateStrictServer bool
 	var validateSeverity string
 	validateCmd := &cobra.Command{
 		Use:     "validate [path...]",
@@ -400,10 +424,11 @@ Before an automation lands, try it in one of two ways:
 			"or workspace) for YAML syntax, action/step rules, script paths, and server compatibility.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runValidate(app, deps, cmd.Context(), *opts, args, validateOffline, validateStrictServer, validateSeverity)
+			return runValidate(app, deps, cmd.Context(), *opts, args, validateOffline || validateLocal, validateStrictServer, validateSeverity)
 		},
 	}
 	validateCmd.Flags().BoolVar(&validateOffline, "offline", false, "validate locally only without checking the connected server")
+	validateCmd.Flags().BoolVar(&validateLocal, "local", false, "alias for --offline; validate locally only without checking the connected server")
 	validateCmd.Flags().BoolVar(&validateStrictServer, "strict-server", false, "fail if the connected server cannot verify compatibility")
 	validateCmd.Flags().StringVar(&validateSeverity, "severity", "error", "issue severity: error (exit non-zero) or warn (advisory, exit 0)")
 	clibase.WithSchemaOutput[ValidateOutput](validateCmd)

@@ -773,6 +773,81 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 		}
 	}
 
+	folderDir := filepath.Dir(scriptBaseDir)
+	checkBuild := func(entry, prefix string, b *configv1.BuildSpec) {
+		if b == nil {
+			return
+		}
+		ctxRel := strings.TrimSpace(b.GetContext())
+		if ctxRel == "" {
+			ctxRel = "."
+		}
+		if strings.HasPrefix(ctxRel, "/") {
+			// Account-rooted context paths depend on workspace layout outside the folder.
+			return
+		}
+		cleanedCtx := path.Clean(strings.TrimPrefix(ctxRel, "./"))
+		if cleanedCtx == ".." || strings.HasPrefix(cleanedCtx, "../") {
+			return
+		}
+		ctxPath := folderDir
+		if cleanedCtx != "." {
+			ctxPath = filepath.Join(folderDir, filepath.FromSlash(cleanedCtx))
+		}
+		info, err := os.Stat(ctxPath)
+		if err != nil || !info.IsDir() {
+			res.Issues = append(res.Issues, &configv1.ValidationIssue{
+				Path:     res.GetPath(),
+				Kind:     issueKind,
+				Entry:    entry,
+				Code:     "missing_build_context",
+				Severity: sev,
+				Message:  fmt.Sprintf("%s: build.context %q not found as a directory at %s", prefix, ctxRel, ctxPath),
+			})
+			if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
+				res.Valid = false
+			}
+			return
+		}
+
+		dfRel := strings.TrimSpace(b.GetDockerfile())
+		if dfRel == "" {
+			return
+		}
+		if strings.HasPrefix(dfRel, "/") {
+			return
+		}
+		cleanedDF := path.Clean(strings.TrimPrefix(dfRel, "./"))
+		if cleanedDF == "." || cleanedDF == ".." || strings.HasPrefix(cleanedDF, "../") {
+			return
+		}
+		dfPath := filepath.Join(ctxPath, filepath.FromSlash(cleanedDF))
+		if dfInfo, dfErr := os.Stat(dfPath); dfErr != nil || dfInfo.IsDir() {
+			msg := fmt.Sprintf("%s: build.dockerfile %q not found at %s (resolved relative to build.context %q)", prefix, dfRel, dfPath, ctxRel)
+			if cleanedCtx != "." {
+				altPath := filepath.Join(folderDir, filepath.FromSlash(cleanedDF))
+				if altInfo, altErr := os.Stat(altPath); altErr == nil && !altInfo.IsDir() {
+					if relFromCtx, relErr := filepath.Rel(ctxPath, altPath); relErr == nil && !strings.HasPrefix(relFromCtx, "..") {
+						msg = fmt.Sprintf("%s: build.dockerfile %q not found at %s (dockerfile is resolved relative to build.context %q; found at %s — use dockerfile: %q)", prefix, dfRel, dfPath, ctxRel, altPath, filepath.ToSlash(relFromCtx))
+					} else {
+						msg = fmt.Sprintf("%s: build.dockerfile %q not found at %s (dockerfile is resolved relative to build.context %q; found at %s — move it under build.context or set build.context: \".\")", prefix, dfRel, dfPath, ctxRel, altPath)
+					}
+				}
+			}
+			res.Issues = append(res.Issues, &configv1.ValidationIssue{
+				Path:     res.GetPath(),
+				Kind:     issueKind,
+				Entry:    entry,
+				Code:     "missing_dockerfile",
+				Severity: sev,
+				Message:  msg,
+			})
+			if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
+				res.Valid = false
+			}
+		}
+	}
+
 	checkMap := func(label string, autos map[string]*configv1.Automation) {
 		if len(autos) == 0 {
 			return
@@ -791,8 +866,13 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 			if act.GetWorker() != "" {
 				checkScript(name, label+" "+name, act.GetWorker())
 			}
-			if act.GetBash() != nil && act.GetBash().GetScript() != "" {
-				checkScript(name, label+" "+name, act.GetBash().GetScript())
+			if act.GetBash() != nil {
+				if act.GetBash().GetScript() != "" {
+					checkScript(name, label+" "+name, act.GetBash().GetScript())
+				}
+				if act.GetBash().GetBuild() != nil {
+					checkBuild(name, label+" "+name, act.GetBash().GetBuild())
+				}
 			}
 			for _, step := range act.GetSteps() {
 				if step == nil || step.GetAction() == nil {
@@ -802,17 +882,28 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 				if step.GetAction().GetWorker() != "" {
 					checkScript(name, prefix, step.GetAction().GetWorker())
 				}
-				if step.GetAction().GetBash() != nil && step.GetAction().GetBash().GetScript() != "" {
-					checkScript(name, prefix, step.GetAction().GetBash().GetScript())
+				if step.GetAction().GetBash() != nil {
+					if step.GetAction().GetBash().GetScript() != "" {
+						checkScript(name, prefix, step.GetAction().GetBash().GetScript())
+					}
+					if step.GetAction().GetBash().GetBuild() != nil {
+						checkBuild(name, prefix, step.GetAction().GetBash().GetBuild())
+					}
 				}
 			}
 		}
 	}
 
 	if res.GetAutomations() != nil {
+		if def := res.GetAutomations().GetDefaults(); def != nil && def.GetBuild() != nil {
+			checkBuild("defaults", "defaults", def.GetBuild())
+		}
 		checkMap("automation", res.GetAutomations().GetAutomations())
 	}
 	if cfg := res.GetConfig(); cfg != nil {
+		if def := cfg.GetDefaults(); def != nil && def.GetBuild() != nil {
+			checkBuild("defaults", "defaults", def.GetBuild())
+		}
 		checkMap("check", cfg.GetChecks())
 		checkMap("automation", cfg.GetAutomations())
 	}

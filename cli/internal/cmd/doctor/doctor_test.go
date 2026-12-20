@@ -282,3 +282,81 @@ func TestDoctorFUSECheckSaysWhatState(t *testing.T) {
 		t.Fatalf("broken: %+v", c)
 	}
 }
+
+func TestValidateLocalBuildPaths(t *testing.T) {
+	root := t.TempDir()
+	gitsliceDir := filepath.Join(root, ".gitslice")
+	subDir := filepath.Join(root, "sub")
+	if err := os.MkdirAll(filepath.Join(gitsliceDir, "automations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "Dockerfile.ci"), []byte("FROM busybox\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid relative dockerfile inside context.
+	validYAML := []byte(`version: 1
+on: [manual]
+action:
+  bash:
+    build:
+      context: sub
+      dockerfile: Dockerfile.ci
+    run: echo ok
+`)
+	validPath := filepath.Join(gitsliceDir, "automations", "ok.yaml")
+	if err := os.WriteFile(validPath, validYAML, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	validRes := configvalidate.ValidateFile(".gitslice/automations/ok.yaml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, validYAML, configvalidate.Options{IncludeParsed: true})
+	checkLocalAutomationScripts(validPath, validRes, configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR)
+	if !validRes.GetValid() || len(validRes.GetIssues()) != 0 {
+		t.Fatalf("expected valid build config, got issues: %+v", validRes.GetIssues())
+	}
+
+	// Dockerfile prefixed with build.context triggers missing_dockerfile with relative-path hint.
+	dupPrefixYAML := []byte(`version: 1
+on: [manual]
+action:
+  bash:
+    build:
+      context: sub
+      dockerfile: sub/Dockerfile.ci
+    run: echo ok
+`)
+	dupPath := filepath.Join(gitsliceDir, "automations", "dup.yaml")
+	if err := os.WriteFile(dupPath, dupPrefixYAML, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dupRes := configvalidate.ValidateFile(".gitslice/automations/dup.yaml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, dupPrefixYAML, configvalidate.Options{IncludeParsed: true})
+	checkLocalAutomationScripts(dupPath, dupRes, configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR)
+	if dupRes.GetValid() || len(dupRes.GetIssues()) != 1 {
+		t.Fatalf("expected 1 missing_dockerfile issue, got valid=%v issues=%+v", dupRes.GetValid(), dupRes.GetIssues())
+	}
+	if got := dupRes.GetIssues()[0]; got.GetCode() != "missing_dockerfile" || !strings.Contains(got.GetMessage(), `use dockerfile: "Dockerfile.ci"`) {
+		t.Fatalf("unexpected dockerfile issue: %+v", got)
+	}
+
+	// Missing build.context directory triggers missing_build_context.
+	missingCtxYAML := []byte(`version: 1
+on: [manual]
+action:
+  bash:
+    build:
+      context: does-not-exist
+      dockerfile: Dockerfile
+    run: echo ok
+`)
+	missingPath := filepath.Join(gitsliceDir, "automations", "missing.yaml")
+	if err := os.WriteFile(missingPath, missingCtxYAML, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missingRes := configvalidate.ValidateFile(".gitslice/automations/missing.yaml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, missingCtxYAML, configvalidate.Options{IncludeParsed: true})
+	checkLocalAutomationScripts(missingPath, missingRes, configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR)
+	if missingRes.GetValid() || len(missingRes.GetIssues()) != 1 || missingRes.GetIssues()[0].GetCode() != "missing_build_context" {
+		t.Fatalf("expected missing_build_context issue, got valid=%v issues=%+v", missingRes.GetValid(), missingRes.GetIssues())
+	}
+}

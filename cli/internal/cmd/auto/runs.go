@@ -84,6 +84,9 @@ func listFilteredAutomationRuns(
 }
 
 func runRuns(app clibase.App, ctx context.Context, opts clibase.Options, account, automation, changeset, eventKind string, limit int, watch bool, timeout time.Duration) error {
+	if limit < 1 || limit > 200 {
+		return clibase.UserError("invalid_argument", fmt.Sprintf("invalid --limit %d (must be between 1 and 200)", limit), "Pass a value between 1 and 200.")
+	}
 	automation = strings.TrimSpace(automation)
 	eventKind = strings.TrimSpace(eventKind)
 	if !watch {
@@ -263,12 +266,21 @@ func runRun(app clibase.App, ctx context.Context, opts clibase.Options, account,
 	}); err != nil {
 		return err
 	}
-	if follow && !opts.JSONOutput() {
-		if !opts.Quiet {
+	if follow {
+		if !opts.JSONOutput() && !opts.Quiet {
 			fmt.Fprintf(app.Stderr(), "started run %s of %s\n", run.Id, run.AutomationId)
 		}
-		_, err := followAutomationRun(app, ctx, run.Id)
-		return err
+		finalRun, followErr := followAutomationRunWithTail(app, ctx, run.Id, 0, opts.JSONOutput() || opts.Quiet)
+		if opts.JSONOutput() {
+			outRun := finalRun
+			if outRun == nil {
+				outRun = run
+			}
+			if jerr := app.WriteJSONOutput(opts, automationRunToOutput(outRun)); jerr != nil {
+				return jerr
+			}
+		}
+		return followErr
 	}
 	return printAutomationRun(app, opts, "queued", run)
 }
@@ -350,4 +362,69 @@ func runAction(app clibase.App, ctx context.Context, opts clibase.Options, runID
 		verb = "canceled"
 	}
 	return printAutomationRun(app, opts, verb, run)
+}
+
+func runCancelBulk(app clibase.App, ctx context.Context, opts clibase.Options, changeset, automation string, queuedOnly bool) error {
+	changeset = strings.TrimSpace(changeset)
+	automation = strings.TrimSpace(automation)
+	var canceled []*corev1.AutomationRun
+	var skipped []string
+	if err := app.WithSession(ctx, func(s clibase.Session) error {
+		runs, err := listFilteredAutomationRuns(app, s, "", automation, changeset, "", 200)
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if automationRunFinal(run.GetStatus()) {
+				continue
+			}
+			if queuedOnly && !strings.EqualFold(run.GetStatus(), "queued") {
+				continue
+			}
+			res, cerr := s.Automation().CancelAutomationRun(s.Ctx(), &corev1.CancelAutomationRunRequest{RunId: run.GetId()})
+			if cerr != nil {
+				skipped = append(skipped, fmt.Sprintf("%s (%v)", run.GetId(), WrapError(cerr)))
+				continue
+			}
+			canceled = append(canceled, res)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	out := make([]AutomationRunOutput, 0, len(canceled))
+	for _, r := range canceled {
+		out = append(out, automationRunToOutput(r))
+	}
+	if opts.JSONOutput() {
+		payload := map[string]any{
+			"changeset": changeset,
+			"count":     len(out),
+			"runs":      out,
+		}
+		if len(skipped) > 0 {
+			payload["skipped"] = skipped
+		}
+		return app.WriteJSONOutput(opts, payload)
+	}
+	if opts.Quiet {
+		return nil
+	}
+	if len(out) == 0 {
+		if queuedOnly {
+			fmt.Fprintln(app.Stdout(), "no queued automation runs to cancel")
+		} else {
+			fmt.Fprintln(app.Stdout(), "no open automation runs to cancel")
+		}
+		return nil
+	}
+	for _, r := range out {
+		fmt.Fprintf(app.Stdout(), "canceled run %s of %s\n", r.ID, r.Automation)
+	}
+	fmt.Fprintf(app.Stdout(), "canceled %d run(s)\n", len(out))
+	for _, s := range skipped {
+		fmt.Fprintf(app.Stderr(), "skipped: %s\n", s)
+	}
+	return nil
 }
