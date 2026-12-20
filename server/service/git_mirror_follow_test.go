@@ -790,3 +790,202 @@ func TestGitMirrorFollowerSnapshotPreservesGitsliceFolder(t *testing.T) {
 	assertFile(commit2, "/acme/payment/turbo/.gitslice/scripts/codeintel.sh", scriptBody)
 	assertMissing(commit2, "/acme/payment/README.md")
 }
+
+func TestGitMirrorFollowerAllowsGitsliceOnlySubmit(t *testing.T) {
+	ctx := context.Background()
+	mem, h := newSliceMemberHandlers(t)
+	now := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+	mem.GitMirrors.Now = func() time.Time { return now }
+	alice := subjectCtx("user_alice")
+
+	tmp := t.TempDir()
+	remote := filepath.Join(tmp, "origin.git")
+	work := filepath.Join(tmp, "work")
+	runGitForFollowTest(t, tmp, "init", "--bare", "-b", "main", remote)
+	runGitForFollowTest(t, tmp, "clone", remote, work)
+	runGitForFollowTest(t, work, "checkout", "-B", "main")
+	if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("# Followed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitForFollowTest(t, work, "add", ".")
+	runGitForFollowTest(t, work, "commit", "-m", "initial")
+	runGitForFollowTest(t, work, "push", "-u", "origin", "main")
+
+	runner := &gitmirror.Runner{
+		Mirrors:             mem.GitMirrors,
+		Slices:              mem.Slices,
+		Changesets:          mem.Changesets,
+		Auth:                mem.Auth,
+		AllowPrivateTargets: true,
+		Now:                 func() time.Time { return now },
+	}
+	puller := &GitMirrorPuller{
+		Auth:        mem.Auth,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Blobs:       mem.Blobs,
+		Changesets:  mem.Changesets,
+		ObjectStore: h.Repository.ObjectStore,
+		CacheRoot:   filepath.Join(tmp, "cache"),
+	}
+	runner.SetPuller(puller.Pull)
+	h.Slice.gitMirrorRunner = runner
+	h.Changeset.gitMirrorRunner = runner
+
+	if _, err := h.Slice.SetSliceGitMirror(alice, &corev1.SetSliceGitMirrorRequest{
+		Slice:  paymentRef,
+		Url:    remote,
+		Branch: "main",
+		Mode:   storage.GitMirrorModeFollow,
+	}); err != nil {
+		t.Fatalf("SetSliceGitMirror: %v", err)
+	}
+	runner.Drain(ctx)
+
+	upload := func(sliceRef *corev1.SliceRef, content string) *corev1.UploadBlobResponse {
+		t.Helper()
+		b := []byte(content)
+		up, err := h.Blob.UploadBlob(alice, &corev1.UploadBlobRequest{
+			Slice:       sliceRef,
+			Data:        b,
+			ContentHash: objectid.RawContentHash(b),
+		})
+		if err != nil {
+			t.Fatalf("UploadBlob: %v", err)
+		}
+		return up
+	}
+
+	makeDraft := func(sliceRef *corev1.SliceRef, title string, edits []*corev1.FileEdit) *corev1.Changeset {
+		t.Helper()
+		refResp, err := h.Repository.GetRef(alice, &corev1.GetRefRequest{RefName: storage.DefaultTargetRef})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cs, err := h.Changeset.CreateChangeset(alice, &corev1.CreateChangesetRequest{
+			AuthoringSlice: sliceRef,
+			BaseCommitId:   refResp.GetCommitId(),
+			Title:          title,
+		})
+		if err != nil {
+			t.Fatalf("CreateChangeset(%s): %v", title, err)
+		}
+		if len(edits) > 0 {
+			if _, err := h.Changeset.UpdateChangeset(alice, &corev1.UpdateChangesetRequest{
+				ChangesetId:  cs.GetId(),
+				BaseCommitId: refResp.GetCommitId(),
+				FileEdits:    edits,
+			}); err != nil {
+				t.Fatalf("UpdateChangeset(%s): %v", title, err)
+			}
+		}
+		return cs
+	}
+
+	// 1. Changeset touching ONLY root & nested .gitslice/** files submits cleanly.
+	cfgYAML := "version: 1\n"
+	autoYAML := "version: 1\nautomations:\n  - name: codeintel\n    command: echo ok\n"
+	upCfg := upload(paymentRef, cfgYAML)
+	upAuto := upload(paymentRef, autoYAML)
+	gitsliceOnly := makeDraft(paymentRef, "Configure .gitslice automations", []*corev1.FileEdit{
+		{Op: "upsert", Path: "/acme/payment/.gitslice/config.yaml", BlobId: upCfg.GetBlobId(), ContentHash: upCfg.GetContentHash(), Mode: 0o100644},
+		{Op: "upsert", Path: "/acme/payment/turbo/.gitslice/automations/codeintel.yaml", BlobId: upAuto.GetBlobId(), ContentHash: upAuto.GetContentHash(), Mode: 0o100644},
+	})
+	if _, err := h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: gitsliceOnly.GetId()}); err != nil {
+		t.Fatalf("expected .gitslice-only changeset to submit on follower slice, got: %v", err)
+	}
+	if _, err := mem.Changesets.PublishPending(ctx, 16); err != nil {
+		t.Fatal(err)
+	}
+	headAfter, err := h.Repository.GetRef(alice, &corev1.GetRefRequest{RefName: storage.DefaultTargetRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotAuto, err := h.Repository.ReadFile(alice, &corev1.ReadFileRequest{
+		CommitId: headAfter.GetCommitId(),
+		Path:     "/acme/payment/turbo/.gitslice/automations/codeintel.yaml",
+	})
+	if err != nil || string(gotAuto.GetData()) != autoYAML {
+		t.Fatalf("ReadFile after .gitslice-only submit = (%q, %v)", string(gotAuto.GetData()), err)
+	}
+
+	// 2. Mixed changeset (.gitslice/** + regular file) is STILL blocked.
+	upCode := upload(paymentRef, "package payment\n")
+	mixed := makeDraft(paymentRef, "Mixed .gitslice and code change", []*corev1.FileEdit{
+		{Op: "upsert", Path: "/acme/payment/.gitslice/config.yaml", BlobId: upCfg.GetBlobId(), ContentHash: upCfg.GetContentHash(), Mode: 0o100644},
+		{Op: "upsert", Path: "/acme/payment/app.go", BlobId: upCode.GetBlobId(), ContentHash: upCode.GetContentHash(), Mode: 0o100644},
+	})
+	if _, err := h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: mixed.GetId()}); err == nil {
+		t.Fatal("expected mixed .gitslice + regular file submit to be blocked on follower slice")
+	} else {
+		wantCode(t, err, codes.FailedPrecondition, "mixed changeset blocked")
+	}
+
+	// 3. Renaming a regular file into .gitslice/** is STILL blocked because OldPath is outside .gitslice/.
+	moveCS := makeDraft(paymentRef, "Rename README into .gitslice", []*corev1.FileEdit{
+		{Op: "rename", OldPath: "/acme/payment/README.md", Path: "/acme/payment/.gitslice/readme.md"},
+	})
+	if _, err := h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: moveCS.GetId()}); err == nil {
+		t.Fatal("expected move from non-.gitslice path into .gitslice to be blocked on follower slice")
+	} else {
+		wantCode(t, err, codes.FailedPrecondition, "move from regular file blocked")
+	}
+
+	// 4. Empty changeset is NOT exempt from the follower submit guard.
+	emptyCS := makeDraft(paymentRef, "Empty draft", nil)
+	if err := h.Changeset.requireNotFollowerProtected(ctx, emptyCS); err == nil {
+		t.Fatal("expected empty changeset on follower slice to remain blocked by requireNotFollowerProtected")
+	} else {
+		wantCode(t, err, codes.FailedPrecondition, "empty changeset blocked")
+	}
+
+	// 5. Overlapping slice touching ONLY /acme/payment/.gitslice/** succeeds.
+	overlapSlice, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "acme", Slice: "overlap-gitslice"},
+		IncludedPaths: []string{"/acme/payment"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upOverlap := upload(overlapSlice.GetRef(), "version: 1\n# updated via overlap\n")
+	overlapGitslice := makeDraft(overlapSlice.GetRef(), "Update .gitslice via overlapping slice", []*corev1.FileEdit{
+		{Op: "upsert", Path: "/acme/payment/.gitslice/config.yaml", BlobId: upOverlap.GetBlobId(), ContentHash: upOverlap.GetContentHash(), Mode: 0o100644},
+	})
+	if _, err := h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: overlapGitslice.GetId()}); err != nil {
+		t.Fatalf("expected overlapping .gitslice-only submit to succeed, got: %v", err)
+	}
+	if _, err := mem.Changesets.PublishPending(ctx, 16); err != nil {
+		t.Fatal(err)
+	}
+
+	// 6. Follower slice with OpenPullRequests enabled also allows .gitslice/**-only direct submits.
+	if _, err := h.Secret.CreateSecret(alice, &corev1.CreateSecretRequest{
+		Account: "acme",
+		Name:    "GITHUB_TOKEN",
+		Value:   "ghp_test",
+		Scope:   &corev1.SecretScope{Paths: []string{"/acme/payment"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Slice.SetSliceGitMirror(alice, &corev1.SetSliceGitMirrorRequest{
+		Slice:            paymentRef,
+		Url:              "https://github.com/acme/payment.git",
+		Branch:           "main",
+		Mode:             storage.GitMirrorModeFollow,
+		TokenSecret:      "GITHUB_TOKEN",
+		MirrorChangesets: true,
+		OpenPullRequests: true,
+	}); err != nil {
+		t.Fatalf("SetSliceGitMirror open_pull_requests: %v", err)
+	}
+	upOpenPRCfg := upload(paymentRef, "version: 1\n# open_prs follower\n")
+	openPRGitslice := makeDraft(paymentRef, "Update .gitslice on open_prs follower", []*corev1.FileEdit{
+		{Op: "upsert", Path: "/acme/payment/.gitslice/config.yaml", BlobId: upOpenPRCfg.GetBlobId(), ContentHash: upOpenPRCfg.GetContentHash(), Mode: 0o100644},
+	})
+	if _, err := h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: openPRGitslice.GetId()}); err != nil {
+		t.Fatalf("expected .gitslice-only submit on open_pull_requests follower slice to succeed, got: %v", err)
+	}
+	if _, err := mem.Changesets.PublishPending(ctx, 16); err != nil {
+		t.Fatal(err)
+	}
+}

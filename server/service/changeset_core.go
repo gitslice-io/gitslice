@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gitslice.io/gitslice/contracts/keylock"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
@@ -50,6 +51,10 @@ type changesetCore struct {
 // when either the changeset's authoring slice or any slice covering its touched
 // paths is configured in Git follower mode. Draft changesets and draft-branch
 // mirroring (MirrorChangesets) remain allowed so teams can land via GitHub PRs.
+// Changesets that only touch Gitslice-native .gitslice/** paths are also
+// allowed to submit directly so teams can manage automations, checks, owners,
+// and code intelligence on follower slices without committing .gitslice/ files
+// upstream.
 func (c *changesetCore) requireNotFollowerProtected(ctx context.Context, cs *corev1.Changeset) error {
 	if c == nil || c.gitMirrorRunner == nil || c.gitMirrorRunner.Mirrors == nil || cs == nil {
 		return nil
@@ -57,6 +62,39 @@ func (c *changesetCore) requireNotFollowerProtected(ctx context.Context, cs *cor
 	if target := strings.TrimSpace(cs.GetTargetRef()); target != "" && !storage.IsValidTargetRef(target) {
 		return nil
 	}
+
+	pathSet := map[string]struct{}{}
+	for _, p := range cs.GetAffectedPaths() {
+		if p = strings.TrimSpace(p); p != "" {
+			pathSet[p] = struct{}{}
+		}
+	}
+	if cur := currentPatchset(cs); cur != nil {
+		for _, p := range cur.GetChangedPaths() {
+			if p = strings.TrimSpace(p); p != "" {
+				pathSet[p] = struct{}{}
+			}
+		}
+		for _, edit := range cur.GetFileEdits() {
+			if p := strings.TrimSpace(edit.GetPath()); p != "" {
+				pathSet[p] = struct{}{}
+			}
+			if p := strings.TrimSpace(edit.GetOldPath()); p != "" {
+				pathSet[p] = struct{}{}
+			}
+		}
+	}
+
+	nonGitslicePaths := make([]string, 0, len(pathSet))
+	for p := range pathSet {
+		if !gitslicecfg.TouchesGitslice(p) {
+			nonGitslicePaths = append(nonGitslicePaths, p)
+		}
+	}
+	if len(pathSet) > 0 && len(nonGitslicePaths) == 0 {
+		return nil
+	}
+
 	checkSliceID := func(sliceID string) error {
 		if strings.TrimSpace(sliceID) == "" {
 			return nil
@@ -104,36 +142,11 @@ func (c *changesetCore) requireNotFollowerProtected(ctx context.Context, cs *cor
 		}
 	}
 
-	pathSet := map[string]struct{}{}
-	for _, p := range cs.GetAffectedPaths() {
-		if p = strings.TrimSpace(p); p != "" {
-			pathSet[p] = struct{}{}
-		}
-	}
-	if cur := currentPatchset(cs); cur != nil {
-		for _, p := range cur.GetChangedPaths() {
-			if p = strings.TrimSpace(p); p != "" {
-				pathSet[p] = struct{}{}
-			}
-		}
-		for _, edit := range cur.GetFileEdits() {
-			if p := strings.TrimSpace(edit.GetPath()); p != "" {
-				pathSet[p] = struct{}{}
-			}
-			if p := strings.TrimSpace(edit.GetOldPath()); p != "" {
-				pathSet[p] = struct{}{}
-			}
-		}
-	}
-	if len(pathSet) == 0 || c.Slices == nil {
+	if len(nonGitslicePaths) == 0 || c.Slices == nil {
 		return nil
 	}
-	allPaths := make([]string, 0, len(pathSet))
-	for p := range pathSet {
-		allPaths = append(allPaths, p)
-	}
-	sort.Strings(allPaths)
-	covering, err := c.Slices.CoveringIDsByPath(ctx, allPaths)
+	sort.Strings(nonGitslicePaths)
+	covering, err := c.Slices.CoveringIDsByPath(ctx, nonGitslicePaths)
 	if err != nil {
 		return grpcError(err)
 	}
