@@ -326,7 +326,9 @@ func (s *AutomationRunService) FinishRun(ctx context.Context, req *corev1.Finish
 	}
 	run := call.run
 	from := []string{storage.AutomationRunRunning, storage.AutomationRunWaiting}
-	update := storage.AutomationRunUpdate{}
+	update := storage.AutomationRunUpdate{
+		Metrics: storage.NormalizeRunMetrics(req.GetMetrics()),
+	}
 	switch outcome := req.GetOutcome(); outcome {
 	case "failed", "errored":
 		// A script's error may quote a value it revealed; it is shown to

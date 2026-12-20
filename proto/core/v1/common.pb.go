@@ -369,6 +369,98 @@ func (x *ActorAttribution) GetConversationId() string {
 	return ""
 }
 
+// Execution timing and cache telemetry reported by a runner for a check or
+// automation run.
+type RunMetrics struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Container image build / setup duration in milliseconds.
+	SetupMs int64 `protobuf:"varint,1,opt,name=setup_ms,json=setupMs,proto3" json:"setup_ms,omitempty"`
+	// Command execution duration inside the container or host shell in milliseconds.
+	RunMs int64 `protobuf:"varint,2,opt,name=run_ms,json=runMs,proto3" json:"run_ms,omitempty"`
+	// Whether a built/setup container image was reused from local cache.
+	ImageCached bool `protobuf:"varint,3,opt,name=image_cached,json=imageCached,proto3" json:"image_cached,omitempty"`
+	// Number of declared cache directories that started warm (non-empty).
+	CacheHits int32 `protobuf:"varint,4,opt,name=cache_hits,json=cacheHits,proto3" json:"cache_hits,omitempty"`
+	// Number of declared cache directories that started cold (empty).
+	CacheMisses int32 `protobuf:"varint,5,opt,name=cache_misses,json=cacheMisses,proto3" json:"cache_misses,omitempty"`
+	// Execution runtime ("container" or "host").
+	Runtime       string `protobuf:"bytes,6,opt,name=runtime,proto3" json:"runtime,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RunMetrics) Reset() {
+	*x = RunMetrics{}
+	mi := &file_proto_core_v1_common_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RunMetrics) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RunMetrics) ProtoMessage() {}
+
+func (x *RunMetrics) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_common_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RunMetrics.ProtoReflect.Descriptor instead.
+func (*RunMetrics) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_common_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *RunMetrics) GetSetupMs() int64 {
+	if x != nil {
+		return x.SetupMs
+	}
+	return 0
+}
+
+func (x *RunMetrics) GetRunMs() int64 {
+	if x != nil {
+		return x.RunMs
+	}
+	return 0
+}
+
+func (x *RunMetrics) GetImageCached() bool {
+	if x != nil {
+		return x.ImageCached
+	}
+	return false
+}
+
+func (x *RunMetrics) GetCacheHits() int32 {
+	if x != nil {
+		return x.CacheHits
+	}
+	return 0
+}
+
+func (x *RunMetrics) GetCacheMisses() int32 {
+	if x != nil {
+		return x.CacheMisses
+	}
+	return 0
+}
+
+func (x *RunMetrics) GetRuntime() string {
+	if x != nil {
+		return x.Runtime
+	}
+	return ""
+}
+
 var File_proto_core_v1_common_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_common_proto_rawDesc = "" +
@@ -397,7 +489,16 @@ const file_proto_core_v1_common_proto_rawDesc = "" +
 	"\tdaemon_id\x18\x06 \x01(\tR\bdaemonId\x12\x1f\n" +
 	"\vdaemon_name\x18\a \x01(\tR\n" +
 	"daemonName\x12'\n" +
-	"\x0fconversation_id\x18\b \x01(\tR\x0econversationId*n\n" +
+	"\x0fconversation_id\x18\b \x01(\tR\x0econversationId\"\xbd\x01\n" +
+	"\n" +
+	"RunMetrics\x12\x19\n" +
+	"\bsetup_ms\x18\x01 \x01(\x03R\asetupMs\x12\x15\n" +
+	"\x06run_ms\x18\x02 \x01(\x03R\x05runMs\x12!\n" +
+	"\fimage_cached\x18\x03 \x01(\bR\vimageCached\x12\x1d\n" +
+	"\n" +
+	"cache_hits\x18\x04 \x01(\x05R\tcacheHits\x12!\n" +
+	"\fcache_misses\x18\x05 \x01(\x05R\vcacheMisses\x12\x18\n" +
+	"\aruntime\x18\x06 \x01(\tR\aruntime*n\n" +
 	"\tEntryKind\x12\x1a\n" +
 	"\x16ENTRY_KIND_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fENTRY_KIND_FILE\x10\x01\x12\x18\n" +
@@ -417,13 +518,14 @@ func file_proto_core_v1_common_proto_rawDescGZIP() []byte {
 }
 
 var file_proto_core_v1_common_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_proto_core_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_proto_core_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_proto_core_v1_common_proto_goTypes = []any{
 	(EntryKind)(0),           // 0: gitslice.core.v1.EntryKind
 	(*Empty)(nil),            // 1: gitslice.core.v1.Empty
 	(*SliceRef)(nil),         // 2: gitslice.core.v1.SliceRef
 	(*TreeEntry)(nil),        // 3: gitslice.core.v1.TreeEntry
 	(*ActorAttribution)(nil), // 4: gitslice.core.v1.ActorAttribution
+	(*RunMetrics)(nil),       // 5: gitslice.core.v1.RunMetrics
 }
 var file_proto_core_v1_common_proto_depIdxs = []int32{
 	0, // 0: gitslice.core.v1.TreeEntry.kind:type_name -> gitslice.core.v1.EntryKind
@@ -445,7 +547,7 @@ func file_proto_core_v1_common_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_common_proto_rawDesc), len(file_proto_core_v1_common_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   4,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

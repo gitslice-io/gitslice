@@ -517,7 +517,9 @@ func executeRunnerJobWithCache(ctx context.Context, client *http.Client, baseURL
 	stderrW := newLineLogWriter("stderr", masker, logStreamer)
 	cmd.Stdout = stdoutW
 	cmd.Stderr = stderrW
+	runStart := time.Now()
 	runErr := checkexec.RunManagedCommand(cmd)
+	runMs := time.Since(runStart).Milliseconds()
 
 	stdoutW.Flush()
 	stderrW.Flush()
@@ -538,6 +540,10 @@ func executeRunnerJobWithCache(ctx context.Context, client *http.Client, baseURL
 		"outcome":  outcome,
 		"error":    errText,
 		"finish":   true,
+		"metrics": map[string]any{
+			"runMs":   runMs,
+			"runtime": "host",
+		},
 	})
 }
 
@@ -837,10 +843,40 @@ func executeContainerRunnerJob(ctx context.Context, client *http.Client, baseURL
 		outcome = "errored"
 		errText = masker.Mask(clibase.FirstNonEmpty(result.Summary, "container run errored"))
 	}
-	return callRunnerRPC(context.Background(), client, baseURL, "FinishRun", map[string]any{
+	payload := map[string]any{
 		"runToken": job.RunToken,
 		"outcome":  outcome,
 		"error":    errText,
 		"finish":   true,
-	})
+	}
+	if metrics := runMetricsPayload(result); metrics != nil {
+		payload["metrics"] = metrics
+	}
+	return callRunnerRPC(context.Background(), client, baseURL, "FinishRun", payload)
+}
+
+func runMetricsPayload(result checkexec.Result) map[string]any {
+	if result.SetupMs <= 0 && result.RunMs <= 0 && !result.Cached && result.CacheHits <= 0 && result.CacheMisses <= 0 && result.Runtime == "" {
+		return nil
+	}
+	m := map[string]any{}
+	if result.SetupMs > 0 {
+		m["setupMs"] = result.SetupMs
+	}
+	if result.RunMs > 0 {
+		m["runMs"] = result.RunMs
+	}
+	if result.Cached {
+		m["imageCached"] = true
+	}
+	if result.CacheHits > 0 {
+		m["cacheHits"] = result.CacheHits
+	}
+	if result.CacheMisses > 0 {
+		m["cacheMisses"] = result.CacheMisses
+	}
+	if result.Runtime != "" {
+		m["runtime"] = result.Runtime
+	}
+	return m
 }

@@ -351,6 +351,21 @@ func (s *CheckStore) UpdateCheckRunStatus(ctx context.Context, runID, status str
 	return cloneCheckRun(run), nil
 }
 
+func (s *CheckStore) SetCheckRunMetrics(ctx context.Context, runID string, metrics *corev1.RunMetrics) error {
+	norm := storage.NormalizeRunMetrics(metrics)
+	if norm == nil {
+		return nil
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	run := s.b.checkRuns[strings.TrimSpace(runID)]
+	if run == nil {
+		return storage.ErrNotFound
+	}
+	run.Metrics = norm
+	return nil
+}
+
 func (s *CheckStore) AppendCheckRunLog(ctx context.Context, runID string, seq int64, stream, chunk string) (bool, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()

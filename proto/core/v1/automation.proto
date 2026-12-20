@@ -237,6 +237,7 @@ message AutomationRun {
   // Diagnostic explanation when status is "queued" (for example why no online
   // runner can claim a runs_on job, or waiting on concurrency).
   string queue_reason = 32;
+  RunMetrics metrics = 33;
 }
 
 message ListAutomationsRequest {
@@ -434,6 +435,8 @@ message FinishAutomationRunRequest {
   bool finish = 5;
   // This call was onCallback, not onEvent.
   bool callback = 6;
+  // Optional execution timing and cache telemetry reported by the runner.
+  RunMetrics metrics = 7;
 }
 
 message AutomationRunLogLine {

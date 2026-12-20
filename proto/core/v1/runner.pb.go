@@ -2626,6 +2626,7 @@ type CheckRunUpdate struct {
 	// captured_files carries post-execution files requested via
 	// CheckRunSpec.capture_paths on terminal passing runs.
 	CapturedFiles []*CapturedCheckFile `protobuf:"bytes,9,rep,name=captured_files,json=capturedFiles,proto3" json:"captured_files,omitempty"`
+	Metrics       *RunMetrics          `protobuf:"bytes,10,opt,name=metrics,proto3" json:"metrics,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2719,6 +2720,13 @@ func (x *CheckRunUpdate) GetSummary() string {
 func (x *CheckRunUpdate) GetCapturedFiles() []*CapturedCheckFile {
 	if x != nil {
 		return x.CapturedFiles
+	}
+	return nil
+}
+
+func (x *CheckRunUpdate) GetMetrics() *RunMetrics {
+	if x != nil {
+		return x.Metrics
 	}
 	return nil
 }
@@ -3269,7 +3277,7 @@ const file_proto_core_v1_runner_proto_rawDesc = "" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\"N\n" +
 	"\vCheckRunAck\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12(\n" +
-	"\x10acked_client_seq\x18\x02 \x01(\x03R\x0eackedClientSeq\"\xac\x02\n" +
+	"\x10acked_client_seq\x18\x02 \x01(\x03R\x0eackedClientSeq\"\xe4\x02\n" +
 	"\x0eCheckRunUpdate\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1b\n" +
@@ -3280,7 +3288,9 @@ const file_proto_core_v1_runner_proto_rawDesc = "" +
 	"client_seq\x18\x06 \x01(\x03R\tclientSeq\x12\x14\n" +
 	"\x05final\x18\a \x01(\bR\x05final\x12\x18\n" +
 	"\asummary\x18\b \x01(\tR\asummary\x12J\n" +
-	"\x0ecaptured_files\x18\t \x03(\v2#.gitslice.core.v1.CapturedCheckFileR\rcapturedFiles\"o\n" +
+	"\x0ecaptured_files\x18\t \x03(\v2#.gitslice.core.v1.CapturedCheckFileR\rcapturedFiles\x126\n" +
+	"\ametrics\x18\n" +
+	" \x01(\v2\x1c.gitslice.core.v1.RunMetricsR\ametrics\"o\n" +
 	"\x11CapturedCheckFile\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x18\n" +
 	"\acontent\x18\x02 \x01(\fR\acontent\x12\x12\n" +
@@ -3360,6 +3370,7 @@ var file_proto_core_v1_runner_proto_goTypes = []any{
 	nil,                            // 35: gitslice.core.v1.CheckServiceContainer.EnvEntry
 	(*SliceRef)(nil),               // 36: gitslice.core.v1.SliceRef
 	(*WatchEvent)(nil),             // 37: gitslice.core.v1.WatchEvent
+	(*RunMetrics)(nil),             // 38: gitslice.core.v1.RunMetrics
 }
 var file_proto_core_v1_runner_proto_depIdxs = []int32{
 	36, // 0: gitslice.core.v1.AgentDaemon.ci_slices:type_name -> gitslice.core.v1.SliceRef
@@ -3393,31 +3404,32 @@ var file_proto_core_v1_runner_proto_depIdxs = []int32{
 	25, // 28: gitslice.core.v1.CheckRunSpec.services:type_name -> gitslice.core.v1.CheckServiceContainer
 	35, // 29: gitslice.core.v1.CheckServiceContainer.env:type_name -> gitslice.core.v1.CheckServiceContainer.EnvEntry
 	29, // 30: gitslice.core.v1.CheckRunUpdate.captured_files:type_name -> gitslice.core.v1.CapturedCheckFile
-	36, // 31: gitslice.core.v1.ListDaemonsRequest.for_slice:type_name -> gitslice.core.v1.SliceRef
-	36, // 32: gitslice.core.v1.ExposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	36, // 33: gitslice.core.v1.UnexposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	0,  // 34: gitslice.core.v1.ListDaemonsResponse.daemons:type_name -> gitslice.core.v1.AgentDaemon
-	10, // 35: gitslice.core.v1.RunnerService.Connect:input_type -> gitslice.core.v1.DaemonMessage
-	13, // 36: gitslice.core.v1.RunnerService.StandbyPoll:input_type -> gitslice.core.v1.StandbyPollRequest
-	30, // 37: gitslice.core.v1.RunnerService.ListRunners:input_type -> gitslice.core.v1.ListDaemonsRequest
-	8,  // 38: gitslice.core.v1.RunnerService.RenameRunner:input_type -> gitslice.core.v1.RenameDaemonRequest
-	31, // 39: gitslice.core.v1.RunnerService.ExposeRunner:input_type -> gitslice.core.v1.ExposeDaemonRequest
-	32, // 40: gitslice.core.v1.RunnerService.UnexposeRunner:input_type -> gitslice.core.v1.UnexposeDaemonRequest
-	9,  // 41: gitslice.core.v1.RunnerService.SetRunnerLabels:input_type -> gitslice.core.v1.SetDaemonLabelsRequest
-	6,  // 42: gitslice.core.v1.RunnerService.GetRunnerStats:input_type -> gitslice.core.v1.GetDaemonStatsRequest
-	17, // 43: gitslice.core.v1.RunnerService.Connect:output_type -> gitslice.core.v1.ServerMessage
-	14, // 44: gitslice.core.v1.RunnerService.StandbyPoll:output_type -> gitslice.core.v1.StandbyPollResponse
-	33, // 45: gitslice.core.v1.RunnerService.ListRunners:output_type -> gitslice.core.v1.ListDaemonsResponse
-	0,  // 46: gitslice.core.v1.RunnerService.RenameRunner:output_type -> gitslice.core.v1.AgentDaemon
-	0,  // 47: gitslice.core.v1.RunnerService.ExposeRunner:output_type -> gitslice.core.v1.AgentDaemon
-	0,  // 48: gitslice.core.v1.RunnerService.UnexposeRunner:output_type -> gitslice.core.v1.AgentDaemon
-	0,  // 49: gitslice.core.v1.RunnerService.SetRunnerLabels:output_type -> gitslice.core.v1.AgentDaemon
-	7,  // 50: gitslice.core.v1.RunnerService.GetRunnerStats:output_type -> gitslice.core.v1.GetDaemonStatsResponse
-	43, // [43:51] is the sub-list for method output_type
-	35, // [35:43] is the sub-list for method input_type
-	35, // [35:35] is the sub-list for extension type_name
-	35, // [35:35] is the sub-list for extension extendee
-	0,  // [0:35] is the sub-list for field type_name
+	38, // 31: gitslice.core.v1.CheckRunUpdate.metrics:type_name -> gitslice.core.v1.RunMetrics
+	36, // 32: gitslice.core.v1.ListDaemonsRequest.for_slice:type_name -> gitslice.core.v1.SliceRef
+	36, // 33: gitslice.core.v1.ExposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	36, // 34: gitslice.core.v1.UnexposeDaemonRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	0,  // 35: gitslice.core.v1.ListDaemonsResponse.daemons:type_name -> gitslice.core.v1.AgentDaemon
+	10, // 36: gitslice.core.v1.RunnerService.Connect:input_type -> gitslice.core.v1.DaemonMessage
+	13, // 37: gitslice.core.v1.RunnerService.StandbyPoll:input_type -> gitslice.core.v1.StandbyPollRequest
+	30, // 38: gitslice.core.v1.RunnerService.ListRunners:input_type -> gitslice.core.v1.ListDaemonsRequest
+	8,  // 39: gitslice.core.v1.RunnerService.RenameRunner:input_type -> gitslice.core.v1.RenameDaemonRequest
+	31, // 40: gitslice.core.v1.RunnerService.ExposeRunner:input_type -> gitslice.core.v1.ExposeDaemonRequest
+	32, // 41: gitslice.core.v1.RunnerService.UnexposeRunner:input_type -> gitslice.core.v1.UnexposeDaemonRequest
+	9,  // 42: gitslice.core.v1.RunnerService.SetRunnerLabels:input_type -> gitslice.core.v1.SetDaemonLabelsRequest
+	6,  // 43: gitslice.core.v1.RunnerService.GetRunnerStats:input_type -> gitslice.core.v1.GetDaemonStatsRequest
+	17, // 44: gitslice.core.v1.RunnerService.Connect:output_type -> gitslice.core.v1.ServerMessage
+	14, // 45: gitslice.core.v1.RunnerService.StandbyPoll:output_type -> gitslice.core.v1.StandbyPollResponse
+	33, // 46: gitslice.core.v1.RunnerService.ListRunners:output_type -> gitslice.core.v1.ListDaemonsResponse
+	0,  // 47: gitslice.core.v1.RunnerService.RenameRunner:output_type -> gitslice.core.v1.AgentDaemon
+	0,  // 48: gitslice.core.v1.RunnerService.ExposeRunner:output_type -> gitslice.core.v1.AgentDaemon
+	0,  // 49: gitslice.core.v1.RunnerService.UnexposeRunner:output_type -> gitslice.core.v1.AgentDaemon
+	0,  // 50: gitslice.core.v1.RunnerService.SetRunnerLabels:output_type -> gitslice.core.v1.AgentDaemon
+	7,  // 51: gitslice.core.v1.RunnerService.GetRunnerStats:output_type -> gitslice.core.v1.GetDaemonStatsResponse
+	44, // [44:52] is the sub-list for method output_type
+	36, // [36:44] is the sub-list for method input_type
+	36, // [36:36] is the sub-list for extension type_name
+	36, // [36:36] is the sub-list for extension extendee
+	0,  // [0:36] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_runner_proto_init() }

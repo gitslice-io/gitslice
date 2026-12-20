@@ -682,6 +682,6 @@ func automationRunProto(run storage.AutomationRun) *corev1.AutomationRun {
 		DetailsUrl: run.DetailsURL,
 		TemplateId: run.TemplateID, TemplateCommitId: run.TemplateCommitID,
 		ParentRunId: run.ParentRunID, StepIndex: int32(run.StepIndex), StepId: run.StepID,
-		Outputs: run.Outputs,
+		Outputs: run.Outputs, Metrics: storage.NormalizeRunMetrics(run.Metrics),
 	}
 }

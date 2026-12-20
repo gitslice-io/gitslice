@@ -448,6 +448,11 @@ func (s *RunnerService) handleCheckRunUpdate(ctx context.Context, daemonID strin
 			}
 			return
 		}
+		if update.GetMetrics() != nil {
+			if err := s.Checks.SetCheckRunMetrics(ctx, update.RunId, update.GetMetrics()); err == nil {
+				updated.Metrics = storage.NormalizeRunMetrics(update.GetMetrics())
+			}
+		}
 		if model.IsTerminalCheckRunStatus(updated.GetStatus()) {
 			terminalRun = updated
 		} else if run.Status == "queued" && updated.GetStatus() == "running" && run.GetAutomationRunId() != "" && s.dispatcher != nil && s.dispatcher.Engine != nil {

@@ -91,6 +91,8 @@ type AutomationRun struct {
 	StartedAt      time.Time
 	FinishedAt     time.Time
 	UpdatedAt      time.Time
+	// Metrics stores execution timing and cache telemetry reported by the runner.
+	Metrics *corev1.RunMetrics
 }
 
 // AutomationRunUpdate changes a run's status. Zero times are left as they are.
@@ -101,6 +103,7 @@ type AutomationRunUpdate struct {
 	NextAttemptAt  time.Time
 	Deadline       time.Time
 	LeaseUntil     time.Time
+	Metrics        *corev1.RunMetrics
 }
 
 // AutomationRunFilter selects runs to list, newest first (or by step_index

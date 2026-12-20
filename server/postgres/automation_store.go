@@ -33,7 +33,7 @@ const automationRunColumns = `automation_runs.id, accounts.slug, automation_runs
 	automation_runs.concurrency_group, coalesce(automation_runs.details_url, ''),
 	automation_runs.template_id, automation_runs.template_commit_id,
 	automation_runs.parent_run_id, automation_runs.step_index, automation_runs.step_id, automation_runs.outputs,
-	automation_runs.runs_on, automation_runs.spec_object_key, automation_runs.data_object_key`
+	automation_runs.runs_on, automation_runs.spec_object_key, automation_runs.data_object_key, automation_runs.metrics`
 
 const automationRunFrom = ` from automation_runs join accounts on accounts.id = automation_runs.account_id `
 
@@ -46,7 +46,7 @@ type scannedAutomationRun struct {
 func scanAutomationRun(row scanner) (*scannedAutomationRun, error) {
 	var out scannedAutomationRun
 	run := &out.run
-	var state, outputsRaw []byte
+	var state, outputsRaw, metricsRaw []byte
 	var lease, started, finished, deadline sql.NullTime
 	if err := row.Scan(&run.ID, &run.Account, &run.AutomationID, &run.Folder, &run.Action,
 		&run.EventID, &run.EventKind, &run.TriggeredBy, &run.TriggeredByKind,
@@ -58,7 +58,7 @@ func scanAutomationRun(row scanner) (*scannedAutomationRun, error) {
 		&run.ConcurrencyGroup, &run.DetailsURL,
 		&run.TemplateID, &run.TemplateCommitID,
 		&run.ParentRunID, &run.StepIndex, &run.StepID, &outputsRaw,
-		&run.RunsOn, &out.specKey, &out.dataKey); err != nil {
+		&run.RunsOn, &out.specKey, &out.dataKey, &metricsRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, storage.ErrNotFound
 		}
@@ -75,6 +75,7 @@ func scanAutomationRun(row scanner) (*scannedAutomationRun, error) {
 			run.Outputs = parsed
 		}
 	}
+	run.Metrics = storage.UnmarshalRunMetrics(metricsRaw)
 	return &out, nil
 }
 
@@ -397,7 +398,7 @@ func (s *AutomationStore) ExtendAutomationRunLease(ctx context.Context, id strin
 
 func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, from []string, u storage.AutomationRunUpdate) (*storage.AutomationRun, error) {
 	runID := strings.TrimSpace(id)
-	var next, deadline, leaseUntil any
+	var next, deadline, leaseUntil, metricsVal any
 	if !u.NextAttemptAt.IsZero() {
 		next = u.NextAttemptAt
 	}
@@ -406,6 +407,11 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 	}
 	if !u.LeaseUntil.IsZero() {
 		leaseUntil = u.LeaseUntil
+	}
+	if raw, err := storage.MarshalRunMetrics(u.Metrics); err != nil {
+		return nil, err
+	} else if len(raw) > 0 {
+		metricsVal = raw
 	}
 	scanned, err := inTx(ctx, s.db, func(tx *sql.Tx) (*scannedAutomationRun, error) {
 		var currentStatus string
@@ -434,10 +440,11 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 			    next_attempt_at = coalesce($5, next_attempt_at),
 			    deadline = coalesce($6, deadline),
 			    lease_until = case when $2 = 'running' then coalesce($7, lease_until) else null end,
+			    metrics = coalesce($8, metrics),
 			    finished_at = case when $2 in ('succeeded', 'failed', 'errored', 'canceled', 'timed_out') then now() else null end,
 			    updated_at = now()
 			where id = $1
-		`, runID, u.Status, u.Error, u.ResponseStatus, next, deadline, leaseUntil); err != nil {
+		`, runID, u.Status, u.Error, u.ResponseStatus, next, deadline, leaseUntil, metricsVal); err != nil {
 			return nil, err
 		}
 		return scanAutomationRun(tx.QueryRowContext(ctx, `select `+automationRunColumns+automationRunFrom+`where automation_runs.id = $1`, runID))

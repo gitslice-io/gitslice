@@ -40,3 +40,20 @@ message ActorAttribution {
   string daemon_name = 7;
   string conversation_id = 8;
 }
+
+// Execution timing and cache telemetry reported by a runner for a check or
+// automation run.
+message RunMetrics {
+  // Container image build / setup duration in milliseconds.
+  int64 setup_ms = 1;
+  // Command execution duration inside the container or host shell in milliseconds.
+  int64 run_ms = 2;
+  // Whether a built/setup container image was reused from local cache.
+  bool image_cached = 3;
+  // Number of declared cache directories that started warm (non-empty).
+  int32 cache_hits = 4;
+  // Number of declared cache directories that started cold (empty).
+  int32 cache_misses = 5;
+  // Execution runtime ("container" or "host").
+  string runtime = 6;
+}

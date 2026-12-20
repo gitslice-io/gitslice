@@ -45,6 +45,7 @@ message CheckRun {
   string automation_run_id = 18;
   string details_url = 19;
   repeated CheckAnnotation annotations = 20;
+  RunMetrics metrics = 21;
 }
 
 // CheckAnnotation points a check's finding at lines of a file.

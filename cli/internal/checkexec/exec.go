@@ -53,6 +53,10 @@ type Result struct {
 	SetupMs  int64
 	Cached   bool
 	RunMs    int64
+	// CacheHits and CacheMisses count how many declared container cache
+	// directories started warm (non-empty) vs cold (empty) before execution.
+	CacheHits   int32
+	CacheMisses int32
 	// Runtime is "container" when executed inside a container image or "host"
 	// when executed directly on the host shell.
 	Runtime string
@@ -239,6 +243,16 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 	if run.cacheDirs, err = checkCacheDirs(spec); err != nil {
 		return Result{}, err
 	}
+	var cacheHits, cacheMisses int32
+	for _, cachePath := range cachePaths {
+		if hostDir, ok := run.cacheDirs[cachePath]; ok && hostDir != "" {
+			if dirHasEntries(hostDir) {
+				cacheHits++
+			} else {
+				cacheMisses++
+			}
+		}
+	}
 	if len(spec.CapturePaths) == 0 && !hasWarmCachePaths(ctx) {
 		run.workspaceTmpfs = workspaceStageTmpfs(rt, cachePaths)
 	}
@@ -303,10 +317,22 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 	result, err := runCommand(ctx, cmd, timeout, cleanup)
 	result.SetupMs = setupMs
 	result.Cached = cached
+	result.CacheHits = cacheHits
+	result.CacheMisses = cacheMisses
 	result.Runtime = "container"
 	result.DockerfileHash = dockerfileHash
 	result.Log = withNotes(notes, result.Log)
 	return result, err
+}
+
+func dirHasEntries(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	names, err := f.Readdirnames(1)
+	return len(names) > 0 && (err == nil || errors.Is(err, io.EOF))
 }
 
 // withNotes puts what the daemon did before the check ran (built or reused

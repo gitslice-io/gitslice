@@ -393,6 +393,7 @@ message CheckRunUpdate {
   // captured_files carries post-execution files requested via
   // CheckRunSpec.capture_paths on terminal passing runs.
   repeated CapturedCheckFile captured_files = 9;
+  RunMetrics metrics = 10;
 }
 
 message CapturedCheckFile {

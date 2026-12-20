@@ -201,7 +201,15 @@ func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, conn *grpc.ClientConn
 	if result.Status == "passed" && warmState != nil && warmState.hasEligibleWriteback() {
 		claimedWB = d.claimRunnerWarmCacheWritebacks(warmState)
 	}
-	d.emitCheckRunTerminalWithFiles(spec.GetRunId(), &seq, result.Status, result.ExitCode, masker.Mask(OneLineSummary(result.Summary)), captured)
+	metrics := &corev1.RunMetrics{
+		SetupMs:     result.SetupMs,
+		RunMs:       result.RunMs,
+		ImageCached: result.Cached,
+		CacheHits:   result.CacheHits,
+		CacheMisses: result.CacheMisses,
+		Runtime:     result.Runtime,
+	}
+	d.emitCheckRunTerminalWithFiles(spec.GetRunId(), &seq, result.Status, result.ExitCode, masker.Mask(OneLineSummary(result.Summary)), captured, metrics)
 	// Release the execution slot immediately before non-critical warm-cache
 	// writeback so queued checks are never blocked waiting on cache uploads.
 	releaseSlot()

@@ -50,6 +50,7 @@ type CheckRun struct {
 	AutomationRunId string             `protobuf:"bytes,18,opt,name=automation_run_id,json=automationRunId,proto3" json:"automation_run_id,omitempty"`
 	DetailsUrl      string             `protobuf:"bytes,19,opt,name=details_url,json=detailsUrl,proto3" json:"details_url,omitempty"`
 	Annotations     []*CheckAnnotation `protobuf:"bytes,20,rep,name=annotations,proto3" json:"annotations,omitempty"`
+	Metrics         *RunMetrics        `protobuf:"bytes,21,opt,name=metrics,proto3" json:"metrics,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -220,6 +221,13 @@ func (x *CheckRun) GetDetailsUrl() string {
 func (x *CheckRun) GetAnnotations() []*CheckAnnotation {
 	if x != nil {
 		return x.Annotations
+	}
+	return nil
+}
+
+func (x *CheckRun) GetMetrics() *RunMetrics {
+	if x != nil {
+		return x.Metrics
 	}
 	return nil
 }
@@ -903,7 +911,7 @@ var File_proto_core_v1_check_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_check_proto_rawDesc = "" +
 	"\n" +
-	"\x19proto/core/v1/check.proto\x12\x10gitslice.core.v1\x1a\x1aproto/core/v1/common.proto\"\xaa\x05\n" +
+	"\x19proto/core/v1/check.proto\x12\x10gitslice.core.v1\x1a\x1aproto/core/v1/common.proto\"\xe2\x05\n" +
 	"\bCheckRun\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fchangeset_id\x18\x02 \x01(\tR\vchangesetId\x12\x1f\n" +
@@ -935,7 +943,8 @@ const file_proto_core_v1_check_proto_rawDesc = "" +
 	"\x11automation_run_id\x18\x12 \x01(\tR\x0fautomationRunId\x12\x1f\n" +
 	"\vdetails_url\x18\x13 \x01(\tR\n" +
 	"detailsUrl\x12C\n" +
-	"\vannotations\x18\x14 \x03(\v2!.gitslice.core.v1.CheckAnnotationR\vannotations\"\x8f\x01\n" +
+	"\vannotations\x18\x14 \x03(\v2!.gitslice.core.v1.CheckAnnotationR\vannotations\x126\n" +
+	"\ametrics\x18\x15 \x01(\v2\x1c.gitslice.core.v1.RunMetricsR\ametrics\"\x8f\x01\n" +
 	"\x0fCheckAnnotation\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1d\n" +
 	"\n" +
@@ -1025,32 +1034,34 @@ var file_proto_core_v1_check_proto_goTypes = []any{
 	(*AllowPatchsetSecretsResponse)(nil), // 9: gitslice.core.v1.AllowPatchsetSecretsResponse
 	(*ApprovePatchsetCIRequest)(nil),     // 10: gitslice.core.v1.ApprovePatchsetCIRequest
 	(*ApprovePatchsetCIResponse)(nil),    // 11: gitslice.core.v1.ApprovePatchsetCIResponse
-	(*ActorAttribution)(nil),             // 12: gitslice.core.v1.ActorAttribution
+	(*RunMetrics)(nil),                   // 12: gitslice.core.v1.RunMetrics
+	(*ActorAttribution)(nil),             // 13: gitslice.core.v1.ActorAttribution
 }
 var file_proto_core_v1_check_proto_depIdxs = []int32{
 	1,  // 0: gitslice.core.v1.CheckRun.annotations:type_name -> gitslice.core.v1.CheckAnnotation
-	0,  // 1: gitslice.core.v1.ListCheckRunsResponse.runs:type_name -> gitslice.core.v1.CheckRun
-	0,  // 2: gitslice.core.v1.AllowPatchsetSecretsResponse.rerun_checks:type_name -> gitslice.core.v1.CheckRun
-	12, // 3: gitslice.core.v1.AllowPatchsetSecretsResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	0,  // 4: gitslice.core.v1.ApprovePatchsetCIResponse.queued_checks:type_name -> gitslice.core.v1.CheckRun
-	12, // 5: gitslice.core.v1.ApprovePatchsetCIResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	3,  // 6: gitslice.core.v1.CheckService.ListCheckRuns:input_type -> gitslice.core.v1.ListCheckRunsRequest
-	5,  // 7: gitslice.core.v1.CheckService.GetCheckRun:input_type -> gitslice.core.v1.GetCheckRunRequest
-	6,  // 8: gitslice.core.v1.CheckService.RerunCheck:input_type -> gitslice.core.v1.RerunCheckRequest
-	7,  // 9: gitslice.core.v1.CheckService.StreamCheckRun:input_type -> gitslice.core.v1.StreamCheckRunRequest
-	8,  // 10: gitslice.core.v1.CheckService.AllowPatchsetSecrets:input_type -> gitslice.core.v1.AllowPatchsetSecretsRequest
-	10, // 11: gitslice.core.v1.CheckService.ApprovePatchsetCI:input_type -> gitslice.core.v1.ApprovePatchsetCIRequest
-	4,  // 12: gitslice.core.v1.CheckService.ListCheckRuns:output_type -> gitslice.core.v1.ListCheckRunsResponse
-	0,  // 13: gitslice.core.v1.CheckService.GetCheckRun:output_type -> gitslice.core.v1.CheckRun
-	0,  // 14: gitslice.core.v1.CheckService.RerunCheck:output_type -> gitslice.core.v1.CheckRun
-	2,  // 15: gitslice.core.v1.CheckService.StreamCheckRun:output_type -> gitslice.core.v1.CheckRunLog
-	9,  // 16: gitslice.core.v1.CheckService.AllowPatchsetSecrets:output_type -> gitslice.core.v1.AllowPatchsetSecretsResponse
-	11, // 17: gitslice.core.v1.CheckService.ApprovePatchsetCI:output_type -> gitslice.core.v1.ApprovePatchsetCIResponse
-	12, // [12:18] is the sub-list for method output_type
-	6,  // [6:12] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	12, // 1: gitslice.core.v1.CheckRun.metrics:type_name -> gitslice.core.v1.RunMetrics
+	0,  // 2: gitslice.core.v1.ListCheckRunsResponse.runs:type_name -> gitslice.core.v1.CheckRun
+	0,  // 3: gitslice.core.v1.AllowPatchsetSecretsResponse.rerun_checks:type_name -> gitslice.core.v1.CheckRun
+	13, // 4: gitslice.core.v1.AllowPatchsetSecretsResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	0,  // 5: gitslice.core.v1.ApprovePatchsetCIResponse.queued_checks:type_name -> gitslice.core.v1.CheckRun
+	13, // 6: gitslice.core.v1.ApprovePatchsetCIResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
+	3,  // 7: gitslice.core.v1.CheckService.ListCheckRuns:input_type -> gitslice.core.v1.ListCheckRunsRequest
+	5,  // 8: gitslice.core.v1.CheckService.GetCheckRun:input_type -> gitslice.core.v1.GetCheckRunRequest
+	6,  // 9: gitslice.core.v1.CheckService.RerunCheck:input_type -> gitslice.core.v1.RerunCheckRequest
+	7,  // 10: gitslice.core.v1.CheckService.StreamCheckRun:input_type -> gitslice.core.v1.StreamCheckRunRequest
+	8,  // 11: gitslice.core.v1.CheckService.AllowPatchsetSecrets:input_type -> gitslice.core.v1.AllowPatchsetSecretsRequest
+	10, // 12: gitslice.core.v1.CheckService.ApprovePatchsetCI:input_type -> gitslice.core.v1.ApprovePatchsetCIRequest
+	4,  // 13: gitslice.core.v1.CheckService.ListCheckRuns:output_type -> gitslice.core.v1.ListCheckRunsResponse
+	0,  // 14: gitslice.core.v1.CheckService.GetCheckRun:output_type -> gitslice.core.v1.CheckRun
+	0,  // 15: gitslice.core.v1.CheckService.RerunCheck:output_type -> gitslice.core.v1.CheckRun
+	2,  // 16: gitslice.core.v1.CheckService.StreamCheckRun:output_type -> gitslice.core.v1.CheckRunLog
+	9,  // 17: gitslice.core.v1.CheckService.AllowPatchsetSecrets:output_type -> gitslice.core.v1.AllowPatchsetSecretsResponse
+	11, // 18: gitslice.core.v1.CheckService.ApprovePatchsetCI:output_type -> gitslice.core.v1.ApprovePatchsetCIResponse
+	13, // [13:19] is the sub-list for method output_type
+	7,  // [7:13] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_check_proto_init() }

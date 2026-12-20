@@ -83,8 +83,13 @@ func (e *Engine) CloseChecks(ctx context.Context, run storage.AutomationRun, sta
 	for _, check := range e.OpenChecks(ctx, run) {
 		if _, err := e.stores.Checks.UpdateCheckRunStatus(ctx, check.GetId(), status, exitCode, summary); err != nil && !errors.Is(err, storage.ErrConflict) {
 			slog.WarnContext(ctx, "close trigger check", "run", run.ID, "check", check.GetId(), "error", err)
-		} else if err == nil && canceler != nil && check.GetDaemonId() != "" {
-			canceler.CancelCheckRun(check)
+		} else if err == nil {
+			if run.Metrics != nil {
+				_ = e.stores.Checks.SetCheckRunMetrics(ctx, check.GetId(), run.Metrics)
+			}
+			if canceler != nil && check.GetDaemonId() != "" {
+				canceler.CancelCheckRun(check)
+			}
 		}
 	}
 }

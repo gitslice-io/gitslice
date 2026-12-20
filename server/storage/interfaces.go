@@ -257,6 +257,7 @@ type CheckStore interface {
 	ListDaemonCheckRunsSince(ctx context.Context, daemonIDs []string, since time.Time, limit int) ([]*corev1.CheckRun, error)
 	CancelOpenCheckRunsBeforePatchset(ctx context.Context, changesetID, currentPatchsetID string) ([]*corev1.CheckRun, error)
 	UpdateCheckRunStatus(ctx context.Context, runID, status string, exitCode int32, summary string) (*corev1.CheckRun, error)
+	SetCheckRunMetrics(ctx context.Context, runID string, metrics *corev1.RunMetrics) error
 	AppendCheckRunLog(ctx context.Context, runID string, seq int64, stream, chunk string) (inserted bool, err error)
 	ListCheckRunLogs(ctx context.Context, runID string, afterSeq int64) ([]*corev1.CheckRunLog, error)
 	SetCheckRunDetails(ctx context.Context, runID string, details CheckRunDetails) (*corev1.CheckRun, error)

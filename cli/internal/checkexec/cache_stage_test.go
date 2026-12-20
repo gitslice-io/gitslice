@@ -247,6 +247,9 @@ test "$(stat -c %i .pnpm-store/pkg.txt)" = "$(stat -c %i node_modules/pkg.txt)"`
 	if res1.Status != "passed" || res1.ExitCode != 0 {
 		t.Fatalf("first result = %#v\nlog:\n%s", res1, res1.Log)
 	}
+	if res1.CacheHits != 0 || res1.CacheMisses != 1 {
+		t.Fatalf("first cache telemetry = hits %d misses %d, want 0/1", res1.CacheHits, res1.CacheMisses)
+	}
 
 	// Pass 2 runs in a fresh workspace and verifies both persistence and zero-copy hardlinking.
 	spec2 := checks.CheckSpec{
@@ -268,5 +271,8 @@ test "$(stat -c %i .pnpm-store/pkg.txt)" = "$(stat -c %i node_modules/pkg.txt)"`
 	}
 	if res2.Status != "passed" || res2.ExitCode != 0 {
 		t.Fatalf("second result = %#v\nlog:\n%s", res2, res2.Log)
+	}
+	if res2.CacheHits != 1 || res2.CacheMisses != 0 {
+		t.Fatalf("second cache telemetry = hits %d misses %d, want 1/0", res2.CacheHits, res2.CacheMisses)
 	}
 }

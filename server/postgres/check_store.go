@@ -118,7 +118,7 @@ func (s *CheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInpu
 }
 
 const checkRunSelectColumns = `check_runs.id, check_runs.changeset_id, check_runs.patchset_id, check_runs.check_name, coalesce(check_runs.daemon_id, ''), coalesce(nullif(d.label, ''), d.name, ''), check_runs.provenance,
-		       check_runs.attempt, check_runs.status, check_runs.exit_code, coalesce(check_runs.summary, ''), check_runs.started_at, check_runs.finished_at, check_runs.duration_ms, check_runs.created_at, coalesce(check_runs.automation_run_id, ''), coalesce(check_runs.details_url, ''), check_runs.annotations`
+		       check_runs.attempt, check_runs.status, check_runs.exit_code, coalesce(check_runs.summary, ''), check_runs.started_at, check_runs.finished_at, check_runs.duration_ms, check_runs.created_at, coalesce(check_runs.automation_run_id, ''), coalesce(check_runs.details_url, ''), check_runs.annotations, check_runs.metrics`
 
 const checkRunFrom = ` from check_runs left join agent_daemons d on d.id = check_runs.daemon_id `
 
@@ -637,8 +637,8 @@ func scanCheckRun(row scanner) (*corev1.CheckRun, error) {
 		durationMS            sql.NullInt64
 		createdAt             time.Time
 	)
-	var annotations []byte
-	if err := row.Scan(&run.Id, &run.ChangesetId, &run.PatchsetId, &run.CheckName, &run.DaemonId, &run.DaemonName, &run.Provenance, &run.Attempt, &run.Status, &exitCode, &run.Summary, &startedAt, &finishedAt, &durationMS, &createdAt, &run.AutomationRunId, &run.DetailsUrl, &annotations); err != nil {
+	var annotations, metricsRaw []byte
+	if err := row.Scan(&run.Id, &run.ChangesetId, &run.PatchsetId, &run.CheckName, &run.DaemonId, &run.DaemonName, &run.Provenance, &run.Attempt, &run.Status, &exitCode, &run.Summary, &startedAt, &finishedAt, &durationMS, &createdAt, &run.AutomationRunId, &run.DetailsUrl, &annotations, &metricsRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, storage.ErrNotFound
 		}
@@ -664,7 +664,34 @@ func scanCheckRun(row scanner) (*corev1.CheckRun, error) {
 		run.Provenance = "automation"
 	}
 	run.Annotations = storage.CheckAnnotationsProto(annotations)
+	run.Metrics = storage.UnmarshalRunMetrics(metricsRaw)
 	return &run, nil
+}
+
+func (s *CheckStore) SetCheckRunMetrics(ctx context.Context, runID string, metrics *corev1.RunMetrics) error {
+	raw, err := storage.MarshalRunMetrics(metrics)
+	if err != nil {
+		return err
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	id := strings.TrimSpace(runID)
+	if id == "" {
+		return fmt.Errorf("%w: run_id is required", storage.ErrInvalid)
+	}
+	res, err := s.db.ExecContext(ctx, `
+		update check_runs
+		set metrics = $2, updated_at = now()
+		where id = $1
+	`, id, raw)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return storage.ErrNotFound
+	}
+	return nil
 }
 
 func (s *CheckStore) SetCheckRunDetails(ctx context.Context, runID string, details storage.CheckRunDetails) (*corev1.CheckRun, error) {

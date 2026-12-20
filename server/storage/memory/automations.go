@@ -52,6 +52,7 @@ func copyRun(run *storage.AutomationRun) storage.AutomationRun {
 			out.Outputs[k] = v
 		}
 	}
+	out.Metrics = storage.NormalizeRunMetrics(run.Metrics)
 	return out
 }
 
@@ -235,6 +236,9 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 		run.FinishedAt = now
 	} else {
 		run.FinishedAt = time.Time{}
+	}
+	if norm := storage.NormalizeRunMetrics(u.Metrics); norm != nil {
+		run.Metrics = norm
 	}
 	run.UpdatedAt = now
 	out := copyRun(run)
