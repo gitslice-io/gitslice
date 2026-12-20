@@ -48,6 +48,7 @@ type rawCheck struct {
 	Size       string             `yaml:"size"`
 	Checkout   string             `yaml:"checkout"`
 	Include    []string           `yaml:"include"`
+	Exclude    []string           `yaml:"exclude"`
 	WorkingDir string             `yaml:"working_dir"`
 	Env        map[string]string  `yaml:"env"`
 	Cache      []rawBashCacheSpec `yaml:"cache"`
@@ -67,6 +68,7 @@ func (c *rawCheck) hasBashShorthand() bool {
 		strings.TrimSpace(c.Size) != "" ||
 		strings.TrimSpace(c.Checkout) != "" ||
 		len(c.Include) > 0 ||
+		len(c.Exclude) > 0 ||
 		strings.TrimSpace(c.WorkingDir) != "" ||
 		len(c.Env) > 0 ||
 		len(c.Cache) > 0 ||
@@ -117,6 +119,7 @@ func (c *rawCheck) toRawAutomation(defaults *Defaults) (rawAutomation, error) {
 				Size:       c.Size,
 				Checkout:   c.Checkout,
 				Include:    c.Include,
+				Exclude:    c.Exclude,
 				WorkingDir: c.WorkingDir,
 				Env:        c.Env,
 				Cache:      c.Cache,
@@ -204,6 +207,10 @@ func ParseUnifiedSections(defaultsNode, servicesNode, checksNode, automationsNod
 // set of automation IDs that originated from the checks: section so callers
 // such as configvalidate can distinguish checks from automations.
 func ParseUnifiedSectionsSplit(defaultsNode, servicesNode, checksNode, automationsNode *yaml.Node) (*File, map[string]bool, []AutomationProblem, bool, error) {
+	return parseUnifiedSectionsSplitWithBase(defaultsNode, servicesNode, checksNode, automationsNode, nil, nil)
+}
+
+func parseUnifiedSectionsSplitWithBase(defaultsNode, servicesNode, checksNode, automationsNode *yaml.Node, baseDefaults *Defaults, baseServices map[string]checks.Service) (*File, map[string]bool, []AutomationProblem, bool, error) {
 	if !gitslicecfg.NodeIsPresent(defaultsNode) &&
 		!gitslicecfg.NodeIsPresent(servicesNode) &&
 		!gitslicecfg.NodeIsPresent(checksNode) &&
@@ -217,10 +224,11 @@ func ParseUnifiedSectionsSplit(defaultsNode, servicesNode, checksNode, automatio
 			return nil, nil, nil, true, &ParseError{Message: fmt.Sprintf("services: %v", err)}
 		}
 	}
-	services, err := checks.ParseServices(rawServices)
+	localServices, err := checks.ParseServices(rawServices)
 	if err != nil {
 		return nil, nil, nil, true, &ParseError{Message: err.Error()}
 	}
+	services := mergeServicesMap(baseServices, localServices)
 
 	var rawDef *rawDefaults
 	if gitslicecfg.NodeIsPresent(defaultsNode) {
@@ -230,10 +238,11 @@ func ParseUnifiedSectionsSplit(defaultsNode, servicesNode, checksNode, automatio
 		}
 		rawDef = &rd
 	}
-	defaults, err := parseDefaultsSpec(rawDef, services)
+	localDefaults, err := parseDefaultsSpec(rawDef, services)
 	if err != nil {
 		return nil, nil, nil, true, &ParseError{Message: err.Error()}
 	}
+	defaults := mergeDefaults(baseDefaults, localDefaults)
 
 	var rawChecks map[string]yaml.Node
 	if gitslicecfg.NodeIsPresent(checksNode) {
@@ -356,6 +365,19 @@ type rawSplitMultiFile struct {
 //  2. A single-automation file (version: 1 with on:/action: or check shorthand),
 //     registered under defaultName (the file stem without extension).
 func ParseSplitPartial(defaultName string, data []byte) (*File, []AutomationProblem, error) {
+	return ParseSplitPartialWithBase(defaultName, data, nil)
+}
+
+// ParseSplitPartialWithBase parses a split automation file under
+// .gitslice/automations/<name>.yaml while inheriting optional folder-level
+// defaults and services from the sibling .gitslice/config.yaml.
+func ParseSplitPartialWithBase(defaultName string, data []byte, base *File) (*File, []AutomationProblem, error) {
+	var baseDefaults *Defaults
+	var baseServices map[string]checks.Service
+	if base != nil {
+		baseDefaults = base.Defaults
+		baseServices = base.Services
+	}
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, nil, &ParseError{Message: "empty automation split file"}
 	}
@@ -376,7 +398,7 @@ func ParseSplitPartial(defaultName string, data []byte) (*File, []AutomationProb
 		if *raw.Version != 1 {
 			return nil, nil, &ParseError{Message: fmt.Sprintf("unsupported version %d", *raw.Version)}
 		}
-		file, problems, _, err := ParseUnifiedSections(&raw.Defaults, &raw.Services, &raw.Checks, &raw.Automations)
+		file, _, problems, _, err := parseUnifiedSectionsSplitWithBase(&raw.Defaults, &raw.Services, &raw.Checks, &raw.Automations, baseDefaults, baseServices)
 		return file, problems, err
 	}
 
@@ -433,7 +455,7 @@ func ParseSplitPartial(defaultName string, data []byte) (*File, []AutomationProb
 		}
 	} else {
 		var convErr error
-		rawAuto, convErr = raw.rawCheck.toRawAutomation(nil)
+		rawAuto, convErr = raw.rawCheck.toRawAutomation(baseDefaults)
 		if convErr != nil {
 			return nil, nil, &ParseError{Message: fmt.Sprintf("automation %s: %v", name, convErr)}
 		}
@@ -442,7 +464,7 @@ func ParseSplitPartial(defaultName string, data []byte) (*File, []AutomationProb
 		Version:     1,
 		Automations: make(map[string]Automation, 1),
 	}
-	trigger, err := parseAutomation(name, rawAuto, nil, nil)
+	trigger, err := parseAutomation(name, rawAuto, baseDefaults, baseServices)
 	if err != nil {
 		return out, []AutomationProblem{{Name: name, Message: fmt.Sprintf("automation %s: %v", name, err)}}, nil
 	}

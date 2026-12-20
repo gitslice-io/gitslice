@@ -96,8 +96,8 @@ automations:
 | Field | Req | Meaning |
 | --- | --- | --- |
 | `version` | yes | Format version (`1`). Unknown majors are refused. |
-| `defaults` | no | File-level defaults inherited by `action.bash` automations (`runs_on`, `checkout`, `image`, `build`, `setup`, `services`, `cache`, `env`, `memory`, `cpus`, `network`, `timeout`, `required`). |
-| `services` | no | Named sidecar container specs (`image`, `env`, `ports`, `command`, `ready`) referenced by `action.bash.services`. |
+| `defaults` | no | Folder/file-level defaults inherited by `action.bash` automations (and sibling `.gitslice/automations/*.yaml` split files): `runs_on`, `checkout`, `exclude`, `image`, `build`, `setup`, `services`, `cache`, `env`, `memory`, `cpus`, `network`, `timeout`, `required`. |
+| `services` | no | Named sidecar container specs (`image`, `env`, `ports`, `command`, `ready`) referenced by `action.bash.services` (shared with sibling `.gitslice/automations/*.yaml` split files). |
 | `automations` | yes | Map of local name (`[a-zA-Z0-9_-]+`) to spec. Qualified ID is `<dir>/<name>` (or `<name>` at account root). |
 | `description` | no | Human description shown in CLI and folder Policy drawer. |
 | `on` | yes | Events (`push`, `tag.created`, `changeset.*`, `check_run.completed`), `manual`, `call` (reusable template), or `schedule`. |

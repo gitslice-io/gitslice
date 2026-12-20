@@ -110,7 +110,7 @@ func KindName(k configv1.ConfigKind) string {
 // ValidateFile validates a single configuration file. If kind is
 // CONFIG_KIND_UNSPECIFIED, the kind is auto-detected from path.
 func ValidateFile(p string, kind configv1.ConfigKind, data []byte, opts Options) *configv1.FileValidationResult {
-	return validateFileInternal(p, kind, data, opts)
+	return validateFileInternalWithBase(p, kind, data, opts, nil)
 }
 
 // ValidateRequest validates all files in a ValidateConfigRequest.
@@ -137,9 +137,28 @@ func ValidateFiles(files []*configv1.ConfigFileInput, opts Options) *configv1.Va
 		return ordered[i].GetPath() < ordered[j].GetPath()
 	})
 
+	// Pre-extract defaults and services from each folder's .gitslice/config.yaml
+	// so sibling .gitslice/automations/*.yaml split files can reference shared
+	// services and inherit folder-level defaults.
+	baseByFolder := map[string]*automationspec.File{}
+	for _, input := range ordered {
+		kind := input.GetKind()
+		if kind == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
+			if detected, ok := KindFromPath(input.GetPath()); ok {
+				kind = detected
+			}
+		}
+		if kind != configv1.ConfigKind_CONFIG_KIND_CONFIG {
+			continue
+		}
+		if parsed, _, present, perr := automationspec.ParseConfigPartial(input.GetContent()); perr == nil && present && parsed != nil {
+			baseByFolder[gitsliceFolderKey(input.GetPath())] = parsed
+		}
+	}
+
 	results := make([]*configv1.FileValidationResult, 0, len(ordered))
 	for _, input := range ordered {
-		res := validateFileInternal(input.GetPath(), input.GetKind(), input.GetContent(), opts)
+		res := validateFileInternalWithBase(input.GetPath(), input.GetKind(), input.GetContent(), opts, baseByFolder[gitsliceFolderKey(input.GetPath())])
 		results = append(results, res)
 	}
 
@@ -160,6 +179,14 @@ func ValidateFiles(files []*configv1.ConfigFileInput, opts Options) *configv1.Va
 	}
 	resp.Valid = resp.ErrorCount == 0
 	return resp
+}
+
+func gitsliceFolderKey(p string) string {
+	cleaned := cleanSlashPath(p)
+	if gitslicecfg.IsAutomationSplitPath(cleaned) {
+		return folderFromConfigPath(path.Dir(cleaned))
+	}
+	return folderFromConfigPath(cleaned)
 }
 
 // DetectStandaloneTemplate reports whether p and data look like a standalone
@@ -267,7 +294,7 @@ func checkBashCacheWarnings(p string, kind configv1.ConfigKind, entry string, au
 	}
 }
 
-func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts Options) *configv1.FileValidationResult {
+func validateFileInternalWithBase(p string, kind configv1.ConfigKind, data []byte, opts Options, base *automationspec.File) *configv1.FileValidationResult {
 	sev := effectiveSeverity(opts.Severity)
 	if kind == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
 		if detected, ok := KindFromPath(p); ok {
@@ -464,7 +491,7 @@ func validateFileInternal(p string, kind configv1.ConfigKind, data []byte, opts 
 		if !gitslicecfg.IsAutomationSplitPath(p) {
 			return unsupportedConfigResult(res, p, kind, sev)
 		}
-		parsed, problems, err := automationspec.ParseSplitPartial(gitslicecfg.AutomationSplitName(p), data)
+		parsed, problems, err := automationspec.ParseSplitPartialWithBase(gitslicecfg.AutomationSplitName(p), data, base)
 		if err != nil {
 			addIssue("", err.Error())
 			return res

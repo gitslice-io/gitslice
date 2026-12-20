@@ -109,8 +109,15 @@ func (d *Daemon) WakeStandby() {
 	}
 }
 
+func (d *Daemon) notifyStandbyChange() {
+	if d != nil && d.OnStandbyChange != nil {
+		d.OnStandbyChange()
+	}
+}
+
 func (d *Daemon) Standby(ctx context.Context) error {
 	d.say(fmt.Sprintf("idle for %s: detached from the server; polling for queued checks (it connects again when one is queued)", d.DetachAfter))
+	d.notifyStandbyChange()
 	failures := 0
 	var bell *DoorbellListener
 	defer func() { bell.Stop() }()
@@ -134,6 +141,7 @@ func (d *Daemon) Standby(ctx context.Context) error {
 			d.say(fmt.Sprintf("standby poll failed: %v; trying again in %s", err, wait.Round(time.Second)))
 		case resp.GetPending():
 			d.say("a check is queued: connecting")
+			d.notifyStandbyChange()
 			return nil
 		default:
 			failures = 0
@@ -184,6 +192,7 @@ func (d *Daemon) Standby(ctx context.Context) error {
 		case <-time.After(wait):
 		case <-bell.Woken():
 			d.say("the doorbell rang: polling")
+			d.notifyStandbyChange()
 		case <-bell.Dropped():
 		}
 	}

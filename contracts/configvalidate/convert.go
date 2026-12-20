@@ -53,6 +53,7 @@ func automationDefaultsToProto(d *automationspec.Defaults) *configv1.AutomationD
 	out := &configv1.AutomationDefaults{
 		RunsOn:    cloneStrings(d.RunsOn),
 		Checkout:  d.Checkout,
+		Exclude:   cloneStrings(d.Exclude),
 		Image:     d.Image,
 		Build:     buildToProto(d.Build),
 		Setup:     cloneStrings(d.Setup),
@@ -198,6 +199,7 @@ func bashActionToProto(b *automationspec.BashAction) *configv1.BashAction {
 		Size:             b.Size,
 		Checkout:         b.Checkout,
 		Include:          cloneStrings(b.Include),
+		Exclude:          cloneStrings(b.Exclude),
 		WorkingDir:       b.WorkingDir,
 		Env:              cloneStringMap(b.Env),
 		RunsOn:           cloneStrings(b.RunsOn),

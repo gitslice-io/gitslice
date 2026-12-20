@@ -90,7 +90,7 @@ func loadLocalFolderAutomations(folderDir string) (*automationspec.File, error) 
 				}
 				return nil, rerr
 			}
-			parsed, _, perr := automationspec.ParseSplitPartial(gitslicecfg.AutomationSplitName(filepath.ToSlash(splitPath)), data)
+			parsed, _, perr := automationspec.ParseSplitPartialWithBase(gitslicecfg.AutomationSplitName(filepath.ToSlash(splitPath)), data, base)
 			if perr != nil {
 				return nil, clibase.UserError("invalid_automations", fmt.Sprintf("%s: %v", splitPath, perr), "")
 			}

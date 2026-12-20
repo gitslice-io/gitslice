@@ -326,6 +326,12 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 				activeRuns.Cancel(notice.GetRunId())
 			}
 		}
+		daemon.OnStandbyChange = func() {
+			select {
+			case wakeCh <- struct{}{}:
+			default:
+			}
+		}
 	}
 	if !in.EventsOnly {
 		concurrency := in.Concurrency

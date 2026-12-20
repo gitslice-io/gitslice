@@ -15,6 +15,7 @@ import (
 type Defaults struct {
 	RunsOn           []string          `json:"runs_on,omitempty"`
 	Checkout         string            `json:"checkout,omitempty"`
+	Exclude          []string          `json:"exclude,omitempty"`
 	Image            string            `json:"image,omitempty"`
 	Build            *checks.Build     `json:"build,omitempty"`
 	Setup            []string          `json:"setup,omitempty"`
@@ -32,6 +33,7 @@ type Defaults struct {
 type rawDefaults struct {
 	RunsOn   rawRunsOn          `yaml:"runs_on"`
 	Checkout string             `yaml:"checkout"`
+	Exclude  []string           `yaml:"exclude"`
 	Image    string             `yaml:"image"`
 	Build    *checks.RawBuild   `yaml:"build"`
 	Setup    []string           `yaml:"setup"`
@@ -118,6 +120,16 @@ func parseDefaultsSpec(raw *rawDefaults, services map[string]checks.Service) (*D
 			return nil, fmt.Errorf("defaults.checkout %q (use none, folder or account)", co)
 		}
 	}
+	if out.Checkout == BashCheckoutNone && len(raw.Exclude) > 0 {
+		return nil, fmt.Errorf("defaults.exclude cannot be used with checkout: none")
+	}
+	if len(raw.Exclude) > 0 {
+		excl, err := parseCheckoutPaths("defaults.exclude", raw.Exclude)
+		if err != nil {
+			return nil, err
+		}
+		out.Exclude = excl
+	}
 	img := strings.TrimSpace(raw.Image)
 	if img != "" && raw.Build != nil {
 		return nil, fmt.Errorf("defaults: image and build are mutually exclusive")
@@ -199,6 +211,99 @@ func parseDefaultsSpec(raw *rawDefaults, services map[string]checks.Service) (*D
 		out.LocalCI = localCI
 	}
 	return out, nil
+}
+
+func mergeServicesMap(base, overlay map[string]checks.Service) map[string]checks.Service {
+	if len(base) == 0 && len(overlay) == 0 {
+		return nil
+	}
+	out := make(map[string]checks.Service, len(base)+len(overlay))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range overlay {
+		out[k] = v
+	}
+	return out
+}
+
+func mergeDefaults(base, overlay *Defaults) *Defaults {
+	if base == nil {
+		return overlay
+	}
+	if overlay == nil {
+		return base
+	}
+	out := *base
+	if len(base.RunsOn) > 0 {
+		out.RunsOn = append([]string(nil), base.RunsOn...)
+	}
+	if len(base.Exclude) > 0 {
+		out.Exclude = append([]string(nil), base.Exclude...)
+	}
+	if len(base.Setup) > 0 {
+		out.Setup = append([]string(nil), base.Setup...)
+	}
+	if len(base.Services) > 0 {
+		out.Services = append([]string(nil), base.Services...)
+	}
+	if len(base.Cache) > 0 {
+		out.Cache = append([]BashCacheSpec(nil), base.Cache...)
+	}
+	if len(base.Env) > 0 || len(overlay.Env) > 0 {
+		out.Env = make(map[string]string, len(base.Env)+len(overlay.Env))
+		for k, v := range base.Env {
+			out.Env[k] = v
+		}
+		for k, v := range overlay.Env {
+			out.Env[k] = v
+		}
+	}
+	if len(overlay.RunsOn) > 0 {
+		out.RunsOn = append([]string(nil), overlay.RunsOn...)
+	}
+	if overlay.Checkout != "" {
+		out.Checkout = overlay.Checkout
+	}
+	if len(overlay.Exclude) > 0 {
+		out.Exclude = append([]string(nil), overlay.Exclude...)
+	}
+	if overlay.Image != "" {
+		out.Image = overlay.Image
+		out.Build = nil
+	}
+	if overlay.Build != nil {
+		out.Build = overlay.Build
+		out.Image = ""
+	}
+	if len(overlay.Setup) > 0 {
+		out.Setup = append([]string(nil), overlay.Setup...)
+	}
+	if len(overlay.Services) > 0 {
+		out.Services = append([]string(nil), overlay.Services...)
+	}
+	if len(overlay.Cache) > 0 {
+		out.Cache = append([]BashCacheSpec(nil), overlay.Cache...)
+	}
+	if overlay.Memory != "" {
+		out.Memory = overlay.Memory
+	}
+	if overlay.CPUs != "" {
+		out.CPUs = overlay.CPUs
+	}
+	if overlay.ContainerNetwork != nil {
+		out.ContainerNetwork = overlay.ContainerNetwork
+	}
+	if overlay.Timeout > 0 {
+		out.Timeout = overlay.Timeout
+	}
+	if overlay.Required != nil {
+		out.Required = overlay.Required
+	}
+	if overlay.LocalCI != "" {
+		out.LocalCI = overlay.LocalCI
+	}
+	return &out
 }
 
 // BashToCheckSpec converts an action.bash automation into a checks.CheckSpec

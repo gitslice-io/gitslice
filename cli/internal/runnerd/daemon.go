@@ -147,7 +147,11 @@ type Daemon struct {
 	// OnCancelAutomationRun cancels an active local automation run immediately
 	// when the server pushes a CancelAutomationRun notice.
 	OnCancelAutomationRun func(*corev1.CancelAutomationRun)
-	DaemonID              string // registered daemon id from server ack; guarded by mu
+	// OnStandbyChange notifies the runner's runs_on claim loop when the daemon
+	// detaches into standby or wakes from the doorbell so it never sleeps on a
+	// stale push-connected interval.
+	OnStandbyChange func()
+	DaemonID        string // registered daemon id from server ack; guarded by mu
 	// InstanceID names this process to the server, which sends each check
 	// run to one process of a daemon (design/32 layer 3).
 	InstanceID string

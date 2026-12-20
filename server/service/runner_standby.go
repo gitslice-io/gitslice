@@ -66,6 +66,11 @@ func (s *RunnerService) StandbyPoll(ctx context.Context, req *corev1.StandbyPoll
 			return nil, grpcError(err)
 		}
 	}
+	if !pending && s.Automations != nil && account != "" {
+		if runs, listErr := s.Automations.ListQueuedRunnerRuns(ctx, account, "", 1); listErr == nil && len(runs) > 0 {
+			pending = true
+		}
+	}
 	resp := &corev1.StandbyPollResponse{
 		DaemonId:    daemon.Id,
 		Pending:     pending,

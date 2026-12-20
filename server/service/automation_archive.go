@@ -83,8 +83,13 @@ func (s *AutomationRunService) ServeArchiveHTTP(w http.ResponseWriter, r *http.R
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	excludes, err := checkoutExcludes(call.run.Account, call.run.Folder, bash)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
-	entries, err := s.collectArchiveEntries(r.Context(), rootTreeID, call.run.Account, prefixes)
+	entries, err := s.collectArchiveEntries(r.Context(), rootTreeID, call.run.Account, prefixes, excludes)
 	if err != nil {
 		writeArchiveError(w, err)
 		return
@@ -229,10 +234,45 @@ func checkoutPrefixes(account, folder string, bash *automations.BashAction) ([]s
 	return prefixes, nil
 }
 
-func (s *AutomationRunService) collectArchiveEntries(ctx context.Context, rootTreeID, account string, prefixes []string) ([]storage.TreeEntry, error) {
+func checkoutExcludes(account, folder string, bash *automations.BashAction) ([]string, error) {
+	if bash == nil || len(bash.Exclude) == 0 {
+		return nil, nil
+	}
+	accountRoot := "/" + strings.Trim(account, "/")
+	excludes := make([]string, 0, len(bash.Exclude))
+	for _, raw := range bash.Exclude {
+		target := raw
+		if !strings.HasPrefix(target, "/") {
+			target = path.Join(folder, target)
+		}
+		canonical, err := gspaths.CanonicalPrefix(target)
+		if err != nil {
+			return nil, fmt.Errorf("exclude path %q: %w", raw, err)
+		}
+		if !gspaths.Contains(accountRoot, canonical) {
+			return nil, fmt.Errorf("exclude path %q is outside account %s", raw, account)
+		}
+		excludes = append(excludes, canonical)
+	}
+	return excludes, nil
+}
+
+func pathExcluded(canonicalPath string, excludes []string) bool {
+	for _, excl := range excludes {
+		if gspaths.Contains(excl, canonicalPath) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *AutomationRunService) collectArchiveEntries(ctx context.Context, rootTreeID, account string, prefixes, excludes []string) ([]storage.TreeEntry, error) {
 	seen := map[string]storage.TreeEntry{}
 	var totalBytes int64
 	for _, prefix := range prefixes {
+		if pathExcluded(prefix, excludes) {
+			continue
+		}
 		list, err := s.Repository.ListTreeAtTree(ctx, rootTreeID, prefix)
 		if errors.Is(err, storage.ErrNotFound) {
 			// Single-file include fallback.
@@ -251,14 +291,17 @@ func (s *AutomationRunService) collectArchiveEntries(ctx context.Context, rootTr
 			if entry.Kind == "tree" || entry.Kind == "dir" || entry.Kind == "directory" || entry.ContentHash == "" {
 				continue
 			}
+			if pathExcluded(entry.Path, excludes) {
+				continue
+			}
 			if _, exists := seen[entry.Path]; exists {
 				continue
 			}
 			if len(seen) >= maxAutomationArchiveFiles {
-				return nil, status.Errorf(codes.ResourceExhausted, "checkout exceeds %d files; set checkout: none or narrow folder/include", maxAutomationArchiveFiles)
+				return nil, status.Errorf(codes.ResourceExhausted, "checkout exceeds %d files; set checkout: none, add exclude paths, or narrow folder", maxAutomationArchiveFiles)
 			}
 			if entry.Size < 0 || totalBytes+entry.Size > maxAutomationArchiveBytes {
-				return nil, status.Errorf(codes.ResourceExhausted, "checkout exceeds %d MiB; set checkout: none or narrow folder/include", maxAutomationArchiveBytes>>20)
+				return nil, status.Errorf(codes.ResourceExhausted, "checkout exceeds %d MiB; set checkout: none, add exclude paths, or narrow folder", maxAutomationArchiveBytes>>20)
 			}
 			totalBytes += entry.Size
 			seen[entry.Path] = entry

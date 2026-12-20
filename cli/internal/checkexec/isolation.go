@@ -366,6 +366,55 @@ func containerBuildTLSArgs(runtime string) []string {
 	return []string{"--volume", ca + ":" + ca + ":ro", "--env", "SSL_CERT_FILE=" + ca}
 }
 
+// containerRunTLSArgs propagates the host's custom CA bundle (SSL_CERT_FILE)
+// into networked check containers read-only so HTTPS clients (curl, node,
+// python, cargo, go) trust a host TLS egress proxy without weakening TLS
+// verification. No-op when the container has no network or SSL_CERT_FILE is
+// unset/missing.
+func containerRunTLSArgs(spec checks.CheckSpec, hasNetwork bool) []string {
+	if !hasNetwork {
+		return nil
+	}
+	ca := strings.TrimSpace(os.Getenv("SSL_CERT_FILE"))
+	if ca == "" || strings.ContainsAny(ca, "\r\n\x00") {
+		return nil
+	}
+	info, err := os.Stat(ca)
+	if err != nil || info.IsDir() {
+		return nil
+	}
+	containerCA := "/etc/ssl/certs/gitslice-host-ca.crt"
+	if strings.HasPrefix(ca, "/") && !strings.ContainsRune(ca, ':') {
+		containerCA = ca
+	} else if !isWindowsDrivePath(ca) && strings.ContainsRune(ca, ':') {
+		return nil
+	}
+	args := []string{"-v", ca + ":" + containerCA + ":ro"}
+	for _, key := range []string{
+		"SSL_CERT_FILE",
+		"CURL_CA_BUNDLE",
+		"REQUESTS_CA_BUNDLE",
+		"NODE_EXTRA_CA_CERTS",
+		"CARGO_HTTP_CAINFO",
+	} {
+		if _, set := spec.Env[key]; !set {
+			args = append(args, "-e", key+"="+containerCA)
+		}
+	}
+	return args
+}
+
+func isWindowsDrivePath(p string) bool {
+	if len(p) < 3 || p[1] != ':' || (p[2] != '\\' && p[2] != '/') {
+		return false
+	}
+	if strings.ContainsRune(p[2:], ':') {
+		return false
+	}
+	c := p[0]
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
 func workspaceDir(workspaceRoot, logicalDir string) (string, error) {
 	if strings.TrimSpace(workspaceRoot) == "" {
 		return "", fmt.Errorf("workspace root is required")

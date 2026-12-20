@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/core/objectid"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/doorbell"
 	"gitslice.io/gitslice/server/storage"
 )
@@ -41,7 +42,8 @@ func (s *RunnerService) ringDaemon(ctx context.Context, daemonID string, queued 
 			}
 			var listening int
 			if listening, err = s.doorbell.Ring(ringCtx, daemonID, queued); err == nil {
-				if listening == 0 && len(s.hub.Conns(daemonID)) == 0 && !s.dispatcher.onDemand[daemonID] {
+				onDemand := s.dispatcher != nil && s.dispatcher.onDemand[daemonID]
+				if listening == 0 && len(s.hub.Conns(daemonID)) == 0 && !onDemand {
 					if !s.daemonConnectedElsewhere(ringCtx, daemonID) {
 						_ = s.Agents.SetDaemonStandby(ringCtx, daemonID, time.Time{})
 					}
@@ -52,6 +54,52 @@ func (s *RunnerService) ringDaemon(ctx context.Context, daemonID string, queued 
 		}
 		slog.Warn("could not ring the doorbell; the daemon finds its runs at its next poll", "daemon_id", daemonID, "error", err)
 	}()
+}
+
+// wakeAutomationRunners rings the doorbell for detached online runners serving
+// account (account-owned runners and account CI pool runners) when a runs_on
+// automation run is queued, so runners in standby wake immediately instead of
+// waiting for their next safety poll.
+func (s *RunnerService) wakeAutomationRunners(ctx context.Context, account string) {
+	if s == nil || s.doorbell == nil || s.Agents == nil {
+		return
+	}
+	account = strings.TrimSpace(account)
+	if account == "" {
+		return
+	}
+	seen := map[string]struct{}{}
+	addCandidate := func(d *corev1.AgentDaemon) {
+		if d == nil || d.GetStatus() != "online" || isEventsOnlyDaemonRuntime(d.GetRuntime()) {
+			return
+		}
+		id := strings.TrimSpace(d.GetId())
+		if id == "" {
+			return
+		}
+		if _, dup := seen[id]; dup {
+			return
+		}
+		if s.hub != nil && len(s.hub.Conns(id)) > 0 {
+			return
+		}
+		seen[id] = struct{}{}
+		s.ringDaemon(ctx, id, 1)
+	}
+	if daemons, err := s.Agents.ListDaemonsForAccounts(ctx, []string{account}); err == nil {
+		for _, d := range daemons {
+			addCandidate(d)
+		}
+	}
+	if s.Slices != nil {
+		if pool, _, err := s.Slices.AccountCIDaemons(ctx, account); err == nil && len(pool) > 0 {
+			if byID, derr := s.Agents.GetDaemonsByIDs(ctx, pool); derr == nil {
+				for _, id := range pool {
+					addCandidate(byID[id])
+				}
+			}
+		}
+	}
 }
 
 // daemonConnectedElsewhere reports whether daemonID appears to be actively

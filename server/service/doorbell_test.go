@@ -181,3 +181,82 @@ func TestDoorbellPreservesStandbyWhenConnectedOnPeerReplica(t *testing.T) {
 		t.Fatal("expected daemonConnectedElsewhere=false once lease released and daemon not recently active")
 	}
 }
+
+func TestQueuedAutomationRunRingsDoorbellAndStandbyPollDetectsIt(t *testing.T) {
+	rung := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg struct {
+			DaemonID string `json:"daemon_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&msg)
+		rung <- msg.DaemonID
+		_, _ = w.Write([]byte(`{"listening":1}`))
+	}))
+	defer srv.Close()
+
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+	bell, err := doorbell.New(srv.URL, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handlers.setDoorbell(bell)
+
+	// Register a standby runner for alice's account (detached, not connected on hub).
+	poll1, err := handlers.Runner.StandbyPoll(ctx, &corev1.StandbyPollRequest{
+		Name:         "standby-auto",
+		Runtime:      automationDaemonRuntime,
+		DoorbellOpen: true,
+	})
+	if err != nil {
+		t.Fatalf("StandbyPoll(initial): %v", err)
+	}
+	if poll1.GetPending() {
+		t.Fatal("expected Pending=false before any automation run is queued")
+	}
+	daemon, err := mem.Agents.GetDaemon(ctx, poll1.GetDaemonId())
+	if err != nil {
+		t.Fatalf("GetDaemon: %v", err)
+	}
+	account := daemon.GetAccount()
+
+	// Create a queued runs_on automation run for this account.
+	if _, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{{
+		ID:           "arun_standby_wake_1",
+		EventID:      "evt_standby_wake_1",
+		Account:      account,
+		AutomationID: "ci-job",
+		Folder:       "/" + account,
+		EventKind:    "manual",
+		Action:       "bash",
+		RunsOn:       "ci",
+		Status:       storage.AutomationRunQueued,
+		Spec:         []byte(`{"automation":{"action":{"kind":"bash","bash":{"runs_on":["ci"],"run":"echo ok"}}}}`),
+	}}); err != nil {
+		t.Fatalf("CreateAutomationRuns: %v", err)
+	}
+
+	// wakeAutomationRunners must ring the detached standby daemon's doorbell.
+	handlers.Runner.wakeAutomationRunners(ctx, account)
+	select {
+	case gotID := <-rung:
+		if gotID != poll1.GetDaemonId() {
+			t.Fatalf("doorbell rang for %q, want %q", gotID, poll1.GetDaemonId())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected wakeAutomationRunners to ring the detached standby runner's doorbell")
+	}
+
+	// Subsequent StandbyPoll must report Pending=true so the daemon reconnects immediately.
+	poll2, err := handlers.Runner.StandbyPoll(ctx, &corev1.StandbyPollRequest{
+		Name:         "standby-auto",
+		Runtime:      automationDaemonRuntime,
+		DoorbellOpen: true,
+	})
+	if err != nil {
+		t.Fatalf("StandbyPoll(after queue): %v", err)
+	}
+	if !poll2.GetPending() {
+		t.Fatal("expected StandbyPoll Pending=true when a runs_on automation run is queued for the account")
+	}
+}

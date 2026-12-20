@@ -156,7 +156,7 @@ func readFolderAutomations(ctx context.Context, tree TreeReader, rootTreeID, fol
 				if serr != nil {
 					return nil, fmt.Errorf("read %s: %w", p, serr)
 				}
-				if splitParsed, _, perr := ParseSplitPartial(gitslicecfg.AutomationSplitName(p), splitData); perr == nil && splitParsed != nil {
+				if splitParsed, _, perr := ParseSplitPartialWithBase(gitslicecfg.AutomationSplitName(p), splitData, base); perr == nil && splitParsed != nil {
 					extras = append(extras, splitParsed)
 				}
 			}

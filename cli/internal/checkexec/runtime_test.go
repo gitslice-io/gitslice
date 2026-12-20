@@ -257,7 +257,7 @@ exit 1
 		"-w /workspace/app",
 		"--network none",
 		"--env-file /tmp/env",
-		"golang:1.24 sh -c go test ./...",
+		"golang:1.24 sh -c " + containerShellBootstrap + " gitslice-run go test ./...",
 	}
 	if arch := AppleContainerArch(); arch != "" {
 		wantSubstrs = append(wantSubstrs, "--arch "+arch)

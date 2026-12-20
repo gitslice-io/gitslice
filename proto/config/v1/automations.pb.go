@@ -123,7 +123,9 @@ type AutomationDefaults struct {
 	// Default per-run timeout as a Go duration string (for example, "20m").
 	TimeoutMs int64 `protobuf:"varint,12,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
 	// When true, matching changeset automations in this file gate submit by default.
-	Required      bool `protobuf:"varint,13,opt,name=required,proto3" json:"required,omitempty"`
+	Required bool `protobuf:"varint,13,opt,name=required,proto3" json:"required,omitempty"`
+	// Default repository paths excluded from checkout: folder or account checkouts (folder-relative or "/"-absolute).
+	Exclude       []string `protobuf:"bytes,14,rep,name=exclude,proto3" json:"exclude,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -247,6 +249,13 @@ func (x *AutomationDefaults) GetRequired() bool {
 		return x.Required
 	}
 	return false
+}
+
+func (x *AutomationDefaults) GetExclude() []string {
+	if x != nil {
+		return x.Exclude
+	}
+	return nil
 }
 
 // SecretBinding maps a template secret slot name to a caller secret name.
@@ -886,8 +895,10 @@ type BashAction struct {
 	Cpus string `protobuf:"bytes,16,opt,name=cpus,proto3" json:"cpus,omitempty"`
 	// Allow outbound internet access inside a self-hosted containerized bash run.
 	ContainerNetwork bool `protobuf:"varint,17,opt,name=container_network,json=containerNetwork,proto3" json:"container_network,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Repository paths excluded from checkout: folder or account checkouts (folder-relative or "/"-absolute).
+	Exclude       []string `protobuf:"bytes,18,rep,name=exclude,proto3" json:"exclude,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *BashAction) Reset() {
@@ -1037,6 +1048,13 @@ func (x *BashAction) GetContainerNetwork() bool {
 		return x.ContainerNetwork
 	}
 	return false
+}
+
+func (x *BashAction) GetExclude() []string {
+	if x != nil {
+		return x.Exclude
+	}
+	return nil
 }
 
 // BuildSpec defines a container image built from a Dockerfile in the tree and cached until its inputs change.
@@ -1464,7 +1482,7 @@ const file_proto_config_v1_automations_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\v2\x1e.gitslice.config.v1.AutomationR\x05value:\x028\x01\x1a\\\n" +
 	"\rServicesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
-	"\x05value\x18\x02 \x01(\v2\x1f.gitslice.config.v1.ServiceSpecR\x05value:\x028\x01\"\x80\x05\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.gitslice.config.v1.ServiceSpecR\x05value:\x028\x01\"\x9a\x05\n" +
 	"\x12AutomationDefaults\x120\n" +
 	"\aruns_on\x18\x01 \x03(\tB\x17\xca\xf3\x18\x13\x12\x11string | string[]R\x06runsOn\x127\n" +
 	"\bcheckout\x18\x02 \x01(\tB\x1b\xca\xf3\x18\x17*\x04none*\x06folder*\aaccountR\bcheckout\x12\x14\n" +
@@ -1482,7 +1500,8 @@ const file_proto_config_v1_automations_proto_rawDesc = "" +
 	"\n" +
 	"timeout_ms\x18\f \x01(\x03B\x17\xca\xf3\x18\x13\n" +
 	"\atimeout\x12\bdurationR\ttimeoutMs\x12'\n" +
-	"\brequired\x18\r \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\brequired\x1a6\n" +
+	"\brequired\x18\r \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\brequired\x12\x18\n" +
+	"\aexclude\x18\x0e \x03(\tR\aexclude\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\";\n" +
@@ -1546,7 +1565,7 @@ const file_proto_config_v1_automations_proto_rawDesc = "" +
 	"\x11wait_for_callback\x18\x04 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x0fwaitForCallback\x1a:\n" +
 	"\fHeadersEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x8d\x06\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa7\x06\n" +
 	"\n" +
 	"BashAction\x12\x10\n" +
 	"\x03run\x18\x01 \x01(\tR\x03run\x12\x16\n" +
@@ -1570,7 +1589,8 @@ const file_proto_config_v1_automations_proto_rawDesc = "" +
 	"\x06memory\x18\x0f \x01(\tR\x06memory\x12\x12\n" +
 	"\x04cpus\x18\x10 \x01(\tR\x04cpus\x12A\n" +
 	"\x11container_network\x18\x11 \x01(\bB\x14\xca\xf3\x18\x10\n" +
-	"\anetwork\"\x05falseR\x10containerNetwork\x1a6\n" +
+	"\anetwork\"\x05falseR\x10containerNetwork\x12\x18\n" +
+	"\aexclude\x18\x12 \x03(\tR\aexclude\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xab\x01\n" +

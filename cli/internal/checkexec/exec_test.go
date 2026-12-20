@@ -570,3 +570,69 @@ func TestExportedContainerHelpers(t *testing.T) {
 		t.Fatalf("RemoveContainer unexpectedly invoked runtime for invalid container name")
 	}
 }
+
+func TestContainerRunArgsEntrypointShellAndTLSPassthrough(t *testing.T) {
+	caFile := filepath.Join(t.TempDir(), "proxy-ca.crt")
+	if err := os.WriteFile(caFile, []byte("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", caFile)
+
+	// Networked container mounts host SSL_CERT_FILE read-only, sets TLS CA env vars,
+	// clears image ENTRYPOINT, and runs containerShellBootstrap.
+	netArgs, err := containerRunArgs("/tmp/ws", "zricethezav/gitleaks:v8.30.1", testContainerName, checks.CheckSpec{
+		Run:     "set -euo pipefail; echo ok",
+		Network: true,
+		Env:     map[string]string{"CURL_CA_BUNDLE": "/custom/ca.pem"},
+	}, containerRun{})
+	if err != nil {
+		t.Fatalf("containerRunArgs(network) error = %v", err)
+	}
+	if !containsArgPair(netArgs, "--entrypoint", "") {
+		t.Fatalf("args missing --entrypoint \"\": %#v", netArgs)
+	}
+	wantContainerCA := caFile
+	if !strings.HasPrefix(caFile, "/") {
+		wantContainerCA = "/etc/ssl/certs/gitslice-host-ca.crt"
+	}
+	if !containsArgPair(netArgs, "-v", caFile+":"+wantContainerCA+":ro") {
+		t.Fatalf("args missing host CA bind mount: %#v", netArgs)
+	}
+	if !containsArgPair(netArgs, "-e", "SSL_CERT_FILE="+wantContainerCA) || !containsArgPair(netArgs, "-e", "NODE_EXTRA_CA_CERTS="+wantContainerCA) {
+		t.Fatalf("args missing host CA env passthrough: %#v", netArgs)
+	}
+	// Explicit spec.Env key must not be overwritten.
+	if containsArgPair(netArgs, "-e", "CURL_CA_BUNDLE="+wantContainerCA) {
+		t.Fatalf("args overwrote explicit CURL_CA_BUNDLE from spec.Env: %#v", netArgs)
+	}
+	sepIdx := slices.Index(netArgs, "--")
+	if sepIdx < 0 || len(netArgs)-sepIdx != 7 {
+		t.Fatalf("args tail = %#v, want [-- image sh -c bootstrap gitslice-run script]", netArgs[max(sepIdx, 0):])
+	}
+	if netArgs[sepIdx+4] != containerShellBootstrap || netArgs[sepIdx+6] != "set -euo pipefail; echo ok" {
+		t.Fatalf("unexpected shell bootstrap tail: %#v", netArgs[sepIdx:])
+	}
+
+	// Offline container (--network=none) must NOT mount host SSL_CERT_FILE.
+	t.Setenv("GITSLICE_CHECK_HOST_NETWORK", "")
+	offArgs, err := containerRunArgs("/tmp/ws", "alpine:3.20", testContainerName, checks.CheckSpec{
+		Run:     "echo offline",
+		Network: false,
+	}, containerRun{})
+	if err != nil {
+		t.Fatalf("containerRunArgs(offline) error = %v", err)
+	}
+	if containsArgPair(offArgs, "-v", caFile+":"+wantContainerCA+":ro") {
+		t.Fatalf("offline container unexpectedly mounted host CA file: %#v", offArgs)
+	}
+
+	// On Unix with bash installed, containerShellBootstrap executes bash-only syntax (set -euo pipefail).
+	if runtime.GOOS != "windows" {
+		if _, err := exec.LookPath("bash"); err == nil {
+			out, err := exec.Command("sh", "-c", containerShellBootstrap, "gitslice-run", "set -euo pipefail; printf bash-ok").CombinedOutput()
+			if err != nil || string(out) != "bash-ok" {
+				t.Fatalf("containerShellBootstrap(bash) = (%q, %v), want bash-ok", string(out), err)
+			}
+		}
+	}
+}

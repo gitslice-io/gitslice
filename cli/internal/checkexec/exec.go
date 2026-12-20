@@ -527,13 +527,23 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 	} else if _, ok := spec.Env["HOME"]; run.home && !ok {
 		args = append(args, "-e", "HOME="+containerHome)
 	}
+	hasNetwork := run.network != "" || spec.Network || HostNetwork()
+	args = append(args, containerRunTLSArgs(spec, hasNetwork)...)
+	// Clear any image-defined ENTRYPOINT (e.g. gitleaks, trivy, semgrep) so our
+	// shell command executes instead of being passed as subcommand args to it.
+	args = append(args, "--entrypoint", "")
 	if run.workspaceTmpfs != "" {
 		args = append(args, "--", image, "sh", "-c", stageWorkspaceScript(), "gitslice-stage", workdir, spec.Run)
 	} else {
-		args = append(args, "--", image, "sh", "-c", spec.Run)
+		args = append(args, "--", image, "sh", "-c", containerShellBootstrap, "gitslice-run", spec.Run)
 	}
 	return args, nil
 }
+
+// containerShellBootstrap runs $1 under bash when installed inside the image
+// (supporting set -euo pipefail, [[ ]], arrays, and process substitution) and
+// transparently falls back to POSIX sh on minimal Alpine/BusyBox images.
+const containerShellBootstrap = `if command -v bash >/dev/null 2>&1; then exec bash -c "$1"; else exec sh -c "$1"; fi`
 
 // appleContainerRunArgs builds CLI arguments for Apple's native macOS
 // `container` CLI (https://github.com/apple/container). Each container runs in
@@ -570,7 +580,7 @@ func appleContainerRunArgs(root, image, containerName string, spec checks.CheckS
 	if run.envFile != "" {
 		args = append(args, "--env-file", run.envFile)
 	}
-	args = append(args, image, "sh", "-c", spec.Run)
+	args = append(args, image, "sh", "-c", containerShellBootstrap, "gitslice-run", spec.Run)
 	return args, nil
 }
 

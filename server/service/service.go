@@ -462,8 +462,9 @@ func (h *Handlers) setAutomationEngine(engine *automations.Engine) {
 		})
 		if h.Runner != nil && h.Runner.hub != nil {
 			hub := h.Runner.hub
+			runner := h.Runner
 			engine.SetRunnerNotifier(
-				func(_ context.Context, queued storage.AutomationRun) {
+				func(ctx context.Context, queued storage.AutomationRun) {
 					hub.Broadcast(&corev1.ServerMessage{
 						Payload: &corev1.ServerMessage_RunnerJobReady{
 							RunnerJobReady: &corev1.RunnerJobReady{
@@ -473,6 +474,7 @@ func (h *Handlers) setAutomationEngine(engine *automations.Engine) {
 							},
 						},
 					})
+					runner.wakeAutomationRunners(ctx, queued.Account)
 				},
 				func(_ context.Context, canceled storage.AutomationRun, reason string) {
 					hub.Broadcast(&corev1.ServerMessage{

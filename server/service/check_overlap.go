@@ -65,7 +65,7 @@ func checkDefinitionOverlapsUpstream(
 			if serr != nil {
 				return true, fmt.Sprintf("error reading %s", p), serr
 			}
-			sp, _, perr := automations.ParseSplitPartial(gitslicecfg.AutomationSplitName(p), splitData)
+			sp, _, perr := automations.ParseSplitPartialWithBase(gitslicecfg.AutomationSplitName(p), splitData, base)
 			if perr != nil {
 				return true, fmt.Sprintf("error parsing %s", p), perr
 			}

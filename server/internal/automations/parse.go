@@ -269,6 +269,12 @@ func ParseSplitPartial(defaultName string, data []byte) (*File, []AutomationProb
 	return automationspec.ParseSplitPartial(defaultName, data)
 }
 
+// ParseSplitPartialWithBase parses a split automation file under
+// .gitslice/automations/*.yaml while inheriting defaults and services from base.
+func ParseSplitPartialWithBase(defaultName string, data []byte, base *File) (*File, []AutomationProblem, error) {
+	return automationspec.ParseSplitPartialWithBase(defaultName, data, base)
+}
+
 // ParseFilePartial parses any automation-bearing config path (config.yaml,
 // automations.yaml, or .gitslice/automations/*.yaml).
 func ParseFilePartial(configPath string, data []byte) (*File, []AutomationProblem, bool, error) {

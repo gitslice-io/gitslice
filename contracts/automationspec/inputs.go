@@ -125,6 +125,7 @@ type BashAction struct {
 	Size       string            `json:"size,omitempty"`
 	Checkout   string            `json:"checkout"`
 	Include    []string          `json:"include,omitempty"`
+	Exclude    []string          `json:"exclude,omitempty"`
 	WorkingDir string            `json:"working_dir"`
 	Env        map[string]string `json:"env,omitempty"`
 	Cache      []BashCacheSpec   `json:"cache,omitempty"`
@@ -278,6 +279,7 @@ type rawBashAction struct {
 	Size       string             `yaml:"size"`
 	Checkout   string             `yaml:"checkout"`
 	Include    []string           `yaml:"include"`
+	Exclude    []string           `yaml:"exclude"`
 	WorkingDir string             `yaml:"working_dir"`
 	Env        map[string]string  `yaml:"env"`
 	Cache      []rawBashCacheSpec `yaml:"cache"`
@@ -716,6 +718,9 @@ func parseBashActionWithDefaults(raw rawBashAction, t Automation, defaults *Defa
 	if checkout == BashCheckoutNone && len(raw.Include) > 0 {
 		return nil, "", fmt.Errorf("action.bash.include cannot be used with checkout: none")
 	}
+	if checkout == BashCheckoutNone && len(raw.Exclude) > 0 {
+		return nil, "", fmt.Errorf("action.bash.exclude cannot be used with checkout: none")
+	}
 
 	workingDir := strings.TrimSpace(raw.WorkingDir)
 	if workingDir == "" {
@@ -729,18 +734,16 @@ func parseBashActionWithDefaults(raw rawBashAction, t Automation, defaults *Defa
 		return nil, "", fmt.Errorf("action.bash.working_dir %q must not escape the folder", raw.WorkingDir)
 	}
 
-	var include []string
-	for _, inc := range raw.Include {
-		inc = strings.TrimSpace(inc)
-		if inc == "" || strings.ContainsAny(inc, "\r\n\x00") {
-			return nil, "", fmt.Errorf("action.bash.include contains invalid path %q", inc)
-		}
-		for _, seg := range strings.Split(inc, "/") {
-			if seg == ".." {
-				return nil, "", fmt.Errorf("action.bash.include %q must not contain ..", inc)
-			}
-		}
-		include = appendUnique(include, path.Clean(inc))
+	include, err := parseCheckoutPaths("action.bash.include", raw.Include)
+	if err != nil {
+		return nil, "", err
+	}
+	exclude, err := parseCheckoutPaths("action.bash.exclude", raw.Exclude)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(exclude) == 0 && checkout != BashCheckoutNone && defaults != nil && len(defaults.Exclude) > 0 {
+		exclude = append([]string(nil), defaults.Exclude...)
 	}
 
 	var env map[string]string
@@ -840,6 +843,7 @@ func parseBashActionWithDefaults(raw rawBashAction, t Automation, defaults *Defa
 		Size:             size,
 		Checkout:         checkout,
 		Include:          include,
+		Exclude:          exclude,
 		WorkingDir:       workingDir,
 		Env:              env,
 		Cache:            caches,
@@ -853,6 +857,26 @@ func parseBashActionWithDefaults(raw rawBashAction, t Automation, defaults *Defa
 		CPUs:             cpus,
 		ContainerNetwork: containerNetwork,
 	}, egress, nil
+}
+
+func parseCheckoutPaths(field string, raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var out []string
+	for _, p := range raw {
+		p = strings.TrimSpace(p)
+		if p == "" || strings.ContainsAny(p, "\r\n\x00") {
+			return nil, fmt.Errorf("%s contains invalid path %q", field, p)
+		}
+		for _, seg := range strings.Split(p, "/") {
+			if seg == ".." {
+				return nil, fmt.Errorf("%s %q must not contain ..", field, p)
+			}
+		}
+		out = appendUnique(out, path.Clean(p))
+	}
+	return out, nil
 }
 
 func parseBashCaches(raw []rawBashCacheSpec) ([]BashCacheSpec, error) {

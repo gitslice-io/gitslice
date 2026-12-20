@@ -77,6 +77,9 @@ message AutomationDefaults {
 
   // When true, matching changeset automations in this file gate submit by default.
   bool required = 13 [(field_doc) = {default_value: "false"}];
+
+  // Default repository paths excluded from checkout: folder or account checkouts (folder-relative or "/"-absolute).
+  repeated string exclude = 14;
 }
 
 // SecretBinding maps a template secret slot name to a caller secret name.
@@ -361,6 +364,9 @@ message BashAction {
     yaml_name: "network"
     default_value: "false"
   }];
+
+  // Repository paths excluded from checkout: folder or account checkouts (folder-relative or "/"-absolute).
+  repeated string exclude = 18;
 }
 
 // BuildSpec defines a container image built from a Dockerfile in the tree and cached until its inputs change.

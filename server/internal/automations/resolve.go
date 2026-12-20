@@ -139,7 +139,7 @@ func readFolderFile(ctx context.Context, tree TreeReader, rootTreeID, folder str
 				if sourceFile == "" {
 					sourceFile = p
 				}
-				splitParsed, splitProblems, perr := ParseSplitPartial(gitslicecfg.AutomationSplitName(p), splitData)
+				splitParsed, splitProblems, perr := ParseSplitPartialWithBase(gitslicecfg.AutomationSplitName(p), splitData, base)
 				if perr != nil {
 					problems = append(problems, Problem{Folder: folder, File: p, Message: perr.Error()})
 					continue

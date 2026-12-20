@@ -35,7 +35,7 @@ func stageScript(src, dst string) string {
 		`[ -e "$entry" ] || [ -L "$entry" ] || continue; `+
 		`[ "${entry##*/}" = .gs ] && continue; `+
 		`cp -RPp "$entry" %[2]s/ || { echo "gitslice: could not copy the workspace into %[2]s (full? its size is GITSLICE_CHECK_STAGE_SIZE, now %[3]s); the check did not run" >&2; exit %[4]d; }; `+
-		`done; cd "$1" || exit %[4]d; exec sh -c "$2"`,
+		`done; cd "$1" || exit %[4]d; if command -v bash >/dev/null 2>&1; then exec bash -c "$2"; else exec sh -c "$2"; fi`,
 		src, dst, stageSize(), stageFailedExit)
 }
 

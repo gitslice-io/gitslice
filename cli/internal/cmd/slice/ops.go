@@ -391,9 +391,19 @@ func runDelete(app clibase.App, ctx context.Context, opts clibase.Options, slice
 
 func runSetCIDaemon(app clibase.App, ctx context.Context, opts clibase.Options, sliceRef string, daemonID string, add, remove bool) error {
 	return clibase.WithSliceSession(app, ctx, sliceRef, false, func(s clibase.Session, ref *corev1.SliceRef) error {
+		resolvedID := strings.TrimSpace(daemonID)
+		if resolvedID != "" && s.Runner() != nil {
+			if list, lerr := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{ForSlice: ref}); lerr == nil && list != nil {
+				id, rerr := clibase.ResolveRunnerSelector(list.GetDaemons(), resolvedID, ref.GetAccount())
+				if rerr != nil {
+					return rerr
+				}
+				resolvedID = id
+			}
+		}
 		updated, err := s.Slice().SetSliceCIDaemon(s.Ctx(), &corev1.SetSliceCIDaemonRequest{
 			Slice:    ref,
-			DaemonId: daemonID,
+			DaemonId: resolvedID,
 			Add:      add,
 			Remove:   remove,
 		})
