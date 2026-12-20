@@ -629,3 +629,164 @@ func TestSetSliceGitMirrorFollowSeedsFromGitImport(t *testing.T) {
 		t.Fatalf("normalized remote URL failed to seed: %+v", okouMirror)
 	}
 }
+
+func TestGitMirrorFollowerSnapshotPreservesGitsliceFolder(t *testing.T) {
+	ctx := context.Background()
+	mem, h := newSliceMemberHandlers(t)
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	mem.GitMirrors.Now = func() time.Time { return now }
+	alice := subjectCtx("user_alice")
+
+	// Seed Gitslice slice with root & nested .gitslice/** files plus a stale
+	// non-.gitslice file before configuring the follow mirror.
+	rootCfg := "version: 1\n"
+	nestedAuto := "version: 1\nautomations:\n  - name: codeintel\n    command: bash scripts/codeintel.sh\n"
+	scriptBody := "#!/usr/bin/env bash\necho ok\n"
+	commitSliceFile(t, alice, h, mem, paymentRef, "/acme/payment/.gitslice/config.yaml", rootCfg)
+	commitSliceFile(t, alice, h, mem, paymentRef, "/acme/payment/turbo/.gitslice/automations/codeintel.yaml", nestedAuto)
+	commitSliceFile(t, alice, h, mem, paymentRef, "/acme/payment/turbo/.gitslice/scripts/codeintel.sh", scriptBody)
+	commitSliceFile(t, alice, h, mem, paymentRef, "/acme/payment/stale.txt", "should be removed\n")
+
+	// Prepare a local bare Git remote without any .gitslice/ files.
+	tmp := t.TempDir()
+	remote := filepath.Join(tmp, "origin.git")
+	work := filepath.Join(tmp, "work")
+	runGitForFollowTest(t, tmp, "init", "--bare", "-b", "main", remote)
+	runGitForFollowTest(t, tmp, "clone", remote, work)
+	runGitForFollowTest(t, work, "checkout", "-B", "main")
+	if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("# Upstream\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitForFollowTest(t, work, "add", ".")
+	runGitForFollowTest(t, work, "commit", "-m", "initial upstream commit")
+	c1 := runGitForFollowTest(t, work, "rev-parse", "HEAD")
+	runGitForFollowTest(t, work, "push", "-u", "origin", "main")
+
+	runner := &gitmirror.Runner{
+		Mirrors:             mem.GitMirrors,
+		Slices:              mem.Slices,
+		Changesets:          mem.Changesets,
+		Auth:                mem.Auth,
+		AllowPrivateTargets: true,
+		Now:                 func() time.Time { return now },
+	}
+	puller := &GitMirrorPuller{
+		Auth:        mem.Auth,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Blobs:       mem.Blobs,
+		Changesets:  mem.Changesets,
+		ObjectStore: h.Repository.ObjectStore,
+		CacheRoot:   filepath.Join(tmp, "cache"),
+	}
+	runner.SetPuller(puller.Pull)
+	h.Slice.gitMirrorRunner = runner
+	h.Changeset.gitMirrorRunner = runner
+
+	if _, err := h.Slice.SetSliceGitMirror(alice, &corev1.SetSliceGitMirrorRequest{
+		Slice:  paymentRef,
+		Url:    remote,
+		Branch: "main",
+		Mode:   storage.GitMirrorModeFollow,
+	}); err != nil {
+		t.Fatalf("SetSliceGitMirror: %v", err)
+	}
+
+	// 1. Initial follow sync (SnapshotOnly): imports README.md, deletes stale.txt,
+	// and preserves all root and nested .gitslice/** files.
+	runner.Drain(ctx)
+	st1, err := h.Slice.GetSliceGitMirror(alice, &corev1.GetSliceGitMirrorRequest{Slice: paymentRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st1.GetLastError() != "" || st1.GetLastPushedCommit() != c1 {
+		t.Fatalf("after initial follow sync: %+v", st1)
+	}
+	assertFile := func(commitID, path, want string) {
+		t.Helper()
+		resp, err := h.Repository.ReadFile(alice, &corev1.ReadFileRequest{CommitId: commitID, Path: path})
+		if err != nil {
+			t.Fatalf("ReadFile(%s) failed: %v", path, err)
+		}
+		if string(resp.GetData()) != want {
+			t.Fatalf("ReadFile(%s) = %q, want %q", path, string(resp.GetData()), want)
+		}
+	}
+	assertMissing := func(commitID, path string) {
+		t.Helper()
+		if _, err := h.Repository.ReadFile(alice, &corev1.ReadFileRequest{CommitId: commitID, Path: path}); err == nil {
+			t.Fatalf("expected %s to be deleted", path)
+		}
+	}
+
+	commit1 := st1.GetLastPushedNativeCommit()
+	assertFile(commit1, "/acme/payment/README.md", "# Upstream\n")
+	assertFile(commit1, "/acme/payment/.gitslice/config.yaml", rootCfg)
+	assertFile(commit1, "/acme/payment/turbo/.gitslice/automations/codeintel.yaml", nestedAuto)
+	assertFile(commit1, "/acme/payment/turbo/.gitslice/scripts/codeintel.sh", scriptBody)
+	assertMissing(commit1, "/acme/payment/stale.txt")
+
+	// 2. Re-running buildSnapshotCommitSpec against the same Git commit must see
+	// noChanges == true even though Gitslice holds extra .gitslice/** files.
+	paymentSlice, err := mem.Slices.Resolve(ctx, paymentRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDir := filepath.Join(puller.CacheRoot, ".followers", "acme", "payment.git")
+	subCache := filepath.Join(puller.CacheRoot, ".followers", "acme", "payment.submodules")
+	_, _, noChanges, err := puller.buildSnapshotCommitSpec(
+		ctx,
+		paymentSlice,
+		workDir,
+		subCache,
+		"/acme/payment",
+		gitmirror.Target{URL: remote, Branch: "main", AllowLocal: true},
+		c1,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("buildSnapshotCommitSpec no-op check: %v", err)
+	}
+	if !noChanges {
+		t.Fatal("expected noChanges=true when Git tree matches and only extra .gitslice/** files exist")
+	}
+
+	// 3. Force-push rewrite on remote (including an upstream-tracked .gitslice/
+	// file): resets normal files, imports upstream's .gitslice/upstream.yaml,
+	// and preserves all Gitslice-only .gitslice/** files.
+	runGitForFollowTest(t, work, "checkout", "--orphan", "rewrite")
+	runGitForFollowTest(t, work, "rm", "-rf", ".")
+	if err := os.WriteFile(filepath.Join(work, "reborn.txt"), []byte("reborn\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(work, ".gitslice"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, ".gitslice", "upstream.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitForFollowTest(t, work, "add", ".")
+	runGitForFollowTest(t, work, "commit", "-m", "force-push rewrite")
+	cForced := runGitForFollowTest(t, work, "rev-parse", "HEAD")
+	runGitForFollowTest(t, work, "push", "--force", "origin", "rewrite:main")
+
+	if _, err := h.Slice.PushSliceGitMirror(alice, &corev1.PushSliceGitMirrorRequest{Slice: paymentRef}); err != nil {
+		t.Fatal(err)
+	}
+	runner.Drain(ctx)
+	st2, err := h.Slice.GetSliceGitMirror(alice, &corev1.GetSliceGitMirrorRequest{Slice: paymentRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st2.GetLastError() != "" || st2.GetLastPushedCommit() != cForced {
+		t.Fatalf("after force-push follow sync: %+v", st2)
+	}
+
+	commit2 := st2.GetLastPushedNativeCommit()
+	assertFile(commit2, "/acme/payment/reborn.txt", "reborn\n")
+	assertFile(commit2, "/acme/payment/.gitslice/upstream.yaml", "version: 1\n")
+	assertFile(commit2, "/acme/payment/.gitslice/config.yaml", rootCfg)
+	assertFile(commit2, "/acme/payment/turbo/.gitslice/automations/codeintel.yaml", nestedAuto)
+	assertFile(commit2, "/acme/payment/turbo/.gitslice/scripts/codeintel.sh", scriptBody)
+	assertMissing(commit2, "/acme/payment/README.md")
+}
