@@ -69,6 +69,18 @@ func TestPackedObjectStoreAndColdRead(t *testing.T) {
 		t.Fatalf("range Get = %q, want %q", string(slice), "packed")
 	}
 
+	// Verify LookupPrimary and LookupBatchPrimary return the live primary rows.
+	if loc, ok, err := store.PackedObjects().LookupPrimary(ctx, "blobs/sha256:compressible"); err != nil || !ok || loc.PackKey != "packs/blobs/test.pack" {
+		t.Fatalf("LookupPrimary = (%+v, %v, %v), want packs/blobs/test.pack", loc, ok, err)
+	}
+	batchPrimary, err := store.PackedObjects().LookupBatchPrimary(ctx, []string{"blobs/sha256:compressible", "blobs/sha256:missing"})
+	if err != nil {
+		t.Fatalf("LookupBatchPrimary: %v", err)
+	}
+	if len(batchPrimary) != 1 || batchPrimary["blobs/sha256:compressible"].PackKey != "packs/blobs/test.pack" {
+		t.Fatalf("LookupBatchPrimary = %+v, want only compressible", batchPrimary)
+	}
+
 	// DeleteKey removes the index entry cleanly.
 	if err := store.PackedObjects().DeleteKey(ctx, "blobs/sha256:tiny"); err != nil {
 		t.Fatalf("DeleteKey: %v", err)

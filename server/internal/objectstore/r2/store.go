@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"net/http"
 	"net/url"
@@ -510,7 +511,7 @@ func (s *Store) Copy(ctx context.Context, dstKey, srcKey string) error {
 	})
 	if err != nil {
 		if isNotFound(err) {
-			return fmt.Errorf("%w: %w", storage.ErrNotFound, err)
+			return wrapNotFound(err)
 		}
 		return err
 	}
@@ -562,7 +563,7 @@ func (s *Store) Get(ctx context.Context, key string, offset, length int64) (io.R
 	out, err := s.client.GetObject(ctx, input)
 	if err != nil {
 		if isNotFound(err) {
-			return nil, fmt.Errorf("%w: %w", storage.ErrNotFound, err)
+			return nil, wrapNotFound(err)
 		}
 		return nil, err
 	}
@@ -596,7 +597,7 @@ func (s *Store) Stat(ctx context.Context, key string) (int64, error) {
 	})
 	if err != nil {
 		if isNotFound(err) {
-			return 0, fmt.Errorf("%w: %w", storage.ErrNotFound, err)
+			return 0, wrapNotFound(err)
 		}
 		return 0, err
 	}
@@ -843,6 +844,29 @@ func rangeHeader(offset, length int64) (string, error) {
 		return "", fmt.Errorf("invalid object range offset %d length %d", offset, length)
 	}
 	return fmt.Sprintf("bytes=%d-%d", offset, offset+length-1), nil
+}
+
+type notFoundError struct {
+	err error
+}
+
+func (e *notFoundError) Error() string {
+	return fmt.Sprintf("%s: %v", storage.ErrNotFound, e.err)
+}
+
+func (e *notFoundError) Unwrap() error {
+	return e.err
+}
+
+func (e *notFoundError) Is(target error) bool {
+	return target == storage.ErrNotFound || target == fs.ErrNotExist
+}
+
+func wrapNotFound(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &notFoundError{err: err}
 }
 
 func isNotFound(err error) bool {

@@ -54,6 +54,27 @@ func (s *PackedObjectStore) Lookup(ctx context.Context, objectKey string) (packe
 	return packed.Location{}, false, nil
 }
 
+// LookupPrimary resolves objectKey directly against the primary database,
+// bypassing any read replica. Used by resilient read recovery after a packfile
+// NotFound to refresh stale pre-compaction locations.
+func (s *PackedObjectStore) LookupPrimary(ctx context.Context, objectKey string) (packed.Location, bool, error) {
+	return lookupPackedObjectFrom(ctx, s.db, objectKey)
+}
+
+// LookupBatchPrimary resolves keys directly against the primary database,
+// bypassing any read replica.
+func (s *PackedObjectStore) LookupBatchPrimary(ctx context.Context, keys []string) (map[string]packed.Location, error) {
+	out := make(map[string]packed.Location, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	unique := uniqueStringsPreservingOrder(keys)
+	if err := lookupPackedObjectsFrom(ctx, s.db, unique, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // LookupBatch resolves many packed object locations in chunked IN (...) queries
 // against the read replica, falling back to primary only for keys missing from
 // the replica.

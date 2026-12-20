@@ -10,6 +10,7 @@ import (
 	"gitslice.io/gitslice/core/objectstore/packed"
 	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/server/internal/objectstore/r2"
+	"gitslice.io/gitslice/server/internal/objectstore/resilient"
 	"gitslice.io/gitslice/server/internal/secretbox"
 	"gitslice.io/gitslice/server/service"
 	"gitslice.io/gitslice/server/storage"
@@ -49,9 +50,10 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	uncachedObjectStore := packed.NewWithOptions(rawObjectStore, db.PackedObjects(), packed.Options{
+	packedStore := packed.NewWithOptions(rawObjectStore, db.PackedObjects(), packed.Options{
 		LocCacheSize: cfg.Storage.PackedLocCacheSize,
 	})
+	uncachedObjectStore := resilient.Wrap(packedStore, rawObjectStore, db.PackedObjects())
 	objectStore := cache.New(uncachedObjectStore, cfg.Storage.ObjectCacheBytes, 4<<20)
 	treeStore := treestore.NewWithOptions(objectStore, treestore.Options{
 		TreeFormat:         treestore.TreeFormat(cfg.Storage.TreeFormat),

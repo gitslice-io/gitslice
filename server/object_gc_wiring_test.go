@@ -13,6 +13,7 @@ import (
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/objectstore/cache"
 	"gitslice.io/gitslice/core/objectstore/packed"
+	"gitslice.io/gitslice/server/internal/objectstore/resilient"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 )
@@ -373,5 +374,36 @@ func TestRunPackCompactionWiringAndConfig(t *testing.T) {
 	}
 	if unsupportedCompactor.calls.Load() != 1 {
 		t.Fatalf("expected exactly 1 call before exiting on ErrCompactionUnsupported, got %d", unsupportedCompactor.calls.Load())
+	}
+}
+
+func TestAppResilientPackedStorePreservesCompactorAndGCWiring(t *testing.T) {
+	mem := memory.New()
+	packedIdx := &stubPackedIndex{}
+	packedStore := packed.New(mem.Objects, packedIdx)
+	uncached := resilient.Wrap(packedStore, mem.Objects, packedIdx)
+	cached := cache.New(uncached, 1<<20, 64<<10)
+
+	app := &App{
+		infra: &infra{
+			db:                  stubGCBackend{packedIdx: packedIdx},
+			rawObjectStore:      mem.Objects,
+			uncachedObjectStore: uncached,
+			objectStore:         cached,
+		},
+	}
+
+	if app.packCompactor() == nil {
+		t.Fatalf("expected app.packCompactor() to remain non-nil when wrapped by resilient.Wrap")
+	}
+	if _, ok := uncached.(keyInvalidator); !ok {
+		t.Fatalf("expected resilient.Wrap to implement keyInvalidator for GC batch deletes")
+	}
+	gcStore := app.gcObjectStore()
+	if _, ok := gcStore.(storage.ObjectLister); !ok {
+		t.Fatalf("expected gcObjectStore to preserve ObjectLister")
+	}
+	if _, ok := gcStore.(storage.ObjectBatchDeleter); !ok {
+		t.Fatalf("expected gcObjectStore to preserve ObjectBatchDeleter")
 	}
 }

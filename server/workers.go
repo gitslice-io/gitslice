@@ -378,21 +378,27 @@ func (s *gcListerStore) ListObjects(ctx context.Context, prefix string) ([]stora
 	return s.lister.ListObjects(ctx, prefix)
 }
 
+type keyInvalidator interface {
+	InvalidateKeys(keys []string)
+}
+
 type gcBatchDeleterStore struct {
 	objectstore.Store
-	deleter   storage.ObjectBatchDeleter
-	packedIdx packed.Index
+	deleter     storage.ObjectBatchDeleter
+	packedIdx   packed.Index
+	invalidator keyInvalidator
 }
 
 func (s *gcBatchDeleterStore) DeleteBatch(ctx context.Context, keys []string) error {
-	return deleteBatchWithPackedIndex(ctx, s.deleter, s.packedIdx, keys)
+	return deleteBatchWithPackedIndex(ctx, s.deleter, s.packedIdx, s.invalidator, keys)
 }
 
 type gcListerBatchDeleterStore struct {
 	objectstore.Store
-	lister    storage.ObjectLister
-	deleter   storage.ObjectBatchDeleter
-	packedIdx packed.Index
+	lister      storage.ObjectLister
+	deleter     storage.ObjectBatchDeleter
+	packedIdx   packed.Index
+	invalidator keyInvalidator
 }
 
 func (s *gcListerBatchDeleterStore) ListObjects(ctx context.Context, prefix string) ([]storage.ObjectInfo, error) {
@@ -400,10 +406,13 @@ func (s *gcListerBatchDeleterStore) ListObjects(ctx context.Context, prefix stri
 }
 
 func (s *gcListerBatchDeleterStore) DeleteBatch(ctx context.Context, keys []string) error {
-	return deleteBatchWithPackedIndex(ctx, s.deleter, s.packedIdx, keys)
+	return deleteBatchWithPackedIndex(ctx, s.deleter, s.packedIdx, s.invalidator, keys)
 }
 
-func deleteBatchWithPackedIndex(ctx context.Context, deleter storage.ObjectBatchDeleter, packedIdx packed.Index, keys []string) error {
+func deleteBatchWithPackedIndex(ctx context.Context, deleter storage.ObjectBatchDeleter, packedIdx packed.Index, invalidator keyInvalidator, keys []string) error {
+	if invalidator != nil {
+		invalidator.InvalidateKeys(keys)
+	}
 	if packedIdx != nil {
 		for _, key := range keys {
 			if (strings.HasPrefix(key, "blobs/") && !strings.HasPrefix(key, "blobs/chunks/")) || strings.HasPrefix(key, "trees/") {
@@ -444,13 +453,15 @@ func (a *App) gcObjectStore() objectstore.Store {
 	if a.infra.db != nil {
 		packedIdx = a.infra.db.PackedObjects()
 	}
+	invalidator, _ := a.infra.uncachedObjectStore.(keyInvalidator)
 	switch {
 	case hasLister && hasDeleter:
 		return &gcListerBatchDeleterStore{
-			Store:     base,
-			lister:    lister,
-			deleter:   deleter,
-			packedIdx: packedIdx,
+			Store:       base,
+			lister:      lister,
+			deleter:     deleter,
+			packedIdx:   packedIdx,
+			invalidator: invalidator,
 		}
 	case hasLister:
 		return &gcListerStore{
@@ -459,9 +470,10 @@ func (a *App) gcObjectStore() objectstore.Store {
 		}
 	case hasDeleter:
 		return &gcBatchDeleterStore{
-			Store:     base,
-			deleter:   deleter,
-			packedIdx: packedIdx,
+			Store:       base,
+			deleter:     deleter,
+			packedIdx:   packedIdx,
+			invalidator: invalidator,
 		}
 	default:
 		return base

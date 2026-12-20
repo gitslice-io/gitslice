@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1197,4 +1198,54 @@ func TestWalkObjectsAndListObjectsPaginationAndPrefixStripping(t *testing.T) {
 	if gotPrefixes[0] != "env/prod/blobs/" {
 		t.Fatalf("ListObjectsV2 prefix = %q, want env/prod/blobs/", gotPrefixes[0])
 	}
+}
+
+func TestNotFoundWrapsBothStorageErrNotFoundAndFSErrNotExist(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusNotFound)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>`))
+		}
+	}))
+	defer srv.Close()
+
+	store, err := New(Config{
+		Endpoint:        srv.URL,
+		Region:          "auto",
+		Bucket:          "b",
+		Prefix:          "prod",
+		AccessKeyID:     "k",
+		SecretAccessKey: "s",
+		UsePathStyle:    true,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	ctx := context.Background()
+	checkNotFound := func(op string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s: expected error, got nil", op)
+		}
+		if !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("%s: errors.Is(err, storage.ErrNotFound) = false (%v)", op, err)
+		}
+		if !errors.Is(err, fs.ErrNotExist) || !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: errors.Is(err, fs.ErrNotExist/os.ErrNotExist) = false (%v)", op, err)
+		}
+		if !strings.HasPrefix(err.Error(), "not found: ") {
+			t.Fatalf("%s: unexpected error string %q", op, err.Error())
+		}
+	}
+
+	_, err = store.Get(ctx, "blobs/sha256:missing", 0, 0)
+	checkNotFound("Get", err)
+
+	_, err = store.Stat(ctx, "packs/trees/missing.pack")
+	checkNotFound("Stat", err)
+
+	err = store.Copy(ctx, "blobs/sha256:dst", "staging/missing")
+	checkNotFound("Copy", err)
 }

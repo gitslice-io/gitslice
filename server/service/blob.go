@@ -389,7 +389,7 @@ func (s *BlobService) ReadBlobs(ctx context.Context, req *corev1.ReadBlobsReques
 		group.Go(func() error {
 			rc, err := s.ObjectStore.Get(gctx, target.location, 0, 0)
 			if err != nil {
-				if errors.Is(err, os.ErrNotExist) {
+				if errors.Is(err, os.ErrNotExist) || errors.Is(err, storage.ErrNotFound) {
 					missingMu.Lock()
 					missing = append(missing, target.hash)
 					missingMu.Unlock()
