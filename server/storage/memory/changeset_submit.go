@@ -455,6 +455,7 @@ func (s *ChangesetStore) PublishGitImportBatch(ctx context.Context, in storage.G
 			}
 			s.b.imports[in.ImportID].LastGitCommitID = record.GitCommitID
 			s.b.imports[in.ImportID].FinalNativeCommitID = record.NativeCommitID
+			s.b.imports[in.ImportID].UpdatedAt = time.Now().UTC()
 		}
 		out = append(out, storage.GitImportPublishedCommit{
 			GitCommitID:    item.spec.GitCommitID,

@@ -82,15 +82,27 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 	if s.mirrors == nil {
 		s.mirrors = map[string]*storage.GitMirror{}
 	}
+	seedCommit := strings.TrimSpace(m.LastPushedCommit)
+	seedNative := strings.TrimSpace(m.LastPushedNative)
 	current := s.mirrors[m.SliceID]
 	if current == nil {
-		current = &storage.GitMirror{SliceID: m.SliceID, CreatedAt: now}
+		current = &storage.GitMirror{
+			SliceID:          m.SliceID,
+			CreatedAt:        now,
+			LastPushedCommit: seedCommit,
+			LastPushedNative: seedNative,
+		}
 		s.mirrors[m.SliceID] = current
 	} else if current.URL != m.URL || current.Branch != m.Branch {
-		// Target repository or branch changed; clear the previously synced head.
-		current.LastPushedCommit = ""
-		current.LastPushedNative = ""
+		// Target repository or branch changed; clear the previously synced head
+		// (or apply any caller-provided seed commit for the new target).
+		current.LastPushedCommit = seedCommit
+		current.LastPushedNative = seedNative
 		current.LastPushedAt = time.Time{}
+	} else if current.LastPushedCommit == "" && seedCommit != "" {
+		// Same target with no synced head yet; allow seeding from prior import.
+		current.LastPushedCommit = seedCommit
+		current.LastPushedNative = seedNative
 	}
 	current.URL, current.Branch, current.Username, current.TokenSecret, current.CreatedBy = m.URL, m.Branch, m.Username, m.TokenSecret, m.CreatedBy
 	current.Mode, current.WebhookSecret, current.PollIntervalSeconds = mode, m.WebhookSecret, m.PollIntervalSeconds

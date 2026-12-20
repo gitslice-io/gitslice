@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
@@ -168,12 +169,28 @@ func resolveSlice(app clibase.App, ctx context.Context, sliceRef string) (*corev
 }
 
 func runInfo(app clibase.App, ctx context.Context, opts clibase.Options, sliceRef string) error {
-	sl, err := resolveSlice(app, ctx, sliceRef)
+	var out Output
+	err := clibase.WithSliceSession(app, ctx, sliceRef, false, func(s clibase.Session, ref *corev1.SliceRef) error {
+		sl, err := s.Slice().ResolveSlice(s.Ctx(), &corev1.ResolveSliceRequest{Ref: ref})
+		if err != nil {
+			return err
+		}
+		out = ToOutput(sl)
+		if repoClient := s.Repository(); repoClient != nil {
+			if status, statusErr := repoClient.GetGitImportStatus(s.Ctx(), &corev1.GetGitImportStatusRequest{
+				Slice:     sl.GetRef(),
+				TargetRef: model.DefaultTargetRef,
+			}); statusErr == nil && status.GetFound() {
+				out.GitImport = gitImportStatusToOutput(status)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	return clibase.WriteSchemaOutput[Output](app.Stdout(), opts, ToOutput(sl), func() error {
-		return WriteText(app.Stdout(), sl)
+	return clibase.WriteSchemaOutput[Output](app.Stdout(), opts, out, func() error {
+		return WriteOutputText(app.Stdout(), out)
 	})
 }
 

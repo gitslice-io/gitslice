@@ -1,19 +1,15 @@
 package importcmd
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"io"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/transfer"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/grpccomp"
 	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/paths"
@@ -85,40 +81,67 @@ func runLocalGitImport(
 	deps Deps,
 	ctx context.Context,
 	opts clibase.Options,
-	source, mountPath, sliceRef, mode string,
-	maxCommits int,
-	resume bool,
-	retries int,
-	batchSize int,
+	runOpts importRunOptions,
 ) error {
 	cfg, err := app.ReadUserConfig()
 	if err != nil {
 		return err
 	}
-	if mountPath == "" {
+	if runOpts.MountPath == "" {
 		return clibase.UserError("missing_mount", "missing import mount path", "Use --mount //account/path, for example --mount //nic/gitslice.")
 	}
-	mountPath, err = paths.Canonical(mountPath)
+	conn, err := deps.dialStream(app, ctx, cfg.ServerAddr)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	callCtx := deps.authContext(ctx, cfg)
+	return runLocalGitImportWithConn(app, deps, ctx, callCtx, cfg, conn, opts, runOpts, nil)
+}
+
+func runLocalGitImportWithConn(
+	app clibase.App,
+	deps Deps,
+	ctx context.Context,
+	callCtx context.Context,
+	cfg workspace.UserConfig,
+	conn *grpc.ClientConn,
+	opts clibase.Options,
+	runOpts importRunOptions,
+	prefetchedStatus *corev1.GetGitImportStatusResponse,
+) error {
+	if runOpts.MountPath == "" {
+		return clibase.UserError("missing_mount", "missing import mount path", "Use --mount //account/path, for example --mount //nic/gitslice.")
+	}
+	mountPath, err := paths.Canonical(runOpts.MountPath)
 	if err != nil {
 		return clibase.UserError("invalid_mount", "invalid import mount path", "Use --mount //account/path, for example --mount //nic/gitslice.")
 	}
-	if sliceRef == "" {
+	runOpts.MountPath = mountPath
+
+	sliceRefInput := strings.TrimSpace(runOpts.SliceRef)
+	userSpecifiedSlice := sliceRefInput != ""
+	if sliceRefInput == "" {
 		account, err := ImportAccountFromMount(mountPath)
 		if err != nil {
 			return err
 		}
-		sliceRef = account + "/home"
+		sliceRefInput = account + "/home"
 	}
-	mode = strings.ToLower(strings.TrimSpace(mode))
+
+	mode := strings.ToLower(strings.TrimSpace(runOpts.Mode))
 	if mode == "" {
 		mode = "shallow"
 	}
 	if mode != "shallow" && mode != "deep" {
 		return clibase.UserError("invalid_mode", "import mode must be shallow or deep", "Pass --mode shallow or --mode deep.")
 	}
-	if maxCommits < 0 {
+	runOpts.Mode = mode
+
+	if runOpts.MaxCommits < 0 {
 		return clibase.UserError("invalid_max_commits", "max commits must be non-negative", "Use --max-commits 0 for no limit.")
 	}
+	batchSize := runOpts.BatchSize
 	if batchSize <= 0 {
 		batchSize = defaultLocalImportBatchSize
 	}
@@ -126,22 +149,101 @@ func runLocalGitImport(
 		batchSize = maxLocalImportBatchSize
 	}
 
+	ref, err := deps.resolveSliceRefInput(callCtx, cfg, conn, sliceRefInput)
+	if err != nil {
+		return err
+	}
+	explicitSlice := runOpts.ExplicitSlice
+	if explicitSlice == nil && userSpecifiedSlice {
+		explicitSlice = ref
+		runOpts.ExplicitSlice = ref
+	}
+
+	repoClient := corev1.NewRepositoryServiceClient(conn)
+	sliceClient := corev1.NewSliceServiceClient(conn)
+	blobClient := corev1.NewBlobServiceClient(conn)
+	tm := transfer.NewManager(nil, blobClient, ref, nil)
+
 	quiet := opts.Quiet || opts.JSONOutput()
 	stderr := app.Stderr()
+	var logMu sync.Mutex
 	logf := func(format string, args ...any) {
 		if !quiet && stderr != nil {
+			logMu.Lock()
 			fmt.Fprintf(stderr, format+"\n", args...)
+			logMu.Unlock()
 		}
 	}
 
-	repoDir, importSource, cleanup, err := prepareLocalImportRepo(ctx, source, mode, maxCommits, logf)
+	status := prefetchedStatus
+	if status == nil {
+		status, err = fetchGitImportStatusBestEffort(callCtx, repoClient, mountPath, explicitSlice)
+		if err != nil {
+			return err
+		}
+	}
+
+	if runOpts.DryRun {
+		return runImportDryRun(app, ctx, callCtx, opts, sliceClient, ref, runOpts, status)
+	}
+
+	existingInfo := existingImportInfoFromStatus(status, mountPath)
+	if err := checkPreImportGuard(runOpts, existingInfo); err != nil {
+		return err
+	}
+
+	// Fast pre-check before cloning: if resuming and the remote HEAD already
+	// matches the last imported Git commit, exit immediately with zero clone.
+	if canUseUpToDateFastPath(runOpts.Resume, mode, status) {
+		remoteHead, defaultBranch, headErr := resolveGitRemoteHead(ctx, runOpts.Source)
+		if headErr == nil && remoteHead != "" && remoteHead == strings.TrimSpace(status.GetLastGitCommitId()) {
+			total := int(status.GetImportedCount())
+			if total == 0 {
+				total = int(status.GetTotalCommits())
+			}
+			targetRef := status.GetTargetRef()
+			if targetRef == "" {
+				targetRef = model.DefaultTargetRef
+			}
+			out := ImportResultOutput{
+				Source:          runOpts.Source,
+				MountPath:       mountPath,
+				Mode:            mode,
+				TargetRef:       targetRef,
+				FinalCommitID:   status.GetFinalNativeCommitId(),
+				NewlyImported:   0,
+				Skipped:         total,
+				TotalCommits:    total,
+				UpToDate:        true,
+				LastGitCommitID: remoteHead,
+			}
+			if runOpts.Follow {
+				attachFollowMirrorResult(callCtx, sliceClient, &out, mountPath, runOpts.Source, defaultBranch, explicitSlice, ref, stderr, opts.Quiet)
+			}
+			if opts.JSONOutput() {
+				return app.WriteJSONOutput(opts, out)
+			}
+			if opts.Quiet {
+				return nil
+			}
+			printImportResultSummary(app.Stdout(), out)
+			return nil
+		}
+	}
+
+	repoDir, importSource, defaultBranch, cleanup, err := prepareLocalImportRepoCached(ctx, app, runOpts.Source, localGitRepoOptions{
+		CacheDir:   runOpts.CacheDir,
+		NoCache:    runOpts.NoCache,
+		Mode:       mode,
+		MaxCommits: runOpts.MaxCommits,
+	}, logf)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 
 	logf("listing commits...")
-	gitCommits, err := localGitSelectedCommits(ctx, repoDir, mode, maxCommits)
+	gitCommits, err := localGitSelectedCommits(ctx, repoDir, mode, runOpts.MaxCommits)
 	if err != nil {
 		return fmt.Errorf("list git commits: %w", err)
 	}
@@ -150,23 +252,8 @@ func runLocalGitImport(
 	}
 	logf("found %d commit(s)", len(gitCommits))
 
-	conn, err := deps.dialStream(app, ctx, cfg.ServerAddr)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	callCtx := deps.authContext(ctx, cfg)
-	ref, err := deps.resolveSliceRefInput(callCtx, cfg, conn, sliceRef)
-	if err != nil {
-		return err
-	}
-
-	repoClient := corev1.NewRepositoryServiceClient(conn)
-	blobClient := corev1.NewBlobServiceClient(conn)
-	tm := transfer.NewManager(nil, blobClient, ref, nil)
-
 	var beginRes *corev1.BeginGitImportResponse
-	if err := retryLocalImportCall(ctx, retries, logf, "begin import", func() error {
+	if err := retryLocalImportCall(ctx, runOpts.Retries, logf, "begin import", func() error {
 		var callErr error
 		beginRes, callErr = repoClient.BeginGitImport(callCtx, &corev1.BeginGitImportRequest{
 			Source:         importSource,
@@ -175,7 +262,7 @@ func runLocalGitImport(
 			Mode:           mode,
 			TargetRef:      model.DefaultTargetRef,
 			TotalCommits:   int32(len(gitCommits)),
-			Resume:         resume,
+			Resume:         runOpts.Resume,
 		})
 		return callErr
 	}); err != nil {
@@ -229,6 +316,12 @@ func runLocalGitImport(
 		}
 		previousGitCommitID = gitCommitID
 	}
+
+	existingInfo = mergeExistingImportFromBegin(existingInfo, beginRes)
+	if err := checkPostBeginGuard(runOpts, existingInfo, len(beginRes.GetCompletedCommits()), skippedCount); err != nil {
+		return err
+	}
+
 	if skippedCount > 0 {
 		if initialGitID == "" && len(deltaPairs) == 0 {
 			logf("all %d commit(s) were already imported", skippedCount)
@@ -259,7 +352,7 @@ func runLocalGitImport(
 					return nil
 				}
 				if len(pendingBlobIDs) > 0 {
-					if err := uploadLocalImportBlobs(pipeCtx, repoDir, pendingBlobIDs, known, tm, retries, logf); err != nil {
+					if err := uploadLocalImportBlobs(pipeCtx, repoDir, pendingBlobIDs, known, tm, runOpts.Retries, logf); err != nil {
 						return err
 					}
 				}
@@ -380,7 +473,7 @@ func runLocalGitImport(
 				TargetRef:      model.DefaultTargetRef,
 				Commits:        batch.commits,
 			}
-			if err := retryLocalImportCall(ctx, retries, logf, fmt.Sprintf("publish commits %d-%d", batch.firstPos, batch.lastPos), func() error {
+			if err := retryLocalImportCall(ctx, runOpts.Retries, logf, fmt.Sprintf("publish commits %d-%d", batch.firstPos, batch.lastPos), func() error {
 				batchCtx, cancel := context.WithTimeout(callCtx, 5*time.Minute)
 				defer cancel()
 				var callErr error
@@ -398,7 +491,7 @@ func runLocalGitImport(
 			importedThisRun += len(batch.commits)
 			elapsed := time.Since(startedAt).Seconds()
 			rate := float64(importedThisRun) / max(elapsed, 0.001)
-			logf("published %d/%d %s -> %s (%d commit(s), %.1f commits/s)",
+			logf("[commits] published %d/%d %s -> %s (%d commit(s), %.1f commits/s)",
 				batch.lastPos, len(gitCommits), clibase.ShortID(batch.lastGitID), clibase.ShortID(response.FinalCommitId), len(batch.commits), rate)
 		}
 		// Drain readyCh so producer goroutine can exit cleanly on cancellation.
@@ -414,7 +507,7 @@ func runLocalGitImport(
 	}
 
 	logf("finalizing import and draining indexes...")
-	if err := retryLocalImportCall(ctx, retries, logf, "complete import", func() error {
+	if err := retryLocalImportCall(ctx, runOpts.Retries, logf, "complete import", func() error {
 		_, callErr := repoClient.CompleteGitImport(callCtx, &corev1.CompleteGitImportRequest{
 			ImportId:       beginRes.GetImportId(),
 			AuthoringSlice: ref,
@@ -428,73 +521,58 @@ func runLocalGitImport(
 	}
 	logf("import complete")
 
+	lastGitID := ""
+	if len(gitCommits) > 0 {
+		lastGitID = gitCommits[len(gitCommits)-1]
+	}
+	out := ImportResultOutput{
+		Source:          response.Source,
+		MountPath:       response.MountPath,
+		Mode:            response.Mode,
+		TargetRef:       response.TargetRef,
+		FinalCommitID:   response.FinalCommitId,
+		Commits:         response.Commits,
+		NewlyImported:   importedThisRun,
+		Skipped:         skippedCount,
+		TotalCommits:    len(gitCommits),
+		UpToDate:        importedThisRun == 0 && skippedCount > 0,
+		LastGitCommitID: lastGitID,
+	}
+	if runOpts.Follow {
+		attachFollowMirrorResult(callCtx, sliceClient, &out, mountPath, importSource, defaultBranch, explicitSlice, ref, stderr, opts.Quiet)
+	}
+
 	if opts.JSONOutput() {
-		return app.WriteJSONOutput(opts, response)
+		return app.WriteJSONOutput(opts, out)
 	}
 	if opts.Quiet {
 		return nil
 	}
-	printLocalImportSummary(app.Stdout(), response)
+	printImportResultSummary(app.Stdout(), out)
 	return nil
 }
 
-func printLocalImportSummary(w io.Writer, res *corev1.ImportGitRepositoryResponse) {
-	fmt.Fprintf(w, "imported %d commit(s) from %s\n", len(res.Commits), res.Source)
-	fmt.Fprintf(w, "mount: %s\n", res.MountPath)
-	fmt.Fprintf(w, "mode: %s\n", res.Mode)
-	fmt.Fprintf(w, "final commit: %s\n", res.FinalCommitId)
-	if len(res.Commits) <= 20 {
-		for _, commit := range res.Commits {
-			fmt.Fprintf(w, "  %s -> %s %s\n", clibase.ShortID(commit.GitCommitId), commit.NativeCommitId, commit.Message)
+func attachFollowMirrorResult(
+	callCtx context.Context,
+	sliceClient corev1.SliceServiceClient,
+	out *ImportResultOutput,
+	mountPath string,
+	sourceURL string,
+	branch string,
+	explicitSlice *corev1.SliceRef,
+	authoringSlice *corev1.SliceRef,
+	stderr interface{ Write([]byte) (int, error) },
+	quiet bool,
+) {
+	summary, err := configureFollowMirror(callCtx, sliceClient, mountPath, sourceURL, branch, explicitSlice, authoringSlice)
+	if err != nil {
+		out.FollowMirrorError = err.Error()
+		if !quiet && stderr != nil {
+			fmt.Fprintf(stderr, "warning: import succeeded, but follow mirror setup failed: %v\n", err)
 		}
 		return
 	}
-	for _, commit := range res.Commits[:5] {
-		fmt.Fprintf(w, "  %s -> %s %s\n", clibase.ShortID(commit.GitCommitId), commit.NativeCommitId, commit.Message)
-	}
-	fmt.Fprintf(w, "  ... (%d more commits)\n", len(res.Commits)-10)
-	for _, commit := range res.Commits[len(res.Commits)-5:] {
-		fmt.Fprintf(w, "  %s -> %s %s\n", clibase.ShortID(commit.GitCommitId), commit.NativeCommitId, commit.Message)
-	}
-}
-
-func prepareLocalImportRepo(ctx context.Context, source, mode string, maxCommits int, logf func(string, ...any)) (repoDir, importSource string, cleanup func(), err error) {
-	if info, statErr := os.Stat(source); statErr == nil && info.IsDir() {
-		abs, err := filepath.Abs(source)
-		if err != nil {
-			return "", "", nil, err
-		}
-		if _, err := localGitOutput(ctx, abs, "rev-parse", "--git-dir"); err != nil {
-			return "", "", nil, fmt.Errorf("%s is not a git repository: %w", source, err)
-		}
-		return abs, abs, func() {}, nil
-	}
-	parent, err := os.MkdirTemp("", "gs-local-import-*")
-	if err != nil {
-		return "", "", nil, err
-	}
-	cleanup = func() { _ = os.RemoveAll(parent) }
-	repoDir = filepath.Join(parent, "repo.git")
-	args := []string{"clone", "--bare"}
-	if mode == "shallow" {
-		args = append(args, "--depth", "1")
-	} else if maxCommits > 0 {
-		args = append(args, "--depth", strconv.Itoa(maxCommits))
-	}
-	args = append(args, "--", source, repoDir)
-	logf("cloning repository locally...")
-	cmd := exec.CommandContext(ctx, "git", args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		cleanup()
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", "", nil, fmt.Errorf("git clone %s: %s", source, msg)
-	}
-	return repoDir, source, cleanup, nil
+	out.FollowMirror = summary
 }
 
 func retryLocalImportCall(ctx context.Context, retries int, logf func(string, ...any), label string, fn func() error) error {

@@ -92,19 +92,40 @@ func NewImportCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.
 	importRetries := defaultImportRetries
 	importLocal := false
 	importBatchSize := defaultLocalImportBatchSize
+	importDryRun := false
+	importForce := false
+	importCacheDir := ""
+	importNoCache := false
+	importFollow := false
 	importCmd := &cobra.Command{
 		Use:   "import <source>",
 		Short: "Import a Git repository under a mounted path",
-		Args:  clibase.ExactArgs(1, "gs import <source> --mount //acme/payment/vendor/repo [--slice payment|acme/payment] [--mode shallow|deep] [--local]"),
+		Args:  clibase.ExactArgs(1, "gs import <source> --mount //acme/payment/vendor/repo [--slice payment|acme/payment] [--mode shallow|deep] [--local] [--dry-run] [--follow]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := importMode
 			if importDeep {
 				mode = "deep"
 			}
-			if importLocal {
-				return runLocalGitImport(app, deps, cmd.Context(), *opts, args[0], importMountPath, importSlice, mode, importMaxCommits, importResume, importRetries, importBatchSize)
+			runOpts := importRunOptions{
+				Source:     args[0],
+				MountPath:  importMountPath,
+				SliceRef:   importSlice,
+				Mode:       mode,
+				MaxCommits: importMaxCommits,
+				Resume:     importResume,
+				Retries:    importRetries,
+				Local:      importLocal,
+				BatchSize:  importBatchSize,
+				DryRun:     importDryRun,
+				Force:      importForce,
+				CacheDir:   importCacheDir,
+				NoCache:    importNoCache,
+				Follow:     importFollow,
 			}
-			return runImportGitRepository(app, deps, cmd.Context(), *opts, args[0], importMountPath, importSlice, mode, importMaxCommits, importResume, importRetries)
+			if importLocal {
+				return runLocalGitImport(app, deps, cmd.Context(), *opts, runOpts)
+			}
+			return runImportGitRepository(app, deps, cmd.Context(), *opts, runOpts)
 		},
 	}
 	importCmd.Flags().StringVar(&importMountPath, "mount", importMountPath, "absolute Gitslice path where the repository should be mounted")
@@ -116,6 +137,59 @@ func NewImportCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.
 	importCmd.Flags().IntVar(&importRetries, "retries", importRetries, "when the connection drops, reconnect and resume up to this many times in a row without progress (0 = never)")
 	importCmd.Flags().BoolVar(&importLocal, "local", importLocal, "clone/read the repository locally, upload blobs in batches, and publish commits in batches")
 	importCmd.Flags().IntVar(&importBatchSize, "batch-size", importBatchSize, "commits per server publish batch with --local (max 1000)")
+	importCmd.Flags().BoolVar(&importDryRun, "dry-run", importDryRun, "preview pending commits without publishing blobs or commits")
+	importCmd.Flags().BoolVar(&importForce, "force", importForce, "allow fresh import onto an occupied mount or mismatched prior import")
+	importCmd.Flags().StringVar(&importCacheDir, "cache-dir", importCacheDir, "directory for cached bare Git clones in --local mode (default ~/.cache/gitslice/imports)")
+	importCmd.Flags().BoolVar(&importNoCache, "no-cache", importNoCache, "disable bare Git clone caching in --local mode")
+	importCmd.Flags().BoolVar(&importFollow, "follow", importFollow, "configure a follow Git mirror on the target slice after import completes")
+
+	syncSource := ""
+	syncMode := ""
+	syncMaxCommits := 0
+	syncResume := true
+	syncRetries := defaultImportRetries
+	syncLocal := true
+	syncBatchSize := defaultLocalImportBatchSize
+	syncDryRun := false
+	syncForce := false
+	syncCacheDir := ""
+	syncNoCache := false
+	syncFollow := false
+	syncCmd := &cobra.Command{
+		Use:   "sync <slice|mount>",
+		Short: "Incrementally sync an existing Git import without re-specifying source or mount",
+		Args:  clibase.ExactArgs(1, "gs import sync <slice|mount> [--dry-run] [--source <url>] [--follow] [--cache-dir <dir>] [--no-cache]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			syncOpts := importRunOptions{
+				Source:     syncSource,
+				Mode:       syncMode,
+				MaxCommits: syncMaxCommits,
+				Resume:     syncResume,
+				Retries:    syncRetries,
+				Local:      syncLocal,
+				BatchSize:  syncBatchSize,
+				DryRun:     syncDryRun,
+				Force:      syncForce,
+				CacheDir:   syncCacheDir,
+				NoCache:    syncNoCache,
+				Follow:     syncFollow,
+			}
+			return runImportSync(app, deps, cmd.Context(), *opts, args[0], syncOpts, cmd.Flags().Changed("mode"))
+		},
+	}
+	syncCmd.Flags().StringVar(&syncSource, "source", syncSource, "override the recorded Git source repository URL")
+	syncCmd.Flags().StringVar(&syncMode, "mode", syncMode, "override the recorded import mode: shallow or deep")
+	syncCmd.Flags().IntVar(&syncMaxCommits, "max-commits", syncMaxCommits, "maximum recent commits to import in deep mode")
+	syncCmd.Flags().BoolVar(&syncResume, "resume", syncResume, "resume from previously imported commits")
+	syncCmd.Flags().IntVar(&syncRetries, "retries", syncRetries, "reconnect and retry up to this many times without progress (0 = never)")
+	syncCmd.Flags().BoolVar(&syncLocal, "local", syncLocal, "sync locally using cached bare clones and batched uploads")
+	syncCmd.Flags().IntVar(&syncBatchSize, "batch-size", syncBatchSize, "commits per server publish batch with --local (max 1000)")
+	syncCmd.Flags().BoolVar(&syncDryRun, "dry-run", syncDryRun, "preview pending commits without publishing blobs or commits")
+	syncCmd.Flags().BoolVar(&syncForce, "force", syncForce, "allow fresh import even if resume misses prior commits")
+	syncCmd.Flags().StringVar(&syncCacheDir, "cache-dir", syncCacheDir, "directory for cached bare Git clones (default ~/.cache/gitslice/imports)")
+	syncCmd.Flags().BoolVar(&syncNoCache, "no-cache", syncNoCache, "disable bare Git clone caching")
+	syncCmd.Flags().BoolVar(&syncFollow, "follow", syncFollow, "configure a follow Git mirror on the target slice after sync completes")
+	importCmd.AddCommand(syncCmd)
 
 	return importCmd
 }

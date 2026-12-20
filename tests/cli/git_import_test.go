@@ -92,7 +92,7 @@ func TestGitImportProgressText(t *testing.T) {
 		"--slice", "acme/payment",
 		"--mode", "shallow",
 	)
-	if !strings.Contains(stdout, "imported 1 commit(s)") ||
+	if !strings.Contains(stdout, "imported 1 new commit(s)") ||
 		!strings.Contains(stdout, "final commit:") {
 		t.Fatalf("unexpected import stdout:\n%s", stdout)
 	}
@@ -281,11 +281,8 @@ func TestGitImportDeepMaxCommitsAndResume(t *testing.T) {
 		"--mode", "deep",
 		"--max-commits", "2",
 	)
-	if !strings.Contains(stdout, "imported 2 commit(s)") {
-		t.Fatalf("unexpected resume stdout:\n%s", stdout)
-	}
-	if !strings.Contains(stderr, "skipped") {
-		t.Fatalf("resume stderr missing skipped progress:\n%s", stderr)
+	if !strings.Contains(stdout, "already up to date") || !strings.Contains(stdout, "(2 commit(s))") {
+		t.Fatalf("unexpected resume stdout:\n%s\nstderr:\n%s", stdout, stderr)
 	}
 }
 
@@ -335,7 +332,7 @@ func TestGitImportLocalDeepEndToEnd(t *testing.T) {
 		}
 	}
 
-	// Re-running with resume should be idempotent.
+	// Re-running with resume hits the fast pre-check and reports up to date idempotently.
 	resumedRaw := runCLI(t, home, workspace,
 		"import", sourceRepo,
 		"--local",
@@ -345,13 +342,16 @@ func TestGitImportLocalDeepEndToEnd(t *testing.T) {
 		"--json",
 	)
 	var resumed struct {
-		Commits       []any  `json:"commits"`
+		UpToDate      bool   `json:"up_to_date"`
+		NewlyImported int    `json:"newly_imported"`
+		Skipped       int    `json:"skipped"`
+		TotalCommits  int    `json:"total_commits"`
 		FinalCommitID string `json:"final_commit_id"`
 	}
 	if err := json.Unmarshal([]byte(resumedRaw), &resumed); err != nil {
 		t.Fatal(err)
 	}
-	if len(resumed.Commits) != 3 || resumed.FinalCommitID != imported.FinalCommitID {
-		t.Fatalf("resumed local import mismatch: %#v vs %#v", resumed, imported)
+	if !resumed.UpToDate || resumed.NewlyImported != 0 || resumed.Skipped != 3 || resumed.TotalCommits != 3 || resumed.FinalCommitID != imported.FinalCommitID {
+		t.Fatalf("resumed local import mismatch: %#v vs %#v (raw=%s)", resumed, imported, resumedRaw)
 	}
 }

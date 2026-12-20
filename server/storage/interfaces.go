@@ -185,6 +185,8 @@ type RepositoryStore interface {
 	GetOrCreateGitImport(ctx context.Context, subjectID, source, mountPath string, sliceRef *corev1.SliceRef, sliceID, targetRef, mode string, totalCommits int) (*GitImportRecord, error)
 	GetGitImport(ctx context.Context, source, mountPath, sliceID, targetRef, mode string) (*GitImportRecord, error)
 	GetGitImportByID(ctx context.Context, importID string) (*GitImportRecord, error)
+	ListGitImportsByMount(ctx context.Context, mountPath, targetRef string) ([]GitImportRecord, error)
+	ResumeGitImport(ctx context.Context, importID string, totalCommits int) (*GitImportRecord, error)
 	ListGitImportCommits(ctx context.Context, importID string) ([]GitImportedCommitRecord, error)
 	RecordGitImportCommit(ctx context.Context, record GitImportedCommitRecord) error
 	GitImportsForCommits(ctx context.Context, nativeCommitIDs []string) (map[string]GitImportedCommitRecord, error)

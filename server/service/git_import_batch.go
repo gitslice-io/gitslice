@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -61,29 +62,36 @@ func (s *RepositoryService) BeginGitImport(ctx context.Context, req *corev1.Begi
 	if len(source) > maxImportSourceLength {
 		return nil, status.Errorf(codes.InvalidArgument, "import source exceeds %d characters", maxImportSourceLength)
 	}
+	normSource := storage.NormalizeGitImportSource(source)
+	if normSource == "" {
+		normSource = source
+	}
+
+	// Inspect pre-existing import state BEFORE creating/updating any git_imports
+	// row so provenance reflects what was already on the mount.
+	existingInfo, err := s.inspectGitImportMount(ctx, targetRef, mountPath)
+	if err != nil {
+		return nil, grpcError(err)
+	}
 
 	res := &corev1.BeginGitImportResponse{
-		TargetRef: targetRef,
-		MountPath: mountPath,
+		TargetRef:              targetRef,
+		MountPath:              mountPath,
+		ExistingSource:         existingInfo.source,
+		LastGitCommitId:        existingInfo.lastGitCommitID,
+		ExistingAuthoringSlice: existingInfo.authoringSlice,
+		ExistingMode:           existingInfo.mode,
 	}
 	if req.Resume {
-		record, err := s.Repository.GetOrCreateGitImport(ctx, subjectID, source, mountPath, slice.Ref, slice.Id, targetRef, mode, int(req.TotalCommits))
+		resumed, err := s.prepareResumedGitImport(ctx, subjectID, normSource, mountPath, slice, targetRef, mode, int(req.TotalCommits), existingInfo)
 		if err != nil {
 			return nil, grpcError(err)
 		}
-		res.ImportId = record.ID
-		rows, err := s.Repository.ListGitImportCommits(ctx, record.ID)
-		if err != nil {
-			return nil, grpcError(err)
-		}
-		res.CompletedCommits = make([]*corev1.ImportedGitCommit, 0, len(rows))
-		for _, row := range rows {
-			res.CompletedCommits = append(res.CompletedCommits, &corev1.ImportedGitCommit{
-				GitCommitId:    row.GitCommitID,
-				NativeCommitId: row.NativeCommitID,
-				Message:        row.Message,
-			})
-			res.FinalCommitId = row.NativeCommitID
+		res.ImportId = resumed.importID
+		res.CompletedCommits = resumed.completedCommits
+		res.FinalCommitId = resumed.finalCommitID
+		if res.LastGitCommitId == "" && resumed.lastGitCommitID != "" {
+			res.LastGitCommitId = resumed.lastGitCommitID
 		}
 	}
 
@@ -95,6 +103,8 @@ func (s *RepositoryService) BeginGitImport(ctx context.Context, req *corev1.Begi
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	res.HasExistingFiles = len(files) > 0
+	res.ExistingMountFileCount = int32(len(files))
 	res.MountedFiles = make([]*corev1.TreeEntry, 0, len(files))
 	for _, file := range files {
 		res.MountedFiles = append(res.MountedFiles, &corev1.TreeEntry{
@@ -363,13 +373,596 @@ func (s *RepositoryService) requireImportBatchApprovals(
 	return rules.requirePathOwnersForDirectOperation(ctx, headCommitID, subjectID, changedPaths)
 }
 
-func (s *RepositoryService) requireOwnedGitImport(ctx context.Context, importID, sliceID, mountPath, targetRef string) error {
+func (s *RepositoryService) requireOwnedGitImport(ctx context.Context, importID, _ string, mountPath, targetRef string) error {
 	rec, err := s.Repository.GetGitImportByID(ctx, importID)
 	if err != nil {
 		return grpcError(err)
 	}
-	if rec.AuthoringSliceID != sliceID || rec.MountPath != mountPath || rec.TargetRef != targetRef {
-		return status.Error(codes.PermissionDenied, "import_id does not belong to the requested slice, mount path, and target ref")
+	if rec.MountPath != mountPath || rec.TargetRef != targetRef {
+		return status.Error(codes.PermissionDenied, "import_id does not belong to the requested mount path and target ref")
+	}
+	return nil
+}
+
+// GetGitImportStatus returns read-only Git import status and provenance for a
+// slice or mount path without creating or mutating any git_imports records.
+func (s *RepositoryService) GetGitImportStatus(ctx context.Context, req *corev1.GetGitImportStatusRequest) (*corev1.GetGitImportStatusResponse, error) {
+	subjectID := optionalSubject(ctx)
+	rawMount := strings.TrimSpace(req.GetMountPath())
+	if rawMount == "" && req.GetSlice() == nil {
+		return nil, status.Error(codes.InvalidArgument, "mount_path or slice is required")
+	}
+
+	var mountPath string
+	var targetRef string
+	if req.GetSlice() != nil {
+		if req.Slice.GetAccount() == "" || req.Slice.GetSlice() == "" {
+			return nil, status.Error(codes.InvalidArgument, "slice ref is required")
+		}
+		slice, err := resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.Slice, authz.ActionRead)
+		if err != nil {
+			return nil, err
+		}
+		targetRef, err = resolveSliceTargetRef(ctx, s.Auth, slice, req.GetTargetRef())
+		if err != nil {
+			return nil, err
+		}
+		if rawMount != "" {
+			mountPath, err = paths.Canonical(rawMount)
+			if err != nil {
+				return nil, status.Error(codes.InvalidArgument, err.Error())
+			}
+			if err := ensureRepositoryPathInSlice(slice, mountPath); err != nil {
+				return nil, err
+			}
+		} else {
+			included := slice.GetDefinition().GetIncludedPaths()
+			if len(included) != 1 {
+				return &corev1.GetGitImportStatusResponse{
+					Found:     false,
+					TargetRef: targetRef,
+				}, nil
+			}
+			mountPath, err = paths.Canonical(included[0])
+			if err != nil {
+				return nil, status.Error(codes.InvalidArgument, err.Error())
+			}
+		}
+	} else {
+		var err error
+		mountPath, err = paths.Canonical(rawMount)
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		account := accountSlugForRepositoryPath(mountPath)
+		if account == "" {
+			return nil, status.Error(codes.InvalidArgument, "mount_path must be under an account")
+		}
+		if err := s.ensureRepositoryPathRead(ctx, subjectID, mountPath); err != nil {
+			return nil, err
+		}
+		targetRef, err = resolveAccountTargetRef(ctx, s.Auth, account, req.GetTargetRef())
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	hasFiles, err := s.mountHasExistingFiles(ctx, targetRef, mountPath)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	info, err := s.inspectGitImportMount(ctx, targetRef, mountPath)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	return &corev1.GetGitImportStatusResponse{
+		Found:               info.found,
+		ImportId:            info.importID,
+		Source:              info.source,
+		MountPath:           mountPath,
+		AuthoringSlice:      info.authoringSlice,
+		Mode:                info.mode,
+		Status:              info.status,
+		ImportedCount:       info.importedCount,
+		TotalCommits:        info.totalCommits,
+		LastGitCommitId:     info.lastGitCommitID,
+		FinalNativeCommitId: info.finalNativeCommitID,
+		HasExistingFiles:    hasFiles,
+		TargetRef:           targetRef,
+	}, nil
+}
+
+type gitImportMountInspection struct {
+	found               bool
+	importID            string
+	source              string
+	authoringSlice      *corev1.SliceRef
+	mode                string
+	status              string
+	importedCount       int64
+	totalCommits        int64
+	lastGitCommitID     string
+	finalNativeCommitID string
+
+	rows          []storage.GitImportRecord
+	latestHistory *storage.GitImportedCommitRecord
+	historyImport *storage.GitImportRecord
+}
+
+func (s *RepositoryService) inspectGitImportMount(ctx context.Context, targetRef, mountPath string) (gitImportMountInspection, error) {
+	rows, err := s.Repository.ListGitImportsByMount(ctx, mountPath, targetRef)
+	if err != nil {
+		return gitImportMountInspection{}, err
+	}
+	latestHist, histImp, err := s.latestGitImportFromHistory(ctx, targetRef, mountPath)
+	if err != nil {
+		return gitImportMountInspection{}, err
+	}
+
+	out := gitImportMountInspection{
+		rows:          rows,
+		latestHistory: latestHist,
+		historyImport: histImp,
+	}
+
+	if len(rows) > 0 {
+		primary := selectPrimaryGitImportRecord(rows)
+		out.found = true
+		out.importID = primary.ID
+		out.source = normalizedOrRawSource(primary.Source)
+		if primary.AuthoringAccount != "" && primary.AuthoringSlice != "" {
+			out.authoringSlice = &corev1.SliceRef{
+				Account: primary.AuthoringAccount,
+				Slice:   primary.AuthoringSlice,
+			}
+		}
+		out.mode = primary.Mode
+		out.status = primary.Status
+		out.importedCount = int64(primary.ImportedCount)
+		out.totalCommits = int64(primary.TotalCommits)
+		out.lastGitCommitID = primary.LastGitCommitID
+		out.finalNativeCommitID = primary.FinalNativeCommitID
+
+		// Check whether a more recently updated row for the same source (for
+		// example, a follow mirror row that ran after the initial deep import)
+		// has a newer tip SHA.
+		var newestWithTip *storage.GitImportRecord
+		for i := range rows {
+			r := &rows[i]
+			if r.LastGitCommitID == "" {
+				continue
+			}
+			if out.source != "" && r.Source != "" && !storage.GitImportSourcesMatch(r.Source, out.source) {
+				continue
+			}
+			if newestWithTip == nil || r.UpdatedAt.After(newestWithTip.UpdatedAt) {
+				newestWithTip = r
+			}
+		}
+		if newestWithTip != nil && newestWithTip.UpdatedAt.After(primary.UpdatedAt) {
+			out.lastGitCommitID = newestWithTip.LastGitCommitID
+			if newestWithTip.FinalNativeCommitID != "" {
+				out.finalNativeCommitID = newestWithTip.FinalNativeCommitID
+			}
+		}
+
+		// Prefer the latest commit touching mountPath when it has git_import
+		// metadata compatible with the primary source (or no conflicting source).
+		if latestHist != nil && latestHist.GitCommitID != "" {
+			compatible := histImp == nil || strings.TrimSpace(histImp.Source) == "" ||
+				out.source == "" || storage.GitImportSourcesMatch(histImp.Source, out.source)
+			if compatible {
+				out.lastGitCommitID = latestHist.GitCommitID
+				if latestHist.NativeCommitID != "" {
+					out.finalNativeCommitID = latestHist.NativeCommitID
+				}
+			}
+		}
+		return out, nil
+	}
+
+	// Fallback: no git_imports row anchored at (mountPath, targetRef), so
+	// inspect the latest commit touching mountPath for git_import metadata.
+	if latestHist != nil && latestHist.GitCommitID != "" {
+		out.found = true
+		out.importID = latestHist.ImportID
+		out.lastGitCommitID = latestHist.GitCommitID
+		out.finalNativeCommitID = latestHist.NativeCommitID
+		out.importedCount = 1
+		out.status = "completed"
+		if histImp != nil {
+			out.source = normalizedOrRawSource(histImp.Source)
+			if histImp.AuthoringAccount != "" && histImp.AuthoringSlice != "" {
+				out.authoringSlice = &corev1.SliceRef{
+					Account: histImp.AuthoringAccount,
+					Slice:   histImp.AuthoringSlice,
+				}
+			}
+			out.mode = histImp.Mode
+			if histImp.Status != "" {
+				out.status = histImp.Status
+			}
+			if histImp.ImportedCount > 0 {
+				out.importedCount = int64(histImp.ImportedCount)
+			}
+			out.totalCommits = int64(histImp.TotalCommits)
+		}
+	}
+	return out, nil
+}
+
+func selectPrimaryGitImportRecord(rows []storage.GitImportRecord) storage.GitImportRecord {
+	best := rows[0]
+	for _, r := range rows[1:] {
+		if gitImportPrimaryBetter(r, best) {
+			best = r
+		}
+	}
+	return best
+}
+
+func gitImportPrimaryBetter(a, b storage.GitImportRecord) bool {
+	aHasProgress := a.ImportedCount > 0 || a.LastGitCommitID != ""
+	bHasProgress := b.ImportedCount > 0 || b.LastGitCommitID != ""
+	if aHasProgress != bHasProgress {
+		return aHasProgress
+	}
+	aFollow := strings.EqualFold(strings.TrimSpace(a.Mode), storage.GitMirrorModeFollow)
+	bFollow := strings.EqualFold(strings.TrimSpace(b.Mode), storage.GitMirrorModeFollow)
+	if aFollow != bFollow {
+		return !aFollow
+	}
+	if a.ImportedCount != b.ImportedCount {
+		return a.ImportedCount > b.ImportedCount
+	}
+	if !a.UpdatedAt.Equal(b.UpdatedAt) {
+		return a.UpdatedAt.After(b.UpdatedAt)
+	}
+	return a.ID > b.ID
+}
+
+func normalizedOrRawSource(raw string) string {
+	if norm := storage.NormalizeGitImportSource(raw); norm != "" {
+		return norm
+	}
+	return strings.TrimSpace(raw)
+}
+
+func (s *RepositoryService) mountHasExistingFiles(ctx context.Context, targetRef, mountPath string) (bool, error) {
+	ref, err := s.Repository.GetRef(ctx, targetRef)
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if ref == nil || strings.TrimSpace(ref.CommitId) == "" {
+		return false, nil
+	}
+	rootTreeID, err := s.Repository.RootTreeForCommit(ctx, ref.CommitId)
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	foundFile := false
+	err = s.Repository.WalkTreeAtTree(ctx, rootTreeID, mountPath, "", func(entry storage.TreeEntry) (bool, error) {
+		if entry.Kind == "file" {
+			foundFile = true
+			return false, nil
+		}
+		return true, nil
+	})
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return foundFile, nil
+}
+
+func (s *RepositoryService) latestGitImportFromHistory(ctx context.Context, targetRef, mountPath string) (*storage.GitImportedCommitRecord, *storage.GitImportRecord, error) {
+	page, err := s.Repository.ListCommitPageByPathPrefixes(ctx, targetRef, []string{mountPath}, 50, "")
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if page == nil || len(page.Commits) == 0 {
+		return nil, nil, nil
+	}
+	ids := make([]string, 0, len(page.Commits))
+	for _, c := range page.Commits {
+		if c != nil && c.Id != "" {
+			ids = append(ids, c.Id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil, nil
+	}
+	byCommit, err := s.Repository.GitImportsForCommits(ctx, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, c := range page.Commits {
+		if c == nil || c.Id == "" {
+			continue
+		}
+		rec, ok := byCommit[c.Id]
+		if !ok || strings.TrimSpace(rec.GitCommitID) == "" {
+			continue
+		}
+		recCopy := rec
+		var imp *storage.GitImportRecord
+		if recCopy.ImportID != "" {
+			loaded, err := s.Repository.GetGitImportByID(ctx, recCopy.ImportID)
+			if err == nil {
+				imp = loaded
+			} else if !errors.Is(err, storage.ErrNotFound) {
+				return nil, nil, err
+			}
+		}
+		return &recCopy, imp, nil
+	}
+	return nil, nil, nil
+}
+
+type resumedGitImportResult struct {
+	importID         string
+	completedCommits []*corev1.ImportedGitCommit
+	completedByGitID map[string]storage.GitImportedCommitRecord
+	finalCommitID    string
+	lastGitCommitID  string
+}
+
+const (
+	gitImportHistoryScanPageSize = 100
+	gitImportHistoryScanMaxPages = 20
+)
+
+func (s *RepositoryService) prepareResumedGitImport(
+	ctx context.Context,
+	subjectID, normSource, mountPath string,
+	slice *corev1.Slice,
+	targetRef, mode string,
+	totalCommits int,
+	existing gitImportMountInspection,
+) (resumedGitImportResult, error) {
+	var matchingRows []storage.GitImportRecord
+	for _, r := range existing.rows {
+		if storage.GitImportSourcesMatch(r.Source, normSource) {
+			matchingRows = append(matchingRows, r)
+		}
+	}
+
+	// Select an existing row for the same (mountPath, targetRef, normalized
+	// source, mode) regardless of authoring_slice so resume is never fragmented
+	// across slices (e.g. account/home vs account/repo) or URL formatting.
+	var reuseRow *storage.GitImportRecord
+	for i := range matchingRows {
+		r := &matchingRows[i]
+		if !strings.EqualFold(strings.TrimSpace(r.Mode), mode) {
+			continue
+		}
+		if reuseRow == nil || gitImportResumeCandidateBetter(*r, *reuseRow, slice.Id) {
+			reuseRow = r
+		}
+	}
+
+	var activeRecord *storage.GitImportRecord
+	var err error
+	if reuseRow != nil {
+		activeRecord, err = s.Repository.ResumeGitImport(ctx, reuseRow.ID, totalCommits)
+	} else {
+		activeRecord, err = s.Repository.GetOrCreateGitImport(ctx, subjectID, normSource, mountPath, slice.Ref, slice.Id, targetRef, mode, totalCommits)
+	}
+	if err != nil {
+		return resumedGitImportResult{}, err
+	}
+
+	// Load completed commits from every matching git_imports row on this mount
+	// (including rows from other slices or follow mirrors for the same source),
+	// ordering oldest-updated first so the newest native commit wins at the end.
+	orderedRows := append([]storage.GitImportRecord(nil), matchingRows...)
+	sort.Slice(orderedRows, func(i, j int) bool {
+		if !orderedRows[i].UpdatedAt.Equal(orderedRows[j].UpdatedAt) {
+			return orderedRows[i].UpdatedAt.Before(orderedRows[j].UpdatedAt)
+		}
+		return orderedRows[i].ID < orderedRows[j].ID
+	})
+
+	loadedImportIDs := map[string]bool{}
+	completedByGitID := map[string]storage.GitImportedCommitRecord{}
+	orderedCommits := make([]storage.GitImportedCommitRecord, 0)
+	addCommit := func(rec storage.GitImportedCommitRecord) {
+		if strings.TrimSpace(rec.GitCommitID) == "" {
+			return
+		}
+		if _, exists := completedByGitID[rec.GitCommitID]; exists {
+			return
+		}
+		completedByGitID[rec.GitCommitID] = rec
+		orderedCommits = append(orderedCommits, rec)
+	}
+
+	for _, r := range orderedRows {
+		if loadedImportIDs[r.ID] {
+			continue
+		}
+		loadedImportIDs[r.ID] = true
+		rows, err := s.Repository.ListGitImportCommits(ctx, r.ID)
+		if err != nil {
+			return resumedGitImportResult{}, err
+		}
+		for _, row := range rows {
+			addCommit(row)
+		}
+	}
+
+	// Also inspect the mount's committed history so any already-imported Git
+	// commits recorded on commits touching mountPath (for example via another
+	// import row or follow mirror) are recognized and skipped.
+	if err := s.mergeHistoryGitImportCommits(ctx, targetRef, mountPath, normSource, loadedImportIDs, completedByGitID, &orderedCommits); err != nil {
+		return resumedGitImportResult{}, err
+	}
+
+	res := resumedGitImportResult{
+		importID:         activeRecord.ID,
+		completedCommits: make([]*corev1.ImportedGitCommit, 0, len(orderedCommits)),
+		completedByGitID: completedByGitID,
+	}
+	for _, rec := range orderedCommits {
+		res.completedCommits = append(res.completedCommits, &corev1.ImportedGitCommit{
+			GitCommitId:    rec.GitCommitID,
+			NativeCommitId: rec.NativeCommitID,
+			Message:        rec.Message,
+		})
+		if rec.NativeCommitID != "" {
+			res.finalCommitID = rec.NativeCommitID
+		}
+		if rec.GitCommitID != "" {
+			res.lastGitCommitID = rec.GitCommitID
+		}
+	}
+	if existing.latestHistory != nil {
+		if matched, ok := completedByGitID[existing.latestHistory.GitCommitID]; ok {
+			if matched.NativeCommitID != "" {
+				res.finalCommitID = matched.NativeCommitID
+			}
+			res.lastGitCommitID = matched.GitCommitID
+		}
+	}
+	return res, nil
+}
+
+func gitImportResumeCandidateBetter(a, b storage.GitImportRecord, preferredSliceID string) bool {
+	if a.ImportedCount != b.ImportedCount {
+		return a.ImportedCount > b.ImportedCount
+	}
+	if !a.UpdatedAt.Equal(b.UpdatedAt) {
+		return a.UpdatedAt.After(b.UpdatedAt)
+	}
+	aPref := a.AuthoringSliceID == preferredSliceID
+	bPref := b.AuthoringSliceID == preferredSliceID
+	if aPref != bPref {
+		return aPref
+	}
+	return a.ID > b.ID
+}
+
+func (s *RepositoryService) mergeHistoryGitImportCommits(
+	ctx context.Context,
+	targetRef, mountPath, normSource string,
+	loadedImportIDs map[string]bool,
+	completedByGitID map[string]storage.GitImportedCommitRecord,
+	orderedCommits *[]storage.GitImportedCommitRecord,
+) error {
+	importCache := map[string]*storage.GitImportRecord{}
+	var historyNewestFirst []storage.GitImportedCommitRecord
+	seenInHistory := map[string]bool{}
+	pageToken := ""
+
+	for pageNum := 0; pageNum < gitImportHistoryScanMaxPages; pageNum++ {
+		page, err := s.Repository.ListCommitPageByPathPrefixes(ctx, targetRef, []string{mountPath}, gitImportHistoryScanPageSize, pageToken)
+		if errors.Is(err, storage.ErrNotFound) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if page == nil || len(page.Commits) == 0 {
+			break
+		}
+		ids := make([]string, 0, len(page.Commits))
+		for _, c := range page.Commits {
+			if c != nil && c.Id != "" {
+				ids = append(ids, c.Id)
+			}
+		}
+		byCommit, err := s.Repository.GitImportsForCommits(ctx, ids)
+		if err != nil {
+			return err
+		}
+
+		sawGitImport := false
+		sawNewOnPage := false
+		for _, c := range page.Commits {
+			if c == nil || c.Id == "" {
+				continue
+			}
+			rec, ok := byCommit[c.Id]
+			if !ok || strings.TrimSpace(rec.GitCommitID) == "" {
+				continue
+			}
+			sawGitImport = true
+			if _, exists := completedByGitID[rec.GitCommitID]; exists {
+				continue
+			}
+			// Check whether the commit's import_id belongs to a different repo.
+			if rec.ImportID != "" {
+				imp, cached := importCache[rec.ImportID]
+				if !cached {
+					loaded, err := s.Repository.GetGitImportByID(ctx, rec.ImportID)
+					if err != nil && !errors.Is(err, storage.ErrNotFound) {
+						return err
+					}
+					imp = loaded
+					importCache[rec.ImportID] = imp
+				}
+				if imp != nil && strings.TrimSpace(imp.Source) != "" && !storage.GitImportSourcesMatch(imp.Source, normSource) {
+					continue
+				}
+				if imp != nil && !loadedImportIDs[imp.ID] {
+					loadedImportIDs[imp.ID] = true
+					rows, err := s.Repository.ListGitImportCommits(ctx, imp.ID)
+					if err != nil {
+						return err
+					}
+					for _, row := range rows {
+						if strings.TrimSpace(row.GitCommitID) == "" {
+							continue
+						}
+						if _, exists := completedByGitID[row.GitCommitID]; exists {
+							continue
+						}
+						completedByGitID[row.GitCommitID] = row
+						*orderedCommits = append(*orderedCommits, row)
+						sawNewOnPage = true
+					}
+					if _, exists := completedByGitID[rec.GitCommitID]; exists {
+						continue
+					}
+				}
+			}
+			if !seenInHistory[rec.GitCommitID] {
+				seenInHistory[rec.GitCommitID] = true
+				historyNewestFirst = append(historyNewestFirst, rec)
+				sawNewOnPage = true
+			}
+		}
+
+		// Stop early once we reach history already covered by completedByGitID.
+		if sawGitImport && !sawNewOnPage {
+			break
+		}
+		if page.NextPageToken == "" {
+			break
+		}
+		pageToken = page.NextPageToken
+	}
+
+	// Append history-only commits in oldest-first order so FinalCommitId stays
+	// anchored on the newest commit.
+	for i := len(historyNewestFirst) - 1; i >= 0; i-- {
+		rec := historyNewestFirst[i]
+		if _, exists := completedByGitID[rec.GitCommitID]; exists {
+			continue
+		}
+		completedByGitID[rec.GitCommitID] = rec
+		*orderedCommits = append(*orderedCommits, rec)
 	}
 	return nil
 }

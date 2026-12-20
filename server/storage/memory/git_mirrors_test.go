@@ -227,3 +227,75 @@ func TestGitMirrorChangesetRenewLeaseAndResetPending(t *testing.T) {
 		t.Fatalf("completed task should remain non-pending: %+v, err=%v", doneTask, err)
 	}
 }
+
+func TestPutGitMirrorSeedAndPreserveLastPushedCommit(t *testing.T) {
+	ctx := context.Background()
+	mem := New()
+	mem.AddAccount("user_alice", "acme")
+	slice := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "seeded"}, []string{"/acme/seeded"}, "private")
+
+	// Creating a mirror with a seeded LastPushedCommit persists it.
+	m, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:          slice.Id,
+		URL:              "https://github.com/acme/seeded.git",
+		Branch:           "main",
+		Mode:             storage.GitMirrorModeFollow,
+		CreatedBy:        "user_alice",
+		LastPushedCommit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		LastPushedNative: "commit_1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.LastPushedCommit != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || m.LastPushedNative != "commit_1" {
+		t.Fatalf("seeded PutGitMirror = %+v", m)
+	}
+
+	// Updating same URL/branch without a seed preserves existing LastPushedCommit.
+	updated, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:             slice.Id,
+		URL:                 "https://github.com/acme/seeded.git",
+		Branch:              "main",
+		Mode:                storage.GitMirrorModeFollow,
+		PollIntervalSeconds: 30,
+		CreatedBy:           "user_alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.LastPushedCommit != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || updated.LastPushedNative != "commit_1" {
+		t.Fatalf("same-target update lost LastPushedCommit: %+v", updated)
+	}
+
+	// Changing URL without a seed clears LastPushedCommit.
+	repointed, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:   slice.Id,
+		URL:       "https://github.com/acme/other.git",
+		Branch:    "main",
+		Mode:      storage.GitMirrorModeFollow,
+		CreatedBy: "user_alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repointed.LastPushedCommit != "" || repointed.LastPushedNative != "" {
+		t.Fatalf("repointed without seed retained commit: %+v", repointed)
+	}
+
+	// Updating same URL when LastPushedCommit is empty allows seeding.
+	reseeded, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:          slice.Id,
+		URL:              "https://github.com/acme/other.git",
+		Branch:           "main",
+		Mode:             storage.GitMirrorModeFollow,
+		CreatedBy:        "user_alice",
+		LastPushedCommit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		LastPushedNative: "commit_2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reseeded.LastPushedCommit != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" || reseeded.LastPushedNative != "commit_2" {
+		t.Fatalf("reseeded empty mirror = %+v", reseeded)
+	}
+}

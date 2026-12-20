@@ -365,3 +365,267 @@ func TestGitMirrorFollowerEndToEndSubmitGuardAndPromote(t *testing.T) {
 		t.Fatalf("SubmitChangeset after promoting to push mode failed: %v", err)
 	}
 }
+
+func TestSetSliceGitMirrorFollowSeedsFromGitImport(t *testing.T) {
+	ctx := context.Background()
+	mem, h := newSliceMemberHandlers(t)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	mem.GitMirrors.Now = func() time.Time { return now }
+	alice := subjectCtx("user_alice")
+
+	tmp := t.TempDir()
+	remote := filepath.Join(tmp, "origin.git")
+	work := filepath.Join(tmp, "work")
+	runGitForFollowTest(t, tmp, "init", "--bare", "-b", "main", remote)
+	runGitForFollowTest(t, tmp, "clone", remote, work)
+	runGitForFollowTest(t, work, "checkout", "-B", "main")
+
+	writeAndCommit := func(name, content, msg string) string {
+		if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForFollowTest(t, work, "add", name)
+		runGitForFollowTest(t, work, "commit", "-m", msg)
+		return runGitForFollowTest(t, work, "rev-parse", "HEAD")
+	}
+	c1 := writeAndCommit("a.txt", "one\n", "commit one")
+	c2 := writeAndCommit("b.txt", "two\n", "commit two")
+	c3 := writeAndCommit("c.txt", "three\n", "commit three")
+	runGitForFollowTest(t, work, "push", "-u", "origin", "main")
+
+	runner := &gitmirror.Runner{
+		Mirrors:             mem.GitMirrors,
+		Slices:              mem.Slices,
+		Changesets:          mem.Changesets,
+		Auth:                mem.Auth,
+		AllowPrivateTargets: true,
+		Now:                 func() time.Time { return now },
+	}
+	puller := &GitMirrorPuller{
+		Auth:        mem.Auth,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Blobs:       mem.Blobs,
+		Changesets:  mem.Changesets,
+		ObjectStore: h.Repository.ObjectStore,
+		CacheRoot:   filepath.Join(tmp, "cache"),
+	}
+	runner.SetPuller(puller.Pull)
+	h.Slice.gitMirrorRunner = runner
+	h.Changeset.gitMirrorRunner = runner
+
+	// 1. Fresh slice with no git_import history starts with empty LastPushedCommit.
+	freshSlice, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "acme", Slice: "fresh"},
+		IncludedPaths: []string{"/acme/fresh"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSlice fresh: %v", err)
+	}
+	freshMirror, err := h.Slice.SetSliceGitMirror(alice, &corev1.SetSliceGitMirrorRequest{
+		Slice:  freshSlice.GetRef(),
+		Url:    remote,
+		Branch: "main",
+		Mode:   storage.GitMirrorModeFollow,
+	})
+	if err != nil {
+		t.Fatalf("SetSliceGitMirror fresh: %v", err)
+	}
+	if freshMirror.GetLastPushedCommit() != "" || freshMirror.GetLastPushedNativeCommit() != "" {
+		t.Fatalf("fresh slice should not seed LastPushedCommit, got %+v", freshMirror)
+	}
+	if _, err := h.Slice.DeleteSliceGitMirror(alice, &corev1.DeleteSliceGitMirrorRequest{Slice: freshSlice.GetRef()}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Simulate `gs import` of c1..c3 into /acme/payment via PublishGitImportBatch.
+	paymentSlice, err := mem.Slices.Resolve(ctx, paymentRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload := func(content string) *corev1.UploadBlobResponse {
+		b := []byte(content)
+		up, err := h.Blob.UploadBlob(alice, &corev1.UploadBlobRequest{
+			Slice:       paymentRef,
+			Data:        b,
+			ContentHash: objectid.RawContentHash(b),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return up
+	}
+	upA, upB, upC := upload("one\n"), upload("two\n"), upload("three\n")
+	impRec, err := mem.Repository.GetOrCreateGitImport(ctx, "user_alice", remote, "/acme/payment", paymentRef, paymentSlice.GetId(), storage.DefaultTargetRef, "deep", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := mem.Changesets.PublishGitImportBatch(ctx, storage.GitImportBatchInput{
+		ImportID:  impRec.ID,
+		SubjectID: "user_alice",
+		SliceID:   paymentSlice.GetId(),
+		TargetRef: storage.DefaultTargetRef,
+		Commits: []storage.GitImportCommitSpec{
+			{
+				GitCommitID:  c1,
+				Position:     1,
+				Title:        "commit one",
+				ChangedPaths: []string{"/acme/payment/a.txt"},
+				FileEdits:    []*corev1.FileEdit{{Op: "upsert", Path: "/acme/payment/a.txt", BlobId: upA.GetBlobId(), ContentHash: upA.GetContentHash(), Mode: 0o100644}},
+			},
+			{
+				GitCommitID:  c2,
+				Position:     2,
+				Title:        "commit two",
+				ChangedPaths: []string{"/acme/payment/b.txt"},
+				FileEdits:    []*corev1.FileEdit{{Op: "upsert", Path: "/acme/payment/b.txt", BlobId: upB.GetBlobId(), ContentHash: upB.GetContentHash(), Mode: 0o100644}},
+			},
+			{
+				GitCommitID:  c3,
+				Position:     3,
+				Title:        "commit three",
+				ChangedPaths: []string{"/acme/payment/c.txt"},
+				FileEdits:    []*corev1.FileEdit{{Op: "upsert", Path: "/acme/payment/c.txt", BlobId: upC.GetBlobId(), ContentHash: upC.GetContentHash(), Mode: 0o100644}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PublishGitImportBatch: %v", err)
+	}
+	nativeC3 := published[len(published)-1].NativeCommitID
+
+	// Configure follow mirror on paymentRef: LastPushedCommit must auto-seed to c3!
+	mirrorCfg, err := h.Slice.SetSliceGitMirror(alice, &corev1.SetSliceGitMirrorRequest{
+		Slice:  paymentRef,
+		Url:    remote,
+		Branch: "main",
+		Mode:   storage.GitMirrorModeFollow,
+	})
+	if err != nil {
+		t.Fatalf("SetSliceGitMirror follow: %v", err)
+	}
+	if mirrorCfg.GetLastPushedCommit() != c3 || mirrorCfg.GetLastPushedNativeCommit() != nativeC3 {
+		t.Fatalf("seeded mirror = (commit=%q, native=%q), want (%q, %q)",
+			mirrorCfg.GetLastPushedCommit(), mirrorCfg.GetLastPushedNativeCommit(), c3, nativeC3)
+	}
+
+	// Push 2 new commits (c4, c5) and drain against a cold work dir: must ingest
+	// incrementally commit-by-commit rather than a SnapshotOnly squash!
+	c4 := writeAndCommit("d.txt", "four\n", "commit four")
+	c5 := writeAndCommit("e.txt", "five\n", "commit five")
+	runGitForFollowTest(t, work, "push", "origin", "main")
+
+	runner.Drain(ctx)
+	afterDrain, err := h.Slice.GetSliceGitMirror(alice, &corev1.GetSliceGitMirrorRequest{Slice: paymentRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterDrain.GetLastError() != "" || afterDrain.GetLastPushedCommit() != c5 {
+		t.Fatalf("after seeded follow drain: %+v", afterDrain)
+	}
+
+	// Verify both c4 and c5 were ingested as separate native commits in history.
+	page, err := mem.Repository.ListCommitPageByPathPrefixes(ctx, storage.DefaultTargetRef, []string{"/acme/payment"}, 10, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitIDs := make([]string, 0, len(page.Commits))
+	for _, c := range page.Commits {
+		commitIDs = append(commitIDs, c.GetId())
+	}
+	impByNative, err := mem.Repository.GitImportsForCommits(ctx, commitIDs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Commits) < 2 {
+		t.Fatalf("expected at least 2 commits in history, got %d", len(page.Commits))
+	}
+	if got := impByNative[page.Commits[0].GetId()].GitCommitID; got != c5 {
+		t.Fatalf("HEAD commit git_import SHA = %q, want %q", got, c5)
+	}
+	if got := impByNative[page.Commits[1].GetId()].GitCommitID; got != c4 {
+		t.Fatalf("HEAD~1 commit git_import SHA = %q, want %q (expected incremental commits, not snapshot squash)", got, c4)
+	}
+
+	// Updating mirror settings on the same URL/branch preserves LastPushedCommit.
+	updated, err := h.Slice.SetSliceGitMirror(alice, &corev1.SetSliceGitMirrorRequest{
+		Slice:               paymentRef,
+		Url:                 remote,
+		Branch:              "main",
+		Mode:                storage.GitMirrorModeFollow,
+		PollIntervalSeconds: 45,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.GetLastPushedCommit() != c5 {
+		t.Fatalf("updating same mirror lost LastPushedCommit: got %q, want %q", updated.GetLastPushedCommit(), c5)
+	}
+
+	// 3. Remote HTTPS URL normalization seeds on matching URL (with/without .git)
+	// and does NOT seed when pointing to a different remote repository.
+	remoteSlice, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "acme", Slice: "okou"},
+		IncludedPaths: []string{"/acme/okou"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upOkou, err := h.Blob.UploadBlob(alice, &corev1.UploadBlobRequest{
+		Slice:       remoteSlice.GetRef(),
+		Data:        []byte("okou\n"),
+		ContentHash: objectid.RawContentHash([]byte("okou\n")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	okouImp, err := mem.Repository.GetOrCreateGitImport(ctx, "user_alice", "https://github.com/okou-ai/okou", "/acme/okou", remoteSlice.GetRef(), remoteSlice.GetId(), storage.DefaultTargetRef, "deep", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	okouPub, err := mem.Changesets.PublishGitImportBatch(ctx, storage.GitImportBatchInput{
+		ImportID:  okouImp.ID,
+		SubjectID: "user_alice",
+		SliceID:   remoteSlice.GetId(),
+		TargetRef: storage.DefaultTargetRef,
+		Commits: []storage.GitImportCommitSpec{{
+			GitCommitID:  "1111111111111111111111111111111111111111",
+			Position:     1,
+			Title:        "initial okou import",
+			ChangedPaths: []string{"/acme/okou/README.md"},
+			FileEdits:    []*corev1.FileEdit{{Op: "upsert", Path: "/acme/okou/README.md", BlobId: upOkou.GetBlobId(), ContentHash: upOkou.GetContentHash(), Mode: 0o100644}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Different remote repo URL must NOT seed okou's commit SHA.
+	otherMirror, err := h.Slice.SetSliceGitMirror(alice, &corev1.SetSliceGitMirrorRequest{
+		Slice:  remoteSlice.GetRef(),
+		Url:    "https://github.com/okou-ai/unrelated.git",
+		Branch: "main",
+		Mode:   storage.GitMirrorModeFollow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherMirror.GetLastPushedCommit() != "" {
+		t.Fatalf("unrelated remote URL unexpectedly seeded commit %q", otherMirror.GetLastPushedCommit())
+	}
+
+	// Matching remote repo URL (with .git suffix & different case) DOES seed!
+	okouMirror, err := h.Slice.SetSliceGitMirror(alice, &corev1.SetSliceGitMirrorRequest{
+		Slice:  remoteSlice.GetRef(),
+		Url:    "https://GitHub.com/okou-ai/okou.git",
+		Branch: "main",
+		Mode:   storage.GitMirrorModeFollow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if okouMirror.GetLastPushedCommit() != "1111111111111111111111111111111111111111" ||
+		okouMirror.GetLastPushedNativeCommit() != okouPub[0].NativeCommitID {
+		t.Fatalf("normalized remote URL failed to seed: %+v", okouMirror)
+	}
+}

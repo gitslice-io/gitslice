@@ -68,13 +68,17 @@ func (s *RepositoryService) importGitRepository(ctx context.Context, req *corev1
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	normSource := storage.NormalizeGitImportSource(source)
+	if normSource == "" {
+		normSource = source
+	}
 	sink := gitimport.NewProgress(progress)
 	if progress != nil {
 		progress = sink.Emit
 	}
 	defer sink.Heartbeat()()
 
-	flightKey := strings.Join([]string{slice.Id, source, mountPath, targetRef, mode, strconv.Itoa(int(req.MaxCommits))}, "\x00")
+	flightKey := strings.Join([]string{normSource, mountPath, targetRef, mode, strconv.Itoa(int(req.MaxCommits))}, "\x00")
 	releaseFlight, err := s.importFlights.Acquire(ctx, flightKey, func() {
 		_ = gitimport.EmitProgress(progress, &corev1.ImportGitRepositoryProgress{
 			Phase:   "waiting",
@@ -138,11 +142,15 @@ func (s *RepositoryService) importGitRepository(ctx context.Context, req *corev1
 	var importID string
 	completed := map[string]storage.GitImportedCommitRecord{}
 	if req.Resume {
-		record, err := s.Repository.GetOrCreateGitImport(ctx, subjectID, source, mountPath, slice.Ref, slice.Id, targetRef, mode, len(gitCommits))
+		existingInfo, err := s.inspectGitImportMount(ctx, targetRef, mountPath)
 		if err != nil {
 			return nil, grpcError(err)
 		}
-		importID = record.ID
+		resumed, err := s.prepareResumedGitImport(ctx, subjectID, normSource, mountPath, slice, targetRef, mode, len(gitCommits), existingInfo)
+		if err != nil {
+			return nil, grpcError(err)
+		}
+		importID = resumed.importID
 		defer func() {
 			if retErr != nil && importID != "" {
 				failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -150,13 +158,7 @@ func (s *RepositoryService) importGitRepository(ctx context.Context, req *corev1
 				_ = s.Repository.FailGitImport(failCtx, importID)
 			}
 		}()
-		rows, err := s.Repository.ListGitImportCommits(ctx, importID)
-		if err != nil {
-			return nil, grpcError(err)
-		}
-		for _, row := range rows {
-			completed[row.GitCommitID] = row
-		}
+		completed = resumed.completedByGitID
 	}
 	var previousGitCommitID string
 	known := gitimport.KnownBlobs{}

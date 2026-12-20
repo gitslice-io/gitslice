@@ -2,6 +2,9 @@ package memory
 
 import (
 	"context"
+	"sort"
+	"strings"
+	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
@@ -10,18 +13,25 @@ import (
 func (s *RepositoryStore) GetOrCreateGitImport(ctx context.Context, subjectID, source, mountPath string, sliceRef *corev1.SliceRef, sliceID, targetRef, mode string, totalCommits int) (*storage.GitImportRecord, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
-	key := gitImportKey(source, mountPath, sliceID, targetRef, mode)
-	if id := s.b.importsByKey[key]; id != "" {
-		record := *s.b.imports[id]
+	normSource := storage.NormalizeGitImportSource(source)
+	if normSource == "" {
+		normSource = strings.TrimSpace(source)
+	}
+	if existing := s.findGitImportLocked(normSource, source, mountPath, sliceID, targetRef, mode); existing != nil {
+		record := *existing
 		record.Status = "running"
-		record.TotalCommits = totalCommits
-		s.b.imports[id] = &record
+		if totalCommits > 0 {
+			record.TotalCommits = totalCommits
+		}
+		record.UpdatedAt = time.Now().UTC()
+		s.b.imports[record.ID] = &record
 		return cloneGitImport(&record), nil
 	}
+	now := time.Now().UTC()
 	record := &storage.GitImportRecord{
 		ID:               s.b.nextIDLocked("gimp"),
 		SubjectID:        subjectID,
-		Source:           source,
+		Source:           normSource,
 		MountPath:        mountPath,
 		AuthoringAccount: sliceRef.Account,
 		AuthoringSlice:   sliceRef.Slice,
@@ -30,20 +40,62 @@ func (s *RepositoryStore) GetOrCreateGitImport(ctx context.Context, subjectID, s
 		Mode:             mode,
 		Status:           "running",
 		TotalCommits:     totalCommits,
+		UpdatedAt:        now,
 	}
 	s.b.imports[record.ID] = cloneGitImport(record)
-	s.b.importsByKey[key] = record.ID
+	s.b.importsByKey[gitImportKey(normSource, mountPath, sliceID, targetRef, mode)] = record.ID
 	return cloneGitImport(record), nil
 }
 
 func (s *RepositoryStore) GetGitImport(ctx context.Context, source, mountPath, sliceID, targetRef, mode string) (*storage.GitImportRecord, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
-	id := s.b.importsByKey[gitImportKey(source, mountPath, sliceID, targetRef, mode)]
-	if id == "" {
-		return nil, storage.ErrNotFound
+	normSource := storage.NormalizeGitImportSource(source)
+	if rec := s.findGitImportLocked(normSource, source, mountPath, sliceID, targetRef, mode); rec != nil {
+		return cloneGitImport(rec), nil
 	}
-	return cloneGitImport(s.b.imports[id]), nil
+	return nil, storage.ErrNotFound
+}
+
+func (s *RepositoryStore) findGitImportLocked(normSource, rawSource, mountPath, sliceID, targetRef, mode string) *storage.GitImportRecord {
+	if id := s.b.importsByKey[gitImportKey(normSource, mountPath, sliceID, targetRef, mode)]; id != "" {
+		if rec := s.b.imports[id]; rec != nil {
+			return rec
+		}
+	}
+	if rawSource != normSource {
+		if id := s.b.importsByKey[gitImportKey(rawSource, mountPath, sliceID, targetRef, mode)]; id != "" {
+			if rec := s.b.imports[id]; rec != nil {
+				return rec
+			}
+		}
+	}
+	var matches []*storage.GitImportRecord
+	for _, rec := range s.b.imports {
+		if rec == nil || rec.MountPath != mountPath || rec.AuthoringSliceID != sliceID || rec.TargetRef != targetRef || rec.Mode != mode {
+			continue
+		}
+		if rec.Source == rawSource || (normSource != "" && storage.GitImportSourcesMatch(rec.Source, normSource)) {
+			matches = append(matches, rec)
+		}
+	}
+	if len(matches) == 0 {
+		return nil
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		return gitImportRecordBefore(*matches[i], *matches[j])
+	})
+	return matches[0]
+}
+
+func gitImportRecordBefore(a, b storage.GitImportRecord) bool {
+	if a.ImportedCount != b.ImportedCount {
+		return a.ImportedCount > b.ImportedCount
+	}
+	if !a.UpdatedAt.Equal(b.UpdatedAt) {
+		return a.UpdatedAt.After(b.UpdatedAt)
+	}
+	return a.ID > b.ID
 }
 
 func (s *RepositoryStore) GetGitImportByID(ctx context.Context, importID string) (*storage.GitImportRecord, error) {
@@ -54,6 +106,39 @@ func (s *RepositoryStore) GetGitImportByID(ctx context.Context, importID string)
 		return nil, storage.ErrNotFound
 	}
 	return cloneGitImport(rec), nil
+}
+
+func (s *RepositoryStore) ListGitImportsByMount(ctx context.Context, mountPath, targetRef string) ([]storage.GitImportRecord, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	var out []storage.GitImportRecord
+	for _, rec := range s.b.imports {
+		if rec == nil || rec.MountPath != mountPath || rec.TargetRef != targetRef {
+			continue
+		}
+		out = append(out, *cloneGitImport(rec))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return gitImportRecordBefore(out[i], out[j])
+	})
+	return out, nil
+}
+
+func (s *RepositoryStore) ResumeGitImport(ctx context.Context, importID string, totalCommits int) (*storage.GitImportRecord, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	rec := s.b.imports[importID]
+	if rec == nil {
+		return nil, storage.ErrNotFound
+	}
+	updated := *rec
+	updated.Status = "running"
+	if totalCommits > 0 {
+		updated.TotalCommits = totalCommits
+	}
+	updated.UpdatedAt = time.Now().UTC()
+	s.b.imports[importID] = &updated
+	return cloneGitImport(&updated), nil
 }
 
 func (s *RepositoryStore) ListGitImportCommits(ctx context.Context, importID string) ([]storage.GitImportedCommitRecord, error) {
@@ -89,6 +174,7 @@ func (s *RepositoryStore) RecordGitImportCommit(ctx context.Context, record stor
 	if record.NativeCommitID != "" {
 		imp.FinalNativeCommitID = record.NativeCommitID
 	}
+	imp.UpdatedAt = time.Now().UTC()
 	return nil
 }
 
@@ -136,6 +222,7 @@ func (s *RepositoryStore) CompleteGitImport(ctx context.Context, importID, final
 	record.Status = "completed"
 	record.FinalNativeCommitID = finalNativeCommitID
 	record.ImportedCount = len(s.b.importedCommits[importID])
+	record.UpdatedAt = time.Now().UTC()
 	return nil
 }
 
@@ -148,6 +235,7 @@ func (s *RepositoryStore) FailGitImport(ctx context.Context, importID string) er
 	}
 	if record.Status == "running" {
 		record.Status = "failed"
+		record.UpdatedAt = time.Now().UTC()
 	}
 	return nil
 }

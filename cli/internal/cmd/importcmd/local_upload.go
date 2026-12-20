@@ -26,6 +26,7 @@ const (
 	localImportUploadChunkBytes = 8 << 20
 	localImportUploadChunkBlobs = 1000
 	localImportUploadWorkers    = 3
+	localImportBlobProgressMin  = 256
 )
 
 func uploadLocalImportBlobs(
@@ -93,8 +94,8 @@ func uploadLocalImportBlobs(
 					}
 				}
 				uploadedTotal += len(entries)
-				if len(blobIDs) > localImportBlobChunkCount && (time.Since(lastLog) >= 2*time.Second || uploadedTotal == len(blobIDs)) {
-					logf("  uploaded %d/%d blobs", uploadedTotal, len(blobIDs))
+				if (len(blobIDs) >= localImportBlobProgressMin && uploadedTotal == len(blobIDs)) || time.Since(lastLog) >= 2*time.Second {
+					logf("[blobs] uploaded %d/%d", uploadedTotal, len(blobIDs))
 					lastLog = time.Now()
 				}
 				mu.Unlock()

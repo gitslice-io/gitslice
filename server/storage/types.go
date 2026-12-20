@@ -308,6 +308,7 @@ type GitImportRecord struct {
 	ImportedCount       int
 	LastGitCommitID     string
 	FinalNativeCommitID string
+	UpdatedAt           time.Time
 }
 
 type GitImportedCommitRecord struct {

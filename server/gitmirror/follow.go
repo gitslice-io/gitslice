@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,10 +27,19 @@ const (
 	// ingests before yielding so large catch-ups stay bounded per run.
 	DefaultFollowMaxCommits = 100
 
-	// followFallbackDepth is the shallow depth used when catching up after a
-	// fresh/restarted bare work directory while still having a LastGitSHA.
+	// followFallbackDepth is the initial shallow depth used when catching up
+	// after a fresh/restarted bare work directory while still having a LastGitSHA.
 	followFallbackDepth = 50
+
+	// followDeepenInitialStep is the first --deepen increment when LastGitSHA is
+	// not yet reachable after the initial shallow fetch.
+	followDeepenInitialStep = 100
 )
+
+// followMaxCatchupDepth bounds total commits fetched while deepening a cold
+// bare work directory to find a seeded LastGitSHA before concluding history
+// was rewritten (ForceReset).
+var followMaxCatchupDepth = 4000
 
 // ErrWebhookUnauthorized is returned when an incoming GitHub webhook fails
 // HMAC-SHA256 signature verification.
@@ -208,6 +218,63 @@ func FollowRepo(ctx context.Context, cfg FollowConfig) (*FollowRepoResult, error
 		}, nil
 	}
 
+	// If we have a LastGitSHA (for example, seeded from a prior `gs import` or
+	// after a cold/restarted work directory) and it is not yet an ancestor of
+	// fetchedHead, iteratively deepen any shallow boundary reachable from
+	// fetchedHead before concluding history was rewritten (ForceReset).
+	if cfg.LastGitSHA != "" && !g.isAncestor(ctx, cfg.LastGitSHA, fetchedHead) {
+		fetchedDepth := followFallbackDepth
+		if hasLast {
+			fetchedDepth = 0
+		}
+		deepenStep := followDeepenInitialStep
+		var prevBoundaries string
+		for fetchedDepth < followMaxCatchupDepth {
+			boundaries := g.deepenableShallowBoundaries(ctx, fetchedHead, cfg.LastGitSHA, hasLast)
+			if len(boundaries) == 0 {
+				break
+			}
+			sig := strings.Join(boundaries, ",")
+			if sig == prevBoundaries {
+				break
+			}
+			prevBoundaries = sig
+
+			step := deepenStep
+			if remaining := followMaxCatchupDepth - fetchedDepth; step > remaining {
+				step = remaining
+			}
+			if _, err := remote.run(ctx, nil,
+				"fetch", "--quiet", "--no-tags",
+				fmt.Sprintf("--deepen=%d", step),
+				cfg.Remote,
+				fmt.Sprintf("+refs/heads/%s:%s", branch, FollowHeadRef),
+			); err != nil {
+				return nil, fmt.Errorf("deepen followed branch %s: %w", branch, err)
+			}
+			fetchedDepth += step
+			deepenStep *= 2
+
+			fetchedHead, err = g.output(ctx, "rev-parse", FollowHeadRef)
+			if err != nil {
+				return nil, fmt.Errorf("resolve deepened branch %s: %w", branch, err)
+			}
+			fetchedHead = strings.TrimSpace(fetchedHead)
+			if fetchedHead == "" {
+				return &FollowRepoResult{}, nil
+			}
+			if fetchedHead == cfg.LastGitSHA {
+				return &FollowRepoResult{
+					RemoteHead: fetchedHead,
+					UpToDate:   true,
+				}, nil
+			}
+			if g.isAncestor(ctx, cfg.LastGitSHA, fetchedHead) {
+				break
+			}
+		}
+	}
+
 	// Incremental path when LastGitSHA is an ancestor of fetchedHead.
 	if cfg.LastGitSHA != "" && g.isAncestor(ctx, cfg.LastGitSHA, fetchedHead) {
 		out, err := g.output(ctx, "rev-list", "--first-parent", "--reverse", cfg.LastGitSHA+".."+fetchedHead)
@@ -281,6 +348,48 @@ func (g runner) commitExists(ctx context.Context, sha string) bool {
 	}
 	_, err := g.run(ctx, nil, "cat-file", "-e", sha+"^{commit}")
 	return err == nil
+}
+
+func (g runner) deepenableShallowBoundaries(ctx context.Context, commitSHA, lastGitSHA string, hasLast bool) []string {
+	if strings.TrimSpace(commitSHA) == "" || strings.TrimSpace(g.dir) == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(g.dir, "shallow"))
+	if err != nil {
+		return nil
+	}
+	shallowCommits := map[string]struct{}{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if sha := strings.TrimSpace(line); sha != "" {
+			shallowCommits[sha] = struct{}{}
+		}
+	}
+	if len(shallowCommits) == 0 {
+		return nil
+	}
+	out, err := g.output(ctx, "rev-list", "--max-parents=0", commitSHA)
+	if err != nil {
+		return nil
+	}
+	var boundaries []string
+	for _, line := range strings.Split(out, "\n") {
+		sha := strings.TrimSpace(line)
+		if sha == "" {
+			continue
+		}
+		if _, ok := shallowCommits[sha]; !ok {
+			continue
+		}
+		// If LastGitSHA already exists in the work repo and descends from this
+		// shallow boundary, deepening older ancestors of this boundary cannot
+		// make LastGitSHA an ancestor of commitSHA (commits form a DAG).
+		if hasLast && lastGitSHA != "" && g.isAncestor(ctx, sha, lastGitSHA) {
+			continue
+		}
+		boundaries = append(boundaries, sha)
+	}
+	sort.Strings(boundaries)
+	return boundaries
 }
 
 // ValidateMode normalizes and validates a Git mirror mode ("push" or "follow").

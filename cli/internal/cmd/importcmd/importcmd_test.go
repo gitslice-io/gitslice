@@ -82,6 +82,11 @@ func TestNewImportCommandFlagsAndMetadata(t *testing.T) {
 		"retries":     "8",
 		"local":       "false",
 		"batch-size":  "250",
+		"dry-run":     "false",
+		"force":       "false",
+		"cache-dir":   "",
+		"no-cache":    "false",
+		"follow":      "false",
 	}
 	for name, want := range wantDefaults {
 		f := cmd.Flags().Lookup(name)
@@ -91,6 +96,183 @@ func TestNewImportCommandFlagsAndMetadata(t *testing.T) {
 		if f.DefValue != want {
 			t.Errorf("flag --%s default = %q, want %q", name, f.DefValue, want)
 		}
+	}
+
+	syncCmd, _, err := cmd.Find([]string{"sync"})
+	if err != nil || syncCmd == nil || syncCmd.Name() != "sync" {
+		t.Fatalf("expected sync subcommand, got %v, %v", syncCmd, err)
+	}
+	wantSyncDefaults := map[string]string{
+		"source":      "",
+		"mode":        "",
+		"max-commits": "0",
+		"resume":      "true",
+		"retries":     "8",
+		"local":       "true",
+		"batch-size":  "250",
+		"dry-run":     "false",
+		"force":       "false",
+		"cache-dir":   "",
+		"no-cache":    "false",
+		"follow":      "false",
+	}
+	for name, want := range wantSyncDefaults {
+		f := syncCmd.Flags().Lookup(name)
+		if f == nil {
+			t.Fatalf("missing sync flag --%s", name)
+		}
+		if f.DefValue != want {
+			t.Errorf("sync flag --%s default = %q, want %q", name, f.DefValue, want)
+		}
+	}
+}
+
+func TestParseSyncTargetAndGuards(t *testing.T) {
+	ctx := context.Background()
+	cfg := workspace.UserConfig{}
+
+	// Mount path formats (/ and //)
+	for _, raw := range []string{"/okou-ai/okou", "//okou-ai/okou"} {
+		mp, ref, err := parseSyncTarget(ctx, cfg, nil, Deps{}, raw)
+		if err != nil || mp != "/okou-ai/okou" || ref != nil {
+			t.Fatalf("parseSyncTarget(%q) = (%q, %v, %v), want (/okou-ai/okou, nil, nil)", raw, mp, ref, err)
+		}
+	}
+	// Slice ref formats (/ and :)
+	for _, raw := range []string{"okou-ai/okou", "okou-ai:okou"} {
+		mp, ref, err := parseSyncTarget(ctx, cfg, nil, Deps{}, raw)
+		if err != nil || mp != "" || ref == nil || ref.Account != "okou-ai" || ref.Slice != "okou" {
+			t.Fatalf("parseSyncTarget(%q) = (%q, %v, %v), want (\"\", okou-ai/okou, nil)", raw, mp, ref, err)
+		}
+	}
+
+	// Guard tests
+	existing := existingImportInfo{
+		Found:           true,
+		Source:          "https://github.com/okou-ai/okou",
+		MountPath:       "/okou-ai/okou",
+		Slice:           &corev1.SliceRef{Account: "okou-ai", Slice: "okou"},
+		LastGitCommitID: "abcdef1234567890",
+	}
+	// --resume=false without --force must refuse with actionable hint
+	err := checkPreImportGuard(importRunOptions{
+		Source:    "https://github.com/okou-ai/okou",
+		MountPath: "/okou-ai/okou",
+		Resume:    false,
+		Force:     false,
+	}, existing)
+	if !clibase.IsUserErrorCode(err, "existing_import_conflict") {
+		t.Fatalf("expected existing_import_conflict, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "gs import sync okou-ai/okou") || !strings.Contains(err.Error(), "abcdef123456") {
+		t.Fatalf("missing actionable hint in guard error: %v", err)
+	}
+
+	// --force overrides guard
+	if err := checkPreImportGuard(importRunOptions{
+		Source:    "https://github.com/okou-ai/okou",
+		MountPath: "/okou-ai/okou",
+		Resume:    false,
+		Force:     true,
+	}, existing); err != nil {
+		t.Fatalf("expected --force to bypass pre-guard, got %v", err)
+	}
+
+	// Post-begin guard: completed==0 on occupied mount must refuse unless --force
+	err = checkPostBeginGuard(importRunOptions{
+		Source:    "https://github.com/okou-ai/okou",
+		MountPath: "/okou-ai/okou",
+		Mode:      "deep",
+		Resume:    true,
+	}, existing, 0, 0)
+	if !clibase.IsUserErrorCode(err, "existing_import_conflict") {
+		t.Fatalf("expected post-begin existing_import_conflict, got %v", err)
+	}
+
+	// Shallow -> deep upgrade must not use up-to-date fast path
+	shallowStatus := &corev1.GetGitImportStatusResponse{
+		Found:           true,
+		Mode:            "shallow",
+		LastGitCommitId: "abcdef1234567890",
+	}
+	if canUseUpToDateFastPath(true, "deep", shallowStatus) {
+		t.Fatal("expected shallow->deep upgrade to bypass up-to-date fast path")
+	}
+	if !canUseUpToDateFastPath(true, "shallow", shallowStatus) {
+		t.Fatal("expected shallow->shallow to allow up-to-date fast path")
+	}
+}
+
+type fakeSliceClientForFollow struct {
+	corev1.SliceServiceClient
+	existingSlices map[string]bool
+	lastSetReq     *corev1.SetSliceGitMirrorRequest
+	setErr         error
+}
+
+func (f *fakeSliceClientForFollow) ResolveSlice(_ context.Context, req *corev1.ResolveSliceRequest, _ ...grpc.CallOption) (*corev1.Slice, error) {
+	key := req.GetRef().GetAccount() + "/" + req.GetRef().GetSlice()
+	if !f.existingSlices[key] {
+		return nil, grpcstatus.Error(codes.NotFound, "not found")
+	}
+	return &corev1.Slice{Ref: req.GetRef()}, nil
+}
+
+func (f *fakeSliceClientForFollow) SetSliceGitMirror(_ context.Context, req *corev1.SetSliceGitMirrorRequest, _ ...grpc.CallOption) (*corev1.SliceGitMirror, error) {
+	f.lastSetReq = req
+	if f.setErr != nil {
+		return nil, f.setErr
+	}
+	return &corev1.SliceGitMirror{
+		Slice:            req.GetSlice(),
+		Url:              req.GetUrl(),
+		Branch:           "main",
+		Mode:             req.GetMode(),
+		LastPushedCommit: "1234567890abcdef",
+		Pending:          true,
+	}, nil
+}
+
+func TestConfigureFollowMirrorTargetsNamedSliceNotHome(t *testing.T) {
+	client := &fakeSliceClientForFollow{
+		existingSlices: map[string]bool{"okou-ai/okou": true},
+	}
+	// Even when authoringSlice is okou-ai/home and explicitSlice is nil,
+	// mount /okou-ai/okou resolves to the dedicated slice okou-ai/okou.
+	summary, err := configureFollowMirror(
+		context.Background(),
+		client,
+		"/okou-ai/okou",
+		"https://github.com/okou-ai/okou",
+		"main",
+		nil,
+		&corev1.SliceRef{Account: "okou-ai", Slice: "home"},
+	)
+	if err != nil {
+		t.Fatalf("configureFollowMirror: %v", err)
+	}
+	if client.lastSetReq == nil || client.lastSetReq.GetSlice().GetAccount() != "okou-ai" || client.lastSetReq.GetSlice().GetSlice() != "okou" {
+		t.Fatalf("SetSliceGitMirror target = %+v, want okou-ai/okou", client.lastSetReq.GetSlice())
+	}
+	if client.lastSetReq.GetMode() != "follow" || client.lastSetReq.GetUrl() != "https://github.com/okou-ai/okou" {
+		t.Fatalf("unexpected SetSliceGitMirror req: %+v", client.lastSetReq)
+	}
+	if summary.Slice != "okou-ai/okou" || summary.LastPushedCommit != "1234567890abcdef" {
+		t.Fatalf("unexpected follow summary: %+v", summary)
+	}
+
+	// If no dedicated slice exists, refuse to attach follow mirror to home slice.
+	clientNoSlice := &fakeSliceClientForFollow{existingSlices: map[string]bool{}}
+	if _, err := configureFollowMirror(
+		context.Background(),
+		clientNoSlice,
+		"/okou-ai/okou",
+		"https://github.com/okou-ai/okou",
+		"main",
+		nil,
+		&corev1.SliceRef{Account: "okou-ai", Slice: "home"},
+	); err == nil || clientNoSlice.lastSetReq != nil {
+		t.Fatalf("expected refusal when only home slice exists, got err=%v req=%+v", err, clientNoSlice.lastSetReq)
 	}
 }
 

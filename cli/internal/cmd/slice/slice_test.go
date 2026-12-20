@@ -205,4 +205,41 @@ func TestOutputJSONAndText(t *testing.T) {
 			t.Errorf("WriteText output missing %q:\n%s", want, text)
 		}
 	}
+	if strings.Contains(text, "git_import:") {
+		t.Errorf("WriteText unexpectedly included git_import when nil:\n%s", text)
+	}
+
+	// Verify git_import provenance rendering in both JSON and text output.
+	out.GitImport = gitImportStatusToOutput(&corev1.GetGitImportStatusResponse{
+		Found:               true,
+		ImportId:            "gimp_1",
+		Source:              "https://github.com/okou-ai/okou",
+		MountPath:           "/okou-ai/okou",
+		AuthoringSlice:      &corev1.SliceRef{Account: "okou-ai", Slice: "home"},
+		Mode:                "deep",
+		Status:              "completed",
+		ImportedCount:       33369,
+		TotalCommits:        33369,
+		LastGitCommitId:     "1234567890abcdef1234567890abcdef12345678",
+		FinalNativeCommitId: "sha256:native999",
+	})
+	rawWithImport, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedWithImport map[string]any
+	if err := json.Unmarshal(rawWithImport, &decodedWithImport); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := decodedWithImport["git_import"]; !ok {
+		t.Fatalf("expected git_import key in JSON: %s", rawWithImport)
+	}
+	buf.Reset()
+	if err := WriteOutputText(&buf, out); err != nil {
+		t.Fatal(err)
+	}
+	wantLine := "git_import: https://github.com/okou-ai/okou @ 1234567890ab (deep, 33369 commits)"
+	if !strings.Contains(buf.String(), wantLine) {
+		t.Fatalf("WriteOutputText missing %q:\n%s", wantLine, buf.String())
+	}
 }

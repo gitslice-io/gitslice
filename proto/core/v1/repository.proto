@@ -55,6 +55,9 @@ service RepositoryService {
   // CompleteGitImport finalizes a client-driven Git import session and drains
   // derived indexes so imported history is queryable immediately.
   rpc CompleteGitImport(CompleteGitImportRequest) returns (CompleteGitImportResponse);
+  // GetGitImportStatus returns read-only Git import status and provenance for a
+  // mount path or slice without creating or mutating any import records.
+  rpc GetGitImportStatus(GetGitImportStatusRequest) returns (GetGitImportStatusResponse);
   // CompareAndSwapFile atomically commits a single-file update when the file's
   // current blob_id at the slice's target ref matches expected_blob_id (or
   // when expected_blob_id is empty and the file does not yet exist).
@@ -381,6 +384,19 @@ message BeginGitImportResponse {
   // Current files under mount_path at target_ref HEAD so the client can compute
   // minimal edits for the first imported commit against an existing mount.
   repeated TreeEntry mounted_files = 6;
+  // Source URL of an existing Git import anchored at mount_path, if any.
+  string existing_source = 7;
+  // Last imported Git commit SHA observed for mount_path (from git_imports or
+  // commit history), if any.
+  string last_git_commit_id = 8;
+  // True when mount_path already contains at least one file at target_ref HEAD.
+  bool has_existing_files = 9;
+  // Number of existing files under mount_path at target_ref HEAD.
+  int32 existing_mount_file_count = 10;
+  // Authoring slice recorded on the existing Git import, if any.
+  SliceRef existing_authoring_slice = 11;
+  // Mode ("shallow", "deep", "follow", etc.) recorded on the existing Git import, if any.
+  string existing_mode = 12;
 }
 
 message ImportGitCommitInput {
@@ -418,6 +434,34 @@ message CompleteGitImportRequest {
 
 message CompleteGitImportResponse {
   string final_commit_id = 1;
+}
+
+message GetGitImportStatusRequest {
+  // Optional canonical repository mount path (e.g. "/acme/repo"). When omitted,
+  // resolved from slice if the slice has a single included root path.
+  string mount_path = 1;
+  // Optional slice reference (e.g. account="acme", slice="repo"). At least one
+  // of mount_path or slice must be provided.
+  SliceRef slice = 2;
+  // Optional target ref. Defaults to the slice or account target ref, or
+  // refs/global/main when unspecified.
+  string target_ref = 3;
+}
+
+message GetGitImportStatusResponse {
+  bool found = 1;
+  string import_id = 2;
+  string source = 3;
+  string mount_path = 4;
+  SliceRef authoring_slice = 5;
+  string mode = 6;
+  string status = 7;
+  int64 imported_count = 8;
+  int64 total_commits = 9;
+  string last_git_commit_id = 10;
+  string final_native_commit_id = 11;
+  bool has_existing_files = 12;
+  string target_ref = 13;
 }
 
 message BlameFileRequest {

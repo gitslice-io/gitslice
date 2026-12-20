@@ -11,27 +11,41 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
+type GitImportOutput struct {
+	ImportID            string `json:"import_id,omitempty"`
+	Source              string `json:"source,omitempty"`
+	MountPath           string `json:"mount_path,omitempty"`
+	AuthoringSlice      string `json:"authoring_slice,omitempty"`
+	Mode                string `json:"mode,omitempty"`
+	Status              string `json:"status,omitempty"`
+	ImportedCount       int64  `json:"imported_count,omitempty"`
+	TotalCommits        int64  `json:"total_commits,omitempty"`
+	LastGitCommitID     string `json:"last_git_commit_id,omitempty"`
+	FinalNativeCommitID string `json:"final_native_commit_id,omitempty"`
+}
+
 type Output struct {
-	ID                     string   `json:"id"`
-	Ref                    string   `json:"ref"`
-	Account                string   `json:"account"`
-	Slice                  string   `json:"slice"`
-	Version                int64    `json:"version"`
-	Visibility             string   `json:"visibility"`
-	CIDaemonID             string   `json:"ci_daemon_id,omitempty"`
-	CIDaemonName           string   `json:"ci_daemon_name,omitempty"`
-	CIDaemonIDs            []string `json:"ci_daemon_ids,omitempty"`
-	CIDaemonNames          []string `json:"ci_daemon_names,omitempty"`
-	IncludedPaths          []string `json:"included_paths"`
-	RequiredApprovals      int32    `json:"required_approvals"`
-	RequiredHumanApprovals int32    `json:"required_human_approvals"`
-	Approvers              string   `json:"approvers,omitempty"`
-	DefinitionHash         string   `json:"definition_hash"`
-	Archived               bool     `json:"archived,omitempty"`
-	Description            string   `json:"description,omitempty"`
-	MergeOnSubmit          bool     `json:"merge_on_submit"`
-	FormerNames            []string `json:"former_names,omitempty"`
-	WebURL                 string   `json:"web_url,omitempty"`
+	ID                     string           `json:"id"`
+	Ref                    string           `json:"ref"`
+	Account                string           `json:"account"`
+	Slice                  string           `json:"slice"`
+	Version                int64            `json:"version"`
+	Visibility             string           `json:"visibility"`
+	CIDaemonID             string           `json:"ci_daemon_id,omitempty"`
+	CIDaemonName           string           `json:"ci_daemon_name,omitempty"`
+	CIDaemonIDs            []string         `json:"ci_daemon_ids,omitempty"`
+	CIDaemonNames          []string         `json:"ci_daemon_names,omitempty"`
+	IncludedPaths          []string         `json:"included_paths"`
+	RequiredApprovals      int32            `json:"required_approvals"`
+	RequiredHumanApprovals int32            `json:"required_human_approvals"`
+	Approvers              string           `json:"approvers,omitempty"`
+	DefinitionHash         string           `json:"definition_hash"`
+	Archived               bool             `json:"archived,omitempty"`
+	Description            string           `json:"description,omitempty"`
+	MergeOnSubmit          bool             `json:"merge_on_submit"`
+	FormerNames            []string         `json:"former_names,omitempty"`
+	WebURL                 string           `json:"web_url,omitempty"`
+	GitImport              *GitImportOutput `json:"git_import,omitempty"`
 }
 
 type DefinitionVersionOutput struct {
@@ -78,7 +92,12 @@ func expandSliceIncludedPaths(values []string) ([]string, error) {
 
 // WriteText renders human-readable metadata for a slice.
 func WriteText(w io.Writer, sl *corev1.Slice) error {
-	out := ToOutput(sl)
+	return WriteOutputText(w, ToOutput(sl))
+}
+
+// WriteOutputText renders human-readable metadata for a prepared slice Output,
+// including optional Git import provenance when present.
+func WriteOutputText(w io.Writer, out Output) error {
 	fmt.Fprintf(w, "ref: %s\n", out.Ref)
 	fmt.Fprintf(w, "id: %s\n", out.ID)
 	fmt.Fprintf(w, "version: %d\n", out.Version)
@@ -122,11 +141,65 @@ func WriteText(w io.Writer, sl *corev1.Slice) error {
 		fmt.Fprintln(w, "merge_on_submit: off")
 	}
 	fmt.Fprintf(w, "definition_hash: %s\n", out.DefinitionHash)
+	if out.GitImport != nil {
+		fmt.Fprintf(w, "git_import: %s\n", formatGitImportProvenance(out.GitImport))
+	}
 	fmt.Fprintln(w, "included_paths:")
 	for _, p := range out.IncludedPaths {
 		fmt.Fprintf(w, "  %s\n", clibase.FormatDepotPath(p))
 	}
 	return nil
+}
+
+func gitImportStatusToOutput(status *corev1.GetGitImportStatusResponse) *GitImportOutput {
+	if status == nil || !status.GetFound() {
+		return nil
+	}
+	out := &GitImportOutput{
+		ImportID:            status.GetImportId(),
+		Source:              strings.TrimSpace(status.GetSource()),
+		MountPath:           strings.TrimSpace(status.GetMountPath()),
+		Mode:                strings.TrimSpace(status.GetMode()),
+		Status:              strings.TrimSpace(status.GetStatus()),
+		ImportedCount:       status.GetImportedCount(),
+		TotalCommits:        status.GetTotalCommits(),
+		LastGitCommitID:     strings.TrimSpace(status.GetLastGitCommitId()),
+		FinalNativeCommitID: strings.TrimSpace(status.GetFinalNativeCommitId()),
+	}
+	if status.GetAuthoringSlice() != nil && status.GetAuthoringSlice().GetAccount() != "" && status.GetAuthoringSlice().GetSlice() != "" {
+		out.AuthoringSlice = clibase.SliceRefLabel(status.GetAuthoringSlice())
+	}
+	return out
+}
+
+func formatGitImportProvenance(g *GitImportOutput) string {
+	if g == nil {
+		return ""
+	}
+	source := strings.TrimSpace(g.Source)
+	if source == "" {
+		source = "unknown"
+	}
+	sha := clibase.ShortID(strings.TrimSpace(g.LastGitCommitID))
+	count := g.ImportedCount
+	if count == 0 && g.TotalCommits > 0 {
+		count = g.TotalCommits
+	}
+	var details []string
+	if mode := strings.TrimSpace(g.Mode); mode != "" {
+		details = append(details, mode)
+	}
+	if count > 0 {
+		details = append(details, fmt.Sprintf("%d commits", count))
+	}
+	head := source
+	if sha != "" {
+		head += " @ " + sha
+	}
+	if len(details) > 0 {
+		return fmt.Sprintf("%s (%s)", head, strings.Join(details, ", "))
+	}
+	return head
 }
 
 // ToOutput converts a protobuf Slice into its JSON/schema output struct.

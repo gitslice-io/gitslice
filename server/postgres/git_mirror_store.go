@@ -59,30 +59,42 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 	}
 	mode := m.EffectiveMode()
 	prIdentity := m.EffectivePRIdentity()
+	seedCommit := strings.TrimSpace(m.LastPushedCommit)
+	seedNative := strings.TrimSpace(m.LastPushedNative)
 	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
-		var existingURL, existingBranch string
+		var existingURL, existingBranch, existingCommit, existingNative string
 		err := tx.QueryRowContext(ctx, `
-			select url, branch from slice_git_mirrors where slice_id = $1 for update
-		`, m.SliceID).Scan(&existingURL, &existingBranch)
+			select url, branch, last_pushed_commit, last_pushed_native from slice_git_mirrors where slice_id = $1 for update
+		`, m.SliceID).Scan(&existingURL, &existingBranch, &existingCommit, &existingNative)
 		if errors.Is(err, sql.ErrNoRows) {
 			_, err = tx.ExecContext(ctx, `
 				insert into slice_git_mirrors(
 					slice_id, url, branch, username, token_secret, mode, webhook_secret, poll_interval_seconds,
-					mirror_changesets, changeset_ref_prefix, open_pull_requests, pr_identity, require_user_identity, created_by
+					mirror_changesets, changeset_ref_prefix, open_pull_requests, pr_identity, require_user_identity, created_by,
+					last_pushed_commit, last_pushed_native
 				)
-				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-			`, m.SliceID, m.URL, m.Branch, m.Username, m.TokenSecret, mode, m.WebhookSecret, m.PollIntervalSeconds, m.MirrorChangesets, m.ChangesetRefPrefix, m.OpenPullRequests, prIdentity, m.RequireUserIdentity, m.CreatedBy)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+			`, m.SliceID, m.URL, m.Branch, m.Username, m.TokenSecret, mode, m.WebhookSecret, m.PollIntervalSeconds, m.MirrorChangesets, m.ChangesetRefPrefix, m.OpenPullRequests, prIdentity, m.RequireUserIdentity, m.CreatedBy, seedCommit, seedNative)
 			return err
 		}
 		if err != nil {
 			return err
 		}
 		targetChanged := existingURL != m.URL || existingBranch != m.Branch
+		nextCommit := existingCommit
+		nextNative := existingNative
+		if targetChanged {
+			nextCommit = seedCommit
+			nextNative = seedNative
+		} else if existingCommit == "" && seedCommit != "" {
+			nextCommit = seedCommit
+			nextNative = seedNative
+		}
 		_, err = tx.ExecContext(ctx, `
 			update slice_git_mirrors set
 				last_pushed_at = case when $15 then null else last_pushed_at end,
-				last_pushed_commit = case when $15 then '' else last_pushed_commit end,
-				last_pushed_native = case when $15 then '' else last_pushed_native end,
+				last_pushed_commit = $16,
+				last_pushed_native = $17,
 				url = $2, branch = $3, username = $4,
 				token_secret = $5, mode = $6, webhook_secret = $7,
 				poll_interval_seconds = $8,
@@ -94,7 +106,7 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 				created_by = $14, updated_at = now(),
 				pending_seq = pending_seq + 1, next_attempt_at = now(), lease_until = null, failures = 0, last_error = ''
 			where slice_id = $1
-		`, m.SliceID, m.URL, m.Branch, m.Username, m.TokenSecret, mode, m.WebhookSecret, m.PollIntervalSeconds, m.MirrorChangesets, m.ChangesetRefPrefix, m.OpenPullRequests, prIdentity, m.RequireUserIdentity, m.CreatedBy, targetChanged)
+		`, m.SliceID, m.URL, m.Branch, m.Username, m.TokenSecret, mode, m.WebhookSecret, m.PollIntervalSeconds, m.MirrorChangesets, m.ChangesetRefPrefix, m.OpenPullRequests, prIdentity, m.RequireUserIdentity, m.CreatedBy, targetChanged, nextCommit, nextNative)
 		return err
 	}); err != nil {
 		return nil, err

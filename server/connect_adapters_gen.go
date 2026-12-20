@@ -779,6 +779,10 @@ func (a connectRepositoryServiceAdapter) CompleteGitImport(ctx context.Context, 
 	return connectResponse(a.svc.CompleteGitImport(ctx, req.Msg))
 }
 
+func (a connectRepositoryServiceAdapter) GetGitImportStatus(ctx context.Context, req *connect.Request[corev1.GetGitImportStatusRequest]) (*connect.Response[corev1.GetGitImportStatusResponse], error) {
+	return connectResponse(a.svc.GetGitImportStatus(ctx, req.Msg))
+}
+
 func (a connectRepositoryServiceAdapter) CompareAndSwapFile(ctx context.Context, req *connect.Request[corev1.CompareAndSwapFileRequest]) (*connect.Response[corev1.CompareAndSwapFileResponse], error) {
 	return connectResponse(a.svc.CompareAndSwapFile(ctx, req.Msg))
 }

@@ -87,6 +87,9 @@ const (
 	// RepositoryServiceCompleteGitImportProcedure is the fully-qualified name of the
 	// RepositoryService's CompleteGitImport RPC.
 	RepositoryServiceCompleteGitImportProcedure = "/gitslice.core.v1.RepositoryService/CompleteGitImport"
+	// RepositoryServiceGetGitImportStatusProcedure is the fully-qualified name of the
+	// RepositoryService's GetGitImportStatus RPC.
+	RepositoryServiceGetGitImportStatusProcedure = "/gitslice.core.v1.RepositoryService/GetGitImportStatus"
 	// RepositoryServiceCompareAndSwapFileProcedure is the fully-qualified name of the
 	// RepositoryService's CompareAndSwapFile RPC.
 	RepositoryServiceCompareAndSwapFileProcedure = "/gitslice.core.v1.RepositoryService/CompareAndSwapFile"
@@ -138,6 +141,9 @@ type RepositoryServiceClient interface {
 	// CompleteGitImport finalizes a client-driven Git import session and drains
 	// derived indexes so imported history is queryable immediately.
 	CompleteGitImport(context.Context, *connect.Request[v1.CompleteGitImportRequest]) (*connect.Response[v1.CompleteGitImportResponse], error)
+	// GetGitImportStatus returns read-only Git import status and provenance for a
+	// mount path or slice without creating or mutating any import records.
+	GetGitImportStatus(context.Context, *connect.Request[v1.GetGitImportStatusRequest]) (*connect.Response[v1.GetGitImportStatusResponse], error)
 	// CompareAndSwapFile atomically commits a single-file update when the file's
 	// current blob_id at the slice's target ref matches expected_blob_id (or
 	// when expected_blob_id is empty and the file does not yet exist).
@@ -263,6 +269,12 @@ func NewRepositoryServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(repositoryServiceMethods.ByName("CompleteGitImport")),
 			connect.WithClientOptions(opts...),
 		),
+		getGitImportStatus: connect.NewClient[v1.GetGitImportStatusRequest, v1.GetGitImportStatusResponse](
+			httpClient,
+			baseURL+RepositoryServiceGetGitImportStatusProcedure,
+			connect.WithSchema(repositoryServiceMethods.ByName("GetGitImportStatus")),
+			connect.WithClientOptions(opts...),
+		),
 		compareAndSwapFile: connect.NewClient[v1.CompareAndSwapFileRequest, v1.CompareAndSwapFileResponse](
 			httpClient,
 			baseURL+RepositoryServiceCompareAndSwapFileProcedure,
@@ -292,6 +304,7 @@ type repositoryServiceClient struct {
 	beginGitImport            *connect.Client[v1.BeginGitImportRequest, v1.BeginGitImportResponse]
 	importGitCommitBatch      *connect.Client[v1.ImportGitCommitBatchRequest, v1.ImportGitCommitBatchResponse]
 	completeGitImport         *connect.Client[v1.CompleteGitImportRequest, v1.CompleteGitImportResponse]
+	getGitImportStatus        *connect.Client[v1.GetGitImportStatusRequest, v1.GetGitImportStatusResponse]
 	compareAndSwapFile        *connect.Client[v1.CompareAndSwapFileRequest, v1.CompareAndSwapFileResponse]
 }
 
@@ -385,6 +398,11 @@ func (c *repositoryServiceClient) CompleteGitImport(ctx context.Context, req *co
 	return c.completeGitImport.CallUnary(ctx, req)
 }
 
+// GetGitImportStatus calls gitslice.core.v1.RepositoryService.GetGitImportStatus.
+func (c *repositoryServiceClient) GetGitImportStatus(ctx context.Context, req *connect.Request[v1.GetGitImportStatusRequest]) (*connect.Response[v1.GetGitImportStatusResponse], error) {
+	return c.getGitImportStatus.CallUnary(ctx, req)
+}
+
 // CompareAndSwapFile calls gitslice.core.v1.RepositoryService.CompareAndSwapFile.
 func (c *repositoryServiceClient) CompareAndSwapFile(ctx context.Context, req *connect.Request[v1.CompareAndSwapFileRequest]) (*connect.Response[v1.CompareAndSwapFileResponse], error) {
 	return c.compareAndSwapFile.CallUnary(ctx, req)
@@ -436,6 +454,9 @@ type RepositoryServiceHandler interface {
 	// CompleteGitImport finalizes a client-driven Git import session and drains
 	// derived indexes so imported history is queryable immediately.
 	CompleteGitImport(context.Context, *connect.Request[v1.CompleteGitImportRequest]) (*connect.Response[v1.CompleteGitImportResponse], error)
+	// GetGitImportStatus returns read-only Git import status and provenance for a
+	// mount path or slice without creating or mutating any import records.
+	GetGitImportStatus(context.Context, *connect.Request[v1.GetGitImportStatusRequest]) (*connect.Response[v1.GetGitImportStatusResponse], error)
 	// CompareAndSwapFile atomically commits a single-file update when the file's
 	// current blob_id at the slice's target ref matches expected_blob_id (or
 	// when expected_blob_id is empty and the file does not yet exist).
@@ -557,6 +578,12 @@ func NewRepositoryServiceHandler(svc RepositoryServiceHandler, opts ...connect.H
 		connect.WithSchema(repositoryServiceMethods.ByName("CompleteGitImport")),
 		connect.WithHandlerOptions(opts...),
 	)
+	repositoryServiceGetGitImportStatusHandler := connect.NewUnaryHandler(
+		RepositoryServiceGetGitImportStatusProcedure,
+		svc.GetGitImportStatus,
+		connect.WithSchema(repositoryServiceMethods.ByName("GetGitImportStatus")),
+		connect.WithHandlerOptions(opts...),
+	)
 	repositoryServiceCompareAndSwapFileHandler := connect.NewUnaryHandler(
 		RepositoryServiceCompareAndSwapFileProcedure,
 		svc.CompareAndSwapFile,
@@ -601,6 +628,8 @@ func NewRepositoryServiceHandler(svc RepositoryServiceHandler, opts ...connect.H
 			repositoryServiceImportGitCommitBatchHandler.ServeHTTP(w, r)
 		case RepositoryServiceCompleteGitImportProcedure:
 			repositoryServiceCompleteGitImportHandler.ServeHTTP(w, r)
+		case RepositoryServiceGetGitImportStatusProcedure:
+			repositoryServiceGetGitImportStatusHandler.ServeHTTP(w, r)
 		case RepositoryServiceCompareAndSwapFileProcedure:
 			repositoryServiceCompareAndSwapFileHandler.ServeHTTP(w, r)
 		default:
@@ -682,6 +711,10 @@ func (UnimplementedRepositoryServiceHandler) ImportGitCommitBatch(context.Contex
 
 func (UnimplementedRepositoryServiceHandler) CompleteGitImport(context.Context, *connect.Request[v1.CompleteGitImportRequest]) (*connect.Response[v1.CompleteGitImportResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RepositoryService.CompleteGitImport is not implemented"))
+}
+
+func (UnimplementedRepositoryServiceHandler) GetGitImportStatus(context.Context, *connect.Request[v1.GetGitImportStatusRequest]) (*connect.Response[v1.GetGitImportStatusResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RepositoryService.GetGitImportStatus is not implemented"))
 }
 
 func (UnimplementedRepositoryServiceHandler) CompareAndSwapFile(context.Context, *connect.Request[v1.CompareAndSwapFileRequest]) (*connect.Response[v1.CompareAndSwapFileResponse], error) {

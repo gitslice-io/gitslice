@@ -3,12 +3,14 @@ package service
 import (
 	"context"
 	"errors"
+	"net/url"
 	"sort"
 	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/gitcompat"
 	"gitslice.io/gitslice/server/gitmirror"
@@ -213,8 +215,10 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	var subdir string
 	if mode == storage.GitMirrorModeFollow {
-		subdir, subErr := gitcompat.MirrorSubdir(slice)
+		var subErr error
+		subdir, subErr = gitcompat.MirrorSubdir(slice)
 		if subErr != nil || subdir == "" {
 			return nil, status.Error(codes.InvalidArgument, "follow mode requires a slice with a single root folder")
 		}
@@ -259,6 +263,14 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 			return nil, status.Error(codes.FailedPrecondition, err.Error())
 		}
 	}
+	var seedCommit, seedNative string
+	if mode == storage.GitMirrorModeFollow {
+		var existing *storage.GitMirror
+		if m, getErr := runner.Mirrors.GetGitMirror(ctx, slice.GetId()); getErr == nil {
+			existing = m
+		}
+		seedCommit, seedNative = s.seedFollowCommitFromImport(ctx, slice, subdir, target, branch, existing)
+	}
 	mirror, err := runner.Mirrors.PutGitMirror(ctx, storage.GitMirror{
 		SliceID:             slice.GetId(),
 		URL:                 target,
@@ -274,6 +286,8 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 		PRIdentity:          prIdentity,
 		RequireUserIdentity: requireUserIdentity,
 		CreatedBy:           subjectID,
+		LastPushedCommit:    seedCommit,
+		LastPushedNative:    seedNative,
 	})
 	if err != nil {
 		return nil, grpcError(err)
@@ -372,6 +386,147 @@ func gitMirrorChangesetStatusesProto(tasks []storage.GitMirrorChangesetTask, lim
 			item.NextAttemptAt = formatTime(task.NextAttemptAt)
 		}
 		out = append(out, item)
+	}
+	return out
+}
+
+// seedFollowCommitFromImport looks up the latest imported Git commit touching
+// the slice's root folder so a newly configured follow mirror continues
+// incrementally from where `gs import` left off instead of squashing history
+// into a SnapshotOnly commit.
+func (s *SliceService) seedFollowCommitFromImport(
+	ctx context.Context,
+	slice *corev1.Slice,
+	subdir, targetURL, branch string,
+	existing *storage.GitMirror,
+) (gitSHA, nativeCommitID string) {
+	if s.Repository == nil || slice == nil || strings.TrimSpace(subdir) == "" {
+		return "", ""
+	}
+	repointed := existing != nil && (existing.URL != targetURL || existing.Branch != branch)
+	if existing != nil && !repointed && strings.TrimSpace(existing.LastPushedCommit) != "" {
+		return "", ""
+	}
+	mountPath, err := paths.Canonical("/" + subdir)
+	if err != nil {
+		return "", ""
+	}
+	targetRef, err := storage.ResolveSliceDefaultTargetRef(ctx, s.Auth, slice)
+	if err != nil || strings.TrimSpace(targetRef) == "" {
+		targetRef = storage.DefaultTargetRef
+	}
+
+	if page, err := s.Repository.ListCommitPageByPathPrefixes(ctx, targetRef, []string{mountPath}, 10, ""); err == nil && page != nil && len(page.Commits) > 0 {
+		ids := make([]string, 0, len(page.Commits))
+		for _, c := range page.Commits {
+			if c != nil && c.GetId() != "" {
+				ids = append(ids, c.GetId())
+			}
+		}
+		var imports map[string]storage.GitImportedCommitRecord
+		if len(ids) > 0 {
+			imports, _ = s.Repository.GitImportsForCommits(ctx, ids)
+		}
+		for _, c := range page.Commits {
+			if c == nil || c.GetId() == "" {
+				continue
+			}
+			rec, ok := imports[c.GetId()]
+			sha := strings.TrimSpace(rec.GitCommitID)
+			if !ok || sha == "" {
+				sha = strings.TrimSpace(c.GetGitImport().GetGitCommitId())
+			}
+			if sha == "" {
+				continue
+			}
+			var importSource string
+			if rec.ImportID != "" {
+				if imp, impErr := s.Repository.GetGitImportByID(ctx, rec.ImportID); impErr == nil && imp != nil {
+					importSource = imp.Source
+				}
+			}
+			if !followSeedSourceCompatible(importSource, targetURL, repointed) {
+				continue
+			}
+			return sha, c.GetId()
+		}
+	}
+
+	for _, candidateURL := range mirrorSourceCandidates(targetURL) {
+		for _, importMode := range []string{"deep", "shallow"} {
+			imp, err := s.Repository.GetGitImport(ctx, candidateURL, mountPath, slice.GetId(), targetRef, importMode)
+			if err != nil || imp == nil {
+				continue
+			}
+			if sha := strings.TrimSpace(imp.LastGitCommitID); sha != "" {
+				return sha, strings.TrimSpace(imp.FinalNativeCommitID)
+			}
+		}
+	}
+	return "", ""
+}
+
+func normalizeMirrorGitURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) {
+		return strings.TrimSuffix(strings.TrimRight(s, "/"), ".git")
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git")
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+func isHTTPGitURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) && u.Host != ""
+}
+
+func followSeedSourceCompatible(importSource, targetURL string, repointed bool) bool {
+	normImport := normalizeMirrorGitURL(importSource)
+	normTarget := normalizeMirrorGitURL(targetURL)
+	if normImport != "" && normImport == normTarget {
+		return true
+	}
+	if repointed {
+		return false
+	}
+	if isHTTPGitURL(importSource) && isHTTPGitURL(targetURL) {
+		return false
+	}
+	return true
+}
+
+func mirrorSourceCandidates(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	var out []string
+	add := func(s string) {
+		if s == "" {
+			return
+		}
+		if _, ok := seen[s]; ok {
+			return
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	add(trimmed)
+	noSlash := strings.TrimRight(trimmed, "/")
+	add(noSlash)
+	if strings.HasSuffix(noSlash, ".git") {
+		add(strings.TrimSuffix(noSlash, ".git"))
+	} else {
+		add(noSlash + ".git")
 	}
 	return out
 }

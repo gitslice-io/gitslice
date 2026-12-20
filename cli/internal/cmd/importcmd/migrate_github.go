@@ -247,7 +247,14 @@ func runMigrateGitHub(app clibase.App, deps Deps, ctx context.Context, opts clib
 		importOpts.JQ = ""
 		importOpts.Template = ""
 		importOpts.Quiet = opts.Quiet || opts.JSONOutput()
-		if err := runImportGitRepository(app, deps, ctx, importOpts, cloneURL, canonicalMount, account+"/home", mode, 0, true, 3); err != nil {
+		if err := runImportGitRepository(app, deps, ctx, importOpts, importRunOptions{
+			Source:    cloneURL,
+			MountPath: canonicalMount,
+			SliceRef:  account + "/home",
+			Mode:      mode,
+			Resume:    true,
+			Retries:   3,
+		}); err != nil {
 			return err
 		}
 		res.Steps = append(res.Steps, fmt.Sprintf("imported %s into %s", cloneURL, displayMount))

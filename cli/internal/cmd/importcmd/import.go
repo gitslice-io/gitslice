@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 )
@@ -28,11 +30,35 @@ func ImportAccountFromMount(mountPath string) (string, error) {
 	return strings.Split(strings.Trim(canonical, "/"), "/")[0], nil
 }
 
-func runImportGitRepository(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, source, mountPath, sliceRef, mode string, maxCommits int, resume bool, retries int) error {
+func runImportGitRepository(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, runOpts importRunOptions) error {
 	cfg, err := app.ReadUserConfig()
 	if err != nil {
 		return err
 	}
+	if runOpts.MountPath == "" {
+		return clibase.UserError("missing_mount", "missing import mount path", "Use --mount //account/path, for example --mount //nic/gitslice.")
+	}
+	conn, err := deps.dialStream(app, ctx, cfg.ServerAddr)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	callCtx := deps.authContext(ctx, cfg)
+	return runImportGitRepositoryWithConn(app, deps, ctx, callCtx, cfg, conn, opts, runOpts, nil)
+}
+
+func runImportGitRepositoryWithConn(
+	app clibase.App,
+	deps Deps,
+	ctx context.Context,
+	callCtx context.Context,
+	cfg workspace.UserConfig,
+	conn *grpc.ClientConn,
+	opts clibase.Options,
+	runOpts importRunOptions,
+	prefetchedStatus *corev1.GetGitImportStatusResponse,
+) error {
+	mountPath := runOpts.MountPath
 	if mountPath == "" {
 		return clibase.UserError("missing_mount", "missing import mount path", "Use --mount //account/path, for example --mount //nic/gitslice.")
 	}
@@ -43,6 +69,10 @@ func runImportGitRepository(app clibase.App, deps Deps, ctx context.Context, opt
 		}
 		mountPath = canonical
 	}
+	runOpts.MountPath = mountPath
+
+	sliceRef := strings.TrimSpace(runOpts.SliceRef)
+	userSpecifiedSlice := sliceRef != ""
 	if sliceRef == "" {
 		// Default the authoring slice from the mount path's account: its home
 		// slice covers the account root (//<account>), so it always covers the
@@ -54,50 +84,149 @@ func runImportGitRepository(app clibase.App, deps Deps, ctx context.Context, opt
 		}
 		sliceRef = account + "/home"
 	}
-	if maxCommits < 0 {
+	if runOpts.MaxCommits < 0 {
 		return clibase.UserError("invalid_max_commits", "max commits must be non-negative", "Use --max-commits 0 for no limit.")
 	}
-	conn, err := deps.dialStream(app, ctx, cfg.ServerAddr)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	callCtx := deps.authContext(ctx, cfg)
 	ref, err := deps.resolveSliceRefInput(callCtx, cfg, conn, sliceRef)
 	if err != nil {
 		return err
 	}
+	explicitSlice := runOpts.ExplicitSlice
+	if explicitSlice == nil && userSpecifiedSlice {
+		explicitSlice = ref
+		runOpts.ExplicitSlice = ref
+	}
+
+	client := corev1.NewRepositoryServiceClient(conn)
+	sliceClient := corev1.NewSliceServiceClient(conn)
+
+	status := prefetchedStatus
+	if status == nil {
+		status, err = fetchGitImportStatusBestEffort(callCtx, client, mountPath, explicitSlice)
+		if err != nil {
+			return err
+		}
+	}
+
+	if runOpts.DryRun {
+		return runImportDryRun(app, ctx, callCtx, opts, sliceClient, ref, runOpts, status)
+	}
+
+	existingInfo := existingImportInfoFromStatus(status, mountPath)
+	if err := checkPreImportGuard(runOpts, existingInfo); err != nil {
+		return err
+	}
+
+	var defaultBranch string
+	if canUseUpToDateFastPath(runOpts.Resume, runOpts.Mode, status) {
+		remoteHead, branch, headErr := resolveGitRemoteHead(ctx, runOpts.Source)
+		if headErr == nil {
+			defaultBranch = branch
+			if remoteHead != "" && remoteHead == strings.TrimSpace(status.GetLastGitCommitId()) {
+				total := int(status.GetImportedCount())
+				if total == 0 {
+					total = int(status.GetTotalCommits())
+				}
+				targetRef := status.GetTargetRef()
+				if targetRef == "" {
+					targetRef = model.DefaultTargetRef
+				}
+				out := ImportResultOutput{
+					Source:          runOpts.Source,
+					MountPath:       mountPath,
+					Mode:            runOpts.Mode,
+					TargetRef:       targetRef,
+					FinalCommitID:   status.GetFinalNativeCommitId(),
+					NewlyImported:   0,
+					Skipped:         total,
+					TotalCommits:    total,
+					UpToDate:        true,
+					LastGitCommitID: remoteHead,
+				}
+				if runOpts.Follow {
+					attachFollowMirrorResult(callCtx, sliceClient, &out, mountPath, runOpts.Source, defaultBranch, explicitSlice, ref, app.Stderr(), opts.Quiet)
+				}
+				if opts.JSONOutput() {
+					return app.WriteJSONOutput(opts, out)
+				}
+				if opts.Quiet {
+					return nil
+				}
+				printImportResultSummary(app.Stdout(), out)
+				return nil
+			}
+		}
+	}
+
 	req := &corev1.ImportGitRepositoryRequest{
-		Source:         source,
+		Source:         runOpts.Source,
 		MountPath:      mountPath,
 		AuthoringSlice: ref,
-		Mode:           mode,
+		Mode:           runOpts.Mode,
 		TargetRef:      model.DefaultTargetRef,
-		MaxCommits:     int32(maxCommits),
-		Resume:         resume,
+		MaxCommits:     int32(runOpts.MaxCommits),
+		Resume:         runOpts.Resume,
 	}
-	client := corev1.NewRepositoryServiceClient(conn)
 	reporter := importProgressReporter{w: app.Stderr(), quiet: opts.Quiet || opts.JSONOutput()}
 	var retryOut io.Writer = app.Stderr()
 	if opts.Quiet {
 		retryOut = nil
 	}
-	res, err := importWithRetries(ctx, importRetryPolicy{retries: retries, resume: resume}, retryOut, func(progress *int64) (*corev1.ImportGitRepositoryResponse, error) {
+	res, err := importWithRetries(ctx, importRetryPolicy{retries: runOpts.Retries, resume: runOpts.Resume}, retryOut, func(progress *int64) (*corev1.ImportGitRepositoryResponse, error) {
 		if opts.JSONOutput() {
 			return client.ImportGitRepository(callCtx, req)
 		}
+		reporter.publishedCount = 0
+		reporter.skippedCount = 0
 		return importAttempt(callCtx, client, req, &reporter, progress)
 	})
 	if err != nil {
 		return err
 	}
+
+	total := len(res.GetCommits())
+	skipped := reporter.skippedCount
+	newlyImported := reporter.publishedCount
+	if opts.JSONOutput() || (skipped == 0 && newlyImported == 0) {
+		if runOpts.Resume && status != nil && status.GetImportedCount() > 0 && int(status.GetImportedCount()) <= total {
+			skipped = int(status.GetImportedCount())
+			newlyImported = total - skipped
+		} else {
+			newlyImported = total
+		}
+	}
+	lastGitID := ""
+	if len(res.GetCommits()) > 0 {
+		lastGitID = res.GetCommits()[len(res.GetCommits())-1].GetGitCommitId()
+	}
+	out := ImportResultOutput{
+		Source:          res.GetSource(),
+		MountPath:       res.GetMountPath(),
+		Mode:            res.GetMode(),
+		TargetRef:       res.GetTargetRef(),
+		FinalCommitID:   res.GetFinalCommitId(),
+		Commits:         res.GetCommits(),
+		NewlyImported:   newlyImported,
+		Skipped:         skipped,
+		TotalCommits:    total,
+		UpToDate:        newlyImported == 0 && skipped > 0,
+		LastGitCommitID: lastGitID,
+	}
+	if runOpts.Follow {
+		if defaultBranch == "" {
+			if _, b, bErr := resolveGitRemoteHead(ctx, runOpts.Source); bErr == nil {
+				defaultBranch = b
+			}
+		}
+		attachFollowMirrorResult(callCtx, sliceClient, &out, mountPath, runOpts.Source, defaultBranch, explicitSlice, ref, app.Stderr(), opts.Quiet)
+	}
 	if opts.JSONOutput() {
-		return app.WriteJSONOutput(opts, res)
+		return app.WriteJSONOutput(opts, out)
 	}
 	if opts.Quiet {
 		return nil
 	}
-	printImportSummary(app.Stdout(), res)
+	printImportResultSummary(app.Stdout(), out)
 	return nil
 }
 
@@ -272,24 +401,25 @@ func importAttempt(ctx context.Context, client corev1.RepositoryServiceClient, r
 	return res, nil
 }
 
-func printImportSummary(w io.Writer, res *corev1.ImportGitRepositoryResponse) {
-	fmt.Fprintf(w, "imported %d commit(s) from %s\n", len(res.Commits), res.Source)
-	fmt.Fprintf(w, "mount: %s\n", clibase.FormatDepotPath(res.MountPath))
-	fmt.Fprintf(w, "mode: %s\n", res.Mode)
-	fmt.Fprintf(w, "final commit: %s\n", res.FinalCommitId)
-	for _, commit := range res.Commits {
-		fmt.Fprintf(w, "  %s -> %s %s\n", clibase.ShortID(commit.GitCommitId), commit.NativeCommitId, commit.Message)
-	}
-}
-
 type importProgressReporter struct {
-	w        io.Writer
-	quiet    bool
-	lastLine time.Time
+	w              io.Writer
+	quiet          bool
+	lastLine       time.Time
+	publishedCount int
+	skippedCount   int
 }
 
 func (r *importProgressReporter) report(event *corev1.ImportGitRepositoryProgress) {
-	if r.quiet || r.w == nil || event == nil {
+	if event == nil {
+		return
+	}
+	switch event.Phase {
+	case "published":
+		r.publishedCount++
+	case "skipped":
+		r.skippedCount++
+	}
+	if r.quiet || r.w == nil {
 		return
 	}
 	switch event.Phase {

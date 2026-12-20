@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,6 +183,135 @@ func TestFollowRepoLifecycleBatchingAndForceReset(t *testing.T) {
 	}
 	if !resetRes.SnapshotOnly || !resetRes.ForceReset || resetRes.RemoteHead != forced {
 		t.Fatalf("force-reset result = %+v, want SnapshotOnly+ForceReset at %s", resetRes, forced)
+	}
+}
+
+func TestFollowRepoColdWorkdirCatchupBeyondFallbackDepth(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	remote := filepath.Join(tmp, "remote.git")
+	work := filepath.Join(tmp, "work")
+	followDir := filepath.Join(tmp, "cold-follower.git")
+
+	runGitCmd(t, tmp, "init", "--bare", "-b", "main", remote)
+	runGitCmd(t, tmp, "clone", remote, work)
+	runGitCmd(t, work, "checkout", "-B", "main")
+
+	// Build 80 linear commits; seed LastGitSHA at commit #5 so remote is 75
+	// commits ahead (> followFallbackDepth = 50).
+	const totalCommits = 80
+	const seedIndex = 5
+	shas := make([]string, 0, totalCommits)
+	for i := 1; i <= totalCommits; i++ {
+		name := fmt.Sprintf("f%03d.txt", i)
+		if err := os.WriteFile(filepath.Join(work, name), []byte(fmt.Sprintf("v%d\n", i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitCmd(t, work, "add", name)
+		runGitCmd(t, work, "commit", "-m", fmt.Sprintf("commit %d", i))
+		shas = append(shas, runGitCmd(t, work, "rev-parse", "HEAD"))
+	}
+	runGitCmd(t, work, "push", "-u", "origin", "main")
+
+	env, redact := RemoteEnv(Target{URL: remote, Branch: "main", AllowLocal: true})
+	lastSHA := shas[seedIndex-1]
+	wantCommits := shas[seedIndex:]
+
+	var gotCommits []string
+	for batchNum := 1; ; batchNum++ {
+		res, err := FollowRepo(ctx, FollowConfig{
+			WorkDir:    followDir,
+			Remote:     remote,
+			Branch:     "main",
+			LastGitSHA: lastSHA,
+			MaxCommits: 30,
+			RemoteEnv:  env,
+			Redact:     redact,
+		})
+		if err != nil {
+			t.Fatalf("batch %d FollowRepo: %v", batchNum, err)
+		}
+		if res.SnapshotOnly || res.ForceReset || res.UpToDate {
+			t.Fatalf("batch %d unexpected flags: SnapshotOnly=%v ForceReset=%v UpToDate=%v",
+				batchNum, res.SnapshotOnly, res.ForceReset, res.UpToDate)
+		}
+		if len(res.Commits) == 0 {
+			t.Fatalf("batch %d returned 0 commits", batchNum)
+		}
+		gotCommits = append(gotCommits, res.Commits...)
+		lastSHA = res.RemoteHead
+		if !res.MoreRemaining {
+			if batchNum != 3 {
+				t.Fatalf("expected 3 paginated batches for 75 commits with MaxCommits=30, finished on batch %d", batchNum)
+			}
+			break
+		}
+		if batchNum > 5 {
+			t.Fatal("too many batches")
+		}
+	}
+
+	if len(gotCommits) != len(wantCommits) {
+		t.Fatalf("collected %d commits, want %d", len(gotCommits), len(wantCommits))
+	}
+	for i := range wantCommits {
+		if gotCommits[i] != wantCommits[i] {
+			t.Fatalf("commit[%d] = %s, want %s", i, gotCommits[i], wantCommits[i])
+		}
+	}
+	if lastSHA != shas[len(shas)-1] {
+		t.Fatalf("final RemoteHead = %s, want %s", lastSHA, shas[len(shas)-1])
+	}
+}
+
+func TestFollowRepoColdWorkdirForcePushBeyondFallbackDepth(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	remote := filepath.Join(tmp, "remote.git")
+	work := filepath.Join(tmp, "work")
+	followDir := filepath.Join(tmp, "cold-follower.git")
+
+	runGitCmd(t, tmp, "init", "--bare", "-b", "main", remote)
+	runGitCmd(t, tmp, "clone", remote, work)
+	runGitCmd(t, work, "checkout", "-B", "main")
+
+	if err := os.WriteFile(filepath.Join(work, "old.txt"), []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, work, "add", ".")
+	runGitCmd(t, work, "commit", "-m", "old history")
+	oldSHA := runGitCmd(t, work, "rev-parse", "HEAD")
+	runGitCmd(t, work, "push", "-u", "origin", "main")
+
+	// Force-push an unrelated orphan history of 70 commits (> followFallbackDepth).
+	runGitCmd(t, work, "checkout", "--orphan", "rewritten")
+	runGitCmd(t, work, "rm", "-rf", ".")
+	var forcedHead string
+	for i := 1; i <= 70; i++ {
+		name := fmt.Sprintf("r%03d.txt", i)
+		if err := os.WriteFile(filepath.Join(work, name), []byte(fmt.Sprintf("rewritten %d\n", i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitCmd(t, work, "add", name)
+		runGitCmd(t, work, "commit", "-m", fmt.Sprintf("rewritten %d", i))
+		forcedHead = runGitCmd(t, work, "rev-parse", "HEAD")
+	}
+	runGitCmd(t, work, "push", "--force", "origin", "rewritten:main")
+
+	env, redact := RemoteEnv(Target{URL: remote, Branch: "main", AllowLocal: true})
+	res, err := FollowRepo(ctx, FollowConfig{
+		WorkDir:    followDir,
+		Remote:     remote,
+		Branch:     "main",
+		LastGitSHA: oldSHA,
+		RemoteEnv:  env,
+		Redact:     redact,
+	})
+	if err != nil {
+		t.Fatalf("force-push FollowRepo: %v", err)
+	}
+	if !res.SnapshotOnly || !res.ForceReset || res.RemoteHead != forcedHead || len(res.Commits) != 0 {
+		t.Fatalf("force-push result = %+v, want SnapshotOnly=true ForceReset=true RemoteHead=%s", res, forcedHead)
 	}
 }
 

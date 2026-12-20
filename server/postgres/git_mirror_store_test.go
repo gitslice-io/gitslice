@@ -252,4 +252,21 @@ func TestGitMirrorFollowModePersistenceAndPromotion(t *testing.T) {
 	if repointed.LastPushedCommit != "" || repointed.LastPushedNative != "" {
 		t.Fatalf("repointed mirror retained stale commit: %+v", repointed)
 	}
+
+	// Seeding an empty mirror (or creating a mirror with a seed) persists LastPushedCommit.
+	seeded, err := mirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:          slice.Id,
+		URL:              "https://github.com/acme/other.git",
+		Branch:           "main",
+		Mode:             storage.GitMirrorModeFollow,
+		CreatedBy:        "user_alice",
+		LastPushedCommit: "gitsha_seeded",
+		LastPushedNative: "sha256:native_seeded",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seeded.LastPushedCommit != "gitsha_seeded" || seeded.LastPushedNative != "sha256:native_seeded" {
+		t.Fatalf("seeded mirror = %+v", seeded)
+	}
 }
