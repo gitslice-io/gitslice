@@ -203,10 +203,27 @@ type Action struct {
 	Agent *AgentAction `json:"agent,omitempty"`
 }
 
-// UsesAction invokes a reusable automation template at Ref with static/interpolated inputs.
+// UsesAction invokes a reusable automation template at Ref with static/interpolated inputs
+// and optional caller execution overrides for bash templates.
 type UsesAction struct {
-	Ref  string            `json:"ref"`
-	With map[string]string `json:"with,omitempty"`
+	Ref              string            `json:"ref"`
+	With             map[string]string `json:"with,omitempty"`
+	Size             string            `json:"size,omitempty"`
+	RunsOn           []string          `json:"runs_on,omitempty"`
+	Image            string            `json:"image,omitempty"`
+	Include          []string          `json:"include,omitempty"`
+	Exclude          []string          `json:"exclude,omitempty"`
+	Cache            []BashCacheSpec   `json:"cache,omitempty"`
+	ContainerNetwork *bool             `json:"container_network,omitempty"`
+}
+
+// HasBashOverrides reports whether the caller specified any execution overrides
+// on action.uses (size, runs_on, image, include, exclude, cache, or network).
+func (u *UsesAction) HasBashOverrides() bool {
+	if u == nil {
+		return false
+	}
+	return u.Size != "" || len(u.RunsOn) > 0 || u.Image != "" || len(u.Include) > 0 || len(u.Exclude) > 0 || len(u.Cache) > 0 || u.ContainerNetwork != nil
 }
 
 // StepSpec is one sequential step in an ActionSteps pipeline.
@@ -311,29 +328,43 @@ type rawAutomation struct {
 }
 
 type rawAction struct {
-	HTTP   *rawHTTP        `yaml:"http"`
-	Worker string          `yaml:"worker"`
-	Bash   *rawBashAction  `yaml:"bash"`
-	Uses   string          `yaml:"uses"`
-	With   map[string]any  `yaml:"with"`
-	Steps  []rawStep       `yaml:"steps"`
-	Agent  *rawAgentAction `yaml:"agent"`
+	HTTP    *rawHTTP           `yaml:"http"`
+	Worker  string             `yaml:"worker"`
+	Bash    *rawBashAction     `yaml:"bash"`
+	Uses    string             `yaml:"uses"`
+	With    map[string]any     `yaml:"with"`
+	Size    string             `yaml:"size"`
+	RunsOn  rawRunsOn          `yaml:"runs_on"`
+	Image   string             `yaml:"image"`
+	Include []string           `yaml:"include"`
+	Exclude []string           `yaml:"exclude"`
+	Cache   []rawBashCacheSpec `yaml:"cache"`
+	Network *bool              `yaml:"network"`
+	Steps   []rawStep          `yaml:"steps"`
+	Agent   *rawAgentAction    `yaml:"agent"`
 }
 
 type rawStep struct {
-	ID      string         `yaml:"id"`
-	Name    string         `yaml:"name"`
-	If      string         `yaml:"if"`
-	Secrets rawSecrets     `yaml:"secrets"`
-	Reveal  []string       `yaml:"reveal"`
-	Network []string       `yaml:"network"`
-	Egress  string         `yaml:"egress"`
-	Timeout string         `yaml:"timeout"`
-	HTTP    *rawHTTP       `yaml:"http"`
-	Worker  string         `yaml:"worker"`
-	Bash    *rawBashAction `yaml:"bash"`
-	Uses    string         `yaml:"uses"`
-	With    map[string]any `yaml:"with"`
+	ID               string             `yaml:"id"`
+	Name             string             `yaml:"name"`
+	If               string             `yaml:"if"`
+	Secrets          rawSecrets         `yaml:"secrets"`
+	Reveal           []string           `yaml:"reveal"`
+	Network          []string           `yaml:"network"`
+	Egress           string             `yaml:"egress"`
+	Timeout          string             `yaml:"timeout"`
+	HTTP             *rawHTTP           `yaml:"http"`
+	Worker           string             `yaml:"worker"`
+	Bash             *rawBashAction     `yaml:"bash"`
+	Uses             string             `yaml:"uses"`
+	With             map[string]any     `yaml:"with"`
+	Size             string             `yaml:"size"`
+	RunsOn           rawRunsOn          `yaml:"runs_on"`
+	Image            string             `yaml:"image"`
+	Include          []string           `yaml:"include"`
+	Exclude          []string           `yaml:"exclude"`
+	Cache            []rawBashCacheSpec `yaml:"cache"`
+	ContainerNetwork *bool              `yaml:"container_network"`
 }
 
 type rawHTTP struct {
@@ -667,8 +698,20 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 			kinds++
 		}
 	}
+	usesOverrides := rawUsesOverrides{
+		Size:             raw.Action.Size,
+		RunsOn:           raw.Action.RunsOn,
+		Image:            raw.Action.Image,
+		Include:          raw.Action.Include,
+		Exclude:          raw.Action.Exclude,
+		Cache:            raw.Action.Cache,
+		ContainerNetwork: raw.Action.Network,
+	}
 	if len(raw.Action.With) > 0 && strings.TrimSpace(raw.Action.Uses) == "" {
 		return t, fmt.Errorf("action.with requires action.uses")
+	}
+	if usesOverrides.hasAny() && strings.TrimSpace(raw.Action.Uses) == "" {
+		return t, fmt.Errorf("action execution overrides (size, runs_on, image, include, exclude, cache, network) require action.uses")
 	}
 	switch {
 	case kinds > 1:
@@ -705,7 +748,7 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 		t.Egress = egress
 		t.Action = Action{Kind: ActionBash, Bash: bash}
 	case strings.TrimSpace(raw.Action.Uses) != "":
-		uses, err := parseUsesAction(raw.Action.Uses, raw.Action.With)
+		uses, err := parseUsesAction(raw.Action.Uses, raw.Action.With, usesOverrides, t.Network, t.Egress)
 		if err != nil {
 			return t, err
 		}

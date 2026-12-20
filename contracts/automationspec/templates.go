@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/contracts/checks"
 	gspaths "gitslice.io/gitslice/core/paths"
 	"gopkg.in/yaml.v3"
 )
@@ -148,7 +149,21 @@ func parseSecretSpecs(raw rawSecrets) ([]string, map[string]string, error) {
 	return secrets, nil, nil
 }
 
-func parseUsesAction(rawRef string, rawWith map[string]any) (*UsesAction, error) {
+type rawUsesOverrides struct {
+	Size             string
+	RunsOn           rawRunsOn
+	Image            string
+	Include          []string
+	Exclude          []string
+	Cache            []rawBashCacheSpec
+	ContainerNetwork *bool
+}
+
+func (o rawUsesOverrides) hasAny() bool {
+	return strings.TrimSpace(o.Size) != "" || len(o.RunsOn) > 0 || strings.TrimSpace(o.Image) != "" || len(o.Include) > 0 || len(o.Exclude) > 0 || len(o.Cache) > 0 || o.ContainerNetwork != nil
+}
+
+func parseUsesAction(rawRef string, rawWith map[string]any, ov rawUsesOverrides, netHosts []string, egress string) (*UsesAction, error) {
 	ref, err := ParseUsesRef(rawRef)
 	if err != nil {
 		return nil, err
@@ -175,7 +190,81 @@ func parseUsesAction(rawRef string, rawWith map[string]any) (*UsesAction, error)
 			with[name] = val
 		}
 	}
-	return &UsesAction{Ref: ref.Raw, With: with}, nil
+
+	size := strings.ToLower(strings.TrimSpace(ov.Size))
+	if size != "" {
+		switch size {
+		case BashSizeLite, BashSizeBasic, BashSizeStandard1, BashSizeStandard2:
+		default:
+			return nil, fmt.Errorf("action.size %q (use lite, basic, standard-1 or standard-2)", ov.Size)
+		}
+	}
+
+	var runsOn []string
+	if len(ov.RunsOn) > MaxRunsOnTargets {
+		return nil, fmt.Errorf("action.runs_on has %d targets (at most %d)", len(ov.RunsOn), MaxRunsOnTargets)
+	}
+	for _, target := range ov.RunsOn {
+		_, canonical, err := ParseRunsOnTarget(target)
+		if err != nil {
+			return nil, fmt.Errorf("action.%w", err)
+		}
+		runsOn = appendUnique(runsOn, canonical)
+	}
+
+	image := strings.TrimSpace(ov.Image)
+	if image != "" {
+		if err := checks.ValidateImageRef(image); err != nil {
+			return nil, fmt.Errorf("action.image: %w", err)
+		}
+	}
+
+	hasContainerOverride := len(runsOn) > 0 || image != "" || ov.ContainerNetwork != nil
+	if hasContainerOverride {
+		if size != "" {
+			return nil, fmt.Errorf("action.size cannot be combined with runs_on, image, or container network")
+		}
+		if strings.TrimSpace(egress) != "" {
+			return nil, fmt.Errorf("egress cannot be combined with action.uses runs_on, image, or container network")
+		}
+		if len(netHosts) > 0 {
+			return nil, fmt.Errorf("network allowlist cannot be combined with action.uses runs_on, image, or container network")
+		}
+		if len(runsOn) == 0 && image == "" && ov.ContainerNetwork != nil {
+			return nil, fmt.Errorf("action.network (boolean) requires runs_on or image")
+		}
+	}
+
+	include, err := parseCheckoutPaths("action.include", ov.Include)
+	if err != nil {
+		return nil, err
+	}
+	exclude, err := parseCheckoutPaths("action.exclude", ov.Exclude)
+	if err != nil {
+		return nil, err
+	}
+	caches, err := parseBashCaches(ov.Cache)
+	if err != nil {
+		return nil, err
+	}
+
+	var containerNet *bool
+	if ov.ContainerNetwork != nil {
+		v := *ov.ContainerNetwork
+		containerNet = &v
+	}
+
+	return &UsesAction{
+		Ref:              ref.Raw,
+		With:             with,
+		Size:             size,
+		RunsOn:           runsOn,
+		Image:            image,
+		Include:          include,
+		Exclude:          exclude,
+		Cache:            caches,
+		ContainerNetwork: containerNet,
+	}, nil
 }
 
 func parseSteps(rawSteps []rawStep, parent Automation) ([]StepSpec, error) {
@@ -279,8 +368,20 @@ func parseSteps(rawSteps []rawStep, parent Automation) ([]StepSpec, error) {
 				kinds++
 			}
 		}
+		stepOverrides := rawUsesOverrides{
+			Size:             rs.Size,
+			RunsOn:           rs.RunsOn,
+			Image:            rs.Image,
+			Include:          rs.Include,
+			Exclude:          rs.Exclude,
+			Cache:            rs.Cache,
+			ContainerNetwork: rs.ContainerNetwork,
+		}
 		if len(rs.With) > 0 && strings.TrimSpace(rs.Uses) == "" {
 			return nil, fmt.Errorf("step %s: with requires uses", id)
+		}
+		if stepOverrides.hasAny() && strings.TrimSpace(rs.Uses) == "" {
+			return nil, fmt.Errorf("step %s: execution overrides (size, runs_on, image, include, exclude, cache, container_network) require uses", id)
 		}
 		if kinds != 1 {
 			return nil, fmt.Errorf("step %s: must set exactly one of uses, bash, worker, or http", id)
@@ -288,7 +389,7 @@ func parseSteps(rawSteps []rawStep, parent Automation) ([]StepSpec, error) {
 		var act Action
 		switch {
 		case strings.TrimSpace(rs.Uses) != "":
-			uses, err := parseUsesAction(rs.Uses, rs.With)
+			uses, err := parseUsesAction(rs.Uses, rs.With, stepOverrides, network, egress)
 			if err != nil {
 				return nil, fmt.Errorf("step %s: %v", id, err)
 			}

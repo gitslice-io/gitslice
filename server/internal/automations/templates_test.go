@@ -278,3 +278,146 @@ func TestBindTemplateCapabilityCeilingsAndInputs(t *testing.T) {
 		t.Fatalf("unbound template input env should inherit: %+v", eff)
 	}
 }
+
+func TestBindTemplateBashExecutionOverrides(t *testing.T) {
+	tmplYAML := []byte(`version: 1
+description: CodeIntel SCIP template
+inputs:
+  setup_command:
+    type: string
+    default: ""
+network: [registry.npmjs.org]
+timeout: 15m
+action:
+  bash:
+    runtime: node
+    size: standard-1
+    checkout: folder
+    cache:
+      - key: tool-cache-v1
+        paths: [.tool-cache]
+    script: scripts/codeintel-scip.sh
+`)
+	tmpl, err := ParseTemplate(tmplYAML)
+	if err != nil {
+		t.Fatalf("ParseTemplate: %v", err)
+	}
+	loaded := &LoadedTemplate{
+		Ref:        UsesRef{Raw: "//gitslice/automations/codeintel-scip-ts@v2.2.0", Account: "gitslice", Folder: "/gitslice/automations", Name: "codeintel-scip-ts", ID: "automations/codeintel-scip-ts", Pin: "v2.2.0", PinKind: "tag"},
+		Automation: tmpl,
+		CommitID:   "sha256:abcdef012345",
+		RootTreeID: "tree_auto",
+	}
+
+	// 1. Hosted caller upgrades size and adds an extra allowed network host.
+	callerHostedYAML := []byte(`version: 1
+automations:
+  codeintel:
+    on: [push, manual]
+    network: [registry.npmjs.org, extra.example.com]
+    action:
+      uses: //gitslice/automations/codeintel-scip-ts@v2.2.0
+      size: standard-2
+      cache:
+        - key: pnpm-store
+          paths: [.pnpm-store]
+`)
+	fHosted, err := Parse(callerHostedYAML)
+	if err != nil {
+		t.Fatalf("Parse hosted caller: %v", err)
+	}
+	boundHosted, err := BindTemplate(fHosted.Automations["codeintel"], "okou-ai", loaded, nil, nil)
+	if err != nil {
+		t.Fatalf("BindTemplate hosted: %v", err)
+	}
+	if boundHosted.Automation.Action.Bash.Size != BashSizeStandard2 {
+		t.Fatalf("size = %q, want standard-2", boundHosted.Automation.Action.Bash.Size)
+	}
+	if len(boundHosted.Automation.Action.Bash.Cache) != 2 {
+		t.Fatalf("caches = %+v, want 2 merged caches", boundHosted.Automation.Action.Bash.Cache)
+	}
+	if len(boundHosted.Automation.Network) != 2 {
+		t.Fatalf("network = %+v, want template + caller extra host", boundHosted.Automation.Network)
+	}
+
+	// 2. Self-hosted caller overrides runs_on, image, network: true, include, cache, and timeout.
+	callerSelfHostedYAML := []byte(`version: 1
+automations:
+  android-codeintel:
+    on: [push, manual]
+    timeout: 25m
+    action:
+      uses: //gitslice/automations/codeintel-scip-ts@v2.2.0
+      runs_on: [ci]
+      image: ghcr.io/cirruslabs/android-sdk:35
+      network: true
+      include:
+        - /okou-ai/okou/ios/Okou/Resources/Fonts/Geist.ttf
+      cache:
+        - key: android-sdk
+          paths: [.android-sdk, .gradle-home]
+      with:
+        setup_command: bash scripts/setup-sdk.sh --accept-licenses
+`)
+	fSelf, err := Parse(callerSelfHostedYAML)
+	if err != nil {
+		t.Fatalf("Parse self-hosted caller: %v", err)
+	}
+	boundSelf, err := BindTemplate(fSelf.Automations["android-codeintel"], "okou-ai", loaded, nil, nil)
+	if err != nil {
+		t.Fatalf("BindTemplate self-hosted: %v", err)
+	}
+	if boundSelf.Automation.Timeout != 25*time.Minute {
+		t.Fatalf("self-hosted timeout = %v, want 25m", boundSelf.Automation.Timeout)
+	}
+	bash := boundSelf.Automation.Action.Bash
+	if bash.Runtime != "" || bash.Size != "" {
+		t.Fatalf("expected runtime/size cleared for self-hosted override, got runtime=%q size=%q", bash.Runtime, bash.Size)
+	}
+	if len(bash.RunsOn) != 1 || bash.RunsOn[0] != "ci" {
+		t.Fatalf("runs_on = %+v, want [ci]", bash.RunsOn)
+	}
+	if bash.Image != "ghcr.io/cirruslabs/android-sdk:35" || !bash.ContainerNetwork {
+		t.Fatalf("image=%q container_network=%v", bash.Image, bash.ContainerNetwork)
+	}
+	if len(bash.Include) != 1 || bash.Include[0] != "/okou-ai/okou/ios/Okou/Resources/Fonts/Geist.ttf" {
+		t.Fatalf("include = %+v", bash.Include)
+	}
+	if len(bash.Cache) != 2 {
+		t.Fatalf("cache = %+v, want 2 merged entries", bash.Cache)
+	}
+	if len(boundSelf.Automation.Network) != 0 || boundSelf.Automation.Egress != "" {
+		t.Fatalf("expected hosted network/egress cleared, got net=%+v egress=%q", boundSelf.Automation.Network, boundSelf.Automation.Egress)
+	}
+
+	// 3. Self-hosted caller omitting network: true when template requires network fails closed.
+	callerNoNetYAML := []byte(`version: 1
+automations:
+  bad:
+    on: [manual]
+    action:
+      uses: //gitslice/automations/codeintel-scip-ts@v2.2.0
+      runs_on: [ci]
+      image: ghcr.io/cirruslabs/android-sdk:35
+`)
+	fNoNet, err := Parse(callerNoNetYAML)
+	if err != nil {
+		t.Fatalf("Parse no-net caller: %v", err)
+	}
+	if _, err := BindTemplate(fNoNet.Automations["bad"], "okou-ai", loaded, nil, nil); err == nil || !strings.Contains(err.Error(), "action.network: true") {
+		t.Fatalf("expected action.network: true error, got %v", err)
+	}
+
+	// 4. Overrides on non-bash templates fail cleanly.
+	loadedWorker := &LoadedTemplate{
+		Ref: loaded.Ref,
+		Automation: Automation{
+			Action: Action{Kind: ActionWorker, Worker: "workers/notify.js"},
+		},
+		CommitID:   loaded.CommitID,
+		RootTreeID: loaded.RootTreeID,
+	}
+	if _, err := BindTemplate(fHosted.Automations["codeintel"], "okou-ai", loadedWorker, nil, nil); err == nil || !strings.Contains(err.Error(), "bash templates only") {
+		t.Fatalf("expected bash templates only error, got %v", err)
+	}
+}

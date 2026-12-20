@@ -167,39 +167,66 @@ func BindTemplate(caller Automation, callerAccount string, loaded *LoadedTemplat
 		effectiveReveal = appendUnique(effectiveReveal, slot)
 	}
 
+	uses := caller.Action.Uses
+	callerSelfHosted := uses != nil && (len(uses.RunsOn) > 0 || uses.Image != "" || (uses.ContainerNetwork != nil && *uses.ContainerNetwork))
+	tmplSelfHosted := tmpl.Action.Kind == ActionBash && tmpl.Action.Bash != nil && (tmpl.Action.Bash.HasRunsOn() || tmpl.Action.Bash.Image != "")
+
 	// 3. Network ceiling: cross-account callers must explicitly allow every host
 	// the template contacts; same-account callers may omit network: to inherit.
+	// Callers overriding a bash template onto a self-hosted runner (runs_on/image)
+	// satisfy template network requirements by opting into action.network: true.
 	var effectiveNetwork []string
-	if len(tmpl.Network) > 0 {
-		if sameAccount && len(caller.Network) == 0 {
-			effectiveNetwork = append([]string(nil), tmpl.Network...)
-		} else {
-			for _, host := range tmpl.Network {
-				if !hostCoveredBy(host, caller.Network) {
-					return ResolvedCall{}, fmt.Errorf("%w: template %s requires network host %s; allow it in network:", storage.ErrInvalid, loaded.Ref.Raw, host)
+	effectiveEgress := tmpl.Egress
+	if callerSelfHosted {
+		if len(tmpl.Network) > 0 && (uses.ContainerNetwork == nil || !*uses.ContainerNetwork) {
+			return ResolvedCall{}, fmt.Errorf("%w: template %s requires network access; set action.network: true when using runs_on/image", storage.ErrInvalid, loaded.Ref.Raw)
+		}
+		effectiveEgress = ""
+	} else {
+		if len(tmpl.Network) > 0 {
+			if sameAccount && len(caller.Network) == 0 {
+				effectiveNetwork = append([]string(nil), tmpl.Network...)
+			} else {
+				for _, host := range tmpl.Network {
+					if !hostCoveredBy(host, caller.Network) {
+						return ResolvedCall{}, fmt.Errorf("%w: template %s requires network host %s; allow it in network:", storage.ErrInvalid, loaded.Ref.Raw, host)
+					}
+					effectiveNetwork = appendUnique(effectiveNetwork, host)
 				}
+			}
+		}
+		// Preserve any additional network hosts explicitly granted by the caller
+		// (e.g. extra package registries needed by install_command / setup_command).
+		if !tmplSelfHosted {
+			for _, host := range caller.Network {
 				effectiveNetwork = appendUnique(effectiveNetwork, host)
 			}
+			if len(effectiveNetwork) > 0 && effectiveEgress == EgressOffline {
+				effectiveEgress = EgressHTTPGate
+			}
+		}
+
+		// 4. Egress ceiling: template cannot escalate to egress: direct without caller opt-in.
+		if effectiveEgress == EgressDirect && caller.Egress != EgressDirect {
+			return ResolvedCall{}, fmt.Errorf("%w: template %s requires egress: direct; caller must explicitly set egress: direct", storage.ErrInvalid, loaded.Ref.Raw)
 		}
 	}
 
-	// 4. Egress ceiling: template cannot escalate to egress: direct without caller opt-in.
-	effectiveEgress := tmpl.Egress
-	if effectiveEgress == EgressDirect && caller.Egress != EgressDirect {
-		return ResolvedCall{}, fmt.Errorf("%w: template %s requires egress: direct; caller must explicitly set egress: direct", storage.ErrInvalid, loaded.Ref.Raw)
-	}
-
-	// 5. Timeout ceiling: cap by caller timeout when explicitly specified.
+	// 5. Timeout ceiling: cap hosted templates by caller timeout when explicitly
+	// specified; self-hosted runner overrides honor the caller's explicit timeout
+	// (e.g. 25m Gradle/Android builds running on self-hosted hardware).
 	effectiveTimeout := tmpl.Timeout
-	if caller.TimeoutExplicit && caller.Timeout > 0 && (effectiveTimeout == 0 || caller.Timeout < effectiveTimeout) {
-		effectiveTimeout = caller.Timeout
+	if caller.TimeoutExplicit && caller.Timeout > 0 {
+		if callerSelfHosted || effectiveTimeout == 0 || caller.Timeout < effectiveTimeout {
+			effectiveTimeout = caller.Timeout
+		}
 	}
 
 	// 6. Inputs: interpolate action.with (${{ inputs.X }} and ${{ steps.ID.outputs.K }}),
 	// merge unbound runtime inputs, and validate against template InputSpecs.
 	mergedInputs := map[string]string{}
-	if caller.Action.Uses != nil {
-		for k, v := range caller.Action.Uses.With {
+	if uses != nil {
+		for k, v := range uses.With {
 			mergedInputs[k] = InterpolateExpressions(v, runtimeInputs, stepOutputs)
 		}
 	}
@@ -228,6 +255,77 @@ func BindTemplate(caller Automation, callerAccount string, loaded *LoadedTemplat
 	resolved.Timeout = effectiveTimeout
 	if caller.Retry > 0 {
 		resolved.Retry = caller.Retry
+	}
+	if uses != nil && uses.HasBashOverrides() {
+		if resolved.Action.Kind != ActionBash || resolved.Action.Bash == nil {
+			return ResolvedCall{}, fmt.Errorf("%w: template %s: action.uses execution overrides apply to bash templates only", storage.ErrInvalid, loaded.Ref.Raw)
+		}
+		bashCopy := *resolved.Action.Bash
+		if callerSelfHosted {
+			bashCopy.Runtime = ""
+			bashCopy.Size = ""
+			if len(uses.RunsOn) > 0 {
+				bashCopy.RunsOn = append([]string(nil), uses.RunsOn...)
+			}
+			if uses.Image != "" {
+				bashCopy.Image = uses.Image
+			}
+			if uses.ContainerNetwork != nil {
+				bashCopy.ContainerNetwork = *uses.ContainerNetwork
+			}
+		} else if uses.Size != "" {
+			if bashCopy.HasRunsOn() || bashCopy.Image != "" {
+				return ResolvedCall{}, fmt.Errorf("%w: template %s: action.size cannot be combined with self-hosted runs_on or image", storage.ErrInvalid, loaded.Ref.Raw)
+			}
+			bashCopy.Size = uses.Size
+		}
+		if len(uses.Include) > 0 {
+			if bashCopy.Checkout == BashCheckoutNone {
+				return ResolvedCall{}, fmt.Errorf("%w: template %s: action.include cannot be used with checkout: none", storage.ErrInvalid, loaded.Ref.Raw)
+			}
+			mergedInc := append([]string(nil), bashCopy.Include...)
+			for _, p := range uses.Include {
+				mergedInc = appendUnique(mergedInc, p)
+			}
+			bashCopy.Include = mergedInc
+		}
+		if len(uses.Exclude) > 0 {
+			if bashCopy.Checkout == BashCheckoutNone {
+				return ResolvedCall{}, fmt.Errorf("%w: template %s: action.exclude cannot be used with checkout: none", storage.ErrInvalid, loaded.Ref.Raw)
+			}
+			mergedExc := append([]string(nil), bashCopy.Exclude...)
+			for _, p := range uses.Exclude {
+				mergedExc = appendUnique(mergedExc, p)
+			}
+			bashCopy.Exclude = mergedExc
+		}
+		if len(uses.Cache) > 0 {
+			mergedCache := make([]BashCacheSpec, 0, len(bashCopy.Cache)+len(uses.Cache))
+			keyIdx := make(map[string]int, len(bashCopy.Cache)+len(uses.Cache))
+			for _, c := range bashCopy.Cache {
+				keyIdx[c.Key] = len(mergedCache)
+				mergedCache = append(mergedCache, BashCacheSpec{
+					Key:         c.Key,
+					RestoreKeys: append([]string(nil), c.RestoreKeys...),
+					Paths:       append([]string(nil), c.Paths...),
+				})
+			}
+			for _, c := range uses.Cache {
+				cloned := BashCacheSpec{
+					Key:         c.Key,
+					RestoreKeys: append([]string(nil), c.RestoreKeys...),
+					Paths:       append([]string(nil), c.Paths...),
+				}
+				if idx, exists := keyIdx[c.Key]; exists {
+					mergedCache[idx] = cloned
+				} else {
+					keyIdx[c.Key] = len(mergedCache)
+					mergedCache = append(mergedCache, cloned)
+				}
+			}
+			bashCopy.Cache = mergedCache
+		}
+		resolved.Action.Bash = &bashCopy
 	}
 	if resolved.Action.Kind == ActionHTTP && resolved.Action.HTTP != nil {
 		// Remap ${{ secrets.SLOT }} in template HTTP URL/headers to caller secret names.
