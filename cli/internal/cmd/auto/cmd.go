@@ -409,6 +409,7 @@ Before an automation lands, try it in one of two ways:
 	clibase.WithSchemaOutput[ValidateOutput](validateCmd)
 
 	var watchChangeset, watchRun, watchEvent string
+	var watchKinds []string
 	var watchFailFast, watchInbox, watchOnce, watchDirect bool
 	var watchTimeout time.Duration
 	watchCmd := &cobra.Command{
@@ -418,9 +419,13 @@ Before an automation lands, try it in one of two ways:
 live notification inbox using push events (reusing a running local runner's long
 connection when available, falling back to direct gRPC streaming).
 
+With --inbox, pass an optional [changeset] / --changeset and repeatable or
+comma-separated --kind filters (for example, --kind changeset.approved,changeset.ci_approved)
+to wait specifically for approval events without waking on unrelated notifications.
+
 Exits 0 when all watched runs pass/succeed (or when --inbox --once receives a
-notification), and exits non-zero with failing log tails when any run fails.`,
-		Args: clibase.MaxArgs(1, "gs auto watch [changeset] [--changeset <id>] [--run <arun_...|run_...>] [--event <kind>] [--fail-fast] [--timeout 30m] [--inbox] [--once] [--json]"),
+matching notification), and exits non-zero with failing log tails when any run fails.`,
+		Args: clibase.MaxArgs(1, "gs auto watch [changeset] [--changeset <id>] [--run <arun_...|run_...>] [--event <kind>] [--fail-fast] [--timeout 30m] [--inbox] [--kind <kind>...] [--once] [--json]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cs := strings.TrimSpace(watchChangeset)
 			if len(args) == 1 {
@@ -433,6 +438,7 @@ notification), and exits non-zero with failing log tails when any run fails.`,
 				Changeset: cs,
 				RunID:     strings.TrimSpace(watchRun),
 				EventKind: strings.TrimSpace(watchEvent),
+				Kinds:     watchKinds,
 				FailFast:  watchFailFast,
 				Timeout:   watchTimeout,
 				Inbox:     watchInbox,
@@ -441,13 +447,14 @@ notification), and exits non-zero with failing log tails when any run fails.`,
 			})
 		},
 	}
-	watchCmd.Flags().StringVar(&watchChangeset, "changeset", "", "watch checks and automation runs on this changeset (default: active workspace changeset)")
+	watchCmd.Flags().StringVar(&watchChangeset, "changeset", "", "watch checks/automations (or with --inbox, filter notifications) for this changeset")
 	watchCmd.Flags().StringVar(&watchRun, "run", "", "watch a specific automation run (arun_...) or check run (run_...)")
 	watchCmd.Flags().StringVar(&watchEvent, "event", "", "filter watched automation runs by event kind (for example, push for post-merge deploys)")
 	watchCmd.Flags().BoolVar(&watchFailFast, "fail-fast", false, "exit non-zero immediately on the first failed check or automation run")
 	watchCmd.Flags().DurationVar(&watchTimeout, "timeout", 30*time.Minute, "maximum time to wait before timing out (0 = no timeout)")
 	watchCmd.Flags().BoolVar(&watchInbox, "inbox", false, "stream live inbox notifications (approvals, CI approvals, landings)")
-	watchCmd.Flags().BoolVar(&watchOnce, "once", false, "with --inbox, exit 0 immediately after the first new notification arrives")
+	watchCmd.Flags().StringSliceVar(&watchKinds, "kind", nil, "with --inbox, filter notifications by kind (repeatable or comma-separated, e.g. changeset.approved,changeset.ci_approved)")
+	watchCmd.Flags().BoolVar(&watchOnce, "once", false, "with --inbox, exit 0 immediately after the first matching notification arrives")
 	watchCmd.Flags().BoolVar(&watchDirect, "direct", false, "bypass local runner event socket reuse and connect directly to WatchEvents")
 
 	autoCmd.AddCommand(lsCmd, runsCmd, showCmd, logsCmd, watchCmd, runCmd, rerunCmd, allowCmd, approveCICmd, cancelCmd, inspectCmd, validateCmd)

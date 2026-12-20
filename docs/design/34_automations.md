@@ -828,7 +828,7 @@ Two workflows allow testing draft automations without landing to `main`:
 - `gs auto runs [--changeset | --automation | --account | --event]` — list automation runs (and check status)
 - `gs auto show <run>` — inspect a run, outputs, and child steps
 - `gs auto logs [<run> | --changeset <cs> [name]] [--follow] [--tail N] [--grep <re>] [--context N]` — stream automation or linked runner check logs
-- `gs auto watch [changeset] [--run <id>] [--event push] [--fail-fast] [--inbox [--once]]` — stream push updates for checks, deploys, or inbox notifications ([44_agent_push_notifications.md](44_agent_push_notifications.md))
+- `gs auto watch [changeset] [--run <id>] [--event push] [--fail-fast] [--inbox [--changeset <id>] [--kind <kind>...] [--once]]` — stream push updates for checks, deploys, or filtered inbox notifications ([44_agent_push_notifications.md](44_agent_push_notifications.md))
 - `gs auto run <id> [--input k=v] [--follow] [--from-changeset <cs> | --local]` — trigger a manual or draft run
 - `gs auto rerun [<run> | [changeset] <name> | --failed]` — rerun an automation or check run
 - `gs auto allow [changeset] [--patchset <id>]` — allow folder secrets for an untrusted/draft patchset and rerun checks

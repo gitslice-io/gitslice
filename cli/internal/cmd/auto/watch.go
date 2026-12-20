@@ -21,6 +21,7 @@ type automationWatchOptions struct {
 	Changeset string
 	RunID     string
 	EventKind string
+	Kinds     []string
 	FailFast  bool
 	Timeout   time.Duration
 	Inbox     bool
@@ -97,10 +98,13 @@ func StartChangesetPushWakeup(app clibase.App, deps Deps, ctx context.Context, c
 
 func runWatch(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, in automationWatchOptions) error {
 	if in.Once && !in.Inbox {
-		return clibase.UserError("invalid_args", "--once can only be used with --inbox", "Usage: gs auto watch --inbox [--once] [--timeout 30m] [--json]")
+		return clibase.UserError("invalid_args", "--once can only be used with --inbox", "Usage: gs auto watch --inbox [--changeset <id>] [--kind <kind>...] [--once] [--timeout 30m] [--json]")
 	}
-	if in.Inbox && (in.Changeset != "" || in.RunID != "" || in.EventKind != "") {
-		return clibase.UserError("invalid_args", "--inbox cannot be combined with changeset, --run, or --event", "Use either --inbox or watch a changeset / --run.")
+	if len(buildWatchKindFilter(in.Kinds)) > 0 && !in.Inbox {
+		return clibase.UserError("invalid_args", "--kind can only be used with --inbox", "Usage: gs auto watch --inbox [--changeset <id>] [--kind changeset.approved,changeset.ci_approved] [--once] [--json]")
+	}
+	if in.Inbox && (in.RunID != "" || in.EventKind != "") {
+		return clibase.UserError("invalid_args", "--inbox cannot be combined with --run or --event", "Use --inbox (with optional --changeset / --kind) or watch a changeset / --run.")
 	}
 	if in.RunID != "" && in.Changeset != "" {
 		return clibase.UserError("invalid_args", "cannot pass both a changeset and --run", "Usage: gs auto watch --run <arun_...|run_...>")
@@ -127,6 +131,38 @@ func runWatch(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opti
 	})
 }
 
+func buildWatchKindFilter(raw []string) map[string]struct{} {
+	var out map[string]struct{}
+	for _, item := range raw {
+		for _, part := range strings.Split(item, ",") {
+			k := strings.ToLower(strings.TrimSpace(part))
+			if k == "" {
+				continue
+			}
+			if out == nil {
+				out = make(map[string]struct{})
+			}
+			out[k] = struct{}{}
+		}
+	}
+	return out
+}
+
+func matchesInboxNotification(n *corev1.Notification, filterChangesetID string, kindFilter map[string]struct{}) bool {
+	if n == nil {
+		return false
+	}
+	if filterChangesetID != "" && strings.TrimSpace(n.GetChangesetId()) != filterChangesetID {
+		return false
+	}
+	if len(kindFilter) > 0 {
+		if _, ok := kindFilter[strings.ToLower(strings.TrimSpace(n.GetKind()))]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // WatchNotificationOutput is the JSON output emitted for an inbox notification by `gs auto watch --inbox`.
 type WatchNotificationOutput struct {
 	ID          string `json:"id"`
@@ -140,6 +176,16 @@ type WatchNotificationOutput struct {
 }
 
 func watchInbox(app clibase.App, deps Deps, ctx context.Context, s clibase.Session, opts clibase.Options, in automationWatchOptions) error {
+	filterChangesetID := strings.TrimSpace(in.Changeset)
+	if filterChangesetID != "" && deps.ResolveChangesetID != nil {
+		resolved, err := deps.resolveChangesetID(app, s, filterChangesetID)
+		if err != nil {
+			return err
+		}
+		filterChangesetID = strings.TrimSpace(resolved)
+	}
+	kindFilter := buildWatchKindFilter(in.Kinds)
+
 	streamCtx, cancelStream := context.WithCancel(ctx)
 	defer cancelStream()
 	evCh, errCh := openPushEventStream(app, deps, streamCtx, s.Conn(), s.Config(), in.Direct, &corev1.WatchEventsRequest{
@@ -164,7 +210,7 @@ func watchInbox(app clibase.App, deps Deps, ctx context.Context, s clibase.Sessi
 					}
 				}
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					return clibase.UserError("watch_timeout", fmt.Sprintf("timed out after %s waiting for inbox notification", in.Timeout), "Increase --timeout or run without --timeout.")
+					return clibase.UserError("watch_timeout", fmt.Sprintf("timed out after %s waiting for matching inbox notification", in.Timeout), "Increase --timeout or run without --timeout.")
 				}
 				return nil
 			}
@@ -172,6 +218,9 @@ func watchInbox(app clibase.App, deps Deps, ctx context.Context, s clibase.Sessi
 				continue
 			}
 			n := ev.GetNotification()
+			if !matchesInboxNotification(n, filterChangesetID, kindFilter) {
+				continue
+			}
 			out := WatchNotificationOutput{
 				ID:          n.GetId(),
 				Kind:        n.GetKind(),
@@ -201,7 +250,7 @@ func watchInbox(app clibase.App, deps Deps, ctx context.Context, s clibase.Sessi
 			}
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return clibase.UserError("watch_timeout", fmt.Sprintf("timed out after %s waiting for inbox notification", in.Timeout), "Increase --timeout or run without --timeout.")
+				return clibase.UserError("watch_timeout", fmt.Sprintf("timed out after %s waiting for matching inbox notification", in.Timeout), "Increase --timeout or run without --timeout.")
 			}
 			return nil
 		}

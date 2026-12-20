@@ -63,7 +63,7 @@ Previously, agents had to poll unary RPCs or schedule external timers to detect 
 ### Layer 4: CLI Experience
 
 - **`gs auto watch [changeset]`** (`cli/internal/cmd/auto/watch.go`):
-  - Watches check runs and/or automation runs on a changeset (default: current workspace changeset), a specific `--run <arun_...|run_...>`, post-merge `--event push` runs, or live inbox notifications (`--inbox`, with optional `--once`).
+  - Watches check runs and/or automation runs on a changeset (default: current workspace changeset), a specific `--run <arun_...|run_...>`, post-merge `--event push` runs, or live inbox notifications (`--inbox`, with optional `[changeset]` / `--changeset <id>`, repeatable/comma-separated `--kind <kind>...` such as `changeset.approved,changeset.ci_approved`, and `--once`).
   - Supports `--fail-fast` (exit non-zero immediately on first failed run and print its log tail), `--timeout <duration>` (default `30m`), and `--json` (NDJSON events or final JSON summary).
   - Automatically reconnects with backoff on transient network interruptions and reconciles state from storage.
 - **`gs submit` / `gs create --submit` (`cli/internal/cmd/changeset/wait.go`):**
