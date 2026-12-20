@@ -221,7 +221,7 @@ func TestQueuedAutomationRunRingsDoorbellAndStandbyPollDetectsIt(t *testing.T) {
 	account := daemon.GetAccount()
 
 	// Create a queued runs_on automation run for this account.
-	if _, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{{
+	queuedRun := storage.AutomationRun{
 		ID:           "arun_standby_wake_1",
 		EventID:      "evt_standby_wake_1",
 		Account:      account,
@@ -232,12 +232,29 @@ func TestQueuedAutomationRunRingsDoorbellAndStandbyPollDetectsIt(t *testing.T) {
 		RunsOn:       "ci",
 		Status:       storage.AutomationRunQueued,
 		Spec:         []byte(`{"automation":{"action":{"kind":"bash","bash":{"runs_on":["ci"],"run":"echo ok"}}}}`),
-	}}); err != nil {
+	}
+	if _, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{queuedRun}); err != nil {
 		t.Fatalf("CreateAutomationRuns: %v", err)
 	}
 
-	// wakeAutomationRunners must ring the detached standby daemon's doorbell.
-	handlers.Runner.wakeAutomationRunners(ctx, account)
+	// Register a second detached runner on the same account with a non-matching
+	// label ("deploy"); neither wakeAutomationRunners nor StandbyPoll should wake it.
+	nonMatchingPoll, err := handlers.Runner.StandbyPoll(ctx, &corev1.StandbyPollRequest{
+		Name:         "standby-deploy-only",
+		Runtime:      automationDaemonRuntime,
+		DoorbellOpen: true,
+		Metadata:     &corev1.RunnerMetadata{Os: "linux", Arch: "amd64", Labels: []string{"deploy"}},
+	})
+	if err != nil {
+		t.Fatalf("StandbyPoll(non-matching): %v", err)
+	}
+	if nonMatchingPoll.GetPending() {
+		t.Fatal("expected StandbyPoll Pending=false for runner with non-matching label [deploy] when only [ci] run is queued")
+	}
+
+	// wakeAutomationRunners must ring the matching detached standby daemon's doorbell
+	// and skip the non-matching [deploy] daemon.
+	handlers.Runner.wakeAutomationRunners(ctx, queuedRun)
 	select {
 	case gotID := <-rung:
 		if gotID != poll1.GetDaemonId() {
@@ -246,8 +263,15 @@ func TestQueuedAutomationRunRingsDoorbellAndStandbyPollDetectsIt(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("expected wakeAutomationRunners to ring the detached standby runner's doorbell")
 	}
+	select {
+	case extraID := <-rung:
+		if extraID == nonMatchingPoll.GetDaemonId() {
+			t.Fatalf("wakeAutomationRunners unexpectedly rang non-matching [deploy] runner %s", extraID)
+		}
+	case <-time.After(150 * time.Millisecond):
+	}
 
-	// Subsequent StandbyPoll must report Pending=true so the daemon reconnects immediately.
+	// Subsequent StandbyPoll must report Pending=true so the matching daemon reconnects immediately.
 	poll2, err := handlers.Runner.StandbyPoll(ctx, &corev1.StandbyPollRequest{
 		Name:         "standby-auto",
 		Runtime:      automationDaemonRuntime,
@@ -272,6 +296,7 @@ func TestQueuedAutomationRunRingsDoorbellAndStandbyPollDetectsIt(t *testing.T) {
 			Name:         "bob-shared-runner",
 			Runtime:      automationDaemonRuntime,
 			DoorbellOpen: true,
+			Metadata:     &corev1.RunnerMetadata{Os: "linux", Arch: "amd64", Labels: []string{"ci"}},
 		})
 		if err != nil {
 			t.Fatalf("StandbyPoll(bob): %v", err)
@@ -279,7 +304,7 @@ func TestQueuedAutomationRunRingsDoorbellAndStandbyPollDetectsIt(t *testing.T) {
 		if err := mem.Agents.ExposeDaemon(ctx, bobPoll.GetDaemonId(), homeSlice.GetId(), optionalSubject(bobCtx)); err != nil {
 			t.Fatalf("ExposeDaemon(bob -> home): %v", err)
 		}
-		handlers.Runner.wakeAutomationRunners(ctx, account)
+		handlers.Runner.wakeAutomationRunners(ctx, queuedRun)
 		gotBob := false
 		deadline := time.After(3 * time.Second)
 		for !gotBob {

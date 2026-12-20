@@ -833,6 +833,7 @@ func (e *Engine) NewManualRun(ctx context.Context, account, triggerID, ref, chan
 		return nil, storage.ErrConflict
 	}
 	e.EnsureProjectedChecks(ctx, created[0])
+	e.notifyRunnerJobQueued(ctx, created[0])
 	if match.Automation.Concurrency == ConcurrencyCollapseQueued {
 		e.collapseQueued(ctx, account, match.ID, match.Automation.ConcurrencyGroup, created[0].ID)
 	}
@@ -874,5 +875,6 @@ func (e *Engine) Rerun(ctx context.Context, run storage.AutomationRun) (*storage
 		return nil, storage.ErrConflict
 	}
 	e.EnsureProjectedChecks(ctx, created[0])
+	e.notifyRunnerJobQueued(ctx, created[0])
 	return &created[0], nil
 }

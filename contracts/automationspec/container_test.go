@@ -55,3 +55,18 @@ func TestBashToCheckSpecAccountRelativeAndWorkspacePaths(t *testing.T) {
 		t.Fatalf("subLocal.MaterializePaths = %v, want %v", subLocal.MaterializePaths, want)
 	}
 }
+
+func TestBashToCheckSpecResolvesRelativeCachePaths(t *testing.T) {
+	bash := &BashAction{
+		Image: "node:22",
+		Cache: []BashCacheSpec{
+			{Key: "pnpm", Paths: []string{".pnpm-store", "/cache/global", "../escape/../../etc"}},
+		},
+	}
+
+	spec := BashToCheckSpec("okou-ai", "/okou-ai/okou/turbo", "turbo-test", "pnpm test", 5*time.Minute, bash, nil, false)
+	want := []string{"/workspace/okou/turbo/.pnpm-store", "/cache/global"}
+	if !reflect.DeepEqual(spec.Cache, want) {
+		t.Fatalf("spec.Cache = %v, want %v", spec.Cache, want)
+	}
+}

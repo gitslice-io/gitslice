@@ -258,7 +258,11 @@ func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibas
 				if job.Action == automationspec.ActionAgent || job.Agent != nil {
 					execErr = executeAgentRunnerJob(runCtx, client, baseURL, job, aOpts)
 				} else {
-					execErr = executeRunnerJobWithCache(runCtx, client, baseURL, job, objCache)
+					jobCtx, cancelJob := context.WithCancel(runCtx)
+					aOpts.ActiveRuns.Register(job.RunID, cancelJob)
+					execErr = executeRunnerJobWithCache(jobCtx, client, baseURL, job, objCache)
+					aOpts.ActiveRuns.Unregister(job.RunID)
+					cancelJob()
 				}
 				if execErr != nil && !opts.Quiet {
 					fmt.Fprintf(app.Stderr(), "run %s error: %v\n", job.RunID, execErr)

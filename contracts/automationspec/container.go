@@ -389,11 +389,26 @@ func BashToCheckSpec(account, folder, checkName, runCmd string, timeout time.Dur
 
 	var cachePaths []string
 	if bash != nil {
+		workspaceBase := "/workspace"
+		if wd := strings.TrimPrefix(path.Clean(workDir), "/"); wd != "" && wd != "." {
+			workspaceBase = path.Join("/workspace", wd)
+		}
 		for _, c := range bash.Cache {
 			for _, p := range c.Paths {
-				if strings.HasPrefix(strings.TrimSpace(p), "/") {
-					cachePaths = appendUnique(cachePaths, path.Clean(strings.TrimSpace(p)))
+				trimmed := strings.TrimSpace(p)
+				if trimmed == "" {
+					continue
 				}
+				if strings.HasPrefix(trimmed, "/") {
+					cachePaths = appendUnique(cachePaths, path.Clean(trimmed))
+					continue
+				}
+				rel := path.Clean(strings.ReplaceAll(trimmed, "\\", "/"))
+				if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+					continue
+				}
+				resolved := path.Join(workspaceBase, rel)
+				cachePaths = appendUnique(cachePaths, resolved)
 			}
 		}
 	}

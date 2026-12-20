@@ -474,7 +474,7 @@ func (h *Handlers) setAutomationEngine(engine *automations.Engine) {
 							},
 						},
 					})
-					runner.wakeAutomationRunners(ctx, queued.Account)
+					runner.wakeAutomationRunners(ctx, queued)
 				},
 				func(_ context.Context, canceled storage.AutomationRun, reason string) {
 					hub.Broadcast(&corev1.ServerMessage{

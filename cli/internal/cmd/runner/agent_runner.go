@@ -70,6 +70,15 @@ func (t *activeRunTracker) Cancel(runID string) bool {
 	return false
 }
 
+func (t *activeRunTracker) Count() int {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.cancels)
+}
+
 type pollAgentOptions struct {
 	Harnesses            []string
 	CustomCmd            string

@@ -67,9 +67,22 @@ func (s *RunnerService) StandbyPoll(ctx context.Context, req *corev1.StandbyPoll
 		}
 	}
 	if !pending && s.Automations != nil {
+		ownerSubject := subjectID
+		if owners, oerr := s.Agents.DaemonSubjects(ctx, []string{daemon.GetId()}); oerr == nil && owners[daemon.GetId()] != "" {
+			ownerSubject = owners[daemon.GetId()]
+		}
 		for _, acct := range daemonServedAccounts(ctx, daemon, s.Agents, s.Slices) {
-			if runs, listErr := s.Automations.ListQueuedRunnerRuns(ctx, acct, "", 1); listErr == nil && len(runs) > 0 {
-				pending = true
+			runs, listErr := s.Automations.ListQueuedRunnerRuns(ctx, acct, "", 50)
+			if listErr != nil {
+				continue
+			}
+			for _, run := range runs {
+				if daemonMatchesAutomationRun(daemon, ownerSubject, run) {
+					pending = true
+					break
+				}
+			}
+			if pending {
 				break
 			}
 		}

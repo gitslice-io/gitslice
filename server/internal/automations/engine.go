@@ -212,6 +212,12 @@ func (e *Engine) SetRunnerNotifier(onQueued func(context.Context, storage.Automa
 	e.onRunnerJobCanceled = onCanceled
 }
 
+func (e *Engine) notifyRunnerJobQueued(ctx context.Context, run storage.AutomationRun) {
+	if e != nil && e.onRunnerJobQueued != nil && run.RunsOn != "" && run.Status == storage.AutomationRunQueued {
+		e.onRunnerJobQueued(ctx, run)
+	}
+}
+
 // SetOnRunFinalized registers a cleanup callback invoked whenever any run
 // reaches a terminal status (used to immediately revoke ephemeral agent API keys).
 func (e *Engine) SetOnRunFinalized(fn func(context.Context, storage.AutomationRun)) {
@@ -660,9 +666,7 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 		}
 		for _, cr := range created {
 			e.EnsureProjectedChecks(ctx, cr)
-			if e.onRunnerJobQueued != nil && cr.RunsOn != "" && cr.Status == storage.AutomationRunQueued {
-				e.onRunnerJobQueued(ctx, cr)
-			}
+			e.notifyRunnerJobQueued(ctx, cr)
 		}
 		if len(collapseIdx) > 0 && len(created) > 0 {
 			collapseByKey := make(map[string]struct{}, len(collapseIdx))

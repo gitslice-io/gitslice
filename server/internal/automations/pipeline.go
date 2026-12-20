@@ -237,6 +237,7 @@ func (e *Engine) launchNextPipelineStep(ctx context.Context, parent storage.Auto
 		_, _ = e.stores.Automations.AppendAutomationRunLog(ctx, parent.ID, "stdout",
 			fmt.Sprintf("=== Step %d/%d: %s [%s] ===\n", i+1, total, stepLabel, started.ID))
 
+		e.notifyRunnerJobQueued(ctx, started)
 		e.dispatchRun(ctx, started)
 		return
 	}

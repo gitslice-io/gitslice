@@ -151,7 +151,11 @@ type Daemon struct {
 	// detaches into standby or wakes from the doorbell so it never sleeps on a
 	// stale push-connected interval.
 	OnStandbyChange func()
-	DaemonID        string // registered daemon id from server ack; guarded by mu
+	// ExternalBusy reports whether out-of-band runner work (such as active
+	// runs_on bash/agent automation jobs) is currently executing so the daemon
+	// never detaches into standby or auto-upgrades mid-job.
+	ExternalBusy func() bool
+	DaemonID     string // registered daemon id from server ack; guarded by mu
 	// InstanceID names this process to the server, which sends each check
 	// run to one process of a daemon (design/32 layer 3).
 	InstanceID string

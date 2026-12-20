@@ -303,6 +303,44 @@ func daemonMatchesRunTargets(d *corev1.AgentDaemon, ownerSubject string, targets
 	return false
 }
 
+// daemonMatchesAutomationRun reports whether daemon d could claim a queued
+// runs_on automation run based on its known labels, metadata, and agent
+// harnesses. Legacy daemons that have neither server labels nor runner
+// metadata reported yet are treated conservatively as eligible for bash runs.
+func daemonMatchesAutomationRun(d *corev1.AgentDaemon, ownerSubject string, run storage.AutomationRun) bool {
+	if d == nil || isEventsOnlyDaemonRuntime(d.GetRuntime()) {
+		return false
+	}
+	var spec automations.RunSpec
+	if len(run.Spec) > 0 {
+		_ = json.Unmarshal(run.Spec, &spec)
+	}
+	isAgent := run.Action == automations.ActionAgent || (spec.Automation.Action.Kind == automations.ActionAgent && spec.Automation.Action.Agent != nil)
+	var targets []string
+	requiredHarness := ""
+	switch {
+	case spec.Automation.Action.Kind == automations.ActionAgent && spec.Automation.Action.Agent != nil:
+		targets = spec.Automation.Action.Agent.RunsOn
+		requiredHarness = spec.Automation.Action.Agent.Harness
+	case spec.Automation.Action.Kind == automations.ActionBash && spec.Automation.Action.Bash != nil:
+		targets = spec.Automation.Action.Bash.RunsOn
+	}
+	if len(targets) == 0 && strings.TrimSpace(run.RunsOn) != "" {
+		for _, part := range strings.Split(run.RunsOn, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				targets = append(targets, trimmed)
+			}
+		}
+	}
+	hasKnownLabels := len(d.GetLabels()) > 0 || (d.GetMetadata() != nil && (len(d.GetMetadata().GetLabels()) > 0 || strings.TrimSpace(d.GetMetadata().GetOs()) != "" || strings.TrimSpace(d.GetMetadata().GetArch()) != ""))
+	if !hasKnownLabels && !isAgent {
+		// Older daemons that do not report metadata/labels on StandbyPoll may
+		// still pass --label at claim time; keep them eligible so they wake.
+		return true
+	}
+	return daemonMatchesRunTargets(d, ownerSubject, targets, isAgent, requiredHarness)
+}
+
 func formatCompactDaemonList(daemons []*corev1.AgentDaemon, includeAccount bool) string {
 	if len(daemons) == 0 {
 		return ""

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/core/objectid"
-	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/doorbell"
 	"gitslice.io/gitslice/server/storage"
 )
@@ -57,37 +56,47 @@ func (s *RunnerService) ringDaemon(ctx context.Context, daemonID string, queued 
 }
 
 // wakeAutomationRunners rings the doorbell for detached online runners serving
-// account (account-owned runners and account CI pool runners) when a runs_on
-// automation run is queued, so runners in standby wake immediately instead of
-// waiting for their next safety poll.
-func (s *RunnerService) wakeAutomationRunners(ctx context.Context, account string) {
+// queued.Account whose labels/harnesses match queued, so runners in standby
+// wake immediately without waking unrelated runners on the same account.
+func (s *RunnerService) wakeAutomationRunners(ctx context.Context, queued storage.AutomationRun) {
 	if s == nil || s.doorbell == nil || s.Agents == nil {
 		return
 	}
-	account = strings.TrimSpace(account)
+	account := strings.TrimSpace(queued.Account)
 	if account == "" {
 		return
 	}
+	daemons := accountAssociatedDaemons(ctx, account, s.Agents, s.Slices)
+	if len(daemons) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(daemons))
+	for _, d := range daemons {
+		if id := strings.TrimSpace(d.GetId()); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	owners, _ := s.Agents.DaemonSubjects(ctx, ids)
 	seen := map[string]struct{}{}
-	addCandidate := func(d *corev1.AgentDaemon) {
+	for _, d := range daemons {
 		if d == nil || d.GetStatus() != "online" || isEventsOnlyDaemonRuntime(d.GetRuntime()) {
-			return
+			continue
 		}
 		id := strings.TrimSpace(d.GetId())
 		if id == "" {
-			return
+			continue
 		}
 		if _, dup := seen[id]; dup {
-			return
+			continue
 		}
 		if s.hub != nil && len(s.hub.Conns(id)) > 0 {
-			return
+			continue
+		}
+		if !daemonMatchesAutomationRun(d, owners[id], queued) {
+			continue
 		}
 		seen[id] = struct{}{}
 		s.ringDaemon(ctx, id, 1)
-	}
-	for _, d := range accountAssociatedDaemons(ctx, account, s.Agents, s.Slices) {
-		addCandidate(d)
 	}
 }
 

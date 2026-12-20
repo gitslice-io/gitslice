@@ -414,3 +414,22 @@ func TestStandbyConfirmationPollCatchesCheckQueuedDuringDoorbellDial(t *testing.
 		t.Fatalf("polled %d times, want 2", got)
 	}
 }
+
+func TestExternalBusyBlocksChecksIdleAndDetach(t *testing.T) {
+	busy := true
+	d, _ := standbyDaemon(func(context.Context) (*corev1.StandbyPollResponse, error) {
+		return &corev1.StandbyPollResponse{DaemonId: "agent_busy", Pending: false}, nil
+	})
+	d.ExternalBusy = func() bool { return busy }
+
+	if d.ChecksIdle() {
+		t.Fatal("ChecksIdle() = true while ExternalBusy() is true, want false")
+	}
+	if res := d.TryDetach(context.Background()); res != DetachLater {
+		t.Fatalf("TryDetach() = %v while ExternalBusy() is true, want DetachLater", res)
+	}
+	busy = false
+	if !d.ChecksIdle() {
+		t.Fatal("ChecksIdle() = false after ExternalBusy() became false, want true")
+	}
+}

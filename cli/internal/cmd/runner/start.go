@@ -338,6 +338,9 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 			default:
 			}
 		}
+		daemon.ExternalBusy = func() bool {
+			return activeRuns.Count() > 0
+		}
 	}
 	if !in.EventsOnly {
 		concurrency := in.Concurrency

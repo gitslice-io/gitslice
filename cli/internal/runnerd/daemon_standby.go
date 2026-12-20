@@ -24,7 +24,7 @@ const (
 )
 
 func (d *Daemon) ChecksIdle() bool {
-	if d.activeCheckHandlers.Load() > 0 || d.HasEventSubscribers() {
+	if d.activeCheckHandlers.Load() > 0 || d.HasEventSubscribers() || (d.ExternalBusy != nil && d.ExternalBusy()) {
 		return false
 	}
 	d.mu.Lock()
@@ -91,7 +91,7 @@ func (d *Daemon) TryDetach(ctx context.Context) DetachResult {
 
 // ChecksIdleLocked must be called with d.mu held.
 func (d *Daemon) ChecksIdleLocked() bool {
-	if d.activeCheckHandlers.Load() > 0 || d.HasEventSubscribers() {
+	if d.activeCheckHandlers.Load() > 0 || d.HasEventSubscribers() || (d.ExternalBusy != nil && d.ExternalBusy()) {
 		return false
 	}
 	return len(d.checkRuns) == 0 && len(d.checkRunOutboxes) == 0

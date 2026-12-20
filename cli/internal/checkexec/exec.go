@@ -241,6 +241,16 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 	if len(spec.CapturePaths) == 0 && !hasWarmCachePaths(ctx) {
 		run.workspaceTmpfs = workspaceStageTmpfs(rt, cachePaths)
 	}
+	if run.workspaceTmpfs == "" && root != "" {
+		// Pre-create host mountpoint directories for caches nested under
+		// /workspace/... so rootful Docker does not create root-owned stub
+		// directories inside the non-root runner's temp workspace.
+		for _, cachePath := range cachePaths {
+			if rel, ok := strings.CutPrefix(cachePath, containerWorkspacePath+"/"); ok && rel != "" {
+				_ = os.MkdirAll(filepath.Join(root, filepath.FromSlash(rel)), 0o755)
+			}
+		}
+	}
 	if len(spec.Services) > 0 {
 		services, note, result, err := startServices(ctx, rt, spec)
 		if err != nil {
