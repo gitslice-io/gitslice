@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"strings"
 	"sync"
 	"testing"
 
@@ -650,5 +651,82 @@ func TestStreamSCIPAndCompileAndStoreSCIP(t *testing.T) {
 	}
 	if len(objects.getCalls) != 0 {
 		t.Fatalf("HasFile should hit cached manifest with 0 object fetches, got %d (%+v)", len(objects.getCalls), objects.getCalls)
+	}
+}
+
+func TestTier1FallbackKotlinAndSwift(t *testing.T) {
+	ctx := context.Background()
+	failureKT := []byte(`package com.okou.assistant
+
+enum class RecoveryFramework {
+    Codex,
+    Claude,
+    Antigravity,
+}
+`)
+	callerKT := []byte(`package com.okou.ui
+
+import com.okou.assistant.RecoveryFramework as RF
+
+fun pickFramework(): RF = RF.Claude
+`)
+	swiftSrc := []byte(`public enum RecoveryFramework {
+    case codex
+}
+func pick() -> RecoveryFramework { .codex }
+`)
+
+	failurePath := "/okou-ai/okou/android/app/src/main/kotlin/com/okou/assistant/AssistantFailure.kt"
+	callerPath := "/okou-ai/okou/android/app/src/main/kotlin/com/okou/ui/FailureScreen.kt"
+	swiftPath := "/okou-ai/okou/ios/Okou/Recovery.swift"
+
+	files := map[string][]byte{
+		failurePath: failureKT,
+		callerPath:  callerKT,
+		swiftPath:   swiftSrc,
+	}
+	env := FallbackEnv{
+		ReadFile: func(_ context.Context, p string) ([]byte, bool) {
+			b, ok := files[p]
+			return b, ok
+		},
+		ListDirFiles: func(_ context.Context, dir string) ([]string, error) {
+			if dir == "/okou-ai/okou/android/app/src/main/kotlin/com/okou/assistant" {
+				return []string{failurePath}, nil
+			}
+			return nil, nil
+		},
+	}
+
+	// 1. Same-file Kotlin enum class resolution (exact screenshot scenario).
+	occs := ExtractHeuristicOccurrences(failurePath, failureKT)
+	if len(occs) == 0 {
+		t.Fatal("expected clickable heuristic occurrences in Kotlin file")
+	}
+	res := ResolveHeuristic(ctx, failurePath, failureKT, 3, 12, "RecoveryFramework", 20, env)
+	if res == nil || len(res.Definitions) != 1 || res.Definitions[0].Path != failurePath || res.Definitions[0].StartLine != 3 {
+		t.Fatalf("Kotlin same-file ResolveHeuristic = %+v, want definition at %s:3", res, failurePath)
+	}
+	if !strings.Contains(res.HoverMarkdown, "```kotlin\nenum class RecoveryFramework\n```") {
+		t.Fatalf("unexpected Kotlin hover markdown: %q", res.HoverMarkdown)
+	}
+
+	// 2. Cross-file aliased Kotlin import resolution (`import com.okou.assistant.RecoveryFramework as RF`).
+	crossRes := ResolveHeuristic(ctx, callerPath, callerKT, 5, 22, "RF", 20, env)
+	if crossRes == nil || len(crossRes.Definitions) != 1 || crossRes.Definitions[0].Path != failurePath || crossRes.Definitions[0].StartLine != 3 {
+		t.Fatalf("Kotlin aliased cross-file ResolveHeuristic = %+v, want %s:3", crossRes, failurePath)
+	}
+
+	// 3. Swift heuristic occurrences and same-file resolution.
+	swiftOccs := ExtractHeuristicOccurrences(swiftPath, swiftSrc)
+	if len(swiftOccs) == 0 {
+		t.Fatal("expected clickable heuristic occurrences in Swift file")
+	}
+	swiftRes := ResolveHeuristic(ctx, swiftPath, swiftSrc, 4, 16, "RecoveryFramework", 20, env)
+	if swiftRes == nil || len(swiftRes.Definitions) != 1 || swiftRes.Definitions[0].StartLine != 1 {
+		t.Fatalf("Swift ResolveHeuristic = %+v, want line 1", swiftRes)
+	}
+	if !strings.Contains(swiftRes.HoverMarkdown, "```swift\n") {
+		t.Fatalf("unexpected Swift hover markdown: %q", swiftRes.HoverMarkdown)
 	}
 }

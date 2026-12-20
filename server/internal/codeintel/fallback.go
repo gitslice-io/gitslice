@@ -125,6 +125,10 @@ func formatHeuristicHover(ext, signature string) string {
 		lang = "python"
 	case "rs":
 		lang = "rust"
+	case "kt", "kts":
+		lang = "kotlin"
+	case "swift":
+		lang = "swift"
 	}
 	return "```" + lang + "\n" + sig + "\n```"
 }

@@ -89,6 +89,8 @@ func SupportsSymbols(filePath string) bool {
 		".py",
 		".rs",
 		".java", ".cs",
+		".kt", ".kts",
+		".swift",
 		".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh",
 		".proto":
 		return true
@@ -112,6 +114,10 @@ func ExtractSymbols(filePath string, src []byte) []Symbol {
 		return extractRustSymbols(filePath, src)
 	case ".java", ".cs":
 		return extractJavaCSharpSymbols(filePath, src)
+	case ".kt", ".kts":
+		return extractKotlinSymbols(filePath, src)
+	case ".swift":
+		return extractSwiftSymbols(filePath, src)
 	case ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh":
 		return extractCCppSymbols(filePath, src)
 	case ".proto":

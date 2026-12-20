@@ -67,6 +67,7 @@ var (
 	tsStarImportRe    = regexp.MustCompile(`^\s*import\s+\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+["']([^"']+)["']`)
 	pyFromAliasRe     = regexp.MustCompile(`^\s*from\s+(\.*[A-Za-z0-9_.]*)\s+import\s+(.+)$`)
 	rsUseSimpleRe     = regexp.MustCompile(`^\s*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+([A-Za-z0-9_:]+)(?:\s+as\s+([A-Za-z0-9_]+))?\s*;`)
+	ktImportAliasRe   = regexp.MustCompile(`^\s*import\s+([A-Za-z0-9_.]+)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*;?$`)
 )
 
 func resolveGenericHeuristic(
@@ -327,6 +328,29 @@ func parseGenericImportBindings(ext string, lines []string) []importedBinding {
 				out = append(out, importedBinding{localName: local, originalName: orig, moduleTarget: mod})
 			}
 		}
+	case ".kt", ".kts":
+		for _, line := range lines {
+			if m := ktImportAliasRe.FindStringSubmatch(line); len(m) >= 2 {
+				full := m[1]
+				alias := ""
+				if len(m) >= 3 {
+					alias = strings.TrimSpace(m[2])
+				}
+				parts := strings.Split(full, ".")
+				if len(parts) < 2 {
+					continue
+				}
+				orig := parts[len(parts)-1]
+				if orig == "*" || orig == "" {
+					continue
+				}
+				local := orig
+				if alias != "" {
+					local = alias
+				}
+				out = append(out, importedBinding{localName: local, originalName: orig, moduleTarget: full})
+			}
+		}
 	}
 	return out
 }
@@ -419,6 +443,53 @@ func resolveGenericImportPaths(ctx context.Context, filePath, ext, target string
 			if _, ok := env.ReadFile(ctx, p); ok {
 				candidates = append(candidates, p)
 			}
+		}
+	case ".kt", ".kts":
+		// Resolve `import com.pkg.Symbol` by walking up to the nearest
+		// kotlin/ or java/ source root and probing both <pkg>/<Symbol>.kt and
+		// sibling .kt files in <pkg>/ (Kotlin allows multiple top-level types
+		// in a file whose name differs from the symbol, e.g. AssistantFailure.kt).
+		parts := strings.Split(target, ".")
+		if len(parts) < 2 {
+			break
+		}
+		relFile := path.Join(parts...) + ".kt"
+		relPkgDir := path.Join(parts[:len(parts)-1]...)
+		seen := map[string]bool{}
+		addIfExists := func(p string) {
+			if seen[p] {
+				return
+			}
+			if _, ok := env.ReadFile(ctx, p); ok {
+				seen[p] = true
+				candidates = append(candidates, p)
+			}
+		}
+		cur := dir
+		for depth := 0; depth < 12 && cur != "" && cur != "."; depth++ {
+			base := path.Base(cur)
+			if base == "kotlin" || base == "java" {
+				addIfExists(path.Clean(path.Join(cur, relFile)))
+				if env.ListDirFiles != nil {
+					pkgDir := path.Clean(path.Join(cur, relPkgDir))
+					if files, err := env.ListDirFiles(ctx, pkgDir); err == nil {
+						for _, f := range files {
+							if strings.HasSuffix(strings.ToLower(f), ".kt") && !seen[f] {
+								seen[f] = true
+								candidates = append(candidates, f)
+							}
+						}
+					}
+				}
+				if len(candidates) > 0 {
+					break
+				}
+			}
+			parent := path.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
 		}
 	}
 	return candidates

@@ -529,8 +529,10 @@ var (
 
 	rsUseRe = regexp.MustCompile(`^(?:pub(?:\s*\([^)]*\))?\s+)?use\s+(.+?);`)
 
-	javaImportRe = regexp.MustCompile(`^import\s+(?:static\s+)?([A-Za-z0-9_.*]+)\s*;`)
-	csUsingRe    = regexp.MustCompile(`^using\s+(?:static\s+)?(?:([A-Za-z_][A-Za-z0-9_]*)\s*=\s*)?([A-Za-z0-9_.]+)\s*;`)
+	javaImportRe  = regexp.MustCompile(`^import\s+(?:static\s+)?([A-Za-z0-9_.*]+)\s*;`)
+	ktImportRe    = regexp.MustCompile(`^import\s+([A-Za-z0-9_.*]+)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*;?$`)
+	swiftImportRe = regexp.MustCompile(`^(?:@[A-Za-z_][A-Za-z0-9_]*\s+)*import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?([A-Za-z0-9_.]+)`)
+	csUsingRe     = regexp.MustCompile(`^using\s+(?:static\s+)?(?:([A-Za-z_][A-Za-z0-9_]*)\s*=\s*)?([A-Za-z0-9_.]+)\s*;`)
 
 	cppIncludeRe   = regexp.MustCompile(`^#\s*include\s*[<"]([^>"]+)[>"]`)
 	protoImportRe  = regexp.MustCompile(`^import\s+(?:(?:public|weak)\s+)?["']([^"']+)["']\s*;`)
@@ -672,8 +674,10 @@ func isPureImportLine(ext, trimmed string) bool {
 		return strings.HasPrefix(trimmed, "import ") || strings.HasPrefix(trimmed, "from ")
 	case ext == ".rs":
 		return strings.HasPrefix(trimmed, "use ") || (strings.HasPrefix(trimmed, "pub ") && strings.Contains(trimmed, " use "))
-	case ext == ".java", ext == ".cs":
-		return strings.HasPrefix(trimmed, "import ") || strings.HasPrefix(trimmed, "using ")
+	case ext == ".java", ext == ".cs", ext == ".kt", ext == ".kts":
+		return strings.HasPrefix(trimmed, "import ") || strings.HasPrefix(trimmed, "using ") || strings.HasPrefix(trimmed, "package ")
+	case ext == ".swift":
+		return strings.HasPrefix(trimmed, "import ") || (strings.HasPrefix(trimmed, "@") && strings.Contains(trimmed, " import "))
 	case ext == ".proto":
 		return strings.HasPrefix(trimmed, "import ")
 	default:
@@ -764,6 +768,34 @@ func extractLineImports(ext, filePath string, lineNum int, rawLine, trimmed stri
 			target := m[1]
 			name := ImportTargetBaseName(strings.TrimSuffix(target, ".*"))
 			return []Import{{Name: name, Target: target, Path: filePath, Line: lineNum, Column: col, Snippet: snippet}}
+		}
+
+	case ext == ".kt", ext == ".kts":
+		if m := ktImportRe.FindStringSubmatch(trimmed); len(m) >= 2 {
+			target := m[1]
+			clean := strings.TrimSuffix(target, ".*")
+			base := clean
+			if idx := strings.LastIndexByte(clean, '.'); idx >= 0 {
+				base = clean[idx+1:]
+			}
+			alias := ""
+			if len(m) >= 3 {
+				alias = strings.TrimSpace(m[2])
+			}
+			var out []Import
+			if base != "" {
+				out = append(out, Import{Name: base, Target: target, Path: filePath, Line: lineNum, Column: col, Snippet: snippet})
+			}
+			if alias != "" && alias != base {
+				out = append(out, Import{Name: alias, Target: target, Path: filePath, Line: lineNum, Column: col, Snippet: snippet})
+			}
+			return out
+		}
+
+	case ext == ".swift":
+		if m := swiftImportRe.FindStringSubmatch(trimmed); len(m) == 2 {
+			target := m[1]
+			return []Import{{Name: ImportTargetBaseName(target), Target: target, Path: filePath, Line: lineNum, Column: col, Snippet: snippet}}
 		}
 
 	case ext == ".cs":
@@ -1116,6 +1148,12 @@ var noiseIdents = map[string]bool{
 	"syntax": true, "message": true, "service": true, "rpc": true, "returns": true,
 	"repeated": true, "optional": true, "oneof": true, "option": true, "stream": true,
 	"bytes": true, "sint32": true, "sint64": true, "fixed32": true, "fixed64": true,
+	// Kotlin & Swift keywords
+	"val": true, "fun": true, "when": true, "data": true, "companion": true,
+	"lateinit": true, "suspend": true, "typealias": true, "init": true, "constructor": true,
+	"open": true, "reified": true, "vararg": true, "inner": true, "protocol": true,
+	"actor": true, "extension": true, "guard": true, "fileprivate": true,
+	"mutating": true, "associatedtype": true,
 }
 
 func isNoiseIdent(name string) bool {

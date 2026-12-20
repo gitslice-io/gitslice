@@ -329,10 +329,12 @@ timers (strictly idle-when-unused) across three unified precision tiers:
      resolve enclosing function locals/parameters first, then `pkgAlias.Ident`
      selectors against file imports and `go.mod` module paths, then
      same-package sibling files, and finally derived symbol index rankings.
-   - TypeScript/JavaScript, Python, and Rust files (`fallback_generic.go`)
-     resolve aliased relative and module imports
+   - TypeScript/JavaScript, Python, Rust, Kotlin, and Swift files
+     (`fallback_generic.go`, `contracts/codesearch/symbols_mobile.go`) resolve
+     aliased relative, module, and package imports
      (`import { X as Y } from "./mod"`, `from pkg.mod import X`,
-     `use crate::...`) before ranking same-directory and slice-wide symbols.
+     `use crate::...`, `import com.pkg.X as Y`) before ranking same-directory
+     and slice-wide symbols.
 
 ## 4. Query Patterns
 
