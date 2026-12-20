@@ -191,6 +191,39 @@ func (s *AgentStore) ListDaemonsExposedToSlice(ctx context.Context, sliceID stri
 	return out, nil
 }
 
+func (s *AgentStore) ListDaemonsExposedToSlices(ctx context.Context, sliceIDs []string) ([]*corev1.AgentDaemon, error) {
+	if len(sliceIDs) == 0 {
+		return nil, nil
+	}
+	wanted := make(map[string]bool, len(sliceIDs))
+	for _, id := range sliceIDs {
+		if id != "" {
+			wanted[id] = true
+		}
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	var out []*corev1.AgentDaemon
+	for id, exposed := range s.b.daemonExposures {
+		d := s.b.agentDaemons[id]
+		if d == nil {
+			continue
+		}
+		matched := false
+		for sliceID := range wanted {
+			if exposed[sliceID] {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			out = append(out, s.b.cloneDaemon(d))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
+	return out, nil
+}
+
 func (s *AgentStore) DaemonSubject(ctx context.Context, daemonID string) (string, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()

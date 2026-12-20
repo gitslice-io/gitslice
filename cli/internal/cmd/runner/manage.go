@@ -36,32 +36,38 @@ account, runners match runs_on labels directly without gs runner expose. With
 }
 
 func newExposeCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
-	return &cobra.Command{
-		Use:   "expose <runner> <slice>",
-		Short: "Share a runner across accounts so another account's slice can choose it",
-		Long: `Share a runner of yours with a slice in another account.
+	var labels []string
+	cmd := &cobra.Command{
+		Use:   "expose <runner> <account|slice>",
+		Short: "Share a runner across accounts so another account or slice can use it",
+		Long: `Share a runner of yours with another account (exposing to <account>/home) or
+a specific slice (<account>/<slice>).
 
 Within the same account, runners match runs_on labels directly (via
 gs runner start --account <acct> --label <label> or gs runner label) and do NOT
 need gs runner expose. Use expose only for cross-account sharing: once exposed,
-the owners and admins of that external slice can select it. You must be able to
-read the slice. gs runner unexpose withdraws cross-account sharing.`,
-		Args: clibase.ExactArgs(2, "gs runner expose <runner> <slice|account/slice>"),
+the owners and admins of that external account or slice can select it (and
+pass --label to attach purpose labels in the same command). You must be able to
+read the target slice. gs runner unexpose withdraws cross-account sharing.`,
+		Args: clibase.ExactArgs(2, "gs runner expose <runner> <account|slice|account/slice> [--label LABEL]..."),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runExpose(cmd.Context(), app, *opts, args[0], args[1], true)
+			return runExpose(cmd.Context(), app, *opts, args[0], args[1], labels, true)
 		},
 	}
+	cmd.Flags().StringArrayVar(&labels, "label", nil, "optional purpose label(s) to add to the runner at the same time (repeatable)")
+	return cmd
 }
 
 func newUnexposeCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	return &cobra.Command{
-		Use:   "unexpose <runner> <slice>",
-		Short: "Stop sharing a runner across accounts with a slice",
-		Long: `Withdraw cross-account sharing of a runner with a slice in another account.
-Within the same account, manage label routing with gs runner label instead.`,
-		Args: clibase.ExactArgs(2, "gs runner unexpose <runner> <slice|account/slice>"),
+		Use:   "unexpose <runner> <account|slice>",
+		Short: "Stop sharing a runner across accounts with an account or slice",
+		Long: `Withdraw cross-account sharing of a runner with another account (<account>/home)
+or a specific slice (<account>/<slice>). Within the same account, manage label
+routing with gs runner label instead.`,
+		Args: clibase.ExactArgs(2, "gs runner unexpose <runner> <account|slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runExpose(cmd.Context(), app, *opts, args[0], args[1], false)
+			return runExpose(cmd.Context(), app, *opts, args[0], args[1], nil, false)
 		},
 	}
 }
@@ -178,11 +184,40 @@ only manageable runner (or only online manageable runner).`,
 	return statsCmd
 }
 
+func daemonMatchesAccountFilter(daemon *corev1.AgentDaemon, filterAccount string) bool {
+	if filterAccount == "" {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(daemon.GetAccount()), filterAccount) {
+		return true
+	}
+	for _, acct := range daemon.GetCiAccounts() {
+		if strings.EqualFold(strings.TrimSpace(acct), filterAccount) {
+			return true
+		}
+	}
+	for _, ref := range daemon.GetCiSlices() {
+		if strings.EqualFold(strings.TrimSpace(ref.GetAccount()), filterAccount) {
+			return true
+		}
+	}
+	for _, ref := range daemon.GetExposedTo() {
+		if strings.EqualFold(strings.TrimSpace(ref.GetAccount()), filterAccount) {
+			return true
+		}
+	}
+	// Non-manageable daemons are only returned by ListRunners when explicitly
+	// exposed to the requested for_account / for_slice.
+	return !daemon.GetManageable()
+}
+
 func runStatus(ctx context.Context, app clibase.App, opts clibase.Options, filterAccount, forSlice string) error {
 	filterAccount = strings.TrimSpace(filterAccount)
 	var res *corev1.ListDaemonsResponse
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
-		request := &corev1.ListDaemonsRequest{}
+		request := &corev1.ListDaemonsRequest{
+			ForAccount: filterAccount,
+		}
 		if strings.TrimSpace(forSlice) != "" {
 			var err error
 			if request.ForSlice, err = s.ResolveSliceRef(forSlice, false); err != nil {
@@ -197,7 +232,7 @@ func runStatus(ctx context.Context, app clibase.App, opts clibase.Options, filte
 	}
 	out := StatusOutput{Daemons: make([]DaemonOutput, 0, len(res.GetDaemons()))}
 	for _, daemon := range res.GetDaemons() {
-		if filterAccount != "" && !strings.EqualFold(strings.TrimSpace(daemon.GetAccount()), filterAccount) {
+		if !daemonMatchesAccountFilter(daemon, filterAccount) {
 			continue
 		}
 		out.Daemons = append(out.Daemons, daemonToOutput(daemon))
@@ -221,7 +256,11 @@ func runStatus(ctx context.Context, app clibase.App, opts clibase.Options, filte
 		}
 		exposed := clibase.FirstNonEmpty(strings.Join(daemon.ExposedTo, ", "), "-")
 		if !daemon.Manageable {
-			exposed = "(exposed to you)"
+			if filterAccount != "" {
+				exposed = "(exposed to " + filterAccount + ")"
+			} else {
+				exposed = "(exposed to you)"
+			}
 		}
 		tags := make([]string, 0, len(daemon.Labels)+len(daemon.Groups))
 		seenTag := map[string]struct{}{}
@@ -251,6 +290,11 @@ func runStatus(ctx context.Context, app clibase.App, opts clibase.Options, filte
 			}
 		}
 		labels := clibase.FirstNonEmpty(strings.Join(tags, ","), "-")
+		ciTargets := make([]string, 0, len(daemon.CIAccounts)+len(daemon.CISlices))
+		for _, acct := range daemon.CIAccounts {
+			ciTargets = append(ciTargets, acct+"/*")
+		}
+		ciTargets = append(ciTargets, daemon.CISlices...)
 		statsCol := formatRunnerStatus24H(daemon.Stats24H)
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			daemon.ID,
@@ -263,7 +307,7 @@ func runStatus(ctx context.Context, app clibase.App, opts clibase.Options, filte
 			statsCol,
 			labels,
 			daemon.LastSeenAt,
-			clibase.FirstNonEmpty(strings.Join(daemon.CISlices, ", "), "-"),
+			clibase.FirstNonEmpty(strings.Join(ciTargets, ", "), "-"),
 			exposed,
 		)
 	}
@@ -594,10 +638,14 @@ func runRename(ctx context.Context, app clibase.App, opts clibase.Options, selec
 	return nil
 }
 
-// runExpose exposes a runner to a slice, or with expose false withdraws it.
-func runExpose(ctx context.Context, app clibase.App, opts clibase.Options, selector, sliceArg string, expose bool) error {
+// runExpose exposes a runner to a slice or account (<account>/home), or with
+// expose false withdraws it. When expose is true and extraLabels is non-empty,
+// those server-managed purpose labels are also added to the runner.
+func runExpose(ctx context.Context, app clibase.App, opts clibase.Options, selector, targetArg string, extraLabels []string, expose bool) error {
 	var updated *corev1.AgentDaemon
 	var ref *corev1.SliceRef
+	accountLevel := false
+	targetArg = strings.TrimSpace(targetArg)
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
 		res, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{})
 		if err != nil {
@@ -607,16 +655,62 @@ func runExpose(ctx context.Context, app clibase.App, opts clibase.Options, selec
 		if err != nil {
 			return err
 		}
-		ref, err = s.ResolveSliceRef(sliceArg, false)
+		applyExpose := func(sliceRef *corev1.SliceRef) (*corev1.AgentDaemon, error) {
+			if expose {
+				return s.Runner().ExposeRunner(s.Ctx(), &corev1.ExposeDaemonRequest{DaemonId: daemon.GetId(), Slice: sliceRef})
+			}
+			return s.Runner().UnexposeRunner(s.Ctx(), &corev1.UnexposeDaemonRequest{DaemonId: daemon.GetId(), Slice: sliceRef})
+		}
+
+		if strings.Contains(targetArg, "/") {
+			ref, err = s.ResolveSliceRef(targetArg, false)
+			if err != nil {
+				return err
+			}
+			updated, err = applyExpose(ref)
+		} else {
+			var resolveErr error
+			ref, resolveErr = s.ResolveSliceRef(targetArg, false)
+			if resolveErr == nil {
+				updated, err = applyExpose(ref)
+			}
+			if resolveErr != nil || grpcstatus.Code(err) == codes.NotFound {
+				acctRef := &corev1.SliceRef{
+					Account: strings.ToLower(targetArg),
+					Slice:   "home",
+				}
+				acctUpdated, acctErr := applyExpose(acctRef)
+				if acctErr == nil {
+					ref = acctRef
+					updated = acctUpdated
+					accountLevel = true
+					err = nil
+				} else if resolveErr != nil {
+					err = acctErr
+				}
+			}
+		}
 		if err != nil {
 			return err
 		}
-		if expose {
-			updated, err = s.Runner().ExposeRunner(s.Ctx(), &corev1.ExposeDaemonRequest{DaemonId: daemon.GetId(), Slice: ref})
-		} else {
-			updated, err = s.Runner().UnexposeRunner(s.Ctx(), &corev1.UnexposeDaemonRequest{DaemonId: daemon.GetId(), Slice: ref})
+		if expose && len(extraLabels) > 0 {
+			next := append([]string(nil), updated.GetLabels()...)
+			for _, raw := range extraLabels {
+				for _, part := range strings.Split(raw, ",") {
+					if trimmed := strings.TrimSpace(part); trimmed != "" {
+						next = append(next, trimmed)
+					}
+				}
+			}
+			updated, err = s.Runner().SetRunnerLabels(s.Ctx(), &corev1.SetDaemonLabelsRequest{
+				DaemonId: updated.GetId(),
+				Labels:   next,
+			})
+			if err != nil {
+				return err
+			}
 		}
-		return err
+		return nil
 	}); err != nil {
 		return err
 	}
@@ -628,7 +722,15 @@ func runExpose(ctx context.Context, app clibase.App, opts clibase.Options, selec
 	}
 	name := clibase.FirstNonEmpty(updated.GetDisplayName(), updated.GetName())
 	if expose {
-		fmt.Fprintf(app.Stdout(), "%s (%s) is exposed to %s: its owners and admins can choose it with gs slice set-runner\n", name, updated.GetId(), clibase.SliceRefLabel(ref))
+		if accountLevel {
+			fmt.Fprintf(app.Stdout(), "%s (%s) is exposed to account %s (%s): admins of %s can add it with gs account set-runner %s %s --add\n",
+				name, updated.GetId(), ref.GetAccount(), clibase.SliceRefLabel(ref), ref.GetAccount(), ref.GetAccount(), name)
+		} else {
+			fmt.Fprintf(app.Stdout(), "%s (%s) is exposed to %s: its owners and admins can choose it with gs slice set-runner\n", name, updated.GetId(), clibase.SliceRefLabel(ref))
+		}
+		if len(extraLabels) > 0 && len(updated.GetLabels()) > 0 {
+			fmt.Fprintf(app.Stdout(), "%s (%s) labels: %s\n", name, updated.GetId(), strings.Join(updated.GetLabels(), ", "))
+		}
 		return nil
 	}
 	fmt.Fprintf(app.Stdout(), "%s (%s) is no longer exposed to %s\n", name, updated.GetId(), clibase.SliceRefLabel(ref))

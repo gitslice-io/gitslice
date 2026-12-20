@@ -947,7 +947,10 @@ type AutomationRun struct {
 	StepIndex   int32  `protobuf:"varint,29,opt,name=step_index,json=stepIndex,proto3" json:"step_index,omitempty"`
 	StepId      string `protobuf:"bytes,30,opt,name=step_id,json=stepId,proto3" json:"step_id,omitempty"`
 	// Named outputs emitted by this run (gs.setOutput / gs-auto set-output).
-	Outputs       map[string]string `protobuf:"bytes,31,rep,name=outputs,proto3" json:"outputs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Outputs map[string]string `protobuf:"bytes,31,rep,name=outputs,proto3" json:"outputs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Diagnostic explanation when status is "queued" (for example why no online
+	// runner can claim a runs_on job, or waiting on concurrency).
+	QueueReason   string `protobuf:"bytes,32,opt,name=queue_reason,json=queueReason,proto3" json:"queue_reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1197,6 +1200,13 @@ func (x *AutomationRun) GetOutputs() map[string]string {
 		return x.Outputs
 	}
 	return nil
+}
+
+func (x *AutomationRun) GetQueueReason() string {
+	if x != nil {
+		return x.QueueReason
+	}
+	return ""
 }
 
 type ListAutomationsRequest struct {
@@ -4014,7 +4024,7 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"\x15AutomationFileProblem\x12\x16\n" +
 	"\x06folder\x18\x01 \x01(\tR\x06folder\x12\x12\n" +
 	"\x04file\x18\x02 \x01(\tR\x04file\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\"\xa8\t\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\"\xcb\t\n" +
 	"\rAutomationRun\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aaccount\x18\x02 \x01(\tR\aaccount\x12#\n" +
@@ -4056,7 +4066,8 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"\n" +
 	"step_index\x18\x1d \x01(\x05R\tstepIndex\x12\x17\n" +
 	"\astep_id\x18\x1e \x01(\tR\x06stepId\x12F\n" +
-	"\aoutputs\x18\x1f \x03(\v2,.gitslice.core.v1.AutomationRun.OutputsEntryR\aoutputs\x1a9\n" +
+	"\aoutputs\x18\x1f \x03(\v2,.gitslice.core.v1.AutomationRun.OutputsEntryR\aoutputs\x12!\n" +
+	"\fqueue_reason\x18  \x01(\tR\vqueueReason\x1a9\n" +
 	"\vInputsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a:\n" +

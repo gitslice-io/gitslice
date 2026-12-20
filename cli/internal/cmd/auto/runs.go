@@ -24,6 +24,8 @@ func formatAutomationRunLine(run AutomationRunOutput) string {
 	}
 	if run.Error != "" {
 		line += "\t" + oneLineSummary(run.Error)
+	} else if run.QueueReason != "" && strings.EqualFold(run.Status, "queued") {
+		line += "\t" + oneLineSummary(run.QueueReason)
 	}
 	return line
 }

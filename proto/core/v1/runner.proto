@@ -410,6 +410,10 @@ message ListDaemonsRequest {
   // exposed to this slice, when the caller owns or administers its account: the
   // daemons the caller can choose from as the slice's CI daemon.
   SliceRef for_slice = 1;
+  // for_account lists, besides the daemons the caller manages, cross-account
+  // daemons exposed to this account (or its slices) or enrolled in its CI
+  // pools, when the caller owns or administers the account.
+  string for_account = 2;
 }
 
 message ExposeDaemonRequest {

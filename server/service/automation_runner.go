@@ -36,7 +36,8 @@ type runnerClaimMetadata struct {
 }
 
 type runnerClaimRequest struct {
-	Account        string               `json:"account"`
+	Account        string               `json:"account,omitempty"`
+	Accounts       []string             `json:"accounts,omitempty"`
 	DaemonID       string               `json:"daemon_id,omitempty"`
 	Name           string               `json:"name,omitempty"`
 	Version        string               `json:"version,omitempty"`
@@ -122,9 +123,13 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 			return nil, merr
 		}
 		verifiedDaemonID = strings.ToLower(daemonID)
-		// Only honor server-managed labels from a daemon belonging to this
-		// account (never transplant labels from a personal or foreign daemon).
-		if strings.EqualFold(strings.TrimSpace(daemon.GetAccount()), account) {
+		// Trust server-managed labels only when the daemon belongs to this
+		// account, is explicitly enrolled in the account/slice CI pool by an
+		// account admin, or is exposed to the account by a caller who is an
+		// admin of this account (never transplant labels from an unapproved
+		// personal or foreign daemon).
+		enrolled, exposed := daemonAuthorizedForAccount(ctx, daemon, account, s.Agents, s.Slices)
+		if enrolled || (isAdmin && exposed) {
 			hasAccountDaemon = true
 			addTrusted(daemon.GetLabels()...)
 			addTrusted(daemon.GetName(), daemon.GetDisplayName())
@@ -134,14 +139,15 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 		}
 	} else if s.Agents != nil {
 		// Load server-managed labels from the standalone runner's daemon record(s)
-		// for this account so admin-assigned labels work for least-privilege agents.
+		// authorized for this account so admin-assigned labels work for least-privilege agents.
 		if daemons, derr := s.Agents.ListDaemons(ctx, subjectID); derr == nil {
 			reqName := strings.TrimSpace(req.Name)
 			for _, d := range daemons {
-				if !strings.EqualFold(d.GetAccount(), account) {
+				if reqName != "" && !strings.EqualFold(d.GetName(), reqName) {
 					continue
 				}
-				if reqName != "" && !strings.EqualFold(d.GetName(), reqName) {
+				enrolled, exposed := daemonAuthorizedForAccount(ctx, d, account, s.Agents, s.Slices)
+				if !enrolled && !(isAdmin && exposed) {
 					continue
 				}
 				hasAccountDaemon = true
@@ -237,34 +243,30 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 	}
 	var req runnerClaimRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
-		http.Error(w, "expected JSON body {account, daemon_id?, label?, labels?}", http.StatusBadRequest)
+		http.Error(w, "expected JSON body {account|accounts, daemon_id?, label?, labels?}", http.StatusBadRequest)
 		return
 	}
-	account := strings.TrimSpace(req.Account)
-	if account == "" {
-		http.Error(w, "account is required", http.StatusBadRequest)
-		return
-	}
-	caller, err := s.resolveRunnerCaller(r.Context(), account, subjectID, req)
-	if err != nil {
-		writeArchiveError(w, err)
-		return
-	}
-
-	// Non-admin callers must be a member of the account, own a runner registered
-	// under the account, or be explicitly targeted by a queued job in the account.
-	hasAccountAccess := caller.isAdmin || caller.hasAccountDaemon
-	if !hasAccountAccess {
-		if ok, aerr := canAuthorizeAccount(r.Context(), s.Auth, subjectID, account, authz.ActionRead); aerr == nil && ok {
-			hasAccountAccess = true
+	accounts := normalizeAccountSlugs(req.Account, req.Accounts)
+	if len(accounts) == 0 {
+		daemonID := strings.TrimSpace(req.DaemonID)
+		if daemonID == "" {
+			http.Error(w, "account is required", http.StatusBadRequest)
+			return
 		}
-	}
-	caller.hasAccountAccess = hasAccountAccess
-
-	candidates, err := s.Automations.ListQueuedRunnerRuns(r.Context(), account, "", 50)
-	if err != nil {
-		writeArchiveError(w, grpcError(err))
-		return
+		if s.Agents == nil {
+			http.Error(w, "agent daemon lookup is not configured", http.StatusServiceUnavailable)
+			return
+		}
+		daemon, _, merr := manageableDaemon(r.Context(), s.Auth, s.Agents, subjectID, daemonID)
+		if merr != nil {
+			writeArchiveError(w, merr)
+			return
+		}
+		accounts = daemonServedAccounts(r.Context(), daemon, s.Agents, s.Slices)
+		if len(accounts) == 0 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 	}
 
 	advertisedHarnesses := append([]string(nil), req.AgentHarnesses...)
@@ -272,48 +274,95 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 		advertisedHarnesses = append(advertisedHarnesses, req.Metadata.AgentHarnesses...)
 	}
 
-	matchedAny := false
-	for _, cand := range candidates {
-		var spec automations.RunSpec
-		if err := json.Unmarshal(cand.Spec, &spec); err != nil {
-			continue
+	anyAuthorized := false
+	type presenceRecord struct {
+		account string
+		caller  *runnerCallerIdentity
+	}
+	var presenceCandidates []presenceRecord
+
+	for _, account := range accounts {
+		caller, err := s.resolveRunnerCaller(r.Context(), account, subjectID, req)
+		if err != nil {
+			writeArchiveError(w, err)
+			return
 		}
-		isBash := spec.Automation.Action.Kind == automations.ActionBash
-		isAgent := spec.Automation.Action.Kind == automations.ActionAgent && spec.Automation.Action.Agent.HasRunsOn()
-		if !isBash && !isAgent {
-			continue
-		}
-		var targets []string
-		if isBash {
-			targets = spec.Automation.Action.Bash.RunsOn
-		} else {
-			if !callerMatchesAgentHarness(spec.Automation.Action.Agent.Harness, advertisedHarnesses) {
-				continue
-			}
-			targets = spec.Automation.Action.Agent.RunsOn
-		}
-		if !s.matchesRunsOn(r.Context(), caller, cand.Account, targets) {
-			continue
-		}
-		matchedAny = true
-		if spec.Automation.Concurrency == automations.ConcurrencySerial || spec.Automation.Concurrency == automations.ConcurrencyCollapseQueued {
-			if !s.Engine.CanStartSerialized(r.Context(), cand) {
-				continue
+
+		// Non-admin callers must be a member of the account, own a runner registered
+		// under or enrolled in the account, or be explicitly targeted by a queued job.
+		hasAccountAccess := caller.isAdmin || caller.hasAccountDaemon
+		if !hasAccountAccess {
+			if ok, aerr := canAuthorizeAccount(r.Context(), s.Auth, subjectID, account, authz.ActionRead); aerr == nil && ok {
+				hasAccountAccess = true
 			}
 		}
-		if active, err := s.Automations.CountActiveAutomationRuns(r.Context(), account); err != nil || active >= automations.MaxActivePerAccount {
-			break
-		}
-		claimed, err := s.Automations.ClaimAutomationRun(r.Context(), cand.ID, automations.LeaseFor(spec))
-		if errors.Is(err, storage.ErrConflict) {
-			continue
-		}
+		caller.hasAccountAccess = hasAccountAccess
+
+		candidates, err := s.Automations.ListQueuedRunnerRuns(r.Context(), account, "", 50)
 		if err != nil {
 			writeArchiveError(w, grpcError(err))
 			return
 		}
-		if isAgent {
-			job, err := s.prepareAgentRunnerJob(r.Context(), claimed, spec, caller, subjectID)
+
+		matchedAny := false
+		for _, cand := range candidates {
+			var spec automations.RunSpec
+			if err := json.Unmarshal(cand.Spec, &spec); err != nil {
+				continue
+			}
+			isBash := spec.Automation.Action.Kind == automations.ActionBash
+			isAgent := spec.Automation.Action.Kind == automations.ActionAgent && spec.Automation.Action.Agent.HasRunsOn()
+			if !isBash && !isAgent {
+				continue
+			}
+			var targets []string
+			if isBash {
+				targets = spec.Automation.Action.Bash.RunsOn
+			} else {
+				if !callerMatchesAgentHarness(spec.Automation.Action.Agent.Harness, advertisedHarnesses) {
+					continue
+				}
+				targets = spec.Automation.Action.Agent.RunsOn
+			}
+			if !s.matchesRunsOn(r.Context(), caller, cand.Account, targets) {
+				continue
+			}
+			matchedAny = true
+			if spec.Automation.Concurrency == automations.ConcurrencySerial || spec.Automation.Concurrency == automations.ConcurrencyCollapseQueued {
+				if !s.Engine.CanStartSerialized(r.Context(), cand) {
+					continue
+				}
+			}
+			if active, err := s.Automations.CountActiveAutomationRuns(r.Context(), account); err != nil || active >= automations.MaxActivePerAccount {
+				break
+			}
+			claimed, err := s.Automations.ClaimAutomationRun(r.Context(), cand.ID, automations.LeaseFor(spec))
+			if errors.Is(err, storage.ErrConflict) {
+				continue
+			}
+			if err != nil {
+				writeArchiveError(w, grpcError(err))
+				return
+			}
+			if isAgent {
+				job, err := s.prepareAgentRunnerJob(r.Context(), claimed, spec, caller, subjectID)
+				if err != nil {
+					reason := err.Error()
+					if updated, uerr := s.Automations.UpdateAutomationRun(r.Context(), claimed.ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{
+						Status: storage.AutomationRunErrored,
+						Error:  reason,
+					}); uerr == nil {
+						s.Engine.OnRunFinished(r.Context(), *updated)
+					}
+					writeArchiveError(w, grpcError(err))
+					return
+				}
+				s.recordStandaloneRunnerPresence(r.Context(), subjectID, caller, account, req)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(job)
+				return
+			}
+			resp, err := s.startResponse(r.Context(), claimed)
 			if err != nil {
 				reason := err.Error()
 				if updated, uerr := s.Automations.UpdateAutomationRun(r.Context(), claimed.ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{
@@ -322,74 +371,65 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 				}); uerr == nil {
 					s.Engine.OnRunFinished(r.Context(), *updated)
 				}
-				writeArchiveError(w, grpcError(err))
+				writeArchiveError(w, err)
 				return
+			}
+			caches, err := s.resolveBashCaches(r.Context(), claimed, spec)
+			if err != nil {
+				writeArchiveError(w, err)
+				return
+			}
+			s.Engine.MarkProjectedChecksRunning(r.Context(), *claimed)
+			bashSpec := spec.Automation.Action.Bash
+			job := RunnerJob{
+				RunID:              claimed.ID,
+				RunToken:           resp.GetRunToken(),
+				Action:             automations.ActionBash,
+				Account:            claimed.Account,
+				AutomationID:       claimed.AutomationID,
+				Folder:             claimed.Folder,
+				EventKind:          claimed.EventKind,
+				CommitID:           claimed.CommitID,
+				DefinitionCommitID: claimed.DefinitionCommitID,
+				TargetRef:          claimed.TargetRef,
+				EventJSON:          resp.GetEventJson(),
+				Script:             resp.GetBashScript(),
+				Checkout:           resp.GetBashCheckout(),
+				WorkingDir:         resp.GetBashWorkingDir(),
+				Env:                resp.GetBashEnv(),
+				Secrets:            resp.GetSecrets(),
+				Inputs:             resp.GetInputs(),
+				TimeoutMs:          resp.GetTimeoutMs(),
+				Caches:             caches,
+			}
+			if bashSpec != nil {
+				job.Image = bashSpec.Image
+				job.Build = bashSpec.Build
+				job.Setup = bashSpec.Setup
+				job.Services = bashSpec.ServiceSpecs
+				job.Memory = bashSpec.Memory
+				job.CPUs = bashSpec.CPUs
+				job.AllowNetwork = bashSpec.ContainerNetwork
 			}
 			s.recordStandaloneRunnerPresence(r.Context(), subjectID, caller, account, req)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(job)
 			return
 		}
-		resp, err := s.startResponse(r.Context(), claimed)
-		if err != nil {
-			reason := err.Error()
-			if updated, uerr := s.Automations.UpdateAutomationRun(r.Context(), claimed.ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{
-				Status: storage.AutomationRunErrored,
-				Error:  reason,
-			}); uerr == nil {
-				s.Engine.OnRunFinished(r.Context(), *updated)
-			}
-			writeArchiveError(w, err)
-			return
+
+		if hasAccountAccess || matchedAny {
+			anyAuthorized = true
+			presenceCandidates = append(presenceCandidates, presenceRecord{account: account, caller: caller})
 		}
-		caches, err := s.resolveBashCaches(r.Context(), claimed, spec)
-		if err != nil {
-			writeArchiveError(w, err)
-			return
-		}
-		s.Engine.MarkProjectedChecksRunning(r.Context(), *claimed)
-		bashSpec := spec.Automation.Action.Bash
-		job := RunnerJob{
-			RunID:              claimed.ID,
-			RunToken:           resp.GetRunToken(),
-			Action:             automations.ActionBash,
-			Account:            claimed.Account,
-			AutomationID:       claimed.AutomationID,
-			Folder:             claimed.Folder,
-			EventKind:          claimed.EventKind,
-			CommitID:           claimed.CommitID,
-			DefinitionCommitID: claimed.DefinitionCommitID,
-			TargetRef:          claimed.TargetRef,
-			EventJSON:          resp.GetEventJson(),
-			Script:             resp.GetBashScript(),
-			Checkout:           resp.GetBashCheckout(),
-			WorkingDir:         resp.GetBashWorkingDir(),
-			Env:                resp.GetBashEnv(),
-			Secrets:            resp.GetSecrets(),
-			Inputs:             resp.GetInputs(),
-			TimeoutMs:          resp.GetTimeoutMs(),
-			Caches:             caches,
-		}
-		if bashSpec != nil {
-			job.Image = bashSpec.Image
-			job.Build = bashSpec.Build
-			job.Setup = bashSpec.Setup
-			job.Services = bashSpec.ServiceSpecs
-			job.Memory = bashSpec.Memory
-			job.CPUs = bashSpec.CPUs
-			job.AllowNetwork = bashSpec.ContainerNetwork
-		}
-		s.recordStandaloneRunnerPresence(r.Context(), subjectID, caller, account, req)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(job)
-		return
 	}
 
-	if !hasAccountAccess && !matchedAny {
-		http.Error(w, "access denied: caller is not an authorized automation agent for "+account, http.StatusForbidden)
+	if !anyAuthorized {
+		http.Error(w, "access denied: caller is not an authorized automation agent for "+strings.Join(accounts, ", "), http.StatusForbidden)
 		return
 	}
-	s.recordStandaloneRunnerPresence(r.Context(), subjectID, caller, account, req)
+	for _, rec := range presenceCandidates {
+		s.recordStandaloneRunnerPresence(r.Context(), subjectID, rec.caller, rec.account, req)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -308,6 +308,7 @@ type AgentStore interface {
 	DaemonExposedTo(ctx context.Context, daemonID, sliceID string) (bool, error)
 	ListDaemonExposures(ctx context.Context, daemonIDs []string) (map[string][]string, error)
 	ListDaemonsExposedToSlice(ctx context.Context, sliceID string) ([]*corev1.AgentDaemon, error)
+	ListDaemonsExposedToSlices(ctx context.Context, sliceIDs []string) ([]*corev1.AgentDaemon, error)
 }
 
 // ObjectGCBackend is optionally implemented by storage backends that support

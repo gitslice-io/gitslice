@@ -473,10 +473,19 @@ func (s *SliceService) SetSliceCIDaemon(ctx context.Context, req *corev1.SetSlic
 				return nil, grpcError(err)
 			}
 		case status.Code(err) == codes.NotFound:
-			// Not theirs: it must be exposed to this slice by its owner.
+			// Not theirs: it must be exposed to this slice (or to the account's
+			// home slice for account-level sharing) by its owner.
 			exposed, exposedErr := s.Agents.DaemonExposedTo(ctx, daemonID, current.Id)
 			if exposedErr != nil {
 				return nil, grpcError(exposedErr)
+			}
+			if !exposed {
+				if homeID := accountHomeSliceID(ctx, s.Slices, current.GetRef().GetAccount()); homeID != "" && homeID != current.Id {
+					exposed, exposedErr = s.Agents.DaemonExposedTo(ctx, daemonID, homeID)
+					if exposedErr != nil {
+						return nil, grpcError(exposedErr)
+					}
+				}
 			}
 			if !exposed {
 				return nil, err
@@ -560,7 +569,30 @@ func (s *SliceService) SetAccountCIDaemon(ctx context.Context, req *corev1.SetAc
 		if s.Agents == nil {
 			return nil, status.Error(codes.FailedPrecondition, "agent daemons are not available")
 		}
-		if _, _, err := manageableDaemon(ctx, s.Auth, s.Agents, subjectID, daemonID); err != nil {
+		_, _, err := manageableDaemon(ctx, s.Auth, s.Agents, subjectID, daemonID)
+		switch {
+		case err == nil:
+			// Auto-expose manageable daemons to <account>/home so setting an
+			// account runner is a single step (matching SetSliceCIDaemon).
+			if homeID := accountHomeSliceID(ctx, s.Slices, account); homeID != "" {
+				if expErr := s.Agents.ExposeDaemon(ctx, daemonID, homeID, subjectID); expErr != nil {
+					return nil, grpcError(expErr)
+				}
+			}
+		case status.Code(err) == codes.NotFound:
+			// Not managed by caller: allow if its owner exposed it to <account>/home.
+			exposed := false
+			if homeID := accountHomeSliceID(ctx, s.Slices, account); homeID != "" {
+				var exposedErr error
+				exposed, exposedErr = s.Agents.DaemonExposedTo(ctx, daemonID, homeID)
+				if exposedErr != nil {
+					return nil, grpcError(exposedErr)
+				}
+			}
+			if !exposed {
+				return nil, err
+			}
+		default:
 			return nil, err
 		}
 	}

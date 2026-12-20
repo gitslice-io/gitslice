@@ -26,6 +26,7 @@ import (
 type StartOptions struct {
 	Name                   string
 	Account                string
+	Accounts               []string
 	Labels                 []string
 	AgentHarnesses         []string
 	AgentCmd               string
@@ -66,12 +67,16 @@ func newStartCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.C
 Primary recommended flow (account-scoped, label-routed):
   gs runner start --account <account> --label <label>
 
+Pass --account multiple times (or comma-separated) to serve multiple accounts
+from a single runner, or omit --account to automatically serve every account
+this runner is enrolled in or exposed to.
+
 Within the same account, automations and checks with runs_on: [<label>] route
 directly to matching labeled runners without calling gs runner expose. You can
 also manage server-side trusted labels at any time with gs runner label.
 
 Pass --events-only for a lightweight push-event listener (no Docker/Podman).`,
-		Args: clibase.NoArgs("gs runner start [--account ACCOUNT] [--label LABEL]... [--name NAME] [--events-only] [--once] [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--container-runtime auto|docker|podman|container] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--events-socket PATH|none] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
+		Args: clibase.NoArgs("gs runner start [--account ACCOUNT]... [--label LABEL]... [--name NAME] [--events-only] [--once] [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--container-runtime auto|docker|podman|container] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--events-socket PATH|none] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start.DetachSet = cmd.Flags().Changed("detach-after")
 			start.PollIntervalSet = cmd.Flags().Changed("poll-interval")
@@ -86,7 +91,7 @@ Pass --events-only for a lightweight push-event listener (no Docker/Podman).`,
 	startCmd.Flags().StringVar(&start.Name, "name", start.Name, "name the runner registers with; starting again with the same name finds the same runner, with the slices that use it and the name gs runner rename gave it")
 	startCmd.Flags().BoolVar(&start.EventsOnly, "events-only", false, "listen for push events over a persistent connection without executing CI checks (no Docker/Podman required; recommended default for coding agents)")
 	startCmd.Flags().BoolVar(&start.Once, "once", false, "run a single CI check batch or runs_on job and exit (ephemeral mode for disposable VMs or autoscaled containers)")
-	startCmd.Flags().StringVar(&start.Account, "account", "", "account to execute CI checks and runs_on jobs for (recommended: pair with --label; env GITSLICE_RUNNER_ACCOUNT)")
+	startCmd.Flags().StringArrayVar(&start.Accounts, "account", nil, "account(s) to execute CI checks and runs_on jobs for (repeatable or comma-separated; omit to auto-serve enrolled/exposed accounts; env GITSLICE_RUNNER_ACCOUNT)")
 	startCmd.Flags().StringArrayVar(&start.Labels, "label", nil, "runner label(s) matched by runs_on within --account (repeatable, no gs runner expose needed; env GITSLICE_RUNNER_LABELS)")
 	startCmd.Flags().StringArrayVar(&start.AgentHarnesses, "agent-harness", nil, "opt in to executing local action.agent jobs for one or more harnesses (auto, claude, codex, opencode, agy, custom; env GITSLICE_AGENT_HARNESS)")
 	startCmd.Flags().StringVar(&start.AgentCmd, "agent-cmd", "", "custom headless agent command template when using --agent-harness custom (env GITSLICE_AGENT_CMD)")
@@ -114,7 +119,8 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	if in.EventsOnly && in.Once {
 		return clibase.UserError("invalid_args", "--once cannot be combined with --events-only", "Use --once for ephemeral CI/automation runners that execute one job and exit.")
 	}
-	if in.EventsOnly && strings.TrimSpace(in.Account) != "" {
+	explicitAccounts := runnerd.NormalizeRunnerAccounts(in.Account, in.Accounts)
+	if in.EventsOnly && len(explicitAccounts) > 0 {
 		return clibase.UserError("invalid_args", "--events-only cannot be combined with --account", "Omit --events-only if you want this runner to execute CI checks and runs_on jobs.")
 	}
 	agentCfg, err := resolveAgentFlagConfig(agentFlagInput{
@@ -225,11 +231,11 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	pollCtx, cancelPoll := context.WithCancel(runCtx)
 	defer cancelPoll()
 
-	runnerAccount := ""
+	var runnerAccounts []string
 	if !in.EventsOnly {
-		runnerAccount = strings.TrimSpace(in.Account)
-		if runnerAccount == "" {
-			runnerAccount = strings.TrimSpace(os.Getenv("GITSLICE_RUNNER_ACCOUNT"))
+		runnerAccounts = explicitAccounts
+		if len(runnerAccounts) == 0 {
+			runnerAccounts = runnerd.NormalizeRunnerAccounts(os.Getenv("GITSLICE_RUNNER_ACCOUNT"), nil)
 		}
 	}
 	runnerLabels := append([]string(nil), in.Labels...)
@@ -245,11 +251,11 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 
 	wakeCh := make(chan struct{}, 1)
 	activeRuns := newActiveRunTracker()
-	host := buildHostCallbacks(app, deps, cfg, opts, runnerAccount, runnerLabels)
+	host := buildHostCallbacks(app, deps, cfg, opts, runnerAccounts, runnerLabels)
 	var daemon *runnerd.Daemon
 	var runnerOnce sync.Once
 	var runnerWG sync.WaitGroup
-	if runnerAccount != "" {
+	if !in.EventsOnly {
 		origReportOnline := host.ReportOnline
 		host.ReportOnline = func(daemonID string) error {
 			runnerOnce.Do(func() {
@@ -266,7 +272,7 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 						}
 					}
 					useProxy := agentCfg.Proxy
-					_ = runPollLoop(pollCtx, app, deps, opts, cfg, runnerAccount, daemonID, runnerLabels, in.PollInterval, false, "", nil, onJobDone, pollAgentOptions{
+					_ = runPollLoop(pollCtx, app, deps, opts, cfg, runnerAccounts, daemonID, runnerLabels, in.PollInterval, false, "", nil, onJobDone, pollAgentOptions{
 						Harnesses:            agentCfg.Harnesses,
 						CustomCmd:            agentCfg.CustomCmd,
 						Sandbox:              agentCfg.Sandbox,
@@ -311,9 +317,9 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	daemon.AgentProxy = agentCfg.Proxy
 	daemon.AgentMemory = agentCfg.Memory
 	daemon.AgentCPUs = agentCfg.CPUs
-	if runnerAccount != "" {
+	if !in.EventsOnly {
 		daemon.OnRunnerJobReady = func(notice *corev1.RunnerJobReady) {
-			if notice != nil && !strings.EqualFold(notice.GetAccount(), runnerAccount) {
+			if notice != nil && len(runnerAccounts) > 0 && !containsAccountFold(runnerAccounts, notice.GetAccount()) {
 				return
 			}
 			select {
@@ -357,7 +363,21 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	return runErr
 }
 
-func buildHostCallbacks(app clibase.App, deps Deps, cfg workspace.UserConfig, opts clibase.Options, account string, labels []string) runnerd.HostCallbacks {
+func containsAccountFold(accounts []string, target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return true
+	}
+	for _, acct := range accounts {
+		if strings.EqualFold(strings.TrimSpace(acct), target) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildHostCallbacks(app clibase.App, deps Deps, cfg workspace.UserConfig, opts clibase.Options, accounts []string, labels []string) runnerd.HostCallbacks {
+	accounts = runnerd.NormalizeRunnerAccounts("", accounts)
 	return runnerd.HostCallbacks{
 		ServerAddr:          cfg.ServerAddr,
 		Token:               cfg.Token,
@@ -395,8 +415,9 @@ func buildHostCallbacks(app clibase.App, deps Deps, cfg workspace.UserConfig, op
 					"daemon_id": daemonID,
 					"status":    "online",
 				}
-				if account != "" {
-					payload["account"] = account
+				if len(accounts) > 0 {
+					payload["account"] = accounts[0]
+					payload["accounts"] = accounts
 				}
 				if len(labels) > 0 {
 					payload["labels"] = labels
@@ -405,11 +426,17 @@ func buildHostCallbacks(app clibase.App, deps Deps, cfg workspace.UserConfig, op
 			}
 			if !opts.Quiet {
 				switch {
-				case account != "" && len(labels) > 0:
+				case len(accounts) == 1 && len(labels) > 0:
 					fmt.Fprintf(app.Stdout(), "runner %s online (account %s, labels: %s; matches runs_on within %s without gs runner expose)\n",
-						daemonID, account, strings.Join(labels, ", "), account)
-				case account != "" && len(labels) == 0:
-					fmt.Fprintf(app.Stdout(), "runner %s online (account %s)\n", daemonID, account)
+						daemonID, accounts[0], strings.Join(labels, ", "), accounts[0])
+				case len(accounts) > 1 && len(labels) > 0:
+					acctList := strings.Join(accounts, ", ")
+					fmt.Fprintf(app.Stdout(), "runner %s online (accounts %s, labels: %s; matches runs_on within %s)\n",
+						daemonID, acctList, strings.Join(labels, ", "), acctList)
+				case len(accounts) == 1 && len(labels) == 0:
+					fmt.Fprintf(app.Stdout(), "runner %s online (account %s)\n", daemonID, accounts[0])
+				case len(accounts) > 1 && len(labels) == 0:
+					fmt.Fprintf(app.Stdout(), "runner %s online (accounts %s)\n", daemonID, strings.Join(accounts, ", "))
 				case len(labels) > 0:
 					fmt.Fprintf(app.Stdout(), "runner %s online (labels: %s)\n", daemonID, strings.Join(labels, ", "))
 				default:
@@ -474,6 +501,7 @@ func maybeHintRunnerInstall(app clibase.App, deps Deps, opts clibase.Options, in
 	installOpts := runnerd.InstallOptions{
 		Name:             in.Name,
 		Account:          in.Account,
+		Accounts:         in.Accounts,
 		Labels:           in.Labels,
 		AgentHarnesses:   in.AgentHarnesses,
 		AgentCmd:         in.AgentCmd,
@@ -507,9 +535,11 @@ Linux, launchd on macOS).
 Primary recommended flow (account-scoped, label-routed):
   gs runner install --account <account> --label <label>
 
-Within the same account, runners match runs_on: [<label>] directly without
-calling gs runner expose. Reserve gs runner expose for cross-account sharing.`,
-		Args: clibase.NoArgs("gs runner install [--account ACCOUNT] [--label LABEL]... [--name NAME] [--events-only] [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--concurrency N] [--container-runtime auto|docker|podman|container] [--poll-interval DURATION] [--detach-after DURATION] [--no-auto-upgrade] [--print]"),
+Pass --account multiple times (or comma-separated) to serve multiple accounts
+from one service, or omit --account to auto-serve every enrolled/exposed
+account. Within the same account, runners match runs_on: [<label>] directly
+without calling gs runner expose. Reserve gs runner expose for cross-account sharing.`,
+		Args: clibase.NoArgs("gs runner install [--account ACCOUNT]... [--label LABEL]... [--name NAME] [--events-only] [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--concurrency N] [--container-runtime auto|docker|podman|container] [--poll-interval DURATION] [--detach-after DURATION] [--no-auto-upgrade] [--print]"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			in.DetachSet = cmd.Flags().Changed("detach-after")
 			in.AgentProxySet = cmd.Flags().Changed("agent-proxy")
@@ -518,7 +548,7 @@ calling gs runner expose. Reserve gs runner expose for cross-account sharing.`,
 	}
 	cmd.Flags().StringVar(&in.Name, "name", "", "runner name (defaults to this machine name)")
 	cmd.Flags().BoolVar(&in.EventsOnly, "events-only", false, "install an event-listener-only daemon (no Docker/Podman required; never executes CI checks)")
-	cmd.Flags().StringVar(&in.Account, "account", "", "account to execute CI checks and runs_on jobs for (recommended: pair with --label)")
+	cmd.Flags().StringArrayVar(&in.Accounts, "account", nil, "account(s) to execute CI checks and runs_on jobs for (repeatable or comma-separated; recommended: pair with --label)")
 	cmd.Flags().StringArrayVar(&in.Labels, "label", nil, "runner label(s) matched by runs_on within --account (repeatable, no gs runner expose needed)")
 	cmd.Flags().StringArrayVar(&in.AgentHarnesses, "agent-harness", nil, "opt in to executing local action.agent jobs for one or more harnesses (auto, claude, codex, opencode, agy, custom; env GITSLICE_AGENT_HARNESS)")
 	cmd.Flags().StringVar(&in.AgentCmd, "agent-cmd", "", "custom headless agent command template when using --agent-harness custom (env GITSLICE_AGENT_CMD)")
@@ -574,9 +604,15 @@ func runInstall(ctx context.Context, app clibase.App, deps Deps, opts clibase.Op
 	if err := runnerd.InstallService(ctx, runnerd.MergeServiceProbes(deps.ServiceProbes), app.HomeDir(), workingDir, in, opts.Quiet, app.Stdout()); err != nil {
 		return err
 	}
-	if !in.Print && !opts.Quiet && strings.TrimSpace(in.Account) != "" && len(in.Labels) > 0 {
-		fmt.Fprintf(app.Stdout(), "routing: matches runs_on labels [%s] within account %s directly (no gs runner expose needed)\n",
-			strings.Join(in.Labels, ", "), strings.TrimSpace(in.Account))
+	accounts := runnerd.NormalizeRunnerAccounts(in.Account, in.Accounts)
+	if !in.Print && !opts.Quiet && len(accounts) > 0 && len(in.Labels) > 0 {
+		if len(accounts) == 1 {
+			fmt.Fprintf(app.Stdout(), "routing: matches runs_on labels [%s] within account %s directly (no gs runner expose needed)\n",
+				strings.Join(in.Labels, ", "), accounts[0])
+		} else {
+			fmt.Fprintf(app.Stdout(), "routing: matches runs_on labels [%s] within accounts %s\n",
+				strings.Join(in.Labels, ", "), strings.Join(accounts, ", "))
+		}
 	}
 	return nil
 }

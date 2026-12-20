@@ -67,6 +67,7 @@ func (t TreeFiles) ListDir(ctx context.Context, rootTreeID, dirPath string) ([]s
 // AutomationService shows triggers and their runs, and runs them by hand.
 type AutomationService struct {
 	Auth        storage.AuthStore
+	Agents      storage.AgentStore
 	Changesets  storage.ChangesetStore
 	Slices      storage.SliceStore
 	Repository  storage.RepositoryStore
@@ -194,6 +195,7 @@ func (s *AutomationService) ListAutomationRuns(ctx context.Context, req *corev1.
 		return nil, grpcError(err)
 	}
 	allowedFolders := map[string]bool{}
+	var diagCache *queuedDiagnosticCache
 	out := &corev1.ListAutomationRunsResponse{}
 	for _, run := range runs {
 		if filterByFolder {
@@ -206,7 +208,14 @@ func (s *AutomationService) ListAutomationRuns(ctx context.Context, req *corev1.
 				continue
 			}
 		}
-		out.Runs = append(out.Runs, automationRunProto(run))
+		pb := automationRunProto(run)
+		if run.Status == storage.AutomationRunQueued {
+			if diagCache == nil {
+				diagCache = newQueuedDiagnosticCache()
+			}
+			pb.QueueReason = diagnoseQueuedAutomationRun(ctx, subjectID, run, s.Agents, s.Slices, s.Automations, s.Engine, diagCache)
+		}
+		out.Runs = append(out.Runs, pb)
 	}
 	return out, nil
 }
@@ -216,7 +225,11 @@ func (s *AutomationService) GetAutomationRun(ctx context.Context, req *corev1.Ge
 	if err != nil {
 		return nil, err
 	}
-	return automationRunProto(*run), nil
+	pb := automationRunProto(*run)
+	if run.Status == storage.AutomationRunQueued {
+		pb.QueueReason = diagnoseQueuedAutomationRun(ctx, optionalSubject(ctx), *run, s.Agents, s.Slices, s.Automations, s.Engine, nil)
+	}
+	return pb, nil
 }
 
 func (s *AutomationService) ListAutomationRunLogs(ctx context.Context, req *corev1.ListAutomationRunLogsRequest) (*corev1.ListAutomationRunLogsResponse, error) {

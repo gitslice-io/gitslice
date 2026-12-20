@@ -96,7 +96,7 @@ func runSetCIDaemon(app clibase.App, ctx context.Context, opts clibase.Options, 
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
 		resolvedID := strings.TrimSpace(daemonID)
 		if resolvedID != "" && s.Runner() != nil {
-			if list, lerr := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{}); lerr == nil && list != nil {
+			if list, lerr := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{ForAccount: strings.TrimSpace(account)}); lerr == nil && list != nil {
 				id, rerr := clibase.ResolveRunnerSelector(list.GetDaemons(), resolvedID, account)
 				if rerr != nil {
 					return rerr

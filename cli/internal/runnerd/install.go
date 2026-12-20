@@ -101,6 +101,7 @@ func MergeServiceProbes(override *ServiceProbes) ServiceProbes {
 type InstallOptions struct {
 	Name             string
 	Account          string
+	Accounts         []string
 	Labels           []string
 	AgentHarnesses   []string
 	AgentCmd         string
@@ -121,6 +122,33 @@ type InstallOptions struct {
 	DetachSet        bool
 	NoAutoUpgrade    bool
 	Print            bool
+}
+
+// NormalizeRunnerAccounts merges an optional single account and a slice of
+// accounts (each optionally comma-separated) into a deduplicated slice
+// preserving first-seen order.
+func NormalizeRunnerAccounts(single string, many []string) []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(many)+1)
+	add := func(raw string) {
+		for _, part := range strings.Split(raw, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			key := strings.ToLower(trimmed)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	add(single)
+	for _, item := range many {
+		add(item)
+	}
+	return out
 }
 
 func DefaultRunnerName() string {
@@ -239,7 +267,7 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 	if in.EventsOnly {
 		extraArgs = append(extraArgs, "--events-only")
 	}
-	if acct := strings.TrimSpace(in.Account); acct != "" {
+	for _, acct := range NormalizeRunnerAccounts(in.Account, in.Accounts) {
 		extraArgs = append(extraArgs, "--account", acct)
 	}
 	for _, lbl := range in.Labels {
@@ -587,7 +615,7 @@ func FormatInstallCommand(in InstallOptions) string {
 	if name := strings.TrimSpace(in.Name); name != "" {
 		args = append(args, "--name", shellArg(name))
 	}
-	if acct := strings.TrimSpace(in.Account); acct != "" {
+	for _, acct := range NormalizeRunnerAccounts(in.Account, in.Accounts) {
 		args = append(args, "--account", shellArg(acct))
 	}
 	for _, lbl := range in.Labels {

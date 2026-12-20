@@ -234,6 +234,9 @@ message AutomationRun {
   string step_id = 30;
   // Named outputs emitted by this run (gs.setOutput / gs-auto set-output).
   map<string, string> outputs = 31;
+  // Diagnostic explanation when status is "queued" (for example why no online
+  // runner can claim a runs_on job, or waiting on concurrency).
+  string queue_reason = 32;
 }
 
 message ListAutomationsRequest {

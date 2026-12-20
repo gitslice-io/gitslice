@@ -454,13 +454,18 @@ deploy-server:
   Automation agents claiming jobs targeted at their agent ID, daemon ID, or
   `@account/group` do **not** need account admin privileges—granting
   least-privilege execution per VM or fleet group.
-- **Execution:** `gs runner poll --account <acct> [--daemon-id <id>] [--label <label>] [--once]`
+- **Execution:** `gs runner start [--account <acct>]... [--label <label>]...`
+  (and standalone `gs runner poll --account <acct> [--account <acct>]... [--daemon-id <id>] [--label <label>] [--once]`)
   polls `POST /automation-runner/claim` (outbound-only HTTPS, zero open inbound
-  ports on the target VM), receives the standard run payload (`run_token`,
-  script, env, revealed secrets, checkout/cache settings), runs a local
-  `gs-auto` bridge to `api.gitslice.io`, streams secret-masked logs, supports
-  `gs-auto artifact` / `set-output` / `set-details-url`, and reports completion
-  via `FinishRun`.
+  ports on the target VM) across one or more `accounts`—or, when `daemon_id` is
+  supplied without `accounts`, automatically discovers every account the runner
+  owns, is enrolled in via CI pools, or is exposed to. Cross-account runners
+  enrolled in an account's CI pool (or exposed by an admin of that account)
+  honor their server-managed labels for `runs_on`, and receive doorbell/standby
+  wakeups across all served accounts. When a `runs_on` run stays `queued`,
+  `GetAutomationRun` and `ListAutomationRuns` populate `AutomationRun.queue_reason`
+  (surfaced in `gs auto show` and `gs auto runs`) explaining why no online runner
+  has claimed it yet.
 - **Runner metadata & labels:** Both `gs runner start` (`RegisterDaemon` /
   `StandbyPollRequest`) and standalone `gs runner poll`
   (`POST /automation-runner/claim`, upserted into `agent_daemons` with

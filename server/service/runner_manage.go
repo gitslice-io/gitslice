@@ -82,6 +82,23 @@ func (s *RunnerService) ListRunners(ctx context.Context, req *corev1.ListDaemons
 			}
 		}
 	}
+	// When for_account is requested by an owner/admin of that account, also
+	// include cross-account daemons exposed to the account's slices or enrolled
+	// in its CI pools so `gs runner status --account <org>` shows the full picture.
+	if forAccount := strings.ToLower(strings.TrimSpace(req.GetForAccount())); forAccount != "" {
+		chooses, err := canAuthorizeAccount(ctx, s.Auth, subjectID, forAccount, authz.ActionAdmin)
+		if err != nil {
+			return nil, err
+		}
+		if chooses {
+			for _, d := range accountAssociatedDaemons(ctx, forAccount, s.Agents, s.Slices) {
+				if !seen[d.Id] {
+					seen[d.Id] = true
+					daemons = append(daemons, d)
+				}
+			}
+		}
+	}
 	sort.SliceStable(daemons, func(i, j int) bool { return daemons[i].CreatedAt < daemons[j].CreatedAt })
 	if err := s.attachCISlices(ctx, subjectID, daemons); err != nil {
 		return nil, err

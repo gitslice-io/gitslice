@@ -70,7 +70,7 @@ func (j *runnerClaimJob) hasContainer() bool {
 }
 
 func newPollCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
-	var account string
+	var accounts []string
 	var daemonID string
 	var labels []string
 	var agentHarnesses []string
@@ -97,7 +97,7 @@ func newPollCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Co
 matching this runner's labels or identity. For normal runners, prefer the
 primary unified command:
   gs runner start --account <account> --label <label> [--agent-harness ...]`,
-		Args: clibase.NoArgs("gs runner poll --account <account> [--daemon-id <id>] [--label <label>]... [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--poll-interval 5s] [--once] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
+		Args: clibase.NoArgs("gs runner poll --account <account> [--account <account>]... [--daemon-id <id>] [--label <label>]... [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--poll-interval 5s] [--once] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			agentCfg, err := resolveAgentFlagConfig(agentFlagInput{
 				Harnesses:   agentHarnesses,
@@ -119,7 +119,7 @@ primary unified command:
 				return err
 			}
 			useProxy := agentCfg.Proxy
-			return runPoll(cmd.Context(), app, deps, *opts, account, daemonID, labels, pollInterval, once, serverURL, noAutoUpgrade, autoUpgradeInterval, cmd.Flags().Changed("auto-upgrade-interval"), pollAgentOptions{
+			return runPoll(cmd.Context(), app, deps, *opts, accounts, daemonID, labels, pollInterval, once, serverURL, noAutoUpgrade, autoUpgradeInterval, cmd.Flags().Changed("auto-upgrade-interval"), pollAgentOptions{
 				Harnesses:    agentCfg.Harnesses,
 				CustomCmd:    agentCfg.CustomCmd,
 				Sandbox:      agentCfg.Sandbox,
@@ -133,7 +133,7 @@ primary unified command:
 			})
 		},
 	}
-	cmd.Flags().StringVar(&account, "account", "", "account slug to claim runs_on jobs for")
+	cmd.Flags().StringArrayVar(&accounts, "account", nil, "account slug(s) to claim runs_on jobs for (repeatable or comma-separated)")
 	cmd.Flags().StringVar(&daemonID, "daemon-id", "", "optional runner daemon ID to claim jobs targeted at that runner")
 	cmd.Flags().StringArrayVar(&labels, "label", nil, "optional runner label(s) matching runs_on (admin-authorized)")
 	cmd.Flags().StringArrayVar(&agentHarnesses, "agent-harness", nil, "opt in to local action.agent jobs for one or more harnesses (auto, claude, codex, opencode, agy, custom; env GITSLICE_AGENT_HARNESS)")
@@ -154,11 +154,11 @@ primary unified command:
 	return cmd
 }
 
-func runPoll(ctx context.Context, app clibase.App, deps Deps, opts clibase.Options, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string, noAutoUpgrade bool, autoUpgradeInterval time.Duration, autoUpgradeIntervalSet bool, agentOpts ...pollAgentOptions) error {
-	account = strings.TrimSpace(account)
+func runPoll(ctx context.Context, app clibase.App, deps Deps, opts clibase.Options, rawAccounts []string, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string, noAutoUpgrade bool, autoUpgradeInterval time.Duration, autoUpgradeIntervalSet bool, agentOpts ...pollAgentOptions) error {
+	accounts := runnerd.NormalizeRunnerAccounts("", rawAccounts)
 	daemonID = strings.TrimSpace(daemonID)
-	if account == "" {
-		return clibase.UserError("invalid_args", "--account is required", "Usage: gs runner poll --account <account> [--daemon-id <id>] [--label <label>]")
+	if len(accounts) == 0 && daemonID == "" {
+		return clibase.UserError("invalid_args", "--account is required", "Usage: gs runner poll --account <account> [--account <account>]... [--daemon-id <id>] [--label <label>]")
 	}
 	cfg, err := app.ReadUserConfig()
 	if err != nil {
@@ -192,10 +192,12 @@ func runPoll(ctx context.Context, app clibase.App, deps Deps, opts clibase.Optio
 	aOpts.Insecure = opts.Insecure || deps.Insecure
 	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return runPollLoop(runCtx, app, deps, opts, cfg, account, daemonID, labels, pollInterval, once, serverURL, upgrader, nil, aOpts)
+	return runPollLoop(runCtx, app, deps, opts, cfg, accounts, daemonID, labels, pollInterval, once, serverURL, upgrader, nil, aOpts)
 }
 
-func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibase.Options, cfg workspace.UserConfig, account, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string, upgrader *runnerd.AutoUpgrader, onJobDone func(), agentOpts ...pollAgentOptions) error {
+func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibase.Options, cfg workspace.UserConfig, accounts []string, daemonID string, labels []string, pollInterval time.Duration, once bool, serverURL string, upgrader *runnerd.AutoUpgrader, onJobDone func(), agentOpts ...pollAgentOptions) error {
+	accounts = runnerd.NormalizeRunnerAccounts("", accounts)
+	implicitAutoDiscovery := len(accounts) == 0 && strings.TrimSpace(daemonID) != ""
 	if pollInterval < 250*time.Millisecond {
 		pollInterval = 250 * time.Millisecond
 	}
@@ -219,56 +221,70 @@ func runPollLoop(runCtx context.Context, app clibase.App, deps Deps, opts clibas
 			objCache = c
 		}
 	}
-	if !opts.Quiet {
+	if !opts.Quiet && len(accounts) > 0 {
+		acctLabel := strings.Join(accounts, ", ")
 		if len(aOpts.Harnesses) > 0 {
-			fmt.Fprintf(app.Stderr(), "runner listening for %s against %s (agent harnesses: %s, sandbox: %s)\n", account, baseURL, strings.Join(aOpts.Harnesses, ","), clibase.FirstNonEmpty(aOpts.Sandbox, runnerd.AgentSandboxHost))
+			fmt.Fprintf(app.Stderr(), "runner listening for %s against %s (agent harnesses: %s, sandbox: %s)\n", acctLabel, baseURL, strings.Join(aOpts.Harnesses, ","), clibase.FirstNonEmpty(aOpts.Sandbox, runnerd.AgentSandboxHost))
 		} else {
-			fmt.Fprintf(app.Stderr(), "runner listening for %s against %s\n", account, baseURL)
+			fmt.Fprintf(app.Stderr(), "runner listening for %s against %s\n", acctLabel, baseURL)
 		}
 	}
 
 	for {
-		job, err := claimRunnerJob(runCtx, client, baseURL, app.Version(), cfg.Token, account, daemonID, labels, aOpts.Harnesses, aOpts.Sandbox)
-		if err != nil {
-			if runCtx.Err() != nil {
+		shouldClaim := true
+		if implicitAutoDiscovery && aOpts.PushConnected != nil && !aOpts.PushConnected() {
+			// When running in implicit daemon_id discovery mode (no explicit
+			// --account), let StandbyPoll/doorbell wake the runner rather than
+			// polling HTTP while detached.
+			shouldClaim = false
+		}
+		if shouldClaim {
+			job, err := claimRunnerJob(runCtx, client, baseURL, app.Version(), cfg.Token, accounts, daemonID, labels, aOpts.Harnesses, aOpts.Sandbox)
+			if err != nil {
+				if runCtx.Err() != nil {
+					return nil
+				}
+				if !opts.Quiet && !implicitAutoDiscovery {
+					fmt.Fprintf(app.Stderr(), "runner claim error: %v\n", err)
+				}
+				if once {
+					return err
+				}
+			} else if job != nil {
+				if !opts.Quiet {
+					fmt.Fprintf(app.Stderr(), "running %s (%s)\n", job.AutomationID, job.RunID)
+				}
+				var execErr error
+				if job.Action == automationspec.ActionAgent || job.Agent != nil {
+					execErr = executeAgentRunnerJob(runCtx, client, baseURL, job, aOpts)
+				} else {
+					execErr = executeRunnerJobWithCache(runCtx, client, baseURL, job, objCache)
+				}
+				if execErr != nil && !opts.Quiet {
+					fmt.Fprintf(app.Stderr(), "run %s error: %v\n", job.RunID, execErr)
+				}
+				if onJobDone != nil {
+					onJobDone()
+					return nil
+				}
+				if once {
+					return nil
+				}
+				continue
+			} else if once {
 				return nil
-			}
-			if !opts.Quiet {
-				fmt.Fprintf(app.Stderr(), "runner claim error: %v\n", err)
-			}
-			if once {
-				return err
-			}
-		} else if job != nil {
-			if !opts.Quiet {
-				fmt.Fprintf(app.Stderr(), "running %s (%s)\n", job.AutomationID, job.RunID)
-			}
-			var execErr error
-			if job.Action == automationspec.ActionAgent || job.Agent != nil {
-				execErr = executeAgentRunnerJob(runCtx, client, baseURL, job, aOpts)
-			} else {
-				execErr = executeRunnerJobWithCache(runCtx, client, baseURL, job, objCache)
-			}
-			if execErr != nil && !opts.Quiet {
-				fmt.Fprintf(app.Stderr(), "run %s error: %v\n", job.RunID, execErr)
-			}
-			if onJobDone != nil {
-				onJobDone()
-				return nil
-			}
-			if once {
-				return nil
-			}
-			continue
-		} else if once {
-			return nil
-		} else if upgrader != nil {
-			if _, binPath, upgraded := upgrader.MaybeUpgrade(runCtx); upgraded {
-				return runnerd.RestartUpgradedRunner(binPath, os.Args, os.Environ())
+			} else if upgrader != nil {
+				if _, binPath, upgraded := upgrader.MaybeUpgrade(runCtx); upgraded {
+					return runnerd.RestartUpgradedRunner(binPath, os.Args, os.Environ())
+				}
 			}
 		}
 
-		timer := time.NewTimer(effectivePollInterval(pollInterval, aOpts))
+		waitDur := effectivePollInterval(pollInterval, aOpts)
+		if implicitAutoDiscovery && waitDur < pushConnectedFallbackPollInterval {
+			waitDur = pushConnectedFallbackPollInterval
+		}
+		timer := time.NewTimer(waitDur)
 		select {
 		case <-runCtx.Done():
 			timer.Stop()
@@ -316,10 +332,14 @@ func ServerHTTPBaseURL(serverAddr string, allowInsecure bool) string {
 	return "https://" + addr
 }
 
-func claimRunnerJob(ctx context.Context, client *http.Client, baseURL, version, token, account, daemonID string, labels []string, agentHarnesses []string, agentSandbox string) (*runnerClaimJob, error) {
+func claimRunnerJob(ctx context.Context, client *http.Client, baseURL, version, token string, accounts []string, daemonID string, labels []string, agentHarnesses []string, agentSandbox string) (*runnerClaimJob, error) {
 	payload := map[string]any{
-		"account": account,
 		"version": version,
+	}
+	accounts = runnerd.NormalizeRunnerAccounts("", accounts)
+	if len(accounts) > 0 {
+		payload["account"] = accounts[0]
+		payload["accounts"] = accounts
 	}
 	if daemonID != "" {
 		payload["daemon_id"] = daemonID

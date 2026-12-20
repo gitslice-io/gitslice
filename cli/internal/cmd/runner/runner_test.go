@@ -1271,7 +1271,7 @@ func TestEffectivePollIntervalAndPushWakeup(t *testing.T) {
 		done <- runPollLoop(ctx, app, Deps{}, clibase.Options{Quiet: true}, workspace.UserConfig{
 			ServerAddr: srv.URL,
 			Token:      "tok",
-		}, "acme", "d1", nil, 5*time.Second, false, srv.URL, nil, nil, pollAgentOptions{
+		}, []string{"acme"}, "d1", nil, 5*time.Second, false, srv.URL, nil, nil, pollAgentOptions{
 			WakeCh:               wakeCh,
 			PushConnected:        func() bool { return connected },
 			PushFallbackInterval: 2 * time.Minute,
@@ -1464,12 +1464,95 @@ func TestRunnerLabelFirstHelpAndOnlineOutput(t *testing.T) {
 		t.Fatalf("expose Long missing cross-account clarification:\n%s", exposeCmd.Long)
 	}
 
-	host := buildHostCallbacks(app, Deps{}, workspace.UserConfig{}, clibase.Options{}, "acme", []string{"linux", "gpu"})
+	host := buildHostCallbacks(app, Deps{}, workspace.UserConfig{}, clibase.Options{}, []string{"acme"}, []string{"linux", "gpu"})
 	if err := host.ReportOnline("daemon_1"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(app.stdout.String(), "runner daemon_1 online (account acme, labels: linux, gpu; matches runs_on within acme without gs runner expose)") {
 		t.Fatalf("unexpected online output: %q", app.stdout.String())
+	}
+
+	app.stdout.Reset()
+	multiHost := buildHostCallbacks(app, Deps{}, workspace.UserConfig{}, clibase.Options{}, []string{"gitslice", "okou-ai"}, []string{"ci"})
+	if err := multiHost.ReportOnline("daemon_2"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(app.stdout.String(), "runner daemon_2 online (accounts gitslice, okou-ai, labels: ci; matches runs_on within gitslice, okou-ai)") {
+		t.Fatalf("unexpected multi-account online output: %q", app.stdout.String())
+	}
+}
+
+func TestMultiAccountInstallAndAccountStatusFilter(t *testing.T) {
+	cmdStr := runnerd.FormatInstallCommand(runnerd.InstallOptions{
+		Name:     "t420",
+		Accounts: []string{"gitslice, okou-ai", "gitslice"},
+		Labels:   []string{"ci"},
+	})
+	if !strings.Contains(cmdStr, "--account gitslice --account okou-ai --label ci") {
+		t.Fatalf("FormatInstallCommand = %q, want deduplicated repeatable --account flags", cmdStr)
+	}
+
+	// Verify daemonMatchesAccountFilter matches owned, ci_accounts, ci_slices,
+	// exposed_to, and non-manageable server-filtered exposed daemons.
+	own := &corev1.AgentDaemon{Id: "d1", Account: "okou-ai", Manageable: true}
+	if !daemonMatchesAccountFilter(own, "okou-ai") {
+		t.Fatal("expected owned daemon to match")
+	}
+	ciAcct := &corev1.AgentDaemon{Id: "d2", Account: "gitslice", CiAccounts: []string{"okou-ai"}, Manageable: true}
+	if !daemonMatchesAccountFilter(ciAcct, "okou-ai") {
+		t.Fatal("expected ci_accounts daemon to match")
+	}
+	ciSlice := &corev1.AgentDaemon{Id: "d3", Account: "anti-agent", CiSlices: []*corev1.SliceRef{{Account: "okou-ai", Slice: "okou"}}, Manageable: true}
+	if !daemonMatchesAccountFilter(ciSlice, "okou-ai") {
+		t.Fatal("expected ci_slices daemon to match")
+	}
+	exposed := &corev1.AgentDaemon{Id: "d4", Account: "anti-agent", ExposedTo: []*corev1.SliceRef{{Account: "okou-ai", Slice: "home"}}, Manageable: true}
+	if !daemonMatchesAccountFilter(exposed, "okou-ai") {
+		t.Fatal("expected exposed_to daemon to match")
+	}
+	foreignExposed := &corev1.AgentDaemon{Id: "d5", Account: "yang", Manageable: false}
+	if !daemonMatchesAccountFilter(foreignExposed, "okou-ai") {
+		t.Fatal("expected non-manageable server-returned daemon to match")
+	}
+	unrelated := &corev1.AgentDaemon{Id: "d6", Account: "gitslice", Manageable: true}
+	if daemonMatchesAccountFilter(unrelated, "okou-ai") {
+		t.Fatal("expected unrelated manageable daemon not to match okou-ai")
+	}
+
+	// Verify claimRunnerJob sends accounts[] + backwards-compat account, and omits
+	// account when running in daemon_id auto-discovery mode.
+	var gotPayloads []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotPayloads = append(gotPayloads, body)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv(checkexec.ContainerRuntimeEnv, "")
+
+	if _, err := claimRunnerJob(context.Background(), srv.Client(), srv.URL, "dev", "tok", []string{"gitslice", "okou-ai"}, "d1", []string{"ci"}, nil, ""); err != nil {
+		t.Fatalf("multi-account claimRunnerJob: %v", err)
+	}
+	if _, err := claimRunnerJob(context.Background(), srv.Client(), srv.URL, "dev", "tok", nil, "d1", nil, nil, ""); err != nil {
+		t.Fatalf("auto-discovery claimRunnerJob: %v", err)
+	}
+	if len(gotPayloads) != 2 {
+		t.Fatalf("payload count = %d, want 2", len(gotPayloads))
+	}
+	if gotPayloads[0]["account"] != "gitslice" {
+		t.Fatalf("payload[0].account = %v, want gitslice", gotPayloads[0]["account"])
+	}
+	accts, ok := gotPayloads[0]["accounts"].([]any)
+	if !ok || len(accts) != 2 || accts[0] != "gitslice" || accts[1] != "okou-ai" {
+		t.Fatalf("payload[0].accounts = %#v, want [gitslice okou-ai]", gotPayloads[0]["accounts"])
+	}
+	if _, hasAcct := gotPayloads[1]["account"]; hasAcct {
+		t.Fatalf("auto-discovery payload should omit account, got %#v", gotPayloads[1])
+	}
+	if gotPayloads[1]["daemon_id"] != "d1" {
+		t.Fatalf("auto-discovery payload daemon_id = %v, want d1", gotPayloads[1]["daemon_id"])
 	}
 }
 

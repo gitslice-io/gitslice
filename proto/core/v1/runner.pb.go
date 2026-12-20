@@ -2797,7 +2797,11 @@ type ListDaemonsRequest struct {
 	// for_slice lists, besides the daemons the caller manages, the daemons
 	// exposed to this slice, when the caller owns or administers its account: the
 	// daemons the caller can choose from as the slice's CI daemon.
-	ForSlice      *SliceRef `protobuf:"bytes,1,opt,name=for_slice,json=forSlice,proto3" json:"for_slice,omitempty"`
+	ForSlice *SliceRef `protobuf:"bytes,1,opt,name=for_slice,json=forSlice,proto3" json:"for_slice,omitempty"`
+	// for_account lists, besides the daemons the caller manages, cross-account
+	// daemons exposed to this account (or its slices) or enrolled in its CI
+	// pools, when the caller owns or administers the account.
+	ForAccount    string `protobuf:"bytes,2,opt,name=for_account,json=forAccount,proto3" json:"for_account,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2837,6 +2841,13 @@ func (x *ListDaemonsRequest) GetForSlice() *SliceRef {
 		return x.ForSlice
 	}
 	return nil
+}
+
+func (x *ListDaemonsRequest) GetForAccount() string {
+	if x != nil {
+		return x.ForAccount
+	}
+	return ""
 }
 
 type ExposeDaemonRequest struct {
@@ -3274,9 +3285,11 @@ const file_proto_core_v1_runner_proto_rawDesc = "" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x18\n" +
 	"\acontent\x18\x02 \x01(\fR\acontent\x12\x12\n" +
 	"\x04mode\x18\x03 \x01(\rR\x04mode\x12\x18\n" +
-	"\adeleted\x18\x04 \x01(\bR\adeleted\"M\n" +
+	"\adeleted\x18\x04 \x01(\bR\adeleted\"n\n" +
 	"\x12ListDaemonsRequest\x127\n" +
-	"\tfor_slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\bforSlice\"d\n" +
+	"\tfor_slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\bforSlice\x12\x1f\n" +
+	"\vfor_account\x18\x02 \x01(\tR\n" +
+	"forAccount\"d\n" +
 	"\x13ExposeDaemonRequest\x12\x1b\n" +
 	"\tdaemon_id\x18\x01 \x01(\tR\bdaemonId\x120\n" +
 	"\x05slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"f\n" +

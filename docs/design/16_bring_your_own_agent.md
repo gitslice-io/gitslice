@@ -60,21 +60,21 @@ The runner daemon implementation lives in `cli/internal/runnerd/` (with containe
 
 CLI commands (`gs runner`):
 
-- `gs runner start [--name N] [--account ACCOUNT] [--label L]... [--container-runtime auto|docker|podman] [--concurrency N] [--detach-after D]` — starts the CI & automation runner daemon.
-- `gs runner status [--slice account/slice]` / `gs runner stop` — inspect or stop runners.
+- `gs runner start [--name N] [--account ACCOUNT]... [--label L]... [--container-runtime auto|docker|podman] [--concurrency N] [--detach-after D]` — starts the CI & automation runner daemon (repeatable or comma-separated `--account`, or omit `--account` to auto-serve every enrolled/exposed account).
+- `gs runner status [--account ACCOUNT] [--slice account/slice]` / `gs runner stop` — inspect or stop runners (`--account` lists org-owned, CI-pool-enrolled, and exposed runners for that account).
 - `gs runner rename <runner> [new-name] [--clear]` — set or clear the runner's display name (`agent_daemons.label`).
 - `gs runner label <runner> [label...] [--add|--remove|--clear]` — manage server-trusted purpose labels on a runner.
-- `gs runner expose <runner> <slice>` / `unexpose <runner> <slice>` — manage slice runner exposure.
+- `gs runner expose <runner> <account|slice> [--label L]...` / `unexpose <runner> <account|slice>` — manage cross-account or per-slice runner exposure (passing a bare `<account>` targets `<account>/home`; `--label` attaches labels in the same command).
 - `gs runner doctor` — verifies auth, container runtime availability, disk space, and host toolchains.
-- `gs runner install [--name N] [--account ACCOUNT] [--label L]... [--print]` / `gs runner uninstall [NAME]` — install or remove a background OS service.
+- `gs runner install [--name N] [--account ACCOUNT]... [--label L]... [--print]` / `gs runner uninstall [NAME]` — install or remove a background OS service.
 
 Delegated AI coding agent accounts are managed separately under `gs agent` (`cli/internal/cmd/agent/`, [12_account_auth.md](12_account_auth.md)).
 
 ### Naming, Visibility & Slice Exposure
 
 - **Registered name vs. display name:** A runner registers under the name passed to `gs runner start --name` and the account of the identity that started it; restarting with the same name reuses the same `agent_daemons` row. A mutable **display name** (`agent_daemons.label`, 1–64 non-control characters, case-insensitively unique per account against both registered names and display names) is set via `RenameRunner` and joined onto slice/run reads (`Slice.ci_daemon_name`, `CheckRun.daemon_name`).
-- **Visibility:** `ListRunners` returns runners registered by the caller (`mine`) and runners registered under accounts the caller owns or administers (for example, a human controller managing a claimed agent's runners). Unauthorized callers receive `NotFound` to prevent ID enumeration.
-- **Exposure (`daemon_slice_exposures`):** A runner's owner explicitly exposes it to slices (`gs runner expose <runner> <slice>`) and withdraws it with `unexpose`. `SetSliceCIDaemon` requires account admin authority on the slice and either management of the runner or an existing exposure. Dispatch re-checks exposure on every new patchset, rerun, and reconnect so a withdrawn runner never receives secrets.
+- **Visibility:** `ListRunners` returns runners registered by the caller (`mine`) and runners registered under accounts the caller owns or administers (for example, a human controller managing a claimed agent's runners). Passing `for_slice` or `for_account` (when the caller administers that account) also returns cross-account runners exposed to that slice/account or enrolled in its CI pools. Unauthorized callers receive `NotFound` to prevent ID enumeration.
+- **Exposure (`daemon_slice_exposures`):** A runner's owner explicitly exposes it to slices or accounts (`gs runner expose <runner> <account|slice>`, where `<account>` resolves to `<account>/home`) and withdraws it with `unexpose`. `SetSliceCIDaemon` and `SetAccountCIDaemon` require account admin authority and either management of the runner (which auto-exposes it) or an existing slice/account-home exposure. Dispatch re-checks exposure on every new patchset, rerun, and reconnect so a withdrawn runner never receives secrets.
 
 ### Implementation Notes
 

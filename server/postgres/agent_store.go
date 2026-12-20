@@ -339,6 +339,35 @@ func (s *AgentStore) ListDaemonsExposedToSlice(ctx context.Context, sliceID stri
 	return out, rows.Err()
 }
 
+func (s *AgentStore) ListDaemonsExposedToSlices(ctx context.Context, sliceIDs []string) ([]*corev1.AgentDaemon, error) {
+	if len(sliceIDs) == 0 {
+		return nil, nil
+	}
+	inSQL, inArgs := inClauseStrings(1, sliceIDs)
+	rows, err := s.db.QueryContext(ctx, `
+		select d.id, d.account, d.name, d.runtime, d.version, d.status, d.last_seen_at, d.created_at, d.label, d.standby_until, d.metadata, d.runner_labels
+		from agent_daemons d
+		where exists (
+			select 1 from daemon_slice_exposures e
+			where e.daemon_id = d.id and e.slice_id in (`+inSQL+`)
+		)
+		order by d.created_at asc
+	`, inArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*corev1.AgentDaemon
+	for rows.Next() {
+		d, err := scanDaemon(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // ListDaemonsForAccounts lists the daemons registered under the accounts.
 func (s *AgentStore) ListDaemonsForAccounts(ctx context.Context, accounts []string) ([]*corev1.AgentDaemon, error) {
 	if len(accounts) == 0 {

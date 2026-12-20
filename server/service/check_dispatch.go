@@ -616,7 +616,14 @@ func (d *checkDispatcher) ciDaemonRefusalForSlice(ctx context.Context, slice *co
 		}
 	}
 	if len(storage.CIDaemonPool(slice)) > 0 {
-		return d.ciDaemonRefusal(ctx, slice.GetId(), daemonID)
+		refusal := d.ciDaemonRefusal(ctx, slice.GetId(), daemonID)
+		if refusal == "" {
+			return ""
+		}
+		if homeID := accountHomeSliceID(ctx, d.Slices, account); homeID != "" && homeID != slice.GetId() && d.ciDaemonRefusal(ctx, homeID, daemonID) == "" {
+			return ""
+		}
+		return refusal
 	}
 	if d.Slices != nil && account != "" {
 		if pool, _, err := d.Slices.AccountCIDaemons(ctx, account); err == nil {
@@ -630,6 +637,11 @@ func (d *checkDispatcher) ciDaemonRefusalForSlice(ctx context.Context, slice *co
 	if d.Agents != nil {
 		if exposed, err := d.Agents.DaemonExposedTo(ctx, daemonID, slice.GetId()); err == nil && exposed {
 			return ""
+		}
+		if homeID := accountHomeSliceID(ctx, d.Slices, account); homeID != "" && homeID != slice.GetId() {
+			if exposed, err := d.Agents.DaemonExposedTo(ctx, daemonID, homeID); err == nil && exposed {
+				return ""
+			}
 		}
 	}
 	return "the CI runner is no longer configured for this account or slice; choose a CI runner in account settings or slice settings"

@@ -86,19 +86,8 @@ func (s *RunnerService) wakeAutomationRunners(ctx context.Context, account strin
 		seen[id] = struct{}{}
 		s.ringDaemon(ctx, id, 1)
 	}
-	if daemons, err := s.Agents.ListDaemonsForAccounts(ctx, []string{account}); err == nil {
-		for _, d := range daemons {
-			addCandidate(d)
-		}
-	}
-	if s.Slices != nil {
-		if pool, _, err := s.Slices.AccountCIDaemons(ctx, account); err == nil && len(pool) > 0 {
-			if byID, derr := s.Agents.GetDaemonsByIDs(ctx, pool); derr == nil {
-				for _, id := range pool {
-					addCandidate(byID[id])
-				}
-			}
-		}
+	for _, d := range accountAssociatedDaemons(ctx, account, s.Agents, s.Slices) {
+		addCandidate(d)
 	}
 }
 

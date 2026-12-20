@@ -536,3 +536,18 @@ run: "go vet ./..."
 		t.Fatalf("spec names = [%s, %s], want [app/lint, app/unit]", specs[0].Name, specs[1].Name)
 	}
 }
+
+func TestFormatAutomationRunLineShowsQueueReason(t *testing.T) {
+	out := automationRunToOutput(&corev1.AutomationRun{
+		Id:           "arun_1",
+		Status:       "queued",
+		AutomationId: "turbo/test",
+		EventKind:    "manual",
+		CreatedAt:    "2026-12-20T06:00:00Z",
+		QueueReason:  "no online runner listening for account okou-ai with runs_on [ci]",
+	})
+	line := formatAutomationRunLine(out)
+	if !strings.Contains(line, "no online runner listening for account okou-ai with runs_on [ci]") {
+		t.Fatalf("formatAutomationRunLine = %q, expected queue_reason", line)
+	}
+}

@@ -175,6 +175,7 @@ type AutomationRunOutput struct {
 	Attempt          int32                 `json:"attempt"`
 	MaxAttempts      int32                 `json:"max_attempts"`
 	Error            string                `json:"error,omitempty"`
+	QueueReason      string                `json:"queue_reason,omitempty"`
 	CreatedAt        string                `json:"created_at"`
 	StartedAt        string                `json:"started_at,omitempty"`
 	FinishedAt       string                `json:"finished_at,omitempty"`
@@ -248,7 +249,7 @@ func automationRunToOutput(run *corev1.AutomationRun) AutomationRunOutput {
 		ID: run.Id, Automation: run.AutomationId, Status: run.Status, Event: run.EventKind, EventID: run.EventId, Action: run.Action,
 		TriggeredBy: run.TriggeredBy, TriggeredByKind: run.TriggeredByKind, Inputs: run.Inputs, Outputs: run.Outputs,
 		Changeset: model.ShortChangesetID(run.ChangesetId), Attempt: run.Attempt, MaxAttempts: run.MaxAttempts,
-		Error: run.Error, CreatedAt: run.CreatedAt, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
+		Error: run.Error, QueueReason: run.GetQueueReason(), CreatedAt: run.CreatedAt, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
 		Duration: durStr, DurationMs: durMs, Definition: run.DefinitionCommitId,
 		DetailsURL: run.DetailsUrl, TemplateID: run.TemplateId, TemplateCommitID: run.TemplateCommitId,
 		ParentRunID: run.ParentRunId, StepIndex: run.StepIndex, StepID: run.StepId,
@@ -287,8 +288,13 @@ func printAutomationRun(app clibase.App, opts clibase.Options, verb string, run 
 }
 
 func printAutomationRunDetails(app clibase.App, out AutomationRunOutput) {
-	fmt.Fprintf(app.Stdout(), "run: %s\nautomation: %s (%s)\nstatus: %s\nevent: %s %s\nattempt: %d of %d\ncreated: %s\n",
-		out.ID, out.Automation, out.Action, out.Status, out.Event, out.EventID, out.Attempt, out.MaxAttempts, out.CreatedAt)
+	fmt.Fprintf(app.Stdout(), "run: %s\nautomation: %s (%s)\nstatus: %s\n",
+		out.ID, out.Automation, out.Action, out.Status)
+	if out.QueueReason != "" {
+		fmt.Fprintf(app.Stdout(), "queue_reason: %s\n", out.QueueReason)
+	}
+	fmt.Fprintf(app.Stdout(), "event: %s %s\nattempt: %d of %d\ncreated: %s\n",
+		out.Event, out.EventID, out.Attempt, out.MaxAttempts, out.CreatedAt)
 	if out.TemplateID != "" {
 		tpl := out.TemplateID
 		if out.TemplateCommitID != "" {

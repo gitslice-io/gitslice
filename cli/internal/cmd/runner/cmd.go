@@ -164,6 +164,7 @@ type DaemonOutput struct {
 	DisplayName string              `json:"display_name,omitempty"`
 	Account     string              `json:"account,omitempty"`
 	Mine        bool                `json:"mine"`
+	CIAccounts  []string            `json:"ci_accounts,omitempty"`
 	CISlices    []string            `json:"ci_slices,omitempty"`
 	Manageable  bool                `json:"manageable"`
 	ExposedTo   []string            `json:"exposed_to,omitempty"`
@@ -240,6 +241,7 @@ func daemonToOutput(daemon *corev1.AgentDaemon) DaemonOutput {
 		Status:      daemon.GetStatus(),
 		LastSeenAt:  daemon.GetLastSeenAt(),
 		Mine:        daemon.GetMine(),
+		CIAccounts:  append([]string(nil), daemon.GetCiAccounts()...),
 		Manageable:  daemon.GetManageable(),
 		Labels:      append([]string(nil), daemon.GetLabels()...),
 		Groups:      append([]string(nil), daemon.GetGroups()...),
