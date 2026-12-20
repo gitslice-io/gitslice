@@ -568,12 +568,15 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 	for _, host := range run.hosts {
 		args = append(args, "--add-host", host+":127.0.0.1")
 	}
+	hasNetwork := run.network != "" || spec.Network || HostNetwork()
+	if hasNetwork && !HostNetwork() && envUsesDockerHostGateway(spec.Env) {
+		args = append(args, "--add-host", "host.docker.internal:host-gateway")
+	}
 	if run.envFile != "" {
 		args = append(args, "--env-file", run.envFile)
 	} else if _, ok := spec.Env["HOME"]; run.home && !ok {
 		args = append(args, "-e", "HOME="+containerHome)
 	}
-	hasNetwork := run.network != "" || spec.Network || HostNetwork()
 	args = append(args, containerRunTLSArgs(spec, hasNetwork)...)
 	// Clear any image-defined ENTRYPOINT (e.g. gitleaks, trivy, semgrep) so our
 	// shell command executes instead of being passed as subcommand args to it.
@@ -590,6 +593,17 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 // (supporting set -euo pipefail, [[ ]], arrays, and process substitution) and
 // transparently falls back to POSIX sh on minimal Alpine/BusyBox images.
 const containerShellBootstrap = `if command -v bash >/dev/null 2>&1; then exec bash -c "$1"; else exec sh -c "$1"; fi`
+
+func envUsesDockerHostGateway(env map[string]string) bool {
+	if len(env) == 0 {
+		return false
+	}
+	u := strings.ToLower(strings.TrimSpace(env["GITSLICE_BRIDGE_URL"]))
+	return strings.HasPrefix(u, "http://host.docker.internal:") ||
+		strings.HasPrefix(u, "https://host.docker.internal:") ||
+		strings.HasPrefix(u, "http://host.docker.internal/") ||
+		strings.HasPrefix(u, "https://host.docker.internal/")
+}
 
 // appleContainerRunArgs builds CLI arguments for Apple's native macOS
 // `container` CLI (https://github.com/apple/container). Each container runs in

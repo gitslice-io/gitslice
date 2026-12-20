@@ -199,3 +199,46 @@ func TestRootlessCgroupControllersUseProcessCgroup(t *testing.T) {
 		t.Fatalf("rootful MissingRootlessCgroupControllers() = %#v, want empty", got)
 	}
 }
+
+func TestContainerRunArgsAddsHostGatewayForBridgeURL(t *testing.T) {
+	t.Setenv("GITSLICE_RUNNER_HOST_NETWORK", "")
+
+	// Networked container with host.docker.internal bridge URL gets host-gateway.
+	args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{
+		Run:     "true",
+		Network: true,
+		Env:     map[string]string{"GITSLICE_BRIDGE_URL": "http://host.docker.internal:43210/b/abc"},
+	}, containerRun{})
+	if err != nil {
+		t.Fatalf("containerRunArgs(networked bridge) error = %v", err)
+	}
+	if !containsArgPair(args, "--add-host", "host.docker.internal:host-gateway") {
+		t.Fatalf("expected --add-host host.docker.internal:host-gateway in %#v", args)
+	}
+
+	// Offline container (--network=none) must NOT get host-gateway.
+	offlineArgs, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{
+		Run:     "true",
+		Network: false,
+		Env:     map[string]string{"GITSLICE_BRIDGE_URL": "http://host.docker.internal:43210/b/abc"},
+	}, containerRun{})
+	if err != nil {
+		t.Fatalf("containerRunArgs(offline) error = %v", err)
+	}
+	if containsArgPair(offlineArgs, "--add-host", "host.docker.internal:host-gateway") {
+		t.Fatalf("offline container must not receive host-gateway: %#v", offlineArgs)
+	}
+
+	// Podman host.containers.internal URL does not need docker host-gateway.
+	podmanArgs, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{
+		Run:     "true",
+		Network: true,
+		Env:     map[string]string{"GITSLICE_BRIDGE_URL": "http://host.containers.internal:43210/b/abc"},
+	}, containerRun{})
+	if err != nil {
+		t.Fatalf("containerRunArgs(podman bridge) error = %v", err)
+	}
+	if containsArgPair(podmanArgs, "--add-host", "host.docker.internal:host-gateway") {
+		t.Fatalf("podman container should not receive host.docker.internal mapping: %#v", podmanArgs)
+	}
+}

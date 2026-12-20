@@ -300,6 +300,63 @@ func TestRunnerBridgeMasksOutputAndProxiesArtifacts(t *testing.T) {
 	}
 }
 
+func TestRunnerBridgeCodeIntelAndContainerTokenGate(t *testing.T) {
+	var gotPath, gotQuery, gotAuth, gotBody string
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		gotAuth = r.Header.Get("Authorization")
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ci_123"}`))
+	}))
+	defer upstream.Close()
+
+	masker := secretmask.New([]string{"run-tok-ci"})
+	srv, bridgeURL, secret, err := startRunnerBridgeForContainer(
+		upstream.Client(), upstream.URL, "run-tok-ci", masker, "127.0.0.1", false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	if len(secret) != 64 {
+		t.Fatalf("secret len = %d, want 64 hex chars", len(secret))
+	}
+
+	// Requests without or with wrong prefix token are rejected with 404.
+	baseHostPort := strings.Split(bridgeURL, "/b/")[0]
+	for _, badURL := range []string{
+		baseHostPort + "/codeintel",
+		baseHostPort + "/b/" + strings.Repeat("0", 64) + "/codeintel",
+	} {
+		resp, err := http.Post(badURL, "application/gzip", strings.NewReader("scip-bytes"))
+		if err != nil {
+			t.Fatalf("POST %s: %v", badURL, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("POST %s status = %d, want 404", badURL, resp.StatusCode)
+		}
+	}
+
+	// Valid secret prefix forwards /codeintel?slice=okou-ai%2Fokou to /automation-codeintel.
+	resp, err := http.Post(bridgeURL+"/codeintel?slice=okou-ai%2Fokou", "application/gzip", strings.NewReader("scip-bytes"))
+	if err != nil {
+		t.Fatalf("POST valid /codeintel: %v", err)
+	}
+	respBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(respBody), "ci_123") {
+		t.Fatalf("codeintel resp = %d %q", resp.StatusCode, string(respBody))
+	}
+	if gotPath != "/automation-codeintel" || gotQuery != "slice=okou-ai%2Fokou" || gotAuth != "Bearer run-tok-ci" || gotBody != "scip-bytes" {
+		t.Fatalf("forwarded = path:%q query:%q auth:%q body:%q", gotPath, gotQuery, gotAuth, gotBody)
+	}
+}
+
 func TestFetchAndExtractRunnerArchiveConfinement(t *testing.T) {
 	var archiveBuf bytes.Buffer
 	gz := gzip.NewWriter(&archiveBuf)

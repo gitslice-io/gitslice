@@ -3,6 +3,9 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,12 +17,11 @@ import (
 	"gitslice.io/gitslice/contracts/secretmask"
 )
 
-func startRunnerBridge(client *http.Client, baseURL, runToken string, masker *secretmask.Masker) (*http.Server, string, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, "", err
-	}
+func newRunnerBridgeMux(client *http.Client, baseURL, runToken string, masker *secretmask.Masker) *http.ServeMux {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/codeintel", func(w http.ResponseWriter, r *http.Request) {
+		proxyRunnerBridge(w, r, client, baseURL+"/automation-codeintel"+querySuffix(r), runToken)
+	})
 	mux.HandleFunc("/artifacts", func(w http.ResponseWriter, r *http.Request) {
 		proxyRunnerBridge(w, r, client, baseURL+"/automation-artifacts"+querySuffix(r), runToken)
 	})
@@ -72,9 +74,76 @@ func startRunnerBridge(client *http.Client, baseURL, runToken string, masker *se
 		}
 		_, _ = w.Write(respBytes)
 	})
-	srv := &http.Server{Handler: mux}
+	return mux
+}
+
+func startRunnerBridge(client *http.Client, baseURL, runToken string, masker *secretmask.Masker) (*http.Server, string, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, "", err
+	}
+	srv := &http.Server{Handler: newRunnerBridgeMux(client, baseURL, runToken, masker)}
 	go func() { _ = srv.Serve(ln) }()
 	return srv, "http://" + ln.Addr().String(), nil
+}
+
+// startRunnerBridgeForContainer starts a per-job bridge reachable from inside
+// a self-hosted runner container. In host-network mode it binds strictly to
+// 127.0.0.1; on bridge networks it requires a 256-bit random path prefix
+// compared in constant time so other local processes or containers cannot
+// invoke the job's bridge without the secret URL.
+func startRunnerBridgeForContainer(
+	client *http.Client,
+	baseURL, runToken string,
+	masker *secretmask.Masker,
+	containerHost string,
+	useHostLoopback bool,
+) (*http.Server, string, string, error) {
+	if useHostLoopback {
+		srv, url, err := startRunnerBridge(client, baseURL, runToken, masker)
+		return srv, url, "", err
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return nil, "", "", fmt.Errorf("generate container bridge token: %w", err)
+	}
+	secret := hex.EncodeToString(raw[:])
+	prefix := "/b/" + secret
+
+	ln, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		return nil, "", "", err
+	}
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok || tcpAddr.Port <= 0 {
+		_ = ln.Close()
+		return nil, "", "", fmt.Errorf("unexpected bridge listener address %q", ln.Addr().String())
+	}
+	host := strings.TrimSpace(containerHost)
+	if host == "" {
+		host = "host.docker.internal"
+	}
+
+	mux := newRunnerBridgeMux(client, baseURL, runToken, masker)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if len(p) <= len(prefix) || p[len(prefix)] != '/' ||
+			subtle.ConstantTimeCompare([]byte(p[:len(prefix)]), []byte(prefix)) != 1 {
+			http.NotFound(w, r)
+			return
+		}
+		clone := r.Clone(r.Context())
+		u := *r.URL
+		u.Path = p[len(prefix):]
+		u.RawPath = ""
+		clone.URL = &u
+		mux.ServeHTTP(w, clone)
+	})
+
+	srv := &http.Server{Handler: handler}
+	go func() { _ = srv.Serve(ln) }()
+	bridgeURL := fmt.Sprintf("http://%s:%d%s", host, tcpAddr.Port, prefix)
+	return srv, bridgeURL, secret, nil
 }
 
 func querySuffix(r *http.Request) string {

@@ -798,8 +798,15 @@ func streamRunnerLogs(client *http.Client, baseURL, runToken, text string, maske
 	flush()
 }
 
+func containerBridgeHostForRuntime(rt checkexec.RuntimeInfo) string {
+	if strings.EqualFold(rt.Name, "podman") {
+		return "host.containers.internal"
+	}
+	return "host.docker.internal"
+}
+
 func executeContainerRunnerJob(ctx context.Context, client *http.Client, baseURL, workRoot string, job *runnerClaimJob, timeout time.Duration, masker *secretmask.Masker) error {
-	extraEnv := make(map[string]string, len(job.Inputs)+len(job.Secrets)+8)
+	extraEnv := make(map[string]string, len(job.Inputs)+len(job.Secrets)+9)
 	for k, v := range job.Inputs {
 		extraEnv["INPUT_"+strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(k), "-", "_"))] = v
 	}
@@ -817,6 +824,34 @@ func executeContainerRunnerJob(ctx context.Context, client *http.Client, baseURL
 	if job.TargetRef != "" {
 		extraEnv["GITSLICE_REF"] = job.TargetRef
 	}
+
+	// Expose the per-job run bridge (codeintel, artifacts, cache, outputs) to
+	// networked container jobs so self-hosted container workflows can upload SCIP
+	// indexes and artifacts with zero user tokens. Offline (--network=none) jobs
+	// intentionally stay network-isolated and do not receive a bridge listener.
+	hasContainerNet := job.AllowNetwork || len(job.Services) > 0 || checkexec.HostNetwork()
+	if hasContainerNet && strings.TrimSpace(job.RunToken) != "" {
+		useLoopback := checkexec.HostNetwork()
+		bridgeHost := "127.0.0.1"
+		if !useLoopback {
+			bridgeHost = containerBridgeHostForRuntime(checkexec.DetectRuntime(ctx))
+		}
+		if bridgeSrv, containerBridgeURL, bridgeSecret, berr := startRunnerBridgeForContainer(
+			client, baseURL, job.RunToken, masker, bridgeHost, useLoopback,
+		); berr == nil {
+			defer bridgeSrv.Close()
+			extraEnv["GITSLICE_BRIDGE_URL"] = containerBridgeURL
+			if bridgeSecret != "" {
+				secretVals := make([]string, 0, len(job.Secrets)+2)
+				for _, v := range job.Secrets {
+					secretVals = append(secretVals, v)
+				}
+				secretVals = append(secretVals, job.RunToken, bridgeSecret)
+				masker = secretmask.New(secretVals)
+			}
+		}
+	}
+
 	var caches []automationspec.BashCacheSpec
 	for _, c := range job.Caches {
 		caches = append(caches, automationspec.BashCacheSpec{Key: c.Key, Paths: c.Paths})
