@@ -712,11 +712,12 @@ func (s *asyncRunLogStreamer) drain(flushPartial bool) {
 }
 
 type lineLogWriter struct {
-	stream   string
-	masker   *secretmask.Masker
-	streamer *asyncRunLogStreamer
-	mu       sync.Mutex
-	partial  []byte
+	stream       string
+	masker       *secretmask.Masker
+	streamer     *asyncRunLogStreamer
+	mu           sync.Mutex
+	partial      []byte
+	bytesWritten int64
 }
 
 func newLineLogWriter(stream string, masker *secretmask.Masker, streamer *asyncRunLogStreamer) *lineLogWriter {
@@ -731,6 +732,7 @@ func (w *lineLogWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	total := len(p)
+	w.bytesWritten += int64(total)
 	for len(p) > 0 {
 		if nl := bytes.IndexByte(p, '\n'); nl >= 0 {
 			w.partial = append(w.partial, p[:nl]...)
@@ -751,6 +753,12 @@ func (w *lineLogWriter) Write(p []byte) (int, error) {
 	return total, nil
 }
 
+func (w *lineLogWriter) BytesWritten() int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.bytesWritten
+}
+
 func (w *lineLogWriter) Flush() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -767,6 +775,8 @@ func (w *lineLogWriter) emitLocked() {
 	}
 	w.streamer.Enqueue(w.stream, line)
 }
+
+var checkexecRun = checkexec.Run
 
 func streamRunnerLogs(client *http.Client, baseURL, runToken, text string, masker *secretmask.Masker) {
 	if text == "" {
@@ -870,10 +880,17 @@ func executeContainerRunnerJob(ctx context.Context, client *http.Client, baseURL
 	}
 	spec := automationspec.BashToCheckSpec(job.Account, job.Folder, job.AutomationID, job.Script, timeout, bash, extraEnv, false)
 
-	result, err := checkexec.Run(ctx, workRoot, spec)
-	if result.Log != "" {
-		streamRunnerLogs(client, baseURL, job.RunToken, result.Log, masker)
+	logStreamer := newAsyncRunLogStreamer(client, baseURL, job.RunToken)
+	liveW := newLineLogWriter("stdout", masker, logStreamer)
+	runCtx := checkexec.WithLiveOutput(ctx, liveW)
+
+	result, err := checkexecRun(runCtx, workRoot, spec)
+	liveW.Flush()
+	if liveW.BytesWritten() == 0 && result.Log != "" {
+		_, _ = io.WriteString(liveW, result.Log)
+		liveW.Flush()
 	}
+	logStreamer.Close()
 	outcome := "succeeded"
 	errText := ""
 	switch {

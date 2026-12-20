@@ -194,6 +194,7 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 	if spec.Build != nil {
 		built, err := resolveBuiltImage(root, spec.Scope, spec.Build)
 		if err != nil {
+			emitLiveText(ctx, err.Error())
 			return Result{
 				Status:   "errored",
 				ExitCode: -1,
@@ -206,11 +207,13 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 			return Result{}, err
 		}
 		if result != nil {
+			emitLiveText(ctx, result.Log)
 			return *result, nil
 		}
 		image, setupMs, cached = built.Tag, buildMs, buildCached
 		dockerfileHash = built.DockerfileHash
 		notes = append(notes, note)
+		emitLiveNote(ctx, note)
 	}
 	if image == "" {
 		return Result{
@@ -226,6 +229,7 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 		}
 		if result != nil {
 			result.SetupMs += setupMs
+			emitLiveText(ctx, result.Log)
 			return *result, nil
 		}
 		image = preparedImage
@@ -279,6 +283,7 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 		}
 		if result != nil {
 			result.SetupMs = setupMs
+			emitLiveText(ctx, result.Log)
 			result.Log = withNotes(notes, result.Log)
 			return *result, nil
 		}
@@ -286,6 +291,7 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 		run.network = services.network
 		run.hosts = services.hosts
 		notes = append(notes, note)
+		emitLiveNote(ctx, note)
 	}
 
 	defaultHome := ""
@@ -350,6 +356,27 @@ func withNotes(notes []string, log string) string {
 	return b.String() + log
 }
 
+func emitLiveNote(ctx context.Context, note string) {
+	if strings.TrimSpace(note) == "" {
+		return
+	}
+	if live := liveOutputWriter(ctx); live != nil {
+		_, _ = io.WriteString(live, "[gitslice] "+note+"\n")
+	}
+}
+
+func emitLiveText(ctx context.Context, text string) {
+	if text == "" {
+		return
+	}
+	if live := liveOutputWriter(ctx); live != nil {
+		_, _ = io.WriteString(live, text)
+		if !strings.HasSuffix(text, "\n") {
+			_, _ = io.WriteString(live, "\n")
+		}
+	}
+}
+
 func oneLine(s string) string {
 	s = strings.TrimSpace(s)
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
@@ -393,7 +420,7 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, clean
 		// The command passed, but something it started still held its
 		// output open; stop what is left of its process group.
 		_ = pg.Kill()
-		output.Write([]byte(fmt.Sprintf("\ngitslice: the check exited but processes it started kept its output open for %s; stopped them\n", outputWaitDelay)))
+		_, _ = outWriter.Write([]byte(fmt.Sprintf("\ngitslice: the check exited but processes it started kept its output open for %s; stopped them\n", outputWaitDelay)))
 		err = nil
 	}
 	log := output.String()

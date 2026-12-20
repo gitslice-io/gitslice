@@ -3,6 +3,7 @@ package runnerd
 import (
 	"bytes"
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,7 +13,9 @@ import (
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/net/websocket"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	grpcstatus "google.golang.org/grpc/status"
 )
 
@@ -431,5 +434,76 @@ func TestExternalBusyBlocksChecksIdleAndDetach(t *testing.T) {
 	busy = false
 	if !d.ChecksIdle() {
 		t.Fatal("ChecksIdle() = false after ExternalBusy() became false, want true")
+	}
+}
+
+type fakeRunnerConnectServer struct {
+	corev1.UnimplementedRunnerServiceServer
+}
+
+func (s *fakeRunnerConnectServer) Connect(stream corev1.RunnerService_ConnectServer) error {
+	if _, err := stream.Recv(); err != nil {
+		return err
+	}
+	if err := stream.Send(&corev1.ServerMessage{
+		Payload: &corev1.ServerMessage_Registered{
+			Registered: &corev1.DaemonRegistered{DaemonId: "daemon_reconnect_1"},
+		},
+	}); err != nil {
+		return err
+	}
+	<-stream.Context().Done()
+	return stream.Context().Err()
+}
+
+func TestServeConnectionNotifiesStandbyChangeWhenConnected(t *testing.T) {
+	// Avoid shelling out to host docker/podman info during RegisterDaemon so
+	// the test is deterministic and fast across CI runners.
+	t.Setenv("PATH", t.TempDir())
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	gs := grpc.NewServer()
+	corev1.RegisterRunnerServiceServer(gs, &fakeRunnerConnectServer{})
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(func() {
+		gs.Stop()
+		_ = lis.Close()
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var d *Daemon
+	notifiedConnected := make(chan bool, 1)
+	d = NewDaemon(ctx, HostCallbacks{
+		ServerAddr: lis.Addr().String(),
+		DialStream: func(ctx context.Context, addr string) (*grpc.ClientConn, error) {
+			return grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		},
+		AuthContext: func(ctx context.Context) context.Context { return ctx },
+	})
+	d.Quiet = true
+	d.OnStandbyChange = func() {
+		select {
+		case notifiedConnected <- d.Connected():
+		default:
+		}
+		cancel()
+	}
+
+	// Simulate reconnect after standby (reportOnline=false): OnStandbyChange
+	// must still fire once d.Connected() is true so runPollLoop wakes immediately.
+	serveErr := d.ServeConnection(ctx, "runner", AutomationRuntimeName, false)
+
+	select {
+	case connected := <-notifiedConnected:
+		if !connected {
+			t.Fatal("OnStandbyChange fired while d.Connected() == false, want true")
+		}
+	default:
+		t.Fatalf("OnStandbyChange did not fire on reconnect ServeConnection (err=%v)", serveErr)
 	}
 }

@@ -423,6 +423,9 @@ func (d *Daemon) ServeConnection(ctx context.Context, name, runtimeName string, 
 		d.connectedCh = nil
 	}
 	d.mu.Unlock()
+	// Signal listeners (such as the runs_on poller) now that d.Connected() is
+	// true, closing the race where Standby() notified before Connect() finished.
+	d.notifyStandbyChange()
 	defer func() {
 		cancel()
 		_ = sendQueue.Wait()

@@ -25,6 +25,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/runnerd"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
+	"gitslice.io/gitslice/contracts/checks"
 	"gitslice.io/gitslice/contracts/secretmask"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
@@ -1830,4 +1831,138 @@ func TestStreamRunnerLogsBatchesAt200Lines(t *testing.T) {
 	if !reflect.DeepEqual(batchSizes, want) {
 		t.Fatalf("batchSizes = %v, want %v", batchSizes, want)
 	}
+}
+
+func TestExecuteContainerRunnerJobStreamsLogsLiveAndFallsBack(t *testing.T) {
+	t.Run("live streaming before finish without duplication", func(t *testing.T) {
+		var mu sync.Mutex
+		var events []string
+		var lines []string
+		firstAppend := make(chan struct{}, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/AppendRunLog"):
+				events = append(events, "append")
+				if rawLines, ok := body["lines"].([]any); ok {
+					for _, item := range rawLines {
+						if m, ok := item.(map[string]any); ok {
+							lines = append(lines, fmt.Sprint(m["text"]))
+						}
+					}
+				}
+				select {
+				case firstAppend <- struct{}{}:
+				default:
+				}
+			case strings.HasSuffix(r.URL.Path, "/FinishRun"):
+				events = append(events, "finish")
+			}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer srv.Close()
+
+		orig := checkexecRun
+		t.Cleanup(func() { checkexecRun = orig })
+		checkexecRun = func(ctx context.Context, _ string, _ checks.CheckSpec) (checkexec.Result, error) {
+			// Run a tiny command through checkexec.Run with the same ctx so
+			// checkexec's WithLiveOutput writer receives output while running.
+			res, err := checkexec.Run(ctx, t.TempDir(), checks.CheckSpec{
+				Run: "printf 'live-line-1 secret_val\\n'; sleep 1.2; printf 'live-line-2\\n'",
+			})
+			return res, err
+		}
+
+		job := &runnerClaimJob{
+			RunID:        "arun_live_1",
+			RunToken:     "tok-live",
+			Account:      "acme",
+			AutomationID: "ci/test",
+			Image:        "busybox",
+			Script:       "echo ok",
+			Secrets:      map[string]string{"TOKEN": "secret_val"},
+		}
+		err := executeContainerRunnerJob(
+			context.Background(),
+			srv.Client(),
+			srv.URL,
+			t.TempDir(),
+			job,
+			time.Minute,
+			secretmask.New([]string{"secret_val"}),
+		)
+		if err != nil {
+			t.Fatalf("executeContainerRunnerJob() error = %v", err)
+		}
+		mu.Lock()
+		gotEvents := append([]string(nil), events...)
+		gotLines := append([]string(nil), lines...)
+		mu.Unlock()
+		if len(gotEvents) < 2 || gotEvents[0] != "append" || gotEvents[len(gotEvents)-1] != "finish" {
+			t.Fatalf("events = %v, want append(s) before finish", gotEvents)
+		}
+		joined := strings.Join(gotLines, "\n")
+		if strings.Contains(joined, "secret_val") {
+			t.Fatalf("streamed logs leaked secret: %q", joined)
+		}
+		if strings.Count(joined, "live-line-1") != 1 || strings.Count(joined, "live-line-2") != 1 {
+			t.Fatalf("expected each live line exactly once (no duplication), got %v", gotLines)
+		}
+	})
+
+	t.Run("fallback uploads result.Log when nothing streamed live", func(t *testing.T) {
+		var mu sync.Mutex
+		var lines []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if strings.HasSuffix(r.URL.Path, "/AppendRunLog") {
+				mu.Lock()
+				if rawLines, ok := body["lines"].([]any); ok {
+					for _, item := range rawLines {
+						if m, ok := item.(map[string]any); ok {
+							lines = append(lines, fmt.Sprint(m["text"]))
+						}
+					}
+				}
+				mu.Unlock()
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer srv.Close()
+
+		orig := checkexecRun
+		t.Cleanup(func() { checkexecRun = orig })
+		checkexecRun = func(_ context.Context, _ string, _ checks.CheckSpec) (checkexec.Result, error) {
+			return checkexec.Result{
+				Status:   "errored",
+				ExitCode: -1,
+				Summary:  "build failed",
+				Log:      "Dockerfile missing\n",
+			}, nil
+		}
+
+		job := &runnerClaimJob{
+			RunID:        "arun_fallback_1",
+			RunToken:     "tok-fb",
+			Account:      "acme",
+			AutomationID: "ci/test",
+			Image:        "busybox",
+			Script:       "echo ok",
+		}
+		if err := executeContainerRunnerJob(context.Background(), srv.Client(), srv.URL, t.TempDir(), job, time.Minute, secretmask.New(nil)); err != nil {
+			t.Fatalf("executeContainerRunnerJob() error = %v", err)
+		}
+		mu.Lock()
+		gotLines := append([]string(nil), lines...)
+		mu.Unlock()
+		if len(gotLines) != 1 || gotLines[0] != "Dockerfile missing" {
+			t.Fatalf("fallback lines = %v, want [Dockerfile missing]", gotLines)
+		}
+	})
 }
