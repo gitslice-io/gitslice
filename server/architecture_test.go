@@ -218,10 +218,31 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 				}
 			}
 		}
+		// 6c. server/internal/codeintel stays a pure indexing/CAS engine and must never import
+		// transport (proto/grpc), RPC service, or PostgreSQL packages.
+		if rel == "internal/codeintel" || strings.HasPrefix(rel, "internal/codeintel/") {
+			forbidden := []string{
+				"gitslice.io/gitslice/proto",
+				"google.golang.org/grpc",
+				srvMod + "/service",
+				srvMod + "/postgres",
+			}
+			for _, imp := range allPackageImports(pkg) {
+				if imp == srvMod {
+					t.Errorf("codeintel boundary violation: %s must not import %s", pkg.ImportPath, imp)
+				}
+				for _, f := range forbidden {
+					if imp == f || strings.HasPrefix(imp, f+"/") {
+						t.Errorf("codeintel boundary violation: %s must not import %s", pkg.ImportPath, imp)
+					}
+				}
+			}
+		}
 	}
 
-	// 4b. Registered isolated service domain packages must stay extracted under server/service/<domain>.
+	// 4b. Registered isolated service domain packages (and core internal engines) must stay extracted.
 	for _, domainPkg := range []string{
+		"internal/codeintel",
 		"service/cache",
 		"service/codeintel",
 		"service/issue",
@@ -230,7 +251,7 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 		"service/secret",
 	} {
 		if !seenServerPkgs[domainPkg] {
-			t.Errorf("service domain isolation violation: expected isolated domain package %s/%s to exist", srvMod, domainPkg)
+			t.Errorf("service domain isolation violation: expected isolated package %s/%s to exist", srvMod, domainPkg)
 		}
 	}
 

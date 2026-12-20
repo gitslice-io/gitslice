@@ -568,3 +568,51 @@ func TestWorkerParallelPerRefOutboxDrainsConcurrently(t *testing.T) {
 	cancel()
 	<-done
 }
+
+type fakeCodeIntelFastForwarder struct {
+	mu      sync.Mutex
+	seen    map[string]string
+	callsCh chan string
+}
+
+func (f *fakeCodeIntelFastForwarder) FastForwardCommit(_ context.Context, targetRef, commitID string) error {
+	f.mu.Lock()
+	if f.seen == nil {
+		f.seen = map[string]string{}
+	}
+	f.seen[targetRef] = commitID
+	f.mu.Unlock()
+	select {
+	case f.callsCh <- targetRef + ":" + commitID:
+	default:
+	}
+	return nil
+}
+
+func TestWorkerCodeIntelFastForwardCoalescesPerRef(t *testing.T) {
+	store := newFakeDerivedIndexStore()
+	worker := New(store, 4, 10*time.Millisecond, 50*time.Millisecond)
+	ff := &fakeCodeIntelFastForwarder{callsCh: make(chan string, 8)}
+	worker.SetCodeIntelFastForwarder(ff)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		worker.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	worker.EnqueueDerivedCommitsForRef("refs/global/main", "commit_1", "commit_2")
+	select {
+	case got := <-ff.callsCh:
+		if got != "refs/global/main:commit_2" {
+			t.Fatalf("FastForwardCommit got %q, want refs/global/main:commit_2", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for CodeIntelFastForwarder")
+	}
+}

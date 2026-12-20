@@ -220,3 +220,180 @@ func splitLines(data []byte) []string {
 	}
 	return out
 }
+
+// --- Hybrid Tier-3 + Tier-1 Occurrence Merger ---
+
+// MergeHybridOccurrences merges Tier-3 line-mapped ancestor SCIP occurrences
+// (on unchanged lines) with Tier-1 heuristic occurrences ONLY on unmapped
+// (newly added or modified) lines so edited lines stay navigable without
+// duplicating or overriding precise symbols on untouched lines.
+func MergeHybridOccurrences(mappedSCIP []FileOccurrence, heuristic []FileOccurrence, lm *LineMap) (merged []FileOccurrence, preciseCount int, heuristicCount int) {
+	preciseCount = len(mappedSCIP)
+	if len(mappedSCIP) == 0 && len(heuristic) == 0 {
+		return nil, 0, 0
+	}
+
+	merged = make([]FileOccurrence, 0, len(mappedSCIP)+len(heuristic))
+	merged = append(merged, mappedSCIP...)
+
+	// Index precise SCIP spans by line for fast overlap rejection.
+	scipByLine := make(map[int32][]FileOccurrence, len(mappedSCIP))
+	for _, o := range mappedSCIP {
+		startLine := o.StartLine
+		endLine := o.EndLine
+		if endLine < startLine {
+			endLine = startLine
+		}
+		// Bound expansion of pathological multi-line spans to keep memory linear.
+		if endLine-startLine > 128 {
+			endLine = startLine + 128
+		}
+		for ln := startLine; ln <= endLine; ln++ {
+			scipByLine[ln] = append(scipByLine[ln], o)
+		}
+	}
+
+	for _, h := range heuristic {
+		if lm != nil && hasMappedLine(lm, h.StartLine) {
+			continue
+		}
+		if overlapsSCIPOnLine(h, scipByLine) {
+			continue
+		}
+		merged = append(merged, h)
+		heuristicCount++
+	}
+
+	sortFileOccurrences(merged)
+	return merged, preciseCount, heuristicCount
+}
+
+func hasMappedLine(lm *LineMap, currLine int32) bool {
+	if lm == nil {
+		return false
+	}
+	_, ok := lm.MapCurrentToAncestor(currLine)
+	return ok
+}
+
+func overlapsSCIPOnLine(cand FileOccurrence, scipByLine map[int32][]FileOccurrence) bool {
+	if len(scipByLine) == 0 {
+		return false
+	}
+	startLine := cand.StartLine
+	endLine := cand.EndLine
+	if endLine < startLine {
+		endLine = startLine
+	}
+	if endLine-startLine > 128 {
+		endLine = startLine + 128
+	}
+	for ln := startLine; ln <= endLine; ln++ {
+		for _, existing := range scipByLine[ln] {
+			if occurrencesOverlap(cand, existing) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func occurrencesOverlap(a, b FileOccurrence) bool {
+	aEndLine, aEndCol := a.EndLine, a.EndCol
+	if aEndLine < a.StartLine {
+		aEndLine = a.StartLine
+	}
+	if aEndLine == a.StartLine && aEndCol <= a.StartCol {
+		aEndCol = a.StartCol + 1
+	}
+
+	bEndLine, bEndCol := b.EndLine, b.EndCol
+	if bEndLine < b.StartLine {
+		bEndLine = b.StartLine
+	}
+	if bEndLine == b.StartLine && bEndCol <= b.StartCol {
+		bEndCol = b.StartCol + 1
+	}
+
+	if aEndLine < b.StartLine || (aEndLine == b.StartLine && aEndCol <= b.StartCol) {
+		return false
+	}
+	if bEndLine < a.StartLine || (bEndLine == a.StartLine && bEndCol <= a.StartCol) {
+		return false
+	}
+	return true
+}
+
+// --- Cross-File Location Projection ---
+
+// FileLineMapLoader returns line-mapping metadata for canonicalPath relative to
+// the base index commit:
+//   - deleted=true: the file no longer exists in the target revision.
+//   - unchanged=true: the file bytes are identical to the base index revision.
+//   - otherwise: lm maps 1-based ancestor line numbers to current line numbers.
+type FileLineMapLoader func(canonicalPath string) (lm *LineMap, deleted bool, unchanged bool)
+
+// ProjectLocationsAcrossFiles filters out locations inside deleted files and
+// shifts locations inside modified files forward using their LineMap. Locations
+// whose lines were deleted or modified in a changed file are dropped so callers
+// never jump to stale lines.
+func ProjectLocationsAcrossFiles(locs []SymbolLocation, load FileLineMapLoader) []SymbolLocation {
+	if len(locs) == 0 {
+		return nil
+	}
+	if load == nil {
+		cp := make([]SymbolLocation, len(locs))
+		copy(cp, locs)
+		return cp
+	}
+
+	type fileState struct {
+		lm        *LineMap
+		deleted   bool
+		unchanged bool
+	}
+	cache := make(map[string]fileState, 8)
+	getState := func(p string) fileState {
+		if st, ok := cache[p]; ok {
+			return st
+		}
+		lm, del, unch := load(p)
+		st := fileState{lm: lm, deleted: del, unchanged: unch}
+		cache[p] = st
+		return st
+	}
+
+	out := make([]SymbolLocation, 0, len(locs))
+	for _, loc := range locs {
+		st := getState(loc.Path)
+		if st.deleted {
+			continue
+		}
+		if st.unchanged || st.lm == nil {
+			out = append(out, loc)
+			continue
+		}
+		newStart, ok := st.lm.MapAncestorToCurrent(loc.StartLine)
+		if !ok {
+			// Ancestor line was deleted or edited; drop stale location.
+			continue
+		}
+		newEnd := newStart
+		if loc.EndLine != loc.StartLine {
+			mappedEnd, endOK := st.lm.MapAncestorToCurrent(loc.EndLine)
+			if !endOK || mappedEnd < newStart {
+				continue
+			}
+			newEnd = mappedEnd
+		}
+		projected := loc
+		projected.StartLine = newStart
+		projected.EndLine = newEnd
+		out = append(out, projected)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sortSymbolLocations(out)
+	return out
+}

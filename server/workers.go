@@ -864,3 +864,14 @@ func (a searchIndexerAdapter) IndexCommit(ctx context.Context, commitID string) 
 	}
 	return nil
 }
+
+type codeIntelFastForwardAdapter struct {
+	svc *service.CodeIntelService
+}
+
+func (a codeIntelFastForwardAdapter) FastForwardCommit(ctx context.Context, targetRef, commitID string) error {
+	if a.svc == nil {
+		return nil
+	}
+	return a.svc.FastForwardCommit(ctx, targetRef, commitID)
+}

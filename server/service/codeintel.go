@@ -16,6 +16,12 @@ type CodeIntelDeltaOptions = codeintel.DeltaIngestOptions
 // CodeIntelLatestIndex summarizes the latest matching SCIP index for a scope.
 type CodeIntelLatestIndex = codeintel.LatestIndexInfo
 
+// CodeIntelOverlayOptions configures tree-scoped SCIP overlay ingestion.
+type CodeIntelOverlayOptions = codeintel.OverlayIngestOptions
+
+// CodeIntelOverlayInfo summarizes an ingested SCIP overlay.
+type CodeIntelOverlayInfo = codeintel.OverlayInfo
+
 const (
 	codeIntelPrecisionPrecise       = codeintel.PrecisionPrecise
 	codeIntelPrecisionPreciseMapped = codeintel.PrecisionPreciseMapped

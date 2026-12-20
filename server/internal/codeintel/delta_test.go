@@ -382,21 +382,23 @@ func TestCompileAndStoreSCIPDeltaValidationAndSecurity(t *testing.T) {
 		t.Fatalf("forbidden base index error = %v, want ErrBaseIndexForbidden", err)
 	}
 
-	// 5. Legacy v1 (unpacked) base index rejected with ErrBaseIndexUnsupported.
-	v1Root := RootObjectKey("slice_1", "ci_legacy_v1")
-	if _, err := store.putGzipJSON(ctx, manifestObjectKey(v1Root), &Manifest{
-		Version:       1,
-		IndexerName:   "scip-typescript",
-		DocumentCount: 1,
-	}); err != nil {
-		t.Fatalf("put legacy manifest: %v", err)
-	}
-	_, err = store.CompileAndStoreSCIPDelta(ctx, RootObjectKey("slice_1", "ci_from_v1"), v1Root, nil, DeltaCompileOptions{
-		CompileOptions: CompileOptions{SliceIncludedPaths: []string{"/org/repo"}},
-		DeletedPaths:   []string{"a.ts"},
-	})
-	if !errors.Is(err, ErrBaseIndexUnsupported) {
-		t.Fatalf("legacy v1 base error = %v, want ErrBaseIndexUnsupported", err)
+	// 5. Legacy v1 and v2 base indexes rejected with ErrBaseIndexUnsupported.
+	for _, legacyVersion := range []int{1, 2} {
+		legacyRoot := RootObjectKey("slice_1", fmt.Sprintf("ci_legacy_v%d", legacyVersion))
+		if _, err := store.putGzipJSON(ctx, manifestObjectKey(legacyRoot), &Manifest{
+			Version:       legacyVersion,
+			IndexerName:   "scip-typescript",
+			DocumentCount: 1,
+		}); err != nil {
+			t.Fatalf("put legacy v%d manifest: %v", legacyVersion, err)
+		}
+		_, err = store.CompileAndStoreSCIPDelta(ctx, RootObjectKey("slice_1", fmt.Sprintf("ci_from_v%d", legacyVersion)), legacyRoot, nil, DeltaCompileOptions{
+			CompileOptions: CompileOptions{SliceIncludedPaths: []string{"/org/repo"}},
+			DeletedPaths:   []string{"a.ts"},
+		})
+		if !errors.Is(err, ErrBaseIndexUnsupported) {
+			t.Fatalf("legacy v%d base error = %v, want ErrBaseIndexUnsupported", legacyVersion, err)
+		}
 	}
 
 	// 6. Inheriting PathPrefix when omitted + slice-root-relative delete_path ("turbo/packages/b/old.ts").

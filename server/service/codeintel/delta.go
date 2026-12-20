@@ -15,7 +15,28 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// LatestSCIPIndex returns the newest packed v2 SCIP index on slice matching
+// DeltaIngestOptions configures incremental SCIP delta ingestion on top of an
+// existing index on the same slice.
+type DeltaIngestOptions struct {
+	// BaseIndexID selects a specific base index on the same slice, or "latest"
+	// to resolve the newest compatible index for (slice, indexer, pathPrefix).
+	BaseIndexID string
+	// BaseCommitID selects the newest compatible index on the same slice
+	// attached to this commit ID when BaseIndexID is empty.
+	BaseCommitID string
+	// DeletedPaths lists repository-relative, prefix-relative, or canonical
+	// paths removed since the base index commit.
+	DeletedPaths []string
+}
+
+// LatestIndexInfo summarizes the newest matching SCIP index alongside its
+// normalized manifest path prefix.
+type LatestIndexInfo struct {
+	Index      *corev1.CodeIntelIndex
+	PathPrefix string
+}
+
+// LatestSCIPIndex returns the newest supported SCIP index on slice matching
 // indexerName (when non-empty), normalized pathPrefix, and allowPath
 // containment. Returns (nil, nil) when no matching base index exists yet.
 func (s *Service) LatestSCIPIndex(
@@ -40,7 +61,7 @@ func (s *Service) LatestSCIPIndex(
 	if err != nil {
 		return nil, svckit.GRPCError(err)
 	}
-	rec, manifest := s.pickMatchingPackedIndex(ctx, recs, indexerName, pathPrefix, allowPath)
+	rec, manifest := s.pickMatchingIndex(ctx, recs, indexerName, pathPrefix, allowPath)
 	if rec == nil || rec.Index == nil {
 		return nil, nil
 	}
@@ -56,8 +77,8 @@ func (s *Service) LatestSCIPIndex(
 }
 
 // IngestSCIPDelta compiles and stores an incremental SCIP delta (changed/added
-// files and/or deleted paths) on top of an existing packed SCIP index on the
-// same slice, publishing a new self-contained index at commitID.
+// files and/or deleted paths) on top of an existing SCIP index on the same
+// slice, publishing a new self-contained index at commitID.
 func (s *Service) IngestSCIPDelta(
 	ctx context.Context,
 	slice *corev1.Slice,
@@ -105,55 +126,62 @@ func (s *Service) IngestSCIPDelta(
 		wantIndexer = strings.TrimSpace(meta.ToolName)
 	}
 
-	baseRec, err := s.resolveBaseIndex(ctx, slice.GetId(), baseIndexID, baseCommitID, wantIndexer, pathPrefix, allowPath)
-	if err != nil {
+	var rec *storage.CodeIntelIndexRecord
+	if err := s.withSliceCodeIntelLock(ctx, slice.GetId(), func(lockCtx context.Context) error {
+		baseRec, berr := s.resolveBaseIndex(lockCtx, slice.GetId(), baseIndexID, baseCommitID, wantIndexer, pathPrefix, allowPath)
+		if berr != nil {
+			return berr
+		}
+
+		indexID, ierr := objectid.RandomID("ci")
+		if ierr != nil {
+			return status.Errorf(codes.Internal, "generate codeintel index id: %v", ierr)
+		}
+		rootKey := internalcodeintel.RootObjectKey(slice.GetId(), indexID)
+		var included []string
+		if slice.GetDefinition() != nil {
+			included = slice.GetDefinition().GetIncludedPaths()
+		}
+
+		compiled, cerr := s.shards().CompileAndStoreSCIPDelta(lockCtx, rootKey, baseRec.RootObjectKey, scipData, internalcodeintel.DeltaCompileOptions{
+			CompileOptions: internalcodeintel.CompileOptions{
+				SliceIncludedPaths: included,
+				PathPrefix:         pathPrefix,
+				IndexerName:        indexerName,
+				IndexerVersion:     indexerVersion,
+				AllowPath:          allowPath,
+			},
+			DeletedPaths: delta.DeletedPaths,
+		})
+		if cerr != nil {
+			return mapCodeIntelCompileError(cerr)
+		}
+
+		created, derr := s.CodeIntel.CreateCodeIntelIndex(lockCtx, storage.CreateCodeIntelIndexInput{
+			ID:                  indexID,
+			SliceID:             slice.GetId(),
+			Slice:               slice.GetRef(),
+			CommitID:            commitID,
+			IndexerName:         compiled.IndexerName,
+			IndexerVersion:      compiled.IndexerVersion,
+			RootObjectKey:       rootKey,
+			DocumentCount:       compiled.DocumentCount,
+			SymbolCount:         compiled.SymbolCount,
+			OccurrenceCount:     compiled.OccurrenceCount,
+			SizeBytes:           compiled.SizeBytes,
+			UploadedBySubjectID: uploadedBySubjectID,
+		})
+		if derr != nil {
+			s.deleteIndexObjectsSafely(lockCtx, slice.GetId(), []string{rootKey})
+			return svckit.GRPCError(derr)
+		}
+		s.pruneSupersededIndexesLocked(lockCtx, slice.GetId(), compiled.IndexerName, compiled.PathPrefix)
+		s.invalidateSliceIndexesCache(slice.GetId())
+		rec = created
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-
-	indexID, err := objectid.RandomID("ci")
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "generate codeintel index id: %v", err)
-	}
-	rootKey := internalcodeintel.RootObjectKey(slice.GetId(), indexID)
-	var included []string
-	if slice.GetDefinition() != nil {
-		included = slice.GetDefinition().GetIncludedPaths()
-	}
-
-	compiled, err := s.shards().CompileAndStoreSCIPDelta(ctx, rootKey, baseRec.RootObjectKey, scipData, internalcodeintel.DeltaCompileOptions{
-		CompileOptions: internalcodeintel.CompileOptions{
-			SliceIncludedPaths: included,
-			PathPrefix:         pathPrefix,
-			IndexerName:        indexerName,
-			IndexerVersion:     indexerVersion,
-			AllowPath:          allowPath,
-		},
-		DeletedPaths: delta.DeletedPaths,
-	})
-	if err != nil {
-		return nil, mapCodeIntelCompileError(err)
-	}
-
-	rec, err := s.CodeIntel.CreateCodeIntelIndex(ctx, storage.CreateCodeIntelIndexInput{
-		ID:                  indexID,
-		SliceID:             slice.GetId(),
-		Slice:               slice.GetRef(),
-		CommitID:            commitID,
-		IndexerName:         compiled.IndexerName,
-		IndexerVersion:      compiled.IndexerVersion,
-		RootObjectKey:       rootKey,
-		DocumentCount:       compiled.DocumentCount,
-		SymbolCount:         compiled.SymbolCount,
-		OccurrenceCount:     compiled.OccurrenceCount,
-		SizeBytes:           compiled.SizeBytes,
-		UploadedBySubjectID: uploadedBySubjectID,
-	})
-	if err != nil {
-		_ = s.shards().DeleteIndex(ctx, rootKey)
-		return nil, svckit.GRPCError(err)
-	}
-	s.pruneSupersededIndexes(ctx, slice.GetId(), compiled.IndexerName, compiled.PathPrefix)
-	s.invalidateSliceIndexesCache(slice.GetId())
 	if slice.GetRef() != nil {
 		s.invalidateAccountSlicesCache(slice.GetRef().GetAccount())
 	}
@@ -186,14 +214,14 @@ func (s *Service) resolveBaseIndex(
 	if err != nil {
 		return nil, svckit.GRPCError(err)
 	}
-	rec, _ := s.pickMatchingPackedIndex(ctx, recs, indexerName, pathPrefix, allowPath)
+	rec, _ := s.pickMatchingIndex(ctx, recs, indexerName, pathPrefix, allowPath)
 	if rec == nil {
 		return nil, status.Error(codes.NotFound, "no matching base codeintel index found; upload a full SCIP index first")
 	}
 	return rec, nil
 }
 
-func (s *Service) pickMatchingPackedIndex(
+func (s *Service) pickMatchingIndex(
 	ctx context.Context,
 	recs []*storage.CodeIntelIndexRecord,
 	indexerName, pathPrefix string,
@@ -209,7 +237,7 @@ func (s *Service) pickMatchingPackedIndex(
 			continue
 		}
 		manifest, err := s.shards().GetManifest(ctx, rec.RootObjectKey)
-		if err != nil || manifest == nil || !manifest.IsPacked() {
+		if err != nil || manifest == nil || !manifest.IsSupported() {
 			continue
 		}
 		if internalcodeintel.NormalizeManifestPathPrefix(manifest.PathPrefix) != wantPrefix {
@@ -227,10 +255,7 @@ func manifestWithinAllowPath(manifest *internalcodeintel.Manifest, allowPath fun
 	if manifest == nil || allowPath == nil {
 		return true
 	}
-	for p, entry := range manifest.FileOffsets {
-		if entry.Length <= 0 {
-			continue
-		}
+	for _, p := range manifest.AllFilePaths() {
 		if !allowPath(p) {
 			return false
 		}

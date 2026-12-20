@@ -13,12 +13,15 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/contracts/model"
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/codeintel"
+	servicecodeintel "gitslice.io/gitslice/server/service/codeintel"
 	"gitslice.io/gitslice/server/storage"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -41,6 +44,8 @@ type runCodeIntelOptions struct {
 	BaseIndexID    string
 	BaseCommitID   string
 	DeletedPaths   []string
+	Overlay        bool
+	RootTreeID     string
 }
 
 type runCodeIntelEventPayload struct {
@@ -99,6 +104,8 @@ func (s *AutomationRunService) ServeCodeIntelHTTP(w http.ResponseWriter, r *http
 		BaseIndexID:    q.Get("base_index_id"),
 		BaseCommitID:   q.Get("base_commit_id"),
 		DeletedPaths:   cleanDeletePathParams(q["delete_path"]),
+		Overlay:        parseBoolQueryParam(q.Get("overlay")),
+		RootTreeID:     q.Get("root_tree_id"),
 	}
 
 	if r.Method == http.MethodGet {
@@ -134,6 +141,17 @@ func (s *AutomationRunService) ServeCodeIntelHTTP(w http.ResponseWriter, r *http
 		return
 	}
 
+	if opts.Overlay {
+		overlayInfo, err := s.ingestRunCodeIntelOverlay(r.Context(), call, data, opts)
+		if err != nil {
+			writeArchiveError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(runCodeIntelOverlayResponseJSON(overlayInfo))
+		return
+	}
+
 	idx, err := s.ingestRunCodeIntel(r.Context(), call, data, opts)
 	if err != nil {
 		writeArchiveError(w, err)
@@ -141,6 +159,15 @@ func (s *AutomationRunService) ServeCodeIntelHTTP(w http.ResponseWriter, r *http
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(runCodeIntelResponseJSON(idx))
+}
+
+func parseBoolQueryParam(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
 }
 
 func cleanDeletePathParams(raw []string) []string {
@@ -176,6 +203,26 @@ func runCodeIntelResponseJSON(idx *corev1.CodeIntelIndex) map[string]any {
 		"size_bytes":       idx.GetSizeBytes(),
 		"uploaded_by":      idx.GetUploadedBySubjectId(),
 		"created_at":       idx.GetCreatedAt(),
+	}
+}
+
+func runCodeIntelOverlayResponseJSON(info *servicecodeintel.OverlayInfo) map[string]any {
+	if info == nil {
+		return nil
+	}
+	return map[string]any{
+		"overlay":          true,
+		"slice_id":         info.SliceID,
+		"root_tree_id":     info.RootTreeID,
+		"base_index_id":    info.BaseIndexID,
+		"base_commit_id":   info.BaseCommitID,
+		"indexer_name":     info.IndexerName,
+		"indexer_version":  info.IndexerVersion,
+		"path_prefix":      info.PathPrefix,
+		"document_count":   info.DocumentCount,
+		"symbol_count":     info.SymbolCount,
+		"occurrence_count": info.OccurrenceCount,
+		"size_bytes":       info.SizeBytes,
 	}
 }
 
@@ -243,14 +290,24 @@ func (s *AutomationRunService) resolveRunCodeIntelScope(
 	}, nil
 }
 
-const maxCodeIntelDiffPaths = 2000
+const (
+	maxCodeIntelDiffPaths   = 2000
+	maxEarlyCutoffDiffFiles = 200
+	maxEarlyCutoffFileBytes = 2 << 20 // 2 MiB per file cap for API surface fingerprinting
+	earlyCutoffReadWorkers  = 16
+)
 
 type runCodeIntelDiff struct {
 	BaseCommitID string   `json:"base_commit_id"`
 	HeadCommitID string   `json:"head_commit_id"`
 	ChangedPaths []string `json:"changed_paths"`
 	DeletedPaths []string `json:"deleted_paths"`
-	Truncated    bool     `json:"truncated,omitempty"`
+	// Pointer slices distinguish "server performed early-cutoff classification
+	// (always serialized as a JSON array, even when empty: [])" from
+	// "unclassified/truncated diff (omitted)".
+	APIChangedPaths   *[]string `json:"api_changed_paths,omitempty"`
+	APIUnchangedPaths *[]string `json:"api_unchanged_paths,omitempty"`
+	Truncated         bool      `json:"truncated,omitempty"`
 }
 
 func (s *AutomationRunService) resolveRunCodeIntelCommitID(ctx context.Context, run *storage.AutomationRun, slice *corev1.Slice) string {
@@ -267,6 +324,59 @@ func (s *AutomationRunService) resolveRunCodeIntelCommitID(ctx context.Context, 
 		}
 	}
 	return commitID
+}
+
+func (s *AutomationRunService) resolveRunCodeIntelRootTreeID(ctx context.Context, run *storage.AutomationRun, slice *corev1.Slice) (string, error) {
+	if run == nil {
+		return "", status.Error(codes.FailedPrecondition, "automation run is required")
+	}
+	if csID := strings.TrimSpace(run.ChangesetID); csID != "" && s.Changesets != nil {
+		cs, err := s.Changesets.Get(ctx, csID)
+		if err != nil {
+			return "", grpcError(err)
+		}
+		if cs != nil {
+			targetPS := strings.TrimSpace(run.PatchsetID)
+			if targetPS == "" {
+				targetPS = strings.TrimSpace(cs.GetCurrentPatchsetId())
+			}
+			var matched *corev1.Patchset
+			for _, ps := range cs.GetPatchsets() {
+				if ps == nil {
+					continue
+				}
+				if targetPS != "" && ps.GetId() == targetPS {
+					matched = ps
+					break
+				}
+				if targetPS == "" {
+					matched = ps
+				}
+			}
+			if targetPS != "" && matched == nil {
+				return "", status.Errorf(codes.FailedPrecondition, "patchset %s not found on changeset %s", targetPS, csID)
+			}
+			if matched != nil {
+				if treeID := strings.TrimSpace(matched.GetResultTreeId()); treeID != "" {
+					return treeID, nil
+				}
+			}
+		}
+	}
+
+	commitID := s.resolveRunCodeIntelCommitID(ctx, run, slice)
+	if commitID == "" || s.Repository == nil {
+		return "", status.Error(codes.FailedPrecondition, "automation run has no root_tree_id to attach code intelligence overlay to")
+	}
+	rootTreeID, err := s.Repository.RootTreeForCommit(ctx, commitID)
+	if err != nil {
+		return "", grpcError(err)
+	}
+	rootTreeID = strings.TrimSpace(rootTreeID)
+	if rootTreeID == "" {
+		return "", status.Errorf(codes.FailedPrecondition, "commit %s has no root_tree_id", commitID)
+	}
+	return rootTreeID, nil
 }
 
 func (s *AutomationRunService) computeRunCodeIntelDiff(
@@ -287,13 +397,35 @@ func (s *AutomationRunService) computeRunCodeIntelDiff(
 			DeletedPaths: []string{},
 		}
 	}
+	newTree, err := s.Repository.RootTreeForCommit(ctx, headCommitID)
+	if err != nil || strings.TrimSpace(newTree) == "" {
+		return nil
+	}
+	return s.computeRunCodeIntelDiffToTree(ctx, scope, baseCommitID, headCommitID, newTree)
+}
+
+func (s *AutomationRunService) computeRunCodeIntelDiffToTree(
+	ctx context.Context,
+	scope *resolvedRunCodeIntelScope,
+	baseCommitID, headCommitID, newTree string,
+) *runCodeIntelDiff {
+	baseCommitID = strings.TrimSpace(baseCommitID)
+	headCommitID = strings.TrimSpace(headCommitID)
+	newTree = strings.TrimSpace(newTree)
+	if s.Repository == nil || scope == nil || baseCommitID == "" || newTree == "" {
+		return nil
+	}
 	oldTree, err := s.Repository.RootTreeForCommit(ctx, baseCommitID)
 	if err != nil || strings.TrimSpace(oldTree) == "" {
 		return nil
 	}
-	newTree, err := s.Repository.RootTreeForCommit(ctx, headCommitID)
-	if err != nil || strings.TrimSpace(newTree) == "" {
-		return nil
+	if oldTree == newTree {
+		return &runCodeIntelDiff{
+			BaseCommitID: baseCommitID,
+			HeadCommitID: headCommitID,
+			ChangedPaths: []string{},
+			DeletedPaths: []string{},
+		}
 	}
 	changedEntries, removedPaths, err := s.Repository.DiffTreeAtTree(ctx, oldTree, newTree, scope.runFolder)
 	if err != nil {
@@ -318,7 +450,7 @@ func (s *AutomationRunService) computeRunCodeIntelDiff(
 		ChangedPaths: []string{},
 		DeletedPaths: []string{},
 	}
-	changedSeen := make(map[string]struct{}, len(changedEntries))
+	changedByRel := make(map[string]storage.TreeEntry, len(changedEntries))
 	for _, entry := range changedEntries {
 		if entry.Kind == "directory" {
 			continue
@@ -327,14 +459,14 @@ func (s *AutomationRunService) computeRunCodeIntelDiff(
 		if !ok {
 			continue
 		}
-		if _, dup := changedSeen[rel]; dup {
+		if _, dup := changedByRel[rel]; dup {
 			continue
 		}
 		if len(diff.ChangedPaths) >= maxCodeIntelDiffPaths {
 			diff.Truncated = true
 			break
 		}
-		changedSeen[rel] = struct{}{}
+		changedByRel[rel] = entry
 		diff.ChangedPaths = append(diff.ChangedPaths, rel)
 	}
 
@@ -381,7 +513,117 @@ func (s *AutomationRunService) computeRunCodeIntelDiff(
 
 	sort.Strings(diff.ChangedPaths)
 	sort.Strings(diff.DeletedPaths)
+
+	if !diff.Truncated && len(diff.ChangedPaths) > 0 && len(diff.ChangedPaths) <= maxEarlyCutoffDiffFiles && s.Tree.Objects != nil {
+		apiChanged, apiUnchanged := s.classifyRunCodeIntelDiff(ctx, oldTree, diff.ChangedPaths, changedByRel)
+		diff.APIChangedPaths = apiChanged
+		diff.APIUnchangedPaths = apiUnchanged
+	}
 	return diff
+}
+
+func (s *AutomationRunService) readBoundedBlob(ctx context.Context, contentHash string, maxBytes int64) ([]byte, bool) {
+	contentHash = strings.TrimSpace(contentHash)
+	if contentHash == "" || s.Tree.Objects == nil {
+		return nil, false
+	}
+	rc, err := s.Tree.Objects.Get(ctx, objectstore.BlobKey(contentHash), 0, maxBytes+1)
+	if err != nil {
+		return nil, false
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(io.LimitReader(rc, maxBytes+1))
+	if err != nil || int64(len(data)) > maxBytes {
+		return nil, false
+	}
+	return data, true
+}
+
+func (s *AutomationRunService) classifyRunCodeIntelDiff(
+	ctx context.Context,
+	oldTree string,
+	changedPaths []string,
+	changedByRel map[string]storage.TreeEntry,
+) (*[]string, *[]string) {
+	type blobPair struct {
+		oldBytes []byte
+		hasOld   bool
+		newBytes []byte
+		hasNew   bool
+	}
+	pairs := make([]blobPair, len(changedPaths))
+	idxByRel := make(map[string]int, len(changedPaths))
+	for i, rel := range changedPaths {
+		idxByRel[rel] = i
+	}
+
+	var group errgroup.Group
+	group.SetLimit(earlyCutoffReadWorkers)
+	for i, rel := range changedPaths {
+		i, rel := i, rel
+		newEntry, ok := changedByRel[rel]
+		if !ok || strings.TrimSpace(newEntry.ContentHash) == "" || newEntry.Size > maxEarlyCutoffFileBytes {
+			continue
+		}
+		group.Go(func() error {
+			oldEntry, err := s.Repository.GetFileAtTree(ctx, oldTree, newEntry.Path)
+			if err != nil || oldEntry == nil || strings.TrimSpace(oldEntry.ContentHash) == "" || oldEntry.Size > maxEarlyCutoffFileBytes {
+				return nil
+			}
+			if oldEntry.ContentHash == newEntry.ContentHash {
+				pairs[i] = blobPair{
+					oldBytes: []byte{},
+					hasOld:   true,
+					newBytes: []byte{},
+					hasNew:   true,
+				}
+				return nil
+			}
+			oldBytes, okOld := s.readBoundedBlob(ctx, oldEntry.ContentHash, maxEarlyCutoffFileBytes)
+			if !okOld {
+				return nil
+			}
+			newBytes, okNew := s.readBoundedBlob(ctx, newEntry.ContentHash, maxEarlyCutoffFileBytes)
+			if !okNew {
+				return nil
+			}
+			pairs[i] = blobPair{
+				oldBytes: oldBytes,
+				hasOld:   true,
+				newBytes: newBytes,
+				hasNew:   true,
+			}
+			return nil
+		})
+	}
+	_ = group.Wait()
+
+	classified := codeintel.ClassifyChangedFiles(
+		changedPaths,
+		func(rel string) ([]byte, bool) {
+			idx, ok := idxByRel[rel]
+			if !ok || !pairs[idx].hasOld {
+				return nil, false
+			}
+			return pairs[idx].oldBytes, true
+		},
+		func(rel string) ([]byte, bool) {
+			idx, ok := idxByRel[rel]
+			if !ok || !pairs[idx].hasNew {
+				return nil, false
+			}
+			return pairs[idx].newBytes, true
+		},
+	)
+	apiChanged := classified.APIChangedPaths
+	if apiChanged == nil {
+		apiChanged = []string{}
+	}
+	apiUnchanged := classified.APIUnchangedPaths
+	if apiUnchanged == nil {
+		apiUnchanged = []string{}
+	}
+	return &apiChanged, &apiUnchanged
 }
 
 func (s *AutomationRunService) latestRunCodeIntel(
@@ -404,6 +646,12 @@ func (s *AutomationRunService) latestRunCodeIntel(
 		return latest, nil, err
 	}
 	headCommitID := s.resolveRunCodeIntelCommitID(ctx, call.run, scope.slice)
+	if opts.Overlay && strings.TrimSpace(call.run.ChangesetID) != "" {
+		if targetTree, terr := s.resolveRunCodeIntelRootTreeID(ctx, call.run, scope.slice); terr == nil && targetTree != "" {
+			diff := s.computeRunCodeIntelDiffToTree(ctx, scope, latest.Index.GetCommitId(), headCommitID, targetTree)
+			return latest, diff, nil
+		}
+	}
 	diff := s.computeRunCodeIntelDiff(ctx, scope, latest.Index.GetCommitId(), headCommitID)
 	return latest, diff, nil
 }
@@ -465,6 +713,60 @@ func (s *AutomationRunService) ingestRunCodeIntel(
 		indexerName,
 		indexerVersion,
 		scipData,
+		automations.ActorPrefix+run.ID,
+		scope.allowPath,
+	)
+}
+
+// ingestRunCodeIntelOverlay validates run-scoped security boundaries and binds
+// a tree-scoped SCIP overlay strictly to the run's authoritative root tree
+// (the draft changeset patchset's ResultTreeId, or the run commit's root tree
+// when invoked outside a draft changeset).
+func (s *AutomationRunService) ingestRunCodeIntelOverlay(
+	ctx context.Context,
+	call *runCall,
+	scipData []byte,
+	opts runCodeIntelOptions,
+) (*servicecodeintel.OverlayInfo, error) {
+	scope, err := s.resolveRunCodeIntelScope(ctx, call, opts)
+	if err != nil {
+		return nil, err
+	}
+	run := call.run
+	slice := scope.slice
+
+	commitID := s.resolveRunCodeIntelCommitID(ctx, run, slice)
+	if reqCommit := strings.TrimSpace(opts.CommitID); reqCommit != "" && commitID != "" && reqCommit != commitID {
+		return nil, status.Errorf(codes.PermissionDenied, "run token for commit %s cannot upload code intelligence for commit %s", commitID, reqCommit)
+	}
+
+	rootTreeID, err := s.resolveRunCodeIntelRootTreeID(ctx, run, slice)
+	if err != nil {
+		return nil, err
+	}
+	if reqTree := strings.TrimSpace(opts.RootTreeID); reqTree != "" && reqTree != rootTreeID {
+		return nil, status.Errorf(codes.PermissionDenied, "run token for tree %s cannot upload code intelligence overlay for tree %s", rootTreeID, reqTree)
+	}
+
+	baseIndexID := strings.TrimSpace(opts.BaseIndexID)
+	baseCommitID := strings.TrimSpace(opts.BaseCommitID)
+	if baseIndexID == "" && baseCommitID == "" {
+		baseCommitID = commitID
+	}
+
+	return s.CodeIntel.IngestSCIPOverlay(
+		ctx,
+		slice,
+		scope.pathPrefix,
+		strings.TrimSpace(opts.IndexerName),
+		strings.TrimSpace(opts.IndexerVersion),
+		scipData,
+		servicecodeintel.OverlayIngestOptions{
+			RootTreeID:   rootTreeID,
+			BaseIndexID:  baseIndexID,
+			BaseCommitID: baseCommitID,
+			DeletedPaths: opts.DeletedPaths,
+		},
 		automations.ActorPrefix+run.ID,
 		scope.allowPath,
 	)

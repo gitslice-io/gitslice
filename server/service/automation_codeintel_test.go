@@ -738,3 +738,449 @@ func TestAutomationCodeIntelDeltaAndLatestHTTP(t *testing.T) {
 		t.Fatalf("diff deleted_paths = %v, want [old.go]", diffPayload.Diff.DeletedPaths)
 	}
 }
+
+func TestAutomationCodeIntelEarlyCutoffDiffHTTP(t *testing.T) {
+	mem, h := newMemoryHandlers()
+	alice := asUser(t, h, "owner_alice", "alice")
+
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "ecorg"}); err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+	homeRef := &corev1.SliceRef{Account: "ecorg", Slice: "home"}
+	commitSliceFile(t, alice, h, mem, homeRef, "/ecorg/app/body.go", "package app\n\nfunc Compute(x int) int {\n\treturn x + 1\n}\n")
+	commitSliceFile(t, alice, h, mem, homeRef, "/ecorg/app/sig.go", "package app\n\nfunc Greet(name string) string {\n\treturn \"hi \" + name\n}\n")
+	commitSliceFile(t, alice, h, mem, homeRef, "/ecorg/app/util.ts", "export function add(a: number, b: number): number {\n  return a + b;\n}\n")
+
+	appRef := &corev1.SliceRef{Account: "ecorg", Slice: "app"}
+	if _, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           appRef,
+		IncludedPaths: []string{"/ecorg/app"},
+		Visibility:    "public",
+	}); err != nil {
+		t.Fatalf("CreateSlice(app): %v", err)
+	}
+
+	ctx := context.Background()
+	head1, err := mem.Repository.GetRef(ctx, automations.DefaultRef)
+	if err != nil {
+		t.Fatalf("GetRef(head1): %v", err)
+	}
+	headCommit1 := head1.GetCommitId()
+
+	engine := automations.NewEngine(automations.Stores{
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+		Auth:        mem.Auth,
+	}, automations.Options{
+		Tree:                h.Automation.Tree,
+		CallbackBaseURL:     "https://api.gitslice.io",
+		DispatchSecret:      "ec-dispatch-secret",
+		AllowPrivateTargets: true,
+	})
+	h.setAutomationEngine(engine)
+
+	appSpec, _ := json.Marshal(automations.RunSpec{Name: "codeintel-go"})
+	seedRun := func(id, commitID string) string {
+		t.Helper()
+		if _, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{
+			{
+				ID:                 id,
+				Account:            "ecorg",
+				AutomationID:       "app/codeintel-go",
+				Folder:             "/ecorg/app",
+				Action:             automations.ActionBash,
+				EventID:            "ev_" + id,
+				EventKind:          automations.EventPush,
+				CommitID:           commitID,
+				DefinitionCommitID: commitID,
+				Status:             storage.AutomationRunRunning,
+				Spec:               appSpec,
+				Payload:            []byte(`{}`),
+			},
+		}); err != nil {
+			t.Fatalf("CreateAutomationRuns(%s): %v", id, err)
+		}
+		return engine.RunToken(id, time.Now().Add(time.Hour))
+	}
+
+	// Upload initial base SCIP index at headCommit1.
+	tok1 := seedRun("trun_ec_1", headCommit1)
+	baseSCIP := buildTestSCIPBytes(t, "body.go", "scip-go gomod example.com/ecorg v0.1.0 app/Compute().")
+	upReq := httptest.NewRequest(http.MethodPost, "/automation-codeintel", bytes.NewReader(baseSCIP))
+	upReq.Header.Set("Authorization", "Bearer "+tok1)
+	upRec := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(upRec, upReq)
+	if upRec.Code != http.StatusOK {
+		t.Fatalf("POST base index = %d: %s", upRec.Code, upRec.Body.String())
+	}
+
+	assertStringArrayField := func(t *testing.T, diffMap map[string]any, key string, want []string) {
+		t.Helper()
+		rawVal, exists := diffMap[key]
+		if !exists {
+			t.Fatalf("expected JSON key %q to be present in diff: %+v", key, diffMap)
+		}
+		arr, ok := rawVal.([]any)
+		if !ok {
+			t.Fatalf("expected JSON key %q to be a JSON array, got %T (%v)", key, rawVal, rawVal)
+		}
+		got := make([]string, 0, len(arr))
+		for _, item := range arr {
+			s, ok := item.(string)
+			if !ok {
+				t.Fatalf("expected string element in %q, got %T", key, item)
+			}
+			got = append(got, s)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("%s = %v, want %v", key, got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s = %v, want %v", key, got, want)
+			}
+		}
+	}
+
+	// 1. Body-only edits to Go + TypeScript files -> api_changed_paths=[], api_unchanged_paths=["body.go", "util.ts"].
+	commitSliceFile(t, alice, h, mem, homeRef, "/ecorg/app/body.go", "package app\n\n// updated internal implementation\nfunc Compute(x int) int {\n\treturn x + 2\n}\n")
+	commitSliceFile(t, alice, h, mem, homeRef, "/ecorg/app/util.ts", "export function add(a: number, b: number): number {\n  const total = a + b;\n  return total;\n}\n")
+	head2, err := mem.Repository.GetRef(ctx, automations.DefaultRef)
+	if err != nil {
+		t.Fatalf("GetRef(head2): %v", err)
+	}
+	tok2 := seedRun("trun_ec_2", head2.GetCommitId())
+	req2 := httptest.NewRequest(http.MethodGet, "/automation-codeintel?indexer=scip-go", nil)
+	req2.Header.Set("Authorization", "Bearer "+tok2)
+	rec2 := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("GET body-only diff = %d: %s", rec2.Code, rec2.Body.String())
+	}
+	var raw2 map[string]any
+	if err := json.Unmarshal(rec2.Body.Bytes(), &raw2); err != nil {
+		t.Fatalf("decode raw2: %v", err)
+	}
+	diffMap2, ok := raw2["diff"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected diff object in raw2: %s", rec2.Body.String())
+	}
+	assertStringArrayField(t, diffMap2, "changed_paths", []string{"body.go", "util.ts"})
+	assertStringArrayField(t, diffMap2, "api_changed_paths", []string{})
+	assertStringArrayField(t, diffMap2, "api_unchanged_paths", []string{"body.go", "util.ts"})
+
+	// 2. Mixed commit adding an exported signature change in sig.go -> api_changed_paths=["sig.go"], api_unchanged_paths=["body.go", "util.ts"].
+	commitSliceFile(t, alice, h, mem, homeRef, "/ecorg/app/sig.go", "package app\n\nfunc Greet(name string, loud bool) string {\n\tif loud {\n\t\treturn \"HI \" + name\n\t}\n\treturn \"hi \" + name\n}\n")
+	head3, err := mem.Repository.GetRef(ctx, automations.DefaultRef)
+	if err != nil {
+		t.Fatalf("GetRef(head3): %v", err)
+	}
+	tok3 := seedRun("trun_ec_3", head3.GetCommitId())
+	req3 := httptest.NewRequest(http.MethodGet, "/automation-codeintel?indexer=scip-go", nil)
+	req3.Header.Set("Authorization", "Bearer "+tok3)
+	rec3 := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("GET mixed diff = %d: %s", rec3.Code, rec3.Body.String())
+	}
+	var raw3 map[string]any
+	if err := json.Unmarshal(rec3.Body.Bytes(), &raw3); err != nil {
+		t.Fatalf("decode raw3: %v", err)
+	}
+	diffMap3, ok := raw3["diff"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected diff object in raw3: %s", rec3.Body.String())
+	}
+	assertStringArrayField(t, diffMap3, "api_changed_paths", []string{"sig.go"})
+	assertStringArrayField(t, diffMap3, "api_unchanged_paths", []string{"body.go", "util.ts"})
+
+	// 3. Re-index at head3, then make a pure API-signature edit on sig.go -> api_changed_paths=["sig.go"], api_unchanged_paths=[] (still explicit array!).
+	upReq3 := httptest.NewRequest(http.MethodPost, "/automation-codeintel", bytes.NewReader(baseSCIP))
+	upReq3.Header.Set("Authorization", "Bearer "+tok3)
+	upRec3 := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(upRec3, upReq3)
+	if upRec3.Code != http.StatusOK {
+		t.Fatalf("POST head3 index = %d: %s", upRec3.Code, upRec3.Body.String())
+	}
+	commitSliceFile(t, alice, h, mem, homeRef, "/ecorg/app/sig.go", "package app\n\nfunc Greet(name string, loud bool, prefix string) string {\n\treturn prefix + name\n}\n")
+	head4, err := mem.Repository.GetRef(ctx, automations.DefaultRef)
+	if err != nil {
+		t.Fatalf("GetRef(head4): %v", err)
+	}
+	tok4 := seedRun("trun_ec_4", head4.GetCommitId())
+	req4 := httptest.NewRequest(http.MethodGet, "/automation-codeintel?indexer=scip-go", nil)
+	req4.Header.Set("Authorization", "Bearer "+tok4)
+	rec4 := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(rec4, req4)
+	if rec4.Code != http.StatusOK {
+		t.Fatalf("GET sig-only diff = %d: %s", rec4.Code, rec4.Body.String())
+	}
+	var raw4 map[string]any
+	if err := json.Unmarshal(rec4.Body.Bytes(), &raw4); err != nil {
+		t.Fatalf("decode raw4: %v", err)
+	}
+	diffMap4, ok := raw4["diff"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected diff object in raw4: %s", rec4.Body.String())
+	}
+	assertStringArrayField(t, diffMap4, "api_changed_paths", []string{"sig.go"})
+	assertStringArrayField(t, diffMap4, "api_unchanged_paths", []string{})
+}
+
+func TestAutomationCodeIntelDraftOverlayHTTP(t *testing.T) {
+	mem, h := newMemoryHandlers()
+	alice := asUser(t, h, "owner_alice", "alice")
+
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "ovorg"}); err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+	homeRef := &corev1.SliceRef{Account: "ovorg", Slice: "home"}
+	commitSliceFile(t, alice, h, mem, homeRef, "/ovorg/app/main.go", "package main\nfunc Hello() {}\n")
+	commitSliceFile(t, alice, h, mem, homeRef, "/ovorg/app/helper.go", "package main\nfunc Helper() {}\n")
+
+	appRef := &corev1.SliceRef{Account: "ovorg", Slice: "app"}
+	appSlice, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           appRef,
+		IncludedPaths: []string{"/ovorg/app"},
+		Visibility:    "public",
+	})
+	if err != nil {
+		t.Fatalf("CreateSlice(app): %v", err)
+	}
+
+	ctx := context.Background()
+	head, err := mem.Repository.GetRef(ctx, automations.DefaultRef)
+	if err != nil {
+		t.Fatalf("GetRef: %v", err)
+	}
+	headCommit := head.GetCommitId()
+
+	engine := automations.NewEngine(automations.Stores{
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+		Auth:        mem.Auth,
+	}, automations.Options{
+		Tree:                h.Automation.Tree,
+		CallbackBaseURL:     "https://api.gitslice.io",
+		DispatchSecret:      "overlay-dispatch-secret",
+		AllowPrivateTargets: true,
+	})
+	h.setAutomationEngine(engine)
+
+	appSpec, _ := json.Marshal(automations.RunSpec{Name: "codeintel-go"})
+	if _, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{
+		{
+			ID:                 "trun_ov_base",
+			Account:            "ovorg",
+			AutomationID:       "app/codeintel-go",
+			Folder:             "/ovorg/app",
+			Action:             automations.ActionBash,
+			EventID:            "ev_ov_base",
+			EventKind:          automations.EventPush,
+			CommitID:           headCommit,
+			DefinitionCommitID: headCommit,
+			Status:             storage.AutomationRunRunning,
+			Spec:               appSpec,
+			Payload:            []byte(`{}`),
+		},
+	}); err != nil {
+		t.Fatalf("CreateAutomationRuns(base): %v", err)
+	}
+	baseTok := engine.RunToken("trun_ov_base", time.Now().Add(time.Hour))
+
+	// Upload base commit full SCIP index.
+	baseSCIP := gzipPayload(t, codeintel.EncodeSCIPIndex(&codeintel.SCIPIndex{
+		Metadata: codeintel.SCIPMetadata{ToolName: "scip-go", ToolVersion: "0.1.25"},
+		Documents: []codeintel.SCIPDocument{
+			{
+				RelativePath: "main.go",
+				Language:     "go",
+				Occurrences: []codeintel.SCIPOccurrence{
+					{StartLine: 2, StartCol: 6, EndLine: 2, EndCol: 11, Symbol: "scip-go gomod example.com/ovorg v0.1.0 Hello().", SymbolRoles: codeintel.RoleDefinition},
+				},
+			},
+			{
+				RelativePath: "helper.go",
+				Language:     "go",
+				Occurrences: []codeintel.SCIPOccurrence{
+					{StartLine: 2, StartCol: 6, EndLine: 2, EndCol: 12, Symbol: "scip-go gomod example.com/ovorg v0.1.0 Helper().", SymbolRoles: codeintel.RoleDefinition},
+				},
+			},
+		},
+	}))
+	baseReq := httptest.NewRequest(http.MethodPost, "/automation-codeintel", bytes.NewReader(baseSCIP))
+	baseReq.Header.Set("Authorization", "Bearer "+baseTok)
+	baseRec := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(baseRec, baseReq)
+	if baseRec.Code != http.StatusOK {
+		t.Fatalf("POST base SCIP = %d: %s", baseRec.Code, baseRec.Body.String())
+	}
+	var baseOut map[string]any
+	if err := json.Unmarshal(baseRec.Body.Bytes(), &baseOut); err != nil {
+		t.Fatalf("decode baseOut: %v", err)
+	}
+	baseIndexID, _ := baseOut["id"].(string)
+
+	// Create a draft changeset editing /ovorg/app/main.go to add DraftFn().
+	draftMain := "package main\nfunc Hello() {}\nfunc DraftFn() { Helper() }\n"
+	cs, ps := createStandaloneChangesetWithPatchsetForSlice(t, alice, h, appRef, headCommit, "add DraftFn", "/ovorg/app/main.go", draftMain)
+	if ps.GetResultTreeId() == "" {
+		t.Fatalf("expected non-empty ResultTreeId on draft patchset")
+	}
+
+	if _, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{
+		{
+			ID:                 "trun_ov_draft",
+			Account:            "ovorg",
+			AutomationID:       "app/codeintel-go",
+			Folder:             "/ovorg/app",
+			Action:             automations.ActionBash,
+			EventID:            "ev_ov_draft",
+			EventKind:          automations.EventChangesetCreated,
+			ChangesetID:        cs.GetId(),
+			PatchsetID:         ps.GetId(),
+			CommitID:           headCommit,
+			DefinitionCommitID: headCommit,
+			Status:             storage.AutomationRunRunning,
+			Spec:               appSpec,
+			Payload:            []byte(`{}`),
+		},
+	}); err != nil {
+		t.Fatalf("CreateAutomationRuns(draft): %v", err)
+	}
+	draftTok := engine.RunToken("trun_ov_draft", time.Now().Add(time.Hour))
+
+	// Build overlay SCIP for edited main.go with DraftFn definition + Helper reference.
+	draftSym := "scip-go gomod example.com/ovorg v0.1.0 DraftFn()."
+	helperSym := "scip-go gomod example.com/ovorg v0.1.0 Helper()."
+	overlaySCIP := gzipPayload(t, codeintel.EncodeSCIPIndex(&codeintel.SCIPIndex{
+		Metadata: codeintel.SCIPMetadata{ToolName: "scip-go", ToolVersion: "0.1.25"},
+		Documents: []codeintel.SCIPDocument{
+			{
+				RelativePath: "main.go",
+				Language:     "go",
+				Symbols: []codeintel.SCIPSymbolInfo{
+					{
+						Symbol:        draftSym,
+						DisplayName:   "DraftFn",
+						Kind:          17,
+						SignatureText: "func DraftFn()",
+						Documentation: []string{"DraftFn is defined only in the draft overlay."},
+					},
+				},
+				Occurrences: []codeintel.SCIPOccurrence{
+					{StartLine: 2, StartCol: 6, EndLine: 2, EndCol: 11, Symbol: "scip-go gomod example.com/ovorg v0.1.0 Hello().", SymbolRoles: codeintel.RoleDefinition},
+					{StartLine: 3, StartCol: 6, EndLine: 3, EndCol: 13, Symbol: draftSym, SymbolRoles: codeintel.RoleDefinition},
+					{StartLine: 3, StartCol: 18, EndLine: 3, EndCol: 24, Symbol: helperSym, SymbolRoles: codeintel.RoleReadAccess},
+				},
+			},
+		},
+	}))
+
+	// 1. Security: mismatched caller-supplied root_tree_id MUST be rejected with 403.
+	badTreeReq := httptest.NewRequest(http.MethodPost, "/automation-codeintel?overlay=true&root_tree_id=tree_forged_999", bytes.NewReader(overlaySCIP))
+	badTreeReq.Header.Set("Authorization", "Bearer "+draftTok)
+	badTreeRec := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(badTreeRec, badTreeReq)
+	if badTreeRec.Code != http.StatusForbidden {
+		t.Fatalf("mismatched root_tree_id = %d, want 403 (%s)", badTreeRec.Code, badTreeRec.Body.String())
+	}
+
+	// 2. GET /automation-codeintel?overlay=true returns draft-tree diff with early-cutoff arrays.
+	getOvReq := httptest.NewRequest(http.MethodGet, "/automation-codeintel?indexer=scip-go&overlay=true", nil)
+	getOvReq.Header.Set("Authorization", "Bearer "+draftTok)
+	getOvRec := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(getOvRec, getOvReq)
+	if getOvRec.Code != http.StatusOK {
+		t.Fatalf("GET overlay diff = %d: %s", getOvRec.Code, getOvRec.Body.String())
+	}
+	var getOvPayload struct {
+		Diff *runCodeIntelDiff `json:"diff"`
+	}
+	if err := json.Unmarshal(getOvRec.Body.Bytes(), &getOvPayload); err != nil {
+		t.Fatalf("decode overlay diff: %v", err)
+	}
+	if getOvPayload.Diff == nil || len(getOvPayload.Diff.ChangedPaths) != 1 || getOvPayload.Diff.ChangedPaths[0] != "main.go" {
+		t.Fatalf("unexpected draft overlay diff: %+v", getOvPayload.Diff)
+	}
+	if getOvPayload.Diff.APIChangedPaths == nil || len(*getOvPayload.Diff.APIChangedPaths) != 1 || (*getOvPayload.Diff.APIChangedPaths)[0] != "main.go" {
+		t.Fatalf("expected api_changed_paths=[main.go], got %+v", getOvPayload.Diff.APIChangedPaths)
+	}
+
+	// 3. POST /automation-codeintel?overlay=true stores tree-scoped overlay bound strictly to ps.ResultTreeId.
+	ovReq := httptest.NewRequest(http.MethodPost, "/automation-codeintel?overlay=true&base_index_id="+baseIndexID, bytes.NewReader(overlaySCIP))
+	ovReq.Header.Set("Authorization", "Bearer "+draftTok)
+	ovRec := httptest.NewRecorder()
+	h.AutomationRun.ServeCodeIntelHTTP(ovRec, ovReq)
+	if ovRec.Code != http.StatusOK {
+		t.Fatalf("POST overlay = %d: %s", ovRec.Code, ovRec.Body.String())
+	}
+	var ovOut map[string]any
+	if err := json.Unmarshal(ovRec.Body.Bytes(), &ovOut); err != nil {
+		t.Fatalf("decode overlay response: %v", err)
+	}
+	if ovOut["overlay"] != true {
+		t.Fatalf("expected overlay=true, got %+v", ovOut)
+	}
+	if ovOut["slice_id"] != appSlice.GetId() {
+		t.Fatalf("slice_id = %v, want %s", ovOut["slice_id"], appSlice.GetId())
+	}
+	if ovOut["root_tree_id"] != ps.GetResultTreeId() {
+		t.Fatalf("root_tree_id = %v, want %s", ovOut["root_tree_id"], ps.GetResultTreeId())
+	}
+	if ovOut["document_count"] != float64(1) {
+		t.Fatalf("document_count = %v, want 1", ovOut["document_count"])
+	}
+
+	// 4. GetFileCodeIntel on the draft changeset returns precision="precise" with DraftFn occurrence!
+	draftFileCI, err := h.CodeIntel.GetFileCodeIntel(alice, &corev1.GetFileCodeIntelRequest{
+		Slice:       appRef,
+		ChangesetId: cs.GetId(),
+		PatchsetId:  ps.GetId(),
+		Path:        "/ovorg/app/main.go",
+	})
+	if err != nil {
+		t.Fatalf("GetFileCodeIntel(draft overlay): %v", err)
+	}
+	if draftFileCI.GetPrecision() != codeIntelPrecisionPrecise {
+		t.Fatalf("GetFileCodeIntel(draft overlay) precision = %q, want %q", draftFileCI.GetPrecision(), codeIntelPrecisionPrecise)
+	}
+	foundDraftOcc := false
+	for _, occ := range draftFileCI.GetOccurrences() {
+		if occ.GetSymbol() == draftSym && occ.GetStartLine() == 3 {
+			foundDraftOcc = true
+			break
+		}
+	}
+	if !foundDraftOcc {
+		t.Fatalf("expected DraftFn occurrence in draft overlay GetFileCodeIntel, got %+v", draftFileCI.GetOccurrences())
+	}
+
+	// 5. ResolveSymbol on the draft changeset returns precision="precise" for DraftFn!
+	draftResolved, err := h.CodeIntel.ResolveSymbol(alice, &corev1.ResolveSymbolRequest{
+		Slice:       appRef,
+		ChangesetId: cs.GetId(),
+		PatchsetId:  ps.GetId(),
+		Path:        "/ovorg/app/main.go",
+		Line:        3,
+		Col:         8,
+	})
+	if err != nil {
+		t.Fatalf("ResolveSymbol(draft overlay): %v", err)
+	}
+	if draftResolved.GetPrecision() != codeIntelPrecisionPrecise {
+		t.Fatalf("ResolveSymbol(draft overlay) precision = %q, want %q", draftResolved.GetPrecision(), codeIntelPrecisionPrecise)
+	}
+	if draftResolved.GetSymbol() != draftSym {
+		t.Fatalf("ResolveSymbol(draft overlay) symbol = %q, want %q", draftResolved.GetSymbol(), draftSym)
+	}
+	if len(draftResolved.GetDefinitions()) == 0 || draftResolved.GetDefinitions()[0].GetPath() != "/ovorg/app/main.go" || draftResolved.GetDefinitions()[0].GetStartLine() != 3 {
+		t.Fatalf("unexpected draft overlay definitions: %+v", draftResolved.GetDefinitions())
+	}
+}

@@ -1,57 +1,23 @@
 package codeintel
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"path"
 	"sort"
 	"strings"
+	"sync"
 
-	"gitslice.io/gitslice/core/paths"
 	"golang.org/x/sync/errgroup"
 )
 
-const (
-	// MaxBasePackBytes caps the base index.pack read into memory during delta
-	// compilation so a corrupt or oversized pack cannot exhaust server RAM.
-	MaxBasePackBytes = MaxDecompressedSCIPBytes
-	// MaxDeletedPathsPerDelta caps explicit deleted paths on a single delta upload.
-	MaxDeletedPathsPerDelta = MaxDocumentsPerIndex
-)
-
-var (
-	// ErrBaseIndexUnsupported is returned when a delta upload targets a legacy
-	// unpacked v1 index that has no index.pack payload.
-	ErrBaseIndexUnsupported = errors.New("codeintel: base index uses legacy unpacked format")
-	// ErrBaseIndexMismatch is returned when the delta's path prefix or indexer
-	// does not match the target base index.
-	ErrBaseIndexMismatch = errors.New("codeintel: base index does not match delta scope")
-	// ErrBaseIndexForbidden is returned when the base index contains files
-	// outside the caller's allowed slice/folder boundary.
-	ErrBaseIndexForbidden = errors.New("codeintel: base index contains files outside allowed path boundary")
-)
-
-// DeltaCompileOptions configures incremental SCIP delta compilation on top of a
-// previously compiled v2 packed index.
-type DeltaCompileOptions struct {
-	CompileOptions
-	// DeletedPaths lists repository-relative, prefix-relative, or canonical
-	// paths removed since the base index commit. Any path with ".." segments is
-	// rejected; valid paths outside the allowed boundary are ignored.
-	DeletedPaths []string
-}
-
-// CompileAndStoreSCIPDelta applies a small incremental SCIP payload (and/or
-// explicit deleted paths) on top of an existing packed v2 base index under
-// baseRootKey, writing a new self-contained packed index + manifest under
-// rootKey. Untouched file shards and unmodified symbol buckets are copied as
-// raw compressed bytes directly from the base pack without re-decoding or
-// re-compressing.
+// CompileAndStoreSCIPDelta executes an O(changed files) incremental update on
+// top of an existing CAS base manifest at baseRootKey:
+//   - Only old CASDocBlobs for affected (modified or deleted) files are read.
+//   - Only symbol buckets containing symbols touched by old or new affected
+//     files (including implementation-target edges) are read and rewritten.
+//   - All untouched FileBlobs and untouched SymbolBucketKeys are copied by
+//     content-addressed key reference with zero ObjectStore reads or writes.
 func (s *ShardStore) CompileAndStoreSCIPDelta(
 	ctx context.Context,
 	rootKey, baseRootKey string,
@@ -61,9 +27,10 @@ func (s *ShardStore) CompileAndStoreSCIPDelta(
 	if s == nil || s.objects == nil {
 		return nil, errors.New("codeintel: object store is not configured")
 	}
-	baseRootKey = strings.TrimSpace(baseRootKey)
-	if baseRootKey == "" {
-		return nil, fmt.Errorf("%w: base index root key is required", ErrInvalidSCIP)
+	rootKey = strings.TrimRight(strings.TrimSpace(rootKey), "/")
+	baseRootKey = strings.TrimRight(strings.TrimSpace(baseRootKey), "/")
+	if rootKey == "" || baseRootKey == "" {
+		return nil, fmt.Errorf("%w: root key and base root key are required", ErrInvalidSCIP)
 	}
 	if len(opts.DeletedPaths) > MaxDeletedPathsPerDelta {
 		return nil, fmt.Errorf("%w: deleted path count exceeds %d", ErrPayloadTooLarge, MaxDeletedPathsPerDelta)
@@ -73,57 +40,183 @@ func (s *ShardStore) CompileAndStoreSCIPDelta(
 	if err != nil {
 		return nil, err
 	}
-	if baseManifest == nil || !baseManifest.isPacked() {
+	if !baseManifest.IsSupported() {
+		return nil, ErrBaseIndexUnsupported
+	}
+	return s.compileAndStoreSCIPDelta(ctx, rootKey, baseRootKey, baseManifest, scipData, opts)
+}
+
+// FastForwardManifest publishes a new CAS manifest at rootKey derived from
+// baseRootKey without requiring a SCIP re-index.
+//   - When deletedPaths is empty (e.g. docs-only or non-code commits), it copies
+//     100% of FileBlobs and SymbolBucketKeys by reference in a single manifest
+//     ObjectStore Put (zero doc or symbol bucket I/O).
+//   - When deletedPaths is non-empty (delete-only commits), it runs the
+//     O(deleted files) CAS delta with empty scipData.
+func (s *ShardStore) FastForwardManifest(
+	ctx context.Context,
+	rootKey, baseRootKey string,
+	deletedPaths []string,
+	opts CompileOptions,
+) (*CompileResult, error) {
+	if s == nil || s.objects == nil {
+		return nil, errors.New("codeintel: object store is not configured")
+	}
+	rootKey = strings.TrimRight(strings.TrimSpace(rootKey), "/")
+	baseRootKey = strings.TrimRight(strings.TrimSpace(baseRootKey), "/")
+	if rootKey == "" || baseRootKey == "" {
+		return nil, fmt.Errorf("%w: root key and base root key are required", ErrInvalidSCIP)
+	}
+	if len(deletedPaths) > MaxDeletedPathsPerDelta {
+		return nil, fmt.Errorf("%w: deleted path count exceeds %d", ErrPayloadTooLarge, MaxDeletedPathsPerDelta)
+	}
+
+	baseManifest, err := s.GetManifest(ctx, baseRootKey)
+	if err != nil {
+		return nil, err
+	}
+	if !baseManifest.IsSupported() {
 		return nil, ErrBaseIndexUnsupported
 	}
 
+	if len(deletedPaths) > 0 {
+		return s.compileAndStoreSCIPDelta(ctx, rootKey, baseRootKey, baseManifest, nil, DeltaCompileOptions{
+			CompileOptions: opts,
+			DeletedPaths:   deletedPaths,
+		})
+	}
+
+	effectivePrefix, err := validateBaseManifestScope(baseManifest, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	indexerName := strings.TrimSpace(opts.IndexerName)
+	if indexerName == "" {
+		indexerName = strings.TrimSpace(baseManifest.IndexerName)
+	} else if baseName := strings.TrimSpace(baseManifest.IndexerName); baseName != "" && !strings.EqualFold(baseName, indexerName) {
+		return nil, fmt.Errorf("%w: base indexer %q != fast-forward indexer %q", ErrBaseIndexMismatch, baseName, indexerName)
+	}
+	indexerVersion := strings.TrimSpace(opts.IndexerVersion)
+	if indexerVersion == "" {
+		indexerVersion = strings.TrimSpace(baseManifest.IndexerVersion)
+	}
+
+	return s.writeFastForwardManifest(ctx, rootKey, baseManifest, effectivePrefix, indexerName, indexerVersion)
+}
+
+func validateBaseManifestScope(baseManifest *Manifest, opts CompileOptions) (string, error) {
 	basePrefix := NormalizeManifestPathPrefix(baseManifest.PathPrefix)
 	reqPrefix := NormalizeManifestPathPrefix(opts.PathPrefix)
 	if reqPrefix != "" && basePrefix != reqPrefix {
-		return nil, fmt.Errorf("%w: base path_prefix %q != delta path_prefix %q", ErrBaseIndexMismatch, basePrefix, reqPrefix)
+		return "", fmt.Errorf("%w: base path_prefix %q != delta path_prefix %q", ErrBaseIndexMismatch, basePrefix, reqPrefix)
 	}
 	effectivePrefix := reqPrefix
 	if effectivePrefix == "" && basePrefix != "" {
 		effectivePrefix = basePrefix
-		opts.PathPrefix = basePrefix
 	}
 
-	allow := opts.AllowPath
-	if allow == nil {
-		allow = func(canonical string) bool {
-			return pathMatchesIncluded(canonical, opts.SliceIncludedPaths)
-		}
-	}
-	for p, entry := range baseManifest.FileOffsets {
-		if entry.Length <= 0 {
+	allow := defaultAllowPath(opts)
+	casPrefix := strings.TrimSpace(baseManifest.CASPrefix)
+	for p, ref := range baseManifest.FileBlobs {
+		if ref.Key == "" {
 			continue
 		}
 		if !allow(p) {
-			return nil, fmt.Errorf("%w: %s", ErrBaseIndexForbidden, p)
+			return "", fmt.Errorf("%w: %s", ErrBaseIndexForbidden, p)
+		}
+		if !isValidCASObjectKey(casPrefix, ref.Key) {
+			return "", fmt.Errorf("%w: invalid CAS doc key %q for %s", ErrInvalidSCIP, ref.Key, p)
+		}
+	}
+	for bIdx, bKey := range baseManifest.SymbolBucketKeys {
+		if bKey == "" {
+			continue
+		}
+		if !isValidCASObjectKey(casPrefix, bKey) {
+			return "", fmt.Errorf("%w: invalid CAS symbol bucket key %q for bucket %d", ErrInvalidSCIP, bKey, bIdx)
+		}
+	}
+	return effectivePrefix, nil
+}
+
+func (s *ShardStore) writeFastForwardManifest(
+	ctx context.Context,
+	rootKey string,
+	baseManifest *Manifest,
+	effectivePrefix, indexerName, indexerVersion string,
+) (*CompileResult, error) {
+	casPrefix := strings.TrimSpace(baseManifest.CASPrefix)
+	if casPrefix == "" {
+		casPrefix = CASPrefixFromRootKey(rootKey)
+	}
+	var fileBlobs map[string]CASFileRef
+	if len(baseManifest.FileBlobs) > 0 {
+		fileBlobs = make(map[string]CASFileRef, len(baseManifest.FileBlobs))
+		for p, ref := range baseManifest.FileBlobs {
+			if ref.Key != "" {
+				fileBlobs[p] = ref
+			}
+		}
+	}
+	var bucketKeys map[int]string
+	if len(baseManifest.SymbolBucketKeys) > 0 {
+		bucketKeys = make(map[int]string, len(baseManifest.SymbolBucketKeys))
+		for bIdx, bKey := range baseManifest.SymbolBucketKeys {
+			if bKey != "" {
+				bucketKeys[bIdx] = bKey
+			}
 		}
 	}
 
-	c := newSCIPCompiler(opts.CompileOptions)
-	if len(scipData) > 0 {
-		err := StreamSCIP(scipData, SCIPVisitor{
-			OnMetadata: func(meta SCIPMetadata) error {
-				c.applyMetadata(meta)
-				return nil
-			},
-			OnDocument: func(doc SCIPDocument) error {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				return c.addDocument(doc)
-			},
-			OnExternalSymbol: func(sym SCIPSymbolInfo) error {
-				c.addExternalSymbol(sym)
-				return nil
-			},
-		})
-		if err != nil {
-			return nil, err
-		}
+	manifest := &Manifest{
+		Version:          ManifestFormatVersion,
+		IndexerName:      indexerName,
+		IndexerVersion:   indexerVersion,
+		PathPrefix:       effectivePrefix,
+		DocumentCount:    int32(len(fileBlobs)),
+		SymbolCount:      baseManifest.SymbolCount,
+		OccurrenceCount:  baseManifest.OccurrenceCount,
+		BucketCount:      SymbolBucketCount,
+		TotalBytes:       baseManifest.TotalBytes,
+		CASPrefix:        casPrefix,
+		FileBlobs:        fileBlobs,
+		SymbolBucketKeys: bucketKeys,
+	}
+	mn, err := s.putGzipJSON(ctx, manifestObjectKey(rootKey), manifest)
+	if err != nil {
+		return nil, fmt.Errorf("codeintel: store fast-forward manifest: %w", err)
+	}
+	return &CompileResult{
+		IndexerName:     manifest.IndexerName,
+		IndexerVersion:  manifest.IndexerVersion,
+		PathPrefix:      manifest.PathPrefix,
+		DocumentCount:   manifest.DocumentCount,
+		SymbolCount:     manifest.SymbolCount,
+		OccurrenceCount: manifest.OccurrenceCount,
+		SizeBytes:       manifest.TotalBytes + mn,
+	}, nil
+}
+
+func (s *ShardStore) compileAndStoreSCIPDelta(
+	ctx context.Context,
+	rootKey, baseRootKey string,
+	baseManifest *Manifest,
+	scipData []byte,
+	opts DeltaCompileOptions,
+) (*CompileResult, error) {
+	effectivePrefix, err := validateBaseManifestScope(baseManifest, opts.CompileOptions)
+	if err != nil {
+		return nil, err
+	}
+	if opts.PathPrefix == "" && effectivePrefix != "" {
+		opts.PathPrefix = effectivePrefix
+	}
+	allow := defaultAllowPath(opts.CompileOptions)
+
+	c := newSCIPCompiler(opts.CompileOptions, true)
+	if err := streamSCIPIntoCompiler(ctx, scipData, c); err != nil {
+		return nil, err
 	}
 
 	if c.indexerName == "" {
@@ -137,7 +230,7 @@ func (s *ShardStore) CompileAndStoreSCIPDelta(
 
 	deletedSet := make(map[string]struct{}, len(opts.DeletedPaths))
 	for _, rawDel := range opts.DeletedPaths {
-		canonical, ok, derr := normalizeDeletedPath(rawDel, opts.CompileOptions, effectivePrefix, allow, baseManifest.FileOffsets)
+		canonical, ok, derr := normalizeDeletedPath(rawDel, opts.CompileOptions, effectivePrefix, allow, baseManifest.HasFilePath)
 		if derr != nil {
 			return nil, derr
 		}
@@ -145,8 +238,7 @@ func (s *ShardStore) CompileAndStoreSCIPDelta(
 			continue
 		}
 		if _, replaced := c.fileShards[canonical]; replaced {
-			// If a file is present in the delta SCIP (e.g. recreated/renamed),
-			// the new delta document supersedes the delete entry.
+			// A document present in the delta SCIP supersedes an explicit delete.
 			continue
 		}
 		deletedSet[canonical] = struct{}{}
@@ -160,53 +252,88 @@ func (s *ShardStore) CompileAndStoreSCIPDelta(
 		affectedPaths[p] = struct{}{}
 	}
 
-	keptBasePaths := make([]string, 0, len(baseManifest.FileOffsets))
-	for p, entry := range baseManifest.FileOffsets {
-		if entry.Length <= 0 {
+	keptBaseCount := 0
+	for p, ref := range baseManifest.FileBlobs {
+		if ref.Key == "" {
 			continue
 		}
 		if _, affected := affectedPaths[p]; affected {
 			continue
 		}
-		keptBasePaths = append(keptBasePaths, p)
+		keptBaseCount++
 	}
-	totalDocs := len(keptBasePaths) + len(c.fileShards)
+	totalDocs := keptBaseCount + len(c.fileShards)
 	if totalDocs > MaxDocumentsPerIndex {
 		return nil, fmt.Errorf("%w: document count exceeds %d", ErrPayloadTooLarge, MaxDocumentsPerIndex)
 	}
 
-	var basePack []byte
-	if baseManifest.PackFile != "" && (len(baseManifest.FileOffsets) > 0 || len(baseManifest.BucketOffsets) > 0) {
-		basePack, err = s.readBasePack(ctx, baseManifest.packKey(baseRootKey))
-		if err != nil {
+	// Collect ONLY the affected paths that existed in baseManifest.FileBlobs so
+	// we never read untouched file blobs.
+	oldAffectedPaths := make([]string, 0, len(affectedPaths))
+	for p := range affectedPaths {
+		if ref, ok := baseManifest.FileBlobs[p]; ok && ref.Key != "" {
+			oldAffectedPaths = append(oldAffectedPaths, p)
+		}
+	}
+	sort.Strings(oldAffectedPaths)
+
+	oldDocs := make([]*CASDocBlob, len(oldAffectedPaths))
+	oldDocSizes := make([]int64, len(oldAffectedPaths))
+	if len(oldAffectedPaths) > 0 {
+		fg, fgctx := errgroup.WithContext(ctx)
+		fg.SetLimit(casWriteConcurrency)
+		for i, p := range oldAffectedPaths {
+			i := i
+			p := p
+			ref := baseManifest.FileBlobs[p]
+			fg.Go(func() error {
+				if err := fgctx.Err(); err != nil {
+					return err
+				}
+				doc, sz, derr := s.getCASDocBlobWithSize(fgctx, ref.Key)
+				if derr != nil {
+					return fmt.Errorf("codeintel: read base CAS doc %s (%s): %w", p, baseRootKey, derr)
+				}
+				oldDocs[i] = doc
+				oldDocSizes[i] = sz
+				return nil
+			})
+		}
+		if err := fg.Wait(); err != nil {
 			return nil, err
 		}
 	}
 
-	// Decode ONLY the old base FileShards for affectedPaths so we compute exact
-	// removed occurrence and per-symbol reference counts without touching any
-	// unchanged files.
 	var (
 		removedOccurrences int64
+		removedDocBytes    int64
 		oldFileRefCounts   = make(map[string]int32)
+		touchedSymbols     = make(map[string]struct{})
 	)
-	for p := range affectedPaths {
-		entry, ok := baseManifest.FileOffsets[p]
-		if !ok || entry.Length <= 0 {
+	for i, oldDoc := range oldDocs {
+		if oldDoc == nil {
 			continue
 		}
-		raw, serr := slicePackEntry(basePack, entry)
-		if serr != nil {
-			return nil, fmt.Errorf("codeintel: base file shard %s: %w", p, serr)
-		}
-		var oldShard FileShard
-		if err := decodeGzipJSONBytes(raw, &oldShard); err != nil {
-			return nil, fmt.Errorf("codeintel: decode base file shard %s: %w", p, err)
-		}
-		removedOccurrences += int64(len(oldShard.Occurrences))
-		for _, occ := range oldShard.Occurrences {
-			if !occ.IsDefinition() && occ.Symbol != "" {
+		removedOccurrences += int64(len(oldDoc.Occurrences))
+		removedDocBytes += oldDocSizes[i]
+
+		for _, occ := range oldDoc.Occurrences {
+			if occ.Symbol == "" {
+				continue
+			}
+			touchedSymbols[occ.Symbol] = struct{}{}
+			if !occ.IsDefinition() {
 				oldFileRefCounts[occ.Symbol]++
+			}
+		}
+		for _, contrib := range oldDoc.Contributions {
+			if contrib.Symbol != "" {
+				touchedSymbols[contrib.Symbol] = struct{}{}
+			}
+			for _, ifaceSym := range contrib.ImplTargets {
+				if ifaceSym != "" {
+					touchedSymbols[ifaceSym] = struct{}{}
+				}
 			}
 		}
 	}
@@ -220,18 +347,36 @@ func (s *ShardStore) CompileAndStoreSCIPDelta(
 	}
 
 	c.wireImplementations()
-	deltaBuckets := make([]map[string]*SymbolRecord, SymbolBucketCount)
-	hasDeltaSyms := false
+	c.propagateImplTargetsToFiles()
+
+	deltaBuckets := make(map[int]map[string]*SymbolRecord)
 	for symID, rec := range c.symMeta {
 		if isEmptySymbolRecord(rec) {
 			continue
 		}
+		touchedSymbols[symID] = struct{}{}
 		bIdx := SymbolBucketIndex(symID)
 		if deltaBuckets[bIdx] == nil {
 			deltaBuckets[bIdx] = make(map[string]*SymbolRecord)
 		}
 		deltaBuckets[bIdx][symID] = rec
-		hasDeltaSyms = true
+	}
+
+	touchedBucketSyms := make(map[int][]string)
+	for symID := range touchedSymbols {
+		bIdx := SymbolBucketIndex(symID)
+		touchedBucketSyms[bIdx] = append(touchedBucketSyms[bIdx], symID)
+	}
+
+	// Zero-I/O fast path when no files were added/modified/removed and no
+	// symbols changed (e.g. deleting paths absent from the base index).
+	if len(c.fileShards) == 0 && len(oldAffectedPaths) == 0 && len(touchedBucketSyms) == 0 {
+		return s.writeFastForwardManifest(ctx, rootKey, baseManifest, effectivePrefix, c.indexerName, c.indexerVersion)
+	}
+
+	casPrefix := strings.TrimSpace(baseManifest.CASPrefix)
+	if casPrefix == "" {
+		casPrefix = CASPrefixFromRootKey(rootKey)
 	}
 
 	deltaFilePaths := make([]string, 0, len(c.fileShards))
@@ -240,506 +385,235 @@ func (s *ShardStore) CompileAndStoreSCIPDelta(
 	}
 	sort.Strings(deltaFilePaths)
 
-	encodedDeltaFiles := make([][]byte, len(deltaFilePaths))
-	encodedBuckets := make([][]byte, SymbolBucketCount)
-	bucketSymbolCounts := make([]int32, SymbolBucketCount)
+	touchedBucketIDs := make([]int, 0, len(touchedBucketSyms))
+	for bIdx := range touchedBucketSyms {
+		touchedBucketIDs = append(touchedBucketIDs, bIdx)
+	}
+	sort.Ints(touchedBucketIDs)
 
-	noopBuckets := len(affectedPaths) == 0 && !hasDeltaSyms
+	type bucketUpdate struct {
+		key        string
+		symDelta   int64
+		bytesDelta int64
+	}
+	var (
+		mu             sync.Mutex
+		newFileRefs    = make(map[string]CASFileRef, len(deltaFilePaths))
+		addedDocBytes  int64
+		bucketUpdates  = make(map[int]bucketUpdate, len(touchedBucketIDs))
+		totalSymDelta  int64
+		totalBktBytesD int64
+	)
 
 	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(16)
+	g.SetLimit(casWriteConcurrency)
 
-	for idx, p := range deltaFilePaths {
-		idx := idx
+	// Encode and write ONLY newly added or modified file doc blobs.
+	for _, p := range deltaFilePaths {
 		p := p
-		fs := c.fileShards[p]
-		sortFileOccurrences(fs.Occurrences)
+		docBlob := c.buildCASDocBlob(p)
+		prevRef := baseManifest.FileBlobs[p]
 		g.Go(func() error {
 			if err := gctx.Err(); err != nil {
 				return err
 			}
-			raw, err := encodeGzipJSON(fs)
+			compressed, err := EncodeCASDocBlob(docBlob)
 			if err != nil {
-				return fmt.Errorf("codeintel: encode delta file shard %s: %w", p, err)
+				return fmt.Errorf("codeintel: encode delta CAS file blob %s: %w", p, err)
 			}
-			encodedDeltaFiles[idx] = raw
+			docKey := casDocObjectKey(casPrefix, compressed)
+			if prevRef.Key != docKey {
+				if err := s.putCASObject(gctx, docKey, compressed); err != nil {
+					return fmt.Errorf("codeintel: store delta CAS file blob %s: %w", docKey, err)
+				}
+			}
+			ref := CASFileRef{
+				Key:        docKey,
+				ExportHash: docBlob.ExportHash,
+				OccCount:   int32(len(docBlob.Occurrences)),
+				SizeBytes:  int64(len(compressed)),
+			}
+			mu.Lock()
+			newFileRefs[p] = ref
+			addedDocBytes += int64(len(compressed))
+			mu.Unlock()
 			return nil
 		})
 	}
 
-	if noopBuckets {
-		for i, entry := range baseManifest.BucketOffsets {
-			if i < 0 || i >= SymbolBucketCount || entry.Length <= 0 {
-				continue
-			}
-			raw, serr := slicePackEntry(basePack, entry)
-			if serr != nil {
-				return nil, fmt.Errorf("codeintel: base symbol bucket %02d: %w", i, serr)
-			}
-			encodedBuckets[i] = raw
+	// Read, prune, merge, and rewrite ONLY touched symbol buckets.
+	for _, bIdx := range touchedBucketIDs {
+		bIdx := bIdx
+		baseBucketKey, hasBase := baseManifest.SymbolBucketKeys[bIdx]
+		if hasBase && baseBucketKey == "" {
+			hasBase = false
 		}
-	} else {
-		for i := 0; i < SymbolBucketCount; i++ {
-			baseEntry, hasBase := baseManifest.BucketOffsets[i]
-			if hasBase && baseEntry.Length <= 0 {
-				hasBase = false
+		symsInBucket := touchedBucketSyms[bIdx]
+		deltaSyms := deltaBuckets[bIdx]
+		g.Go(func() error {
+			if err := gctx.Err(); err != nil {
+				return err
 			}
-			deltaSyms := deltaBuckets[i]
-			if !hasBase && len(deltaSyms) == 0 {
-				continue
+			var (
+				bkt            *SymbolBucket
+				oldBucketBytes int64
+				oldSymCount    int32
+			)
+			if hasBase {
+				var berr error
+				bkt, oldBucketBytes, berr = s.getCASSymbolBucketWithSize(gctx, baseBucketKey)
+				if berr != nil {
+					return fmt.Errorf("codeintel: read base CAS symbol bucket %03d: %w", bIdx, berr)
+				}
+				oldSymCount = int32(len(bkt.Symbols))
+			} else {
+				bkt = &SymbolBucket{Symbols: make(map[string]*SymbolRecord, len(deltaSyms))}
 			}
-			i := i
-			g.Go(func() error {
-				if err := gctx.Err(); err != nil {
-					return err
-				}
-				var (
-					rawBase        []byte
-					bkt            SymbolBucket
-					bucketModified bool
-				)
-				if hasBase {
-					var serr error
-					rawBase, serr = slicePackEntry(basePack, baseEntry)
-					if serr != nil {
-						return fmt.Errorf("codeintel: base symbol bucket %02d: %w", i, serr)
-					}
-					if err := decodeGzipJSONBytes(rawBase, &bkt); err != nil {
-						return fmt.Errorf("codeintel: decode base symbol bucket %02d: %w", i, err)
-					}
-				}
-				if bkt.Symbols == nil {
-					bkt.Symbols = make(map[string]*SymbolRecord, len(deltaSyms))
-				}
+			if bkt.Symbols == nil {
+				bkt.Symbols = make(map[string]*SymbolRecord, len(deltaSyms))
+			}
 
-				if hasBase && len(affectedPaths) > 0 {
-					for symID, rec := range bkt.Symbols {
-						if isLocalSymbolForAffected(symID, affectedPaths) {
-							delete(bkt.Symbols, symID)
-							bucketModified = true
-							continue
-						}
-						if rec == nil {
-							delete(bkt.Symbols, symID)
-							bucketModified = true
-							continue
-						}
-						if pruneSymbolRecord(rec, affectedPaths, oldFileRefCounts[symID]) {
-							bucketModified = true
-							if len(rec.Definitions) == 0 && len(rec.Implementations) == 0 && rec.TotalReferences == 0 {
-								delete(bkt.Symbols, symID)
-							}
-						}
+			if hasBase && len(affectedPaths) > 0 {
+				for _, symID := range symsInBucket {
+					rec, ok := bkt.Symbols[symID]
+					if !ok {
+						continue
 					}
-				}
-
-				for symID, deltaRec := range deltaSyms {
-					bucketModified = true
-					merged := mergeSymbolRecord(bkt.Symbols[symID], deltaRec)
-					if merged == nil {
+					if localSymbolAffected(symID, affectedPaths) || rec == nil {
 						delete(bkt.Symbols, symID)
-					} else {
-						bkt.Symbols[symID] = merged
+						continue
+					}
+					if pruneSymbolRecord(rec, affectedPaths, oldFileRefCounts[symID]) {
+						if len(rec.Definitions) == 0 && len(rec.Implementations) == 0 && rec.TotalReferences == 0 {
+							delete(bkt.Symbols, symID)
+						}
 					}
 				}
+			}
 
-				bucketSymbolCounts[i] = int32(len(bkt.Symbols))
-				if !bucketModified && hasBase {
-					// Zero-recompression fast path: copy original compressed bucket bytes.
-					encodedBuckets[i] = rawBase
-					return nil
+			for symID, deltaRec := range deltaSyms {
+				merged := mergeSymbolRecord(bkt.Symbols[symID], deltaRec)
+				if merged == nil {
+					delete(bkt.Symbols, symID)
+				} else {
+					bkt.Symbols[symID] = merged
 				}
-				if len(bkt.Symbols) == 0 {
-					return nil
-				}
-				raw, err := encodeGzipJSON(&bkt)
+			}
+
+			newSymCount := int32(len(bkt.Symbols))
+			upd := bucketUpdate{
+				symDelta: int64(newSymCount) - int64(oldSymCount),
+			}
+			if newSymCount == 0 {
+				upd.bytesDelta = -oldBucketBytes
+			} else {
+				compressed, err := EncodeCASSymbolBucket(bkt)
 				if err != nil {
-					return fmt.Errorf("codeintel: encode delta symbol bucket %02d: %w", i, err)
+					return fmt.Errorf("codeintel: encode delta CAS symbol bucket %03d: %w", bIdx, err)
 				}
-				encodedBuckets[i] = raw
-				return nil
-			})
-		}
+				newKey := casSymBucketObjectKey(casPrefix, compressed)
+				if hasBase && newKey == baseBucketKey {
+					upd.key = baseBucketKey
+					upd.bytesDelta = 0
+				} else {
+					if err := s.putCASObject(gctx, newKey, compressed); err != nil {
+						return fmt.Errorf("codeintel: store delta CAS symbol bucket %s: %w", newKey, err)
+					}
+					upd.key = newKey
+					upd.bytesDelta = int64(len(compressed)) - oldBucketBytes
+				}
+			}
+
+			mu.Lock()
+			bucketUpdates[bIdx] = upd
+			totalSymDelta += upd.symDelta
+			totalBktBytesD += upd.bytesDelta
+			mu.Unlock()
+			return nil
+		})
 	}
 
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
 
-	var symbolCount int32
-	if noopBuckets {
-		symbolCount = baseManifest.SymbolCount
-	} else {
-		for _, n := range bucketSymbolCounts {
-			symbolCount += n
-		}
-	}
-
-	allFileBytes := make(map[string][]byte, totalDocs)
-	allFilePaths := make([]string, 0, totalDocs)
-	for _, p := range keptBasePaths {
-		raw, serr := slicePackEntry(basePack, baseManifest.FileOffsets[p])
-		if serr != nil {
-			return nil, fmt.Errorf("codeintel: base file shard %s: %w", p, serr)
-		}
-		allFileBytes[p] = raw
-		allFilePaths = append(allFilePaths, p)
-	}
-	for idx, p := range deltaFilePaths {
-		allFileBytes[p] = encodedDeltaFiles[idx]
-		allFilePaths = append(allFilePaths, p)
-	}
-	sort.Strings(allFilePaths)
-
-	var packSize int
-	for _, p := range allFilePaths {
-		packSize += len(allFileBytes[p])
-	}
-	for _, b := range encodedBuckets {
-		packSize += len(b)
-	}
-
-	var (
-		packBuf       bytes.Buffer
-		fileOffsets   map[string]PackEntry
-		bucketOffsets map[int]PackEntry
-		packFile      string
-	)
-	if packSize > 0 {
-		packBuf.Grow(packSize)
-		if len(allFilePaths) > 0 {
-			fileOffsets = make(map[string]PackEntry, len(allFilePaths))
-		}
-		for _, p := range allFilePaths {
-			raw := allFileBytes[p]
-			if len(raw) == 0 {
+	// Build thin manifest: untouched FileBlobs and untouched SymbolBucketKeys
+	// are copied strictly by key reference.
+	var newFileBlobs map[string]CASFileRef
+	if totalDocs > 0 {
+		newFileBlobs = make(map[string]CASFileRef, totalDocs)
+		for p, ref := range baseManifest.FileBlobs {
+			if ref.Key == "" {
 				continue
 			}
-			off := int64(packBuf.Len())
-			_, _ = packBuf.Write(raw)
-			fileOffsets[p] = PackEntry{Offset: off, Length: int64(len(raw))}
-		}
-		for i, raw := range encodedBuckets {
-			if len(raw) == 0 {
+			if _, affected := affectedPaths[p]; affected {
 				continue
 			}
-			if bucketOffsets == nil {
-				bucketOffsets = make(map[int]PackEntry)
-			}
-			off := int64(packBuf.Len())
-			_, _ = packBuf.Write(raw)
-			bucketOffsets[i] = PackEntry{Offset: off, Length: int64(len(raw))}
+			newFileBlobs[p] = ref
 		}
-		packFile = packFileName
-		packKey := packObjectKey(rootKey)
-		if err := s.objects.Put(ctx, packKey, bytes.NewReader(packBuf.Bytes())); err != nil {
-			return nil, fmt.Errorf("codeintel: store pack %s: %w", packKey, err)
+		for p, ref := range newFileRefs {
+			newFileBlobs[p] = ref
 		}
 	}
 
-	packBytes := int64(packBuf.Len())
+	var newBucketKeys map[int]string
+	for bIdx, bKey := range baseManifest.SymbolBucketKeys {
+		if bKey == "" {
+			continue
+		}
+		if _, touched := bucketUpdates[bIdx]; touched {
+			continue
+		}
+		if newBucketKeys == nil {
+			newBucketKeys = make(map[int]string, len(baseManifest.SymbolBucketKeys)+len(bucketUpdates))
+		}
+		newBucketKeys[bIdx] = bKey
+	}
+	for bIdx, upd := range bucketUpdates {
+		if upd.key == "" {
+			continue
+		}
+		if newBucketKeys == nil {
+			newBucketKeys = make(map[int]string, len(bucketUpdates))
+		}
+		newBucketKeys[bIdx] = upd.key
+	}
+
+	newSymbolCount := int64(baseManifest.SymbolCount) + totalSymDelta
+	if newSymbolCount < 0 {
+		newSymbolCount = 0
+	}
+	newTotalBytes := baseManifest.TotalBytes - removedDocBytes + addedDocBytes + totalBktBytesD
+	if newTotalBytes < 0 {
+		newTotalBytes = 0
+	}
+
 	manifest := &Manifest{
-		Version:         2,
-		IndexerName:     c.indexerName,
-		IndexerVersion:  c.indexerVersion,
-		PathPrefix:      effectivePrefix,
-		DocumentCount:   int32(len(allFilePaths)),
-		SymbolCount:     symbolCount,
-		OccurrenceCount: int32(newOccurrenceCount),
-		BucketCount:     SymbolBucketCount,
-		TotalBytes:      packBytes,
-		PackFile:        packFile,
-		FileOffsets:     fileOffsets,
-		BucketOffsets:   bucketOffsets,
+		Version:          ManifestFormatVersion,
+		IndexerName:      c.indexerName,
+		IndexerVersion:   c.indexerVersion,
+		PathPrefix:       effectivePrefix,
+		DocumentCount:    int32(len(newFileBlobs)),
+		SymbolCount:      int32(newSymbolCount),
+		OccurrenceCount:  int32(newOccurrenceCount),
+		BucketCount:      SymbolBucketCount,
+		TotalBytes:       newTotalBytes,
+		CASPrefix:        casPrefix,
+		FileBlobs:        newFileBlobs,
+		SymbolBucketKeys: newBucketKeys,
 	}
 	mn, err := s.putGzipJSON(ctx, manifestObjectKey(rootKey), manifest)
 	if err != nil {
-		if packFile != "" {
-			_ = s.objects.Delete(ctx, packObjectKey(rootKey))
-		}
-		return nil, fmt.Errorf("codeintel: store manifest: %w", err)
+		return nil, fmt.Errorf("codeintel: store delta manifest: %w", err)
 	}
-	finalBytes := packBytes + mn
 
 	return &CompileResult{
-		IndexerName:     c.indexerName,
-		IndexerVersion:  c.indexerVersion,
-		PathPrefix:      effectivePrefix,
-		DocumentCount:   int32(len(allFilePaths)),
-		SymbolCount:     symbolCount,
-		OccurrenceCount: int32(newOccurrenceCount),
-		SizeBytes:       finalBytes,
+		IndexerName:     manifest.IndexerName,
+		IndexerVersion:  manifest.IndexerVersion,
+		PathPrefix:      manifest.PathPrefix,
+		DocumentCount:   manifest.DocumentCount,
+		SymbolCount:     manifest.SymbolCount,
+		OccurrenceCount: manifest.OccurrenceCount,
+		SizeBytes:       manifest.TotalBytes + mn,
 	}, nil
-}
-
-func (s *ShardStore) readBasePack(ctx context.Context, packKey string) ([]byte, error) {
-	rc, err := s.objects.Get(ctx, packKey, 0, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer rc.Close()
-
-	data, err := io.ReadAll(io.LimitReader(rc, MaxBasePackBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("codeintel: read base pack %s: %w", packKey, err)
-	}
-	if int64(len(data)) > MaxBasePackBytes {
-		return nil, fmt.Errorf("%w: base pack exceeds %d bytes", ErrPayloadTooLarge, MaxBasePackBytes)
-	}
-	return data, nil
-}
-
-func slicePackEntry(pack []byte, entry PackEntry) ([]byte, error) {
-	if entry.Offset < 0 || entry.Length < 0 || entry.Offset+entry.Length > int64(len(pack)) {
-		return nil, fmt.Errorf("%w: invalid pack entry offset=%d length=%d pack=%d", ErrInvalidSCIP, entry.Offset, entry.Length, len(pack))
-	}
-	return pack[entry.Offset : entry.Offset+entry.Length], nil
-}
-
-func decodeGzipJSONBytes(encoded []byte, out any) error {
-	gr, err := gzip.NewReader(bytes.NewReader(encoded))
-	if err != nil {
-		return err
-	}
-	defer gr.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(gr, 32<<20))
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(raw, out)
-}
-
-func normalizeDeletedPath(
-	raw string,
-	opts CompileOptions,
-	effectivePrefix string,
-	allow func(string) bool,
-	baseOffsets map[string]PackEntry,
-) (string, bool, error) {
-	rel := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
-	if rel == "" {
-		return "", false, nil
-	}
-	for _, seg := range strings.Split(rel, "/") {
-		if seg == ".." {
-			return "", false, fmt.Errorf("%w: delete_path %q contains path traversal", ErrInvalidSCIP, raw)
-		}
-	}
-
-	var candidates []string
-	addCandidate := func(cand string) {
-		if cand == "" || cand == "/" || !allow(cand) {
-			return
-		}
-		for _, existing := range candidates {
-			if existing == cand {
-				return
-			}
-		}
-		candidates = append(candidates, cand)
-	}
-
-	// 1. Canonical depot path ("/account/slice/...")
-	if strings.HasPrefix(rel, "/") {
-		if cand, err := paths.Canonical(rel); err == nil {
-			addCandidate(cand)
-		}
-	} else {
-		// 2. Prefix-relative path (same convention as SCIP relative_path).
-		if cand, ok := NormalizeDocumentPath(rel, opts); ok {
-			addCandidate(cand)
-		}
-		// 3. Slice-root-relative path (e.g. "turbo/packages/a/foo.ts" when path_prefix="turbo").
-		if effectivePrefix != "" {
-			trimmed := strings.TrimPrefix(rel, "./")
-			if sub, ok := strings.CutPrefix(trimmed, effectivePrefix+"/"); ok && sub != "" {
-				if cand, ok := NormalizeDocumentPath(sub, opts); ok {
-					addCandidate(cand)
-				}
-			}
-			noPrefixOpts := opts
-			noPrefixOpts.PathPrefix = ""
-			if cand, ok := NormalizeDocumentPath(trimmed, noPrefixOpts); ok {
-				for _, inc := range opts.SliceIncludedPaths {
-					base := strings.TrimSuffix(strings.TrimSpace(inc), "/")
-					pref := path.Clean(path.Join(base, effectivePrefix))
-					if cand == pref || strings.HasPrefix(cand, pref+"/") {
-						addCandidate(cand)
-					}
-				}
-				if len(opts.SliceIncludedPaths) == 0 {
-					pref := "/" + effectivePrefix
-					if cand == pref || strings.HasPrefix(cand, pref+"/") {
-						addCandidate(cand)
-					}
-				}
-			}
-		}
-	}
-
-	if len(candidates) == 0 {
-		return "", false, nil
-	}
-	for _, cand := range candidates {
-		if entry, exists := baseOffsets[cand]; exists && entry.Length > 0 {
-			return cand, true, nil
-		}
-	}
-	return candidates[0], true, nil
-}
-
-func isLocalSymbolForAffected(symID string, affectedPaths map[string]struct{}) bool {
-	rest, ok := strings.CutPrefix(symID, "local:")
-	if !ok {
-		return false
-	}
-	idx := strings.LastIndexByte(rest, ':')
-	if idx <= 0 {
-		return false
-	}
-	_, hit := affectedPaths[rest[:idx]]
-	return hit
-}
-
-func pruneSymbolLocations(locs []SymbolLocation, affected map[string]struct{}) ([]SymbolLocation, int) {
-	if len(locs) == 0 {
-		return locs, 0
-	}
-	kept := locs[:0]
-	removed := 0
-	for _, loc := range locs {
-		if _, hit := affected[loc.Path]; hit {
-			removed++
-			continue
-		}
-		kept = append(kept, loc)
-	}
-	if removed == 0 {
-		return locs, 0
-	}
-	if len(kept) == 0 {
-		return nil, removed
-	}
-	return kept, removed
-}
-
-// pruneSymbolRecord strips all definition, implementation, and reference
-// locations residing in affectedPaths and decrements TotalReferences using the
-// exact old-file reference count when available (avoiding drift on ubiquitous
-// symbols that exceeded MaxStoredReferencesPerSymbol).
-func pruneSymbolRecord(rec *SymbolRecord, affected map[string]struct{}, exactOldRefCount int32) bool {
-	var (
-		removedDefs  int
-		removedImpls int
-		removedRefs  int
-	)
-	rec.Definitions, removedDefs = pruneSymbolLocations(rec.Definitions, affected)
-	rec.Implementations, removedImpls = pruneSymbolLocations(rec.Implementations, affected)
-	rec.References, removedRefs = pruneSymbolLocations(rec.References, affected)
-
-	refDelta := int32(removedRefs)
-	if exactOldRefCount > refDelta {
-		refDelta = exactOldRefCount
-	}
-	if refDelta > 0 {
-		rec.TotalReferences -= refDelta
-		if rec.TotalReferences < int32(len(rec.References)) {
-			rec.TotalReferences = int32(len(rec.References))
-		}
-	}
-	return removedDefs > 0 || removedImpls > 0 || removedRefs > 0 || refDelta > 0
-}
-
-func isEmptySymbolRecord(rec *SymbolRecord) bool {
-	return rec == nil || (len(rec.Definitions) == 0 && len(rec.Implementations) == 0 && rec.TotalReferences == 0 && rec.HoverMarkdown == "")
-}
-
-func finalizeSymbolRecord(rec *SymbolRecord) {
-	if rec == nil {
-		return
-	}
-	rec.DisplayName = SCIPDisplayName(rec.DisplayName, rec.Symbol)
-	if rec.Kind == "" {
-		rec.Kind = SCIPKindName(0, rec.Symbol)
-	}
-	sortSymbolLocations(rec.Definitions)
-	sortSymbolLocations(rec.Implementations)
-	sortSymbolLocations(rec.References)
-}
-
-func mergeSymbolLocations(baseLocs, deltaLocs []SymbolLocation, limit int) []SymbolLocation {
-	if len(deltaLocs) == 0 {
-		return baseLocs
-	}
-	seen := make(map[string]struct{}, len(baseLocs)+len(deltaLocs))
-	out := make([]SymbolLocation, 0, min(len(baseLocs)+len(deltaLocs), limit))
-	add := func(loc SymbolLocation) {
-		if len(out) >= limit {
-			return
-		}
-		key := fmt.Sprintf("%s:%d:%d", loc.Path, loc.StartLine, loc.StartCol)
-		if _, dup := seen[key]; dup {
-			return
-		}
-		seen[key] = struct{}{}
-		out = append(out, loc)
-	}
-	for _, loc := range baseLocs {
-		add(loc)
-	}
-	for _, loc := range deltaLocs {
-		add(loc)
-	}
-	sortSymbolLocations(out)
-	return out
-}
-
-func mergeSymbolRecord(baseRec, deltaRec *SymbolRecord) *SymbolRecord {
-	if deltaRec == nil {
-		return baseRec
-	}
-	if baseRec == nil {
-		cp := *deltaRec
-		cp.Definitions = append([]SymbolLocation(nil), deltaRec.Definitions...)
-		cp.Implementations = append([]SymbolLocation(nil), deltaRec.Implementations...)
-		cp.References = append([]SymbolLocation(nil), deltaRec.References...)
-		finalizeSymbolRecord(&cp)
-		if isEmptySymbolRecord(&cp) {
-			return nil
-		}
-		return &cp
-	}
-
-	definedInDelta := len(deltaRec.Definitions) > 0
-	if dn := strings.TrimSpace(deltaRec.DisplayName); dn != "" && (definedInDelta || baseRec.DisplayName == "") {
-		baseRec.DisplayName = dn
-	}
-	if k := strings.TrimSpace(deltaRec.Kind); k != "" && (definedInDelta || baseRec.Kind == "" || baseRec.Kind == "symbol") {
-		baseRec.Kind = k
-	}
-	if md := strings.TrimSpace(deltaRec.HoverMarkdown); md != "" && (definedInDelta || baseRec.HoverMarkdown == "") {
-		baseRec.HoverMarkdown = md
-	}
-	if enc := strings.TrimSpace(deltaRec.EnclosingSymbol); enc != "" && (definedInDelta || baseRec.EnclosingSymbol == "") {
-		baseRec.EnclosingSymbol = enc
-	}
-	if len(deltaRec.Definitions) > 0 {
-		baseRec.Definitions = mergeSymbolLocations(baseRec.Definitions, deltaRec.Definitions, MaxStoredDefsPerSymbol)
-	}
-	if len(deltaRec.Implementations) > 0 {
-		baseRec.Implementations = mergeSymbolLocations(baseRec.Implementations, deltaRec.Implementations, MaxStoredDefsPerSymbol)
-	}
-	if deltaRec.TotalReferences > 0 || len(deltaRec.References) > 0 {
-		baseRec.References = mergeSymbolLocations(baseRec.References, deltaRec.References, MaxStoredReferencesPerSymbol)
-		baseRec.TotalReferences += deltaRec.TotalReferences
-		if baseRec.TotalReferences < int32(len(baseRec.References)) {
-			baseRec.TotalReferences = int32(len(baseRec.References))
-		}
-	}
-	finalizeSymbolRecord(baseRec)
-	if isEmptySymbolRecord(baseRec) {
-		return nil
-	}
-	return baseRec
 }

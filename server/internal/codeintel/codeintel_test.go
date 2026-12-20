@@ -378,7 +378,7 @@ export function total() {
 	}
 }
 
-func TestPackedSCIPCompileRangeReadsAndDelete(t *testing.T) {
+func TestCASSCIPCompileReadsAndDelete(t *testing.T) {
 	ctx := context.Background()
 	const fileCount = 25
 
@@ -412,7 +412,7 @@ func TestPackedSCIPCompileRangeReadsAndDelete(t *testing.T) {
 
 	objects := newMemObjectStore()
 	shards := NewShardStore(objects)
-	rootKey := RootObjectKey("sl_pack", "ci_pack")
+	rootKey := RootObjectKey("sl_cas", "ci_cas")
 
 	res, err := shards.CompileAndStore(ctx, rootKey, idx, CompileOptions{
 		SliceIncludedPaths: []string{"/acme/app"},
@@ -424,20 +424,7 @@ func TestPackedSCIPCompileRangeReadsAndDelete(t *testing.T) {
 		t.Fatalf("DocumentCount = %d, want %d", res.DocumentCount, fileCount)
 	}
 
-	// (a) Multi-file SCIP compile must issue <= 2 Put calls (index.pack + manifest.json.gz).
-	if len(objects.putKeys) != 2 {
-		t.Fatalf("expected exactly 2 Put calls, got %d: %v", len(objects.putKeys), objects.putKeys)
-	}
-	wantPackKey := packObjectKey(rootKey)
-	wantManifestKey := manifestObjectKey(rootKey)
-	if objects.putKeys[0] != wantPackKey || objects.putKeys[1] != wantManifestKey {
-		t.Fatalf("unexpected Put order/keys: %v", objects.putKeys)
-	}
-	if len(objects.data) != 2 {
-		t.Fatalf("expected exactly 2 stored objects, got %d", len(objects.data))
-	}
-
-	// (b) Range-read lookups from a cold ShardStore must match exact file shards and symbol buckets.
+	// Cold reads must decode CAS doc blobs and symbol buckets cleanly.
 	coldShards := NewShardStore(objects)
 	objects.resetCalls()
 
@@ -445,14 +432,14 @@ func TestPackedSCIPCompileRangeReadsAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}
-	if manifest.Version != 2 || manifest.PackFile != packFileName {
+	if !manifest.IsSupported() || manifest.Version != ManifestFormatVersion || manifest.BucketCount != SymbolBucketCount {
 		t.Fatalf("unexpected manifest header: %+v", manifest)
 	}
-	if len(manifest.FileOffsets) != fileCount {
-		t.Fatalf("len(FileOffsets) = %d, want %d", len(manifest.FileOffsets), fileCount)
+	if len(manifest.FileBlobs) != fileCount {
+		t.Fatalf("len(FileBlobs) = %d, want %d", len(manifest.FileBlobs), fileCount)
 	}
-	if len(manifest.BucketOffsets) < 2 {
-		t.Fatalf("expected multiple symbol buckets, got %d", len(manifest.BucketOffsets))
+	if len(manifest.SymbolBucketKeys) < 2 {
+		t.Fatalf("expected multiple symbol buckets, got %d", len(manifest.SymbolBucketKeys))
 	}
 
 	for _, i := range []int{0, 7, 24} {
@@ -469,22 +456,22 @@ func TestPackedSCIPCompileRangeReadsAndDelete(t *testing.T) {
 		if !ok || occ.Symbol != syms[i] {
 			t.Fatalf("FindOccurrenceAt(%s) = (%+v, %v), want %s", p, occ, ok, syms[i])
 		}
-		entry := manifest.FileOffsets[p]
-		if len(objects.getCalls) != 1 || objects.getCalls[0] != (getCall{key: wantPackKey, offset: entry.Offset, length: entry.Length}) {
-			t.Fatalf("GetFileShard(%s) getCalls = %+v, want single range read %+v", p, objects.getCalls, entry)
+		ref := manifest.FileBlobs[p]
+		if len(objects.getCalls) != 1 || objects.getCalls[0].key != ref.Key {
+			t.Fatalf("GetFileShard(%s) getCalls = %+v, want single CAS doc read %s", p, objects.getCalls, ref.Key)
 		}
 	}
 
-	// Missing file in packed index must NOT issue any object store Get (manifest already cached).
+	// Missing file in CAS index must NOT issue any object store Get (manifest already cached).
 	objects.resetCalls()
 	if missing, err := coldShards.GetFileShard(ctx, rootKey, "/acme/app/does_not_exist.go"); err != nil || missing != nil {
 		t.Fatalf("missing GetFileShard = (%v, %v), want (nil, nil)", missing, err)
 	}
 	if len(objects.getCalls) != 0 {
-		t.Fatalf("expected 0 Get calls for missing packed file, got %+v", objects.getCalls)
+		t.Fatalf("expected 0 Get calls for missing CAS file, got %+v", objects.getCalls)
 	}
 
-	// Symbol bucket range-read lookup.
+	// Symbol bucket lookup.
 	targetSym := syms[0]
 	bIdx := SymbolBucketIndex(targetSym)
 	objects.resetCalls()
@@ -492,9 +479,9 @@ func TestPackedSCIPCompileRangeReadsAndDelete(t *testing.T) {
 	if err != nil || bkt == nil {
 		t.Fatalf("GetSymbolBucket(%d): bkt=%v err=%v", bIdx, bkt, err)
 	}
-	bEntry := manifest.BucketOffsets[bIdx]
-	if len(objects.getCalls) != 1 || objects.getCalls[0] != (getCall{key: wantPackKey, offset: bEntry.Offset, length: bEntry.Length}) {
-		t.Fatalf("GetSymbolBucket(%d) getCalls = %+v, want single range read %+v", bIdx, objects.getCalls, bEntry)
+	bKey := manifest.SymbolBucketKeys[bIdx]
+	if len(objects.getCalls) != 1 || objects.getCalls[0].key != bKey {
+		t.Fatalf("GetSymbolBucket(%d) getCalls = %+v, want single CAS bucket read %s", bIdx, objects.getCalls, bKey)
 	}
 	rec, err := coldShards.GetSymbol(ctx, rootKey, targetSym)
 	if err != nil || rec == nil {
@@ -504,19 +491,20 @@ func TestPackedSCIPCompileRangeReadsAndDelete(t *testing.T) {
 		t.Fatalf("unexpected SymbolRecord for %s: %+v", targetSym, rec)
 	}
 
-	// DeleteIndex deletes only rootKey's objects and ignores not-found on repeat.
-	unrelatedKey := "codeintel/sl_pack/other_ci/manifest.json.gz"
+	// DeleteIndex removes only rootKey's manifest (preserving shared CAS blobs) and ignores repeat deletes.
+	wantManifestKey := manifestObjectKey(rootKey)
+	unrelatedKey := "codeintel/sl_cas/other_ci/manifest.json.gz"
 	if err := objects.Put(ctx, unrelatedKey, bytes.NewReader([]byte("keep"))); err != nil {
 		t.Fatalf("put unrelated: %v", err)
 	}
 	if err := coldShards.DeleteIndex(ctx, rootKey); err != nil {
 		t.Fatalf("DeleteIndex: %v", err)
 	}
-	if _, ok := objects.data[wantPackKey]; ok {
-		t.Fatalf("expected %s to be deleted", wantPackKey)
-	}
 	if _, ok := objects.data[wantManifestKey]; ok {
 		t.Fatalf("expected %s to be deleted", wantManifestKey)
+	}
+	if _, ok := objects.data[bKey]; !ok {
+		t.Fatalf("shared CAS bucket %s must be preserved by DeleteIndex", bKey)
 	}
 	if _, ok := objects.data[unrelatedKey]; !ok {
 		t.Fatalf("unrelated key %s must not be deleted", unrelatedKey)
@@ -526,61 +514,44 @@ func TestPackedSCIPCompileRangeReadsAndDelete(t *testing.T) {
 	}
 }
 
-func TestLegacyLooseShardFallback(t *testing.T) {
+func TestUnsupportedLegacyManifestGracefulFallback(t *testing.T) {
 	ctx := context.Background()
 	objects := newMemObjectStore()
 	shards := NewShardStore(objects)
-	rootKey := RootObjectKey("sl_legacy", "ci_legacy")
-	filePath := "/acme/app/legacy.go"
-	sym := "scip-go gomod example.com/app v0.1.0 legacy/LegacyFn()."
-	bIdx := SymbolBucketIndex(sym)
 
-	// Populate a legacy v1 index with loose files/<sha>.json.gz and symbols/<nn>.json.gz.
-	if _, err := shards.putGzipJSON(ctx, manifestObjectKey(rootKey), &Manifest{
-		Version:         1,
-		IndexerName:     "scip-go",
-		DocumentCount:   1,
-		SymbolCount:     1,
-		OccurrenceCount: 1,
-		BucketCount:     SymbolBucketCount,
-	}); err != nil {
-		t.Fatalf("put legacy manifest: %v", err)
-	}
-	if _, err := shards.putGzipJSON(ctx, fileShardObjectKey(rootKey, filePath), &FileShard{
-		Path:     filePath,
-		Language: "go",
-		Occurrences: []FileOccurrence{
-			{StartLine: 4, StartCol: 6, EndLine: 4, EndCol: 14, Symbol: sym, SymbolRoles: RoleDefinition},
-		},
-	}); err != nil {
-		t.Fatalf("put legacy file shard: %v", err)
-	}
-	if _, err := shards.putGzipJSON(ctx, symbolBucketObjectKey(rootKey, bIdx), &SymbolBucket{
-		Symbols: map[string]*SymbolRecord{
-			sym: {
-				Symbol:      sym,
-				DisplayName: "LegacyFn",
-				Kind:        "function",
-				Definitions: []SymbolLocation{{Path: filePath, StartLine: 4, StartCol: 6, EndLine: 4, EndCol: 14}},
-			},
-		},
-	}); err != nil {
-		t.Fatalf("put legacy symbol bucket: %v", err)
-	}
+	for _, version := range []int{1, 2} {
+		rootKey := RootObjectKey("sl_legacy", fmt.Sprintf("ci_legacy_v%d", version))
+		if _, err := shards.putGzipJSON(ctx, manifestObjectKey(rootKey), &Manifest{
+			Version:         version,
+			IndexerName:     "scip-go",
+			DocumentCount:   1,
+			SymbolCount:     1,
+			OccurrenceCount: 1,
+			BucketCount:     64,
+		}); err != nil {
+			t.Fatalf("put legacy v%d manifest: %v", version, err)
+		}
 
-	// Read back through a fresh ShardStore and verify legacy loose fallback works seamlessly.
-	reader := NewShardStore(objects)
-	fs, err := reader.GetFileShard(ctx, rootKey, filePath)
-	if err != nil || fs == nil || len(fs.Occurrences) != 1 || fs.Occurrences[0].Symbol != sym {
-		t.Fatalf("legacy GetFileShard = (%+v, %v)", fs, err)
-	}
-	bkt, err := reader.GetSymbolBucket(ctx, rootKey, bIdx)
-	if err != nil || bkt == nil || bkt.Symbols[sym] == nil {
-		t.Fatalf("legacy GetSymbolBucket = (%+v, %v)", bkt, err)
-	}
-	rec, err := reader.GetSymbol(ctx, rootKey, sym)
-	if err != nil || rec == nil || rec.DisplayName != "LegacyFn" {
-		t.Fatalf("legacy GetSymbol = (%+v, %v)", rec, err)
+		reader := NewShardStore(objects)
+		m, err := reader.GetManifest(ctx, rootKey)
+		if err != nil || m == nil || m.IsSupported() {
+			t.Fatalf("v%d GetManifest = (%+v, %v), want unsupported manifest", version, m, err)
+		}
+		if has, err := reader.HasFile(ctx, rootKey, "/acme/app/legacy.go"); err != nil || has {
+			t.Fatalf("v%d HasFile = (%v, %v), want (false, nil)", version, has, err)
+		}
+		if fs, err := reader.GetFileShard(ctx, rootKey, "/acme/app/legacy.go"); err != nil || fs != nil {
+			t.Fatalf("v%d GetFileShard = (%+v, %v), want (nil, nil)", version, fs, err)
+		}
+		if bkt, err := reader.GetSymbolBucket(ctx, rootKey, 0); err != nil || bkt != nil {
+			t.Fatalf("v%d GetSymbolBucket = (%+v, %v), want (nil, nil)", version, bkt, err)
+		}
+		if rec, err := reader.GetSymbol(ctx, rootKey, "sym"); err != nil || rec != nil {
+			t.Fatalf("v%d GetSymbol = (%+v, %v), want (nil, nil)", version, rec, err)
+		}
+		if _, err := reader.FastForwardManifest(ctx, RootObjectKey("sl_legacy", fmt.Sprintf("ci_ff_v%d", version)), rootKey, nil, CompileOptions{}); !errors.Is(err, ErrBaseIndexUnsupported) {
+			t.Fatalf("v%d FastForwardManifest err = %v, want ErrBaseIndexUnsupported", version, err)
+		}
 	}
 }
 
@@ -616,7 +587,7 @@ func TestStreamSCIPAndCompileAndStoreSCIP(t *testing.T) {
 	}
 
 	// Verify streaming compile filters out-of-slice documents, records PathPrefix,
-	// and answers HasFile in O(1) from the cached manifest without reading index.pack.
+	// and answers HasFile in O(1) from the cached manifest without reading CAS blobs.
 	objects := newMemObjectStore()
 	shards := NewShardStore(objects)
 	rootKey := RootObjectKey("sl_okou", "ci_stream")

@@ -236,6 +236,9 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		CodeIntel:   stores.CodeIntel,
 		ObjectStore: objectStore,
 		Derived:     opts.Derived,
+		SearchIndex: opts.SearchIndex,
+		Leases:      opts.LeaseCoordinator,
+		NodeID:      opts.NodeID,
 	}
 
 	h := &Handlers{

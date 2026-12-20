@@ -250,42 +250,77 @@ entries. While `fsnodes` and `skeleton_manifests` backfill eagerly on published
 commits, `derived.SymbolsName` remains lazy on demand per slice subtree to keep
 server memory bounded.
 
-### 3.8 Semantic Code Intelligence (`server/internal/codeintel/`, `CodeIntelService`)
+### 3.8 Semantic Code Intelligence (`server/internal/codeintel/`, `server/service/codeintel/`)
 
 Semantic symbol navigation (go-to-definition, implementations, find-references,
 and hover documentation) is exposed through `gitslice.core.v1.CodeIntelService`
 (`proto/core/v1/codeintel.proto`), the `gs codeintel` CLI, and MCP tools
 (`go_to_definition`, `symbol_hover`, and position-aware `find_references`).
 Resolution runs entirely in pure Go (`CGO_ENABLED=0`) with zero background
-timers (strictly idle-when-unused) across three unified precision tiers:
+polling timers (strictly idle-when-unused) across two strictly separated
+packages enforced by `TestGoBackendArchitectureBoundaries`
+(`server/architecture_test.go`):
 
-1. **Tier 2 — Precise SCIP (`precision = "precise"`):**
+- **`server/internal/codeintel/` (Pure Indexing & CAS Engine):** Never imports
+  `proto`, `grpc`, `server/service`, or `server/postgres`. Houses SCIP wire
+  streaming (`scip.go`), canonical CAS manifest/shard types (`types.go`),
+  binary Zstd codecs (`codec.go`), full compilation (`compiler.go`),
+  incremental delta compaction and manifest fast-forward (`delta.go`), cached
+  `ObjectStore` I/O and CAS GC (`store.go`), live draft overlays (`overlay.go`),
+  line-level diff mapping, cross-file projection, and hybrid occurrence merging
+  (`diffmap.go`), semantic early-cutoff (`earlycutoff.go`, `earlycutoff_lex.go`,
+  `earlycutoff_go.go`, `earlycutoff_ts.go`, `earlycutoff_jvm.go`,
+  `earlycutoff_py.go`, `earlycutoff_rust_swift.go`), and zero-config heuristic
+  fallback (`fallback.go`, `fallback_go.go`, `fallback_generic.go`).
+- **`server/service/codeintel/` (Authorized RPC & Workflow Orchestration):**
+  Split into single-responsibility files for service lifecycle, per-slice
+  locking, ingestion, and retention GC (`service.go`), target/slice/tree/blob
+  resolution (`target.go`), incremental delta ingestion (`delta.go`), 3-tier
+  file and symbol resolution (`resolve.go`), draft overlay ingestion and
+  cross-file diff projection (`overlay.go`), and post-commit fast-forward /
+  overlay promotion (`fastforward.go`).
+
+Queries resolve across three unified precision tiers:
+
+1. **Tier 2 — Precise SCIP & Content-Addressed Shards (`precision = "precise"`):**
    - External CI pipelines or `gs codeintel upload` submit raw or
      gzip-compressed Sourcegraph `.scip` payloads to `UploadCodeIntelIndex`
      (bounded at 128 MiB compressed / 512 MiB decompressed / 10M occurrences).
-   - Native Gitslice automations (both hosted containers and networked
-     self-hosted runner container jobs via a token-gated `GITSLICE_BRIDGE_URL`)
-     manage SCIP indexes with **zero user tokens or folder secrets** via
-     `GET`/`POST`/`PUT /automation-codeintel`
+   - Native Gitslice automations (hosted containers and self-hosted runner jobs
+     via a token-gated `GITSLICE_BRIDGE_URL`) manage SCIP indexes with **zero
+     user tokens or folder secrets** via `GET`/`POST`/`PUT /automation-codeintel`
      (`server/service/automation_codeintel.go`) or automatically when uploading
      an artifact named `codeintel[-<label>].scip[.gz]` to
      `PUT /automation-artifacts/{name}` (`server/service/automation_artifacts.go`).
-     `GET /automation-codeintel` returns the newest matching packed index for
-     `(slice, indexer, path_prefix)` along with a server-computed `diff`
-     (`changed_paths`, `deleted_paths`, `truncated`) from `DiffTreeAtTree`
-     between the last indexed commit and the run's commit (scoped strictly to
-     `runFolder` and `slice`), so container jobs without `.git` history can
-     index only affected packages/files; `POST`/`PUT /automation-codeintel` accepts either a full SCIP
-     payload or an incremental delta (`base_index_id=<id|latest>` or
-     `base_commit_id=<commit>` plus repeatable `delete_path=<path>`, including
-     delete-only updates with an empty body). Run-scoped requests authenticate
-     strictly with the short-lived `run_token` and enforce account/folder slice
-     containment (auto-resolving the most specific covering slice when omitted),
-     exact run-commit binding, `path_prefix`/`workdir` and `delete_path`
-     traversal protection, per-document containment inside both the target
-     slice and automation folder, same-slice base-index isolation, draft
-     CI-approval trust, and account-admin authorization for unlanded
-     `--from-changeset` definitions.
+     - `GET /automation-codeintel` returns the newest matching index for
+       `(slice, indexer, path_prefix)` along with a server-computed `diff`
+       (`changed_paths`, `deleted_paths`, `truncated`) from `DiffTreeAtTree`
+       between the last indexed commit and the run's target commit (or draft
+       patchset `ResultTreeId` when `overlay=true`), scoped strictly to
+       `runFolder` and `slice`.
+     - **Semantic Early-Cutoff (`earlycutoff.go` + per-language extractors):**
+       When a diff is non-truncated and touches at most 200 files,
+       `GET /automation-codeintel` performs bounded concurrent reads (16
+       workers, 2 MiB/file cap) and computes deterministic public/exported API
+       fingerprints (`ComputeFileExportHash`, `ClassifyChangedFiles`) for Go,
+       TypeScript/JavaScript, Kotlin, Java, Rust, Python, and Swift—ignoring
+       comments, formatting, private helpers, and implementation bodies while
+       failing closed on build manifests, added/deleted files, oversized files,
+       or parse errors. The response emits both `api_changed_paths` and
+       `api_unchanged_paths` as explicit JSON arrays so incremental indexers
+       skip downstream dependent target invalidation on internal-only edits.
+     - `POST`/`PUT /automation-codeintel` accepts full SCIP payloads,
+       incremental deltas (`base_index_id=<id|latest>` or
+       `base_commit_id=<commit>` plus repeatable `delete_path=<path>`, including
+       delete-only updates), or tree-scoped draft overlays (`overlay=true|1`).
+       Run-scoped requests authenticate strictly with the short-lived
+       `run_token` and enforce account/folder slice containment (auto-resolving
+       the most specific covering slice when omitted), exact run-commit or
+       patchset `ResultTreeId` binding, `path_prefix`/`workdir`/`delete_path`
+       traversal protection, per-document containment inside both the target
+       slice and automation folder, same-slice base-index isolation, draft
+       CI-approval trust, and account-admin authorization for unlanded
+       `--from-changeset` definitions.
    - `server/internal/codeintel/scip.go` stream-decodes the SCIP protobuf wire
      format directly from raw or gzip streams via `protowire` (`StreamSCIP`),
      normalizing 3- and 4-element ranges to 1-based coordinates, namespacing
@@ -293,34 +328,64 @@ timers (strictly idle-when-unused) across three unified precision tiers:
      slice's `included_paths` (and outside the automation folder for run-scoped
      uploads) on the fly without materializing the full decompressed payload in
      memory.
-   - `server/internal/codeintel/shards.go` compiles full indexes into immutable,
-     packed gzip-compressed JSON shards (`index.pack` + `manifest.json.gz`,
-     including normalized `path_prefix` and `file_offsets`) in `ObjectStore`
-     under `codeintel/<slice_id>/<index_id>/`.
-     `server/internal/codeintel/delta.go` (`CompileAndStoreSCIPDelta`) patches
-     an existing v2 packed base index into a new self-contained `index.pack` by
-     copying raw compressed bytes directly for untouched file shards and
-     unmodified symbol buckets while pruning/merging only affected files,
-     symbols, local variables, and implementations—avoiding cross-index GC
-     chains or read amplification.
-   - Multiple language/subtree indexes (for example `scip-typescript`,
-     `rust-analyzer`, `scip-python`, or distinct `path_prefix` subprojects)
-     coexist on the same slice: retention pruning keeps the newest 3 indexes per
-     `(slice_id, indexer_name, path_prefix)`, and `CodeIntelService` selects the
-     nearest exact or ancestor index whose cached manifest covers the queried
-     file path.
-   - Decoded shards are cached in byte-budgeted `server/internal/lru` caches
-     with singleflight coalescing; metadata rows live in `codeintel_indexes`.
-2. **Tier 3 — Ancestor Diff-Mapping (`precision = "precise_mapped"`):**
+   - **Canonical Content-Addressed Zstd Binary Format (`ManifestFormatVersion = 3`):**
+     `types.go`, `codec.go`, `compiler.go`, `delta.go`, and `store.go` compile
+     indexes into a single canonical format: a compact gzipped manifest
+     (`manifest.json.gz` under `codeintel/<slice_id>/<index_id>/`) referencing
+     immutable, SHA-256 content-addressed Zstd binary shards under
+     `codeintel/cas/<slice_id>/`:
+     - Per-file document blobs (`doc/<h0:2>/<h2:4>/<hash>.zst`, binary magic
+       `GSCID003`) with interned symbol tables and varint/delta-encoded ranges.
+     - 256 FNV-1a symbol buckets (`sym/<h0:2>/<h2:4>/<hash>.zst`, binary magic
+       `GSCIS003`, `SymbolBucketCount = 256`) storing definitions,
+       implementations, references, and hover documentation.
+     - **O(changed files) Delta Compaction:** `CompileAndStoreSCIPDelta` reuses
+       existing CAS doc keys for untouched files and rewrites only touched
+       document blobs and dirty symbol buckets via `PutIfAbsent`, eliminating
+       full-index rewrites on incremental commits.
+     - **Reference-Safe CAS Pruning:** Retention pruning (serialized per slice
+       via `withSliceCodeIntelLock` + optional `LeaseCoordinator`) retains the
+       newest 3 indexes per `(slice_id, indexer_name, path_prefix)` and deletes
+       only CAS objects unreferenced by any surviving manifest on the slice
+       (`CollectReferencedCASKeys` + `DeleteUnreferencedCASKeys`).
+   - **Live Draft Changeset Overlays (`server/internal/codeintel/overlay.go`, `server/service/codeintel/overlay.go`):**
+     `POST/PUT /automation-codeintel?overlay=true` compiles edited-file SCIP
+     data into an immutable Zstd-compressed `SCIPOverlay` stored under
+     `codeintel/overlays/<slice_id>/<root_tree_id>/` (indexed by a per-tree
+     directory so multiple language indexers and `path_prefix` subprojects
+     coexist), strictly bound to the draft patchset's `ResultTreeId`. Queries on
+     that draft changeset merge overlay shards on top of the nearest base commit
+     index and serve `precision = "precise"` immediately without mutating the
+     base commit's index.
+   - **Zero-Cost Post-Commit Fast-Forward & Overlay Promotion (`server/service/codeintel/fastforward.go`):**
+     `indexworker.Worker` invokes `CodeIntelFastForwarder.FastForwardCommit`
+     (lease-guarded and strictly triggered by outbox commit publication with
+     zero polling) whenever a commit lands. If a matching pre-indexed draft
+     `SCIPOverlay` exists for the landed commit's `RootTreeId`,
+     `promoteOverlayForCommit` promotes it directly into an exact CAS index in
+     milliseconds; otherwise, commits with zero touched code files in the
+     index's subtree or delete-only changes fast-forward the manifest via
+     `FastForwardManifest` without waiting for CI.
+   - Decoded manifests, doc blobs, symbol buckets, and overlays are cached in
+     byte-budgeted `server/internal/lru` caches with singleflight coalescing;
+     commit index metadata rows live in `codeintel_indexes`.
+2. **Tier 3 — Ancestor Diff-Mapping & Hybrid Merging (`precision = "precise_mapped"`):**
    - When querying a newer commit or an unlanded draft changeset patchset that
-     lacks its own SCIP index for the queried path, `CodeIntelService` locates
-     the nearest SCIP-indexed ancestor commit covering that path via
-     `CommitAncestry`.
+     lacks an exact index or overlay for the queried path, `CodeIntelService`
+     (`target.go`) locates the nearest SCIP-indexed ancestor commit covering
+     that path via `CommitAncestry`.
    - `server/internal/codeintel/diffmap.go` aligns ancestor and current file
      lines via prefix/suffix trimming, Patience unique-line anchoring, and
      bounded LCS, projecting unchanged-line occurrences forward onto current
-     file coordinates and mapping cursor queries back to ancestor lines.
-3. **Tier 1 — Zero-Config Import- & Scope-Aware Fallback (`precision = "heuristic"`):**
+     file coordinates, mapping cursor queries back to ancestor lines, and
+     projecting cross-file definition/reference targets onto their current line
+     coordinates (`ProjectLocationsAcrossFiles`).
+   - `MergeHybridOccurrences` (`server/internal/codeintel/diffmap.go`) combines
+     Tier-3 line-mapped ancestor SCIP occurrences on unchanged lines with
+     Tier-1 heuristic occurrences exclusively on newly added or modified lines
+     so edited regions stay navigable without duplicating or overriding precise
+     symbols on untouched lines.
+3. **Tier 1 — Zero-Config Draft-Aware Fallback (`precision = "heuristic"`):**
    - For slices without SCIP indexes or newly edited lines unmapped by Tier 3,
      `server/internal/codeintel/fallback.go` (shared dispatch/ranking),
      `fallback_go.go`, and `fallback_generic.go` provide immediate
@@ -328,13 +393,17 @@ timers (strictly idle-when-unused) across three unified precision tiers:
    - Go files (`fallback_go.go`) are analyzed with `go/parser` and `go/ast` to
      resolve enclosing function locals/parameters first, then `pkgAlias.Ident`
      selectors against file imports and `go.mod` module paths, then
-     same-package sibling files, and finally derived symbol index rankings.
+     same-package sibling files, and finally slice symbol rankings.
    - TypeScript/JavaScript, Python, Rust, Kotlin, and Swift files
      (`fallback_generic.go`, `contracts/codesearch/symbols_mobile.go`) resolve
      aliased relative, module, and package imports
      (`import { X as Y } from "./mod"`, `from pkg.mod import X`,
      `use crate::...`, `import com.pkg.X as Y`) before ranking same-directory
      and slice-wide symbols.
+   - Cross-file symbol and reference fallback queries leverage `searchshard`
+     (`SearchIndex`) with live draft-tree file overlays (`draftFallbackOverlay`
+     in `server/service/codeintel/overlay.go`) so newly added or edited draft
+     symbols resolve immediately without a full tree scan.
 
 ## 4. Query Patterns
 

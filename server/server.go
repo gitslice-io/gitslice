@@ -367,6 +367,9 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		SearchIndex: searchSvc,
 	})
 	app.handlers = handlers
+	if app.indexWorker != nil && handlers.CodeIntel != nil {
+		app.indexWorker.SetCodeIntelFastForwarder(codeIntelFastForwardAdapter{svc: handlers.CodeIntel})
+	}
 
 	projector, err := gitcompat.NewProjector(gitcompat.ProjectorStores{
 		Auth:       db.Auth(),

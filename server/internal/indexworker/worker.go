@@ -37,6 +37,14 @@ type RefSearchIndexer interface {
 	IndexRefCommit(ctx context.Context, targetRef, commitID string) error
 }
 
+// CodeIntelFastForwarder asynchronously fast-forwards or promotes CodeIntel v3
+// manifests for newly published commits (e.g. non-code commits, delete-only
+// commits, or pre-indexed draft overlays) without blocking submit or outbox
+// draining.
+type CodeIntelFastForwarder interface {
+	FastForwardCommit(ctx context.Context, targetRef, commitID string) error
+}
+
 type Worker struct {
 	store        storage.DerivedIndexStore
 	batchSize    int
@@ -55,11 +63,16 @@ type Worker struct {
 	derivedMgr   *derived.Manager
 	derivedNames []string
 	searchIdx    SearchIndexer
+	codeIntelFF  CodeIntelFastForwarder
 	derivedCh    chan string
 
 	searchMu          sync.Mutex
 	searchLatestByRef map[string]string
 	searchNotify      chan struct{}
+
+	codeIntelMu          sync.Mutex
+	codeIntelLatestByRef map[string]string
+	codeIntelNotify      chan struct{}
 }
 
 func New(store storage.DerivedIndexStore, batchSize int, interval, maxInterval time.Duration) *Worker {
@@ -67,12 +80,14 @@ func New(store storage.DerivedIndexStore, batchSize int, interval, maxInterval t
 		batchSize = defaultBatchSize
 	}
 	w := &Worker{
-		store:             store,
-		batchSize:         batchSize,
-		drain:             &storage.DrainLease{},
-		derivedCh:         make(chan string, derivedQueueCap),
-		searchLatestByRef: map[string]string{},
-		searchNotify:      make(chan struct{}, 1),
+		store:                store,
+		batchSize:            batchSize,
+		drain:                &storage.DrainLease{},
+		derivedCh:            make(chan string, derivedQueueCap),
+		searchLatestByRef:    map[string]string{},
+		searchNotify:         make(chan struct{}, 1),
+		codeIntelLatestByRef: map[string]string{},
+		codeIntelNotify:      make(chan struct{}, 1),
 	}
 	w.refLeasePool = storage.NewRefLeasePool(
 		nil,
@@ -168,15 +183,26 @@ func (w *Worker) SetSearchIndexer(idx SearchIndexer) {
 	w.searchIdx = idx
 }
 
+// SetCodeIntelFastForwarder optionally attaches a CodeIntel v3 fast-forwarder
+// so newly landed commits with no affected code files, delete-only edits, or
+// pre-indexed draft overlays advance CodeIntel manifests in milliseconds.
+func (w *Worker) SetCodeIntelFastForwarder(ff CodeIntelFastForwarder) {
+	w.derivedMu.Lock()
+	defer w.derivedMu.Unlock()
+	w.codeIntelFF = ff
+}
+
 // EnqueueDerivedCommits schedules commitIDs for asynchronous derived-data and
-// searchshard indexing without blocking. Derived backfill and searchshard
-// compaction run on independent goroutines so neither blocks the other.
+// searchshard indexing without blocking. Derived backfill, searchshard
+// compaction, and CodeIntel fast-forwarding run on independent goroutines so
+// none blocks another.
 func (w *Worker) EnqueueDerivedCommits(commitIDs ...string) {
 	w.EnqueueDerivedCommitsForRef("", commitIDs...)
 }
 
 // EnqueueDerivedCommitsForRef schedules commitIDs from targetRef for
-// asynchronous derived-data and ref-aware searchshard indexing.
+// asynchronous derived-data, ref-aware searchshard indexing, and CodeIntel
+// fast-forwarding.
 func (w *Worker) EnqueueDerivedCommitsForRef(targetRef string, commitIDs ...string) {
 	if len(commitIDs) == 0 {
 		return
@@ -184,16 +210,17 @@ func (w *Worker) EnqueueDerivedCommitsForRef(targetRef string, commitIDs ...stri
 	w.derivedMu.RLock()
 	hasDerived := w.derivedMgr != nil
 	hasSearch := w.searchIdx != nil
+	hasCodeIntel := w.codeIntelFF != nil
 	w.derivedMu.RUnlock()
-	if !hasDerived && !hasSearch {
+	if !hasDerived && !hasSearch && !hasCodeIntel {
 		return
 	}
-	var latestSearch string
+	var latestCommit string
 	for _, commitID := range commitIDs {
 		if commitID == "" {
 			continue
 		}
-		latestSearch = commitID
+		latestCommit = commitID
 		if hasDerived {
 			select {
 			case w.derivedCh <- commitID:
@@ -202,12 +229,21 @@ func (w *Worker) EnqueueDerivedCommitsForRef(targetRef string, commitIDs ...stri
 			}
 		}
 	}
-	if hasSearch && latestSearch != "" {
+	if hasSearch && latestCommit != "" {
 		w.searchMu.Lock()
-		w.searchLatestByRef[strings.TrimSpace(targetRef)] = latestSearch
+		w.searchLatestByRef[strings.TrimSpace(targetRef)] = latestCommit
 		w.searchMu.Unlock()
 		select {
 		case w.searchNotify <- struct{}{}:
+		default:
+		}
+	}
+	if hasCodeIntel && latestCommit != "" {
+		w.codeIntelMu.Lock()
+		w.codeIntelLatestByRef[strings.TrimSpace(targetRef)] = latestCommit
+		w.codeIntelMu.Unlock()
+		select {
+		case w.codeIntelNotify <- struct{}{}:
 		default:
 		}
 	}
@@ -219,7 +255,7 @@ func (w *Worker) Nudge() {
 
 func (w *Worker) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		w.runDerivedLoop(ctx)
@@ -227,6 +263,10 @@ func (w *Worker) Run(ctx context.Context) {
 	go func() {
 		defer wg.Done()
 		w.runSearchLoop(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		w.runCodeIntelLoop(ctx)
 	}()
 	w.loop.Run(ctx)
 	wg.Wait()
@@ -286,6 +326,37 @@ func (w *Worker) runSearchLoop(ctx context.Context) {
 				}
 				if err != nil && ctx.Err() == nil {
 					slog.Warn("async searchshard indexing failed", "target_ref", targetRef, "commit_id", commitID, "error", err)
+				}
+			}
+		}
+	}
+}
+
+func (w *Worker) runCodeIntelLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.codeIntelNotify:
+			w.codeIntelMu.Lock()
+			pending := w.codeIntelLatestByRef
+			w.codeIntelLatestByRef = map[string]string{}
+			w.codeIntelMu.Unlock()
+			if len(pending) == 0 {
+				continue
+			}
+			w.derivedMu.RLock()
+			ff := w.codeIntelFF
+			w.derivedMu.RUnlock()
+			if ff == nil {
+				continue
+			}
+			for targetRef, commitID := range pending {
+				if commitID == "" {
+					continue
+				}
+				if err := ff.FastForwardCommit(ctx, targetRef, commitID); err != nil && ctx.Err() == nil {
+					slog.Warn("async codeintel fast-forward failed", "target_ref", targetRef, "commit_id", commitID, "error", err)
 				}
 			}
 		}

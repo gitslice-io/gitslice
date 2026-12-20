@@ -10,12 +10,12 @@ import (
 
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
-	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
 	internalcodeintel "gitslice.io/gitslice/server/internal/codeintel"
 	"gitslice.io/gitslice/server/internal/derived"
 	"gitslice.io/gitslice/server/internal/lru"
+	"gitslice.io/gitslice/server/internal/searchshard"
 	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
@@ -38,9 +38,16 @@ const (
 	maxPreviewFiles = 40
 
 	recentIndexListLimit              = 50
+	maxRetainedGCListLimit            = 500
 	maxRetainedIndexesPerSliceIndexer = 3
 	recentIndexCacheTTL               = 10 * time.Second
 	accountSlicesCacheTTL             = 15 * time.Second
+	overlayCacheTTL                   = 10 * time.Second
+	sliceCodeIntelLeaseTTL            = 30 * time.Second
+	sliceCodeIntelLeaseWait           = 30 * time.Second
+	maxCrossFileDiffPaths             = 2000
+	maxDraftFallbackFiles             = 64
+	maxFastForwardSlicesPerCommit     = 32
 	maxCachedBlobBytes                = 512 << 10 // 512 KiB per cached file blob
 	blobCacheMaxBytes                 = 16 << 20  // 16 MiB total in-memory blob cache
 	previewConcurrency                = 12
@@ -58,27 +65,9 @@ type serviceCaches struct {
 	blobs         *lru.Cache[string, []byte]
 	recentIndexes *lru.Cache[string, []*storage.CodeIntelIndexRecord]
 	accountSlices *lru.Cache[string, []*corev1.Slice]
-}
-
-// DeltaIngestOptions configures incremental SCIP delta ingestion on top of an
-// existing packed index on the same slice.
-type DeltaIngestOptions struct {
-	// BaseIndexID selects a specific base index on the same slice, or "latest"
-	// to resolve the newest compatible index for (slice, indexer, pathPrefix).
-	BaseIndexID string
-	// BaseCommitID selects the newest compatible index on the same slice
-	// attached to this commit ID when BaseIndexID is empty.
-	BaseCommitID string
-	// DeletedPaths lists repository-relative, prefix-relative, or canonical
-	// paths removed since the base index commit.
-	DeletedPaths []string
-}
-
-// LatestIndexInfo summarizes the newest matching packed SCIP index alongside
-// its normalized manifest path prefix.
-type LatestIndexInfo struct {
-	Index      *corev1.CodeIntelIndex
-	PathPrefix string
+	treeDiffs     *lru.Cache[string, *cachedTreeDiff]
+	lineMaps      *lru.Cache[string, *internalcodeintel.LineMap]
+	overlays      *lru.Cache[string, []*internalcodeintel.SCIPOverlay]
 }
 
 // Ingester is the minimal SCIP index ingestion contract consumed by trusted
@@ -107,6 +96,15 @@ type Ingester interface {
 		indexerName, pathPrefix string,
 		allowPath func(canonicalPath string) bool,
 	) (*LatestIndexInfo, error)
+	IngestSCIPOverlay(
+		ctx context.Context,
+		slice *corev1.Slice,
+		pathPrefix, indexerName, indexerVersion string,
+		scipData []byte,
+		opts OverlayIngestOptions,
+		uploadedBySubjectID string,
+		allowPath func(canonicalPath string) bool,
+	) (*OverlayInfo, error)
 }
 
 // Service implements gitslice.core.v1.CodeIntelService with 3-tier resolution:
@@ -120,12 +118,18 @@ type Service struct {
 	CodeIntel   storage.CodeIntelStore
 	ObjectStore objectstore.Store
 	Derived     *derived.Manager
+	SearchIndex *searchshard.Service
+	Leases      storage.LeaseCoordinator
+	NodeID      string
 
 	shardsOnce sync.Once
 	shardStore *internalcodeintel.ShardStore
 
 	cachesOnce sync.Once
 	cache      *serviceCaches
+
+	sliceLockMu sync.Mutex
+	sliceLocks  map[string]*sync.Mutex
 }
 
 func (s *Service) shards() *internalcodeintel.ShardStore {
@@ -149,9 +153,63 @@ func (s *Service) caches() *serviceCaches {
 			),
 			recentIndexes: lru.New[string, []*storage.CodeIntelIndexRecord](256),
 			accountSlices: lru.New[string, []*corev1.Slice](256),
+			treeDiffs:     lru.New[string, *cachedTreeDiff](512),
+			lineMaps:      lru.New[string, *internalcodeintel.LineMap](1024),
+			overlays:      lru.New[string, []*internalcodeintel.SCIPOverlay](256),
 		}
 	})
 	return s.cache
+}
+
+func (s *Service) sliceLockFor(sliceID string) *sync.Mutex {
+	s.sliceLockMu.Lock()
+	defer s.sliceLockMu.Unlock()
+	if s.sliceLocks == nil {
+		s.sliceLocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := s.sliceLocks[sliceID]
+	if !ok {
+		mu = &sync.Mutex{}
+		s.sliceLocks[sliceID] = mu
+	}
+	return mu
+}
+
+// withSliceCodeIntelLock serializes mutating SCIP delta, retention pruning,
+// overlay directory updates, and CAS GC operations per slice both in-process
+// (via per-slice sync.Mutex) and across replicas (via storage.LeaseCoordinator
+// when configured) so concurrent base_index_id=latest deltas never suffer lost
+// updates and live CAS blobs are never reclaimed mid-write.
+func (s *Service) withSliceCodeIntelLock(ctx context.Context, sliceID string, fn func(context.Context) error) error {
+	sliceID = strings.TrimSpace(sliceID)
+	if sliceID == "" {
+		return fn(ctx)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	mu := s.sliceLockFor(sliceID)
+	mu.Lock()
+	defer mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.Leases != nil {
+		leaseName := storage.FormatLeaseName("codeintel:slice", sliceID)
+		owner := storage.FormatLeaseOwner(s.NodeID, "codeintel")
+		release, acquired, err := storage.AcquireLeaseWithRetry(ctx, s.Leases, leaseName, owner, sliceCodeIntelLeaseTTL, sliceCodeIntelLeaseWait)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return svckit.GRPCError(err)
+		}
+		if !acquired {
+			return status.Error(codes.Aborted, "codeintel slice lock busy; please retry")
+		}
+		defer release()
+	}
+	return fn(ctx)
 }
 
 func (s *Service) invalidateSliceIndexesCache(sliceID string) {
@@ -273,7 +331,10 @@ func (s *Service) IngestSCIPIndex(
 		UploadedBySubjectID: uploadedBySubjectID,
 	})
 	if err != nil {
-		_ = s.shards().DeleteIndex(ctx, rootKey)
+		_ = s.withSliceCodeIntelLock(ctx, slice.GetId(), func(lockCtx context.Context) error {
+			s.deleteIndexObjectsSafely(lockCtx, slice.GetId(), []string{rootKey})
+			return nil
+		})
 		return nil, svckit.GRPCError(err)
 	}
 	s.pruneSupersededIndexes(ctx, slice.GetId(), compiled.IndexerName, pathPrefix)
@@ -287,10 +348,29 @@ func (s *Service) IngestSCIPIndex(
 
 // pruneSupersededIndexes retains only the newest maxRetainedIndexesPerSliceIndexer
 // SCIP indexes per (sliceID, indexerName, pathPrefix), deleting older metadata
-// rows and their object-store payloads so repeated CI uploads do not accumulate
-// unbounded storage while allowing multiple languages and monorepo subprojects
-// to coexist on the same slice. Errors are logged and never fail the upload.
+// rows and their unreferenced object-store payloads so repeated CI uploads do
+// not accumulate unbounded storage while allowing multiple languages and
+// monorepo subprojects to coexist on the same slice. Errors are logged and
+// never fail the upload.
 func (s *Service) pruneSupersededIndexes(ctx context.Context, sliceID, indexerName, pathPrefix string) {
+	if s == nil || s.CodeIntel == nil {
+		return
+	}
+	sliceID = strings.TrimSpace(sliceID)
+	if sliceID == "" {
+		return
+	}
+	if err := s.withSliceCodeIntelLock(ctx, sliceID, func(lockCtx context.Context) error {
+		s.pruneSupersededIndexesLocked(lockCtx, sliceID, indexerName, pathPrefix)
+		return nil
+	}); err != nil {
+		slog.Warn("codeintel: acquire slice lock for retention pruning failed", "slice_id", sliceID, "error", err)
+	}
+}
+
+// pruneSupersededIndexesLocked performs retention pruning assuming the caller
+// already holds withSliceCodeIntelLock for sliceID.
+func (s *Service) pruneSupersededIndexesLocked(ctx context.Context, sliceID, indexerName, pathPrefix string) {
 	if s == nil || s.CodeIntel == nil {
 		return
 	}
@@ -306,6 +386,7 @@ func (s *Service) pruneSupersededIndexes(ctx context.Context, sliceID, indexerNa
 	wantIndexer := strings.ToLower(strings.TrimSpace(indexerName))
 	wantPrefix := internalcodeintel.NormalizeManifestPathPrefix(pathPrefix)
 	kept := 0
+	var deletedRootKeys []string
 	for _, rec := range recs {
 		if rec == nil || rec.Index == nil {
 			continue
@@ -330,10 +411,69 @@ func (s *Service) pruneSupersededIndexes(ctx context.Context, sliceID, indexerNa
 			slog.Warn("codeintel: delete superseded index metadata failed", "slice_id", sliceID, "index_id", rec.Index.GetId(), "error", err)
 			continue
 		}
-		if s.ObjectStore != nil && strings.TrimSpace(rec.RootObjectKey) != "" {
-			if err := s.shards().DeleteIndex(ctx, rec.RootObjectKey); err != nil {
-				slog.Warn("codeintel: delete superseded index objects failed", "slice_id", sliceID, "index_id", rec.Index.GetId(), "root_key", rec.RootObjectKey, "error", err)
+		if rk := strings.TrimSpace(rec.RootObjectKey); rk != "" {
+			deletedRootKeys = append(deletedRootKeys, rk)
+		}
+	}
+	if len(deletedRootKeys) > 0 {
+		s.deleteIndexObjectsSafely(ctx, sliceID, deletedRootKeys)
+	}
+}
+
+// deleteIndexObjectsSafely removes retired index manifests and only the CAS
+// blobs not referenced by any remaining retained index on sliceID. Must be
+// called while holding withSliceCodeIntelLock for sliceID.
+func (s *Service) deleteIndexObjectsSafely(ctx context.Context, sliceID string, deletedRootKeys []string) {
+	if s == nil || s.ObjectStore == nil || len(deletedRootKeys) == 0 {
+		return
+	}
+	deletedSet := make(map[string]struct{}, len(deletedRootKeys))
+	for _, rk := range deletedRootKeys {
+		rk = strings.TrimSpace(rk)
+		if rk != "" {
+			deletedSet[rk] = struct{}{}
+		}
+	}
+	if len(deletedSet) == 0 {
+		return
+	}
+
+	var retainedRootKeys []string
+	if s.CodeIntel != nil && strings.TrimSpace(sliceID) != "" {
+		remaining, err := s.CodeIntel.ListCodeIntelIndexes(ctx, sliceID, "", maxRetainedGCListLimit)
+		if err != nil {
+			slog.Warn("codeintel: list retained indexes before CAS GC failed; skipping object deletion", "slice_id", sliceID, "error", err)
+			return
+		}
+		retainedRootKeys = make([]string, 0, len(remaining))
+		for _, r := range remaining {
+			if r == nil {
+				continue
 			}
+			rk := strings.TrimSpace(r.RootObjectKey)
+			if rk == "" {
+				continue
+			}
+			if _, isDeleted := deletedSet[rk]; isDeleted {
+				continue
+			}
+			retainedRootKeys = append(retainedRootKeys, rk)
+		}
+	}
+
+	keepCASKeys, err := s.shards().CollectReferencedCASKeys(ctx, retainedRootKeys)
+	if err != nil {
+		slog.Warn("codeintel: collect referenced CAS keys failed; skipping object deletion", "slice_id", sliceID, "error", err)
+		return
+	}
+
+	for _, rk := range deletedRootKeys {
+		rk = strings.TrimSpace(rk)
+		if rk == "" {
+			continue
+		}
+		if err := s.shards().DeleteUnreferencedCASKeys(ctx, rk, keepCASKeys); err != nil {
+			slog.Warn("codeintel: delete unreferenced CAS objects failed", "slice_id", sliceID, "root_key", rk, "error", err)
 		}
 	}
 }
@@ -383,396 +523,44 @@ func (s *Service) DeleteCodeIntelIndex(ctx context.Context, req *corev1.DeleteCo
 	if _, err := svckit.ResolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, rec.Index.GetSlice(), authz.ActionWrite); err != nil {
 		return nil, err
 	}
-	if err := s.CodeIntel.DeleteCodeIntelIndex(ctx, rec.Index.GetId()); err != nil {
-		return nil, svckit.GRPCError(err)
+	if err := s.withSliceCodeIntelLock(ctx, rec.SliceID, func(lockCtx context.Context) error {
+		if derr := s.CodeIntel.DeleteCodeIntelIndex(lockCtx, rec.Index.GetId()); derr != nil {
+			return svckit.GRPCError(derr)
+		}
+		if s.ObjectStore != nil && strings.TrimSpace(rec.RootObjectKey) != "" {
+			s.deleteIndexObjectsSafely(lockCtx, rec.SliceID, []string{rec.RootObjectKey})
+		}
+		s.invalidateSliceIndexesCache(rec.SliceID)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	if s.ObjectStore != nil && strings.TrimSpace(rec.RootObjectKey) != "" {
-		_ = s.shards().DeleteIndex(ctx, rec.RootObjectKey)
-	}
-	s.invalidateSliceIndexesCache(rec.SliceID)
 	return &corev1.Empty{}, nil
 }
 
-type resolvedTarget struct {
-	slice         *corev1.Slice
-	canonicalPath string
-	commitID      string
-	rootTreeID    string
-	isDraft       bool
-
-	// Best matching SCIP index (nil if none uploaded for slice).
-	scipRecord *storage.CodeIntelIndexRecord
-	exactSCIP  bool
-}
-
-func (s *Service) resolveTarget(
-	ctx context.Context,
-	sliceRef *corev1.SliceRef,
-	commitID, rawPath, changesetID, patchsetID, rootTreeID string,
-) (*resolvedTarget, error) {
-	subjectID := svckit.OptionalSubject(ctx)
-	canonicalPath, err := paths.Canonical(rawPath)
+func (s *Service) resolveIndexUsernames(ctx context.Context, indexes ...*corev1.CodeIntelIndex) {
+	if s.Auth == nil || len(indexes) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(indexes))
+	for _, idx := range indexes {
+		if idx != nil && idx.UploadedBySubjectId != "" {
+			ids = append(ids, idx.UploadedBySubjectId)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	usernames, err := svckit.NewSubjectDirectory(s.Auth).Usernames(ctx, svckit.UniqueNonEmptyStrings(ids...)...)
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return
 	}
-
-	var (
-		slice                  *corev1.Slice
-		effCommit              = strings.TrimSpace(commitID)
-		effRootTree            = strings.TrimSpace(rootTreeID)
-		callerSuppliedRootTree = effRootTree != ""
-		needRootTreeAuth       = callerSuppliedRootTree
-		isDraft                bool
-	)
-
-	csID := strings.TrimSpace(changesetID)
-	if csID != "" {
-		if s.Changesets == nil {
-			return nil, status.Error(codes.Unavailable, "changesets store is not enabled")
-		}
-		cs, gerr := s.Changesets.Get(ctx, csID)
-		if gerr != nil {
-			return nil, svckit.GRPCError(gerr)
-		}
-		if sliceRef == nil {
-			sliceRef = cs.GetAuthoringSlice()
-		}
-		slice, err = svckit.ResolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, sliceRef, authz.ActionRead)
-		if err != nil {
-			return nil, err
-		}
-		// Verify the requested changeset belongs to this authorized slice.
-		if cs.GetAuthoringSlice() != nil && slice.GetRef() != nil {
-			if cs.GetAuthoringSlice().GetAccount() != slice.GetRef().GetAccount() ||
-				cs.GetAuthoringSlice().GetSlice() != slice.GetRef().GetSlice() {
-				return nil, status.Error(codes.PermissionDenied, "changeset does not belong to slice")
-			}
-		}
-		ps := selectPatchset(cs, strings.TrimSpace(patchsetID))
-		if ps == nil {
-			return nil, status.Error(codes.NotFound, "patchset not found")
-		}
-		if effCommit == "" {
-			effCommit = strings.TrimSpace(ps.GetBaseCommitId())
-		}
-		if effRootTree == "" {
-			effRootTree = strings.TrimSpace(ps.GetResultTreeId())
-			needRootTreeAuth = false
-		} else if effRootTree == strings.TrimSpace(ps.GetResultTreeId()) || effRootTree == strings.TrimSpace(ps.GetBaseTreeId()) {
-			needRootTreeAuth = false
-		}
-		isDraft = true
-	} else {
-		if sliceRef == nil {
-			return nil, status.Error(codes.InvalidArgument, "slice is required")
-		}
-		slice, err = svckit.ResolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, sliceRef, authz.ActionRead)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	if err := svckit.EnsureRepositoryPathInSlice(slice, canonicalPath); err != nil {
-		return nil, err
-	}
-
-	if effCommit == "" && s.Repository != nil {
-		targetRef, rerr := svckit.ResolveSliceTargetRef(ctx, s.Auth, slice, "")
-		if rerr == nil && targetRef != "" {
-			if ref, gerr := s.Repository.GetRef(ctx, targetRef); gerr == nil && ref != nil {
-				effCommit = strings.TrimSpace(ref.GetCommitId())
-			}
-		}
-	}
-
-	if needRootTreeAuth && effRootTree != "" && s.Repository != nil {
-		// Authorize caller-supplied root_tree_id (must match a commit or a
-		// changeset authored in this slice).
-		okTree := false
-		if has, herr := s.Repository.HasCommitWithRootTree(ctx, effRootTree); herr == nil && has {
-			okTree = true
-		} else if s.Changesets != nil {
-			if refs, aerr := s.Changesets.AuthoringSlicesForTree(ctx, effRootTree); aerr == nil {
-				for _, r := range refs {
-					if r.GetAccount() == slice.GetRef().GetAccount() && r.GetSlice() == slice.GetRef().GetSlice() {
-						okTree = true
-						isDraft = true
-						break
-					}
-				}
-			}
-		}
-		if !okTree {
-			return nil, status.Error(codes.PermissionDenied, "root_tree_id is not accessible in this slice")
-		}
-	}
-
-	if effRootTree == "" && effCommit != "" {
-		if rt := s.rootTreeForCommit(ctx, effCommit); rt != "" {
-			effRootTree = rt
-		}
-	}
-
-	tgt := &resolvedTarget{
-		slice:         slice,
-		canonicalPath: canonicalPath,
-		commitID:      effCommit,
-		rootTreeID:    effRootTree,
-		isDraft:       isDraft,
-	}
-
-	// Locate Tier-2 exact SCIP index or Tier-3 nearest indexed ancestor using a
-	// single short-TTL cached slice query instead of two DB queries per click.
-	// When the target slice has no direct index (for example a sub-slice like
-	// gitslice/cli or a monorepo umbrella slice like gitslice/home), reuse an
-	// index from an overlapping slice in the same account that covers
-	// canonicalPath and that the caller is also authorized to read.
-	if s.CodeIntel != nil && s.ObjectStore != nil {
-		if rec, exact := s.matchSCIPIndexForSlice(ctx, slice.GetId(), canonicalPath, effCommit, isDraft); rec != nil {
-			tgt.scipRecord = rec
-			tgt.exactSCIP = exact
-			return tgt, nil
-		}
-		if rec, exact := s.findOverlappingSliceIndex(ctx, subjectID, slice, canonicalPath, effCommit, isDraft); rec != nil {
-			tgt.scipRecord = rec
-			tgt.exactSCIP = exact
-		}
-	}
-	return tgt, nil
-}
-
-func (s *Service) indexCoversPath(ctx context.Context, rec *storage.CodeIntelIndexRecord, canonicalPath string) bool {
-	if rec == nil || rec.Index == nil || strings.TrimSpace(rec.RootObjectKey) == "" {
-		return false
-	}
-	if canonicalPath == "" || s.ObjectStore == nil {
-		return true
-	}
-	ok, err := s.shards().HasFile(ctx, rec.RootObjectKey, canonicalPath)
-	return err == nil && ok
-}
-
-func (s *Service) matchSCIPIndexForSlice(
-	ctx context.Context,
-	sliceID string,
-	canonicalPath string,
-	effCommit string,
-	isDraft bool,
-) (*storage.CodeIntelIndexRecord, bool) {
-	recent := s.listRecentIndexes(ctx, sliceID)
-	if !isDraft && effCommit != "" {
-		for _, rec := range recent {
-			if rec != nil && rec.Index != nil && strings.TrimSpace(rec.Index.GetCommitId()) == effCommit {
-				if s.indexCoversPath(ctx, rec, canonicalPath) {
-					return rec, true
-				}
-			}
-		}
-		// Only query the DB specifically for effCommit when the recent window
-		// was saturated (older historical commit lookup).
-		if len(recent) >= recentIndexListLimit {
-			if exact, lerr := s.CodeIntel.ListCodeIntelIndexes(ctx, sliceID, effCommit, 20); lerr == nil {
-				for _, rec := range exact {
-					if s.indexCoversPath(ctx, rec, canonicalPath) {
-						return rec, true
-					}
-				}
-			}
-		}
-	}
-	if len(recent) > 0 {
-		if rec := s.pickNearestAncestorIndex(ctx, effCommit, canonicalPath, recent); rec != nil {
-			return rec, false
-		}
-	}
-	return nil, false
-}
-
-func (s *Service) findOverlappingSliceIndex(
-	ctx context.Context,
-	subjectID string,
-	targetSlice *corev1.Slice,
-	canonicalPath string,
-	effCommit string,
-	isDraft bool,
-) (*storage.CodeIntelIndexRecord, bool) {
-	if s.Slices == nil || targetSlice == nil || targetSlice.GetRef() == nil {
-		return nil, false
-	}
-	account := strings.TrimSpace(targetSlice.GetRef().GetAccount())
-	if account == "" {
-		return nil, false
-	}
-	candidates := s.listAccountSlices(ctx, account)
-	if len(candidates) == 0 {
-		return nil, false
-	}
-
-	var authorizer authz.Authorizer
-	if s.Auth != nil {
-		authorizer = authz.New(s.Auth)
-	}
-
-	var (
-		bestRec         *storage.CodeIntelIndexRecord
-		bestExact       bool
-		bestSpecificity int
-		bestCreatedAt   string
-	)
-	for _, other := range candidates {
-		if other == nil || other.GetId() == "" || other.GetId() == targetSlice.GetId() {
+	for _, idx := range indexes {
+		if idx == nil {
 			continue
 		}
-		if svckit.EnsureRepositoryPathInSlice(other, canonicalPath) != nil {
-			continue
-		}
-		// Strict authorization: caller must also be allowed to read the donor
-		// slice so private slice indexes never leak to unauthorized viewers.
-		if s.Auth != nil && authorizer.Authorize(ctx, subjectID, other, authz.ActionRead) != nil {
-			continue
-		}
-		rec, exact := s.matchSCIPIndexForSlice(ctx, other.GetId(), canonicalPath, effCommit, isDraft)
-		if rec == nil {
-			continue
-		}
-		spec := slicePathSpecificity(other, canonicalPath)
-		createdAt := rec.Index.GetCreatedAt()
-		if bestRec == nil ||
-			(exact && !bestExact) ||
-			(exact == bestExact && spec > bestSpecificity) ||
-			(exact == bestExact && spec == bestSpecificity && createdAt > bestCreatedAt) {
-			bestRec = rec
-			bestExact = exact
-			bestSpecificity = spec
-			bestCreatedAt = createdAt
+		if u := usernames[strings.TrimSpace(idx.UploadedBySubjectId)]; u != "" {
+			idx.UploadedByUsername = u
 		}
 	}
-	return bestRec, bestExact
-}
-
-func slicePathSpecificity(slice *corev1.Slice, canonicalPath string) int {
-	if slice == nil || slice.GetDefinition() == nil {
-		return 0
-	}
-	best := 0
-	for _, inc := range slice.GetDefinition().GetIncludedPaths() {
-		clean := strings.TrimSuffix(strings.TrimSpace(inc), "/")
-		if clean == "" {
-			if best < 1 {
-				best = 1
-			}
-			continue
-		}
-		if canonicalPath == clean || strings.HasPrefix(canonicalPath, clean+"/") {
-			if len(clean) > best {
-				best = len(clean)
-			}
-		}
-	}
-	return best
-}
-
-func (s *Service) listAccountSlices(ctx context.Context, account string) []*corev1.Slice {
-	if s == nil || s.Slices == nil || strings.TrimSpace(account) == "" {
-		return nil
-	}
-	key := strings.TrimSpace(account)
-	slices, err := s.caches().accountSlices.GetOrLoad(ctx, key, key, func(loadCtx context.Context) ([]*corev1.Slice, time.Time, bool, error) {
-		listed, _, lerr := s.Slices.ListSorted(loadCtx, key, "all", "", "", 200, false, storage.SliceSortName)
-		if lerr != nil {
-			return nil, time.Time{}, false, lerr
-		}
-		return listed, time.Now().Add(accountSlicesCacheTTL), true, nil
-	})
-	if err != nil {
-		return nil
-	}
-	return slices
-}
-
-func (s *Service) listRecentIndexes(ctx context.Context, sliceID string) []*storage.CodeIntelIndexRecord {
-	if s == nil || s.CodeIntel == nil || strings.TrimSpace(sliceID) == "" {
-		return nil
-	}
-	key := strings.TrimSpace(sliceID)
-	recs, err := s.caches().recentIndexes.GetOrLoad(ctx, key, key, func(loadCtx context.Context) ([]*storage.CodeIntelIndexRecord, time.Time, bool, error) {
-		listed, lerr := s.CodeIntel.ListCodeIntelIndexes(loadCtx, key, "", recentIndexListLimit)
-		if lerr != nil {
-			return nil, time.Time{}, false, lerr
-		}
-		return listed, time.Now().Add(recentIndexCacheTTL), true, nil
-	})
-	if err != nil {
-		return nil
-	}
-	return recs
-}
-
-func selectPatchset(cs *corev1.Changeset, patchsetID string) *corev1.Patchset {
-	if cs == nil {
-		return nil
-	}
-	if patchsetID == "" {
-		patchsetID = strings.TrimSpace(cs.GetCurrentPatchsetId())
-	}
-	for _, ps := range cs.GetPatchsets() {
-		if ps.GetId() == patchsetID {
-			return ps
-		}
-	}
-	if len(cs.GetPatchsets()) > 0 {
-		return cs.GetPatchsets()[len(cs.GetPatchsets())-1]
-	}
-	return nil
-}
-
-func (s *Service) pickNearestAncestorIndex(
-	ctx context.Context,
-	startCommitID string,
-	canonicalPath string,
-	candidates []*storage.CodeIntelIndexRecord,
-) *storage.CodeIntelIndexRecord {
-	if len(candidates) == 0 {
-		return nil
-	}
-	byCommit := make(map[string][]*storage.CodeIntelIndexRecord, len(candidates))
-	for _, rec := range candidates {
-		if rec == nil || rec.Index == nil {
-			continue
-		}
-		cid := strings.TrimSpace(rec.Index.GetCommitId())
-		if cid != "" {
-			byCommit[cid] = append(byCommit[cid], rec)
-		}
-	}
-	matchAtCommit := func(cid string) *storage.CodeIntelIndexRecord {
-		for _, rec := range byCommit[cid] {
-			if s.indexCoversPath(ctx, rec, canonicalPath) {
-				return rec
-			}
-		}
-		return nil
-	}
-	if startCommitID != "" {
-		if rec := matchAtCommit(startCommitID); rec != nil {
-			return rec
-		}
-		if s.Repository != nil {
-			if ancestry, err := s.Repository.CommitAncestry(ctx, startCommitID, 256); err == nil {
-				for _, ancID := range ancestry {
-					if rec := matchAtCommit(ancID); rec != nil {
-						return rec
-					}
-				}
-			}
-		}
-	}
-	// Fallback to the newest uploaded index covering canonicalPath when ancestry
-	// is shallow or unavailable.
-	for _, rec := range candidates {
-		if s.indexCoversPath(ctx, rec, canonicalPath) {
-			return rec
-		}
-	}
-	return nil
 }

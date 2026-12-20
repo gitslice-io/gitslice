@@ -2,18 +2,15 @@ package codeintel
 
 import (
 	"context"
-	"errors"
-	"io"
 	"path"
 	"strings"
 	"sync"
-	"time"
 
 	"gitslice.io/gitslice/contracts/codesearch"
-	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	internalcodeintel "gitslice.io/gitslice/server/internal/codeintel"
 	"gitslice.io/gitslice/server/internal/derived"
+	"gitslice.io/gitslice/server/internal/searchshard"
 	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"golang.org/x/sync/errgroup"
@@ -41,8 +38,24 @@ func (s *Service) GetFileCodeIntel(ctx context.Context, req *corev1.GetFileCodeI
 		Precision: precisionHeuristic,
 	}
 
+	// Overlay-first check for draft changesets and unindexed trees.
+	overlays := s.findTreeOverlays(ctx, tgt)
+	matchedOv, ovInFiles, ovInDeleted := pickOverlayForPath(overlays, tgt.canonicalPath)
+	if ovInFiles && matchedOv != nil {
+		shard := matchedOv.Files[tgt.canonicalPath]
+		resp.Precision = precisionPrecise
+		resp.IndexedCommitId = matchedOv.BaseCommitID
+		if resp.IndexedCommitId == "" {
+			resp.IndexedCommitId = tgt.commitID
+		}
+		resp.IndexerName = matchedOv.IndexerName
+		resp.IndexerVersion = matchedOv.IndexerVersion
+		resp.Occurrences = toProtoOccurrences(shard.Occurrences, precisionPrecise)
+		return resp, nil
+	}
+
 	// Tier 2: exact SCIP match.
-	if tgt.scipRecord != nil && tgt.exactSCIP {
+	if !ovInDeleted && tgt.scipRecord != nil && tgt.exactSCIP {
 		shard, serr := s.shards().GetFileShard(ctx, tgt.scipRecord.RootObjectKey, tgt.canonicalPath)
 		if serr == nil && shard != nil {
 			resp.Precision = precisionPrecise
@@ -54,8 +67,9 @@ func (s *Service) GetFileCodeIntel(ctx context.Context, req *corev1.GetFileCodeI
 		}
 	}
 
-	// Tier 3: ancestor SCIP diff-mapping (with unchanged-blob fast path).
-	if tgt.scipRecord != nil && !tgt.exactSCIP {
+	// Tier 3: ancestor SCIP diff-mapping (with unchanged-blob fast path and
+	// hybrid Tier-3 + Tier-1 merge on edited lines).
+	if !ovInDeleted && tgt.scipRecord != nil && !tgt.exactSCIP {
 		shard, serr := s.shards().GetFileShard(ctx, tgt.scipRecord.RootObjectKey, tgt.canonicalPath)
 		if serr == nil && shard != nil {
 			indexedCommit := tgt.scipRecord.Index.GetCommitId()
@@ -71,12 +85,18 @@ func (s *Service) GetFileCodeIntel(ctx context.Context, req *corev1.GetFileCodeI
 			if ancOK && currOK {
 				lm := internalcodeintel.ComputeLineMap(ancBytes, currBytes)
 				mapped := internalcodeintel.MapOccurrencesForward(shard.Occurrences, lm)
-				if len(mapped) > 0 {
-					resp.Precision = precisionPreciseMapped
+				heur := internalcodeintel.ExtractHeuristicOccurrences(tgt.canonicalPath, currBytes)
+				merged, preciseCount, _ := internalcodeintel.MergeHybridOccurrences(mapped, heur, lm)
+				if len(merged) > 0 {
+					if preciseCount > 0 {
+						resp.Precision = precisionPreciseMapped
+					} else {
+						resp.Precision = precisionHeuristic
+					}
 					resp.IndexedCommitId = indexedCommit
 					resp.IndexerName = tgt.scipRecord.Index.GetIndexerName()
 					resp.IndexerVersion = tgt.scipRecord.Index.GetIndexerVersion()
-					resp.Occurrences = toProtoOccurrences(mapped, precisionPreciseMapped)
+					resp.Occurrences = toHybridProtoOccurrences(merged, mapped)
 					return resp, nil
 				}
 			}
@@ -116,8 +136,36 @@ func (s *Service) ResolveSymbol(ctx context.Context, req *corev1.ResolveSymbolRe
 		refLimit = maxRefLimit
 	}
 
+	// Overlay-first resolution for draft changesets and unindexed trees.
+	overlays := s.findTreeOverlays(ctx, tgt)
+	matchedOv, ovInFiles, ovInDeleted := pickOverlayForPath(overlays, tgt.canonicalPath)
+	if ovInFiles && matchedOv != nil {
+		fileShard := matchedOv.Files[tgt.canonicalPath]
+		if occ, ok := internalcodeintel.FindOccurrenceAt(fileShard, req.GetLine(), req.GetCol()); ok {
+			baseRec := s.resolveOverlayBaseRecord(ctx, tgt, matchedOv)
+			var baseSym *internalcodeintel.SymbolRecord
+			if baseRec != nil {
+				baseSym, _ = s.shards().GetSymbol(ctx, baseRec.RootObjectKey, occ.Symbol)
+			}
+			indexedCommit := matchedOv.BaseCommitID
+			if indexedCommit == "" && baseRec != nil && baseRec.Index != nil {
+				indexedCommit = baseRec.Index.GetCommitId()
+			}
+			return s.buildOverlayResolveResponse(
+				ctx,
+				tgt,
+				matchedOv,
+				indexedCommit,
+				occ,
+				baseSym,
+				overlays,
+				refLimit,
+			), nil
+		}
+	}
+
 	// Tier 2: exact SCIP resolution.
-	if tgt.scipRecord != nil && tgt.exactSCIP {
+	if !ovInDeleted && tgt.scipRecord != nil && tgt.exactSCIP {
 		shard, serr := s.shards().GetFileShard(ctx, tgt.scipRecord.RootObjectKey, tgt.canonicalPath)
 		if serr == nil && shard != nil {
 			if occ, ok := internalcodeintel.FindOccurrenceAt(shard, req.GetLine(), req.GetCol()); ok {
@@ -132,6 +180,7 @@ func (s *Service) ResolveSymbol(ctx context.Context, req *corev1.ResolveSymbolRe
 					nil,
 					nil,
 					nil,
+					overlays,
 					refLimit,
 				), nil
 			}
@@ -141,7 +190,7 @@ func (s *Service) ResolveSymbol(ctx context.Context, req *corev1.ResolveSymbolRe
 	// Tier 3: ancestor SCIP diff-mapped resolution (with unchanged-blob fast path).
 	var preloadedCurr []byte
 	var preloadedCurrOK bool
-	if tgt.scipRecord != nil && !tgt.exactSCIP {
+	if !ovInDeleted && tgt.scipRecord != nil && !tgt.exactSCIP {
 		shard, serr := s.shards().GetFileShard(ctx, tgt.scipRecord.RootObjectKey, tgt.canonicalPath)
 		if serr == nil && shard != nil {
 			indexedCommit := tgt.scipRecord.Index.GetCommitId()
@@ -163,6 +212,7 @@ func (s *Service) ResolveSymbol(ctx context.Context, req *corev1.ResolveSymbolRe
 						nil,
 						nil,
 						nil,
+						overlays,
 						refLimit,
 					), nil
 				}
@@ -181,6 +231,7 @@ func (s *Service) ResolveSymbol(ctx context.Context, req *corev1.ResolveSymbolRe
 							lm,
 							ancBytes,
 							currBytes,
+							overlays,
 							refLimit,
 						), nil
 					}
@@ -220,16 +271,16 @@ func (s *Service) ResolveSymbol(ctx context.Context, req *corev1.ResolveSymbolRe
 
 	previewCache := make(map[string][]string)
 	seedPreviewCache(previewCache, tgt.rootTreeID, tgt.commitID, tgt.canonicalPath, currBytes)
-	s.prefetchPreviews(ctx, tgt, tgt.commitID, tgt.rootTreeID, nil, previewCache, res.Definitions, res.Implementations, res.References)
+	s.prefetchPreviews(ctx, tgt, tgt.commitID, tgt.rootTreeID, nil, nil, previewCache, res.Definitions, res.Implementations, res.References)
 	return &corev1.ResolveSymbolResponse{
 		Precision:       precisionHeuristic,
 		Symbol:          res.Symbol,
 		DisplayName:     res.DisplayName,
 		Kind:            res.Kind,
 		HoverMarkdown:   res.HoverMarkdown,
-		Definitions:     s.hydrateLocations(ctx, tgt, res.Definitions, tgt.commitID, tgt.rootTreeID, nil, previewCache),
-		Implementations: s.hydrateLocations(ctx, tgt, res.Implementations, tgt.commitID, tgt.rootTreeID, nil, previewCache),
-		References:      s.hydrateLocations(ctx, tgt, res.References, tgt.commitID, tgt.rootTreeID, nil, previewCache),
+		Definitions:     s.hydrateLocations(ctx, tgt, res.Definitions, tgt.commitID, tgt.rootTreeID, nil, nil, previewCache),
+		Implementations: s.hydrateLocations(ctx, tgt, res.Implementations, tgt.commitID, tgt.rootTreeID, nil, nil, previewCache),
+		References:      s.hydrateLocations(ctx, tgt, res.References, tgt.commitID, tgt.rootTreeID, nil, nil, previewCache),
 		TotalReferences: res.TotalReferences,
 	}, nil
 }
@@ -244,6 +295,7 @@ func (s *Service) buildSCIPResolveResponse(
 	currentFileLineMap *internalcodeintel.LineMap,
 	ancBytes []byte,
 	currBytes []byte,
+	overlays []*internalcodeintel.SCIPOverlay,
 	refLimit int,
 ) *corev1.ResolveSymbolResponse {
 	indexedCommit := idxRec.Index.GetCommitId()
@@ -256,17 +308,27 @@ func (s *Service) buildSCIPResolveResponse(
 		IndexerName:     idxRec.Index.GetIndexerName(),
 		IndexerVersion:  idxRec.Index.GetIndexerVersion(),
 	}
-	if symRec != nil {
-		if symRec.DisplayName != "" {
-			resp.DisplayName = symRec.DisplayName
-		}
-		if symRec.Kind != "" {
-			resp.Kind = symRec.Kind
-		}
-		resp.HoverMarkdown = symRec.HoverMarkdown
-		resp.TotalReferences = symRec.TotalReferences
 
-		refs := symRec.References
+	resolvedSym, liveTreePaths, didProject := s.projectSymbolRecordAcrossFiles(
+		ctx,
+		tgt,
+		indexedCommit,
+		occ.Symbol,
+		symRec,
+		currentFileLineMap,
+		overlays,
+	)
+	if resolvedSym != nil {
+		if resolvedSym.DisplayName != "" {
+			resp.DisplayName = resolvedSym.DisplayName
+		}
+		if resolvedSym.Kind != "" {
+			resp.Kind = resolvedSym.Kind
+		}
+		resp.HoverMarkdown = resolvedSym.HoverMarkdown
+		resp.TotalReferences = resolvedSym.TotalReferences
+
+		refs := resolvedSym.References
 		if len(refs) > refLimit {
 			refs = refs[:refLimit]
 		}
@@ -283,10 +345,16 @@ func (s *Service) buildSCIPResolveResponse(
 		if len(ancBytes) > 0 {
 			seedPreviewCache(previewCache, "", indexedCommit, tgt.canonicalPath, ancBytes)
 		}
-		s.prefetchPreviews(ctx, tgt, locCommit, locTree, currentFileLineMap, previewCache, symRec.Definitions, symRec.Implementations, refs)
-		resp.Definitions = s.hydrateLocations(ctx, tgt, symRec.Definitions, locCommit, locTree, currentFileLineMap, previewCache)
-		resp.Implementations = s.hydrateLocations(ctx, tgt, symRec.Implementations, locCommit, locTree, currentFileLineMap, previewCache)
-		resp.References = s.hydrateLocations(ctx, tgt, refs, locCommit, locTree, currentFileLineMap, previewCache)
+		hydrateLineMap := currentFileLineMap
+		if didProject {
+			// Cross-file projection already shifted tgt.canonicalPath and all
+			// other modified files to tgt.rootTreeID coordinates.
+			hydrateLineMap = nil
+		}
+		s.prefetchPreviews(ctx, tgt, locCommit, locTree, hydrateLineMap, liveTreePaths, previewCache, resolvedSym.Definitions, resolvedSym.Implementations, refs)
+		resp.Definitions = s.hydrateLocations(ctx, tgt, resolvedSym.Definitions, locCommit, locTree, hydrateLineMap, liveTreePaths, previewCache)
+		resp.Implementations = s.hydrateLocations(ctx, tgt, resolvedSym.Implementations, locCommit, locTree, hydrateLineMap, liveTreePaths, previewCache)
+		resp.References = s.hydrateLocations(ctx, tgt, refs, locCommit, locTree, hydrateLineMap, liveTreePaths, previewCache)
 	}
 	if occ.OverrideDoc != "" {
 		if resp.HoverMarkdown == "" {
@@ -325,6 +393,7 @@ func (s *Service) prefetchPreviews(
 	defaultCommitID string,
 	defaultRootTreeID string,
 	currentFileLineMap *internalcodeintel.LineMap,
+	liveTreePaths map[string]bool,
 	previewCache map[string][]string,
 	locationGroups ...[]internalcodeintel.SymbolLocation,
 ) {
@@ -343,7 +412,10 @@ func (s *Service) prefetchPreviews(
 			}
 			commitID := defaultCommitID
 			treeID := defaultRootTreeID
-			if currentFileLineMap != nil && loc.Path == tgt.canonicalPath {
+			if liveTreePaths[loc.Path] {
+				commitID = tgt.commitID
+				treeID = tgt.rootTreeID
+			} else if currentFileLineMap != nil && loc.Path == tgt.canonicalPath {
 				if _, ok := currentFileLineMap.MapAncestorToCurrent(loc.StartLine); ok {
 					commitID = tgt.commitID
 					treeID = tgt.rootTreeID
@@ -399,6 +471,7 @@ func (s *Service) hydrateLocations(
 	defaultCommitID string,
 	defaultRootTreeID string,
 	currentFileLineMap *internalcodeintel.LineMap,
+	liveTreePaths map[string]bool,
 	previewCache map[string][]string,
 ) []*corev1.CodeIntelLocation {
 	if len(locs) == 0 {
@@ -414,9 +487,12 @@ func (s *Service) hydrateLocations(
 		commitID := defaultCommitID
 		treeID := defaultRootTreeID
 
-		// When diff-mapping current file against an ancestor index, shift
-		// locations inside the current file to current-file coordinates.
-		if currentFileLineMap != nil && loc.Path == tgt.canonicalPath {
+		if liveTreePaths[loc.Path] {
+			commitID = tgt.commitID
+			treeID = tgt.rootTreeID
+		} else if currentFileLineMap != nil && loc.Path == tgt.canonicalPath {
+			// Fallback when cross-file tree diff was unavailable: shift
+			// locations inside the current file to current-file coordinates.
 			if mappedStart, ok := currentFileLineMap.MapAncestorToCurrent(startLine); ok {
 				startLine = mappedStart
 				if endLine == loc.StartLine {
@@ -486,6 +562,10 @@ func (s *Service) buildFallbackEnv(tgt *resolvedTarget) internalcodeintel.Fallba
 	if tgt.slice != nil && tgt.slice.GetDefinition() != nil {
 		included = tgt.slice.GetDefinition().GetIncludedPaths()
 	}
+	pathFilter := func(p string) bool {
+		return svckit.EnsureRepositoryPathInSlice(tgt.slice, p) == nil
+	}
+	draftOverlay := &draftFallbackOverlay{svc: s, tgt: tgt}
 	return internalcodeintel.FallbackEnv{
 		ReadFile: func(ctx context.Context, canonicalPath string) ([]byte, bool) {
 			if svckit.EnsureRepositoryPathInSlice(tgt.slice, canonicalPath) != nil {
@@ -517,222 +597,88 @@ func (s *Service) buildFallbackEnv(tgt *resolvedTarget) internalcodeintel.Fallba
 			return files, nil
 		},
 		QueryDeclarations: func(ctx context.Context, symbolName string, limit int) ([]codesearch.Symbol, error) {
-			if s.Derived == nil || tgt.commitID == "" || len(included) == 0 {
-				return nil, nil
+			var (
+				baseSyms   []codesearch.Symbol
+				baseLoaded bool
+			)
+			if s.SearchIndex != nil && tgt.commitID != "" && len(included) > 0 {
+				res, used, serr := s.SearchIndex.FindSymbolsAtCommit(ctx, tgt.commitID, searchshard.FindSymbolsRequest{
+					Name:         symbolName,
+					PathPrefixes: included,
+					PathFilter:   pathFilter,
+					MaxResults:   limit,
+				})
+				if serr == nil && used && res != nil {
+					baseLoaded = true
+					baseSyms = make([]codesearch.Symbol, 0, len(res.Symbols))
+					for _, m := range res.Symbols {
+						baseSyms = append(baseSyms, codesearch.Symbol{
+							Name:      m.Name,
+							Kind:      m.Kind,
+							Path:      m.Path,
+							Line:      m.Line,
+							Signature: m.Signature,
+						})
+					}
+				}
 			}
-			res, err := s.Derived.QuerySymbols(ctx, derived.SymbolQueryOptions{
-				CommitID:          tgt.commitID,
-				PathPrefixes:      included,
-				Query:             symbolName,
-				MaxResults:        limit,
-				MaxColdDeriveDirs: 64,
-			})
-			if err != nil || res == nil {
-				return nil, err
+			if !baseLoaded && s.Derived != nil && tgt.commitID != "" && len(included) > 0 {
+				res, err := s.Derived.QuerySymbols(ctx, derived.SymbolQueryOptions{
+					CommitID:          tgt.commitID,
+					PathPrefixes:      included,
+					Query:             symbolName,
+					MaxResults:        limit,
+					MaxColdDeriveDirs: 64,
+				})
+				if err == nil && res != nil {
+					baseSyms = res.Symbols
+				}
 			}
-			return res.Symbols, nil
+			return draftOverlay.mergeDeclarations(ctx, baseSyms, symbolName, limit), nil
 		},
 		QueryReferences: func(ctx context.Context, symbolName string, limit int) ([]codesearch.Reference, error) {
-			if s.Derived == nil || tgt.commitID == "" || len(included) == 0 {
-				return nil, nil
+			var (
+				baseRefs   []codesearch.Reference
+				baseLoaded bool
+			)
+			if s.SearchIndex != nil && tgt.commitID != "" && len(included) > 0 {
+				res, used, serr := s.SearchIndex.FindReferencesAtCommit(ctx, tgt.commitID, searchshard.FindReferencesRequest{
+					Symbol:        symbolName,
+					CaseSensitive: true,
+					PathPrefixes:  included,
+					PathFilter:    pathFilter,
+					MaxResults:    limit,
+				})
+				if serr == nil && used && res != nil {
+					baseLoaded = true
+					baseRefs = make([]codesearch.Reference, 0, len(res.References))
+					for _, m := range res.References {
+						baseRefs = append(baseRefs, codesearch.Reference{
+							Name:   m.Name,
+							Kind:   m.Kind,
+							Path:   m.Path,
+							Line:   m.Line,
+							Column: m.Column,
+							Target: m.Target,
+						})
+					}
+				}
 			}
-			res, err := s.Derived.FindReferences(ctx, derived.ReferenceQueryOptions{
-				CommitID:          tgt.commitID,
-				PathPrefixes:      included,
-				Symbol:            symbolName,
-				CaseSensitive:     true,
-				MaxResults:        limit,
-				MaxColdDeriveDirs: 64,
-			})
-			if err != nil || res == nil {
-				return nil, err
+			if !baseLoaded && s.Derived != nil && tgt.commitID != "" && len(included) > 0 {
+				res, err := s.Derived.FindReferences(ctx, derived.ReferenceQueryOptions{
+					CommitID:          tgt.commitID,
+					PathPrefixes:      included,
+					Symbol:            symbolName,
+					CaseSensitive:     true,
+					MaxResults:        limit,
+					MaxColdDeriveDirs: 64,
+				})
+				if err == nil && res != nil {
+					baseRefs = res.References
+				}
 			}
-			return res.References, nil
+			return draftOverlay.mergeReferences(ctx, baseRefs, symbolName, limit), nil
 		},
-	}
-}
-
-func (s *Service) rootTreeForCommit(ctx context.Context, commitID string) string {
-	if s.Repository == nil || strings.TrimSpace(commitID) == "" {
-		return ""
-	}
-	cid := strings.TrimSpace(commitID)
-	rt, err := s.caches().rootTrees.GetOrLoad(ctx, cid, cid, func(loadCtx context.Context) (string, time.Time, bool, error) {
-		treeID, rerr := s.Repository.RootTreeForCommit(loadCtx, cid)
-		if rerr != nil {
-			return "", time.Time{}, false, rerr
-		}
-		treeID = strings.TrimSpace(treeID)
-		return treeID, time.Time{}, treeID != "", nil
-	})
-	if err != nil {
-		return ""
-	}
-	return rt
-}
-
-func (s *Service) lookupTreeFileAtTree(ctx context.Context, rootTreeID, canonicalPath string) cachedTreeFile {
-	if s.Repository == nil || rootTreeID == "" || canonicalPath == "" {
-		return cachedTreeFile{}
-	}
-	key := rootTreeID + "|" + canonicalPath
-	res, err := s.caches().treeFiles.GetOrLoad(ctx, key, key, func(loadCtx context.Context) (cachedTreeFile, time.Time, bool, error) {
-		entry, gerr := s.Repository.GetFileAtTree(loadCtx, rootTreeID, canonicalPath)
-		if gerr != nil {
-			if errors.Is(gerr, storage.ErrNotFound) {
-				return cachedTreeFile{}, time.Time{}, true, nil
-			}
-			return cachedTreeFile{}, time.Time{}, false, gerr
-		}
-		if entry == nil || entry.ContentHash == "" {
-			return cachedTreeFile{}, time.Time{}, true, nil
-		}
-		return cachedTreeFile{
-			contentHash: entry.ContentHash,
-			size:        entry.Size,
-			found:       true,
-		}, time.Time{}, true, nil
-	})
-	if err != nil {
-		return cachedTreeFile{}
-	}
-	return res
-}
-
-func (s *Service) readBlobByHash(ctx context.Context, contentHash string, size int64) ([]byte, bool) {
-	if s.ObjectStore == nil || contentHash == "" || size > maxFileBytes {
-		return nil, false
-	}
-	data, err := s.caches().blobs.GetOrLoad(ctx, contentHash, contentHash, func(loadCtx context.Context) ([]byte, time.Time, bool, error) {
-		rc, gerr := s.ObjectStore.Get(loadCtx, objectstore.BlobKey(contentHash), 0, maxFileBytes+1)
-		if gerr != nil {
-			return nil, time.Time{}, false, gerr
-		}
-		defer rc.Close()
-		raw, rerr := io.ReadAll(io.LimitReader(rc, maxFileBytes+1))
-		if rerr != nil || len(raw) > maxFileBytes {
-			return nil, time.Time{}, false, io.ErrUnexpectedEOF
-		}
-		cacheable := len(raw) <= maxCachedBlobBytes
-		return raw, time.Time{}, cacheable, nil
-	})
-	if err != nil {
-		return nil, false
-	}
-	return data, true
-}
-
-// loadAncestorAndCurrent checks whether canonicalPath has the identical content
-// hash at indexedCommit and tgt (avoiding both blob reads and diff-mapping when
-// untouched). When the file changed, it fetches ancestor and current bytes in
-// parallel via the immutable blob cache.
-func (s *Service) loadAncestorAndCurrent(
-	ctx context.Context,
-	indexedCommit string,
-	tgt *resolvedTarget,
-) (unchanged bool, ancBytes []byte, ancOK bool, currBytes []byte, currOK bool) {
-	var (
-		ancMeta  cachedTreeFile
-		currMeta cachedTreeFile
-		wg       sync.WaitGroup
-	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		if ancTree := s.rootTreeForCommit(ctx, indexedCommit); ancTree != "" {
-			ancMeta = s.lookupTreeFileAtTree(ctx, ancTree, tgt.canonicalPath)
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		currTree := tgt.rootTreeID
-		if currTree == "" && tgt.commitID != "" {
-			currTree = s.rootTreeForCommit(ctx, tgt.commitID)
-		}
-		if currTree != "" {
-			currMeta = s.lookupTreeFileAtTree(ctx, currTree, tgt.canonicalPath)
-		}
-	}()
-	wg.Wait()
-
-	if !ancMeta.found || !currMeta.found {
-		return false, nil, false, nil, false
-	}
-	if ancMeta.contentHash != "" && ancMeta.contentHash == currMeta.contentHash {
-		return true, nil, false, nil, false
-	}
-
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		ancBytes, ancOK = s.readBlobByHash(ctx, ancMeta.contentHash, ancMeta.size)
-	}()
-	go func() {
-		defer wg.Done()
-		currBytes, currOK = s.readBlobByHash(ctx, currMeta.contentHash, currMeta.size)
-	}()
-	wg.Wait()
-	return false, ancBytes, ancOK, currBytes, currOK
-}
-
-func (s *Service) readFileAtTarget(ctx context.Context, rootTreeID, commitID, canonicalPath string) ([]byte, bool) {
-	if rootTreeID != "" {
-		if data, ok := s.readFileAtTree(ctx, rootTreeID, canonicalPath); ok {
-			return data, true
-		}
-	}
-	if commitID != "" {
-		return s.readFileAtCommit(ctx, commitID, canonicalPath)
-	}
-	return nil, false
-}
-
-func (s *Service) readFileAtCommit(ctx context.Context, commitID, canonicalPath string) ([]byte, bool) {
-	if s.Repository == nil || commitID == "" {
-		return nil, false
-	}
-	rt := s.rootTreeForCommit(ctx, commitID)
-	if rt == "" {
-		return nil, false
-	}
-	return s.readFileAtTree(ctx, rt, canonicalPath)
-}
-
-func (s *Service) readFileAtTree(ctx context.Context, rootTreeID, canonicalPath string) ([]byte, bool) {
-	if s.Repository == nil || s.ObjectStore == nil || rootTreeID == "" {
-		return nil, false
-	}
-	meta := s.lookupTreeFileAtTree(ctx, rootTreeID, canonicalPath)
-	if !meta.found || meta.contentHash == "" {
-		return nil, false
-	}
-	return s.readBlobByHash(ctx, meta.contentHash, meta.size)
-}
-
-func (s *Service) resolveIndexUsernames(ctx context.Context, indexes ...*corev1.CodeIntelIndex) {
-	if s.Auth == nil || len(indexes) == 0 {
-		return
-	}
-	ids := make([]string, 0, len(indexes))
-	for _, idx := range indexes {
-		if idx != nil && idx.UploadedBySubjectId != "" {
-			ids = append(ids, idx.UploadedBySubjectId)
-		}
-	}
-	if len(ids) == 0 {
-		return
-	}
-	usernames, err := svckit.NewSubjectDirectory(s.Auth).Usernames(ctx, svckit.UniqueNonEmptyStrings(ids...)...)
-	if err != nil {
-		return
-	}
-	for _, idx := range indexes {
-		if idx == nil {
-			continue
-		}
-		if u := usernames[strings.TrimSpace(idx.UploadedBySubjectId)]; u != "" {
-			idx.UploadedByUsername = u
-		}
 	}
 }
 
@@ -747,6 +693,38 @@ func toProtoOccurrences(occs []internalcodeintel.FileOccurrence, precision strin
 			Symbol:       o.Symbol,
 			IsDefinition: o.IsDefinition(),
 			Precision:    precision,
+			SymbolRoles:  o.SymbolRoles,
+		})
+	}
+	return out
+}
+
+func toHybridProtoOccurrences(merged, mappedSCIP []internalcodeintel.FileOccurrence) []*corev1.CodeIntelOccurrence {
+	type occKey struct {
+		sl, sc, el, ec int32
+		sym            string
+		roles          int32
+	}
+	preciseSet := make(map[occKey]int, len(mappedSCIP))
+	for _, o := range mappedSCIP {
+		preciseSet[occKey{o.StartLine, o.StartCol, o.EndLine, o.EndCol, o.Symbol, o.SymbolRoles}]++
+	}
+	out := make([]*corev1.CodeIntelOccurrence, 0, len(merged))
+	for _, o := range merged {
+		k := occKey{o.StartLine, o.StartCol, o.EndLine, o.EndCol, o.Symbol, o.SymbolRoles}
+		prec := precisionHeuristic
+		if preciseSet[k] > 0 {
+			preciseSet[k]--
+			prec = precisionPreciseMapped
+		}
+		out = append(out, &corev1.CodeIntelOccurrence{
+			StartLine:    o.StartLine,
+			StartCol:     o.StartCol,
+			EndLine:      o.EndLine,
+			EndCol:       o.EndCol,
+			Symbol:       o.Symbol,
+			IsDefinition: o.IsDefinition(),
+			Precision:    prec,
 			SymbolRoles:  o.SymbolRoles,
 		})
 	}
