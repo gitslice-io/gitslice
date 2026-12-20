@@ -53,6 +53,7 @@ type Manifest struct {
 	Version         int                  `json:"v"`
 	IndexerName     string               `json:"indexer_name,omitempty"`
 	IndexerVersion  string               `json:"indexer_version,omitempty"`
+	PathPrefix      string               `json:"path_prefix,omitempty"`
 	DocumentCount   int32                `json:"document_count"`
 	SymbolCount     int32                `json:"symbol_count"`
 	OccurrenceCount int32                `json:"occurrence_count"`
@@ -343,6 +344,192 @@ func estimateSymbolBucketBytes(b *SymbolBucket) int64 {
 	return total
 }
 
+// NormalizeManifestPathPrefix canonicalizes an optional path prefix stored in
+// a compiled SCIP manifest so multi-prefix retention and lookup compare keys
+// consistently regardless of leading/trailing slashes or backslashes.
+func NormalizeManifestPathPrefix(raw string) string {
+	p := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	p = strings.Trim(p, "/")
+	if p == "" || p == "." {
+		return ""
+	}
+	cleaned := strings.Trim(path.Clean("/"+p), "/")
+	if cleaned == "." {
+		return ""
+	}
+	return cleaned
+}
+
+type scipCompiler struct {
+	opts             CompileOptions
+	indexerName      string
+	indexerVersion   string
+	symMeta          map[string]*SymbolRecord
+	implLinks        map[string][]string
+	fileShards       map[string]*FileShard
+	totalOccurrences int64
+}
+
+func newSCIPCompiler(opts CompileOptions) *scipCompiler {
+	return &scipCompiler{
+		opts:           opts,
+		indexerName:    strings.TrimSpace(opts.IndexerName),
+		indexerVersion: strings.TrimSpace(opts.IndexerVersion),
+		symMeta:        make(map[string]*SymbolRecord, 1024),
+		implLinks:      make(map[string][]string),
+		fileShards:     make(map[string]*FileShard, 256),
+	}
+}
+
+func (c *scipCompiler) applyMetadata(meta SCIPMetadata) {
+	if c.indexerName == "" {
+		c.indexerName = strings.TrimSpace(meta.ToolName)
+	}
+	if c.indexerVersion == "" {
+		c.indexerVersion = strings.TrimSpace(meta.ToolVersion)
+	}
+}
+
+func (c *scipCompiler) ensureSym(symID string) *SymbolRecord {
+	rec, ok := c.symMeta[symID]
+	if !ok {
+		rec = &SymbolRecord{Symbol: symID}
+		c.symMeta[symID] = rec
+	}
+	return rec
+}
+
+func (c *scipCompiler) applySymInfo(symID string, info SCIPSymbolInfo, docLang string) {
+	rec := c.ensureSym(symID)
+	if dn := strings.TrimSpace(info.DisplayName); dn != "" && rec.DisplayName == "" {
+		rec.DisplayName = dn
+	}
+	if k := SCIPKindName(info.Kind, symID); k != "" && (rec.Kind == "" || rec.Kind == "symbol") {
+		rec.Kind = k
+	}
+	if md := FormatSCIPHoverMarkdown(info, docLang); md != "" && rec.HoverMarkdown == "" {
+		rec.HoverMarkdown = md
+	}
+	if enc := strings.TrimSpace(info.EnclosingSymbol); enc != "" && rec.EnclosingSymbol == "" {
+		rec.EnclosingSymbol = enc
+	}
+	for _, rel := range info.Relationships {
+		if rel.IsImplementation && strings.TrimSpace(rel.Symbol) != "" {
+			c.implLinks[rel.Symbol] = append(c.implLinks[rel.Symbol], symID)
+		}
+	}
+}
+
+func (c *scipCompiler) addExternalSymbol(extSym SCIPSymbolInfo) {
+	if strings.TrimSpace(extSym.Symbol) == "" {
+		return
+	}
+	c.applySymInfo(extSym.Symbol, extSym, "")
+}
+
+func (c *scipCompiler) addDocument(doc SCIPDocument) error {
+	canonicalPath, ok := NormalizeDocumentPath(doc.RelativePath, c.opts)
+	if !ok {
+		// Strip documents outside the slice/folder boundary immediately without
+		// retaining them in RAM or counting them against per-index caps.
+		return nil
+	}
+	fs, exists := c.fileShards[canonicalPath]
+	if !exists {
+		if len(c.fileShards) >= MaxDocumentsPerIndex {
+			return fmt.Errorf("%w: document count exceeds %d", ErrPayloadTooLarge, MaxDocumentsPerIndex)
+		}
+		fs = &FileShard{
+			Path:     canonicalPath,
+			Language: doc.Language,
+		}
+		c.fileShards[canonicalPath] = fs
+	}
+
+	if c.totalOccurrences+int64(len(doc.Occurrences)) > MaxOccurrencesPerIndex {
+		return fmt.Errorf("%w: occurrence count exceeds %d", ErrPayloadTooLarge, MaxOccurrencesPerIndex)
+	}
+
+	for _, info := range doc.Symbols {
+		if strings.TrimSpace(info.Symbol) == "" {
+			continue
+		}
+		ns := namespaceSymbol(canonicalPath, info.Symbol)
+		c.applySymInfo(ns, info, doc.Language)
+	}
+
+	for _, occ := range doc.Occurrences {
+		ns := namespaceSymbol(canonicalPath, occ.Symbol)
+		overrideDoc := ""
+		if len(occ.OverrideDocumentation) > 0 {
+			overrideDoc = strings.TrimSpace(strings.Join(occ.OverrideDocumentation, "\n\n"))
+		}
+		fo := FileOccurrence{
+			StartLine:   occ.StartLine,
+			StartCol:    occ.StartCol,
+			EndLine:     occ.EndLine,
+			EndCol:      occ.EndCol,
+			Symbol:      ns,
+			SymbolRoles: occ.SymbolRoles,
+			OverrideDoc: overrideDoc,
+		}
+		fs.Occurrences = append(fs.Occurrences, fo)
+		c.totalOccurrences++
+
+		rec := c.ensureSym(ns)
+		loc := SymbolLocation{
+			Path:            canonicalPath,
+			StartLine:       occ.StartLine,
+			StartCol:        occ.StartCol,
+			EndLine:         occ.EndLine,
+			EndCol:          occ.EndCol,
+			EnclosingSymbol: rec.EnclosingSymbol,
+		}
+		if fo.IsDefinition() {
+			if len(rec.Definitions) < MaxStoredDefsPerSymbol {
+				rec.Definitions = append(rec.Definitions, loc)
+			}
+		} else {
+			rec.TotalReferences++
+			if len(rec.References) < MaxStoredReferencesPerSymbol {
+				rec.References = append(rec.References, loc)
+			}
+		}
+	}
+	return nil
+}
+
+// CompileAndStoreSCIP stream-decodes raw or gzip-compressed SCIP bytes directly
+// into per-file occurrence shards, 64 sharded inverted symbol buckets, and a
+// manifest under rootKey in ObjectStore without materializing the full
+// decompressed SCIP protobuf or out-of-slice documents in RAM.
+func (s *ShardStore) CompileAndStoreSCIP(ctx context.Context, rootKey string, scipData []byte, opts CompileOptions) (*CompileResult, error) {
+	if s == nil || s.objects == nil {
+		return nil, errors.New("codeintel: object store is not configured")
+	}
+	c := newSCIPCompiler(opts)
+	err := StreamSCIP(scipData, SCIPVisitor{
+		OnMetadata: func(meta SCIPMetadata) error {
+			c.applyMetadata(meta)
+			return nil
+		},
+		OnDocument: func(doc SCIPDocument) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return c.addDocument(doc)
+		},
+		OnExternalSymbol: func(sym SCIPSymbolInfo) error {
+			c.addExternalSymbol(sym)
+			return nil
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.storeCompiled(ctx, rootKey, c)
+}
+
 // CompileAndStore compiles idx into per-file occurrence shards, 64 sharded
 // inverted symbol buckets, and a manifest under rootKey in ObjectStore.
 func (s *ShardStore) CompileAndStore(ctx context.Context, rootKey string, idx *SCIPIndex, opts CompileOptions) (*CompileResult, error) {
@@ -352,133 +539,27 @@ func (s *ShardStore) CompileAndStore(ctx context.Context, rootKey string, idx *S
 	if idx == nil {
 		return nil, fmt.Errorf("%w: nil SCIP index", ErrInvalidSCIP)
 	}
-
-	indexerName := strings.TrimSpace(opts.IndexerName)
-	if indexerName == "" {
-		indexerName = strings.TrimSpace(idx.Metadata.ToolName)
-	}
-	indexerVersion := strings.TrimSpace(opts.IndexerVersion)
-	if indexerVersion == "" {
-		indexerVersion = strings.TrimSpace(idx.Metadata.ToolVersion)
-	}
-
-	// Collect symbol metadata across external symbols and documents.
-	symMeta := make(map[string]*SymbolRecord, 1024)
-	// Map target interface symbol -> list of implementing symbol IDs.
-	implLinks := make(map[string][]string)
-
-	ensureSym := func(symID string) *SymbolRecord {
-		rec, ok := symMeta[symID]
-		if !ok {
-			rec = &SymbolRecord{Symbol: symID}
-			symMeta[symID] = rec
-		}
-		return rec
-	}
-
-	applySymInfo := func(symID string, info SCIPSymbolInfo, docLang string) {
-		rec := ensureSym(symID)
-		if dn := strings.TrimSpace(info.DisplayName); dn != "" && rec.DisplayName == "" {
-			rec.DisplayName = dn
-		}
-		if k := SCIPKindName(info.Kind, symID); k != "" && (rec.Kind == "" || rec.Kind == "symbol") {
-			rec.Kind = k
-		}
-		if md := FormatSCIPHoverMarkdown(info, docLang); md != "" && rec.HoverMarkdown == "" {
-			rec.HoverMarkdown = md
-		}
-		if enc := strings.TrimSpace(info.EnclosingSymbol); enc != "" && rec.EnclosingSymbol == "" {
-			rec.EnclosingSymbol = enc
-		}
-		for _, rel := range info.Relationships {
-			if rel.IsImplementation && strings.TrimSpace(rel.Symbol) != "" {
-				implLinks[rel.Symbol] = append(implLinks[rel.Symbol], symID)
-			}
-		}
-	}
-
+	c := newSCIPCompiler(opts)
+	c.applyMetadata(idx.Metadata)
 	for _, extSym := range idx.ExternalSymbols {
-		if strings.TrimSpace(extSym.Symbol) == "" {
-			continue
-		}
-		applySymInfo(extSym.Symbol, extSym, "")
+		c.addExternalSymbol(extSym)
 	}
-
-	// Merge documents that normalize to the same canonical path (some indexers
-	// emit multiple document entries per file).
-	fileShards := make(map[string]*FileShard, len(idx.Documents))
-	var totalOccurrences int32
-
 	for _, doc := range idx.Documents {
-		canonicalPath, ok := NormalizeDocumentPath(doc.RelativePath, opts)
-		if !ok {
-			// Strip documents outside the slice's included_paths!
-			continue
-		}
-		fs, exists := fileShards[canonicalPath]
-		if !exists {
-			fs = &FileShard{
-				Path:     canonicalPath,
-				Language: doc.Language,
-			}
-			fileShards[canonicalPath] = fs
-		}
-
-		for _, info := range doc.Symbols {
-			if strings.TrimSpace(info.Symbol) == "" {
-				continue
-			}
-			ns := namespaceSymbol(canonicalPath, info.Symbol)
-			applySymInfo(ns, info, doc.Language)
-		}
-
-		for _, occ := range doc.Occurrences {
-			ns := namespaceSymbol(canonicalPath, occ.Symbol)
-			overrideDoc := ""
-			if len(occ.OverrideDocumentation) > 0 {
-				overrideDoc = strings.TrimSpace(strings.Join(occ.OverrideDocumentation, "\n\n"))
-			}
-			fo := FileOccurrence{
-				StartLine:   occ.StartLine,
-				StartCol:    occ.StartCol,
-				EndLine:     occ.EndLine,
-				EndCol:      occ.EndCol,
-				Symbol:      ns,
-				SymbolRoles: occ.SymbolRoles,
-				OverrideDoc: overrideDoc,
-			}
-			fs.Occurrences = append(fs.Occurrences, fo)
-			totalOccurrences++
-
-			rec := ensureSym(ns)
-			loc := SymbolLocation{
-				Path:            canonicalPath,
-				StartLine:       occ.StartLine,
-				StartCol:        occ.StartCol,
-				EndLine:         occ.EndLine,
-				EndCol:          occ.EndCol,
-				EnclosingSymbol: rec.EnclosingSymbol,
-			}
-			if fo.IsDefinition() {
-				if len(rec.Definitions) < MaxStoredDefsPerSymbol {
-					rec.Definitions = append(rec.Definitions, loc)
-				}
-			} else {
-				rec.TotalReferences++
-				if len(rec.References) < MaxStoredReferencesPerSymbol {
-					rec.References = append(rec.References, loc)
-				}
-			}
+		if err := c.addDocument(doc); err != nil {
+			return nil, err
 		}
 	}
+	return s.storeCompiled(ctx, rootKey, c)
+}
 
+func (s *ShardStore) storeCompiled(ctx context.Context, rootKey string, c *scipCompiler) (*CompileResult, error) {
 	// Wire implementation relationships: if concrete symbol C implements
 	// interface symbol I, add C's definitions to I.Implementations.
-	for ifaceSym, implSyms := range implLinks {
-		ifaceRec := ensureSym(ifaceSym)
+	for ifaceSym, implSyms := range c.implLinks {
+		ifaceRec := c.ensureSym(ifaceSym)
 		seen := make(map[string]struct{}, len(ifaceRec.Implementations))
 		for _, implSym := range implSyms {
-			implRec := symMeta[implSym]
+			implRec := c.symMeta[implSym]
 			if implRec == nil {
 				continue
 			}
@@ -501,7 +582,7 @@ func (s *ShardStore) CompileAndStore(ctx context.Context, rootKey string, idx *S
 		buckets[i] = &SymbolBucket{Symbols: make(map[string]*SymbolRecord)}
 	}
 	var symbolCount int32
-	for symID, rec := range symMeta {
+	for symID, rec := range c.symMeta {
 		if len(rec.Definitions) == 0 && len(rec.Implementations) == 0 && rec.TotalReferences == 0 && rec.HoverMarkdown == "" {
 			continue
 		}
@@ -521,8 +602,8 @@ func (s *ShardStore) CompileAndStore(ctx context.Context, rootKey string, idx *S
 	// symbol buckets concurrently, then pack them into a single indexed pack object
 	// (<rootKey>/index.pack) so an entire SCIP upload uses at most 2 Put calls
 	// (index.pack + manifest.json.gz) instead of O(files + buckets) Puts.
-	filePaths := make([]string, 0, len(fileShards))
-	for p := range fileShards {
+	filePaths := make([]string, 0, len(c.fileShards))
+	for p := range c.fileShards {
 		filePaths = append(filePaths, p)
 	}
 	sort.Strings(filePaths)
@@ -536,7 +617,7 @@ func (s *ShardStore) CompileAndStore(ctx context.Context, rootKey string, idx *S
 	for idx, p := range filePaths {
 		idx := idx
 		p := p
-		fs := fileShards[p]
+		fs := c.fileShards[p]
 		sortFileOccurrences(fs.Occurrences)
 		g.Go(func() error {
 			if err := gctx.Err(); err != nil {
@@ -623,11 +704,12 @@ func (s *ShardStore) CompileAndStore(ctx context.Context, rootKey string, idx *S
 	packBytes := int64(packBuf.Len())
 	manifest := &Manifest{
 		Version:         2,
-		IndexerName:     indexerName,
-		IndexerVersion:  indexerVersion,
-		DocumentCount:   int32(len(fileShards)),
+		IndexerName:     c.indexerName,
+		IndexerVersion:  c.indexerVersion,
+		PathPrefix:      NormalizeManifestPathPrefix(c.opts.PathPrefix),
+		DocumentCount:   int32(len(c.fileShards)),
 		SymbolCount:     symbolCount,
-		OccurrenceCount: totalOccurrences,
+		OccurrenceCount: int32(c.totalOccurrences),
 		BucketCount:     SymbolBucketCount,
 		TotalBytes:      packBytes,
 		PackFile:        packFile,
@@ -644,11 +726,11 @@ func (s *ShardStore) CompileAndStore(ctx context.Context, rootKey string, idx *S
 	finalBytes := packBytes + mn
 
 	return &CompileResult{
-		IndexerName:     indexerName,
-		IndexerVersion:  indexerVersion,
-		DocumentCount:   int32(len(fileShards)),
+		IndexerName:     c.indexerName,
+		IndexerVersion:  c.indexerVersion,
+		DocumentCount:   int32(len(c.fileShards)),
 		SymbolCount:     symbolCount,
-		OccurrenceCount: totalOccurrences,
+		OccurrenceCount: int32(c.totalOccurrences),
 		SizeBytes:       finalBytes,
 	}, nil
 }
@@ -732,6 +814,31 @@ func (s *ShardStore) DeleteIndex(ctx context.Context, rootKey string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// HasFile reports whether rootKey contains occurrence data for canonicalPath.
+// Packed v2+ indexes answer in O(1) from the LRU-cached manifest without
+// reading index.pack; legacy loose-shard indexes fall back to GetFileShard.
+func (s *ShardStore) HasFile(ctx context.Context, rootKey, canonicalPath string) (bool, error) {
+	if s == nil || s.objects == nil || strings.TrimSpace(rootKey) == "" || strings.TrimSpace(canonicalPath) == "" {
+		return false, nil
+	}
+	manifest, err := s.GetManifest(ctx, rootKey)
+	if err != nil {
+		if isObjectNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if manifest != nil && manifest.isPacked() {
+		entry, ok := manifest.FileOffsets[canonicalPath]
+		return ok && entry.Length > 0, nil
+	}
+	shard, serr := s.GetFileShard(ctx, rootKey, canonicalPath)
+	if serr != nil {
+		return false, serr
+	}
+	return shard != nil, nil
 }
 
 // GetFileShard reads and caches the occurrence shard for canonicalPath under

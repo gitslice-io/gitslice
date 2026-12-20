@@ -190,14 +190,6 @@ func (s *Service) IngestSCIPIndex(
 		return nil, status.Error(codes.InvalidArgument, "scip_data is required")
 	}
 
-	parsed, err := internalcodeintel.ParseSCIP(scipData)
-	if err != nil {
-		if errors.Is(err, internalcodeintel.ErrPayloadTooLarge) {
-			return nil, status.Error(codes.ResourceExhausted, err.Error())
-		}
-		return nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-
 	indexID, err := objectid.RandomID("ci")
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "generate codeintel index id: %v", err)
@@ -213,7 +205,7 @@ func (s *Service) IngestSCIPIndex(
 		}
 	}
 
-	compiled, err := s.shards().CompileAndStore(ctx, rootKey, parsed, internalcodeintel.CompileOptions{
+	compiled, err := s.shards().CompileAndStoreSCIP(ctx, rootKey, scipData, internalcodeintel.CompileOptions{
 		SliceIncludedPaths: included,
 		PathPrefix:         pathPrefix,
 		IndexerName:        indexerName,
@@ -221,6 +213,12 @@ func (s *Service) IngestSCIPIndex(
 		AllowPath:          allowPath,
 	})
 	if err != nil {
+		if errors.Is(err, internalcodeintel.ErrPayloadTooLarge) {
+			return nil, status.Error(codes.ResourceExhausted, err.Error())
+		}
+		if errors.Is(err, internalcodeintel.ErrInvalidSCIP) {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
 		return nil, svckit.GRPCError(err)
 	}
 
@@ -242,7 +240,7 @@ func (s *Service) IngestSCIPIndex(
 		_ = s.shards().DeleteIndex(ctx, rootKey)
 		return nil, svckit.GRPCError(err)
 	}
-	s.pruneSupersededIndexes(ctx, slice.GetId(), compiled.IndexerName)
+	s.pruneSupersededIndexes(ctx, slice.GetId(), compiled.IndexerName, pathPrefix)
 	s.invalidateSliceIndexesCache(slice.GetId())
 	if slice.GetRef() != nil {
 		s.invalidateAccountSlicesCache(slice.GetRef().GetAccount())
@@ -252,10 +250,11 @@ func (s *Service) IngestSCIPIndex(
 }
 
 // pruneSupersededIndexes retains only the newest maxRetainedIndexesPerSliceIndexer
-// SCIP indexes per (sliceID, indexerName), deleting older metadata rows and
-// their object-store payloads so repeated CI uploads do not accumulate unbounded
-// storage. Errors are logged and never fail the triggering upload.
-func (s *Service) pruneSupersededIndexes(ctx context.Context, sliceID, indexerName string) {
+// SCIP indexes per (sliceID, indexerName, pathPrefix), deleting older metadata
+// rows and their object-store payloads so repeated CI uploads do not accumulate
+// unbounded storage while allowing multiple languages and monorepo subprojects
+// to coexist on the same slice. Errors are logged and never fail the upload.
+func (s *Service) pruneSupersededIndexes(ctx context.Context, sliceID, indexerName, pathPrefix string) {
 	if s == nil || s.CodeIntel == nil {
 		return
 	}
@@ -269,12 +268,22 @@ func (s *Service) pruneSupersededIndexes(ctx context.Context, sliceID, indexerNa
 		return
 	}
 	wantIndexer := strings.ToLower(strings.TrimSpace(indexerName))
+	wantPrefix := internalcodeintel.NormalizeManifestPathPrefix(pathPrefix)
 	kept := 0
 	for _, rec := range recs {
 		if rec == nil || rec.Index == nil {
 			continue
 		}
 		if strings.ToLower(strings.TrimSpace(rec.Index.GetIndexerName())) != wantIndexer {
+			continue
+		}
+		recPrefix := ""
+		if s.ObjectStore != nil && strings.TrimSpace(rec.RootObjectKey) != "" {
+			if manifest, merr := s.shards().GetManifest(ctx, rec.RootObjectKey); merr == nil && manifest != nil {
+				recPrefix = internalcodeintel.NormalizeManifestPathPrefix(manifest.PathPrefix)
+			}
+		}
+		if recPrefix != wantPrefix {
 			continue
 		}
 		kept++
@@ -483,7 +492,7 @@ func (s *Service) resolveTarget(
 	// index from an overlapping slice in the same account that covers
 	// canonicalPath and that the caller is also authorized to read.
 	if s.CodeIntel != nil && s.ObjectStore != nil {
-		if rec, exact := s.matchSCIPIndexForSlice(ctx, slice.GetId(), effCommit, isDraft); rec != nil {
+		if rec, exact := s.matchSCIPIndexForSlice(ctx, slice.GetId(), canonicalPath, effCommit, isDraft); rec != nil {
 			tgt.scipRecord = rec
 			tgt.exactSCIP = exact
 			return tgt, nil
@@ -496,9 +505,21 @@ func (s *Service) resolveTarget(
 	return tgt, nil
 }
 
+func (s *Service) indexCoversPath(ctx context.Context, rec *storage.CodeIntelIndexRecord, canonicalPath string) bool {
+	if rec == nil || rec.Index == nil || strings.TrimSpace(rec.RootObjectKey) == "" {
+		return false
+	}
+	if canonicalPath == "" || s.ObjectStore == nil {
+		return true
+	}
+	ok, err := s.shards().HasFile(ctx, rec.RootObjectKey, canonicalPath)
+	return err == nil && ok
+}
+
 func (s *Service) matchSCIPIndexForSlice(
 	ctx context.Context,
 	sliceID string,
+	canonicalPath string,
 	effCommit string,
 	isDraft bool,
 ) (*storage.CodeIntelIndexRecord, bool) {
@@ -506,19 +527,27 @@ func (s *Service) matchSCIPIndexForSlice(
 	if !isDraft && effCommit != "" {
 		for _, rec := range recent {
 			if rec != nil && rec.Index != nil && strings.TrimSpace(rec.Index.GetCommitId()) == effCommit {
-				return rec, true
+				if s.indexCoversPath(ctx, rec, canonicalPath) {
+					return rec, true
+				}
 			}
 		}
 		// Only query the DB specifically for effCommit when the recent window
 		// was saturated (older historical commit lookup).
 		if len(recent) >= recentIndexListLimit {
-			if exact, lerr := s.CodeIntel.ListCodeIntelIndexes(ctx, sliceID, effCommit, 1); lerr == nil && len(exact) > 0 {
-				return exact[0], true
+			if exact, lerr := s.CodeIntel.ListCodeIntelIndexes(ctx, sliceID, effCommit, 20); lerr == nil {
+				for _, rec := range exact {
+					if s.indexCoversPath(ctx, rec, canonicalPath) {
+						return rec, true
+					}
+				}
 			}
 		}
 	}
 	if len(recent) > 0 {
-		return s.pickNearestAncestorIndex(ctx, effCommit, recent), false
+		if rec := s.pickNearestAncestorIndex(ctx, effCommit, canonicalPath, recent); rec != nil {
+			return rec, false
+		}
 	}
 	return nil, false
 }
@@ -566,7 +595,7 @@ func (s *Service) findOverlappingSliceIndex(
 		if s.Auth != nil && authorizer.Authorize(ctx, subjectID, other, authz.ActionRead) != nil {
 			continue
 		}
-		rec, exact := s.matchSCIPIndexForSlice(ctx, other.GetId(), effCommit, isDraft)
+		rec, exact := s.matchSCIPIndexForSlice(ctx, other.GetId(), canonicalPath, effCommit, isDraft)
 		if rec == nil {
 			continue
 		}
@@ -664,37 +693,50 @@ func selectPatchset(cs *corev1.Changeset, patchsetID string) *corev1.Patchset {
 func (s *Service) pickNearestAncestorIndex(
 	ctx context.Context,
 	startCommitID string,
+	canonicalPath string,
 	candidates []*storage.CodeIntelIndexRecord,
 ) *storage.CodeIntelIndexRecord {
 	if len(candidates) == 0 {
 		return nil
 	}
-	byCommit := make(map[string]*storage.CodeIntelIndexRecord, len(candidates))
+	byCommit := make(map[string][]*storage.CodeIntelIndexRecord, len(candidates))
 	for _, rec := range candidates {
 		if rec == nil || rec.Index == nil {
 			continue
 		}
 		cid := strings.TrimSpace(rec.Index.GetCommitId())
 		if cid != "" {
-			if _, exists := byCommit[cid]; !exists {
-				byCommit[cid] = rec
-			}
+			byCommit[cid] = append(byCommit[cid], rec)
 		}
 	}
+	matchAtCommit := func(cid string) *storage.CodeIntelIndexRecord {
+		for _, rec := range byCommit[cid] {
+			if s.indexCoversPath(ctx, rec, canonicalPath) {
+				return rec
+			}
+		}
+		return nil
+	}
 	if startCommitID != "" {
-		if rec, ok := byCommit[startCommitID]; ok {
+		if rec := matchAtCommit(startCommitID); rec != nil {
 			return rec
 		}
 		if s.Repository != nil {
 			if ancestry, err := s.Repository.CommitAncestry(ctx, startCommitID, 256); err == nil {
 				for _, ancID := range ancestry {
-					if rec, ok := byCommit[ancID]; ok {
+					if rec := matchAtCommit(ancID); rec != nil {
 						return rec
 					}
 				}
 			}
 		}
 	}
-	// Fallback to latest uploaded index for the slice if ancestry is shallow or unavailable.
-	return candidates[0]
+	// Fallback to the newest uploaded index covering canonicalPath when ancestry
+	// is shallow or unavailable.
+	for _, rec := range candidates {
+		if s.indexCoversPath(ctx, rec, canonicalPath) {
+			return rec
+		}
+	}
+	return nil
 }

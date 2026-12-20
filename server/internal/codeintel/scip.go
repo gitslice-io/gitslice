@@ -1,8 +1,10 @@
 package codeintel
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -13,15 +15,20 @@ import (
 
 const (
 	// MaxCompressedUploadBytes caps raw request payloads for SCIP uploads.
-	MaxCompressedUploadBytes = 64 << 20 // 64 MiB
+	MaxCompressedUploadBytes = 128 << 20 // 128 MiB
 	// MaxDecompressedSCIPBytes caps decompressed SCIP payloads to prevent gzip bombs.
-	MaxDecompressedSCIPBytes = 256 << 20 // 256 MiB
+	MaxDecompressedSCIPBytes = 512 << 20 // 512 MiB
+	// MaxSCIPMessageBytes caps any single streamed top-level protobuf message
+	// (Metadata, Document, or ExternalSymbol) to keep per-document allocation bounded.
+	MaxSCIPMessageBytes = 64 << 20 // 64 MiB
 	// MaxDocumentsPerIndex caps documents processed from a single SCIP index.
 	MaxDocumentsPerIndex = 200_000
 	// MaxOccurrencesPerIndex caps total occurrences processed across an index.
-	MaxOccurrencesPerIndex = 5_000_000
+	MaxOccurrencesPerIndex = 10_000_000
 	// MaxOccurrencesPerDocument caps occurrences per file.
 	MaxOccurrencesPerDocument = 100_000
+
+	maxRetainedStreamBufBytes = 4 << 20 // 4 MiB
 )
 
 // SCIP SymbolRole bitflags (from Sourcegraph scip.proto).
@@ -38,6 +45,8 @@ const (
 var (
 	ErrPayloadTooLarge = errors.New("codeintel: SCIP payload exceeds size limit")
 	ErrInvalidSCIP     = errors.New("codeintel: invalid SCIP payload")
+
+	errStreamLimitExceeded = errors.New("stream limit exceeded")
 )
 
 // SCIPIndex is the decoded in-memory representation of a Sourcegraph SCIP index.
@@ -99,6 +108,14 @@ type SCIPRelationship struct {
 	IsDefinition     bool
 }
 
+// SCIPVisitor receives streamed top-level SCIP entries one message at a time
+// without materializing the full decompressed protobuf or all documents in RAM.
+type SCIPVisitor struct {
+	OnMetadata       func(SCIPMetadata) error
+	OnDocument       func(SCIPDocument) error
+	OnExternalSymbol func(SCIPSymbolInfo) error
+}
+
 // DecompressSCIP auto-detects gzip payloads (magic bytes 0x1f 0x8b) and returns
 // bounded raw SCIP protobuf bytes.
 func DecompressSCIP(data []byte) ([]byte, error) {
@@ -135,82 +152,237 @@ func isGzip(data []byte) bool {
 	return len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b
 }
 
-// ParseSCIP decodes a raw or gzip-compressed SCIP protobuf payload in pure Go
-// using protowire with zero external dependencies.
-func ParseSCIP(data []byte) (*SCIPIndex, error) {
-	raw, err := DecompressSCIP(data)
-	if err != nil {
-		return nil, err
-	}
-	return decodeSCIPIndex(raw)
+type streamLimitReader struct {
+	r        io.Reader
+	limit    int64
+	read     int64
+	exceeded bool
 }
 
-func decodeSCIPIndex(b []byte) (*SCIPIndex, error) {
-	idx := &SCIPIndex{}
-	totalOccurrences := 0
-	for len(b) > 0 {
-		num, typ, n := protowire.ConsumeTag(b)
-		if n < 0 {
-			return nil, fmt.Errorf("%w: index tag: %v", ErrInvalidSCIP, protowire.ParseError(n))
+func (l *streamLimitReader) Read(p []byte) (int, error) {
+	if l.exceeded {
+		return 0, errStreamLimitExceeded
+	}
+	rem := l.limit - l.read
+	if rem <= 0 {
+		var probe [1]byte
+		n, err := l.r.Read(probe[:])
+		if n > 0 {
+			l.exceeded = true
+			return 0, errStreamLimitExceeded
 		}
-		b = b[n:]
+		return 0, err
+	}
+	if int64(len(p)) > rem {
+		p = p[:rem]
+	}
+	n, err := l.r.Read(p)
+	l.read += int64(n)
+	return n, err
+}
+
+// StreamSCIP streams a raw or gzip-compressed SCIP protobuf payload in pure Go
+// using protowire, invoking visitor callbacks per top-level field without
+// decompressing the entire payload into memory.
+func StreamSCIP(data []byte, visitor SCIPVisitor) error {
+	return streamSCIPWithLimit(data, MaxDecompressedSCIPBytes, visitor)
+}
+
+func streamSCIPWithLimit(data []byte, maxDecompressed int64, visitor SCIPVisitor) error {
+	if len(data) == 0 {
+		return fmt.Errorf("%w: empty payload", ErrInvalidSCIP)
+	}
+	var (
+		src io.Reader
+		gr  *gzip.Reader
+	)
+	if isGzip(data) {
+		if len(data) > MaxCompressedUploadBytes {
+			return fmt.Errorf("%w: compressed payload %d bytes exceeds %d limit", ErrPayloadTooLarge, len(data), MaxCompressedUploadBytes)
+		}
+		var err error
+		gr, err = gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return fmt.Errorf("%w: gzip header: %v", ErrInvalidSCIP, err)
+		}
+		defer gr.Close()
+		src = gr
+	} else {
+		if int64(len(data)) > maxDecompressed {
+			return fmt.Errorf("%w: raw payload %d bytes exceeds %d limit", ErrPayloadTooLarge, len(data), maxDecompressed)
+		}
+		src = bytes.NewReader(data)
+	}
+
+	lr := &streamLimitReader{r: src, limit: maxDecompressed}
+	br := bufio.NewReaderSize(lr, 64<<10)
+	wrapReadErr := func(context string, err error) error {
+		if lr.exceeded || errors.Is(err, errStreamLimitExceeded) {
+			return fmt.Errorf("%w: decompressed payload exceeds %d bytes", ErrPayloadTooLarge, maxDecompressed)
+		}
+		return fmt.Errorf("%w: %s: %v", ErrInvalidSCIP, context, err)
+	}
+
+	var msgBuf []byte
+	readLengthDelimited := func(fieldName string) ([]byte, error) {
+		ln, err := binary.ReadUvarint(br)
+		if err != nil {
+			return nil, wrapReadErr(fieldName+" length", err)
+		}
+		if ln > MaxSCIPMessageBytes {
+			return nil, fmt.Errorf("%w: %s size %d exceeds %d limit", ErrPayloadTooLarge, fieldName, ln, MaxSCIPMessageBytes)
+		}
+		size := int(ln)
+		if cap(msgBuf) < size {
+			msgBuf = make([]byte, size)
+		} else {
+			msgBuf = msgBuf[:size]
+		}
+		if _, err := io.ReadFull(br, msgBuf); err != nil {
+			return nil, wrapReadErr(fieldName+" bytes", err)
+		}
+		return msgBuf, nil
+	}
+	maybeTrimBuf := func() {
+		if cap(msgBuf) > maxRetainedStreamBufBytes {
+			msgBuf = nil
+		}
+	}
+
+	for {
+		tag, err := binary.ReadUvarint(br)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				if lr.exceeded {
+					return fmt.Errorf("%w: decompressed payload exceeds %d bytes", ErrPayloadTooLarge, maxDecompressed)
+				}
+				return nil
+			}
+			return wrapReadErr("index tag", err)
+		}
+		num := protowire.Number(tag >> 3)
+		typ := protowire.Type(tag & 7)
+		if num <= 0 {
+			return fmt.Errorf("%w: invalid index field number %d", ErrInvalidSCIP, num)
+		}
+
 		switch num {
 		case 1: // metadata
 			if typ != protowire.BytesType {
-				return nil, fmt.Errorf("%w: metadata wire type %d", ErrInvalidSCIP, typ)
+				return fmt.Errorf("%w: metadata wire type %d", ErrInvalidSCIP, typ)
 			}
-			v, m := protowire.ConsumeBytes(b)
-			if m < 0 {
-				return nil, fmt.Errorf("%w: metadata bytes: %v", ErrInvalidSCIP, protowire.ParseError(m))
-			}
-			b = b[m:]
-			meta, err := decodeSCIPMetadata(v)
+			v, err := readLengthDelimited("metadata")
 			if err != nil {
-				return nil, err
+				return err
 			}
-			idx.Metadata = meta
+			meta, err := decodeSCIPMetadata(v)
+			maybeTrimBuf()
+			if err != nil {
+				return err
+			}
+			if visitor.OnMetadata != nil {
+				if err := visitor.OnMetadata(meta); err != nil {
+					return err
+				}
+			}
 		case 2: // repeated Document documents
 			if typ != protowire.BytesType {
-				return nil, fmt.Errorf("%w: document wire type %d", ErrInvalidSCIP, typ)
+				return fmt.Errorf("%w: document wire type %d", ErrInvalidSCIP, typ)
 			}
-			v, m := protowire.ConsumeBytes(b)
-			if m < 0 {
-				return nil, fmt.Errorf("%w: document bytes: %v", ErrInvalidSCIP, protowire.ParseError(m))
-			}
-			b = b[m:]
-			if len(idx.Documents) >= MaxDocumentsPerIndex {
-				return nil, fmt.Errorf("%w: document count exceeds %d", ErrPayloadTooLarge, MaxDocumentsPerIndex)
+			v, err := readLengthDelimited("document")
+			if err != nil {
+				return err
 			}
 			doc, err := decodeSCIPDocument(v)
+			maybeTrimBuf()
 			if err != nil {
-				return nil, err
+				return err
+			}
+			if visitor.OnDocument != nil {
+				if err := visitor.OnDocument(doc); err != nil {
+					return err
+				}
+			}
+		case 3: // repeated SymbolInformation external_symbols
+			if typ != protowire.BytesType {
+				return fmt.Errorf("%w: external_symbols wire type %d", ErrInvalidSCIP, typ)
+			}
+			v, err := readLengthDelimited("external_symbols")
+			if err != nil {
+				return err
+			}
+			sym, err := decodeSCIPSymbolInfo(v)
+			maybeTrimBuf()
+			if err != nil {
+				return err
+			}
+			if visitor.OnExternalSymbol != nil {
+				if err := visitor.OnExternalSymbol(sym); err != nil {
+					return err
+				}
+			}
+		default:
+			if err := skipStreamField(br, typ); err != nil {
+				return wrapReadErr(fmt.Sprintf("skip index field %d", num), err)
+			}
+		}
+	}
+}
+
+func skipStreamField(br *bufio.Reader, typ protowire.Type) error {
+	switch typ {
+	case protowire.VarintType:
+		_, err := binary.ReadUvarint(br)
+		return err
+	case protowire.Fixed32Type:
+		_, err := io.CopyN(io.Discard, br, 4)
+		return err
+	case protowire.Fixed64Type:
+		_, err := io.CopyN(io.Discard, br, 8)
+		return err
+	case protowire.BytesType:
+		ln, err := binary.ReadUvarint(br)
+		if err != nil {
+			return err
+		}
+		if ln > MaxDecompressedSCIPBytes {
+			return errStreamLimitExceeded
+		}
+		_, err = io.CopyN(io.Discard, br, int64(ln))
+		return err
+	default:
+		return fmt.Errorf("unsupported wire type %d", typ)
+	}
+}
+
+// ParseSCIP decodes a raw or gzip-compressed SCIP protobuf payload in pure Go
+// using protowire with zero external dependencies.
+func ParseSCIP(data []byte) (*SCIPIndex, error) {
+	idx := &SCIPIndex{}
+	totalOccurrences := 0
+	err := StreamSCIP(data, SCIPVisitor{
+		OnMetadata: func(meta SCIPMetadata) error {
+			idx.Metadata = meta
+			return nil
+		},
+		OnDocument: func(doc SCIPDocument) error {
+			if len(idx.Documents) >= MaxDocumentsPerIndex {
+				return fmt.Errorf("%w: document count exceeds %d", ErrPayloadTooLarge, MaxDocumentsPerIndex)
 			}
 			totalOccurrences += len(doc.Occurrences)
 			if totalOccurrences > MaxOccurrencesPerIndex {
-				return nil, fmt.Errorf("%w: occurrence count exceeds %d", ErrPayloadTooLarge, MaxOccurrencesPerIndex)
+				return fmt.Errorf("%w: occurrence count exceeds %d", ErrPayloadTooLarge, MaxOccurrencesPerIndex)
 			}
 			idx.Documents = append(idx.Documents, doc)
-		case 3: // repeated SymbolInformation external_symbols
-			if typ != protowire.BytesType {
-				return nil, fmt.Errorf("%w: external_symbols wire type %d", ErrInvalidSCIP, typ)
-			}
-			v, m := protowire.ConsumeBytes(b)
-			if m < 0 {
-				return nil, fmt.Errorf("%w: external_symbols bytes: %v", ErrInvalidSCIP, protowire.ParseError(m))
-			}
-			b = b[m:]
-			sym, err := decodeSCIPSymbolInfo(v)
-			if err != nil {
-				return nil, err
-			}
+			return nil
+		},
+		OnExternalSymbol: func(sym SCIPSymbolInfo) error {
 			idx.ExternalSymbols = append(idx.ExternalSymbols, sym)
-		default:
-			m := protowire.ConsumeFieldValue(num, typ, b)
-			if m < 0 {
-				return nil, fmt.Errorf("%w: skip index field %d: %v", ErrInvalidSCIP, num, protowire.ParseError(m))
-			}
-			b = b[m:]
-		}
+			return nil
+		},
+	})
+	if err != nil {
+		return nil, err
 	}
 	return idx, nil
 }

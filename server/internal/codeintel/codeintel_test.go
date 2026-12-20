@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -579,5 +580,75 @@ func TestLegacyLooseShardFallback(t *testing.T) {
 	rec, err := reader.GetSymbol(ctx, rootKey, sym)
 	if err != nil || rec == nil || rec.DisplayName != "LegacyFn" {
 		t.Fatalf("legacy GetSymbol = (%+v, %v)", rec, err)
+	}
+}
+
+func TestStreamSCIPAndCompileAndStoreSCIP(t *testing.T) {
+	ctx := context.Background()
+	tsSym := "scip-typescript npm @okouai/api 1.0.0 src/`server.ts`/startServer()."
+	outsideSym := "scip-typescript npm @other/pkg 1.0.0 outside/`secret.ts`/leak()."
+	raw := EncodeSCIPIndex(&SCIPIndex{
+		Metadata: SCIPMetadata{ToolName: "scip-typescript", ToolVersion: "0.6.2"},
+		Documents: []SCIPDocument{
+			{
+				RelativePath: "apps/api/src/server.ts",
+				Language:     "typescript",
+				Symbols:      []SCIPSymbolInfo{{Symbol: tsSym, Kind: 17, DisplayName: "startServer"}},
+				Occurrences: []SCIPOccurrence{
+					{StartLine: 10, StartCol: 17, EndLine: 10, EndCol: 28, Symbol: tsSym, SymbolRoles: RoleDefinition},
+				},
+			},
+			{
+				RelativePath: "../outside/secret.ts",
+				Language:     "typescript",
+				Occurrences: []SCIPOccurrence{
+					{StartLine: 1, StartCol: 1, EndLine: 1, EndCol: 5, Symbol: outsideSym, SymbolRoles: RoleDefinition},
+				},
+			},
+		},
+	})
+	gz := gzipBytes(t, raw)
+
+	// Verify gzip-bomb / decompressed stream limit triggers ErrPayloadTooLarge.
+	if err := streamSCIPWithLimit(gz, int64(len(raw)-1), SCIPVisitor{}); err == nil || !errors.Is(err, ErrPayloadTooLarge) {
+		t.Fatalf("streamSCIPWithLimit(over limit) = %v, want ErrPayloadTooLarge", err)
+	}
+
+	// Verify streaming compile filters out-of-slice documents, records PathPrefix,
+	// and answers HasFile in O(1) from the cached manifest without reading index.pack.
+	objects := newMemObjectStore()
+	shards := NewShardStore(objects)
+	rootKey := RootObjectKey("sl_okou", "ci_stream")
+	res, err := shards.CompileAndStoreSCIP(ctx, rootKey, gz, CompileOptions{
+		SliceIncludedPaths: []string{"/okou-ai/okou"},
+		PathPrefix:         "/okou-ai/okou/turbo/",
+	})
+	if err != nil {
+		t.Fatalf("CompileAndStoreSCIP: %v", err)
+	}
+	if res.DocumentCount != 1 || res.OccurrenceCount != 1 || res.IndexerName != "scip-typescript" {
+		t.Fatalf("CompileResult = %+v", res)
+	}
+
+	reader := NewShardStore(objects)
+	manifest, err := reader.GetManifest(ctx, rootKey)
+	if err != nil || manifest == nil {
+		t.Fatalf("GetManifest = (%+v, %v)", manifest, err)
+	}
+	if manifest.PathPrefix != "okou-ai/okou/turbo" {
+		t.Fatalf("Manifest.PathPrefix = %q, want okou-ai/okou/turbo", manifest.PathPrefix)
+	}
+
+	objects.resetCalls()
+	hasTS, err := reader.HasFile(ctx, rootKey, "/okou-ai/okou/turbo/apps/api/src/server.ts")
+	if err != nil || !hasTS {
+		t.Fatalf("HasFile(ts) = (%v, %v), want (true, nil)", hasTS, err)
+	}
+	hasRS, err := reader.HasFile(ctx, rootKey, "/okou-ai/okou/crates/runner/src/main.rs")
+	if err != nil || hasRS {
+		t.Fatalf("HasFile(rs) = (%v, %v), want (false, nil)", hasRS, err)
+	}
+	if len(objects.getCalls) != 0 {
+		t.Fatalf("HasFile should hit cached manifest with 0 object fetches, got %d (%+v)", len(objects.getCalls), objects.getCalls)
 	}
 }

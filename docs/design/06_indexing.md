@@ -262,9 +262,11 @@ timers (strictly idle-when-unused) across three unified precision tiers:
 1. **Tier 2 — Precise SCIP (`precision = "precise"`):**
    - External CI pipelines or `gs codeintel upload` submit raw or
      gzip-compressed Sourcegraph `.scip` payloads to `UploadCodeIntelIndex`
-     (bounded at 64 MiB compressed / 256 MiB decompressed).
-   - Native Gitslice automations upload with **zero user tokens or folder
-     secrets** via `POST`/`PUT /automation-codeintel`
+     (bounded at 128 MiB compressed / 512 MiB decompressed / 10M occurrences).
+   - Native Gitslice automations (both hosted containers and networked
+     self-hosted runner container jobs via a token-gated `GITSLICE_BRIDGE_URL`)
+     upload with **zero user tokens or folder secrets** via
+     `POST`/`PUT /automation-codeintel`
      (`server/service/automation_codeintel.go`) or automatically when uploading
      an artifact named `codeintel[-<label>].scip[.gz]` to
      `PUT /automation-artifacts/{name}` (`server/service/automation_artifacts.go`).
@@ -275,27 +277,30 @@ timers (strictly idle-when-unused) across three unified precision tiers:
      inside both the target slice and automation folder, draft CI-approval
      trust, and account-admin authorization for unlanded `--from-changeset`
      definitions.
-   - `server/internal/codeintel/scip.go` decodes the SCIP protobuf wire format
-     directly via `protowire`, normalizing 3- and 4-element ranges to 1-based
-     coordinates, namespacing document-local symbols per file, and stripping any
-     document outside the slice's `included_paths` (and outside the automation
-     folder for run-scoped uploads).
+   - `server/internal/codeintel/scip.go` stream-decodes the SCIP protobuf wire
+     format directly from raw or gzip streams via `protowire` (`StreamSCIP`),
+     normalizing 3- and 4-element ranges to 1-based coordinates, namespacing
+     document-local symbols per file, and stripping any document outside the
+     slice's `included_paths` (and outside the automation folder for run-scoped
+     uploads) on the fly without materializing the full decompressed payload in
+     memory.
    - `server/internal/codeintel/shards.go` compiles the index into immutable,
-     gzip-compressed JSON shards in `ObjectStore` under
-     `codeintel/<slice_id>/<index_id>/`:
-     - `manifest.json.gz`: summary counts and indexer metadata.
-     - `files/<sha256(path)>.json.gz`: sorted per-file occurrences for $O(1)$
-       fetch and $O(\log N)$ binary search by `(line, col)`.
-     - `symbols/<00..63>.json.gz`: 64 FNV-1a hash buckets mapping canonical
-       symbols to display names, kinds, hover markdown, definitions,
-       implementations (from SCIP `Relationship.is_implementation`), and bounded
-       references plus exact `total_references`.
+     packed gzip-compressed JSON shards (`index.pack` + `manifest.json.gz`,
+     including normalized `path_prefix` and `file_offsets`) in `ObjectStore`
+     under `codeintel/<slice_id>/<index_id>/`.
+   - Multiple language/subtree indexes (for example `scip-typescript`,
+     `rust-analyzer`, `scip-python`, or distinct `path_prefix` subprojects)
+     coexist on the same slice: retention pruning keeps the newest 3 indexes per
+     `(slice_id, indexer_name, path_prefix)`, and `CodeIntelService` selects the
+     nearest exact or ancestor index whose cached manifest covers the queried
+     file path.
    - Decoded shards are cached in byte-budgeted `server/internal/lru` caches
      with singleflight coalescing; metadata rows live in `codeintel_indexes`.
 2. **Tier 3 — Ancestor Diff-Mapping (`precision = "precise_mapped"`):**
    - When querying a newer commit or an unlanded draft changeset patchset that
-     lacks its own SCIP index, `CodeIntelService` locates the nearest
-     SCIP-indexed ancestor commit for the slice via `CommitAncestry`.
+     lacks its own SCIP index for the queried path, `CodeIntelService` locates
+     the nearest SCIP-indexed ancestor commit covering that path via
+     `CommitAncestry`.
    - `server/internal/codeintel/diffmap.go` aligns ancestor and current file
      lines via prefix/suffix trimming, Patience unique-line anchoring, and
      bounded LCS, projecting unchanged-line occurrences forward onto current
