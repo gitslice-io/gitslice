@@ -411,7 +411,7 @@ func executeRunnerJobWithCache(ctx context.Context, client *http.Client, baseURL
 	}
 	defer bridgeSrv.Close()
 
-	tmpDir, err := os.MkdirTemp("", checkexec.CheckTempDirPattern("gitslice-runner"))
+	tmpDir, err := os.MkdirTemp(checkexec.CheckTempDirRoot(), checkexec.CheckTempDirPattern("gitslice-runner"))
 	if err != nil {
 		return err
 	}

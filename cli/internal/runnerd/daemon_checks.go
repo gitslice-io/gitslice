@@ -115,7 +115,7 @@ func (d *Daemon) handleCheckRunSpec(req *corev1.RunChecks, conn *grpc.ClientConn
 	}
 	d.emitCheckRunRunning(spec.GetRunId(), &seq)
 
-	tempDir, err := os.MkdirTemp("", checkexec.CheckTempDirPattern("gitslice-check"))
+	tempDir, err := os.MkdirTemp(checkexec.CheckTempDirRoot(), checkexec.CheckTempDirPattern("gitslice-check"))
 	if err != nil {
 		emitLog(&seq, err.Error())
 		emitTerminal(&seq, "errored", -1, OneLineSummary(err.Error()))

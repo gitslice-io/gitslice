@@ -145,6 +145,7 @@ type containerRun struct {
 	network        string            // the run's services network, if any
 	hosts          []string          // names that resolve to 127.0.0.1 (services, on the host network)
 	cacheDirs      map[string]string // container cache path -> host folder
+	inlinedCaches  map[string]bool   // /workspace/... caches staged directly inside root (no separate -v mount)
 	workspaceTmpfs string            // --tmpfs spec when staging /workspace inside the container
 }
 
@@ -242,10 +243,16 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 		run.workspaceTmpfs = workspaceStageTmpfs(rt, cachePaths)
 	}
 	if run.workspaceTmpfs == "" && root != "" {
-		// Pre-create host mountpoint directories for caches nested under
-		// /workspace/... so rootful Docker does not create root-owned stub
-		// directories inside the non-root runner's temp workspace.
+		inlined, restoreCaches := stageInlineWorkspaceCaches(root, cachePaths, run.cacheDirs)
+		defer restoreCaches()
+		run.inlinedCaches = inlined
+		// Pre-create host mountpoint directories for any remaining bind-mounted
+		// caches nested under /workspace/... so rootful Docker does not create
+		// root-owned stub directories inside the non-root runner's temp workspace.
 		for _, cachePath := range cachePaths {
+			if run.inlinedCaches[cachePath] {
+				continue
+			}
 			if rel, ok := strings.CutPrefix(cachePath, containerWorkspacePath+"/"); ok && rel != "" {
 				_ = os.MkdirAll(filepath.Join(root, filepath.FromSlash(rel)), 0o755)
 			}
@@ -501,6 +508,9 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 		args = append(args, "-v", root+":"+containerWorkspacePath)
 	}
 	for _, cachePath := range cachePaths {
+		if run.inlinedCaches[cachePath] {
+			continue
+		}
 		hostDir, ok := run.cacheDirs[cachePath]
 		if !ok {
 			return nil, fmt.Errorf("no cache folder for %s", cachePath)
@@ -577,6 +587,9 @@ func appleContainerRunArgs(root, image, containerName string, spec checks.CheckS
 	args = append(args, managedContainerLabelArgs()...)
 	args = append(args, "-v", root+":"+containerWorkspacePath)
 	for _, cachePath := range cachePaths {
+		if run.inlinedCaches[cachePath] {
+			continue
+		}
 		hostDir, ok := run.cacheDirs[cachePath]
 		if !ok {
 			return nil, fmt.Errorf("no cache folder for %s", cachePath)

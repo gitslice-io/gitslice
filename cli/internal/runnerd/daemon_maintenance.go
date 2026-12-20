@@ -60,6 +60,9 @@ func (d *Daemon) runDiskMaintenanceLocked(ctx context.Context, startup bool) {
 
 	removedContainers := checkexec.CleanupOrphanedResources(cleanCtx)
 	removedTemps := checkexec.CleanupOrphanedTempDirs(os.TempDir(), checkexec.DefaultOrphanTempMaxAge)
+	if checkRunsRoot := checkexec.CheckTempDirRoot(); checkRunsRoot != "" && checkRunsRoot != os.TempDir() {
+		removedTemps += checkexec.CleanupOrphanedTempDirs(checkRunsRoot, checkexec.DefaultOrphanTempMaxAge)
+	}
 
 	var prunedCache checkexec.CheckCachePruneResult
 	if maxBytes, err := checkexec.CheckCacheMaxBytes(); err == nil && maxBytes > 0 {

@@ -187,6 +187,9 @@ func isProtectedCheckCacheMetadata(root, filePath string) bool {
 		return false
 	}
 	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) == 1 && strings.HasSuffix(parts[0], ".lock") {
+		return true
+	}
 	if len(parts) != 2 {
 		return false
 	}
