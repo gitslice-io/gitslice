@@ -31,6 +31,7 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 	pushRoot := false
 	pushSibling := false
 	pushAll := false
+	pushAllow := false
 	pushExclude := []string(nil)
 	pushSync := false
 	pushNoRestack := false
@@ -55,7 +56,7 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 			"if an open changeset is already active, gs push uploads a new revision (v2, v3, ...) onto it. " +
 			"Pass --new to start a new stacked child changeset on top of the active one, or --land to enqueue it " +
 			"in the land queue right after pushing (returns immediately by default; pass --wait or --watch-timeout to block with live check progress).",
-		Args: clibase.NoArgs("gs push [-m title] [--description text] [--new] [--land | --submit] [--wait | --no-watch] [--watch-timeout 15m] [--all] [--exclude glob]... [--if-changed | --allow-empty] [--yes]"),
+		Args: clibase.NoArgs("gs push [-m title] [--description text] [--new] [--land | --submit] [--wait | --no-watch] [--watch-timeout 15m] [--all] [--allow] [--exclude glob]... [--if-changed | --allow-empty] [--yes]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := pushConv.Validate(); err != nil {
 				return err
@@ -86,6 +87,7 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 			if err != nil {
 				return err
 			}
+			d.AllowSecrets = pushAllow
 			d.LocalCI = pushLocalCI
 			d.NoLocalCI = pushNoLocalCI
 			d.SkipLocalCIByDefault = landEnabled
@@ -101,6 +103,7 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 				Root:           pushRoot,
 				Sibling:        pushSibling,
 				All:            pushAll,
+				AllowSecrets:   pushAllow,
 				Sync:           pushSync,
 				NoRestack:      pushNoRestack,
 				NoVerify:       pushNoVerify,
@@ -123,6 +126,7 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 	cmd.Flags().BoolVar(&pushRoot, "root", pushRoot, "start a new dependency tree instead of stacking on the active changeset")
 	cmd.Flags().BoolVar(&pushSibling, "sibling", pushSibling, "create a sibling of the active changeset")
 	cmd.Flags().BoolVar(&pushAll, "all", pushAll, "snapshot all current workspace edits")
+	cmd.Flags().BoolVar(&pushAllow, "allow", pushAllow, "allow CI secrets for the pushed patchset (requires account-admin permission)")
 	cmd.Flags().StringArrayVar(&pushExclude, "exclude", nil, "exclude matching path or glob (repeatable)")
 	cmd.Flags().BoolVar(&pushSync, "sync", pushSync, "when updating, sync workspace onto the latest remote base and upload one revision")
 	cmd.Flags().BoolVar(&pushNoRestack, "no-update-dependents", pushNoRestack, "when updating, do not restack dependent changesets")
@@ -158,6 +162,7 @@ func NewTopLevelLandCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 	landAutoMerge := true
 	landWaitAll := false
 	landRetryFailed := false
+	landAllow := false
 	var landOverrideChecks []string
 	landOverrideReason := ""
 	cmd := &cobra.Command{
@@ -170,7 +175,7 @@ func NewTopLevelLandCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 			"progress until the changeset reaches a terminal state (landed or evicted). " +
 			"Pass --retry-failed to rerun failed checks on the current patchset before enqueueing. " +
 			"Use --status to inspect queue state, --list to inspect the slice's land queue, or --cancel to dequeue.",
-		Args: clibase.MaxArgs(1, "gs land [changeset] [--no-push] [-m title] [--retry-failed] [--wait | --no-watch] [--watch-timeout 15m] [--status | --list | --cancel] [--auto-merge] [--override-check <check>] [--override-reason <reason>]"),
+		Args: clibase.MaxArgs(1, "gs land [changeset] [--no-push] [-m title] [--allow] [--retry-failed] [--wait | --no-watch] [--watch-timeout 15m] [--status | --list | --cancel] [--auto-merge] [--override-check <check>] [--override-reason <reason>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := ""
 			if len(args) > 0 {
@@ -185,6 +190,7 @@ func NewTopLevelLandCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 				return err
 			}
 			d := deps
+			d.AllowSecrets = landAllow
 			d.WaitAllChecks = landWaitAll
 			d.OverrideChecks = landOverrideChecks
 			d.OverrideReason = landOverrideReason
@@ -202,6 +208,7 @@ func NewTopLevelLandCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 				AutoMerge:       landAutoMerge,
 				WaitForChecks:   true,
 				RetryFailed:     landRetryFailed,
+				AllowSecrets:    landAllow,
 			})
 		},
 	}
@@ -211,6 +218,7 @@ func NewTopLevelLandCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 	cmd.Flags().BoolVar(&landNoWatch, "no-watch", landNoWatch, "return immediately after enqueueing without waiting (default fast enqueue)")
 	cmd.Flags().StringVar(&landWatchTimeout, "watch-timeout", landWatchTimeout, "maximum time to wait for checks and landing (implies --wait unless --no-watch is set)")
 	cmd.Flags().BoolVar(&landRetryFailed, "retry-failed", landRetryFailed, "rerun failed checks on the current patchset before enqueueing to land")
+	cmd.Flags().BoolVar(&landAllow, "allow", landAllow, "allow CI secrets for the current patchset before enqueueing (requires account-admin permission)")
 	cmd.Flags().BoolVar(&landStatus, "status", landStatus, "show current land queue status for the changeset")
 	cmd.Flags().BoolVar(&landList, "list", landList, "list entries in the slice's land queue")
 	cmd.Flags().BoolVar(&landIncludeTerminal, "include-terminal", landIncludeTerminal, "with --list, include landed/evicted/errored/canceled entries")
@@ -232,6 +240,7 @@ func newTopLevelCreateCommand(app clibase.App, opts *clibase.Options, deps Deps)
 	createRoot := false
 	createSibling := false
 	createAll := false
+	createAllow := false
 	createExclude := []string(nil)
 	createSubmit := false
 	createNoVerify := false
@@ -250,7 +259,7 @@ func newTopLevelCreateCommand(app clibase.App, opts *clibase.Options, deps Deps)
 			"A file's path in the changeset is its path in the workspace; no flag re-bases paths. When files would be " +
 			"added to a directory that is new, gs create lists those directories first, and asks before adding " +
 			"100 or more files to one (--yes skips the question); it refuses when files would repeat the slice's own path.",
-		Args: clibase.NoArgs("gs create --message title [--description text] [--all] [--exclude glob]... [--local-ci | --no-local-ci] [--submit] [--no-verify] [--if-changed | --allow-empty] [--base changeset] [--sibling] [--root] [--yes]"),
+		Args: clibase.NoArgs("gs create --message title [--description text] [--all] [--allow] [--exclude glob]... [--local-ci | --no-local-ci] [--submit] [--no-verify] [--if-changed | --allow-empty] [--base changeset] [--sibling] [--root] [--yes]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := createConv.Validate(); err != nil {
 				return err
@@ -275,6 +284,7 @@ func newTopLevelCreateCommand(app clibase.App, opts *clibase.Options, deps Deps)
 			if err != nil {
 				return err
 			}
+			d.AllowSecrets = createAllow
 			d.LocalCI = createLocalCI
 			d.NoLocalCI = createNoLocalCI
 			d.Conversation = createConv
@@ -289,6 +299,7 @@ func newTopLevelCreateCommand(app clibase.App, opts *clibase.Options, deps Deps)
 	cmd.Flags().BoolVar(&createRoot, "root", createRoot, "start a new dependency tree instead of stacking on the active changeset (file paths are not affected)")
 	cmd.Flags().BoolVar(&createSibling, "sibling", createSibling, "create a sibling of the active changeset")
 	cmd.Flags().BoolVar(&createAll, "all", createAll, "snapshot all current workspace edits")
+	cmd.Flags().BoolVar(&createAllow, "allow", createAllow, "allow CI secrets for the created patchset (requires account-admin permission)")
 	cmd.Flags().StringArrayVar(&createExclude, "exclude", nil, "exclude matching path or glob from the changeset (repeatable)")
 	cmd.Flags().BoolVar(&createLocalCI, "local-ci", createLocalCI, "run containerized CI checks locally (.gitslice/Dockerfile) and upload results + logs with the patchset")
 	cmd.Flags().BoolVar(&createNoLocalCI, "no-local-ci", createNoLocalCI, "do not attach cached local container check results from gs ci")
@@ -306,6 +317,7 @@ func newTopLevelModifyCommand(app clibase.App, opts *clibase.Options, deps Deps)
 	modifyTitle := ""
 	modifyNoRestack := false
 	modifyAll := false
+	modifyAllow := false
 	modifyExclude := []string(nil)
 	modifySync := false
 	modifySubmit := false
@@ -320,7 +332,7 @@ func newTopLevelModifyCommand(app clibase.App, opts *clibase.Options, deps Deps)
 		Hidden: true,
 		Long: "Create a new revision for the active changeset from workspace edits. With --sync, sync onto the latest remote base and upload one revision in a single step. With --submit, also submit it: " +
 			"gs modify waits for required checks that have no result yet (up to --watch-timeout), submits, and waits for it to land.",
-		Args: clibase.NoArgs("gs modify [--all] [--exclude glob]... [-m title] [--local-ci | --no-local-ci] [--sync] [--no-update-dependents] [--no-verify] [--submit] [--watch-timeout 15m]"),
+		Args: clibase.NoArgs("gs modify [--all] [--allow] [--exclude glob]... [-m title] [--local-ci | --no-local-ci] [--sync] [--no-update-dependents] [--no-verify] [--submit] [--watch-timeout 15m]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := modifyConv.Validate(); err != nil {
 				return err
@@ -339,6 +351,7 @@ func newTopLevelModifyCommand(app clibase.App, opts *clibase.Options, deps Deps)
 			if err != nil {
 				return err
 			}
+			d.AllowSecrets = modifyAllow
 			d.LocalCI = modifyLocalCI
 			d.NoLocalCI = modifyNoLocalCI
 			d.SkipLocalCIByDefault = modifySubmit
@@ -368,6 +381,7 @@ func newTopLevelModifyCommand(app clibase.App, opts *clibase.Options, deps Deps)
 	cmd.Flags().StringVar(&modifyWatchTimeout, "watch-timeout", modifyWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
 	cmd.Flags().BoolVar(&modifyNoRestack, "no-update-dependents", modifyNoRestack, "do not update dependent changesets after modifying")
 	cmd.Flags().BoolVar(&modifyAll, "all", modifyAll, "snapshot all current workspace edits")
+	cmd.Flags().BoolVar(&modifyAllow, "allow", modifyAllow, "allow CI secrets for the updated patchset (requires account-admin permission)")
 	cmd.Flags().StringArrayVar(&modifyExclude, "exclude", nil, "exclude matching path or glob from the patchset (repeatable)")
 	modifyConv.AddFlags(cmd)
 	return cmd

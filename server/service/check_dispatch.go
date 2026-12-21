@@ -1126,6 +1126,130 @@ func (d *checkDispatcher) buildAutomationBashCheckSpec(ctx context.Context, slic
 	return spec, true
 }
 
+// overlayApprovedPatchsetBuild overlays only spec.Build (and its Build
+// ContextDir materialize path) from patchset.ResultTreeId when the patchset
+// modifies .gitslice/ config and is authorized by an account admin.
+//
+// Security invariant: execution fields (Command, Secrets, Network, Services,
+// CapturePaths, Env, Setup, and the required check list) are NEVER overlaid
+// from the patchset and always remain anchored to HEAD.
+func (d *checkDispatcher) overlayApprovedPatchsetBuild(
+	ctx context.Context,
+	cs *corev1.Changeset,
+	slice *corev1.Slice,
+	patchset *corev1.Patchset,
+	checkRun *corev1.CheckRun,
+	spec checks.CheckSpec,
+) checks.CheckSpec {
+	if d == nil || d.Repository == nil || d.ObjectStore == nil || cs == nil || slice == nil || slice.GetRef() == nil || patchset == nil {
+		return spec
+	}
+	resultTreeID := strings.TrimSpace(patchset.GetResultTreeId())
+	if resultTreeID == "" {
+		return spec
+	}
+	if !d.patchsetApprovedForSensitiveCIConfig(ctx, cs, slice, patchset) {
+		return spec
+	}
+	headCommitID, err := targetRefHeadCommitID(ctx, d.Repository, cs)
+	if err != nil {
+		return spec
+	}
+	touched, err := patchsetTouchedGitslicePathAt(ctx, d.Repository, headCommitID, patchset)
+	if err != nil || touched == "" {
+		return spec
+	}
+	account := strings.TrimSpace(slice.GetRef().GetAccount())
+	if account == "" {
+		return spec
+	}
+	checkName := strings.TrimSpace(spec.Name)
+	if checkName == "" && checkRun != nil {
+		checkName = strings.TrimSpace(checkRun.GetCheckName())
+	}
+	if checkName == "" {
+		return spec
+	}
+
+	automationID := ""
+	folder := ""
+	if d.Automations != nil && checkRun != nil && strings.TrimSpace(checkRun.GetAutomationRunId()) != "" {
+		if autoRun, err := d.Automations.GetAutomationRun(ctx, checkRun.GetAutomationRunId()); err == nil && autoRun != nil {
+			automationID = strings.TrimSpace(autoRun.AutomationID)
+			folder = strings.TrimSpace(autoRun.Folder)
+		}
+	}
+	if folder == "" {
+		folder = automations.FolderOf(account, checkName)
+	}
+
+	files := TreeFiles{Repository: d.Repository, Objects: d.ObjectStore}
+	matches, _, err := automations.List(ctx, files, resultTreeID, account, folder)
+	if err != nil {
+		return spec
+	}
+	var matched *automations.Match
+	for i := range matches {
+		m := matches[i]
+		if m.Automation.Action.Kind != automations.ActionBash || m.Automation.Action.Bash == nil {
+			continue
+		}
+		if (automationID != "" && m.ID == automationID) || m.ID == checkName {
+			matched = &matches[i]
+			break
+		}
+		for _, c := range m.Automation.Checks {
+			if automations.CheckID(m.ID, c) == checkName {
+				matched = &matches[i]
+				break
+			}
+		}
+		if matched != nil {
+			break
+		}
+	}
+	if matched == nil || matched.Automation.Action.Bash.Build == nil {
+		return spec
+	}
+
+	psSpec := automationspec.BashToCheckSpec(
+		account,
+		matched.Folder,
+		spec.Name,
+		"",
+		0,
+		matched.Automation.Action.Bash,
+		nil,
+		false,
+	)
+	if psSpec.Build == nil {
+		return spec
+	}
+	spec.Build = psSpec.Build
+	spec.Image = ""
+	if ctxDir := strings.TrimSpace(psSpec.Build.ContextDir); ctxDir != "" {
+		spec.MaterializePaths = ensureBuildContextMaterializePath(spec.MaterializePaths, ctxDir)
+	}
+	return spec
+}
+
+func ensureBuildContextMaterializePath(existing []string, contextDir string) []string {
+	ctxDir := path.Clean("/" + strings.TrimSpace(contextDir))
+	if ctxDir == "" {
+		return existing
+	}
+	for _, p := range existing {
+		cleaned := path.Clean("/" + strings.TrimSpace(p))
+		if cleaned == "/" || cleaned == ctxDir {
+			return existing
+		}
+	}
+	out := make([]string, 0, len(existing)+1)
+	out = append(out, existing...)
+	out = append(out, ctxDir)
+	return out
+}
+
 func (d *checkDispatcher) enqueueCheckRun(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, spec checks.CheckSpec, daemonID string, prior *corev1.CheckRun, cancelReason string) (*corev1.CheckRun, error) {
 	if d.patchsetApprovedForGitsliceSecrets(ctx, cs, slice, patchset) {
 		if _, err := d.secretsForChecks(ctx, slice.GetRef().GetAccount(), []checks.CheckSpec{spec}); err != nil {

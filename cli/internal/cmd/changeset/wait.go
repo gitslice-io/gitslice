@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -236,32 +237,41 @@ func RetrySubmitWhileChecksPending(
 }
 
 type watchedChangesetChecks struct {
-	patchsetID string
-	required   map[string]bool
-	loaded     bool
+	patchsetID    string
+	handle        string
+	required      map[string]bool
+	ciApproval    *corev1.PatchsetCIApprovalStatus
+	ciHintPrinted bool
+	loaded        bool
 }
 
 // CheckProgressWatch streams check-run state transitions and fails fast (or
 // waits for all in-flight required checks when WaitAll is set) on failure.
 type CheckProgressWatch struct {
-	out           io.Writer
-	startedAt     time.Time
-	WaitAll       bool
-	LocalRequired func(context.Context, *corev1.Changeset) map[string]bool
-	AuthContext   func(context.Context, workspace.UserConfig) context.Context
-	meta          map[string]*watchedChangesetChecks
-	seen          map[string]map[string]string // changesetID -> checkName -> last status
-	LastFailed    *corev1.CheckRun
-	FailedRuns    []*corev1.CheckRun
+	out            io.Writer
+	startedAt      time.Time
+	WaitAll        bool
+	LocalRequired  func(context.Context, *corev1.Changeset) map[string]bool
+	AuthContext    func(context.Context, workspace.UserConfig) context.Context
+	meta           map[string]*watchedChangesetChecks
+	seen           map[string]map[string]string           // changesetID -> checkName -> last status
+	latestRuns     map[string]map[string]*corev1.CheckRun // changesetID -> checkName -> latest run
+	latestRequired map[string]map[string]bool             // changesetID -> required check names
+	observed       map[string]bool                        // changesetID -> observed at least one snapshot
+	LastFailed     *corev1.CheckRun
+	FailedRuns     []*corev1.CheckRun
 }
 
 // NewCheckProgressWatch creates a CheckProgressWatch writing progress lines to out.
 func NewCheckProgressWatch(out io.Writer) *CheckProgressWatch {
 	return &CheckProgressWatch{
-		out:       out,
-		startedAt: time.Now(),
-		meta:      map[string]*watchedChangesetChecks{},
-		seen:      map[string]map[string]string{},
+		out:            out,
+		startedAt:      time.Now(),
+		meta:           map[string]*watchedChangesetChecks{},
+		seen:           map[string]map[string]string{},
+		latestRuns:     map[string]map[string]*corev1.CheckRun{},
+		latestRequired: map[string]map[string]bool{},
+		observed:       map[string]bool{},
 	}
 }
 
@@ -271,6 +281,9 @@ func (w *CheckProgressWatch) Poll(ctx context.Context, conn *grpc.ClientConn, cf
 		return nil
 	}
 	callCtx := (Deps{AuthContext: w.AuthContext}).authContext(ctx, cfg)
+	if w.meta == nil {
+		w.meta = map[string]*watchedChangesetChecks{}
+	}
 	meta := w.meta[changesetID]
 	if meta == nil {
 		meta = &watchedChangesetChecks{required: map[string]bool{}}
@@ -278,9 +291,15 @@ func (w *CheckProgressWatch) Poll(ctx context.Context, conn *grpc.ClientConn, cf
 	}
 	if !meta.loaded {
 		meta.loaded = true
+		meta.handle = clibase.FirstNonEmpty(model.ShortChangesetID(changesetID), changesetID)
 		if cs, err := corev1.NewChangesetServiceClient(conn).GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: changesetID}); err == nil && cs != nil {
 			meta.patchsetID = cs.GetCurrentPatchsetId()
-			if req := CurrentPatchsetSubmitRequirements(cs); req != nil {
+			meta.handle = clibase.FirstNonEmpty(DisplayChangesetID(cs), meta.handle)
+			meta.ciApproval = cs.GetCiApprovalStatus()
+			for _, req := range []*corev1.SubmitRequirements{cs.GetSubmitRequirements(), CurrentPatchsetSubmitRequirements(cs)} {
+				if req == nil {
+					continue
+				}
 				for _, name := range req.GetRequiredChecks() {
 					if trimmed := strings.TrimSpace(name); trimmed != "" {
 						meta.required[trimmed] = true
@@ -294,6 +313,12 @@ func (w *CheckProgressWatch) Poll(ctx context.Context, conn *grpc.ClientConn, cf
 			}
 		}
 	}
+	if !meta.ciHintPrinted && w.out != nil {
+		if hint := formatCIApprovalHint(meta.handle, meta.ciApproval); hint != "" {
+			meta.ciHintPrinted = true
+			fmt.Fprintln(w.out, hint)
+		}
+	}
 	res, err := corev1.NewCheckServiceClient(conn).ListCheckRuns(callCtx, &corev1.ListCheckRunsRequest{
 		ChangesetId: changesetID,
 		PatchsetId:  meta.patchsetID,
@@ -304,11 +329,166 @@ func (w *CheckProgressWatch) Poll(ctx context.Context, conn *grpc.ClientConn, cf
 	return w.Observe(changesetID, pendingCheck, meta.required, mcpserver.LatestPatchsetCheckRuns(res.GetRuns(), meta.patchsetID))
 }
 
+// CIApprovalHint returns an actionable hint if changesetID is waiting for CI
+// approval, or "" otherwise.
+func (w *CheckProgressWatch) CIApprovalHint(changesetID string) string {
+	if w == nil || strings.TrimSpace(changesetID) == "" {
+		return ""
+	}
+	meta := w.meta[changesetID]
+	if meta == nil {
+		return ""
+	}
+	handle := clibase.FirstNonEmpty(meta.handle, model.ShortChangesetID(changesetID), changesetID)
+	return formatCIApprovalHint(handle, meta.ciApproval)
+}
+
+func formatCIApprovalHint(handle string, status *corev1.PatchsetCIApprovalStatus) string {
+	if status == nil || !status.GetRequired() || status.GetApproved() {
+		return ""
+	}
+	cmd := fmt.Sprintf("gs auto approve-ci %s", handle)
+	if status.GetTouchesSensitiveConfig() || strings.TrimSpace(status.GetSensitivePath()) != "" {
+		return fmt.Sprintf("waiting for account admin CI approval — run '%s'", cmd)
+	}
+	return fmt.Sprintf("waiting for CI approval — run '%s'", cmd)
+}
+
+// RequiredSummary returns a concise one-line status of required checks for
+// changesetID (for example "7/12 passed; running: src/e2e-cli, src/test"), or
+// "" when no check snapshot has been observed yet.
+func (w *CheckProgressWatch) RequiredSummary(changesetID string) string {
+	if w == nil || strings.TrimSpace(changesetID) == "" {
+		return ""
+	}
+	runs := w.latestRuns[changesetID]
+	if len(runs) == 0 && !w.observed[changesetID] {
+		return ""
+	}
+	targetSet := map[string]bool{}
+	if meta := w.meta[changesetID]; meta != nil {
+		for name, ok := range meta.required {
+			if ok && strings.TrimSpace(name) != "" {
+				targetSet[strings.TrimSpace(name)] = true
+			}
+		}
+	}
+	for name, ok := range w.latestRequired[changesetID] {
+		if ok && strings.TrimSpace(name) != "" {
+			targetSet[strings.TrimSpace(name)] = true
+		}
+	}
+	if len(targetSet) == 0 {
+		for name := range runs {
+			if strings.TrimSpace(name) != "" {
+				targetSet[strings.TrimSpace(name)] = true
+			}
+		}
+	}
+	if len(targetSet) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(targetSet))
+	for name := range targetSet {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	passed := 0
+	var failed, running, queued, pending []string
+	for _, name := range names {
+		st := ""
+		if run := runs[name]; run != nil {
+			st = strings.ToLower(strings.TrimSpace(run.GetStatus()))
+		}
+		switch {
+		case st == "passed" || st == "skipped":
+			passed++
+		case IsFailedCheckStatus(st) || st == "timed_out":
+			failed = append(failed, name)
+		case st == "running":
+			running = append(running, name)
+		case st == "queued" || st == "pending":
+			queued = append(queued, name)
+		default:
+			pending = append(pending, name)
+		}
+	}
+
+	total := len(names)
+	parts := make([]string, 0, 3)
+	if len(failed) > 0 {
+		if passed > 0 {
+			parts = append(parts, fmt.Sprintf("%d/%d passed", passed, total))
+		}
+		parts = append(parts, "failed: "+formatCheckNameList(failed, 3))
+		if len(running) > 0 {
+			parts = append(parts, "running: "+formatCheckNameList(running, 3))
+		}
+		return strings.Join(parts, "; ")
+	}
+	parts = append(parts, fmt.Sprintf("%d/%d passed", passed, total))
+	switch {
+	case len(running) > 0:
+		parts = append(parts, "running: "+formatCheckNameList(running, 3))
+	case len(queued) > 0:
+		parts = append(parts, "queued: "+formatCheckNameList(queued, 3))
+	case len(pending) > 0:
+		parts = append(parts, "pending: "+formatCheckNameList(pending, 3))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func formatCheckNameList(names []string, limit int) string {
+	if limit <= 0 || len(names) <= limit {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s +%d more", strings.Join(names[:limit], ", "), len(names)-limit)
+}
+
 // Observe inspects a snapshot of check runs, prints transitions, and returns
 // a required_check_failed error when required checks have failed.
 func (w *CheckProgressWatch) Observe(changesetID, pendingCheck string, required map[string]bool, runs []*corev1.CheckRun) error {
+	if w.latestRequired == nil {
+		w.latestRequired = map[string]map[string]bool{}
+	}
+	if w.latestRuns == nil {
+		w.latestRuns = map[string]map[string]*corev1.CheckRun{}
+	}
+	if w.observed == nil {
+		w.observed = map[string]bool{}
+	}
+	reqMap := w.latestRequired[changesetID]
+	if reqMap == nil {
+		reqMap = map[string]bool{}
+		w.latestRequired[changesetID] = reqMap
+	}
+	for name, isReq := range required {
+		if isReq {
+			if trimmed := strings.TrimSpace(name); trimmed != "" {
+				reqMap[trimmed] = true
+			}
+		}
+	}
+	if trimmed := strings.TrimSpace(pendingCheck); trimmed != "" {
+		reqMap[trimmed] = true
+	}
+	latestSnapshot := make(map[string]*corev1.CheckRun, len(runs))
+	for _, run := range runs {
+		if run == nil {
+			continue
+		}
+		if name := strings.TrimSpace(run.GetCheckName()); name != "" {
+			latestSnapshot[name] = run
+		}
+	}
+	w.latestRuns[changesetID] = latestSnapshot
+	w.observed[changesetID] = true
 	if len(runs) == 0 {
 		return nil
+	}
+	if w.seen == nil {
+		w.seen = map[string]map[string]string{}
 	}
 	seen := w.seen[changesetID]
 	if seen == nil {

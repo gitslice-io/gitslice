@@ -16,6 +16,7 @@ import (
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/client/lazyfs"
 	hookcontract "gitslice.io/gitslice/contracts/hooks"
+	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -119,6 +120,9 @@ type Deps struct {
 	CheckAdminOverride bool
 	// CheckOverrideReason records an optional audit reason for `gs cs check --override`.
 	CheckOverrideReason string
+	// AllowSecrets calls CheckService.AllowPatchsetSecrets on the newly created,
+	// updated, or landed patchset using the caller's credentials (--allow).
+	AllowSecrets bool
 	// LocalCI runs containerized local checks before uploading a patchset
 	// (`gs create --local-ci` / `gs modify --local-ci`).
 	LocalCI bool
@@ -560,4 +564,43 @@ func layerViewBaseCommit(view worktree.LayerView) string {
 
 func requireHostCallback(name string) error {
 	return fmt.Errorf("changeset %s handler is not configured", name)
+}
+
+// allowPatchsetSecrets invokes CheckService.AllowPatchsetSecrets for the given
+// changeset and patchset using the caller's credentials, preserving server-side
+// RBAC and account-admin permission checks.
+func allowPatchsetSecrets(
+	app clibase.App,
+	deps Deps,
+	ctx context.Context,
+	opts clibase.Options,
+	conn *grpc.ClientConn,
+	cfg workspace.UserConfig,
+	changesetID, patchsetID string,
+) (*corev1.AllowPatchsetSecretsResponse, error) {
+	changesetID = strings.TrimSpace(changesetID)
+	patchsetID = strings.TrimSpace(patchsetID)
+	if changesetID == "" {
+		return nil, nil
+	}
+	res, err := corev1.NewCheckServiceClient(conn).AllowPatchsetSecrets(
+		deps.authContext(ctx, cfg),
+		&corev1.AllowPatchsetSecretsRequest{
+			ChangesetId: changesetID,
+			PatchsetId:  patchsetID,
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	if !opts.Quiet && !opts.JSONOutput() {
+		label := clibase.FirstNonEmpty(model.ShortChangesetID(changesetID), changesetID)
+		rerunCount := len(res.GetRerunChecks())
+		if rerunCount > 0 {
+			fmt.Fprintf(app.Stdout(), "allowed secrets for %s (re-running %d check(s))\n", label, rerunCount)
+		} else {
+			fmt.Fprintf(app.Stdout(), "allowed secrets for %s\n", label)
+		}
+	}
+	return res, nil
 }

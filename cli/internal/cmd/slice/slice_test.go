@@ -76,6 +76,16 @@ func TestNewCommandStructureAndSchema(t *testing.T) {
 		}
 	}
 
+	// Verify `gs slice show` alias resolves to `slice info` and preserves schema output.
+	infoCmd := seen["info"]
+	if len(infoCmd.Aliases) != 1 || infoCmd.Aliases[0] != "show" {
+		t.Errorf("slice info aliases = %v, want [show]", infoCmd.Aliases)
+	}
+	foundShow, _, err := cmd.Find([]string{"show"})
+	if err != nil || foundShow != infoCmd {
+		t.Errorf("cmd.Find([show]) = (%v, %v), want slice info command", foundShow, err)
+	}
+
 	// Verify schema output types on annotated subcommands.
 	for _, name := range []string{"create", "info", "update", "set-runner"} {
 		got, ok := clibase.SchemaOutputTypeForCommand(seen[name])

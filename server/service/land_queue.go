@@ -41,20 +41,21 @@ import (
 // evicted), and it can be enqueued again.
 
 const (
-	defaultLandMaxBatchSize       = 6
-	maxLandBatchSizeLimit         = 64
-	landBatchConcurrency          = 8
-	defaultLandBatchWindow        = 25 * time.Millisecond
-	defaultLandValidationTimeout  = 5 * time.Minute
-	defaultLandRetainedTerminal   = 1024
-	defaultLandMaxInfraRetries    = 5
-	defaultLandInfraRetryBackoff  = 250 * time.Millisecond
-	defaultLandInfraRetryMaxDelay = 15 * time.Second
-	defaultLandLaneIdleTimeout    = 2 * time.Minute
-	defaultLandLeaseTTL           = 2 * time.Minute
-	defaultLandLeaseRetryBackoff  = 500 * time.Millisecond
-	defaultLandStoreTimeout       = 5 * time.Second
-	defaultLandWaitPollInterval   = 50 * time.Millisecond
+	defaultLandMaxBatchSize         = 6
+	maxLandBatchSizeLimit           = 64
+	landBatchConcurrency            = 8
+	defaultLandBatchWindow          = 25 * time.Millisecond
+	defaultLandValidationTimeout    = 5 * time.Minute
+	defaultLandRetainedTerminal     = 1024
+	defaultLandMaxInfraRetries      = 5
+	defaultLandInfraRetryBackoff    = 250 * time.Millisecond
+	defaultLandInfraRetryMaxDelay   = 15 * time.Second
+	defaultLandPendingChecksBackoff = 2 * time.Second
+	defaultLandLaneIdleTimeout      = 2 * time.Minute
+	defaultLandLeaseTTL             = 2 * time.Minute
+	defaultLandLeaseRetryBackoff    = 500 * time.Millisecond
+	defaultLandStoreTimeout         = 5 * time.Second
+	defaultLandWaitPollInterval     = 50 * time.Millisecond
 )
 
 var (
@@ -232,6 +233,10 @@ type LandQueueConfig struct {
 	// doubles per attempt up to InfraRetryMaxBackoff (defaults 250ms / 15s).
 	InfraRetryBackoff    time.Duration
 	InfraRetryMaxBackoff time.Duration
+	// PendingChecksBackoff controls how long a lane waits before re-checking
+	// an entry that is waiting on in-progress required checks (default 2s, or
+	// InfraRetryBackoff when a custom non-default InfraRetryBackoff is set).
+	PendingChecksBackoff time.Duration
 	// LaneIdleTimeout reaps a lane worker after it has been idle this long
 	// (default 2m; <0 disables reaping).
 	LaneIdleTimeout time.Duration
@@ -274,6 +279,7 @@ func normalizeLandQueueConfig(cfg LandQueueConfig) LandQueueConfig {
 	} else if cfg.MaxInfraRetries < 0 {
 		cfg.MaxInfraRetries = 0
 	}
+	infraDefault := cfg.InfraRetryBackoff <= 0 || cfg.InfraRetryBackoff == defaultLandInfraRetryBackoff
 	if cfg.InfraRetryBackoff <= 0 {
 		cfg.InfraRetryBackoff = defaultLandInfraRetryBackoff
 	}
@@ -282,6 +288,13 @@ func normalizeLandQueueConfig(cfg LandQueueConfig) LandQueueConfig {
 	}
 	if cfg.InfraRetryMaxBackoff < cfg.InfraRetryBackoff {
 		cfg.InfraRetryMaxBackoff = cfg.InfraRetryBackoff
+	}
+	if cfg.PendingChecksBackoff <= 0 {
+		if infraDefault {
+			cfg.PendingChecksBackoff = max(defaultLandPendingChecksBackoff, cfg.InfraRetryBackoff)
+		} else {
+			cfg.PendingChecksBackoff = cfg.InfraRetryBackoff
+		}
 	}
 	if cfg.LaneIdleTimeout == 0 {
 		cfg.LaneIdleTimeout = defaultLandLaneIdleTimeout
@@ -1304,17 +1317,23 @@ func (q *LandQueue) runLane(lane *landLane) {
 				return
 			}
 		}
-		delay := q.runLaneBatchWithLease(lane)
+		delay, wakeable := q.runLaneBatchWithLease(lane)
 		if q.isClosed() {
 			return // cancelRemainingOnShutdown cleans up in-memory state
 		}
-		if delay > 0 && !q.sleep(delay) {
-			return
+		if delay > 0 {
+			if wakeable {
+				if !q.sleepOrWake(lane, delay) {
+					return
+				}
+			} else if !q.sleep(delay) {
+				return
+			}
 		}
 	}
 }
 
-func (q *LandQueue) runLaneBatchWithLease(lane *landLane) time.Duration {
+func (q *LandQueue) runLaneBatchWithLease(lane *landLane) (time.Duration, bool) {
 	if q.cfg.Coordinator != nil {
 		leaseName := storage.LandQueueLeaseName(lane.key.String())
 		acquired, err := q.cfg.Coordinator.TryAcquireLease(q.rootCtx, leaseName, q.leaseOwner, q.cfg.LeaseTTL)
@@ -1322,10 +1341,10 @@ func (q *LandQueue) runLaneBatchWithLease(lane *landLane) time.Duration {
 			if !q.isClosed() {
 				slog.Warn("land queue lane lease acquire failed", "lane", lane.key.String(), "owner", q.leaseOwner, "error", err)
 			}
-			return q.cfg.LeaseRetryBackoff
+			return q.cfg.LeaseRetryBackoff, false
 		}
 		if !acquired {
-			return q.cfg.LeaseRetryBackoff
+			return q.cfg.LeaseRetryBackoff, false
 		}
 		stopRenew := storage.KeepLeaseAlive(q.rootCtx, q.cfg.Coordinator, leaseName, q.leaseOwner, q.cfg.LeaseTTL)
 		defer func() {
@@ -1344,22 +1363,22 @@ func (q *LandQueue) runLaneBatchWithLease(lane *landLane) time.Duration {
 
 	batch := q.nextCompatibleBatch(lane)
 	if len(batch) == 0 {
-		return 0
+		return 0, false
 	}
 	err := q.processBatch(lane, batch, false)
 	if q.isClosed() {
-		return 0
+		return 0, false
 	}
 	var waitErr *landWaitError
 	if errors.As(err, &waitErr) {
-		return q.requeueActiveAfterWait(lane)
+		return q.requeueActiveAfterWait(lane, waitErr.reason), true
 	}
 	var infra *landInfraError
 	if errors.As(err, &infra) {
-		return q.requeueActiveAfterInfraError(lane, infra.err)
+		return q.requeueActiveAfterInfraError(lane, infra.err), false
 	}
 	q.clearActive(lane)
-	return 0
+	return 0, false
 }
 
 type landWaitError struct {
@@ -1368,7 +1387,7 @@ type landWaitError struct {
 
 func (e *landWaitError) Error() string { return e.reason }
 
-func (q *LandQueue) requeueWaitingRecord(lane *landLane, rec *landRecord) {
+func (q *LandQueue) requeueWaitingRecord(lane *landLane, rec *landRecord, reason string) {
 	q.mu.Lock()
 	if rec == nil || rec.entry.State.IsTerminal() {
 		q.mu.Unlock()
@@ -1377,6 +1396,7 @@ func (q *LandQueue) requeueWaitingRecord(lane *landLane, rec *landRecord) {
 	now := time.Now().UTC()
 	rec.entry.State = LandStateQueued
 	rec.entry.BatchID = ""
+	rec.entry.FailureReason = strings.TrimSpace(reason)
 	rec.entry.UpdatedAt = now
 	lane.active = removeLandRecord(lane.active, rec)
 	lane.queued = append(lane.queued, rec)
@@ -1386,9 +1406,10 @@ func (q *LandQueue) requeueWaitingRecord(lane *landLane, rec *landRecord) {
 	q.persistEntry(snap)
 }
 
-func (q *LandQueue) requeueActiveAfterWait(lane *landLane) time.Duration {
+func (q *LandQueue) requeueActiveAfterWait(lane *landLane, reason string) time.Duration {
 	q.mu.Lock()
 	now := time.Now().UTC()
+	trimmedReason := strings.TrimSpace(reason)
 	var (
 		requeue []*landRecord
 		toSave  []LandEntry
@@ -1400,6 +1421,7 @@ func (q *LandQueue) requeueActiveAfterWait(lane *landLane) time.Duration {
 		}
 		r.entry.State = LandStateQueued
 		r.entry.BatchID = ""
+		r.entry.FailureReason = trimmedReason
 		r.entry.UpdatedAt = now
 		requeue = append(requeue, r)
 		toSave = append(toSave, q.snapshotLocked(r))
@@ -1414,9 +1436,9 @@ func (q *LandQueue) requeueActiveAfterWait(lane *landLane) time.Duration {
 	if len(requeue) == 0 {
 		return 0
 	}
-	delay := q.cfg.InfraRetryBackoff
+	delay := q.cfg.PendingChecksBackoff
 	if delay <= 0 {
-		delay = defaultLandInfraRetryBackoff
+		delay = defaultLandPendingChecksBackoff
 	}
 	return delay
 }
@@ -1483,6 +1505,23 @@ func (q *LandQueue) sleep(d time.Duration) bool {
 		return false
 	case <-q.rootCtx.Done():
 		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// sleepOrWake waits d, until the lane is woken by new work, or until the queue
+// closes; it reports false on close.
+func (q *LandQueue) sleepOrWake(lane *landLane, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-q.closingCh:
+		return false
+	case <-q.rootCtx.Done():
+		return false
+	case <-lane.wake:
+		return true
 	case <-timer.C:
 		return true
 	}
@@ -1613,6 +1652,12 @@ func (q *LandQueue) requeueActiveAfterInfraError(lane *landLane, cause error) ti
 func (q *LandQueue) nextCompatibleBatch(lane *landLane) []*landRecord {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	// Drain any stale wakeup signal under q.mu so sleepOrWake only returns early
+	// for work enqueued after this batch is selected.
+	select {
+	case <-lane.wake:
+	default:
+	}
 	if len(lane.queued) == 0 || q.closed {
 		return nil
 	}

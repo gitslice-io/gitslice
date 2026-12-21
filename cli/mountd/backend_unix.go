@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"gitslice.io/gitslice/client/fusefs"
@@ -382,8 +383,36 @@ func wrapFUSEMountError(dir, goos string, err error) error {
 	if errors.Is(err, fusefs.ErrMountTimeout) {
 		return NewError("mount_timeout", "mounting "+dir+" did not finish in "+fusefs.DefaultMountTimeout.String(), MountTimeoutHint(goos))
 	}
+	if goos == "linux" && isLinuxFUSEUnavailableError(err) {
+		hint := "Lazy mounts require /dev/fuse and FUSE privileges (fusermount3 from package fuse3), which are often unavailable inside containers or sandboxes. Use an eager checkout instead: run `gs init <slice> [dir]` without `--lazy` (or pass `--eager` for large slices)."
+		return NewError("mount_failed", "cannot mount "+dir+": "+err.Error(), hint)
+	}
 	hint := "gs mount needs FUSE: on Linux /dev/fuse and fusermount3 (package fuse3), on macOS local NFSv3 (default) or macFUSE (--backend fuse). Without it, use gs init."
 	return NewError("mount_failed", "cannot mount "+dir+": "+err.Error(), hint)
+}
+
+func isLinuxFUSEUnavailableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EPERM) ||
+		errors.Is(err, syscall.EACCES) ||
+		errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"operation not permitted",
+		"permission denied",
+		"no such file or directory",
+		"fusermount",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func wrapNFSMountError(dir string, err error) error {

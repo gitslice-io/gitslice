@@ -136,6 +136,13 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 	if err := deps.writeWorkspaceState(app, state); err != nil {
 		return err
 	}
+	secretsAllowed := false
+	if deps.AllowSecrets {
+		if _, err := allowPatchsetSecrets(app, deps, ctx, opts, conn, cfg, cs.Id, patchset.Id); err != nil {
+			return err
+		}
+		secretsAllowed = true
+	}
 	convOut, err := maybeAttachOrAdvanceConversation(app, deps, ctx, opts, conn, cfg, cs.Id, patchset)
 	if err != nil {
 		return err
@@ -165,6 +172,7 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 			WebURL:          webURL,
 			OverlapWarnings: warnings,
 			Conversation:    convOut,
+			SecretsAllowed:  secretsAllowed,
 		})
 	}
 	if opts.Quiet {
@@ -674,6 +682,13 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 	if err := deps.writeWorkspaceState(app, state); err != nil {
 		return err
 	}
+	secretsAllowed := false
+	if deps.AllowSecrets {
+		if _, err := allowPatchsetSecrets(app, deps, ctx, opts, conn, cfg, cs.Id, patchset.Id); err != nil {
+			return err
+		}
+		secretsAllowed = true
+	}
 	convOut, err := maybeAttachOrAdvanceConversation(app, deps, ctx, opts, conn, cfg, cs.Id, patchset)
 	if err != nil {
 		return err
@@ -719,6 +734,7 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		WebURL:          link,
 		OverlapWarnings: warnings,
 		Conversation:    convOut,
+		SecretsAllowed:  secretsAllowed,
 	}
 	var submitErr error
 	if submit.Enabled {

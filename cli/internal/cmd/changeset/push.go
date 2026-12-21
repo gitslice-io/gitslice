@@ -22,6 +22,7 @@ type PushOptions struct {
 	Root           bool
 	Sibling        bool
 	All            bool
+	AllowSecrets   bool
 	Sync           bool
 	NoRestack      bool
 	NoVerify       bool
@@ -41,6 +42,9 @@ type PushOptions struct {
 func RunPush(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, pushOpts PushOptions) error {
 	if err := pushOpts.Empty.Validate(); err != nil {
 		return err
+	}
+	if pushOpts.AllowSecrets {
+		deps.AllowSecrets = true
 	}
 
 	forceCreate := pushOpts.New || pushOpts.Root || pushOpts.Sibling || strings.TrimSpace(pushOpts.Parent) != ""
@@ -138,7 +142,9 @@ func RunPush(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 		}
 	}
 
-	return RunLand(app, deps, ctx, opts, "", LandOptions{
+	landDeps := deps
+	landDeps.AllowSecrets = false
+	return RunLand(app, landDeps, ctx, opts, "", LandOptions{
 		NoPush:           true,
 		Wait:             pushOpts.Wait,
 		NoWatch:          pushOpts.NoWatch,

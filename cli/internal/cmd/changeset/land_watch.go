@@ -124,7 +124,9 @@ func waitForLandEntry(
 	waitCfg := resolveWaitConfig(deps.ChangesetWait)
 	deadline := time.Now().Add(timeout)
 	entry := initial
-	lastState := entry.GetState()
+	lastPrintedState := strings.ToLower(strings.TrimSpace(entry.GetState()))
+	seenValidating := lastPrintedState == "validating"
+	lastSummary := ""
 	lastPendingCheck := ""
 	step := 0
 
@@ -208,10 +210,28 @@ func waitForLandEntry(
 		}
 		entry = next
 		pollChecks(entry)
-		if entry.GetState() != lastState && progressOut != nil {
+		if progressOut != nil {
+			state := strings.ToLower(strings.TrimSpace(entry.GetState()))
 			label := clibase.FirstNonEmpty(entry.GetChangesetHandle(), model.ShortChangesetID(changesetID), changesetID)
-			fmt.Fprintf(progressOut, "land %s: %s\n", label, entry.GetState())
-			lastState = entry.GetState()
+			summary := progress.RequiredSummary(changesetID)
+			embeddedSummary := false
+			if shouldPrintLandStateTransition(lastPrintedState, state, seenValidating) {
+				if state == "validating" && summary != "" {
+					fmt.Fprintf(progressOut, "land %s: %s (%s)\n", label, entry.GetState(), summary)
+					lastSummary = summary
+					embeddedSummary = true
+				} else {
+					fmt.Fprintf(progressOut, "land %s: %s\n", label, entry.GetState())
+				}
+				lastPrintedState = state
+				if state == "validating" {
+					seenValidating = true
+				}
+			}
+			if !embeddedSummary && !isTerminalLandState(state) && state != "landing" && summary != "" && summary != lastSummary {
+				fmt.Fprintf(progressOut, "checks %s: %s\n", label, summary)
+				lastSummary = summary
+			}
 		}
 	}
 
@@ -224,6 +244,21 @@ func waitForLandEntry(
 		}
 	}
 	return entry, nil
+}
+
+func shouldPrintLandStateTransition(prevState, nextState string, seenValidating bool) bool {
+	prev := strings.ToLower(strings.TrimSpace(prevState))
+	next := strings.ToLower(strings.TrimSpace(nextState))
+	if next == "" || next == prev {
+		return false
+	}
+	if isTerminalLandState(next) || next == "failed" || next == "bisecting" || next == "landing" {
+		return true
+	}
+	if seenValidating && (next == "queued" || next == "validating") {
+		return false
+	}
+	return true
 }
 
 func retryFailedBeforeLand(

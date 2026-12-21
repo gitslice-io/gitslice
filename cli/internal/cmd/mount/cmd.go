@@ -354,7 +354,7 @@ them all; gs mount discard deletes one.`,
 	restoreAll := false
 	restoreCmd := &cobra.Command{
 		Use:   "restore <path>... | --all",
-		Short: "Drop local edits in a lazy workspace, so the base shows again",
+		Short: "Drop local edits in a workspace, so the base shows again",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return RunRestore(app, deps, cmd.Context(), *opts, args, restoreAll)

@@ -203,6 +203,65 @@ func (d *checkDispatcher) patchsetApprovedForGitsliceSecrets(ctx context.Context
 	return false
 }
 
+// patchsetApprovedForSensitiveCIConfig reports whether an account admin/owner
+// has authorized sensitive CI configuration changes on patchset (as the
+// patchset author, via AllowPatchsetSecrets, via ApprovePatchsetCI, or via an
+// independent patchset approval). Always fails closed when auth or slice
+// context is unavailable, and never accepts slice-only admins or writers.
+func (d *checkDispatcher) patchsetApprovedForSensitiveCIConfig(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset) bool {
+	if d == nil || d.Auth == nil || slice == nil || slice.GetRef() == nil || patchset == nil {
+		return false
+	}
+	account := strings.TrimSpace(slice.GetRef().GetAccount())
+	if account == "" {
+		return false
+	}
+	isAccountAdmin := func(subjectID string) bool {
+		subjectID = strings.TrimSpace(subjectID)
+		if subjectID == "" {
+			return false
+		}
+		ok, err := canAuthorizeAccount(ctx, d.Auth, subjectID, account, authz.ActionAdmin)
+		return err == nil && ok
+	}
+	patchsetAuthor := strings.TrimSpace(patchset.GetAuthor())
+	if patchsetAuthor == "" && cs != nil {
+		patchsetAuthor = strings.TrimSpace(cs.GetAuthor())
+	}
+	if patchsetAuthor != "" && isAccountAdmin(patchsetAuthor) {
+		return true
+	}
+	if d.Checks != nil && cs != nil {
+		if allowance, err := d.Checks.GetPatchsetSecretAllowance(ctx, cs.GetId(), patchset.GetId()); err == nil {
+			if isAccountAdmin(allowance.AllowedBySubjectID) {
+				return true
+			}
+		}
+		if allowance, err := d.Checks.GetPatchsetCIAllowance(ctx, cs.GetId(), patchset.GetId()); err == nil {
+			if isAccountAdmin(allowance.AllowedBySubjectID) {
+				return true
+			}
+		}
+	}
+	if d.Changesets == nil || cs == nil {
+		return false
+	}
+	approvers, err := d.Changesets.ApprovalSubjects(ctx, cs.GetId(), patchset.GetId())
+	if err != nil {
+		return false
+	}
+	for _, subjectID := range approvers {
+		subjectID = strings.TrimSpace(subjectID)
+		if subjectID == "" || subjectID == patchsetAuthor || (patchsetAuthor == "" && subjectID == strings.TrimSpace(cs.GetAuthor())) {
+			continue
+		}
+		if isAccountAdmin(subjectID) {
+			return true
+		}
+	}
+	return false
+}
+
 // checkSecretFolder is the folder whose secrets a check gets: the folder of
 // the checks.yaml that defines it, read from its id ("<dir>/<name>", or
 // "<name>" at the root) as a path in the account.

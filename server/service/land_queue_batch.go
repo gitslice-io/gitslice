@@ -58,13 +58,14 @@ func (q *LandQueue) processBatch(lane *landLane, batch []*landRecord, bisecting 
 		reason = "speculative batch validation failed"
 	}
 	if res.PendingChecks {
+		q.undoValidationAttempt(stillActive)
 		if culpritID := strings.TrimSpace(res.FailedChangesetID); culpritID != "" && len(stillActive) > 1 {
 			if idx := findRecordByChangeset(stillActive, culpritID); idx >= 0 {
 				waiting := stillActive[idx]
 				rest := make([]*landRecord, 0, len(stillActive)-1)
 				rest = append(rest, stillActive[:idx]...)
 				rest = append(rest, stillActive[idx+1:]...)
-				q.requeueWaitingRecord(lane, waiting)
+				q.requeueWaitingRecord(lane, waiting, reason)
 				return q.processBatch(lane, rest, bisecting)
 			}
 		}
@@ -139,6 +140,7 @@ func (q *LandQueue) prepareLandTasks(lane *landLane, batchID string, batch []*la
 		}
 		rec.entry.State = LandStateLanding
 		rec.entry.BatchID = batchID
+		rec.entry.FailureReason = ""
 		rec.entry.UpdatedAt = now
 		snap := q.snapshotLocked(rec)
 		landCtx := context.Context(q.rootCtx)
@@ -314,6 +316,16 @@ func (q *LandQueue) endValidation(lane *landLane) {
 	q.mu.Lock()
 	lane.cancelCur = nil
 	lane.validating = nil
+	q.mu.Unlock()
+}
+
+func (q *LandQueue) undoValidationAttempt(records []*landRecord) {
+	q.mu.Lock()
+	for _, rec := range records {
+		if rec != nil && !rec.entry.State.IsTerminal() && rec.entry.ValidationAttempts > 0 {
+			rec.entry.ValidationAttempts--
+		}
+	}
 	q.mu.Unlock()
 }
 

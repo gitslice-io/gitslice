@@ -1544,3 +1544,197 @@ func TestLandQueueMultiReplicaLeaseExclusionAndClusterReads(t *testing.T) {
 	}
 	landCountsMu.Unlock()
 }
+
+func TestLandQueuePendingChecksBackoffAndValidationAttempts(t *testing.T) {
+	t.Run("config_defaults", func(t *testing.T) {
+		def := normalizeLandQueueConfig(LandQueueConfig{})
+		if def.PendingChecksBackoff != defaultLandPendingChecksBackoff {
+			t.Fatalf("default PendingChecksBackoff = %v, want %v", def.PendingChecksBackoff, defaultLandPendingChecksBackoff)
+		}
+		defExplicitInfra := normalizeLandQueueConfig(LandQueueConfig{InfraRetryBackoff: defaultLandInfraRetryBackoff})
+		if defExplicitInfra.PendingChecksBackoff != defaultLandPendingChecksBackoff {
+			t.Fatalf("PendingChecksBackoff with default InfraRetryBackoff = %v, want %v", defExplicitInfra.PendingChecksBackoff, defaultLandPendingChecksBackoff)
+		}
+		fastTest := normalizeLandQueueConfig(LandQueueConfig{InfraRetryBackoff: 10 * time.Millisecond})
+		if fastTest.PendingChecksBackoff != 10*time.Millisecond {
+			t.Fatalf("PendingChecksBackoff with custom 10ms InfraRetryBackoff = %v, want 10ms", fastTest.PendingChecksBackoff)
+		}
+		explicit := normalizeLandQueueConfig(LandQueueConfig{
+			InfraRetryBackoff:    10 * time.Millisecond,
+			PendingChecksBackoff: 500 * time.Millisecond,
+		})
+		if explicit.PendingChecksBackoff != 500*time.Millisecond {
+			t.Fatalf("explicit PendingChecksBackoff = %v, want 500ms", explicit.PendingChecksBackoff)
+		}
+	})
+
+	t.Run("does_not_inflate_validation_attempts_and_preserves_waiting_reason", func(t *testing.T) {
+		const waitReason = `waiting for required check "src/test" (running)`
+		var calls atomic.Int32
+		checkedQueued := make(chan struct{})
+		releasePass := make(chan struct{})
+		var observedOnce sync.Once
+
+		validator := BatchValidatorFunc(func(_ context.Context, _ LandQueueKey, batch []LandEntry) (BatchValidationResult, error) {
+			n := calls.Add(1)
+			if n <= 5 {
+				return BatchValidationResult{
+					Passed:            false,
+					PendingChecks:     true,
+					FailedChangesetID: batch[0].ChangesetID,
+					FailureReason:     waitReason,
+				}, nil
+			}
+			if n == 6 {
+				observedOnce.Do(func() { close(checkedQueued) })
+				<-releasePass
+				return BatchValidationResult{
+					Passed:            false,
+					PendingChecks:     true,
+					FailedChangesetID: batch[0].ChangesetID,
+					FailureReason:     waitReason,
+				}, nil
+			}
+			return BatchValidationResult{Passed: true}, nil
+		})
+
+		q := NewLandQueue(validator, nil, LandQueueConfig{
+			MaxBatchSize:         4,
+			BatchWindow:          -1,
+			PendingChecksBackoff: 5 * time.Millisecond,
+		})
+		defer q.Close(context.Background())
+
+		ctx := context.Background()
+		if _, err := q.Enqueue(ctx, LandRequest{
+			Account:       "acme",
+			Slice:         "pending-checks",
+			ChangesetID:   "cs-wait",
+			EditedPaths:   []string{"/acme/a.go"},
+			WaitForChecks: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Wait until at least 5 pending-check retries have completed.
+		select {
+		case <-checkedQueued:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for pending-check retries (calls=%d)", calls.Load())
+		}
+
+		mid, err := q.Status("cs-wait")
+		if err != nil {
+			t.Fatalf("Status(cs-wait): %v", err)
+		}
+		if mid.ValidationAttempts > 1 {
+			t.Fatalf("ValidationAttempts inflated to %d across %d pending-check polls, want <= 1", mid.ValidationAttempts, calls.Load())
+		}
+		if mid.FailureReason != waitReason {
+			t.Fatalf("FailureReason while waiting = %q, want %q", mid.FailureReason, waitReason)
+		}
+
+		close(releasePass)
+
+		wctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		fin, err := q.Wait(wctx, "cs-wait")
+		if err != nil {
+			t.Fatalf("Wait(cs-wait): %v", err)
+		}
+		if fin.State != LandStateLanded {
+			t.Fatalf("final state = %+v, want landed", fin)
+		}
+		if fin.ValidationAttempts != 1 {
+			t.Fatalf("final ValidationAttempts = %d after %d pending-check polls, want 1", fin.ValidationAttempts, calls.Load())
+		}
+		if fin.FailureReason != "" {
+			t.Fatalf("final FailureReason = %q, want empty after landing", fin.FailureReason)
+		}
+	})
+
+	t.Run("multi_entry_batch_requeues_waiting_without_inflating_attempts", func(t *testing.T) {
+		var readyToPass atomic.Bool
+		var waitChecks atomic.Int32
+		allQueued := make(chan struct{})
+		var gateOnce sync.Once
+
+		validator := BatchValidatorFunc(func(_ context.Context, _ LandQueueKey, batch []LandEntry) (BatchValidationResult, error) {
+			gateOnce.Do(func() { <-allQueued })
+			for _, e := range batch {
+				if e.ChangesetID == "cs-wait" && !readyToPass.Load() {
+					waitChecks.Add(1)
+					return BatchValidationResult{
+						Passed:            false,
+						PendingChecks:     true,
+						FailedChangesetID: "cs-wait",
+						FailureReason:     `waiting for required check "src/e2e" (running)`,
+					}, nil
+				}
+			}
+			return BatchValidationResult{Passed: true}, nil
+		})
+
+		q := NewLandQueue(validator, nil, LandQueueConfig{
+			MaxBatchSize:         4,
+			BatchWindow:          20 * time.Millisecond,
+			PendingChecksBackoff: 5 * time.Millisecond,
+		})
+		defer q.Close(context.Background())
+
+		ctx := context.Background()
+		if _, err := q.Enqueue(ctx, LandRequest{
+			Account:       "acme",
+			Slice:         "pending-multi",
+			ChangesetID:   "cs-wait",
+			EditedPaths:   []string{"/acme/wait.go"},
+			WaitForChecks: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.Enqueue(ctx, LandRequest{
+			Account:     "acme",
+			Slice:       "pending-multi",
+			ChangesetID: "cs-ready",
+			EditedPaths: []string{"/acme/ready.go"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		close(allQueued)
+
+		wctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		stReady, err := q.Wait(wctx, "cs-ready")
+		if err != nil || stReady.State != LandStateLanded {
+			t.Fatalf("cs-ready = %+v, err=%v, want landed", stReady, err)
+		}
+		if stReady.ValidationAttempts != 1 {
+			t.Fatalf("cs-ready ValidationAttempts = %d, want 1", stReady.ValidationAttempts)
+		}
+
+		// Wait for cs-wait to cycle through a few pending polls while queued.
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && waitChecks.Load() < 3 {
+			time.Sleep(5 * time.Millisecond)
+		}
+		stWaiting, err := q.Status("cs-wait")
+		if err != nil {
+			t.Fatalf("Status(cs-wait): %v", err)
+		}
+		if stWaiting.FailureReason != `waiting for required check "src/e2e" (running)` {
+			t.Fatalf("cs-wait FailureReason = %q, want waiting reason", stWaiting.FailureReason)
+		}
+
+		readyToPass.Store(true)
+		stWaitDone, err := q.Wait(wctx, "cs-wait")
+		if err != nil || stWaitDone.State != LandStateLanded {
+			t.Fatalf("cs-wait final = %+v, err=%v, want landed", stWaitDone, err)
+		}
+		if stWaitDone.ValidationAttempts != 1 {
+			t.Fatalf("cs-wait ValidationAttempts = %d, want 1", stWaitDone.ValidationAttempts)
+		}
+		if stWaitDone.FailureReason != "" {
+			t.Fatalf("cs-wait FailureReason = %q, want empty", stWaitDone.FailureReason)
+		}
+	})
+}

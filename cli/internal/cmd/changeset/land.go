@@ -32,6 +32,7 @@ type LandOptions struct {
 	AutoMerge        bool
 	WaitForChecks    bool
 	RetryFailed      bool
+	AllowSecrets     bool
 	PushedBeforeLand bool
 	SuppressOutput   bool
 }
@@ -58,6 +59,7 @@ type LandQueueEntryOutput struct {
 	RerunChecks      []RerunCheckSummary      `json:"rerun_checks,omitempty"`
 	RerunAutomations []RerunAutomationSummary `json:"rerun_automations,omitempty"`
 	SkippedReruns    []SkippedRerunSummary    `json:"skipped_reruns,omitempty"`
+	SecretsAllowed   bool                     `json:"secrets_allowed,omitempty"`
 }
 
 // LandQueueListOutput is the structured JSON output for `gs land --list`.
@@ -128,6 +130,9 @@ func RunLand(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 	if landOpts.RetryFailed && modeCount > 0 {
 		return clibase.UserError("invalid_args", "--retry-failed cannot be used with --status, --list, or --cancel", "Usage: gs land [changeset] --retry-failed [--wait] [--watch-timeout 15m]")
 	}
+	if (landOpts.AllowSecrets || deps.AllowSecrets) && modeCount > 0 {
+		return clibase.UserError("invalid_args", "--allow cannot be used with --status, --list, or --cancel", "Usage: gs land [changeset] --allow [--wait] [--watch-timeout 15m]")
+	}
 	if landOpts.Wait && landOpts.NoWatch {
 		return clibase.UserError("invalid_args", "cannot use --wait and --no-watch together", "Pass --wait (or --watch-timeout) to block until landed, or --no-watch to enqueue and return immediately.")
 	}
@@ -165,7 +170,9 @@ func RunLandEntry(app clibase.App, deps Deps, ctx context.Context, opts clibase.
 
 	pushed := landOpts.PushedBeforeLand
 	if !landOpts.NoPush {
-		didPush, err := autoPushDirtyWorkspaceBeforeLand(app, deps, ctx, opts, requestedID, landOpts.Message)
+		pushDeps := deps
+		pushDeps.AllowSecrets = false
+		didPush, err := autoPushDirtyWorkspaceBeforeLand(app, pushDeps, ctx, opts, requestedID, landOpts.Message)
 		if err != nil {
 			return LandQueueEntryOutput{}, err
 		}
@@ -207,6 +214,18 @@ func RunLandEntry(app clibase.App, deps Deps, ctx context.Context, opts clibase.
 		if hasConflicts && conflictState.ChangesetID == cs.Id && (conflictState.PatchsetID == "" || conflictState.PatchsetID == expectedPatchsetID) {
 			return LandQueueEntryOutput{}, clibase.UserError("unresolved_conflicts", "workspace has unresolved sync conflicts", "Resolve conflicts and run gs push before landing.")
 		}
+	}
+
+	secretsAllowed := false
+	if landOpts.AllowSecrets || deps.AllowSecrets {
+		allowOpts := opts
+		if landOpts.SuppressOutput {
+			allowOpts.Quiet = true
+		}
+		if _, err := allowPatchsetSecrets(app, deps, ctx, allowOpts, conn, cfg, cs.Id, expectedPatchsetID); err != nil {
+			return LandQueueEntryOutput{}, err
+		}
+		secretsAllowed = true
 	}
 
 	var retryRes RetryFailedResult
@@ -252,6 +271,7 @@ func RunLandEntry(app clibase.App, deps Deps, ctx context.Context, opts clibase.
 				RerunChecks:      retryRes.Checks,
 				RerunAutomations: retryRes.Automations,
 				SkippedReruns:    retryRes.Skipped,
+				SecretsAllowed:   secretsAllowed,
 			}
 			return out, nil
 		}
@@ -273,6 +293,7 @@ func RunLandEntry(app clibase.App, deps Deps, ctx context.Context, opts clibase.
 	out.RerunChecks = retryRes.Checks
 	out.RerunAutomations = retryRes.Automations
 	out.SkippedReruns = retryRes.Skipped
+	out.SecretsAllowed = secretsAllowed
 
 	if !landOpts.SuppressOutput {
 		if err := writeLandEntryOutput(app, opts, out, false); err != nil {

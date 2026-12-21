@@ -380,3 +380,208 @@ func TestTopLevelSubmitWaitAndNoWatchFlags(t *testing.T) {
 		t.Fatalf("expected 1 SubmitChangeset call, got %d", len(srv.submitCalls))
 	}
 }
+
+func TestTopLevelLandWaitCollapsesQueuedValidatingFlapsAndShowsInlineCheckProgress(t *testing.T) {
+	srv := newFakeLandWatchServer()
+	srv.changesets["cs_1000000001"] = &corev1.Changeset{
+		Id:                "cs_1000000001",
+		AuthoringSlice:    &corev1.SliceRef{Account: "acme", Slice: "app"},
+		TargetRef:         "refs/global/main",
+		Status:            "draft",
+		CurrentPatchsetId: "ps_1",
+		SubmitRequirements: &corev1.SubmitRequirements{
+			RequiredChecks: []string{"src/a", "src/b", "src/c", "src/d", "src/e"},
+		},
+		Patchsets: []*corev1.Patchset{
+			{Id: "ps_1", Number: 1},
+		},
+	}
+
+	// Simulate repeated server-side queued <-> validating flaps while checks progress.
+	srv.statusSeq = []*corev1.LandQueueEntry{
+		{Id: "lq_1", ChangesetId: "cs_1000000001", State: "validating", FailureReason: `waiting for required check "src/c" (running)`},
+		{Id: "lq_1", ChangesetId: "cs_1000000001", State: "queued", Position: 1, FailureReason: `waiting for required check "src/c" (running)`},
+		{Id: "lq_1", ChangesetId: "cs_1000000001", State: "validating", FailureReason: `waiting for required check "src/c" (running)`},
+		{Id: "lq_1", ChangesetId: "cs_1000000001", State: "queued", Position: 1, FailureReason: `waiting for required check "src/d" (running)`},
+		{Id: "lq_1", ChangesetId: "cs_1000000001", State: "validating", FailureReason: `waiting for required check "src/d" (running)`},
+		{Id: "lq_1", ChangesetId: "cs_1000000001", State: "landing"},
+		{Id: "lq_1", ChangesetId: "cs_1000000001", State: "landed", CommitId: "commit_77", TargetRef: "refs/global/main"},
+	}
+
+	snapInitial := []*corev1.CheckRun{
+		{Id: "r_a", PatchsetId: "ps_1", CheckName: "src/a", Status: "passed"},
+		{Id: "r_b", PatchsetId: "ps_1", CheckName: "src/b", Status: "passed"},
+		{Id: "r_c", PatchsetId: "ps_1", CheckName: "src/c", Status: "running"},
+		{Id: "r_d", PatchsetId: "ps_1", CheckName: "src/d", Status: "running"},
+		{Id: "r_e", PatchsetId: "ps_1", CheckName: "src/e", Status: "queued"},
+	}
+	snapProgress := []*corev1.CheckRun{
+		{Id: "r_a", PatchsetId: "ps_1", CheckName: "src/a", Status: "passed"},
+		{Id: "r_b", PatchsetId: "ps_1", CheckName: "src/b", Status: "passed"},
+		{Id: "r_c", PatchsetId: "ps_1", CheckName: "src/c", Status: "passed", DurationMs: 900},
+		{Id: "r_d", PatchsetId: "ps_1", CheckName: "src/d", Status: "running"},
+		{Id: "r_e", PatchsetId: "ps_1", CheckName: "src/e", Status: "running"},
+	}
+	snapDone := []*corev1.CheckRun{
+		{Id: "r_a", PatchsetId: "ps_1", CheckName: "src/a", Status: "passed"},
+		{Id: "r_b", PatchsetId: "ps_1", CheckName: "src/b", Status: "passed"},
+		{Id: "r_c", PatchsetId: "ps_1", CheckName: "src/c", Status: "passed", DurationMs: 900},
+		{Id: "r_d", PatchsetId: "ps_1", CheckName: "src/d", Status: "passed", DurationMs: 1100},
+		{Id: "r_e", PatchsetId: "ps_1", CheckName: "src/e", Status: "passed", DurationMs: 1300},
+	}
+	// Poll order: initial enqueue poll, then 7 status polls, then final poll.
+	srv.checkRunSeq = [][]*corev1.CheckRun{
+		snapInitial,  // initial poll before loop
+		snapInitial,  // statusSeq[0]: validating (first time -> embeds summary)
+		snapInitial,  // statusSeq[1]: queued (suppressed, summary unchanged)
+		snapInitial,  // statusSeq[2]: validating (suppressed, summary unchanged)
+		snapProgress, // statusSeq[3]: queued (suppressed, summary changed -> prints checks line)
+		snapProgress, // statusSeq[4]: validating (suppressed, summary unchanged -> no duplicate)
+		snapDone,     // statusSeq[5]: landing (prints landing)
+		snapDone,     // statusSeq[6]: landed (prints landed)
+		snapDone,     // final poll
+	}
+
+	addr := startFakeLandWatchGRPC(t, srv)
+	app, deps, _ := setupPushLandWorkspace(t, addr)
+	opts := clibase.Options{Format: "text", NonInteractive: true}
+
+	cmd := NewTopLevelLandCommand(app, &opts, deps)
+	cmd.SetArgs([]string{"cs_1000000001", "--no-push", "--wait"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("gs land --wait failed: %v\nstderr:\n%s", err, app.stderr.String())
+	}
+
+	stderr := app.stderr.String()
+	if got := strings.Count(stderr, "land 1000000001: validating"); got != 1 {
+		t.Fatalf("expected 'land 1000000001: validating' exactly once, got %d:\n%s", got, stderr)
+	}
+	if got := strings.Count(stderr, "land 1000000001: queued"); got != 0 {
+		t.Fatalf("expected zero 'land 1000000001: queued' flap lines, got %d:\n%s", got, stderr)
+	}
+	if !strings.Contains(stderr, "land 1000000001: validating (2/5 passed; running: src/c, src/d)\n") {
+		t.Fatalf("expected inline check progress on validating line:\n%s", stderr)
+	}
+	wantProgressLine := "checks 1000000001: 3/5 passed; running: src/d, src/e\n"
+	if got := strings.Count(stderr, wantProgressLine); got != 1 {
+		t.Fatalf("expected %q exactly once (deduplicated), got %d:\n%s", wantProgressLine, got, stderr)
+	}
+	if !strings.Contains(stderr, "land 1000000001: landing\n") || !strings.Contains(stderr, "land 1000000001: landed\n") {
+		t.Fatalf("expected landing and landed transitions in stderr:\n%s", stderr)
+	}
+}
+
+func TestTopLevelLandWaitSurfacesCIApprovalHintOnce(t *testing.T) {
+	t.Run("maintainer_ci_approval", func(t *testing.T) {
+		srv := newFakeLandWatchServer()
+		seedFakeLandChangeset(srv, "cs_1000000001")
+		srv.changesets["cs_1000000001"].CiApprovalStatus = &corev1.PatchsetCIApprovalStatus{
+			Required:   true,
+			Approved:   false,
+			PatchsetId: "ps_1",
+		}
+		srv.statusSeq = []*corev1.LandQueueEntry{
+			{Id: "lq_1", ChangesetId: "cs_1000000001", State: "validating", FailureReason: `waiting for required check "src/test" to start`},
+			{Id: "lq_1", ChangesetId: "cs_1000000001", State: "queued", Position: 1},
+			{Id: "lq_1", ChangesetId: "cs_1000000001", State: "landed", CommitId: "commit_ci", TargetRef: "refs/global/main"},
+		}
+		srv.checkRunSeq = [][]*corev1.CheckRun{nil, nil, nil, nil}
+
+		addr := startFakeLandWatchGRPC(t, srv)
+		app, deps, _ := setupPushLandWorkspace(t, addr)
+		opts := clibase.Options{Format: "text", NonInteractive: true}
+
+		cmd := NewTopLevelLandCommand(app, &opts, deps)
+		cmd.SetArgs([]string{"cs_1000000001", "--no-push", "--wait"})
+		if err := cmd.ExecuteContext(context.Background()); err != nil {
+			t.Fatalf("gs land --wait failed: %v\nstderr:\n%s", err, app.stderr.String())
+		}
+		stderr := app.stderr.String()
+		wantHint := "waiting for CI approval — run 'gs auto approve-ci 1000000001'"
+		if got := strings.Count(stderr, wantHint); got != 1 {
+			t.Fatalf("expected CI approval hint %q exactly once, got %d:\n%s", wantHint, got, stderr)
+		}
+	})
+
+	t.Run("sensitive_config_admin_ci_approval", func(t *testing.T) {
+		srv := newFakeLandWatchServer()
+		seedFakeLandChangeset(srv, "cs_1000000001")
+		srv.changesets["cs_1000000001"].CiApprovalStatus = &corev1.PatchsetCIApprovalStatus{
+			Required:               true,
+			Approved:               false,
+			PatchsetId:             "ps_1",
+			TouchesSensitiveConfig: true,
+			SensitivePath:          "/acme/.gitslice/config.yaml",
+		}
+		srv.statusSeq = []*corev1.LandQueueEntry{
+			{Id: "lq_1", ChangesetId: "cs_1000000001", State: "landed", CommitId: "commit_ci2", TargetRef: "refs/global/main"},
+		}
+		addr := startFakeLandWatchGRPC(t, srv)
+		app, deps, _ := setupPushLandWorkspace(t, addr)
+		opts := clibase.Options{Format: "text", NonInteractive: true}
+
+		cmd := NewTopLevelLandCommand(app, &opts, deps)
+		cmd.SetArgs([]string{"cs_1000000001", "--no-push", "--wait"})
+		if err := cmd.ExecuteContext(context.Background()); err != nil {
+			t.Fatalf("gs land --wait failed: %v\nstderr:\n%s", err, app.stderr.String())
+		}
+		stderr := app.stderr.String()
+		wantHint := "waiting for account admin CI approval — run 'gs auto approve-ci 1000000001'"
+		if got := strings.Count(stderr, wantHint); got != 1 {
+			t.Fatalf("expected admin CI approval hint %q exactly once, got %d:\n%s", wantHint, got, stderr)
+		}
+	})
+}
+
+func TestCheckProgressWatchRequiredSummaryFormatting(t *testing.T) {
+	w := NewCheckProgressWatch(nil)
+	if got := w.RequiredSummary("cs_1"); got != "" {
+		t.Fatalf("unobserved RequiredSummary = %q, want empty", got)
+	}
+
+	req5 := map[string]bool{
+		"src/a": true,
+		"src/b": true,
+		"src/c": true,
+		"src/d": true,
+		"src/e": true,
+	}
+
+	// Truncation when >3 checks are running.
+	_ = w.Observe("cs_1", "", req5, []*corev1.CheckRun{
+		{CheckName: "src/a", Status: "running"},
+		{CheckName: "src/b", Status: "running"},
+		{CheckName: "src/c", Status: "running"},
+		{CheckName: "src/d", Status: "running"},
+		{CheckName: "src/e", Status: "running"},
+	})
+	if got, want := w.RequiredSummary("cs_1"), "0/5 passed; running: src/a, src/b, src/c +2 more"; got != want {
+		t.Fatalf("RequiredSummary(5 running) = %q, want %q", got, want)
+	}
+
+	// Queued checks shown when none are running.
+	_ = w.Observe("cs_1", "", req5, []*corev1.CheckRun{
+		{CheckName: "src/a", Status: "passed"},
+		{CheckName: "src/b", Status: "passed"},
+		{CheckName: "src/c", Status: "queued"},
+	})
+	if got, want := w.RequiredSummary("cs_1"), "2/5 passed; queued: src/c"; got != want {
+		t.Fatalf("RequiredSummary(queued) = %q, want %q", got, want)
+	}
+
+	// Pending required checks when 0 runs observed.
+	wPending := NewCheckProgressWatch(nil)
+	_ = wPending.Observe("cs_2", "", map[string]bool{"src/a": true, "src/b": true}, nil)
+	if got, want := wPending.RequiredSummary("cs_2"), "0/2 passed; pending: src/a, src/b"; got != want {
+		t.Fatalf("RequiredSummary(pending) = %q, want %q", got, want)
+	}
+
+	// Failed check summary (0 passed).
+	wFail := NewCheckProgressWatch(nil)
+	_ = wFail.Observe("cs_3", "", map[string]bool{"src/vet": true}, []*corev1.CheckRun{
+		{CheckName: "src/vet", Status: "failed"},
+	})
+	if got, want := wFail.RequiredSummary("cs_3"), "failed: src/vet"; got != want {
+		t.Fatalf("RequiredSummary(failed) = %q, want %q", got, want)
+	}
+}

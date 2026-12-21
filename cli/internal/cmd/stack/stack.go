@@ -14,6 +14,8 @@ import (
 	clientcache "gitslice.io/gitslice/client/cache"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 // RunShow implements `gs deps [dependency-tree]`.
@@ -158,21 +160,171 @@ func RunRestack(app clibase.App, deps Deps, ctx context.Context, opts clibase.Op
 }
 
 // RunSwitch implements `gs switch <changeset>`.
+// When the workspace has an active dependency tree containing entry, it
+// switches within that tree. Otherwise (including when no dependency tree is
+// active in the workspace), it resolves entry via ChangesetService.GetChangeset,
+// validates it is a draft on the workspace's slice, loads its stack or
+// synthesizes a single-entry stack, verifies the workspace is clean,
+// materializes the target snapshot, and updates `.gs/state.json`.
 func RunSwitch(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, entry string) error {
-	cfg, ws, state, conn, st, err := ActiveStack(app, deps, ctx)
+	cfg, ws, state, err := deps.loadLocalState(app)
+	if err != nil {
+		return err
+	}
+	if state.ActiveStackID == "" && state.CurrentChangesetID == "" && state.CurrentPatchsetID != "" {
+		if err := RejectPreStackWorkspaceState(state); err != nil {
+			return err
+		}
+	}
+	conn, err := app.DialServer(ctx, cfg.ServerAddr)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	return RunSwitchWithStack(app, deps, ctx, opts, cfg, ws, state, conn, st, entry)
+	callCtx := deps.authContext(ctx, cfg)
+	stackClient := corev1.NewChangesetStackServiceClient(conn)
+	changesetClient := corev1.NewChangesetServiceClient(conn)
+
+	var currentStack *corev1.ChangesetStack
+	if state.ActiveStackID != "" {
+		st, getErr := stackClient.GetStack(callCtx, &corev1.GetStackRequest{StackId: state.ActiveStackID})
+		if getErr != nil {
+			if grpcstatus.Code(getErr) != codes.NotFound {
+				return getErr
+			}
+		} else {
+			currentStack = st
+		}
+	}
+
+	if currentStack != nil && StackEntryByChangesetSelector(currentStack, entry) != nil {
+		return runSwitchWithStacks(app, deps, ctx, opts, cfg, ws, state, conn, currentStack, currentStack, entry)
+	}
+
+	if currentStack == nil && state.CurrentChangesetID != "" {
+		curCS, getErr := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: state.CurrentChangesetID})
+		switch {
+		case getErr == nil && curCS.Status == "draft":
+			if strings.TrimSpace(curCS.StackId) != "" {
+				if st, stErr := stackClient.GetStack(callCtx, &corev1.GetStackRequest{StackId: curCS.StackId}); stErr == nil {
+					currentStack = st
+				}
+			}
+			if currentStack == nil {
+				currentStack = syntheticStandaloneStack(curCS)
+			}
+		case getErr == nil || grpcstatus.Code(getErr) == codes.NotFound:
+			state.CurrentChangesetID = ""
+			state.CurrentPatchsetID = ""
+		default:
+			return getErr
+		}
+	}
+
+	targetStack, targetID, err := resolveSwitchTargetStack(callCtx, changesetClient, stackClient, ws, entry)
+	if err != nil {
+		return err
+	}
+	return runSwitchWithStacks(app, deps, ctx, opts, cfg, ws, state, conn, currentStack, targetStack, targetID)
+}
+
+func syntheticStandaloneStack(cs *corev1.Changeset) *corev1.ChangesetStack {
+	if cs == nil {
+		return nil
+	}
+	baseCommitID := strings.TrimSpace(cs.BaseCommitId)
+	if baseCommitID == "" {
+		if ps := currentPatchset(cs); ps != nil {
+			baseCommitID = strings.TrimSpace(ps.BaseCommitId)
+		}
+	}
+	return &corev1.ChangesetStack{
+		BaseCommitId: baseCommitID,
+		RootEntryId:  cs.Id,
+		Entries: []*corev1.ChangesetStackEntry{{
+			ChangesetId: cs.Id,
+			Changeset:   cs,
+		}},
+	}
+}
+
+func resolveSwitchTargetStack(
+	callCtx context.Context,
+	changesetClient corev1.ChangesetServiceClient,
+	stackClient corev1.ChangesetStackServiceClient,
+	ws workspace.Config,
+	entry string,
+) (*corev1.ChangesetStack, string, error) {
+	selector := strings.TrimSpace(entry)
+	if selector == "" {
+		return nil, "", clibase.UserError("stack_entry_not_found", "changeset not found", "Run gs cs list or gs deps to inspect available changesets.")
+	}
+	cs, err := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: selector})
+	if err != nil {
+		if grpcstatus.Code(err) == codes.NotFound || grpcstatus.Code(err) == codes.Unimplemented {
+			return nil, "", clibase.UserError("stack_entry_not_found", "changeset not found", "Run gs cs list or gs deps to inspect available changesets.")
+		}
+		return nil, "", err
+	}
+	label := clibase.FirstNonEmpty(displayChangesetID(cs), cs.Id)
+	if cs.Status != "draft" {
+		return nil, "", clibase.UserError(
+			"invalid_changeset_status",
+			fmt.Sprintf("changeset %s is %s; only draft changesets can be switched to", label, clibase.FirstNonEmpty(cs.Status, "not draft")),
+			"Choose an open draft changeset.",
+		)
+	}
+	if cs.AuthoringSlice == nil || strings.TrimSpace(cs.AuthoringSlice.Account) == "" || strings.TrimSpace(cs.AuthoringSlice.Slice) == "" {
+		return nil, "", clibase.UserError("invalid_changeset", fmt.Sprintf("changeset %s has no authoring slice", label), "")
+	}
+	if cs.AuthoringSlice.Account != ws.Account || cs.AuthoringSlice.Slice != ws.Slice {
+		return nil, "", clibase.UserError(
+			"slice_mismatch",
+			fmt.Sprintf("changeset %s belongs to %s/%s, not %s/%s", label, cs.AuthoringSlice.Account, cs.AuthoringSlice.Slice, ws.Account, ws.Slice),
+			fmt.Sprintf("Run gs init --changeset %s to check it out in a new workspace.", label),
+		)
+	}
+	if strings.TrimSpace(cs.StackId) != "" {
+		st, err := stackClient.GetStack(callCtx, &corev1.GetStackRequest{StackId: cs.StackId})
+		if err != nil {
+			return nil, "", err
+		}
+		if stackEntry := StackEntryByChangesetSelector(st, cs.Id); stackEntry != nil {
+			if stackEntry.Changeset == nil {
+				stackEntry.Changeset = cs
+			}
+			return st, cs.Id, nil
+		}
+	}
+	return syntheticStandaloneStack(cs), cs.Id, nil
+}
+
+func wrapSwitchBaseMismatch(err error, cs *corev1.Changeset, fallbackID string) error {
+	if err == nil || !clibase.IsUserErrorCode(err, "workspace_base_mismatch") {
+		return err
+	}
+	label := clibase.FirstNonEmpty(displayChangesetID(cs), fallbackID)
+	return clibase.UserError(
+		"workspace_base_mismatch",
+		fmt.Sprintf("workspace base commit does not match changeset %s base commit", label),
+		fmt.Sprintf("Run gs sync to update this workspace, or gs init --changeset %s to check it out in a new workspace.", label),
+	)
 }
 
 // RunSwitchWithStack switches the workspace's active changeset within an
 // already-loaded stack.
 func RunSwitchWithStack(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, cfg workspace.UserConfig, ws workspace.Config, state workspace.State, conn *grpc.ClientConn, st *corev1.ChangesetStack, entry string) error {
-	stackEntry := StackEntryByChangesetSelector(st, entry)
+	return runSwitchWithStacks(app, deps, ctx, opts, cfg, ws, state, conn, st, st, entry)
+}
+
+func runSwitchWithStacks(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, cfg workspace.UserConfig, ws workspace.Config, state workspace.State, conn *grpc.ClientConn, currentStack, targetStack *corev1.ChangesetStack, entry string) error {
+	stackEntry := StackEntryByChangesetSelector(targetStack, entry)
 	if stackEntry == nil || stackEntry.Changeset == nil {
 		return clibase.UserError("stack_entry_not_found", "changeset not found", "Run gs deps to inspect available changesets.")
+	}
+	currentChangesetID := state.CurrentChangesetID
+	if currentStack == nil || (currentChangesetID != "" && StackEntryByChangesetSelector(currentStack, currentChangesetID) == nil) {
+		currentChangesetID = ""
 	}
 	host := deps.worktreeHost(app)
 	lazy, err := deps.currentLazyWorkspace()
@@ -181,7 +333,7 @@ func RunSwitchWithStack(app clibase.App, deps Deps, ctx context.Context, opts cl
 	}
 	if lazy != nil {
 		baseCommitID := clibase.FirstNonEmpty(state.BaseCommitID, ws.BaseCommitID, lazy.BaseCommit)
-		currentAncestors, err := worktree.ResolveStackAncestorEdits(ctx, host, conn, cfg, baseCommitID, st, state.CurrentChangesetID)
+		currentAncestors, err := worktree.ResolveStackAncestorEdits(ctx, host, conn, cfg, baseCommitID, currentStack, currentChangesetID)
 		if err != nil {
 			return err
 		}
@@ -194,7 +346,7 @@ func RunSwitchWithStack(app clibase.App, deps Deps, ctx context.Context, opts cl
 			return err
 		}
 		if changed := changedPathsFromEdits(found.Edits); len(changed) > 0 {
-			if state.CurrentChangesetID == "" {
+			if currentChangesetID == "" {
 				return clibase.UserError("workspace_dirty", "workspace has uncommitted local changes", "Create a changeset or discard local edits before switching entries.")
 			}
 			return clibase.UserError("workspace_dirty", "workspace has local changes not captured in the active entry", "Run gs modify before switching entries.")
@@ -205,10 +357,10 @@ func RunSwitchWithStack(app clibase.App, deps Deps, ctx context.Context, opts cl
 			}
 		}
 		targetAncestors := currentAncestors
-		if stackEntry.ChangesetId != state.CurrentChangesetID {
-			targetAncestors, err = worktree.ResolveStackAncestorEdits(ctx, host, conn, cfg, baseCommitID, st, stackEntry.ChangesetId)
+		if currentStack != targetStack || stackEntry.ChangesetId != currentChangesetID {
+			targetAncestors, err = worktree.ResolveStackAncestorEdits(ctx, host, conn, cfg, baseCommitID, targetStack, stackEntry.ChangesetId)
 			if err != nil {
-				return err
+				return wrapSwitchBaseMismatch(err, stackEntry.Changeset, stackEntry.ChangesetId)
 			}
 		}
 		diff, err := deps.lazyFileEditsDiff(ctx, conn, cfg, ws, lazy, nil, targetAncestors)
@@ -223,7 +375,10 @@ func RunSwitchWithStack(app clibase.App, deps Deps, ctx context.Context, opts cl
 		if err != nil {
 			return err
 		}
-		currentSnapshot, err := worktree.StackSnapshotThroughChangesetFromBase(ctx, host, conn, cfg, ws, base, st, state.CurrentChangesetID)
+		if base.CommitID == "" {
+			base.CommitID = clibase.FirstNonEmpty(state.BaseCommitID, ws.BaseCommitID)
+		}
+		currentSnapshot, err := worktree.StackSnapshotThroughChangesetFromBase(ctx, host, conn, cfg, ws, base, currentStack, currentChangesetID)
 		if err != nil {
 			return err
 		}
@@ -232,21 +387,24 @@ func RunSwitchWithStack(app clibase.App, deps Deps, ctx context.Context, opts cl
 			return err
 		}
 		if changed := changedPathsFromEdits(edits); len(changed) > 0 {
-			if state.CurrentChangesetID == "" {
+			if currentChangesetID == "" {
 				return clibase.UserError("workspace_dirty", "workspace has uncommitted local changes", "Create a changeset or discard local edits before switching entries.")
 			}
 			return clibase.UserError("workspace_dirty", "workspace has local changes not captured in the active entry", "Run gs modify before switching entries.")
 		}
 		targetSnapshot := currentSnapshot
-		if stackEntry.ChangesetId != state.CurrentChangesetID {
-			targetSnapshot, err = worktree.StackSnapshotThroughChangesetFromBase(ctx, host, conn, cfg, ws, base, st, stackEntry.ChangesetId)
+		if currentStack != targetStack || stackEntry.ChangesetId != currentChangesetID {
+			targetSnapshot, err = worktree.StackSnapshotThroughChangesetFromBase(ctx, host, conn, cfg, ws, base, targetStack, stackEntry.ChangesetId)
 			if err != nil {
-				return err
+				return wrapSwitchBaseMismatch(err, stackEntry.Changeset, stackEntry.ChangesetId)
 			}
 		}
 		if err := MaterializeWorkspaceSnapshot(app, deps, ctx, conn, cfg, ws, targetSnapshot); err != nil {
 			return err
 		}
+	}
+	if currentStack != targetStack || targetStack.GetId() != "" {
+		state.ActiveStackID = targetStack.GetId()
 	}
 	state.CurrentChangesetID = stackEntry.ChangesetId
 	state.CurrentPatchsetID = stackEntry.Changeset.CurrentPatchsetId

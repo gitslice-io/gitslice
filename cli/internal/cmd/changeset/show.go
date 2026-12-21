@@ -42,6 +42,7 @@ type ChangesetOutput struct {
 	Readiness        *ReadinessSummary                `json:"readiness,omitempty"`
 	OverlapWarnings  []OverlapWarningOutput           `json:"overlap_warnings,omitempty"`
 	Conversation     *AttachConversationOutput        `json:"conversation,omitempty"`
+	SecretsAllowed   bool                             `json:"secrets_allowed,omitempty"`
 }
 
 type changesetShowJSON struct {
@@ -158,7 +159,7 @@ func RunChangesetStatus(app clibase.App, deps Deps, ctx context.Context, opts cl
 
 // RunShowChangeset handles `gs show <changeset>` with optional --name-only/--stat/--patch flags.
 func RunShowChangeset(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, requestedID string, showOpts ShowOptions) error {
-	if showOpts.NameOnly || showOpts.Stat || showOpts.Patch {
+	if showOpts.NameOnly || showOpts.Stat || showOpts.Patch || showOpts.DiffContext.Set {
 		return RunChangesetDiff(app, deps, ctx, opts, requestedID, "", "", "", nil, showOpts.NameOnly, showOpts.Stat, showOpts.DiffContext)
 	}
 	return RunChangesetShow(app, deps, ctx, opts, requestedID)

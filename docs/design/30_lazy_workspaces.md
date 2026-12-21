@@ -86,9 +86,10 @@ gs unmount ~/src/gitslice                     # edits survive; gs mount ~/src/gi
   (`kind`, `layout`, `root`, `slice_ref`, `files_under`, `mounted`, `backend`,
   active `changeset_id`/`stack_id`, `redirects`, guides) from any subdirectory
   with zero network calls.
-- `gs restore <path>... | --all` drops local edits in lazy workspaces (not yet
-  implemented for eager `gs init` workspaces, and there is no `--ignored` flag
-  yet).
+- `gs restore <path>... | --all` drops local edits in both eager (`gs init`)
+  and lazy (`gs init --lazy` / `gs mount`) workspaces, restoring files to the
+  base snapshot and removing non-ignored added files (there is no `--ignored`
+  flag yet).
 - `gs mount list [--json]` lists every lazy workspace on the machine (including
   `slice_ref`, `files_under`, `backend`, active `changeset_id`/`stack_id`, and
   `redirects`): mounted ones, and unmounted ones that still hold local edits, so

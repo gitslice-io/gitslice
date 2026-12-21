@@ -85,7 +85,7 @@ gs mount <dir> | <slice> <dir> [--workspace id] [--ensure] [--foreground] [--pre
 gs mount list | status [dir|id] | discard <dir|id> --yes | redirect add|list|remove|fixup
 gs unmount <dir|id>
 gs fetch [path...] [--workspace id|dir]
-gs restore <path>... | --all
+gs restore <path>... | --all                     # drop local edits in eager or lazy workspaces
 gs cache [stats | status | prune [--max-size SIZE] [--older-than DURATION] [--dry-run] | mount [--name <name>] [--scope main|draft:<id>] | push [--name <name>] [--scope main|draft:<id>] [--changeset <id>] [--force] | list [--name <name>] [--scope <scope>] [--slice <slice>] [--limit <n>] [--include-expired] | delete <snapshot-id> [--slice <slice>]]
 ```
 
@@ -252,12 +252,13 @@ gs workspace hydrate <path> [path...]
 gs workspace delete [dir] [--force]
 gs workspace agent-setup [--harness claude|codex|agy|opencode|pi|all] [--config <path>] [--dry-run]
 gs sync [--merge line|manual|ours|theirs]
+gs restore <path>... | --all
 ```
 
 - **Auto-sized `gs init` (`--eager` / `--lazy`)**: requires an empty target directory (creating `[dir]` if provided) and binds the workspace to one slice. When neither `--eager` nor `--lazy` is passed, `gs init` inspects `Slice.estimated_file_count` / `estimated_total_bytes` to choose a copy-on-write shared-cache checkout for small/medium slices or a unified `--lazy` mount for large slices.
 - **Flat single-path layout (`--preserve-root`)**: when a slice has a single included folder (`len(included_paths) == 1 && included_paths[0] != "/"`), new workspaces default to flat layout (`Layout: "flat"`, `RootPrefix: included_paths[0]` in `.gs/slice.json` / `mount.json`), projecting files directly at the workspace root (`README.md` instead of `acme/app/README.md`). Pass `--preserve-root` to opt into the legacy account-rooted layout; multi-path slices and existing on-disk workspaces (`Layout: ""`) keep account-rooted paths automatically.
 - **Materialize an open changeset (`gs init --changeset <id-or-handle>`)**: initializes a fresh workspace directly at the changeset's base commit (inferring the slice when omitted), hydrates its base plus effective edits through the changeset, and records `ActiveStackID`, `CurrentChangesetID`, and `CurrentPatchsetID` in `.gs/state.json` (also works with `--eager` / `--lazy` / `--preserve-root`).
-- **Unified lazy workspace (`gs init --lazy`)**: mounts the slice via kext-less local NFSv3 on macOS or FUSE 3 on Linux (see [30_lazy_workspaces.md](30_lazy_workspaces.md)). Directory listings and file contents load on demand (no separate `--lazy-tree` flag) with tree-walk readahead and a shared object cache. Local edits stay in the workspace's local overlay until `gs push` (or `gs create` / `gs modify`). A single background supervisor (`gs mountd`) serves all lazy workspaces for the user and exits when the last is unmounted. `gs mount`, `gs unmount`, `gs fetch`, and `gs restore` manage lazy mounts.
+- **Unified lazy workspace (`gs init --lazy`)**: mounts the slice via kext-less local NFSv3 on macOS or FUSE 3 on Linux (see [30_lazy_workspaces.md](30_lazy_workspaces.md)). Directory listings and file contents load on demand (no separate `--lazy-tree` flag) with tree-walk readahead and a shared object cache. Local edits stay in the workspace's local overlay until `gs push` (or `gs create` / `gs modify`). A single background supervisor (`gs mountd`) serves all lazy workspaces for the user and exits when the last is unmounted. `gs mount`, `gs unmount`, and `gs fetch` manage lazy mounts; `gs restore` drops local edits in both eager and lazy workspaces.
 
 Workspace metadata under `.gs/`:
 

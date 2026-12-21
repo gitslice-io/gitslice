@@ -19,42 +19,77 @@ const defaultWorkspaceSyncMergeStrategy = "line"
 // RunChangesetUpdate snapshots workspace edits and uploads a new patchset for
 // the current changeset (`gs cs update`).
 func RunChangesetUpdate(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options) error {
+	return RunChangesetUpdateTarget(app, deps, ctx, opts, "")
+}
+
+// RunChangesetUpdateTarget snapshots workspace edits and uploads a new patchset
+// for requestedID (or the workspace's active changeset when requestedID is
+// empty). Workspace state and conflict state are only updated when targeting
+// the workspace's active changeset.
+func RunChangesetUpdateTarget(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, requestedID string) error {
 	cfg, ws, state, err := deps.loadLocalState(app)
 	if err != nil {
 		return err
 	}
-	if state.CurrentChangesetID == "" {
-		return clibase.UserError("no_current_changeset", "no current changeset in workspace", "Run gs cs create first.")
+	requestedID = strings.TrimSpace(requestedID)
+	if requestedID == "" && state.CurrentChangesetID == "" {
+		return clibase.UserError("no_current_changeset", "no current changeset in workspace", "Run gs cs create first or pass a changeset id.")
 	}
+	usingWorkspaceCurrent := requestedID == "" ||
+		(state.CurrentChangesetID != "" && (requestedID == state.CurrentChangesetID || SameChangesetSelector(requestedID, state.CurrentChangesetID)))
+
 	host := deps.worktreeHost(app)
-	conflictState, hasConflicts, err := deps.readWorkspaceConflictState(app)
-	if err != nil {
-		return err
-	}
-	clearConflicts := false
-	if hasConflicts && conflictState.ChangesetID == state.CurrentChangesetID {
-		unresolved, err := worktree.UnresolvedConflictPaths(host, ws, conflictState)
-		if err != nil {
-			return err
-		}
-		if len(unresolved) > 0 {
-			return clibase.UserError("unresolved_conflicts", "workspace has unresolved sync conflicts", "Resolve conflict markers, then run gs cs update again.")
-		}
-		clearConflicts = true
-	}
 	conn, err := app.DialServer(ctx, cfg.ServerAddr)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	callCtx := deps.authContext(ctx, cfg)
+	changesetClient := corev1.NewChangesetServiceClient(conn)
+
+	var targetCS *corev1.Changeset
+	targetID := state.CurrentChangesetID
+	previousPatchsetID := state.CurrentPatchsetID
+	if !usingWorkspaceCurrent {
+		cs, err := changesetClient.GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: requestedID})
+		if err != nil {
+			return err
+		}
+		targetCS = cs
+		targetID = cs.Id
+		if state.CurrentChangesetID != "" && cs.Id == state.CurrentChangesetID {
+			usingWorkspaceCurrent = true
+			previousPatchsetID = clibase.FirstNonEmpty(state.CurrentPatchsetID, cs.CurrentPatchsetId)
+		} else {
+			previousPatchsetID = cs.CurrentPatchsetId
+		}
+	}
+
+	clearConflicts := false
+	if usingWorkspaceCurrent {
+		conflictState, hasConflicts, err := deps.readWorkspaceConflictState(app)
+		if err != nil {
+			return err
+		}
+		if hasConflicts && conflictState.ChangesetID == targetID {
+			unresolved, err := worktree.UnresolvedConflictPaths(host, ws, conflictState)
+			if err != nil {
+				return err
+			}
+			if len(unresolved) > 0 {
+				return clibase.UserError("unresolved_conflicts", "workspace has unresolved sync conflicts", "Resolve conflict markers, then run gs cs update again.")
+			}
+			clearConflicts = true
+		}
+	}
+
 	edits, _, err := worktree.SnapshotEdits(ctx, host, conn, cfg, ws, true)
 	if err != nil {
 		return err
 	}
-	previousPatchsetID := state.CurrentPatchsetID
-	patchset, err := corev1.NewChangesetServiceClient(conn).UpdateChangeset(deps.authContext(ctx, cfg), &corev1.UpdateChangesetRequest{
-		ChangesetId:               state.CurrentChangesetID,
-		ExpectedCurrentPatchsetId: state.CurrentPatchsetID,
+	patchset, err := changesetClient.UpdateChangeset(callCtx, &corev1.UpdateChangesetRequest{
+		ChangesetId:               targetID,
+		ExpectedCurrentPatchsetId: previousPatchsetID,
 		BaseCommitId:              state.BaseCommitID,
 		FileEdits:                 edits,
 		ConversationId:            ws.ConversationID,
@@ -62,7 +97,7 @@ func RunChangesetUpdate(app clibase.App, deps Deps, ctx context.Context, opts cl
 	if err != nil {
 		return err
 	}
-	label := clibase.FirstNonEmpty(model.ShortChangesetID(state.CurrentChangesetID), state.CurrentChangesetID)
+	label := clibase.FirstNonEmpty(DisplayChangesetID(targetCS), model.ShortChangesetID(targetID), targetID)
 	webURL := clibase.WebResourceURL("/cs/" + label)
 	if previousPatchsetID != "" && patchset.Id == previousPatchsetID {
 		if clearConflicts {
@@ -70,12 +105,20 @@ func RunChangesetUpdate(app clibase.App, deps Deps, ctx context.Context, opts cl
 				return err
 			}
 		}
+		secretsAllowed := false
+		if deps.AllowSecrets {
+			if _, err := allowPatchsetSecrets(app, deps, ctx, opts, conn, cfg, targetID, patchset.Id); err != nil {
+				return err
+			}
+			secretsAllowed = true
+		}
 		if opts.JSONOutput() {
 			return app.WriteJSONOutput(opts, ChangesetOutput{
-				ChangesetID:    state.CurrentChangesetID,
+				ChangesetID:    targetID,
 				PatchsetID:     patchset.Id,
 				PatchsetNumber: patchset.Number,
 				WebURL:         webURL,
+				SecretsAllowed: secretsAllowed,
 			})
 		}
 		if !opts.Quiet {
@@ -83,26 +126,36 @@ func RunChangesetUpdate(app clibase.App, deps Deps, ctx context.Context, opts cl
 		}
 		return nil
 	}
-	state.CurrentPatchsetID = patchset.Id
-	if err := deps.writeWorkspaceState(app, state); err != nil {
-		return err
-	}
-	if clearConflicts {
-		if err := deps.clearWorkspaceConflictState(app); err != nil {
+	if usingWorkspaceCurrent {
+		state.CurrentPatchsetID = patchset.Id
+		if err := deps.writeWorkspaceState(app, state); err != nil {
 			return err
 		}
+		if clearConflicts {
+			if err := deps.clearWorkspaceConflictState(app); err != nil {
+				return err
+			}
+		}
 	}
-	convOut, err := maybeAttachOrAdvanceConversation(app, deps, ctx, opts, conn, cfg, state.CurrentChangesetID, patchset)
+	secretsAllowed := false
+	if deps.AllowSecrets {
+		if _, err := allowPatchsetSecrets(app, deps, ctx, opts, conn, cfg, targetID, patchset.Id); err != nil {
+			return err
+		}
+		secretsAllowed = true
+	}
+	convOut, err := maybeAttachOrAdvanceConversation(app, deps, ctx, opts, conn, cfg, targetID, patchset)
 	if err != nil {
 		return err
 	}
 	if opts.JSONOutput() {
 		return app.WriteJSONOutput(opts, ChangesetOutput{
-			ChangesetID:    state.CurrentChangesetID,
+			ChangesetID:    targetID,
 			PatchsetID:     patchset.Id,
 			PatchsetNumber: patchset.Number,
 			WebURL:         webURL,
 			Conversation:   convOut,
+			SecretsAllowed: secretsAllowed,
 		})
 	}
 	if opts.Quiet {
@@ -331,6 +384,13 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 			return err
 		}
 	}
+	secretsAllowed := false
+	if deps.AllowSecrets {
+		if _, err := allowPatchsetSecrets(app, deps, ctx, opts, conn, cfg, cs.Id, patchset.Id); err != nil {
+			return err
+		}
+		secretsAllowed = true
+	}
 	convOut, err := maybeAttachOrAdvanceConversation(app, deps, ctx, opts, conn, cfg, cs.Id, patchset)
 	if err != nil {
 		return err
@@ -393,6 +453,7 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 			StackID:        cs.StackId,
 			WebURL:         clibase.WebResourceURL("/cs/" + clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.Id)),
 			Conversation:   convOut,
+			SecretsAllowed: secretsAllowed,
 		})
 	}
 	if opts.Quiet {
@@ -533,6 +594,13 @@ func RunStackModifyWithSync(app clibase.App, deps Deps, ctx context.Context, opt
 	if err := prepared.Commit(ctx, ws, state, patchset.Id, prepared.Conflicts); err != nil {
 		return err
 	}
+	secretsAllowed := false
+	if deps.AllowSecrets {
+		if _, err := allowPatchsetSecrets(app, deps, ctx, opts, conn, cfg, cs.Id, patchset.Id); err != nil {
+			return err
+		}
+		secretsAllowed = true
+	}
 	convOut, err := maybeAttachOrAdvanceConversation(app, deps, ctx, opts, conn, cfg, cs.Id, patchset)
 	if err != nil {
 		return err
@@ -605,6 +673,7 @@ func RunStackModifyWithSync(app clibase.App, deps Deps, ctx context.Context, opt
 			StackID:        cs.StackId,
 			WebURL:         clibase.WebResourceURL("/cs/" + label),
 			Conversation:   convOut,
+			SecretsAllowed: secretsAllowed,
 		}); err != nil {
 			return err
 		}

@@ -71,9 +71,10 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	sliceListCmd.Flags().BoolVar(&sliceListArchived, "archived", false, "include archived slices")
 
 	sliceInfoCmd := &cobra.Command{
-		Use:   "info <slice|account/slice>",
-		Short: "Show slice metadata",
-		Args:  clibase.ExactArgs(1, "gs slice info <slice|account/slice>"),
+		Use:     "info <slice|account/slice>",
+		Aliases: []string{"show"},
+		Short:   "Show slice metadata",
+		Args:    clibase.ExactArgs(1, "gs slice info <slice|account/slice>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runInfo(app, cmd.Context(), *opts, args[0])
 		},

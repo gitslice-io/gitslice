@@ -49,6 +49,7 @@ func newCSCreateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 	createDescription := ""
 	createDescriptionFile := ""
 	createAll := false
+	createAllow := false
 	createExclude := []string(nil)
 	createSubmit := false
 	createWatchTimeout := "15m"
@@ -58,7 +59,7 @@ func newCSCreateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a changeset from workspace edits",
-		Args:  clibase.NoArgs("gs cs create [-m|--title title] [--description text] [--all] [--exclude glob]... [--submit] [--if-changed | --allow-empty] [--yes]"),
+		Args:  clibase.NoArgs("gs cs create [-m|--title title] [--description text] [--all] [--allow] [--exclude glob]... [--submit] [--if-changed | --allow-empty] [--yes]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_ = createAll
 			if err := csCreateConv.Validate(); err != nil {
@@ -87,6 +88,7 @@ func newCSCreateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 			if err != nil {
 				return err
 			}
+			d.AllowSecrets = createAllow
 			d.Conversation = csCreateConv
 			return RunChangesetCreateWithOptions(app, d, cmd.Context(), *opts, title, description, submit, csCreateEmpty, csCreateReview)
 		},
@@ -96,6 +98,7 @@ func newCSCreateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 	cmd.Flags().StringVarP(&createDescription, "description", "d", createDescription, "changeset description (Markdown)")
 	cmd.Flags().StringVar(&createDescriptionFile, "description-file", createDescriptionFile, "read the description from a file, or standard input with -")
 	cmd.Flags().BoolVar(&createAll, "all", createAll, "snapshot all current workspace edits")
+	cmd.Flags().BoolVar(&createAllow, "allow", createAllow, "allow CI secrets for the created patchset (requires account-admin permission)")
 	cmd.Flags().StringArrayVar(&createExclude, "exclude", nil, "exclude matching path or glob from the changeset (repeatable)")
 	cmd.Flags().BoolVar(&createSubmit, "submit", createSubmit, "submit the changeset once required checks pass, and wait for it to land")
 	cmd.Flags().StringVar(&createWatchTimeout, "watch-timeout", createWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
@@ -123,24 +126,34 @@ func newCSCaptureCommand(app clibase.App, opts *clibase.Options, deps Deps) *cob
 }
 
 func newCSUpdateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
+	csUpdateAll := false
+	csUpdateAllow := false
 	csUpdateExclude := []string(nil)
 	csUpdateConv := ConversationAttachOptions{}
 	cmd := &cobra.Command{
-		Use:   "update",
+		Use:   "update [changeset]",
 		Short: "Create a new patchset for the current changeset",
-		Args:  clibase.NoArgs("gs cs update [--exclude glob]..."),
+		Args:  clibase.MaxArgs(1, "gs cs update [changeset] [--all] [--allow] [--exclude glob]..."),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			_ = csUpdateAll
 			if err := csUpdateConv.Validate(); err != nil {
 				return err
+			}
+			id := ""
+			if len(args) > 0 {
+				id = args[0]
 			}
 			d, err := deps.withExcludePatterns(csUpdateExclude)
 			if err != nil {
 				return err
 			}
+			d.AllowSecrets = csUpdateAllow
 			d.Conversation = csUpdateConv
-			return RunChangesetUpdate(app, d, cmd.Context(), *opts)
+			return RunChangesetUpdateTarget(app, d, cmd.Context(), *opts, id)
 		},
 	}
+	cmd.Flags().BoolVar(&csUpdateAll, "all", csUpdateAll, "snapshot all current workspace edits")
+	cmd.Flags().BoolVar(&csUpdateAllow, "allow", csUpdateAllow, "allow CI secrets for the updated patchset (requires account-admin permission)")
 	cmd.Flags().StringArrayVar(&csUpdateExclude, "exclude", nil, "exclude matching path or glob from the patchset (repeatable)")
 	csUpdateConv.AddFlags(cmd)
 	return cmd
@@ -207,14 +220,22 @@ func newCSStatusCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 func newCSShowCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
 	csShowBrief := false
 	csShowNoEdits := false
+	csShowNameOnly := false
+	csShowStat := false
+	csShowPatch := false
+	csShowContext := 0
 	cmd := &cobra.Command{
 		Use:   "show [changeset]",
 		Short: "Show changeset details",
-		Args:  clibase.MaxArgs(1, "gs cs show [changeset] [--brief] [--no-edits]"),
+		Args:  clibase.MaxArgs(1, "gs cs show [changeset] [--brief] [--no-edits] [--name-only] [--stat] [-p|--patch] [-U|--unified n]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := ""
 			if len(args) > 0 {
 				id = args[0]
+			}
+			diffCtx := clibase.DiffContextFromFlag(cmd, csShowContext)
+			if csShowNameOnly || csShowStat || csShowPatch || diffCtx.Set {
+				return RunChangesetDiff(app, deps, cmd.Context(), *opts, id, "", "", "", nil, csShowNameOnly, csShowStat, diffCtx)
 			}
 			return RunChangesetShowWithFlags(app, deps, cmd.Context(), *opts, id, ShowFlags{
 				Brief:   csShowBrief,
@@ -224,6 +245,10 @@ func newCSShowCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.
 	}
 	cmd.Flags().BoolVar(&csShowBrief, "brief", csShowBrief, "show a compact summary (with --json, omits patchsets[].file_edits, coverage, path_bases, read_set, and write_set)")
 	cmd.Flags().BoolVar(&csShowNoEdits, "no-edits", csShowNoEdits, "omit per-file edit listings (with --json, omits patchsets[].file_edits and coverage)")
+	cmd.Flags().BoolVar(&csShowNameOnly, "name-only", csShowNameOnly, "show only changed path names")
+	cmd.Flags().BoolVar(&csShowStat, "stat", csShowStat, "show a compact changed-path summary")
+	cmd.Flags().BoolVarP(&csShowPatch, "patch", "p", csShowPatch, "show the changeset diff patch")
+	clibase.AddDiffContextFlag(cmd, &csShowContext)
 	return cmd
 }
 

@@ -10,10 +10,15 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/clibase"
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/cli/mountd"
 	"gitslice.io/gitslice/client/lazyfs"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
+
+func isOutsideRel(rel string) bool {
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel)
+}
 
 func runMountFetch(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, workspaceSelector string, args []string) error {
 	selector := workspaceSelector
@@ -38,7 +43,7 @@ func runMountFetch(app clibase.App, deps Deps, ctx context.Context, opts clibase
 			abs = filepath.Join(app.Cwd(), arg)
 		}
 		rel, err := filepath.Rel(rec.MountPath, filepath.Clean(abs))
-		if err != nil || strings.HasPrefix(rel, "..") {
+		if err != nil || isOutsideRel(rel) {
 			return clibase.UserError("outside_workspace", arg+" is outside the lazy workspace at "+rec.MountPath, "Name paths inside it.")
 		}
 		prefixes = append(prefixes, rec.VFSToGlobalPath("/"+filepath.ToSlash(strings.TrimPrefix(rel, "."))))
@@ -92,7 +97,7 @@ func runMountFetch(app clibase.App, deps Deps, ctx context.Context, opts clibase
 	return nil
 }
 
-// RunRestore drops local edits in a lazy workspace, so the base shows again.
+// RunRestore drops local edits in a workspace, so the base shows again.
 func RunRestore(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, args []string, all bool) error {
 	if all == (len(args) > 0) {
 		return clibase.UserError("invalid_args", "name paths to restore, or pass --all", "Usage: gs restore <path>... | gs restore --all")
@@ -101,48 +106,65 @@ func RunRestore(app clibase.App, deps Deps, ctx context.Context, opts clibase.Op
 	if err != nil {
 		return err
 	}
-	id := mountd.LazyWorkspaceID(root)
-	if id == "" {
-		return clibase.UserError("restore_unsupported", "gs restore works in lazy workspaces (gs mount) for now", "In a gs init workspace, copy the file back from gs show or check out again.")
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return err
 	}
-	req := mountd.ControlRequest{Op: "restore", Paths: []string{"/"}}
+	reqPaths := []string{"/"}
 	if !all {
-		req.Paths = nil
+		reqPaths = make([]string, 0, len(args))
 		for _, arg := range args {
 			abs := arg
 			if !filepath.IsAbs(abs) {
 				abs = filepath.Join(app.Cwd(), arg)
 			}
-			rel, err := filepath.Rel(root, filepath.Clean(abs))
-			if err != nil || strings.HasPrefix(rel, "..") || rel == ".gs" || strings.HasPrefix(rel, ".gs"+string(filepath.Separator)) || (rel != "." && ensureNotReservedGsPath("/"+filepath.ToSlash(rel)) != nil) {
+			absClean, absErr := filepath.Abs(abs)
+			if absErr != nil {
+				return clibase.UserError("outside_workspace", arg+" is not a path of this workspace", "Name paths inside "+root+".")
+			}
+			rel, relErr := filepath.Rel(absRoot, filepath.Clean(absClean))
+			slashRel := filepath.ToSlash(rel)
+			if relErr != nil || isOutsideRel(rel) || rel == ".gs" || strings.HasPrefix(rel, ".gs"+string(filepath.Separator)) || (rel != "." && workspace.HasReservedGsSegment(slashRel)) {
 				return clibase.UserError("outside_workspace", arg+" is not a path of this workspace", "Name paths inside "+root+".")
 			}
 			if rel == "." {
-				req.Paths = append(req.Paths, "/")
+				reqPaths = append(reqPaths, "/")
 			} else {
-				req.Paths = append(req.Paths, "/"+filepath.ToSlash(rel))
+				reqPaths = append(reqPaths, "/"+slashRel)
 			}
 		}
 	}
-	reply, err := CallDaemon(app, deps, id, req)
-	if err != nil {
-		return clibase.UserError("restore_failed", err.Error(), "Is the workspace mounted? gs mount status "+root)
-	}
-	if all || slices.Contains(req.Paths, "/") {
-		err := os.Remove(filepath.Join(root, ".gs", "conflicts.json"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+
+	var changed int
+	if id := mountd.LazyWorkspaceID(absRoot); id != "" {
+		req := mountd.ControlRequest{Op: "restore", Paths: reqPaths}
+		reply, err := CallDaemon(app, deps, id, req)
+		if err != nil {
+			return clibase.UserError("restore_failed", err.Error(), "Is the workspace mounted? gs mount status "+root)
+		}
+		changed = reply.Changed
+		if all || slices.Contains(reqPaths, "/") {
+			err := os.Remove(filepath.Join(absRoot, ".gs", "conflicts.json"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	} else {
+		changed, err = runRestoreEager(app, deps, ctx, absRoot, reqPaths, all)
+		if err != nil {
 			return err
 		}
 	}
+
 	if opts.JSONOutput() {
-		return app.WriteJSONOutput(opts, map[string]any{"restored": req.Paths, "dropped": reply.Changed})
+		return app.WriteJSONOutput(opts, map[string]any{"restored": reqPaths, "dropped": changed})
 	}
 	if !opts.Quiet {
 		scope := ""
 		if !all {
 			scope = " under " + strings.Join(args, ", ")
 		}
-		switch reply.Changed {
+		switch changed {
 		case 0:
 			fmt.Fprintf(app.Stdout(), "nothing to restore: no local edits%s\n", scope)
 		// Undoing an edit puts a changed or deleted file back as the base
@@ -150,7 +172,7 @@ func RunRestore(app clibase.App, deps Deps, ctx context.Context, opts clibase.Op
 		case 1:
 			fmt.Fprintf(app.Stdout(), "undid 1 local edit%s; it matches the base again\n", scope)
 		default:
-			fmt.Fprintf(app.Stdout(), "undid %d local edits%s; they match the base again\n", reply.Changed, scope)
+			fmt.Fprintf(app.Stdout(), "undid %d local edits%s; they match the base again\n", changed, scope)
 		}
 	}
 	return nil
