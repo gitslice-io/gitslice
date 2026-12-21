@@ -229,7 +229,9 @@ func TestContainerRunArgsAddsHostGatewayForBridgeURL(t *testing.T) {
 		t.Fatalf("offline container must not receive host-gateway: %#v", offlineArgs)
 	}
 
-	// Podman host.containers.internal URL does not need docker host-gateway.
+	// Podman host.containers.internal URL gets host.containers.internal:host-gateway
+	// (and not host.docker.internal) so Podman setups that omit it from /etc/hosts
+	// still resolve the runner bridge.
 	podmanArgs, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{
 		Run:     "true",
 		Network: true,
@@ -240,5 +242,8 @@ func TestContainerRunArgsAddsHostGatewayForBridgeURL(t *testing.T) {
 	}
 	if containsArgPair(podmanArgs, "--add-host", "host.docker.internal:host-gateway") {
 		t.Fatalf("podman container should not receive host.docker.internal mapping: %#v", podmanArgs)
+	}
+	if !containsArgPair(podmanArgs, "--add-host", "host.containers.internal:host-gateway") {
+		t.Fatalf("expected --add-host host.containers.internal:host-gateway in %#v", podmanArgs)
 	}
 }

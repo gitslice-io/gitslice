@@ -596,8 +596,10 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 		args = append(args, "--add-host", host+":127.0.0.1")
 	}
 	hasNetwork := run.network != "" || spec.Network || HostNetwork()
-	if hasNetwork && !HostNetwork() && envUsesDockerHostGateway(spec.Env) {
-		args = append(args, "--add-host", "host.docker.internal:host-gateway")
+	if hasNetwork && !HostNetwork() {
+		if gwHost := envBridgeHostGateway(spec.Env); gwHost != "" {
+			args = append(args, "--add-host", gwHost+":host-gateway")
+		}
 	}
 	if run.envFile != "" {
 		args = append(args, "--env-file", run.envFile)
@@ -621,15 +623,20 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 // transparently falls back to POSIX sh on minimal Alpine/BusyBox images.
 const containerShellBootstrap = `if command -v bash >/dev/null 2>&1; then exec bash -c "$1"; else exec sh -c "$1"; fi`
 
-func envUsesDockerHostGateway(env map[string]string) bool {
+func envBridgeHostGateway(env map[string]string) string {
 	if len(env) == 0 {
-		return false
+		return ""
 	}
 	u := strings.ToLower(strings.TrimSpace(env["GITSLICE_BRIDGE_URL"]))
-	return strings.HasPrefix(u, "http://host.docker.internal:") ||
-		strings.HasPrefix(u, "https://host.docker.internal:") ||
-		strings.HasPrefix(u, "http://host.docker.internal/") ||
-		strings.HasPrefix(u, "https://host.docker.internal/")
+	for _, host := range []string{"host.docker.internal", "host.containers.internal"} {
+		if strings.HasPrefix(u, "http://"+host+":") ||
+			strings.HasPrefix(u, "https://"+host+":") ||
+			strings.HasPrefix(u, "http://"+host+"/") ||
+			strings.HasPrefix(u, "https://"+host+"/") {
+			return host
+		}
+	}
+	return ""
 }
 
 // appleContainerRunArgs builds CLI arguments for Apple's native macOS
