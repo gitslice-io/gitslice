@@ -13,6 +13,8 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/storage"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func buildTestSCIPBytes(t *testing.T, relPath, symbol string) []byte {
@@ -1182,5 +1184,92 @@ func TestAutomationCodeIntelDraftOverlayHTTP(t *testing.T) {
 	}
 	if len(draftResolved.GetDefinitions()) == 0 || draftResolved.GetDefinitions()[0].GetPath() != "/ovorg/app/main.go" || draftResolved.GetDefinitions()[0].GetStartLine() != 3 {
 		t.Fatalf("unexpected draft overlay definitions: %+v", draftResolved.GetDefinitions())
+	}
+}
+
+func TestResolveRunCodeIntelPathPrefixSliceRelative(t *testing.T) {
+	slice := &corev1.Slice{
+		Ref: &corev1.SliceRef{Account: "okou-ai", Slice: "okou"},
+		Definition: &corev1.SliceDefinition{
+			IncludedPaths: []string{"/okou-ai/okou"},
+		},
+	}
+
+	cases := []struct {
+		name      string
+		runFolder string
+		explicit  string
+		inputs    map[string]string
+		want      string
+		wantCode  codes.Code
+	}{
+		{
+			name:      "slice-relative matching runFolder does not double",
+			runFolder: "/okou-ai/okou/crates",
+			explicit:  "crates",
+			want:      "/okou-ai/okou/crates",
+		},
+		{
+			name:      "slice-relative via inputs does not double",
+			runFolder: "/okou-ai/okou/turbo",
+			inputs:    map[string]string{"path_prefix": "turbo"},
+			want:      "/okou-ai/okou/turbo",
+		},
+		{
+			name:      "slice-relative subdirectory inside runFolder",
+			runFolder: "/okou-ai/okou/crates",
+			explicit:  "crates/ably-subscriber",
+			want:      "/okou-ai/okou/crates/ably-subscriber",
+		},
+		{
+			name:      "folder-relative subdirectory inside runFolder",
+			runFolder: "/okou-ai/okou/crates",
+			explicit:  "ably-subscriber",
+			want:      "/okou-ai/okou/crates/ably-subscriber",
+		},
+		{
+			name:      "omitted path_prefix derives runFolder",
+			runFolder: "/okou-ai/okou/crates",
+			want:      "/okou-ai/okou/crates",
+		},
+		{
+			name:      "canonical path inside runFolder",
+			runFolder: "/okou-ai/okou/crates",
+			explicit:  "/okou-ai/okou/crates",
+			want:      "/okou-ai/okou/crates",
+		},
+		{
+			name:      "canonical escape outside runFolder rejected",
+			runFolder: "/okou-ai/okou/crates",
+			explicit:  "/okou-ai/okou/secret",
+			wantCode:  codes.PermissionDenied,
+		},
+		{
+			name:      "traversal rejected",
+			runFolder: "/okou-ai/okou/crates",
+			explicit:  "../secret",
+			wantCode:  codes.InvalidArgument,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveRunCodeIntelPathPrefix(tc.runFolder, slice, tc.explicit, tc.inputs)
+			if tc.wantCode != codes.OK {
+				if err == nil {
+					t.Fatalf("resolveRunCodeIntelPathPrefix() = %q, nil; want error code %v", got, tc.wantCode)
+				}
+				if status.Code(err) != tc.wantCode {
+					t.Fatalf("resolveRunCodeIntelPathPrefix() code = %v (%v), want %v", status.Code(err), err, tc.wantCode)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveRunCodeIntelPathPrefix() unexpected err: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("resolveRunCodeIntelPathPrefix() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

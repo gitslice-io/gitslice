@@ -1016,8 +1016,25 @@ func resolveRunCodeIntelPathPrefix(runFolder string, slice *corev1.Slice, explic
 			}
 			return canon, nil
 		}
-		// Resolve relative path_prefix against runFolder so sub-folder automations
-		// targeting a broader parent slice map cleanly into canonical repository paths.
+		// If the caller supplied a slice-relative path_prefix (e.g. path_prefix: "crates"
+		// from runFolder "/org/repo/crates" targeting slice "/org/repo"), recognize it
+		// directly when it stays strictly within runFolder so we don't double it into
+		// "/org/repo/crates/crates".
+		if slice != nil && slice.GetDefinition() != nil {
+			for _, raw := range slice.GetDefinition().GetIncludedPaths() {
+				incRoot, err := paths.CanonicalPrefix(raw)
+				if err != nil {
+					continue
+				}
+				candidate := path.Clean(path.Join(incRoot, cleaned))
+				if pathWithinFolder(candidate, runFolder) {
+					return candidate, nil
+				}
+			}
+		}
+		// Otherwise resolve relative path_prefix against runFolder so sub-folder
+		// automations targeting a broader parent slice map cleanly into canonical
+		// repository paths without escaping runFolder.
 		joined := path.Clean(path.Join(runFolder, cleaned))
 		if !pathWithinFolder(joined, runFolder) {
 			return "", status.Errorf(codes.PermissionDenied, "path_prefix %q escapes automation folder %s", prefix, runFolder)
