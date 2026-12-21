@@ -356,8 +356,9 @@ func TestPodmanCNISharedServiceNetNS(t *testing.T) {
 	}
 
 	// End-to-end startServices with fake Podman CNI verifies zero `network create`/`rm`
-	// calls, offline anchor (--network none), peer joining container:<anchor>,
-	// hosts mapping, and reverse-order cleanup.
+	// calls, offline anchor (--network none) carrying --add-host entries for all
+	// services, peer & check containers joining container:<anchor> with zero --add-host
+	// flags (which Podman 3.x rejects on joined netns), and reverse-order cleanup.
 	dir := t.TempDir()
 	callsLog := filepath.Join(dir, "calls.log")
 	fakePodman := filepath.Join(dir, "podman")
@@ -367,6 +368,12 @@ if [ "$1" = "network" ]; then
   echo "unexpected CNI network call: $*" >&2
   exit 1
 fi
+case "$*" in
+  *"--network container:"*"--add-host"*|*"--network=container:"*"--add-host"*)
+    echo "Error: invalid config provided: cannot set extra host entries when the container is joined to another containers network namespace" >&2
+    exit 125
+    ;;
+esac
 exit 0
 `, callsLog)
 	if err := os.WriteFile(fakePodman, []byte(script), 0o755); err != nil {
@@ -386,8 +393,26 @@ exit 0
 	if !strings.HasPrefix(svc.network, "container:"+serviceNamePrefix) {
 		t.Fatalf("svc.network = %q, want container:%s...", svc.network, serviceNamePrefix)
 	}
-	if !reflect.DeepEqual(svc.hosts, []string{"postgres", "redis"}) {
-		t.Fatalf("svc.hosts = %#v, want [postgres redis]", svc.hosts)
+	if len(svc.hosts) != 0 {
+		t.Fatalf("svc.hosts = %#v, want empty (hosts live on anchor container for Podman CNI)", svc.hosts)
+	}
+	// Verify check container args joining svc.network omit --add-host even if
+	// hosts or bridge env are present.
+	checkArgs, err := containerRunArgs("/tmp/ws", "golang:1.24", "gitslice-chk-test", checks.CheckSpec{
+		Run:     "true",
+		Network: true,
+		Env:     map[string]string{"GITSLICE_BRIDGE_URL": "http://host.containers.internal:43210/b/x"},
+	}, containerRun{
+		network:   svc.network,
+		hosts:     []string{"postgres"},
+		rootless:  true,
+		podmanCNI: true,
+	})
+	if err != nil {
+		t.Fatalf("containerRunArgs() error = %v", err)
+	}
+	if containsArg(checkArgs, "--add-host") {
+		t.Fatalf("containerRunArgs() with --network=container:* must not pass --add-host: %#v", checkArgs)
 	}
 	svc.stop()
 
@@ -399,11 +424,13 @@ exit 0
 	if len(lines) != 4 {
 		t.Fatalf("calls = %#v, want 4 (2 runs + 2 rms, zero network calls)", lines)
 	}
-	if !strings.Contains(lines[0], "--network none") {
-		t.Fatalf("first service call = %q, want --network none", lines[0])
+	if !strings.Contains(lines[0], "--network none") ||
+		!strings.Contains(lines[0], "--add-host postgres:127.0.0.1") ||
+		!strings.Contains(lines[0], "--add-host redis:127.0.0.1") {
+		t.Fatalf("first service call = %q, want --network none and --add-host entries", lines[0])
 	}
-	if !strings.Contains(lines[1], "--network "+svc.network) {
-		t.Fatalf("second service call = %q, want --network %s", lines[1], svc.network)
+	if !strings.Contains(lines[1], "--network "+svc.network) || strings.Contains(lines[1], "--add-host") {
+		t.Fatalf("second service call = %q, want --network %s without --add-host", lines[1], svc.network)
 	}
 	if !strings.Contains(lines[2], svc.containers[1]) || !strings.Contains(lines[3], svc.containers[0]) {
 		t.Fatalf("expected reverse-order cleanup, got %q then %q", lines[2], lines[3])

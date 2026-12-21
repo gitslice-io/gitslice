@@ -44,12 +44,13 @@ var validServiceHostPattern = regexp.MustCompile(`\A[a-z0-9]([a-z0-9-]{0,61}[a-z
 // runServices are the service containers of one check run and the network
 // they share with it.
 type runServices struct {
-	rt            RuntimeInfo
-	network       string
-	sharedNet     bool     // share the first service container's network namespace (Podman CNI)
-	sharedNetBase string   // network for the anchor service container ("none" when offline, "" for default)
-	hosts         []string // service names the check resolves to 127.0.0.1
-	containers    []string
+	rt             RuntimeInfo
+	network        string
+	sharedNet      bool     // share the first service container's network namespace (Podman CNI)
+	sharedNetBase  string   // network for the anchor service container ("none" when offline, "slirp4netns:..." for bridge, "" for default)
+	sharedNetHosts []string // host:ip entries passed as --add-host to the anchor container only
+	hosts          []string // service names the check container itself resolves to 127.0.0.1 (HostNetwork mode)
+	containers     []string
 }
 
 // startServices creates a network for one run, starts every service on it
@@ -90,14 +91,21 @@ func startServices(ctx context.Context, rt RuntimeInfo, spec checks.CheckSpec) (
 	case rt.Rootless && rt.PodmanCNI:
 		// Legacy Podman CNI cannot combine custom CNI networks with
 		// --userns=keep-id (nor dnsname with --internal). Share the first
-		// service container's network namespace (--network=container:<first>)
-		// and map every service name to 127.0.0.1 via --add-host.
+		// service container's network namespace (--network=container:<first>).
+		// Podman rejects --add-host on any container that joins another
+		// container's netns ("cannot set extra host entries when the container
+		// is joined to another containers network namespace") and instead
+		// shares the anchor container's /etc/hosts, so put all --add-host
+		// entries on the anchor service container and leave s.hosts empty.
 		s.sharedNet = true
 		if !spec.Network {
 			s.sharedNetBase = "none"
+		} else if envBridgeHostGateway(spec.Env) == "host.containers.internal" {
+			s.sharedNetBase = "slirp4netns:allow_host_loopback=true"
+			s.sharedNetHosts = append(s.sharedNetHosts, "host.containers.internal:10.0.2.2")
 		}
 		for _, service := range spec.Services {
-			s.hosts = append(s.hosts, service.Name)
+			s.sharedNetHosts = append(s.sharedNetHosts, service.Name+":127.0.0.1")
 		}
 	default:
 		s.network = networkNamePrefix + suffix
@@ -144,6 +152,10 @@ func serviceRunArgs(name, network string, service checks.ServiceSpec, envFile st
 }
 
 func serviceRunArgsForRuntime(name, network string, service checks.ServiceSpec, envFile string, rootless bool) ([]string, error) {
+	return serviceRunArgsWithHosts(name, network, service, envFile, rootless, nil)
+}
+
+func serviceRunArgsWithHosts(name, network string, service checks.ServiceSpec, envFile string, rootless bool, extraHosts []string) ([]string, error) {
 	if err := validateServiceSpec(service); err != nil {
 		return nil, err
 	}
@@ -184,8 +196,13 @@ func serviceRunArgsForRuntime(name, network string, service checks.ServiceSpec, 
 		args = append(args, "--cpus="+cpuLimit)
 	}
 	args = append(args, managedContainerLabelArgs()...)
-	if network != "" && network != hostNetwork && network != "none" && !strings.HasPrefix(network, "container:") {
+	if network != "" && network != hostNetwork && network != "none" && !strings.HasPrefix(network, "container:") && !strings.HasPrefix(network, "slirp4netns:") {
 		args = append(args, "--network-alias", service.Name)
+	}
+	if !strings.HasPrefix(network, "container:") {
+		for _, entry := range extraHosts {
+			args = append(args, "--add-host", entry)
+		}
 	}
 	if envFile != "" {
 		args = append(args, "--env-file", envFile)
@@ -207,10 +224,12 @@ func (s *runServices) start(ctx context.Context, service checks.ServiceSpec) (*R
 	defer cleanupEnv()
 
 	svcNetwork := s.network
+	var extraHosts []string
 	if s.sharedNet && svcNetwork == "" {
 		svcNetwork = s.sharedNetBase
+		extraHosts = s.sharedNetHosts
 	}
-	args, err := serviceRunArgsForRuntime(name, svcNetwork, service, envFile, s.rt.Rootless)
+	args, err := serviceRunArgsWithHosts(name, svcNetwork, service, envFile, s.rt.Rootless, extraHosts)
 	if err != nil {
 		return nil, err
 	}

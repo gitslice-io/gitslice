@@ -601,11 +601,14 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 		// host.containers.internal to the slirp4netns gateway IP (10.0.2.2).
 		args = append(args, "--network=slirp4netns:allow_host_loopback=true")
 	}
-	for _, host := range run.hosts {
-		args = append(args, "--add-host", host+":127.0.0.1")
+	joinedContainerNet := strings.HasPrefix(run.network, "container:")
+	if !joinedContainerNet {
+		for _, host := range run.hosts {
+			args = append(args, "--add-host", host+":127.0.0.1")
+		}
 	}
 	hasNetwork := run.network != "" || spec.Network || HostNetwork()
-	if hasNetwork && !HostNetwork() {
+	if hasNetwork && !HostNetwork() && !joinedContainerNet {
 		switch bridgeHost {
 		case "host.docker.internal":
 			args = append(args, "--add-host", "host.docker.internal:host-gateway")
