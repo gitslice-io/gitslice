@@ -553,7 +553,19 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 		args = append(args, "--cpus="+cpuLimit)
 	}
 	args = append(args, managedContainerLabelArgs()...)
-	args = append(args, run.user...)
+	joinedContainerNet := strings.HasPrefix(run.network, "container:")
+	// On legacy rootless Podman CNI, service containers run in Podman's
+	// rootless user namespace (without --userns=keep-id). Joining their
+	// network namespace (--network=container:<anchor>) from a new
+	// --userns=keep-id child user namespace causes runc to fail with
+	// `mount sysfs:/sys: operation not permitted` because the child user
+	// namespace does not own the anchor container's network namespace.
+	// Omitting --userns=keep-id keeps the check container in the same
+	// rootless user namespace (where container UID 0 maps to the host user,
+	// matching rootless Docker, with --cap-drop=ALL still enforced).
+	if !(joinedContainerNet && run.rootless && run.podmanCNI) {
+		args = append(args, run.user...)
+	}
 	workdir := containerWorkingDir(spec.WorkingDir)
 	if run.workspaceTmpfs != "" {
 		args = append(args, "-v", root+":"+containerWorkspaceSrcPath+":ro")
@@ -601,7 +613,6 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 		// host.containers.internal to the slirp4netns gateway IP (10.0.2.2).
 		args = append(args, "--network=slirp4netns:allow_host_loopback=true")
 	}
-	joinedContainerNet := strings.HasPrefix(run.network, "container:")
 	if !joinedContainerNet {
 		for _, host := range run.hosts {
 			args = append(args, "--add-host", host+":127.0.0.1")

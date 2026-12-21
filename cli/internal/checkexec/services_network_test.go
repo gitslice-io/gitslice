@@ -396,13 +396,15 @@ exit 0
 	if len(svc.hosts) != 0 {
 		t.Fatalf("svc.hosts = %#v, want empty (hosts live on anchor container for Podman CNI)", svc.hosts)
 	}
-	// Verify check container args joining svc.network omit --add-host even if
-	// hosts or bridge env are present.
+	// Verify check container args joining svc.network omit --add-host and
+	// --userns=keep-id/--user (runc rejects sysfs mount when a child userns
+	// joins a parent userns's network namespace).
 	checkArgs, err := containerRunArgs("/tmp/ws", "golang:1.24", "gitslice-chk-test", checks.CheckSpec{
 		Run:     "true",
 		Network: true,
 		Env:     map[string]string{"GITSLICE_BRIDGE_URL": "http://host.containers.internal:43210/b/x"},
 	}, containerRun{
+		user:      []string{"--userns=keep-id", "--user", "1000:1000"},
 		network:   svc.network,
 		hosts:     []string{"postgres"},
 		rootless:  true,
@@ -413,6 +415,9 @@ exit 0
 	}
 	if containsArg(checkArgs, "--add-host") {
 		t.Fatalf("containerRunArgs() with --network=container:* must not pass --add-host: %#v", checkArgs)
+	}
+	if containsArg(checkArgs, "--userns=keep-id") || containsArg(checkArgs, "--user") {
+		t.Fatalf("containerRunArgs() with --network=container:* on Podman CNI must not pass --userns=keep-id/--user: %#v", checkArgs)
 	}
 	svc.stop()
 
