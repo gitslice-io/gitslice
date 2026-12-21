@@ -48,6 +48,9 @@ const (
 	// CodeIntelServiceResolveSymbolProcedure is the fully-qualified name of the CodeIntelService's
 	// ResolveSymbol RPC.
 	CodeIntelServiceResolveSymbolProcedure = "/gitslice.core.v1.CodeIntelService/ResolveSymbol"
+	// CodeIntelServiceSearchSymbolsProcedure is the fully-qualified name of the CodeIntelService's
+	// SearchSymbols RPC.
+	CodeIntelServiceSearchSymbolsProcedure = "/gitslice.core.v1.CodeIntelService/SearchSymbols"
 )
 
 // CodeIntelServiceClient is a client for the gitslice.core.v1.CodeIntelService service.
@@ -66,6 +69,9 @@ type CodeIntelServiceClient interface {
 	// ResolveSymbol resolves definitions, implementations, references, and hover
 	// documentation for the symbol at (path, line, col) (1-based).
 	ResolveSymbol(context.Context, *connect.Request[v1.ResolveSymbolRequest]) (*connect.Response[v1.ResolveSymbolResponse], error)
+	// SearchSymbols searches compiler-precise symbol definitions across a slice's
+	// active SCIP indexes by name (exact, prefix, or substring), kind, and path prefix.
+	SearchSymbols(context.Context, *connect.Request[v1.SearchSymbolsRequest]) (*connect.Response[v1.SearchSymbolsResponse], error)
 }
 
 // NewCodeIntelServiceClient constructs a client for the gitslice.core.v1.CodeIntelService service.
@@ -109,6 +115,12 @@ func NewCodeIntelServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			connect.WithSchema(codeIntelServiceMethods.ByName("ResolveSymbol")),
 			connect.WithClientOptions(opts...),
 		),
+		searchSymbols: connect.NewClient[v1.SearchSymbolsRequest, v1.SearchSymbolsResponse](
+			httpClient,
+			baseURL+CodeIntelServiceSearchSymbolsProcedure,
+			connect.WithSchema(codeIntelServiceMethods.ByName("SearchSymbols")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -119,6 +131,7 @@ type codeIntelServiceClient struct {
 	deleteCodeIntelIndex *connect.Client[v1.DeleteCodeIntelIndexRequest, v1.Empty]
 	getFileCodeIntel     *connect.Client[v1.GetFileCodeIntelRequest, v1.GetFileCodeIntelResponse]
 	resolveSymbol        *connect.Client[v1.ResolveSymbolRequest, v1.ResolveSymbolResponse]
+	searchSymbols        *connect.Client[v1.SearchSymbolsRequest, v1.SearchSymbolsResponse]
 }
 
 // UploadCodeIntelIndex calls gitslice.core.v1.CodeIntelService.UploadCodeIntelIndex.
@@ -146,6 +159,11 @@ func (c *codeIntelServiceClient) ResolveSymbol(ctx context.Context, req *connect
 	return c.resolveSymbol.CallUnary(ctx, req)
 }
 
+// SearchSymbols calls gitslice.core.v1.CodeIntelService.SearchSymbols.
+func (c *codeIntelServiceClient) SearchSymbols(ctx context.Context, req *connect.Request[v1.SearchSymbolsRequest]) (*connect.Response[v1.SearchSymbolsResponse], error) {
+	return c.searchSymbols.CallUnary(ctx, req)
+}
+
 // CodeIntelServiceHandler is an implementation of the gitslice.core.v1.CodeIntelService service.
 type CodeIntelServiceHandler interface {
 	// UploadCodeIntelIndex ingests a raw or gzip-compressed SCIP index for a
@@ -162,6 +180,9 @@ type CodeIntelServiceHandler interface {
 	// ResolveSymbol resolves definitions, implementations, references, and hover
 	// documentation for the symbol at (path, line, col) (1-based).
 	ResolveSymbol(context.Context, *connect.Request[v1.ResolveSymbolRequest]) (*connect.Response[v1.ResolveSymbolResponse], error)
+	// SearchSymbols searches compiler-precise symbol definitions across a slice's
+	// active SCIP indexes by name (exact, prefix, or substring), kind, and path prefix.
+	SearchSymbols(context.Context, *connect.Request[v1.SearchSymbolsRequest]) (*connect.Response[v1.SearchSymbolsResponse], error)
 }
 
 // NewCodeIntelServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -201,6 +222,12 @@ func NewCodeIntelServiceHandler(svc CodeIntelServiceHandler, opts ...connect.Han
 		connect.WithSchema(codeIntelServiceMethods.ByName("ResolveSymbol")),
 		connect.WithHandlerOptions(opts...),
 	)
+	codeIntelServiceSearchSymbolsHandler := connect.NewUnaryHandler(
+		CodeIntelServiceSearchSymbolsProcedure,
+		svc.SearchSymbols,
+		connect.WithSchema(codeIntelServiceMethods.ByName("SearchSymbols")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/gitslice.core.v1.CodeIntelService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case CodeIntelServiceUploadCodeIntelIndexProcedure:
@@ -213,6 +240,8 @@ func NewCodeIntelServiceHandler(svc CodeIntelServiceHandler, opts ...connect.Han
 			codeIntelServiceGetFileCodeIntelHandler.ServeHTTP(w, r)
 		case CodeIntelServiceResolveSymbolProcedure:
 			codeIntelServiceResolveSymbolHandler.ServeHTTP(w, r)
+		case CodeIntelServiceSearchSymbolsProcedure:
+			codeIntelServiceSearchSymbolsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -240,4 +269,8 @@ func (UnimplementedCodeIntelServiceHandler) GetFileCodeIntel(context.Context, *c
 
 func (UnimplementedCodeIntelServiceHandler) ResolveSymbol(context.Context, *connect.Request[v1.ResolveSymbolRequest]) (*connect.Response[v1.ResolveSymbolResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CodeIntelService.ResolveSymbol is not implemented"))
+}
+
+func (UnimplementedCodeIntelServiceHandler) SearchSymbols(context.Context, *connect.Request[v1.SearchSymbolsRequest]) (*connect.Response[v1.SearchSymbolsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CodeIntelService.SearchSymbols is not implemented"))
 }

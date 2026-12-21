@@ -49,6 +49,8 @@ type cliOptions struct {
 	Regex          bool
 	CaseSensitive  bool
 	IncludeIgnored bool
+	Symbols        bool
+	Kind           string
 	Limit          int
 }
 
@@ -64,14 +66,17 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 		regexMode      bool
 		caseSensitive  bool
 		includeIgnored bool
+		symbolsMode    bool
+		symbolKind     string
 		limit          int
 	)
 	cmd := &cobra.Command{
 		Use:   "search <query>",
-		Short: "Search source code across a slice, an account, or all accessible accounts",
-		Long: "Search file contents on the server using stateless sharded trigram indexes.\n" +
+		Short: "Search source code or precise symbols across a slice, an account, or all accessible accounts",
+		Long: "Search file contents on the server using stateless sharded trigram indexes, or search\n" +
+			"compiler-precise SCIP symbols with --symbols (or `sym:<query> [kind:<kind>]`).\n" +
 			"Inside a workspace, defaults to the workspace's slice unless --account or --all is passed.",
-		Args: clibase.ExactArgs(1, "gs search <query> [--slice account/slice | --account slug | --all] [--path prefix] [--glob pattern] [--regex] [--case-sensitive] [--include-ignored] [--limit n]"),
+		Args: clibase.ExactArgs(1, "gs search <query> [--slice account/slice | --account slug | --all] [--symbols] [--kind kind] [--path prefix] [--glob pattern] [--regex] [--case-sensitive] [--include-ignored] [--limit n]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSearch(app, cmd.Context(), *opts, cliOptions{
 				Query:          args[0],
@@ -84,6 +89,8 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 				Regex:          regexMode,
 				CaseSensitive:  caseSensitive,
 				IncludeIgnored: includeIgnored,
+				Symbols:        symbolsMode,
+				Kind:           symbolKind,
 				Limit:          limit,
 			})
 		},
@@ -97,6 +104,8 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	cmd.Flags().BoolVar(&regexMode, "regex", false, "interpret query as a Go RE2 regular expression")
 	cmd.Flags().BoolVar(&caseSensitive, "case-sensitive", false, "match letter case strictly")
 	cmd.Flags().BoolVar(&includeIgnored, "include-ignored", false, "include normally ignored paths (vendor/, node_modules/, lockfiles)")
+	cmd.Flags().BoolVarP(&symbolsMode, "symbols", "s", false, "search symbol definitions (uses precise SCIP indexes when available)")
+	cmd.Flags().StringVar(&symbolKind, "kind", "", "filter --symbols results by kind (function, method, class, struct, interface, trait, type, const)")
 	cmd.Flags().IntVar(&limit, "limit", 50, "maximum number of line matches to return (server max 100)")
 	clibase.WithSchemaOutput[Output](cmd)
 	return cmd
@@ -116,14 +125,35 @@ func runSearch(app clibase.App, ctx context.Context, opts clibase.Options, cfg c
 	if scopeFlags > 1 {
 		return clibase.UserError("invalid_args", "pass at most one of --slice, --account, or --all", "Choose one search scope or omit all three to default to the current workspace slice.")
 	}
+	if strings.TrimSpace(cfg.Kind) != "" && !cfg.Symbols {
+		return clibase.UserError("invalid_args", "--kind requires --symbols", "Pass --symbols along with --kind (e.g. gs search --symbols --kind function DoWork).")
+	}
+	if cfg.Symbols && cfg.Regex {
+		return clibase.UserError("invalid_args", "--symbols cannot be combined with --regex", "Omit --regex when searching symbol definitions.")
+	}
 
 	pathPrefix := strings.TrimSpace(cfg.PathPrefix)
 	if strings.HasPrefix(pathPrefix, "//") {
 		pathPrefix = path.Clean("/" + strings.TrimLeft(pathPrefix, "/"))
 	}
 
+	query := cfg.Query
+	if cfg.Symbols {
+		q := strings.TrimSpace(query)
+		if q == "" {
+			return clibase.UserError("invalid_args", "symbol query must not be empty", "Pass a symbol name or substring.")
+		}
+		if !strings.HasPrefix(strings.ToLower(q), "sym:") && !strings.HasPrefix(strings.ToLower(q), "symbol:") {
+			q = "sym:" + q
+		}
+		if k := strings.TrimSpace(cfg.Kind); k != "" {
+			q += " kind:" + k
+		}
+		query = q
+	}
+
 	req := &corev1.SearchCodeRequest{
-		Query:          cfg.Query,
+		Query:          query,
 		CommitId:       strings.TrimSpace(cfg.CommitID),
 		PathPrefix:     pathPrefix,
 		Glob:           strings.TrimSpace(cfg.Glob),

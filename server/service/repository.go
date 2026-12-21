@@ -37,7 +37,9 @@ type RepositoryService struct {
 	// Derived serves versioned derived data (fsnodes, skeleton_manifests); optional.
 	Derived *derived.Manager
 	// SearchIndex serves stateless range-read trigram & symbol shards (design/42); optional.
-	SearchIndex    *searchshard.Service
+	SearchIndex *searchshard.Service
+	// CodeIntel serves compiler-precise SCIP symbol lookups for `sym:` queries in SearchCode; optional.
+	CodeIntel      *CodeIntelService
 	validator      diffValidator
 	changesetsCore *changesetCore
 

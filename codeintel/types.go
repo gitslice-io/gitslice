@@ -56,6 +56,7 @@ type Manifest struct {
 	CASPrefix        string                `json:"cas_prefix,omitempty"`
 	FileBlobs        map[string]CASFileRef `json:"file_blobs,omitempty"`
 	SymbolBucketKeys map[int]string        `json:"sym_buckets,omitempty"`
+	CatalogKey       string                `json:"cat_key,omitempty"`
 }
 
 // IsSupported reports whether this manifest uses the current CAS format version.

@@ -130,6 +130,7 @@ type ShardStore struct {
 	manifestCache *lru.Cache[string, *Manifest]
 	fileCache     *lru.Cache[string, *FileShard]
 	bucketCache   *lru.Cache[string, *SymbolBucket]
+	catalogCache  *lru.Cache[string, *SymbolCatalog]
 }
 
 // NewShardStore creates a ShardStore backed by objects with bounded LRU caches.
@@ -145,6 +146,9 @@ func NewShardStore(objects objectstore.Store, opts ...ShardStoreOption) *ShardSt
 		bucketCache: lru.New[string, *SymbolBucket](1024,
 			lru.WithMaxBytes(defaultBucketCacheBytes, estimateSymbolBucketBytes),
 		),
+		catalogCache: lru.New[string, *SymbolCatalog](64,
+			lru.WithMaxBytes(defaultCatalogCacheBytes, estimateSymbolCatalogBytes),
+		),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -158,7 +162,7 @@ func estimateManifestBytes(m *Manifest) int64 {
 	if m == nil {
 		return 64
 	}
-	total := int64(256 + len(m.IndexerName) + len(m.IndexerVersion) + len(m.PathPrefix) + len(m.CASPrefix))
+	total := int64(256 + len(m.IndexerName) + len(m.IndexerVersion) + len(m.PathPrefix) + len(m.CASPrefix) + len(m.CatalogKey))
 	for p, ref := range m.FileBlobs {
 		total += int64(len(p) + len(ref.Key) + len(ref.ExportHash) + 64)
 	}
@@ -391,6 +395,34 @@ func (s *ShardStore) storeCompiled(ctx context.Context, rootKey string, c *scipC
 		})
 	}
 
+	var (
+		catalogKey   string
+		catalogBytes int64
+	)
+	if symbolCount > 0 {
+		catalog := BuildSymbolCatalog(buckets)
+		if len(catalog.Entries) > 0 {
+			g.Go(func() error {
+				if err := gctx.Err(); err != nil {
+					return err
+				}
+				compressed, err := EncodeCASSymbolCatalog(catalog)
+				if err != nil {
+					return fmt.Errorf("codeintel: encode CAS symbol catalog: %w", err)
+				}
+				key := casCatalogObjectKey(casPrefix, compressed)
+				if err := s.putCASObject(gctx, key, compressed); err != nil {
+					return fmt.Errorf("codeintel: store CAS symbol catalog %s: %w", key, err)
+				}
+				mu.Lock()
+				catalogKey = key
+				catalogBytes = int64(len(compressed))
+				mu.Unlock()
+				return nil
+			})
+		}
+	}
+
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
@@ -404,10 +436,11 @@ func (s *ShardStore) storeCompiled(ctx context.Context, rootKey string, c *scipC
 		SymbolCount:      symbolCount,
 		OccurrenceCount:  int32(c.totalOccurrences),
 		BucketCount:      SymbolBucketCount,
-		TotalBytes:       totalBlobBytes,
+		TotalBytes:       totalBlobBytes + catalogBytes,
 		CASPrefix:        casPrefix,
 		FileBlobs:        fileBlobs,
 		SymbolBucketKeys: bucketKeys,
+		CatalogKey:       catalogKey,
 	}
 	mn, err := s.putGzipJSON(ctx, manifestObjectKey(rootKey), manifest)
 	if err != nil {
@@ -421,7 +454,7 @@ func (s *ShardStore) storeCompiled(ctx context.Context, rootKey string, c *scipC
 		DocumentCount:   manifest.DocumentCount,
 		SymbolCount:     symbolCount,
 		OccurrenceCount: manifest.OccurrenceCount,
-		SizeBytes:       totalBlobBytes + mn,
+		SizeBytes:       manifest.TotalBytes + mn,
 	}, nil
 }
 
@@ -579,6 +612,11 @@ func (s *ShardStore) DeleteIndex(ctx context.Context, rootKey string) error {
 	}
 	manifestKey := manifestObjectKey(rootKey)
 	s.manifestCache.Delete(manifestKey)
+	sidecarKey := catalogSidecarKey(rootKey)
+	s.catalogCache.Delete(sidecarKey)
+	if err := s.objects.Delete(ctx, sidecarKey); err != nil && !s.isNotFound(err) {
+		return fmt.Errorf("codeintel: delete %s: %w", sidecarKey, err)
+	}
 	if err := s.objects.Delete(ctx, manifestKey); err != nil && !s.isNotFound(err) {
 		return fmt.Errorf("codeintel: delete %s: %w", manifestKey, err)
 	}
@@ -586,7 +624,7 @@ func (s *ShardStore) DeleteIndex(ctx context.Context, rootKey string) error {
 }
 
 // CollectReferencedCASKeys inspects all active manifests at rootKeys and
-// returns the set of CAS doc and symbol bucket object keys still referenced.
+// returns the set of CAS doc, symbol bucket, and catalog object keys still referenced.
 // Missing or unsupported manifests are skipped cleanly.
 func (s *ShardStore) CollectReferencedCASKeys(ctx context.Context, rootKeys []string) (map[string]struct{}, error) {
 	refs := make(map[string]struct{})
@@ -618,14 +656,17 @@ func (s *ShardStore) CollectReferencedCASKeys(ctx context.Context, rootKeys []st
 				refs[bKey] = struct{}{}
 			}
 		}
+		if manifest.CatalogKey != "" {
+			refs[manifest.CatalogKey] = struct{}{}
+		}
 	}
 	return refs, nil
 }
 
 // DeleteUnreferencedCASKeys safely removes a retired index at deletedRootKey:
-// it reads the manifest first, deletes ONLY the CAS doc and symbol bucket keys
-// absent from keepCASKeys, evicts them from local LRU caches, and finally
-// deletes the manifest itself.
+// it reads the manifest first, deletes ONLY the CAS doc, symbol bucket, and
+// catalog keys absent from keepCASKeys, evicts them from local LRU caches, and
+// finally deletes any sidecar catalog and the manifest itself.
 func (s *ShardStore) DeleteUnreferencedCASKeys(ctx context.Context, deletedRootKey string, keepCASKeys map[string]struct{}) error {
 	if s == nil || s.objects == nil {
 		return nil
@@ -649,7 +690,7 @@ func (s *ShardStore) DeleteUnreferencedCASKeys(ctx context.Context, deletedRootK
 	}
 
 	seen := make(map[string]struct{})
-	toDelete := make([]string, 0, len(manifest.FileBlobs)+len(manifest.SymbolBucketKeys))
+	toDelete := make([]string, 0, len(manifest.FileBlobs)+len(manifest.SymbolBucketKeys)+1)
 	addCandidate := func(key string) {
 		if !isValidCASObjectKey(manifest.CASPrefix, key) {
 			return
@@ -669,12 +710,16 @@ func (s *ShardStore) DeleteUnreferencedCASKeys(ctx context.Context, deletedRootK
 	for _, bKey := range manifest.SymbolBucketKeys {
 		addCandidate(bKey)
 	}
+	if manifest.CatalogKey != "" {
+		addCandidate(manifest.CatalogKey)
+	}
 
 	var errs []error
 	if len(toDelete) > 0 {
 		for _, key := range toDelete {
 			s.fileCache.Delete(key)
 			s.bucketCache.Delete(key)
+			s.catalogCache.Delete(key)
 		}
 		if batchDeleter, ok := s.objects.(ObjectBatchDeleter); ok {
 			const chunkSize = 1000
@@ -693,6 +738,11 @@ func (s *ShardStore) DeleteUnreferencedCASKeys(ctx context.Context, deletedRootK
 		}
 	}
 
+	sidecarKey := catalogSidecarKey(deletedRootKey)
+	s.catalogCache.Delete(sidecarKey)
+	if derr := s.objects.Delete(ctx, sidecarKey); derr != nil && !s.isNotFound(derr) {
+		errs = append(errs, fmt.Errorf("codeintel: delete sidecar catalog %s: %w", sidecarKey, derr))
+	}
 	s.manifestCache.Delete(manifestKey)
 	if derr := s.objects.Delete(ctx, manifestKey); derr != nil && !s.isNotFound(derr) {
 		errs = append(errs, fmt.Errorf("codeintel: delete manifest %s: %w", manifestKey, derr))

@@ -65,6 +65,33 @@ type ResolveOutput struct {
 	TotalReferences int32            `json:"total_references,omitempty"`
 }
 
+type SearchSymbolOutput struct {
+	Symbol          string `json:"symbol"`
+	Name            string `json:"name"`
+	Kind            string `json:"kind,omitempty"`
+	Path            string `json:"path"`
+	StartLine       int32  `json:"start_line"`
+	StartCol        int32  `json:"start_col"`
+	EndLine         int32  `json:"end_line"`
+	EndCol          int32  `json:"end_col"`
+	Signature       string `json:"signature,omitempty"`
+	EnclosingSymbol string `json:"enclosing_symbol,omitempty"`
+	TotalReferences int32  `json:"total_references,omitempty"`
+	Precision       string `json:"precision,omitempty"`
+	IndexerName     string `json:"indexer_name,omitempty"`
+	IndexerVersion  string `json:"indexer_version,omitempty"`
+	IndexedCommitID string `json:"indexed_commit_id,omitempty"`
+}
+
+type SearchOutput struct {
+	Query           string               `json:"query"`
+	CommitID        string               `json:"commit_id,omitempty"`
+	Precision       string               `json:"precision,omitempty"`
+	Symbols         []SearchSymbolOutput `json:"symbols"`
+	Truncated       bool                 `json:"truncated,omitempty"`
+	IndexesSearched int32                `json:"indexes_searched,omitempty"`
+}
+
 var errorHints = clibase.DomainErrorOverrides{
 	codes.Unimplemented: {
 		Message: "this server does not support CodeIntelService",
@@ -166,7 +193,30 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	resolveCmd.Flags().IntVar(&resLimit, "limit", 100, "maximum references to return (max 200)")
 	clibase.WithSchemaOutput[ResolveOutput](resolveCmd)
 
-	root.AddCommand(uploadCmd, listCmd, deleteCmd, resolveCmd)
+	// search
+	var (
+		searchSlice      string
+		searchCommit     string
+		searchKind       string
+		searchPathPrefix string
+		searchLimit      int
+	)
+	searchCmd := &cobra.Command{
+		Use:   "search <query>",
+		Short: "Search compiler-precise symbol definitions across a slice's SCIP indexes",
+		Args:  clibase.ExactArgs(1, "gs codeintel search <query> [--slice account/slice] [--kind kind] [--path prefix] [--commit id] [--limit n]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runSearch(app, cmd.Context(), *opts, searchSlice, args[0], searchCommit, searchKind, searchPathPrefix, searchLimit)
+		},
+	}
+	searchCmd.Flags().StringVar(&searchSlice, "slice", "", "slice to search; defaults to workspace slice")
+	searchCmd.Flags().StringVar(&searchCommit, "commit", "", "commit id to search at (defaults to slice head)")
+	searchCmd.Flags().StringVar(&searchKind, "kind", "", "filter by symbol kind (function, method, class, struct, interface, trait, enum, type, const)")
+	searchCmd.Flags().StringVar(&searchPathPrefix, "path", "", "restrict results to paths under this prefix")
+	searchCmd.Flags().IntVar(&searchLimit, "limit", 50, "maximum number of symbols to return (max 200)")
+	clibase.WithSchemaOutput[SearchOutput](searchCmd)
+
+	root.AddCommand(uploadCmd, listCmd, deleteCmd, resolveCmd, searchCmd)
 	return root
 }
 
@@ -426,4 +476,97 @@ func toLocationOutputs(locs []*corev1.CodeIntelLocation) []LocationOutput {
 		})
 	}
 	return out
+}
+
+func runSearch(
+	app clibase.App,
+	ctx context.Context,
+	opts clibase.Options,
+	slice, query, commitID, kind, pathPrefix string,
+	limit int,
+) error {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return clibase.UserError("query_required", "query must not be empty", "Pass a symbol name or substring to search for.")
+	}
+	pathPrefix = strings.TrimSpace(pathPrefix)
+	if strings.HasPrefix(pathPrefix, "//") {
+		pathPrefix = path.Clean("/" + strings.TrimLeft(pathPrefix, "/"))
+	}
+	return app.WithSession(ctx, func(s clibase.Session) error {
+		ref, err := s.ResolveSliceRef(slice, false)
+		if err != nil {
+			return err
+		}
+		client := corev1.NewCodeIntelServiceClient(s.Conn())
+		resp, err := client.SearchSymbols(s.Ctx(), &corev1.SearchSymbolsRequest{
+			Slice:      ref,
+			CommitId:   strings.TrimSpace(commitID),
+			Query:      query,
+			Kind:       strings.TrimSpace(kind),
+			PathPrefix: pathPrefix,
+			Limit:      int32(limit),
+		})
+		if err != nil {
+			return clibase.WithDomainErrorHints(err, errorHints)
+		}
+		syms := make([]SearchSymbolOutput, 0, len(resp.GetSymbols()))
+		for _, h := range resp.GetSymbols() {
+			syms = append(syms, SearchSymbolOutput{
+				Symbol:          h.GetSymbol(),
+				Name:            h.GetName(),
+				Kind:            h.GetKind(),
+				Path:            h.GetPath(),
+				StartLine:       h.GetStartLine(),
+				StartCol:        h.GetStartCol(),
+				EndLine:         h.GetEndLine(),
+				EndCol:          h.GetEndCol(),
+				Signature:       h.GetSignature(),
+				EnclosingSymbol: h.GetEnclosingSymbol(),
+				TotalReferences: h.GetTotalReferences(),
+				Precision:       h.GetPrecision(),
+				IndexerName:     h.GetIndexerName(),
+				IndexerVersion:  h.GetIndexerVersion(),
+				IndexedCommitID: h.GetIndexedCommitId(),
+			})
+		}
+		out := SearchOutput{
+			Query:           query,
+			CommitID:        resp.GetCommitId(),
+			Precision:       resp.GetPrecision(),
+			Symbols:         syms,
+			Truncated:       resp.GetTruncated(),
+			IndexesSearched: resp.GetIndexesSearched(),
+		}
+		return clibase.WriteSchemaOutput[SearchOutput](app.Stdout(), opts, out, func() error {
+			if len(syms) == 0 {
+				fmt.Fprintln(app.Stderr(), "no matching symbols")
+				return nil
+			}
+			for _, h := range syms {
+				sig := h.Signature
+				if sig == "" {
+					sig = h.Name
+				}
+				kindLabel := h.Kind
+				if kindLabel == "" {
+					kindLabel = "symbol"
+				}
+				fmt.Fprintf(app.Stdout(), "%s:%d:%d  %-10s %s", h.Path, h.StartLine, h.StartCol, kindLabel, sig)
+				if h.TotalReferences > 0 {
+					fmt.Fprintf(app.Stdout(), "  (%d refs)", h.TotalReferences)
+				}
+				fmt.Fprintln(app.Stdout())
+			}
+			summary := fmt.Sprintf("%d symbol(s)", len(syms))
+			if out.Truncated {
+				summary += " (truncated)"
+			}
+			if out.Precision != "" {
+				summary += fmt.Sprintf(" [%s, %d index(es)]", out.Precision, out.IndexesSearched)
+			}
+			fmt.Fprintln(app.Stderr(), summary)
+			return nil
+		})
+	})
 }

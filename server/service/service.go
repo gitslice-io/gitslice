@@ -253,6 +253,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Blames:         stores.Blames,
 			Derived:        opts.Derived,
 			SearchIndex:    opts.SearchIndex,
+			CodeIntel:      codeIntelSvc,
 			validator:      validator,
 			changesetsCore: csCore,
 			gate:           opts.ActivityGate,

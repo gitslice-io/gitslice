@@ -24,6 +24,9 @@ service CodeIntelService {
   // ResolveSymbol resolves definitions, implementations, references, and hover
   // documentation for the symbol at (path, line, col) (1-based).
   rpc ResolveSymbol(ResolveSymbolRequest) returns (ResolveSymbolResponse);
+  // SearchSymbols searches compiler-precise symbol definitions across a slice's
+  // active SCIP indexes by name (exact, prefix, or substring), kind, and path prefix.
+  rpc SearchSymbols(SearchSymbolsRequest) returns (SearchSymbolsResponse);
 }
 
 message CodeIntelIndex {
@@ -169,4 +172,52 @@ message ResolveSymbolResponse {
   int32 total_references = 10;
   string indexer_name = 11;
   string indexer_version = 12;
+}
+
+message SearchSymbolsRequest {
+  SliceRef slice = 1;
+  // Optional commit ID; defaults to the slice target ref's current head commit.
+  string commit_id = 2;
+  // Case-insensitive query matched against symbol display name (exact, prefix, or substring).
+  string query = 3;
+  // Optional normalized symbol kind filter (e.g. "function", "method", "class", "struct", "interface", "type", "const").
+  string kind = 4;
+  // Optional path prefix restricting matches (slice-relative or canonical repository path).
+  string path_prefix = 5;
+  // Maximum number of symbols to return (default 50, capped at 200).
+  int32 limit = 6;
+}
+
+message CodeIntelSymbolHit {
+  string symbol = 1;
+  string name = 2;
+  string kind = 3;
+  // Canonical repository path of the primary definition.
+  string path = 4;
+  // 1-based inclusive start line.
+  int32 start_line = 5;
+  // 1-based inclusive start column.
+  int32 start_col = 6;
+  // 1-based inclusive end line.
+  int32 end_line = 7;
+  // 1-based exclusive end column.
+  int32 end_col = 8;
+  string signature = 9;
+  string enclosing_symbol = 10;
+  int32 total_references = 11;
+  // "precise" or "precise_mapped".
+  string precision = 12;
+  string indexer_name = 13;
+  string indexer_version = 14;
+  string indexed_commit_id = 15;
+}
+
+message SearchSymbolsResponse {
+  string commit_id = 1;
+  // Overall precision: "precise", "precise_mapped", or "" when no SCIP indexes exist.
+  string precision = 2;
+  repeated CodeIntelSymbolHit symbols = 3;
+  bool truncated = 4;
+  // Number of active SCIP indexes searched.
+  int32 indexes_searched = 5;
 }

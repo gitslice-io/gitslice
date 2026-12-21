@@ -164,11 +164,11 @@ func (b *Backend) Tools() []Tool {
 		},
 		{
 			Name:        "find_symbols",
-			Description: "Find commit-exact top-level and member symbol declarations (functions, methods, structs, interfaces, classes, types, consts) across a slice using Gitslice's derived per-tree symbol index when available (Go AST parser for .go files and language-aware matchers for TypeScript/JavaScript, Python, Rust, Java/C#/C/C++, and Protobuf).",
+			Description: "Find symbol declarations (functions, methods, structs, interfaces, traits, classes, enums, types, consts) across a slice. Queries compiler-precise SCIP indexes via CodeIntelService.SearchSymbols first (returning precision, canonical SCIP symbol, 1-based line/col, signature, and reference counts across all indexed languages), falling back cleanly to commit-exact searchshard/derived syntax indexes for unindexed slices or languages.",
 			InputSchema: Schema(nil, map[string]any{
 				"slice":             Str(sliceArg),
 				"commit":            Str("Optional commit id to inspect; defaults to current HEAD."),
-				"query":             Str("Optional symbol name or substring filter (case-insensitive; exact and prefix matches rank first)."),
+				"query":             Str("Optional symbol name or substring filter (case-insensitive; exact, prefix, and camelCase/snake_case matches rank first)."),
 				"kind":              map[string]any{"type": "string", "enum": []string{"function", "type", "struct", "interface", "class", "method", "const"}, "description": "Optional symbol kind filter."},
 				"path_prefix":       Str("Optional folder or file prefix inside the slice to narrow the search."),
 				"max_results":       map[string]any{"type": "integer", "description": "Maximum symbols to return (default 50, max 500)."},
@@ -208,7 +208,7 @@ func (b *Backend) Tools() []Tool {
 		},
 		{
 			Name:        "find_references",
-			Description: "Find references of a symbol across a slice. Pass (path, line, col) for semantic SCIP/diff-mapped/import-aware resolution via CodeIntelService, or pass symbol name for fast commit-exact symbol-index lookup across declarations, call sites, and imports.",
+			Description: "Find references of a symbol across a slice. Pass (path, line, col) for semantic SCIP/diff-mapped/import-aware resolution via CodeIntelService, or pass symbol name to resolve unambiguous SCIP symbols precisely with automatic fallback to commit-exact searchshard/derived lookup.",
 			InputSchema: Schema(nil, map[string]any{
 				"slice":             Str(sliceArg),
 				"commit":            Str("Optional commit id to inspect; defaults to current HEAD."),

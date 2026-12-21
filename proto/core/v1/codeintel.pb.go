@@ -1047,6 +1047,335 @@ func (x *ResolveSymbolResponse) GetIndexerVersion() string {
 	return ""
 }
 
+type SearchSymbolsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Slice *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
+	// Optional commit ID; defaults to the slice target ref's current head commit.
+	CommitId string `protobuf:"bytes,2,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	// Case-insensitive query matched against symbol display name (exact, prefix, or substring).
+	Query string `protobuf:"bytes,3,opt,name=query,proto3" json:"query,omitempty"`
+	// Optional normalized symbol kind filter (e.g. "function", "method", "class", "struct", "interface", "type", "const").
+	Kind string `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`
+	// Optional path prefix restricting matches (slice-relative or canonical repository path).
+	PathPrefix string `protobuf:"bytes,5,opt,name=path_prefix,json=pathPrefix,proto3" json:"path_prefix,omitempty"`
+	// Maximum number of symbols to return (default 50, capped at 200).
+	Limit         int32 `protobuf:"varint,6,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SearchSymbolsRequest) Reset() {
+	*x = SearchSymbolsRequest{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SearchSymbolsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SearchSymbolsRequest) ProtoMessage() {}
+
+func (x *SearchSymbolsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SearchSymbolsRequest.ProtoReflect.Descriptor instead.
+func (*SearchSymbolsRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *SearchSymbolsRequest) GetSlice() *SliceRef {
+	if x != nil {
+		return x.Slice
+	}
+	return nil
+}
+
+func (x *SearchSymbolsRequest) GetCommitId() string {
+	if x != nil {
+		return x.CommitId
+	}
+	return ""
+}
+
+func (x *SearchSymbolsRequest) GetQuery() string {
+	if x != nil {
+		return x.Query
+	}
+	return ""
+}
+
+func (x *SearchSymbolsRequest) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *SearchSymbolsRequest) GetPathPrefix() string {
+	if x != nil {
+		return x.PathPrefix
+	}
+	return ""
+}
+
+func (x *SearchSymbolsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type CodeIntelSymbolHit struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Symbol string                 `protobuf:"bytes,1,opt,name=symbol,proto3" json:"symbol,omitempty"`
+	Name   string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Kind   string                 `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
+	// Canonical repository path of the primary definition.
+	Path string `protobuf:"bytes,4,opt,name=path,proto3" json:"path,omitempty"`
+	// 1-based inclusive start line.
+	StartLine int32 `protobuf:"varint,5,opt,name=start_line,json=startLine,proto3" json:"start_line,omitempty"`
+	// 1-based inclusive start column.
+	StartCol int32 `protobuf:"varint,6,opt,name=start_col,json=startCol,proto3" json:"start_col,omitempty"`
+	// 1-based inclusive end line.
+	EndLine int32 `protobuf:"varint,7,opt,name=end_line,json=endLine,proto3" json:"end_line,omitempty"`
+	// 1-based exclusive end column.
+	EndCol          int32  `protobuf:"varint,8,opt,name=end_col,json=endCol,proto3" json:"end_col,omitempty"`
+	Signature       string `protobuf:"bytes,9,opt,name=signature,proto3" json:"signature,omitempty"`
+	EnclosingSymbol string `protobuf:"bytes,10,opt,name=enclosing_symbol,json=enclosingSymbol,proto3" json:"enclosing_symbol,omitempty"`
+	TotalReferences int32  `protobuf:"varint,11,opt,name=total_references,json=totalReferences,proto3" json:"total_references,omitempty"`
+	// "precise" or "precise_mapped".
+	Precision       string `protobuf:"bytes,12,opt,name=precision,proto3" json:"precision,omitempty"`
+	IndexerName     string `protobuf:"bytes,13,opt,name=indexer_name,json=indexerName,proto3" json:"indexer_name,omitempty"`
+	IndexerVersion  string `protobuf:"bytes,14,opt,name=indexer_version,json=indexerVersion,proto3" json:"indexer_version,omitempty"`
+	IndexedCommitId string `protobuf:"bytes,15,opt,name=indexed_commit_id,json=indexedCommitId,proto3" json:"indexed_commit_id,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *CodeIntelSymbolHit) Reset() {
+	*x = CodeIntelSymbolHit{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CodeIntelSymbolHit) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CodeIntelSymbolHit) ProtoMessage() {}
+
+func (x *CodeIntelSymbolHit) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CodeIntelSymbolHit.ProtoReflect.Descriptor instead.
+func (*CodeIntelSymbolHit) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *CodeIntelSymbolHit) GetSymbol() string {
+	if x != nil {
+		return x.Symbol
+	}
+	return ""
+}
+
+func (x *CodeIntelSymbolHit) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *CodeIntelSymbolHit) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *CodeIntelSymbolHit) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *CodeIntelSymbolHit) GetStartLine() int32 {
+	if x != nil {
+		return x.StartLine
+	}
+	return 0
+}
+
+func (x *CodeIntelSymbolHit) GetStartCol() int32 {
+	if x != nil {
+		return x.StartCol
+	}
+	return 0
+}
+
+func (x *CodeIntelSymbolHit) GetEndLine() int32 {
+	if x != nil {
+		return x.EndLine
+	}
+	return 0
+}
+
+func (x *CodeIntelSymbolHit) GetEndCol() int32 {
+	if x != nil {
+		return x.EndCol
+	}
+	return 0
+}
+
+func (x *CodeIntelSymbolHit) GetSignature() string {
+	if x != nil {
+		return x.Signature
+	}
+	return ""
+}
+
+func (x *CodeIntelSymbolHit) GetEnclosingSymbol() string {
+	if x != nil {
+		return x.EnclosingSymbol
+	}
+	return ""
+}
+
+func (x *CodeIntelSymbolHit) GetTotalReferences() int32 {
+	if x != nil {
+		return x.TotalReferences
+	}
+	return 0
+}
+
+func (x *CodeIntelSymbolHit) GetPrecision() string {
+	if x != nil {
+		return x.Precision
+	}
+	return ""
+}
+
+func (x *CodeIntelSymbolHit) GetIndexerName() string {
+	if x != nil {
+		return x.IndexerName
+	}
+	return ""
+}
+
+func (x *CodeIntelSymbolHit) GetIndexerVersion() string {
+	if x != nil {
+		return x.IndexerVersion
+	}
+	return ""
+}
+
+func (x *CodeIntelSymbolHit) GetIndexedCommitId() string {
+	if x != nil {
+		return x.IndexedCommitId
+	}
+	return ""
+}
+
+type SearchSymbolsResponse struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	CommitId string                 `protobuf:"bytes,1,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	// Overall precision: "precise", "precise_mapped", or "" when no SCIP indexes exist.
+	Precision string                `protobuf:"bytes,2,opt,name=precision,proto3" json:"precision,omitempty"`
+	Symbols   []*CodeIntelSymbolHit `protobuf:"bytes,3,rep,name=symbols,proto3" json:"symbols,omitempty"`
+	Truncated bool                  `protobuf:"varint,4,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	// Number of active SCIP indexes searched.
+	IndexesSearched int32 `protobuf:"varint,5,opt,name=indexes_searched,json=indexesSearched,proto3" json:"indexes_searched,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *SearchSymbolsResponse) Reset() {
+	*x = SearchSymbolsResponse{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SearchSymbolsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SearchSymbolsResponse) ProtoMessage() {}
+
+func (x *SearchSymbolsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SearchSymbolsResponse.ProtoReflect.Descriptor instead.
+func (*SearchSymbolsResponse) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *SearchSymbolsResponse) GetCommitId() string {
+	if x != nil {
+		return x.CommitId
+	}
+	return ""
+}
+
+func (x *SearchSymbolsResponse) GetPrecision() string {
+	if x != nil {
+		return x.Precision
+	}
+	return ""
+}
+
+func (x *SearchSymbolsResponse) GetSymbols() []*CodeIntelSymbolHit {
+	if x != nil {
+		return x.Symbols
+	}
+	return nil
+}
+
+func (x *SearchSymbolsResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
+func (x *SearchSymbolsResponse) GetIndexesSearched() int32 {
+	if x != nil {
+		return x.IndexesSearched
+	}
+	return 0
+}
+
 var File_proto_core_v1_codeintel_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_codeintel_proto_rawDesc = "" +
@@ -1151,13 +1480,46 @@ const file_proto_core_v1_codeintel_proto_rawDesc = "" +
 	"\x10total_references\x18\n" +
 	" \x01(\x05R\x0ftotalReferences\x12!\n" +
 	"\findexer_name\x18\v \x01(\tR\vindexerName\x12'\n" +
-	"\x0findexer_version\x18\f \x01(\tR\x0eindexerVersion2\x9f\x04\n" +
+	"\x0findexer_version\x18\f \x01(\tR\x0eindexerVersion\"\xc6\x01\n" +
+	"\x14SearchSymbolsRequest\x120\n" +
+	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x1b\n" +
+	"\tcommit_id\x18\x02 \x01(\tR\bcommitId\x12\x14\n" +
+	"\x05query\x18\x03 \x01(\tR\x05query\x12\x12\n" +
+	"\x04kind\x18\x04 \x01(\tR\x04kind\x12\x1f\n" +
+	"\vpath_prefix\x18\x05 \x01(\tR\n" +
+	"pathPrefix\x12\x14\n" +
+	"\x05limit\x18\x06 \x01(\x05R\x05limit\"\xe2\x03\n" +
+	"\x12CodeIntelSymbolHit\x12\x16\n" +
+	"\x06symbol\x18\x01 \x01(\tR\x06symbol\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
+	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x12\n" +
+	"\x04path\x18\x04 \x01(\tR\x04path\x12\x1d\n" +
+	"\n" +
+	"start_line\x18\x05 \x01(\x05R\tstartLine\x12\x1b\n" +
+	"\tstart_col\x18\x06 \x01(\x05R\bstartCol\x12\x19\n" +
+	"\bend_line\x18\a \x01(\x05R\aendLine\x12\x17\n" +
+	"\aend_col\x18\b \x01(\x05R\x06endCol\x12\x1c\n" +
+	"\tsignature\x18\t \x01(\tR\tsignature\x12)\n" +
+	"\x10enclosing_symbol\x18\n" +
+	" \x01(\tR\x0fenclosingSymbol\x12)\n" +
+	"\x10total_references\x18\v \x01(\x05R\x0ftotalReferences\x12\x1c\n" +
+	"\tprecision\x18\f \x01(\tR\tprecision\x12!\n" +
+	"\findexer_name\x18\r \x01(\tR\vindexerName\x12'\n" +
+	"\x0findexer_version\x18\x0e \x01(\tR\x0eindexerVersion\x12*\n" +
+	"\x11indexed_commit_id\x18\x0f \x01(\tR\x0findexedCommitId\"\xdb\x01\n" +
+	"\x15SearchSymbolsResponse\x12\x1b\n" +
+	"\tcommit_id\x18\x01 \x01(\tR\bcommitId\x12\x1c\n" +
+	"\tprecision\x18\x02 \x01(\tR\tprecision\x12>\n" +
+	"\asymbols\x18\x03 \x03(\v2$.gitslice.core.v1.CodeIntelSymbolHitR\asymbols\x12\x1c\n" +
+	"\ttruncated\x18\x04 \x01(\bR\ttruncated\x12)\n" +
+	"\x10indexes_searched\x18\x05 \x01(\x05R\x0findexesSearched2\x81\x05\n" +
 	"\x10CodeIntelService\x12g\n" +
 	"\x14UploadCodeIntelIndex\x12-.gitslice.core.v1.UploadCodeIntelIndexRequest\x1a .gitslice.core.v1.CodeIntelIndex\x12u\n" +
 	"\x14ListCodeIntelIndexes\x12-.gitslice.core.v1.ListCodeIntelIndexesRequest\x1a..gitslice.core.v1.ListCodeIntelIndexesResponse\x12^\n" +
 	"\x14DeleteCodeIntelIndex\x12-.gitslice.core.v1.DeleteCodeIntelIndexRequest\x1a\x17.gitslice.core.v1.Empty\x12i\n" +
 	"\x10GetFileCodeIntel\x12).gitslice.core.v1.GetFileCodeIntelRequest\x1a*.gitslice.core.v1.GetFileCodeIntelResponse\x12`\n" +
-	"\rResolveSymbol\x12&.gitslice.core.v1.ResolveSymbolRequest\x1a'.gitslice.core.v1.ResolveSymbolResponseB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
+	"\rResolveSymbol\x12&.gitslice.core.v1.ResolveSymbolRequest\x1a'.gitslice.core.v1.ResolveSymbolResponse\x12`\n" +
+	"\rSearchSymbols\x12&.gitslice.core.v1.SearchSymbolsRequest\x1a'.gitslice.core.v1.SearchSymbolsResponseB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
 
 var (
 	file_proto_core_v1_codeintel_proto_rawDescOnce sync.Once
@@ -1171,7 +1533,7 @@ func file_proto_core_v1_codeintel_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_codeintel_proto_rawDescData
 }
 
-var file_proto_core_v1_codeintel_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_proto_core_v1_codeintel_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_proto_core_v1_codeintel_proto_goTypes = []any{
 	(*CodeIntelIndex)(nil),               // 0: gitslice.core.v1.CodeIntelIndex
 	(*UploadCodeIntelIndexRequest)(nil),  // 1: gitslice.core.v1.UploadCodeIntelIndexRequest
@@ -1184,35 +1546,42 @@ var file_proto_core_v1_codeintel_proto_goTypes = []any{
 	(*CodeIntelLocation)(nil),            // 8: gitslice.core.v1.CodeIntelLocation
 	(*ResolveSymbolRequest)(nil),         // 9: gitslice.core.v1.ResolveSymbolRequest
 	(*ResolveSymbolResponse)(nil),        // 10: gitslice.core.v1.ResolveSymbolResponse
-	(*SliceRef)(nil),                     // 11: gitslice.core.v1.SliceRef
-	(*Empty)(nil),                        // 12: gitslice.core.v1.Empty
+	(*SearchSymbolsRequest)(nil),         // 11: gitslice.core.v1.SearchSymbolsRequest
+	(*CodeIntelSymbolHit)(nil),           // 12: gitslice.core.v1.CodeIntelSymbolHit
+	(*SearchSymbolsResponse)(nil),        // 13: gitslice.core.v1.SearchSymbolsResponse
+	(*SliceRef)(nil),                     // 14: gitslice.core.v1.SliceRef
+	(*Empty)(nil),                        // 15: gitslice.core.v1.Empty
 }
 var file_proto_core_v1_codeintel_proto_depIdxs = []int32{
-	11, // 0: gitslice.core.v1.CodeIntelIndex.slice:type_name -> gitslice.core.v1.SliceRef
-	11, // 1: gitslice.core.v1.UploadCodeIntelIndexRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	11, // 2: gitslice.core.v1.ListCodeIntelIndexesRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	14, // 0: gitslice.core.v1.CodeIntelIndex.slice:type_name -> gitslice.core.v1.SliceRef
+	14, // 1: gitslice.core.v1.UploadCodeIntelIndexRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	14, // 2: gitslice.core.v1.ListCodeIntelIndexesRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	0,  // 3: gitslice.core.v1.ListCodeIntelIndexesResponse.indexes:type_name -> gitslice.core.v1.CodeIntelIndex
-	11, // 4: gitslice.core.v1.GetFileCodeIntelRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	14, // 4: gitslice.core.v1.GetFileCodeIntelRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	5,  // 5: gitslice.core.v1.GetFileCodeIntelResponse.occurrences:type_name -> gitslice.core.v1.CodeIntelOccurrence
-	11, // 6: gitslice.core.v1.ResolveSymbolRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	14, // 6: gitslice.core.v1.ResolveSymbolRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	8,  // 7: gitslice.core.v1.ResolveSymbolResponse.definitions:type_name -> gitslice.core.v1.CodeIntelLocation
 	8,  // 8: gitslice.core.v1.ResolveSymbolResponse.implementations:type_name -> gitslice.core.v1.CodeIntelLocation
 	8,  // 9: gitslice.core.v1.ResolveSymbolResponse.references:type_name -> gitslice.core.v1.CodeIntelLocation
-	1,  // 10: gitslice.core.v1.CodeIntelService.UploadCodeIntelIndex:input_type -> gitslice.core.v1.UploadCodeIntelIndexRequest
-	2,  // 11: gitslice.core.v1.CodeIntelService.ListCodeIntelIndexes:input_type -> gitslice.core.v1.ListCodeIntelIndexesRequest
-	4,  // 12: gitslice.core.v1.CodeIntelService.DeleteCodeIntelIndex:input_type -> gitslice.core.v1.DeleteCodeIntelIndexRequest
-	6,  // 13: gitslice.core.v1.CodeIntelService.GetFileCodeIntel:input_type -> gitslice.core.v1.GetFileCodeIntelRequest
-	9,  // 14: gitslice.core.v1.CodeIntelService.ResolveSymbol:input_type -> gitslice.core.v1.ResolveSymbolRequest
-	0,  // 15: gitslice.core.v1.CodeIntelService.UploadCodeIntelIndex:output_type -> gitslice.core.v1.CodeIntelIndex
-	3,  // 16: gitslice.core.v1.CodeIntelService.ListCodeIntelIndexes:output_type -> gitslice.core.v1.ListCodeIntelIndexesResponse
-	12, // 17: gitslice.core.v1.CodeIntelService.DeleteCodeIntelIndex:output_type -> gitslice.core.v1.Empty
-	7,  // 18: gitslice.core.v1.CodeIntelService.GetFileCodeIntel:output_type -> gitslice.core.v1.GetFileCodeIntelResponse
-	10, // 19: gitslice.core.v1.CodeIntelService.ResolveSymbol:output_type -> gitslice.core.v1.ResolveSymbolResponse
-	15, // [15:20] is the sub-list for method output_type
-	10, // [10:15] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	14, // 10: gitslice.core.v1.SearchSymbolsRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	12, // 11: gitslice.core.v1.SearchSymbolsResponse.symbols:type_name -> gitslice.core.v1.CodeIntelSymbolHit
+	1,  // 12: gitslice.core.v1.CodeIntelService.UploadCodeIntelIndex:input_type -> gitslice.core.v1.UploadCodeIntelIndexRequest
+	2,  // 13: gitslice.core.v1.CodeIntelService.ListCodeIntelIndexes:input_type -> gitslice.core.v1.ListCodeIntelIndexesRequest
+	4,  // 14: gitslice.core.v1.CodeIntelService.DeleteCodeIntelIndex:input_type -> gitslice.core.v1.DeleteCodeIntelIndexRequest
+	6,  // 15: gitslice.core.v1.CodeIntelService.GetFileCodeIntel:input_type -> gitslice.core.v1.GetFileCodeIntelRequest
+	9,  // 16: gitslice.core.v1.CodeIntelService.ResolveSymbol:input_type -> gitslice.core.v1.ResolveSymbolRequest
+	11, // 17: gitslice.core.v1.CodeIntelService.SearchSymbols:input_type -> gitslice.core.v1.SearchSymbolsRequest
+	0,  // 18: gitslice.core.v1.CodeIntelService.UploadCodeIntelIndex:output_type -> gitslice.core.v1.CodeIntelIndex
+	3,  // 19: gitslice.core.v1.CodeIntelService.ListCodeIntelIndexes:output_type -> gitslice.core.v1.ListCodeIntelIndexesResponse
+	15, // 20: gitslice.core.v1.CodeIntelService.DeleteCodeIntelIndex:output_type -> gitslice.core.v1.Empty
+	7,  // 21: gitslice.core.v1.CodeIntelService.GetFileCodeIntel:output_type -> gitslice.core.v1.GetFileCodeIntelResponse
+	10, // 22: gitslice.core.v1.CodeIntelService.ResolveSymbol:output_type -> gitslice.core.v1.ResolveSymbolResponse
+	13, // 23: gitslice.core.v1.CodeIntelService.SearchSymbols:output_type -> gitslice.core.v1.SearchSymbolsResponse
+	18, // [18:24] is the sub-list for method output_type
+	12, // [12:18] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_codeintel_proto_init() }
@@ -1227,7 +1596,7 @@ func file_proto_core_v1_codeintel_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_codeintel_proto_rawDesc), len(file_proto_core_v1_codeintel_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

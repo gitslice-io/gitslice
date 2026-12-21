@@ -52,6 +52,7 @@ type StackClient interface {
 type CodeIntelClient interface {
 	GetFileCodeIntel(ctx context.Context, req *corev1.GetFileCodeIntelRequest) (*corev1.GetFileCodeIntelResponse, error)
 	ResolveSymbol(ctx context.Context, req *corev1.ResolveSymbolRequest) (*corev1.ResolveSymbolResponse, error)
+	SearchSymbols(ctx context.Context, req *corev1.SearchSymbolsRequest) (*corev1.SearchSymbolsResponse, error)
 }
 
 type grpcSliceClient struct{ c corev1.SliceServiceClient }
@@ -149,6 +150,10 @@ func (g grpcCodeIntelClient) GetFileCodeIntel(ctx context.Context, req *corev1.G
 
 func (g grpcCodeIntelClient) ResolveSymbol(ctx context.Context, req *corev1.ResolveSymbolRequest) (*corev1.ResolveSymbolResponse, error) {
 	return g.c.ResolveSymbol(ctx, req)
+}
+
+func (g grpcCodeIntelClient) SearchSymbols(ctx context.Context, req *corev1.SearchSymbolsRequest) (*corev1.SearchSymbolsResponse, error) {
+	return g.c.SearchSymbols(ctx, req)
 }
 
 func (b *Backend) slices() SliceClient {

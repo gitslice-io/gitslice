@@ -137,6 +137,9 @@ func validateBaseManifestScope(baseManifest *Manifest, opts CompileOptions) (str
 			return "", fmt.Errorf("%w: invalid CAS symbol bucket key %q for bucket %d", ErrInvalidSCIP, bKey, bIdx)
 		}
 	}
+	if baseManifest.CatalogKey != "" && !isValidCASObjectKey(casPrefix, baseManifest.CatalogKey) {
+		return "", fmt.Errorf("%w: invalid CAS catalog key %q", ErrInvalidSCIP, baseManifest.CatalogKey)
+	}
 	return effectivePrefix, nil
 }
 
@@ -182,6 +185,7 @@ func (s *ShardStore) writeFastForwardManifest(
 		CASPrefix:        casPrefix,
 		FileBlobs:        fileBlobs,
 		SymbolBucketKeys: bucketKeys,
+		CatalogKey:       baseManifest.CatalogKey,
 	}
 	mn, err := s.putGzipJSON(ctx, manifestObjectKey(rootKey), manifest)
 	if err != nil {
@@ -441,6 +445,8 @@ func (s *ShardStore) compileAndStoreSCIPDelta(
 		})
 	}
 
+	catalogTouched := make(map[string]*SymbolCatalogEntry)
+
 	// Read, prune, merge, and rewrite ONLY touched symbol buckets.
 	for _, bIdx := range touchedBucketIDs {
 		bIdx := bIdx
@@ -473,20 +479,31 @@ func (s *ShardStore) compileAndStoreSCIPDelta(
 				bkt.Symbols = make(map[string]*SymbolRecord, len(deltaSyms))
 			}
 
+			localCatalogUpdates := make(map[string]*SymbolCatalogEntry, len(symsInBucket)+len(deltaSyms))
 			if hasBase && len(affectedPaths) > 0 {
 				for _, symID := range symsInBucket {
 					rec, ok := bkt.Symbols[symID]
 					if !ok {
+						localCatalogUpdates[symID] = nil
 						continue
 					}
 					if localSymbolAffected(symID, affectedPaths) || rec == nil {
 						delete(bkt.Symbols, symID)
+						localCatalogUpdates[symID] = nil
 						continue
 					}
 					if pruneSymbolRecord(rec, affectedPaths, oldFileRefCounts[symID]) {
 						if len(rec.Definitions) == 0 && len(rec.Implementations) == 0 && rec.TotalReferences == 0 {
 							delete(bkt.Symbols, symID)
+							localCatalogUpdates[symID] = nil
+							continue
 						}
+					}
+					if e, ok := catalogEntryFromRecord(bkt.Symbols[symID]); ok {
+						eCopy := e
+						localCatalogUpdates[symID] = &eCopy
+					} else {
+						localCatalogUpdates[symID] = nil
 					}
 				}
 			}
@@ -495,8 +512,15 @@ func (s *ShardStore) compileAndStoreSCIPDelta(
 				merged := mergeSymbolRecord(bkt.Symbols[symID], deltaRec)
 				if merged == nil {
 					delete(bkt.Symbols, symID)
+					localCatalogUpdates[symID] = nil
 				} else {
 					bkt.Symbols[symID] = merged
+					if e, ok := catalogEntryFromRecord(merged); ok {
+						eCopy := e
+						localCatalogUpdates[symID] = &eCopy
+					} else {
+						localCatalogUpdates[symID] = nil
+					}
 				}
 			}
 
@@ -528,6 +552,9 @@ func (s *ShardStore) compileAndStoreSCIPDelta(
 			bucketUpdates[bIdx] = upd
 			totalSymDelta += upd.symDelta
 			totalBktBytesD += upd.bytesDelta
+			for symID, entry := range localCatalogUpdates {
+				catalogTouched[symID] = entry
+			}
 			mu.Unlock()
 			return nil
 		})
@@ -579,6 +606,45 @@ func (s *ShardStore) compileAndStoreSCIPDelta(
 		newBucketKeys[bIdx] = upd.key
 	}
 
+	// Incrementally patch SymbolCatalog in O(changed) when the base index has
+	// a CAS CatalogKey. Pre-catalog base manifests leave CatalogKey empty so
+	// GetSymbolCatalog builds/caches their sidecar lazily on first search.
+	var newCatalogKey string
+	if baseManifest.CatalogKey != "" {
+		if baseCat, cerr := s.GetSymbolCatalog(ctx, baseRootKey); cerr == nil && baseCat != nil {
+			mergedEntries := make([]SymbolCatalogEntry, 0, len(baseCat.Entries)+len(catalogTouched))
+			for i := range baseCat.Entries {
+				e := baseCat.Entries[i]
+				if _, touched := catalogTouched[e.Symbol]; touched {
+					continue
+				}
+				if _, affected := affectedPaths[e.Path]; affected {
+					continue
+				}
+				mergedEntries = append(mergedEntries, e)
+			}
+			for _, entry := range catalogTouched {
+				if entry != nil {
+					mergedEntries = append(mergedEntries, *entry)
+				}
+			}
+			if len(mergedEntries) > 0 {
+				sortCatalogEntries(mergedEntries)
+				compressed, eerr := EncodeCASSymbolCatalog(&SymbolCatalog{Entries: mergedEntries})
+				if eerr != nil {
+					return nil, fmt.Errorf("codeintel: encode delta CAS symbol catalog: %w", eerr)
+				}
+				candKey := casCatalogObjectKey(casPrefix, compressed)
+				if candKey != baseManifest.CatalogKey {
+					if perr := s.putCASObject(ctx, candKey, compressed); perr != nil {
+						return nil, fmt.Errorf("codeintel: store delta CAS symbol catalog %s: %w", candKey, perr)
+					}
+				}
+				newCatalogKey = candKey
+			}
+		}
+	}
+
 	newSymbolCount := int64(baseManifest.SymbolCount) + totalSymDelta
 	if newSymbolCount < 0 {
 		newSymbolCount = 0
@@ -601,6 +667,7 @@ func (s *ShardStore) compileAndStoreSCIPDelta(
 		CASPrefix:        casPrefix,
 		FileBlobs:        newFileBlobs,
 		SymbolBucketKeys: newBucketKeys,
+		CatalogKey:       newCatalogKey,
 	}
 	mn, err := s.putGzipJSON(ctx, manifestObjectKey(rootKey), manifest)
 	if err != nil {

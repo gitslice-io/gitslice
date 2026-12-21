@@ -24,6 +24,7 @@ const (
 	CodeIntelService_DeleteCodeIntelIndex_FullMethodName = "/gitslice.core.v1.CodeIntelService/DeleteCodeIntelIndex"
 	CodeIntelService_GetFileCodeIntel_FullMethodName     = "/gitslice.core.v1.CodeIntelService/GetFileCodeIntel"
 	CodeIntelService_ResolveSymbol_FullMethodName        = "/gitslice.core.v1.CodeIntelService/ResolveSymbol"
+	CodeIntelService_SearchSymbols_FullMethodName        = "/gitslice.core.v1.CodeIntelService/SearchSymbols"
 )
 
 // CodeIntelServiceClient is the client API for CodeIntelService service.
@@ -44,6 +45,9 @@ type CodeIntelServiceClient interface {
 	// ResolveSymbol resolves definitions, implementations, references, and hover
 	// documentation for the symbol at (path, line, col) (1-based).
 	ResolveSymbol(ctx context.Context, in *ResolveSymbolRequest, opts ...grpc.CallOption) (*ResolveSymbolResponse, error)
+	// SearchSymbols searches compiler-precise symbol definitions across a slice's
+	// active SCIP indexes by name (exact, prefix, or substring), kind, and path prefix.
+	SearchSymbols(ctx context.Context, in *SearchSymbolsRequest, opts ...grpc.CallOption) (*SearchSymbolsResponse, error)
 }
 
 type codeIntelServiceClient struct {
@@ -99,6 +103,15 @@ func (c *codeIntelServiceClient) ResolveSymbol(ctx context.Context, in *ResolveS
 	return out, nil
 }
 
+func (c *codeIntelServiceClient) SearchSymbols(ctx context.Context, in *SearchSymbolsRequest, opts ...grpc.CallOption) (*SearchSymbolsResponse, error) {
+	out := new(SearchSymbolsResponse)
+	err := c.cc.Invoke(ctx, CodeIntelService_SearchSymbols_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CodeIntelServiceServer is the server API for CodeIntelService service.
 // All implementations should embed UnimplementedCodeIntelServiceServer
 // for forward compatibility
@@ -117,6 +130,9 @@ type CodeIntelServiceServer interface {
 	// ResolveSymbol resolves definitions, implementations, references, and hover
 	// documentation for the symbol at (path, line, col) (1-based).
 	ResolveSymbol(context.Context, *ResolveSymbolRequest) (*ResolveSymbolResponse, error)
+	// SearchSymbols searches compiler-precise symbol definitions across a slice's
+	// active SCIP indexes by name (exact, prefix, or substring), kind, and path prefix.
+	SearchSymbols(context.Context, *SearchSymbolsRequest) (*SearchSymbolsResponse, error)
 }
 
 // UnimplementedCodeIntelServiceServer should be embedded to have forward compatible implementations.
@@ -137,6 +153,9 @@ func (UnimplementedCodeIntelServiceServer) GetFileCodeIntel(context.Context, *Ge
 }
 func (UnimplementedCodeIntelServiceServer) ResolveSymbol(context.Context, *ResolveSymbolRequest) (*ResolveSymbolResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ResolveSymbol not implemented")
+}
+func (UnimplementedCodeIntelServiceServer) SearchSymbols(context.Context, *SearchSymbolsRequest) (*SearchSymbolsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SearchSymbols not implemented")
 }
 
 // UnsafeCodeIntelServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -240,6 +259,24 @@ func _CodeIntelService_ResolveSymbol_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CodeIntelService_SearchSymbols_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SearchSymbolsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CodeIntelServiceServer).SearchSymbols(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CodeIntelService_SearchSymbols_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CodeIntelServiceServer).SearchSymbols(ctx, req.(*SearchSymbolsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CodeIntelService_ServiceDesc is the grpc.ServiceDesc for CodeIntelService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -266,6 +303,10 @@ var CodeIntelService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ResolveSymbol",
 			Handler:    _CodeIntelService_ResolveSymbol_Handler,
+		},
+		{
+			MethodName: "SearchSymbols",
+			Handler:    _CodeIntelService_SearchSymbols_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

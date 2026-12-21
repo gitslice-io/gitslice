@@ -611,6 +611,10 @@ func (a connectCodeIntelServiceAdapter) ResolveSymbol(ctx context.Context, req *
 	return connectResponse(a.svc.ResolveSymbol(ctx, req.Msg))
 }
 
+func (a connectCodeIntelServiceAdapter) SearchSymbols(ctx context.Context, req *connect.Request[corev1.SearchSymbolsRequest]) (*connect.Response[corev1.SearchSymbolsResponse], error) {
+	return connectResponse(a.svc.SearchSymbols(ctx, req.Msg))
+}
+
 type connectIssueServiceAdapter struct {
 	svc *service.IssueService
 }

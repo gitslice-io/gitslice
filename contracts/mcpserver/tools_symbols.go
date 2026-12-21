@@ -171,6 +171,65 @@ func (b *Backend) findSymbols(ctx context.Context, raw json.RawMessage) (any, er
 	}
 	query := strings.TrimSpace(args.Query)
 
+	// Fast path 1: compiler-precise SCIP symbol catalog via CodeIntelService.SearchSymbols.
+	if ci := b.codeIntel(); ci != nil {
+		ciResp, ciErr := ci.SearchSymbols(b.ctx(ctx), &corev1.SearchSymbolsRequest{
+			Slice:      s.Ref,
+			CommitId:   commit,
+			Query:      query,
+			Kind:       kindFilter,
+			PathPrefix: strings.TrimSpace(args.PathPrefix),
+			Limit:      int32(maxResults),
+		})
+		if ciErr == nil && ciResp != nil && len(ciResp.GetSymbols()) > 0 {
+			symbolsOut := make([]map[string]any, 0, len(ciResp.GetSymbols()))
+			for _, sym := range ciResp.GetSymbols() {
+				row := map[string]any{
+					"name":             sym.GetName(),
+					"kind":             sym.GetKind(),
+					"path":             sym.GetPath(),
+					"line":             sym.GetStartLine(),
+					"col":              sym.GetStartCol(),
+					"end_line":         sym.GetEndLine(),
+					"end_col":          sym.GetEndCol(),
+					"signature":        sym.GetSignature(),
+					"commit_id":        commit,
+					"precision":        sym.GetPrecision(),
+					"symbol":           sym.GetSymbol(),
+					"total_references": sym.GetTotalReferences(),
+				}
+				if sym.GetEnclosingSymbol() != "" {
+					row["receiver"] = sym.GetEnclosingSymbol()
+					row["enclosing_symbol"] = sym.GetEnclosingSymbol()
+				}
+				if sym.GetIndexerName() != "" {
+					row["indexer_name"] = sym.GetIndexerName()
+				}
+				if sym.GetIndexedCommitId() != "" {
+					row["indexed_commit_id"] = sym.GetIndexedCommitId()
+				}
+				symbolsOut = append(symbolsOut, row)
+			}
+			out := map[string]any{
+				"commit_id": commit,
+				"precision": ciResp.GetPrecision(),
+				"query":     query,
+				"symbols":   symbolsOut,
+				"truncated": ciResp.GetTruncated(),
+				"stats": map[string]any{
+					"index_source":     "codeintel",
+					"indexes_searched": ciResp.GetIndexesSearched(),
+					"symbols_returned": len(symbolsOut),
+					"max_results":      maxResults,
+				},
+			}
+			if kindFilter != "" {
+				out["kind"] = kindFilter
+			}
+			return out, nil
+		}
+	}
+
 	if b.canUseSymbolIndex(commit) {
 		scopedRoots := intersectSliceRoots(s.Included, roots)
 		qRes, err := b.deps.SymbolIndex.QuerySymbols(ctx, SymbolIndexQueryOptions{
@@ -422,6 +481,83 @@ func (b *Backend) findReferences(ctx context.Context, raw json.RawMessage) (any,
 	commit, err := b.resolveCommit(ctx, args.Commit)
 	if err != nil {
 		return nil, err
+	}
+
+	// Fast path 1: when a single unambiguous exact SCIP symbol matches `symbol`
+	// (and no syntax-only ref kind filter is requested), resolve compiler-precise
+	// references via CodeIntelService.ResolveSymbol.
+	if kindFilter == "" && !args.IncludeIgnored {
+		if ci := b.codeIntel(); ci != nil {
+			ciSearch, serr := ci.SearchSymbols(b.ctx(ctx), &corev1.SearchSymbolsRequest{
+				Slice:      s.Ref,
+				CommitId:   commit,
+				Query:      symbol,
+				PathPrefix: strings.TrimSpace(args.PathPrefix),
+				Limit:      10,
+			})
+			if serr == nil && ciSearch != nil && len(ciSearch.GetSymbols()) > 0 {
+				var exactHit *corev1.CodeIntelSymbolHit
+				ambiguous := false
+				for _, h := range ciSearch.GetSymbols() {
+					matched := false
+					if caseSensitive {
+						matched = h.GetName() == symbol
+					} else {
+						matched = strings.EqualFold(h.GetName(), symbol)
+					}
+					if !matched {
+						continue
+					}
+					if exactHit == nil {
+						exactHit = h
+					} else if exactHit.GetSymbol() != h.GetSymbol() {
+						ambiguous = true
+						break
+					}
+				}
+				if exactHit != nil && !ambiguous && exactHit.GetPath() != "" && exactHit.GetStartLine() > 0 && exactHit.GetStartCol() > 0 {
+					resResp, rerr := ci.ResolveSymbol(b.ctx(ctx), &corev1.ResolveSymbolRequest{
+						Slice:          s.Ref,
+						CommitId:       commit,
+						Path:           exactHit.GetPath(),
+						Line:           exactHit.GetStartLine(),
+						Col:            exactHit.GetStartCol(),
+						SymbolHint:     symbol,
+						ReferenceLimit: int32(maxResults),
+					})
+					if rerr == nil && resResp != nil && (resResp.GetPrecision() == "precise" || resResp.GetPrecision() == "precise_mapped") {
+						out := map[string]any{
+							"commit_id":        commit,
+							"precision":        resResp.GetPrecision(),
+							"symbol":           resResp.GetSymbol(),
+							"display_name":     resResp.GetDisplayName(),
+							"kind":             resResp.GetKind(),
+							"case_sensitive":   caseSensitive,
+							"definitions":      formatCodeIntelLocations(resResp.GetDefinitions()),
+							"implementations":  formatCodeIntelLocations(resResp.GetImplementations()),
+							"references":       formatCodeIntelLocations(resResp.GetReferences()),
+							"total_references": resResp.GetTotalReferences(),
+							"truncated":        int(resResp.GetTotalReferences()) > len(resResp.GetReferences()),
+							"stats": map[string]any{
+								"index_source":        "codeintel",
+								"references_returned": len(resResp.GetReferences()),
+								"max_results":         maxResults,
+							},
+						}
+						if resResp.GetIndexedCommitId() != "" {
+							out["indexed_commit_id"] = resResp.GetIndexedCommitId()
+						}
+						if resResp.GetIndexerName() != "" {
+							out["indexer_name"] = resResp.GetIndexerName()
+						}
+						if resResp.GetIndexerVersion() != "" {
+							out["indexer_version"] = resResp.GetIndexerVersion()
+						}
+						return out, nil
+					}
+				}
+			}
+		}
 	}
 
 	if b.canUseSymbolIndex(commit) {
