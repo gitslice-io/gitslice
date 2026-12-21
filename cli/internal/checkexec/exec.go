@@ -143,6 +143,7 @@ func runHost(ctx context.Context, workspaceRoot string, spec checks.CheckSpec, t
 type containerRun struct {
 	user           []string          // --user / --userns arguments
 	rootless       bool              // true when running under a rootless container runtime
+	podmanCNI      bool              // true for legacy Podman 3.x / CNI rootless runtime
 	appleContainer bool              // true when running under Apple's native macOS `container` CLI
 	home           bool              // give the check a HOME it can write
 	envFile        string            // 0600 temporary --env-file path, if any
@@ -238,7 +239,7 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 		cached = preparedCached && (cached || spec.Build == nil)
 	}
 
-	run := containerRun{user: userArgs(rt), rootless: rt.Rootless, appleContainer: rt.IsAppleContainer()}
+	run := containerRun{user: userArgs(rt), rootless: rt.Rootless, podmanCNI: rt.PodmanCNI, appleContainer: rt.IsAppleContainer()}
 	run.home = needsHome(ctx, rt, image)
 	cachePaths, err := normalizedContainerCachePaths(spec.Cache)
 	if err != nil {
@@ -577,6 +578,8 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 	} else {
 		args = append(args, "-w", workdir)
 	}
+	bridgeHost := envBridgeHostGateway(spec.Env)
+	needsPodmanSlirpHostLoopback := bridgeHost == "host.containers.internal" && run.rootless && run.podmanCNI && run.network == "" && spec.Network && !HostNetwork()
 	switch {
 	case run.network != "":
 		args = append(args, "--network="+run.network)
@@ -591,14 +594,27 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 		args = append(args, "--network=none")
 	case HostNetwork():
 		args = append(args, "--network="+hostNetwork)
+	case needsPodmanSlirpHostLoopback:
+		// Podman 3.x (e.g. Debian 11's Podman 3.0.1) neither auto-injects
+		// host.containers.internal nor accepts Docker's "host-gateway" keyword
+		// in --add-host. Enable slirp4netns host-loopback access and map
+		// host.containers.internal to the slirp4netns gateway IP (10.0.2.2).
+		args = append(args, "--network=slirp4netns:allow_host_loopback=true")
 	}
 	for _, host := range run.hosts {
 		args = append(args, "--add-host", host+":127.0.0.1")
 	}
 	hasNetwork := run.network != "" || spec.Network || HostNetwork()
 	if hasNetwork && !HostNetwork() {
-		if gwHost := envBridgeHostGateway(spec.Env); gwHost != "" {
-			args = append(args, "--add-host", gwHost+":host-gateway")
+		switch bridgeHost {
+		case "host.docker.internal":
+			args = append(args, "--add-host", "host.docker.internal:host-gateway")
+		case "host.containers.internal":
+			if needsPodmanSlirpHostLoopback {
+				args = append(args, "--add-host", "host.containers.internal:10.0.2.2")
+			}
+			// Podman 3.1+/4.x/5.x natively inject host.containers.internal;
+			// passing ":host-gateway" fails on Podman < 4.1.
 		}
 	}
 	if run.envFile != "" {
