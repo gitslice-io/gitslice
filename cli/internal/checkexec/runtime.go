@@ -341,6 +341,9 @@ func userArgs(rt RuntimeInfo) []string {
 		return nil
 	}
 	if rt.Name == "podman" && rt.Rootless {
+		if uid, gid := os.Getuid(), os.Getgid(); uid > 0 {
+			return []string{"--userns=keep-id", "--user", fmt.Sprintf("%d:%d", uid, gid)}
+		}
 		return []string{"--userns=keep-id"}
 	}
 	if rt.Rootless || runtime.GOOS == "windows" {

@@ -2,6 +2,7 @@ package checkexec
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -525,5 +526,17 @@ exit 1
 		if count := len(strings.Split(strings.TrimSpace(string(insRaw)), "\n")); count != 1 {
 			t.Fatalf("docker image inspect calls = %d, want 1 (cached)", count)
 		}
+	}
+}
+
+func TestUserArgsRootlessPodman(t *testing.T) {
+	got := userArgs(RuntimeInfo{Name: "podman", Path: "/usr/bin/podman", Rootless: true})
+	if uid, gid := os.Getuid(), os.Getgid(); uid > 0 {
+		want := []string{"--userns=keep-id", "--user", fmt.Sprintf("%d:%d", uid, gid)}
+		if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+			t.Fatalf("userArgs(rootless podman) = %v, want %v", got, want)
+		}
+	} else if len(got) != 1 || got[0] != "--userns=keep-id" {
+		t.Fatalf("userArgs(rootless podman as root) = %v, want [--userns=keep-id]", got)
 	}
 }
