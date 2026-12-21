@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -355,6 +356,133 @@ func TestRunnerBridgeCodeIntelAndContainerTokenGate(t *testing.T) {
 	}
 	if gotPath != "/automation-codeintel" || gotQuery != "slice=okou-ai%2Fokou" || gotAuth != "Bearer run-tok-ci" || gotBody != "scip-bytes" {
 		t.Fatalf("forwarded = path:%q query:%q auth:%q body:%q", gotPath, gotQuery, gotAuth, gotBody)
+	}
+}
+
+func TestRunnerBridgeLongTimeoutForLargeTransfers(t *testing.T) {
+	// Unit-check longTimeoutBridgeClient preserves fields and does not mutate base.
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	customTransport := &http.Transport{}
+	checkRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	shortBase := &http.Client{
+		Timeout:       50 * time.Millisecond,
+		Transport:     customTransport,
+		CheckRedirect: checkRedirect,
+		Jar:           jar,
+	}
+	gotLong := longTimeoutBridgeClient(shortBase)
+	if gotLong == shortBase {
+		t.Fatal("expected longTimeoutBridgeClient to clone short-timeout base client")
+	}
+	if gotLong.Timeout < 10*time.Minute {
+		t.Fatalf("longTimeoutBridgeClient timeout = %v, want >= 10m", gotLong.Timeout)
+	}
+	if shortBase.Timeout != 50*time.Millisecond {
+		t.Fatalf("base client timeout was mutated to %v", shortBase.Timeout)
+	}
+	if gotLong.Transport != customTransport || gotLong.Jar != jar || reflect.ValueOf(gotLong.CheckRedirect).Pointer() != reflect.ValueOf(checkRedirect).Pointer() {
+		t.Fatal("longTimeoutBridgeClient did not preserve Transport, Jar, and CheckRedirect")
+	}
+	if nilLong := longTimeoutBridgeClient(nil); nilLong == nil || nilLong.Timeout < 10*time.Minute {
+		t.Fatalf("longTimeoutBridgeClient(nil) = %#v, want >= 10m timeout", nilLong)
+	}
+	noTimeoutBase := &http.Client{Timeout: 0, Transport: customTransport}
+	if got := longTimeoutBridgeClient(noTimeoutBase); got != noTimeoutBase {
+		t.Fatal("expected zero-timeout base client to be reused directly")
+	}
+	longerBase := &http.Client{Timeout: 15 * time.Minute, Transport: customTransport}
+	if got := longTimeoutBridgeClient(longerBase); got != longerBase || got.Timeout != 15*time.Minute {
+		t.Fatalf("expected >=10m base client to be preserved, got %v", got.Timeout)
+	}
+
+	// End-to-end check: a 50ms base client against a 150ms slow mock upstream
+	// succeeds on /codeintel, /artifacts, /artifacts/, and /cache without hitting
+	// the 50ms base timeout, while /cache/plan still uses the fast base client.
+	var codeintelHits, artifactHits, cacheHits, planHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/automation-codeintel":
+			codeintelHits.Add(1)
+			time.Sleep(150 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.URL.Path == "/automation-artifacts" || strings.HasPrefix(r.URL.Path, "/automation-artifacts/"):
+			artifactHits.Add(1)
+			time.Sleep(150 * time.Millisecond)
+			_, _ = w.Write([]byte("artifact-ok"))
+		case r.URL.Path == "/automation-cache":
+			cacheHits.Add(1)
+			time.Sleep(150 * time.Millisecond)
+			_, _ = w.Write([]byte("cache-ok"))
+		case r.URL.Path == "/automation-cache/plan":
+			if planHits.Add(1) == 1 {
+				select {
+				case <-time.After(200 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			_, _ = w.Write([]byte(`{"plan":"ok"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	baseClient := &http.Client{
+		Timeout:   50 * time.Millisecond,
+		Transport: upstream.Client().Transport,
+	}
+	bridgeSrv := httptest.NewServer(newRunnerBridgeMux(baseClient, upstream.URL, "run-tok-long", secretmask.New(nil)))
+	defer bridgeSrv.Close()
+
+	for _, tc := range []struct {
+		name       string
+		method     string
+		path       string
+		wantSubstr string
+	}{
+		{"codeintel", http.MethodPost, "/codeintel?slice=acme%2Fapp", `"ok":true`},
+		{"artifacts_root", http.MethodPost, "/artifacts", "artifact-ok"},
+		{"artifacts_named", http.MethodPut, "/artifacts/build.tar", "artifact-ok"},
+		{"cache", http.MethodPut, "/cache?key=k1", "cache-ok"},
+	} {
+		req, err := http.NewRequest(tc.method, bridgeSrv.URL+tc.path, strings.NewReader("payload"))
+		if err != nil {
+			t.Fatalf("%s request: %v", tc.name, err)
+		}
+		resp, err := bridgeSrv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("%s Do: %v", tc.name, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), tc.wantSubstr) {
+			t.Fatalf("%s resp = %d %q, want 200 containing %q", tc.name, resp.StatusCode, string(body), tc.wantSubstr)
+		}
+	}
+	if codeintelHits.Load() != 1 || artifactHits.Load() != 2 || cacheHits.Load() != 1 {
+		t.Fatalf("unexpected retry counts: codeintel=%d artifacts=%d cache=%d", codeintelHits.Load(), artifactHits.Load(), cacheHits.Load())
+	}
+	if baseClient.Timeout != 50*time.Millisecond {
+		t.Fatalf("baseClient.Timeout was mutated to %v", baseClient.Timeout)
+	}
+
+	// Fast control endpoint /cache/plan still honors the 50ms base client timeout
+	// (attempt 1 times out at 50ms and retries to succeed on attempt 2).
+	resp, err := bridgeSrv.Client().Post(bridgeSrv.URL+"/cache/plan", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("POST /cache/plan: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/cache/plan status = %d, want 200", resp.StatusCode)
+	}
+	if planHits.Load() < 2 {
+		t.Fatalf("/cache/plan hits = %d, want >= 2 (fast 50ms client should have timed out on 200ms first attempt)", planHits.Load())
 	}
 }
 

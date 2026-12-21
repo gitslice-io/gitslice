@@ -17,23 +17,38 @@ import (
 	"gitslice.io/gitslice/contracts/secretmask"
 )
 
+const runnerBridgeLongTimeout = 10 * time.Minute
+
+func longTimeoutBridgeClient(base *http.Client) *http.Client {
+	if base == nil {
+		return &http.Client{Timeout: runnerBridgeLongTimeout}
+	}
+	if base.Timeout == 0 || base.Timeout >= runnerBridgeLongTimeout {
+		return base
+	}
+	cloned := *base
+	cloned.Timeout = runnerBridgeLongTimeout
+	return &cloned
+}
+
 func newRunnerBridgeMux(client *http.Client, baseURL, runToken string, masker *secretmask.Masker) *http.ServeMux {
+	longClient := longTimeoutBridgeClient(client)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/codeintel", func(w http.ResponseWriter, r *http.Request) {
-		proxyRunnerBridge(w, r, client, baseURL+"/automation-codeintel"+querySuffix(r), runToken)
+		proxyRunnerBridge(w, r, longClient, baseURL+"/automation-codeintel"+querySuffix(r), runToken)
 	})
 	mux.HandleFunc("/artifacts", func(w http.ResponseWriter, r *http.Request) {
-		proxyRunnerBridge(w, r, client, baseURL+"/automation-artifacts"+querySuffix(r), runToken)
+		proxyRunnerBridge(w, r, longClient, baseURL+"/automation-artifacts"+querySuffix(r), runToken)
 	})
 	mux.HandleFunc("/artifacts/", func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/artifacts/")
-		proxyRunnerBridge(w, r, client, baseURL+"/automation-artifacts/"+name+querySuffix(r), runToken)
+		proxyRunnerBridge(w, r, longClient, baseURL+"/automation-artifacts/"+name+querySuffix(r), runToken)
 	})
 	mux.HandleFunc("/cache/plan", func(w http.ResponseWriter, r *http.Request) {
 		proxyRunnerBridge(w, r, client, baseURL+"/automation-cache/plan", runToken)
 	})
 	mux.HandleFunc("/cache", func(w http.ResponseWriter, r *http.Request) {
-		proxyRunnerBridge(w, r, client, baseURL+"/automation-cache"+querySuffix(r), runToken)
+		proxyRunnerBridge(w, r, longClient, baseURL+"/automation-cache"+querySuffix(r), runToken)
 	})
 	mux.HandleFunc("/gs/", func(w http.ResponseWriter, r *http.Request) {
 		methodMap := map[string]string{
@@ -180,7 +195,7 @@ func proxyRunnerBridge(w http.ResponseWriter, r *http.Request, client *http.Clie
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 		}
-		if attempt == len(backoffs) {
+		if attempt == len(backoffs) || r.Context().Err() != nil {
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadGateway)
 				return
@@ -188,7 +203,16 @@ func proxyRunnerBridge(w http.ResponseWriter, r *http.Request, client *http.Clie
 			http.Error(w, "upstream unavailable", http.StatusBadGateway)
 			return
 		}
-		time.Sleep(backoffs[attempt])
+		select {
+		case <-r.Context().Done():
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			http.Error(w, r.Context().Err().Error(), http.StatusBadGateway)
+			return
+		case <-time.After(backoffs[attempt]):
+		}
 	}
 	defer resp.Body.Close()
 	for _, h := range []string{"Content-Type", "Content-Length", "X-Artifact-SHA256", "X-Cache-Hit", "X-Cache-Key"} {

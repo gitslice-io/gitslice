@@ -53,7 +53,7 @@ const (
 	defaultFileCacheBytes     = 32 << 20 // 32 MiB
 	defaultBucketCacheBytes   = 32 << 20 // 32 MiB
 
-	casWriteConcurrency = 16
+	casWriteConcurrency = 64
 )
 
 // RootObjectKey returns the deterministic ObjectStore prefix for a compiled
