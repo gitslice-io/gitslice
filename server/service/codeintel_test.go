@@ -6,10 +6,10 @@ import (
 	"context"
 	"testing"
 
+	"gitslice.io/gitslice/codeintel"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/server/internal/codeintel"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"

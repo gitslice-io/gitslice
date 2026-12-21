@@ -6,9 +6,9 @@ import (
 	"io/fs"
 	"strings"
 
+	internalcodeintel "gitslice.io/gitslice/codeintel"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	internalcodeintel "gitslice.io/gitslice/server/internal/codeintel"
 	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"

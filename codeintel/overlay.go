@@ -309,7 +309,7 @@ func (s *ShardStore) FindOverlayForPath(ctx context.Context, sliceID, rootTreeID
 	for _, cand := range cands {
 		ov, err := s.readOverlayObject(ctx, cand.entry.Key)
 		if err != nil {
-			if isObjectNotFound(err) {
+			if s.isNotFound(err) {
 				continue
 			}
 			return nil, err
@@ -342,7 +342,7 @@ func (s *ShardStore) ListOverlays(ctx context.Context, sliceID, rootTreeID strin
 		}
 		ov, err := s.readOverlayObject(ctx, entry.Key)
 		if err != nil {
-			if isObjectNotFound(err) {
+			if s.isNotFound(err) {
 				continue
 			}
 			return nil, err
@@ -447,7 +447,7 @@ func (s *ShardStore) readOverlayZstdJSON(ctx context.Context, key string, maxByt
 func (s *ShardStore) readOverlayDirectory(ctx context.Context, key string) (*overlayDirectory, error) {
 	var dir overlayDirectory
 	if err := s.readOverlayZstdJSON(ctx, key, maxOverlayDirBytes, &dir); err != nil {
-		if isObjectNotFound(err) {
+		if s.isNotFound(err) {
 			return nil, nil
 		}
 		return nil, err

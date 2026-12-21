@@ -79,16 +79,29 @@ func TestWorkspaceModuleDependencyDAG(t *testing.T) {
 			},
 		},
 		{
+			dir: "codeintel",
+			allowedGitslice: map[string]bool{
+				"gitslice.io/gitslice/contracts": true,
+				"gitslice.io/gitslice/core":      true,
+			},
+			allowedReplaces: map[string]bool{
+				"gitslice.io/gitslice/contracts": true,
+				"gitslice.io/gitslice/proto":     true,
+			},
+		},
+		{
 			dir: "server",
 			allowedGitslice: map[string]bool{
 				"gitslice.io/gitslice/proto":     true,
 				"gitslice.io/gitslice/contracts": true,
+				"gitslice.io/gitslice/codeintel": true,
 				"gitslice.io/gitslice/core":      true,
 				"gitslice.io/gitslice/vfs":       true,
 			},
 			allowedReplaces: map[string]bool{
 				"gitslice.io/gitslice/proto":     true,
 				"gitslice.io/gitslice/contracts": true,
+				"gitslice.io/gitslice/codeintel": true,
 			},
 		},
 		{
@@ -96,6 +109,7 @@ func TestWorkspaceModuleDependencyDAG(t *testing.T) {
 			allowedGitslice: map[string]bool{
 				"gitslice.io/gitslice/proto":         true,
 				"gitslice.io/gitslice/contracts":     true,
+				"gitslice.io/gitslice/codeintel":     true,
 				"gitslice.io/gitslice/core":          true,
 				"gitslice.io/gitslice/client":        true,
 				"gitslice.io/gitslice/client/fusefs": true,
@@ -104,6 +118,7 @@ func TestWorkspaceModuleDependencyDAG(t *testing.T) {
 			allowedReplaces: map[string]bool{
 				"gitslice.io/gitslice/proto":     true,
 				"gitslice.io/gitslice/contracts": true,
+				"gitslice.io/gitslice/codeintel": true,
 			},
 		},
 		{
@@ -111,6 +126,7 @@ func TestWorkspaceModuleDependencyDAG(t *testing.T) {
 			allowedGitslice: map[string]bool{
 				"gitslice.io/gitslice/proto":         true,
 				"gitslice.io/gitslice/contracts":     true,
+				"gitslice.io/gitslice/codeintel":     true,
 				"gitslice.io/gitslice/core":          true,
 				"gitslice.io/gitslice/vfs":           true,
 				"gitslice.io/gitslice/client":        true,
@@ -122,6 +138,7 @@ func TestWorkspaceModuleDependencyDAG(t *testing.T) {
 			allowedReplaces: map[string]bool{
 				"gitslice.io/gitslice/proto":     true,
 				"gitslice.io/gitslice/contracts": true,
+				"gitslice.io/gitslice/codeintel": true,
 				"gitslice.io/gitslice/server":    true,
 				"gitslice.io/gitslice/cli":       true,
 			},

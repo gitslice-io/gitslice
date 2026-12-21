@@ -11,12 +11,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"gitslice.io/gitslice/server/storage"
 )
 
 // countingObjectStore tracks exact doc, symbol-bucket, and manifest I/O counts
-// and implements storage.ConditionalPutter for O(changed) and dedup verification.
+// and implements ConditionalPutter for O(changed) and dedup verification.
 type countingObjectStore struct {
 	mu               sync.Mutex
 	data             map[string][]byte
@@ -29,7 +27,7 @@ type countingObjectStore struct {
 	putBytes         int64
 }
 
-var _ storage.ConditionalPutter = (*countingObjectStore)(nil)
+var _ ConditionalPutter = (*countingObjectStore)(nil)
 
 func newCountingObjectStore() *countingObjectStore {
 	return &countingObjectStore{data: make(map[string][]byte)}

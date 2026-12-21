@@ -6,9 +6,9 @@ import (
 	"strings"
 	"sync"
 
+	internalcodeintel "gitslice.io/gitslice/codeintel"
 	"gitslice.io/gitslice/contracts/codesearch"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	internalcodeintel "gitslice.io/gitslice/server/internal/codeintel"
 	"gitslice.io/gitslice/server/internal/derived"
 	"gitslice.io/gitslice/server/internal/searchshard"
 	"gitslice.io/gitslice/server/service/internal/svckit"

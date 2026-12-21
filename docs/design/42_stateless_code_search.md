@@ -17,7 +17,7 @@ Scale Gitslice code search (`SearchCode`, `FindSymbols`, `FindReferences`) to **
 ### Non-Goals
 
 - Semantic / embedding-based vector search (orthogonal; can share the same shard build pipeline later).
-- Full cross-repository type checking or compiler-grade LSP resolution inside the search shard layer (compiler-grade SCIP navigation is handled separately by `server/internal/codeintel` / `CodeIntelService`, see [06_indexing.md](06_indexing.md); search shards provide fast syntactic/AST declarations, imports, and references).
+- Full cross-repository type checking or compiler-grade LSP resolution inside the search shard layer (compiler-grade SCIP navigation is handled separately by `codeintel/` / `CodeIntelService`, see [06_indexing.md](06_indexing.md); search shards provide fast syntactic/AST declarations, imports, and references).
 - Unindexed full-repo grep over 100 GB for 1–2 character queries without path filters (explicitly rejected or bounded with clear guardrails).
 
 ---

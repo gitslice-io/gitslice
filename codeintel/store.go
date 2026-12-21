@@ -15,11 +15,38 @@ import (
 	"sync"
 	"time"
 
+	"gitslice.io/gitslice/codeintel/internal/lru"
 	"gitslice.io/gitslice/core/objectstore"
-	"gitslice.io/gitslice/server/internal/lru"
-	"gitslice.io/gitslice/server/storage"
 	"golang.org/x/sync/errgroup"
 )
+
+// ErrNotFound is returned when a requested manifest or shard object does not exist.
+var ErrNotFound = fs.ErrNotExist
+
+// ConditionalPutter is optionally implemented by an objectstore.Store that
+// supports atomic put-if-absent deduplication for content-addressed objects.
+type ConditionalPutter interface {
+	PutIfAbsent(ctx context.Context, key string, r io.Reader) error
+}
+
+// ObjectBatchDeleter is optionally implemented by an objectstore.Store that
+// supports deleting multiple keys in a single request.
+type ObjectBatchDeleter interface {
+	DeleteBatch(ctx context.Context, keys []string) error
+}
+
+// ShardStoreOption configures optional ShardStore behavior.
+type ShardStoreOption func(*ShardStore)
+
+// WithNotFoundMatcher registers an additional predicate identifying backend-specific
+// not-found errors (in addition to ErrNotFound / fs.ErrNotExist).
+func WithNotFoundMatcher(fn func(error) bool) ShardStoreOption {
+	return func(s *ShardStore) {
+		if fn != nil {
+			s.isNotFoundFn = fn
+		}
+	}
+}
 
 const (
 	defaultManifestCacheBytes = 16 << 20 // 16 MiB
@@ -85,22 +112,29 @@ func isValidCASObjectKey(casPrefix, key string) bool {
 	return true
 }
 
-func isObjectNotFound(err error) bool {
-	return errors.Is(err, storage.ErrNotFound) || errors.Is(err, fs.ErrNotExist)
+func (s *ShardStore) isNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	return s != nil && s.isNotFoundFn != nil && s.isNotFoundFn(err)
 }
 
 // ShardStore reads and writes compiled CAS SCIP shards in ObjectStore with an
 // idle-safe, byte-budgeted in-memory LRU cache (zero background timers).
 type ShardStore struct {
 	objects       objectstore.Store
+	isNotFoundFn  func(error) bool
 	manifestCache *lru.Cache[string, *Manifest]
 	fileCache     *lru.Cache[string, *FileShard]
 	bucketCache   *lru.Cache[string, *SymbolBucket]
 }
 
 // NewShardStore creates a ShardStore backed by objects with bounded LRU caches.
-func NewShardStore(objects objectstore.Store) *ShardStore {
-	return &ShardStore{
+func NewShardStore(objects objectstore.Store, opts ...ShardStoreOption) *ShardStore {
+	s := &ShardStore{
 		objects: objects,
 		manifestCache: lru.New[string, *Manifest](256,
 			lru.WithMaxBytes(defaultManifestCacheBytes, estimateManifestBytes),
@@ -112,6 +146,12 @@ func NewShardStore(objects objectstore.Store) *ShardStore {
 			lru.WithMaxBytes(defaultBucketCacheBytes, estimateSymbolBucketBytes),
 		),
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 func estimateManifestBytes(m *Manifest) int64 {
@@ -151,7 +191,7 @@ func estimateSymbolBucketBytes(b *SymbolBucket) int64 {
 }
 
 func (s *ShardStore) putCASObject(ctx context.Context, key string, data []byte) error {
-	if cp, ok := s.objects.(storage.ConditionalPutter); ok {
+	if cp, ok := s.objects.(ConditionalPutter); ok {
 		return cp.PutIfAbsent(ctx, key, bytes.NewReader(data))
 	}
 	return s.objects.Put(ctx, key, bytes.NewReader(data))
@@ -388,7 +428,7 @@ func (s *ShardStore) storeCompiled(ctx context.Context, rootKey string, c *scipC
 // GetManifest reads and caches the manifest for rootKey.
 func (s *ShardStore) GetManifest(ctx context.Context, rootKey string) (*Manifest, error) {
 	if s == nil || s.objects == nil {
-		return nil, storage.ErrNotFound
+		return nil, ErrNotFound
 	}
 	key := manifestObjectKey(rootKey)
 	return s.manifestCache.GetOrLoad(ctx, key, key, func(loadCtx context.Context) (*Manifest, time.Time, bool, error) {
@@ -409,7 +449,7 @@ func (s *ShardStore) HasFile(ctx context.Context, rootKey, canonicalPath string)
 	}
 	manifest, err := s.GetManifest(ctx, rootKey)
 	if err != nil {
-		if isObjectNotFound(err) {
+		if s.isNotFound(err) {
 			return false, nil
 		}
 		return false, err
@@ -430,7 +470,7 @@ func (s *ShardStore) GetFileShard(ctx context.Context, rootKey, canonicalPath st
 	}
 	manifest, err := s.GetManifest(ctx, rootKey)
 	if err != nil {
-		if isObjectNotFound(err) {
+		if s.isNotFound(err) {
 			return nil, nil
 		}
 		return nil, err
@@ -448,7 +488,7 @@ func (s *ShardStore) GetFileShard(ctx context.Context, rootKey, canonicalPath st
 	shard, err := s.fileCache.GetOrLoad(ctx, ref.Key, ref.Key, func(loadCtx context.Context) (*FileShard, time.Time, bool, error) {
 		doc, _, derr := s.getCASDocBlobWithSize(loadCtx, ref.Key)
 		if derr != nil {
-			if isObjectNotFound(derr) {
+			if s.isNotFound(derr) {
 				return &FileShard{Path: canonicalPath}, time.Time{}, true, nil
 			}
 			return nil, time.Time{}, false, derr
@@ -478,7 +518,7 @@ func (s *ShardStore) GetSymbolBucket(ctx context.Context, rootKey string, bucket
 	}
 	manifest, err := s.GetManifest(ctx, rootKey)
 	if err != nil {
-		if isObjectNotFound(err) {
+		if s.isNotFound(err) {
 			return nil, nil
 		}
 		return nil, err
@@ -496,7 +536,7 @@ func (s *ShardStore) GetSymbolBucket(ctx context.Context, rootKey string, bucket
 	bkt, err := s.bucketCache.GetOrLoad(ctx, bKey, bKey, func(loadCtx context.Context) (*SymbolBucket, time.Time, bool, error) {
 		sb, _, berr := s.getCASSymbolBucketWithSize(loadCtx, bKey)
 		if berr != nil {
-			if isObjectNotFound(berr) {
+			if s.isNotFound(berr) {
 				return &SymbolBucket{}, time.Time{}, true, nil
 			}
 			return nil, time.Time{}, false, berr
@@ -539,7 +579,7 @@ func (s *ShardStore) DeleteIndex(ctx context.Context, rootKey string) error {
 	}
 	manifestKey := manifestObjectKey(rootKey)
 	s.manifestCache.Delete(manifestKey)
-	if err := s.objects.Delete(ctx, manifestKey); err != nil && !isObjectNotFound(err) {
+	if err := s.objects.Delete(ctx, manifestKey); err != nil && !s.isNotFound(err) {
 		return fmt.Errorf("codeintel: delete %s: %w", manifestKey, err)
 	}
 	return nil
@@ -560,7 +600,7 @@ func (s *ShardStore) CollectReferencedCASKeys(ctx context.Context, rootKeys []st
 		}
 		manifest, err := s.GetManifest(ctx, rk)
 		if err != nil {
-			if isObjectNotFound(err) {
+			if s.isNotFound(err) {
 				continue
 			}
 			return nil, fmt.Errorf("codeintel: load manifest %s: %w", rk, err)
@@ -599,7 +639,7 @@ func (s *ShardStore) DeleteUnreferencedCASKeys(ctx context.Context, deletedRootK
 	manifest, err := s.GetManifest(ctx, deletedRootKey)
 	if err != nil {
 		s.manifestCache.Delete(manifestKey)
-		if isObjectNotFound(err) {
+		if s.isNotFound(err) {
 			return nil
 		}
 		return fmt.Errorf("codeintel: read manifest %s before GC: %w", deletedRootKey, err)
@@ -636,7 +676,7 @@ func (s *ShardStore) DeleteUnreferencedCASKeys(ctx context.Context, deletedRootK
 			s.fileCache.Delete(key)
 			s.bucketCache.Delete(key)
 		}
-		if batchDeleter, ok := s.objects.(storage.ObjectBatchDeleter); ok {
+		if batchDeleter, ok := s.objects.(ObjectBatchDeleter); ok {
 			const chunkSize = 1000
 			for start := 0; start < len(toDelete); start += chunkSize {
 				end := min(start+chunkSize, len(toDelete))
@@ -646,7 +686,7 @@ func (s *ShardStore) DeleteUnreferencedCASKeys(ctx context.Context, deletedRootK
 			}
 		} else {
 			for _, key := range toDelete {
-				if derr := s.objects.Delete(ctx, key); derr != nil && !isObjectNotFound(derr) {
+				if derr := s.objects.Delete(ctx, key); derr != nil && !s.isNotFound(derr) {
 					errs = append(errs, fmt.Errorf("codeintel: delete CAS key %s: %w", key, derr))
 				}
 			}
@@ -654,7 +694,7 @@ func (s *ShardStore) DeleteUnreferencedCASKeys(ctx context.Context, deletedRootK
 	}
 
 	s.manifestCache.Delete(manifestKey)
-	if derr := s.objects.Delete(ctx, manifestKey); derr != nil && !isObjectNotFound(derr) {
+	if derr := s.objects.Delete(ctx, manifestKey); derr != nil && !s.isNotFound(derr) {
 		errs = append(errs, fmt.Errorf("codeintel: delete manifest %s: %w", manifestKey, derr))
 	}
 	return errors.Join(errs...)

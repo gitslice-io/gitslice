@@ -48,6 +48,10 @@ jobs:
             dir: contracts
             race: "true"
             packages: "./..."
+          - name: codeintel
+            dir: codeintel
+            race: "true"
+            packages: "./..."
           - name: core
             dir: core
             race: "true"

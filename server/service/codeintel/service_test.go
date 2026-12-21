@@ -11,10 +11,10 @@ import (
 	"sync"
 	"testing"
 
+	internalcodeintel "gitslice.io/gitslice/codeintel"
 	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
-	internalcodeintel "gitslice.io/gitslice/server/internal/codeintel"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 	"google.golang.org/grpc/codes"

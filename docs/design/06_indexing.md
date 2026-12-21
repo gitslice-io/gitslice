@@ -250,7 +250,7 @@ entries. While `fsnodes` and `skeleton_manifests` backfill eagerly on published
 commits, `derived.SymbolsName` remains lazy on demand per slice subtree to keep
 server memory bounded.
 
-### 3.8 Semantic Code Intelligence (`server/internal/codeintel/`, `server/service/codeintel/`)
+### 3.8 Semantic Code Intelligence (`codeintel/`, `server/service/codeintel/`)
 
 Semantic symbol navigation (go-to-definition, implementations, find-references,
 and hover documentation) is exposed through `gitslice.core.v1.CodeIntelService`
@@ -261,7 +261,7 @@ polling timers (strictly idle-when-unused) across two strictly separated
 packages enforced by `TestGoBackendArchitectureBoundaries`
 (`server/architecture_test.go`):
 
-- **`server/internal/codeintel/` (Pure Indexing & CAS Engine):** Never imports
+- **`codeintel/` (Pure Indexing & CAS Engine):** Never imports
   `proto`, `grpc`, `server/service`, or `server/postgres`. Houses SCIP wire
   streaming (`scip.go`), canonical CAS manifest/shard types (`types.go`),
   binary Zstd codecs (`codec.go`), full compilation (`compiler.go`),
@@ -321,7 +321,7 @@ Queries resolve across three unified precision tiers:
        slice and automation folder, same-slice base-index isolation, draft
        CI-approval trust, and account-admin authorization for unlanded
        `--from-changeset` definitions.
-   - `server/internal/codeintel/scip.go` stream-decodes the SCIP protobuf wire
+   - `codeintel/scip.go` stream-decodes the SCIP protobuf wire
      format directly from raw or gzip streams via `protowire` (`StreamSCIP`),
      normalizing 3- and 4-element ranges to 1-based coordinates, namespacing
      document-local symbols per file, and stripping any document outside the
@@ -348,7 +348,7 @@ Queries resolve across three unified precision tiers:
        newest 3 indexes per `(slice_id, indexer_name, path_prefix)` and deletes
        only CAS objects unreferenced by any surviving manifest on the slice
        (`CollectReferencedCASKeys` + `DeleteUnreferencedCASKeys`).
-   - **Live Draft Changeset Overlays (`server/internal/codeintel/overlay.go`, `server/service/codeintel/overlay.go`):**
+   - **Live Draft Changeset Overlays (`codeintel/overlay.go`, `server/service/codeintel/overlay.go`):**
      `POST/PUT /automation-codeintel?overlay=true` compiles edited-file SCIP
      data into an immutable Zstd-compressed `SCIPOverlay` stored under
      `codeintel/overlays/<slice_id>/<root_tree_id>/` (indexed by a per-tree
@@ -374,20 +374,20 @@ Queries resolve across three unified precision tiers:
      lacks an exact index or overlay for the queried path, `CodeIntelService`
      (`target.go`) locates the nearest SCIP-indexed ancestor commit covering
      that path via `CommitAncestry`.
-   - `server/internal/codeintel/diffmap.go` aligns ancestor and current file
+   - `codeintel/diffmap.go` aligns ancestor and current file
      lines via prefix/suffix trimming, Patience unique-line anchoring, and
      bounded LCS, projecting unchanged-line occurrences forward onto current
      file coordinates, mapping cursor queries back to ancestor lines, and
      projecting cross-file definition/reference targets onto their current line
      coordinates (`ProjectLocationsAcrossFiles`).
-   - `MergeHybridOccurrences` (`server/internal/codeintel/diffmap.go`) combines
+   - `MergeHybridOccurrences` (`codeintel/diffmap.go`) combines
      Tier-3 line-mapped ancestor SCIP occurrences on unchanged lines with
      Tier-1 heuristic occurrences exclusively on newly added or modified lines
      so edited regions stay navigable without duplicating or overriding precise
      symbols on untouched lines.
 3. **Tier 1 — Zero-Config Draft-Aware Fallback (`precision = "heuristic"`):**
    - For slices without SCIP indexes or newly edited lines unmapped by Tier 3,
-     `server/internal/codeintel/fallback.go` (shared dispatch/ranking),
+     `codeintel/fallback.go` (shared dispatch/ranking),
      `fallback_go.go`, and `fallback_generic.go` provide immediate
      out-of-the-box navigation.
    - Go files (`fallback_go.go`) are analyzed with `go/parser` and `go/ast` to

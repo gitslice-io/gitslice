@@ -17,6 +17,7 @@ WORKDIR /src
 COPY go.work go.mod go.sum ./
 COPY proto/go.mod proto/go.sum ./proto/
 COPY contracts/go.mod contracts/go.sum ./contracts/
+COPY codeintel/go.mod codeintel/go.sum ./codeintel/
 COPY server/go.mod server/go.sum ./server/
 COPY cli/go.mod cli/go.sum ./cli/
 RUN (cd server && GOWORK=off go mod download) && go mod download

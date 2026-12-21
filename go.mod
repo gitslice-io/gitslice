@@ -23,6 +23,7 @@ require (
 
 replace (
 	gitslice.io/gitslice/cli => ./cli
+	gitslice.io/gitslice/codeintel => ./codeintel
 	gitslice.io/gitslice/contracts => ./contracts
 	gitslice.io/gitslice/proto => ./proto
 	gitslice.io/gitslice/server => ./server
@@ -73,6 +74,7 @@ require (
 	github.com/yuin/goldmark v1.8.6 // indirect
 	gitslice.io/gitslice/client/fusefs v0.3.0 // indirect
 	gitslice.io/gitslice/client/nfsfs v0.3.0 // indirect
+	gitslice.io/gitslice/codeintel v0.1.0 // indirect
 	golang.org/x/crypto v0.27.0 // indirect
 	golang.org/x/image v0.25.0 // indirect
 	golang.org/x/net v0.28.0 // indirect

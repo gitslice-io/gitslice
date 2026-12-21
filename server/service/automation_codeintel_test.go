@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/codeintel"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/automations"
-	"gitslice.io/gitslice/server/internal/codeintel"
 	"gitslice.io/gitslice/server/storage"
 )
 

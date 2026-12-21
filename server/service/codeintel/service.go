@@ -8,11 +8,11 @@ import (
 	"sync"
 	"time"
 
+	internalcodeintel "gitslice.io/gitslice/codeintel"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
-	internalcodeintel "gitslice.io/gitslice/server/internal/codeintel"
 	"gitslice.io/gitslice/server/internal/derived"
 	"gitslice.io/gitslice/server/internal/lru"
 	"gitslice.io/gitslice/server/internal/searchshard"
@@ -135,7 +135,12 @@ type Service struct {
 func (s *Service) shards() *internalcodeintel.ShardStore {
 	s.shardsOnce.Do(func() {
 		if s.ObjectStore != nil {
-			s.shardStore = internalcodeintel.NewShardStore(s.ObjectStore)
+			s.shardStore = internalcodeintel.NewShardStore(
+				s.ObjectStore,
+				internalcodeintel.WithNotFoundMatcher(func(err error) bool {
+					return errors.Is(err, storage.ErrNotFound)
+				}),
+			)
 		}
 	})
 	return s.shardStore
