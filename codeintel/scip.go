@@ -1026,6 +1026,8 @@ func decodeSCIPRelationship(b []byte) (SCIPRelationship, error) {
 // lowercase display kind, falling back to symbol descriptor inference.
 func SCIPKindName(kind int32, symbol string) string {
 	switch kind {
+	case 3:
+		return "associated_type"
 	case 7:
 		return "class"
 	case 8:
@@ -1040,6 +1042,8 @@ func SCIPKindName(kind int32, symbol string) string {
 		return "field"
 	case 17:
 		return "function"
+	case 18:
+		return "getter"
 	case 21:
 		return "interface"
 	case 25:
@@ -1050,12 +1054,20 @@ func SCIPKindName(kind int32, symbol string) string {
 		return "module"
 	case 30:
 		return "namespace"
+	case 34:
+		return "operator"
 	case 35:
 		return "package"
 	case 37:
 		return "parameter"
 	case 41:
 		return "property"
+	case 42:
+		return "protocol"
+	case 45:
+		return "setter"
+	case 47:
+		return "subscript"
 	case 49:
 		return "struct"
 	case 53:
@@ -1066,8 +1078,22 @@ func SCIPKindName(kind int32, symbol string) string {
 		return "type_alias"
 	case 58:
 		return "type_parameter"
+	case 59:
+		return "union"
 	case 61:
 		return "variable"
+	case 68:
+		return "protocol_method"
+	case 80:
+		return "static_method"
+	case 81:
+		return "static_property"
+	case 82:
+		return "static_variable"
+	case 84:
+		return "extension"
+	case 86:
+		return "concept"
 	}
 	// Infer from SCIP descriptor suffix when Kind == Unspecified (0).
 	s := strings.TrimSpace(symbol)
@@ -1075,7 +1101,7 @@ func SCIPKindName(kind int32, symbol string) string {
 		return "variable"
 	}
 	switch {
-	case strings.HasSuffix(s, "()."):
+	case strings.HasSuffix(s, ")."):
 		if strings.Contains(s, "#") {
 			return "method"
 		}

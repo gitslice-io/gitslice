@@ -97,7 +97,7 @@ func NormalizeCatalogKind(raw string) string {
 		return ""
 	case "fn", "func", "function":
 		return "function"
-	case "method", "getter", "setter", "constructor", "ctor", "initializer":
+	case "method", "static_method", "protocol_method", "getter", "setter", "subscript", "operator", "constructor", "ctor", "initializer":
 		return "method"
 	case "class", "object":
 		return "class"
@@ -109,13 +109,13 @@ func NormalizeCatalogKind(raw string) string {
 		return "trait"
 	case "enum", "enum_member", "enummember":
 		return "enum"
-	case "type", "type_alias", "typealias", "type_parameter", "typeparameter":
+	case "type", "type_alias", "typealias", "type_parameter", "typeparameter", "associated_type", "union", "concept":
 		return "type"
 	case "const", "constant":
 		return "const"
-	case "var", "variable", "let":
+	case "var", "variable", "static_variable", "let":
 		return "variable"
-	case "field", "property", "prop":
+	case "field", "property", "static_property", "prop":
 		return "field"
 	case "module", "namespace", "package":
 		return "module"

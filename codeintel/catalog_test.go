@@ -252,3 +252,134 @@ func TestShardStoreSymbolCatalogFullDeltaFastForwardAndSidecarFallback(t *testin
 		t.Fatalf("shared CatalogKey was unexpectedly deleted: %v", err)
 	}
 }
+
+func TestSCIPSwiftKindsAndCatalogIndexing(t *testing.T) {
+	ctx := context.Background()
+	obj := newCountingObjectStore()
+	store := NewShardStore(obj)
+
+	idx := &SCIPIndex{
+		Metadata: SCIPMetadata{ToolName: "scip-swift", ToolVersion: "0.3.0"},
+		Documents: []SCIPDocument{
+			{
+				RelativePath: "Okou/Chat/ChatStore.swift",
+				Language:     "swift",
+				Symbols: []SCIPSymbolInfo{
+					{
+						Symbol:        "scip-swift xcodebuild Okou . ChatTransport#",
+						DisplayName:   "ChatTransport",
+						Kind:          42, // Protocol
+						SignatureText: "protocol ChatTransport",
+						SignatureLang: "swift",
+					},
+					{
+						Symbol:          "scip-swift xcodebuild Okou . ChatTransport#Payload#",
+						DisplayName:     "Payload",
+						Kind:            3, // AssociatedType
+						EnclosingSymbol: "scip-swift xcodebuild Okou . ChatTransport#",
+						SignatureText:   "associatedtype Payload",
+						SignatureLang:   "swift",
+					},
+					{
+						Symbol:        "scip-swift xcodebuild Okou . ChatStore#",
+						DisplayName:   "ChatStore",
+						Kind:          49, // Struct
+						SignatureText: "struct ChatStore: ChatTransport",
+						SignatureLang: "swift",
+					},
+					{
+						Symbol:          "scip-swift xcodebuild Okou . ChatStore#shared.",
+						DisplayName:     "shared",
+						Kind:            81, // StaticProperty
+						EnclosingSymbol: "scip-swift xcodebuild Okou . ChatStore#",
+						SignatureText:   "static let shared: ChatStore",
+						SignatureLang:   "swift",
+					},
+					{
+						Symbol:          "scip-swift xcodebuild Okou . ChatStore#send(+1).",
+						Kind:            0, // Unspecified -> inferred from (+1). + #
+						EnclosingSymbol: "scip-swift xcodebuild Okou . ChatStore#",
+						SignatureText:   "func send(_ message: String) async throws",
+						SignatureLang:   "swift",
+					},
+					{
+						Symbol:          "scip-swift xcodebuild Okou . ChatStore#makeDefault().",
+						DisplayName:     "makeDefault",
+						Kind:            80, // StaticMethod
+						EnclosingSymbol: "scip-swift xcodebuild Okou . ChatStore#",
+						SignatureText:   "static func makeDefault() -> ChatStore",
+						SignatureLang:   "swift",
+					},
+					{
+						Symbol:          "scip-swift xcodebuild Okou . ChatStore#`subscript`().",
+						DisplayName:     "subscript",
+						Kind:            47, // Subscript
+						EnclosingSymbol: "scip-swift xcodebuild Okou . ChatStore#",
+						SignatureText:   "subscript(id: String) -> ChatThread?",
+						SignatureLang:   "swift",
+					},
+				},
+				Occurrences: []SCIPOccurrence{
+					{StartLine: 1, StartCol: 10, EndLine: 1, EndCol: 23, Symbol: "scip-swift xcodebuild Okou . ChatTransport#", SymbolRoles: RoleDefinition},
+					{StartLine: 2, StartCol: 18, EndLine: 2, EndCol: 25, Symbol: "scip-swift xcodebuild Okou . ChatTransport#Payload#", SymbolRoles: RoleDefinition},
+					{StartLine: 5, StartCol: 8, EndLine: 5, EndCol: 17, Symbol: "scip-swift xcodebuild Okou . ChatStore#", SymbolRoles: RoleDefinition},
+					{StartLine: 6, StartCol: 14, EndLine: 6, EndCol: 20, Symbol: "scip-swift xcodebuild Okou . ChatStore#shared.", SymbolRoles: RoleDefinition},
+					{StartLine: 7, StartCol: 8, EndLine: 7, EndCol: 12, Symbol: "scip-swift xcodebuild Okou . ChatStore#send(+1).", SymbolRoles: RoleDefinition},
+					{StartLine: 8, StartCol: 15, EndLine: 8, EndCol: 26, Symbol: "scip-swift xcodebuild Okou . ChatStore#makeDefault().", SymbolRoles: RoleDefinition},
+					{StartLine: 9, StartCol: 3, EndLine: 9, EndCol: 12, Symbol: "scip-swift xcodebuild Okou . ChatStore#`subscript`().", SymbolRoles: RoleDefinition},
+				},
+			},
+		},
+	}
+
+	parsed, err := ParseSCIP(EncodeSCIPIndex(idx))
+	if err != nil {
+		t.Fatalf("ParseSCIP() error = %v", err)
+	}
+
+	root := RootObjectKey("okou-ai/okou", "ci_swift_test")
+	res, err := store.CompileAndStore(ctx, root, parsed, CompileOptions{
+		SliceIncludedPaths: []string{"/okou-ai/okou"},
+		PathPrefix:         "ios",
+	})
+	if err != nil {
+		t.Fatalf("CompileAndStoreSCIP() error = %v", err)
+	}
+	if res.IndexerName != "scip-swift" || res.DocumentCount != 1 {
+		t.Fatalf("unexpected compile result: %+v", res)
+	}
+
+	cat, err := store.GetSymbolCatalog(ctx, root)
+	if err != nil {
+		t.Fatalf("GetSymbolCatalog() error = %v", err)
+	}
+
+	// Protocol maps to normalized kind "interface" and is findable via kind:protocol or kind:interface.
+	protoRes := SearchCatalog(cat, SymbolSearchOptions{Query: "ChatTransport", Kind: "protocol"})
+	if len(protoRes.Matches) != 1 || protoRes.Matches[0].Entry.Kind != "interface" || protoRes.Matches[0].Entry.Path != "/okou-ai/okou/ios/Okou/Chat/ChatStore.swift" {
+		t.Fatalf("SearchCatalog(ChatTransport, protocol) = %+v", protoRes)
+	}
+
+	// AssociatedType normalizes to "type".
+	assocRes := SearchCatalog(cat, SymbolSearchOptions{Query: "Payload", Kind: "type"})
+	if len(assocRes.Matches) != 1 || assocRes.Matches[0].Entry.EnclosingSymbol != "ChatTransport" {
+		t.Fatalf("SearchCatalog(Payload, type) = %+v", assocRes)
+	}
+
+	// Overloaded Swift method with (+1). descriptor infers name "send" and kind "method".
+	sendRes := SearchCatalog(cat, SymbolSearchOptions{Query: "ChatStore.send", Kind: "method"})
+	if len(sendRes.Matches) != 1 || sendRes.Matches[0].Entry.Name != "send" || sendRes.Matches[0].Entry.Kind != "method" {
+		t.Fatalf("SearchCatalog(ChatStore.send, method) = %+v", sendRes)
+	}
+
+	// StaticMethod and Subscript normalize to "method"; StaticProperty normalizes to "field".
+	if m := SearchCatalog(cat, SymbolSearchOptions{Query: "makeDefault", Kind: "method"}); len(m.Matches) != 1 {
+		t.Fatalf("SearchCatalog(makeDefault, method) = %+v", m)
+	}
+	if sub := SearchCatalog(cat, SymbolSearchOptions{Query: "subscript", Kind: "method"}); len(sub.Matches) != 1 {
+		t.Fatalf("SearchCatalog(subscript, method) = %+v", sub)
+	}
+	if prop := SearchCatalog(cat, SymbolSearchOptions{Query: "shared", Kind: "field"}); len(prop.Matches) != 1 {
+		t.Fatalf("SearchCatalog(shared, field) = %+v", prop)
+	}
+}
