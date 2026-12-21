@@ -396,9 +396,22 @@ exit 0
 	if len(svc.hosts) != 0 {
 		t.Fatalf("svc.hosts = %#v, want empty (hosts live on anchor container for Podman CNI)", svc.hosts)
 	}
+	hostsFile, cleanupHosts, err := writeContainerHostsFile(svc.sharedNetHosts)
+	if err != nil {
+		t.Fatalf("writeContainerHostsFile() error = %v", err)
+	}
+	defer cleanupHosts()
+	hostsRaw, err := os.ReadFile(hostsFile)
+	if err != nil {
+		t.Fatalf("read hosts file: %v", err)
+	}
+	if !strings.Contains(string(hostsRaw), "127.0.0.1 postgres\n") || !strings.Contains(string(hostsRaw), "127.0.0.1 redis\n") {
+		t.Fatalf("hosts file = %q, want postgres and redis mapped to 127.0.0.1", string(hostsRaw))
+	}
+
 	// Verify check container args joining svc.network omit --add-host and
 	// --userns=keep-id/--user (runc rejects sysfs mount when a child userns
-	// joins a parent userns's network namespace).
+	// joins a parent userns's network namespace) and bind-mount hostsFile.
 	checkArgs, err := containerRunArgs("/tmp/ws", "golang:1.24", "gitslice-chk-test", checks.CheckSpec{
 		Run:     "true",
 		Network: true,
@@ -407,6 +420,7 @@ exit 0
 		user:      []string{"--userns=keep-id", "--user", "1000:1000"},
 		network:   svc.network,
 		hosts:     []string{"postgres"},
+		hostsFile: hostsFile,
 		rootless:  true,
 		podmanCNI: true,
 	})
@@ -418,6 +432,9 @@ exit 0
 	}
 	if containsArg(checkArgs, "--userns=keep-id") || containsArg(checkArgs, "--user") {
 		t.Fatalf("containerRunArgs() with --network=container:* on Podman CNI must not pass --userns=keep-id/--user: %#v", checkArgs)
+	}
+	if !containsArgPair(checkArgs, "-v", hostsFile+":/etc/hosts:ro") {
+		t.Fatalf("containerRunArgs() missing -v %s:/etc/hosts:ro: %#v", hostsFile, checkArgs)
 	}
 	svc.stop()
 

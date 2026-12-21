@@ -149,6 +149,7 @@ type containerRun struct {
 	envFile        string            // 0600 temporary --env-file path, if any
 	network        string            // the run's services network, if any
 	hosts          []string          // names that resolve to 127.0.0.1 (services, on the host network)
+	hostsFile      string            // host temp file bind-mounted to /etc/hosts:ro when --add-host is disallowed (Podman CNI shared netns)
 	cacheDirs      map[string]string // container cache path -> host folder
 	inlinedCaches  map[string]bool   // /workspace/... caches staged directly inside root (no separate -v mount)
 	workspaceTmpfs string            // --tmpfs spec when staging /workspace inside the container
@@ -291,6 +292,14 @@ func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSp
 		defer services.stop()
 		run.network = services.network
 		run.hosts = services.hosts
+		if services.sharedNet && len(services.sharedNetHosts) > 0 {
+			hostsFile, cleanupHosts, err := writeContainerHostsFile(services.sharedNetHosts)
+			if err != nil {
+				return Result{}, err
+			}
+			defer cleanupHosts()
+			run.hostsFile = hostsFile
+		}
 		notes = append(notes, note)
 		emitLiveNote(ctx, note)
 	}
@@ -618,6 +627,9 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 			args = append(args, "--add-host", host+":127.0.0.1")
 		}
 	}
+	if run.hostsFile != "" {
+		args = append(args, "-v", run.hostsFile+":/etc/hosts:ro")
+	}
 	hasNetwork := run.network != "" || spec.Network || HostNetwork()
 	if hasNetwork && !HostNetwork() && !joinedContainerNet {
 		switch bridgeHost {
@@ -646,6 +658,49 @@ func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, 
 		args = append(args, "--", image, "sh", "-c", containerShellBootstrap, "gitslice-run", spec.Run)
 	}
 	return args, nil
+}
+
+// writeContainerHostsFile creates a temporary 0644 /etc/hosts file mapping
+// localhost plus each "host:ip" entry so containers joining another
+// container's netns under Podman 3.x (where --add-host is disallowed and
+// Podman does not inherit the anchor's --add-host entries) can resolve
+// co-located services without DNS.
+func writeContainerHostsFile(hostEntries []string) (string, func(), error) {
+	f, err := os.CreateTemp("", "gitslice-hosts-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("create container hosts file: %w", err)
+	}
+	path := f.Name()
+	cleanup := func() { _ = os.Remove(path) }
+
+	var b strings.Builder
+	b.WriteString("127.0.0.1 localhost\n")
+	b.WriteString("::1 localhost ip6-localhost ip6-loopback\n")
+	for _, entry := range hostEntries {
+		host, ip, ok := strings.Cut(entry, ":")
+		if !ok || host == "" || ip == "" {
+			continue
+		}
+		b.WriteString(ip)
+		b.WriteByte(' ')
+		b.WriteString(host)
+		b.WriteByte('\n')
+	}
+	if _, err := f.WriteString(b.String()); err != nil {
+		_ = f.Close()
+		cleanup()
+		return "", nil, fmt.Errorf("write container hosts file: %w", err)
+	}
+	if err := f.Chmod(0o644); err != nil {
+		_ = f.Close()
+		cleanup()
+		return "", nil, fmt.Errorf("chmod container hosts file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("close container hosts file: %w", err)
+	}
+	return path, cleanup, nil
 }
 
 // containerShellBootstrap runs $1 under bash when installed inside the image
