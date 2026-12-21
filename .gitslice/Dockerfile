@@ -18,16 +18,13 @@ WORKDIR /deps
 COPY go.work go.mod go.sum ./
 COPY proto/go.mod proto/go.sum ./proto/
 COPY contracts/go.mod contracts/go.sum ./contracts/
+COPY codeintel/go.mod codeintel/go.sum ./codeintel/
 COPY server/go.mod server/go.sum ./server/
 COPY cli/go.mod cli/go.sum ./cli/
-# Bootstrap codeintel/go.mod while main's defaults.build.inputs does not yet
-# stage codeintel/go.{mod,sum}; all external deps of codeintel are covered by
-# server/go.mod and root go.mod. Follow-up replaces this with COPY codeintel/.
-RUN mkdir -p codeintel \
- && printf 'module gitslice.io/gitslice/codeintel\n\ngo 1.24\n' > codeintel/go.mod \
- && go mod download all \
+RUN go mod download all \
  && (cd proto && GOWORK=off go mod download) \
  && (cd contracts && GOWORK=off go mod download) \
+ && (cd codeintel && GOWORK=off go mod download) \
  && (cd server && GOWORK=off go mod download) \
  && (cd cli && GOWORK=off go mod download) \
  && chmod -R a+rX "$(go env GOMODCACHE)"
