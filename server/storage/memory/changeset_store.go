@@ -105,6 +105,9 @@ func (s *ChangesetStore) List(ctx context.Context, filter storage.ChangesetListF
 		if filter.Slice != nil && !sameSliceRef(cs.AuthoringSlice, filter.Slice) {
 			continue
 		}
+		if len(filter.Slices) > 0 && !matchesAnySliceRef(cs.AuthoringSlice, filter.Slices) {
+			continue
+		}
 		if len(filter.Statuses) > 0 && !slices.Contains(filter.Statuses, cs.Status) {
 			continue
 		}
@@ -676,4 +679,16 @@ func (s *ChangesetStore) ApprovalSubjects(ctx context.Context, changesetID, patc
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+func matchesAnySliceRef(target *corev1.SliceRef, allowed []*corev1.SliceRef) bool {
+	if target == nil {
+		return false
+	}
+	for _, ref := range allowed {
+		if ref != nil && sameSliceRef(target, ref) {
+			return true
+		}
+	}
+	return false
 }

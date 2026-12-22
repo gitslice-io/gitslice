@@ -2192,7 +2192,10 @@ type ListChangesetsRequest struct {
 	Author string `protobuf:"bytes,7,opt,name=author,proto3" json:"author,omitempty"`
 	// The previous response's next_page_token, to continue after its last
 	// changeset. Use it with the same filters and limit.
-	PageToken     string `protobuf:"bytes,8,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	PageToken string `protobuf:"bytes,8,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Optional account scope when authoring_slice is omitted. Lists changesets
+	// across every slice in this account that the caller is authorized to read.
+	Account       string `protobuf:"bytes,9,opt,name=account,proto3" json:"account,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2279,6 +2282,13 @@ func (x *ListChangesetsRequest) GetAuthor() string {
 func (x *ListChangesetsRequest) GetPageToken() string {
 	if x != nil {
 		return x.PageToken
+	}
+	return ""
+}
+
+func (x *ListChangesetsRequest) GetAccount() string {
+	if x != nil {
+		return x.Account
 	}
 	return ""
 }
@@ -6927,7 +6937,7 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\x13parent_changeset_id\x18\a \x01(\tR\x11parentChangesetId\x12,\n" +
 	"\x12parent_patchset_id\x18\b \x01(\tR\x10parentPatchsetId\"8\n" +
 	"\x13GetChangesetRequest\x12!\n" +
-	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\"\x8d\x02\n" +
+	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\"\xa7\x02\n" +
 	"\x15ListChangesetsRequest\x12C\n" +
 	"\x0fauthoring_slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x0eauthoringSlice\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x14\n" +
@@ -6937,7 +6947,8 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\x05query\x18\x06 \x01(\tR\x05query\x12\x16\n" +
 	"\x06author\x18\a \x01(\tR\x06author\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\b \x01(\tR\tpageToken\"}\n" +
+	"page_token\x18\b \x01(\tR\tpageToken\x12\x18\n" +
+	"\aaccount\x18\t \x01(\tR\aaccount\"}\n" +
 	"\x16ListChangesetsResponse\x12;\n" +
 	"\n" +
 	"changesets\x18\x01 \x03(\v2\x1b.gitslice.core.v1.ChangesetR\n" +

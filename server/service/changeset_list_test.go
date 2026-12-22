@@ -248,3 +248,158 @@ automations:
 		t.Fatalf("unexpected failing check_summary: %+v", failSum)
 	}
 }
+
+func TestListChangesetsByAccountAggregatesAndEnforcesAuthz(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	alice := authctx.WithSubjectID(context.Background(), "user_alice")
+	bob := authctx.WithSubjectID(context.Background(), "user_bob")
+	anon := context.Background()
+
+	mem.AddPersonalAccount("user_alice", "alice")
+	mem.AddPersonalAccount("user_bob", "bob")
+	if err := mem.Auth.CreateOrganization(context.Background(), "teamorg", []string{"user_alice"}, "user_alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.Auth.CreateOrganization(context.Background(), "otherorg", []string{"user_alice"}, "user_alice"); err != nil {
+		t.Fatal(err)
+	}
+
+	pubSlice := mem.PutSlice(&corev1.SliceRef{Account: "teamorg", Slice: "web"}, []string{"/teamorg/web"}, "public")
+	privSlice := mem.PutSlice(&corev1.SliceRef{Account: "teamorg", Slice: "secret"}, []string{"/teamorg/secret"}, "private")
+	sharedSlice := mem.PutSlice(&corev1.SliceRef{Account: "teamorg", Slice: "shared"}, []string{"/teamorg/shared"}, "private")
+	otherSlice := mem.PutSlice(&corev1.SliceRef{Account: "otherorg", Slice: "app"}, []string{"/otherorg/app"}, "public")
+	if _, err := handlers.Slice.SetSliceMember(alice, &corev1.SetSliceMemberRequest{
+		Slice:    sharedSlice.Ref,
+		Username: "bob",
+		Role:     "reader",
+	}); err != nil {
+		t.Fatalf("SetSliceMember: %v", err)
+	}
+
+	ref, err := handlers.Repository.GetRef(alice, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createCS := func(ctx context.Context, sref *corev1.SliceRef, title string) *corev1.Changeset {
+		t.Helper()
+		cs, err := handlers.Changeset.CreateChangeset(ctx, &corev1.CreateChangesetRequest{
+			AuthoringSlice: sref,
+			BaseCommitId:   ref.CommitId,
+			Title:          title,
+		})
+		if err != nil {
+			t.Fatalf("CreateChangeset(%s): %v", title, err)
+		}
+		return cs
+	}
+
+	csPub := createCS(alice, pubSlice.Ref, "Public web fix")
+	csPriv := createCS(alice, privSlice.Ref, "Private secret refactor")
+	csShared := createCS(alice, sharedSlice.Ref, "Shared feature")
+	_ = createCS(alice, otherSlice.Ref, "Other org change")
+	if _, err := handlers.Changeset.AbandonChangeset(alice, &corev1.AbandonChangesetRequest{ChangesetId: csPriv.Id}); err != nil {
+		t.Fatal(err)
+	}
+
+	titles := func(resp *corev1.ListChangesetsResponse) []string {
+		out := make([]string, len(resp.Changesets))
+		for i, cs := range resp.Changesets {
+			out[i] = cs.Title
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	// Missing both authoring_slice and account is rejected.
+	if _, err := handlers.Changeset.ListChangesets(alice, &corev1.ListChangesetsRequest{}); err == nil {
+		t.Fatal("expected error when both authoring_slice and account are empty")
+	}
+
+	// Account member (alice) sees all slices in teamorg (and NOT otherorg).
+	allTeam, err := handlers.Changeset.ListChangesets(alice, &corev1.ListChangesetsRequest{
+		Account: "teamorg",
+		Summary: true,
+	})
+	if err != nil {
+		t.Fatalf("ListChangesets(alice, teamorg): %v", err)
+	}
+	wantAll := []string{"Private secret refactor", "Public web fix", "Shared feature"}
+	if got := titles(allTeam); !slices.Equal(got, wantAll) {
+		t.Fatalf("alice teamorg = %v, want %v", got, wantAll)
+	}
+
+	// Status + query + pagination work across slices in the account.
+	openTeam, err := handlers.Changeset.ListChangesets(alice, &corev1.ListChangesetsRequest{
+		Account:  "teamorg",
+		Statuses: []string{"draft"},
+		Summary:  true,
+	})
+	if err != nil {
+		t.Fatalf("ListChangesets(open): %v", err)
+	}
+	wantOpen := []string{"Public web fix", "Shared feature"}
+	if got := titles(openTeam); !slices.Equal(got, wantOpen) {
+		t.Fatalf("alice open teamorg = %v, want %v", got, wantOpen)
+	}
+
+	page1, err := handlers.Changeset.ListChangesets(alice, &corev1.ListChangesetsRequest{
+		Account: "teamorg",
+		Limit:   2,
+		Summary: true,
+	})
+	if err != nil || len(page1.Changesets) != 2 || page1.NextPageToken == "" {
+		t.Fatalf("page1 = (%d, %q, %v)", len(page1.Changesets), page1.NextPageToken, err)
+	}
+	page2, err := handlers.Changeset.ListChangesets(alice, &corev1.ListChangesetsRequest{
+		Account:   "teamorg",
+		Limit:     2,
+		PageToken: page1.NextPageToken,
+		Summary:   true,
+	})
+	if err != nil || len(page2.Changesets) != 1 || page2.NextPageToken != "" {
+		t.Fatalf("page2 = (%d, %q, %v)", len(page2.Changesets), page2.NextPageToken, err)
+	}
+
+	// Anonymous caller sees ONLY public slices in teamorg.
+	anonResp, err := handlers.Changeset.ListChangesets(anon, &corev1.ListChangesetsRequest{
+		Account: "teamorg",
+		Summary: true,
+	})
+	if err != nil {
+		t.Fatalf("ListChangesets(anon, teamorg): %v", err)
+	}
+	if got := titles(anonResp); !slices.Equal(got, []string{"Public web fix"}) {
+		t.Fatalf("anon teamorg = %v, want [Public web fix]", got)
+	}
+
+	// Non-member bob sees public + explicitly shared slices, NOT private secret slice.
+	bobResp, err := handlers.Changeset.ListChangesets(bob, &corev1.ListChangesetsRequest{
+		Account: "teamorg",
+		Summary: true,
+	})
+	if err != nil {
+		t.Fatalf("ListChangesets(bob, teamorg): %v", err)
+	}
+	if got := titles(bobResp); !slices.Equal(got, []string{"Public web fix", "Shared feature"}) {
+		t.Fatalf("bob teamorg = %v, want [Public web fix Shared feature]", got)
+	}
+
+	// Slice-scoped API key for alice restricted to pubSlice sees only pubSlice.
+	scopedCtx := authctx.WithPrincipal(context.Background(), authctx.Principal{
+		SubjectID:     "user_alice",
+		KeyID:         "key_scoped",
+		HasSliceScope: true,
+		SliceIDs:      []string{pubSlice.Id},
+	})
+	scopedResp, err := handlers.Changeset.ListChangesets(scopedCtx, &corev1.ListChangesetsRequest{
+		Account: "teamorg",
+		Summary: true,
+	})
+	if err != nil {
+		t.Fatalf("ListChangesets(scoped, teamorg): %v", err)
+	}
+	if len(scopedResp.Changesets) != 1 || scopedResp.Changesets[0].Id != csPub.Id {
+		t.Fatalf("scoped key teamorg = %v, want only %s", titles(scopedResp), csPub.Id)
+	}
+	_ = csShared
+}

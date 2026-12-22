@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/analytics"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/internal/automations"
@@ -100,20 +101,38 @@ func (s *ChangesetService) GetChangeset(ctx context.Context, req *corev1.GetChan
 
 func (s *ChangesetService) ListChangesets(ctx context.Context, req *corev1.ListChangesetsRequest) (*corev1.ListChangesetsResponse, error) {
 	subjectID := optionalSubject(ctx)
-	if req.AuthoringSlice == nil {
-		return nil, status.Error(codes.InvalidArgument, "authoring slice is required")
-	}
-	slice, err := resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.AuthoringSlice, authz.ActionRead)
-	if err != nil {
-		return nil, err
-	}
-	filter := storage.ChangesetListFilter{
-		Slice:     req.AuthoringSlice,
-		Statuses:  listStatuses(req),
-		Query:     req.Query,
-		Limit:     int(req.Limit),
-		PageToken: req.PageToken,
-		Summary:   req.Summary,
+	var (
+		slice      *corev1.Slice
+		sliceByKey map[string]*corev1.Slice
+		filter     = storage.ChangesetListFilter{
+			Statuses:  listStatuses(req),
+			Query:     req.Query,
+			Limit:     int(req.Limit),
+			PageToken: req.PageToken,
+			Summary:   req.Summary,
+		}
+	)
+	hasSlice := req.AuthoringSlice != nil && (strings.TrimSpace(req.AuthoringSlice.Account) != "" || strings.TrimSpace(req.AuthoringSlice.Slice) != "")
+	switch {
+	case hasSlice:
+		var err error
+		slice, err = resolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.AuthoringSlice, authz.ActionRead)
+		if err != nil {
+			return nil, err
+		}
+		filter.Slice = req.AuthoringSlice
+	case strings.TrimSpace(req.Account) != "":
+		refs, byKey, err := s.readableAccountSlices(ctx, subjectID, req.Account)
+		if err != nil {
+			return nil, err
+		}
+		if len(refs) == 0 {
+			return &corev1.ListChangesetsResponse{}, nil
+		}
+		filter.Slices = refs
+		sliceByKey = byKey
+	default:
+		return nil, status.Error(codes.InvalidArgument, "authoring slice or account is required")
 	}
 	if author := strings.TrimSpace(req.Author); author != "" {
 		filter.FilterAuthor = true
@@ -133,8 +152,12 @@ func (s *ChangesetService) ListChangesets(ctx context.Context, req *corev1.ListC
 	}
 	for _, cs := range changesets {
 		storage.PopulateChangesetHandles(cs)
-		s.populateApprovalStatusWithSlice(ctx, cs, slice)
-		s.populateCIApprovalStatusWithSlice(ctx, cs, slice)
+		csSlice := slice
+		if csSlice == nil && cs.GetAuthoringSlice() != nil {
+			csSlice = sliceByKey[sliceRefMapKey(cs.GetAuthoringSlice())]
+		}
+		s.populateApprovalStatusWithSlice(ctx, cs, csSlice)
+		s.populateCIApprovalStatusWithSlice(ctx, cs, csSlice)
 	}
 	s.populateCheckSummaries(ctx, changesets...)
 	s.populateReviewSummaries(ctx, changesets...)
@@ -143,6 +166,79 @@ func (s *ChangesetService) ListChangesets(ctx context.Context, req *corev1.ListC
 		return nil, grpcError(err)
 	}
 	return &corev1.ListChangesetsResponse{Changesets: changesets, NextPageToken: nextPageToken}, nil
+}
+
+func sliceRefMapKey(ref *corev1.SliceRef) string {
+	if ref == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(ref.GetAccount())) + "/" + strings.ToLower(strings.TrimSpace(ref.GetSlice()))
+}
+
+func (s *ChangesetService) readableAccountSlices(
+	ctx context.Context,
+	subjectID, rawAccount string,
+) ([]*corev1.SliceRef, map[string]*corev1.Slice, error) {
+	account, err := normalizeServiceSlug(rawAccount, "account")
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := s.Auth.AccountKind(ctx, account); err != nil {
+		return nil, nil, grpcError(err)
+	}
+	p, hasPrincipal := authctx.PrincipalFrom(ctx)
+	scoped := hasPrincipal && p.KeyID != "" && p.SubjectID == subjectID && p.HasSliceScope
+	member := false
+	if subjectID != "" {
+		memberCtx := ctx
+		if scoped {
+			memberCtx = authctx.WithPrincipal(ctx, authctx.Principal{SubjectID: subjectID})
+		}
+		if member, err = canAuthorizeAccount(memberCtx, s.Auth, subjectID, account, authz.ActionRead); err != nil {
+			return nil, nil, err
+		}
+	}
+	visibilityMode := "public"
+	switch {
+	case member:
+		visibilityMode = "all"
+	case subjectID != "":
+		visibilityMode = "visible"
+	}
+	if scoped && len(p.SliceIDs) == 0 {
+		return nil, nil, nil
+	}
+	authorizer := authz.New(s.Auth)
+	var (
+		refs  []*corev1.SliceRef
+		byKey = make(map[string]*corev1.Slice)
+		after = ""
+	)
+	for {
+		batch, next, err := s.Slices.ListSorted(ctx, account, visibilityMode, subjectID, after, maxSlicePageSize, true, "")
+		if err != nil {
+			return nil, nil, grpcError(err)
+		}
+		for _, sl := range batch {
+			if sl == nil || sl.GetRef() == nil {
+				continue
+			}
+			if scoped && (!p.AllowsSlice(sl.GetId()) || authorizer.Authorize(ctx, subjectID, sl, authz.ActionRead) != nil) {
+				continue
+			}
+			key := sliceRefMapKey(sl.GetRef())
+			if _, dup := byKey[key]; dup {
+				continue
+			}
+			byKey[key] = sl
+			refs = append(refs, sl.GetRef())
+		}
+		if next == "" {
+			break
+		}
+		after = next
+	}
+	return refs, byKey, nil
 }
 
 // listStatuses is the statuses a list asks for: status and statuses together.

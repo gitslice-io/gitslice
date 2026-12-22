@@ -178,3 +178,46 @@ func TestListChangesetsFiltersAndPages(t *testing.T) {
 		}
 	}
 }
+
+func TestSliceRefsWhereClause(t *testing.T) {
+	t.Parallel()
+	makeArg := func() (func(any) string, *[]any) {
+		var args []any
+		return func(v any) string {
+			args = append(args, v)
+			return "$" + string(rune('0'+len(args)))
+		}, &args
+	}
+
+	arg, args := makeArg()
+	if got := sliceRefsWhereClause(nil, arg); got != "1 = 0" || len(*args) != 0 {
+		t.Fatalf("empty refs = (%q, %v), want 1 = 0", got, *args)
+	}
+
+	arg, args = makeArg()
+	got := sliceRefsWhereClause([]*corev1.SliceRef{
+		{Account: "acme", Slice: "web"},
+		{Account: "acme", Slice: "api"},
+		{Account: "acme", Slice: "web"}, // duplicate
+	}, arg)
+	want := "(authoring_account = $1 and authoring_slice in ($2, $3))"
+	if got != want {
+		t.Fatalf("single-account clause = %q, want %q", got, want)
+	}
+	if len(*args) != 3 || (*args)[0] != "acme" || (*args)[1] != "api" || (*args)[2] != "web" {
+		t.Fatalf("single-account args = %v", *args)
+	}
+
+	arg, args = makeArg()
+	got = sliceRefsWhereClause([]*corev1.SliceRef{
+		{Account: "zeta", Slice: "one"},
+		{Account: "acme", Slice: "two"},
+	}, arg)
+	want = "((authoring_account = $1 and authoring_slice in ($2)) or (authoring_account = $3 and authoring_slice in ($4)))"
+	if got != want {
+		t.Fatalf("multi-account clause = %q, want %q", got, want)
+	}
+	if len(*args) != 4 || (*args)[0] != "acme" || (*args)[1] != "two" || (*args)[2] != "zeta" || (*args)[3] != "one" {
+		t.Fatalf("multi-account args = %v", *args)
+	}
+}

@@ -358,6 +358,9 @@ message ListChangesetsRequest {
   // The previous response's next_page_token, to continue after its last
   // changeset. Use it with the same filters and limit.
   string page_token = 8;
+  // Optional account scope when authoring_slice is omitted. Lists changesets
+  // across every slice in this account that the caller is authorized to read.
+  string account = 9;
 }
 
 message ListChangesetsResponse {

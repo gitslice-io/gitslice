@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -467,6 +468,11 @@ func (s *ChangesetStore) List(ctx context.Context, filter storage.ChangesetListF
 	if filter.Slice != nil {
 		where = append(where, "authoring_account = "+arg(filter.Slice.Account)+" and authoring_slice = "+arg(filter.Slice.Slice))
 	}
+	if len(filter.Slices) > 0 {
+		if clause := sliceRefsWhereClause(filter.Slices, arg); clause != "" {
+			where = append(where, clause)
+		}
+	}
 	if len(filter.Statuses) > 0 {
 		statusPlaceholders := make([]string, len(filter.Statuses))
 		for i, st := range filter.Statuses {
@@ -525,6 +531,50 @@ func (s *ChangesetStore) List(ctx context.Context, filter storage.ChangesetListF
 	}
 	out, err := s.getManyByIDsWith(ctx, db, ids)
 	return out, nextToken, err
+}
+
+func sliceRefsWhereClause(refs []*corev1.SliceRef, arg func(any) string) string {
+	byAccount := make(map[string][]string)
+	seen := make(map[string]struct{}, len(refs))
+	for _, ref := range refs {
+		if ref == nil {
+			continue
+		}
+		account := strings.TrimSpace(ref.Account)
+		sliceName := strings.TrimSpace(ref.Slice)
+		if account == "" || sliceName == "" {
+			continue
+		}
+		key := account + "\x00" + sliceName
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		byAccount[account] = append(byAccount[account], sliceName)
+	}
+	if len(byAccount) == 0 {
+		return "1 = 0"
+	}
+	accounts := make([]string, 0, len(byAccount))
+	for account := range byAccount {
+		accounts = append(accounts, account)
+	}
+	sort.Strings(accounts)
+	clauses := make([]string, 0, len(accounts))
+	for _, account := range accounts {
+		acctPlaceholder := arg(account)
+		sliceNames := byAccount[account]
+		sort.Strings(sliceNames)
+		placeholders := make([]string, len(sliceNames))
+		for i, name := range sliceNames {
+			placeholders[i] = arg(name)
+		}
+		clauses = append(clauses, "(authoring_account = "+acctPlaceholder+" and authoring_slice in ("+strings.Join(placeholders, ", ")+"))")
+	}
+	if len(clauses) == 1 {
+		return clauses[0]
+	}
+	return "(" + strings.Join(clauses, " or ") + ")"
 }
 
 func (s *ChangesetStore) getManyByIDs(ctx context.Context, ids []string) ([]*corev1.Changeset, error) {
