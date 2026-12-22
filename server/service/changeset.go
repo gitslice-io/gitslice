@@ -131,6 +131,16 @@ func (s *ChangesetService) ListChangesets(ctx context.Context, req *corev1.ListC
 		}
 		filter.Slices = refs
 		sliceByKey = byKey
+	case req.AllAccessible:
+		refs, byKey, err := s.readableAllSlices(ctx, subjectID)
+		if err != nil {
+			return nil, err
+		}
+		if len(refs) == 0 {
+			return &corev1.ListChangesetsResponse{}, nil
+		}
+		filter.Slices = refs
+		sliceByKey = byKey
 	default:
 		return nil, status.Error(codes.InvalidArgument, "authoring slice or account is required")
 	}
@@ -173,6 +183,63 @@ func sliceRefMapKey(ref *corev1.SliceRef) string {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(ref.GetAccount())) + "/" + strings.ToLower(strings.TrimSpace(ref.GetSlice()))
+}
+
+func (s *ChangesetService) readableAllSlices(
+	ctx context.Context,
+	subjectID string,
+) ([]*corev1.SliceRef, map[string]*corev1.Slice, error) {
+	if strings.TrimSpace(subjectID) == "" {
+		return nil, nil, status.Error(codes.Unauthenticated, "authentication required")
+	}
+	p, hasPrincipal := authctx.PrincipalFrom(ctx)
+	scoped := hasPrincipal && p.KeyID != "" && p.SubjectID == subjectID && p.HasSliceScope
+	if scoped && len(p.SliceIDs) == 0 {
+		return nil, nil, nil
+	}
+	accounts, err := s.Auth.ListSubjectAccountSlugs(ctx, subjectID)
+	if err != nil {
+		return nil, nil, grpcError(err)
+	}
+	var (
+		refs  []*corev1.SliceRef
+		byKey = make(map[string]*corev1.Slice)
+	)
+	for _, acct := range accounts {
+		acctRefs, acctByKey, err := s.readableAccountSlices(ctx, subjectID, acct)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, ref := range acctRefs {
+			key := sliceRefMapKey(ref)
+			if _, dup := byKey[key]; dup {
+				continue
+			}
+			byKey[key] = acctByKey[key]
+			refs = append(refs, ref)
+		}
+	}
+	shared, err := s.Slices.ListShared(ctx, subjectID)
+	if err != nil {
+		return nil, nil, grpcError(err)
+	}
+	authorizer := authz.New(s.Auth)
+	for _, item := range shared {
+		sl := item.Slice
+		if sl == nil || sl.GetRef() == nil {
+			continue
+		}
+		if scoped && (!p.AllowsSlice(sl.GetId()) || authorizer.Authorize(ctx, subjectID, sl, authz.ActionRead) != nil) {
+			continue
+		}
+		key := sliceRefMapKey(sl.GetRef())
+		if _, dup := byKey[key]; dup {
+			continue
+		}
+		byKey[key] = sl
+		refs = append(refs, sl.GetRef())
+	}
+	return refs, byKey, nil
 }
 
 func (s *ChangesetService) readableAccountSlices(

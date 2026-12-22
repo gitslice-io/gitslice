@@ -361,6 +361,10 @@ message ListChangesetsRequest {
   // Optional account scope when authoring_slice is omitted. Lists changesets
   // across every slice in this account that the caller is authorized to read.
   string account = 9;
+  // When true (and both authoring_slice and account are omitted), lists
+  // changesets across every slice in the caller's accounts plus slices
+  // explicitly shared with the caller. Requires authentication.
+  bool all_accessible = 10;
 }
 
 message ListChangesetsResponse {

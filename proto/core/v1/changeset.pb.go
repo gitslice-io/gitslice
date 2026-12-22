@@ -2195,7 +2195,11 @@ type ListChangesetsRequest struct {
 	PageToken string `protobuf:"bytes,8,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// Optional account scope when authoring_slice is omitted. Lists changesets
 	// across every slice in this account that the caller is authorized to read.
-	Account       string `protobuf:"bytes,9,opt,name=account,proto3" json:"account,omitempty"`
+	Account string `protobuf:"bytes,9,opt,name=account,proto3" json:"account,omitempty"`
+	// When true (and both authoring_slice and account are omitted), lists
+	// changesets across every slice in the caller's accounts plus slices
+	// explicitly shared with the caller. Requires authentication.
+	AllAccessible bool `protobuf:"varint,10,opt,name=all_accessible,json=allAccessible,proto3" json:"all_accessible,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2291,6 +2295,13 @@ func (x *ListChangesetsRequest) GetAccount() string {
 		return x.Account
 	}
 	return ""
+}
+
+func (x *ListChangesetsRequest) GetAllAccessible() bool {
+	if x != nil {
+		return x.AllAccessible
+	}
+	return false
 }
 
 type ListChangesetsResponse struct {
@@ -6937,7 +6948,7 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\x13parent_changeset_id\x18\a \x01(\tR\x11parentChangesetId\x12,\n" +
 	"\x12parent_patchset_id\x18\b \x01(\tR\x10parentPatchsetId\"8\n" +
 	"\x13GetChangesetRequest\x12!\n" +
-	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\"\xa7\x02\n" +
+	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\"\xce\x02\n" +
 	"\x15ListChangesetsRequest\x12C\n" +
 	"\x0fauthoring_slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x0eauthoringSlice\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x14\n" +
@@ -6948,7 +6959,9 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\x06author\x18\a \x01(\tR\x06author\x12\x1d\n" +
 	"\n" +
 	"page_token\x18\b \x01(\tR\tpageToken\x12\x18\n" +
-	"\aaccount\x18\t \x01(\tR\aaccount\"}\n" +
+	"\aaccount\x18\t \x01(\tR\aaccount\x12%\n" +
+	"\x0eall_accessible\x18\n" +
+	" \x01(\bR\rallAccessible\"}\n" +
 	"\x16ListChangesetsResponse\x12;\n" +
 	"\n" +
 	"changesets\x18\x01 \x03(\v2\x1b.gitslice.core.v1.ChangesetR\n" +

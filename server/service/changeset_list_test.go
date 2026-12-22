@@ -403,3 +403,99 @@ func TestListChangesetsByAccountAggregatesAndEnforcesAuthz(t *testing.T) {
 	}
 	_ = csShared
 }
+
+func TestListChangesetsAllAccessibleAcrossAccountsAndSharedSlices(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	alice := authctx.WithSubjectID(context.Background(), "user_alice")
+	bob := authctx.WithSubjectID(context.Background(), "user_bob")
+	anon := context.Background()
+
+	mem.AddPersonalAccount("user_alice", "alice")
+	mem.AddPersonalAccount("user_bob", "bob")
+	if err := mem.Auth.CreateOrganization(context.Background(), "orgone", []string{"user_alice"}, "user_alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.Auth.CreateOrganization(context.Background(), "orgtwo", []string{"user_alice"}, "user_alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.Auth.CreateOrganization(context.Background(), "partner", []string{"user_bob"}, "user_bob"); err != nil {
+		t.Fatal(err)
+	}
+
+	s1 := mem.PutSlice(&corev1.SliceRef{Account: "orgone", Slice: "core"}, []string{"/orgone/core"}, "private")
+	s2 := mem.PutSlice(&corev1.SliceRef{Account: "orgtwo", Slice: "web"}, []string{"/orgtwo/web"}, "private")
+	sShared := mem.PutSlice(&corev1.SliceRef{Account: "partner", Slice: "shared"}, []string{"/partner/shared"}, "private")
+	sPartnerSecret := mem.PutSlice(&corev1.SliceRef{Account: "partner", Slice: "secret"}, []string{"/partner/secret"}, "private")
+	if _, err := handlers.Slice.SetSliceMember(bob, &corev1.SetSliceMemberRequest{
+		Slice:    sShared.Ref,
+		Username: "alice",
+		Role:     "reader",
+	}); err != nil {
+		t.Fatalf("SetSliceMember: %v", err)
+	}
+
+	ref, err := handlers.Repository.GetRef(alice, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createCS := func(ctx context.Context, sref *corev1.SliceRef, title string) *corev1.Changeset {
+		t.Helper()
+		cs, err := handlers.Changeset.CreateChangeset(ctx, &corev1.CreateChangesetRequest{
+			AuthoringSlice: sref,
+			BaseCommitId:   ref.CommitId,
+			Title:          title,
+		})
+		if err != nil {
+			t.Fatalf("CreateChangeset(%s): %v", title, err)
+		}
+		return cs
+	}
+
+	cs1 := createCS(alice, s1.Ref, "Org one change")
+	_ = createCS(alice, s2.Ref, "Org two change")
+	_ = createCS(bob, sShared.Ref, "Partner shared change")
+	_ = createCS(bob, sPartnerSecret.Ref, "Partner secret change")
+
+	// Unauthenticated caller cannot use all_accessible.
+	if _, err := handlers.Changeset.ListChangesets(anon, &corev1.ListChangesetsRequest{
+		AllAccessible: true,
+	}); err == nil {
+		t.Fatal("expected unauthenticated error for all_accessible")
+	}
+
+	// Alice sees orgone + orgtwo + partner/shared, and NEVER partner/secret.
+	resp, err := handlers.Changeset.ListChangesets(alice, &corev1.ListChangesetsRequest{
+		AllAccessible: true,
+		Summary:       true,
+	})
+	if err != nil {
+		t.Fatalf("ListChangesets(alice, all_accessible): %v", err)
+	}
+	got := make([]string, len(resp.Changesets))
+	for i, cs := range resp.Changesets {
+		got[i] = cs.Title
+	}
+	slices.Sort(got)
+	want := []string{"Org one change", "Org two change", "Partner shared change"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("alice all_accessible = %v, want %v", got, want)
+	}
+
+	// Slice-scoped API key restricts all_accessible to only the key's allowed slices.
+	scopedCtx := authctx.WithPrincipal(context.Background(), authctx.Principal{
+		SubjectID:     "user_alice",
+		KeyID:         "key_scoped",
+		HasSliceScope: true,
+		SliceIDs:      []string{s1.Id},
+	})
+	scopedResp, err := handlers.Changeset.ListChangesets(scopedCtx, &corev1.ListChangesetsRequest{
+		AllAccessible: true,
+		Summary:       true,
+	})
+	if err != nil {
+		t.Fatalf("ListChangesets(scoped, all_accessible): %v", err)
+	}
+	if len(scopedResp.Changesets) != 1 || scopedResp.Changesets[0].Id != cs1.Id {
+		t.Fatalf("scoped all_accessible = %d, want only %s", len(scopedResp.Changesets), cs1.Id)
+	}
+}
