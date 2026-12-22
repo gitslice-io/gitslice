@@ -497,8 +497,16 @@ type PatchsetCIApprovalStatus struct {
 	ApprovedAt             string                 `protobuf:"bytes,5,opt,name=approved_at,json=approvedAt,proto3" json:"approved_at,omitempty"`
 	TouchesSensitiveConfig bool                   `protobuf:"varint,6,opt,name=touches_sensitive_config,json=touchesSensitiveConfig,proto3" json:"touches_sensitive_config,omitempty"`
 	SensitivePath          string                 `protobuf:"bytes,7,opt,name=sensitive_path,json=sensitivePath,proto3" json:"sensitive_path,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// True when applicable folder/account secrets are withheld from CI checks for
+	// this patchset until explicitly allowed via AllowPatchsetSecrets.
+	SecretsApprovalRequired    bool   `protobuf:"varint,8,opt,name=secrets_approval_required,json=secretsApprovalRequired,proto3" json:"secrets_approval_required,omitempty"`
+	SecretsApproved            bool   `protobuf:"varint,9,opt,name=secrets_approved,json=secretsApproved,proto3" json:"secrets_approved,omitempty"`
+	SecretsApprovedBy          string `protobuf:"bytes,10,opt,name=secrets_approved_by,json=secretsApprovedBy,proto3" json:"secrets_approved_by,omitempty"`
+	SecretsApprovedAt          string `protobuf:"bytes,11,opt,name=secrets_approved_at,json=secretsApprovedAt,proto3" json:"secrets_approved_at,omitempty"`
+	SecretsRequireAccountAdmin bool   `protobuf:"varint,12,opt,name=secrets_require_account_admin,json=secretsRequireAccountAdmin,proto3" json:"secrets_require_account_admin,omitempty"`
+	SecretsSensitivePath       string `protobuf:"bytes,13,opt,name=secrets_sensitive_path,json=secretsSensitivePath,proto3" json:"secrets_sensitive_path,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *PatchsetCIApprovalStatus) Reset() {
@@ -576,6 +584,48 @@ func (x *PatchsetCIApprovalStatus) GetTouchesSensitiveConfig() bool {
 func (x *PatchsetCIApprovalStatus) GetSensitivePath() string {
 	if x != nil {
 		return x.SensitivePath
+	}
+	return ""
+}
+
+func (x *PatchsetCIApprovalStatus) GetSecretsApprovalRequired() bool {
+	if x != nil {
+		return x.SecretsApprovalRequired
+	}
+	return false
+}
+
+func (x *PatchsetCIApprovalStatus) GetSecretsApproved() bool {
+	if x != nil {
+		return x.SecretsApproved
+	}
+	return false
+}
+
+func (x *PatchsetCIApprovalStatus) GetSecretsApprovedBy() string {
+	if x != nil {
+		return x.SecretsApprovedBy
+	}
+	return ""
+}
+
+func (x *PatchsetCIApprovalStatus) GetSecretsApprovedAt() string {
+	if x != nil {
+		return x.SecretsApprovedAt
+	}
+	return ""
+}
+
+func (x *PatchsetCIApprovalStatus) GetSecretsRequireAccountAdmin() bool {
+	if x != nil {
+		return x.SecretsRequireAccountAdmin
+	}
+	return false
+}
+
+func (x *PatchsetCIApprovalStatus) GetSecretsSensitivePath() string {
+	if x != nil {
+		return x.SecretsSensitivePath
 	}
 	return ""
 }
@@ -6705,7 +6755,7 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\x0frequired_passed\x18\b \x01(\x05R\x0erequiredPassed\x12'\n" +
 	"\x0frequired_failed\x18\t \x01(\x05R\x0erequiredFailed\x12*\n" +
 	"\x11has_self_reported\x18\n" +
-	" \x01(\bR\x0fhasSelfReported\"\x96\x02\n" +
+	" \x01(\bR\x0fhasSelfReported\"\xd6\x04\n" +
 	"\x18PatchsetCIApprovalStatus\x12\x1a\n" +
 	"\brequired\x18\x01 \x01(\bR\brequired\x12\x1a\n" +
 	"\bapproved\x18\x02 \x01(\bR\bapproved\x12\x1f\n" +
@@ -6716,7 +6766,14 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\vapproved_at\x18\x05 \x01(\tR\n" +
 	"approvedAt\x128\n" +
 	"\x18touches_sensitive_config\x18\x06 \x01(\bR\x16touchesSensitiveConfig\x12%\n" +
-	"\x0esensitive_path\x18\a \x01(\tR\rsensitivePath\"\xbb\x01\n" +
+	"\x0esensitive_path\x18\a \x01(\tR\rsensitivePath\x12:\n" +
+	"\x19secrets_approval_required\x18\b \x01(\bR\x17secretsApprovalRequired\x12)\n" +
+	"\x10secrets_approved\x18\t \x01(\bR\x0fsecretsApproved\x12.\n" +
+	"\x13secrets_approved_by\x18\n" +
+	" \x01(\tR\x11secretsApprovedBy\x12.\n" +
+	"\x13secrets_approved_at\x18\v \x01(\tR\x11secretsApprovedAt\x12A\n" +
+	"\x1dsecrets_require_account_admin\x18\f \x01(\bR\x1asecretsRequireAccountAdmin\x124\n" +
+	"\x16secrets_sensitive_path\x18\r \x01(\tR\x14secretsSensitivePath\"\xbb\x01\n" +
 	"\x13ExternalPullRequest\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x05R\x06number\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x14\n" +

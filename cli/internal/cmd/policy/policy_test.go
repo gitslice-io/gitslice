@@ -71,6 +71,7 @@ func samplePolicyResponse() *corev1.FolderPolicyResponse {
 	return &corev1.FolderPolicyResponse{
 		Folder:            "/acme/web",
 		Account:           "acme",
+		Ref:               "refs/accounts/acme/main",
 		CommitId:          "commit_123",
 		OwnerConfigPath:   "/acme/.gitslice/owners.yaml",
 		OwnerSourceFolder: "/acme",
@@ -88,6 +89,7 @@ func samplePolicyResponse() *corev1.FolderPolicyResponse {
 			{Name: "SHARED_KEY", SecretId: "sec_1", SourceFolder: "/acme", Paths: []string{"/acme"}},
 			{Name: "WEB_TOKEN", SecretId: "sec_2", SourceFolder: "/acme/web", Paths: []string{"/acme/web"}},
 		},
+		CanViewSecrets:   true,
 		CanManageSecrets: true,
 		CiDaemonIds:      []string{"daemon_1"},
 		CiDaemonNames:    []string{"org-ci"},
@@ -106,6 +108,7 @@ func TestFromProtoAndPrint(t *testing.T) {
 	text := stdout.String()
 	for _, want := range []string{
 		"folder: //acme/web",
+		"ref: refs/accounts/acme/main",
 		"source: //acme/.gitslice/owners.yaml",
 		"require=1 require_human=1",
 		"lint [required, from //acme]",
@@ -144,7 +147,27 @@ func TestPolicyCommandJSONAndSchemaOutput(t *testing.T) {
 	if err := json.Unmarshal(app.stdout.Bytes(), &got); err != nil {
 		t.Fatalf("unmarshal JSON: %v\n%s", err, app.stdout.String())
 	}
-	if got.Folder != "/acme/web" || len(got.Automations) != 1 || got.Automations[0].URL != "https://hooks.example.com/deploy" {
+	if got.Folder != "/acme/web" || got.Ref != "refs/accounts/acme/main" || !got.CanViewSecrets || len(got.Automations) != 1 || got.Automations[0].URL != "https://hooks.example.com/deploy" {
 		t.Fatalf("unexpected output: %+v", got)
+	}
+}
+
+func TestPrintSecretsRestrictedVsEmpty(t *testing.T) {
+	restricted := Output{Folder: "/acme/web", Account: "acme", CanViewSecrets: false}
+	var out1, err1 bytes.Buffer
+	if err := Print(&out1, &err1, restricted); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out1.String(), "Secrets:\n  (restricted)\n") {
+		t.Fatalf("expected restricted secrets output, got:\n%s", out1.String())
+	}
+
+	empty := Output{Folder: "/acme/web", Account: "acme", CanViewSecrets: true}
+	var out2, err2 bytes.Buffer
+	if err := Print(&out2, &err2, empty); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out2.String(), "Secrets:\n  (none)\n") {
+		t.Fatalf("expected empty secrets output, got:\n%s", out2.String())
 	}
 }

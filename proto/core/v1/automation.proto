@@ -310,6 +310,11 @@ message FolderPolicyResponse {
   repeated string ci_daemon_ids = 11;
   repeated string ci_daemon_names = 12;
   repeated FolderPolicyProblem problems = 13;
+  // True when the caller is authorized to view secret names applying at this folder.
+  // When false, secrets is empty because details are restricted.
+  bool can_view_secrets = 14;
+  // Resolved target ref that policy definitions were read from.
+  string ref = 15;
 }
 
 message ListAutomationsResponse {

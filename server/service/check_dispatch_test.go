@@ -593,7 +593,7 @@ func TestDispatchWithholdsSecretsOnUnapprovedGitsliceEditsAndIgnoresBundledRequi
 		t.Fatal("SubmitChangeset succeeded before CI daemon reported required check")
 	}
 
-	// After admin approval on ps, rerunning the check exposes the secret.
+	// Code approval alone (ApproveChangeset) must NOT unlock secrets on .gitslice/ edits.
 	rerun, err := handlers.Check.RerunCheck(alice, &corev1.RerunCheckRequest{RunId: dispatched.Checks[0].RunId})
 	if err != nil {
 		t.Fatal(err)
@@ -602,8 +602,25 @@ func TestDispatchWithholdsSecretsOnUnapprovedGitsliceEditsAndIgnoresBundledRequi
 	if len(redispatched.GetChecks()) != 1 || redispatched.Checks[0].RunId != rerun.Id {
 		t.Fatalf("rerun RunChecks = %#v, want run %s", redispatched, rerun.Id)
 	}
-	if got := redispatched.Checks[0].GetEnv()["API_TOKEN"]; got != "super-secret-value" {
-		t.Fatalf("approved .gitslice rerun API_TOKEN = %q, want super-secret-value", got)
+	if got := redispatched.Checks[0].GetEnv()["API_TOKEN"]; got != "" {
+		t.Fatalf("code-approved .gitslice rerun unexpectedly leaked API_TOKEN = %q, want empty", got)
+	}
+
+	// Explicit account-admin AllowPatchsetSecrets reruns the check with the secret injected.
+	allowResp, err := handlers.Check.AllowPatchsetSecrets(alice, &corev1.AllowPatchsetSecretsRequest{
+		ChangesetId: cs.Id,
+		PatchsetId:  ps.Id,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = waitForCancelCheckMessage(t, conn)
+	allowedMsg := waitForRunChecksMessage(t, conn)
+	if len(allowedMsg.GetChecks()) != 1 || len(allowResp.GetRerunChecks()) != 1 || allowedMsg.Checks[0].RunId != allowResp.GetRerunChecks()[0].GetId() {
+		t.Fatalf("allowed RunChecks = %#v, want rerun %+v", allowedMsg, allowResp.GetRerunChecks())
+	}
+	if got := allowedMsg.Checks[0].GetEnv()["API_TOKEN"]; got != "super-secret-value" {
+		t.Fatalf("allowed .gitslice rerun API_TOKEN = %q, want super-secret-value", got)
 	}
 }
 

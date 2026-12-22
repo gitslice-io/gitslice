@@ -52,6 +52,7 @@ func (s *AutomationService) GetFolderPolicy(ctx context.Context, req *corev1.Get
 		Folder:   folder,
 		Account:  account,
 		CommitId: head.GetCommitId(),
+		Ref:      ref,
 	}
 
 	// 1. Nearest governing owners config (.gitslice/config.yaml).
@@ -157,6 +158,7 @@ func (s *AutomationService) GetFolderPolicy(ctx context.Context, req *corev1.Get
 			canSeeSecretNames = s.ensureAutomationFolderAccess(ctx, subjectID, account, folder, authz.ActionUseSecrets) == nil
 		}
 		if canSeeSecretNames {
+			out.CanViewSecrets = true
 			out.CanManageSecrets = isAdmin
 			allSecrets, secErr := s.Slices.ListSecrets(ctx, account)
 			if secErr != nil {

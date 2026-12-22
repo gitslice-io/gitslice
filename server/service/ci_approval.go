@@ -70,35 +70,99 @@ func (s *ChangesetService) populateCIApprovalStatusWithSlice(ctx context.Context
 		}
 		slice = resolved
 	}
+	if slice.GetRef() == nil {
+		return
+	}
+	account := slice.GetRef().GetAccount()
 	actor := strings.TrimSpace(patchset.GetAuthor())
 	if actor == "" {
 		actor = strings.TrimSpace(cs.GetAuthor())
 	}
-	allowed, err := authz.New(s.Auth).AllowsPublicSliceAutoCompute(ctx, actor, cs.GetAuthor(), slice)
-	if err != nil || allowed {
-		return
-	}
+
 	st := &corev1.PatchsetCIApprovalStatus{
-		Required:   true,
 		PatchsetId: patchset.GetId(),
 	}
+
+	var headCommitID string
+	var hasHead bool
+	var sensitivePath string
 	if s.Repository != nil {
-		if headCommitID, herr := targetRefHeadCommitID(ctx, s.Repository, cs); herr == nil {
-			if sensitive, serr := patchsetTouchedSensitiveCIPathAt(ctx, s.Repository, headCommitID, patchset); serr == nil && sensitive != "" {
-				st.TouchesSensitiveConfig = true
-				st.SensitivePath = sensitive
+		if id, herr := targetRefHeadCommitID(ctx, s.Repository, cs); herr == nil {
+			headCommitID = id
+			hasHead = true
+			if sensitive, serr := patchsetTouchedSensitiveCIPathAt(ctx, s.Repository, headCommitID, patchset); serr == nil {
+				sensitivePath = sensitive
 			}
 		}
 	}
-	if s.Checks != nil {
-		if allowance, aerr := s.Checks.GetPatchsetCIAllowance(ctx, cs.GetId(), patchset.GetId()); aerr == nil {
-			st.Approved = true
-			st.ApprovedBy = newSubjectDirectory(s.Auth).bestEffortUsername(ctx, allowance.AllowedBySubjectID)
-			if st.ApprovedBy == "" {
-				st.ApprovedBy = allowance.AllowedBySubjectID
+
+	// 1. Public-slice external proposer compute gate.
+	allowed, err := authz.New(s.Auth).AllowsPublicSliceAutoCompute(ctx, actor, cs.GetAuthor(), slice)
+	if err == nil && !allowed {
+		st.Required = true
+		if hasHead && sensitivePath != "" {
+			st.TouchesSensitiveConfig = true
+			st.SensitivePath = sensitivePath
+		}
+		if s.Checks != nil {
+			if allowance, aerr := s.Checks.GetPatchsetCIAllowance(ctx, cs.GetId(), patchset.GetId()); aerr == nil {
+				st.Approved = true
+				st.ApprovedBy = newSubjectDirectory(s.Auth).bestEffortUsername(ctx, allowance.AllowedBySubjectID)
+				if st.ApprovedBy == "" {
+					st.ApprovedBy = allowance.AllowedBySubjectID
+				}
+				st.ApprovedAt = formatTime(allowance.CreatedAt)
 			}
-			st.ApprovedAt = formatTime(allowance.CreatedAt)
 		}
 	}
-	cs.CiApprovalStatus = st
+
+	// 2. Patchset secret allowance gate (visible only to viewers who may view
+	// secret names on this slice/account so restricted viewers learn no secret
+	// inventory or existence information).
+	viewer := optionalSubject(ctx)
+	viewerCanSeeSecrets := false
+	if viewer != "" {
+		if ok, aerr := canAuthorizeAccount(ctx, s.Auth, viewer, account, authz.ActionAdmin); aerr == nil && ok {
+			viewerCanSeeSecrets = true
+		} else if authz.New(s.Auth).AuthorizeAllowArchived(ctx, viewer, slice, authz.ActionUseSecrets) == nil {
+			viewerCanSeeSecrets = true
+		}
+	}
+	if viewerCanSeeSecrets {
+		allowsSecrets := func(subjectID string) bool {
+			if subjectID == "" {
+				return false
+			}
+			if sensitivePath == "" {
+				return authz.New(s.Auth).AuthorizeAllowArchived(ctx, subjectID, slice, authz.ActionUseSecrets) == nil
+			}
+			ok, aerr := canAuthorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionAdmin)
+			return aerr == nil && ok
+		}
+		if !allowsSecrets(actor) {
+			if sliceSecrets, serr := s.Slices.ListSliceSecrets(ctx, slice.GetId()); serr == nil && len(sliceSecrets) > 0 {
+				st.SecretsApprovalRequired = true
+				if sensitivePath != "" {
+					st.SecretsRequireAccountAdmin = true
+					st.SecretsSensitivePath = sensitivePath
+				}
+				if s.Checks != nil {
+					if allowance, aerr := s.Checks.GetPatchsetSecretAllowance(ctx, cs.GetId(), patchset.GetId()); aerr == nil {
+						if allowedBy := strings.TrimSpace(allowance.AllowedBySubjectID); allowsSecrets(allowedBy) {
+							st.SecretsApproved = true
+							st.SecretsApprovedBy = newSubjectDirectory(s.Auth).bestEffortUsername(ctx, allowedBy)
+							if st.SecretsApprovedBy == "" {
+								st.SecretsApprovedBy = allowedBy
+							}
+							st.SecretsApprovedAt = formatTime(allowance.CreatedAt)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if st.Required || st.SecretsApprovalRequired {
+		cs.CiApprovalStatus = st
+	}
 }

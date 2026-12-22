@@ -147,6 +147,14 @@ message PatchsetCIApprovalStatus {
   string approved_at = 5;
   bool touches_sensitive_config = 6;
   string sensitive_path = 7;
+  // True when applicable folder/account secrets are withheld from CI checks for
+  // this patchset until explicitly allowed via AllowPatchsetSecrets.
+  bool secrets_approval_required = 8;
+  bool secrets_approved = 9;
+  string secrets_approved_by = 10;
+  string secrets_approved_at = 11;
+  bool secrets_require_account_admin = 12;
+  string secrets_sensitive_path = 13;
 }
 
 message ExternalPullRequest {

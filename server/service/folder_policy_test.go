@@ -13,6 +13,7 @@ func TestGetFolderPolicyAggregatesOwnersChecksTriggersSecretsAndRunners(t *testi
 	mem, h := newMemoryHandlers()
 	alice := asUser(t, h, "owner_alice", "alice")
 	bobby := asUser(t, h, "user_bobby", "bobby")
+	carol := asUser(t, h, "user_carol", "carol")
 	outsider := asUser(t, h, "user_outsider", "outsider")
 
 	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "polorg"}); err != nil {
@@ -22,6 +23,12 @@ func TestGetFolderPolicyAggregatesOwnersChecksTriggersSecretsAndRunners(t *testi
 		t.Fatal(err)
 	}
 	if _, err := h.Auth.RespondToInvitation(bobby, &corev1.RespondToInvitationRequest{Account: "polorg", Accept: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Auth.InviteAccountMember(alice, &corev1.InviteAccountMemberRequest{Account: "polorg", Username: "carol", Role: "contributor"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Auth.RespondToInvitation(carol, &corev1.RespondToInvitationRequest{Account: "polorg", Accept: true}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -108,7 +115,7 @@ automations:
 	if err != nil {
 		t.Fatalf("GetFolderPolicy(alice): %v", err)
 	}
-	if got.Folder != "/polorg/web/src" || got.Account != "polorg" || got.CommitId == "" {
+	if got.Folder != "/polorg/web/src" || got.Account != "polorg" || got.CommitId == "" || got.Ref == "" {
 		t.Fatalf("header = %+v", got)
 	}
 	if got.OwnerConfigPath != "/polorg/.gitslice/config.yaml" || got.OwnerSourceFolder != "/polorg" {
@@ -123,8 +130,8 @@ automations:
 	if len(got.Automations) != 3 {
 		t.Fatalf("automations = %+v, want 3 (lint, web/build, web/deploy)", got.Automations)
 	}
-	if !got.CanManageSecrets {
-		t.Fatal("expected CanManageSecrets=true for admin")
+	if !got.CanViewSecrets || !got.CanManageSecrets {
+		t.Fatalf("expected CanViewSecrets=true and CanManageSecrets=true for admin, got view=%v manage=%v", got.CanViewSecrets, got.CanManageSecrets)
 	}
 	if len(got.Secrets) != 2 || got.Secrets[0].Name != "SHARED_KEY" || got.Secrets[0].SourceFolder != "/polorg" ||
 		got.Secrets[1].Name != "WEB_TOKEN" || got.Secrets[1].SourceFolder != "/polorg/web" {
@@ -139,11 +146,20 @@ automations:
 	if err != nil {
 		t.Fatalf("GetFolderPolicy(bobby): %v", err)
 	}
-	if gotWriter.CanManageSecrets {
-		t.Fatal("expected CanManageSecrets=false for writer")
+	if !gotWriter.CanViewSecrets || gotWriter.CanManageSecrets {
+		t.Fatalf("expected CanViewSecrets=true and CanManageSecrets=false for writer, got view=%v manage=%v", gotWriter.CanViewSecrets, gotWriter.CanManageSecrets)
 	}
 	if len(gotWriter.Secrets) != 2 || gotWriter.Secrets[0].SecretId != "" || gotWriter.Secrets[0].SourceFolder != "" || len(gotWriter.Secrets[0].Paths) != 0 {
 		t.Fatalf("writer should see names only, got %+v", gotWriter.Secrets)
+	}
+
+	// 2b. Account contributor cannot view secret names (CanViewSecrets=false, Secrets empty).
+	gotContrib, err := h.Automation.GetFolderPolicy(carol, &corev1.GetFolderPolicyRequest{Path: "/polorg/web/src"})
+	if err != nil {
+		t.Fatalf("GetFolderPolicy(carol): %v", err)
+	}
+	if gotContrib.CanViewSecrets || gotContrib.CanManageSecrets || len(gotContrib.Secrets) != 0 {
+		t.Fatalf("contributor should have restricted secrets, got view=%v manage=%v secrets=%+v", gotContrib.CanViewSecrets, gotContrib.CanManageSecrets, gotContrib.Secrets)
 	}
 
 	// 3. Unauthorized outsider is denied on private folder.

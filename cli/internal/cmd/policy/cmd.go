@@ -114,6 +114,7 @@ type ProblemOutput struct {
 type Output struct {
 	Folder            string             `json:"folder"`
 	Account           string             `json:"account"`
+	Ref               string             `json:"ref,omitempty"`
 	CommitID          string             `json:"commit_id"`
 	OwnerConfigPath   string             `json:"owner_config_path,omitempty"`
 	OwnerSourceFolder string             `json:"owner_source_folder,omitempty"`
@@ -121,6 +122,7 @@ type Output struct {
 	Checks            []CheckOutput      `json:"checks,omitempty"`
 	Automations       []AutomationOutput `json:"automations,omitempty"`
 	Secrets           []SecretOutput     `json:"secrets,omitempty"`
+	CanViewSecrets    bool               `json:"can_view_secrets,omitempty"`
 	CanManageSecrets  bool               `json:"can_manage_secrets,omitempty"`
 	CIDaemonIDs       []string           `json:"ci_daemon_ids,omitempty"`
 	CIDaemonNames     []string           `json:"ci_daemon_names,omitempty"`
@@ -148,7 +150,7 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 			return runFolderPolicy(app, cmd.Context(), *opts, folder, ref)
 		},
 	}
-	cmd.Flags().StringVar(&ref, "ref", "", "read policy definitions at this ref (default refs/global/main)")
+	cmd.Flags().StringVar(&ref, "ref", "", "read policy definitions at this ref (default: account main ref)")
 	clibase.WithSchemaOutput[Output](cmd)
 	return cmd
 }
@@ -180,9 +182,11 @@ func FromProto(resp *corev1.FolderPolicyResponse) Output {
 	out := Output{
 		Folder:            resp.GetFolder(),
 		Account:           resp.GetAccount(),
+		Ref:               resp.GetRef(),
 		CommitID:          resp.GetCommitId(),
 		OwnerConfigPath:   resp.GetOwnerConfigPath(),
 		OwnerSourceFolder: resp.GetOwnerSourceFolder(),
+		CanViewSecrets:    resp.GetCanViewSecrets(),
 		CanManageSecrets:  resp.GetCanManageSecrets(),
 		CIDaemonIDs:       append([]string(nil), resp.GetCiDaemonIds()...),
 		CIDaemonNames:     append([]string(nil), resp.GetCiDaemonNames()...),
@@ -232,6 +236,9 @@ func FromProto(resp *corev1.FolderPolicyResponse) Output {
 // Print renders a folder policy in human-readable text format.
 func Print(stdout, stderr io.Writer, out Output) error {
 	fmt.Fprintf(stdout, "folder: %s\n", clibase.FormatDepotPath(out.Folder))
+	if out.Ref != "" {
+		fmt.Fprintf(stdout, "ref: %s\n", out.Ref)
+	}
 	if out.CommitID != "" {
 		fmt.Fprintf(stdout, "commit: %s\n", out.CommitID)
 	}
@@ -285,7 +292,9 @@ func Print(stdout, stderr io.Writer, out Output) error {
 	}
 
 	fmt.Fprintln(stdout, "\nSecrets:")
-	if len(out.Secrets) == 0 {
+	if !out.CanViewSecrets && len(out.Secrets) == 0 {
+		fmt.Fprintln(stdout, "  (restricted)")
+	} else if len(out.Secrets) == 0 {
 		fmt.Fprintln(stdout, "  (none)")
 	} else {
 		for _, sec := range out.Secrets {

@@ -154,7 +154,7 @@ func registerAgent(app clibase.App, deps Deps, ctx context.Context, opts clibase
 		requestedRef = &corev1.SliceRef{Account: account, Slice: sliceName}
 		requestedSliceLabel = account + "/" + sliceName
 		if requestedRole == "" {
-			requestedRole = "writer"
+			requestedRole = "contributor"
 		}
 	} else if requestedRole != "" {
 		return registerAgentOutput{}, clibase.UserError("invalid_args", "--request-role requires --request-slice", "Pass --request-slice account/slice alongside --request-role.")

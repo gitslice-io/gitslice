@@ -54,8 +54,8 @@ func newMemberCommands(app clibase.App, opts *clibase.Options) []*cobra.Command 
 		Use:   "share <slice|account/slice> <username|@account/group>",
 		Short: "Give a person, agent, or account group a role on one slice (reader, contributor, writer or admin)",
 		Long: "Give a person, agent, or account group (@account/name) a role on one slice, without adding them to the account that owns it:\n" +
-			"reader (read and clone), contributor (propose changesets and patchsets with secretless CI),\n" +
-			"writer (submit, approve, tag and run CI with secrets) or admin (also manage the slice's\n" +
+			"reader (read and clone), contributor (default; propose changesets and patchsets with secretless CI),\n" +
+			"writer (submit, approve, tag, run eligible CI with secrets, and run permitted manual automations) or admin (also manage the slice's\n" +
 			"members). Changing the role runs share again. The slice's definition, CI daemon\n" +
 			"and secrets stay with the account's owners and admins.",
 		Args: clibase.ExactArgs(2, "gs slice share <slice|account/slice> <username|@account/group> [--role reader|contributor|writer|admin]"),
@@ -63,7 +63,7 @@ func newMemberCommands(app clibase.App, opts *clibase.Options) []*cobra.Command 
 			return runShare(app, cmd.Context(), *opts, args[0], args[1], shareRole)
 		},
 	}
-	shareCmd.Flags().StringVar(&shareRole, "role", "writer", "reader, contributor, writer or admin")
+	shareCmd.Flags().StringVar(&shareRole, "role", "contributor", "reader, contributor (default), writer or admin")
 
 	unshareCmd := &cobra.Command{
 		Use:     "unshare <slice|account/slice> <username|@account/group>",

@@ -133,15 +133,15 @@ func (d *checkDispatcher) secretsForChecks(ctx context.Context, account string, 
 }
 
 // patchsetApprovedForGitsliceSecrets reports whether CI checks running for
-// patchset may receive folder/account secrets. Unapproved draft edits under
-// .gitslice/ could alter checks.yaml to exfiltrate secrets, so secrets are
-// withheld unless patchset.Author is an account admin, an account admin
-// explicitly allowed secrets for this patchset, or an account admin approved
-// this specific patchset. For all other edits, secrets are passed when the
-// patchset author has ActionUseSecrets on the slice (writer+), a member with
-// ActionUseSecrets explicitly allowed secrets for this patchset, or a member
-// with ActionUseSecrets has approved the patchset (so contributors run
-// secretless CI until allowed by a writer).
+// patchset may receive folder/account secrets. Unapproved draft edits touching
+// sensitive CI/build paths (.gitslice/, Dockerfile, ops/ci/) could exfiltrate
+// secrets, so secrets are withheld unless patchset.Author is an account admin
+// or an account admin explicitly allowed secrets for this patchset via
+// AllowPatchsetSecrets. For all other edits, secrets are passed when the
+// patchset author has ActionUseSecrets on the slice (writer+) or a member with
+// ActionUseSecrets explicitly allowed secrets for this patchset (so
+// contributors run secretless CI until allowed). Code review approvals
+// (ApproveChangeset) do not implicitly unlock CI secrets.
 func (d *checkDispatcher) patchsetApprovedForGitsliceSecrets(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset) bool {
 	if slice == nil || slice.GetRef() == nil || patchset == nil {
 		return false
@@ -182,22 +182,6 @@ func (d *checkDispatcher) patchsetApprovedForGitsliceSecrets(ctx context.Context
 			if subjectID := strings.TrimSpace(allowance.AllowedBySubjectID); subjectID != "" && allows(subjectID) {
 				return true
 			}
-		}
-	}
-	if d.Changesets == nil || cs == nil {
-		return false
-	}
-	approvers, err := d.Changesets.ApprovalSubjects(ctx, cs.GetId(), patchset.GetId())
-	if err != nil {
-		return false
-	}
-	for _, subjectID := range approvers {
-		subjectID = strings.TrimSpace(subjectID)
-		if subjectID == "" || subjectID == patchsetAuthor || (patchsetAuthor == "" && subjectID == strings.TrimSpace(cs.GetAuthor())) {
-			continue
-		}
-		if allows(subjectID) {
-			return true
 		}
 	}
 	return false

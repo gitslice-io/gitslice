@@ -114,6 +114,34 @@ func TestAllowPatchsetSecretsGrantsSecretsToOnePatchsetOnly(t *testing.T) {
 	assertRunChecksHasSecret(t, msg1, false)
 	run1 := msg1.GetChecks()[0].GetRunId()
 
+	// GetChangeset surfaces secrets approval status to writer+, but hides it from reader/contributor.
+	writerView, err := handlers.Changeset.GetChangeset(dana, &corev1.GetChangesetRequest{ChangesetId: cs.GetId()})
+	if err != nil {
+		t.Fatalf("GetChangeset(dana): %v", err)
+	}
+	if st := writerView.GetCiApprovalStatus(); st == nil || !st.GetSecretsApprovalRequired() || st.GetSecretsApproved() || st.GetSecretsRequireAccountAdmin() {
+		t.Fatalf("writer GetChangeset CiApprovalStatus = %+v, want secrets_approval_required=true, secrets_approved=false", st)
+	}
+	readerView, err := handlers.Changeset.GetChangeset(eve, &corev1.GetChangesetRequest{ChangesetId: cs.GetId()})
+	if err != nil {
+		t.Fatalf("GetChangeset(eve): %v", err)
+	}
+	if st := readerView.GetCiApprovalStatus(); st != nil && st.GetSecretsApprovalRequired() {
+		t.Fatalf("reader GetChangeset must not leak secret existence: %+v", st)
+	}
+
+	// Code approval alone must NOT implicitly unlock CI secrets (Option A).
+	if _, err := handlers.Changeset.ApproveChangeset(dana, &corev1.ApproveChangesetRequest{ChangesetId: cs.GetId()}); err != nil {
+		t.Fatalf("dana ApproveChangeset: %v", err)
+	}
+	paymentSlice, err := mem.Slices.Resolve(context.Background(), paymentRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handlers.Check.dispatcher.patchsetApprovedForGitsliceSecrets(context.Background(), cs, paymentSlice, ps1) {
+		t.Fatal("ApproveChangeset must not implicitly grant CI secrets without AllowPatchsetSecrets")
+	}
+
 	// Reader and contributor cannot allow secrets.
 	for _, tc := range []struct {
 		name string
@@ -146,6 +174,15 @@ func TestAllowPatchsetSecretsGrantsSecretsToOnePatchsetOnly(t *testing.T) {
 	assertRunChecksHasSecret(t, msg2, true)
 	if msg2.GetPatchsetId() != ps1.GetId() || msg2.GetChecks()[0].GetRunId() != allowResp.GetRerunChecks()[0].GetId() {
 		t.Fatalf("msg2 = %#v, want run %s on %s", msg2, allowResp.GetRerunChecks()[0].GetId(), ps1.GetId())
+	}
+
+	// GetChangeset now reflects secrets_approved=true by dana.
+	writerViewAfter, err := handlers.Changeset.GetChangeset(dana, &corev1.GetChangesetRequest{ChangesetId: cs.GetId()})
+	if err != nil {
+		t.Fatalf("GetChangeset(dana after allow): %v", err)
+	}
+	if st := writerViewAfter.GetCiApprovalStatus(); st == nil || !st.GetSecretsApprovalRequired() || !st.GetSecretsApproved() || st.GetSecretsApprovedBy() != "dana" {
+		t.Fatalf("writer GetChangeset after allow = %+v", st)
 	}
 
 	// Idempotent repeat call keeps original actor and does not churn already-allowed checks.
@@ -216,6 +253,15 @@ func TestAllowPatchsetSecretsGitslicePathsRequireAccountAdmin(t *testing.T) {
 	assertRunChecksHasSecret(t, msg1, false)
 	if _, err := mem.Checks.UpdateCheckRunStatus(context.Background(), msg1.GetChecks()[0].GetRunId(), "passed", 0, "ok"); err != nil {
 		t.Fatal(err)
+	}
+
+	// GetChangeset reports secrets_require_account_admin=true with the .gitslice/ path.
+	adminView, err := handlers.Changeset.GetChangeset(accAdmin, &corev1.GetChangesetRequest{ChangesetId: cs.GetId()})
+	if err != nil {
+		t.Fatalf("GetChangeset(accAdmin): %v", err)
+	}
+	if st := adminView.GetCiApprovalStatus(); st == nil || !st.GetSecretsApprovalRequired() || !st.GetSecretsRequireAccountAdmin() || st.GetSecretsSensitivePath() == "" {
+		t.Fatalf("admin GetChangeset on .gitslice/ = %+v", st)
 	}
 
 	// Neither slice writer nor slice-only admin may allow secrets on a .gitslice/ patchset.

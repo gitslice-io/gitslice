@@ -230,7 +230,7 @@ message InputSpec {
 
 // ManualPolicy governs who may invoke a manual automation and its confirmation prompt.
 message ManualPolicy {
-  // Slice roles permitted to start this automation manually.
+  // Roles permitted to start this automation manually. "writer" allows slice or account writers and above; omitting "writer" (admin-only) checks account administration (account owners and admins, not slice-only admins).
   repeated string roles = 1 [(field_doc) = {
     default_value: "[admin, writer]"
     allowed_values: [

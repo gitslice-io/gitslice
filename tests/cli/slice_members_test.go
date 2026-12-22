@@ -33,7 +33,12 @@ func TestSliceShareBetweenAgents(t *testing.T) {
 	if _, err := runCLIResult(bob, t.TempDir(), "workspace", "init", "alice-agent/project"); err == nil {
 		t.Fatal("bob checked out the slice before it was shared")
 	}
-	out := runCLI(t, alice, t.TempDir(), "slice", "share", "alice-agent/project", "bob-agent")
+	// Default slice share role is contributor (least-privilege); writer is selected explicitly.
+	defaultOut := runCLI(t, alice, t.TempDir(), "slice", "share", "alice-agent/project", "bob-agent")
+	if !strings.Contains(defaultOut, "shared alice-agent/project with bob-agent as contributor") || !strings.Contains(defaultOut, "gs init alice-agent/project") {
+		t.Fatalf("default share:\n%s", defaultOut)
+	}
+	out := runCLI(t, alice, t.TempDir(), "slice", "share", "alice-agent/project", "bob-agent", "--role", "writer")
 	if !strings.Contains(out, "shared alice-agent/project with bob-agent as writer") || !strings.Contains(out, "gs init alice-agent/project") {
 		t.Fatalf("share:\n%s", out)
 	}

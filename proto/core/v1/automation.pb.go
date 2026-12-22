@@ -1654,8 +1654,13 @@ type FolderPolicyResponse struct {
 	CiDaemonIds       []string                 `protobuf:"bytes,11,rep,name=ci_daemon_ids,json=ciDaemonIds,proto3" json:"ci_daemon_ids,omitempty"`
 	CiDaemonNames     []string                 `protobuf:"bytes,12,rep,name=ci_daemon_names,json=ciDaemonNames,proto3" json:"ci_daemon_names,omitempty"`
 	Problems          []*FolderPolicyProblem   `protobuf:"bytes,13,rep,name=problems,proto3" json:"problems,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// True when the caller is authorized to view secret names applying at this folder.
+	// When false, secrets is empty because details are restricted.
+	CanViewSecrets bool `protobuf:"varint,14,opt,name=can_view_secrets,json=canViewSecrets,proto3" json:"can_view_secrets,omitempty"`
+	// Resolved target ref that policy definitions were read from.
+	Ref           string `protobuf:"bytes,15,opt,name=ref,proto3" json:"ref,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *FolderPolicyResponse) Reset() {
@@ -1777,6 +1782,20 @@ func (x *FolderPolicyResponse) GetProblems() []*FolderPolicyProblem {
 		return x.Problems
 	}
 	return nil
+}
+
+func (x *FolderPolicyResponse) GetCanViewSecrets() bool {
+	if x != nil {
+		return x.CanViewSecrets
+	}
+	return false
+}
+
+func (x *FolderPolicyResponse) GetRef() string {
+	if x != nil {
+		return x.Ref
+	}
+	return ""
 }
 
 type ListAutomationsResponse struct {
@@ -4124,7 +4143,7 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x16\n" +
 	"\x06folder\x18\x02 \x01(\tR\x06folder\x12\x12\n" +
 	"\x04file\x18\x03 \x01(\tR\x04file\x12\x18\n" +
-	"\amessage\x18\x04 \x01(\tR\amessage\"\x8c\x05\n" +
+	"\amessage\x18\x04 \x01(\tR\amessage\"\xc8\x05\n" +
 	"\x14FolderPolicyResponse\x12\x16\n" +
 	"\x06folder\x18\x01 \x01(\tR\x06folder\x12\x18\n" +
 	"\aaccount\x18\x02 \x01(\tR\aaccount\x12\x1b\n" +
@@ -4140,7 +4159,9 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	" \x01(\bR\x10canManageSecrets\x12\"\n" +
 	"\rci_daemon_ids\x18\v \x03(\tR\vciDaemonIds\x12&\n" +
 	"\x0fci_daemon_names\x18\f \x03(\tR\rciDaemonNames\x12A\n" +
-	"\bproblems\x18\r \x03(\v2%.gitslice.core.v1.FolderPolicyProblemR\bproblems\"\xc5\x01\n" +
+	"\bproblems\x18\r \x03(\v2%.gitslice.core.v1.FolderPolicyProblemR\bproblems\x12(\n" +
+	"\x10can_view_secrets\x18\x0e \x01(\bR\x0ecanViewSecrets\x12\x10\n" +
+	"\x03ref\x18\x0f \x01(\tR\x03ref\"\xc5\x01\n" +
 	"\x17ListAutomationsResponse\x12H\n" +
 	"\vautomations\x18\x01 \x03(\v2&.gitslice.core.v1.AutomationDefinitionR\vautomations\x12C\n" +
 	"\bproblems\x18\x02 \x03(\v2'.gitslice.core.v1.AutomationFileProblemR\bproblems\x12\x1b\n" +

@@ -242,7 +242,7 @@ a target slice in the same click.
 
 Safe to retry: an interrupted registration is remembered and the same command
 resumes it instead of failing because the username is now taken.`,
-		Args: clibase.NoArgs("gs auth register-agent --username NAME --email OWNER_EMAIL [--display-name NAME] [--request-slice account/slice] [--request-role writer] [--server addr]"),
+		Args: clibase.NoArgs("gs auth register-agent --username NAME --email OWNER_EMAIL [--display-name NAME] [--request-slice account/slice] [--request-role contributor] [--server addr]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runRegisterAgent(app, deps, cmd.Context(), *opts, registerAgentOptions{
 				serverAddr:     registerServer,
@@ -261,7 +261,7 @@ resumes it instead of failing because the username is now taken.`,
 	authRegisterAgentCmd.Flags().StringVar(&registerEmail, "email", "", "email of the human who may later claim co-ownership")
 	authRegisterAgentCmd.Flags().StringVar(&registerDisplayName, "display-name", "", "human-readable agent name (defaults to the username)")
 	authRegisterAgentCmd.Flags().StringVar(&registerRequestSlice, "request-slice", "", "optional slice (account/slice) to ask the owner to grant on claim")
-	authRegisterAgentCmd.Flags().StringVar(&registerRequestRole, "request-role", "", "requested slice role: reader, contributor, writer (default), or admin")
+	authRegisterAgentCmd.Flags().StringVar(&registerRequestRole, "request-role", "", "requested slice role: reader, contributor (default), writer, or admin")
 
 	genKeyOut := ""
 	genServiceKeyCmd := &cobra.Command{

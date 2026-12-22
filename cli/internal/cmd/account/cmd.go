@@ -54,16 +54,16 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 		},
 	}
 	removeMemberCmd.Flags().BoolVar(&removeYes, "yes", removeYes, "confirm removing the member")
-	inviteRole := "writer"
+	inviteRole := "reader"
 	inviteCmd := &cobra.Command{
 		Use:   "invite <org> <username>",
 		Short: "Invite a user to an organization; they join when they accept",
-		Args:  clibase.ExactArgs(2, "gs account invite <org> <username> [--role writer]"),
+		Args:  clibase.ExactArgs(2, "gs account invite <org> <username> [--role reader]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runInvite(app, cmd.Context(), *opts, args[0], args[1], inviteRole)
 		},
 	}
-	inviteCmd.Flags().StringVar(&inviteRole, "role", inviteRole, "role: owner, admin, writer, member, contributor or reader")
+	inviteCmd.Flags().StringVar(&inviteRole, "role", inviteRole, "role: owner, admin, writer, member, contributor or reader (default)")
 	invitationsCmd := &cobra.Command{
 		Use:   "invitations [<org>]",
 		Short: "List your pending invitations, or an organization's",

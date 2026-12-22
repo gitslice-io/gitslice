@@ -678,7 +678,7 @@ automations:
 		t.Fatalf("UpdateCheckRunStatus: %v", err)
 	}
 
-	// Writer (dana != bob) approves the changeset and reruns the check -> secrets are now injected.
+	// Code approval alone (ApproveChangeset) must NOT unlock CI secrets (Option A).
 	if _, err := handlers.Changeset.ApproveChangeset(dana, &corev1.ApproveChangesetRequest{
 		ChangesetId: cs.GetId(),
 	}); err != nil {
@@ -689,24 +689,42 @@ automations:
 	}); err != nil {
 		t.Fatalf("writer RerunCheck: %v", err)
 	}
-
 	msg2 := waitForRunChecksMessage(t, conn)
 	if len(msg2.GetChecks()) != 1 {
 		t.Fatalf("rerun RunChecks checks len = %d, want 1", len(msg2.GetChecks()))
 	}
 	check2 := msg2.GetChecks()[0]
-	if got := check2.GetEnv()["API_TOKEN"]; got != "super-secret-value" {
-		t.Fatalf("approved rerun Env[API_TOKEN] = %q, want %q", got, "super-secret-value")
+	if got := check2.GetEnv()["API_TOKEN"]; got != "" {
+		t.Fatalf("code-approved rerun unexpectedly leaked API_TOKEN = %q, want empty", got)
+	}
+	if _, err := mem.Checks.UpdateCheckRunStatus(context.Background(), check2.GetRunId(), "failed", 1, "still needs secrets"); err != nil {
+		t.Fatalf("UpdateCheckRunStatus(check2): %v", err)
+	}
+
+	// Writer explicitly allows secrets for this revision -> check reruns with secrets injected.
+	if _, err := handlers.Check.AllowPatchsetSecrets(dana, &corev1.AllowPatchsetSecretsRequest{
+		ChangesetId: cs.GetId(),
+	}); err != nil {
+		t.Fatalf("writer AllowPatchsetSecrets: %v", err)
+	}
+
+	msg3 := waitForRunChecksMessage(t, conn)
+	if len(msg3.GetChecks()) != 1 {
+		t.Fatalf("allowed RunChecks checks len = %d, want 1", len(msg3.GetChecks()))
+	}
+	check3 := msg3.GetChecks()[0]
+	if got := check3.GetEnv()["API_TOKEN"]; got != "super-secret-value" {
+		t.Fatalf("allowed rerun Env[API_TOKEN] = %q, want %q", got, "super-secret-value")
 	}
 	foundSecretEnv := false
-	for _, k := range check2.GetSecretEnv() {
+	for _, k := range check3.GetSecretEnv() {
 		if strings.EqualFold(k, "API_TOKEN") {
 			foundSecretEnv = true
 			break
 		}
 	}
 	if !foundSecretEnv {
-		t.Fatalf("approved rerun SecretEnv = %v, want API_TOKEN", check2.GetSecretEnv())
+		t.Fatalf("allowed rerun SecretEnv = %v, want API_TOKEN", check3.GetSecretEnv())
 	}
 }
 

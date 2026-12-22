@@ -633,7 +633,7 @@ func (x *InputSpec) GetPattern() string {
 // ManualPolicy governs who may invoke a manual automation and its confirmation prompt.
 type ManualPolicy struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Slice roles permitted to start this automation manually.
+	// Roles permitted to start this automation manually. "writer" allows slice or account writers and above; omitting "writer" (admin-only) checks account administration (account owners and admins, not slice-only admins).
 	Roles []string `protobuf:"bytes,1,rep,name=roles,proto3" json:"roles,omitempty"`
 	// When true, rejects agent identities attempting to invoke the automation manually.
 	RequireHuman bool `protobuf:"varint,2,opt,name=require_human,json=requireHuman,proto3" json:"require_human,omitempty"`
