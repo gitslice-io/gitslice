@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"gitslice.io/gitslice/core/objectid"
@@ -497,5 +499,79 @@ func TestListChangesetsAllAccessibleAcrossAccountsAndSharedSlices(t *testing.T) 
 	}
 	if len(scopedResp.Changesets) != 1 || scopedResp.Changesets[0].Id != cs1.Id {
 		t.Fatalf("scoped all_accessible = %d, want only %s", len(scopedResp.Changesets), cs1.Id)
+	}
+}
+
+type countingListRepoStore struct {
+	storage.RepositoryStore
+	getRefCalls   atomic.Int64
+	rootTreeCalls atomic.Int64
+}
+
+func (c *countingListRepoStore) GetRef(ctx context.Context, name string) (*corev1.Ref, error) {
+	c.getRefCalls.Add(1)
+	return c.RepositoryStore.GetRef(ctx, name)
+}
+
+func (c *countingListRepoStore) RootTreeForCommit(ctx context.Context, commitID string) (string, error) {
+	c.rootTreeCalls.Add(1)
+	return c.RepositoryStore.RootTreeForCommit(ctx, commitID)
+}
+
+func TestListChangesetsDeduplicatesRefTreeAndAuthLookups(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	alice := authctx.WithSubjectID(context.Background(), "user_alice")
+	mem.AddPersonalAccount("user_alice", "alice")
+	if err := mem.Auth.CreateOrganization(context.Background(), "orgperf", []string{"user_alice"}, "user_alice"); err != nil {
+		t.Fatal(err)
+	}
+	s1 := mem.PutSlice(&corev1.SliceRef{Account: "orgperf", Slice: "web"}, []string{"/orgperf/web"}, "private")
+	s2 := mem.PutSlice(&corev1.SliceRef{Account: "orgperf", Slice: "api"}, []string{"/orgperf/api"}, "private")
+
+	ref, err := handlers.Repository.GetRef(alice, &corev1.GetRefRequest{})
+	if err != nil {
+		t.Fatalf("GetRef: %v", err)
+	}
+	for i := range 12 {
+		sref := s1.Ref
+		filePath := fmt.Sprintf("/orgperf/web/file_%d.ts", i)
+		if i%2 == 1 {
+			sref = s2.Ref
+			filePath = fmt.Sprintf("/orgperf/api/file_%d.go", i)
+		}
+		createStandaloneChangesetWithPatchsetForSlice(
+			t, alice, handlers, sref, ref.CommitId,
+			fmt.Sprintf("Change %d", i), filePath, fmt.Sprintf("v%d\n", i),
+		)
+	}
+
+	counter := &countingListRepoStore{RepositoryStore: handlers.Changeset.Repository}
+	handlers.Changeset.Repository = counter
+
+	resp, err := handlers.Changeset.ListChangesets(alice, &corev1.ListChangesetsRequest{
+		AllAccessible: true,
+		Statuses:      []string{"draft", "open"},
+		Summary:       true,
+		Limit:         30,
+	})
+	if err != nil {
+		t.Fatalf("ListChangesets: %v", err)
+	}
+	if len(resp.Changesets) != 12 {
+		t.Fatalf("got %d changesets, want 12", len(resp.Changesets))
+	}
+	if got := counter.getRefCalls.Load(); got != 1 {
+		t.Fatalf("GetRef called %d times for 12 open changesets, want 1", got)
+	}
+	if got := counter.rootTreeCalls.Load(); got != 1 {
+		t.Fatalf("RootTreeForCommit called %d times for 12 open changesets, want 1", got)
+	}
+	for _, cs := range resp.Changesets {
+		if cs.Author != "alice" {
+			t.Fatalf("changeset %s author = %q, want alice", cs.Id, cs.Author)
+		}
+		if cs.ApprovalStatus == nil {
+			t.Fatalf("changeset %s missing ApprovalStatus", cs.Id)
+		}
 	}
 }

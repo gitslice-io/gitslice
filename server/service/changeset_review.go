@@ -188,6 +188,14 @@ func (s *ChangesetService) populateReviewSummaries(ctx context.Context, changese
 	if s == nil || s.Changesets == nil || len(changesets) == 0 {
 		return
 	}
+	counts := s.fetchReviewSummaryCounts(ctx, changesets...)
+	applyReviewSummaries(changesets, counts)
+}
+
+func (s *ChangesetService) fetchReviewSummaryCounts(ctx context.Context, changesets ...*corev1.Changeset) map[string]storage.ChangesetReviewCounts {
+	if s == nil || s.Changesets == nil || len(changesets) == 0 {
+		return nil
+	}
 	refs := make([]storage.ChangesetPatchsetRef, 0, len(changesets))
 	for _, cs := range changesets {
 		if cs == nil || strings.TrimSpace(cs.GetId()) == "" {
@@ -206,6 +214,13 @@ func (s *ChangesetService) populateReviewSummaries(ctx context.Context, changese
 	}
 	counts, err := s.Changesets.ReviewSummaryCountsByChangesets(ctx, refs)
 	if err != nil || len(counts) == 0 {
+		return nil
+	}
+	return counts
+}
+
+func applyReviewSummaries(changesets []*corev1.Changeset, counts map[string]storage.ChangesetReviewCounts) {
+	if len(counts) == 0 {
 		return
 	}
 	for _, cs := range changesets {

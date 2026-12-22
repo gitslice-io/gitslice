@@ -41,7 +41,14 @@ func (s *ChangesetService) populateCheckSummaries(ctx context.Context, changeset
 	if s == nil || len(changesets) == 0 {
 		return
 	}
+	rowsByPatchset := s.fetchCheckSummaryRows(ctx, changesets...)
+	applyCheckSummaries(changesets, rowsByPatchset)
+}
 
+func (s *ChangesetService) fetchCheckSummaryRows(ctx context.Context, changesets ...*corev1.Changeset) map[string][]storage.CheckRunStatusRow {
+	if s == nil || s.Checks == nil || len(changesets) == 0 {
+		return nil
+	}
 	patchsetIDs := make([]string, 0, len(changesets))
 	seen := make(map[string]struct{}, len(changesets))
 	for _, cs := range changesets {
@@ -63,52 +70,54 @@ func (s *ChangesetService) populateCheckSummaries(ctx context.Context, changeset
 		seen[psID] = struct{}{}
 		patchsetIDs = append(patchsetIDs, psID)
 	}
-
-	var rowsByPatchset map[string][]storage.CheckRunStatusRow
-	if s.Checks != nil && len(patchsetIDs) > 0 {
-		if batchStore, ok := s.Checks.(storage.BatchCheckRunSummaryStore); ok {
-			if got, err := batchStore.ListCheckRunStatusesByPatchsets(ctx, patchsetIDs); err == nil {
-				rowsByPatchset = got
-			}
-		} else {
-			rowsByPatchset = make(map[string][]storage.CheckRunStatusRow, len(patchsetIDs))
-			for _, cs := range changesets {
-				if cs == nil {
-					continue
-				}
-				psID := strings.TrimSpace(cs.GetCurrentPatchsetId())
-				if psID == "" {
-					if cur := currentPatchset(cs); cur != nil {
-						psID = strings.TrimSpace(cur.GetId())
-					}
-				}
-				if psID == "" {
-					continue
-				}
-				if _, already := rowsByPatchset[psID]; already {
-					continue
-				}
-				runs, err := s.Checks.ListCheckRuns(ctx, cs.GetId(), psID)
-				if err != nil {
-					continue
-				}
-				rows := make([]storage.CheckRunStatusRow, 0, len(runs))
-				for _, run := range runs {
-					if run == nil {
-						continue
-					}
-					rows = append(rows, storage.CheckRunStatusRow{
-						PatchsetID: psID,
-						CheckName:  run.GetCheckName(),
-						Status:     run.GetStatus(),
-						Provenance: run.GetProvenance(),
-					})
-				}
-				rowsByPatchset[psID] = rows
+	if len(patchsetIDs) == 0 {
+		return nil
+	}
+	if batchStore, ok := s.Checks.(storage.BatchCheckRunSummaryStore); ok {
+		if got, err := batchStore.ListCheckRunStatusesByPatchsets(ctx, patchsetIDs); err == nil {
+			return got
+		}
+		return nil
+	}
+	rowsByPatchset := make(map[string][]storage.CheckRunStatusRow, len(patchsetIDs))
+	for _, cs := range changesets {
+		if cs == nil {
+			continue
+		}
+		psID := strings.TrimSpace(cs.GetCurrentPatchsetId())
+		if psID == "" {
+			if cur := currentPatchset(cs); cur != nil {
+				psID = strings.TrimSpace(cur.GetId())
 			}
 		}
+		if psID == "" {
+			continue
+		}
+		if _, already := rowsByPatchset[psID]; already {
+			continue
+		}
+		runs, err := s.Checks.ListCheckRuns(ctx, cs.GetId(), psID)
+		if err != nil {
+			continue
+		}
+		rows := make([]storage.CheckRunStatusRow, 0, len(runs))
+		for _, run := range runs {
+			if run == nil {
+				continue
+			}
+			rows = append(rows, storage.CheckRunStatusRow{
+				PatchsetID: psID,
+				CheckName:  run.GetCheckName(),
+				Status:     run.GetStatus(),
+				Provenance: run.GetProvenance(),
+			})
+		}
+		rowsByPatchset[psID] = rows
 	}
+	return rowsByPatchset
+}
 
+func applyCheckSummaries(changesets []*corev1.Changeset, rowsByPatchset map[string][]storage.CheckRunStatusRow) {
 	for _, cs := range changesets {
 		if cs == nil {
 			continue

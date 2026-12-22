@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
@@ -160,20 +161,75 @@ func (s *ChangesetService) ListChangesets(ctx context.Context, req *corev1.ListC
 		}
 		return nil, grpcError(err)
 	}
-	for _, cs := range changesets {
-		storage.PopulateChangesetHandles(cs)
-		csSlice := slice
-		if csSlice == nil && cs.GetAuthoringSlice() != nil {
-			csSlice = sliceByKey[sliceRefMapKey(cs.GetAuthoringSlice())]
+	if len(changesets) > 0 {
+		for _, cs := range changesets {
+			storage.PopulateChangesetHandles(cs)
 		}
-		s.populateApprovalStatusWithSlice(ctx, cs, csSlice)
-		s.populateCIApprovalStatusWithSlice(ctx, cs, csSlice)
-	}
-	s.populateCheckSummaries(ctx, changesets...)
-	s.populateReviewSummaries(ctx, changesets...)
-	s.populateExternalPRs(ctx, changesets...)
-	if err := s.resolveAuthors(ctx, changesets...); err != nil {
-		return nil, grpcError(err)
+		evalSvc := s.withListEvalCache()
+
+		openIndices := make([]int, 0, len(changesets))
+		for i, cs := range changesets {
+			if cs == nil {
+				continue
+			}
+			st := strings.ToLower(strings.TrimSpace(cs.GetStatus()))
+			if st != "submitted" && st != "abandoned" {
+				openIndices = append(openIndices, i)
+			}
+		}
+
+		var (
+			checkRows    map[string][]storage.CheckRunStatusRow
+			reviewCounts map[string]storage.ChangesetReviewCounts
+			externalPRs  map[string]*corev1.ExternalPullRequest
+			wg           sync.WaitGroup
+		)
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			checkRows = s.fetchCheckSummaryRows(ctx, changesets...)
+		}()
+		go func() {
+			defer wg.Done()
+			reviewCounts = s.fetchReviewSummaryCounts(ctx, changesets...)
+		}()
+		go func() {
+			defer wg.Done()
+			externalPRs = s.fetchExternalPRs(ctx, changesets...)
+		}()
+
+		if len(openIndices) > 0 {
+			const maxEvalWorkers = 8
+			workers := min(maxEvalWorkers, len(openIndices))
+			jobs := make(chan int, len(openIndices))
+			for _, idx := range openIndices {
+				jobs <- idx
+			}
+			close(jobs)
+			wg.Add(workers)
+			for range workers {
+				go func() {
+					defer wg.Done()
+					for idx := range jobs {
+						cs := changesets[idx]
+						csSlice := slice
+						if csSlice == nil && cs.GetAuthoringSlice() != nil {
+							csSlice = sliceByKey[sliceRefMapKey(cs.GetAuthoringSlice())]
+						}
+						evalSvc.populateApprovalStatusWithSlice(ctx, cs, csSlice)
+						evalSvc.populateCIApprovalStatusWithSlice(ctx, cs, csSlice)
+					}
+				}()
+			}
+		}
+		wg.Wait()
+
+		applyCheckSummaries(changesets, checkRows)
+		applyReviewSummaries(changesets, reviewCounts)
+		applyExternalPRs(changesets, externalPRs)
+		if err := evalSvc.resolveAuthors(ctx, changesets...); err != nil {
+			return nil, grpcError(err)
+		}
 	}
 	return &corev1.ListChangesetsResponse{Changesets: changesets, NextPageToken: nextPageToken}, nil
 }
@@ -201,27 +257,67 @@ func (s *ChangesetService) readableAllSlices(
 	if err != nil {
 		return nil, nil, grpcError(err)
 	}
+
+	type acctResult struct {
+		refs  []*corev1.SliceRef
+		byKey map[string]*corev1.Slice
+		err   error
+	}
+	acctResults := make([]acctResult, len(accounts))
+	var (
+		shared    []storage.SharedSlice
+		sharedErr error
+		wg        sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		shared, sharedErr = s.Slices.ListShared(ctx, subjectID)
+	}()
+
+	if len(accounts) > 0 {
+		const maxAccountWorkers = 8
+		workers := min(maxAccountWorkers, len(accounts))
+		jobs := make(chan int, len(accounts))
+		for i := range accounts {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					// Accounts returned by ListSubjectAccountSlugs already have
+					// subjectID as a member, so visibilityMode is "all" without
+					// redundant AccountKind / canAuthorizeAccount round-trips.
+					refs, byKey, aerr := s.listReadableAccountSlices(ctx, subjectID, accounts[i], "all", scoped, p)
+					acctResults[i] = acctResult{refs: refs, byKey: byKey, err: aerr}
+				}
+			}()
+		}
+	}
+	wg.Wait()
+
 	var (
 		refs  []*corev1.SliceRef
 		byKey = make(map[string]*corev1.Slice)
 	)
-	for _, acct := range accounts {
-		acctRefs, acctByKey, err := s.readableAccountSlices(ctx, subjectID, acct)
-		if err != nil {
-			return nil, nil, err
+	for _, res := range acctResults {
+		if res.err != nil {
+			return nil, nil, res.err
 		}
-		for _, ref := range acctRefs {
+		for _, ref := range res.refs {
 			key := sliceRefMapKey(ref)
 			if _, dup := byKey[key]; dup {
 				continue
 			}
-			byKey[key] = acctByKey[key]
+			byKey[key] = res.byKey[key]
 			refs = append(refs, ref)
 		}
 	}
-	shared, err := s.Slices.ListShared(ctx, subjectID)
-	if err != nil {
-		return nil, nil, grpcError(err)
+	if sharedErr != nil {
+		return nil, nil, grpcError(sharedErr)
 	}
 	authorizer := authz.New(s.Auth)
 	for _, item := range shared {
@@ -271,6 +367,19 @@ func (s *ChangesetService) readableAccountSlices(
 		visibilityMode = "all"
 	case subjectID != "":
 		visibilityMode = "visible"
+	}
+	return s.listReadableAccountSlices(ctx, subjectID, account, visibilityMode, scoped, p)
+}
+
+func (s *ChangesetService) listReadableAccountSlices(
+	ctx context.Context,
+	subjectID, rawAccount, visibilityMode string,
+	scoped bool,
+	p authctx.Principal,
+) ([]*corev1.SliceRef, map[string]*corev1.Slice, error) {
+	account, err := normalizeServiceSlug(rawAccount, "account")
+	if err != nil {
+		return nil, nil, err
 	}
 	if scoped && len(p.SliceIDs) == 0 {
 		return nil, nil, nil
@@ -796,8 +905,15 @@ func (s *ChangesetService) getAuthorizedChangeset(ctx context.Context, subjectID
 }
 
 func (s *ChangesetService) populateExternalPRs(ctx context.Context, changesets ...*corev1.Changeset) {
-	if s == nil || s.gitMirrorRunner == nil || s.gitMirrorRunner.Mirrors == nil || len(changesets) == 0 {
+	if s == nil || len(changesets) == 0 {
 		return
+	}
+	applyExternalPRs(changesets, s.fetchExternalPRs(ctx, changesets...))
+}
+
+func (s *ChangesetService) fetchExternalPRs(ctx context.Context, changesets ...*corev1.Changeset) map[string]*corev1.ExternalPullRequest {
+	if s == nil || s.gitMirrorRunner == nil || s.gitMirrorRunner.Mirrors == nil || len(changesets) == 0 {
+		return nil
 	}
 	ids := make([]string, 0, len(changesets))
 	for _, cs := range changesets {
@@ -806,13 +922,14 @@ func (s *ChangesetService) populateExternalPRs(ctx context.Context, changesets .
 		}
 	}
 	if len(ids) == 0 {
-		return
+		return nil
 	}
 	tasks, err := s.gitMirrorRunner.Mirrors.GetChangesetMirrorsByChangesets(ctx, ids)
 	if err != nil || len(tasks) == 0 {
-		return
+		return nil
 	}
 	mirrorBranchBySlice := map[string]string{}
+	out := make(map[string]*corev1.ExternalPullRequest, len(tasks))
 	for _, cs := range changesets {
 		if cs == nil {
 			continue
@@ -830,13 +947,28 @@ func (s *ChangesetService) populateExternalPRs(ctx context.Context, changesets .
 			}
 			mirrorBranchBySlice[task.SliceID] = baseBranch
 		}
-		cs.ExternalPr = &corev1.ExternalPullRequest{
+		out[cs.GetId()] = &corev1.ExternalPullRequest{
 			Number:         int32(task.PRNumber),
 			Url:            task.PRURL,
 			State:          task.PRState,
 			HeadRef:        task.Ref,
 			BaseBranch:     baseBranch,
 			MergeCommitSha: task.PRMergeCommitSHA,
+		}
+	}
+	return out
+}
+
+func applyExternalPRs(changesets []*corev1.Changeset, prs map[string]*corev1.ExternalPullRequest) {
+	if len(prs) == 0 {
+		return
+	}
+	for _, cs := range changesets {
+		if cs == nil {
+			continue
+		}
+		if pr, ok := prs[cs.GetId()]; ok {
+			cs.ExternalPr = pr
 		}
 	}
 }
