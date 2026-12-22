@@ -28,8 +28,9 @@ const (
 )
 
 var (
-	pidAliveFunc = isHostPIDAlive
-	currentPIDFn = os.Getpid
+	pidAliveFunc             = isHostPIDAlive
+	currentPIDFn             = os.Getpid
+	serviceReadyProbeTimeout = 10 * time.Second
 )
 
 func managedContainerLabelArgs() []string {
@@ -262,33 +263,77 @@ func (s *runServices) start(ctx context.Context, service checks.ServiceSpec) (*R
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		execCmd := exec.CommandContext(ctx, s.rt.Path, "exec", "--", name, "sh", "-c", service.Ready)
-		execCmd.Env = containerClientEnv()
-		if execCmd.Run() == nil {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return s.failed(service, fmt.Sprintf("was not ready after %s", timeout), name), nil
+		}
+		probeTimeout := remaining
+		if serviceReadyProbeTimeout > 0 && probeTimeout > serviceReadyProbeTimeout {
+			probeTimeout = serviceReadyProbeTimeout
+		}
+		execCtx, execCancel := context.WithTimeout(ctx, probeTimeout)
+		execCmd := exec.CommandContext(execCtx, s.rt.Path, "exec", "--", name, "sh", "-c", service.Ready)
+		execCmd.Env = containerEnvForRuntime(s.rt)
+		execErr := runServiceRuntimeCommand(execCmd, s.rt)
+		execCancel()
+		if execErr == nil {
 			return nil, nil
 		}
-		inspectCmd := exec.CommandContext(ctx, s.rt.Path, "inspect", "--format", "{{.State.Running}}", "--", name)
-		inspectCmd.Env = containerClientEnv()
-		state, _ := inspectCmd.Output()
-		if strings.TrimSpace(string(state)) == "false" {
-			return s.failed(service, "exited before it was ready", name), nil
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if inspectRemaining := time.Until(deadline); inspectRemaining > 0 {
+			inspectTimeout := inspectRemaining
+			if serviceReadyProbeTimeout > 0 && inspectTimeout > serviceReadyProbeTimeout {
+				inspectTimeout = serviceReadyProbeTimeout
+			}
+			inspectCtx, inspectCancel := context.WithTimeout(ctx, inspectTimeout)
+			inspectCmd := exec.CommandContext(inspectCtx, s.rt.Path, "inspect", "--format", "{{.State.Running}}", "--", name)
+			inspectCmd.Env = containerEnvForRuntime(s.rt)
+			state, _ := outputServiceRuntimeCommand(inspectCmd, s.rt)
+			inspectCancel()
+			if strings.TrimSpace(string(state)) == "false" {
+				return s.failed(service, "exited before it was ready", name), nil
+			}
 		}
 		if time.Now().After(deadline) {
 			return s.failed(service, fmt.Sprintf("was not ready after %s", timeout), name), nil
 		}
+		wait := serviceReadyPoll
+		if rem := time.Until(deadline); rem < wait {
+			wait = rem
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(serviceReadyPoll):
+		case <-time.After(wait):
 		}
 	}
+}
+
+func runServiceRuntimeCommand(cmd *exec.Cmd, rt RuntimeInfo) error {
+	if rt.Name == "podman" || isPodmanBinary(rt.Path) {
+		pg := newGracefulProcessGroup(cmd, podmanCancelGrace)
+		defer pg.Close()
+		return pg.Run(cmd)
+	}
+	pg := newProcessGroup(cmd)
+	defer pg.Close()
+	return pg.Run(cmd)
+}
+
+func outputServiceRuntimeCommand(cmd *exec.Cmd, rt RuntimeInfo) ([]byte, error) {
+	var out strings.Builder
+	cmd.Stdout = &out
+	err := runServiceRuntimeCommand(cmd, rt)
+	return []byte(out.String()), err
 }
 
 func (s *runServices) failed(service checks.ServiceSpec, why, container string) *Result {
 	ctx, cancel := context.WithTimeout(context.Background(), containerCleanupTimeout)
 	defer cancel()
 	logCmd := exec.CommandContext(ctx, s.rt.Path, "logs", "--tail", serviceLogTailLines, "--", container)
-	logCmd.Env = containerClientEnv()
+	logCmd.Env = containerEnvForRuntime(s.rt)
 	logs, _ := logCmd.CombinedOutput()
 	return &Result{
 		Status:   "errored",

@@ -5,6 +5,7 @@ package checkexec
 import (
 	"os/exec"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -25,6 +26,10 @@ func newProcessGroup(cmd *exec.Cmd) *processGroup {
 		return pg.Kill()
 	}
 	return pg
+}
+
+func newGracefulProcessGroup(cmd *exec.Cmd, _ time.Duration) *processGroup {
+	return newProcessGroup(cmd)
 }
 
 func createKillOnCloseJob() (windows.Handle, error) {
@@ -71,6 +76,10 @@ func (pg *processGroup) assignProcess(cmd *exec.Cmd) {
 	}
 	defer windows.CloseHandle(proc)
 	_ = windows.AssignProcessToJobObject(job, proc)
+}
+
+func (pg *processGroup) Terminate() error {
+	return pg.Kill()
 }
 
 func (pg *processGroup) Kill() error {

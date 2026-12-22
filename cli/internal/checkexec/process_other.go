@@ -2,7 +2,10 @@
 
 package checkexec
 
-import "os/exec"
+import (
+	"os/exec"
+	"time"
+)
 
 type processGroup struct {
 	cmd *exec.Cmd
@@ -16,8 +19,16 @@ func newProcessGroup(cmd *exec.Cmd) *processGroup {
 	return pg
 }
 
+func newGracefulProcessGroup(cmd *exec.Cmd, _ time.Duration) *processGroup {
+	return newProcessGroup(cmd)
+}
+
 func (pg *processGroup) Run(cmd *exec.Cmd) error {
 	return cmd.Run()
+}
+
+func (pg *processGroup) Terminate() error {
+	return pg.Kill()
 }
 
 func (pg *processGroup) Kill() error {

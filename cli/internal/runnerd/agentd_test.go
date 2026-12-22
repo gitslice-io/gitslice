@@ -120,6 +120,31 @@ func TestDoctorAndServiceRendering(t *testing.T) {
 	}
 }
 
+func TestDoctorPodmanHealthWarnings(t *testing.T) {
+	checks := RunDoctorChecks(context.Background(), DoctorConfig{
+		Token:      "gsk_live",
+		SubjectID:  "agent_1",
+		ConfigPath: "/tmp/config.json",
+	}, DoctorProbes{
+		DetectRuntime: func(context.Context) checkexec.RuntimeInfo {
+			return checkexec.RuntimeInfo{Name: "podman", Path: "/usr/bin/podman", Rootless: true}
+		},
+		PodmanWarnings: func(context.Context, checkexec.RuntimeInfo) []string {
+			return []string{`using SHM locks (freeLocks=2048); set lock_type = "file"`}
+		},
+		CacheRoot:     func() (string, error) { return t.TempDir(), nil },
+		FreeBytes:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+		LookPath:      func(name string) (string, error) { return "/usr/bin/" + name, nil },
+		CommandOutput: func(_ context.Context, name string, _ ...string) ([]byte, error) { return []byte(name + " 1.0"), nil },
+	})
+	if err := DoctorFailure(checks); err != nil {
+		t.Fatalf("DoctorFailure should not fail on warnings: %v (%+v)", err, checks)
+	}
+	if got := checks[1]; got.Name != "container runtime" || got.Status != "ok" || !strings.Contains(got.Detail, `lock_type = "file"`) {
+		t.Fatalf("runtime check = %+v, want ok with lock_type hint in detail", got)
+	}
+}
+
 func TestSanitizeEnv(t *testing.T) {
 	env := SanitizedRuntimeEnv([]string{"PATH=/bin", "GS_TOKEN=secret", "DATABASE_URL=postgres://x"})
 	if len(env) != 1 || env[0] != "PATH=/bin" {

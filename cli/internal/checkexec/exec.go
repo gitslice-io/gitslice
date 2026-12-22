@@ -45,6 +45,11 @@ const (
 // and never detached.
 var outputWaitDelay = 30 * time.Second
 
+// podmanCancelGrace gives rootless Podman time to release libpod BoltDB and
+// SHM/file locks on SIGTERM before escalating to SIGKILL on cancellation or
+// timeout.
+var podmanCancelGrace = 5 * time.Second
+
 type Result struct {
 	Status   string
 	ExitCode int32
@@ -401,7 +406,13 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, clean
 	cmdCtx := exec.CommandContext(runCtx, cmd.Path, cmd.Args[1:]...)
 	cmdCtx.Dir = cmd.Dir
 	cmdCtx.Env = cmd.Env
-	pg := newProcessGroup(cmdCtx)
+	graceful := isPodmanBinary(cmd.Path)
+	var pg *processGroup
+	if graceful {
+		pg = newGracefulProcessGroup(cmdCtx, podmanCancelGrace)
+	} else {
+		pg = newProcessGroup(cmdCtx)
+	}
 	defer pg.Close()
 
 	var output cappedBuffer
@@ -435,7 +446,9 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, clean
 	}
 	log := output.String()
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-		_ = pg.Kill()
+		if !graceful {
+			_ = pg.Kill()
+		}
 		runCleanup()
 		return Result{
 			Status:   "errored",
@@ -817,7 +830,13 @@ func removeContainer(runtime, name string) {
 	} else {
 		cmd = exec.CommandContext(ctx, runtime, "rm", "-f", "-v", "--", name)
 	}
-	cmd.Env = containerClientEnv()
+	cmd.Env = containerEnvForBinary(runtime)
+	if isPodmanBinary(runtime) {
+		pg := newGracefulProcessGroup(cmd, podmanCancelGrace)
+		defer pg.Close()
+		_ = pg.Run(cmd)
+		return
+	}
 	_ = cmd.Run()
 }
 

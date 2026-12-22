@@ -29,6 +29,7 @@ type DoctorOutput struct {
 type DoctorProbes struct {
 	DetectRuntime            func(context.Context) checkexec.RuntimeInfo
 	MissingCgroupControllers func(checkexec.RuntimeInfo) []string
+	PodmanWarnings           func(context.Context, checkexec.RuntimeInfo) []string
 	CacheRoot                func() (string, error)
 	FreeBytes                func(string) (uint64, error)
 	LookPath                 func(string) (string, error)
@@ -39,6 +40,7 @@ func DefaultDoctorProbes() DoctorProbes {
 	return DoctorProbes{
 		DetectRuntime:            checkexec.DetectRuntime,
 		MissingCgroupControllers: checkexec.MissingRootlessCgroupControllers,
+		PodmanWarnings:           checkexec.PodmanHealthWarnings,
 		CacheRoot:                checkexec.CacheRoot,
 		FreeBytes:                DoctorFreeBytes,
 		LookPath:                 exec.LookPath,
@@ -56,9 +58,13 @@ func MergeDoctorProbes(override *DoctorProbes) DoctorProbes {
 	if override.DetectRuntime != nil {
 		p.DetectRuntime = override.DetectRuntime
 		p.MissingCgroupControllers = nil
+		p.PodmanWarnings = nil
 	}
 	if override.MissingCgroupControllers != nil {
 		p.MissingCgroupControllers = override.MissingCgroupControllers
+	}
+	if override.PodmanWarnings != nil {
+		p.PodmanWarnings = override.PodmanWarnings
 	}
 	if override.CacheRoot != nil {
 		p.CacheRoot = override.CacheRoot
@@ -146,6 +152,14 @@ func doctorRuntime(ctx context.Context, p DoctorProbes) DoctorCheck {
 		if p.MissingCgroupControllers != nil {
 			if missing := p.MissingCgroupControllers(info); len(missing) > 0 {
 				detail += fmt.Sprintf("; cgroup controllers not delegated: %s (limits skipped; delegate via /etc/systemd/system/user@.service.d/delegate.conf)", strings.Join(missing, ", "))
+			}
+		}
+		if p.PodmanWarnings != nil && info.Name == "podman" {
+			stepCtx, cancel := context.WithTimeout(ctx, DoctorStepTimeout)
+			warnings := p.PodmanWarnings(stepCtx, info)
+			cancel()
+			if len(warnings) > 0 {
+				detail += "; " + strings.Join(warnings, "; ")
 			}
 		}
 		return DoctorCheck{Name: "container runtime", Status: "ok", Detail: detail}

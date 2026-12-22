@@ -2,11 +2,13 @@ package checkexec
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +42,11 @@ func (r RuntimeInfo) IsAppleContainer() bool { return r.Name == AppleContainerRu
 
 func isAppleContainerBinary(binaryPath string) bool {
 	return strings.EqualFold(filepath.Base(strings.TrimSpace(binaryPath)), AppleContainerRuntimeName)
+}
+
+func isPodmanBinary(binaryPath string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(binaryPath)))
+	return base == "podman" || base == "podman.exe"
 }
 
 const (
@@ -329,6 +336,91 @@ func probePodmanCNI(ctx context.Context, path string) bool {
 		return strings.Contains(string(out), "NetworkBackend")
 	}
 	return strings.EqualFold(strings.TrimSpace(string(out)), "cni")
+}
+
+// PodmanHealthWarnings inspects a rootless Podman installation for host
+// configuration issues known to cause runner deadlocks (SHM semaphore locks
+// that leak on SIGKILL, or an old conmon < 2.1 paired with Podman 4+).
+func PodmanHealthWarnings(ctx context.Context, rt RuntimeInfo) []string {
+	if !rt.OK() || rt.Name != "podman" || !rt.Rootless {
+		return nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, runtimeProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, rt.Path, "info", "--format", "{{json .}}")
+	cmd.Env = containerEnvForRuntime(rt)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	return podmanHealthWarningsFromInfo(out)
+}
+
+type podmanHealthInfo struct {
+	Version struct {
+		Version string `json:"Version"`
+	} `json:"version"`
+	Host struct {
+		FreeLocks *uint32 `json:"freeLocks"`
+		Conmon    struct {
+			Path    string `json:"path"`
+			Version string `json:"version"`
+		} `json:"conmon"`
+	} `json:"host"`
+}
+
+func podmanHealthWarningsFromInfo(infoJSON []byte) []string {
+	var info podmanHealthInfo
+	if err := json.Unmarshal(infoJSON, &info); err != nil {
+		return nil
+	}
+	var warnings []string
+	if info.Host.FreeLocks != nil {
+		warnings = append(warnings, fmt.Sprintf(`using SHM locks (freeLocks=%d); set lock_type = "file" under [engine] in ~/.config/containers/containers.conf to prevent lock deadlocks on killed checks`, *info.Host.FreeLocks))
+	}
+	podmanMajor, _, podmanOK := parseLeadingMajorMinor(info.Version.Version)
+	conmonMajor, conmonMinor, conmonOK := parseConmonVersion(info.Host.Conmon.Version)
+	if podmanOK && podmanMajor >= 4 && conmonOK && (conmonMajor < 2 || (conmonMajor == 2 && conmonMinor < 1)) {
+		pathNote := ""
+		if p := strings.TrimSpace(info.Host.Conmon.Path); p != "" {
+			pathNote = " (" + p + ")"
+		}
+		warnings = append(warnings, fmt.Sprintf(`conmon %d.%d%s is older than 2.1 for Podman %s; set conmon_path under [engine] in ~/.config/containers/containers.conf to a conmon 2.1+ binary`, conmonMajor, conmonMinor, pathNote, strings.TrimSpace(info.Version.Version)))
+	}
+	return warnings
+}
+
+func parseConmonVersion(raw string) (major, minor int, ok bool) {
+	// Typical format: "conmon version 2.1.10, commit: ..."
+	for _, field := range strings.Fields(raw) {
+		trimmed := strings.Trim(field, ",;")
+		if maj, min, parsed := parseLeadingMajorMinor(trimmed); parsed {
+			return maj, min, true
+		}
+	}
+	return 0, 0, false
+}
+
+func parseLeadingMajorMinor(raw string) (major, minor int, ok bool) {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	parts := strings.Split(s, ".")
+	if len(parts) < 2 {
+		return 0, 0, false
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	// Trim any suffix like "-rc1" or "+deb11u1" from the minor segment.
+	minorDigits := parts[1]
+	for i := 0; i < len(minorDigits); i++ {
+		if minorDigits[i] < '0' || minorDigits[i] > '9' {
+			minorDigits = minorDigits[:i]
+			break
+		}
+	}
+	min, err2 := strconv.Atoi(minorDigits)
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return maj, min, true
 }
 
 // userArgs make a container run as the daemon's user, so it can read and
