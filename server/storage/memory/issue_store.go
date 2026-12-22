@@ -118,8 +118,16 @@ func (s *IssueStore) GetIssueByNumber(_ context.Context, sliceID string, number 
 func (s *IssueStore) ListIssues(_ context.Context, filter storage.ListIssuesFilter) (storage.IssueListResult, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
-	sliceID := strings.TrimSpace(filter.SliceID)
-	if sliceID == "" {
+	allowedSliceIDs := make(map[string]struct{})
+	if sliceID := strings.TrimSpace(filter.SliceID); sliceID != "" {
+		allowedSliceIDs[sliceID] = struct{}{}
+	}
+	for _, id := range filter.SliceIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			allowedSliceIDs[id] = struct{}{}
+		}
+	}
+	if len(allowedSliceIDs) == 0 {
 		return storage.IssueListResult{}, storage.ErrInvalid
 	}
 	statusFilter := strings.ToLower(strings.TrimSpace(filter.Status))
@@ -138,7 +146,7 @@ func (s *IssueStore) ListIssues(_ context.Context, filter storage.ListIssuesFilt
 	var res storage.IssueListResult
 	var matched []*corev1.Issue
 	for _, rec := range s.b.issues {
-		if rec.sliceID != sliceID {
+		if _, ok := allowedSliceIDs[rec.sliceID]; !ok {
 			continue
 		}
 		if rec.issue.Status == "closed" {

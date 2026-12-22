@@ -237,8 +237,24 @@ func (s *IssueStore) GetIssueByNumber(ctx context.Context, sliceID string, numbe
 }
 
 func (s *IssueStore) ListIssues(ctx context.Context, filter storage.ListIssuesFilter) (storage.IssueListResult, error) {
-	sliceID := strings.TrimSpace(filter.SliceID)
-	if sliceID == "" {
+	sliceIDs := make([]string, 0, 1+len(filter.SliceIDs))
+	seen := make(map[string]struct{}, 1+len(filter.SliceIDs))
+	addSliceID := func(raw string) {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			return
+		}
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		sliceIDs = append(sliceIDs, id)
+	}
+	addSliceID(filter.SliceID)
+	for _, id := range filter.SliceIDs {
+		addSliceID(id)
+	}
+	if len(sliceIDs) == 0 {
 		return storage.IssueListResult{}, fmt.Errorf("%w: slice_id is required", ErrInvalid)
 	}
 	limit := filter.Limit
@@ -251,13 +267,18 @@ func (s *IssueStore) ListIssues(ctx context.Context, filter storage.ListIssuesFi
 	}
 
 	db := s.readDB()
+	inSQL, inArgs := inClauseStrings(1, sliceIDs)
+	slicePred := "slice_id = $1"
+	if len(sliceIDs) > 1 {
+		slicePred = "slice_id in (" + inSQL + ")"
+	}
 	var openCount, closedCount int32
 	cRows, err := db.QueryContext(ctx, `
 		select status, count(*)
 		from issues
-		where slice_id = $1
+		where `+slicePred+`
 		group by status
-	`, sliceID)
+	`, inArgs...)
 	if err != nil {
 		return storage.IssueListResult{}, err
 	}
@@ -280,8 +301,12 @@ func (s *IssueStore) ListIssues(ctx context.Context, filter storage.ListIssuesFi
 	}
 	cRows.Close()
 
-	where := []string{"i.slice_id = $1"}
-	args := []any{sliceID}
+	selectSlicePred := "i.slice_id = $1"
+	if len(sliceIDs) > 1 {
+		selectSlicePred = "i.slice_id in (" + inSQL + ")"
+	}
+	where := []string{selectSlicePred}
+	args := append([]any(nil), inArgs...)
 	if statusFilter == "open" || statusFilter == "closed" {
 		args = append(args, statusFilter)
 		where = append(where, fmt.Sprintf("i.status = $%d", len(args)))

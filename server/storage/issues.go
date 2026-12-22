@@ -19,6 +19,7 @@ type CreateIssueInput struct {
 
 type ListIssuesFilter struct {
 	SliceID         string
+	SliceIDs        []string
 	Status          string // "open", "closed", or "all"
 	Label           string
 	Assignee        string

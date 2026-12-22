@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
@@ -126,12 +127,26 @@ func (s *Service) ListIssues(ctx context.Context, req *corev1.ListIssuesRequest)
 		return nil, status.Error(codes.Unavailable, "issues are not enabled on this server")
 	}
 	subjectID := svckit.OptionalSubject(ctx)
-	if req.GetSlice() == nil {
-		return nil, status.Error(codes.InvalidArgument, "slice is required")
-	}
-	slice, err := svckit.ResolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.GetSlice(), authz.ActionRead)
-	if err != nil {
-		return nil, err
+	var filter storage.ListIssuesFilter
+	hasSlice := req.GetSlice() != nil && (strings.TrimSpace(req.GetSlice().GetAccount()) != "" || strings.TrimSpace(req.GetSlice().GetSlice()) != "")
+	switch {
+	case hasSlice:
+		slice, err := svckit.ResolveAuthorizedSlice(ctx, s.Auth, s.Slices, subjectID, req.GetSlice(), authz.ActionRead)
+		if err != nil {
+			return nil, err
+		}
+		filter.SliceID = slice.GetId()
+	case strings.TrimSpace(req.GetAccount()) != "":
+		sliceIDs, err := s.readableAccountSliceIDs(ctx, subjectID, req.GetAccount())
+		if err != nil {
+			return nil, err
+		}
+		if len(sliceIDs) == 0 {
+			return &corev1.ListIssuesResponse{}, nil
+		}
+		filter.SliceIDs = sliceIDs
+	default:
+		return nil, status.Error(codes.InvalidArgument, "slice or account is required")
 	}
 	assignee := strings.TrimSpace(req.GetAssignee())
 	if assignee != "" && s.Auth != nil {
@@ -150,15 +165,13 @@ func (s *Service) ListIssues(ctx context.Context, req *corev1.ListIssuesRequest)
 			author = sid
 		}
 	}
-	res, err := s.Issues.ListIssues(ctx, storage.ListIssuesFilter{
-		SliceID:         slice.GetId(),
-		Status:          req.GetStatus(),
-		Label:           req.GetLabel(),
-		Assignee:        assignee,
-		AuthorSubjectID: author,
-		Query:           req.GetQuery(),
-		Limit:           int(req.GetLimit()),
-	})
+	filter.Status = req.GetStatus()
+	filter.Label = req.GetLabel()
+	filter.Assignee = assignee
+	filter.AuthorSubjectID = author
+	filter.Query = req.GetQuery()
+	filter.Limit = int(req.GetLimit())
+	res, err := s.Issues.ListIssues(ctx, filter)
 	if err != nil {
 		return nil, svckit.GRPCError(err)
 	}
@@ -170,6 +183,70 @@ func (s *Service) ListIssues(ctx context.Context, req *corev1.ListIssuesRequest)
 		OpenCount:   res.OpenCount,
 		ClosedCount: res.ClosedCount,
 	}, nil
+}
+
+const maxIssueAccountSliceBatch = 200
+
+func (s *Service) readableAccountSliceIDs(ctx context.Context, subjectID, rawAccount string) ([]string, error) {
+	account, err := svckit.NormalizeSlug(rawAccount, "account")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.Auth.AccountKind(ctx, account); err != nil {
+		return nil, svckit.GRPCError(err)
+	}
+	p, hasPrincipal := authctx.PrincipalFrom(ctx)
+	scoped := hasPrincipal && p.KeyID != "" && p.SubjectID == subjectID && p.HasSliceScope
+	member := false
+	if subjectID != "" {
+		memberCtx := ctx
+		if scoped {
+			memberCtx = authctx.WithPrincipal(ctx, authctx.Principal{SubjectID: subjectID})
+		}
+		if member, err = svckit.CanAuthorizeAccount(memberCtx, s.Auth, subjectID, account, authz.ActionRead); err != nil {
+			return nil, err
+		}
+	}
+	visibilityMode := "public"
+	switch {
+	case member:
+		visibilityMode = "all"
+	case subjectID != "":
+		visibilityMode = "visible"
+	}
+	if scoped && len(p.SliceIDs) == 0 {
+		return nil, nil
+	}
+	authorizer := authz.New(s.Auth)
+	var (
+		ids   []string
+		seen  = make(map[string]struct{})
+		after = ""
+	)
+	for {
+		batch, next, err := s.Slices.ListSorted(ctx, account, visibilityMode, subjectID, after, maxIssueAccountSliceBatch, true, "")
+		if err != nil {
+			return nil, svckit.GRPCError(err)
+		}
+		for _, sl := range batch {
+			if sl == nil || strings.TrimSpace(sl.GetId()) == "" {
+				continue
+			}
+			if scoped && (!p.AllowsSlice(sl.GetId()) || authorizer.Authorize(ctx, subjectID, sl, authz.ActionRead) != nil) {
+				continue
+			}
+			if _, dup := seen[sl.GetId()]; dup {
+				continue
+			}
+			seen[sl.GetId()] = struct{}{}
+			ids = append(ids, sl.GetId())
+		}
+		if next == "" {
+			break
+		}
+		after = next
+	}
+	return ids, nil
 }
 
 func (s *Service) UpdateIssue(ctx context.Context, req *corev1.UpdateIssueRequest) (*corev1.Issue, error) {

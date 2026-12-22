@@ -101,6 +101,9 @@ message ListIssuesRequest {
   string page_token = 7;
   // Filter by issue author (username, subject ID, or "@me").
   string author = 8;
+  // Optional account scope when slice is omitted. Lists issues across every
+  // slice in this account that the caller is authorized to read.
+  string account = 9;
 }
 
 message ListIssuesResponse {

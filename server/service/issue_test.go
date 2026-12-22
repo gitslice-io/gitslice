@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -196,5 +198,155 @@ func TestIssueLifecycleAndAutoCloseOnSubmit(t *testing.T) {
 	}
 	if after2.GetStatus() != "open" {
 		t.Fatalf("expected #2 (mentions only) to stay open, got %q", after2.GetStatus())
+	}
+}
+
+func TestListIssuesByAccountAggregatesAndEnforcesAuthz(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	alice := authctx.WithSubjectID(context.Background(), "user_alice")
+	bob := authctx.WithSubjectID(context.Background(), "user_bob")
+	anon := context.Background()
+
+	mem.AddPersonalAccount("user_alice", "alice")
+	mem.AddPersonalAccount("user_bob", "bob")
+	if err := mem.Auth.CreateOrganization(context.Background(), "issorg", []string{"user_alice"}, "user_alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.Auth.CreateOrganization(context.Background(), "otherissorg", []string{"user_alice"}, "user_alice"); err != nil {
+		t.Fatal(err)
+	}
+
+	pubSlice := mem.PutSlice(&corev1.SliceRef{Account: "issorg", Slice: "web"}, []string{"/issorg/web"}, "public")
+	privSlice := mem.PutSlice(&corev1.SliceRef{Account: "issorg", Slice: "secret"}, []string{"/issorg/secret"}, "private")
+	sharedSlice := mem.PutSlice(&corev1.SliceRef{Account: "issorg", Slice: "shared"}, []string{"/issorg/shared"}, "private")
+	otherSlice := mem.PutSlice(&corev1.SliceRef{Account: "otherissorg", Slice: "app"}, []string{"/otherissorg/app"}, "public")
+	if _, err := handlers.Slice.SetSliceMember(alice, &corev1.SetSliceMemberRequest{
+		Slice:    sharedSlice.Ref,
+		Username: "bob",
+		Role:     "reader",
+	}); err != nil {
+		t.Fatalf("SetSliceMember: %v", err)
+	}
+
+	create := func(sref *corev1.SliceRef, title string, labels ...string) *corev1.Issue {
+		t.Helper()
+		iss, err := handlers.Issue.CreateIssue(alice, &corev1.CreateIssueRequest{
+			Slice:  sref,
+			Title:  title,
+			Labels: labels,
+		})
+		if err != nil {
+			t.Fatalf("CreateIssue(%s): %v", title, err)
+		}
+		return iss
+	}
+
+	issPub := create(pubSlice.Ref, "Web layout bug", "bug")
+	issPriv := create(privSlice.Ref, "Secret audit task", "security")
+	_ = create(sharedSlice.Ref, "Shared feature request", "enhancement")
+	_ = create(otherSlice.Ref, "Other org issue", "bug")
+
+	closed := "closed"
+	if _, err := handlers.Issue.UpdateIssue(alice, &corev1.UpdateIssueRequest{
+		Id:     issPriv.GetId(),
+		Status: &closed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	titles := func(resp *corev1.ListIssuesResponse) []string {
+		out := make([]string, len(resp.GetIssues()))
+		for i, iss := range resp.GetIssues() {
+			out[i] = iss.GetTitle()
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	// Missing both slice and account is rejected.
+	if _, err := handlers.Issue.ListIssues(alice, &corev1.ListIssuesRequest{}); err == nil {
+		t.Fatal("expected error when both slice and account are empty")
+	}
+
+	// Member alice sees aggregated open & closed counts across issorg (excluding otherissorg).
+	allOpen, err := handlers.Issue.ListIssues(alice, &corev1.ListIssuesRequest{
+		Account: "issorg",
+		Status:  "open",
+	})
+	if err != nil {
+		t.Fatalf("ListIssues(alice, issorg, open): %v", err)
+	}
+	if allOpen.GetOpenCount() != 2 || allOpen.GetClosedCount() != 1 {
+		t.Fatalf("counts = (open=%d, closed=%d), want (2, 1)", allOpen.GetOpenCount(), allOpen.GetClosedCount())
+	}
+	if got := titles(allOpen); !slices.Equal(got, []string{"Shared feature request", "Web layout bug"}) {
+		t.Fatalf("alice open = %v", got)
+	}
+
+	allIssues, err := handlers.Issue.ListIssues(alice, &corev1.ListIssuesRequest{
+		Account: "issorg",
+		Status:  "all",
+	})
+	if err != nil {
+		t.Fatalf("ListIssues(alice, issorg, all): %v", err)
+	}
+	wantAll := []string{"Secret audit task", "Shared feature request", "Web layout bug"}
+	if got := titles(allIssues); !slices.Equal(got, wantAll) {
+		t.Fatalf("alice all = %v, want %v", got, wantAll)
+	}
+
+	// Label filter works across slices.
+	bugOnly, err := handlers.Issue.ListIssues(alice, &corev1.ListIssuesRequest{
+		Account: "issorg",
+		Status:  "all",
+		Label:   "bug",
+	})
+	if err != nil {
+		t.Fatalf("ListIssues(label=bug): %v", err)
+	}
+	if got := titles(bugOnly); !slices.Equal(got, []string{"Web layout bug"}) {
+		t.Fatalf("label=bug = %v", got)
+	}
+
+	// Anonymous caller sees ONLY public slice issues in issorg.
+	anonResp, err := handlers.Issue.ListIssues(anon, &corev1.ListIssuesRequest{
+		Account: "issorg",
+		Status:  "all",
+	})
+	if err != nil {
+		t.Fatalf("ListIssues(anon, issorg): %v", err)
+	}
+	if got := titles(anonResp); !slices.Equal(got, []string{"Web layout bug"}) {
+		t.Fatalf("anon = %v, want [Web layout bug]", got)
+	}
+
+	// Non-member bob sees public + shared slice issues, never private unshared secret slice.
+	bobResp, err := handlers.Issue.ListIssues(bob, &corev1.ListIssuesRequest{
+		Account: "issorg",
+		Status:  "all",
+	})
+	if err != nil {
+		t.Fatalf("ListIssues(bob, issorg): %v", err)
+	}
+	if got := titles(bobResp); !slices.Equal(got, []string{"Shared feature request", "Web layout bug"}) {
+		t.Fatalf("bob = %v", got)
+	}
+
+	// Slice-scoped API key restricts account-level ListIssues to only allowed slices.
+	scopedCtx := authctx.WithPrincipal(context.Background(), authctx.Principal{
+		SubjectID:     "user_alice",
+		KeyID:         "key_scoped",
+		HasSliceScope: true,
+		SliceIDs:      []string{pubSlice.Id},
+	})
+	scopedResp, err := handlers.Issue.ListIssues(scopedCtx, &corev1.ListIssuesRequest{
+		Account: "issorg",
+		Status:  "all",
+	})
+	if err != nil {
+		t.Fatalf("ListIssues(scoped): %v", err)
+	}
+	if len(scopedResp.GetIssues()) != 1 || scopedResp.GetIssues()[0].GetId() != issPub.GetId() {
+		t.Fatalf("scoped = %v, want only %s", titles(scopedResp), issPub.GetId())
 	}
 }
