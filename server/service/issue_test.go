@@ -170,6 +170,44 @@ func TestIssueLifecycleAndAutoCloseOnSubmit(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Verify CreateChangeset and GetChangeset return linked issues with "fixes" ordered before "mentions".
+	if len(cs.GetLinkedIssues()) != 2 ||
+		cs.GetLinkedIssues()[0].GetNumber() != 1 || cs.GetLinkedIssues()[0].GetRelation() != "fixes" || cs.GetLinkedIssues()[0].GetStatus() != "open" ||
+		cs.GetLinkedIssues()[1].GetNumber() != 2 || cs.GetLinkedIssues()[1].GetRelation() != "mentions" || cs.GetLinkedIssues()[1].GetStatus() != "open" {
+		t.Fatalf("unexpected linked issues on CreateChangeset: %+v", cs.GetLinkedIssues())
+	}
+	gotCS, err := handlers.Changeset.GetChangeset(alice, &corev1.GetChangesetRequest{ChangesetId: cs.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotCS.GetLinkedIssues()) != 2 ||
+		gotCS.GetLinkedIssues()[0].GetTitle() != "Crash on empty input" ||
+		gotCS.GetLinkedIssues()[0].GetSlice().GetAccount() != "labs" ||
+		gotCS.GetLinkedIssues()[0].GetSlice().GetSlice() != "app" ||
+		gotCS.GetLinkedIssues()[1].GetNumber() != 2 {
+		t.Fatalf("unexpected linked issues on GetChangeset: %+v", gotCS.GetLinkedIssues())
+	}
+
+	// Updating the description re-syncs and returns updated linked issues.
+	onlyFix1 := "Fixes #1"
+	updatedCS, err := handlers.Changeset.UpdateChangesetInfo(bob, &corev1.UpdateChangesetInfoRequest{
+		ChangesetId: cs.Id,
+		Description: &onlyFix1,
+	})
+	if err != nil {
+		t.Fatalf("UpdateChangesetInfo: %v", err)
+	}
+	if len(updatedCS.GetLinkedIssues()) != 1 || updatedCS.GetLinkedIssues()[0].GetNumber() != 1 {
+		t.Fatalf("expected only #1 after description update, got %+v", updatedCS.GetLinkedIssues())
+	}
+	restoreDesc := "Fixes #1\nRelated to #2"
+	if _, err := handlers.Changeset.UpdateChangesetInfo(bob, &corev1.UpdateChangesetInfoRequest{
+		ChangesetId: cs.Id,
+		Description: &restoreDesc,
+	}); err != nil {
+		t.Fatalf("UpdateChangesetInfo restore: %v", err)
+	}
+
 	// Verify #1 shows the linked draft changeset.
 	got1, err := handlers.Issue.GetIssue(alice, &corev1.GetIssueRequest{Slice: sliceRef, Number: 1})
 	if err != nil {
@@ -198,6 +236,17 @@ func TestIssueLifecycleAndAutoCloseOnSubmit(t *testing.T) {
 	}
 	if after2.GetStatus() != "open" {
 		t.Fatalf("expected #2 (mentions only) to stay open, got %q", after2.GetStatus())
+	}
+
+	// GetChangeset after submit reflects #1 closed and #2 open.
+	afterCS, err := handlers.Changeset.GetChangeset(alice, &corev1.GetChangesetRequest{ChangesetId: cs.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterCS.GetLinkedIssues()) != 2 ||
+		afterCS.GetLinkedIssues()[0].GetStatus() != "closed" ||
+		afterCS.GetLinkedIssues()[1].GetStatus() != "open" {
+		t.Fatalf("unexpected linked issues after submit: %+v", afterCS.GetLinkedIssues())
 	}
 }
 

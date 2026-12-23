@@ -124,6 +124,19 @@ message Changeset {
   // Number of distinct reviewers whose latest formal review on the current
   // patchset requested changes.
   int32 changes_requested_count = 38;
+  // Issues linked to this changeset via "#N" or "Fixes #N" references.
+  repeated ChangesetLinkedIssue linked_issues = 39;
+}
+
+message ChangesetLinkedIssue {
+  string issue_id = 1;
+  SliceRef slice = 2;
+  int64 number = 3;
+  string title = 4;
+  // "open" or "closed".
+  string status = 5;
+  // "fixes" or "mentions".
+  string relation = 6;
 }
 
 message ChangesetCheckSummary {

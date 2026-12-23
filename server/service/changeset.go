@@ -88,6 +88,7 @@ func (s *ChangesetService) CreateChangeset(ctx context.Context, req *corev1.Crea
 		return nil, grpcError(err)
 	}
 	s.syncChangesetIssueLinks(ctx, slice.GetId(), cs)
+	s.populateLinkedIssues(ctx, subjectID, cs)
 	s.recordAutomationRunChangeset(ctx, cs.GetId())
 	if err := s.resolveAuthors(ctx, cs); err != nil {
 		return nil, grpcError(err)
@@ -646,6 +647,7 @@ func (s *ChangesetService) UpdateChangesetInfo(ctx context.Context, req *corev1.
 	}
 	storage.PopulateChangesetHandles(updated)
 	s.populateExternalPRs(ctx, updated)
+	s.populateLinkedIssues(ctx, subjectID, updated)
 	if err := s.resolveAuthors(ctx, updated); err != nil {
 		return nil, grpcError(err)
 	}
@@ -898,6 +900,7 @@ func (s *ChangesetService) getAuthorizedChangeset(ctx context.Context, subjectID
 	s.populateCheckSummaries(ctx, cs)
 	s.populateReviewSummaries(ctx, cs)
 	s.populateExternalPRs(ctx, cs)
+	s.populateLinkedIssues(ctx, subjectID, cs)
 	if err := s.resolveAuthors(ctx, cs); err != nil {
 		return nil, grpcError(err)
 	}

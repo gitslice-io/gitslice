@@ -579,6 +579,44 @@ func (s *IssueStore) SyncChangesetIssueLinks(ctx context.Context, sliceID, chang
 	})
 }
 
+func (s *IssueStore) ListLinkedIssuesForChangeset(ctx context.Context, changesetID string) ([]*corev1.ChangesetLinkedIssue, error) {
+	changesetID = strings.TrimSpace(changesetID)
+	if changesetID == "" {
+		return nil, nil
+	}
+	rows, err := s.readDB().QueryContext(ctx, `
+		select i.id, i.account, i.slice_name, i.number, i.title, i.status, l.relation
+		from issue_changeset_links l
+		join issues i on i.id = l.issue_id
+		where l.changeset_id = $1
+		order by case when l.relation = 'fixes' then 0 else 1 end, i.number asc, i.id asc
+	`, changesetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*corev1.ChangesetLinkedIssue
+	for rows.Next() {
+		var id, account, sliceName, title, status, relation string
+		var number int64
+		if err := rows.Scan(&id, &account, &sliceName, &number, &title, &status, &relation); err != nil {
+			return nil, err
+		}
+		out = append(out, &corev1.ChangesetLinkedIssue{
+			IssueId:  id,
+			Slice:    &corev1.SliceRef{Account: account, Slice: sliceName},
+			Number:   number,
+			Title:    title,
+			Status:   status,
+			Relation: relation,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *IssueStore) CloseFixedIssuesForChangeset(ctx context.Context, changesetID, actorSubjectID string) ([]*corev1.Issue, error) {
 	changesetID = strings.TrimSpace(changesetID)
 	if changesetID == "" {

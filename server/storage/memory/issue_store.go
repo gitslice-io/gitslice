@@ -308,6 +308,55 @@ func (s *IssueStore) SyncChangesetIssueLinks(_ context.Context, sliceID, changes
 	return nil
 }
 
+func (s *IssueStore) ListLinkedIssuesForChangeset(_ context.Context, changesetID string) ([]*corev1.ChangesetLinkedIssue, error) {
+	changesetID = strings.TrimSpace(changesetID)
+	if changesetID == "" {
+		return nil, nil
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	var out []*corev1.ChangesetLinkedIssue
+	for _, link := range s.b.issueLinks {
+		if link.changesetID != changesetID {
+			continue
+		}
+		rec := s.b.issues[link.issueID]
+		if rec == nil || rec.issue == nil {
+			continue
+		}
+		var sliceRef *corev1.SliceRef
+		if rec.issue.Slice != nil {
+			sliceRef = proto.Clone(rec.issue.Slice).(*corev1.SliceRef)
+		}
+		out = append(out, &corev1.ChangesetLinkedIssue{
+			IssueId:  rec.issue.Id,
+			Slice:    sliceRef,
+			Number:   rec.issue.Number,
+			Title:    rec.issue.Title,
+			Status:   rec.issue.Status,
+			Relation: link.relation,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ri := 1
+		if out[i].Relation == "fixes" {
+			ri = 0
+		}
+		rj := 1
+		if out[j].Relation == "fixes" {
+			rj = 0
+		}
+		if ri != rj {
+			return ri < rj
+		}
+		if out[i].Number != out[j].Number {
+			return out[i].Number < out[j].Number
+		}
+		return out[i].IssueId < out[j].IssueId
+	})
+	return out, nil
+}
+
 func (s *IssueStore) CloseFixedIssuesForChangeset(_ context.Context, changesetID, actorSubjectID string) ([]*corev1.Issue, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()

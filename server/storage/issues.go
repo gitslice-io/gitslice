@@ -85,5 +85,6 @@ type IssueStore interface {
 	CreateIssueComment(ctx context.Context, issueID, authorSubjectID, body string) (*corev1.IssueComment, error)
 	ListIssueComments(ctx context.Context, issueID string) ([]*corev1.IssueComment, error)
 	SyncChangesetIssueLinks(ctx context.Context, sliceID, changesetID string, links []IssueRefLink) error
+	ListLinkedIssuesForChangeset(ctx context.Context, changesetID string) ([]*corev1.ChangesetLinkedIssue, error)
 	CloseFixedIssuesForChangeset(ctx context.Context, changesetID, actorSubjectID string) ([]*corev1.Issue, error)
 }

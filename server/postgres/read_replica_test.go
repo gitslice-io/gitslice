@@ -534,6 +534,12 @@ func TestReadReplicaOffloading(t *testing.T) {
 			}
 		})
 
+		assertReadOnly(t, "IssueStore.ListLinkedIssuesForChangeset", 1, func() {
+			if _, err := store.ListLinkedIssuesForChangeset(ctx, "cs_1"); err != nil {
+				t.Fatalf("ListLinkedIssuesForChangeset: %v", err)
+			}
+		})
+
 		// ClaimIssue write + read-back must stay strictly on primary.
 		primary.setHandler(func(query string, _ []driver.Value) (driver.Rows, bool) {
 			if strings.Contains(query, "from issues i") {
