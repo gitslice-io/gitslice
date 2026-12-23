@@ -480,3 +480,145 @@ func TestClient_ErrorClassificationAndValidation(t *testing.T) {
 		t.Fatalf("503 should return ErrEdgeUnavailable with ShouldFallback=true, got %v", err)
 	}
 }
+
+func TestClient_SingleFlightLeaderCancelDoesNotFailPeers(t *testing.T) {
+	blobData := []byte("leader-cancel-peer-succeeds")
+	blobID := objectid.RawContentHash(blobData)
+
+	mintStarted := make(chan struct{})
+	releaseMint := make(chan struct{})
+	var mintCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/objects/token":
+			if mintCalls.Add(1) == 1 {
+				close(mintStarted)
+				<-releaseMint
+			}
+			_ = json.NewEncoder(w).Encode(mintTokenResponse{
+				Token:      "shared-edge-tok",
+				TTLSeconds: 600,
+			})
+		case "/v1/objects/blobs/" + blobID:
+			if r.Header.Get("Authorization") != "Bearer shared-edge-tok" {
+				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write(blobData)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := New(Config{
+		EdgeBaseURL: srv.URL,
+		AuthToken:   "user-jwt",
+		Account:     "sunny",
+		Slice:       "neo",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// Start leader caller and wait until mint HTTP request is in flight.
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderErrCh := make(chan error, 1)
+	go func() {
+		_, err := client.GetBlob(leaderCtx, blobID)
+		leaderErrCh <- err
+	}()
+	<-mintStarted
+
+	// Launch uncanceled peers that coalesce onto the same refresh flight.
+	const numPeers = 4
+	peerErrs := make(chan error, numPeers)
+	for i := 0; i < numPeers; i++ {
+		go func() {
+			got, err := client.GetBlob(context.Background(), blobID)
+			if err != nil {
+				peerErrs <- err
+				return
+			}
+			if !bytes.Equal(got, blobData) {
+				peerErrs <- errors.New("payload mismatch")
+				return
+			}
+			peerErrs <- nil
+		}()
+	}
+
+	// Cancel the leader BEFORE releasing the mint response.
+	cancelLeader()
+	if err := <-leaderErrCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("leader err = %v, want context.Canceled", err)
+	}
+
+	// Release the in-flight mint: all uncanceled peers MUST succeed with 1 total mint!
+	close(releaseMint)
+	for i := 0; i < numPeers; i++ {
+		if err := <-peerErrs; err != nil {
+			t.Fatalf("coalesced peer %d failed after leader cancel: %v", i, err)
+		}
+	}
+	if got := mintCalls.Load(); got != 1 {
+		t.Fatalf("mintCalls = %d, want 1", got)
+	}
+}
+
+func TestClient_CompressedErrorAndMintBodies(t *testing.T) {
+	blobID := "sha256:" + strings.Repeat("2", 64)
+
+	// Zstd-compressed 200 MintToken + zstd-compressed 403 GetBlob error body.
+	srvZstd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/objects/token":
+			raw, _ := json.Marshal(mintTokenResponse{Token: "zstd-tok", TTLSeconds: 600})
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "zstd")
+			_, _ = w.Write(compressZstd(t, raw))
+		case "/v1/objects/blobs/" + blobID:
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "zstd")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write(compressZstd(t, []byte(`{"error":"blob is not accessible with this token"}`)))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srvZstd.Close()
+
+	cZstd, err := New(Config{EdgeBaseURL: srvZstd.URL, AuthToken: "jwt", Account: "sunny", Slice: "neo"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, err = cZstd.GetBlob(context.Background(), blobID)
+	if !errors.Is(err, ErrForbidden) {
+		t.Fatalf("zstd 403 err = %v, want ErrForbidden", err)
+	}
+	if !strings.Contains(err.Error(), "blob is not accessible with this token") {
+		t.Fatalf("zstd 403 error message not decoded cleanly: %q", err.Error())
+	}
+
+	// Gzip-compressed 401 MintToken error body.
+	srvGzip := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write(compressGzip(t, []byte(`{"error":"invalid bearer token"}`)))
+	}))
+	defer srvGzip.Close()
+
+	cGzip, err := New(Config{EdgeBaseURL: srvGzip.URL, AuthToken: "jwt", Account: "sunny", Slice: "neo"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, err = cGzip.GetBlob(context.Background(), blobID)
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("gzip 401 err = %v, want ErrUnauthorized", err)
+	}
+	if !strings.Contains(err.Error(), "invalid bearer token") {
+		t.Fatalf("gzip 401 error message not decoded cleanly: %q", err.Error())
+	}
+}

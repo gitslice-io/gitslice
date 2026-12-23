@@ -24,7 +24,6 @@ import (
 	"gitslice.io/gitslice/core/objectstore/packed"
 	"gitslice.io/gitslice/core/treestore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/server/internal/edgefetch"
 	"gitslice.io/gitslice/server/service"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
@@ -758,12 +757,12 @@ func TestMountEdgeReadRoutes(t *testing.T) {
 	}
 }
 
-func TestEdgeRead_EndToEndWithEdgeFetchClient(t *testing.T) {
+func TestEdgeRead_EndToEndWithEdgeClient(t *testing.T) {
 	f := newEdgeTestFixture(t, nil)
 	srv := httptest.NewServer(f.handler)
 	defer srv.Close()
 
-	client, err := edgefetch.New(edgefetch.Config{
+	client, err := edgeclient.New(edgeclient.Config{
 		EdgeBaseURL: srv.URL,
 		AuthToken:   f.bobToken,
 		Account:     "sunny",
@@ -772,7 +771,7 @@ func TestEdgeRead_EndToEndWithEdgeFetchClient(t *testing.T) {
 		Now:         func() time.Time { return f.now },
 	})
 	if err != nil {
-		t.Fatalf("edgefetch.New: %v", err)
+		t.Fatalf("edgeclient.New: %v", err)
 	}
 
 	// Single blob (zstd-compressed on wire, SHA-256 verified by client).
@@ -803,10 +802,10 @@ func TestEdgeRead_EndToEndWithEdgeFetchClient(t *testing.T) {
 	}
 
 	// Cross-slice isolation end-to-end: private secret blob & tree denied with 403 (not fallback).
-	if _, err := client.GetBlob(context.Background(), f.secBlobHash); err == nil || edgefetch.ShouldFallback(err) {
+	if _, err := client.GetBlob(context.Background(), f.secBlobHash); err == nil || edgeclient.ShouldFallback(err) {
 		t.Fatalf("expected non-fallback 403 for private blob, got %v", err)
 	}
-	if _, _, err := client.GetTree(context.Background(), f.secTreeID); err == nil || edgefetch.ShouldFallback(err) {
+	if _, _, err := client.GetTree(context.Background(), f.secTreeID); err == nil || edgeclient.ShouldFallback(err) {
 		t.Fatalf("expected non-fallback 403 for private tree, got %v", err)
 	}
 }

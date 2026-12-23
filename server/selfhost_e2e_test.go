@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"gitslice.io/gitslice/contracts/edgeclient"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/core/objectstore/filesystem"
@@ -31,7 +32,6 @@ import (
 	"gitslice.io/gitslice/server/internal/auth/oidc"
 	"gitslice.io/gitslice/server/internal/commitgraph"
 	"gitslice.io/gitslice/server/internal/derived"
-	"gitslice.io/gitslice/server/internal/edgefetch"
 	"gitslice.io/gitslice/server/service"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
@@ -172,7 +172,7 @@ func TestSelfHostedDeployRoutingConfigs(t *testing.T) {
 //     3. Authenticated ConnectRPC (AuthService/GetAuthStatus & RepositoryService/
 //     ReadTrees with x-gitslice-priority: interactive)
 //     4. Immutable /v1/objects/* data plane via both raw HTTP and the real
-//     edgefetch.Client (token mint, single/batch blobs & trees, zstd/gzip,
+//     edgeclient.Client (token mint, single/batch blobs & trees, zstd/gzip,
 //     SHA-256 verification, immutable Cache-Control, ETag/304, cross-slice 403)
 //     5. Derived data (fsnodes & skeleton_manifests) + IdDag commit graph queries
 //     6. POST /auth/oidc/logout -> immediate session revocation across ConnectRPC,
@@ -1032,7 +1032,7 @@ func TestSelfHostedSingleHostEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected ReadTrees response: %+v (%s)", rtResp, string(rtBytes))
 	}
 
-	// Step 4: Verify single-host /v1/objects/* routing, headers, and real edgefetch.Client.
+	// Step 4: Verify single-host /v1/objects/* routing, headers, and real edgeclient.Client.
 	unauthResp, err := http.Get(singleHostProxy.URL + "/v1/objects/blobs/" + readmeHash)
 	if err != nil {
 		t.Fatalf("GET unauth blob: %v", err)
@@ -1043,7 +1043,7 @@ func TestSelfHostedSingleHostEndToEnd(t *testing.T) {
 		t.Fatalf("unauth /v1/objects/blobs/* = %d %q, want 401 JSON (not web 404)", unauthResp.StatusCode, string(unauthBody))
 	}
 
-	efClient, err := edgefetch.New(edgefetch.Config{
+	efClient, err := edgeclient.New(edgeclient.Config{
 		EdgeBaseURL: singleHostProxy.URL,
 		AuthToken:   sessionToken,
 		Account:     "corp",
@@ -1051,31 +1051,31 @@ func TestSelfHostedSingleHostEndToEnd(t *testing.T) {
 		CommitID:    commitID,
 	})
 	if err != nil {
-		t.Fatalf("edgefetch.New: %v", err)
+		t.Fatalf("edgeclient.New: %v", err)
 	}
 
 	gotBig, err := efClient.GetBlob(ctx, bigHash)
 	if err != nil || !bytes.Equal(gotBig, bigBytes) {
-		t.Fatalf("edgefetch.GetBlob(big) err=%v len=%d", err, len(gotBig))
+		t.Fatalf("edgeclient.GetBlob(big) err=%v len=%d", err, len(gotBig))
 	}
 	gotTree, _, err := efClient.GetTree(ctx, appEntry.TreeID)
 	if err != nil || gotTree.Version != "gitslice.tree.v1" || len(gotTree.Entries) != 2 {
-		t.Fatalf("edgefetch.GetTree(/corp/app) err=%v node=%+v", err, gotTree)
+		t.Fatalf("edgeclient.GetTree(/corp/app) err=%v node=%+v", err, gotTree)
 	}
 	gotBlobs, missingBlobs, err := efClient.GetBlobsBatch(ctx, []string{readmeHash, bigHash})
 	if err != nil || len(missingBlobs) != 0 || !bytes.Equal(gotBlobs[readmeHash], readmeBytes) || !bytes.Equal(gotBlobs[bigHash], bigBytes) {
-		t.Fatalf("edgefetch.GetBlobsBatch err=%v missing=%v", err, missingBlobs)
+		t.Fatalf("edgeclient.GetBlobsBatch err=%v missing=%v", err, missingBlobs)
 	}
 	gotTrees, missingTrees, err := efClient.GetTreesBatch(ctx, []string{appEntry.TreeID, srcEntry.TreeID})
 	if err != nil || len(missingTrees) != 0 || len(gotTrees) != 2 {
-		t.Fatalf("edgefetch.GetTreesBatch err=%v missing=%v len=%d", err, missingTrees, len(gotTrees))
+		t.Fatalf("edgeclient.GetTreesBatch err=%v missing=%v len=%d", err, missingTrees, len(gotTrees))
 	}
 
 	// Cross-slice isolation: private slice owned by another account must be denied (403, not fallback).
-	if _, err := efClient.GetBlob(ctx, secretHash); err == nil || edgefetch.ShouldFallback(err) {
+	if _, err := efClient.GetBlob(ctx, secretHash); err == nil || edgeclient.ShouldFallback(err) {
 		t.Fatalf("expected non-fallback 403 for cross-slice blob, got %v", err)
 	}
-	if _, _, err := efClient.GetTree(ctx, vaultEntry.TreeID); err == nil || edgefetch.ShouldFallback(err) {
+	if _, _, err := efClient.GetTree(ctx, vaultEntry.TreeID); err == nil || edgeclient.ShouldFallback(err) {
 		t.Fatalf("expected non-fallback 403 for cross-slice tree, got %v", err)
 	}
 
