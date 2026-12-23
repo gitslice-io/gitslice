@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"gitslice.io/gitslice/contracts/secretmask"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestClaudeMultiFeatureSessionStrictScoping(t *testing.T) {
@@ -376,5 +378,105 @@ func TestAutoDiscoveryRejectsAncestorCWDStaleAndUnrelatedSessionsAndFindsNestedJ
 	}
 	if len(scoped.Turns) != 2 || scoped.Turns[1].Model != "gemini-3-pro" {
 		t.Fatalf("unexpected turns: %+v", scoped.Turns)
+	}
+}
+
+func TestSummarizeToolInputAndAttachRequestPreserveValidUTF8(t *testing.T) {
+	// Place a 3-byte em-dash ("—", 0xe2 0x80 0x94) straddling the 240-byte
+	// truncation boundary so naive s[:240] byte slicing would split the rune.
+	cmdStr := strings.Repeat("a", 239) + "— trailing details after em-dash"
+	got := summarizeToolInput("run_command", map[string]any{"CommandLine": cmdStr})
+	if !utf8.ValidString(got) {
+		t.Fatalf("summarizeToolInput produced invalid UTF-8: %q", got)
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Fatalf("expected truncated summary with ellipsis, got %q", got)
+	}
+
+	// JSON fallback path with a multi-byte rune straddling byte 240.
+	fallbackVal := strings.Repeat("b", 230) + "– more unicode —"
+	fallbackGot := summarizeToolInput("custom_tool", map[string]any{"payload": fallbackVal})
+	if !utf8.ValidString(fallbackGot) {
+		t.Fatalf("summarizeToolInput JSON fallback produced invalid UTF-8: %q", fallbackGot)
+	}
+	if !strings.HasSuffix(fallbackGot, "…") {
+		t.Fatalf("expected truncated fallback summary with ellipsis, got %q", fallbackGot)
+	}
+
+	// End-to-end AGY transcript containing a tool call whose CommandLine has
+	// multi-byte UTF-8 right at byte 240 must marshal via protobuf cleanly.
+	tmp := t.TempDir()
+	agyDir := filepath.Join(tmp, "brain", "conv-utf8", ".system_generated", "logs")
+	if err := os.MkdirAll(agyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyPath := filepath.Join(agyDir, "transcript.jsonl")
+	agyData := strings.Join([]string{
+		`{"id":"s1","role":"user","content":"Run daily review","timestamp":"2026-12-22T13:00:00Z"}`,
+		`{"id":"s2","role":"model","model":"gemini-4-neon-high","content":"Filed feedback.","tool_calls":[{"name":"run_command","args":{"CommandLine":"` + cmdStr + `"}}],"timestamp":"2026-12-22T13:05:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(agyPath, []byte(agyData), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scoped, err := ExtractScopedSlice(ExtractOptions{Harness: "agy", TranscriptPath: agyPath})
+	if err != nil {
+		t.Fatalf("ExtractScopedSlice: %v", err)
+	}
+	req := scoped.ToAttachRequest("cs_1", "ps_1")
+	if _, err := proto.Marshal(req); err != nil {
+		t.Fatalf("proto.Marshal(AGY ToAttachRequest) failed: %v", err)
+	}
+
+	// Codex custom_tool_call raw string truncation at byte 240 must also remain valid UTF-8.
+	codexPath := filepath.Join(tmp, "rollout-utf8.jsonl")
+	rawPatch := "*** Begin Patch\n*** Update File: a.go\n" + strings.Repeat("x", 205) + "— utf8 boundary\n*** End Patch"
+	codexData := strings.Join([]string{
+		`{"type":"session_meta","timestamp":"2026-12-22T13:00:00Z","payload":{"id":"codex_utf8","cli_version":"0.48.0","cwd":"` + filepath.ToSlash(tmp) + `"}}`,
+		`{"type":"event_msg","id":"e1","timestamp":"2026-12-22T13:00:01Z","payload":{"type":"user_message","message":"Patch a.go"}}`,
+		`{"type":"response_item","id":"e2","timestamp":"2026-12-22T13:00:02Z","payload":{"type":"custom_tool_call","call_id":"c1","name":"apply_patch","input":"` + strings.ReplaceAll(rawPatch, "\n", `\n`) + `"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(codexPath, []byte(codexData), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	codexScoped, err := ExtractScopedSlice(ExtractOptions{WorkspaceRoot: tmp, Harness: "codex", TranscriptPath: codexPath, AffectedPaths: []string{"a.go"}})
+	if err != nil {
+		t.Fatalf("ExtractScopedSlice(codex): %v", err)
+	}
+	if _, err := proto.Marshal(codexScoped.ToAttachRequest("cs_2", "ps_2")); err != nil {
+		t.Fatalf("proto.Marshal(Codex ToAttachRequest) failed: %v", err)
+	}
+
+	// Direct invalid UTF-8 bytes in ScopedSlice or stdin must be sanitized by ToAttachRequest.
+	dirty := &ScopedSlice{
+		Harness:           "agy",
+		ExternalSessionID: "sess-\xff",
+		Mode:              "full",
+		Turns: []Turn{{
+			Role:     "assistant",
+			Content:  "bad bytes: \xe2\x80 end",
+			Thinking: "thought \xfe",
+			ToolCalls: []ToolCall{{
+				Name:    "run_command",
+				Path:    "a/\xff.go",
+				Summary: "cmd \xc3\x28",
+				Output:  "out \x80\x81",
+			}},
+		}},
+	}
+	dirtyReq := dirty.ToAttachRequest("cs_3", "ps_3")
+	if _, err := proto.Marshal(dirtyReq); err != nil {
+		t.Fatalf("proto.Marshal(dirty ToAttachRequest) failed: %v", err)
+	}
+	if !utf8.ValidString(dirtyReq.GetTurns()[0].GetContent()) || !utf8.ValidString(dirtyReq.GetTurns()[0].GetToolCalls()[0].GetSummary()) {
+		t.Fatalf("expected sanitized UTF-8 in proto request, got %+v", dirtyReq)
+	}
+
+	// Raw non-UTF-8 stdin must also marshal cleanly.
+	stdinScoped, err := ExtractFromReader(strings.NewReader("summary with broken utf8: \xe2\x80 done"), ReaderExtractOptions{Harness: "agy"})
+	if err != nil {
+		t.Fatalf("ExtractFromReader: %v", err)
+	}
+	if _, err := proto.Marshal(stdinScoped.ToAttachRequest("cs_4", "ps_4")); err != nil {
+		t.Fatalf("proto.Marshal(stdin ToAttachRequest) failed: %v", err)
 	}
 }

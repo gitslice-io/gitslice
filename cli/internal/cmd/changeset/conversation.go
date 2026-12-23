@@ -6,6 +6,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
@@ -482,8 +483,15 @@ func printAttachConversationPreview(w io.Writer, label string, out AttachConvers
 	}
 	for i, turn := range scoped.Turns {
 		snippet := strings.ReplaceAll(strings.TrimSpace(turn.Content), "\n", " ")
+		if !utf8.ValidString(snippet) {
+			snippet = strings.ToValidUTF8(snippet, "\uFFFD")
+		}
 		if len(snippet) > 96 {
-			snippet = snippet[:93] + "..."
+			cut := 93
+			for cut > 0 && !utf8.RuneStart(snippet[cut]) {
+				cut--
+			}
+			snippet = snippet[:cut] + "..."
 		}
 		meta := turn.Role
 		if turn.Model != "" {

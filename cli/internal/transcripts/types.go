@@ -7,6 +7,7 @@ package transcripts
 import (
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"gitslice.io/gitslice/contracts/secretmask"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -113,44 +114,53 @@ type ScopedSlice struct {
 	Turns             []Turn   `json:"turns"`
 }
 
-// ToAttachRequest converts a ScopedSlice into the protobuf RPC request.
+func sanitizeUTF8(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	return strings.ToValidUTF8(s, "\uFFFD")
+}
+
+// ToAttachRequest converts a ScopedSlice into the protobuf RPC request,
+// sanitizing all string fields to valid UTF-8 so gRPC protobuf marshaling
+// never rejects a transcript containing broken UTF-8 sequences.
 func (s *ScopedSlice) ToAttachRequest(changesetID, patchsetID string) *corev1.AttachPatchsetConversationRequest {
 	turns := make([]*corev1.ConversationTurn, 0, len(s.Turns))
 	for i, t := range s.Turns {
 		calls := make([]*corev1.ConversationToolCall, 0, len(t.ToolCalls))
 		for _, tc := range t.ToolCalls {
 			calls = append(calls, &corev1.ConversationToolCall{
-				Name:    tc.Name,
-				Path:    tc.Path,
-				Summary: tc.Summary,
-				Output:  tc.Output,
+				Name:    sanitizeUTF8(tc.Name),
+				Path:    sanitizeUTF8(tc.Path),
+				Summary: sanitizeUTF8(tc.Summary),
+				Output:  sanitizeUTF8(tc.Output),
 				IsError: tc.IsError,
 			})
 		}
 		turns = append(turns, &corev1.ConversationTurn{
 			Index:         int32(i),
-			Role:          t.Role,
-			Timestamp:     t.Timestamp,
-			Model:         t.Model,
-			Provider:      t.Provider,
-			Content:       t.Content,
-			Thinking:      t.Thinking,
+			Role:          sanitizeUTF8(t.Role),
+			Timestamp:     sanitizeUTF8(t.Timestamp),
+			Model:         sanitizeUTF8(t.Model),
+			Provider:      sanitizeUTF8(t.Provider),
+			Content:       sanitizeUTF8(t.Content),
+			Thinking:      sanitizeUTF8(t.Thinking),
 			ToolCalls:     calls,
 			InputTokens:   t.InputTokens,
 			OutputTokens:  t.OutputTokens,
-			SourceEventId: t.EventID,
+			SourceEventId: sanitizeUTF8(t.EventID),
 		})
 	}
 	return &corev1.AttachPatchsetConversationRequest{
-		ChangesetId:       changesetID,
-		PatchsetId:        patchsetID,
-		Harness:           s.Harness,
-		HarnessVersion:    s.HarnessVersion,
-		ExternalSessionId: s.ExternalSessionID,
-		Mode:              s.Mode,
+		ChangesetId:       sanitizeUTF8(changesetID),
+		PatchsetId:        sanitizeUTF8(patchsetID),
+		Harness:           sanitizeUTF8(s.Harness),
+		HarnessVersion:    sanitizeUTF8(s.HarnessVersion),
+		ExternalSessionId: sanitizeUTF8(s.ExternalSessionID),
+		Mode:              sanitizeUTF8(s.Mode),
 		Redacted:          s.Redacted,
-		StartCursor:       s.StartCursor,
-		EndCursor:         s.EndCursor,
+		StartCursor:       sanitizeUTF8(s.StartCursor),
+		EndCursor:         sanitizeUTF8(s.EndCursor),
 		Turns:             turns,
 	}
 }

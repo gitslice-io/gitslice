@@ -232,10 +232,7 @@ func parseCodexTranscriptWithFloor(path string, floor *CursorPoint) (*SessionTra
 				}
 				summary := summarizeToolInput(name, input)
 				if summary == "" && rawArgStr != "" {
-					summary = rawArgStr
-					if len(summary) > 240 {
-						summary = summary[:240] + "…"
-					}
+					summary = truncateUTF8(rawArgStr, 240, "…")
 				}
 				tc := ToolCall{
 					Name:    name,

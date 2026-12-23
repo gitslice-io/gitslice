@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 var sessionMetaMarker = []byte(`"session_meta"`)
@@ -153,26 +154,38 @@ func extractToolInputPath(input map[string]any) string {
 	return ""
 }
 
+// truncateUTF8 shortens s to at most maxBytes bytes without splitting a
+// multi-byte UTF-8 rune, appending suffix when truncation occurs.
+func truncateUTF8(s string, maxBytes int, suffix string) string {
+	s = sanitizeUTF8(s)
+	if maxBytes <= 0 {
+		if s == "" {
+			return ""
+		}
+		return suffix
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + suffix
+}
+
 func summarizeToolInput(name string, input map[string]any) string {
 	if input == nil {
 		return ""
 	}
 	for _, key := range []string{"command", "CommandLine", "cmd", "query", "pattern", "description", "file_path", "path", "Path"} {
 		if v, ok := input[key].(string); ok && strings.TrimSpace(v) != "" {
-			s := strings.TrimSpace(v)
-			if len(s) > 240 {
-				s = s[:240] + "…"
-			}
-			return s
+			return truncateUTF8(strings.TrimSpace(v), 240, "…")
 		}
 	}
 	// Fall back to compact JSON for small inputs.
 	if b, err := json.Marshal(input); err == nil && len(b) > 2 {
-		s := string(b)
-		if len(s) > 240 {
-			s = s[:240] + "…"
-		}
-		return s
+		return truncateUTF8(string(b), 240, "…")
 	}
 	return ""
 }
