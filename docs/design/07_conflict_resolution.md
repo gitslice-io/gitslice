@@ -148,7 +148,7 @@ through required checks.
 The write-path correctness boundary is submit admission, not final root
 publication. Admission uses a durable `path_heads` table that represents the
 latest accepted logical state for each touched path. This can be ahead of
-`refs/global/main` while accepted changes are waiting for batch publication.
+`refs/accounts/<account>/main` (or legacy `refs/global/main`) while accepted changes are waiting for batch publication.
 
 For one changeset, submit admission runs:
 
@@ -180,7 +180,7 @@ definitely missing. This prevents a stale update from passing just because the
 delete has not yet been published to the root/ref.
 
 After admission, the change is accepted but not yet visible through root-based
-reads, Git projection, or `refs/global/main`. Clients that need synchronous UX
+reads, Git projection, or `refs/accounts/<account>/main`. Clients that need synchronous UX
 (`gs submit` default) wait until the publisher marks the changeset `submitted`.
 
 ## 6. Batched Async Publish

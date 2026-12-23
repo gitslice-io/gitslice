@@ -15,9 +15,10 @@ operational runbooks, reusable templates, and multi-step pipelines:
   `checks:` sections, plus optional `<dir>/.gitslice/automations/*.yaml` split
   files). Changes anywhere under that folder cascade up to the account root,
   just like `owners:` and folder-scoped secrets ([33_secrets.md](33_secrets.md)).
-- Five action types share one engine, run log, and security model: `http`,
+- Six action types share one engine, run log, and security model: `http`,
   `worker` (Cloudflare Dynamic Workers), `bash` (Cloudflare Containers,
-  slice/account CI daemon pools, or `runs_on` automation agents), `uses`
+  slice/account CI daemon pools, or `runs_on` automation agents), `agent`
+  (Bring-Your-Own-Agent sandboxed runner execution), `uses`
   (standalone reusable template files outside `.gitslice/`), and `steps`
   (multi-step pipelines).
 - Patchset **Checks** (`CheckRun`) are the pass/fail verdict and submit gate
@@ -100,7 +101,7 @@ automations:
 | `services` | no | Named sidecar container specs (`image`, `env`, `ports`, `command`, `ready`) referenced by `action.bash.services` (shared with sibling `.gitslice/automations/*.yaml` split files). |
 | `automations` | yes | Map of local name (`[a-zA-Z0-9_-]+`) to spec. Qualified ID is `<dir>/<name>` (or `<name>` at account root). |
 | `description` | no | Human description shown in CLI and folder Policy drawer. |
-| `on` | yes | Events (`push`, `tag.created`, `changeset.*`, `check_run.completed`), `manual`, `call` (reusable template), or `schedule`. |
+| `on` | yes | Events (`push`, `tag.created`, `changeset.*` including `changeset.mirrored`, `check_run.completed`, `issue.*`), `manual`, `call` (reusable template), `schedule`, or `webhook`. |
 | `required` | no | Marks a changeset-triggered automation as a required submit gate; defaults `checks: [<name>]` and `checkout: folder` on `action.bash`. |
 | `paths` | no | Globs relative to the defining folder or `/`-absolute, with `!` exclusions. Empty ⇒ any change under the folder. |
 | `changes` | no | File change kinds (`added`, `modified`, `deleted`, `moved`). Default: all. |
@@ -116,7 +117,7 @@ automations:
 | `concurrency_group` | no | Account-wide named lock shared across automations (e.g. `prod-server` for deploy + rollback). Runs one at a time; defaults to `serial` (oldest first), or accepts `collapse-queued` (`trigger_runs.concurrency_group`). |
 | `timeout` | no | Run deadline. Worker callback wait: default `1h`, max `7d`. Cloud bash: default `5m`, max `15m`. Daemon container bash: default `15m`, max `60m`. |
 | `retry` | no | `worker` only: retry interrupted runs up to `N` times (max 5; default 0 = at-most-once). |
-| `action` | yes | Exactly one of `http`, `worker`, `bash`, `uses`, or `steps`. |
+| `action` | yes | Exactly one of `http`, `worker`, `bash`, `agent`, `uses`, or `steps`. |
 
 ### Security Boundaries on Definitions
 
@@ -409,8 +410,12 @@ deploy-server:
   enforcing per-document containment inside both the target slice and run
   folder, requiring CI approval for untrusted external public-slice draft runs,
   and requiring an account admin for unlanded `--from-changeset` definitions).
-  First-party templates `//gitslice/automations/codeintel-scip` and
-  `//gitslice/automations/codeintel-scip-ts` use this mechanism out of the box.
+  First-party templates `//gitslice/automations/codeintel-scip`,
+  `//gitslice/automations/codeintel-scip-ts`,
+  `//gitslice/automations/codeintel-scip-rust`,
+  `//gitslice/automations/codeintel-scip-jvm`, and
+  `//gitslice/automations/codeintel-scip-swift` (`@v2.5.0`) use this mechanism
+  (plus `GET /automation-codeintel` early-cutoff diff planning) out of the box.
 
 #### Persistent Build Caches (`action.bash.cache` & `/automation-cache`)
 - **Declaration:** Up to `4` cache entries per bash step, each with `key`
@@ -430,8 +435,9 @@ deploy-server:
 
 #### Runners (`gs runner start`, `action.bash.runs_on` & `/automation-runner`)
 - **Unified runner CLI:** Machine daemons are managed under `gs runner`
-  (`gs runner start`, `gs runner install`, `gs runner doctor`, `gs runner status`,
-  `gs runner expose/unexpose`, `gs runner rename`, `gs runner label`, `gs runner uninstall`),
+  (`gs runner start`, `gs runner install`, `gs runner doctor`, `gs runner status`/`list`,
+  `gs runner stats`, `gs runner restart`, `gs runner stop`, `gs runner expose/unexpose`,
+  `gs runner rename`, `gs runner label`, `gs runner uninstall`),
   separating machine runners from AI coding agent accounts (`gs agent create`).
   On the wire, `runtime: "automation"` (and legacy `"ci"`) are accepted by
   `Connect`/`Detach` and `StandbyPoll`.
@@ -445,9 +451,10 @@ deploy-server:
     that account group (`gs group create` / `gs group add-member`, scoped to the
     run's account). Removing an agent from the group immediately revokes access
     to future jobs.
-  - **Agent username or runner label (`[a-z0-9][a-z0-9._-]{0,63}`):** matches an
-    agent whose username equals the target, or an account admin explicitly
-    claiming `--label <name>`.
+  - **Runner label (`[a-z0-9][a-z0-9._-]{0,63}`):** matches an account admin or
+    enrolled/exposed account runner daemon (`caller.isAdmin || caller.hasAccountDaemon`)
+    explicitly carrying `--label <name>` (personal usernames never match label
+    targets, preventing username-label collisions).
 - **Security boundary:** Edits under `.gitslice/` already require account
   owner/admin approval (`server/service/automation_submit.go`), and
   `--from-changeset` refuses `runs_on` unless the caller is an account admin.
@@ -633,13 +640,16 @@ secret values with `***` in logs and summaries (`contracts/secretmask`).
 
 Because draft patchsets can run untrusted code or modify `.gitslice/`:
 
-- **Patchsets touching `.gitslice/`:** Secrets are withheld unless the patchset
-  author is an account admin, an account admin approved that specific patchset,
-  or an account admin explicitly allowed secrets for that patchset.
+- **Patchsets touching sensitive CI paths (`.gitslice/`, Dockerfiles, `ci/`, `ops/proto/`):**
+  Secrets are withheld unless the patchset author is an account owner/admin or
+  an account owner/admin explicitly allowed secrets for that specific patchset
+  via `CheckService.AllowPatchsetSecrets` (`gs auto allow`). Code review
+  approval (`ApproveChangeset`) never implicitly unlocks CI secrets.
 - **All other patchsets:** Secrets are injected when the patchset author has
   `ActionUseSecrets` on the slice (writer+), or a member with `ActionUseSecrets`
-  has approved or explicitly allowed secrets for that patchset. Outside
-  contributors therefore run secretless CI until allowed.
+  explicitly allowed secrets for that specific patchset via
+  `AllowPatchsetSecrets` (`gs auto allow`). Outside contributors therefore run
+  secretless CI until explicitly allowed.
 - **Allowing secrets:** `CheckService.AllowPatchsetSecrets` (CLI:
   `gs auto allow [changeset] [--patchset <id>]`) records an allowance row in
   `patchset_secret_allowances` and immediately reruns secret-bearing CI checks

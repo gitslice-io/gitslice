@@ -168,7 +168,7 @@ When you are ready to land natively on Gitslice and mirror out to GitHub, promot
 
 Every push to `main` is verified automatically on both Gitslice CI and [GitHub Actions](https://github.com/gitslice-io/gitslice/actions/workflows/ci.yml), with per-suite pass rates published to each workflow run summary:
 
-- **Go unit & build checks:** `gofmt`, standalone `GOWORK=off go vet ./...` and `go test ./...` across all 5 in-repo Go modules (`proto`, `contracts`, `server`, `cli`, root — consuming `core`, `vfs`, and `client*` from their standalone sibling slices), `go build ./cmd/...`, plus macOS and Windows cross-compilation.
+- **Go unit & build checks:** `gofmt`, standalone `GOWORK=off go vet ./...` and `go test ./...` across all 6 in-repo Go modules (`proto`, `contracts`, `codeintel`, `server`, `cli`, root — consuming `core`, `vfs`, and `client*` from their standalone sibling slices), `go build ./cmd/...`, plus macOS and Windows cross-compilation.
 - **Database E2E suites:** PostgreSQL 16 (`server/postgres`, `tests/cli`, `tests/rpc`), MySQL 8.0, and TiDB storage conformance tests.
 - **Disjoint sibling slices:** [`gitslice/web`](https://gitslice.io/slices/gitslice/web) and [`gitslice/workers`](https://gitslice.io/slices/gitslice/workers) run their own self-contained CI and deploy automations in their own slices ([why we split into disjoint slices](https://gitslice.io/blogs/disjoint-slices-real-boundaries)).
 
@@ -248,9 +248,10 @@ Gitslice itself is organized into disjoint public slices so contributors and cod
 
 | Slice | Paths | What It Contains |
 | --- | --- | --- |
-| **[`gitslice/gitslice`](https://gitslice.io/slices/gitslice/gitslice)** | `//gitslice/src` | Full Go product core (5 Go modules: `proto`, `contracts`, `server`, `cli`, root), `ci/`, `deploy/`, `docs/`, and cross-boundary E2E `tests/` (mirrored to GitHub) |
+| **[`gitslice/gitslice`](https://gitslice.io/slices/gitslice/gitslice)** | `//gitslice/src` | Full Go product core (6 Go modules: `proto`, `contracts`, `codeintel`, `server`, `cli`, root), `ci/`, `deploy/`, `docs/`, and cross-boundary E2E `tests/` (mirrored to GitHub) |
 | **[`gitslice/cli`](https://gitslice.io/slices/gitslice/cli)** | `//gitslice/src/{proto,contracts,cli}` | Narrow standalone `gs` CLI, `mountd`, `gs mcp`, and local runner daemon (zero server/VFS/DB deps) |
-| **[`gitslice/server`](https://gitslice.io/slices/gitslice/server)** | `//gitslice/src/{proto,contracts,server}` | Narrow standalone Go server, RPC services, Postgres/MySQL/TiDB stores, and Git mirror |
+| **[`gitslice/server`](https://gitslice.io/slices/gitslice/server)** | `//gitslice/src/{proto,contracts,codeintel,server}` | Narrow standalone Go server, RPC services, Postgres/MySQL/TiDB stores, and Git mirror |
+| **[`gitslice/codeintel`](https://gitslice.io/slices/gitslice/codeintel)** | `//gitslice/src/{proto,contracts,codeintel}` | Pure-Go CodeIntel v3 engine (streaming SCIP codec, CAS Zstd shards/catalogs, early-cutoff fingerprinting) |
 | **[`gitslice/core`](https://gitslice.io/slices/gitslice/core)** | `//gitslice/core` | Independently released Go storage kernel (`gitslice.io/gitslice/core`) |
 | **[`gitslice/vfs`](https://gitslice.io/slices/gitslice/vfs)** | `//gitslice/vfs` | Independently released Go Versioned File System library (`gitslice.io/gitslice/vfs`) |
 | **[`gitslice/client`](https://gitslice.io/slices/gitslice/client)** | `//gitslice/client` | Independently released Go client/workspace/lazyfs/FUSE/NFS libraries (`gitslice.io/gitslice/client*`) |

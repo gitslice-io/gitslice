@@ -220,9 +220,10 @@ Supported environment variables (`GS_*` preferred, `GITSLICE_*` compatibility al
 ```text
 GS_SERVER_ADDR / GITSLICE_GRPC_ADDR / GITSLICE_SERVER_ADDR   default: api.gitslice.io:443
 GS_WEB_URL / GITSLICE_WEB_URL                                default: https://gitslice.io
+GS_CONFIG_DIR / GITSLICE_CONFIG_DIR                          config directory override (default: ~/.gitslice)
 GS_CLIENT_CACHE_DIR / GITSLICE_CLIENT_CACHE_DIR              global object cache root
 GS_CACHE_MAX                                                 cache pruning limit (default 10G; "off" disables)
-GS_TOKEN                                                     explicit bearer token override
+GS_TOKEN                                                     explicit bearer token override (preserves non-credential config fields)
 GS_NO_UPDATE_CHECK=1                                         disable daily release notice
 GS_DOWNLOAD_BASE                                             override release download base for gs upgrade
 GS_READAHEAD=off                                             disable FUSE tree-walk readahead
@@ -360,7 +361,7 @@ User-facing text output, web links, and Git push messages identify changesets by
 ### 7.2 `gs push` and Queue-First `gs land` Behavior
 
 - **Unified `gs push`**: creates a new changeset (`v1`) when no active changeset is checked out, or pushes a new revision (`v2`, `v3`, …) onto the active changeset and restacks dependents. Pass `--new` to stack a new child changeset onto the active draft, `--land` to enqueue landing immediately, or `--if-changed` to exit 0 cleanly when there are no pending edits.
-- **Queue-first `gs land`**: pushes dirty local edits first (unless `--no-push`), optionally reruns failed checks (`--retry-failed`), then calls `ChangesetService.EnqueueLand` so the SQL-backed `LandQueue` lands the changeset onto `refs/accounts/<account>/main` as soon as required checks and approvals turn green. Fast enqueue (`--no-watch`) is the default; passing `--wait` or an explicit `--watch-timeout` (e.g. `--watch-timeout 25m`) blocks with live check progress and failing-check log tails until `landed` or `evicted` (matching `gs create --submit` UX). Also supports `--status` / `--list` / `--cancel` for queue management, `--auto-merge`, `--override-check` / `--override-reason` for account admins, and graceful fallback to `SubmitChangeset` on older servers. For flaky-check recovery, `gs auto rerun [--changeset <id>] (--failed | <check-or-automation>) --reland [--wait]` reruns failed checks by name without requiring `run_...` IDs or a local workspace and re-enqueues landing automatically.
+- **Queue-first `gs land`**: pushes dirty local edits first (unless `--no-push`), optionally reruns failed checks (`--retry-failed`), then calls `ChangesetService.EnqueueLand` so the SQL-backed `LandQueue` lands the changeset onto `refs/accounts/<account>/main` as soon as required checks and approvals turn green. Fast enqueue (`--no-watch`) is the default; passing `--wait` or an explicit `--watch-timeout` (e.g. `--watch-timeout 25m`) blocks with live check progress and failing-check log tails until `landed` or `evicted` (and fails fast after a 30s settle window with remediation commands when no checks are running/queued and only static manual blockers remain, matching `gs create --submit` UX). Also supports `--status` / `--list` / `--cancel` for queue management, `--auto-merge`, `--override-check` / `--override-reason` for account admins, and graceful fallback to `SubmitChangeset` on older servers. For flaky-check recovery, `gs auto rerun [--changeset <id>] (--failed | <check-or-automation>) --reland [--wait]` reruns failed checks by name without requiring `run_...` IDs or a local workspace and re-enqueues landing automatically.
 - **Compatibility aliases (`gs create`, `gs modify`, `gs submit`)**: remain supported for existing scripts and automation hooks (`gs submit` watches by default and accepts `--wait`, `--no-watch`, and `--watch-timeout`).
 - **Dependent changesets**: see [15_stacked_changesets.md](15_stacked_changesets.md) for the full base/dependent workflow (`--new`, `--base`, `--root`, `--sibling`, `gs stack`, `gs deps`, `gs update-dependents`, `gs move`, `gs reorder`, `gs insert`, `gs detach`).
 
@@ -392,10 +393,11 @@ Interactive shell for inspecting and making single-file edits against server-sid
 ### 8.3 `gs import`
 
 ```bash
-gs import <source> --mount //account/path [--slice <slice>] [--mode shallow|deep] [--deep] [--max-commits n] [--resume] [--retries n]
+gs import <source> --mount //account/path [--slice <slice>] [--mode shallow|deep] [--deep] [--max-commits n] [--resume] [--retries n] [--follow]
+gs import sync <slice|mount> [--dry-run] [--source <url>] [--follow] [--cache-dir <dir>] [--no-cache]
 ```
 
-Server-side Git repository import (`shallow` imports `HEAD` as one commit; `deep` replays commits chronologically using tree diffs). Accepts URLs, SSH sources, local paths, or GitHub `owner/repo` shorthand. Streams progress to stderr in text mode and supports automatic reconnect/resume (`--retries`).
+Server-side and local batched Git repository import (`shallow` imports `HEAD` as one commit; `deep` replays commits chronologically using tree diffs). Accepts URLs, SSH sources, local paths, or GitHub `owner/repo` shorthand. Streams progress to stderr in text mode, supports automatic reconnect/resume (`--retries`), and incrementally syncs existing imports with `gs import sync`.
 
 ## 9. History, Blame, and Diff (`gs log`, `gs show`, `gs diff`, `gs blame`)
 
@@ -456,13 +458,13 @@ Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18
 - `gs doctor [account/slice] [--json]`: checks version, config, server gRPC health & latency, auth token kind/validity, workspace conflict/staleness state, FUSE availability, and slice visibility/access. Exits `1` if any check fails.
 - `gs upgrade [--check] [--version <tag>] [--force] [--path <gs>]`: downloads release archives from `https://gitslice.io/releases/`, verifies SHA-256 checksums, smoke-tests `gs version --json`, and atomically swaps the binary. Daily background release checks print a one-line notice on stderr when a newer version is available (skipped for `--json`, `--quiet`, source builds, and `GS_NO_UPDATE_CHECK=1`).
 - `gs version [--json]`: prints version, commit, build date, Go version, and dirty state.
-- `gs feedback [message] [--title ...] [--category bug|idea|docs|other] [--context k=v] [--slice account/slice] [--stdin] | list [--mine] [--status all] | resolve <number-or-id> --note "..." [--reopen]`: creates, lists, and resolves product feedback as slice issues on `gitslice/gitslice` (labeled `feedback` + category, overridable via `--slice` or `GITSLICE_FEEDBACK_SLICE`) with automatic `gs_version`/`os`/`arch`/`workspace` context (`IssueService` in [03_core_api.md](03_core_api.md)).
+- `gs feedback [message] [--title ...] [--category bug|idea|docs|other] [--context k=v] [--attach-friction] [--slice account/slice] [--stdin] | list [--mine] [--status all] | resolve <number-or-id> --note "..." [--reopen]`: creates, lists, and resolves product feedback as slice issues on `gitslice/gitslice` (labeled `feedback` + category, overridable via `--slice` or `GITSLICE_FEEDBACK_SLICE`) with automatic `gs_version`/`os`/`arch`/`workspace` context and optional sanitized friction signals (`IssueService` in [03_core_api.md](03_core_api.md)).
 - `gs completion bash|zsh|fish|powershell`: Cobra shell completion with dynamic server-backed completion (3s timeout) for changeset and slice arguments.
 
 ### 10.6 Per-User GitHub Identity (`gs auth github`) & Native Local Hooks (`gs hooks`)
 
 - **`gs auth github [--from-gh | --token TOKEN | --token-stdin | --status | --delete] [--host github.com]`**: links, inspects, or disconnects a user's encrypted, host-bound GitHub personal access token for per-user PR attribution on mirrored slices (`--pr-identity` / `--require-user-identity` on `gs slice mirror set`; see [35_git_mirrors.md](35_git_mirrors.md)).
-- **`gs hooks status | trust | untrust | run [pre-create|pre-modify|commit-msg]`**: manages local workspace hooks defined under `hooks:` in `.gitslice/config.yaml` (validated by `gs validate`, `contracts/hooks`, `proto/config/v1/hooks.proto`).
+- **`gs hooks status | trust [--slice <account/slice>] | untrust [--slice <account/slice>] | run [pre-create|pre-modify|commit-msg]`**: manages local workspace hooks defined under `hooks:` in `.gitslice/config.yaml` (validated by `gs validate`, `contracts/hooks`, `proto/config/v1/hooks.proto`).
   - Hooks are always loaded from the workspace's **landed base snapshot** (never unreviewed local working-tree edits) and never run until explicitly opted in per workspace via `gs hooks trust` (stored by canonical workspace root + SHA-256 hash in `trusted_hooks.json`).
   - Matching trusted hooks run during `gs push` (and compatibility aliases `gs create` / `gs modify`) with `GS_HOOK_EVENT`, `GS_HOOK_NAME`, `GS_WORKSPACE_ROOT`, `GS_CHANGED_FILES`, and `GS_MESSAGE`.
   - Hooks with `autofix: true` trigger an automatic edit re-scan after exiting 0 so formatted files are included in the uploaded revision. Pass `--no-verify` on `gs push` / `gs create` / `gs modify` to bypass local hooks.

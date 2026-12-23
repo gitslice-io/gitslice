@@ -66,11 +66,13 @@ flowchart LR
 Rather than splitting the backend into a dozen network-hop microservices,
 Gitslice runs a **single Go server binary** for all control-plane, data-plane,
 and Git-gateway traffic, paired with focused CLI/runner binaries, reusable Go
-modules (`proto/`, `core/`, `contracts/`, `vfs/`, `client/`, `client/fusefs/`,
-`client/nfsfs/`, `server/`, `cli/`), sibling slices for Cloudflare edge workers
-(`//gitslice/workers`), the web app (`//gitslice/web`), production ops
-(`//gitslice/ops`), and editor/harness plugins (`//gitslice/plugins`), plus
-self-hosted packaging (`deploy/`).
+modules (`proto/`, `core/`, `contracts/`, `codeintel/`, `vfs/`, `client/`,
+`client/fusefs/`, `client/nfsfs/`, `server/`, `cli/`), sibling slices for
+Cloudflare edge workers (`//gitslice/workers`), the web app (`//gitslice/web`),
+reusable automation templates (`//gitslice/automations`), production ops
+(`//gitslice/ops`), autonomous engineering loops (`//gitslice/loops`), and
+editor/harness plugins (`//gitslice/plugins`), plus self-hosted packaging
+(`deploy/`).
 
 ### 2.1 Go Binaries (`cmd/`, `server/cmd/`, `cli/cmd/`)
 
@@ -96,8 +98,9 @@ self-hosted packaging (`deploy/`).
     (`server/mcp_http.go`, `contracts/mcpserver`).
   - **Auxiliary HTTP routes**: `/v1/objects/` (immutable edge object proxy),
     `/avatars/` (`server/avatar_image.go`), `/og/` (`server/social_image.go`),
-    `/automation-archive` (per-run bearer-authenticated tarball checkout for
-    bash automations), `/healthz`, `/readyz`, and `/metrics` (Prometheus,
+    `/automation-archive` and `/automation-archive/` (`manifest` + `blobs`
+    per-run bearer-authenticated checkout endpoints for bash automations),
+    `/healthz`, `/readyz`, and `/metrics` (Prometheus,
     protected by `GITSLICE_METRICS_TOKEN`).
 - **`cmd/gs`** (`cli/cmd/gs`): the native CLI, including workspace commands
   (`gs init`, `gs init --lazy`, `gs status`, `gs diff`, `gs sync`),
@@ -385,12 +388,12 @@ lock:
 subsystems wired in `server/server.go`, `server/service/service.go`, and
 `cli/mountd/`:
 
-- **Edge Immutable Read Data Plane** (`server/service/edge_tokens.go`, `server/edge_read.go`, `//gitslice/workers/edge-cache/`, `client/edgefetch/`):
+- **Edge Immutable Read Data Plane** (`server/service/edge_tokens.go`, `server/edge_read.go`, `//gitslice/workers/edge-cache/`, `contracts/edgeclient/`):
   Short-lived HMAC-SHA256 slice-scoped capability tokens (`POST /v1/objects/token`)
   authorize cacheable HTTP reads (`GET /v1/objects/{blobs,trees}/{id}` with
   `Cache-Control: public, max-age=31536000, immutable` and `POST :batch` in
   `GSB1` binary or JSON), fronted by the `edge-cache` Cloudflare Worker and
-  consumed by `client/edgefetch` with client-side SHA-256 verification.
+  consumed by `contracts/edgeclient` with client-side SHA-256 verification.
 - **Batched Subtree Prefetching** (`core/treestore/subtree.go`, `server/service/repository_trees.go`, `cli/mountd/treeloader.go`, `cli/mountd/readonly_client.go`):
   `RepositoryService.ReadTrees` returns bounded BFS subtree snapshots with
   slice-visibility filtering and `exclude_tree_ids` delta skipping; `mountd`

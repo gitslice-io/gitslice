@@ -480,7 +480,7 @@ Content-addressed blobs and tree nodes (`sha256:<64-lowercase-hex>`) support
 two high-throughput read paths alongside standard gRPC `ReadFiles`/`ListDirectory`:
 
 1. **HTTP Edge Read Data Plane** (`server/service/edge_tokens.go`, `server/edge_read.go`,
-   `//gitslice/workers/edge-cache/`, `client/edgefetch/`):
+   `//gitslice/workers/edge-cache/`, `contracts/edgeclient/`):
    - Clients exchange normal bearer credentials at `POST /v1/objects/token` for
      an HMAC-SHA256 slice-scoped capability token (`gse1.<payload>.<sig>`, TTL
      30s–15m, optional `allowed_objects` allowlist).

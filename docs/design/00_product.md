@@ -214,7 +214,7 @@ Submit settings & `.gitslice/config.yaml`
   combined with unified hierarchical `.gitslice/config.yaml` folder configs
   (`checks`, `automations`, `owners`, `merge` including `merge_on_submit`,
   `cache`, `hooks`, `agent`, `schemas` — plus optional `.gitslice/automations/*.yaml`
-  split files and transitional legacy per-file fallbacks) govern slice
+  split files) govern slice
   definitions, approvals, CI checks, auto-merge strategies, and event-driven
   automations. Visibility, RBAC, secrets, runners, and lifecycle stay in the
   server database.

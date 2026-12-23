@@ -148,7 +148,7 @@ is preserved).
 workflow. Switching:
 
 1. Create `GITHUB_MIRROR_TOKEN` (Contents read/write on
-   `gitslice-io/gitslice` only) on `//gitslice/gitslice`
+   `gitslice-io/gitslice` only) on `gitslice/gitslice` (`//gitslice/src`)
    (`gs slice secret set gitslice/gitslice GITHUB_MIRROR_TOKEN`).
 2. `gs slice mirror set gitslice/gitslice --url
    https://github.com/gitslice-io/gitslice.git --token-secret
@@ -179,9 +179,11 @@ gs slice mirror set acme/app \
     --mirror-changesets
 ```
 
-- **Git stays source of truth for `main`.** Direct `gs submit` (and stack
-  submits) onto `refs/global/main` for paths covered by a follower slice are
-  blocked with `FailedPrecondition`.
+- **Git stays source of truth for `main` (except `.gitslice/` policy).** Direct
+  `gs submit` (and stack submits) onto `refs/accounts/<account>/main` for source
+  paths covered by a follower slice are blocked with `FailedPrecondition`.
+  Changesets that touch only `.gitslice/` policy and automation files are
+  allowed to submit directly and are preserved across follower snapshot syncs.
 - **Instant wakeups + polling fallback.** GitHub `push` webhooks sent to
   `POST /git/webhooks/github/<account>/<slice>` (verified with
   `X-Hub-Signature-256` against `webhook_secret`) queue an immediate pull. A

@@ -93,7 +93,7 @@ see [35_git_mirrors.md](35_git_mirrors.md).)
 
 ### 4.2 Projected Refs & Commits
 
-Native `refs/global/main` projects to `refs/heads/main`.
+Native `refs/accounts/<account>/main` (and legacy `refs/global/main`) projects to `refs/heads/main`.
 
 - **One Git commit per qualifying native commit**: the projector reads the native first-parent chain directly from `commits` (`ListCommitChain`), never from asynchronously derived path indexes. A native commit qualifies when its changed paths intersect the slice's `included_paths` and the projected Git tree actually changes. Directory-only changes (such as `mkdir`) produce no Git commit because Git cannot represent empty directories.
 - **Deterministic IDs**: Git commit SHA-1s are a pure function of `(slice_id, slice_definition_hash, native history)` with no wall-clock time, randomness, or map iteration order. Any server instance starting from an empty cache computes identical commit IDs, keeping Go pseudo-versions and CI checkouts stable. Changing a slice's `included_paths` starts a new projection epoch.

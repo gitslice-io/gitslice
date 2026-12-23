@@ -89,11 +89,13 @@ The app uses a **single-column top-bar shell** with **no persistent sidebar**:
 - **`TopBar.tsx`** (`web/src/components/TopBar.tsx`): Sticky/translucent header
   (`border-b border-slate-200 dark:border-zinc-800`) containing:
   - `BrandMark` + Gitslice home link (`useHomeTarget`).
-  - Primary nav items: **Home**, **Doc**, **Blog** (plus **Conversations** when
-    `conversationsEnabled` feature flag is on).
+  - Primary nav items: **Home**, **Changesets** (signed in), **Connect GitHub**
+    (signed in), **Docs**, **Blog**, plus a global `Cmd+K` Command + SCIP Symbol
+    Palette (`TopBarSearch` / `CommandPalette`).
   - Right controls: `AccountSwitcher` (persisted via `localStorage` and URL
-    context), `ClaimsNotice` badge when pending agent claims exist,
-    `ThemeToggle`, and Clerk's `<UserButton />` (or Sign In / Sign Up links for
+    context), `NotificationCenter` bell (persisted notifications + live pending
+    claims/invitations), `ThemeToggle`, and Clerk's `<UserButton />` (or
+    `OidcAccountMenu` / `AgentAccountMenu` / Sign In & Sign Up links for
     visitors). If a visitor page without Clerk UI later detects an active
     session from another tab, `reloadForClerkUi()` reloads cleanly.
 - **Route layouts (`web/src/routes/layouts.tsx`)**:
@@ -109,25 +111,29 @@ The app uses a **single-column top-bar shell** with **no persistent sidebar**:
 
 | Path | Parent Layout | Access | Page Component | Purpose |
 |------|---------------|--------|----------------|---------|
-| `/` | `rootRoute` | Public / Auth | `IndexPage` | Marketing landing page for visitors; authenticated home / onboarding entry for signed-in users (SSR prefetches `authStatusQuery`) |
-| `/login`, `/login/$` | `rootRoute` | Public | `LoginPage` | Clerk sign-in flow |
-| `/signup`, `/signup/$` | `rootRoute` | Public | `SignupPage` | Clerk sign-up flow |
+| `/` | `rootRoute` | Public / Auth | `IndexPage` | Marketing landing page for visitors; signed-in Work Inbox ("Needs your attention") & slices dashboard for authenticated users (SSR prefetches `authStatusQuery`) |
+| `/login`, `/login/$` | `rootRoute` | Public | `LoginPage` | Clerk sign-in flow (honors saved `returnTo`) |
+| `/signup`, `/signup/$` | `rootRoute` | Public | `SignupPage` | Clerk sign-up flow (honors saved `returnTo`) |
+| `/agent-login` | `rootRoute` | Public | `AgentLoginPage` | Exchanges `#key=...` fragment from `gs auth web-login` for an `HttpOnly` `gs_agent_session` cookie |
 | `/cli-login` | `rootRoute` | Auth | `CliLoginPage` | Device-code CLI login approval (`CompleteCliLogin`, see [12_account_auth.md](12_account_auth.md)) |
-| `/claims` | `appRoute` | Auth | `ClaimsPage` | Pending & completed agent ownership claims (`ListPendingAgentClaims`, `ClaimAgent`) |
-| `/conversations` | `appRoute` | Auth (feature-gated) | `ConversationsPage` | Cross-slice agent conversations list (redirects to `/` when `conversationsEnabled` is false) |
-| `/slices` | `appRoute` | Auth | `HomePage` | Account slices, shared slices, owned agents, and agent daemons dashboard |
+| `/claims` | `publicAppRoute` | Public / Auth | `ClaimsPage` | Signed-out claim onboarding (saving `/claims` as `returnTo`) and signed-in pending/bulk agent ownership claiming (`ListPendingAgentClaims`, `AcceptClaim`) |
+| `/invitations`, `/notifications` | `appRoute` | Auth | `InvitationsPage` / `NotificationsPage` | Pending org invitations and unified notification inbox |
+| `/slices` | `appRoute` | Auth | `HomePage` | Work Inbox, account slices, shared slices, owned agents, and runner pools |
 | `/slices/new` | `appRoute` | Auth | `SliceCreatePage` | Create a new slice with included paths and visibility |
 | `/organizations/new` | `appRoute` | Auth | `NewOrganizationPage` | Create an organization account |
-| `/accounts/$account/secrets` | `appRoute` | Auth | `AccountSecretsPage` | Manage folder-scoped account secrets (`AccountSecretsPanel`, `SecretForm`) |
-| `/slices/$account/$slice/settings` | `appRoute` | Auth | `SliceSettingsPage` | Slice administration panels (SSR prefetches slice + global ref) |
-| `/accounts/$account` | `publicAppRoute` | Public | `AccountPage` | Public/authenticated account profile, avatar, bio, slices, members/groups, and account CI daemon panel (SSR prefetches `accountProfileQuery`) |
-| `/slices/$account/$slice` | `publicAppRoute` | Public | `SliceDetailPage` | Slice file browser, README, rich viewers, blame, history drawer, folder policy & automations drawer, Git clone URL (SSR via `loadSliceDetail`, OpenGraph `sliceHead`) |
-| `/slices/$account/$slice/agents` | `publicAppRoute` | Public (feature-gated) | `SliceAgentsPage` | Slice agent conversations view |
-| `/slices/$account/$slice/agents/$conversationId` | `publicAppRoute` | Public (feature-gated) | `SliceAgentsPage` | Specific agent conversation transcript (SSR prefetches `conversationQuery`) |
-| `/changesets` | `publicAppRoute` | Public | `ChangesetsPage` | Filterable, searchable, infinite-scrolling changesets list (`?slice=&status=&q=`, SSR prefetches `changesetsListQuery`) |
-| `/cs/$id` | `publicAppRoute` | Public | `ChangesetDetailPage` | Changeset review, patchset timeline, diff viewer, approvals, comments, checks, submit/abandon (SSR via `loadChangesetDetail`, OpenGraph `changesetHead`) |
-| `/doc`, `/doc/$section` | `publicAppRoute` | Public | `DocPage` | Built-in product and CLI documentation |
+| `/connect/github` | `publicAppRoute` | Public / Auth | `ConnectGitHubPage` | Guided 3-mode GitHub setup (Explore read-only, Work alongside GitHub PRs, Native Gitslice) and personal GitHub PAT linking |
+| `/accounts/$account/secrets` | `appRoute` | Auth | Redirect | Redirects to `/accounts/$account?tab=secrets` |
+| `/accounts/$account` | `publicAppRoute` | Public | `AccountPage` | Public/authenticated account profile, slices, agents, runners, groups, people, and secrets tabs (SSR prefetches `accountProfileQuery` and `accountSlicesQuery`) |
+| `/slices/$account/$slice` | `publicAppRoute` | Public | `SliceDetailPage` | Unified `SliceTabHeader` browser (Code, Automations, Access), README, rich viewers, SCIP symbol popover, blame, history, folder policy drawer, Checkout menu (SSR via `loadSliceDetail`, OpenGraph `sliceHead`) |
+| `/slices/$account/$slice/issues`, `/slices/$account/$slice/issues/$number` | `publicAppRoute` | Public | `SliceIssuesPage` / `SliceIssueDetailPage` | Slice issue tracker; `<account>/home/issues` aggregates across all readable slices in `<account>` (`?exact=1` scopes to home only) |
+| `/slices/$account/$slice/releases` | `publicAppRoute` | Public | `SliceReleasesPage` | Native slice tags, releases, and downloadable release assets |
+| `/slices/$account/$slice/settings` | `appRoute` | Auth | `SliceSettingsPage` | Slice administration panels (SSR prefetches slice + `sliceGitMirrorQuery`) |
+| `/changesets` | `publicAppRoute` | Public | `ChangesetsPage` | Cross-account personal inbox (`all_accessible`) when `?slice=` is omitted; account-aggregated across `<account>` on `<account>/home` (`?exact=1` for home only); single-slice view on child slices (SSR prefetches `changesetsListQuery`) |
+| `/cs/$id` | `publicAppRoute` | Public | `ChangesetDetailPage` | Decision-first changeset review bar, linked issues strip, Files changed / Discussion & Reviews tabs, patchset versions, checks & explicit Allow secrets gate, attached agent transcripts (SSR via `loadChangesetDetail`, OpenGraph `changesetHead`) |
+| `/search` | `publicAppRoute` | Public | `SearchPage` | Full-text, frontmatter (`fm:`), and compiler-precise SCIP symbol (`sym:`, `kind:`) search |
+| `/doc`, `/doc/$section` | `publicAppRoute` | Public | `DocPage` | Built-in product, Search & Code Intel, and CLI documentation |
 | `/blogs`, `/blogs/$slug` | `publicAppRoute` | Public | `BlogListPage` / `BlogPostPage` | Product blog listing and articles |
+| `/pricing`, `/security`, `/about`, `/changelog`, `/status`, `/privacy`, `/terms` | `publicAppRoute` | Public | Trust & marketing pages | Institutional pricing, security, changelog, system status, and legal pages |
 
 Not-found boundaries are specialized per resource (`AccountNotFound`,
 `SliceNotFound`, `ChangesetNotFound`, and fallback `PageNotFound`).

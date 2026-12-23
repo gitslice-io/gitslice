@@ -162,7 +162,7 @@ Key supporting indexes include:
 ### 3.1 Asynchronous Outbox (`commit_published`)
 
 When the submit publisher lands a commit (or batch of commits) and moves
-`refs/global/main` via CAS, it writes a `commit_published` row to `outbox` in
+`refs/accounts/<account>/main` (or legacy `refs/global/main`) via CAS, it writes a `commit_published` row to `outbox` in
 the same PostgreSQL transaction. The payload contains `target_ref`,
 `base_commit_id`, `commit_id`, `patchset_id` (or `file_edits`), `changed_paths`,
 and `committed_at`.
@@ -422,7 +422,8 @@ without leaking commits outside the caller's visible scope.
 
 ### 4.3 Materialized-Head Fast Path
 
-When a read targets `refs/global/main`'s current head and `ref_materialized_heads`
+When a read targets the target ref's current head (`refs/accounts/<account>/main`
+or legacy `refs/global/main`) and `ref_materialized_heads`
 matches that exact `commit_id`, PostgreSQL can resolve file metadata and
 path-base fingerprints directly from `current_path_entities` instead of walking
 tree nodes in object storage. If the outbox is lagging (so

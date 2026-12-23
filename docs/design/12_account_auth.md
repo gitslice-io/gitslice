@@ -155,11 +155,13 @@ rate limit (`GITSLICE_AGENT_SIGNUP_PER_HOUR`, default 5, keyed on rightmost
   and an initial `"default"` `gsk_` API key returned once.
 - **Requested slice on self-signup (`--request-slice`):** Agents may include
   `requested_slice_account`, `requested_slice_slug`, and `requested_slice_role`
-  (default `"writer"`, allowed: `reader`, `contributor`, `writer`, `admin`) on
-  `RegisterAgent`. Unauthenticated signup validates syntax only without probing
-  private slice existence. `PendingClaim` surfaces the requested slice/role and
-  `AcceptClaim(grant_requested_slice=true)` verifies `ActionManageMembers` up
-  front and grants slice access atomically alongside claiming ownership.
+  (CLI `--request-role` defaults to `"contributor"`; omitted RPC field defaults
+  to `"writer"` for wire compatibility; allowed: `reader`, `contributor`,
+  `writer`, `admin`) on `RegisterAgent`. Unauthenticated signup validates syntax
+  only without probing private slice existence. `PendingClaim` surfaces the
+  requested slice/role and `AcceptClaim(grant_requested_slice=true)` verifies
+  `ActionManageMembers` up front and grants slice access atomically alongside
+  claiming ownership.
 - **Idempotent retry (`registration_token`)**: Clients may supply a
   client-generated secret (`registration_token`, at least 32 characters) and
   persist it until they receive a response. If a retry arrives with the same
@@ -181,9 +183,11 @@ Ownership claims require a **verified email** from the identity provider:
   `gs claims list` can explain email mismatches without revealing other users'
   agents.
 - `AcceptClaim(agent_subject_id, grant_requested_slice?)` (`gs claims accept <id>`,
-  web `/claims`) grants the human an `owner` membership on the agent's personal
-  account, sets `subjects.controller_subject_id` to the human, optionally grants
-  the requested slice role in one step, and stamps `claimed_at` /
+  web `/claims`, which also supports signed-out onboarding with `returnTo`
+  preservation and bulk `Claim all` / `Claim selected` claiming) grants the
+  human an `owner` membership on the agent's personal account, sets
+  `subjects.controller_subject_id` to the human, optionally grants the
+  requested slice role in one step, and stamps `claimed_at` /
   `claimed_by_subject_id`. The agent keeps its `admin` membership
   (co-ownership). Emits `agent_claimed`.
 - `AuthService.ListOwnedAgents` returns claimed/created agents with
@@ -373,12 +377,17 @@ All slice and account access checks flow through `server/internal/authz.Authoriz
    specific slice succeed for account members or any signed-in user who has
    read access (public or shared) to a slice covering that path via
    `CoveringIDsByPath`.
-9. **Folder-scoped secrets**: Secrets belong to an account and are scoped to
-   folder prefixes under `//<account>/...` (stored internally as
-   `/<account>/...`, managed at `/accounts/$account/secrets` and
-   `gs slice secret` by account owners/admins; see
-   [33_secrets.md](33_secrets.md)). Contributors' checks run
-   without secrets unless a writer explicitly allows that patchset.
+9. **Folder-scoped secrets & least-privilege defaults**: Secrets belong to an
+   account and are scoped to folder prefixes under `//<account>/...` (stored
+   internally as `/<account>/...`, managed at `/accounts/$account/secrets` and
+   `gs slice secret` by account owners/admins; see [33_secrets.md](33_secrets.md)).
+   Contributors' checks run without secrets unless a writer (or account
+   admin/owner for sensitive CI paths such as `.gitslice/`, Dockerfiles, `ci/`,
+   or `ops/proto/`) explicitly allows that revision via `AllowPatchsetSecrets`
+   (`gs auto allow`) — code review approval (`ApproveChangeset`) never
+   implicitly unlocks CI secrets. Both web and CLI default invitations/shares to
+   least-privilege roles (`reader` for `gs account invite`, `contributor` for
+   `gs slice share` and `gs auth register-agent --request-role`).
 
 ## 7. Agent Web Sessions (`gs auth web-login`)
 

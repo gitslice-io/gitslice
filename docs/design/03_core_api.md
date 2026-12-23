@@ -51,15 +51,17 @@ listener (with optional dedicated `HTTPAddr` and `GitHTTPAddr` listeners):
   - `/avatars/` — public account avatar images (`server/internal/avatar`)
   - `/og/` — anonymous social/OpenGraph preview images (`server/internal/socialcard`)
   - `/repo-images/` — authenticated/public repository image serving for rendered Markdown
-  - `/automation-archive` — per-run bearer-authenticated checkout archive for
-    bash automations (`AutomationRunService.ServeArchiveHTTP`)
+  - `/automation-archive` and `/automation-archive/` (`manifest` + `blobs`) —
+    per-run bearer-authenticated checkout archive and content-addressed runner
+    checkout endpoints for bash automations (`AutomationRunService.ServeArchiveHTTP`)
   - `/automation-artifacts` — per-run artifact upload/download/list
     (`AutomationRunService.ServeArtifactsHTTP`; `PUT` with reserved name
     `codeintel[-<label>].scip[.gz]` also auto-ingests the SCIP index)
   - `/automation-cache` — per-run build cache planning (`GET /automation-cache/plan`)
     and restore/save (`AutomationRunService.ServeCacheHTTP`)
-  - `/automation-codeintel` — per-run zero-token SCIP code-intelligence upload
-    (`POST`/`PUT`, `AutomationRunService.ServeCodeIntelHTTP`), bound strictly to
+  - `/automation-codeintel` — per-run zero-token SCIP code-intelligence
+    early-cutoff planning (`GET`) and upload (`POST`/`PUT`,
+    `AutomationRunService.ServeCodeIntelHTTP`), bound strictly to
     the run's account, folder/slice, and commit
   - `/automation-callback/` — async HMAC-signed HTTP automation callbacks
     (`AutomationRunService.ServeCallbackHTTP`)
@@ -108,7 +110,7 @@ scopes) and attaches it to context via `authctx.WithPrincipal`.
 
 ---
 
-## 3. Registered Services (18 Canonical + 1 Compatibility Alias)
+## 3. Registered Services (17 Canonical + 1 Compatibility Alias)
 
 All RPCs are **unary** unless explicitly marked `[server-stream]`,
 `[client-stream]`, or `[bidi-stream]`. Exactly 8 RPCs across the API are
@@ -147,7 +149,7 @@ Source graph inspection, checkout, blame, history, Git import, and optimistic si
   linearizability, `.gitslice` config protection, and agent kill-switch
   enforcement)
 - Git repository import: `ImportGitRepository`,
-  `ImportGitRepositoryStream` `[server-stream]`
+  `ImportGitRepositoryStream` `[server-stream]`, `GetGitImportStatus`
 
 ### 3.3 `BlobService` (`proto/core/v1/blob.proto`)
 Content-addressed blob presence checks, uploads, and batch/streaming reads:
@@ -186,13 +188,18 @@ client-owned; server validation is authoritative):
 
 ### 3.6 `ChangesetService` (`proto/core/v1/changeset.proto`)
 Primary write model — single-slice changesets, patchsets, inline review,
-conversation attachment, submit, collaboration, and advisory path intents:
+conversation attachment, submit, and collaboration:
 
-- Core lifecycle: `CreateChangeset`, `GetChangeset`, `ListChangesets`,
+- Core lifecycle: `CreateChangeset`, `GetChangeset`, `ListChangesets` (scoped
+  to an `authoring_slice`, aggregated across all readable slices in an
+  `account`, or across all member accounts and shared slices via
+  `all_accessible`),
   `DiffChangeset` (supports `base:<patchset>` selectors for cross-rebase
   diffing), `UpdateChangeset`, `SubmitChangeset` (supports account-admin
   `override_checks` / `override_reason`), `AbandonChangeset`,
-  `UpdateChangesetInfo`
+  `UpdateChangesetInfo` (`CreateChangeset`, `GetChangeset`,
+  `UpdateChangesetInfo`, and `AddStackEntry` also populate
+  `Changeset.linked_issues` from `issue_changeset_links`)
 - Review & checks: `ApproveChangeset`, `ReportCheckResult` (supports
   account-admin `admin_override` / `override_reason`), `ListReviewThreads`,
   `CreateReviewThread`, `ReplyReviewThread`, `SetReviewThreadStatus`,
@@ -241,7 +248,8 @@ Slice-scoped issue tracking and atomic agent lease claiming backed by `issues`,
 `issue_comments`, and `issue_changeset_links` (also backs `gs feedback` against
 `gitslice/gitslice`):
 
-- `CreateIssue`, `GetIssue`, `ListIssues` (filterable by `status`, `label`,
+- `CreateIssue`, `GetIssue`, `ListIssues` (scoped to a `slice` or aggregated
+  across all readable slices in an `account`; filterable by `status`, `label`,
   `assignee`, `author` including `@me`, and `query`), `UpdateIssue`,
   `ListIssueComments`, `CreateIssueComment`, `ClaimIssue`, `RenewIssueClaim`,
   `ReleaseIssueClaim`
@@ -291,19 +299,20 @@ Ephemeral warm build-cache snapshots scoped to slices with `main` vs.
 - `ResolveCache`, `CommitCacheSnapshot`, `ListCacheSnapshots`,
   `DeleteCacheSnapshot`
 
-### 3.17 `ReleaseService` (`proto/core/v1/release.proto`)
+### 3.16 `ReleaseService` (`proto/core/v1/release.proto`)
 Native slice releases and downloadable release assets (also powers `gitslice/cli`
 releases at `https://gitslice.io/releases/`):
 
 - `CreateRelease`, `GetRelease`, `ListReleases`, `UpdateRelease`,
   `DeleteRelease`, `UploadReleaseAsset`, `DeleteReleaseAsset`
 
-### 3.18 `CodeIntelService` (`proto/core/v1/codeintel.proto`)
-3-tier semantic code intelligence (SCIP shard uploads with overlapping same-account
-slice reuse, ancestor diff-mapping, and import-aware fallback; [06_indexing.md](06_indexing.md)):
+### 3.17 `CodeIntelService` (`proto/core/v1/codeintel.proto`)
+3-tier semantic code intelligence (SCIP CAS Zstd shard & SymbolCatalog uploads
+with overlapping same-account slice reuse, ancestor diff-mapping, and
+import-aware fallback; [06_indexing.md](06_indexing.md)):
 
 - `UploadCodeIntelIndex`, `ListCodeIntelIndexes`, `DeleteCodeIntelIndex`,
-  `GetFileCodeIntel`, `ResolveSymbol`
+  `GetFileCodeIntel`, `ResolveSymbol`, `SearchSymbols`
 - Automation runs may also upload SCIP indexes with zero user tokens via
   `POST`/`PUT /automation-codeintel` or by uploading an artifact named
   `codeintel[-<label>].scip[.gz]` to `/automation-artifacts/`
