@@ -154,19 +154,57 @@ func (d *doctor) checkVersion(ctx context.Context) {
 	}
 }
 
+func (d *doctor) envServerAddr() string {
+	for _, key := range []string{"GS_SERVER_ADDR", "GITSLICE_GRPC_ADDR", "GITSLICE_SERVER_ADDR"} {
+		if value := strings.TrimSpace(d.app.Getenv(key)); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 func (d *doctor) checkConfig() (workspace.UserConfig, bool) {
 	path := d.app.UserConfigPath()
+	envToken := strings.TrimSpace(d.app.Getenv("GS_TOKEN"))
+	envServer := d.envServerAddr()
+
 	var cfg workspace.UserConfig
+	fileExists := true
 	if err := workspace.ReadJSONFile(path, &cfg); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			d.add("config", "ok", "config: none yet at "+path+"; gs uses "+d.deps.defaultServerAddr(), "")
-			return workspace.UserConfig{}, true
+			fileExists = false
+		} else {
+			d.add("config", "fail", "config "+path+" cannot be read: "+err.Error(), "Fix or delete the file, then sign in again with gs auth login.")
+			return workspace.UserConfig{}, false
 		}
-		d.add("config", "fail", "config "+path+" cannot be read: "+err.Error(), "Fix or delete the file, then sign in again with gs auth login.")
-		return workspace.UserConfig{}, false
 	}
+
+	if envToken != "" {
+		cfg.Token = envToken
+		cfg.SubjectID = ""
+		if envServer != "" {
+			cfg.ServerAddr = envServer
+		} else if strings.TrimSpace(cfg.ServerAddr) == "" {
+			cfg.ServerAddr = d.deps.defaultServerAddr()
+		}
+		if !fileExists {
+			d.add("config", "ok", "config: using GS_TOKEN (no file at "+path+"); server "+cfg.ServerAddr, "")
+		} else {
+			d.add("config", "ok", "config "+path+" (auth from GS_TOKEN)", "")
+		}
+		return cfg, true
+	}
+
+	if !fileExists {
+		if envServer != "" {
+			cfg.ServerAddr = envServer
+		}
+		d.add("config", "ok", "config: none yet at "+path+"; gs uses "+d.doctorServer(cfg), "")
+		return cfg, true
+	}
+
 	summary := "config " + path
-	if env := strings.TrimSpace(os.Getenv("GS_SERVER_ADDR")); env != "" && cfg.ServerAddr != "" && env != cfg.ServerAddr {
+	if env := strings.TrimSpace(d.app.Getenv("GS_SERVER_ADDR")); env != "" && cfg.ServerAddr != "" && env != cfg.ServerAddr {
 		d.add("config", "warn", summary+fmt.Sprintf(": signed in to %s, but GS_SERVER_ADDR is %s", cfg.ServerAddr, env),
 			"Commands use the server you signed in to. To use "+env+", sign in to it: gs auth login --server "+env+".")
 		return cfg, true
@@ -221,9 +259,14 @@ func (d *doctor) checkAuth(ctx context.Context, cfg workspace.UserConfig, conn *
 		d.add("auth", "warn", "not signed in; public slices work without it", "Sign in with gs auth login, or gs auth register-agent for an agent.")
 		return nil
 	}
+	fromEnv := strings.TrimSpace(d.app.Getenv("GS_TOKEN")) != ""
+	tokenSource := "the saved "
+	if fromEnv {
+		tokenSource = "GS_TOKEN "
+	}
 	kind, expires := DescribeToken(cfg.Token)
 	if !expires.IsZero() && time.Now().After(expires) {
-		d.add("auth", "fail", fmt.Sprintf("the saved %s expired %s", kind, expires.Local().Format(time.RFC1123)), "Sign in again with gs auth login.")
+		d.add("auth", "fail", fmt.Sprintf("%s%s expired %s", tokenSource, kind, expires.Local().Format(time.RFC1123)), "Sign in again with gs auth login.")
 		return nil
 	}
 	if conn == nil {
@@ -235,7 +278,7 @@ func (d *doctor) checkAuth(ctx context.Context, cfg workspace.UserConfig, conn *
 	status, err := corev1.NewAuthServiceClient(conn).GetAuthStatus(callCtx, &corev1.GetAuthStatusRequest{})
 	if err != nil {
 		if grpcstatus.Code(err) == codes.Unauthenticated {
-			d.add("auth", "fail", fmt.Sprintf("%s did not accept the saved %s", cfg.ServerAddr, kind),
+			d.add("auth", "fail", fmt.Sprintf("%s did not accept %s%s", d.doctorServer(cfg), tokenSource, kind),
 				"It may have expired or been revoked, or be for another server. Sign in again with gs auth login (or gs auth register-agent for an agent).")
 			return nil
 		}

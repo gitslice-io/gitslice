@@ -284,7 +284,7 @@ func runSend(app clibase.App, ctx context.Context, opts clibase.Options, args []
 			Body:   issueBody,
 			Labels: labels,
 		})
-		return feedbackError(err)
+		return feedbackError(err, formatSliceRef(sliceRef), wsLabel)
 	}); err != nil {
 		return err
 	}
@@ -418,6 +418,11 @@ func runList(app clibase.App, ctx context.Context, opts clibase.Options, mine bo
 		return clibase.UserError("feedback_rejected", fmt.Sprintf("category must be one of %s", strings.Join(validCategories, ", ")), "")
 	}
 
+	wsLabel := ""
+	if ws, werr := app.ReadWorkspaceConfig(); werr == nil && ws.Account != "" {
+		wsLabel = ws.Account + "/" + ws.Slice
+	}
+
 	var items []output
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
 		sliceRef, err := resolveFeedbackSlice(app, s, rawSlice)
@@ -435,7 +440,7 @@ func runList(app clibase.App, ctx context.Context, opts clibase.Options, mine bo
 		}
 		res, err := s.Issue().ListIssues(s.Ctx(), req)
 		if err != nil {
-			return feedbackError(err)
+			return feedbackError(err, formatSliceRef(sliceRef), wsLabel)
 		}
 		items = make([]output, 0, len(res.GetIssues()))
 		for _, iss := range res.GetIssues() {
@@ -489,6 +494,11 @@ func runResolve(app clibase.App, ctx context.Context, opts clibase.Options, sele
 		return clibase.UserError("invalid_args", "invalid feedback selector: "+selector, "Pass an issue number (#42 or 42) or issue ID.")
 	}
 
+	wsLabel := ""
+	if ws, werr := app.ReadWorkspaceConfig(); werr == nil && ws.Account != "" {
+		wsLabel = ws.Account + "/" + ws.Slice
+	}
+
 	var updated *corev1.Issue
 	var comment *corev1.IssueComment
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
@@ -496,6 +506,7 @@ func runResolve(app clibase.App, ctx context.Context, opts clibase.Options, sele
 		if err != nil {
 			return err
 		}
+		targetSlice := formatSliceRef(sliceRef)
 		targetStatus := "closed"
 		if reopen {
 			targetStatus = "open"
@@ -507,7 +518,7 @@ func runResolve(app clibase.App, ctx context.Context, opts clibase.Options, sele
 				Body:    note,
 			})
 			if err != nil {
-				return feedbackError(err)
+				return feedbackError(err, targetSlice, wsLabel)
 			}
 		}
 		updated, err = s.Issue().UpdateIssue(s.Ctx(), &corev1.UpdateIssueRequest{
@@ -516,7 +527,7 @@ func runResolve(app clibase.App, ctx context.Context, opts clibase.Options, sele
 			Number: issueNum,
 			Status: &targetStatus,
 		})
-		return feedbackError(err)
+		return feedbackError(err, targetSlice, wsLabel)
 	}); err != nil {
 		return err
 	}
@@ -696,12 +707,39 @@ func formatTime(value string) string {
 	return value
 }
 
-func feedbackError(err error) error {
+func formatSliceRef(ref *corev1.SliceRef) string {
+	if ref == nil {
+		return defaultFeedbackSlice
+	}
+	acct := strings.TrimSpace(ref.GetAccount())
+	sl := strings.TrimSpace(ref.GetSlice())
+	if acct != "" && sl != "" {
+		return acct + "/" + sl
+	}
+	return defaultFeedbackSlice
+}
+
+func feedbackError(err error, targetSlice, workspaceSlice string) error {
 	switch grpcstatus.Code(err) {
 	case codes.Unimplemented, codes.Unavailable:
 		return clibase.UserError("feedback_unavailable", "issues are not available on this server yet", "Upgrade the server, or file feedback another way.")
 	case codes.PermissionDenied:
-		return clibase.UserError("feedback_permission_denied", grpcstatus.Convert(err).Message(), "")
+		msg := grpcstatus.Convert(err).Message()
+		target := strings.TrimSpace(targetSlice)
+		if target == "" {
+			target = defaultFeedbackSlice
+		}
+		if msg == "" {
+			msg = "unauthorized"
+		}
+		fullMsg := fmt.Sprintf("permission denied on feedback slice %s: %s", target, msg)
+		var hint string
+		if ws := strings.TrimSpace(workspaceSlice); ws != "" && !strings.EqualFold(ws, target) {
+			hint = fmt.Sprintf("If you are using a slice-scoped token (such as an automation GS_TOKEN), pass --slice %s (or set GITSLICE_FEEDBACK_SLICE=%s) to target a slice covered by your token.", ws, ws)
+		} else {
+			hint = fmt.Sprintf("If you are using a slice-scoped token, pass --slice <account/slice> (or set GITSLICE_FEEDBACK_SLICE=<account/slice>) targeting a slice your token can access, or sign in with access to %s.", target)
+		}
+		return clibase.UserError("feedback_permission_denied", fullMsg, hint)
 	case codes.ResourceExhausted, codes.InvalidArgument, codes.NotFound:
 		return clibase.UserError("feedback_rejected", grpcstatus.Convert(err).Message(), "")
 	}

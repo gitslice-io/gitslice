@@ -1027,3 +1027,40 @@ echo '{"event":"result","result":{"response":"done"}}'
 		t.Fatalf("unexpected post-run env:\n%s", envText)
 	}
 }
+
+func TestExecuteAgentJobFailsOnHeadlessAGYPermissionAutoDenialAbort(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test is unix-only")
+	}
+	dir := t.TempDir()
+	fakeAgy := filepath.Join(dir, "agy")
+	agyScript := `#!/bin/sh
+set -eu
+echo '{"event":"init","init":{"conversation_id":"conv-agy-denied","model":"gemini-3"}}'
+echo 'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied' >&2
+echo '{"event":"result","result":{"status":"SUCCESS"}}'
+exit 0
+`
+	if err := os.WriteFile(fakeAgy, []byte(agyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+		RunID:             "arun_agy_denied_1",
+		Harness:           "agy",
+		EnabledHarnesses:  []string{"agy"},
+		SkipWorkspaceInit: true,
+		GSToken:           "gsk_test",
+		ServerAddr:        "127.0.0.1:50051",
+		BinOverrides:      map[string]string{"agy": fakeAgy},
+	})
+	if res.Err == nil {
+		t.Fatalf("expected non-nil error when agy aborts with headless permission auto-denial, got %+v", res)
+	}
+	if res.ExitCode == 0 || res.Outputs["exit_code"] == "0" {
+		t.Fatalf("expected non-zero exit code on agy abort, got exit=%d outputs=%+v", res.ExitCode, res.Outputs)
+	}
+	if !strings.Contains(res.Err.Error(), "jetski: no output produced") {
+		t.Fatalf("err = %q, want mention of jetski no output abort", res.Err.Error())
+	}
+}

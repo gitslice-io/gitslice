@@ -56,7 +56,9 @@ func FilterLogText(text string, opts LogFilterOptions, re *regexp.Regexp) string
 var (
 	goFileErrorLineRe = regexp.MustCompile(`^[^\s:]+\.go:\d+(?::\d+)?:\s+`)
 	tsErrorLineRe     = regexp.MustCompile(`\berror\s+TS\d+:`)
-	exitStatusFailRe  = regexp.MustCompile(`(?i)\b(?:exit status|exited with (?:code|status))\s+[1-9]\d*\b`)
+	exitStatusFailRe  = regexp.MustCompile(`(?i)\b(?:exit status|exited with (?:exit\s+)?(?:code|status))\s+[1-9]\d*\b`)
+	serviceFailRe     = regexp.MustCompile(`(?i)\bservice\s+\S+(?:\s+\([^)]+\))?\s+(?:was not ready after|exited before it was ready|did not start)\b`)
+	probeFailRe       = regexp.MustCompile(`(?i)\blast readiness probe\b.*\bfailed:`)
 	rustErrorRe       = regexp.MustCompile(`^error\[E\d+\]:`)
 	rustPanicRe       = regexp.MustCompile(`^thread '.*' panicked at\b`)
 	rustTestFailRe    = regexp.MustCompile(`^test\s+\S+\s+\.\.\.\s+FAILED$`)
@@ -180,6 +182,8 @@ func isFailureExcerptMarker(line string) bool {
 	if goFileErrorLineRe.MatchString(trimmed) ||
 		tsErrorLineRe.MatchString(trimmed) ||
 		exitStatusFailRe.MatchString(trimmed) ||
+		serviceFailRe.MatchString(trimmed) ||
+		probeFailRe.MatchString(trimmed) ||
 		rustErrorRe.MatchString(trimmed) ||
 		rustPanicRe.MatchString(trimmed) ||
 		rustTestFailRe.MatchString(trimmed) {

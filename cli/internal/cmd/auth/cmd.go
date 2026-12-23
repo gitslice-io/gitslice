@@ -102,11 +102,10 @@ func (d Deps) readEnvUserConfig(app clibase.App) (workspace.UserConfig, bool, er
 	if serverAddr == "" {
 		serverAddr = d.defaultServerAddr()
 	}
-	return workspace.UserConfig{
-		ServerAddr: serverAddr,
-		Token:      token,
-		Aliases:    cfg.Aliases,
-	}, true, nil
+	cfg.ServerAddr = serverAddr
+	cfg.Token = token
+	cfg.SubjectID = ""
+	return cfg, true, nil
 }
 
 func (d Deps) openBrowserURL(rawURL string) error {

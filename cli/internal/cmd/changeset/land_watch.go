@@ -167,6 +167,25 @@ func waitForLandEntry(
 		lastPendingCheck = pendingCheck
 	}
 
+	manualBlockedSince := time.Time{}
+	lastManualKey := ""
+	lastManualSummary := ""
+	lastManualHint := ""
+	printedManualKey := ""
+
+	inspectManualGate := func(cur *corev1.LandQueueEntry) (bool, string, string) {
+		state := strings.ToLower(strings.TrimSpace(cur.GetState()))
+		if isTerminalLandState(state) || state == "landing" || state == "bisecting" {
+			return false, "", ""
+		}
+		blockers, ok := detectStaticManualLandBlockers(ctx, conn, deps, cfg, changesetID)
+		if !ok {
+			return false, "", ""
+		}
+		key, summaryText, hintText := formatManualLandBlockers(blockers)
+		return true, key + "\x00" + summaryText, hintText
+	}
+
 	if !isTerminalLandState(entry.GetState()) {
 		if progressOut != nil {
 			label := clibase.FirstNonEmpty(entry.GetChangesetHandle(), model.ShortChangesetID(changesetID), changesetID)
@@ -183,11 +202,15 @@ func waitForLandEntry(
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			label := clibase.FirstNonEmpty(entry.GetChangesetHandle(), model.ShortChangesetID(changesetID), changesetID)
-			return entry, clibase.UserError(
-				"land_wait_timeout",
-				fmt.Sprintf("timed out waiting for %s to land (last state: %s)", label, entry.GetState()),
-				fmt.Sprintf("Run gs land --status %s --wait to keep watching.", label),
-			)
+			msg := fmt.Sprintf("timed out waiting for %s to land (last state: %s)", label, entry.GetState())
+			hint := fmt.Sprintf("Run gs land --status %s --wait to keep watching.", label)
+			if lastManualSummary != "" {
+				msg = fmt.Sprintf("timed out waiting for %s to land; blocked on manual gate(s): %s", label, lastManualSummary)
+				if lastManualHint != "" {
+					hint = lastManualHint
+				}
+			}
+			return entry, clibase.UserError("land_wait_timeout", msg, hint)
 		}
 		delay := waitCfg.PublishPollDelay(step, "pending_publish")
 		step++
@@ -233,6 +256,40 @@ func waitForLandEntry(
 				lastSummary = summary
 			}
 		}
+		if manualOnly, keyAndSummary, hintText := inspectManualGate(entry); manualOnly {
+			key, summaryText, _ := strings.Cut(keyAndSummary, "\x00")
+			if key != lastManualKey {
+				lastManualKey = key
+				lastManualSummary = summaryText
+				lastManualHint = hintText
+				manualBlockedSince = time.Now()
+			}
+			if progressOut != nil && key != printedManualKey && !(key == "ci_approval" && progress.CIApprovalHint(changesetID) != "") {
+				printedManualKey = key
+				if hintText != "" {
+					fmt.Fprintf(progressOut, "blocked on manual gate(s): %s — %s\n", summaryText, hintText)
+				} else {
+					fmt.Fprintf(progressOut, "blocked on manual gate(s): %s\n", summaryText)
+				}
+			}
+			if manualGateFailFastWindow >= 0 && time.Since(manualBlockedSince) >= manualGateFailFastWindow {
+				label := clibase.FirstNonEmpty(entry.GetChangesetHandle(), model.ShortChangesetID(changesetID), changesetID)
+				hint := hintText
+				if hint == "" {
+					hint = fmt.Sprintf("Run gs cs status %s to inspect remaining blockers.", label)
+				}
+				return entry, clibase.UserError(
+					"land_manual_gate_blocked",
+					fmt.Sprintf("%s is queued for auto-merge but blocked on manual gate(s): %s", label, summaryText),
+					hint,
+				)
+			}
+		} else {
+			manualBlockedSince = time.Time{}
+			lastManualKey = ""
+			lastManualSummary = ""
+			lastManualHint = ""
+		}
 	}
 
 	// One final poll to flush any final check transition and gather failing check
@@ -244,6 +301,99 @@ func waitForLandEntry(
 		}
 	}
 	return entry, nil
+}
+
+// manualGateFailFastWindow is how long waitForLandEntry waits after all checks
+// stop running and only manual gates remain before failing fast. Overridable in tests.
+var manualGateFailFastWindow = 30 * time.Second
+
+func isManualLandGateBlockerKind(kind string) bool {
+	switch kind {
+	case "ci_approval", "secrets_allowance", "approval", "changes_requested", "conflicts":
+		return true
+	default:
+		return false
+	}
+}
+
+func detectStaticManualLandBlockers(
+	ctx context.Context,
+	conn *grpc.ClientConn,
+	deps Deps,
+	cfg workspace.UserConfig,
+	changesetID string,
+) ([]ReadinessBlocker, bool) {
+	if conn == nil || strings.TrimSpace(changesetID) == "" {
+		return nil, false
+	}
+	callCtx := deps.authContext(ctx, cfg)
+	cs, err := corev1.NewChangesetServiceClient(conn).GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: changesetID})
+	if err != nil || cs == nil || isTerminalChangesetStatus(cs.GetStatus()) {
+		return nil, false
+	}
+	patchsetID := cs.GetCurrentPatchsetId()
+	var data ReadinessData
+	if resp, err := corev1.NewCheckServiceClient(conn).ListCheckRuns(callCtx, &corev1.ListCheckRunsRequest{
+		ChangesetId: changesetID,
+		PatchsetId:  patchsetID,
+	}); err == nil {
+		data.CheckRuns = mcpserver.LatestPatchsetCheckRuns(resp.GetRuns(), patchsetID)
+	}
+	if resp, err := corev1.NewAutomationServiceClient(conn).ListAutomationRuns(callCtx, &corev1.ListAutomationRunsRequest{
+		ChangesetId: changesetID,
+		Limit:       50,
+	}); err == nil {
+		data.AutomationRuns = currentPatchsetAutomationRuns(resp.GetRuns(), patchsetID)
+		for _, ar := range data.AutomationRuns {
+			switch strings.ToLower(strings.TrimSpace(ar.GetStatus())) {
+			case "queued", "running", "waiting":
+				return nil, false
+			}
+		}
+	}
+	summary := BuildReadinessSummary(cs, data)
+	if summary == nil || len(summary.Blockers) == 0 {
+		return nil, false
+	}
+	for _, c := range summary.RequiredChecks {
+		if c.State == "running" {
+			return nil, false
+		}
+	}
+	for _, c := range summary.OtherChecks {
+		if c.State == "running" {
+			return nil, false
+		}
+	}
+	for _, b := range summary.Blockers {
+		if !isManualLandGateBlockerKind(b.Kind) {
+			return nil, false
+		}
+	}
+	return summary.Blockers, true
+}
+
+func formatManualLandBlockers(blockers []ReadinessBlocker) (key, summaryText, hintText string) {
+	var kinds []string
+	var summaries []string
+	var cmds []string
+	seenCmd := map[string]bool{}
+	for _, b := range blockers {
+		kinds = append(kinds, b.Kind)
+		if s := strings.TrimSpace(b.Summary); s != "" {
+			summaries = append(summaries, s)
+		}
+		if r := strings.TrimSpace(b.Remediation); r != "" && !seenCmd[r] {
+			seenCmd[r] = true
+			cmds = append(cmds, r)
+		}
+	}
+	key = strings.Join(kinds, ",")
+	summaryText = strings.Join(summaries, "; ")
+	if len(cmds) > 0 {
+		hintText = "Resolve with: " + strings.Join(cmds, " && ")
+	}
+	return key, summaryText, hintText
 }
 
 func shouldPrintLandStateTransition(prevState, nextState string, seenValidating bool) bool {

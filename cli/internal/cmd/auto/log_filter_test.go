@@ -106,6 +106,25 @@ func TestExtractFailureLogsFiltersInfoNoiseAcrossLanguages(t *testing.T) {
 		}
 	})
 
+	t.Run("checkexec service failure and exited with exit code N", func(t *testing.T) {
+		log := strings.Join([]string{
+			"service postgres (postgres:16) was not ready after 1m0s; its last log lines:",
+			"2026-12-22 12:00:01 UTC [1] LOG: database system is ready to accept connections",
+			"last readiness probe (pg_isready -U postgres -h 127.0.0.1) failed: exit status 2",
+			"check runner exited with exit code 1",
+		}, "\n") + "\n"
+		got := ExtractFailureLogs(log, 0)
+		for _, want := range []string{
+			"service postgres (postgres:16) was not ready after 1m0s",
+			"last readiness probe (pg_isready -U postgres -h 127.0.0.1) failed: exit status 2",
+			"check runner exited with exit code 1",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("ExtractFailureLogs missing %q:\n%s", want, got)
+			}
+		}
+	})
+
 	t.Run("clean passing log returns empty", func(t *testing.T) {
 		log := "2026-12-17T05:00:00Z INFO ok\n=== RUN TestA\n--- PASS: TestA (0.00s)\nok\texample.com/pkg\t0.01s\n"
 		if got := ExtractFailureLogs(log, 0); got != "" {

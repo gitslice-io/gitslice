@@ -360,3 +360,43 @@ action:
 		t.Fatalf("expected missing_build_context issue, got valid=%v issues=%+v", missingRes.GetValid(), missingRes.GetIssues())
 	}
 }
+
+func TestDoctorHonorsGSTokenWithoutSavedConfig(t *testing.T) {
+	t.Setenv("GITSLICE_NO_UPDATE_CHECK", "1")
+	addr := startFakeServer(t)
+	home := t.TempDir()
+	t.Setenv("GS_TOKEN", "valid-token")
+	t.Setenv("GS_SERVER_ADDR", addr)
+
+	app := &stubApp{home: home, cwd: home, version: "v0.4.74"}
+	opts := clibase.Options{Format: "json", NonInteractive: true}
+	deps := Deps{
+		DefaultServerAddr: func() string { return "api.gitslice.io:443" },
+		AuthContext: func(ctx context.Context, cfg workspace.UserConfig) context.Context {
+			return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+cfg.Token)
+		},
+		ResolveDialTarget: func(a string) (string, bool) { return a, false },
+	}
+	if err := runDoctor(app, deps, context.Background(), opts, "alice/home"); err != nil {
+		t.Fatalf("runDoctor with GS_TOKEN failed: %v\nstdout:\n%s", err, app.stdout.String())
+	}
+	var out Output
+	if err := json.Unmarshal(app.stdout.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal doctor json: %v", err)
+	}
+	if !out.OK {
+		t.Fatalf("expected doctor OK=true with GS_TOKEN, got %+v", out)
+	}
+	sawConfig, sawAuth := false, false
+	for _, chk := range out.Checks {
+		if chk.Name == "config" && chk.Status == "ok" && strings.Contains(chk.Summary, "GS_TOKEN") {
+			sawConfig = true
+		}
+		if chk.Name == "auth" && chk.Status == "ok" && strings.Contains(chk.Summary, "user_alice") {
+			sawAuth = true
+		}
+	}
+	if !sawConfig || !sawAuth {
+		t.Fatalf("expected config and auth checks to validate GS_TOKEN, got %+v", out.Checks)
+	}
+}

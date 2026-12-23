@@ -263,15 +263,29 @@ func runAgentCommand(
 		sessionMu.Unlock()
 	}
 
+	var abortMu sync.Mutex
+	capturedAbort := ""
+	recordAbort := func(reason string) {
+		reason = strings.TrimSpace(reason)
+		if reason == "" {
+			return
+		}
+		abortMu.Lock()
+		if capturedAbort == "" {
+			capturedAbort = reason
+		}
+		abortMu.Unlock()
+	}
+
 	var streamWG sync.WaitGroup
 	streamWG.Add(2)
 	go func() {
 		defer streamWG.Done()
-		streamHarnessOutput(stdoutPipe, harness, "stdout", masker.emit, recordSessionID)
+		streamHarnessOutput(stdoutPipe, harness, "stdout", masker.emit, recordSessionID, recordAbort)
 	}()
 	go func() {
 		defer streamWG.Done()
-		streamHarnessOutput(stderrPipe, harness, "stderr", masker.emit, nil)
+		streamHarnessOutput(stderrPipe, harness, "stderr", masker.emit, nil, recordAbort)
 	}()
 
 	streamWG.Wait()
@@ -308,6 +322,10 @@ func runAgentCommand(
 		default:
 			res.Err = fmt.Errorf("agent %s exited with code %d: %w", harness, res.ExitCode, waitErr)
 		}
+	} else if capturedAbort != "" {
+		res.ExitCode = 1
+		res.Err = fmt.Errorf("agent %s aborted: %s", harness, masker.mask(capturedAbort))
+		masker.emit("stderr", fmt.Sprintf("[runner] marking run failed despite exit code 0: %s", capturedAbort))
 	}
 	res.Outputs["exit_code"] = fmt.Sprintf("%d", res.ExitCode)
 
@@ -323,7 +341,7 @@ func runAgentCommand(
 	return res
 }
 
-func streamHarnessOutput(r io.Reader, harness, stream string, emit func(stream, line string), onSessionID func(string)) {
+func streamHarnessOutput(r io.Reader, harness, stream string, emit func(stream, line string), onSessionID func(string), onAbort func(string)) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
@@ -331,6 +349,11 @@ func streamHarnessOutput(r io.Reader, harness, stream string, emit func(stream, 
 		if onSessionID != nil {
 			if sid := ExtractHarnessSessionID(harness, raw); sid != "" {
 				onSessionID(sid)
+			}
+		}
+		if onAbort != nil {
+			if abortReason := DetectHarnessAbortError(harness, raw); abortReason != "" {
+				onAbort(abortReason)
 			}
 		}
 		line := FormatHarnessStreamLine(harness, raw)

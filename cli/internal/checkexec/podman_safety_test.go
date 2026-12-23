@@ -219,3 +219,71 @@ esac
 		t.Fatalf("startServices() took %s, want it bounded near ReadyTimeout instead of hanging on exec", elapsed)
 	}
 }
+
+func TestStartServicesReportsReadinessProbeErrorAndOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fake runtime test")
+	}
+	dir := t.TempDir()
+	fakeRuntime := filepath.Join(dir, "podman")
+	script := `#!/bin/sh
+cmd="$1"
+shift
+case "$cmd" in
+  run)
+    echo "cid-123"
+    exit 0
+    ;;
+  exec)
+    echo "pg_isready: 127.0.0.1:5432 - rejecting connections" >&2
+    exit 2
+    ;;
+  inspect)
+    echo "true"
+    exit 0
+    ;;
+  logs)
+    echo "database system is ready to accept connections"
+    exit 0
+    ;;
+  rm)
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+	if err := os.WriteFile(fakeRuntime, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := RuntimeInfo{Path: fakeRuntime, Name: "podman", Rootless: true, PodmanCNI: true}
+	services, _, res, err := startServices(context.Background(), rt, checks.CheckSpec{
+		Services: []checks.ServiceSpec{{
+			Name:         "postgres",
+			Image:        "postgres:16",
+			Ready:        "pg_isready -U postgres -h 127.0.0.1",
+			ReadyTimeout: 250 * time.Millisecond,
+		}},
+	})
+	if services != nil {
+		services.stop()
+	}
+	if err != nil {
+		t.Fatalf("startServices() error = %v", err)
+	}
+	if res == nil || res.Status != "errored" {
+		t.Fatalf("result = %#v, want errored", res)
+	}
+	for _, want := range []string{
+		"service postgres (postgres:16) was not ready after 250ms",
+		"last readiness probe (pg_isready -U postgres -h 127.0.0.1) failed: exit status 2",
+		"pg_isready: 127.0.0.1:5432 - rejecting connections",
+		"database system is ready to accept connections",
+	} {
+		if !strings.Contains(res.Log, want) {
+			t.Errorf("service failure log missing %q:\n%s", want, res.Log)
+		}
+	}
+}

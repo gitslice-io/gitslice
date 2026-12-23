@@ -12,6 +12,7 @@ import (
 	"gitslice.io/gitslice/contracts/gitslicecfg"
 	gspaths "gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/storage"
@@ -182,7 +183,13 @@ func (s *AutomationService) ListAutomationRuns(ctx context.Context, req *corev1.
 					return nil, err
 				}
 				if !hasShared {
-					return nil, accountErr
+					hasScoped, err := s.hasScopedSliceInAccount(ctx, subjectID, filter.Account)
+					if err != nil {
+						return nil, err
+					}
+					if !hasScoped {
+						return nil, accountErr
+					}
 				}
 				filterByFolder = true
 			}
@@ -526,6 +533,40 @@ func (s *AutomationService) hasSharedSliceInAccount(ctx context.Context, subject
 	account = strings.TrimSpace(account)
 	for _, entry := range shared {
 		if entry.Slice != nil && strings.EqualFold(strings.TrimSpace(entry.Slice.GetRef().GetAccount()), account) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// hasScopedSliceInAccount reports whether the caller's slice-scoped API key
+// covers at least one readable slice in account, allowing ListAutomationRuns
+// to filter account runs to folders covered by the token's granted slices.
+func (s *AutomationService) hasScopedSliceInAccount(ctx context.Context, subjectID, account string) (bool, error) {
+	if subjectID == "" || s.Slices == nil {
+		return false, nil
+	}
+	principal, ok := authctx.PrincipalFrom(ctx)
+	if !ok || !principal.HasSliceScope || len(principal.SliceIDs) == 0 {
+		return false, nil
+	}
+	account = strings.TrimSpace(account)
+	for _, sliceID := range principal.SliceIDs {
+		slice, err := s.Slices.Get(ctx, sliceID)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			return false, grpcError(err)
+		}
+		if slice == nil || slice.GetRef() == nil || !strings.EqualFold(strings.TrimSpace(slice.GetRef().GetAccount()), account) {
+			continue
+		}
+		need := authz.ActionRead
+		if strings.EqualFold(strings.TrimSpace(slice.GetDefinition().GetVisibility()), "public") {
+			need = authz.ActionUseSecrets
+		}
+		if authorize(ctx, s.Auth, subjectID, slice, need) == nil {
 			return true, nil
 		}
 	}

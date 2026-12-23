@@ -366,6 +366,29 @@ automations:
 	if _, err := trigSvc.CancelAutomationRun(secReader, &corev1.CancelAutomationRunRequest{RunId: secretRun.GetId()}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("secReader CancelAutomationRun(secretRun) = %v, want PermissionDenied", err)
 	}
+
+	// 4. Account owner with a slice-scoped token (e.g. an ephemeral agent key
+	// scoped to opsorg:secret) can call ListAutomationRuns(opsorg) and sees only
+	// runs covered by its granted slice(s).
+	secretSlice, err := mem.Slices.Resolve(context.Background(), secretRef)
+	if err != nil {
+		t.Fatalf("resolve secret slice: %v", err)
+	}
+	aliceSubject, _ := authctx.SubjectID(alice)
+	scopedOwner := authctx.WithPrincipal(context.Background(), authctx.Principal{
+		SubjectID:     aliceSubject,
+		KeyID:         "key_scoped_secret",
+		HasSliceScope: true,
+		SliceIDs:      []string{secretSlice.GetId()},
+		MaxRole:       "writer",
+	})
+	scopedRuns, err := trigSvc.ListAutomationRuns(scopedOwner, &corev1.ListAutomationRunsRequest{Account: "opsorg"})
+	if err != nil {
+		t.Fatalf("scopedOwner ListAutomationRuns(opsorg): %v", err)
+	}
+	if len(scopedRuns.GetRuns()) != 1 || scopedRuns.GetRuns()[0].GetId() != secretRun.GetId() {
+		t.Fatalf("scopedOwner ListAutomationRuns(opsorg) = %+v, want only secretRun", scopedRuns.GetRuns())
+	}
 }
 
 func readTarGz(t *testing.T, r io.Reader) map[string]string {

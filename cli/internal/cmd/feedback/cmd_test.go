@@ -4,6 +4,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 func TestFormatAndSplitIssueBodyRoundTrip(t *testing.T) {
@@ -58,5 +61,18 @@ func TestDeriveTitleAndNormalizeListStatus(t *testing.T) {
 	}
 	if _, err := normalizeListStatus("invalid"); err == nil {
 		t.Fatal("expected error for invalid status")
+	}
+}
+
+func TestFeedbackErrorPermissionDeniedActionableHint(t *testing.T) {
+	err := feedbackError(grpcstatus.Error(codes.PermissionDenied, "unauthorized"), "gitslice/gitslice", "gitslice/home")
+	if err == nil {
+		t.Fatal("expected non-nil error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"gitslice/gitslice", "--slice gitslice/home", "GITSLICE_FEEDBACK_SLICE=gitslice/home"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("feedbackError missing %q: %s", want, msg)
+		}
 	}
 }

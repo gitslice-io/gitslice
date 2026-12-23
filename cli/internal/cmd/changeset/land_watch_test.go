@@ -585,3 +585,60 @@ func TestCheckProgressWatchRequiredSummaryFormatting(t *testing.T) {
 		t.Fatalf("RequiredSummary(failed) = %q, want %q", got, want)
 	}
 }
+
+func TestTopLevelLandWaitFailsFastOnStaticManualGateBlockers(t *testing.T) {
+	origWindow := manualGateFailFastWindow
+	manualGateFailFastWindow = 0
+	t.Cleanup(func() { manualGateFailFastWindow = origWindow })
+
+	srv := newFakeLandWatchServer()
+	srv.changesets["cs_2000000001"] = &corev1.Changeset{
+		Id:                "cs_2000000001",
+		AuthoringSlice:    &corev1.SliceRef{Account: "acme", Slice: "app"},
+		TargetRef:         "refs/global/main",
+		Status:            "draft",
+		CurrentPatchsetId: "ps_1",
+		SubmitRequirements: &corev1.SubmitRequirements{
+			RequiredChecks: []string{"src/test", "src/github-ci"},
+		},
+		CiApprovalStatus: &corev1.PatchsetCIApprovalStatus{
+			PatchsetId:              "ps_1",
+			SecretsApprovalRequired: true,
+			SecretsApproved:         false,
+		},
+		Patchsets: []*corev1.Patchset{
+			{Id: "ps_1", Number: 1},
+		},
+	}
+	// First poll still has src/test running -> must NOT fail fast yet.
+	// Second poll has src/test passed and only src/github-ci blocked on secrets allowance -> fails fast!
+	srv.statusSeq = []*corev1.LandQueueEntry{
+		{Id: "lq_1", ChangesetId: "cs_2000000001", State: "validating", AutoMerge: true, FailureReason: `waiting for required check "src/test" (running)`},
+		{Id: "lq_1", ChangesetId: "cs_2000000001", State: "validating", AutoMerge: true, FailureReason: `required check "src/github-ci" has no result`},
+		{Id: "lq_1", ChangesetId: "cs_2000000001", State: "validating", AutoMerge: true, FailureReason: `required check "src/github-ci" has no result`},
+	}
+	srv.checkRunSeq = [][]*corev1.CheckRun{
+		{{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "running"}},
+		{{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "running"}},
+		{{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "running"}},
+		{{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "passed"}},
+		{{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "passed"}},
+	}
+
+	addr := startFakeLandWatchGRPC(t, srv)
+	app, deps, _ := setupPushLandWorkspace(t, addr)
+	opts := clibase.Options{Format: "text", NonInteractive: true}
+
+	cmd := NewTopLevelLandCommand(app, &opts, deps)
+	cmd.SetArgs([]string{"cs_2000000001", "--no-push", "--watch-timeout", "25m"})
+	err := cmd.ExecuteContext(context.Background())
+	if !clibase.IsUserErrorCode(err, "land_manual_gate_blocked") {
+		t.Fatalf("err = %v, want land_manual_gate_blocked", err)
+	}
+	if !strings.Contains(err.Error(), "gs auto allow 2000000001") {
+		t.Fatalf("err missing exact remediation command: %v", err)
+	}
+	if len(srv.statusCalls) != 2 {
+		t.Fatalf("expected watch to stop on poll 2 after src/test finished, got %d status calls", len(srv.statusCalls))
+	}
+}

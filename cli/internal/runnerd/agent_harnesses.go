@@ -596,3 +596,95 @@ func ExtractHarnessSessionID(harness, rawLine string) string {
 		return ""
 	}
 }
+
+// DetectHarnessAbortError inspects a raw output line emitted by an agent
+// harness and returns a non-empty failure reason when the harness reported a
+// fatal headless abort (such as agy/jetski permission auto-denial with no
+// output) even if the CLI later exits with code 0.
+func DetectHarnessAbortError(harness, rawLine string) string {
+	trimmed := strings.TrimSpace(rawLine)
+	if trimmed == "" {
+		return ""
+	}
+	norm := NormalizeAgentHarness(harness)
+	if msg := detectPlainHarnessAbort(norm, trimmed); msg != "" {
+		return msg
+	}
+	if !strings.HasPrefix(trimmed, "{") {
+		return ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return ""
+	}
+	switch norm {
+	case "agy":
+		eventType := strings.ToLower(strings.TrimSpace(asString(obj["event"])))
+		if eventType == "error" {
+			if msg := firstNonEmptyStrings(asString(obj["error"]), asString(obj["message"])); msg != "" {
+				return msg
+			}
+			if errObj, ok := obj["error"].(map[string]any); ok {
+				if msg := firstNonEmptyStrings(asString(errObj["message"]), asString(errObj["detail"])); msg != "" {
+					return msg
+				}
+			}
+			return "agy emitted an error event"
+		}
+		if eventType == "result" {
+			if res, ok := obj["result"].(map[string]any); ok {
+				if resp := strings.TrimSpace(asString(res["response"])); resp != "" {
+					if msg := detectPlainHarnessAbort(norm, resp); msg != "" {
+						return msg
+					}
+				}
+				if isErr, _ := res["is_error"].(bool); isErr {
+					return firstNonEmptyStrings(asString(res["error"]), asString(res["response"]), asString(res["status"]), "agy result reported is_error=true")
+				}
+				switch strings.ToUpper(strings.TrimSpace(asString(res["status"]))) {
+				case "ERROR", "FAILED", "ABORTED", "DENIED", "CANCELED", "CANCELLED":
+					return firstNonEmptyStrings(asString(res["error"]), asString(res["response"]), "agy result status "+strings.TrimSpace(asString(res["status"])))
+				}
+			}
+		}
+		if su, ok := obj["step_update"].(map[string]any); ok {
+			if delta := strings.TrimSpace(asString(su["text_delta"])); delta != "" {
+				if msg := detectPlainHarnessAbort(norm, delta); msg != "" {
+					return msg
+				}
+			}
+		}
+	case "claude":
+		if strings.EqualFold(strings.TrimSpace(asString(obj["type"])), "result") {
+			if isErr, _ := obj["is_error"].(bool); isErr {
+				return firstNonEmptyStrings(asString(obj["result"]), asString(obj["error"]), "claude result reported is_error=true")
+			}
+		}
+	}
+	return ""
+}
+
+func detectPlainHarnessAbort(normHarness, line string) string {
+	lower := strings.ToLower(line)
+	if normHarness == "agy" {
+		if strings.Contains(lower, "jetski: no output produced") ||
+			strings.Contains(lower, "headless mode cannot prompt for, so it was auto-denied") {
+			return line
+		}
+	}
+	return ""
+}
+
+func asString(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func firstNonEmptyStrings(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}

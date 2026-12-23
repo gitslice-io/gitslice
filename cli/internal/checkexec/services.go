@@ -3,6 +3,7 @@ package checkexec
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -259,13 +260,15 @@ func (s *runServices) start(ctx context.Context, service checks.ServiceSpec) (*R
 		timeout = defaultServiceReadyTimeout
 	}
 	deadline := time.Now().Add(timeout)
+	var lastProbeErr error
+	var lastProbeOut string
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return s.failed(service, fmt.Sprintf("was not ready after %s", timeout), name), nil
+			return s.failed(service, fmt.Sprintf("was not ready after %s", timeout), name, lastProbeErr, lastProbeOut), nil
 		}
 		probeTimeout := remaining
 		if serviceReadyProbeTimeout > 0 && probeTimeout > serviceReadyProbeTimeout {
@@ -274,11 +277,18 @@ func (s *runServices) start(ctx context.Context, service checks.ServiceSpec) (*R
 		execCtx, execCancel := context.WithTimeout(ctx, probeTimeout)
 		execCmd := exec.CommandContext(execCtx, s.rt.Path, "exec", "--", name, "sh", "-c", service.Ready)
 		execCmd.Env = containerEnvForRuntime(s.rt)
-		execErr := runServiceRuntimeCommand(execCmd, s.rt)
+		probeOut, execErr := combinedOutputServiceRuntimeCommand(execCmd, s.rt)
+		execTimedOut := errors.Is(execCtx.Err(), context.DeadlineExceeded)
 		execCancel()
 		if execErr == nil {
 			return nil, nil
 		}
+		if execTimedOut && ctx.Err() == nil {
+			lastProbeErr = fmt.Errorf("probe timed out after %s (%w)", probeTimeout.Round(time.Millisecond), execErr)
+		} else {
+			lastProbeErr = execErr
+		}
+		lastProbeOut = truncateServiceProbeOutput(string(probeOut))
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -293,11 +303,11 @@ func (s *runServices) start(ctx context.Context, service checks.ServiceSpec) (*R
 			state, _ := outputServiceRuntimeCommand(inspectCmd, s.rt)
 			inspectCancel()
 			if strings.TrimSpace(string(state)) == "false" {
-				return s.failed(service, "exited before it was ready", name), nil
+				return s.failed(service, "exited before it was ready", name, lastProbeErr, lastProbeOut), nil
 			}
 		}
 		if time.Now().After(deadline) {
-			return s.failed(service, fmt.Sprintf("was not ready after %s", timeout), name), nil
+			return s.failed(service, fmt.Sprintf("was not ready after %s", timeout), name, lastProbeErr, lastProbeOut), nil
 		}
 		wait := serviceReadyPoll
 		if rem := time.Until(deadline); rem < wait {
@@ -329,17 +339,50 @@ func outputServiceRuntimeCommand(cmd *exec.Cmd, rt RuntimeInfo) ([]byte, error) 
 	return []byte(out.String()), err
 }
 
-func (s *runServices) failed(service checks.ServiceSpec, why, container string) *Result {
+func combinedOutputServiceRuntimeCommand(cmd *exec.Cmd, rt RuntimeInfo) ([]byte, error) {
+	var out strings.Builder
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := runServiceRuntimeCommand(cmd, rt)
+	return []byte(out.String()), err
+}
+
+const maxServiceProbeOutputBytes = 2048
+
+func truncateServiceProbeOutput(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) <= maxServiceProbeOutputBytes {
+		return trimmed
+	}
+	return "...(truncated)\n" + trimmed[len(trimmed)-maxServiceProbeOutputBytes:]
+}
+
+func (s *runServices) failed(service checks.ServiceSpec, why, container string, lastProbeErr error, lastProbeOut string) *Result {
 	ctx, cancel := context.WithTimeout(context.Background(), containerCleanupTimeout)
 	defer cancel()
 	logCmd := exec.CommandContext(ctx, s.rt.Path, "logs", "--tail", serviceLogTailLines, "--", container)
 	logCmd.Env = containerEnvForRuntime(s.rt)
 	logs, _ := logCmd.CombinedOutput()
+	var b strings.Builder
+	fmt.Fprintf(&b, "service %s (%s) %s", service.Name, service.Image, why)
+	if lastProbeErr != nil || lastProbeOut != "" {
+		b.WriteString("\nlast readiness probe")
+		if ready := strings.TrimSpace(service.Ready); ready != "" {
+			fmt.Fprintf(&b, " (%s)", ready)
+		}
+		if lastProbeErr != nil {
+			fmt.Fprintf(&b, " failed: %v", lastProbeErr)
+		}
+		if lastProbeOut != "" {
+			fmt.Fprintf(&b, "\nprobe output:\n%s", lastProbeOut)
+		}
+	}
+	fmt.Fprintf(&b, "\nservice container last log lines:\n%s", logs)
 	return &Result{
 		Status:   "errored",
 		ExitCode: -1,
 		Summary:  fmt.Sprintf("service %s %s", service.Name, why),
-		Log:      fmt.Sprintf("service %s (%s) %s; its last log lines:\n%s", service.Name, service.Image, why, logs),
+		Log:      b.String(),
 	}
 }
 

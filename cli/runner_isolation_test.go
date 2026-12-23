@@ -118,6 +118,76 @@ func TestInsecureIsPerRunNotProcessGlobal(t *testing.T) {
 	}
 }
 
+func TestUserConfigDirEnvAndGSTokenPreservesFields(t *testing.T) {
+	home := t.TempDir()
+	cfgDir := t.TempDir()
+	localCI := true
+	attach := true
+	saved := UserConfig{
+		ServerAddr:          "api.gitslice.io:443",
+		Token:               "file-token",
+		SubjectID:           "user_file",
+		ActiveAccount:       "gitslice",
+		Aliases:             map[string]string{"st": "status"},
+		AttachConversation:  &attach,
+		ConversationMode:    "messages",
+		ConversationHarness: "agy",
+		LocalCI:             &localCI,
+		LocalCICPUs:         "4",
+		LocalCIMemory:       "8g",
+		FeedbackPrompt:      "auto",
+	}
+	if err := writeJSONFile(filepath.Join(cfgDir, "config.json"), saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Process-level GS_CONFIG_DIR is honored by a plain Runner, while an isolated
+	// Runner with an explicit Home keeps its config under Home unless Env names it.
+	t.Setenv("GS_CONFIG_DIR", cfgDir)
+	if got := (Runner{}).userConfigPath(); got != filepath.Join(cfgDir, "config.json") {
+		t.Fatalf("plain Runner userConfigPath(GS_CONFIG_DIR) = %q, want %q", got, filepath.Join(cfgDir, "config.json"))
+	}
+	if got := (Runner{Home: home}).userConfigPath(); got != filepath.Join(home, ".gitslice", "config.json") {
+		t.Fatalf("isolated Runner{Home} userConfigPath = %q, want under Home", got)
+	}
+
+	// GS_CONFIG_DIR in Env takes precedence over Home/.gitslice/config.json.
+	rGS := Runner{Home: home, Env: map[string]string{"GS_CONFIG_DIR": cfgDir}}
+	if got := rGS.userConfigPath(); got != filepath.Join(cfgDir, "config.json") {
+		t.Fatalf("userConfigPath(GS_CONFIG_DIR) = %q, want %q", got, filepath.Join(cfgDir, "config.json"))
+	}
+	// GITSLICE_CONFIG_DIR also works when GS_CONFIG_DIR is unset.
+	rAlt := Runner{Home: home, Env: map[string]string{"GITSLICE_CONFIG_DIR": cfgDir}}
+	if got := rAlt.userConfigPath(); got != filepath.Join(cfgDir, "config.json") {
+		t.Fatalf("userConfigPath(GITSLICE_CONFIG_DIR) = %q, want %q", got, filepath.Join(cfgDir, "config.json"))
+	}
+
+	// GS_TOKEN overrides credentials while preserving all non-credential config fields.
+	rTok := Runner{
+		Home: home,
+		Env: map[string]string{
+			"GS_CONFIG_DIR": cfgDir,
+			"GS_TOKEN":      "env-ephemeral-token",
+		},
+	}
+	cfg, err := rTok.readUserConfig()
+	if err != nil {
+		t.Fatalf("readUserConfig: %v", err)
+	}
+	if cfg.Token != "env-ephemeral-token" {
+		t.Fatalf("Token = %q, want env-ephemeral-token", cfg.Token)
+	}
+	if cfg.SubjectID != "" {
+		t.Fatalf("SubjectID = %q, want cleared when GS_TOKEN overrides token", cfg.SubjectID)
+	}
+	if cfg.ServerAddr != "api.gitslice.io:443" || cfg.ActiveAccount != "gitslice" ||
+		!cfg.LocalCIEnabled() || cfg.LocalCICPUs != "4" || cfg.LocalCIMemory != "8g" ||
+		!cfg.AttachConversationEnabled() || cfg.ConversationMode != "messages" ||
+		cfg.ConversationHarness != "agy" || cfg.FeedbackPrompt != "auto" || cfg.Aliases["st"] != "status" {
+		t.Fatalf("readEnvUserConfig dropped config fields: %+v", cfg)
+	}
+}
+
 func TestCaptureResultSummary(t *testing.T) {
 	got := captureResult{Outcome: captureCaptured, ChangesetID: "cs_abcdef1234567890", PatchsetNumber: 3}.Summary()
 	if got != "captured changeset abcdef1234 v3" {
