@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/activity"
 	"gitslice.io/gitslice/server/storage"
 )
@@ -144,7 +145,7 @@ func (d *Dispatcher) Flush(ctx context.Context) {
 			<-d.inline
 			close(done)
 		}()
-		drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainWindow)
+		drainCtx, cancel := context.WithTimeout(authctx.WithoutAuth(context.WithoutCancel(ctx)), drainWindow)
 		defer cancel()
 		d.drainLogged(drainCtx)
 	}()

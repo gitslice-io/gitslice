@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/activity"
 	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/storage"
@@ -361,5 +362,86 @@ func TestDrainOnceIsolatesSlowProjectRefFromAutomationsAndMirrors(t *testing.T) 
 	}
 	if len(remaining) != 0 {
 		t.Fatalf("expected event completed after ProjectRef timeout, got %d remaining", len(remaining))
+	}
+}
+
+type authInspectingMirrors struct {
+	sawAuth atomic.Bool
+	called  atomic.Int32
+}
+
+func (m *authInspectingMirrors) FanOut(ctx context.Context, _ storage.Event) {
+	if _, ok := authctx.PrincipalFrom(ctx); ok {
+		m.sawAuth.Store(true)
+	}
+	if _, ok := authctx.SubjectID(ctx); ok {
+		m.sawAuth.Store(true)
+	}
+	m.called.Add(1)
+}
+func (m *authInspectingMirrors) Drain(context.Context) {}
+
+type authInspectingAutomations struct {
+	sawAuth atomic.Bool
+	called  atomic.Int32
+}
+
+func (a *authInspectingAutomations) MayHaveAutomations(context.Context) bool { return true }
+func (a *authInspectingAutomations) FanOut(ctx context.Context, _ storage.Event, _ storage.EventEntities, _ []byte) error {
+	if _, ok := authctx.PrincipalFrom(ctx); ok {
+		a.sawAuth.Store(true)
+	}
+	if _, ok := authctx.SubjectID(ctx); ok {
+		a.sawAuth.Store(true)
+	}
+	a.called.Add(1)
+	return nil
+}
+func (a *authInspectingAutomations) Drain(context.Context) {}
+
+// Inline drains triggered by Dispatcher.Flush must not leak the RPC caller's
+// authctx.Principal (such as a slice-scoped ephemeral agent API key) into
+// mirror or automation fan-out.
+func TestFlushDetachesCallerAuthPrincipal(t *testing.T) {
+	mem := memory.New()
+	mem.AddAccount("user_alice", "acme")
+	slice := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "home"}, []string{"/acme"}, "private")
+
+	mirrors := &authInspectingMirrors{}
+	autos := &authInspectingAutomations{}
+	d := NewDispatcher(Stores{
+		Events:     mem.Events,
+		Slices:     mem.Slices,
+		Changesets: mem.Changesets,
+		Checks:     mem.Checks,
+		Auth:       mem.Auth,
+	}, Options{
+		WebBaseURL:  "https://gitslice.test",
+		Automations: autos,
+		Mirrors:     mirrors,
+	})
+
+	reqCtx := authctx.WithPrincipal(context.Background(), authctx.Principal{
+		SubjectID:     "user_alice",
+		KeyID:         "key_home_scoped",
+		HasSliceScope: true,
+		SliceIDs:      []string{slice.Id},
+		MaxRole:       "writer",
+	})
+	d.Emit(reqCtx, storage.Event{
+		Kind:           storage.EventTagCreated,
+		SliceID:        slice.Id,
+		TagName:        "v1.0.0",
+		ActorSubjectID: "user_alice",
+	})
+
+	if mirrors.called.Load() != 1 || autos.called.Load() != 1 {
+		t.Fatalf("mirrors.called=%d, autos.called=%d, want 1 each", mirrors.called.Load(), autos.called.Load())
+	}
+	if mirrors.sawAuth.Load() {
+		t.Fatal("Mirrors.FanOut inherited caller authctx.Principal/SubjectID from Dispatcher.Flush")
+	}
+	if autos.sawAuth.Load() {
+		t.Fatal("Automations.FanOut inherited caller authctx.Principal/SubjectID from Dispatcher.Flush")
 	}
 }

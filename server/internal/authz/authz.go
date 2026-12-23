@@ -186,6 +186,11 @@ type subjectLookup interface {
 // slices require the actor (or the changeset author when the actor controls it)
 // to hold an explicit propose capability so external contributors do not
 // trigger maintainer compute until reviewed.
+//
+// Membership is evaluated against standing account/slice roles independent of
+// any per-request scoped API key grant in ctx (e.g., an agent key scoped to a
+// private umbrella slice such as account/home that edits paths covered by a
+// public child slice, or a viewer inspecting a changeset with a scoped key).
 func (a Authorizer) AllowsPublicSliceAutoCompute(ctx context.Context, actorSubjectID, changesetAuthorID string, slice *corev1.Slice) (bool, error) {
 	if slice == nil || slice.GetDefinition() == nil {
 		return false, storage.ErrInvalid
@@ -201,17 +206,18 @@ func (a Authorizer) AllowsPublicSliceAutoCompute(ctx context.Context, actorSubje
 	if actor == "" {
 		return false, nil
 	}
-	if ok, err := a.HasExplicitCapability(ctx, actor, slice, ActionPropose); err != nil || ok {
+	evalCtx := authctx.WithoutAuth(ctx)
+	if ok, err := a.HasExplicitCapability(evalCtx, actor, slice, ActionPropose); err != nil || ok {
 		return ok, err
 	}
 	if csAuthor != "" && csAuthor != actor {
 		if lookup, ok := a.Auth.(subjectLookup); ok {
-			subjects, err := lookup.SubjectsByIDs(ctx, []string{csAuthor})
+			subjects, err := lookup.SubjectsByIDs(evalCtx, []string{csAuthor})
 			if err != nil {
 				return false, err
 			}
 			if strings.TrimSpace(subjects[csAuthor].ControllerSubjectID) == actor {
-				return a.HasExplicitCapability(ctx, csAuthor, slice, ActionPropose)
+				return a.HasExplicitCapability(evalCtx, csAuthor, slice, ActionPropose)
 			}
 		}
 	}

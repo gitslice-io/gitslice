@@ -99,6 +99,17 @@ func WithSubjectID(ctx context.Context, subjectID string) context.Context {
 	return context.WithValue(ctx, subjectKey{}, subjectID)
 }
 
+// WithoutAuth returns a derived context with any attached Principal and
+// SubjectID cleared, while preserving unrelated context values (such as
+// tracing or logging metadata).
+func WithoutAuth(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	ctx = context.WithValue(ctx, principalKey{}, Principal{})
+	return context.WithValue(ctx, subjectKey{}, "")
+}
+
 func SubjectID(ctx context.Context) (string, bool) {
 	if ctx == nil {
 		return "", false

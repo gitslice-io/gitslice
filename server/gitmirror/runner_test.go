@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 )
@@ -824,5 +825,99 @@ func TestRunnerChangesetMirrorCoversNarrowAndUmbrellaSlices(t *testing.T) {
 	r.Drain(ctx)
 	if len(deletedSlices) != 1 || deletedSlices[0] != "acme/src" {
 		t.Fatalf("deletedSlices = %+v, want [acme/src]", deletedSlices)
+	}
+}
+
+func TestChangesetMirrorPrivateUmbrellaScopedKeyMirrorsCoveringPublicSlice(t *testing.T) {
+	mem := memory.New()
+	mem.AddAccount("user_alice", "acme")
+	sliceHome := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "home"}, []string{"/acme"}, "private")
+	slicePublic := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "src"}, []string{"/acme/src"}, "public")
+	ctx := context.Background()
+	if _, err := mem.Slices.CreateSecret(ctx, "acme", "MIRROR_TOK", "tok_123", []string{"/acme/src"}, "user_alice"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)
+	mem.GitMirrors.Now = func() time.Time { return now }
+	mem.PutCommitWithFiles("sha256:base1", []storage.FileEntry{
+		{Path: "/acme/src/cli/main.go", ContentHash: "sha256:h1", Mode: 0o100644, Size: 5},
+	}, []string{"/acme/src/cli/main.go"})
+	if _, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+		SliceID:          slicePublic.Id,
+		Account:          "acme",
+		Slice:            "src",
+		URL:              "https://127.0.0.1/acme/src.git",
+		Branch:           "main",
+		TokenSecret:      "MIRROR_TOK",
+		MirrorChangesets: true,
+		CreatedBy:        "user_alice",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = mem.GitMirrors.FinishGitMirror(ctx, slicePublic.Id, storage.GitMirrorPush{Seq: 1, OK: true, At: now})
+
+	cs, err := mem.Changesets.Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
+		AuthoringSlice: &corev1.SliceRef{Account: "acme", Slice: "home"},
+		BaseCommitId:   "sha256:base1",
+		Title:          "Loop automation edit spanning home and public src",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := mem.Changesets.AddPatchset(ctx, cs.Id, "", &corev1.Patchset{
+		BaseCommitId: "sha256:base1",
+		Author:       "user_alice",
+		ChangedPaths: []string{"/acme/loops/report.md", "/acme/src/cli/main.go"},
+		FileEdits: []*corev1.FileEdit{
+			{Op: "upsert", Path: "/acme/loops/report.md", BlobId: "b1", ContentHash: "sha256:h1", Mode: 0o100644},
+			{Op: "upsert", Path: "/acme/src/cli/main.go", BlobId: "b2", ContentHash: "sha256:h2", Mode: 0o100644},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var pushedSlices []string
+	r := &Runner{
+		Mirrors:             mem.GitMirrors,
+		Slices:              mem.Slices,
+		Changesets:          mem.Changesets,
+		Events:              mem.Events,
+		Auth:                mem.Auth,
+		AllowPrivateTargets: true,
+		Now:                 func() time.Time { return now },
+	}
+	r.SetChangesetPusher(ChangesetPusherFuncs{
+		Push: func(_ context.Context, account, slice string, _ Target, spec ChangesetSpec) (*ChangesetPushResult, error) {
+			pushedSlices = append(pushedSlices, account+"/"+slice)
+			return &ChangesetPushResult{GitSHA: "deadbeef1234", Ref: spec.Ref, Subdir: "acme/src"}, nil
+		},
+	})
+
+	// Simulate an ephemeral agent API key scoped only to acme/home being present
+	// on ctx (e.g., if FanOut were called from a request context).
+	homeScopedCtx := authctx.WithPrincipal(ctx, authctx.Principal{
+		SubjectID:     "user_alice",
+		KeyID:         "key_agent_home_only",
+		HasSliceScope: true,
+		SliceIDs:      []string{sliceHome.Id},
+		MaxRole:       "writer",
+	})
+	r.FanOut(homeScopedCtx, storage.Event{
+		Kind:           storage.EventChangesetUpdated,
+		SliceID:        sliceHome.Id,
+		ChangesetID:    cs.Id,
+		PatchsetID:     ps.Id,
+		ActorSubjectID: "user_alice",
+		ChangedPaths:   []string{"/acme/loops/report.md", "/acme/src/cli/main.go"},
+	})
+	r.Drain(ctx)
+
+	if len(pushedSlices) != 1 || pushedSlices[0] != "acme/src" {
+		t.Fatalf("pushedSlices = %+v, want [acme/src]", pushedSlices)
+	}
+	evts, err := mem.Events.ClaimEvents(ctx, 10, time.Minute)
+	if err != nil || len(evts) != 1 || evts[0].Kind != storage.EventChangesetMirrored || evts[0].SliceID != slicePublic.Id {
+		t.Fatalf("events = %+v (err=%v), want 1 changeset.mirrored for public covering slice", evts, err)
 	}
 }

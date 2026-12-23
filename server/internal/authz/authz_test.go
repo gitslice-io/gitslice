@@ -397,4 +397,18 @@ func TestAuthorizeProposeVisibilityAndExplicitCapability(t *testing.T) {
 			t.Errorf("AllowsPublicSliceAutoCompute(%s) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
+
+	// Per-request slice-scoped API keys (e.g., an agent key scoped to a private
+	// umbrella slice like account/home) must not cause standing members to be
+	// misclassified as external public-slice proposers during mirror/CI fan-out
+	// or changeset status evaluation.
+	homeScopedAdminCtx := authctx.WithPrincipal(ctx, authctx.Principal{
+		SubjectID:     "user_admin",
+		KeyID:         "key_home_only",
+		HasSliceScope: true,
+		SliceIDs:      []string{priv.Id},
+	})
+	if got, err := authorizer.AllowsPublicSliceAutoCompute(homeScopedAdminCtx, "user_admin", "user_admin", pub); err != nil || !got {
+		t.Fatalf("AllowsPublicSliceAutoCompute(homeScopedAdminCtx, user_admin, pub) = (%v, %v), want (true, nil)", got, err)
+	}
 }

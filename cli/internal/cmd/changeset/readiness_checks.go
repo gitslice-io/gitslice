@@ -14,7 +14,7 @@ func evaluateRequiredCheck(
 	name, handle string,
 	run *corev1.CheckRun,
 	autoRuns []*corev1.AutomationRun,
-	needsCIApproval, externalSecretless, hasUnsatisfiedConfigApproval bool,
+	needsCIApproval, needsSecretsApproval, externalSecretless, secretsApproved, hasUnsatisfiedConfigApproval bool,
 	sensitivePath string,
 ) ReadinessCheckItem {
 	matchedAuto := matchAutomationRunForCheck(name, run, autoRuns)
@@ -25,7 +25,7 @@ func evaluateRequiredCheck(
 			item.Remediation = fmt.Sprintf("gs auto allow %s", handle)
 		}
 		if item.State == "not_started" && item.Reason == "" {
-			applyNotStartedReason(&item, handle, needsCIApproval, externalSecretless, hasUnsatisfiedConfigApproval, sensitivePath)
+			applyNotStartedReason(&item, handle, needsCIApproval, needsSecretsApproval, externalSecretless, secretsApproved, hasUnsatisfiedConfigApproval, sensitivePath)
 		}
 		return item
 	}
@@ -57,7 +57,7 @@ func evaluateRequiredCheck(
 			item.Remediation = fmt.Sprintf("gs auto logs %s", matchedAuto.GetId())
 		default:
 			item.State = "not_started"
-			applyNotStartedReason(&item, handle, needsCIApproval, externalSecretless, hasUnsatisfiedConfigApproval, sensitivePath)
+			applyNotStartedReason(&item, handle, needsCIApproval, needsSecretsApproval, externalSecretless, secretsApproved, hasUnsatisfiedConfigApproval, sensitivePath)
 		}
 		return item
 	}
@@ -67,7 +67,7 @@ func evaluateRequiredCheck(
 		Required: true,
 		State:    "not_started",
 	}
-	applyNotStartedReason(&item, handle, needsCIApproval, externalSecretless, hasUnsatisfiedConfigApproval, sensitivePath)
+	applyNotStartedReason(&item, handle, needsCIApproval, needsSecretsApproval, externalSecretless, secretsApproved, hasUnsatisfiedConfigApproval, sensitivePath)
 	return item
 }
 
@@ -123,7 +123,7 @@ func checkRunToReadinessItem(name string, required bool, handle string, run *cor
 	return item
 }
 
-func applyNotStartedReason(item *ReadinessCheckItem, handle string, needsCIApproval, externalSecretless, hasUnsatisfiedConfigApproval bool, sensitivePath string) {
+func applyNotStartedReason(item *ReadinessCheckItem, handle string, needsCIApproval, needsSecretsApproval, externalSecretless, secretsApproved, hasUnsatisfiedConfigApproval bool, sensitivePath string) {
 	switch {
 	case needsCIApproval:
 		if sensitivePath != "" {
@@ -132,16 +132,23 @@ func applyNotStartedReason(item *ReadinessCheckItem, handle string, needsCIAppro
 			item.Reason = "external/contributor patchset waiting for maintainer CI approval"
 		}
 		item.Remediation = fmt.Sprintf("gs auto approve-ci %s", handle)
+	case needsSecretsApproval:
+		if sensitivePath != "" {
+			item.Reason = fmt.Sprintf("patchset modifies %s; secret-gated checks wait for admin secret allowance", sensitivePath)
+		} else {
+			item.Reason = "waiting for folder secrets allowance"
+		}
+		item.Remediation = fmt.Sprintf("gs auto allow %s", handle)
 	case externalSecretless:
 		item.Reason = "external patchset waiting for folder secrets allowance"
 		item.Remediation = fmt.Sprintf("gs auto allow %s", handle)
-	case hasUnsatisfiedConfigApproval || sensitivePath != "":
+	case !secretsApproved && (hasUnsatisfiedConfigApproval || sensitivePath != ""):
 		p := clibase.FirstNonEmpty(sensitivePath, ".gitslice/")
 		item.Reason = fmt.Sprintf("patchset modifies %s; secret-gated checks wait for admin secret allowance", p)
 		item.Remediation = fmt.Sprintf("gs auto allow %s", handle)
 	case isExternalMirrorCheckName(item.Name):
-		item.Reason = "waiting for external CI / draft mirror (contributor patchsets may need secrets allowed)"
-		item.Remediation = fmt.Sprintf("gs auto allow %s", handle)
+		item.Reason = "waiting for draft Git mirror / external CI"
+		item.Remediation = fmt.Sprintf("gs auto runs --changeset %s", handle)
 	default:
 		item.Reason = "no check run started yet on current patchset"
 		item.Remediation = fmt.Sprintf("gs auto runs --changeset %s", handle)

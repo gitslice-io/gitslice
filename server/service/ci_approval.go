@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/storage"
 )
@@ -129,14 +130,15 @@ func (s *ChangesetService) populateCIApprovalStatusWithSlice(ctx context.Context
 		}
 	}
 	if viewerCanSeeSecrets {
+		evalCtx := authctx.WithoutAuth(ctx)
 		allowsSecrets := func(subjectID string) bool {
 			if subjectID == "" {
 				return false
 			}
 			if sensitivePath == "" {
-				return authz.New(s.Auth).AuthorizeAllowArchived(ctx, subjectID, slice, authz.ActionUseSecrets) == nil
+				return authz.New(s.Auth).AuthorizeAllowArchived(evalCtx, subjectID, slice, authz.ActionUseSecrets) == nil
 			}
-			ok, aerr := canAuthorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionAdmin)
+			ok, aerr := canAuthorizeAccount(evalCtx, s.Auth, subjectID, account, authz.ActionAdmin)
 			return aerr == nil && ok
 		}
 		if !allowsSecrets(actor) {

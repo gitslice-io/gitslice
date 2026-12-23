@@ -202,7 +202,9 @@ func BuildReadinessSummary(cs *corev1.Changeset, data ReadinessData) *ReadinessS
 
 	ciStatus := cs.GetCiApprovalStatus()
 	needsCIApproval := ciStatus != nil && ciStatus.GetRequired() && !ciStatus.GetApproved()
-	externalSecretless := ciStatus != nil && ciStatus.GetRequired() && ciStatus.GetApproved()
+	secretsApproved := ciStatus != nil && ciStatus.GetSecretsApproved()
+	needsSecretsApproval := ciStatus != nil && ciStatus.GetSecretsApprovalRequired() && !secretsApproved
+	externalSecretless := ciStatus != nil && ciStatus.GetRequired() && ciStatus.GetApproved() && !secretsApproved
 	if ciStatus != nil && ciStatus.GetRequired() {
 		item := &ReadinessCIApproval{
 			Required:               true,
@@ -217,7 +219,7 @@ func BuildReadinessSummary(cs *corev1.Changeset, data ReadinessData) *ReadinessS
 		summary.CIApproval = item
 	}
 
-	sensitivePath := firstSensitiveCIPath(cs)
+	sensitivePath := clibase.FirstNonEmpty(ciStatus.GetSecretsSensitivePath(), firstSensitiveCIPath(cs))
 	hasUnsatisfiedConfigApproval := false
 	for _, req := range cs.GetApprovalStatus().GetRequirements() {
 		if req != nil && req.GetKind() == "gitslice_config" && !req.GetSatisfied() {
@@ -245,7 +247,7 @@ func BuildReadinessSummary(cs *corev1.Changeset, data ReadinessData) *ReadinessS
 
 	for _, name := range requiredNames {
 		requiredSet[name] = true
-		item := evaluateRequiredCheck(name, handle, runByName[name], data.AutomationRuns, needsCIApproval, externalSecretless, hasUnsatisfiedConfigApproval, sensitivePath)
+		item := evaluateRequiredCheck(name, handle, runByName[name], data.AutomationRuns, needsCIApproval, needsSecretsApproval, externalSecretless, secretsApproved, hasUnsatisfiedConfigApproval, sensitivePath)
 		summary.RequiredChecks = append(summary.RequiredChecks, item)
 		switch item.State {
 		case "failed":

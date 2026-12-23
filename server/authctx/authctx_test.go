@@ -71,6 +71,20 @@ func TestPrincipalRoundTripAndBackwardCompatibility(t *testing.T) {
 	if plainP, ok := PrincipalFrom(plainCtx); ok || plainP.KeyID != "" {
 		t.Fatalf("PrincipalFrom(plainCtx) = (%+v, %v), want empty false", plainP, ok)
 	}
+
+	// WithoutAuth clears both Principal and SubjectID while keeping unrelated context values.
+	type customKey struct{}
+	taggedCtx := context.WithValue(ctx, customKey{}, "keep-me")
+	strippedCtx := WithoutAuth(taggedCtx)
+	if sid, ok := SubjectID(strippedCtx); ok || sid != "" {
+		t.Fatalf("SubjectID(strippedCtx) = (%q, %v), want empty false", sid, ok)
+	}
+	if sp, ok := PrincipalFrom(strippedCtx); ok || sp.KeyID != "" || sp.HasSliceScope {
+		t.Fatalf("PrincipalFrom(strippedCtx) = (%+v, %v), want empty false", sp, ok)
+	}
+	if got := strippedCtx.Value(customKey{}); got != "keep-me" {
+		t.Fatalf("WithoutAuth dropped unrelated context value: got %v, want keep-me", got)
+	}
 }
 
 func TestParseBearerAuthorizationAndBasicPassword(t *testing.T) {

@@ -117,7 +117,7 @@ func TestBuildReadinessSummaryAllCheckStatesAndBlockers(t *testing.T) {
 		"[passed] Config owner approval (1/1)",
 		"blockers:",
 		"fix: gs auto logs run_test --failures && gs auto rerun --changeset abcdef1234 src/test",
-		"fix: gs auto allow abcdef1234",
+		"fix: gs auto runs --changeset abcdef1234",
 		"fix: gs runner status",
 		"fix: gs auto watch abcdef1234",
 		"fix: gs cs approve abcdef1234",
@@ -126,6 +126,9 @@ func TestBuildReadinessSummaryAllCheckStatesAndBlockers(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("PrintReadinessSummary missing %q:\n%s", want, text)
 		}
+	}
+	if strings.Contains(text, "gs auto allow abcdef1234") {
+		t.Errorf("PrintReadinessSummary unexpectedly suggested gs auto allow when secrets approval is not required:\n%s", text)
 	}
 }
 
@@ -208,6 +211,56 @@ func TestBuildReadinessSummaryExternalCIApprovalAndSecretGates(t *testing.T) {
 		}
 		if summary.Blockers[0].Remediation != "gs auto allow 1122334455" {
 			t.Fatalf("remediation = %q, want gs auto allow 1122334455", summary.Blockers[0].Remediation)
+		}
+	})
+
+	t.Run("owner changeset with unstarted github-ci is not misclassified as secrets_allowance", func(t *testing.T) {
+		cs := &corev1.Changeset{
+			Id:                "cs_4e7e435a970c3036",
+			Status:            "draft",
+			CurrentPatchsetId: "ps_1",
+			SubmitRequirements: &corev1.SubmitRequirements{
+				RequiredChecks: []string{"src/test", "src/github-ci"},
+			},
+		}
+		summary := BuildReadinessSummary(cs, ReadinessData{
+			CheckRuns: []*corev1.CheckRun{
+				{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "passed"},
+			},
+		})
+		if len(summary.Blockers) != 1 || summary.Blockers[0].Kind != "check_not_started" {
+			t.Fatalf("blockers = %+v, want single check_not_started blocker (not secrets_allowance)", summary.Blockers)
+		}
+		if summary.Blockers[0].Remediation != "gs auto runs --changeset 4e7e435a97" {
+			t.Fatalf("remediation = %q, want gs auto runs --changeset 4e7e435a97", summary.Blockers[0].Remediation)
+		}
+	})
+
+	t.Run("secrets_approval_required true surfaces secrets_allowance and clears once approved", func(t *testing.T) {
+		cs := &corev1.Changeset{
+			Id:                "cs_4e7e435a970c3036",
+			Status:            "draft",
+			CurrentPatchsetId: "ps_1",
+			SubmitRequirements: &corev1.SubmitRequirements{
+				RequiredChecks: []string{"src/github-ci"},
+			},
+			CiApprovalStatus: &corev1.PatchsetCIApprovalStatus{
+				SecretsApprovalRequired: true,
+				SecretsApproved:         false,
+			},
+		}
+		summary := BuildReadinessSummary(cs, ReadinessData{})
+		if len(summary.Blockers) != 1 || summary.Blockers[0].Kind != "secrets_allowance" {
+			t.Fatalf("blockers = %+v, want secrets_allowance when secrets_approval_required=true", summary.Blockers)
+		}
+		if summary.Blockers[0].Remediation != "gs auto allow 4e7e435a97" {
+			t.Fatalf("remediation = %q, want gs auto allow 4e7e435a97", summary.Blockers[0].Remediation)
+		}
+
+		cs.CiApprovalStatus.SecretsApproved = true
+		after := BuildReadinessSummary(cs, ReadinessData{})
+		if len(after.Blockers) != 1 || after.Blockers[0].Kind != "check_not_started" {
+			t.Fatalf("blockers after secrets approved = %+v, want check_not_started", after.Blockers)
 		}
 	})
 
