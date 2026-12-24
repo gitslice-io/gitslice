@@ -127,6 +127,7 @@ func (s *SliceService) CreateSlice(ctx context.Context, req *corev1.CreateSliceR
 	}
 	if slice != nil {
 		s.syncSliceManifest(ctx, subjectID, slice, fmt.Sprintf("Create slice manifest for %s/%s", ref.Account, ref.Slice))
+		s.populateSliceHeadAndSize(ctx, slice)
 		captureAnalytics(ctx, s.Analytics, analytics.EventSliceCreated, map[string]any{
 			analytics.PropSliceID: slice.Id,
 		})
@@ -144,7 +145,7 @@ func (s *SliceService) ResolveSlice(ctx context.Context, req *corev1.ResolveSlic
 	if err != nil {
 		return nil, err
 	}
-	s.populateSliceSizeEstimate(ctx, slice)
+	s.populateSliceHeadAndSize(ctx, slice)
 	return slice, nil
 }
 
@@ -157,28 +158,32 @@ func (s *SliceService) GetSlice(ctx context.Context, req *corev1.GetSliceRequest
 	if err := authorize(ctx, s.Auth, subjectID, slice, authz.ActionRead); err != nil {
 		return nil, err
 	}
-	s.populateSliceSizeEstimate(ctx, slice)
+	s.populateSliceHeadAndSize(ctx, slice)
 	return slice, nil
 }
 
-// populateSliceSizeEstimate sets EstimatedFileCount and EstimatedTotalBytes on
-// slice using a bounded, short-timeout walk of the slice's HEAD tree cached by
-// (rootTreeID, sliceID, definitionVersion). If the repo is cold or the walk
-// exceeds its time budget, it skips gracefully so ResolveSlice stays fast.
-func (s *SliceService) populateSliceSizeEstimate(ctx context.Context, slice *corev1.Slice) {
-	if s == nil || s.Repository == nil || slice == nil {
-		return
-	}
-	included := slice.GetDefinition().GetIncludedPaths()
-	if len(included) == 0 {
+// populateSliceHeadAndSize populates TargetRef, HeadCommitId, and (using a
+// bounded, short-timeout walk cached by rootTreeID/sliceID/includedPaths)
+// EstimatedFileCount and EstimatedTotalBytes.
+func (s *SliceService) populateSliceHeadAndSize(ctx context.Context, slice *corev1.Slice) {
+	if s == nil || slice == nil {
 		return
 	}
 	targetRef, err := resolveSliceTargetRef(ctx, s.Auth, slice, "")
 	if err != nil || strings.TrimSpace(targetRef) == "" {
 		return
 	}
+	slice.TargetRef = targetRef
+	if s.Repository == nil {
+		return
+	}
 	head, err := s.Repository.GetRef(ctx, targetRef)
 	if err != nil || head == nil || strings.TrimSpace(head.GetCommitId()) == "" {
+		return
+	}
+	slice.HeadCommitId = head.GetCommitId()
+	included := slice.GetDefinition().GetIncludedPaths()
+	if len(included) == 0 {
 		return
 	}
 	rootTreeID, err := s.Repository.RootTreeForCommit(ctx, head.GetCommitId())
@@ -331,6 +336,7 @@ func (s *SliceService) ListSlices(ctx context.Context, req *corev1.ListSlicesReq
 						} else {
 							next = batchNext
 						}
+						s.populateSliceTargetRefs(ctx, out)
 						return &corev1.ListSlicesResponse{Slices: out, NextCursor: next, AccountKind: kind}, nil
 					}
 				}
@@ -340,13 +346,42 @@ func (s *SliceService) ListSlices(ctx context.Context, req *corev1.ListSlicesReq
 			}
 			after = batchNext
 		}
+		s.populateSliceTargetRefs(ctx, out)
 		return &corev1.ListSlicesResponse{Slices: out, NextCursor: next, AccountKind: kind}, nil
 	}
 	slices, next, err := s.Slices.ListSorted(ctx, account, visibilityMode, subjectID, req.Cursor, pageSize, req.IncludeArchived, sortOrder)
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.populateSliceTargetRefs(ctx, slices)
 	return &corev1.ListSlicesResponse{Slices: slices, NextCursor: next, AccountKind: kind}, nil
+}
+
+func (s *SliceService) populateSliceTargetRefs(ctx context.Context, slices []*corev1.Slice) {
+	if s == nil || len(slices) == 0 {
+		return
+	}
+	cache := make(map[string]string, 2)
+	for _, sl := range slices {
+		if sl == nil {
+			continue
+		}
+		account, single := storage.SliceTargetAccount(sl)
+		if !single {
+			sl.TargetRef = storage.DefaultTargetRef
+			continue
+		}
+		if ref, ok := cache[account]; ok {
+			sl.TargetRef = ref
+			continue
+		}
+		ref, err := resolveAccountTargetRef(ctx, s.Auth, account, "")
+		if err != nil || strings.TrimSpace(ref) == "" {
+			ref = storage.DefaultTargetRef
+		}
+		cache[account] = ref
+		sl.TargetRef = ref
+	}
 }
 
 func (s *SliceService) ListSliceDefinitionVersions(ctx context.Context, req *corev1.ListSliceDefinitionVersionsRequest) (*corev1.ListSliceDefinitionVersionsResponse, error) {

@@ -208,16 +208,39 @@ func TestPerAccountRefsIsolationLegacyCompatAndGetRefAuth(t *testing.T) {
 		}
 	}
 
-	// Once Alice creates a public slice, anonymous readers may read refs/accounts/alice/main.
+	// Once Alice creates a public slice, anonymous readers may read refs/accounts/alice/main
+	// directly, via GetRef(slice/account), or via ResolveSlice's target_ref + head_commit_id.
+	pubSliceRef := &corev1.SliceRef{Account: "alice", Slice: "public-lib"}
 	if _, err := handlers.Slice.CreateSlice(aliceCtx, &corev1.CreateSliceRequest{
-		Ref:           &corev1.SliceRef{Account: "alice", Slice: "public-lib"},
+		Ref:           pubSliceRef,
 		IncludedPaths: []string{"/alice/public-lib"},
 		Visibility:    "public",
 	}); err != nil {
 		t.Fatalf("CreateSlice(alice/public-lib): %v", err)
 	}
-	if _, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{RefName: aliceRefName}); err != nil {
-		t.Fatalf("Anon GetRef(%s) with public slice failed: %v", aliceRefName, err)
+	pubResolved, err := handlers.Slice.ResolveSlice(ctx, &corev1.ResolveSliceRequest{Ref: pubSliceRef})
+	if err != nil {
+		t.Fatalf("Anon ResolveSlice(alice/public-lib): %v", err)
+	}
+	if pubResolved.GetTargetRef() != aliceRefName || pubResolved.GetHeadCommitId() == "" {
+		t.Fatalf("ResolveSlice returned target_ref=%q head_commit_id=%q, want %q and non-empty commit", pubResolved.GetTargetRef(), pubResolved.GetHeadCommitId(), aliceRefName)
+	}
+	if gotRef, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{RefName: aliceRefName}); err != nil || gotRef.GetCommitId() != pubResolved.GetHeadCommitId() {
+		t.Fatalf("Anon GetRef(%s) = (%+v, %v), want commit %q", aliceRefName, gotRef, err, pubResolved.GetHeadCommitId())
+	}
+	if gotRef, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{Slice: pubSliceRef}); err != nil || gotRef.GetName() != aliceRefName || gotRef.GetCommitId() != pubResolved.GetHeadCommitId() {
+		t.Fatalf("Anon GetRef(slice=alice/public-lib) = (%+v, %v), want %q@%q", gotRef, err, aliceRefName, pubResolved.GetHeadCommitId())
+	}
+	if gotRef, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{Account: "alice"}); err != nil || gotRef.GetName() != aliceRefName || gotRef.GetCommitId() != pubResolved.GetHeadCommitId() {
+		t.Fatalf("Anon GetRef(account=alice) = (%+v, %v), want %q@%q", gotRef, err, aliceRefName, pubResolved.GetHeadCommitId())
+	}
+	// Private account Bobby has no public slices -> anonymous GetRef(account=bobby) returns Unauthenticated,
+	// and another user (Alice) receives PermissionDenied.
+	if _, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{Account: "bobby"}); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("Anon GetRef(account=bobby) err = %v, want Unauthenticated", err)
+	}
+	if _, err := handlers.Repository.GetRef(aliceCtx, &corev1.GetRefRequest{Account: "bobby"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("Alice GetRef(account=bobby) err = %v, want PermissionDenied", err)
 	}
 }
 

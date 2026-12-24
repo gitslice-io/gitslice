@@ -154,6 +154,11 @@ message Slice {
   // can auto-select lazy vs eager checkout without extra round-trips.
   optional int64 estimated_file_count = 16;
   optional int64 estimated_total_bytes = 17;
+  // Canonical target ref for this slice (e.g. "refs/accounts/<account>/main"
+  // or legacy "refs/global/main").
+  string target_ref = 18;
+  // Current HEAD commit ID of target_ref when resolved by ResolveSlice/GetSlice.
+  string head_commit_id = 19;
 }
 
 message SliceDefinition {

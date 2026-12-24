@@ -325,6 +325,13 @@ message ListCommitsResponse {
 
 message GetRefRequest {
   string ref_name = 1;
+  // Optional account slug; when set and ref_name is empty or "refs/global/main",
+  // resolves to the account's canonical target ref (e.g. "refs/accounts/<account>/main"
+  // or legacy "refs/global/main").
+  string account = 2;
+  // Optional slice reference; takes precedence over account for resolving the
+  // slice's canonical target ref (multi-account slices stay on "refs/global/main").
+  SliceRef slice = 3;
 }
 
 message ImportGitRepositoryRequest {

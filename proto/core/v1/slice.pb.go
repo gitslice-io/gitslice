@@ -321,8 +321,13 @@ type Slice struct {
 	// can auto-select lazy vs eager checkout without extra round-trips.
 	EstimatedFileCount  *int64 `protobuf:"varint,16,opt,name=estimated_file_count,json=estimatedFileCount,proto3,oneof" json:"estimated_file_count,omitempty"`
 	EstimatedTotalBytes *int64 `protobuf:"varint,17,opt,name=estimated_total_bytes,json=estimatedTotalBytes,proto3,oneof" json:"estimated_total_bytes,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Canonical target ref for this slice (e.g. "refs/accounts/<account>/main"
+	// or legacy "refs/global/main").
+	TargetRef string `protobuf:"bytes,18,opt,name=target_ref,json=targetRef,proto3" json:"target_ref,omitempty"`
+	// Current HEAD commit ID of target_ref when resolved by ResolveSlice/GetSlice.
+	HeadCommitId  string `protobuf:"bytes,19,opt,name=head_commit_id,json=headCommitId,proto3" json:"head_commit_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Slice) Reset() {
@@ -472,6 +477,20 @@ func (x *Slice) GetEstimatedTotalBytes() int64 {
 		return *x.EstimatedTotalBytes
 	}
 	return 0
+}
+
+func (x *Slice) GetTargetRef() string {
+	if x != nil {
+		return x.TargetRef
+	}
+	return ""
+}
+
+func (x *Slice) GetHeadCommitId() string {
+	if x != nil {
+		return x.HeadCommitId
+	}
+	return ""
 }
 
 type SliceDefinition struct {
@@ -3327,7 +3346,7 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\x0fListTagsRequest\x120\n" +
 	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\"=\n" +
 	"\x10ListTagsResponse\x12)\n" +
-	"\x04tags\x18\x01 \x03(\v2\x15.gitslice.core.v1.TagR\x04tags\"\xe4\x05\n" +
+	"\x04tags\x18\x01 \x03(\v2\x15.gitslice.core.v1.TagR\x04tags\"\xa9\x06\n" +
 	"\x05Slice\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12,\n" +
 	"\x03ref\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x03ref\x12A\n" +
@@ -3350,7 +3369,10 @@ const file_proto_core_v1_slice_proto_rawDesc = "" +
 	"\x0fci_daemon_names\x18\x0e \x03(\tR\rciDaemonNames\x12(\n" +
 	"\x10merge_queue_mode\x18\x0f \x01(\tR\x0emergeQueueMode\x125\n" +
 	"\x14estimated_file_count\x18\x10 \x01(\x03H\x00R\x12estimatedFileCount\x88\x01\x01\x127\n" +
-	"\x15estimated_total_bytes\x18\x11 \x01(\x03H\x01R\x13estimatedTotalBytes\x88\x01\x01B\x17\n" +
+	"\x15estimated_total_bytes\x18\x11 \x01(\x03H\x01R\x13estimatedTotalBytes\x88\x01\x01\x12\x1d\n" +
+	"\n" +
+	"target_ref\x18\x12 \x01(\tR\ttargetRef\x12$\n" +
+	"\x0ehead_commit_id\x18\x13 \x01(\tR\fheadCommitIdB\x17\n" +
 	"\x15_estimated_file_countB\x18\n" +
 	"\x16_estimated_total_bytes\"\xab\x02\n" +
 	"\x0fSliceDefinition\x12\x19\n" +
