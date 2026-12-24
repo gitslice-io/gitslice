@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -443,5 +444,110 @@ func TestCrossAccountCopyPathAcrossPerAccountRefs(t *testing.T) {
 	aliceHeadAfter, err := handlers.Repository.GetRef(aliceCtx, &corev1.GetRefRequest{RefName: storage.AccountMainRef("alice")})
 	if err != nil || aliceHeadAfter.CommitId != aliceC2 {
 		t.Fatalf("alice head moved to %v, want %s", aliceHeadAfter, aliceC2)
+	}
+}
+
+func TestAnonymousPublicSliceReadSequenceOnPerAccountRef(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	mem.SetPerAccountRefs(true)
+
+	ctx := context.Background()
+	ownerID, err := mem.Auth.EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_arvoredo", "arvoredo@example.com")
+	if err != nil {
+		t.Fatalf("EnsureExternalSubject: %v", err)
+	}
+	ownerCtx := authctx.WithSubjectID(ctx, ownerID)
+	if _, err := mem.Auth.ChooseUsername(ctx, ownerID, "arvoredo"); err != nil {
+		t.Fatalf("ChooseUsername: %v", err)
+	}
+
+	pubSlice := &corev1.SliceRef{Account: "arvoredo", Slice: "showcase"}
+	if _, err := handlers.Slice.CreateSlice(ownerCtx, &corev1.CreateSliceRequest{
+		Ref:           pubSlice,
+		IncludedPaths: []string{"/arvoredo/showcase"},
+		Visibility:    "public",
+	}); err != nil {
+		t.Fatalf("CreateSlice(arvoredo/showcase): %v", err)
+	}
+
+	acctRefName := storage.AccountMainRef("arvoredo")
+	refBefore, err := handlers.Repository.GetRef(ownerCtx, &corev1.GetRefRequest{RefName: acctRefName})
+	if err != nil {
+		t.Fatalf("GetRef(%s): %v", acctRefName, err)
+	}
+
+	c1 := refBefore.CommitId
+	for _, f := range []struct {
+		path    string
+		content string
+	}{
+		{"/arvoredo/showcase/Encaixe-A4.html", "<html><body>Encaixe</body></html>\n"},
+		{"/arvoredo/showcase/README.md", "# Arvoredo Showcase\n\nPublic files rendered from account ref.\n"},
+		{"/arvoredo/showcase/Leia-me.txt", "Instrucoes\n"},
+	} {
+		_, next := landFileOnSlice(t, ownerCtx, mem.Changesets, handlers, pubSlice, acctRefName, c1, f.path, f.content, "add "+f.path)
+		c1 = next
+	}
+
+	// Exact anonymous browser read sequence: ResolveSlice + GetRef({ Slice }) -> ListDirectory -> RenderFile.
+	resolved, err := handlers.Slice.ResolveSlice(ctx, &corev1.ResolveSliceRequest{Ref: pubSlice})
+	if err != nil {
+		t.Fatalf("Anon ResolveSlice: %v", err)
+	}
+	if resolved.GetTargetRef() != acctRefName || resolved.GetHeadCommitId() != c1 {
+		t.Fatalf("ResolveSlice target_ref=%q head=%q, want %q@%q", resolved.GetTargetRef(), resolved.GetHeadCommitId(), acctRefName, c1)
+	}
+	gotRef, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{Slice: pubSlice})
+	if err != nil {
+		t.Fatalf("Anon GetRef({Slice}): %v", err)
+	}
+	if gotRef.GetName() != acctRefName || gotRef.GetCommitId() != c1 {
+		t.Fatalf("Anon GetRef({Slice}) = %q@%q, want %q@%q", gotRef.GetName(), gotRef.GetCommitId(), acctRefName, c1)
+	}
+
+	dir, err := handlers.Repository.ListDirectory(ctx, &corev1.ListDirectoryRequest{
+		Slice:    pubSlice,
+		CommitId: gotRef.GetCommitId(),
+		Path:     "/arvoredo/showcase",
+	})
+	if err != nil {
+		t.Fatalf("Anon ListDirectory at account head: %v", err)
+	}
+	gotNames := make(map[string]bool, len(dir.GetEntries()))
+	for _, e := range dir.GetEntries() {
+		gotNames[e.GetName()] = true
+	}
+	for _, want := range []string{"Encaixe-A4.html", "README.md", "Leia-me.txt"} {
+		if !gotNames[want] {
+			t.Fatalf("Anon ListDirectory missing %q; got %+v", want, gotNames)
+		}
+	}
+
+	rendered, err := handlers.Repository.RenderFile(ctx, &corev1.RenderFileRequest{
+		Slice:    pubSlice,
+		CommitId: gotRef.GetCommitId(),
+		Path:     "/arvoredo/showcase/README.md",
+	})
+	if err != nil {
+		t.Fatalf("Anon RenderFile(README.md): %v", err)
+	}
+	if !strings.Contains(rendered.GetHtml(), "Arvoredo Showcase") {
+		t.Fatalf("RenderFile HTML missing expected title: %q", rendered.GetHtml())
+	}
+
+	// Contrast: reading at refs/global/main would NOT contain /arvoredo/showcase.
+	globalRef, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{RefName: storage.DefaultTargetRef})
+	if err != nil {
+		t.Fatalf("GetRef(global): %v", err)
+	}
+	if globalRef.GetCommitId() == c1 {
+		t.Fatalf("expected global ref %q to differ from account ref head %q", globalRef.GetCommitId(), c1)
+	}
+	if _, err := handlers.Repository.ListDirectory(ctx, &corev1.ListDirectoryRequest{
+		Slice:    pubSlice,
+		CommitId: globalRef.GetCommitId(),
+		Path:     "/arvoredo/showcase",
+	}); status.Code(err) != codes.NotFound {
+		t.Fatalf("ListDirectory at refs/global/main err = %v, want NotFound", err)
 	}
 }
