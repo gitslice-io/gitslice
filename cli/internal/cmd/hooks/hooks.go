@@ -24,6 +24,7 @@ import (
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/gitslicecfg"
 	hookcontract "gitslice.io/gitslice/contracts/hooks"
+	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -732,7 +733,7 @@ func discoverRemoteSliceHookFiles(app clibase.App, deps Deps, ctx context.Contex
 		commitID := resolved.GetHeadCommitId()
 		if commitID == "" {
 			headRef, gerr := s.Repository().GetRef(s.Ctx(), &corev1.GetRefRequest{
-				RefName: "refs/global/main",
+				RefName: model.DefaultTargetRef,
 				Slice:   &corev1.SliceRef{Account: account, Slice: sliceName},
 			})
 			if gerr != nil {

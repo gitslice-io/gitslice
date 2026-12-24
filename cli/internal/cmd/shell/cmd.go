@@ -30,7 +30,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 			return runShell(app, deps, cmd.Context(), *opts, shellCommit, shellSlice)
 		},
 	}
-	shellCmd.Flags().StringVar(&shellCommit, "commit", shellCommit, "native commit id to inspect; defaults to refs/global/main")
+	shellCmd.Flags().StringVar(&shellCommit, "commit", shellCommit, "native commit id to inspect; defaults to the slice's target ref head")
 	shellCmd.Flags().StringVar(&shellSlice, "slice", shellSlice, "slice to attach, defaults to workspace slice or personal home slice")
 
 	return shellCmd

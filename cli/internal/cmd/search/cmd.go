@@ -98,7 +98,7 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	cmd.Flags().StringVar(&sliceArg, "slice", "", "scope search to this slice (account/slice)")
 	cmd.Flags().StringVar(&accountArg, "account", "", "scope search to this account slug")
 	cmd.Flags().BoolVar(&allAccounts, "all", false, "search across all accounts and shared slices you can read")
-	cmd.Flags().StringVar(&commitID, "commit", "", "search at this commit id (default: refs/global/main head)")
+	cmd.Flags().StringVar(&commitID, "commit", "", "search at this commit id (default: target ref head)")
 	cmd.Flags().StringVar(&pathPrefix, "path", "", "restrict search to paths under this prefix")
 	cmd.Flags().StringVar(&globPattern, "glob", "", "restrict search to files matching this glob (e.g. '*.go', '**/*.tsx')")
 	cmd.Flags().BoolVar(&regexMode, "regex", false, "interpret query as a Go RE2 regular expression")

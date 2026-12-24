@@ -156,7 +156,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 			return runList(app, cmd.Context(), *opts, folder, lsRef)
 		},
 	}
-	lsCmd.Flags().StringVar(&lsRef, "ref", "", "read the definitions at this ref (default refs/global/main)")
+	lsCmd.Flags().StringVar(&lsRef, "ref", "", "read the definitions at this ref (default: the account's target ref)")
 
 	var runsAccount, runsAuto, runsChangeset, runsEvent, runsTimeout string
 	var runsLimit int
@@ -267,7 +267,7 @@ Before an automation lands, try it in one of two ways:
 		},
 	}
 	runCmd.Flags().StringVar(&runAccount, "account", "", "the account (default: the workspace's account, else your active account)")
-	runCmd.Flags().StringVar(&runRef, "ref", "", "run the definition at this ref (default refs/global/main)")
+	runCmd.Flags().StringVar(&runRef, "ref", "", "run the definition at this ref (default: the account's target ref)")
 	runCmd.Flags().StringVar(&runChangeset, "changeset", "", "a changeset the run is about; its checks may be reported")
 	runCmd.Flags().StringArrayVarP(&runInputs, "input", "i", nil, "key=value passed as automation input (repeatable)")
 	runCmd.Flags().BoolVarP(&runYes, "yes", "y", false, "confirm manual.confirm prompt without asking")

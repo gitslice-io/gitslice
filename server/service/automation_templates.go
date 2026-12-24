@@ -80,7 +80,7 @@ func (l *sliceTemplateLookup) ResolveTemplateTree(ctx context.Context, callerAcc
 
 	switch ref.PinKind {
 	case "":
-		// Same-account live reference: use caller's tree/commit when provided, else head of refs/global/main.
+		// Same-account live reference: use caller's tree/commit when provided, else head of the account's target ref.
 		if callerRootTreeID != "" {
 			return &automations.ResolvedTemplateTree{
 				CommitID:      callerCommitID,
