@@ -607,15 +607,12 @@ func DetectHarnessAbortError(harness, rawLine string) string {
 		return ""
 	}
 	norm := NormalizeAgentHarness(harness)
-	if msg := detectPlainHarnessAbort(norm, trimmed); msg != "" {
-		return msg
-	}
 	if !strings.HasPrefix(trimmed, "{") {
-		return ""
+		return detectPlainHarnessAbort(norm, trimmed)
 	}
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
-		return ""
+		return detectPlainHarnessAbort(norm, trimmed)
 	}
 	switch norm {
 	case "agy":
@@ -634,7 +631,7 @@ func DetectHarnessAbortError(harness, rawLine string) string {
 		if eventType == "result" {
 			if res, ok := obj["result"].(map[string]any); ok {
 				if resp := strings.TrimSpace(asString(res["response"])); resp != "" {
-					if msg := detectPlainHarnessAbort(norm, resp); msg != "" {
+					if msg := detectStructuredHarnessAbort(norm, resp); msg != "" {
 						return msg
 					}
 				}
@@ -647,10 +644,12 @@ func DetectHarnessAbortError(harness, rawLine string) string {
 				}
 			}
 		}
-		if su, ok := obj["step_update"].(map[string]any); ok {
-			if delta := strings.TrimSpace(asString(su["text_delta"])); delta != "" {
-				if msg := detectPlainHarnessAbort(norm, delta); msg != "" {
-					return msg
+		if eventType == "" || eventType == "step_update" {
+			if su, ok := obj["step_update"].(map[string]any); ok {
+				if delta := strings.TrimSpace(asString(su["text_delta"])); delta != "" {
+					if msg := detectStructuredHarnessAbort(norm, delta); msg != "" {
+						return msg
+					}
 				}
 			}
 		}
@@ -669,6 +668,27 @@ func detectPlainHarnessAbort(normHarness, line string) string {
 	if normHarness == "agy" {
 		if strings.Contains(lower, "jetski: no output produced") ||
 			strings.Contains(lower, "headless mode cannot prompt for, so it was auto-denied") {
+			return line
+		}
+	}
+	return ""
+}
+
+// detectStructuredHarnessAbort matches fatal abort text emitted directly inside
+// structured JSON response/text_delta fields without false-positiving when an
+// agent quotes an earlier abort error inside normal prose or markdown reports.
+func detectStructuredHarnessAbort(normHarness, text string) string {
+	if normHarness != "agy" {
+		return ""
+	}
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "jetski: no output produced") ||
+			strings.HasPrefix(lower, "error: jetski: no output produced") {
 			return line
 		}
 	}

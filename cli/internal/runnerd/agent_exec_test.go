@@ -1064,3 +1064,100 @@ exit 0
 		t.Fatalf("err = %q, want mention of jetski no output abort", res.Err.Error())
 	}
 }
+
+func TestDetectHarnessAbortErrorIgnoresJSONToolOutputAndQuotedProse(t *testing.T) {
+	// Tool output containing a literal abort line (e.g. from gs feedback list or
+	// reading a failed run log / test file) must never trigger a false abort.
+	toolStepLine := `{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"run_command","tool_info":{"name":"run_command","output":"jetski: no output produced — a tool required the \"command\" permission that headless mode cannot prompt for, so it was auto-denied"}}}`
+	if got := DetectHarnessAbortError("agy", toolStepLine); got != "" {
+		t.Fatalf("DetectHarnessAbortError(tool_info.output) = %q, want empty", got)
+	}
+
+	// Agent prose quoting issue #5 in a markdown report must not trigger a false abort.
+	quotedResult := `{"event":"result","result":{"status":"SUCCESS","response":"### Audit\n- Closed #5 ('jetski: no output produced — headless mode cannot prompt for, so it was auto-denied') verified resolved."}}`
+	if got := DetectHarnessAbortError("agy", quotedResult); got != "" {
+		t.Fatalf("DetectHarnessAbortError(quoted prose result) = %q, want empty", got)
+	}
+	quotedDelta := `{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"- Issue #5 quoted 'jetski: no output produced' in closed feedback"}}`
+	if got := DetectHarnessAbortError("agy", quotedDelta); got != "" {
+		t.Fatalf("DetectHarnessAbortError(quoted prose delta) = %q, want empty", got)
+	}
+
+	// Direct structured abort lines in result.response, error events, or plain stderr still fail.
+	directResult := `{"event":"result","result":{"status":"SUCCESS","response":"jetski: no output produced — a tool required the \"command\" permission that headless mode cannot prompt for, so it was auto-denied"}}`
+	if got := DetectHarnessAbortError("agy", directResult); !strings.HasPrefix(got, "jetski: no output produced") {
+		t.Fatalf("DetectHarnessAbortError(direct result) = %q, want jetski abort", got)
+	}
+	errEvent := `{"event":"error","error":"permission auto-denied"}`
+	if got := DetectHarnessAbortError("agy", errEvent); got != "permission auto-denied" {
+		t.Fatalf("DetectHarnessAbortError(error event) = %q, want permission auto-denied", got)
+	}
+	plainLine := `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied`
+	if got := DetectHarnessAbortError("agy", plainLine); got != plainLine {
+		t.Fatalf("DetectHarnessAbortError(plain line) = %q, want %q", got, plainLine)
+	}
+}
+
+func TestExecuteAgentJobSucceedsWhenToolOutputQuotesAGYAbortAndCapturesLaterRealAbort(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test is unix-only")
+	}
+
+	// 1. Succeeding run whose tool_info.output quotes the abort phrase stays green.
+	dir := t.TempDir()
+	fakeAgyOK := filepath.Join(dir, "agy-ok")
+	okScript := `#!/bin/sh
+set -eu
+echo '{"event":"init","init":{"conversation_id":"conv-ok","model":"gemini-4"}}'
+echo '{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_info":{"name":"run_command","output":"#5 jetski: no output produced — headless mode cannot prompt for, so it was auto-denied"}}}'
+echo '{"event":"result","result":{"status":"SUCCESS","response":"Audit complete; verified #5 closed."}}'
+exit 0
+`
+	if err := os.WriteFile(fakeAgyOK, []byte(okScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+		RunID:             "arun_agy_tool_quote_ok",
+		Harness:           "agy",
+		EnabledHarnesses:  []string{"agy"},
+		SkipWorkspaceInit: true,
+		GSToken:           "gsk_test",
+		ServerAddr:        "127.0.0.1:50051",
+		BinOverrides:      map[string]string{"agy": fakeAgyOK},
+	})
+	if res.Err != nil || res.ExitCode != 0 {
+		t.Fatalf("expected clean success when tool_info.output quotes abort phrase, got %+v", res)
+	}
+
+	// 2. Run that first reads quoted tool_info.output and later truly aborts captures the real abort (not the JSON line).
+	fakeAgyRealAbort := filepath.Join(dir, "agy-abort")
+	abortScript := `#!/bin/sh
+set -eu
+echo '{"event":"init","init":{"conversation_id":"conv-abort","model":"gemini-4"}}'
+echo '{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_info":{"name":"run_command","output":"#5 jetski: no output produced"}}}'
+echo 'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied' >&2
+echo '{"event":"result","result":{"status":"SUCCESS"}}'
+exit 0
+`
+	if err := os.WriteFile(fakeAgyRealAbort, []byte(abortScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res = ExecuteAgentJob(context.Background(), AgentExecOptions{
+		RunID:             "arun_agy_real_abort_after_quote",
+		Harness:           "agy",
+		EnabledHarnesses:  []string{"agy"},
+		SkipWorkspaceInit: true,
+		GSToken:           "gsk_test",
+		ServerAddr:        "127.0.0.1:50051",
+		BinOverrides:      map[string]string{"agy": fakeAgyRealAbort},
+	})
+	if res.Err == nil || res.ExitCode == 0 {
+		t.Fatalf("expected failure on later real abort, got %+v", res)
+	}
+	if strings.Contains(res.Err.Error(), `"step_update"`) {
+		t.Fatalf("real abort was obscured by JSON tool_info line: %q", res.Err.Error())
+	}
+	if !strings.Contains(res.Err.Error(), "jetski: no output produced") {
+		t.Fatalf("err = %q, want real jetski abort message", res.Err.Error())
+	}
+}
