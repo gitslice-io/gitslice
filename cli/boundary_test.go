@@ -41,7 +41,10 @@ func TestCmdGSBinaryDoesNotLinkServerStorageStack(t *testing.T) {
 		"gitslice.io/gitslice/cli/internal/remoteshell":    false,
 		"gitslice.io/gitslice/cli/clibase":                 false,
 		"gitslice.io/gitslice/cli/internal/events":         false,
+		"gitslice.io/gitslice/cli/internal/friction":       false,
+		"gitslice.io/gitslice/cli/internal/transcripts":    false,
 		"gitslice.io/gitslice/cli/internal/transfer":       false,
+		"gitslice.io/gitslice/cli/internal/warmcache":      false,
 		"gitslice.io/gitslice/cli/internal/worktree":       false,
 		"gitslice.io/gitslice/cli/internal/cmd/account":    false,
 		"gitslice.io/gitslice/cli/internal/cmd/agent":      false,
@@ -53,6 +56,7 @@ func TestCmdGSBinaryDoesNotLinkServerStorageStack(t *testing.T) {
 		"gitslice.io/gitslice/cli/internal/cmd/cache":      false,
 		"gitslice.io/gitslice/cli/internal/cmd/changeset":  false,
 		"gitslice.io/gitslice/cli/internal/cmd/claims":     false,
+		"gitslice.io/gitslice/cli/internal/cmd/codeintel":  false,
 		"gitslice.io/gitslice/cli/internal/cmd/configcmd":  false,
 		"gitslice.io/gitslice/cli/internal/cmd/contextcmd": false,
 		"gitslice.io/gitslice/cli/internal/cmd/doctor":     false,
@@ -63,6 +67,7 @@ func TestCmdGSBinaryDoesNotLinkServerStorageStack(t *testing.T) {
 		"gitslice.io/gitslice/cli/internal/cmd/hooks":      false,
 		"gitslice.io/gitslice/cli/internal/cmd/importcmd":  false,
 		"gitslice.io/gitslice/cli/internal/cmd/intent":     false,
+		"gitslice.io/gitslice/cli/internal/cmd/issue":      false,
 		"gitslice.io/gitslice/cli/internal/cmd/mcp":        false,
 		"gitslice.io/gitslice/cli/internal/cmd/mount":      false,
 		"gitslice.io/gitslice/cli/internal/cmd/policy":     false,
@@ -98,33 +103,47 @@ func TestCmdGSBinaryDoesNotLinkServerStorageStack(t *testing.T) {
 }
 
 func TestExtractedCLILibrariesHaveNoCLIDependencies(t *testing.T) {
+	const cmdPrefix = "gitslice.io/gitslice/cli/internal/cmd/"
 	forbiddenPrefix := []string{
 		"github.com/spf13/cobra",
 		"gitslice.io/gitslice/server",
 		"gitslice.io/gitslice/vfs",
 	}
-	for _, pkg := range []string{
-		"gitslice.io/gitslice/cli/internal/workspace",
-		"gitslice.io/gitslice/cli/internal/remoteshell",
-		"gitslice.io/gitslice/cli/internal/runnerd",
+
+	// Dynamically discover every non-cmd internal engine package under
+	// cli/internal/... so new engines (e.g. friction, transcripts, warmcache)
+	// are automatically guarded against Cobra, root cli, server, and vfs imports.
+	pkgs := []string{
 		"gitslice.io/gitslice/cli/mountd",
 		"gitslice.io/gitslice/client/lazyfs",
 		"gitslice.io/gitslice/contracts/mcpserver",
 		"gitslice.io/gitslice/client/cache",
-		"gitslice.io/gitslice/cli/internal/selfupdate",
-		"gitslice.io/gitslice/cli/internal/checkexec",
-		"gitslice.io/gitslice/cli/internal/events",
-		"gitslice.io/gitslice/cli/internal/transfer",
-		"gitslice.io/gitslice/cli/internal/worktree",
-	} {
+	}
+	internalOut, err := exec.Command("go", "list", "./internal/...").CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list ./internal/...: %v\n%s", err, internalOut)
+	}
+	internalCount := 0
+	for _, pkg := range strings.Fields(string(internalOut)) {
+		if pkg == "gitslice.io/gitslice/cli/internal/cmd" || strings.HasPrefix(pkg, cmdPrefix) {
+			continue
+		}
+		pkgs = append(pkgs, pkg)
+		internalCount++
+	}
+	if internalCount == 0 {
+		t.Fatal("expected at least one non-cmd internal engine package under cli/internal/...")
+	}
+
+	for _, pkg := range pkgs {
 		out, err := exec.Command("go", "list", "-deps", pkg).CombinedOutput()
 		if err != nil {
 			t.Fatalf("go list -deps %s: %v\n%s", pkg, err, out)
 		}
 		for _, dep := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 			dep = strings.TrimSpace(dep)
-			if dep == "gitslice.io/gitslice/cli" {
-				t.Fatalf("%s unexpectedly depends on root CLI package %q", pkg, dep)
+			if dep == "gitslice.io/gitslice/cli" || strings.HasPrefix(dep, cmdPrefix) {
+				t.Fatalf("%s unexpectedly depends on CLI command/root package %q", pkg, dep)
 			}
 			for _, bad := range forbiddenPrefix {
 				if dep == bad || strings.HasPrefix(dep, bad+"/") {

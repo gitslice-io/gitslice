@@ -21,8 +21,6 @@ type (
 	mountRecord               = mountd.Record
 	mountControlRequest       = mountd.ControlRequest
 	mountControlReply         = mountd.ControlReply
-	mountResolution           = mountd.Resolution
-	mountRunOptions           = mountcmd.RunOptions
 	lazySwitchOptions         = mountcmd.SwitchOptions
 	mountListEntry            = mountcmd.ListEntry
 	mountTopOutput            = mountcmd.TopOutput
@@ -168,9 +166,6 @@ func (r Runner) writeMountRecord(rec mountd.Record) error {
 func (r Runner) mountRecords() ([]mountd.Record, error) {
 	return mountcmd.Records(r.asApp(), r.mountDeps())
 }
-func (r Runner) findMountRecord(selector string) (mountd.Record, error) {
-	return mountcmd.FindRecord(r.asApp(), r.mountDeps(), selector)
-}
 func (r Runner) mountManifestPath(id, commitID string) string {
 	return mountcmd.ManifestPath(r.asApp(), r.mountDeps(), id, commitID)
 }
@@ -194,9 +189,6 @@ func (r Runner) lazyWorkspaceAt(dir string) (mountd.Record, bool) {
 }
 func (r Runner) unmountLazyWorkspace(rec mountd.Record) error {
 	return mountcmd.UnmountLazyWorkspace(r.asApp(), r.mountDeps(), rec)
-}
-func (r Runner) refuseInLazyWorkspace(what, instead string) error {
-	return mountcmd.RefuseInLazyWorkspace(r.cwd(), what, instead)
 }
 func (r Runner) writeLazyWorkspaceState(rec mountd.Record, manifest *lazyfs.Manifest) error {
 	return mountcmd.WriteLazyWorkspaceState(r.mountsRoot(), rec, manifest)
@@ -225,12 +217,6 @@ func (r Runner) runInitLazyWithChangeset(ctx context.Context, opts commandOption
 func (r Runner) runMount(ctx context.Context, opts commandOptions, sliceArg, dirArg, workspaceID string, foreground, debug bool, readOnly *bool, prefetch []string, agentConversationID string) error {
 	return mountcmd.RunMount(r.asApp(), r.mountDeps(), ctx, opts, sliceArg, dirArg, workspaceID, foreground, debug, readOnly, prefetch, agentConversationID)
 }
-func (r Runner) runMountWithOptions(ctx context.Context, opts commandOptions, cfg mountRunOptions) error {
-	return mountcmd.RunMountWithOptions(r.asApp(), r.mountDeps(), ctx, opts, cfg)
-}
-func (r Runner) runMountRestore(ctx context.Context, opts commandOptions, args []string, all bool) error {
-	return mountcmd.RunRestore(r.asApp(), r.mountDeps(), ctx, opts, args, all)
-}
 func (r Runner) createMountRecord(serverAddr, dir, conversationID string, checkout *receivedCheckout) (mountd.Record, bool, error) {
 	return mountcmd.CreateMountRecord(r.asApp(), r.mountDeps(), serverAddr, dir, conversationID, &mountcmd.CheckoutListing{
 		Slice:    checkout.Slice,
@@ -238,28 +224,19 @@ func (r Runner) createMountRecord(serverAddr, dir, conversationID string, checko
 		Entries:  checkout.Entries,
 	})
 }
-func (r Runner) attachViaSupervisor(rec mountd.Record) error {
-	return mountcmd.AttachViaSupervisor(r.asApp(), r.mountDeps(), rec)
-}
 func (r Runner) newUserConfigCache() *userConfigCache {
 	return mountcmd.NewUserConfigCache(r.asApp())
 }
 
-func checkMountDir(dir string) error   { return mountcmd.CheckMountDir(dir) }
-func prepareMountDir(dir string) error { return mountcmd.PrepareMountDir(dir) }
+func checkMountDir(dir string) error { return mountcmd.CheckMountDir(dir) }
 func manifestSnapshot(manifest *lazyfs.Manifest) BaseSnapshot {
 	return mountcmd.ManifestSnapshot(manifest)
 }
-func snapshotDigest(base BaseSnapshot) string { return mountcmd.SnapshotDigest(base) }
-func humanBytes(n int64) string               { return mountcmd.HumanBytes(n) }
 func parseMountFlagRedirects(raw []string) ([]mountd.Redirect, error) {
 	return mountcmd.ParseFlagRedirects(raw)
 }
 func mergeMountRedirects(rec mountd.Record, requested []mountd.Redirect) ([]mountd.Redirect, []mountd.Redirect, bool, error) {
 	return mountcmd.MergeRedirects(rec, requested)
-}
-func baseFilesFromControlReply(reply mountd.ControlReply) map[string]BaseSnapshotFile {
-	return mountcmd.BaseFilesFromControlReply(reply)
 }
 func isMounted(path string) bool     { return mountcmd.IsMounted(path) }
 func forceUnmount(path string) error { return mountcmd.ForceUnmount(path) }
@@ -269,40 +246,8 @@ func writeManifest(path string, entries []lazyfs.BaseEntry) error {
 func readManifest(path, commitID string) (*lazyfs.Manifest, error) {
 	return mountd.ReadManifest(path, commitID)
 }
-func manifestEntries(listing []*corev1.TreeEntry) []lazyfs.BaseEntry {
-	return mountd.ManifestEntries(listing)
-}
 func manifestFileCount(m *lazyfs.Manifest) int { return mountd.ManifestFileCount(m) }
 func editFingerprint(edit lazyfs.Edit) string  { return mountd.EditFingerprint(edit) }
 func newMountID() (string, error)              { return mountd.NewID() }
 func isValidMountID(id string) bool            { return mountd.IsValidID(id) }
 func lazyWorkspaceID(root string) string       { return mountd.LazyWorkspaceID(root) }
-func preloadLazyManifestEditDirs(ctx context.Context, oldManifest, newManifest *lazyfs.Manifest, edits []lazyfs.Edit, reportedEdits []*corev1.FileEdit) error {
-	return mountcmd.PreloadLazyManifestEditDirs(ctx, oldManifest, newManifest, edits, reportedEdits)
-}
-
-var listingRetryBackoff = mountcmd.ListingRetryBackoff
-
-func setMountTestHooks(isMountedFn func(string) bool, forceUnmountFn func(string) error) func() {
-	prevMounted := mountcmd.IsMounted
-	prevForce := mountcmd.ForceUnmount
-	if isMountedFn != nil {
-		mountcmd.IsMounted = isMountedFn
-	}
-	if forceUnmountFn != nil {
-		mountcmd.ForceUnmount = forceUnmountFn
-	}
-	return func() {
-		mountcmd.IsMounted = prevMounted
-		mountcmd.ForceUnmount = prevForce
-	}
-}
-
-func (r Runner) lazyRemote() (UserConfig, *grpc.ClientConn, error) {
-	cfg, err := r.readUserConfig()
-	if err != nil {
-		return cfg, nil, err
-	}
-	conn, err := r.dialServerLazy(context.Background(), cfg.ServerAddr)
-	return cfg, conn, err
-}
