@@ -525,7 +525,10 @@ func RunStackModifyWithSync(app clibase.App, deps Deps, ctx context.Context, opt
 	defer conn.Close()
 	callCtx := deps.authContext(ctx, cfg)
 	repo := corev1.NewRepositoryServiceClient(conn)
-	ref, err := repo.GetRef(callCtx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+	ref, err := repo.GetRef(callCtx, &corev1.GetRefRequest{
+		RefName: model.DefaultTargetRef,
+		Slice:   &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice},
+	})
 	if err != nil {
 		return err
 	}

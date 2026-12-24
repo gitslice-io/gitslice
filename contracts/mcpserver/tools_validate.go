@@ -301,7 +301,7 @@ func (b *Backend) validateTouchedConfigs(
 			}
 		}
 		if rootTreeID == "" && resolvedCommit == "" {
-			headCommit, err := b.head(ctx)
+			headCommit, err := b.head(ctx, s.Ref)
 			if err != nil {
 				return nil, false, err
 			}

@@ -165,7 +165,7 @@ func (b *Backend) findSymbols(ctx context.Context, raw json.RawMessage) (any, er
 	if err != nil {
 		return nil, err
 	}
-	commit, err := b.resolveCommit(ctx, args.Commit)
+	commit, err := b.resolveCommit(ctx, s.Ref, args.Commit)
 	if err != nil {
 		return nil, err
 	}
@@ -478,7 +478,7 @@ func (b *Backend) findReferences(ctx context.Context, raw json.RawMessage) (any,
 	if err != nil {
 		return nil, err
 	}
-	commit, err := b.resolveCommit(ctx, args.Commit)
+	commit, err := b.resolveCommit(ctx, s.Ref, args.Commit)
 	if err != nil {
 		return nil, err
 	}

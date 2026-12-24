@@ -8,6 +8,7 @@ import (
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
+	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -549,5 +550,73 @@ func TestAnonymousPublicSliceReadSequenceOnPerAccountRef(t *testing.T) {
 		Path:     "/arvoredo/showcase",
 	}); status.Code(err) != codes.NotFound {
 		t.Fatalf("ListDirectory at refs/global/main err = %v, want NotFound", err)
+	}
+}
+
+func TestPerAccountRefsLandQueueTemplatesAndRequiredChecks(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	defer func() { _ = handlers.LandQueue.Close(context.Background()) }()
+	mem.SetPerAccountRefs(true)
+
+	ctx := context.Background()
+	aliceID, err := mem.Auth.EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_alice_p1", "alice-p1@example.com")
+	if err != nil {
+		t.Fatalf("EnsureExternalSubject: %v", err)
+	}
+	aliceCtx := authctx.WithSubjectID(ctx, aliceID)
+	if _, err := mem.Auth.ChooseUsername(ctx, aliceID, "alice"); err != nil {
+		t.Fatalf("ChooseUsername: %v", err)
+	}
+
+	acctRef := storage.AccountMainRef("alice")
+	aliceSlice := &corev1.SliceRef{Account: "alice", Slice: "home"}
+	headBefore, err := handlers.Repository.GetRef(aliceCtx, &corev1.GetRefRequest{Slice: aliceSlice})
+	if err != nil {
+		t.Fatalf("GetRef(alice/home): %v", err)
+	}
+	if headBefore.GetName() != acctRef {
+		t.Fatalf("GetRef name = %q, want %q", headBefore.GetName(), acctRef)
+	}
+
+	// Land a folder config with a required check scoped specifically to refs/accounts/alice/main.
+	configYAML := "version: 1\nautomations:\n  build:\n    on: [changeset.created]\n    refs: [" + acctRef + "]\n    checks: [build]\n    required: true\n    action:\n      worker: ci.js\n"
+	_, headAfter := landFileOnSlice(t, aliceCtx, mem.Changesets, handlers, aliceSlice, "", headBefore.GetCommitId(), "/alice/app/.gitslice/config.yaml", configYAML, "add alice folder config")
+
+	// 1. sliceTemplateLookup with empty callerRootTreeID must resolve refs/accounts/alice/main, not refs/global/main.
+	lookup := &sliceTemplateLookup{
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Auth:       mem.Auth,
+	}
+	resolvedTree, err := lookup.ResolveTemplateTree(ctx, "alice", "", "", automations.UsesRef{
+		Raw:     "/alice/app",
+		Account: "alice",
+		Folder:  "/alice/app",
+	})
+	if err != nil {
+		t.Fatalf("ResolveTemplateTree: %v", err)
+	}
+	if resolvedTree.ResolvedRef != acctRef || resolvedTree.CommitID != headAfter {
+		t.Fatalf("ResolveTemplateTree = (%q @ %q), want (%q @ %q)", resolvedTree.ResolvedRef, resolvedTree.CommitID, acctRef, headAfter)
+	}
+
+	// 2. folderRequiredChecksForPaths must resolve refs/accounts/alice/main for account "alice".
+	required, err := handlers.Changeset.folderRequiredChecksForPaths(ctx, "alice", headAfter, []string{"/alice/app/main.go"})
+	if err != nil {
+		t.Fatalf("folderRequiredChecksForPaths: %v", err)
+	}
+	if len(required) != 1 || required[0] != "app/build" {
+		t.Fatalf("folderRequiredChecksForPaths = %v, want [app/build]", required)
+	}
+
+	// 3. ListLandQueue with empty TargetRef must resolve refs/accounts/alice/main.
+	listed, err := handlers.Changeset.ListLandQueue(aliceCtx, &corev1.ListLandQueueRequest{
+		Slice: aliceSlice,
+	})
+	if err != nil {
+		t.Fatalf("ListLandQueue: %v", err)
+	}
+	if listed.GetTargetRef() != acctRef {
+		t.Fatalf("ListLandQueue TargetRef = %q, want %q", listed.GetTargetRef(), acctRef)
 	}
 }

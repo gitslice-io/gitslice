@@ -119,9 +119,13 @@ func (s *AutomationRunService) ServeInboundWebhookHTTP(w http.ResponseWriter, r 
 		return
 	}
 
+	targetRef := automations.DefaultRef
+	if resolved, rerr := resolveAccountTargetRef(r.Context(), s.Auth, wh.Account, ""); rerr == nil && resolved != "" {
+		targetRef = resolved
+	}
 	recorded := s.Engine.RecordEvent(r.Context(), storage.Event{
 		Kind:           storage.EventInboundWebhook,
-		TargetRef:      automations.DefaultRef,
+		TargetRef:      targetRef,
 		ActorSubjectID: "webhook:" + wh.AutomationID,
 		Data:           string(eventData),
 	})

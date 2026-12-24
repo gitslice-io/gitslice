@@ -353,7 +353,10 @@ func (d *doctor) checkWorkspace(ctx context.Context, cfg workspace.UserConfig, c
 	if conn != nil && base != "" {
 		callCtx, cancel := context.WithTimeout(d.deps.authContext(ctx, cfg), doctorStepTimeout)
 		defer cancel()
-		if head, err := corev1.NewRepositoryServiceClient(conn).GetRef(callCtx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef}); err == nil && head.GetCommitId() != "" && head.GetCommitId() != base {
+		if head, err := corev1.NewRepositoryServiceClient(conn).GetRef(callCtx, &corev1.GetRefRequest{
+			RefName: model.DefaultTargetRef,
+			Slice:   &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice},
+		}); err == nil && head.GetCommitId() != "" && head.GetCommitId() != base {
 			summary += fmt.Sprintf(" (based on %s; the latest is %s, gs sync updates it)", clibase.ShortID(base), clibase.ShortID(head.GetCommitId()))
 		}
 	}

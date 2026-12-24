@@ -205,7 +205,11 @@ func (s *ChangesetService) folderRequiredChecksForPaths(ctx context.Context, acc
 	for _, p := range allPaths {
 		changes = append(changes, automations.Change{Path: p, Kind: automations.ChangeModified})
 	}
-	return s.folderRequiredChecksForChanges(ctx, account, automations.DefaultRef, commitID, allPaths, changes)
+	ref := automations.DefaultRef
+	if resolved, err := resolveAccountTargetRef(ctx, s.Auth, account, ""); err == nil && resolved != "" {
+		ref = resolved
+	}
+	return s.folderRequiredChecksForChanges(ctx, account, ref, commitID, allPaths, changes)
 }
 
 func (s *ChangesetService) folderRequiredChecksForChanges(ctx context.Context, account, ref, commitID string, allPaths []string, changes []automations.Change) ([]string, error) {

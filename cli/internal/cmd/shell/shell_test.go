@@ -107,11 +107,20 @@ func (f *fakeSliceClient) ResolveSlice(_ context.Context, req *corev1.ResolveSli
 
 type fakeRepoClient struct {
 	corev1.RepositoryServiceClient
-	headCommit string
-	trees      map[string][]*corev1.TreeEntry
+	headCommit    string
+	sliceCommits  map[string]string
+	lastGetRefReq *corev1.GetRefRequest
+	trees         map[string][]*corev1.TreeEntry
 }
 
-func (f *fakeRepoClient) GetRef(_ context.Context, _ *corev1.GetRefRequest, _ ...grpc.CallOption) (*corev1.Ref, error) {
+func (f *fakeRepoClient) GetRef(_ context.Context, req *corev1.GetRefRequest, _ ...grpc.CallOption) (*corev1.Ref, error) {
+	f.lastGetRefReq = req
+	if req.GetSlice() != nil {
+		key := req.GetSlice().GetAccount() + ":" + req.GetSlice().GetSlice()
+		if cid, ok := f.sliceCommits[key]; ok {
+			return &corev1.Ref{CommitId: cid}, nil
+		}
+	}
 	return &corev1.Ref{CommitId: f.headCommit}, nil
 }
 
@@ -304,5 +313,62 @@ func TestShellRunScannerAndMutatorWiring(t *testing.T) {
 	}
 	if mutatorCalls != 0 {
 		t.Fatalf("pinned --commit run called NewMutator %d times, want 0", mutatorCalls)
+	}
+}
+
+func TestShellResolvesPerAccountRefForSlice(t *testing.T) {
+	// 1. When ResolveSlice does not return HeadCommitId, shell passes Slice to GetRef.
+	appSlice := &corev1.Slice{
+		Ref:        &corev1.SliceRef{Account: "arvoredo", Slice: "showcase"},
+		Definition: &corev1.SliceDefinition{IncludedPaths: []string{"/arvoredo/showcase"}},
+	}
+	repoClient := &fakeRepoClient{
+		headCommit:   "c_global_empty",
+		sliceCommits: map[string]string{"arvoredo:showcase": "c_arvoredo_head"},
+		trees: map[string][]*corev1.TreeEntry{
+			"/arvoredo/showcase": {{Path: "/arvoredo/showcase/README.md", Name: "README.md", Kind: corev1.EntryKind_ENTRY_KIND_FILE}},
+		},
+	}
+	sess := &stubSession{
+		ctx:          context.Background(),
+		personalSlug: "arvoredo",
+		sliceClient:  &fakeSliceClient{slices: map[string]*corev1.Slice{"arvoredo:showcase": appSlice}},
+		repoClient:   repoClient,
+	}
+	app := &stubApp{
+		stdin:    strings.NewReader("ref\nexit\n"),
+		stdout:   &bytes.Buffer{},
+		stderr:   &bytes.Buffer{},
+		wsCfgErr: clibase.UserError("not_in_workspace", "not in workspace", ""),
+		sess:     sess,
+	}
+	opts := clibase.Options{Quiet: true}
+	cmd := NewCommand(app, &opts, Deps{})
+	cmd.SetArgs([]string{"--slice", "arvoredo/showcase"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("shell --slice failed: %v", err)
+	}
+	if repoClient.lastGetRefReq == nil || repoClient.lastGetRefReq.GetSlice().GetAccount() != "arvoredo" || repoClient.lastGetRefReq.GetSlice().GetSlice() != "showcase" {
+		t.Fatalf("expected GetRef to include Slice arvoredo/showcase, got %+v", repoClient.lastGetRefReq)
+	}
+	if !strings.Contains(app.stdout.String(), "c_arvoredo_head") {
+		t.Fatalf("shell ref output = %q, want c_arvoredo_head", app.stdout.String())
+	}
+
+	// 2. When ResolveSlice populates HeadCommitId, shell uses it directly without GetRef.
+	appSlice.HeadCommitId = "c_from_resolve_slice"
+	repoClient.lastGetRefReq = nil
+	app.stdin = strings.NewReader("ref\nexit\n")
+	app.stdout = &bytes.Buffer{}
+	cmd = NewCommand(app, &opts, Deps{})
+	cmd.SetArgs([]string{"--slice", "arvoredo/showcase"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("shell --slice with HeadCommitId failed: %v", err)
+	}
+	if repoClient.lastGetRefReq != nil {
+		t.Fatalf("expected no GetRef call when HeadCommitId is populated, got %+v", repoClient.lastGetRefReq)
+	}
+	if !strings.Contains(app.stdout.String(), "c_from_resolve_slice") {
+		t.Fatalf("shell ref output = %q, want c_from_resolve_slice", app.stdout.String())
 	}
 }

@@ -91,7 +91,7 @@ func runMkdir(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opti
 		if err != nil {
 			return err
 		}
-		if exists, err := remoteDirExists(s.Ctx(), s.Repository(), cleaned); err != nil {
+		if exists, err := remoteDirExists(s.Ctx(), s.Repository(), mutator.slice.GetRef(), cleaned); err != nil {
 			return err
 		} else if exists {
 			return mutator.WriteUpToDate(opts, "mkdir")
@@ -106,7 +106,7 @@ func runWrite(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opti
 		if err != nil {
 			return err
 		}
-		if upToDate, err := remoteFileMatches(s.Ctx(), s.Repository(), cleaned, objectid.RawContentHash(data), 0o100644); err != nil {
+		if upToDate, err := remoteFileMatches(s.Ctx(), s.Repository(), mutator.slice.GetRef(), cleaned, objectid.RawContentHash(data), 0o100644); err != nil {
 			return err
 		} else if upToDate {
 			return mutator.WriteUpToDate(opts, "write")
@@ -164,7 +164,10 @@ func (m *Mutator) ApplyWithOptions(ctx context.Context, opts clibase.Options, op
 	}
 	callCtx := m.session.AuthCtx(ctx)
 	repoClient := m.session.Repository()
-	ref, err := repoClient.GetRef(callCtx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+	ref, err := repoClient.GetRef(callCtx, &corev1.GetRefRequest{
+		RefName: model.DefaultTargetRef,
+		Slice:   m.slice.GetRef(),
+	})
 	if err != nil {
 		return err
 	}
@@ -300,15 +303,18 @@ func (m *Mutator) WriteUpToDateWithSkipped(opts clibase.Options, operation strin
 	return nil
 }
 
-func remoteFileMatches(ctx context.Context, repo corev1.RepositoryServiceClient, remotePath, contentHash string, mode uint32) (bool, error) {
-	ref, err := repo.GetRef(ctx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+func remoteFileMatches(ctx context.Context, repo corev1.RepositoryServiceClient, sliceRef *corev1.SliceRef, remotePath, contentHash string, mode uint32) (bool, error) {
+	ref, err := repo.GetRef(ctx, &corev1.GetRefRequest{
+		RefName: model.DefaultTargetRef,
+		Slice:   sliceRef,
+	})
 	if err != nil {
 		return false, err
 	}
 	if ref.CommitId == "" {
 		return false, nil
 	}
-	resolved, err := repo.ResolvePath(ctx, &corev1.ResolvePathRequest{CommitId: ref.CommitId, Path: remotePath})
+	resolved, err := repo.ResolvePath(ctx, &corev1.ResolvePathRequest{CommitId: ref.CommitId, Path: remotePath, Slice: sliceRef})
 	if grpcstatus.Code(err) == codes.NotFound {
 		return false, nil
 	}
@@ -321,15 +327,18 @@ func remoteFileMatches(ctx context.Context, repo corev1.RepositoryServiceClient,
 	return resolved.Entry.ContentHash == contentHash && normalizedSnapshotMode(resolved.Entry.Mode) == normalizedSnapshotMode(mode), nil
 }
 
-func remoteDirExists(ctx context.Context, repo corev1.RepositoryServiceClient, remotePath string) (bool, error) {
-	ref, err := repo.GetRef(ctx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+func remoteDirExists(ctx context.Context, repo corev1.RepositoryServiceClient, sliceRef *corev1.SliceRef, remotePath string) (bool, error) {
+	ref, err := repo.GetRef(ctx, &corev1.GetRefRequest{
+		RefName: model.DefaultTargetRef,
+		Slice:   sliceRef,
+	})
 	if err != nil {
 		return false, err
 	}
 	if ref.CommitId == "" {
 		return false, nil
 	}
-	resolved, err := repo.ResolvePath(ctx, &corev1.ResolvePathRequest{CommitId: ref.CommitId, Path: remotePath})
+	resolved, err := repo.ResolvePath(ctx, &corev1.ResolvePathRequest{CommitId: ref.CommitId, Path: remotePath, Slice: sliceRef})
 	if grpcstatus.Code(err) == codes.NotFound {
 		return false, nil
 	}

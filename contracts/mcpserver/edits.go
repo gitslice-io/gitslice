@@ -76,7 +76,7 @@ func (b *Backend) buildFileEdits(ctx context.Context, s Slice, opts editBuildOpt
 			}
 		}
 		if opts.rootTreeID == "" && resolvedCommit == "" {
-			headCommit, err := b.head(ctx)
+			headCommit, err := b.head(ctx, s.Ref)
 			if err != nil {
 				return nil, false, err
 			}

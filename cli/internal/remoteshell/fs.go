@@ -162,7 +162,10 @@ func (s *Shell) finishMutation(ctx context.Context, operation string, landed Mut
 	if landed.NewRefCommitID != "" {
 		s.commitID = landed.NewRefCommitID
 	} else {
-		ref, err := s.repo.GetRef(ctx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+		ref, err := s.repo.GetRef(ctx, &corev1.GetRefRequest{
+			RefName: model.DefaultTargetRef,
+			Slice:   s.targetSlice,
+		})
 		if err != nil {
 			return err
 		}

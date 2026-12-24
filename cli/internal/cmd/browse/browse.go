@@ -369,11 +369,21 @@ func browseNotes(app clibase.App, deps Deps, ctx context.Context, t browseTarget
 	}
 	var notes []string
 	if t.path != "" {
-		if ref, err := corev1.NewRepositoryServiceClient(conn).GetRef(authCtx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef}); err == nil && ref.GetCommitId() != "" {
+		sliceRef := &corev1.SliceRef{Account: t.account, Slice: t.slice}
+		commitID := sl.GetHeadCommitId()
+		if commitID == "" {
+			if ref, err := corev1.NewRepositoryServiceClient(conn).GetRef(authCtx, &corev1.GetRefRequest{
+				RefName: model.DefaultTargetRef,
+				Slice:   sliceRef,
+			}); err == nil {
+				commitID = ref.GetCommitId()
+			}
+		}
+		if commitID != "" {
 			_, err := corev1.NewRepositoryServiceClient(conn).ResolvePath(authCtx, &corev1.ResolvePathRequest{
-				CommitId: ref.GetCommitId(),
+				CommitId: commitID,
 				Path:     t.path,
-				Slice:    &corev1.SliceRef{Account: t.account, Slice: t.slice},
+				Slice:    sliceRef,
 			})
 			if grpcstatus.Code(err) == codes.NotFound {
 				notes = append(notes, fmt.Sprintf("warning: %s does not exist in %s at the latest published commit (unsubmitted or still-publishing changes are not visible yet).", clibase.FormatDepotPath(t.path), name))

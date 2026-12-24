@@ -447,8 +447,12 @@ func (s Slice) RepoPath(p string) (string, error) {
 	return path.Clean(path.Join(s.Included[0], p)), nil
 }
 
-func (b *Backend) head(ctx context.Context) (string, error) {
-	ref, err := b.repo().GetRef(b.ctx(ctx), &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+func (b *Backend) head(ctx context.Context, sliceRef *corev1.SliceRef) (string, error) {
+	req := &corev1.GetRefRequest{
+		RefName: model.DefaultTargetRef,
+		Slice:   sliceRef,
+	}
+	ref, err := b.repo().GetRef(b.ctx(ctx), req)
 	if err != nil {
 		return "", err
 	}

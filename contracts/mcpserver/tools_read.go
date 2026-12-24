@@ -34,7 +34,7 @@ func (b *Backend) readFile(ctx context.Context, raw json.RawMessage) (any, error
 	if err != nil {
 		return nil, err
 	}
-	commit, err := b.head(ctx)
+	commit, err := b.head(ctx, s.Ref)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func (b *Backend) listDirectory(ctx context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, err
 	}
-	commit, err := b.head(ctx)
+	commit, err := b.head(ctx, s.Ref)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +196,7 @@ func (b *Backend) search(ctx context.Context, raw json.RawMessage) (any, error) 
 		}
 		roots = []string{p}
 	}
-	commit, err := b.head(ctx)
+	commit, err := b.head(ctx, s.Ref)
 	if err != nil {
 		return nil, err
 	}

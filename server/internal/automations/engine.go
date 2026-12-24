@@ -498,7 +498,18 @@ func (e *Engine) describe(ctx context.Context, event storage.Event, entities sto
 		}
 	}
 	if info.ref == "" {
-		info.ref = DefaultRef
+		if info.slice != nil && e.stores.Auth != nil {
+			if resolved, rerr := storage.ResolveSliceDefaultTargetRef(ctx, e.stores.Auth, info.slice); rerr == nil && resolved != "" {
+				info.ref = resolved
+			}
+		} else if info.account != "" && e.stores.Auth != nil {
+			if resolved, rerr := storage.ResolveAccountTargetRef(ctx, e.stores.Auth, info.account); rerr == nil && resolved != "" {
+				info.ref = resolved
+			}
+		}
+		if info.ref == "" {
+			info.ref = DefaultRef
+		}
 	}
 	if info.account == "" {
 		return nil, nil

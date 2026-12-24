@@ -28,6 +28,7 @@ import (
 	workspacecmd "gitslice.io/gitslice/cli/internal/cmd/workspace"
 	"gitslice.io/gitslice/cli/internal/remoteshell"
 	"gitslice.io/gitslice/cli/internal/runnerd"
+	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -61,15 +62,23 @@ func (r Runner) sliceDeps(app clibase.App, opts *clibase.Options) slice.Deps {
 				return err
 			}
 			repoClient := s.Repository()
-			refResp, err := repoClient.GetRef(s.Ctx(), &corev1.GetRefRequest{RefName: "refs/global/main"})
-			if err != nil {
-				return err
+			commitID := homeSlice.GetHeadCommitId()
+			if commitID == "" {
+				refResp, err := repoClient.GetRef(s.Ctx(), &corev1.GetRefRequest{
+					RefName: model.DefaultTargetRef,
+					Slice:   homeSlice.GetRef(),
+				})
+				if err != nil {
+					return err
+				}
+				commitID = refResp.GetCommitId()
 			}
 			var edits []*corev1.FileEdit
 			for _, p := range includedPaths {
 				_, resolveErr := repoClient.ResolvePath(s.Ctx(), &corev1.ResolvePathRequest{
-					CommitId: refResp.GetCommitId(),
+					CommitId: commitID,
 					Path:     p,
+					Slice:    homeSlice.GetRef(),
 				})
 				if resolveErr != nil && grpcstatus.Code(resolveErr) == codes.NotFound {
 					edits = append(edits, &corev1.FileEdit{Op: "mkdir", Path: p})

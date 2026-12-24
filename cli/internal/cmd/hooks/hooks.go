@@ -729,11 +729,17 @@ func discoverRemoteSliceHookFiles(app clibase.App, deps Deps, ctx context.Contex
 		if sliceKey == "" {
 			return clibase.UserError("invalid_slice", fmt.Sprintf("invalid slice reference %q", rawSlice), "Use <account/slice>.")
 		}
-		headRef, gerr := s.Repository().GetRef(s.Ctx(), &corev1.GetRefRequest{RefName: "refs/global/main"})
-		if gerr != nil {
-			return gerr
+		commitID := resolved.GetHeadCommitId()
+		if commitID == "" {
+			headRef, gerr := s.Repository().GetRef(s.Ctx(), &corev1.GetRefRequest{
+				RefName: "refs/global/main",
+				Slice:   &corev1.SliceRef{Account: account, Slice: sliceName},
+			})
+			if gerr != nil {
+				return gerr
+			}
+			commitID = headRef.GetCommitId()
 		}
-		commitID := headRef.GetCommitId()
 		virtualWS := workspace.Config{
 			Account:       account,
 			Slice:         sliceName,

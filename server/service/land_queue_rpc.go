@@ -82,19 +82,32 @@ func (s *ChangesetService) ListLandQueue(ctx context.Context, req *corev1.ListLa
 	if req == nil || req.GetSlice() == nil {
 		return nil, status.Error(codes.InvalidArgument, "slice is required")
 	}
+	canonicalSlice := req.GetSlice()
+	var resolvedSlice *corev1.Slice
+	if s.Slices != nil {
+		if resolved, resErr := s.Slices.Resolve(ctx, req.GetSlice()); resErr == nil && resolved != nil {
+			resolvedSlice = resolved
+			if resolved.GetRef() != nil {
+				canonicalSlice = resolved.GetRef()
+			}
+		}
+	}
 	targetRef := strings.TrimSpace(req.GetTargetRef())
+	if resolvedSlice != nil {
+		if resolvedRef, rerr := resolveSliceTargetRef(ctx, s.Auth, resolvedSlice, targetRef); rerr == nil && resolvedRef != "" {
+			targetRef = resolvedRef
+		}
+	} else if acct := strings.TrimSpace(canonicalSlice.GetAccount()); acct != "" {
+		if resolvedRef, rerr := resolveAccountTargetRef(ctx, s.Auth, acct, targetRef); rerr == nil && resolvedRef != "" {
+			targetRef = resolvedRef
+		}
+	}
 	if targetRef == "" {
 		targetRef = storage.DefaultTargetRef
 	}
 	entries, err := s.landQueue.List(ctx, req.GetSlice(), targetRef, req.GetIncludeTerminal())
 	if err != nil {
 		return nil, err
-	}
-	canonicalSlice := req.GetSlice()
-	if s.Slices != nil {
-		if resolved, resErr := s.Slices.Resolve(ctx, req.GetSlice()); resErr == nil && resolved != nil && resolved.GetRef() != nil {
-			canonicalSlice = resolved.GetRef()
-		}
 	}
 	out := make([]*corev1.LandQueueEntry, 0, len(entries))
 	for _, entry := range entries {

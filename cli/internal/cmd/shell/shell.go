@@ -22,8 +22,18 @@ func runShell(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opti
 		}
 		repo := s.Repository()
 		pinnedCommit := commitID != ""
+		var targetSlice *corev1.SliceRef
+		if mutationSlice != nil {
+			targetSlice = mutationSlice.GetRef()
+		}
+		if commitID == "" && mutationSlice != nil {
+			commitID = mutationSlice.GetHeadCommitId()
+		}
 		if commitID == "" {
-			ref, err := repo.GetRef(callCtx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+			ref, err := repo.GetRef(callCtx, &corev1.GetRefRequest{
+				RefName: model.DefaultTargetRef,
+				Slice:   targetSlice,
+			})
 			if err != nil {
 				return err
 			}
@@ -42,6 +52,7 @@ func runShell(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opti
 			Stderr:        app.Stderr(),
 			Repo:          repo,
 			Mutator:       mutator,
+			TargetSlice:   targetSlice,
 			Root:          rootPath,
 			Cwd:           rootPath,
 			CommitID:      commitID,

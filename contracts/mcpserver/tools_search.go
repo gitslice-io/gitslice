@@ -138,7 +138,7 @@ func (b *Backend) searchCode(ctx context.Context, raw json.RawMessage) (any, err
 	if err != nil {
 		return nil, err
 	}
-	commit, err := b.resolveCommit(ctx, args.Commit)
+	commit, err := b.resolveCommit(ctx, s.Ref, args.Commit)
 	if err != nil {
 		return nil, err
 	}

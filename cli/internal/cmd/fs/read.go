@@ -74,11 +74,18 @@ func withHomeReadScope(app clibase.App, ctx context.Context, fn func(s clibase.S
 		if err != nil {
 			return err
 		}
-		ref, err := s.Repository().GetRef(s.Ctx(), &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
-		if err != nil {
-			return err
+		commitID := strings.TrimSpace(slice.GetHeadCommitId())
+		if commitID == "" {
+			ref, err := s.Repository().GetRef(s.Ctx(), &corev1.GetRefRequest{
+				RefName: model.DefaultTargetRef,
+				Slice:   slice.GetRef(),
+			})
+			if err != nil {
+				return err
+			}
+			commitID = ref.CommitId
 		}
-		return fn(s, slice, ref.CommitId)
+		return fn(s, slice, commitID)
 	})
 }
 

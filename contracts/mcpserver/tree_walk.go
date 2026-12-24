@@ -21,12 +21,12 @@ const (
 	mcpBoundedReadConcurrency  = 8
 )
 
-func (b *Backend) resolveCommit(ctx context.Context, commit string) (string, error) {
+func (b *Backend) resolveCommit(ctx context.Context, sliceRef *corev1.SliceRef, commit string) (string, error) {
 	commit = strings.TrimSpace(commit)
 	if commit != "" {
 		return commit, nil
 	}
-	return b.head(ctx)
+	return b.head(ctx, sliceRef)
 }
 
 func resolveSliceRoots(s Slice, rawPath string) ([]string, error) {

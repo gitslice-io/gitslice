@@ -659,7 +659,11 @@ func WaitForChangesetSubmitted(
 			if !fetchRef {
 				return cs, "", nil
 			}
-			ref, err := repoClient.GetRef(deps.authContext(waitCtx, cfg), &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+			refReq := &corev1.GetRefRequest{
+				RefName: clibase.FirstNonEmpty(cs.GetTargetRef(), model.DefaultTargetRef),
+				Slice:   cs.GetAuthoringSlice(),
+			}
+			ref, err := repoClient.GetRef(deps.authContext(waitCtx, cfg), refReq)
 			if err != nil {
 				return nil, "", err
 			}

@@ -83,7 +83,10 @@ func runUpload(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opt
 		if !uploadOpts.Force || uploadOpts.Delete || uploadOpts.DryRun {
 			callCtx := s.Ctx()
 			repo := s.Repository()
-			ref, err := repo.GetRef(callCtx, &corev1.GetRefRequest{RefName: model.DefaultTargetRef})
+			ref, err := repo.GetRef(callCtx, &corev1.GetRefRequest{
+				RefName: model.DefaultTargetRef,
+				Slice:   mutator.slice.GetRef(),
+			})
 			if err != nil {
 				return err
 			}

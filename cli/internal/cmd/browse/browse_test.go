@@ -248,11 +248,14 @@ type fakeBrowseServer struct {
 	corev1.UnimplementedRepositoryServiceServer
 	corev1.UnimplementedChangesetServiceServer
 
-	slices     []*corev1.Slice
-	resolved   map[string]*corev1.Slice
-	changesets map[string]*corev1.Changeset
-	csErr      map[string]error
-	paths      map[string]bool
+	slices        []*corev1.Slice
+	resolved      map[string]*corev1.Slice
+	changesets    map[string]*corev1.Changeset
+	csErr         map[string]error
+	paths         map[string]bool
+	pathsByCommit map[string]map[string]bool
+	refBySlice    map[string]string
+	lastGetRefReq *corev1.GetRefRequest
 }
 
 func (s *fakeBrowseServer) ListSlices(_ context.Context, req *corev1.ListSlicesRequest) (*corev1.ListSlicesResponse, error) {
@@ -273,11 +276,24 @@ func (s *fakeBrowseServer) ResolveSlice(_ context.Context, req *corev1.ResolveSl
 	return nil, grpcstatus.Error(codes.NotFound, "slice not found")
 }
 
-func (s *fakeBrowseServer) GetRef(_ context.Context, _ *corev1.GetRefRequest) (*corev1.Ref, error) {
+func (s *fakeBrowseServer) GetRef(_ context.Context, req *corev1.GetRefRequest) (*corev1.Ref, error) {
+	s.lastGetRefReq = req
+	if req.GetSlice() != nil {
+		key := req.GetSlice().GetAccount() + ":" + req.GetSlice().GetSlice()
+		if cid, ok := s.refBySlice[key]; ok {
+			return &corev1.Ref{CommitId: cid}, nil
+		}
+	}
 	return &corev1.Ref{CommitId: "c1"}, nil
 }
 
 func (s *fakeBrowseServer) ResolvePath(_ context.Context, req *corev1.ResolvePathRequest) (*corev1.ResolvePathResponse, error) {
+	if s.pathsByCommit != nil {
+		if m, ok := s.pathsByCommit[req.GetCommitId()]; ok && m[req.GetPath()] {
+			return &corev1.ResolvePathResponse{}, nil
+		}
+		return nil, grpcstatus.Error(codes.NotFound, "not found")
+	}
 	if s.paths[req.GetPath()] {
 		return &corev1.ResolvePathResponse{}, nil
 	}
@@ -376,5 +392,48 @@ func TestBrowseServerChecksMostSpecificSliceNotesAndChangesets(t *testing.T) {
 	}
 	if _, _, err := execBrowse(t, app, clibase.Options{}, Deps{}, "--print", "cs/secret1234"); !clibase.IsUserErrorCode(err, "changeset_not_visible") {
 		t.Fatalf("forbidden cs err = %v; want changeset_not_visible", err)
+	}
+}
+
+func TestBrowseChecksPerAccountRefWithoutFalseMissingWarning(t *testing.T) {
+	showcaseSlice := &corev1.Slice{
+		Ref:        &corev1.SliceRef{Account: "arvoredo", Slice: "showcase"},
+		Definition: &corev1.SliceDefinition{IncludedPaths: []string{"/arvoredo/showcase"}, Visibility: "public"},
+	}
+	srv := &fakeBrowseServer{
+		slices: []*corev1.Slice{showcaseSlice},
+		resolved: map[string]*corev1.Slice{
+			"arvoredo:showcase": showcaseSlice,
+		},
+		refBySlice: map[string]string{
+			"arvoredo:showcase": "commit-arvoredo",
+		},
+		pathsByCommit: map[string]map[string]bool{
+			"commit-arvoredo": {"/arvoredo/showcase/README.md": true},
+		},
+	}
+	addr := startFakeBrowseServer(t, srv)
+
+	app := &stubApp{
+		cwd:      t.TempDir(),
+		userCfg:  workspace.UserConfig{ServerAddr: addr, Token: "tok"},
+		wsCfgErr: clibase.UserError("not_in_workspace", "not in workspace", ""),
+		dialFn: func(_ context.Context, target string) (*grpc.ClientConn, error) {
+			return grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		},
+	}
+
+	got, stderr, err := execBrowse(t, app, clibase.Options{}, Deps{}, "--print", "--web-url", "https://gitslice.test", "/arvoredo/showcase/README.md")
+	if err != nil {
+		t.Fatalf("browse per-account path: %v", err)
+	}
+	if got != "https://gitslice.test/slices/arvoredo/showcase?path=%2Farvoredo%2Fshowcase%2FREADME.md" {
+		t.Fatalf("got = %q", got)
+	}
+	if strings.Contains(stderr, "does not exist") {
+		t.Fatalf("unexpected false missing-path warning on per-account ref: %q", stderr)
+	}
+	if srv.lastGetRefReq == nil || srv.lastGetRefReq.GetSlice().GetAccount() != "arvoredo" || srv.lastGetRefReq.GetSlice().GetSlice() != "showcase" {
+		t.Fatalf("expected GetRef to pass Slice arvoredo/showcase, got %+v", srv.lastGetRefReq)
 	}
 }

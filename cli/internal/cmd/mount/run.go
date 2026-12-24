@@ -532,8 +532,12 @@ func receiveCheckoutHeaderAt(ctx context.Context, conn *grpc.ClientConn, ref *co
 	}
 	resolvedCommit := strings.TrimSpace(commitID)
 	if resolvedCommit == "" {
+		resolvedCommit = strings.TrimSpace(slice.GetHeadCommitId())
+	}
+	if resolvedCommit == "" {
 		head, err := corev1.NewRepositoryServiceClient(conn).GetRef(ctx, &corev1.GetRefRequest{
 			RefName: model.DefaultTargetRef,
+			Slice:   ref,
 		})
 		if err != nil {
 			return nil, err

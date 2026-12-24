@@ -87,7 +87,7 @@ func (b *Backend) createChangeset(ctx context.Context, raw json.RawMessage) (any
 		commit = firstNonEmpty(parentCur.GetBaseCommitId(), parentCS.GetBaseCommitId())
 	}
 	if commit == "" {
-		commit, err = b.head(ctx)
+		commit, err = b.head(ctx, s.Ref)
 		if err != nil {
 			return nil, err
 		}
@@ -103,7 +103,6 @@ func (b *Backend) createChangeset(ctx context.Context, raw json.RawMessage) (any
 	}
 	createReq := &corev1.CreateChangesetRequest{
 		AuthoringSlice:    s.Ref,
-		TargetRef:         model.DefaultTargetRef,
 		BaseCommitId:      commit,
 		Title:             strings.TrimSpace(args.Title),
 		Description:       args.Description,
@@ -231,7 +230,7 @@ func (b *Backend) updateChangeset(ctx context.Context, raw json.RawMessage) (any
 		baseCommitID = firstNonEmpty(baseCommitID, cs.GetBaseCommitId())
 	}
 	if baseCommitID == "" {
-		baseCommitID, err = b.head(ctx)
+		baseCommitID, err = b.head(ctx, s.Ref)
 		if err != nil {
 			return nil, err
 		}
