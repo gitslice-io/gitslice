@@ -5,6 +5,7 @@ import (
 	"path"
 	"strings"
 
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/authz"
@@ -13,36 +14,39 @@ import (
 
 // patchsetTouchedSensitiveCIPathAt reports the first path in patchset that
 // modifies .gitslice/ configuration or container image build definitions
-// (Dockerfile / *.Dockerfile / ops/ci/). Approving CI on such patchsets
-// requires an account admin, matching the .gitslice/ rule on secret allowances.
+// (Dockerfile / *.Dockerfile / ci / ops/ci / ops/proto), including edit.OldPath
+// and expanded directory copy/rename/delete descendants. Approving CI on such
+// patchsets requires an account admin, matching the .gitslice/ rule on secret
+// allowances.
 func patchsetTouchedSensitiveCIPathAt(ctx context.Context, repo storage.RepositoryStore, headCommitID string, patchset *corev1.Patchset) (string, error) {
 	if patchset == nil {
 		return "", nil
 	}
-	if touched, err := patchsetTouchedGitslicePathAt(ctx, repo, headCommitID, patchset); err != nil || touched != "" {
-		return touched, err
+	allPaths, err := collectPatchsetPaths(ctx, repo, patchset.GetBaseCommitId(), headCommitID, patchset)
+	if err != nil {
+		return "", err
 	}
-	for _, p := range patchset.GetChangedPaths() {
+	if touched := gitslicecfg.FirstGitslicePath(allPaths); touched != "" {
+		return touched, nil
+	}
+	for _, p := range allPaths {
 		if isSensitiveCIBuildPath(p) {
 			return p, nil
-		}
-	}
-	for _, edit := range patchset.GetFileEdits() {
-		if isSensitiveCIBuildPath(edit.GetPath()) {
-			return edit.GetPath(), nil
 		}
 	}
 	return "", nil
 }
 
 func isSensitiveCIBuildPath(raw string) bool {
-	cleaned := path.Clean("/" + strings.TrimSpace(raw))
-	base := strings.ToLower(path.Base(cleaned))
+	cleaned := strings.ToLower(path.Clean("/" + strings.TrimSpace(raw)))
+	base := path.Base(cleaned)
 	if base == "dockerfile" || strings.HasSuffix(base, ".dockerfile") {
 		return true
 	}
-	if strings.Contains(cleaned, "/ci/") || strings.Contains(cleaned, "/ops/ci/") || strings.Contains(cleaned, "/ops/proto/") {
-		return true
+	for _, marker := range []string{"/ci", "/ops/ci", "/ops/proto"} {
+		if strings.Contains(cleaned, marker+"/") || strings.HasSuffix(cleaned, marker) {
+			return true
+		}
 	}
 	return false
 }

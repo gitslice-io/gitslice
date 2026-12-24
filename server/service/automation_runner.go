@@ -127,16 +127,19 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 			return nil, merr
 		}
 		verifiedDaemonID = strings.ToLower(daemonID)
-		// Trust server-managed labels only when the daemon belongs to this
-		// account, is explicitly enrolled in the account/slice CI pool by an
-		// account admin, or is exposed to the account by a caller who is an
-		// admin of this account (never transplant labels from an unapproved
-		// personal or foreign daemon).
+		// Grant account-wide daemon eligibility only when the daemon belongs to
+		// this account, is explicitly enrolled in the account CI pool, or is
+		// exposed to the account by an account admin. Trust server-managed
+		// labels/names only when the daemon belongs to this account (where only
+		// this account's admins can edit them) or the caller is an admin of this
+		// account, preventing foreign daemon owners from forging privileged labels.
 		enrolled, exposed := daemonAuthorizedForAccount(ctx, daemon, account, s.Agents, s.Slices)
 		if enrolled || (isAdmin && exposed) {
 			hasAccountDaemon = true
-			addTrusted(daemon.GetLabels()...)
-			addTrusted(daemon.GetName(), daemon.GetDisplayName())
+			if strings.EqualFold(strings.TrimSpace(daemon.GetAccount()), account) || isAdmin {
+				addTrusted(daemon.GetLabels()...)
+				addTrusted(daemon.GetName(), daemon.GetDisplayName())
+			}
 		}
 		if meta := daemon.GetMetadata(); meta != nil {
 			addDeclared(meta.GetOs(), meta.GetArch())
@@ -155,8 +158,10 @@ func (s *AutomationRunService) resolveRunnerCaller(ctx context.Context, account,
 					continue
 				}
 				hasAccountDaemon = true
-				addTrusted(d.GetLabels()...)
-				addTrusted(d.GetName(), d.GetDisplayName())
+				if strings.EqualFold(strings.TrimSpace(d.GetAccount()), account) || isAdmin {
+					addTrusted(d.GetLabels()...)
+					addTrusted(d.GetName(), d.GetDisplayName())
+				}
 				if meta := d.GetMetadata(); meta != nil {
 					addDeclared(meta.GetOs(), meta.GetArch())
 				}

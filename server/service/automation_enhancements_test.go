@@ -844,3 +844,213 @@ automations:
 		t.Fatalf("unexpected admin agent RunnerJob: %+v (%v)", claimedAgent, err)
 	}
 }
+
+func TestRunnerClaimBlocksForeignDaemonLabelForgeryAndSingleSliceEscalation(t *testing.T) {
+	mem, h := newMemoryHandlers()
+	ctx := context.Background()
+	alice := asUser(t, h, "owner_alice", "alice")
+	bob := asUser(t, h, "user_bobby", "bobby")
+
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "deployorg"}); err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+	if _, err := h.Auth.InviteAccountMember(alice, &corev1.InviteAccountMemberRequest{
+		Account: "deployorg", Username: "bobby", Role: "reader",
+	}); err != nil {
+		t.Fatalf("InviteAccountMember(bobby): %v", err)
+	}
+	if _, err := h.Auth.RespondToInvitation(bob, &corev1.RespondToInvitationRequest{
+		Account: "deployorg", Accept: true,
+	}); err != nil {
+		t.Fatalf("RespondToInvitation(bobby): %v", err)
+	}
+
+	sandboxRef := &corev1.SliceRef{Account: "deployorg", Slice: "sandbox"}
+	if _, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           sandboxRef,
+		Visibility:    "private",
+		IncludedPaths: []string{"/deployorg/sandbox"},
+	}); err != nil {
+		t.Fatalf("CreateSlice(sandbox): %v", err)
+	}
+	prodRef := &corev1.SliceRef{Account: "deployorg", Slice: "prod"}
+	if _, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           prodRef,
+		Visibility:    "private",
+		IncludedPaths: []string{"/deployorg/prod"},
+	}); err != nil {
+		t.Fatalf("CreateSlice(prod): %v", err)
+	}
+
+	// Register Bob's personal/foreign daemon (daemon.Account == "bobby").
+	bobDaemon, err := mem.Agents.RegisterDaemon(bob, storage.AgentDaemonInput{
+		SubjectID: optionalSubject(bob), Account: "bobby", Name: "bob-box", Runtime: automationDaemonRuntime, Version: "0.2.0",
+	})
+	if err != nil {
+		t.Fatalf("RegisterDaemon(bob): %v", err)
+	}
+
+	// Bob exposes his foreign daemon ONLY to deployorg/sandbox, and Alice enrolls it ONLY on deployorg/sandbox.
+	if _, err := h.Runner.ExposeRunner(bob, &corev1.ExposeDaemonRequest{
+		DaemonId: bobDaemon.GetId(), Slice: sandboxRef,
+	}); err != nil {
+		t.Fatalf("ExposeRunner(sandbox): %v", err)
+	}
+	if _, err := h.Slice.SetSliceCIDaemon(alice, &corev1.SetSliceCIDaemonRequest{
+		Slice: sandboxRef, DaemonId: bobDaemon.GetId(), Add: true,
+	}); err != nil {
+		t.Fatalf("SetSliceCIDaemon(sandbox): %v", err)
+	}
+
+	// Bob sets a privileged label and renames his own foreign daemon to "prod-vm".
+	if _, err := h.Runner.SetRunnerLabels(bob, &corev1.SetDaemonLabelsRequest{
+		DaemonId: bobDaemon.GetId(), Labels: []string{"prod-vm"},
+	}); err != nil {
+		t.Fatalf("SetRunnerLabels(bob): %v", err)
+	}
+	if _, err := h.Runner.RenameRunner(bob, &corev1.RenameDaemonRequest{
+		DaemonId: bobDaemon.GetId(), DisplayName: "prod-vm",
+	}); err != nil {
+		t.Fatalf("RenameRunner(bob): %v", err)
+	}
+
+	homeRef := &corev1.SliceRef{Account: "deployorg", Slice: "home"}
+	commitSliceFile(t, alice, h, mem, homeRef, "/deployorg/prod/.gitslice/config.yaml", `version: 1
+automations:
+  prod-labeled:
+    on: [manual]
+    secrets: [PROD_SECRET]
+    action:
+      bash:
+        runs_on: [prod-vm]
+        checkout: none
+        run: "echo prod"
+  prod-any:
+    on: [manual]
+    secrets: [PROD_SECRET]
+    action:
+      bash:
+        image: alpine
+        checkout: none
+        run: "echo any"
+  targeted-bob:
+    on: [manual]
+    action:
+      bash:
+        runs_on: ["`+bobDaemon.GetId()+`"]
+        checkout: none
+        run: "echo targeted"
+`)
+
+	engine := automations.NewEngine(automations.Stores{
+		Auth:        mem.Auth,
+		Automations: mem.Automations,
+		Changesets:  mem.Changesets,
+		Slices:      mem.Slices,
+		Repository:  mem.Repository,
+		Checks:      mem.Checks,
+	}, automations.Options{
+		Tree:                h.Automation.Tree,
+		CallbackBaseURL:     "https://api.gitslice.io",
+		DispatchSecret:      "foreign-label-test-secret",
+		AllowPrivateTargets: true,
+	})
+	h.Automation.Automations = mem.Automations
+	h.AutomationRun.Automations = mem.Automations
+	h.setAutomationEngine(engine)
+
+	if _, err := h.Secret.CreateSecret(alice, &corev1.CreateSecretRequest{
+		Account: "deployorg",
+		Name:    "PROD_SECRET",
+		Value:   "top-secret-prod-token",
+		Scope:   &corev1.SecretScope{Paths: []string{"/deployorg/prod"}},
+	}); err != nil {
+		t.Fatalf("CreateSecret: %v", err)
+	}
+
+	labeledRun, err := h.Automation.RunAutomation(alice, &corev1.RunAutomationRequest{
+		Account: "deployorg", AutomationId: "prod/prod-labeled",
+	})
+	if err != nil {
+		t.Fatalf("RunAutomation(prod-labeled): %v", err)
+	}
+	untargetedRun, err := h.Automation.RunAutomation(alice, &corev1.RunAutomationRequest{
+		Account: "deployorg", AutomationId: "prod/prod-any",
+	})
+	if err != nil {
+		t.Fatalf("RunAutomation(prod-any): %v", err)
+	}
+
+	// 1. Single-slice enrollment on deployorg/sandbox MUST NOT allow Bob's foreign
+	//    daemon to claim account-wide or labeled jobs in deployorg/prod.
+	for _, body := range []string{
+		`{"account":"deployorg","daemon_id":"` + bobDaemon.GetId() + `"}`,
+		`{"account":"deployorg"}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(body)).WithContext(bob)
+		rec := httptest.NewRecorder()
+		h.AutomationRun.ServeRunnerHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("single-slice foreign daemon claim(%s) = %d body=%s, want 204", body, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "top-secret-prod-token") {
+			t.Fatalf("PROD_SECRET leaked to single-slice-enrolled foreign daemon")
+		}
+	}
+
+	// 2. Even if Alice enrolls Bob's foreign daemon in deployorg's account CI pool,
+	//    Bob's self-managed labels/name ("prod-vm") on his foreign daemon MUST NOT
+	//    be trusted to claim runs_on: [prod-vm] jobs in deployorg.
+	if _, err := h.Runner.ExposeRunner(bob, &corev1.ExposeDaemonRequest{
+		DaemonId: bobDaemon.GetId(), Slice: homeRef,
+	}); err != nil {
+		t.Fatalf("ExposeRunner(home): %v", err)
+	}
+	if _, err := h.Slice.SetAccountCIDaemon(alice, &corev1.SetAccountCIDaemonRequest{
+		Account: "deployorg", DaemonId: bobDaemon.GetId(), Add: true,
+	}); err != nil {
+		t.Fatalf("SetAccountCIDaemon(bobDaemon): %v", err)
+	}
+	// Cancel prod-any so only prod-labeled is queued for this assertion.
+	if _, err := h.Automation.CancelAutomationRun(alice, &corev1.CancelAutomationRunRequest{
+		RunId: untargetedRun.GetId(),
+	}); err != nil {
+		t.Fatalf("CancelAutomationRun(prod-any): %v", err)
+	}
+	for _, body := range []string{
+		`{"account":"deployorg","daemon_id":"` + bobDaemon.GetId() + `"}`,
+		`{"account":"deployorg"}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(body)).WithContext(bob)
+		rec := httptest.NewRecorder()
+		h.AutomationRun.ServeRunnerHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("foreign account-pool daemon forged label claim(%s) = %d body=%s, want 204", body, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "top-secret-prod-token") {
+			t.Fatalf("PROD_SECRET leaked via foreign daemon label forgery")
+		}
+	}
+	storedLabeled, err := mem.Automations.GetAutomationRun(ctx, labeledRun.GetId())
+	if err != nil || storedLabeled.Status != storage.AutomationRunQueued {
+		t.Fatalf("prod-labeled run = (%+v, %v), want queued", storedLabeled, err)
+	}
+
+	// 3. Explicit agent:<daemon_id> targeting still allows Bob's daemon to claim its own job.
+	targetedRun, err := h.Automation.RunAutomation(alice, &corev1.RunAutomationRequest{
+		Account: "deployorg", AutomationId: "prod/targeted-bob",
+	})
+	if err != nil {
+		t.Fatalf("RunAutomation(targeted-bob): %v", err)
+	}
+	reqTargeted := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"account":"deployorg","daemon_id":"`+bobDaemon.GetId()+`"}`)).WithContext(bob)
+	recTargeted := httptest.NewRecorder()
+	h.AutomationRun.ServeRunnerHTTP(recTargeted, reqTargeted)
+	if recTargeted.Code != http.StatusOK {
+		t.Fatalf("explicit agent:<daemon_id> claim = %d body=%s, want 200", recTargeted.Code, recTargeted.Body.String())
+	}
+	var claimedTargeted RunnerJob
+	if err := json.Unmarshal(recTargeted.Body.Bytes(), &claimedTargeted); err != nil || claimedTargeted.RunID != targetedRun.GetId() {
+		t.Fatalf("claimed targeted job = %+v (%v), want %s", claimedTargeted, err, targetedRun.GetId())
+	}
+}

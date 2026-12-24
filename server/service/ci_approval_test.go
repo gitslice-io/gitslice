@@ -538,3 +538,86 @@ automations:
 		t.Fatalf("account owner AllowPatchsetSecrets on Dockerfile: %v", err)
 	}
 }
+
+func TestPatchsetTouchedSensitiveCIPathDirectoryCopyRenameAndCase(t *testing.T) {
+	mem, h := newMemoryHandlers()
+	ctx := context.Background()
+	alice := asUser(t, h, "user_alice", "alice")
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "ciorg"}); err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+	appRef := &corev1.SliceRef{Account: "ciorg", Slice: "app"}
+	if _, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           appRef,
+		Visibility:    "public",
+		IncludedPaths: []string{"/ciorg/app"},
+	}); err != nil {
+		t.Fatalf("CreateSlice: %v", err)
+	}
+
+	// Seed a directory containing a Dockerfile and another under /ci/.
+	head1 := commitSliceFile(t, alice, h, mem, appRef, "/ciorg/app/templates/worker.Dockerfile", "FROM alpine\n")
+	head2 := commitSliceFile(t, alice, h, mem, appRef, "/ciorg/app/ci/build.sh", "#!/bin/sh\necho hi\n")
+	_ = head1
+
+	// 1. Directory copy of /ciorg/app/templates -> /ciorg/app/copied must detect worker.Dockerfile.
+	copyPS := &corev1.Patchset{
+		BaseCommitId: head2,
+		FileEdits: []*corev1.FileEdit{{
+			Op:      "copy",
+			OldPath: "/ciorg/app/templates",
+			Path:    "/ciorg/app/copied",
+		}},
+	}
+	if touched, err := patchsetTouchedSensitiveCIPathAt(ctx, mem.Repository, head2, copyPS); err != nil || touched == "" {
+		t.Fatalf("directory copy containing Dockerfile: touched=%q err=%v, want non-empty sensitive path", touched, err)
+	}
+
+	// 2. Directory rename of /ciorg/app/ci -> /ciorg/app/scripts must detect /ci (via OldPath & expanded descendants).
+	renamePS := &corev1.Patchset{
+		BaseCommitId: head2,
+		FileEdits: []*corev1.FileEdit{{
+			Op:      "rename",
+			OldPath: "/ciorg/app/ci",
+			Path:    "/ciorg/app/scripts",
+		}},
+	}
+	if touched, err := patchsetTouchedSensitiveCIPathAt(ctx, mem.Repository, head2, renamePS); err != nil || touched == "" {
+		t.Fatalf("directory rename of /ci: touched=%q err=%v, want non-empty sensitive path", touched, err)
+	}
+
+	// 3. File rename moving a Dockerfile out via OldPath must be detected.
+	fileRenamePS := &corev1.Patchset{
+		BaseCommitId: head2,
+		FileEdits: []*corev1.FileEdit{{
+			Op:      "rename",
+			OldPath: "/ciorg/app/templates/worker.Dockerfile",
+			Path:    "/ciorg/app/notes.txt",
+		}},
+	}
+	if touched, err := patchsetTouchedSensitiveCIPathAt(ctx, mem.Repository, head2, fileRenamePS); err != nil || touched == "" {
+		t.Fatalf("file rename from *.Dockerfile: touched=%q err=%v, want non-empty sensitive path", touched, err)
+	}
+
+	// 4. Case-insensitive /CI/ and exact /ci directory targets must be detected.
+	for _, p := range []string{
+		"/ciorg/app/CI/release.sh",
+		"/ciorg/app/OPS/CI/image.sh",
+		"/ciorg/app/Ops/Proto/gen.sh",
+		"/ciorg/app/ci",
+		"/ciorg/app/ops/ci",
+	} {
+		if !isSensitiveCIBuildPath(p) {
+			t.Fatalf("isSensitiveCIBuildPath(%q) = false, want true", p)
+		}
+	}
+	for _, p := range []string{
+		"/ciorg/app/docs/readme.md",
+		"/ciorg/app/social/feed.go",
+		"/ciorg/app/recipe.txt",
+	} {
+		if isSensitiveCIBuildPath(p) {
+			t.Fatalf("isSensitiveCIBuildPath(%q) = true, want false", p)
+		}
+	}
+}

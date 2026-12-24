@@ -88,9 +88,11 @@ func daemonServedAccounts(ctx context.Context, daemon *corev1.AgentDaemon, agent
 	return out
 }
 
-// daemonAuthorizedForAccount reports how daemon is connected to account:
-//   - enrolled: daemon belongs to account, is in account's CI runner pool, or is
-//     in the CI runner pool of a slice owned by account.
+// daemonAuthorizedForAccount reports how daemon is connected to account at the
+// account level:
+//   - enrolled: daemon belongs to account or is explicitly enrolled in
+//     account's account-level CI runner pool (AccountCIDaemons). Single-slice
+//     CI pool enrollments (ListByCIDaemon) do not confer account-wide enrollment.
 //   - exposed: daemon has been explicitly exposed to at least one slice of account.
 func daemonAuthorizedForAccount(ctx context.Context, daemon *corev1.AgentDaemon, account string, agents storage.AgentStore, slices storage.SliceStore) (enrolled bool, exposed bool) {
 	if daemon == nil {
@@ -113,16 +115,6 @@ func daemonAuthorizedForAccount(ctx context.Context, daemon *corev1.AgentDaemon,
 				if pid == id {
 					enrolled = true
 					break
-				}
-			}
-		}
-		if !enrolled {
-			if ciSlices, err := slices.ListByCIDaemon(ctx, []string{id}); err == nil {
-				for _, sl := range ciSlices {
-					if strings.EqualFold(strings.TrimSpace(sl.GetRef().GetAccount()), account) {
-						enrolled = true
-						break
-					}
 				}
 			}
 		}
