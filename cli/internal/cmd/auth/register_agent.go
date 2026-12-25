@@ -245,7 +245,7 @@ func registerAgent(app clibase.App, deps Deps, ctx context.Context, opts clibase
 	}
 	clearPendingAgentRegistration(app)
 
-	claimURL := agentClaimURL(in.webURL, email, resp.Account)
+	claimURL := agentClaimURL(in.webURL, resp.SubjectId)
 	return registerAgentOutput{
 		ServerAddr:        serverAddr,
 		SubjectID:         resp.SubjectId,
@@ -259,10 +259,11 @@ func registerAgent(app clibase.App, deps Deps, ctx context.Context, opts clibase
 	}, nil
 }
 
-// agentClaimURL returns the /claims web link with optional client-side email
-// and agent hints so the claims page can detect signed-in account mismatches
-// and preserve context across sign-in/sign-up.
-func agentClaimURL(webURL, email, account string) string {
+// agentClaimURL returns the /claims web link with an opaque claim identifier
+// (the agent subject ID) so the claims page can detect wrong-account mismatches
+// and preserve context across sign-in/sign-up without placing owner emails in
+// URLs, browser history, or analytics.
+func agentClaimURL(webURL, agentSubjectID string) string {
 	base, _ := clibase.WebRouteURL(webURL, "claims")
 	if base == "" {
 		return ""
@@ -272,11 +273,8 @@ func agentClaimURL(webURL, email, account string) string {
 		return base
 	}
 	q := u.Query()
-	if trimmed := strings.TrimSpace(email); trimmed != "" {
-		q.Set("email", trimmed)
-	}
-	if trimmed := strings.TrimSpace(account); trimmed != "" {
-		q.Set("agent", trimmed)
+	if trimmed := strings.TrimSpace(agentSubjectID); trimmed != "" {
+		q.Set("claim", trimmed)
 	}
 	u.RawQuery = q.Encode()
 	return u.String()
