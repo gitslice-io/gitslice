@@ -233,3 +233,29 @@ func TestProbeAuthStatusNotLoggedIn(t *testing.T) {
 		t.Fatalf("unexpected status: %+v", st)
 	}
 }
+
+func TestAgentClaimURLAndInstructions(t *testing.T) {
+	got := agentClaimURL("https://gitslice.test", "emmy+1@example.com", "agent-devbox-c74a87")
+	parsed, err := url.Parse(got)
+	if err != nil {
+		t.Fatalf("parse claim URL %q: %v", got, err)
+	}
+	if parsed.Scheme != "https" || parsed.Host != "gitslice.test" || parsed.Path != "/claims" {
+		t.Fatalf("unexpected claim URL base: %s", got)
+	}
+	if parsed.Query().Get("email") != "emmy+1@example.com" || parsed.Query().Get("agent") != "agent-devbox-c74a87" {
+		t.Fatalf("unexpected claim URL query: %s", got)
+	}
+	instructions := agentClaimInstructionsWithSlice("emmy+1@example.com", got, "agent_123", "acme/app", "writer")
+	if !strings.Contains(instructions, got) || !strings.Contains(instructions, "emmy+1@example.com") {
+		t.Fatalf("instructions missing claim URL or email:\n%s", instructions)
+	}
+	if !strings.Contains(instructions, "acme/app") {
+		t.Fatalf("instructions missing requested slice:\n%s", instructions)
+	}
+
+	bare := agentClaimURL("https://gitslice.test", "", "")
+	if bare != "https://gitslice.test/claims" {
+		t.Fatalf("bare claim URL = %q, want https://gitslice.test/claims", bare)
+	}
+}

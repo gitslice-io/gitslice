@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -244,7 +245,7 @@ func registerAgent(app clibase.App, deps Deps, ctx context.Context, opts clibase
 	}
 	clearPendingAgentRegistration(app)
 
-	claimURL, _ := clibase.WebRouteURL(in.webURL, "claims")
+	claimURL := agentClaimURL(in.webURL, email, resp.Account)
 	return registerAgentOutput{
 		ServerAddr:        serverAddr,
 		SubjectID:         resp.SubjectId,
@@ -256,6 +257,29 @@ func registerAgent(app clibase.App, deps Deps, ctx context.Context, opts clibase
 		RequestedRole:     requestedRole,
 		Resumed:           resuming,
 	}, nil
+}
+
+// agentClaimURL returns the /claims web link with optional client-side email
+// and agent hints so the claims page can detect signed-in account mismatches
+// and preserve context across sign-in/sign-up.
+func agentClaimURL(webURL, email, account string) string {
+	base, _ := clibase.WebRouteURL(webURL, "claims")
+	if base == "" {
+		return ""
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return base
+	}
+	q := u.Query()
+	if trimmed := strings.TrimSpace(email); trimmed != "" {
+		q.Set("email", trimmed)
+	}
+	if trimmed := strings.TrimSpace(account); trimmed != "" {
+		q.Set("agent", trimmed)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func parseSimpleSliceRef(raw string) (account, slice string, ok bool) {
