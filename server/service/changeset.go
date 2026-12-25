@@ -517,7 +517,7 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 	if err != nil {
 		return nil, err
 	}
-	if err := enforceAPIKeyWritePathsForPatchset(ctx, subjectID, currentPatchset(cs)); err != nil {
+	if err := enforceAPIKeyWritePathsForPatchsetAt(ctx, s.Repository, subjectID, cs, currentPatchset(cs)); err != nil {
 		return nil, err
 	}
 	if err := s.requireNotFollowerProtected(ctx, cs); err != nil {

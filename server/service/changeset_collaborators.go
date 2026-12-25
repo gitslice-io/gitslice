@@ -29,6 +29,9 @@ func (s *ChangesetService) AddChangesetCollaborator(ctx context.Context, req *co
 	if err != nil {
 		return nil, err
 	}
+	if err := enforceAPIKeyWritePathsForPatchsetAt(ctx, s.Repository, subjectID, cs, currentPatchset(cs)); err != nil {
+		return nil, err
+	}
 	slice, err := s.Slices.Resolve(ctx, cs.AuthoringSlice)
 	if err != nil {
 		return nil, grpcError(err)
@@ -68,6 +71,9 @@ func (s *ChangesetService) RemoveChangesetCollaborator(ctx context.Context, req 
 	if err != nil {
 		return nil, err
 	}
+	if err := enforceAPIKeyWritePathsForPatchsetAt(ctx, s.Repository, subjectID, cs, currentPatchset(cs)); err != nil {
+		return nil, err
+	}
 	targetSubjectID, err := s.resolveSubjectIdentifier(ctx, targetRef)
 	if err != nil {
 		return nil, err
@@ -98,6 +104,9 @@ func (s *ChangesetService) HandoffChangeset(ctx context.Context, req *corev1.Han
 	}
 	cs, err := s.getChangesetForAction(ctx, subjectID, changesetID, authz.ActionPropose)
 	if err != nil {
+		return nil, err
+	}
+	if err := enforceAPIKeyWritePathsForPatchsetAt(ctx, s.Repository, subjectID, cs, currentPatchset(cs)); err != nil {
 		return nil, err
 	}
 	slice, err := s.Slices.Resolve(ctx, cs.AuthoringSlice)

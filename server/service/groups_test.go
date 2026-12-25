@@ -31,7 +31,7 @@ func seedPathInMemoryRepo(t *testing.T, mem interface {
 }
 
 func TestAccountGroupCRUDAndPermissions(t *testing.T) {
-	_, handlers := newMemoryHandlers()
+	mem, handlers := newMemoryHandlers()
 	alice := asUser(t, handlers, "user_owner", "alice")
 	writer := asUser(t, handlers, "user_writer", "writerbob")
 	extAdmin := asUser(t, handlers, "user_ext_admin", "extadmin")
@@ -115,6 +115,35 @@ func TestAccountGroupCRUDAndPermissions(t *testing.T) {
 	})
 	_, err = handlers.Auth.ListGroups(readerCappedExt, &corev1.ListGroupsRequest{Account: "team"})
 	wantStatus(t, err, codes.PermissionDenied, "reader-capped external slice admin ListGroups")
+
+	// Slice-scoped API keys (even with uncapped max_role) must not bypass
+	// account-wide isolation to enumerate organization groups via the slice-admin fallback.
+	homeSlice, err := mem.Slices.Resolve(context.Background(), &corev1.SliceRef{Account: "team", Slice: "home"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceID, _ := authctx.SubjectID(alice)
+	scopedOwner := authctx.WithPrincipal(context.Background(), authctx.Principal{
+		SubjectID:     aliceID,
+		SubjectKind:   "user",
+		KeyID:         "key_scoped_owner",
+		HasSliceScope: true,
+		SliceIDs:      []string{homeSlice.GetId()},
+	})
+	_, err = handlers.Auth.ListGroups(scopedOwner, &corev1.ListGroupsRequest{Account: "team"})
+	wantStatus(t, err, codes.PermissionDenied, "slice-scoped owner API key ListGroups")
+	_, err = handlers.Auth.GetGroup(scopedOwner, &corev1.GetGroupRequest{Name: "@team/qa"})
+	wantStatus(t, err, codes.PermissionDenied, "slice-scoped owner API key GetGroup")
+
+	scopedExtAdmin := authctx.WithPrincipal(context.Background(), authctx.Principal{
+		SubjectID:     extAdminID,
+		SubjectKind:   "user",
+		KeyID:         "key_scoped_ext",
+		HasSliceScope: true,
+		SliceIDs:      []string{homeSlice.GetId()},
+	})
+	_, err = handlers.Auth.ListGroups(scopedExtAdmin, &corev1.ListGroupsRequest{Account: "team"})
+	wantStatus(t, err, codes.PermissionDenied, "slice-scoped external slice admin ListGroups")
 
 	// Writer cannot add/remove/delete.
 	_, err = handlers.Auth.RemoveGroupMember(writer, &corev1.RemoveGroupMemberRequest{Name: "@team/qa", Username: agentResp.Account})

@@ -52,6 +52,9 @@ func (s *ChangesetService) updateChangeset(ctx context.Context, req *corev1.Upda
 	if err != nil {
 		return nil, err
 	}
+	if err := enforceAPIKeyWritePathsForEditsAt(ctx, s.Repository, subjectID, baseCommitID, baseTreeID, req.FileEdits); err != nil {
+		return nil, err
+	}
 	validation, err := s.validator.validateFileEdits(ctx, slice, baseCommitID, baseTreeID, req.FileEdits, true)
 	if err != nil {
 		return nil, err

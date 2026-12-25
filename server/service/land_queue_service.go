@@ -264,7 +264,7 @@ func (s *ServiceLandQueue) SubmitWithOptions(ctx context.Context, opts LandSubmi
 		return LandEntry{}, err
 	}
 	cur := currentPatchset(cs)
-	if err := enforceAPIKeyWritePathsForPatchset(ctx, subjectID, cur); err != nil {
+	if err := enforceAPIKeyWritePathsForPatchsetAt(ctx, s.changesets.Repository, subjectID, cs, cur); err != nil {
 		return LandEntry{}, err
 	}
 	if err := s.changesets.requireNotFollowerProtected(ctx, cs); err != nil {

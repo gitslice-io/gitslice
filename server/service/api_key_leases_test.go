@@ -387,3 +387,192 @@ func TestAPIKeyCapabilityLeasesWritePathsAndQuota(t *testing.T) {
 		wantCode(t, err, codes.PermissionDenied, "quota exhausted after single valid create")
 	}
 }
+
+func TestAPIKeyWritePathsBlocksDirectoryExpansionAndCollaboratorBypass(t *testing.T) {
+	ctx := context.Background()
+	mem, handlers := newMemoryHandlers()
+
+	owner, err := mem.Auth.EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_owner", "owner@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Auth.ChooseUsername(ctx, owner, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	collab, err := mem.Auth.EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_collab", "collab@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Auth.ChooseUsername(ctx, collab, "collab"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.Auth.CreateOrganization(ctx, "orgdir", []string{owner}, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.Auth.SetAccountMemberRole(ctx, "orgdir", collab, "writer"); err != nil {
+		t.Fatal(err)
+	}
+	slice, err := mem.Slices.Create(ctx, owner, &corev1.SliceRef{Account: "orgdir", Slice: "repo"}, []string{"/orgdir/repo"}, "private", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sliceRef := slice.GetRef()
+
+	ownerCtx := authctx.WithSubjectID(ctx, owner)
+	authCtxForSecret := func(secret string) context.Context {
+		p, err := mem.Auth.AuthenticateToken(ctx, secret)
+		if err != nil {
+			t.Fatalf("AuthenticateToken: %v", err)
+		}
+		return authctx.WithPrincipal(ctx, *p)
+	}
+
+	uploadBlob := func(callCtx context.Context, data []byte) *corev1.UploadBlobResponse {
+		t.Helper()
+		b, err := handlers.Blob.UploadBlob(callCtx, &corev1.UploadBlobRequest{Data: data, Slice: sliceRef})
+		if err != nil {
+			t.Fatalf("UploadBlob: %v", err)
+		}
+		return b
+	}
+
+	// Seed a top-level file and a nested protected directory /orgdir/repo/secret/key.txt.
+	readmeBlob := uploadBlob(ownerCtx, []byte("# repo\n"))
+	secretBlob := uploadBlob(ownerCtx, []byte("prod-key\n"))
+	seedCS, err := handlers.Changeset.CreateChangeset(ownerCtx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		Title:          "seed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedPS, err := handlers.Changeset.UpdateChangeset(ownerCtx, &corev1.UpdateChangesetRequest{
+		ChangesetId: seedCS.Id,
+		FileEdits: []*corev1.FileEdit{
+			{Op: "upsert", Path: "/orgdir/repo/README.md", BlobId: readmeBlob.BlobId, ContentHash: readmeBlob.ContentHash, Mode: 0o100644},
+			{Op: "upsert", Path: "/orgdir/repo/secret/key.txt", BlobId: secretBlob.BlobId, ContentHash: secretBlob.ContentHash, Mode: 0o100644},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handlers.Changeset.SubmitChangeset(ownerCtx, &corev1.SubmitChangesetRequest{
+		ChangesetId:               seedCS.Id,
+		ExpectedCurrentPatchsetId: seedPS.Id,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Changesets.PublishPending(ctx, 16); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mint a lease limited to single-level files in /orgdir/repo ("/*"), which
+	// matches "/orgdir/repo/README.md" and lexically matches "/orgdir/repo/secret",
+	// but MUST NOT allow deleting, renaming, or copying "/orgdir/repo/secret/key.txt".
+	rootOnlyKey, err := handlers.Auth.CreateApiKey(ownerCtx, &corev1.CreateApiKeyRequest{
+		Name:       "root-files-only",
+		Slices:     []string{"orgdir/repo"},
+		WritePaths: []string{"*"},
+		MaxRole:    "writer",
+	})
+	if err != nil {
+		t.Fatalf("CreateApiKey: %v", err)
+	}
+	rootOnlyCtx := authCtxForSecret(rootOnlyKey.Secret)
+
+	cs, err := handlers.Changeset.CreateChangeset(rootOnlyCtx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		Title:          "dir traversal attempts",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Editing a single-level file inside /orgdir/repo/* still succeeds.
+	newReadme := uploadBlob(rootOnlyCtx, []byte("# updated\n"))
+	if _, err := handlers.Changeset.UpdateChangeset(rootOnlyCtx, &corev1.UpdateChangesetRequest{
+		ChangesetId: cs.Id,
+		FileEdits: []*corev1.FileEdit{
+			{Op: "upsert", Path: "/orgdir/repo/README.md", BlobId: newReadme.BlobId, ContentHash: newReadme.ContentHash, Mode: 0o100644},
+		},
+	}); err != nil {
+		t.Fatalf("single-level upsert should succeed: %v", err)
+	}
+
+	// Directory delete of /orgdir/repo/secret must be rejected because /orgdir/repo/secret/key.txt is outside write_paths.
+	if _, err := handlers.Changeset.UpdateChangeset(rootOnlyCtx, &corev1.UpdateChangesetRequest{
+		ChangesetId: cs.Id,
+		FileEdits: []*corev1.FileEdit{
+			{Op: "delete", Path: "/orgdir/repo/secret"},
+		},
+	}); err == nil {
+		t.Fatal("expected directory delete outside write_paths to fail")
+	} else {
+		wantCode(t, err, codes.PermissionDenied, "directory delete outside write_paths")
+	}
+
+	// Directory rename and copy of /orgdir/repo/secret must also be rejected.
+	if _, err := handlers.Changeset.UpdateChangeset(rootOnlyCtx, &corev1.UpdateChangesetRequest{
+		ChangesetId: cs.Id,
+		FileEdits: []*corev1.FileEdit{
+			{Op: "rename", OldPath: "/orgdir/repo/secret", Path: "/orgdir/repo/moved"},
+		},
+	}); err == nil {
+		t.Fatal("expected directory rename outside write_paths to fail")
+	} else {
+		wantCode(t, err, codes.PermissionDenied, "directory rename outside write_paths")
+	}
+	if _, err := handlers.Changeset.UpdateChangeset(rootOnlyCtx, &corev1.UpdateChangesetRequest{
+		ChangesetId: cs.Id,
+		FileEdits: []*corev1.FileEdit{
+			{Op: "copy", OldPath: "/orgdir/repo/secret", Path: "/orgdir/repo/copied"},
+		},
+	}); err == nil {
+		t.Fatal("expected directory copy outside write_paths to fail")
+	} else {
+		wantCode(t, err, codes.PermissionDenied, "directory copy outside write_paths")
+	}
+
+	// An owner-authored changeset deleting /orgdir/repo/secret cannot be submitted,
+	// handed off, or have collaborators mutated by the restricted lease key.
+	ownerDirDelCS, err := handlers.Changeset.CreateChangeset(ownerCtx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		Title:          "owner dir delete",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerDirDelPS, err := handlers.Changeset.UpdateChangeset(ownerCtx, &corev1.UpdateChangesetRequest{
+		ChangesetId: ownerDirDelCS.Id,
+		FileEdits: []*corev1.FileEdit{
+			{Op: "delete", Path: "/orgdir/repo/secret"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handlers.Changeset.SubmitChangeset(rootOnlyCtx, &corev1.SubmitChangesetRequest{
+		ChangesetId:               ownerDirDelCS.Id,
+		ExpectedCurrentPatchsetId: ownerDirDelPS.Id,
+	}); err == nil {
+		t.Fatal("expected SubmitChangeset on owner directory delete to fail under write_paths lease")
+	} else {
+		wantCode(t, err, codes.PermissionDenied, "SubmitChangeset directory delete outside write_paths")
+	}
+	if _, err := handlers.Changeset.AddChangesetCollaborator(rootOnlyCtx, &corev1.AddChangesetCollaboratorRequest{
+		ChangesetId: ownerDirDelCS.Id,
+		Username:    "collab",
+	}); err == nil {
+		t.Fatal("expected AddChangesetCollaborator on out-of-scope changeset to fail")
+	} else {
+		wantCode(t, err, codes.PermissionDenied, "AddChangesetCollaborator outside write_paths")
+	}
+	if _, err := handlers.Changeset.HandoffChangeset(rootOnlyCtx, &corev1.HandoffChangesetRequest{
+		ChangesetId: ownerDirDelCS.Id,
+		Username:    "collab",
+	}); err == nil {
+		t.Fatal("expected HandoffChangeset on out-of-scope changeset to fail")
+	} else {
+		wantCode(t, err, codes.PermissionDenied, "HandoffChangeset outside write_paths")
+	}
+}

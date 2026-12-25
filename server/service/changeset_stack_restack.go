@@ -383,7 +383,7 @@ func (s *ChangesetStackService) SubmitStack(ctx context.Context, req *corev1.Sub
 			return nil, grpcError(err)
 		}
 		latestCSByID[entryID] = cs
-		if err := enforceAPIKeyWritePathsForPatchset(ctx, subjectID, currentPatchset(cs)); err != nil {
+		if err := enforceAPIKeyWritePathsForPatchsetAt(ctx, s.Repository, subjectID, cs, currentPatchset(cs)); err != nil {
 			return nil, err
 		}
 		if cs.Status == "submitted" {

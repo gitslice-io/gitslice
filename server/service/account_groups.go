@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
@@ -161,6 +162,9 @@ func (s *AuthService) RemoveGroupMember(ctx context.Context, req *corev1.RemoveG
 }
 
 func (s *AuthService) authorizeGroupRead(ctx context.Context, subjectID, account string) error {
+	if p, ok := authctx.PrincipalFrom(ctx); ok && p.KeyID != "" && strings.TrimSpace(p.SubjectID) == strings.TrimSpace(subjectID) && p.HasSliceScope {
+		return status.Errorf(codes.PermissionDenied, "access to groups in account %q denied", account)
+	}
 	ok, err := canAuthorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionRead)
 	if err != nil {
 		return err
