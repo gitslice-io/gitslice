@@ -13,6 +13,7 @@ import (
 	"gitslice.io/gitslice/server/internal/analytics"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/internal/automations"
+	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -249,8 +250,7 @@ func (s *ChangesetService) readableAllSlices(
 	if strings.TrimSpace(subjectID) == "" {
 		return nil, nil, status.Error(codes.Unauthenticated, "authentication required")
 	}
-	p, hasPrincipal := authctx.PrincipalFrom(ctx)
-	scoped := hasPrincipal && p.KeyID != "" && p.SubjectID == subjectID && p.HasSliceScope
+	p, scoped := svckit.SliceScopedPrincipal(ctx, subjectID)
 	if scoped && len(p.SliceIDs) == 0 {
 		return nil, nil, nil
 	}
@@ -343,33 +343,11 @@ func (s *ChangesetService) readableAccountSlices(
 	ctx context.Context,
 	subjectID, rawAccount string,
 ) ([]*corev1.SliceRef, map[string]*corev1.Slice, error) {
-	account, err := normalizeServiceSlug(rawAccount, "account")
+	vis, err := svckit.ResolveAccountSliceVisibility(ctx, s.Auth, subjectID, rawAccount)
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err := s.Auth.AccountKind(ctx, account); err != nil {
-		return nil, nil, grpcError(err)
-	}
-	p, hasPrincipal := authctx.PrincipalFrom(ctx)
-	scoped := hasPrincipal && p.KeyID != "" && p.SubjectID == subjectID && p.HasSliceScope
-	member := false
-	if subjectID != "" {
-		memberCtx := ctx
-		if scoped {
-			memberCtx = authctx.WithPrincipal(ctx, authctx.Principal{SubjectID: subjectID})
-		}
-		if member, err = canAuthorizeAccount(memberCtx, s.Auth, subjectID, account, authz.ActionRead); err != nil {
-			return nil, nil, err
-		}
-	}
-	visibilityMode := "public"
-	switch {
-	case member:
-		visibilityMode = "all"
-	case subjectID != "":
-		visibilityMode = "visible"
-	}
-	return s.listReadableAccountSlices(ctx, subjectID, account, visibilityMode, scoped, p)
+	return s.listReadableAccountSlices(ctx, subjectID, vis.Account, vis.VisibilityMode, vis.Scoped, vis.Principal)
 }
 
 func (s *ChangesetService) listReadableAccountSlices(
@@ -378,42 +356,32 @@ func (s *ChangesetService) listReadableAccountSlices(
 	scoped bool,
 	p authctx.Principal,
 ) ([]*corev1.SliceRef, map[string]*corev1.Slice, error) {
-	account, err := normalizeServiceSlug(rawAccount, "account")
+	listed, err := svckit.ListReadableAccountSlices(
+		ctx,
+		s.Auth,
+		s.Slices,
+		subjectID,
+		rawAccount,
+		visibilityMode,
+		scoped,
+		p,
+		maxSlicePageSize,
+	)
 	if err != nil {
 		return nil, nil, err
 	}
-	if scoped && len(p.SliceIDs) == 0 {
-		return nil, nil, nil
-	}
-	authorizer := authz.New(s.Auth)
-	var (
-		refs  []*corev1.SliceRef
-		byKey = make(map[string]*corev1.Slice)
-		after = ""
-	)
-	for {
-		batch, next, err := s.Slices.ListSorted(ctx, account, visibilityMode, subjectID, after, maxSlicePageSize, true, "")
-		if err != nil {
-			return nil, nil, grpcError(err)
+	refs := make([]*corev1.SliceRef, 0, len(listed))
+	byKey := make(map[string]*corev1.Slice, len(listed))
+	for _, sl := range listed {
+		if sl == nil || sl.GetRef() == nil {
+			continue
 		}
-		for _, sl := range batch {
-			if sl == nil || sl.GetRef() == nil {
-				continue
-			}
-			if scoped && (!p.AllowsSlice(sl.GetId()) || authorizer.Authorize(ctx, subjectID, sl, authz.ActionRead) != nil) {
-				continue
-			}
-			key := sliceRefMapKey(sl.GetRef())
-			if _, dup := byKey[key]; dup {
-				continue
-			}
-			byKey[key] = sl
-			refs = append(refs, sl.GetRef())
+		key := sliceRefMapKey(sl.GetRef())
+		if _, dup := byKey[key]; dup {
+			continue
 		}
-		if next == "" {
-			break
-		}
-		after = next
+		byKey[key] = sl
+		refs = append(refs, sl.GetRef())
 	}
 	return refs, byKey, nil
 }

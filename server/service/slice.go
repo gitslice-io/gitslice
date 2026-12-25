@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/gitmirror"
 	"gitslice.io/gitslice/server/internal/analytics"
 	"gitslice.io/gitslice/server/internal/authz"
+	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -271,37 +271,15 @@ const (
 // exist is not found.
 func (s *SliceService) ListSlices(ctx context.Context, req *corev1.ListSlicesRequest) (*corev1.ListSlicesResponse, error) {
 	subjectID := optionalSubject(ctx)
-	account, err := normalizeServiceSlug(req.Account, "account")
+	vis, err := svckit.ResolveAccountSliceVisibility(ctx, s.Auth, subjectID, req.Account)
 	if err != nil {
 		return nil, err
 	}
-	kind, err := s.Auth.AccountKind(ctx, account)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	p, hasPrincipal := authctx.PrincipalFrom(ctx)
-	scoped := hasPrincipal && p.KeyID != "" && p.SubjectID == subjectID && p.HasSliceScope
-	member := false
-	if subjectID != "" {
-		memberCtx := ctx
-		if scoped {
-			// A slice-scoped key may only list slices inside its scope that the
-			// underlying subject is allowed to read (including private slices of its
-			// own account), never unrelated slices of the account.
-			memberCtx = authctx.WithPrincipal(ctx, authctx.Principal{SubjectID: subjectID})
-		}
-		if member, err = canAuthorizeAccount(memberCtx, s.Auth, subjectID, account, authz.ActionRead); err != nil {
-			return nil, err
-		}
-	}
-	visibilityMode := "public"
-	switch {
-	case member:
-		visibilityMode = "all"
-	case subjectID != "":
-		// Outside the account: the public slices and any shared with them.
-		visibilityMode = "visible"
-	}
+	account := vis.Account
+	kind := vis.AccountKind
+	visibilityMode := vis.VisibilityMode
+	scoped := vis.Scoped
+	p := vis.Principal
 	sortOrder, err := storage.NormalizeSliceSort(req.GetSort())
 	if err != nil {
 		return nil, grpcError(err)

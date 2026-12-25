@@ -11,7 +11,6 @@ import (
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
@@ -188,63 +187,36 @@ func (s *Service) ListIssues(ctx context.Context, req *corev1.ListIssuesRequest)
 const maxIssueAccountSliceBatch = 200
 
 func (s *Service) readableAccountSliceIDs(ctx context.Context, subjectID, rawAccount string) ([]string, error) {
-	account, err := svckit.NormalizeSlug(rawAccount, "account")
+	vis, err := svckit.ResolveAccountSliceVisibility(ctx, s.Auth, subjectID, rawAccount)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.Auth.AccountKind(ctx, account); err != nil {
-		return nil, svckit.GRPCError(err)
-	}
-	p, hasPrincipal := authctx.PrincipalFrom(ctx)
-	scoped := hasPrincipal && p.KeyID != "" && p.SubjectID == subjectID && p.HasSliceScope
-	member := false
-	if subjectID != "" {
-		memberCtx := ctx
-		if scoped {
-			memberCtx = authctx.WithPrincipal(ctx, authctx.Principal{SubjectID: subjectID})
-		}
-		if member, err = svckit.CanAuthorizeAccount(memberCtx, s.Auth, subjectID, account, authz.ActionRead); err != nil {
-			return nil, err
-		}
-	}
-	visibilityMode := "public"
-	switch {
-	case member:
-		visibilityMode = "all"
-	case subjectID != "":
-		visibilityMode = "visible"
-	}
-	if scoped && len(p.SliceIDs) == 0 {
-		return nil, nil
-	}
-	authorizer := authz.New(s.Auth)
-	var (
-		ids   []string
-		seen  = make(map[string]struct{})
-		after = ""
+	listed, err := svckit.ListReadableAccountSlices(
+		ctx,
+		s.Auth,
+		s.Slices,
+		subjectID,
+		vis.Account,
+		vis.VisibilityMode,
+		vis.Scoped,
+		vis.Principal,
+		maxIssueAccountSliceBatch,
 	)
-	for {
-		batch, next, err := s.Slices.ListSorted(ctx, account, visibilityMode, subjectID, after, maxIssueAccountSliceBatch, true, "")
-		if err != nil {
-			return nil, svckit.GRPCError(err)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(listed))
+	seen := make(map[string]struct{}, len(listed))
+	for _, sl := range listed {
+		id := strings.TrimSpace(sl.GetId())
+		if id == "" {
+			continue
 		}
-		for _, sl := range batch {
-			if sl == nil || strings.TrimSpace(sl.GetId()) == "" {
-				continue
-			}
-			if scoped && (!p.AllowsSlice(sl.GetId()) || authorizer.Authorize(ctx, subjectID, sl, authz.ActionRead) != nil) {
-				continue
-			}
-			if _, dup := seen[sl.GetId()]; dup {
-				continue
-			}
-			seen[sl.GetId()] = struct{}{}
-			ids = append(ids, sl.GetId())
+		if _, dup := seen[id]; dup {
+			continue
 		}
-		if next == "" {
-			break
-		}
-		after = next
+		seen[id] = struct{}{}
+		ids = append(ids, sl.GetId())
 	}
 	return ids, nil
 }
