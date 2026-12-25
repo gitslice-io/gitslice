@@ -280,7 +280,7 @@ func parseUnifiedSectionsSplitWithBase(defaultsNode, servicesNode, checksNode, a
 			}
 			node := rawChecks[name]
 			var rc rawCheck
-			if err := decodeNodeStrict(&node, &rc); err != nil {
+			if err := gitslicecfg.DecodeNodeStrict(&node, &rc); err != nil {
 				problems = append(problems, AutomationProblem{
 					Name:    name,
 					Message: fmt.Sprintf("check %s: %v", name, err),
@@ -328,7 +328,7 @@ func parseUnifiedSectionsSplitWithBase(defaultsNode, servicesNode, checksNode, a
 			}
 			node := rawAutos[name]
 			var rawAuto rawAutomation
-			if err := decodeNodeStrict(&node, &rawAuto); err != nil {
+			if err := gitslicecfg.DecodeNodeStrict(&node, &rawAuto); err != nil {
 				problems = append(problems, AutomationProblem{
 					Name:    name,
 					Message: fmt.Sprintf("automation %s: %v", name, err),
@@ -443,14 +443,14 @@ func ParseSplitPartialWithBase(defaultName string, data []byte, base *File) (*Fi
 		return nil, nil, &ParseError{Message: fmt.Sprintf("unsupported version %d", ver)}
 	}
 	raw.Version = &ver
-	if err := decodeNodeStrict(filtered, &raw.rawCheck); err != nil {
+	if err := gitslicecfg.DecodeNodeStrict(filtered, &raw.rawCheck); err != nil {
 		return nil, nil, &ParseError{Message: fmt.Sprintf("automation %s: %v", name, err)}
 	}
 	// Unlike checks:, a single-automation split file requires explicit on: unless bash shorthand without action is used?
 	// Keep strict Automation semantics when action: is set (on is required, required defaults to false).
 	var rawAuto rawAutomation
 	if raw.rawCheck.Action != nil && !raw.rawCheck.hasBashShorthand() {
-		if err := decodeNodeStrict(filtered, &rawAuto); err != nil {
+		if err := gitslicecfg.DecodeNodeStrict(filtered, &rawAuto); err != nil {
 			return nil, nil, &ParseError{Message: fmt.Sprintf("automation %s: %v", name, err)}
 		}
 	} else {

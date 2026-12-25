@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	gspaths "gitslice.io/gitslice/core/paths"
 	"gopkg.in/yaml.v3"
 )
@@ -546,7 +547,7 @@ func ParseTemplate(data []byte) (Automation, error) {
 		return Automation{}, &ParseError{Message: "automation template is empty"}
 	}
 	var raw rawTemplate
-	if err := decodeNodeStrict(&doc, &raw); err != nil {
+	if err := gitslicecfg.DecodeNodeStrict(&doc, &raw); err != nil {
 		return Automation{}, &ParseError{Message: fmt.Sprintf("parse automation template yaml: %v", err)}
 	}
 	if raw.Version == nil {
