@@ -447,7 +447,7 @@ func pruneBuiltImages(rt RuntimeInfo, family, protectedRef string) {
 		"--filter", "label="+builtImageFamilyKey+"="+family,
 		"--format", "{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}")
 	lsCmd.Env = containerClientEnv()
-	if out, err := lsCmd.Output(); err == nil {
+	if out, err := outputRuntimeCmd(lsCmd); err == nil {
 		pruneImageListingProtecting(ctx, rt.Path, string(out), keptBuiltImages, protectedRef)
 	}
 	pruneAllBuiltImagesProtecting(ctx, rt, keptTotalBuiltImages, protectedRef)
@@ -469,7 +469,7 @@ func pruneAllBuiltImagesProtecting(ctx context.Context, rt RuntimeInfo, keep int
 		"--filter", "label="+builtImageFamilyKey,
 		"--format", "{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}")
 	lsCmd.Env = containerClientEnv()
-	out, err := lsCmd.Output()
+	out, err := outputRuntimeCmd(lsCmd)
 	if err != nil {
 		return 0
 	}
@@ -497,7 +497,7 @@ func PruneAgentSandboxImages(ctx context.Context, rt RuntimeInfo, harness, prote
 			"--filter", "label="+AgentSandboxImageLabelKey+"="+h,
 			"--format", "{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}")
 		lsCmd.Env = containerClientEnv()
-		if out, err := lsCmd.Output(); err == nil {
+		if out, err := outputRuntimeCmd(lsCmd); err == nil {
 			filtered := filterImageListingByRepoPrefix(string(out), agentSandboxImageRepoPrefix)
 			removed += pruneImageListingProtecting(ctx, rt.Path, filtered, keptAgentSandboxImagesPerHarness, protectedRef)
 		}
@@ -506,7 +506,7 @@ func PruneAgentSandboxImages(ctx context.Context, rt RuntimeInfo, harness, prote
 		"--filter", "label="+AgentSandboxImageLabelKey,
 		"--format", "{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}")
 	lsAll.Env = containerClientEnv()
-	if out, err := lsAll.Output(); err == nil {
+	if out, err := outputRuntimeCmd(lsAll); err == nil {
 		filtered := filterImageListingByRepoPrefix(string(out), agentSandboxImageRepoPrefix)
 		removed += pruneImageListingProtecting(ctx, rt.Path, filtered, keptTotalAgentSandboxImages, protectedRef)
 	}
@@ -562,7 +562,7 @@ func BuilderCacheUsedBytes(ctx context.Context, rt RuntimeInfo) (int64, bool) {
 	} else {
 		cmd.Env = containerEnvForRuntime(rt)
 	}
-	out, err := cmd.Output()
+	out, err := outputRuntimeCmd(cmd)
 	if err != nil {
 		return 0, false
 	}
@@ -647,7 +647,7 @@ func PruneBuilderCache(ctx context.Context, rt RuntimeInfo) {
 		limitArg := strconv.FormatInt(limitBytes, 10)
 		cmd := exec.CommandContext(ctx, rt.Path, "builder", "prune", "-f", "--max-used-space", limitArg)
 		cmd.Env = containerClientEnv()
-		out, err := cmd.CombinedOutput()
+		out, err := combinedOutputRuntimeCmd(cmd)
 		if err == nil {
 			return
 		}
@@ -655,19 +655,19 @@ func PruneBuilderCache(ctx context.Context, rt RuntimeInfo) {
 		if strings.Contains(strings.ToLower(string(out)), "unknown flag") {
 			fallback := exec.CommandContext(ctx, rt.Path, "builder", "prune", "-f", "--keep-storage", limitArg)
 			fallback.Env = containerClientEnv()
-			_ = fallback.Run()
+			_ = runRuntimeCmd(fallback)
 		}
 	case "podman":
 		cmd := exec.CommandContext(ctx, rt.Path, "builder", "prune", "-f")
 		cmd.Env = containerEnvForRuntime(rt)
-		if cmd.Run() == nil {
+		if runRuntimeCmd(cmd) == nil {
 			return
 		}
 		// Older Podman versions lack `builder prune`; prune only dangling
 		// intermediate build layers without touching tagged images.
 		fallback := exec.CommandContext(ctx, rt.Path, "image", "prune", "-f")
 		fallback.Env = containerEnvForRuntime(rt)
-		_ = fallback.Run()
+		_ = runRuntimeCmd(fallback)
 	}
 }
 
@@ -704,7 +704,7 @@ func pruneImageListingProtecting(ctx context.Context, runtimePath, raw string, k
 		}
 		rmCmd := exec.CommandContext(ctx, runtimePath, "image", "rm", "--", ref)
 		rmCmd.Env = containerClientEnv()
-		if rmCmd.Run() == nil {
+		if runRuntimeCmd(rmCmd) == nil {
 			removed++
 		}
 	}

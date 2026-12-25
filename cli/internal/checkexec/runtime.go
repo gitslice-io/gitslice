@@ -286,7 +286,7 @@ func probeRuntime(ctx context.Context, name, path string) RuntimeInfo {
 	if name == AppleContainerRuntimeName {
 		cmd := exec.CommandContext(ctx, path, "system", "status")
 		cmd.Env = containerClientEnv()
-		out, err := cmd.CombinedOutput()
+		out, err := combinedOutputRuntimeCmd(cmd)
 		text := strings.TrimSpace(string(out))
 		if err != nil {
 			detail := strings.TrimSpace(lastLine(text))
@@ -306,7 +306,7 @@ func probeRuntime(ctx context.Context, name, path string) RuntimeInfo {
 	}
 	cmd := exec.CommandContext(ctx, path, "info", "--format", format)
 	cmd.Env = containerClientEnv()
-	out, err := cmd.CombinedOutput()
+	out, err := combinedOutputRuntimeCmd(cmd)
 	if err != nil {
 		detail := strings.TrimSpace(lastLine(string(out)))
 		if detail == "" {
@@ -329,7 +329,7 @@ func probeRuntime(ctx context.Context, name, path string) RuntimeInfo {
 func probePodmanCNI(ctx context.Context, path string) bool {
 	cmd := exec.CommandContext(ctx, path, "info", "--format", "{{.Host.NetworkBackend}}")
 	cmd.Env = containerClientEnv()
-	out, err := cmd.CombinedOutput()
+	out, err := combinedOutputRuntimeCmd(cmd)
 	if err != nil {
 		// Podman 3.x has no Host.NetworkBackend template field because CNI is
 		// its only network backend.
@@ -349,7 +349,7 @@ func PodmanHealthWarnings(ctx context.Context, rt RuntimeInfo) []string {
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, rt.Path, "info", "--format", "{{json .}}")
 	cmd.Env = containerEnvForRuntime(rt)
-	out, err := cmd.Output()
+	out, err := outputRuntimeCmd(cmd)
 	if err != nil {
 		return nil
 	}
@@ -467,7 +467,7 @@ func needsHome(ctx context.Context, rt RuntimeInfo, image string) bool {
 	}
 	cmd := exec.CommandContext(ctx, rt.Path, "image", "inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", "--", image)
 	cmd.Env = containerClientEnv()
-	out, err := cmd.Output()
+	out, err := outputRuntimeCmd(cmd)
 	if err != nil {
 		return true
 	}

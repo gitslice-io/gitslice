@@ -287,3 +287,89 @@ esac
 		}
 	}
 }
+
+func TestBuilderCacheUsedBytesDoesNotHangWhenDescendantHoldsPipesOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fake runtime test requires unix")
+	}
+	origWait := runtimeCommandWaitDelay
+	runtimeCommandWaitDelay = 150 * time.Millisecond
+	t.Cleanup(func() { runtimeCommandWaitDelay = origWait })
+
+	dir := t.TempDir()
+	// Simulate rootless Podman forking a background userns/pause process that
+	// inherits stdout/stderr pipes and stays alive after `podman system df` exits.
+	fakePodman := filepath.Join(dir, "podman")
+	podmanScript := `#!/bin/sh
+sleep 5 &
+printf 'Images\t14.22GB\nContainers\t110.9kB\nLocal Volumes\t40.74MB\n'
+exit 0
+`
+	if err := os.WriteFile(fakePodman, []byte(podmanScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	if _, ok := BuilderCacheUsedBytes(ctx, RuntimeInfo{Name: "podman", Path: fakePodman}); ok {
+		t.Fatal("expected ok=false when podman system df has no Build Cache row")
+	}
+	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+		t.Fatalf("BuilderCacheUsedBytes(podman) took %s, want bounded by WaitDelay instead of hanging on inherited pipes", elapsed)
+	}
+
+	// Verify output written before exit is still preserved when a descendant
+	// keeps stdout/stderr open and WaitDelay triggers benign ErrWaitDelay.
+	fakeDocker := filepath.Join(dir, "docker")
+	dockerScript := `#!/bin/sh
+sleep 5 &
+printf 'Images\t2.4GB\nBuild Cache\t2.5GB\n'
+exit 0
+`
+	if err := os.WriteFile(fakeDocker, []byte(dockerScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	got, ok := BuilderCacheUsedBytes(context.Background(), RuntimeInfo{Name: "docker", Path: fakeDocker})
+	if !ok || got != 2500000000 {
+		t.Fatalf("BuilderCacheUsedBytes(docker with inherited pipe) = (%d, %v), want (2500000000, true)", got, ok)
+	}
+	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+		t.Fatalf("BuilderCacheUsedBytes(docker) took %s, want bounded by WaitDelay", elapsed)
+	}
+}
+
+func TestProbeRuntimeDoesNotHangWhenPodmanPauseHoldsPipesOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fake runtime test requires unix")
+	}
+	origWait := runtimeCommandWaitDelay
+	runtimeCommandWaitDelay = 150 * time.Millisecond
+	t.Cleanup(func() { runtimeCommandWaitDelay = origWait })
+
+	dir := t.TempDir()
+	fakePodman := filepath.Join(dir, "podman")
+	script := `#!/bin/sh
+sleep 5 &
+case "$*" in
+  *NetworkBackend*)
+    printf 'netavark\n'
+    ;;
+  *)
+    printf 'true\n'
+    ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(fakePodman, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	info := probeRuntime(context.Background(), "podman", fakePodman)
+	if !info.OK() || !info.Rootless || info.PodmanCNI {
+		t.Fatalf("probeRuntime() = %#v, want OK Rootless=true PodmanCNI=false", info)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("probeRuntime() took %s, want bounded by WaitDelay", elapsed)
+	}
+}

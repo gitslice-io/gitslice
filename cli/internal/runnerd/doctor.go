@@ -45,7 +45,13 @@ func DefaultDoctorProbes() DoctorProbes {
 		FreeBytes:                DoctorFreeBytes,
 		LookPath:                 exec.LookPath,
 		CommandOutput: func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			return exec.CommandContext(ctx, name, args...).CombinedOutput()
+			cmd := exec.CommandContext(ctx, name, args...)
+			cmd.WaitDelay = 500 * time.Millisecond
+			out, err := cmd.CombinedOutput()
+			if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+				return out, nil
+			}
+			return out, err
 		},
 	}
 }

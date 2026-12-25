@@ -237,7 +237,7 @@ func (s *runServices) start(ctx context.Context, service checks.ServiceSpec) (*R
 	}
 	cmd := exec.CommandContext(ctx, s.rt.Path, args...)
 	cmd.Env = containerEnvForRuntime(s.rt)
-	out, err := cmd.CombinedOutput()
+	out, err := combinedOutputRuntimeCmd(cmd)
 	cleanupEnv()
 	s.containers = append(s.containers, name)
 	if err != nil {
@@ -323,13 +323,25 @@ func (s *runServices) start(ctx context.Context, service checks.ServiceSpec) (*R
 
 func runServiceRuntimeCommand(cmd *exec.Cmd, rt RuntimeInfo) error {
 	if rt.Name == "podman" || isPodmanBinary(rt.Path) {
+		if cmd.WaitDelay == 0 {
+			cmd.WaitDelay = podmanCancelGrace + runtimeCommandWaitDelay
+		}
 		pg := newGracefulProcessGroup(cmd, podmanCancelGrace)
 		defer pg.Close()
-		return pg.Run(cmd)
+		err := pg.Run(cmd)
+		if isBenignWaitDelay(cmd, err) {
+			return nil
+		}
+		return err
 	}
+	ensureRuntimeWaitDelay(cmd)
 	pg := newProcessGroup(cmd)
 	defer pg.Close()
-	return pg.Run(cmd)
+	err := pg.Run(cmd)
+	if isBenignWaitDelay(cmd, err) {
+		return nil
+	}
+	return err
 }
 
 func outputServiceRuntimeCommand(cmd *exec.Cmd, rt RuntimeInfo) ([]byte, error) {
@@ -362,7 +374,7 @@ func (s *runServices) failed(service checks.ServiceSpec, why, container string, 
 	defer cancel()
 	logCmd := exec.CommandContext(ctx, s.rt.Path, "logs", "--tail", serviceLogTailLines, "--", container)
 	logCmd.Env = containerEnvForRuntime(s.rt)
-	logs, _ := logCmd.CombinedOutput()
+	logs, _ := combinedOutputRuntimeCmd(logCmd)
 	var b strings.Builder
 	fmt.Fprintf(&b, "service %s (%s) %s", service.Name, service.Image, why)
 	if lastProbeErr != nil || lastProbeOut != "" {
@@ -408,7 +420,7 @@ func (s *runServices) stop() {
 		ctx, cancel := context.WithTimeout(context.Background(), containerCleanupTimeout)
 		rmCmd := exec.CommandContext(ctx, s.rt.Path, "network", "rm", "--", s.network)
 		rmCmd.Env = containerClientEnv()
-		err := rmCmd.Run()
+		err := runRuntimeCmd(rmCmd)
 		cancel()
 		if err == nil {
 			return
@@ -425,7 +437,7 @@ func createRunNetwork(ctx context.Context, rt RuntimeInfo, name string, internal
 		args = append(args, "--", name)
 		netCmd := exec.CommandContext(ctx, rt.Path, args...)
 		netCmd.Env = containerClientEnv()
-		out, err := netCmd.CombinedOutput()
+		out, err := combinedOutputRuntimeCmd(netCmd)
 		return strings.TrimSpace(firstNonEmptyString(string(out), errorString(err))), err
 	}
 	msg, err := runCreate()
@@ -498,7 +510,7 @@ func CleanupOrphanedAnonymousVolumes(ctx context.Context, rt RuntimeInfo) int {
 			"--filter", "label=com.docker.volume.anonymous",
 		)
 		lsCmd.Env = containerClientEnv()
-		out, err := lsCmd.Output()
+		out, err := outputRuntimeCmd(lsCmd)
 		if err != nil {
 			return 0
 		}
@@ -516,7 +528,7 @@ func CleanupOrphanedAnonymousVolumes(ctx context.Context, rt RuntimeInfo) int {
 			"--format", "{{.Anonymous}}\t{{.Name}}",
 		)
 		lsCmd.Env = containerEnvForRuntime(rt)
-		if out, err := lsCmd.Output(); err == nil {
+		if out, err := outputRuntimeCmd(lsCmd); err == nil {
 			for _, rawLine := range strings.Split(string(out), "\n") {
 				line := strings.TrimSpace(rawLine)
 				if line == "" {
@@ -540,7 +552,7 @@ func CleanupOrphanedAnonymousVolumes(ctx context.Context, rt RuntimeInfo) int {
 				"--filter", "dangling=true",
 			)
 			fallbackCmd.Env = containerEnvForRuntime(rt)
-			fallbackOut, fallbackErr := fallbackCmd.Output()
+			fallbackOut, fallbackErr := outputRuntimeCmd(fallbackCmd)
 			if fallbackErr != nil {
 				return 0
 			}
@@ -562,7 +574,7 @@ func CleanupOrphanedAnonymousVolumes(ctx context.Context, rt RuntimeInfo) int {
 		}
 		rmCmd := exec.CommandContext(ctx, rt.Path, "volume", "rm", "--", name)
 		rmCmd.Env = containerEnvForRuntime(rt)
-		if rmCmd.Run() == nil {
+		if runRuntimeCmd(rmCmd) == nil {
 			removed++
 		}
 	}
@@ -614,7 +626,7 @@ func CleanupOrphanedContainers(ctx context.Context, rt RuntimeInfo) int {
 		"--format", `{{.Names}}	{{.State}}	{{.Label "`+ownerPIDLabelKey+`"}}	{{.Networks}}`,
 	)
 	lsCmd.Env = containerClientEnv()
-	out, err := lsCmd.Output()
+	out, err := outputRuntimeCmd(lsCmd)
 	if err != nil {
 		return 0
 	}
@@ -679,7 +691,7 @@ func CleanupOrphanedContainers(ctx context.Context, rt RuntimeInfo) int {
 		}
 		rmCmd := exec.CommandContext(ctx, rt.Path, "rm", "-f", "-v", "--", c.name)
 		rmCmd.Env = containerClientEnv()
-		if rmCmd.Run() == nil {
+		if runRuntimeCmd(rmCmd) == nil {
 			removed++
 		}
 	}
@@ -711,13 +723,13 @@ func cleanupOrphanedAppleContainers(ctx context.Context, rt RuntimeInfo) int {
 		}
 		rmCmd := exec.CommandContext(ctx, rt.Path, "rm", "--force", c.name)
 		rmCmd.Env = containerClientEnv()
-		if rmCmd.Run() == nil {
+		if runRuntimeCmd(rmCmd) == nil {
 			removed++
 			continue
 		}
 		delCmd := exec.CommandContext(ctx, rt.Path, "delete", "--force", c.name)
 		delCmd.Env = containerClientEnv()
-		if delCmd.Run() == nil {
+		if runRuntimeCmd(delCmd) == nil {
 			removed++
 		}
 	}
@@ -727,7 +739,7 @@ func cleanupOrphanedAppleContainers(ctx context.Context, rt RuntimeInfo) int {
 func listAppleManagedContainers(ctx context.Context, rt RuntimeInfo) []managedContainerInfo {
 	jsonCmd := exec.CommandContext(ctx, rt.Path, "ls", "-a", "--format", "json")
 	jsonCmd.Env = containerClientEnv()
-	if out, err := jsonCmd.Output(); err == nil {
+	if out, err := outputRuntimeCmd(jsonCmd); err == nil {
 		var entries []appleContainerJSONEntry
 		if json.Unmarshal(out, &entries) == nil {
 			var containers []managedContainerInfo
@@ -770,7 +782,7 @@ func listAppleManagedContainers(ctx context.Context, rt RuntimeInfo) []managedCo
 	// non-running gitslice-* containers since owner PID labels are not visible.
 	lsCmd := exec.CommandContext(ctx, rt.Path, "ls", "-a")
 	lsCmd.Env = containerClientEnv()
-	out, err := lsCmd.Output()
+	out, err := outputRuntimeCmd(lsCmd)
 	if err != nil {
 		return nil
 	}
@@ -837,7 +849,7 @@ func CleanupOrphanedNetworks(ctx context.Context, rt RuntimeInfo) int {
 	}
 	lsCmd := exec.CommandContext(ctx, rt.Path, "network", "ls", "--filter", "name=^"+networkNamePrefix, "--format", "{{.Name}}")
 	lsCmd.Env = containerClientEnv()
-	out, err := lsCmd.Output()
+	out, err := outputRuntimeCmd(lsCmd)
 	if err != nil {
 		return 0
 	}
@@ -849,7 +861,7 @@ func CleanupOrphanedNetworks(ctx context.Context, rt RuntimeInfo) int {
 		}
 		rmCmd := exec.CommandContext(ctx, rt.Path, "network", "rm", "--", name)
 		rmCmd.Env = containerClientEnv()
-		if rmCmd.Run() == nil {
+		if runRuntimeCmd(rmCmd) == nil {
 			removed++
 		}
 	}

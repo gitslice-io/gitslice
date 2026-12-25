@@ -2094,3 +2094,37 @@ func TestExecuteContainerRunnerJobStreamsLogsLiveAndFallsBack(t *testing.T) {
 		}
 	})
 }
+
+func TestWaitForWaitGroupReturnsPromptlyAndBoundsHang(t *testing.T) {
+	var fastWG sync.WaitGroup
+	fastWG.Add(1)
+	go func() {
+		defer fastWG.Done()
+	}()
+	start := time.Now()
+	if !waitForWaitGroup(&fastWG, 2*time.Second) {
+		t.Fatal("waitForWaitGroup(fast) = false, want true")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("waitForWaitGroup(fast) took %s, want immediate return", elapsed)
+	}
+
+	var stuckWG sync.WaitGroup
+	release := make(chan struct{})
+	stuckWG.Add(1)
+	go func() {
+		defer stuckWG.Done()
+		<-release
+	}()
+	t.Cleanup(func() {
+		close(release)
+		stuckWG.Wait()
+	})
+	start = time.Now()
+	if waitForWaitGroup(&stuckWG, 80*time.Millisecond) {
+		t.Fatal("waitForWaitGroup(stuck) = true, want false on timeout")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("waitForWaitGroup(stuck) took %s, want bounded by timeout", elapsed)
+	}
+}

@@ -66,7 +66,7 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 		inspectCmd = exec.CommandContext(ctx, spec.runtime, "image", "inspect", "--", spec.tag)
 	}
 	inspectCmd.Env = containerClientEnv()
-	if inspectCmd.Run() == nil {
+	if runRuntimeCmd(inspectCmd) == nil {
 		return 0, true, nil, nil
 	}
 
@@ -111,6 +111,7 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 
 	cmd := exec.CommandContext(buildCtx, spec.runtime, buildArgs...)
 	cmd.Env = containerEnvForBinary(spec.runtime)
+	cmd.WaitDelay = outputWaitDelay
 	pg := newProcessGroup(cmd)
 	defer pg.Close()
 	var output cappedBuffer
@@ -119,6 +120,9 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 
 	start := time.Now()
 	err = pg.Run(cmd)
+	if isBenignWaitDelay(cmd, err) {
+		err = nil
+	}
 	setupMs = time.Since(start).Milliseconds()
 	log := output.String()
 	if errors.Is(buildCtx.Err(), context.DeadlineExceeded) {
@@ -250,7 +254,7 @@ func pruneSetupImages(runtime string) {
 		"--filter", "label="+setupImageLabelKey+"=1",
 		"--format", "{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}")
 	lsCmd.Env = containerClientEnv()
-	out, err := lsCmd.Output()
+	out, err := outputRuntimeCmd(lsCmd)
 	if err != nil {
 		return
 	}

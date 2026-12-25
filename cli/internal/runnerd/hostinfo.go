@@ -119,6 +119,15 @@ func cachedRunnerCacheUsage(runtimes []string) (*int64, *int64) {
 	runnerCacheUsage.mu.Unlock()
 
 	var checkUsed, builderUsed *int64
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		runnerCacheUsage.mu.Lock()
+		runnerCacheUsage.refreshing = false
+		runnerCacheUsage.mu.Unlock()
+	}()
 	if measureCheck != nil {
 		checkUsed = measureCheck()
 	}
@@ -133,6 +142,7 @@ func cachedRunnerCacheUsage(runtimes []string) (*int64, *int64) {
 	runnerCacheUsage.measuredAt = measuredAt
 	runnerCacheUsage.hasSnapshot = true
 	runnerCacheUsage.refreshing = false
+	completed = true
 	runnerCacheUsage.mu.Unlock()
 
 	return checkUsed, builderUsed

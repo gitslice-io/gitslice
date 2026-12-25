@@ -832,12 +832,13 @@ func removeContainer(runtime, name string) {
 	}
 	cmd.Env = containerEnvForBinary(runtime)
 	if isPodmanBinary(runtime) {
+		cmd.WaitDelay = podmanCancelGrace + runtimeCommandWaitDelay
 		pg := newGracefulProcessGroup(cmd, podmanCancelGrace)
 		defer pg.Close()
 		_ = pg.Run(cmd)
 		return
 	}
-	_ = cmd.Run()
+	_ = runRuntimeCmd(cmd)
 }
 
 func normalizedContainerCachePaths(values []string) ([]string, error) {

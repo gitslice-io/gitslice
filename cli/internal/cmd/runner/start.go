@@ -363,11 +363,42 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	cancelPoll()
 	cancelRun()
 	stopSignals()
-	runnerWG.Wait()
+	if !waitForWaitGroup(&runnerWG, runnerPollShutdownTimeout) && !opts.Quiet {
+		fmt.Fprintf(app.Stderr(), "runner poll loop did not exit within %s; continuing shutdown\n", runnerPollShutdownTimeout)
+	}
 	if errors.Is(runErr, runnerd.ErrUpgradeRestart) {
 		return runnerd.RestartUpgradedRunner(daemon.UpgradedBinaryPath(), os.Args, os.Environ())
 	}
 	return runErr
+}
+
+// runnerPollShutdownTimeout bounds how long runStart waits for the background
+// automation poll goroutine to unwind after cancelPoll() during shutdown or
+// auto-upgrade restart. Without a bound, a wedged subprocess in the poll loop
+// leaves the runner permanently offline after closing its Connect stream.
+var runnerPollShutdownTimeout = 15 * time.Second
+
+func waitForWaitGroup(wg *sync.WaitGroup, timeout time.Duration) bool {
+	if wg == nil {
+		return true
+	}
+	if timeout <= 0 {
+		wg.Wait()
+		return true
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 func containsAccountFold(accounts []string, target string) bool {
