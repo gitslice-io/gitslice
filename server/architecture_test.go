@@ -173,8 +173,9 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 			}
 		}
 
-		// 5. server/storage must not depend on postgres, events, automations, service, or server root.
-		if rel == "storage" {
+		// 5. server/storage (and storage/memory) must not depend on postgres, events, automations, service, or server root.
+		// In addition, server/storage/memory must remain free of database/sql.
+		if rel == "storage" || rel == "storage/memory" {
 			forbidden := []string{
 				srvMod + "/postgres",
 				srvMod + "/internal/events",
@@ -183,25 +184,43 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 			}
 			for _, imp := range pkg.Imports {
 				if imp == srvMod {
-					t.Errorf("layer violation: server/storage must not import %s", imp)
+					t.Errorf("layer violation: server/%s must not import %s", rel, imp)
+				}
+				if rel == "storage/memory" && imp == "database/sql" {
+					t.Errorf("layer violation: server/storage/memory must not import database/sql")
 				}
 				for _, f := range forbidden {
 					if imp == f || strings.HasPrefix(imp, f+"/") {
-						t.Errorf("layer violation: server/storage must not import %s", imp)
+						t.Errorf("layer violation: server/%s must not import %s", rel, imp)
 					}
 				}
 			}
 		}
 
-		// 6. Pure leaf runtime primitives (internal/pubsub, internal/runnerhub) stay free of storage/postgres/service/server.
-		if rel == "internal/pubsub" {
+		// 6. Pure leaf runtime primitives stay free of storage/postgres/service/server.
+		// Stdlib-only leaf packages must not introduce third-party or internal module deps.
+		stdlibOnlyLeafPkgs := map[string]bool{
+			"authctx":            true,
+			"internal/activity":  true,
+			"internal/outbound":  true,
+			"internal/pubsub":    true,
+			"internal/requestid": true,
+			"internal/secretbox": true,
+			"internal/sqldb":     true,
+		}
+		if stdlibOnlyLeafPkgs[rel] {
 			for _, imp := range pkg.Imports {
 				if strings.Contains(imp, ".") {
-					t.Errorf("layer violation: internal/pubsub must remain stdlib-only, found %s", imp)
+					t.Errorf("layer violation: %s must remain stdlib-only, found %s", rel, imp)
 				}
 			}
 		}
-		if rel == "internal/runnerhub" {
+		minimalLeafPkgs := map[string]bool{
+			"internal/bgloop":    true,
+			"internal/lru":       true,
+			"internal/runnerhub": true,
+		}
+		if minimalLeafPkgs[rel] {
 			forbidden := []string{
 				srvMod + "/storage",
 				srvMod + "/postgres",
