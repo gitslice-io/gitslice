@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -244,15 +245,42 @@ func WriteGzippedBytesIfAbsent(ctx context.Context, store objectstore.Store, key
 	return int64(len(raw)), int64(len(payload)), nil
 }
 
+// ErrArchivedPayloadMissing is returned by strict archived-payload readers
+// when a non-empty payload object key cannot be found or is empty in object
+// storage.
+var ErrArchivedPayloadMissing = errors.New("archived payload missing")
+
 // ReadGzippedBytes reads and decompresses a gzipped object from reader.
 // Returns nil, nil when the object does not exist.
 func ReadGzippedBytes(ctx context.Context, reader ObjectReader, key string) ([]byte, error) {
 	if reader == nil || strings.TrimSpace(key) == "" || key == EmptyObjectKeySentinel {
 		return nil, nil
 	}
+	return readGzippedBytes(ctx, reader, key, false)
+}
+
+// ReadGzippedBytesStrict reads and decompresses a required gzipped object from
+// reader. Legitimate inline ("") and empty-sentinel ("empty") keys return
+// (nil, nil); any other key that cannot be loaded or decompresses to empty
+// bytes returns an error wrapping ErrArchivedPayloadMissing.
+func ReadGzippedBytesStrict(ctx context.Context, reader ObjectReader, key string) ([]byte, error) {
+	key = strings.TrimSpace(key)
+	if key == "" || key == EmptyObjectKeySentinel {
+		return nil, nil
+	}
+	if reader == nil {
+		return nil, fmt.Errorf("%w: object store is not configured for %s", ErrArchivedPayloadMissing, key)
+	}
+	return readGzippedBytes(ctx, reader, key, true)
+}
+
+func readGzippedBytes(ctx context.Context, reader ObjectReader, key string, strict bool) ([]byte, error) {
 	rc, err := reader.Get(ctx, key, 0, 0)
 	if err != nil {
 		if isLogObjectNotFound(err) {
+			if strict {
+				return nil, fmt.Errorf("%w: %s", ErrArchivedPayloadMissing, key)
+			}
 			return nil, nil
 		}
 		return nil, fmt.Errorf("get %s: %w", key, err)
@@ -266,6 +294,9 @@ func ReadGzippedBytes(ctx context.Context, reader ObjectReader, key string) ([]b
 		return nil, fmt.Errorf("close %s: %w", key, closeErr)
 	}
 	if len(compressed) == 0 {
+		if strict {
+			return nil, fmt.Errorf("%w: empty object %s", ErrArchivedPayloadMissing, key)
+		}
 		return nil, nil
 	}
 	gr, err := gzip.NewReader(bytes.NewReader(compressed))
@@ -279,6 +310,9 @@ func ReadGzippedBytes(ctx context.Context, reader ObjectReader, key string) ([]b
 	}
 	if int64(len(raw)) > maxArchivedPayloadDecompressedBytes {
 		return nil, fmt.Errorf("archived object %s exceeds %d byte limit", key, maxArchivedPayloadDecompressedBytes)
+	}
+	if strict && len(raw) == 0 {
+		return nil, fmt.Errorf("%w: empty decompressed payload %s", ErrArchivedPayloadMissing, key)
 	}
 	return raw, nil
 }
@@ -312,6 +346,26 @@ func ReadArchivedPatchsetPayload(ctx context.Context, reader ObjectReader, key s
 	}
 	raw, err := ReadGzippedBytes(ctx, reader, key)
 	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	var payload ArchivedPatchsetPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("unmarshal patchset payload %s: %w", key, err)
+	}
+	return &payload, nil
+}
+
+// ReadArchivedPatchsetPayloadStrict loads and decodes a required archived
+// patchset payload. Inline ("") and EmptyObjectKeySentinel keys return (nil, nil).
+// Missing, empty, or corrupt archived objects return an error instead of
+// silently returning empty file edits.
+func ReadArchivedPatchsetPayloadStrict(ctx context.Context, reader ObjectReader, key string) (*ArchivedPatchsetPayload, error) {
+	key = strings.TrimSpace(key)
+	if key == "" || key == EmptyObjectKeySentinel {
+		return nil, nil
+	}
+	raw, err := ReadGzippedBytesStrict(ctx, reader, key)
+	if err != nil {
 		return nil, err
 	}
 	var payload ArchivedPatchsetPayload

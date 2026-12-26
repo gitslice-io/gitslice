@@ -106,11 +106,20 @@ func (m *sqlVFSMetaStore) WithTx(ctx context.Context, fn func(ctx context.Contex
 	// Acquire the account guard BEFORE fn invokes tx.GetRef (which locks refs)
 	// so VFS direct writes follow the canonical accounts -> refs lock order
 	// and can never deadlock with concurrent account-ref migrations.
-	if guard, ok := accountRefGuardFrom(ctx); ok {
-		if err := lockAndVerifyAccountTargetRefTx(ctx, tx, m.repo.db, guard.account, guard.targetRef); err != nil {
+	var (
+		guard         accountRefGuard
+		hasGuard      bool
+		accountExists bool
+	)
+	if g, ok := accountRefGuardFrom(ctx); ok {
+		guard = g
+		hasGuard = true
+		exists, gerr := lockAndVerifyAccountTargetRefWithExistsTx(ctx, tx, m.repo.db, guard.account, guard.targetRef)
+		if gerr != nil {
 			_ = tx.Rollback()
-			return err
+			return gerr
 		}
+		accountExists = exists
 	}
 	vtx := &sqlVFSMetaTx{
 		tx: tx,
@@ -119,6 +128,12 @@ func (m *sqlVFSMetaStore) WithTx(ctx context.Context, fn func(ctx context.Contex
 	if err := fn(ctx, vtx); err != nil {
 		_ = tx.Rollback()
 		return err
+	}
+	if hasGuard && accountExists {
+		if err := recordAccountMutationTx(ctx, tx, guard.account, guard.targetRef, "vfs_direct_commit", ""); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 	}
 	return tx.Commit()
 }

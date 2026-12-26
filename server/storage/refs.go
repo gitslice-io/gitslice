@@ -148,3 +148,41 @@ type DirectFileEdit struct {
 type RefEditCommitter interface {
 	CommitEditsOnRef(ctx context.Context, targetRef, subjectID string, edits []DirectFileEdit, message string) (commitID string, err error)
 }
+
+type expectedAccountRefContextKey struct{}
+
+type expectedAccountRef struct {
+	account   string
+	targetRef string
+}
+
+// WithExpectedAccountRef attaches an authoritative-ref assertion to ctx so
+// background projectors (e.g. SliceManifestProjector, TriggerProjector)
+// revalidate account ownership inside the storage persistence transaction and
+// fail cleanly with ErrAccountRefChanged if the account migrated concurrently.
+func WithExpectedAccountRef(ctx context.Context, account, targetRef string) context.Context {
+	slug, err := NormalizeSlug(account, "account")
+	if err != nil || slug == "" {
+		return ctx
+	}
+	targetRef = strings.TrimSpace(targetRef)
+	if targetRef == "" {
+		targetRef = DefaultTargetRef
+	}
+	return context.WithValue(ctx, expectedAccountRefContextKey{}, expectedAccountRef{
+		account:   slug,
+		targetRef: targetRef,
+	})
+}
+
+// ExpectedAccountRefFrom returns any authoritative-ref assertion attached to ctx.
+func ExpectedAccountRefFrom(ctx context.Context) (account, targetRef string, ok bool) {
+	if ctx == nil {
+		return "", "", false
+	}
+	v, ok := ctx.Value(expectedAccountRefContextKey{}).(expectedAccountRef)
+	if !ok || v.account == "" {
+		return "", "", false
+	}
+	return v.account, v.targetRef, true
+}

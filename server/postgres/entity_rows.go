@@ -268,56 +268,23 @@ func moveCurrentPathEntityTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, t
 // lineage pointing back to its source entity at committedAt, and records an
 // 'added' (source='copy') commit_entity_changes row for each copied entry.
 func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, oldPath, newPath, accountID, commitID string, committedAt time.Time) error {
+	return copyCurrentPathEntitiesWithAllocationsTx(ctx, tx, d, targetRef, oldPath, newPath, accountID, commitID, committedAt, nil, false)
+}
+
+func copyCurrentPathEntitiesWithAllocationsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, oldPath, newPath, accountID, commitID string, committedAt time.Time, allocs *entityAllocationSet, deterministic bool) error {
 	cutoff := committedAt.UTC()
-	if !isMySQLDialect(d) {
-		_, err := tx.ExecContext(ctx, `
-			with source as (
-				select path as old_path,
-				       $4 || substring(path from length($2) + 1) as path,
-				       account_id as parent_account_id,
-				       entity_id as parent_entity_id,
-				       'ent_' || md5(random()::text || clock_timestamp()::text || path) as entity_id,
-				       kind, content_hash, mode
-				from current_path_entities
-				where target_ref = $1
-				  and (path = $2 or path like $3 escape '\')
-			),
-			entities as (
-				insert into fs_entities(account_id, entity_id, kind, created_commit_id, parent_account_id, parent_entity_id, parent_cutoff_at)
-				select $5, entity_id, kind, $6, parent_account_id, parent_entity_id, $7 from source
-			),
-			changes as (
-				insert into commit_entity_changes(
-					target_ref, commit_id, account_id, entity_id, kind, path, old_path,
-					change_kind, source, confidence, content_hash, mode, committed_at
-				)
-				select $1, $6, $5, entity_id, kind, path, old_path,
-				       'added', 'copy', 100, content_hash, mode, $7
-				from source
-				on conflict do nothing
-			)
-			insert into current_path_entities(target_ref, path, account_id, entity_id, kind, content_hash, mode, updated_at)
-			select $1, path, $5, entity_id, kind, content_hash, mode, now() from source
-			on conflict (target_ref, path) do update
-			set account_id = excluded.account_id,
-			    entity_id = excluded.entity_id,
-			    kind = excluded.kind,
-			    content_hash = excluded.content_hash,
-			    mode = excluded.mode,
-			    updated_at = now()
-		`, targetRef, oldPath, likePrefixPattern(oldPath), newPath, accountID, commitID, cutoff)
-		return err
-	}
 	rows, err := tx.QueryContext(ctx, `
 		select path, account_id, entity_id, kind, content_hash, mode
 		from current_path_entities
 		where target_ref = $1
 		  and (path = $2 or path like $3 escape '\')
+		order by path asc
 	`, targetRef, oldPath, likePrefixPattern(oldPath))
 	if err != nil {
 		return err
 	}
 	var created []stagedEntityCreation
+	var recordedAllocs []entityAllocationRecord
 	var entities []pathEntity
 	var changes []entityChange
 	for rows.Next() {
@@ -328,12 +295,29 @@ func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect,
 			_ = rows.Close()
 			return err
 		}
-		entID, err := objectid.RandomID("ent")
-		if err != nil {
-			_ = rows.Close()
-			return err
-		}
 		dstPath := newPath + strings.TrimPrefix(p, oldPath)
+		var entID string
+		parentAcct := srcAccountID
+		parentEnt := srcEntityID
+		parentCutoff := &cutoff
+		if alloc, ok := allocs.lookup(accountID, commitID, dstPath, kind); ok {
+			entID = alloc.EntityID
+			if alloc.ParentEntityID != "" {
+				parentAcct = alloc.ParentAccountID
+				parentEnt = alloc.ParentEntityID
+				if alloc.ParentCutoffAt != nil {
+					parentCutoff = cloneTimePtr(alloc.ParentCutoffAt)
+				}
+			}
+		} else if deterministic {
+			entID = deterministicFallbackEntityID(accountID, commitID, dstPath, kind)
+		} else {
+			entID, err = objectid.RandomID("ent")
+			if err != nil {
+				_ = rows.Close()
+				return err
+			}
+		}
 		e := pathEntity{
 			Path:        dstPath,
 			AccountID:   accountID,
@@ -347,9 +331,19 @@ func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect,
 		created = append(created, stagedEntityCreation{
 			entity:          e,
 			createdCommitID: commitID,
-			parentAccountID: srcAccountID,
-			parentEntityID:  srcEntityID,
-			parentCutoffAt:  &cutoff,
+			parentAccountID: parentAcct,
+			parentEntityID:  parentEnt,
+			parentCutoffAt:  parentCutoff,
+		})
+		recordedAllocs = append(recordedAllocs, entityAllocationRecord{
+			AccountID:       accountID,
+			CommitID:        commitID,
+			Path:            dstPath,
+			Kind:            kind,
+			EntityID:        entID,
+			ParentAccountID: parentAcct,
+			ParentEntityID:  parentEnt,
+			ParentCutoffAt:  parentCutoff,
 		})
 		entities = append(entities, e)
 		changes = append(changes, entityChange{
@@ -369,6 +363,9 @@ func copyCurrentPathEntitiesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect,
 	}
 	_ = rows.Close()
 	if err := insertFSEntitiesTx(ctx, tx, d, created); err != nil {
+		return err
+	}
+	if err := recordEntityAllocationsTx(ctx, tx, d, recordedAllocs); err != nil {
 		return err
 	}
 	if err := upsertCurrentPathEntitiesTx(ctx, tx, d, targetRef, entities); err != nil {

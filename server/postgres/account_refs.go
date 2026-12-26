@@ -461,6 +461,15 @@ func initPerAccountRefTx(
 		), accountID, entityID, "directory", commitID); err != nil {
 			return err
 		}
+		if err := recordEntityAllocationsTx(ctx, tx, d, []entityAllocationRecord{{
+			AccountID: accountID,
+			CommitID:  commitID,
+			Path:      accountRoot,
+			Kind:      "directory",
+			EntityID:  entityID,
+		}}); err != nil {
+			return err
+		}
 		entity := pathEntity{
 			Path:      accountRoot,
 			AccountID: accountID,

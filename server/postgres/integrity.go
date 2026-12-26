@@ -154,18 +154,268 @@ func (d *DB) VerifyIntegrity(ctx context.Context, objects ObjectReader) (Integri
 		return report, err
 	}
 	report.PendingPublishCount = pendingCount
-	if pendingCount == 0 {
-		pathHeadCount, err := d.verifyPathHeadsAgainstCurrentRef(ctx, addFinding)
+	pathHeadCount, err := d.verifyAllRefPathHeads(ctx, addFinding)
+	if err != nil {
+		return report, err
+	}
+	report.PathHeadCount = pathHeadCount
+
+	if !report.OK() {
+		return report, IntegrityError{Findings: report.Findings}
+	}
+	return report, nil
+}
+
+// VerifyAccountRef performs a scoped, fast integrity verification for a single
+// account's authoritative ref: commit ID integrity, head tree readability and
+// tenant isolation, blob existence/metadata (and optional content hashing when
+// objects != nil), path_heads consistency, ref_materialized_heads sync, and
+// zero cross-account derived index leakage.
+func (d *DB) VerifyAccountRef(ctx context.Context, account string, objects ObjectReader) (IntegrityReport, error) {
+	var report IntegrityReport
+	addFinding := func(code, detail string) {
+		report.Findings = append(report.Findings, IntegrityFinding{Code: code, Detail: detail})
+	}
+	slug, err := storage.NormalizeSlug(account, "account")
+	if err != nil {
+		return report, err
+	}
+	var accountID, configuredRef string
+	err = d.db.QueryRowContext(ctx, `select id, default_target_ref from accounts where slug = $1`, slug).Scan(&accountID, &configuredRef)
+	if errors.Is(err, sql.ErrNoRows) {
+		return report, ErrNotFound
+	}
+	if err != nil {
+		return report, err
+	}
+	targetRef := normalizeTargetRef(configuredRef)
+
+	var headCommitID string
+	err = d.db.QueryRowContext(ctx, `select commit_id from refs where name = $1`, targetRef).Scan(&headCommitID)
+	if errors.Is(err, sql.ErrNoRows) {
+		addFinding("ref_missing", fmt.Sprintf("account %s authoritative ref %s does not exist in refs", slug, targetRef))
+		return report, IntegrityError{Findings: report.Findings}
+	}
+	if err != nil {
+		return report, err
+	}
+	report.RefCount = 1
+
+	var commit integrityCommit
+	var parentJSON, changedJSON []byte
+	err = d.db.QueryRowContext(ctx, `
+		select id, parent_ids, root_tree_id, coalesce(author_subject_id, ''),
+		       message, created_at, changed_paths
+		from commits
+		where id = $1
+	`, headCommitID).Scan(&commit.ID, &parentJSON, &commit.RootTreeID, &commit.Author, &commit.Message, &commit.CreatedAt, &changedJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		addFinding("ref_missing_commit", fmt.Sprintf("ref %s points to missing commit %s", targetRef, headCommitID))
+		return report, IntegrityError{Findings: report.Findings}
+	}
+	if err != nil {
+		return report, err
+	}
+	if err := decodeJSON(parentJSON, &commit.ParentIDs); err != nil {
+		return report, err
+	}
+	if err := decodeJSON(changedJSON, &commit.ChangedPaths); err != nil {
+		return report, err
+	}
+	report.CommitCount = 1
+	computed := objectid.CommitID(objectid.CommitObject{
+		ParentIDs:    commit.ParentIDs,
+		RootTreeID:   commit.RootTreeID,
+		Author:       commit.Author,
+		Message:      commit.Message,
+		CreatedAt:    commit.CreatedAt,
+		ChangedPaths: commit.ChangedPaths,
+	})
+	if computed != commit.ID {
+		addFinding("commit_id_mismatch", fmt.Sprintf("commit %s computed as %s", commit.ID, computed))
+	}
+	for _, parentID := range commit.ParentIDs {
+		var exists bool
+		if err := d.db.QueryRowContext(ctx, `select exists(select 1 from commits where id = $1)`, parentID).Scan(&exists); err != nil {
+			return report, err
+		}
+		if !exists {
+			addFinding("missing_commit_parent", fmt.Sprintf("commit %s parent %s is missing", commit.ID, parentID))
+		}
+	}
+
+	if d.repository.trees == nil {
+		addFinding("tree_store_missing", "tree store is not configured")
+	} else {
+		treeReport, err := d.repository.trees.VerifyReachable(ctx, commit.RootTreeID)
+		if err != nil {
+			addFinding("tree_unreadable", fmt.Sprintf("commit %s root %s: %v", commit.ID, commit.RootTreeID, err))
+		} else {
+			report.UniqueRootTreeCount = 1
+			report.TreeCount = treeReport.TreeCount
+			report.TreeFileCount = treeReport.FileCount
+
+			// Per-account refs must only contain /<slug> at root.
+			if _, isAccountRef := storage.ParseAccountMainRef(targetRef); isAccountRef {
+				rootEntries, err := d.repository.trees.ListDirectory(ctx, commit.RootTreeID, "/")
+				if err != nil {
+					addFinding("tree_root_list_failed", fmt.Sprintf("root %s: %v", commit.RootTreeID, err))
+				} else {
+					for _, e := range rootEntries {
+						if e.Name != slug {
+							addFinding("tree_tenant_leak", fmt.Sprintf("per-account ref %s root tree contains foreign entry %s", targetRef, e.Path))
+						}
+					}
+				}
+			}
+
+			files, err := d.repository.trees.ListFiles(ctx, commit.RootTreeID, "/")
+			if err != nil {
+				addFinding("tree_file_list_failed", fmt.Sprintf("root %s: %v", commit.RootTreeID, err))
+			} else {
+				blobIDs := make([]string, 0, len(files))
+				seenBlob := make(map[string]struct{}, len(files))
+				for _, f := range files {
+					if f.BlobID != "" {
+						if _, dup := seenBlob[f.BlobID]; !dup {
+							seenBlob[f.BlobID] = struct{}{}
+							blobIDs = append(blobIDs, f.BlobID)
+						}
+					}
+				}
+				blobs, err := d.loadIntegrityBlobsByIDs(ctx, blobIDs)
+				if err != nil {
+					return report, err
+				}
+				report.BlobCount = len(blobs)
+				for _, blob := range blobs {
+					if blob.State != "available" {
+						addFinding("blob_unavailable", fmt.Sprintf("blob %s has state %q", blob.ID, blob.State))
+						continue
+					}
+					if objects != nil {
+						verifyBlobObject(ctx, objects, blob, addFinding)
+					}
+				}
+				for _, f := range files {
+					blob, ok := blobs[f.BlobID]
+					if !ok {
+						addFinding("tree_missing_blob", fmt.Sprintf("file %s references missing blob %s", f.Path, f.BlobID))
+						continue
+					}
+					if blob.ContentHash != f.ContentHash {
+						addFinding("tree_blob_hash_mismatch", fmt.Sprintf("file %s references blob %s with content hash %s, blob row has %s", f.Path, f.BlobID, f.ContentHash, blob.ContentHash))
+					}
+					if blob.Size != f.Size {
+						addFinding("tree_blob_size_mismatch", fmt.Sprintf("file %s references blob %s with size %d, blob row has %d", f.Path, f.BlobID, f.Size, blob.Size))
+					}
+				}
+			}
+		}
+	}
+
+	var refPendingCount int
+	if err := d.db.QueryRowContext(ctx, `select count(*) from pending_publish where target_ref = $1 and status = 'pending'`, targetRef).Scan(&refPendingCount); err != nil {
+		return report, err
+	}
+	report.PendingPublishCount = refPendingCount
+	if refPendingCount == 0 {
+		pathHeadCount, err := d.verifyPathHeadsForRef(ctx, targetRef, addFinding)
 		if err != nil {
 			return report, err
 		}
 		report.PathHeadCount = pathHeadCount
 	}
 
+	var pendingOutbox int
+	if err := d.db.QueryRowContext(ctx, `
+		select count(*)
+		from outbox
+		where target_ref = $1
+		  and processed_at is null
+		  and kind in ($2, $3)
+	`, targetRef, outboxKindCommitPublished, outboxKindGitImportBatchPublished).Scan(&pendingOutbox); err != nil {
+		return report, err
+	}
+	if pendingOutbox == 0 {
+		var matHead string
+		err := d.db.QueryRowContext(ctx, `select commit_id from ref_materialized_heads where target_ref = $1`, targetRef).Scan(&matHead)
+		if errors.Is(err, sql.ErrNoRows) {
+			addFinding("materialized_head_missing", fmt.Sprintf("ref %s has no ref_materialized_heads row", targetRef))
+		} else if err != nil {
+			return report, err
+		} else if matHead != headCommitID {
+			addFinding("materialized_head_mismatch", fmt.Sprintf("ref %s materialized head %s != ref head %s", targetRef, matHead, headCommitID))
+		}
+	}
+
+	if _, isAccountRef := storage.ParseAccountMainRef(targetRef); isAccountRef {
+		root := "/" + slug
+		prefix := likePrefixPattern(root)
+		checkLeak := func(code, query string, args ...any) error {
+			var n int
+			if err := d.db.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				addFinding(code, fmt.Sprintf("ref %s has %d rows outside account %s", targetRef, n, slug))
+			}
+			return nil
+		}
+		if err := checkLeak("path_heads_tenant_leak", `select count(*) from path_heads where target_ref = $1 and path <> $2 and path not like $3 escape '\'`, targetRef, root, prefix); err != nil {
+			return report, err
+		}
+		if err := checkLeak("commit_changed_paths_tenant_leak", `select count(*) from commit_changed_paths where target_ref = $1 and path <> $2 and path not like $3 escape '\'`, targetRef, root, prefix); err != nil {
+			return report, err
+		}
+		if err := checkLeak("commit_entity_changes_tenant_leak", `select count(*) from commit_entity_changes where target_ref = $1 and (account_id <> $2 or (path <> $3 and path not like $4 escape '\'))`, targetRef, accountID, root, prefix); err != nil {
+			return report, err
+		}
+		if err := checkLeak("current_path_entities_tenant_leak", `select count(*) from current_path_entities where target_ref = $1 and (account_id <> $2 or (path <> $3 and path not like $4 escape '\'))`, targetRef, accountID, root, prefix); err != nil {
+			return report, err
+		}
+	}
+
 	if !report.OK() {
 		return report, IntegrityError{Findings: report.Findings}
 	}
 	return report, nil
+}
+
+func (d *DB) loadIntegrityBlobsByIDs(ctx context.Context, blobIDs []string) (map[string]integrityBlob, error) {
+	out := make(map[string]integrityBlob, len(blobIDs))
+	if len(blobIDs) == 0 {
+		return out, nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(blobIDs); start += chunkSize {
+		end := min(start+chunkSize, len(blobIDs))
+		inSQL, args := inClauseStrings(1, blobIDs[start:end])
+		rows, err := d.db.QueryContext(ctx, `
+			select id, content_hash, size, storage_location, state
+			from blobs
+			where id in (`+inSQL+`)
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var blob integrityBlob
+			if err := rows.Scan(&blob.ID, &blob.ContentHash, &blob.Size, &blob.StorageLocation, &blob.State); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[blob.ID] = blob
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (d *DB) loadIntegrityBlobs(ctx context.Context) (map[string]integrityBlob, error) {
@@ -294,8 +544,47 @@ func (d *DB) pendingPublishCount(ctx context.Context) (int, error) {
 	return count, err
 }
 
-func (d *DB) verifyPathHeadsAgainstCurrentRef(ctx context.Context, addFinding func(string, string)) (int, error) {
-	ref, err := d.repository.GetRef(ctx, DefaultTargetRef)
+func (d *DB) verifyAllRefPathHeads(ctx context.Context, addFinding func(string, string)) (int, error) {
+	rows, err := d.db.QueryContext(ctx, `select name from refs order by name`)
+	if err != nil {
+		return 0, err
+	}
+	var refNames []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		refNames = append(refNames, name)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, refName := range refNames {
+		var refPending int
+		if err := d.db.QueryRowContext(ctx, `select count(*) from pending_publish where target_ref = $1 and status = 'pending'`, refName).Scan(&refPending); err != nil {
+			return total, err
+		}
+		if refPending > 0 {
+			continue
+		}
+		n, err := d.verifyPathHeadsForRef(ctx, refName, addFinding)
+		if err != nil {
+			return total, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+func (d *DB) verifyPathHeadsForRef(ctx context.Context, targetRef string, addFinding func(string, string)) (int, error) {
+	ref, err := d.repository.GetRef(ctx, targetRef)
 	if errors.Is(err, ErrNotFound) {
 		return 0, nil
 	}
@@ -312,7 +601,7 @@ func (d *DB) verifyPathHeadsAgainstCurrentRef(ctx context.Context, addFinding fu
 		from path_heads
 		where target_ref = $1
 		order by path
-	`, DefaultTargetRef)
+	`, targetRef)
 	if err != nil {
 		return 0, err
 	}

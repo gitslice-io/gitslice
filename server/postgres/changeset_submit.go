@@ -353,6 +353,11 @@ func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCu
 	if err != nil {
 		return nil, err
 	}
+	if accountExists {
+		if err := recordAccountMutationTx(ctx, tx, cs.Account, cs.TargetRef, "changeset_submitted", cs.ID); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}

@@ -54,7 +54,8 @@ func (s *RepositoryStore) GetOrCreateGitImport(ctx context.Context, subjectID, s
 	}
 	d := dialectForDB(s.db)
 	return inTx(ctx, s.db, func(tx *sql.Tx) (*GitImportRecord, error) {
-		if err := lockAndVerifyAccountTargetRefTx(ctx, tx, s.db, account, targetRef); err != nil {
+		accountExists, err := lockAndVerifyAccountTargetRefWithExistsTx(ctx, tx, s.db, account, targetRef)
+		if err != nil {
 			return nil, err
 		}
 		// Preserve backwards compatibility with existing unnormalized rows in SQL
@@ -70,6 +71,11 @@ func (s *RepositoryStore) GetOrCreateGitImport(ctx context.Context, subjectID, s
 				where id = $2
 			`, totalCommits, existing.ID); err != nil {
 				return nil, err
+			}
+			if accountExists {
+				if err := recordAccountMutationTx(ctx, tx, account, targetRef, "git_import_started", existing.ID); err != nil {
+					return nil, err
+				}
 			}
 			return getGitImportByIDFrom(ctx, tx, existing.ID)
 		}
@@ -90,7 +96,16 @@ func (s *RepositoryStore) GetOrCreateGitImport(ctx context.Context, subjectID, s
 		), id, subjectID, normSource, mountPath, account, sliceSlug, sliceID, targetRef, mode, totalCommits); err != nil {
 			return nil, err
 		}
-		return getGitImportFrom(ctx, tx, normSource, mountPath, sliceID, targetRef, mode)
+		rec, err := getGitImportFrom(ctx, tx, normSource, mountPath, sliceID, targetRef, mode)
+		if err != nil {
+			return nil, err
+		}
+		if accountExists {
+			if err := recordAccountMutationTx(ctx, tx, account, targetRef, "git_import_started", rec.ID); err != nil {
+				return nil, err
+			}
+		}
+		return rec, nil
 	})
 }
 
@@ -208,6 +223,11 @@ func (s *RepositoryStore) ResumeGitImport(ctx context.Context, importID string, 
 			where id = $2
 		`, totalCommits, importID); err != nil {
 			return nil, err
+		}
+		if exists {
+			if err := recordAccountMutationTx(ctx, tx, account, currentTargetRef, "git_import_resumed", importID); err != nil {
+				return nil, err
+			}
 		}
 		return getGitImportByIDFrom(ctx, tx, importID)
 	})
@@ -334,7 +354,22 @@ func (s *RepositoryStore) RecordGitImportCommit(ctx context.Context, record GitI
 		}
 		authoredAt = parsed
 	}
+	var account string
+	if err := s.db.QueryRowContext(ctx, `select authoring_account from git_imports where id = $1`, record.ImportID).Scan(&account); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		authoritativeRef, accountExists, err := lockAccountTargetRefTx(ctx, tx, s.db, account)
+		if err != nil {
+			return err
+		}
+		var currentTargetRef string
+		if err := tx.QueryRowContext(ctx, `select target_ref from git_imports where id = $1 for update`, record.ImportID).Scan(&currentTargetRef); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if accountExists && currentTargetRef != "" && normalizeTargetRef(currentTargetRef) != authoritativeRef {
+			return fmt.Errorf("%w: git import %s targets %s, account %q uses %s", storage.ErrAccountRefChanged, record.ImportID, currentTargetRef, account, authoritativeRef)
+		}
 		if _, err := tx.ExecContext(ctx, upsertDoUpdateValuesSQL(
 			dialectForDB(s.db),
 			"git_import_commits",
@@ -353,32 +388,92 @@ func (s *RepositoryStore) RecordGitImportCommit(ctx context.Context, record GitI
 			record.AuthorName, record.AuthorEmail, authoredAt, record.FullMessage); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `
+		if _, err := tx.ExecContext(ctx, `
 			update git_imports
 			set imported_count = (select count(*) from git_import_commits where import_id = $1),
 			    last_git_commit_id = $2,
 			    final_native_commit_id = $3,
 			    updated_at = now()
 			where id = $1
-		`, record.ImportID, record.GitCommitID, record.NativeCommitID)
-		return err
+		`, record.ImportID, record.GitCommitID, record.NativeCommitID); err != nil {
+			return err
+		}
+		if accountExists {
+			return recordAccountMutationTx(ctx, tx, account, currentTargetRef, "git_import_commit_recorded", record.ImportID)
+		}
+		return nil
 	})
 }
 
 func (s *RepositoryStore) CompleteGitImport(ctx context.Context, importID, finalNativeCommitID string) error {
-	_, err := s.db.ExecContext(ctx, `
-		update git_imports
-		set status = 'completed', final_native_commit_id = $2, updated_at = now()
-		where id = $1
-	`, importID, finalNativeCommitID)
-	return err
+	var account string
+	if err := s.db.QueryRowContext(ctx, `select authoring_account from git_imports where id = $1`, importID).Scan(&account); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		authoritativeRef, accountExists, err := lockAccountTargetRefTx(ctx, tx, s.db, account)
+		if err != nil {
+			return err
+		}
+		var currentTargetRef string
+		if err := tx.QueryRowContext(ctx, `select target_ref from git_imports where id = $1 for update`, importID).Scan(&currentTargetRef); errors.Is(err, sql.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if accountExists && normalizeTargetRef(currentTargetRef) != authoritativeRef {
+			return fmt.Errorf("%w: git import %s targets %s, account %q uses %s", storage.ErrAccountRefChanged, importID, currentTargetRef, account, authoritativeRef)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			update git_imports
+			set status = 'completed', final_native_commit_id = $2, updated_at = now()
+			where id = $1
+		`, importID, finalNativeCommitID); err != nil {
+			return err
+		}
+		if accountExists {
+			return recordAccountMutationTx(ctx, tx, account, currentTargetRef, "git_import_completed", importID)
+		}
+		return nil
+	})
 }
 
 func (s *RepositoryStore) FailGitImport(ctx context.Context, importID string) error {
-	_, err := s.db.ExecContext(ctx, `
-		update git_imports
-		set status = 'failed', updated_at = now()
-		where id = $1 and status = 'running'
-	`, importID)
-	return err
+	var account string
+	if err := s.db.QueryRowContext(ctx, `select authoring_account from git_imports where id = $1`, importID).Scan(&account); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		authoritativeRef, accountExists, err := lockAccountTargetRefTx(ctx, tx, s.db, account)
+		if err != nil {
+			return err
+		}
+		var currentTargetRef string
+		if err := tx.QueryRowContext(ctx, `select target_ref from git_imports where id = $1 for update`, importID).Scan(&currentTargetRef); errors.Is(err, sql.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if accountExists && normalizeTargetRef(currentTargetRef) != authoritativeRef {
+			return fmt.Errorf("%w: git import %s targets %s, account %q uses %s", storage.ErrAccountRefChanged, importID, currentTargetRef, account, authoritativeRef)
+		}
+		res, err := tx.ExecContext(ctx, `
+			update git_imports
+			set status = 'failed', updated_at = now()
+			where id = $1 and status = 'running'
+		`, importID)
+		if err != nil {
+			return err
+		}
+		if accountExists {
+			if n, _ := res.RowsAffected(); n > 0 {
+				return recordAccountMutationTx(ctx, tx, account, currentTargetRef, "git_import_failed", importID)
+			}
+		}
+		return nil
+	})
 }

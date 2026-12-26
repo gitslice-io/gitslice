@@ -139,6 +139,9 @@ func (s *SliceStore) CreateDefinition(ctx context.Context, subjectID string, ref
 	}
 
 	id, err := inTx(ctx, s.db, func(tx *sql.Tx) (string, error) {
+		if err := verifyExpectedAccountRefFromContextTx(ctx, tx, s.db, ref.Account); err != nil {
+			return "", err
+		}
 		var accountID string
 		err := tx.QueryRowContext(ctx, `select id from accounts where slug = $1`, ref.Account).Scan(&accountID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -382,6 +385,9 @@ func (s *SliceStore) UpdateDefinition(ctx context.Context, subjectID, sliceID, e
 	nextVersion := current.Definition.Version + 1
 	nextHash := definitionHashWithApprovers(sliceID, nextVersion, validated.IncludedPaths, validated.Visibility, validated.RequiredApprovals, validated.RequiredHumanApprovals, validated.Approvers)
 	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		if err := verifyExpectedAccountRefFromContextTx(ctx, tx, s.db, current.GetRef().GetAccount()); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `
 			update slices
 			set version = $1,

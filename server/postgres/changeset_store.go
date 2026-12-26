@@ -104,15 +104,21 @@ func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *core
 		// Guard non-stacked creation inside a transaction locking accounts first
 		// so concurrent account-ref migrations cannot miss newly created drafts.
 		if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
-			if err := lockAndVerifyAccountTargetRefTx(ctx, tx, s.db, req.AuthoringSlice.Account, targetRef); err != nil {
+			accountExists, err := lockAndVerifyAccountTargetRefWithExistsTx(ctx, tx, s.db, req.AuthoringSlice.Account, targetRef)
+			if err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, insertChangesetSQL,
+			if _, err := tx.ExecContext(ctx, insertChangesetSQL,
 				id, number, req.AuthoringSlice.Account, req.AuthoringSlice.Slice, slice.Id, subjectID,
 				targetRef, baseCommitID, title, description, jsonVal([]string{}), now,
 				attr.ActingSubjectID, attr.ControllerSubjectID, attr.KeyID, attr.DaemonID, attr.ConversationID,
-			)
-			return err
+			); err != nil {
+				return err
+			}
+			if accountExists {
+				return recordAccountMutationTx(ctx, tx, req.AuthoringSlice.Account, targetRef, "changeset_created", id)
+			}
+			return nil
 		}); err != nil {
 			return nil, err
 		}
@@ -141,7 +147,8 @@ func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *core
 		return cs, nil
 	}
 	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
-		if err := lockAndVerifyAccountTargetRefTx(ctx, tx, s.db, req.AuthoringSlice.Account, targetRef); err != nil {
+		accountExists, err := lockAndVerifyAccountTargetRefWithExistsTx(ctx, tx, s.db, req.AuthoringSlice.Account, targetRef)
+		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, insertChangesetSQL,
@@ -151,7 +158,13 @@ func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *core
 		); err != nil {
 			return err
 		}
-		return attachStackEntryTx(ctx, tx, id, req.StackId, req.ParentChangesetId, req.ParentPatchsetId)
+		if err := attachStackEntryTx(ctx, tx, id, req.StackId, req.ParentChangesetId, req.ParentPatchsetId); err != nil {
+			return err
+		}
+		if accountExists {
+			return recordAccountMutationTx(ctx, tx, req.AuthoringSlice.Account, targetRef, "changeset_created", id)
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}

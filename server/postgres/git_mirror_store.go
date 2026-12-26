@@ -62,6 +62,9 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 	seedCommit := strings.TrimSpace(m.LastPushedCommit)
 	seedNative := strings.TrimSpace(m.LastPushedNative)
 	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		if err := verifyExpectedAccountRefFromContextTx(ctx, tx, s.db, m.Account); err != nil {
+			return err
+		}
 		var existingURL, existingBranch, existingCommit, existingNative string
 		err := tx.QueryRowContext(ctx, `
 			select url, branch, last_pushed_commit, last_pushed_native from slice_git_mirrors where slice_id = $1 for update
@@ -115,6 +118,15 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 }
 
 func (s *GitMirrorStore) DeleteGitMirror(ctx context.Context, sliceID string) error {
+	if _, _, hasGuard := storage.ExpectedAccountRefFrom(ctx); hasGuard {
+		return execInTx(ctx, s.db, func(tx *sql.Tx) error {
+			if err := verifyExpectedAccountRefFromContextTx(ctx, tx, s.db, ""); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `delete from slice_git_mirrors where slice_id = $1`, strings.TrimSpace(sliceID))
+			return err
+		})
+	}
 	_, err := s.db.ExecContext(ctx, `delete from slice_git_mirrors where slice_id = $1`, strings.TrimSpace(sliceID))
 	return err
 }

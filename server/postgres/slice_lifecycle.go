@@ -82,6 +82,27 @@ func (s *SliceStore) Rename(ctx context.Context, sliceID, newName string) (*core
 
 // SetDescription sets the slice's description ("" clears it).
 func (s *SliceStore) SetDescription(ctx context.Context, sliceID, description string) (*corev1.Slice, error) {
+	if _, _, hasGuard := storage.ExpectedAccountRefFrom(ctx); hasGuard {
+		if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
+			if err := verifyExpectedAccountRefFromContextTx(ctx, tx, s.db, ""); err != nil {
+				return err
+			}
+			res, err := tx.ExecContext(ctx, `
+				update slices set description = $2, updated_at = now()
+				where id = $1 and deleted_at is null
+			`, sliceID, description)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err == nil && n == 0 {
+				return ErrNotFound
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return s.Get(ctx, sliceID)
+	}
 	res, err := s.db.ExecContext(ctx, `
 		update slices set description = $2, updated_at = now()
 		where id = $1 and deleted_at is null

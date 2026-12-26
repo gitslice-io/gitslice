@@ -269,6 +269,15 @@ func recordDirectoriesEntityUpdatesTx(ctx context.Context, tx *sql.Tx, d sqldb.D
 			), accountID, entityID, "directory", commitID); err != nil {
 				return err
 			}
+			if err := recordEntityAllocationsTx(ctx, tx, d, []entityAllocationRecord{{
+				AccountID: accountID,
+				CommitID:  commitID,
+				Path:      dirPath,
+				Kind:      "directory",
+				EntityID:  entityID,
+			}}); err != nil {
+				return err
+			}
 		} else if err != nil {
 			return err
 		}

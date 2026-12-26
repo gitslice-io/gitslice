@@ -21,11 +21,12 @@ import (
 func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedCurrentPatchsetID string, patchset *corev1.Patchset) (*corev1.Patchset, error) {
 	var preCurrentPatchsetID sql.NullString
 	var preStatus string
+	var preAccount string
 	err := s.db.QueryRowContext(ctx, `
-			select current_patchset_id, status
+			select current_patchset_id, status, authoring_account
 			from changesets
 			where id = $1
-		`, changesetID).Scan(&preCurrentPatchsetID, &preStatus)
+		`, changesetID).Scan(&preCurrentPatchsetID, &preStatus, &preAccount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -111,24 +112,32 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 
 	inserted := false
 	result, err := inTx(ctx, s.db, func(tx *sql.Tx) (*corev1.Patchset, error) {
+		authoritativeRef, accountExists, err := lockAccountTargetRefTx(ctx, tx, s.db, preAccount)
+		if err != nil {
+			return nil, err
+		}
 		var currentPatchsetID sql.NullString
 		var stackID sql.NullString
 		var parentChangesetID sql.NullString
 		var currentNumber int64
 		var status string
 		var sliceID string
-		err := tx.QueryRowContext(ctx, `
+		var targetRef string
+		err = tx.QueryRowContext(ctx, `
 			select current_patchset_id, coalesce(current_patchset_number, 0), status,
-			       authoring_slice_id, stack_id, parent_changeset_id
+			       authoring_slice_id, stack_id, parent_changeset_id, target_ref
 			from changesets
 			where id = $1
 			for update
-		`, changesetID).Scan(&currentPatchsetID, &currentNumber, &status, &sliceID, &stackID, &parentChangesetID)
+		`, changesetID).Scan(&currentPatchsetID, &currentNumber, &status, &sliceID, &stackID, &parentChangesetID, &targetRef)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		if err != nil {
 			return nil, err
+		}
+		if accountExists && normalizeTargetRef(targetRef) != authoritativeRef {
+			return nil, fmt.Errorf("%w: changeset %s targets %s, account %q uses %s", storage.ErrAccountRefChanged, changesetID, targetRef, preAccount, authoritativeRef)
 		}
 		if status != "draft" {
 			return nil, ErrConflict
@@ -276,6 +285,11 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 				return nil, err
 			}
 		}
+		if accountExists {
+			if err := recordAccountMutationTx(ctx, tx, preAccount, targetRef, "patchset_added", patchset.Id); err != nil {
+				return nil, err
+			}
+		}
 		return patchset, nil
 	})
 	if (!inserted || err != nil) && s.objects != nil && payloadObjectKey != "" && payloadObjectKey != storage.EmptyObjectKeySentinel {
@@ -304,6 +318,34 @@ func hydratePatchsetPayload(ctx context.Context, objects objectstore.Store, ps *
 	payload, err := storage.ReadArchivedPatchsetPayload(ctx, objects, payloadKey)
 	if err != nil {
 		return err
+	}
+	if payload == nil {
+		return nil
+	}
+	ps.ChangedPaths = payload.ChangedPaths
+	ps.FileEdits = payload.FileEdits
+	ps.Coverage = payload.Coverage
+	ps.PathBases = payload.PathBases
+	ps.ReadSet = payload.ReadSet
+	ps.WriteSet = payload.WriteSet
+	ps.Conflicts = payload.Conflicts
+	return nil
+}
+
+// hydratePatchsetPayloadStrict loads an archived patchset payload strictly,
+// failing explicitly if a required non-sentinel payload object is missing,
+// empty, or corrupt (used by derived-index rebuilds so silent empty edits can
+// never corrupt historical indexes).
+func hydratePatchsetPayloadStrict(ctx context.Context, objects objectstore.Store, ps *corev1.Patchset, payloadKey string) error {
+	if ps == nil || payloadKey == "" || payloadKey == storage.EmptyObjectKeySentinel {
+		return nil
+	}
+	if objects == nil {
+		return fmt.Errorf("%w: patchset %s payload is offloaded (%s) but object store is not configured", storage.ErrArchivedPayloadMissing, ps.Id, payloadKey)
+	}
+	payload, err := storage.ReadArchivedPatchsetPayloadStrict(ctx, objects, payloadKey)
+	if err != nil {
+		return fmt.Errorf("hydrate patchset %s (%s): %w", ps.Id, payloadKey, err)
 	}
 	if payload == nil {
 		return nil
@@ -450,9 +492,21 @@ func (s *ChangesetStore) getPatchset(ctx context.Context, queryer dbtx, patchset
 }
 
 func (s *ChangesetStore) getPatchsets(ctx context.Context, queryer dbtx, patchsetIDs []string) (map[string]*corev1.Patchset, error) {
+	return s.getPatchsetsWithMode(ctx, queryer, patchsetIDs, false)
+}
+
+func (s *ChangesetStore) getPatchsetsStrict(ctx context.Context, queryer dbtx, patchsetIDs []string) (map[string]*corev1.Patchset, error) {
+	return s.getPatchsetsWithMode(ctx, queryer, patchsetIDs, true)
+}
+
+func (s *ChangesetStore) getPatchsetsWithMode(ctx context.Context, queryer dbtx, patchsetIDs []string, strict bool) (map[string]*corev1.Patchset, error) {
 	out := make(map[string]*corev1.Patchset, len(patchsetIDs))
 	if len(patchsetIDs) == 0 {
 		return out, nil
+	}
+	hydrate := hydratePatchsetPayload
+	if strict {
+		hydrate = hydratePatchsetPayloadStrict
 	}
 	var scanned []scannedPatchset
 	err := sqldb.ChunkSlice(uniqueSortedStrings(patchsetIDs), 1000, func(chunk []string) error {
@@ -487,7 +541,7 @@ func (s *ChangesetStore) getPatchsets(ctx context.Context, queryer dbtx, patchse
 				continue
 			}
 			g.Go(func() error {
-				return hydratePatchsetPayload(gctx, s.objects, item.patchset, item.payloadKey)
+				return hydrate(gctx, s.objects, item.patchset, item.payloadKey)
 			})
 		}
 		if err := g.Wait(); err != nil {
@@ -499,7 +553,7 @@ func (s *ChangesetStore) getPatchsets(ctx context.Context, queryer dbtx, patchse
 		return out, nil
 	}
 	for _, item := range scanned {
-		if err := hydratePatchsetPayload(ctx, s.objects, item.patchset, item.payloadKey); err != nil {
+		if err := hydrate(ctx, s.objects, item.patchset, item.payloadKey); err != nil {
 			return nil, err
 		}
 		out[item.patchset.Id] = item.patchset

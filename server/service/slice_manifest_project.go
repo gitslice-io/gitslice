@@ -98,6 +98,10 @@ func (p *SliceManifestProjector) Project(ctx context.Context, req projector.Proj
 		actor = "system"
 	}
 	targetRef := strings.TrimSpace(req.Ref)
+	if targetRef == "" {
+		targetRef = storage.DefaultTargetRef
+	}
+	ownerRefCache := map[string]string{}
 	seen := map[string]struct{}{}
 	for _, changedPath := range req.ChangedPaths {
 		acct, slug, ok := slicemanifest.ParseManifestPath(changedPath)
@@ -106,6 +110,20 @@ func (p *SliceManifestProjector) Project(ctx context.Context, req projector.Proj
 		}
 		if req.Account != "" && acct != req.Account {
 			continue
+		}
+		if p.Auth != nil {
+			ownerRef, cached := ownerRefCache[acct]
+			if !cached {
+				var err error
+				ownerRef, err = storage.ResolveAccountTargetRef(ctx, p.Auth, acct)
+				if err != nil {
+					return err
+				}
+				ownerRefCache[acct] = ownerRef
+			}
+			if ownerRef != targetRef {
+				continue
+			}
 		}
 		key := acct + "/" + slug
 		if _, dup := seen[key]; dup {
@@ -160,6 +178,16 @@ func (p *SliceManifestProjector) ProjectSliceManifestAtTree(ctx context.Context,
 	if strings.TrimSpace(rootTreeID) == "" {
 		return nil
 	}
+	if p.Auth != nil {
+		authoritativeRef, err := storage.ResolveAccountTargetRef(ctx, p.Auth, account)
+		if err != nil {
+			return err
+		}
+		if authoritativeRef != targetRef {
+			return nil
+		}
+	}
+	guardedCtx := storage.WithExpectedAccountRef(ctx, account, targetRef)
 
 	manifestPath := slicemanifest.ManifestPath(account, slug)
 	reader := newGitsliceTreeReader(p.Repository, p.Objects, maxSliceManifestBytes, "", storage.ErrNotFound)
@@ -191,9 +219,12 @@ func (p *SliceManifestProjector) ProjectSliceManifestAtTree(ctx context.Context,
 			return valErr
 		}
 		if ensurer, ok := p.Repository.(storage.RefDirectoryEnsurer); ok {
-			_, _ = ensurer.EnsureDirectoriesOnRef(ctx, targetRef, actor, def.IncludedPaths, "Create directories for slice "+account+":"+slug)
+			_, _ = ensurer.EnsureDirectoriesOnRef(guardedCtx, targetRef, actor, def.IncludedPaths, "Create directories for slice "+account+":"+slug)
 		}
-		created, createErr := p.Slices.CreateDefinition(ctx, actor, ref, def)
+		created, createErr := p.Slices.CreateDefinition(guardedCtx, actor, ref, def)
+		if errors.Is(createErr, storage.ErrAccountRefChanged) {
+			return nil
+		}
 		if createErr != nil {
 			return createErr
 		}
@@ -215,14 +246,18 @@ func (p *SliceManifestProjector) ProjectSliceManifestAtTree(ctx context.Context,
 			RequiredHumanApprovals: existing.GetDefinition().GetRequiredHumanApprovals(),
 			Approvers:              existing.GetDefinition().GetApprovers(),
 		}
-		if _, err := p.Slices.UpdateDefinition(ctx, actor, existing.GetId(), existing.GetDefinitionHash(), updatedDef); err != nil {
+		if _, err := p.Slices.UpdateDefinition(guardedCtx, actor, existing.GetId(), existing.GetDefinitionHash(), updatedDef); errors.Is(err, storage.ErrAccountRefChanged) {
+			return nil
+		} else if err != nil {
 			return err
 		}
 	}
 
 	// Sync description.
 	if strings.TrimSpace(existing.GetDescription()) != strings.TrimSpace(manifest.Description) {
-		if _, err := p.Slices.SetDescription(ctx, existing.GetId(), manifest.Description); err != nil {
+		if _, err := p.Slices.SetDescription(guardedCtx, existing.GetId(), manifest.Description); errors.Is(err, storage.ErrAccountRefChanged) {
+			return nil
+		} else if err != nil {
 			return err
 		}
 	}
@@ -235,7 +270,9 @@ func (p *SliceManifestProjector) ProjectSliceManifestAtTree(ctx context.Context,
 		}
 		if manifest.Mirror == nil {
 			if oldMirror != nil {
-				if err := p.Mirrors.DeleteGitMirror(ctx, existing.GetId()); err != nil && !errors.Is(err, storage.ErrNotFound) {
+				if err := p.Mirrors.DeleteGitMirror(guardedCtx, existing.GetId()); errors.Is(err, storage.ErrAccountRefChanged) {
+					return nil
+				} else if err != nil && !errors.Is(err, storage.ErrNotFound) {
 					return err
 				}
 			}
@@ -259,7 +296,9 @@ func (p *SliceManifestProjector) ProjectSliceManifestAtTree(ctx context.Context,
 				CreatedBy:           actor,
 			}
 			if oldMirror == nil || gitMirrorConfigChanged(*oldMirror, desired) {
-				if _, err := p.Mirrors.PutGitMirror(ctx, desired); err != nil {
+				if _, err := p.Mirrors.PutGitMirror(guardedCtx, desired); errors.Is(err, storage.ErrAccountRefChanged) {
+					return nil
+				} else if err != nil {
 					return err
 				}
 				if p.MirrorRunner != nil {

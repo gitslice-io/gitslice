@@ -89,13 +89,51 @@ func lockAccountTargetRefTx(ctx context.Context, tx *sql.Tx, db *sql.DB, account
 // When the account has migrated to a different ref, it returns an error
 // wrapping storage.ErrAccountRefChanged (and storage.ErrConflict).
 func lockAndVerifyAccountTargetRefTx(ctx context.Context, tx *sql.Tx, db *sql.DB, accountSlug, targetRef string) error {
+	_, err := lockAndVerifyAccountTargetRefWithExistsTx(ctx, tx, db, accountSlug, targetRef)
+	return err
+}
+
+func lockAndVerifyAccountTargetRefWithExistsTx(ctx context.Context, tx *sql.Tx, db *sql.DB, accountSlug, targetRef string) (bool, error) {
 	targetRef = normalizeTargetRef(targetRef)
 	authoritativeRef, exists, err := lockAccountTargetRefTx(ctx, tx, db, accountSlug)
 	if err != nil || !exists {
-		return err
+		return exists, err
 	}
 	if authoritativeRef != targetRef {
-		return fmt.Errorf("%w: account %q uses %s, not %s", storage.ErrAccountRefChanged, strings.TrimSpace(accountSlug), authoritativeRef, targetRef)
+		return true, fmt.Errorf("%w: account %q uses %s, not %s", storage.ErrAccountRefChanged, strings.TrimSpace(accountSlug), authoritativeRef, targetRef)
 	}
-	return nil
+	return true, nil
+}
+
+// verifyExpectedAccountRefFromContextTx revalidates any projector-attached
+// ExpectedAccountRef inside a storage write transaction. Callers MUST invoke
+// this before locking any non-account rows in the transaction.
+func verifyExpectedAccountRefFromContextTx(ctx context.Context, tx *sql.Tx, db *sql.DB, fallbackAccount string) error {
+	expectedAccount, expectedRef, ok := storage.ExpectedAccountRefFrom(ctx)
+	if !ok {
+		return nil
+	}
+	acct := expectedAccount
+	if acct == "" {
+		acct = fallbackAccount
+	}
+	return lockAndVerifyAccountTargetRefTx(ctx, tx, db, acct, expectedRef)
+}
+
+// recordAccountMutationTx appends a lightweight row to account_ref_mutations
+// inside the caller's write transaction (while holding only a shared accounts
+// lock). RollbackAccountRef uses the monotonic id watermark to reject rollback
+// after ANY post-cutover mutation (including metadata-only edits like adding a
+// patchset to an existing draft, reparenting a stack, or mutating a Git import).
+func recordAccountMutationTx(ctx context.Context, tx *sql.Tx, accountSlug, targetRef, mutationKind, entityID string) error {
+	slug, err := storage.NormalizeSlug(accountSlug, "account")
+	if err != nil || slug == "" {
+		return nil
+	}
+	targetRef = normalizeTargetRef(targetRef)
+	_, err = tx.ExecContext(ctx, `
+		insert into account_ref_mutations(account_slug, target_ref, mutation_kind, entity_id)
+		values ($1, $2, $3, $4)
+	`, slug, targetRef, strings.TrimSpace(mutationKind), strings.TrimSpace(entityID))
+	return err
 }

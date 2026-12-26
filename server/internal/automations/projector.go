@@ -2,6 +2,7 @@ package automations
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -48,6 +49,27 @@ func (p *TriggerProjector) Project(ctx context.Context, req projector.ProjectReq
 		p.engine.mu.Unlock()
 	}
 
+	ref := strings.TrimSpace(req.Ref)
+	if ref == "" {
+		ref = storage.DefaultTargetRef
+	}
+	ownerRefCache := map[string]string{}
+	isAuthoritative := func(account string) (bool, error) {
+		if p.engine.stores.Auth == nil {
+			return true, nil
+		}
+		ownerRef, cached := ownerRefCache[account]
+		if !cached {
+			var err error
+			ownerRef, err = storage.ResolveAccountTargetRef(ctx, p.engine.stores.Auth, account)
+			if err != nil {
+				return false, err
+			}
+			ownerRefCache[account] = ownerRef
+		}
+		return ownerRef == ref, nil
+	}
+
 	seen := map[string]struct{}{}
 	allPaths := make([]string, 0, len(req.ChangedPaths)+len(req.RemovedPaths))
 	allPaths = append(allPaths, req.ChangedPaths...)
@@ -65,12 +87,22 @@ func (p *TriggerProjector) Project(ctx context.Context, req projector.ProjectReq
 		if account == "" {
 			continue
 		}
+		okRef, err := isAuthoritative(account)
+		if err != nil {
+			return err
+		}
+		if !okRef {
+			continue
+		}
 		key := account + "\x00" + folder
 		if _, dup := seen[key]; dup {
 			continue
 		}
 		seen[key] = struct{}{}
-		if err := p.engine.SyncFolderTriggersAtTree(ctx, account, folder, req.RootTreeID, req.CommitID); err != nil {
+		guardedCtx := storage.WithExpectedAccountRef(ctx, account, ref)
+		if err := p.engine.SyncFolderTriggersAtTree(guardedCtx, account, folder, req.RootTreeID, req.CommitID); errors.Is(err, storage.ErrAccountRefChanged) {
+			continue
+		} else if err != nil {
 			return err
 		}
 	}
@@ -80,29 +112,22 @@ func (p *TriggerProjector) Project(ctx context.Context, req projector.ProjectReq
 		if err != nil {
 			return err
 		}
-		ref := strings.TrimSpace(req.Ref)
-		if ref == "" {
-			ref = storage.DefaultTargetRef
-		}
-		ownerRefCache := map[string]string{}
 		for _, tf := range existing {
 			key := tf.Account + "\x00" + tf.Folder
 			if _, ok := seen[key]; ok {
 				continue
 			}
-			ownerRef, cached := ownerRefCache[tf.Account]
-			if !cached {
-				var err error
-				ownerRef, err = storage.ResolveAccountTargetRef(ctx, p.engine.stores.Auth, tf.Account)
-				if err != nil {
-					return err
-				}
-				ownerRefCache[tf.Account] = ownerRef
+			okRef, err := isAuthoritative(tf.Account)
+			if err != nil {
+				return err
 			}
-			if ownerRef != ref {
+			if !okRef {
 				continue
 			}
-			if err := p.engine.SyncFolderTriggersAtTree(ctx, tf.Account, tf.Folder, req.RootTreeID, req.CommitID); err != nil {
+			guardedCtx := storage.WithExpectedAccountRef(ctx, tf.Account, ref)
+			if err := p.engine.SyncFolderTriggersAtTree(guardedCtx, tf.Account, tf.Folder, req.RootTreeID, req.CommitID); errors.Is(err, storage.ErrAccountRefChanged) {
+				continue
+			} else if err != nil {
 				return err
 			}
 		}

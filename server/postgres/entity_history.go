@@ -33,10 +33,16 @@ type entityChange struct {
 }
 
 func (s *ChangesetStore) applyEntityHistoryTx(ctx context.Context, tx *sql.Tx, targetRef, baseCommitID, commitID string, edits []*corev1.FileEdit, committedAt time.Time) error {
+	return s.applyEntityHistoryWithAllocationsTx(ctx, tx, targetRef, baseCommitID, commitID, edits, committedAt, nil, false)
+}
+
+func (s *ChangesetStore) applyEntityHistoryWithAllocationsTx(ctx context.Context, tx *sql.Tx, targetRef, baseCommitID, commitID string, edits []*corev1.FileEdit, committedAt time.Time, allocs *entityAllocationSet, deterministic bool) error {
 	stage, err := s.newEntityHistoryStageTx(ctx, tx, targetRef, baseCommitID, edits)
 	if err != nil {
 		return err
 	}
+	stage.allocs = allocs
+	stage.deterministic = deterministic
 	inferredMoves, err := s.inferMovesTx(ctx, tx, stage, edits)
 	if err != nil {
 		return err
@@ -84,7 +90,7 @@ func (s *ChangesetStore) applyEntityHistoryTx(ctx context.Context, tx *sql.Tx, t
 			if err := stage.flushPathState(ctx, tx); err != nil {
 				return err
 			}
-			if err := copyCurrentPathEntitiesTx(ctx, tx, dialectForDB(s.db), stage.targetRef, edit.OldPath, edit.Path, accountID, commitID, committedAt); err != nil {
+			if err := copyCurrentPathEntitiesWithAllocationsTx(ctx, tx, dialectForDB(s.db), stage.targetRef, edit.OldPath, edit.Path, accountID, commitID, committedAt, stage.allocs, stage.deterministic); err != nil {
 				return err
 			}
 			if err := stage.reloadCurrentPathEntities(ctx, tx); err != nil {
@@ -180,6 +186,8 @@ type entityHistoryStage struct {
 	changes       []entityChange
 	accountIDs    map[string]string
 	accountsReady bool
+	allocs        *entityAllocationSet
+	deterministic bool
 }
 
 type stagedEntityCreation struct {
@@ -274,9 +282,21 @@ func (stage *entityHistoryStage) createEntityWithParent(ctx context.Context, tx 
 	if err != nil {
 		return nil, err
 	}
-	entityID, err := objectid.RandomID("ent")
-	if err != nil {
-		return nil, err
+	var entityID string
+	if alloc, ok := stage.allocs.lookup(accountID, commitID, p, kind); ok {
+		entityID = alloc.EntityID
+		if parentEntityID == "" && alloc.ParentEntityID != "" {
+			parentAccountID = alloc.ParentAccountID
+			parentEntityID = alloc.ParentEntityID
+			parentCutoffAt = alloc.ParentCutoffAt
+		}
+	} else if stage.deterministic {
+		entityID = deterministicFallbackEntityID(accountID, commitID, p, kind)
+	} else {
+		entityID, err = objectid.RandomID("ent")
+		if err != nil {
+			return nil, err
+		}
 	}
 	entity := pathEntity{Path: p, AccountID: accountID, EntityID: entityID, Kind: kind, ContentHash: contentHash, Mode: mode}
 	stage.created = append(stage.created, stagedEntityCreation{
@@ -412,6 +432,27 @@ func (stage *entityHistoryStage) flushPathState(ctx context.Context, tx *sql.Tx)
 	d := dialectForDB(stage.store.db)
 	if err := insertFSEntitiesTx(ctx, tx, d, stage.created); err != nil {
 		return err
+	}
+	if len(stage.created) > 0 {
+		allocs := make([]entityAllocationRecord, 0, len(stage.created))
+		for _, item := range stage.created {
+			if item.createdCommitID == "" {
+				continue
+			}
+			allocs = append(allocs, entityAllocationRecord{
+				AccountID:       item.entity.AccountID,
+				CommitID:        item.createdCommitID,
+				Path:            item.entity.Path,
+				Kind:            item.entity.Kind,
+				EntityID:        item.entity.EntityID,
+				ParentAccountID: item.parentAccountID,
+				ParentEntityID:  item.parentEntityID,
+				ParentCutoffAt:  cloneTimePtr(item.parentCutoffAt),
+			})
+		}
+		if err := recordEntityAllocationsTx(ctx, tx, d, allocs); err != nil {
+			return err
+		}
 	}
 	stage.created = nil
 	if err := upsertCurrentPathEntitiesTx(ctx, tx, d, stage.targetRef, pathEntitiesFromMap(stage.dirtyUpserts)); err != nil {

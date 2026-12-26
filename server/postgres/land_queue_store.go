@@ -164,11 +164,17 @@ func (s *LandQueueStore) UpsertLandQueueEntry(ctx context.Context, entry storage
 		return err
 	}
 	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
-		if err := lockAndVerifyAccountTargetRefTx(ctx, tx, s.db, entry.Account, entry.TargetRef); err != nil {
+		accountExists, err := lockAndVerifyAccountTargetRefWithExistsTx(ctx, tx, s.db, entry.Account, entry.TargetRef)
+		if err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, query, args...)
-		return err
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			return err
+		}
+		if accountExists {
+			return recordAccountMutationTx(ctx, tx, entry.Account, entry.TargetRef, "land_queue_upserted", entry.ID)
+		}
+		return nil
 	})
 }
 

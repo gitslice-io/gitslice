@@ -19,6 +19,9 @@ func (s *AutomationStore) SyncFolderSchedules(ctx context.Context, account, fold
 	now := time.Now().UTC()
 	d := dialectForDB(s.db)
 	_, err := inTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+		if err := verifyExpectedAccountRefFromContextTx(ctx, tx, s.db, account); err != nil {
+			return struct{}{}, err
+		}
 		type existingRow struct {
 			cronExpr   string
 			timezone   string
@@ -159,6 +162,9 @@ func (s *AutomationStore) SyncFolderInboundWebhooks(ctx context.Context, account
 	now := time.Now().UTC()
 	d := dialectForDB(s.db)
 	_, err := inTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+		if err := verifyExpectedAccountRefFromContextTx(ctx, tx, s.db, account); err != nil {
+			return struct{}{}, err
+		}
 		rows, err := tx.QueryContext(ctx, `
 			select automation_id from inbound_webhooks where account = $1 and folder = $2
 		`, account, folder)

@@ -262,7 +262,8 @@ func (s *ChangesetStore) publishGitImportBatchOnce(
 	}
 	defer tx.Rollback()
 
-	if err := lockAndVerifyAccountTargetRefTx(ctx, tx, s.db, guardAccount, targetRef); err != nil {
+	accountExists, err := lockAndVerifyAccountTargetRefWithExistsTx(ctx, tx, s.db, guardAccount, targetRef)
+	if err != nil {
 		return nil, err
 	}
 
@@ -331,6 +332,11 @@ func (s *ChangesetStore) publishGitImportBatchOnce(
 	if affected == 0 {
 		storage.RecordRefCASFailure()
 		return nil, ErrConflict
+	}
+	if accountExists {
+		if err := recordAccountMutationTx(ctx, tx, guardAccount, targetRef, "git_import_published", in.ImportID); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
