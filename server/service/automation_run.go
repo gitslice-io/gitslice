@@ -18,6 +18,7 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/automations"
+	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -59,6 +60,56 @@ type AutomationRunService struct {
 	archiveManifests  map[string]cachedArchiveManifest
 
 	latestCLIVersion func(context.Context) string
+	watch            *notification.WatchHub
+}
+
+const maxAutomationSliceFanout = 16
+
+func notifyAutomationRunSlices(ctx context.Context, slices storage.SliceStore, changesets storage.ChangesetStore, watch *notification.WatchHub, run storage.AutomationRun) {
+	if watch == nil || strings.TrimSpace(run.ID) == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	seen := make(map[string]struct{}, 4)
+	emit := func(account, slice string) {
+		acct := strings.ToLower(strings.TrimSpace(account))
+		sl := strings.ToLower(strings.TrimSpace(slice))
+		if acct == "" || sl == "" {
+			return
+		}
+		key := acct + "/" + sl
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		watch.NotifySlice(ctx, acct, sl, "automation.updated", run.ID)
+	}
+	if csID := strings.TrimSpace(run.ChangesetID); csID != "" && changesets != nil {
+		if cs, err := changesets.Get(ctx, csID); err == nil && cs != nil && cs.GetAuthoringSlice() != nil {
+			emit(cs.GetAuthoringSlice().GetAccount(), cs.GetAuthoringSlice().GetSlice())
+		}
+	}
+	if folder := strings.TrimSpace(run.Folder); folder != "" && slices != nil {
+		if covering, err := slices.CoveringIDsByPath(ctx, []string{folder}); err == nil {
+			for i, sliceID := range covering[folder] {
+				if i >= maxAutomationSliceFanout {
+					break
+				}
+				if sl, err := slices.Get(ctx, sliceID); err == nil && sl != nil && sl.GetRef() != nil {
+					emit(sl.GetRef().GetAccount(), sl.GetRef().GetSlice())
+				}
+			}
+		}
+	}
+}
+
+func (s *AutomationRunService) notifyRunSlice(ctx context.Context, run storage.AutomationRun) {
+	if s == nil || s.watch == nil {
+		return
+	}
+	notifyAutomationRunSlices(ctx, s.Slices, s.Changesets, s.watch, run)
 }
 
 func (s *AutomationRunService) ready() error {
@@ -117,6 +168,7 @@ func (s *AutomationRunService) StartRun(ctx context.Context, req *corev1.StartAu
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyRunSlice(ctx, *run)
 	var spec automations.RunSpec
 	if json.Unmarshal(run.Spec, &spec) == nil {
 		if lease := automations.LeaseFor(spec); lease != automations.RunLease {
@@ -128,6 +180,7 @@ func (s *AutomationRunService) StartRun(ctx context.Context, req *corev1.StartAu
 		// The run cannot start: say why on the run, and stop.
 		reason := status.Convert(err).Message()
 		if updated, uerr := s.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{Status: storage.AutomationRunErrored, Error: reason}); uerr == nil {
+			s.notifyRunSlice(ctx, *updated)
 			s.Engine.CloseChecks(ctx, *updated, "errored", reason)
 			s.Engine.OnRunFinished(ctx, *updated)
 		}
@@ -162,6 +215,7 @@ func (s *AutomationRunService) StartCallback(ctx context.Context, req *corev1.St
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyRunSlice(ctx, *run)
 	resp, err := s.startResponse(ctx, run)
 	if err != nil {
 		_, _ = s.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{
@@ -365,6 +419,7 @@ func (s *AutomationRunService) FinishRun(ctx context.Context, req *corev1.Finish
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyRunSlice(ctx, *updated)
 	if storage.AutomationRunFinal(updated.Status) {
 		if call.spec.Automation.Action.Kind == automations.ActionBash {
 			s.Engine.SettleBashChecks(call.ctx, *updated)
@@ -463,6 +518,7 @@ func (s *AutomationRunService) SetRunDetailsUrl(ctx context.Context, req *corev1
 	if err := s.Automations.SetAutomationRunDetailsURL(ctx, call.run.ID, u.String()); err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyRunSlice(ctx, *call.run)
 	return &corev1.Empty{}, nil
 }
 

@@ -34,6 +34,18 @@ const (
 	// KindNotification wakes live WatchEvents / Connect inbox subscribers for
 	// Target (recipient subject ID) when a notification is created.
 	KindNotification = "notification.created"
+	// KindSliceEvent wakes live WatchEvents / Connect subscribers watching
+	// Target (<account>/<slice>) when slice-scoped entities (changesets, reviews,
+	// issues, releases, git mirrors, or slice automations) change.
+	KindSliceEvent = "slice.event"
+	// KindRunnerEvent wakes live WatchEvents / Connect subscribers watching
+	// Target (<account>) when a runner daemon registers, changes status, or
+	// updates metadata/cache/labels.
+	KindRunnerEvent = "runner.event"
+	// KindRunLog wakes live WatchEvents / Connect subscribers tailing incremental
+	// logs for Target (<run_id>). Payload stays compact; peer replicas read new
+	// log chunks from durable storage.
+	KindRunLog = "run.log"
 	// KindCLIReleaseReady broadcasts a newly published gs CLI release tag
 	// (Target) so every replica pushes CliUpdateAvailable to connected runners
 	// and wakes detached doorbell runners without per-runner polling.

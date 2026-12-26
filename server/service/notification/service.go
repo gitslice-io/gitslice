@@ -26,6 +26,11 @@ type ActionItemProvider interface {
 // account-level read authorization.
 type AutomationFolderReadAuthorizer func(ctx context.Context, subjectID, account, folder string) error
 
+// AccountRunnersProvider fetches authorized, enriched runner records for an
+// account so WatchEvents can populate WatchEvent.runner without extra client
+// round-trips. When nil, watch sessions fall back to Agents.ListDaemonsForAccounts.
+type AccountRunnersProvider func(ctx context.Context, subjectID, account string) ([]*corev1.AgentDaemon, error)
+
 // Service implements gitslice.core.v1.NotificationService, unifying persisted
 // activity notifications with live actionable items (pending agent claims and
 // organization invitations) and real-time event streaming.
@@ -36,8 +41,10 @@ type Service struct {
 	Checks                        storage.CheckStore
 	Automations                   storage.AutomationStore
 	Notifications                 storage.NotificationStore
+	Agents                        storage.AgentStore
 	ActionItems                   ActionItemProvider
 	AuthorizeAutomationFolderRead AutomationFolderReadAuthorizer
+	ListAccountRunners            AccountRunnersProvider
 	AutomationRunProto            func(storage.AutomationRun) *corev1.AutomationRun
 	Watch                         *WatchHub
 }

@@ -24,7 +24,7 @@ var File_proto_core_v1_agent_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x19proto/core/v1/agent.proto\x12\x10gitslice.core.v1\x1a\x1aproto/core/v1/runner.proto2\xde\x05\n" +
+	"\x19proto/core/v1/agent.proto\x12\x10gitslice.core.v1\x1a\x1aproto/core/v1/runner.proto\x1a proto/core/v1/runner_types.proto2\xde\x05\n" +
 	"\fAgentService\x12O\n" +
 	"\aConnect\x12\x1f.gitslice.core.v1.DaemonMessage\x1a\x1f.gitslice.core.v1.ServerMessage(\x010\x01\x12Z\n" +
 	"\vStandbyPoll\x12$.gitslice.core.v1.StandbyPollRequest\x1a%.gitslice.core.v1.StandbyPollResponse\x12Z\n" +
@@ -80,6 +80,7 @@ func file_proto_core_v1_agent_proto_init() {
 		return
 	}
 	file_proto_core_v1_runner_proto_init()
+	file_proto_core_v1_runner_types_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

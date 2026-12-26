@@ -59,6 +59,7 @@ func (s *RunnerService) StandbyPoll(ctx context.Context, req *corev1.StandbyPoll
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyRunnerIfChanged(ctx, daemon)
 	pending := false
 	if s.Checks != nil {
 		// Queued runs this process may claim, or runs it already holds

@@ -469,3 +469,278 @@ ready:
 		}
 	}
 }
+
+func TestWatchEventsCrossReplicaSliceRunnerAndLogs(t *testing.T) {
+	mem := memory.New()
+	mem.AddPersonalAccount("user_alice", "alice")
+	mem.AddAccountRole("user_alice", "acme", "owner")
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "svc"}
+	mem.PutSlice(sliceRef, []string{"/acme/svc"}, "private")
+
+	net := clusterbus.NewMemoryNetwork()
+	busA := &notifyingBus{Bus: net.Node("pod-a"), subscribed: make(chan struct{})}
+	busB := &notifyingBus{Bus: net.Node("pod-b"), subscribed: make(chan struct{})}
+
+	baseStores := Stores{
+		Auth:          mem.Auth,
+		Blobs:         mem.Blobs,
+		Changesets:    mem.Changesets,
+		Repository:    mem.Repository,
+		Slices:        mem.Slices,
+		Agents:        mem.Agents,
+		Checks:        mem.Checks,
+		Automations:   mem.Automations,
+		Notifications: mem.Notifications,
+	}
+	podA := New(baseStores, mem.Objects, nil, Options{ClusterBus: busA})
+	podB := New(baseStores, mem.Objects, nil, Options{ClusterBus: busB})
+
+	busCtx, cancelBus := context.WithCancel(context.Background())
+	defer cancelBus()
+	go podA.Runner.runClusterBus(busCtx)
+	go podB.Runner.runClusterBus(busCtx)
+	<-busA.subscribed
+	<-busB.subscribed
+
+	alice := subjectCtx("user_alice")
+	headCommit := commitSliceFile(t, alice, podA, mem, sliceRef, "/acme/svc/main.go", "package main\n")
+	cs, ps := createStandaloneChangesetWithPatchsetForSlice(t, alice, podA, sliceRef, headCommit, "cross-replica live", "/acme/svc/main.go", "package main // v2\n")
+	checkRun, err := podB.Check.Checks.CreateCheckRun(alice, storage.CheckRunInput{
+		ChangesetID: cs.GetId(),
+		PatchsetID:  ps.GetId(),
+		CheckName:   "svc/build",
+		Status:      "running",
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckRun: %v", err)
+	}
+
+	watchCtx, cancelWatch := context.WithCancel(alice)
+	defer cancelWatch()
+	stream := &fakeWatchStream{ctx: watchCtx, events: make(chan *corev1.WatchEvent, 32)}
+	done := make(chan error, 1)
+	go func() {
+		done <- podA.Notification.WatchEvents(&corev1.WatchEventsRequest{
+			SliceRefs:       []*corev1.SliceRef{sliceRef},
+			AccountRunners:  []string{"acme"},
+			LogRunIds:       []string{checkRun.GetId()},
+			IncludeSnapshot: true,
+		}, stream)
+	}()
+
+	waitFor := func(desc string, match func(*corev1.WatchEvent) bool) *corev1.WatchEvent {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case ev := <-stream.events:
+				if match(ev) {
+					return ev
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s", desc)
+			}
+		}
+	}
+
+	waitFor("podA snapshot", func(ev *corev1.WatchEvent) bool { return ev.GetKind() == "snapshot" })
+
+	// 1. Slice event emitted on podB reaches podA via clusterbus.
+	podB.watch.NotifySlice(alice, "acme", "svc", "issue.updated", "issue_77")
+	evSlice := waitFor("cross-replica slice event", func(ev *corev1.WatchEvent) bool {
+		return ev.GetKind() == "issue.updated" && ev.GetEntityId() == "issue_77"
+	})
+	if evSlice.GetSlice().GetAccount() != "acme" || evSlice.GetSlice().GetSlice() != "svc" {
+		t.Fatalf("unexpected slice event: %+v", evSlice)
+	}
+
+	// 2. Runner registers on podB -> podA receives runner.updated with populated AgentDaemon.
+	runnerCtx, cancelRunner := context.WithCancel(alice)
+	defer cancelRunner()
+	connStream := &fakeConnectStream{
+		ctx:  runnerCtx,
+		recv: make(chan *corev1.DaemonMessage, 8),
+		sent: make(chan *corev1.ServerMessage, 16),
+	}
+	connDone := make(chan error, 1)
+	go func() {
+		connDone <- podB.Runner.Connect(connStream)
+	}()
+	// Register under a personal/administered account: alice's personal account is "alice",
+	// so also test runner event on acme via podB.watch.NotifyRunner after RegisterDaemon.
+	connStream.recv <- &corev1.DaemonMessage{
+		Payload: &corev1.DaemonMessage_Register{
+			Register: &corev1.RegisterDaemon{Name: "builder-1", Runtime: "automation", Version: "v0.6.0"},
+		},
+	}
+	regMsg := <-connStream.sent
+	if regMsg.GetRegistered().GetDaemonId() == "" {
+		t.Fatal("expected registered daemon_id")
+	}
+	acmeDaemon, err := mem.Agents.RegisterDaemon(alice, storage.AgentDaemonInput{
+		SubjectID: "user_alice",
+		Account:   "acme",
+		Name:      "acme-builder",
+		Runtime:   "automation",
+		Version:   "v0.6.0",
+	})
+	if err != nil {
+		t.Fatalf("RegisterDaemon acme: %v", err)
+	}
+	podB.watch.NotifyRunner(alice, "acme", acmeDaemon.GetId(), "runner.updated")
+	evRunner := waitFor("cross-replica runner.updated", func(ev *corev1.WatchEvent) bool {
+		return ev.GetKind() == "runner.updated" && ev.GetRunner().GetId() == acmeDaemon.GetId()
+	})
+	if evRunner.GetRunner().GetName() != "acme-builder" || evRunner.GetRunner().GetStatus() != "online" {
+		t.Fatalf("unexpected runner payload: %+v", evRunner.GetRunner())
+	}
+
+	// 3. Check run log written on podB reaches podA via clusterbus KindRunLog and tails storage.
+	if _, err := podB.Check.Checks.AppendCheckRunLog(alice, checkRun.GetId(), 1, "stdout", "building...\n"); err != nil {
+		t.Fatalf("AppendCheckRunLog: %v", err)
+	}
+	waitFor("cross-replica run.log", func(ev *corev1.WatchEvent) bool {
+		return ev.GetKind() == "run.log" && ev.GetRunId() == checkRun.GetId() && ev.GetLogOffset() == 1 && ev.GetLogChunk() == "building...\n"
+	})
+
+	cancelRunner()
+	<-connDone
+	cancelWatch()
+	if err := <-done; err != nil {
+		t.Fatalf("WatchEvents error: %v", err)
+	}
+}
+
+func TestRunnerConnectUnifiedSubscribeEventsTopicsAndAuthz(t *testing.T) {
+	mem := memory.New()
+	mem.AddPersonalAccount("user_alice", "alice")
+	mem.AddAccountRole("user_alice", "acme", "owner")
+	mem.AddPersonalAccount("user_outsider", "outsider")
+
+	aliceSlice := &corev1.SliceRef{Account: "acme", Slice: "app"}
+	mem.PutSlice(aliceSlice, []string{"/acme/app"}, "private")
+	outsiderSlice := &corev1.SliceRef{Account: "outsider", Slice: "priv"}
+	mem.PutSlice(outsiderSlice, []string{"/outsider/priv"}, "private")
+
+	h := New(Stores{
+		Auth:          mem.Auth,
+		Blobs:         mem.Blobs,
+		Changesets:    mem.Changesets,
+		Repository:    mem.Repository,
+		Slices:        mem.Slices,
+		Agents:        mem.Agents,
+		Checks:        mem.Checks,
+		Automations:   mem.Automations,
+		Notifications: mem.Notifications,
+	}, mem.Objects, nil)
+
+	alice := subjectCtx("user_alice")
+	runs, err := h.Automation.Automations.CreateAutomationRuns(alice, []storage.AutomationRun{{
+		Account:      "acme",
+		AutomationID: "ci",
+		Folder:       "/acme/app",
+		Action:       "bash",
+		EventID:      "ev_connect_sub",
+		EventKind:    "push",
+		Status:       storage.AutomationRunRunning,
+	}})
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("CreateAutomationRuns: %v", err)
+	}
+	runID := runs[0].ID
+
+	connCtx, cancelConn := context.WithCancel(alice)
+	defer cancelConn()
+	connStream := &fakeConnectStream{
+		ctx:  connCtx,
+		recv: make(chan *corev1.DaemonMessage, 8),
+		sent: make(chan *corev1.ServerMessage, 32),
+	}
+	connDone := make(chan error, 1)
+	go func() {
+		connDone <- h.Runner.Connect(connStream)
+	}()
+
+	connStream.recv <- &corev1.DaemonMessage{
+		Payload: &corev1.DaemonMessage_Register{
+			Register: &corev1.RegisterDaemon{Name: "events-listener", Runtime: "events", Version: "v0.6.0"},
+		},
+	}
+	regMsg := <-connStream.sent
+	if regMsg.GetRegistered().GetDaemonId() == "" {
+		t.Fatal("expected daemon_id")
+	}
+
+	// Subscribe to both authorized (acme/app, alice runners, runID) and unauthorized (outsider/priv, outsider runners).
+	connStream.recv <- &corev1.DaemonMessage{
+		Payload: &corev1.DaemonMessage_SubscribeEvents{
+			SubscribeEvents: &corev1.SubscribeEvents{
+				SliceRefs:      []*corev1.SliceRef{aliceSlice, outsiderSlice},
+				AccountRunners: []string{"alice", "outsider"},
+				LogRunIds:      []string{runID},
+			},
+		},
+	}
+
+	waitEvent := func(desc string, match func(*corev1.WatchEvent) bool) *corev1.WatchEvent {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case msg := <-connStream.sent:
+				ev := msg.GetEventNotice()
+				if ev == nil {
+					continue
+				}
+				if ev.GetAccount() == "outsider" || ev.GetSlice().GetAccount() == "outsider" {
+					t.Fatalf("SECURITY VIOLATION: received unauthorized outsider event over Connect: %+v", ev)
+				}
+				if match(ev) {
+					return ev
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s", desc)
+			}
+		}
+	}
+
+	// Initial snapshot includes alice's connected events-listener daemon.
+	waitEvent("alice runner snapshot", func(ev *corev1.WatchEvent) bool {
+		return ev.GetKind() == "runner.updated" && ev.GetRunner().GetName() == "events-listener"
+	})
+	waitEvent("snapshot marker", func(ev *corev1.WatchEvent) bool { return ev.GetKind() == "snapshot" })
+
+	// Emit both unauthorized outsider slice/runner events and authorized alice events.
+	h.watch.NotifySlice(alice, "outsider", "priv", "issue.updated", "secret_1")
+	h.watch.NotifyRunner(alice, "outsider", "daemon_secret", "runner.updated")
+	h.watch.NotifySlice(alice, "acme", "app", "release.updated", "rel_1")
+	if _, err := h.Automation.Automations.AppendAutomationRunLog(alice, runID, "stdout", "step ok\n"); err != nil {
+		t.Fatalf("AppendAutomationRunLog: %v", err)
+	}
+
+	var sawRelease, sawLog bool
+	deadline := time.After(3 * time.Second)
+	for !sawRelease || !sawLog {
+		select {
+		case msg := <-connStream.sent:
+			ev := msg.GetEventNotice()
+			if ev == nil {
+				continue
+			}
+			if ev.GetAccount() == "outsider" || ev.GetSlice().GetAccount() == "outsider" {
+				t.Fatalf("SECURITY VIOLATION: received unauthorized outsider event over Connect: %+v", ev)
+			}
+			if ev.GetKind() == "release.updated" && ev.GetEntityId() == "rel_1" {
+				sawRelease = true
+			}
+			if ev.GetKind() == "run.log" && ev.GetRunId() == runID && ev.GetLogChunk() == "step ok\n" {
+				sawLog = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for authorized Connect events: sawRelease=%v sawLog=%v", sawRelease, sawLog)
+		}
+	}
+
+	cancelConn()
+	<-connDone
+}

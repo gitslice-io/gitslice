@@ -3,6 +3,7 @@ syntax = "proto3";
 package gitslice.core.v1;
 
 import "proto/core/v1/runner.proto";
+import "proto/core/v1/runner_types.proto";
 
 option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 

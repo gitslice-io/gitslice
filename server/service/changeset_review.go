@@ -51,6 +51,8 @@ func (s *ChangesetService) CreateReviewThread(ctx context.Context, req *corev1.C
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyChangesetEntity(ctx, cs, "review.updated")
+	s.notifyChangesetSlice(ctx, cs, "review.updated", cs.GetId())
 	if err := s.resolveReviewThreadUsers(ctx, th); err != nil {
 		return nil, grpcError(err)
 	}
@@ -78,6 +80,8 @@ func (s *ChangesetService) ReplyReviewThread(ctx context.Context, req *corev1.Re
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyChangesetEntity(ctx, cs, "review.updated")
+	s.notifyChangesetSlice(ctx, cs, "review.updated", cs.GetId())
 	if err := s.resolveReviewCommentUsers(ctx, comment); err != nil {
 		return nil, grpcError(err)
 	}
@@ -119,6 +123,8 @@ func (s *ChangesetService) SetReviewThreadStatus(ctx context.Context, req *corev
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyChangesetEntity(ctx, cs, "review.updated")
+	s.notifyChangesetSlice(ctx, cs, "review.updated", cs.GetId())
 	if err := s.resolveReviewThreadUsers(ctx, th); err != nil {
 		return nil, grpcError(err)
 	}
@@ -154,6 +160,8 @@ func (s *ChangesetService) SubmitChangesetReview(ctx context.Context, req *corev
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyChangesetEntity(ctx, cs, "review.updated")
+	s.notifyChangesetSlice(ctx, cs, "review.updated", cs.GetId())
 	if err := s.resolveChangesetReviewUsers(ctx, rev); err != nil {
 		return nil, grpcError(err)
 	}

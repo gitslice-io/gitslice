@@ -272,3 +272,79 @@ func TestConnectAnonymousFallbackRateLimiting(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectWatchEventsStreamingHeadersAndCORS(t *testing.T) {
+	mem := memory.New()
+	mem.AddPersonalAccount("user_alice", "alice")
+	mem.AddAccountRole("user_alice", "acme", "owner")
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "app"}
+	mem.PutSlice(sliceRef, []string{"/acme/app"}, "private")
+
+	handlers := service.New(service.Stores{
+		Auth:          mem.Auth,
+		Blobs:         mem.Blobs,
+		Changesets:    mem.Changesets,
+		Repository:    mem.Repository,
+		Slices:        mem.Slices,
+		Agents:        mem.Agents,
+		Checks:        mem.Checks,
+		Notifications: mem.Notifications,
+	}, mem.Objects, nil)
+
+	cfg := Config{RateLimit: RateLimitConfig{Disabled: true}}
+	resolve := func(_ context.Context, _ string) (*authctx.Principal, error) {
+		return userPrincipal("user_alice"), nil
+	}
+	api := NewPrincipalConnectHandler(resolve, handlers, cfg)
+	srv := httptest.NewServer(NewHTTPHandler(api, nil, "https://gitslice.io", cfg))
+	t.Cleanup(srv.Close)
+
+	// Verify CORS preflight allows Connect streaming encoding headers.
+	preReq, err := http.NewRequest(http.MethodOptions, srv.URL+corev1connect.NotificationServiceWatchEventsProcedure, nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	preReq.Header.Set("Origin", "https://gitslice.io")
+	preReq.Header.Set("Access-Control-Request-Method", http.MethodPost)
+	preResp, err := srv.Client().Do(preReq)
+	if err != nil {
+		t.Fatalf("OPTIONS WatchEvents: %v", err)
+	}
+	preResp.Body.Close()
+	allowHeaders := preResp.Header.Get("Access-Control-Allow-Headers")
+	for _, want := range []string{"connect-accept-encoding", "connect-content-encoding", "connect-protocol-version"} {
+		if !headerListContains(allowHeaders, want) {
+			t.Fatalf("Access-Control-Allow-Headers = %q, missing %q", allowHeaders, want)
+		}
+	}
+
+	// Open Connect WatchEvents stream and verify proxy-buffering headers and snapshot delivery.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := corev1connect.NewNotificationServiceClient(srv.Client(), srv.URL)
+	req := connect.NewRequest(&corev1.WatchEventsRequest{
+		SliceRefs:       []*corev1.SliceRef{sliceRef},
+		IncludeSnapshot: true,
+	})
+	req.Header().Set("Authorization", "Bearer tok_alice")
+	req.Header().Set("Origin", "https://gitslice.io")
+	stream, err := client.WatchEvents(ctx, req)
+	if err != nil {
+		t.Fatalf("WatchEvents: %v", err)
+	}
+	defer stream.Close()
+	if !stream.Receive() {
+		t.Fatalf("WatchEvents Receive failed: %v", stream.Err())
+	}
+	if got := stream.ResponseHeader().Get("X-Accel-Buffering"); got != "no" {
+		t.Fatalf("X-Accel-Buffering = %q, want no", got)
+	}
+	if got := stream.ResponseHeader().Get("Cache-Control"); got != "no-cache, no-transform" {
+		t.Fatalf("Cache-Control = %q, want no-cache, no-transform", got)
+	}
+	ev := stream.Msg()
+	if ev.GetKind() != "snapshot" || ev.GetCursor() == "" {
+		t.Fatalf("first event = %+v, want snapshot with non-empty cursor", ev)
+	}
+	cancel()
+}

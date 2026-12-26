@@ -144,7 +144,9 @@ func (s *AutomationRunService) ServeCallbackHTTP(w http.ResponseWriter, r *http.
 			http.Error(w, "details_url must be an https URL", http.StatusBadRequest)
 			return
 		}
-		_ = s.Automations.SetAutomationRunDetailsURL(r.Context(), run.ID, parsed.String())
+		if err := s.Automations.SetAutomationRunDetailsURL(r.Context(), run.ID, parsed.String()); err == nil {
+			s.notifyRunSlice(r.Context(), *run)
+		}
 	}
 
 	for k, v := range payload.Outputs {
@@ -192,6 +194,7 @@ func (s *AutomationRunService) ServeCallbackHTTP(w http.ResponseWriter, r *http.
 			return
 		}
 		statusOut = updated.Status
+		s.notifyRunSlice(r.Context(), *updated)
 		s.Engine.OnRunFinished(r.Context(), *updated)
 	}
 

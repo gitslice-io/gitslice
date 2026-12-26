@@ -112,6 +112,7 @@ func (q *LandQueue) Enqueue(ctx context.Context, req LandRequest) (LandEntry, er
 		snap := q.snapshotLocked(rec)
 		wakeLane(lane)
 		q.mu.Unlock()
+		q.notifyEntryChanged(ctx, snap)
 		return snap, nil
 	}
 	q.mu.Unlock()
@@ -129,6 +130,7 @@ func (q *LandQueue) Enqueue(ctx context.Context, req LandRequest) (LandEntry, er
 	if rec.entry.State.IsTerminal() {
 		snap := q.snapshotLocked(rec)
 		q.mu.Unlock()
+		q.notifyEntryChanged(ctx, snap)
 		return snap, nil
 	}
 	if q.closed {
@@ -144,6 +146,7 @@ func (q *LandQueue) Enqueue(ctx context.Context, req LandRequest) (LandEntry, er
 	snap := q.snapshotLocked(rec)
 	wakeLane(lane)
 	q.mu.Unlock()
+	q.notifyEntryChanged(ctx, snap)
 	return snap, nil
 }
 
@@ -224,6 +227,7 @@ func (q *LandQueue) CancelContext(ctx context.Context, changesetID string) (Land
 	if err := q.cfg.Store.UpsertLandQueueEntry(ctx, toStorageLandQueueEntry(se)); err != nil {
 		return LandEntry{}, err
 	}
+	q.notifyEntryChanged(ctx, se)
 	return se, nil
 }
 

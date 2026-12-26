@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -70,5 +71,18 @@ func (c *changesetCore) closeFixedIssuesOnSubmit(ctx context.Context, cs *corev1
 	if c == nil || c.Issues == nil || cs == nil {
 		return
 	}
-	_, _ = c.Issues.CloseFixedIssuesForChangeset(ctx, cs.GetId(), actorSubjectID)
+	closed, err := c.Issues.CloseFixedIssuesForChangeset(ctx, cs.GetId(), actorSubjectID)
+	if err != nil || c.watch == nil {
+		return
+	}
+	for _, iss := range closed {
+		if iss == nil || iss.GetSlice() == nil {
+			continue
+		}
+		entityID := strings.TrimSpace(iss.GetId())
+		if iss.GetNumber() > 0 {
+			entityID = strconv.FormatInt(iss.GetNumber(), 10)
+		}
+		c.watch.NotifySlice(ctx, iss.GetSlice().GetAccount(), iss.GetSlice().GetSlice(), "issue.updated", entityID)
+	}
 }

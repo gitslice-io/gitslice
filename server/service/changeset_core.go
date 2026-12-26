@@ -13,6 +13,7 @@ import (
 	"gitslice.io/gitslice/server/gitmirror"
 	"gitslice.io/gitslice/server/internal/analytics"
 	"gitslice.io/gitslice/server/internal/automations"
+	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc/codes"
@@ -43,8 +44,26 @@ type changesetCore struct {
 	mergeLocks      keylock.Locker
 	diffFlight      singleflight.Group
 	landQueue       *ServiceLandQueue
+	watch           *notification.WatchHub
 	Leases          storage.LeaseCoordinator
 	NodeID          string
+}
+
+func (c *changesetCore) notifyChangesetSlice(ctx context.Context, cs *corev1.Changeset, kind, entityID string) {
+	if c == nil || c.watch == nil || cs == nil || cs.GetAuthoringSlice() == nil {
+		return
+	}
+	if strings.TrimSpace(entityID) == "" {
+		entityID = cs.GetId()
+	}
+	c.watch.NotifySlice(ctx, cs.GetAuthoringSlice().GetAccount(), cs.GetAuthoringSlice().GetSlice(), kind, entityID)
+}
+
+func (c *changesetCore) notifyChangesetEntity(ctx context.Context, cs *corev1.Changeset, kind string) {
+	if c == nil || c.watch == nil || cs == nil {
+		return
+	}
+	c.watch.NotifyChangeset(ctx, cs.GetId(), kind)
 }
 
 // requireNotFollowerProtected blocks direct submission onto the default target

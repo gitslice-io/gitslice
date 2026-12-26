@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +58,112 @@ type RunnerService struct {
 
 	standbyMu      sync.Mutex
 	standbyDaemons map[string]standbyDaemonState
+
+	runnerNotifyMu    sync.Mutex
+	runnerNotifyState map[string]runnerNotifyRecord
+}
+
+type runnerNotifyRecord struct {
+	fingerprint string
+	lastEmitAt  time.Time
+}
+
+const runnerHeartbeatNotifyThrottle = 30 * time.Second
+
+func runnerStateFingerprint(d *corev1.AgentDaemon) string {
+	if d == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(d.GetStatus()))
+	b.WriteByte('|')
+	b.WriteString(strings.TrimSpace(d.GetVersion()))
+	b.WriteByte('|')
+	b.WriteString(strings.TrimSpace(d.GetDisplayName()))
+	b.WriteByte('|')
+	b.WriteString(strings.Join(d.GetLabels(), ","))
+	if m := d.GetMetadata(); m != nil {
+		fmt.Fprintf(&b, "|%s|%s|%s|%d|%d|%d|%t|%d|%s|%s|%s",
+			m.GetOs(), m.GetArch(), m.GetOsVersion(),
+			m.GetCpuCores(), m.GetMemoryBytes(),
+			m.GetDiskFreeBytes()/(64<<20), // 64 MiB buckets avoid noisy per-poll churn
+			m.GetAllowHostExec(), m.GetCheckConcurrency(),
+			strings.Join(m.GetContainerRuntimes(), ","),
+			strings.Join(m.GetLabels(), ","),
+			strings.Join(m.GetAgentHarnesses(), ","),
+		)
+		fmt.Fprintf(&b, "|%s|%d|%d|%d|%d",
+			m.GetAgentSandbox(),
+			m.GetCheckCacheMaxBytes(), m.GetCheckCacheUsedBytes(),
+			m.GetBuilderCacheMaxBytes(), m.GetBuilderCacheUsedBytes(),
+		)
+	}
+	return b.String()
+}
+
+// notifyRunnerUpdated fans out a "runner.updated" WatchHub signal to the
+// runner's owning account and any account whose CI pool includes daemonID.
+func (s *RunnerService) notifyRunnerUpdated(ctx context.Context, account, daemonID string) {
+	if s == nil || s.watch == nil {
+		return
+	}
+	daemonID = strings.TrimSpace(daemonID)
+	if daemonID == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	seen := make(map[string]struct{}, 2)
+	emit := func(acct string) {
+		acct = strings.ToLower(strings.TrimSpace(acct))
+		if acct == "" {
+			return
+		}
+		if _, dup := seen[acct]; dup {
+			return
+		}
+		seen[acct] = struct{}{}
+		s.watch.NotifyRunner(ctx, acct, daemonID, "runner.updated")
+	}
+	if strings.TrimSpace(account) != "" {
+		emit(account)
+	} else if s.Agents != nil {
+		if d, err := s.Agents.GetDaemon(ctx, daemonID); err == nil && d != nil {
+			emit(d.GetAccount())
+		}
+	}
+	if s.Slices != nil {
+		if acctsByDaemon, err := s.Slices.ListAccountsByCIDaemon(ctx, []string{daemonID}); err == nil {
+			for _, acct := range acctsByDaemon[daemonID] {
+				emit(acct)
+			}
+		}
+	}
+}
+
+// notifyRunnerIfChanged emits "runner.updated" immediately when status, CLI
+// version, labels, or host/cache/slot metadata changed since the last emission
+// for daemon, or at most once per runnerHeartbeatNotifyThrottle otherwise.
+func (s *RunnerService) notifyRunnerIfChanged(ctx context.Context, daemon *corev1.AgentDaemon) {
+	if s == nil || s.watch == nil || daemon == nil || strings.TrimSpace(daemon.GetId()) == "" {
+		return
+	}
+	fp := runnerStateFingerprint(daemon)
+	now := time.Now()
+	s.runnerNotifyMu.Lock()
+	if s.runnerNotifyState == nil {
+		s.runnerNotifyState = make(map[string]runnerNotifyRecord)
+	}
+	prev, seen := s.runnerNotifyState[daemon.GetId()]
+	shouldEmit := !seen || prev.fingerprint != fp || now.Sub(prev.lastEmitAt) >= runnerHeartbeatNotifyThrottle
+	if shouldEmit {
+		s.runnerNotifyState[daemon.GetId()] = runnerNotifyRecord{fingerprint: fp, lastEmitAt: now}
+	}
+	s.runnerNotifyMu.Unlock()
+	if shouldEmit {
+		s.notifyRunnerUpdated(ctx, daemon.GetAccount(), daemon.GetId())
+	}
 }
 
 func (s *RunnerService) activityGate() *activity.Gate {

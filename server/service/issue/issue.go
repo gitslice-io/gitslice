@@ -27,6 +27,21 @@ type Service struct {
 	Slices storage.SliceStore
 	Agents storage.AgentStore
 	Issues storage.IssueStore
+	// OnSliceEvent is invoked best-effort after a durable issue mutation to
+	// fan out live slice-scoped events without coupling package issue to
+	// sibling domain services.
+	OnSliceEvent func(ctx context.Context, account, slice, kind, entityID string)
+}
+
+func (s *Service) notifyIssueUpdated(ctx context.Context, iss *corev1.Issue) {
+	if s == nil || s.OnSliceEvent == nil || iss == nil || iss.GetSlice() == nil {
+		return
+	}
+	entityID := strings.TrimSpace(iss.GetId())
+	if iss.GetNumber() > 0 {
+		entityID = strconv.FormatInt(iss.GetNumber(), 10)
+	}
+	s.OnSliceEvent(ctx, iss.GetSlice().GetAccount(), iss.GetSlice().GetSlice(), "issue.updated", entityID)
 }
 
 var (
@@ -100,6 +115,7 @@ func (s *Service) CreateIssue(ctx context.Context, req *corev1.CreateIssueReques
 	if err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	s.notifyIssueUpdated(ctx, iss)
 	if err := s.resolveIssueUsers(ctx, iss); err != nil {
 		return nil, svckit.GRPCError(err)
 	}
@@ -256,6 +272,7 @@ func (s *Service) UpdateIssue(ctx context.Context, req *corev1.UpdateIssueReques
 	if err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	s.notifyIssueUpdated(ctx, updated)
 	if err := s.resolveIssueUsers(ctx, updated); err != nil {
 		return nil, svckit.GRPCError(err)
 	}
@@ -279,6 +296,7 @@ func (s *Service) CreateIssueComment(ctx context.Context, req *corev1.CreateIssu
 	if err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	s.notifyIssueUpdated(ctx, iss)
 	if err := s.resolveIssueCommentUsers(ctx, comment); err != nil {
 		return nil, svckit.GRPCError(err)
 	}
@@ -338,6 +356,7 @@ func (s *Service) ClaimIssue(ctx context.Context, req *corev1.ClaimIssueRequest)
 	if err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	s.notifyIssueUpdated(ctx, claimed)
 	if err := s.resolveIssueUsers(ctx, claimed); err != nil {
 		return nil, svckit.GRPCError(err)
 	}
@@ -365,6 +384,7 @@ func (s *Service) RenewIssueClaim(ctx context.Context, req *corev1.RenewIssueCla
 	if err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	s.notifyIssueUpdated(ctx, renewed)
 	if err := s.resolveIssueUsers(ctx, renewed); err != nil {
 		return nil, svckit.GRPCError(err)
 	}
@@ -397,6 +417,7 @@ func (s *Service) ReleaseIssueClaim(ctx context.Context, req *corev1.ReleaseIssu
 	if err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	s.notifyIssueUpdated(ctx, released)
 	if err := s.resolveIssueUsers(ctx, released); err != nil {
 		return nil, svckit.GRPCError(err)
 	}

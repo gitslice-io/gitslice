@@ -518,6 +518,9 @@ func (s *RunnerService) handleCheckRunUpdate(ctx context.Context, daemonID strin
 			s.checkLogs.Publish(update.RunId, log)
 		}
 		if inserted {
+			if run.GetAutomationRunId() != "" && s.watch != nil {
+				s.watch.NotifyRunLog(ctx, run.GetAutomationRunId(), update.ClientSeq, update.LogChunk)
+			}
 			publishClusterSignal(ctx, s.bus, clusterbus.Signal{
 				Kind:   clusterbus.KindCheckLog,
 				Target: update.RunId,
@@ -540,8 +543,12 @@ func (s *RunnerService) handleCheckRunUpdate(ctx context.Context, daemonID strin
 		}
 		if model.IsTerminalCheckRunStatus(updated.GetStatus()) {
 			terminalRun = updated
-		} else if run.Status == "queued" && updated.GetStatus() == "running" && run.GetAutomationRunId() != "" && s.dispatcher != nil && s.dispatcher.Engine != nil {
-			s.dispatcher.Engine.StartCheckExecution(ctx, run.GetAutomationRunId())
+			s.notifyRunnerUpdated(ctx, "", daemonID)
+		} else if run.Status != updated.GetStatus() && updated.GetStatus() == "running" {
+			s.notifyRunnerUpdated(ctx, "", daemonID)
+			if run.Status == "queued" && run.GetAutomationRunId() != "" && s.dispatcher != nil && s.dispatcher.Engine != nil {
+				s.dispatcher.Engine.StartCheckExecution(ctx, run.GetAutomationRunId())
+			}
 		}
 		if s.checkLogs != nil {
 			s.checkLogs.Publish(update.RunId, nil)
@@ -564,6 +571,7 @@ func (s *RunnerService) handleCheckRunUpdate(ctx context.Context, daemonID strin
 			return
 		}
 		terminalRun = updated
+		s.notifyRunnerUpdated(ctx, "", daemonID)
 		if s.checkLogs != nil {
 			s.checkLogs.Publish(update.RunId, nil)
 		}

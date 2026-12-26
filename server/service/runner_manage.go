@@ -209,6 +209,10 @@ func (s *RunnerService) ExposeRunner(ctx context.Context, req *corev1.ExposeDaem
 	if err := s.Agents.ExposeDaemon(ctx, daemon.Id, slice.Id, subjectID); err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyRunnerUpdated(ctx, daemon.GetAccount(), daemon.GetId())
+	if slice != nil && slice.GetRef() != nil && !strings.EqualFold(slice.GetRef().GetAccount(), daemon.GetAccount()) {
+		s.notifyRunnerUpdated(ctx, slice.GetRef().GetAccount(), daemon.GetId())
+	}
 	return s.daemonForManager(ctx, subjectID, daemon, mine)
 }
 
@@ -233,6 +237,10 @@ func (s *RunnerService) UnexposeRunner(ctx context.Context, req *corev1.Unexpose
 	}
 	if err := s.Agents.UnexposeDaemon(ctx, daemon.Id, slice.Id); err != nil {
 		return nil, grpcError(err)
+	}
+	s.notifyRunnerUpdated(ctx, daemon.GetAccount(), daemon.GetId())
+	if slice != nil && slice.GetRef() != nil && !strings.EqualFold(slice.GetRef().GetAccount(), daemon.GetAccount()) {
+		s.notifyRunnerUpdated(ctx, slice.GetRef().GetAccount(), daemon.GetId())
 	}
 	return s.daemonForManager(ctx, subjectID, daemon, mine)
 }
@@ -287,6 +295,7 @@ func (s *RunnerService) SetRunnerLabels(ctx context.Context, req *corev1.SetDaem
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyRunnerUpdated(ctx, updated.GetAccount(), updated.GetId())
 	return s.daemonForManager(ctx, subjectID, updated, mine)
 }
 
@@ -350,6 +359,7 @@ func (s *RunnerService) RenameRunner(ctx context.Context, req *corev1.RenameDaem
 	case err != nil:
 		return nil, grpcError(err)
 	}
+	s.notifyRunnerUpdated(ctx, renamed.GetAccount(), renamed.GetId())
 	return s.daemonForManager(ctx, subjectID, renamed, mine)
 }
 

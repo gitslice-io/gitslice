@@ -1,0 +1,103 @@
+syntax = "proto3";
+
+package gitslice.core.v1;
+
+import "proto/core/v1/common.proto";
+
+option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
+
+message AgentDaemon {
+  string id = 1;
+  string account = 2;
+  string name = 3;
+  string runtime = 4; // e.g. "automation", "ci", or "runner"
+  string version = 5;
+  string status = 6; // "online" | "offline"
+  string last_seen_at = 7;
+  string created_at = 8;
+  // display_name is what RenameDaemon set, "" if never renamed. Show
+  // display_name when set, else name.
+  string display_name = 9;
+  // ci_slices are the slices that use this daemon as their CI daemon, among
+  // those the caller can read.
+  repeated SliceRef ci_slices = 10;
+  // mine is true when the caller registered the daemon.
+  bool mine = 11;
+  // manageable is true when the caller may rename the daemon and choose which
+  // slices it is exposed to: they registered it, or own or administer its
+  // account.
+  bool manageable = 13;
+  // exposed_to are the slices the daemon is exposed to, among those the caller
+  // can read. Only filled in for daemons the caller manages.
+  repeated SliceRef exposed_to = 12;
+  // ci_accounts are the accounts that use this daemon in their account-level
+  // CI runner pool, among accounts the caller can read.
+  repeated string ci_accounts = 14;
+  // metadata holds the machine specs, OS version, container runtimes, and
+  // CLI-reported labels from the runner.
+  RunnerMetadata metadata = 15;
+  // labels are server-managed purpose labels set via SetDaemonLabels (trusted
+  // for automation routing).
+  repeated string labels = 16;
+  // groups are the @account/group handles this runner's identity belongs to,
+  // among accounts the caller can read.
+  repeated string groups = 17;
+  // stats_24h summarizes check run activity for this runner over the last 24 hours.
+  RunnerStatsSummary stats_24h = 18;
+}
+
+// RunnerMetadata describes the machine specs, OS, capabilities, and labels
+// reported by a runner (`gs runner start` or `gs runner poll`).
+message RunnerMetadata {
+  string os = 1; // e.g. "darwin", "linux", "windows"
+  string arch = 2; // e.g. "arm64", "amd64"
+  string os_version = 3; // e.g. "macOS 15.3", "Ubuntu 24.04.2 LTS"
+  int32 cpu_cores = 4;
+  string cpu_model = 5;
+  int64 memory_bytes = 6;
+  int64 disk_free_bytes = 7;
+  repeated string container_runtimes = 8;
+  bool allow_host_exec = 9;
+  int32 check_concurrency = 10;
+  repeated string labels = 11;
+  string hostname = 12;
+  int64 uptime_seconds = 13;
+  // agent_harnesses lists local agent CLIs this runner opts in to executing
+  // (e.g. "claude", "codex", "opencode", "agy", "custom"). Empty means this
+  // runner never claims action.agent jobs.
+  repeated string agent_harnesses = 14;
+  // agent_sandbox reports the agent execution sandbox mode ("host" or "container").
+  string agent_sandbox = 15;
+  // check_cache_max_bytes is the configured check-cache byte cap
+  // (0 means unlimited/off; unset means unreported by an older runner).
+  optional int64 check_cache_max_bytes = 16;
+  // check_cache_used_bytes is the current regular-file bytes under the
+  // runner's check-cache directory (unset when unreported).
+  optional int64 check_cache_used_bytes = 17;
+  // builder_cache_max_bytes is the configured container builder cache byte cap
+  // (0 means unlimited/off; unset means unreported by an older runner).
+  optional int64 builder_cache_max_bytes = 18;
+  // builder_cache_used_bytes is the current container builder cache usage in
+  // bytes (unset when unavailable or unreported).
+  optional int64 builder_cache_used_bytes = 19;
+}
+
+message RunnerStatsSummary {
+  int32 total_runs = 1;
+  int32 passed_runs = 2;
+  int32 failed_runs = 3;
+  int32 errored_runs = 4;
+  int32 canceled_runs = 5;
+  int32 running_runs = 6;
+  int32 queued_runs = 7;
+  int64 queue_p50_ms = 8;
+  int64 queue_p95_ms = 9;
+  int64 queue_mean_ms = 10;
+  int64 run_p50_ms = 11;
+  int64 run_p95_ms = 12;
+  int64 run_mean_ms = 13;
+  int64 total_p50_ms = 14;
+  int64 total_p95_ms = 15;
+  int64 total_mean_ms = 16;
+  int64 total_exec_ms = 17;
+}

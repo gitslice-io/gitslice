@@ -62,6 +62,16 @@ func withNonStreamingDeadlines(next http.Handler, readTimeout, writeTimeout time
 	})
 }
 
+func withStreamingHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if streamingProcedures[r.URL.Path] || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") {
+			w.Header().Set("X-Accel-Buffering", "no")
+			w.Header().Set("Cache-Control", "no-cache, no-transform")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func isStreamingHTTPRequest(r *http.Request) bool {
 	if strings.HasPrefix(r.URL.Path, "/git/") {
 		return true

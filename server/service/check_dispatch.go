@@ -18,6 +18,7 @@ import (
 	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/clusterbus"
 	"gitslice.io/gitslice/server/internal/runnerhub"
+	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -36,6 +37,7 @@ type checkDispatcher struct {
 
 	hub        *runnerhub.Hub
 	bus        clusterbus.Bus
+	watch      *notification.WatchHub
 	serverAddr string
 
 	// wake tells a daemon waiting on standby that queued check runs are
@@ -116,6 +118,7 @@ func (d *checkDispatcher) sendChecksForTargets(ctx context.Context, cs *corev1.C
 		if _, ok := seenHandOut[daemonID]; !ok {
 			seenHandOut[daemonID] = struct{}{}
 			handOutOrder = append(handOutOrder, daemonID)
+			d.notifyRunnerJobActivity(ctx, slice.GetRef().GetAccount(), daemonID)
 		}
 	}
 	unlockAssign()
@@ -661,6 +664,46 @@ func (d *checkDispatcher) cancelOpenCheckRunsBeforePatchset(ctx context.Context,
 	}
 }
 
+func (d *checkDispatcher) notifyRunnerJobActivity(ctx context.Context, account, daemonID string) {
+	if d == nil || d.watch == nil {
+		return
+	}
+	daemonID = strings.TrimSpace(daemonID)
+	if daemonID == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	seen := make(map[string]struct{}, 2)
+	emit := func(acct string) {
+		acct = strings.ToLower(strings.TrimSpace(acct))
+		if acct == "" {
+			return
+		}
+		if _, dup := seen[acct]; dup {
+			return
+		}
+		seen[acct] = struct{}{}
+		d.watch.NotifyRunner(ctx, acct, daemonID, "runner.updated")
+	}
+	if strings.TrimSpace(account) != "" {
+		emit(account)
+	}
+	if d.Agents != nil {
+		if dm, err := d.Agents.GetDaemon(ctx, daemonID); err == nil && dm != nil {
+			emit(dm.GetAccount())
+		}
+	}
+	if d.Slices != nil {
+		if acctsByDaemon, err := d.Slices.ListAccountsByCIDaemon(ctx, []string{daemonID}); err == nil {
+			for _, acct := range acctsByDaemon[daemonID] {
+				emit(acct)
+			}
+		}
+	}
+}
+
 func (d *checkDispatcher) cancelCheckRun(run *corev1.CheckRun) {
 	if d == nil || d.hub == nil || run == nil || strings.TrimSpace(run.GetDaemonId()) == "" || strings.TrimSpace(run.GetId()) == "" {
 		return
@@ -682,6 +725,7 @@ func (d *checkDispatcher) cancelCheckRun(run *corev1.CheckRun) {
 		Kind:   clusterbus.KindCheckLog,
 		Target: runID,
 	})
+	d.notifyRunnerJobActivity(context.Background(), "", daemonID)
 }
 
 func (d *checkDispatcher) rerunCheck(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, prior *corev1.CheckRun) (*corev1.CheckRun, error) {
@@ -720,6 +764,7 @@ func (d *checkDispatcher) rerunCheck(ctx context.Context, cs *corev1.Changeset, 
 			if err != nil {
 				return nil, err
 			}
+			d.notifyRunnerJobActivity(ctx, slice.GetRef().GetAccount(), daemonID)
 			d.handOut(ctx, daemonID)
 			return run, nil
 		}
@@ -750,6 +795,7 @@ func (d *checkDispatcher) rerunCheck(ctx context.Context, cs *corev1.Changeset, 
 			if err != nil {
 				return nil, err
 			}
+			d.notifyRunnerJobActivity(ctx, slice.GetRef().GetAccount(), daemonID)
 			d.handOut(ctx, daemonID)
 			return run, nil
 		}

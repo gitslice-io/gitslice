@@ -88,6 +88,7 @@ func (s *ChangesetService) CreateChangeset(ctx context.Context, req *corev1.Crea
 		releaseQuota()
 		return nil, grpcError(err)
 	}
+	s.notifyChangesetSlice(ctx, cs, "changeset.updated", cs.GetId())
 	s.syncChangesetIssueLinks(ctx, slice.GetId(), cs)
 	s.populateLinkedIssues(ctx, subjectID, cs)
 	s.recordAutomationRunChangeset(ctx, cs.GetId())
@@ -546,6 +547,8 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 	}
 	if emitSubmitted {
 		s.emitChangesetSubmitted(ctx, cs, subjectID)
+	} else {
+		s.notifyChangesetSlice(ctx, cs, "changeset.updated", cs.GetId())
 	}
 	return res, nil
 }
@@ -568,6 +571,7 @@ func (c *changesetCore) emitChangesetSubmitted(ctx context.Context, cs *corev1.C
 	})
 	notifyChangesetSubmitted(ctx, c.Auth, c.Notifications, cs, submitterSubjectID)
 	c.closeFixedIssuesOnSubmit(ctx, cs, submitterSubjectID)
+	c.notifyChangesetSlice(ctx, cs, "changeset.updated", cs.GetId())
 }
 
 // NotifyExternalSubmitted emits landing side effects (analytics, in-app
@@ -581,6 +585,7 @@ func (s *ChangesetService) NotifyExternalSubmitted(ctx context.Context, changese
 	if err != nil || cs == nil {
 		return
 	}
+	s.notifyChangesetEntity(ctx, cs, "changeset.updated")
 	s.emitChangesetSubmitted(ctx, cs, "")
 }
 
@@ -602,6 +607,8 @@ func (s *ChangesetService) UpdateChangesetInfo(ctx context.Context, req *corev1.
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyChangesetEntity(ctx, updated, "changeset.updated")
+	s.notifyChangesetSlice(ctx, updated, "changeset.updated", updated.GetId())
 	if slice, sliceErr := s.Slices.Resolve(ctx, updated.GetAuthoringSlice()); sliceErr == nil && slice != nil {
 		s.syncChangesetIssueLinks(ctx, slice.GetId(), updated)
 		// Keep auto-opened GitHub PR title/body in sync after title or description edits.
@@ -636,6 +643,7 @@ func (s *ChangesetService) ApproveChangeset(ctx context.Context, req *corev1.App
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyChangesetSlice(ctx, cs, "changeset.updated", cs.GetId())
 	notifyChangesetApproved(ctx, s.Auth, s.Notifications, cs, subjectID)
 	if res != nil && res.Attribution != nil {
 		if err := enrichActorAttributions(ctx, s.Auth, s.Agents, res.Attribution); err != nil {
@@ -728,6 +736,7 @@ func (s *ChangesetService) ReportCheckResult(ctx context.Context, req *corev1.Re
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyChangesetSlice(ctx, cs, "check.updated", cs.GetId())
 	return res, nil
 }
 
@@ -852,6 +861,7 @@ func (s *ChangesetService) AbandonChangeset(ctx context.Context, req *corev1.Aba
 	if err := s.Changesets.Abandon(ctx, cs.Id); err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyChangesetSlice(ctx, cs, "changeset.updated", cs.GetId())
 	if s.dispatcher != nil {
 		s.dispatcher.cancelOpenCheckRunsBeforePatchset(ctx, cs.Id, "")
 	}

@@ -44,6 +44,17 @@ type Service struct {
 	// release on gitslice/cli has its checksums.txt uploaded (the final asset
 	// published by release workflows), enabling event-driven runner upgrades.
 	OnCLIReleaseReady func(ctx context.Context, tag string)
+	// OnSliceEvent is invoked best-effort after a durable release mutation to
+	// fan out live slice-scoped events without coupling package release to
+	// sibling domain services.
+	OnSliceEvent func(ctx context.Context, account, slice, kind, entityID string)
+}
+
+func (s *Service) notifyReleaseUpdated(ctx context.Context, rel *corev1.Release) {
+	if s == nil || s.OnSliceEvent == nil || rel == nil || rel.GetSlice() == nil {
+		return
+	}
+	s.OnSliceEvent(ctx, rel.GetSlice().GetAccount(), rel.GetSlice().GetSlice(), "release.updated", rel.GetId())
 }
 
 const (
@@ -149,6 +160,7 @@ func (s *Service) CreateRelease(ctx context.Context, req *corev1.CreateReleaseRe
 	if err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	s.notifyReleaseUpdated(ctx, rel)
 	if err := s.resolveReleaseUsers(ctx, rel); err != nil {
 		return nil, svckit.GRPCError(err)
 	}
@@ -248,6 +260,7 @@ func (s *Service) UpdateRelease(ctx context.Context, req *corev1.UpdateReleaseRe
 	if err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	s.notifyReleaseUpdated(ctx, updated)
 	if rel.GetDraft() && !updated.GetDraft() && updated.GetCommitId() != "" && s.Slices != nil {
 		var version int64
 		if slice.Definition != nil {
@@ -291,6 +304,7 @@ func (s *Service) DeleteRelease(ctx context.Context, req *corev1.DeleteReleaseRe
 	if err := s.Releases.DeleteRelease(ctx, rel.GetId()); err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	s.notifyReleaseUpdated(ctx, rel)
 	return &corev1.Empty{}, nil
 }
 
@@ -336,6 +350,7 @@ func (s *Service) UploadReleaseAsset(ctx context.Context, req *corev1.UploadRele
 	if err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	s.notifyReleaseUpdated(ctx, rel)
 	if s.Auth != nil {
 		if u := svckit.NewSubjectDirectory(s.Auth).BestEffortUsername(ctx, subjectID); u != "" {
 			asset.UploadedByUsername = u
@@ -363,6 +378,7 @@ func (s *Service) DeleteReleaseAsset(ctx context.Context, req *corev1.DeleteRele
 	if err := s.Releases.DeleteReleaseAsset(ctx, rel.GetId(), req.GetAssetId()); err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	s.notifyReleaseUpdated(ctx, rel)
 	return &corev1.Empty{}, nil
 }
 
@@ -490,6 +506,7 @@ func (s *Service) ServeAssetHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to record asset", http.StatusInternalServerError)
 			return
 		}
+		s.notifyReleaseUpdated(ctx, rel)
 		s.maybeNotifyCLIReleaseReady(ctx, rel, assetName)
 		w.WriteHeader(http.StatusCreated)
 	default:

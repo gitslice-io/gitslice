@@ -251,6 +251,9 @@ type LandQueueConfig struct {
 	// LeaseRetryBackoff controls how long a lane waits before retrying when
 	// another replica holds the lane lease (default 500ms).
 	LeaseRetryBackoff time.Duration
+	// OnEntryChanged is invoked best-effort after a land queue entry is
+	// durably persisted or transitions state.
+	OnEntryChanged func(ctx context.Context, entry LandEntry)
 }
 
 func normalizeLandQueueConfig(cfg LandQueueConfig) LandQueueConfig {

@@ -12,7 +12,13 @@ import (
 
 // WatchSignal is a lightweight wakeup payload emitted by WatchHub subscribers.
 type WatchSignal struct {
-	Kind string
+	Kind     string
+	Account  string
+	Slice    string
+	EntityID string
+	RunID    string
+	Offset   int64
+	Chunk    string
 }
 
 // WatchHub fans out lightweight wakeup signals locally via pubsub.Hub and
@@ -40,6 +46,52 @@ func watchTopicAutomationRun(runID string) string {
 
 func watchTopicSubject(subjectID string) string {
 	return "subj:" + strings.TrimSpace(subjectID)
+}
+
+func normalizeSliceKey(account, slice string) (string, string, string) {
+	acct := strings.ToLower(strings.TrimSpace(account))
+	sl := strings.ToLower(strings.TrimSpace(slice))
+	if acct == "" || sl == "" {
+		return "", "", ""
+	}
+	return acct, sl, acct + "/" + sl
+}
+
+func watchTopicSlice(account, slice string) string {
+	_, _, key := normalizeSliceKey(account, slice)
+	return "slice:" + key
+}
+
+func watchTopicRunners(account string) string {
+	return "runners:" + strings.ToLower(strings.TrimSpace(account))
+}
+
+func watchTopicRunLog(runID string) string {
+	return "runlog:" + strings.TrimSpace(runID)
+}
+
+func encodeSignalRef(kind, entityID string) string {
+	kind = strings.TrimSpace(kind)
+	entityID = strings.TrimSpace(entityID)
+	if entityID == "" {
+		return kind
+	}
+	return kind + "|" + entityID
+}
+
+func decodeSignalRef(ref, defaultKind string) (kind, entityID string) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return defaultKind, ""
+	}
+	if k, id, ok := strings.Cut(ref, "|"); ok {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			k = defaultKind
+		}
+		return k, strings.TrimSpace(id)
+	}
+	return ref, ""
 }
 
 func publishClusterSignal(ctx context.Context, bus clusterbus.Bus, sig clusterbus.Signal) {
@@ -127,6 +179,85 @@ func (w *WatchHub) NotifyNotification(ctx context.Context, recipientSubjectID, n
 	})
 }
 
+// NotifySlice wakes local and cross-replica watchers of slice <account>/<slice>
+// for slice-scoped events (e.g. "changeset.updated", "review.updated",
+// "issue.updated", "release.updated", "mirror.updated", "automation.updated").
+func (w *WatchHub) NotifySlice(ctx context.Context, account, slice, kind, entityID string) {
+	if w == nil {
+		return
+	}
+	acct, sl, key := normalizeSliceKey(account, slice)
+	if key == "" {
+		return
+	}
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		kind = "slice.updated"
+	}
+	entityID = strings.TrimSpace(entityID)
+	w.hub.Publish("slice:"+key, WatchSignal{
+		Kind:     kind,
+		Account:  acct,
+		Slice:    sl,
+		EntityID: entityID,
+	})
+	publishClusterSignal(ctx, w.bus, clusterbus.Signal{
+		Kind:   clusterbus.KindSliceEvent,
+		Target: key,
+		Ref:    encodeSignalRef(kind, entityID),
+	})
+}
+
+// NotifyRunner wakes local and cross-replica watchers of runners under account
+// when daemonID registers, changes status, or updates metadata/cache/labels.
+func (w *WatchHub) NotifyRunner(ctx context.Context, account, daemonID, kind string) {
+	if w == nil {
+		return
+	}
+	acct := strings.ToLower(strings.TrimSpace(account))
+	if acct == "" {
+		return
+	}
+	daemonID = strings.TrimSpace(daemonID)
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		kind = "runner.updated"
+	}
+	w.hub.Publish(watchTopicRunners(acct), WatchSignal{
+		Kind:     kind,
+		Account:  acct,
+		EntityID: daemonID,
+	})
+	publishClusterSignal(ctx, w.bus, clusterbus.Signal{
+		Kind:   clusterbus.KindRunnerEvent,
+		Target: acct,
+		Ref:    encodeSignalRef(kind, daemonID),
+	})
+}
+
+// NotifyRunLog delivers an incremental log chunk locally and wakes peer
+// replicas via a compact clusterbus signal (carrying only runID) so remote
+// watchers tail new log chunks from durable storage.
+func (w *WatchHub) NotifyRunLog(ctx context.Context, runID string, offset int64, chunk string) {
+	if w == nil {
+		return
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return
+	}
+	w.hub.Publish(watchTopicRunLog(runID), WatchSignal{
+		Kind:   "run.log",
+		RunID:  runID,
+		Offset: offset,
+		Chunk:  chunk,
+	})
+	publishClusterSignal(ctx, w.bus, clusterbus.Signal{
+		Kind:   clusterbus.KindRunLog,
+		Target: runID,
+	})
+}
+
 // NotifyAll wakes every active local watcher to resync from durable storage.
 func (w *WatchHub) NotifyAll() {
 	if w == nil || w.hub == nil {
@@ -155,6 +286,35 @@ func (w *WatchHub) HandleClusterSignal(sig clusterbus.Signal) {
 	case clusterbus.KindNotification:
 		if sig.Target != "" {
 			w.hub.Publish(watchTopicSubject(sig.Target), WatchSignal{Kind: "notification.created"})
+		}
+	case clusterbus.KindSliceEvent:
+		if acct, sl, ok := strings.Cut(strings.TrimSpace(sig.Target), "/"); ok {
+			acct, sl, key := normalizeSliceKey(acct, sl)
+			if key != "" {
+				kind, entityID := decodeSignalRef(sig.Ref, "slice.updated")
+				w.hub.Publish("slice:"+key, WatchSignal{
+					Kind:     kind,
+					Account:  acct,
+					Slice:    sl,
+					EntityID: entityID,
+				})
+			}
+		}
+	case clusterbus.KindRunnerEvent:
+		if acct := strings.ToLower(strings.TrimSpace(sig.Target)); acct != "" {
+			kind, daemonID := decodeSignalRef(sig.Ref, "runner.updated")
+			w.hub.Publish(watchTopicRunners(acct), WatchSignal{
+				Kind:     kind,
+				Account:  acct,
+				EntityID: daemonID,
+			})
+		}
+	case clusterbus.KindRunLog, clusterbus.KindCheckLog:
+		if runID := strings.TrimSpace(sig.Target); runID != "" {
+			w.hub.Publish(watchTopicRunLog(runID), WatchSignal{
+				Kind:  "run.log",
+				RunID: runID,
+			})
 		}
 	case clusterbus.KindCommitPublished, clusterbus.KindBusReconnected:
 		w.hub.PublishAll(WatchSignal{Kind: sig.Kind})

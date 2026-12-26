@@ -47,6 +47,8 @@ func (s *ChangesetService) AddChangesetCollaborator(ctx context.Context, req *co
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyChangesetEntity(ctx, updated, "changeset.updated")
+	s.notifyChangesetSlice(ctx, updated, "changeset.updated", updated.GetId())
 	storage.PopulateChangesetHandles(updated)
 	if err := s.resolveAuthors(ctx, updated); err != nil {
 		return nil, grpcError(err)
@@ -82,6 +84,8 @@ func (s *ChangesetService) RemoveChangesetCollaborator(ctx context.Context, req 
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyChangesetEntity(ctx, updated, "changeset.updated")
+	s.notifyChangesetSlice(ctx, updated, "changeset.updated", updated.GetId())
 	storage.PopulateChangesetHandles(updated)
 	if err := s.resolveAuthors(ctx, updated); err != nil {
 		return nil, grpcError(err)
@@ -124,6 +128,8 @@ func (s *ChangesetService) HandoffChangeset(ctx context.Context, req *corev1.Han
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyChangesetEntity(ctx, updated, "changeset.updated")
+	s.notifyChangesetSlice(ctx, updated, "changeset.updated", updated.GetId())
 	storage.PopulateChangesetHandles(updated)
 	if err := s.resolveAuthors(ctx, updated); err != nil {
 		return nil, grpcError(err)

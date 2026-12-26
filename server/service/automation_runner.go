@@ -358,6 +358,10 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 				writeArchiveError(w, grpcError(err))
 				return
 			}
+			s.notifyRunSlice(r.Context(), *claimed)
+			if daemonID := strings.TrimSpace(req.DaemonID); daemonID != "" && s.watch != nil {
+				s.watch.NotifyRunner(r.Context(), account, daemonID, "runner.updated")
+			}
 			if isAgent {
 				job, err := s.prepareAgentRunnerJob(r.Context(), claimed, spec, caller, subjectID)
 				if err != nil {
@@ -366,6 +370,7 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 						Status: storage.AutomationRunErrored,
 						Error:  reason,
 					}); uerr == nil {
+						s.notifyRunSlice(r.Context(), *updated)
 						s.Engine.OnRunFinished(r.Context(), *updated)
 					}
 					writeArchiveError(w, grpcError(err))
@@ -383,6 +388,7 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 					Status: storage.AutomationRunErrored,
 					Error:  reason,
 				}); uerr == nil {
+					s.notifyRunSlice(r.Context(), *updated)
 					s.Engine.OnRunFinished(r.Context(), *updated)
 				}
 				writeArchiveError(w, err)
@@ -514,12 +520,14 @@ func (s *AutomationRunService) recordStandaloneRunnerPresence(ctx context.Contex
 	s.runnerPresenceMu.Unlock()
 
 	version := strings.TrimSpace(req.Version)
-	_, _ = s.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
+	if daemon, err := s.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
 		SubjectID: subjectID,
 		Account:   account,
 		Name:      name,
 		Runtime:   "runner",
 		Version:   version,
 		Metadata:  req.Metadata.toProto(req.Label, req.Labels),
-	})
+	}); err == nil && daemon != nil && s.watch != nil {
+		s.watch.NotifyRunner(ctx, daemon.GetAccount(), daemon.GetId(), "runner.updated")
+	}
 }

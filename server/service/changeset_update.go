@@ -110,6 +110,7 @@ func (s *ChangesetService) updateChangeset(ctx context.Context, req *corev1.Upda
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyChangesetSlice(ctx, cs, "changeset.updated", cs.GetId())
 	createdPatchset := priorPatchsetID == "" || patchset.Id != priorPatchsetID
 	if createdPatchset {
 		s.carryForwardApprovals(ctx, cs, priorPS, patchset)

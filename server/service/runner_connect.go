@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sort"
+	"strings"
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/internal/runnerhub"
 	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
@@ -89,6 +92,9 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 	if err != nil {
 		return grpcError(err)
 	}
+	if s.watch != nil && account != "" {
+		s.watch.NotifyRunner(ctx, account, daemon.Id, "runner.updated")
+	}
 
 	eventsOnly := isEventsOnlyDaemonRuntime(reg.Runtime)
 	capacity := int(max(reg.GetCheckConcurrency(), 0))
@@ -146,7 +152,9 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 				shouldMarkOffline = false
 			}
 			if shouldMarkOffline {
-				_ = s.Agents.SetDaemonStatus(background, daemon.Id, "offline")
+				if err := s.Agents.SetDaemonStatus(background, daemon.Id, "offline"); err == nil && s.watch != nil && account != "" {
+					s.watch.NotifyRunner(background, account, daemon.Id, "runner.updated")
+				}
 			}
 		}
 		if !eventsOnly && unregistered && s.dispatcher != nil {
@@ -244,6 +252,9 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 				if latest, err := s.Agents.GetDaemon(ctx, daemon.Id); err == nil && latest.GetLastSeenAt() != "" {
 					lastSeenByThisConn = latest.GetLastSeenAt()
 				}
+				if s.watch != nil && account != "" {
+					s.watch.NotifyRunner(ctx, account, daemon.Id, "runner.updated")
+				}
 			}
 			idleStatusAt = nextIdleAt
 		case *corev1.DaemonMessage_Detach:
@@ -252,7 +263,9 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 			}
 			// The daemon has nothing running and polls from here on. Count
 			// this as a sign of life, so it stays online until its first poll.
-			_ = s.Agents.SetDaemonStatus(ctx, daemon.Id, "online")
+			if err := s.Agents.SetDaemonStatus(ctx, daemon.Id, "online"); err == nil && s.watch != nil && account != "" {
+				s.watch.NotifyRunner(ctx, account, daemon.Id, "runner.updated")
+			}
 			detached = true
 			return nil
 		case *corev1.DaemonMessage_CheckUpdate:
@@ -260,7 +273,13 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 		case *corev1.DaemonMessage_SubscribeEvents:
 			stopEventSub()
 			sub := p.SubscribeEvents
-			if s.watch == nil || sub == nil || (len(sub.GetChangesetIds()) == 0 && len(sub.GetAutomationRunIds()) == 0 && !sub.GetIncludeInbox()) {
+			if s.watch == nil || sub == nil ||
+				(len(sub.GetChangesetIds()) == 0 &&
+					len(sub.GetAutomationRunIds()) == 0 &&
+					!sub.GetIncludeInbox() &&
+					len(sub.GetSliceRefs()) == 0 &&
+					len(sub.GetAccountRunners()) == 0 &&
+					len(sub.GetLogRunIds()) == 0) {
 				continue
 			}
 			subCtx, cancelSub := context.WithCancel(ctx)
@@ -278,7 +297,9 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 				Checks:                        s.Checks,
 				Automations:                   s.Automations,
 				Notifications:                 s.Notifications,
+				Agents:                        s.Agents,
 				AuthorizeAutomationFolderRead: authFolderRead,
+				ListAccountRunners:            s.listAuthorizedAccountRunners,
 				AutomationRunProto:            automationRunProto,
 				Watch:                         s.watch,
 			}
@@ -286,6 +307,10 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 				SubjectID:            subjectID,
 				ChangesetIDs:         append([]string(nil), sub.GetChangesetIds()...),
 				AutomationRunIDs:     append([]string(nil), sub.GetAutomationRunIds()...),
+				SliceRefs:            append([]*corev1.SliceRef(nil), sub.GetSliceRefs()...),
+				AccountRunners:       append([]string(nil), sub.GetAccountRunners()...),
+				LogRunIDs:            append([]string(nil), sub.GetLogRunIds()...),
+				SinceCursor:          sub.GetSinceCursor(),
 				IncludeInbox:         sub.GetIncludeInbox(),
 				IncludeSnapshot:      true,
 				IncludeInboxSnapshot: false,
@@ -363,4 +388,78 @@ func daemonSeenAfter(currentRFC, observedRFC string) bool {
 		return false
 	}
 	return cur.After(obs)
+}
+
+// listAuthorizedAccountRunners returns enriched runner records visible to
+// subjectID for account so WatchEvents can populate WatchEvent.runner directly.
+func (s *RunnerService) listAuthorizedAccountRunners(ctx context.Context, subjectID, account string) ([]*corev1.AgentDaemon, error) {
+	if s == nil || s.Agents == nil {
+		return nil, nil
+	}
+	account = strings.ToLower(strings.TrimSpace(account))
+	if account == "" {
+		return nil, nil
+	}
+	if err := authorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionRead); err != nil {
+		return nil, err
+	}
+	isAdmin, err := canAuthorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionAdmin)
+	if err != nil {
+		return nil, err
+	}
+	manageable := !hasRestrictedKey(ctx, subjectID)
+	accountDaemons, err := s.Agents.ListDaemonsForAccounts(ctx, []string{account})
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	seen := make(map[string]bool, len(accountDaemons))
+	daemons := make([]*corev1.AgentDaemon, 0, len(accountDaemons))
+	for _, d := range accountDaemons {
+		if d == nil || seen[d.GetId()] {
+			continue
+		}
+		seen[d.GetId()] = true
+		if isAdmin {
+			d.Manageable = manageable
+		}
+		daemons = append(daemons, d)
+	}
+	if isAdmin && s.Slices != nil {
+		for _, d := range accountAssociatedDaemons(ctx, account, s.Agents, s.Slices) {
+			if d == nil || seen[d.GetId()] {
+				continue
+			}
+			seen[d.GetId()] = true
+			daemons = append(daemons, d)
+		}
+	}
+	if len(daemons) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, len(daemons))
+	for i, d := range daemons {
+		ids[i] = d.GetId()
+	}
+	if owners, oerr := s.Agents.DaemonSubjects(ctx, ids); oerr == nil {
+		for _, d := range daemons {
+			if owners[d.GetId()] == subjectID {
+				d.Mine = true
+				if manageable {
+					d.Manageable = true
+				}
+			}
+		}
+	}
+	sort.SliceStable(daemons, func(i, j int) bool { return daemons[i].CreatedAt < daemons[j].CreatedAt })
+	if err := s.attachCISlices(ctx, subjectID, daemons); err != nil {
+		return nil, err
+	}
+	if s.Slices != nil {
+		if err := s.attachExposures(ctx, subjectID, daemons); err != nil {
+			return nil, err
+		}
+	}
+	s.attachGroups(ctx, subjectID, daemons)
+	s.attachStats24h(ctx, daemons)
+	return daemons, nil
 }

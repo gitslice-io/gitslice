@@ -143,6 +143,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		ObjectStore: objectStore,
 		hub:         hub,
 		bus:         opts.ClusterBus,
+		watch:       watch,
 	}
 	blobService := &BlobService{
 		Auth:        stores.Auth,
@@ -170,6 +171,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		dispatcher:      checkDispatcher,
 		blobService:     blobService,
 		gitMirrorRunner: opts.GitMirrors,
+		watch:           watch,
 		Leases:          opts.LeaseCoordinator,
 		NodeID:          opts.NodeID,
 	}
@@ -226,7 +228,18 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		nodeID:            opts.NodeID,
 		onCommitPublished: opts.OnCommitPublished,
 	}
-	landQueue := NewServiceLandQueue(changesetSvc, checkSvc, opts.LandQueue)
+	landQueueCfg := opts.LandQueue
+	prevLandChanged := landQueueCfg.OnEntryChanged
+	landQueueCfg.OnEntryChanged = func(ctx context.Context, entry LandEntry) {
+		if watch != nil {
+			watch.NotifyChangeset(ctx, entry.ChangesetID, "changeset.updated")
+			watch.NotifySlice(ctx, entry.Key.Account, entry.Key.Slice, "changeset.updated", entry.ChangesetID)
+		}
+		if prevLandChanged != nil {
+			prevLandChanged(ctx, entry)
+		}
+	}
+	landQueue := NewServiceLandQueue(changesetSvc, checkSvc, landQueueCfg)
 	csCore.landQueue = landQueue
 	codeIntelSvc := &CodeIntelService{
 		Auth:        stores.Auth,
@@ -268,6 +281,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Objects:         objectStore,
 			Analytics:       analyticsClient,
 			gitMirrorRunner: opts.GitMirrors,
+			watch:           watch,
 		},
 		Workspace: &WorkspaceService{
 			Auth:        stores.Auth,
@@ -283,10 +297,11 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		Check:     checkSvc,
 		Secret:    &SecretService{Auth: stores.Auth, Slices: stores.Slices},
 		Issue: &IssueService{
-			Auth:   stores.Auth,
-			Slices: stores.Slices,
-			Agents: stores.Agents,
-			Issues: stores.Issues,
+			Auth:         stores.Auth,
+			Slices:       stores.Slices,
+			Agents:       stores.Agents,
+			Issues:       stores.Issues,
+			OnSliceEvent: watch.NotifySlice,
 		},
 		Cache: &CacheService{
 			Auth:       stores.Auth,
@@ -302,6 +317,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Releases:          stores.Releases,
 			ObjectStore:       objectStore,
 			OnCLIReleaseReady: runnerSvc.NotifyCLIReleaseReady,
+			OnSliceEvent:      watch.NotifySlice,
 		},
 		CodeIntel: codeIntelSvc,
 		Notification: &NotificationService{
@@ -311,8 +327,10 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Checks:                        stores.Checks,
 			Automations:                   stores.Automations,
 			Notifications:                 stores.Notifications,
+			Agents:                        stores.Agents,
 			ActionItems:                   authSvc,
 			AuthorizeAutomationFolderRead: automationSvc.ensureAutomationFolderRunReadAccess,
+			ListAccountRunners:            runnerSvc.listAuthorizedAccountRunners,
 			AutomationRunProto:            automationRunProto,
 			Watch:                         watch,
 		},
@@ -323,6 +341,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			ChangesetService: changesetSvc,
 			CodeIntel:        codeIntelSvc,
 			latestCLIVersion: runnerSvc.LatestCLIVersion,
+			watch:            watch,
 		},
 		LandQueue: landQueue,
 		gate:      opts.ActivityGate,
@@ -333,6 +352,9 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 	checkDispatcher.reuseChecks = changesetSvc.reuseIdenticalTreeChecks
 	if opts.GitMirrors != nil {
 		opts.GitMirrors.SetOnChangesetSubmitted(changesetSvc.NotifyExternalSubmitted)
+		opts.GitMirrors.SetOnMirrorUpdated(func(ctx context.Context, account, slice string) {
+			watch.NotifySlice(ctx, account, slice, "mirror.updated", "")
+		})
 	}
 	if opts.AutomationEngine != nil {
 		h.setAutomationEngine(opts.AutomationEngine)
@@ -461,7 +483,10 @@ func (h *Handlers) setAutomationEngine(engine *automations.Engine) {
 	h.Automation.Engine = engine
 	h.AutomationRun.Engine = engine
 	if engine != nil && h.watch != nil {
-		engine.SetOnRunChanged(h.watch.NotifyAutomationRun)
+		engine.SetOnRunChanged(func(ctx context.Context, run storage.AutomationRun) {
+			h.watch.NotifyAutomationRun(ctx, run)
+			notifyAutomationRunSlices(ctx, h.Automation.Slices, h.Automation.Changesets, h.watch, run)
+		})
 	}
 	if engine != nil {
 		engine.SetOnRunFinalized(func(ctx context.Context, finished storage.AutomationRun) {

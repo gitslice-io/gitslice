@@ -47,7 +47,7 @@ func newPrincipalConnectHandler(resolve PrincipalResolver, handlers *service.Han
 	}
 	opts := []connect.HandlerOption{connect.WithInterceptors(connectMetricsInterceptor())}
 	mount := func(pattern string, handler http.Handler) {
-		mux.Handle(pattern, guard.connectMiddleware()(qosMW(handler)))
+		mux.Handle(pattern, guard.connectMiddleware()(qosMW(withStreamingHeaders(handler))))
 	}
 	// Shared-link preview images; anonymous by design (internal/socialcard).
 	var slices socialcard.SliceResolver

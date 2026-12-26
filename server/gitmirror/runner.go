@@ -147,6 +147,9 @@ type Runner struct {
 	// OnChangesetSubmitted is invoked after MarkSubmittedFromExternal transitions
 	// a draft changeset to submitted (for example, after an external GitHub PR merge).
 	OnChangesetSubmitted func(ctx context.Context, changesetID string)
+	// OnMirrorUpdated is invoked after FinishGitMirror durably records a push or
+	// follow sync status transition (succeeded or failed).
+	OnMirrorUpdated func(ctx context.Context, account, slice string)
 	// Now replaces the clock (tests).
 	Now func() time.Time
 
@@ -189,6 +192,13 @@ func (r *Runner) SetOnChangesetSubmitted(fn func(ctx context.Context, changesetI
 	r.OnChangesetSubmitted = fn
 }
 
+// SetOnMirrorUpdated sets OnMirrorUpdated while drains may be running.
+func (r *Runner) SetOnMirrorUpdated(fn func(ctx context.Context, account, slice string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.OnMirrorUpdated = fn
+}
+
 func (r *Runner) pusher() (PushFunc, func(account, slice string)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -211,6 +221,15 @@ func (r *Runner) onChangesetSubmitted() func(ctx context.Context, changesetID st
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.OnChangesetSubmitted
+}
+
+func (r *Runner) notifyMirrorUpdated(ctx context.Context, account, slice string) {
+	r.mu.Lock()
+	fn := r.OnMirrorUpdated
+	r.mu.Unlock()
+	if fn != nil {
+		fn(ctx, account, slice)
+	}
 }
 
 func (r *Runner) prClient() GitHubPRClient {
@@ -349,6 +368,7 @@ func (r *Runner) Run(ctx context.Context, account, sliceSlug string) (retErr err
 				return err
 			}
 			finished = true
+			r.notifyMirrorUpdated(ctx, account, sliceSlug)
 			return pullErr
 		}
 		if res == nil {
@@ -358,6 +378,7 @@ func (r *Runner) Run(ctx context.Context, account, sliceSlug string) (retErr err
 			return err
 		}
 		finished = true
+		r.notifyMirrorUpdated(ctx, account, sliceSlug)
 		if res.Imported > 0 || res.ForceReset {
 			slog.InfoContext(ctx, "git mirror followed", "slice", account+"/"+sliceSlug, "commits", res.Imported, "force_reset", res.ForceReset, "more_remaining", res.MoreRemaining, "head", res.Head)
 		}
@@ -388,12 +409,14 @@ func (r *Runner) Run(ctx context.Context, account, sliceSlug string) (retErr err
 			return err
 		}
 		finished = true
+		r.notifyMirrorUpdated(ctx, account, sliceSlug)
 		return pushErr
 	}
 	if err := r.Mirrors.FinishGitMirror(ctx, slice.GetId(), storage.GitMirrorPush{Seq: seq, OK: true, Commit: res.Head, Native: res.NativeCommitID, At: now}); err != nil {
 		return err
 	}
 	finished = true
+	r.notifyMirrorUpdated(ctx, account, sliceSlug)
 	if res.Exported > 0 || len(res.NewTags) > 0 {
 		slog.InfoContext(ctx, "git mirror pushed", "slice", account+"/"+sliceSlug, "commits", res.Exported, "tags", strings.Join(res.NewTags, ","), "head", res.Head)
 	}

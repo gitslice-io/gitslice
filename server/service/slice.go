@@ -13,6 +13,7 @@ import (
 	"gitslice.io/gitslice/server/internal/analytics"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/service/internal/svckit"
+	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -46,6 +47,7 @@ type SliceService struct {
 	Objects         ObjectStore
 	Analytics       analytics.Client
 	gitMirrorRunner *gitmirror.Runner
+	watch           *notification.WatchHub
 
 	sizeMu    sync.RWMutex
 	sizeCache map[sliceSizeCacheKey]sliceSizeEstimate
@@ -511,6 +513,9 @@ func (s *SliceService) SetSliceCIDaemon(ctx context.Context, req *corev1.SetSlic
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	if s.watch != nil && daemonID != "" {
+		s.watch.NotifyRunner(ctx, current.GetRef().GetAccount(), daemonID, "runner.updated")
+	}
 	return updated, nil
 }
 
@@ -612,6 +617,9 @@ func (s *SliceService) SetAccountCIDaemon(ctx context.Context, req *corev1.SetAc
 	ids, names, err := s.Slices.SetAccountCIDaemons(ctx, account, next)
 	if err != nil {
 		return nil, grpcError(err)
+	}
+	if s.watch != nil && daemonID != "" {
+		s.watch.NotifyRunner(ctx, account, daemonID, "runner.updated")
 	}
 	return &corev1.AccountCIDaemonsResponse{
 		Account:     account,

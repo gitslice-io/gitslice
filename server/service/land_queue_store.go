@@ -69,19 +69,32 @@ func fromStorageLandQueueEntry(e storage.LandQueueEntry) LandEntry {
 	return out
 }
 
+func (q *LandQueue) notifyEntryChanged(ctx context.Context, e LandEntry) {
+	if q == nil || q.cfg.OnEntryChanged == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	q.cfg.OnEntryChanged(ctx, e)
+}
+
 func (q *LandQueue) persistEntry(e LandEntry) {
 	if q.cfg.Store == nil {
+		q.notifyEntryChanged(context.Background(), e)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), defaultLandStoreTimeout)
 	defer cancel()
 	if err := q.cfg.Store.UpsertLandQueueEntry(ctx, toStorageLandQueueEntry(e)); err != nil {
 		slog.Warn("land queue persist entry failed", "id", e.ID, "changeset_id", e.ChangesetID, "state", e.State, "error", err)
+		return
 	}
+	q.notifyEntryChanged(ctx, e)
 }
 
 func (q *LandQueue) persistEntries(entries []LandEntry) {
-	if q.cfg.Store == nil || len(entries) == 0 {
+	if len(entries) == 0 {
 		return
 	}
 	for _, e := range entries {

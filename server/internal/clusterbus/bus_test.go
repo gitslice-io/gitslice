@@ -55,6 +55,35 @@ func TestMemoryNetworkBroadcastsToPeersOnly(t *testing.T) {
 	}
 }
 
+func TestMemoryNetworkNewLiveEventSignalKinds(t *testing.T) {
+	net := NewMemoryNetwork()
+	a := net.Node("pod-a")
+	b := net.Node("pod-b")
+
+	gotB := make(chan Signal, 8)
+	cancelB := b.Subscribe(func(sig Signal) { gotB <- sig })
+	defer cancelB()
+
+	cases := []Signal{
+		{Kind: KindSliceEvent, Target: "acme/app", Ref: "issue.updated|42"},
+		{Kind: KindRunnerEvent, Target: "acme", Ref: "runner.updated|daemon_1"},
+		{Kind: KindRunLog, Target: "arun_123"},
+	}
+	for _, want := range cases {
+		if err := a.Publish(context.Background(), want); err != nil {
+			t.Fatalf("publish %+v: %v", want, err)
+		}
+		select {
+		case got := <-gotB:
+			if got.Kind != want.Kind || got.Target != want.Target || got.Ref != want.Ref || got.Origin != "pod-a" {
+				t.Fatalf("got %+v, want kind=%q target=%q ref=%q origin=pod-a", got, want.Kind, want.Target, want.Ref)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for %+v", want)
+		}
+	}
+}
+
 func TestPostgresBusDeliversAcrossNodes(t *testing.T) {
 	dbURL := os.Getenv("GITSLICE_TEST_DATABASE_URL")
 	if dbURL == "" {

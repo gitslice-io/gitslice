@@ -98,6 +98,13 @@ func (s *SliceService) mirrorRunner() *gitmirror.Runner {
 	return s.gitMirrorRunner
 }
 
+func (s *SliceService) notifySliceMirrorUpdated(ctx context.Context, slice *corev1.Slice) {
+	if s == nil || s.watch == nil || slice == nil || slice.GetRef() == nil {
+		return
+	}
+	s.watch.NotifySlice(ctx, slice.GetRef().GetAccount(), slice.GetRef().GetSlice(), "mirror.updated", slice.GetId())
+}
+
 func gitMirrorProto(mirror *storage.GitMirror, slice *corev1.Slice) *corev1.SliceGitMirror {
 	mode := mirror.EffectiveMode()
 	out := &corev1.SliceGitMirror{
@@ -292,6 +299,7 @@ func (s *SliceService) SetSliceGitMirror(ctx context.Context, req *corev1.SetSli
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifySliceMirrorUpdated(ctx, slice)
 	runner.Notify()
 	s.syncSliceManifest(ctx, subjectID, slice, "Update slice manifest mirror for "+slice.GetRef().GetAccount()+":"+slice.GetRef().GetSlice())
 	out := gitMirrorProto(mirror, slice)
@@ -312,6 +320,7 @@ func (s *SliceService) DeleteSliceGitMirror(ctx context.Context, req *corev1.Del
 	if err := runner.Mirrors.DeleteGitMirror(ctx, slice.GetId()); err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifySliceMirrorUpdated(ctx, slice)
 	s.syncSliceManifest(ctx, subjectID, slice, "Remove Git mirror from slice manifest for "+slice.GetRef().GetAccount()+":"+slice.GetRef().GetSlice())
 	return &corev1.Empty{}, nil
 }
@@ -333,6 +342,7 @@ func (s *SliceService) PushSliceGitMirror(ctx context.Context, req *corev1.PushS
 	if err := runner.Mirrors.ResetPendingChangesetMirrors(ctx, slice.GetId()); err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifySliceMirrorUpdated(ctx, slice)
 	runner.Notify()
 	mirror, err := runner.Mirrors.GetGitMirror(ctx, slice.GetId())
 	if err != nil {

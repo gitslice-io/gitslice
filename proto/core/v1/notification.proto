@@ -6,6 +6,8 @@ import "proto/core/v1/auth.proto";
 import "proto/core/v1/automation.proto";
 import "proto/core/v1/changeset.proto";
 import "proto/core/v1/check.proto";
+import "proto/core/v1/common.proto";
+import "proto/core/v1/runner_types.proto";
 
 option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 
@@ -80,11 +82,23 @@ message WatchEventsRequest {
   // When true, emits an initial snapshot of watched resources immediately
   // before waiting for subsequent live transitions.
   bool include_snapshot = 4;
+  // Slice references to watch for slice-scoped activity (changesets, reviews,
+  // issues, releases, git mirrors, and slice automations).
+  repeated SliceRef slice_refs = 5;
+  // Account slugs to watch for runner online/offline transitions, metadata/cache
+  // updates, and job activity for accounts the caller can read.
+  repeated string account_runners = 6;
+  // Automation or check run IDs to stream incremental live log chunks for.
+  repeated string log_run_ids = 7;
+  // Optional opaque cursor from a prior WatchEvent.cursor for catch-up on reconnect.
+  string since_cursor = 8;
 }
 
 message WatchEvent {
   // Event kind: "heartbeat", "snapshot", "check.updated",
-  // "automation.updated", "changeset.updated", or "notification.created".
+  // "automation.updated", "changeset.updated", "notification.created",
+  // "review.updated", "issue.updated", "release.updated", "mirror.updated",
+  // "runner.updated", or "run.log".
   string kind = 1;
   // RFC 3339 UTC timestamp when the event was emitted.
   string timestamp = 2;
@@ -95,4 +109,18 @@ message WatchEvent {
   AutomationRun automation_run = 7;
   Changeset changeset = 8;
   Notification notification = 9;
+  // Opaque monotonic cursor emitted on non-heartbeat events for reconnect catch-up.
+  string cursor = 10;
+  // Affected slice for slice-scoped events.
+  SliceRef slice = 11;
+  // Affected account slug.
+  string account = 12;
+  // Affected domain entity ID (issue number/id, thread id, release id, daemon id, etc.).
+  string entity_id = 13;
+  // Latest authorized runner snapshot for "runner.updated" events.
+  AgentDaemon runner = 14;
+  // Incremental log text chunk for "run.log" events.
+  string log_chunk = 15;
+  // Monotonic log sequence/offset for "run.log" events.
+  int64 log_offset = 16;
 }

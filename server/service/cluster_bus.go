@@ -54,6 +54,9 @@ func (s *RunnerService) runClusterBus(ctx context.Context) {
 			if s.checkLogs != nil && sig.Target != "" {
 				s.checkLogs.Publish(sig.Target, nil)
 			}
+			if s.watch != nil && sig.Target != "" {
+				s.watch.HandleClusterSignal(sig)
+			}
 		case clusterbus.KindDaemonCheckQueued:
 			if s.hub == nil || s.dispatcher == nil || sig.Target == "" {
 				return
@@ -81,7 +84,12 @@ func (s *RunnerService) runClusterBus(ctx context.Context) {
 			if s.onCommitPublished != nil {
 				s.onCommitPublished(sig.Target)
 			}
-		case clusterbus.KindChangesetEvent, clusterbus.KindAutomationRun, clusterbus.KindNotification:
+		case clusterbus.KindChangesetEvent,
+			clusterbus.KindAutomationRun,
+			clusterbus.KindNotification,
+			clusterbus.KindSliceEvent,
+			clusterbus.KindRunnerEvent,
+			clusterbus.KindRunLog:
 			if s.watch != nil {
 				s.watch.HandleClusterSignal(sig)
 			}
