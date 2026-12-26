@@ -722,7 +722,8 @@ func (s *ChangesetStore) RebuildDerivedIndexes(ctx context.Context, targetRef st
 	if preBaseline != nil {
 		preStopCommit = preBaseline.ForkCommitID
 	}
-	preCommits, err := walkCommitsUpToBoundary(ctx, s.db, preHeadCommitID, preStopCommit)
+	d := dialectForDB(s.db)
+	preCommits, err := walkCommitsUpToBoundary(ctx, s.db, d, preHeadCommitID, preStopCommit)
 	if err != nil {
 		return err
 	}
@@ -745,7 +746,6 @@ func (s *ChangesetStore) RebuildDerivedIndexes(ctx context.Context, targetRef st
 		return err
 	}
 
-	d := dialectForDB(s.db)
 	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
 		if err := lockOutboxProcessorForRefTx(ctx, tx, d, targetRef); err != nil {
 			return err
@@ -772,7 +772,7 @@ func (s *ChangesetStore) RebuildDerivedIndexes(ctx context.Context, targetRef st
 		if err != nil {
 			return err
 		}
-		allReachable, err := walkCommitsUpToBoundary(ctx, tx, currentCommitID, "")
+		allReachable, err := walkCommitsUpToBoundary(ctx, tx, d, currentCommitID, "")
 		if err != nil {
 			return err
 		}
@@ -780,7 +780,7 @@ func (s *ChangesetStore) RebuildDerivedIndexes(ctx context.Context, targetRef st
 		if baseline != nil {
 			stopCommit = baseline.ForkCommitID
 		}
-		postForkCommits, err := walkCommitsUpToBoundary(ctx, tx, currentCommitID, stopCommit)
+		postForkCommits, err := walkCommitsUpToBoundary(ctx, tx, d, currentCommitID, stopCommit)
 		if err != nil {
 			return err
 		}
@@ -833,7 +833,7 @@ func (s *ChangesetStore) RebuildDerivedIndexes(ctx context.Context, targetRef st
 		if _, err := tx.ExecContext(ctx, `delete from current_path_entities where target_ref = $1`, targetRef); err != nil {
 			return err
 		}
-		if err := deleteOrphanEntitiesTx(ctx, tx); err != nil {
+		if err := deleteOrphanEntitiesTx(ctx, tx, targetAccountID); err != nil {
 			return err
 		}
 		if err := rebuildCommitChangedPathsFromCommitsTx(ctx, tx, d, targetRef, targetAccount, allReachable); err != nil {
@@ -1172,7 +1172,26 @@ func lockTargetOutboxRowsTx(ctx context.Context, tx *sql.Tx, targetRef string) e
 	return rows.Err()
 }
 
-func deleteOrphanEntitiesTx(ctx context.Context, tx *sql.Tx) error {
+func deleteOrphanEntitiesTx(ctx context.Context, tx *sql.Tx, accountIDFilter string) error {
+	if accountIDFilter != "" {
+		_, err := tx.ExecContext(ctx, `
+			delete from fs_entities
+			where account_id = $1
+			  and not exists (
+					select 1
+					from current_path_entities cpe
+					where cpe.account_id = fs_entities.account_id
+					  and cpe.entity_id = fs_entities.entity_id
+				)
+			  and not exists (
+					select 1
+					from commit_entity_changes cec
+					where cec.account_id = fs_entities.account_id
+					  and cec.entity_id = fs_entities.entity_id
+				)
+		`, accountIDFilter)
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `
 		delete from fs_entities
 		where not exists (
@@ -1199,23 +1218,40 @@ type reachableCommit struct {
 }
 
 func rebuildCommitChangedPathsFromCommitsTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, targetRef, targetAccount string, commits []reachableCommit) error {
+	type ccpRow struct {
+		commitID    string
+		path        string
+		committedAt time.Time
+	}
+	var rows []ccpRow
 	for _, c := range commits {
-		paths := c.changedPaths
-		if targetAccount != "" {
-			filtered := make([]string, 0, len(c.changedPaths))
-			for _, p := range c.changedPaths {
-				if pathBelongsToAccount(p, targetAccount) {
-					filtered = append(filtered, p)
-				}
+		for _, p := range c.changedPaths {
+			if targetAccount != "" && !pathBelongsToAccount(p, targetAccount) {
+				continue
 			}
-			paths = filtered
-		}
-		if len(paths) == 0 {
-			continue
-		}
-		if err := insertCommitChangedPathsTx(ctx, tx, d, targetRef, c.id, paths, c.createdAt); err != nil {
-			return err
+			rows = append(rows, ccpRow{
+				commitID:    c.id,
+				path:        p,
+				committedAt: c.createdAt,
+			})
 		}
 	}
-	return nil
+	if len(rows) == 0 {
+		return nil
+	}
+	d = dialectOrDefault(d)
+	return sqldb.ChunkSlice(rows, 1000, func(chunk []ccpRow) error {
+		q := d.UpsertDoNothingSQL(
+			"commit_changed_paths",
+			[]string{"target_ref", "commit_id", "path", "committed_at"},
+			nil,
+			len(chunk),
+		)
+		args := make([]any, 0, len(chunk)*4)
+		for _, r := range chunk {
+			args = append(args, targetRef, r.commitID, r.path, r.committedAt)
+		}
+		_, err := tx.ExecContext(ctx, q, args...)
+		return err
+	})
 }

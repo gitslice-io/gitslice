@@ -69,6 +69,9 @@ func (p *Projector) updateHistory(ctx context.Context, repoPath, account, sliceS
 		state.NativeHeadID = chain.HeadCommitID
 		state.TargetRef = targetRef
 		changed = true
+	} else if state.TargetRef != targetRef {
+		state.TargetRef = targetRef
+		changed = true
 	}
 	tagsChanged, err := p.syncTags(ctx, repoPath, state, slice, prefixes)
 	if err != nil {
@@ -126,7 +129,12 @@ func (p *Projector) stateUsable(ctx context.Context, repoPath string, state *pro
 	if stateRef == "" {
 		stateRef = storage.DefaultTargetRef
 	}
-	if stateRef != targetRef {
+	// When an account migrates via parent-linking (refs/global/main ->
+	// refs/accounts/<slug>/main), state.NativeHeadID remains an ancestor of the
+	// new targetRef, so we allow reusing the cache and let updateHistory's
+	// chain.FoundStop check verify ancestry (rebuilding from scratch if the ref
+	// actually diverged or if NativeHeadID is empty).
+	if stateRef != targetRef && state.NativeHeadID == "" {
 		return false
 	}
 	head, err := gitOutput(ctx, repoPath, nil, "rev-parse", "--verify", "-q", projectedBranch)

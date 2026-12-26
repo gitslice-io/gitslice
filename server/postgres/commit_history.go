@@ -305,31 +305,94 @@ func (s *RepositoryStore) listCommitChainFrom(ctx context.Context, db *sql.DB, r
 
 	chain := &storage.CommitChain{}
 	var touching []*corev1.Commit
-	seen := map[string]bool{}
-	curr := headID
-	for steps := 0; steps < maxCommitWalkSteps && curr != ""; steps++ {
-		if seen[curr] {
-			break
-		}
-		seen[curr] = true
-		commit, nextID, err := loadCommitWithFirstParent(ctx, tx, curr)
-		if errors.Is(err, ErrNotFound) {
-			break
-		}
+	if !isMySQLDB(db) {
+		rows, err := tx.QueryContext(ctx, `
+			with recursive chain(id, first_parent_id, depth) as (
+				select id, coalesce(nullif(first_parent_id, ''), parent_ids->>0, ''), 0
+				from commits
+				where id = $1
+				union all
+				select c.id, coalesce(nullif(c.first_parent_id, ''), c.parent_ids->>0, ''), ch.depth + 1
+				from chain ch
+				join commits c on c.id = ch.first_parent_id
+				where ch.first_parent_id <> ''
+				  and ($2 = '' or ch.id <> $2)
+				  and ch.depth + 1 < $3
+			)
+			select c.id, c.parent_ids, c.root_tree_id, coalesce(c.author_subject_id, ''),
+			       c.message, c.created_at, c.changed_paths
+			from chain ch
+			join commits c on c.id = ch.id
+			order by ch.depth asc
+		`, headID, stopCommitID, maxCommitWalkSteps)
 		if err != nil {
 			return nil, err
 		}
-		if steps == 0 {
-			chain.HeadCommitID = commit.Id
+		defer rows.Close()
+		step := 0
+		for rows.Next() {
+			var (
+				commit      corev1.Commit
+				parentJSON  []byte
+				changedJSON []byte
+				createdAt   time.Time
+			)
+			if err := rows.Scan(
+				&commit.Id, &parentJSON, &commit.RootTreeId,
+				&commit.Author, &commit.Message, &createdAt, &changedJSON,
+			); err != nil {
+				return nil, err
+			}
+			if step == 0 {
+				chain.HeadCommitID = commit.Id
+			}
+			step++
+			if stopCommitID != "" && commit.Id == stopCommitID {
+				chain.FoundStop = true
+				break
+			}
+			if err := decodeJSON(changedJSON, &commit.ChangedPaths); err != nil {
+				return nil, err
+			}
+			if !commitTouchesPrefixes(commit.ChangedPaths, prefixes) {
+				continue
+			}
+			commit.CreatedAt = formatTime(createdAt)
+			if err := decodeJSON(parentJSON, &commit.ParentIds); err != nil {
+				return nil, err
+			}
+			touching = append(touching, &commit)
 		}
-		if stopCommitID != "" && commit.Id == stopCommitID {
-			chain.FoundStop = true
-			break
+		if err := rows.Err(); err != nil {
+			return nil, err
 		}
-		if commitTouchesPrefixes(commit.ChangedPaths, prefixes) {
-			touching = append(touching, commit)
+	} else {
+		seen := map[string]bool{}
+		curr := headID
+		for steps := 0; steps < maxCommitWalkSteps && curr != ""; steps++ {
+			if seen[curr] {
+				break
+			}
+			seen[curr] = true
+			commit, nextID, err := loadCommitWithFirstParent(ctx, tx, curr)
+			if errors.Is(err, ErrNotFound) {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			if steps == 0 {
+				chain.HeadCommitID = commit.Id
+			}
+			if stopCommitID != "" && commit.Id == stopCommitID {
+				chain.FoundStop = true
+				break
+			}
+			if commitTouchesPrefixes(commit.ChangedPaths, prefixes) {
+				touching = append(touching, commit)
+			}
+			curr = nextID
 		}
-		curr = nextID
 	}
 	if chain.HeadCommitID == "" {
 		return nil, ErrNotFound

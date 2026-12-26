@@ -564,9 +564,50 @@ func restoreAccountEntityBaselineTx(ctx context.Context, tx *sql.Tx, d sqldb.Dia
 // walkCommitsUpToBoundary traverses commits starting at headCommitID, stopping
 // before stopCommitID (exclusive: stopCommitID and its ancestors are NOT
 // returned). When stopCommitID is "", all reachable commits are returned.
-func walkCommitsUpToBoundary(ctx context.Context, q dbtx, headCommitID, stopCommitID string) ([]reachableCommit, error) {
+func walkCommitsUpToBoundary(ctx context.Context, q dbtx, d sqldb.Dialect, headCommitID, stopCommitID string) ([]reachableCommit, error) {
 	if headCommitID == "" || headCommitID == stopCommitID {
 		return nil, nil
+	}
+	if !isMySQLDialect(d) {
+		rows, err := q.QueryContext(ctx, `
+			with recursive walk(id) as (
+				select $1::text
+				union
+				select p.parent_id
+				from walk w
+				join commits c on c.id = w.id
+				cross join lateral jsonb_array_elements_text(c.parent_ids) as p(parent_id)
+				where p.parent_id <> ''
+				  and ($2 = '' or p.parent_id <> $2)
+			)
+			select c.id, c.parent_ids, c.changed_paths, c.created_at
+			from walk w
+			join commits c on c.id = w.id
+			order by c.created_at asc, c.id asc
+		`, headCommitID, stopCommitID)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []reachableCommit
+		for rows.Next() {
+			var c reachableCommit
+			var parentRaw, changedRaw []byte
+			if err := rows.Scan(&c.id, &parentRaw, &changedRaw, &c.createdAt); err != nil {
+				return nil, err
+			}
+			if err := decodeJSON(parentRaw, &c.parentIDs); err != nil {
+				return nil, err
+			}
+			if err := decodeJSON(changedRaw, &c.changedPaths); err != nil {
+				return nil, err
+			}
+			out = append(out, c)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return out, nil
 	}
 	visited := map[string]bool{headCommitID: true}
 	if stopCommitID != "" {
