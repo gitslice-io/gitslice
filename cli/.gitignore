@@ -1,0 +1,3 @@
+# Stray local build/runtime artifacts (narrow gitslice/cli slice coverage)
+/gs
+**/cni.lock

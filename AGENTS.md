@@ -9,10 +9,10 @@ Gitslice is a Git-compatible source graph system built around native slices, cha
 | Path | Responsibility | Local Guide |
 | --- | --- | --- |
 | `cmd/gitslice-server`, `cmd/gs`, `cmd/gitslice-admin` | Thin root binary shims preserving `go install gitslice.io/gitslice/cmd/gs@latest` | — |
-| `proto/` (`gitslice.io/gitslice/proto`) | Canonical protobuf API (`proto/core/v1`) & `.gitslice/*.yaml` config schemas (`proto/config/v1`) | `.agents/skills/proto-change/SKILL.md` |
-| `contracts/` (`gitslice.io/gitslice/contracts`) | Pure shared contracts, YAML config parsers (`configvalidate`, `checks`, `automationspec`, `cachecfg`, `owners`, `mergerules`, `hooks`, `agentconfig`, `fileschema`, `slicemanifest`), `clientversion`, `codesearch`, `edgeclient`, `gitslicecfg`, `grpccomp`, `intents`, `keylock`, `mcpserver`, `merge`, `mergehunks`, `model`, `qoswire`, `rpclimits`, `secretmask`, `servicetoken`, `usernames` | — |
+| `proto/` (`gitslice.io/gitslice/proto`) | Canonical protobuf API (`proto/core/v1`) & `.gitslice/*.yaml` config schemas (`proto/config/v1`) | [proto/AGENTS.md](proto/AGENTS.md), `.agents/skills/proto-change/SKILL.md` |
+| `contracts/` (`gitslice.io/gitslice/contracts`) | Pure shared contracts, YAML config parsers (`configvalidate`, `checks`, `automationspec`, `cachecfg`, `owners`, `mergerules`, `hooks`, `agentconfig`, `fileschema`, `slicemanifest`), `clientversion`, `codesearch`, `edgeclient`, `gitslicecfg`, `grpccomp`, `intents`, `keylock`, `mcpserver`, `merge`, `mergehunks`, `model`, `qoswire`, `rpclimits`, `secretmask`, `servicetoken`, `usernames` | [contracts/AGENTS.md](contracts/AGENTS.md) |
 | `codeintel/` (`gitslice.io/gitslice/codeintel`) | Standalone pure-Go CodeIntel engine: streaming SCIP codec, content-addressed Zstd binary shards & O(changed) deltas, 7-language semantic early-cutoff public API fingerprinting, tree-scoped draft overlays, Patience diff-mapping, and Tier-1 heuristic fallback | — |
-| `server/` (`gitslice.io/gitslice/server`) | Backend wiring (`server/`), RPC services (`server/service/`, `server/service/cache/`, `server/service/codeintel/`, `server/service/issue/`, `server/service/notification/`, `server/service/release/`, `server/service/secret/`, `server/service/internal/svckit/`), storage/Postgres (`server/postgres/`, `server/storage/`), and server-private packages under `server/internal/` (including `derived`, `logging`, `projector`, `searchshard`) | [server/postgres/AGENTS.md](server/postgres/AGENTS.md) |
+| `server/` (`gitslice.io/gitslice/server`) | Backend wiring (`server/`), RPC services (`server/service/`, `server/service/cache/`, `server/service/codeintel/`, `server/service/issue/`, `server/service/notification/`, `server/service/release/`, `server/service/secret/`, `server/service/internal/svckit/`), storage/Postgres (`server/postgres/`, `server/storage/`), and server-private packages under `server/internal/` (including `derived`, `logging`, `projector`, `searchshard`) | [server/AGENTS.md](server/AGENTS.md), [server/postgres/AGENTS.md](server/postgres/AGENTS.md) |
 | `cli/` (`gitslice.io/gitslice/cli`) | Cobra CLI (`cli/`), `cli/mountd/`, standalone `cli/cmd/gs`, and CLI-private daemon packages under `cli/internal/` | [cli/AGENTS.md](cli/AGENTS.md) |
 | `deploy/` | Self-hosted Docker Compose + Caddy (`h2c`) and Kubernetes Helm chart (`gitslice/deploy`) | [deploy/AGENTS.md](deploy/AGENTS.md) |
 | `ci/` | Path filter (`ci/gh-path-filter`) and pinned `buf`/protoc installers (`ci/proto`); Go CI container image lives at `.gitslice/Dockerfile` | — |
@@ -24,7 +24,7 @@ Sibling domains and independently released Go library slices live outside `//git
 - `//gitslice/vfs` (`gitslice/vfs`) — Independently released Go Versioned File System library (`gitslice.io/gitslice/vfs`).
 - `//gitslice/client` (`gitslice/client`) — Independently released Go client/workspace/lazyfs/FUSE/NFS libraries (`gitslice.io/gitslice/client`, `client/fusefs`, `client/nfsfs`).
 - `//gitslice/web` (`gitslice/web`) — TanStack Start / React web app, docs, and blog (**uses `pnpm`**).
-- `//gitslice/workers` (`gitslice/workers`) — Hosted Cloudflare Workers (`agents`, `automation-dispatch` + standalone `gs-exec`, `doorbell`, `edge-cache`).
+- `//gitslice/workers` (`gitslice/workers`) — Hosted Cloudflare Workers (`automation-dispatch` + standalone `gs-exec`, `doorbell`, `edge-cache`).
 - `//gitslice/ops` (`gitslice/ops`) — Production VM runbooks, Cloud Build pipelines, release scripts, and `ops/mirror`.
 - `//gitslice/loops` (`gitslice/loops`) — Private slice housing prompts, state ledgers, and daily reports for autonomous self-improvement engineering loops (separate from production `//gitslice/ops`).
 - `//gitslice/plugins` (`gitslice/plugins`) — First-party Gitslice IDE/agent plugins.
@@ -74,9 +74,12 @@ The database (Neon) and server (Cloud Run) must be able to go idle and scale to 
 - Read the relevant `docs/design/*.md`, nearby code, and subdirectory `AGENTS.md` before changing behavior.
 - Keep changes scoped to the requested behavior. Never revert unrelated user changes or touch untracked files (including `.antigravitycli/`).
 - Run `gofmt` on edited Go files. Always use `pnpm` (never `npm`) inside `web/`.
-- Do not hand-edit or grep generated/vendored files (`proto/**/*.pb.go`, `web/src/gen/**`, `web/public/vendor/**`, `web/.output/**`); read `proto/**/*.proto` instead.
+- Do not hand-edit or grep generated/vendored files (`proto/**/*.pb.go`, `proto/**/*.connect.go`, `web/src/gen/**`, `workers/edge-cache/src/gen/**`, `web/public/vendor/**`, `web/.output/**`); read `proto/**/*.proto` instead.
 - Prefer generated protobuf stubs from `proto/core/v1/*.proto`; never reintroduce hand-written gRPC bindings.
 - Prefer type-safe Go tools backed by compiled `proto/config/v1` schemas and `contracts/` packages (such as `contracts/configvalidate` and `contracts/checks`) over ad-hoc Python/shell text parsers when reading `.gitslice/*.yaml` configs in CI or ops tooling.
+- If host `go version` < 1.24 (e.g. `t420`), run `go`/`buf` inside the cached `golang:1.24.1-bookworm` or `localhost/gitslice-ci/*` container with `GOWORK=off`.
+- Check `gs status` before `gs push --all` (never commit stray artifacts such as `cli/gs` or `cni.lock`).
+- After changing CLI default output/roles, authz/visibility, or submit/merge semantics, grep and update `tests/cli/` and `tests/rpc/` (skipped without `GITSLICE_TEST_DATABASE_URL`), and run `GOWORK=off go test -count=1 ./tests/modules` after cross-module or `go.mod` edits.
 
 ## Feature Surface Checklist
 
@@ -84,7 +87,7 @@ Update every affected surface in the same changeset (see `.agents/skills/doc-and
 
 - **CLI command or flag (`cli/`, `cli/internal/cmd/`):** update `web/src/routes/doc/cliReferenceData.ts`, relevant `web/src/routes/doc/` + `docData.ts`, `docs/design/04_cli_design.md`, `web/public/SKILL.md` (and `plugins/gitslice/skills/gitslice/SKILL.md`), and `web/public/llms.txt`.
 - **`.gitslice/*.yaml` config:** update `proto/config/v1/`, `contracts/configvalidate/`, `web/src/routes/doc/`, `web/public/SKILL.md` (and `plugins/gitslice/skills/gitslice/SKILL.md`), `web/public/llms.txt`, and matching `docs/design/*.md`.
-- **Protobuf RPC or message (`proto/**/*.proto`):** follow `.agents/skills/proto-change/SKILL.md` (`make proto`, `go generate ./server`, `web/src/api/types.ts`, `docs/design/*.md`).
+- **Protobuf RPC or message (`proto/**/*.proto`):** follow `.agents/skills/proto-change/SKILL.md` (`make proto`, `go generate ./server`, `web/src/gen/**`, `workers/edge-cache/src/gen/**`, `web/src/api/types.ts`, `docs/design/*.md`).
 - **SQL schema migration:** follow `.agents/skills/sql-migration/SKILL.md` (matching `0080+` files in both `server/postgres/migrations/` and `server/postgres/migrations_mysql/`).
 - **Major workflow or feature launch:** update relevant `web/src/routes/blog/content/` posts (user-facing language; every `<slug>.md` must include a matching `1200x630` PNG OG card at `web/public/blog/og/<slug>.png`, enforced by `web/src/routes/blog/renderPost.test.ts`) and keep landing/trust pages (`web/src/routes/LandingPage.tsx`, `PricingPage.tsx`, `SecurityPage.tsx`, `ChangelogPage.tsx`) in sync.
 
@@ -109,10 +112,12 @@ Coding agents with `writer` or `admin` role on `gitslice/gitslice` can inspect r
 
 ## Verification
 
-Default local gate:
+Default local gate (root `go test ./...` silently skips all 5 sub-modules — always run `make test` or the multi-module loop):
 
 ```bash
-go test ./...
+gofmt -l .
+make vet
+make test  # for dir in proto contracts codeintel server cli .; do (cd "$dir" && GOWORK=off go test ./...); done
 go build ./cmd/...
 gs validate --local
 ```

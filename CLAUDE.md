@@ -12,8 +12,9 @@ writes; production builds and deploys from Gitslice, not from it. Never push to 
 requests there (`docs/design/21_self_hosting.md`).
 
 See [AGENTS.md](AGENTS.md) for project architecture, rules, build/test commands,
-and design docs (plus subdirectory `AGENTS.md` guides in `server/postgres/`,
-`cli/`, `deploy/`, `docs/design/`, sibling `../web/AGENTS.md`, and canonical
+and design docs (plus subdirectory `AGENTS.md` guides in `proto/`, `contracts/`,
+`server/`, `server/postgres/`, `cli/`, `deploy/`, `docs/design/`, sibling
+`../web/AGENTS.md`, and canonical
 on-demand skills in `.agents/skills/` symlinked into `.claude/skills/`,
 `.codex/skills/`, `.agent/skills/`, `.gemini/skills/`, `.opencode/skills/`,
 and `.pi/skills/`).
@@ -64,8 +65,9 @@ Prompt-writing rules (this is where quality comes from):
 - Give the **precise contract**: function/type signatures, request/response
   shapes, route/file conventions, the env/flags involved. Have the agent **read**
   the relevant existing files and design docs first.
-- Require the agent to **validate** before finishing: `gofmt`, `go build ./...`,
-  `go vet`, `go test ./...` for Go; `pnpm install --frozen-lockfile && pnpm run build && TZ=UTC pnpm test` for `web/`.
+- Require the agent to **validate** before finishing: `gofmt -l .`, `make vet`,
+  `make test` (runs `for dir in proto contracts codeintel server cli .; do (cd "$dir" && GOWORK=off go test ./...); done` — root `go test ./...` skips sub-modules),
+  and `go build ./cmd/...` for Go; `pnpm install --frozen-lockfile && pnpm run build && TZ=UTC pnpm test` for `web/`.
 - Ask it to print a summary of files changed and confirm the checks passed.
 
 ## Delegating simple tasks to opencode (Z.AI)

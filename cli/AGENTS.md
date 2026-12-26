@@ -23,6 +23,10 @@ Scoped rules, wiring conventions, and test commands for the `gs` CLI (`gitslice.
 - **Air-gapped & cache env vars:** `GS_DISABLE_SELF_UPDATE=1`, `GS_NO_UPDATE_CHECK=1`, `GS_RELEASES_BASE_URL`, `GS_CACHE_MAX`.
 - **Workspace hooks (`cli/internal/cmd/hooks/`):** hooks run only from the landed base snapshot after explicit `gs hooks trust` (or `gs hooks trust --slice <account/slice>`) — never execute unlanded local `.gitslice/config.yaml` hook edits.
 - **Cross-OS build tags:** macOS/Linux-specific code (FUSE, APFS CoW, Unix sockets) must keep Windows/stub counterparts compiling cleanly.
+- **Subprocess timeouts (`runnerd`/`checkexec`):** set `cmd.WaitDelay` (and treat `exec.ErrWaitDelay` on exit 0 as benign) on container-runtime subprocesses so inherited rootless-Podman pipes cannot hang `os/exec`; isolate `runnerd` unit tests from host `docker`/`podman` via `t.Setenv("PATH", t.TempDir())`.
+- **`gs runner doctor` contract:** keep the `container runtime` check `Status: "ok"` whenever Docker/Podman is usable (put advisory hints in `Detail` only); `src/runner-cross-os` asserts `status == "ok"`.
+- **CLI boundaries (`cli/boundary_test.go`):** use `clibase` JSON helpers (`app.WriteJSONOutput` / `clibase.WriteSchemaOutput`, no direct `writeJSON`), require subcommands on Cobra groups, never add `.go` files to flat `cli/` root (file-count ratchet), and never import `server/` or `vfs/`.
+- **Root `cli` & doc-parity tests:** always run `(cd cli && GOWORK=off go test -count=1 .)` when changing RPC calls or flags (updates fake servers); `doc_parity_test.go` skips when sibling `../web` is absent in a narrow `gitslice/cli` checkout.
 
 ## Scoped Test & Build Commands
 

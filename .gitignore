@@ -8,9 +8,11 @@ node_modules/
 
 # build artifacts and local deploy helpers
 /bin/
+/cli/gs
 /mirror
 /deploy/docker-compose/.env
 /.tmp/
+**/cni.lock
 
 # Local agent session transcripts (never commit)
 session-ses_*.md
