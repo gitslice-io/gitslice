@@ -703,3 +703,41 @@ func TestAccountRefMigrationPreflightAndConcurrency(t *testing.T) {
 		t.Fatalf("VerifyAccountRef(migpref after race): report=%+v err=%v", report, err)
 	}
 }
+
+func TestListLegacyAccounts(t *testing.T) {
+	t.Parallel()
+	ctx, store, _ := newPostgresTestStoreWithObjects(t)
+	store.SetPerAccountRefs(false)
+
+	subj, err := store.Auth().EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_leglist", "leglist@example.com")
+	if err != nil {
+		t.Fatalf("EnsureExternalSubject: %v", err)
+	}
+	if _, err := store.Auth().ChooseUsername(ctx, subj, "leglist"); err != nil {
+		t.Fatalf("ChooseUsername: %v", err)
+	}
+
+	legacy, err := store.ListLegacyAccounts(ctx)
+	if err != nil {
+		t.Fatalf("ListLegacyAccounts: %v", err)
+	}
+	var found *LegacyAccountSummary
+	for i := range legacy {
+		if legacy[i].Slug == "leglist" {
+			found = &legacy[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected leglist in ListLegacyAccounts, got %+v", legacy)
+	}
+	if found.DefaultTargetRef != DefaultTargetRef {
+		t.Fatalf("expected default_target_ref=%s, got %s", DefaultTargetRef, found.DefaultTargetRef)
+	}
+	if found.Tier != "active" {
+		t.Fatalf("expected active tier for newly provisioned account with recent root commit, got %q (%+v)", found.Tier, found)
+	}
+	if found.RecentAutomationRunCount14d != 0 {
+		t.Fatalf("expected 0 recent automation runs, got %d", found.RecentAutomationRunCount14d)
+	}
+}

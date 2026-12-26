@@ -102,8 +102,8 @@ func (d *DB) ListLegacyAccounts(ctx context.Context) ([]LegacyAccountSummary, er
 		if err := d.db.QueryRowContext(ctx, `
 			select count(*)
 			from automation_runs
-			where account = $1 and created_at >= $2
-		`, item.Slug, cutoff).Scan(&item.RecentAutomationRunCount14d); err != nil {
+			where account_id = $1 and created_at >= $2
+		`, item.AccountID, cutoff).Scan(&item.RecentAutomationRunCount14d); err != nil {
 			return nil, err
 		}
 		switch {
