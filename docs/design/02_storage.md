@@ -265,8 +265,8 @@ A ref (`refs` table) is a mutable named pointer `(name, commit_id, version,
 updated_at, updated_by)` advanced only by conditional compare-and-swap (CAS) on
 `commit_id`:
 
-- **Default global ref**: `refs/global/main` (used by legacy accounts and
-  multi-account slices).
+- **Legacy global ref**: `refs/global/main` (used only by pre-migration legacy
+  accounts).
 - **Per-account main refs**: `refs/accounts/<account>/main` (controlled by
   `GITSLICE_PER_ACCOUNT_REFS=1` for newly created accounts and
   `RepositoryStore.EnsureAccountRef` for lazy zero-downtime forking of existing
@@ -278,10 +278,10 @@ updated_at, updated_by)` advanced only by conditional compare-and-swap (CAS) on
     MCP tools, Git projection, and derived/search indexes require zero
     path-format changes.
   - `accounts.default_target_ref` records each account's active main ref
-    (`refs/global/main` by default). Single-account slices transparently resolve
-    an empty `target_ref` or legacy `"refs/global/main"` to the account's
-    `default_target_ref`, while multi-account slices remain on
-    `refs/global/main`.
+    (`refs/global/main` for legacy accounts, `refs/accounts/<account>/main` for
+    per-account accounts). Every slice belongs to a single account (multi-account
+    slices are not supported) and transparently resolves an empty `target_ref` or
+    legacy `"refs/global/main"` to its owning account's `default_target_ref`.
   - `RepositoryService.GetRef` authorizes reads of
     `refs/accounts/<account>/main` against account membership or readable/public
     slice access so private tenants cannot observe each other's ref heads.

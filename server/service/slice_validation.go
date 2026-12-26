@@ -36,10 +36,7 @@ func (s *SliceService) missingIncludedPaths(ctx context.Context, ref *corev1.Sli
 	if s.Repository == nil {
 		return nil, status.Error(codes.Internal, "repository store is not configured")
 	}
-	targetRef, err := resolveSliceTargetRef(ctx, s.Auth, &corev1.Slice{
-		Ref:        ref,
-		Definition: &corev1.SliceDefinition{IncludedPaths: includedPaths},
-	}, "")
+	targetRef, err := resolveAccountTargetRef(ctx, s.Auth, ref.GetAccount(), "")
 	if err != nil {
 		return nil, err
 	}

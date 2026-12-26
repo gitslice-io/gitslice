@@ -2027,7 +2027,7 @@ type GetRefRequest struct {
 	// or legacy "refs/global/main").
 	Account string `protobuf:"bytes,2,opt,name=account,proto3" json:"account,omitempty"`
 	// Optional slice reference; takes precedence over account for resolving the
-	// slice's canonical target ref (multi-account slices stay on "refs/global/main").
+	// slice's owning account canonical target ref.
 	Slice         *SliceRef `protobuf:"bytes,3,opt,name=slice,proto3" json:"slice,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

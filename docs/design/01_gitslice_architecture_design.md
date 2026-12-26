@@ -258,8 +258,8 @@ Account owners and admins manage slice lifecycle via `server/service/slice_lifec
 - **Delete / Retire (`SliceService.DeleteSlice`, `gs slice delete`):** A slice
   with no changesets is hard-deleted. A slice with historical changesets is
   soft-retired (`slices.deleted_at`) once no open changesets remain and every
-  included path is either empty at `refs/accounts/<account>/main` (or
-  `refs/global/main` for multi-account slices) or covered by another
+  included path is either empty at the account's target ref
+  (`refs/accounts/<account>/main`, or legacy `refs/global/main`) or covered by another
   non-archived slice. Retired slices stop resolving, listing, and covering paths,
   while historical changesets remain readable and folder-scoped secrets remain
   unaffected.

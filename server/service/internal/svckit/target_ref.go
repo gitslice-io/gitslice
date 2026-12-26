@@ -11,19 +11,15 @@ import (
 )
 
 // ResolveSliceTargetRef resolves the canonical target ref for a slice-scoped
-// operation. Single-account slices transparently map "" or legacy
-// "refs/global/main" to the account's configured default_target_ref, and also
-// accept an explicit "refs/accounts/<account>/main". Multi-account slices
-// remain on refs/global/main. Unrelated or invalid refs are rejected with
+// operation. Every slice belongs to a single owning account: "" or legacy
+// "refs/global/main" maps transparently to the owning account's configured
+// default_target_ref, and an explicit "refs/accounts/<account>/main" is
+// accepted. Missing slice accounts and unrelated or invalid refs fail with
 // InvalidArgument.
 func ResolveSliceTargetRef(ctx context.Context, auth any, slice *corev1.Slice, requestedRef string) (string, error) {
-	requestedRef = strings.TrimSpace(requestedRef)
-	account, single := storage.SliceTargetAccount(slice)
-	if !single {
-		if requestedRef == "" || requestedRef == storage.DefaultTargetRef {
-			return storage.DefaultTargetRef, nil
-		}
-		return "", status.Errorf(codes.InvalidArgument, "target ref %q is not supported; only %s is available for this slice", requestedRef, storage.DefaultTargetRef)
+	account, ok := storage.SliceTargetAccount(slice)
+	if !ok {
+		return "", status.Error(codes.InvalidArgument, "slice account is required")
 	}
 	return ResolveAccountTargetRef(ctx, auth, account, requestedRef)
 }

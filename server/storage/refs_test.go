@@ -69,28 +69,31 @@ func TestAccountMainRefHelpers(t *testing.T) {
 func TestSliceTargetAccount(t *testing.T) {
 	t.Parallel()
 
-	single := &corev1.Slice{
-		Ref:        &corev1.SliceRef{Account: "alice", Slice: "app"},
+	slice := &corev1.Slice{
+		Ref:        &corev1.SliceRef{Account: "Alice", Slice: "app"},
 		Definition: &corev1.SliceDefinition{IncludedPaths: []string{"/alice/app", "/alice/lib"}},
 	}
-	if acct, ok := SliceTargetAccount(single); !ok || acct != "alice" {
-		t.Fatalf("SliceTargetAccount(single) = (%q, %v), want (alice, true)", acct, ok)
+	if acct, ok := SliceTargetAccount(slice); !ok || acct != "alice" {
+		t.Fatalf("SliceTargetAccount(slice) = (%q, %v), want (alice, true)", acct, ok)
+	}
+	if acct, ok := SliceTargetAccount(nil); ok {
+		t.Fatalf("SliceTargetAccount(nil) = (%q, true), want false", acct)
+	}
+	if acct, ok := SliceTargetAccount(&corev1.Slice{Ref: &corev1.SliceRef{Account: "", Slice: "app"}}); ok {
+		t.Fatalf("SliceTargetAccount(empty account) = (%q, true), want false", acct)
 	}
 
-	multi := &corev1.Slice{
-		Ref:        &corev1.SliceRef{Account: "alice", Slice: "shared"},
-		Definition: &corev1.SliceDefinition{IncludedPaths: []string{"/alice/app", "/bob/lib"}},
-	}
-	if acct, ok := SliceTargetAccount(multi); ok {
-		t.Fatalf("SliceTargetAccount(multi) = (%q, true), want false", acct)
-	}
-
-	prefixTrick := &corev1.Slice{
-		Ref:        &corev1.SliceRef{Account: "alice", Slice: "trick"},
-		Definition: &corev1.SliceDefinition{IncludedPaths: []string{"/alice-other/app"}},
-	}
-	if acct, ok := SliceTargetAccount(prefixTrick); ok {
-		t.Fatalf("SliceTargetAccount(prefixTrick) = (%q, true), want false", acct)
+	// Cross-account paths (including sibling-prefix tricks) are rejected by slice validation.
+	for _, badPaths := range [][]string{
+		{"/alice/app", "/bob/lib"},
+		{"/alice-other/app"},
+	} {
+		if _, err := ValidateSliceDefinition(
+			&corev1.SliceRef{Account: "alice", Slice: "app"},
+			&corev1.SliceDefinition{IncludedPaths: badPaths},
+		); err == nil {
+			t.Fatalf("ValidateSliceDefinition(%v) succeeded, want error rejecting cross-account path", badPaths)
+		}
 	}
 }
 
@@ -118,12 +121,12 @@ func TestResolveSliceDefaultTargetRef(t *testing.T) {
 	if ref, err := ResolveSliceDefaultTargetRef(ctx, lookup, aliceSlice); err != nil || ref != "refs/accounts/alice/main" {
 		t.Fatalf("ResolveSliceDefaultTargetRef(alice) = (%q, %v)", ref, err)
 	}
-	multiSlice := &corev1.Slice{
-		Ref:        &corev1.SliceRef{Account: "alice", Slice: "cross"},
-		Definition: &corev1.SliceDefinition{IncludedPaths: []string{"/alice/app", "/bob/app"}},
+	bobSlice := &corev1.Slice{
+		Ref:        &corev1.SliceRef{Account: "bob", Slice: "app"},
+		Definition: &corev1.SliceDefinition{IncludedPaths: []string{"/bob/app"}},
 	}
-	if ref, err := ResolveSliceDefaultTargetRef(ctx, lookup, multiSlice); err != nil || ref != DefaultTargetRef {
-		t.Fatalf("ResolveSliceDefaultTargetRef(multi) = (%q, %v), want %q", ref, err, DefaultTargetRef)
+	if ref, err := ResolveSliceDefaultTargetRef(ctx, lookup, bobSlice); err != nil || ref != DefaultTargetRef {
+		t.Fatalf("ResolveSliceDefaultTargetRef(bob) = (%q, %v), want %q", ref, err, DefaultTargetRef)
 	}
 	unknownSlice := &corev1.Slice{
 		Ref:        &corev1.SliceRef{Account: "unknown", Slice: "home"},

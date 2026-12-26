@@ -106,7 +106,7 @@ func (s *SliceService) CreateSlice(ctx context.Context, req *corev1.CreateSliceR
 		if len(missing) > 1 {
 			msg = fmt.Sprintf("Create directories for slice %s/%s", ref.Account, ref.Slice)
 		}
-		targetRef, refErr := resolveSliceTargetRef(ctx, s.Auth, &corev1.Slice{Ref: ref, Definition: def}, "")
+		targetRef, refErr := resolveAccountTargetRef(ctx, s.Auth, ref.GetAccount(), "")
 		if refErr != nil {
 			return nil, refErr
 		}
@@ -346,8 +346,8 @@ func (s *SliceService) populateSliceTargetRefs(ctx context.Context, slices []*co
 		if sl == nil {
 			continue
 		}
-		account, single := storage.SliceTargetAccount(sl)
-		if !single {
+		account, ok := storage.SliceTargetAccount(sl)
+		if !ok {
 			sl.TargetRef = storage.DefaultTargetRef
 			continue
 		}

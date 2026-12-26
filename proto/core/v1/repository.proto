@@ -330,7 +330,7 @@ message GetRefRequest {
   // or legacy "refs/global/main").
   string account = 2;
   // Optional slice reference; takes precedence over account for resolving the
-  // slice's canonical target ref (multi-account slices stay on "refs/global/main").
+  // slice's owning account canonical target ref.
   SliceRef slice = 3;
 }
 
