@@ -38,6 +38,7 @@ func main() {
 	}
 	cfg := server.ConfigFromEnv()
 	var (
+		databaseURL        string
 		migrateOnly        bool
 		migrateAccountRefs bool
 		rollbackAccountRef bool
@@ -55,7 +56,7 @@ func main() {
 	flag.StringVar(&cfg.Network.HTTPAllowedOrigin, "http-allowed-origin", cfg.Network.HTTPAllowedOrigin, "optional CORS Access-Control-Allow-Origin value for the HTTP JSON gateway")
 	flag.StringVar(&cfg.Network.GitHTTPAddr, "git-http-addr", cfg.Network.GitHTTPAddr, "Git smart HTTP listen address; disabled when empty")
 	flag.StringVar(&cfg.Storage.GitCacheRoot, "git-cache-root", cfg.Storage.GitCacheRoot, "Git projection cache root")
-	flag.StringVar(&cfg.Storage.DatabaseURL, "database-url", cfg.Storage.DatabaseURL, "PostgreSQL connection URL")
+	flag.StringVar(&databaseURL, "database-url", "", "PostgreSQL connection URL (overrides GITSLICE_DATABASE_URL)")
 	flag.StringVar(&cfg.Storage.ObjectStoreRoot, "object-store-root", cfg.Storage.ObjectStoreRoot, "prototype filesystem object store root")
 	flag.StringVar(&cfg.Storage.ObjectStoreOverlayDir, "staging-object-overlay", cfg.Storage.ObjectStoreOverlayDir, "writable local filesystem overlay directory over read-only backing object storage (for staging migration rehearsals)")
 	flag.BoolVar(&cfg.Storage.RunMigrations, "migrate", cfg.Storage.RunMigrations, "run PostgreSQL migrations and seed development fixtures")
@@ -75,6 +76,11 @@ func main() {
 	flag.BoolVar(&migrateVerifyReb, "verify-rebuild", false, "also run strict RebuildDerivedIndexes + VerifyAccountRef after migration (recommended for staging rehearsals)")
 	flag.BoolVar(&migrateJSON, "json", false, "emit machine-readable JSON output for account-ref migration commands")
 	flag.Parse()
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "database-url" {
+			cfg.Storage.DatabaseURL = databaseURL
+		}
+	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
