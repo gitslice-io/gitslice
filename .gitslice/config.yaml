@@ -163,7 +163,7 @@ automations:
   proto:
     description: "buf lint, buf format, and Go protobuf stub freshness"
     on: [changeset.created, changeset.updated, manual]
-    paths: ["proto/**", "buf.yaml", "buf.gen.yaml", "buf.gen.web.yaml", "ci/proto/**"]
+    paths: ["proto/**", "buf.yaml", "buf.gen.yaml", "buf.gen.web.yaml", "buf.gen.workers.yaml", "ci/proto/**"]
     action:
       bash:
         run: |

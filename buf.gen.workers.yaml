@@ -1,0 +1,12 @@
+version: v2
+plugins:
+  - local: ../web/node_modules/.bin/protoc-gen-es
+    out: ../workers/edge-cache/src/gen
+    opt:
+      - target=ts
+      - import_extension=ts
+  - local: ../web/node_modules/.bin/protoc-gen-es
+    out: ../workers/agents/src/gen
+    opt:
+      - target=ts
+      - import_extension=ts

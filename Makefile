@@ -119,13 +119,17 @@ proto-lint: proto-tools ## Lint and check formatting of .proto files with buf.
 proto-fmt: proto-tools ## Format all .proto files with buf format.
 	$(PROTO_PATH_ENV) $(BUF) format -w
 
-proto: proto-tools ## Regenerate protobuf, gRPC, Connect, server adapters, and (in gitslice:home) config doc + web TS files.
+proto: proto-tools ## Regenerate protobuf, gRPC, Connect, server adapters, and (in gitslice:home) config doc + web/worker TS files.
 	$(PROTO_PATH_ENV) $(BUF) generate
 	(cd server && $(GO) generate .)
 	@if [ -d ../web ]; then \
 		(cd contracts && $(GO) generate ./configvalidate) && \
 		mkdir -p ../web/src/gen && \
 		$(PROTO_PATH_ENV) $(BUF) generate --template buf.gen.web.yaml --path proto/core/v1; \
+	fi
+	@if [ -d ../workers ]; then \
+		mkdir -p ../workers/edge-cache/src/gen ../workers/agents/src/gen && \
+		$(PROTO_PATH_ENV) $(BUF) generate --template buf.gen.workers.yaml --path proto/core/v1; \
 	fi
 
 clean: ## Remove local build and development scratch directories.

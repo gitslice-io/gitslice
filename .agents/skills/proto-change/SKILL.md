@@ -5,7 +5,7 @@ description: Regenerate Go gRPC/Connect stubs, server Connect adapters, config r
 
 # Protobuf Change Checklist
 
-Use this skill whenever editing `proto/core/v1/*.proto` or `proto/config/v1/*.proto`. Never hand-edit generated `.pb.go`, `.connect.go`, `server/connect_adapters_gen.go`, `web/src/routes/doc/configReferenceData.generated.ts`, or `web/src/gen/**` files.
+Use this skill whenever editing `proto/core/v1/*.proto` or `proto/config/v1/*.proto`. Never hand-edit generated `.pb.go`, `.connect.go`, `server/connect_adapters_gen.go`, `web/src/routes/doc/configReferenceData.generated.ts`, `web/src/gen/**`, or `workers/{edge-cache,agents}/src/gen/**` files.
 
 ## 1. Edit Canonical `.proto` Sources
 
@@ -24,7 +24,7 @@ make proto-lint
 
 # Regenerates Go protobuf/gRPC/Connect stubs, proto/config/v1 Go stubs,
 # ../web/src/routes/doc/configReferenceData.generated.ts,
-# server/connect_adapters_gen.go, and ../web/src/gen/ TypeScript descriptors:
+# server/connect_adapters_gen.go, ../web/src/gen/, and ../workers/{edge-cache,agents}/src/gen/ TypeScript descriptors:
 make proto
 ```
 
@@ -37,6 +37,7 @@ PATH="$PWD/.tmp/proto-tools:$PATH" buf generate
 (cd contracts && GOWORK=off go generate ./configvalidate)
 (cd server && GOWORK=off go generate .)
 PATH="$PWD/.tmp/proto-tools:$PATH" buf generate --template buf.gen.web.yaml --path proto/core/v1
+PATH="$PWD/.tmp/proto-tools:$PATH" buf generate --template buf.gen.workers.yaml --path proto/core/v1
 ```
 
 ## 3. Sync Downstream Surfaces
