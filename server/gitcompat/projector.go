@@ -235,6 +235,27 @@ func (p *Projector) ensureProjected(ctx context.Context, account, sliceSlug stri
 	return repoPath, err
 }
 
+// ProjectSliceHead projects a slice locally (without mirroring or publishing
+// externally) and returns its deterministic projected Git HEAD commit SHA.
+// Used by account-ref migration verification to prove pre/post Git SHA identity.
+func (p *Projector) ProjectSliceHead(ctx context.Context, account, sliceSlug string) (string, error) {
+	if !validGitSlug(account) || !validGitSlug(sliceSlug) {
+		return "", storage.ErrNotFound
+	}
+	slice, err := p.slices.Resolve(ctx, &corev1.SliceRef{Account: account, Slice: sliceSlug})
+	if err != nil {
+		return "", err
+	}
+	_, proj, err := p.ensureResolvedWithOptions(ctx, account, sliceSlug, slice, true)
+	if err != nil {
+		return "", err
+	}
+	if proj == nil {
+		return "", nil
+	}
+	return proj.GitCommitID, nil
+}
+
 func (p *Projector) ensureResolved(ctx context.Context, account, sliceSlug string, slice *corev1.Slice) (string, *Projection, error) {
 	return p.ensureResolvedWithOptions(ctx, account, sliceSlug, slice, false)
 }

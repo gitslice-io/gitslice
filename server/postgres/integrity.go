@@ -15,42 +15,12 @@ import (
 	"gitslice.io/gitslice/server/storage"
 )
 
-type ObjectReader = storage.ObjectReader
-
-type IntegrityReport struct {
-	RefCount            int                `json:"ref_count"`
-	CommitCount         int                `json:"commit_count"`
-	UniqueRootTreeCount int                `json:"unique_root_tree_count"`
-	TreeCount           int                `json:"tree_count"`
-	TreeFileCount       int                `json:"tree_file_count"`
-	BlobCount           int                `json:"blob_count"`
-	PathHeadCount       int                `json:"path_head_count"`
-	PendingPublishCount int                `json:"pending_publish_count"`
-	Findings            []IntegrityFinding `json:"findings,omitempty"`
-}
-
-func (r IntegrityReport) OK() bool {
-	return len(r.Findings) == 0
-}
-
-type IntegrityFinding struct {
-	Code   string `json:"code"`
-	Detail string `json:"detail"`
-}
-
-type IntegrityError struct {
-	Findings []IntegrityFinding
-}
-
-func (e IntegrityError) Error() string {
-	if len(e.Findings) == 0 {
-		return "integrity verification failed"
-	}
-	if len(e.Findings) == 1 {
-		return "integrity verification failed: " + e.Findings[0].Code + ": " + e.Findings[0].Detail
-	}
-	return fmt.Sprintf("integrity verification failed with %d findings: %s: %s", len(e.Findings), e.Findings[0].Code, e.Findings[0].Detail)
-}
+type (
+	ObjectReader     = storage.ObjectReader
+	IntegrityReport  = storage.IntegrityReport
+	IntegrityFinding = storage.IntegrityFinding
+	IntegrityError   = storage.IntegrityError
+)
 
 type integrityBlob struct {
 	ID              string

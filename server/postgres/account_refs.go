@@ -54,22 +54,35 @@ func (s *RepositoryStore) EnsureAccountRef(ctx context.Context, account string) 
 
 	const maxForkCASAttempts = 5
 	for attempt := 0; attempt < maxForkCASAttempts; attempt++ {
-		// Fast check outside any lock: if the account ref already exists, just
-		// ensure accounts.default_target_ref points to it and return.
-		var existingCommitID string
+		// Fast check outside any lock: only fast-return when accounts.default_target_ref
+		// already points to targetRef AND refs[targetRef] exists. Never blindly
+		// overwrite default_target_ref from an unlocked check so a rolled-back
+		// account can never snap back to a stale ref.
+		var configuredRef string
 		err := s.db.QueryRowContext(ctx, `
-			select commit_id
-			from refs
-			where name = $1
-		`, targetRef).Scan(&existingCommitID)
-		if err == nil && existingCommitID != "" {
-			if err := s.ensureAccountDefaultRefMatches(ctx, slug, targetRef); err != nil {
+			select default_target_ref
+			from accounts
+			where slug = $1
+		`, slug).Scan(&configuredRef)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", ErrNotFound
+		}
+		if err != nil {
+			return "", "", err
+		}
+		if normalizeTargetRef(configuredRef) == targetRef {
+			var existingCommitID string
+			err := s.db.QueryRowContext(ctx, `
+				select commit_id
+				from refs
+				where name = $1
+			`, targetRef).Scan(&existingCommitID)
+			if err == nil && existingCommitID != "" {
+				return targetRef, existingCommitID, nil
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return "", "", err
 			}
-			return targetRef, existingCommitID, nil
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return "", "", err
 		}
 
 		// Read refs/global/main and construct the isolated 1-entry root tree
@@ -127,14 +140,15 @@ func (s *RepositoryStore) EnsureAccountRef(ctx context.Context, account string) 
 				return err
 			}
 
-			// Verify refs/global/main did not move while we built accountRootTreeID.
+			// Verify refs/global/main did not move while we built accountRootTreeID,
+			// acquiring a shared lock in canonical accounts -> refs order.
 			if observedGlobalCommitID != "" {
 				var currentGlobalCommitID string
 				if err := tx.QueryRowContext(ctx, `
 					select commit_id
 					from refs
 					where name = $1
-				`, DefaultTargetRef).Scan(&currentGlobalCommitID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+					`+rowLockShareFor(s.db), DefaultTargetRef).Scan(&currentGlobalCommitID); err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
 				if currentGlobalCommitID != observedGlobalCommitID {
