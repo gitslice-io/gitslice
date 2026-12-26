@@ -315,11 +315,13 @@ func runRollbackAccountRefCommand(ctx context.Context, cfg Config, opts AccountR
 	return report, rbErr
 }
 
+const maxUnmirroredSliceEntitiesForGitVerify = 10000
+
 func computeAccountSliceGitHeads(ctx context.Context, inf *infra, accountSlug, cacheRoot string) (map[string]string, error) {
 	var allSlices []*corev1.Slice
 	cursor := ""
 	for {
-		page, nextCursor, err := inf.db.Slices().ListSorted(ctx, accountSlug, "", "", cursor, 200, false, storage.SliceSortName)
+		page, nextCursor, err := inf.db.Slices().ListSorted(ctx, accountSlug, "all", "", cursor, 200, false, storage.SliceSortName)
 		if err != nil {
 			return nil, err
 		}
@@ -356,6 +358,31 @@ func computeAccountSliceGitHeads(ctx context.Context, inf *infra, accountSlug, c
 			continue
 		}
 		sliceSlug := sl.GetRef().GetSlice()
+		hasMirror := false
+		if inf.db.GitMirrors() != nil && sl.GetId() != "" {
+			if _, err := inf.db.GitMirrors().GetGitMirror(ctx, sl.GetId()); err == nil {
+				hasMirror = true
+			}
+		}
+		if !hasMirror && len(sl.GetDefinition().GetIncludedPaths()) > 0 {
+			targetRef, refErr := storage.ResolveSliceDefaultTargetRef(ctx, inf.db.Auth(), sl)
+			if refErr == nil {
+				entities, entErr := inf.db.Repository().CurrentPathEntitiesByPrefixesLimited(
+					ctx,
+					targetRef,
+					sl.GetDefinition().GetIncludedPaths(),
+					maxUnmirroredSliceEntitiesForGitVerify+1,
+				)
+				if entErr == nil && len(entities) > maxUnmirroredSliceEntitiesForGitVerify {
+					slog.Warn("skipping cold git projection for oversized unmirrored slice",
+						"account", accountSlug,
+						"slice", sliceSlug,
+						"entity_limit", maxUnmirroredSliceEntitiesForGitVerify,
+					)
+					continue
+				}
+			}
+		}
 		head, err := proj.ProjectSliceHead(ctx, accountSlug, sliceSlug)
 		if err != nil {
 			return nil, fmt.Errorf("slice %s/%s: %w", accountSlug, sliceSlug, err)
