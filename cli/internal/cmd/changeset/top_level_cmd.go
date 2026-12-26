@@ -32,6 +32,7 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 	pushSibling := false
 	pushAll := false
 	pushAllow := false
+	pushAllowConflictMarkers := false
 	pushExclude := []string(nil)
 	pushSync := false
 	pushNoRestack := false
@@ -88,6 +89,7 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 				return err
 			}
 			d.AllowSecrets = pushAllow
+			d.AllowConflictMarkers = pushAllowConflictMarkers
 			d.LocalCI = pushLocalCI
 			d.NoLocalCI = pushNoLocalCI
 			d.SkipLocalCIByDefault = landEnabled
@@ -95,25 +97,26 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 			d.OverrideChecks = pushOverrideChecks
 			d.OverrideReason = pushOverrideReason
 			return RunPush(app, d, cmd.Context(), *opts, PushOptions{
-				Message:        msg,
-				Description:    description,
-				DescriptionSet: descriptionSet,
-				New:            pushNew,
-				Parent:         pushParent,
-				Root:           pushRoot,
-				Sibling:        pushSibling,
-				All:            pushAll,
-				AllowSecrets:   pushAllow,
-				Sync:           pushSync,
-				NoRestack:      pushNoRestack,
-				NoVerify:       pushNoVerify,
-				Land:           landEnabled,
-				Wait:           effectiveWait,
-				NoWatch:        pushNoWatch,
-				WatchTimeout:   watchTimeout,
-				AutoMerge:      pushAutoMerge,
-				Empty:          pushEmpty,
-				Review:         pushReview,
+				Message:              msg,
+				Description:          description,
+				DescriptionSet:       descriptionSet,
+				New:                  pushNew,
+				Parent:               pushParent,
+				Root:                 pushRoot,
+				Sibling:              pushSibling,
+				All:                  pushAll,
+				AllowSecrets:         pushAllow,
+				AllowConflictMarkers: pushAllowConflictMarkers,
+				Sync:                 pushSync,
+				NoRestack:            pushNoRestack,
+				NoVerify:             pushNoVerify,
+				Land:                 landEnabled,
+				Wait:                 effectiveWait,
+				NoWatch:              pushNoWatch,
+				WatchTimeout:         watchTimeout,
+				AutoMerge:            pushAutoMerge,
+				Empty:                pushEmpty,
+				Review:               pushReview,
 			})
 		},
 	}
@@ -127,6 +130,7 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 	cmd.Flags().BoolVar(&pushSibling, "sibling", pushSibling, "create a sibling of the active changeset")
 	cmd.Flags().BoolVar(&pushAll, "all", pushAll, "snapshot all current workspace edits")
 	cmd.Flags().BoolVar(&pushAllow, "allow", pushAllow, "allow CI secrets for the pushed patchset (requires account-admin permission)")
+	cmd.Flags().BoolVar(&pushAllowConflictMarkers, "allow-conflict-markers", pushAllowConflictMarkers, "allow uploading files containing merge conflict markers")
 	cmd.Flags().StringArrayVar(&pushExclude, "exclude", nil, "exclude matching path or glob (repeatable)")
 	cmd.Flags().BoolVar(&pushSync, "sync", pushSync, "when updating, sync workspace onto the latest remote base and upload one revision")
 	cmd.Flags().BoolVar(&pushNoRestack, "no-update-dependents", pushNoRestack, "when updating, do not restack dependent changesets")
@@ -241,6 +245,7 @@ func newTopLevelCreateCommand(app clibase.App, opts *clibase.Options, deps Deps)
 	createSibling := false
 	createAll := false
 	createAllow := false
+	createAllowConflictMarkers := false
 	createExclude := []string(nil)
 	createSubmit := false
 	createNoVerify := false
@@ -285,6 +290,7 @@ func newTopLevelCreateCommand(app clibase.App, opts *clibase.Options, deps Deps)
 				return err
 			}
 			d.AllowSecrets = createAllow
+			d.AllowConflictMarkers = createAllowConflictMarkers
 			d.LocalCI = createLocalCI
 			d.NoLocalCI = createNoLocalCI
 			d.Conversation = createConv
@@ -300,6 +306,7 @@ func newTopLevelCreateCommand(app clibase.App, opts *clibase.Options, deps Deps)
 	cmd.Flags().BoolVar(&createSibling, "sibling", createSibling, "create a sibling of the active changeset")
 	cmd.Flags().BoolVar(&createAll, "all", createAll, "snapshot all current workspace edits")
 	cmd.Flags().BoolVar(&createAllow, "allow", createAllow, "allow CI secrets for the created patchset (requires account-admin permission)")
+	cmd.Flags().BoolVar(&createAllowConflictMarkers, "allow-conflict-markers", createAllowConflictMarkers, "allow uploading files containing merge conflict markers")
 	cmd.Flags().StringArrayVar(&createExclude, "exclude", nil, "exclude matching path or glob from the changeset (repeatable)")
 	cmd.Flags().BoolVar(&createLocalCI, "local-ci", createLocalCI, "run containerized CI checks locally (.gitslice/Dockerfile) and upload results + logs with the patchset")
 	cmd.Flags().BoolVar(&createNoLocalCI, "no-local-ci", createNoLocalCI, "do not attach cached local container check results from gs ci")
@@ -318,6 +325,7 @@ func newTopLevelModifyCommand(app clibase.App, opts *clibase.Options, deps Deps)
 	modifyNoRestack := false
 	modifyAll := false
 	modifyAllow := false
+	modifyAllowConflictMarkers := false
 	modifyExclude := []string(nil)
 	modifySync := false
 	modifySubmit := false
@@ -352,6 +360,7 @@ func newTopLevelModifyCommand(app clibase.App, opts *clibase.Options, deps Deps)
 				return err
 			}
 			d.AllowSecrets = modifyAllow
+			d.AllowConflictMarkers = modifyAllowConflictMarkers
 			d.LocalCI = modifyLocalCI
 			d.NoLocalCI = modifyNoLocalCI
 			d.SkipLocalCIByDefault = modifySubmit
@@ -382,6 +391,7 @@ func newTopLevelModifyCommand(app clibase.App, opts *clibase.Options, deps Deps)
 	cmd.Flags().BoolVar(&modifyNoRestack, "no-update-dependents", modifyNoRestack, "do not update dependent changesets after modifying")
 	cmd.Flags().BoolVar(&modifyAll, "all", modifyAll, "snapshot all current workspace edits")
 	cmd.Flags().BoolVar(&modifyAllow, "allow", modifyAllow, "allow CI secrets for the updated patchset (requires account-admin permission)")
+	cmd.Flags().BoolVar(&modifyAllowConflictMarkers, "allow-conflict-markers", modifyAllowConflictMarkers, "allow uploading files containing merge conflict markers")
 	cmd.Flags().StringArrayVar(&modifyExclude, "exclude", nil, "exclude matching path or glob from the patchset (repeatable)")
 	modifyConv.AddFlags(cmd)
 	return cmd

@@ -76,6 +76,10 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 		return err
 	}
 	host := deps.worktreeHost(app)
+	clearConflicts, err := checkCreateSyncConflicts(app, deps, host, ws, "gs cs create")
+	if err != nil {
+		return err
+	}
 	var edits []*corev1.FileEdit
 	if view, source, isLazy, err := worktree.LazyLayerEditSourceFor(host, ws, nil); err != nil {
 		return err
@@ -135,6 +139,11 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 	state.CurrentPatchsetID = patchset.Id
 	if err := deps.writeWorkspaceState(app, state); err != nil {
 		return err
+	}
+	if clearConflicts {
+		if err := deps.clearWorkspaceConflictState(app); err != nil {
+			return err
+		}
 	}
 	secretsAllowed := false
 	if deps.AllowSecrets {
@@ -423,6 +432,10 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 
 	crossWorkspaceAttach := explicitBase && baseParentID != "" && (prevStackID == "" || prevStackID != stackID || prevChangesetID != baseParentID)
 	host := deps.worktreeHost(app)
+	clearConflicts, err := checkCreateSyncConflicts(app, deps, host, ws, "gs create")
+	if err != nil {
+		return err
+	}
 
 	var (
 		base                 workspace.BaseSnapshot
@@ -682,6 +695,11 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 	if err := deps.writeWorkspaceState(app, state); err != nil {
 		return err
 	}
+	if clearConflicts {
+		if err := deps.clearWorkspaceConflictState(app); err != nil {
+			return err
+		}
+	}
 	secretsAllowed := false
 	if deps.AllowSecrets {
 		if _, err := allowPatchsetSecrets(app, deps, ctx, opts, conn, cfg, cs.Id, patchset.Id); err != nil {
@@ -791,6 +809,31 @@ func RequiredCommandMessage(app clibase.App, opts clibase.Options, value, prompt
 		return "", clibase.UserError("message_required", message, hint)
 	}
 	return value, nil
+}
+
+func checkCreateSyncConflicts(app clibase.App, deps Deps, host worktree.Host, ws workspace.Config, retryCmd string) (bool, error) {
+	if deps.AllowConflictMarkers {
+		return false, nil
+	}
+	conflictState, hasConflicts, err := deps.readWorkspaceConflictState(app)
+	if err != nil {
+		return false, err
+	}
+	if !hasConflicts || conflictState.ChangesetID != "" {
+		return false, nil
+	}
+	unresolved, err := worktree.UnresolvedConflictPaths(host, ws, conflictState)
+	if err != nil {
+		return false, err
+	}
+	if len(unresolved) > 0 {
+		return false, clibase.UserError(
+			"unresolved_conflicts",
+			"workspace has unresolved sync conflicts: "+strings.Join(unresolved, ", "),
+			"Resolve conflict markers, then run "+retryCmd+" again.",
+		)
+	}
+	return true, nil
 }
 
 // GuardChangesetCreate rejects `gs cs create` when the workspace already has

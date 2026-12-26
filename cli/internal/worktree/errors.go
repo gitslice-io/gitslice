@@ -131,11 +131,12 @@ func ReadConfinedFile(root, rel string) ([]byte, error) {
 // operations so internal/worktree remains decoupled from the root CLI package.
 // Zero-value fields fall back to sensible standalone defaults where possible.
 type Host struct {
-	Dir             string
-	Home            string
-	Stdout          io.Writer
-	Stderr          io.Writer
-	ExcludePatterns []string
+	Dir                  string
+	Home                 string
+	Stdout               io.Writer
+	Stderr               io.Writer
+	ExcludePatterns      []string
+	AllowConflictMarkers bool
 
 	AuthContext func(ctx context.Context, cfg workspace.UserConfig) context.Context
 	Cwd         func() string

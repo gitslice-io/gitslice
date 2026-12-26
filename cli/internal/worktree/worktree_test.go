@@ -698,3 +698,144 @@ func TestLookupSyncMergeRuleUnifiedConfig(t *testing.T) {
 		t.Fatalf("strategy = %q, want union", matched.Rule.Strategy)
 	}
 }
+
+func TestFindConflictMarkerLines(t *testing.T) {
+	cases := []struct {
+		name string
+		data []byte
+		want []int
+	}{
+		{
+			name: "standard 2-way git conflict block",
+			data: []byte("package main\n\n<<<<<<< HEAD\nvar x = 1\n=======\nvar x = 2\n>>>>>>> feature\n"),
+			want: []int{3},
+		},
+		{
+			name: "3-way diff3 gitslice conflict block",
+			data: []byte("line 1\n<<<<<<< gitslice local\nlocal\n||||||| gitslice base\nbase\n=======\nremote\n>>>>>>> gitslice remote\n"),
+			want: []int{2},
+		},
+		{
+			name: "bare markers with CRLF line endings",
+			data: []byte("a\r\n<<<<<<<\r\nours\r\n=======\r\ntheirs\r\n>>>>>>>\r\n"),
+			want: []int{2},
+		},
+		{
+			name: "multiple blocks in one file",
+			data: []byte("<<<<<<< a\n1\n=======\n2\n>>>>>>> b\nmiddle\n<<<<<<< c\n3\n=======\n4\n>>>>>>> d\n"),
+			want: []int{1, 7},
+		},
+		{
+			name: "markdown setext heading underline not rejected",
+			data: []byte("Heading\n=======\n\nParagraph\n=======\n"),
+			want: nil,
+		},
+		{
+			name: "single opening marker string literal in go file not rejected",
+			data: []byte("package test\n\nvar s = \"<<<<<<< HEAD\"\nvar sep = \"=======\"\nvar end = \">>>>>>> main\"\n"),
+			want: nil,
+		},
+		{
+			name: "single opening marker at column 0 in markdown doc not rejected",
+			data: []byte("# Docs\n\n<<<<<<< HEAD\nThis doc explains only the start marker.\n"),
+			want: nil,
+		},
+		{
+			name: "incomplete opening and separator without closing marker not rejected",
+			data: []byte("<<<<<<< HEAD\nours\n=======\nno closing marker\n"),
+			want: nil,
+		},
+		{
+			name: "binary file with NUL bytes not rejected",
+			data: []byte("\x00\x01<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> main\n"),
+			want: nil,
+		},
+		{
+			name: "clean text file accepted",
+			data: []byte("package main\n\nfunc main() {}\n"),
+			want: nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := FindConflictMarkerLines(tc.data)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("FindConflictMarkerLines = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckEditsConflictMarkersAndSnapshotGuard(t *testing.T) {
+	ctx := context.Background()
+	wsDir := t.TempDir()
+	homeDir := t.TempDir()
+	ws := workspace.Config{
+		Account:       "acme",
+		Slice:         "app",
+		IncludedPaths: []string{"/acme/app"},
+	}
+	if err := os.MkdirAll(filepath.Join(wsDir, ".gs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.WriteJSONFile(filepath.Join(wsDir, ".gs", "slice.json"), ws, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	base := workspace.BaseSnapshot{CommitID: "c1", Files: map[string]workspace.BaseSnapshotFile{}}
+	if err := workspace.WriteBaseSnapshot(wsDir, base); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile := func(rel string, body []byte) {
+		t.Helper()
+		full := filepath.Join(wsDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Clean files, markdown heading underlines, single literals, and binary files must pass.
+	writeFile("acme/app/README.md", []byte("Title\n=======\n\n<<<<<<< example only\n"))
+	writeFile("acme/app/literal.go", []byte("package app\nconst m = \"<<<<<<<\"\n"))
+	writeFile("acme/app/data.bin", []byte("bin\x00\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n"))
+	writeFile("acme/app/clean.go", []byte("package app\n"))
+
+	h := Host{Dir: wsDir, Home: homeDir}
+	found, err := WalkEditSource{Host: h, WS: ws}.Edits(ctx, base, 2)
+	if err != nil {
+		t.Fatalf("WalkEditSource.Edits: %v", err)
+	}
+	if err := CheckEditsConflictMarkers(h, ws, found); err != nil {
+		t.Fatalf("expected clean/safe edits to pass, got %v", err)
+	}
+
+	// Add a file with a real conflict block on line 3.
+	writeFile("acme/app/broken.go", []byte("package app\n\n<<<<<<< HEAD\nvar a = 1\n=======\nvar a = 2\n>>>>>>> main\n"))
+
+	// SnapshotEditsFromSourceWithStats with upload=true must fail with conflict_markers
+	// BEFORE checking conn == nil or uploading any blobs.
+	_, _, err = SnapshotEditsFromSourceWithStats(ctx, h, nil, workspace.UserConfig{}, ws, WalkEditSource{Host: h, WS: ws}, base, true, 2, 2, nil)
+	if !IsUserErrorCode(err, "conflict_markers") {
+		t.Fatalf("expected conflict_markers error before upload, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "acme/app/broken.go") || !strings.Contains(err.Error(), "line 3") {
+		t.Fatalf("expected file path and line number in error, got %q", err.Error())
+	}
+
+	// With upload=false (e.g. gs status / gs diff), scanning must NOT fail.
+	if _, _, err := SnapshotEditsFromSourceWithStats(ctx, h, nil, workspace.UserConfig{}, ws, WalkEditSource{Host: h, WS: ws}, base, false, 2, 2, nil); err != nil {
+		t.Fatalf("expected upload=false to skip conflict marker guard, got %v", err)
+	}
+
+	// With AllowConflictMarkers=true, the conflict guard is bypassed (so it proceeds to conn check).
+	hAllow := h
+	hAllow.AllowConflictMarkers = true
+	_, _, err = SnapshotEditsFromSourceWithStats(ctx, hAllow, nil, workspace.UserConfig{}, ws, WalkEditSource{Host: hAllow, WS: ws}, base, true, 2, 2, nil)
+	if IsUserErrorCode(err, "conflict_markers") {
+		t.Fatalf("expected AllowConflictMarkers=true to bypass conflict guard, got %v", err)
+	}
+}

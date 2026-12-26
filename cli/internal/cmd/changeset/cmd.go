@@ -50,6 +50,7 @@ func newCSCreateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 	createDescriptionFile := ""
 	createAll := false
 	createAllow := false
+	createAllowConflictMarkers := false
 	createExclude := []string(nil)
 	createSubmit := false
 	createWatchTimeout := "15m"
@@ -89,6 +90,7 @@ func newCSCreateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 				return err
 			}
 			d.AllowSecrets = createAllow
+			d.AllowConflictMarkers = createAllowConflictMarkers
 			d.Conversation = csCreateConv
 			return RunChangesetCreateWithOptions(app, d, cmd.Context(), *opts, title, description, submit, csCreateEmpty, csCreateReview)
 		},
@@ -99,6 +101,7 @@ func newCSCreateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 	cmd.Flags().StringVar(&createDescriptionFile, "description-file", createDescriptionFile, "read the description from a file, or standard input with -")
 	cmd.Flags().BoolVar(&createAll, "all", createAll, "snapshot all current workspace edits")
 	cmd.Flags().BoolVar(&createAllow, "allow", createAllow, "allow CI secrets for the created patchset (requires account-admin permission)")
+	cmd.Flags().BoolVar(&createAllowConflictMarkers, "allow-conflict-markers", createAllowConflictMarkers, "allow uploading files containing merge conflict markers")
 	cmd.Flags().StringArrayVar(&createExclude, "exclude", nil, "exclude matching path or glob from the changeset (repeatable)")
 	cmd.Flags().BoolVar(&createSubmit, "submit", createSubmit, "submit the changeset once required checks pass, and wait for it to land")
 	cmd.Flags().StringVar(&createWatchTimeout, "watch-timeout", createWatchTimeout, "with --submit, how long to wait for required checks and for the changeset to land")
@@ -128,6 +131,7 @@ func newCSCaptureCommand(app clibase.App, opts *clibase.Options, deps Deps) *cob
 func newCSUpdateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
 	csUpdateAll := false
 	csUpdateAllow := false
+	csUpdateAllowConflictMarkers := false
 	csUpdateExclude := []string(nil)
 	csUpdateConv := ConversationAttachOptions{}
 	cmd := &cobra.Command{
@@ -148,12 +152,14 @@ func newCSUpdateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 				return err
 			}
 			d.AllowSecrets = csUpdateAllow
+			d.AllowConflictMarkers = csUpdateAllowConflictMarkers
 			d.Conversation = csUpdateConv
 			return RunChangesetUpdateTarget(app, d, cmd.Context(), *opts, id)
 		},
 	}
 	cmd.Flags().BoolVar(&csUpdateAll, "all", csUpdateAll, "snapshot all current workspace edits")
 	cmd.Flags().BoolVar(&csUpdateAllow, "allow", csUpdateAllow, "allow CI secrets for the updated patchset (requires account-admin permission)")
+	cmd.Flags().BoolVar(&csUpdateAllowConflictMarkers, "allow-conflict-markers", csUpdateAllowConflictMarkers, "allow uploading files containing merge conflict markers")
 	cmd.Flags().StringArrayVar(&csUpdateExclude, "exclude", nil, "exclude matching path or glob from the patchset (repeatable)")
 	csUpdateConv.AddFlags(cmd)
 	return cmd
@@ -383,13 +389,13 @@ func newCSListCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List changesets for a slice",
-		Args:  clibase.NoArgs("gs cs list [--slice slice|account/slice] [--status status]"),
+		Args:  clibase.NoArgs("gs cs list [--slice slice|account/slice] [--status all|draft|pending_publish|submitted|abandoned]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return RunChangesetList(app, deps, cmd.Context(), *opts, csListSlice, csListStatus, csListLimit)
 		},
 	}
 	cmd.Flags().StringVar(&csListSlice, "slice", csListSlice, "authoring slice, defaults to current workspace slice")
-	cmd.Flags().StringVar(&csListStatus, "status", csListStatus, "status filter")
+	cmd.Flags().StringVar(&csListStatus, "status", csListStatus, "status filter (all, draft, pending_publish, submitted, abandoned; default: all)")
 	cmd.Flags().IntVarP(&csListLimit, "limit", "n", csListLimit, "maximum changesets to list")
 	return cmd
 }

@@ -59,6 +59,15 @@ func TestListChangesetsFiltersAndPages(t *testing.T) {
 	if got, _ := list(&corev1.ListChangesetsRequest{Status: "abandoned", Statuses: []string{"draft"}}); len(got) != 3 {
 		t.Fatalf("status plus statuses = %v", got)
 	}
+	if got, _ := list(&corev1.ListChangesetsRequest{Status: "all"}); len(got) != 3 {
+		t.Fatalf("status all = %v, want all 3 changesets", got)
+	}
+	if got, _ := list(&corev1.ListChangesetsRequest{Status: "ALL"}); len(got) != 3 {
+		t.Fatalf("status ALL = %v, want all 3 changesets", got)
+	}
+	if got, _ := list(&corev1.ListChangesetsRequest{Statuses: []string{"all"}}); len(got) != 3 {
+		t.Fatalf("statuses [all] = %v, want all 3 changesets", got)
+	}
 
 	if got, _ := list(&corev1.ListChangesetsRequest{Query: "BETA"}); !slices.Equal(got, []string{"Beta feature"}) {
 		t.Fatalf("query = %v", got)

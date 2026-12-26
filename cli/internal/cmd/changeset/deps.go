@@ -123,6 +123,10 @@ type Deps struct {
 	// AllowSecrets calls CheckService.AllowPatchsetSecrets on the newly created,
 	// updated, or landed patchset using the caller's credentials (--allow).
 	AllowSecrets bool
+	// AllowConflictMarkers bypasses the pre-upload merge conflict marker check
+	// for files that intentionally contain conflict-marker fixtures
+	// (--allow-conflict-markers).
+	AllowConflictMarkers bool
 	// LocalCI runs containerized local checks before uploading a patchset
 	// (`gs create --local-ci` / `gs modify --local-ci`).
 	LocalCI bool
@@ -301,6 +305,9 @@ func (d Deps) worktreeHost(app clibase.App) worktree.Host {
 	}
 	if len(d.ExcludePatterns) > 0 {
 		h.ExcludePatterns = d.ExcludePatterns
+	}
+	if d.AllowConflictMarkers {
+		h.AllowConflictMarkers = true
 	}
 	return h
 }

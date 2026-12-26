@@ -14,25 +14,26 @@ import (
 
 // PushOptions configures `gs push`.
 type PushOptions struct {
-	Message        string
-	Description    string
-	DescriptionSet bool
-	New            bool
-	Parent         string
-	Root           bool
-	Sibling        bool
-	All            bool
-	AllowSecrets   bool
-	Sync           bool
-	NoRestack      bool
-	NoVerify       bool
-	Land           bool
-	Wait           bool
-	NoWatch        bool
-	WatchTimeout   time.Duration
-	AutoMerge      bool
-	Empty          EmptyChangesetOptions
-	Review         ReviewOptions
+	Message              string
+	Description          string
+	DescriptionSet       bool
+	New                  bool
+	Parent               string
+	Root                 bool
+	Sibling              bool
+	All                  bool
+	AllowSecrets         bool
+	AllowConflictMarkers bool
+	Sync                 bool
+	NoRestack            bool
+	NoVerify             bool
+	Land                 bool
+	Wait                 bool
+	NoWatch              bool
+	WatchTimeout         time.Duration
+	AutoMerge            bool
+	Empty                EmptyChangesetOptions
+	Review               ReviewOptions
 }
 
 // RunPush implements top-level `gs push`: creates a new changeset when none is
@@ -45,6 +46,9 @@ func RunPush(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 	}
 	if pushOpts.AllowSecrets {
 		deps.AllowSecrets = true
+	}
+	if pushOpts.AllowConflictMarkers {
+		deps.AllowConflictMarkers = true
 	}
 
 	forceCreate := pushOpts.New || pushOpts.Root || pushOpts.Sibling || strings.TrimSpace(pushOpts.Parent) != ""

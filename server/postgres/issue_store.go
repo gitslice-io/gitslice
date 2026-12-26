@@ -9,15 +9,25 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"gitslice.io/gitslice/contracts/keylock"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/sqldb"
 	"gitslice.io/gitslice/server/storage"
 )
 
+const (
+	maxCreateIssueNumberAttempts = 8
+	createIssueRetryBaseWait     = 5 * time.Millisecond
+)
+
 type IssueStore struct {
-	db       *sql.DB
-	readPool *sql.DB
+	db          *sql.DB
+	readPool    *sql.DB
+	createLocks keylock.Locker
 }
 
 func (s *IssueStore) readDB() *sql.DB {
@@ -95,47 +105,104 @@ func (s *IssueStore) CreateIssue(ctx context.Context, in storage.CreateIssueInpu
 		return nil, err
 	}
 
-	return inTx(ctx, s.db, func(tx *sql.Tx) (*corev1.Issue, error) {
-		var maxNum int64
-		if err := tx.QueryRowContext(ctx, `
-			select coalesce(max(number), 0)
-			from issues
-			where slice_id = $1
-		`, sliceID).Scan(&maxNum); err != nil {
-			return nil, err
-		}
-		nextNum := maxNum + 1
-		now := time.Now().UTC().Truncate(time.Microsecond)
-		attr := resolveAttributionQuery(ctx, tx, author)
-		if _, err := tx.ExecContext(ctx, `
-			insert into issues(
-				id, slice_id, account, slice_name, number, title, body, status,
-				author_subject_id, labels, assignees,
-				closed_by_subject_id, closed_by_changeset_id, closed_at,
-				acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id,
-				created_at, updated_at
-			)
-			values ($1, $2, $3, $4, $5, $6, $7, 'open', $8, $9, $10, '', '', null, $11, $12, $13, $14, $15, $16, $16)
-		`, issueID, sliceID, in.Slice.GetAccount(), in.Slice.GetSlice(), nextNum, title, strings.TrimSpace(in.Body),
-			author, jsonVal(labels), jsonVal(assignees),
-			attr.ActingSubjectID, attr.ControllerSubjectID, attr.KeyID, attr.DaemonID, attr.ConversationID, now); err != nil {
-			return nil, err
-		}
-		return &corev1.Issue{
-			Id:              issueID,
-			Slice:           &corev1.SliceRef{Account: in.Slice.GetAccount(), Slice: in.Slice.GetSlice()},
-			Number:          nextNum,
-			Title:           title,
-			Body:            strings.TrimSpace(in.Body),
-			Status:          "open",
-			AuthorSubjectId: author,
-			Labels:          labels,
-			Assignees:       assignees,
-			Attribution:     attr.ToProto(),
-			CreatedAt:       formatTime(now),
-			UpdatedAt:       formatTime(now),
-		}, nil
+	unlock, err := s.createLocks.LockContext(ctx, sliceID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	return retryCreateIssueNumber(ctx, maxCreateIssueNumberAttempts, createIssueRetryBaseWait, func() (*corev1.Issue, error) {
+		return inTx(ctx, s.db, func(tx *sql.Tx) (*corev1.Issue, error) {
+			var maxNum int64
+			if err := tx.QueryRowContext(ctx, `
+				select coalesce(max(number), 0)
+				from issues
+				where slice_id = $1
+			`, sliceID).Scan(&maxNum); err != nil {
+				return nil, err
+			}
+			nextNum := maxNum + 1
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			attr := resolveAttributionQuery(ctx, tx, author)
+			if _, err := tx.ExecContext(ctx, `
+				insert into issues(
+					id, slice_id, account, slice_name, number, title, body, status,
+					author_subject_id, labels, assignees,
+					closed_by_subject_id, closed_by_changeset_id, closed_at,
+					acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id,
+					created_at, updated_at
+				)
+				values ($1, $2, $3, $4, $5, $6, $7, 'open', $8, $9, $10, '', '', null, $11, $12, $13, $14, $15, $16, $16)
+			`, issueID, sliceID, in.Slice.GetAccount(), in.Slice.GetSlice(), nextNum, title, strings.TrimSpace(in.Body),
+				author, jsonVal(labels), jsonVal(assignees),
+				attr.ActingSubjectID, attr.ControllerSubjectID, attr.KeyID, attr.DaemonID, attr.ConversationID, now); err != nil {
+				return nil, err
+			}
+			return &corev1.Issue{
+				Id:              issueID,
+				Slice:           &corev1.SliceRef{Account: in.Slice.GetAccount(), Slice: in.Slice.GetSlice()},
+				Number:          nextNum,
+				Title:           title,
+				Body:            strings.TrimSpace(in.Body),
+				Status:          "open",
+				AuthorSubjectId: author,
+				Labels:          labels,
+				Assignees:       assignees,
+				Attribution:     attr.ToProto(),
+				CreatedAt:       formatTime(now),
+				UpdatedAt:       formatTime(now),
+			}, nil
+		})
 	})
+}
+
+func isIssueNumberConflict(err error) bool {
+	if !isUniqueViolation(err) {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.ConstraintName == "" ||
+			pgErr.ConstraintName == "issues_slice_id_number_key" ||
+			strings.Contains(pgErr.ConstraintName, "slice_id_number")
+	}
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) {
+		msg := strings.ToLower(mysqlErr.Message)
+		return strings.Contains(msg, "uq_issues_slice_number") ||
+			strings.Contains(msg, "issues_slice_id_number_key") ||
+			strings.Contains(msg, "slice_id")
+	}
+	return true
+}
+
+func retryCreateIssueNumber(ctx context.Context, attempts int, baseWait time.Duration, run func() (*corev1.Issue, error)) (*corev1.Issue, error) {
+	if attempts < 1 {
+		attempts = 1
+	}
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		iss, err := run()
+		if err == nil {
+			return iss, nil
+		}
+		lastErr = err
+		if !isIssueNumberConflict(err) || attempt == attempts-1 {
+			return nil, err
+		}
+		if baseWait > 0 {
+			timer := time.NewTimer(time.Duration(attempt+1) * baseWait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		} else if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return nil, lastErr
 }
 
 const issueSelectColumns = `

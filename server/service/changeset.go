@@ -388,10 +388,18 @@ func (s *ChangesetService) listReadableAccountSlices(
 }
 
 // listStatuses is the statuses a list asks for: status and statuses together.
+// Passing "all" (case-insensitive) means no status filter (matching omitting status).
 func listStatuses(req *corev1.ListChangesetsRequest) []string {
 	var out []string
 	for _, name := range append([]string{req.Status}, req.Statuses...) {
-		if name = strings.TrimSpace(name); name != "" && !slices.Contains(out, name) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if strings.EqualFold(name, "all") {
+			return nil
+		}
+		if !slices.Contains(out, name) {
 			out = append(out, name)
 		}
 	}

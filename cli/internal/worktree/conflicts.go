@@ -20,6 +20,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
+	"io/fs"
+	"strconv"
 )
 
 // NewConflict constructs a workspace.Conflict record from base, local, and remote states.
@@ -618,4 +620,247 @@ func HasConflictMarkers(data []byte) bool {
 		strings.Contains(text, ">>>>>>> gitslice update remote") ||
 		strings.Contains(text, "<<<<<<< changeset") ||
 		strings.Contains(text, ">>>>>>> upstream")
+}
+
+const (
+	// MaxConflictScanBytes caps the per-file size inspected by the pre-upload
+	// merge conflict marker guard. Larger files are skipped to keep pushes fast.
+	MaxConflictScanBytes = int64(2 << 20)
+	maxReportedConflicts = 10
+)
+
+// ConflictMarkerMatch identifies a file and the 1-based starting line numbers
+// of complete VCS merge-conflict blocks found in it.
+type ConflictMarkerMatch struct {
+	Path  string
+	Lines []int
+}
+
+// FindConflictMarkerLines scans text data for complete column-0 VCS conflict
+// blocks (`<<<<<<<` / `<<<<<<< ...` followed later by `=======` followed later
+// by `>>>>>>>` / `>>>>>>> ...`) and returns the 1-based line number of each
+// block's opening `<<<<<<<` line. Binary content containing a NUL byte,
+// isolated `=======` Markdown heading underlines, and lone `<<<<<<<` literals
+// without matching `=======` and `>>>>>>>` markers are ignored.
+func FindConflictMarkerLines(data []byte) []int {
+	if len(data) == 0 || bytes.IndexByte(data, 0) >= 0 {
+		return nil
+	}
+	if !bytes.Contains(data, []byte("<<<<<<<")) {
+		return nil
+	}
+	const (
+		stateNone = iota
+		stateInOurs
+		stateInTheirs
+	)
+	state := stateNone
+	startLine := 0
+	lineNum := 0
+	var lines []int
+	for len(data) > 0 {
+		lineNum++
+		idx := bytes.IndexByte(data, '\n')
+		var line []byte
+		if idx >= 0 {
+			line = data[:idx]
+			data = data[idx+1:]
+		} else {
+			line = data
+			data = nil
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		switch {
+		case isConflictStartLine(line):
+			state = stateInOurs
+			startLine = lineNum
+		case state == stateInOurs && isConflictSepLine(line):
+			state = stateInTheirs
+		case state == stateInTheirs && isConflictEndLine(line):
+			lines = append(lines, startLine)
+			state = stateNone
+			startLine = 0
+		}
+	}
+	return lines
+}
+
+func isConflictStartLine(line []byte) bool {
+	return bytes.Equal(line, []byte("<<<<<<<")) || bytes.HasPrefix(line, []byte("<<<<<<< "))
+}
+
+func isConflictSepLine(line []byte) bool {
+	return bytes.Equal(line, []byte("======="))
+}
+
+func isConflictEndLine(line []byte) bool {
+	return bytes.Equal(line, []byte(">>>>>>>")) || bytes.HasPrefix(line, []byte(">>>>>>> "))
+}
+
+// CheckEditsConflictMarkers inspects all upserted text files in found for
+// complete VCS merge-conflict blocks before any blobs are uploaded, returning a
+// structured `conflict_markers` UserError naming the offending file(s) and line
+// number(s). Binary files, symlinks, and files larger than MaxConflictScanBytes
+// are skipped.
+func CheckEditsConflictMarkers(h Host, ws workspace.Config, found Edits) error {
+	if len(found.Edits) == 0 {
+		return nil
+	}
+	var (
+		cache       *clientcache.ObjectCache
+		cacheLoaded bool
+		matches     []ConflictMarkerMatch
+	)
+	loadCache := func() *clientcache.ObjectCache {
+		if !cacheLoaded {
+			cacheLoaded = true
+			cache, _ = h.objectCache()
+		}
+		return cache
+	}
+	for _, edit := range found.Edits {
+		if edit == nil {
+			continue
+		}
+		switch edit.Op {
+		case "upsert":
+		case "rename":
+			if edit.ContentHash == "" {
+				continue
+			}
+		default:
+			continue
+		}
+		if workspace.IsSymlinkMode(edit.Mode) {
+			continue
+		}
+		file, hasFile := found.Files[edit.Path]
+		if hasFile && workspace.IsSymlinkMode(file.Mode) {
+			continue
+		}
+		if hasFile && file.Size > MaxConflictScanBytes {
+			continue
+		}
+		var (
+			data []byte
+			ok   bool
+		)
+		if hasFile && file.AbsPath != "" {
+			data, ok = readConfinedFileLimited(file, MaxConflictScanBytes)
+		} else {
+			hash := edit.ContentHash
+			if hasFile && file.ContentHash != "" {
+				hash = file.ContentHash
+			}
+			if hash != "" {
+				data, ok = readCachedFileLimited(loadCache(), hash, MaxConflictScanBytes)
+			}
+		}
+		if !ok {
+			continue
+		}
+		lines := FindConflictMarkerLines(data)
+		if len(lines) == 0 {
+			continue
+		}
+		displayPath := edit.Path
+		if rel, err := RelPath(ws, edit.Path); err == nil && rel != "" {
+			displayPath = rel
+		}
+		matches = append(matches, ConflictMarkerMatch{
+			Path:  displayPath,
+			Lines: lines,
+		})
+	}
+	if len(matches) == 0 {
+		return nil
+	}
+	return formatConflictMarkersError(matches)
+}
+
+func readConfinedFileLimited(file WorkingFile, maxBytes int64) ([]byte, bool) {
+	rootDir, relPath := splitConfinedWorkingPath(file)
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return nil, false
+	}
+	defer root.Close()
+	f, err := root.Open(relPath)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(data)) > maxBytes {
+		return nil, false
+	}
+	return data, true
+}
+
+func readCachedFileLimited(cache *clientcache.ObjectCache, hash string, maxBytes int64) ([]byte, bool) {
+	if cache == nil || hash == "" {
+		return nil, false
+	}
+	if _, info, ok := cache.Lookup(hash); ok {
+		if info.Size() > maxBytes {
+			return nil, false
+		}
+	}
+	f, err := cache.Open(hash)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false
+		}
+		return nil, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(data)) > maxBytes {
+		return nil, false
+	}
+	return data, true
+}
+
+func formatConflictMarkersError(matches []ConflictMarkerMatch) error {
+	formatOne := func(m ConflictMarkerMatch) string {
+		lineStrs := make([]string, len(m.Lines))
+		for i, n := range m.Lines {
+			lineStrs[i] = strconv.Itoa(n)
+		}
+		label := "line"
+		if len(lineStrs) > 1 {
+			label = "lines"
+		}
+		return fmt.Sprintf("%s (%s %s)", m.Path, label, strings.Join(lineStrs, ", "))
+	}
+	var msg string
+	if len(matches) == 1 {
+		msg = "unresolved merge conflict markers in " + formatOne(matches[0])
+	} else {
+		shown := matches
+		extra := 0
+		if len(shown) > maxReportedConflicts {
+			extra = len(shown) - maxReportedConflicts
+			shown = shown[:maxReportedConflicts]
+		}
+		parts := make([]string, len(shown))
+		for i, m := range shown {
+			parts[i] = formatOne(m)
+		}
+		msg = fmt.Sprintf("unresolved merge conflict markers in %d files: %s", len(matches), strings.Join(parts, ", "))
+		if extra > 0 {
+			msg += fmt.Sprintf(", and %d more", extra)
+		}
+	}
+	return UserError(
+		"conflict_markers",
+		msg,
+		"Resolve the <<<<<<< / ======= / >>>>>>> conflict markers and try again, or pass --allow-conflict-markers if intentional.",
+	)
 }

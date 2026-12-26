@@ -183,6 +183,11 @@ func SnapshotEditsFromSourceWithStats(
 		}
 	}
 	if upload {
+		if !h.AllowConflictMarkers {
+			if err := CheckEditsConflictMarkers(h, ws, found); err != nil {
+				return Edits{}, stats, err
+			}
+		}
 		if conn == nil {
 			return Edits{}, stats, fmt.Errorf("connection is required for blob upload")
 		}

@@ -315,6 +315,10 @@ func RunChangesetDiff(app clibase.App, deps Deps, ctx context.Context, opts clib
 
 // RunChangesetList lists changesets for a slice.
 func RunChangesetList(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, sliceRef, statusFilter string, limit int) error {
+	normalizedStatus := strings.TrimSpace(statusFilter)
+	if strings.EqualFold(normalizedStatus, "all") {
+		normalizedStatus = ""
+	}
 	return deps.withSliceSessionOpts(app, ctx, sliceRef, SliceResolveOptions{
 		FallbackToWorkspace: true,
 		MissingCode:         "missing_slice",
@@ -323,7 +327,7 @@ func RunChangesetList(app clibase.App, deps Deps, ctx context.Context, opts clib
 	}, func(s clibase.Session, ref *corev1.SliceRef) error {
 		res, err := s.Changeset().ListChangesets(s.Ctx(), &corev1.ListChangesetsRequest{
 			AuthoringSlice: ref,
-			Status:         strings.TrimSpace(statusFilter),
+			Status:         normalizedStatus,
 			Limit:          int32(limit),
 			// The text list shows each changeset's own fields; --json keeps the
 			// full answer, patchsets included, for scripts that read them.
@@ -339,8 +343,8 @@ func RunChangesetList(app clibase.App, deps Deps, ctx context.Context, opts clib
 			return nil
 		}
 		label := ref.Account + "/" + ref.Slice
-		if statusFilter != "" {
-			fmt.Fprintf(app.Stdout(), "changesets for %s status=%s:\n", label, statusFilter)
+		if normalizedStatus != "" {
+			fmt.Fprintf(app.Stdout(), "changesets for %s status=%s:\n", label, normalizedStatus)
 		} else {
 			fmt.Fprintf(app.Stdout(), "changesets for %s:\n", label)
 		}
