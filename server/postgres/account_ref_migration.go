@@ -139,6 +139,12 @@ func (d *DB) RollbackAccountRef(ctx context.Context, account string, dryRun bool
 	return d.repository.RollbackAccountRef(ctx, account, dryRun)
 }
 
+// RebuildAccountDerivedIndexes runs a strict, migration-boundary-aware derived
+// index rebuild for targetRef (used by -verify-rebuild during staging rehearsals).
+func (d *DB) RebuildAccountDerivedIndexes(ctx context.Context, targetRef string) error {
+	return d.changesets.RebuildDerivedIndexes(ctx, targetRef)
+}
+
 func (s *RepositoryStore) MigrateAccountRef(ctx context.Context, account string, opts MigrateAccountRefOptions) (*AccountRefMigrationResult, error) {
 	slug, err := storage.NormalizeSlug(account, "account")
 	if err != nil {

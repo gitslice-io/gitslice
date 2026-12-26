@@ -131,8 +131,13 @@ type StorageConfig struct {
 	RunMigrations    bool
 	ObjectStoreType  string
 	ObjectStoreRoot  string
-	RequireR2        bool
-	ObjectCacheBytes int64
+	// ObjectStoreOverlayDir optionally layers a writable local filesystem
+	// overlay over the configured object store (treating R2/backing storage as
+	// strictly read-only) for isolated staging migration rehearsals
+	// (GITSLICE_STAGING_OBJECT_OVERLAY_DIR).
+	ObjectStoreOverlayDir string
+	RequireR2             bool
+	ObjectCacheBytes      int64
 	// DerivedCacheBytes bounds the total estimated in-memory byte budget across
 	// derived.Manager's LRU caches (GITSLICE_DERIVED_CACHE_BYTES; default 128 MiB).
 	DerivedCacheBytes  int64
@@ -301,26 +306,27 @@ func ConfigFromEnv() Config {
 			OutboundUseProxy:            envEnabled(os.Getenv("GITSLICE_OUTBOUND_USE_PROXY")),
 		},
 		Storage: StorageConfig{
-			DatabaseDriver:     strings.ToLower(strings.TrimSpace(os.Getenv("GITSLICE_DATABASE_DRIVER"))),
-			DatabaseURL:        os.Getenv("GITSLICE_DATABASE_URL"),
-			ReadDatabaseURL:    strings.TrimSpace(os.Getenv("GITSLICE_READ_DATABASE_URL")),
-			ReadMaxOpenConns:   intValueOrDefault(strings.TrimSpace(os.Getenv("GITSLICE_READ_DB_MAX_OPEN_CONNS")), 0),
-			RunMigrations:      os.Getenv("GITSLICE_RUN_MIGRATIONS") != "0",
-			ObjectStoreType:    os.Getenv("OBJECT_STORE_TYPE"),
-			ObjectStoreRoot:    os.Getenv("GITSLICE_OBJECT_STORE_ROOT"),
-			RequireR2:          os.Getenv("GITSLICE_REQUIRE_R2") == "1" || os.Getenv("GITSLICE_REQUIRE_DURABLE_STORE") == "1",
-			ObjectCacheBytes:   int64ValueOrDefault(os.Getenv("GITSLICE_OBJECT_CACHE_BYTES"), 256<<20),
-			DerivedCacheBytes:  int64ValueOrDefault(os.Getenv("GITSLICE_DERIVED_CACHE_BYTES"), derived.DefaultMaxCacheBytes),
-			ObjectStoreLatency: millisecondsDuration(os.Getenv("GITSLICE_OBJECT_STORE_LATENCY_MS")),
-			R2:                 r2.ConfigFromEnv(),
-			TreeFormat:         valueOrDefault(strings.ToLower(strings.TrimSpace(os.Getenv("GITSLICE_TREE_FORMAT"))), "v2"),
-			TreeMaxFlatEntries: intValueOrDefault(strings.TrimSpace(os.Getenv("GITSLICE_TREE_MAX_FLAT_ENTRIES")), treestore.DefaultMaxFlatLeafEntries),
-			PackedLocCacheSize: intValueOrDefault(strings.TrimSpace(os.Getenv("GITSLICE_PACKED_LOC_CACHE_SIZE")), packed.DefaultLocCacheSize),
-			GitCacheRoot:       os.Getenv("GITSLICE_GIT_CACHE_ROOT"),
-			GitCacheMaxBytes:   int64ValueOrDefault(os.Getenv("GITSLICE_GIT_CACHE_MAX_BYTES"), 4<<30),
-			SecretsKey:         os.Getenv("GITSLICE_SECRETS_KEY"),
-			RequireSecretsKey:  os.Getenv("GITSLICE_REQUIRE_SECRETS_KEY") == "1",
-			PerAccountRefs:     envBoolOrDefault(os.Getenv("GITSLICE_PER_ACCOUNT_REFS"), true),
+			DatabaseDriver:        strings.ToLower(strings.TrimSpace(os.Getenv("GITSLICE_DATABASE_DRIVER"))),
+			DatabaseURL:           os.Getenv("GITSLICE_DATABASE_URL"),
+			ReadDatabaseURL:       strings.TrimSpace(os.Getenv("GITSLICE_READ_DATABASE_URL")),
+			ReadMaxOpenConns:      intValueOrDefault(strings.TrimSpace(os.Getenv("GITSLICE_READ_DB_MAX_OPEN_CONNS")), 0),
+			RunMigrations:         os.Getenv("GITSLICE_RUN_MIGRATIONS") != "0",
+			ObjectStoreType:       os.Getenv("OBJECT_STORE_TYPE"),
+			ObjectStoreRoot:       os.Getenv("GITSLICE_OBJECT_STORE_ROOT"),
+			ObjectStoreOverlayDir: strings.TrimSpace(os.Getenv("GITSLICE_STAGING_OBJECT_OVERLAY_DIR")),
+			RequireR2:             os.Getenv("GITSLICE_REQUIRE_R2") == "1" || os.Getenv("GITSLICE_REQUIRE_DURABLE_STORE") == "1",
+			ObjectCacheBytes:      int64ValueOrDefault(os.Getenv("GITSLICE_OBJECT_CACHE_BYTES"), 256<<20),
+			DerivedCacheBytes:     int64ValueOrDefault(os.Getenv("GITSLICE_DERIVED_CACHE_BYTES"), derived.DefaultMaxCacheBytes),
+			ObjectStoreLatency:    millisecondsDuration(os.Getenv("GITSLICE_OBJECT_STORE_LATENCY_MS")),
+			R2:                    r2.ConfigFromEnv(),
+			TreeFormat:            valueOrDefault(strings.ToLower(strings.TrimSpace(os.Getenv("GITSLICE_TREE_FORMAT"))), "v2"),
+			TreeMaxFlatEntries:    intValueOrDefault(strings.TrimSpace(os.Getenv("GITSLICE_TREE_MAX_FLAT_ENTRIES")), treestore.DefaultMaxFlatLeafEntries),
+			PackedLocCacheSize:    intValueOrDefault(strings.TrimSpace(os.Getenv("GITSLICE_PACKED_LOC_CACHE_SIZE")), packed.DefaultLocCacheSize),
+			GitCacheRoot:          os.Getenv("GITSLICE_GIT_CACHE_ROOT"),
+			GitCacheMaxBytes:      int64ValueOrDefault(os.Getenv("GITSLICE_GIT_CACHE_MAX_BYTES"), 4<<30),
+			SecretsKey:            os.Getenv("GITSLICE_SECRETS_KEY"),
+			RequireSecretsKey:     os.Getenv("GITSLICE_REQUIRE_SECRETS_KEY") == "1",
+			PerAccountRefs:        envBoolOrDefault(os.Getenv("GITSLICE_PER_ACCOUNT_REFS"), true),
 		},
 		Auth: AuthConfig{
 			Provider:           os.Getenv("AUTH_PROVIDER"),

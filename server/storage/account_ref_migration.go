@@ -102,4 +102,5 @@ type AccountRefMigrator interface {
 	MigrateAccountRef(ctx context.Context, account string, opts MigrateAccountRefOptions) (*AccountRefMigrationResult, error)
 	RollbackAccountRef(ctx context.Context, account string, dryRun bool) (*AccountRefMigrationResult, error)
 	VerifyAccountRef(ctx context.Context, account string, objects ObjectReader) (IntegrityReport, error)
+	RebuildAccountDerivedIndexes(ctx context.Context, targetRef string) error
 }

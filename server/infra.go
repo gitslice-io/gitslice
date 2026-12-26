@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"log/slog"
+	"strings"
 
 	"gitslice.io/gitslice/core/objectstore/cache"
 	"gitslice.io/gitslice/core/objectstore/filesystem"
 	"gitslice.io/gitslice/core/objectstore/latency"
 	"gitslice.io/gitslice/core/objectstore/packed"
 	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/server/internal/objectstore/overlay"
 	"gitslice.io/gitslice/server/internal/objectstore/r2"
 	"gitslice.io/gitslice/server/internal/objectstore/resilient"
 	"gitslice.io/gitslice/server/internal/secretbox"
@@ -54,6 +56,16 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 		LocCacheSize: cfg.Storage.PackedLocCacheSize,
 	})
 	uncachedObjectStore := resilient.Wrap(packedStore, rawObjectStore, db.PackedObjects())
+	if overlayDir := strings.TrimSpace(cfg.Storage.ObjectStoreOverlayDir); overlayDir != "" {
+		writableOverlay, oerr := filesystem.New(overlayDir)
+		if oerr != nil {
+			_ = db.Close()
+			return nil, oerr
+		}
+		slog.Info("using isolated writable object store overlay over read-only backing store", "overlay_dir", overlayDir)
+		rawObjectStore = overlay.Wrap(writableOverlay, rawObjectStore)
+		uncachedObjectStore = overlay.Wrap(writableOverlay, uncachedObjectStore)
+	}
 	objectStore := cache.New(uncachedObjectStore, cfg.Storage.ObjectCacheBytes, 4<<20)
 	treeStore := treestore.NewWithOptions(objectStore, treestore.Options{
 		TreeFormat:         treestore.TreeFormat(cfg.Storage.TreeFormat),

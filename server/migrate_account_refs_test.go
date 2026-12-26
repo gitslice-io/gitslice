@@ -209,13 +209,18 @@ func TestRunAccountRefMigrationCommandGitSHAContinuity(t *testing.T) {
 		t.Fatalf("unexpected dry-run report: %+v", dryReport)
 	}
 
-	// 2. Apply + Verify checks VerifyAccountRef, exact Pre==Post Git HEAD SHA, and projectors.
+	// 2. Apply + Verify with an isolated writable object-store overlay (zero
+	// writes to backing object store) checks VerifyAccountRef, exact Pre==Post
+	// Git HEAD SHA, and projectors.
+	rehearsalCfg := cfg
+	rehearsalCfg.Storage.ObjectStoreOverlayDir = t.TempDir()
 	var applyBuf bytes.Buffer
-	applyReport, err := RunAccountRefMigrationCommand(ctx, cfg, AccountRefMigrationCommandOptions{
-		Account: slug,
-		Apply:   true,
-		Verify:  true,
-		JSON:    true,
+	applyReport, err := RunAccountRefMigrationCommand(ctx, rehearsalCfg, AccountRefMigrationCommandOptions{
+		Account:       slug,
+		Apply:         true,
+		Verify:        true,
+		VerifyRebuild: true,
+		JSON:          true,
 	}, &applyBuf)
 	if err != nil {
 		t.Fatalf("apply+verify failed: %v (output=%s)", err, applyBuf.String())

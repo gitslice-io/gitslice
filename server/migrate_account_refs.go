@@ -20,13 +20,14 @@ import (
 // AccountRefMigrationCommandOptions configures the gitslice-server
 // -migrate-account-refs and -rollback-account-ref subcommands.
 type AccountRefMigrationCommandOptions struct {
-	Account  string
-	All      bool
-	Exclude  []string
-	Apply    bool
-	Verify   bool
-	JSON     bool
-	Rollback bool
+	Account       string
+	All           bool
+	Exclude       []string
+	Apply         bool
+	Verify        bool
+	VerifyRebuild bool
+	JSON          bool
+	Rollback      bool
 }
 
 // AccountRefMigrationItem reports the outcome for a single account.
@@ -35,6 +36,7 @@ type AccountRefMigrationItem struct {
 	Tier                string                             `json:"tier,omitempty"`
 	Result              *storage.AccountRefMigrationResult `json:"result,omitempty"`
 	IntegrityOK         *bool                              `json:"integrity_ok,omitempty"`
+	RebuildVerified     bool                               `json:"rebuild_verified,omitempty"`
 	PreGitHeads         map[string]string                  `json:"pre_git_heads,omitempty"`
 	PostGitHeads        map[string]string                  `json:"post_git_heads,omitempty"`
 	ProjectorReconciled bool                               `json:"projector_reconciled,omitempty"`
@@ -190,7 +192,29 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 				continue
 			}
 
-			// 3. Reconcile FileProjectors on the new per-account ref (no mirror pushes).
+			// 3. Optional strict derived-index rebuild verification (rehearsals).
+			if opts.VerifyRebuild {
+				if rbErr := pgDB.RebuildAccountDerivedIndexes(ctx, res.TargetRef); rbErr != nil {
+					item.Error = fmt.Sprintf("rebuild derived indexes failed: %v", rbErr)
+					report.Items = append(report.Items, item)
+					if firstErr == nil {
+						firstErr = fmt.Errorf("%s: %s", slug, item.Error)
+					}
+					continue
+				}
+				postRebuildReport, postRebuildErr := pgDB.VerifyAccountRef(ctx, slug, nil)
+				if postRebuildErr != nil || !postRebuildReport.OK() {
+					item.Error = fmt.Sprintf("verify account ref after rebuild failed: %v", postRebuildErr)
+					report.Items = append(report.Items, item)
+					if firstErr == nil {
+						firstErr = fmt.Errorf("%s: %s", slug, item.Error)
+					}
+					continue
+				}
+				item.RebuildVerified = true
+			}
+
+			// 4. Reconcile FileProjectors on the new per-account ref (no mirror pushes).
 			if err := reconcileMigratedAccountRefProjectors(ctx, inf, res.TargetRef); err != nil {
 				slog.Warn("post-migration projector reconciliation warning", "account", slug, "ref", res.TargetRef, "error", err)
 			} else {

@@ -47,6 +47,7 @@ func main() {
 		migrateDryRun      bool
 		migrateApply       bool
 		migrateVerify      bool
+		migrateVerifyReb   bool
 		migrateJSON        bool
 	)
 	flag.StringVar(&cfg.Network.GRPCAddr, "grpc-addr", cfg.Network.GRPCAddr, "gRPC listen address")
@@ -56,6 +57,7 @@ func main() {
 	flag.StringVar(&cfg.Storage.GitCacheRoot, "git-cache-root", cfg.Storage.GitCacheRoot, "Git projection cache root")
 	flag.StringVar(&cfg.Storage.DatabaseURL, "database-url", cfg.Storage.DatabaseURL, "PostgreSQL connection URL")
 	flag.StringVar(&cfg.Storage.ObjectStoreRoot, "object-store-root", cfg.Storage.ObjectStoreRoot, "prototype filesystem object store root")
+	flag.StringVar(&cfg.Storage.ObjectStoreOverlayDir, "staging-object-overlay", cfg.Storage.ObjectStoreOverlayDir, "writable local filesystem overlay directory over read-only backing object storage (for staging migration rehearsals)")
 	flag.BoolVar(&cfg.Storage.RunMigrations, "migrate", cfg.Storage.RunMigrations, "run PostgreSQL migrations and seed development fixtures")
 	flag.IntVar(&cfg.Workers.PublishBatchSize, "publish-batch-size", cfg.Workers.PublishBatchSize, "pending publish batch size")
 	flag.DurationVar(&cfg.Workers.PublishInterval, "publish-interval", cfg.Workers.PublishInterval, "pending publish poll interval")
@@ -70,6 +72,7 @@ func main() {
 	flag.BoolVar(&migrateDryRun, "dry-run", true, "evaluate account-ref migration/rollback without mutating state (overridden by -apply)")
 	flag.BoolVar(&migrateApply, "apply", false, "apply account-ref migration or rollback changes")
 	flag.BoolVar(&migrateVerify, "verify", true, "verify integrity, projected Git HEAD SHA identity, and projectors after -migrate-account-refs -apply")
+	flag.BoolVar(&migrateVerifyReb, "verify-rebuild", false, "also run strict RebuildDerivedIndexes + VerifyAccountRef after migration (recommended for staging rehearsals)")
 	flag.BoolVar(&migrateJSON, "json", false, "emit machine-readable JSON output for account-ref migration commands")
 	flag.Parse()
 
@@ -85,13 +88,14 @@ func main() {
 	if migrateAccountRefs || rollbackAccountRef {
 		apply := migrateApply || !migrateDryRun
 		opts := server.AccountRefMigrationCommandOptions{
-			Account:  migrateAccount,
-			All:      migrateAll,
-			Exclude:  []string{migrateExclude},
-			Apply:    apply,
-			Verify:   migrateVerify,
-			JSON:     migrateJSON,
-			Rollback: rollbackAccountRef,
+			Account:       migrateAccount,
+			All:           migrateAll,
+			Exclude:       []string{migrateExclude},
+			Apply:         apply,
+			Verify:        migrateVerify,
+			VerifyRebuild: migrateVerifyReb,
+			JSON:          migrateJSON,
+			Rollback:      rollbackAccountRef,
 		}
 		if _, err := server.RunAccountRefMigrationCommand(ctx, cfg, opts, os.Stdout); err != nil {
 			slog.Error("account-ref migration command failed", "error", err)
