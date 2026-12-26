@@ -2,6 +2,7 @@ package storage
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"gitslice.io/gitslice/contracts/model"
@@ -13,6 +14,7 @@ const DefaultTargetRef = model.DefaultTargetRef
 var (
 	ErrAlreadyExists     = errors.New("already exists")
 	ErrConflict          = errors.New("conflict")
+	ErrAccountRefChanged = fmt.Errorf("%w: account default target ref changed", ErrConflict)
 	ErrInvalid           = model.ErrInvalid
 	ErrNotFound          = errors.New("not found")
 	ErrResourceExhausted = errors.New("resource exhausted")

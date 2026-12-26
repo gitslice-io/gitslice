@@ -87,6 +87,96 @@ func TestRunnerFanOutDrainAndBackoff(t *testing.T) {
 	}
 }
 
+func TestRunnerFanOutPerAccountRefs(t *testing.T) {
+	mem := memory.New()
+	mem.AddAccount("user_alice", "acme")
+	mem.AddAccount("user_bob", "beta")
+	acmeSlice := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "payment"}, []string{"/acme/payment"}, "private")
+	betaSlice := mem.PutSlice(&corev1.SliceRef{Account: "beta", Slice: "app"}, []string{"/beta/app"}, "private")
+	ctx := context.Background()
+
+	// Migrate acme to its per-account ref while beta remains on refs/global/main.
+	acmeRef, _, err := mem.Repository.EnsureAccountRef(ctx, "acme")
+	if err != nil {
+		t.Fatalf("EnsureAccountRef(acme): %v", err)
+	}
+
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	mem.GitMirrors.Now = func() time.Time { return now }
+	r := &Runner{
+		Mirrors:             mem.GitMirrors,
+		Slices:              mem.Slices,
+		Auth:                mem.Auth,
+		AllowPrivateTargets: true,
+		Now:                 func() time.Time { return now },
+	}
+	r.SetPusher(func(_ context.Context, _, _ string, _ Target) (*PushResult, error) {
+		return &PushResult{Head: "abc123", NativeCommitID: "sha256:n1", Exported: 1}, nil
+	}, nil)
+
+	for _, s := range []*corev1.Slice{acmeSlice, betaSlice} {
+		if _, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
+			SliceID: s.Id, URL: "/tmp/" + s.Id + ".git", Branch: "main", CreatedBy: "user_alice",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Clear initial pending state.
+	r.Drain(ctx)
+
+	// Landing on acme's per-account ref marks acme's mirror pending, NOT beta's.
+	r.FanOut(ctx, storage.Event{
+		Kind:         storage.EventChangesetSubmitted,
+		TargetRef:    acmeRef,
+		ChangedPaths: []string{"/acme/payment/handler.go"},
+	})
+	if m, _ := mem.GitMirrors.GetGitMirror(ctx, acmeSlice.Id); !m.Pending() {
+		t.Fatalf("per-account ref landing did not mark %s mirror pending", acmeRef)
+	}
+	if m, _ := mem.GitMirrors.GetGitMirror(ctx, betaSlice.Id); m.Pending() {
+		t.Fatal("acme per-account ref landing marked unrelated beta mirror pending")
+	}
+	r.Drain(ctx)
+
+	// Empty ChangedPaths on acme's per-account ref only marks acme's mirrors.
+	r.FanOut(ctx, storage.Event{
+		Kind:      storage.EventChangesetSubmitted,
+		TargetRef: acmeRef,
+	})
+	if m, _ := mem.GitMirrors.GetGitMirror(ctx, acmeSlice.Id); !m.Pending() {
+		t.Fatal("empty-paths per-account ref landing did not mark acme mirror pending")
+	}
+	if m, _ := mem.GitMirrors.GetGitMirror(ctx, betaSlice.Id); m.Pending() {
+		t.Fatal("empty-paths acme landing marked unrelated beta mirror pending")
+	}
+	r.Drain(ctx)
+
+	// A stale refs/global/main event touching /acme/payment is ignored once acme
+	// is authoritative on refs/accounts/acme/main, while beta on global still fires.
+	r.FanOut(ctx, storage.Event{
+		Kind:         storage.EventChangesetSubmitted,
+		TargetRef:    storage.DefaultTargetRef,
+		ChangedPaths: []string{"/acme/payment/handler.go", "/beta/app/main.go"},
+	})
+	if m, _ := mem.GitMirrors.GetGitMirror(ctx, acmeSlice.Id); m.Pending() {
+		t.Fatal("stale refs/global/main event marked migrated acme mirror pending")
+	}
+	if m, _ := mem.GitMirrors.GetGitMirror(ctx, betaSlice.Id); !m.Pending() {
+		t.Fatal("refs/global/main event did not mark non-migrated beta mirror pending")
+	}
+	r.Drain(ctx)
+
+	// Unsupported target refs are still ignored.
+	r.FanOut(ctx, storage.Event{
+		Kind:         storage.EventChangesetSubmitted,
+		TargetRef:    "refs/heads/feature",
+		ChangedPaths: []string{"/acme/payment/handler.go"},
+	})
+	if m, _ := mem.GitMirrors.GetGitMirror(ctx, acmeSlice.Id); m.Pending() {
+		t.Fatal("unsupported ref marked mirror pending")
+	}
+}
+
 func TestRunnerValidationAndPrivateHosts(t *testing.T) {
 	r := &Runner{AllowPrivateTargets: false}
 	for _, raw := range []string{"http://github.com/a/b.git", "https://127.0.0.1/a.git", "/tmp/a.git"} {

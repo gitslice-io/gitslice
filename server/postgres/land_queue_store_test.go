@@ -69,11 +69,13 @@ func TestLandQueueStoreSQLDialectsAndReadDBRouting(t *testing.T) {
 		t.Fatalf("UpsertLandQueueEntry(pg): %v", err)
 	}
 	ops := testRecordingDriver.snapshot()
-	if len(ops) != 1 || ops[0].dsn != "primary" || ops[0].kind != "exec" {
+	if len(ops) != 3 || ops[0].dsn != "primary" || ops[0].kind != "begin" ||
+		ops[1].dsn != "primary" || ops[1].kind != "query" || !strings.Contains(strings.ToLower(ops[1].query), "from accounts") ||
+		ops[2].dsn != "primary" || ops[2].kind != "exec" {
 		t.Fatalf("unexpected pg upsert ops: %+v", ops)
 	}
-	if !strings.Contains(strings.ToLower(ops[0].query), "on conflict (id) do update set") {
-		t.Fatalf("expected postgres ON CONFLICT upsert, got: %s", ops[0].query)
+	if !strings.Contains(strings.ToLower(ops[2].query), "on conflict (id) do update set") {
+		t.Fatalf("expected postgres ON CONFLICT upsert, got: %s", ops[2].query)
 	}
 
 	// GetLandQueueEntry -> replica hit (zero primary load).
@@ -196,8 +198,9 @@ func TestLandQueueStoreSQLDialectsAndReadDBRouting(t *testing.T) {
 		t.Fatalf("UpsertLandQueueEntry(mysql): %v", err)
 	}
 	ops = testRecordingDriver.snapshot()
-	if len(ops) != 1 || !strings.Contains(strings.ToLower(ops[0].query), "on duplicate key update") {
-		t.Fatalf("expected mysql ON DUPLICATE KEY UPDATE upsert, got ops=%+v", ops)
+	if len(ops) != 3 || ops[0].kind != "begin" || ops[1].kind != "query" || ops[2].kind != "exec" ||
+		!strings.Contains(strings.ToLower(ops[2].query), "on duplicate key update") {
+		t.Fatalf("expected guarded mysql ON DUPLICATE KEY UPDATE upsert, got ops=%+v", ops)
 	}
 }
 

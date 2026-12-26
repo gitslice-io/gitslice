@@ -139,7 +139,7 @@ func (s *LandQueueStore) UpsertLandQueueEntry(ctx context.Context, entry storage
 		"updated_at", "finished_at",
 	}
 	query := upsertDoUpdateValuesSQL(dialectForDB(s.db), "land_queue_entries", cols, valueExprs, []string{"id"}, updateCols, nil)
-	_, err := s.db.ExecContext(ctx, query,
+	args := []any{
 		entry.ID,
 		entry.Account,
 		entry.SliceName,
@@ -158,8 +158,18 @@ func (s *LandQueueStore) UpsertLandQueueEntry(ctx context.Context, entry storage
 		createdAt,
 		updatedAt,
 		finishedAt,
-	)
-	return err
+	}
+	if storage.IsTerminalLandQueueState(entry.State) {
+		_, err := s.db.ExecContext(ctx, query, args...)
+		return err
+	}
+	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		if err := lockAndVerifyAccountTargetRefTx(ctx, tx, s.db, entry.Account, entry.TargetRef); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, query, args...)
+		return err
+	})
 }
 
 func (s *LandQueueStore) GetLandQueueEntry(ctx context.Context, id string) (storage.LandQueueEntry, error) {

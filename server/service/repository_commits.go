@@ -237,16 +237,48 @@ func (s *RepositoryService) ResolveCommit(ctx context.Context, req *corev1.Resol
 	if filters.filtered && len(filters.prefixes) == 0 && len(filters.entityRefs) == 0 {
 		return nil, status.Error(codes.NotFound, "commit not found")
 	}
-	candidates, err := s.Repository.ResolveCommitCandidates(ctx, storage.CommitResolveFilter{
-		RefName:                     filters.refName,
-		IDPrefix:                    idPrefix,
-		PathPrefixes:                filters.prefixes,
-		EntityRefs:                  filters.entityRefs,
-		IncludePrefixesWithEntities: filters.includePrefixesWithEntities,
-		Limit:                       4,
-	})
-	if err != nil {
-		return nil, grpcError(err)
+	var candidates []*corev1.Commit
+	if len(filters.refGroups) > 1 {
+		seen := make(map[string]struct{})
+		for _, g := range filters.refGroups {
+			found, err := s.Repository.ResolveCommitCandidates(ctx, storage.CommitResolveFilter{
+				RefName:      g.refName,
+				IDPrefix:     idPrefix,
+				PathPrefixes: g.prefixes,
+				Limit:        4,
+			})
+			if err != nil {
+				return nil, grpcError(err)
+			}
+			for _, c := range found {
+				if c == nil || c.Id == "" {
+					continue
+				}
+				if _, dup := seen[c.Id]; dup {
+					continue
+				}
+				seen[c.Id] = struct{}{}
+				candidates = append(candidates, c)
+				if len(candidates) >= 4 {
+					break
+				}
+			}
+			if len(candidates) >= 4 {
+				break
+			}
+		}
+	} else {
+		candidates, err = s.Repository.ResolveCommitCandidates(ctx, storage.CommitResolveFilter{
+			RefName:                     filters.refName,
+			IDPrefix:                    idPrefix,
+			PathPrefixes:                filters.prefixes,
+			EntityRefs:                  filters.entityRefs,
+			IncludePrefixesWithEntities: filters.includePrefixesWithEntities,
+			Limit:                       4,
+		})
+		if err != nil {
+			return nil, grpcError(err)
+		}
 	}
 	switch len(candidates) {
 	case 0:

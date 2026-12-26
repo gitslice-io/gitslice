@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"gitslice.io/gitslice/core/objectid"
@@ -70,11 +71,26 @@ retry:
 }
 
 func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCurrentPatchsetID string, prefetchedPatchset *corev1.Patchset, extraCheckStatuses map[string]string, extraRequiredChecks []string, bypassRequirements bool) (*corev1.SubmitChangesetResponse, error) {
+	// Look up the immutable authoring_account outside the transaction so we
+	// acquire the accounts row lock BEFORE locking changesets FOR UPDATE,
+	// enforcing the canonical accounts -> changesets -> path_heads -> refs order.
+	var guardAccount string
+	err := s.db.QueryRowContext(ctx, `select authoring_account from changesets where id = $1`, changesetID).Scan(&guardAccount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	authoritativeRef, accountExists, err := lockAccountTargetRefTx(ctx, tx, s.db, guardAccount)
+	if err != nil {
+		return nil, err
+	}
 	var cs struct {
 		ID                string
 		Status            string
@@ -127,6 +143,9 @@ func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCu
 			return nil, err
 		}
 		return nil, ErrConflict
+	}
+	if accountExists && normalizeTargetRef(cs.TargetRef) != authoritativeRef {
+		return nil, fmt.Errorf("%w: changeset %s targets %s, account %q uses %s", storage.ErrAccountRefChanged, cs.ID, cs.TargetRef, cs.Account, authoritativeRef)
 	}
 	if err := storage.ValidateSubmitDraftHeader(cs.Status, cs.CurrentPatchsetID, expectedCurrentPatchsetID); err != nil {
 		return nil, err

@@ -345,6 +345,12 @@ func (s *Stores) PutCommitWithFiles(commitID string, files []storage.FileEntry, 
 	s.backend.putCommitWithFilesLocked(commitID, files, changedPaths, "memory commit")
 }
 
+func (s *Stores) PutCommitOnRef(targetRef, commitID string, files []storage.FileEntry, changedPaths []string) {
+	s.backend.mu.Lock()
+	defer s.backend.mu.Unlock()
+	s.backend.putCommitOnRefWithFilesAndDirsLocked(targetRef, commitID, files, nil, changedPaths, "memory commit")
+}
+
 func (s *Stores) SetCommitCreatedAt(commitID string, createdAt time.Time) {
 	s.backend.mu.Lock()
 	defer s.backend.mu.Unlock()

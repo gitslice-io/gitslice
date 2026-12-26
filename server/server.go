@@ -65,7 +65,7 @@ type App struct {
 	pubRunner         *bgloop.Runner
 	bus               clusterbus.Bus
 	busCloser         io.Closer
-	commitPublishedCh chan struct{}
+	commitPublishedCh chan string
 	handlers          *service.Handlers
 
 	grpcServer     *grpc.Server
@@ -330,7 +330,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 	app.bus = bus
 	if bus != nil {
-		app.commitPublishedCh = make(chan struct{}, 1)
+		app.commitPublishedCh = make(chan string, 16)
 	}
 
 	app.initIndexAndPublishWorkers(cfg, db, dispatcher, derivedMgr, searchSvc)

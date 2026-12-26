@@ -45,7 +45,7 @@ func (a *App) initIndexAndPublishWorkers(cfg Config, db storage.Backend, dispatc
 	}
 	if !cfg.Workers.DisableAsyncPublisher {
 		// A landed commit records changeset.submitted in its transaction.
-		nudge := func() {
+		nudge := func(targetRef string) {
 			if a.indexWorker != nil {
 				a.indexWorker.Nudge()
 			}
@@ -59,12 +59,12 @@ func (a *App) initIndexAndPublishWorkers(cfg Config, db storage.Backend, dispatc
 			}
 			if a.commitPublishedCh != nil {
 				select {
-				case a.commitPublishedCh <- struct{}{}:
+				case a.commitPublishedCh <- targetRef:
 				default:
 				}
 			}
 		}
-		a.pubRunner = newLeasedPublisherRunner(
+		a.pubRunner = newLeasedPublisherRunnerWithRef(
 			db.Changesets(),
 			cfg.Workers.PublishBatchSize,
 			cfg.Workers.PublishInterval,
@@ -225,8 +225,12 @@ func (a *App) runSliceManifestMigration(ctx context.Context) {
 				a.commitHydrator.Nudge()
 			}
 			if a.commitPublishedCh != nil {
+				broadcastRef := ""
+				if len(summary.CommittedRefs) == 1 {
+					broadcastRef = summary.CommittedRefs[0]
+				}
 				select {
-				case a.commitPublishedCh <- struct{}{}:
+				case a.commitPublishedCh <- broadcastRef:
 				default:
 				}
 			}
@@ -239,15 +243,15 @@ func (a *App) runCommitPublishedBroadcaster(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-a.commitPublishedCh:
+		case targetRef := <-a.commitPublishedCh:
 			pubCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			err := a.bus.Publish(pubCtx, clusterbus.Signal{
 				Kind:   clusterbus.KindCommitPublished,
-				Target: storage.DefaultTargetRef,
+				Target: targetRef,
 			})
 			cancel()
 			if err != nil && ctx.Err() == nil {
-				slog.Warn("cluster bus commit published broadcast failed", "error", err)
+				slog.Warn("cluster bus commit published broadcast failed", "target_ref", targetRef, "error", err)
 			}
 		}
 	}

@@ -34,16 +34,50 @@ func (r *Runner) FanOut(ctx context.Context, event storage.Event) {
 		return
 	case storage.EventChangesetSubmitted:
 		r.enqueueChangesetMirror(ctx, event, storage.GitMirrorChangesetActionDelete)
-		if event.TargetRef != "" && event.TargetRef != storage.DefaultTargetRef {
-			return
+		eventRef := strings.TrimSpace(event.TargetRef)
+		eventAccount := ""
+		if eventRef != "" && eventRef != storage.DefaultTargetRef {
+			acct, ok := storage.ParseAccountMainRef(eventRef)
+			if !ok {
+				return
+			}
+			eventAccount = acct
 		}
 		mirrors, err := r.Mirrors.ListGitMirrors(ctx)
 		if err != nil || len(mirrors) == 0 {
 			return
 		}
+		sliceMatchesEventRef := func(sliceID string) bool {
+			if eventAccount == "" && (eventRef == "" || r.Auth == nil) {
+				return true
+			}
+			if r.Slices == nil {
+				return eventAccount == ""
+			}
+			slice, err := r.Slices.Get(ctx, sliceID)
+			if err != nil || slice == nil {
+				return false
+			}
+			if eventAccount != "" {
+				sliceAcct, ok := storage.SliceTargetAccount(slice)
+				if !ok || sliceAcct != eventAccount {
+					return false
+				}
+			}
+			if eventRef != "" && r.Auth != nil {
+				authoritative, err := storage.ResolveSliceDefaultTargetRef(ctx, r.Auth, slice)
+				if err == nil && authoritative != "" && authoritative != eventRef {
+					return false
+				}
+			}
+			return true
+		}
 		if len(event.ChangedPaths) == 0 {
 			for _, mirror := range mirrors {
 				if mirror.IsFollow() {
+					continue
+				}
+				if !sliceMatchesEventRef(mirror.SliceID) {
 					continue
 				}
 				marked = append(marked, mirror.SliceID)
@@ -53,7 +87,21 @@ func (r *Runner) FanOut(ctx context.Context, event storage.Event) {
 		if r.Slices == nil {
 			return
 		}
-		covering, err := r.Slices.CoveringIDsByPath(ctx, event.ChangedPaths)
+		paths := event.ChangedPaths
+		if eventAccount != "" {
+			prefix := "/" + eventAccount
+			filtered := make([]string, 0, len(paths))
+			for _, p := range paths {
+				if p == prefix || strings.HasPrefix(p, prefix+"/") {
+					filtered = append(filtered, p)
+				}
+			}
+			if len(filtered) == 0 {
+				return
+			}
+			paths = filtered
+		}
+		covering, err := r.Slices.CoveringIDsByPath(ctx, paths)
 		if err != nil {
 			slog.WarnContext(ctx, "resolve covering slices for git mirrors", "event", event.ID, "error", err)
 			return
@@ -68,7 +116,7 @@ func (r *Runner) FanOut(ctx context.Context, event storage.Event) {
 			if mirror.IsFollow() {
 				continue
 			}
-			if covered[mirror.SliceID] {
+			if covered[mirror.SliceID] && sliceMatchesEventRef(mirror.SliceID) {
 				marked = append(marked, mirror.SliceID)
 			}
 		}

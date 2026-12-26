@@ -28,17 +28,25 @@ const (
 // shallow-to-deep order. If any requested path or ancestor already exists as a
 // non-directory file, it returns ErrInvalid.
 func (s *RepositoryStore) EnsureDirectories(ctx context.Context, subjectID string, dirPaths []string, message string) ([]string, error) {
-	targetRef := DefaultTargetRef
-	if acct := singleAccountForPaths(dirPaths); acct != "" {
-		var configured string
-		if err := s.db.QueryRowContext(ctx, `select default_target_ref from accounts where slug = $1`, acct).Scan(&configured); err == nil {
-			configured = strings.TrimSpace(configured)
-			if configured != "" && storage.IsValidTargetRef(configured) {
-				targetRef = configured
+	acct := singleAccountForPaths(dirPaths)
+	for attempt := 0; attempt < 2; attempt++ {
+		targetRef := DefaultTargetRef
+		if acct != "" {
+			var configured string
+			if err := s.db.QueryRowContext(ctx, `select default_target_ref from accounts where slug = $1`, acct).Scan(&configured); err == nil {
+				configured = strings.TrimSpace(configured)
+				if configured != "" && storage.IsValidTargetRef(configured) {
+					targetRef = configured
+				}
 			}
 		}
+		created, err := s.EnsureDirectoriesOnRef(ctx, targetRef, subjectID, dirPaths, message)
+		if errors.Is(err, storage.ErrAccountRefChanged) && acct != "" && attempt == 0 {
+			continue
+		}
+		return created, err
 	}
-	return s.EnsureDirectoriesOnRef(ctx, targetRef, subjectID, dirPaths, message)
+	return nil, storage.ErrAccountRefChanged
 }
 
 func singleAccountForPaths(dirPaths []string) string {
@@ -154,7 +162,8 @@ func (s *RepositoryStore) EnsureDirectoriesOnRef(ctx context.Context, targetRef,
 		commitEdits []*corev1.FileEdit
 		baseCommit  string
 	)
-	_, err := s.vfs.Commit(ctx, vfs.CommitRequest{
+	commitCtx := withAccountRefGuard(ctx, accountForRefAndPaths(targetRef, candidates), targetRef)
+	_, err := s.vfs.Commit(commitCtx, vfs.CommitRequest{
 		Ref:     targetRef,
 		Author:  subjectID,
 		Message: message,
@@ -385,7 +394,14 @@ func (s *RepositoryStore) CommitEditsOnRef(ctx context.Context, targetRef, subje
 		commitHeads []PathHead
 		commitEdits []*corev1.FileEdit
 	)
-	res, err := s.vfs.Commit(ctx, vfs.CommitRequest{
+	editPaths := make([]string, 0, len(edits))
+	for _, edit := range edits {
+		if p := strings.TrimSpace(edit.Path); p != "" {
+			editPaths = append(editPaths, p)
+		}
+	}
+	commitCtx := withAccountRefGuard(ctx, accountForRefAndPaths(targetRef, editPaths), targetRef)
+	res, err := s.vfs.Commit(commitCtx, vfs.CommitRequest{
 		Ref:     targetRef,
 		Author:  subjectID,
 		Message: message,

@@ -51,6 +51,23 @@ func newLeasedPublisherRunner(
 	ownerID string,
 	targetRef string,
 ) *bgloop.Runner {
+	var onRef func(string)
+	if onPublished != nil {
+		onRef = func(string) { onPublished() }
+	}
+	return newLeasedPublisherRunnerWithRef(changesets, batchSize, interval, maxInterval, onRef, gate, leases, ownerID, targetRef)
+}
+
+func newLeasedPublisherRunnerWithRef(
+	changesets storage.ChangesetStore,
+	batchSize int,
+	interval, maxInterval time.Duration,
+	onPublished func(targetRef string),
+	gate *activity.Gate,
+	leases storage.LeaseCoordinator,
+	ownerID string,
+	targetRef string,
+) *bgloop.Runner {
 	var shouldHold func() bool
 	if gate != nil {
 		shouldHold = gate.Awake
@@ -100,12 +117,21 @@ func newLeasedPublisherRunner(
 				}
 				sampleDepth(ctx)
 			},
-			OnProcessed: onPublished,
+			OnProcessed: func() {
+				if onPublished != nil {
+					onPublished(pinnedRef)
+				}
+			},
 			OnStop: func() {
 				drain.Release(context.Background())
 			},
 		})
 	}
+
+	var (
+		lastPublishedMu  sync.Mutex
+		lastPublishedRef string
+	)
 
 	refLeases := storage.NewRefLeasePool(
 		leases,
@@ -140,10 +166,12 @@ func newLeasedPublisherRunner(
 			refLeases.SyncActive(ctx, refs)
 
 			var (
-				totalPublished atomic.Int64
-				firstErrMu     sync.Mutex
-				firstErr       error
-				wg             sync.WaitGroup
+				totalPublished   atomic.Int64
+				publishedRefsMu  sync.Mutex
+				publishedRefList []string
+				firstErrMu       sync.Mutex
+				firstErr         error
+				wg               sync.WaitGroup
 			)
 			sem := make(chan struct{}, defaultMaxConcurrentPublishRefs)
 			for _, ref := range refs {
@@ -167,6 +195,9 @@ func newLeasedPublisherRunner(
 					})
 					if published > 0 {
 						totalPublished.Add(int64(published))
+						publishedRefsMu.Lock()
+						publishedRefList = append(publishedRefList, ref)
+						publishedRefsMu.Unlock()
 					} else {
 						refLeases.Drop(ctx, ref, drain)
 					}
@@ -181,6 +212,15 @@ func newLeasedPublisherRunner(
 			}
 			wg.Wait()
 			published := int(totalPublished.Load())
+			if published > 0 {
+				broadcastRef := ""
+				if len(publishedRefList) == 1 {
+					broadcastRef = publishedRefList[0]
+				}
+				lastPublishedMu.Lock()
+				lastPublishedRef = broadcastRef
+				lastPublishedMu.Unlock()
+			}
 			if published == 0 {
 				refLeases.ReleaseAll(ctx)
 			} else {
@@ -195,7 +235,16 @@ func newLeasedPublisherRunner(
 			}
 			sampleDepth(ctx)
 		},
-		OnProcessed: onPublished,
+		OnProcessed: func() {
+			if onPublished == nil {
+				return
+			}
+			lastPublishedMu.Lock()
+			ref := lastPublishedRef
+			lastPublishedRef = ""
+			lastPublishedMu.Unlock()
+			onPublished(ref)
+		},
 		OnStop: func() {
 			refLeases.ReleaseAll(context.Background())
 		},

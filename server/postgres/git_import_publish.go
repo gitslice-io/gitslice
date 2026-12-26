@@ -113,7 +113,7 @@ func (s *ChangesetStore) PublishGitImportBatch(ctx context.Context, in storage.G
 			storage.RecordPublishBatch(len(published), nil)
 			return published, nil
 		}
-		if (!errors.Is(err, ErrConflict) && !isRetryableSerializationError(err)) || attempt == submitRetryAttempts-1 {
+		if errors.Is(err, storage.ErrAccountRefChanged) || (!errors.Is(err, ErrConflict) && !isRetryableSerializationError(err)) || attempt == submitRetryAttempts-1 {
 			storage.RecordPublishBatch(0, err)
 			return nil, err
 		}
@@ -239,12 +239,32 @@ func (s *ChangesetStore) publishGitImportBatchOnce(
 
 	batchOutbox := buildGitImportBatchOutboxPayload(targetRef, currentCommitID, finalCommittedAt, pathHeadMutations)
 
+	guardAccount := ""
+	if acct, ok := storage.ParseAccountMainRef(targetRef); ok {
+		guardAccount = acct
+	} else if in.ImportID != "" {
+		_ = s.db.QueryRowContext(ctx, `select authoring_account from git_imports where id = $1`, in.ImportID).Scan(&guardAccount)
+	}
+	if guardAccount == "" {
+		editPaths := make([]string, 0, len(allEdits))
+		for _, edit := range allEdits {
+			if edit != nil && edit.Path != "" {
+				editPaths = append(editPaths, edit.Path)
+			}
+		}
+		guardAccount = singleAccountForPaths(editPaths)
+	}
+
 	tTxStart := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+
+	if err := lockAndVerifyAccountTargetRefTx(ctx, tx, s.db, guardAccount, targetRef); err != nil {
+		return nil, err
+	}
 
 	dialect := dialectForDB(s.db)
 	var lockedCommitID string

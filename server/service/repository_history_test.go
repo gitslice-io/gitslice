@@ -194,3 +194,78 @@ func TestListCommitsMultiPageWithIdenticalTimestamps(t *testing.T) {
 		}
 	}
 }
+
+func TestListCommitsAndResolveMultiAccountPerAccountRefs(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
+
+	// Give user_alice access to two accounts ("acme" and "beta"), both migrated
+	// onto isolated per-account refs.
+	mem.AddAccount("user_alice", "beta")
+	mem.PutSlice(&corev1.SliceRef{Account: "beta", Slice: "home"}, []string{"/beta"}, "private")
+
+	acmeRef, _, err := mem.Repository.EnsureAccountRef(ctx, "acme")
+	if err != nil {
+		t.Fatalf("EnsureAccountRef(acme): %v", err)
+	}
+	betaRef, _, err := mem.Repository.EnsureAccountRef(ctx, "beta")
+	if err != nil {
+		t.Fatalf("EnsureAccountRef(beta): %v", err)
+	}
+
+	cA1 := "sha256:aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111"
+	cB1 := "sha256:bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222"
+	cA2 := "sha256:cccc3333cccc3333cccc3333cccc3333cccc3333cccc3333cccc3333cccc3333"
+	mem.PutCommitOnRef(acmeRef, cA1, nil, []string{"/acme/d1/a.txt"})
+	mem.PutCommitOnRef(betaRef, cB1, nil, []string{"/beta/d1/b.txt"})
+	mem.PutCommitOnRef(acmeRef, cA2, nil, []string{"/acme/d2/a.txt"})
+
+	baseTime := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	mem.SetCommitCreatedAt(cA1, baseTime.Add(1*time.Minute))
+	mem.SetCommitCreatedAt(cB1, baseTime.Add(2*time.Minute))
+	mem.SetCommitCreatedAt(cA2, baseTime.Add(3*time.Minute))
+
+	// Unscoped ListCommits (no slice, no path, no ref_name) must fan out across
+	// both per-account refs and paginate in reverse chronological order.
+	var got []string
+	token := ""
+	for page := 0; page < 10; page++ {
+		resp, err := handlers.Repository.ListCommits(ctx, &corev1.ListCommitsRequest{
+			Limit:     2,
+			PageToken: token,
+		})
+		if err != nil {
+			t.Fatalf("ListCommits page=%d: %v", page, err)
+		}
+		for _, c := range resp.Commits {
+			if c.Id == cA1 || c.Id == cB1 || c.Id == cA2 {
+				got = append(got, c.Id)
+			}
+		}
+		if resp.NextPageToken == "" {
+			break
+		}
+		token = resp.NextPageToken
+	}
+	want := []string{cA2, cB1, cA1}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("multi-account unscoped ListCommits got=%v want=%v", got, want)
+	}
+
+	// Unscoped ResolveCommit must resolve commits from either per-account ref.
+	for _, wantID := range []string{cA2, cB1} {
+		prefix := wantID
+		if len(prefix) > 15 {
+			prefix = prefix[:15]
+		}
+		res, err := handlers.Repository.ResolveCommit(ctx, &corev1.ResolveCommitRequest{
+			CommitId: prefix,
+		})
+		if err != nil {
+			t.Fatalf("ResolveCommit(%s): %v", prefix, err)
+		}
+		if res.GetCommit().GetId() != wantID {
+			t.Fatalf("ResolveCommit(%s) = %q, want %q", prefix, res.GetCommit().GetId(), wantID)
+		}
+	}
+}

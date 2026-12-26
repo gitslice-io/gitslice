@@ -41,40 +41,66 @@ func (s *RepositoryStore) GetOrCreateGitImport(ctx context.Context, subjectID, s
 	if normSource == "" {
 		normSource = strings.TrimSpace(source)
 	}
-	// Preserve backwards compatibility with existing unnormalized rows in SQL
-	// (e.g. rows stored with a ".git" suffix or uppercase host) by updating
-	// them in place rather than inserting a duplicate row.
-	if existing, err := s.GetGitImport(ctx, normSource, mountPath, sliceID, targetRef, mode); err == nil {
-		return s.ResumeGitImport(ctx, existing.ID, totalCommits)
-	} else if !errors.Is(err, ErrNotFound) {
-		return nil, err
+	targetRef = normalizeTargetRef(targetRef)
+	account := ""
+	sliceSlug := ""
+	if sliceRef != nil {
+		account = sliceRef.Account
+		sliceSlug = sliceRef.Slice
 	}
-
 	id, err := objectid.RandomID("gimp")
 	if err != nil {
 		return nil, err
 	}
-	_, err = s.db.ExecContext(ctx, upsertDoUpdateValuesSQL(
-		dialectForDB(s.db),
-		"git_imports",
-		[]string{
-			"id", "subject_id", "source", "mount_path", "authoring_account", "authoring_slice",
-			"authoring_slice_id", "target_ref", "mode", "status", "total_commits", "updated_at",
-		},
-		[]string{"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "'running'", "$10", "now()"},
-		[]string{"source", "mount_path", "authoring_slice_id", "target_ref", "mode"},
-		[]string{"total_commits"},
-		map[string]string{"status": "'running'", "updated_at": "now()"},
-	), id, subjectID, normSource, mountPath, sliceRef.Account, sliceRef.Slice, sliceID, targetRef, mode, totalCommits)
-	if err != nil {
-		return nil, err
-	}
-	return s.GetGitImport(ctx, normSource, mountPath, sliceID, targetRef, mode)
+	d := dialectForDB(s.db)
+	return inTx(ctx, s.db, func(tx *sql.Tx) (*GitImportRecord, error) {
+		if err := lockAndVerifyAccountTargetRefTx(ctx, tx, s.db, account, targetRef); err != nil {
+			return nil, err
+		}
+		// Preserve backwards compatibility with existing unnormalized rows in SQL
+		// (e.g. rows stored with a ".git" suffix or uppercase host) by updating
+		// them in place rather than inserting a duplicate row.
+		existing, findErr := getGitImportFrom(ctx, tx, normSource, mountPath, sliceID, targetRef, mode)
+		if findErr == nil {
+			if _, err := tx.ExecContext(ctx, `
+				update git_imports
+				set status = 'running',
+				    total_commits = case when $1 > 0 then $1 else total_commits end,
+				    updated_at = now()
+				where id = $2
+			`, totalCommits, existing.ID); err != nil {
+				return nil, err
+			}
+			return getGitImportByIDFrom(ctx, tx, existing.ID)
+		}
+		if !errors.Is(findErr, ErrNotFound) {
+			return nil, findErr
+		}
+		if _, err := tx.ExecContext(ctx, upsertDoUpdateValuesSQL(
+			d,
+			"git_imports",
+			[]string{
+				"id", "subject_id", "source", "mount_path", "authoring_account", "authoring_slice",
+				"authoring_slice_id", "target_ref", "mode", "status", "total_commits", "updated_at",
+			},
+			[]string{"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "'running'", "$10", "now()"},
+			[]string{"source", "mount_path", "authoring_slice_id", "target_ref", "mode"},
+			[]string{"total_commits"},
+			map[string]string{"status": "'running'", "updated_at": "now()"},
+		), id, subjectID, normSource, mountPath, account, sliceSlug, sliceID, targetRef, mode, totalCommits); err != nil {
+			return nil, err
+		}
+		return getGitImportFrom(ctx, tx, normSource, mountPath, sliceID, targetRef, mode)
+	})
 }
 
 func (s *RepositoryStore) GetGitImport(ctx context.Context, source, mountPath, sliceID, targetRef, mode string) (*GitImportRecord, error) {
+	return getGitImportFrom(ctx, s.db, source, mountPath, sliceID, targetRef, mode)
+}
+
+func getGitImportFrom(ctx context.Context, q dbtx, source, mountPath, sliceID, targetRef, mode string) (*GitImportRecord, error) {
 	normSource := storage.NormalizeGitImportSource(source)
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 		select `+gitImportColumns+`
 		from git_imports
 		where mount_path = $1 and authoring_slice_id = $2 and target_ref = $3 and mode = $4
@@ -100,7 +126,11 @@ func (s *RepositoryStore) GetGitImport(ctx context.Context, source, mountPath, s
 }
 
 func (s *RepositoryStore) GetGitImportByID(ctx context.Context, importID string) (*GitImportRecord, error) {
-	out, err := scanGitImportRecord(s.db.QueryRowContext(ctx, `
+	return getGitImportByIDFrom(ctx, s.db, importID)
+}
+
+func getGitImportByIDFrom(ctx context.Context, q dbtx, importID string) (*GitImportRecord, error) {
+	out, err := scanGitImportRecord(q.QueryRowContext(ctx, `
 		select `+gitImportColumns+`
 		from git_imports
 		where id = $1
@@ -137,16 +167,50 @@ func (s *RepositoryStore) ListGitImportsByMount(ctx context.Context, mountPath, 
 }
 
 func (s *RepositoryStore) ResumeGitImport(ctx context.Context, importID string, totalCommits int) (*GitImportRecord, error) {
-	if _, err := s.db.ExecContext(ctx, `
-		update git_imports
-		set status = 'running',
-		    total_commits = case when $1 > 0 then $1 else total_commits end,
-		    updated_at = now()
-		where id = $2
-	`, totalCommits, importID); err != nil {
+	var account string
+	err := s.db.QueryRowContext(ctx, `
+		select authoring_account
+		from git_imports
+		where id = $1
+	`, importID).Scan(&account)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
 		return nil, err
 	}
-	return s.GetGitImportByID(ctx, importID)
+	return inTx(ctx, s.db, func(tx *sql.Tx) (*GitImportRecord, error) {
+		authoritativeRef, exists, err := lockAccountTargetRefTx(ctx, tx, s.db, account)
+		if err != nil {
+			return nil, err
+		}
+		var currentTargetRef string
+		err = tx.QueryRowContext(ctx, `
+			select target_ref
+			from git_imports
+			where id = $1
+			for update
+		`, importID).Scan(&currentTargetRef)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		if exists && normalizeTargetRef(currentTargetRef) != authoritativeRef {
+			return nil, fmt.Errorf("%w: git import %s targets %s, account %q uses %s", storage.ErrAccountRefChanged, importID, currentTargetRef, account, authoritativeRef)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			update git_imports
+			set status = 'running',
+			    total_commits = case when $1 > 0 then $1 else total_commits end,
+			    updated_at = now()
+			where id = $2
+		`, totalCommits, importID); err != nil {
+			return nil, err
+		}
+		return getGitImportByIDFrom(ctx, tx, importID)
+	})
 }
 
 const gitImportCommitColumns = `import_id, git_commit_id, native_commit_id, message, position, changed_path_count,

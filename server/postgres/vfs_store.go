@@ -103,6 +103,15 @@ func (m *sqlVFSMetaStore) WithTx(ctx context.Context, fn func(ctx context.Contex
 	if err != nil {
 		return err
 	}
+	// Acquire the account guard BEFORE fn invokes tx.GetRef (which locks refs)
+	// so VFS direct writes follow the canonical accounts -> refs lock order
+	// and can never deadlock with concurrent account-ref migrations.
+	if guard, ok := accountRefGuardFrom(ctx); ok {
+		if err := lockAndVerifyAccountTargetRefTx(ctx, tx, m.repo.db, guard.account, guard.targetRef); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
 	vtx := &sqlVFSMetaTx{
 		tx: tx,
 		d:  dialectForDB(m.repo.db),

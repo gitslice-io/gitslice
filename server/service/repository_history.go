@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"sort"
 	"strings"
+	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
@@ -12,9 +14,15 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+type refPrefixGroup struct {
+	refName  string
+	prefixes []string
+}
+
 type listCommitFilters struct {
 	refName                     string
 	prefixes                    []string
+	refGroups                   []refPrefixGroup
 	entityRefs                  []storage.HistoryEntityRef
 	includePrefixesWithEntities bool
 	filtered                    bool
@@ -67,19 +75,7 @@ func (s *RepositoryService) listCommitFilters(ctx context.Context, subjectID str
 	}
 	if pathFilter == "" {
 		if len(prefixes) == 0 {
-			accountPrefixes, err := s.readableAccountPrefixes(ctx, subjectID)
-			if err != nil {
-				return listCommitFilters{}, err
-			}
-			accountHint := ""
-			if len(accountPrefixes) == 1 {
-				accountHint = accountSlugForRepositoryPath(accountPrefixes[0])
-			}
-			refName, err := resolveRef(accountHint)
-			if err != nil {
-				return listCommitFilters{}, err
-			}
-			return listCommitFilters{refName: refName, prefixes: accountPrefixes, filtered: true}, nil
+			return s.unscopedAccountCommitFilters(ctx, subjectID, req.RefName, resolveRef)
 		}
 		refName, err := resolveRef("")
 		if err != nil {
@@ -93,19 +89,7 @@ func (s *RepositoryService) listCommitFilters(ctx context.Context, subjectID str
 	}
 	if len(prefixes) == 0 {
 		if p == "/" {
-			accountPrefixes, err := s.readableAccountPrefixes(ctx, subjectID)
-			if err != nil {
-				return listCommitFilters{}, err
-			}
-			accountHint := ""
-			if len(accountPrefixes) == 1 {
-				accountHint = accountSlugForRepositoryPath(accountPrefixes[0])
-			}
-			refName, err := resolveRef(accountHint)
-			if err != nil {
-				return listCommitFilters{}, err
-			}
-			return listCommitFilters{refName: refName, prefixes: accountPrefixes, filtered: true}, nil
+			return s.unscopedAccountCommitFilters(ctx, subjectID, req.RefName, resolveRef)
 		}
 		if err := s.ensureRepositoryPathRead(ctx, subjectID, p); err != nil {
 			return listCommitFilters{}, err
@@ -230,7 +214,76 @@ func repositoryPathContains(prefix, p string) bool {
 	return p == prefix || strings.HasPrefix(p, prefix+"/")
 }
 
+func (s *RepositoryService) unscopedAccountCommitFilters(
+	ctx context.Context,
+	subjectID, requestedRef string,
+	resolveRef func(string) (string, error),
+) (listCommitFilters, error) {
+	accountPrefixes, err := s.readableAccountPrefixes(ctx, subjectID)
+	if err != nil {
+		return listCommitFilters{}, err
+	}
+	if len(accountPrefixes) == 0 {
+		refName, err := resolveRef("")
+		if err != nil {
+			return listCommitFilters{}, err
+		}
+		return listCommitFilters{refName: refName, prefixes: nil, filtered: true}, nil
+	}
+	requested := strings.TrimSpace(requestedRef)
+	if acct, ok := storage.ParseAccountMainRef(requested); ok {
+		if err := s.authorizeAccountRefRead(ctx, subjectID, acct); err != nil {
+			return listCommitFilters{}, err
+		}
+		acctPrefix := "/" + acct
+		matched := make([]string, 0, len(accountPrefixes))
+		for _, p := range accountPrefixes {
+			if p == acctPrefix || strings.HasPrefix(p, acctPrefix+"/") {
+				matched = append(matched, p)
+			}
+		}
+		return listCommitFilters{refName: requested, prefixes: matched, filtered: true}, nil
+	}
+	if requested != "" && requested != storage.DefaultTargetRef {
+		return listCommitFilters{}, status.Errorf(codes.InvalidArgument, "target ref %q is not supported", requested)
+	}
+	// Fan out across each readable account's authoritative target ref so
+	// multi-account history works across per-account refs and survives
+	// retirement of refs/global/main.
+	byRef := make(map[string][]string)
+	refOrder := make([]string, 0, len(accountPrefixes))
+	for _, p := range accountPrefixes {
+		acct := accountSlugForRepositoryPath(p)
+		refName, err := resolveAccountTargetRef(ctx, s.Auth, acct, requested)
+		if err != nil {
+			return listCommitFilters{}, err
+		}
+		if _, seen := byRef[refName]; !seen {
+			refOrder = append(refOrder, refName)
+		}
+		byRef[refName] = append(byRef[refName], p)
+	}
+	if len(refOrder) == 1 {
+		refName := refOrder[0]
+		return listCommitFilters{refName: refName, prefixes: byRef[refName], filtered: true}, nil
+	}
+	sort.Strings(refOrder)
+	groups := make([]refPrefixGroup, 0, len(refOrder))
+	for _, refName := range refOrder {
+		groups = append(groups, refPrefixGroup{refName: refName, prefixes: byRef[refName]})
+	}
+	return listCommitFilters{
+		refName:   groups[0].refName,
+		prefixes:  accountPrefixes,
+		refGroups: groups,
+		filtered:  true,
+	}, nil
+}
+
 func (s *RepositoryService) listCommitPage(ctx context.Context, refName string, filters listCommitFilters, limit int, token string) (*storage.CommitListPage, error) {
+	if len(filters.refGroups) > 1 {
+		return s.listMultiRefCommitPage(ctx, filters.refGroups, limit, token)
+	}
 	page, err := s.blameEngine().ListCommitPage(ctx, refName, blame.CommitFilters{
 		Prefixes:                    filters.prefixes,
 		EntityRefs:                  filters.entityRefs,
@@ -241,4 +294,66 @@ func (s *RepositoryService) listCommitPage(ctx context.Context, refName string, 
 		return nil, grpcError(err)
 	}
 	return page, nil
+}
+
+func (s *RepositoryService) listMultiRefCommitPage(ctx context.Context, groups []refPrefixGroup, limit int, token string) (*storage.CommitListPage, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if token != "" {
+		if _, err := storage.DecodeCommitPageToken(token); err != nil {
+			return nil, grpcError(err)
+		}
+	}
+	engine := s.blameEngine()
+	seen := make(map[string]*corev1.Commit)
+	anyMore := false
+	for _, g := range groups {
+		page, err := engine.ListCommitPage(ctx, g.refName, blame.CommitFilters{
+			Prefixes: g.prefixes,
+			Filtered: true,
+		}, limit, token)
+		if err != nil {
+			return nil, grpcError(err)
+		}
+		if page.NextPageToken != "" {
+			anyMore = true
+		}
+		for _, c := range page.Commits {
+			if c != nil && c.Id != "" {
+				seen[c.Id] = c
+			}
+		}
+	}
+	merged := make([]*corev1.Commit, 0, len(seen))
+	for _, c := range seen {
+		merged = append(merged, c)
+	}
+	sort.Slice(merged, func(i, j int) bool {
+		ti, erri := time.Parse(time.RFC3339Nano, merged[i].CreatedAt)
+		tj, errj := time.Parse(time.RFC3339Nano, merged[j].CreatedAt)
+		if erri == nil && errj == nil && !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		if merged[i].CreatedAt != merged[j].CreatedAt {
+			return merged[i].CreatedAt > merged[j].CreatedAt
+		}
+		return merged[i].Id > merged[j].Id
+	})
+	hasMore := anyMore || len(merged) > limit
+	if len(merged) > limit {
+		merged = merged[:limit]
+	}
+	nextToken := ""
+	if hasMore && len(merged) > 0 {
+		var err error
+		nextToken, err = storage.CommitPageTokenForCommit(merged[len(merged)-1])
+		if err != nil {
+			return nil, grpcError(err)
+		}
+	}
+	return &storage.CommitListPage{Commits: merged, NextPageToken: nextToken}, nil
 }
