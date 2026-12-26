@@ -31,7 +31,6 @@ func TestRepositoryAutomationsFilesParse(t *testing.T) {
 	optionalSiblingDirs := []string{
 		"../../../../web",
 		"../../../../workers",
-		"../../../../workers/agents",
 		"../../../../workers/automation-dispatch",
 		"../../../../workers/doorbell",
 		"../../../../workers/edge-cache",

@@ -51,7 +51,7 @@ test: ## Run the default Go test suite across all Go modules.
 	@for dir in $(GO_MODULES); do (cd "$$dir" && $(GO) test $(GO_PACKAGES)) || exit 1; done
 
 workers-test: ## Run unit tests for all Cloudflare Workers (sibling ../workers in gitslice:home).
-	@for dir in ../workers/agents ../workers/automation-dispatch ../workers/doorbell ../workers/edge-cache; do \
+	@for dir in ../workers/automation-dispatch ../workers/doorbell ../workers/edge-cache; do \
 		printf '==> testing %s\n' "$$dir"; \
 		(cd "$$dir" && pnpm test) || exit 1; \
 	done
@@ -128,7 +128,7 @@ proto: proto-tools ## Regenerate protobuf, gRPC, Connect, server adapters, and (
 		$(PROTO_PATH_ENV) $(BUF) generate --template buf.gen.web.yaml --path proto/core/v1; \
 	fi
 	@if [ -d ../workers ]; then \
-		mkdir -p ../workers/edge-cache/src/gen ../workers/agents/src/gen && \
+		mkdir -p ../workers/edge-cache/src/gen && \
 		$(PROTO_PATH_ENV) $(BUF) generate --template buf.gen.workers.yaml --path proto/core/v1; \
 	fi
 

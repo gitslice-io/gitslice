@@ -129,9 +129,6 @@ editor/harness plugins (`//gitslice/plugins`), plus self-hosted packaging
 - **`//gitslice/workers/edge-cache/` (`gitslice/workers`)**: Immutable edge
   object cache Worker (`objects.gitslice.io`) serving signed read requests for
   content-addressed blobs and tree objects directly from R2 at the edge.
-- **`//gitslice/workers/agents/` (`gitslice/workers`)**: Experimental Cloudflare
-  Artifacts agent workflow prototype (historical design archived in
-  `docs/design/archive/22_agents_on_artifacts.md`).
 
 ### 2.3 Storage And Caching
 
