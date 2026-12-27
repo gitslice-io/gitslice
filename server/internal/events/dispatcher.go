@@ -23,12 +23,16 @@ const (
 	eventLease       = time.Minute
 	batchSize        = 50
 	maxBatches       = 10
-	pollInterval     = 30 * time.Second
-	pruneInterval    = time.Hour
 	historyKeep      = 30 * 24 * time.Hour
 	drainWindow      = 30 * time.Second
 	emitTimeout      = 5 * time.Second
 	maxEventAttempts = 10
+)
+
+// pollInterval and pruneInterval are vars for deterministic wakeup tests.
+var (
+	pollInterval  = 30 * time.Second
+	pruneInterval = time.Hour
 )
 
 // projectRefTimeout bounds opportunistic inline FileProjector execution during
@@ -202,14 +206,24 @@ func (d *Dispatcher) Nudge() {
 	}
 }
 
+type waitOutcome int
+
+const (
+	waitCanceled waitOutcome = iota
+	waitActive
+	waitNudged
+)
+
 // Run drains until ctx ends: on a nudge, every 30 seconds for trigger and
-// mirror retries, and prunes completed events every hour.
+// mirror retries, and prunes completed events every hour. Every idle wait is
+// interruptible by Nudge() so scheduled events or inbound webhooks wake an
+// idle deployment immediately rather than starving behind gate().Wait(ctx).
 func (d *Dispatcher) Run(ctx context.Context) {
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	prune := time.NewTicker(pruneInterval)
 	defer prune.Stop()
-	if !d.waitActiveOrNudge(ctx) {
+	if d.waitActiveOrNudge(ctx) == waitCanceled {
 		return
 	}
 	d.drainLogged(ctx)
@@ -218,8 +232,12 @@ func (d *Dispatcher) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-prune.C:
-			if d.gate().Wait(ctx) != nil {
+			outcome := d.waitActiveOrNudge(ctx)
+			if outcome == waitCanceled {
 				return
+			}
+			if outcome == waitNudged {
+				break
 			}
 			storage.WithLease(ctx, d.opts.Coordinator, "event_prune", d.opts.Owner, 2*time.Minute, func(leaseCtx context.Context) {
 				if err := d.stores.Events.PruneEvents(leaseCtx, time.Now().Add(-historyKeep)); err != nil && leaseCtx.Err() == nil {
@@ -235,10 +253,10 @@ func (d *Dispatcher) Run(ctx context.Context) {
 		case <-ticker.C:
 			// Retries wait for the server to be in use (internal/activity) when
 			// no failed events are awaiting lease expiry so an idle server leaves
-			// the database alone, while transient retryable events are never
-			// starved forever by idle sleep.
+			// the database alone, while transient retryable events and nudges
+			// (such as scheduled ticks) are never starved by idle sleep.
 			if !d.pendingRetry.Load() {
-				if d.gate().Wait(ctx) != nil {
+				if d.waitActiveOrNudge(ctx) == waitCanceled {
 					return
 				}
 			}
@@ -255,7 +273,7 @@ func (d *Dispatcher) gate() *activity.Gate {
 	return activity.Default
 }
 
-func (d *Dispatcher) waitActiveOrNudge(ctx context.Context) bool {
+func (d *Dispatcher) waitActiveOrNudge(ctx context.Context) waitOutcome {
 	waitCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	active := make(chan error, 1)
@@ -266,13 +284,16 @@ func (d *Dispatcher) waitActiveOrNudge(ctx context.Context) bool {
 	case <-ctx.Done():
 		cancel()
 		<-active
-		return false
+		return waitCanceled
 	case <-d.nudge:
 		cancel()
 		<-active
-		return true
+		return waitNudged
 	case err := <-active:
-		return err == nil
+		if err != nil {
+			return waitCanceled
+		}
+		return waitActive
 	}
 }
 

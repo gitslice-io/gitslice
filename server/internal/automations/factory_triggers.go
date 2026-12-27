@@ -20,6 +20,7 @@ type scheduleEventData struct {
 	Cron         string `json:"cron"`
 	Timezone     string `json:"timezone"`
 	ScheduledAt  string `json:"scheduled_at"`
+	ScheduleGen  int64  `json:"schedule_gen,omitempty"`
 }
 
 // inboundWebhookEventData is stored in webhook_events.data for webhook events.
@@ -116,52 +117,71 @@ func (e *Engine) syncFolderTriggers(ctx context.Context, account, folder, treeID
 	return nil
 }
 
-// TickSchedules claims any due cron schedules and emits EventSchedule events.
+// TickSchedules transactionally claims due cron schedules, atomically appends
+// their durable EventSchedule records with deterministic fire identities on
+// each account's authoritative target ref, and nudges the event dispatcher.
 func (e *Engine) TickSchedules(ctx context.Context) int {
-	if e.stores.Automations == nil {
+	if e == nil || e.stores.Automations == nil {
 		return 0
 	}
-	now := time.Now().UTC()
-	due, err := e.stores.Automations.ClaimDueSchedules(ctx, now, dueBatch, func(sc storage.AutomationSchedule) (time.Time, error) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	nextFireFn := func(sc storage.AutomationSchedule) (time.Time, error) {
 		return NextScheduleFire(ScheduleSpec{Cron: sc.CronExpr, Timezone: sc.Timezone}, now)
-	})
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.WarnContext(ctx, "claim due schedules", "error", err)
+	}
+	buildEventFn := func(bctx context.Context, sc storage.AutomationSchedule) (*storage.Event, error) {
+		targetRef, err := storage.ResolveAccountTargetRef(bctx, e.stores.Auth, sc.Account)
+		if err != nil {
+			slog.WarnContext(bctx, "resolve account target ref for schedule", "account", sc.Account, "automation", sc.AutomationID, "error", err)
+			return nil, err
 		}
-		return 0
-	}
-	if len(due) == 0 {
-		return 0
-	}
-	fired := 0
-	for _, sc := range due {
+		if strings.TrimSpace(targetRef) == "" {
+			return nil, fmt.Errorf("empty target ref for account %s", sc.Account)
+		}
+		gen := sc.ScheduleGen
+		if gen <= 0 {
+			gen = 1
+		}
+		scheduledAt := sc.NextFireAt.UTC().Truncate(time.Microsecond)
 		raw, err := json.Marshal(scheduleEventData{
 			Account:      sc.Account,
 			Folder:       sc.Folder,
 			AutomationID: sc.AutomationID,
 			Cron:         sc.CronExpr,
 			Timezone:     sc.Timezone,
-			ScheduledAt:  sc.NextFireAt.UTC().Format(time.RFC3339),
+			ScheduledAt:  scheduledAt.Format(time.RFC3339),
+			ScheduleGen:  gen,
 		})
 		if err != nil {
-			continue
+			return nil, err
 		}
-		ev := storage.Event{
+		return &storage.Event{
+			ID:             storage.ScheduleFireEventID(sc.Account, sc.AutomationID, gen, sc.CronExpr, sc.Timezone, scheduledAt),
 			Kind:           storage.EventSchedule,
-			TargetRef:      DefaultRef,
+			TargetRef:      targetRef,
 			ActorSubjectID: "system:schedule",
 			Data:           string(raw),
+		}, nil
+	}
+	emitted, err := e.stores.Automations.ClaimDueSchedulesWithEvents(ctx, now, dueBatch, nextFireFn, buildEventFn)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "claim due schedules", "error", err)
 		}
-		if e.emitEvent != nil {
+		return 0
+	}
+	if len(emitted) == 0 {
+		return 0
+	}
+	if e.nudgeDispatcher != nil {
+		e.nudgeDispatcher()
+	} else if e.emitEvent != nil {
+		for _, ev := range emitted {
 			if err := e.emitEvent(ctx, ev); err != nil {
-				slog.Warn("record schedule event", "automation", sc.AutomationID, "error", err)
-			} else {
-				fired++
+				slog.WarnContext(ctx, "notify schedule event", "automation_event", ev.ID, "error", err)
 			}
 		}
 	}
-	return fired
+	return len(emitted)
 }
 
 // ErrEventEmitterNotConfigured is returned by RecordEvent when the automation

@@ -350,7 +350,8 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 			if active, err := s.Automations.CountActiveAutomationRuns(r.Context(), account); err != nil || active >= automations.MaxActivePerAccount {
 				break
 			}
-			claimed, err := s.Automations.ClaimAutomationRun(r.Context(), cand.ID, automations.LeaseFor(spec))
+			claimingDaemonID := strings.TrimSpace(req.DaemonID)
+			claimed, err := s.Automations.ClaimAutomationRunForRunner(r.Context(), cand.ID, automations.LeaseFor(spec), claimingDaemonID)
 			if errors.Is(err, storage.ErrConflict) {
 				continue
 			}

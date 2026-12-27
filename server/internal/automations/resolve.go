@@ -480,6 +480,9 @@ func CheckSkipped(ctx context.Context, tree TreeReader, rootTreeID, account, ref
 			continue
 		}
 		declared = true
+		if !t.IsEnabled() {
+			continue
+		}
 		for _, kind := range changesetEvents {
 			if !contains(t.On, kind) {
 				continue
@@ -539,7 +542,7 @@ func RequiredForChanges(ctx context.Context, tree TreeReader, rootTreeID, accoun
 		}
 		for _, name := range sortedNames(parsed.Automations) {
 			t := parsed.Automations[name]
-			if !t.Required || len(t.Checks) == 0 {
+			if !t.IsEnabled() || !t.Required || len(t.Checks) == 0 {
 				continue
 			}
 			firesAny := false

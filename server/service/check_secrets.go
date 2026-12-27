@@ -38,7 +38,7 @@ func (d *checkDispatcher) dispatchAllowedPatchsetChecks(ctx context.Context, cs 
 	mergeEval, _ := evaluateMergedPatchsetRules(ctx, d.Repository, d.ObjectStore, cs, patchset)
 	latestByName := map[string]*corev1.CheckRun{}
 	for _, run := range existing {
-		if run == nil || run.GetAutomationRunId() == "" {
+		if run == nil || run.GetIsPreview() || run.GetAutomationRunId() == "" {
 			continue
 		}
 		prev := latestByName[run.GetCheckName()]

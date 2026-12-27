@@ -60,6 +60,7 @@ type App struct {
 	lastReadyOKAt time.Time
 
 	dispatcher        *events.Dispatcher
+	automationEngine  *automations.Engine
 	projectorRunner   *projector.Runner
 	indexWorker       *indexworker.Worker
 	pubRunner         *bgloop.Runner
@@ -227,7 +228,9 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 			dispatcher.Nudge()
 			return nil
 		},
+		NudgeDispatcher: dispatcher.Nudge,
 	})
+	app.automationEngine = automationEngine
 	// Slice Git mirrors (design/35_git_mirrors.md): the dispatcher's drains
 	// queue and claim pushes; the projector (below) does them.
 	gitMirrors := &gitmirror.Runner{

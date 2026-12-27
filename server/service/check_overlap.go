@@ -252,7 +252,7 @@ func resolveCheckInputPath(baseDir, raw string) string {
 func latestCheckRunsByName(runs []*corev1.CheckRun) map[string]*corev1.CheckRun {
 	latest := make(map[string]*corev1.CheckRun, len(runs))
 	for _, run := range runs {
-		if run == nil {
+		if run == nil || run.GetIsPreview() {
 			continue
 		}
 		name := strings.TrimSpace(run.GetCheckName())

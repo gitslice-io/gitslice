@@ -233,6 +233,10 @@ func (s *AutomationRunService) handleGetCache(w http.ResponseWriter, r *http.Req
 }
 
 func (s *AutomationRunService) handlePutCache(w http.ResponseWriter, r *http.Request, call *runCall) {
+	if automations.IsPreviewRun(*call.run, call.spec) {
+		http.Error(w, "preview runs from unlanded changesets cannot write shared build caches", http.StatusForbidden)
+		return
+	}
 	key := strings.TrimSpace(r.URL.Query().Get("key"))
 	if err := validateCacheKeyParam(key); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

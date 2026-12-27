@@ -119,9 +119,10 @@ func (s *AutomationRunService) ServeInboundWebhookHTTP(w http.ResponseWriter, r 
 		return
 	}
 
-	targetRef := automations.DefaultRef
-	if resolved, rerr := resolveAccountTargetRef(r.Context(), s.Auth, wh.Account, ""); rerr == nil && resolved != "" {
-		targetRef = resolved
+	targetRef, rerr := resolveAccountTargetRef(r.Context(), s.Auth, wh.Account, "")
+	if rerr != nil {
+		http.Error(w, "failed to resolve account target ref", http.StatusInternalServerError)
+		return
 	}
 	if err := s.Engine.RecordEvent(r.Context(), storage.Event{
 		Kind:           storage.EventInboundWebhook,

@@ -4,11 +4,65 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/server/internal/sqldb"
 	"gitslice.io/gitslice/server/storage"
 )
+
+func syncScheduleUpsertSQL(d sqldb.Dialect) string {
+	d = dialectOrDefault(d)
+	if isMySQLDialect(d) {
+		// MySQL evaluates ON DUPLICATE KEY UPDATE assignments left-to-right:
+		// next_fire_at and schedule_gen MUST be evaluated before cron_expr and
+		// timezone are overwritten so unchanged schedules preserve their
+		// current next_fire_at even under concurrent claims.
+		return `
+			insert into automation_schedules(
+				account, folder, automation_id, cron_expr, timezone, next_fire_at, definition_commit_id, schedule_gen, updated_at
+			) values ($1, $2, $3, $4, $5, $6, $7, 1, $8)
+			on duplicate key update
+				folder = values(folder),
+				next_fire_at = case
+					when cron_expr = values(cron_expr) and timezone = values(timezone)
+					then next_fire_at
+					else values(next_fire_at)
+				end,
+				schedule_gen = case
+					when cron_expr = values(cron_expr) and timezone = values(timezone)
+					then schedule_gen
+					else schedule_gen + 1
+				end,
+				cron_expr = values(cron_expr),
+				timezone = values(timezone),
+				definition_commit_id = values(definition_commit_id),
+				updated_at = values(updated_at)
+		`
+	}
+	return `
+		insert into automation_schedules(
+			account, folder, automation_id, cron_expr, timezone, next_fire_at, definition_commit_id, schedule_gen, updated_at
+		) values ($1, $2, $3, $4, $5, $6, $7, 1, $8)
+		on conflict (account, automation_id) do update set
+			folder = excluded.folder,
+			next_fire_at = case
+				when automation_schedules.cron_expr = excluded.cron_expr and automation_schedules.timezone = excluded.timezone
+				then automation_schedules.next_fire_at
+				else excluded.next_fire_at
+			end,
+			schedule_gen = case
+				when automation_schedules.cron_expr = excluded.cron_expr and automation_schedules.timezone = excluded.timezone
+				then automation_schedules.schedule_gen
+				else automation_schedules.schedule_gen + 1
+			end,
+			cron_expr = excluded.cron_expr,
+			timezone = excluded.timezone,
+			definition_commit_id = excluded.definition_commit_id,
+			updated_at = excluded.updated_at
+	`
+}
 
 func (s *AutomationStore) SyncFolderSchedules(ctx context.Context, account, folder string, schedules []storage.AutomationSchedule) error {
 	account = strings.TrimSpace(account)
@@ -16,34 +70,30 @@ func (s *AutomationStore) SyncFolderSchedules(ctx context.Context, account, fold
 	if account == "" || folder == "" {
 		return nil
 	}
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	d := dialectForDB(s.db)
 	_, err := inTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
 		if err := verifyExpectedAccountRefFromContextTx(ctx, tx, s.db, account); err != nil {
 			return struct{}{}, err
 		}
-		type existingRow struct {
-			cronExpr   string
-			timezone   string
-			nextFireAt time.Time
-		}
-		existing := map[string]existingRow{}
+		existing := map[string]bool{}
 		rows, err := tx.QueryContext(ctx, `
-			select automation_id, cron_expr, timezone, next_fire_at
+			select automation_id
 			from automation_schedules
 			where account = $1 and folder = $2
+			order by automation_id asc
+			for update
 		`, account, folder)
 		if err != nil {
 			return struct{}{}, err
 		}
 		for rows.Next() {
-			var id, expr, tz string
-			var nextFire time.Time
-			if err := rows.Scan(&id, &expr, &tz, &nextFire); err != nil {
+			var id string
+			if err := rows.Scan(&id); err != nil {
 				_ = rows.Close()
 				return struct{}{}, err
 			}
-			existing[id] = existingRow{cronExpr: expr, timezone: tz, nextFireAt: nextFire}
+			existing[id] = true
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
@@ -52,15 +102,7 @@ func (s *AutomationStore) SyncFolderSchedules(ctx context.Context, account, fold
 		_ = rows.Close()
 
 		keep := map[string]bool{}
-		upsert := upsertDoUpdateValuesSQL(
-			d,
-			"automation_schedules",
-			[]string{"account", "folder", "automation_id", "cron_expr", "timezone", "next_fire_at", "definition_commit_id", "updated_at"},
-			[]string{"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8"},
-			[]string{"account", "automation_id"},
-			[]string{"folder", "cron_expr", "timezone", "next_fire_at", "definition_commit_id", "updated_at"},
-			nil,
-		)
+		upsert := syncScheduleUpsertSQL(d)
 		for _, sc := range schedules {
 			id := strings.TrimSpace(sc.AutomationID)
 			if id == "" {
@@ -71,10 +113,7 @@ func (s *AutomationStore) SyncFolderSchedules(ctx context.Context, account, fold
 			if tz == "" {
 				tz = "UTC"
 			}
-			nextFire := sc.NextFireAt.UTC()
-			if prev, ok := existing[id]; ok && prev.cronExpr == sc.CronExpr && prev.timezone == tz && !prev.nextFireAt.IsZero() {
-				nextFire = prev.nextFireAt.UTC()
-			}
+			nextFire := sc.NextFireAt.UTC().Truncate(time.Microsecond)
 			if _, err := tx.ExecContext(ctx, upsert, account, folder, id, sc.CronExpr, tz, nextFire, sc.DefinitionCommitID, now); err != nil {
 				return struct{}{}, err
 			}
@@ -98,10 +137,10 @@ func (s *AutomationStore) ClaimDueSchedules(ctx context.Context, now time.Time, 
 	if limit <= 0 {
 		limit = 50
 	}
-	now = now.UTC()
+	now = now.UTC().Truncate(time.Microsecond)
 	return inTx(ctx, s.db, func(tx *sql.Tx) ([]storage.AutomationSchedule, error) {
 		rows, err := tx.QueryContext(ctx, `
-			select account, folder, automation_id, cron_expr, timezone, next_fire_at, last_fired_at, definition_commit_id, updated_at
+			select account, folder, automation_id, cron_expr, timezone, next_fire_at, last_fired_at, definition_commit_id, schedule_gen, updated_at
 			from automation_schedules
 			where next_fire_at <= $1
 			order by next_fire_at asc
@@ -115,14 +154,17 @@ func (s *AutomationStore) ClaimDueSchedules(ctx context.Context, now time.Time, 
 		for rows.Next() {
 			var sc storage.AutomationSchedule
 			var lastFired sql.NullTime
-			if err := rows.Scan(&sc.Account, &sc.Folder, &sc.AutomationID, &sc.CronExpr, &sc.Timezone, &sc.NextFireAt, &lastFired, &sc.DefinitionCommitID, &sc.UpdatedAt); err != nil {
+			if err := rows.Scan(&sc.Account, &sc.Folder, &sc.AutomationID, &sc.CronExpr, &sc.Timezone, &sc.NextFireAt, &lastFired, &sc.DefinitionCommitID, &sc.ScheduleGen, &sc.UpdatedAt); err != nil {
 				_ = rows.Close()
 				return nil, err
 			}
 			if lastFired.Valid {
 				sc.LastFiredAt = lastFired.Time.UTC()
 			}
-			sc.NextFireAt = sc.NextFireAt.UTC()
+			sc.NextFireAt = sc.NextFireAt.UTC().Truncate(time.Microsecond)
+			if sc.ScheduleGen <= 0 {
+				sc.ScheduleGen = 1
+			}
 			due = append(due, sc)
 		}
 		if err := rows.Err(); err != nil {
@@ -133,23 +175,127 @@ func (s *AutomationStore) ClaimDueSchedules(ctx context.Context, now time.Time, 
 		if len(due) == 0 {
 			return nil, nil
 		}
+		claimed := make([]storage.AutomationSchedule, 0, len(due))
 		for i := range due {
-			nextFire := now.Add(15 * time.Minute)
+			nextFire := now.Add(15 * time.Minute).UTC().Truncate(time.Microsecond)
 			if nextFireFn != nil {
 				if computed, cerr := nextFireFn(due[i]); cerr == nil && computed.After(now) {
-					nextFire = computed.UTC()
+					nextFire = computed.UTC().Truncate(time.Microsecond)
 				}
 			}
-			if _, err := tx.ExecContext(ctx, `
+			res, err := tx.ExecContext(ctx, `
 				update automation_schedules
 				set last_fired_at = $1, next_fire_at = $2, updated_at = $1
 				where account = $3 and automation_id = $4
-			`, now, nextFire, due[i].Account, due[i].AutomationID); err != nil {
+				  and next_fire_at = $5 and schedule_gen = $6
+			`, now, nextFire, due[i].Account, due[i].AutomationID, due[i].NextFireAt, due[i].ScheduleGen)
+			if err != nil {
 				return nil, err
 			}
+			if n, _ := res.RowsAffected(); n != 1 {
+				continue
+			}
 			due[i].LastFiredAt = now
+			claimed = append(claimed, due[i])
 		}
-		return due, nil
+		return claimed, nil
+	})
+}
+
+func (s *AutomationStore) ClaimDueSchedulesWithEvents(
+	ctx context.Context,
+	now time.Time,
+	limit int,
+	nextFireFn func(storage.AutomationSchedule) (time.Time, error),
+	buildEventFn func(ctx context.Context, sc storage.AutomationSchedule) (*storage.Event, error),
+) ([]storage.Event, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+	return inTx(ctx, s.db, func(tx *sql.Tx) ([]storage.Event, error) {
+		rows, err := tx.QueryContext(ctx, `
+			select account, folder, automation_id, cron_expr, timezone, next_fire_at, last_fired_at, definition_commit_id, schedule_gen, updated_at
+			from automation_schedules
+			where next_fire_at <= $1
+			order by next_fire_at asc
+			limit $2
+			for update skip locked
+		`, now, limit)
+		if err != nil {
+			return nil, err
+		}
+		var due []storage.AutomationSchedule
+		for rows.Next() {
+			var sc storage.AutomationSchedule
+			var lastFired sql.NullTime
+			if err := rows.Scan(&sc.Account, &sc.Folder, &sc.AutomationID, &sc.CronExpr, &sc.Timezone, &sc.NextFireAt, &lastFired, &sc.DefinitionCommitID, &sc.ScheduleGen, &sc.UpdatedAt); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			if lastFired.Valid {
+				sc.LastFiredAt = lastFired.Time.UTC()
+			}
+			sc.NextFireAt = sc.NextFireAt.UTC().Truncate(time.Microsecond)
+			if sc.ScheduleGen <= 0 {
+				sc.ScheduleGen = 1
+			}
+			due = append(due, sc)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+		if len(due) == 0 {
+			return nil, nil
+		}
+		emitted := make([]storage.Event, 0, len(due))
+		for i := range due {
+			sc := due[i]
+			if buildEventFn == nil {
+				continue
+			}
+			ev, berr := buildEventFn(ctx, sc)
+			if berr != nil {
+				slog.WarnContext(ctx, "skip schedule claim due to event build error", "account", sc.Account, "automation", sc.AutomationID, "error", berr)
+				continue
+			}
+			if ev == nil {
+				continue
+			}
+			if ev.ID == "" {
+				ev.ID = storage.ScheduleFireEventID(sc.Account, sc.AutomationID, sc.ScheduleGen, sc.CronExpr, sc.Timezone, sc.NextFireAt)
+			}
+			nextFire := now.Add(15 * time.Minute).UTC().Truncate(time.Microsecond)
+			if nextFireFn != nil {
+				if computed, cerr := nextFireFn(sc); cerr == nil && computed.After(now) {
+					nextFire = computed.UTC().Truncate(time.Microsecond)
+				}
+			}
+			// Conditional advancement on expected next_fire_at + schedule_gen
+			// survives concurrent claimers even under TiDB SKIP LOCKED quirk #69720.
+			res, err := tx.ExecContext(ctx, `
+				update automation_schedules
+				set last_fired_at = $1, next_fire_at = $2, updated_at = $1
+				where account = $3 and automation_id = $4
+				  and next_fire_at = $5 and schedule_gen = $6
+			`, now, nextFire, sc.Account, sc.AutomationID, sc.NextFireAt, sc.ScheduleGen)
+			if err != nil {
+				return nil, err
+			}
+			if n, _ := res.RowsAffected(); n != 1 {
+				continue
+			}
+			insertedEv, inserted, err := appendEventIdempotentTx(ctx, s.db, tx, *ev)
+			if err != nil {
+				return nil, err
+			}
+			if inserted && insertedEv != nil {
+				emitted = append(emitted, *insertedEv)
+			}
+		}
+		return emitted, nil
 	})
 }
 

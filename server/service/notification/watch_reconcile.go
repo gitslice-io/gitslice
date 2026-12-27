@@ -461,6 +461,10 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 					if prev, ok := st.seenChecks[run.GetId()]; !ok || prev != cfp {
 						shouldEmit := emitSnapshot || (initial && ((catchUpTime && checkRunChangedSince(run, st.sinceTime)) || catchUpChecksCS[csID]))
 						if shouldEmit {
+							outCheck := run
+							if access, aerr := st.deps.runAuthorizer().AuthorizeCheckRun(ctx, st.opts.SubjectID, run); aerr == nil && !access.ViewDetails {
+								outCheck = svckit.RedactCheckRunSummary(run)
+							}
 							if err := st.sendEvent(&corev1.WatchEvent{
 								Kind:        "check.updated",
 								ChangesetId: csID,
@@ -469,7 +473,7 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 								Account:     cs.GetAuthoringSlice().GetAccount(),
 								EntityId:    run.GetId(),
 								Summary:     fmt.Sprintf("check %s: %s", run.GetCheckName(), run.GetStatus()),
-								CheckRun:    run,
+								CheckRun:    outCheck,
 							}); err != nil {
 								return err
 							}
@@ -489,6 +493,10 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 					if prev, ok := st.seenRuns[run.ID]; !ok || prev != afp {
 						shouldEmit := emitSnapshot || (initial && ((catchUpTime && autoRunChangedSince(run, st.sinceTime)) || catchUpRunsCS[csID]))
 						if shouldEmit {
+							access, accErr := st.deps.authorizeAutomationRunAccess(ctx, st.opts.SubjectID, run)
+							if accErr != nil || !access.ViewSummary {
+								continue
+							}
 							if err := st.sendEvent(&corev1.WatchEvent{
 								Kind:          "automation.updated",
 								ChangesetId:   csID,
@@ -496,7 +504,7 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 								Account:       run.Account,
 								EntityId:      run.ID,
 								Summary:       fmt.Sprintf("automation %s: %s", run.AutomationID, run.Status),
-								AutomationRun: st.deps.formatAutomationRun(run),
+								AutomationRun: st.deps.formatAutomationRunForAccess(run, access),
 							}); err != nil {
 								return err
 							}
@@ -509,12 +517,12 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 	}
 
 	for _, runID := range st.runIDs {
-		run, err := st.deps.authorizeAutomationRunRead(ctx, st.opts.SubjectID, runID)
+		run, access, err := st.deps.authorizeAutomationRunRead(ctx, st.opts.SubjectID, runID)
 		if err != nil {
 			continue
 		}
 		batch := []storage.AutomationRun{*run}
-		if run.Action == "steps" && st.deps.Automations != nil {
+		if run.Action == "steps" && access.ViewDetails && st.deps.Automations != nil {
 			if children, cerr := st.deps.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
 				ParentRunID: run.ID,
 				Limit:       200,
@@ -534,7 +542,7 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 						Account:       item.Account,
 						EntityId:      item.ID,
 						Summary:       fmt.Sprintf("automation %s: %s", item.AutomationID, item.Status),
-						AutomationRun: st.deps.formatAutomationRun(item),
+						AutomationRun: st.deps.formatAutomationRunForAccess(item, access),
 					}); err != nil {
 						return err
 					}
@@ -751,9 +759,9 @@ func (st *watchSessionState) handleSliceSignal(ctx context.Context, sig WatchSig
 		if entityID != "" {
 			ev.RunId = entityID
 			if st.deps.Automations != nil {
-				if run, aerr := st.deps.authorizeAutomationRunRead(ctx, st.opts.SubjectID, entityID); aerr == nil && run != nil {
+				if run, access, aerr := st.deps.authorizeAutomationRunRead(ctx, st.opts.SubjectID, entityID); aerr == nil && run != nil {
 					ev.ChangesetId = run.ChangesetID
-					ev.AutomationRun = st.deps.formatAutomationRun(*run)
+					ev.AutomationRun = st.deps.formatAutomationRunForAccess(*run, access)
 					ev.Summary = fmt.Sprintf("automation %s: %s", run.AutomationID, run.Status)
 				}
 			}

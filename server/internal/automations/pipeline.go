@@ -198,21 +198,27 @@ func (e *Engine) launchNextPipelineStep(ctx context.Context, parent storage.Auto
 			// Persist a terminal errored child row so OnRunFinished does not lose
 			// this failure when a later `if: failure` or `if: always` step succeeds.
 			_, _ = e.stores.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{{
-				Account:      parent.Account,
-				Folder:       parent.Folder,
-				AutomationID: parent.AutomationID,
-				EventID:      fmt.Sprintf("%s:step:%d", parent.ID, i+1),
-				EventKind:    parent.EventKind,
-				ChangesetID:  parent.ChangesetID,
-				PatchsetID:   parent.PatchsetID,
-				CommitID:     parent.CommitID,
-				Action:       string(step.Action.Kind),
-				Status:       storage.AutomationRunErrored,
-				Error:        err.Error(),
-				MaxAttempts:  1,
-				ParentRunID:  parent.ID,
-				StepIndex:    i + 1,
-				StepID:       step.ID,
+				Account:            parent.Account,
+				Folder:             parent.Folder,
+				AutomationID:       parent.AutomationID,
+				EventID:            fmt.Sprintf("%s:step:%d", parent.ID, i+1),
+				EventKind:          parent.EventKind,
+				ChangesetID:        parent.ChangesetID,
+				PatchsetID:         parent.PatchsetID,
+				CommitID:           parent.CommitID,
+				TargetRef:          parent.TargetRef,
+				DefinitionCommitID: parent.DefinitionCommitID,
+				ConfigFile:         parent.ConfigFile,
+				IsPreview:          IsPreviewRun(parent, spec),
+				PreviewChangesetID: parent.PreviewChangesetID,
+				PreviewPatchsetID:  parent.PreviewPatchsetID,
+				Action:             string(step.Action.Kind),
+				Status:             storage.AutomationRunErrored,
+				Error:              err.Error(),
+				MaxAttempts:        1,
+				ParentRunID:        parent.ID,
+				StepIndex:          i + 1,
+				StepID:             step.ID,
 			}})
 			continue
 		}
@@ -385,16 +391,21 @@ func (e *Engine) buildPipelineStepRun(ctx context.Context, parent storage.Automa
 		return storage.AutomationRun{}, err
 	}
 
+	isPreview := IsPreviewRun(parent, parentSpec)
 	childSpec, err := json.Marshal(RunSpec{
-		Name:             step.ID,
-		Automation:       stepAuto,
-		Depth:            parentSpec.Depth,
-		Inputs:           stepInputs,
-		DefinitionTree:   parentSpec.DefinitionTree,
-		TemplateID:       templateID,
-		TemplateFolder:   templateFolder,
-		TemplateCommitID: templateCommitID,
-		TemplateTreeID:   templateTreeID,
+		Name:               step.ID,
+		Automation:         stepAuto,
+		Depth:              parentSpec.Depth,
+		Inputs:             stepInputs,
+		ConfigFile:         parent.ConfigFile,
+		IsPreview:          isPreview,
+		PreviewChangesetID: parent.PreviewChangesetID,
+		PreviewPatchsetID:  parent.PreviewPatchsetID,
+		DefinitionTree:     parentSpec.DefinitionTree,
+		TemplateID:         templateID,
+		TemplateFolder:     templateFolder,
+		TemplateCommitID:   templateCommitID,
+		TemplateTreeID:     templateTreeID,
 	})
 	if err != nil {
 		return storage.AutomationRun{}, err
@@ -408,6 +419,8 @@ func (e *Engine) buildPipelineStepRun(ctx context.Context, parent storage.Automa
 	runsOn := ""
 	if stepAuto.Action.Kind == ActionBash {
 		runsOn = stepAuto.Action.Bash.RunsOnKey()
+	} else if stepAuto.Action.Kind == ActionAgent && stepAuto.Action.Agent != nil {
+		runsOn = stepAuto.Action.Agent.RunsOnKey()
 	}
 	return storage.AutomationRun{
 		Account:            parent.Account,
@@ -423,6 +436,10 @@ func (e *Engine) buildPipelineStepRun(ctx context.Context, parent storage.Automa
 		CommitID:           parent.CommitID,
 		TargetRef:          parent.TargetRef,
 		DefinitionCommitID: parent.DefinitionCommitID,
+		ConfigFile:         parent.ConfigFile,
+		IsPreview:          isPreview,
+		PreviewChangesetID: parent.PreviewChangesetID,
+		PreviewPatchsetID:  parent.PreviewPatchsetID,
 		TemplateID:         templateID,
 		TemplateCommitID:   templateCommitID,
 		ParentRunID:        parent.ID,

@@ -94,6 +94,14 @@ func (s *watchAutomationStore) ClaimAutomationRun(ctx context.Context, id string
 	return run, err
 }
 
+func (s *watchAutomationStore) ClaimAutomationRunForRunner(ctx context.Context, id string, lease time.Duration, daemonID string) (*storage.AutomationRun, error) {
+	run, err := s.AutomationStore.ClaimAutomationRunForRunner(ctx, id, lease, daemonID)
+	if err == nil && run != nil {
+		s.hub.NotifyAutomationRun(ctx, *run)
+	}
+	return run, err
+}
+
 func (s *watchAutomationStore) UpdateAutomationRun(ctx context.Context, id string, from []string, update storage.AutomationRunUpdate) (*storage.AutomationRun, error) {
 	run, err := s.AutomationStore.UpdateAutomationRun(ctx, id, from, update)
 	if err == nil && run != nil {

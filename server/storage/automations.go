@@ -2,7 +2,10 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -55,6 +58,16 @@ type AutomationRun struct {
 	TargetRef   string
 	// DefinitionCommitID is the commit the trigger was read from.
 	DefinitionCommitID string
+	// ConfigFile is the historical canonical config path that defined this automation.
+	ConfigFile string
+	// RunnerDaemonID is the claiming self-hosted runner daemon ID, when claimed.
+	RunnerDaemonID string
+	// RerunOf is the source run ID when created via RerunAutomationRun.
+	RerunOf string
+	// IsPreview marks runs executed from an unlanded changeset definition (--from-changeset).
+	IsPreview          bool
+	PreviewChangesetID string
+	PreviewPatchsetID  string
 	// ConcurrencyGroup is the trigger's concurrency_group: no two runs of
 	// the account's triggers in one group run at once.
 	ConcurrencyGroup string
@@ -104,6 +117,7 @@ type AutomationRunUpdate struct {
 	Deadline       time.Time
 	LeaseUntil     time.Time
 	Metrics        *corev1.RunMetrics
+	RunnerDaemonID string
 }
 
 // AutomationRunFilter selects runs to list, newest first (or by step_index
@@ -176,7 +190,31 @@ type AutomationSchedule struct {
 	NextFireAt         time.Time
 	LastFiredAt        time.Time
 	DefinitionCommitID string
+	ScheduleGen        int64
 	UpdatedAt          time.Time
+}
+
+// ScheduleFireEventID derives a deterministic, globally unique webhook_events ID
+// for one scheduled occurrence of (account, automationID, scheduleGen, cronExpr,
+// timezone, scheduledAt) so transactional claims and deduplication survive
+// process crashes and concurrent claimers.
+func ScheduleFireEventID(account, automationID string, scheduleGen int64, cronExpr, timezone string, scheduledAt time.Time) string {
+	if scheduleGen <= 0 {
+		scheduleGen = 1
+	}
+	tz := strings.TrimSpace(timezone)
+	if tz == "" {
+		tz = "UTC"
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d\x00%s\x00%s\x00%s",
+		strings.TrimSpace(account),
+		strings.TrimSpace(automationID),
+		scheduleGen,
+		strings.TrimSpace(cronExpr),
+		tz,
+		scheduledAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano),
+	)))
+	return "evt_sched_" + hex.EncodeToString(sum[:16])
 }
 
 // InboundWebhook persists a registered authenticated inbound webhook automation.
@@ -201,6 +239,9 @@ type AutomationStore interface {
 	// ClaimAutomationRun moves a queued run to running, counts an attempt and
 	// leases it; ErrConflict when it is not queued.
 	ClaimAutomationRun(ctx context.Context, id string, lease time.Duration) (*AutomationRun, error)
+	// ClaimAutomationRunForRunner atomically claims a queued run and records the
+	// claiming runner daemon ID when daemonID is non-empty.
+	ClaimAutomationRunForRunner(ctx context.Context, id string, lease time.Duration, daemonID string) (*AutomationRun, error)
 	// ExtendAutomationRunLease pushes the lease of a running run forward;
 	// ErrConflict when it is not running.
 	ExtendAutomationRunLease(ctx context.Context, id string, lease time.Duration) error
@@ -268,6 +309,18 @@ type AutomationStore interface {
 	// advancing each row's last_fired_at and next_fire_at via nextFireFn inside
 	// a locked transaction so multi-replica servers fire each tick once.
 	ClaimDueSchedules(ctx context.Context, now time.Time, limit int, nextFireFn func(AutomationSchedule) (time.Time, error)) ([]AutomationSchedule, error)
+	// ClaimDueSchedulesWithEvents atomically advances each due schedule (using
+	// conditional advancement on expected next_fire_at + schedule_gen) and
+	// appends the durable Event built by buildEventFn in the same transaction.
+	// Returning (nil, nil) or a non-nil error from buildEventFn skips advancing
+	// that schedule without failing other schedules in the batch.
+	ClaimDueSchedulesWithEvents(
+		ctx context.Context,
+		now time.Time,
+		limit int,
+		nextFireFn func(AutomationSchedule) (time.Time, error),
+		buildEventFn func(ctx context.Context, sc AutomationSchedule) (*Event, error),
+	) ([]Event, error)
 	// SyncFolderInboundWebhooks replaces the registered inbound webhooks owned
 	// by (account, folder).
 	SyncFolderInboundWebhooks(ctx context.Context, account, folder string, webhooks []InboundWebhook) error

@@ -51,8 +51,10 @@ type CheckRun struct {
 	DetailsUrl      string             `protobuf:"bytes,19,opt,name=details_url,json=detailsUrl,proto3" json:"details_url,omitempty"`
 	Annotations     []*CheckAnnotation `protobuf:"bytes,20,rep,name=annotations,proto3" json:"annotations,omitempty"`
 	Metrics         *RunMetrics        `protobuf:"bytes,21,opt,name=metrics,proto3" json:"metrics,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// True when linked to an unlanded preview automation run (never authoritative).
+	IsPreview     bool `protobuf:"varint,22,opt,name=is_preview,json=isPreview,proto3" json:"is_preview,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CheckRun) Reset() {
@@ -230,6 +232,13 @@ func (x *CheckRun) GetMetrics() *RunMetrics {
 		return x.Metrics
 	}
 	return nil
+}
+
+func (x *CheckRun) GetIsPreview() bool {
+	if x != nil {
+		return x.IsPreview
+	}
+	return false
 }
 
 // CheckAnnotation points a check's finding at lines of a file.
@@ -911,7 +920,7 @@ var File_proto_core_v1_check_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_check_proto_rawDesc = "" +
 	"\n" +
-	"\x19proto/core/v1/check.proto\x12\x10gitslice.core.v1\x1a\x1aproto/core/v1/common.proto\"\xe2\x05\n" +
+	"\x19proto/core/v1/check.proto\x12\x10gitslice.core.v1\x1a\x1aproto/core/v1/common.proto\"\x81\x06\n" +
 	"\bCheckRun\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fchangeset_id\x18\x02 \x01(\tR\vchangesetId\x12\x1f\n" +
@@ -944,7 +953,9 @@ const file_proto_core_v1_check_proto_rawDesc = "" +
 	"\vdetails_url\x18\x13 \x01(\tR\n" +
 	"detailsUrl\x12C\n" +
 	"\vannotations\x18\x14 \x03(\v2!.gitslice.core.v1.CheckAnnotationR\vannotations\x126\n" +
-	"\ametrics\x18\x15 \x01(\v2\x1c.gitslice.core.v1.RunMetricsR\ametrics\"\x8f\x01\n" +
+	"\ametrics\x18\x15 \x01(\v2\x1c.gitslice.core.v1.RunMetricsR\ametrics\x12\x1d\n" +
+	"\n" +
+	"is_preview\x18\x16 \x01(\bR\tisPreview\"\x8f\x01\n" +
 	"\x0fCheckAnnotation\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1d\n" +
 	"\n" +

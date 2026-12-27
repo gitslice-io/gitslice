@@ -214,30 +214,46 @@ func (d WatchDeps) authorizeChangesetRead(ctx context.Context, subjectID, change
 	return cs, nil
 }
 
-func (d WatchDeps) authorizeAutomationRunRead(ctx context.Context, subjectID, runID string) (*storage.AutomationRun, error) {
+func (d WatchDeps) runAuthorizer() svckit.RunAuthorizer {
+	return svckit.RunAuthorizer{
+		Auth:        d.Auth,
+		Changesets:  d.Changesets,
+		Slices:      d.Slices,
+		Automations: d.Automations,
+	}
+}
+
+func (d WatchDeps) authorizeAutomationRunAccess(ctx context.Context, subjectID string, run storage.AutomationRun) (svckit.RunAccess, error) {
+	if run.ChangesetID == "" && d.AuthorizeAutomationFolderRead != nil {
+		if err := d.AuthorizeAutomationFolderRead(ctx, subjectID, run.Account, run.Folder); err != nil {
+			return svckit.RunAccess{}, err
+		}
+		return svckit.RunAccess{
+			ViewSummary:   true,
+			ViewDetails:   true,
+			ReadLogs:      true,
+			ReadArtifacts: true,
+		}, nil
+	}
+	return d.runAuthorizer().AuthorizeAutomationRun(ctx, subjectID, run)
+}
+
+func (d WatchDeps) authorizeAutomationRunRead(ctx context.Context, subjectID, runID string) (*storage.AutomationRun, svckit.RunAccess, error) {
 	if d.Automations == nil {
-		return nil, status.Error(codes.Unavailable, "automation watching is unavailable")
+		return nil, svckit.RunAccess{}, status.Error(codes.Unavailable, "automation watching is unavailable")
 	}
 	run, err := d.Automations.GetAutomationRun(ctx, runID)
 	if err != nil {
-		return nil, svckit.GRPCError(err)
+		return nil, svckit.RunAccess{}, svckit.GRPCError(err)
 	}
-	if run.ChangesetID != "" {
-		if _, err := d.authorizeChangesetRead(ctx, subjectID, run.ChangesetID); err != nil {
-			return nil, err
-		}
-		return run, nil
+	access, err := d.authorizeAutomationRunAccess(ctx, subjectID, *run)
+	if err != nil {
+		return nil, svckit.RunAccess{}, err
 	}
-	if d.AuthorizeAutomationFolderRead != nil {
-		if err := d.AuthorizeAutomationFolderRead(ctx, subjectID, run.Account, run.Folder); err != nil {
-			return nil, err
-		}
-		return run, nil
+	if !access.ViewSummary {
+		return nil, svckit.RunAccess{}, status.Error(codes.PermissionDenied, "access denied to automation run")
 	}
-	if err := svckit.AuthorizeAccount(ctx, d.Auth, subjectID, run.Account, authz.ActionRead); err != nil {
-		return nil, err
-	}
-	return run, nil
+	return run, access, nil
 }
 
 func (d WatchDeps) authorizeSliceRead(ctx context.Context, subjectID string, ref *corev1.SliceRef) (*corev1.Slice, error) {
@@ -253,8 +269,11 @@ func (d WatchDeps) authorizeAccountRead(ctx context.Context, subjectID, account 
 
 func (d WatchDeps) authorizeLogRunRead(ctx context.Context, subjectID, runID string) (watchedLogRun, error) {
 	if d.Automations != nil {
-		run, err := d.authorizeAutomationRunRead(ctx, subjectID, runID)
+		run, access, err := d.authorizeAutomationRunRead(ctx, subjectID, runID)
 		if err == nil {
+			if !access.ReadLogs {
+				return watchedLogRun{}, status.Error(codes.PermissionDenied, "access denied to automation run logs")
+			}
 			return watchedLogRun{
 				runID:        run.ID,
 				isAutomation: true,
@@ -272,8 +291,12 @@ func (d WatchDeps) authorizeLogRunRead(ctx context.Context, subjectID, runID str
 		if err != nil {
 			return watchedLogRun{}, svckit.GRPCError(err)
 		}
-		if _, err := d.authorizeChangesetRead(ctx, subjectID, cr.GetChangesetId()); err != nil {
+		access, err := d.runAuthorizer().AuthorizeCheckRun(ctx, subjectID, cr)
+		if err != nil {
 			return watchedLogRun{}, err
+		}
+		if !access.ReadLogs {
+			return watchedLogRun{}, status.Error(codes.PermissionDenied, "access denied to check run logs")
 		}
 		return watchedLogRun{
 			runID:           cr.GetId(),
@@ -295,12 +318,38 @@ func (d WatchDeps) formatAutomationRun(run storage.AutomationRun) *corev1.Automa
 	return defaultAutomationRunProto(run)
 }
 
+func (d WatchDeps) formatAutomationRunForAccess(run storage.AutomationRun, access svckit.RunAccess) *corev1.AutomationRun {
+	pb := d.formatAutomationRun(run)
+	if !access.ViewDetails {
+		return svckit.RedactAutomationRunSummary(pb)
+	}
+	return pb
+}
+
 func defaultAutomationRunProto(run storage.AutomationRun) *corev1.AutomationRun {
 	var spec struct {
-		Inputs map[string]string `json:"inputs,omitempty"`
+		Inputs             map[string]string `json:"inputs,omitempty"`
+		ConfigFile         string            `json:"config_file,omitempty"`
+		IsPreview          bool              `json:"is_preview,omitempty"`
+		PreviewChangesetID string            `json:"preview_changeset_id,omitempty"`
+		PreviewPatchsetID  string            `json:"preview_patchset_id,omitempty"`
+		DefinitionTree     string            `json:"definition_tree,omitempty"`
 	}
 	if len(run.Spec) > 0 {
 		_ = json.Unmarshal(run.Spec, &spec)
+	}
+	configFile := run.ConfigFile
+	if configFile == "" {
+		configFile = spec.ConfigFile
+	}
+	isPreview := run.IsPreview || spec.IsPreview || strings.TrimSpace(spec.DefinitionTree) != ""
+	previewCS := run.PreviewChangesetID
+	if previewCS == "" {
+		previewCS = spec.PreviewChangesetID
+	}
+	previewPS := run.PreviewPatchsetID
+	if previewPS == "" {
+		previewPS = spec.PreviewPatchsetID
 	}
 	return &corev1.AutomationRun{
 		Id: run.ID, Account: run.Account, AutomationId: run.AutomationID, Folder: run.Folder, Action: run.Action,
@@ -313,7 +362,9 @@ func defaultAutomationRunProto(run storage.AutomationRun) *corev1.AutomationRun 
 		DetailsUrl: run.DetailsURL,
 		TemplateId: run.TemplateID, TemplateCommitId: run.TemplateCommitID,
 		ParentRunId: run.ParentRunID, StepIndex: int32(run.StepIndex), StepId: run.StepID,
-		Outputs: run.Outputs,
+		Outputs: run.Outputs, Metrics: storage.NormalizeRunMetrics(run.Metrics),
+		ConfigFile: configFile, RunnerDaemonId: run.RunnerDaemonID, RerunOf: run.RerunOf,
+		IsPreview: isPreview, PreviewChangesetId: previewCS, PreviewPatchsetId: previewPS,
 	}
 }
 
@@ -384,7 +435,7 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 	runIDs := make([]string, 0, len(rawRuns))
 	runSet := make(map[string]bool, len(rawRuns))
 	for _, id := range rawRuns {
-		run, err := deps.authorizeAutomationRunRead(ctx, opts.SubjectID, id)
+		run, _, err := deps.authorizeAutomationRunRead(ctx, opts.SubjectID, id)
 		if err != nil {
 			if opts.SkipUnauthorized {
 				continue

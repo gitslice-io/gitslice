@@ -49,6 +49,9 @@ func (s *ChangesetService) reuseIdenticalTreeChecks(
 	}
 	if existingRuns, err := s.Checks.ListCheckRuns(ctx, cs.GetId(), patchset.GetId()); err == nil {
 		for _, cr := range existingRuns {
+			if cr.GetIsPreview() {
+				continue
+			}
 			if name := strings.TrimSpace(cr.GetCheckName()); name != "" {
 				seen[name] = true
 				if cr.GetStatus() == "passed" {

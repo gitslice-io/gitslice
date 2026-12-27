@@ -11,6 +11,7 @@ import (
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/internal/pubsub"
 	"gitslice.io/gitslice/server/internal/runnerhub"
+	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -179,6 +180,40 @@ func (s *CheckService) annotateDaemons(ctx context.Context, runs ...*corev1.Chec
 	}
 }
 
+func (s *CheckService) filterAndRedactCheckRuns(ctx context.Context, subjectID string, runs []*corev1.CheckRun) ([]*corev1.CheckRun, error) {
+	if len(runs) == 0 {
+		return runs, nil
+	}
+	authzHelper := s.runAuthorizer()
+	out := make([]*corev1.CheckRun, 0, len(runs))
+	var annotate []*corev1.CheckRun
+	for _, run := range runs {
+		if run == nil {
+			continue
+		}
+		access, err := authzHelper.AuthorizeCheckRun(ctx, subjectID, run)
+		if err != nil {
+			if status.Code(err) == codes.PermissionDenied {
+				continue
+			}
+			return nil, err
+		}
+		if !access.ViewSummary {
+			continue
+		}
+		if !access.ViewDetails {
+			out = append(out, svckit.RedactCheckRunSummary(run))
+			continue
+		}
+		out = append(out, run)
+		annotate = append(annotate, run)
+	}
+	if len(annotate) > 0 {
+		s.annotateDaemons(ctx, annotate...)
+	}
+	return out, nil
+}
+
 func (s *CheckService) ListCheckRuns(ctx context.Context, req *corev1.ListCheckRunsRequest) (*corev1.ListCheckRunsResponse, error) {
 	subjectID, err := requireSubject(ctx)
 	if err != nil {
@@ -195,7 +230,10 @@ func (s *CheckService) ListCheckRuns(ctx context.Context, req *corev1.ListCheckR
 		if err != nil {
 			return nil, grpcError(err)
 		}
-		s.annotateDaemons(ctx, runs...)
+		runs, err = s.filterAndRedactCheckRuns(ctx, subjectID, runs)
+		if err != nil {
+			return nil, err
+		}
 		return &corev1.ListCheckRunsResponse{Runs: runs}, nil
 	}
 
@@ -209,8 +247,20 @@ func (s *CheckService) ListCheckRuns(ctx context.Context, req *corev1.ListCheckR
 	if _, err := s.authorizedChangeset(ctx, subjectID, runs[0].GetChangesetId(), authz.ActionRead); err != nil {
 		return nil, err
 	}
-	s.annotateDaemons(ctx, runs...)
+	runs, err = s.filterAndRedactCheckRuns(ctx, subjectID, runs)
+	if err != nil {
+		return nil, err
+	}
 	return &corev1.ListCheckRunsResponse{Runs: runs}, nil
+}
+
+func (s *CheckService) runAuthorizer() svckit.RunAuthorizer {
+	return svckit.RunAuthorizer{
+		Auth:        s.Auth,
+		Changesets:  s.Changesets,
+		Slices:      s.Slices,
+		Automations: s.Automations,
+	}
 }
 
 func (s *CheckService) GetCheckRun(ctx context.Context, req *corev1.GetCheckRunRequest) (*corev1.CheckRun, error) {
@@ -226,8 +276,15 @@ func (s *CheckService) GetCheckRun(ctx context.Context, req *corev1.GetCheckRunR
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	if _, err := s.authorizedChangeset(ctx, subjectID, run.GetChangesetId(), authz.ActionRead); err != nil {
+	access, err := s.runAuthorizer().AuthorizeCheckRun(ctx, subjectID, run)
+	if err != nil {
 		return nil, err
+	}
+	if !access.ViewSummary {
+		return nil, status.Error(codes.PermissionDenied, "access denied to check run")
+	}
+	if !access.ViewDetails {
+		return svckit.RedactCheckRunSummary(run), nil
 	}
 	s.annotateDaemons(ctx, run)
 	return run, nil
@@ -245,6 +302,16 @@ func (s *CheckService) RerunCheck(ctx context.Context, req *corev1.RerunCheckReq
 	run, err := s.Checks.GetCheckRun(ctx, runID)
 	if err != nil {
 		return nil, grpcError(err)
+	}
+	access, err := s.runAuthorizer().AuthorizeCheckRun(ctx, subjectID, run)
+	if err != nil {
+		return nil, err
+	}
+	if !access.Rerun {
+		return nil, status.Error(codes.PermissionDenied, "access denied to rerun check run")
+	}
+	if run.GetIsPreview() {
+		return nil, status.Error(codes.FailedPrecondition, "preview check runs cannot be rerun as checks; rerun the automation instead")
 	}
 	cs, slice, err := s.authorizedChangesetAndSlice(ctx, subjectID, run.GetChangesetId(), authz.ActionReview)
 	if err != nil {
@@ -424,8 +491,9 @@ func (s *CheckService) ApprovePatchsetCI(ctx context.Context, req *corev1.Approv
 
 	var queuedChecks []*corev1.CheckRun
 	if runs, lerr := s.Checks.ListCheckRuns(ctx, cs.GetId(), patchset.GetId()); lerr == nil {
-		queuedChecks = runs
-		s.annotateDaemons(ctx, queuedChecks...)
+		if filtered, ferr := s.filterAndRedactCheckRuns(ctx, subjectID, runs); ferr == nil {
+			queuedChecks = filtered
+		}
 	}
 	attrProto := allowance.Attribution.ToProto()
 	if err := enrichActorAttributions(ctx, s.Auth, s.Agents, attrProto); err != nil {
@@ -460,8 +528,12 @@ func (s *CheckService) streamCheckRun(req *corev1.StreamCheckRunRequest, stream 
 	if err != nil {
 		return grpcError(err)
 	}
-	if _, err := s.authorizedChangeset(ctx, subjectID, run.GetChangesetId(), authz.ActionRead); err != nil {
+	access, err := s.runAuthorizer().AuthorizeCheckRun(ctx, subjectID, run)
+	if err != nil {
 		return err
+	}
+	if !access.ReadLogs {
+		return status.Error(codes.PermissionDenied, "access denied to check run logs")
 	}
 
 	lastSeq := req.AfterSeq

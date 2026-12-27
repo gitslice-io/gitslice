@@ -12,7 +12,6 @@ import (
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -26,9 +25,12 @@ func (s *AutomationService) ListAutomationRunArtifacts(ctx context.Context, req 
 	if s.Automations == nil {
 		return nil, status.Error(codes.Unavailable, "automations are not enabled on this server")
 	}
-	run, err := s.authorizedRun(ctx, req.GetRunId(), authz.ActionRead)
+	run, access, err := s.authorizeRun(ctx, req.GetRunId())
 	if err != nil {
 		return nil, err
+	}
+	if !access.ReadArtifacts {
+		return nil, status.Error(codes.PermissionDenied, "access denied to automation run artifacts")
 	}
 	rootID := rootRunIDFor(run)
 	items, err := s.Automations.ListAutomationArtifacts(ctx, rootID)
@@ -81,9 +83,13 @@ func (s *AutomationService) ServeUserArtifactHTTP(w http.ResponseWriter, r *http
 		http.Error(w, "invalid artifact name", http.StatusBadRequest)
 		return
 	}
-	run, err := s.authorizedRun(r.Context(), runID, authz.ActionRead)
+	run, access, err := s.authorizeRun(r.Context(), runID)
 	if err != nil {
 		writeArchiveError(w, err)
+		return
+	}
+	if !access.ReadArtifacts {
+		writeArchiveError(w, status.Error(codes.PermissionDenied, "access denied to automation run artifacts"))
 		return
 	}
 	art, err := s.Automations.GetAutomationArtifact(r.Context(), rootRunIDFor(run), name)

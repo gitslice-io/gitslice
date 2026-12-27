@@ -30,6 +30,9 @@ func (s *ChangesetService) explainUnqueuedCheck(ctx context.Context, cs *corev1.
 		return err
 	}
 	for _, run := range runs {
+		if run == nil || run.GetIsPreview() {
+			continue
+		}
 		if run.GetCheckName() == m[1] {
 			return err // queued, running or reported: it is on its way
 		}

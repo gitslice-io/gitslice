@@ -538,6 +538,11 @@ func (c *FlakeRetryController) EvaluateAndRetry(ctx context.Context, run *corev1
 		return res, nil
 	}
 
+	if run.GetIsPreview() {
+		res.SkipReason = "preview check runs are not auto-retried"
+		return res, nil
+	}
+
 	lockKey := run.GetChangesetId() + "\x00" + run.GetPatchsetId() + "\x00" + run.GetCheckName()
 	if c.locks != nil {
 		unlock := c.locks.Lock(lockKey)
@@ -589,7 +594,7 @@ func (c *FlakeRetryController) EvaluateAndRetry(ctx context.Context, run *corev1
 		return res, err
 	}
 	for _, r := range existing {
-		if r == nil || strings.TrimSpace(r.GetCheckName()) != strings.TrimSpace(run.GetCheckName()) {
+		if r == nil || r.GetIsPreview() || strings.TrimSpace(r.GetCheckName()) != strings.TrimSpace(run.GetCheckName()) {
 			continue
 		}
 		if r.GetId() == run.GetId() {

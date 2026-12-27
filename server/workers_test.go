@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/server/internal/activity"
+	"gitslice.io/gitslice/server/internal/automations"
+	"gitslice.io/gitslice/server/storage"
+	"gitslice.io/gitslice/server/storage/memory"
 )
 
 func TestRunPeriodicRespectsActivityGate(t *testing.T) {
@@ -116,4 +119,71 @@ func TestRunPeriodicStopsWhenStepReturnsFalse(t *testing.T) {
 			t.Fatalf("calls = %d, want 2", got)
 		}
 	})
+}
+
+func TestRunAutomationSchedulerTicksWhileIdleAndExitsOnCancel(t *testing.T) {
+	prevInterval := automationScheduleTickInterval
+	automationScheduleTickInterval = 15 * time.Millisecond
+	defer func() { automationScheduleTickInterval = prevInterval }()
+
+	ctx := context.Background()
+	mem := memory.New()
+	dueAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	if err := mem.Automations.SyncFolderSchedules(ctx, "acme", "/acme", []storage.AutomationSchedule{{
+		Account:      "acme",
+		Folder:       "/acme",
+		AutomationID: "nightly",
+		CronExpr:     "0 9 * * *",
+		Timezone:     "UTC",
+		NextFireAt:   dueAt,
+	}}); err != nil {
+		t.Fatalf("SyncFolderSchedules: %v", err)
+	}
+
+	nudged := make(chan struct{}, 4)
+	engine := automations.NewEngine(automations.Stores{
+		Auth:        mem.Auth,
+		Automations: mem.Automations,
+	}, automations.Options{
+		NudgeDispatcher: func() {
+			select {
+			case nudged <- struct{}{}:
+			default:
+			}
+		},
+	})
+
+	app := &App{
+		gate:             activity.NewIdle(time.Hour),
+		automationEngine: engine,
+	}
+
+	loopCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		app.runAutomationScheduler(loopCtx)
+	}()
+
+	select {
+	case <-nudged:
+	case <-time.After(2 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("timed out waiting for runAutomationScheduler to claim due schedule while idle")
+	}
+
+	events, err := mem.Events.ClaimEvents(ctx, 10, time.Minute)
+	if err != nil || len(events) != 1 || events[0].Kind != storage.EventSchedule {
+		cancel()
+		<-done
+		t.Fatalf("ClaimEvents = (%+v, %v), want 1 schedule event", events, err)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runAutomationScheduler did not stop on context cancel")
+	}
 }

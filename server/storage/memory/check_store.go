@@ -31,7 +31,7 @@ func (s *CheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInpu
 	}
 	attempt := int32(1)
 	for _, existing := range s.b.checkRuns {
-		if existing.PatchsetId != patchsetID || existing.CheckName != checkName {
+		if existing.PatchsetId != patchsetID || existing.CheckName != checkName || existing.IsPreview != in.IsPreview {
 			continue
 		}
 		if s.b.checkRunSupersededBy[existing.Id] != "" {
@@ -65,6 +65,7 @@ func (s *CheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInpu
 		Summary:         "",
 		CreatedAt:       now,
 		AutomationRunId: strings.TrimSpace(in.AutomationRunID),
+		IsPreview:       in.IsPreview,
 	}
 	if status == "running" || model.IsTerminalCheckRunStatus(status) {
 		run.StartedAt = now
@@ -75,7 +76,7 @@ func (s *CheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInpu
 	}
 	s.b.checkRuns[id] = run
 	for _, existing := range s.b.checkRuns {
-		if existing.Id == id || existing.PatchsetId != patchsetID || existing.CheckName != checkName {
+		if existing.Id == id || existing.PatchsetId != patchsetID || existing.CheckName != checkName || existing.IsPreview != in.IsPreview {
 			continue
 		}
 		if s.b.checkRunSupersededBy[existing.Id] == "" {
@@ -144,7 +145,7 @@ func (s *CheckStore) ListCheckRunStatusesByPatchsets(_ context.Context, patchset
 	}
 	var matched []*corev1.CheckRun
 	for _, run := range s.b.checkRuns {
-		if s.b.checkRunSupersededBy[run.Id] != "" {
+		if s.b.checkRunSupersededBy[run.Id] != "" || run.IsPreview {
 			continue
 		}
 		if _, ok := wanted[run.PatchsetId]; !ok {
@@ -338,7 +339,7 @@ func (s *CheckStore) UpdateCheckRunStatus(ctx context.Context, runID, status str
 		run.ExitCode = exitCode
 		run.Summary = strings.TrimSpace(summary)
 	}
-	if resultStatus, ok := model.TerminalCheckResultStatus(status); ok {
+	if resultStatus, ok := model.TerminalCheckResultStatus(status); ok && !run.IsPreview {
 		key := patchsetRequirementKey(run.ChangesetId, run.PatchsetId)
 		if s.b.checkResults[key] == nil {
 			s.b.checkResults[key] = map[string]string{}

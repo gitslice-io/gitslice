@@ -86,8 +86,11 @@ type Options struct {
 	DispatchClient *http.Client
 	// Templates resolves action.uses references (tags, commits, access control).
 	Templates TemplateLookup
-	// EmitEvent records newly generated events (such as schedule ticks or inbound webhooks).
+	// EmitEvent records newly generated events (such as inbound webhooks).
 	EmitEvent func(context.Context, storage.Event) error
+	// NudgeDispatcher wakes the background event dispatcher immediately after
+	// transactional schedule claims commit durable EventSchedule rows.
+	NudgeDispatcher func()
 }
 
 // RunSpec is what a run keeps of its automation (automation_runs.spec).
@@ -96,6 +99,13 @@ type RunSpec struct {
 	Automation Automation        `json:"automation"`
 	Depth      int               `json:"depth"`
 	Inputs     map[string]string `json:"inputs,omitempty"`
+	// ConfigFile is the canonical config path that defined this automation.
+	ConfigFile string `json:"config_file,omitempty"`
+	// IsPreview marks unlanded --from-changeset preview runs (defense-in-depth
+	// alongside storage.AutomationRun.IsPreview).
+	IsPreview          bool   `json:"is_preview,omitempty"`
+	PreviewChangesetID string `json:"preview_changeset_id,omitempty"`
+	PreviewPatchsetID  string `json:"preview_patchset_id,omitempty"`
 	// DefinitionTree is the tree the automation and its script were read from
 	// when that was a changeset's patchset rather than a commit.
 	DefinitionTree string `json:"definition_tree,omitempty"`
@@ -154,6 +164,7 @@ type Engine struct {
 	launcher            CheckLauncher
 	templates           TemplateLookup
 	emitEvent           func(context.Context, storage.Event) error
+	nudgeDispatcher     func()
 	onRunnerJobQueued   func(context.Context, storage.AutomationRun)
 	onRunnerJobCanceled func(context.Context, storage.AutomationRun, string)
 	onRunFinalized      func(context.Context, storage.AutomationRun)
@@ -187,7 +198,7 @@ func NewEngine(stores Stores, opts Options) *Engine {
 		dispatch = &http.Client{Timeout: dispatchWindow}
 	}
 	opts.DispatchURL = strings.TrimRight(opts.DispatchURL, "/")
-	return &Engine{stores: stores, opts: opts, key: key, client: client, dispatch: dispatch, templates: opts.Templates, emitEvent: opts.EmitEvent}
+	return &Engine{stores: stores, opts: opts, key: key, client: client, dispatch: dispatch, templates: opts.Templates, emitEvent: opts.EmitEvent, nudgeDispatcher: opts.NudgeDispatcher}
 }
 
 // SetCheckLauncher gives the engine what runs check actions.
@@ -286,6 +297,14 @@ func (s *notifyingAutomationStore) CreateAutomationRuns(ctx context.Context, run
 
 func (s *notifyingAutomationStore) ClaimAutomationRun(ctx context.Context, id string, lease time.Duration) (*storage.AutomationRun, error) {
 	run, err := s.AutomationStore.ClaimAutomationRun(ctx, id, lease)
+	if err == nil && run != nil && s.onChanged != nil {
+		s.onChanged(ctx, *run)
+	}
+	return run, err
+}
+
+func (s *notifyingAutomationStore) ClaimAutomationRunForRunner(ctx context.Context, id string, lease time.Duration, daemonID string) (*storage.AutomationRun, error) {
+	run, err := s.AutomationStore.ClaimAutomationRunForRunner(ctx, id, lease, daemonID)
 	if err == nil && run != nil && s.onChanged != nil {
 		s.onChanged(ctx, *run)
 	}
@@ -531,13 +550,17 @@ func (e *Engine) describe(ctx context.Context, event storage.Event, entities sto
 	}
 	if info.ref == "" {
 		if info.slice != nil && e.stores.Auth != nil {
-			if resolved, rerr := storage.ResolveSliceDefaultTargetRef(ctx, e.stores.Auth, info.slice); rerr == nil && resolved != "" {
-				info.ref = resolved
+			resolved, rerr := storage.ResolveSliceDefaultTargetRef(ctx, e.stores.Auth, info.slice)
+			if rerr != nil {
+				return nil, fmt.Errorf("resolve slice target ref: %w", rerr)
 			}
+			info.ref = resolved
 		} else if info.account != "" && e.stores.Auth != nil {
-			if resolved, rerr := storage.ResolveAccountTargetRef(ctx, e.stores.Auth, info.account); rerr == nil && resolved != "" {
-				info.ref = resolved
+			resolved, rerr := storage.ResolveAccountTargetRef(ctx, e.stores.Auth, info.account)
+			if rerr != nil {
+				return nil, fmt.Errorf("resolve account target ref for %s: %w", info.account, rerr)
 			}
+			info.ref = resolved
 		}
 		if info.ref == "" {
 			info.ref = DefaultRef
@@ -755,7 +778,26 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 		templateCommitID = bound.TemplateCommitID
 		templateTreeID = bound.TemplateTreeID
 	}
+	return e.newRunWithResolvedTemplate(
+		info, m, kind, eventID, headCommit, envelope, depth,
+		actor, triggeredBy, triggeredByKind, inputs,
+		templateID, templateFolder, templateCommitID, templateTreeID,
+		m.DefinitionTree != "", "", "",
+	)
+}
 
+func (e *Engine) newRunWithResolvedTemplate(
+	info *eventInfo,
+	m Match,
+	kind, eventID, headCommit string,
+	envelope []byte,
+	depth int,
+	actor, triggeredBy, triggeredByKind string,
+	inputs map[string]string,
+	templateID, templateFolder, templateCommitID, templateTreeID string,
+	isPreview bool,
+	previewChangesetID, previewPatchsetID string,
+) (storage.AutomationRun, error) {
 	payload := map[string]any{}
 	if len(envelope) > 0 {
 		if err := json.Unmarshal(envelope, &payload); err != nil {
@@ -765,6 +807,9 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 	payload["id"] = eventID
 	payload["event"] = kind
 	meta := map[string]string{"id": m.ID, "name": m.Name, "folder": m.Folder}
+	if m.ConfigFile != "" {
+		meta["config_file"] = m.ConfigFile
+	}
 	payload["automation"] = meta
 	payload["trigger"] = meta
 	changes := m.Changes
@@ -773,6 +818,9 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 	}
 	payload["changes"] = changes
 	payload["definition_commit"] = headCommit
+	if isPreview {
+		payload["preview"] = true
+	}
 	if templateID != "" {
 		payload["template"] = map[string]string{"id": templateID, "folder": templateFolder, "commit": templateCommitID}
 	}
@@ -805,15 +853,19 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 		return storage.AutomationRun{}, err
 	}
 	spec, err := json.Marshal(RunSpec{
-		Name:             m.Name,
-		Automation:       m.Automation,
-		Depth:            depth,
-		Inputs:           inputs,
-		DefinitionTree:   m.DefinitionTree,
-		TemplateID:       templateID,
-		TemplateFolder:   templateFolder,
-		TemplateCommitID: templateCommitID,
-		TemplateTreeID:   templateTreeID,
+		Name:               m.Name,
+		Automation:         m.Automation,
+		Depth:              depth,
+		Inputs:             inputs,
+		ConfigFile:         m.ConfigFile,
+		IsPreview:          isPreview,
+		PreviewChangesetID: previewChangesetID,
+		PreviewPatchsetID:  previewPatchsetID,
+		DefinitionTree:     m.DefinitionTree,
+		TemplateID:         templateID,
+		TemplateFolder:     templateFolder,
+		TemplateCommitID:   templateCommitID,
+		TemplateTreeID:     templateTreeID,
 	})
 	if err != nil {
 		return storage.AutomationRun{}, err
@@ -850,6 +902,8 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 		EventID: eventID, EventKind: kind, TriggeredBy: triggeredBy, TriggeredByKind: triggeredByKind,
 		ChangesetID: info.changesetID, PatchsetID: info.patchsetID,
 		CommitID: info.commitID, TargetRef: info.ref, DefinitionCommitID: headCommit,
+		ConfigFile: m.ConfigFile,
+		IsPreview:  isPreview, PreviewChangesetID: previewChangesetID, PreviewPatchsetID: previewPatchsetID,
 		TemplateID: templateID, TemplateCommitID: templateCommitID,
 		ConcurrencyGroup: concurrencyGroup,
 		RunsOn:           runsOn,
@@ -941,10 +995,11 @@ func (e *Engine) Cancel(ctx context.Context, run storage.AutomationRun, reason s
 	return updated, nil
 }
 
-// Drain settles expired runs, ticks due cron schedules, sends due http actions,
-// posts due worker and bash runs to the dispatcher, and prunes old runs hourly.
+// Drain settles expired runs, recovers waiting pipelines, sends due http
+// actions, posts due worker and bash runs to the dispatcher, and prunes old
+// runs hourly. Cron schedule claiming runs on its own dedicated lifecycle-
+// managed ticker loop so idle-sleep gating never starves scheduled runs.
 func (e *Engine) Drain(ctx context.Context) {
-	e.TickSchedules(ctx)
 	e.settleExpired(ctx)
 	e.recoverWaitingPipelines(ctx)
 	due, err := e.stores.Automations.ClaimDueAutomationRuns(ctx, dueBatch, postHold)

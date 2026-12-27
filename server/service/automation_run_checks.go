@@ -54,6 +54,9 @@ func (s *AutomationRunService) CreateCheck(ctx context.Context, req *corev1.Crea
 		return nil, err
 	}
 	run := call.run
+	if automations.IsPreviewRun(*run, call.spec) {
+		return nil, status.Error(codes.FailedPrecondition, "preview runs from unlanded changesets cannot report authoritative checks")
+	}
 	name := strings.TrimSpace(req.GetName())
 	listed := false
 	for _, check := range call.spec.Automation.Checks {

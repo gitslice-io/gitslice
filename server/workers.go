@@ -85,6 +85,9 @@ func (a *App) StartWorkers(ctx context.Context) {
 	if a.dispatcher != nil {
 		a.workers.Go(func() { a.dispatcher.Run(ctx) })
 	}
+	if a.automationEngine != nil {
+		a.workers.Go(func() { a.runAutomationScheduler(ctx) })
+	}
 	if a.projectorRunner != nil {
 		a.workers.Go(func() { a.projectorRunner.Run(ctx) })
 	}
@@ -156,7 +159,54 @@ func (a *App) runPeriodic(ctx context.Context, interval time.Duration, runImmedi
 const (
 	landQueueRecoveryInterval = 30 * time.Second
 	landQueueRecoveryTimeout  = 30 * time.Second
+
+	automationScheduleTickTimeout = 30 * time.Second
+	automationScheduleMaxBatches  = 10
 )
+
+// automationScheduleTickInterval is var for deterministic tests.
+var automationScheduleTickInterval = 30 * time.Second
+
+// runAutomationScheduler runs a dedicated lifecycle-managed background loop
+// that transactionally claims due cron schedules on startup and periodically
+// thereafter, waking the event dispatcher via NudgeDispatcher (which wakes
+// waitActiveOrNudge even when the server activity gate is idle).
+func (a *App) runAutomationScheduler(ctx context.Context) {
+	if a == nil || a.automationEngine == nil {
+		return
+	}
+	runTick := func() {
+		tickCtx, cancel := context.WithTimeout(ctx, automationScheduleTickTimeout)
+		defer cancel()
+		totalFired := 0
+		for range automationScheduleMaxBatches {
+			if tickCtx.Err() != nil {
+				break
+			}
+			fired := a.automationEngine.TickSchedules(tickCtx)
+			totalFired += fired
+			if fired == 0 {
+				break
+			}
+		}
+		if totalFired > 0 {
+			slog.Info("claimed due automation schedules", "count", totalFired)
+		}
+	}
+
+	runTick()
+
+	ticker := time.NewTicker(automationScheduleTickInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runTick()
+		}
+	}
+}
 
 // runLandQueueRecovery reloads persisted non-terminal land queue entries on
 // startup (after the activity gate wakes) and periodically thereafter so

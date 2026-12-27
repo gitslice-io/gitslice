@@ -15,6 +15,7 @@ import (
 // AutomationStore keeps trigger runs in memory (design/34_triggers.md).
 type AutomationStore struct {
 	mu        sync.Mutex
+	events    *EventStore
 	objects   objectstore.Store
 	runs      map[string]*storage.AutomationRun
 	logs      map[string][]storage.AutomationRunLog
@@ -166,6 +167,10 @@ func (s *AutomationStore) ListAutomationRuns(ctx context.Context, f storage.Auto
 }
 
 func (s *AutomationStore) ClaimAutomationRun(ctx context.Context, id string, lease time.Duration) (*storage.AutomationRun, error) {
+	return s.ClaimAutomationRunForRunner(ctx, id, lease, "")
+}
+
+func (s *AutomationStore) ClaimAutomationRunForRunner(ctx context.Context, id string, lease time.Duration, daemonID string) (*storage.AutomationRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	run := s.runs[strings.TrimSpace(id)]
@@ -181,6 +186,9 @@ func (s *AutomationStore) ClaimAutomationRun(ctx context.Context, id string, lea
 	run.LeaseUntil = now.Add(lease)
 	if run.StartedAt.IsZero() {
 		run.StartedAt = now
+	}
+	if d := strings.TrimSpace(daemonID); d != "" {
+		run.RunnerDaemonID = d
 	}
 	run.Error = ""
 	run.UpdatedAt = now
@@ -239,6 +247,9 @@ func (s *AutomationStore) UpdateAutomationRun(ctx context.Context, id string, fr
 	}
 	if norm := storage.NormalizeRunMetrics(u.Metrics); norm != nil {
 		run.Metrics = norm
+	}
+	if d := strings.TrimSpace(u.RunnerDaemonID); d != "" {
+		run.RunnerDaemonID = d
 	}
 	run.UpdatedAt = now
 	out := copyRun(run)
@@ -680,10 +691,25 @@ func (s *AutomationStore) SyncFolderSchedules(ctx context.Context, account, fold
 		sc.Folder = folder
 		sc.AutomationID = id
 		sc.Timezone = tz
+		sc.NextFireAt = sc.NextFireAt.UTC().Truncate(time.Microsecond)
 		sc.UpdatedAt = now
-		if prev, ok := s.schedules[key]; ok && prev.CronExpr == sc.CronExpr && prev.Timezone == tz && !prev.NextFireAt.IsZero() {
-			sc.NextFireAt = prev.NextFireAt
-			sc.LastFiredAt = prev.LastFiredAt
+		if prev, ok := s.schedules[key]; ok {
+			if prev.CronExpr == sc.CronExpr && prev.Timezone == tz && !prev.NextFireAt.IsZero() {
+				sc.NextFireAt = prev.NextFireAt
+				sc.LastFiredAt = prev.LastFiredAt
+				sc.ScheduleGen = prev.ScheduleGen
+				if sc.ScheduleGen <= 0 {
+					sc.ScheduleGen = 1
+				}
+			} else {
+				prevGen := prev.ScheduleGen
+				if prevGen <= 0 {
+					prevGen = 1
+				}
+				sc.ScheduleGen = prevGen + 1
+			}
+		} else {
+			sc.ScheduleGen = 1
 		}
 		s.schedules[key] = sc
 	}
@@ -701,10 +727,13 @@ func (s *AutomationStore) ClaimDueSchedules(ctx context.Context, now time.Time, 
 	if limit <= 0 {
 		limit = 50
 	}
-	now = now.UTC()
+	now = now.UTC().Truncate(time.Microsecond)
 	var due []storage.AutomationSchedule
 	for _, sc := range s.schedules {
 		if !sc.NextFireAt.After(now) {
+			if sc.ScheduleGen <= 0 {
+				sc.ScheduleGen = 1
+			}
 			due = append(due, sc)
 		}
 	}
@@ -719,10 +748,10 @@ func (s *AutomationStore) ClaimDueSchedules(ctx context.Context, now time.Time, 
 	}
 	for i := range due {
 		key := due[i].Account + "\x00" + due[i].AutomationID
-		nextFire := now.Add(15 * time.Minute)
+		nextFire := now.Add(15 * time.Minute).UTC().Truncate(time.Microsecond)
 		if nextFireFn != nil {
 			if computed, err := nextFireFn(due[i]); err == nil && computed.After(now) {
-				nextFire = computed.UTC()
+				nextFire = computed.UTC().Truncate(time.Microsecond)
 			}
 		}
 		updated := due[i]
@@ -733,6 +762,80 @@ func (s *AutomationStore) ClaimDueSchedules(ctx context.Context, now time.Time, 
 		due[i].LastFiredAt = now
 	}
 	return due, nil
+}
+
+func (s *AutomationStore) ClaimDueSchedulesWithEvents(
+	ctx context.Context,
+	now time.Time,
+	limit int,
+	nextFireFn func(storage.AutomationSchedule) (time.Time, error),
+	buildEventFn func(ctx context.Context, sc storage.AutomationSchedule) (*storage.Event, error),
+) ([]storage.Event, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var due []storage.AutomationSchedule
+	for _, sc := range s.schedules {
+		if !sc.NextFireAt.After(now) {
+			if sc.ScheduleGen <= 0 {
+				sc.ScheduleGen = 1
+			}
+			due = append(due, sc)
+		}
+	}
+	sort.Slice(due, func(i, j int) bool {
+		if !due[i].NextFireAt.Equal(due[j].NextFireAt) {
+			return due[i].NextFireAt.Before(due[j].NextFireAt)
+		}
+		return due[i].AutomationID < due[j].AutomationID
+	})
+	if len(due) > limit {
+		due = due[:limit]
+	}
+	var emitted []storage.Event
+	for _, sc := range due {
+		if buildEventFn == nil {
+			continue
+		}
+		ev, err := buildEventFn(ctx, sc)
+		if err != nil || ev == nil {
+			continue
+		}
+		if ev.ID == "" {
+			ev.ID = storage.ScheduleFireEventID(sc.Account, sc.AutomationID, sc.ScheduleGen, sc.CronExpr, sc.Timezone, sc.NextFireAt)
+		}
+		key := sc.Account + "\x00" + sc.AutomationID
+		cur, ok := s.schedules[key]
+		if !ok || !cur.NextFireAt.Equal(sc.NextFireAt) || (cur.ScheduleGen != sc.ScheduleGen && !(cur.ScheduleGen == 0 && sc.ScheduleGen == 1)) {
+			continue
+		}
+		nextFire := now.Add(15 * time.Minute).UTC().Truncate(time.Microsecond)
+		if nextFireFn != nil {
+			if computed, cerr := nextFireFn(sc); cerr == nil && computed.After(now) {
+				nextFire = computed.UTC().Truncate(time.Microsecond)
+			}
+		}
+		if s.events != nil {
+			insertedEv, inserted, err := s.events.appendEventIdempotent(ctx, *ev)
+			if err != nil {
+				return nil, err
+			}
+			if inserted && insertedEv != nil {
+				emitted = append(emitted, *insertedEv)
+			}
+		} else {
+			emitted = append(emitted, *ev)
+		}
+		updated := sc
+		updated.LastFiredAt = now
+		updated.NextFireAt = nextFire
+		updated.UpdatedAt = now
+		s.schedules[key] = updated
+	}
+	return emitted, nil
 }
 
 func (s *AutomationStore) SyncFolderInboundWebhooks(ctx context.Context, account, folder string, webhooks []storage.InboundWebhook) error {

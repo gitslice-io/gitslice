@@ -52,6 +52,45 @@ func appendEvent(ctx context.Context, db dbtx, event storage.Event) (*storage.Ev
 	return &event, nil
 }
 
+// appendEventIdempotentTx inserts an event inside tx, ignoring duplicate event
+// IDs (ON CONFLICT DO NOTHING / INSERT IGNORE) so deterministic fire identities
+// (such as cron schedule occurrences) cannot create duplicate webhook_events.
+func appendEventIdempotentTx(ctx context.Context, db *sql.DB, tx *sql.Tx, event storage.Event) (*storage.Event, bool, error) {
+	if event.ID == "" {
+		id, err := objectid.RandomID("evt")
+		if err != nil {
+			return nil, false, err
+		}
+		event.ID = id
+	}
+	paths, err := json.Marshal(nonNil(event.ChangedPaths))
+	if err != nil {
+		return nil, false, err
+	}
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = time.Now().UTC().Truncate(time.Microsecond)
+	}
+	insertSQL := upsertDoNothingValuesSQL(
+		dialectForDB(db),
+		"webhook_events",
+		[]string{
+			"id", "kind", "slice_id", "actor_subject_id", "changeset_id", "patchset_id", "commit_id",
+			"target_ref", "tag_name", "check_run_id", "issue_id", "changed_paths", "data", "created_at",
+		},
+		[]string{"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$10", "$11", "$12", "$13", "$14"},
+		[]string{"id"},
+	)
+	res, err := tx.ExecContext(ctx, insertSQL,
+		event.ID, event.Kind, event.SliceID, event.ActorSubjectID, event.ChangesetID, event.PatchsetID, event.CommitID,
+		event.TargetRef, event.TagName, event.CheckRunID, event.IssueID, paths, event.Data, event.CreatedAt,
+	)
+	if err != nil {
+		return nil, false, err
+	}
+	n, _ := res.RowsAffected()
+	return &event, n > 0, nil
+}
+
 func appendEventsTx(ctx context.Context, tx *sql.Tx, events []storage.Event) error {
 	if len(events) == 0 {
 		return nil

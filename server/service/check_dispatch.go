@@ -71,6 +71,10 @@ func (d *checkDispatcher) sendChecks(ctx context.Context, cs *corev1.Changeset, 
 }
 
 func (d *checkDispatcher) sendChecksForTargets(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, specs []checks.CheckSpec, triggerRunID string, targets []string) (int, error) {
+	return d.sendChecksForTargetsWithPreview(ctx, cs, slice, patchset, specs, triggerRunID, targets, false)
+}
+
+func (d *checkDispatcher) sendChecksForTargetsWithPreview(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, specs []checks.CheckSpec, triggerRunID string, targets []string, isPreview bool) (int, error) {
 	var handOutOrder []string
 	seenHandOut := map[string]struct{}{}
 	created := 0
@@ -100,6 +104,7 @@ func (d *checkDispatcher) sendChecksForTargets(ctx context.Context, cs *corev1.C
 			Provenance:      "ci",
 			Status:          "queued",
 			AutomationRunID: triggerRunID,
+			IsPreview:       isPreview,
 		})
 		if err != nil {
 			slog.Warn("failed to create ci check run", "changeset_id", cs.Id, "patchset_id", patchset.Id, "check", spec.Name, "error", err)
@@ -746,6 +751,9 @@ func (d *checkDispatcher) rerunCheck(ctx context.Context, cs *corev1.Changeset, 
 	if prior == nil {
 		return nil, status.Error(codes.FailedPrecondition, "check run context is incomplete")
 	}
+	if prior.GetIsPreview() {
+		return nil, status.Error(codes.FailedPrecondition, "preview check runs cannot be rerun as checks; rerun the automation instead")
+	}
 	checkName := strings.TrimSpace(prior.GetCheckName())
 	if checkName == "" {
 		return nil, status.Error(codes.FailedPrecondition, "check run has no check name")
@@ -852,22 +860,25 @@ func (d *checkDispatcher) LaunchAutomationBash(ctx context.Context, run storage.
 		checkName = automations.CheckID(run.AutomationID, spec.Automation.Checks[0])
 	}
 
-	if d.reuseChecks != nil && patchset.GetNumber() > 1 {
-		d.reuseChecks(ctx, cs, patchset, nil)
-	}
-
-	existing, err := d.Checks.ListCheckRuns(ctx, cs.Id, patchset.Id)
-	if err != nil {
-		return 0, err
-	}
-	for _, cr := range existing {
-		if cr.GetCheckName() != checkName {
-			continue
+	isPreview := automations.IsPreviewRun(run, spec)
+	if !isPreview {
+		if d.reuseChecks != nil && patchset.GetNumber() > 1 {
+			d.reuseChecks(ctx, cs, patchset, nil)
 		}
-		switch cr.GetStatus() {
-		case "passed", "queued", "running":
-			// Reuse already-passing or already-active check run on this patchset.
-			return 0, nil
+
+		existing, err := d.Checks.ListCheckRuns(ctx, cs.Id, patchset.Id)
+		if err != nil {
+			return 0, err
+		}
+		for _, cr := range existing {
+			if cr.GetIsPreview() || cr.GetCheckName() != checkName {
+				continue
+			}
+			switch cr.GetStatus() {
+			case "passed", "queued", "running":
+				// Reuse already-passing or already-active check run on this patchset.
+				return 0, nil
+			}
 		}
 	}
 
@@ -883,7 +894,7 @@ func (d *checkDispatcher) LaunchAutomationBash(ctx context.Context, run storage.
 	if daemonID, _ := d.pickDaemonForTargets(ctx, slice, targets); daemonID == "" && checkSpec.Image == "" && checkSpec.Build == nil && checkSpecInSlice(slice, checkSpec) {
 		return 0, nil
 	}
-	return d.sendChecksForTargets(ctx, cs, slice, patchset, []checks.CheckSpec{checkSpec}, run.ID, targets)
+	return d.sendChecksForTargetsWithPreview(ctx, cs, slice, patchset, []checks.CheckSpec{checkSpec}, run.ID, targets, isPreview)
 }
 
 func checkSpecInSlice(slice *corev1.Slice, spec checks.CheckSpec) bool {
@@ -944,6 +955,9 @@ func (d *checkDispatcher) dispatchMergeRuleChecks(ctx context.Context, cs *corev
 	existing, _ := d.Checks.ListCheckRuns(ctx, cs.Id, patchset.Id)
 	activeOrPassed := map[string]bool{}
 	for _, cr := range existing {
+		if cr == nil || cr.GetIsPreview() {
+			continue
+		}
 		switch cr.GetStatus() {
 		case "passed", "queued", "running":
 			activeOrPassed[cr.GetCheckName()] = true
@@ -1315,6 +1329,9 @@ func (d *checkDispatcher) enqueueCheckRun(ctx context.Context, cs *corev1.Change
 	seenCancel := map[string]struct{}{}
 	if existing, err := d.Checks.ListCheckRuns(ctx, cs.Id, patchset.Id); err == nil {
 		for _, r := range existing {
+			if r == nil || r.GetIsPreview() {
+				continue
+			}
 			if r.GetCheckName() == spec.Name && (r.GetStatus() == "queued" || r.GetStatus() == "running") {
 				seenCancel[r.GetId()] = struct{}{}
 				openToCancel = append(openToCancel, r)

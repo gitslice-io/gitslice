@@ -283,6 +283,9 @@ func New() *Stores {
 	b.commitFiles[root.Id] = map[string]storage.FileEntry{}
 	b.commitDirs[root.Id] = map[string]struct{}{}
 	b.refs[storage.DefaultTargetRef] = &corev1.Ref{Name: storage.DefaultTargetRef, CommitId: root.Id, UpdatedAt: root.CreatedAt}
+	eventStore := &EventStore{b: b}
+	autoStore := NewAutomationStore()
+	autoStore.events = eventStore
 	return &Stores{
 		Auth:          &AuthStore{b: b},
 		Blobs:         &BlobStore{b: b},
@@ -292,9 +295,9 @@ func New() *Stores {
 		Objects:       &ObjectStore{b: b},
 		Agents:        &AgentStore{b: b},
 		Checks:        &CheckStore{b: b},
-		Events:        &EventStore{b: b},
+		Events:        eventStore,
 		DomainEvents:  &DomainEventStore{b: b},
-		Automations:   NewAutomationStore(),
+		Automations:   autoStore,
 		Issues:        &IssueStore{b: b},
 		Releases:      &ReleaseStore{b: b},
 		CodeIntel:     &CodeIntelStore{b: b},

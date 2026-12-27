@@ -87,6 +87,9 @@ func ResolveChangesetBash(ctx context.Context, tree TreeReader, rootTreeID, acco
 		sort.Strings(names)
 		for _, name := range names {
 			a := parsed.Automations[name]
+			if !a.IsEnabled() {
+				continue
+			}
 			ApplyFolderDockerfileDefault(&a, hasFolderDockerfile)
 			if a.Action.Kind != ActionBash || a.Action.Bash == nil {
 				continue
@@ -177,10 +180,39 @@ func hasChangesetTrigger(on []string) bool {
 	return false
 }
 
-// RefMatches compares target refs, where "main" stands for refs/global/main.
+// isCanonicalAccountMainRef reports whether ref is a strictly canonical
+// per-account main ref ("refs/accounts/<account-slug>/main").
+func isCanonicalAccountMainRef(ref string) bool {
+	const (
+		prefix = "refs/accounts/"
+		suffix = "/main"
+	)
+	if !strings.HasPrefix(ref, prefix) || !strings.HasSuffix(ref, suffix) {
+		return false
+	}
+	slug := ref[len(prefix) : len(ref)-len(suffix)]
+	if slug == "" || len(slug) > 63 || slug[0] == '-' || slug[len(slug)-1] == '-' {
+		return false
+	}
+	for i := 0; i < len(slug); i++ {
+		c := slug[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// RefMatches compares target refs against configured patterns. Short name
+// "main" matches refs/global/main, refs/heads/main, and canonical per-account
+// main refs (refs/accounts/<account>/main).
 func RefMatches(refs []string, ref string) bool {
 	for _, r := range refs {
 		if r == ref || "refs/global/"+r == ref || "refs/heads/"+r == ref {
+			return true
+		}
+		if r == "main" && isCanonicalAccountMainRef(ref) {
 			return true
 		}
 	}

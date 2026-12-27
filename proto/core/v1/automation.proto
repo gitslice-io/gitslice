@@ -238,6 +238,17 @@ message AutomationRun {
   // runner can claim a runs_on job, or waiting on concurrency).
   string queue_reason = 32;
   RunMetrics metrics = 33;
+  // Historical canonical config file path that defined this automation.
+  string config_file = 34;
+  // Claiming self-hosted runner daemon ID, when claimed by a runner daemon.
+  string runner_daemon_id = 35;
+  // Source run ID when created via RerunAutomationRun.
+  string rerun_of = 36;
+  // True when executed from an unlanded changeset definition (--from-changeset).
+  bool is_preview = 37;
+  // Changeset and patchset supplying the unlanded preview definition.
+  string preview_changeset_id = 38;
+  string preview_patchset_id = 39;
 }
 
 message ListAutomationsRequest {

@@ -102,7 +102,7 @@ func (s *ChangesetService) fetchCheckSummaryRows(ctx context.Context, changesets
 		}
 		rows := make([]storage.CheckRunStatusRow, 0, len(runs))
 		for _, run := range runs {
-			if run == nil {
+			if run == nil || run.GetIsPreview() {
 				continue
 			}
 			rows = append(rows, storage.CheckRunStatusRow{

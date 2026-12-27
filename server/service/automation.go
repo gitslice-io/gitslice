@@ -15,6 +15,7 @@ import (
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/internal/automations"
+	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -85,16 +86,31 @@ func (s *AutomationService) ready() error {
 	return nil
 }
 
-func automationUsesSelfHostedRunner(a automations.Automation) bool {
-	if a.Action.Kind == automations.ActionBash && a.Action.Bash.HasRunsOn() {
-		return true
+func (s *AutomationService) runAuthorizer() svckit.RunAuthorizer {
+	return svckit.RunAuthorizer{
+		Auth:        s.Auth,
+		Changesets:  s.Changesets,
+		Slices:      s.Slices,
+		Automations: s.Automations,
 	}
-	for _, step := range a.Action.Steps {
-		if step.Action.Kind == automations.ActionBash && step.Action.Bash.HasRunsOn() {
-			return true
-		}
+}
+
+// authorizeRun loads runID and evaluates centralized RunAccess capabilities for
+// the caller in ctx.
+func (s *AutomationService) authorizeRun(ctx context.Context, runID string) (*storage.AutomationRun, svckit.RunAccess, error) {
+	if err := s.ready(); err != nil {
+		return nil, svckit.RunAccess{}, err
 	}
-	return false
+	subjectID := optionalSubject(ctx)
+	run, err := s.Automations.GetAutomationRun(ctx, strings.TrimSpace(runID))
+	if err != nil {
+		return nil, svckit.RunAccess{}, grpcError(err)
+	}
+	access, err := s.runAuthorizer().AuthorizeAutomationRun(ctx, subjectID, *run)
+	if err != nil {
+		return nil, svckit.RunAccess{}, err
+	}
+	return run, access, nil
 }
 
 func (s *AutomationService) ListAutomations(ctx context.Context, req *corev1.ListAutomationsRequest) (*corev1.ListAutomationsResponse, error) {
@@ -155,9 +171,12 @@ func (s *AutomationService) ListAutomationRuns(ctx context.Context, req *corev1.
 	filterByFolder := false
 	switch {
 	case filter.ParentRunID != "":
-		parent, err := s.authorizedRun(ctx, filter.ParentRunID, authz.ActionRead)
+		parent, access, err := s.authorizeRun(ctx, filter.ParentRunID)
 		if err != nil {
 			return nil, err
+		}
+		if !access.ViewDetails {
+			return nil, status.Error(codes.PermissionDenied, "access denied to pipeline step details")
 		}
 		filter.ParentRunID = parent.ID
 		filter.Account = parent.Account
@@ -216,7 +235,18 @@ func (s *AutomationService) ListAutomationRuns(ctx context.Context, req *corev1.
 			}
 		}
 		pb := automationRunProto(run)
-		if run.Status == storage.AutomationRunQueued {
+		viewDetails := true
+		if filter.ChangesetID != "" {
+			allowed, cached := allowedFolders[run.Folder]
+			if !cached {
+				allowed = s.ensureAutomationFolderAccess(ctx, subjectID, run.Account, run.Folder, authz.ActionRead) == nil
+				allowedFolders[run.Folder] = allowed
+			}
+			viewDetails = allowed
+		}
+		if !viewDetails {
+			pb = svckit.RedactAutomationRunSummary(pb)
+		} else if run.Status == storage.AutomationRunQueued {
 			if diagCache == nil {
 				diagCache = newQueuedDiagnosticCache()
 			}
@@ -228,11 +258,17 @@ func (s *AutomationService) ListAutomationRuns(ctx context.Context, req *corev1.
 }
 
 func (s *AutomationService) GetAutomationRun(ctx context.Context, req *corev1.GetAutomationRunRequest) (*corev1.AutomationRun, error) {
-	run, err := s.authorizedRun(ctx, req.GetRunId(), authz.ActionRead)
+	run, access, err := s.authorizeRun(ctx, req.GetRunId())
 	if err != nil {
 		return nil, err
 	}
+	if !access.ViewSummary {
+		return nil, status.Error(codes.PermissionDenied, "access denied to automation run")
+	}
 	pb := automationRunProto(*run)
+	if !access.ViewDetails {
+		return svckit.RedactAutomationRunSummary(pb), nil
+	}
 	if run.Status == storage.AutomationRunQueued {
 		pb.QueueReason = diagnoseQueuedAutomationRun(ctx, optionalSubject(ctx), *run, s.Agents, s.Slices, s.Automations, s.Engine, nil)
 	}
@@ -240,16 +276,15 @@ func (s *AutomationService) GetAutomationRun(ctx context.Context, req *corev1.Ge
 }
 
 func (s *AutomationService) ListAutomationRunLogs(ctx context.Context, req *corev1.ListAutomationRunLogsRequest) (*corev1.ListAutomationRunLogsResponse, error) {
-	subjectID, err := requireSubject(ctx)
+	if _, err := requireSubject(ctx); err != nil {
+		return nil, err
+	}
+	run, access, err := s.authorizeRun(ctx, req.GetRunId())
 	if err != nil {
 		return nil, err
 	}
-	run, err := s.authorizedRun(ctx, req.GetRunId(), authz.ActionRead)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.ensureAutomationFolderAccess(ctx, subjectID, run.Account, run.Folder, authz.ActionRead); err != nil {
-		return nil, err
+	if !access.ReadLogs {
+		return nil, status.Error(codes.PermissionDenied, "access denied to automation run logs")
 	}
 	logs, err := s.Automations.ListAutomationRunLogs(ctx, run.ID, req.GetAfterSeq(), 1000)
 	if err != nil {
@@ -308,73 +343,84 @@ func (s *AutomationService) RunAutomation(ctx context.Context, req *corev1.RunAu
 	if err := s.ensureAutomationFolderAccess(ctx, subjectID, account, folder, authz.ActionUseSecrets); err != nil {
 		return nil, err
 	}
-	// Trying a definition from a changeset before it lands.
-	definitionTree, definitionPatchset := "", ""
-	if req.GetDefinitionFromChangeset() {
-		id := strings.TrimSpace(req.GetChangesetId())
-		if id == "" {
-			return nil, status.Error(codes.InvalidArgument, "definition_from_changeset needs changeset_id")
-		}
-		cs, err := s.authorizedChangeset(ctx, subjectID, id, authz.ActionRead)
+	// Fetch and authorize any referenced changeset ONCE before building the
+	// immutable ManualRunPlan (eliminates TOCTOU double-resolution across
+	// concurrent patchset updates).
+	changesetID := strings.TrimSpace(req.GetChangesetId())
+	if req.GetDefinitionFromChangeset() && changesetID == "" {
+		return nil, status.Error(codes.InvalidArgument, "definition_from_changeset needs changeset_id")
+	}
+	var cs *corev1.Changeset
+	if changesetID != "" {
+		cs, err = s.authorizedChangeset(ctx, subjectID, changesetID, authz.ActionRead)
 		if err != nil {
 			return nil, err
 		}
-		switch cs.GetStatus() {
-		case "submitted", "pending_publish", "abandoned":
-			return nil, status.Errorf(codes.FailedPrecondition, "changeset %s is %s; only an open changeset's definitions can be tried", storage.ShortChangesetID(cs.GetId()), cs.GetStatus())
-		}
-		for _, ps := range cs.GetPatchsets() {
-			if ps.GetId() == cs.GetCurrentPatchsetId() {
-				definitionTree, definitionPatchset = ps.GetResultTreeId(), ps.GetId()
-			}
-		}
-		if definitionTree == "" {
-			return nil, status.Errorf(codes.FailedPrecondition, "changeset %s has no result tree for its current patchset", storage.ShortChangesetID(cs.GetId()))
-		}
 	}
-	match, _, err := s.Engine.ResolveManual(ctx, account, automationID, ref, definitionTree)
+	plan, err := s.Engine.PrepareManualRun(ctx, automations.ManualRunRequest{
+		Account:                 account,
+		AutomationID:            automationID,
+		Ref:                     ref,
+		ChangesetID:             changesetID,
+		Changeset:               cs,
+		DefinitionFromChangeset: req.GetDefinitionFromChangeset(),
+		Inputs:                  req.GetInputs(),
+	})
 	if err != nil {
+		if errors.Is(err, storage.ErrConflict) {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
 		return nil, grpcError(err)
 	}
-	if definitionTree != "" && (len(match.Automation.Secrets) > 0 || len(match.Automation.Reveal) > 0 || automationUsesSelfHostedRunner(match.Automation)) {
-		// An unreviewed script with secrets or self-hosted runner access could
-		// exfiltrate secrets or execute arbitrary commands on a host; require
-		// an account admin.
+	if plan.IsPreview && plan.Capabilities.RequiresAdminForPreview() {
+		// Unlanded definitions with secrets, reveal, self-hosted runners,
+		// agent actions, templates, or daemon containers require account admin.
 		if err := authorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionAdmin); err != nil {
-			return nil, status.Errorf(codes.PermissionDenied, "automation %s lists secrets or targets a self-hosted runner; only an account admin can run it from an unlanded changeset", automationID)
+			return nil, status.Errorf(codes.PermissionDenied, "automation %s requires privileged execution capabilities (secrets, self-hosted runner, agent, or container daemon); only an account admin can run it from an unlanded changeset", automationID)
 		}
 	}
-	if match.Folder != folder {
-		if err := s.ensureAutomationFolderAccess(ctx, subjectID, account, match.Folder, authz.ActionUseSecrets); err != nil {
+	if plan.Match.Folder != folder {
+		if err := s.ensureAutomationFolderAccess(ctx, subjectID, account, plan.Match.Folder, authz.ActionUseSecrets); err != nil {
 			return nil, err
 		}
 	}
-	if match.Automation.Manual != nil && !match.Automation.Manual.AllowsWriter() {
+	manualPolicy := plan.ResolvedAutomation.Manual
+	if manualPolicy == nil {
+		manualPolicy = plan.Match.Automation.Manual
+	}
+	if manualPolicy != nil && !manualPolicy.AllowsWriter() {
 		if err := authorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionAdmin); err != nil {
 			return nil, status.Errorf(codes.PermissionDenied, "automation %s requires an account admin to run manually", automationID)
 		}
 	}
 	triggeredBy, triggeredByKind := s.resolveActor(ctx, subjectID)
-	if match.Automation.Manual != nil && match.Automation.Manual.RequireHuman && triggeredByKind == "agent" {
+	if manualPolicy != nil && manualPolicy.RequireHuman && triggeredByKind == "agent" {
 		return nil, status.Errorf(codes.PermissionDenied, "automation %s requires a human actor to run manually", automationID)
 	}
 	envelope := map[string]any{"created_at": time.Now().UTC().Format(time.RFC3339)}
 	if triggeredBy != "" {
 		envelope["sender"] = map[string]any{"username": triggeredBy, "kind": triggeredByKind}
 	}
-	if id := strings.TrimSpace(req.GetChangesetId()); id != "" {
-		cs, err := s.authorizedChangeset(ctx, subjectID, id, authz.ActionRead)
-		if err != nil {
-			return nil, err
+	if plan.Changeset != nil {
+		envelope["changeset"] = map[string]any{
+			"id":          plan.Changeset.GetId(),
+			"handle":      storage.ShortChangesetID(plan.Changeset.GetId()),
+			"title":       plan.Changeset.GetTitle(),
+			"status":      plan.Changeset.GetStatus(),
+			"target_ref":  plan.Changeset.GetTargetRef(),
+			"patchset_id": plan.PatchsetID,
+			"commit_id":   plan.CommitID,
 		}
-		envelope["changeset"] = map[string]any{"id": cs.GetId(), "handle": storage.ShortChangesetID(cs.GetId()), "title": cs.GetTitle(),
-			"status": cs.GetStatus(), "target_ref": cs.GetTargetRef(), "patchset_id": cs.GetCurrentPatchsetId(), "commit_id": cs.GetCommitId()}
 	}
-	if definitionPatchset != "" {
-		envelope["definition"] = map[string]any{"changeset_id": strings.TrimSpace(req.GetChangesetId()), "patchset_id": definitionPatchset}
+	if plan.IsPreview && plan.PreviewPatchsetID != "" {
+		envelope["definition"] = map[string]any{
+			"changeset_id": plan.PreviewChangesetID,
+			"patchset_id":  plan.PreviewPatchsetID,
+			"preview":      true,
+		}
 	}
 	body, _ := json.Marshal(envelope)
-	run, err := s.Engine.NewManualRun(ctx, account, automationID, ref, strings.TrimSpace(req.GetChangesetId()), definitionTree, req.GetInputs(), subjectID, triggeredBy, triggeredByKind, body)
+	run, err := s.Engine.EnqueueManualRun(ctx, plan, subjectID, triggeredBy, triggeredByKind, body)
 	if err != nil {
 		return nil, grpcError(err)
 	}
@@ -410,14 +456,86 @@ func (s *AutomationService) RerunAutomationRun(ctx context.Context, req *corev1.
 	if err != nil {
 		return nil, err
 	}
-	run, err := s.authorizedRun(ctx, req.GetRunId(), authz.ActionUseSecrets)
+	run, access, err := s.authorizeRun(ctx, req.GetRunId())
 	if err != nil {
 		return nil, err
 	}
-	if err := s.ensureAutomationFolderAccess(ctx, subjectID, run.Account, run.Folder, authz.ActionUseSecrets); err != nil {
-		return nil, err
+	if !access.Rerun {
+		return nil, status.Error(codes.PermissionDenied, "access denied to rerun automation run")
 	}
-	again, err := s.Engine.Rerun(ctx, *run)
+	if strings.TrimSpace(run.ParentRunID) != "" {
+		return nil, status.Errorf(codes.FailedPrecondition, "cannot rerun pipeline step %s independently; rerun parent pipeline run %s instead", run.ID, run.ParentRunID)
+	}
+	var spec automations.RunSpec
+	if len(run.Spec) > 0 {
+		_ = json.Unmarshal(run.Spec, &spec)
+	}
+	triggeredBy, triggeredByKind := s.resolveActor(ctx, subjectID)
+
+	// Reauthorize against current manual-role, human-only, and unlanded-preview
+	// capability policies (enforcing both the stored run policy and any tighter
+	// current landed policy).
+	isPreview := automations.IsPreviewRun(*run, spec)
+	requireAdmin := false
+	requireHuman := false
+	if spec.Automation.Manual != nil {
+		if !spec.Automation.Manual.AllowsWriter() {
+			requireAdmin = true
+		}
+		if spec.Automation.Manual.RequireHuman {
+			requireHuman = true
+		}
+	}
+	if !isPreview && s.Repository != nil {
+		targetRef := strings.TrimSpace(run.TargetRef)
+		if resolvedRef, rerr := resolveAccountTargetRef(ctx, s.Auth, run.Account, targetRef); rerr == nil && resolvedRef != "" {
+			targetRef = resolvedRef
+		}
+		if head, herr := s.Repository.GetRef(ctx, targetRef); herr == nil && head != nil {
+			if treeID, terr := s.Repository.RootTreeForCommit(ctx, head.GetCommitId()); terr == nil && treeID != "" {
+				if matches, _, merr := automations.Resolve(ctx, s.Tree, treeID, automations.Event{
+					Kind:    "",
+					Account: run.Account,
+					Ref:     targetRef,
+					Only:    run.AutomationID,
+				}); merr == nil && len(matches) > 0 && matches[0].Automation.Manual != nil {
+					if !matches[0].Automation.Manual.AllowsWriter() {
+						requireAdmin = true
+					}
+					if matches[0].Automation.Manual.RequireHuman {
+						requireHuman = true
+					}
+				}
+			}
+		}
+	}
+	if isPreview {
+		treeID := spec.DefinitionTree
+		if treeID == "" && run.DefinitionCommitID != "" && s.Repository != nil {
+			treeID, _ = s.Repository.RootTreeForCommit(ctx, run.DefinitionCommitID)
+		}
+		caps, cerr := s.Engine.EffectiveCapabilities(ctx, run.Account, run.DefinitionCommitID, treeID, spec.Automation, run.ChangesetID != "")
+		if cerr != nil {
+			return nil, grpcError(cerr)
+		}
+		if caps.RequiresAdminForPreview() {
+			requireAdmin = true
+		}
+	}
+	if requireAdmin {
+		if err := authorizeAccount(ctx, s.Auth, subjectID, run.Account, authz.ActionAdmin); err != nil {
+			return nil, status.Errorf(codes.PermissionDenied, "automation %s requires an account admin to rerun", run.AutomationID)
+		}
+	}
+	if requireHuman && triggeredByKind == "agent" {
+		return nil, status.Errorf(codes.PermissionDenied, "automation %s requires a human actor to rerun", run.AutomationID)
+	}
+
+	again, err := s.Engine.RerunWithActor(ctx, *run, automations.RerunOptions{
+		ActorSubjectID:  subjectID,
+		TriggeredBy:     triggeredBy,
+		TriggeredByKind: triggeredByKind,
+	})
 	if err != nil {
 		return nil, grpcError(err)
 	}
@@ -425,16 +543,15 @@ func (s *AutomationService) RerunAutomationRun(ctx context.Context, req *corev1.
 }
 
 func (s *AutomationService) CancelAutomationRun(ctx context.Context, req *corev1.CancelAutomationRunRequest) (*corev1.AutomationRun, error) {
-	subjectID, err := requireSubject(ctx)
+	if _, err := requireSubject(ctx); err != nil {
+		return nil, err
+	}
+	run, access, err := s.authorizeRun(ctx, req.GetRunId())
 	if err != nil {
 		return nil, err
 	}
-	run, err := s.authorizedRun(ctx, req.GetRunId(), authz.ActionUseSecrets)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.ensureAutomationFolderAccess(ctx, subjectID, run.Account, run.Folder, authz.ActionUseSecrets); err != nil {
-		return nil, err
+	if !access.Cancel {
+		return nil, status.Error(codes.PermissionDenied, "access denied to cancel automation run")
 	}
 	canceled, err := s.Engine.Cancel(ctx, *run, "canceled by hand")
 	if errors.Is(err, storage.ErrConflict) {
@@ -447,79 +564,11 @@ func (s *AutomationService) CancelAutomationRun(ctx context.Context, req *corev1
 }
 
 func (s *AutomationService) ensureAutomationFolderAccess(ctx context.Context, subjectID, account, folder string, action authz.Action) error {
-	folder = strings.TrimSpace(folder)
-	if folder == "" {
-		return authorizeAccount(ctx, s.Auth, subjectID, account, action)
-	}
-	accountErr := authorizeAccount(ctx, s.Auth, subjectID, account, action)
-	if accountErr == nil {
-		return nil
-	}
-	if s.Slices == nil {
-		return accountErr
-	}
-	covering, err := s.Slices.CoveringIDsByPath(ctx, []string{folder})
-	if err != nil {
-		return grpcError(err)
-	}
-	var archivedErr error
-	for _, sliceID := range covering[folder] {
-		slice, err := s.Slices.Get(ctx, sliceID)
-		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				continue
-			}
-			return grpcError(err)
-		}
-		err = authorize(ctx, s.Auth, subjectID, slice, action)
-		if err == nil {
-			return nil
-		}
-		if status.Code(err) == codes.FailedPrecondition && archivedErr == nil {
-			archivedErr = err
-		}
-	}
-	if archivedErr != nil {
-		return archivedErr
-	}
-	return accountErr
+	return s.runAuthorizer().EnsureFolderAccess(ctx, subjectID, account, folder, action)
 }
 
-// ensureAutomationFolderRunReadAccess authorizes reading non-changeset automation
-// runs (and their logs) for folder: account readers pass directly, and shared
-// slice members covering folder pass — requiring ActionUseSecrets (explicit
-// writer/admin) on public slices so unshared outsiders cannot inspect manual or
-// tag automation runs just because the slice is public.
 func (s *AutomationService) ensureAutomationFolderRunReadAccess(ctx context.Context, subjectID, account, folder string) error {
-	folder = strings.TrimSpace(folder)
-	accountErr := authorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionRead)
-	if accountErr == nil {
-		return nil
-	}
-	if folder == "" || subjectID == "" || s.Slices == nil {
-		return accountErr
-	}
-	covering, err := s.Slices.CoveringIDsByPath(ctx, []string{folder})
-	if err != nil {
-		return grpcError(err)
-	}
-	for _, sliceID := range covering[folder] {
-		slice, err := s.Slices.Get(ctx, sliceID)
-		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				continue
-			}
-			return grpcError(err)
-		}
-		need := authz.ActionRead
-		if strings.EqualFold(strings.TrimSpace(slice.GetDefinition().GetVisibility()), "public") {
-			need = authz.ActionUseSecrets
-		}
-		if err := authorize(ctx, s.Auth, subjectID, slice, need); err == nil {
-			return nil
-		}
-	}
-	return accountErr
+	return s.runAuthorizer().EnsureFolderRunReadAccess(ctx, subjectID, account, folder)
 }
 
 func (s *AutomationService) hasSharedSliceInAccount(ctx context.Context, subjectID, account string) (bool, error) {
@@ -571,35 +620,6 @@ func (s *AutomationService) hasScopedSliceInAccount(ctx context.Context, subject
 		}
 	}
 	return false, nil
-}
-
-// authorizedRun loads a run the caller may act on: through its changeset's
-// slice when it has one, else through its account or covering shared slice.
-func (s *AutomationService) authorizedRun(ctx context.Context, runID string, action authz.Action) (*storage.AutomationRun, error) {
-	if err := s.ready(); err != nil {
-		return nil, err
-	}
-	subjectID := optionalSubject(ctx)
-	run, err := s.Automations.GetAutomationRun(ctx, strings.TrimSpace(runID))
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	if run.ChangesetID != "" {
-		if _, err := s.authorizedChangeset(ctx, subjectID, run.ChangesetID, action); err != nil {
-			return nil, err
-		}
-		return run, nil
-	}
-	if action == authz.ActionRead {
-		if err := s.ensureAutomationFolderRunReadAccess(ctx, subjectID, run.Account, run.Folder); err != nil {
-			return nil, err
-		}
-		return run, nil
-	}
-	if err := s.ensureAutomationFolderAccess(ctx, subjectID, run.Account, run.Folder, action); err != nil {
-		return nil, err
-	}
-	return run, nil
 }
 
 func (s *AutomationService) authorizedChangeset(ctx context.Context, subjectID, changesetID string, action authz.Action) (*corev1.Changeset, error) {
@@ -712,6 +732,19 @@ func automationRunProto(run storage.AutomationRun) *corev1.AutomationRun {
 	if len(run.Spec) > 0 {
 		_ = json.Unmarshal(run.Spec, &spec)
 	}
+	configFile := run.ConfigFile
+	if configFile == "" {
+		configFile = spec.ConfigFile
+	}
+	isPreview := automations.IsPreviewRun(run, spec)
+	previewCS := run.PreviewChangesetID
+	if previewCS == "" {
+		previewCS = spec.PreviewChangesetID
+	}
+	previewPS := run.PreviewPatchsetID
+	if previewPS == "" {
+		previewPS = spec.PreviewPatchsetID
+	}
 	return &corev1.AutomationRun{
 		Id: run.ID, Account: run.Account, AutomationId: run.AutomationID, Folder: run.Folder, Action: run.Action,
 		EventId: run.EventID, EventKind: run.EventKind, TriggeredBy: run.TriggeredBy, TriggeredByKind: run.TriggeredByKind,
@@ -724,5 +757,7 @@ func automationRunProto(run storage.AutomationRun) *corev1.AutomationRun {
 		TemplateId: run.TemplateID, TemplateCommitId: run.TemplateCommitID,
 		ParentRunId: run.ParentRunID, StepIndex: int32(run.StepIndex), StepId: run.StepID,
 		Outputs: run.Outputs, Metrics: storage.NormalizeRunMetrics(run.Metrics),
+		ConfigFile: configFile, RunnerDaemonId: run.RunnerDaemonID, RerunOf: run.RerunOf,
+		IsPreview: isPreview, PreviewChangesetId: previewCS, PreviewPatchsetId: previewPS,
 	}
 }

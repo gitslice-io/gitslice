@@ -177,6 +177,7 @@ type CheckRunInput struct {
 	Provenance      string
 	Status          string
 	AutomationRunID string
+	IsPreview       bool
 }
 
 // PatchsetSecretAllowance records that a reviewer allowed a specific

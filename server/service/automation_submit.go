@@ -138,6 +138,9 @@ func (s *ChangesetService) submitExtras(ctx context.Context, cs *corev1.Changese
 		if runs, runErr := s.Checks.ListCheckRuns(ctx, cs.GetId(), cs.GetCurrentPatchsetId()); runErr == nil && len(runs) > 0 {
 			latestRuns = map[string]*corev1.CheckRun{}
 			for _, run := range runs {
+				if run == nil || run.GetIsPreview() {
+					continue
+				}
 				name := strings.TrimSpace(run.GetCheckName())
 				if name == "" {
 					continue
@@ -272,6 +275,9 @@ func (s *ChangesetService) skippedAutomationChecks(ctx context.Context, cs *core
 			return nil, err
 		}
 		for _, run := range runs {
+			if run == nil || run.GetIsPreview() {
+				continue
+			}
 			ran[run.GetCheckName()] = true
 		}
 	}

@@ -950,10 +950,21 @@ type AutomationRun struct {
 	Outputs map[string]string `protobuf:"bytes,31,rep,name=outputs,proto3" json:"outputs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// Diagnostic explanation when status is "queued" (for example why no online
 	// runner can claim a runs_on job, or waiting on concurrency).
-	QueueReason   string      `protobuf:"bytes,32,opt,name=queue_reason,json=queueReason,proto3" json:"queue_reason,omitempty"`
-	Metrics       *RunMetrics `protobuf:"bytes,33,opt,name=metrics,proto3" json:"metrics,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	QueueReason string      `protobuf:"bytes,32,opt,name=queue_reason,json=queueReason,proto3" json:"queue_reason,omitempty"`
+	Metrics     *RunMetrics `protobuf:"bytes,33,opt,name=metrics,proto3" json:"metrics,omitempty"`
+	// Historical canonical config file path that defined this automation.
+	ConfigFile string `protobuf:"bytes,34,opt,name=config_file,json=configFile,proto3" json:"config_file,omitempty"`
+	// Claiming self-hosted runner daemon ID, when claimed by a runner daemon.
+	RunnerDaemonId string `protobuf:"bytes,35,opt,name=runner_daemon_id,json=runnerDaemonId,proto3" json:"runner_daemon_id,omitempty"`
+	// Source run ID when created via RerunAutomationRun.
+	RerunOf string `protobuf:"bytes,36,opt,name=rerun_of,json=rerunOf,proto3" json:"rerun_of,omitempty"`
+	// True when executed from an unlanded changeset definition (--from-changeset).
+	IsPreview bool `protobuf:"varint,37,opt,name=is_preview,json=isPreview,proto3" json:"is_preview,omitempty"`
+	// Changeset and patchset supplying the unlanded preview definition.
+	PreviewChangesetId string `protobuf:"bytes,38,opt,name=preview_changeset_id,json=previewChangesetId,proto3" json:"preview_changeset_id,omitempty"`
+	PreviewPatchsetId  string `protobuf:"bytes,39,opt,name=preview_patchset_id,json=previewPatchsetId,proto3" json:"preview_patchset_id,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *AutomationRun) Reset() {
@@ -1215,6 +1226,48 @@ func (x *AutomationRun) GetMetrics() *RunMetrics {
 		return x.Metrics
 	}
 	return nil
+}
+
+func (x *AutomationRun) GetConfigFile() string {
+	if x != nil {
+		return x.ConfigFile
+	}
+	return ""
+}
+
+func (x *AutomationRun) GetRunnerDaemonId() string {
+	if x != nil {
+		return x.RunnerDaemonId
+	}
+	return ""
+}
+
+func (x *AutomationRun) GetRerunOf() string {
+	if x != nil {
+		return x.RerunOf
+	}
+	return ""
+}
+
+func (x *AutomationRun) GetIsPreview() bool {
+	if x != nil {
+		return x.IsPreview
+	}
+	return false
+}
+
+func (x *AutomationRun) GetPreviewChangesetId() string {
+	if x != nil {
+		return x.PreviewChangesetId
+	}
+	return ""
+}
+
+func (x *AutomationRun) GetPreviewPatchsetId() string {
+	if x != nil {
+		return x.PreviewPatchsetId
+	}
+	return ""
 }
 
 type ListAutomationsRequest struct {
@@ -4060,8 +4113,7 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"\x15AutomationFileProblem\x12\x16\n" +
 	"\x06folder\x18\x01 \x01(\tR\x06folder\x12\x12\n" +
 	"\x04file\x18\x02 \x01(\tR\x04file\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\"\x83\n" +
-	"\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\"\xea\v\n" +
 	"\rAutomationRun\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aaccount\x18\x02 \x01(\tR\aaccount\x12#\n" +
@@ -4105,7 +4157,15 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"\astep_id\x18\x1e \x01(\tR\x06stepId\x12F\n" +
 	"\aoutputs\x18\x1f \x03(\v2,.gitslice.core.v1.AutomationRun.OutputsEntryR\aoutputs\x12!\n" +
 	"\fqueue_reason\x18  \x01(\tR\vqueueReason\x126\n" +
-	"\ametrics\x18! \x01(\v2\x1c.gitslice.core.v1.RunMetricsR\ametrics\x1a9\n" +
+	"\ametrics\x18! \x01(\v2\x1c.gitslice.core.v1.RunMetricsR\ametrics\x12\x1f\n" +
+	"\vconfig_file\x18\" \x01(\tR\n" +
+	"configFile\x12(\n" +
+	"\x10runner_daemon_id\x18# \x01(\tR\x0erunnerDaemonId\x12\x19\n" +
+	"\brerun_of\x18$ \x01(\tR\arerunOf\x12\x1d\n" +
+	"\n" +
+	"is_preview\x18% \x01(\bR\tisPreview\x120\n" +
+	"\x14preview_changeset_id\x18& \x01(\tR\x12previewChangesetId\x12.\n" +
+	"\x13preview_patchset_id\x18' \x01(\tR\x11previewPatchsetId\x1a9\n" +
 	"\vInputsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a:\n" +

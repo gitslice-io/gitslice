@@ -26,6 +26,24 @@ func (s *EventStore) AppendEvent(ctx context.Context, event storage.Event) (*sto
 	return s.b.appendEventLocked(event)
 }
 
+func (s *EventStore) appendEventIdempotent(ctx context.Context, event storage.Event) (*storage.Event, bool, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	if event.ID != "" {
+		for _, existing := range s.b.events {
+			if existing.event.ID == event.ID {
+				out := existing.event
+				return &out, false, nil
+			}
+		}
+	}
+	appended, err := s.b.appendEventLocked(event)
+	if err != nil {
+		return nil, false, err
+	}
+	return appended, true, nil
+}
+
 // appendEventLocked records an event while the publisher holds the backend
 // lock, matching the Postgres transaction used for published changesets.
 func (b *backend) appendEventLocked(event storage.Event) (*storage.Event, error) {

@@ -282,9 +282,9 @@ automations:
 	if _, err := automationClient.RunAutomation(ctx, &corev1.RunAutomationRequest{Account: "acme", AutomationId: "payment/ci"}); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("RunAutomation of a trigger without manual = %v", err)
 	}
-	// A rerun queues the same trigger for the same event.
+	// A rerun queues the same trigger for the same event with a unique rerun event ID and rerun_of link.
 	rerun, err := automationClient.RerunAutomationRun(ctx, &corev1.RerunAutomationRunRequest{RunId: runID})
-	if err != nil || rerun.AutomationId != "payment/ci" || !strings.Contains(rerun.EventId, ".rerun.1") {
+	if err != nil || rerun.AutomationId != "payment/ci" || !strings.Contains(rerun.EventId, ".rerun.") || rerun.GetRerunOf() != runID {
 		t.Fatalf("RerunAutomationRun = %v, %v", rerun, err)
 	}
 	canceled, err := automationClient.CancelAutomationRun(ctx, &corev1.CancelAutomationRunRequest{RunId: rerun.Id})
