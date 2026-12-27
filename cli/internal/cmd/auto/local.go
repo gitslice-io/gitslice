@@ -68,6 +68,7 @@ func loadLocalFolderAutomations(folderDir string) (*automationspec.File, error) 
 		return nil, err
 	}
 
+	var extras []*automationspec.File
 	splitDir := filepath.Join(folderDir, filepath.FromSlash(gitslicecfg.AutomationsSplitDir))
 	if entries, err := os.ReadDir(splitDir); err == nil {
 		names := make([]string, 0, len(entries))
@@ -77,7 +78,6 @@ func loadLocalFolderAutomations(folderDir string) (*automationspec.File, error) 
 			}
 		}
 		sort.Strings(names)
-		var extras []*automationspec.File
 		for _, entryName := range names {
 			splitPath := filepath.Join(splitDir, entryName)
 			if !gitslicecfg.IsAutomationSplitPath(filepath.ToSlash(splitPath)) {
@@ -98,11 +98,45 @@ func loadLocalFolderAutomations(folderDir string) (*automationspec.File, error) 
 				extras = append(extras, parsed)
 			}
 		}
-		if len(extras) > 0 {
-			base, _ = automationspec.MergeFiles(base, extras...)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	wfDir := filepath.Join(folderDir, filepath.FromSlash(gitslicecfg.WorkflowsDir))
+	if entries, err := os.ReadDir(wfDir); err == nil {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if !e.IsDir() {
+				names = append(names, e.Name())
+			}
+		}
+		sort.Strings(names)
+		for _, entryName := range names {
+			wfPath := filepath.Join(wfDir, entryName)
+			if !gitslicecfg.IsWorkflowPath(filepath.ToSlash(wfPath)) {
+				continue
+			}
+			data, rerr := os.ReadFile(wfPath)
+			if rerr != nil {
+				if errors.Is(rerr, os.ErrNotExist) {
+					continue
+				}
+				return nil, rerr
+			}
+			parsed, _, perr := automationspec.ParseWorkflowPartial(gitslicecfg.WorkflowName(filepath.ToSlash(wfPath)), data)
+			if perr != nil {
+				return nil, clibase.UserError("invalid_automations", fmt.Sprintf("%s: %v", wfPath, perr), "")
+			}
+			if parsed != nil {
+				extras = append(extras, parsed)
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
+	}
+
+	if len(extras) > 0 {
+		base, _ = automationspec.MergeFiles(base, extras...)
 	}
 
 	return base, nil
@@ -146,7 +180,7 @@ func findLocalAutomation(dir, account, automationID string) (string, string, str
 		}
 	}
 	return "", "", "", localAutomation{}, clibase.UserError("automation_not_found",
-		fmt.Sprintf("no .gitslice/config.yaml, .gitslice/automations/*.yaml, or .gitslice/automations.yaml defining %s at /%s/%s in or above %s", name, account, idDir, dir),
+		fmt.Sprintf("no .gitslice/config.yaml, .gitslice/workflows/*.yaml, or .gitslice/automations/*.yaml defining %s at /%s/%s in or above %s", name, account, idDir, dir),
 		"Run gs auto run --local from inside the workspace that has the automation's folder.")
 }
 

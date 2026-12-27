@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	completioncmd "gitslice.io/gitslice/cli/internal/cmd/completion"
 	"gitslice.io/gitslice/cli/internal/cmd/slice"
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -25,10 +26,13 @@ const completionTimeout = 3 * time.Second
 const maxCompletionAccounts = 8
 
 // attachCompletions completes the first argument of every command whose usage
-// names a changeset or a slice there.
+// names a changeset, a slice, or an automation-id there, plus --automation flags.
 func (r Runner) attachCompletions(cmd *cobra.Command) {
 	for _, child := range cmd.Commands() {
 		r.attachCompletions(child)
+	}
+	if cmd.Flags().Lookup("automation") != nil {
+		_ = cmd.RegisterFlagCompletionFunc("automation", r.completeAutomationFlag)
 	}
 	if cmd.ValidArgsFunction != nil {
 		return
@@ -42,6 +46,8 @@ func (r Runner) attachCompletions(cmd *cobra.Command) {
 		cmd.ValidArgsFunction = r.completeChangesets
 	case strings.Contains(arg, "slice"):
 		cmd.ValidArgsFunction = r.completeSlices
+	case arg == "automation-id":
+		cmd.ValidArgsFunction = r.completeAutomations
 	}
 }
 
@@ -134,4 +140,58 @@ func (r Runner) completeSlices(cmd *cobra.Command, args []string, toComplete str
 		}
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
+}
+
+func (r Runner) automationCompletionProvider() completioncmd.AutomationProvider {
+	return completioncmd.AutomationProvider{
+		Timeout: completionTimeout,
+		Open: func(ctx context.Context, explicitAccount string) (completioncmd.AutomationSession, error) {
+			cfg, err := r.readUserConfig()
+			if err != nil {
+				return completioncmd.AutomationSession{}, err
+			}
+			conn, err := r.dialServer(ctx, cfg.ServerAddr)
+			if err != nil {
+				return completioncmd.AutomationSession{}, err
+			}
+			callCtx := authContext(ctx, cfg)
+			account := strings.TrimSpace(explicitAccount)
+			if account != "" {
+				account, err = normalizeCLISlug(account, "account")
+				if err != nil {
+					_ = conn.Close()
+					return completioncmd.AutomationSession{}, err
+				}
+			} else if ws, werr := r.readWorkspaceConfig(); werr == nil && strings.TrimSpace(ws.Account) != "" {
+				account, err = normalizeCLISlug(ws.Account, "account")
+				if err != nil {
+					_ = conn.Close()
+					return completioncmd.AutomationSession{}, err
+				}
+			} else {
+				account, err = r.defaultSliceAccount(callCtx, cfg, conn)
+				if err != nil {
+					_ = conn.Close()
+					return completioncmd.AutomationSession{}, err
+				}
+			}
+			return completioncmd.AutomationSession{
+				Client:  corev1.NewAutomationServiceClient(conn),
+				CallCtx: callCtx,
+				Account: account,
+				Close:   func() { _ = conn.Close() },
+			}, nil
+		},
+	}
+}
+
+// completeAutomations offers `<automation-id>` values from the account catalog
+// (filtering to manual-capable workflows for `gs auto run`).
+func (r Runner) completeAutomations(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	manualOnly := cmd != nil && cmd.Name() == "run"
+	return r.automationCompletionProvider().CompleteIDs(cmd, args, toComplete, manualOnly)
+}
+
+func (r Runner) completeAutomationFlag(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	return r.automationCompletionProvider().CompleteFlagValue(cmd, toComplete, false)
 }

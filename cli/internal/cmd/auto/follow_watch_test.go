@@ -202,7 +202,7 @@ func TestAutoRunsWatchPollsUntilTerminal(t *testing.T) {
 	app, cleanup := startFakeFollowApp(t, srv)
 	defer cleanup()
 
-	if err := runRuns(app, context.Background(), clibase.Options{Format: "text"}, "", "", "79ad586afc", "push", 20, true, 5*time.Second); err != nil {
+	if err := runRuns(app, context.Background(), clibase.Options{Format: "text"}, "", "", "79ad586afc", "push", "", "", 20, true, 5*time.Second); err != nil {
 		t.Fatalf("runRuns(--watch) error = %v", err)
 	}
 	out := app.stdout.String()
@@ -217,7 +217,7 @@ func TestAutoRunsWatchPollsUntilTerminal(t *testing.T) {
 		}
 	}
 	app.stdout.Reset()
-	err := runRuns(app, context.Background(), clibase.Options{Format: "text"}, "", "", "79ad586afc", "push", 20, true, 5*time.Second)
+	err := runRuns(app, context.Background(), clibase.Options{Format: "text"}, "", "", "79ad586afc", "push", "", "", 20, true, 5*time.Second)
 	if !clibase.IsUserErrorCode(err, "automation_failed") {
 		t.Fatalf("expected automation_failed for failed watched run, got %v", err)
 	}
@@ -329,7 +329,7 @@ func TestAutoRunFollowJSONWaitsForFinalRun(t *testing.T) {
 func TestAutoRunsLimitValidation(t *testing.T) {
 	app := newStubApp(t.TempDir())
 	for _, bad := range []int{0, -5, 201, 500} {
-		err := runRuns(app, context.Background(), clibase.Options{Format: "text"}, "", "", "", "", bad, false, 0)
+		err := runRuns(app, context.Background(), clibase.Options{Format: "text"}, "", "", "", "", "", "", bad, false, 0)
 		if !clibase.IsUserErrorCode(err, "invalid_argument") {
 			t.Fatalf("limit=%d: expected invalid_argument error, got %v", bad, err)
 		}

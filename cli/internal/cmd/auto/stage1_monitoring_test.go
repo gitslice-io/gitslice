@@ -101,7 +101,7 @@ func TestAutoRunShowRunsRerunClickableURLsAndWebURLJSON(t *testing.T) {
 
 	// 4. gs auto runs --json emits web_url on each run.
 	app.stdout.Reset()
-	if err := runRuns(app, context.Background(), clibase.Options{Format: "json"}, "gitslice", "", "", "", 20, false, 0); err != nil {
+	if err := runRuns(app, context.Background(), clibase.Options{Format: "json"}, "gitslice", "", "", "", "", "", 20, false, 0); err != nil {
 		t.Fatalf("runRuns(json): %v", err)
 	}
 	var runsPayload struct {

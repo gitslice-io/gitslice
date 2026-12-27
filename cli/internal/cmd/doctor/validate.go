@@ -92,7 +92,7 @@ func NewValidateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 		Use:     "validate [path...]",
 		Aliases: []string{"lint"},
 		Short:   "Validate .gitslice/ config files locally and against the connected server",
-		Long: "Validate .gitslice/config.yaml, .gitslice/automations/*.yaml, and transitional legacy\n" +
+		Long: "Validate .gitslice/config.yaml, .gitslice/workflows/*.yaml, .gitslice/automations/*.yaml, and transitional legacy\n" +
 			".gitslice/{agent,automations,cache,hooks,owners,merge,schemas}.yaml / .gitslice/slices/<slice>.yaml\n" +
 			"files (default: all supported config files in the current directory or workspace) for YAML\n" +
 			"syntax, canonical schema rules, local script paths, and live server schema compatibility.\n\n" +
@@ -550,7 +550,7 @@ func parseValidateKind(raw string) (kind configv1.ConfigKind, templateOnly bool,
 		return configv1.ConfigKind_CONFIG_KIND_CONFIG, false, false, nil
 	case "agent":
 		return configv1.ConfigKind_CONFIG_KIND_AGENT, false, false, nil
-	case "automations", "automation":
+	case "automations", "automation", "workflow", "workflows":
 		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, false, false, nil
 	case "cache":
 		return configv1.ConfigKind_CONFIG_KIND_CACHE, false, false, nil
@@ -714,7 +714,7 @@ func discoverConfigFiles(cwd string, targets []string, kindFilter configv1.Confi
 
 	if len(found) == 0 {
 		if legacyAuto {
-			return nil, clibase.UserError("no_automation_files", "no .gitslice/config.yaml or .gitslice/automations/*.yaml files found", "Pass a path to .gitslice/config.yaml, .gitslice/automations/*.yaml, or a folder containing one.")
+			return nil, clibase.UserError("no_automation_files", "no .gitslice/config.yaml, .gitslice/workflows/*.yaml, or .gitslice/automations/*.yaml files found", "Pass a path to .gitslice/config.yaml, .gitslice/workflows/*.yaml, .gitslice/automations/*.yaml, or a folder containing one.")
 		}
 		if templateOnly {
 			return nil, clibase.UserError("no_config_files", "no standalone automation template YAML files found", "Pass a template file path or directory (for example: gs validate --kind template templates/).")
@@ -722,7 +722,7 @@ func discoverConfigFiles(cwd string, targets []string, kindFilter configv1.Confi
 		if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
 			return nil, clibase.UserError("no_config_files", fmt.Sprintf("no .gitslice/config.yaml (%s section) found", configvalidate.KindName(kindFilter)), "Pass an explicit path or directory containing .gitslice/config.yaml.")
 		}
-		return nil, clibase.UserError("no_config_files", "no .gitslice/ configuration files found", "Pass an explicit path or directory containing .gitslice/config.yaml, .gitslice/automations/*.yaml, or .gitslice/slices/<slice>.yaml.")
+		return nil, clibase.UserError("no_config_files", "no .gitslice/ configuration files found", "Pass an explicit path or directory containing .gitslice/config.yaml, .gitslice/workflows/*.yaml, .gitslice/automations/*.yaml, or .gitslice/slices/<slice>.yaml.")
 	}
 
 	sort.Slice(found, func(i, j int) bool {
@@ -739,7 +739,8 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 		return
 	}
 	scriptBaseDir := filepath.Dir(absPath)
-	if gitslicecfg.IsAutomationSplitPath(absPath) {
+	slashPath := filepath.ToSlash(absPath)
+	if gitslicecfg.IsAutomationSplitPath(slashPath) || gitslicecfg.IsWorkflowPath(slashPath) {
 		scriptBaseDir = filepath.Dir(scriptBaseDir)
 	}
 

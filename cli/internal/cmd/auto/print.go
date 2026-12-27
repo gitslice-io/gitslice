@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"gitslice.io/gitslice/cli/clibase"
@@ -62,33 +63,106 @@ type AutomationStepOutput struct {
 	Checks    []string              `json:"checks,omitempty"`
 }
 
+type AutomationFilterOutput struct {
+	Labels     []string `json:"labels,omitempty"`
+	Slices     []string `json:"slices,omitempty"`
+	ActorRoles []string `json:"actor_roles,omitempty"`
+}
+
+type AutomationScheduleOutput struct {
+	Cron        string `json:"cron,omitempty"`
+	Timezone    string `json:"timezone,omitempty"`
+	NextFireAt  string `json:"next_fire_at,omitempty"`
+	LastFiredAt string `json:"last_fired_at,omitempty"`
+}
+
+type AutomationRunSummaryOutput struct {
+	ID              string `json:"id"`
+	Status          string `json:"status"`
+	EventKind       string `json:"event_kind,omitempty"`
+	Action          string `json:"action,omitempty"`
+	Changeset       string `json:"changeset,omitempty"`
+	CommitID        string `json:"commit_id,omitempty"`
+	TriggeredBy     string `json:"triggered_by,omitempty"`
+	TriggeredByKind string `json:"triggered_by_kind,omitempty"`
+	Error           string `json:"error,omitempty"`
+	CreatedAt       string `json:"created_at,omitempty"`
+	StartedAt       string `json:"started_at,omitempty"`
+	FinishedAt      string `json:"finished_at,omitempty"`
+	IsPreview       bool   `json:"is_preview,omitempty"`
+	WebURL          string `json:"web_url,omitempty"`
+}
+
+type AutomationProblemOutput struct {
+	Folder  string `json:"folder,omitempty"`
+	File    string `json:"file"`
+	Name    string `json:"name,omitempty"`
+	Message string `json:"message"`
+}
+
+type AutomationListOutput struct {
+	Scope               string                    `json:"scope,omitempty"`
+	Account             string                    `json:"account,omitempty"`
+	Slice               string                    `json:"slice,omitempty"`
+	Folder              string                    `json:"folder,omitempty"`
+	Commit              string                    `json:"commit,omitempty"`
+	SourceRef           string                    `json:"source_ref,omitempty"`
+	ProjectionCommitID  string                    `json:"projection_commit_id,omitempty"`
+	ProjectionStatus    string                    `json:"projection_status,omitempty"`
+	ProjectionUpdatedAt string                    `json:"projection_updated_at,omitempty"`
+	NextCursor          string                    `json:"next_cursor,omitempty"`
+	Automations         []AutomationOutput        `json:"automations"`
+	Problems            []AutomationProblemOutput `json:"problems"`
+}
+
 type AutomationOutput struct {
-	ID             string                  `json:"id"`
-	Folder         string                  `json:"folder"`
-	Description    string                  `json:"description,omitempty"`
-	On             []string                `json:"on"`
-	Paths          []string                `json:"paths,omitempty"`
-	Changes        []string                `json:"changes,omitempty"`
-	Action         string                  `json:"action"`
-	Worker         string                  `json:"worker,omitempty"`
-	URL            string                  `json:"url,omitempty"`
-	Bash           *AutomationBashOutput   `json:"bash,omitempty"`
-	Uses           *AutomationUsesOutput   `json:"uses,omitempty"`
-	Steps          []AutomationStepOutput  `json:"steps,omitempty"`
-	Egress         string                  `json:"egress,omitempty"`
-	Checks         []string                `json:"checks,omitempty"`
-	Secrets        []string                `json:"secrets,omitempty"`
-	SecretBindings map[string]string       `json:"secret_bindings,omitempty"`
-	Reveal         []string                `json:"reveal,omitempty"`
-	Network        []string                `json:"network,omitempty"`
-	Inputs         []AutomationInputOutput `json:"inputs,omitempty"`
-	Manual         *AutomationManualOutput `json:"manual,omitempty"`
-	Concurrency    string                  `json:"concurrency"`
+	ID               string                      `json:"id"`
+	Folder           string                      `json:"folder"`
+	SourceOrigin     string                      `json:"source_origin,omitempty"`
+	ConfigFile       string                      `json:"config_file,omitempty"`
+	DisplayName      string                      `json:"display_name,omitempty"`
+	Description      string                      `json:"description,omitempty"`
+	TargetSlice      string                      `json:"target_slice,omitempty"`
+	TargetSliceID    string                      `json:"target_slice_id,omitempty"`
+	BindingStatus    string                      `json:"binding_status,omitempty"`
+	InheritedFrom    string                      `json:"inherited_from,omitempty"`
+	Enabled          *bool                       `json:"enabled,omitempty"`
+	Required         bool                        `json:"required,omitempty"`
+	RunsOn           []string                    `json:"runs_on,omitempty"`
+	Filter           *AutomationFilterOutput     `json:"filter,omitempty"`
+	Schedule         *AutomationScheduleOutput   `json:"schedule,omitempty"`
+	LastRun          *AutomationRunSummaryOutput `json:"last_run,omitempty"`
+	HasInputs        bool                        `json:"has_inputs,omitempty"`
+	DefinitionCommit string                      `json:"definition_commit,omitempty"`
+	On               []string                    `json:"on"`
+	Paths            []string                    `json:"paths,omitempty"`
+	Changes          []string                    `json:"changes,omitempty"`
+	Action           string                      `json:"action"`
+	Worker           string                      `json:"worker,omitempty"`
+	URL              string                      `json:"url,omitempty"`
+	Bash             *AutomationBashOutput       `json:"bash,omitempty"`
+	Uses             *AutomationUsesOutput       `json:"uses,omitempty"`
+	Steps            []AutomationStepOutput      `json:"steps,omitempty"`
+	Egress           string                      `json:"egress,omitempty"`
+	Checks           []string                    `json:"checks,omitempty"`
+	Secrets          []string                    `json:"secrets,omitempty"`
+	SecretBindings   map[string]string           `json:"secret_bindings,omitempty"`
+	Reveal           []string                    `json:"reveal,omitempty"`
+	Network          []string                    `json:"network,omitempty"`
+	Inputs           []AutomationInputOutput     `json:"inputs,omitempty"`
+	Manual           *AutomationManualOutput     `json:"manual,omitempty"`
+	Concurrency      string                      `json:"concurrency"`
 }
 
 func automationDefToOutput(t *corev1.AutomationDefinition) AutomationOutput {
 	out := AutomationOutput{
-		ID: t.GetId(), Folder: t.GetFolder(), Description: t.GetDescription(),
+		ID: t.GetId(), Folder: t.GetFolder(),
+		SourceOrigin: t.GetSourceOrigin(), ConfigFile: t.GetConfigFile(),
+		DisplayName: t.GetDisplayName(), Description: t.GetDescription(),
+		TargetSlice: t.GetTargetSlice(), TargetSliceID: t.GetTargetSliceId(),
+		BindingStatus: t.GetBindingStatus(), InheritedFrom: t.GetInheritedFrom(),
+		Required: t.GetRequired(), RunsOn: append([]string(nil), t.GetRunsOn()...),
+		HasInputs: t.GetHasInputs(), DefinitionCommit: t.GetDefinitionCommit(),
 		On: append([]string(nil), t.GetOn()...), Paths: append([]string(nil), t.GetPaths()...),
 		Changes: append([]string(nil), t.GetChanges()...), Action: t.GetAction(),
 		Worker: t.GetWorker(), URL: t.GetHttpUrl(), Egress: t.GetEgress(),
@@ -96,6 +170,43 @@ func automationDefToOutput(t *corev1.AutomationDefinition) AutomationOutput {
 		SecretBindings: t.GetSecretBindings(),
 		Reveal:         append([]string(nil), t.GetReveal()...), Network: append([]string(nil), t.GetNetwork()...),
 		Concurrency: t.GetConcurrency(),
+	}
+	if t != nil && t.Enabled != nil {
+		v := *t.Enabled
+		out.Enabled = &v
+	}
+	if f := t.GetFilter(); f != nil && (len(f.GetLabels()) > 0 || len(f.GetSlices()) > 0 || len(f.GetActorRoles()) > 0) {
+		out.Filter = &AutomationFilterOutput{
+			Labels:     append([]string(nil), f.GetLabels()...),
+			Slices:     append([]string(nil), f.GetSlices()...),
+			ActorRoles: append([]string(nil), f.GetActorRoles()...),
+		}
+	}
+	if sc := t.GetSchedule(); sc != nil && (sc.GetCron() != "" || sc.GetTimezone() != "" || sc.GetNextFireAt() != "" || sc.GetLastFiredAt() != "") {
+		out.Schedule = &AutomationScheduleOutput{
+			Cron:        sc.GetCron(),
+			Timezone:    sc.GetTimezone(),
+			NextFireAt:  sc.GetNextFireAt(),
+			LastFiredAt: sc.GetLastFiredAt(),
+		}
+	}
+	if lr := t.GetLastRun(); lr != nil && (lr.GetId() != "" || lr.GetStatus() != "") {
+		out.LastRun = &AutomationRunSummaryOutput{
+			ID:              lr.GetId(),
+			Status:          lr.GetStatus(),
+			EventKind:       lr.GetEventKind(),
+			Action:          lr.GetAction(),
+			Changeset:       model.ShortChangesetID(lr.GetChangesetId()),
+			CommitID:        lr.GetCommitId(),
+			TriggeredBy:     lr.GetTriggeredBy(),
+			TriggeredByKind: lr.GetTriggeredByKind(),
+			Error:           lr.GetError(),
+			CreatedAt:       lr.GetCreatedAt(),
+			StartedAt:       lr.GetStartedAt(),
+			FinishedAt:      lr.GetFinishedAt(),
+			IsPreview:       lr.GetIsPreview(),
+			WebURL:          runWebURL(lr.GetId()),
+		}
 	}
 	if b := t.GetBash(); b != nil {
 		out.Bash = &AutomationBashOutput{
@@ -166,6 +277,161 @@ func automationActionSummary(t AutomationOutput) string {
 		return strings.Join(parts, " ")
 	default:
 		return t.Worker
+	}
+}
+
+func formatRelativeAge(ts string, now time.Time) string {
+	ts = strings.TrimSpace(ts)
+	if ts == "" {
+		return ""
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return ""
+	}
+	d := now.Sub(parsed)
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Second:
+		return "just now"
+	case d < time.Minute:
+		return fmt.Sprintf("%ds ago", int64(d/time.Second))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int64(d/time.Minute))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh ago", int64(d/time.Hour))
+	default:
+		return fmt.Sprintf("%dd ago", int64(d/(24*time.Hour)))
+	}
+}
+
+func formatAutomationTriggers(t AutomationOutput) string {
+	schedExpr := ""
+	if t.Schedule != nil && strings.TrimSpace(t.Schedule.Cron) != "" {
+		schedExpr = strings.TrimSpace(t.Schedule.Cron)
+		if tz := strings.TrimSpace(t.Schedule.Timezone); tz != "" && !strings.EqualFold(tz, "UTC") {
+			schedExpr += " " + tz
+		}
+	}
+	var parts []string
+	sawSchedule := false
+	for _, trig := range t.On {
+		trig = strings.TrimSpace(trig)
+		if trig == "" {
+			continue
+		}
+		if strings.EqualFold(trig, "schedule") {
+			sawSchedule = true
+			if schedExpr != "" {
+				parts = append(parts, "schedule ("+schedExpr+")")
+			} else {
+				parts = append(parts, "schedule")
+			}
+			continue
+		}
+		parts = append(parts, trig)
+	}
+	if !sawSchedule && schedExpr != "" {
+		parts = append(parts, "schedule ("+schedExpr+")")
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatAutomationLastRun(lr *AutomationRunSummaryOutput, now time.Time) string {
+	if lr == nil || strings.TrimSpace(lr.Status) == "" {
+		return "-"
+	}
+	status := strings.TrimSpace(lr.Status)
+	ts := clibase.FirstNonEmpty(lr.FinishedAt, lr.StartedAt, lr.CreatedAt)
+	if age := formatRelativeAge(ts, now); age != "" {
+		return status + " " + age
+	}
+	return status
+}
+
+func formatAutomationLocation(t AutomationOutput) string {
+	if inh := strings.TrimSpace(t.InheritedFrom); inh != "" {
+		loc := "inherited from " + clibase.FormatDepotPath(inh)
+		if sl := strings.TrimSpace(t.TargetSlice); sl != "" {
+			loc += " (" + sl + ")"
+		}
+		return loc
+	}
+	folder := ""
+	if f := strings.TrimSpace(t.Folder); f != "" {
+		folder = clibase.FormatDepotPath(f)
+	}
+	sl := strings.TrimSpace(t.TargetSlice)
+	switch {
+	case folder != "" && sl != "":
+		return folder + " (" + sl + ")"
+	case sl != "":
+		return sl
+	case folder != "":
+		return folder
+	default:
+		return "-"
+	}
+}
+
+func formatAutomationDescription(t AutomationOutput) string {
+	if desc := oneLineSummary(t.Description); desc != "" {
+		return desc
+	}
+	if dn := oneLineSummary(t.DisplayName); dn != "" && dn != t.ID {
+		return dn
+	}
+	summary := strings.TrimSpace(t.Action + " " + automationActionSummary(t))
+	if summary != "" {
+		return summary
+	}
+	return "-"
+}
+
+func printAutomationListTable(app clibase.App, out []AutomationOutput, now time.Time) {
+	tw := tabwriter.NewWriter(app.Stdout(), 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tTRIGGERS / SCHEDULE\tLAST RUN\tFOLDER / SLICE\tDESCRIPTION")
+	for _, t := range out {
+		id := t.ID
+		if t.Enabled != nil && !*t.Enabled {
+			id += " [disabled]"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
+			id,
+			formatAutomationTriggers(t),
+			formatAutomationLastRun(t.LastRun, now),
+			formatAutomationLocation(t),
+			formatAutomationDescription(t),
+		)
+	}
+	_ = tw.Flush()
+}
+
+func printFolderAutomationList(app clibase.App, out []AutomationOutput) {
+	for _, t := range out {
+		id := t.ID
+		if t.Enabled != nil && !*t.Enabled {
+			id += " [disabled]"
+		}
+		line := fmt.Sprintf("%s\ton %s\t%s %s", id, strings.Join(t.On, ","), t.Action, automationActionSummary(t))
+		if len(t.Paths) > 0 {
+			line += "\tpaths " + strings.Join(t.Paths, ",")
+		}
+		if t.Action != "check" && len(t.Checks) > 0 {
+			line += "\tchecks " + strings.Join(t.Checks, ",")
+		}
+		if t.Schedule != nil && strings.TrimSpace(t.Schedule.Cron) != "" {
+			line += "\tschedule " + strings.TrimSpace(t.Schedule.Cron)
+		}
+		if inh := strings.TrimSpace(t.InheritedFrom); inh != "" {
+			line += "\tinherited from " + clibase.FormatDepotPath(inh)
+		}
+		fmt.Fprintln(app.Stdout(), line)
 	}
 }
 

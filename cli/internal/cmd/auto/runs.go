@@ -5,11 +5,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 
 	"gitslice.io/gitslice/cli/clibase"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 var runsWatchEmptyGrace = 10 * time.Second
@@ -33,14 +36,32 @@ func formatAutomationRunLine(run AutomationRunOutput) string {
 func listFilteredAutomationRuns(
 	app clibase.App,
 	s clibase.Session,
-	account, automation, changeset, eventKind string,
+	account, automation, changeset, eventKind, rawFolder, status string,
 	limit int,
 ) ([]*corev1.AutomationRun, error) {
+	eventKind = strings.TrimSpace(eventKind)
+	status = strings.ToLower(strings.TrimSpace(status))
+	rawFolder = strings.TrimSpace(rawFolder)
+
+	var folder string
+	if rawFolder != "" {
+		var err error
+		folder, err = automationFolder(app, rawFolder)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	reqLimit := int32(limit)
-	if eventKind != "" && reqLimit > 0 && reqLimit < 200 {
+	if (eventKind != "" || status != "" || folder != "") && reqLimit > 0 && reqLimit < 200 {
 		reqLimit = 200
 	}
-	req := &corev1.ListAutomationRunsRequest{Limit: reqLimit}
+	req := &corev1.ListAutomationRunsRequest{
+		Limit:     reqLimit,
+		Folder:    folder,
+		EventKind: eventKind,
+		Status:    status,
+	}
 	if changeset != "" {
 		id, err := fullAutomationChangesetID(s, changeset)
 		if err != nil {
@@ -53,8 +74,12 @@ func listFilteredAutomationRuns(
 			req.AutomationId = automation
 		}
 	} else {
+		acctInput := account
+		if strings.TrimSpace(acctInput) == "" && folder != "" {
+			acctInput = accountFromCanonicalPath(folder)
+		}
 		var err error
-		if req.Account, err = resolveAutomationAccount(app, s, account); err != nil {
+		if req.Account, err = resolveAutomationAccount(app, s, acctInput); err != nil {
 			return nil, err
 		}
 		req.AutomationId = automation
@@ -75,6 +100,12 @@ func listFilteredAutomationRuns(
 		if eventKind != "" && !strings.EqualFold(run.GetEventKind(), eventKind) {
 			continue
 		}
+		if status != "" && !strings.EqualFold(run.GetStatus(), status) {
+			continue
+		}
+		if folder != "" && run.GetFolder() != "" && !strings.EqualFold(run.GetFolder(), folder) {
+			continue
+		}
 		filtered = append(filtered, run)
 		if limit > 0 && len(filtered) >= limit {
 			break
@@ -83,17 +114,19 @@ func listFilteredAutomationRuns(
 	return filtered, nil
 }
 
-func runRuns(app clibase.App, ctx context.Context, opts clibase.Options, account, automation, changeset, eventKind string, limit int, watch bool, timeout time.Duration) error {
+func runRuns(app clibase.App, ctx context.Context, opts clibase.Options, account, automation, changeset, eventKind, folder, status string, limit int, watch bool, timeout time.Duration) error {
 	if limit < 1 || limit > 200 {
 		return clibase.UserError("invalid_argument", fmt.Sprintf("invalid --limit %d (must be between 1 and 200)", limit), "Pass a value between 1 and 200.")
 	}
 	automation = strings.TrimSpace(automation)
 	eventKind = strings.TrimSpace(eventKind)
+	folder = strings.TrimSpace(folder)
+	status = strings.TrimSpace(status)
 	if !watch {
 		var filtered []*corev1.AutomationRun
 		if err := app.WithSession(ctx, func(s clibase.Session) error {
 			var err error
-			filtered, err = listFilteredAutomationRuns(app, s, account, automation, changeset, eventKind, limit)
+			filtered, err = listFilteredAutomationRuns(app, s, account, automation, changeset, eventKind, folder, status, limit)
 			return err
 		}); err != nil {
 			return err
@@ -130,7 +163,7 @@ func runRuns(app clibase.App, ctx context.Context, opts clibase.Options, account
 	var finalRuns []*corev1.AutomationRun
 	err := app.WithSession(watchCtx, func(s clibase.Session) error {
 		for {
-			filtered, err := listFilteredAutomationRuns(app, s, account, automation, changeset, eventKind, limit)
+			filtered, err := listFilteredAutomationRuns(app, s, account, automation, changeset, eventKind, folder, status, limit)
 			if err != nil {
 				return err
 			}
@@ -276,7 +309,13 @@ func runRun(app clibase.App, ctx context.Context, opts clibase.Options, account,
 			}
 		}
 		run, err = s.Automation().RunAutomation(s.Ctx(), req)
-		return WrapError(err)
+		if err != nil {
+			if grpcstatus.Code(err) == codes.NotFound && fromChangeset == "" {
+				return enrichAutomationNotFoundError(s, account, triggerID, ref, err)
+			}
+			return WrapError(err)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
@@ -387,7 +426,7 @@ func runCancelBulk(app clibase.App, ctx context.Context, opts clibase.Options, c
 	var canceled []*corev1.AutomationRun
 	var skipped []string
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
-		runs, err := listFilteredAutomationRuns(app, s, "", automation, changeset, "", 200)
+		runs, err := listFilteredAutomationRuns(app, s, "", automation, changeset, "", "", "", 200)
 		if err != nil {
 			return err
 		}
@@ -444,4 +483,193 @@ func runCancelBulk(app clibase.App, ctx context.Context, opts clibase.Options, c
 		fmt.Fprintf(app.Stderr(), "skipped: %s\n", s)
 	}
 	return nil
+}
+
+const maxNotFoundSuggestions = 5
+
+func enrichAutomationNotFoundError(s clibase.Session, account, requestedID, ref string, origErr error) error {
+	msg := strings.TrimSpace(grpcstatus.Convert(origErr).Message())
+	if msg == "" {
+		msg = fmt.Sprintf("automation %q not found", requestedID)
+	}
+	hasManual := true
+	lookupCtx, cancel := context.WithTimeout(s.Ctx(), 3*time.Second)
+	defer cancel()
+	resp, lerr := s.Automation().ListAutomations(lookupCtx, &corev1.ListAutomationsRequest{
+		Scope:     "account_catalog",
+		Account:   account,
+		Ref:       ref,
+		HasManual: &hasManual,
+		PageSize:  200,
+	})
+	var hint string
+	if lerr == nil && resp != nil {
+		if suggestions := suggestClosestAutomationIDs(requestedID, resp.GetAutomations(), maxNotFoundSuggestions); len(suggestions) > 0 {
+			hint = fmt.Sprintf("Did you mean: %s? Run gs auto ls --manual to list all runnable workflows.", strings.Join(suggestions, ", "))
+		}
+	}
+	if hint == "" {
+		hint = "Run gs auto ls --manual to list runnable workflows in this account."
+	}
+	return clibase.Error{
+		Code:    "not_found",
+		Message: msg,
+		Hint:    hint,
+		Cause:   origErr,
+	}
+}
+
+func suggestClosestAutomationIDs(requested string, defs []*corev1.AutomationDefinition, max int) []string {
+	if max <= 0 || len(defs) == 0 {
+		return nil
+	}
+	q := strings.ToLower(strings.Trim(strings.TrimSpace(requested), "/"))
+	if q == "" {
+		return nil
+	}
+	qBase := lastAutomationSegment(q)
+	qTokens := splitAutomationTokens(q)
+
+	type scoredCandidate struct {
+		id    string
+		tier  int
+		dist  int
+		fullD int
+	}
+	seen := make(map[string]bool, len(defs))
+	var matches []scoredCandidate
+	for _, def := range defs {
+		id := strings.TrimSpace(def.GetId())
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		idLow := strings.ToLower(id)
+		baseLow := lastAutomationSegment(idLow)
+		dFull := editDistance(q, idLow)
+		dBase := editDistance(q, baseLow)
+		if qBase != q {
+			if db := editDistance(qBase, baseLow); db < dBase {
+				dBase = db
+			}
+		}
+		dMin := dFull
+		if dBase < dMin {
+			dMin = dBase
+		}
+
+		tier := -1
+		switch {
+		case baseLow == q || baseLow == qBase && qBase != "":
+			tier = 0
+		case strings.HasPrefix(idLow, q) || strings.HasPrefix(baseLow, q):
+			tier = 1
+		case strings.Contains(idLow, q) || (len(baseLow) >= 3 && strings.Contains(q, baseLow)):
+			tier = 2
+		case hasSharedAutomationToken(qTokens, splitAutomationTokens(idLow)):
+			tier = 3
+		default:
+			maxLen := len(q)
+			if len(baseLow) > maxLen {
+				maxLen = len(baseLow)
+			}
+			threshold := maxLen / 2
+			if threshold < 3 {
+				threshold = 3
+			}
+			if dMin <= threshold {
+				tier = 4
+			}
+		}
+		if tier >= 0 {
+			matches = append(matches, scoredCandidate{id: id, tier: tier, dist: dMin, fullD: dFull})
+		}
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].tier != matches[j].tier {
+			return matches[i].tier < matches[j].tier
+		}
+		if matches[i].dist != matches[j].dist {
+			return matches[i].dist < matches[j].dist
+		}
+		if matches[i].fullD != matches[j].fullD {
+			return matches[i].fullD < matches[j].fullD
+		}
+		return matches[i].id < matches[j].id
+	})
+	if len(matches) > max {
+		matches = matches[:max]
+	}
+	out := make([]string, len(matches))
+	for i, m := range matches {
+		out[i] = m.id
+	}
+	return out
+}
+
+func lastAutomationSegment(s string) string {
+	if i := strings.LastIndex(s, "/"); i >= 0 {
+		return s[i+1:]
+	}
+	return s
+}
+
+func splitAutomationTokens(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool {
+		return r == '/' || r == '-' || r == '_' || r == '.' || r == ' '
+	})
+}
+
+func hasSharedAutomationToken(a, b []string) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	set := make(map[string]bool, len(a))
+	for _, tok := range a {
+		if len(tok) >= 2 {
+			set[tok] = true
+		}
+	}
+	for _, tok := range b {
+		if len(tok) >= 2 && set[tok] {
+			return true
+		}
+	}
+	return false
+}
+
+func editDistance(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if len(a) == 0 {
+		return len(b)
+	}
+	if len(b) == 0 {
+		return len(a)
+	}
+	prev := make([]int, len(b)+1)
+	curr := make([]int, len(b)+1)
+	for j := 0; j <= len(b); j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		curr[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			m := prev[j] + 1
+			if ins := curr[j-1] + 1; ins < m {
+				m = ins
+			}
+			if sub := prev[j-1] + cost; sub < m {
+				m = sub
+			}
+			curr[j] = m
+		}
+		prev, curr = curr, prev
+	}
+	return prev[len(b)]
 }

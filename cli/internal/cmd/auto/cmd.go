@@ -129,42 +129,62 @@ func resolveLocalChangesetID(app clibase.App, requestedID string) (string, error
 	return state.CurrentChangesetID, nil
 }
 
-// NewCommand builds `gs auto` (aliases: `automation`, `automations`) and its subcommands.
+// NewCommand builds `gs auto` (aliases: `automation`, `automations`, `workflow`, `workflows`) and its subcommands.
 func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
 	autoCmd := &cobra.Command{
 		Use:     "auto",
-		Aliases: []string{"automation", "automations"},
-		Short:   "Show folder automations and their runs; run manual automations, inspect logs, rerun, and allow secrets",
-		Long: "Automations and checks are defined in <folder>/.gitslice/config.yaml (or split <folder>/.gitslice/automations/*.yaml,\n" +
-			"with legacy .gitslice/automations.yaml fallback) and run on folder events or manually: CI checks in containers,\n" +
-			"self-hosted bash runners, Cloudflare Containers, JS workers, webhooks, templates, and pipelines. See gs help automations.",
+		Aliases: []string{"automation", "automations", "workflow", "workflows"},
+		Short:   "Show folder automations/workflows and their runs; run manual workflows, inspect logs, rerun, and allow secrets",
+		Long: "Automations, workflows, and checks are defined in <folder>/.gitslice/config.yaml, standalone\n" +
+			"<folder>/.gitslice/workflows/*.yaml, or split <folder>/.gitslice/automations/*.yaml and run on\n" +
+			"folder events, schedules, or manually: CI checks in containers, self-hosted bash runners,\n" +
+			"Cloudflare Containers, JS workers, webhooks, templates, and pipelines. See gs help automations.",
 		RunE: clibase.RequireSubcommand("auto"),
 	}
 	clibase.MarkSchemaGroup(autoCmd)
 
-	var lsRef string
+	var lsOpts ListOptions
 	lsCmd := &cobra.Command{
 		Use:     "ls [folder]",
 		Aliases: []string{"list"},
-		Short:   "List the automations that apply at a folder (default: the current one)",
-		Args:    clibase.MaxArgs(1, "gs auto ls [folder] [--ref <ref>]"),
+		Short:   "List workflows and automations for a folder, slice, or account catalog",
+		Long: "List workflows and automations.\n\n" +
+			"Inside a workspace with no catalog flags, lists the definitions applying at the current\n" +
+			"folder (including inherited ancestor checks). Outside a workspace, or when --all, --account,\n" +
+			"--slice, --on, --scheduled, --manual, --checks, or --search is given, queries the account\n" +
+			"workflow catalog.",
+		Args: clibase.MaxArgs(1, "gs auto ls [folder] [--all] [--account <acct>] [--slice <account/slice>] [--on <trigger>] [--scheduled] [--manual] [--checks] [--search <text>] [--include-disabled] [--limit <n>] [--ref <ref>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			folder := ""
 			if len(args) == 1 {
 				folder = args[0]
 			}
-			return runList(app, cmd.Context(), *opts, folder, lsRef)
+			if cmd.Flags().Changed("limit") && (lsOpts.Limit < 1 || lsOpts.Limit > 200) {
+				return clibase.UserError("invalid_argument", fmt.Sprintf("invalid --limit %d (must be between 1 and 200)", lsOpts.Limit), "Pass a value between 1 and 200.")
+			}
+			return runList(app, cmd.Context(), *opts, folder, lsOpts)
 		},
 	}
-	lsCmd.Flags().StringVar(&lsRef, "ref", "", "read the definitions at this ref (default: the account's target ref)")
+	lsCmd.Flags().StringVar(&lsOpts.Ref, "ref", "", "read the definitions at this ref (default: the account's target ref)")
+	lsCmd.Flags().BoolVar(&lsOpts.All, "all", false, "list all workflows across the account catalog")
+	lsCmd.Flags().StringVar(&lsOpts.Account, "account", "", "account slug for catalog listing (default: workspace account, else active account)")
+	lsCmd.Flags().StringVar(&lsOpts.Slice, "slice", "", "list workflows related to or targeting this slice (account/slice or slice slug)")
+	lsCmd.Flags().StringVar(&lsOpts.On, "on", "", "filter by trigger event kind (e.g. manual, schedule, push, changeset.created, webhook)")
+	lsCmd.Flags().BoolVar(&lsOpts.Scheduled, "scheduled", false, "filter to scheduled workflows")
+	lsCmd.Flags().BoolVar(&lsOpts.Manual, "manual", false, "filter to manually runnable workflows")
+	lsCmd.Flags().BoolVar(&lsOpts.Checks, "checks", false, "filter to workflows that produce CI checks")
+	lsCmd.Flags().StringVar(&lsOpts.Search, "search", "", "case-insensitive substring search across id, display name, description, and folder")
+	lsCmd.Flags().BoolVar(&lsOpts.IncludeDisabled, "include-disabled", false, "include disabled workflows (enabled: false)")
+	lsCmd.Flags().IntVar(&lsOpts.Limit, "limit", 0, "maximum number of workflows to return (1-200)")
+	clibase.WithSchemaOutput[AutomationListOutput](lsCmd)
 
-	var runsAccount, runsAuto, runsChangeset, runsEvent, runsTimeout string
+	var runsAccount, runsAuto, runsChangeset, runsEvent, runsFolder, runsStatus, runsTimeout string
 	var runsLimit int
 	var runsWatch bool
 	runsCmd := &cobra.Command{
 		Use:   "runs",
 		Short: "List automation runs of a changeset, an automation or an account, newest first",
-		Args:  clibase.NoArgs("gs auto runs [--changeset <id>] [--automation <id>] [--event <kind>] [--account <account>] [--limit n] [--watch] [--timeout 15m]"),
+		Args:  clibase.NoArgs("gs auto runs [--changeset <id>] [--automation <id>] [--event <kind>] [--folder <path>] [--status <status>] [--account <account>] [--limit n] [--watch] [--timeout 15m]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var timeout time.Duration
 			if runsWatch || cmd.Flags().Changed("timeout") {
@@ -175,12 +195,14 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 				}
 				runsWatch = true
 			}
-			return runRuns(app, cmd.Context(), *opts, runsAccount, runsAuto, runsChangeset, runsEvent, runsLimit, runsWatch, timeout)
+			return runRuns(app, cmd.Context(), *opts, runsAccount, runsAuto, runsChangeset, runsEvent, runsFolder, runsStatus, runsLimit, runsWatch, timeout)
 		},
 	}
 	runsCmd.Flags().StringVar(&runsChangeset, "changeset", "", "runs about this changeset")
 	runsCmd.Flags().StringVar(&runsAuto, "automation", "", "runs of this automation id, such as services/billing/deploy")
 	runsCmd.Flags().StringVar(&runsEvent, "event", "", "filter runs by event kind, such as push or changeset.created")
+	runsCmd.Flags().StringVar(&runsFolder, "folder", "", "filter runs by canonical or workspace folder, such as //acme/ops")
+	runsCmd.Flags().StringVar(&runsStatus, "status", "", "filter runs by status (queued, running, waiting, succeeded, failed, errored, canceled, timed_out)")
 	runsCmd.Flags().StringVar(&runsAccount, "account", "", "the account (default: the workspace's account, else your active account)")
 	runsCmd.Flags().IntVar(&runsLimit, "limit", 20, "how many runs")
 	runsCmd.Flags().BoolVarP(&runsWatch, "watch", "w", false, "poll until all matching runs finish and exit non-zero if any fail")
@@ -418,10 +440,11 @@ Before an automation lands, try it in one of two ways:
 	validateCmd := &cobra.Command{
 		Use:     "validate [path...]",
 		Aliases: []string{"lint"},
-		Short:   "Validate .gitslice/config.yaml and .gitslice/automations/*.yaml locally and against the connected server",
-		Long: "Validate automation and check definitions in .gitslice/config.yaml, .gitslice/automations/*.yaml,\n" +
-			"or legacy .gitslice/automations.yaml (default: all automation config files in the current folder\n" +
-			"or workspace) for YAML syntax, action/step rules, script paths, and server compatibility.",
+		Short:   "Validate .gitslice/config.yaml, .gitslice/workflows/*.yaml, and .gitslice/automations/*.yaml",
+		Long: "Validate automation, workflow, and check definitions in .gitslice/config.yaml,\n" +
+			".gitslice/workflows/*.yaml (and .yml), and .gitslice/automations/*.yaml (default: all\n" +
+			"automation/workflow config files in the current folder or workspace) for YAML syntax,\n" +
+			"action/step rules, script paths, and server compatibility.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runValidate(app, deps, cmd.Context(), *opts, args, validateOffline || validateLocal, validateStrictServer, validateSeverity)
