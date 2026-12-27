@@ -321,21 +321,23 @@ func TestInstallServiceAgentSandboxOptions(t *testing.T) {
 
 	var printed bytes.Buffer
 	opts := InstallOptions{
-		Name:             "agent-box",
-		Account:          "acme",
-		AgentHarnesses:   []string{"claude,codex"},
-		AgentSandbox:     "container",
-		AgentRuntime:     "container",
-		AgentImage:       "ghcr.io/acme/agent:v1",
-		AgentPassEnv:     []string{"GITHUB_TOKEN,NPM_TOKEN"},
-		AgentEgressAllow: []string{"registry.npmjs.org,*.github.com"},
-		AgentProxy:       false,
-		AgentProxySet:    true,
-		AgentMemory:      "8g",
-		AgentCPUs:        "4",
-		Print:            true,
+		Name:                    "agent-box",
+		Account:                 "acme",
+		AgentHarnesses:          []string{"claude,codex"},
+		AgentSandbox:            "container",
+		AgentRuntime:            "container",
+		AgentImage:              "ghcr.io/acme/agent:v1",
+		AgentPassEnv:            []string{"GITHUB_TOKEN,NPM_TOKEN"},
+		AgentEgressAllow:        []string{"registry.npmjs.org,*.github.com"},
+		AgentProxy:              false,
+		AgentProxySet:           true,
+		AgentMemory:             "8g",
+		AgentCPUs:               "4",
+		AgentSkipPermissions:    true,
+		AgentSkipPermissionsSet: true,
+		Print:                   true,
 	}
-	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin", "GITSLICE_AGENT_PROXY=true"}), home, home, opts, true, &printed); err != nil {
+	if err := InstallService(context.Background(), makeProbes([]string{"PATH=/usr/bin", "GITSLICE_AGENT_PROXY=true", "GITSLICE_AGENT_SKIP_PERMISSIONS=false"}), home, home, opts, true, &printed); err != nil {
 		t.Fatalf("InstallService(agent sandbox) error = %v", err)
 	}
 	unit := printed.String()
@@ -352,6 +354,7 @@ func TestInstallServiceAgentSandboxOptions(t *testing.T) {
 		`--agent-proxy=false`,
 		`--agent-memory "8g"`,
 		`--agent-cpus "4"`,
+		`--agent-skip-permissions`,
 	} {
 		if !strings.Contains(unit, want) {
 			t.Fatalf("systemd unit missing %q:\n%s", want, unit)
@@ -359,6 +362,9 @@ func TestInstallServiceAgentSandboxOptions(t *testing.T) {
 	}
 	if strings.Contains(unit, "GITSLICE_AGENT_PROXY=") {
 		t.Fatalf("explicit --agent-proxy=false should clear GITSLICE_AGENT_PROXY env:\n%s", unit)
+	}
+	if strings.Contains(unit, "GITSLICE_AGENT_SKIP_PERMISSIONS=") {
+		t.Fatalf("explicit --agent-skip-permissions should clear GITSLICE_AGENT_SKIP_PERMISSIONS env:\n%s", unit)
 	}
 
 	// Explicit --agent-runtime auto clears caller-provided GITSLICE_AGENT_CONTAINER_RUNTIME.
@@ -383,6 +389,7 @@ func TestInstallServiceAgentSandboxOptions(t *testing.T) {
 		"--agent-proxy=false",
 		"--agent-memory 8g",
 		"--agent-cpus 4",
+		"--agent-skip-permissions",
 	} {
 		if !strings.Contains(formatted, want) {
 			t.Fatalf("FormatInstallCommand missing %q: %s", want, formatted)

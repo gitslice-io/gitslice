@@ -83,6 +83,7 @@ func newPollCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Co
 	var agentProxy bool
 	var agentMemory string
 	var agentCPUs string
+	var agentSkipPermissions bool
 	var pollInterval time.Duration
 	var once bool
 	var serverURL string
@@ -97,39 +98,42 @@ func newPollCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Co
 matching this runner's labels or identity. For normal runners, prefer the
 primary unified command:
   gs runner start --account <account> --label <label> [--agent-harness ...]`,
-		Args: clibase.NoArgs("gs runner poll --account <account> [--account <account>]... [--daemon-id <id>] [--label <label>]... [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--poll-interval 5s] [--once] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
+		Args: clibase.NoArgs("gs runner poll --account <account> [--account <account>]... [--daemon-id <id>] [--label <label>]... [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--agent-skip-permissions] [--poll-interval 5s] [--once] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			agentCfg, err := resolveAgentFlagConfig(agentFlagInput{
-				Harnesses:   agentHarnesses,
-				Cmd:         agentCmd,
-				Sandbox:     agentSandbox,
-				SandboxSet:  cmd.Flags().Changed("agent-sandbox"),
-				Runtime:     agentRuntime,
-				Image:       agentImage,
-				PassEnv:     agentPassEnv,
-				EgressAllow: agentEgressAllow,
-				Proxy:       agentProxy,
-				ProxySet:    cmd.Flags().Changed("agent-proxy"),
-				Memory:      agentMemory,
-				MemorySet:   cmd.Flags().Changed("agent-memory"),
-				CPUs:        agentCPUs,
-				CPUsSet:     cmd.Flags().Changed("agent-cpus"),
+				Harnesses:          agentHarnesses,
+				Cmd:                agentCmd,
+				Sandbox:            agentSandbox,
+				SandboxSet:         cmd.Flags().Changed("agent-sandbox"),
+				Runtime:            agentRuntime,
+				Image:              agentImage,
+				PassEnv:            agentPassEnv,
+				EgressAllow:        agentEgressAllow,
+				Proxy:              agentProxy,
+				ProxySet:           cmd.Flags().Changed("agent-proxy"),
+				Memory:             agentMemory,
+				MemorySet:          cmd.Flags().Changed("agent-memory"),
+				CPUs:               agentCPUs,
+				CPUsSet:            cmd.Flags().Changed("agent-cpus"),
+				SkipPermissions:    agentSkipPermissions,
+				SkipPermissionsSet: cmd.Flags().Changed("agent-skip-permissions"),
 			})
 			if err != nil {
 				return err
 			}
 			useProxy := agentCfg.Proxy
 			return runPoll(cmd.Context(), app, deps, *opts, accounts, daemonID, labels, pollInterval, once, serverURL, noAutoUpgrade, autoUpgradeInterval, cmd.Flags().Changed("auto-upgrade-interval"), pollAgentOptions{
-				Harnesses:    agentCfg.Harnesses,
-				CustomCmd:    agentCfg.CustomCmd,
-				Sandbox:      agentCfg.Sandbox,
-				AgentRuntime: agentCfg.AgentRuntime,
-				Image:        agentCfg.Image,
-				PassEnv:      agentCfg.PassEnv,
-				EgressAllow:  agentCfg.EgressAllow,
-				UseProxy:     &useProxy,
-				Memory:       agentCfg.Memory,
-				CPUs:         agentCfg.CPUs,
+				Harnesses:       agentCfg.Harnesses,
+				CustomCmd:       agentCfg.CustomCmd,
+				Sandbox:         agentCfg.Sandbox,
+				AgentRuntime:    agentCfg.AgentRuntime,
+				Image:           agentCfg.Image,
+				PassEnv:         agentCfg.PassEnv,
+				EgressAllow:     agentCfg.EgressAllow,
+				UseProxy:        &useProxy,
+				Memory:          agentCfg.Memory,
+				CPUs:            agentCfg.CPUs,
+				SkipPermissions: agentCfg.SkipPermissions,
 			})
 		},
 	}
@@ -146,6 +150,7 @@ primary unified command:
 	cmd.Flags().BoolVar(&agentProxy, "agent-proxy", true, "enable host-side credential-injecting & egress-allowlist proxy in --agent-sandbox container mode (env GITSLICE_AGENT_PROXY)")
 	cmd.Flags().StringVar(&agentMemory, "agent-memory", runnerd.DefaultAgentMemory, "memory limit for sandboxed container agents (env GITSLICE_AGENT_MEMORY)")
 	cmd.Flags().StringVar(&agentCPUs, "agent-cpus", runnerd.DefaultAgentCPUs, "CPU limit for sandboxed container agents (env GITSLICE_AGENT_CPUS)")
+	cmd.Flags().BoolVar(&agentSkipPermissions, "agent-skip-permissions", false, "pass harness-native permission bypass flags (e.g. agy --dangerously-skip-permissions) for headless host agent runs (env GITSLICE_AGENT_SKIP_PERMISSIONS)")
 	cmd.Flags().DurationVar(&pollInterval, "poll-interval", 5*time.Second, "poll interval when no job is queued")
 	cmd.Flags().BoolVar(&once, "once", false, "claim and run at most one job, then exit")
 	cmd.Flags().StringVar(&serverURL, "server-url", "", "override HTTP(S) base URL (defaults to signed-in server)")

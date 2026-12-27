@@ -1317,6 +1317,7 @@ func TestAgentSandboxFlagsAndEnvResolution(t *testing.T) {
 		"agent-proxy",
 		"agent-memory",
 		"agent-cpus",
+		"agent-skip-permissions",
 	}
 	for _, subName := range []string{"start", "poll", "install"} {
 		sub, _, err := root.Find([]string{subName})
@@ -1340,6 +1341,7 @@ func TestAgentSandboxFlagsAndEnvResolution(t *testing.T) {
 	t.Setenv(runnerd.AgentProxyEnv, "false")
 	t.Setenv(runnerd.AgentMemoryEnv, "8g")
 	t.Setenv(runnerd.AgentCPUsEnv, "4")
+	t.Setenv(runnerd.AgentSkipPermissionsEnv, "true")
 
 	cfg, err := resolveAgentFlagConfig(agentFlagInput{
 		Sandbox: runnerd.AgentSandboxHost,
@@ -1362,28 +1364,30 @@ func TestAgentSandboxFlagsAndEnvResolution(t *testing.T) {
 	if !reflect.DeepEqual(cfg.EgressAllow, []string{"registry.npmjs.org", "*.github.com"}) {
 		t.Fatalf("EgressAllow = %v", cfg.EgressAllow)
 	}
-	if cfg.Proxy || cfg.Memory != "8g" || cfg.CPUs != "4" {
-		t.Fatalf("unexpected proxy/memory/cpus: %+v", cfg)
+	if cfg.Proxy || cfg.Memory != "8g" || cfg.CPUs != "4" || !cfg.SkipPermissions {
+		t.Fatalf("unexpected proxy/memory/cpus/skip-permissions: %+v", cfg)
 	}
 
 	// Explicit CLI flags override env vars.
 	cfgOverride, err := resolveAgentFlagConfig(agentFlagInput{
-		Harnesses:  []string{"opencode"},
-		Sandbox:    runnerd.AgentSandboxHost,
-		SandboxSet: true,
-		Runtime:    "docker",
-		Image:      "ghcr.io/acme/custom:v3",
-		Proxy:      true,
-		ProxySet:   true,
-		Memory:     "2g",
-		MemorySet:  true,
-		CPUs:       "1",
-		CPUsSet:    true,
+		Harnesses:          []string{"opencode"},
+		Sandbox:            runnerd.AgentSandboxHost,
+		SandboxSet:         true,
+		Runtime:            "docker",
+		Image:              "ghcr.io/acme/custom:v3",
+		Proxy:              true,
+		ProxySet:           true,
+		Memory:             "2g",
+		MemorySet:          true,
+		CPUs:               "1",
+		CPUsSet:            true,
+		SkipPermissions:    false,
+		SkipPermissionsSet: true,
 	})
 	if err != nil {
 		t.Fatalf("resolveAgentFlagConfig(override): %v", err)
 	}
-	if cfgOverride.Sandbox != runnerd.AgentSandboxHost || cfgOverride.AgentRuntime != "docker" || !cfgOverride.Proxy || cfgOverride.Memory != "2g" || cfgOverride.CPUs != "1" {
+	if cfgOverride.Sandbox != runnerd.AgentSandboxHost || cfgOverride.AgentRuntime != "docker" || !cfgOverride.Proxy || cfgOverride.Memory != "2g" || cfgOverride.CPUs != "1" || cfgOverride.SkipPermissions {
 		t.Fatalf("CLI override did not take precedence: %+v", cfgOverride)
 	}
 

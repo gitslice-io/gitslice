@@ -99,29 +99,31 @@ func MergeServiceProbes(override *ServiceProbes) ServiceProbes {
 }
 
 type InstallOptions struct {
-	Name             string
-	Account          string
-	Accounts         []string
-	Labels           []string
-	AgentHarnesses   []string
-	AgentCmd         string
-	AgentSandbox     string
-	AgentRuntime     string
-	AgentImage       string
-	AgentPassEnv     []string
-	AgentEgressAllow []string
-	AgentProxy       bool
-	AgentProxySet    bool
-	AgentMemory      string
-	AgentCPUs        string
-	PollInterval     time.Duration
-	Concurrency      int
-	ContainerRuntime string
-	EventsOnly       bool
-	DetachAfter      time.Duration
-	DetachSet        bool
-	NoAutoUpgrade    bool
-	Print            bool
+	Name                    string
+	Account                 string
+	Accounts                []string
+	Labels                  []string
+	AgentHarnesses          []string
+	AgentCmd                string
+	AgentSandbox            string
+	AgentRuntime            string
+	AgentImage              string
+	AgentPassEnv            []string
+	AgentEgressAllow        []string
+	AgentProxy              bool
+	AgentProxySet           bool
+	AgentMemory             string
+	AgentCPUs               string
+	AgentSkipPermissions    bool
+	AgentSkipPermissionsSet bool
+	PollInterval            time.Duration
+	Concurrency             int
+	ContainerRuntime        string
+	EventsOnly              bool
+	DetachAfter             time.Duration
+	DetachSet               bool
+	NoAutoUpgrade           bool
+	Print                   bool
 }
 
 // NormalizeRunnerAccounts merges an optional single account and a slice of
@@ -304,6 +306,12 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 	}
 	if agentCPUs != "" {
 		extraArgs = append(extraArgs, "--agent-cpus", agentCPUs)
+	}
+	if in.AgentSkipPermissionsSet {
+		delete(env, AgentSkipPermissionsEnv)
+		if in.AgentSkipPermissions {
+			extraArgs = append(extraArgs, "--agent-skip-permissions")
+		}
 	}
 	if in.PollInterval > 0 {
 		extraArgs = append(extraArgs, "--poll-interval", in.PollInterval.String())
@@ -658,6 +666,9 @@ func FormatInstallCommand(in InstallOptions) string {
 	}
 	if cpus := strings.TrimSpace(in.AgentCPUs); cpus != "" && cpus != DefaultAgentCPUs {
 		args = append(args, "--agent-cpus", shellArg(cpus))
+	}
+	if in.AgentSkipPermissions {
+		args = append(args, "--agent-skip-permissions")
 	}
 	if in.PollInterval > 0 {
 		args = append(args, "--poll-interval", in.PollInterval.String())

@@ -105,6 +105,7 @@ type pollAgentOptions struct {
 	UseProxy             *bool
 	Memory               string
 	CPUs                 string
+	SkipPermissions      bool
 	ServerAddr           string
 	Insecure             bool
 	WakeCh               <-chan struct{}
@@ -114,33 +115,36 @@ type pollAgentOptions struct {
 }
 
 type agentFlagInput struct {
-	Harnesses   []string
-	Cmd         string
-	Sandbox     string
-	SandboxSet  bool
-	Runtime     string
-	Image       string
-	PassEnv     []string
-	EgressAllow []string
-	Proxy       bool
-	ProxySet    bool
-	Memory      string
-	MemorySet   bool
-	CPUs        string
-	CPUsSet     bool
+	Harnesses          []string
+	Cmd                string
+	Sandbox            string
+	SandboxSet         bool
+	Runtime            string
+	Image              string
+	PassEnv            []string
+	EgressAllow        []string
+	Proxy              bool
+	ProxySet           bool
+	Memory             string
+	MemorySet          bool
+	CPUs               string
+	CPUsSet            bool
+	SkipPermissions    bool
+	SkipPermissionsSet bool
 }
 
 type resolvedAgentConfig struct {
-	Harnesses    []string
-	CustomCmd    string
-	Sandbox      string
-	AgentRuntime string
-	Image        string
-	PassEnv      []string
-	EgressAllow  []string
-	Proxy        bool
-	Memory       string
-	CPUs         string
+	Harnesses       []string
+	CustomCmd       string
+	Sandbox         string
+	AgentRuntime    string
+	Image           string
+	PassEnv         []string
+	EgressAllow     []string
+	Proxy           bool
+	Memory          string
+	CPUs            string
+	SkipPermissions bool
 }
 
 func resolveAgentFlagConfig(in agentFlagInput) (resolvedAgentConfig, error) {
@@ -242,17 +246,27 @@ func resolveAgentFlagConfig(in agentFlagInput) (resolvedAgentConfig, error) {
 		return resolvedAgentConfig{}, clibase.UserError("invalid_args", err.Error(), "")
 	}
 
+	skipPermissions := false
+	if in.SkipPermissionsSet {
+		skipPermissions = in.SkipPermissions
+	} else if parsed, set, serr := runnerd.ParseAgentSkipPermissionsEnv(os.Getenv(runnerd.AgentSkipPermissionsEnv)); serr != nil {
+		return resolvedAgentConfig{}, clibase.UserError("invalid_args", serr.Error(), "Set GITSLICE_AGENT_SKIP_PERMISSIONS to true or false.")
+	} else if set {
+		skipPermissions = parsed
+	}
+
 	return resolvedAgentConfig{
-		Harnesses:    enabledHarnesses,
-		CustomCmd:    agentCmd,
-		Sandbox:      agentSandbox,
-		AgentRuntime: agentRuntime,
-		Image:        agentImage,
-		PassEnv:      passEnv,
-		EgressAllow:  egressAllow,
-		Proxy:        useProxy,
-		Memory:       agentMemory,
-		CPUs:         agentCPUs,
+		Harnesses:       enabledHarnesses,
+		CustomCmd:       agentCmd,
+		Sandbox:         agentSandbox,
+		AgentRuntime:    agentRuntime,
+		Image:           agentImage,
+		PassEnv:         passEnv,
+		EgressAllow:     egressAllow,
+		Proxy:           useProxy,
+		Memory:          agentMemory,
+		CPUs:            agentCPUs,
+		SkipPermissions: skipPermissions,
 	}, nil
 }
 
@@ -310,6 +324,7 @@ func executeAgentRunnerJob(ctx context.Context, client *http.Client, baseURL str
 		ServerAddr:       agentOpts.ServerAddr,
 		Insecure:         agentOpts.Insecure,
 		Sandbox:          agentOpts.Sandbox,
+		SkipPermissions:  agentOpts.SkipPermissions,
 		AgentRuntime:     agentOpts.AgentRuntime,
 		Image:            image,
 		PassEnvKeys:      agentOpts.PassEnv,

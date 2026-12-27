@@ -34,6 +34,7 @@ const (
 	AgentProxyEnv            = "GITSLICE_AGENT_PROXY"
 	AgentMemoryEnv           = "GITSLICE_AGENT_MEMORY"
 	AgentCPUsEnv             = "GITSLICE_AGENT_CPUS"
+	AgentSkipPermissionsEnv  = "GITSLICE_AGENT_SKIP_PERMISSIONS"
 
 	// Default resource limits for sandboxed container agents.
 	DefaultAgentMemory    = "4g"
@@ -242,6 +243,23 @@ func ParseAgentProxyEnv(raw string) (bool, bool, error) {
 	}
 }
 
+// ParseAgentSkipPermissionsEnv parses GITSLICE_AGENT_SKIP_PERMISSIONS.
+// Returns (value, wasSet, err), defaulting to false when unset.
+func ParseAgentSkipPermissionsEnv(raw string) (bool, bool, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if v == "" {
+		return false, false, nil
+	}
+	switch v {
+	case "1", "true", "yes", "on":
+		return true, true, nil
+	case "0", "false", "no", "off":
+		return false, true, nil
+	default:
+		return false, true, fmt.Errorf("invalid %s value %q (use true or false)", AgentSkipPermissionsEnv, raw)
+	}
+}
+
 // ValidateAgentMemory validates --agent-memory (empty falls back to DefaultAgentMemory).
 func ValidateAgentMemory(raw string) (string, error) {
 	v := strings.TrimSpace(raw)
@@ -268,25 +286,26 @@ func ValidateAgentCPUs(raw string) (string, error) {
 
 // HarnessCommandSpec describes one local agent invocation.
 type HarnessCommandSpec struct {
-	Harness        string
-	Model          string
-	MaxTurns       int32
-	Prompt         string
-	PromptFile     string
-	EventFile      string
-	WorkDir        string
-	ConfigDir      string
-	MetaDir        string // directory holding prompt.md and event.json
-	CustomCmd      string
-	Sandbox        string
-	Runtime        checkexec.RuntimeInfo // container runtime (when Sandbox == "container")
-	Image          string                // container image (when Sandbox == "container")
-	ContainerName  string                // unique container name (when Sandbox == "container")
-	EnvFile        string                // 0600 --env-file path (when Sandbox == "container")
-	Memory         string                // memory limit (default "4g")
-	CPUs           string                // CPU limit (default "2")
-	AddHostGateway bool                  // pass --add-host=host.docker.internal:host-gateway on Linux Docker
-	BinOverrides   map[string]string
+	Harness         string
+	Model           string
+	MaxTurns        int32
+	Prompt          string
+	PromptFile      string
+	EventFile       string
+	WorkDir         string
+	ConfigDir       string
+	MetaDir         string // directory holding prompt.md and event.json
+	CustomCmd       string
+	Sandbox         string
+	SkipPermissions bool                  // bypass interactive permission prompts in headless host runs
+	Runtime         checkexec.RuntimeInfo // container runtime (when Sandbox == "container")
+	Image           string                // container image (when Sandbox == "container")
+	ContainerName   string                // unique container name (when Sandbox == "container")
+	EnvFile         string                // 0600 --env-file path (when Sandbox == "container")
+	Memory          string                // memory limit (default "4g")
+	CPUs            string                // CPU limit (default "2")
+	AddHostGateway  bool                  // pass --add-host=host.docker.internal:host-gateway on Linux Docker
+	BinOverrides    map[string]string
 }
 
 // SelectHarness resolves requested ("auto", "", or a concrete harness) against
@@ -331,7 +350,7 @@ func BuildHarnessCommand(ctx context.Context, spec HarnessCommandSpec) (*exec.Cm
 		stdin = bytes.NewBufferString(spec.Prompt)
 	case "codex":
 		argv = []string{bin, "exec", "--json", "--skip-git-repo-check"}
-		if spec.Sandbox == AgentSandboxContainer {
+		if spec.Sandbox == AgentSandboxContainer || spec.SkipPermissions {
 			argv = append(argv, "--dangerously-bypass-approvals-and-sandbox")
 		} else {
 			argv = append(argv, "--sandbox", "workspace-write")
@@ -348,7 +367,12 @@ func BuildHarnessCommand(ctx context.Context, spec HarnessCommandSpec) (*exec.Cm
 		}
 		argv = append(argv, spec.Prompt)
 	case "agy":
-		argv = []string{bin, "--output-format", "stream-json", "--mode", "auto"}
+		argv = []string{bin, "--output-format", "stream-json"}
+		if spec.Sandbox == AgentSandboxContainer || spec.SkipPermissions {
+			argv = append(argv, "--dangerously-skip-permissions")
+		} else {
+			argv = append(argv, "--mode", "auto")
+		}
 		if m := strings.TrimSpace(spec.Model); m != "" {
 			argv = append(argv, "--model", m)
 		}
@@ -666,7 +690,8 @@ func DetectHarnessAbortError(harness, rawLine string) string {
 func detectPlainHarnessAbort(normHarness, line string) string {
 	lower := strings.ToLower(line)
 	if normHarness == "agy" {
-		if strings.Contains(lower, "jetski: no output produced") ||
+		if strings.Contains(lower, "agy: no output produced") ||
+			strings.Contains(lower, "jetski: no output produced") ||
 			strings.Contains(lower, "headless mode cannot prompt for, so it was auto-denied") {
 			return line
 		}
@@ -687,7 +712,9 @@ func detectStructuredHarnessAbort(normHarness, text string) string {
 			continue
 		}
 		lower := strings.ToLower(line)
-		if strings.HasPrefix(lower, "jetski: no output produced") ||
+		if strings.HasPrefix(lower, "agy: no output produced") ||
+			strings.HasPrefix(lower, "error: agy: no output produced") ||
+			strings.HasPrefix(lower, "jetski: no output produced") ||
 			strings.HasPrefix(lower, "error: jetski: no output produced") {
 			return line
 		}

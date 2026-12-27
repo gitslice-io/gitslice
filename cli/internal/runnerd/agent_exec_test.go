@@ -101,6 +101,42 @@ func TestBuildHarnessCommandNonInteractiveFlags(t *testing.T) {
 		t.Fatalf("agy args = %q, want %q", got, wantAgy)
 	}
 
+	agySkipCmd, agySkipStdin, err := BuildHarnessCommand(ctx, HarnessCommandSpec{
+		Harness:         "agy",
+		Model:           "gemini-4-neon-high",
+		Prompt:          "Audit commits",
+		WorkDir:         t.TempDir(),
+		Sandbox:         AgentSandboxHost,
+		SkipPermissions: true,
+	})
+	if err != nil || agySkipStdin != nil {
+		t.Fatalf("BuildHarnessCommand(agy skip-permissions): (%v, %v)", err, agySkipStdin)
+	}
+	wantAgySkip := "agy --output-format stream-json --dangerously-skip-permissions --model gemini-4-neon-high -p=Audit commits"
+	if got := strings.Join(agySkipCmd.Args, " "); got != wantAgySkip {
+		t.Fatalf("agy skip-permissions args = %q, want %q", got, wantAgySkip)
+	}
+
+	agyContainerCmd, _, err := BuildHarnessCommand(ctx, HarnessCommandSpec{
+		Harness:       "agy",
+		Model:         "gemini-4-neon-high",
+		Prompt:        "Audit commits",
+		WorkDir:       t.TempDir(),
+		ConfigDir:     t.TempDir(),
+		MetaDir:       t.TempDir(),
+		Sandbox:       AgentSandboxContainer,
+		Runtime:       checkexec.RuntimeInfo{Name: "docker", Path: "/usr/bin/docker"},
+		Image:         "ghcr.io/acme/agy:v1",
+		ContainerName: "gitslice-agent-agy-1",
+	})
+	if err != nil {
+		t.Fatalf("BuildHarnessCommand(agy container): %v", err)
+	}
+	joinedAgyContainer := strings.Join(agyContainerCmd.Args, " ")
+	if !strings.Contains(joinedAgyContainer, "agy --output-format stream-json --dangerously-skip-permissions --model gemini-4-neon-high -p=Audit commits") {
+		t.Fatalf("agy container args missing --dangerously-skip-permissions: %q", joinedAgyContainer)
+	}
+
 	claudeCmd, claudeStdin, err := BuildHarnessCommand(ctx, HarnessCommandSpec{
 		Harness:  "claude",
 		Model:    "claude-sonnet-4-6",
@@ -130,6 +166,22 @@ func TestBuildHarnessCommandNonInteractiveFlags(t *testing.T) {
 	wantCodexHost := "codex exec --json --skip-git-repo-check --sandbox workspace-write --model o4-mini -"
 	if got := strings.Join(codexHostCmd.Args, " "); got != wantCodexHost {
 		t.Fatalf("codex host args = %q, want %q", got, wantCodexHost)
+	}
+
+	codexSkipCmd, codexSkipStdin, err := BuildHarnessCommand(ctx, HarnessCommandSpec{
+		Harness:         "codex",
+		Model:           "o4-mini",
+		Prompt:          "Check diff",
+		WorkDir:         t.TempDir(),
+		Sandbox:         AgentSandboxHost,
+		SkipPermissions: true,
+	})
+	if err != nil || codexSkipStdin == nil {
+		t.Fatalf("BuildHarnessCommand(codex skip-permissions): (%v, %v)", err, codexSkipStdin)
+	}
+	wantCodexSkip := "codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox --model o4-mini -"
+	if got := strings.Join(codexSkipCmd.Args, " "); got != wantCodexSkip {
+		t.Fatalf("codex skip-permissions args = %q, want %q", got, wantCodexSkip)
 	}
 }
 
@@ -451,8 +503,8 @@ func TestExecuteAgentJobContainerDirectoryMountsAgyAndServerRewrite(t *testing.T
 		}
 	}
 
-	// Verify agy receives headless auto-mode flags and prompt argument.
-	if !strings.Contains(joinedArgs, "--output-format stream-json --mode auto -p=Triage issue 1") {
+	// Verify agy receives headless container permission-bypass flags and prompt argument.
+	if !strings.Contains(joinedArgs, "--output-format stream-json --dangerously-skip-permissions -p=Triage issue 1") {
 		t.Fatalf("agy argv missing headless flags/prompt: %s", joinedArgs)
 	}
 
@@ -1083,10 +1135,23 @@ func TestDetectHarnessAbortErrorIgnoresJSONToolOutputAndQuotedProse(t *testing.T
 		t.Fatalf("DetectHarnessAbortError(quoted prose delta) = %q, want empty", got)
 	}
 
-	// Direct structured abort lines in result.response, error events, or plain stderr still fail.
+	// Direct structured abort lines in result.response, error events, or plain stderr still fail
+	// for both the current "agy: no output produced" and legacy "jetski: no output produced" prefixes.
 	directResult := `{"event":"result","result":{"status":"SUCCESS","response":"jetski: no output produced — a tool required the \"command\" permission that headless mode cannot prompt for, so it was auto-denied"}}`
 	if got := DetectHarnessAbortError("agy", directResult); !strings.HasPrefix(got, "jetski: no output produced") {
 		t.Fatalf("DetectHarnessAbortError(direct result) = %q, want jetski abort", got)
+	}
+	directAgyResult := `{"event":"result","result":{"status":"SUCCESS","response":"agy: no output produced — a tool required the \"command\" permission that headless mode cannot prompt for, so it was auto-denied"}}`
+	if got := DetectHarnessAbortError("agy", directAgyResult); !strings.HasPrefix(got, "agy: no output produced") {
+		t.Fatalf("DetectHarnessAbortError(direct agy result) = %q, want agy abort", got)
+	}
+	directAgyErrDelta := `{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"Error: agy: no output produced"}}`
+	if got := DetectHarnessAbortError("agy", directAgyErrDelta); !strings.HasPrefix(got, "Error: agy: no output produced") {
+		t.Fatalf("DetectHarnessAbortError(direct agy error delta) = %q, want agy abort", got)
+	}
+	quotedAgyResult := `{"event":"result","result":{"status":"SUCCESS","response":"### Audit\n- Fixed #16 ('agy: no output produced — headless mode cannot prompt for, so it was auto-denied')."}}`
+	if got := DetectHarnessAbortError("agy", quotedAgyResult); got != "" {
+		t.Fatalf("DetectHarnessAbortError(quoted agy prose result) = %q, want empty", got)
 	}
 	errEvent := `{"event":"error","error":"permission auto-denied"}`
 	if got := DetectHarnessAbortError("agy", errEvent); got != "permission auto-denied" {
@@ -1095,6 +1160,10 @@ func TestDetectHarnessAbortErrorIgnoresJSONToolOutputAndQuotedProse(t *testing.T
 	plainLine := `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied`
 	if got := DetectHarnessAbortError("agy", plainLine); got != plainLine {
 		t.Fatalf("DetectHarnessAbortError(plain line) = %q, want %q", got, plainLine)
+	}
+	plainAgyLine := `agy: no output produced`
+	if got := DetectHarnessAbortError("agy", plainAgyLine); got != plainAgyLine {
+		t.Fatalf("DetectHarnessAbortError(plain agy line) = %q, want %q", got, plainAgyLine)
 	}
 }
 

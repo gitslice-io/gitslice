@@ -24,37 +24,39 @@ import (
 
 // StartOptions configures `gs runner start`.
 type StartOptions struct {
-	Name                   string
-	Account                string
-	Accounts               []string
-	Labels                 []string
-	AgentHarnesses         []string
-	AgentCmd               string
-	AgentSandbox           string
-	AgentSandboxSet        bool
-	AgentRuntime           string
-	AgentImage             string
-	AgentPassEnv           []string
-	AgentEgressAllow       []string
-	AgentProxy             bool
-	AgentProxySet          bool
-	AgentMemory            string
-	AgentMemorySet         bool
-	AgentCPUs              string
-	AgentCPUsSet           bool
-	PollInterval           time.Duration
-	PollIntervalSet        bool
-	Concurrency            int
-	ContainerRuntime       string
-	IdleTimeout            time.Duration
-	DetachAfter            time.Duration
-	DetachSet              bool
-	EventsOnly             bool
-	EventsSocket           string
-	Once                   bool
-	NoAutoUpgrade          bool
-	AutoUpgradeInterval    time.Duration
-	AutoUpgradeIntervalSet bool
+	Name                    string
+	Account                 string
+	Accounts                []string
+	Labels                  []string
+	AgentHarnesses          []string
+	AgentCmd                string
+	AgentSandbox            string
+	AgentSandboxSet         bool
+	AgentRuntime            string
+	AgentImage              string
+	AgentPassEnv            []string
+	AgentEgressAllow        []string
+	AgentProxy              bool
+	AgentProxySet           bool
+	AgentMemory             string
+	AgentMemorySet          bool
+	AgentCPUs               string
+	AgentCPUsSet            bool
+	AgentSkipPermissions    bool
+	AgentSkipPermissionsSet bool
+	PollInterval            time.Duration
+	PollIntervalSet         bool
+	Concurrency             int
+	ContainerRuntime        string
+	IdleTimeout             time.Duration
+	DetachAfter             time.Duration
+	DetachSet               bool
+	EventsOnly              bool
+	EventsSocket            string
+	Once                    bool
+	NoAutoUpgrade           bool
+	AutoUpgradeInterval     time.Duration
+	AutoUpgradeIntervalSet  bool
 }
 
 func newStartCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
@@ -76,7 +78,7 @@ directly to matching labeled runners without calling gs runner expose. You can
 also manage server-side trusted labels at any time with gs runner label.
 
 Pass --events-only for a lightweight push-event listener (no Docker/Podman).`,
-		Args: clibase.NoArgs("gs runner start [--account ACCOUNT]... [--label LABEL]... [--name NAME] [--events-only] [--once] [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--container-runtime auto|docker|podman|container] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--events-socket PATH|none] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
+		Args: clibase.NoArgs("gs runner start [--account ACCOUNT]... [--label LABEL]... [--name NAME] [--events-only] [--once] [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--agent-skip-permissions] [--container-runtime auto|docker|podman|container] [--concurrency N] [--poll-interval DURATION] [--detach-after DURATION] [--events-socket PATH|none] [--no-auto-upgrade] [--auto-upgrade-interval DURATION]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start.DetachSet = cmd.Flags().Changed("detach-after")
 			start.PollIntervalSet = cmd.Flags().Changed("poll-interval")
@@ -85,6 +87,7 @@ Pass --events-only for a lightweight push-event listener (no Docker/Podman).`,
 			start.AgentProxySet = cmd.Flags().Changed("agent-proxy")
 			start.AgentMemorySet = cmd.Flags().Changed("agent-memory")
 			start.AgentCPUsSet = cmd.Flags().Changed("agent-cpus")
+			start.AgentSkipPermissionsSet = cmd.Flags().Changed("agent-skip-permissions")
 			return runStart(cmd.Context(), app, deps, *opts, start)
 		},
 	}
@@ -103,6 +106,7 @@ Pass --events-only for a lightweight push-event listener (no Docker/Podman).`,
 	startCmd.Flags().BoolVar(&start.AgentProxy, "agent-proxy", true, "enable host-side credential-injecting & egress-allowlist proxy in --agent-sandbox container mode (env GITSLICE_AGENT_PROXY)")
 	startCmd.Flags().StringVar(&start.AgentMemory, "agent-memory", runnerd.DefaultAgentMemory, "memory limit for sandboxed container agents (env GITSLICE_AGENT_MEMORY)")
 	startCmd.Flags().StringVar(&start.AgentCPUs, "agent-cpus", runnerd.DefaultAgentCPUs, "CPU limit for sandboxed container agents (env GITSLICE_AGENT_CPUS)")
+	startCmd.Flags().BoolVar(&start.AgentSkipPermissions, "agent-skip-permissions", false, "pass harness-native permission bypass flags (e.g. agy --dangerously-skip-permissions) for headless host agent runs (env GITSLICE_AGENT_SKIP_PERMISSIONS)")
 	startCmd.Flags().DurationVar(&start.PollInterval, "poll-interval", 5*time.Second, "poll interval for runs_on jobs when --account is set")
 	startCmd.Flags().IntVar(&start.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM; env GITSLICE_CHECK_CONCURRENCY)")
 	startCmd.Flags().StringVar(&start.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, podman, or container (env GITSLICE_CONTAINER_RUNTIME)")
@@ -124,20 +128,22 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 		return clibase.UserError("invalid_args", "--events-only cannot be combined with --account", "Omit --events-only if you want this runner to execute CI checks and runs_on jobs.")
 	}
 	agentCfg, err := resolveAgentFlagConfig(agentFlagInput{
-		Harnesses:   in.AgentHarnesses,
-		Cmd:         in.AgentCmd,
-		Sandbox:     in.AgentSandbox,
-		SandboxSet:  in.AgentSandboxSet,
-		Runtime:     in.AgentRuntime,
-		Image:       in.AgentImage,
-		PassEnv:     in.AgentPassEnv,
-		EgressAllow: in.AgentEgressAllow,
-		Proxy:       in.AgentProxy,
-		ProxySet:    in.AgentProxySet,
-		Memory:      in.AgentMemory,
-		MemorySet:   in.AgentMemorySet,
-		CPUs:        in.AgentCPUs,
-		CPUsSet:     in.AgentCPUsSet,
+		Harnesses:          in.AgentHarnesses,
+		Cmd:                in.AgentCmd,
+		Sandbox:            in.AgentSandbox,
+		SandboxSet:         in.AgentSandboxSet,
+		Runtime:            in.AgentRuntime,
+		Image:              in.AgentImage,
+		PassEnv:            in.AgentPassEnv,
+		EgressAllow:        in.AgentEgressAllow,
+		Proxy:              in.AgentProxy,
+		ProxySet:           in.AgentProxySet,
+		Memory:             in.AgentMemory,
+		MemorySet:          in.AgentMemorySet,
+		CPUs:               in.AgentCPUs,
+		CPUsSet:            in.AgentCPUsSet,
+		SkipPermissions:    in.AgentSkipPermissions,
+		SkipPermissionsSet: in.AgentSkipPermissionsSet,
 	})
 	if err != nil {
 		return err
@@ -283,6 +289,7 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 						UseProxy:             &useProxy,
 						Memory:               agentCfg.Memory,
 						CPUs:                 agentCfg.CPUs,
+						SkipPermissions:      agentCfg.SkipPermissions,
 						ServerAddr:           cfg.ServerAddr,
 						Insecure:             opts.Insecure || deps.Insecure,
 						WakeCh:               wakeCh,
@@ -317,6 +324,7 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	daemon.AgentProxy = agentCfg.Proxy
 	daemon.AgentMemory = agentCfg.Memory
 	daemon.AgentCPUs = agentCfg.CPUs
+	daemon.AgentSkipPermissions = agentCfg.SkipPermissions
 	if !in.EventsOnly {
 		daemon.OnRunnerJobReady = func(notice *corev1.RunnerJobReady) {
 			if notice != nil && len(runnerAccounts) > 0 && !containsAccountFold(runnerAccounts, notice.GetAccount()) {
@@ -537,24 +545,26 @@ func maybeHintRunnerInstall(app clibase.App, deps Deps, opts clibase.Options, in
 		return
 	}
 	installOpts := runnerd.InstallOptions{
-		Name:             in.Name,
-		Account:          in.Account,
-		Accounts:         in.Accounts,
-		Labels:           in.Labels,
-		AgentHarnesses:   in.AgentHarnesses,
-		AgentCmd:         in.AgentCmd,
-		AgentSandbox:     in.AgentSandbox,
-		AgentRuntime:     in.AgentRuntime,
-		AgentImage:       in.AgentImage,
-		AgentPassEnv:     in.AgentPassEnv,
-		AgentEgressAllow: in.AgentEgressAllow,
-		AgentProxy:       in.AgentProxy,
-		AgentProxySet:    in.AgentProxySet,
-		AgentMemory:      in.AgentMemory,
-		AgentCPUs:        in.AgentCPUs,
-		Concurrency:      in.Concurrency,
-		ContainerRuntime: in.ContainerRuntime,
-		NoAutoUpgrade:    in.NoAutoUpgrade,
+		Name:                    in.Name,
+		Account:                 in.Account,
+		Accounts:                in.Accounts,
+		Labels:                  in.Labels,
+		AgentHarnesses:          in.AgentHarnesses,
+		AgentCmd:                in.AgentCmd,
+		AgentSandbox:            in.AgentSandbox,
+		AgentRuntime:            in.AgentRuntime,
+		AgentImage:              in.AgentImage,
+		AgentPassEnv:            in.AgentPassEnv,
+		AgentEgressAllow:        in.AgentEgressAllow,
+		AgentProxy:              in.AgentProxy,
+		AgentProxySet:           in.AgentProxySet,
+		AgentMemory:             in.AgentMemory,
+		AgentCPUs:               in.AgentCPUs,
+		AgentSkipPermissions:    in.AgentSkipPermissions,
+		AgentSkipPermissionsSet: in.AgentSkipPermissionsSet,
+		Concurrency:             in.Concurrency,
+		ContainerRuntime:        in.ContainerRuntime,
+		NoAutoUpgrade:           in.NoAutoUpgrade,
 	}
 	if in.PollIntervalSet {
 		installOpts.PollInterval = in.PollInterval
@@ -577,10 +587,11 @@ Pass --account multiple times (or comma-separated) to serve multiple accounts
 from one service, or omit --account to auto-serve every enrolled/exposed
 account. Within the same account, runners match runs_on: [<label>] directly
 without calling gs runner expose. Reserve gs runner expose for cross-account sharing.`,
-		Args: clibase.NoArgs("gs runner install [--account ACCOUNT]... [--label LABEL]... [--name NAME] [--events-only] [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--concurrency N] [--container-runtime auto|docker|podman|container] [--poll-interval DURATION] [--detach-after DURATION] [--no-auto-upgrade] [--print]"),
+		Args: clibase.NoArgs("gs runner install [--account ACCOUNT]... [--label LABEL]... [--name NAME] [--events-only] [--agent-harness HARNESS]... [--agent-cmd CMD] [--agent-sandbox host|container] [--agent-runtime auto|container|docker|podman] [--agent-image IMAGE] [--agent-pass-env KEY]... [--agent-egress-allow HOST]... [--agent-proxy=true|false] [--agent-memory 4g] [--agent-cpus 2] [--agent-skip-permissions] [--concurrency N] [--container-runtime auto|docker|podman|container] [--poll-interval DURATION] [--detach-after DURATION] [--no-auto-upgrade] [--print]"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			in.DetachSet = cmd.Flags().Changed("detach-after")
 			in.AgentProxySet = cmd.Flags().Changed("agent-proxy")
+			in.AgentSkipPermissionsSet = cmd.Flags().Changed("agent-skip-permissions")
 			return runInstall(cmd.Context(), app, deps, *opts, in)
 		},
 	}
@@ -598,6 +609,7 @@ without calling gs runner expose. Reserve gs runner expose for cross-account sha
 	cmd.Flags().BoolVar(&in.AgentProxy, "agent-proxy", true, "enable host-side credential-injecting & egress-allowlist proxy in --agent-sandbox container mode (env GITSLICE_AGENT_PROXY)")
 	cmd.Flags().StringVar(&in.AgentMemory, "agent-memory", "", "memory limit for sandboxed container agents (default 4g; env GITSLICE_AGENT_MEMORY)")
 	cmd.Flags().StringVar(&in.AgentCPUs, "agent-cpus", "", "CPU limit for sandboxed container agents (default 2; env GITSLICE_AGENT_CPUS)")
+	cmd.Flags().BoolVar(&in.AgentSkipPermissions, "agent-skip-permissions", false, "pass harness-native permission bypass flags (e.g. agy --dangerously-skip-permissions) for headless host agent runs (env GITSLICE_AGENT_SKIP_PERMISSIONS)")
 	cmd.Flags().DurationVar(&in.PollInterval, "poll-interval", 0, "optional poll interval for action.bash runs_on jobs when --account is set")
 	cmd.Flags().IntVar(&in.Concurrency, "concurrency", 0, "maximum concurrent check runs (0 = auto based on host CPU/RAM)")
 	cmd.Flags().StringVar(&in.ContainerRuntime, "container-runtime", "", "container runtime to use: auto, docker, podman, or container (env GITSLICE_CONTAINER_RUNTIME)")

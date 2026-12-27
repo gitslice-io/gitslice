@@ -38,6 +38,7 @@ type AgentExecOptions struct {
 	ServerAddr        string
 	Insecure          bool
 	Sandbox           string
+	SkipPermissions   bool
 	AgentRuntime      string // "auto", "container", "docker", "podman"
 	Image             string // explicit container image override
 	PassEnvKeys       []string
@@ -180,18 +181,19 @@ func ExecuteAgentJob(ctx context.Context, opts AgentExecOptions) AgentExecResult
 		cleanupContainer = launch.cleanupContainer
 	} else {
 		cmd, stdin, err = BuildHarnessCommand(runCtx, HarnessCommandSpec{
-			Harness:      harness,
-			Model:        opts.Model,
-			MaxTurns:     opts.MaxTurns,
-			Prompt:       ws.promptText,
-			PromptFile:   ws.promptFile,
-			EventFile:    ws.eventFile,
-			WorkDir:      ws.workDir,
-			ConfigDir:    ws.configDir,
-			MetaDir:      ws.metaDir,
-			CustomCmd:    opts.CustomCmd,
-			Sandbox:      sandbox,
-			BinOverrides: opts.BinOverrides,
+			Harness:         harness,
+			Model:           opts.Model,
+			MaxTurns:        opts.MaxTurns,
+			Prompt:          ws.promptText,
+			PromptFile:      ws.promptFile,
+			EventFile:       ws.eventFile,
+			WorkDir:         ws.workDir,
+			ConfigDir:       ws.configDir,
+			MetaDir:         ws.metaDir,
+			CustomCmd:       opts.CustomCmd,
+			Sandbox:         sandbox,
+			SkipPermissions: opts.SkipPermissions,
+			BinOverrides:    opts.BinOverrides,
 		})
 		if err != nil {
 			return AgentExecResult{Harness: harness, Sandbox: sandbox, Err: err, ExitCode: 1}
