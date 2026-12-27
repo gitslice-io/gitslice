@@ -329,7 +329,7 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 			}
 
 			// 4. Reconcile FileProjectors on the new per-account ref (no mirror pushes).
-			if err := reconcileMigratedAccountRefProjectors(ctx, inf, res.TargetRef); err != nil {
+			if err := reconcileMigratedAccountRefProjectors(ctx, inf, res.TargetRef, slug); err != nil {
 				recordFailure(fmt.Sprintf("post-migration projector reconciliation failed: %v", err))
 				continue
 			}
@@ -400,7 +400,7 @@ func runRollbackAccountRefCommand(ctx context.Context, cfg Config, opts AccountR
 		item.Error = fmt.Sprintf("rollback preflight blocked: %s", strings.Join(res.PreflightBlockers, "; "))
 		rbErr = fmt.Errorf("%s: %s", slug, item.Error)
 	} else if opts.Apply && res != nil && res.State == "rolled_back" {
-		if err := reconcileMigratedAccountRefProjectors(ctx, inf, res.SourceRef); err != nil {
+		if err := reconcileMigratedAccountRefProjectors(ctx, inf, res.SourceRef, slug); err != nil {
 			item.Error = fmt.Sprintf("post-rollback projector reconciliation failed: %v", err)
 			rbErr = fmt.Errorf("%s: %s", slug, item.Error)
 		} else {
@@ -526,7 +526,7 @@ func compareProjectedGitHeads(pre, post map[string]string) error {
 	return nil
 }
 
-func reconcileMigratedAccountRefProjectors(ctx context.Context, inf *infra, targetRef string) error {
+func reconcileMigratedAccountRefProjectors(ctx context.Context, inf *infra, targetRef, accountSlug string) error {
 	if inf.db.Projectors() == nil {
 		return nil
 	}
@@ -550,8 +550,22 @@ func reconcileMigratedAccountRefProjectors(ctx context.Context, inf *infra, targ
 		Tree: service.TreeFiles{Repository: inf.db.Repository(), Objects: inf.objectStore},
 	})
 	runner.Register(autoEngine.NewTriggerProjector())
-	_, err := runner.Reconcile(ctx, "", targetRef)
-	return err
+	const maxLeaseAttempts = 10
+	for attempt := 0; attempt < maxLeaseAttempts; attempt++ {
+		stats, err := runner.ReconcileAccount(ctx, targetRef, accountSlug)
+		if err != nil {
+			return err
+		}
+		if stats.RefsScanned > 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("could not acquire projector lease for %s after %d attempts", targetRef, maxLeaseAttempts)
 }
 
 func writeAccountRefMigrationReport(out io.Writer, report *AccountRefMigrationReport, asJSON bool) error {

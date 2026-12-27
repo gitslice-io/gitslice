@@ -284,6 +284,140 @@ func (r *Runner) Reconcile(ctx context.Context, projectorName, targetRef string)
 	return total, firstErr
 }
 
+// ReconcileAccount reconciles all registered projectors for a single account on
+// targetRef. When targetRef is that account's own per-account ref, it delegates
+// to Reconcile. When targetRef is refs/global/main (e.g., after rolling back a
+// single account), it scans only /<accountSlug> under the distributed ref lease
+// without walking unrelated accounts or mutating the global ref checkpoint.
+func (r *Runner) ReconcileAccount(ctx context.Context, targetRef, accountSlug string) (RunStats, error) {
+	targetRef = strings.TrimSpace(targetRef)
+	accountSlug = strings.Trim(strings.TrimSpace(accountSlug), "/")
+	if accountSlug == "" || targetRef == storage.AccountMainRef(accountSlug) {
+		return r.Reconcile(ctx, "", targetRef)
+	}
+	if r == nil || r.repo == nil || r.checkpoints == nil {
+		return RunStats{}, nil
+	}
+	projectors := r.Projectors()
+	if len(projectors) == 0 {
+		return RunStats{}, nil
+	}
+	mu := r.refLock(targetRef)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if r.coordinator != nil && r.owner != "" {
+		leaseName := storage.FormatLeaseName("projector", targetRef)
+		acquired, err := r.coordinator.TryAcquireLease(ctx, leaseName, r.owner, defaultRefLeaseTTL)
+		if err != nil {
+			return RunStats{}, fmt.Errorf("acquire projector lease %s: %w", leaseName, err)
+		}
+		if !acquired {
+			return RunStats{}, nil
+		}
+		stopRenew := storage.KeepLeaseAlive(ctx, r.coordinator, leaseName, r.owner, defaultRefLeaseTTL)
+		defer func() {
+			stopRenew()
+			relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaseReleaseTimeout)
+			defer cancel()
+			if relErr := r.coordinator.ReleaseLease(relCtx, leaseName, r.owner); relErr != nil {
+				slog.Warn("projector lease release failed", "lease", leaseName, "owner", r.owner, "error", relErr)
+			}
+		}()
+	}
+
+	stats := RunStats{RefsScanned: 1}
+	headRef, err := r.repo.GetRef(ctx, targetRef)
+	if errors.Is(err, storage.ErrNotFound) {
+		return stats, nil
+	}
+	if err != nil {
+		stats.Errors++
+		return stats, fmt.Errorf("get ref %s: %w", targetRef, err)
+	}
+	headCommitID := strings.TrimSpace(headRef.GetCommitId())
+	if headCommitID == "" {
+		return stats, nil
+	}
+	headTreeID, err := r.repo.RootTreeForCommit(ctx, headCommitID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return stats, nil
+	}
+	if err != nil {
+		stats.Errors++
+		return stats, fmt.Errorf("root tree for %s (%s): %w", targetRef, headCommitID, err)
+	}
+
+	type scopedItem struct {
+		projector    FileProjector
+		changedPaths []string
+	}
+	var (
+		ready          []*scopedItem
+		needSharedWalk []*scopedItem
+		firstErr       error
+	)
+	for _, p := range projectors {
+		item := &scopedItem{projector: p}
+		if scanner, ok := p.(FullScanProjector); ok {
+			scanned, serr := scanner.ScanTree(ctx, r.repo, headTreeID, accountSlug)
+			if serr != nil {
+				stats.Errors++
+				if firstErr == nil {
+					firstErr = serr
+				}
+				continue
+			}
+			item.changedPaths = scanned
+		} else {
+			needSharedWalk = append(needSharedWalk, item)
+		}
+		ready = append(ready, item)
+	}
+	if len(needSharedWalk) > 0 {
+		walkProjs := make([]FileProjector, len(needSharedWalk))
+		for i, item := range needSharedWalk {
+			walkProjs[i] = item.projector
+		}
+		matchedByIdx, werr := r.walkMatchingPathsMulti(ctx, walkProjs, headTreeID, "/"+accountSlug)
+		if werr != nil && !errors.Is(werr, storage.ErrNotFound) {
+			stats.Errors += len(needSharedWalk)
+			if firstErr == nil {
+				firstErr = werr
+			}
+			return stats, firstErr
+		}
+		if werr == nil {
+			for i, item := range needSharedWalk {
+				item.changedPaths = matchedByIdx[i]
+			}
+		}
+	}
+	for _, item := range ready {
+		if ctx.Err() != nil {
+			return stats, ctx.Err()
+		}
+		stats.ProjectorsRun++
+		stats.FullReconciles++
+		req := ProjectRequest{
+			Ref:          targetRef,
+			Account:      accountSlug,
+			CommitID:     headCommitID,
+			RootTreeID:   headTreeID,
+			Actor:        "system",
+			Full:         true,
+			ChangedPaths: item.changedPaths,
+		}
+		if err := item.projector.Project(ctx, req); err != nil {
+			stats.Errors++
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return stats, firstErr
+}
+
 func (r *Runner) listActiveRefs(ctx context.Context) ([]string, error) {
 	seen := map[string]bool{}
 	var refs []string
