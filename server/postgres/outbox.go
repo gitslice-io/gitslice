@@ -965,11 +965,13 @@ func backfillCurrentEntitiesFromTreeWithAllocsTx(ctx context.Context, tx *sql.Tx
 		return err
 	}
 	allPaths := make([]string, 0, len(entries))
+	headPaths := make(map[string]struct{}, len(entries))
 	for _, e := range entries {
 		if targetAccount != "" && !pathBelongsToAccount(e.Path, targetAccount) {
 			continue
 		}
 		allPaths = append(allPaths, e.Path)
+		headPaths[e.Path] = struct{}{}
 	}
 	accountIDs, err := loadAccountIDsByPathTx(ctx, tx, allPaths)
 	if err != nil {
@@ -978,7 +980,7 @@ func backfillCurrentEntitiesFromTreeWithAllocsTx(ctx context.Context, tx *sql.Tx
 	now := time.Now().UTC()
 	d = dialectOrDefault(d)
 	commitTimeCache := map[string]time.Time{}
-	return sqldb.ChunkSlice(entries, 500, func(chunk []treestore.TreeEntry) error {
+	if err := sqldb.ChunkSlice(entries, 500, func(chunk []treestore.TreeEntry) error {
 		type resolvedRow struct {
 			accountID       string
 			entityID        string
@@ -1059,10 +1061,14 @@ func backfillCurrentEntitiesFromTreeWithAllocsTx(ctx context.Context, tx *sql.Tx
 		if _, err := tx.ExecContext(ctx, fsQ, fsArgs...); err != nil {
 			return err
 		}
-		cpeQ := d.UpsertDoNothingSQL(
+		// Preserve entity identity (account_id, entity_id, kind) restored from
+		// baseline/replay while keeping content_hash and mode synchronized with
+		// the authoritative head tree (including post-fork Git import updates).
+		cpeQ := d.UpsertDoUpdateSQL(
 			"current_path_entities",
 			[]string{"target_ref", "path", "account_id", "entity_id", "kind", "content_hash", "mode", "updated_at"},
 			[]string{"target_ref", "path"},
+			[]string{"content_hash", "mode", "updated_at"},
 			len(resolved),
 		)
 		cpeArgs := make([]any, 0, len(resolved)*8)
@@ -1103,6 +1109,39 @@ func backfillCurrentEntitiesFromTreeWithAllocsTx(ctx context.Context, tx *sql.Tx
 			}
 		}
 		return nil
+	}); err != nil {
+		return err
+	}
+	// Remove stale current_path_entities rows that are no longer present in the
+	// head tree (e.g., paths deleted by a post-fork incremental Git import).
+	existingPaths, err := querySlice(ctx, tx, scanString, `
+		select path
+		from current_path_entities
+		where target_ref = $1
+	`, targetRef)
+	if err != nil {
+		return err
+	}
+	var stalePaths []string
+	for _, p := range existingPaths {
+		if targetAccount != "" && !pathBelongsToAccount(p, targetAccount) {
+			continue
+		}
+		if _, ok := headPaths[p]; !ok {
+			stalePaths = append(stalePaths, p)
+		}
+	}
+	if len(stalePaths) == 0 {
+		return nil
+	}
+	return sqldb.ChunkSlice(stalePaths, 500, func(chunk []string) error {
+		inSQL, inArgs := inClauseStrings(2, chunk)
+		args := append([]any{targetRef}, inArgs...)
+		_, err := tx.ExecContext(ctx, `
+			delete from current_path_entities
+			where target_ref = $1 and path in (`+inSQL+`)
+		`, args...)
+		return err
 	})
 }
 

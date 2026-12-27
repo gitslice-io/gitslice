@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -45,6 +46,28 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if overlayDir := strings.TrimSpace(cfg.Storage.ObjectStoreOverlayDir); overlayDir != "" {
+		if strings.TrimSpace(cfg.Storage.ExpectedDatabase) == "" {
+			_ = db.Close()
+			return nil, fmt.Errorf("staging object overlay requires -expected-database to guard against accidental writes to production")
+		}
+	}
+	if expectedDB := strings.TrimSpace(cfg.Storage.ExpectedDatabase); expectedDB != "" {
+		pgDB, ok := db.(storage.AccountRefMigrator)
+		if !ok {
+			_ = db.Close()
+			return nil, fmt.Errorf("-expected-database requires SQL backend, got %T", db)
+		}
+		actualDB, derr := pgDB.CurrentDatabaseName(ctx)
+		if derr != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("verify connected database name: %w", derr)
+		}
+		if actualDB != expectedDB {
+			_ = db.Close()
+			return nil, fmt.Errorf("database safety check failed: connected to %q, expected %q", actualDB, expectedDB)
+		}
 	}
 	db.SetSecretsBox(secrets)
 	rawObjectStore, err := newObjectStore(cfg)

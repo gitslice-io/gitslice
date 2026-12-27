@@ -209,18 +209,45 @@ func TestRunAccountRefMigrationCommandGitSHAContinuity(t *testing.T) {
 		t.Fatalf("unexpected dry-run report: %+v", dryReport)
 	}
 
-	// 2. Apply + Verify with an isolated writable object-store overlay (zero
-	// writes to backing object store) checks VerifyAccountRef, exact Pre==Post
-	// Git HEAD SHA, and projectors.
+	// 2. Staging overlay MUST fail closed when -expected-database is missing or wrong.
+	parsedTestURL, err := url.Parse(testDBURL)
+	if err != nil {
+		t.Fatalf("parse testDBURL: %v", err)
+	}
+	expectedDBName := strings.TrimPrefix(parsedTestURL.Path, "/")
+
 	rehearsalCfg := cfg
 	rehearsalCfg.Storage.ObjectStoreOverlayDir = t.TempDir()
+	if _, err := RunAccountRefMigrationCommand(ctx, rehearsalCfg, AccountRefMigrationCommandOptions{
+		Account: slug,
+		Apply:   true,
+		Verify:  true,
+		JSON:    true,
+	}, &bytes.Buffer{}); err == nil {
+		t.Fatalf("expected staging overlay without ExpectedDatabase to fail closed")
+	}
+	if _, err := RunAccountRefMigrationCommand(ctx, rehearsalCfg, AccountRefMigrationCommandOptions{
+		Account:          slug,
+		Apply:            true,
+		Verify:           true,
+		ExpectedDatabase: "wrong_database_name",
+		JSON:             true,
+	}, &bytes.Buffer{}); err == nil {
+		t.Fatalf("expected mismatched ExpectedDatabase to fail closed")
+	}
+
+	// 3. Apply + Verify with an isolated writable object-store overlay (zero
+	// writes to backing object store) and matching ExpectedDatabase checks
+	// VerifyAccountRef, exact Pre==Post Git HEAD SHA, strict rebuild, projectors,
+	// and persists verification status.
 	var applyBuf bytes.Buffer
 	applyReport, err := RunAccountRefMigrationCommand(ctx, rehearsalCfg, AccountRefMigrationCommandOptions{
-		Account:       slug,
-		Apply:         true,
-		Verify:        true,
-		VerifyRebuild: true,
-		JSON:          true,
+		Account:          slug,
+		Apply:            true,
+		Verify:           true,
+		VerifyRebuild:    true,
+		ExpectedDatabase: expectedDBName,
+		JSON:             true,
 	}, &applyBuf)
 	if err != nil {
 		t.Fatalf("apply+verify failed: %v (output=%s)", err, applyBuf.String())
@@ -241,19 +268,66 @@ func TestRunAccountRefMigrationCommandGitSHAContinuity(t *testing.T) {
 	if !item.ProjectorReconciled {
 		t.Fatalf("expected ProjectorReconciled=true")
 	}
+	if !item.VerificationPersisted || item.Result.VerificationStatus != "verified" {
+		t.Fatalf("expected persisted verification_status=verified, got %+v", item)
+	}
 
-	// 3. Rollback succeeds cleanly since no post-cutover mutations occurred.
+	// 4. Retry on already_migrated MUST compare against journaled PreMigrationGitHeads
+	// (never recomputing preHeads from the already-migrated ref to turn false-green).
+	sqlConn, err := sql.Open("pgx", testDBURL)
+	if err != nil {
+		t.Fatalf("open sqlConn: %v", err)
+	}
+	defer sqlConn.Close()
+	if _, err := sqlConn.Exec(`update account_ref_migrations set pre_migration_git_heads = '{"home":"0000000000000000000000000000000000000000"}' where id = $1`, item.Result.MigrationID); err != nil {
+		t.Fatalf("tamper journal pre_migration_git_heads: %v", err)
+	}
+	if retryReport, retryErr := RunAccountRefMigrationCommand(ctx, rehearsalCfg, AccountRefMigrationCommandOptions{
+		Account:          slug,
+		Apply:            true,
+		Verify:           true,
+		ExpectedDatabase: expectedDBName,
+		JSON:             true,
+	}, &bytes.Buffer{}); retryErr == nil {
+		t.Fatalf("expected retry with mismatched journaled pre_migration_git_heads to fail, got report=%+v", retryReport)
+	}
+	var persistedStatus string
+	if err := sqlConn.QueryRow(`select verification_status from account_ref_migrations where id = $1`, item.Result.MigrationID).Scan(&persistedStatus); err != nil {
+		t.Fatalf("query verification_status: %v", err)
+	}
+	if persistedStatus != "failed" {
+		t.Fatalf("expected verification_status=failed after mismatch retry, got %q", persistedStatus)
+	}
+	// Restore the real journaled head and verify retry passes cleanly.
+	if _, err := sqlConn.Exec(`update account_ref_migrations set pre_migration_git_heads = $2 where id = $1`, item.Result.MigrationID, `{"home":"`+item.PreGitHeads["home"]+`"}`); err != nil {
+		t.Fatalf("restore journal pre_migration_git_heads: %v", err)
+	}
+	if _, retryErr := RunAccountRefMigrationCommand(ctx, rehearsalCfg, AccountRefMigrationCommandOptions{
+		Account:          slug,
+		Apply:            true,
+		Verify:           true,
+		ExpectedDatabase: expectedDBName,
+		JSON:             true,
+	}, &bytes.Buffer{}); retryErr != nil {
+		t.Fatalf("expected retry after restoring journaled head to succeed: %v", retryErr)
+	}
+
+	// 5. Rollback succeeds cleanly since no post-cutover mutations occurred.
 	var rbBuf bytes.Buffer
 	rbReport, err := RunAccountRefMigrationCommand(ctx, cfg, AccountRefMigrationCommandOptions{
-		Account:  slug,
-		Apply:    true,
-		Rollback: true,
-		JSON:     true,
+		Account:          slug,
+		Apply:            true,
+		Rollback:         true,
+		ExpectedDatabase: expectedDBName,
+		JSON:             true,
 	}, &rbBuf)
 	if err != nil {
 		t.Fatalf("rollback failed: %v (output=%s)", err, rbBuf.String())
 	}
 	if len(rbReport.Items) != 1 || rbReport.Items[0].Result == nil || rbReport.Items[0].Result.State != "rolled_back" {
 		t.Fatalf("unexpected rollback report: %+v", rbReport)
+	}
+	if !rbReport.Items[0].ProjectorReconciled {
+		t.Fatalf("expected post-rollback source-ref projector reconciliation to succeed")
 	}
 }

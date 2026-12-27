@@ -21,27 +21,31 @@ import (
 // AccountRefMigrationCommandOptions configures the gitslice-server
 // -migrate-account-refs and -rollback-account-ref subcommands.
 type AccountRefMigrationCommandOptions struct {
-	Account       string
-	All           bool
-	Exclude       []string
-	Apply         bool
-	Verify        bool
-	VerifyRebuild bool
-	JSON          bool
-	Rollback      bool
+	Account            string
+	All                bool
+	Exclude            []string
+	Apply              bool
+	Verify             bool
+	VerifyRebuild      bool
+	AllowSkippedSlices bool
+	ExpectedDatabase   string
+	JSON               bool
+	Rollback           bool
 }
 
 // AccountRefMigrationItem reports the outcome for a single account.
 type AccountRefMigrationItem struct {
-	Account             string                             `json:"account"`
-	Tier                string                             `json:"tier,omitempty"`
-	Result              *storage.AccountRefMigrationResult `json:"result,omitempty"`
-	IntegrityOK         *bool                              `json:"integrity_ok,omitempty"`
-	RebuildVerified     bool                               `json:"rebuild_verified,omitempty"`
-	PreGitHeads         map[string]string                  `json:"pre_git_heads,omitempty"`
-	PostGitHeads        map[string]string                  `json:"post_git_heads,omitempty"`
-	ProjectorReconciled bool                               `json:"projector_reconciled,omitempty"`
-	Error               string                             `json:"error,omitempty"`
+	Account               string                             `json:"account"`
+	Tier                  string                             `json:"tier,omitempty"`
+	Result                *storage.AccountRefMigrationResult `json:"result,omitempty"`
+	IntegrityOK           *bool                              `json:"integrity_ok,omitempty"`
+	RebuildVerified       bool                               `json:"rebuild_verified,omitempty"`
+	PreGitHeads           map[string]string                  `json:"pre_git_heads,omitempty"`
+	PostGitHeads          map[string]string                  `json:"post_git_heads,omitempty"`
+	SkippedSlices         []string                           `json:"skipped_slices,omitempty"`
+	ProjectorReconciled   bool                               `json:"projector_reconciled,omitempty"`
+	VerificationPersisted bool                               `json:"verification_persisted,omitempty"`
+	Error                 string                             `json:"error,omitempty"`
 }
 
 // AccountRefMigrationReport is the structured summary printed by
@@ -68,6 +72,12 @@ func RunAccountRefMigrationCommand(ctx context.Context, cfg Config, opts Account
 }
 
 func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountRefMigrationCommandOptions, out io.Writer) (report *AccountRefMigrationReport, err error) {
+	// Always force primary database reads during migration, verification, and
+	// rollback so read-replica lag can never skew Git projection or integrity checks.
+	cfg.Storage.ReadDatabaseURL = ""
+	if strings.TrimSpace(opts.ExpectedDatabase) != "" {
+		cfg.Storage.ExpectedDatabase = strings.TrimSpace(opts.ExpectedDatabase)
+	}
 	inf, err := openInfra(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -80,6 +90,9 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 	pgDB, ok := inf.db.(storage.AccountRefMigrator)
 	if !ok {
 		return nil, fmt.Errorf("account-ref migration requires SQL backend, got %T", inf.db)
+	}
+	if err := verifyExpectedDatabase(ctx, pgDB, opts.ExpectedDatabase); err != nil {
+		return nil, err
 	}
 
 	excludeSet := map[string]bool{}
@@ -138,11 +151,18 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 		// gitcompat verify C_fork incrementally against the exact pre-migration
 		// slice tree without downloading all historical blobs from R2 twice.
 		var (
-			preHeads     map[string]string
-			verifyCache  string
-			cleanupCache func()
+			preHeads        map[string]string
+			preSkipped      []string
+			verifyCache     string
+			cleanupCache    func()
+			alreadyMigrated bool
 		)
 		if opts.Apply && opts.Verify {
+			if curRef, refErr := storage.ResolveAccountTargetRef(ctx, inf.db.Auth(), slug); refErr == nil && curRef == storage.AccountMainRef(slug) {
+				alreadyMigrated = true
+			}
+		}
+		if opts.Apply && opts.Verify && !alreadyMigrated {
 			tmpCache, tmpErr := os.MkdirTemp("", "gitslice-migrate-git-verify-*")
 			if tmpErr != nil {
 				item.Error = fmt.Sprintf("create verify git cache: %v", tmpErr)
@@ -157,7 +177,7 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 
 			preStarted := time.Now()
 			var projErr error
-			preHeads, projErr = computeAccountSliceGitHeads(ctx, inf, slug, verifyCache)
+			preHeads, preSkipped, projErr = computeAccountSliceGitHeads(ctx, inf, slug, verifyCache)
 			if projErr != nil {
 				cleanupCache()
 				item.Error = fmt.Sprintf("pre-migration git projection failed: %v", projErr)
@@ -168,7 +188,17 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 				continue
 			}
 			item.PreGitHeads = preHeads
-			slog.Info("account-ref pre-git-heads complete", "account", slug, "slices", len(preHeads), "elapsed", time.Since(preStarted).Round(time.Millisecond).String())
+			item.SkippedSlices = preSkipped
+			if !opts.AllowSkippedSlices && len(preSkipped) > 0 {
+				cleanupCache()
+				item.Error = fmt.Sprintf("pre-migration git verification skipped oversized unmirrored slice(s): %s (rerun with explicit -allow-skipped-slices only after independent verification)", strings.Join(preSkipped, ", "))
+				report.Items = append(report.Items, item)
+				if firstErr == nil {
+					firstErr = fmt.Errorf("%s: %s", slug, item.Error)
+				}
+				continue
+			}
+			slog.Info("account-ref pre-git-heads complete", "account", slug, "slices", len(preHeads), "skipped", len(preSkipped), "elapsed", time.Since(preStarted).Round(time.Millisecond).String())
 		}
 
 		migStarted := time.Now()
@@ -188,68 +218,110 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 			}
 			continue
 		}
+		if !opts.Apply && !opts.All && res != nil && len(res.PreflightBlockers) > 0 {
+			if cleanupCache != nil {
+				cleanupCache()
+			}
+			item.Error = fmt.Sprintf("preflight blocked: %s", strings.Join(res.PreflightBlockers, "; "))
+			report.Items = append(report.Items, item)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%s: %s", slug, item.Error)
+			}
+			continue
+		}
 		if opts.Apply {
 			slog.Info("account-ref cutover complete", "account", slug, "state", res.State, "elapsed", time.Since(migStarted).Round(time.Millisecond).String())
 		}
 
 		if opts.Apply && opts.Verify && res != nil && (res.State == "migrated" || res.State == "already_migrated") {
+			recordFailure := func(msg string) {
+				item.Error = msg
+				if res.MigrationID != "" {
+					if recErr := pgDB.RecordAccountRefMigrationVerification(ctx, res.MigrationID, false, msg); recErr != nil {
+						slog.Warn("failed to persist migration verification error", "account", slug, "migration_id", res.MigrationID, "error", recErr)
+					}
+				}
+				report.Items = append(report.Items, item)
+				if firstErr == nil {
+					firstErr = fmt.Errorf("%s: %s", slug, msg)
+				}
+			}
+
+			// On retry/recovery of an already-migrated account, NEVER compare
+			// against freshly computed local preHeads (which would compare the
+			// new ref against itself). Always verify against the journaled
+			// pre-migration Git heads and require complete journal evidence.
+			expectedHeads := preHeads
+			if res.State == "already_migrated" {
+				if cleanupCache != nil {
+					cleanupCache()
+					cleanupCache = nil
+					verifyCache = ""
+				}
+				if res.MigrationID == "" || res.ForkCommitID == "" || res.PreMigrationGitHeads == nil {
+					recordFailure(fmt.Sprintf("cannot verify already-migrated account %s: incomplete migration journal evidence (migration_id=%q fork_commit_id=%q)", slug, res.MigrationID, res.ForkCommitID))
+					continue
+				}
+				expectedHeads = res.PreMigrationGitHeads
+				item.PreGitHeads = expectedHeads
+			}
+
 			// 1. Scoped integrity verification on the migrated account ref.
 			verStarted := time.Now()
 			intReport, intErr := pgDB.VerifyAccountRef(ctx, slug, nil)
 			intOK := intErr == nil && intReport.OK()
 			item.IntegrityOK = &intOK
-			if intErr != nil {
-				cleanupCache()
-				item.Error = fmt.Sprintf("verify account ref failed: %v", intErr)
-				report.Items = append(report.Items, item)
-				if firstErr == nil {
-					firstErr = fmt.Errorf("%s: %s", slug, item.Error)
+			if intErr != nil || !intReport.OK() {
+				if cleanupCache != nil {
+					cleanupCache()
 				}
+				errDetail := fmt.Sprintf("%v", intErr)
+				if intErr == nil {
+					errDetail = storage.IntegrityError{Findings: intReport.Findings}.Error()
+				}
+				recordFailure(fmt.Sprintf("verify account ref failed: %s", errDetail))
 				continue
 			}
 			slog.Info("account-ref integrity verified", "account", slug, "elapsed", time.Since(verStarted).Round(time.Millisecond).String())
 
 			// 2. Post-migration projected Git HEAD equality check.
 			postStarted := time.Now()
-			postHeads, projErr := computeAccountSliceGitHeads(ctx, inf, slug, verifyCache)
-			cleanupCache()
+			postHeads, postSkipped, projErr := computeAccountSliceGitHeads(ctx, inf, slug, verifyCache)
+			if cleanupCache != nil {
+				cleanupCache()
+			}
 			if projErr != nil {
-				item.Error = fmt.Sprintf("post-migration git projection failed: %v", projErr)
-				report.Items = append(report.Items, item)
-				if firstErr == nil {
-					firstErr = fmt.Errorf("%s: %s", slug, item.Error)
-				}
+				recordFailure(fmt.Sprintf("post-migration git projection failed: %v", projErr))
 				continue
 			}
 			item.PostGitHeads = postHeads
-			if err := compareProjectedGitHeads(preHeads, postHeads); err != nil {
-				item.Error = fmt.Sprintf("git projection SHA mismatch: %v", err)
-				report.Items = append(report.Items, item)
-				if firstErr == nil {
-					firstErr = fmt.Errorf("%s: %s", slug, item.Error)
-				}
+			if len(postSkipped) > 0 {
+				item.SkippedSlices = postSkipped
+			}
+			if !opts.AllowSkippedSlices && len(postSkipped) > 0 {
+				recordFailure(fmt.Sprintf("post-migration git verification skipped oversized unmirrored slice(s): %s", strings.Join(postSkipped, ", ")))
 				continue
 			}
-			slog.Info("account-ref post-git-heads matched", "account", slug, "slices", len(postHeads), "elapsed", time.Since(postStarted).Round(time.Millisecond).String())
+			if err := compareProjectedGitHeads(expectedHeads, postHeads); err != nil {
+				recordFailure(fmt.Sprintf("git projection SHA mismatch: %v", err))
+				continue
+			}
+			slog.Info("account-ref post-git-heads matched", "account", slug, "slices", len(postHeads), "skipped", len(postSkipped), "elapsed", time.Since(postStarted).Round(time.Millisecond).String())
 
 			// 3. Optional strict derived-index rebuild verification (rehearsals).
 			if opts.VerifyRebuild {
 				rebStarted := time.Now()
 				if rbErr := pgDB.RebuildAccountDerivedIndexes(ctx, res.TargetRef); rbErr != nil {
-					item.Error = fmt.Sprintf("rebuild derived indexes failed: %v", rbErr)
-					report.Items = append(report.Items, item)
-					if firstErr == nil {
-						firstErr = fmt.Errorf("%s: %s", slug, item.Error)
-					}
+					recordFailure(fmt.Sprintf("rebuild derived indexes failed: %v", rbErr))
 					continue
 				}
 				postRebuildReport, postRebuildErr := pgDB.VerifyAccountRef(ctx, slug, nil)
 				if postRebuildErr != nil || !postRebuildReport.OK() {
-					item.Error = fmt.Sprintf("verify account ref after rebuild failed: %v", postRebuildErr)
-					report.Items = append(report.Items, item)
-					if firstErr == nil {
-						firstErr = fmt.Errorf("%s: %s", slug, item.Error)
+					errDetail := fmt.Sprintf("%v", postRebuildErr)
+					if postRebuildErr == nil {
+						errDetail = storage.IntegrityError{Findings: postRebuildReport.Findings}.Error()
 					}
+					recordFailure(fmt.Sprintf("verify account ref after rebuild failed: %s", errDetail))
 					continue
 				}
 				item.RebuildVerified = true
@@ -258,9 +330,19 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 
 			// 4. Reconcile FileProjectors on the new per-account ref (no mirror pushes).
 			if err := reconcileMigratedAccountRefProjectors(ctx, inf, res.TargetRef); err != nil {
-				slog.Warn("post-migration projector reconciliation warning", "account", slug, "ref", res.TargetRef, "error", err)
-			} else {
-				item.ProjectorReconciled = true
+				recordFailure(fmt.Sprintf("post-migration projector reconciliation failed: %v", err))
+				continue
+			}
+			item.ProjectorReconciled = true
+
+			if res.MigrationID != "" {
+				if err := pgDB.RecordAccountRefMigrationVerification(ctx, res.MigrationID, true, ""); err != nil {
+					recordFailure(fmt.Sprintf("persist migration verification status failed: %v", err))
+					continue
+				}
+				item.VerificationPersisted = true
+				res.VerificationStatus = "verified"
+				res.VerificationError = ""
 			}
 		} else if cleanupCache != nil {
 			cleanupCache()
@@ -279,6 +361,10 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 }
 
 func runRollbackAccountRefCommand(ctx context.Context, cfg Config, opts AccountRefMigrationCommandOptions, out io.Writer) (report *AccountRefMigrationReport, err error) {
+	cfg.Storage.ReadDatabaseURL = ""
+	if strings.TrimSpace(opts.ExpectedDatabase) != "" {
+		cfg.Storage.ExpectedDatabase = strings.TrimSpace(opts.ExpectedDatabase)
+	}
 	slug := strings.TrimSpace(opts.Account)
 	if slug == "" {
 		return nil, fmt.Errorf("-migrate-account <slug> is required for -rollback-account-ref")
@@ -296,6 +382,9 @@ func runRollbackAccountRefCommand(ctx context.Context, cfg Config, opts AccountR
 	if !ok {
 		return nil, fmt.Errorf("account-ref rollback requires SQL backend, got %T", inf.db)
 	}
+	if err := verifyExpectedDatabase(ctx, pgDB, opts.ExpectedDatabase); err != nil {
+		return nil, err
+	}
 
 	report = &AccountRefMigrationReport{
 		Mode:   "rollback",
@@ -307,6 +396,16 @@ func runRollbackAccountRefCommand(ctx context.Context, cfg Config, opts AccountR
 	item.Result = res
 	if rbErr != nil {
 		item.Error = rbErr.Error()
+	} else if !opts.Apply && res != nil && len(res.PreflightBlockers) > 0 {
+		item.Error = fmt.Sprintf("rollback preflight blocked: %s", strings.Join(res.PreflightBlockers, "; "))
+		rbErr = fmt.Errorf("%s: %s", slug, item.Error)
+	} else if opts.Apply && res != nil && res.State == "rolled_back" {
+		if err := reconcileMigratedAccountRefProjectors(ctx, inf, res.SourceRef); err != nil {
+			item.Error = fmt.Sprintf("post-rollback projector reconciliation failed: %v", err)
+			rbErr = fmt.Errorf("%s: %s", slug, item.Error)
+		} else {
+			item.ProjectorReconciled = true
+		}
 	}
 	report.Items = append(report.Items, item)
 	if err := writeAccountRefMigrationReport(out, report, opts.JSON); err != nil {
@@ -315,15 +414,30 @@ func runRollbackAccountRefCommand(ctx context.Context, cfg Config, opts AccountR
 	return report, rbErr
 }
 
+func verifyExpectedDatabase(ctx context.Context, pgDB storage.AccountRefMigrator, expected string) error {
+	expected = strings.TrimSpace(expected)
+	if expected == "" {
+		return nil
+	}
+	actual, err := pgDB.CurrentDatabaseName(ctx)
+	if err != nil {
+		return fmt.Errorf("verify connected database name: %w", err)
+	}
+	if actual != expected {
+		return fmt.Errorf("database safety check failed: connected to %q, expected %q", actual, expected)
+	}
+	return nil
+}
+
 const maxUnmirroredSliceEntitiesForGitVerify = 10000
 
-func computeAccountSliceGitHeads(ctx context.Context, inf *infra, accountSlug, cacheRoot string) (map[string]string, error) {
+func computeAccountSliceGitHeads(ctx context.Context, inf *infra, accountSlug, cacheRoot string) (map[string]string, []string, error) {
 	var allSlices []*corev1.Slice
 	cursor := ""
 	for {
 		page, nextCursor, err := inf.db.Slices().ListSorted(ctx, accountSlug, "all", "", cursor, 200, false, storage.SliceSortName)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		allSlices = append(allSlices, page...)
 		if nextCursor == "" || len(page) == 0 {
@@ -333,12 +447,12 @@ func computeAccountSliceGitHeads(ctx context.Context, inf *infra, accountSlug, c
 	}
 	heads := make(map[string]string, len(allSlices))
 	if len(allSlices) == 0 {
-		return heads, nil
+		return heads, nil, nil
 	}
 	if cacheRoot == "" {
 		tmpCache, err := os.MkdirTemp("", "gitslice-migrate-git-verify-*")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		defer os.RemoveAll(tmpCache)
 		cacheRoot = tmpCache
@@ -351,8 +465,9 @@ func computeAccountSliceGitHeads(ctx context.Context, inf *infra, accountSlug, c
 		Blobs:      inf.db.Blobs(),
 	}, inf.objectStore, cacheRoot)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	var skipped []string
 	for _, sl := range allSlices {
 		if sl == nil || sl.GetRef() == nil {
 			continue
@@ -379,17 +494,18 @@ func computeAccountSliceGitHeads(ctx context.Context, inf *infra, accountSlug, c
 						"slice", sliceSlug,
 						"entity_limit", maxUnmirroredSliceEntitiesForGitVerify,
 					)
+					skipped = append(skipped, sliceSlug)
 					continue
 				}
 			}
 		}
 		head, err := proj.ProjectSliceHead(ctx, accountSlug, sliceSlug)
 		if err != nil {
-			return nil, fmt.Errorf("slice %s/%s: %w", accountSlug, sliceSlug, err)
+			return nil, skipped, fmt.Errorf("slice %s/%s: %w", accountSlug, sliceSlug, err)
 		}
 		heads[sliceSlug] = head
 	}
-	return heads, nil
+	return heads, skipped, nil
 }
 
 func compareProjectedGitHeads(pre, post map[string]string) error {
@@ -417,6 +533,8 @@ func reconcileMigratedAccountRefProjectors(ctx context.Context, inf *infra, targ
 	runner := projector.NewRunner(projector.Config{
 		Repo:        inf.db.Repository(),
 		Checkpoints: inf.db.Projectors(),
+		Coordinator: inf.db.Coordinator(),
+		Owner:       fmt.Sprintf("account-ref-migration-%d", os.Getpid()),
 	})
 	runner.Register(&service.SliceManifestProjector{
 		Auth:       inf.db.Auth(),

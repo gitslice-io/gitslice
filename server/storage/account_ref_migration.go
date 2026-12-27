@@ -37,6 +37,8 @@ type AccountRefMigrationResult struct {
 	CopiedCommitChangedPaths  int64             `json:"copied_commit_changed_paths,omitempty"`
 	CopiedCommitEntityChanges int64             `json:"copied_commit_entity_changes,omitempty"`
 	PreflightBlockers         []string          `json:"preflight_blockers,omitempty"`
+	VerificationStatus        string            `json:"verification_status,omitempty"`
+	VerificationError         string            `json:"verification_error,omitempty"`
 }
 
 // LegacyAccountSummary describes an account still pointing at refs/global/main
@@ -98,9 +100,11 @@ func (e IntegrityError) Error() string {
 // AccountRefMigrator is implemented by SQL backends that support per-account
 // ref migration, rollback, legacy account inventory, and scoped verification.
 type AccountRefMigrator interface {
+	CurrentDatabaseName(ctx context.Context) (string, error)
 	ListLegacyAccounts(ctx context.Context) ([]LegacyAccountSummary, error)
 	MigrateAccountRef(ctx context.Context, account string, opts MigrateAccountRefOptions) (*AccountRefMigrationResult, error)
 	RollbackAccountRef(ctx context.Context, account string, dryRun bool) (*AccountRefMigrationResult, error)
+	RecordAccountRefMigrationVerification(ctx context.Context, migrationID string, verified bool, errMsg string) error
 	VerifyAccountRef(ctx context.Context, account string, objects ObjectReader) (IntegrityReport, error)
 	RebuildAccountDerivedIndexes(ctx context.Context, targetRef string) error
 }

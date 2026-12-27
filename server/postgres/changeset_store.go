@@ -788,15 +788,36 @@ func (s *ChangesetStore) UpdateInfo(ctx context.Context, changesetID string, tit
 		return nil, err
 	}
 	if err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
-		var currentTitle, currentDescription, status string
+		// Peek owning account and target_ref before locking to preserve
+		// canonical lock order: accounts -> changesets.
+		var peekAccount, peekTargetRef string
+		if err := tx.QueryRowContext(ctx, `
+			select authoring_account, target_ref
+			from changesets
+			where id = $1
+		`, changesetID).Scan(&peekAccount, &peekTargetRef); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if err := lockAndVerifyAccountTargetRefTx(ctx, tx, s.db, peekAccount, peekTargetRef); err != nil {
+			return err
+		}
+		var currentTitle, currentDescription, status, authoringAccount, targetRef string
 		err := tx.QueryRowContext(ctx, `
-			select title, coalesce(description, ''), status from changesets where id = $1 for update
-		`, changesetID).Scan(&currentTitle, &currentDescription, &status)
+			select title, coalesce(description, ''), status, authoring_account, target_ref
+			from changesets
+			where id = $1
+			for update
+		`, changesetID).Scan(&currentTitle, &currentDescription, &status, &authoringAccount, &targetRef)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if normalizeTargetRef(targetRef) != normalizeTargetRef(peekTargetRef) || authoringAccount != peekAccount {
+			return storage.ErrAccountRefChanged
 		}
 		if status != "draft" {
 			return fmt.Errorf("%w: a changeset's title and description can be changed while it is open; this one is %s", ErrConflict, status)
@@ -811,10 +832,12 @@ func (s *ChangesetStore) UpdateInfo(ctx context.Context, changesetID string, tit
 		if currentTitle == "" {
 			return fmt.Errorf("%w: a changeset needs a title", ErrInvalid)
 		}
-		_, err = tx.ExecContext(ctx, `
+		if _, err := tx.ExecContext(ctx, `
 			update changesets set title = $2, description = $3, updated_at = now() where id = $1
-		`, changesetID, currentTitle, currentDescription)
-		return err
+		`, changesetID, currentTitle, currentDescription); err != nil {
+			return err
+		}
+		return recordAccountMutationTx(ctx, tx, authoringAccount, targetRef, "changeset_update_info", changesetID)
 	}); err != nil {
 		return nil, err
 	}
@@ -823,18 +846,50 @@ func (s *ChangesetStore) UpdateInfo(ctx context.Context, changesetID string, tit
 
 func (s *ChangesetStore) Abandon(ctx context.Context, changesetID string) error {
 	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
-		var status, stackID string
+		// Peek owning account, target_ref, and stack_id before locking to
+		// enforce canonical lock order: accounts -> changeset_stacks -> changesets.
+		var peekAccount, peekTargetRef, peekStackID string
+		if err := tx.QueryRowContext(ctx, `
+			select authoring_account, target_ref, coalesce(stack_id, '')
+			from changesets
+			where id = $1
+		`, changesetID).Scan(&peekAccount, &peekTargetRef, &peekStackID); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if err := lockAndVerifyAccountTargetRefTx(ctx, tx, s.db, peekAccount, peekTargetRef); err != nil {
+			return err
+		}
+		if peekStackID != "" {
+			var lockedStackID string
+			if err := tx.QueryRowContext(ctx, `
+				select id
+				from changeset_stacks
+				where id = $1
+				for update
+			`, peekStackID).Scan(&lockedStackID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		var status, stackID, authoringAccount, targetRef string
 		err := tx.QueryRowContext(ctx, `
-			select status, coalesce(stack_id, '')
+			select status, coalesce(stack_id, ''), authoring_account, target_ref
 			from changesets
 			where id = $1
 			for update
-		`, changesetID).Scan(&status, &stackID)
+		`, changesetID).Scan(&status, &stackID, &authoringAccount, &targetRef)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if normalizeTargetRef(targetRef) != normalizeTargetRef(peekTargetRef) || authoringAccount != peekAccount {
+			return storage.ErrAccountRefChanged
+		}
+		if stackID != peekStackID {
+			return ErrConflict
 		}
 		if status != "draft" {
 			return ErrConflict
@@ -867,6 +922,9 @@ func (s *ChangesetStore) Abandon(ctx context.Context, changesetID string) error 
 		if affected == 0 {
 			return ErrConflict
 		}
+		if err := recordAccountMutationTx(ctx, tx, authoringAccount, targetRef, "changeset_abandon", changesetID); err != nil {
+			return err
+		}
 		if err := refreshStackRootAndActiveTx(ctx, tx, stackID, ""); err != nil {
 			return err
 		}
@@ -885,18 +943,50 @@ func (s *ChangesetStore) MarkSubmittedFromExternal(ctx context.Context, changese
 	}
 	var transitioned bool
 	err := execInTx(ctx, s.db, func(tx *sql.Tx) error {
-		var status, stackID string
+		// Peek owning account, target_ref, and stack_id before locking to
+		// enforce canonical lock order: accounts -> changeset_stacks -> changesets.
+		var peekAccount, peekTargetRef, peekStackID string
+		if err := tx.QueryRowContext(ctx, `
+			select authoring_account, target_ref, coalesce(stack_id, '')
+			from changesets
+			where id = $1
+		`, changesetID).Scan(&peekAccount, &peekTargetRef, &peekStackID); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if err := lockAndVerifyAccountTargetRefTx(ctx, tx, s.db, peekAccount, peekTargetRef); err != nil {
+			return err
+		}
+		if peekStackID != "" {
+			var lockedStackID string
+			if err := tx.QueryRowContext(ctx, `
+				select id
+				from changeset_stacks
+				where id = $1
+				for update
+			`, peekStackID).Scan(&lockedStackID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		var status, stackID, authoringAccount, targetRef string
 		err := tx.QueryRowContext(ctx, `
-			select status, coalesce(stack_id, '')
+			select status, coalesce(stack_id, ''), authoring_account, target_ref
 			from changesets
 			where id = $1
 			for update
-		`, changesetID).Scan(&status, &stackID)
+		`, changesetID).Scan(&status, &stackID, &authoringAccount, &targetRef)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if normalizeTargetRef(targetRef) != normalizeTargetRef(peekTargetRef) || authoringAccount != peekAccount {
+			return storage.ErrAccountRefChanged
+		}
+		if stackID != peekStackID {
+			return ErrConflict
 		}
 		if status != "draft" {
 			return nil
@@ -920,6 +1010,9 @@ func (s *ChangesetStore) MarkSubmittedFromExternal(ctx context.Context, changese
 			return nil
 		}
 		transitioned = true
+		if err := recordAccountMutationTx(ctx, tx, authoringAccount, targetRef, "changeset_mark_submitted_external", changesetID); err != nil {
+			return err
+		}
 		if err := refreshStackRootAndActiveTx(ctx, tx, stackID, ""); err != nil {
 			return err
 		}

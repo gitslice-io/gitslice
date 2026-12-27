@@ -20,6 +20,47 @@ type (
 	LegacyAccountSummary      = storage.LegacyAccountSummary
 )
 
+// CurrentDatabaseName returns the connected SQL database name so staging and
+// production migration commands can fail closed before writing.
+func (d *DB) CurrentDatabaseName(ctx context.Context) (string, error) {
+	var name sql.NullString
+	q := `select current_database()`
+	if isMySQLDB(d.db) {
+		q = `select database()`
+	}
+	if err := d.db.QueryRowContext(ctx, q).Scan(&name); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(name.String), nil
+}
+
+// RecordAccountRefMigrationVerification records the post-cutover verification
+// status independently of the cutover transaction so retries cannot mask
+// verification failures.
+func (d *DB) RecordAccountRefMigrationVerification(ctx context.Context, migrationID string, verified bool, errMsg string) error {
+	migrationID = strings.TrimSpace(migrationID)
+	if migrationID == "" {
+		return fmt.Errorf("%w: migration_id is required", ErrInvalid)
+	}
+	status := "failed"
+	var verifiedAt any
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if verified {
+		status = "verified"
+		errMsg = ""
+		verifiedAt = now
+	}
+	_, err := d.db.ExecContext(ctx, `
+		update account_ref_migrations
+		set verification_status = $2,
+		    verification_error = $3,
+		    verified_at = $4,
+		    updated_at = $5
+		where id = $1
+	`, migrationID, status, strings.TrimSpace(errMsg), verifiedAt, now)
+	return err
+}
+
 // ListLegacyAccounts returns every account whose default_target_ref is still
 // refs/global/main, enriched with open operational records and 14-day activity.
 func (d *DB) ListLegacyAccounts(ctx context.Context) ([]LegacyAccountSummary, error) {
@@ -184,7 +225,11 @@ func (s *RepositoryStore) MigrateAccountRef(ctx context.Context, account string,
 					State:        "already_migrated",
 					ForkCommitID: existingHead,
 				}
-				if j, jErr := s.loadLatestMigrationJournal(ctx, s.db, slug); jErr == nil && j != nil {
+				j, jErr := s.loadLatestMigrationJournal(ctx, s.db, slug)
+				if jErr != nil {
+					return nil, fmt.Errorf("load migration journal for %s: %w", slug, jErr)
+				}
+				if j != nil {
 					res.MigrationID = j.MigrationID
 					res.SourceHeadCommitID = j.SourceHeadCommitID
 					res.SourceAccountTreeID = j.SourceAccountTreeID
@@ -194,6 +239,8 @@ func (s *RepositoryStore) MigrateAccountRef(ctx context.Context, account string,
 					res.RetargetedStackIDs = j.RetargetedStackIDs
 					res.RetargetedGitImportIDs = j.RetargetedGitImportIDs
 					res.PreMigrationGitHeads = j.PreMigrationGitHeads
+					res.VerificationStatus = j.VerificationStatus
+					res.VerificationError = j.VerificationError
 				}
 				return res, nil
 			}
@@ -282,6 +329,11 @@ func (s *RepositoryStore) MigrateAccountRef(ctx context.Context, account string,
 			retryCAS bool
 		)
 		txErr := execInTx(ctx, s.db, func(tx *sql.Tx) error {
+			if !isMySQLDialect(dialect) {
+				if _, err := tx.ExecContext(ctx, `set local lock_timeout = '15s'`); err != nil {
+					return err
+				}
+			}
 			// Canonical lock order: accounts FOR UPDATE -> refs(global) FOR SHARE -> stacks -> changesets -> git_imports.
 			var txAccountID, txConfiguredRef string
 			if err := tx.QueryRowContext(ctx, `
@@ -298,7 +350,11 @@ func (s *RepositoryStore) MigrateAccountRef(ctx context.Context, account string,
 			if txConfiguredRef == targetRef {
 				var existingHead string
 				if err := tx.QueryRowContext(ctx, `select commit_id from refs where name = $1`, targetRef).Scan(&existingHead); err == nil && existingHead != "" {
-					result = &AccountRefMigrationResult{
+					j, jErr := s.loadLatestMigrationJournal(ctx, tx, slug)
+					if jErr != nil {
+						return fmt.Errorf("load migration journal for %s: %w", slug, jErr)
+					}
+					res := &AccountRefMigrationResult{
 						AccountID:    txAccountID,
 						AccountSlug:  slug,
 						SourceRef:    DefaultTargetRef,
@@ -306,6 +362,20 @@ func (s *RepositoryStore) MigrateAccountRef(ctx context.Context, account string,
 						State:        "already_migrated",
 						ForkCommitID: existingHead,
 					}
+					if j != nil {
+						res.MigrationID = j.MigrationID
+						res.SourceHeadCommitID = j.SourceHeadCommitID
+						res.SourceAccountTreeID = j.SourceAccountTreeID
+						res.ForkCommitID = j.ForkCommitID
+						res.BaselineMutationID = j.BaselineMutationID
+						res.RetargetedChangesetIDs = j.RetargetedChangesetIDs
+						res.RetargetedStackIDs = j.RetargetedStackIDs
+						res.RetargetedGitImportIDs = j.RetargetedGitImportIDs
+						res.PreMigrationGitHeads = j.PreMigrationGitHeads
+						res.VerificationStatus = j.VerificationStatus
+						res.VerificationError = j.VerificationError
+					}
+					result = res
 					return nil
 				} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
@@ -588,7 +658,13 @@ func (s *RepositoryStore) RollbackAccountRef(ctx context.Context, account string
 			result   *AccountRefMigrationResult
 			retryCAS bool
 		)
+		dialect := dialectForDB(s.db)
 		txErr := execInTx(ctx, s.db, func(tx *sql.Tx) error {
+			if !isMySQLDialect(dialect) {
+				if _, err := tx.ExecContext(ctx, `set local lock_timeout = '15s'`); err != nil {
+					return err
+				}
+			}
 			var accountID, configuredRef string
 			if err := tx.QueryRowContext(ctx, `
 				select id, default_target_ref
@@ -649,6 +725,15 @@ func (s *RepositoryStore) RollbackAccountRef(ctx context.Context, account string
 
 			var blockers []string
 
+			// 0. Verify account currently targets the journaled targetRef and
+			// matches the journaled account ID.
+			if normalizeTargetRef(configuredRef) != journal.TargetRef {
+				blockers = append(blockers, fmt.Sprintf("account %s default_target_ref is %s, expected %s", slug, normalizeTargetRef(configuredRef), journal.TargetRef))
+			}
+			if journal.AccountID != "" && journal.AccountID != accountID {
+				blockers = append(blockers, fmt.Sprintf("account %s id %s does not match journal account_id %s", slug, accountID, journal.AccountID))
+			}
+
 			// 1. Check append-only mutation log for ANY post-cutover mutation.
 			var newMutations int
 			if err := tx.QueryRowContext(ctx, `
@@ -662,13 +747,14 @@ func (s *RepositoryStore) RollbackAccountRef(ctx context.Context, account string
 				blockers = append(blockers, fmt.Sprintf("%d post-cutover mutation(s) recorded after baseline %d", newMutations, journal.BaselineMutationID))
 			}
 
-			// 2. Verify targetRef head has not advanced past fork_commit_id.
+			// 2. Verify targetRef exists and its head has not advanced past fork_commit_id.
 			var currentTargetHead string
 			err = tx.QueryRowContext(ctx, `select commit_id from refs where name = $1 for update`, journal.TargetRef).Scan(&currentTargetHead)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if errors.Is(err, sql.ErrNoRows) {
+				blockers = append(blockers, fmt.Sprintf("target ref %s is missing", journal.TargetRef))
+			} else if err != nil {
 				return err
-			}
-			if currentTargetHead != "" && currentTargetHead != journal.ForkCommitID {
+			} else if currentTargetHead == "" || currentTargetHead != journal.ForkCommitID {
 				blockers = append(blockers, fmt.Sprintf("target ref %s head %s moved past fork commit %s", journal.TargetRef, currentTargetHead, journal.ForkCommitID))
 			}
 
@@ -873,16 +959,19 @@ func (s *RepositoryStore) checkMigrationPreflight(ctx context.Context, q dbtx, s
 
 func (s *RepositoryStore) loadLatestMigrationJournal(ctx context.Context, q dbtx, slug string) (*AccountRefMigrationResult, error) {
 	var (
-		res      AccountRefMigrationResult
-		csRaw    []byte
-		stkRaw   []byte
-		impRaw   []byte
-		headsRaw []byte
+		res          AccountRefMigrationResult
+		csRaw        []byte
+		stkRaw       []byte
+		impRaw       []byte
+		headsRaw     []byte
+		verStatus    sql.NullString
+		verErrString sql.NullString
 	)
 	err := q.QueryRowContext(ctx, `
 		select id, account_id, account_slug, source_ref, target_ref, state,
 		       source_head_commit_id, source_account_tree_id, fork_commit_id, baseline_mutation_id,
-		       retargeted_changeset_ids, retargeted_stack_ids, retargeted_git_import_ids, pre_migration_git_heads
+		       retargeted_changeset_ids, retargeted_stack_ids, retargeted_git_import_ids, pre_migration_git_heads,
+		       coalesce(verification_status, ''), coalesce(verification_error, '')
 		from account_ref_migrations
 		where account_slug = $1
 		order by created_at desc, id desc
@@ -890,7 +979,7 @@ func (s *RepositoryStore) loadLatestMigrationJournal(ctx context.Context, q dbtx
 	`, slug).Scan(
 		&res.MigrationID, &res.AccountID, &res.AccountSlug, &res.SourceRef, &res.TargetRef, &res.State,
 		&res.SourceHeadCommitID, &res.SourceAccountTreeID, &res.ForkCommitID, &res.BaselineMutationID,
-		&csRaw, &stkRaw, &impRaw, &headsRaw,
+		&csRaw, &stkRaw, &impRaw, &headsRaw, &verStatus, &verErrString,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -898,10 +987,20 @@ func (s *RepositoryStore) loadLatestMigrationJournal(ctx context.Context, q dbtx
 	if err != nil {
 		return nil, err
 	}
-	_ = decodeJSON(csRaw, &res.RetargetedChangesetIDs)
-	_ = decodeJSON(stkRaw, &res.RetargetedStackIDs)
-	_ = decodeJSON(impRaw, &res.RetargetedGitImportIDs)
-	_ = decodeJSON(headsRaw, &res.PreMigrationGitHeads)
+	if err := decodeJSON(csRaw, &res.RetargetedChangesetIDs); err != nil {
+		return nil, fmt.Errorf("decode retargeted_changeset_ids for %s: %w", res.MigrationID, err)
+	}
+	if err := decodeJSON(stkRaw, &res.RetargetedStackIDs); err != nil {
+		return nil, fmt.Errorf("decode retargeted_stack_ids for %s: %w", res.MigrationID, err)
+	}
+	if err := decodeJSON(impRaw, &res.RetargetedGitImportIDs); err != nil {
+		return nil, fmt.Errorf("decode retargeted_git_import_ids for %s: %w", res.MigrationID, err)
+	}
+	if err := decodeJSON(headsRaw, &res.PreMigrationGitHeads); err != nil {
+		return nil, fmt.Errorf("decode pre_migration_git_heads for %s: %w", res.MigrationID, err)
+	}
+	res.VerificationStatus = verStatus.String
+	res.VerificationError = verErrString.String
 	return &res, nil
 }
 
@@ -1128,14 +1227,30 @@ func revertTableTargetRefTx(ctx context.Context, tx *sql.Tx, table, fromRef, toR
 	if len(ids) == 0 {
 		return nil
 	}
-	return sqldb.ChunkSlice(ids, 500, func(chunk []string) error {
+	var totalAffected int64
+	err := sqldb.ChunkSlice(ids, 500, func(chunk []string) error {
 		inSQL, inArgs := inClauseStrings(3, chunk)
 		args := append([]any{toRef, fromRef}, inArgs...)
-		_, err := tx.ExecContext(ctx, `
+		res, err := tx.ExecContext(ctx, `
 			update `+table+`
 			set target_ref = $1, updated_at = now()
 			where target_ref = $2 and id in (`+inSQL+`)
 		`, args...)
-		return err
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		totalAffected += n
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if totalAffected != int64(len(ids)) {
+		return fmt.Errorf("%w: rollback revert %s expected %d row(s) on %s, affected %d", ErrConflict, table, len(ids), fromRef, totalAffected)
+	}
+	return nil
 }

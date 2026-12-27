@@ -136,8 +136,12 @@ type StorageConfig struct {
 	// strictly read-only) for isolated staging migration rehearsals
 	// (GITSLICE_STAGING_OBJECT_OVERLAY_DIR).
 	ObjectStoreOverlayDir string
-	RequireR2             bool
-	ObjectCacheBytes      int64
+	// ExpectedDatabase optionally asserts the connected SQL database name inside
+	// openInfra before any migration or command executes (fail-closed guard;
+	// required whenever ObjectStoreOverlayDir is set).
+	ExpectedDatabase string
+	RequireR2        bool
+	ObjectCacheBytes int64
 	// DerivedCacheBytes bounds the total estimated in-memory byte budget across
 	// derived.Manager's LRU caches (GITSLICE_DERIVED_CACHE_BYTES; default 128 MiB).
 	DerivedCacheBytes  int64
@@ -314,6 +318,7 @@ func ConfigFromEnv() Config {
 			ObjectStoreType:       os.Getenv("OBJECT_STORE_TYPE"),
 			ObjectStoreRoot:       os.Getenv("GITSLICE_OBJECT_STORE_ROOT"),
 			ObjectStoreOverlayDir: strings.TrimSpace(os.Getenv("GITSLICE_STAGING_OBJECT_OVERLAY_DIR")),
+			ExpectedDatabase:      strings.TrimSpace(os.Getenv("GITSLICE_EXPECTED_DATABASE")),
 			RequireR2:             os.Getenv("GITSLICE_REQUIRE_R2") == "1" || os.Getenv("GITSLICE_REQUIRE_DURABLE_STORE") == "1",
 			ObjectCacheBytes:      int64ValueOrDefault(os.Getenv("GITSLICE_OBJECT_CACHE_BYTES"), 256<<20),
 			DerivedCacheBytes:     int64ValueOrDefault(os.Getenv("GITSLICE_DERIVED_CACHE_BYTES"), derived.DefaultMaxCacheBytes),

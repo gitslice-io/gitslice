@@ -741,3 +741,240 @@ func TestListLegacyAccounts(t *testing.T) {
 		t.Fatalf("expected 0 recent automation runs, got %d", found.RecentAutomationRunCount14d)
 	}
 }
+
+// TestRollbackBlockedByDraftMetadataMutations verifies P0.3: UpdateInfo,
+// Abandon (including stacked drafts with canonical lock order), and
+// MarkSubmittedFromExternal all record account_ref_mutations and therefore
+// block post-cutover rollback.
+func TestRollbackBlockedByDraftMetadataMutations(t *testing.T) {
+	t.Parallel()
+	ctx, store, _ := newPostgresTestStoreWithObjects(t)
+	store.SetPerAccountRefs(false)
+
+	runCase := func(slug string, mutate func(t *testing.T, csID, headCommit string)) {
+		t.Helper()
+		subj, err := store.Auth().EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_"+slug, slug+"@example.com")
+		if err != nil {
+			t.Fatalf("EnsureExternalSubject(%s): %v", slug, err)
+		}
+		if _, err := store.Auth().ChooseUsername(ctx, subj, slug); err != nil {
+			t.Fatalf("ChooseUsername(%s): %v", slug, err)
+		}
+		sl, err := store.Slices().Resolve(ctx, &corev1.SliceRef{Account: slug, Slice: "home"})
+		if err != nil {
+			t.Fatalf("Resolve(%s): %v", slug, err)
+		}
+		head, err := store.Repository().GetRef(ctx, DefaultTargetRef)
+		if err != nil {
+			t.Fatalf("GetRef(global): %v", err)
+		}
+		stk, err := store.Changesets().CreateStack(ctx, subj, &corev1.CreateStackRequest{
+			AuthoringSlice: sl.Ref,
+			TargetRef:      DefaultTargetRef,
+			BaseCommitId:   head.CommitId,
+			Title:          "stack " + slug,
+		})
+		if err != nil {
+			t.Fatalf("CreateStack(%s): %v", slug, err)
+		}
+		cs, err := store.Changesets().Create(ctx, subj, &corev1.CreateChangesetRequest{
+			AuthoringSlice: sl.Ref,
+			TargetRef:      DefaultTargetRef,
+			BaseCommitId:   head.CommitId,
+			StackId:        stk.Id,
+			Title:          "draft " + slug,
+		})
+		if err != nil {
+			t.Fatalf("Create(%s): %v", slug, err)
+		}
+		res, err := store.MigrateAccountRef(ctx, slug, MigrateAccountRefOptions{})
+		if err != nil || res.State != "migrated" {
+			t.Fatalf("MigrateAccountRef(%s): res=%+v err=%v", slug, res, err)
+		}
+
+		// Perform post-cutover metadata mutation on the retargeted draft.
+		mutate(t, cs.Id, res.ForkCommitID)
+
+		// Rollback MUST refuse due to the recorded mutation.
+		if rbRes, rbErr := store.RollbackAccountRef(ctx, slug, false); rbErr == nil {
+			t.Fatalf("%s: expected RollbackAccountRef to fail after draft metadata mutation, got %+v", slug, rbRes)
+		}
+	}
+
+	runCase("rbupd", func(t *testing.T, csID, _ string) {
+		newTitle := "renamed after migration"
+		if _, err := store.Changesets().UpdateInfo(ctx, csID, &newTitle, nil); err != nil {
+			t.Fatalf("UpdateInfo: %v", err)
+		}
+	})
+	runCase("rbabn", func(t *testing.T, csID, _ string) {
+		if err := store.Changesets().Abandon(ctx, csID); err != nil {
+			t.Fatalf("Abandon: %v", err)
+		}
+	})
+	runCase("rbext", func(t *testing.T, csID, forkCommit string) {
+		ok, err := store.Changesets().MarkSubmittedFromExternal(ctx, csID, forkCommit)
+		if err != nil || !ok {
+			t.Fatalf("MarkSubmittedFromExternal: ok=%v err=%v", ok, err)
+		}
+	})
+}
+
+// TestPostForkGitImportModifyAndDeleteSurvivesRebuild verifies P1.4: a
+// post-fork incremental Git import that modifies and deletes pre-fork files
+// does not leave resurrected stale rows or stale hashes in current_path_entities
+// after RebuildDerivedIndexes.
+func TestPostForkGitImportModifyAndDeleteSurvivesRebuild(t *testing.T) {
+	t.Parallel()
+	ctx, store, objectStore := newPostgresTestStoreWithObjects(t)
+	store.SetLogObjectStore(objectStore)
+	store.SetPerAccountRefs(false)
+
+	slug := "impdel"
+	subj, err := store.Auth().EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_"+slug, slug+"@example.com")
+	if err != nil {
+		t.Fatalf("EnsureExternalSubject: %v", err)
+	}
+	if _, err := store.Auth().ChooseUsername(ctx, subj, slug); err != nil {
+		t.Fatalf("ChooseUsername: %v", err)
+	}
+	sl, err := store.Slices().Resolve(ctx, &corev1.SliceRef{Account: slug, Slice: "home"})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	putBlob := func(content string) (string, string) {
+		raw := []byte(content)
+		h := objectid.RawContentHash(raw)
+		id := objectid.BlobID(raw)
+		if err := objectStore.Put(ctx, objectstore.BlobKey(h), bytes.NewReader(raw)); err != nil {
+			t.Fatalf("Put blob: %v", err)
+		}
+		if err := store.Blobs().Upsert(ctx, id, h, int64(len(raw)), objectstore.BlobKey(h)); err != nil {
+			t.Fatalf("Upsert blob: %v", err)
+		}
+		return id, h
+	}
+
+	bKeep, hKeep := putBlob("keep v1\n")
+	bMod1, hMod1 := putBlob("mod v1\n")
+	bGone, hGone := putBlob("gone v1\n")
+
+	head, err := store.Repository().GetRef(ctx, DefaultTargetRef)
+	if err != nil {
+		t.Fatalf("GetRef(global): %v", err)
+	}
+	cs, err := store.Changesets().Create(ctx, subj, &corev1.CreateChangesetRequest{
+		AuthoringSlice: sl.Ref,
+		TargetRef:      DefaultTargetRef,
+		BaseCommitId:   head.CommitId,
+		Title:          "seed pre-fork files",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	ps, err := store.Changesets().AddPatchset(ctx, cs.Id, "", &corev1.Patchset{
+		BaseCommitId: head.CommitId,
+		Author:       subj,
+		ChangedPaths: []string{"/" + slug + "/keep.txt", "/" + slug + "/mod.txt", "/" + slug + "/gone.txt"},
+		FileEdits: []*corev1.FileEdit{
+			{Op: "upsert", Path: "/" + slug + "/keep.txt", BlobId: bKeep, ContentHash: hKeep, Mode: 0o100644},
+			{Op: "upsert", Path: "/" + slug + "/mod.txt", BlobId: bMod1, ContentHash: hMod1, Mode: 0o100644},
+			{Op: "upsert", Path: "/" + slug + "/gone.txt", BlobId: bGone, ContentHash: hGone, Mode: 0o100644},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AddPatchset: %v", err)
+	}
+	if _, err := store.Changesets().Submit(ctx, cs.Id, ps.Id); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if _, err := store.Changesets().PublishPending(ctx, 10); err != nil {
+		t.Fatalf("PublishPending: %v", err)
+	}
+	if err := store.Changesets().WaitForOutboxDrain(ctx); err != nil {
+		t.Fatalf("WaitForOutboxDrain: %v", err)
+	}
+
+	migRes, err := store.MigrateAccountRef(ctx, slug, MigrateAccountRefOptions{})
+	if err != nil || migRes.State != "migrated" {
+		t.Fatalf("MigrateAccountRef: res=%+v err=%v", migRes, err)
+	}
+	targetRef := migRes.TargetRef
+
+	// Record pre-fork entity IDs for keep.txt and mod.txt.
+	preEnts, err := store.Repository().CurrentPathEntitiesByPaths(ctx, targetRef, []string{"/" + slug + "/keep.txt", "/" + slug + "/mod.txt"})
+	if err != nil || len(preEnts) != 2 {
+		t.Fatalf("CurrentPathEntitiesByPaths(pre): len=%d err=%v", len(preEnts), err)
+	}
+	preEntityID := map[string]string{}
+	for _, e := range preEnts {
+		preEntityID[e.Path] = e.EntityID
+	}
+
+	// Post-fork incremental Git import modifies mod.txt, deletes gone.txt, adds new.txt.
+	imp, err := store.Repository().GetOrCreateGitImport(ctx, subj, "https://example.com/impdel.git", "/"+slug, sl.Ref, sl.Id, targetRef, "incremental", 1)
+	if err != nil {
+		t.Fatalf("GetOrCreateGitImport: %v", err)
+	}
+	bMod2, hMod2 := putBlob("mod v2 from git import\n")
+	bNew, hNew := putBlob("new from git import\n")
+	if _, err := store.Changesets().PublishGitImportBatch(ctx, storage.GitImportBatchInput{
+		ImportID:  imp.ID,
+		SubjectID: subj,
+		SliceID:   sl.Id,
+		TargetRef: targetRef,
+		Commits: []storage.GitImportCommitSpec{{
+			GitCommitID:  "1111111111111111111111111111111111111111",
+			Position:     1,
+			Title:        "post-fork import update and delete",
+			AuthorName:   "tester",
+			AuthorEmail:  "tester@example.com",
+			ChangedPaths: []string{"/" + slug + "/mod.txt", "/" + slug + "/gone.txt", "/" + slug + "/new.txt"},
+			FileEdits: []*corev1.FileEdit{
+				{Op: "upsert", Path: "/" + slug + "/mod.txt", BlobId: bMod2, ContentHash: hMod2, Mode: 0o100644},
+				{Op: "delete", Path: "/" + slug + "/gone.txt"},
+				{Op: "upsert", Path: "/" + slug + "/new.txt", BlobId: bNew, ContentHash: hNew, Mode: 0o100644},
+			},
+		}},
+	}); err != nil {
+		t.Fatalf("PublishGitImportBatch: %v", err)
+	}
+	if err := store.Changesets().WaitForOutboxDrain(ctx); err != nil {
+		t.Fatalf("WaitForOutboxDrain(post-import): %v", err)
+	}
+
+	// Strict RebuildDerivedIndexes MUST NOT resurrect gone.txt or revert mod.txt's content_hash.
+	if err := store.RebuildAccountDerivedIndexes(ctx, targetRef); err != nil {
+		t.Fatalf("RebuildAccountDerivedIndexes: %v", err)
+	}
+	postEnts, err := store.Repository().CurrentPathEntitiesByPrefixes(ctx, targetRef, []string{"/" + slug})
+	if err != nil {
+		t.Fatalf("CurrentPathEntitiesByPrefixes(post): %v", err)
+	}
+	byPath := map[string]storage.CurrentPathEntity{}
+	for _, e := range postEnts {
+		byPath[e.Path] = e
+	}
+	if _, resurrected := byPath["/"+slug+"/gone.txt"]; resurrected {
+		t.Fatalf("deleted post-fork Git import file was resurrected by RebuildDerivedIndexes")
+	}
+	modEnt, ok := byPath["/"+slug+"/mod.txt"]
+	if !ok {
+		t.Fatalf("missing mod.txt after RebuildDerivedIndexes")
+	}
+	if modEnt.ContentHash != hMod2 {
+		t.Fatalf("mod.txt content_hash = %q after rebuild, want %q", modEnt.ContentHash, hMod2)
+	}
+	if modEnt.EntityID != preEntityID["/"+slug+"/mod.txt"] {
+		t.Fatalf("mod.txt entity_id changed across rebuild: got %q want %q", modEnt.EntityID, preEntityID["/"+slug+"/mod.txt"])
+	}
+	if byPath["/"+slug+"/keep.txt"].EntityID != preEntityID["/"+slug+"/keep.txt"] {
+		t.Fatalf("keep.txt entity_id changed across rebuild")
+	}
+	if byPath["/"+slug+"/new.txt"].ContentHash != hNew {
+		t.Fatalf("new.txt content_hash = %q after rebuild, want %q", byPath["/"+slug+"/new.txt"].ContentHash, hNew)
+	}
+	if report, err := store.VerifyAccountRef(ctx, slug, objectStore); err != nil || !report.OK() {
+		t.Fatalf("VerifyAccountRef(impdel after rebuild): report=%+v err=%v", report, err)
+	}
+}

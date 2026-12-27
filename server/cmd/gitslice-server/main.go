@@ -49,6 +49,7 @@ func main() {
 		migrateApply       bool
 		migrateVerify      bool
 		migrateVerifyReb   bool
+		allowSkippedSlices bool
 		migrateJSON        bool
 	)
 	flag.StringVar(&cfg.Network.GRPCAddr, "grpc-addr", cfg.Network.GRPCAddr, "gRPC listen address")
@@ -59,6 +60,7 @@ func main() {
 	flag.StringVar(&databaseURL, "database-url", "", "PostgreSQL connection URL (overrides GITSLICE_DATABASE_URL)")
 	flag.StringVar(&cfg.Storage.ObjectStoreRoot, "object-store-root", cfg.Storage.ObjectStoreRoot, "prototype filesystem object store root")
 	flag.StringVar(&cfg.Storage.ObjectStoreOverlayDir, "staging-object-overlay", cfg.Storage.ObjectStoreOverlayDir, "writable local filesystem overlay directory over read-only backing object storage (for staging migration rehearsals)")
+	flag.StringVar(&cfg.Storage.ExpectedDatabase, "expected-database", cfg.Storage.ExpectedDatabase, "fail closed unless connected SQL database name matches this exact value (required when -staging-object-overlay is set)")
 	flag.BoolVar(&cfg.Storage.RunMigrations, "migrate", cfg.Storage.RunMigrations, "run PostgreSQL migrations and seed development fixtures")
 	flag.IntVar(&cfg.Workers.PublishBatchSize, "publish-batch-size", cfg.Workers.PublishBatchSize, "pending publish batch size")
 	flag.DurationVar(&cfg.Workers.PublishInterval, "publish-interval", cfg.Workers.PublishInterval, "pending publish poll interval")
@@ -74,6 +76,7 @@ func main() {
 	flag.BoolVar(&migrateApply, "apply", false, "apply account-ref migration or rollback changes")
 	flag.BoolVar(&migrateVerify, "verify", true, "verify integrity, projected Git HEAD SHA identity, and projectors after -migrate-account-refs -apply")
 	flag.BoolVar(&migrateVerifyReb, "verify-rebuild", false, "also run strict RebuildDerivedIndexes + VerifyAccountRef after migration (recommended for staging rehearsals)")
+	flag.BoolVar(&allowSkippedSlices, "allow-skipped-slices", false, "allow skipping cold Git projection for oversized unmirrored slices (must remain false for single-account production migrations unless independently verified)")
 	flag.BoolVar(&migrateJSON, "json", false, "emit machine-readable JSON output for account-ref migration commands")
 	flag.Parse()
 	flag.Visit(func(f *flag.Flag) {
@@ -94,14 +97,16 @@ func main() {
 	if migrateAccountRefs || rollbackAccountRef {
 		apply := migrateApply || !migrateDryRun
 		opts := server.AccountRefMigrationCommandOptions{
-			Account:       migrateAccount,
-			All:           migrateAll,
-			Exclude:       []string{migrateExclude},
-			Apply:         apply,
-			Verify:        migrateVerify,
-			VerifyRebuild: migrateVerifyReb,
-			JSON:          migrateJSON,
-			Rollback:      rollbackAccountRef,
+			Account:            migrateAccount,
+			All:                migrateAll,
+			Exclude:            []string{migrateExclude},
+			Apply:              apply,
+			Verify:             migrateVerify,
+			VerifyRebuild:      migrateVerifyReb,
+			AllowSkippedSlices: allowSkippedSlices,
+			ExpectedDatabase:   cfg.Storage.ExpectedDatabase,
+			JSON:               migrateJSON,
+			Rollback:           rollbackAccountRef,
 		}
 		if _, err := server.RunAccountRefMigrationCommand(ctx, cfg, opts, os.Stdout); err != nil {
 			slog.Error("account-ref migration command failed", "error", err)
