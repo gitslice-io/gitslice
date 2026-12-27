@@ -52,6 +52,7 @@ type DB struct {
 	agents         *AgentStore
 	checks         *CheckStore
 	events         *EventStore
+	domainEvents   *DomainEventStore
 	automations    *AutomationStore
 	issues         *IssueStore
 	releases       *ReleaseStore
@@ -313,6 +314,11 @@ func (d *DB) Events() *EventStore {
 	return d.events
 }
 
+// DomainEvents returns the monotonically sequenced domain event store.
+func (d *DB) DomainEvents() *DomainEventStore {
+	return d.domainEvents
+}
+
 // Blames returns the blame snapshot store (design/27_blame.md).
 func (d *DB) Blames() *BlameStore {
 	return d.blames
@@ -398,6 +404,7 @@ func (d *DB) initStores() {
 	d.agents = &AgentStore{db: d.db}
 	d.checks = &CheckStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
 	d.events = &EventStore{db: d.db}
+	d.domainEvents = &DomainEventStore{db: d.db}
 	d.automations = &AutomationStore{db: d.db, objects: d.logObjects}
 	d.issues = &IssueStore{db: d.db, readPool: d.readPool}
 	d.releases = &ReleaseStore{db: d.db, readPool: d.readPool}

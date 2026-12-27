@@ -9,6 +9,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 
 	"gitslice.io/gitslice/contracts/automationspec"
 	"gitslice.io/gitslice/contracts/checks"
@@ -17,6 +18,7 @@ import (
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/clusterbus"
+	"gitslice.io/gitslice/server/internal/pubsub"
 	"gitslice.io/gitslice/server/internal/runnerhub"
 	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
@@ -36,6 +38,7 @@ type checkDispatcher struct {
 	ObjectStore ObjectStore
 
 	hub        *runnerhub.Hub
+	checkLogs  *pubsub.Hub[*corev1.CheckRunLog]
 	bus        clusterbus.Bus
 	watch      *notification.WatchHub
 	serverAddr string
@@ -675,6 +678,8 @@ func (d *checkDispatcher) notifyRunnerJobActivity(ctx context.Context, account, 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	seen := make(map[string]struct{}, 2)
 	emit := func(acct string) {
 		acct = strings.ToLower(strings.TrimSpace(acct))
@@ -685,18 +690,18 @@ func (d *checkDispatcher) notifyRunnerJobActivity(ctx context.Context, account, 
 			return
 		}
 		seen[acct] = struct{}{}
-		d.watch.NotifyRunner(ctx, acct, daemonID, "runner.updated")
+		d.watch.NotifyRunner(nctx, acct, daemonID, "runner.updated")
 	}
 	if strings.TrimSpace(account) != "" {
 		emit(account)
 	}
 	if d.Agents != nil {
-		if dm, err := d.Agents.GetDaemon(ctx, daemonID); err == nil && dm != nil {
+		if dm, err := d.Agents.GetDaemon(nctx, daemonID); err == nil && dm != nil {
 			emit(dm.GetAccount())
 		}
 	}
 	if d.Slices != nil {
-		if acctsByDaemon, err := d.Slices.ListAccountsByCIDaemon(ctx, []string{daemonID}); err == nil {
+		if acctsByDaemon, err := d.Slices.ListAccountsByCIDaemon(nctx, []string{daemonID}); err == nil {
 			for _, acct := range acctsByDaemon[daemonID] {
 				emit(acct)
 			}
@@ -715,6 +720,9 @@ func (d *checkDispatcher) cancelCheckRun(run *corev1.CheckRun) {
 		conn.TrySend(&corev1.ServerMessage{Payload: &corev1.ServerMessage_CancelCheck{CancelCheck: &corev1.CancelCheckRun{
 			RunId: runID,
 		}}})
+	}
+	if d.checkLogs != nil {
+		d.checkLogs.Publish(runID, nil)
 	}
 	publishClusterSignal(context.Background(), d.bus, clusterbus.Signal{
 		Kind:   clusterbus.KindDaemonCheckCancel,

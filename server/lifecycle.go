@@ -184,6 +184,9 @@ func (a *App) Shutdown() {
 			a.workerCancel()
 		}
 		a.workers.Wait()
+		if a.dispatcher != nil {
+			_ = a.dispatcher.Close(shutdownCtx)
+		}
 		if a.derivedMgr != nil {
 			a.derivedMgr.Close()
 		}

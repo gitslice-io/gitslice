@@ -26,6 +26,7 @@ var (
 	_ storage.AgentStore              = (*AgentStore)(nil)
 	_ storage.AutomationStore         = (*AutomationStore)(nil)
 	_ storage.EventStore              = (*EventStore)(nil)
+	_ storage.DomainEventStore        = (*DomainEventStore)(nil)
 	_ storage.BlameStore              = (*BlameStore)(nil)
 	_ storage.GitMirrorStore          = (*GitMirrorStore)(nil)
 	_ storage.IssueStore              = (*IssueStore)(nil)

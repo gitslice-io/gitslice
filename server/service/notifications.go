@@ -26,6 +26,10 @@ func notifyChangesetCommented(ctx context.Context, auth roleAndSubjectStore, sto
 	notification.NotifyChangesetCommented(ctx, auth, store, cs, commenterSubjectID, commentPath, commentBody, commentID)
 }
 
+func notifyChangesetCommentedRecipients(ctx context.Context, auth roleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, commenterSubjectID string, extraRecipients []string, commentPath, commentBody, commentID string) {
+	notification.NotifyChangesetCommentedRecipients(ctx, auth, store, cs, commenterSubjectID, extraRecipients, commentPath, commentBody, commentID)
+}
+
 func notifyPatchsetCIApproved(ctx context.Context, auth roleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, patchset *corev1.Patchset, approverSubjectID string) {
 	notification.NotifyPatchsetCIApproved(ctx, auth, store, cs, patchset, approverSubjectID)
 }

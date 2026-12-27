@@ -42,6 +42,7 @@ type Service struct {
 	Automations                   storage.AutomationStore
 	Notifications                 storage.NotificationStore
 	Agents                        storage.AgentStore
+	DomainEvents                  storage.DomainEventStore
 	ActionItems                   ActionItemProvider
 	AuthorizeAutomationFolderRead AutomationFolderReadAuthorizer
 	ListAccountRunners            AccountRunnersProvider
@@ -113,6 +114,9 @@ func (s *Service) MarkNotificationRead(ctx context.Context, req *corev1.MarkNoti
 	if err != nil {
 		return nil, svckit.GRPCError(err)
 	}
+	if s.Watch != nil {
+		s.Watch.NotifyNotificationKind(ctx, subjectID, n.ID, "notification.updated")
+	}
 	return ToProto(ctx, svckit.NewSubjectDirectory(s.Auth), *n), nil
 }
 
@@ -127,6 +131,9 @@ func (s *Service) MarkAllNotificationsRead(ctx context.Context, _ *corev1.MarkAl
 	updated, err := s.Notifications.MarkAllNotificationsRead(ctx, subjectID)
 	if err != nil {
 		return nil, svckit.GRPCError(err)
+	}
+	if updated > 0 && s.Watch != nil {
+		s.Watch.NotifyNotificationKind(ctx, subjectID, "", "notification.updated")
 	}
 	return &corev1.MarkAllNotificationsReadResponse{UpdatedCount: updated}, nil
 }

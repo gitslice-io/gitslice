@@ -19,16 +19,17 @@ import (
 )
 
 type ChangesetStore struct {
-	db               *sql.DB
-	readPool         *sql.DB
-	publishDB        *sql.DB
-	trees            *treestore.Store
-	objects          objectstore.Store
-	repository       *RepositoryStore
-	slices           *SliceStore
-	leases           storage.LeaseCoordinator
-	onPendingPublish func()
-	numberAlloc      sliceNumberAllocator
+	db                *sql.DB
+	readPool          *sql.DB
+	publishDB         *sql.DB
+	trees             *treestore.Store
+	objects           objectstore.Store
+	repository        *RepositoryStore
+	slices            *SliceStore
+	leases            storage.LeaseCoordinator
+	onPendingPublish  func()
+	onPublishReverted func(changesetIDs []string)
+	numberAlloc       sliceNumberAllocator
 }
 
 // SetLeaseCoordinator overrides the LeaseCoordinator used by direct ref

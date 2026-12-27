@@ -12,6 +12,7 @@ import (
 	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/automations"
+	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
 )
 
@@ -123,19 +124,25 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 
 	// Auto-claim triggering issue so concurrent runs/agents cannot duplicate work.
 	var claimedIssueID string
+	var claimedIssueSlice *corev1.SliceRef
 	if s.Issues != nil {
 		if issMap, ok := payloadMap["issue"].(map[string]any); ok {
 			if issID, _ := issMap["id"].(string); strings.TrimSpace(issID) != "" {
 				issID = strings.TrimSpace(issID)
-				if _, cerr := s.Issues.ClaimIssue(ctx, storage.ClaimIssueInput{
+				claimedIssue, cerr := s.Issues.ClaimIssue(ctx, storage.ClaimIssueInput{
 					ID:             issID,
 					ActorSubjectID: subjectID,
 					RunID:          claimed.ID,
 					LeaseDuration:  timeout + 5*time.Minute,
-				}); cerr != nil {
+				})
+				if cerr != nil {
 					return RunnerJob{}, fmt.Errorf("auto-claim issue %s: %w", issID, cerr)
 				}
 				claimedIssueID = issID
+				claimedIssueSlice = issueSliceRef(ctx, s.Slices, claimedIssue, targetSlice)
+				if s.watch != nil && claimedIssueSlice != nil {
+					s.watch.NotifySlice(ctx, claimedIssueSlice.GetAccount(), claimedIssueSlice.GetSlice(), "issue.updated", issID)
+				}
 			}
 		}
 	}
@@ -143,11 +150,20 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 		if claimedIssueID != "" && s.Issues != nil {
 			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, _ = s.Issues.ReleaseIssueClaim(rctx, storage.ReleaseIssueClaimInput{
+			released, rerr := s.Issues.ReleaseIssueClaim(rctx, storage.ReleaseIssueClaimInput{
 				ID:             claimedIssueID,
 				ActorSubjectID: subjectID,
 				Force:          true,
 			})
+			if rerr == nil && s.watch != nil {
+				ref := claimedIssueSlice
+				if ref == nil {
+					ref = issueSliceRef(rctx, s.Slices, released, targetSlice)
+				}
+				if ref != nil {
+					s.watch.NotifySlice(rctx, ref.GetAccount(), ref.GetSlice(), "issue.updated", claimedIssueID)
+				}
+			}
 		}
 	}
 
@@ -362,7 +378,14 @@ func RevokeAutomationRunEphemeralKey(ctx context.Context, auth storage.AuthStore
 // CleanupAutomationAgentRun revokes the ephemeral API key and releases any
 // auto-claimed issue lease held by an action.agent run once it finishes,
 // cancels, or expires.
-func CleanupAutomationAgentRun(_ context.Context, auth storage.AuthStore, issues storage.IssueStore, run storage.AutomationRun) {
+func CleanupAutomationAgentRun(ctx context.Context, auth storage.AuthStore, issues storage.IssueStore, run storage.AutomationRun) {
+	CleanupAutomationAgentRunWithWatch(ctx, auth, issues, nil, nil, run)
+}
+
+// CleanupAutomationAgentRunWithWatch revokes the ephemeral API key, releases
+// any auto-claimed issue lease, and emits an issue.updated watch signal on the
+// issue's slice when watch is configured.
+func CleanupAutomationAgentRunWithWatch(_ context.Context, auth storage.AuthStore, issues storage.IssueStore, slices storage.SliceStore, watch *notification.WatchHub, run storage.AutomationRun) {
 	if run.Action != automations.ActionAgent || len(run.State) == 0 {
 		return
 	}
@@ -376,10 +399,26 @@ func CleanupAutomationAgentRun(_ context.Context, auth storage.AuthStore, issues
 		_, _ = auth.RevokeAPIKey(cleanCtx, st.EphemeralKeyActor, st.EphemeralKeyAccount, st.EphemeralKeyID)
 	}
 	if issues != nil && strings.TrimSpace(st.ClaimedIssueID) != "" {
-		_, _ = issues.ReleaseIssueClaim(cleanCtx, storage.ReleaseIssueClaimInput{
-			ID:             strings.TrimSpace(st.ClaimedIssueID),
+		issueID := strings.TrimSpace(st.ClaimedIssueID)
+		released, err := issues.ReleaseIssueClaim(cleanCtx, storage.ReleaseIssueClaimInput{
+			ID:             issueID,
 			ActorSubjectID: st.EphemeralKeyActor,
 			Force:          true,
 		})
+		if err == nil && watch != nil {
+			if ref := issueSliceRef(cleanCtx, slices, released, nil); ref != nil {
+				watch.NotifySlice(cleanCtx, ref.GetAccount(), ref.GetSlice(), "issue.updated", issueID)
+			}
+		}
 	}
+}
+
+func issueSliceRef(_ context.Context, _ storage.SliceStore, issue *corev1.Issue, fallback *corev1.Slice) *corev1.SliceRef {
+	if issue != nil && issue.GetSlice() != nil && issue.GetSlice().GetAccount() != "" && issue.GetSlice().GetSlice() != "" {
+		return issue.GetSlice()
+	}
+	if fallback != nil && fallback.GetRef() != nil {
+		return fallback.GetRef()
+	}
+	return nil
 }

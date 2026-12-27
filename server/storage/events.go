@@ -74,6 +74,10 @@ type EventStore interface {
 	// CompleteEvent marks an event fanned out after its consumers have been
 	// notified. It is safe to repeat after another claimer's lease expires.
 	CompleteEvent(ctx context.Context, eventID string) error
-	// PruneEvents deletes completed events older than before.
+	// FailEvent increments the failure counter for an event and dead-letters it
+	// (setting failed_at) once attempts reaches maxAttempts so poisoned events
+	// never starve batch capacity forever.
+	FailEvent(ctx context.Context, eventID, errMsg string, maxAttempts int) error
+	// PruneEvents deletes completed or dead-lettered events older than before.
 	PruneEvents(ctx context.Context, before time.Time) error
 }

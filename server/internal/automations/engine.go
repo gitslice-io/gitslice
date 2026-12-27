@@ -86,8 +86,8 @@ type Options struct {
 	DispatchClient *http.Client
 	// Templates resolves action.uses references (tags, commits, access control).
 	Templates TemplateLookup
-	// EmitEvent records newly generated events (such as schedule ticks).
-	EmitEvent func(context.Context, storage.Event)
+	// EmitEvent records newly generated events (such as schedule ticks or inbound webhooks).
+	EmitEvent func(context.Context, storage.Event) error
 }
 
 // RunSpec is what a run keeps of its automation (automation_runs.spec).
@@ -153,7 +153,7 @@ type Engine struct {
 	dispatch            *http.Client
 	launcher            CheckLauncher
 	templates           TemplateLookup
-	emitEvent           func(context.Context, storage.Event)
+	emitEvent           func(context.Context, storage.Event) error
 	onRunnerJobQueued   func(context.Context, storage.AutomationRun)
 	onRunnerJobCanceled func(context.Context, storage.AutomationRun, string)
 	onRunFinalized      func(context.Context, storage.AutomationRun)
@@ -200,9 +200,19 @@ func (e *Engine) SetTemplateLookup(l TemplateLookup) {
 	e.templates = l
 }
 
-// SetEventEmitter configures how the engine records events such as cron schedule ticks.
-func (e *Engine) SetEventEmitter(fn func(context.Context, storage.Event)) {
+// SetEventEmitter configures how the engine records events such as cron schedule ticks
+// and inbound webhooks.
+func (e *Engine) SetEventEmitter(fn func(context.Context, storage.Event) error) {
 	e.emitEvent = fn
+}
+
+// SetCheckStore updates the CheckStore used by the engine (for example to share
+// a WatchHub-wrapped CheckStore constructed after the engine).
+func (e *Engine) SetCheckStore(checks storage.CheckStore) {
+	if e == nil || checks == nil {
+		return
+	}
+	e.stores.Checks = checks
 }
 
 // SetRunnerNotifier attaches instant push callbacks for runner-targeted runs
@@ -231,15 +241,37 @@ func (e *Engine) SetOnRunChanged(fn func(context.Context, storage.AutomationRun)
 		return
 	}
 	if prev, ok := e.stores.Automations.(*notifyingAutomationStore); ok {
-		e.stores.Automations = &notifyingAutomationStore{AutomationStore: prev.AutomationStore, onChanged: fn}
+		e.stores.Automations = &notifyingAutomationStore{AutomationStore: prev.AutomationStore, onChanged: fn, onLog: prev.onLog}
 		return
 	}
 	e.stores.Automations = &notifyingAutomationStore{AutomationStore: e.stores.Automations, onChanged: fn}
 }
 
+// SetOnRunLog wraps the engine's AutomationStore so AppendAutomationRunLog
+// notifies fn (e.g. WatchHub.NotifyRunLog).
+func (e *Engine) SetOnRunLog(fn func(ctx context.Context, runID string, seq int64, chunk string)) {
+	if e == nil || e.stores.Automations == nil || fn == nil {
+		return
+	}
+	if prev, ok := e.stores.Automations.(*notifyingAutomationStore); ok {
+		e.stores.Automations = &notifyingAutomationStore{AutomationStore: prev.AutomationStore, onChanged: prev.onChanged, onLog: fn}
+		return
+	}
+	e.stores.Automations = &notifyingAutomationStore{AutomationStore: e.stores.Automations, onLog: fn}
+}
+
 type notifyingAutomationStore struct {
 	storage.AutomationStore
 	onChanged func(context.Context, storage.AutomationRun)
+	onLog     func(ctx context.Context, runID string, seq int64, chunk string)
+}
+
+func (s *notifyingAutomationStore) AppendAutomationRunLog(ctx context.Context, id, stream, chunk string) (int64, error) {
+	seq, err := s.AutomationStore.AppendAutomationRunLog(ctx, id, stream, chunk)
+	if err == nil && s.onLog != nil {
+		s.onLog(ctx, id, seq, chunk)
+	}
+	return seq, err
 }
 
 func (s *notifyingAutomationStore) CreateAutomationRuns(ctx context.Context, runs []storage.AutomationRun) ([]storage.AutomationRun, error) {

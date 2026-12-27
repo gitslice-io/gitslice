@@ -53,10 +53,19 @@ func (f *fakeAutomations) count() int {
 	return len(f.envelopes)
 }
 
-type fakeMirrors struct{ events atomic.Int32 }
+type fakeMirrors struct {
+	events    atomic.Int32
+	fanOutErr error
+}
 
-func (f *fakeMirrors) FanOut(context.Context, storage.Event) { f.events.Add(1) }
-func (f *fakeMirrors) Drain(context.Context)                 {}
+func (f *fakeMirrors) FanOut(context.Context, storage.Event) error {
+	if f.fanOutErr != nil {
+		return f.fanOutErr
+	}
+	f.events.Add(1)
+	return nil
+}
+func (f *fakeMirrors) Drain(context.Context) {}
 
 func newTestDispatcher(t *testing.T, triggers *fakeAutomations, mirrors *fakeMirrors) (*Dispatcher, *countingEvents, *corev1.Slice) {
 	t.Helper()
@@ -370,7 +379,7 @@ type authInspectingMirrors struct {
 	called  atomic.Int32
 }
 
-func (m *authInspectingMirrors) FanOut(ctx context.Context, _ storage.Event) {
+func (m *authInspectingMirrors) FanOut(ctx context.Context, _ storage.Event) error {
 	if _, ok := authctx.PrincipalFrom(ctx); ok {
 		m.sawAuth.Store(true)
 	}
@@ -378,6 +387,7 @@ func (m *authInspectingMirrors) FanOut(ctx context.Context, _ storage.Event) {
 		m.sawAuth.Store(true)
 	}
 	m.called.Add(1)
+	return nil
 }
 func (m *authInspectingMirrors) Drain(context.Context) {}
 

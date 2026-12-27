@@ -79,6 +79,7 @@ func (b *backendAdapter) Agents() storage.AgentStore                { return b.D
 func (b *backendAdapter) Checks() storage.CheckStore                { return b.DB.Checks() }
 func (b *backendAdapter) Automations() storage.AutomationStore      { return b.DB.Automations() }
 func (b *backendAdapter) Events() storage.EventStore                { return b.DB.Events() }
+func (b *backendAdapter) DomainEvents() storage.DomainEventStore    { return b.DB.DomainEvents() }
 func (b *backendAdapter) Blames() storage.BlameStore                { return b.DB.Blames() }
 func (b *backendAdapter) GitMirrors() storage.GitMirrorStore        { return b.DB.GitMirrors() }
 func (b *backendAdapter) Issues() storage.IssueStore                { return b.DB.Issues() }

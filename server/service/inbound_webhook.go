@@ -123,14 +123,17 @@ func (s *AutomationRunService) ServeInboundWebhookHTTP(w http.ResponseWriter, r 
 	if resolved, rerr := resolveAccountTargetRef(r.Context(), s.Auth, wh.Account, ""); rerr == nil && resolved != "" {
 		targetRef = resolved
 	}
-	recorded := s.Engine.RecordEvent(r.Context(), storage.Event{
+	if err := s.Engine.RecordEvent(r.Context(), storage.Event{
 		Kind:           storage.EventInboundWebhook,
 		TargetRef:      targetRef,
 		ActorSubjectID: "webhook:" + wh.AutomationID,
 		Data:           string(eventData),
-	})
-	if !recorded {
-		http.Error(w, "event emitter is not configured", http.StatusServiceUnavailable)
+	}); err != nil {
+		if errors.Is(err, automations.ErrEventEmitterNotConfigured) {
+			http.Error(w, "event emitter is not configured", http.StatusServiceUnavailable)
+			return
+		}
+		http.Error(w, "failed to record webhook event", http.StatusInternalServerError)
 		return
 	}
 

@@ -61,6 +61,8 @@ type RunnerService struct {
 
 	runnerNotifyMu    sync.Mutex
 	runnerNotifyState map[string]runnerNotifyRecord
+
+	ringWG sync.WaitGroup
 }
 
 type runnerNotifyRecord struct {
@@ -114,6 +116,8 @@ func (s *RunnerService) notifyRunnerUpdated(ctx context.Context, account, daemon
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	seen := make(map[string]struct{}, 2)
 	emit := func(acct string) {
 		acct = strings.ToLower(strings.TrimSpace(acct))
@@ -124,21 +128,171 @@ func (s *RunnerService) notifyRunnerUpdated(ctx context.Context, account, daemon
 			return
 		}
 		seen[acct] = struct{}{}
-		s.watch.NotifyRunner(ctx, acct, daemonID, "runner.updated")
+		s.watch.NotifyRunner(nctx, acct, daemonID, "runner.updated")
 	}
 	if strings.TrimSpace(account) != "" {
 		emit(account)
 	} else if s.Agents != nil {
-		if d, err := s.Agents.GetDaemon(ctx, daemonID); err == nil && d != nil {
+		if d, err := s.Agents.GetDaemon(nctx, daemonID); err == nil && d != nil {
 			emit(d.GetAccount())
 		}
 	}
 	if s.Slices != nil {
-		if acctsByDaemon, err := s.Slices.ListAccountsByCIDaemon(ctx, []string{daemonID}); err == nil {
+		if acctsByDaemon, err := s.Slices.ListAccountsByCIDaemon(nctx, []string{daemonID}); err == nil {
 			for _, acct := range acctsByDaemon[daemonID] {
 				emit(acct)
 			}
 		}
+	}
+}
+
+// sendToAccountRunners delivers msg ONLY to locally connected daemons in s.hub
+// that belong to, are enrolled/exposed for, or are owned by an admin of account.
+// It never broadcasts across tenant boundaries.
+func (s *RunnerService) sendToAccountRunners(ctx context.Context, account string, msg *corev1.ServerMessage) {
+	if s == nil || s.hub == nil || msg == nil {
+		return
+	}
+	account = strings.ToLower(strings.TrimSpace(account))
+	if account == "" {
+		return
+	}
+	onlineIDs := s.hub.OnlineDaemonIDs()
+	if len(onlineIDs) == 0 {
+		return
+	}
+	if s.Agents == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	daemonsByID, err := s.Agents.GetDaemonsByIDs(checkCtx, onlineIDs)
+	if err != nil {
+		return
+	}
+	owners, _ := s.Agents.DaemonSubjects(checkCtx, onlineIDs)
+	for _, daemonID := range onlineIDs {
+		daemon := daemonsByID[daemonID]
+		if daemon == nil {
+			continue
+		}
+		enrolled, exposed := daemonAuthorizedForAccount(checkCtx, daemon, account, s.Agents, s.Slices)
+		authorized := enrolled || exposed
+		if !authorized && s.Slices != nil {
+			if ciSlices, serr := s.Slices.ListByCIDaemon(checkCtx, []string{daemonID}); serr == nil {
+				for _, sl := range ciSlices {
+					if sl != nil && strings.EqualFold(strings.TrimSpace(sl.GetRef().GetAccount()), account) {
+						authorized = true
+						break
+					}
+				}
+			}
+		}
+		if !authorized && s.Auth != nil {
+			if ownerID := strings.TrimSpace(owners[daemonID]); ownerID != "" {
+				if isAdmin, aerr := canAuthorizeAccount(checkCtx, s.Auth, ownerID, account, authz.ActionAdmin); aerr == nil && isAdmin {
+					authorized = true
+				}
+			}
+		}
+		if !authorized {
+			continue
+		}
+		for _, conn := range s.hub.Conns(daemonID) {
+			conn.TrySend(msg)
+		}
+	}
+}
+
+func (s *RunnerService) deliverRunnerJobReadyLocal(ctx context.Context, account, runID, action string) {
+	if s == nil || strings.TrimSpace(account) == "" || strings.TrimSpace(runID) == "" {
+		return
+	}
+	s.sendToAccountRunners(ctx, account, &corev1.ServerMessage{
+		Payload: &corev1.ServerMessage_RunnerJobReady{
+			RunnerJobReady: &corev1.RunnerJobReady{
+				Account: account,
+				RunId:   runID,
+				Action:  action,
+			},
+		},
+	})
+}
+
+func (s *RunnerService) deliverCancelAutomationRunLocal(ctx context.Context, account, runID, reason string) {
+	if s == nil || strings.TrimSpace(account) == "" || strings.TrimSpace(runID) == "" {
+		return
+	}
+	s.sendToAccountRunners(ctx, account, &corev1.ServerMessage{
+		Payload: &corev1.ServerMessage_CancelAutomationRun{
+			CancelAutomationRun: &corev1.CancelAutomationRun{
+				RunId:  runID,
+				Reason: reason,
+			},
+		},
+	})
+}
+
+// NotifyRunnerJobReady pushes a RunnerJobReady notice only to daemons
+// authorized for queued.Account on this replica and peer replicas via clusterbus,
+// and rings detached standby runners for queued.
+func (s *RunnerService) NotifyRunnerJobReady(ctx context.Context, queued storage.AutomationRun) {
+	if s == nil {
+		return
+	}
+	account := strings.ToLower(strings.TrimSpace(queued.Account))
+	if account == "" || strings.TrimSpace(queued.ID) == "" {
+		return
+	}
+	s.deliverRunnerJobReadyLocal(ctx, account, queued.ID, queued.Action)
+	s.wakeAutomationRunners(ctx, queued)
+	publishClusterSignal(ctx, s.bus, clusterbus.Signal{
+		Kind:   clusterbus.KindRunnerJobReady,
+		Target: account,
+		Ref:    queued.ID + "|" + queued.Action,
+	})
+}
+
+// NotifyCancelAutomationRun pushes a CancelAutomationRun notice only to daemons
+// authorized for canceled.Account on this replica and peer replicas via clusterbus.
+func (s *RunnerService) NotifyCancelAutomationRun(ctx context.Context, canceled storage.AutomationRun, reason string) {
+	if s == nil {
+		return
+	}
+	account := strings.ToLower(strings.TrimSpace(canceled.Account))
+	if account == "" || strings.TrimSpace(canceled.ID) == "" {
+		return
+	}
+	s.deliverCancelAutomationRunLocal(ctx, account, canceled.ID, reason)
+	publishClusterSignal(ctx, s.bus, clusterbus.Signal{
+		Kind:   clusterbus.KindCancelAutomationRun,
+		Target: account,
+		Ref:    canceled.ID + "|" + reason,
+	})
+}
+
+// WaitDoorbellRings waits for any in-flight background doorbell ring goroutines
+// to exit (or until ctx is canceled).
+func (s *RunnerService) WaitDoorbellRings(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		s.ringWG.Wait()
+		close(done)
+	}()
+	if ctx == nil {
+		<-done
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 

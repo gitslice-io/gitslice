@@ -35,6 +35,7 @@ type GitMirrorPuller struct {
 	MaxCommits          int
 	OutboundPolicy      outbound.Policy
 	AllowPrivateTargets bool
+	OnCommitPublished   func(targetRef string)
 
 	workLocks keylock.Locker
 }
@@ -173,6 +174,9 @@ func (p *GitMirrorPuller) Pull(ctx context.Context, account, sliceSlug string, t
 	})
 	if err != nil {
 		return nil, fmt.Errorf("publish followed commits: %w", err)
+	}
+	if len(published) > 0 && p.OnCommitPublished != nil {
+		p.OnCommitPublished(targetRef)
 	}
 	if drainer, ok := p.Changesets.(storage.DerivedIndexStore); ok {
 		if err := drainer.WaitForOutboxDrain(ctx); err != nil {

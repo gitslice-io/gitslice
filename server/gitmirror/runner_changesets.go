@@ -19,33 +19,38 @@ import (
 // FanOut marks the mirrors an event gives something to push: a landing on
 // the default target that touches a mirrored slice's paths, a new tag of a
 // mirrored slice, or draft changeset lifecycle events when MirrorChangesets is
-// enabled on the authoring slice's mirror.
-func (r *Runner) FanOut(ctx context.Context, event storage.Event) {
+// enabled on the authoring slice's mirror. Returns a non-nil error on transient
+// storage failures so the event dispatcher can retry via lease.
+func (r *Runner) FanOut(ctx context.Context, event storage.Event) error {
 	if r == nil || r.Mirrors == nil {
-		return
+		return nil
 	}
 	var marked []string
+	var firstErr error
 	switch event.Kind {
 	case storage.EventChangesetCreated, storage.EventChangesetUpdated:
-		r.enqueueChangesetMirror(ctx, event, storage.GitMirrorChangesetActionPush)
-		return
+		return r.enqueueChangesetMirror(ctx, event, storage.GitMirrorChangesetActionPush)
 	case storage.EventChangesetAbandoned:
-		r.enqueueChangesetMirror(ctx, event, storage.GitMirrorChangesetActionDelete)
-		return
+		return r.enqueueChangesetMirror(ctx, event, storage.GitMirrorChangesetActionDelete)
 	case storage.EventChangesetSubmitted:
-		r.enqueueChangesetMirror(ctx, event, storage.GitMirrorChangesetActionDelete)
+		if err := r.enqueueChangesetMirror(ctx, event, storage.GitMirrorChangesetActionDelete); err != nil {
+			firstErr = err
+		}
 		eventRef := strings.TrimSpace(event.TargetRef)
 		eventAccount := ""
 		if eventRef != "" && eventRef != storage.DefaultTargetRef {
 			acct, ok := storage.ParseAccountMainRef(eventRef)
 			if !ok {
-				return
+				return firstErr
 			}
 			eventAccount = acct
 		}
 		mirrors, err := r.Mirrors.ListGitMirrors(ctx)
-		if err != nil || len(mirrors) == 0 {
-			return
+		if err != nil {
+			return err
+		}
+		if len(mirrors) == 0 {
+			return firstErr
 		}
 		sliceMatchesEventRef := func(sliceID string) bool {
 			if eventAccount == "" && (eventRef == "" || r.Auth == nil) {
@@ -85,7 +90,7 @@ func (r *Runner) FanOut(ctx context.Context, event storage.Event) {
 			break
 		}
 		if r.Slices == nil {
-			return
+			return firstErr
 		}
 		paths := event.ChangedPaths
 		if eventAccount != "" {
@@ -97,14 +102,14 @@ func (r *Runner) FanOut(ctx context.Context, event storage.Event) {
 				}
 			}
 			if len(filtered) == 0 {
-				return
+				return firstErr
 			}
 			paths = filtered
 		}
 		covering, err := r.Slices.CoveringIDsByPath(ctx, paths)
 		if err != nil {
 			slog.WarnContext(ctx, "resolve covering slices for git mirrors", "event", event.ID, "error", err)
-			return
+			return err
 		}
 		covered := map[string]bool{}
 		for _, ids := range covering {
@@ -122,22 +127,30 @@ func (r *Runner) FanOut(ctx context.Context, event storage.Event) {
 		}
 	case storage.EventTagCreated:
 		if event.SliceID == "" {
-			return
+			return nil
 		}
 		mirror, err := r.Mirrors.GetGitMirror(ctx, event.SliceID)
-		if err != nil || mirror.IsFollow() {
-			return
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if mirror.IsFollow() {
+			return nil
 		}
 		marked = append(marked, event.SliceID)
 	default:
-		return
+		return nil
 	}
 	if len(marked) == 0 {
-		return
+		return firstErr
 	}
 	if err := r.Mirrors.MarkGitMirrorsPending(ctx, marked, false); err != nil {
 		slog.WarnContext(ctx, "mark git mirrors pending", "event", event.ID, "error", err)
+		return err
 	}
+	return firstErr
 }
 
 func changesetProposerSubject(event storage.Event, cs *corev1.Changeset, patchsetID string) string {
@@ -161,9 +174,9 @@ func changesetProposerSubject(event storage.Event, cs *corev1.Changeset, patchse
 	return ""
 }
 
-func (r *Runner) enqueueChangesetMirror(ctx context.Context, event storage.Event, action string) {
+func (r *Runner) enqueueChangesetMirror(ctx context.Context, event storage.Event, action string) error {
 	if event.ChangesetID == "" {
-		return
+		return nil
 	}
 	sliceID := event.SliceID
 	patchsetID := event.PatchsetID
@@ -172,6 +185,9 @@ func (r *Runner) enqueueChangesetMirror(ctx context.Context, event storage.Event
 	needAuthCheck := action == storage.GitMirrorChangesetActionPush && r.Auth != nil
 	if (needAuthCheck || sliceID == "" || len(changedPaths) == 0 || (action == storage.GitMirrorChangesetActionPush && patchsetID == "")) && r.Changesets != nil {
 		loadedCS, err := r.Changesets.Get(ctx, event.ChangesetID)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return err
+		}
 		if err == nil && loadedCS != nil {
 			cs = loadedCS
 			if patchsetID == "" {
@@ -220,20 +236,33 @@ func (r *Runner) enqueueChangesetMirror(ctx context.Context, event storage.Event
 			}
 		} else {
 			slog.WarnContext(ctx, "resolve covering slices for draft changeset mirrors", "event", event.ID, "changeset", event.ChangesetID, "error", err)
+			return err
 		}
 	}
 	if action == storage.GitMirrorChangesetActionDelete {
 		if existing, err := r.Mirrors.GetChangesetMirrorByChangeset(ctx, event.ChangesetID); err == nil && existing != nil {
 			addCandidate(existing.SliceID)
+		} else if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return err
 		}
 	}
 	if len(candidateIDs) == 0 {
-		return
+		return nil
 	}
 
+	var firstErr error
 	for _, candidateID := range candidateIDs {
 		mirror, err := r.Mirrors.GetGitMirror(ctx, candidateID)
-		if err != nil || !mirror.MirrorChangesets {
+		if errors.Is(err, storage.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if !mirror.MirrorChangesets {
 			continue
 		}
 		if needAuthCheck {
@@ -260,8 +289,12 @@ func (r *Runner) enqueueChangesetMirror(ctx context.Context, event storage.Event
 		}
 		if err := r.Mirrors.EnqueueChangesetMirror(ctx, mirror.SliceID, event.ChangesetID, patchsetID, action); err != nil {
 			slog.WarnContext(ctx, "enqueue changeset git mirror", "event", event.ID, "slice", candidateID, "changeset", event.ChangesetID, "action", action, "error", err)
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
+	return firstErr
 }
 
 func (r *Runner) changesetLeaseDuration() time.Duration {

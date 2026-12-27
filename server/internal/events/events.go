@@ -10,6 +10,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
@@ -39,21 +40,40 @@ func data(fields map[string]string) string {
 	return string(raw)
 }
 
-// WrapChangesets emits changeset events around a changeset store.
+// WrapChangesets emits changeset events around a changeset store while
+// preserving optional storage.DerivedIndexStore, storage.PerRefOutboxStore,
+// and storage.DiffChangesetLoader interfaces implemented by inner.
 func WrapChangesets(inner storage.ChangesetStore, emitter Emitter) storage.ChangesetStore {
 	wrapped := &changesetStore{ChangesetStore: inner, emitter: emitter}
-	// The repository service drains the derived indexes through the same
-	// value; keep that working.
-	if indexes, ok := inner.(storage.DerivedIndexStore); ok {
-		if perRef, ok := inner.(storage.PerRefOutboxStore); ok {
-			return &changesetStoreWithPerRefIndexes{
+	indexes, hasIndexes := inner.(storage.DerivedIndexStore)
+	perRef, hasPerRef := inner.(storage.PerRefOutboxStore)
+	diffLoader, hasDiff := inner.(storage.DiffChangesetLoader)
+	switch {
+	case hasIndexes && hasPerRef && hasDiff:
+		return &changesetStoreWithPerRefIndexesAndDiff{
+			changesetStoreWithPerRefIndexes: &changesetStoreWithPerRefIndexes{
 				changesetStoreWithIndexes: &changesetStoreWithIndexes{changesetStore: wrapped, DerivedIndexStore: indexes},
 				PerRefOutboxStore:         perRef,
-			}
+			},
+			DiffChangesetLoader: diffLoader,
 		}
+	case hasIndexes && hasPerRef:
+		return &changesetStoreWithPerRefIndexes{
+			changesetStoreWithIndexes: &changesetStoreWithIndexes{changesetStore: wrapped, DerivedIndexStore: indexes},
+			PerRefOutboxStore:         perRef,
+		}
+	case hasIndexes && hasDiff:
+		return &changesetStoreWithIndexesAndDiff{
+			changesetStoreWithIndexes: &changesetStoreWithIndexes{changesetStore: wrapped, DerivedIndexStore: indexes},
+			DiffChangesetLoader:       diffLoader,
+		}
+	case hasIndexes:
 		return &changesetStoreWithIndexes{changesetStore: wrapped, DerivedIndexStore: indexes}
+	case hasDiff:
+		return &changesetStoreWithDiff{changesetStore: wrapped, DiffChangesetLoader: diffLoader}
+	default:
+		return wrapped
 	}
-	return wrapped
 }
 
 type changesetStore struct {
@@ -69,6 +89,21 @@ type changesetStoreWithIndexes struct {
 type changesetStoreWithPerRefIndexes struct {
 	*changesetStoreWithIndexes
 	storage.PerRefOutboxStore
+}
+
+type changesetStoreWithDiff struct {
+	*changesetStore
+	storage.DiffChangesetLoader
+}
+
+type changesetStoreWithIndexesAndDiff struct {
+	*changesetStoreWithIndexes
+	storage.DiffChangesetLoader
+}
+
+type changesetStoreWithPerRefIndexesAndDiff struct {
+	*changesetStoreWithPerRefIndexes
+	storage.DiffChangesetLoader
 }
 
 func (s *changesetStore) Create(ctx context.Context, subjectID string, req *corev1.CreateChangesetRequest) (*corev1.Changeset, error) {
@@ -128,6 +163,31 @@ func (s *changesetStore) Approve(ctx context.Context, changesetID, subjectID str
 	return res, err
 }
 
+func (s *changesetStore) SubmitChangesetReview(ctx context.Context, in storage.SubmitReviewInput) (*corev1.ChangesetReview, error) {
+	rev, err := s.ChangesetStore.SubmitChangesetReview(ctx, in)
+	if err == nil && strings.EqualFold(strings.TrimSpace(in.Verdict), "approved") {
+		s.emitter.Emit(ctx, storage.Event{
+			Kind:           storage.EventChangesetApproved,
+			ChangesetID:    in.ChangesetID,
+			ActorSubjectID: actor(ctx, in.SubjectID),
+		})
+	}
+	return rev, err
+}
+
+func (s *changesetStore) MarkSubmittedFromExternal(ctx context.Context, changesetID, commitID string) (bool, error) {
+	transitioned, err := s.ChangesetStore.MarkSubmittedFromExternal(ctx, changesetID, commitID)
+	if err == nil && transitioned {
+		s.emitter.Emit(ctx, storage.Event{
+			Kind:           storage.EventChangesetSubmitted,
+			ChangesetID:    changesetID,
+			CommitID:       commitID,
+			ActorSubjectID: actor(ctx, ""),
+		})
+	}
+	return transitioned, err
+}
+
 func (s *changesetStore) ReportCheckResult(ctx context.Context, changesetID, subjectID, checkName, status string) (*corev1.ReportCheckResultResponse, error) {
 	res, err := s.ChangesetStore.ReportCheckResult(ctx, changesetID, subjectID, checkName, status)
 	if err == nil && terminalCheckStatus(status) {
@@ -178,14 +238,24 @@ func terminalCheckStatus(status string) bool {
 	return false
 }
 
-// WrapChecks emits check_run.completed when a check run finishes.
+// WrapChecks emits check_run.completed when a check run finishes while
+// preserving optional storage.BatchCheckRunSummaryStore implemented by inner.
 func WrapChecks(inner storage.CheckStore, emitter Emitter) storage.CheckStore {
-	return &checkStore{CheckStore: inner, emitter: emitter}
+	wrapped := &checkStore{CheckStore: inner, emitter: emitter}
+	if batch, ok := inner.(storage.BatchCheckRunSummaryStore); ok {
+		return &checkStoreWithBatchSummary{checkStore: wrapped, BatchCheckRunSummaryStore: batch}
+	}
+	return wrapped
 }
 
 type checkStore struct {
 	storage.CheckStore
 	emitter Emitter
+}
+
+type checkStoreWithBatchSummary struct {
+	*checkStore
+	storage.BatchCheckRunSummaryStore
 }
 
 func (s *checkStore) UpdateCheckRunStatus(ctx context.Context, runID, status string, exitCode int32, summary string) (*corev1.CheckRun, error) {

@@ -170,12 +170,13 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	// consumers (automationEngine, gitMirrors), then attach consumers before
 	// StartWorkers launches any goroutine.
 	dispatcher := events.NewDispatcher(events.Stores{
-		Events:     db.Events(),
-		Slices:     db.Slices(),
-		Changesets: db.Changesets(),
-		Checks:     db.Checks(),
-		Issues:     db.Issues(),
-		Auth:       db.Auth(),
+		Events:       db.Events(),
+		DomainEvents: db.DomainEvents(),
+		Slices:       db.Slices(),
+		Changesets:   db.Changesets(),
+		Checks:       db.Checks(),
+		Issues:       db.Issues(),
+		Auth:         db.Auth(),
 	}, events.Options{
 		WebBaseURL:  cfg.webBaseURL(),
 		Gate:        app.gate,
@@ -195,6 +196,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Releases:      db.Releases(),
 		CodeIntel:     db.CodeIntel(),
 		Notifications: db.Notifications(),
+		DomainEvents:  db.DomainEvents(),
 		Blames:        db.Blames(),
 		Automations:   db.Automations(),
 	}
@@ -214,12 +216,16 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		TokenKey:            cfg.automationTokenKey(),
 		AllowPrivateTargets: cfg.Network.OutboundAllowPrivateTargets,
 		OutboundPolicy:      cfg.outboundPolicy(),
-		EmitEvent: func(evCtx context.Context, ev storage.Event) {
-			if _, err := db.Events().AppendEvent(context.WithoutCancel(evCtx), ev); err != nil {
+		EmitEvent: func(evCtx context.Context, ev storage.Event) error {
+			recCtx, cancel := context.WithTimeout(context.WithoutCancel(evCtx), 5*time.Second)
+			_, err := db.Events().AppendEvent(recCtx, ev)
+			cancel()
+			if err != nil {
 				slog.WarnContext(evCtx, "record automation event", "event", ev.Kind, "error", err)
-				return
+				return err
 			}
 			dispatcher.Nudge()
+			return nil
 		},
 	})
 	// Slice Git mirrors (design/35_git_mirrors.md): the dispatcher's drains
@@ -227,7 +233,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	gitMirrors := &gitmirror.Runner{
 		Mirrors:             db.GitMirrors(),
 		Slices:              db.Slices(),
-		Changesets:          db.Changesets(),
+		Changesets:          stores.Changesets,
 		Checks:              db.Checks(),
 		Events:              db.Events(),
 		Auth:                db.Auth(),
@@ -343,6 +349,18 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	if users := clerk.NewUserClient(cfg.Auth.Clerk.SecretKey); users != nil {
 		clerkUsers = users
 	}
+	notifyLocalCommitPublished := func(targetRef string) {
+		app.commitHydrator.Nudge()
+		if app.handlers != nil {
+			app.handlers.NotifyCommitPublished()
+		}
+		if app.commitPublishedCh != nil {
+			select {
+			case app.commitPublishedCh <- targetRef:
+			default:
+			}
+		}
+	}
 	handlers := service.New(stores, objectStore, tracker, service.Options{
 		AutomationEngine:   automationEngine,
 		Doorbell:           dbell,
@@ -363,10 +381,16 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		OnCommitPublished: func(string) {
 			app.commitHydrator.Nudge()
 		},
-		Derived:     derivedMgr,
-		SearchIndex: searchSvc,
+		OnLocalCommitPublished: notifyLocalCommitPublished,
+		Derived:                derivedMgr,
+		SearchIndex:            searchSvc,
 	})
 	app.handlers = handlers
+	if notifier, ok := db.Changesets().(storage.PublishRevertedNotifier); ok {
+		notifier.SetPublishRevertedListener(func(changesetIDs []string) {
+			handlers.NotifyChangesetsReverted(context.Background(), changesetIDs)
+		})
+	}
 	if app.indexWorker != nil && handlers.CodeIntel != nil {
 		app.indexWorker.SetCodeIntelFastForwarder(codeIntelFastForwardAdapter{svc: handlers.CodeIntel})
 	}
@@ -415,6 +439,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		CacheRoot:           cfg.gitCacheRoot(),
 		OutboundPolicy:      cfg.outboundPolicy(),
 		AllowPrivateTargets: cfg.Network.OutboundAllowPrivateTargets,
+		OnCommitPublished:   notifyLocalCommitPublished,
 	}).Pull)
 	gitMirrors.SetChangesetPusher(service.GitMirrorChangesetPusher(projector.PushChangesetMirror, projector.DeleteChangesetMirrorRef))
 	gitcompatHandler.SetMirrorRunner(gitMirrors.Run)

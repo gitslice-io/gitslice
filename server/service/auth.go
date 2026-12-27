@@ -12,6 +12,7 @@ import (
 	"gitslice.io/gitslice/server/internal/analytics"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/service/internal/svckit"
+	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -38,6 +39,8 @@ type AuthService struct {
 	// GitHubUserVerifier overrides live GitHub token verification in tests.
 	// Nil verifies against the real GitHub REST API via outbound.Policy.
 	GitHubUserVerifier func(ctx context.Context, host, token string) (*gitmirror.GitHubUserInfo, error)
+
+	watch *notification.WatchHub
 }
 
 // ClerkUserDirectory looks up a Clerk user's verified email addresses.

@@ -2,76 +2,140 @@ package notification
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
+	"gitslice.io/gitslice/server/internal/eventbus"
 	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/protobuf/proto"
 )
 
 type checkFingerprint struct {
-	status     string
-	attempt    int32
-	exitCode   int32
-	summary    string
-	finishedAt string
+	status           string
+	attempt          int32
+	exitCode         int32
+	summary          string
+	startedAt        string
+	finishedAt       string
+	daemonID         string
+	detailsURL       string
+	annotationsCount int
 }
 
 func fingerprintCheck(run *corev1.CheckRun) checkFingerprint {
 	return checkFingerprint{
-		status:     run.GetStatus(),
-		attempt:    run.GetAttempt(),
-		exitCode:   run.GetExitCode(),
-		summary:    run.GetSummary(),
-		finishedAt: run.GetFinishedAt(),
+		status:           run.GetStatus(),
+		attempt:          run.GetAttempt(),
+		exitCode:         run.GetExitCode(),
+		summary:          run.GetSummary(),
+		startedAt:        run.GetStartedAt(),
+		finishedAt:       run.GetFinishedAt(),
+		daemonID:         run.GetDaemonId(),
+		detailsURL:       run.GetDetailsUrl(),
+		annotationsCount: len(run.GetAnnotations()),
 	}
 }
 
 type autoRunFingerprint struct {
-	status     string
-	attempt    int32
-	errText    string
-	finishedAt string
-	detailsURL string
+	status      string
+	attempt     int32
+	errText     string
+	startedAt   string
+	finishedAt  string
+	detailsURL  string
+	outputsHash string
+}
+
+func hashStringMap(m map[string]string) string {
+	if len(m) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		_, _ = h.Write([]byte(k))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(m[k]))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func fingerprintAutoRun(run storage.AutomationRun) autoRunFingerprint {
+	started := ""
+	if !run.StartedAt.IsZero() {
+		started = run.StartedAt.UTC().Format(time.RFC3339Nano)
+	}
 	finished := ""
 	if !run.FinishedAt.IsZero() {
 		finished = run.FinishedAt.UTC().Format(time.RFC3339Nano)
 	}
 	return autoRunFingerprint{
-		status:     run.Status,
-		attempt:    int32(run.Attempt),
-		errText:    run.Error,
-		finishedAt: finished,
-		detailsURL: run.DetailsURL,
+		status:      run.Status,
+		attempt:     int32(run.Attempt),
+		errText:     run.Error,
+		startedAt:   started,
+		finishedAt:  finished,
+		detailsURL:  run.DetailsURL,
+		outputsHash: hashStringMap(run.Outputs),
 	}
 }
 
 type changesetFingerprint struct {
-	status            string
-	currentPatchsetID string
-	commitID          string
-	approvals         int
-	title             string
-	description       string
-	updatedAt         string
+	status                string
+	currentPatchsetID     string
+	commitID              string
+	approvalSubjects      string
+	submitBlockedReason   string
+	externalPR            string
+	unresolvedThreadCount int32
+	changesRequestedCount int32
+	title                 string
+	description           string
+	updatedAt             string
 }
 
 func fingerprintChangeset(cs *corev1.Changeset) changesetFingerprint {
+	approvals := cs.GetApprovals()
+	var approvalSubjects string
+	if len(approvals) > 0 {
+		ids := make([]string, 0, len(approvals))
+		for _, a := range approvals {
+			if a == nil {
+				continue
+			}
+			ids = append(ids, a.GetPatchsetId()+":"+a.GetSubjectId())
+		}
+		sort.Strings(ids)
+		approvalSubjects = strings.Join(ids, ",")
+	}
+	var extPR string
+	if pr := cs.GetExternalPr(); pr != nil {
+		extPR = fmt.Sprintf("%d|%s|%s|%s", pr.GetNumber(), pr.GetState(), pr.GetUrl(), pr.GetMergeCommitSha())
+	}
 	return changesetFingerprint{
-		status:            cs.GetStatus(),
-		currentPatchsetID: cs.GetCurrentPatchsetId(),
-		commitID:          cs.GetCommitId(),
-		approvals:         len(cs.GetApprovals()),
-		title:             cs.GetTitle(),
-		description:       cs.GetDescription(),
-		updatedAt:         cs.GetUpdatedAt(),
+		status:                cs.GetStatus(),
+		currentPatchsetID:     cs.GetCurrentPatchsetId(),
+		commitID:              cs.GetCommitId(),
+		approvalSubjects:      approvalSubjects,
+		submitBlockedReason:   cs.GetSubmitBlockedReason(),
+		externalPR:            extPR,
+		unresolvedThreadCount: cs.GetUnresolvedThreadCount(),
+		changesRequestedCount: cs.GetChangesRequestedCount(),
+		title:                 cs.GetTitle(),
+		description:           cs.GetDescription(),
+		updatedAt:             cs.GetUpdatedAt(),
 	}
 }
 
@@ -99,19 +163,31 @@ func runnerDisplayLabel(d *corev1.AgentDaemon) string {
 	return d.GetId()
 }
 
-func parseWatchCursor(raw string) (time.Time, error) {
+type parsedWatchCursor struct {
+	sinceTime   time.Time
+	sinceSeq    int64
+	hasSinceSeq bool
+}
+
+func parseWatchCursor(raw string) (parsedWatchCursor, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return time.Time{}, nil
+		return parsedWatchCursor{}, nil
+	}
+	if seq, isSeq, err := eventbus.ParseSeqCursor(raw); isSeq {
+		if err != nil {
+			return parsedWatchCursor{}, err
+		}
+		return parsedWatchCursor{sinceSeq: seq, hasSinceSeq: true}, nil
 	}
 	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-		return t.UTC(), nil
+		return parsedWatchCursor{sinceTime: t.UTC()}, nil
 	}
 	t, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
-		return time.Time{}, err
+		return parsedWatchCursor{}, err
 	}
-	return t.UTC(), nil
+	return parsedWatchCursor{sinceTime: t.UTC()}, nil
 }
 
 func parseTimestampRFC3339(raw string) time.Time {
@@ -177,30 +253,178 @@ type logEntry struct {
 	createdAt time.Time
 }
 
+const domainEventReplayLimit = 500
+
 type watchSessionState struct {
-	deps      WatchDeps
-	opts      WatchSessionOptions
-	sinceTime time.Time
-	csIDs     []string
-	runIDs    []string
-	sliceRefs []*corev1.SliceRef
-	accounts  []string
-	logRuns   []watchedLogRun
-	logByID   map[string]watchedLogRun
-	dir       svckit.SubjectDirectory
-	sendEvent func(*corev1.WatchEvent) error
+	deps        WatchDeps
+	opts        WatchSessionOptions
+	eventBus    *eventbus.Bus
+	sinceTime   time.Time
+	sinceSeq    int64
+	hasSinceSeq bool
+	csIDs       []string
+	csSet       map[string]bool
+	runIDs      []string
+	runSet      map[string]bool
+	sliceRefs   []*corev1.SliceRef
+	sliceByKey  map[string]*corev1.SliceRef
+	accounts    []string
+	accountSet  map[string]bool
+	logRuns     []watchedLogRun
+	logByID     map[string]watchedLogRun
+	dir         svckit.SubjectDirectory
+	sendEvent   func(*corev1.WatchEvent) error
+	advanceSeq  func(int64)
 
 	seenChecks  map[string]checkFingerprint
 	seenRuns    map[string]autoRunFingerprint
 	seenCS      map[string]changesetFingerprint
-	seenNotifs  map[string]struct{}
+	seenNotifs  map[string]string
 	seenRunners map[string]string
 	logOffsets  map[string]int64
+	forceCS     map[string]bool
+
+	lastNotifEmitted int
+}
+
+func (st *watchSessionState) sendEventWithSeq(ev *corev1.WatchEvent, seq int64) error {
+	if seq > 0 && st.eventBus != nil {
+		if st.advanceSeq != nil {
+			st.advanceSeq(seq)
+		}
+		if ev.Cursor == "" {
+			ev.Cursor = eventbus.FormatSeqCursor(seq)
+		}
+	}
+	return st.sendEvent(ev)
 }
 
 func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error {
-	catchUp := !st.sinceTime.IsZero()
+	st.lastNotifEmitted = 0
+	catchUpTime := !st.sinceTime.IsZero()
+	catchUp := catchUpTime || st.hasSinceSeq
 	emitSnapshot := !initial || st.opts.IncludeSnapshot
+
+	var (
+		catchUpCS          map[string]bool
+		catchUpChecksCS    map[string]bool
+		catchUpRunsCS      map[string]bool
+		catchUpRunIDs      map[string]bool
+		catchUpRunnerAccts map[string]bool
+		catchUpNotifIDs    map[string]string
+		inboxGenericUpdate bool
+		snapshotLatestSeq  int64
+	)
+
+	if st.eventBus != nil {
+		earliest, latest, boundsErr := st.eventBus.SeqBounds(ctx)
+		if boundsErr == nil {
+			snapshotLatestSeq = latest
+			if !initial && st.advanceSeq != nil && latest > 0 {
+				st.advanceSeq(latest)
+			}
+		}
+		if initial && st.hasSinceSeq {
+			if boundsErr == nil && st.sinceSeq > 0 && ((earliest > 0 && st.sinceSeq < earliest) || latest < st.sinceSeq) {
+				if st.advanceSeq != nil && latest > 0 {
+					st.advanceSeq(latest)
+				}
+				if err := st.sendEvent(&corev1.WatchEvent{
+					Kind:    "resync",
+					Summary: "watch cursor expired; resync required",
+				}); err != nil {
+					return err
+				}
+			} else {
+				filter := storage.DomainEventFilter{
+					ChangesetIDs: st.csIDs,
+					RunIDs:       st.runIDs,
+					Accounts:     st.accounts,
+				}
+				if len(st.sliceRefs) > 0 {
+					keys := make([]string, 0, len(st.sliceRefs))
+					for _, ref := range st.sliceRefs {
+						if _, _, key := normalizeSliceKey(ref.GetAccount(), ref.GetSlice()); key != "" {
+							keys = append(keys, key)
+						}
+					}
+					filter.SliceKeys = keys
+				}
+				if st.opts.IncludeInbox {
+					filter.RecipientSubjectID = st.opts.SubjectID
+				}
+				if !filter.Empty() {
+					evs, rerr := st.eventBus.AfterSeq(ctx, st.sinceSeq, filter, domainEventReplayLimit)
+					if rerr == nil {
+						catchUpCS = map[string]bool{}
+						catchUpChecksCS = map[string]bool{}
+						catchUpRunsCS = map[string]bool{}
+						catchUpRunIDs = map[string]bool{}
+						catchUpRunnerAccts = map[string]bool{}
+						catchUpNotifIDs = map[string]string{}
+						for _, dev := range evs {
+							if st.advanceSeq != nil && dev.Seq > 0 {
+								st.advanceSeq(dev.Seq)
+							}
+							if dev.SliceKey != "" {
+								if ref, ok := st.sliceByKey[dev.SliceKey]; ok {
+									if err := st.handleSliceSignal(ctx, WatchSignal{
+										Kind:     dev.Kind,
+										Account:  ref.GetAccount(),
+										Slice:    ref.GetSlice(),
+										EntityID: dev.EntityID,
+										Seq:      dev.Seq,
+									}); err != nil {
+										return err
+									}
+								}
+							}
+							if dev.ChangesetID != "" && st.csSet[dev.ChangesetID] {
+								switch dev.Kind {
+								case "review.updated":
+									if err := st.handleChangesetReviewSignal(ctx, dev.ChangesetID, dev.Seq); err != nil {
+										return err
+									}
+								case "check.updated":
+									catchUpChecksCS[dev.ChangesetID] = true
+								case "automation.updated":
+									catchUpRunsCS[dev.ChangesetID] = true
+								default:
+									catchUpCS[dev.ChangesetID] = true
+								}
+							}
+							if dev.RunID != "" && st.runSet[dev.RunID] {
+								catchUpRunIDs[dev.RunID] = true
+							}
+							if st.opts.IncludeInbox && dev.RecipientSubjectID == st.opts.SubjectID {
+								if dev.EntityID != "" {
+									catchUpNotifIDs[dev.EntityID] = dev.Kind
+								} else if dev.Kind == "notification.updated" {
+									inboxGenericUpdate = true
+								}
+							}
+							if dev.Account != "" && st.accountSet[dev.Account] && dev.Kind == "runner.updated" {
+								catchUpRunnerAccts[dev.Account] = true
+							}
+						}
+						if len(evs) >= domainEventReplayLimit {
+							if err := st.sendEvent(&corev1.WatchEvent{
+								Kind:    "resync",
+								Summary: "catch-up truncated; resync required",
+							}); err != nil {
+								return err
+							}
+						}
+					}
+				}
+			}
+			if st.advanceSeq != nil && snapshotLatestSeq > 0 {
+				st.advanceSeq(snapshotLatestSeq)
+			}
+		} else if initial && st.advanceSeq != nil && snapshotLatestSeq > 0 {
+			st.advanceSeq(snapshotLatestSeq)
+		}
+	}
 
 	for _, csID := range st.csIDs {
 		cs, err := st.deps.authorizeChangesetRead(ctx, st.opts.SubjectID, csID)
@@ -208,9 +432,10 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 			continue
 		}
 		fp := fingerprintChangeset(cs)
-		if prev, ok := st.seenCS[csID]; !ok || prev != fp {
-			st.seenCS[csID] = fp
-			if emitSnapshot || (initial && catchUp && changesetChangedSince(cs, st.sinceTime)) {
+		forced := st.forceCS[csID]
+		if prev, ok := st.seenCS[csID]; !ok || prev != fp || forced {
+			shouldEmit := emitSnapshot || forced || (initial && ((catchUpTime && changesetChangedSince(cs, st.sinceTime)) || catchUpCS[csID]))
+			if shouldEmit {
 				if err := st.sendEvent(&corev1.WatchEvent{
 					Kind:        "changeset.updated",
 					ChangesetId: csID,
@@ -223,6 +448,8 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 					return err
 				}
 			}
+			st.seenCS[csID] = fp
+			delete(st.forceCS, csID)
 		}
 		if st.deps.Checks != nil {
 			if runs, cerr := st.deps.Checks.ListCheckRuns(ctx, csID, cs.GetCurrentPatchsetId()); cerr == nil {
@@ -232,8 +459,8 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 					}
 					cfp := fingerprintCheck(run)
 					if prev, ok := st.seenChecks[run.GetId()]; !ok || prev != cfp {
-						st.seenChecks[run.GetId()] = cfp
-						if emitSnapshot || (initial && catchUp && checkRunChangedSince(run, st.sinceTime)) {
+						shouldEmit := emitSnapshot || (initial && ((catchUpTime && checkRunChangedSince(run, st.sinceTime)) || catchUpChecksCS[csID]))
+						if shouldEmit {
 							if err := st.sendEvent(&corev1.WatchEvent{
 								Kind:        "check.updated",
 								ChangesetId: csID,
@@ -247,6 +474,7 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 								return err
 							}
 						}
+						st.seenChecks[run.GetId()] = cfp
 					}
 				}
 			}
@@ -259,8 +487,8 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 				for _, run := range aruns {
 					afp := fingerprintAutoRun(run)
 					if prev, ok := st.seenRuns[run.ID]; !ok || prev != afp {
-						st.seenRuns[run.ID] = afp
-						if emitSnapshot || (initial && catchUp && autoRunChangedSince(run, st.sinceTime)) {
+						shouldEmit := emitSnapshot || (initial && ((catchUpTime && autoRunChangedSince(run, st.sinceTime)) || catchUpRunsCS[csID]))
+						if shouldEmit {
 							if err := st.sendEvent(&corev1.WatchEvent{
 								Kind:          "automation.updated",
 								ChangesetId:   csID,
@@ -273,6 +501,7 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 								return err
 							}
 						}
+						st.seenRuns[run.ID] = afp
 					}
 				}
 			}
@@ -296,8 +525,8 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 		for _, item := range batch {
 			afp := fingerprintAutoRun(item)
 			if prev, ok := st.seenRuns[item.ID]; !ok || prev != afp {
-				st.seenRuns[item.ID] = afp
-				if emitSnapshot || (initial && catchUp && autoRunChangedSince(item, st.sinceTime)) {
+				shouldEmit := emitSnapshot || (initial && ((catchUpTime && autoRunChangedSince(item, st.sinceTime)) || catchUpRunIDs[item.ID] || catchUpRunIDs[item.ParentRunID]))
+				if shouldEmit {
 					if err := st.sendEvent(&corev1.WatchEvent{
 						Kind:          "automation.updated",
 						ChangesetId:   item.ChangesetID,
@@ -310,6 +539,7 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 						return err
 					}
 				}
+				st.seenRuns[item.ID] = afp
 			}
 		}
 	}
@@ -320,33 +550,56 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 			// ListNotifications returns newest first; emit oldest-first so order is natural.
 			for i := len(items) - 1; i >= 0; i-- {
 				n := items[i]
-				if _, seen := st.seenNotifs[n.ID]; seen {
+				readAtKey := ""
+				if n.ReadAt != nil {
+					readAtKey = n.ReadAt.UTC().Format(time.RFC3339Nano)
+				}
+				prevReadAt, seen := st.seenNotifs[n.ID]
+				if seen && prevReadAt == readAtKey {
 					continue
 				}
-				st.seenNotifs[n.ID] = struct{}{}
+				evKind := "notification.created"
+				if seen {
+					evKind = "notification.updated"
+				} else if k := catchUpNotifIDs[n.ID]; k != "" {
+					evKind = k
+				}
+				shouldEmit := true
 				if initial {
-					wantCatchUp := catchUp && timeAfter(n.CreatedAt, st.sinceTime)
+					wantCatchUp := (catchUpTime && (timeAfter(n.CreatedAt, st.sinceTime) || (n.ReadAt != nil && timeAfter(*n.ReadAt, st.sinceTime)))) ||
+						catchUpNotifIDs[n.ID] != ""
 					wantSnap := st.opts.IncludeInboxSnapshot && n.ReadAt == nil
-					if !wantCatchUp && !wantSnap {
-						continue
+					shouldEmit = wantCatchUp || wantSnap
+				}
+				if shouldEmit {
+					if err := st.sendEvent(&corev1.WatchEvent{
+						Kind:         evKind,
+						ChangesetId:  n.ChangesetID,
+						Account:      n.Account,
+						EntityId:     n.ID,
+						Summary:      n.Title,
+						Notification: ToProto(ctx, st.dir, n),
+					}); err != nil {
+						return err
 					}
+					st.lastNotifEmitted++
 				}
-				if err := st.sendEvent(&corev1.WatchEvent{
-					Kind:         "notification.created",
-					ChangesetId:  n.ChangesetID,
-					Account:      n.Account,
-					EntityId:     n.ID,
-					Summary:      n.Title,
-					Notification: ToProto(ctx, st.dir, n),
-				}); err != nil {
-					return err
-				}
+				st.seenNotifs[n.ID] = readAtKey
 			}
+		}
+		if inboxGenericUpdate && st.lastNotifEmitted == 0 {
+			if err := st.sendEvent(&corev1.WatchEvent{
+				Kind:    "notification.updated",
+				Summary: "inbox updated",
+			}); err != nil {
+				return err
+			}
+			st.lastNotifEmitted++
 		}
 	}
 
 	for _, acct := range st.accounts {
-		if err := st.reconcileAccountRunners(ctx, acct, "", "runner.updated", initial); err != nil {
+		if err := st.reconcileAccountRunners(ctx, acct, "", "runner.updated", initial, catchUpRunnerAccts[acct]); err != nil {
 			return err
 		}
 	}
@@ -372,7 +625,7 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 	return nil
 }
 
-func (st *watchSessionState) reconcileAccountRunners(ctx context.Context, account, hintDaemonID, kind string, initial bool) error {
+func (st *watchSessionState) reconcileAccountRunners(ctx context.Context, account, hintDaemonID, kind string, initial bool, forceCatchUp bool) error {
 	daemons, err := st.deps.listAccountRunners(ctx, st.opts.SubjectID, account)
 	if err != nil {
 		return nil
@@ -380,42 +633,74 @@ func (st *watchSessionState) reconcileAccountRunners(ctx context.Context, accoun
 	if kind == "" {
 		kind = "runner.updated"
 	}
-	catchUp := !st.sinceTime.IsZero()
+	catchUpTime := !st.sinceTime.IsZero()
 	emitSnapshot := !initial || st.opts.IncludeSnapshot
 	emittedHint := false
+	present := make(map[string]struct{}, len(daemons))
 
 	for _, d := range daemons {
 		if d == nil || d.GetId() == "" {
 			continue
 		}
 		key := account + "/" + d.GetId()
+		present[key] = struct{}{}
 		fp := fingerprintRunner(d)
 		prev, seen := st.seenRunners[key]
 		changed := !seen || prev != fp
-		st.seenRunners[key] = fp
 
 		shouldEmit := false
 		if initial {
-			shouldEmit = emitSnapshot || (catchUp && runnerChangedSince(d, st.sinceTime))
+			shouldEmit = emitSnapshot || forceCatchUp || (catchUpTime && runnerChangedSince(d, st.sinceTime))
 		} else {
 			shouldEmit = changed || (hintDaemonID != "" && d.GetId() == hintDaemonID)
 		}
-		if !shouldEmit {
+		if shouldEmit {
+			if hintDaemonID != "" && d.GetId() == hintDaemonID {
+				emittedHint = true
+			}
+			if err := st.sendEvent(&corev1.WatchEvent{
+				Kind:     kind,
+				Account:  account,
+				EntityId: d.GetId(),
+				Summary:  fmt.Sprintf("runner %s: %s", runnerDisplayLabel(d), d.GetStatus()),
+				Runner:   d,
+			}); err != nil {
+				return err
+			}
+		}
+		st.seenRunners[key] = fp
+	}
+
+	// Detect runners that were previously seen under account and have since been deleted.
+	prefix := account + "/"
+	var removedKeys []string
+	for key := range st.seenRunners {
+		if !strings.HasPrefix(key, prefix) {
 			continue
 		}
-		if hintDaemonID != "" && d.GetId() == hintDaemonID {
-			emittedHint = true
-		}
-		if err := st.sendEvent(&corev1.WatchEvent{
-			Kind:     kind,
-			Account:  account,
-			EntityId: d.GetId(),
-			Summary:  fmt.Sprintf("runner %s: %s", runnerDisplayLabel(d), d.GetStatus()),
-			Runner:   d,
-		}); err != nil {
-			return err
+		if _, ok := present[key]; !ok {
+			removedKeys = append(removedKeys, key)
 		}
 	}
+	sort.Strings(removedKeys)
+	for _, key := range removedKeys {
+		removedID := strings.TrimPrefix(key, prefix)
+		if !initial {
+			if hintDaemonID != "" && removedID == hintDaemonID {
+				emittedHint = true
+			}
+			if err := st.sendEvent(&corev1.WatchEvent{
+				Kind:     "runner.updated",
+				Account:  account,
+				EntityId: removedID,
+				Summary:  fmt.Sprintf("runner %s removed", removedID),
+			}); err != nil {
+				return err
+			}
+		}
+		delete(st.seenRunners, key)
+	}
+
 	if !initial && hintDaemonID != "" && !emittedHint && st.deps.Agents == nil && st.deps.ListAccountRunners == nil {
 		if err := st.sendEvent(&corev1.WatchEvent{
 			Kind:     kind,
@@ -474,22 +759,22 @@ func (st *watchSessionState) handleSliceSignal(ctx context.Context, sig WatchSig
 			}
 		}
 	}
-	return st.sendEvent(ev)
+	return st.sendEventWithSeq(ev, sig.Seq)
 }
 
-func (st *watchSessionState) handleChangesetReviewSignal(ctx context.Context, csID string) error {
+func (st *watchSessionState) handleChangesetReviewSignal(ctx context.Context, csID string, seq int64) error {
 	cs, err := st.deps.authorizeChangesetRead(ctx, st.opts.SubjectID, csID)
 	if err != nil {
 		return nil
 	}
-	return st.sendEvent(&corev1.WatchEvent{
+	return st.sendEventWithSeq(&corev1.WatchEvent{
 		Kind:        "review.updated",
 		ChangesetId: cs.GetId(),
 		Slice:       cs.GetAuthoringSlice(),
 		Account:     cs.GetAuthoringSlice().GetAccount(),
 		EntityId:    cs.GetId(),
 		Summary:     fmt.Sprintf("review updated on %s", ChangesetShortLabel(cs)),
-	})
+	}, seq)
 }
 
 func (st *watchSessionState) handleLogSignal(ctx context.Context, sig WatchSignal) error {
@@ -510,8 +795,7 @@ func (st *watchSessionState) handleLogSignal(ctx context.Context, sig WatchSigna
 			if sig.Offset <= lastSeq {
 				return nil
 			}
-			st.logOffsets[runID] = sig.Offset
-			return st.sendEvent(&corev1.WatchEvent{
+			if err := st.sendEvent(&corev1.WatchEvent{
 				Kind:        "run.log",
 				RunId:       runID,
 				ChangesetId: meta.changesetID,
@@ -519,11 +803,14 @@ func (st *watchSessionState) handleLogSignal(ctx context.Context, sig WatchSigna
 				EntityId:    runID,
 				LogChunk:    sig.Chunk,
 				LogOffset:   sig.Offset,
-			})
+			}); err != nil {
+				return err
+			}
+			st.logOffsets[runID] = sig.Offset
+			return nil
 		}
 		nextOffset := lastSeq + 1
-		st.logOffsets[runID] = nextOffset
-		return st.sendEvent(&corev1.WatchEvent{
+		if err := st.sendEvent(&corev1.WatchEvent{
 			Kind:        "run.log",
 			RunId:       runID,
 			ChangesetId: meta.changesetID,
@@ -531,7 +818,11 @@ func (st *watchSessionState) handleLogSignal(ctx context.Context, sig WatchSigna
 			EntityId:    runID,
 			LogChunk:    sig.Chunk,
 			LogOffset:   nextOffset,
-		})
+		}); err != nil {
+			return err
+		}
+		st.logOffsets[runID] = nextOffset
+		return nil
 	}
 	return st.tailLogRun(ctx, meta, false)
 }
@@ -539,28 +830,29 @@ func (st *watchSessionState) handleLogSignal(ctx context.Context, sig WatchSigna
 func (st *watchSessionState) tailLogRun(ctx context.Context, meta watchedLogRun, initial bool) error {
 	afterSeq := st.logOffsets[meta.runID]
 	entries := st.fetchLogEntries(ctx, meta, afterSeq)
-	catchUp := !st.sinceTime.IsZero()
+	catchUpTime := !st.sinceTime.IsZero()
 	for _, entry := range entries {
 		if entry.seq <= st.logOffsets[meta.runID] {
 			continue
 		}
-		st.logOffsets[meta.runID] = entry.seq
+		shouldEmit := true
 		if initial {
-			if !st.opts.IncludeSnapshot && !(catchUp && timeAfter(entry.createdAt, st.sinceTime)) {
-				continue
+			shouldEmit = st.opts.IncludeSnapshot || (catchUpTime && timeAfter(entry.createdAt, st.sinceTime))
+		}
+		if shouldEmit {
+			if err := st.sendEvent(&corev1.WatchEvent{
+				Kind:        "run.log",
+				RunId:       meta.runID,
+				ChangesetId: meta.changesetID,
+				Account:     meta.account,
+				EntityId:    meta.runID,
+				LogChunk:    entry.chunk,
+				LogOffset:   entry.seq,
+			}); err != nil {
+				return err
 			}
 		}
-		if err := st.sendEvent(&corev1.WatchEvent{
-			Kind:        "run.log",
-			RunId:       meta.runID,
-			ChangesetId: meta.changesetID,
-			Account:     meta.account,
-			EntityId:    meta.runID,
-			LogChunk:    entry.chunk,
-			LogOffset:   entry.seq,
-		}); err != nil {
-			return err
-		}
+		st.logOffsets[meta.runID] = entry.seq
 	}
 	return nil
 }

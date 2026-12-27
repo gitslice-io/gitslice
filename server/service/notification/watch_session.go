@@ -11,6 +11,7 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/internal/clusterbus"
+	"gitslice.io/gitslice/server/internal/eventbus"
 	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
@@ -32,7 +33,7 @@ const (
 	maxWatchLogRuns = 8
 
 	// watchInboxFetchLimit is how many recent notifications a live inbox watcher
-	// inspects per wakeup to detect newly created items.
+	// inspects per wakeup to detect newly created or updated items.
 	watchInboxFetchLimit = 50
 
 	// watchLogBatchLimit bounds how many log chunks are loaded per durable tail pass.
@@ -44,6 +45,11 @@ const (
 // server streams with HTTP 524 (design/44). Variable for deterministic tests.
 var WatchHeartbeatInterval = 20 * time.Second
 
+// WatchReconcileInterval controls how often RunWatchSession runs a periodic
+// safety-net reconcile from durable storage (even when EmitHeartbeats is false,
+// such as RunnerService.Connect SubscribeEvents). Variable for deterministic tests.
+var WatchReconcileInterval = 30 * time.Second
+
 // WatchDeps supplies the storage and authorization collaborators required by RunWatchSession.
 type WatchDeps struct {
 	Auth                          storage.AuthStore
@@ -53,6 +59,7 @@ type WatchDeps struct {
 	Automations                   storage.AutomationStore
 	Notifications                 storage.NotificationStore
 	Agents                        storage.AgentStore
+	DomainEvents                  storage.DomainEventStore
 	AuthorizeAutomationFolderRead AutomationFolderReadAuthorizer
 	ListAccountRunners            AccountRunnersProvider
 	AutomationRunProto            func(storage.AutomationRun) *corev1.AutomationRun
@@ -84,6 +91,10 @@ type WatchSessionOptions struct {
 }
 
 func (s *Service) watchDeps() WatchDeps {
+	domainEvents := s.DomainEvents
+	if domainEvents == nil && s.Watch != nil {
+		domainEvents = s.Watch.DomainEvents()
+	}
 	return WatchDeps{
 		Auth:                          s.Auth,
 		Changesets:                    s.Changesets,
@@ -92,6 +103,7 @@ func (s *Service) watchDeps() WatchDeps {
 		Automations:                   s.Automations,
 		Notifications:                 s.Notifications,
 		Agents:                        s.Agents,
+		DomainEvents:                  domainEvents,
 		AuthorizeAutomationFolderRead: s.AuthorizeAutomationFolderRead,
 		ListAccountRunners:            s.ListAccountRunners,
 		AutomationRunProto:            s.AutomationRunProto,
@@ -309,6 +321,11 @@ func isBroadcastResyncKind(kind string) bool {
 	return kind == "resync" || kind == clusterbus.KindCommitPublished || kind == clusterbus.KindBusReconnected
 }
 
+type reviewSignalItem struct {
+	csID string
+	seq  int64
+}
+
 // RunWatchSession authorizes watch targets, subscribes to WatchHub topics before
 // loading initial state, reconciles changes from durable storage on each wakeup,
 // and streams WatchEvent frames to sink until ctx is canceled.
@@ -316,7 +333,7 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 	if deps.Watch == nil {
 		return status.Error(codes.FailedPrecondition, "event watch hub is not configured")
 	}
-	sinceTime, err := parseWatchCursor(opts.SinceCursor)
+	parsedCursor, err := parseWatchCursor(opts.SinceCursor)
 	if err != nil {
 		return status.Errorf(codes.InvalidArgument, "invalid since_cursor: %v", err)
 	}
@@ -352,6 +369,7 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 
 	// Authorize every target strictly against the caller's own read permissions.
 	csIDs := make([]string, 0, len(rawCS))
+	csSet := make(map[string]bool, len(rawCS))
 	for _, id := range rawCS {
 		cs, err := deps.authorizeChangesetRead(ctx, opts.SubjectID, id)
 		if err != nil {
@@ -361,8 +379,10 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 			return err
 		}
 		csIDs = append(csIDs, cs.GetId())
+		csSet[cs.GetId()] = true
 	}
 	runIDs := make([]string, 0, len(rawRuns))
+	runSet := make(map[string]bool, len(rawRuns))
 	for _, id := range rawRuns {
 		run, err := deps.authorizeAutomationRunRead(ctx, opts.SubjectID, id)
 		if err != nil {
@@ -372,8 +392,10 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 			return err
 		}
 		runIDs = append(runIDs, run.ID)
+		runSet[run.ID] = true
 	}
 	sliceRefs := make([]*corev1.SliceRef, 0, len(rawSlices))
+	sliceByKey := make(map[string]*corev1.SliceRef, len(rawSlices))
 	for _, ref := range rawSlices {
 		slice, err := deps.authorizeSliceRead(ctx, opts.SubjectID, ref)
 		if err != nil {
@@ -383,8 +405,12 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 			return err
 		}
 		sliceRefs = append(sliceRefs, slice.GetRef())
+		if _, _, key := normalizeSliceKey(slice.GetRef().GetAccount(), slice.GetRef().GetSlice()); key != "" {
+			sliceByKey[key] = slice.GetRef()
+		}
 	}
 	accounts := make([]string, 0, len(rawAccounts))
+	accountSet := make(map[string]bool, len(rawAccounts))
 	for _, acct := range rawAccounts {
 		if err := deps.authorizeAccountRead(ctx, opts.SubjectID, acct); err != nil {
 			if opts.SkipUnauthorized {
@@ -393,6 +419,7 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 			return err
 		}
 		accounts = append(accounts, acct)
+		accountSet[acct] = true
 	}
 	logRuns := make([]watchedLogRun, 0, len(rawLogRuns))
 	logByID := make(map[string]watchedLogRun, len(rawLogRuns))
@@ -417,6 +444,15 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 		return status.Error(codes.PermissionDenied, "no authorized watch targets")
 	}
 
+	domainEventsStore := deps.DomainEvents
+	if domainEventsStore == nil && deps.Watch != nil {
+		domainEventsStore = deps.Watch.DomainEvents()
+	}
+	var eb *eventbus.Bus
+	if domainEventsStore != nil {
+		eb = eventbus.New(domainEventsStore)
+	}
+
 	// Subscribe BEFORE loading initial state so no transition is missed.
 	wakeCh := make(chan struct{}, 1)
 	triggerWake := func() {
@@ -425,10 +461,25 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 		default:
 		}
 	}
+	resyncCh := make(chan struct{}, 1)
+	triggerResync := func() {
+		select {
+		case resyncCh <- struct{}{}:
+		default:
+		}
+	}
+	inboxGenericCh := make(chan struct{}, 1)
+	triggerInboxGeneric := func() {
+		select {
+		case inboxGenericCh <- struct{}{}:
+		default:
+		}
+	}
+	forceCSCh := make(chan string, 64)
 	sliceSigCh := make(chan WatchSignal, 128)
 	runnerSigCh := make(chan WatchSignal, 64)
 	logSigCh := make(chan WatchSignal, 256)
-	reviewSigCh := make(chan string, 64)
+	reviewSigCh := make(chan reviewSignalItem, 64)
 
 	var cancels []func()
 	var wg sync.WaitGroup
@@ -448,12 +499,26 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 					if !ok {
 						return
 					}
+					if sig.Kind == clusterbus.KindBusReconnected {
+						triggerResync()
+						triggerWake()
+						continue
+					}
 					if sig.Kind == "review.updated" {
 						select {
-						case reviewSigCh <- csID:
+						case reviewSigCh <- reviewSignalItem{csID: csID, seq: sig.Seq}:
 						case <-subCtx.Done():
 							return
 						default:
+							triggerResync()
+						}
+					} else if sig.Force || sig.Kind == "land_queue.updated" {
+						select {
+						case forceCSCh <- csID:
+						case <-subCtx.Done():
+							return
+						default:
+							triggerResync()
 						}
 					}
 					triggerWake()
@@ -462,7 +527,7 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 		}()
 	}
 
-	subscribeWake := func(topic string) {
+	subscribeWake := func(topic string, isInbox bool) {
 		ch, unsub := deps.Watch.Subscribe(topic)
 		cancels = append(cancels, unsub)
 		wg.Add(1)
@@ -472,9 +537,17 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 				select {
 				case <-subCtx.Done():
 					return
-				case _, ok := <-ch:
+				case sig, ok := <-ch:
 					if !ok {
 						return
+					}
+					if sig.Kind == clusterbus.KindBusReconnected {
+						triggerResync()
+						triggerWake()
+						continue
+					}
+					if isInbox && sig.Kind == "notification.updated" && sig.EntityID == "" {
+						triggerInboxGeneric()
 					}
 					triggerWake()
 				}
@@ -496,6 +569,11 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 					if !ok {
 						return
 					}
+					if sig.Kind == clusterbus.KindBusReconnected {
+						triggerResync()
+						triggerWake()
+						continue
+					}
 					if isBroadcastResyncKind(sig.Kind) {
 						triggerWake()
 						continue
@@ -505,7 +583,8 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 					case <-subCtx.Done():
 						return
 					default:
-						// Backpressure fallback: trigger full reconcile on overflow.
+						// Backpressure fallback: emit explicit resync and trigger full reconcile on overflow.
+						triggerResync()
 						triggerWake()
 					}
 				}
@@ -517,10 +596,10 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 		subscribeChangeset(id)
 	}
 	for _, id := range runIDs {
-		subscribeWake(watchTopicAutomationRun(id))
+		subscribeWake(watchTopicAutomationRun(id), false)
 	}
 	if opts.IncludeInbox {
-		subscribeWake(watchTopicSubject(opts.SubjectID))
+		subscribeWake(watchTopicSubject(opts.SubjectID), true)
 	}
 	for _, ref := range sliceRefs {
 		subscribeDirect(watchTopicSlice(ref.GetAccount(), ref.GetSlice()), sliceSigCh)
@@ -540,6 +619,15 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 	}()
 
 	var lastCursor time.Time
+	var lastSeq int64
+	if parsedCursor.hasSinceSeq && parsedCursor.sinceSeq > 0 {
+		lastSeq = parsedCursor.sinceSeq
+	}
+	advanceSeq := func(seq int64) {
+		if seq > lastSeq {
+			lastSeq = seq
+		}
+	}
 	nextCursor := func(now time.Time) string {
 		if !now.After(lastCursor) {
 			now = lastCursor.Add(time.Nanosecond)
@@ -553,7 +641,11 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 			ev.Timestamp = now.Format(time.RFC3339Nano)
 		}
 		if ev.Kind != "heartbeat" && ev.Cursor == "" {
-			ev.Cursor = nextCursor(now)
+			if eb != nil {
+				ev.Cursor = eventbus.FormatSeqCursor(lastSeq)
+			} else {
+				ev.Cursor = nextCursor(now)
+			}
 		}
 		return sink.Send(ev)
 	}
@@ -561,21 +653,30 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 	state := &watchSessionState{
 		deps:        deps,
 		opts:        opts,
-		sinceTime:   sinceTime,
+		eventBus:    eb,
+		sinceTime:   parsedCursor.sinceTime,
+		sinceSeq:    parsedCursor.sinceSeq,
+		hasSinceSeq: parsedCursor.hasSinceSeq,
 		csIDs:       csIDs,
+		csSet:       csSet,
 		runIDs:      runIDs,
+		runSet:      runSet,
 		sliceRefs:   sliceRefs,
+		sliceByKey:  sliceByKey,
 		accounts:    accounts,
+		accountSet:  accountSet,
 		logRuns:     logRuns,
 		logByID:     logByID,
 		dir:         svckit.NewSubjectDirectory(deps.Auth),
 		sendEvent:   sendEvent,
+		advanceSeq:  advanceSeq,
 		seenChecks:  map[string]checkFingerprint{},
 		seenRuns:    map[string]autoRunFingerprint{},
 		seenCS:      map[string]changesetFingerprint{},
-		seenNotifs:  map[string]struct{}{},
+		seenNotifs:  map[string]string{},
 		seenRunners: map[string]string{},
 		logOffsets:  map[string]int64{},
+		forceCS:     map[string]bool{},
 	}
 
 	if err := state.reconcile(ctx, true); err != nil {
@@ -589,16 +690,70 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 		heartbeatC = ticker.C
 	}
 
+	var reconcileC <-chan time.Time
+	if WatchReconcileInterval > 0 {
+		recTicker := time.NewTicker(WatchReconcileInterval)
+		defer recTicker.Stop()
+		reconcileC = recTicker.C
+	}
+
+	drainForceCS := func() {
+		for {
+			select {
+			case csID := <-forceCSCh:
+				state.forceCS[csID] = true
+			default:
+				return
+			}
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-wakeCh:
+		case <-resyncCh:
+			drainForceCS()
+			if err := sendEvent(&corev1.WatchEvent{
+				Kind:    "resync",
+				Summary: "resync required",
+			}); err != nil {
+				return svckit.GRPCError(err)
+			}
 			if err := state.reconcile(ctx, false); err != nil {
 				return svckit.GRPCError(err)
 			}
-		case csID := <-reviewSigCh:
-			if err := state.handleChangesetReviewSignal(ctx, csID); err != nil {
+		case csID := <-forceCSCh:
+			state.forceCS[csID] = true
+			drainForceCS()
+			if err := state.reconcile(ctx, false); err != nil {
+				return svckit.GRPCError(err)
+			}
+		case <-inboxGenericCh:
+			drainForceCS()
+			if err := state.reconcile(ctx, false); err != nil {
+				return svckit.GRPCError(err)
+			}
+			if state.lastNotifEmitted == 0 {
+				if err := sendEvent(&corev1.WatchEvent{
+					Kind:    "notification.updated",
+					Summary: "inbox updated",
+				}); err != nil {
+					return svckit.GRPCError(err)
+				}
+			}
+		case <-wakeCh:
+			drainForceCS()
+			if err := state.reconcile(ctx, false); err != nil {
+				return svckit.GRPCError(err)
+			}
+		case <-reconcileC:
+			drainForceCS()
+			if err := state.reconcile(ctx, false); err != nil {
+				return svckit.GRPCError(err)
+			}
+		case item := <-reviewSigCh:
+			if err := state.handleChangesetReviewSignal(ctx, item.csID, item.seq); err != nil {
 				return svckit.GRPCError(err)
 			}
 		case sig := <-sliceSigCh:
@@ -606,7 +761,10 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 				return svckit.GRPCError(err)
 			}
 		case sig := <-runnerSigCh:
-			if err := state.reconcileAccountRunners(ctx, sig.Account, sig.EntityID, sig.Kind, false); err != nil {
+			if sig.Seq > 0 {
+				advanceSeq(sig.Seq)
+			}
+			if err := state.reconcileAccountRunners(ctx, sig.Account, sig.EntityID, sig.Kind, false, false); err != nil {
 				return svckit.GRPCError(err)
 			}
 		case sig := <-logSigCh:

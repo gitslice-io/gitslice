@@ -305,6 +305,9 @@ func (s *RepositoryService) ImportGitCommitBatch(ctx context.Context, req *corev
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	if len(published) > 0 && s.onCommitPublished != nil {
+		s.onCommitPublished(targetRef)
+	}
 
 	res := &corev1.ImportGitCommitBatchResponse{
 		Commits: make([]*corev1.ImportedGitCommit, 0, len(alreadyDone)+len(published)),

@@ -54,7 +54,8 @@ type RepositoryService struct {
 	// background blame warming pauses until the import finishes.
 	lastBulkImportUnixNano atomic.Int64
 
-	gate *activity.Gate
+	gate              *activity.Gate
+	onCommitPublished func(targetRef string)
 
 	publishedTreesMu   sync.Mutex
 	publishedRootTrees map[string]struct{}

@@ -26,7 +26,9 @@ func (s *RunnerService) ringDaemon(ctx context.Context, daemonID string, queued 
 		return
 	}
 	ringCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), doorbellRingTimeout)
+	s.ringWG.Add(1)
 	go func() {
+		defer s.ringWG.Done()
 		defer cancel()
 		var err error
 		for attempt, wait := range []time.Duration{0, time.Second, 4 * time.Second} {
@@ -44,7 +46,9 @@ func (s *RunnerService) ringDaemon(ctx context.Context, daemonID string, queued 
 				onDemand := s.dispatcher != nil && s.dispatcher.onDemand[daemonID]
 				if listening == 0 && len(s.hub.Conns(daemonID)) == 0 && !onDemand {
 					if !s.daemonConnectedElsewhere(ringCtx, daemonID) {
-						_ = s.Agents.SetDaemonStandby(ringCtx, daemonID, time.Time{})
+						if serr := s.Agents.SetDaemonStandby(ringCtx, daemonID, time.Time{}); serr == nil {
+							s.notifyRunnerUpdated(ringCtx, "", daemonID)
+						}
 					}
 				}
 				return

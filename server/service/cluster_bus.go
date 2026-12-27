@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -18,7 +19,12 @@ func publishClusterSignal(ctx context.Context, bus clusterbus.Bus, sig clusterbu
 	if bus == nil {
 		return
 	}
-	if err := bus.Publish(ctx, sig); err != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := bus.Publish(pubCtx, sig); err != nil {
 		slog.Warn("cluster bus publish failed", "kind", sig.Kind, "target", sig.Target, "error", err)
 	}
 }
@@ -53,9 +59,6 @@ func (s *RunnerService) runClusterBus(ctx context.Context) {
 		case clusterbus.KindCheckLog:
 			if s.checkLogs != nil && sig.Target != "" {
 				s.checkLogs.Publish(sig.Target, nil)
-			}
-			if s.watch != nil && sig.Target != "" {
-				s.watch.HandleClusterSignal(sig)
 			}
 		case clusterbus.KindDaemonCheckQueued:
 			if s.hub == nil || s.dispatcher == nil || sig.Target == "" {
@@ -100,6 +103,24 @@ func (s *RunnerService) runClusterBus(ctx context.Context) {
 			tag := sig.Target
 			runAsync(func(sigCtx context.Context) {
 				s.handleCLIReleaseReadySignal(sigCtx, tag)
+			})
+		case clusterbus.KindRunnerJobReady:
+			if s.hub == nil || sig.Target == "" || sig.Ref == "" || len(s.hub.OnlineDaemonIDs()) == 0 {
+				return
+			}
+			account := sig.Target
+			runID, action, _ := strings.Cut(sig.Ref, "|")
+			runAsync(func(sigCtx context.Context) {
+				s.deliverRunnerJobReadyLocal(sigCtx, account, runID, action)
+			})
+		case clusterbus.KindCancelAutomationRun:
+			if s.hub == nil || sig.Target == "" || sig.Ref == "" || len(s.hub.OnlineDaemonIDs()) == 0 {
+				return
+			}
+			account := sig.Target
+			runID, reason, _ := strings.Cut(sig.Ref, "|")
+			runAsync(func(sigCtx context.Context) {
+				s.deliverCancelAutomationRunLocal(sigCtx, account, runID, reason)
 			})
 		case clusterbus.KindBusReconnected:
 			if s.checkLogs != nil {

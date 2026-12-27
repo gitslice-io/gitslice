@@ -95,8 +95,9 @@ func TestServeInboundWebhookHTTP(t *testing.T) {
 
 	engine, _, runSvc := newAutomationTestServices(mem, "dispatch-secret")
 	var recorded []storage.Event
-	engine.SetEventEmitter(func(_ context.Context, ev storage.Event) {
+	engine.SetEventEmitter(func(_ context.Context, ev storage.Event) error {
 		recorded = append(recorded, ev)
+		return nil
 	})
 
 	// 1. Unknown webhook -> 404

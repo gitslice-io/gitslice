@@ -72,6 +72,8 @@ func notifyAutomationRunSlices(ctx context.Context, slices storage.SliceStore, c
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	seen := make(map[string]struct{}, 4)
 	emit := func(account, slice string) {
 		acct := strings.ToLower(strings.TrimSpace(account))
@@ -84,20 +86,20 @@ func notifyAutomationRunSlices(ctx context.Context, slices storage.SliceStore, c
 			return
 		}
 		seen[key] = struct{}{}
-		watch.NotifySlice(ctx, acct, sl, "automation.updated", run.ID)
+		watch.NotifySlice(nctx, acct, sl, "automation.updated", run.ID)
 	}
 	if csID := strings.TrimSpace(run.ChangesetID); csID != "" && changesets != nil {
-		if cs, err := changesets.Get(ctx, csID); err == nil && cs != nil && cs.GetAuthoringSlice() != nil {
+		if cs, err := changesets.Get(nctx, csID); err == nil && cs != nil && cs.GetAuthoringSlice() != nil {
 			emit(cs.GetAuthoringSlice().GetAccount(), cs.GetAuthoringSlice().GetSlice())
 		}
 	}
 	if folder := strings.TrimSpace(run.Folder); folder != "" && slices != nil {
-		if covering, err := slices.CoveringIDsByPath(ctx, []string{folder}); err == nil {
+		if covering, err := slices.CoveringIDsByPath(nctx, []string{folder}); err == nil {
 			for i, sliceID := range covering[folder] {
 				if i >= maxAutomationSliceFanout {
 					break
 				}
-				if sl, err := slices.Get(ctx, sliceID); err == nil && sl != nil && sl.GetRef() != nil {
+				if sl, err := slices.Get(nctx, sliceID); err == nil && sl != nil && sl.GetRef() != nil {
 					emit(sl.GetRef().GetAccount(), sl.GetRef().GetSlice())
 				}
 			}
@@ -430,7 +432,7 @@ func (s *AutomationRunService) FinishRun(ctx context.Context, req *corev1.Finish
 			}
 			s.Engine.CloseChecks(call.ctx, *updated, "errored", truncate(reason, 500))
 		}
-		CleanupAutomationAgentRun(ctx, s.Auth, s.Issues, *updated)
+		CleanupAutomationAgentRunWithWatch(ctx, s.Auth, s.Issues, s.Slices, s.watch, *updated)
 		s.Engine.OnRunFinished(ctx, *updated)
 	}
 	return automationRunProto(*updated), nil

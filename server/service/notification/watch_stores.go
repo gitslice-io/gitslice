@@ -8,17 +8,27 @@ import (
 	"gitslice.io/gitslice/server/storage"
 )
 
-// WrapCheckStore wraps a CheckStore so check run mutations publish live wakeups to hub.
+// WrapCheckStore wraps a CheckStore so check run mutations publish live wakeups
+// to hub while preserving optional storage.BatchCheckRunSummaryStore.
 func WrapCheckStore(inner storage.CheckStore, hub *WatchHub) storage.CheckStore {
 	if inner == nil || hub == nil {
 		return inner
 	}
-	return &watchCheckStore{CheckStore: inner, hub: hub}
+	wrapped := &watchCheckStore{CheckStore: inner, hub: hub}
+	if batch, ok := inner.(storage.BatchCheckRunSummaryStore); ok {
+		return &watchCheckStoreWithBatchSummary{watchCheckStore: wrapped, BatchCheckRunSummaryStore: batch}
+	}
+	return wrapped
 }
 
 type watchCheckStore struct {
 	storage.CheckStore
 	hub *WatchHub
+}
+
+type watchCheckStoreWithBatchSummary struct {
+	*watchCheckStore
+	storage.BatchCheckRunSummaryStore
 }
 
 func (s *watchCheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInput) (*corev1.CheckRun, error) {
@@ -132,23 +142,42 @@ func (s *watchNotificationStore) CreateNotification(ctx context.Context, n stora
 }
 
 // WrapChangesetStore wraps a ChangesetStore so changeset mutations publish live
-// wakeups to hub while preserving optional DerivedIndexStore and
-// PerRefOutboxStore interfaces implemented by inner.
+// wakeups to hub while preserving optional DerivedIndexStore,
+// PerRefOutboxStore, and DiffChangesetLoader interfaces implemented by inner.
 func WrapChangesetStore(inner storage.ChangesetStore, hub *WatchHub) storage.ChangesetStore {
 	if inner == nil || hub == nil {
 		return inner
 	}
 	wrapped := &watchChangesetStore{ChangesetStore: inner, hub: hub}
-	if indexes, ok := inner.(storage.DerivedIndexStore); ok {
-		if perRef, ok := inner.(storage.PerRefOutboxStore); ok {
-			return &watchChangesetStoreWithPerRefIndexes{
+	indexes, hasIndexes := inner.(storage.DerivedIndexStore)
+	perRef, hasPerRef := inner.(storage.PerRefOutboxStore)
+	diffLoader, hasDiff := inner.(storage.DiffChangesetLoader)
+	switch {
+	case hasIndexes && hasPerRef && hasDiff:
+		return &watchChangesetStoreWithPerRefIndexesAndDiff{
+			watchChangesetStoreWithPerRefIndexes: &watchChangesetStoreWithPerRefIndexes{
 				watchChangesetStoreWithIndexes: &watchChangesetStoreWithIndexes{watchChangesetStore: wrapped, DerivedIndexStore: indexes},
 				PerRefOutboxStore:              perRef,
-			}
+			},
+			DiffChangesetLoader: diffLoader,
 		}
+	case hasIndexes && hasPerRef:
+		return &watchChangesetStoreWithPerRefIndexes{
+			watchChangesetStoreWithIndexes: &watchChangesetStoreWithIndexes{watchChangesetStore: wrapped, DerivedIndexStore: indexes},
+			PerRefOutboxStore:              perRef,
+		}
+	case hasIndexes && hasDiff:
+		return &watchChangesetStoreWithIndexesAndDiff{
+			watchChangesetStoreWithIndexes: &watchChangesetStoreWithIndexes{watchChangesetStore: wrapped, DerivedIndexStore: indexes},
+			DiffChangesetLoader:            diffLoader,
+		}
+	case hasIndexes:
 		return &watchChangesetStoreWithIndexes{watchChangesetStore: wrapped, DerivedIndexStore: indexes}
+	case hasDiff:
+		return &watchChangesetStoreWithDiff{watchChangesetStore: wrapped, DiffChangesetLoader: diffLoader}
+	default:
+		return wrapped
 	}
-	return wrapped
 }
 
 type watchChangesetStore struct {
@@ -164,6 +193,21 @@ type watchChangesetStoreWithIndexes struct {
 type watchChangesetStoreWithPerRefIndexes struct {
 	*watchChangesetStoreWithIndexes
 	storage.PerRefOutboxStore
+}
+
+type watchChangesetStoreWithDiff struct {
+	*watchChangesetStore
+	storage.DiffChangesetLoader
+}
+
+type watchChangesetStoreWithIndexesAndDiff struct {
+	*watchChangesetStoreWithIndexes
+	storage.DiffChangesetLoader
+}
+
+type watchChangesetStoreWithPerRefIndexesAndDiff struct {
+	*watchChangesetStoreWithPerRefIndexes
+	storage.DiffChangesetLoader
 }
 
 func (s *watchChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedCurrentPatchsetID string, patchset *corev1.Patchset) (*corev1.Patchset, error) {
@@ -260,4 +304,12 @@ func (s *watchChangesetStore) Abandon(ctx context.Context, changesetID string) e
 		s.hub.NotifyChangeset(ctx, changesetID, "changeset.updated")
 	}
 	return err
+}
+
+func (s *watchChangesetStore) MarkSubmittedFromExternal(ctx context.Context, changesetID, commitID string) (bool, error) {
+	transitioned, err := s.ChangesetStore.MarkSubmittedFromExternal(ctx, changesetID, commitID)
+	if err == nil && transitioned {
+		s.hub.NotifyChangeset(ctx, changesetID, "changeset.updated")
+	}
+	return transitioned, err
 }

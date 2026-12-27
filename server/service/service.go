@@ -29,22 +29,23 @@ type ObjectStore = objectstore.Store
 // Options configures optional server integrations and runtime dependencies for
 // service handlers, avoiding post-hoc field mutation after construction.
 type Options struct {
-	AutomationEngine   *automations.Engine
-	Doorbell           *doorbell.Client
-	CIRunners          []string
-	OperatorSubjects   []string
-	GitMirrors         *gitmirror.Runner
-	AgentSignupEnabled bool
-	ClerkUsers         ClerkUserDirectory
-	ActivityGate       *activity.Gate
-	ClusterBus         clusterbus.Bus
-	LeaseCoordinator   storage.LeaseCoordinator
-	NodeID             string
-	OnCommitPublished  func(targetRef string)
-	Derived            *derived.Manager
-	SearchIndex        *searchshard.Service
-	LandQueue          LandQueueConfig
-	FlakeRetryPolicy   *FlakeRetryPolicy
+	AutomationEngine       *automations.Engine
+	Doorbell               *doorbell.Client
+	CIRunners              []string
+	OperatorSubjects       []string
+	GitMirrors             *gitmirror.Runner
+	AgentSignupEnabled     bool
+	ClerkUsers             ClerkUserDirectory
+	ActivityGate           *activity.Gate
+	ClusterBus             clusterbus.Bus
+	LeaseCoordinator       storage.LeaseCoordinator
+	NodeID                 string
+	OnCommitPublished      func(targetRef string)
+	OnLocalCommitPublished func(targetRef string)
+	Derived                *derived.Manager
+	SearchIndex            *searchshard.Service
+	LandQueue              LandQueueConfig
+	FlakeRetryPolicy       *FlakeRetryPolicy
 }
 
 // WorkerFunc is a blocking background loop that exits when ctx is canceled.
@@ -107,6 +108,9 @@ type Stores struct {
 	CodeIntel storage.CodeIntelStore
 	// Notifications is optional: without it persisted inbox items are disabled.
 	Notifications storage.NotificationStore
+	// DomainEvents is optional: when set, WatchHub persists monotonic seq:<N>
+	// domain events for clock-skew-free watch catch-up.
+	DomainEvents storage.DomainEventStore
 	// Blames is optional: without it every blame walks the file's history.
 	Blames storage.BlameStore
 	// Automations is optional: without it the trigger services are unavailable.
@@ -127,7 +131,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 	}
 	hub := runnerhub.New()
 	checkLogs := pubsub.NewHub[*corev1.CheckRunLog](256)
-	watch := notification.NewWatchHub(opts.ClusterBus)
+	watch := notification.NewWatchHubWithEvents(opts.ClusterBus, stores.DomainEvents)
 	stores.Checks = notification.WrapCheckStore(stores.Checks, watch)
 	stores.Automations = notification.WrapAutomationStore(stores.Automations, watch)
 	stores.Notifications = notification.WrapNotificationStore(stores.Notifications, watch)
@@ -142,6 +146,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		Automations: stores.Automations,
 		ObjectStore: objectStore,
 		hub:         hub,
+		checkLogs:   checkLogs,
 		bus:         opts.ClusterBus,
 		watch:       watch,
 	}
@@ -200,6 +205,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 		ClerkUsers:         opts.ClerkUsers,
 		OperatorSubjects:   opts.OperatorSubjects,
 		ObjectStore:        objectStore,
+		watch:              watch,
 	}
 	automationSvc := &AutomationService{
 		Auth: stores.Auth, Agents: stores.Agents, Changesets: stores.Changesets, Slices: stores.Slices, Repository: stores.Repository, Checks: stores.Checks,
@@ -232,7 +238,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 	prevLandChanged := landQueueCfg.OnEntryChanged
 	landQueueCfg.OnEntryChanged = func(ctx context.Context, entry LandEntry) {
 		if watch != nil {
-			watch.NotifyChangeset(ctx, entry.ChangesetID, "changeset.updated")
+			watch.NotifyChangesetForced(ctx, entry.ChangesetID, "changeset.updated")
 			watch.NotifySlice(ctx, entry.Key.Account, entry.Key.Slice, "changeset.updated", entry.ChangesetID)
 		}
 		if prevLandChanged != nil {
@@ -257,19 +263,20 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 	h := &Handlers{
 		Auth: authSvc,
 		Repository: &RepositoryService{
-			Auth:           stores.Auth,
-			Blobs:          stores.Blobs,
-			Changesets:     stores.Changesets,
-			Repository:     stores.Repository,
-			Slices:         stores.Slices,
-			ObjectStore:    objectStore,
-			Blames:         stores.Blames,
-			Derived:        opts.Derived,
-			SearchIndex:    opts.SearchIndex,
-			CodeIntel:      codeIntelSvc,
-			validator:      validator,
-			changesetsCore: csCore,
-			gate:           opts.ActivityGate,
+			Auth:              stores.Auth,
+			Blobs:             stores.Blobs,
+			Changesets:        stores.Changesets,
+			Repository:        stores.Repository,
+			Slices:            stores.Slices,
+			ObjectStore:       objectStore,
+			Blames:            stores.Blames,
+			Derived:           opts.Derived,
+			SearchIndex:       opts.SearchIndex,
+			CodeIntel:         codeIntelSvc,
+			validator:         validator,
+			changesetsCore:    csCore,
+			gate:              opts.ActivityGate,
+			onCommitPublished: opts.OnLocalCommitPublished,
 		},
 		Blob: blobService,
 		Slice: &SliceService{
@@ -328,6 +335,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 			Automations:                   stores.Automations,
 			Notifications:                 stores.Notifications,
 			Agents:                        stores.Agents,
+			DomainEvents:                  stores.DomainEvents,
 			ActionItems:                   authSvc,
 			AuthorizeAutomationFolderRead: automationSvc.ensureAutomationFolderRunReadAccess,
 			ListAccountRunners:            runnerSvc.listAuthorizedAccountRunners,
@@ -368,12 +376,23 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 	return h
 }
 
-// Close shuts down stateful handler resources (such as the speculative land queue).
+// Close shuts down stateful handler resources (speculative land queue,
+// in-flight flake retry evaluations, and background doorbell rings).
 func (h *Handlers) Close(ctx context.Context) error {
-	if h == nil || h.LandQueue == nil {
+	if h == nil {
 		return nil
 	}
-	return h.LandQueue.Close(ctx)
+	var err error
+	if h.LandQueue != nil {
+		err = h.LandQueue.Close(ctx)
+	}
+	if h.Check != nil {
+		h.Check.WaitFlakeRetries()
+	}
+	if h.Runner != nil {
+		h.Runner.WaitDoorbellRings(ctx)
+	}
+	return err
 }
 
 func (h *Handlers) resolveGate(override *activity.Gate) *activity.Gate {
@@ -477,47 +496,52 @@ func (h *Handlers) NotifyCommitPublished() {
 	}
 }
 
+// NotifyChangesetsReverted wakes local and cross-replica watch subscribers
+// after async publish reverts one or more pending_publish changesets to draft.
+func (h *Handlers) NotifyChangesetsReverted(ctx context.Context, changesetIDs []string) {
+	if h == nil || h.watch == nil || len(changesetIDs) == 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for _, id := range changesetIDs {
+		if id == "" {
+			continue
+		}
+		h.watch.NotifyChangeset(ctx, id, "changeset.updated")
+		if h.Changeset != nil && h.Changeset.Changesets != nil {
+			if cs, err := h.Changeset.Changesets.Get(ctx, id); err == nil && cs != nil {
+				h.Changeset.notifyChangesetSlice(ctx, cs, "changeset.updated", cs.GetId())
+			}
+		}
+	}
+}
+
 // setAutomationEngine gives the automation services their engine, and the engine
 // what runs check actions on CI daemons.
 func (h *Handlers) setAutomationEngine(engine *automations.Engine) {
 	h.Automation.Engine = engine
 	h.AutomationRun.Engine = engine
+	if engine != nil && h.Check != nil && h.Check.Checks != nil {
+		engine.SetCheckStore(h.Check.Checks)
+	}
 	if engine != nil && h.watch != nil {
 		engine.SetOnRunChanged(func(ctx context.Context, run storage.AutomationRun) {
 			h.watch.NotifyAutomationRun(ctx, run)
 			notifyAutomationRunSlices(ctx, h.Automation.Slices, h.Automation.Changesets, h.watch, run)
 		})
+		engine.SetOnRunLog(h.watch.NotifyRunLog)
 	}
 	if engine != nil {
 		engine.SetOnRunFinalized(func(ctx context.Context, finished storage.AutomationRun) {
-			CleanupAutomationAgentRun(ctx, h.Automation.Auth, h.AutomationRun.Issues, finished)
+			CleanupAutomationAgentRunWithWatch(ctx, h.Automation.Auth, h.AutomationRun.Issues, h.Automation.Slices, h.watch, finished)
 		})
 		if h.Runner != nil && h.Runner.hub != nil {
-			hub := h.Runner.hub
 			runner := h.Runner
 			engine.SetRunnerNotifier(
-				func(ctx context.Context, queued storage.AutomationRun) {
-					hub.Broadcast(&corev1.ServerMessage{
-						Payload: &corev1.ServerMessage_RunnerJobReady{
-							RunnerJobReady: &corev1.RunnerJobReady{
-								Account: queued.Account,
-								RunId:   queued.ID,
-								Action:  queued.Action,
-							},
-						},
-					})
-					runner.wakeAutomationRunners(ctx, queued)
-				},
-				func(_ context.Context, canceled storage.AutomationRun, reason string) {
-					hub.Broadcast(&corev1.ServerMessage{
-						Payload: &corev1.ServerMessage_CancelAutomationRun{
-							CancelAutomationRun: &corev1.CancelAutomationRun{
-								RunId:  canceled.ID,
-								Reason: reason,
-							},
-						},
-					})
-				},
+				runner.NotifyRunnerJobReady,
+				runner.NotifyCancelAutomationRun,
 			)
 		}
 	}

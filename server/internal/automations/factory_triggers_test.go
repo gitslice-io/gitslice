@@ -126,8 +126,9 @@ automations:
 		Issues:      mem.Issues,
 	}, Options{
 		Tree: tree,
-		EmitEvent: func(_ context.Context, ev storage.Event) {
+		EmitEvent: func(_ context.Context, ev storage.Event) error {
 			emitted = append(emitted, ev)
+			return nil
 		},
 	})
 

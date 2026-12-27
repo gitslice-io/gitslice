@@ -23,6 +23,10 @@ func (s *ChangesetStore) SetPendingPublishListener(fn func()) {
 	s.onPendingPublish = fn
 }
 
+func (s *ChangesetStore) SetPublishRevertedListener(fn func(changesetIDs []string)) {
+	s.onPublishReverted = fn
+}
+
 func (s *ChangesetStore) SubmitChangeset(ctx context.Context, in storage.SubmitInput) (res *corev1.SubmitChangesetResponse, err error) {
 	return s.submit(ctx, in.ChangesetID, in.ExpectedCurrentPatchsetID, in.ExtraCheckStatuses, in.ExtraRequiredChecks, in.BypassRequirements)
 }

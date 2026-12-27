@@ -51,7 +51,6 @@ func (s *ChangesetService) CreateReviewThread(ctx context.Context, req *corev1.C
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	s.notifyChangesetEntity(ctx, cs, "review.updated")
 	s.notifyChangesetSlice(ctx, cs, "review.updated", cs.GetId())
 	if err := s.resolveReviewThreadUsers(ctx, th); err != nil {
 		return nil, grpcError(err)
@@ -80,12 +79,34 @@ func (s *ChangesetService) ReplyReviewThread(ctx context.Context, req *corev1.Re
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	s.notifyChangesetEntity(ctx, cs, "review.updated")
 	s.notifyChangesetSlice(ctx, cs, "review.updated", cs.GetId())
 	if err := s.resolveReviewCommentUsers(ctx, comment); err != nil {
 		return nil, grpcError(err)
 	}
-	notifyChangesetCommented(ctx, s.Auth, s.Notifications, cs, subjectID, "", req.GetBody(), comment.GetId())
+	var threadRecipients []string
+	var threadPath string
+	if threads, terr := s.Changesets.ListReviewThreads(ctx, cs.GetId(), ""); terr == nil {
+		targetThreadID := strings.TrimSpace(req.GetThreadId())
+		for _, th := range threads {
+			if th == nil || th.GetId() != targetThreadID {
+				continue
+			}
+			threadPath = th.GetPath()
+			if creator := strings.TrimSpace(th.GetCreatedBySubjectId()); creator != "" {
+				threadRecipients = append(threadRecipients, creator)
+			}
+			for _, c := range th.GetComments() {
+				if c == nil {
+					continue
+				}
+				if author := strings.TrimSpace(c.GetAuthorSubjectId()); author != "" {
+					threadRecipients = append(threadRecipients, author)
+				}
+			}
+			break
+		}
+	}
+	notifyChangesetCommentedRecipients(ctx, s.Auth, s.Notifications, cs, subjectID, threadRecipients, threadPath, req.GetBody(), comment.GetId())
 	return comment, nil
 }
 
@@ -123,7 +144,6 @@ func (s *ChangesetService) SetReviewThreadStatus(ctx context.Context, req *corev
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	s.notifyChangesetEntity(ctx, cs, "review.updated")
 	s.notifyChangesetSlice(ctx, cs, "review.updated", cs.GetId())
 	if err := s.resolveReviewThreadUsers(ctx, th); err != nil {
 		return nil, grpcError(err)
@@ -160,7 +180,6 @@ func (s *ChangesetService) SubmitChangesetReview(ctx context.Context, req *corev
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	s.notifyChangesetEntity(ctx, cs, "review.updated")
 	s.notifyChangesetSlice(ctx, cs, "review.updated", cs.GetId())
 	if err := s.resolveChangesetReviewUsers(ctx, rev); err != nil {
 		return nil, grpcError(err)

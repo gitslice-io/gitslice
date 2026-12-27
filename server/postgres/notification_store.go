@@ -78,18 +78,52 @@ func (s *NotificationStore) CreateNotification(ctx context.Context, n storage.No
 		}
 		n.ID = id
 	}
-	if _, err := s.db.ExecContext(ctx, `
+	insertSQL := `
 		insert into notifications (
 			id, recipient_subject_id, kind, actor_subject_id, title, body, href,
 			changeset_id, patchset_id, account, slice_id, dedupe_key
 		) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-	`,
+	`
+	usePgOnConflict := n.DedupeKey != "" && !isMySQLDialect(dialectForDB(s.db))
+	if usePgOnConflict {
+		insertSQL += ` on conflict (recipient_subject_id, dedupe_key) where dedupe_key <> '' do nothing`
+	}
+	res, err := s.db.ExecContext(ctx, insertSQL,
 		n.ID, n.RecipientSubjectID, n.Kind, strings.TrimSpace(n.ActorSubjectID),
 		n.Title, n.Body, strings.TrimSpace(n.Href),
 		strings.TrimSpace(n.ChangesetID), strings.TrimSpace(n.PatchsetID),
 		strings.TrimSpace(n.Account), strings.TrimSpace(n.SliceID), n.DedupeKey,
-	); err != nil {
+	)
+	if err != nil {
+		if n.DedupeKey != "" && isUniqueViolation(err) {
+			existing, qerr := scanNotification(s.db.QueryRowContext(ctx, `
+				select `+notificationColumns+`
+				from notifications
+				where recipient_subject_id = $1 and dedupe_key = $2
+				order by created_at desc
+				limit 1
+			`, n.RecipientSubjectID, n.DedupeKey))
+			if qerr == nil {
+				return &existing, false, nil
+			}
+			return nil, false, qerr
+		}
 		return nil, false, err
+	}
+	if usePgOnConflict {
+		if affected, rerr := res.RowsAffected(); rerr == nil && affected == 0 {
+			existing, qerr := scanNotification(s.db.QueryRowContext(ctx, `
+				select `+notificationColumns+`
+				from notifications
+				where recipient_subject_id = $1 and dedupe_key = $2
+				order by created_at desc
+				limit 1
+			`, n.RecipientSubjectID, n.DedupeKey))
+			if qerr == nil {
+				return &existing, false, nil
+			}
+			return nil, false, qerr
+		}
 	}
 	created, err := scanNotification(s.db.QueryRowContext(ctx, `select `+notificationColumns+` from notifications where id = $1`, n.ID))
 	if err != nil {

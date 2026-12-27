@@ -3,6 +3,7 @@ package automations
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -153,20 +154,26 @@ func (e *Engine) TickSchedules(ctx context.Context) int {
 			Data:           string(raw),
 		}
 		if e.emitEvent != nil {
-			e.emitEvent(ctx, ev)
-			fired++
+			if err := e.emitEvent(ctx, ev); err != nil {
+				slog.Warn("record schedule event", "automation", sc.AutomationID, "error", err)
+			} else {
+				fired++
+			}
 		}
 	}
 	return fired
 }
 
+// ErrEventEmitterNotConfigured is returned by RecordEvent when the automation
+// engine has no event emitter wired.
+var ErrEventEmitterNotConfigured = errors.New("event emitter is not configured")
+
 // RecordEvent records an event via the engine's configured event emitter.
-func (e *Engine) RecordEvent(ctx context.Context, ev storage.Event) bool {
+func (e *Engine) RecordEvent(ctx context.Context, ev storage.Event) error {
 	if e == nil || e.emitEvent == nil {
-		return false
+		return ErrEventEmitterNotConfigured
 	}
-	e.emitEvent(ctx, ev)
-	return true
+	return e.emitEvent(ctx, ev)
 }
 
 // renderConcurrencyGroup expands {{event.*}} placeholders in a concurrency

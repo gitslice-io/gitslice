@@ -22,6 +22,7 @@ type Stores struct {
 	Agents        *AgentStore
 	Checks        *CheckStore
 	Events        *EventStore
+	DomainEvents  *DomainEventStore
 	Automations   *AutomationStore
 	Issues        *IssueStore
 	Releases      *ReleaseStore
@@ -60,6 +61,8 @@ type backend struct {
 	// blameSnapshots maps a commit id, then a path, to a blame snapshot.
 	blameSnapshots map[string]map[string]storage.BlameSnapshot
 	events         []*memEvent
+	domainEvents   []storage.DomainEvent
+	domainEventSeq int64
 	// orgAccounts records which account slugs are organizations.
 	orgAccounts map[string]bool
 	// orgCreators records who created each organization.
@@ -290,6 +293,7 @@ func New() *Stores {
 		Agents:        &AgentStore{b: b},
 		Checks:        &CheckStore{b: b},
 		Events:        &EventStore{b: b},
+		DomainEvents:  &DomainEventStore{b: b},
 		Automations:   NewAutomationStore(),
 		Issues:        &IssueStore{b: b},
 		Releases:      &ReleaseStore{b: b},

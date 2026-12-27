@@ -126,11 +126,16 @@ func Deliver(ctx context.Context, store storage.NotificationStore, recipients []
 	if store == nil || len(recipients) == 0 {
 		return
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	for _, recipient := range recipients {
 		n := tmpl
 		n.RecipientSubjectID = recipient
-		if _, _, err := store.CreateNotification(ctx, n); err != nil {
-			slog.WarnContext(ctx, "failed to create notification", "recipient", recipient, "kind", n.Kind, "error", err)
+		if _, _, err := store.CreateNotification(dctx, n); err != nil {
+			slog.WarnContext(dctx, "failed to create notification", "recipient", recipient, "kind", n.Kind, "error", err)
 		}
 	}
 }
@@ -195,10 +200,20 @@ func NotifyChangesetChangesRequested(ctx context.Context, auth svckit.RoleAndSub
 
 // NotifyChangesetCommented notifies the changeset author (and controller) when a review comment is added.
 func NotifyChangesetCommented(ctx context.Context, auth svckit.RoleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, commenterSubjectID, commentPath, commentBody, commentID string) {
+	NotifyChangesetCommentedRecipients(ctx, auth, store, cs, commenterSubjectID, nil, commentPath, commentBody, commentID)
+}
+
+// NotifyChangesetCommentedRecipients notifies the changeset author, any extra
+// thread participants (creator and prior commenters), and their controllers
+// when a review comment or thread reply is added, excluding commenterSubjectID.
+func NotifyChangesetCommentedRecipients(ctx context.Context, auth svckit.RoleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, commenterSubjectID string, extraRecipients []string, commentPath, commentBody, commentID string) {
 	if store == nil || cs == nil {
 		return
 	}
-	recipients := ExpandRecipients(ctx, auth, []string{cs.GetAuthor()}, commenterSubjectID)
+	primaries := make([]string, 0, 1+len(extraRecipients))
+	primaries = append(primaries, cs.GetAuthor())
+	primaries = append(primaries, extraRecipients...)
+	recipients := ExpandRecipients(ctx, auth, primaries, commenterSubjectID)
 	if len(recipients) == 0 {
 		return
 	}

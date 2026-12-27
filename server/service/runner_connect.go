@@ -6,6 +6,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -92,9 +93,7 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 	if err != nil {
 		return grpcError(err)
 	}
-	if s.watch != nil && account != "" {
-		s.watch.NotifyRunner(ctx, account, daemon.Id, "runner.updated")
-	}
+	s.notifyRunnerUpdated(ctx, account, daemon.Id)
 
 	eventsOnly := isEventsOnlyDaemonRuntime(reg.Runtime)
 	capacity := int(max(reg.GetCheckConcurrency(), 0))
@@ -152,8 +151,8 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 				shouldMarkOffline = false
 			}
 			if shouldMarkOffline {
-				if err := s.Agents.SetDaemonStatus(background, daemon.Id, "offline"); err == nil && s.watch != nil && account != "" {
-					s.watch.NotifyRunner(background, account, daemon.Id, "runner.updated")
+				if err := s.Agents.SetDaemonStatus(background, daemon.Id, "offline"); err == nil {
+					s.notifyRunnerUpdated(background, account, daemon.Id)
 				}
 			}
 		}
@@ -205,6 +204,23 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 
 	var eventSubCancel context.CancelFunc
 	var eventSubDone chan struct{}
+	var eventCursorMu sync.Mutex
+	var lastEventCursor string
+	var inboxSubActive bool
+	getLastCursor := func() string {
+		eventCursorMu.Lock()
+		c := lastEventCursor
+		eventCursorMu.Unlock()
+		return c
+	}
+	setLastCursor := func(c string) {
+		if c == "" {
+			return
+		}
+		eventCursorMu.Lock()
+		lastEventCursor = c
+		eventCursorMu.Unlock()
+	}
 	stopEventSub := func() {
 		if eventSubCancel != nil {
 			eventSubCancel()
@@ -252,9 +268,7 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 				if latest, err := s.Agents.GetDaemon(ctx, daemon.Id); err == nil && latest.GetLastSeenAt() != "" {
 					lastSeenByThisConn = latest.GetLastSeenAt()
 				}
-				if s.watch != nil && account != "" {
-					s.watch.NotifyRunner(ctx, account, daemon.Id, "runner.updated")
-				}
+				s.notifyRunnerUpdated(ctx, account, daemon.Id)
 			}
 			idleStatusAt = nextIdleAt
 		case *corev1.DaemonMessage_Detach:
@@ -263,15 +277,17 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 			}
 			// The daemon has nothing running and polls from here on. Count
 			// this as a sign of life, so it stays online until its first poll.
-			if err := s.Agents.SetDaemonStatus(ctx, daemon.Id, "online"); err == nil && s.watch != nil && account != "" {
-				s.watch.NotifyRunner(ctx, account, daemon.Id, "runner.updated")
+			if err := s.Agents.SetDaemonStatus(ctx, daemon.Id, "online"); err == nil {
+				s.notifyRunnerUpdated(ctx, account, daemon.Id)
 			}
 			detached = true
 			return nil
 		case *corev1.DaemonMessage_CheckUpdate:
 			s.handleCheckRunUpdate(ctx, daemon.Id, conn, p.CheckUpdate)
 		case *corev1.DaemonMessage_SubscribeEvents:
+			wasInboxActive := inboxSubActive
 			stopEventSub()
+			prevCursor := getLastCursor()
 			sub := p.SubscribeEvents
 			if s.watch == nil || sub == nil ||
 				(len(sub.GetChangesetIds()) == 0 &&
@@ -280,8 +296,16 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 					len(sub.GetSliceRefs()) == 0 &&
 					len(sub.GetAccountRunners()) == 0 &&
 					len(sub.GetLogRunIds()) == 0) {
+				inboxSubActive = false
 				continue
 			}
+			sinceCursor := strings.TrimSpace(sub.GetSinceCursor())
+			if sinceCursor == "" && wasInboxActive && sub.GetIncludeInbox() && prevCursor != "" {
+				// Seed the replacement watch session from the last cursor emitted
+				// before teardown so zero inbox notifications are lost across the gap.
+				sinceCursor = prevCursor
+			}
+			inboxSubActive = sub.GetIncludeInbox()
 			subCtx, cancelSub := context.WithCancel(ctx)
 			done := make(chan struct{})
 			eventSubCancel = cancelSub
@@ -298,6 +322,7 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 				Automations:                   s.Automations,
 				Notifications:                 s.Notifications,
 				Agents:                        s.Agents,
+				DomainEvents:                  s.watch.DomainEvents(),
 				AuthorizeAutomationFolderRead: authFolderRead,
 				ListAccountRunners:            s.listAuthorizedAccountRunners,
 				AutomationRunProto:            automationRunProto,
@@ -310,7 +335,7 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 				SliceRefs:            append([]*corev1.SliceRef(nil), sub.GetSliceRefs()...),
 				AccountRunners:       append([]string(nil), sub.GetAccountRunners()...),
 				LogRunIDs:            append([]string(nil), sub.GetLogRunIds()...),
-				SinceCursor:          sub.GetSinceCursor(),
+				SinceCursor:          sinceCursor,
 				IncludeInbox:         sub.GetIncludeInbox(),
 				IncludeSnapshot:      true,
 				IncludeInboxSnapshot: false,
@@ -319,24 +344,98 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 			}
 			go func() {
 				defer close(done)
-				_ = notification.RunWatchSession(subCtx, deps, opts, daemonEventSink{conn: conn})
+				sink := daemonEventSink{
+					ctx:    subCtx,
+					conn:   conn,
+					onSent: setLastCursor,
+				}
+				for {
+					err := notification.RunWatchSession(subCtx, deps, opts, sink)
+					if err == nil || subCtx.Err() != nil {
+						return
+					}
+					select {
+					case <-conn.Done:
+						return
+					default:
+					}
+					// Only retry on transient send-buffer backpressure; exit immediately
+					// on closed pipes, invalid arguments, permission errors, or other
+					// non-retryable failures.
+					if status.Code(err) != codes.ResourceExhausted {
+						return
+					}
+					// Delivery failed (send buffer backpressure): wait briefly,
+					// emit a resync hint, and resume from the last confirmed cursor
+					// without having advanced seen* state.
+					timer := time.NewTimer(250 * time.Millisecond)
+					select {
+					case <-subCtx.Done():
+						timer.Stop()
+						return
+					case <-conn.Done:
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+					if c := getLastCursor(); c != "" {
+						opts.SinceCursor = c
+					}
+					_ = sink.Send(&corev1.WatchEvent{
+						Kind:      "resync",
+						Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+						Cursor:    getLastCursor(),
+						Summary:   "event delivery backpressure; resync required",
+					})
+				}
 			}()
 		}
 	}
 }
 
+var daemonEventSendTimeout = 500 * time.Millisecond
+
 type daemonEventSink struct {
-	conn *runnerhub.DaemonConn
+	ctx    context.Context
+	conn   *runnerhub.DaemonConn
+	onSent func(cursor string)
 }
 
 func (s daemonEventSink) Send(ev *corev1.WatchEvent) error {
 	if s.conn == nil {
-		return nil
+		return io.ErrClosedPipe
 	}
-	s.conn.TrySend(&corev1.ServerMessage{
+	select {
+	case <-s.conn.Done:
+		return io.ErrClosedPipe
+	default:
+	}
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	msg := &corev1.ServerMessage{
 		Payload: &corev1.ServerMessage_EventNotice{EventNotice: ev},
-	})
-	return nil
+	}
+	timeout := daemonEventSendTimeout
+	if timeout <= 0 {
+		timeout = 500 * time.Millisecond
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-s.conn.Done:
+		return io.ErrClosedPipe
+	case <-ctx.Done():
+		return ctx.Err()
+	case s.conn.Send <- msg:
+		if s.onSent != nil && ev != nil && ev.GetCursor() != "" && ev.GetKind() != "heartbeat" {
+			s.onSent(ev.GetCursor())
+		}
+		return nil
+	case <-timer.C:
+		return status.Error(codes.ResourceExhausted, "daemon event send queue full")
+	}
 }
 
 // daemonHeartbeat records a heartbeat on a daemon's Connect stream. While the

@@ -11,6 +11,7 @@ import (
 
 	"gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/service/internal/svckit"
+	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -32,6 +33,20 @@ func normalizeRole(role string) (string, error) {
 		return "", status.Errorf(codes.InvalidArgument, "role must be one of %s", strings.Join(storage.AccountRoles, ", "))
 	}
 	return role, nil
+}
+
+func (s *AuthService) notifyInvitationInbox(ctx context.Context, subjectIDs ...string) {
+	if s == nil || s.watch == nil || len(subjectIDs) == 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	for _, recipient := range notification.ExpandRecipients(nctx, s.Auth, subjectIDs, "") {
+		s.watch.NotifyNotificationKind(nctx, recipient, "", "notification.updated")
+	}
 }
 
 func (s *AuthService) InviteAccountMember(ctx context.Context, req *corev1.InviteAccountMemberRequest) (*corev1.InviteAccountMemberResponse, error) {
@@ -65,6 +80,7 @@ func (s *AuthService) InviteAccountMember(ctx context.Context, req *corev1.Invit
 	if err != nil {
 		return nil, err
 	}
+	s.notifyInvitationInbox(ctx, target)
 	return &corev1.InviteAccountMemberResponse{Invitation: out[0]}, nil
 }
 
@@ -184,12 +200,14 @@ func (s *AuthService) RespondToInvitation(ctx context.Context, req *corev1.Respo
 		if err := s.Auth.DeleteAccountInvitation(ctx, account, targetSubjectID); err != nil {
 			return nil, invitationLookupError(err, account)
 		}
+		s.notifyInvitationInbox(ctx, targetSubjectID, subjectID)
 		return &corev1.RespondToInvitationResponse{}, nil
 	}
 	role, err := s.Auth.AcceptAccountInvitation(ctx, account, targetSubjectID)
 	if err != nil {
 		return nil, invitationLookupError(err, account)
 	}
+	s.notifyInvitationInbox(ctx, targetSubjectID, subjectID)
 	return &corev1.RespondToInvitationResponse{Membership: &corev1.AccountMembership{
 		Account: account,
 		Kind:    storage.AccountKindOrganization,
@@ -221,6 +239,7 @@ func (s *AuthService) CancelAccountInvitation(ctx context.Context, req *corev1.C
 	if err := s.Auth.DeleteAccountInvitation(ctx, account, target); err != nil {
 		return nil, invitationLookupError(err, account)
 	}
+	s.notifyInvitationInbox(ctx, target)
 	return &corev1.CancelAccountInvitationResponse{}, nil
 }
 

@@ -107,7 +107,7 @@ func (s *EventStore) ClaimEvents(ctx context.Context, limit int, lease time.Dura
 			select id, kind, slice_id, actor_subject_id, changeset_id, patchset_id, commit_id, target_ref,
 				tag_name, check_run_id, issue_id, changed_paths, data, created_at
 			from webhook_events
-			where fanned_out_at is null and (lease_until is null or lease_until < $2)
+			where fanned_out_at is null and failed_at is null and (lease_until is null or lease_until < $2)
 			order by created_at, id
 			limit $1
 			for update skip locked
@@ -159,6 +159,31 @@ func (s *EventStore) CompleteEvent(ctx context.Context, eventID string) error {
 	return err
 }
 
+const (
+	defaultMaxEventAttempts = 10
+	maxEventErrorBytes      = 2000
+)
+
+func (s *EventStore) FailEvent(ctx context.Context, eventID, errMsg string, maxAttempts int) error {
+	if maxAttempts <= 0 {
+		maxAttempts = defaultMaxEventAttempts
+	}
+	errMsg = strings.TrimSpace(errMsg)
+	if len(errMsg) > maxEventErrorBytes {
+		errMsg = errMsg[:maxEventErrorBytes]
+	}
+	now := time.Now().UTC()
+	_, err := s.db.ExecContext(ctx, `
+		update webhook_events
+		set failed_at = case when attempts + 1 >= $3 then $4 else failed_at end,
+		    lease_until = case when attempts + 1 >= $3 then null else lease_until end,
+		    attempts = attempts + 1,
+		    last_error = $2
+		where id = $1 and fanned_out_at is null and failed_at is null
+	`, eventID, errMsg, maxAttempts, now)
+	return err
+}
+
 const pruneEventsBatchSize = 1000
 
 func (s *EventStore) PruneEvents(ctx context.Context, before time.Time) error {
@@ -170,8 +195,9 @@ func (s *EventStore) PruneEvents(ctx context.Context, before time.Time) error {
 		ids, err := querySlice(ctx, s.db, scanString, `
 			select id
 			from webhook_events
-			where fanned_out_at is not null and fanned_out_at < $1
-			order by fanned_out_at asc, id asc
+			where (fanned_out_at is not null and fanned_out_at < $1)
+			   or (failed_at is not null and failed_at < $1)
+			order by created_at asc, id asc
 			limit $2
 		`, cutoff, pruneEventsBatchSize)
 		if err != nil {

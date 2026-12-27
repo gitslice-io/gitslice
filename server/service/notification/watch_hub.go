@@ -4,8 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
+	"time"
 
 	"gitslice.io/gitslice/server/internal/clusterbus"
+	"gitslice.io/gitslice/server/internal/eventbus"
 	"gitslice.io/gitslice/server/internal/pubsub"
 	"gitslice.io/gitslice/server/storage"
 )
@@ -19,13 +22,19 @@ type WatchSignal struct {
 	RunID    string
 	Offset   int64
 	Chunk    string
+	Seq      int64
+	Force    bool
 }
 
-// WatchHub fans out lightweight wakeup signals locally via pubsub.Hub and
-// across replicas via clusterbus. Durable storage remains the source of truth.
+// WatchHub fans out lightweight wakeup signals locally via pubsub.Hub,
+// records durable monotonic domain_events when configured, and bridges across
+// replicas via clusterbus. Durable storage remains the source of truth.
 type WatchHub struct {
 	hub *pubsub.Hub[WatchSignal]
 	bus clusterbus.Bus
+
+	eventsMu sync.RWMutex
+	events   *eventbus.Bus
 }
 
 // NewWatchHub returns a WatchHub optionally bridged to peer replicas through bus.
@@ -34,6 +43,61 @@ func NewWatchHub(bus clusterbus.Bus) *WatchHub {
 		hub: pubsub.NewHub[WatchSignal](64),
 		bus: bus,
 	}
+}
+
+// NewWatchHubWithEvents returns a WatchHub backed by durable domain events and
+// optionally bridged across replicas via bus.
+func NewWatchHubWithEvents(bus clusterbus.Bus, domainEvents storage.DomainEventStore) *WatchHub {
+	w := NewWatchHub(bus)
+	w.SetDomainEvents(domainEvents)
+	return w
+}
+
+// SetDomainEvents configures durable domain_events persistence for monotonic
+// watch cursors. Passing nil disables durable domain event recording.
+func (w *WatchHub) SetDomainEvents(store storage.DomainEventStore) {
+	if w == nil {
+		return
+	}
+	w.eventsMu.Lock()
+	if store == nil {
+		w.events = nil
+	} else {
+		w.events = eventbus.New(store)
+	}
+	w.eventsMu.Unlock()
+}
+
+// EventBus returns the configured durable eventbus.Bus (may be nil).
+func (w *WatchHub) EventBus() *eventbus.Bus {
+	if w == nil {
+		return nil
+	}
+	w.eventsMu.RLock()
+	eb := w.events
+	w.eventsMu.RUnlock()
+	return eb
+}
+
+// DomainEvents returns the configured durable DomainEventStore (may be nil).
+func (w *WatchHub) DomainEvents() storage.DomainEventStore {
+	if eb := w.EventBus(); eb != nil {
+		return eb.Store()
+	}
+	return nil
+}
+
+func (w *WatchHub) recordDomainEvent(ctx context.Context, ev eventbus.DomainEvent) int64 {
+	eb := w.EventBus()
+	if eb == nil {
+		return 0
+	}
+	seq, err := eb.Record(ctx, ev)
+	if err != nil {
+		slog.Warn("domain event record failed", "kind", ev.Kind, "entity_id", ev.EntityID, "error", err)
+		return 0
+	}
+	return seq
 }
 
 func watchTopicChangeset(changesetID string) string {
@@ -94,11 +158,36 @@ func decodeSignalRef(ref, defaultKind string) (kind, entityID string) {
 	return ref, ""
 }
 
+func decodeNotificationSignalRef(ref string) (kind, entityID string) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "notification.created", ""
+	}
+	if k, id, ok := strings.Cut(ref, "|"); ok {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			k = "notification.created"
+		}
+		return k, strings.TrimSpace(id)
+	}
+	// Legacy format carried only notificationID for notification.created,
+	// or a bare kind ("notification.updated") when no entity ID applies.
+	if ref == "notification.updated" || ref == "notification.created" {
+		return ref, ""
+	}
+	return "notification.created", ref
+}
+
 func publishClusterSignal(ctx context.Context, bus clusterbus.Bus, sig clusterbus.Signal) {
 	if bus == nil {
 		return
 	}
-	if err := bus.Publish(ctx, sig); err != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := bus.Publish(pubCtx, sig); err != nil {
 		slog.Warn("cluster bus publish failed", "kind", sig.Kind, "target", sig.Target, "error", err)
 	}
 }
@@ -113,6 +202,17 @@ func (w *WatchHub) Subscribe(topic string) (<-chan WatchSignal, func()) {
 
 // NotifyChangeset wakes local and cross-replica watchers of changesetID.
 func (w *WatchHub) NotifyChangeset(ctx context.Context, changesetID, kind string) {
+	w.notifyChangeset(ctx, changesetID, kind, false)
+}
+
+// NotifyChangesetForced wakes local and cross-replica watchers of changesetID
+// and forces watch sessions to emit changeset.updated even if the changesets
+// row fingerprint did not change (for example, land queue state transitions).
+func (w *WatchHub) NotifyChangesetForced(ctx context.Context, changesetID, kind string) {
+	w.notifyChangeset(ctx, changesetID, kind, true)
+}
+
+func (w *WatchHub) notifyChangeset(ctx context.Context, changesetID, kind string, force bool) {
 	if w == nil {
 		return
 	}
@@ -120,11 +220,29 @@ func (w *WatchHub) NotifyChangeset(ctx context.Context, changesetID, kind string
 	if changesetID == "" {
 		return
 	}
-	w.hub.Publish(watchTopicChangeset(changesetID), WatchSignal{Kind: kind})
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		kind = "changeset.updated"
+	}
+	seq := w.recordDomainEvent(ctx, eventbus.DomainEvent{
+		Kind:        kind,
+		ChangesetID: changesetID,
+		EntityID:    changesetID,
+	})
+	w.hub.Publish(watchTopicChangeset(changesetID), WatchSignal{
+		Kind:     kind,
+		EntityID: changesetID,
+		Seq:      seq,
+		Force:    force,
+	})
+	ref := kind
+	if force {
+		ref = encodeSignalRef(kind, "force")
+	}
 	publishClusterSignal(ctx, w.bus, clusterbus.Signal{
 		Kind:   clusterbus.KindChangesetEvent,
 		Target: changesetID,
-		Ref:    kind,
+		Ref:    ref,
 	})
 }
 
@@ -137,14 +255,31 @@ func (w *WatchHub) NotifyAutomationRun(ctx context.Context, run storage.Automati
 	runID := strings.TrimSpace(run.ID)
 	parentID := strings.TrimSpace(run.ParentRunID)
 	csID := strings.TrimSpace(run.ChangesetID)
+	var seq int64
+	if runID != "" || csID != "" {
+		seq = w.recordDomainEvent(ctx, eventbus.DomainEvent{
+			Kind:        "automation.updated",
+			Account:     run.Account,
+			ChangesetID: csID,
+			RunID:       runID,
+			EntityID:    runID,
+		})
+	}
+	sig := WatchSignal{
+		Kind:     "automation.updated",
+		Account:  run.Account,
+		RunID:    runID,
+		EntityID: runID,
+		Seq:      seq,
+	}
 	if runID != "" {
-		w.hub.Publish(watchTopicAutomationRun(runID), WatchSignal{Kind: "automation.updated"})
+		w.hub.Publish(watchTopicAutomationRun(runID), sig)
 	}
 	if parentID != "" && parentID != runID {
-		w.hub.Publish(watchTopicAutomationRun(parentID), WatchSignal{Kind: "automation.updated"})
+		w.hub.Publish(watchTopicAutomationRun(parentID), sig)
 	}
 	if csID != "" {
-		w.hub.Publish(watchTopicChangeset(csID), WatchSignal{Kind: "automation.updated"})
+		w.hub.Publish(watchTopicChangeset(csID), sig)
 	}
 	if runID != "" {
 		publishClusterSignal(ctx, w.bus, clusterbus.Signal{
@@ -164,6 +299,13 @@ func (w *WatchHub) NotifyAutomationRun(ctx context.Context, run storage.Automati
 
 // NotifyNotification wakes local and cross-replica inbox watchers for recipientSubjectID.
 func (w *WatchHub) NotifyNotification(ctx context.Context, recipientSubjectID, notificationID string) {
+	w.NotifyNotificationKind(ctx, recipientSubjectID, notificationID, "notification.created")
+}
+
+// NotifyNotificationKind wakes local and cross-replica inbox watchers for
+// recipientSubjectID with an explicit notification event kind (e.g.
+// "notification.created" or "notification.updated").
+func (w *WatchHub) NotifyNotificationKind(ctx context.Context, recipientSubjectID, notificationID, kind string) {
 	if w == nil {
 		return
 	}
@@ -171,11 +313,25 @@ func (w *WatchHub) NotifyNotification(ctx context.Context, recipientSubjectID, n
 	if recipientSubjectID == "" {
 		return
 	}
-	w.hub.Publish(watchTopicSubject(recipientSubjectID), WatchSignal{Kind: "notification.created"})
+	notificationID = strings.TrimSpace(notificationID)
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		kind = "notification.created"
+	}
+	seq := w.recordDomainEvent(ctx, eventbus.DomainEvent{
+		Kind:               kind,
+		EntityID:           notificationID,
+		RecipientSubjectID: recipientSubjectID,
+	})
+	w.hub.Publish(watchTopicSubject(recipientSubjectID), WatchSignal{
+		Kind:     kind,
+		EntityID: notificationID,
+		Seq:      seq,
+	})
 	publishClusterSignal(ctx, w.bus, clusterbus.Signal{
 		Kind:   clusterbus.KindNotification,
 		Target: recipientSubjectID,
-		Ref:    strings.TrimSpace(notificationID),
+		Ref:    encodeSignalRef(kind, notificationID),
 	})
 }
 
@@ -195,11 +351,25 @@ func (w *WatchHub) NotifySlice(ctx context.Context, account, slice, kind, entity
 		kind = "slice.updated"
 	}
 	entityID = strings.TrimSpace(entityID)
+	dev := eventbus.DomainEvent{
+		Kind:     kind,
+		Account:  acct,
+		SliceKey: key,
+		EntityID: entityID,
+	}
+	switch kind {
+	case "changeset.updated", "review.updated":
+		dev.ChangesetID = entityID
+	case "automation.updated":
+		dev.RunID = entityID
+	}
+	seq := w.recordDomainEvent(ctx, dev)
 	w.hub.Publish("slice:"+key, WatchSignal{
 		Kind:     kind,
 		Account:  acct,
 		Slice:    sl,
 		EntityID: entityID,
+		Seq:      seq,
 	})
 	publishClusterSignal(ctx, w.bus, clusterbus.Signal{
 		Kind:   clusterbus.KindSliceEvent,
@@ -223,10 +393,16 @@ func (w *WatchHub) NotifyRunner(ctx context.Context, account, daemonID, kind str
 	if kind == "" {
 		kind = "runner.updated"
 	}
+	seq := w.recordDomainEvent(ctx, eventbus.DomainEvent{
+		Kind:     kind,
+		Account:  acct,
+		EntityID: daemonID,
+	})
 	w.hub.Publish(watchTopicRunners(acct), WatchSignal{
 		Kind:     kind,
 		Account:  acct,
 		EntityID: daemonID,
+		Seq:      seq,
 	})
 	publishClusterSignal(ctx, w.bus, clusterbus.Signal{
 		Kind:   clusterbus.KindRunnerEvent,
@@ -238,6 +414,7 @@ func (w *WatchHub) NotifyRunner(ctx context.Context, account, daemonID, kind str
 // NotifyRunLog delivers an incremental log chunk locally and wakes peer
 // replicas via a compact clusterbus signal (carrying only runID) so remote
 // watchers tail new log chunks from durable storage.
+// Run logs already have durable per-run seq tables and are NOT recorded in domain_events.
 func (w *WatchHub) NotifyRunLog(ctx context.Context, runID string, offset int64, chunk string) {
 	if w == nil {
 		return
@@ -274,18 +451,24 @@ func (w *WatchHub) HandleClusterSignal(sig clusterbus.Signal) {
 	switch sig.Kind {
 	case clusterbus.KindChangesetEvent:
 		if sig.Target != "" {
-			w.hub.Publish(watchTopicChangeset(sig.Target), WatchSignal{Kind: sig.Ref})
+			kind, flag := decodeSignalRef(sig.Ref, "changeset.updated")
+			w.hub.Publish(watchTopicChangeset(sig.Target), WatchSignal{
+				Kind:     kind,
+				EntityID: sig.Target,
+				Force:    flag == "force",
+			})
 		}
 	case clusterbus.KindAutomationRun:
 		if sig.Target != "" {
-			w.hub.Publish(watchTopicAutomationRun(sig.Target), WatchSignal{Kind: "automation.updated"})
+			w.hub.Publish(watchTopicAutomationRun(sig.Target), WatchSignal{Kind: "automation.updated", RunID: sig.Target, EntityID: sig.Target})
 		}
 		if sig.Ref != "" {
-			w.hub.Publish(watchTopicChangeset(sig.Ref), WatchSignal{Kind: "automation.updated"})
+			w.hub.Publish(watchTopicChangeset(sig.Ref), WatchSignal{Kind: "automation.updated", RunID: sig.Target, EntityID: sig.Target})
 		}
 	case clusterbus.KindNotification:
 		if sig.Target != "" {
-			w.hub.Publish(watchTopicSubject(sig.Target), WatchSignal{Kind: "notification.created"})
+			kind, entityID := decodeNotificationSignalRef(sig.Ref)
+			w.hub.Publish(watchTopicSubject(sig.Target), WatchSignal{Kind: kind, EntityID: entityID})
 		}
 	case clusterbus.KindSliceEvent:
 		if acct, sl, ok := strings.Cut(strings.TrimSpace(sig.Target), "/"); ok {

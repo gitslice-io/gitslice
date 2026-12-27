@@ -50,6 +50,14 @@ const (
 	// (Target) so every replica pushes CliUpdateAvailable to connected runners
 	// and wakes detached doorbell runners without per-runner polling.
 	KindCLIReleaseReady = "cli.release_ready"
+	// KindRunnerJobReady notifies peer replicas that an automation run is queued
+	// for Target (account slug), with Ref carrying "<run_id>|<action>", so each
+	// replica pushes RunnerJobReady ONLY to connected daemons authorized for Target.
+	KindRunnerJobReady = "runner.job_ready"
+	// KindCancelAutomationRun notifies peer replicas that an automation run was
+	// canceled for Target (account slug), with Ref carrying "<run_id>|<reason>",
+	// so each replica pushes CancelAutomationRun ONLY to authorized daemons.
+	KindCancelAutomationRun = "runner.cancel_automation"
 	// KindBusReconnected is emitted locally after a remote bus listener
 	// reconnects so subscribers can catch up from durable storage.
 	KindBusReconnected = "bus.reconnected"

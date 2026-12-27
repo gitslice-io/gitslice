@@ -137,11 +137,15 @@ func (b *PostgresBus) Run(ctx context.Context) {
 	backoff := pgReconnectMinDelay
 	connectedOnce := false
 	for ctx.Err() == nil {
+		started := time.Now()
 		err := b.listenOnce(ctx, connectedOnce)
 		if ctx.Err() != nil {
 			return
 		}
 		connectedOnce = true
+		if time.Since(started) > 10*time.Second {
+			backoff = pgReconnectMinDelay
+		}
 		if err != nil {
 			slog.Warn("cluster bus listener disconnected; reconnecting", "channel", b.channel, "backoff", backoff, "error", err)
 		}

@@ -61,6 +61,13 @@ type BackendChangesetStore interface {
 	SetPendingPublishListener(fn func())
 }
 
+// PublishRevertedNotifier is optionally implemented by ChangesetStore backends
+// to notify live watch hubs when async publish reverts one or more
+// pending_publish changesets back to draft.
+type PublishRevertedNotifier interface {
+	SetPublishRevertedListener(fn func(changesetIDs []string))
+}
+
 // Backend is the unified metadata database contract used by the server and
 // admin CLI. Concrete drivers (PostgreSQL today, TiDB/Spanner in the future)
 // implement this interface and register themselves via RegisterDriver.
@@ -82,6 +89,7 @@ type Backend interface {
 	Checks() CheckStore
 	Automations() AutomationStore
 	Events() EventStore
+	DomainEvents() DomainEventStore
 	Blames() BlameStore
 	GitMirrors() GitMirrorStore
 	Issues() IssueStore
