@@ -78,7 +78,6 @@ The database (Neon) and server (Cloud Run) must be able to go idle and scale to 
 - Prefer generated protobuf stubs from `proto/core/v1/*.proto`; never reintroduce hand-written gRPC bindings.
 - Prefer type-safe Go tools backed by compiled `proto/config/v1` schemas and `contracts/` packages (such as `contracts/configvalidate` and `contracts/checks`) over ad-hoc Python/shell text parsers when reading `.gitslice/*.yaml` configs in CI or ops tooling.
 - If host `go version` < 1.24 (e.g. `t420`), run `go`/`buf` inside the cached `golang:1.24.1-bookworm` or `localhost/gitslice-ci/*` container with `GOWORK=off`.
-- Check `gs status` before `gs push --all` (never commit stray artifacts such as `cli/gs` or `cni.lock`).
 - After changing CLI default output/roles, authz/visibility, or submit/merge semantics, grep and update `tests/cli/` and `tests/rpc/` (skipped without `GITSLICE_TEST_DATABASE_URL`), and run `GOWORK=off go test -count=1 ./tests/modules` after cross-module or `go.mod` edits.
 
 ## Feature Surface Checklist
@@ -107,7 +106,7 @@ Coding agents with `writer` or `admin` role on `gitslice/gitslice` can inspect r
   - `deploy-dispatcher` / `deploy-dispatcher-images` (`gitslice/workers`): deploys the automation dispatcher Worker or rebuilds its BashRunner container images.
 - **Manual deploy & rollback runbooks (`gs auto run <name> --follow`):**
   - `deploy-server-vm` / `rollback-server-vm` (`gitslice/gitslice`) — single-VM production backend (`rollback-server-vm` accepts `release=previous|<sha>`).
-  - `release` (`gitslice/gitslice`, accepts `tag=vX.Y.Z` for manual rebuilds), plus sibling-slice runbooks `deploy-web` / `rollback-web` (`gitslice/web`), `deploy-doorbell` / `deploy-edge-cache` / `sync-edge-cache-secret` (`gitslice/workers`), and `deploy-server` / `rollback-server` / `ops-selftest` / `cloudflare-selftest` (`gitslice/ops`).
+  - `release` (`gitslice/gitslice`, accepts `tag=vX.Y.Z` for manual rebuilds), plus sibling-slice runbooks `deploy-web` / `rollback-web` (`gitslice/web`), `deploy-doorbell` / `deploy-edge-cache` (`gitslice/workers`), and `deploy-server` / `rollback-server` / `sync-edge-cache-secret` / `ops-selftest` / `cloudflare-selftest` (`gitslice/ops`).
 - **Safety:** Always confirm user intent before running manual production deploys or rollbacks, and verify the live result with `gs auto runs` and `gs auto logs <run-id>`.
 
 ## Verification
