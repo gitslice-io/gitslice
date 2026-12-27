@@ -210,14 +210,16 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Repository:  commitRepo,
 		Checks:      stores.Checks,
 		Issues:      db.Issues(),
+		Projectors:  db.Projectors(),
 	}, automations.Options{
-		Tree:                service.TreeFiles{Repository: commitRepo, Objects: objectStore},
-		DispatchURL:         cfg.Integrations.AutomationDispatchURL,
-		CallbackBaseURL:     cfg.Integrations.CallbackBaseURL,
-		DispatchSecret:      cfg.Integrations.AutomationDispatchSecret,
-		TokenKey:            cfg.automationTokenKey(),
-		AllowPrivateTargets: cfg.Network.OutboundAllowPrivateTargets,
-		OutboundPolicy:      cfg.outboundPolicy(),
+		Tree:                         service.TreeFiles{Repository: commitRepo, Objects: objectStore},
+		DispatchURL:                  cfg.Integrations.AutomationDispatchURL,
+		CallbackBaseURL:              cfg.Integrations.CallbackBaseURL,
+		DispatchSecret:               cfg.Integrations.AutomationDispatchSecret,
+		TokenKey:                     cfg.automationTokenKey(),
+		AllowPrivateTargets:          cfg.Network.OutboundAllowPrivateTargets,
+		OutboundPolicy:               cfg.outboundPolicy(),
+		SliceWorkflowBindingsEnabled: &cfg.Integrations.EnableSliceWorkflowBindings,
 		EmitEvent: func(evCtx context.Context, ev storage.Event) error {
 			recCtx, cancel := context.WithTimeout(context.WithoutCancel(evCtx), 5*time.Second)
 			_, err := db.Events().AppendEvent(recCtx, ev)

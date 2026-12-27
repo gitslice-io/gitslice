@@ -903,7 +903,6 @@ func TestOperationalAutomationNotificationsRulesAndDedupe(t *testing.T) {
 	// 2. Scheduled run: first failure -> notify workflow maintainer (NOT every account admin!),
 	// repeated same-day failures -> suppressed, next-day failure -> 1 deduplicated reminder,
 	// subsequent success -> 1 recovery notification, second green success -> silent!
-	baseTime := time.Now().UTC().Add(time.Second)
 	createSchedRun := func(eventID, st string, ts time.Time) storage.AutomationRun {
 		runs, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{{
 			Account:      "acme",
@@ -924,19 +923,25 @@ func TestOperationalAutomationNotificationsRulesAndDedupe(t *testing.T) {
 		if err != nil {
 			t.Fatalf("UpdateAutomationRun %s: %v", eventID, err)
 		}
-		updated.CreatedAt = ts
-		updated.FinishedAt = ts
+		if !ts.IsZero() {
+			if ts.After(updated.CreatedAt) {
+				updated.CreatedAt = ts
+			}
+			updated.FinishedAt = ts
+		}
 		return *updated
 	}
 
 	// First scheduled failure: must notify maintainer (NOT alice, who is not a slice admin of acme/ops).
-	schedFail1 := createSchedRun("ev_sched_1", storage.AutomationRunFailed, baseTime)
+	schedFail1 := createSchedRun("ev_sched_1", storage.AutomationRunFailed, time.Time{})
 	NotifyAutomationRunFinished(ctx, deps, schedFail1)
 
-	// Second & third consecutive failures same day -> suppressed!
-	schedFail2 := createSchedRun("ev_sched_2", storage.AutomationRunFailed, baseTime.Add(time.Hour))
+	// Second & third consecutive failures same UTC day -> suppressed!
+	// Anchor FinishedAt to schedFail1.FinishedAt so the test never crosses UTC midnight near 23:xx UTC.
+	sameDayTime := schedFail1.FinishedAt
+	schedFail2 := createSchedRun("ev_sched_2", storage.AutomationRunFailed, sameDayTime)
 	NotifyAutomationRunFinished(ctx, deps, schedFail2)
-	schedFail3 := createSchedRun("ev_sched_3", storage.AutomationRunFailed, baseTime.Add(2*time.Hour))
+	schedFail3 := createSchedRun("ev_sched_3", storage.AutomationRunFailed, sameDayTime)
 	NotifyAutomationRunFinished(ctx, deps, schedFail3)
 
 	maintNotifs, _, _ := mem.Notifications.ListNotifications(ctx, "user_maintainer", false, 20)
@@ -948,10 +953,12 @@ func TestOperationalAutomationNotificationsRulesAndDedupe(t *testing.T) {
 		t.Fatalf("account owner alice should not be spammed when narrow slice maintainer exists, got %+v", aliceNotifs)
 	}
 
-	// Next UTC day ongoing failure -> 1 reminder, second call same day deduped!
-	schedFailNextDay := createSchedRun("ev_sched_4", storage.AutomationRunFailed, baseTime.Add(26*time.Hour))
+	// Subsequent UTC day ongoing failure (>=24h later, anchored at 12:00 UTC so +1h never crosses midnight)
+	// -> 1 reminder, second call same day deduped!
+	nextDayNoon := sameDayTime.UTC().Truncate(24 * time.Hour).Add(48*time.Hour + 12*time.Hour)
+	schedFailNextDay := createSchedRun("ev_sched_4", storage.AutomationRunFailed, nextDayNoon)
 	NotifyAutomationRunFinished(ctx, deps, schedFailNextDay)
-	schedFailNextDay2 := createSchedRun("ev_sched_5", storage.AutomationRunFailed, baseTime.Add(27*time.Hour))
+	schedFailNextDay2 := createSchedRun("ev_sched_5", storage.AutomationRunFailed, nextDayNoon.Add(time.Hour))
 	NotifyAutomationRunFinished(ctx, deps, schedFailNextDay2)
 	maintNotifs, _, _ = mem.Notifications.ListNotifications(ctx, "user_maintainer", false, 20)
 	if len(maintNotifs) != 2 {
@@ -959,11 +966,11 @@ func TestOperationalAutomationNotificationsRulesAndDedupe(t *testing.T) {
 	}
 
 	// Recovery on next scheduled success -> emits automation.run.recovered ONCE!
-	schedRecover := createSchedRun("ev_sched_6", storage.AutomationRunSucceeded, baseTime.Add(28*time.Hour))
+	schedRecover := createSchedRun("ev_sched_6", storage.AutomationRunSucceeded, nextDayNoon.Add(2*time.Hour))
 	NotifyAutomationRunFinished(ctx, deps, schedRecover)
 	NotifyAutomationRunFinished(ctx, deps, schedRecover) // deduped!
 	// Subsequent green scheduled run -> silent!
-	schedGreen := createSchedRun("ev_sched_7", storage.AutomationRunSucceeded, baseTime.Add(29*time.Hour))
+	schedGreen := createSchedRun("ev_sched_7", storage.AutomationRunSucceeded, nextDayNoon.Add(3*time.Hour))
 	NotifyAutomationRunFinished(ctx, deps, schedGreen)
 
 	maintNotifs, _, _ = mem.Notifications.ListNotifications(ctx, "user_maintainer", false, 20)

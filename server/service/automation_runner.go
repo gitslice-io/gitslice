@@ -64,7 +64,14 @@ type RunnerJob struct {
 	EventKind          string                    `json:"event_kind"`
 	CommitID           string                    `json:"commit_id,omitempty"`
 	DefinitionCommitID string                    `json:"definition_commit_id,omitempty"`
+	PinnedCommitID     string                    `json:"pinned_commit_id,omitempty"`
 	TargetRef          string                    `json:"target_ref,omitempty"`
+	TargetSliceID      string                    `json:"target_slice_id,omitempty"`
+	TargetSliceHandle  string                    `json:"target_slice_handle,omitempty"`
+	TargetSliceVersion int64                     `json:"target_slice_version,omitempty"`
+	CheckoutLayout     string                    `json:"checkout_layout,omitempty"`
+	CheckoutPrefixes   []string                  `json:"checkout_prefixes,omitempty"`
+	CheckoutScopeHash  string                    `json:"checkout_scope_hash,omitempty"`
 	EventJSON          string                    `json:"event_json"`
 	Script             string                    `json:"script,omitempty"`
 	Checkout           string                    `json:"checkout,omitempty"`
@@ -355,9 +362,27 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 			if errors.Is(err, storage.ErrConflict) {
 				continue
 			}
+			if errors.Is(err, storage.ErrUnauthorized) {
+				if erroredRun, gerr := s.Automations.GetAutomationRun(r.Context(), cand.ID); gerr == nil && erroredRun != nil {
+					s.notifyRunSlice(r.Context(), *erroredRun)
+					s.Engine.OnRunFinished(r.Context(), *erroredRun)
+				}
+				continue
+			}
 			if err != nil {
 				writeArchiveError(w, grpcError(err))
 				return
+			}
+			if berr := s.Engine.ValidateSliceBindingForClaim(r.Context(), *claimed); berr != nil {
+				reason := berr.Error()
+				if updated, uerr := s.Automations.UpdateAutomationRun(r.Context(), claimed.ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{
+					Status: storage.AutomationRunErrored,
+					Error:  reason,
+				}); uerr == nil && updated != nil {
+					s.notifyRunSlice(r.Context(), *updated)
+					s.Engine.OnRunFinished(r.Context(), *updated)
+				}
+				continue
 			}
 			s.notifyRunSlice(r.Context(), *claimed)
 			if daemonID := strings.TrimSpace(req.DaemonID); daemonID != "" && s.watch != nil {
@@ -402,6 +427,12 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 			}
 			s.Engine.MarkProjectedChecksRunning(r.Context(), *claimed)
 			bashSpec := spec.Automation.Action.Bash
+			checkoutLayout := ""
+			var checkoutPrefixes []string
+			if boundPrefixes, isBound := runBoundCheckoutPrefixes(claimed, spec); isBound {
+				checkoutLayout = "account_relative"
+				checkoutPrefixes = boundPrefixes
+			}
 			job := RunnerJob{
 				RunID:              claimed.ID,
 				RunToken:           resp.GetRunToken(),
@@ -412,7 +443,14 @@ func (s *AutomationRunService) ServeRunnerHTTP(w http.ResponseWriter, r *http.Re
 				EventKind:          claimed.EventKind,
 				CommitID:           claimed.CommitID,
 				DefinitionCommitID: claimed.DefinitionCommitID,
+				PinnedCommitID:     claimed.PinnedCommitID,
 				TargetRef:          claimed.TargetRef,
+				TargetSliceID:      claimed.TargetSliceID,
+				TargetSliceHandle:  claimed.TargetSliceHandle,
+				TargetSliceVersion: claimed.TargetSliceVersion,
+				CheckoutLayout:     checkoutLayout,
+				CheckoutPrefixes:   checkoutPrefixes,
+				CheckoutScopeHash:  runCheckoutScopeHash(claimed, spec),
 				EventJSON:          resp.GetEventJson(),
 				Script:             resp.GetBashScript(),
 				Checkout:           resp.GetBashCheckout(),

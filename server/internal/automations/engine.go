@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"gitslice.io/gitslice/contracts/gitslicecfg"
+	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/internal/outbound"
@@ -56,6 +59,7 @@ type Stores struct {
 	Repository  storage.RepositoryStore
 	Checks      storage.CheckStore
 	Issues      storage.IssueStore
+	Projectors  storage.ProjectorStore
 }
 
 // Options configure an Engine.
@@ -91,6 +95,10 @@ type Options struct {
 	// NudgeDispatcher wakes the background event dispatcher immediately after
 	// transactional schedule claims commit durable EventSchedule rows.
 	NudgeDispatcher func()
+	// SliceWorkflowBindingsEnabled overrides GITSLICE_ENABLE_SLICE_WORKFLOW_BINDINGS
+	// (default true when nil and env var is unset) to guard Stage 4 slice-bound
+	// workflow evaluation and off-spine dispatch independently of the catalog.
+	SliceWorkflowBindingsEnabled *bool
 }
 
 // RunSpec is what a run keeps of its automation (automation_runs.spec).
@@ -116,6 +124,9 @@ type RunSpec struct {
 	TemplateFolder   string `json:"template_folder,omitempty"`
 	TemplateCommitID string `json:"template_commit_id,omitempty"`
 	TemplateTreeID   string `json:"template_tree_id,omitempty"`
+	// SliceBinding records the compiled, immutable target-slice binding
+	// properties for slice-bound workflow runs.
+	SliceBinding *CompiledSliceBinding `json:"slice_binding,omitempty"`
 }
 
 // UnmarshalJSON accepts both current "automation" and legacy "trigger" keys
@@ -169,10 +180,11 @@ type Engine struct {
 	onRunnerJobCanceled func(context.Context, storage.AutomationRun, string)
 	onRunFinalized      []func(context.Context, storage.AutomationRun)
 
-	mu          sync.Mutex
-	hasFiles    bool
-	filesCached time.Time
-	lastPrune   time.Time
+	mu                   sync.Mutex
+	sliceBindingsEnabled bool
+	hasFiles             bool
+	filesCached          time.Time
+	lastPrune            time.Time
 }
 
 // NewEngine returns an engine. Without a dispatch secret or TokenKey, run
@@ -198,7 +210,43 @@ func NewEngine(stores Stores, opts Options) *Engine {
 		dispatch = &http.Client{Timeout: dispatchWindow}
 	}
 	opts.DispatchURL = strings.TrimRight(opts.DispatchURL, "/")
-	return &Engine{stores: stores, opts: opts, key: key, client: client, dispatch: dispatch, templates: opts.Templates, emitEvent: opts.EmitEvent, nudgeDispatcher: opts.NudgeDispatcher}
+	sliceBindingsEnabled := SliceWorkflowBindingsEnabledFromEnv()
+	if opts.SliceWorkflowBindingsEnabled != nil {
+		sliceBindingsEnabled = *opts.SliceWorkflowBindingsEnabled
+	}
+	return &Engine{
+		stores:               stores,
+		opts:                 opts,
+		key:                  key,
+		client:               client,
+		dispatch:             dispatch,
+		templates:            opts.Templates,
+		emitEvent:            opts.EmitEvent,
+		nudgeDispatcher:      opts.NudgeDispatcher,
+		sliceBindingsEnabled: sliceBindingsEnabled,
+	}
+}
+
+// SliceWorkflowBindingsEnabled reports whether Stage 4 slice-bound workflow
+// evaluation and off-spine event dispatch are enabled on this engine.
+func (e *Engine) SliceWorkflowBindingsEnabled() bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.sliceBindingsEnabled
+}
+
+// SetSliceWorkflowBindingsEnabled toggles Stage 4 slice-bound workflow
+// evaluation and off-spine event dispatch independently of the Stage 2 catalog.
+func (e *Engine) SetSliceWorkflowBindingsEnabled(enabled bool) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.sliceBindingsEnabled = enabled
+	e.mu.Unlock()
 }
 
 // SetCheckLauncher gives the engine what runs check actions.
@@ -481,6 +529,9 @@ func (e *Engine) describe(ctx context.Context, event storage.Event, entities sto
 			info.changes = ChangesFromPaths(event.ChangedPaths)
 		}
 	}
+	if len(info.changes) == 0 && len(event.ChangedPaths) > 0 {
+		info.changes = ChangesFromPaths(event.ChangedPaths)
+	}
 	if event.IssueID != "" {
 		issue := entities.Issue
 		if (issue == nil || issue.GetId() != event.IssueID) && e.stores.Issues != nil {
@@ -513,7 +564,7 @@ func (e *Engine) describe(ctx context.Context, event storage.Event, entities sto
 			}
 		}
 	}
-	if info.account == "" && event.SliceID != "" {
+	if (info.account == "" || info.slice == nil) && event.SliceID != "" {
 		slice := entities.Slice
 		if slice == nil || slice.GetId() != event.SliceID {
 			var err error
@@ -522,8 +573,12 @@ func (e *Engine) describe(ctx context.Context, event storage.Event, entities sto
 				return nil, fmt.Errorf("slice %s: %w", event.SliceID, err)
 			}
 		}
-		info.account = slice.GetRef().GetAccount()
-		info.folders = slice.GetDefinition().GetIncludedPaths()
+		if info.account == "" {
+			info.account = slice.GetRef().GetAccount()
+		}
+		if len(info.folders) == 0 {
+			info.folders = slice.GetDefinition().GetIncludedPaths()
+		}
 		if info.slice == nil {
 			info.slice = slice
 		}
@@ -537,6 +592,24 @@ func (e *Engine) describe(ctx context.Context, event storage.Event, entities sto
 		}
 		if ref := info.slice.GetRef(); ref != nil && ref.GetAccount() != "" && ref.GetSlice() != "" {
 			info.sliceFullName = ref.GetAccount() + "/" + ref.GetSlice()
+		}
+	}
+	if info.account == "" && len(info.changes) > 0 {
+		for _, c := range info.changes {
+			for _, p := range []string{c.Path, c.OldPath} {
+				trimmed := strings.TrimPrefix(strings.TrimSpace(p), "/")
+				if trimmed != "" {
+					if slash := strings.IndexByte(trimmed, '/'); slash > 0 {
+						info.account = trimmed[:slash]
+					} else {
+						info.account = trimmed
+					}
+					break
+				}
+			}
+			if info.account != "" {
+				break
+			}
 		}
 	}
 	if event.Kind == storage.EventSchedule && event.Data != "" {
@@ -690,25 +763,41 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 	if event.Kind == storage.EventChangesetSubmitted {
 		kinds = append(kinds, EventPush)
 	}
-	treeID, headCommit, err := e.headTree(ctx, info.ref)
-	if err != nil {
-		return err
-	}
 	for _, kind := range kinds {
+		treeID, defCommit, pinnedCommit, err := e.eventDefinitionTree(ctx, info, kind)
+		if err != nil {
+			return err
+		}
 		eventID := event.ID
 		if kind == EventPush {
 			eventID = event.ID + ".push"
 		}
+		bindingsEnabled := e.SliceWorkflowBindingsEnabled()
+		var (
+			extraFolders      []string
+			resolveBoundSlice func(context.Context, string) (BoundSliceScope, bool, error)
+			candidateSliceIDs map[string]bool
+		)
+		if bindingsEnabled && info.onlyAutomationID == "" {
+			extraFolders, resolveBoundSlice, candidateSliceIDs, err = e.discoverBoundSliceCandidates(ctx, event, info, kind, treeID, defCommit)
+			if err != nil {
+				return err
+			}
+		}
 		ev := Event{
-			Kind:          kind,
-			Account:       info.account,
-			Ref:           info.ref,
-			Changes:       info.changes,
-			Folders:       info.folders,
-			Only:          info.onlyAutomationID,
-			Labels:        info.labels,
-			SliceFullName: info.sliceFullName,
-			ActorRole:     info.actorRole,
+			Kind:                kind,
+			Account:             info.account,
+			Ref:                 info.ref,
+			Changes:             info.changes,
+			Folders:             info.folders,
+			ExtraFolders:        extraFolders,
+			ResolveBoundSlice:   resolveBoundSlice,
+			CandidateSliceIDs:   candidateSliceIDs,
+			EnableSliceBindings: bindingsEnabled,
+			Only:                info.onlyAutomationID,
+			Labels:              info.labels,
+			SliceFullName:       info.sliceFullName,
+			ActorRole:           info.actorRole,
 		}
 		matches, problems, err := Resolve(ctx, e.opts.Tree, treeID, ev)
 		if err != nil {
@@ -724,8 +813,9 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 				Account: info.account, AutomationID: autoID,
 				Folder: problem.Folder, Action: "", EventID: eventID, EventKind: kind,
 				ChangesetID: info.changesetID, PatchsetID: info.patchsetID, CommitID: info.commitID,
-				TargetRef: info.ref, DefinitionCommitID: headCommit, Status: storage.AutomationRunErrored,
-				Error: problem.Message, Spec: []byte("{}"), Payload: envelope,
+				TargetRef: info.ref, DefinitionCommitID: defCommit, PinnedCommitID: pinnedCommit,
+				Status: storage.AutomationRunErrored,
+				Error:  problem.Message, Spec: []byte("{}"), Payload: envelope,
 			})
 		}
 		var collapseIdx []int
@@ -733,14 +823,15 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 			if info.account+":"+m.ID == parentAutomation {
 				continue // an automation never sets itself off
 			}
-			run, err := e.newRun(ctx, info, m, kind, eventID, headCommit, treeID, envelope, depth, event.ActorSubjectID, "", "", nil)
+			run, err := e.newRun(ctx, info, m, kind, eventID, defCommit, treeID, pinnedCommit, envelope, depth, event.ActorSubjectID, "", "", nil)
 			if err != nil {
 				runs = append(runs, storage.AutomationRun{
 					Account: info.account, AutomationID: m.ID, Folder: m.Folder, Action: m.Automation.Action.Kind,
 					EventID: eventID, EventKind: kind,
 					ChangesetID: info.changesetID, PatchsetID: info.patchsetID, CommitID: info.commitID,
-					TargetRef: info.ref, DefinitionCommitID: headCommit, Status: storage.AutomationRunErrored,
-					Error: err.Error(), Spec: []byte("{}"), Payload: envelope,
+					TargetRef: info.ref, DefinitionCommitID: defCommit, PinnedCommitID: pinnedCommit,
+					Status: storage.AutomationRunErrored,
+					Error:  err.Error(), Spec: []byte("{}"), Payload: envelope,
 				})
 				continue
 			}
@@ -775,19 +866,290 @@ func (e *Engine) fanOut(ctx context.Context, event storage.Event, entities stora
 	return nil
 }
 
+// eventDefinitionTree chooses the authoritative definition tree and pinned
+// commit for an event kind. Landed push/tag/submitted events pin both workflow
+// definitions and executable content consistently to info.commitID so a later
+// commit advancing the ref head cannot skew definition vs checkout content.
+// Draft changeset events continue to read policy from the landed ref head.
+func (e *Engine) eventDefinitionTree(ctx context.Context, info *eventInfo, kind string) (treeID, defCommit, pinnedCommit string, err error) {
+	if (kind == EventPush || kind == EventTagCreated || kind == EventChangesetSubmitted) &&
+		strings.TrimSpace(info.commitID) != "" && e.stores.Repository != nil {
+		if eventTree, terr := e.stores.Repository.RootTreeForCommit(ctx, info.commitID); terr == nil && eventTree != "" {
+			return eventTree, info.commitID, info.commitID, nil
+		} else if terr != nil && !errors.Is(terr, storage.ErrNotFound) {
+			return "", "", "", fmt.Errorf("tree of %s: %w", info.commitID, terr)
+		}
+	}
+	treeID, headCommit, err := e.headTree(ctx, info.ref)
+	if err != nil {
+		return "", "", "", err
+	}
+	pinnedCommit = strings.TrimSpace(info.commitID)
+	if pinnedCommit == "" {
+		pinnedCommit = headCommit
+	}
+	return treeID, headCommit, pinnedCommit, nil
+}
+
+func (e *Engine) isCatalogProjectionCurrent(ctx context.Context, ref, defCommit string) bool {
+	if e == nil || e.stores.Projectors == nil || strings.TrimSpace(defCommit) == "" {
+		return false
+	}
+	targetRef := strings.TrimSpace(ref)
+	if targetRef == "" {
+		targetRef = DefaultRef
+	}
+	cp, err := e.stores.Projectors.GetProjectorCheckpoint(ctx, TriggerProjectorName, targetRef)
+	if err != nil || cp == nil {
+		return false
+	}
+	return cp.SchemaVersion >= TriggerProjectorVersion &&
+		strings.TrimSpace(cp.LastError) == "" &&
+		strings.TrimSpace(cp.LastCommitID) == strings.TrimSpace(defCommit)
+}
+
+// discoverBoundSliceCandidates finds covering slices (via primary-read
+// SliceStore.CoveringIDsByPath) and off-spine defining folders for slice-bound
+// workflows, falling back to authoritative VFS config discovery whenever the
+// TriggerProjector catalog lags or is behind defCommit.
+func (e *Engine) discoverBoundSliceCandidates(
+	ctx context.Context,
+	event storage.Event,
+	info *eventInfo,
+	kind, defTreeID, defCommit string,
+) (extraFolders []string, resolveBoundSlice func(context.Context, string) (BoundSliceScope, bool, error), candidateSliceIDs map[string]bool, err error) {
+	if e == nil || e.stores.Slices == nil || info == nil || strings.TrimSpace(info.account) == "" {
+		return nil, nil, nil, nil
+	}
+	pctx := storage.WithPrimaryRead(ctx)
+	candidateSliceIDs = map[string]bool{}
+
+	var pathInputs []string
+	seenPath := map[string]struct{}{}
+	addPath := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if _, dup := seenPath[p]; dup {
+			return
+		}
+		seenPath[p] = struct{}{}
+		pathInputs = append(pathInputs, p)
+	}
+	for _, c := range info.changes {
+		addPath(c.Path)
+		addPath(c.OldPath)
+	}
+	if len(pathInputs) == 0 {
+		for _, p := range event.ChangedPaths {
+			addPath(p)
+		}
+	}
+	if len(pathInputs) > 0 {
+		covering, cerr := e.stores.Slices.CoveringIDsByPath(pctx, pathInputs)
+		if cerr != nil {
+			return nil, nil, nil, fmt.Errorf("covering slices for changed paths: %w", cerr)
+		}
+		for _, ids := range covering {
+			for _, id := range ids {
+				if id = strings.TrimSpace(id); id != "" {
+					candidateSliceIDs[id] = true
+				}
+			}
+		}
+	} else {
+		if info.slice != nil && strings.TrimSpace(info.slice.GetId()) != "" {
+			candidateSliceIDs[strings.TrimSpace(info.slice.GetId())] = true
+		}
+		if len(info.folders) > 0 {
+			covering, cerr := e.stores.Slices.CoveringIDsByPath(pctx, info.folders)
+			if cerr != nil {
+				return nil, nil, nil, fmt.Errorf("covering slices for event folders: %w", cerr)
+			}
+			for _, ids := range covering {
+				for _, id := range ids {
+					if id = strings.TrimSpace(id); id != "" {
+						candidateSliceIDs[id] = true
+					}
+				}
+			}
+		}
+	}
+	if len(candidateSliceIDs) == 0 {
+		return nil, nil, nil, nil
+	}
+
+	sliceIDs := make([]string, 0, len(candidateSliceIDs))
+	for id := range candidateSliceIDs {
+		sliceIDs = append(sliceIDs, id)
+	}
+	sort.Strings(sliceIDs)
+
+	seenFolder := map[string]struct{}{}
+	addExtraFolder := func(folder string) {
+		folder = strings.TrimRight(strings.TrimSpace(folder), "/")
+		if folder == "" {
+			return
+		}
+		if _, dup := seenFolder[folder]; dup {
+			return
+		}
+		seenFolder[folder] = struct{}{}
+		extraFolders = append(extraFolders, folder)
+	}
+
+	if e.stores.Automations != nil {
+		defs, lerr := e.stores.Automations.ListAutomationDefinitions(ctx, storage.AutomationDefinitionFilter{
+			Account:        info.account,
+			TargetSliceIDs: sliceIDs,
+			Trigger:        kind,
+			Limit:          1000,
+		})
+		if lerr != nil {
+			return nil, nil, nil, fmt.Errorf("list slice-bound definitions: %w", lerr)
+		}
+		for _, def := range defs {
+			addExtraFolder(def.Folder)
+		}
+	}
+
+	// Include any folder whose config/workflow file changed in this event.
+	for _, p := range pathInputs {
+		if IsConfigPath(p) {
+			addExtraFolder(gitslicecfg.ConfigDir(p, gitslicecfg.UnifiedConfigName))
+		}
+	}
+
+	// Authoritative VFS fallback whenever the catalog projector lags or is behind
+	// defCommit so newly added or recently removed off-spine bound workflows are
+	// never silently skipped.
+	if !e.isCatalogProjectionCurrent(ctx, info.ref, defCommit) && e.stores.Repository != nil && defTreeID != "" {
+		accountRoot := "/" + strings.Trim(strings.TrimSpace(info.account), "/")
+		entries, terr := e.stores.Repository.ListTreeAtTree(ctx, defTreeID, accountRoot)
+		if terr != nil && !errors.Is(terr, storage.ErrNotFound) {
+			return nil, nil, nil, fmt.Errorf("fallback scan config folders at %s: %w", defCommit, terr)
+		}
+		for _, entry := range entries {
+			if entry.Kind == "tree" || entry.Kind == "dir" || entry.Kind == "directory" {
+				continue
+			}
+			if IsConfigPath(entry.Path) {
+				addExtraFolder(gitslicecfg.ConfigDir(entry.Path, gitslicecfg.UnifiedConfigName))
+			}
+		}
+	}
+
+	sort.Strings(extraFolders)
+
+	// Lazily resolve target slice scopes only for workflows that actually declare
+	// slice:, reusing preloaded info.slice when it matches so events without
+	// slice-bound workflows incur zero extra Slices.Get/Resolve reads.
+	resolvedCache := map[string]struct {
+		scope BoundSliceScope
+		ok    bool
+	}{}
+	if info.slice != nil && info.slice.GetRef() != nil && !info.slice.GetArchived() &&
+		strings.EqualFold(strings.TrimSpace(info.slice.GetRef().GetAccount()), strings.TrimSpace(info.account)) {
+		if prefixes, perr := NormalizeSliceCheckoutPrefixes(info.account, info.slice.GetDefinition().GetIncludedPaths()); perr == nil {
+			handle := model.FormatSliceRef(info.slice.GetRef().GetAccount(), info.slice.GetRef().GetSlice())
+			sc := BoundSliceScope{
+				SliceID:          info.slice.GetId(),
+				Handle:           handle,
+				Version:          info.slice.GetDefinition().GetVersion(),
+				CheckoutPrefixes: prefixes,
+			}
+			entry := struct {
+				scope BoundSliceScope
+				ok    bool
+			}{scope: sc, ok: true}
+			resolvedCache[strings.ToLower(handle)] = entry
+			for _, alias := range info.slice.GetFormerNames() {
+				if alias = strings.TrimSpace(alias); alias != "" {
+					resolvedCache[strings.ToLower(model.FormatSliceRef(info.slice.GetRef().GetAccount(), alias))] = entry
+				}
+			}
+		}
+	}
+	resolveBoundSlice = func(rctx context.Context, rawSlice string) (BoundSliceScope, bool, error) {
+		key := strings.ToLower(strings.TrimSpace(rawSlice))
+		if key == "" {
+			return BoundSliceScope{}, false, nil
+		}
+		if cached, exists := resolvedCache[key]; exists {
+			return cached.scope, cached.ok, nil
+		}
+		acct, slug, ok := model.SplitSliceHandle(rawSlice)
+		if !ok || !strings.EqualFold(acct, strings.TrimSpace(info.account)) {
+			resolvedCache[key] = struct {
+				scope BoundSliceScope
+				ok    bool
+			}{}
+			return BoundSliceScope{}, false, nil
+		}
+		sl, serr := e.stores.Slices.Resolve(storage.WithPrimaryRead(rctx), &corev1.SliceRef{Account: acct, Slice: slug})
+		if errors.Is(serr, storage.ErrNotFound) || sl == nil || sl.GetRef() == nil {
+			resolvedCache[key] = struct {
+				scope BoundSliceScope
+				ok    bool
+			}{}
+			return BoundSliceScope{}, false, nil
+		}
+		if serr != nil {
+			return BoundSliceScope{}, false, fmt.Errorf("resolve bound slice %s: %w", rawSlice, serr)
+		}
+		if sl.GetArchived() || !strings.EqualFold(strings.TrimSpace(sl.GetRef().GetAccount()), strings.TrimSpace(info.account)) {
+			resolvedCache[key] = struct {
+				scope BoundSliceScope
+				ok    bool
+			}{}
+			return BoundSliceScope{}, false, nil
+		}
+		prefixes, perr := NormalizeSliceCheckoutPrefixes(info.account, sl.GetDefinition().GetIncludedPaths())
+		if perr != nil {
+			resolvedCache[key] = struct {
+				scope BoundSliceScope
+				ok    bool
+			}{}
+			return BoundSliceScope{}, false, nil
+		}
+		handle := model.FormatSliceRef(sl.GetRef().GetAccount(), sl.GetRef().GetSlice())
+		sc := BoundSliceScope{
+			SliceID:          sl.GetId(),
+			Handle:           handle,
+			Version:          sl.GetDefinition().GetVersion(),
+			CheckoutPrefixes: prefixes,
+		}
+		entry := struct {
+			scope BoundSliceScope
+			ok    bool
+		}{scope: sc, ok: true}
+		resolvedCache[key] = entry
+		resolvedCache[strings.ToLower(handle)] = entry
+		for _, alias := range sl.GetFormerNames() {
+			if alias = strings.TrimSpace(alias); alias != "" {
+				resolvedCache[strings.ToLower(model.FormatSliceRef(sl.GetRef().GetAccount(), alias))] = entry
+			}
+		}
+		return sc, true, nil
+	}
+
+	return extraFolders, resolveBoundSlice, candidateSliceIDs, nil
+}
+
 // newRun builds a queued run of a matched automation, with its payload: the
 // event payload plus the automation, the changes it matched, the commit its
 // definition was read from, and how deep in a chain of automations it is.
-func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eventID, headCommit, headTreeID string, envelope []byte, depth int, actor, triggeredBy, triggeredByKind string, inputs map[string]string) (storage.AutomationRun, error) {
+func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eventID, headCommit, headTreeID, pinnedCommit string, envelope []byte, depth int, actor, triggeredBy, triggeredByKind string, inputs map[string]string) (storage.AutomationRun, error) {
 	templateID, templateFolder, templateCommitID, templateTreeID := "", "", "", ""
+	callerTree := m.DefinitionTree
+	if callerTree == "" {
+		callerTree = headTreeID
+	}
 	if m.Automation.Action.Kind == ActionUses && m.Automation.Action.Uses != nil {
 		ref, err := ParseUsesRef(m.Automation.Action.Uses.Ref)
 		if err != nil {
 			return storage.AutomationRun{}, err
-		}
-		callerTree := m.DefinitionTree
-		if callerTree == "" {
-			callerTree = headTreeID
 		}
 		loaded, err := ResolveTemplate(ctx, e.opts.Tree, e.templates, info.account, headCommit, callerTree, ref)
 		if err != nil {
@@ -804,11 +1166,34 @@ func (e *Engine) newRun(ctx context.Context, info *eventInfo, m Match, kind, eve
 		templateCommitID = bound.TemplateCommitID
 		templateTreeID = bound.TemplateTreeID
 	}
+	var sliceBinding *CompiledSliceBinding
+	if strings.TrimSpace(m.Automation.Slice) != "" {
+		if !e.SliceWorkflowBindingsEnabled() {
+			return storage.AutomationRun{}, fmt.Errorf("automation %q declares slice %q, but slice-bound workflows are disabled (GITSLICE_ENABLE_SLICE_WORKFLOW_BINDINGS=0): %w",
+				m.ID, m.Automation.Slice, storage.ErrConflict)
+		}
+		effectivePinned := strings.TrimSpace(pinnedCommit)
+		if effectivePinned == "" {
+			effectivePinned = strings.TrimSpace(info.commitID)
+		}
+		if effectivePinned == "" {
+			effectivePinned = headCommit
+		}
+		binding, err := e.CompileSliceBinding(ctx, info.account, m.Folder, headCommit, callerTree, effectivePinned, m.Automation, info.changesetID != "")
+		if err != nil {
+			return storage.AutomationRun{}, err
+		}
+		if err := e.CheckSliceBindingGrant(ctx, info.account, m.ID, m.Folder, binding); err != nil {
+			return storage.AutomationRun{}, err
+		}
+		sliceBinding = binding
+	}
 	return e.newRunWithResolvedTemplate(
 		info, m, kind, eventID, headCommit, envelope, depth,
 		actor, triggeredBy, triggeredByKind, inputs,
 		templateID, templateFolder, templateCommitID, templateTreeID,
 		m.DefinitionTree != "", "", "",
+		sliceBinding,
 	)
 }
 
@@ -823,6 +1208,7 @@ func (e *Engine) newRunWithResolvedTemplate(
 	templateID, templateFolder, templateCommitID, templateTreeID string,
 	isPreview bool,
 	previewChangesetID, previewPatchsetID string,
+	sliceBinding *CompiledSliceBinding,
 ) (storage.AutomationRun, error) {
 	payload := map[string]any{}
 	if len(envelope) > 0 {
@@ -874,6 +1260,16 @@ func (e *Engine) newRunWithResolvedTemplate(
 			payload["mirror"] = info.mirror
 		}
 	}
+	if sliceBinding != nil {
+		payload["target_slice"] = map[string]any{
+			"id":                  sliceBinding.TriggerSliceID,
+			"handle":              sliceBinding.TriggerSliceHandle,
+			"version":             sliceBinding.TriggerSliceVersion,
+			"checkout_prefixes":   sliceBinding.CheckoutPrefixes,
+			"checkout_scope_hash": sliceBinding.CheckoutScopeHash,
+			"pinned_commit_id":    sliceBinding.PinnedCommitID,
+		}
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return storage.AutomationRun{}, err
@@ -892,6 +1288,7 @@ func (e *Engine) newRunWithResolvedTemplate(
 		TemplateFolder:     templateFolder,
 		TemplateCommitID:   templateCommitID,
 		TemplateTreeID:     templateTreeID,
+		SliceBinding:       sliceBinding,
 	})
 	if err != nil {
 		return storage.AutomationRun{}, err
@@ -923,6 +1320,27 @@ func (e *Engine) newRunWithResolvedTemplate(
 		}
 	}
 	concurrencyGroup := renderConcurrencyGroup(m.Automation.ConcurrencyGroup, payload)
+	var (
+		targetSliceID      string
+		targetSliceHandle  string
+		targetSliceVersion int64
+		checkoutPrefixes   []string
+		checkoutScopeHash  string
+		pinnedCommitID     = strings.TrimSpace(info.commitID)
+	)
+	if pinnedCommitID == "" {
+		pinnedCommitID = headCommit
+	}
+	if sliceBinding != nil {
+		targetSliceID = sliceBinding.TriggerSliceID
+		targetSliceHandle = sliceBinding.TriggerSliceHandle
+		targetSliceVersion = sliceBinding.TriggerSliceVersion
+		checkoutPrefixes = append([]string(nil), sliceBinding.CheckoutPrefixes...)
+		checkoutScopeHash = sliceBinding.CheckoutScopeHash
+		if sliceBinding.PinnedCommitID != "" {
+			pinnedCommitID = sliceBinding.PinnedCommitID
+		}
+	}
 	return storage.AutomationRun{
 		Account: info.account, AutomationID: m.ID, Folder: m.Folder, Action: m.Automation.Action.Kind,
 		EventID: eventID, EventKind: kind, TriggeredBy: triggeredBy, TriggeredByKind: triggeredByKind,
@@ -930,6 +1348,8 @@ func (e *Engine) newRunWithResolvedTemplate(
 		CommitID: info.commitID, TargetRef: info.ref, DefinitionCommitID: headCommit,
 		ConfigFile: m.ConfigFile,
 		IsPreview:  isPreview, PreviewChangesetID: previewChangesetID, PreviewPatchsetID: previewPatchsetID,
+		TargetSliceID: targetSliceID, TargetSliceHandle: targetSliceHandle, TargetSliceVersion: targetSliceVersion,
+		CheckoutPrefixes: checkoutPrefixes, CheckoutScopeHash: checkoutScopeHash, PinnedCommitID: pinnedCommitID,
 		TemplateID: templateID, TemplateCommitID: templateCommitID,
 		ConcurrencyGroup: concurrencyGroup,
 		RunsOn:           runsOn,

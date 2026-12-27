@@ -880,5 +880,8 @@ func automationRunProto(run storage.AutomationRun) *corev1.AutomationRun {
 		Outputs: run.Outputs, Metrics: storage.NormalizeRunMetrics(run.Metrics),
 		ConfigFile: configFile, RunnerDaemonId: run.RunnerDaemonID, RerunOf: run.RerunOf,
 		IsPreview: isPreview, PreviewChangesetId: previewCS, PreviewPatchsetId: previewPS,
+		TargetSliceId: run.TargetSliceID, TargetSliceHandle: run.TargetSliceHandle,
+		TargetSliceVersion: run.TargetSliceVersion, CheckoutPrefixes: append([]string(nil), run.CheckoutPrefixes...),
+		CheckoutScopeHash: run.CheckoutScopeHash, PinnedCommitId: run.PinnedCommitID,
 	}
 }

@@ -219,6 +219,18 @@ func (s *AutomationStore) ListAutomationDefinitions(_ context.Context, filter st
 				continue
 			}
 		}
+		if len(filter.TargetSliceIDs) > 0 {
+			matchedSlice := false
+			for _, id := range filter.TargetSliceIDs {
+				if strings.TrimSpace(id) != "" && rec.TargetSliceID == strings.TrimSpace(id) {
+					matchedSlice = true
+					break
+				}
+			}
+			if !matchedSlice {
+				continue
+			}
+		}
 		if trigger != "" {
 			matched := false
 			for _, ev := range rec.Triggers {

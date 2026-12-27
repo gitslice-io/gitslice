@@ -11,6 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/model"
 )
 
 // Bash egress modes.
@@ -371,6 +372,9 @@ func parseBashActionWithDefaults(raw rawBashAction, t Automation, defaults *Defa
 	default:
 		return nil, "", fmt.Errorf("action.bash.checkout %q (use none, folder or account)", checkout)
 	}
+	if t.Slice != "" && checkout == BashCheckoutAccount {
+		return nil, "", fmt.Errorf("action.bash.checkout: account cannot be combined with slice %q (slice-bound workflows restrict checkout to the target slice's included paths)", t.Slice)
+	}
 	if checkout == BashCheckoutNone && len(raw.Include) > 0 {
 		return nil, "", fmt.Errorf("action.bash.include cannot be used with checkout: none")
 	}
@@ -393,6 +397,11 @@ func parseBashActionWithDefaults(raw rawBashAction, t Automation, defaults *Defa
 	include, err := parseCheckoutPaths("action.bash.include", raw.Include)
 	if err != nil {
 		return nil, "", err
+	}
+	if t.Slice != "" {
+		if err := validateSliceBoundIncludePaths("action.bash.include", t.Slice, include); err != nil {
+			return nil, "", err
+		}
 	}
 	exclude, err := parseCheckoutPaths("action.bash.exclude", raw.Exclude)
 	if err != nil {
@@ -540,6 +549,26 @@ func parseCheckoutPaths(field string, raw []string) ([]string, error) {
 		out = appendUnique(out, cleaned)
 	}
 	return out, nil
+}
+
+func validateSliceBoundIncludePaths(field, sliceHandle string, includes []string) error {
+	if len(includes) == 0 {
+		return nil
+	}
+	acct, _, ok := model.SplitSliceHandle(sliceHandle)
+	if !ok {
+		return nil
+	}
+	acctRoot := "/" + strings.ToLower(strings.Trim(acct, "/"))
+	for _, inc := range includes {
+		if strings.HasPrefix(inc, "/") {
+			lower := strings.ToLower(path.Clean(inc))
+			if lower != acctRoot && !strings.HasPrefix(lower, acctRoot+"/") {
+				return fmt.Errorf("%s path %q is outside target slice %s account %q", field, inc, sliceHandle, acct)
+			}
+		}
+	}
+	return nil
 }
 
 func cleanBashScriptPath(raw string) (string, error) {

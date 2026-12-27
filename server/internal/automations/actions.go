@@ -285,6 +285,10 @@ func (e *Engine) launchDaemonBash(ctx context.Context, queued storage.Automation
 		fail("container bash automations without runs_on require a changeset event")
 		return
 	}
+	if err := e.ValidateSliceBindingForClaim(ctx, *run); err != nil {
+		fail(err.Error())
+		return
+	}
 	if e.launcher == nil {
 		fail("this server cannot run daemon container bash automations")
 		return
@@ -464,6 +468,15 @@ func (e *Engine) sendHTTP(ctx context.Context, queued storage.AutomationRun) {
 	}
 	run, err := e.stores.Automations.ClaimAutomationRun(ctx, queued.ID, RunLease)
 	if err != nil {
+		return
+	}
+	if err := e.ValidateSliceBindingForClaim(ctx, *run); err != nil {
+		if updated, uerr := e.stores.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{
+			Status: storage.AutomationRunErrored,
+			Error:  err.Error(),
+		}); uerr == nil && updated != nil {
+			e.OnRunFinished(ctx, *updated)
+		}
 		return
 	}
 	waitForCallback := spec.Automation.Action.HTTP != nil && spec.Automation.Action.HTTP.WaitForCallback
@@ -790,10 +803,13 @@ func (e *Engine) ResolveManual(ctx context.Context, account, triggerID, ref, def
 // capabilities of an automation (including bound action.uses templates, agent
 // actions, daemon containers, and multi-step pipeline steps).
 type ManualRunCapabilities struct {
-	UsesSecrets         bool
-	RevealsSecrets      bool
-	UsesSelfHosted      bool
-	UsesAgent           bool
+	UsesSecrets    bool
+	RevealsSecrets bool
+	UsesSelfHosted bool
+	UsesAgent      bool
+	// UsesAgentWrites reports whether an agent action may mint a write-capable
+	// token (any role other than "reader").
+	UsesAgentWrites     bool
 	UsesDaemonContainer bool
 }
 
@@ -837,8 +853,15 @@ func (e *Engine) collectCapabilities(ctx context.Context, account, headCommit, t
 		}
 	case ActionAgent:
 		caps.UsesAgent = true
-		if ag := auto.Action.Agent; ag != nil && ag.HasRunsOn() {
-			caps.UsesSelfHosted = true
+		if ag := auto.Action.Agent; ag != nil {
+			if ag.HasRunsOn() {
+				caps.UsesSelfHosted = true
+			}
+			if !strings.EqualFold(strings.TrimSpace(ag.Role), "reader") {
+				caps.UsesAgentWrites = true
+			}
+		} else {
+			caps.UsesAgentWrites = true
 		}
 	case ActionUses:
 		if uses := auto.Action.Uses; uses != nil {
@@ -913,6 +936,7 @@ type ManualRunPlan struct {
 	TemplateCommitID   string
 	TemplateTreeID     string
 	Capabilities       ManualRunCapabilities
+	SliceBinding       *CompiledSliceBinding
 }
 
 // PrepareManualRun resolves the target changeset/patchset, definition tree,
@@ -1055,6 +1079,26 @@ func (e *Engine) PrepareManualRun(ctx context.Context, req ManualRunRequest) (*M
 		}
 	}
 
+	var sliceBinding *CompiledSliceBinding
+	if strings.TrimSpace(resolvedAuto.Slice) != "" {
+		if !e.SliceWorkflowBindingsEnabled() {
+			return nil, fmt.Errorf("automation %q declares slice %q, but slice-bound workflows are disabled (GITSLICE_ENABLE_SLICE_WORKFLOW_BINDINGS=0): %w",
+				match.ID, resolvedAuto.Slice, storage.ErrConflict)
+		}
+		pinnedCommit := commitID
+		if pinnedCommit == "" {
+			pinnedCommit = headCommit
+		}
+		binding, berr := e.CompileSliceBinding(ctx, account, match.Folder, headCommit, treeID, pinnedCommit, resolvedAuto, changesetID != "")
+		if berr != nil {
+			return nil, berr
+		}
+		if gerr := e.CheckSliceBindingGrant(ctx, account, match.ID, match.Folder, binding); gerr != nil {
+			return nil, gerr
+		}
+		sliceBinding = binding
+	}
+
 	return &ManualRunPlan{
 		Account:            account,
 		Ref:                ref,
@@ -1075,6 +1119,7 @@ func (e *Engine) PrepareManualRun(ctx context.Context, req ManualRunRequest) (*M
 		TemplateCommitID:   templateCommitID,
 		TemplateTreeID:     templateTreeID,
 		Capabilities:       caps,
+		SliceBinding:       sliceBinding,
 	}, nil
 }
 
@@ -1105,6 +1150,7 @@ func (e *Engine) EnqueueManualRun(ctx context.Context, plan *ManualRunPlan, acto
 		actor, triggeredBy, triggeredByKind, plan.ValidatedInputs,
 		plan.TemplateID, plan.TemplateFolder, plan.TemplateCommitID, plan.TemplateTreeID,
 		plan.IsPreview, plan.PreviewChangesetID, plan.PreviewPatchsetID,
+		plan.SliceBinding,
 	)
 	if err != nil {
 		return nil, err
@@ -1187,6 +1233,13 @@ func (e *Engine) RerunWithActor(ctx context.Context, run storage.AutomationRun, 
 	_ = json.Unmarshal(run.Spec, &spec)
 	isPreview := IsPreviewRun(run, spec)
 
+	if (strings.TrimSpace(run.TargetSliceID) != "" || spec.SliceBinding != nil || strings.TrimSpace(spec.Automation.Slice) != "") && !e.SliceWorkflowBindingsEnabled() {
+		return nil, fmt.Errorf("cannot rerun slice-bound automation %q while slice-bound workflows are disabled (GITSLICE_ENABLE_SLICE_WORKFLOW_BINDINGS=0): %w",
+			run.AutomationID, storage.ErrConflict)
+	}
+	if err := e.ValidateSliceBindingForClaim(ctx, run); err != nil {
+		return nil, err
+	}
 	again := run
 	again.ID, again.Status, again.Error, again.Attempt, again.ResponseStatus, again.State = "", storage.AutomationRunQueued, "", 0, 0, nil
 	again.DetailsURL = ""

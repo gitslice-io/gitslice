@@ -114,6 +114,7 @@ type AutomationDefinitionFilter struct {
 	Folder            string
 	FolderPrefix      string
 	TargetSliceID     string
+	TargetSliceIDs    []string
 	TargetSliceHandle string
 	Trigger           string
 	HasSchedule       *bool

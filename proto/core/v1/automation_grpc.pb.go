@@ -19,16 +19,19 @@ import (
 const _ = grpc.SupportPackageIsVersion7
 
 const (
-	AutomationService_GetFolderPolicy_FullMethodName            = "/gitslice.core.v1.AutomationService/GetFolderPolicy"
-	AutomationService_ListAutomations_FullMethodName            = "/gitslice.core.v1.AutomationService/ListAutomations"
-	AutomationService_ListAutomationRuns_FullMethodName         = "/gitslice.core.v1.AutomationService/ListAutomationRuns"
-	AutomationService_GetAutomationRun_FullMethodName           = "/gitslice.core.v1.AutomationService/GetAutomationRun"
-	AutomationService_ListAutomationRunLogs_FullMethodName      = "/gitslice.core.v1.AutomationService/ListAutomationRunLogs"
-	AutomationService_ListAutomationRunArtifacts_FullMethodName = "/gitslice.core.v1.AutomationService/ListAutomationRunArtifacts"
-	AutomationService_RunAutomation_FullMethodName              = "/gitslice.core.v1.AutomationService/RunAutomation"
-	AutomationService_RerunAutomationRun_FullMethodName         = "/gitslice.core.v1.AutomationService/RerunAutomationRun"
-	AutomationService_CancelAutomationRun_FullMethodName        = "/gitslice.core.v1.AutomationService/CancelAutomationRun"
-	AutomationService_InspectAutomationTemplate_FullMethodName  = "/gitslice.core.v1.AutomationService/InspectAutomationTemplate"
+	AutomationService_GetFolderPolicy_FullMethodName               = "/gitslice.core.v1.AutomationService/GetFolderPolicy"
+	AutomationService_ListAutomations_FullMethodName               = "/gitslice.core.v1.AutomationService/ListAutomations"
+	AutomationService_ListAutomationRuns_FullMethodName            = "/gitslice.core.v1.AutomationService/ListAutomationRuns"
+	AutomationService_GetAutomationRun_FullMethodName              = "/gitslice.core.v1.AutomationService/GetAutomationRun"
+	AutomationService_ListAutomationRunLogs_FullMethodName         = "/gitslice.core.v1.AutomationService/ListAutomationRunLogs"
+	AutomationService_ListAutomationRunArtifacts_FullMethodName    = "/gitslice.core.v1.AutomationService/ListAutomationRunArtifacts"
+	AutomationService_RunAutomation_FullMethodName                 = "/gitslice.core.v1.AutomationService/RunAutomation"
+	AutomationService_RerunAutomationRun_FullMethodName            = "/gitslice.core.v1.AutomationService/RerunAutomationRun"
+	AutomationService_CancelAutomationRun_FullMethodName           = "/gitslice.core.v1.AutomationService/CancelAutomationRun"
+	AutomationService_InspectAutomationTemplate_FullMethodName     = "/gitslice.core.v1.AutomationService/InspectAutomationTemplate"
+	AutomationService_ApproveAutomationSliceBinding_FullMethodName = "/gitslice.core.v1.AutomationService/ApproveAutomationSliceBinding"
+	AutomationService_RevokeAutomationSliceBinding_FullMethodName  = "/gitslice.core.v1.AutomationService/RevokeAutomationSliceBinding"
+	AutomationService_ListAutomationSliceBindings_FullMethodName   = "/gitslice.core.v1.AutomationService/ListAutomationSliceBindings"
 )
 
 // AutomationServiceClient is the client API for AutomationService service.
@@ -58,6 +61,16 @@ type AutomationServiceClient interface {
 	// (/<account>/<folder>/<name>[@<tag>|@sha256:...]) and returns its inputs,
 	// secret slots, network requirements, commit, and available immutable tags.
 	InspectAutomationTemplate(ctx context.Context, in *InspectAutomationTemplateRequest, opts ...grpc.CallOption) (*InspectAutomationTemplateResponse, error)
+	// ApproveAutomationSliceBinding records an explicit account-admin grant
+	// authorizing a cross-folder slice-bound workflow at the target slice's
+	// current definition version and normalized checkout scope hash.
+	ApproveAutomationSliceBinding(ctx context.Context, in *ApproveAutomationSliceBindingRequest, opts ...grpc.CallOption) (*AutomationSliceBindingGrant, error)
+	// RevokeAutomationSliceBinding revokes one or more active slice binding
+	// grants for an automation (account admins only).
+	RevokeAutomationSliceBinding(ctx context.Context, in *RevokeAutomationSliceBindingRequest, opts ...grpc.CallOption) (*RevokeAutomationSliceBindingResponse, error)
+	// ListAutomationSliceBindings lists slice binding execution grants for an
+	// account (optionally filtered by automation_id or target_slice).
+	ListAutomationSliceBindings(ctx context.Context, in *ListAutomationSliceBindingsRequest, opts ...grpc.CallOption) (*ListAutomationSliceBindingsResponse, error)
 }
 
 type automationServiceClient struct {
@@ -158,6 +171,33 @@ func (c *automationServiceClient) InspectAutomationTemplate(ctx context.Context,
 	return out, nil
 }
 
+func (c *automationServiceClient) ApproveAutomationSliceBinding(ctx context.Context, in *ApproveAutomationSliceBindingRequest, opts ...grpc.CallOption) (*AutomationSliceBindingGrant, error) {
+	out := new(AutomationSliceBindingGrant)
+	err := c.cc.Invoke(ctx, AutomationService_ApproveAutomationSliceBinding_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *automationServiceClient) RevokeAutomationSliceBinding(ctx context.Context, in *RevokeAutomationSliceBindingRequest, opts ...grpc.CallOption) (*RevokeAutomationSliceBindingResponse, error) {
+	out := new(RevokeAutomationSliceBindingResponse)
+	err := c.cc.Invoke(ctx, AutomationService_RevokeAutomationSliceBinding_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *automationServiceClient) ListAutomationSliceBindings(ctx context.Context, in *ListAutomationSliceBindingsRequest, opts ...grpc.CallOption) (*ListAutomationSliceBindingsResponse, error) {
+	out := new(ListAutomationSliceBindingsResponse)
+	err := c.cc.Invoke(ctx, AutomationService_ListAutomationSliceBindings_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AutomationServiceServer is the server API for AutomationService service.
 // All implementations should embed UnimplementedAutomationServiceServer
 // for forward compatibility
@@ -185,6 +225,16 @@ type AutomationServiceServer interface {
 	// (/<account>/<folder>/<name>[@<tag>|@sha256:...]) and returns its inputs,
 	// secret slots, network requirements, commit, and available immutable tags.
 	InspectAutomationTemplate(context.Context, *InspectAutomationTemplateRequest) (*InspectAutomationTemplateResponse, error)
+	// ApproveAutomationSliceBinding records an explicit account-admin grant
+	// authorizing a cross-folder slice-bound workflow at the target slice's
+	// current definition version and normalized checkout scope hash.
+	ApproveAutomationSliceBinding(context.Context, *ApproveAutomationSliceBindingRequest) (*AutomationSliceBindingGrant, error)
+	// RevokeAutomationSliceBinding revokes one or more active slice binding
+	// grants for an automation (account admins only).
+	RevokeAutomationSliceBinding(context.Context, *RevokeAutomationSliceBindingRequest) (*RevokeAutomationSliceBindingResponse, error)
+	// ListAutomationSliceBindings lists slice binding execution grants for an
+	// account (optionally filtered by automation_id or target_slice).
+	ListAutomationSliceBindings(context.Context, *ListAutomationSliceBindingsRequest) (*ListAutomationSliceBindingsResponse, error)
 }
 
 // UnimplementedAutomationServiceServer should be embedded to have forward compatible implementations.
@@ -220,6 +270,15 @@ func (UnimplementedAutomationServiceServer) CancelAutomationRun(context.Context,
 }
 func (UnimplementedAutomationServiceServer) InspectAutomationTemplate(context.Context, *InspectAutomationTemplateRequest) (*InspectAutomationTemplateResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method InspectAutomationTemplate not implemented")
+}
+func (UnimplementedAutomationServiceServer) ApproveAutomationSliceBinding(context.Context, *ApproveAutomationSliceBindingRequest) (*AutomationSliceBindingGrant, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApproveAutomationSliceBinding not implemented")
+}
+func (UnimplementedAutomationServiceServer) RevokeAutomationSliceBinding(context.Context, *RevokeAutomationSliceBindingRequest) (*RevokeAutomationSliceBindingResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RevokeAutomationSliceBinding not implemented")
+}
+func (UnimplementedAutomationServiceServer) ListAutomationSliceBindings(context.Context, *ListAutomationSliceBindingsRequest) (*ListAutomationSliceBindingsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListAutomationSliceBindings not implemented")
 }
 
 // UnsafeAutomationServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -413,6 +472,60 @@ func _AutomationService_InspectAutomationTemplate_Handler(srv interface{}, ctx c
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AutomationService_ApproveAutomationSliceBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApproveAutomationSliceBindingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AutomationServiceServer).ApproveAutomationSliceBinding(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AutomationService_ApproveAutomationSliceBinding_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AutomationServiceServer).ApproveAutomationSliceBinding(ctx, req.(*ApproveAutomationSliceBindingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AutomationService_RevokeAutomationSliceBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeAutomationSliceBindingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AutomationServiceServer).RevokeAutomationSliceBinding(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AutomationService_RevokeAutomationSliceBinding_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AutomationServiceServer).RevokeAutomationSliceBinding(ctx, req.(*RevokeAutomationSliceBindingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AutomationService_ListAutomationSliceBindings_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListAutomationSliceBindingsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AutomationServiceServer).ListAutomationSliceBindings(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AutomationService_ListAutomationSliceBindings_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AutomationServiceServer).ListAutomationSliceBindings(ctx, req.(*ListAutomationSliceBindingsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AutomationService_ServiceDesc is the grpc.ServiceDesc for AutomationService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -459,6 +572,18 @@ var AutomationService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "InspectAutomationTemplate",
 			Handler:    _AutomationService_InspectAutomationTemplate_Handler,
+		},
+		{
+			MethodName: "ApproveAutomationSliceBinding",
+			Handler:    _AutomationService_ApproveAutomationSliceBinding_Handler,
+		},
+		{
+			MethodName: "RevokeAutomationSliceBinding",
+			Handler:    _AutomationService_RevokeAutomationSliceBinding_Handler,
+		},
+		{
+			MethodName: "ListAutomationSliceBindings",
+			Handler:    _AutomationService_ListAutomationSliceBindings_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

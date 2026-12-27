@@ -35,6 +35,16 @@ service AutomationService {
   // (/<account>/<folder>/<name>[@<tag>|@sha256:...]) and returns its inputs,
   // secret slots, network requirements, commit, and available immutable tags.
   rpc InspectAutomationTemplate(InspectAutomationTemplateRequest) returns (InspectAutomationTemplateResponse);
+  // ApproveAutomationSliceBinding records an explicit account-admin grant
+  // authorizing a cross-folder slice-bound workflow at the target slice's
+  // current definition version and normalized checkout scope hash.
+  rpc ApproveAutomationSliceBinding(ApproveAutomationSliceBindingRequest) returns (AutomationSliceBindingGrant);
+  // RevokeAutomationSliceBinding revokes one or more active slice binding
+  // grants for an automation (account admins only).
+  rpc RevokeAutomationSliceBinding(RevokeAutomationSliceBindingRequest) returns (RevokeAutomationSliceBindingResponse);
+  // ListAutomationSliceBindings lists slice binding execution grants for an
+  // account (optionally filtered by automation_id or target_slice).
+  rpc ListAutomationSliceBindings(ListAutomationSliceBindingsRequest) returns (ListAutomationSliceBindingsResponse);
 }
 
 // AutomationRunService is what a running automation calls. It is not called
@@ -338,6 +348,14 @@ message AutomationRun {
   // Declared pipeline steps and their live/terminal statuses (including skipped
   // steps that never create child runs), populated for action=="steps" runs.
   repeated AutomationPipelineStep pipeline_steps = 40;
+  // Immutable target-slice binding provenance captured when a slice-bound
+  // workflow run is created.
+  string target_slice_id = 41;
+  string target_slice_handle = 42;
+  int64 target_slice_version = 43;
+  repeated string checkout_prefixes = 44;
+  string checkout_scope_hash = 45;
+  string pinned_commit_id = 46;
 }
 
 message ListAutomationsRequest {
@@ -721,4 +739,59 @@ message ListAutomationRunArtifactsRequest {
 
 message ListAutomationRunArtifactsResponse {
   repeated AutomationArtifact artifacts = 1;
+}
+
+// AutomationSliceBindingGrant represents an explicit account-admin execution
+// grant authorizing a slice-bound workflow at a pinned slice definition
+// version and normalized checkout scope hash.
+message AutomationSliceBindingGrant {
+  string account = 1;
+  string automation_id = 2;
+  string defining_folder = 3;
+  string target_slice_id = 4;
+  string target_slice_handle = 5;
+  int64 target_slice_version = 6;
+  string checkout_scope_hash = 7;
+  repeated string checkout_prefixes = 8;
+  string approved_by = 9;
+  string approved_at = 10;
+  string revoked_at = 11;
+  bool active = 12;
+}
+
+message ApproveAutomationSliceBindingRequest {
+  string account = 1;
+  string automation_id = 2;
+  // Optional target slice handle ("account/slice") or slice ID; when omitted,
+  // resolved from the workflow's declared slice: at ref head.
+  string target_slice = 3;
+  // Optional ref to resolve the workflow definition from (defaults to the
+  // account's authoritative target ref).
+  string ref = 4;
+}
+
+message RevokeAutomationSliceBindingRequest {
+  string account = 1;
+  string automation_id = 2;
+  // Optional target slice handle ("account/slice") or slice ID.
+  string target_slice = 3;
+  // Optional slice definition version filter (0 matches all versions).
+  int64 target_slice_version = 4;
+  // Optional checkout scope hash filter (empty matches all scopes).
+  string checkout_scope_hash = 5;
+}
+
+message RevokeAutomationSliceBindingResponse {
+  int32 revoked_count = 1;
+}
+
+message ListAutomationSliceBindingsRequest {
+  string account = 1;
+  string automation_id = 2;
+  string target_slice = 3;
+  bool include_revoked = 4;
+}
+
+message ListAutomationSliceBindingsResponse {
+  repeated AutomationSliceBindingGrant grants = 1;
 }

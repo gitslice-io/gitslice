@@ -32,6 +32,15 @@ type Change struct {
 	OldPath string `json:"old_path,omitempty"`
 }
 
+// BoundSliceScope describes a resolved target slice's immutable checkout
+// prefixes used when matching slice-bound workflows during event dispatch.
+type BoundSliceScope struct {
+	SliceID          string
+	Handle           string
+	Version          int64
+	CheckoutPrefixes []string
+}
+
 // Event is what happened, as far as choosing triggers goes.
 type Event struct {
 	Kind string
@@ -44,6 +53,22 @@ type Event struct {
 	// Folders are searched, with the folders above them, when the event is
 	// not about files (a tag, issue, schedule, or inbound webhook).
 	Folders []string
+	// ExtraFolders are off-spine defining folders discovered via slice bindings
+	// (CoveringIDsByPath + bound definitions or VFS lag fallback) to evaluate
+	// through full matchAutomation rules alongside ancestor-spine folders.
+	ExtraFolders []string
+	// BoundSliceScopes maps normalized lower-case slice handles ("account/slice"
+	// and aliases) to their resolved target slice scope.
+	BoundSliceScopes map[string]BoundSliceScope
+	// ResolveBoundSlice lazily resolves a declared slice: handle ("account/slice")
+	// into a BoundSliceScope only when an enabled workflow with slice: is evaluated,
+	// avoiding unnecessary Slices.Get calls for events with no slice-bound workflows.
+	ResolveBoundSlice func(ctx context.Context, rawSlice string) (BoundSliceScope, bool, error)
+	// CandidateSliceIDs contains the slice IDs covering the event's changed paths
+	// or target slice (for non-file events like tag.created / issue.*).
+	CandidateSliceIDs map[string]bool
+	// EnableSliceBindings toggles Stage 4 slice-bound match scope evaluation.
+	EnableSliceBindings bool
 	// Only, when set, runs just this trigger id (manual, schedule, or inbound webhook).
 	Only string
 	// Labels holds the relevant issue labels (added labels for issue.labeled,
@@ -117,8 +142,10 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 	root := "/" + strings.Trim(ev.Account, "/")
 	var folders []string
 	seen := map[string]bool{}
+	onSpine := map[string]bool{}
 	add := func(p string) {
 		for _, folder := range folderSpine(root, p) {
+			onSpine[folder] = true
 			if !seen[folder] {
 				seen[folder] = true
 				folders = append(folders, folder)
@@ -138,6 +165,16 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 		for _, f := range ev.Folders {
 			add(strings.TrimRight(f, "/") + "/x")
 		}
+		for _, extra := range ev.ExtraFolders {
+			f := strings.TrimRight(strings.TrimSpace(extra), "/")
+			if f == "" || !gspaths.Contains(root, f) {
+				continue
+			}
+			if !seen[f] {
+				seen[f] = true
+				folders = append(folders, f)
+			}
+		}
 	}
 	sort.Strings(folders)
 
@@ -151,11 +188,13 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 		if !found {
 			continue
 		}
-		for _, p := range folderProblems {
-			if ev.Only != "" && p.Name != "" && ID(root, folder, p.Name) != ev.Only {
-				continue
+		if onSpine[folder] || ev.Only != "" {
+			for _, p := range folderProblems {
+				if ev.Only != "" && p.Name != "" && ID(root, folder, p.Name) != ev.Only {
+					continue
+				}
+				problems = append(problems, p)
 			}
-			problems = append(problems, p)
 		}
 		if parsed == nil {
 			continue
@@ -163,6 +202,10 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 		for _, name := range sortedNames(parsed.Automations) {
 			t := parsed.Automations[name]
 			if !t.IsEnabled() {
+				continue
+			}
+			// Off-spine extra folders only contribute explicitly slice-bound workflows.
+			if ev.Only == "" && !onSpine[folder] && strings.TrimSpace(t.Slice) == "" {
 				continue
 			}
 			automationspec.ApplyFolderDockerfileDefault(&t, hasFolderDockerfile)
@@ -179,7 +222,7 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 				}
 				continue
 			}
-			changes, ok, err := matchAutomation(root, folder, t, ev)
+			changes, ok, err := matchAutomation(ctx, root, folder, t, ev)
 			if err != nil {
 				problems = append(problems, Problem{Folder: folder, File: cfgFile, Name: name, Message: fmt.Sprintf("automation %s: %v", name, err)})
 				continue
@@ -195,7 +238,7 @@ func Resolve(ctx context.Context, tree TreeReader, rootTreeID string, ev Event) 
 
 // matchAutomation says whether an automation fires for the event, and for which of
 // its changes.
-func matchAutomation(root, folder string, t Automation, ev Event) ([]Change, bool, error) {
+func matchAutomation(ctx context.Context, root, folder string, t Automation, ev Event) ([]Change, bool, error) {
 	if !contains(t.On, ev.Kind) {
 		return nil, false, nil
 	}
@@ -204,6 +247,46 @@ func matchAutomation(root, folder string, t Automation, ev Event) ([]Change, boo
 	}
 	if !filterMatches(t.Filter, ev) {
 		return nil, false, nil
+	}
+	boundHandle := strings.ToLower(strings.TrimSpace(t.Slice))
+	if boundHandle != "" {
+		if !ev.EnableSliceBindings {
+			return nil, false, nil
+		}
+		scope, ok := ev.BoundSliceScopes[boundHandle]
+		if !ok && ev.ResolveBoundSlice != nil {
+			var rerr error
+			scope, ok, rerr = ev.ResolveBoundSlice(ctx, t.Slice)
+			if rerr != nil {
+				return nil, false, rerr
+			}
+		}
+		if !ok || scope.SliceID == "" || len(scope.CheckoutPrefixes) == 0 {
+			return nil, false, nil
+		}
+		if len(ev.CandidateSliceIDs) > 0 && !ev.CandidateSliceIDs[scope.SliceID] {
+			return nil, false, nil
+		}
+		if len(ev.Changes) == 0 {
+			if !IsNonFileEvent(ev.Kind) {
+				return nil, false, nil
+			}
+			return nil, ev.CandidateSliceIDs[scope.SliceID], nil
+		}
+		var matched []Change
+		for _, c := range ev.Changes {
+			if len(t.Changes) > 0 && !contains(t.Changes, c.Kind) {
+				continue
+			}
+			ok, err := changeMatchesScope(root, scope.CheckoutPrefixes, t.Paths, c)
+			if err != nil {
+				return nil, false, err
+			}
+			if ok {
+				matched = append(matched, c)
+			}
+		}
+		return matched, len(matched) > 0, nil
 	}
 	if len(ev.Changes) == 0 {
 		// Non-file events (tags, issues, schedules, inbound webhooks) fire on
@@ -275,6 +358,22 @@ func filterMatches(f *EventFilter, ev Event) bool {
 		}
 	}
 	return true
+}
+
+// changeMatchesScope applies a slice-bound trigger's account-relative paths
+// globs to any change endpoint (new or old move path) contained in
+// checkoutPrefixes.
+func changeMatchesScope(root string, checkoutPrefixes []string, patterns []string, c Change) (bool, error) {
+	for _, p := range []string{c.Path, c.OldPath} {
+		if p == "" || !PathWithinPrefixes(p, checkoutPrefixes) {
+			continue
+		}
+		ok, err := globsMatch(root, root, patterns, p)
+		if err != nil || ok {
+			return ok, err
+		}
+	}
+	return false, nil
 }
 
 // changeMatches applies a trigger's paths globs to a change under its
@@ -461,7 +560,7 @@ func CheckSkipped(ctx context.Context, tree TreeReader, rootTreeID, account, ref
 			if !contains(t.On, kind) {
 				continue
 			}
-			_, fires, err := matchAutomation(root, folder, t, Event{Kind: kind, Account: account, Ref: ref, Changes: changes})
+			_, fires, err := matchAutomation(ctx, root, folder, t, Event{Kind: kind, Account: account, Ref: ref, Changes: changes})
 			if err != nil {
 				return false, true, err
 			}
@@ -524,7 +623,7 @@ func RequiredForChanges(ctx context.Context, tree TreeReader, rootTreeID, accoun
 				if !contains(t.On, kind) {
 					continue
 				}
-				_, fires, err := matchAutomation(root, folder, t, Event{Kind: kind, Account: account, Ref: ref, Changes: changes})
+				_, fires, err := matchAutomation(ctx, root, folder, t, Event{Kind: kind, Account: account, Ref: ref, Changes: changes})
 				if err != nil {
 					return nil, err
 				}

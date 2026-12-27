@@ -68,6 +68,14 @@ type AutomationRun struct {
 	IsPreview          bool
 	PreviewChangesetID string
 	PreviewPatchsetID  string
+	// Immutable target-slice binding provenance captured when a slice-bound
+	// workflow run is created.
+	TargetSliceID      string
+	TargetSliceHandle  string
+	TargetSliceVersion int64
+	CheckoutPrefixes   []string
+	CheckoutScopeHash  string
+	PinnedCommitID     string
 	// ConcurrencyGroup is the trigger's concurrency_group: no two runs of
 	// the account's triggers in one group run at once.
 	ConcurrencyGroup string
@@ -352,6 +360,48 @@ type AutomationStore interface {
 	// run summary per automation_id, ordered by (created_at DESC, id DESC),
 	// without hydrating offloaded spec or execution-data blobs.
 	LatestAutomationRunSummaries(ctx context.Context, account string, automationIDs []string) (map[string]AutomationRunSummary, error)
+	// UpsertAutomationSliceGrant records or reactivates an explicit account-admin
+	// execution grant authorizing (account, automation_id) to run against
+	// (target_slice_id, target_slice_version, checkout_scope_hash).
+	UpsertAutomationSliceGrant(ctx context.Context, grant AutomationSliceGrant) (*AutomationSliceGrant, error)
+	// GetActiveAutomationSliceGrant returns the active (non-revoked) grant matching
+	// the exact binding tuple, or ErrNotFound when absent or revoked.
+	GetActiveAutomationSliceGrant(ctx context.Context, account, automationID, targetSliceID string, targetSliceVersion int64, checkoutScopeHash string) (*AutomationSliceGrant, error)
+	// RevokeAutomationSliceGrants marks matching active grants revoked and returns
+	// the number of rows revoked.
+	RevokeAutomationSliceGrants(ctx context.Context, filter AutomationSliceGrantFilter) (int, error)
+	// ListAutomationSliceGrants lists grants matching filter, ordered deterministically.
+	ListAutomationSliceGrants(ctx context.Context, filter AutomationSliceGrantFilter) ([]AutomationSliceGrant, error)
+}
+
+// AutomationSliceGrant represents an explicit account-admin execution approval
+// for a cross-folder slice-bound workflow at a pinned slice definition version
+// and normalized checkout scope hash.
+type AutomationSliceGrant struct {
+	Account            string
+	AutomationID       string
+	DefiningFolder     string
+	TargetSliceID      string
+	TargetSliceVersion int64
+	CheckoutScopeHash  string
+	ApprovedBy         string
+	ApprovedAt         time.Time
+	RevokedAt          time.Time
+}
+
+// IsActive reports whether the grant has not been revoked.
+func (g AutomationSliceGrant) IsActive() bool {
+	return g.RevokedAt.IsZero()
+}
+
+// AutomationSliceGrantFilter narrows list or revoke queries on automation_slice_grants.
+type AutomationSliceGrantFilter struct {
+	Account            string
+	AutomationID       string
+	TargetSliceID      string
+	TargetSliceVersion int64
+	CheckoutScopeHash  string
+	IncludeRevoked     bool
 }
 
 // TriggerFolder identifies a folder that currently owns projected schedule or

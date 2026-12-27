@@ -74,11 +74,43 @@ func (s *AutomationRunService) ServeCacheHTTP(w http.ResponseWriter, r *http.Req
 	}
 }
 
+const maxAutomationCacheFolderLen = 191 // matches MySQL/TiDB automation_caches.folder VARCHAR(191)
+
+func runCacheScopeFolder(run *storage.AutomationRun, spec automations.RunSpec) string {
+	if run == nil {
+		return ""
+	}
+	base := strings.TrimRight(strings.TrimSpace(run.Folder), "/")
+	if _, isBound := runBoundCheckoutPrefixes(run, spec); !isBound {
+		return base
+	}
+	sliceID := strings.TrimSpace(run.TargetSliceID)
+	if sliceID == "" && spec.SliceBinding != nil {
+		sliceID = strings.TrimSpace(spec.SliceBinding.TriggerSliceID)
+	}
+	scopeHash := runCheckoutScopeHash(run, spec)
+	if len(scopeHash) > 16 {
+		scopeHash = scopeHash[:16]
+	}
+	scoped := fmt.Sprintf("%s#slice:%s:%s", base, sliceID, scopeHash)
+	if len(scoped) > maxAutomationCacheFolderLen {
+		sum := sha256.Sum256([]byte(scoped))
+		suffix := "#slice:" + hex.EncodeToString(sum[:16]) // 39 bytes
+		acct := "/" + strings.Trim(strings.TrimSpace(run.Account), "/")
+		if len(acct)+len(suffix) > maxAutomationCacheFolderLen {
+			acct = ""
+		}
+		scoped = acct + suffix
+	}
+	return scoped
+}
+
 func (s *AutomationRunService) resolveBashCaches(ctx context.Context, run *storage.AutomationRun, spec automations.RunSpec) ([]ResolvedBashCache, error) {
 	if spec.Automation.Action.Kind != automations.ActionBash || spec.Automation.Action.Bash == nil || len(spec.Automation.Action.Bash.Cache) == 0 {
 		return nil, nil
 	}
 	bash := spec.Automation.Action.Bash
+	boundPrefixes, isBound := runBoundCheckoutPrefixes(run, spec)
 	var entries []storage.TreeEntry
 	entriesLoaded := false
 	loadEntries := func() ([]storage.TreeEntry, error) {
@@ -91,9 +123,12 @@ func (s *AutomationRunService) resolveBashCaches(ctx context.Context, run *stora
 		}
 		rootTreeID := spec.DefinitionTree
 		if rootTreeID == "" {
-			commitID := run.DefinitionCommitID
-			if (run.EventKind == automations.EventPush || run.EventKind == automations.EventTagCreated) && run.CommitID != "" {
-				commitID = run.CommitID
+			commitID := strings.TrimSpace(run.PinnedCommitID)
+			if commitID == "" {
+				commitID = run.DefinitionCommitID
+				if (run.EventKind == automations.EventPush || run.EventKind == automations.EventTagCreated) && run.CommitID != "" {
+					commitID = run.CommitID
+				}
 			}
 			if commitID != "" {
 				var err error
@@ -106,18 +141,42 @@ func (s *AutomationRunService) resolveBashCaches(ctx context.Context, run *stora
 		if rootTreeID == "" {
 			return nil, nil
 		}
-		list, err := s.Repository.ListTreeAtTree(ctx, rootTreeID, run.Folder)
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, nil
+		prefixes := []string{run.Folder}
+		if isBound {
+			if len(boundPrefixes) == 0 {
+				return nil, nil
+			}
+			prefixes = boundPrefixes
 		}
-		if err != nil {
-			return nil, err
+		seen := map[string]struct{}{}
+		var combined []storage.TreeEntry
+		for _, p := range prefixes {
+			list, err := s.Repository.ListTreeAtTree(ctx, rootTreeID, p)
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, item := range list {
+				if isBound && !automations.PathWithinPrefixes(item.Path, boundPrefixes) {
+					continue
+				}
+				if _, dup := seen[item.Path]; dup {
+					continue
+				}
+				seen[item.Path] = struct{}{}
+				combined = append(combined, item)
+			}
 		}
-		entries = list
+		entries = combined
 		return entries, nil
 	}
 
-	folderPrefix := strings.TrimRight(run.Folder, "/") + "/"
+	hashPrefix := strings.TrimRight(run.Folder, "/") + "/"
+	if isBound {
+		hashPrefix = "/" + strings.Trim(run.Account, "/") + "/"
+	}
 	out := make([]ResolvedBashCache, 0, len(bash.Cache))
 	for _, c := range bash.Cache {
 		resolvedKey := c.Key
@@ -135,7 +194,7 @@ func (s *AutomationRunService) resolveBashCaches(ctx context.Context, run *stora
 				if err != nil {
 					return ""
 				}
-				return computeHashFilesDigest(folderPrefix, treeEntries, patterns)
+				return computeHashFilesDigest(hashPrefix, treeEntries, patterns)
 			})
 		}
 		resolvedKey = strings.TrimSpace(resolvedKey)
@@ -205,7 +264,8 @@ func (s *AutomationRunService) handleGetCache(w http.ResponseWriter, r *http.Req
 			}
 		}
 	}
-	meta, exact, err := s.Automations.LookupAutomationCache(r.Context(), call.run.Account, call.run.Folder, key, restoreKeys)
+	cacheFolder := runCacheScopeFolder(call.run, call.spec)
+	meta, exact, err := s.Automations.LookupAutomationCache(r.Context(), call.run.Account, cacheFolder, key, restoreKeys)
 	if errors.Is(err, storage.ErrNotFound) {
 		http.Error(w, "cache miss", http.StatusNotFound)
 		return
@@ -259,7 +319,7 @@ func (s *AutomationRunService) handlePutCache(w http.ResponseWriter, r *http.Req
 	}
 	if err := s.Automations.PutAutomationCache(r.Context(), storage.AutomationCache{
 		Account:   call.run.Account,
-		Folder:    call.run.Folder,
+		Folder:    runCacheScopeFolder(call.run, call.spec),
 		Key:       key,
 		SHA256:    sumHex,
 		SizeBytes: int64(len(data)),

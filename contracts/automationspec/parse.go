@@ -707,6 +707,11 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 		if err != nil {
 			return t, err
 		}
+		if t.Slice != "" {
+			if err := validateSliceBoundIncludePaths("action.include", t.Slice, uses.Include); err != nil {
+				return t, err
+			}
+		}
 		if t.Egress != "" && t.Egress != EgressOffline && t.Egress != EgressHTTPGate && t.Egress != EgressDirect {
 			return t, fmt.Errorf("egress %q (use offline, http-gate or direct)", t.Egress)
 		}
@@ -746,6 +751,9 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 		}
 	}
 	if required {
+		if t.Slice != "" {
+			return t, fmt.Errorf("slice %q cannot be combined with required: true; slice-bound required checks are deferred until unified obligation resolution", t.Slice)
+		}
 		if len(t.Checks) == 0 {
 			if t.Action.Kind == ActionBash && name != "" {
 				// Unified CI automation: automatically project a check named after the automation.

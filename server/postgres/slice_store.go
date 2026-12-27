@@ -28,6 +28,13 @@ func (s *SliceStore) readDB() *sql.DB {
 	return s.db
 }
 
+func (s *SliceStore) readDBFor(ctx context.Context) *sql.DB {
+	if storage.UsePrimaryRead(ctx) {
+		return s.db
+	}
+	return s.readDB()
+}
+
 func sliceSelectColumnsFor(d sqldb.Dialect) string {
 	poolExpr := `coalesce((select json_agg(json_build_array(p.daemon_id, coalesce(nullif(d.label, ''), d.name, p.daemon_id)) order by p.position, p.added_at) from slice_ci_daemons p left join agent_daemons d on d.id = p.daemon_id where p.slice_id = slices.id), '[]'::json)`
 	aliasExpr := `coalesce((select json_agg(slug order by slug) from slice_aliases where slice_id = slices.id), '[]'::json)`
@@ -484,7 +491,7 @@ func (s *SliceStore) CoveringIDsByPath(ctx context.Context, changedPaths []strin
 	byPrefix := map[string][]string{}
 	if err := sqldb.ChunkSlice(prefixes, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
-		rows, err := s.readDB().QueryContext(ctx, `
+		rows, err := s.readDBFor(ctx).QueryContext(ctx, `
 			select prefix, slice_id
 			from slice_included_paths
 			where prefix in (`+inSQL+`)

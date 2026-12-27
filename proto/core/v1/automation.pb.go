@@ -1492,8 +1492,16 @@ type AutomationRun struct {
 	// Declared pipeline steps and their live/terminal statuses (including skipped
 	// steps that never create child runs), populated for action=="steps" runs.
 	PipelineSteps []*AutomationPipelineStep `protobuf:"bytes,40,rep,name=pipeline_steps,json=pipelineSteps,proto3" json:"pipeline_steps,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Immutable target-slice binding provenance captured when a slice-bound
+	// workflow run is created.
+	TargetSliceId      string   `protobuf:"bytes,41,opt,name=target_slice_id,json=targetSliceId,proto3" json:"target_slice_id,omitempty"`
+	TargetSliceHandle  string   `protobuf:"bytes,42,opt,name=target_slice_handle,json=targetSliceHandle,proto3" json:"target_slice_handle,omitempty"`
+	TargetSliceVersion int64    `protobuf:"varint,43,opt,name=target_slice_version,json=targetSliceVersion,proto3" json:"target_slice_version,omitempty"`
+	CheckoutPrefixes   []string `protobuf:"bytes,44,rep,name=checkout_prefixes,json=checkoutPrefixes,proto3" json:"checkout_prefixes,omitempty"`
+	CheckoutScopeHash  string   `protobuf:"bytes,45,opt,name=checkout_scope_hash,json=checkoutScopeHash,proto3" json:"checkout_scope_hash,omitempty"`
+	PinnedCommitId     string   `protobuf:"bytes,46,opt,name=pinned_commit_id,json=pinnedCommitId,proto3" json:"pinned_commit_id,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *AutomationRun) Reset() {
@@ -1804,6 +1812,48 @@ func (x *AutomationRun) GetPipelineSteps() []*AutomationPipelineStep {
 		return x.PipelineSteps
 	}
 	return nil
+}
+
+func (x *AutomationRun) GetTargetSliceId() string {
+	if x != nil {
+		return x.TargetSliceId
+	}
+	return ""
+}
+
+func (x *AutomationRun) GetTargetSliceHandle() string {
+	if x != nil {
+		return x.TargetSliceHandle
+	}
+	return ""
+}
+
+func (x *AutomationRun) GetTargetSliceVersion() int64 {
+	if x != nil {
+		return x.TargetSliceVersion
+	}
+	return 0
+}
+
+func (x *AutomationRun) GetCheckoutPrefixes() []string {
+	if x != nil {
+		return x.CheckoutPrefixes
+	}
+	return nil
+}
+
+func (x *AutomationRun) GetCheckoutScopeHash() string {
+	if x != nil {
+		return x.CheckoutScopeHash
+	}
+	return ""
+}
+
+func (x *AutomationRun) GetPinnedCommitId() string {
+	if x != nil {
+		return x.PinnedCommitId
+	}
+	return ""
 }
 
 type ListAutomationsRequest struct {
@@ -4755,6 +4805,448 @@ func (x *ListAutomationRunArtifactsResponse) GetArtifacts() []*AutomationArtifac
 	return nil
 }
 
+// AutomationSliceBindingGrant represents an explicit account-admin execution
+// grant authorizing a slice-bound workflow at a pinned slice definition
+// version and normalized checkout scope hash.
+type AutomationSliceBindingGrant struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Account            string                 `protobuf:"bytes,1,opt,name=account,proto3" json:"account,omitempty"`
+	AutomationId       string                 `protobuf:"bytes,2,opt,name=automation_id,json=automationId,proto3" json:"automation_id,omitempty"`
+	DefiningFolder     string                 `protobuf:"bytes,3,opt,name=defining_folder,json=definingFolder,proto3" json:"defining_folder,omitempty"`
+	TargetSliceId      string                 `protobuf:"bytes,4,opt,name=target_slice_id,json=targetSliceId,proto3" json:"target_slice_id,omitempty"`
+	TargetSliceHandle  string                 `protobuf:"bytes,5,opt,name=target_slice_handle,json=targetSliceHandle,proto3" json:"target_slice_handle,omitempty"`
+	TargetSliceVersion int64                  `protobuf:"varint,6,opt,name=target_slice_version,json=targetSliceVersion,proto3" json:"target_slice_version,omitempty"`
+	CheckoutScopeHash  string                 `protobuf:"bytes,7,opt,name=checkout_scope_hash,json=checkoutScopeHash,proto3" json:"checkout_scope_hash,omitempty"`
+	CheckoutPrefixes   []string               `protobuf:"bytes,8,rep,name=checkout_prefixes,json=checkoutPrefixes,proto3" json:"checkout_prefixes,omitempty"`
+	ApprovedBy         string                 `protobuf:"bytes,9,opt,name=approved_by,json=approvedBy,proto3" json:"approved_by,omitempty"`
+	ApprovedAt         string                 `protobuf:"bytes,10,opt,name=approved_at,json=approvedAt,proto3" json:"approved_at,omitempty"`
+	RevokedAt          string                 `protobuf:"bytes,11,opt,name=revoked_at,json=revokedAt,proto3" json:"revoked_at,omitempty"`
+	Active             bool                   `protobuf:"varint,12,opt,name=active,proto3" json:"active,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *AutomationSliceBindingGrant) Reset() {
+	*x = AutomationSliceBindingGrant{}
+	mi := &file_proto_core_v1_automation_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AutomationSliceBindingGrant) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AutomationSliceBindingGrant) ProtoMessage() {}
+
+func (x *AutomationSliceBindingGrant) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_automation_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AutomationSliceBindingGrant.ProtoReflect.Descriptor instead.
+func (*AutomationSliceBindingGrant) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *AutomationSliceBindingGrant) GetAccount() string {
+	if x != nil {
+		return x.Account
+	}
+	return ""
+}
+
+func (x *AutomationSliceBindingGrant) GetAutomationId() string {
+	if x != nil {
+		return x.AutomationId
+	}
+	return ""
+}
+
+func (x *AutomationSliceBindingGrant) GetDefiningFolder() string {
+	if x != nil {
+		return x.DefiningFolder
+	}
+	return ""
+}
+
+func (x *AutomationSliceBindingGrant) GetTargetSliceId() string {
+	if x != nil {
+		return x.TargetSliceId
+	}
+	return ""
+}
+
+func (x *AutomationSliceBindingGrant) GetTargetSliceHandle() string {
+	if x != nil {
+		return x.TargetSliceHandle
+	}
+	return ""
+}
+
+func (x *AutomationSliceBindingGrant) GetTargetSliceVersion() int64 {
+	if x != nil {
+		return x.TargetSliceVersion
+	}
+	return 0
+}
+
+func (x *AutomationSliceBindingGrant) GetCheckoutScopeHash() string {
+	if x != nil {
+		return x.CheckoutScopeHash
+	}
+	return ""
+}
+
+func (x *AutomationSliceBindingGrant) GetCheckoutPrefixes() []string {
+	if x != nil {
+		return x.CheckoutPrefixes
+	}
+	return nil
+}
+
+func (x *AutomationSliceBindingGrant) GetApprovedBy() string {
+	if x != nil {
+		return x.ApprovedBy
+	}
+	return ""
+}
+
+func (x *AutomationSliceBindingGrant) GetApprovedAt() string {
+	if x != nil {
+		return x.ApprovedAt
+	}
+	return ""
+}
+
+func (x *AutomationSliceBindingGrant) GetRevokedAt() string {
+	if x != nil {
+		return x.RevokedAt
+	}
+	return ""
+}
+
+func (x *AutomationSliceBindingGrant) GetActive() bool {
+	if x != nil {
+		return x.Active
+	}
+	return false
+}
+
+type ApproveAutomationSliceBindingRequest struct {
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Account      string                 `protobuf:"bytes,1,opt,name=account,proto3" json:"account,omitempty"`
+	AutomationId string                 `protobuf:"bytes,2,opt,name=automation_id,json=automationId,proto3" json:"automation_id,omitempty"`
+	// Optional target slice handle ("account/slice") or slice ID; when omitted,
+	// resolved from the workflow's declared slice: at ref head.
+	TargetSlice string `protobuf:"bytes,3,opt,name=target_slice,json=targetSlice,proto3" json:"target_slice,omitempty"`
+	// Optional ref to resolve the workflow definition from (defaults to the
+	// account's authoritative target ref).
+	Ref           string `protobuf:"bytes,4,opt,name=ref,proto3" json:"ref,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ApproveAutomationSliceBindingRequest) Reset() {
+	*x = ApproveAutomationSliceBindingRequest{}
+	mi := &file_proto_core_v1_automation_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApproveAutomationSliceBindingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApproveAutomationSliceBindingRequest) ProtoMessage() {}
+
+func (x *ApproveAutomationSliceBindingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_automation_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApproveAutomationSliceBindingRequest.ProtoReflect.Descriptor instead.
+func (*ApproveAutomationSliceBindingRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *ApproveAutomationSliceBindingRequest) GetAccount() string {
+	if x != nil {
+		return x.Account
+	}
+	return ""
+}
+
+func (x *ApproveAutomationSliceBindingRequest) GetAutomationId() string {
+	if x != nil {
+		return x.AutomationId
+	}
+	return ""
+}
+
+func (x *ApproveAutomationSliceBindingRequest) GetTargetSlice() string {
+	if x != nil {
+		return x.TargetSlice
+	}
+	return ""
+}
+
+func (x *ApproveAutomationSliceBindingRequest) GetRef() string {
+	if x != nil {
+		return x.Ref
+	}
+	return ""
+}
+
+type RevokeAutomationSliceBindingRequest struct {
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Account      string                 `protobuf:"bytes,1,opt,name=account,proto3" json:"account,omitempty"`
+	AutomationId string                 `protobuf:"bytes,2,opt,name=automation_id,json=automationId,proto3" json:"automation_id,omitempty"`
+	// Optional target slice handle ("account/slice") or slice ID.
+	TargetSlice string `protobuf:"bytes,3,opt,name=target_slice,json=targetSlice,proto3" json:"target_slice,omitempty"`
+	// Optional slice definition version filter (0 matches all versions).
+	TargetSliceVersion int64 `protobuf:"varint,4,opt,name=target_slice_version,json=targetSliceVersion,proto3" json:"target_slice_version,omitempty"`
+	// Optional checkout scope hash filter (empty matches all scopes).
+	CheckoutScopeHash string `protobuf:"bytes,5,opt,name=checkout_scope_hash,json=checkoutScopeHash,proto3" json:"checkout_scope_hash,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *RevokeAutomationSliceBindingRequest) Reset() {
+	*x = RevokeAutomationSliceBindingRequest{}
+	mi := &file_proto_core_v1_automation_proto_msgTypes[55]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeAutomationSliceBindingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeAutomationSliceBindingRequest) ProtoMessage() {}
+
+func (x *RevokeAutomationSliceBindingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_automation_proto_msgTypes[55]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeAutomationSliceBindingRequest.ProtoReflect.Descriptor instead.
+func (*RevokeAutomationSliceBindingRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{55}
+}
+
+func (x *RevokeAutomationSliceBindingRequest) GetAccount() string {
+	if x != nil {
+		return x.Account
+	}
+	return ""
+}
+
+func (x *RevokeAutomationSliceBindingRequest) GetAutomationId() string {
+	if x != nil {
+		return x.AutomationId
+	}
+	return ""
+}
+
+func (x *RevokeAutomationSliceBindingRequest) GetTargetSlice() string {
+	if x != nil {
+		return x.TargetSlice
+	}
+	return ""
+}
+
+func (x *RevokeAutomationSliceBindingRequest) GetTargetSliceVersion() int64 {
+	if x != nil {
+		return x.TargetSliceVersion
+	}
+	return 0
+}
+
+func (x *RevokeAutomationSliceBindingRequest) GetCheckoutScopeHash() string {
+	if x != nil {
+		return x.CheckoutScopeHash
+	}
+	return ""
+}
+
+type RevokeAutomationSliceBindingResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RevokedCount  int32                  `protobuf:"varint,1,opt,name=revoked_count,json=revokedCount,proto3" json:"revoked_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeAutomationSliceBindingResponse) Reset() {
+	*x = RevokeAutomationSliceBindingResponse{}
+	mi := &file_proto_core_v1_automation_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeAutomationSliceBindingResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeAutomationSliceBindingResponse) ProtoMessage() {}
+
+func (x *RevokeAutomationSliceBindingResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_automation_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeAutomationSliceBindingResponse.ProtoReflect.Descriptor instead.
+func (*RevokeAutomationSliceBindingResponse) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *RevokeAutomationSliceBindingResponse) GetRevokedCount() int32 {
+	if x != nil {
+		return x.RevokedCount
+	}
+	return 0
+}
+
+type ListAutomationSliceBindingsRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Account        string                 `protobuf:"bytes,1,opt,name=account,proto3" json:"account,omitempty"`
+	AutomationId   string                 `protobuf:"bytes,2,opt,name=automation_id,json=automationId,proto3" json:"automation_id,omitempty"`
+	TargetSlice    string                 `protobuf:"bytes,3,opt,name=target_slice,json=targetSlice,proto3" json:"target_slice,omitempty"`
+	IncludeRevoked bool                   `protobuf:"varint,4,opt,name=include_revoked,json=includeRevoked,proto3" json:"include_revoked,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ListAutomationSliceBindingsRequest) Reset() {
+	*x = ListAutomationSliceBindingsRequest{}
+	mi := &file_proto_core_v1_automation_proto_msgTypes[57]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAutomationSliceBindingsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAutomationSliceBindingsRequest) ProtoMessage() {}
+
+func (x *ListAutomationSliceBindingsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_automation_proto_msgTypes[57]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAutomationSliceBindingsRequest.ProtoReflect.Descriptor instead.
+func (*ListAutomationSliceBindingsRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{57}
+}
+
+func (x *ListAutomationSliceBindingsRequest) GetAccount() string {
+	if x != nil {
+		return x.Account
+	}
+	return ""
+}
+
+func (x *ListAutomationSliceBindingsRequest) GetAutomationId() string {
+	if x != nil {
+		return x.AutomationId
+	}
+	return ""
+}
+
+func (x *ListAutomationSliceBindingsRequest) GetTargetSlice() string {
+	if x != nil {
+		return x.TargetSlice
+	}
+	return ""
+}
+
+func (x *ListAutomationSliceBindingsRequest) GetIncludeRevoked() bool {
+	if x != nil {
+		return x.IncludeRevoked
+	}
+	return false
+}
+
+type ListAutomationSliceBindingsResponse struct {
+	state         protoimpl.MessageState         `protogen:"open.v1"`
+	Grants        []*AutomationSliceBindingGrant `protobuf:"bytes,1,rep,name=grants,proto3" json:"grants,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListAutomationSliceBindingsResponse) Reset() {
+	*x = ListAutomationSliceBindingsResponse{}
+	mi := &file_proto_core_v1_automation_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAutomationSliceBindingsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAutomationSliceBindingsResponse) ProtoMessage() {}
+
+func (x *ListAutomationSliceBindingsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_automation_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAutomationSliceBindingsResponse.ProtoReflect.Descriptor instead.
+func (*ListAutomationSliceBindingsResponse) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *ListAutomationSliceBindingsResponse) GetGrants() []*AutomationSliceBindingGrant {
+	if x != nil {
+		return x.Grants
+	}
+	return nil
+}
+
 var File_proto_core_v1_automation_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_automation_proto_rawDesc = "" +
@@ -4920,7 +5412,7 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"\x06folder\x18\x01 \x01(\tR\x06folder\x12\x12\n" +
 	"\x04file\x18\x02 \x01(\tR\x04file\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x12\x12\n" +
-	"\x04name\x18\x04 \x01(\tR\x04name\"\xbb\f\n" +
+	"\x04name\x18\x04 \x01(\tR\x04name\"\xcc\x0e\n" +
 	"\rAutomationRun\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aaccount\x18\x02 \x01(\tR\aaccount\x12#\n" +
@@ -4973,7 +5465,13 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"is_preview\x18% \x01(\bR\tisPreview\x120\n" +
 	"\x14preview_changeset_id\x18& \x01(\tR\x12previewChangesetId\x12.\n" +
 	"\x13preview_patchset_id\x18' \x01(\tR\x11previewPatchsetId\x12O\n" +
-	"\x0epipeline_steps\x18( \x03(\v2(.gitslice.core.v1.AutomationPipelineStepR\rpipelineSteps\x1a9\n" +
+	"\x0epipeline_steps\x18( \x03(\v2(.gitslice.core.v1.AutomationPipelineStepR\rpipelineSteps\x12&\n" +
+	"\x0ftarget_slice_id\x18) \x01(\tR\rtargetSliceId\x12.\n" +
+	"\x13target_slice_handle\x18* \x01(\tR\x11targetSliceHandle\x120\n" +
+	"\x14target_slice_version\x18+ \x01(\x03R\x12targetSliceVersion\x12+\n" +
+	"\x11checkout_prefixes\x18, \x03(\tR\x10checkoutPrefixes\x12.\n" +
+	"\x13checkout_scope_hash\x18- \x01(\tR\x11checkoutScopeHash\x12(\n" +
+	"\x10pinned_commit_id\x18. \x01(\tR\x0epinnedCommitId\x1a9\n" +
 	"\vInputsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a:\n" +
@@ -5244,7 +5742,44 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"!ListAutomationRunArtifactsRequest\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\"h\n" +
 	"\"ListAutomationRunArtifactsResponse\x12B\n" +
-	"\tartifacts\x18\x01 \x03(\v2$.gitslice.core.v1.AutomationArtifactR\tartifacts2\xe0\b\n" +
+	"\tartifacts\x18\x01 \x03(\v2$.gitslice.core.v1.AutomationArtifactR\tartifacts\"\xe5\x03\n" +
+	"\x1bAutomationSliceBindingGrant\x12\x18\n" +
+	"\aaccount\x18\x01 \x01(\tR\aaccount\x12#\n" +
+	"\rautomation_id\x18\x02 \x01(\tR\fautomationId\x12'\n" +
+	"\x0fdefining_folder\x18\x03 \x01(\tR\x0edefiningFolder\x12&\n" +
+	"\x0ftarget_slice_id\x18\x04 \x01(\tR\rtargetSliceId\x12.\n" +
+	"\x13target_slice_handle\x18\x05 \x01(\tR\x11targetSliceHandle\x120\n" +
+	"\x14target_slice_version\x18\x06 \x01(\x03R\x12targetSliceVersion\x12.\n" +
+	"\x13checkout_scope_hash\x18\a \x01(\tR\x11checkoutScopeHash\x12+\n" +
+	"\x11checkout_prefixes\x18\b \x03(\tR\x10checkoutPrefixes\x12\x1f\n" +
+	"\vapproved_by\x18\t \x01(\tR\n" +
+	"approvedBy\x12\x1f\n" +
+	"\vapproved_at\x18\n" +
+	" \x01(\tR\n" +
+	"approvedAt\x12\x1d\n" +
+	"\n" +
+	"revoked_at\x18\v \x01(\tR\trevokedAt\x12\x16\n" +
+	"\x06active\x18\f \x01(\bR\x06active\"\x9a\x01\n" +
+	"$ApproveAutomationSliceBindingRequest\x12\x18\n" +
+	"\aaccount\x18\x01 \x01(\tR\aaccount\x12#\n" +
+	"\rautomation_id\x18\x02 \x01(\tR\fautomationId\x12!\n" +
+	"\ftarget_slice\x18\x03 \x01(\tR\vtargetSlice\x12\x10\n" +
+	"\x03ref\x18\x04 \x01(\tR\x03ref\"\xe9\x01\n" +
+	"#RevokeAutomationSliceBindingRequest\x12\x18\n" +
+	"\aaccount\x18\x01 \x01(\tR\aaccount\x12#\n" +
+	"\rautomation_id\x18\x02 \x01(\tR\fautomationId\x12!\n" +
+	"\ftarget_slice\x18\x03 \x01(\tR\vtargetSlice\x120\n" +
+	"\x14target_slice_version\x18\x04 \x01(\x03R\x12targetSliceVersion\x12.\n" +
+	"\x13checkout_scope_hash\x18\x05 \x01(\tR\x11checkoutScopeHash\"K\n" +
+	"$RevokeAutomationSliceBindingResponse\x12#\n" +
+	"\rrevoked_count\x18\x01 \x01(\x05R\frevokedCount\"\xaf\x01\n" +
+	"\"ListAutomationSliceBindingsRequest\x12\x18\n" +
+	"\aaccount\x18\x01 \x01(\tR\aaccount\x12#\n" +
+	"\rautomation_id\x18\x02 \x01(\tR\fautomationId\x12!\n" +
+	"\ftarget_slice\x18\x03 \x01(\tR\vtargetSlice\x12'\n" +
+	"\x0finclude_revoked\x18\x04 \x01(\bR\x0eincludeRevoked\"l\n" +
+	"#ListAutomationSliceBindingsResponse\x12E\n" +
+	"\x06grants\x18\x01 \x03(\v2-.gitslice.core.v1.AutomationSliceBindingGrantR\x06grants2\x86\f\n" +
 	"\x11AutomationService\x12c\n" +
 	"\x0fGetFolderPolicy\x12(.gitslice.core.v1.GetFolderPolicyRequest\x1a&.gitslice.core.v1.FolderPolicyResponse\x12f\n" +
 	"\x0fListAutomations\x12(.gitslice.core.v1.ListAutomationsRequest\x1a).gitslice.core.v1.ListAutomationsResponse\x12o\n" +
@@ -5255,7 +5790,10 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"\rRunAutomation\x12&.gitslice.core.v1.RunAutomationRequest\x1a\x1f.gitslice.core.v1.AutomationRun\x12b\n" +
 	"\x12RerunAutomationRun\x12+.gitslice.core.v1.RerunAutomationRunRequest\x1a\x1f.gitslice.core.v1.AutomationRun\x12d\n" +
 	"\x13CancelAutomationRun\x12,.gitslice.core.v1.CancelAutomationRunRequest\x1a\x1f.gitslice.core.v1.AutomationRun\x12\x84\x01\n" +
-	"\x19InspectAutomationTemplate\x122.gitslice.core.v1.InspectAutomationTemplateRequest\x1a3.gitslice.core.v1.InspectAutomationTemplateResponse2\xee\n" +
+	"\x19InspectAutomationTemplate\x122.gitslice.core.v1.InspectAutomationTemplateRequest\x1a3.gitslice.core.v1.InspectAutomationTemplateResponse\x12\x86\x01\n" +
+	"\x1dApproveAutomationSliceBinding\x126.gitslice.core.v1.ApproveAutomationSliceBindingRequest\x1a-.gitslice.core.v1.AutomationSliceBindingGrant\x12\x8d\x01\n" +
+	"\x1cRevokeAutomationSliceBinding\x125.gitslice.core.v1.RevokeAutomationSliceBindingRequest\x1a6.gitslice.core.v1.RevokeAutomationSliceBindingResponse\x12\x8a\x01\n" +
+	"\x1bListAutomationSliceBindings\x124.gitslice.core.v1.ListAutomationSliceBindingsRequest\x1a5.gitslice.core.v1.ListAutomationSliceBindingsResponse2\xee\n" +
 	"\n" +
 	"\x14AutomationRunService\x12e\n" +
 	"\bStartRun\x12+.gitslice.core.v1.StartAutomationRunRequest\x1a,.gitslice.core.v1.StartAutomationRunResponse\x12j\n" +
@@ -5285,98 +5823,104 @@ func file_proto_core_v1_automation_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_automation_proto_rawDescData
 }
 
-var file_proto_core_v1_automation_proto_msgTypes = make([]protoimpl.MessageInfo, 64)
+var file_proto_core_v1_automation_proto_msgTypes = make([]protoimpl.MessageInfo, 70)
 var file_proto_core_v1_automation_proto_goTypes = []any{
-	(*AutomationInputSpec)(nil),                // 0: gitslice.core.v1.AutomationInputSpec
-	(*AutomationManualPolicy)(nil),             // 1: gitslice.core.v1.AutomationManualPolicy
-	(*AutomationBashAction)(nil),               // 2: gitslice.core.v1.AutomationBashAction
-	(*AutomationEventFilter)(nil),              // 3: gitslice.core.v1.AutomationEventFilter
-	(*AutomationScheduleInfo)(nil),             // 4: gitslice.core.v1.AutomationScheduleInfo
-	(*AutomationRunSummary)(nil),               // 5: gitslice.core.v1.AutomationRunSummary
-	(*AutomationDefinition)(nil),               // 6: gitslice.core.v1.AutomationDefinition
-	(*AutomationAgentAction)(nil),              // 7: gitslice.core.v1.AutomationAgentAction
-	(*AutomationUsesAction)(nil),               // 8: gitslice.core.v1.AutomationUsesAction
-	(*AutomationStepDefinition)(nil),           // 9: gitslice.core.v1.AutomationStepDefinition
-	(*AutomationPipelineStep)(nil),             // 10: gitslice.core.v1.AutomationPipelineStep
-	(*AutomationFileProblem)(nil),              // 11: gitslice.core.v1.AutomationFileProblem
-	(*AutomationRun)(nil),                      // 12: gitslice.core.v1.AutomationRun
-	(*ListAutomationsRequest)(nil),             // 13: gitslice.core.v1.ListAutomationsRequest
-	(*GetFolderPolicyRequest)(nil),             // 14: gitslice.core.v1.GetFolderPolicyRequest
-	(*FolderOwnerRule)(nil),                    // 15: gitslice.core.v1.FolderOwnerRule
-	(*FolderCheckDefinition)(nil),              // 16: gitslice.core.v1.FolderCheckDefinition
-	(*FolderSecretEntry)(nil),                  // 17: gitslice.core.v1.FolderSecretEntry
-	(*FolderPolicyProblem)(nil),                // 18: gitslice.core.v1.FolderPolicyProblem
-	(*FolderPolicyResponse)(nil),               // 19: gitslice.core.v1.FolderPolicyResponse
-	(*ListAutomationsResponse)(nil),            // 20: gitslice.core.v1.ListAutomationsResponse
-	(*ListAutomationRunsRequest)(nil),          // 21: gitslice.core.v1.ListAutomationRunsRequest
-	(*ListAutomationRunsResponse)(nil),         // 22: gitslice.core.v1.ListAutomationRunsResponse
-	(*GetAutomationRunRequest)(nil),            // 23: gitslice.core.v1.GetAutomationRunRequest
-	(*ListAutomationRunLogsRequest)(nil),       // 24: gitslice.core.v1.ListAutomationRunLogsRequest
-	(*AutomationRunLog)(nil),                   // 25: gitslice.core.v1.AutomationRunLog
-	(*ListAutomationRunLogsResponse)(nil),      // 26: gitslice.core.v1.ListAutomationRunLogsResponse
-	(*RunAutomationRequest)(nil),               // 27: gitslice.core.v1.RunAutomationRequest
-	(*RerunAutomationRunRequest)(nil),          // 28: gitslice.core.v1.RerunAutomationRunRequest
-	(*CancelAutomationRunRequest)(nil),         // 29: gitslice.core.v1.CancelAutomationRunRequest
-	(*StartAutomationRunRequest)(nil),          // 30: gitslice.core.v1.StartAutomationRunRequest
-	(*StartAutomationRunResponse)(nil),         // 31: gitslice.core.v1.StartAutomationRunResponse
-	(*AutomationRunTokenRequest)(nil),          // 32: gitslice.core.v1.AutomationRunTokenRequest
-	(*FinishAutomationRunRequest)(nil),         // 33: gitslice.core.v1.FinishAutomationRunRequest
-	(*AutomationRunLogLine)(nil),               // 34: gitslice.core.v1.AutomationRunLogLine
-	(*AppendAutomationRunLogRequest)(nil),      // 35: gitslice.core.v1.AppendAutomationRunLogRequest
-	(*AutomationRunState)(nil),                 // 36: gitslice.core.v1.AutomationRunState
-	(*SetAutomationRunDetailsUrlRequest)(nil),  // 37: gitslice.core.v1.SetAutomationRunDetailsUrlRequest
-	(*SetAutomationRunOutputRequest)(nil),      // 38: gitslice.core.v1.SetAutomationRunOutputRequest
-	(*InspectAutomationTemplateRequest)(nil),   // 39: gitslice.core.v1.InspectAutomationTemplateRequest
-	(*InspectAutomationTemplateResponse)(nil),  // 40: gitslice.core.v1.InspectAutomationTemplateResponse
-	(*SetAutomationRunStateRequest)(nil),       // 41: gitslice.core.v1.SetAutomationRunStateRequest
-	(*CreateAutomationCheckRequest)(nil),       // 42: gitslice.core.v1.CreateAutomationCheckRequest
-	(*UpdateAutomationCheckRequest)(nil),       // 43: gitslice.core.v1.UpdateAutomationCheckRequest
-	(*AutomationReadFileRequest)(nil),          // 44: gitslice.core.v1.AutomationReadFileRequest
-	(*AutomationReadFileResponse)(nil),         // 45: gitslice.core.v1.AutomationReadFileResponse
-	(*AutomationListDirectoryRequest)(nil),     // 46: gitslice.core.v1.AutomationListDirectoryRequest
-	(*AutomationDirectoryEntry)(nil),           // 47: gitslice.core.v1.AutomationDirectoryEntry
-	(*AutomationListDirectoryResponse)(nil),    // 48: gitslice.core.v1.AutomationListDirectoryResponse
-	(*AutomationDiffChangesetRequest)(nil),     // 49: gitslice.core.v1.AutomationDiffChangesetRequest
-	(*AutomationArtifact)(nil),                 // 50: gitslice.core.v1.AutomationArtifact
-	(*ListAutomationRunArtifactsRequest)(nil),  // 51: gitslice.core.v1.ListAutomationRunArtifactsRequest
-	(*ListAutomationRunArtifactsResponse)(nil), // 52: gitslice.core.v1.ListAutomationRunArtifactsResponse
-	nil,                           // 53: gitslice.core.v1.AutomationBashAction.EnvEntry
-	nil,                           // 54: gitslice.core.v1.AutomationDefinition.SecretBindingsEntry
-	nil,                           // 55: gitslice.core.v1.AutomationAgentAction.EnvEntry
-	nil,                           // 56: gitslice.core.v1.AutomationUsesAction.WithEntry
-	nil,                           // 57: gitslice.core.v1.AutomationRun.InputsEntry
-	nil,                           // 58: gitslice.core.v1.AutomationRun.OutputsEntry
-	nil,                           // 59: gitslice.core.v1.RunAutomationRequest.InputsEntry
-	nil,                           // 60: gitslice.core.v1.StartAutomationRunResponse.ModulesEntry
-	nil,                           // 61: gitslice.core.v1.StartAutomationRunResponse.SecretsEntry
-	nil,                           // 62: gitslice.core.v1.StartAutomationRunResponse.BashEnvEntry
-	nil,                           // 63: gitslice.core.v1.StartAutomationRunResponse.InputsEntry
-	(*RunMetrics)(nil),            // 64: gitslice.core.v1.RunMetrics
-	(*CheckAnnotation)(nil),       // 65: gitslice.core.v1.CheckAnnotation
-	(*Empty)(nil),                 // 66: gitslice.core.v1.Empty
-	(*CheckRun)(nil),              // 67: gitslice.core.v1.CheckRun
-	(*Changeset)(nil),             // 68: gitslice.core.v1.Changeset
-	(*DiffChangesetResponse)(nil), // 69: gitslice.core.v1.DiffChangesetResponse
+	(*AutomationInputSpec)(nil),                  // 0: gitslice.core.v1.AutomationInputSpec
+	(*AutomationManualPolicy)(nil),               // 1: gitslice.core.v1.AutomationManualPolicy
+	(*AutomationBashAction)(nil),                 // 2: gitslice.core.v1.AutomationBashAction
+	(*AutomationEventFilter)(nil),                // 3: gitslice.core.v1.AutomationEventFilter
+	(*AutomationScheduleInfo)(nil),               // 4: gitslice.core.v1.AutomationScheduleInfo
+	(*AutomationRunSummary)(nil),                 // 5: gitslice.core.v1.AutomationRunSummary
+	(*AutomationDefinition)(nil),                 // 6: gitslice.core.v1.AutomationDefinition
+	(*AutomationAgentAction)(nil),                // 7: gitslice.core.v1.AutomationAgentAction
+	(*AutomationUsesAction)(nil),                 // 8: gitslice.core.v1.AutomationUsesAction
+	(*AutomationStepDefinition)(nil),             // 9: gitslice.core.v1.AutomationStepDefinition
+	(*AutomationPipelineStep)(nil),               // 10: gitslice.core.v1.AutomationPipelineStep
+	(*AutomationFileProblem)(nil),                // 11: gitslice.core.v1.AutomationFileProblem
+	(*AutomationRun)(nil),                        // 12: gitslice.core.v1.AutomationRun
+	(*ListAutomationsRequest)(nil),               // 13: gitslice.core.v1.ListAutomationsRequest
+	(*GetFolderPolicyRequest)(nil),               // 14: gitslice.core.v1.GetFolderPolicyRequest
+	(*FolderOwnerRule)(nil),                      // 15: gitslice.core.v1.FolderOwnerRule
+	(*FolderCheckDefinition)(nil),                // 16: gitslice.core.v1.FolderCheckDefinition
+	(*FolderSecretEntry)(nil),                    // 17: gitslice.core.v1.FolderSecretEntry
+	(*FolderPolicyProblem)(nil),                  // 18: gitslice.core.v1.FolderPolicyProblem
+	(*FolderPolicyResponse)(nil),                 // 19: gitslice.core.v1.FolderPolicyResponse
+	(*ListAutomationsResponse)(nil),              // 20: gitslice.core.v1.ListAutomationsResponse
+	(*ListAutomationRunsRequest)(nil),            // 21: gitslice.core.v1.ListAutomationRunsRequest
+	(*ListAutomationRunsResponse)(nil),           // 22: gitslice.core.v1.ListAutomationRunsResponse
+	(*GetAutomationRunRequest)(nil),              // 23: gitslice.core.v1.GetAutomationRunRequest
+	(*ListAutomationRunLogsRequest)(nil),         // 24: gitslice.core.v1.ListAutomationRunLogsRequest
+	(*AutomationRunLog)(nil),                     // 25: gitslice.core.v1.AutomationRunLog
+	(*ListAutomationRunLogsResponse)(nil),        // 26: gitslice.core.v1.ListAutomationRunLogsResponse
+	(*RunAutomationRequest)(nil),                 // 27: gitslice.core.v1.RunAutomationRequest
+	(*RerunAutomationRunRequest)(nil),            // 28: gitslice.core.v1.RerunAutomationRunRequest
+	(*CancelAutomationRunRequest)(nil),           // 29: gitslice.core.v1.CancelAutomationRunRequest
+	(*StartAutomationRunRequest)(nil),            // 30: gitslice.core.v1.StartAutomationRunRequest
+	(*StartAutomationRunResponse)(nil),           // 31: gitslice.core.v1.StartAutomationRunResponse
+	(*AutomationRunTokenRequest)(nil),            // 32: gitslice.core.v1.AutomationRunTokenRequest
+	(*FinishAutomationRunRequest)(nil),           // 33: gitslice.core.v1.FinishAutomationRunRequest
+	(*AutomationRunLogLine)(nil),                 // 34: gitslice.core.v1.AutomationRunLogLine
+	(*AppendAutomationRunLogRequest)(nil),        // 35: gitslice.core.v1.AppendAutomationRunLogRequest
+	(*AutomationRunState)(nil),                   // 36: gitslice.core.v1.AutomationRunState
+	(*SetAutomationRunDetailsUrlRequest)(nil),    // 37: gitslice.core.v1.SetAutomationRunDetailsUrlRequest
+	(*SetAutomationRunOutputRequest)(nil),        // 38: gitslice.core.v1.SetAutomationRunOutputRequest
+	(*InspectAutomationTemplateRequest)(nil),     // 39: gitslice.core.v1.InspectAutomationTemplateRequest
+	(*InspectAutomationTemplateResponse)(nil),    // 40: gitslice.core.v1.InspectAutomationTemplateResponse
+	(*SetAutomationRunStateRequest)(nil),         // 41: gitslice.core.v1.SetAutomationRunStateRequest
+	(*CreateAutomationCheckRequest)(nil),         // 42: gitslice.core.v1.CreateAutomationCheckRequest
+	(*UpdateAutomationCheckRequest)(nil),         // 43: gitslice.core.v1.UpdateAutomationCheckRequest
+	(*AutomationReadFileRequest)(nil),            // 44: gitslice.core.v1.AutomationReadFileRequest
+	(*AutomationReadFileResponse)(nil),           // 45: gitslice.core.v1.AutomationReadFileResponse
+	(*AutomationListDirectoryRequest)(nil),       // 46: gitslice.core.v1.AutomationListDirectoryRequest
+	(*AutomationDirectoryEntry)(nil),             // 47: gitslice.core.v1.AutomationDirectoryEntry
+	(*AutomationListDirectoryResponse)(nil),      // 48: gitslice.core.v1.AutomationListDirectoryResponse
+	(*AutomationDiffChangesetRequest)(nil),       // 49: gitslice.core.v1.AutomationDiffChangesetRequest
+	(*AutomationArtifact)(nil),                   // 50: gitslice.core.v1.AutomationArtifact
+	(*ListAutomationRunArtifactsRequest)(nil),    // 51: gitslice.core.v1.ListAutomationRunArtifactsRequest
+	(*ListAutomationRunArtifactsResponse)(nil),   // 52: gitslice.core.v1.ListAutomationRunArtifactsResponse
+	(*AutomationSliceBindingGrant)(nil),          // 53: gitslice.core.v1.AutomationSliceBindingGrant
+	(*ApproveAutomationSliceBindingRequest)(nil), // 54: gitslice.core.v1.ApproveAutomationSliceBindingRequest
+	(*RevokeAutomationSliceBindingRequest)(nil),  // 55: gitslice.core.v1.RevokeAutomationSliceBindingRequest
+	(*RevokeAutomationSliceBindingResponse)(nil), // 56: gitslice.core.v1.RevokeAutomationSliceBindingResponse
+	(*ListAutomationSliceBindingsRequest)(nil),   // 57: gitslice.core.v1.ListAutomationSliceBindingsRequest
+	(*ListAutomationSliceBindingsResponse)(nil),  // 58: gitslice.core.v1.ListAutomationSliceBindingsResponse
+	nil,                           // 59: gitslice.core.v1.AutomationBashAction.EnvEntry
+	nil,                           // 60: gitslice.core.v1.AutomationDefinition.SecretBindingsEntry
+	nil,                           // 61: gitslice.core.v1.AutomationAgentAction.EnvEntry
+	nil,                           // 62: gitslice.core.v1.AutomationUsesAction.WithEntry
+	nil,                           // 63: gitslice.core.v1.AutomationRun.InputsEntry
+	nil,                           // 64: gitslice.core.v1.AutomationRun.OutputsEntry
+	nil,                           // 65: gitslice.core.v1.RunAutomationRequest.InputsEntry
+	nil,                           // 66: gitslice.core.v1.StartAutomationRunResponse.ModulesEntry
+	nil,                           // 67: gitslice.core.v1.StartAutomationRunResponse.SecretsEntry
+	nil,                           // 68: gitslice.core.v1.StartAutomationRunResponse.BashEnvEntry
+	nil,                           // 69: gitslice.core.v1.StartAutomationRunResponse.InputsEntry
+	(*RunMetrics)(nil),            // 70: gitslice.core.v1.RunMetrics
+	(*CheckAnnotation)(nil),       // 71: gitslice.core.v1.CheckAnnotation
+	(*Empty)(nil),                 // 72: gitslice.core.v1.Empty
+	(*CheckRun)(nil),              // 73: gitslice.core.v1.CheckRun
+	(*Changeset)(nil),             // 74: gitslice.core.v1.Changeset
+	(*DiffChangesetResponse)(nil), // 75: gitslice.core.v1.DiffChangesetResponse
 }
 var file_proto_core_v1_automation_proto_depIdxs = []int32{
-	53, // 0: gitslice.core.v1.AutomationBashAction.env:type_name -> gitslice.core.v1.AutomationBashAction.EnvEntry
+	59, // 0: gitslice.core.v1.AutomationBashAction.env:type_name -> gitslice.core.v1.AutomationBashAction.EnvEntry
 	0,  // 1: gitslice.core.v1.AutomationDefinition.inputs:type_name -> gitslice.core.v1.AutomationInputSpec
 	1,  // 2: gitslice.core.v1.AutomationDefinition.manual:type_name -> gitslice.core.v1.AutomationManualPolicy
 	2,  // 3: gitslice.core.v1.AutomationDefinition.bash:type_name -> gitslice.core.v1.AutomationBashAction
 	8,  // 4: gitslice.core.v1.AutomationDefinition.uses:type_name -> gitslice.core.v1.AutomationUsesAction
 	9,  // 5: gitslice.core.v1.AutomationDefinition.steps:type_name -> gitslice.core.v1.AutomationStepDefinition
-	54, // 6: gitslice.core.v1.AutomationDefinition.secret_bindings:type_name -> gitslice.core.v1.AutomationDefinition.SecretBindingsEntry
+	60, // 6: gitslice.core.v1.AutomationDefinition.secret_bindings:type_name -> gitslice.core.v1.AutomationDefinition.SecretBindingsEntry
 	7,  // 7: gitslice.core.v1.AutomationDefinition.agent:type_name -> gitslice.core.v1.AutomationAgentAction
 	3,  // 8: gitslice.core.v1.AutomationDefinition.filter:type_name -> gitslice.core.v1.AutomationEventFilter
 	4,  // 9: gitslice.core.v1.AutomationDefinition.schedule:type_name -> gitslice.core.v1.AutomationScheduleInfo
 	5,  // 10: gitslice.core.v1.AutomationDefinition.last_run:type_name -> gitslice.core.v1.AutomationRunSummary
-	55, // 11: gitslice.core.v1.AutomationAgentAction.env:type_name -> gitslice.core.v1.AutomationAgentAction.EnvEntry
-	56, // 12: gitslice.core.v1.AutomationUsesAction.with:type_name -> gitslice.core.v1.AutomationUsesAction.WithEntry
+	61, // 11: gitslice.core.v1.AutomationAgentAction.env:type_name -> gitslice.core.v1.AutomationAgentAction.EnvEntry
+	62, // 12: gitslice.core.v1.AutomationUsesAction.with:type_name -> gitslice.core.v1.AutomationUsesAction.WithEntry
 	8,  // 13: gitslice.core.v1.AutomationStepDefinition.uses:type_name -> gitslice.core.v1.AutomationUsesAction
 	2,  // 14: gitslice.core.v1.AutomationStepDefinition.bash:type_name -> gitslice.core.v1.AutomationBashAction
-	57, // 15: gitslice.core.v1.AutomationRun.inputs:type_name -> gitslice.core.v1.AutomationRun.InputsEntry
-	58, // 16: gitslice.core.v1.AutomationRun.outputs:type_name -> gitslice.core.v1.AutomationRun.OutputsEntry
-	64, // 17: gitslice.core.v1.AutomationRun.metrics:type_name -> gitslice.core.v1.RunMetrics
+	63, // 15: gitslice.core.v1.AutomationRun.inputs:type_name -> gitslice.core.v1.AutomationRun.InputsEntry
+	64, // 16: gitslice.core.v1.AutomationRun.outputs:type_name -> gitslice.core.v1.AutomationRun.OutputsEntry
+	70, // 17: gitslice.core.v1.AutomationRun.metrics:type_name -> gitslice.core.v1.RunMetrics
 	10, // 18: gitslice.core.v1.AutomationRun.pipeline_steps:type_name -> gitslice.core.v1.AutomationPipelineStep
 	15, // 19: gitslice.core.v1.FolderPolicyResponse.owner_rules:type_name -> gitslice.core.v1.FolderOwnerRule
 	16, // 20: gitslice.core.v1.FolderPolicyResponse.checks:type_name -> gitslice.core.v1.FolderCheckDefinition
@@ -5387,72 +5931,79 @@ var file_proto_core_v1_automation_proto_depIdxs = []int32{
 	11, // 25: gitslice.core.v1.ListAutomationsResponse.problems:type_name -> gitslice.core.v1.AutomationFileProblem
 	12, // 26: gitslice.core.v1.ListAutomationRunsResponse.runs:type_name -> gitslice.core.v1.AutomationRun
 	25, // 27: gitslice.core.v1.ListAutomationRunLogsResponse.logs:type_name -> gitslice.core.v1.AutomationRunLog
-	59, // 28: gitslice.core.v1.RunAutomationRequest.inputs:type_name -> gitslice.core.v1.RunAutomationRequest.InputsEntry
+	65, // 28: gitslice.core.v1.RunAutomationRequest.inputs:type_name -> gitslice.core.v1.RunAutomationRequest.InputsEntry
 	12, // 29: gitslice.core.v1.StartAutomationRunResponse.run:type_name -> gitslice.core.v1.AutomationRun
-	60, // 30: gitslice.core.v1.StartAutomationRunResponse.modules:type_name -> gitslice.core.v1.StartAutomationRunResponse.ModulesEntry
-	61, // 31: gitslice.core.v1.StartAutomationRunResponse.secrets:type_name -> gitslice.core.v1.StartAutomationRunResponse.SecretsEntry
-	62, // 32: gitslice.core.v1.StartAutomationRunResponse.bash_env:type_name -> gitslice.core.v1.StartAutomationRunResponse.BashEnvEntry
-	63, // 33: gitslice.core.v1.StartAutomationRunResponse.inputs:type_name -> gitslice.core.v1.StartAutomationRunResponse.InputsEntry
-	64, // 34: gitslice.core.v1.FinishAutomationRunRequest.metrics:type_name -> gitslice.core.v1.RunMetrics
+	66, // 30: gitslice.core.v1.StartAutomationRunResponse.modules:type_name -> gitslice.core.v1.StartAutomationRunResponse.ModulesEntry
+	67, // 31: gitslice.core.v1.StartAutomationRunResponse.secrets:type_name -> gitslice.core.v1.StartAutomationRunResponse.SecretsEntry
+	68, // 32: gitslice.core.v1.StartAutomationRunResponse.bash_env:type_name -> gitslice.core.v1.StartAutomationRunResponse.BashEnvEntry
+	69, // 33: gitslice.core.v1.StartAutomationRunResponse.inputs:type_name -> gitslice.core.v1.StartAutomationRunResponse.InputsEntry
+	70, // 34: gitslice.core.v1.FinishAutomationRunRequest.metrics:type_name -> gitslice.core.v1.RunMetrics
 	34, // 35: gitslice.core.v1.AppendAutomationRunLogRequest.lines:type_name -> gitslice.core.v1.AutomationRunLogLine
 	6,  // 36: gitslice.core.v1.InspectAutomationTemplateResponse.template:type_name -> gitslice.core.v1.AutomationDefinition
-	65, // 37: gitslice.core.v1.CreateAutomationCheckRequest.annotations:type_name -> gitslice.core.v1.CheckAnnotation
-	65, // 38: gitslice.core.v1.UpdateAutomationCheckRequest.annotations:type_name -> gitslice.core.v1.CheckAnnotation
+	71, // 37: gitslice.core.v1.CreateAutomationCheckRequest.annotations:type_name -> gitslice.core.v1.CheckAnnotation
+	71, // 38: gitslice.core.v1.UpdateAutomationCheckRequest.annotations:type_name -> gitslice.core.v1.CheckAnnotation
 	47, // 39: gitslice.core.v1.AutomationListDirectoryResponse.entries:type_name -> gitslice.core.v1.AutomationDirectoryEntry
 	50, // 40: gitslice.core.v1.ListAutomationRunArtifactsResponse.artifacts:type_name -> gitslice.core.v1.AutomationArtifact
-	14, // 41: gitslice.core.v1.AutomationService.GetFolderPolicy:input_type -> gitslice.core.v1.GetFolderPolicyRequest
-	13, // 42: gitslice.core.v1.AutomationService.ListAutomations:input_type -> gitslice.core.v1.ListAutomationsRequest
-	21, // 43: gitslice.core.v1.AutomationService.ListAutomationRuns:input_type -> gitslice.core.v1.ListAutomationRunsRequest
-	23, // 44: gitslice.core.v1.AutomationService.GetAutomationRun:input_type -> gitslice.core.v1.GetAutomationRunRequest
-	24, // 45: gitslice.core.v1.AutomationService.ListAutomationRunLogs:input_type -> gitslice.core.v1.ListAutomationRunLogsRequest
-	51, // 46: gitslice.core.v1.AutomationService.ListAutomationRunArtifacts:input_type -> gitslice.core.v1.ListAutomationRunArtifactsRequest
-	27, // 47: gitslice.core.v1.AutomationService.RunAutomation:input_type -> gitslice.core.v1.RunAutomationRequest
-	28, // 48: gitslice.core.v1.AutomationService.RerunAutomationRun:input_type -> gitslice.core.v1.RerunAutomationRunRequest
-	29, // 49: gitslice.core.v1.AutomationService.CancelAutomationRun:input_type -> gitslice.core.v1.CancelAutomationRunRequest
-	39, // 50: gitslice.core.v1.AutomationService.InspectAutomationTemplate:input_type -> gitslice.core.v1.InspectAutomationTemplateRequest
-	30, // 51: gitslice.core.v1.AutomationRunService.StartRun:input_type -> gitslice.core.v1.StartAutomationRunRequest
-	30, // 52: gitslice.core.v1.AutomationRunService.StartCallback:input_type -> gitslice.core.v1.StartAutomationRunRequest
-	33, // 53: gitslice.core.v1.AutomationRunService.FinishRun:input_type -> gitslice.core.v1.FinishAutomationRunRequest
-	35, // 54: gitslice.core.v1.AutomationRunService.AppendRunLog:input_type -> gitslice.core.v1.AppendAutomationRunLogRequest
-	32, // 55: gitslice.core.v1.AutomationRunService.GetRunState:input_type -> gitslice.core.v1.AutomationRunTokenRequest
-	41, // 56: gitslice.core.v1.AutomationRunService.SetRunState:input_type -> gitslice.core.v1.SetAutomationRunStateRequest
-	37, // 57: gitslice.core.v1.AutomationRunService.SetRunDetailsUrl:input_type -> gitslice.core.v1.SetAutomationRunDetailsUrlRequest
-	38, // 58: gitslice.core.v1.AutomationRunService.SetRunOutput:input_type -> gitslice.core.v1.SetAutomationRunOutputRequest
-	42, // 59: gitslice.core.v1.AutomationRunService.CreateCheck:input_type -> gitslice.core.v1.CreateAutomationCheckRequest
-	43, // 60: gitslice.core.v1.AutomationRunService.UpdateCheck:input_type -> gitslice.core.v1.UpdateAutomationCheckRequest
-	44, // 61: gitslice.core.v1.AutomationRunService.ReadFile:input_type -> gitslice.core.v1.AutomationReadFileRequest
-	46, // 62: gitslice.core.v1.AutomationRunService.ListDirectory:input_type -> gitslice.core.v1.AutomationListDirectoryRequest
-	32, // 63: gitslice.core.v1.AutomationRunService.GetChangeset:input_type -> gitslice.core.v1.AutomationRunTokenRequest
-	49, // 64: gitslice.core.v1.AutomationRunService.DiffChangeset:input_type -> gitslice.core.v1.AutomationDiffChangesetRequest
-	19, // 65: gitslice.core.v1.AutomationService.GetFolderPolicy:output_type -> gitslice.core.v1.FolderPolicyResponse
-	20, // 66: gitslice.core.v1.AutomationService.ListAutomations:output_type -> gitslice.core.v1.ListAutomationsResponse
-	22, // 67: gitslice.core.v1.AutomationService.ListAutomationRuns:output_type -> gitslice.core.v1.ListAutomationRunsResponse
-	12, // 68: gitslice.core.v1.AutomationService.GetAutomationRun:output_type -> gitslice.core.v1.AutomationRun
-	26, // 69: gitslice.core.v1.AutomationService.ListAutomationRunLogs:output_type -> gitslice.core.v1.ListAutomationRunLogsResponse
-	52, // 70: gitslice.core.v1.AutomationService.ListAutomationRunArtifacts:output_type -> gitslice.core.v1.ListAutomationRunArtifactsResponse
-	12, // 71: gitslice.core.v1.AutomationService.RunAutomation:output_type -> gitslice.core.v1.AutomationRun
-	12, // 72: gitslice.core.v1.AutomationService.RerunAutomationRun:output_type -> gitslice.core.v1.AutomationRun
-	12, // 73: gitslice.core.v1.AutomationService.CancelAutomationRun:output_type -> gitslice.core.v1.AutomationRun
-	40, // 74: gitslice.core.v1.AutomationService.InspectAutomationTemplate:output_type -> gitslice.core.v1.InspectAutomationTemplateResponse
-	31, // 75: gitslice.core.v1.AutomationRunService.StartRun:output_type -> gitslice.core.v1.StartAutomationRunResponse
-	31, // 76: gitslice.core.v1.AutomationRunService.StartCallback:output_type -> gitslice.core.v1.StartAutomationRunResponse
-	12, // 77: gitslice.core.v1.AutomationRunService.FinishRun:output_type -> gitslice.core.v1.AutomationRun
-	66, // 78: gitslice.core.v1.AutomationRunService.AppendRunLog:output_type -> gitslice.core.v1.Empty
-	36, // 79: gitslice.core.v1.AutomationRunService.GetRunState:output_type -> gitslice.core.v1.AutomationRunState
-	66, // 80: gitslice.core.v1.AutomationRunService.SetRunState:output_type -> gitslice.core.v1.Empty
-	66, // 81: gitslice.core.v1.AutomationRunService.SetRunDetailsUrl:output_type -> gitslice.core.v1.Empty
-	66, // 82: gitslice.core.v1.AutomationRunService.SetRunOutput:output_type -> gitslice.core.v1.Empty
-	67, // 83: gitslice.core.v1.AutomationRunService.CreateCheck:output_type -> gitslice.core.v1.CheckRun
-	67, // 84: gitslice.core.v1.AutomationRunService.UpdateCheck:output_type -> gitslice.core.v1.CheckRun
-	45, // 85: gitslice.core.v1.AutomationRunService.ReadFile:output_type -> gitslice.core.v1.AutomationReadFileResponse
-	48, // 86: gitslice.core.v1.AutomationRunService.ListDirectory:output_type -> gitslice.core.v1.AutomationListDirectoryResponse
-	68, // 87: gitslice.core.v1.AutomationRunService.GetChangeset:output_type -> gitslice.core.v1.Changeset
-	69, // 88: gitslice.core.v1.AutomationRunService.DiffChangeset:output_type -> gitslice.core.v1.DiffChangesetResponse
-	65, // [65:89] is the sub-list for method output_type
-	41, // [41:65] is the sub-list for method input_type
-	41, // [41:41] is the sub-list for extension type_name
-	41, // [41:41] is the sub-list for extension extendee
-	0,  // [0:41] is the sub-list for field type_name
+	53, // 41: gitslice.core.v1.ListAutomationSliceBindingsResponse.grants:type_name -> gitslice.core.v1.AutomationSliceBindingGrant
+	14, // 42: gitslice.core.v1.AutomationService.GetFolderPolicy:input_type -> gitslice.core.v1.GetFolderPolicyRequest
+	13, // 43: gitslice.core.v1.AutomationService.ListAutomations:input_type -> gitslice.core.v1.ListAutomationsRequest
+	21, // 44: gitslice.core.v1.AutomationService.ListAutomationRuns:input_type -> gitslice.core.v1.ListAutomationRunsRequest
+	23, // 45: gitslice.core.v1.AutomationService.GetAutomationRun:input_type -> gitslice.core.v1.GetAutomationRunRequest
+	24, // 46: gitslice.core.v1.AutomationService.ListAutomationRunLogs:input_type -> gitslice.core.v1.ListAutomationRunLogsRequest
+	51, // 47: gitslice.core.v1.AutomationService.ListAutomationRunArtifacts:input_type -> gitslice.core.v1.ListAutomationRunArtifactsRequest
+	27, // 48: gitslice.core.v1.AutomationService.RunAutomation:input_type -> gitslice.core.v1.RunAutomationRequest
+	28, // 49: gitslice.core.v1.AutomationService.RerunAutomationRun:input_type -> gitslice.core.v1.RerunAutomationRunRequest
+	29, // 50: gitslice.core.v1.AutomationService.CancelAutomationRun:input_type -> gitslice.core.v1.CancelAutomationRunRequest
+	39, // 51: gitslice.core.v1.AutomationService.InspectAutomationTemplate:input_type -> gitslice.core.v1.InspectAutomationTemplateRequest
+	54, // 52: gitslice.core.v1.AutomationService.ApproveAutomationSliceBinding:input_type -> gitslice.core.v1.ApproveAutomationSliceBindingRequest
+	55, // 53: gitslice.core.v1.AutomationService.RevokeAutomationSliceBinding:input_type -> gitslice.core.v1.RevokeAutomationSliceBindingRequest
+	57, // 54: gitslice.core.v1.AutomationService.ListAutomationSliceBindings:input_type -> gitslice.core.v1.ListAutomationSliceBindingsRequest
+	30, // 55: gitslice.core.v1.AutomationRunService.StartRun:input_type -> gitslice.core.v1.StartAutomationRunRequest
+	30, // 56: gitslice.core.v1.AutomationRunService.StartCallback:input_type -> gitslice.core.v1.StartAutomationRunRequest
+	33, // 57: gitslice.core.v1.AutomationRunService.FinishRun:input_type -> gitslice.core.v1.FinishAutomationRunRequest
+	35, // 58: gitslice.core.v1.AutomationRunService.AppendRunLog:input_type -> gitslice.core.v1.AppendAutomationRunLogRequest
+	32, // 59: gitslice.core.v1.AutomationRunService.GetRunState:input_type -> gitslice.core.v1.AutomationRunTokenRequest
+	41, // 60: gitslice.core.v1.AutomationRunService.SetRunState:input_type -> gitslice.core.v1.SetAutomationRunStateRequest
+	37, // 61: gitslice.core.v1.AutomationRunService.SetRunDetailsUrl:input_type -> gitslice.core.v1.SetAutomationRunDetailsUrlRequest
+	38, // 62: gitslice.core.v1.AutomationRunService.SetRunOutput:input_type -> gitslice.core.v1.SetAutomationRunOutputRequest
+	42, // 63: gitslice.core.v1.AutomationRunService.CreateCheck:input_type -> gitslice.core.v1.CreateAutomationCheckRequest
+	43, // 64: gitslice.core.v1.AutomationRunService.UpdateCheck:input_type -> gitslice.core.v1.UpdateAutomationCheckRequest
+	44, // 65: gitslice.core.v1.AutomationRunService.ReadFile:input_type -> gitslice.core.v1.AutomationReadFileRequest
+	46, // 66: gitslice.core.v1.AutomationRunService.ListDirectory:input_type -> gitslice.core.v1.AutomationListDirectoryRequest
+	32, // 67: gitslice.core.v1.AutomationRunService.GetChangeset:input_type -> gitslice.core.v1.AutomationRunTokenRequest
+	49, // 68: gitslice.core.v1.AutomationRunService.DiffChangeset:input_type -> gitslice.core.v1.AutomationDiffChangesetRequest
+	19, // 69: gitslice.core.v1.AutomationService.GetFolderPolicy:output_type -> gitslice.core.v1.FolderPolicyResponse
+	20, // 70: gitslice.core.v1.AutomationService.ListAutomations:output_type -> gitslice.core.v1.ListAutomationsResponse
+	22, // 71: gitslice.core.v1.AutomationService.ListAutomationRuns:output_type -> gitslice.core.v1.ListAutomationRunsResponse
+	12, // 72: gitslice.core.v1.AutomationService.GetAutomationRun:output_type -> gitslice.core.v1.AutomationRun
+	26, // 73: gitslice.core.v1.AutomationService.ListAutomationRunLogs:output_type -> gitslice.core.v1.ListAutomationRunLogsResponse
+	52, // 74: gitslice.core.v1.AutomationService.ListAutomationRunArtifacts:output_type -> gitslice.core.v1.ListAutomationRunArtifactsResponse
+	12, // 75: gitslice.core.v1.AutomationService.RunAutomation:output_type -> gitslice.core.v1.AutomationRun
+	12, // 76: gitslice.core.v1.AutomationService.RerunAutomationRun:output_type -> gitslice.core.v1.AutomationRun
+	12, // 77: gitslice.core.v1.AutomationService.CancelAutomationRun:output_type -> gitslice.core.v1.AutomationRun
+	40, // 78: gitslice.core.v1.AutomationService.InspectAutomationTemplate:output_type -> gitslice.core.v1.InspectAutomationTemplateResponse
+	53, // 79: gitslice.core.v1.AutomationService.ApproveAutomationSliceBinding:output_type -> gitslice.core.v1.AutomationSliceBindingGrant
+	56, // 80: gitslice.core.v1.AutomationService.RevokeAutomationSliceBinding:output_type -> gitslice.core.v1.RevokeAutomationSliceBindingResponse
+	58, // 81: gitslice.core.v1.AutomationService.ListAutomationSliceBindings:output_type -> gitslice.core.v1.ListAutomationSliceBindingsResponse
+	31, // 82: gitslice.core.v1.AutomationRunService.StartRun:output_type -> gitslice.core.v1.StartAutomationRunResponse
+	31, // 83: gitslice.core.v1.AutomationRunService.StartCallback:output_type -> gitslice.core.v1.StartAutomationRunResponse
+	12, // 84: gitslice.core.v1.AutomationRunService.FinishRun:output_type -> gitslice.core.v1.AutomationRun
+	72, // 85: gitslice.core.v1.AutomationRunService.AppendRunLog:output_type -> gitslice.core.v1.Empty
+	36, // 86: gitslice.core.v1.AutomationRunService.GetRunState:output_type -> gitslice.core.v1.AutomationRunState
+	72, // 87: gitslice.core.v1.AutomationRunService.SetRunState:output_type -> gitslice.core.v1.Empty
+	72, // 88: gitslice.core.v1.AutomationRunService.SetRunDetailsUrl:output_type -> gitslice.core.v1.Empty
+	72, // 89: gitslice.core.v1.AutomationRunService.SetRunOutput:output_type -> gitslice.core.v1.Empty
+	73, // 90: gitslice.core.v1.AutomationRunService.CreateCheck:output_type -> gitslice.core.v1.CheckRun
+	73, // 91: gitslice.core.v1.AutomationRunService.UpdateCheck:output_type -> gitslice.core.v1.CheckRun
+	45, // 92: gitslice.core.v1.AutomationRunService.ReadFile:output_type -> gitslice.core.v1.AutomationReadFileResponse
+	48, // 93: gitslice.core.v1.AutomationRunService.ListDirectory:output_type -> gitslice.core.v1.AutomationListDirectoryResponse
+	74, // 94: gitslice.core.v1.AutomationRunService.GetChangeset:output_type -> gitslice.core.v1.Changeset
+	75, // 95: gitslice.core.v1.AutomationRunService.DiffChangeset:output_type -> gitslice.core.v1.DiffChangesetResponse
+	69, // [69:96] is the sub-list for method output_type
+	42, // [42:69] is the sub-list for method input_type
+	42, // [42:42] is the sub-list for extension type_name
+	42, // [42:42] is the sub-list for extension extendee
+	0,  // [0:42] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_automation_proto_init() }
@@ -5472,7 +6023,7 @@ func file_proto_core_v1_automation_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_automation_proto_rawDesc), len(file_proto_core_v1_automation_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   64,
+			NumMessages:   70,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

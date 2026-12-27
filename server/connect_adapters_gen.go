@@ -351,6 +351,18 @@ func (a connectAutomationServiceAdapter) InspectAutomationTemplate(ctx context.C
 	return connectResponse(a.svc.InspectAutomationTemplate(ctx, req.Msg))
 }
 
+func (a connectAutomationServiceAdapter) ApproveAutomationSliceBinding(ctx context.Context, req *connect.Request[corev1.ApproveAutomationSliceBindingRequest]) (*connect.Response[corev1.AutomationSliceBindingGrant], error) {
+	return connectResponse(a.svc.ApproveAutomationSliceBinding(ctx, req.Msg))
+}
+
+func (a connectAutomationServiceAdapter) RevokeAutomationSliceBinding(ctx context.Context, req *connect.Request[corev1.RevokeAutomationSliceBindingRequest]) (*connect.Response[corev1.RevokeAutomationSliceBindingResponse], error) {
+	return connectResponse(a.svc.RevokeAutomationSliceBinding(ctx, req.Msg))
+}
+
+func (a connectAutomationServiceAdapter) ListAutomationSliceBindings(ctx context.Context, req *connect.Request[corev1.ListAutomationSliceBindingsRequest]) (*connect.Response[corev1.ListAutomationSliceBindingsResponse], error) {
+	return connectResponse(a.svc.ListAutomationSliceBindings(ctx, req.Msg))
+}
+
 type connectBlobServiceAdapter struct {
 	svc *service.BlobService
 }

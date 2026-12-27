@@ -255,6 +255,9 @@ func (s *AutomationRunService) eventTree(ctx context.Context, run *storage.Autom
 		}
 	}
 	commit := run.CommitID
+	if (mode == "" || mode == "event") && strings.TrimSpace(run.PinnedCommitID) != "" {
+		commit = strings.TrimSpace(run.PinnedCommitID)
+	}
 	if commit == "" || mode == "base" {
 		commit = run.DefinitionCommitID
 	}
@@ -265,13 +268,40 @@ func (s *AutomationRunService) eventTree(ctx context.Context, run *storage.Autom
 	return tree, nil
 }
 
-func (s *AutomationRunService) triggerPath(run *storage.AutomationRun, raw string) (string, error) {
+func authorizedRunReadPrefixes(run *storage.AutomationRun, spec automations.RunSpec) (prefixes []string, restricted bool, accountRelative bool, err error) {
+	if boundPrefixes, isBound := runBoundCheckoutPrefixes(run, spec); isBound {
+		if len(boundPrefixes) == 0 {
+			return nil, true, true, status.Error(codes.PermissionDenied, "slice-bound run has no authorized checkout prefixes")
+		}
+		return boundPrefixes, true, true, nil
+	}
+	if spec.Automation.Action.Kind == automations.ActionBash && spec.Automation.Action.Bash != nil &&
+		spec.Automation.Action.Bash.Checkout != automations.BashCheckoutAccount {
+		base, includes, cerr := checkoutPrefixes(run.Account, run.Folder, spec.Automation.Action.Bash)
+		if cerr != nil {
+			return nil, true, false, status.Error(codes.PermissionDenied, cerr.Error())
+		}
+		return append(base, includes...), true, false, nil
+	}
+	return nil, false, false, nil
+}
+
+func (s *AutomationRunService) triggerPath(call *runCall, raw string) (string, error) {
+	run := call.run
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		raw = "."
 	}
+	allowedPrefixes, restricted, accountRelative, err := authorizedRunReadPrefixes(run, call.spec)
+	if err != nil {
+		return "", err
+	}
 	if !strings.HasPrefix(raw, "/") {
-		raw = run.Folder + "/" + raw
+		if accountRelative {
+			raw = "/" + strings.Trim(run.Account, "/") + "/" + raw
+		} else {
+			raw = run.Folder + "/" + raw
+		}
 	}
 	p, err := gspaths.CanonicalPrefix(raw)
 	if err != nil {
@@ -279,6 +309,9 @@ func (s *AutomationRunService) triggerPath(run *storage.AutomationRun, raw strin
 	}
 	if !gspaths.Contains("/"+run.Account, p) {
 		return "", status.Errorf(codes.PermissionDenied, "%s is outside account %s", p, run.Account)
+	}
+	if restricted && !automations.PathWithinPrefixes(p, allowedPrefixes) {
+		return "", status.Errorf(codes.PermissionDenied, "%s is outside this run's authorized checkout scope", p)
 	}
 	return p, nil
 }
@@ -288,7 +321,7 @@ func (s *AutomationRunService) ReadFile(ctx context.Context, req *corev1.Automat
 	if err != nil {
 		return nil, err
 	}
-	p, err := s.triggerPath(call.run, req.GetPath())
+	p, err := s.triggerPath(call, req.GetPath())
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +344,11 @@ func (s *AutomationRunService) ListDirectory(ctx context.Context, req *corev1.Au
 	if err != nil {
 		return nil, err
 	}
-	p, err := s.triggerPath(call.run, req.GetPath())
+	p, err := s.triggerPath(call, req.GetPath())
+	if err != nil {
+		return nil, err
+	}
+	allowedPrefixes, restricted, _, err := authorizedRunReadPrefixes(call.run, call.spec)
 	if err != nil {
 		return nil, err
 	}
@@ -335,6 +372,9 @@ func (s *AutomationRunService) ListDirectory(ctx context.Context, req *corev1.Au
 		full := entry.Path
 		if full == "" {
 			full = p + "/" + entry.Name
+		}
+		if restricted && !automations.PathWithinPrefixes(full, allowedPrefixes) {
+			continue
 		}
 		out.Entries = append(out.Entries, &corev1.AutomationDirectoryEntry{Name: entry.Name, Path: full, Kind: kind})
 	}
@@ -384,12 +424,16 @@ func (s *AutomationRunService) DiffChangeset(ctx context.Context, req *corev1.Au
 	if len(req.GetPaths()) > 0 {
 		requestedPaths = make([]string, 0, len(req.GetPaths()))
 		for _, raw := range req.GetPaths() {
-			p, pErr := s.triggerPath(call.run, raw)
+			p, pErr := s.triggerPath(call, raw)
 			if pErr != nil {
 				return nil, pErr
 			}
 			requestedPaths = append(requestedPaths, p)
 		}
+	} else if allowedPrefixes, restricted, _, aerr := authorizedRunReadPrefixes(call.run, call.spec); aerr != nil {
+		return nil, aerr
+	} else if restricted {
+		requestedPaths = allowedPrefixes
 	}
 	toSelector := strings.TrimSpace(call.run.PatchsetID)
 	if toSelector == "" {

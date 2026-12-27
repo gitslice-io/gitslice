@@ -290,6 +290,11 @@ type IntegrationsConfig struct {
 	// for when checks are queued (GITSLICE_CI_RUNNER_DAEMONS): they count as
 	// reachable with no runner running.
 	CIRunnerDaemons []string
+	// EnableSliceWorkflowBindings enables Stage 4 slice-bound workflow
+	// evaluation, cross-folder grant enforcement, and off-spine slice event
+	// dispatch independently of the Stage 2 read-only catalog
+	// (GITSLICE_ENABLE_SLICE_WORKFLOW_BINDINGS; default true).
+	EnableSliceWorkflowBindings bool
 }
 
 // ConfigFromEnv populates a [Config] from GITSLICE_* and provider environment
@@ -382,17 +387,18 @@ func ConfigFromEnv() Config {
 		},
 		QoS: qos.ConfigFromEnv(),
 		Integrations: IntegrationsConfig{
-			MetricsToken:             os.Getenv("GITSLICE_METRICS_TOKEN"),
-			RequireMetricsToken:      os.Getenv("GITSLICE_REQUIRE_METRICS_TOKEN") == "1",
-			PostHogAPIKey:            os.Getenv("GITSLICE_POSTHOG_API_KEY"),
-			PostHogHost:              os.Getenv("GITSLICE_POSTHOG_HOST"),
-			PostHogEnvironment:       os.Getenv("GITSLICE_POSTHOG_ENV"),
-			AutomationDispatchURL:    firstNonEmptyEnv("GITSLICE_AUTOMATION_DISPATCH_URL", "GITSLICE_TRIGGER_DISPATCH_URL"),
-			AutomationDispatchSecret: firstNonEmptyEnv("GITSLICE_AUTOMATION_DISPATCH_SECRET", "GITSLICE_TRIGGER_DISPATCH_SECRET"),
-			CallbackBaseURL:          os.Getenv("GITSLICE_CALLBACK_BASE_URL"),
-			DoorbellURL:              os.Getenv("GITSLICE_DOORBELL_URL"),
-			DoorbellSecret:           os.Getenv("GITSLICE_DOORBELL_SECRET"),
-			CIRunnerDaemons:          splitList(os.Getenv("GITSLICE_CI_RUNNER_DAEMONS")),
+			MetricsToken:                os.Getenv("GITSLICE_METRICS_TOKEN"),
+			RequireMetricsToken:         os.Getenv("GITSLICE_REQUIRE_METRICS_TOKEN") == "1",
+			PostHogAPIKey:               os.Getenv("GITSLICE_POSTHOG_API_KEY"),
+			PostHogHost:                 os.Getenv("GITSLICE_POSTHOG_HOST"),
+			PostHogEnvironment:          os.Getenv("GITSLICE_POSTHOG_ENV"),
+			AutomationDispatchURL:       firstNonEmptyEnv("GITSLICE_AUTOMATION_DISPATCH_URL", "GITSLICE_TRIGGER_DISPATCH_URL"),
+			AutomationDispatchSecret:    firstNonEmptyEnv("GITSLICE_AUTOMATION_DISPATCH_SECRET", "GITSLICE_TRIGGER_DISPATCH_SECRET"),
+			CallbackBaseURL:             os.Getenv("GITSLICE_CALLBACK_BASE_URL"),
+			DoorbellURL:                 os.Getenv("GITSLICE_DOORBELL_URL"),
+			DoorbellSecret:              os.Getenv("GITSLICE_DOORBELL_SECRET"),
+			CIRunnerDaemons:             splitList(os.Getenv("GITSLICE_CI_RUNNER_DAEMONS")),
+			EnableSliceWorkflowBindings: envBoolOrDefault(os.Getenv("GITSLICE_ENABLE_SLICE_WORKFLOW_BINDINGS"), true),
 		},
 		Cluster: clusterConfigFromEnv(),
 		ClientPolicy: ClientPolicyConfig{

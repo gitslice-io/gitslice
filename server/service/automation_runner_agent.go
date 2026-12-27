@@ -19,18 +19,19 @@ import (
 // RunnerAgentSpec carries the BYOA local agent execution payload inside
 // RunnerJob when RunnerJob.Action == "agent".
 type RunnerAgentSpec struct {
-	Harness       string   `json:"harness"`
-	Model         string   `json:"model,omitempty"`
-	Slice         string   `json:"slice,omitempty"`
-	Role          string   `json:"role"`
-	WritePaths    []string `json:"write_paths,omitempty"`
-	MaxChangesets int32    `json:"max_changesets"`
-	MaxTurns      int32    `json:"max_turns"`
-	Prompt        string   `json:"prompt"`
-	GSToken       string   `json:"gs_token"`
-	Image         string   `json:"image,omitempty"`
-	AllowedHosts  []string `json:"allowed_hosts,omitempty"`
-	WarmCache     *bool    `json:"warm_cache,omitempty"`
+	Harness        string   `json:"harness"`
+	Model          string   `json:"model,omitempty"`
+	Slice          string   `json:"slice,omitempty"`
+	Role           string   `json:"role"`
+	WritePaths     []string `json:"write_paths,omitempty"`
+	MaxChangesets  int32    `json:"max_changesets"`
+	MaxTurns       int32    `json:"max_turns"`
+	Prompt         string   `json:"prompt"`
+	GSToken        string   `json:"gs_token"`
+	Image          string   `json:"image,omitempty"`
+	AllowedHosts   []string `json:"allowed_hosts,omitempty"`
+	WarmCache      *bool    `json:"warm_cache,omitempty"`
+	PinnedCommitID string   `json:"pinned_commit_id,omitempty"`
 }
 
 type agentRunEphemeralKeyState struct {
@@ -110,8 +111,8 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 	}
 	renderedPrompt := automations.RenderTemplate(promptTmpl, payloadMap)
 
-	// Resolve target slice (explicit action.agent.slice -> payload slice -> folder covering slice).
-	targetSlice, sliceFullName, err := s.resolveAgentTargetSlice(ctx, claimed, agentSpec, payloadMap)
+	// Resolve target slice (reconciling top-level slice: binding with action.agent.slice).
+	targetSlice, sliceFullName, err := s.resolveAgentTargetSlice(ctx, claimed, spec, agentSpec, payloadMap)
 	if err != nil {
 		return RunnerJob{}, err
 	}
@@ -182,8 +183,10 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 		}
 	}
 	var writePathGlobs []string
+	boundPrefixes, isSliceBound := runBoundCheckoutPrefixes(claimed, spec)
 	if len(agentSpec.WritePaths) > 0 {
 		folderPrefix := "/" + strings.Trim(path.Clean("/"+strings.TrimLeft(claimed.Folder, "/")), "/")
+		accountPrefix := "/" + strings.Trim(claimed.Account, "/")
 		writePathGlobs = make([]string, 0, len(agentSpec.WritePaths))
 		for _, wp := range agentSpec.WritePaths {
 			wp = strings.TrimSpace(wp)
@@ -195,15 +198,29 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 				return RunnerJob{}, fmt.Errorf("action.agent.write_paths entry %q is invalid", wp)
 			}
 			if !strings.HasPrefix(wp, "/") {
-				wp = folderPrefix + "/" + strings.TrimLeft(wp, "/")
+				if isSliceBound {
+					wp = accountPrefix + "/" + strings.TrimLeft(wp, "/")
+				} else {
+					wp = folderPrefix + "/" + strings.TrimLeft(wp, "/")
+				}
 			} else {
 				wp = path.Clean(wp)
 			}
-			if folderPrefix != "/" && !paths.Contains(folderPrefix, wp) {
+			if isSliceBound {
+				if !automations.PathWithinPrefixes(wp, boundPrefixes) {
+					releaseOnErr()
+					return RunnerJob{}, fmt.Errorf("action.agent.write_paths entry %q escapes target slice checkout prefixes", wp)
+				}
+			} else if folderPrefix != "/" && !paths.Contains(folderPrefix, wp) {
 				releaseOnErr()
 				return RunnerJob{}, fmt.Errorf("action.agent.write_paths entry %q escapes automation folder %s", wp, claimed.Folder)
 			}
 			writePathGlobs = append(writePathGlobs, wp)
+		}
+	} else if isSliceBound && len(boundPrefixes) > 0 {
+		writePathGlobs = make([]string, 0, len(boundPrefixes))
+		for _, p := range boundPrefixes {
+			writePathGlobs = append(writePathGlobs, strings.TrimRight(p, "/")+"/**")
 		}
 	}
 	keyIn := storage.CreateAPIKeyInput{
@@ -247,6 +264,17 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 		v := *agentSpec.WarmCache
 		warmCache = &v
 	}
+	checkoutLayout := ""
+	if isSliceBound {
+		checkoutLayout = "account_relative"
+	}
+	pinnedCommit := strings.TrimSpace(claimed.PinnedCommitID)
+	if pinnedCommit == "" {
+		pinnedCommit = strings.TrimSpace(claimed.CommitID)
+	}
+	if pinnedCommit == "" {
+		pinnedCommit = strings.TrimSpace(claimed.DefinitionCommitID)
+	}
 	return RunnerJob{
 		RunID:              claimed.ID,
 		RunToken:           s.Engine.RunToken(claimed.ID, deadline.Add(time.Hour)),
@@ -257,25 +285,33 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 		EventKind:          claimed.EventKind,
 		CommitID:           claimed.CommitID,
 		DefinitionCommitID: claimed.DefinitionCommitID,
+		PinnedCommitID:     pinnedCommit,
 		TargetRef:          claimed.TargetRef,
+		TargetSliceID:      claimed.TargetSliceID,
+		TargetSliceHandle:  claimed.TargetSliceHandle,
+		TargetSliceVersion: claimed.TargetSliceVersion,
+		CheckoutLayout:     checkoutLayout,
+		CheckoutPrefixes:   boundPrefixes,
+		CheckoutScopeHash:  runCheckoutScopeHash(claimed, spec),
 		EventJSON:          string(claimed.Payload),
 		Env:                agentSpec.Env,
 		Secrets:            secrets,
 		Inputs:             spec.Inputs,
 		TimeoutMs:          timeout.Milliseconds(),
 		Agent: &RunnerAgentSpec{
-			Harness:       agentSpec.Harness,
-			Model:         agentSpec.Model,
-			Slice:         sliceFullName,
-			Role:          role,
-			WritePaths:    append([]string(nil), agentSpec.WritePaths...),
-			MaxChangesets: maxCS,
-			MaxTurns:      agentSpec.MaxTurns,
-			Prompt:        renderedPrompt,
-			GSToken:       secretToken,
-			Image:         agentSpec.Image,
-			AllowedHosts:  append([]string(nil), agentSpec.AllowedHosts...),
-			WarmCache:     warmCache,
+			Harness:        agentSpec.Harness,
+			Model:          agentSpec.Model,
+			Slice:          sliceFullName,
+			Role:           role,
+			WritePaths:     append([]string(nil), agentSpec.WritePaths...),
+			MaxChangesets:  maxCS,
+			MaxTurns:       agentSpec.MaxTurns,
+			Prompt:         renderedPrompt,
+			GSToken:        secretToken,
+			Image:          agentSpec.Image,
+			AllowedHosts:   append([]string(nil), agentSpec.AllowedHosts...),
+			WarmCache:      warmCache,
+			PinnedCommitID: pinnedCommit,
 		},
 	}, nil
 }
@@ -318,13 +354,42 @@ func validateAgentTargetSlice(slice *corev1.Slice, claimed *storage.AutomationRu
 func (s *AutomationRunService) resolveAgentTargetSlice(
 	ctx context.Context,
 	claimed *storage.AutomationRun,
+	spec automations.RunSpec,
 	agentSpec *automations.AgentAction,
 	payloadMap map[string]any,
 ) (*corev1.Slice, string, error) {
 	if s.Slices == nil {
 		return nil, agentSpec.Slice, nil
 	}
-	candidate := strings.TrimSpace(agentSpec.Slice)
+	topSlice := strings.TrimSpace(spec.Automation.Slice)
+	agentSlice := strings.TrimSpace(agentSpec.Slice)
+	if topSlice != "" && agentSlice != "" && !strings.EqualFold(topSlice, agentSlice) {
+		return nil, "", fmt.Errorf("slice %q conflicts with action.agent.slice %q", topSlice, agentSlice)
+	}
+	if strings.TrimSpace(claimed.TargetSliceID) != "" {
+		if err := s.Engine.ValidateSliceBindingForClaim(ctx, *claimed); err != nil {
+			return nil, "", err
+		}
+		slice, err := s.Slices.Get(storage.WithPrimaryRead(ctx), claimed.TargetSliceID)
+		if err != nil {
+			return nil, "", fmt.Errorf("resolve bound target slice %s: %w", claimed.TargetSliceID, err)
+		}
+		if slice == nil || slice.GetRef() == nil {
+			return nil, "", fmt.Errorf("bound target slice %s is missing ref", claimed.TargetSliceID)
+		}
+		if !strings.EqualFold(strings.TrimSpace(slice.GetRef().GetAccount()), strings.TrimSpace(claimed.Account)) {
+			return nil, "", fmt.Errorf("bound target slice %s/%s belongs to account %q, outside automation account %q",
+				slice.GetRef().GetAccount(), slice.GetRef().GetSlice(), slice.GetRef().GetAccount(), claimed.Account)
+		}
+		if slice.GetArchived() {
+			return nil, "", fmt.Errorf("bound target slice %s/%s is archived", slice.GetRef().GetAccount(), slice.GetRef().GetSlice())
+		}
+		return slice, slice.GetRef().GetAccount() + "/" + slice.GetRef().GetSlice(), nil
+	}
+	candidate := agentSlice
+	if candidate == "" {
+		candidate = topSlice
+	}
 	if candidate == "" {
 		if sl, ok := payloadMap["slice"].(map[string]any); ok {
 			if full, _ := sl["full_name"].(string); strings.TrimSpace(full) != "" {

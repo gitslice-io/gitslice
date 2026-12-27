@@ -105,6 +105,11 @@ func notifyAutomationRunSlices(ctx context.Context, slices storage.SliceStore, c
 			}
 		}
 	}
+	if run.TargetSliceHandle != "" {
+		if acct, sl, ok := strings.Cut(run.TargetSliceHandle, "/"); ok {
+			emit(acct, sl)
+		}
+	}
 	if len(run.Spec) > 0 {
 		var spec automations.RunSpec
 		if json.Unmarshal(run.Spec, &spec) == nil {
@@ -195,10 +200,26 @@ func (s *AutomationRunService) StartRun(ctx context.Context, req *corev1.StartAu
 	if errors.Is(err, storage.ErrConflict) {
 		return nil, status.Errorf(codes.FailedPrecondition, "run %s is not queued", req.GetRunId())
 	}
+	if errors.Is(err, storage.ErrUnauthorized) {
+		if erroredRun, gerr := s.Automations.GetAutomationRun(ctx, strings.TrimSpace(req.GetRunId())); gerr == nil && erroredRun != nil {
+			s.notifyRunSlice(ctx, *erroredRun)
+			s.Engine.OnRunFinished(ctx, *erroredRun)
+		}
+		return nil, status.Error(codes.PermissionDenied, err.Error())
+	}
 	if err != nil {
 		return nil, grpcError(err)
 	}
 	s.notifyRunSlice(ctx, *run)
+	if berr := s.Engine.ValidateSliceBindingForClaim(ctx, *run); berr != nil {
+		reason := berr.Error()
+		if updated, uerr := s.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{Status: storage.AutomationRunErrored, Error: reason}); uerr == nil {
+			s.notifyRunSlice(ctx, *updated)
+			s.Engine.CloseChecks(ctx, *updated, "errored", reason)
+			s.Engine.OnRunFinished(ctx, *updated)
+		}
+		return nil, status.Error(codes.PermissionDenied, reason)
+	}
 	var spec automations.RunSpec
 	if json.Unmarshal(run.Spec, &spec) == nil {
 		if lease := automations.LeaseFor(spec); lease != automations.RunLease {
@@ -246,6 +267,15 @@ func (s *AutomationRunService) StartCallback(ctx context.Context, req *corev1.St
 		return nil, grpcError(err)
 	}
 	s.notifyRunSlice(ctx, *run)
+	if berr := s.Engine.ValidateSliceBindingForClaim(ctx, *run); berr != nil {
+		reason := berr.Error()
+		if updated, uerr := s.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{Status: storage.AutomationRunErrored, Error: reason}); uerr == nil {
+			s.notifyRunSlice(ctx, *updated)
+			s.Engine.CloseChecks(ctx, *updated, "errored", reason)
+			s.Engine.OnRunFinished(ctx, *updated)
+		}
+		return nil, status.Error(codes.PermissionDenied, reason)
+	}
 	resp, err := s.startResponse(ctx, run)
 	if err != nil {
 		_, _ = s.Automations.UpdateAutomationRun(ctx, run.ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{

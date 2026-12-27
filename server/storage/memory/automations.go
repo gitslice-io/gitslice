@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ type AutomationStore struct {
 	webhooks    map[string]storage.InboundWebhook
 	definitions map[string]storage.AutomationDefinitionRecord
 	problems    map[string]storage.AutomationDefinitionProblem
+	sliceGrants map[string]storage.AutomationSliceGrant
 }
 
 // SetObjectStore configures object storage for cleaning up unreferenced
@@ -45,12 +47,14 @@ func NewAutomationStore() *AutomationStore {
 		webhooks:    map[string]storage.InboundWebhook{},
 		definitions: map[string]storage.AutomationDefinitionRecord{},
 		problems:    map[string]storage.AutomationDefinitionProblem{},
+		sliceGrants: map[string]storage.AutomationSliceGrant{},
 	}
 }
 
 func copyRun(run *storage.AutomationRun) storage.AutomationRun {
 	out := *run
 	out.State = append([]byte(nil), run.State...)
+	out.CheckoutPrefixes = append([]string(nil), run.CheckoutPrefixes...)
 	if len(run.Outputs) > 0 {
 		out.Outputs = make(map[string]string, len(run.Outputs))
 		for k, v := range run.Outputs {
@@ -230,6 +234,23 @@ func (s *AutomationStore) ClaimAutomationRunForRunner(ctx context.Context, id st
 		return nil, storage.ErrConflict
 	}
 	now := time.Now().UTC()
+	if strings.TrimSpace(run.TargetSliceID) != "" {
+		var reason string
+		requiresGrant, serr := memRunSpecRequiresSliceGrant(run.Spec)
+		if serr != nil {
+			reason = fmt.Sprintf("slice binding claim denied: %v", serr)
+		} else if requiresGrant {
+			reason = s.verifySliceGrantLocked(run)
+		}
+		if reason != "" {
+			run.Status = storage.AutomationRunErrored
+			run.Error = reason
+			run.LeaseUntil = time.Time{}
+			run.FinishedAt = now
+			run.UpdatedAt = now
+			return nil, fmt.Errorf("%w: %s", storage.ErrUnauthorized, reason)
+		}
+	}
 	run.Status = storage.AutomationRunRunning
 	run.Attempt++
 	run.LeaseUntil = now.Add(lease)

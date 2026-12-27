@@ -257,6 +257,28 @@ func (s *AutomationStore) ListAutomationDefinitions(ctx context.Context, filter 
 	case sliceHandle != "":
 		clauses = append(clauses, "lower(d.target_slice_handle) = "+nextArg(strings.ToLower(sliceHandle)))
 	}
+	if len(filter.TargetSliceIDs) > 0 {
+		var cleanIDs []string
+		seenID := map[string]struct{}{}
+		for _, id := range filter.TargetSliceIDs {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			if _, dup := seenID[id]; dup {
+				continue
+			}
+			seenID[id] = struct{}{}
+			cleanIDs = append(cleanIDs, id)
+		}
+		if len(cleanIDs) > 0 {
+			placeholders := make([]string, len(cleanIDs))
+			for i, id := range cleanIDs {
+				placeholders[i] = nextArg(id)
+			}
+			clauses = append(clauses, "d.target_slice_id in ("+strings.Join(placeholders, ", ")+")")
+		}
+	}
 	if trigger := strings.TrimSpace(filter.Trigger); trigger != "" {
 		tArg := nextArg(trigger)
 		clauses = append(clauses, fmt.Sprintf("exists (select 1 from automation_definition_triggers t where t.account = d.account and t.automation_id = d.automation_id and t.event_kind = %s)", tArg))

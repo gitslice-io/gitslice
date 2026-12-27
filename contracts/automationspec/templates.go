@@ -356,6 +356,7 @@ func parseSteps(rawSteps []rawStep, parent Automation) ([]StepSpec, error) {
 		}
 
 		stepAuto := Automation{
+			Slice:          parent.Slice,
 			Secrets:        secrets,
 			SecretBindings: bindings,
 			Reveal:         reveal,
@@ -393,6 +394,11 @@ func parseSteps(rawSteps []rawStep, parent Automation) ([]StepSpec, error) {
 			uses, err := parseUsesAction(rs.Uses, rs.With, stepOverrides, network, egress)
 			if err != nil {
 				return nil, fmt.Errorf("step %s: %v", id, err)
+			}
+			if parent.Slice != "" {
+				if err := validateSliceBoundIncludePaths("step "+id+": include", parent.Slice, uses.Include); err != nil {
+					return nil, err
+				}
 			}
 			act = Action{Kind: ActionUses, Uses: uses}
 		case rs.Bash != nil:

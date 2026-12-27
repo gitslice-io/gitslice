@@ -444,6 +444,7 @@ func (e *Engine) launchNextPipelineStep(ctx context.Context, parent storage.Auto
 func (e *Engine) buildPipelineStepRun(ctx context.Context, parent storage.AutomationRun, parentSpec RunSpec, index int, step StepSpec, stepOutputs map[string]map[string]string) (storage.AutomationRun, error) {
 	stepAuto := Automation{
 		Description:     step.Name,
+		Slice:           parentSpec.Automation.Slice,
 		On:              parentSpec.Automation.On,
 		Secrets:         append([]string(nil), step.Secrets...),
 		SecretBindings:  cloneStringMap(step.SecretBindings),
@@ -582,6 +583,7 @@ func (e *Engine) buildPipelineStepRun(ctx context.Context, parent storage.Automa
 		TemplateFolder:     templateFolder,
 		TemplateCommitID:   templateCommitID,
 		TemplateTreeID:     templateTreeID,
+		SliceBinding:       parentSpec.SliceBinding,
 	})
 	if err != nil {
 		return storage.AutomationRun{}, err
@@ -616,6 +618,12 @@ func (e *Engine) buildPipelineStepRun(ctx context.Context, parent storage.Automa
 		IsPreview:          isPreview,
 		PreviewChangesetID: parent.PreviewChangesetID,
 		PreviewPatchsetID:  parent.PreviewPatchsetID,
+		TargetSliceID:      parent.TargetSliceID,
+		TargetSliceHandle:  parent.TargetSliceHandle,
+		TargetSliceVersion: parent.TargetSliceVersion,
+		CheckoutPrefixes:   append([]string(nil), parent.CheckoutPrefixes...),
+		CheckoutScopeHash:  parent.CheckoutScopeHash,
+		PinnedCommitID:     parent.PinnedCommitID,
 		TemplateID:         templateID,
 		TemplateCommitID:   templateCommitID,
 		ParentRunID:        parent.ID,

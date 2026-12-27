@@ -297,6 +297,13 @@ func parseUnifiedSectionsSplitWithBase(defaultsNode, servicesNode, checksNode, a
 				})
 				continue
 			}
+			if strings.TrimSpace(rc.Slice) != "" {
+				problems = append(problems, AutomationProblem{
+					Name:    name,
+					Message: fmt.Sprintf("check %s: slice %q is not supported on checks: definitions; slice-bound required checks are deferred until unified obligation resolution (define a non-required workflow under automations: or .gitslice/workflows/*.yaml instead)", name, strings.TrimSpace(rc.Slice)),
+				})
+				continue
+			}
 			rawAuto, err := rc.toRawAutomation(defaults)
 			if err != nil {
 				problems = append(problems, AutomationProblem{

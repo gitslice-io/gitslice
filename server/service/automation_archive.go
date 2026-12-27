@@ -43,9 +43,10 @@ const (
 )
 
 type cachedArchiveManifest struct {
-	rootTreeID string
-	byHash     map[string]storage.TreeEntry
-	storedAt   time.Time
+	rootTreeID        string
+	checkoutScopeHash string
+	byHash            map[string]storage.TreeEntry
+	storedAt          time.Time
 }
 
 type archiveManifestEntry struct {
@@ -56,8 +57,12 @@ type archiveManifestEntry struct {
 }
 
 type archiveManifestResponse struct {
-	Checkout string                 `json:"checkout"`
-	Entries  []archiveManifestEntry `json:"entries"`
+	Checkout          string                 `json:"checkout"`
+	CheckoutLayout    string                 `json:"checkout_layout,omitempty"`
+	CheckoutPrefixes  []string               `json:"checkout_prefixes,omitempty"`
+	CheckoutScopeHash string                 `json:"checkout_scope_hash,omitempty"`
+	PinnedCommitID    string                 `json:"pinned_commit_id,omitempty"`
+	Entries           []archiveManifestEntry `json:"entries"`
 }
 
 type archiveBlobsRequest struct {
@@ -113,17 +118,48 @@ func (s *AutomationRunService) authenticateArchiveRequest(r *http.Request) (*run
 	return call, call.spec.Automation.Action.Bash, nil
 }
 
-func (s *AutomationRunService) resolveArchiveRootTree(ctx context.Context, call *runCall) (string, error) {
-	// Always check out a landed tree (never an unapproved draft patchset).
-	commitID := call.run.DefinitionCommitID
-	if (call.run.EventKind == automations.EventPush || call.run.EventKind == automations.EventTagCreated) && call.run.CommitID != "" {
-		commitID = call.run.CommitID
+func runBoundCheckoutPrefixes(run *storage.AutomationRun, spec automations.RunSpec) ([]string, bool) {
+	if run == nil {
+		return nil, false
 	}
+	bound := strings.TrimSpace(run.TargetSliceID) != "" ||
+		(spec.SliceBinding != nil && strings.TrimSpace(spec.SliceBinding.TriggerSliceID) != "")
+	if !bound {
+		return nil, false
+	}
+	if len(run.CheckoutPrefixes) > 0 {
+		return append([]string(nil), run.CheckoutPrefixes...), true
+	}
+	if spec.SliceBinding != nil && len(spec.SliceBinding.CheckoutPrefixes) > 0 {
+		return append([]string(nil), spec.SliceBinding.CheckoutPrefixes...), true
+	}
+	return nil, true
+}
+
+func runCheckoutScopeHash(run *storage.AutomationRun, spec automations.RunSpec) string {
+	if run != nil && strings.TrimSpace(run.CheckoutScopeHash) != "" {
+		return strings.TrimSpace(run.CheckoutScopeHash)
+	}
+	if spec.SliceBinding != nil {
+		return strings.TrimSpace(spec.SliceBinding.CheckoutScopeHash)
+	}
+	return ""
+}
+
+func (s *AutomationRunService) resolveArchiveRootTree(ctx context.Context, call *runCall) (string, error) {
 	// A run tried from an open changeset (--from-changeset) checks out that
 	// changeset's tree, which its script also came from; only those allowed
 	// to run unlanded definitions start such runs.
 	if call.spec.DefinitionTree != "" {
 		return call.spec.DefinitionTree, nil
+	}
+	// Always check out a landed tree (never an unapproved draft patchset).
+	commitID := strings.TrimSpace(call.run.PinnedCommitID)
+	if commitID == "" {
+		commitID = call.run.DefinitionCommitID
+		if (call.run.EventKind == automations.EventPush || call.run.EventKind == automations.EventTagCreated) && call.run.CommitID != "" {
+			commitID = call.run.CommitID
+		}
 	}
 	rootTreeID, err := s.Repository.RootTreeForCommit(ctx, commitID)
 	if err != nil {
@@ -137,15 +173,55 @@ func (s *AutomationRunService) resolveRunEntries(ctx context.Context, call *runC
 	if err != nil {
 		return "", nil, err
 	}
-	basePrefixes, includePrefixes, err := checkoutPrefixes(call.run.Account, call.run.Folder, bash)
-	if err != nil {
-		return "", nil, status.Error(codes.InvalidArgument, err.Error())
+	var (
+		basePrefixes    []string
+		includePrefixes []string
+		excludes        []string
+		authorizedScope []string
+	)
+	if boundPrefixes, isBound := runBoundCheckoutPrefixes(call.run, call.spec); isBound {
+		if len(boundPrefixes) == 0 {
+			return "", nil, status.Error(codes.FailedPrecondition, "slice-bound run has no authorized checkout prefixes")
+		}
+		if bash.Checkout == automations.BashCheckoutAccount {
+			return "", nil, status.Error(codes.InvalidArgument, "checkout: account is not allowed for slice-bound workflows")
+		}
+		if err := automations.ValidateSliceIncludePaths(call.run.Account, call.run.TargetSliceHandle, boundPrefixes, bash.Include); err != nil {
+			return "", nil, status.Error(codes.PermissionDenied, err.Error())
+		}
+		basePrefixes = boundPrefixes
+		authorizedScope = boundPrefixes
+		accountRoot := "/" + strings.Trim(call.run.Account, "/")
+		for _, raw := range bash.Include {
+			target := strings.TrimSpace(raw)
+			if target == "" {
+				continue
+			}
+			if !strings.HasPrefix(target, "/") {
+				target = path.Join(accountRoot, target)
+			}
+			canonical, cerr := gspaths.CanonicalPrefix(target)
+			if cerr != nil {
+				return "", nil, status.Error(codes.InvalidArgument, cerr.Error())
+			}
+			includePrefixes = append(includePrefixes, canonical)
+		}
+		excludes, err = checkoutExcludes(call.run.Account, accountRoot, bash)
+		if err != nil {
+			return "", nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+	} else {
+		basePrefixes, includePrefixes, err = checkoutPrefixes(call.run.Account, call.run.Folder, bash)
+		if err != nil {
+			return "", nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		excludes, err = checkoutExcludes(call.run.Account, call.run.Folder, bash)
+		if err != nil {
+			return "", nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		authorizedScope = append(append([]string(nil), basePrefixes...), includePrefixes...)
 	}
-	excludes, err := checkoutExcludes(call.run.Account, call.run.Folder, bash)
-	if err != nil {
-		return "", nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-	entries, err := s.collectArchiveEntries(ctx, rootTreeID, call.run.Account, basePrefixes, includePrefixes, excludes, maxFiles, maxBytes)
+	entries, err := s.collectArchiveEntriesScoped(ctx, rootTreeID, call.run.Account, basePrefixes, includePrefixes, excludes, authorizedScope, maxFiles, maxBytes)
 	if err != nil {
 		return "", nil, err
 	}
@@ -268,12 +344,19 @@ func (s *AutomationRunService) serveArchiveManifest(w http.ResponseWriter, r *ht
 			byHash[entry.ContentHash] = entry
 		}
 	}
-	s.cacheRunArchiveManifest(call.run.ID, rootTreeID, byHash)
+	scopeHash := runCheckoutScopeHash(call.run, call.spec)
+	s.cacheRunArchiveManifest(call.run.ID, rootTreeID, scopeHash, byHash)
 
 	w.Header().Set("Content-Type", "application/json")
 	resp := archiveManifestResponse{
-		Checkout: bash.Checkout,
-		Entries:  manifestEntries,
+		Checkout:          bash.Checkout,
+		CheckoutScopeHash: scopeHash,
+		PinnedCommitID:    call.run.PinnedCommitID,
+		Entries:           manifestEntries,
+	}
+	if boundPrefixes, isBound := runBoundCheckoutPrefixes(call.run, call.spec); isBound {
+		resp.CheckoutLayout = "account_relative"
+		resp.CheckoutPrefixes = boundPrefixes
 	}
 	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 		w.Header().Set("Content-Encoding", "gzip")
@@ -314,7 +397,8 @@ func (s *AutomationRunService) serveArchiveBlobs(w http.ResponseWriter, r *http.
 		writeArchiveError(w, err)
 		return
 	}
-	allowed, ok := s.getCachedRunArchiveManifest(call.run.ID, rootTreeID)
+	scopeHash := runCheckoutScopeHash(call.run, call.spec)
+	allowed, ok := s.getCachedRunArchiveManifest(call.run.ID, rootTreeID, scopeHash)
 	if !ok {
 		_, entries, err := s.resolveRunEntries(r.Context(), call, bash, maxAutomationManifestFiles, 0)
 		if err != nil {
@@ -332,7 +416,7 @@ func (s *AutomationRunService) serveArchiveBlobs(w http.ResponseWriter, r *http.
 				allowed[entry.ContentHash] = entry
 			}
 		}
-		s.cacheRunArchiveManifest(call.run.ID, rootTreeID, allowed)
+		s.cacheRunArchiveManifest(call.run.ID, rootTreeID, scopeHash, allowed)
 	}
 
 	seen := make(map[string]struct{}, len(req.Hashes))
@@ -398,7 +482,7 @@ func (s *AutomationRunService) serveArchiveBlobs(w http.ResponseWriter, r *http.
 	_ = gz.Close()
 }
 
-func (s *AutomationRunService) cacheRunArchiveManifest(runID, rootTreeID string, byHash map[string]storage.TreeEntry) {
+func (s *AutomationRunService) cacheRunArchiveManifest(runID, rootTreeID, scopeHash string, byHash map[string]storage.TreeEntry) {
 	if runID == "" || rootTreeID == "" {
 		return
 	}
@@ -427,17 +511,18 @@ func (s *AutomationRunService) cacheRunArchiveManifest(runID, rootTreeID string,
 		}
 	}
 	s.archiveManifests[runID] = cachedArchiveManifest{
-		rootTreeID: rootTreeID,
-		byHash:     byHash,
-		storedAt:   now,
+		rootTreeID:        rootTreeID,
+		checkoutScopeHash: scopeHash,
+		byHash:            byHash,
+		storedAt:          now,
 	}
 }
 
-func (s *AutomationRunService) getCachedRunArchiveManifest(runID, rootTreeID string) (map[string]storage.TreeEntry, bool) {
+func (s *AutomationRunService) getCachedRunArchiveManifest(runID, rootTreeID, scopeHash string) (map[string]storage.TreeEntry, bool) {
 	s.archiveManifestMu.Lock()
 	defer s.archiveManifestMu.Unlock()
 	item, ok := s.archiveManifests[runID]
-	if !ok || item.rootTreeID != rootTreeID || time.Since(item.storedAt) > cachedArchiveManifestTTL {
+	if !ok || item.rootTreeID != rootTreeID || item.checkoutScopeHash != scopeHash || time.Since(item.storedAt) > cachedArchiveManifestTTL {
 		return nil, false
 	}
 	return item.byHash, true
@@ -583,7 +668,35 @@ func pathExcluded(canonicalPath string, excludes []string) bool {
 	return false
 }
 
+func isSymlinkEntry(entry storage.TreeEntry) bool {
+	return entry.Kind == "symlink" || entry.Mode&0o170000 == 0o120000
+}
+
+func (s *AutomationRunService) symlinkEscapesScope(ctx context.Context, entry storage.TreeEntry, authorizedScope []string) bool {
+	if s.Tree.Objects == nil || len(authorizedScope) == 0 {
+		return true
+	}
+	blob := s.readArchiveBlob(ctx, entry)
+	if blob.err != nil {
+		return true
+	}
+	target := strings.TrimSpace(string(blob.data))
+	if target == "" || strings.HasPrefix(target, "/") || strings.ContainsRune(target, '\x00') {
+		return true
+	}
+	resolved := path.Clean(path.Join(path.Dir(entry.Path), target))
+	if !strings.HasPrefix(resolved, "/") {
+		return true
+	}
+	return !automations.PathWithinPrefixes(resolved, authorizedScope)
+}
+
 func (s *AutomationRunService) collectArchiveEntries(ctx context.Context, rootTreeID, account string, basePrefixes, includePrefixes, excludes []string, maxFiles int, maxBytes int64) ([]storage.TreeEntry, error) {
+	authorizedScope := append(append([]string(nil), basePrefixes...), includePrefixes...)
+	return s.collectArchiveEntriesScoped(ctx, rootTreeID, account, basePrefixes, includePrefixes, excludes, authorizedScope, maxFiles, maxBytes)
+}
+
+func (s *AutomationRunService) collectArchiveEntriesScoped(ctx context.Context, rootTreeID, account string, basePrefixes, includePrefixes, excludes, authorizedScope []string, maxFiles int, maxBytes int64) ([]storage.TreeEntry, error) {
 	seen := map[string]storage.TreeEntry{}
 	var totalBytes int64
 	addPrefix := func(prefix string, applyExcludes bool) error {
@@ -606,6 +719,12 @@ func (s *AutomationRunService) collectArchiveEntries(ctx context.Context, rootTr
 		}
 		for _, entry := range list {
 			if entry.Kind == "tree" || entry.Kind == "dir" || entry.Kind == "directory" || entry.ContentHash == "" {
+				continue
+			}
+			if strings.Contains(entry.Path, "..") || (len(authorizedScope) > 0 && !automations.PathWithinPrefixes(entry.Path, authorizedScope)) {
+				continue
+			}
+			if isSymlinkEntry(entry) && s.symlinkEscapesScope(ctx, entry, authorizedScope) {
 				continue
 			}
 			if applyExcludes && pathExcluded(entry.Path, excludes) {

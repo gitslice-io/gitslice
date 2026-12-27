@@ -35,7 +35,9 @@ const automationRunColumns = `automation_runs.id, accounts.slug, automation_runs
 	automation_runs.parent_run_id, automation_runs.step_index, automation_runs.step_id, automation_runs.outputs,
 	automation_runs.runs_on, automation_runs.spec_object_key, automation_runs.data_object_key, automation_runs.metrics,
 	automation_runs.config_file, automation_runs.runner_daemon_id, automation_runs.rerun_of,
-	automation_runs.is_preview, automation_runs.preview_changeset_id, automation_runs.preview_patchset_id`
+	automation_runs.is_preview, automation_runs.preview_changeset_id, automation_runs.preview_patchset_id,
+	automation_runs.target_slice_id, automation_runs.target_slice_handle, automation_runs.target_slice_version,
+	coalesce(automation_runs.checkout_prefixes_json, '[]'), automation_runs.checkout_scope_hash, automation_runs.pinned_commit_id`
 
 const automationRunFrom = ` from automation_runs join accounts on accounts.id = automation_runs.account_id `
 
@@ -49,6 +51,7 @@ func scanAutomationRun(row scanner) (*scannedAutomationRun, error) {
 	var out scannedAutomationRun
 	run := &out.run
 	var state, outputsRaw, metricsRaw []byte
+	var checkoutPrefixesJSON string
 	var lease, started, finished, deadline sql.NullTime
 	if err := row.Scan(&run.ID, &run.Account, &run.AutomationID, &run.Folder, &run.Action,
 		&run.EventID, &run.EventKind, &run.TriggeredBy, &run.TriggeredByKind,
@@ -62,12 +65,15 @@ func scanAutomationRun(row scanner) (*scannedAutomationRun, error) {
 		&run.ParentRunID, &run.StepIndex, &run.StepID, &outputsRaw,
 		&run.RunsOn, &out.specKey, &out.dataKey, &metricsRaw,
 		&run.ConfigFile, &run.RunnerDaemonID, &run.RerunOf,
-		&run.IsPreview, &run.PreviewChangesetID, &run.PreviewPatchsetID); err != nil {
+		&run.IsPreview, &run.PreviewChangesetID, &run.PreviewPatchsetID,
+		&run.TargetSliceID, &run.TargetSliceHandle, &run.TargetSliceVersion,
+		&checkoutPrefixesJSON, &run.CheckoutScopeHash, &run.PinnedCommitID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, storage.ErrNotFound
 		}
 		return nil, err
 	}
+	run.CheckoutPrefixes = unmarshalStringSliceJSON(checkoutPrefixesJSON)
 	run.State = state
 	run.LeaseUntil = lease.Time
 	run.StartedAt = started.Time
@@ -236,6 +242,7 @@ func (s *AutomationStore) CreateAutomationRuns(ctx context.Context, runs []stora
 			"concurrency_group", "details_url", "template_id", "template_commit_id", "parent_run_id", "step_index", "step_id", "outputs", "runs_on",
 			"spec_object_key", "data_object_key",
 			"config_file", "runner_daemon_id", "rerun_of", "is_preview", "preview_changeset_id", "preview_patchset_id",
+			"target_slice_id", "target_slice_handle", "target_slice_version", "checkout_prefixes_json", "checkout_scope_hash", "pinned_commit_id",
 		},
 		[]string{
 			"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9",
@@ -244,6 +251,7 @@ func (s *AutomationStore) CreateAutomationRuns(ctx context.Context, runs []stora
 			"$21", "$22", "$23", "$24", "$25", "$26", "$27", "$28", "$29",
 			"$30", "$31",
 			"$32", "$33", "$34", "$35", "$36", "$37",
+			"$38", "$39", "$40", "$41", "$42", "$43",
 		},
 		[]string{"account_id", "automation_id", "event_id"},
 	)
@@ -294,7 +302,9 @@ func (s *AutomationStore) CreateAutomationRuns(ctx context.Context, runs []stora
 			run.ChangesetID, run.PatchsetID, run.CommitID, run.TargetRef, run.DefinitionCommitID, specVal, payloadVal, stateVal, item.status, maxAttempts, run.Error,
 			run.ConcurrencyGroup, run.DetailsURL, run.TemplateID, run.TemplateCommitID, run.ParentRunID, run.StepIndex, run.StepID, outputsVal, run.RunsOn,
 			item.specKey, item.dataKey,
-			run.ConfigFile, run.RunnerDaemonID, run.RerunOf, run.IsPreview, run.PreviewChangesetID, run.PreviewPatchsetID)
+			run.ConfigFile, run.RunnerDaemonID, run.RerunOf, run.IsPreview, run.PreviewChangesetID, run.PreviewPatchsetID,
+			strings.TrimSpace(run.TargetSliceID), strings.TrimSpace(run.TargetSliceHandle), run.TargetSliceVersion,
+			marshalStringSliceJSON(run.CheckoutPrefixes), strings.TrimSpace(run.CheckoutScopeHash), strings.TrimSpace(run.PinnedCommitID))
 		if err != nil {
 			return nil, err
 		}
@@ -410,9 +420,31 @@ func (s *AutomationStore) ClaimAutomationRunForRunner(ctx context.Context, id st
 	daemonID = strings.TrimSpace(daemonID)
 	now := time.Now().UTC()
 	leaseUntil := now.Add(lease)
+	var deniedErr error
 	scanned, err := inTx(ctx, s.db, func(tx *sql.Tx) (*scannedAutomationRun, error) {
-		var status string
-		err := tx.QueryRowContext(ctx, `select status from automation_runs where id = $1 for update`, runID).Scan(&status)
+		var (
+			status            string
+			accountSlug       string
+			automationID      string
+			folder            string
+			targetSliceID     string
+			targetSliceHandle string
+			targetSliceVer    int64
+			checkoutScopeHash string
+			specBytes         []byte
+			specKey           string
+		)
+		err := tx.QueryRowContext(ctx, `
+			select automation_runs.status, accounts.slug, automation_runs.automation_id, automation_runs.folder,
+			       automation_runs.target_slice_id, automation_runs.target_slice_handle, automation_runs.target_slice_version,
+			       automation_runs.checkout_scope_hash, automation_runs.spec, automation_runs.spec_object_key
+			from automation_runs
+			join accounts on accounts.id = automation_runs.account_id
+			where automation_runs.id = $1
+			for update
+		`, runID).Scan(&status, &accountSlug, &automationID, &folder,
+			&targetSliceID, &targetSliceHandle, &targetSliceVer,
+			&checkoutScopeHash, &specBytes, &specKey)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, storage.ErrNotFound
 		}
@@ -421,6 +453,43 @@ func (s *AutomationStore) ClaimAutomationRunForRunner(ctx context.Context, id st
 		}
 		if status != "queued" {
 			return nil, storage.ErrConflict
+		}
+		if strings.TrimSpace(targetSliceID) != "" {
+			effectiveSpec := specBytes
+			var denyReason string
+			if specKey != "" && specKey != storage.EmptyObjectKeySentinel {
+				if s.objects == nil {
+					denyReason = "slice binding claim denied: offloaded run spec cannot be loaded (object store unavailable)"
+				} else {
+					loaded, lerr := storage.ReadArchivedAutomationSpec(ctx, s.objects, specKey)
+					if lerr != nil {
+						denyReason = fmt.Sprintf("slice binding claim denied: load offloaded run spec: %v", lerr)
+					} else if strings.TrimSpace(string(loaded)) == "" {
+						denyReason = "slice binding claim denied: offloaded run spec is empty"
+					} else {
+						effectiveSpec = loaded
+					}
+				}
+			}
+			if denyReason == "" {
+				requiresGrant, serr := runSpecRequiresSliceGrant(effectiveSpec)
+				if serr != nil {
+					denyReason = fmt.Sprintf("slice binding claim denied: %v", serr)
+				} else if requiresGrant {
+					denyReason = verifySliceGrantForClaimTx(ctx, tx, accountSlug, automationID, folder, targetSliceID, targetSliceHandle, targetSliceVer, checkoutScopeHash)
+				}
+			}
+			if denyReason != "" {
+				if _, uerr := tx.ExecContext(ctx, `
+					update automation_runs
+					set status = 'errored', error = $2, lease_until = null, finished_at = $3, updated_at = $3
+					where id = $1
+				`, runID, denyReason, now); uerr != nil {
+					return nil, uerr
+				}
+				deniedErr = fmt.Errorf("%w: %s", storage.ErrUnauthorized, denyReason)
+				return nil, nil
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `
 			update automation_runs
@@ -436,6 +505,9 @@ func (s *AutomationStore) ClaimAutomationRunForRunner(ctx context.Context, id st
 	})
 	if err != nil {
 		return nil, err
+	}
+	if deniedErr != nil {
+		return nil, deniedErr
 	}
 	return s.hydrateAutomationRun(ctx, scanned)
 }
