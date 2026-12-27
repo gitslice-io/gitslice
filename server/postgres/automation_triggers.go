@@ -64,6 +64,62 @@ func syncScheduleUpsertSQL(d sqldb.Dialect) string {
 	`
 }
 
+func syncFolderSchedulesTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, account, folder string, schedules []storage.AutomationSchedule, now time.Time) error {
+	existing := map[string]bool{}
+	rows, err := tx.QueryContext(ctx, `
+		select automation_id
+		from automation_schedules
+		where account = $1 and folder = $2
+		order by automation_id asc
+		for update
+	`, account, folder)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		existing[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	keep := map[string]bool{}
+	upsert := syncScheduleUpsertSQL(d)
+	for _, sc := range schedules {
+		id := strings.TrimSpace(sc.AutomationID)
+		if id == "" {
+			continue
+		}
+		keep[id] = true
+		tz := strings.TrimSpace(sc.Timezone)
+		if tz == "" {
+			tz = "UTC"
+		}
+		nextFire := sc.NextFireAt.UTC().Truncate(time.Microsecond)
+		if _, err := tx.ExecContext(ctx, upsert, account, folder, id, sc.CronExpr, tz, nextFire, sc.DefinitionCommitID, now); err != nil {
+			return err
+		}
+	}
+	for id := range existing {
+		if keep[id] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+			delete from automation_schedules where account = $1 and folder = $2 and automation_id = $3
+		`, account, folder, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *AutomationStore) SyncFolderSchedules(ctx context.Context, account, folder string, schedules []storage.AutomationSchedule) error {
 	account = strings.TrimSpace(account)
 	folder = strings.TrimSpace(folder)
@@ -76,57 +132,8 @@ func (s *AutomationStore) SyncFolderSchedules(ctx context.Context, account, fold
 		if err := verifyExpectedAccountRefFromContextTx(ctx, tx, s.db, account); err != nil {
 			return struct{}{}, err
 		}
-		existing := map[string]bool{}
-		rows, err := tx.QueryContext(ctx, `
-			select automation_id
-			from automation_schedules
-			where account = $1 and folder = $2
-			order by automation_id asc
-			for update
-		`, account, folder)
-		if err != nil {
+		if err := syncFolderSchedulesTx(ctx, tx, d, account, folder, schedules, now); err != nil {
 			return struct{}{}, err
-		}
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				return struct{}{}, err
-			}
-			existing[id] = true
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return struct{}{}, err
-		}
-		_ = rows.Close()
-
-		keep := map[string]bool{}
-		upsert := syncScheduleUpsertSQL(d)
-		for _, sc := range schedules {
-			id := strings.TrimSpace(sc.AutomationID)
-			if id == "" {
-				continue
-			}
-			keep[id] = true
-			tz := strings.TrimSpace(sc.Timezone)
-			if tz == "" {
-				tz = "UTC"
-			}
-			nextFire := sc.NextFireAt.UTC().Truncate(time.Microsecond)
-			if _, err := tx.ExecContext(ctx, upsert, account, folder, id, sc.CronExpr, tz, nextFire, sc.DefinitionCommitID, now); err != nil {
-				return struct{}{}, err
-			}
-		}
-		for id := range existing {
-			if keep[id] {
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, `
-				delete from automation_schedules where account = $1 and folder = $2 and automation_id = $3
-			`, account, folder, id); err != nil {
-				return struct{}{}, err
-			}
 		}
 		return struct{}{}, nil
 	})
@@ -299,6 +306,61 @@ func (s *AutomationStore) ClaimDueSchedulesWithEvents(
 	})
 }
 
+func syncFolderInboundWebhooksTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, account, folder string, webhooks []storage.InboundWebhook, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `
+		select automation_id from inbound_webhooks where account = $1 and folder = $2
+	`, account, folder)
+	if err != nil {
+		return err
+	}
+	existing := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		existing[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	keep := map[string]bool{}
+	upsert := upsertDoUpdateValuesSQL(
+		d,
+		"inbound_webhooks",
+		[]string{"account", "folder", "automation_id", "secret_name", "signature_header", "signature_scheme", "definition_commit_id", "updated_at"},
+		[]string{"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8"},
+		[]string{"account", "automation_id"},
+		[]string{"folder", "secret_name", "signature_header", "signature_scheme", "definition_commit_id", "updated_at"},
+		nil,
+	)
+	for _, wh := range webhooks {
+		id := strings.TrimSpace(wh.AutomationID)
+		if id == "" {
+			continue
+		}
+		keep[id] = true
+		if _, err := tx.ExecContext(ctx, upsert, account, folder, id, wh.SecretName, wh.SignatureHeader, wh.SignatureScheme, wh.DefinitionCommitID, now); err != nil {
+			return err
+		}
+	}
+	for id := range existing {
+		if keep[id] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+			delete from inbound_webhooks where account = $1 and folder = $2 and automation_id = $3
+		`, account, folder, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *AutomationStore) SyncFolderInboundWebhooks(ctx context.Context, account, folder string, webhooks []storage.InboundWebhook) error {
 	account = strings.TrimSpace(account)
 	folder = strings.TrimSpace(folder)
@@ -311,56 +373,8 @@ func (s *AutomationStore) SyncFolderInboundWebhooks(ctx context.Context, account
 		if err := verifyExpectedAccountRefFromContextTx(ctx, tx, s.db, account); err != nil {
 			return struct{}{}, err
 		}
-		rows, err := tx.QueryContext(ctx, `
-			select automation_id from inbound_webhooks where account = $1 and folder = $2
-		`, account, folder)
-		if err != nil {
+		if err := syncFolderInboundWebhooksTx(ctx, tx, d, account, folder, webhooks, now); err != nil {
 			return struct{}{}, err
-		}
-		existing := map[string]bool{}
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				return struct{}{}, err
-			}
-			existing[id] = true
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return struct{}{}, err
-		}
-		_ = rows.Close()
-
-		keep := map[string]bool{}
-		upsert := upsertDoUpdateValuesSQL(
-			d,
-			"inbound_webhooks",
-			[]string{"account", "folder", "automation_id", "secret_name", "signature_header", "signature_scheme", "definition_commit_id", "updated_at"},
-			[]string{"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8"},
-			[]string{"account", "automation_id"},
-			[]string{"folder", "secret_name", "signature_header", "signature_scheme", "definition_commit_id", "updated_at"},
-			nil,
-		)
-		for _, wh := range webhooks {
-			id := strings.TrimSpace(wh.AutomationID)
-			if id == "" {
-				continue
-			}
-			keep[id] = true
-			if _, err := tx.ExecContext(ctx, upsert, account, folder, id, wh.SecretName, wh.SignatureHeader, wh.SignatureScheme, wh.DefinitionCommitID, now); err != nil {
-				return struct{}{}, err
-			}
-		}
-		for id := range existing {
-			if keep[id] {
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, `
-				delete from inbound_webhooks where account = $1 and folder = $2 and automation_id = $3
-			`, account, folder, id); err != nil {
-				return struct{}{}, err
-			}
 		}
 		return struct{}{}, nil
 	})
@@ -396,13 +410,21 @@ func (s *AutomationStore) ListTriggerFolders(ctx context.Context, account string
 			select account, folder from automation_schedules where account = $1
 			union
 			select account, folder from inbound_webhooks where account = $2
+			union
+			select account, folder from automation_definitions where account = $3
+			union
+			select account, folder from automation_definition_problems where account = $4
 			order by account asc, folder asc
-		`, account, account)
+		`, account, account, account, account)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
 			select account, folder from automation_schedules
 			union
 			select account, folder from inbound_webhooks
+			union
+			select account, folder from automation_definitions
+			union
+			select account, folder from automation_definition_problems
 			order by account asc, folder asc
 		`)
 	}

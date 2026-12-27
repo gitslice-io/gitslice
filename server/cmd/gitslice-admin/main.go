@@ -209,6 +209,7 @@ func runAdminProjectReconcile(ctx context.Context, stdout io.Writer, jsonOutput 
 	defer db.Close()
 	autoEngine := automations.NewEngine(automations.Stores{
 		Auth:        db.Auth(),
+		Slices:      db.Slices(),
 		Repository:  db.Repository(),
 		Automations: db.Automations(),
 	}, automations.Options{Tree: service.TreeFiles{Repository: db.Repository(), Objects: objectStore}})

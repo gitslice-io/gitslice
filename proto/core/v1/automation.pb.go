@@ -283,7 +283,279 @@ func (x *AutomationBashAction) GetEnv() map[string]string {
 	return nil
 }
 
-// AutomationDefinition is an automation as its automations.yaml defines it.
+// AutomationEventFilter mirrors the event filter criteria on a definition.
+type AutomationEventFilter struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Labels        []string               `protobuf:"bytes,1,rep,name=labels,proto3" json:"labels,omitempty"`
+	Slices        []string               `protobuf:"bytes,2,rep,name=slices,proto3" json:"slices,omitempty"`
+	ActorRoles    []string               `protobuf:"bytes,3,rep,name=actor_roles,json=actorRoles,proto3" json:"actor_roles,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AutomationEventFilter) Reset() {
+	*x = AutomationEventFilter{}
+	mi := &file_proto_core_v1_automation_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AutomationEventFilter) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AutomationEventFilter) ProtoMessage() {}
+
+func (x *AutomationEventFilter) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_automation_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AutomationEventFilter.ProtoReflect.Descriptor instead.
+func (*AutomationEventFilter) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *AutomationEventFilter) GetLabels() []string {
+	if x != nil {
+		return x.Labels
+	}
+	return nil
+}
+
+func (x *AutomationEventFilter) GetSlices() []string {
+	if x != nil {
+		return x.Slices
+	}
+	return nil
+}
+
+func (x *AutomationEventFilter) GetActorRoles() []string {
+	if x != nil {
+		return x.ActorRoles
+	}
+	return nil
+}
+
+// AutomationScheduleInfo reports cron schedule metadata and live scheduler timing.
+type AutomationScheduleInfo struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Cron          string                 `protobuf:"bytes,1,opt,name=cron,proto3" json:"cron,omitempty"`
+	Timezone      string                 `protobuf:"bytes,2,opt,name=timezone,proto3" json:"timezone,omitempty"`
+	NextFireAt    string                 `protobuf:"bytes,3,opt,name=next_fire_at,json=nextFireAt,proto3" json:"next_fire_at,omitempty"`
+	LastFiredAt   string                 `protobuf:"bytes,4,opt,name=last_fired_at,json=lastFiredAt,proto3" json:"last_fired_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AutomationScheduleInfo) Reset() {
+	*x = AutomationScheduleInfo{}
+	mi := &file_proto_core_v1_automation_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AutomationScheduleInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AutomationScheduleInfo) ProtoMessage() {}
+
+func (x *AutomationScheduleInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_automation_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AutomationScheduleInfo.ProtoReflect.Descriptor instead.
+func (*AutomationScheduleInfo) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *AutomationScheduleInfo) GetCron() string {
+	if x != nil {
+		return x.Cron
+	}
+	return ""
+}
+
+func (x *AutomationScheduleInfo) GetTimezone() string {
+	if x != nil {
+		return x.Timezone
+	}
+	return ""
+}
+
+func (x *AutomationScheduleInfo) GetNextFireAt() string {
+	if x != nil {
+		return x.NextFireAt
+	}
+	return ""
+}
+
+func (x *AutomationScheduleInfo) GetLastFiredAt() string {
+	if x != nil {
+		return x.LastFiredAt
+	}
+	return ""
+}
+
+// AutomationRunSummary is a lightweight summary of the latest top-level run
+// (parent_run_id = ”) returned in catalog listings without blob hydration.
+type AutomationRunSummary struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Id              string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Status          string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	EventKind       string                 `protobuf:"bytes,3,opt,name=event_kind,json=eventKind,proto3" json:"event_kind,omitempty"`
+	Action          string                 `protobuf:"bytes,4,opt,name=action,proto3" json:"action,omitempty"`
+	ChangesetId     string                 `protobuf:"bytes,5,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	CommitId        string                 `protobuf:"bytes,6,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	TriggeredBy     string                 `protobuf:"bytes,7,opt,name=triggered_by,json=triggeredBy,proto3" json:"triggered_by,omitempty"`
+	TriggeredByKind string                 `protobuf:"bytes,8,opt,name=triggered_by_kind,json=triggeredByKind,proto3" json:"triggered_by_kind,omitempty"`
+	Error           string                 `protobuf:"bytes,9,opt,name=error,proto3" json:"error,omitempty"`
+	CreatedAt       string                 `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	StartedAt       string                 `protobuf:"bytes,11,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
+	FinishedAt      string                 `protobuf:"bytes,12,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
+	IsPreview       bool                   `protobuf:"varint,13,opt,name=is_preview,json=isPreview,proto3" json:"is_preview,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *AutomationRunSummary) Reset() {
+	*x = AutomationRunSummary{}
+	mi := &file_proto_core_v1_automation_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AutomationRunSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AutomationRunSummary) ProtoMessage() {}
+
+func (x *AutomationRunSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_automation_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AutomationRunSummary.ProtoReflect.Descriptor instead.
+func (*AutomationRunSummary) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *AutomationRunSummary) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *AutomationRunSummary) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *AutomationRunSummary) GetEventKind() string {
+	if x != nil {
+		return x.EventKind
+	}
+	return ""
+}
+
+func (x *AutomationRunSummary) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+func (x *AutomationRunSummary) GetChangesetId() string {
+	if x != nil {
+		return x.ChangesetId
+	}
+	return ""
+}
+
+func (x *AutomationRunSummary) GetCommitId() string {
+	if x != nil {
+		return x.CommitId
+	}
+	return ""
+}
+
+func (x *AutomationRunSummary) GetTriggeredBy() string {
+	if x != nil {
+		return x.TriggeredBy
+	}
+	return ""
+}
+
+func (x *AutomationRunSummary) GetTriggeredByKind() string {
+	if x != nil {
+		return x.TriggeredByKind
+	}
+	return ""
+}
+
+func (x *AutomationRunSummary) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+func (x *AutomationRunSummary) GetCreatedAt() string {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return ""
+}
+
+func (x *AutomationRunSummary) GetStartedAt() string {
+	if x != nil {
+		return x.StartedAt
+	}
+	return ""
+}
+
+func (x *AutomationRunSummary) GetFinishedAt() string {
+	if x != nil {
+		return x.FinishedAt
+	}
+	return ""
+}
+
+func (x *AutomationRunSummary) GetIsPreview() bool {
+	if x != nil {
+		return x.IsPreview
+	}
+	return false
+}
+
+// AutomationDefinition is an automation as its config/workflow defines it.
 type AutomationDefinition struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// "<folder>/<name>", the folder relative to the account root.
@@ -302,7 +574,7 @@ type AutomationDefinition struct {
 	Concurrency string   `protobuf:"bytes,11,opt,name=concurrency,proto3" json:"concurrency,omitempty"`
 	TimeoutMs   int64    `protobuf:"varint,12,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
 	Retry       int32    `protobuf:"varint,13,opt,name=retry,proto3" json:"retry,omitempty"`
-	// "http", "worker", "check", or "bash".
+	// "http", "worker", "bash", "uses", "steps", or "agent".
 	Action string `protobuf:"bytes,14,opt,name=action,proto3" json:"action,omitempty"`
 	// The URL as written (secrets stay as ${{ secrets.NAME }}), or the script.
 	HttpUrl     string                  `protobuf:"bytes,15,opt,name=http_url,json=httpUrl,proto3" json:"http_url,omitempty"`
@@ -320,15 +592,45 @@ type AutomationDefinition struct {
 	Steps []*AutomationStepDefinition `protobuf:"bytes,24,rep,name=steps,proto3" json:"steps,omitempty"`
 	// Explicit template secret slot -> caller secret name mapping (when remapped).
 	SecretBindings map[string]string `protobuf:"bytes,25,rep,name=secret_bindings,json=secretBindings,proto3" json:"secret_bindings,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	// Set when action == "agent": local BYOA agent execution on a opted-in runner.
-	Agent         *AutomationAgentAction `protobuf:"bytes,26,opt,name=agent,proto3" json:"agent,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Set when action == "agent": local BYOA agent execution on an opted-in runner.
+	Agent *AutomationAgentAction `protobuf:"bytes,26,opt,name=agent,proto3" json:"agent,omitempty"`
+	// Authoring origin: "checks", "automations", or "workflow_file".
+	SourceOrigin string `protobuf:"bytes,27,opt,name=source_origin,json=sourceOrigin,proto3" json:"source_origin,omitempty"`
+	// Canonical config path defining this workflow/automation.
+	ConfigFile string `protobuf:"bytes,28,opt,name=config_file,json=configFile,proto3" json:"config_file,omitempty"`
+	// Optional human-friendly presentation name.
+	DisplayName string `protobuf:"bytes,29,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	// Optional target slice handle ("account/slice") declared by this workflow.
+	TargetSlice string `protobuf:"bytes,30,opt,name=target_slice,json=targetSlice,proto3" json:"target_slice,omitempty"`
+	// Resolved target slice ID when target_slice resolves in the account.
+	TargetSliceId string `protobuf:"bytes,31,opt,name=target_slice_id,json=targetSliceId,proto3" json:"target_slice_id,omitempty"`
+	// Binding resolution status: "", "resolved", "unresolved", or "invalid".
+	BindingStatus string `protobuf:"bytes,32,opt,name=binding_status,json=bindingStatus,proto3" json:"binding_status,omitempty"`
+	// Canonical ancestor folder when inherited into a child folder view.
+	InheritedFrom string `protobuf:"bytes,33,opt,name=inherited_from,json=inheritedFrom,proto3" json:"inherited_from,omitempty"`
+	// Presence-aware enabled flag so older servers do not look disabled.
+	Enabled *bool `protobuf:"varint,34,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
+	// True when matching changeset checks gate submit.
+	Required bool `protobuf:"varint,35,opt,name=required,proto3" json:"required,omitempty"`
+	// Normalized self-hosted runner targets across action/steps.
+	RunsOn []string `protobuf:"bytes,36,rep,name=runs_on,json=runsOn,proto3" json:"runs_on,omitempty"`
+	// Event filter criteria (labels, slices, actor_roles).
+	Filter *AutomationEventFilter `protobuf:"bytes,37,opt,name=filter,proto3" json:"filter,omitempty"`
+	// Cron schedule configuration and live next/last fire timestamps.
+	Schedule *AutomationScheduleInfo `protobuf:"bytes,38,opt,name=schedule,proto3" json:"schedule,omitempty"`
+	// Lightweight summary of the latest top-level run (no spec/data blob hydration).
+	LastRun *AutomationRunSummary `protobuf:"bytes,39,opt,name=last_run,json=lastRun,proto3" json:"last_run,omitempty"`
+	// True when the definition declares manual inputs (useful in catalog summaries).
+	HasInputs bool `protobuf:"varint,40,opt,name=has_inputs,json=hasInputs,proto3" json:"has_inputs,omitempty"`
+	// Commit ID the projected definition was read from.
+	DefinitionCommit string `protobuf:"bytes,41,opt,name=definition_commit,json=definitionCommit,proto3" json:"definition_commit,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *AutomationDefinition) Reset() {
 	*x = AutomationDefinition{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[3]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -340,7 +642,7 @@ func (x *AutomationDefinition) String() string {
 func (*AutomationDefinition) ProtoMessage() {}
 
 func (x *AutomationDefinition) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[3]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -353,7 +655,7 @@ func (x *AutomationDefinition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationDefinition.ProtoReflect.Descriptor instead.
 func (*AutomationDefinition) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{3}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *AutomationDefinition) GetId() string {
@@ -538,6 +840,111 @@ func (x *AutomationDefinition) GetAgent() *AutomationAgentAction {
 	return nil
 }
 
+func (x *AutomationDefinition) GetSourceOrigin() string {
+	if x != nil {
+		return x.SourceOrigin
+	}
+	return ""
+}
+
+func (x *AutomationDefinition) GetConfigFile() string {
+	if x != nil {
+		return x.ConfigFile
+	}
+	return ""
+}
+
+func (x *AutomationDefinition) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *AutomationDefinition) GetTargetSlice() string {
+	if x != nil {
+		return x.TargetSlice
+	}
+	return ""
+}
+
+func (x *AutomationDefinition) GetTargetSliceId() string {
+	if x != nil {
+		return x.TargetSliceId
+	}
+	return ""
+}
+
+func (x *AutomationDefinition) GetBindingStatus() string {
+	if x != nil {
+		return x.BindingStatus
+	}
+	return ""
+}
+
+func (x *AutomationDefinition) GetInheritedFrom() string {
+	if x != nil {
+		return x.InheritedFrom
+	}
+	return ""
+}
+
+func (x *AutomationDefinition) GetEnabled() bool {
+	if x != nil && x.Enabled != nil {
+		return *x.Enabled
+	}
+	return false
+}
+
+func (x *AutomationDefinition) GetRequired() bool {
+	if x != nil {
+		return x.Required
+	}
+	return false
+}
+
+func (x *AutomationDefinition) GetRunsOn() []string {
+	if x != nil {
+		return x.RunsOn
+	}
+	return nil
+}
+
+func (x *AutomationDefinition) GetFilter() *AutomationEventFilter {
+	if x != nil {
+		return x.Filter
+	}
+	return nil
+}
+
+func (x *AutomationDefinition) GetSchedule() *AutomationScheduleInfo {
+	if x != nil {
+		return x.Schedule
+	}
+	return nil
+}
+
+func (x *AutomationDefinition) GetLastRun() *AutomationRunSummary {
+	if x != nil {
+		return x.LastRun
+	}
+	return nil
+}
+
+func (x *AutomationDefinition) GetHasInputs() bool {
+	if x != nil {
+		return x.HasInputs
+	}
+	return false
+}
+
+func (x *AutomationDefinition) GetDefinitionCommit() string {
+	if x != nil {
+		return x.DefinitionCommit
+	}
+	return ""
+}
+
 // AutomationAgentAction defines a local coding/business agent executed by an
 // opted-in self-hosted runner (gs runner start --agent-harness ...).
 type AutomationAgentAction struct {
@@ -562,7 +969,7 @@ type AutomationAgentAction struct {
 
 func (x *AutomationAgentAction) Reset() {
 	*x = AutomationAgentAction{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[4]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -574,7 +981,7 @@ func (x *AutomationAgentAction) String() string {
 func (*AutomationAgentAction) ProtoMessage() {}
 
 func (x *AutomationAgentAction) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[4]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -587,7 +994,7 @@ func (x *AutomationAgentAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationAgentAction.ProtoReflect.Descriptor instead.
 func (*AutomationAgentAction) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{4}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *AutomationAgentAction) GetRunsOn() []string {
@@ -685,7 +1092,7 @@ type AutomationUsesAction struct {
 
 func (x *AutomationUsesAction) Reset() {
 	*x = AutomationUsesAction{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[5]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -697,7 +1104,7 @@ func (x *AutomationUsesAction) String() string {
 func (*AutomationUsesAction) ProtoMessage() {}
 
 func (x *AutomationUsesAction) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[5]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -710,7 +1117,7 @@ func (x *AutomationUsesAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationUsesAction.ProtoReflect.Descriptor instead.
 func (*AutomationUsesAction) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{5}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *AutomationUsesAction) GetRef() string {
@@ -748,7 +1155,7 @@ type AutomationStepDefinition struct {
 
 func (x *AutomationStepDefinition) Reset() {
 	*x = AutomationStepDefinition{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[6]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -760,7 +1167,7 @@ func (x *AutomationStepDefinition) String() string {
 func (*AutomationStepDefinition) ProtoMessage() {}
 
 func (x *AutomationStepDefinition) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[6]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -773,7 +1180,7 @@ func (x *AutomationStepDefinition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationStepDefinition.ProtoReflect.Descriptor instead.
 func (*AutomationStepDefinition) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{6}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *AutomationStepDefinition) GetId() string {
@@ -851,13 +1258,14 @@ type AutomationFileProblem struct {
 	Folder        string                 `protobuf:"bytes,1,opt,name=folder,proto3" json:"folder,omitempty"`
 	File          string                 `protobuf:"bytes,2,opt,name=file,proto3" json:"file,omitempty"`
 	Message       string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	Name          string                 `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AutomationFileProblem) Reset() {
 	*x = AutomationFileProblem{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[7]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -869,7 +1277,7 @@ func (x *AutomationFileProblem) String() string {
 func (*AutomationFileProblem) ProtoMessage() {}
 
 func (x *AutomationFileProblem) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[7]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -882,7 +1290,7 @@ func (x *AutomationFileProblem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationFileProblem.ProtoReflect.Descriptor instead.
 func (*AutomationFileProblem) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{7}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *AutomationFileProblem) GetFolder() string {
@@ -902,6 +1310,13 @@ func (x *AutomationFileProblem) GetFile() string {
 func (x *AutomationFileProblem) GetMessage() string {
 	if x != nil {
 		return x.Message
+	}
+	return ""
+}
+
+func (x *AutomationFileProblem) GetName() string {
+	if x != nil {
+		return x.Name
 	}
 	return ""
 }
@@ -969,7 +1384,7 @@ type AutomationRun struct {
 
 func (x *AutomationRun) Reset() {
 	*x = AutomationRun{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[8]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -981,7 +1396,7 @@ func (x *AutomationRun) String() string {
 func (*AutomationRun) ProtoMessage() {}
 
 func (x *AutomationRun) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[8]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -994,7 +1409,7 @@ func (x *AutomationRun) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationRun.ProtoReflect.Descriptor instead.
 func (*AutomationRun) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{8}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *AutomationRun) GetId() string {
@@ -1274,15 +1689,41 @@ type ListAutomationsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// A canonical folder, such as /acme/services/billing.
 	Path string `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	// Default refs/global/main.
-	Ref           string `protobuf:"bytes,2,opt,name=ref,proto3" json:"ref,omitempty"`
+	// Default refs/global/main (resolved to account's authoritative target ref).
+	Ref string `protobuf:"bytes,2,opt,name=ref,proto3" json:"ref,omitempty"`
+	// Explicit discovery scope: "account_catalog", "slice_related",
+	// "folder_defined", "folder_effective_checks", or "legacy_upward" (default
+	// when only path is provided).
+	Scope string `protobuf:"bytes,3,opt,name=scope,proto3" json:"scope,omitempty"`
+	// Account slug (required for account_catalog; inferred from path or slice otherwise).
+	Account string `protobuf:"bytes,4,opt,name=account,proto3" json:"account,omitempty"`
+	// Target slice handle ("account/slice") or slice ID (used by slice_related or filtering).
+	Slice string `protobuf:"bytes,5,opt,name=slice,proto3" json:"slice,omitempty"`
+	// Restrict results to folders at or under this canonical folder prefix.
+	FolderPrefix string `protobuf:"bytes,6,opt,name=folder_prefix,json=folderPrefix,proto3" json:"folder_prefix,omitempty"`
+	// Filter by trigger event kind via automation_definition_triggers (e.g. "manual", "schedule", "push").
+	Trigger string `protobuf:"bytes,7,opt,name=trigger,proto3" json:"trigger,omitempty"`
+	// Filter to definitions with (or without) a cron schedule.
+	HasSchedule *bool `protobuf:"varint,8,opt,name=has_schedule,json=hasSchedule,proto3,oneof" json:"has_schedule,omitempty"`
+	// Filter to definitions supporting (or not supporting) manual invocation.
+	HasManual *bool `protobuf:"varint,9,opt,name=has_manual,json=hasManual,proto3,oneof" json:"has_manual,omitempty"`
+	// Filter to definitions producing (or not producing) CI checks.
+	IsCheck *bool `protobuf:"varint,10,opt,name=is_check,json=isCheck,proto3,oneof" json:"is_check,omitempty"`
+	// Case-insensitive substring search across id, display_name, description, and folder.
+	Query string `protobuf:"bytes,11,opt,name=query,proto3" json:"query,omitempty"`
+	// Include disabled definitions (enabled: false) in results.
+	IncludeDisabled bool `protobuf:"varint,12,opt,name=include_disabled,json=includeDisabled,proto3" json:"include_disabled,omitempty"`
+	// Maximum number of definitions to return per page (default 50, max 200).
+	PageSize int32 `protobuf:"varint,13,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	// Opaque pagination cursor returned by a previous ListAutomationsResponse.
+	Cursor        string `protobuf:"bytes,14,opt,name=cursor,proto3" json:"cursor,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListAutomationsRequest) Reset() {
 	*x = ListAutomationsRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[9]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1294,7 +1735,7 @@ func (x *ListAutomationsRequest) String() string {
 func (*ListAutomationsRequest) ProtoMessage() {}
 
 func (x *ListAutomationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[9]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1307,7 +1748,7 @@ func (x *ListAutomationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAutomationsRequest.ProtoReflect.Descriptor instead.
 func (*ListAutomationsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{9}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ListAutomationsRequest) GetPath() string {
@@ -1324,6 +1765,90 @@ func (x *ListAutomationsRequest) GetRef() string {
 	return ""
 }
 
+func (x *ListAutomationsRequest) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *ListAutomationsRequest) GetAccount() string {
+	if x != nil {
+		return x.Account
+	}
+	return ""
+}
+
+func (x *ListAutomationsRequest) GetSlice() string {
+	if x != nil {
+		return x.Slice
+	}
+	return ""
+}
+
+func (x *ListAutomationsRequest) GetFolderPrefix() string {
+	if x != nil {
+		return x.FolderPrefix
+	}
+	return ""
+}
+
+func (x *ListAutomationsRequest) GetTrigger() string {
+	if x != nil {
+		return x.Trigger
+	}
+	return ""
+}
+
+func (x *ListAutomationsRequest) GetHasSchedule() bool {
+	if x != nil && x.HasSchedule != nil {
+		return *x.HasSchedule
+	}
+	return false
+}
+
+func (x *ListAutomationsRequest) GetHasManual() bool {
+	if x != nil && x.HasManual != nil {
+		return *x.HasManual
+	}
+	return false
+}
+
+func (x *ListAutomationsRequest) GetIsCheck() bool {
+	if x != nil && x.IsCheck != nil {
+		return *x.IsCheck
+	}
+	return false
+}
+
+func (x *ListAutomationsRequest) GetQuery() string {
+	if x != nil {
+		return x.Query
+	}
+	return ""
+}
+
+func (x *ListAutomationsRequest) GetIncludeDisabled() bool {
+	if x != nil {
+		return x.IncludeDisabled
+	}
+	return false
+}
+
+func (x *ListAutomationsRequest) GetPageSize() int32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
+}
+
+func (x *ListAutomationsRequest) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
 type GetFolderPolicyRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// A canonical folder, such as /acme or /acme/services/billing.
@@ -1336,7 +1861,7 @@ type GetFolderPolicyRequest struct {
 
 func (x *GetFolderPolicyRequest) Reset() {
 	*x = GetFolderPolicyRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[10]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1348,7 +1873,7 @@ func (x *GetFolderPolicyRequest) String() string {
 func (*GetFolderPolicyRequest) ProtoMessage() {}
 
 func (x *GetFolderPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[10]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1361,7 +1886,7 @@ func (x *GetFolderPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFolderPolicyRequest.ProtoReflect.Descriptor instead.
 func (*GetFolderPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{10}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *GetFolderPolicyRequest) GetPath() string {
@@ -1390,7 +1915,7 @@ type FolderOwnerRule struct {
 
 func (x *FolderOwnerRule) Reset() {
 	*x = FolderOwnerRule{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[11]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1402,7 +1927,7 @@ func (x *FolderOwnerRule) String() string {
 func (*FolderOwnerRule) ProtoMessage() {}
 
 func (x *FolderOwnerRule) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[11]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1415,7 +1940,7 @@ func (x *FolderOwnerRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FolderOwnerRule.ProtoReflect.Descriptor instead.
 func (*FolderOwnerRule) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{11}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *FolderOwnerRule) GetPaths() []string {
@@ -1451,21 +1976,23 @@ type FolderCheckDefinition struct {
 	// "<dir>/<name>" relative to the account root (or "<name>" at account root).
 	Id   string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	// Canonical folder that holds its .gitslice/checks.yaml (e.g. /acme or /acme/web).
+	// Canonical folder that holds its defining .gitslice config (e.g. /acme or /acme/web).
 	Folder string `protobuf:"bytes,3,opt,name=folder,proto3" json:"folder,omitempty"`
-	// Canonical path to the defining checks.yaml file.
-	ConfigPath    string   `protobuf:"bytes,4,opt,name=config_path,json=configPath,proto3" json:"config_path,omitempty"`
-	Run           string   `protobuf:"bytes,5,opt,name=run,proto3" json:"run,omitempty"`
-	Paths         []string `protobuf:"bytes,6,rep,name=paths,proto3" json:"paths,omitempty"`
-	StartedBy     string   `protobuf:"bytes,7,opt,name=started_by,json=startedBy,proto3" json:"started_by,omitempty"`
-	Required      bool     `protobuf:"varint,8,opt,name=required,proto3" json:"required,omitempty"`
+	// Canonical path to the defining config file.
+	ConfigPath string   `protobuf:"bytes,4,opt,name=config_path,json=configPath,proto3" json:"config_path,omitempty"`
+	Run        string   `protobuf:"bytes,5,opt,name=run,proto3" json:"run,omitempty"`
+	Paths      []string `protobuf:"bytes,6,rep,name=paths,proto3" json:"paths,omitempty"`
+	StartedBy  string   `protobuf:"bytes,7,opt,name=started_by,json=startedBy,proto3" json:"started_by,omitempty"`
+	Required   bool     `protobuf:"varint,8,opt,name=required,proto3" json:"required,omitempty"`
+	// Canonical ancestor folder when inherited into a child folder (empty when defined locally).
+	InheritedFrom string `protobuf:"bytes,9,opt,name=inherited_from,json=inheritedFrom,proto3" json:"inherited_from,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *FolderCheckDefinition) Reset() {
 	*x = FolderCheckDefinition{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[12]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1477,7 +2004,7 @@ func (x *FolderCheckDefinition) String() string {
 func (*FolderCheckDefinition) ProtoMessage() {}
 
 func (x *FolderCheckDefinition) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[12]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1490,7 +2017,7 @@ func (x *FolderCheckDefinition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FolderCheckDefinition.ProtoReflect.Descriptor instead.
 func (*FolderCheckDefinition) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{12}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *FolderCheckDefinition) GetId() string {
@@ -1549,6 +2076,13 @@ func (x *FolderCheckDefinition) GetRequired() bool {
 	return false
 }
 
+func (x *FolderCheckDefinition) GetInheritedFrom() string {
+	if x != nil {
+		return x.InheritedFrom
+	}
+	return ""
+}
+
 type FolderSecretEntry struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -1566,7 +2100,7 @@ type FolderSecretEntry struct {
 
 func (x *FolderSecretEntry) Reset() {
 	*x = FolderSecretEntry{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[13]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1578,7 +2112,7 @@ func (x *FolderSecretEntry) String() string {
 func (*FolderSecretEntry) ProtoMessage() {}
 
 func (x *FolderSecretEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[13]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1591,7 +2125,7 @@ func (x *FolderSecretEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FolderSecretEntry.ProtoReflect.Descriptor instead.
 func (*FolderSecretEntry) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{13}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *FolderSecretEntry) GetName() string {
@@ -1635,7 +2169,7 @@ type FolderPolicyProblem struct {
 
 func (x *FolderPolicyProblem) Reset() {
 	*x = FolderPolicyProblem{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[14]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1647,7 +2181,7 @@ func (x *FolderPolicyProblem) String() string {
 func (*FolderPolicyProblem) ProtoMessage() {}
 
 func (x *FolderPolicyProblem) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[14]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1660,7 +2194,7 @@ func (x *FolderPolicyProblem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FolderPolicyProblem.ProtoReflect.Descriptor instead.
 func (*FolderPolicyProblem) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{14}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *FolderPolicyProblem) GetKind() string {
@@ -1718,7 +2252,7 @@ type FolderPolicyResponse struct {
 
 func (x *FolderPolicyResponse) Reset() {
 	*x = FolderPolicyResponse{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[15]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1730,7 +2264,7 @@ func (x *FolderPolicyResponse) String() string {
 func (*FolderPolicyResponse) ProtoMessage() {}
 
 func (x *FolderPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[15]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1743,7 +2277,7 @@ func (x *FolderPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FolderPolicyResponse.ProtoReflect.Descriptor instead.
 func (*FolderPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{15}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *FolderPolicyResponse) GetFolder() string {
@@ -1856,14 +2390,24 @@ type ListAutomationsResponse struct {
 	Automations []*AutomationDefinition  `protobuf:"bytes,1,rep,name=automations,proto3" json:"automations,omitempty"`
 	Problems    []*AutomationFileProblem `protobuf:"bytes,2,rep,name=problems,proto3" json:"problems,omitempty"`
 	// The commit the definitions were read from.
-	CommitId      string `protobuf:"bytes,3,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	CommitId string `protobuf:"bytes,3,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	// Opaque cursor for fetching the next page, empty when no more pages exist.
+	NextCursor string `protobuf:"bytes,4,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
+	// Resolved authoritative ref used to read/project definitions.
+	SourceRef string `protobuf:"bytes,5,opt,name=source_ref,json=sourceRef,proto3" json:"source_ref,omitempty"`
+	// Last commit processed by the catalog projector checkpoint (when backed by catalog).
+	ProjectionCommitId string `protobuf:"bytes,6,opt,name=projection_commit_id,json=projectionCommitId,proto3" json:"projection_commit_id,omitempty"`
+	// Projection freshness state: "fresh", "stale", "backfilling", "unavailable", or "direct".
+	ProjectionStatus string `protobuf:"bytes,7,opt,name=projection_status,json=projectionStatus,proto3" json:"projection_status,omitempty"`
+	// RFC 3339 timestamp of the last projector checkpoint update.
+	ProjectionUpdatedAt string `protobuf:"bytes,8,opt,name=projection_updated_at,json=projectionUpdatedAt,proto3" json:"projection_updated_at,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *ListAutomationsResponse) Reset() {
 	*x = ListAutomationsResponse{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[16]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1875,7 +2419,7 @@ func (x *ListAutomationsResponse) String() string {
 func (*ListAutomationsResponse) ProtoMessage() {}
 
 func (x *ListAutomationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[16]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1888,7 +2432,7 @@ func (x *ListAutomationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAutomationsResponse.ProtoReflect.Descriptor instead.
 func (*ListAutomationsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{16}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ListAutomationsResponse) GetAutomations() []*AutomationDefinition {
@@ -1912,6 +2456,41 @@ func (x *ListAutomationsResponse) GetCommitId() string {
 	return ""
 }
 
+func (x *ListAutomationsResponse) GetNextCursor() string {
+	if x != nil {
+		return x.NextCursor
+	}
+	return ""
+}
+
+func (x *ListAutomationsResponse) GetSourceRef() string {
+	if x != nil {
+		return x.SourceRef
+	}
+	return ""
+}
+
+func (x *ListAutomationsResponse) GetProjectionCommitId() string {
+	if x != nil {
+		return x.ProjectionCommitId
+	}
+	return ""
+}
+
+func (x *ListAutomationsResponse) GetProjectionStatus() string {
+	if x != nil {
+		return x.ProjectionStatus
+	}
+	return ""
+}
+
+func (x *ListAutomationsResponse) GetProjectionUpdatedAt() string {
+	if x != nil {
+		return x.ProjectionUpdatedAt
+	}
+	return ""
+}
+
 type ListAutomationRunsRequest struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	Account      string                 `protobuf:"bytes,1,opt,name=account,proto3" json:"account,omitempty"`
@@ -1920,14 +2499,22 @@ type ListAutomationRunsRequest struct {
 	// Default 50, at most 200.
 	Limit int32 `protobuf:"varint,4,opt,name=limit,proto3" json:"limit,omitempty"`
 	// Optional: list child step runs belonging to a pipeline run (ordered by step_index).
-	ParentRunId   string `protobuf:"bytes,5,opt,name=parent_run_id,json=parentRunId,proto3" json:"parent_run_id,omitempty"`
+	ParentRunId string `protobuf:"bytes,5,opt,name=parent_run_id,json=parentRunId,proto3" json:"parent_run_id,omitempty"`
+	// Optional canonical folder filter (e.g. /acme/ops).
+	Folder string `protobuf:"bytes,6,opt,name=folder,proto3" json:"folder,omitempty"`
+	// Optional trigger event kind filter (e.g. "manual", "schedule", "push").
+	EventKind string `protobuf:"bytes,7,opt,name=event_kind,json=eventKind,proto3" json:"event_kind,omitempty"`
+	// Optional run status filter (e.g. "queued", "running", "succeeded", "failed").
+	Status string `protobuf:"bytes,8,opt,name=status,proto3" json:"status,omitempty"`
+	// Opaque pagination cursor returned by a previous ListAutomationRunsResponse.
+	Cursor        string `protobuf:"bytes,9,opt,name=cursor,proto3" json:"cursor,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListAutomationRunsRequest) Reset() {
 	*x = ListAutomationRunsRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[17]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1939,7 +2526,7 @@ func (x *ListAutomationRunsRequest) String() string {
 func (*ListAutomationRunsRequest) ProtoMessage() {}
 
 func (x *ListAutomationRunsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[17]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1952,7 +2539,7 @@ func (x *ListAutomationRunsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAutomationRunsRequest.ProtoReflect.Descriptor instead.
 func (*ListAutomationRunsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{17}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ListAutomationRunsRequest) GetAccount() string {
@@ -1990,16 +2577,46 @@ func (x *ListAutomationRunsRequest) GetParentRunId() string {
 	return ""
 }
 
+func (x *ListAutomationRunsRequest) GetFolder() string {
+	if x != nil {
+		return x.Folder
+	}
+	return ""
+}
+
+func (x *ListAutomationRunsRequest) GetEventKind() string {
+	if x != nil {
+		return x.EventKind
+	}
+	return ""
+}
+
+func (x *ListAutomationRunsRequest) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *ListAutomationRunsRequest) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
 type ListAutomationRunsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Runs          []*AutomationRun       `protobuf:"bytes,1,rep,name=runs,proto3" json:"runs,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Runs  []*AutomationRun       `protobuf:"bytes,1,rep,name=runs,proto3" json:"runs,omitempty"`
+	// Opaque cursor for fetching the next page, empty when no more pages exist.
+	NextCursor    string `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListAutomationRunsResponse) Reset() {
 	*x = ListAutomationRunsResponse{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[18]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2011,7 +2628,7 @@ func (x *ListAutomationRunsResponse) String() string {
 func (*ListAutomationRunsResponse) ProtoMessage() {}
 
 func (x *ListAutomationRunsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[18]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2024,7 +2641,7 @@ func (x *ListAutomationRunsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAutomationRunsResponse.ProtoReflect.Descriptor instead.
 func (*ListAutomationRunsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{18}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ListAutomationRunsResponse) GetRuns() []*AutomationRun {
@@ -2032,6 +2649,13 @@ func (x *ListAutomationRunsResponse) GetRuns() []*AutomationRun {
 		return x.Runs
 	}
 	return nil
+}
+
+func (x *ListAutomationRunsResponse) GetNextCursor() string {
+	if x != nil {
+		return x.NextCursor
+	}
+	return ""
 }
 
 type GetAutomationRunRequest struct {
@@ -2043,7 +2667,7 @@ type GetAutomationRunRequest struct {
 
 func (x *GetAutomationRunRequest) Reset() {
 	*x = GetAutomationRunRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[19]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2055,7 +2679,7 @@ func (x *GetAutomationRunRequest) String() string {
 func (*GetAutomationRunRequest) ProtoMessage() {}
 
 func (x *GetAutomationRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[19]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2068,7 +2692,7 @@ func (x *GetAutomationRunRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAutomationRunRequest.ProtoReflect.Descriptor instead.
 func (*GetAutomationRunRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{19}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *GetAutomationRunRequest) GetRunId() string {
@@ -2088,7 +2712,7 @@ type ListAutomationRunLogsRequest struct {
 
 func (x *ListAutomationRunLogsRequest) Reset() {
 	*x = ListAutomationRunLogsRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[20]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2100,7 +2724,7 @@ func (x *ListAutomationRunLogsRequest) String() string {
 func (*ListAutomationRunLogsRequest) ProtoMessage() {}
 
 func (x *ListAutomationRunLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[20]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2113,7 +2737,7 @@ func (x *ListAutomationRunLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAutomationRunLogsRequest.ProtoReflect.Descriptor instead.
 func (*ListAutomationRunLogsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{20}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ListAutomationRunLogsRequest) GetRunId() string {
@@ -2142,7 +2766,7 @@ type AutomationRunLog struct {
 
 func (x *AutomationRunLog) Reset() {
 	*x = AutomationRunLog{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[21]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2154,7 +2778,7 @@ func (x *AutomationRunLog) String() string {
 func (*AutomationRunLog) ProtoMessage() {}
 
 func (x *AutomationRunLog) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[21]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2167,7 +2791,7 @@ func (x *AutomationRunLog) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationRunLog.ProtoReflect.Descriptor instead.
 func (*AutomationRunLog) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{21}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *AutomationRunLog) GetSeq() int64 {
@@ -2207,7 +2831,7 @@ type ListAutomationRunLogsResponse struct {
 
 func (x *ListAutomationRunLogsResponse) Reset() {
 	*x = ListAutomationRunLogsResponse{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[22]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2219,7 +2843,7 @@ func (x *ListAutomationRunLogsResponse) String() string {
 func (*ListAutomationRunLogsResponse) ProtoMessage() {}
 
 func (x *ListAutomationRunLogsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[22]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2232,7 +2856,7 @@ func (x *ListAutomationRunLogsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAutomationRunLogsResponse.ProtoReflect.Descriptor instead.
 func (*ListAutomationRunLogsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{22}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ListAutomationRunLogsResponse) GetLogs() []*AutomationRunLog {
@@ -2262,7 +2886,7 @@ type RunAutomationRequest struct {
 
 func (x *RunAutomationRequest) Reset() {
 	*x = RunAutomationRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[23]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2274,7 +2898,7 @@ func (x *RunAutomationRequest) String() string {
 func (*RunAutomationRequest) ProtoMessage() {}
 
 func (x *RunAutomationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[23]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2287,7 +2911,7 @@ func (x *RunAutomationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunAutomationRequest.ProtoReflect.Descriptor instead.
 func (*RunAutomationRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{23}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *RunAutomationRequest) GetAccount() string {
@@ -2341,7 +2965,7 @@ type RerunAutomationRunRequest struct {
 
 func (x *RerunAutomationRunRequest) Reset() {
 	*x = RerunAutomationRunRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[24]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2353,7 +2977,7 @@ func (x *RerunAutomationRunRequest) String() string {
 func (*RerunAutomationRunRequest) ProtoMessage() {}
 
 func (x *RerunAutomationRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[24]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2366,7 +2990,7 @@ func (x *RerunAutomationRunRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RerunAutomationRunRequest.ProtoReflect.Descriptor instead.
 func (*RerunAutomationRunRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{24}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *RerunAutomationRunRequest) GetRunId() string {
@@ -2385,7 +3009,7 @@ type CancelAutomationRunRequest struct {
 
 func (x *CancelAutomationRunRequest) Reset() {
 	*x = CancelAutomationRunRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[25]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2397,7 +3021,7 @@ func (x *CancelAutomationRunRequest) String() string {
 func (*CancelAutomationRunRequest) ProtoMessage() {}
 
 func (x *CancelAutomationRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[25]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2410,7 +3034,7 @@ func (x *CancelAutomationRunRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelAutomationRunRequest.ProtoReflect.Descriptor instead.
 func (*CancelAutomationRunRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{25}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *CancelAutomationRunRequest) GetRunId() string {
@@ -2433,7 +3057,7 @@ type StartAutomationRunRequest struct {
 
 func (x *StartAutomationRunRequest) Reset() {
 	*x = StartAutomationRunRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[26]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2445,7 +3069,7 @@ func (x *StartAutomationRunRequest) String() string {
 func (*StartAutomationRunRequest) ProtoMessage() {}
 
 func (x *StartAutomationRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[26]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2458,7 +3082,7 @@ func (x *StartAutomationRunRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartAutomationRunRequest.ProtoReflect.Descriptor instead.
 func (*StartAutomationRunRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{26}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *StartAutomationRunRequest) GetRunId() string {
@@ -2522,7 +3146,7 @@ type StartAutomationRunResponse struct {
 
 func (x *StartAutomationRunResponse) Reset() {
 	*x = StartAutomationRunResponse{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[27]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2534,7 +3158,7 @@ func (x *StartAutomationRunResponse) String() string {
 func (*StartAutomationRunResponse) ProtoMessage() {}
 
 func (x *StartAutomationRunResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[27]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2547,7 +3171,7 @@ func (x *StartAutomationRunResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartAutomationRunResponse.ProtoReflect.Descriptor instead.
 func (*StartAutomationRunResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{27}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *StartAutomationRunResponse) GetRun() *AutomationRun {
@@ -2720,7 +3344,7 @@ type AutomationRunTokenRequest struct {
 
 func (x *AutomationRunTokenRequest) Reset() {
 	*x = AutomationRunTokenRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[28]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2732,7 +3356,7 @@ func (x *AutomationRunTokenRequest) String() string {
 func (*AutomationRunTokenRequest) ProtoMessage() {}
 
 func (x *AutomationRunTokenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[28]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2745,7 +3369,7 @@ func (x *AutomationRunTokenRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationRunTokenRequest.ProtoReflect.Descriptor instead.
 func (*AutomationRunTokenRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{28}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *AutomationRunTokenRequest) GetRunToken() string {
@@ -2776,7 +3400,7 @@ type FinishAutomationRunRequest struct {
 
 func (x *FinishAutomationRunRequest) Reset() {
 	*x = FinishAutomationRunRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[29]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2788,7 +3412,7 @@ func (x *FinishAutomationRunRequest) String() string {
 func (*FinishAutomationRunRequest) ProtoMessage() {}
 
 func (x *FinishAutomationRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[29]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2801,7 +3425,7 @@ func (x *FinishAutomationRunRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishAutomationRunRequest.ProtoReflect.Descriptor instead.
 func (*FinishAutomationRunRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{29}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *FinishAutomationRunRequest) GetRunToken() string {
@@ -2863,7 +3487,7 @@ type AutomationRunLogLine struct {
 
 func (x *AutomationRunLogLine) Reset() {
 	*x = AutomationRunLogLine{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[30]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2875,7 +3499,7 @@ func (x *AutomationRunLogLine) String() string {
 func (*AutomationRunLogLine) ProtoMessage() {}
 
 func (x *AutomationRunLogLine) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[30]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2888,7 +3512,7 @@ func (x *AutomationRunLogLine) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationRunLogLine.ProtoReflect.Descriptor instead.
 func (*AutomationRunLogLine) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{30}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *AutomationRunLogLine) GetStream() string {
@@ -2915,7 +3539,7 @@ type AppendAutomationRunLogRequest struct {
 
 func (x *AppendAutomationRunLogRequest) Reset() {
 	*x = AppendAutomationRunLogRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[31]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2927,7 +3551,7 @@ func (x *AppendAutomationRunLogRequest) String() string {
 func (*AppendAutomationRunLogRequest) ProtoMessage() {}
 
 func (x *AppendAutomationRunLogRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[31]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2940,7 +3564,7 @@ func (x *AppendAutomationRunLogRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppendAutomationRunLogRequest.ProtoReflect.Descriptor instead.
 func (*AppendAutomationRunLogRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{31}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *AppendAutomationRunLogRequest) GetRunToken() string {
@@ -2966,7 +3590,7 @@ type AutomationRunState struct {
 
 func (x *AutomationRunState) Reset() {
 	*x = AutomationRunState{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[32]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2978,7 +3602,7 @@ func (x *AutomationRunState) String() string {
 func (*AutomationRunState) ProtoMessage() {}
 
 func (x *AutomationRunState) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[32]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2991,7 +3615,7 @@ func (x *AutomationRunState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationRunState.ProtoReflect.Descriptor instead.
 func (*AutomationRunState) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{32}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *AutomationRunState) GetStateJson() string {
@@ -3012,7 +3636,7 @@ type SetAutomationRunDetailsUrlRequest struct {
 
 func (x *SetAutomationRunDetailsUrlRequest) Reset() {
 	*x = SetAutomationRunDetailsUrlRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[33]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3024,7 +3648,7 @@ func (x *SetAutomationRunDetailsUrlRequest) String() string {
 func (*SetAutomationRunDetailsUrlRequest) ProtoMessage() {}
 
 func (x *SetAutomationRunDetailsUrlRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[33]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3037,7 +3661,7 @@ func (x *SetAutomationRunDetailsUrlRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use SetAutomationRunDetailsUrlRequest.ProtoReflect.Descriptor instead.
 func (*SetAutomationRunDetailsUrlRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{33}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *SetAutomationRunDetailsUrlRequest) GetRunToken() string {
@@ -3065,7 +3689,7 @@ type SetAutomationRunOutputRequest struct {
 
 func (x *SetAutomationRunOutputRequest) Reset() {
 	*x = SetAutomationRunOutputRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[34]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3077,7 +3701,7 @@ func (x *SetAutomationRunOutputRequest) String() string {
 func (*SetAutomationRunOutputRequest) ProtoMessage() {}
 
 func (x *SetAutomationRunOutputRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[34]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3090,7 +3714,7 @@ func (x *SetAutomationRunOutputRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetAutomationRunOutputRequest.ProtoReflect.Descriptor instead.
 func (*SetAutomationRunOutputRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{34}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *SetAutomationRunOutputRequest) GetRunToken() string {
@@ -3126,7 +3750,7 @@ type InspectAutomationTemplateRequest struct {
 
 func (x *InspectAutomationTemplateRequest) Reset() {
 	*x = InspectAutomationTemplateRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[35]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3138,7 +3762,7 @@ func (x *InspectAutomationTemplateRequest) String() string {
 func (*InspectAutomationTemplateRequest) ProtoMessage() {}
 
 func (x *InspectAutomationTemplateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[35]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3151,7 +3775,7 @@ func (x *InspectAutomationTemplateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InspectAutomationTemplateRequest.ProtoReflect.Descriptor instead.
 func (*InspectAutomationTemplateRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{35}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *InspectAutomationTemplateRequest) GetRef() string {
@@ -3182,7 +3806,7 @@ type InspectAutomationTemplateResponse struct {
 
 func (x *InspectAutomationTemplateResponse) Reset() {
 	*x = InspectAutomationTemplateResponse{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[36]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3194,7 +3818,7 @@ func (x *InspectAutomationTemplateResponse) String() string {
 func (*InspectAutomationTemplateResponse) ProtoMessage() {}
 
 func (x *InspectAutomationTemplateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[36]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3207,7 +3831,7 @@ func (x *InspectAutomationTemplateResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use InspectAutomationTemplateResponse.ProtoReflect.Descriptor instead.
 func (*InspectAutomationTemplateResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{36}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *InspectAutomationTemplateResponse) GetTemplate() *AutomationDefinition {
@@ -3263,7 +3887,7 @@ type SetAutomationRunStateRequest struct {
 
 func (x *SetAutomationRunStateRequest) Reset() {
 	*x = SetAutomationRunStateRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[37]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3275,7 +3899,7 @@ func (x *SetAutomationRunStateRequest) String() string {
 func (*SetAutomationRunStateRequest) ProtoMessage() {}
 
 func (x *SetAutomationRunStateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[37]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3288,7 +3912,7 @@ func (x *SetAutomationRunStateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetAutomationRunStateRequest.ProtoReflect.Descriptor instead.
 func (*SetAutomationRunStateRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{37}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *SetAutomationRunStateRequest) GetRunToken() string {
@@ -3320,7 +3944,7 @@ type CreateAutomationCheckRequest struct {
 
 func (x *CreateAutomationCheckRequest) Reset() {
 	*x = CreateAutomationCheckRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[38]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3332,7 +3956,7 @@ func (x *CreateAutomationCheckRequest) String() string {
 func (*CreateAutomationCheckRequest) ProtoMessage() {}
 
 func (x *CreateAutomationCheckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[38]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3345,7 +3969,7 @@ func (x *CreateAutomationCheckRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAutomationCheckRequest.ProtoReflect.Descriptor instead.
 func (*CreateAutomationCheckRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{38}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *CreateAutomationCheckRequest) GetRunToken() string {
@@ -3405,7 +4029,7 @@ type UpdateAutomationCheckRequest struct {
 
 func (x *UpdateAutomationCheckRequest) Reset() {
 	*x = UpdateAutomationCheckRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[39]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3417,7 +4041,7 @@ func (x *UpdateAutomationCheckRequest) String() string {
 func (*UpdateAutomationCheckRequest) ProtoMessage() {}
 
 func (x *UpdateAutomationCheckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[39]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3430,7 +4054,7 @@ func (x *UpdateAutomationCheckRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateAutomationCheckRequest.ProtoReflect.Descriptor instead.
 func (*UpdateAutomationCheckRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{39}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *UpdateAutomationCheckRequest) GetRunToken() string {
@@ -3490,7 +4114,7 @@ type AutomationReadFileRequest struct {
 
 func (x *AutomationReadFileRequest) Reset() {
 	*x = AutomationReadFileRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[40]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3502,7 +4126,7 @@ func (x *AutomationReadFileRequest) String() string {
 func (*AutomationReadFileRequest) ProtoMessage() {}
 
 func (x *AutomationReadFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[40]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3515,7 +4139,7 @@ func (x *AutomationReadFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationReadFileRequest.ProtoReflect.Descriptor instead.
 func (*AutomationReadFileRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{40}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *AutomationReadFileRequest) GetRunToken() string {
@@ -3549,7 +4173,7 @@ type AutomationReadFileResponse struct {
 
 func (x *AutomationReadFileResponse) Reset() {
 	*x = AutomationReadFileResponse{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[41]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3561,7 +4185,7 @@ func (x *AutomationReadFileResponse) String() string {
 func (*AutomationReadFileResponse) ProtoMessage() {}
 
 func (x *AutomationReadFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[41]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3574,7 +4198,7 @@ func (x *AutomationReadFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationReadFileResponse.ProtoReflect.Descriptor instead.
 func (*AutomationReadFileResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{41}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *AutomationReadFileResponse) GetFound() bool {
@@ -3603,7 +4227,7 @@ type AutomationListDirectoryRequest struct {
 
 func (x *AutomationListDirectoryRequest) Reset() {
 	*x = AutomationListDirectoryRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[42]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3615,7 +4239,7 @@ func (x *AutomationListDirectoryRequest) String() string {
 func (*AutomationListDirectoryRequest) ProtoMessage() {}
 
 func (x *AutomationListDirectoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[42]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3628,7 +4252,7 @@ func (x *AutomationListDirectoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationListDirectoryRequest.ProtoReflect.Descriptor instead.
 func (*AutomationListDirectoryRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{42}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *AutomationListDirectoryRequest) GetRunToken() string {
@@ -3664,7 +4288,7 @@ type AutomationDirectoryEntry struct {
 
 func (x *AutomationDirectoryEntry) Reset() {
 	*x = AutomationDirectoryEntry{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[43]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3676,7 +4300,7 @@ func (x *AutomationDirectoryEntry) String() string {
 func (*AutomationDirectoryEntry) ProtoMessage() {}
 
 func (x *AutomationDirectoryEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[43]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3689,7 +4313,7 @@ func (x *AutomationDirectoryEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationDirectoryEntry.ProtoReflect.Descriptor instead.
 func (*AutomationDirectoryEntry) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{43}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *AutomationDirectoryEntry) GetName() string {
@@ -3723,7 +4347,7 @@ type AutomationListDirectoryResponse struct {
 
 func (x *AutomationListDirectoryResponse) Reset() {
 	*x = AutomationListDirectoryResponse{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[44]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3735,7 +4359,7 @@ func (x *AutomationListDirectoryResponse) String() string {
 func (*AutomationListDirectoryResponse) ProtoMessage() {}
 
 func (x *AutomationListDirectoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[44]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3748,7 +4372,7 @@ func (x *AutomationListDirectoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationListDirectoryResponse.ProtoReflect.Descriptor instead.
 func (*AutomationListDirectoryResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{44}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *AutomationListDirectoryResponse) GetFound() bool {
@@ -3781,7 +4405,7 @@ type AutomationDiffChangesetRequest struct {
 
 func (x *AutomationDiffChangesetRequest) Reset() {
 	*x = AutomationDiffChangesetRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[45]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3793,7 +4417,7 @@ func (x *AutomationDiffChangesetRequest) String() string {
 func (*AutomationDiffChangesetRequest) ProtoMessage() {}
 
 func (x *AutomationDiffChangesetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[45]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3806,7 +4430,7 @@ func (x *AutomationDiffChangesetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationDiffChangesetRequest.ProtoReflect.Descriptor instead.
 func (*AutomationDiffChangesetRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{45}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *AutomationDiffChangesetRequest) GetRunToken() string {
@@ -3845,7 +4469,7 @@ type AutomationArtifact struct {
 
 func (x *AutomationArtifact) Reset() {
 	*x = AutomationArtifact{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[46]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3857,7 +4481,7 @@ func (x *AutomationArtifact) String() string {
 func (*AutomationArtifact) ProtoMessage() {}
 
 func (x *AutomationArtifact) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[46]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3870,7 +4494,7 @@ func (x *AutomationArtifact) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationArtifact.ProtoReflect.Descriptor instead.
 func (*AutomationArtifact) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{46}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *AutomationArtifact) GetName() string {
@@ -3931,7 +4555,7 @@ type ListAutomationRunArtifactsRequest struct {
 
 func (x *ListAutomationRunArtifactsRequest) Reset() {
 	*x = ListAutomationRunArtifactsRequest{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[47]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3943,7 +4567,7 @@ func (x *ListAutomationRunArtifactsRequest) String() string {
 func (*ListAutomationRunArtifactsRequest) ProtoMessage() {}
 
 func (x *ListAutomationRunArtifactsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[47]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3956,7 +4580,7 @@ func (x *ListAutomationRunArtifactsRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use ListAutomationRunArtifactsRequest.ProtoReflect.Descriptor instead.
 func (*ListAutomationRunArtifactsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{47}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *ListAutomationRunArtifactsRequest) GetRunId() string {
@@ -3975,7 +4599,7 @@ type ListAutomationRunArtifactsResponse struct {
 
 func (x *ListAutomationRunArtifactsResponse) Reset() {
 	*x = ListAutomationRunArtifactsResponse{}
-	mi := &file_proto_core_v1_automation_proto_msgTypes[48]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3987,7 +4611,7 @@ func (x *ListAutomationRunArtifactsResponse) String() string {
 func (*ListAutomationRunArtifactsResponse) ProtoMessage() {}
 
 func (x *ListAutomationRunArtifactsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_automation_proto_msgTypes[48]
+	mi := &file_proto_core_v1_automation_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4000,7 +4624,7 @@ func (x *ListAutomationRunArtifactsResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use ListAutomationRunArtifactsResponse.ProtoReflect.Descriptor instead.
 func (*ListAutomationRunArtifactsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{48}
+	return file_proto_core_v1_automation_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *ListAutomationRunArtifactsResponse) GetArtifacts() []*AutomationArtifact {
@@ -4039,7 +4663,38 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"\x03env\x18\b \x03(\v2/.gitslice.core.v1.AutomationBashAction.EnvEntryR\x03env\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x88\b\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"h\n" +
+	"\x15AutomationEventFilter\x12\x16\n" +
+	"\x06labels\x18\x01 \x03(\tR\x06labels\x12\x16\n" +
+	"\x06slices\x18\x02 \x03(\tR\x06slices\x12\x1f\n" +
+	"\vactor_roles\x18\x03 \x03(\tR\n" +
+	"actorRoles\"\x8e\x01\n" +
+	"\x16AutomationScheduleInfo\x12\x12\n" +
+	"\x04cron\x18\x01 \x01(\tR\x04cron\x12\x1a\n" +
+	"\btimezone\x18\x02 \x01(\tR\btimezone\x12 \n" +
+	"\fnext_fire_at\x18\x03 \x01(\tR\n" +
+	"nextFireAt\x12\"\n" +
+	"\rlast_fired_at\x18\x04 \x01(\tR\vlastFiredAt\"\x98\x03\n" +
+	"\x14AutomationRunSummary\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
+	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1d\n" +
+	"\n" +
+	"event_kind\x18\x03 \x01(\tR\teventKind\x12\x16\n" +
+	"\x06action\x18\x04 \x01(\tR\x06action\x12!\n" +
+	"\fchangeset_id\x18\x05 \x01(\tR\vchangesetId\x12\x1b\n" +
+	"\tcommit_id\x18\x06 \x01(\tR\bcommitId\x12!\n" +
+	"\ftriggered_by\x18\a \x01(\tR\vtriggeredBy\x12*\n" +
+	"\x11triggered_by_kind\x18\b \x01(\tR\x0ftriggeredByKind\x12\x14\n" +
+	"\x05error\x18\t \x01(\tR\x05error\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\n" +
+	" \x01(\tR\tcreatedAt\x12\x1d\n" +
+	"\n" +
+	"started_at\x18\v \x01(\tR\tstartedAt\x12\x1f\n" +
+	"\vfinished_at\x18\f \x01(\tR\n" +
+	"finishedAt\x12\x1d\n" +
+	"\n" +
+	"is_preview\x18\r \x01(\bR\tisPreview\"\x80\r\n" +
 	"\x14AutomationDefinition\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x16\n" +
@@ -4068,10 +4723,29 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"\x04uses\x18\x17 \x01(\v2&.gitslice.core.v1.AutomationUsesActionR\x04uses\x12@\n" +
 	"\x05steps\x18\x18 \x03(\v2*.gitslice.core.v1.AutomationStepDefinitionR\x05steps\x12c\n" +
 	"\x0fsecret_bindings\x18\x19 \x03(\v2:.gitslice.core.v1.AutomationDefinition.SecretBindingsEntryR\x0esecretBindings\x12=\n" +
-	"\x05agent\x18\x1a \x01(\v2'.gitslice.core.v1.AutomationAgentActionR\x05agent\x1aA\n" +
+	"\x05agent\x18\x1a \x01(\v2'.gitslice.core.v1.AutomationAgentActionR\x05agent\x12#\n" +
+	"\rsource_origin\x18\x1b \x01(\tR\fsourceOrigin\x12\x1f\n" +
+	"\vconfig_file\x18\x1c \x01(\tR\n" +
+	"configFile\x12!\n" +
+	"\fdisplay_name\x18\x1d \x01(\tR\vdisplayName\x12!\n" +
+	"\ftarget_slice\x18\x1e \x01(\tR\vtargetSlice\x12&\n" +
+	"\x0ftarget_slice_id\x18\x1f \x01(\tR\rtargetSliceId\x12%\n" +
+	"\x0ebinding_status\x18  \x01(\tR\rbindingStatus\x12%\n" +
+	"\x0einherited_from\x18! \x01(\tR\rinheritedFrom\x12\x1d\n" +
+	"\aenabled\x18\" \x01(\bH\x00R\aenabled\x88\x01\x01\x12\x1a\n" +
+	"\brequired\x18# \x01(\bR\brequired\x12\x17\n" +
+	"\aruns_on\x18$ \x03(\tR\x06runsOn\x12?\n" +
+	"\x06filter\x18% \x01(\v2'.gitslice.core.v1.AutomationEventFilterR\x06filter\x12D\n" +
+	"\bschedule\x18& \x01(\v2(.gitslice.core.v1.AutomationScheduleInfoR\bschedule\x12A\n" +
+	"\blast_run\x18' \x01(\v2&.gitslice.core.v1.AutomationRunSummaryR\alastRun\x12\x1d\n" +
+	"\n" +
+	"has_inputs\x18( \x01(\bR\thasInputs\x12+\n" +
+	"\x11definition_commit\x18) \x01(\tR\x10definitionCommit\x1aA\n" +
 	"\x13SecretBindingsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xdc\x03\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\n" +
+	"\n" +
+	"\b_enabled\"\xdc\x03\n" +
 	"\x15AutomationAgentAction\x12\x17\n" +
 	"\aruns_on\x18\x01 \x03(\tR\x06runsOn\x12\x18\n" +
 	"\aharness\x18\x02 \x01(\tR\aharness\x12\x14\n" +
@@ -4109,11 +4783,12 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"\x06checks\x18\t \x03(\tR\x06checks\x12\x1d\n" +
 	"\n" +
 	"timeout_ms\x18\n" +
-	" \x01(\x03R\ttimeoutMs\"]\n" +
+	" \x01(\x03R\ttimeoutMs\"q\n" +
 	"\x15AutomationFileProblem\x12\x16\n" +
 	"\x06folder\x18\x01 \x01(\tR\x06folder\x12\x12\n" +
 	"\x04file\x18\x02 \x01(\tR\x04file\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\"\xea\v\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\x12\x12\n" +
+	"\x04name\x18\x04 \x01(\tR\x04name\"\xea\v\n" +
 	"\rAutomationRun\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aaccount\x18\x02 \x01(\tR\aaccount\x12#\n" +
@@ -4171,10 +4846,27 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a:\n" +
 	"\fOutputsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\">\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xd2\x03\n" +
 	"\x16ListAutomationsRequest\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x10\n" +
-	"\x03ref\x18\x02 \x01(\tR\x03ref\">\n" +
+	"\x03ref\x18\x02 \x01(\tR\x03ref\x12\x14\n" +
+	"\x05scope\x18\x03 \x01(\tR\x05scope\x12\x18\n" +
+	"\aaccount\x18\x04 \x01(\tR\aaccount\x12\x14\n" +
+	"\x05slice\x18\x05 \x01(\tR\x05slice\x12#\n" +
+	"\rfolder_prefix\x18\x06 \x01(\tR\ffolderPrefix\x12\x18\n" +
+	"\atrigger\x18\a \x01(\tR\atrigger\x12&\n" +
+	"\fhas_schedule\x18\b \x01(\bH\x00R\vhasSchedule\x88\x01\x01\x12\"\n" +
+	"\n" +
+	"has_manual\x18\t \x01(\bH\x01R\thasManual\x88\x01\x01\x12\x1e\n" +
+	"\bis_check\x18\n" +
+	" \x01(\bH\x02R\aisCheck\x88\x01\x01\x12\x14\n" +
+	"\x05query\x18\v \x01(\tR\x05query\x12)\n" +
+	"\x10include_disabled\x18\f \x01(\bR\x0fincludeDisabled\x12\x1b\n" +
+	"\tpage_size\x18\r \x01(\x05R\bpageSize\x12\x16\n" +
+	"\x06cursor\x18\x0e \x01(\tR\x06cursorB\x0f\n" +
+	"\r_has_scheduleB\r\n" +
+	"\v_has_manualB\v\n" +
+	"\t_is_check\">\n" +
 	"\x16GetFolderPolicyRequest\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x10\n" +
 	"\x03ref\x18\x02 \x01(\tR\x03ref\"~\n" +
@@ -4182,7 +4874,7 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"\x05paths\x18\x01 \x03(\tR\x05paths\x12\x16\n" +
 	"\x06owners\x18\x02 \x03(\tR\x06owners\x12\x18\n" +
 	"\arequire\x18\x03 \x01(\x05R\arequire\x12#\n" +
-	"\rrequire_human\x18\x04 \x01(\x05R\frequireHuman\"\xd7\x01\n" +
+	"\rrequire_human\x18\x04 \x01(\x05R\frequireHuman\"\xfe\x01\n" +
 	"\x15FolderCheckDefinition\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x16\n" +
@@ -4193,7 +4885,8 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"\x05paths\x18\x06 \x03(\tR\x05paths\x12\x1d\n" +
 	"\n" +
 	"started_by\x18\a \x01(\tR\tstartedBy\x12\x1a\n" +
-	"\brequired\x18\b \x01(\bR\brequired\"\x7f\n" +
+	"\brequired\x18\b \x01(\bR\brequired\x12%\n" +
+	"\x0einherited_from\x18\t \x01(\tR\rinheritedFrom\"\x7f\n" +
 	"\x11FolderSecretEntry\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1b\n" +
 	"\tsecret_id\x18\x02 \x01(\tR\bsecretId\x12#\n" +
@@ -4221,19 +4914,33 @@ const file_proto_core_v1_automation_proto_rawDesc = "" +
 	"\x0fci_daemon_names\x18\f \x03(\tR\rciDaemonNames\x12A\n" +
 	"\bproblems\x18\r \x03(\v2%.gitslice.core.v1.FolderPolicyProblemR\bproblems\x12(\n" +
 	"\x10can_view_secrets\x18\x0e \x01(\bR\x0ecanViewSecrets\x12\x10\n" +
-	"\x03ref\x18\x0f \x01(\tR\x03ref\"\xc5\x01\n" +
+	"\x03ref\x18\x0f \x01(\tR\x03ref\"\x98\x03\n" +
 	"\x17ListAutomationsResponse\x12H\n" +
 	"\vautomations\x18\x01 \x03(\v2&.gitslice.core.v1.AutomationDefinitionR\vautomations\x12C\n" +
 	"\bproblems\x18\x02 \x03(\v2'.gitslice.core.v1.AutomationFileProblemR\bproblems\x12\x1b\n" +
-	"\tcommit_id\x18\x03 \x01(\tR\bcommitId\"\xb7\x01\n" +
+	"\tcommit_id\x18\x03 \x01(\tR\bcommitId\x12\x1f\n" +
+	"\vnext_cursor\x18\x04 \x01(\tR\n" +
+	"nextCursor\x12\x1d\n" +
+	"\n" +
+	"source_ref\x18\x05 \x01(\tR\tsourceRef\x120\n" +
+	"\x14projection_commit_id\x18\x06 \x01(\tR\x12projectionCommitId\x12+\n" +
+	"\x11projection_status\x18\a \x01(\tR\x10projectionStatus\x122\n" +
+	"\x15projection_updated_at\x18\b \x01(\tR\x13projectionUpdatedAt\"\x9e\x02\n" +
 	"\x19ListAutomationRunsRequest\x12\x18\n" +
 	"\aaccount\x18\x01 \x01(\tR\aaccount\x12#\n" +
 	"\rautomation_id\x18\x02 \x01(\tR\fautomationId\x12!\n" +
 	"\fchangeset_id\x18\x03 \x01(\tR\vchangesetId\x12\x14\n" +
 	"\x05limit\x18\x04 \x01(\x05R\x05limit\x12\"\n" +
-	"\rparent_run_id\x18\x05 \x01(\tR\vparentRunId\"Q\n" +
+	"\rparent_run_id\x18\x05 \x01(\tR\vparentRunId\x12\x16\n" +
+	"\x06folder\x18\x06 \x01(\tR\x06folder\x12\x1d\n" +
+	"\n" +
+	"event_kind\x18\a \x01(\tR\teventKind\x12\x16\n" +
+	"\x06status\x18\b \x01(\tR\x06status\x12\x16\n" +
+	"\x06cursor\x18\t \x01(\tR\x06cursor\"r\n" +
 	"\x1aListAutomationRunsResponse\x123\n" +
-	"\x04runs\x18\x01 \x03(\v2\x1f.gitslice.core.v1.AutomationRunR\x04runs\"0\n" +
+	"\x04runs\x18\x01 \x03(\v2\x1f.gitslice.core.v1.AutomationRunR\x04runs\x12\x1f\n" +
+	"\vnext_cursor\x18\x02 \x01(\tR\n" +
+	"nextCursor\"0\n" +
 	"\x17GetAutomationRunRequest\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\"R\n" +
 	"\x1cListAutomationRunLogsRequest\x12\x15\n" +
@@ -4445,166 +5152,172 @@ func file_proto_core_v1_automation_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_automation_proto_rawDescData
 }
 
-var file_proto_core_v1_automation_proto_msgTypes = make([]protoimpl.MessageInfo, 60)
+var file_proto_core_v1_automation_proto_msgTypes = make([]protoimpl.MessageInfo, 63)
 var file_proto_core_v1_automation_proto_goTypes = []any{
 	(*AutomationInputSpec)(nil),                // 0: gitslice.core.v1.AutomationInputSpec
 	(*AutomationManualPolicy)(nil),             // 1: gitslice.core.v1.AutomationManualPolicy
 	(*AutomationBashAction)(nil),               // 2: gitslice.core.v1.AutomationBashAction
-	(*AutomationDefinition)(nil),               // 3: gitslice.core.v1.AutomationDefinition
-	(*AutomationAgentAction)(nil),              // 4: gitslice.core.v1.AutomationAgentAction
-	(*AutomationUsesAction)(nil),               // 5: gitslice.core.v1.AutomationUsesAction
-	(*AutomationStepDefinition)(nil),           // 6: gitslice.core.v1.AutomationStepDefinition
-	(*AutomationFileProblem)(nil),              // 7: gitslice.core.v1.AutomationFileProblem
-	(*AutomationRun)(nil),                      // 8: gitslice.core.v1.AutomationRun
-	(*ListAutomationsRequest)(nil),             // 9: gitslice.core.v1.ListAutomationsRequest
-	(*GetFolderPolicyRequest)(nil),             // 10: gitslice.core.v1.GetFolderPolicyRequest
-	(*FolderOwnerRule)(nil),                    // 11: gitslice.core.v1.FolderOwnerRule
-	(*FolderCheckDefinition)(nil),              // 12: gitslice.core.v1.FolderCheckDefinition
-	(*FolderSecretEntry)(nil),                  // 13: gitslice.core.v1.FolderSecretEntry
-	(*FolderPolicyProblem)(nil),                // 14: gitslice.core.v1.FolderPolicyProblem
-	(*FolderPolicyResponse)(nil),               // 15: gitslice.core.v1.FolderPolicyResponse
-	(*ListAutomationsResponse)(nil),            // 16: gitslice.core.v1.ListAutomationsResponse
-	(*ListAutomationRunsRequest)(nil),          // 17: gitslice.core.v1.ListAutomationRunsRequest
-	(*ListAutomationRunsResponse)(nil),         // 18: gitslice.core.v1.ListAutomationRunsResponse
-	(*GetAutomationRunRequest)(nil),            // 19: gitslice.core.v1.GetAutomationRunRequest
-	(*ListAutomationRunLogsRequest)(nil),       // 20: gitslice.core.v1.ListAutomationRunLogsRequest
-	(*AutomationRunLog)(nil),                   // 21: gitslice.core.v1.AutomationRunLog
-	(*ListAutomationRunLogsResponse)(nil),      // 22: gitslice.core.v1.ListAutomationRunLogsResponse
-	(*RunAutomationRequest)(nil),               // 23: gitslice.core.v1.RunAutomationRequest
-	(*RerunAutomationRunRequest)(nil),          // 24: gitslice.core.v1.RerunAutomationRunRequest
-	(*CancelAutomationRunRequest)(nil),         // 25: gitslice.core.v1.CancelAutomationRunRequest
-	(*StartAutomationRunRequest)(nil),          // 26: gitslice.core.v1.StartAutomationRunRequest
-	(*StartAutomationRunResponse)(nil),         // 27: gitslice.core.v1.StartAutomationRunResponse
-	(*AutomationRunTokenRequest)(nil),          // 28: gitslice.core.v1.AutomationRunTokenRequest
-	(*FinishAutomationRunRequest)(nil),         // 29: gitslice.core.v1.FinishAutomationRunRequest
-	(*AutomationRunLogLine)(nil),               // 30: gitslice.core.v1.AutomationRunLogLine
-	(*AppendAutomationRunLogRequest)(nil),      // 31: gitslice.core.v1.AppendAutomationRunLogRequest
-	(*AutomationRunState)(nil),                 // 32: gitslice.core.v1.AutomationRunState
-	(*SetAutomationRunDetailsUrlRequest)(nil),  // 33: gitslice.core.v1.SetAutomationRunDetailsUrlRequest
-	(*SetAutomationRunOutputRequest)(nil),      // 34: gitslice.core.v1.SetAutomationRunOutputRequest
-	(*InspectAutomationTemplateRequest)(nil),   // 35: gitslice.core.v1.InspectAutomationTemplateRequest
-	(*InspectAutomationTemplateResponse)(nil),  // 36: gitslice.core.v1.InspectAutomationTemplateResponse
-	(*SetAutomationRunStateRequest)(nil),       // 37: gitslice.core.v1.SetAutomationRunStateRequest
-	(*CreateAutomationCheckRequest)(nil),       // 38: gitslice.core.v1.CreateAutomationCheckRequest
-	(*UpdateAutomationCheckRequest)(nil),       // 39: gitslice.core.v1.UpdateAutomationCheckRequest
-	(*AutomationReadFileRequest)(nil),          // 40: gitslice.core.v1.AutomationReadFileRequest
-	(*AutomationReadFileResponse)(nil),         // 41: gitslice.core.v1.AutomationReadFileResponse
-	(*AutomationListDirectoryRequest)(nil),     // 42: gitslice.core.v1.AutomationListDirectoryRequest
-	(*AutomationDirectoryEntry)(nil),           // 43: gitslice.core.v1.AutomationDirectoryEntry
-	(*AutomationListDirectoryResponse)(nil),    // 44: gitslice.core.v1.AutomationListDirectoryResponse
-	(*AutomationDiffChangesetRequest)(nil),     // 45: gitslice.core.v1.AutomationDiffChangesetRequest
-	(*AutomationArtifact)(nil),                 // 46: gitslice.core.v1.AutomationArtifact
-	(*ListAutomationRunArtifactsRequest)(nil),  // 47: gitslice.core.v1.ListAutomationRunArtifactsRequest
-	(*ListAutomationRunArtifactsResponse)(nil), // 48: gitslice.core.v1.ListAutomationRunArtifactsResponse
-	nil,                           // 49: gitslice.core.v1.AutomationBashAction.EnvEntry
-	nil,                           // 50: gitslice.core.v1.AutomationDefinition.SecretBindingsEntry
-	nil,                           // 51: gitslice.core.v1.AutomationAgentAction.EnvEntry
-	nil,                           // 52: gitslice.core.v1.AutomationUsesAction.WithEntry
-	nil,                           // 53: gitslice.core.v1.AutomationRun.InputsEntry
-	nil,                           // 54: gitslice.core.v1.AutomationRun.OutputsEntry
-	nil,                           // 55: gitslice.core.v1.RunAutomationRequest.InputsEntry
-	nil,                           // 56: gitslice.core.v1.StartAutomationRunResponse.ModulesEntry
-	nil,                           // 57: gitslice.core.v1.StartAutomationRunResponse.SecretsEntry
-	nil,                           // 58: gitslice.core.v1.StartAutomationRunResponse.BashEnvEntry
-	nil,                           // 59: gitslice.core.v1.StartAutomationRunResponse.InputsEntry
-	(*RunMetrics)(nil),            // 60: gitslice.core.v1.RunMetrics
-	(*CheckAnnotation)(nil),       // 61: gitslice.core.v1.CheckAnnotation
-	(*Empty)(nil),                 // 62: gitslice.core.v1.Empty
-	(*CheckRun)(nil),              // 63: gitslice.core.v1.CheckRun
-	(*Changeset)(nil),             // 64: gitslice.core.v1.Changeset
-	(*DiffChangesetResponse)(nil), // 65: gitslice.core.v1.DiffChangesetResponse
+	(*AutomationEventFilter)(nil),              // 3: gitslice.core.v1.AutomationEventFilter
+	(*AutomationScheduleInfo)(nil),             // 4: gitslice.core.v1.AutomationScheduleInfo
+	(*AutomationRunSummary)(nil),               // 5: gitslice.core.v1.AutomationRunSummary
+	(*AutomationDefinition)(nil),               // 6: gitslice.core.v1.AutomationDefinition
+	(*AutomationAgentAction)(nil),              // 7: gitslice.core.v1.AutomationAgentAction
+	(*AutomationUsesAction)(nil),               // 8: gitslice.core.v1.AutomationUsesAction
+	(*AutomationStepDefinition)(nil),           // 9: gitslice.core.v1.AutomationStepDefinition
+	(*AutomationFileProblem)(nil),              // 10: gitslice.core.v1.AutomationFileProblem
+	(*AutomationRun)(nil),                      // 11: gitslice.core.v1.AutomationRun
+	(*ListAutomationsRequest)(nil),             // 12: gitslice.core.v1.ListAutomationsRequest
+	(*GetFolderPolicyRequest)(nil),             // 13: gitslice.core.v1.GetFolderPolicyRequest
+	(*FolderOwnerRule)(nil),                    // 14: gitslice.core.v1.FolderOwnerRule
+	(*FolderCheckDefinition)(nil),              // 15: gitslice.core.v1.FolderCheckDefinition
+	(*FolderSecretEntry)(nil),                  // 16: gitslice.core.v1.FolderSecretEntry
+	(*FolderPolicyProblem)(nil),                // 17: gitslice.core.v1.FolderPolicyProblem
+	(*FolderPolicyResponse)(nil),               // 18: gitslice.core.v1.FolderPolicyResponse
+	(*ListAutomationsResponse)(nil),            // 19: gitslice.core.v1.ListAutomationsResponse
+	(*ListAutomationRunsRequest)(nil),          // 20: gitslice.core.v1.ListAutomationRunsRequest
+	(*ListAutomationRunsResponse)(nil),         // 21: gitslice.core.v1.ListAutomationRunsResponse
+	(*GetAutomationRunRequest)(nil),            // 22: gitslice.core.v1.GetAutomationRunRequest
+	(*ListAutomationRunLogsRequest)(nil),       // 23: gitslice.core.v1.ListAutomationRunLogsRequest
+	(*AutomationRunLog)(nil),                   // 24: gitslice.core.v1.AutomationRunLog
+	(*ListAutomationRunLogsResponse)(nil),      // 25: gitslice.core.v1.ListAutomationRunLogsResponse
+	(*RunAutomationRequest)(nil),               // 26: gitslice.core.v1.RunAutomationRequest
+	(*RerunAutomationRunRequest)(nil),          // 27: gitslice.core.v1.RerunAutomationRunRequest
+	(*CancelAutomationRunRequest)(nil),         // 28: gitslice.core.v1.CancelAutomationRunRequest
+	(*StartAutomationRunRequest)(nil),          // 29: gitslice.core.v1.StartAutomationRunRequest
+	(*StartAutomationRunResponse)(nil),         // 30: gitslice.core.v1.StartAutomationRunResponse
+	(*AutomationRunTokenRequest)(nil),          // 31: gitslice.core.v1.AutomationRunTokenRequest
+	(*FinishAutomationRunRequest)(nil),         // 32: gitslice.core.v1.FinishAutomationRunRequest
+	(*AutomationRunLogLine)(nil),               // 33: gitslice.core.v1.AutomationRunLogLine
+	(*AppendAutomationRunLogRequest)(nil),      // 34: gitslice.core.v1.AppendAutomationRunLogRequest
+	(*AutomationRunState)(nil),                 // 35: gitslice.core.v1.AutomationRunState
+	(*SetAutomationRunDetailsUrlRequest)(nil),  // 36: gitslice.core.v1.SetAutomationRunDetailsUrlRequest
+	(*SetAutomationRunOutputRequest)(nil),      // 37: gitslice.core.v1.SetAutomationRunOutputRequest
+	(*InspectAutomationTemplateRequest)(nil),   // 38: gitslice.core.v1.InspectAutomationTemplateRequest
+	(*InspectAutomationTemplateResponse)(nil),  // 39: gitslice.core.v1.InspectAutomationTemplateResponse
+	(*SetAutomationRunStateRequest)(nil),       // 40: gitslice.core.v1.SetAutomationRunStateRequest
+	(*CreateAutomationCheckRequest)(nil),       // 41: gitslice.core.v1.CreateAutomationCheckRequest
+	(*UpdateAutomationCheckRequest)(nil),       // 42: gitslice.core.v1.UpdateAutomationCheckRequest
+	(*AutomationReadFileRequest)(nil),          // 43: gitslice.core.v1.AutomationReadFileRequest
+	(*AutomationReadFileResponse)(nil),         // 44: gitslice.core.v1.AutomationReadFileResponse
+	(*AutomationListDirectoryRequest)(nil),     // 45: gitslice.core.v1.AutomationListDirectoryRequest
+	(*AutomationDirectoryEntry)(nil),           // 46: gitslice.core.v1.AutomationDirectoryEntry
+	(*AutomationListDirectoryResponse)(nil),    // 47: gitslice.core.v1.AutomationListDirectoryResponse
+	(*AutomationDiffChangesetRequest)(nil),     // 48: gitslice.core.v1.AutomationDiffChangesetRequest
+	(*AutomationArtifact)(nil),                 // 49: gitslice.core.v1.AutomationArtifact
+	(*ListAutomationRunArtifactsRequest)(nil),  // 50: gitslice.core.v1.ListAutomationRunArtifactsRequest
+	(*ListAutomationRunArtifactsResponse)(nil), // 51: gitslice.core.v1.ListAutomationRunArtifactsResponse
+	nil,                           // 52: gitslice.core.v1.AutomationBashAction.EnvEntry
+	nil,                           // 53: gitslice.core.v1.AutomationDefinition.SecretBindingsEntry
+	nil,                           // 54: gitslice.core.v1.AutomationAgentAction.EnvEntry
+	nil,                           // 55: gitslice.core.v1.AutomationUsesAction.WithEntry
+	nil,                           // 56: gitslice.core.v1.AutomationRun.InputsEntry
+	nil,                           // 57: gitslice.core.v1.AutomationRun.OutputsEntry
+	nil,                           // 58: gitslice.core.v1.RunAutomationRequest.InputsEntry
+	nil,                           // 59: gitslice.core.v1.StartAutomationRunResponse.ModulesEntry
+	nil,                           // 60: gitslice.core.v1.StartAutomationRunResponse.SecretsEntry
+	nil,                           // 61: gitslice.core.v1.StartAutomationRunResponse.BashEnvEntry
+	nil,                           // 62: gitslice.core.v1.StartAutomationRunResponse.InputsEntry
+	(*RunMetrics)(nil),            // 63: gitslice.core.v1.RunMetrics
+	(*CheckAnnotation)(nil),       // 64: gitslice.core.v1.CheckAnnotation
+	(*Empty)(nil),                 // 65: gitslice.core.v1.Empty
+	(*CheckRun)(nil),              // 66: gitslice.core.v1.CheckRun
+	(*Changeset)(nil),             // 67: gitslice.core.v1.Changeset
+	(*DiffChangesetResponse)(nil), // 68: gitslice.core.v1.DiffChangesetResponse
 }
 var file_proto_core_v1_automation_proto_depIdxs = []int32{
-	49, // 0: gitslice.core.v1.AutomationBashAction.env:type_name -> gitslice.core.v1.AutomationBashAction.EnvEntry
+	52, // 0: gitslice.core.v1.AutomationBashAction.env:type_name -> gitslice.core.v1.AutomationBashAction.EnvEntry
 	0,  // 1: gitslice.core.v1.AutomationDefinition.inputs:type_name -> gitslice.core.v1.AutomationInputSpec
 	1,  // 2: gitslice.core.v1.AutomationDefinition.manual:type_name -> gitslice.core.v1.AutomationManualPolicy
 	2,  // 3: gitslice.core.v1.AutomationDefinition.bash:type_name -> gitslice.core.v1.AutomationBashAction
-	5,  // 4: gitslice.core.v1.AutomationDefinition.uses:type_name -> gitslice.core.v1.AutomationUsesAction
-	6,  // 5: gitslice.core.v1.AutomationDefinition.steps:type_name -> gitslice.core.v1.AutomationStepDefinition
-	50, // 6: gitslice.core.v1.AutomationDefinition.secret_bindings:type_name -> gitslice.core.v1.AutomationDefinition.SecretBindingsEntry
-	4,  // 7: gitslice.core.v1.AutomationDefinition.agent:type_name -> gitslice.core.v1.AutomationAgentAction
-	51, // 8: gitslice.core.v1.AutomationAgentAction.env:type_name -> gitslice.core.v1.AutomationAgentAction.EnvEntry
-	52, // 9: gitslice.core.v1.AutomationUsesAction.with:type_name -> gitslice.core.v1.AutomationUsesAction.WithEntry
-	5,  // 10: gitslice.core.v1.AutomationStepDefinition.uses:type_name -> gitslice.core.v1.AutomationUsesAction
-	2,  // 11: gitslice.core.v1.AutomationStepDefinition.bash:type_name -> gitslice.core.v1.AutomationBashAction
-	53, // 12: gitslice.core.v1.AutomationRun.inputs:type_name -> gitslice.core.v1.AutomationRun.InputsEntry
-	54, // 13: gitslice.core.v1.AutomationRun.outputs:type_name -> gitslice.core.v1.AutomationRun.OutputsEntry
-	60, // 14: gitslice.core.v1.AutomationRun.metrics:type_name -> gitslice.core.v1.RunMetrics
-	11, // 15: gitslice.core.v1.FolderPolicyResponse.owner_rules:type_name -> gitslice.core.v1.FolderOwnerRule
-	12, // 16: gitslice.core.v1.FolderPolicyResponse.checks:type_name -> gitslice.core.v1.FolderCheckDefinition
-	3,  // 17: gitslice.core.v1.FolderPolicyResponse.automations:type_name -> gitslice.core.v1.AutomationDefinition
-	13, // 18: gitslice.core.v1.FolderPolicyResponse.secrets:type_name -> gitslice.core.v1.FolderSecretEntry
-	14, // 19: gitslice.core.v1.FolderPolicyResponse.problems:type_name -> gitslice.core.v1.FolderPolicyProblem
-	3,  // 20: gitslice.core.v1.ListAutomationsResponse.automations:type_name -> gitslice.core.v1.AutomationDefinition
-	7,  // 21: gitslice.core.v1.ListAutomationsResponse.problems:type_name -> gitslice.core.v1.AutomationFileProblem
-	8,  // 22: gitslice.core.v1.ListAutomationRunsResponse.runs:type_name -> gitslice.core.v1.AutomationRun
-	21, // 23: gitslice.core.v1.ListAutomationRunLogsResponse.logs:type_name -> gitslice.core.v1.AutomationRunLog
-	55, // 24: gitslice.core.v1.RunAutomationRequest.inputs:type_name -> gitslice.core.v1.RunAutomationRequest.InputsEntry
-	8,  // 25: gitslice.core.v1.StartAutomationRunResponse.run:type_name -> gitslice.core.v1.AutomationRun
-	56, // 26: gitslice.core.v1.StartAutomationRunResponse.modules:type_name -> gitslice.core.v1.StartAutomationRunResponse.ModulesEntry
-	57, // 27: gitslice.core.v1.StartAutomationRunResponse.secrets:type_name -> gitslice.core.v1.StartAutomationRunResponse.SecretsEntry
-	58, // 28: gitslice.core.v1.StartAutomationRunResponse.bash_env:type_name -> gitslice.core.v1.StartAutomationRunResponse.BashEnvEntry
-	59, // 29: gitslice.core.v1.StartAutomationRunResponse.inputs:type_name -> gitslice.core.v1.StartAutomationRunResponse.InputsEntry
-	60, // 30: gitslice.core.v1.FinishAutomationRunRequest.metrics:type_name -> gitslice.core.v1.RunMetrics
-	30, // 31: gitslice.core.v1.AppendAutomationRunLogRequest.lines:type_name -> gitslice.core.v1.AutomationRunLogLine
-	3,  // 32: gitslice.core.v1.InspectAutomationTemplateResponse.template:type_name -> gitslice.core.v1.AutomationDefinition
-	61, // 33: gitslice.core.v1.CreateAutomationCheckRequest.annotations:type_name -> gitslice.core.v1.CheckAnnotation
-	61, // 34: gitslice.core.v1.UpdateAutomationCheckRequest.annotations:type_name -> gitslice.core.v1.CheckAnnotation
-	43, // 35: gitslice.core.v1.AutomationListDirectoryResponse.entries:type_name -> gitslice.core.v1.AutomationDirectoryEntry
-	46, // 36: gitslice.core.v1.ListAutomationRunArtifactsResponse.artifacts:type_name -> gitslice.core.v1.AutomationArtifact
-	10, // 37: gitslice.core.v1.AutomationService.GetFolderPolicy:input_type -> gitslice.core.v1.GetFolderPolicyRequest
-	9,  // 38: gitslice.core.v1.AutomationService.ListAutomations:input_type -> gitslice.core.v1.ListAutomationsRequest
-	17, // 39: gitslice.core.v1.AutomationService.ListAutomationRuns:input_type -> gitslice.core.v1.ListAutomationRunsRequest
-	19, // 40: gitslice.core.v1.AutomationService.GetAutomationRun:input_type -> gitslice.core.v1.GetAutomationRunRequest
-	20, // 41: gitslice.core.v1.AutomationService.ListAutomationRunLogs:input_type -> gitslice.core.v1.ListAutomationRunLogsRequest
-	47, // 42: gitslice.core.v1.AutomationService.ListAutomationRunArtifacts:input_type -> gitslice.core.v1.ListAutomationRunArtifactsRequest
-	23, // 43: gitslice.core.v1.AutomationService.RunAutomation:input_type -> gitslice.core.v1.RunAutomationRequest
-	24, // 44: gitslice.core.v1.AutomationService.RerunAutomationRun:input_type -> gitslice.core.v1.RerunAutomationRunRequest
-	25, // 45: gitslice.core.v1.AutomationService.CancelAutomationRun:input_type -> gitslice.core.v1.CancelAutomationRunRequest
-	35, // 46: gitslice.core.v1.AutomationService.InspectAutomationTemplate:input_type -> gitslice.core.v1.InspectAutomationTemplateRequest
-	26, // 47: gitslice.core.v1.AutomationRunService.StartRun:input_type -> gitslice.core.v1.StartAutomationRunRequest
-	26, // 48: gitslice.core.v1.AutomationRunService.StartCallback:input_type -> gitslice.core.v1.StartAutomationRunRequest
-	29, // 49: gitslice.core.v1.AutomationRunService.FinishRun:input_type -> gitslice.core.v1.FinishAutomationRunRequest
-	31, // 50: gitslice.core.v1.AutomationRunService.AppendRunLog:input_type -> gitslice.core.v1.AppendAutomationRunLogRequest
-	28, // 51: gitslice.core.v1.AutomationRunService.GetRunState:input_type -> gitslice.core.v1.AutomationRunTokenRequest
-	37, // 52: gitslice.core.v1.AutomationRunService.SetRunState:input_type -> gitslice.core.v1.SetAutomationRunStateRequest
-	33, // 53: gitslice.core.v1.AutomationRunService.SetRunDetailsUrl:input_type -> gitslice.core.v1.SetAutomationRunDetailsUrlRequest
-	34, // 54: gitslice.core.v1.AutomationRunService.SetRunOutput:input_type -> gitslice.core.v1.SetAutomationRunOutputRequest
-	38, // 55: gitslice.core.v1.AutomationRunService.CreateCheck:input_type -> gitslice.core.v1.CreateAutomationCheckRequest
-	39, // 56: gitslice.core.v1.AutomationRunService.UpdateCheck:input_type -> gitslice.core.v1.UpdateAutomationCheckRequest
-	40, // 57: gitslice.core.v1.AutomationRunService.ReadFile:input_type -> gitslice.core.v1.AutomationReadFileRequest
-	42, // 58: gitslice.core.v1.AutomationRunService.ListDirectory:input_type -> gitslice.core.v1.AutomationListDirectoryRequest
-	28, // 59: gitslice.core.v1.AutomationRunService.GetChangeset:input_type -> gitslice.core.v1.AutomationRunTokenRequest
-	45, // 60: gitslice.core.v1.AutomationRunService.DiffChangeset:input_type -> gitslice.core.v1.AutomationDiffChangesetRequest
-	15, // 61: gitslice.core.v1.AutomationService.GetFolderPolicy:output_type -> gitslice.core.v1.FolderPolicyResponse
-	16, // 62: gitslice.core.v1.AutomationService.ListAutomations:output_type -> gitslice.core.v1.ListAutomationsResponse
-	18, // 63: gitslice.core.v1.AutomationService.ListAutomationRuns:output_type -> gitslice.core.v1.ListAutomationRunsResponse
-	8,  // 64: gitslice.core.v1.AutomationService.GetAutomationRun:output_type -> gitslice.core.v1.AutomationRun
-	22, // 65: gitslice.core.v1.AutomationService.ListAutomationRunLogs:output_type -> gitslice.core.v1.ListAutomationRunLogsResponse
-	48, // 66: gitslice.core.v1.AutomationService.ListAutomationRunArtifacts:output_type -> gitslice.core.v1.ListAutomationRunArtifactsResponse
-	8,  // 67: gitslice.core.v1.AutomationService.RunAutomation:output_type -> gitslice.core.v1.AutomationRun
-	8,  // 68: gitslice.core.v1.AutomationService.RerunAutomationRun:output_type -> gitslice.core.v1.AutomationRun
-	8,  // 69: gitslice.core.v1.AutomationService.CancelAutomationRun:output_type -> gitslice.core.v1.AutomationRun
-	36, // 70: gitslice.core.v1.AutomationService.InspectAutomationTemplate:output_type -> gitslice.core.v1.InspectAutomationTemplateResponse
-	27, // 71: gitslice.core.v1.AutomationRunService.StartRun:output_type -> gitslice.core.v1.StartAutomationRunResponse
-	27, // 72: gitslice.core.v1.AutomationRunService.StartCallback:output_type -> gitslice.core.v1.StartAutomationRunResponse
-	8,  // 73: gitslice.core.v1.AutomationRunService.FinishRun:output_type -> gitslice.core.v1.AutomationRun
-	62, // 74: gitslice.core.v1.AutomationRunService.AppendRunLog:output_type -> gitslice.core.v1.Empty
-	32, // 75: gitslice.core.v1.AutomationRunService.GetRunState:output_type -> gitslice.core.v1.AutomationRunState
-	62, // 76: gitslice.core.v1.AutomationRunService.SetRunState:output_type -> gitslice.core.v1.Empty
-	62, // 77: gitslice.core.v1.AutomationRunService.SetRunDetailsUrl:output_type -> gitslice.core.v1.Empty
-	62, // 78: gitslice.core.v1.AutomationRunService.SetRunOutput:output_type -> gitslice.core.v1.Empty
-	63, // 79: gitslice.core.v1.AutomationRunService.CreateCheck:output_type -> gitslice.core.v1.CheckRun
-	63, // 80: gitslice.core.v1.AutomationRunService.UpdateCheck:output_type -> gitslice.core.v1.CheckRun
-	41, // 81: gitslice.core.v1.AutomationRunService.ReadFile:output_type -> gitslice.core.v1.AutomationReadFileResponse
-	44, // 82: gitslice.core.v1.AutomationRunService.ListDirectory:output_type -> gitslice.core.v1.AutomationListDirectoryResponse
-	64, // 83: gitslice.core.v1.AutomationRunService.GetChangeset:output_type -> gitslice.core.v1.Changeset
-	65, // 84: gitslice.core.v1.AutomationRunService.DiffChangeset:output_type -> gitslice.core.v1.DiffChangesetResponse
-	61, // [61:85] is the sub-list for method output_type
-	37, // [37:61] is the sub-list for method input_type
-	37, // [37:37] is the sub-list for extension type_name
-	37, // [37:37] is the sub-list for extension extendee
-	0,  // [0:37] is the sub-list for field type_name
+	8,  // 4: gitslice.core.v1.AutomationDefinition.uses:type_name -> gitslice.core.v1.AutomationUsesAction
+	9,  // 5: gitslice.core.v1.AutomationDefinition.steps:type_name -> gitslice.core.v1.AutomationStepDefinition
+	53, // 6: gitslice.core.v1.AutomationDefinition.secret_bindings:type_name -> gitslice.core.v1.AutomationDefinition.SecretBindingsEntry
+	7,  // 7: gitslice.core.v1.AutomationDefinition.agent:type_name -> gitslice.core.v1.AutomationAgentAction
+	3,  // 8: gitslice.core.v1.AutomationDefinition.filter:type_name -> gitslice.core.v1.AutomationEventFilter
+	4,  // 9: gitslice.core.v1.AutomationDefinition.schedule:type_name -> gitslice.core.v1.AutomationScheduleInfo
+	5,  // 10: gitslice.core.v1.AutomationDefinition.last_run:type_name -> gitslice.core.v1.AutomationRunSummary
+	54, // 11: gitslice.core.v1.AutomationAgentAction.env:type_name -> gitslice.core.v1.AutomationAgentAction.EnvEntry
+	55, // 12: gitslice.core.v1.AutomationUsesAction.with:type_name -> gitslice.core.v1.AutomationUsesAction.WithEntry
+	8,  // 13: gitslice.core.v1.AutomationStepDefinition.uses:type_name -> gitslice.core.v1.AutomationUsesAction
+	2,  // 14: gitslice.core.v1.AutomationStepDefinition.bash:type_name -> gitslice.core.v1.AutomationBashAction
+	56, // 15: gitslice.core.v1.AutomationRun.inputs:type_name -> gitslice.core.v1.AutomationRun.InputsEntry
+	57, // 16: gitslice.core.v1.AutomationRun.outputs:type_name -> gitslice.core.v1.AutomationRun.OutputsEntry
+	63, // 17: gitslice.core.v1.AutomationRun.metrics:type_name -> gitslice.core.v1.RunMetrics
+	14, // 18: gitslice.core.v1.FolderPolicyResponse.owner_rules:type_name -> gitslice.core.v1.FolderOwnerRule
+	15, // 19: gitslice.core.v1.FolderPolicyResponse.checks:type_name -> gitslice.core.v1.FolderCheckDefinition
+	6,  // 20: gitslice.core.v1.FolderPolicyResponse.automations:type_name -> gitslice.core.v1.AutomationDefinition
+	16, // 21: gitslice.core.v1.FolderPolicyResponse.secrets:type_name -> gitslice.core.v1.FolderSecretEntry
+	17, // 22: gitslice.core.v1.FolderPolicyResponse.problems:type_name -> gitslice.core.v1.FolderPolicyProblem
+	6,  // 23: gitslice.core.v1.ListAutomationsResponse.automations:type_name -> gitslice.core.v1.AutomationDefinition
+	10, // 24: gitslice.core.v1.ListAutomationsResponse.problems:type_name -> gitslice.core.v1.AutomationFileProblem
+	11, // 25: gitslice.core.v1.ListAutomationRunsResponse.runs:type_name -> gitslice.core.v1.AutomationRun
+	24, // 26: gitslice.core.v1.ListAutomationRunLogsResponse.logs:type_name -> gitslice.core.v1.AutomationRunLog
+	58, // 27: gitslice.core.v1.RunAutomationRequest.inputs:type_name -> gitslice.core.v1.RunAutomationRequest.InputsEntry
+	11, // 28: gitslice.core.v1.StartAutomationRunResponse.run:type_name -> gitslice.core.v1.AutomationRun
+	59, // 29: gitslice.core.v1.StartAutomationRunResponse.modules:type_name -> gitslice.core.v1.StartAutomationRunResponse.ModulesEntry
+	60, // 30: gitslice.core.v1.StartAutomationRunResponse.secrets:type_name -> gitslice.core.v1.StartAutomationRunResponse.SecretsEntry
+	61, // 31: gitslice.core.v1.StartAutomationRunResponse.bash_env:type_name -> gitslice.core.v1.StartAutomationRunResponse.BashEnvEntry
+	62, // 32: gitslice.core.v1.StartAutomationRunResponse.inputs:type_name -> gitslice.core.v1.StartAutomationRunResponse.InputsEntry
+	63, // 33: gitslice.core.v1.FinishAutomationRunRequest.metrics:type_name -> gitslice.core.v1.RunMetrics
+	33, // 34: gitslice.core.v1.AppendAutomationRunLogRequest.lines:type_name -> gitslice.core.v1.AutomationRunLogLine
+	6,  // 35: gitslice.core.v1.InspectAutomationTemplateResponse.template:type_name -> gitslice.core.v1.AutomationDefinition
+	64, // 36: gitslice.core.v1.CreateAutomationCheckRequest.annotations:type_name -> gitslice.core.v1.CheckAnnotation
+	64, // 37: gitslice.core.v1.UpdateAutomationCheckRequest.annotations:type_name -> gitslice.core.v1.CheckAnnotation
+	46, // 38: gitslice.core.v1.AutomationListDirectoryResponse.entries:type_name -> gitslice.core.v1.AutomationDirectoryEntry
+	49, // 39: gitslice.core.v1.ListAutomationRunArtifactsResponse.artifacts:type_name -> gitslice.core.v1.AutomationArtifact
+	13, // 40: gitslice.core.v1.AutomationService.GetFolderPolicy:input_type -> gitslice.core.v1.GetFolderPolicyRequest
+	12, // 41: gitslice.core.v1.AutomationService.ListAutomations:input_type -> gitslice.core.v1.ListAutomationsRequest
+	20, // 42: gitslice.core.v1.AutomationService.ListAutomationRuns:input_type -> gitslice.core.v1.ListAutomationRunsRequest
+	22, // 43: gitslice.core.v1.AutomationService.GetAutomationRun:input_type -> gitslice.core.v1.GetAutomationRunRequest
+	23, // 44: gitslice.core.v1.AutomationService.ListAutomationRunLogs:input_type -> gitslice.core.v1.ListAutomationRunLogsRequest
+	50, // 45: gitslice.core.v1.AutomationService.ListAutomationRunArtifacts:input_type -> gitslice.core.v1.ListAutomationRunArtifactsRequest
+	26, // 46: gitslice.core.v1.AutomationService.RunAutomation:input_type -> gitslice.core.v1.RunAutomationRequest
+	27, // 47: gitslice.core.v1.AutomationService.RerunAutomationRun:input_type -> gitslice.core.v1.RerunAutomationRunRequest
+	28, // 48: gitslice.core.v1.AutomationService.CancelAutomationRun:input_type -> gitslice.core.v1.CancelAutomationRunRequest
+	38, // 49: gitslice.core.v1.AutomationService.InspectAutomationTemplate:input_type -> gitslice.core.v1.InspectAutomationTemplateRequest
+	29, // 50: gitslice.core.v1.AutomationRunService.StartRun:input_type -> gitslice.core.v1.StartAutomationRunRequest
+	29, // 51: gitslice.core.v1.AutomationRunService.StartCallback:input_type -> gitslice.core.v1.StartAutomationRunRequest
+	32, // 52: gitslice.core.v1.AutomationRunService.FinishRun:input_type -> gitslice.core.v1.FinishAutomationRunRequest
+	34, // 53: gitslice.core.v1.AutomationRunService.AppendRunLog:input_type -> gitslice.core.v1.AppendAutomationRunLogRequest
+	31, // 54: gitslice.core.v1.AutomationRunService.GetRunState:input_type -> gitslice.core.v1.AutomationRunTokenRequest
+	40, // 55: gitslice.core.v1.AutomationRunService.SetRunState:input_type -> gitslice.core.v1.SetAutomationRunStateRequest
+	36, // 56: gitslice.core.v1.AutomationRunService.SetRunDetailsUrl:input_type -> gitslice.core.v1.SetAutomationRunDetailsUrlRequest
+	37, // 57: gitslice.core.v1.AutomationRunService.SetRunOutput:input_type -> gitslice.core.v1.SetAutomationRunOutputRequest
+	41, // 58: gitslice.core.v1.AutomationRunService.CreateCheck:input_type -> gitslice.core.v1.CreateAutomationCheckRequest
+	42, // 59: gitslice.core.v1.AutomationRunService.UpdateCheck:input_type -> gitslice.core.v1.UpdateAutomationCheckRequest
+	43, // 60: gitslice.core.v1.AutomationRunService.ReadFile:input_type -> gitslice.core.v1.AutomationReadFileRequest
+	45, // 61: gitslice.core.v1.AutomationRunService.ListDirectory:input_type -> gitslice.core.v1.AutomationListDirectoryRequest
+	31, // 62: gitslice.core.v1.AutomationRunService.GetChangeset:input_type -> gitslice.core.v1.AutomationRunTokenRequest
+	48, // 63: gitslice.core.v1.AutomationRunService.DiffChangeset:input_type -> gitslice.core.v1.AutomationDiffChangesetRequest
+	18, // 64: gitslice.core.v1.AutomationService.GetFolderPolicy:output_type -> gitslice.core.v1.FolderPolicyResponse
+	19, // 65: gitslice.core.v1.AutomationService.ListAutomations:output_type -> gitslice.core.v1.ListAutomationsResponse
+	21, // 66: gitslice.core.v1.AutomationService.ListAutomationRuns:output_type -> gitslice.core.v1.ListAutomationRunsResponse
+	11, // 67: gitslice.core.v1.AutomationService.GetAutomationRun:output_type -> gitslice.core.v1.AutomationRun
+	25, // 68: gitslice.core.v1.AutomationService.ListAutomationRunLogs:output_type -> gitslice.core.v1.ListAutomationRunLogsResponse
+	51, // 69: gitslice.core.v1.AutomationService.ListAutomationRunArtifacts:output_type -> gitslice.core.v1.ListAutomationRunArtifactsResponse
+	11, // 70: gitslice.core.v1.AutomationService.RunAutomation:output_type -> gitslice.core.v1.AutomationRun
+	11, // 71: gitslice.core.v1.AutomationService.RerunAutomationRun:output_type -> gitslice.core.v1.AutomationRun
+	11, // 72: gitslice.core.v1.AutomationService.CancelAutomationRun:output_type -> gitslice.core.v1.AutomationRun
+	39, // 73: gitslice.core.v1.AutomationService.InspectAutomationTemplate:output_type -> gitslice.core.v1.InspectAutomationTemplateResponse
+	30, // 74: gitslice.core.v1.AutomationRunService.StartRun:output_type -> gitslice.core.v1.StartAutomationRunResponse
+	30, // 75: gitslice.core.v1.AutomationRunService.StartCallback:output_type -> gitslice.core.v1.StartAutomationRunResponse
+	11, // 76: gitslice.core.v1.AutomationRunService.FinishRun:output_type -> gitslice.core.v1.AutomationRun
+	65, // 77: gitslice.core.v1.AutomationRunService.AppendRunLog:output_type -> gitslice.core.v1.Empty
+	35, // 78: gitslice.core.v1.AutomationRunService.GetRunState:output_type -> gitslice.core.v1.AutomationRunState
+	65, // 79: gitslice.core.v1.AutomationRunService.SetRunState:output_type -> gitslice.core.v1.Empty
+	65, // 80: gitslice.core.v1.AutomationRunService.SetRunDetailsUrl:output_type -> gitslice.core.v1.Empty
+	65, // 81: gitslice.core.v1.AutomationRunService.SetRunOutput:output_type -> gitslice.core.v1.Empty
+	66, // 82: gitslice.core.v1.AutomationRunService.CreateCheck:output_type -> gitslice.core.v1.CheckRun
+	66, // 83: gitslice.core.v1.AutomationRunService.UpdateCheck:output_type -> gitslice.core.v1.CheckRun
+	44, // 84: gitslice.core.v1.AutomationRunService.ReadFile:output_type -> gitslice.core.v1.AutomationReadFileResponse
+	47, // 85: gitslice.core.v1.AutomationRunService.ListDirectory:output_type -> gitslice.core.v1.AutomationListDirectoryResponse
+	67, // 86: gitslice.core.v1.AutomationRunService.GetChangeset:output_type -> gitslice.core.v1.Changeset
+	68, // 87: gitslice.core.v1.AutomationRunService.DiffChangeset:output_type -> gitslice.core.v1.DiffChangesetResponse
+	64, // [64:88] is the sub-list for method output_type
+	40, // [40:64] is the sub-list for method input_type
+	40, // [40:40] is the sub-list for extension type_name
+	40, // [40:40] is the sub-list for extension extendee
+	0,  // [0:40] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_automation_proto_init() }
@@ -4615,14 +5328,16 @@ func file_proto_core_v1_automation_proto_init() {
 	file_proto_core_v1_changeset_proto_init()
 	file_proto_core_v1_check_proto_init()
 	file_proto_core_v1_common_proto_init()
-	file_proto_core_v1_automation_proto_msgTypes[39].OneofWrappers = []any{}
+	file_proto_core_v1_automation_proto_msgTypes[6].OneofWrappers = []any{}
+	file_proto_core_v1_automation_proto_msgTypes[12].OneofWrappers = []any{}
+	file_proto_core_v1_automation_proto_msgTypes[42].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_automation_proto_rawDesc), len(file_proto_core_v1_automation_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   60,
+			NumMessages:   63,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

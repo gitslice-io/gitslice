@@ -12,17 +12,18 @@ import (
 )
 
 const (
-	// TriggerProjectorName identifies the automation_schedules & inbound_webhooks
-	// projector in projector_checkpoints.
+	// TriggerProjectorName identifies the automation catalog, schedules &
+	// inbound_webhooks projector in projector_checkpoints.
 	TriggerProjectorName = "automation_triggers"
 	// TriggerProjectorVersion bumps whenever projection logic changes to force
 	// an automatic full reconciliation across all refs.
-	TriggerProjectorVersion = 4
+	TriggerProjectorVersion = 5
 )
 
-// TriggerProjector implements projector.FileProjector for */.gitslice/config.yaml
-// and */.gitslice/automations/*.yaml files, keeping automation_schedules and
-// inbound_webhooks durably in sync with each ref's landed head commit.
+// TriggerProjector implements projector.FileProjector for */.gitslice/config.yaml,
+// */.gitslice/automations/*.yaml, and */.gitslice/workflows/*.yaml files,
+// keeping the workflow catalog, automation_schedules, and inbound_webhooks
+// atomically in sync with each ref's landed head commit.
 type TriggerProjector struct {
 	engine *Engine
 }
@@ -100,7 +101,7 @@ func (p *TriggerProjector) Project(ctx context.Context, req projector.ProjectReq
 		}
 		seen[key] = struct{}{}
 		guardedCtx := storage.WithExpectedAccountRef(ctx, account, ref)
-		if err := p.engine.SyncFolderTriggersAtTree(guardedCtx, account, folder, req.RootTreeID, req.CommitID); errors.Is(err, storage.ErrAccountRefChanged) {
+		if err := p.engine.SyncFolderTriggersAtTreeRef(guardedCtx, account, folder, req.RootTreeID, req.CommitID, ref); errors.Is(err, storage.ErrAccountRefChanged) {
 			continue
 		} else if err != nil {
 			return err
@@ -125,7 +126,7 @@ func (p *TriggerProjector) Project(ctx context.Context, req projector.ProjectReq
 				continue
 			}
 			guardedCtx := storage.WithExpectedAccountRef(ctx, tf.Account, ref)
-			if err := p.engine.SyncFolderTriggersAtTree(guardedCtx, tf.Account, tf.Folder, req.RootTreeID, req.CommitID); errors.Is(err, storage.ErrAccountRefChanged) {
+			if err := p.engine.SyncFolderTriggersAtTreeRef(guardedCtx, tf.Account, tf.Folder, req.RootTreeID, req.CommitID, ref); errors.Is(err, storage.ErrAccountRefChanged) {
 				continue
 			} else if err != nil {
 				return err

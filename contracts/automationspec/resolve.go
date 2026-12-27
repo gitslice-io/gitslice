@@ -10,7 +10,6 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 
-	"gitslice.io/gitslice/contracts/gitslicecfg"
 	gspaths "gitslice.io/gitslice/core/paths"
 )
 
@@ -71,15 +70,14 @@ func ResolveChangesetBash(ctx context.Context, tree TreeReader, rootTreeID, acco
 
 	var matches []LocalMatch
 	for _, folder := range folders {
-		parsed, err := readFolderAutomations(ctx, tree, rootTreeID, folder)
+		loaded, err := LoadFolder(ctx, tree, rootTreeID, account, folder, ErrNotFound)
 		if err != nil {
 			return nil, err
 		}
-		if parsed == nil || len(parsed.Automations) == 0 {
+		if loaded == nil || loaded.File == nil || len(loaded.File.Automations) == 0 {
 			continue
 		}
-		_, dfErr := tree.ReadFile(ctx, rootTreeID, folder+"/"+DockerfileName)
-		hasFolderDockerfile := dfErr == nil
+		parsed := loaded.File
 		names := make([]string, 0, len(parsed.Automations))
 		for name := range parsed.Automations {
 			names = append(names, name)
@@ -90,7 +88,7 @@ func ResolveChangesetBash(ctx context.Context, tree TreeReader, rootTreeID, acco
 			if !a.IsEnabled() {
 				continue
 			}
-			ApplyFolderDockerfileDefault(&a, hasFolderDockerfile)
+			ApplyFolderDockerfileDefault(&a, loaded.HasDockerfile)
 			if a.Action.Kind != ActionBash || a.Action.Bash == nil {
 				continue
 			}
@@ -124,51 +122,6 @@ func ResolveChangesetBash(ctx context.Context, tree TreeReader, rootTreeID, acco
 	}
 	sort.Slice(matches, func(i, j int) bool { return matches[i].ID < matches[j].ID })
 	return matches, nil
-}
-
-func readFolderAutomations(ctx context.Context, tree TreeReader, rootTreeID, folder string) (*File, error) {
-	var base *File
-
-	unifiedFile := folder + "/" + gitslicecfg.UnifiedConfigPath
-	data, err := tree.ReadFile(ctx, rootTreeID, unifiedFile)
-	if err == nil {
-		if parsed, _, present, perr := ParseConfigPartial(data); perr == nil && present {
-			base = parsed
-		}
-	} else if !errors.Is(err, ErrNotFound) {
-		return nil, fmt.Errorf("read %s: %w", unifiedFile, err)
-	}
-
-	if lister, ok := tree.(DirLister); ok {
-		splitDir := folder + "/" + gitslicecfg.AutomationsSplitDir
-		entries, listErr := lister.ListDir(ctx, rootTreeID, splitDir)
-		if listErr != nil && !errors.Is(listErr, ErrNotFound) {
-			return nil, fmt.Errorf("list %s: %w", splitDir, listErr)
-		}
-		if len(entries) > 0 {
-			sort.Strings(entries)
-			var extras []*File
-			for _, p := range entries {
-				if !gitslicecfg.IsAutomationSplitPath(p) {
-					continue
-				}
-				splitData, serr := tree.ReadFile(ctx, rootTreeID, p)
-				if errors.Is(serr, ErrNotFound) {
-					continue
-				}
-				if serr != nil {
-					return nil, fmt.Errorf("read %s: %w", p, serr)
-				}
-				if splitParsed, _, perr := ParseSplitPartialWithBase(gitslicecfg.AutomationSplitName(p), splitData, base); perr == nil && splitParsed != nil {
-					extras = append(extras, splitParsed)
-				}
-			}
-			if len(extras) > 0 {
-				base, _ = MergeFiles(base, extras...)
-			}
-		}
-	}
-	return base, nil
 }
 
 func hasChangesetTrigger(on []string) bool {

@@ -65,6 +65,13 @@ automations:
       bash:
         image: golang:1.25
         run: go vet ./...
+  nightly-loop:
+    on: [schedule, manual]
+    schedule:
+      cron: "0 3 * * *"
+    action:
+      http:
+        url: https://hooks.example.com/nightly
 `)
 
 	// Create one account-root secret and one folder-scoped override + folder-only secret.
@@ -124,11 +131,32 @@ automations:
 	if len(got.OwnerRules) != 1 || got.OwnerRules[0].Require != 1 || got.OwnerRules[0].RequireHuman != 1 {
 		t.Fatalf("owner rules = %+v", got.OwnerRules)
 	}
-	if len(got.Checks) != 2 || got.Checks[0].Id != "lint" || !got.Checks[0].Required || got.Checks[1].Id != "web/build" || got.Checks[1].Required {
+	if len(got.Checks) != 2 || got.Checks[0].Id != "lint" || !got.Checks[0].Required || got.Checks[0].InheritedFrom != "/polorg" ||
+		got.Checks[1].Id != "web/build" || got.Checks[1].Required || got.Checks[1].InheritedFrom != "/polorg/web" {
 		t.Fatalf("checks = %+v", got.Checks)
 	}
-	if len(got.Automations) != 3 {
-		t.Fatalf("automations = %+v, want 3 (lint, web/build, web/deploy)", got.Automations)
+	// Child folder policy separates governing inherited checks (with inherited_from)
+	// from unrelated parent schedule/manual/push workflows (nightly-loop, web/deploy).
+	if len(got.Automations) != 2 || got.Automations[0].Id != "lint" || got.Automations[0].InheritedFrom != "/polorg" ||
+		got.Automations[1].Id != "web/build" || got.Automations[1].InheritedFrom != "/polorg/web" {
+		t.Fatalf("automations at /polorg/web/src = %+v, want only governing checks [lint, web/build]", got.Automations)
+	}
+	// Inspecting /polorg/web directly includes its own defined workflow (web/deploy)
+	// plus governing checks, still without leaking root nightly-loop.
+	gotWeb, err := h.Automation.GetFolderPolicy(alice, &corev1.GetFolderPolicyRequest{Path: "/polorg/web"})
+	if err != nil {
+		t.Fatalf("GetFolderPolicy(/polorg/web): %v", err)
+	}
+	if len(gotWeb.Automations) != 3 {
+		t.Fatalf("automations at /polorg/web = %+v, want 3 (lint inherited, web/build local, web/deploy local)", gotWeb.Automations)
+	}
+	for _, a := range gotWeb.Automations {
+		if a.Id == "nightly-loop" {
+			t.Fatalf("root schedule workflow leaked into /polorg/web policy: %+v", a)
+		}
+		if a.Id == "web/deploy" && a.InheritedFrom != "" {
+			t.Fatalf("local workflow web/deploy should have empty InheritedFrom, got %q", a.InheritedFrom)
+		}
 	}
 	if !got.CanViewSecrets || !got.CanManageSecrets {
 		t.Fatalf("expected CanViewSecrets=true and CanManageSecrets=true for admin, got view=%v manage=%v", got.CanViewSecrets, got.CanManageSecrets)

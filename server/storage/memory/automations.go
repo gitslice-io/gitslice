@@ -14,15 +14,17 @@ import (
 
 // AutomationStore keeps trigger runs in memory (design/34_triggers.md).
 type AutomationStore struct {
-	mu        sync.Mutex
-	events    *EventStore
-	objects   objectstore.Store
-	runs      map[string]*storage.AutomationRun
-	logs      map[string][]storage.AutomationRunLog
-	artifacts map[string]storage.AutomationArtifact
-	caches    map[string]storage.AutomationCache
-	schedules map[string]storage.AutomationSchedule
-	webhooks  map[string]storage.InboundWebhook
+	mu          sync.Mutex
+	events      *EventStore
+	objects     objectstore.Store
+	runs        map[string]*storage.AutomationRun
+	logs        map[string][]storage.AutomationRunLog
+	artifacts   map[string]storage.AutomationArtifact
+	caches      map[string]storage.AutomationCache
+	schedules   map[string]storage.AutomationSchedule
+	webhooks    map[string]storage.InboundWebhook
+	definitions map[string]storage.AutomationDefinitionRecord
+	problems    map[string]storage.AutomationDefinitionProblem
 }
 
 // SetObjectStore configures object storage for cleaning up unreferenced
@@ -35,12 +37,14 @@ func (s *AutomationStore) SetObjectStore(objects objectstore.Store) {
 
 func NewAutomationStore() *AutomationStore {
 	return &AutomationStore{
-		runs:      map[string]*storage.AutomationRun{},
-		logs:      map[string][]storage.AutomationRunLog{},
-		artifacts: map[string]storage.AutomationArtifact{},
-		caches:    map[string]storage.AutomationCache{},
-		schedules: map[string]storage.AutomationSchedule{},
-		webhooks:  map[string]storage.InboundWebhook{},
+		runs:        map[string]*storage.AutomationRun{},
+		logs:        map[string][]storage.AutomationRunLog{},
+		artifacts:   map[string]storage.AutomationArtifact{},
+		caches:      map[string]storage.AutomationCache{},
+		schedules:   map[string]storage.AutomationSchedule{},
+		webhooks:    map[string]storage.InboundWebhook{},
+		definitions: map[string]storage.AutomationDefinitionRecord{},
+		problems:    map[string]storage.AutomationDefinitionProblem{},
 	}
 }
 
@@ -150,8 +154,53 @@ func (s *AutomationStore) ListAutomationRuns(ctx context.Context, f storage.Auto
 		}
 		return out, nil
 	}
+	folder := strings.TrimRight(strings.TrimSpace(f.Folder), "/")
+	eventKind := strings.TrimSpace(f.EventKind)
+	statusFilter := strings.TrimSpace(f.Status)
+	beforeID := strings.TrimSpace(f.BeforeID)
 	out := s.list(func(r *storage.AutomationRun) bool {
-		return r.ParentRunID == "" && (f.Account == "" || r.Account == f.Account) && (f.AutomationID == "" || r.AutomationID == f.AutomationID) && (f.ChangesetID == "" || r.ChangesetID == f.ChangesetID)
+		if r.ParentRunID != "" {
+			return false
+		}
+		if f.Account != "" && r.Account != f.Account {
+			return false
+		}
+		if f.AutomationID != "" && r.AutomationID != f.AutomationID {
+			return false
+		}
+		if f.ChangesetID != "" && r.ChangesetID != f.ChangesetID {
+			return false
+		}
+		if folder != "" && strings.TrimRight(r.Folder, "/") != folder {
+			return false
+		}
+		if len(f.FolderPrefixes) > 0 {
+			matched := false
+			for _, prefix := range f.FolderPrefixes {
+				if folderMatchesPrefix(r.Folder, prefix) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return false
+			}
+		}
+		if eventKind != "" && r.EventKind != eventKind {
+			return false
+		}
+		if statusFilter != "" && r.Status != statusFilter {
+			return false
+		}
+		if !f.BeforeCreatedAt.IsZero() {
+			if r.CreatedAt.After(f.BeforeCreatedAt) {
+				return false
+			}
+			if r.CreatedAt.Equal(f.BeforeCreatedAt) && r.ID >= beforeID {
+				return false
+			}
+		}
+		return true
 	})
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
@@ -899,6 +948,18 @@ func (s *AutomationStore) ListTriggerFolders(_ context.Context, account string) 
 			continue
 		}
 		seen[wh.Account+"\x00"+wh.Folder] = storage.TriggerFolder{Account: wh.Account, Folder: wh.Folder}
+	}
+	for _, def := range s.definitions {
+		if account != "" && def.Account != account {
+			continue
+		}
+		seen[def.Account+"\x00"+def.Folder] = storage.TriggerFolder{Account: def.Account, Folder: def.Folder}
+	}
+	for _, prob := range s.problems {
+		if account != "" && prob.Account != account {
+			continue
+		}
+		seen[prob.Account+"\x00"+prob.Folder] = storage.TriggerFolder{Account: prob.Account, Folder: prob.Folder}
 	}
 	out := make([]storage.TriggerFolder, 0, len(seen))
 	for _, tf := range seen {

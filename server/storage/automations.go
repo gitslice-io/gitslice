@@ -123,11 +123,17 @@ type AutomationRunUpdate struct {
 // AutomationRunFilter selects runs to list, newest first (or by step_index
 // ascending when ParentRunID is set).
 type AutomationRunFilter struct {
-	Account      string
-	AutomationID string
-	ChangesetID  string
-	ParentRunID  string
-	Limit        int
+	Account         string
+	AutomationID    string
+	ChangesetID     string
+	ParentRunID     string
+	Folder          string
+	FolderPrefixes  []string
+	EventKind       string
+	Status          string
+	BeforeCreatedAt time.Time
+	BeforeID        string
+	Limit           int
 }
 
 // AutomationRunLog is one chunk of a run's log.
@@ -327,9 +333,25 @@ type AutomationStore interface {
 	// GetInboundWebhook looks up a registered inbound webhook by (account, automationID).
 	GetInboundWebhook(ctx context.Context, account, automationID string) (*InboundWebhook, error)
 	// ListTriggerFolders returns every distinct (account, folder) pair currently
-	// registered in automation_schedules or inbound_webhooks (filtered to account
-	// when non-empty) so full-reconcile projectors can prune deleted folders.
+	// registered in automation_schedules, inbound_webhooks,
+	// automation_definitions, or automation_definition_problems (filtered to
+	// account when non-empty) so full-reconcile projectors can prune deleted folders.
 	ListTriggerFolders(ctx context.Context, account string) ([]TriggerFolder, error)
+	// ReplaceFolderAutomationProjection atomically replaces a folder's projected
+	// catalog definitions, triggers, checks, problems, schedules (preserving
+	// unchanged next_fire_at/schedule_gen), and inbound webhooks in one
+	// transaction guarded by any expected authoritative account ref in ctx.
+	ReplaceFolderAutomationProjection(ctx context.Context, proj FolderAutomationProjection) error
+	// ListAutomationDefinitions queries the account workflow catalog projection,
+	// ordered deterministically by automation_id ASC.
+	ListAutomationDefinitions(ctx context.Context, filter AutomationDefinitionFilter) ([]AutomationDefinitionRecord, error)
+	// ListAutomationDefinitionProblems lists projected parse/duplicate problems
+	// for an account, optionally narrowed to an exact folder or folder prefix.
+	ListAutomationDefinitionProblems(ctx context.Context, account, folder, folderPrefix string) ([]AutomationDefinitionProblem, error)
+	// LatestAutomationRunSummaries returns the latest top-level (parent_run_id = '')
+	// run summary per automation_id, ordered by (created_at DESC, id DESC),
+	// without hydrating offloaded spec or execution-data blobs.
+	LatestAutomationRunSummaries(ctx context.Context, account string, automationIDs []string) (map[string]AutomationRunSummary, error)
 }
 
 // TriggerFolder identifies a folder that currently owns projected schedule or

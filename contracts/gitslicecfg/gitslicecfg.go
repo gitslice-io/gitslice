@@ -171,7 +171,8 @@ func normalizeConfigRel(filename string) string {
 
 // ConfigDir extracts the enclosing directory path (e.g. "/acme/app") from a
 // config path such as "/acme/app/.gitslice/owners.yaml",
-// "/acme/app/.gitslice/config.yaml", or "/acme/app/.gitslice/automations/ci.yaml".
+// "/acme/app/.gitslice/config.yaml", "/acme/app/.gitslice/automations/ci.yaml",
+// or "/acme/app/.gitslice/workflows/deploy.yaml".
 func ConfigDir(configPath, filename string) string {
 	cleaned := cleanSlashPath(configPath)
 	if cleaned == "" {
@@ -179,6 +180,9 @@ func ConfigDir(configPath, filename string) string {
 	}
 	if IsAutomationSplitPath(cleaned) {
 		return AutomationSplitDir(cleaned)
+	}
+	if IsWorkflowPath(cleaned) {
+		return WorkflowDir(cleaned)
 	}
 	if rel := normalizeConfigRel(filename); rel != "" {
 		if cleaned == rel {

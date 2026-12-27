@@ -87,10 +87,13 @@ const (
 
 // Folder-level Dockerfile and local CI policy constants.
 const (
-	DockerfileName = automationspec.DockerfileName
-	LocalCIReview  = automationspec.LocalCIReview
-	LocalCITrusted = automationspec.LocalCITrusted
-	LocalCIOff     = automationspec.LocalCIOff
+	DockerfileName           = automationspec.DockerfileName
+	LocalCIReview            = automationspec.LocalCIReview
+	LocalCITrusted           = automationspec.LocalCITrusted
+	LocalCIOff               = automationspec.LocalCIOff
+	SourceOriginChecks       = automationspec.SourceOriginChecks
+	SourceOriginAutomations  = automationspec.SourceOriginAutomations
+	SourceOriginWorkflowFile = automationspec.SourceOriginWorkflowFile
 )
 
 // Step execution conditions (if:).

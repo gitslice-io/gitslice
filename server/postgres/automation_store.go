@@ -347,13 +347,58 @@ func (s *AutomationStore) ListAutomationRuns(ctx context.Context, f storage.Auto
 			order by automation_runs.step_index asc, automation_runs.created_at asc, automation_runs.id asc
 			limit $2`, f.ParentRunID, limit)
 	}
+	var (
+		clauses []string
+		args    []any
+	)
+	nextArg := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+	clauses = append(clauses, "automation_runs.parent_run_id = ''")
+	if acct := strings.TrimSpace(f.Account); acct != "" {
+		clauses = append(clauses, "accounts.slug = "+nextArg(acct))
+	}
+	if aid := strings.TrimSpace(f.AutomationID); aid != "" {
+		clauses = append(clauses, "automation_runs.automation_id = "+nextArg(aid))
+	}
+	if csid := strings.TrimSpace(f.ChangesetID); csid != "" {
+		clauses = append(clauses, "automation_runs.changeset_id = "+nextArg(csid))
+	}
+	if folder := strings.TrimRight(strings.TrimSpace(f.Folder), "/"); folder != "" {
+		clauses = append(clauses, "automation_runs.folder = "+nextArg(folder))
+	}
+	if len(f.FolderPrefixes) > 0 {
+		orParts := make([]string, 0, len(f.FolderPrefixes))
+		for _, prefix := range f.FolderPrefixes {
+			p := strings.TrimRight(strings.TrimSpace(prefix), "/")
+			if p == "" {
+				continue
+			}
+			pEq := nextArg(p)
+			pLike := nextArg(escapeSQLLike(p) + "/%")
+			orParts = append(orParts, fmt.Sprintf("(automation_runs.folder = %s or automation_runs.folder like %s escape '!')", pEq, pLike))
+		}
+		if len(orParts) > 0 {
+			clauses = append(clauses, "("+strings.Join(orParts, " or ")+")")
+		}
+	}
+	if evKind := strings.TrimSpace(f.EventKind); evKind != "" {
+		clauses = append(clauses, "automation_runs.event_kind = "+nextArg(evKind))
+	}
+	if st := strings.TrimSpace(f.Status); st != "" {
+		clauses = append(clauses, "automation_runs.status = "+nextArg(st))
+	}
+	if !f.BeforeCreatedAt.IsZero() {
+		tsArg := nextArg(f.BeforeCreatedAt.UTC())
+		idArg := nextArg(strings.TrimSpace(f.BeforeID))
+		clauses = append(clauses, fmt.Sprintf("(automation_runs.created_at < %s or (automation_runs.created_at = %s and automation_runs.id < %s))", tsArg, tsArg, idArg))
+	}
+	limitArg := nextArg(limit)
 	return s.queryRuns(ctx, s.db, `select `+automationRunColumns+automationRunFrom+`
-		where automation_runs.parent_run_id = ''
-		  and ($1 = '' or accounts.slug = $1)
-		  and ($2 = '' or automation_runs.automation_id = $2)
-		  and ($3 = '' or automation_runs.changeset_id = $3)
+		where `+strings.Join(clauses, " and ")+`
 		order by automation_runs.created_at desc, automation_runs.id desc
-		limit $4`, f.Account, f.AutomationID, f.ChangesetID, limit)
+		limit `+limitArg, args...)
 }
 
 func (s *AutomationStore) ClaimAutomationRun(ctx context.Context, id string, lease time.Duration) (*storage.AutomationRun, error) {
@@ -761,6 +806,9 @@ func (s *AutomationStore) HasAutomationFiles(ctx context.Context) (bool, error) 
 			select 1 from current_path_entities
 			where path like '%/.gitslice/config.yaml'
 			   or path like '%/.gitslice/automations/%.yaml'
+			   or path like '%/.gitslice/automations/%.yml'
+			   or path like '%/.gitslice/workflows/%.yaml'
+			   or path like '%/.gitslice/workflows/%.yml'
 		)
 	`).Scan(&exists)
 	return exists, err

@@ -106,7 +106,40 @@ message AutomationBashAction {
   map<string, string> env = 8;
 }
 
-// AutomationDefinition is an automation as its automations.yaml defines it.
+// AutomationEventFilter mirrors the event filter criteria on a definition.
+message AutomationEventFilter {
+  repeated string labels = 1;
+  repeated string slices = 2;
+  repeated string actor_roles = 3;
+}
+
+// AutomationScheduleInfo reports cron schedule metadata and live scheduler timing.
+message AutomationScheduleInfo {
+  string cron = 1;
+  string timezone = 2;
+  string next_fire_at = 3;
+  string last_fired_at = 4;
+}
+
+// AutomationRunSummary is a lightweight summary of the latest top-level run
+// (parent_run_id = '') returned in catalog listings without blob hydration.
+message AutomationRunSummary {
+  string id = 1;
+  string status = 2;
+  string event_kind = 3;
+  string action = 4;
+  string changeset_id = 5;
+  string commit_id = 6;
+  string triggered_by = 7;
+  string triggered_by_kind = 8;
+  string error = 9;
+  string created_at = 10;
+  string started_at = 11;
+  string finished_at = 12;
+  bool is_preview = 13;
+}
+
+// AutomationDefinition is an automation as its config/workflow defines it.
 message AutomationDefinition {
   // "<folder>/<name>", the folder relative to the account root.
   string id = 1;
@@ -124,7 +157,7 @@ message AutomationDefinition {
   string concurrency = 11;
   int64 timeout_ms = 12;
   int32 retry = 13;
-  // "http", "worker", "check", or "bash".
+  // "http", "worker", "bash", "uses", "steps", or "agent".
   string action = 14;
   // The URL as written (secrets stay as ${{ secrets.NAME }}), or the script.
   string http_url = 15;
@@ -142,8 +175,38 @@ message AutomationDefinition {
   repeated AutomationStepDefinition steps = 24;
   // Explicit template secret slot -> caller secret name mapping (when remapped).
   map<string, string> secret_bindings = 25;
-  // Set when action == "agent": local BYOA agent execution on a opted-in runner.
+  // Set when action == "agent": local BYOA agent execution on an opted-in runner.
   AutomationAgentAction agent = 26;
+  // Authoring origin: "checks", "automations", or "workflow_file".
+  string source_origin = 27;
+  // Canonical config path defining this workflow/automation.
+  string config_file = 28;
+  // Optional human-friendly presentation name.
+  string display_name = 29;
+  // Optional target slice handle ("account/slice") declared by this workflow.
+  string target_slice = 30;
+  // Resolved target slice ID when target_slice resolves in the account.
+  string target_slice_id = 31;
+  // Binding resolution status: "", "resolved", "unresolved", or "invalid".
+  string binding_status = 32;
+  // Canonical ancestor folder when inherited into a child folder view.
+  string inherited_from = 33;
+  // Presence-aware enabled flag so older servers do not look disabled.
+  optional bool enabled = 34;
+  // True when matching changeset checks gate submit.
+  bool required = 35;
+  // Normalized self-hosted runner targets across action/steps.
+  repeated string runs_on = 36;
+  // Event filter criteria (labels, slices, actor_roles).
+  AutomationEventFilter filter = 37;
+  // Cron schedule configuration and live next/last fire timestamps.
+  AutomationScheduleInfo schedule = 38;
+  // Lightweight summary of the latest top-level run (no spec/data blob hydration).
+  AutomationRunSummary last_run = 39;
+  // True when the definition declares manual inputs (useful in catalog summaries).
+  bool has_inputs = 40;
+  // Commit ID the projected definition was read from.
+  string definition_commit = 41;
 }
 
 // AutomationAgentAction defines a local coding/business agent executed by an
@@ -191,6 +254,7 @@ message AutomationFileProblem {
   string folder = 1;
   string file = 2;
   string message = 3;
+  string name = 4;
 }
 
 message AutomationRun {
@@ -254,8 +318,34 @@ message AutomationRun {
 message ListAutomationsRequest {
   // A canonical folder, such as /acme/services/billing.
   string path = 1;
-  // Default refs/global/main.
+  // Default refs/global/main (resolved to account's authoritative target ref).
   string ref = 2;
+  // Explicit discovery scope: "account_catalog", "slice_related",
+  // "folder_defined", "folder_effective_checks", or "legacy_upward" (default
+  // when only path is provided).
+  string scope = 3;
+  // Account slug (required for account_catalog; inferred from path or slice otherwise).
+  string account = 4;
+  // Target slice handle ("account/slice") or slice ID (used by slice_related or filtering).
+  string slice = 5;
+  // Restrict results to folders at or under this canonical folder prefix.
+  string folder_prefix = 6;
+  // Filter by trigger event kind via automation_definition_triggers (e.g. "manual", "schedule", "push").
+  string trigger = 7;
+  // Filter to definitions with (or without) a cron schedule.
+  optional bool has_schedule = 8;
+  // Filter to definitions supporting (or not supporting) manual invocation.
+  optional bool has_manual = 9;
+  // Filter to definitions producing (or not producing) CI checks.
+  optional bool is_check = 10;
+  // Case-insensitive substring search across id, display_name, description, and folder.
+  string query = 11;
+  // Include disabled definitions (enabled: false) in results.
+  bool include_disabled = 12;
+  // Maximum number of definitions to return per page (default 50, max 200).
+  int32 page_size = 13;
+  // Opaque pagination cursor returned by a previous ListAutomationsResponse.
+  string cursor = 14;
 }
 
 message GetFolderPolicyRequest {
@@ -276,14 +366,16 @@ message FolderCheckDefinition {
   // "<dir>/<name>" relative to the account root (or "<name>" at account root).
   string id = 1;
   string name = 2;
-  // Canonical folder that holds its .gitslice/checks.yaml (e.g. /acme or /acme/web).
+  // Canonical folder that holds its defining .gitslice config (e.g. /acme or /acme/web).
   string folder = 3;
-  // Canonical path to the defining checks.yaml file.
+  // Canonical path to the defining config file.
   string config_path = 4;
   string run = 5;
   repeated string paths = 6;
   string started_by = 7;
   bool required = 8;
+  // Canonical ancestor folder when inherited into a child folder (empty when defined locally).
+  string inherited_from = 9;
 }
 
 message FolderSecretEntry {
@@ -333,6 +425,16 @@ message ListAutomationsResponse {
   repeated AutomationFileProblem problems = 2;
   // The commit the definitions were read from.
   string commit_id = 3;
+  // Opaque cursor for fetching the next page, empty when no more pages exist.
+  string next_cursor = 4;
+  // Resolved authoritative ref used to read/project definitions.
+  string source_ref = 5;
+  // Last commit processed by the catalog projector checkpoint (when backed by catalog).
+  string projection_commit_id = 6;
+  // Projection freshness state: "fresh", "stale", "backfilling", "unavailable", or "direct".
+  string projection_status = 7;
+  // RFC 3339 timestamp of the last projector checkpoint update.
+  string projection_updated_at = 8;
 }
 
 message ListAutomationRunsRequest {
@@ -343,10 +445,20 @@ message ListAutomationRunsRequest {
   int32 limit = 4;
   // Optional: list child step runs belonging to a pipeline run (ordered by step_index).
   string parent_run_id = 5;
+  // Optional canonical folder filter (e.g. /acme/ops).
+  string folder = 6;
+  // Optional trigger event kind filter (e.g. "manual", "schedule", "push").
+  string event_kind = 7;
+  // Optional run status filter (e.g. "queued", "running", "succeeded", "failed").
+  string status = 8;
+  // Opaque pagination cursor returned by a previous ListAutomationRunsResponse.
+  string cursor = 9;
 }
 
 message ListAutomationRunsResponse {
   repeated AutomationRun runs = 1;
+  // Opaque cursor for fetching the next page, empty when no more pages exist.
+  string next_cursor = 2;
 }
 
 message GetAutomationRunRequest {

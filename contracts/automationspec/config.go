@@ -18,7 +18,9 @@ import (
 // on: [changeset.created, changeset.updated] and required: true when omitted.
 type rawCheck struct {
 	Enabled          *bool                   `yaml:"enabled"`
+	DisplayName      string                  `yaml:"display_name"`
 	Description      string                  `yaml:"description"`
+	Slice            string                  `yaml:"slice"`
 	On               []string                `yaml:"on"`
 	Paths            []string                `yaml:"paths"`
 	Changes          []string                `yaml:"changes"`
@@ -82,6 +84,10 @@ func (c *rawCheck) hasBashShorthand() bool {
 }
 
 func (c *rawCheck) toRawAutomation(defaults *Defaults) (rawAutomation, error) {
+	return c.toRawAutomationWithDefaults(defaults, true)
+}
+
+func (c *rawCheck) toRawAutomationWithDefaults(defaults *Defaults, applyCheckDefaults bool) (rawAutomation, error) {
 	var autoNetwork []string
 	var bashNetwork *bool
 	if gitslicecfg.NodeIsPresent(&c.Network) {
@@ -136,18 +142,22 @@ func (c *rawCheck) toRawAutomation(defaults *Defaults) (rawAutomation, error) {
 	}
 
 	on := c.On
-	if len(on) == 0 {
-		on = []string{EventChangesetCreated, EventChangesetUpdated}
-	}
 	required := c.Required
-	if required == nil && (defaults == nil || defaults.Required == nil) {
-		t := true
-		required = &t
+	if applyCheckDefaults {
+		if len(on) == 0 {
+			on = []string{EventChangesetCreated, EventChangesetUpdated}
+		}
+		if required == nil && (defaults == nil || defaults.Required == nil) {
+			t := true
+			required = &t
+		}
 	}
 
 	return rawAutomation{
 		Enabled:          c.Enabled,
+		DisplayName:      c.DisplayName,
 		Description:      c.Description,
+		Slice:            c.Slice,
 		On:               on,
 		Paths:            c.Paths,
 		Changes:          c.Changes,
@@ -303,6 +313,7 @@ func parseUnifiedSectionsSplitWithBase(defaultsNode, servicesNode, checksNode, a
 				})
 				continue
 			}
+			trigger.SourceOrigin = SourceOriginChecks
 			out.Automations[name] = trigger
 			checkNames[name] = true
 		}
@@ -320,9 +331,11 @@ func parseUnifiedSectionsSplitWithBase(defaultsNode, servicesNode, checksNode, a
 				continue
 			}
 			if checkNames[name] {
+				delete(out.Automations, name)
+				delete(checkNames, name)
 				problems = append(problems, AutomationProblem{
 					Name:    name,
-					Message: fmt.Sprintf("automation %s: duplicates check %q in the same config", name, name),
+					Message: fmt.Sprintf("automation %s: duplicates check %q in the same config; disabled until resolved", name, name),
 				})
 				continue
 			}
@@ -343,6 +356,7 @@ func parseUnifiedSectionsSplitWithBase(defaultsNode, servicesNode, checksNode, a
 				})
 				continue
 			}
+			trigger.SourceOrigin = SourceOriginAutomations
 			out.Automations[name] = trigger
 		}
 	}
@@ -468,8 +482,112 @@ func ParseSplitPartialWithBase(defaultName string, data []byte, base *File) (*Fi
 	if err != nil {
 		return out, []AutomationProblem{{Name: name, Message: fmt.Sprintf("automation %s: %v", name, err)}}, nil
 	}
+	trigger.SourceOrigin = SourceOriginAutomations
 	out.Automations[name] = trigger
 	return out, nil, nil
+}
+
+// ParseWorkflowPartial parses a self-contained standalone workflow file under
+// .gitslice/workflows/<name>.yaml (or .yml). Standalone workflows define
+// exactly one workflow registered under defaultName (the filename stem), never
+// inherit sibling .gitslice/config.yaml defaults/services or neighboring
+// .gitslice/Dockerfile, and record SourceOrigin = SourceOriginWorkflowFile.
+func ParseWorkflowPartial(defaultName string, data []byte) (*File, []AutomationProblem, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil, &ParseError{Message: "empty workflow file"}
+	}
+	name := strings.TrimSpace(defaultName)
+	if !localNamePattern.MatchString(name) {
+		return nil, nil, &ParseError{Message: fmt.Sprintf("workflow %q: names use letters, digits, _ and -", name)}
+	}
+	var docNode yaml.Node
+	if err := yaml.Unmarshal(data, &docNode); err != nil {
+		return nil, nil, &ParseError{Message: fmt.Sprintf("parse workflow yaml: %v", err)}
+	}
+	if docNode.Kind != yaml.DocumentNode || len(docNode.Content) == 0 || docNode.Content[0].Kind != yaml.MappingNode {
+		return nil, nil, &ParseError{Message: "workflow file must be a YAML mapping"}
+	}
+	mapping := docNode.Content[0]
+	filtered := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	var versionNode, servicesNode *yaml.Node
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		k := mapping.Content[i]
+		v := mapping.Content[i+1]
+		switch k.Value {
+		case "version":
+			versionNode = v
+		case "services":
+			servicesNode = v
+		case "automations", "checks", "defaults":
+			return nil, nil, &ParseError{Message: fmt.Sprintf("standalone workflow file must define a single workflow (do not declare top-level %s)", k.Value)}
+		default:
+			filtered.Content = append(filtered.Content, k, v)
+		}
+	}
+	if versionNode == nil {
+		return nil, nil, &ParseError{Message: "version is required"}
+	}
+	var ver int
+	if err := versionNode.Decode(&ver); err != nil {
+		return nil, nil, &ParseError{Message: fmt.Sprintf("version: %v", err)}
+	}
+	if ver != 1 {
+		return nil, nil, &ParseError{Message: fmt.Sprintf("unsupported version %d", ver)}
+	}
+
+	var services map[string]checks.Service
+	if gitslicecfg.NodeIsPresent(servicesNode) {
+		var rawServices map[string]checks.RawService
+		if err := gitslicecfg.DecodeNodeStrict(servicesNode, &rawServices); err != nil {
+			return nil, nil, &ParseError{Message: fmt.Sprintf("services: %v", err)}
+		}
+		var err error
+		services, err = checks.ParseServices(rawServices)
+		if err != nil {
+			return nil, nil, &ParseError{Message: err.Error()}
+		}
+	}
+
+	var rc rawCheck
+	if err := gitslicecfg.DecodeNodeStrict(filtered, &rc); err != nil {
+		return nil, nil, &ParseError{Message: fmt.Sprintf("workflow %s: %v", name, err)}
+	}
+	var rawAuto rawAutomation
+	if rc.Action != nil && !rc.hasBashShorthand() {
+		if err := gitslicecfg.DecodeNodeStrict(filtered, &rawAuto); err != nil {
+			return nil, nil, &ParseError{Message: fmt.Sprintf("workflow %s: %v", name, err)}
+		}
+	} else {
+		var convErr error
+		rawAuto, convErr = rc.toRawAutomationWithDefaults(nil, false)
+		if convErr != nil {
+			return nil, nil, &ParseError{Message: fmt.Sprintf("workflow %s: %v", name, convErr)}
+		}
+	}
+	out := &File{
+		Version:     1,
+		Services:    services,
+		Automations: make(map[string]Automation, 1),
+	}
+	trigger, err := parseAutomation(name, rawAuto, nil, services)
+	if err != nil {
+		return out, []AutomationProblem{{Name: name, Message: fmt.Sprintf("workflow %s: %v", name, err)}}, nil
+	}
+	trigger.SourceOrigin = SourceOriginWorkflowFile
+	out.Automations[name] = trigger
+	return out, nil, nil
+}
+
+// ParseWorkflow strictly parses a standalone workflow file under .gitslice/workflows/<name>.yaml.
+func ParseWorkflow(defaultName string, data []byte) (*File, error) {
+	out, problems, err := ParseWorkflowPartial(defaultName, data)
+	if err != nil {
+		return nil, err
+	}
+	if len(problems) > 0 {
+		return nil, &ParseError{Message: problems[0].Message}
+	}
+	return out, nil
 }
 
 // ParseSplit strictly parses a split automation file under .gitslice/automations/<name>.yaml.
@@ -484,8 +602,9 @@ func ParseSplit(defaultName string, data []byte) (*File, error) {
 	return out, nil
 }
 
-// ParseFilePartial parses automations from a unified .gitslice/config.yaml or
-// a split .gitslice/automations/<name>.yaml based on configPath.
+// ParseFilePartial parses automations from a unified .gitslice/config.yaml,
+// a split .gitslice/automations/<name>.yaml, or a standalone
+// .gitslice/workflows/<name>.yaml based on configPath.
 func ParseFilePartial(configPath string, data []byte) (*File, []AutomationProblem, bool, error) {
 	if gitslicecfg.IsUnifiedConfigPath(configPath) {
 		return ParseConfigPartial(data)
@@ -494,18 +613,24 @@ func ParseFilePartial(configPath string, data []byte) (*File, []AutomationProble
 		f, probs, err := ParseSplitPartial(gitslicecfg.AutomationSplitName(configPath), data)
 		return f, probs, err == nil, err
 	}
-	return nil, nil, false, &ParseError{Message: fmt.Sprintf("unsupported automation config path %q (use .gitslice/config.yaml or .gitslice/automations/*.yaml)", configPath)}
+	if gitslicecfg.IsWorkflowPath(configPath) {
+		f, probs, err := ParseWorkflowPartial(gitslicecfg.WorkflowName(configPath), data)
+		return f, probs, err == nil, err
+	}
+	return nil, nil, false, &ParseError{Message: fmt.Sprintf("unsupported automation config path %q (use .gitslice/config.yaml, .gitslice/automations/*.yaml, or .gitslice/workflows/*.yaml)", configPath)}
 }
 
 // MergeFiles combines a base *File (such as from .gitslice/config.yaml) with
-// one or more additional *File values (such as .gitslice/automations/*.yaml
-// split files). Duplicate automation names are reported as AutomationProblems
-// while keeping the earlier definition.
+// one or more additional *File values (such as .gitslice/automations/*.yaml or
+// .gitslice/workflows/*.yaml files). Duplicate automation IDs are disabled
+// (removed from the merged result) and reported as actionable problems.
 func MergeFiles(base *File, extras ...*File) (*File, []AutomationProblem) {
 	out := &File{
 		Version:     1,
 		Automations: make(map[string]Automation),
 	}
+	seen := make(map[string]bool)
+	disabled := make(map[string]bool)
 	if base != nil {
 		out.Defaults = base.Defaults
 		if len(base.Services) > 0 {
@@ -516,6 +641,7 @@ func MergeFiles(base *File, extras ...*File) (*File, []AutomationProblem) {
 		}
 		for k, v := range base.Automations {
 			out.Automations[k] = v
+			seen[k] = true
 		}
 	}
 	var problems []AutomationProblem
@@ -529,23 +655,31 @@ func MergeFiles(base *File, extras ...*File) (*File, []AutomationProblem) {
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			if _, exists := out.Automations[name]; exists {
+			if seen[name] {
+				if !disabled[name] {
+					delete(out.Automations, name)
+					disabled[name] = true
+				}
 				problems = append(problems, AutomationProblem{
 					Name:    name,
-					Message: fmt.Sprintf("automation %s: duplicate definition across config/split files", name),
+					Message: fmt.Sprintf("automation %s: duplicate definition across config/split/workflow files; disabled until resolved", name),
 				})
 				continue
 			}
+			seen[name] = true
 			out.Automations[name] = extra.Automations[name]
 		}
 	}
 	return out, problems
 }
 
-// IsConfigPath reports whether p is a unified .gitslice/config.yaml or a split
-// .gitslice/automations/<name>.yaml path.
+// IsConfigPath reports whether p is a unified .gitslice/config.yaml, a split
+// .gitslice/automations/<name>.yaml, or a standalone
+// .gitslice/workflows/<name>.yaml path.
 func IsConfigPath(p string) bool {
-	return gitslicecfg.IsUnifiedConfigPath(p) || gitslicecfg.IsAutomationSplitPath(p)
+	return gitslicecfg.IsUnifiedConfigPath(p) ||
+		gitslicecfg.IsAutomationSplitPath(p) ||
+		gitslicecfg.IsWorkflowPath(p)
 }
 
 func decodeMapOfNodes(n *yaml.Node, dst *map[string]yaml.Node) error {

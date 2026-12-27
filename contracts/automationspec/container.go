@@ -73,9 +73,11 @@ func (a Automation) EffectiveLocalCI() string {
 // ApplyFolderDockerfileDefault wires .gitslice/Dockerfile as the default
 // container build Dockerfile for an action.bash automation when the folder
 // contains .gitslice/Dockerfile and the automation does not declare an
-// explicit image, build.dockerfile, or runs_on target.
+// explicit image, build.dockerfile, or runs_on target. Standalone workflow
+// files (.gitslice/workflows/*.yaml) are self-contained and never inherit the
+// neighboring .gitslice/Dockerfile implicitly.
 func ApplyFolderDockerfileDefault(a *Automation, hasFolderDockerfile bool) {
-	if a == nil || !hasFolderDockerfile || a.Action.Kind != ActionBash || a.Action.Bash == nil {
+	if a == nil || !hasFolderDockerfile || a.SourceOrigin == SourceOriginWorkflowFile || a.Action.Kind != ActionBash || a.Action.Bash == nil {
 		return
 	}
 	bash := a.Action.Bash

@@ -125,7 +125,9 @@ type AutomationDefaults struct {
 	// When true, matching changeset automations in this file gate submit by default.
 	Required bool `protobuf:"varint,13,opt,name=required,proto3" json:"required,omitempty"`
 	// Default repository paths excluded from checkout: folder or account checkouts (folder-relative or "/"-absolute).
-	Exclude       []string `protobuf:"bytes,14,rep,name=exclude,proto3" json:"exclude,omitempty"`
+	Exclude []string `protobuf:"bytes,14,rep,name=exclude,proto3" json:"exclude,omitempty"`
+	// Default local CI acceptance policy for matching changeset checks ("review", "trusted", or "off").
+	LocalCi       string `protobuf:"bytes,15,opt,name=local_ci,json=localCi,proto3" json:"local_ci,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -258,6 +260,13 @@ func (x *AutomationDefaults) GetExclude() []string {
 	return nil
 }
 
+func (x *AutomationDefaults) GetLocalCi() string {
+	if x != nil {
+		return x.LocalCi
+	}
+	return ""
+}
+
 // SecretBinding maps a template secret slot name to a caller secret name.
 type SecretBinding struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -352,10 +361,24 @@ type Automation struct {
 	TimeoutExplicit bool `protobuf:"varint,17,opt,name=timeout_explicit,json=timeoutExplicit,proto3" json:"timeout_explicit,omitempty"`
 	// Automatic retry count on transient failure (0-5).
 	Retry int32 `protobuf:"varint,18,opt,name=retry,proto3" json:"retry,omitempty"`
-	// Action executed when the automation runs (specify exactly one of http, worker, bash, uses, or steps).
+	// Action executed when the automation runs (specify exactly one of http, worker, bash, uses, steps, or agent).
 	Action *Action `protobuf:"bytes,19,opt,name=action,proto3" json:"action,omitempty"`
 	// When true, matching changesets must wait for this automation's checks to pass before submitting. For action.bash automations, omitting checks automatically creates and settles a check named after the automation.
-	Required      bool `protobuf:"varint,20,opt,name=required,proto3" json:"required,omitempty"`
+	Required bool `protobuf:"varint,20,opt,name=required,proto3" json:"required,omitempty"`
+	// When false, pauses all event, schedule, webhook, and manual runs for this definition.
+	Enabled *bool `protobuf:"varint,21,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
+	// Optional human-friendly display name shown in the web UI and workflow catalog (max 120 bytes).
+	DisplayName string `protobuf:"bytes,22,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	// Optional same-account target slice metadata ("account/slice") associated with this workflow.
+	Slice string `protobuf:"bytes,23,opt,name=slice,proto3" json:"slice,omitempty"`
+	// Additional event filtering criteria (issue labels, slices, or actor roles).
+	Filter *EventFilter `protobuf:"bytes,24,opt,name=filter,proto3" json:"filter,omitempty"`
+	// Cron schedule configuration when on includes "schedule".
+	Schedule *ScheduleSpec `protobuf:"bytes,25,opt,name=schedule,proto3" json:"schedule,omitempty"`
+	// Authenticated inbound webhook configuration when on includes "webhook".
+	Webhook *InboundWebhookSpec `protobuf:"bytes,26,opt,name=webhook,proto3" json:"webhook,omitempty"`
+	// Local CI acceptance policy for matching changeset checks ("review", "trusted", or "off").
+	LocalCi       string `protobuf:"bytes,27,opt,name=local_ci,json=localCi,proto3" json:"local_ci,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -530,6 +553,238 @@ func (x *Automation) GetRequired() bool {
 	return false
 }
 
+func (x *Automation) GetEnabled() bool {
+	if x != nil && x.Enabled != nil {
+		return *x.Enabled
+	}
+	return false
+}
+
+func (x *Automation) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *Automation) GetSlice() string {
+	if x != nil {
+		return x.Slice
+	}
+	return ""
+}
+
+func (x *Automation) GetFilter() *EventFilter {
+	if x != nil {
+		return x.Filter
+	}
+	return nil
+}
+
+func (x *Automation) GetSchedule() *ScheduleSpec {
+	if x != nil {
+		return x.Schedule
+	}
+	return nil
+}
+
+func (x *Automation) GetWebhook() *InboundWebhookSpec {
+	if x != nil {
+		return x.Webhook
+	}
+	return nil
+}
+
+func (x *Automation) GetLocalCi() string {
+	if x != nil {
+		return x.LocalCi
+	}
+	return ""
+}
+
+// EventFilter restricts which issue, slice, or actor events fire an automation.
+type EventFilter struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Match issue events whose added or current labels include at least one listed label.
+	Labels []string `protobuf:"bytes,1,rep,name=labels,proto3" json:"labels,omitempty"`
+	// Restrict execution to events originating from specific slices ("account/slice").
+	Slices []string `protobuf:"bytes,2,rep,name=slices,proto3" json:"slices,omitempty"`
+	// Restrict execution to actors holding one of these roles ("admin", "writer", "contributor", "reader").
+	ActorRoles    []string `protobuf:"bytes,3,rep,name=actor_roles,json=actorRoles,proto3" json:"actor_roles,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EventFilter) Reset() {
+	*x = EventFilter{}
+	mi := &file_proto_config_v1_automations_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventFilter) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventFilter) ProtoMessage() {}
+
+func (x *EventFilter) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_config_v1_automations_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventFilter.ProtoReflect.Descriptor instead.
+func (*EventFilter) Descriptor() ([]byte, []int) {
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *EventFilter) GetLabels() []string {
+	if x != nil {
+		return x.Labels
+	}
+	return nil
+}
+
+func (x *EventFilter) GetSlices() []string {
+	if x != nil {
+		return x.Slices
+	}
+	return nil
+}
+
+func (x *EventFilter) GetActorRoles() []string {
+	if x != nil {
+		return x.ActorRoles
+	}
+	return nil
+}
+
+// ScheduleSpec configures a 5-field cron schedule (minute hour dom month dow).
+type ScheduleSpec struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Standard 5-field crontab expression (minimum interval 15 minutes).
+	Cron string `protobuf:"bytes,1,opt,name=cron,proto3" json:"cron,omitempty"`
+	// IANA timezone name used to evaluate cron (defaults to "UTC").
+	Timezone      string `protobuf:"bytes,2,opt,name=timezone,proto3" json:"timezone,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ScheduleSpec) Reset() {
+	*x = ScheduleSpec{}
+	mi := &file_proto_config_v1_automations_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ScheduleSpec) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ScheduleSpec) ProtoMessage() {}
+
+func (x *ScheduleSpec) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_config_v1_automations_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ScheduleSpec.ProtoReflect.Descriptor instead.
+func (*ScheduleSpec) Descriptor() ([]byte, []int) {
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ScheduleSpec) GetCron() string {
+	if x != nil {
+		return x.Cron
+	}
+	return ""
+}
+
+func (x *ScheduleSpec) GetTimezone() string {
+	if x != nil {
+		return x.Timezone
+	}
+	return ""
+}
+
+// InboundWebhookSpec configures an authenticated inbound HTTP webhook route.
+type InboundWebhookSpec struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Folder secret name used to verify incoming webhook signatures or bearer tokens.
+	Secret string `protobuf:"bytes,1,opt,name=secret,proto3" json:"secret,omitempty"`
+	// HTTP request header carrying the signature or bearer token.
+	SignatureHeader string `protobuf:"bytes,2,opt,name=signature_header,json=signatureHeader,proto3" json:"signature_header,omitempty"`
+	// Verification scheme ("hmac-sha256", "github-sha256", "stripe-v1", or "bearer").
+	SignatureScheme string `protobuf:"bytes,3,opt,name=signature_scheme,json=signatureScheme,proto3" json:"signature_scheme,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *InboundWebhookSpec) Reset() {
+	*x = InboundWebhookSpec{}
+	mi := &file_proto_config_v1_automations_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InboundWebhookSpec) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InboundWebhookSpec) ProtoMessage() {}
+
+func (x *InboundWebhookSpec) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_config_v1_automations_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InboundWebhookSpec.ProtoReflect.Descriptor instead.
+func (*InboundWebhookSpec) Descriptor() ([]byte, []int) {
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *InboundWebhookSpec) GetSecret() string {
+	if x != nil {
+		return x.Secret
+	}
+	return ""
+}
+
+func (x *InboundWebhookSpec) GetSignatureHeader() string {
+	if x != nil {
+		return x.SignatureHeader
+	}
+	return ""
+}
+
+func (x *InboundWebhookSpec) GetSignatureScheme() string {
+	if x != nil {
+		return x.SignatureScheme
+	}
+	return ""
+}
+
 // InputSpec describes one typed input of a manual or callable automation.
 type InputSpec struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -553,7 +808,7 @@ type InputSpec struct {
 
 func (x *InputSpec) Reset() {
 	*x = InputSpec{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[4]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -565,7 +820,7 @@ func (x *InputSpec) String() string {
 func (*InputSpec) ProtoMessage() {}
 
 func (x *InputSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[4]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -578,7 +833,7 @@ func (x *InputSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InputSpec.ProtoReflect.Descriptor instead.
 func (*InputSpec) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{4}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *InputSpec) GetType() string {
@@ -645,7 +900,7 @@ type ManualPolicy struct {
 
 func (x *ManualPolicy) Reset() {
 	*x = ManualPolicy{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[5]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -657,7 +912,7 @@ func (x *ManualPolicy) String() string {
 func (*ManualPolicy) ProtoMessage() {}
 
 func (x *ManualPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[5]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -670,7 +925,7 @@ func (x *ManualPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManualPolicy.ProtoReflect.Descriptor instead.
 func (*ManualPolicy) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{5}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ManualPolicy) GetRoles() []string {
@@ -708,14 +963,16 @@ type Action struct {
 	// Invoke a standalone reusable template YAML file (inlined as uses and with under action).
 	Uses *UsesAction `protobuf:"bytes,6,opt,name=uses,proto3" json:"uses,omitempty"`
 	// Sequential multi-step pipeline (up to 20 steps; steps cannot nest further steps).
-	Steps         []*Step `protobuf:"bytes,7,rep,name=steps,proto3" json:"steps,omitempty"`
+	Steps []*Step `protobuf:"bytes,7,rep,name=steps,proto3" json:"steps,omitempty"`
+	// Run a local BYOA coding or business agent harness on an opted-in self-hosted runner.
+	Agent         *AgentAction `protobuf:"bytes,8,opt,name=agent,proto3" json:"agent,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Action) Reset() {
 	*x = Action{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[6]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -727,7 +984,7 @@ func (x *Action) String() string {
 func (*Action) ProtoMessage() {}
 
 func (x *Action) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[6]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -740,7 +997,7 @@ func (x *Action) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Action.ProtoReflect.Descriptor instead.
 func (*Action) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{6}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Action) GetKind() string {
@@ -785,6 +1042,185 @@ func (x *Action) GetSteps() []*Step {
 	return nil
 }
 
+func (x *Action) GetAgent() *AgentAction {
+	if x != nil {
+		return x.Agent
+	}
+	return nil
+}
+
+// AgentAction configures a Bring-Your-Own-Agent (BYOA) automation run.
+type AgentAction struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Target self-hosted runners by runner label, @account/group, or agent ID (up to 16 targets).
+	RunsOn []string `protobuf:"bytes,1,rep,name=runs_on,json=runsOn,proto3" json:"runs_on,omitempty"`
+	// Agent harness adapter to invoke.
+	Harness string `protobuf:"bytes,2,opt,name=harness,proto3" json:"harness,omitempty"`
+	// Optional model identifier forwarded to the harness.
+	Model string `protobuf:"bytes,3,opt,name=model,proto3" json:"model,omitempty"`
+	// Optional same-account slice ("account/slice") hydrated for the agent workspace.
+	Slice string `protobuf:"bytes,4,opt,name=slice,proto3" json:"slice,omitempty"`
+	// Ephemeral API token maximum role granted to the agent.
+	Role string `protobuf:"bytes,5,opt,name=role,proto3" json:"role,omitempty"`
+	// Explicit write-path globs permitted for agent changesets.
+	WritePaths []string `protobuf:"bytes,6,rep,name=write_paths,json=writePaths,proto3" json:"write_paths,omitempty"`
+	// Maximum changesets the agent may create in one run (1-20).
+	MaxChangesets int32 `protobuf:"varint,7,opt,name=max_changesets,json=maxChangesets,proto3" json:"max_changesets,omitempty"`
+	// Maximum agent turns per run (1-200).
+	MaxTurns int32 `protobuf:"varint,8,opt,name=max_turns,json=maxTurns,proto3" json:"max_turns,omitempty"`
+	// Inline prompt template (mutually exclusive with prompt_file; max 64 KiB).
+	Prompt string `protobuf:"bytes,9,opt,name=prompt,proto3" json:"prompt,omitempty"`
+	// Relative path inside the defining folder to a prompt template file (mutually exclusive with prompt).
+	PromptFile string `protobuf:"bytes,10,opt,name=prompt_file,json=promptFile,proto3" json:"prompt_file,omitempty"`
+	// Allow untrusted external events to trigger this agent run.
+	AllowUntrustedTrigger bool `protobuf:"varint,11,opt,name=allow_untrusted_trigger,json=allowUntrustedTrigger,proto3" json:"allow_untrusted_trigger,omitempty"`
+	// Static environment variables passed to the agent harness.
+	Env map[string]string `protobuf:"bytes,12,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Optional OCI container image used to sandbox the agent execution.
+	Image string `protobuf:"bytes,13,opt,name=image,proto3" json:"image,omitempty"`
+	// Outbound host allowlist permitted during agent execution.
+	AllowedHosts []string `protobuf:"bytes,14,rep,name=allowed_hosts,json=allowedHosts,proto3" json:"allowed_hosts,omitempty"`
+	// Optional override controlling whether the runner warms workspace caches.
+	WarmCache     *bool `protobuf:"varint,15,opt,name=warm_cache,json=warmCache,proto3,oneof" json:"warm_cache,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentAction) Reset() {
+	*x = AgentAction{}
+	mi := &file_proto_config_v1_automations_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentAction) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentAction) ProtoMessage() {}
+
+func (x *AgentAction) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_config_v1_automations_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentAction.ProtoReflect.Descriptor instead.
+func (*AgentAction) Descriptor() ([]byte, []int) {
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *AgentAction) GetRunsOn() []string {
+	if x != nil {
+		return x.RunsOn
+	}
+	return nil
+}
+
+func (x *AgentAction) GetHarness() string {
+	if x != nil {
+		return x.Harness
+	}
+	return ""
+}
+
+func (x *AgentAction) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *AgentAction) GetSlice() string {
+	if x != nil {
+		return x.Slice
+	}
+	return ""
+}
+
+func (x *AgentAction) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
+func (x *AgentAction) GetWritePaths() []string {
+	if x != nil {
+		return x.WritePaths
+	}
+	return nil
+}
+
+func (x *AgentAction) GetMaxChangesets() int32 {
+	if x != nil {
+		return x.MaxChangesets
+	}
+	return 0
+}
+
+func (x *AgentAction) GetMaxTurns() int32 {
+	if x != nil {
+		return x.MaxTurns
+	}
+	return 0
+}
+
+func (x *AgentAction) GetPrompt() string {
+	if x != nil {
+		return x.Prompt
+	}
+	return ""
+}
+
+func (x *AgentAction) GetPromptFile() string {
+	if x != nil {
+		return x.PromptFile
+	}
+	return ""
+}
+
+func (x *AgentAction) GetAllowUntrustedTrigger() bool {
+	if x != nil {
+		return x.AllowUntrustedTrigger
+	}
+	return false
+}
+
+func (x *AgentAction) GetEnv() map[string]string {
+	if x != nil {
+		return x.Env
+	}
+	return nil
+}
+
+func (x *AgentAction) GetImage() string {
+	if x != nil {
+		return x.Image
+	}
+	return ""
+}
+
+func (x *AgentAction) GetAllowedHosts() []string {
+	if x != nil {
+		return x.AllowedHosts
+	}
+	return nil
+}
+
+func (x *AgentAction) GetWarmCache() bool {
+	if x != nil && x.WarmCache != nil {
+		return *x.WarmCache
+	}
+	return false
+}
+
 // HttpAction posts the event envelope to an external HTTP endpoint.
 type HttpAction struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -802,7 +1238,7 @@ type HttpAction struct {
 
 func (x *HttpAction) Reset() {
 	*x = HttpAction{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[7]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -814,7 +1250,7 @@ func (x *HttpAction) String() string {
 func (*HttpAction) ProtoMessage() {}
 
 func (x *HttpAction) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[7]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -827,7 +1263,7 @@ func (x *HttpAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HttpAction.ProtoReflect.Descriptor instead.
 func (*HttpAction) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{7}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *HttpAction) GetUrl() string {
@@ -903,7 +1339,7 @@ type BashAction struct {
 
 func (x *BashAction) Reset() {
 	*x = BashAction{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[8]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -915,7 +1351,7 @@ func (x *BashAction) String() string {
 func (*BashAction) ProtoMessage() {}
 
 func (x *BashAction) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[8]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -928,7 +1364,7 @@ func (x *BashAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BashAction.ProtoReflect.Descriptor instead.
 func (*BashAction) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{8}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *BashAction) GetRun() string {
@@ -1074,7 +1510,7 @@ type BuildSpec struct {
 
 func (x *BuildSpec) Reset() {
 	*x = BuildSpec{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[9]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1086,7 +1522,7 @@ func (x *BuildSpec) String() string {
 func (*BuildSpec) ProtoMessage() {}
 
 func (x *BuildSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[9]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1099,7 +1535,7 @@ func (x *BuildSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildSpec.ProtoReflect.Descriptor instead.
 func (*BuildSpec) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{9}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *BuildSpec) GetContext() string {
@@ -1149,7 +1585,7 @@ type ServiceSpec struct {
 
 func (x *ServiceSpec) Reset() {
 	*x = ServiceSpec{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[10]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1161,7 +1597,7 @@ func (x *ServiceSpec) String() string {
 func (*ServiceSpec) ProtoMessage() {}
 
 func (x *ServiceSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[10]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1174,7 +1610,7 @@ func (x *ServiceSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServiceSpec.ProtoReflect.Descriptor instead.
 func (*ServiceSpec) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{10}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ServiceSpec) GetImage() string {
@@ -1227,7 +1663,7 @@ type BashCacheSpec struct {
 
 func (x *BashCacheSpec) Reset() {
 	*x = BashCacheSpec{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[11]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1239,7 +1675,7 @@ func (x *BashCacheSpec) String() string {
 func (*BashCacheSpec) ProtoMessage() {}
 
 func (x *BashCacheSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[11]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1252,7 +1688,7 @@ func (x *BashCacheSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BashCacheSpec.ProtoReflect.Descriptor instead.
 func (*BashCacheSpec) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{11}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *BashCacheSpec) GetKey() string {
@@ -1289,7 +1725,7 @@ type UsesAction struct {
 
 func (x *UsesAction) Reset() {
 	*x = UsesAction{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[12]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1301,7 +1737,7 @@ func (x *UsesAction) String() string {
 func (*UsesAction) ProtoMessage() {}
 
 func (x *UsesAction) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[12]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1314,7 +1750,7 @@ func (x *UsesAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsesAction.ProtoReflect.Descriptor instead.
 func (*UsesAction) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{12}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *UsesAction) GetRef() string {
@@ -1362,7 +1798,7 @@ type Step struct {
 
 func (x *Step) Reset() {
 	*x = Step{}
-	mi := &file_proto_config_v1_automations_proto_msgTypes[13]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1374,7 +1810,7 @@ func (x *Step) String() string {
 func (*Step) ProtoMessage() {}
 
 func (x *Step) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_automations_proto_msgTypes[13]
+	mi := &file_proto_config_v1_automations_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1387,7 +1823,7 @@ func (x *Step) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Step.ProtoReflect.Descriptor instead.
 func (*Step) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{13}
+	return file_proto_config_v1_automations_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *Step) GetId() string {
@@ -1482,7 +1918,7 @@ const file_proto_config_v1_automations_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\v2\x1e.gitslice.config.v1.AutomationR\x05value:\x028\x01\x1a\\\n" +
 	"\rServicesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
-	"\x05value\x18\x02 \x01(\v2\x1f.gitslice.config.v1.ServiceSpecR\x05value:\x028\x01\"\x9a\x05\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.gitslice.config.v1.ServiceSpecR\x05value:\x028\x01\"\xd9\x05\n" +
 	"\x12AutomationDefaults\x120\n" +
 	"\aruns_on\x18\x01 \x03(\tB\x17\xca\xf3\x18\x13\x12\x11string | string[]R\x06runsOn\x127\n" +
 	"\bcheckout\x18\x02 \x01(\tB\x1b\xca\xf3\x18\x17*\x04none*\x06folder*\aaccountR\bcheckout\x12\x14\n" +
@@ -1501,17 +1937,18 @@ const file_proto_config_v1_automations_proto_rawDesc = "" +
 	"timeout_ms\x18\f \x01(\x03B\x17\xca\xf3\x18\x13\n" +
 	"\atimeout\x12\bdurationR\ttimeoutMs\x12'\n" +
 	"\brequired\x18\r \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\brequired\x12\x18\n" +
-	"\aexclude\x18\x0e \x03(\tR\aexclude\x1a6\n" +
+	"\aexclude\x18\x0e \x03(\tR\aexclude\x12=\n" +
+	"\blocal_ci\x18\x0f \x01(\tB\"\xca\xf3\x18\x1e\"\x06review*\x06review*\atrusted*\x03offR\alocalCi\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\";\n" +
 	"\rSecretBinding\x12\x12\n" +
 	"\x04slot\x18\x01 \x01(\tR\x04slot\x12\x16\n" +
-	"\x06secret\x18\x02 \x01(\tR\x06secret\"\xd3\t\n" +
+	"\x06secret\x18\x02 \x01(\tR\x06secret\"\xba\r\n" +
 	"\n" +
 	"Automation\x12 \n" +
-	"\vdescription\x18\x01 \x01(\tR\vdescription\x12\xc0\x01\n" +
-	"\x02on\x18\x02 \x03(\tB\xaf\x01\xca\xf3\x18\xaa\x01\x18\x01*\x04push*\vtag.created*\x11changeset.created*\x11changeset.updated*\x12changeset.approved*\x13changeset.submitted*\x13changeset.abandoned*\x12changeset.mirrored*\x13check_run.completed*\x06manualR\x02on\x12\x14\n" +
+	"\vdescription\x18\x01 \x01(\tR\vdescription\x12\xbf\x02\n" +
+	"\x02on\x18\x02 \x03(\tB\xae\x02\xca\xf3\x18\xa9\x02\x18\x01*\x04push*\vtag.created*\x11changeset.created*\x11changeset.updated*\x12changeset.approved*\x13changeset.submitted*\x13changeset.abandoned*\x12changeset.mirrored*\x13check_run.completed*\rissue.created*\rissue.updated*\x0fissue.commented*\rissue.labeled*\x0eissue.assigned*\fissue.closed*\x0eissue.reopened*\bschedule*\awebhook*\x06manualR\x02on\x12\x14\n" +
 	"\x05paths\x18\x03 \x03(\tR\x05paths\x12?\n" +
 	"\achanges\x18\x04 \x03(\tB%\xca\xf3\x18!*\x05added*\bmodified*\adeleted*\x05movedR\achanges\x12\x12\n" +
 	"\x04refs\x18\x05 \x03(\tR\x04refs\x12B\n" +
@@ -1532,10 +1969,32 @@ const file_proto_config_v1_automations_proto_rawDesc = "" +
 	"\x10timeout_explicit\x18\x11 \x01(\bB\x06\xca\xf3\x18\x020\x01R\x0ftimeoutExplicit\x12\x1d\n" +
 	"\x05retry\x18\x12 \x01(\x05B\a\xca\xf3\x18\x03\"\x010R\x05retry\x12:\n" +
 	"\x06action\x18\x13 \x01(\v2\x1a.gitslice.config.v1.ActionB\x06\xca\xf3\x18\x02\x18\x01R\x06action\x12'\n" +
-	"\brequired\x18\x14 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\brequired\x1aX\n" +
+	"\brequired\x18\x14 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\brequired\x12)\n" +
+	"\aenabled\x18\x15 \x01(\bB\n" +
+	"\xca\xf3\x18\x06\"\x04trueH\x00R\aenabled\x88\x01\x01\x12!\n" +
+	"\fdisplay_name\x18\x16 \x01(\tR\vdisplayName\x12\x14\n" +
+	"\x05slice\x18\x17 \x01(\tR\x05slice\x127\n" +
+	"\x06filter\x18\x18 \x01(\v2\x1f.gitslice.config.v1.EventFilterR\x06filter\x12<\n" +
+	"\bschedule\x18\x19 \x01(\v2 .gitslice.config.v1.ScheduleSpecR\bschedule\x12@\n" +
+	"\awebhook\x18\x1a \x01(\v2&.gitslice.config.v1.InboundWebhookSpecR\awebhook\x12=\n" +
+	"\blocal_ci\x18\x1b \x01(\tB\"\xca\xf3\x18\x1e\"\x06review*\x06review*\atrusted*\x03offR\alocalCi\x1aX\n" +
 	"\vInputsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x123\n" +
-	"\x05value\x18\x02 \x01(\v2\x1d.gitslice.config.v1.InputSpecR\x05value:\x028\x01\"\xc5\x02\n" +
+	"\x05value\x18\x02 \x01(\v2\x1d.gitslice.config.v1.InputSpecR\x05value:\x028\x01B\n" +
+	"\n" +
+	"\b_enabled\"\x88\x01\n" +
+	"\vEventFilter\x12\x16\n" +
+	"\x06labels\x18\x01 \x03(\tR\x06labels\x12\x16\n" +
+	"\x06slices\x18\x02 \x03(\tR\x06slices\x12I\n" +
+	"\vactor_roles\x18\x03 \x03(\tB(\xca\xf3\x18$*\x05admin*\x06writer*\vcontributor*\x06readerR\n" +
+	"actorRoles\"Q\n" +
+	"\fScheduleSpec\x12\x1a\n" +
+	"\x04cron\x18\x01 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x04cron\x12%\n" +
+	"\btimezone\x18\x02 \x01(\tB\t\xca\xf3\x18\x05\"\x03UTCR\btimezone\"\xcc\x01\n" +
+	"\x12InboundWebhookSpec\x12\x1e\n" +
+	"\x06secret\x18\x01 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x06secret\x12)\n" +
+	"\x10signature_header\x18\x02 \x01(\tR\x0fsignatureHeader\x12k\n" +
+	"\x10signature_scheme\x18\x03 \x01(\tB@\xca\xf3\x18<\"\vhmac-sha256*\vhmac-sha256*\rgithub-sha256*\tstripe-v1*\x06bearerR\x0fsignatureScheme\"\xc5\x02\n" +
 	"\tInputSpec\x12A\n" +
 	"\x04type\x18\x01 \x01(\tB-\xca\xf3\x18)\"\x06string*\x06string*\x06choice*\aboolean*\x06numberR\x04type\x12 \n" +
 	"\vdescription\x18\x02 \x01(\tR\vdescription\x12'\n" +
@@ -1549,14 +2008,39 @@ const file_proto_config_v1_automations_proto_rawDesc = "" +
 	"\fManualPolicy\x12:\n" +
 	"\x05roles\x18\x01 \x03(\tB$\xca\xf3\x18 \"\x0f[admin, writer]*\x05admin*\x06writerR\x05roles\x120\n" +
 	"\rrequire_human\x18\x02 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\frequireHuman\x12\x18\n" +
-	"\aconfirm\x18\x03 \x01(\tR\aconfirm\"\x9d\x02\n" +
+	"\aconfirm\x18\x03 \x01(\tR\aconfirm\"\xd4\x02\n" +
 	"\x06Action\x12\x1a\n" +
 	"\x04kind\x18\x01 \x01(\tB\x06\xca\xf3\x18\x020\x01R\x04kind\x122\n" +
 	"\x04http\x18\x02 \x01(\v2\x1e.gitslice.config.v1.HttpActionR\x04http\x12\x16\n" +
 	"\x06worker\x18\x03 \x01(\tR\x06worker\x122\n" +
 	"\x04bash\x18\x05 \x01(\v2\x1e.gitslice.config.v1.BashActionR\x04bash\x12:\n" +
 	"\x04uses\x18\x06 \x01(\v2\x1e.gitslice.config.v1.UsesActionB\x06\xca\xf3\x18\x028\x01R\x04uses\x12.\n" +
-	"\x05steps\x18\a \x03(\v2\x18.gitslice.config.v1.StepR\x05stepsJ\x04\b\x04\x10\x05R\x05check\"\xf6\x01\n" +
+	"\x05steps\x18\a \x03(\v2\x18.gitslice.config.v1.StepR\x05steps\x125\n" +
+	"\x05agent\x18\b \x01(\v2\x1f.gitslice.config.v1.AgentActionR\x05agentJ\x04\b\x04\x10\x05R\x05check\"\xd6\x05\n" +
+	"\vAgentAction\x122\n" +
+	"\aruns_on\x18\x01 \x03(\tB\x19\xca\xf3\x18\x15\x12\x11string | string[]\x18\x01R\x06runsOn\x12P\n" +
+	"\aharness\x18\x02 \x01(\tB6\xca\xf3\x182\"\x04auto*\x04auto*\x06claude*\x05codex*\bopencode*\x03agy*\x06customR\aharness\x12\x14\n" +
+	"\x05model\x18\x03 \x01(\tR\x05model\x12\x14\n" +
+	"\x05slice\x18\x04 \x01(\tR\x05slice\x12=\n" +
+	"\x04role\x18\x05 \x01(\tB)\xca\xf3\x18%\"\x06writer*\x06reader*\vcontributor*\x06writerR\x04role\x12\x1f\n" +
+	"\vwrite_paths\x18\x06 \x03(\tR\n" +
+	"writePaths\x12.\n" +
+	"\x0emax_changesets\x18\a \x01(\x05B\a\xca\xf3\x18\x03\"\x013R\rmaxChangesets\x12%\n" +
+	"\tmax_turns\x18\b \x01(\x05B\b\xca\xf3\x18\x04\"\x0240R\bmaxTurns\x12\x16\n" +
+	"\x06prompt\x18\t \x01(\tR\x06prompt\x12\x1f\n" +
+	"\vprompt_file\x18\n" +
+	" \x01(\tR\n" +
+	"promptFile\x12C\n" +
+	"\x17allow_untrusted_trigger\x18\v \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x15allowUntrustedTrigger\x12:\n" +
+	"\x03env\x18\f \x03(\v2(.gitslice.config.v1.AgentAction.EnvEntryR\x03env\x12\x14\n" +
+	"\x05image\x18\r \x01(\tR\x05image\x12#\n" +
+	"\rallowed_hosts\x18\x0e \x03(\tR\fallowedHosts\x12\"\n" +
+	"\n" +
+	"warm_cache\x18\x0f \x01(\bH\x00R\twarmCache\x88\x01\x01\x1a6\n" +
+	"\bEnvEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\r\n" +
+	"\v_warm_cache\"\xf6\x01\n" +
 	"\n" +
 	"HttpAction\x12\x18\n" +
 	"\x03url\x18\x01 \x01(\tB\x06\xca\xf3\x18\x02\x18\x01R\x03url\x12E\n" +
@@ -1655,62 +2139,72 @@ func file_proto_config_v1_automations_proto_rawDescGZIP() []byte {
 	return file_proto_config_v1_automations_proto_rawDescData
 }
 
-var file_proto_config_v1_automations_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
+var file_proto_config_v1_automations_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
 var file_proto_config_v1_automations_proto_goTypes = []any{
 	(*AutomationsFile)(nil),    // 0: gitslice.config.v1.AutomationsFile
 	(*AutomationDefaults)(nil), // 1: gitslice.config.v1.AutomationDefaults
 	(*SecretBinding)(nil),      // 2: gitslice.config.v1.SecretBinding
 	(*Automation)(nil),         // 3: gitslice.config.v1.Automation
-	(*InputSpec)(nil),          // 4: gitslice.config.v1.InputSpec
-	(*ManualPolicy)(nil),       // 5: gitslice.config.v1.ManualPolicy
-	(*Action)(nil),             // 6: gitslice.config.v1.Action
-	(*HttpAction)(nil),         // 7: gitslice.config.v1.HttpAction
-	(*BashAction)(nil),         // 8: gitslice.config.v1.BashAction
-	(*BuildSpec)(nil),          // 9: gitslice.config.v1.BuildSpec
-	(*ServiceSpec)(nil),        // 10: gitslice.config.v1.ServiceSpec
-	(*BashCacheSpec)(nil),      // 11: gitslice.config.v1.BashCacheSpec
-	(*UsesAction)(nil),         // 12: gitslice.config.v1.UsesAction
-	(*Step)(nil),               // 13: gitslice.config.v1.Step
-	nil,                        // 14: gitslice.config.v1.AutomationsFile.AutomationsEntry
-	nil,                        // 15: gitslice.config.v1.AutomationsFile.ServicesEntry
-	nil,                        // 16: gitslice.config.v1.AutomationDefaults.EnvEntry
-	nil,                        // 17: gitslice.config.v1.Automation.InputsEntry
-	nil,                        // 18: gitslice.config.v1.HttpAction.HeadersEntry
-	nil,                        // 19: gitslice.config.v1.BashAction.EnvEntry
-	nil,                        // 20: gitslice.config.v1.ServiceSpec.EnvEntry
-	nil,                        // 21: gitslice.config.v1.UsesAction.WithEntry
+	(*EventFilter)(nil),        // 4: gitslice.config.v1.EventFilter
+	(*ScheduleSpec)(nil),       // 5: gitslice.config.v1.ScheduleSpec
+	(*InboundWebhookSpec)(nil), // 6: gitslice.config.v1.InboundWebhookSpec
+	(*InputSpec)(nil),          // 7: gitslice.config.v1.InputSpec
+	(*ManualPolicy)(nil),       // 8: gitslice.config.v1.ManualPolicy
+	(*Action)(nil),             // 9: gitslice.config.v1.Action
+	(*AgentAction)(nil),        // 10: gitslice.config.v1.AgentAction
+	(*HttpAction)(nil),         // 11: gitslice.config.v1.HttpAction
+	(*BashAction)(nil),         // 12: gitslice.config.v1.BashAction
+	(*BuildSpec)(nil),          // 13: gitslice.config.v1.BuildSpec
+	(*ServiceSpec)(nil),        // 14: gitslice.config.v1.ServiceSpec
+	(*BashCacheSpec)(nil),      // 15: gitslice.config.v1.BashCacheSpec
+	(*UsesAction)(nil),         // 16: gitslice.config.v1.UsesAction
+	(*Step)(nil),               // 17: gitslice.config.v1.Step
+	nil,                        // 18: gitslice.config.v1.AutomationsFile.AutomationsEntry
+	nil,                        // 19: gitslice.config.v1.AutomationsFile.ServicesEntry
+	nil,                        // 20: gitslice.config.v1.AutomationDefaults.EnvEntry
+	nil,                        // 21: gitslice.config.v1.Automation.InputsEntry
+	nil,                        // 22: gitslice.config.v1.AgentAction.EnvEntry
+	nil,                        // 23: gitslice.config.v1.HttpAction.HeadersEntry
+	nil,                        // 24: gitslice.config.v1.BashAction.EnvEntry
+	nil,                        // 25: gitslice.config.v1.ServiceSpec.EnvEntry
+	nil,                        // 26: gitslice.config.v1.UsesAction.WithEntry
 }
 var file_proto_config_v1_automations_proto_depIdxs = []int32{
-	14, // 0: gitslice.config.v1.AutomationsFile.automations:type_name -> gitslice.config.v1.AutomationsFile.AutomationsEntry
+	18, // 0: gitslice.config.v1.AutomationsFile.automations:type_name -> gitslice.config.v1.AutomationsFile.AutomationsEntry
 	1,  // 1: gitslice.config.v1.AutomationsFile.defaults:type_name -> gitslice.config.v1.AutomationDefaults
-	15, // 2: gitslice.config.v1.AutomationsFile.services:type_name -> gitslice.config.v1.AutomationsFile.ServicesEntry
-	9,  // 3: gitslice.config.v1.AutomationDefaults.build:type_name -> gitslice.config.v1.BuildSpec
-	11, // 4: gitslice.config.v1.AutomationDefaults.cache:type_name -> gitslice.config.v1.BashCacheSpec
-	16, // 5: gitslice.config.v1.AutomationDefaults.env:type_name -> gitslice.config.v1.AutomationDefaults.EnvEntry
-	17, // 6: gitslice.config.v1.Automation.inputs:type_name -> gitslice.config.v1.Automation.InputsEntry
-	5,  // 7: gitslice.config.v1.Automation.manual:type_name -> gitslice.config.v1.ManualPolicy
+	19, // 2: gitslice.config.v1.AutomationsFile.services:type_name -> gitslice.config.v1.AutomationsFile.ServicesEntry
+	13, // 3: gitslice.config.v1.AutomationDefaults.build:type_name -> gitslice.config.v1.BuildSpec
+	15, // 4: gitslice.config.v1.AutomationDefaults.cache:type_name -> gitslice.config.v1.BashCacheSpec
+	20, // 5: gitslice.config.v1.AutomationDefaults.env:type_name -> gitslice.config.v1.AutomationDefaults.EnvEntry
+	21, // 6: gitslice.config.v1.Automation.inputs:type_name -> gitslice.config.v1.Automation.InputsEntry
+	8,  // 7: gitslice.config.v1.Automation.manual:type_name -> gitslice.config.v1.ManualPolicy
 	2,  // 8: gitslice.config.v1.Automation.secret_bindings:type_name -> gitslice.config.v1.SecretBinding
-	6,  // 9: gitslice.config.v1.Automation.action:type_name -> gitslice.config.v1.Action
-	7,  // 10: gitslice.config.v1.Action.http:type_name -> gitslice.config.v1.HttpAction
-	8,  // 11: gitslice.config.v1.Action.bash:type_name -> gitslice.config.v1.BashAction
-	12, // 12: gitslice.config.v1.Action.uses:type_name -> gitslice.config.v1.UsesAction
-	13, // 13: gitslice.config.v1.Action.steps:type_name -> gitslice.config.v1.Step
-	18, // 14: gitslice.config.v1.HttpAction.headers:type_name -> gitslice.config.v1.HttpAction.HeadersEntry
-	19, // 15: gitslice.config.v1.BashAction.env:type_name -> gitslice.config.v1.BashAction.EnvEntry
-	11, // 16: gitslice.config.v1.BashAction.cache:type_name -> gitslice.config.v1.BashCacheSpec
-	9,  // 17: gitslice.config.v1.BashAction.build:type_name -> gitslice.config.v1.BuildSpec
-	20, // 18: gitslice.config.v1.ServiceSpec.env:type_name -> gitslice.config.v1.ServiceSpec.EnvEntry
-	21, // 19: gitslice.config.v1.UsesAction.with:type_name -> gitslice.config.v1.UsesAction.WithEntry
-	2,  // 20: gitslice.config.v1.Step.secret_bindings:type_name -> gitslice.config.v1.SecretBinding
-	6,  // 21: gitslice.config.v1.Step.action:type_name -> gitslice.config.v1.Action
-	3,  // 22: gitslice.config.v1.AutomationsFile.AutomationsEntry.value:type_name -> gitslice.config.v1.Automation
-	10, // 23: gitslice.config.v1.AutomationsFile.ServicesEntry.value:type_name -> gitslice.config.v1.ServiceSpec
-	4,  // 24: gitslice.config.v1.Automation.InputsEntry.value:type_name -> gitslice.config.v1.InputSpec
-	25, // [25:25] is the sub-list for method output_type
-	25, // [25:25] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	9,  // 9: gitslice.config.v1.Automation.action:type_name -> gitslice.config.v1.Action
+	4,  // 10: gitslice.config.v1.Automation.filter:type_name -> gitslice.config.v1.EventFilter
+	5,  // 11: gitslice.config.v1.Automation.schedule:type_name -> gitslice.config.v1.ScheduleSpec
+	6,  // 12: gitslice.config.v1.Automation.webhook:type_name -> gitslice.config.v1.InboundWebhookSpec
+	11, // 13: gitslice.config.v1.Action.http:type_name -> gitslice.config.v1.HttpAction
+	12, // 14: gitslice.config.v1.Action.bash:type_name -> gitslice.config.v1.BashAction
+	16, // 15: gitslice.config.v1.Action.uses:type_name -> gitslice.config.v1.UsesAction
+	17, // 16: gitslice.config.v1.Action.steps:type_name -> gitslice.config.v1.Step
+	10, // 17: gitslice.config.v1.Action.agent:type_name -> gitslice.config.v1.AgentAction
+	22, // 18: gitslice.config.v1.AgentAction.env:type_name -> gitslice.config.v1.AgentAction.EnvEntry
+	23, // 19: gitslice.config.v1.HttpAction.headers:type_name -> gitslice.config.v1.HttpAction.HeadersEntry
+	24, // 20: gitslice.config.v1.BashAction.env:type_name -> gitslice.config.v1.BashAction.EnvEntry
+	15, // 21: gitslice.config.v1.BashAction.cache:type_name -> gitslice.config.v1.BashCacheSpec
+	13, // 22: gitslice.config.v1.BashAction.build:type_name -> gitslice.config.v1.BuildSpec
+	25, // 23: gitslice.config.v1.ServiceSpec.env:type_name -> gitslice.config.v1.ServiceSpec.EnvEntry
+	26, // 24: gitslice.config.v1.UsesAction.with:type_name -> gitslice.config.v1.UsesAction.WithEntry
+	2,  // 25: gitslice.config.v1.Step.secret_bindings:type_name -> gitslice.config.v1.SecretBinding
+	9,  // 26: gitslice.config.v1.Step.action:type_name -> gitslice.config.v1.Action
+	3,  // 27: gitslice.config.v1.AutomationsFile.AutomationsEntry.value:type_name -> gitslice.config.v1.Automation
+	14, // 28: gitslice.config.v1.AutomationsFile.ServicesEntry.value:type_name -> gitslice.config.v1.ServiceSpec
+	7,  // 29: gitslice.config.v1.Automation.InputsEntry.value:type_name -> gitslice.config.v1.InputSpec
+	30, // [30:30] is the sub-list for method output_type
+	30, // [30:30] is the sub-list for method input_type
+	30, // [30:30] is the sub-list for extension type_name
+	30, // [30:30] is the sub-list for extension extendee
+	0,  // [0:30] is the sub-list for field type_name
 }
 
 func init() { file_proto_config_v1_automations_proto_init() }
@@ -1719,13 +2213,15 @@ func file_proto_config_v1_automations_proto_init() {
 		return
 	}
 	file_proto_config_v1_doc_options_proto_init()
+	file_proto_config_v1_automations_proto_msgTypes[3].OneofWrappers = []any{}
+	file_proto_config_v1_automations_proto_msgTypes[10].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_config_v1_automations_proto_rawDesc), len(file_proto_config_v1_automations_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   22,
+			NumMessages:   27,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

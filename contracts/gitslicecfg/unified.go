@@ -18,6 +18,8 @@ const (
 	UnifiedConfigPath = ".gitslice/config.yaml"
 	// AutomationsSplitDir is the folder-relative directory for split automation files.
 	AutomationsSplitDir = ".gitslice/automations"
+	// WorkflowsDir is the folder-relative directory for standalone workflow files.
+	WorkflowsDir = ".gitslice/workflows"
 )
 
 // Supported top-level section keys in .gitslice/config.yaml.
@@ -261,6 +263,54 @@ func AutomationSplitDir(configPath string) string {
 // AutomationSplitName extracts the file stem (without .yaml/.yml) from a split
 // automation path like "/acme/app/.gitslice/automations/deploy.yaml" -> "deploy".
 func AutomationSplitName(configPath string) string {
+	cleaned := cleanSlashPath(configPath)
+	base := path.Base(cleaned)
+	return strings.TrimSuffix(base, path.Ext(base))
+}
+
+// IsWorkflowPath reports whether p names a direct YAML child inside
+// .gitslice/workflows/ (such as ".gitslice/workflows/deploy.yaml" or
+// "/acme/app/.gitslice/workflows/nightly.yml").
+func IsWorkflowPath(p string) bool {
+	cleaned := cleanSlashPath(p)
+	if cleaned == "" || cleaned == "." || cleaned == "/" {
+		return false
+	}
+	base := path.Base(cleaned)
+	ext := strings.ToLower(path.Ext(base))
+	if ext != ".yaml" && ext != ".yml" {
+		return false
+	}
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	if stem == "" || stem == "." || stem == ".." {
+		return false
+	}
+	parent := path.Dir(cleaned)
+	if path.Base(parent) != "workflows" {
+		return false
+	}
+	grandparent := path.Dir(parent)
+	return path.Base(grandparent) == ".gitslice"
+}
+
+// WorkflowDir extracts the enclosing folder path (e.g. "/acme/app" or "") from
+// a standalone workflow path like "/acme/app/.gitslice/workflows/deploy.yaml".
+func WorkflowDir(configPath string) string {
+	cleaned := cleanSlashPath(configPath)
+	if !IsWorkflowPath(cleaned) {
+		return ""
+	}
+	gitsliceDir := path.Dir(path.Dir(cleaned))
+	folder := path.Dir(gitsliceDir)
+	if folder == "." {
+		return ""
+	}
+	return folder
+}
+
+// WorkflowName extracts the file stem (without .yaml/.yml) from a standalone
+// workflow path like "/acme/app/.gitslice/workflows/deploy.yaml" -> "deploy".
+func WorkflowName(configPath string) string {
 	cleaned := cleanSlashPath(configPath)
 	base := path.Base(cleaned)
 	return strings.TrimSuffix(base, path.Ext(base))

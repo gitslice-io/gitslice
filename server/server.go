@@ -200,6 +200,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		DomainEvents:  db.DomainEvents(),
 		Blames:        db.Blames(),
 		Automations:   db.Automations(),
+		Projectors:    db.Projectors(),
 	}
 	automationEngine := automations.NewEngine(automations.Stores{
 		Auth:        db.Auth(),

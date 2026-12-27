@@ -115,6 +115,8 @@ type Stores struct {
 	Blames storage.BlameStore
 	// Automations is optional: without it the trigger services are unavailable.
 	Automations storage.AutomationStore
+	// Projectors is optional: when set, catalog RPCs report projector freshness metadata.
+	Projectors storage.ProjectorStore
 }
 
 // New builds all RPC handlers with optional integrations and background worker
@@ -209,7 +211,7 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 	}
 	automationSvc := &AutomationService{
 		Auth: stores.Auth, Agents: stores.Agents, Changesets: stores.Changesets, Slices: stores.Slices, Repository: stores.Repository, Checks: stores.Checks,
-		Automations: stores.Automations, Tree: TreeFiles{Repository: stores.Repository, Objects: objectStore},
+		Automations: stores.Automations, Projectors: stores.Projectors, Tree: TreeFiles{Repository: stores.Repository, Objects: objectStore},
 	}
 	runnerSvc := &RunnerService{
 		Auth:              stores.Auth,

@@ -75,6 +75,7 @@ type AutomationService struct {
 	Repository  storage.RepositoryStore
 	Checks      storage.CheckStore
 	Automations storage.AutomationStore
+	Projectors  storage.ProjectorStore
 	Tree        TreeFiles
 	Engine      *automations.Engine
 }
@@ -117,43 +118,16 @@ func (s *AutomationService) ListAutomations(ctx context.Context, req *corev1.Lis
 	if err := s.ready(); err != nil {
 		return nil, err
 	}
-	subjectID, err := requireSubject(ctx)
+	scope, err := s.resolveListScope(req)
 	if err != nil {
 		return nil, err
 	}
-	folder, err := gspaths.CanonicalPrefix(strings.TrimSpace(req.GetPath()))
-	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "path: %v", err)
+	switch scope {
+	case scopeAccountCatalog, scopeSliceRelated:
+		return s.listAutomationsCatalog(ctx, req, scope)
+	default:
+		return s.listAutomationsLegacyOrFolder(ctx, req, scope)
 	}
-	account := strings.Split(strings.Trim(folder, "/"), "/")[0]
-	if err := s.ensureAutomationFolderAccess(ctx, subjectID, account, folder, authz.ActionRead); err != nil {
-		return nil, err
-	}
-	ref, err := resolveAccountTargetRef(ctx, s.Auth, account, req.GetRef())
-	if err != nil {
-		return nil, err
-	}
-	head, err := s.Repository.GetRef(ctx, ref)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	tree, err := s.Repository.RootTreeForCommit(ctx, head.GetCommitId())
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	matches, problems, err := automations.List(ctx, s.Tree, tree, account, folder)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	out := &corev1.ListAutomationsResponse{CommitId: head.GetCommitId()}
-	for _, m := range matches {
-		m = s.enrichAutomationMatch(ctx, account, head.GetCommitId(), tree, m)
-		out.Automations = append(out.Automations, automationDefinitionProto(m))
-	}
-	for _, p := range problems {
-		out.Problems = append(out.Problems, &corev1.AutomationFileProblem{Folder: p.Folder, File: p.File, Message: p.Message})
-	}
-	return out, nil
 }
 
 func (s *AutomationService) ListAutomationRuns(ctx context.Context, req *corev1.ListAutomationRunsRequest) (*corev1.ListAutomationRunsResponse, error) {
@@ -161,12 +135,43 @@ func (s *AutomationService) ListAutomationRuns(ctx context.Context, req *corev1.
 		return nil, err
 	}
 	subjectID := optionalSubject(ctx)
+	limit := int(req.GetLimit())
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	beforeCreatedAt, beforeID, err := decodeRunsCursor(req.GetCursor())
+	if err != nil {
+		return nil, err
+	}
+	folder := strings.TrimSpace(req.GetFolder())
+	if folder != "" {
+		folder, err = gspaths.CanonicalPrefix(folder)
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "folder: %v", err)
+		}
+	}
+	account := strings.TrimSpace(req.GetAccount())
+	if account == "" && folder != "" {
+		account = strings.Split(strings.Trim(folder, "/"), "/")[0]
+	}
+	if account != "" && folder != "" {
+		folderAcct := strings.Split(strings.Trim(folder, "/"), "/")[0]
+		if !strings.EqualFold(account, folderAcct) {
+			return nil, status.Errorf(codes.InvalidArgument, "folder %q does not belong to account %q", folder, account)
+		}
+	}
+
 	filter := storage.AutomationRunFilter{
-		Account:      strings.TrimSpace(req.GetAccount()),
-		AutomationID: strings.TrimSpace(req.GetAutomationId()),
-		ChangesetID:  strings.TrimSpace(req.GetChangesetId()),
-		ParentRunID:  strings.TrimSpace(req.GetParentRunId()),
-		Limit:        int(req.GetLimit()),
+		Account:         account,
+		AutomationID:    strings.TrimSpace(req.GetAutomationId()),
+		ChangesetID:     strings.TrimSpace(req.GetChangesetId()),
+		ParentRunID:     strings.TrimSpace(req.GetParentRunId()),
+		Folder:          folder,
+		EventKind:       strings.TrimSpace(req.GetEventKind()),
+		Status:          strings.TrimSpace(req.GetStatus()),
+		BeforeCreatedAt: beforeCreatedAt,
+		BeforeID:        beforeID,
+		Limit:           limit,
 	}
 	filterByFolder := false
 	switch {
@@ -192,8 +197,12 @@ func (s *AutomationService) ListAutomationRuns(ctx context.Context, req *corev1.
 				return nil, accountErr
 			}
 			if filter.AutomationID != "" {
-				folder := automations.FolderOf(filter.Account, filter.AutomationID)
-				if err := s.ensureAutomationFolderRunReadAccess(ctx, subjectID, filter.Account, folder); err != nil {
+				autoFolder := automations.FolderOf(filter.Account, filter.AutomationID)
+				if err := s.ensureAutomationFolderRunReadAccess(ctx, subjectID, filter.Account, autoFolder); err != nil {
+					return nil, err
+				}
+			} else if filter.Folder != "" {
+				if err := s.ensureAutomationFolderRunReadAccess(ctx, subjectID, filter.Account, filter.Folder); err != nil {
 					return nil, err
 				}
 			} else {
@@ -210,30 +219,94 @@ func (s *AutomationService) ListAutomationRuns(ctx context.Context, req *corev1.
 						return nil, accountErr
 					}
 				}
+				prefixes, err := s.authorizedRunFolderPrefixes(ctx, subjectID, filter.Account)
+				if err != nil {
+					return nil, err
+				}
+				if len(prefixes) == 0 {
+					return &corev1.ListAutomationRunsResponse{}, nil
+				}
+				filter.FolderPrefixes = prefixes
 				filterByFolder = true
 			}
 		}
 	default:
-		return nil, status.Error(codes.InvalidArgument, "pass an account or a changeset")
+		return nil, status.Error(codes.InvalidArgument, "pass an account, folder, or changeset")
 	}
-	runs, err := s.Automations.ListAutomationRuns(ctx, filter)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	allowedFolders := map[string]bool{}
-	var diagCache *queuedDiagnosticCache
-	out := &corev1.ListAutomationRunsResponse{}
-	for _, run := range runs {
-		if filterByFolder {
-			allowed, cached := allowedFolders[run.Folder]
-			if !cached {
-				allowed = s.ensureAutomationFolderRunReadAccess(ctx, subjectID, run.Account, run.Folder) == nil
-				allowedFolders[run.Folder] = allowed
-			}
-			if !allowed {
-				continue
-			}
+
+	if filter.ParentRunID != "" {
+		runs, err := s.Automations.ListAutomationRuns(ctx, filter)
+		if err != nil {
+			return nil, grpcError(err)
 		}
+		out := &corev1.ListAutomationRunsResponse{}
+		var diagCache *queuedDiagnosticCache
+		for _, run := range runs {
+			pb := automationRunProto(run)
+			if run.Status == storage.AutomationRunQueued {
+				if diagCache == nil {
+					diagCache = newQueuedDiagnosticCache()
+				}
+				pb.QueueReason = diagnoseQueuedAutomationRun(ctx, subjectID, run, s.Agents, s.Slices, s.Automations, s.Engine, diagCache)
+			}
+			out.Runs = append(out.Runs, pb)
+		}
+		return out, nil
+	}
+
+	// Fetch limit+1 authorized runs (advancing the keyset cursor if any row is
+	// filtered out by defense-in-depth folder checks) so pagination never
+	// returns under-filled pages when older authorized runs exist.
+	allowedFolders := map[string]bool{}
+	var (
+		diagCache *queuedDiagnosticCache
+		selected  []storage.AutomationRun
+		hasMore   bool
+		curTS     = filter.BeforeCreatedAt
+		curID     = filter.BeforeID
+	)
+	batchLimit := limit + 1
+	if batchLimit > 200 {
+		batchLimit = 200
+	}
+	for {
+		batchFilter := filter
+		batchFilter.BeforeCreatedAt = curTS
+		batchFilter.BeforeID = curID
+		batchFilter.Limit = batchLimit
+		runs, err := s.Automations.ListAutomationRuns(ctx, batchFilter)
+		if err != nil {
+			return nil, grpcError(err)
+		}
+		if len(runs) == 0 {
+			break
+		}
+		for _, run := range runs {
+			curTS = run.CreatedAt
+			curID = run.ID
+			if filterByFolder {
+				allowed, cached := allowedFolders[run.Folder]
+				if !cached {
+					allowed = s.ensureAutomationFolderRunReadAccess(ctx, subjectID, run.Account, run.Folder) == nil
+					allowedFolders[run.Folder] = allowed
+				}
+				if !allowed {
+					continue
+				}
+			}
+			if len(selected) == limit {
+				hasMore = true
+				break
+			}
+			selected = append(selected, run)
+		}
+		if hasMore || len(runs) < batchLimit {
+			break
+		}
+	}
+
+	out := &corev1.ListAutomationRunsResponse{}
+	for _, run := range selected {
 		pb := automationRunProto(run)
 		viewDetails := true
 		if filter.ChangesetID != "" {
@@ -253,6 +326,10 @@ func (s *AutomationService) ListAutomationRuns(ctx context.Context, req *corev1.
 			pb.QueueReason = diagnoseQueuedAutomationRun(ctx, subjectID, run, s.Agents, s.Slices, s.Automations, s.Engine, diagCache)
 		}
 		out.Runs = append(out.Runs, pb)
+	}
+	if hasMore && len(selected) == limit {
+		last := selected[limit-1]
+		out.NextCursor = encodeRunsCursor(last.CreatedAt, last.ID)
 	}
 	return out, nil
 }
@@ -635,10 +712,31 @@ func (s *AutomationService) authorizedChangeset(ctx context.Context, subjectID, 
 
 func automationDefinitionProto(m automations.Match) *corev1.AutomationDefinition {
 	t := m.Automation
+	enabled := t.IsEnabled()
+	origin := t.SourceOrigin
+	if origin == "" {
+		origin = automations.SourceOriginAutomations
+	}
 	out := &corev1.AutomationDefinition{
-		Id: m.ID, Name: m.Name, Folder: m.Folder, Description: t.Description, On: t.On, Paths: t.Paths, Changes: t.Changes, Refs: t.Refs,
+		Id: m.ID, Name: m.Name, Folder: m.Folder, ConfigFile: m.ConfigFile, SourceOrigin: origin,
+		DisplayName: t.DisplayName, Description: t.Description, TargetSlice: t.Slice,
+		Enabled: &enabled, Required: t.Required, RunsOn: automations.CollectRunsOn(t),
+		On: t.On, Paths: t.Paths, Changes: t.Changes, Refs: t.Refs,
 		Secrets: t.Secrets, Reveal: t.Reveal, Network: t.Network, Egress: t.Egress, Concurrency: t.Concurrency, TimeoutMs: t.Timeout.Milliseconds(),
-		Retry: int32(t.Retry), Action: t.Action.Kind, Worker: t.Action.Worker,
+		Retry: int32(t.Retry), Action: t.Action.Kind, Worker: t.Action.Worker, HasInputs: len(t.Inputs) > 0,
+	}
+	if t.Filter != nil {
+		out.Filter = &corev1.AutomationEventFilter{
+			Labels:     append([]string(nil), t.Filter.Labels...),
+			Slices:     append([]string(nil), t.Filter.Slices...),
+			ActorRoles: append([]string(nil), t.Filter.ActorRoles...),
+		}
+	}
+	if t.Schedule != nil {
+		out.Schedule = &corev1.AutomationScheduleInfo{
+			Cron:     t.Schedule.Cron,
+			Timezone: t.Schedule.Timezone,
+		}
 	}
 	for _, check := range t.Checks {
 		out.Checks = append(out.Checks, automations.CheckID(m.ID, check))

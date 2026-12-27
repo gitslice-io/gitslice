@@ -17,10 +17,10 @@ type automationValidateResponse struct {
 	Error           string   `json:"error,omitempty"`
 }
 
-// ServeValidateHTTP parses and validates a raw .gitslice/config.yaml or
-// .gitslice/automations/*.yaml body against this server's exact automation
-// schema, allowing `gs automation validate` to catch version/schema mismatches
-// before a changeset lands.
+// ServeValidateHTTP parses and validates a raw .gitslice/config.yaml,
+// .gitslice/automations/*.yaml, or .gitslice/workflows/*.yaml body against
+// this server's exact automation schema, allowing `gs automation validate` to
+// catch version/schema mismatches before a changeset lands.
 func (s *AutomationService) ServeValidateHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)

@@ -62,6 +62,7 @@ func automationDefaultsToProto(d *automationspec.Defaults) *configv1.AutomationD
 		Memory:    d.Memory,
 		Cpus:      d.CPUs,
 		TimeoutMs: d.Timeout.Milliseconds(),
+		LocalCi:   d.LocalCI,
 	}
 	if d.ContainerNetwork != nil {
 		out.ContainerNetwork = *d.ContainerNetwork
@@ -85,6 +86,8 @@ func automationDefaultsToProto(d *automationspec.Defaults) *configv1.AutomationD
 func automationToProto(a automationspec.Automation) *configv1.Automation {
 	out := &configv1.Automation{
 		Description:      a.Description,
+		DisplayName:      a.DisplayName,
+		Slice:            a.Slice,
 		On:               cloneStrings(a.On),
 		Paths:            cloneStrings(a.Paths),
 		Changes:          cloneStrings(a.Changes),
@@ -98,12 +101,37 @@ func automationToProto(a automationspec.Automation) *configv1.Automation {
 		Egress:           a.Egress,
 		Checks:           cloneStrings(a.Checks),
 		Required:         a.Required,
+		LocalCi:          a.LocalCI,
 		Concurrency:      a.Concurrency,
 		ConcurrencyGroup: a.ConcurrencyGroup,
 		TimeoutMs:        a.Timeout.Milliseconds(),
 		TimeoutExplicit:  a.TimeoutExplicit,
 		Retry:            int32(a.Retry),
 		Action:           actionToProto(a.Action),
+	}
+	if a.Enabled != nil {
+		v := *a.Enabled
+		out.Enabled = &v
+	}
+	if a.Filter != nil {
+		out.Filter = &configv1.EventFilter{
+			Labels:     cloneStrings(a.Filter.Labels),
+			Slices:     cloneStrings(a.Filter.Slices),
+			ActorRoles: cloneStrings(a.Filter.ActorRoles),
+		}
+	}
+	if a.Schedule != nil {
+		out.Schedule = &configv1.ScheduleSpec{
+			Cron:     a.Schedule.Cron,
+			Timezone: a.Schedule.Timezone,
+		}
+	}
+	if a.Webhook != nil {
+		out.Webhook = &configv1.InboundWebhookSpec{
+			Secret:          a.Webhook.Secret,
+			SignatureHeader: a.Webhook.SignatureHeader,
+			SignatureScheme: a.Webhook.SignatureScheme,
+		}
 	}
 	return out
 }
@@ -184,6 +212,30 @@ func actionToProto(act automationspec.Action) *configv1.Action {
 		for _, step := range act.Steps {
 			out.Steps = append(out.Steps, stepToProto(step))
 		}
+	}
+	if act.Agent != nil {
+		ag := act.Agent
+		pbAg := &configv1.AgentAction{
+			RunsOn:                cloneStrings(ag.RunsOn),
+			Harness:               ag.Harness,
+			Model:                 ag.Model,
+			Slice:                 ag.Slice,
+			Role:                  ag.Role,
+			WritePaths:            cloneStrings(ag.WritePaths),
+			MaxChangesets:         ag.MaxChangesets,
+			MaxTurns:              ag.MaxTurns,
+			Prompt:                ag.Prompt,
+			PromptFile:            ag.PromptFile,
+			AllowUntrustedTrigger: ag.AllowUntrustedEvent,
+			Env:                   cloneStringMap(ag.Env),
+			Image:                 ag.Image,
+			AllowedHosts:          cloneStrings(ag.AllowedHosts),
+		}
+		if ag.WarmCache != nil {
+			v := *ag.WarmCache
+			pbAg.WarmCache = &v
+		}
+		out.Agent = pbAg
 	}
 	return out
 }

@@ -91,15 +91,31 @@ func (s *AutomationService) GetFolderPolicy(ctx context.Context, req *corev1.Get
 		}
 	}
 
-	// 2. Automations along ancestor chain from /<account> down to folder,
-	// projecting CI check automations into out.Checks for policy display.
+	// 2. Governing checks along ancestor chain from /<account> down to folder
+	// (tagged with inherited_from when coming from an ancestor) plus workflows
+	// defined directly in folder. Do NOT leak unrelated ancestor
+	// schedule/manual/webhook/push automations into child folder policy views.
 	matches, trigProblems, err := automations.List(ctx, s.Tree, tree, account, folder)
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	cleanFolder := strings.TrimRight(folder, "/")
 	for _, m := range matches {
+		isInherited := strings.TrimRight(m.Folder, "/") != cleanFolder
+		isCheck := automations.IsCheckProducer(m.Automation)
+		if isInherited && !isCheck {
+			continue
+		}
 		m = s.enrichAutomationMatch(ctx, account, head.GetCommitId(), tree, m)
-		out.Automations = append(out.Automations, automationDefinitionProto(m))
+		pb := automationDefinitionProto(m)
+		pb.DefinitionCommit = head.GetCommitId()
+		if isInherited {
+			pb.InheritedFrom = m.Folder
+		}
+		out.Automations = append(out.Automations, pb)
+		if !isCheck {
+			continue
+		}
 		cfgPath := m.ConfigFile
 		if cfgPath == "" {
 			cfgPath = strings.TrimSuffix(m.Folder, "/") + "/" + gitslicecfg.UnifiedConfigPath
@@ -111,30 +127,36 @@ func (s *AutomationService) GetFolderPolicy(ctx context.Context, req *corev1.Get
 				runCmd = m.Automation.Action.Bash.Script
 			}
 		}
+		inheritedFrom := ""
+		if isInherited {
+			inheritedFrom = m.Folder
+		}
 		switch {
 		case len(m.Automation.Checks) > 0:
 			for _, localCheck := range m.Automation.Checks {
 				out.Checks = append(out.Checks, &corev1.FolderCheckDefinition{
-					Id:         automations.CheckID(m.ID, localCheck),
-					Name:       localCheck,
-					Folder:     m.Folder,
-					ConfigPath: cfgPath,
-					Run:        runCmd,
-					Paths:      append([]string(nil), m.Automation.Paths...),
-					StartedBy:  "automation",
-					Required:   m.Automation.Required,
+					Id:            automations.CheckID(m.ID, localCheck),
+					Name:          localCheck,
+					Folder:        m.Folder,
+					ConfigPath:    cfgPath,
+					Run:           runCmd,
+					Paths:         append([]string(nil), m.Automation.Paths...),
+					StartedBy:     "automation",
+					Required:      m.Automation.Required,
+					InheritedFrom: inheritedFrom,
 				})
 			}
 		case m.Automation.Action.Bash != nil && m.Automation.Action.Bash.UsesDaemonContainer():
 			out.Checks = append(out.Checks, &corev1.FolderCheckDefinition{
-				Id:         m.ID,
-				Name:       m.Name,
-				Folder:     m.Folder,
-				ConfigPath: cfgPath,
-				Run:        runCmd,
-				Paths:      append([]string(nil), m.Automation.Paths...),
-				StartedBy:  "automation",
-				Required:   m.Automation.Required,
+				Id:            m.ID,
+				Name:          m.Name,
+				Folder:        m.Folder,
+				ConfigPath:    cfgPath,
+				Run:           runCmd,
+				Paths:         append([]string(nil), m.Automation.Paths...),
+				StartedBy:     "automation",
+				Required:      m.Automation.Required,
+				InheritedFrom: inheritedFrom,
 			})
 		}
 	}

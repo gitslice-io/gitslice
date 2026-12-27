@@ -2,13 +2,19 @@ package automations
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/contracts/automationspec"
+	"gitslice.io/gitslice/contracts/model"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
 )
 
@@ -34,58 +40,274 @@ type inboundWebhookEventData struct {
 	JSON         any               `json:"json,omitempty"`
 }
 
-// SyncFolderTriggersAtTree syncs automation_schedules and inbound_webhooks for
-// one folder against treeID/commitID, returning any storage or tree read error
-// so callers (such as the commit-watermark FileProjector runner) can retry
-// without advancing their checkpoint.
+// SyncFolderTriggersAtTree syncs the atomic folder catalog projection
+// (automation_definitions, triggers, checks, problems, schedules, and inbound
+// webhooks) for one folder against treeID/commitID.
 func (e *Engine) SyncFolderTriggersAtTree(ctx context.Context, account, folder, treeID, commitID string) error {
-	return e.syncFolderTriggers(ctx, account, folder, treeID, commitID)
+	return e.syncFolderTriggers(ctx, account, folder, treeID, commitID, "")
 }
 
-// syncFolderTriggers syncs automation_schedules and inbound_webhooks for one
-// folder whenever its .gitslice/config.yaml, .gitslice/automations/*.yaml, or
-// legacy .gitslice/automations.yaml changes on a landed commit.
-func (e *Engine) syncFolderTriggers(ctx context.Context, account, folder, treeID, commitID string) error {
+// SyncFolderTriggersAtTreeRef is like SyncFolderTriggersAtTree and records
+// sourceRef on projected automation_definitions rows.
+func (e *Engine) SyncFolderTriggersAtTreeRef(ctx context.Context, account, folder, treeID, commitID, sourceRef string) error {
+	return e.syncFolderTriggers(ctx, account, folder, treeID, commitID, sourceRef)
+}
+
+// HasChangesetTrigger reports whether on includes any open-changeset event
+// capable of producing check results before submit.
+func HasChangesetTrigger(on []string) bool {
+	for _, ev := range on {
+		switch ev {
+		case EventChangesetCreated, EventChangesetUpdated, EventChangesetApproved, EventChangesetMirrored, EventCheckRunCompleted:
+			return true
+		}
+	}
+	return false
+}
+
+// IsCheckProducer reports whether a produces CI checks (either declaring
+// checks:, originating from checks:, or running a changeset-triggered
+// containerized bash check).
+func IsCheckProducer(a Automation) bool {
+	if len(a.Checks) > 0 || a.SourceOrigin == SourceOriginChecks {
+		return true
+	}
+	return a.Action.Bash != nil && a.Action.Bash.UsesDaemonContainer() && HasChangesetTrigger(a.On)
+}
+
+// CollectRunsOn returns the deduplicated, sorted list of self-hosted runner
+// targets declared across a's action and any pipeline steps.
+func CollectRunsOn(a Automation) []string {
+	seen := map[string]struct{}{}
+	add := func(targets []string) {
+		for _, t := range targets {
+			t = strings.TrimSpace(t)
+			if t != "" {
+				seen[t] = struct{}{}
+			}
+		}
+	}
+	if a.Action.Bash != nil {
+		add(a.Action.Bash.RunsOn)
+	}
+	if a.Action.Agent != nil {
+		add(a.Action.Agent.RunsOn)
+	}
+	if a.Action.Uses != nil {
+		add(a.Action.Uses.RunsOn)
+	}
+	for _, step := range a.Action.Steps {
+		if step.Action.Bash != nil {
+			add(step.Action.Bash.RunsOn)
+		}
+		if step.Action.Agent != nil {
+			add(step.Action.Agent.RunsOn)
+		}
+		if step.Action.Uses != nil {
+			add(step.Action.Uses.RunsOn)
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for t := range seen {
+		out = append(out, t)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func automationConfigHash(a Automation, configFile string) string {
+	raw, err := json.Marshal(struct {
+		ConfigFile string     `json:"config_file"`
+		Automation Automation `json:"automation"`
+	}{
+		ConfigFile: configFile,
+		Automation: a,
+	})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// syncFolderTriggers atomically projects one folder's workflow catalog,
+// triggers, checks, problems, schedules, and inbound webhooks whenever its
+// .gitslice/config.yaml, .gitslice/automations/*.yaml, or
+// .gitslice/workflows/*.yaml changes on a landed commit.
+func (e *Engine) syncFolderTriggers(ctx context.Context, account, folder, treeID, commitID, sourceRef string) error {
 	if e.opts.Tree == nil || e.stores.Automations == nil || account == "" || folder == "" {
 		return nil
 	}
-	parsed, file, _, problems, found, err := readFolderFile(ctx, e.opts.Tree, treeID, folder)
+	folder = strings.TrimRight(strings.TrimSpace(folder), "/")
+	parsed, file, fileByName, problems, found, hasFolderDockerfile, err := readFolderFile(ctx, e.opts.Tree, treeID, folder)
 	if err != nil {
 		return fmt.Errorf("read %s for trigger sync: %w", folder, err)
 	}
 	if !found {
-		if serr := e.stores.Automations.SyncFolderSchedules(ctx, account, folder, nil); serr != nil {
-			return fmt.Errorf("clear folder schedules for %s: %w", folder, serr)
-		}
-		if werr := e.stores.Automations.SyncFolderInboundWebhooks(ctx, account, folder, nil); werr != nil {
-			return fmt.Errorf("clear folder inbound webhooks for %s: %w", folder, werr)
+		if perr := e.stores.Automations.ReplaceFolderAutomationProjection(ctx, storage.FolderAutomationProjection{
+			Account: account,
+			Folder:  folder,
+		}); perr != nil {
+			return fmt.Errorf("clear folder automation projection for %s: %w", folder, perr)
 		}
 		return nil
+	}
+
+	proj := storage.FolderAutomationProjection{
+		Account: account,
+		Folder:  folder,
+	}
+	for _, prob := range problems {
+		proj.Problems = append(proj.Problems, storage.AutomationDefinitionProblem{
+			Account:          account,
+			ProblemKey:       storage.AutomationProblemKey(folder, prob.File, prob.Name, prob.Message),
+			Folder:           folder,
+			ConfigFile:       prob.File,
+			Name:             prob.Name,
+			Message:          prob.Message,
+			DefinitionCommit: commitID,
+		})
 	}
 	if parsed == nil {
-		// Invalid landed YAML is deterministic and cannot succeed on retry;
-		// log and skip rather than blocking the projector checkpoint forever.
+		// Deterministic parse error: fail closed (empty definitions/schedules/webhooks)
+		// while persisting problems so stale schedules/webhooks never stay active.
 		if len(problems) > 0 {
-			slog.WarnContext(ctx, "skipping invalid automations config during trigger sync", "file", file, "error", problems[0].Message)
+			slog.WarnContext(ctx, "failing closed on invalid automations config during trigger sync", "file", file, "error", problems[0].Message)
+		}
+		if perr := e.stores.Automations.ReplaceFolderAutomationProjection(ctx, proj); perr != nil {
+			return fmt.Errorf("replace failed folder automation projection for %s: %w", folder, perr)
 		}
 		return nil
 	}
+
 	root := "/" + strings.Trim(account, "/")
 	now := time.Now().UTC()
-	var schedules []storage.AutomationSchedule
-	var webhooks []storage.InboundWebhook
 	for _, name := range sortedNames(parsed.Automations) {
 		t := parsed.Automations[name]
+		automationspec.ApplyFolderDockerfileDefault(&t, hasFolderDockerfile)
+		id := ID(root, folder, name)
+		cfgFile := fileByName[name]
+		if cfgFile == "" {
+			cfgFile = file
+		}
+
+		var checkRows []storage.AutomationDefinitionCheck
+		switch {
+		case len(t.Checks) > 0:
+			for _, localCheck := range t.Checks {
+				checkRows = append(checkRows, storage.AutomationDefinitionCheck{
+					Account:      account,
+					AutomationID: id,
+					Folder:       folder,
+					CheckName:    CheckID(id, localCheck),
+					Required:     t.Required,
+				})
+			}
+		case t.Action.Bash != nil && t.Action.Bash.UsesDaemonContainer() && HasChangesetTrigger(t.On):
+			checkRows = append(checkRows, storage.AutomationDefinitionCheck{
+				Account:      account,
+				AutomationID: id,
+				Folder:       folder,
+				CheckName:    id,
+				Required:     t.Required,
+			})
+		}
+
+		isCheckProducer := IsCheckProducer(t)
+		hasManual := contains(t.On, EventManual)
+		hasSchedule := t.Schedule != nil && contains(t.On, EventSchedule)
+		cronExpr := ""
+		timezone := ""
+		if t.Schedule != nil {
+			cronExpr = t.Schedule.Cron
+			timezone = t.Schedule.Timezone
+		}
+		filterJSON := "{}"
+		if t.Filter != nil {
+			if raw, merr := json.Marshal(t.Filter); merr == nil && len(raw) > 0 {
+				filterJSON = string(raw)
+			}
+		}
+
+		targetSliceID := ""
+		targetSliceHandle := strings.TrimSpace(t.Slice)
+		var targetSliceVersion int64
+		bindingStatus := storage.BindingStatusNone
+		if targetSliceHandle != "" {
+			bindingStatus = storage.BindingStatusUnresolved
+			if acct, slug, ok := model.SplitSliceHandle(targetSliceHandle); ok {
+				if !strings.EqualFold(acct, account) {
+					bindingStatus = storage.BindingStatusInvalid
+				} else if e.stores.Slices != nil {
+					sl, serr := e.stores.Slices.Resolve(ctx, &corev1.SliceRef{Account: acct, Slice: slug})
+					if serr == nil && sl != nil {
+						targetSliceID = sl.GetId()
+						targetSliceVersion = sl.GetDefinition().GetVersion()
+						bindingStatus = storage.BindingStatusResolved
+					} else if serr != nil && !errors.Is(serr, storage.ErrNotFound) {
+						return fmt.Errorf("resolve target slice %s for %s: %w", targetSliceHandle, id, serr)
+					}
+				}
+			} else {
+				bindingStatus = storage.BindingStatusInvalid
+			}
+		}
+
+		origin := t.SourceOrigin
+		if origin == "" {
+			origin = SourceOriginAutomations
+		}
+		triggers := append([]string(nil), t.On...)
+		sort.Strings(triggers)
+
+		proj.Definitions = append(proj.Definitions, storage.AutomationDefinitionRecord{
+			Account:            account,
+			AutomationID:       id,
+			Name:               name,
+			Folder:             folder,
+			ConfigFile:         cfgFile,
+			SourceOrigin:       origin,
+			DisplayName:        t.DisplayName,
+			Description:        t.Description,
+			TargetSliceID:      targetSliceID,
+			TargetSliceHandle:  targetSliceHandle,
+			TargetSliceVersion: targetSliceVersion,
+			BindingStatus:      bindingStatus,
+			ActionKind:         t.Action.Kind,
+			RunsOn:             CollectRunsOn(t),
+			FilterJSON:         filterJSON,
+			Paths:              append([]string(nil), t.Paths...),
+			Refs:               append([]string(nil), t.Refs...),
+			Concurrency:        t.Concurrency,
+			TimeoutMs:          t.Timeout.Milliseconds(),
+			Retry:              t.Retry,
+			HasInputs:          len(t.Inputs) > 0,
+			HasManual:          hasManual,
+			HasSchedule:        hasSchedule,
+			IsCheckProducer:    isCheckProducer,
+			IsRequired:         t.Required,
+			CronExpr:           cronExpr,
+			Timezone:           timezone,
+			Enabled:            t.IsEnabled(),
+			SourceRef:          sourceRef,
+			DefinitionCommit:   commitID,
+			ConfigHash:         automationConfigHash(t, cfgFile),
+			Triggers:           triggers,
+			Checks:             checkRows,
+		})
+
 		if !t.IsEnabled() {
 			continue
 		}
-		id := ID(root, folder, name)
-		if t.Schedule != nil && contains(t.On, EventSchedule) {
+		if hasSchedule {
 			nextFire, ferr := NextScheduleFire(*t.Schedule, now)
 			if ferr != nil {
 				slog.WarnContext(ctx, "compute schedule next fire", "automation", id, "cron", t.Schedule.Cron, "error", ferr)
 			} else {
-				schedules = append(schedules, storage.AutomationSchedule{
+				proj.Schedules = append(proj.Schedules, storage.AutomationSchedule{
 					Account:            account,
 					Folder:             folder,
 					AutomationID:       id,
@@ -97,7 +319,7 @@ func (e *Engine) syncFolderTriggers(ctx context.Context, account, folder, treeID
 			}
 		}
 		if t.Webhook != nil && contains(t.On, EventInboundWebhook) {
-			webhooks = append(webhooks, storage.InboundWebhook{
+			proj.Webhooks = append(proj.Webhooks, storage.InboundWebhook{
 				Account:            account,
 				Folder:             folder,
 				AutomationID:       id,
@@ -108,11 +330,8 @@ func (e *Engine) syncFolderTriggers(ctx context.Context, account, folder, treeID
 			})
 		}
 	}
-	if err := e.stores.Automations.SyncFolderSchedules(ctx, account, folder, schedules); err != nil {
-		return fmt.Errorf("sync folder schedules for %s: %w", folder, err)
-	}
-	if err := e.stores.Automations.SyncFolderInboundWebhooks(ctx, account, folder, webhooks); err != nil {
-		return fmt.Errorf("sync folder inbound webhooks for %s: %w", folder, err)
+	if err := e.stores.Automations.ReplaceFolderAutomationProjection(ctx, proj); err != nil {
+		return fmt.Errorf("replace folder automation projection for %s: %w", folder, err)
 	}
 	return nil
 }

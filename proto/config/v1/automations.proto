@@ -80,6 +80,16 @@ message AutomationDefaults {
 
   // Default repository paths excluded from checkout: folder or account checkouts (folder-relative or "/"-absolute).
   repeated string exclude = 14;
+
+  // Default local CI acceptance policy for matching changeset checks ("review", "trusted", or "off").
+  string local_ci = 15 [(field_doc) = {
+    default_value: "review"
+    allowed_values: [
+      "review",
+      "trusted",
+      "off"
+    ]
+  }];
 }
 
 // SecretBinding maps a template secret slot name to a caller secret name.
@@ -109,6 +119,15 @@ message Automation {
       "changeset.abandoned",
       "changeset.mirrored",
       "check_run.completed",
+      "issue.created",
+      "issue.updated",
+      "issue.commented",
+      "issue.labeled",
+      "issue.assigned",
+      "issue.closed",
+      "issue.reopened",
+      "schedule",
+      "webhook",
       "manual"
     ]
   }];
@@ -186,11 +205,87 @@ message Automation {
   // Automatic retry count on transient failure (0-5).
   int32 retry = 18 [(field_doc) = {default_value: "0"}];
 
-  // Action executed when the automation runs (specify exactly one of http, worker, bash, uses, or steps).
+  // Action executed when the automation runs (specify exactly one of http, worker, bash, uses, steps, or agent).
   Action action = 19 [(field_doc) = {required: true}];
 
   // When true, matching changesets must wait for this automation's checks to pass before submitting. For action.bash automations, omitting checks automatically creates and settles a check named after the automation.
   bool required = 20 [(field_doc) = {default_value: "false"}];
+
+  // When false, pauses all event, schedule, webhook, and manual runs for this definition.
+  optional bool enabled = 21 [(field_doc) = {default_value: "true"}];
+
+  // Optional human-friendly display name shown in the web UI and workflow catalog (max 120 bytes).
+  string display_name = 22;
+
+  // Optional same-account target slice metadata ("account/slice") associated with this workflow.
+  string slice = 23;
+
+  // Additional event filtering criteria (issue labels, slices, or actor roles).
+  EventFilter filter = 24;
+
+  // Cron schedule configuration when on includes "schedule".
+  ScheduleSpec schedule = 25;
+
+  // Authenticated inbound webhook configuration when on includes "webhook".
+  InboundWebhookSpec webhook = 26;
+
+  // Local CI acceptance policy for matching changeset checks ("review", "trusted", or "off").
+  string local_ci = 27 [(field_doc) = {
+    default_value: "review"
+    allowed_values: [
+      "review",
+      "trusted",
+      "off"
+    ]
+  }];
+}
+
+// EventFilter restricts which issue, slice, or actor events fire an automation.
+message EventFilter {
+  // Match issue events whose added or current labels include at least one listed label.
+  repeated string labels = 1;
+
+  // Restrict execution to events originating from specific slices ("account/slice").
+  repeated string slices = 2;
+
+  // Restrict execution to actors holding one of these roles ("admin", "writer", "contributor", "reader").
+  repeated string actor_roles = 3 [(field_doc) = {
+    allowed_values: [
+      "admin",
+      "writer",
+      "contributor",
+      "reader"
+    ]
+  }];
+}
+
+// ScheduleSpec configures a 5-field cron schedule (minute hour dom month dow).
+message ScheduleSpec {
+  // Standard 5-field crontab expression (minimum interval 15 minutes).
+  string cron = 1 [(field_doc) = {required: true}];
+
+  // IANA timezone name used to evaluate cron (defaults to "UTC").
+  string timezone = 2 [(field_doc) = {default_value: "UTC"}];
+}
+
+// InboundWebhookSpec configures an authenticated inbound HTTP webhook route.
+message InboundWebhookSpec {
+  // Folder secret name used to verify incoming webhook signatures or bearer tokens.
+  string secret = 1 [(field_doc) = {required: true}];
+
+  // HTTP request header carrying the signature or bearer token.
+  string signature_header = 2;
+
+  // Verification scheme ("hmac-sha256", "github-sha256", "stripe-v1", or "bearer").
+  string signature_scheme = 3 [(field_doc) = {
+    default_value: "hmac-sha256"
+    allowed_values: [
+      "hmac-sha256",
+      "github-sha256",
+      "stripe-v1",
+      "bearer"
+    ]
+  }];
 }
 
 // InputSpec describes one typed input of a manual or callable automation.
@@ -268,6 +363,77 @@ message Action {
 
   // Sequential multi-step pipeline (up to 20 steps; steps cannot nest further steps).
   repeated Step steps = 7;
+
+  // Run a local BYOA coding or business agent harness on an opted-in self-hosted runner.
+  AgentAction agent = 8;
+}
+
+// AgentAction configures a Bring-Your-Own-Agent (BYOA) automation run.
+message AgentAction {
+  // Target self-hosted runners by runner label, @account/group, or agent ID (up to 16 targets).
+  repeated string runs_on = 1 [(field_doc) = {
+    required: true
+    yaml_type: "string | string[]"
+  }];
+
+  // Agent harness adapter to invoke.
+  string harness = 2 [(field_doc) = {
+    default_value: "auto"
+    allowed_values: [
+      "auto",
+      "claude",
+      "codex",
+      "opencode",
+      "agy",
+      "custom"
+    ]
+  }];
+
+  // Optional model identifier forwarded to the harness.
+  string model = 3;
+
+  // Optional same-account slice ("account/slice") hydrated for the agent workspace.
+  string slice = 4;
+
+  // Ephemeral API token maximum role granted to the agent.
+  string role = 5 [(field_doc) = {
+    default_value: "writer"
+    allowed_values: [
+      "reader",
+      "contributor",
+      "writer"
+    ]
+  }];
+
+  // Explicit write-path globs permitted for agent changesets.
+  repeated string write_paths = 6;
+
+  // Maximum changesets the agent may create in one run (1-20).
+  int32 max_changesets = 7 [(field_doc) = {default_value: "3"}];
+
+  // Maximum agent turns per run (1-200).
+  int32 max_turns = 8 [(field_doc) = {default_value: "40"}];
+
+  // Inline prompt template (mutually exclusive with prompt_file; max 64 KiB).
+  string prompt = 9;
+
+  // Relative path inside the defining folder to a prompt template file (mutually exclusive with prompt).
+  string prompt_file = 10;
+
+  // Allow untrusted external events to trigger this agent run.
+  bool allow_untrusted_trigger = 11 [(field_doc) = {default_value: "false"}];
+
+  // Static environment variables passed to the agent harness.
+  map<string, string> env = 12;
+
+  // Optional OCI container image used to sandbox the agent execution.
+  string image = 13;
+
+  // Outbound host allowlist permitted during agent execution.
+  repeated string allowed_hosts = 14;
+
+  // Optional override controlling whether the runner warms workspace caches.
+  optional bool warm_cache = 15;
 }
 
 // HttpAction posts the event envelope to an external HTTP endpoint.

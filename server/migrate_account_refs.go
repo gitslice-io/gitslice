@@ -546,6 +546,8 @@ func reconcileMigratedAccountRefProjectors(ctx context.Context, inf *infra, targ
 	autoEngine := automations.NewEngine(automations.Stores{
 		Auth:        inf.db.Auth(),
 		Automations: inf.db.Automations(),
+		Slices:      inf.db.Slices(),
+		Repository:  inf.db.Repository(),
 	}, automations.Options{
 		Tree: service.TreeFiles{Repository: inf.db.Repository(), Objects: inf.objectStore},
 	})

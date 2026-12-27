@@ -18,6 +18,7 @@ import (
 
 	"gitslice.io/gitslice/contracts/checks"
 	"gitslice.io/gitslice/contracts/gitslicecfg"
+	"gitslice.io/gitslice/contracts/model"
 )
 
 // Events a trigger can listen for: the recorded events (internal/events) and
@@ -104,9 +105,19 @@ const RunTokenSecret = "RUN_TOKEN"
 
 // Limits.
 const (
-	DefaultTimeout = time.Hour
-	MaxTimeout     = 7 * 24 * time.Hour
-	MaxRetry       = 5
+	DefaultTimeout     = time.Hour
+	MaxTimeout         = 7 * 24 * time.Hour
+	MaxRetry           = 5
+	MaxDisplayNameLen  = 120
+	MaxAutomationIDLen = 255
+	MaxFolderLen       = 512
+)
+
+// Source origins recording where an automation definition was authored.
+const (
+	SourceOriginChecks       = "checks"
+	SourceOriginAutomations  = "automations"
+	SourceOriginWorkflowFile = "workflow_file"
 )
 
 // FileName is where automations live in a folder.
@@ -147,7 +158,10 @@ type File struct {
 // Automation is one entry of an automations file.
 type Automation struct {
 	Enabled        *bool                `json:"enabled,omitempty"`
+	DisplayName    string               `json:"display_name,omitempty"`
 	Description    string               `json:"description,omitempty"`
+	Slice          string               `json:"slice,omitempty"`
+	SourceOrigin   string               `json:"source_origin,omitempty"`
 	On             []string             `json:"on"`
 	Paths          []string             `json:"paths,omitempty"`
 	Changes        []string             `json:"changes,omitempty"`
@@ -300,7 +314,9 @@ func (r *rawSecrets) UnmarshalYAML(value *yaml.Node) error {
 
 type rawAutomation struct {
 	Enabled     *bool                   `yaml:"enabled"`
+	DisplayName string                  `yaml:"display_name"`
 	Description string                  `yaml:"description"`
+	Slice       string                  `yaml:"slice"`
 	On          []string                `yaml:"on"`
 	Paths       []string                `yaml:"paths"`
 	Changes     []string                `yaml:"changes"`
@@ -448,6 +464,7 @@ func ParsePartial(data []byte) (*File, []AutomationProblem, error) {
 			})
 			continue
 		}
+		trigger.SourceOrigin = SourceOriginAutomations
 		out.Automations[name] = trigger
 	}
 	return out, problems, nil
@@ -482,9 +499,20 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 		v := *raw.Enabled
 		t.Enabled = &v
 	}
+	t.DisplayName = strings.TrimSpace(raw.DisplayName)
+	if len(t.DisplayName) > MaxDisplayNameLen {
+		return t, fmt.Errorf("display_name is longer than %d bytes", MaxDisplayNameLen)
+	}
 	t.Description = strings.TrimSpace(raw.Description)
 	if len(t.Description) > MaxDescriptionLen {
 		return t, fmt.Errorf("description is longer than %d bytes", MaxDescriptionLen)
+	}
+	if rawSlice := strings.TrimSpace(raw.Slice); rawSlice != "" {
+		acct, slug, ok := model.SplitSliceHandle(rawSlice)
+		if !ok {
+			return t, fmt.Errorf("slice %q must be account/slice", raw.Slice)
+		}
+		t.Slice = model.FormatSliceRef(acct, slug)
 	}
 	if len(raw.On) == 0 {
 		return t, fmt.Errorf("on is required")
@@ -696,6 +724,9 @@ func parseAutomation(name string, raw rawAutomation, defaults *Defaults, service
 		agentAction, err := parseAgentAction(*raw.Action.Agent)
 		if err != nil {
 			return t, err
+		}
+		if t.Slice != "" && agentAction.Slice != "" && !strings.EqualFold(t.Slice, agentAction.Slice) {
+			return t, fmt.Errorf("slice %q conflicts with action.agent.slice %q", t.Slice, agentAction.Slice)
 		}
 		t.Action = Action{Kind: ActionAgent, Agent: agentAction}
 	default:

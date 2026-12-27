@@ -71,7 +71,7 @@ func KindFromPath(p string) (configv1.ConfigKind, bool) {
 	if slicemanifest.IsManifestPath(cleaned) {
 		return configv1.ConfigKind_CONFIG_KIND_SLICE, true
 	}
-	if gitslicecfg.IsAutomationSplitPath(cleaned) {
+	if gitslicecfg.IsAutomationSplitPath(cleaned) || gitslicecfg.IsWorkflowPath(cleaned) {
 		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, true
 	}
 	if path.Base(path.Dir(cleaned)) != ".gitslice" {
@@ -157,8 +157,50 @@ func ValidateFiles(files []*configv1.ConfigFileInput, opts Options) *configv1.Va
 	}
 
 	results := make([]*configv1.FileValidationResult, 0, len(ordered))
+	// Track automation/workflow IDs per folder across config.yaml,
+	// automations/*.yaml, and workflows/*.yaml to catch cross-file duplicates.
+	folderDefs := map[string]map[string]string{}
+	sev := effectiveSeverity(opts.Severity)
 	for _, input := range ordered {
-		res := validateFileInternalWithBase(input.GetPath(), input.GetKind(), input.GetContent(), opts, baseByFolder[gitsliceFolderKey(input.GetPath())])
+		folderKey := gitsliceFolderKey(input.GetPath())
+		res := validateFileInternalWithBase(input.GetPath(), input.GetKind(), input.GetContent(), opts, baseByFolder[folderKey])
+		var localNames []string
+		switch res.GetKind() {
+		case configv1.ConfigKind_CONFIG_KIND_CONFIG:
+			for _, e := range res.GetEntries() {
+				if name, ok := strings.CutPrefix(e, "check:"); ok {
+					localNames = append(localNames, name)
+				} else if name, ok := strings.CutPrefix(e, "automation:"); ok {
+					localNames = append(localNames, name)
+				}
+			}
+		case configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS:
+			localNames = append(localNames, res.GetEntries()...)
+		}
+		if len(localNames) > 0 {
+			defs := folderDefs[folderKey]
+			if defs == nil {
+				defs = map[string]string{}
+				folderDefs[folderKey] = defs
+			}
+			for _, name := range localNames {
+				if prevPath, dup := defs[name]; dup {
+					res.Issues = append(res.Issues, &configv1.ValidationIssue{
+						Path:     input.GetPath(),
+						Kind:     res.GetKind(),
+						Entry:    name,
+						Code:     CodeSchemaError,
+						Severity: sev,
+						Message:  fmt.Sprintf("automation %s: duplicate definition in %s and %s; disabled until resolved", name, prevPath, input.GetPath()),
+					})
+					if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
+						res.Valid = false
+					}
+				} else {
+					defs[name] = input.GetPath()
+				}
+			}
+		}
 		results = append(results, res)
 	}
 
@@ -183,7 +225,7 @@ func ValidateFiles(files []*configv1.ConfigFileInput, opts Options) *configv1.Va
 
 func gitsliceFolderKey(p string) string {
 	cleaned := cleanSlashPath(p)
-	if gitslicecfg.IsAutomationSplitPath(cleaned) {
+	if gitslicecfg.IsAutomationSplitPath(cleaned) || gitslicecfg.IsWorkflowPath(cleaned) {
 		return folderFromConfigPath(path.Dir(cleaned))
 	}
 	return folderFromConfigPath(cleaned)
@@ -497,10 +539,19 @@ func validateFileInternalWithBase(p string, kind configv1.ConfigKind, data []byt
 		return res
 
 	case configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS:
-		if !gitslicecfg.IsAutomationSplitPath(p) {
+		var (
+			parsed   *automationspec.File
+			problems []automationspec.AutomationProblem
+			err      error
+		)
+		switch {
+		case gitslicecfg.IsAutomationSplitPath(p):
+			parsed, problems, err = automationspec.ParseSplitPartialWithBase(gitslicecfg.AutomationSplitName(p), data, base)
+		case gitslicecfg.IsWorkflowPath(p):
+			parsed, problems, err = automationspec.ParseWorkflowPartial(gitslicecfg.WorkflowName(p), data)
+		default:
 			return unsupportedConfigResult(res, p, kind, sev)
 		}
-		parsed, problems, err := automationspec.ParseSplitPartialWithBase(gitslicecfg.AutomationSplitName(p), data, base)
 		if err != nil {
 			addIssue("", err.Error())
 			return res
@@ -560,9 +611,9 @@ func validateFileInternalWithBase(p string, kind configv1.ConfigKind, data []byt
 }
 
 func unsupportedConfigResult(res *configv1.FileValidationResult, p string, kind configv1.ConfigKind, sev configv1.ValidationSeverity) *configv1.FileValidationResult {
-	msg := fmt.Sprintf("unsupported config file %q (supported under .gitslice/: %s, automations/*.yaml)", p, strings.Join(SupportedConfigNames(), ", "))
+	msg := fmt.Sprintf("unsupported config file %q (supported under .gitslice/: %s, automations/*.yaml, workflows/*.yaml)", p, strings.Join(SupportedConfigNames(), ", "))
 	if IsLegacyStandaloneConfigPath(p) {
-		msg = fmt.Sprintf("legacy standalone config file %q is no longer supported; consolidate into .gitslice/config.yaml (supported under .gitslice/: %s, automations/*.yaml)", p, strings.Join(SupportedConfigNames(), ", "))
+		msg = fmt.Sprintf("legacy standalone config file %q is no longer supported; consolidate into .gitslice/config.yaml (supported under .gitslice/: %s, automations/*.yaml, workflows/*.yaml)", p, strings.Join(SupportedConfigNames(), ", "))
 	}
 	issue := &configv1.ValidationIssue{
 		Path:     p,
