@@ -1,75 +1,120 @@
-# Agent Push Notifications & Event Watching
+# Real-Time Event Streaming & Push Notifications
 
 ## Problem
 
-Coding agents and CLI users frequently wait on asynchronous server-side work:
+Coding agents, CLI workflows, and web UI views depend on timely server-side state changes:
 
-- Pre-merge CI checks and required folder automations on a draft changeset (`gs submit`, `gs auto runs`).
+- Pre-merge CI checks, land queue transitions, and required folder automations on a draft changeset (`gs submit`, `gs land --wait`, `gs auto watch`).
 - Post-merge automations and deploys triggered by `push` after a changeset lands.
-- Human review actions and inbox events (`changeset.approved`, `changeset.ci_approved`, `changeset.submitted`, `changeset.ci_approval_needed`).
-- Live build logs (`gs auto logs --follow`) where silent compilation periods exceed Cloudflare's 100-second origin idle timeout and fail with HTTP 524.
+- Review threads, human approvals, and persisted inbox notifications (`changeset.approved`, `changeset.ci_approved`, `changeset.submitted`, `changeset.ci_approval_needed`), including read-state updates across tabs (`notification.updated`).
+- Slice-level activity (changesets, reviews, issues, releases, Git mirrors) and runner lifecycle/metadata updates.
+- Live check and automation run logs (`gs auto logs --follow` and web log viewers) where silent build phases exceed Cloudflare's 100-second origin idle timeout and fail with HTTP 524.
 
-Previously, agents had to poll unary RPCs or schedule external timers to detect state changes, burning tokens and adding multi-second latency (`submitRetryInterval = 5s`). Meanwhile, machines running a local runner (`gs runner start`) already maintain an authenticated, keepalive-protected bidirectional stream (`RunnerService.Connect`) to the server.
+Polling unary RPCs wastes agent tokens, increases database load, and introduces multi-second latency. Meanwhile, developer workstations and agent environments running a local runner (`gs runner start` or `gs runner start --events-only`) already maintain an authenticated, keepalive-protected bidirectional stream (`RunnerService.Connect`) to the server, and browser tabs can share a single multiplexed HTTP/2 stream.
 
 ## Design Goals
 
-1. **Zero-polling push wakeups:** Deliver check run transitions, automation run transitions, changeset status changes, and inbox notifications immediately across single- and multi-replica servers.
-2. **Storage remains the source of truth:** Like `CheckService.StreamCheckRun` and `server/internal/clusterbus`, push channels carry lightweight wakeups and snapshots. Reconnects and cluster bus recoveries reconcile cleanly from durable storage without lost terminal states.
-3. **Edge-proxy resilience (no HTTP 524):** Every long-lived server-streaming RPC emits keepalive heartbeat frames every 20 seconds (matching `agentDaemonPingInterval`), well below Cloudflare's 100-second idle timeout, and is exempted from QoS active RPC slot holding.
-4. **Strict authorization separation:** Reusing a runner's long connection for event push MUST NEVER grant access to events on slices merely because the runner is exposed to them for CI execution (`exposed_to`). Every subscription target is authorized strictly against the connecting principal's own read permissions (`authz.ActionRead`), and inbox notifications are strictly scoped to `recipient_subject_id == subjectID`.
-5. **Single ergonomic CLI primitive for agents and humans:** `gs auto watch` blocks cleanly at zero agent tokens until watched checks/automations finish (or an inbox notification arrives), exits `0` on success, exits non-zero with failing log tails on failure, and supports `--json` streaming.
+1. **Unified, zero-polling push streaming:** Deliver changeset, check, automation, review, issue, release, mirror, runner, inbox, and incremental log events over one canonical `NotificationService.WatchEvents` protocol across CLI, local runner multiplexing, and web UI.
+2. **Authoritative storage + durable monotonic cursors:** Authoritative domain tables (`changesets`, `check_runs`, `automation_runs`, `notifications`, `agent_daemons`, and run log tables) remain the source of truth, paired with a lightweight SQL `domain_events` log (`seq:<N>` cursors) for exact reconnect catch-up and explicit `"resync"` recovery on gaps or backpressure.
+3. **Edge-proxy resilience (no HTTP 524):** Every long-lived server-streaming RPC emits keepalive frames every 20 seconds (well below Cloudflare's 100-second idle timeout) and is exempted from QoS active RPC slot accounting.
+4. **Strict authorization & tenant isolation:** Every `WatchEvents` and `SubscribeEvents` target is authorized strictly against the connecting principal's own read permissions (`authz.ActionRead`), never elevated via a runner's CI exposure (`exposed_to`). Inbox streams are scoped exclusively to `recipient_subject_id == subjectID`, and cross-replica runner control signals (`RunnerJobReady`, `CancelAutomationRun`) are delivered only to daemons authorized for the target account.
+5. **No silent event drops:** Server sessions advance `seen*` state only after sink delivery succeeds, `RunnerService.Connect` enforces bounded send-queue backpressure with cursor-preserving retries, and the local runner socket evicts overflowing subscribers so clients fail over cleanly from `lastCursor`.
 
 ## Architecture
 
-### Layer 1: Server Push Hub & Cross-Replica Wakeups
+### Layer 1: Durable Event Log (`eventbus`), Storage Reliability & Cross-Replica Signals
 
-- **In-process wakeup hub (`server/service/watch.go`):** Built on `server/internal/pubsub.Hub[watchSignal]` with three topic namespaces:
-  - `cs:<changeset_id>` — wakes watchers of check runs, automation runs, and changeset transitions for that changeset.
-  - `arun:<run_id>` — wakes watchers of a specific automation run and its child pipeline steps.
-  - `subj:<subject_id>` — wakes watchers of persisted inbox notifications for that principal.
-- **Cross-replica propagation (`server/internal/clusterbus`):** Adds three compact signal kinds alongside `KindCheckLog` and `KindCommitPublished`:
-  - `KindChangesetEvent` (`Target = changeset_id`, `Ref = kind`)
-  - `KindAutomationRun` (`Target = run_id`, `Ref = changeset_id`)
-  - `KindNotification` (`Target = recipient_subject_id`, `Ref = notification_id`)
-  - `KindBusReconnected` wakes all active watch subscribers via `PublishAll` so they reconcile from durable storage.
-- **Emission points:** Every server mutation that updates check runs (`check_recovery.go`, `check_dispatch.go`, `automation_run_checks.go`), creates/updates automation runs (`automations.Engine` change hook + `automation_run.go`, `automation.go`), updates/approves/lands changesets (`changeset*.go`), or delivers inbox notifications (`notifications.go`) publishes to both the local watch hub and `clusterbus`.
+- **Durable `domain_events` stream (`server/internal/eventbus/bus.go`, `server/postgres/domain_events.go`):**
+  - Persists monotonically ordered domain events in the `domain_events` table (`BIGSERIAL PRIMARY KEY` in PostgreSQL; `BIGINT NOT NULL AUTO_INCREMENT` in MySQL/TiDB) with columns `seq`, `id`, `kind`, `account`, `slice_key`, `changeset_id`, `run_id`, `entity_id`, `recipient_subject_id`, `actor_subject_id`, `data`, and `created_at`, plus per-scope `(changeset_id, seq)`, `(slice_key, seq)`, `(recipient_subject_id, seq)`, `(account, seq)`, `(run_id, seq)`, and `(created_at, seq)` indexes.
+  - `eventbus.Bus` wraps `storage.DomainEventStore` with context-detached bounded writes (`context.WithoutCancel`, `DefaultRecordTimeout = 5s`) so client disconnects never abort recording, optional transactional recording (`RecordTx` / `TxRecorder`), and monotonic cursor formatting/parsing (`FormatSeqCursor` / `ParseSeqCursor` producing `"seq:<N>"`, with legacy RFC3339/RFC3339Nano fallback).
+  - Retention is bounded to `DefaultRetention = 7 * 24h`, pruned hourly in batches of 1,000 rows (`pruneDomainEventsBatchSize`) by `server/internal/events/dispatcher.go` under a singleton `event_prune` lease.
+- **Race-safe notification deduplication & webhook dead-lettering:**
+  - `notifications` enforces atomic per-recipient deduplication via unique index `uq_notifications_recipient_dedupe` (partial unique index on `(recipient_subject_id, dedupe_key) WHERE dedupe_key <> ''` in PostgreSQL; virtual generated column `dedupe_key_unique` in MySQL/TiDB), handled with `ON CONFLICT DO NOTHING` (PostgreSQL) and unique-violation lookup (MySQL/TiDB) in `server/postgres/notification_store.go`.
+  - `webhook_events` tracks `attempts`, `last_error`, and `failed_at` (indexed by `idx_webhook_events_failed_at`). `server/internal/events/dispatcher.go` records failures via `EventStore.FailEvent` (`server/postgres/event_store.go`) and dead-letters events after `maxEventAttempts = 10` transient attempts so poisoned rows never starve batch capacity.
+- **In-process `WatchHub` & store wrappers (`server/service/notification/{watch_hub.go,watch_stores.go}`):**
+  - `WatchHub` fans out lightweight `WatchSignal` wakeups via `server/internal/pubsub.Hub[WatchSignal]` (per-subscriber buffer `64`), records non-log events to `eventbus.Bus`, and publishes compact cross-replica signals to `clusterbus.Bus`.
+  - Six topic namespaces cover every subscription dimension:
+    - `cs:<changeset_id>` — changeset transitions, check runs, automation runs, review updates (`review.updated`), and forced land-queue updates (`NotifyChangeset`, `NotifyChangesetForced`).
+    - `arun:<run_id>` — a specific automation run and its child pipeline step runs (`NotifyAutomationRun`).
+    - `subj:<subject_id>` — persisted inbox notifications (`notification.created`, `notification.updated`) (`NotifyNotification`, `NotifyNotificationKind`, including `MarkNotificationRead` and `MarkAllNotificationsRead` in `server/service/notification/service.go`).
+    - `slice:<account>/<slice>` — slice-scoped activity (`changeset.updated`, `review.updated`, `issue.updated`, `release.updated`, `mirror.updated`, `automation.updated`, `slice.updated`) (`NotifySlice`).
+    - `runners:<account>` — runner registration, online/offline transitions, heartbeats, labels, and exposure changes (`NotifyRunner`).
+    - `runlog:<run_id>` — incremental live log chunks for automation and check runs (`NotifyRunLog`; intentionally excluded from `domain_events`).
+  - Wired at server startup (`server/service/service.go`) via transparent storage wrappers (`WrapCheckStore`, `WrapAutomationStore`, `WrapNotificationStore`, `WrapChangesetStore`), explicit service hooks for slices/issues/releases/mirrors/runners/land-queue updates, and `engine.SetOnRunLog(h.watch.NotifyRunLog)`.
+- **Cross-replica propagation (`server/internal/clusterbus/bus.go`, `server/service/cluster_bus.go`):**
+  - Backed by PostgreSQL `LISTEN/NOTIFY` (`server/internal/clusterbus/postgres.go`, channel `gitslice_cluster`) or Redis Pub/Sub (`server/internal/clusterbus/redis.go`, channel `gitslice:cluster`), with `MemoryNetwork` for multi-replica tests.
+  - Carries compact signals (`Kind`, `Target`, `Ref`, `Origin`) across replicas:
+    - Watch wakeups: `KindChangesetEvent`, `KindAutomationRun`, `KindNotification`, `KindSliceEvent`, `KindRunnerEvent`, `KindRunLog`, `KindCommitPublished`, and local `KindBusReconnected`.
+    - Check dispatch & log streaming: `KindDaemonCheckQueued`, `KindDaemonCheckCancel`, `KindCheckLog`.
+    - Runner control notices: `KindCLIReleaseReady` (broadcasts new `gs` CLI release tags), `KindRunnerJobReady` (`Target = account`, `Ref = <run_id>|<action>`), and `KindCancelAutomationRun` (`Target = account`, `Ref = <run_id>|<reason>`).
+  - **Account-scoped runner delivery (`server/service/runner.go`):** `deliverRunnerJobReadyLocal` and `deliverCancelAutomationRunLocal` route through `sendToAccountRunners`, pushing frames only to connected daemons authorized for `account` (enrolled/exposed to `account`, configured as a CI daemon on a slice under `account`, or owned by an admin of `account`), preventing cross-tenant job or cancellation leakage.
+  - Async cluster signal handlers in `server/service/cluster_bus.go` run under a bounded semaphore (`clusterSignalConcurrency = 16`, `clusterSignalTimeout = 15s`).
 
-### Layer 2: Unified Push RPC & Stream Keepalives
+### Layer 2: Unified `WatchEvents` Session Engine & Stream Keepalives
 
-1. **`NotificationService.WatchEvents(WatchEventsRequest) returns (stream WatchEvent)`** (`proto/core/v1/notification.proto`):
-   - Accepts `changeset_ids`, `automation_run_ids`, `include_inbox`, and `include_snapshot`.
-   - Authorizes every requested `changeset_id` (`authz.ActionRead` on its authoring slice) and `automation_run_id` (`authz.ActionRead` on the run's folder/account) upfront before subscribing.
-   - Emits an initial snapshot when `include_snapshot` is true, diffs subsequent durable state on every wakeup, and emits `"heartbeat"` frames every 20 seconds during quiet periods.
-   - Exempted from QoS active RPC slot accounting in `server/internal/qos/qos.go` alongside `RunnerService/Connect` and `CheckService/StreamCheckRun`.
+1. **`NotificationService.WatchEvents(WatchEventsRequest) returns (stream WatchEvent)`** (`proto/core/v1/notification.proto`, `server/service/notification/{watch_session.go,watch_reconcile.go}`):
+   - **Subscription targets & per-stream caps:**
+     - `changeset_ids` + `automation_run_ids` (combined cap `maxWatchTargets = 64`),
+     - `slice_refs` (`maxWatchSlices = 16`),
+     - `account_runners` (`maxWatchAccountRunners = 8`),
+     - `log_run_ids` (`maxWatchLogRuns = 8`),
+     - `include_inbox`, `include_snapshot`, and `since_cursor`.
+   - **Authorization & subscribe-before-load:** Every requested target is authorized upfront strictly against `subjectID` (`authz.ActionRead`). `RunWatchSession` subscribes to all matching `WatchHub` topics **before** running the initial `reconcile(ctx, true)` pass so no transition between snapshot load and live listening can be missed.
+   - **Monotonic `since_cursor` catch-up & `"resync"` recovery:**
+     - When `since_cursor` is a `"seq:<N>"` cursor and `eventbus.Bus` is configured, initial reconciliation checks `SeqBounds` (`earliest`, `latest`). If the cursor fell behind retention or ahead of bounds (`sinceSeq < earliest || latest < sinceSeq`), the session emits `{Kind: "resync"}` immediately.
+     - Otherwise it queries `AfterSeq(ctx, sinceSeq, filter, domainEventReplayLimit)` (`domainEventReplayLimit = 500`) to replay missed `slice_refs`, `review.updated`, `changeset.updated`, `check.updated`, `automation.updated`, `runner.updated`, and inbox (`notification.created` / `notification.updated`) events. If replay hits `domainEventReplayLimit`, an explicit `{Kind: "resync"}` event is emitted. Legacy RFC3339/RFC3339Nano timestamps remain supported as a fallback.
+     - During live streaming, internal channel overflow (backpressure on `reviewSigCh`, `forceCSCh`, `sliceSigCh`, `runnerSigCh`, `logSigCh`) or `clusterbus.KindBusReconnected` also triggers an explicit `{Kind: "resync"}` frame followed by full storage reconciliation.
+   - **Delivery-safe state tracking:** Fingerprints and watermarks (`seenCS`, `seenChecks`, `seenRuns`, `seenNotifs`, `seenRunners`, `logOffsets`, `forceCS`) are updated **only after** `sendEvent` returns `nil`, guaranteeing that a failed or timed-out send never swallows an unacknowledged transition.
+   - **Keepalives, safety reconcile & QoS exemption:**
+     - Emits `{Kind: "heartbeat"}` frames every 20 seconds (`WatchHeartbeatInterval = 20s`) when `EmitHeartbeats` is true (`WatchEvents`), and runs a periodic safety-net reconcile every 30 seconds (`WatchReconcileInterval = 30s`) even when heartbeats are disabled (such as `RunnerService.Connect`).
+     - Exempted from QoS active RPC concurrency accounting in `server/internal/qos/qos.go` alongside `RunnerService/Connect` (and legacy `AgentService/Connect`) and `CheckService/StreamCheckRun`.
 2. **`CheckService.StreamCheckRun` keepalive (`server/service/check.go`):**
-   - Emits a keepalive `CheckRunLog{RunId: runID, Stream: "heartbeat"}` every 20 seconds while waiting for logs on a non-terminal check run.
-   - Both the CLI (`gs auto logs --follow`) and the web UI (`CheckRunLogTail.tsx`) ignore heartbeat frames without inflating chunk counts or output.
-   - The CLI reconnects transparently from `lastSeq` on transient stream errors while the run is non-terminal.
+   - Emits keepalive `CheckRunLog{RunId: runID, Stream: "heartbeat"}` frames every 20 seconds (`checkLogHeartbeatInterval`) while tailing a non-terminal check run.
+   - Both the CLI (`gs auto logs --follow`) and web UI ignore heartbeat frames, and the CLI reconnects transparently from `lastSeq` on transient errors.
 
-### Layer 3: Reusing the Runner Long Connection (`RunnerService.Connect`)
+### Layer 3: Reusing `RunnerService.Connect` & Local Unix Socket Multiplexing
 
-- **Protocol extension (`proto/core/v1/runner.proto`):**
-  - `DaemonMessage.subscribe_events` (`SubscribeEvents`): Replaces the daemon connection's active event watch filters (`changeset_ids`, `automation_run_ids`, `include_inbox`). An empty message unsubscribes.
-  - `ServerMessage.event_notice` (`WatchEvent`): Pushes authorized `WatchEvent` messages over the existing `RunnerService.Connect` stream, reusing the runner's already-open connection and 20-second `Ping`/`Heartbeat` keepalive.
-  - **Security invariant:** In `server/service/runner_connect.go`, `SubscribeEvents` authorizes every target exclusively with `subjectID` (the authenticated identity of the `Connect` stream), never via `daemon.ExposedTo`. Unauthorized targets are silently excluded or rejected without leaking existence.
+- **Protocol extension (`proto/core/v1/runner.proto`, `server/service/runner_connect.go`):**
+  - `DaemonMessage.subscribe_events` (`SubscribeEvents`) carries full parity with `WatchEventsRequest` (`changeset_ids`, `automation_run_ids`, `include_inbox`, `slice_refs`, `account_runners`, `log_run_ids`, `since_cursor`). An empty message unsubscribes.
+  - `ServerMessage.event_notice` (`WatchEvent`) pushes authorized events over the existing `Connect` stream, reusing its 20-second `agentDaemonPingInterval` `Ping`/`Heartbeat` keepalive.
+  - **Security invariant:** `SubscribeEvents` runs `RunWatchSession` with `SubjectID: subjectID` and `SkipUnauthorized: true`, authorizing strictly against the connecting principal and never elevating access through `daemon.ExposedTo`.
+  - **Backpressure, cursor carry-forward & selective retry:**
+    - `daemonEventSink` waits up to `daemonEventSendTimeout = 500ms` to enqueue onto `conn.Send`, returning `codes.ResourceExhausted` rather than silently dropping events, and records `lastEventCursor` only after enqueue succeeds.
+    - When a new `SubscribeEvents` filter replaces an active inbox subscription without an explicit `since_cursor`, `prevCursor` is carried forward into the replacement session so zero inbox notifications are lost across the swap.
+    - The session goroutine retries (waiting 250ms, resuming from `lastEventCursor`, and emitting a `"resync"` hint) **only** on `codes.ResourceExhausted`; closed pipes and non-retryable errors exit immediately.
 - **Event-listener-only mode (`--events-only`, runtime `"events"`):**
-  - Coding agents and developer workstations can run `gs runner start --events-only` (or `gs runner install --events-only`) without Docker/Podman.
-  - Registers with `runtime = "events"` and `DetachAfter = 0`, is excluded from the server's CI dispatch hub (`runnerhub`) and `pickDaemonForTargets`, and defensively refuses `RunChecks` on the client — providing a lightweight, persistent local push event multiplexer while keeping CI execution strictly opt-in.
+  - `gs runner start --events-only` / `gs runner install --events-only` runs without Docker/Podman (`DetachAfter = 0`).
+  - Recognized via `isEventsOnlyDaemonRuntime` (`server/service/runner.go`): excluded from `runnerhub` CI dispatch, `check_dispatch.go` pools, and `doorbell.go`, and defensively refuses `RunChecks` on the client (`cli/internal/runnerd/daemon_events.go`).
 - **Local Unix Socket Fan-Out (`cli/internal/runnerd/events_socket.go`):**
-  - When `gs runner start` runs on Unix, it binds a user-private Unix domain socket (`~/.gitslice/runner-events.sock` by default, mode `0600`, inside a `0700` directory, configurable via `--events-socket` / `GITSLICE_RUNNER_EVENTS_SOCK`, or `none` to disable).
-  - Local CLI watchers (`gs auto watch`, `gs submit`) connect to the socket when it matches the active server address and token fingerprint (compared in constant time). If a CI runner is detached in standby, dialing the socket wakes it automatically (`WakeStandby`). The runner computes the serialized union of all local subscribers' filters, sends a single `SubscribeEvents` update over `RunnerService.Connect`, and fans received `ServerMessage.event_notice` frames back out to matching local clients (delivering per-subscriber snapshots without bleeding inbox history).
-  - While local event subscribers are attached, `Daemon.ChecksIdle()` returns `false` so `DetachAfter` does not detach the connection mid-watch; if the upstream `Connect` stream drops, active local socket connections are closed immediately so the CLI falls back transparently to direct `NotificationService.WatchEvents`.
+  - On Unix, `gs runner start` binds `~/.gitslice/runner-events.sock` (mode `0600` in a `0700` `~/.gitslice` directory; overridable via `--events-socket` / `GITSLICE_RUNNER_EVENTS_SOCK`, or `"none"`/`"off"`/`"false"`/`"0"` to disable; disabled on Windows).
+  - Uses a single `*bufio.Reader` with `readBoundedLine` (64 KiB handshake cap, 4 MiB event frame cap) so buffered bytes after newlines are never lost between handshake and event streaming.
+  - Verifies normalized `ServerAddr` and constant-time `TokenFingerprint` (SHA-256 prefix) before attaching. If a CI runner is detached in standby, dialing wakes it via `WakeStandby` (up to `eventsSocketWakeWait = 2s`).
+  - `eventRelayHub` supports full `WatchEventsRequest` parity (`ChangesetIDs`, `AutomationRunIDs`, `SliceRefs`, `AccountRunners`, `LogRunIDs`, `SinceCursor`, `IncludeInbox`, `IncludeSnapshot`), computes the sorted union and earliest cursor across attached subscribers, and syncs `SubscribeEvents` upstream (`eventsSocketSyncTimeout = 5s`) **before** writing `{"ok":true}` so early events buffer cleanly in `sub.events` (`eventsSocketSubBuffer = 128`).
+  - **Slow-subscriber eviction & liveness:** If a local subscriber's `sub.events` buffer fills, `fanOut` evicts and closes that subscriber (and re-syncs upstream subscriptions) instead of dropping frames, causing the CLI client to observe EOF and fail over from `lastCursor`. The socket writes a local heartbeat frame every 30 seconds (`eventsSocketKeepaliveInterval = 30s`), and `DialEventsSocket` enforces a 95-second read timeout (`eventsSocketReadTimeout = 95s`). While any subscriber is attached, `Daemon.HasEventSubscribers()` keeps `Daemon.ChecksIdle()` false so `DetachAfter` never tears down an active watch; if the upstream `Connect` stream drops, `disconnectAll` closes all local subscribers immediately.
 
 ### Layer 4: CLI Experience
 
-- **`gs auto watch [changeset]`** (`cli/internal/cmd/auto/watch.go`):
-  - Watches check runs and/or automation runs on a changeset (default: current workspace changeset), a specific `--run <arun_...|run_...>`, post-merge `--event push` runs, or live inbox notifications (`--inbox`, with optional `[changeset]` / `--changeset <id>`, repeatable/comma-separated `--kind <kind>...` such as `changeset.approved,changeset.ci_approved`, and `--once`).
-  - Supports `--fail-fast` (exit non-zero immediately on first failed run and print its log tail), `--timeout <duration>` (default `30m`), and `--json` (NDJSON events or final JSON summary).
-  - Automatically reconnects with backoff on transient network interruptions and reconciles state from storage.
-- **`gs submit` / `gs create --submit` (`cli/internal/cmd/changeset/wait.go`):**
-  - Uses a background push wakeup listener (preferring the local runner socket, falling back to `WatchEvents`) to wake `retrySubmitWhileChecksPending` immediately when a check finishes, keeping the 5-second retry timer purely as a safety net for older servers.
+- **Resilient stream client (`cli/internal/events/stream.go`):**
+  - `OpenPushEventStream` attempts the local runner Unix socket first (unless `--direct` is set), tracks `lastCursor` across every non-heartbeat event, and seamlessly fails over to direct `NotificationService.WatchEvents` carrying forward `lastCursor` if the socket is unavailable, times out, or disconnects mid-watch.
+  - Direct streams reconnect with exponential backoff (1s → 5s cap) carrying `lastCursor` (and setting `IncludeSnapshot: true` for changeset/run watches), while aborting immediately on non-retryable gRPC status codes (`InvalidArgument`, `Unauthenticated`, `PermissionDenied`, `NotFound`, `Unimplemented`, `FailedPrecondition`).
+- **`gs auto watch [changeset]` (`cli/internal/cmd/auto/watch.go`):**
+  - Watches check runs and automation runs on a changeset (default: current workspace changeset), a specific `--run <arun_...|run_...>`, post-merge `--event push` runs, or live inbox notifications (`--inbox`, with optional `[changeset]` / `--changeset <id>`, repeatable/comma-separated `--kind <kind>...`, and `--once`).
+  - Supports `--fail-fast`, `--timeout <duration>` (default `30m`), `--json` (NDJSON stream or final summary), and `--direct` (bypass local runner socket reuse).
+  - Tracks superseded patchsets (`supersededPatchsets`) as `changeset.updated` advances `current_patchset_id` so checks from older patchsets never satisfy or fail a watch.
+  - Handles `"resync"` frames by refreshing watched changesets, check runs, and automation runs from storage (`refreshOnResync`, `GetCheckRun`, `GetAutomationRun`).
+  - `watchInbox` maintains a bounded FIFO set (`maxSeenNotifIDs = 4096`) to deduplicate notification IDs across reconnects or cursor replays.
+- **`gs submit`, `gs create --submit` & `gs land --wait` (`cli/internal/cmd/changeset/{wait.go,land_watch.go}`):**
+  - Use `events.StartChangesetPushWakeup` (waking on `check.updated`, `changeset.updated`, `automation.updated`, and `resync`) to break out of retry and publish-poll sleeps immediately while keeping periodic timers as a fallback.
+
+### Layer 5: Web UI Multiplexing (`//gitslice/web`)
+
+- **`LiveEventsProvider` & `LiveEventsManager` (`src/components/LiveEventsProvider.tsx`, `src/lib/liveEvents.ts`):**
+  - Mounts a single per-tab multiplexed `NotificationService.WatchEvents` stream above routes inside the authenticated app shell.
+  - Views register declarative watch scopes via `useWatchScope`; `LiveEventsManager` merges and debounces active scopes (`DEFAULT_SCOPE_DEBOUNCE_MS = 100ms`) within server caps (`64` explicit targets, `16` slice refs, `8` account runners, `8` log run IDs), tracks `lastCursor` across reconnects (exponential backoff 1s → 30s with jitter) and background tab pauses (`DEFAULT_HIDDEN_PAUSE_MS = 15s`), and exposes connection health via `useLiveEventsStatus` so components disable polling while connected and degrade to `LIVE_EVENTS_FALLBACK_POLL_MS = 15s` polling only when disconnected.
+  - Patches TanStack Query caches directly for structured payloads (`notification.created`, `notification.updated`, `check.updated`, `automation.updated`, `runner.updated`, and `run.log` with `useRunLogListener` callbacks), debounces targeted query invalidations (`DEFAULT_INVALIDATION_DEBOUNCE_MS = 150ms`) for `changeset.updated`, `review.updated`, `issue.updated`, `release.updated`, and `mirror.updated`, and invalidates all active watched scopes on `"resync"`.
 
 ## Trade-offs & Non-Goals
 
-- **No durable event cursor/replay table:** Rather than introducing a new event-offset log table and retention pipeline, watch streams reconcile against existing authoritative tables (`check_runs`, `automation_runs`, `changesets`, `notifications`). This keeps schema migrations at zero and makes reconnect semantics trivial.
-- **No cross-account elevation on shared runners:** A shared CI runner authenticated as `agent-ci` will only push events for targets `agent-ci` itself can read. Local CLI processes running as a different user or against a different server fall back to direct `WatchEvents` authenticated with that CLI's own token.
+- **Lightweight SQL `domain_events` log (no external Kafka/NATS broker):** Reconnect catch-up and monotonic `"seq:<N>"` cursors are backed by a single `domain_events` table in the existing PostgreSQL or MySQL/TiDB store with a 7-day rolling retention window. This avoids introducing an external message broker for single-VM and self-hosted deployments while preserving exact replay within retention and falling back cleanly to explicit `"resync"` against authoritative tables when a cursor expires or overflows.
+- **Run logs stay in dedicated per-run log tables:** Incremental `run.log` chunks are high-volume and already persisted in their own monotonic sequence tables (`check_run_logs`, `automation_run_logs`). They are intentionally excluded from `domain_events` and bridged across replicas solely via compact `KindRunLog` run-ID wakeups so verbose build logs never bloat `domain_events` or evict control-plane cursors.
+- **No cross-account elevation on shared runners:** A shared CI runner authenticated as `agent-ci` pushes `WatchEvents` only for targets `agent-ci` itself can read (`authz.ActionRead`), and `RunnerJobReady`/`CancelAutomationRun` signals are filtered strictly to daemons authorized for the job's account. Local CLI processes authenticated as a different principal or targeting a different server automatically fall back to direct `NotificationService.WatchEvents` with their own credentials.

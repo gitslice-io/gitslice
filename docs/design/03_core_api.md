@@ -267,8 +267,10 @@ combined with live actionable items and push event streaming
 - `ListNotifications` (with `include_action_items` returning live pending agent
   claims and organization invitations alongside persisted notifications and total
   `actionable_count`), `MarkNotificationRead`, `MarkAllNotificationsRead`,
-  `WatchEvents` `[server-stream]` (live check/automation/changeset/inbox push
-  events with 20-second keepalive heartbeats)
+  `WatchEvents` `[server-stream]` (unified push stream for changesets, checks,
+  automations, slices, account runners, live run logs, and inbox updates with
+  monotonic `seq:<N>` `since_cursor` catch-up via `domain_events`, explicit
+  `"resync"` recovery, and 20-second keepalive heartbeats)
 - Persisted notification kinds: `changeset.approved`, `changeset.ci_approved`,
   `changeset.submitted`, and `changeset.ci_approval_needed`. When a changeset author is a claimed agent,
   notifications also fan out to its human controller.
