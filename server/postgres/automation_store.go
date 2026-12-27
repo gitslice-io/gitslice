@@ -591,6 +591,48 @@ func (s *AutomationStore) SetAutomationRunOutput(ctx context.Context, id, key, v
 	})
 }
 
+func (s *AutomationStore) DeleteAutomationRunOutput(ctx context.Context, id, key string) error {
+	runID := strings.TrimSpace(id)
+	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		var rawOutputs []byte
+		err := tx.QueryRowContext(ctx, `
+			select outputs
+			from automation_runs
+			where id = $1 and status in ('queued', 'running', 'waiting')
+			for update
+		`, runID).Scan(&rawOutputs)
+		if errors.Is(err, sql.ErrNoRows) {
+			return storage.ErrConflict
+		}
+		if err != nil {
+			return err
+		}
+		outputs := map[string]string{}
+		if len(rawOutputs) > 0 {
+			if err := json.Unmarshal(rawOutputs, &outputs); err != nil {
+				return err
+			}
+		}
+		if outputs == nil {
+			return nil
+		}
+		if _, exists := outputs[key]; !exists {
+			return nil
+		}
+		delete(outputs, key)
+		encoded, err := json.Marshal(outputs)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			update automation_runs
+			set outputs = $2, updated_at = $3
+			where id = $1
+		`, runID, encoded, time.Now().UTC())
+		return err
+	})
+}
+
 func (s *AutomationStore) CountActiveAutomationRuns(ctx context.Context, account string) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `

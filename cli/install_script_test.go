@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,12 +96,14 @@ func TestInstallScriptConversationAttachmentPrompt(t *testing.T) {
 	runInstall := func(t *testing.T, args []string, extraEnv []string, promptLines []string) (string, string) {
 		t.Helper()
 		root, releaseDir, installDir, logFile := makeFixture(t)
+		srv := httptest.NewServer(http.FileServer(http.Dir(releaseDir)))
+		defer srv.Close()
 		cmd := exec.Command("sh", append([]string{installSh}, args...)...)
 		env := []string{
 			"PATH=" + os.Getenv("PATH"),
 			"HOME=" + root,
 			"GS_INSTALL_DIR=" + installDir,
-			"GS_DOWNLOAD_BASE=file://" + releaseDir,
+			"GS_DOWNLOAD_BASE=" + srv.URL,
 		}
 		if promptLines != nil {
 			ttyFile := filepath.Join(root, "prompt-tty.txt")
@@ -178,6 +182,24 @@ func TestInstallScriptConversationAttachmentPrompt(t *testing.T) {
 		}
 		if !strings.Contains(out3, "Attach scoped agent conversations: gs config set attach_conversation true") {
 			t.Fatalf("missing non-interactive optional setup hint:\n%s", out3)
+		}
+	})
+
+	t.Run("rejects file:// GS_DOWNLOAD_BASE", func(t *testing.T) {
+		root, releaseDir, installDir, _ := makeFixture(t)
+		cmd := exec.Command("sh", installSh, "--non-interactive")
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + root,
+			"GS_INSTALL_DIR=" + installDir,
+			"GS_DOWNLOAD_BASE=file://" + releaseDir,
+		}
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected install.sh to reject file:// GS_DOWNLOAD_BASE, got success:\n%s", string(out))
+		}
+		if !strings.Contains(string(out), "invalid GS_DOWNLOAD_BASE") {
+			t.Fatalf("expected invalid GS_DOWNLOAD_BASE error, got:\n%s", string(out))
 		}
 	})
 }

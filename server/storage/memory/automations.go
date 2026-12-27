@@ -341,6 +341,20 @@ func (s *AutomationStore) SetAutomationRunOutput(ctx context.Context, id, key, v
 	return nil
 }
 
+func (s *AutomationStore) DeleteAutomationRunOutput(ctx context.Context, id, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run := s.runs[strings.TrimSpace(id)]
+	if run == nil || storage.AutomationRunFinal(run.Status) {
+		return storage.ErrConflict
+	}
+	if run.Outputs != nil {
+		delete(run.Outputs, key)
+	}
+	run.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
 func (s *AutomationStore) CountActiveAutomationRuns(ctx context.Context, account string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

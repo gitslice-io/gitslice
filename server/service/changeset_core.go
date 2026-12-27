@@ -279,3 +279,75 @@ func mergeAutomationChangesetOutputs(existing map[string]string, changesetID str
 	}
 	return primaryID, joinedIDs
 }
+
+// unrecordAutomationRunChangeset removes an abandoned empty v0 changeset from
+// the originating automation run's `changeset_id` / `changeset_ids` outputs so
+// failed initial uploads do not shadow a subsequent successful changeset.
+func (c *changesetCore) unrecordAutomationRunChangeset(ctx context.Context, changesetID string) {
+	if c == nil || c.Automations == nil {
+		return
+	}
+	changesetID = strings.TrimSpace(changesetID)
+	if changesetID == "" {
+		return
+	}
+	p, ok := authctx.PrincipalFrom(ctx)
+	if !ok {
+		return
+	}
+	purpose := strings.TrimSpace(p.Purpose)
+	if !strings.HasPrefix(purpose, automations.ActorPrefix) {
+		return
+	}
+	runID := strings.TrimSpace(strings.TrimPrefix(purpose, automations.ActorPrefix))
+	if runID == "" {
+		return
+	}
+	run, err := c.Automations.GetAutomationRun(ctx, runID)
+	if err != nil || run == nil || storage.AutomationRunFinal(run.Status) {
+		return
+	}
+	primaryID, joinedIDs := removeAutomationChangesetOutputs(run.Outputs, changesetID)
+	if primaryID == "" {
+		if _, exists := run.Outputs["changeset_id"]; exists {
+			_ = c.Automations.DeleteAutomationRunOutput(ctx, run.ID, "changeset_id")
+		}
+	} else if run.Outputs["changeset_id"] != primaryID {
+		_ = c.Automations.SetAutomationRunOutput(ctx, run.ID, "changeset_id", primaryID)
+	}
+	if joinedIDs == "" {
+		if _, exists := run.Outputs["changeset_ids"]; exists {
+			_ = c.Automations.DeleteAutomationRunOutput(ctx, run.ID, "changeset_ids")
+		}
+	} else if run.Outputs["changeset_ids"] != joinedIDs {
+		_ = c.Automations.SetAutomationRunOutput(ctx, run.ID, "changeset_ids", joinedIDs)
+	}
+}
+
+func removeAutomationChangesetOutputs(existing map[string]string, removeID string) (primaryID, joinedIDs string) {
+	removeID = strings.TrimSpace(removeID)
+	var ids []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		id := strings.TrimSpace(raw)
+		if id == "" || id == removeID || seen[id] {
+			return
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if existing != nil {
+		add(existing["changeset_id"])
+		for _, part := range strings.Split(existing["changeset_ids"], ",") {
+			add(part)
+		}
+	}
+	if len(ids) == 0 {
+		return "", ""
+	}
+	primaryID = ids[0]
+	if len(ids) > 1 {
+		joinedIDs = strings.Join(ids, ",")
+	}
+	return primaryID, joinedIDs
+}

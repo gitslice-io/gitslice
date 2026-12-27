@@ -3,6 +3,7 @@ package changeset
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,12 +17,16 @@ import (
 	"gitslice.io/gitslice/cli/internal/workspace"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 type fakeGuardrailsServer struct {
 	*fakeSymmetryServer
-	blobUploads atomic.Int64
-	listReqs    []*corev1.ListChangesetsRequest
+	blobUploads  atomic.Int64
+	listReqs     []*corev1.ListChangesetsRequest
+	updateErr    error
+	abandonedIDs []string
 }
 
 func newFakeGuardrailsServer() *fakeGuardrailsServer {
@@ -38,6 +43,28 @@ func (s *fakeGuardrailsServer) UploadBlob(ctx context.Context, req *corev1.Uploa
 func (s *fakeGuardrailsServer) UploadBlobs(ctx context.Context, req *corev1.UploadBlobsRequest) (*corev1.UploadBlobsResponse, error) {
 	s.blobUploads.Add(int64(len(req.GetBlobs())))
 	return s.fakeSymmetryServer.UploadBlobs(ctx, req)
+}
+
+func (s *fakeGuardrailsServer) UpdateChangeset(ctx context.Context, req *corev1.UpdateChangesetRequest) (*corev1.Patchset, error) {
+	s.symMu.Lock()
+	err := s.updateErr
+	s.symMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return s.fakeSymmetryServer.UpdateChangeset(ctx, req)
+}
+
+func (s *fakeGuardrailsServer) AbandonChangeset(_ context.Context, req *corev1.AbandonChangesetRequest) (*corev1.Empty, error) {
+	s.symMu.Lock()
+	s.abandonedIDs = append(s.abandonedIDs, req.GetChangesetId())
+	s.symMu.Unlock()
+	s.mu.Lock()
+	if cs, ok := s.changesets[req.GetChangesetId()]; ok {
+		cs.Status = "abandoned"
+	}
+	s.mu.Unlock()
+	return &corev1.Empty{}, nil
 }
 
 func (s *fakeGuardrailsServer) ListChangesets(_ context.Context, req *corev1.ListChangesetsRequest) (*corev1.ListChangesetsResponse, error) {
@@ -273,4 +300,121 @@ func TestCSListStatusAllReturnsAllStatusesAndDocumentsHelp(t *testing.T) {
 			t.Fatalf("--status help %q missing %q", flag.Usage, kw)
 		}
 	}
+}
+
+func TestCreateAbandonsEmptyChangesetOnFailure(t *testing.T) {
+	t.Run("gs push abandons empty v0 changeset when UpdateChangeset fails with PermissionDenied", func(t *testing.T) {
+		srv := newFakeGuardrailsServer()
+		srv.updateErr = grpcstatus.Error(codes.PermissionDenied, "path outside write_paths")
+		addr := startFakeGuardrailsGRPC(t, srv)
+		app, deps, root := setupPushLandWorkspace(t, addr)
+		if err := os.WriteFile(filepath.Join(root, "acme", "app", "blocked.go"), []byte("package app\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		rootCmd := &cobra.Command{Use: "gs", SilenceErrors: true, SilenceUsage: true}
+		rootCmd.AddCommand(NewTopLevelCommands(app, &clibase.Options{Format: "text"}, deps)...)
+		rootCmd.SetArgs([]string{"push", "-m", "Blocked push"})
+		err := rootCmd.Execute()
+		if grpcstatus.Code(err) != codes.PermissionDenied {
+			t.Fatalf("expected PermissionDenied from gs push, got %v", err)
+		}
+
+		srv.symMu.Lock()
+		abandoned := append([]string(nil), srv.abandonedIDs...)
+		srv.symMu.Unlock()
+		if len(abandoned) != 1 {
+			t.Fatalf("expected 1 abandoned v0 changeset, got %v", abandoned)
+		}
+		srv.mu.Lock()
+		cs := srv.changesets[abandoned[0]]
+		srv.mu.Unlock()
+		if cs == nil || cs.GetStatus() != "abandoned" {
+			t.Fatalf("expected changeset %q to be abandoned, got %+v", abandoned[0], cs)
+		}
+
+		// Workspace state must remain clean so a retry succeeds cleanly.
+		var st workspace.State
+		if err := workspace.ReadJSONFile(filepath.Join(root, ".gs", "state.json"), &st); err != nil {
+			t.Fatalf("ReadJSONFile(state.json): %v", err)
+		}
+		if st.CurrentChangesetID != "" {
+			t.Fatalf("expected empty CurrentChangesetID after failed push, got %q", st.CurrentChangesetID)
+		}
+
+		// Retrying after clearing the server error creates a fresh healthy draft.
+		srv.symMu.Lock()
+		srv.updateErr = nil
+		srv.symMu.Unlock()
+		app.stdout.Reset()
+		rootCmd2 := &cobra.Command{Use: "gs", SilenceErrors: true, SilenceUsage: true}
+		rootCmd2.AddCommand(NewTopLevelCommands(app, &clibase.Options{Format: "text"}, deps)...)
+		rootCmd2.SetArgs([]string{"push", "-m", "Clean retry"})
+		if err := rootCmd2.Execute(); err != nil {
+			t.Fatalf("retry gs push failed: %v", err)
+		}
+	})
+
+	t.Run("gs cs create abandons empty v0 changeset when UpdateChangeset fails", func(t *testing.T) {
+		srv := newFakeGuardrailsServer()
+		srv.updateErr = grpcstatus.Error(codes.PermissionDenied, "path outside write_paths")
+		addr := startFakeGuardrailsGRPC(t, srv)
+		app, deps, root := setupPushLandWorkspace(t, addr)
+		if err := os.WriteFile(filepath.Join(root, "acme", "app", "blocked.go"), []byte("package app\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		csCmd := NewCSCommand(app, &clibase.Options{Format: "text"}, deps)
+		csCmd.SetArgs([]string{"create", "-m", "Blocked standalone"})
+		err := csCmd.Execute()
+		if grpcstatus.Code(err) != codes.PermissionDenied {
+			t.Fatalf("expected PermissionDenied from gs cs create, got %v", err)
+		}
+
+		srv.symMu.Lock()
+		abandoned := append([]string(nil), srv.abandonedIDs...)
+		srv.symMu.Unlock()
+		if len(abandoned) != 1 {
+			t.Fatalf("expected 1 abandoned v0 changeset, got %v", abandoned)
+		}
+		srv.mu.Lock()
+		cs := srv.changesets[abandoned[0]]
+		srv.mu.Unlock()
+		if cs == nil || cs.GetStatus() != "abandoned" {
+			t.Fatalf("expected changeset %q to be abandoned, got %+v", abandoned[0], cs)
+		}
+	})
+
+	t.Run("ResolveBundledCheckRuns failure creates zero changesets on gs push and gs cs create", func(t *testing.T) {
+		srv := newFakeGuardrailsServer()
+		addr := startFakeGuardrailsGRPC(t, srv)
+		app, deps, root := setupPushLandWorkspace(t, addr)
+		deps.ResolveBundledCheckRuns = func(_ context.Context, _ clibase.Options, _ workspace.Config, _ string, _, _ []*corev1.FileEdit, _, _ bool) ([]*corev1.BundledCheckRun, error) {
+			return nil, errors.New("local CI check failed")
+		}
+		if err := os.WriteFile(filepath.Join(root, "acme", "app", "edit.go"), []byte("package app\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		rootCmd := &cobra.Command{Use: "gs", SilenceErrors: true, SilenceUsage: true}
+		rootCmd.AddCommand(NewTopLevelCommands(app, &clibase.Options{Format: "text"}, deps)...)
+		rootCmd.SetArgs([]string{"push", "-m", "Local CI fail"})
+		if err := rootCmd.Execute(); err == nil {
+			t.Fatal("expected error from gs push when ResolveBundledCheckRuns fails")
+		}
+
+		csCmd := NewCSCommand(app, &clibase.Options{Format: "text"}, deps)
+		csCmd.SetArgs([]string{"create", "-m", "Local CI fail standalone"})
+		if err := csCmd.Execute(); err == nil {
+			t.Fatal("expected error from gs cs create when ResolveBundledCheckRuns fails")
+		}
+
+		srv.mu.Lock()
+		numChangesets := len(srv.changesets)
+		numStacks := len(srv.stacks)
+		srv.mu.Unlock()
+		if numChangesets != 0 || numStacks != 0 {
+			t.Fatalf("expected 0 changesets and 0 stacks when ResolveBundledCheckRuns fails, got %d changesets and %d stacks", numChangesets, numStacks)
+		}
+	})
 }

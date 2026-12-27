@@ -590,4 +590,37 @@ automations:
 	if run.Outputs["changeset_id"] != cs1.GetId() || run.Outputs["changeset_ids"] != wantJoined {
 		t.Fatalf("outputs after SetRunOutput = %+v, want changeset_id=%q changeset_ids=%q", run.Outputs, cs1.GetId(), wantJoined)
 	}
+
+	// 4. Abandoning an empty v0 changeset removes it from run outputs, promoting
+	// the remaining changeset to primary changeset_id and dropping changeset_ids.
+	if _, err := h.Changeset.AbandonChangeset(agentCtx, &corev1.AbandonChangesetRequest{
+		ChangesetId: cs1.GetId(),
+	}); err != nil {
+		t.Fatalf("AbandonChangeset(empty v0 cs1): %v", err)
+	}
+	run, err = mem.Automations.GetAutomationRun(ctx, job.RunID)
+	if err != nil {
+		t.Fatalf("GetAutomationRun #4: %v", err)
+	}
+	if run.Outputs["changeset_id"] != cs2.GetId() {
+		t.Fatalf("outputs[changeset_id] after abandoning empty cs1 = %q, want %q", run.Outputs["changeset_id"], cs2.GetId())
+	}
+	if _, hasJoined := run.Outputs["changeset_ids"]; hasJoined {
+		t.Fatalf("expected changeset_ids key to be deleted when only 1 changeset remains, got %+v", run.Outputs)
+	}
+
+	// 5. Abandoning the last remaining empty v0 changeset deletes changeset_id
+	// cleanly so a subsequent successful push records its ID as primary.
+	if _, err := h.Changeset.AbandonChangeset(agentCtx, &corev1.AbandonChangesetRequest{
+		ChangesetId: cs2.GetId(),
+	}); err != nil {
+		t.Fatalf("AbandonChangeset(empty v0 cs2): %v", err)
+	}
+	run, err = mem.Automations.GetAutomationRun(ctx, job.RunID)
+	if err != nil {
+		t.Fatalf("GetAutomationRun #5: %v", err)
+	}
+	if _, hasPrimary := run.Outputs["changeset_id"]; hasPrimary {
+		t.Fatalf("expected changeset_id key to be deleted when no changesets remain, got %+v", run.Outputs)
+	}
 }

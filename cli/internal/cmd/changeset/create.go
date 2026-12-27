@@ -106,6 +106,13 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 	if len(edits) == 0 && !empty.AllowEmpty {
 		return NothingToChange(app, opts, empty.IfChanged)
 	}
+	var bundledCheckRuns []*corev1.BundledCheckRun
+	if deps.ResolveBundledCheckRuns != nil {
+		bundledCheckRuns, err = deps.resolveBundledCheckRuns(app, ctx, opts, cfg, ws, state.BaseCommitID, edits, edits, submit.Enabled)
+		if err != nil {
+			return err
+		}
+	}
 	callCtx := deps.authContext(ctx, cfg)
 	cs, err := changesetClient.CreateChangeset(callCtx, &corev1.CreateChangesetRequest{
 		AuthoringSlice: &corev1.SliceRef{Account: ws.Account, Slice: ws.Slice},
@@ -117,13 +124,6 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 	if err != nil {
 		return err
 	}
-	var bundledCheckRuns []*corev1.BundledCheckRun
-	if deps.ResolveBundledCheckRuns != nil {
-		bundledCheckRuns, err = deps.resolveBundledCheckRuns(app, ctx, opts, cfg, ws, state.BaseCommitID, edits, edits, submit.Enabled)
-		if err != nil {
-			return err
-		}
-	}
 	patchset, err := changesetClient.UpdateChangeset(callCtx, &corev1.UpdateChangesetRequest{
 		ChangesetId:      cs.Id,
 		BaseCommitId:     state.BaseCommitID,
@@ -132,6 +132,7 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 		BundledCheckRuns: bundledCheckRuns,
 	})
 	if err != nil {
+		abandonEmptyChangesetBestEffort(callCtx, changesetClient, cs.Id)
 		return err
 	}
 	state.ActiveStackID = cs.StackId
@@ -599,6 +600,29 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 			}
 		}
 	}
+	var bundledCheckRuns []*corev1.BundledCheckRun
+	if deps.ResolveBundledCheckRuns != nil {
+		cacheBaseCommitID := clibase.FirstNonEmpty(state.BaseCommitID, baseCommitID, ws.BaseCommitID)
+		cacheEdits := edits
+		if isLazyWorkspace {
+			if lazyBaseCommit != "" {
+				cacheBaseCommitID = lazyBaseCommit
+			}
+			if len(lazyAncestorEdits) > 0 && lazyLayerView != nil {
+				if composed, cerr := worktree.ComposeLazyEffectiveEdits(ws, lazyLayerView.Base(), lazyAncestorEdits, edits); cerr == nil {
+					cacheEdits = composed
+				}
+			}
+		} else if parentID != "" {
+			if composed, cerr := worktree.EffectiveWorkspaceEdits(ws, localBase, parentEffectiveBase, edits); cerr == nil {
+				cacheEdits = composed
+			}
+		}
+		bundledCheckRuns, err = deps.resolveBundledCheckRuns(app, ctx, opts, cfg, ws, cacheBaseCommitID, cacheEdits, edits, submit.Enabled)
+		if err != nil {
+			return err
+		}
+	}
 	if newStack {
 		stackTitle := title
 		stackBaseCommitID := baseCommitID
@@ -627,29 +651,6 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 	if err != nil {
 		return err
 	}
-	var bundledCheckRuns []*corev1.BundledCheckRun
-	if deps.ResolveBundledCheckRuns != nil {
-		cacheBaseCommitID := clibase.FirstNonEmpty(state.BaseCommitID, baseCommitID, ws.BaseCommitID)
-		cacheEdits := edits
-		if isLazyWorkspace {
-			if lazyBaseCommit != "" {
-				cacheBaseCommitID = lazyBaseCommit
-			}
-			if len(lazyAncestorEdits) > 0 && lazyLayerView != nil {
-				if composed, cerr := worktree.ComposeLazyEffectiveEdits(ws, lazyLayerView.Base(), lazyAncestorEdits, edits); cerr == nil {
-					cacheEdits = composed
-				}
-			}
-		} else if parentID != "" {
-			if composed, cerr := worktree.EffectiveWorkspaceEdits(ws, localBase, parentEffectiveBase, edits); cerr == nil {
-				cacheEdits = composed
-			}
-		}
-		bundledCheckRuns, err = deps.resolveBundledCheckRuns(app, ctx, opts, cfg, ws, cacheBaseCommitID, cacheEdits, edits, submit.Enabled)
-		if err != nil {
-			return err
-		}
-	}
 	updateReq := &corev1.UpdateChangesetRequest{
 		ChangesetId:      cs.Id,
 		BaseCommitId:     baseCommitID,
@@ -664,6 +665,7 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 	}
 	patchset, err := changesetClient.UpdateChangeset(callCtx, updateReq)
 	if err != nil {
+		abandonEmptyChangesetBestEffort(callCtx, changesetClient, cs.Id)
 		return err
 	}
 	if advanceBaseSnapshot {
@@ -907,6 +909,20 @@ func RejectPreStackWorkspaceState(state workspace.State) error {
 		)
 	}
 	return nil
+}
+
+// abandonEmptyChangesetBestEffort cleans up an empty v0 draft changeset when
+// initial patchset upload fails so orphaned empty drafts are not left behind.
+func abandonEmptyChangesetBestEffort(callCtx context.Context, client corev1.ChangesetServiceClient, changesetID string) {
+	changesetID = strings.TrimSpace(changesetID)
+	if client == nil || changesetID == "" {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(callCtx), 5*time.Second)
+	defer cancel()
+	_, _ = client.AbandonChangeset(cleanupCtx, &corev1.AbandonChangesetRequest{
+		ChangesetId: changesetID,
+	})
 }
 
 func printOverlapWarningsVerbose(w io.Writer, warnings []OverlapWarningOutput, verbose bool) {

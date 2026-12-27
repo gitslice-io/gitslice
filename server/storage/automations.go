@@ -229,6 +229,8 @@ type AutomationStore interface {
 	SetAutomationRunDetailsURL(ctx context.Context, id, url string) error
 	// SetAutomationRunOutput sets a named output key/value on an unfinished run.
 	SetAutomationRunOutput(ctx context.Context, id, key, value string) error
+	// DeleteAutomationRunOutput removes a named output key from an unfinished run.
+	DeleteAutomationRunOutput(ctx context.Context, id, key string) error
 	// CountActiveAutomationRuns counts the account's running and waiting runs.
 	CountActiveAutomationRuns(ctx context.Context, account string) (int, error)
 	// CountActiveAutomationRunsByAction counts the account's running and waiting

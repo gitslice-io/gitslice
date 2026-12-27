@@ -869,6 +869,9 @@ func (s *ChangesetService) AbandonChangeset(ctx context.Context, req *corev1.Aba
 	if err := s.Changesets.Abandon(ctx, cs.Id); err != nil {
 		return nil, grpcError(err)
 	}
+	if strings.TrimSpace(cs.GetCurrentPatchsetId()) == "" && len(cs.GetPatchsets()) == 0 {
+		s.unrecordAutomationRunChangeset(ctx, cs.GetId())
+	}
 	s.notifyChangesetSlice(ctx, cs, "changeset.updated", cs.GetId())
 	if s.dispatcher != nil {
 		s.dispatcher.cancelOpenCheckRunsBeforePatchset(ctx, cs.Id, "")
