@@ -91,7 +91,7 @@ func (s *ChangesetService) CreateChangeset(ctx context.Context, req *corev1.Crea
 	s.notifyChangesetSlice(ctx, cs, "changeset.updated", cs.GetId())
 	s.syncChangesetIssueLinks(ctx, slice.GetId(), cs)
 	s.populateLinkedIssues(ctx, subjectID, cs)
-	s.recordAutomationRunChangeset(ctx, cs.GetId())
+	s.recordAutomationRunChangeset(ctx, cs.GetAuthoringSlice().GetAccount(), cs.GetId())
 	if err := s.resolveAuthors(ctx, cs); err != nil {
 		return nil, grpcError(err)
 	}
@@ -870,7 +870,7 @@ func (s *ChangesetService) AbandonChangeset(ctx context.Context, req *corev1.Aba
 		return nil, grpcError(err)
 	}
 	if strings.TrimSpace(cs.GetCurrentPatchsetId()) == "" && len(cs.GetPatchsets()) == 0 {
-		s.unrecordAutomationRunChangeset(ctx, cs.GetId())
+		s.unrecordAutomationRunChangeset(ctx, cs.GetAuthoringSlice().GetAccount(), cs.GetId())
 	}
 	s.notifyChangesetSlice(ctx, cs, "changeset.updated", cs.GetId())
 	if s.dispatcher != nil {

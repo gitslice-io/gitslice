@@ -461,8 +461,12 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 					if prev, ok := st.seenChecks[run.GetId()]; !ok || prev != cfp {
 						shouldEmit := emitSnapshot || (initial && ((catchUpTime && checkRunChangedSince(run, st.sinceTime)) || catchUpChecksCS[csID]))
 						if shouldEmit {
+							access, aerr := st.deps.runAuthorizer().AuthorizeCheckRun(ctx, st.opts.SubjectID, run)
+							if aerr != nil || !access.ViewSummary {
+								continue
+							}
 							outCheck := run
-							if access, aerr := st.deps.runAuthorizer().AuthorizeCheckRun(ctx, st.opts.SubjectID, run); aerr == nil && !access.ViewDetails {
+							if !access.ViewDetails {
 								outCheck = svckit.RedactCheckRunSummary(run)
 							}
 							if err := st.sendEvent(&corev1.WatchEvent{

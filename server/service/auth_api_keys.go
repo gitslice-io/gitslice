@@ -56,6 +56,10 @@ func (s *AuthService) CreateApiKey(ctx context.Context, req *corev1.CreateApiKey
 	if req.GetMaxChangesets() < 0 {
 		return nil, status.Error(codes.InvalidArgument, "max_changesets must be non-negative")
 	}
+	lowerPurpose := strings.ToLower(strings.TrimSpace(req.GetPurpose()))
+	if strings.HasPrefix(lowerPurpose, "automation:") || strings.HasPrefix(lowerPurpose, "trigger:") {
+		return nil, status.Error(codes.InvalidArgument, "purpose prefixes \"automation:\" and \"trigger:\" are reserved")
+	}
 	maxRole, err := storage.NormalizeAPIKeyMaxRole(req.GetMaxRole())
 	if err != nil {
 		return nil, grpcError(err)

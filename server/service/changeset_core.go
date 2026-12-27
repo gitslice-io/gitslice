@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -211,32 +212,57 @@ func (c *changesetCore) blobs() *BlobService {
 	}
 }
 
+// resolveActiveEphemeralAutomationRun verifies that the caller authenticated
+// with the exact ephemeral API key minted for an active automation run owned
+// by account, preventing forged or cross-tenant keys from mutating run outputs.
+func (c *changesetCore) resolveActiveEphemeralAutomationRun(ctx context.Context, account string) (*storage.AutomationRun, bool) {
+	if c == nil || c.Automations == nil {
+		return nil, false
+	}
+	account = strings.TrimSpace(account)
+	if account == "" {
+		return nil, false
+	}
+	p, ok := authctx.PrincipalFrom(ctx)
+	if !ok || strings.TrimSpace(p.KeyID) == "" {
+		return nil, false
+	}
+	purpose := strings.TrimSpace(p.Purpose)
+	if !strings.HasPrefix(purpose, automations.ActorPrefix) {
+		return nil, false
+	}
+	runID := strings.TrimSpace(strings.TrimPrefix(purpose, automations.ActorPrefix))
+	if runID == "" {
+		return nil, false
+	}
+	run, err := c.Automations.GetAutomationRun(ctx, runID)
+	if err != nil || run == nil || storage.AutomationRunFinal(run.Status) {
+		return nil, false
+	}
+	if !strings.EqualFold(strings.TrimSpace(run.Account), account) {
+		return nil, false
+	}
+	var keyState agentRunEphemeralKeyState
+	if len(run.State) == 0 || json.Unmarshal(run.State, &keyState) != nil {
+		return nil, false
+	}
+	if strings.TrimSpace(keyState.EphemeralKeyID) == "" || strings.TrimSpace(keyState.EphemeralKeyID) != strings.TrimSpace(p.KeyID) {
+		return nil, false
+	}
+	return run, true
+}
+
 // recordAutomationRunChangeset links a newly created changeset back to the
 // originating automation run when the caller authenticated with an ephemeral
 // automation run API key (Purpose == "automation:<run_id>"). It is best-effort
 // so changeset creation is never blocked by output bookkeeping.
-func (c *changesetCore) recordAutomationRunChangeset(ctx context.Context, changesetID string) {
-	if c == nil || c.Automations == nil {
-		return
-	}
+func (c *changesetCore) recordAutomationRunChangeset(ctx context.Context, account, changesetID string) {
 	changesetID = strings.TrimSpace(changesetID)
 	if changesetID == "" {
 		return
 	}
-	p, ok := authctx.PrincipalFrom(ctx)
+	run, ok := c.resolveActiveEphemeralAutomationRun(ctx, account)
 	if !ok {
-		return
-	}
-	purpose := strings.TrimSpace(p.Purpose)
-	if !strings.HasPrefix(purpose, automations.ActorPrefix) {
-		return
-	}
-	runID := strings.TrimSpace(strings.TrimPrefix(purpose, automations.ActorPrefix))
-	if runID == "" {
-		return
-	}
-	run, err := c.Automations.GetAutomationRun(ctx, runID)
-	if err != nil || run == nil || storage.AutomationRunFinal(run.Status) {
 		return
 	}
 	primaryID, joinedIDs := mergeAutomationChangesetOutputs(run.Outputs, changesetID)
@@ -283,28 +309,13 @@ func mergeAutomationChangesetOutputs(existing map[string]string, changesetID str
 // unrecordAutomationRunChangeset removes an abandoned empty v0 changeset from
 // the originating automation run's `changeset_id` / `changeset_ids` outputs so
 // failed initial uploads do not shadow a subsequent successful changeset.
-func (c *changesetCore) unrecordAutomationRunChangeset(ctx context.Context, changesetID string) {
-	if c == nil || c.Automations == nil {
-		return
-	}
+func (c *changesetCore) unrecordAutomationRunChangeset(ctx context.Context, account, changesetID string) {
 	changesetID = strings.TrimSpace(changesetID)
 	if changesetID == "" {
 		return
 	}
-	p, ok := authctx.PrincipalFrom(ctx)
+	run, ok := c.resolveActiveEphemeralAutomationRun(ctx, account)
 	if !ok {
-		return
-	}
-	purpose := strings.TrimSpace(p.Purpose)
-	if !strings.HasPrefix(purpose, automations.ActorPrefix) {
-		return
-	}
-	runID := strings.TrimSpace(strings.TrimPrefix(purpose, automations.ActorPrefix))
-	if runID == "" {
-		return
-	}
-	run, err := c.Automations.GetAutomationRun(ctx, runID)
-	if err != nil || run == nil || storage.AutomationRunFinal(run.Status) {
 		return
 	}
 	primaryID, joinedIDs := removeAutomationChangesetOutputs(run.Outputs, changesetID)

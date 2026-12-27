@@ -13,6 +13,8 @@ import (
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/storage"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestActionAgentRunnerClaimEphemeralKeyScopeRevocationAndTrustGate(t *testing.T) {
@@ -622,5 +624,107 @@ automations:
 	}
 	if _, hasPrimary := run.Outputs["changeset_id"]; hasPrimary {
 		t.Fatalf("expected changeset_id key to be deleted when no changesets remain, got %+v", run.Outputs)
+	}
+}
+
+func TestCreateApiKeyRejectsReservedAutomationPurposeAndBlocksCrossTenantRunTampering(t *testing.T) {
+	mem, h := newMemoryHandlers()
+	ctx := context.Background()
+	alice := asUser(t, h, "owner_alice", "alice")
+	mallory := asUser(t, h, "attacker_mallory", "mallory")
+	mallorySubject, _ := authctx.SubjectID(mallory)
+
+	// 1. CreateApiKey must reject reserved automation: and trigger: prefixes.
+	for _, reserved := range []string{
+		"automation:arun_victim",
+		"AUTOMATION:arun_victim",
+		"  automation:arun_victim",
+		"trigger:arun_victim",
+		"TRIGGER:arun_victim",
+	} {
+		if _, err := h.Auth.CreateApiKey(mallory, &corev1.CreateApiKeyRequest{
+			Name:    "forged",
+			Purpose: reserved,
+		}); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("CreateApiKey(purpose=%q) err = %v, want InvalidArgument", reserved, err)
+		}
+	}
+
+	// 2. Defense-in-depth: even if a principal carries Purpose="automation:<victim_run>"
+	// (forged/non-ephemeral key or cross-account slice), CreateChangeset and
+	// AbandonChangeset must not mutate the victim run's outputs.
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "victimorg"}); err != nil {
+		t.Fatal(err)
+	}
+	victimRun := storage.AutomationRun{
+		ID:           "arun_victim_active",
+		Account:      "victimorg",
+		AutomationID: "agent-fix",
+		Folder:       "/victimorg",
+		Action:       automations.ActionAgent,
+		Status:       storage.AutomationRunRunning,
+		State:        []byte(`{"ephemeral_key_id":"key_legit_ephemeral"}`),
+		Outputs:      map[string]string{"changeset_id": "cs_legit"},
+	}
+	createdRuns, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{victimRun})
+	if err != nil || len(createdRuns) != 1 {
+		t.Fatalf("CreateAutomationRuns: len=%d err=%v", len(createdRuns), err)
+	}
+	victimRun.ID = createdRuns[0].ID
+	if err := mem.Automations.SetAutomationRunState(ctx, victimRun.ID, victimRun.State); err != nil {
+		t.Fatalf("SetAutomationRunState: %v", err)
+	}
+	if err := mem.Automations.SetAutomationRunOutput(ctx, victimRun.ID, "changeset_id", "cs_legit"); err != nil {
+		t.Fatalf("SetAutomationRunOutput: %v", err)
+	}
+
+	mallorySlice, err := h.Slice.CreateSlice(mallory, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "mallory", Slice: "sandbox"},
+		Visibility:    "private",
+		IncludedPaths: []string{"/mallory/sandbox"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSlice(mallory): %v", err)
+	}
+
+	// Forged principal with wrong key ID and different account.
+	forgedCtx := authctx.WithPrincipal(ctx, authctx.Principal{
+		SubjectID: mallorySubject,
+		KeyID:     "key_forged",
+		Purpose:   automations.ActorPrefix + victimRun.ID,
+	})
+	csAttacker, err := h.Changeset.CreateChangeset(forgedCtx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: mallorySlice.GetRef(),
+		Title:          "Cross-tenant tamper attempt",
+	})
+	if err != nil {
+		t.Fatalf("CreateChangeset(forged): %v", err)
+	}
+	gotRun, err := mem.Automations.GetAutomationRun(ctx, victimRun.ID)
+	if err != nil {
+		t.Fatalf("GetAutomationRun: %v", err)
+	}
+	if gotRun.Outputs["changeset_id"] != "cs_legit" || gotRun.Outputs["changeset_ids"] != "" {
+		t.Fatalf("victim run outputs tampered on CreateChangeset: %+v", gotRun.Outputs)
+	}
+
+	// Even if a forged principal matched the ephemeral key ID but targeted a different account,
+	// same-account isolation blocks tampering on both CreateChangeset and AbandonChangeset.
+	crossAcctCtx := authctx.WithPrincipal(ctx, authctx.Principal{
+		SubjectID: mallorySubject,
+		KeyID:     "key_legit_ephemeral",
+		Purpose:   automations.ActorPrefix + victimRun.ID,
+	})
+	if _, err := h.Changeset.AbandonChangeset(crossAcctCtx, &corev1.AbandonChangesetRequest{
+		ChangesetId: csAttacker.GetId(),
+	}); err != nil {
+		t.Fatalf("AbandonChangeset(crossAcct): %v", err)
+	}
+	gotRun, err = mem.Automations.GetAutomationRun(ctx, victimRun.ID)
+	if err != nil {
+		t.Fatalf("GetAutomationRun after abandon: %v", err)
+	}
+	if gotRun.Outputs["changeset_id"] != "cs_legit" {
+		t.Fatalf("victim run outputs tampered on AbandonChangeset: %+v", gotRun.Outputs)
 	}
 }

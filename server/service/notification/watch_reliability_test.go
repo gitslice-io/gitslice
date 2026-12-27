@@ -425,3 +425,87 @@ func TestFingerprintFixesAndRunnerDeletion(t *testing.T) {
 		t.Fatalf("expected runner.updated for deleted runner d_1, got %+v", sink.sent)
 	}
 }
+
+type failingGetAutomationRunStore struct {
+	storage.AutomationStore
+	err error
+}
+
+func (f failingGetAutomationRunStore) GetAutomationRun(ctx context.Context, id string) (*storage.AutomationRun, error) {
+	return nil, f.err
+}
+
+func TestWatchReconcileCheckRunFailsClosedOnAuthorizeError(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddPersonalAccount("user_alice", "alice")
+	mem.AddAccountRole("user_alice", "acme", "owner")
+	ref := &corev1.SliceRef{Account: "acme", Slice: "app"}
+	mem.PutSlice(ref, []string{"/acme/app"}, "public")
+	cs, err := mem.Changesets.Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
+		AuthoringSlice: ref,
+		Title:          "check fail closed",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	ps, err := mem.Changesets.AddPatchset(ctx, cs.GetId(), "", &corev1.Patchset{
+		BaseCommitId: cs.GetBaseCommitId(),
+		Author:       "user_alice",
+	})
+	if err != nil {
+		t.Fatalf("AddPatchset: %v", err)
+	}
+	cr, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+		ChangesetID:     cs.GetId(),
+		PatchsetID:      ps.GetId(),
+		CheckName:       "private-check",
+		Status:          "running",
+		Provenance:      "automation",
+		AutomationRunID: "arun_private",
+		DaemonID:        "daemon_secret",
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckRun: %v", err)
+	}
+	if _, err := mem.Checks.UpdateCheckRunStatus(ctx, cr.GetId(), "failed", 1, "sensitive private failure summary"); err != nil {
+		t.Fatalf("UpdateCheckRunStatus: %v", err)
+	}
+
+	sink := &failingThenOkSink{}
+	st := &watchSessionState{
+		deps: WatchDeps{
+			Auth:        mem.Auth,
+			Changesets:  mem.Changesets,
+			Slices:      mem.Slices,
+			Checks:      mem.Checks,
+			Automations: failingGetAutomationRunStore{AutomationStore: mem.Automations, err: errors.New("db timeout")},
+		},
+		opts: WatchSessionOptions{
+			SubjectID:       "",
+			IncludeSnapshot: true,
+		},
+		csIDs:       []string{cs.GetId()},
+		csSet:       map[string]bool{cs.GetId(): true},
+		sendEvent:   sink.Send,
+		seenChecks:  map[string]checkFingerprint{},
+		seenRuns:    map[string]autoRunFingerprint{},
+		seenCS:      map[string]changesetFingerprint{},
+		seenNotifs:  map[string]string{},
+		seenRunners: map[string]string{},
+		logOffsets:  map[string]int64{},
+		forceCS:     map[string]bool{},
+	}
+
+	if err := st.reconcile(ctx, true); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	for _, ev := range sink.sent {
+		if ev.GetKind() == "check.updated" {
+			t.Fatalf("expected check.updated to fail closed when AuthorizeCheckRun errors, but emitted: %+v", ev.GetCheckRun())
+		}
+	}
+	if _, seen := st.seenChecks[cr.GetId()]; seen {
+		t.Fatal("seenChecks should not advance when AuthorizeCheckRun fails")
+	}
+}
