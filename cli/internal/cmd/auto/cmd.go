@@ -147,7 +147,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 		Use:     "ls [folder]",
 		Aliases: []string{"list"},
 		Short:   "List the automations that apply at a folder (default: the current one)",
-		Args:    clibase.MaxArgs(1, "gs automation ls [folder] [--ref <ref>]"),
+		Args:    clibase.MaxArgs(1, "gs auto ls [folder] [--ref <ref>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			folder := ""
 			if len(args) == 1 {
@@ -164,7 +164,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	runsCmd := &cobra.Command{
 		Use:   "runs",
 		Short: "List automation runs of a changeset, an automation or an account, newest first",
-		Args:  clibase.NoArgs("gs automation runs [--changeset <id>] [--automation <id>] [--event <kind>] [--account <account>] [--limit n] [--watch] [--timeout 15m]"),
+		Args:  clibase.NoArgs("gs auto runs [--changeset <id>] [--automation <id>] [--event <kind>] [--account <account>] [--limit n] [--watch] [--timeout 15m]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var timeout time.Duration
 			if runsWatch || cmd.Flags().Changed("timeout") {
@@ -188,8 +188,8 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 
 	showCmd := &cobra.Command{
 		Use:   "show <run-id>",
-		Short: "Show an automation run",
-		Args:  clibase.ExactArgs(1, "gs automation show <run-id>"),
+		Short: "Show an automation or check run",
+		Args:  clibase.ExactArgs(1, "gs auto show <run-id>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runShow(app, cmd.Context(), *opts, args[0])
 		},
@@ -201,7 +201,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	logsCmd := &cobra.Command{
 		Use:   "logs [changeset] <run-id|automation>",
 		Short: "Print an automation or check run's log (by run id, or by changeset and automation name)",
-		Args:  clibase.RangeArgs(0, 2, "gs automation logs <run-id> [--follow] [--tail n] [--failures] [--grep pattern] [--context n] | gs automation logs --changeset <id> [automation] [--event push] [--follow]"),
+		Args:  clibase.RangeArgs(0, 2, "gs auto logs <run-id> [--follow] [--tail n] [--failures] [--grep pattern] [--context n] | gs auto logs --changeset <id> [automation] [--event push] [--follow]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cs, target, err := resolveAutomationLogsArgs(logsChangeset, args)
 			if err != nil {
@@ -244,7 +244,7 @@ Before an automation lands, try it in one of two ways:
   --local                run a worker automation's script here with node, from
                          the workspace's files, with a stand-in gs; secrets come
                          from --secret NAME=value and callbacks from --callback`,
-		Args: clibase.ExactArgs(1, "gs automation run <automation-id> [--account <account>] [--ref <ref>] [--changeset <id> | --from-changeset <id>] [-i key=value]... [--yes] [--follow] [--local [--secret NAME=value]... [--callback body.json]...]"),
+		Args: clibase.ExactArgs(1, "gs auto run <automation-id> [--account <account>] [--ref <ref>] [--changeset <id> | --from-changeset <id>] [-i key=value]... [--yes] [--follow] [--local [--secret NAME=value]... [--callback body.json]...]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if runLocal {
 				if runFromChangeset != "" || runChangeset != "" || runRef != "" {
@@ -288,7 +288,7 @@ Before an automation lands, try it in one of two ways:
 			"or rerun all failed runs on the current patchset with --failed.\n\n" +
 			"Pass --reland to automatically enqueue the changeset in the land queue so it auto-merges once checks pass; " +
 			"combine --reland with --wait or --watch-timeout to block with live check progress until landed or evicted.",
-		Args: clibase.RangeArgs(0, 2, "gs automation rerun <run-id> [--reland] | gs automation rerun [--changeset <id>] <check-or-automation> [--reland] | gs automation rerun [--changeset <id>] --failed [--reland [--wait | --no-watch] [--watch-timeout 15m]]"),
+		Args: clibase.RangeArgs(0, 2, "gs auto rerun <run-id> [--reland] | gs auto rerun [--changeset <id>] <check-or-automation> [--reland] | gs auto rerun [--changeset <id>] --failed [--reland [--wait | --no-watch] [--watch-timeout 15m]]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			watchTimeoutChanged := cmd.Flags().Changed("watch-timeout")
 			if !rerunReland && (rerunWait || rerunNoWatch || watchTimeoutChanged) {
@@ -338,7 +338,7 @@ Before an automation lands, try it in one of two ways:
 	allowCmd := &cobra.Command{
 		Use:   "allow [changeset]",
 		Short: "Authorize folder secrets for a draft changeset's CI & automation runs",
-		Args:  clibase.MaxArgs(1, "gs automation allow [changeset] [--patchset <id>]"),
+		Args:  clibase.MaxArgs(1, "gs auto allow [changeset] [--patchset <id>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			changeset := ""
 			if len(args) == 1 {
@@ -354,7 +354,7 @@ Before an automation lands, try it in one of two ways:
 	approveCICmd := &cobra.Command{
 		Use:   "approve-ci [changeset]",
 		Short: "Approve secretless CI checks, automations, and draft mirroring for an external patchset",
-		Args:  clibase.MaxArgs(1, "gs automation approve-ci [changeset] [--patchset <id>]"),
+		Args:  clibase.MaxArgs(1, "gs auto approve-ci [changeset] [--patchset <id>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			changeset := ""
 			if len(args) == 1 {
@@ -371,7 +371,7 @@ Before an automation lands, try it in one of two ways:
 	cancelCmd := &cobra.Command{
 		Use:   "cancel [run-id]",
 		Short: "Cancel an automation run, or bulk-cancel open runs on a changeset",
-		Args:  clibase.MaxArgs(1, "gs automation cancel <run-id> | gs automation cancel --changeset <id> [--queued] [--automation <name>]"),
+		Args:  clibase.MaxArgs(1, "gs auto cancel <run-id> | gs auto cancel --changeset <id> [--queued] [--automation <name>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cs := strings.TrimSpace(cancelChangeset)
 			autoFilter := strings.TrimSpace(cancelAutomation)
@@ -389,7 +389,7 @@ Before an automation lands, try it in one of two ways:
 				return clibase.UserError(
 					"invalid_args",
 					"specify a <run-id> or --changeset <id>",
-					"Usage: gs automation cancel <run-id> | gs automation cancel --changeset <id> [--queued] [--automation <name>]",
+					"Usage: gs auto cancel <run-id> | gs auto cancel --changeset <id> [--queued] [--automation <name>]",
 				)
 			}
 			return runCancelBulk(app, cmd.Context(), *opts, cs, autoFilter, cancelQueued)
@@ -406,7 +406,7 @@ Before an automation lands, try it in one of two ways:
 		Long: "Resolve a reusable automation template reference (/<account>[/<dir>...]/<name>[@<tag>|@sha256:...],\n" +
 			"backed by <folder>/<name>.yaml outside .gitslice/) and show its inputs, secret slots, network\n" +
 			"requirements, resolved commit, and available immutable tags.",
-		Args: clibase.ExactArgs(1, "gs automation inspect <uses-ref> [--account <caller-account>]"),
+		Args: clibase.ExactArgs(1, "gs auto inspect <uses-ref> [--account <caller-account>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runInspect(app, cmd.Context(), *opts, args[0], inspectAccount)
 		},
@@ -438,11 +438,14 @@ Before an automation lands, try it in one of two ways:
 	var watchFailFast, watchInbox, watchOnce, watchDirect bool
 	var watchTimeout time.Duration
 	watchCmd := &cobra.Command{
-		Use:   "watch [changeset]",
+		Use:   "watch [changeset|run-id]",
 		Short: "Watch CI checks, automation runs, or inbox notifications in real time via server push",
 		Long: `Watch CI check runs, post-merge automation/deploy runs, a specific run, or your
 live notification inbox using push events (reusing a running local runner's long
 connection when available, falling back to direct gRPC streaming).
+
+Pass a changeset ID (or omit to watch the workspace's current changeset), or pass
+a run ID (arun_... or run_...) directly to watch that single run to completion.
 
 With --inbox, pass an optional [changeset] / --changeset and repeatable or
 comma-separated --kind filters (for example, --kind changeset.approved,changeset.ci_approved)
@@ -450,18 +453,27 @@ to wait specifically for approval events without waking on unrelated notificatio
 
 Exits 0 when all watched runs pass/succeed (or when --inbox --once receives a
 matching notification), and exits non-zero with failing log tails when any run fails.`,
-		Args: clibase.MaxArgs(1, "gs auto watch [changeset] [--changeset <id>] [--run <arun_...|run_...>] [--event <kind>] [--fail-fast] [--timeout 30m] [--inbox] [--kind <kind>...] [--once] [--json]"),
+		Args: clibase.MaxArgs(1, "gs auto watch [changeset|run-id] [--changeset <id>] [--run <arun_...|run_...>] [--event <kind>] [--fail-fast] [--timeout 30m] [--inbox] [--kind <kind>...] [--once] [--json]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cs := strings.TrimSpace(watchChangeset)
+			runID := strings.TrimSpace(watchRun)
 			if len(args) == 1 {
-				if cs != "" {
-					return clibase.UserError("invalid_args", "changeset was provided both positionally and with --changeset", "Usage: gs auto watch [changeset] [--event push] [--fail-fast]")
+				arg := strings.TrimSpace(args[0])
+				if isRunTargetID(arg) {
+					if runID != "" {
+						return clibase.UserError("invalid_args", "run id was provided both positionally and with --run", "Usage: gs auto watch <arun_...|run_...>")
+					}
+					runID = arg
+				} else {
+					if cs != "" {
+						return clibase.UserError("invalid_args", "changeset was provided both positionally and with --changeset", "Usage: gs auto watch [changeset|run-id] [--event push] [--fail-fast]")
+					}
+					cs = arg
 				}
-				cs = strings.TrimSpace(args[0])
 			}
 			return runWatch(app, deps, cmd.Context(), *opts, automationWatchOptions{
 				Changeset: cs,
-				RunID:     strings.TrimSpace(watchRun),
+				RunID:     runID,
 				EventKind: strings.TrimSpace(watchEvent),
 				Kinds:     watchKinds,
 				FailFast:  watchFailFast,
@@ -623,9 +635,15 @@ func formatCheckRunDuration(durationMs int64) string {
 	return fmt.Sprintf("%.1fs", d.Seconds())
 }
 
+func isRunTargetID(arg string) bool {
+	arg = strings.TrimSpace(arg)
+	return (strings.HasPrefix(arg, "arun_") && len(arg) > len("arun_")) ||
+		(strings.HasPrefix(arg, "run_") && len(arg) > len("run_"))
+}
+
 func isFailedCheckStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "failed", "errored", "canceled":
+	case "failed", "errored", "canceled", "cancelled", "timed_out":
 		return true
 	default:
 		return false

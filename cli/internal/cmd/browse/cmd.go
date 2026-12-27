@@ -44,7 +44,8 @@ Targets:
                        can see that includes it (the account's home slice
                        otherwise)
   some/path            a path relative to the current workspace directory
-  cs/<id>, slices/..., doc/..., claims, changesets, conversations
+  arun_..., run_...    an automation or check run (/runs/<id>)
+  cs/<id>, runs/<id>, slices/..., doc/..., claims, changesets, conversations
                        a web app page, as-is
 
 For slice links it checks, when signed in, that the slice and path exist and

@@ -16,6 +16,18 @@ import (
 	"google.golang.org/grpc"
 )
 
+func checkRunFailureError(run *corev1.CheckRun) error {
+	name := strings.TrimSpace(run.GetCheckName())
+	if name == "" {
+		name = run.GetId()
+	}
+	msg := fmt.Sprintf("check run %s (%s) ended with status %s", run.GetId(), name, run.GetStatus())
+	if sum := strings.TrimSpace(run.GetSummary()); sum != "" {
+		msg += ": " + oneLineSummary(sum)
+	}
+	return clibase.UserError("check_failed", msg, "")
+}
+
 func runCheckLogs(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, changeset, target string, follow bool, filter LogFilterOptions) error {
 	re, err := filter.Validate()
 	if err != nil {
@@ -26,37 +38,68 @@ func runCheckLogs(app clibase.App, deps Deps, ctx context.Context, opts clibase.
 		if err != nil {
 			return err
 		}
+		refreshFinalRun := func() {
+			if !follow || run == nil || strings.TrimSpace(run.GetId()) == "" {
+				return
+			}
+			if latest, gerr := s.Check().GetCheckRun(s.Ctx(), &corev1.GetCheckRunRequest{RunId: run.GetId()}); gerr == nil && latest != nil {
+				run = latest
+			}
+		}
 		if filter.Active() || opts.JSONOutput() {
 			raw, err := checkRunLog(deps, ctx, s.Conn(), s.Config(), run, follow)
 			if err != nil {
 				return err
 			}
+			refreshFinalRun()
 			text := FilterLogText(raw, filter, re)
 			if opts.JSONOutput() {
 				payload := map[string]any{
 					"run_id":     run.GetId(),
 					"check_name": run.GetCheckName(),
 					"status":     run.GetStatus(),
+					"web_url":    runWebURL(run.GetId()),
 					"log":        text,
 				}
 				if filter.Failures {
 					payload["failures_only"] = true
 				}
-				return app.WriteJSONOutput(opts, payload)
-			}
-			if opts.Quiet {
+				if err := app.WriteJSONOutput(opts, payload); err != nil {
+					return err
+				}
+				if follow && isFailedCheckStatus(run.GetStatus()) {
+					return checkRunFailureError(run)
+				}
 				return nil
 			}
-			if filter.Failures && text == "" && strings.TrimSpace(raw) != "" {
-				fmt.Fprintln(app.Stderr(), "note: no failure lines matched; omit --failures or pass --tail <n> to inspect the log")
+			if !opts.Quiet {
+				if filter.Failures && text == "" && strings.TrimSpace(raw) != "" {
+					fmt.Fprintln(app.Stderr(), "note: no failure lines matched; omit --failures or pass --tail <n> to inspect the log")
+				}
+				if _, err := io.WriteString(app.Stdout(), text); err != nil {
+					return err
+				}
 			}
-			_, err = io.WriteString(app.Stdout(), text)
-			return err
-		}
-		if opts.Quiet {
+			if follow && isFailedCheckStatus(run.GetStatus()) {
+				return checkRunFailureError(run)
+			}
 			return nil
 		}
-		return streamCheckRunLog(deps, ctx, s.Conn(), s.Config(), run, follow, app.Stdout())
+		outWriter := app.Stdout()
+		if opts.Quiet {
+			if !follow {
+				return nil
+			}
+			outWriter = io.Discard
+		}
+		if err := streamCheckRunLog(deps, ctx, s.Conn(), s.Config(), run, follow, outWriter); err != nil {
+			return err
+		}
+		refreshFinalRun()
+		if follow && isFailedCheckStatus(run.GetStatus()) {
+			return checkRunFailureError(run)
+		}
+		return nil
 	})
 }
 

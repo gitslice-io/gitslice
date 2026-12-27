@@ -84,6 +84,20 @@ func TestAutoSubcommandAliases(t *testing.T) {
 			t.Fatalf("gs auto %s --help output = %q, want %s", tc.sub, stdout.String(), tc.want)
 		}
 	}
+
+	for _, topic := range []string{"automations", "secrets"} {
+		var stdout, stderr bytes.Buffer
+		r := Runner{Home: t.TempDir(), Dir: t.TempDir(), Stdout: &stdout, Stderr: &stderr}
+		if err := r.Run(context.Background(), []string{"help", topic}); err != nil {
+			t.Fatalf("gs help %s failed: %v\nstderr:\n%s", topic, err, stderr.String())
+		}
+		if strings.Contains(stdout.String(), "automations.yaml") {
+			t.Fatalf("gs help %s still contains stale automations.yaml reference:\n%s", topic, stdout.String())
+		}
+		if !strings.Contains(stdout.String(), ".gitslice/config.yaml") {
+			t.Fatalf("gs help %s missing .gitslice/config.yaml reference:\n%s", topic, stdout.String())
+		}
+	}
 }
 
 func TestFormatPendingInvitationsNotice(t *testing.T) {

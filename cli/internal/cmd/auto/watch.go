@@ -107,7 +107,7 @@ func runWatch(app clibase.App, deps Deps, ctx context.Context, opts clibase.Opti
 		return clibase.UserError("invalid_args", "--inbox cannot be combined with --run or --event", "Use --inbox (with optional --changeset / --kind) or watch a changeset / --run.")
 	}
 	if in.RunID != "" && in.Changeset != "" {
-		return clibase.UserError("invalid_args", "cannot pass both a changeset and --run", "Usage: gs auto watch --run <arun_...|run_...>")
+		return clibase.UserError("invalid_args", "cannot pass both a changeset and a run id", "Usage: gs auto watch <arun_...|run_...>")
 	}
 	if in.Timeout < 0 {
 		return clibase.UserError("invalid_args", "--timeout must be zero or positive", "Pass a duration such as --timeout 20m or --timeout 0.")
@@ -322,6 +322,7 @@ func watchSingleRun(app clibase.App, deps Deps, ctx context.Context, s clibase.S
 						Summary:    cur.GetSummary(),
 						Daemon:     cur.GetDaemonName(),
 						DurationMs: cur.GetDurationMs(),
+						WebURL:     runWebURL(cur.GetId()),
 					})
 				}
 				if isFailedCheckStatus(st) {
@@ -706,6 +707,7 @@ func watchChangeset(app clibase.App, deps Deps, ctx context.Context, s clibase.S
 						Summary:    cr.GetSummary(),
 						Daemon:     cr.GetDaemonName(),
 						DurationMs: cr.GetDurationMs(),
+						WebURL:     runWebURL(cr.GetId()),
 					})
 				}
 				sort.Slice(summary.Checks, func(i, j int) bool { return summary.Checks[i].Name < summary.Checks[j].Name })

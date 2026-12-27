@@ -195,8 +195,8 @@ that bound slice as the authoring slice.
 		Summary: "Run HTTP hooks, JS workers, bash containers, or checks on folder events or manually",
 		Body: `Automations
 
-An automation lives in <folder>/.gitslice/automations.yaml and runs on events
-affecting that folder and below (push, tag.created, changeset.*,
+An automation lives in <folder>/.gitslice/config.yaml (or <folder>/.gitslice/automations/*.yaml)
+and runs on events affecting that folder and below (push, tag.created, changeset.*,
 check_run.completed) or manually (on: [manual]) with typed inputs and
 folder-scoped secrets. Its action is:
   - http:   signed HTTP POST of the event payload
@@ -240,8 +240,9 @@ folder-scoped secrets. Its action is:
   gs auto ls [folder]                        # automations applying at a folder
   gs auto inspect <uses-ref>                 # inspect a reusable automation template
   gs auto runs --changeset <id>              # runs of a changeset (or --automation, --account)
-  gs auto show <run-id>                      # show a run (and child steps for pipelines)
+  gs auto show <run-id>                      # show an automation or check run (and child steps)
   gs auto logs <run-id> [--follow] [--tail n] [--grep pat]
+  gs auto watch [changeset|run-id]           # watch CI checks or a specific run via server push
   gs auto run <id> [-i k=v]... [--yes] [-f]  # invoke a manual automation
   gs auto rerun [--changeset <id>] <check|run-id> | --failed [--reland [--wait]]  # rerun & optionally reland
   gs auto allow [changeset]                  # allow folder secrets on a draft patchset
@@ -275,7 +276,7 @@ $GITSLICE_SECRETS_DIR/<NAME> (/run/secrets). See https://gitslice.io/doc/automat
 A secret is a value Gitslice keeps encrypted and passes to automations as an
 environment variable named after it. It belongs to an account and applies to
 folders of the account and everything below them. An automation gets the secrets
-it declares that apply at the folder of the automations.yaml that defines it,
+it declares that apply at the folder of the .gitslice/config.yaml that defines it,
 whichever slice's change runs it. The account's owners and admins manage secrets
 with gs secret or on the account's Secrets page in the web app. No page shows a
 value; only owners and admins can read one back with gs secret env (see Local env files).

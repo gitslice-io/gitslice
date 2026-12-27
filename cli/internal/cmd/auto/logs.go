@@ -3,6 +3,7 @@ package auto
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,18 +16,18 @@ func resolveAutomationLogsArgs(flagChangeset string, args []string) (changeset, 
 	switch len(args) {
 	case 0:
 		if flagChangeset == "" {
-			return "", "", clibase.UserError("invalid_args", "pass a run id or --changeset <id> [automation]", "Usage: gs automation logs <run-id> [--follow] | gs automation logs --changeset <id> [automation] [--follow]")
+			return "", "", clibase.UserError("invalid_args", "pass a run id or --changeset <id> [automation]", "Usage: gs auto logs <run-id> [--follow] | gs auto logs --changeset <id> [automation] [--follow]")
 		}
 		return flagChangeset, "", nil
 	case 1:
 		return flagChangeset, strings.TrimSpace(args[0]), nil
 	case 2:
 		if flagChangeset != "" {
-			return "", "", clibase.UserError("invalid_args", "changeset was provided both positionally and with --changeset", "Usage: gs automation logs [changeset] <automation> [--follow]")
+			return "", "", clibase.UserError("invalid_args", "changeset was provided both positionally and with --changeset", "Usage: gs auto logs [changeset] <automation> [--follow]")
 		}
 		return strings.TrimSpace(args[0]), strings.TrimSpace(args[1]), nil
 	default:
-		return "", "", clibase.UserError("invalid_args", fmt.Sprintf("expected at most 2 arguments, got %d", len(args)), "Usage: gs automation logs [changeset] <run-id|automation> [--follow]")
+		return "", "", clibase.UserError("invalid_args", fmt.Sprintf("expected at most 2 arguments, got %d", len(args)), "Usage: gs auto logs [changeset] <run-id|automation> [--follow]")
 	}
 }
 
@@ -295,7 +296,7 @@ func runLogsFiltered(app clibase.App, deps Deps, ctx context.Context, opts cliba
 	raw := b.String()
 	text := FilterLogText(raw, filter, re)
 	if opts.JSONOutput() {
-		payload := map[string]any{"run_id": runID, "log": text}
+		payload := map[string]any{"run_id": runID, "web_url": runWebURL(runID), "log": text}
 		if collapsedFrom != "" {
 			payload["collapsed_from"] = collapsedFrom
 		}
@@ -335,30 +336,96 @@ func automationRunFailureError(run *corev1.AutomationRun) error {
 	return clibase.UserError("automation_failed", msg, "")
 }
 
-func collectAutomationRunLogs(app clibase.App, ctx context.Context, runID string, follow bool) ([]*corev1.AutomationRunLog, *corev1.AutomationRun, error) {
+type automationStepLogsSnapshot struct {
+	Run  *corev1.AutomationRun
+	Logs []*corev1.AutomationRunLog
+}
+
+func listOrderedPipelineChildren(s clibase.Session, parentRunID string) []*corev1.AutomationRun {
+	resp, err := s.Automation().ListAutomationRuns(s.Ctx(), &corev1.ListAutomationRunsRequest{
+		ParentRunId: parentRunID,
+		Limit:       200,
+	})
+	if err != nil || len(resp.GetRuns()) == 0 {
+		return nil
+	}
+	children := append([]*corev1.AutomationRun(nil), resp.GetRuns()...)
+	hasStepIndex := false
+	for _, c := range children {
+		if c.GetStepIndex() > 0 {
+			hasStepIndex = true
+			break
+		}
+	}
+	if hasStepIndex {
+		sort.SliceStable(children, func(i, j int) bool {
+			return children[i].GetStepIndex() < children[j].GetStepIndex()
+		})
+	}
+	return children
+}
+
+func drainAutomationRunLogs(s clibase.Session, runID string, after int64) ([]*corev1.AutomationRunLog, int64, error) {
+	var out []*corev1.AutomationRunLog
+	for {
+		resp, err := s.Automation().ListAutomationRunLogs(s.Ctx(), &corev1.ListAutomationRunLogsRequest{
+			RunId:    runID,
+			AfterSeq: after,
+		})
+		if err != nil {
+			return out, after, WrapError(err)
+		}
+		if len(resp.Logs) == 0 {
+			return out, after, nil
+		}
+		out = append(out, resp.Logs...)
+		after = resp.Logs[len(resp.Logs)-1].Seq
+	}
+}
+
+func collectPipelineStepLogs(s clibase.Session, parentRunID string) []automationStepLogsSnapshot {
+	children := listOrderedPipelineChildren(s, parentRunID)
+	if len(children) == 0 {
+		return nil
+	}
+	snapshots := make([]automationStepLogsSnapshot, 0, len(children))
+	for _, child := range children {
+		logs, _, _ := drainAutomationRunLogs(s, child.GetId(), 0)
+		snapshots = append(snapshots, automationStepLogsSnapshot{
+			Run:  child,
+			Logs: logs,
+		})
+	}
+	return snapshots
+}
+
+func collectAutomationRunWithStepsLogs(app clibase.App, ctx context.Context, runID string, follow bool) ([]*corev1.AutomationRunLog, []automationStepLogsSnapshot, *corev1.AutomationRun, error) {
 	runID = strings.TrimSpace(runID)
-	var all []*corev1.AutomationRunLog
+	var parentLogs []*corev1.AutomationRunLog
+	var stepLogs []automationStepLogsSnapshot
 	var finalRun *corev1.AutomationRun
 	err := app.WithSession(ctx, func(s clibase.Session) error {
 		var after int64
-		drain := func() error {
-			for {
-				resp, err := s.Automation().ListAutomationRunLogs(s.Ctx(), &corev1.ListAutomationRunLogsRequest{RunId: runID, AfterSeq: after})
-				if err != nil {
-					return WrapError(err)
-				}
-				if len(resp.Logs) == 0 {
-					return nil
-				}
-				all = append(all, resp.Logs...)
-				after = resp.Logs[len(resp.Logs)-1].Seq
-			}
+		drainParent := func() error {
+			chunk, nextAfter, derr := drainAutomationRunLogs(s, runID, after)
+			parentLogs = append(parentLogs, chunk...)
+			after = nextAfter
+			return derr
 		}
 		if !follow {
-			return drain()
+			if err := drainParent(); err != nil {
+				return err
+			}
+			if run, gerr := s.Automation().GetAutomationRun(s.Ctx(), &corev1.GetAutomationRunRequest{RunId: runID}); gerr == nil && run != nil {
+				finalRun = run
+				if run.GetAction() == "steps" {
+					stepLogs = collectPipelineStepLogs(s, run.GetId())
+				}
+			}
+			return nil
 		}
 		for {
-			if err := drain(); err != nil {
+			if err := drainParent(); err != nil {
 				return err
 			}
 			run, err := s.Automation().GetAutomationRun(s.Ctx(), &corev1.GetAutomationRunRequest{RunId: runID})
@@ -366,8 +433,11 @@ func collectAutomationRunLogs(app clibase.App, ctx context.Context, runID string
 				return WrapError(err)
 			}
 			finalRun = run
-			if automationRunFinal(run.Status) {
-				_ = drain()
+			if automationRunFinal(run.GetStatus()) {
+				_ = drainParent()
+				if run.GetAction() == "steps" {
+					stepLogs = collectPipelineStepLogs(s, run.GetId())
+				}
 				return nil
 			}
 			select {
@@ -377,7 +447,30 @@ func collectAutomationRunLogs(app clibase.App, ctx context.Context, runID string
 			}
 		}
 	})
-	return all, finalRun, err
+	return parentLogs, stepLogs, finalRun, err
+}
+
+func collectAutomationRunLogs(app clibase.App, ctx context.Context, runID string, follow bool) ([]*corev1.AutomationRunLog, *corev1.AutomationRun, error) {
+	parentLogs, stepLogs, finalRun, err := collectAutomationRunWithStepsLogs(app, ctx, runID, follow)
+	if err != nil {
+		return nil, finalRun, err
+	}
+	if len(stepLogs) == 0 {
+		return parentLogs, finalRun, nil
+	}
+	all := append([]*corev1.AutomationRunLog(nil), parentLogs...)
+	for _, st := range stepLogs {
+		all = append(all, st.Logs...)
+	}
+	return all, finalRun, nil
+}
+
+func serializeRunLogEntries(logs []*corev1.AutomationRunLog) []map[string]any {
+	lines := make([]map[string]any, 0, len(logs))
+	for _, l := range logs {
+		lines = append(lines, map[string]any{"seq": l.Seq, "stream": l.Stream, "chunk": l.Chunk, "created_at": l.CreatedAt})
+	}
+	return lines
 }
 
 func streamResolvedAutomationLogs(app clibase.App, ctx context.Context, opts clibase.Options, changeset, runID, collapsedFrom string, follow bool) error {
@@ -389,39 +482,84 @@ func streamResolvedAutomationLogs(app clibase.App, ctx context.Context, opts cli
 		}
 	}
 	if follow && !opts.JSONOutput() {
-		_, err := followAutomationRun(app, ctx, runID)
+		_, err := followAutomationRunWithTail(app, ctx, runID, 0, opts.Quiet)
 		return err
 	}
-	var all []*corev1.AutomationRunLog
-	if err := app.WithSession(ctx, func(s clibase.Session) error {
-		var after int64
-		for {
-			resp, err := s.Automation().ListAutomationRunLogs(s.Ctx(), &corev1.ListAutomationRunLogsRequest{RunId: strings.TrimSpace(runID), AfterSeq: after})
-			if err != nil {
-				return WrapError(err)
-			}
-			if len(resp.Logs) == 0 {
-				return nil
-			}
-			all = append(all, resp.Logs...)
-			after = resp.Logs[len(resp.Logs)-1].Seq
-		}
-	}); err != nil {
+	all, stepLogs, finalRun, err := collectAutomationRunWithStepsLogs(app, ctx, runID, follow)
+	if err != nil {
 		return err
 	}
 	if opts.JSONOutput() {
-		lines := make([]map[string]any, 0, len(all))
-		for _, l := range all {
-			lines = append(lines, map[string]any{"seq": l.Seq, "stream": l.Stream, "chunk": l.Chunk, "created_at": l.CreatedAt})
+		payload := map[string]any{
+			"run_id":  runID,
+			"web_url": runWebURL(runID),
+			"logs":    serializeRunLogEntries(all),
 		}
-		payload := map[string]any{"run_id": runID, "logs": lines}
 		if collapsedFrom != "" {
 			payload["collapsed_from"] = collapsedFrom
 		}
-		return app.WriteJSONOutput(opts, payload)
+		if finalRun != nil && finalRun.GetStatus() != "" {
+			payload["status"] = finalRun.GetStatus()
+		}
+		if len(stepLogs) > 0 {
+			stepsPayload := make([]map[string]any, 0, len(stepLogs))
+			for i, st := range stepLogs {
+				num := int(st.Run.GetStepIndex())
+				if num <= 0 {
+					num = i + 1
+				}
+				name := st.Run.GetStepId()
+				if name == "" {
+					name = fmt.Sprintf("step_%d", num)
+				}
+				stepsPayload = append(stepsPayload, map[string]any{
+					"run_id":     st.Run.GetId(),
+					"step_index": num,
+					"step_id":    name,
+					"status":     st.Run.GetStatus(),
+					"web_url":    runWebURL(st.Run.GetId()),
+					"logs":       serializeRunLogEntries(st.Logs),
+				})
+			}
+			payload["steps"] = stepsPayload
+		}
+		if err := app.WriteJSONOutput(opts, payload); err != nil {
+			return err
+		}
+		if follow && finalRun != nil && finalRun.GetStatus() != "succeeded" {
+			return automationRunFailureError(finalRun)
+		}
+		return nil
+	}
+	if opts.Quiet {
+		return nil
 	}
 	for _, l := range all {
 		printRunLogChunk(app, l)
+	}
+	for i, st := range stepLogs {
+		num := int(st.Run.GetStepIndex())
+		if num <= 0 {
+			num = i + 1
+		}
+		name := st.Run.GetStepId()
+		if name == "" {
+			name = fmt.Sprintf("step_%d", num)
+		}
+		fmt.Fprintf(app.Stderr(), "==> step %d: %s (%s)\n", num, name, st.Run.GetId())
+		for _, l := range st.Logs {
+			printRunLogChunk(app, l)
+		}
+		if st.Run.GetDetailsUrl() != "" {
+			fmt.Fprintf(app.Stderr(), "details (%s): %s\n", name, st.Run.GetDetailsUrl())
+		}
+		if automationRunFinal(st.Run.GetStatus()) {
+			msg := fmt.Sprintf("<== step %d: %s %s", num, name, st.Run.GetStatus())
+			if st.Run.GetError() != "" {
+				msg += " (" + oneLineSummary(st.Run.GetError()) + ")"
+			}
+			fmt.Fprintln(app.Stderr(), msg)
+		}
 	}
 	return nil
 }
@@ -445,14 +583,8 @@ func followAutomationRunWithTail(app clibase.App, ctx context.Context, runID str
 		}
 	}
 	drainChildren := func(s clibase.Session) {
-		resp, err := s.Automation().ListAutomationRuns(s.Ctx(), &corev1.ListAutomationRunsRequest{
-			ParentRunId: runID,
-			Limit:       200,
-		})
-		if err != nil {
-			return
-		}
-		for i, child := range resp.Runs {
+		children := listOrderedPipelineChildren(s, runID)
+		for i, child := range children {
 			num := int(child.StepIndex)
 			if num <= 0 {
 				num = i + 1

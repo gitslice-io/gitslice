@@ -26,7 +26,30 @@ import (
 // through as pages; anything else is treated as a slice ref or source path.
 var webAppRoutePrefixes = map[string]bool{
 	"slices": true, "cs": true, "changesets": true, "conversations": true,
-	"doc": true, "blogs": true, "claims": true, "login": true, "cli-login": true,
+	"runs": true, "doc": true, "blogs": true, "claims": true, "login": true, "cli-login": true,
+}
+
+func isBareRunID(s string) bool {
+	var rest string
+	switch {
+	case strings.HasPrefix(s, "arun_"):
+		rest = strings.TrimPrefix(s, "arun_")
+	case strings.HasPrefix(s, "run_"):
+		rest = strings.TrimPrefix(s, "run_")
+	default:
+		return false
+	}
+	if rest == "" {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlnum && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // browseTarget is a resolved gs browse target: either a raw web page route, or
@@ -210,6 +233,16 @@ func resolveBrowseTarget(app clibase.App, deps Deps, ctx context.Context, rawTar
 		if _, statErr := os.Stat(filepath.Join(app.Cwd(), filepath.FromSlash(target))); statErr == nil {
 			return browseTargetForPath(app, deps, ctx, target)
 		}
+	}
+
+	// 7b. Bare automation/check run IDs (arun_... / run_...) open /runs/<id>.
+	idPart, rawQuery, hasQuery := strings.Cut(target, "?")
+	if !strings.Contains(idPart, "/") && isBareRunID(idPart) {
+		route := "runs/" + url.PathEscape(idPart)
+		if hasQuery {
+			route += "?" + rawQuery
+		}
+		return browseTarget{route: route}, nil
 	}
 
 	// 8. Canonical account/slice handle when both segments are valid slugs.

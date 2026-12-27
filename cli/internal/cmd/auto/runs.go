@@ -191,22 +191,36 @@ func runRuns(app clibase.App, ctx context.Context, opts clibase.Options, account
 }
 
 func runShow(app clibase.App, ctx context.Context, opts clibase.Options, runID string) error {
+	runID = strings.TrimSpace(runID)
+	if strings.HasPrefix(runID, "run_") {
+		var cr *corev1.CheckRun
+		if err := app.WithSession(ctx, func(s clibase.Session) error {
+			var err error
+			cr, err = s.Check().GetCheckRun(s.Ctx(), &corev1.GetCheckRunRequest{RunId: runID})
+			return err
+		}); err != nil {
+			return err
+		}
+		out := checkRunToDetailOutput(cr)
+		if opts.JSONOutput() {
+			return app.WriteJSONOutput(opts, out)
+		}
+		if opts.Quiet {
+			return nil
+		}
+		printCheckRunDetails(app, out)
+		return nil
+	}
 	var run *corev1.AutomationRun
 	var stepRuns []*corev1.AutomationRun
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
 		var err error
-		run, err = s.Automation().GetAutomationRun(s.Ctx(), &corev1.GetAutomationRunRequest{RunId: strings.TrimSpace(runID)})
+		run, err = s.Automation().GetAutomationRun(s.Ctx(), &corev1.GetAutomationRunRequest{RunId: runID})
 		if err != nil {
 			return WrapError(err)
 		}
 		if run.Action == "steps" {
-			resp, serr := s.Automation().ListAutomationRuns(s.Ctx(), &corev1.ListAutomationRunsRequest{
-				ParentRunId: run.Id,
-				Limit:       200,
-			})
-			if serr == nil {
-				stepRuns = resp.Runs
-			}
+			stepRuns = listOrderedPipelineChildren(s, run.Id)
 		}
 		return nil
 	}); err != nil {
@@ -269,6 +283,9 @@ func runRun(app clibase.App, ctx context.Context, opts clibase.Options, account,
 	if follow {
 		if !opts.JSONOutput() && !opts.Quiet {
 			fmt.Fprintf(app.Stderr(), "started run %s of %s\n", run.Id, run.AutomationId)
+			if webURL := runWebURL(run.Id); webURL != "" {
+				fmt.Fprintf(app.Stderr(), "view: %s\n", webURL)
+			}
 		}
 		finalRun, followErr := followAutomationRunWithTail(app, ctx, run.Id, 0, opts.JSONOutput() || opts.Quiet)
 		if opts.JSONOutput() {

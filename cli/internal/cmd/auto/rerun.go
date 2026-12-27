@@ -119,6 +119,7 @@ func RerunFailedOnChangeset(
 					Status:  next.GetStatus(),
 					RunID:   next.GetId(),
 					Attempt: next.GetAttempt(),
+					WebURL:  runWebURL(next.GetId()),
 				})
 			}
 		}
@@ -325,6 +326,7 @@ func runRerunSingleWithOptions(app clibase.App, deps Deps, ctx context.Context, 
 				Status:  next.GetStatus(),
 				RunID:   next.GetId(),
 				Attempt: next.GetAttempt(),
+				WebURL:  runWebURL(next.GetId()),
 			}
 			resolvedCS = clibase.FirstNonEmpty(next.GetChangesetId(), prior.GetChangesetId(), csArg)
 			return nil
@@ -363,6 +365,7 @@ func runRerunSingleWithOptions(app clibase.App, deps Deps, ctx context.Context, 
 					Status:  next.GetStatus(),
 					RunID:   next.GetId(),
 					Attempt: next.GetAttempt(),
+					WebURL:  runWebURL(next.GetId()),
 				}
 				return nil
 			}
@@ -450,7 +453,7 @@ func runRerunSingleWithOptions(app clibase.App, deps Deps, ctx context.Context, 
 				return app.WriteJSONOutput(opts, *rerunCheck)
 			}
 			if !opts.Quiet {
-				fmt.Fprintf(app.Stdout(), "rerunning %s as %s (attempt %d); gs auto logs %s --follow to watch\n", rerunCheck.Name, rerunCheck.RunID, rerunCheck.Attempt, rerunCheck.RunID)
+				printRerunCheckText(app, *rerunCheck)
 			}
 			return nil
 		}
@@ -467,7 +470,7 @@ func runRerunSingleWithOptions(app clibase.App, deps Deps, ctx context.Context, 
 
 	if !opts.JSONOutput() && !opts.Quiet {
 		if rerunCheck != nil {
-			fmt.Fprintf(app.Stdout(), "rerunning %s as %s (attempt %d); gs auto logs %s --follow to watch\n", rerunCheck.Name, rerunCheck.RunID, rerunCheck.Attempt, rerunCheck.RunID)
+			printRerunCheckText(app, *rerunCheck)
 		} else if rerunAuto != nil {
 			_ = printAutomationRun(app, opts, "queued", rerunAuto)
 		}
@@ -553,9 +556,17 @@ func relandChangeset(
 	return res, err
 }
 
+func printRerunCheckText(app clibase.App, out CheckRunOutput) {
+	fmt.Fprintf(app.Stdout(), "rerunning %s as %s (attempt %d)\n", out.Name, out.RunID, out.Attempt)
+	if webURL := clibase.FirstNonEmpty(out.WebURL, runWebURL(out.RunID)); webURL != "" {
+		fmt.Fprintf(app.Stdout(), "view:  %s\n", webURL)
+	}
+	fmt.Fprintf(app.Stdout(), "watch: gs auto logs -f %s\n", out.RunID)
+}
+
 func writeRerunFailedText(app clibase.App, opts clibase.Options, res RerunFailedResult) {
 	for _, out := range res.Checks {
-		fmt.Fprintf(app.Stdout(), "rerunning %s as %s (attempt %d); gs auto logs %s --follow to watch\n", out.Name, out.RunID, out.Attempt, out.RunID)
+		printRerunCheckText(app, out)
 	}
 	for _, run := range res.Automations {
 		_ = printAutomationRun(app, opts, "queued", run)

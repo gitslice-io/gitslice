@@ -2,6 +2,7 @@ package auto
 
 import (
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -10,6 +11,14 @@ import (
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
+
+func runWebURL(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	return clibase.WebResourceURL("/runs/" + url.PathEscape(id))
+}
 
 type AutomationInputOutput struct {
 	Name        string   `json:"name"`
@@ -194,6 +203,7 @@ type AutomationRunOutput struct {
 	Metrics          *RunMetricsOutput     `json:"metrics,omitempty"`
 	Definition       string                `json:"definition_commit,omitempty"`
 	DetailsURL       string                `json:"details_url,omitempty"`
+	WebURL           string                `json:"web_url,omitempty"`
 	TemplateID       string                `json:"template_id,omitempty"`
 	TemplateCommitID string                `json:"template_commit_id,omitempty"`
 	ParentRunID      string                `json:"parent_run_id,omitempty"`
@@ -329,8 +339,67 @@ func automationRunToOutput(run *corev1.AutomationRun) AutomationRunOutput {
 		Error: run.Error, QueueReason: run.GetQueueReason(), CreatedAt: run.CreatedAt, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
 		Duration: durStr, DurationMs: durMs, QueueMs: computeRunQueueMs(run.CreatedAt, run.StartedAt),
 		Metrics: runMetricsToOutput(run.GetMetrics()), Definition: run.DefinitionCommitId,
-		DetailsURL: run.DetailsUrl, TemplateID: run.TemplateId, TemplateCommitID: run.TemplateCommitId,
+		DetailsURL: run.DetailsUrl, WebURL: runWebURL(run.GetId()), TemplateID: run.TemplateId, TemplateCommitID: run.TemplateCommitId,
 		ParentRunID: run.ParentRunId, StepIndex: run.StepIndex, StepID: run.StepId,
+	}
+}
+
+type CheckRunDetailOutput struct {
+	ID              string            `json:"id"`
+	CheckName       string            `json:"check_name"`
+	Status          string            `json:"status"`
+	Changeset       string            `json:"changeset,omitempty"`
+	ChangesetID     string            `json:"changeset_id,omitempty"`
+	PatchsetID      string            `json:"patchset_id,omitempty"`
+	Attempt         int32             `json:"attempt"`
+	ExitCode        int32             `json:"exit_code,omitempty"`
+	Summary         string            `json:"summary,omitempty"`
+	Provenance      string            `json:"provenance,omitempty"`
+	Daemon          string            `json:"daemon,omitempty"`
+	DaemonID        string            `json:"daemon_id,omitempty"`
+	AutomationRunID string            `json:"automation_run_id,omitempty"`
+	CreatedAt       string            `json:"created_at,omitempty"`
+	StartedAt       string            `json:"started_at,omitempty"`
+	FinishedAt      string            `json:"finished_at,omitempty"`
+	Duration        string            `json:"duration,omitempty"`
+	DurationMs      int64             `json:"duration_ms,omitempty"`
+	QueueMs         int64             `json:"queue_ms,omitempty"`
+	Metrics         *RunMetricsOutput `json:"metrics,omitempty"`
+	DetailsURL      string            `json:"details_url,omitempty"`
+	WebURL          string            `json:"web_url,omitempty"`
+}
+
+func checkRunToDetailOutput(cr *corev1.CheckRun) CheckRunDetailOutput {
+	durMs := cr.GetDurationMs()
+	durStr := ""
+	if durMs > 0 {
+		durStr = formatCompactDuration(time.Duration(durMs) * time.Millisecond)
+	} else {
+		durStr, durMs = computeRunDuration(cr.GetStartedAt(), cr.GetCreatedAt(), cr.GetFinishedAt(), cr.GetStatus(), time.Now().UTC())
+	}
+	return CheckRunDetailOutput{
+		ID:              cr.GetId(),
+		CheckName:       cr.GetCheckName(),
+		Status:          cr.GetStatus(),
+		Changeset:       model.ShortChangesetID(cr.GetChangesetId()),
+		ChangesetID:     cr.GetChangesetId(),
+		PatchsetID:      cr.GetPatchsetId(),
+		Attempt:         cr.GetAttempt(),
+		ExitCode:        cr.GetExitCode(),
+		Summary:         cr.GetSummary(),
+		Provenance:      cr.GetProvenance(),
+		Daemon:          cr.GetDaemonName(),
+		DaemonID:        cr.GetDaemonId(),
+		AutomationRunID: cr.GetAutomationRunId(),
+		CreatedAt:       cr.GetCreatedAt(),
+		StartedAt:       cr.GetStartedAt(),
+		FinishedAt:      cr.GetFinishedAt(),
+		Duration:        durStr,
+		DurationMs:      durMs,
+		QueueMs:         computeRunQueueMs(cr.GetCreatedAt(), cr.GetStartedAt()),
+		Metrics:         runMetricsToOutput(cr.GetMetrics()),
+		DetailsURL:      cr.GetDetailsUrl(),
+		WebURL:          runWebURL(cr.GetId()),
 	}
 }
 
@@ -361,6 +430,12 @@ func printAutomationRun(app clibase.App, opts clibase.Options, verb string, run 
 	}
 	if !opts.Quiet {
 		fmt.Fprintf(app.Stdout(), "%s run %s of %s\n", verb, run.Id, run.AutomationId)
+		if webURL := runWebURL(run.Id); webURL != "" {
+			fmt.Fprintf(app.Stdout(), "view:  %s\n", webURL)
+		}
+		if verb == "queued" {
+			fmt.Fprintf(app.Stdout(), "watch: gs auto logs -f %s\n", run.Id)
+		}
 	}
 	return nil
 }
@@ -447,6 +522,68 @@ func printAutomationRunDetails(app clibase.App, out AutomationRunOutput) {
 			}
 			fmt.Fprintln(app.Stdout(), line)
 		}
+	}
+	if out.WebURL != "" {
+		fmt.Fprintf(app.Stdout(), "view: %s\n", out.WebURL)
+	}
+	if out.ID != "" {
+		fmt.Fprintf(app.Stdout(), "logs: gs auto logs %s\n", out.ID)
+	}
+}
+
+func printCheckRunDetails(app clibase.App, out CheckRunDetailOutput) {
+	fmt.Fprintf(app.Stdout(), "run: %s\ncheck: %s\nstatus: %s\n",
+		out.ID, out.CheckName, out.Status)
+	if out.Attempt > 0 {
+		fmt.Fprintf(app.Stdout(), "attempt: %d\n", out.Attempt)
+	}
+	if out.Changeset != "" {
+		fmt.Fprintf(app.Stdout(), "changeset: %s\n", out.Changeset)
+	}
+	if out.PatchsetID != "" {
+		fmt.Fprintf(app.Stdout(), "patchset: %s\n", out.PatchsetID)
+	}
+	if out.AutomationRunID != "" {
+		fmt.Fprintf(app.Stdout(), "automation_run: %s\n", out.AutomationRunID)
+	}
+	if out.Provenance != "" {
+		fmt.Fprintf(app.Stdout(), "provenance: %s\n", out.Provenance)
+	}
+	if daemon := clibase.FirstNonEmpty(out.Daemon, out.DaemonID); daemon != "" {
+		fmt.Fprintf(app.Stdout(), "daemon: %s\n", daemon)
+	}
+	if out.CreatedAt != "" {
+		fmt.Fprintf(app.Stdout(), "created: %s\n", out.CreatedAt)
+	}
+	if out.StartedAt != "" {
+		fmt.Fprintf(app.Stdout(), "started: %s\n", out.StartedAt)
+	}
+	if out.FinishedAt != "" {
+		fmt.Fprintf(app.Stdout(), "finished: %s\n", out.FinishedAt)
+	}
+	if out.Duration != "" {
+		fmt.Fprintf(app.Stdout(), "duration: %s\n", out.Duration)
+	}
+	if out.QueueMs > 0 {
+		fmt.Fprintf(app.Stdout(), "queue: %s\n", formatCompactDuration(time.Duration(out.QueueMs)*time.Millisecond))
+	}
+	if out.ExitCode != 0 {
+		fmt.Fprintf(app.Stdout(), "exit_code: %d\n", out.ExitCode)
+	}
+	if summary := formatRunMetricsSummary(out.Metrics); summary != "" {
+		fmt.Fprintf(app.Stdout(), "metrics: %s\n", summary)
+	}
+	if out.Summary != "" {
+		fmt.Fprintf(app.Stdout(), "summary: %s\n", out.Summary)
+	}
+	if out.DetailsURL != "" {
+		fmt.Fprintf(app.Stdout(), "details: %s\n", out.DetailsURL)
+	}
+	if out.WebURL != "" {
+		fmt.Fprintf(app.Stdout(), "view: %s\n", out.WebURL)
+	}
+	if out.ID != "" {
+		fmt.Fprintf(app.Stdout(), "logs: gs auto logs %s\n", out.ID)
 	}
 }
 

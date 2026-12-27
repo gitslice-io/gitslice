@@ -147,7 +147,7 @@ func findLocalAutomation(dir, account, automationID string) (string, string, str
 	}
 	return "", "", "", localAutomation{}, clibase.UserError("automation_not_found",
 		fmt.Sprintf("no .gitslice/config.yaml, .gitslice/automations/*.yaml, or .gitslice/automations.yaml defining %s at /%s/%s in or above %s", name, account, idDir, dir),
-		"Run gs automation run --local from inside the workspace that has the automation's folder.")
+		"Run gs auto run --local from inside the workspace that has the automation's folder.")
 }
 
 // runLocalAutomation runs a worker automation's script from the workspace's

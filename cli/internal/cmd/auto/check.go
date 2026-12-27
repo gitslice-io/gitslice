@@ -60,6 +60,7 @@ type CheckRunOutput struct {
 	Summary    string `json:"summary,omitempty"`
 	Daemon     string `json:"daemon,omitempty"`
 	DurationMs int64  `json:"duration_ms,omitempty"`
+	WebURL     string `json:"web_url,omitempty"`
 }
 
 // latestCheckRuns returns the latest attempt of each check on the changeset's
@@ -154,6 +155,7 @@ func runCheckAllow(app clibase.App, deps Deps, ctx context.Context, opts clibase
 				Summary:    run.GetSummary(),
 				Daemon:     run.GetDaemonName(),
 				DurationMs: run.GetDurationMs(),
+				WebURL:     runWebURL(run.GetId()),
 			})
 		}
 		csLabel := clibase.FirstNonEmpty(model.ShortChangesetID(res.GetChangesetId()), res.GetChangesetId(), changesetID)
@@ -198,6 +200,7 @@ func runCheckApproveCI(app clibase.App, deps Deps, ctx context.Context, opts cli
 				Summary:    run.GetSummary(),
 				Daemon:     run.GetDaemonName(),
 				DurationMs: run.GetDurationMs(),
+				WebURL:     runWebURL(run.GetId()),
 			})
 		}
 		csLabel := clibase.FirstNonEmpty(model.ShortChangesetID(res.GetChangesetId()), res.GetChangesetId(), changesetID)
