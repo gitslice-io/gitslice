@@ -186,6 +186,27 @@ func watchInbox(app clibase.App, deps Deps, ctx context.Context, s clibase.Sessi
 	}
 	kindFilter := buildWatchKindFilter(in.Kinds)
 
+	const maxSeenNotifIDs = 4096
+	seenNotifIDs := map[string]struct{}{}
+	seenNotifOrder := make([]string, 0, 128)
+	markSeenNotif := func(id string) bool {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return true
+		}
+		if _, dup := seenNotifIDs[id]; dup {
+			return false
+		}
+		if len(seenNotifOrder) >= maxSeenNotifIDs {
+			evict := seenNotifOrder[0]
+			seenNotifOrder = seenNotifOrder[1:]
+			delete(seenNotifIDs, evict)
+		}
+		seenNotifIDs[id] = struct{}{}
+		seenNotifOrder = append(seenNotifOrder, id)
+		return true
+	}
+
 	streamCtx, cancelStream := context.WithCancel(ctx)
 	defer cancelStream()
 	evCh, errCh := openPushEventStream(app, deps, streamCtx, s.Conn(), s.Config(), in.Direct, &corev1.WatchEventsRequest{
@@ -214,10 +235,16 @@ func watchInbox(app clibase.App, deps Deps, ctx context.Context, s clibase.Sessi
 				}
 				return nil
 			}
+			if ev.GetKind() == "resync" {
+				continue
+			}
 			if ev.GetKind() != "notification.created" || ev.GetNotification() == nil {
 				continue
 			}
 			n := ev.GetNotification()
+			if !markSeenNotif(n.GetId()) {
+				continue
+			}
 			if !matchesInboxNotification(n, filterChangesetID, kindFilter) {
 				continue
 			}
@@ -271,6 +298,39 @@ func watchSingleRun(app clibase.App, deps Deps, ctx context.Context, s clibase.S
 			IncludeSnapshot: true,
 		})
 		lastStatus := ""
+		handleCheckUpdate := func(cur *corev1.CheckRun) (bool, error) {
+			if cur == nil || cur.GetId() != runID {
+				return false, nil
+			}
+			st := strings.ToLower(strings.TrimSpace(cur.GetStatus()))
+			if st != lastStatus {
+				lastStatus = st
+				if !opts.Quiet && !opts.JSONOutput() {
+					printWatchCheckLine(app, cur)
+				}
+			}
+			if model.IsTerminalCheckRunStatus(st) {
+				if isFailedCheckStatus(st) && !opts.Quiet && !opts.JSONOutput() {
+					PrintCheckRunLogTail(app, deps, ctx, s.Conn(), s.Config(), cur)
+				}
+				if opts.JSONOutput() {
+					_ = app.WriteJSONOutput(opts, CheckRunOutput{
+						Name:       cur.GetCheckName(),
+						Status:     cur.GetStatus(),
+						RunID:      cur.GetId(),
+						Attempt:    cur.GetAttempt(),
+						Summary:    cur.GetSummary(),
+						Daemon:     cur.GetDaemonName(),
+						DurationMs: cur.GetDurationMs(),
+					})
+				}
+				if isFailedCheckStatus(st) {
+					return true, clibase.UserError("watch_failed", fmt.Sprintf("check %s %s (%s)", cur.GetCheckName(), st, cur.GetId()), fmt.Sprintf("Inspect logs with: gs auto logs %s", cur.GetId()))
+				}
+				return true, nil
+			}
+			return false, nil
+		}
 		for {
 			select {
 			case err, ok := <-errCh:
@@ -293,36 +353,21 @@ func watchSingleRun(app clibase.App, deps Deps, ctx context.Context, s clibase.S
 					}
 					return nil
 				}
-				if ev.GetKind() != "check.updated" || ev.GetCheckRun().GetId() != runID {
+				if ev.GetKind() == "resync" {
+					if s.Check() != nil {
+						if refreshed, rerr := s.Check().GetCheckRun(s.Ctx(), &corev1.GetCheckRunRequest{RunId: runID}); rerr == nil && refreshed != nil {
+							if done, herr := handleCheckUpdate(refreshed); done {
+								return herr
+							}
+						}
+					}
 					continue
 				}
-				cur := ev.GetCheckRun()
-				st := strings.ToLower(strings.TrimSpace(cur.GetStatus()))
-				if st != lastStatus {
-					lastStatus = st
-					if !opts.Quiet && !opts.JSONOutput() {
-						printWatchCheckLine(app, cur)
-					}
+				if ev.GetKind() != "check.updated" {
+					continue
 				}
-				if model.IsTerminalCheckRunStatus(st) {
-					if isFailedCheckStatus(st) && !opts.Quiet && !opts.JSONOutput() {
-						PrintCheckRunLogTail(app, deps, ctx, s.Conn(), s.Config(), cur)
-					}
-					if opts.JSONOutput() {
-						_ = app.WriteJSONOutput(opts, CheckRunOutput{
-							Name:       cur.GetCheckName(),
-							Status:     cur.GetStatus(),
-							RunID:      cur.GetId(),
-							Attempt:    cur.GetAttempt(),
-							Summary:    cur.GetSummary(),
-							Daemon:     cur.GetDaemonName(),
-							DurationMs: cur.GetDurationMs(),
-						})
-					}
-					if isFailedCheckStatus(st) {
-						return clibase.UserError("watch_failed", fmt.Sprintf("check %s %s (%s)", cur.GetCheckName(), st, cur.GetId()), fmt.Sprintf("Inspect logs with: gs auto logs %s", cur.GetId()))
-					}
-					return nil
+				if done, herr := handleCheckUpdate(ev.GetCheckRun()); done {
+					return herr
 				}
 			case <-ctx.Done():
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -352,6 +397,31 @@ func watchSingleRun(app clibase.App, deps Deps, ctx context.Context, s clibase.S
 		IncludeSnapshot:  true,
 	})
 	seenStatus := map[string]string{}
+	handleAutoUpdate := func(ar *corev1.AutomationRun) (bool, error) {
+		if ar == nil {
+			return false, nil
+		}
+		st := strings.ToLower(strings.TrimSpace(ar.GetStatus()))
+		if seenStatus[ar.GetId()] != st {
+			seenStatus[ar.GetId()] = st
+			if !opts.Quiet && !opts.JSONOutput() {
+				printWatchAutoLine(app, ar)
+			}
+		}
+		if ar.GetId() == runID && isTerminalAutomationStatus(st) {
+			if isFailedAutomationStatus(st) && !opts.Quiet && !opts.JSONOutput() {
+				printAutomationRunLogTail(app, deps, ctx, s, ar)
+			}
+			if opts.JSONOutput() {
+				_ = app.WriteJSONOutput(opts, automationRunToOutput(ar))
+			}
+			if isFailedAutomationStatus(st) {
+				return true, clibase.UserError("watch_failed", fmt.Sprintf("automation %s %s (%s)", ar.GetAutomationId(), st, ar.GetId()), fmt.Sprintf("Inspect logs with: gs auto logs %s", ar.GetId()))
+			}
+			return true, nil
+		}
+		return false, nil
+	}
 	for {
 		select {
 		case err, ok := <-errCh:
@@ -374,28 +444,21 @@ func watchSingleRun(app clibase.App, deps Deps, ctx context.Context, s clibase.S
 				}
 				return nil
 			}
-			if ev.GetKind() != "automation.updated" || ev.GetAutomationRun() == nil {
+			if ev.GetKind() == "resync" {
+				if s.Automation() != nil {
+					if refreshed, rerr := s.Automation().GetAutomationRun(s.Ctx(), &corev1.GetAutomationRunRequest{RunId: runID}); rerr == nil && refreshed != nil {
+						if done, herr := handleAutoUpdate(refreshed); done {
+							return herr
+						}
+					}
+				}
 				continue
 			}
-			ar := ev.GetAutomationRun()
-			st := strings.ToLower(strings.TrimSpace(ar.GetStatus()))
-			if seenStatus[ar.GetId()] != st {
-				seenStatus[ar.GetId()] = st
-				if !opts.Quiet && !opts.JSONOutput() {
-					printWatchAutoLine(app, ar)
-				}
+			if ev.GetKind() != "automation.updated" {
+				continue
 			}
-			if ar.GetId() == runID && isTerminalAutomationStatus(st) {
-				if isFailedAutomationStatus(st) && !opts.Quiet && !opts.JSONOutput() {
-					printAutomationRunLogTail(app, deps, ctx, s, ar)
-				}
-				if opts.JSONOutput() {
-					_ = app.WriteJSONOutput(opts, automationRunToOutput(ar))
-				}
-				if isFailedAutomationStatus(st) {
-					return clibase.UserError("watch_failed", fmt.Sprintf("automation %s %s (%s)", ar.GetAutomationId(), st, ar.GetId()), fmt.Sprintf("Inspect logs with: gs auto logs %s", ar.GetId()))
-				}
-				return nil
+			if done, herr := handleAutoUpdate(ev.GetAutomationRun()); done {
+				return herr
 			}
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -427,6 +490,8 @@ func watchChangeset(app clibase.App, deps Deps, ctx context.Context, s clibase.S
 	fullID := cs.GetId()
 	shortID := clibase.FirstNonEmpty(displayChangesetID(cs), fullID)
 	eventFilter := strings.ToLower(strings.TrimSpace(in.EventKind))
+	currentPatchsetID := strings.TrimSpace(cs.GetCurrentPatchsetId())
+	supersededPatchsets := map[string]struct{}{}
 
 	streamCtx, cancelStream := context.WithCancel(ctx)
 	defer cancelStream()
@@ -440,6 +505,117 @@ func watchChangeset(app clibase.App, deps Deps, ctx context.Context, s clibase.S
 	seenCheckStatus := map[string]string{}
 	seenAutoStatus := map[string]string{}
 	snapshotComplete := false
+
+	isActivePatchsetCheck := func(cr *corev1.CheckRun) bool {
+		if cr == nil {
+			return false
+		}
+		psID := strings.TrimSpace(cr.GetPatchsetId())
+		if psID == "" {
+			return true
+		}
+		if _, superseded := supersededPatchsets[psID]; superseded {
+			return false
+		}
+		if currentPatchsetID != "" && psID != currentPatchsetID {
+			return false
+		}
+		return true
+	}
+
+	maybePrintCheck := func(cr *corev1.CheckRun) {
+		if cr == nil {
+			return
+		}
+		st := strings.ToLower(strings.TrimSpace(cr.GetStatus()))
+		if seenCheckStatus[cr.GetId()] != st {
+			seenCheckStatus[cr.GetId()] = st
+			if !opts.Quiet && !opts.JSONOutput() {
+				printWatchCheckLine(app, cr)
+			}
+		}
+	}
+
+	recordCheckRun := func(cr *corev1.CheckRun) {
+		if eventFilter != "" || cr == nil {
+			return
+		}
+		psID := strings.TrimSpace(cr.GetPatchsetId())
+		if psID != "" {
+			if _, superseded := supersededPatchsets[psID]; superseded {
+				return
+			}
+		}
+		checksByID[cr.GetId()] = cr
+		if isActivePatchsetCheck(cr) {
+			maybePrintCheck(cr)
+		}
+	}
+
+	applyCurrentPatchset := func(nextPS string) {
+		nextPS = strings.TrimSpace(nextPS)
+		if nextPS == "" || nextPS == currentPatchsetID {
+			return
+		}
+		if currentPatchsetID != "" {
+			supersededPatchsets[currentPatchsetID] = struct{}{}
+		}
+		currentPatchsetID = nextPS
+		for id, cr := range checksByID {
+			psID := strings.TrimSpace(cr.GetPatchsetId())
+			if psID != "" {
+				if _, superseded := supersededPatchsets[psID]; superseded {
+					delete(checksByID, id)
+					continue
+				}
+			}
+			if isActivePatchsetCheck(cr) {
+				maybePrintCheck(cr)
+			}
+		}
+	}
+
+	recordAutoRun := func(ar *corev1.AutomationRun) {
+		if ar == nil {
+			return
+		}
+		if eventFilter != "" && !strings.EqualFold(ar.GetEventKind(), eventFilter) {
+			return
+		}
+		autosByID[ar.GetId()] = ar
+		st := strings.ToLower(strings.TrimSpace(ar.GetStatus()))
+		if seenAutoStatus[ar.GetId()] != st {
+			seenAutoStatus[ar.GetId()] = st
+			if !opts.Quiet && !opts.JSONOutput() {
+				printWatchAutoLine(app, ar)
+			}
+		}
+	}
+
+	refreshOnResync := func() {
+		if refreshedCS, rerr := s.GetChangeset(fullID); rerr == nil && refreshedCS != nil {
+			applyCurrentPatchset(refreshedCS.GetCurrentPatchsetId())
+		}
+		if eventFilter == "" && s.Check() != nil {
+			if resp, cerr := s.Check().ListCheckRuns(s.Ctx(), &corev1.ListCheckRunsRequest{
+				ChangesetId: fullID,
+				PatchsetId:  currentPatchsetID,
+			}); cerr == nil && resp != nil {
+				for _, cr := range resp.GetRuns() {
+					recordCheckRun(cr)
+				}
+			}
+		}
+		if s.Automation() != nil {
+			if resp, aerr := s.Automation().ListAutomationRuns(s.Ctx(), &corev1.ListAutomationRunsRequest{
+				ChangesetId: fullID,
+			}); aerr == nil && resp != nil {
+				for _, ar := range resp.GetRuns() {
+					recordAutoRun(ar)
+				}
+			}
+		}
+	}
 
 	var graceTimer *time.Timer
 	var graceC <-chan time.Time
@@ -460,6 +636,9 @@ func watchChangeset(app clibase.App, deps Deps, ctx context.Context, s clibase.S
 		pending := 0
 		if eventFilter == "" {
 			for _, cr := range checksByID {
+				if !isActivePatchsetCheck(cr) {
+					continue
+				}
 				total++
 				st := strings.ToLower(strings.TrimSpace(cr.GetStatus()))
 				if !model.IsTerminalCheckRunStatus(st) {
@@ -516,6 +695,9 @@ func watchChangeset(app clibase.App, deps Deps, ctx context.Context, s clibase.S
 			}
 			if eventFilter == "" {
 				for _, cr := range checksByID {
+					if !isActivePatchsetCheck(cr) {
+						continue
+					}
 					summary.Checks = append(summary.Checks, CheckRunOutput{
 						Name:       cr.GetCheckName(),
 						Status:     cr.GetStatus(),
@@ -588,35 +770,16 @@ func watchChangeset(app clibase.App, deps Deps, ctx context.Context, s clibase.S
 				return nil
 			}
 			switch ev.GetKind() {
+			case "changeset.updated":
+				if updated := ev.GetChangeset(); updated != nil && (updated.GetId() == "" || updated.GetId() == fullID) {
+					applyCurrentPatchset(updated.GetCurrentPatchsetId())
+				}
 			case "check.updated":
-				if eventFilter != "" || ev.GetCheckRun() == nil {
-					continue
-				}
-				cr := ev.GetCheckRun()
-				checksByID[cr.GetId()] = cr
-				st := strings.ToLower(strings.TrimSpace(cr.GetStatus()))
-				if seenCheckStatus[cr.GetId()] != st {
-					seenCheckStatus[cr.GetId()] = st
-					if !opts.Quiet && !opts.JSONOutput() {
-						printWatchCheckLine(app, cr)
-					}
-				}
+				recordCheckRun(ev.GetCheckRun())
 			case "automation.updated":
-				ar := ev.GetAutomationRun()
-				if ar == nil {
-					continue
-				}
-				if eventFilter != "" && !strings.EqualFold(ar.GetEventKind(), eventFilter) {
-					continue
-				}
-				autosByID[ar.GetId()] = ar
-				st := strings.ToLower(strings.TrimSpace(ar.GetStatus()))
-				if seenAutoStatus[ar.GetId()] != st {
-					seenAutoStatus[ar.GetId()] = st
-					if !opts.Quiet && !opts.JSONOutput() {
-						printWatchAutoLine(app, ar)
-					}
-				}
+				recordAutoRun(ev.GetAutomationRun())
+			case "resync":
+				refreshOnResync()
 			case "snapshot":
 				snapshotComplete = true
 			}
@@ -626,13 +789,20 @@ func watchChangeset(app clibase.App, deps Deps, ctx context.Context, s clibase.S
 			}
 			if snapshotComplete && graceTimer == nil {
 				hasAny := false
-				if eventFilter == "" && len(checksByID) > 0 {
-					hasAny = true
+				if eventFilter == "" {
+					for _, cr := range checksByID {
+						if isActivePatchsetCheck(cr) {
+							hasAny = true
+							break
+						}
+					}
 				}
-				for _, ar := range autosByID {
-					if eventFilter == "" || strings.EqualFold(ar.GetEventKind(), eventFilter) {
-						hasAny = true
-						break
+				if !hasAny {
+					for _, ar := range autosByID {
+						if eventFilter == "" || strings.EqualFold(ar.GetEventKind(), eventFilter) {
+							hasAny = true
+							break
+						}
 					}
 				}
 				if !hasAny {

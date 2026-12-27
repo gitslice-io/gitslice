@@ -9,12 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,9 +31,50 @@ const (
 
 	eventsSocketDialTimeout    = 250 * time.Millisecond
 	eventsSocketWakeWait       = 2 * time.Second
+	eventsSocketSyncTimeout    = 5 * time.Second
 	eventsSocketMaxHandshake   = 64 << 10
 	eventsSocketMaxClientReads = 64 << 10
+	eventsSocketMaxEventBytes  = 4 << 20
+	eventsSocketSubBuffer      = 128
 )
+
+var (
+	// eventsSocketKeepaliveInterval controls how often the local runner socket
+	// writes a lightweight heartbeat frame to detect stalled CLI watchers.
+	// Variable for deterministic tests.
+	eventsSocketKeepaliveInterval = 30 * time.Second
+
+	// eventsSocketReadTimeout controls how long DialEventsSocket waits without
+	// receiving any event or keepalive frame before closing the local socket so
+	// callers fail over to direct WatchEvents. Variable for deterministic tests.
+	eventsSocketReadTimeout = 95 * time.Second
+
+	errEventsSocketLineTooLong = errors.New("runner events socket: line exceeds maximum length")
+	eventsSocketHeartbeatFrame = []byte("{\"kind\":\"heartbeat\"}\n")
+)
+
+// readBoundedLine reads one newline-delimited frame from r without exceeding
+// maxBytes and without wrapping r in a second bufio.Reader (so bytes already
+// buffered after '\n' remain intact for subsequent reads).
+func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
+	var out []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if maxBytes > 0 && len(out)+len(frag) > maxBytes {
+			return nil, errEventsSocketLineTooLong
+		}
+		if len(frag) > 0 {
+			out = append(out, frag...)
+		}
+		if err == nil {
+			return out, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return nil, err
+	}
+}
 
 // DefaultEventsSocketPath returns the default per-user Unix socket path for
 // sharing the runner's Connect stream with local CLI watchers. Returns "" on
@@ -82,15 +123,120 @@ func normalizeEventServerAddr(addr string) string {
 	return strings.ToLower(strings.TrimRight(strings.TrimSpace(addr), "/"))
 }
 
+// LocalSliceRef identifies a slice in a LocalEventSubscribeRequest.
+type LocalSliceRef struct {
+	Account string `json:"account"`
+	Slice   string `json:"slice"`
+}
+
+func normalizeLocalSliceKey(account, slice string) (string, LocalSliceRef, bool) {
+	acct := strings.ToLower(strings.TrimSpace(account))
+	sl := strings.ToLower(strings.TrimSpace(slice))
+	if acct == "" || sl == "" {
+		return "", LocalSliceRef{}, false
+	}
+	return acct + "/" + sl, LocalSliceRef{Account: acct, Slice: sl}, true
+}
+
+func parseSeqCursor(raw string) (int64, bool) {
+	if !strings.HasPrefix(raw, "seq:") {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(strings.TrimPrefix(raw, "seq:"), 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func parseTimeCursor(raw string) (time.Time, bool) {
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t.UTC(), true
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+// compareWatchCursors compares two non-empty cursors of the same format
+// ("seq:<N>" or RFC3339/RFC3339Nano). Returns (-1/0/1, true) when comparable,
+// or (0, false) when the cursor formats differ or are opaque.
+func compareWatchCursors(a, b string) (int, bool) {
+	if sa, okA := parseSeqCursor(a); okA {
+		if sb, okB := parseSeqCursor(b); okB {
+			switch {
+			case sa < sb:
+				return -1, true
+			case sa > sb:
+				return 1, true
+			default:
+				return 0, true
+			}
+		}
+		return 0, false
+	}
+	if ta, okA := parseTimeCursor(a); okA {
+		if tb, okB := parseTimeCursor(b); okB {
+			switch {
+			case ta.Before(tb):
+				return -1, true
+			case ta.After(tb):
+				return 1, true
+			default:
+				return 0, true
+			}
+		}
+		return 0, false
+	}
+	return 0, false
+}
+
 // LocalEventSubscribeRequest is the single-line JSON handshake sent by a local
 // CLI watcher to the runner's Unix domain socket.
 type LocalEventSubscribeRequest struct {
-	ServerAddr       string   `json:"server_addr"`
-	TokenHash        string   `json:"token_hash"`
-	ChangesetIDs     []string `json:"changeset_ids,omitempty"`
-	AutomationRunIDs []string `json:"automation_run_ids,omitempty"`
-	IncludeInbox     bool     `json:"include_inbox,omitempty"`
-	IncludeSnapshot  bool     `json:"include_snapshot,omitempty"`
+	ServerAddr       string          `json:"server_addr"`
+	TokenHash        string          `json:"token_hash"`
+	ChangesetIDs     []string        `json:"changeset_ids,omitempty"`
+	AutomationRunIDs []string        `json:"automation_run_ids,omitempty"`
+	SliceRefs        []LocalSliceRef `json:"slice_refs,omitempty"`
+	AccountRunners   []string        `json:"account_runners,omitempty"`
+	LogRunIDs        []string        `json:"log_run_ids,omitempty"`
+	SinceCursor      string          `json:"since_cursor,omitempty"`
+	IncludeInbox     bool            `json:"include_inbox,omitempty"`
+	IncludeSnapshot  bool            `json:"include_snapshot,omitempty"`
+}
+
+func hasLocalEventTargets(req LocalEventSubscribeRequest) bool {
+	if req.IncludeInbox {
+		return true
+	}
+	for _, id := range req.ChangesetIDs {
+		if strings.TrimSpace(id) != "" {
+			return true
+		}
+	}
+	for _, id := range req.AutomationRunIDs {
+		if strings.TrimSpace(id) != "" {
+			return true
+		}
+	}
+	for _, ref := range req.SliceRefs {
+		if _, _, ok := normalizeLocalSliceKey(ref.Account, ref.Slice); ok {
+			return true
+		}
+	}
+	for _, acct := range req.AccountRunners {
+		if strings.TrimSpace(acct) != "" {
+			return true
+		}
+	}
+	for _, id := range req.LogRunIDs {
+		if strings.TrimSpace(id) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // LocalEventHandshakeResponse is the single-line JSON response returned by the
@@ -102,21 +248,117 @@ type LocalEventHandshakeResponse struct {
 }
 
 type localEventSubscriber struct {
-	id               int64
-	changesetIDs     map[string]struct{}
-	automationRunIDs map[string]struct{}
-	includeInbox     bool
-	includeSnapshot  bool
-	snapshotSent     bool
-	events           chan []byte
-	done             chan struct{}
-	closeOnce        sync.Once
+	id                 int64
+	changesetIDs       map[string]struct{}
+	automationRunIDs   map[string]struct{}
+	sliceRefs          map[string]LocalSliceRef
+	accountRunners     map[string]struct{}
+	logRunIDs          map[string]struct{}
+	pendingSinceCursor string
+	includeInbox       bool
+	includeSnapshot    bool
+	snapshotSent       bool
+	events             chan []byte
+	done               chan struct{}
+	closeMu            sync.Mutex
+	closed             bool
+	onClose            func()
+}
+
+func (s *localEventSubscriber) setOnClose(fn func()) {
+	s.closeMu.Lock()
+	if s.closed {
+		s.closeMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+		return
+	}
+	s.onClose = fn
+	s.closeMu.Unlock()
+}
+
+func (s *localEventSubscriber) isClosed() bool {
+	s.closeMu.Lock()
+	closed := s.closed
+	s.closeMu.Unlock()
+	return closed
 }
 
 func (s *localEventSubscriber) closeDone() {
-	s.closeOnce.Do(func() {
-		close(s.done)
-	})
+	s.closeMu.Lock()
+	if s.closed {
+		s.closeMu.Unlock()
+		return
+	}
+	s.closed = true
+	fn := s.onClose
+	s.onClose = nil
+	close(s.done)
+	s.closeMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (s *localEventSubscriber) matchesChangeset(id string) bool {
+	if len(s.changesetIDs) == 0 {
+		return false
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	_, ok := s.changesetIDs[id]
+	return ok
+}
+
+func (s *localEventSubscriber) matchesAutomationRun(id string) bool {
+	if len(s.automationRunIDs) == 0 {
+		return false
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	_, ok := s.automationRunIDs[id]
+	return ok
+}
+
+func (s *localEventSubscriber) matchesSlice(ref *corev1.SliceRef) bool {
+	if ref == nil || len(s.sliceRefs) == 0 {
+		return false
+	}
+	key, _, ok := normalizeLocalSliceKey(ref.GetAccount(), ref.GetSlice())
+	if !ok {
+		return false
+	}
+	_, matched := s.sliceRefs[key]
+	return matched
+}
+
+func (s *localEventSubscriber) matchesAccountRunner(acct string) bool {
+	if len(s.accountRunners) == 0 {
+		return false
+	}
+	acct = strings.ToLower(strings.TrimSpace(acct))
+	if acct == "" {
+		return false
+	}
+	_, ok := s.accountRunners[acct]
+	return ok
+}
+
+func (s *localEventSubscriber) matchesLogRun(id string) bool {
+	if len(s.logRunIDs) == 0 {
+		return false
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	_, ok := s.logRunIDs[id]
+	return ok
 }
 
 func (s *localEventSubscriber) matchesLocked(ev *corev1.WatchEvent) bool {
@@ -130,36 +372,50 @@ func (s *localEventSubscriber) matchesLocked(ev *corev1.WatchEvent) bool {
 		}
 		s.snapshotSent = true
 		return true
-	case "notification.created":
+	case "resync":
+		return true
+	case "heartbeat":
+		return false
+	case "notification.created", "notification.updated":
 		return s.includeInbox
+	case "runner.updated":
+		return s.matchesAccountRunner(ev.GetAccount()) || s.matchesAccountRunner(ev.GetRunner().GetAccount())
+	case "run.log":
+		return s.matchesLogRun(ev.GetRunId()) || s.matchesLogRun(ev.GetEntityId())
+	case "issue.updated", "release.updated", "mirror.updated", "slice.updated":
+		return s.matchesSlice(ev.GetSlice())
+	case "review.updated":
+		return s.matchesChangeset(ev.GetChangesetId()) ||
+			s.matchesChangeset(ev.GetChangeset().GetId()) ||
+			s.matchesSlice(ev.GetSlice()) ||
+			s.matchesSlice(ev.GetChangeset().GetAuthoringSlice())
 	case "automation.updated":
-		if _, ok := s.automationRunIDs[ev.GetRunId()]; ok {
+		if s.matchesAutomationRun(ev.GetRunId()) {
 			return true
 		}
 		if ar := ev.GetAutomationRun(); ar != nil {
-			if _, ok := s.automationRunIDs[ar.GetParentRunId()]; ok {
+			if s.matchesAutomationRun(ar.GetId()) || s.matchesAutomationRun(ar.GetParentRunId()) {
 				return true
 			}
-			if _, ok := s.changesetIDs[ar.GetChangesetId()]; ok {
+			if s.matchesChangeset(ar.GetChangesetId()) {
 				return true
 			}
 		}
-		if _, ok := s.changesetIDs[ev.GetChangesetId()]; ok {
-			return true
-		}
-		return false
+		return s.matchesChangeset(ev.GetChangesetId()) || s.matchesSlice(ev.GetSlice())
 	default:
-		if _, ok := s.changesetIDs[ev.GetChangesetId()]; ok {
-			return true
-		}
-		return false
+		return s.matchesChangeset(ev.GetChangesetId()) ||
+			s.matchesChangeset(ev.GetChangeset().GetId()) ||
+			s.matchesChangeset(ev.GetCheckRun().GetChangesetId()) ||
+			s.matchesSlice(ev.GetSlice()) ||
+			s.matchesSlice(ev.GetChangeset().GetAuthoringSlice())
 	}
 }
 
 type eventRelayHub struct {
-	mu     sync.Mutex
-	nextID int64
-	subs   map[int64]*localEventSubscriber
+	mu         sync.Mutex
+	nextID     int64
+	subs       map[int64]*localEventSubscriber
+	lastCursor string
 }
 
 func newEventRelayHub() *eventRelayHub {
@@ -181,30 +437,58 @@ func (h *eventRelayHub) add(req LocalEventSubscribeRequest) *localEventSubscribe
 			runSet[id] = struct{}{}
 		}
 	}
+	sliceSet := make(map[string]LocalSliceRef, len(req.SliceRefs))
+	for _, ref := range req.SliceRefs {
+		if key, norm, ok := normalizeLocalSliceKey(ref.Account, ref.Slice); ok {
+			sliceSet[key] = norm
+		}
+	}
+	acctSet := make(map[string]struct{}, len(req.AccountRunners))
+	for _, acct := range req.AccountRunners {
+		if acct = strings.ToLower(strings.TrimSpace(acct)); acct != "" {
+			acctSet[acct] = struct{}{}
+		}
+	}
+	logSet := make(map[string]struct{}, len(req.LogRunIDs))
+	for _, id := range req.LogRunIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			logSet[id] = struct{}{}
+		}
+	}
 	h.mu.Lock()
 	h.nextID++
 	sub := &localEventSubscriber{
-		id:               h.nextID,
-		changesetIDs:     csSet,
-		automationRunIDs: runSet,
-		includeInbox:     req.IncludeInbox,
-		includeSnapshot:  req.IncludeSnapshot,
-		events:           make(chan []byte, 64),
-		done:             make(chan struct{}),
+		id:                 h.nextID,
+		changesetIDs:       csSet,
+		automationRunIDs:   runSet,
+		sliceRefs:          sliceSet,
+		accountRunners:     acctSet,
+		logRunIDs:          logSet,
+		pendingSinceCursor: strings.TrimSpace(req.SinceCursor),
+		includeInbox:       req.IncludeInbox,
+		includeSnapshot:    req.IncludeSnapshot,
+		events:             make(chan []byte, eventsSocketSubBuffer),
+		done:               make(chan struct{}),
 	}
 	h.subs[sub.id] = sub
 	h.mu.Unlock()
 	return sub
 }
 
-func (h *eventRelayHub) remove(id int64) {
+func (h *eventRelayHub) remove(id int64) bool {
 	h.mu.Lock()
-	sub := h.subs[id]
-	delete(h.subs, id)
+	sub, ok := h.subs[id]
+	if ok {
+		delete(h.subs, id)
+		if len(h.subs) == 0 {
+			h.lastCursor = ""
+		}
+	}
 	h.mu.Unlock()
 	if sub != nil {
 		sub.closeDone()
 	}
+	return ok
 }
 
 // disconnectAll closes every active local subscriber when the upstream
@@ -215,6 +499,7 @@ func (h *eventRelayHub) disconnectAll() {
 		return
 	}
 	h.mu.Lock()
+	h.lastCursor = ""
 	subs := make([]*localEventSubscriber, 0, len(h.subs))
 	for id, sub := range h.subs {
 		subs = append(subs, sub)
@@ -236,49 +521,174 @@ func (h *eventRelayHub) count() int {
 }
 
 func (h *eventRelayHub) aggregate() *corev1.SubscribeEvents {
+	sub, _ := h.aggregateWithSync()
+	return sub
+}
+
+func (h *eventRelayHub) aggregateWithSync() (*corev1.SubscribeEvents, map[int64]string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if len(h.subs) == 0 {
+		return &corev1.SubscribeEvents{}, nil
+	}
 	csSet := map[string]struct{}{}
 	runSet := map[string]struct{}{}
+	sliceSet := map[string]LocalSliceRef{}
+	acctSet := map[string]struct{}{}
+	logSet := map[string]struct{}{}
 	includeInbox := false
-	for _, sub := range h.subs {
-		for id := range sub.changesetIDs {
-			csSet[id] = struct{}{}
+
+	// Sort subscriber IDs for deterministic cursor tie-breaking.
+	subIDs := make([]int64, 0, len(h.subs))
+	for id := range h.subs {
+		subIDs = append(subIDs, id)
+	}
+	sort.Slice(subIDs, func(i, j int) bool { return subIDs[i] < subIDs[j] })
+
+	var syncedPending map[int64]string
+	earliestPending := ""
+	for _, id := range subIDs {
+		sub := h.subs[id]
+		for csID := range sub.changesetIDs {
+			csSet[csID] = struct{}{}
 		}
-		for id := range sub.automationRunIDs {
-			runSet[id] = struct{}{}
+		for runID := range sub.automationRunIDs {
+			runSet[runID] = struct{}{}
+		}
+		for key, ref := range sub.sliceRefs {
+			sliceSet[key] = ref
+		}
+		for acct := range sub.accountRunners {
+			acctSet[acct] = struct{}{}
+		}
+		for logID := range sub.logRunIDs {
+			logSet[logID] = struct{}{}
 		}
 		if sub.includeInbox {
 			includeInbox = true
 		}
+		if c := sub.pendingSinceCursor; c != "" {
+			if syncedPending == nil {
+				syncedPending = make(map[int64]string)
+			}
+			syncedPending[sub.id] = c
+			if earliestPending == "" {
+				earliestPending = c
+			} else if cmp, ok := compareWatchCursors(c, earliestPending); ok {
+				if cmp < 0 {
+					earliestPending = c
+				}
+			} else if c < earliestPending {
+				earliestPending = c
+			}
+		}
 	}
+
+	sinceCursor := h.lastCursor
+	if earliestPending != "" {
+		if sinceCursor == "" {
+			sinceCursor = earliestPending
+		} else if cmp, ok := compareWatchCursors(earliestPending, sinceCursor); ok {
+			if cmp < 0 {
+				sinceCursor = earliestPending
+			}
+		} else {
+			// When cursor formats differ (e.g. RFC3339 vs seq:N), honor the
+			// newly joining subscriber's explicit cursor.
+			sinceCursor = earliestPending
+		}
+	}
+
 	csIDs := make([]string, 0, len(csSet))
 	for id := range csSet {
 		csIDs = append(csIDs, id)
 	}
 	sort.Strings(csIDs)
+
 	runIDs := make([]string, 0, len(runSet))
 	for id := range runSet {
 		runIDs = append(runIDs, id)
 	}
 	sort.Strings(runIDs)
+
+	sliceKeys := make([]string, 0, len(sliceSet))
+	for key := range sliceSet {
+		sliceKeys = append(sliceKeys, key)
+	}
+	sort.Strings(sliceKeys)
+	sliceRefs := make([]*corev1.SliceRef, 0, len(sliceKeys))
+	for _, key := range sliceKeys {
+		ref := sliceSet[key]
+		sliceRefs = append(sliceRefs, &corev1.SliceRef{
+			Account: ref.Account,
+			Slice:   ref.Slice,
+		})
+	}
+
+	acctRunners := make([]string, 0, len(acctSet))
+	for acct := range acctSet {
+		acctRunners = append(acctRunners, acct)
+	}
+	sort.Strings(acctRunners)
+
+	logRunIDs := make([]string, 0, len(logSet))
+	for id := range logSet {
+		logRunIDs = append(logRunIDs, id)
+	}
+	sort.Strings(logRunIDs)
+
 	return &corev1.SubscribeEvents{
 		ChangesetIds:     csIDs,
 		AutomationRunIds: runIDs,
 		IncludeInbox:     includeInbox,
+		SliceRefs:        sliceRefs,
+		AccountRunners:   acctRunners,
+		LogRunIds:        logRunIDs,
+		SinceCursor:      sinceCursor,
+	}, syncedPending
+}
+
+func (h *eventRelayHub) markSynced(syncedPending map[int64]string, sentCursor string) {
+	if len(syncedPending) == 0 && sentCursor == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, cursor := range syncedPending {
+		if sub := h.subs[id]; sub != nil && sub.pendingSinceCursor == cursor {
+			sub.pendingSinceCursor = ""
+		}
+	}
+	if len(h.subs) > 0 && sentCursor != "" {
+		if h.lastCursor == "" {
+			h.lastCursor = sentCursor
+		} else if cmp, ok := compareWatchCursors(sentCursor, h.lastCursor); !ok || cmp < 0 {
+			// If this sync rewound the upstream stream to an older cursor for a
+			// newly attached subscriber, track that position until replay advances.
+			h.lastCursor = sentCursor
+		}
 	}
 }
 
-func (h *eventRelayHub) fanOut(ev *corev1.WatchEvent) {
+// fanOut delivers ev to matching local subscribers. If a slow subscriber's
+// buffer overflows, that subscriber is evicted and closed (returning the
+// evicted count) instead of silently dropping events, so its CLI client
+// immediately detects EOF and fails over from lastCursor.
+func (h *eventRelayHub) fanOut(ev *corev1.WatchEvent) int {
 	if h == nil || ev == nil {
-		return
+		return 0
 	}
 	raw, err := protojson.Marshal(ev)
 	if err != nil {
-		return
+		return 0
 	}
 	line := append(raw, '\n')
 	h.mu.Lock()
+	if ev.GetKind() != "heartbeat" && len(h.subs) > 0 {
+		if cursor := strings.TrimSpace(ev.GetCursor()); cursor != "" {
+			h.lastCursor = cursor
+		}
+	}
 	subs := make([]*localEventSubscriber, 0, len(h.subs))
 	for _, sub := range h.subs {
 		if sub.matchesLocked(ev) {
@@ -286,13 +696,35 @@ func (h *eventRelayHub) fanOut(ev *corev1.WatchEvent) {
 		}
 	}
 	h.mu.Unlock()
+
+	var evicted []*localEventSubscriber
 	for _, sub := range subs {
 		select {
 		case <-sub.done:
 		case sub.events <- line:
 		default:
+			evicted = append(evicted, sub)
 		}
 	}
+	if len(evicted) == 0 {
+		return 0
+	}
+	removed := 0
+	h.mu.Lock()
+	for _, sub := range evicted {
+		if _, ok := h.subs[sub.id]; ok {
+			delete(h.subs, sub.id)
+			removed++
+		}
+	}
+	if len(h.subs) == 0 {
+		h.lastCursor = ""
+	}
+	h.mu.Unlock()
+	for _, sub := range evicted {
+		sub.closeDone()
+	}
+	return removed
 }
 
 // HasEventSubscribers reports whether local CLI watchers are currently
@@ -307,22 +739,31 @@ func (d *Daemon) HandleEventNotice(ev *corev1.WatchEvent) {
 	if d == nil || d.eventRelay == nil {
 		return
 	}
-	d.eventRelay.fanOut(ev)
+	if d.eventRelay.fanOut(ev) > 0 {
+		go func() {
+			_ = d.syncEventSubscriptions(context.Background())
+			d.NotifyIdle()
+		}()
+	}
 }
 
-func (d *Daemon) syncEventSubscriptions(ctx context.Context) {
+func (d *Daemon) syncEventSubscriptions(ctx context.Context) error {
 	if d == nil || d.eventRelay == nil {
-		return
+		return nil
 	}
 	d.subSyncMu.Lock()
 	defer d.subSyncMu.Unlock()
-	sub := d.eventRelay.aggregate()
+	sub, syncedPending := d.eventRelay.aggregateWithSync()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	sendCtx, cancel := context.WithTimeout(ctx, eventsSocketSyncTimeout)
 	defer cancel()
-	_ = d.sendDaemonMessage(sendCtx, SubscribeEventsDaemonMessage(sub))
+	if err := d.sendDaemonMessage(sendCtx, SubscribeEventsDaemonMessage(sub)); err != nil {
+		return err
+	}
+	d.eventRelay.markSynced(syncedPending, sub.GetSinceCursor())
+	return nil
 }
 
 func (d *Daemon) startEventsSocketServer(ctx context.Context) func() {
@@ -398,8 +839,8 @@ func (d *Daemon) tryAttachSubscriber(req LocalEventSubscribeRequest) (*localEven
 func (d *Daemon) serveLocalEventConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	limited := bufio.NewReader(io.LimitReader(conn, localCheckMaxRequestBytes))
-	line, err := limited.ReadBytes('\n')
+	reader := bufio.NewReader(conn)
+	line, err := readBoundedLine(reader, localCheckMaxRequestBytes)
 	if err != nil {
 		return
 	}
@@ -417,7 +858,10 @@ func (d *Daemon) serveLocalEventConn(ctx context.Context, conn net.Conn) {
 		d.serveLocalCheckConn(ctx, conn, line)
 		return
 	case "", "subscribe":
-		// Fall through to event subscription handshake below.
+		if len(line) > eventsSocketMaxHandshake {
+			writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: "request_too_large"})
+			return
+		}
 	default:
 		writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: "unsupported_op"})
 		return
@@ -439,7 +883,7 @@ func (d *Daemon) serveLocalEventConn(ctx context.Context, conn net.Conn) {
 		writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: "identity_mismatch"})
 		return
 	}
-	if len(req.ChangesetIDs) == 0 && len(req.AutomationRunIDs) == 0 && !req.IncludeInbox {
+	if !hasLocalEventTargets(req) {
 		writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: "empty_subscription"})
 		return
 	}
@@ -465,24 +909,66 @@ func (d *Daemon) serveLocalEventConn(ctx context.Context, conn net.Conn) {
 		writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: "runner_not_connected"})
 		return
 	}
+
+	// Sync aggregated subscriptions upstream BEFORE reporting OK to the local
+	// watcher. Because sub is already attached, any events emitted during the
+	// sync buffer cleanly in sub.events until the write loop starts below.
+	if err := d.syncEventSubscriptions(ctx); err != nil {
+		removed := d.eventRelay.remove(sub.id)
+		writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: "subscribe_sync_failed"})
+		if removed {
+			go func() {
+				_ = d.syncEventSubscriptions(ctx)
+				d.NotifyIdle()
+			}()
+		} else {
+			d.NotifyIdle()
+		}
+		return
+	}
+
 	defer func() {
-		d.eventRelay.remove(sub.id)
-		d.syncEventSubscriptions(ctx)
+		if d.eventRelay.remove(sub.id) {
+			_ = d.syncEventSubscriptions(ctx)
+		}
 		d.NotifyIdle()
 	}()
 
+	if sub.isClosed() {
+		writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: "runner_not_connected"})
+		return
+	}
 	if !writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: true, DaemonID: daemonID}) {
 		return
 	}
-	d.syncEventSubscriptions(ctx)
+	sub.setOnClose(func() {
+		_ = conn.Close()
+	})
 
 	// Detect client disconnect concurrently so we unsubscribe immediately.
 	clientClosed := make(chan struct{})
 	go func() {
 		defer close(clientClosed)
 		var buf [1]byte
-		_, _ = conn.Read(buf[:])
+		for {
+			if _, rerr := reader.Read(buf[:]); rerr != nil {
+				return
+			}
+		}
 	}()
+
+	var keepaliveC <-chan time.Time
+	if eventsSocketKeepaliveInterval > 0 {
+		ticker := time.NewTicker(eventsSocketKeepaliveInterval)
+		defer ticker.Stop()
+		keepaliveC = ticker.C
+	}
+
+	writeFrame := func(payload []byte) bool {
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_, werr := conn.Write(payload)
+		return werr == nil
+	}
 
 	for {
 		select {
@@ -493,8 +979,11 @@ func (d *Daemon) serveLocalEventConn(ctx context.Context, conn net.Conn) {
 		case <-clientClosed:
 			return
 		case payload := <-sub.events:
-			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if _, werr := conn.Write(payload); werr != nil {
+			if !writeFrame(payload) {
+				return
+			}
+		case <-keepaliveC:
+			if !writeFrame(eventsSocketHeartbeatFrame) {
 				return
 			}
 		}
@@ -542,9 +1031,9 @@ func DialEventsSocket(ctx context.Context, socketPath, serverAddr, token string,
 	}
 	_ = conn.SetWriteDeadline(time.Time{})
 
-	_ = conn.SetReadDeadline(time.Now().Add(eventsSocketWakeWait + time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(eventsSocketWakeWait + eventsSocketSyncTimeout + time.Second))
 	reader := bufio.NewReader(conn)
-	respLine, err := bufio.NewReader(io.LimitReader(reader, eventsSocketMaxClientReads)).ReadBytes('\n')
+	respLine, err := readBoundedLine(reader, eventsSocketMaxClientReads)
 	if err != nil {
 		_ = conn.Close()
 		return nil, nil, err
@@ -577,12 +1066,18 @@ func DialEventsSocket(ctx context.Context, socketPath, serverAddr, token string,
 		defer close(events)
 		defer closeFn()
 		for {
-			line, rerr := reader.ReadBytes('\n')
+			if eventsSocketReadTimeout > 0 {
+				_ = conn.SetReadDeadline(time.Now().Add(eventsSocketReadTimeout))
+			}
+			line, rerr := readBoundedLine(reader, eventsSocketMaxEventBytes)
 			if rerr != nil {
 				return
 			}
 			ev := &corev1.WatchEvent{}
 			if uerr := protojson.Unmarshal(line, ev); uerr != nil {
+				continue
+			}
+			if ev.GetKind() == "heartbeat" {
 				continue
 			}
 			select {

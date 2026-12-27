@@ -42,6 +42,45 @@ func SleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
+func cloneSliceRefs(refs []*corev1.SliceRef) []*corev1.SliceRef {
+	if len(refs) == 0 {
+		return nil
+	}
+	out := make([]*corev1.SliceRef, 0, len(refs))
+	for _, ref := range refs {
+		if ref == nil {
+			continue
+		}
+		out = append(out, &corev1.SliceRef{
+			Account: ref.GetAccount(),
+			Slice:   ref.GetSlice(),
+		})
+	}
+	return out
+}
+
+func localSliceRefs(refs []*corev1.SliceRef) []runnerd.LocalSliceRef {
+	if len(refs) == 0 {
+		return nil
+	}
+	out := make([]runnerd.LocalSliceRef, 0, len(refs))
+	for _, ref := range refs {
+		if ref == nil {
+			continue
+		}
+		acct := strings.TrimSpace(ref.GetAccount())
+		sl := strings.TrimSpace(ref.GetSlice())
+		if acct == "" || sl == "" {
+			continue
+		}
+		out = append(out, runnerd.LocalSliceRef{
+			Account: acct,
+			Slice:   sl,
+		})
+	}
+	return out
+}
+
 // OpenPushEventStream opens a resilient push event stream for req. Unless
 // direct is true, it first tries multiplexing through a local running runner's
 // Unix domain socket (reusing its RunnerService.Connect stream) and falls back
@@ -61,6 +100,9 @@ func OpenPushEventStream(
 		defer close(ch)
 		defer close(errCh)
 
+		lastCursor := strings.TrimSpace(req.GetSinceCursor())
+		localUsed := false
+
 		// 1. Try local runner socket reuse when permitted.
 		if !direct {
 			sockPath := runnerd.ResolveEventsSocketPath("", homeDir, os.Getenv)
@@ -68,13 +110,21 @@ func OpenPushEventStream(
 				localCh, closeLocal, derr := runnerd.DialEventsSocket(ctx, sockPath, serverAddr, token, runnerd.LocalEventSubscribeRequest{
 					ChangesetIDs:     append([]string(nil), req.GetChangesetIds()...),
 					AutomationRunIDs: append([]string(nil), req.GetAutomationRunIds()...),
+					SliceRefs:        localSliceRefs(req.GetSliceRefs()),
+					AccountRunners:   append([]string(nil), req.GetAccountRunners()...),
+					LogRunIDs:        append([]string(nil), req.GetLogRunIds()...),
+					SinceCursor:      lastCursor,
 					IncludeInbox:     req.GetIncludeInbox(),
 					IncludeSnapshot:  req.GetIncludeSnapshot(),
 				})
 				if derr == nil {
+					localUsed = true
 					for ev := range localCh {
 						if ev.GetKind() == "heartbeat" {
 							continue
+						}
+						if cursor := strings.TrimSpace(ev.GetCursor()); cursor != "" {
+							lastCursor = cursor
 						}
 						select {
 						case ch <- ev:
@@ -87,7 +137,8 @@ func OpenPushEventStream(
 					if ctx.Err() != nil {
 						return
 					}
-					// Runner disconnected mid-watch; seamlessly fall through to direct WatchEvents.
+					// Runner disconnected mid-watch; seamlessly fall through to direct WatchEvents
+					// carrying forward lastCursor so no events are missed.
 				}
 			}
 		}
@@ -98,13 +149,21 @@ func OpenPushEventStream(
 		reconnectReq := &corev1.WatchEventsRequest{
 			ChangesetIds:     append([]string(nil), req.GetChangesetIds()...),
 			AutomationRunIds: append([]string(nil), req.GetAutomationRunIds()...),
+			SliceRefs:        cloneSliceRefs(req.GetSliceRefs()),
+			AccountRunners:   append([]string(nil), req.GetAccountRunners()...),
+			LogRunIds:        append([]string(nil), req.GetLogRunIds()...),
+			SinceCursor:      lastCursor,
 			IncludeInbox:     req.GetIncludeInbox(),
 			IncludeSnapshot:  req.GetIncludeSnapshot(),
+		}
+		if localUsed && lastCursor == "" && (len(reconnectReq.ChangesetIds) > 0 || len(reconnectReq.AutomationRunIds) > 0) {
+			reconnectReq.IncludeSnapshot = true
 		}
 		for {
 			if ctx.Err() != nil {
 				return
 			}
+			reconnectReq.SinceCursor = lastCursor
 			baseCtx := ctx
 			if authCtx != nil {
 				baseCtx = authCtx(ctx)
@@ -140,6 +199,9 @@ func OpenPushEventStream(
 				if ev.GetKind() == "heartbeat" {
 					continue
 				}
+				if cursor := strings.TrimSpace(ev.GetCursor()); cursor != "" {
+					lastCursor = cursor
+				}
 				select {
 				case ch <- ev:
 				case <-ctx.Done():
@@ -156,8 +218,9 @@ func OpenPushEventStream(
 				errCh <- recvErr
 				return
 			}
-			// On reconnect, request a snapshot for changeset/run watches so transitions
-			// during the drop are never missed.
+			// On reconnect, carry forward lastCursor and request a snapshot for
+			// changeset/run watches so transitions during the drop are never missed.
+			reconnectReq.SinceCursor = lastCursor
 			if len(reconnectReq.ChangesetIds) > 0 || len(reconnectReq.AutomationRunIds) > 0 {
 				reconnectReq.IncludeSnapshot = true
 			}
@@ -191,7 +254,7 @@ func StartChangesetPushWakeup(
 	go func() {
 		for ev := range ch {
 			switch ev.GetKind() {
-			case "check.updated", "changeset.updated", "automation.updated":
+			case "check.updated", "changeset.updated", "automation.updated", "resync":
 				select {
 				case wake <- struct{}{}:
 				default:

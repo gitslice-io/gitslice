@@ -458,7 +458,9 @@ func (d *Daemon) ServeConnection(ctx context.Context, name, runtimeName string, 
 
 	go d.resendPendingAll()
 	if d.HasEventSubscribers() {
-		go d.syncEventSubscriptions(connCtx)
+		go func() {
+			_ = d.syncEventSubscriptions(connCtx)
+		}()
 	}
 	go d.runHeartbeat(connCtx, cancel)
 	if d.DetachAfter > 0 && !d.StandbyUnsupported.Load() {
