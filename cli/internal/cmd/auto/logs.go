@@ -255,52 +255,102 @@ func linkedCheckRunForAutomation(app clibase.App, ctx context.Context, runID str
 	return checkRunID
 }
 
+type logsCommandOptions struct {
+	Changeset string
+	Target    string
+	EventKind string
+	Follow    bool
+	Timeout   time.Duration
+	JSONL     bool
+	Filter    LogFilterOptions
+}
+
 func runLogsFiltered(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, changeset, target, eventKind string, follow bool, filter LogFilterOptions) error {
-	re, err := filter.Validate()
+	return runLogsWithOptions(app, deps, ctx, opts, logsCommandOptions{
+		Changeset: changeset,
+		Target:    target,
+		EventKind: eventKind,
+		Follow:    follow,
+		Filter:    filter,
+	})
+}
+
+func runLogsWithOptions(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, in logsCommandOptions) error {
+	re, err := in.Filter.Validate()
 	if err != nil {
 		return err
 	}
-	runID, collapsedFrom, err := resolveAutomationLogRun(app, ctx, changeset, target, eventKind, follow)
+	runID, collapsedFrom, err := resolveAutomationLogRun(app, ctx, in.Changeset, in.Target, in.EventKind, in.Follow)
 	if err != nil {
-		if target != "" && !strings.HasPrefix(target, "arun_") {
-			return runCheckLogs(app, deps, ctx, opts, changeset, target, follow, filter)
+		if in.Target != "" && !strings.HasPrefix(in.Target, "arun_") {
+			return runCheckLogsWithOptions(app, deps, ctx, opts, in.Changeset, in.Target, in.Follow, in.Timeout, in.JSONL, in.Filter)
 		}
 		return err
 	}
 	if strings.HasPrefix(runID, "run_") {
-		return runCheckLogs(app, deps, ctx, opts, changeset, runID, follow, filter)
+		return runCheckLogsWithOptions(app, deps, ctx, opts, in.Changeset, runID, in.Follow, in.Timeout, in.JSONL, in.Filter)
 	}
 	if linked := linkedCheckRunForAutomation(app, ctx, runID); linked != "" {
-		return runCheckLogs(app, deps, ctx, opts, changeset, linked, follow, filter)
+		return runCheckLogsWithOptions(app, deps, ctx, opts, in.Changeset, linked, in.Follow, in.Timeout, in.JSONL, in.Filter)
 	}
-	if !filter.Active() {
-		return streamResolvedAutomationLogs(app, ctx, opts, changeset, runID, collapsedFrom, follow)
+	if !in.Filter.Active() {
+		return streamResolvedAutomationLogs(app, deps, ctx, opts, in.Changeset, runID, collapsedFrom, in.Follow, in.Timeout, in.JSONL)
 	}
-	if collapsedFrom != "" && !opts.Quiet && !opts.JSONOutput() {
+	if collapsedFrom != "" && !opts.Quiet && !opts.JSONOutput() && !in.JSONL {
 		fmt.Fprintf(app.Stderr(), "note: run %s was collapsed into %s (showing %s)\n", collapsedFrom, runID, runID)
 	}
 	// Live tail-follow (`gs auto logs -f <run> --tail N`): show the last N
 	// buffered lines and keep streaming new chunks until the run completes.
-	if follow && !opts.JSONOutput() && filter.Tail > 0 && strings.TrimSpace(filter.Grep) == "" && !filter.Failures {
-		_, err := followAutomationRunWithTail(app, ctx, runID, filter.Tail, opts.Quiet)
+	if in.Follow && !opts.JSONOutput() && !in.JSONL && in.Filter.Tail > 0 && strings.TrimSpace(in.Filter.Grep) == "" && !in.Filter.Failures {
+		_, err := followAutomationRunUnified(app, deps, ctx, runID, followAutomationOptions{
+			Tail:          in.Filter.Tail,
+			Quiet:         opts.Quiet,
+			Timeout:       in.Timeout,
+			CollapsedFrom: collapsedFrom,
+		})
 		return err
 	}
-	all, finalRun, err := collectAutomationRunLogs(app, ctx, runID, follow)
-	if err != nil {
-		return err
+	all, finalRun, followErr := collectAutomationRunLogs(app, deps, ctx, runID, in.Follow, in.Timeout)
+	if followErr != nil && !clibase.IsUserErrorCode(followErr, "automation_failed") {
+		return followErr
 	}
 	var b strings.Builder
 	for _, l := range all {
 		b.WriteString(l.Chunk)
 	}
 	raw := b.String()
-	text := FilterLogText(raw, filter, re)
+	text := FilterLogText(raw, in.Filter, re)
+	if in.JSONL {
+		emitFollowJSONL(app, FollowJSONLEvent{
+			Type:   "log",
+			RunID:  runID,
+			Stream: "stdout",
+			Chunk:  text,
+		})
+		if finalRun != nil {
+			out := automationRunToOutput(finalRun)
+			emitFollowJSONL(app, FollowJSONLEvent{
+				Type:       "summary",
+				RunID:      finalRun.GetId(),
+				Automation: finalRun.GetAutomationId(),
+				Status:     finalRun.GetStatus(),
+				WebURL:     runWebURL(finalRun.GetId()),
+				Error:      finalRun.GetError(),
+				DurationMs: out.DurationMs,
+				Run:        &out,
+			})
+		}
+		if in.Follow && finalRun != nil && finalRun.GetStatus() != "succeeded" {
+			return automationRunFailureError(finalRun)
+		}
+		return nil
+	}
 	if opts.JSONOutput() {
 		payload := map[string]any{"run_id": runID, "web_url": runWebURL(runID), "log": text}
 		if collapsedFrom != "" {
 			payload["collapsed_from"] = collapsedFrom
 		}
-		if filter.Failures {
+		if in.Filter.Failures {
 			payload["failures_only"] = true
 		}
 		if finalRun != nil && finalRun.Status != "" {
@@ -309,18 +359,18 @@ func runLogsFiltered(app clibase.App, deps Deps, ctx context.Context, opts cliba
 		if err := app.WriteJSONOutput(opts, payload); err != nil {
 			return err
 		}
-		if follow && finalRun != nil && finalRun.Status != "succeeded" {
+		if in.Follow && finalRun != nil && finalRun.Status != "succeeded" {
 			return automationRunFailureError(finalRun)
 		}
 		return nil
 	}
 	if !opts.Quiet {
-		if filter.Failures && text == "" && strings.TrimSpace(raw) != "" {
+		if in.Filter.Failures && text == "" && strings.TrimSpace(raw) != "" {
 			fmt.Fprintln(app.Stderr(), "note: no failure lines matched; omit --failures or pass --tail <n> to inspect the log")
 		}
 		fmt.Fprint(app.Stdout(), text)
 	}
-	if follow && finalRun != nil && finalRun.Status != "succeeded" {
+	if in.Follow && finalRun != nil && finalRun.Status != "succeeded" {
 		return automationRunFailureError(finalRun)
 	}
 	return nil
@@ -333,12 +383,21 @@ func automationRunFailureError(run *corev1.AutomationRun) error {
 	if run.GetError() != "" {
 		msg += ": " + run.GetError()
 	}
-	return clibase.UserError("automation_failed", msg, "")
+	hint := ""
+	if webURL := runWebURL(run.GetId()); webURL != "" {
+		hint = "view: " + webURL
+	}
+	return clibase.UserError("automation_failed", msg, hint)
 }
 
 type automationStepLogsSnapshot struct {
-	Run  *corev1.AutomationRun
-	Logs []*corev1.AutomationRunLog
+	StepIndex  int32
+	StepID     string
+	StepName   string
+	Status     string
+	SkipReason string
+	Run        *corev1.AutomationRun
+	Logs       []*corev1.AutomationRunLog
 }
 
 func listOrderedPipelineChildren(s clibase.Session, parentRunID string) []*corev1.AutomationRun {
@@ -379,90 +438,92 @@ func drainAutomationRunLogs(s clibase.Session, runID string, after int64) ([]*co
 			return out, after, nil
 		}
 		out = append(out, resp.Logs...)
-		after = resp.Logs[len(resp.Logs)-1].Seq
+		next := resp.Logs[len(resp.Logs)-1].Seq
+		if next <= after {
+			return out, after, nil
+		}
+		after = next
 	}
 }
 
-func collectPipelineStepLogs(s clibase.Session, parentRunID string) []automationStepLogsSnapshot {
-	children := listOrderedPipelineChildren(s, parentRunID)
-	if len(children) == 0 {
+func collectPipelineStepLogs(s clibase.Session, parent *corev1.AutomationRun) []automationStepLogsSnapshot {
+	children := listOrderedPipelineChildren(s, parent.GetId())
+	entries := buildOrderedPipelineEntries(parent, children)
+	if len(entries) == 0 {
 		return nil
 	}
-	snapshots := make([]automationStepLogsSnapshot, 0, len(children))
-	for _, child := range children {
-		logs, _, _ := drainAutomationRunLogs(s, child.GetId(), 0)
+	snapshots := make([]automationStepLogsSnapshot, 0, len(entries))
+	for _, e := range entries {
+		if e.child == nil {
+			if strings.EqualFold(e.status, "skipped") {
+				snapshots = append(snapshots, automationStepLogsSnapshot{
+					StepIndex:  e.index,
+					StepID:     e.stepID,
+					StepName:   pipelineStepDisplayName(e),
+					Status:     "skipped",
+					SkipReason: e.skipReason,
+				})
+			}
+			continue
+		}
+		logs, _, _ := drainAutomationRunLogs(s, e.child.GetId(), 0)
 		snapshots = append(snapshots, automationStepLogsSnapshot{
-			Run:  child,
-			Logs: logs,
+			StepIndex: e.index,
+			StepID:    e.stepID,
+			StepName:  pipelineStepDisplayName(e),
+			Status:    e.child.GetStatus(),
+			Run:       e.child,
+			Logs:      logs,
 		})
 	}
 	return snapshots
 }
 
-func collectAutomationRunWithStepsLogs(app clibase.App, ctx context.Context, runID string, follow bool) ([]*corev1.AutomationRunLog, []automationStepLogsSnapshot, *corev1.AutomationRun, error) {
+func collectAutomationRunWithStepsLogs(app clibase.App, deps Deps, ctx context.Context, runID string, follow bool, timeout time.Duration) ([]*corev1.AutomationRunLog, []automationStepLogsSnapshot, *corev1.AutomationRun, error) {
 	runID = strings.TrimSpace(runID)
+	if follow {
+		res, err := followAutomationRunUnified(app, deps, ctx, runID, followAutomationOptions{
+			CollectOnly: true,
+			Timeout:     timeout,
+		})
+		if res == nil {
+			return nil, nil, nil, err
+		}
+		return res.ParentLogs, res.StepSnapshots, res.FinalRun, err
+	}
 	var parentLogs []*corev1.AutomationRunLog
 	var stepLogs []automationStepLogsSnapshot
 	var finalRun *corev1.AutomationRun
 	err := app.WithSession(ctx, func(s clibase.Session) error {
-		var after int64
-		drainParent := func() error {
-			chunk, nextAfter, derr := drainAutomationRunLogs(s, runID, after)
-			parentLogs = append(parentLogs, chunk...)
-			after = nextAfter
+		chunk, _, derr := drainAutomationRunLogs(s, runID, 0)
+		if derr != nil {
 			return derr
 		}
-		if !follow {
-			if err := drainParent(); err != nil {
-				return err
-			}
-			if run, gerr := s.Automation().GetAutomationRun(s.Ctx(), &corev1.GetAutomationRunRequest{RunId: runID}); gerr == nil && run != nil {
-				finalRun = run
-				if run.GetAction() == "steps" {
-					stepLogs = collectPipelineStepLogs(s, run.GetId())
-				}
-			}
-			return nil
-		}
-		for {
-			if err := drainParent(); err != nil {
-				return err
-			}
-			run, err := s.Automation().GetAutomationRun(s.Ctx(), &corev1.GetAutomationRunRequest{RunId: runID})
-			if err != nil {
-				return WrapError(err)
-			}
+		parentLogs = chunk
+		if run, gerr := s.Automation().GetAutomationRun(s.Ctx(), &corev1.GetAutomationRunRequest{RunId: runID}); gerr == nil && run != nil {
 			finalRun = run
-			if automationRunFinal(run.GetStatus()) {
-				_ = drainParent()
-				if run.GetAction() == "steps" {
-					stepLogs = collectPipelineStepLogs(s, run.GetId())
-				}
-				return nil
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(autoFollowPollInterval):
+			if run.GetAction() == "steps" {
+				stepLogs = collectPipelineStepLogs(s, run)
 			}
 		}
+		return nil
 	})
 	return parentLogs, stepLogs, finalRun, err
 }
 
-func collectAutomationRunLogs(app clibase.App, ctx context.Context, runID string, follow bool) ([]*corev1.AutomationRunLog, *corev1.AutomationRun, error) {
-	parentLogs, stepLogs, finalRun, err := collectAutomationRunWithStepsLogs(app, ctx, runID, follow)
-	if err != nil {
+func collectAutomationRunLogs(app clibase.App, deps Deps, ctx context.Context, runID string, follow bool, timeout time.Duration) ([]*corev1.AutomationRunLog, *corev1.AutomationRun, error) {
+	parentLogs, stepLogs, finalRun, err := collectAutomationRunWithStepsLogs(app, deps, ctx, runID, follow, timeout)
+	if err != nil && !clibase.IsUserErrorCode(err, "automation_failed") {
 		return nil, finalRun, err
 	}
 	if len(stepLogs) == 0 {
-		return parentLogs, finalRun, nil
+		return parentLogs, finalRun, err
 	}
 	all := append([]*corev1.AutomationRunLog(nil), parentLogs...)
 	for _, st := range stepLogs {
 		all = append(all, st.Logs...)
 	}
-	return all, finalRun, nil
+	return all, finalRun, err
 }
 
 func serializeRunLogEntries(logs []*corev1.AutomationRunLog) []map[string]any {
@@ -473,8 +534,8 @@ func serializeRunLogEntries(logs []*corev1.AutomationRunLog) []map[string]any {
 	return lines
 }
 
-func streamResolvedAutomationLogs(app clibase.App, ctx context.Context, opts clibase.Options, changeset, runID, collapsedFrom string, follow bool) error {
-	if collapsedFrom != "" && !opts.Quiet && !opts.JSONOutput() {
+func streamResolvedAutomationLogs(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, changeset, runID, collapsedFrom string, follow bool, timeout time.Duration, jsonl bool) error {
+	if collapsedFrom != "" && !opts.Quiet && !opts.JSONOutput() && !jsonl {
 		if changeset != "" {
 			fmt.Fprintf(app.Stderr(), "note: run %s for changeset %s was collapsed into %s (showing %s)\n", collapsedFrom, changeset, runID, runID)
 		} else {
@@ -482,17 +543,122 @@ func streamResolvedAutomationLogs(app clibase.App, ctx context.Context, opts cli
 		}
 	}
 	if follow && !opts.JSONOutput() {
-		_, err := followAutomationRunWithTail(app, ctx, runID, 0, opts.Quiet)
+		if collapsedFrom != "" && jsonl {
+			emitFollowJSONL(app, FollowJSONLEvent{
+				Type:         "superseded",
+				RunID:        collapsedFrom,
+				SupersededBy: runID,
+				WebURL:       runWebURL(runID),
+			})
+		}
+		_, err := followAutomationRunUnified(app, deps, ctx, runID, followAutomationOptions{
+			Quiet:         opts.Quiet,
+			JSONL:         jsonl,
+			Timeout:       timeout,
+			CollapsedFrom: collapsedFrom,
+		})
 		return err
 	}
-	all, stepLogs, finalRun, err := collectAutomationRunWithStepsLogs(app, ctx, runID, follow)
-	if err != nil {
+	all, stepLogs, finalRun, err := collectAutomationRunWithStepsLogs(app, deps, ctx, runID, follow, timeout)
+	if err != nil && !clibase.IsUserErrorCode(err, "automation_failed") {
 		return err
+	}
+	if jsonl {
+		if collapsedFrom != "" {
+			emitFollowJSONL(app, FollowJSONLEvent{
+				Type:         "superseded",
+				RunID:        collapsedFrom,
+				SupersededBy: runID,
+				WebURL:       runWebURL(runID),
+			})
+		}
+		for _, l := range all {
+			streamName := strings.TrimSpace(l.GetStream())
+			if streamName == "" {
+				streamName = "stdout"
+			}
+			emitFollowJSONL(app, FollowJSONLEvent{
+				Type:      "log",
+				Timestamp: l.GetCreatedAt(),
+				RunID:     runID,
+				Seq:       l.GetSeq(),
+				Stream:    streamName,
+				Chunk:     l.GetChunk(),
+			})
+		}
+		for i, st := range stepLogs {
+			num := st.StepIndex
+			if num <= 0 {
+				num = int32(i + 1)
+			}
+			name := clibase.FirstNonEmpty(st.StepID, fmt.Sprintf("step_%d", num))
+			if st.Run == nil {
+				emitFollowJSONL(app, FollowJSONLEvent{
+					Type:        "step",
+					ParentRunID: runID,
+					StepIndex:   num,
+					StepID:      name,
+					StepName:    clibase.FirstNonEmpty(st.StepName, name),
+					Status:      clibase.FirstNonEmpty(st.Status, "skipped"),
+					SkipReason:  st.SkipReason,
+				})
+				continue
+			}
+			emitFollowJSONL(app, FollowJSONLEvent{
+				Type:        "step",
+				RunID:       st.Run.GetId(),
+				ParentRunID: runID,
+				StepIndex:   num,
+				StepID:      name,
+				StepName:    clibase.FirstNonEmpty(st.StepName, name),
+				Status:      st.Run.GetStatus(),
+				WebURL:      runWebURL(st.Run.GetId()),
+				Error:       st.Run.GetError(),
+			})
+			for _, l := range st.Logs {
+				streamName := strings.TrimSpace(l.GetStream())
+				if streamName == "" {
+					streamName = "stdout"
+				}
+				emitFollowJSONL(app, FollowJSONLEvent{
+					Type:        "log",
+					Timestamp:   l.GetCreatedAt(),
+					RunID:       st.Run.GetId(),
+					ParentRunID: runID,
+					StepIndex:   num,
+					StepID:      name,
+					Seq:         l.GetSeq(),
+					Stream:      streamName,
+					Chunk:       l.GetChunk(),
+				})
+			}
+		}
+		if finalRun != nil {
+			out := automationRunToOutput(finalRun)
+			emitFollowJSONL(app, FollowJSONLEvent{
+				Type:       "summary",
+				RunID:      finalRun.GetId(),
+				Automation: finalRun.GetAutomationId(),
+				Status:     finalRun.GetStatus(),
+				WebURL:     runWebURL(finalRun.GetId()),
+				Error:      finalRun.GetError(),
+				DurationMs: out.DurationMs,
+				Run:        &out,
+			})
+		}
+		if follow && finalRun != nil && finalRun.GetStatus() != "succeeded" {
+			return automationRunFailureError(finalRun)
+		}
+		return nil
 	}
 	if opts.JSONOutput() {
+		effectiveRunID := runID
+		if finalRun != nil && strings.TrimSpace(finalRun.GetId()) != "" {
+			effectiveRunID = finalRun.GetId()
+		}
 		payload := map[string]any{
-			"run_id":  runID,
-			"web_url": runWebURL(runID),
+			"run_id":  effectiveRunID,
+			"web_url": runWebURL(effectiveRunID),
 			"logs":    serializeRunLogEntries(all),
 		}
 		if collapsedFrom != "" {
@@ -504,22 +670,47 @@ func streamResolvedAutomationLogs(app clibase.App, ctx context.Context, opts cli
 		if len(stepLogs) > 0 {
 			stepsPayload := make([]map[string]any, 0, len(stepLogs))
 			for i, st := range stepLogs {
-				num := int(st.Run.GetStepIndex())
+				num := int(st.StepIndex)
+				if num <= 0 && st.Run != nil {
+					num = int(st.Run.GetStepIndex())
+				}
 				if num <= 0 {
 					num = i + 1
 				}
-				name := st.Run.GetStepId()
+				name := st.StepID
+				if name == "" && st.Run != nil {
+					name = st.Run.GetStepId()
+				}
 				if name == "" {
 					name = fmt.Sprintf("step_%d", num)
 				}
-				stepsPayload = append(stepsPayload, map[string]any{
+				if st.Run == nil {
+					item := map[string]any{
+						"step_index": num,
+						"step_id":    name,
+						"status":     clibase.FirstNonEmpty(st.Status, "skipped"),
+					}
+					if st.StepName != "" {
+						item["step_name"] = st.StepName
+					}
+					if st.SkipReason != "" {
+						item["skip_reason"] = st.SkipReason
+					}
+					stepsPayload = append(stepsPayload, item)
+					continue
+				}
+				item := map[string]any{
 					"run_id":     st.Run.GetId(),
 					"step_index": num,
 					"step_id":    name,
 					"status":     st.Run.GetStatus(),
 					"web_url":    runWebURL(st.Run.GetId()),
 					"logs":       serializeRunLogEntries(st.Logs),
-				})
+				}
+				if st.StepName != "" && st.StepName != name {
+					item["step_name"] = st.StepName
+				}
+				stepsPayload = append(stepsPayload, item)
 			}
 			payload["steps"] = stepsPayload
 		}
@@ -538,23 +729,41 @@ func streamResolvedAutomationLogs(app clibase.App, ctx context.Context, opts cli
 		printRunLogChunk(app, l)
 	}
 	for i, st := range stepLogs {
-		num := int(st.Run.GetStepIndex())
+		num := int(st.StepIndex)
+		if num <= 0 && st.Run != nil {
+			num = int(st.Run.GetStepIndex())
+		}
 		if num <= 0 {
 			num = i + 1
 		}
-		name := st.Run.GetStepId()
+		name := st.StepID
+		if name == "" && st.Run != nil {
+			name = st.Run.GetStepId()
+		}
 		if name == "" {
 			name = fmt.Sprintf("step_%d", num)
 		}
-		fmt.Fprintf(app.Stderr(), "==> step %d: %s (%s)\n", num, name, st.Run.GetId())
+		if st.Run == nil {
+			if strings.EqualFold(st.Status, "skipped") {
+				fmt.Fprintln(app.Stderr(), formatSkippedStepLine(orderedPipelineEntry{
+					index:      int32(num),
+					stepID:     name,
+					stepName:   clibase.FirstNonEmpty(st.StepName, name),
+					status:     st.Status,
+					skipReason: st.SkipReason,
+				}))
+			}
+			continue
+		}
+		fmt.Fprintf(app.Stderr(), "==> step %d: %s (%s)\n", num, clibase.FirstNonEmpty(st.StepName, name), st.Run.GetId())
 		for _, l := range st.Logs {
 			printRunLogChunk(app, l)
 		}
 		if st.Run.GetDetailsUrl() != "" {
-			fmt.Fprintf(app.Stderr(), "details (%s): %s\n", name, st.Run.GetDetailsUrl())
+			fmt.Fprintf(app.Stderr(), "details (%s): %s\n", clibase.FirstNonEmpty(st.StepName, name), st.Run.GetDetailsUrl())
 		}
 		if automationRunFinal(st.Run.GetStatus()) {
-			msg := fmt.Sprintf("<== step %d: %s %s", num, name, st.Run.GetStatus())
+			msg := fmt.Sprintf("<== step %d: %s %s", num, clibase.FirstNonEmpty(st.StepName, name), st.Run.GetStatus())
 			if st.Run.GetError() != "" {
 				msg += " (" + oneLineSummary(st.Run.GetError()) + ")"
 			}
@@ -569,146 +778,12 @@ func followAutomationRun(app clibase.App, ctx context.Context, runID string) (*c
 }
 
 func followAutomationRunWithTail(app clibase.App, ctx context.Context, runID string, tailLines int, quiet bool) (*corev1.AutomationRun, error) {
-	runID = strings.TrimSpace(runID)
-	var after int64
-	var finalRun *corev1.AutomationRun
-	shownDetails := ""
-	childAfter := map[string]int64{}
-	childHeader := map[string]bool{}
-	childDetails := map[string]string{}
-	childDone := map[string]bool{}
-	emitChunk := func(l *corev1.AutomationRunLog) {
-		if !quiet {
-			printRunLogChunk(app, l)
-		}
-	}
-	drainChildren := func(s clibase.Session) {
-		children := listOrderedPipelineChildren(s, runID)
-		for i, child := range children {
-			num := int(child.StepIndex)
-			if num <= 0 {
-				num = i + 1
-			}
-			name := child.StepId
-			if name == "" {
-				name = fmt.Sprintf("step_%d", num)
-			}
-			if !childHeader[child.Id] {
-				childHeader[child.Id] = true
-				if !quiet {
-					fmt.Fprintf(app.Stderr(), "==> step %d: %s (%s)\n", num, name, child.Id)
-				}
-			}
-			for {
-				lresp, lerr := s.Automation().ListAutomationRunLogs(s.Ctx(), &corev1.ListAutomationRunLogsRequest{
-					RunId:    child.Id,
-					AfterSeq: childAfter[child.Id],
-				})
-				if lerr != nil || len(lresp.Logs) == 0 {
-					break
-				}
-				for _, l := range lresp.Logs {
-					emitChunk(l)
-					childAfter[child.Id] = l.Seq
-				}
-			}
-			if child.DetailsUrl != "" && child.DetailsUrl != childDetails[child.Id] {
-				childDetails[child.Id] = child.DetailsUrl
-				if !quiet {
-					fmt.Fprintf(app.Stderr(), "details (%s): %s\n", name, child.DetailsUrl)
-				}
-			}
-			if automationRunFinal(child.Status) && !childDone[child.Id] {
-				childDone[child.Id] = true
-				if !quiet {
-					msg := fmt.Sprintf("<== step %d: %s %s", num, name, child.Status)
-					if child.Error != "" {
-						msg += " (" + oneLineSummary(child.Error) + ")"
-					}
-					fmt.Fprintln(app.Stderr(), msg)
-				}
-			}
-		}
-	}
-	err := app.WithSession(ctx, func(s clibase.Session) error {
-		// If --tail N is set, buffer existing logs once and print only the last
-		// N lines before entering the live streaming loop.
-		if tailLines > 0 {
-			var initial strings.Builder
-			for {
-				resp, err := s.Automation().ListAutomationRunLogs(s.Ctx(), &corev1.ListAutomationRunLogsRequest{RunId: runID, AfterSeq: after})
-				if err != nil {
-					return WrapError(err)
-				}
-				if len(resp.Logs) == 0 {
-					break
-				}
-				for _, l := range resp.Logs {
-					initial.WriteString(l.Chunk)
-					after = l.Seq
-				}
-			}
-			if !quiet && initial.Len() > 0 {
-				fmt.Fprint(app.Stdout(), FilterLogText(initial.String(), LogFilterOptions{Tail: tailLines}, nil))
-			}
-		}
-		for {
-			for {
-				resp, err := s.Automation().ListAutomationRunLogs(s.Ctx(), &corev1.ListAutomationRunLogsRequest{RunId: runID, AfterSeq: after})
-				if err != nil {
-					return WrapError(err)
-				}
-				if len(resp.Logs) == 0 {
-					break
-				}
-				for _, l := range resp.Logs {
-					emitChunk(l)
-					after = l.Seq
-				}
-			}
-			run, err := s.Automation().GetAutomationRun(s.Ctx(), &corev1.GetAutomationRunRequest{RunId: runID})
-			if err != nil {
-				return WrapError(err)
-			}
-			finalRun = run
-			if run.DetailsUrl != "" && run.DetailsUrl != shownDetails {
-				shownDetails = run.DetailsUrl
-				if !quiet {
-					fmt.Fprintf(app.Stderr(), "details: %s\n", run.DetailsUrl)
-				}
-			}
-			if run.Action == "steps" {
-				drainChildren(s)
-			}
-			if automationRunFinal(run.Status) {
-				// Drain any final lines emitted right before status flipped.
-				for {
-					tail, terr := s.Automation().ListAutomationRunLogs(s.Ctx(), &corev1.ListAutomationRunLogsRequest{RunId: runID, AfterSeq: after})
-					if terr != nil || len(tail.Logs) == 0 {
-						break
-					}
-					for _, l := range tail.Logs {
-						emitChunk(l)
-						after = l.Seq
-					}
-				}
-				if run.Action == "steps" {
-					drainChildren(s)
-				}
-				return nil
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(autoFollowPollInterval):
-			}
-		}
+	res, err := followAutomationRunUnified(app, Deps{}, ctx, runID, followAutomationOptions{
+		Tail:  tailLines,
+		Quiet: quiet,
 	})
-	if err != nil {
+	if res == nil {
 		return nil, err
 	}
-	if finalRun != nil && finalRun.Status != "succeeded" {
-		return finalRun, automationRunFailureError(finalRun)
-	}
-	return finalRun, nil
+	return res.FinalRun, err
 }

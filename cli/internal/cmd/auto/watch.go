@@ -860,12 +860,12 @@ func printAutomationRunLogTail(app clibase.App, deps Deps, ctx context.Context, 
 			return
 		}
 	}
-	resp, err := s.Automation().ListAutomationRunLogs(s.Ctx(), &corev1.ListAutomationRunLogsRequest{RunId: ar.GetId()})
-	if err != nil || len(resp.GetLogs()) == 0 {
+	logs, _, err := drainAutomationRunLogs(s, ar.GetId(), 0)
+	if err != nil || len(logs) == 0 {
 		return
 	}
 	var b strings.Builder
-	for _, l := range resp.GetLogs() {
+	for _, l := range logs {
 		b.WriteString(l.GetChunk())
 	}
 	tail := tailLines(b.String(), 40)

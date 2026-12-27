@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -36,22 +37,50 @@ const (
 	eventsSocketMaxClientReads = 64 << 10
 	eventsSocketMaxEventBytes  = 4 << 20
 	eventsSocketSubBuffer      = 128
+
+	// MaxEventsSocketLogRunIDs mirrors the server's WatchEvents/SubscribeEvents
+	// cap on distinct concurrent log_run_ids per watch session.
+	MaxEventsSocketLogRunIDs = 8
+
+	// LocalEventErrorLogCapacityExceeded is returned in
+	// LocalEventHandshakeResponse.Error when admitting a local subscriber would
+	// push the daemon's shared watch session over MaxEventsSocketLogRunIDs.
+	LocalEventErrorLogCapacityExceeded = "log_subscription_capacity_exceeded"
 )
 
 var (
-	// eventsSocketKeepaliveInterval controls how often the local runner socket
-	// writes a lightweight heartbeat frame to detect stalled CLI watchers.
-	// Variable for deterministic tests.
-	eventsSocketKeepaliveInterval = 30 * time.Second
+	// ErrEventsSocketLogCapacityExceeded is returned by DialEventsSocket when
+	// the local runner's shared watch session cannot admit additional log_run_ids
+	// without exceeding MaxEventsSocketLogRunIDs. Callers should transparently
+	// fall back to a direct NotificationService.WatchEvents gRPC stream.
+	ErrEventsSocketLogCapacityExceeded = errors.New("runner events socket: " + LocalEventErrorLogCapacityExceeded)
 
-	// eventsSocketReadTimeout controls how long DialEventsSocket waits without
+	// eventsSocketKeepaliveIntervalNanos controls how often the local runner socket
+	// writes a lightweight heartbeat frame to detect stalled CLI watchers.
+	// Atomic for deterministic race-free tests.
+	eventsSocketKeepaliveIntervalNanos atomic.Int64
+
+	// eventsSocketReadTimeoutNanos controls how long DialEventsSocket waits without
 	// receiving any event or keepalive frame before closing the local socket so
-	// callers fail over to direct WatchEvents. Variable for deterministic tests.
-	eventsSocketReadTimeout = 95 * time.Second
+	// callers fail over to direct WatchEvents. Atomic for deterministic race-free tests.
+	eventsSocketReadTimeoutNanos atomic.Int64
 
 	errEventsSocketLineTooLong = errors.New("runner events socket: line exceeds maximum length")
 	eventsSocketHeartbeatFrame = []byte("{\"kind\":\"heartbeat\"}\n")
 )
+
+func init() {
+	eventsSocketKeepaliveIntervalNanos.Store(int64(30 * time.Second))
+	eventsSocketReadTimeoutNanos.Store(int64(95 * time.Second))
+}
+
+func getEventsSocketKeepaliveInterval() time.Duration {
+	return time.Duration(eventsSocketKeepaliveIntervalNanos.Load())
+}
+
+func getEventsSocketReadTimeout() time.Duration {
+	return time.Duration(eventsSocketReadTimeoutNanos.Load())
+}
 
 // readBoundedLine reads one newline-delimited frame from r without exceeding
 // maxBytes and without wrapping r in a second bufio.Reader (so bytes already
@@ -195,16 +224,18 @@ func compareWatchCursors(a, b string) (int, bool) {
 // LocalEventSubscribeRequest is the single-line JSON handshake sent by a local
 // CLI watcher to the runner's Unix domain socket.
 type LocalEventSubscribeRequest struct {
-	ServerAddr       string          `json:"server_addr"`
-	TokenHash        string          `json:"token_hash"`
-	ChangesetIDs     []string        `json:"changeset_ids,omitempty"`
-	AutomationRunIDs []string        `json:"automation_run_ids,omitempty"`
-	SliceRefs        []LocalSliceRef `json:"slice_refs,omitempty"`
-	AccountRunners   []string        `json:"account_runners,omitempty"`
-	LogRunIDs        []string        `json:"log_run_ids,omitempty"`
-	SinceCursor      string          `json:"since_cursor,omitempty"`
-	IncludeInbox     bool            `json:"include_inbox,omitempty"`
-	IncludeSnapshot  bool            `json:"include_snapshot,omitempty"`
+	ServerAddr         string           `json:"server_addr"`
+	TokenHash          string           `json:"token_hash"`
+	ChangesetIDs       []string         `json:"changeset_ids,omitempty"`
+	AutomationRunIDs   []string         `json:"automation_run_ids,omitempty"`
+	SliceRefs          []LocalSliceRef  `json:"slice_refs,omitempty"`
+	AccountRunners     []string         `json:"account_runners,omitempty"`
+	AccountAutomations []string         `json:"account_automations,omitempty"`
+	LogRunIDs          []string         `json:"log_run_ids,omitempty"`
+	LogAfterSeq        map[string]int64 `json:"log_after_seq,omitempty"`
+	SinceCursor        string           `json:"since_cursor,omitempty"`
+	IncludeInbox       bool             `json:"include_inbox,omitempty"`
+	IncludeSnapshot    bool             `json:"include_snapshot,omitempty"`
 }
 
 func hasLocalEventTargets(req LocalEventSubscribeRequest) bool {
@@ -231,6 +262,11 @@ func hasLocalEventTargets(req LocalEventSubscribeRequest) bool {
 			return true
 		}
 	}
+	for _, acct := range req.AccountAutomations {
+		if strings.TrimSpace(acct) != "" {
+			return true
+		}
+	}
 	for _, id := range req.LogRunIDs {
 		if strings.TrimSpace(id) != "" {
 			return true
@@ -253,7 +289,9 @@ type localEventSubscriber struct {
 	automationRunIDs   map[string]struct{}
 	sliceRefs          map[string]LocalSliceRef
 	accountRunners     map[string]struct{}
+	accountAutomations map[string]struct{}
 	logRunIDs          map[string]struct{}
+	pendingLogAfterSeq map[string]int64
 	pendingSinceCursor string
 	includeInbox       bool
 	includeSnapshot    bool
@@ -349,6 +387,18 @@ func (s *localEventSubscriber) matchesAccountRunner(acct string) bool {
 	return ok
 }
 
+func (s *localEventSubscriber) matchesAccountAutomation(acct string) bool {
+	if len(s.accountAutomations) == 0 {
+		return false
+	}
+	acct = strings.ToLower(strings.TrimSpace(acct))
+	if acct == "" {
+		return false
+	}
+	_, ok := s.accountAutomations[acct]
+	return ok
+}
+
 func (s *localEventSubscriber) matchesLogRun(id string) bool {
 	if len(s.logRunIDs) == 0 {
 		return false
@@ -380,8 +430,10 @@ func (s *localEventSubscriber) matchesLocked(ev *corev1.WatchEvent) bool {
 		return s.includeInbox
 	case "runner.updated":
 		return s.matchesAccountRunner(ev.GetAccount()) || s.matchesAccountRunner(ev.GetRunner().GetAccount())
+	case "account.automations.updated":
+		return s.matchesAccountAutomation(ev.GetAccount()) || s.matchesAccountAutomation(ev.GetAutomationRun().GetAccount())
 	case "run.log":
-		return s.matchesLogRun(ev.GetRunId()) || s.matchesLogRun(ev.GetEntityId())
+		return s.matchesLogRun(ev.GetRunId()) || s.matchesLogRun(ev.GetEntityId()) || s.matchesLogRun(ev.GetLogSourceRunId())
 	case "issue.updated", "release.updated", "mirror.updated", "slice.updated":
 		return s.matchesSlice(ev.GetSlice())
 	case "review.updated":
@@ -393,11 +445,14 @@ func (s *localEventSubscriber) matchesLocked(ev *corev1.WatchEvent) bool {
 		if s.matchesAutomationRun(ev.GetRunId()) {
 			return true
 		}
+		if s.matchesAccountAutomation(ev.GetAccount()) {
+			return true
+		}
 		if ar := ev.GetAutomationRun(); ar != nil {
 			if s.matchesAutomationRun(ar.GetId()) || s.matchesAutomationRun(ar.GetParentRunId()) {
 				return true
 			}
-			if s.matchesChangeset(ar.GetChangesetId()) {
+			if s.matchesChangeset(ar.GetChangesetId()) || s.matchesAccountAutomation(ar.GetAccount()) {
 				return true
 			}
 		}
@@ -411,20 +466,45 @@ func (s *localEventSubscriber) matchesLocked(ev *corev1.WatchEvent) bool {
 	}
 }
 
+type hubLogSourceKey struct {
+	sourceRunID   string
+	sourceKind    string
+	sourceAttempt int32
+}
+
+type eventRelaySyncPending struct {
+	sinceCursors map[int64]string
+	logAfterSeqs map[int64]map[string]int64
+	rewoundLogs  map[string]int64
+}
+
 type eventRelayHub struct {
-	mu         sync.Mutex
-	nextID     int64
-	subs       map[int64]*localEventSubscriber
-	lastCursor string
+	mu            sync.Mutex
+	nextID        int64
+	subs          map[int64]*localEventSubscriber
+	lastCursor    string
+	lastLogSeq    map[string]int64
+	lastLogSource map[string]hubLogSourceKey
 }
 
 func newEventRelayHub() *eventRelayHub {
 	return &eventRelayHub{
-		subs: map[int64]*localEventSubscriber{},
+		subs:          map[int64]*localEventSubscriber{},
+		lastLogSeq:    map[string]int64{},
+		lastLogSource: map[string]hubLogSourceKey{},
 	}
 }
 
 func (h *eventRelayHub) add(req LocalEventSubscribeRequest) *localEventSubscriber {
+	sub, _ := h.tryAdd(req)
+	return sub
+}
+
+// tryAdd validates admission control (distinct active log_run_ids <= MaxEventsSocketLogRunIDs)
+// atomically under h.mu before attaching the subscriber. If admitting req would
+// exceed the cap, it returns (nil, LocalEventErrorLogCapacityExceeded) without
+// mutating active subscribers so the shared upstream session stays healthy.
+func (h *eventRelayHub) tryAdd(req LocalEventSubscribeRequest) (*localEventSubscriber, string) {
 	csSet := make(map[string]struct{}, len(req.ChangesetIDs))
 	for _, id := range req.ChangesetIDs {
 		if id = strings.TrimSpace(id); id != "" {
@@ -449,13 +529,52 @@ func (h *eventRelayHub) add(req LocalEventSubscribeRequest) *localEventSubscribe
 			acctSet[acct] = struct{}{}
 		}
 	}
+	acctAutoSet := make(map[string]struct{}, len(req.AccountAutomations))
+	for _, acct := range req.AccountAutomations {
+		if acct = strings.ToLower(strings.TrimSpace(acct)); acct != "" {
+			acctAutoSet[acct] = struct{}{}
+		}
+	}
 	logSet := make(map[string]struct{}, len(req.LogRunIDs))
 	for _, id := range req.LogRunIDs {
 		if id = strings.TrimSpace(id); id != "" {
 			logSet[id] = struct{}{}
 		}
 	}
+	var pendingLogAfter map[string]int64
+	if len(req.LogAfterSeq) > 0 && len(logSet) > 0 {
+		for rawID, seq := range req.LogAfterSeq {
+			id := strings.TrimSpace(rawID)
+			if id == "" || seq < 0 {
+				continue
+			}
+			if _, ok := logSet[id]; !ok {
+				continue
+			}
+			if pendingLogAfter == nil {
+				pendingLogAfter = make(map[string]int64, len(req.LogAfterSeq))
+			}
+			pendingLogAfter[id] = seq
+		}
+	}
+
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(logSet) > 0 {
+		distinctLogs := make(map[string]struct{}, MaxEventsSocketLogRunIDs+len(logSet))
+		for _, existing := range h.subs {
+			for id := range existing.logRunIDs {
+				distinctLogs[id] = struct{}{}
+			}
+		}
+		for id := range logSet {
+			distinctLogs[id] = struct{}{}
+		}
+		if len(distinctLogs) > MaxEventsSocketLogRunIDs {
+			return nil, LocalEventErrorLogCapacityExceeded
+		}
+	}
+
 	h.nextID++
 	sub := &localEventSubscriber{
 		id:                 h.nextID,
@@ -463,7 +582,9 @@ func (h *eventRelayHub) add(req LocalEventSubscribeRequest) *localEventSubscribe
 		automationRunIDs:   runSet,
 		sliceRefs:          sliceSet,
 		accountRunners:     acctSet,
+		accountAutomations: acctAutoSet,
 		logRunIDs:          logSet,
+		pendingLogAfterSeq: pendingLogAfter,
 		pendingSinceCursor: strings.TrimSpace(req.SinceCursor),
 		includeInbox:       req.IncludeInbox,
 		includeSnapshot:    req.IncludeSnapshot,
@@ -471,8 +592,34 @@ func (h *eventRelayHub) add(req LocalEventSubscribeRequest) *localEventSubscribe
 		done:               make(chan struct{}),
 	}
 	h.subs[sub.id] = sub
-	h.mu.Unlock()
-	return sub
+	return sub, ""
+}
+
+func (h *eventRelayHub) pruneLogStateLocked() {
+	if len(h.subs) == 0 {
+		clear(h.lastLogSeq)
+		clear(h.lastLogSource)
+		return
+	}
+	if len(h.lastLogSeq) == 0 && len(h.lastLogSource) == 0 {
+		return
+	}
+	activeLogs := make(map[string]struct{}, MaxEventsSocketLogRunIDs)
+	for _, sub := range h.subs {
+		for id := range sub.logRunIDs {
+			activeLogs[id] = struct{}{}
+		}
+	}
+	for id := range h.lastLogSeq {
+		if _, ok := activeLogs[id]; !ok {
+			delete(h.lastLogSeq, id)
+		}
+	}
+	for id := range h.lastLogSource {
+		if _, ok := activeLogs[id]; !ok {
+			delete(h.lastLogSource, id)
+		}
+	}
 }
 
 func (h *eventRelayHub) remove(id int64) bool {
@@ -483,6 +630,7 @@ func (h *eventRelayHub) remove(id int64) bool {
 		if len(h.subs) == 0 {
 			h.lastCursor = ""
 		}
+		h.pruneLogStateLocked()
 	}
 	h.mu.Unlock()
 	if sub != nil {
@@ -500,6 +648,8 @@ func (h *eventRelayHub) disconnectAll() {
 	}
 	h.mu.Lock()
 	h.lastCursor = ""
+	clear(h.lastLogSeq)
+	clear(h.lastLogSource)
 	subs := make([]*localEventSubscriber, 0, len(h.subs))
 	for id, sub := range h.subs {
 		subs = append(subs, sub)
@@ -520,21 +670,37 @@ func (h *eventRelayHub) count() int {
 	return len(h.subs)
 }
 
+func (h *eventRelayHub) activeLogRunCount() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	distinct := make(map[string]struct{}, MaxEventsSocketLogRunIDs)
+	for _, sub := range h.subs {
+		for id := range sub.logRunIDs {
+			distinct[id] = struct{}{}
+		}
+	}
+	return len(distinct)
+}
+
 func (h *eventRelayHub) aggregate() *corev1.SubscribeEvents {
 	sub, _ := h.aggregateWithSync()
 	return sub
 }
 
-func (h *eventRelayHub) aggregateWithSync() (*corev1.SubscribeEvents, map[int64]string) {
+func (h *eventRelayHub) aggregateWithSync() (*corev1.SubscribeEvents, eventRelaySyncPending) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.subs) == 0 {
-		return &corev1.SubscribeEvents{}, nil
+		return &corev1.SubscribeEvents{}, eventRelaySyncPending{}
 	}
 	csSet := map[string]struct{}{}
 	runSet := map[string]struct{}{}
 	sliceSet := map[string]LocalSliceRef{}
 	acctSet := map[string]struct{}{}
+	acctAutoSet := map[string]struct{}{}
 	logSet := map[string]struct{}{}
 	includeInbox := false
 
@@ -545,8 +711,9 @@ func (h *eventRelayHub) aggregateWithSync() (*corev1.SubscribeEvents, map[int64]
 	}
 	sort.Slice(subIDs, func(i, j int) bool { return subIDs[i] < subIDs[j] })
 
-	var syncedPending map[int64]string
+	var pending eventRelaySyncPending
 	earliestPending := ""
+	minPendingLogSeq := map[string]int64{}
 	for _, id := range subIDs {
 		sub := h.subs[id]
 		for csID := range sub.changesetIDs {
@@ -561,17 +728,32 @@ func (h *eventRelayHub) aggregateWithSync() (*corev1.SubscribeEvents, map[int64]
 		for acct := range sub.accountRunners {
 			acctSet[acct] = struct{}{}
 		}
+		for acct := range sub.accountAutomations {
+			acctAutoSet[acct] = struct{}{}
+		}
 		for logID := range sub.logRunIDs {
 			logSet[logID] = struct{}{}
+		}
+		for logID, seq := range sub.pendingLogAfterSeq {
+			if pending.logAfterSeqs == nil {
+				pending.logAfterSeqs = make(map[int64]map[string]int64)
+			}
+			if pending.logAfterSeqs[sub.id] == nil {
+				pending.logAfterSeqs[sub.id] = make(map[string]int64)
+			}
+			pending.logAfterSeqs[sub.id][logID] = seq
+			if prev, ok := minPendingLogSeq[logID]; !ok || seq < prev {
+				minPendingLogSeq[logID] = seq
+			}
 		}
 		if sub.includeInbox {
 			includeInbox = true
 		}
 		if c := sub.pendingSinceCursor; c != "" {
-			if syncedPending == nil {
-				syncedPending = make(map[int64]string)
+			if pending.sinceCursors == nil {
+				pending.sinceCursors = make(map[int64]string)
 			}
-			syncedPending[sub.id] = c
+			pending.sinceCursors[sub.id] = c
 			if earliestPending == "" {
 				earliestPending = c
 			} else if cmp, ok := compareWatchCursors(c, earliestPending); ok {
@@ -631,41 +813,103 @@ func (h *eventRelayHub) aggregateWithSync() (*corev1.SubscribeEvents, map[int64]
 	}
 	sort.Strings(acctRunners)
 
+	acctAutos := make([]string, 0, len(acctAutoSet))
+	for acct := range acctAutoSet {
+		acctAutos = append(acctAutos, acct)
+	}
+	sort.Strings(acctAutos)
+
 	logRunIDs := make([]string, 0, len(logSet))
 	for id := range logSet {
 		logRunIDs = append(logRunIDs, id)
 	}
 	sort.Strings(logRunIDs)
 
+	var logAfterSeq map[string]int64
+	for _, logID := range logRunIDs {
+		lastSeq, hasLast := h.lastLogSeq[logID]
+		pendSeq, hasPending := minPendingLogSeq[logID]
+		var chosen int64
+		hasChosen := false
+		switch {
+		case hasPending && hasLast:
+			chosen = lastSeq
+			if pendSeq < chosen {
+				chosen = pendSeq
+				if pending.rewoundLogs == nil {
+					pending.rewoundLogs = make(map[string]int64)
+				}
+				pending.rewoundLogs[logID] = chosen
+			}
+			hasChosen = true
+		case hasPending:
+			chosen = pendSeq
+			if chosen > 0 {
+				if pending.rewoundLogs == nil {
+					pending.rewoundLogs = make(map[string]int64)
+				}
+				pending.rewoundLogs[logID] = chosen
+			}
+			hasChosen = true
+		case hasLast:
+			chosen = lastSeq
+			hasChosen = true
+		}
+		if hasChosen && chosen > 0 {
+			if logAfterSeq == nil {
+				logAfterSeq = make(map[string]int64, len(logRunIDs))
+			}
+			logAfterSeq[logID] = chosen
+		}
+	}
+
 	return &corev1.SubscribeEvents{
-		ChangesetIds:     csIDs,
-		AutomationRunIds: runIDs,
-		IncludeInbox:     includeInbox,
-		SliceRefs:        sliceRefs,
-		AccountRunners:   acctRunners,
-		LogRunIds:        logRunIDs,
-		SinceCursor:      sinceCursor,
-	}, syncedPending
+		ChangesetIds:       csIDs,
+		AutomationRunIds:   runIDs,
+		IncludeInbox:       includeInbox,
+		SliceRefs:          sliceRefs,
+		AccountRunners:     acctRunners,
+		AccountAutomations: acctAutos,
+		LogRunIds:          logRunIDs,
+		LogAfterSeq:        logAfterSeq,
+		SinceCursor:        sinceCursor,
+	}, pending
 }
 
-func (h *eventRelayHub) markSynced(syncedPending map[int64]string, sentCursor string) {
-	if len(syncedPending) == 0 && sentCursor == "" {
+func (h *eventRelayHub) markSynced(pending eventRelaySyncPending, sentCursor string) {
+	if len(pending.sinceCursors) == 0 && len(pending.logAfterSeqs) == 0 && len(pending.rewoundLogs) == 0 && sentCursor == "" {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for id, cursor := range syncedPending {
+	for id, cursor := range pending.sinceCursors {
 		if sub := h.subs[id]; sub != nil && sub.pendingSinceCursor == cursor {
 			sub.pendingSinceCursor = ""
 		}
 	}
-	if len(h.subs) > 0 && sentCursor != "" {
-		if h.lastCursor == "" {
-			h.lastCursor = sentCursor
-		} else if cmp, ok := compareWatchCursors(sentCursor, h.lastCursor); !ok || cmp < 0 {
-			// If this sync rewound the upstream stream to an older cursor for a
-			// newly attached subscriber, track that position until replay advances.
-			h.lastCursor = sentCursor
+	for id, perLog := range pending.logAfterSeqs {
+		if sub := h.subs[id]; sub != nil && len(sub.pendingLogAfterSeq) > 0 {
+			for logID, seq := range perLog {
+				if cur, ok := sub.pendingLogAfterSeq[logID]; ok && cur == seq {
+					delete(sub.pendingLogAfterSeq, logID)
+				}
+			}
+		}
+	}
+	if len(h.subs) > 0 {
+		for logID, seq := range pending.rewoundLogs {
+			if cur, ok := h.lastLogSeq[logID]; !ok || seq < cur {
+				h.lastLogSeq[logID] = seq
+			}
+		}
+		if sentCursor != "" {
+			if h.lastCursor == "" {
+				h.lastCursor = sentCursor
+			} else if cmp, ok := compareWatchCursors(sentCursor, h.lastCursor); !ok || cmp < 0 {
+				// If this sync rewound the upstream stream to an older cursor for a
+				// newly attached subscriber, track that position until replay advances.
+				h.lastCursor = sentCursor
+			}
 		}
 	}
 }
@@ -687,6 +931,28 @@ func (h *eventRelayHub) fanOut(ev *corev1.WatchEvent) int {
 	if ev.GetKind() != "heartbeat" && len(h.subs) > 0 {
 		if cursor := strings.TrimSpace(ev.GetCursor()); cursor != "" {
 			h.lastCursor = cursor
+		}
+		if ev.GetKind() == "run.log" {
+			logID := strings.TrimSpace(ev.GetRunId())
+			if logID == "" {
+				logID = strings.TrimSpace(ev.GetEntityId())
+			}
+			if logID != "" {
+				src := hubLogSourceKey{
+					sourceRunID:   strings.TrimSpace(ev.GetLogSourceRunId()),
+					sourceKind:    strings.TrimSpace(ev.GetLogSourceKind()),
+					sourceAttempt: ev.GetLogSourceAttempt(),
+				}
+				if src != (hubLogSourceKey{}) {
+					if prev, hadPrev := h.lastLogSource[logID]; hadPrev && prev != src {
+						h.lastLogSeq[logID] = 0
+					}
+					h.lastLogSource[logID] = src
+				}
+				if off := ev.GetLogOffset(); off > h.lastLogSeq[logID] {
+					h.lastLogSeq[logID] = off
+				}
+			}
 		}
 	}
 	subs := make([]*localEventSubscriber, 0, len(h.subs))
@@ -720,6 +986,7 @@ func (h *eventRelayHub) fanOut(ev *corev1.WatchEvent) int {
 	if len(h.subs) == 0 {
 		h.lastCursor = ""
 	}
+	h.pruneLogStateLocked()
 	h.mu.Unlock()
 	for _, sub := range evicted {
 		sub.closeDone()
@@ -826,14 +1093,17 @@ func (d *Daemon) startEventsSocketServer(ctx context.Context) func() {
 	}
 }
 
-func (d *Daemon) tryAttachSubscriber(req LocalEventSubscribeRequest) (*localEventSubscriber, string, <-chan struct{}, bool) {
+func (d *Daemon) tryAttachSubscriber(req LocalEventSubscribeRequest) (*localEventSubscriber, string, <-chan struct{}, string, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.SendQueue == nil || d.Detaching.Load() {
-		return nil, "", d.connectedCh, false
+		return nil, "", d.connectedCh, "runner_not_connected", false
 	}
-	sub := d.eventRelay.add(req)
-	return sub, d.DaemonID, nil, true
+	sub, rejectErr := d.eventRelay.tryAdd(req)
+	if rejectErr != "" {
+		return nil, "", nil, rejectErr, false
+	}
+	return sub, d.DaemonID, nil, "", true
 }
 
 func (d *Daemon) serveLocalEventConn(ctx context.Context, conn net.Conn) {
@@ -888,25 +1158,26 @@ func (d *Daemon) serveLocalEventConn(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	sub, daemonID, waitCh, ok := d.tryAttachSubscriber(req)
-	if !ok {
+	sub, daemonID, waitCh, rejectErr, ok := d.tryAttachSubscriber(req)
+	if !ok && waitCh != nil {
 		// If the runner is detached in Standby, wake it and wait briefly for it to reconnect.
 		d.WakeStandby()
-		if waitCh != nil {
-			timer := time.NewTimer(eventsSocketWakeWait)
-			select {
-			case <-waitCh:
-				timer.Stop()
-				sub, daemonID, _, ok = d.tryAttachSubscriber(req)
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			}
+		timer := time.NewTimer(eventsSocketWakeWait)
+		select {
+		case <-waitCh:
+			timer.Stop()
+			sub, daemonID, _, rejectErr, ok = d.tryAttachSubscriber(req)
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return
 		}
 	}
 	if !ok {
-		writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: "runner_not_connected"})
+		if rejectErr == "" {
+			rejectErr = "runner_not_connected"
+		}
+		writeLocalHandshake(conn, LocalEventHandshakeResponse{OK: false, Error: rejectErr})
 		return
 	}
 
@@ -958,8 +1229,8 @@ func (d *Daemon) serveLocalEventConn(ctx context.Context, conn net.Conn) {
 	}()
 
 	var keepaliveC <-chan time.Time
-	if eventsSocketKeepaliveInterval > 0 {
-		ticker := time.NewTicker(eventsSocketKeepaliveInterval)
+	if ka := getEventsSocketKeepaliveInterval(); ka > 0 {
+		ticker := time.NewTicker(ka)
 		defer ticker.Stop()
 		keepaliveC = ticker.C
 	}
@@ -1043,6 +1314,9 @@ func DialEventsSocket(ctx context.Context, socketPath, serverAddr, token string,
 	var hs LocalEventHandshakeResponse
 	if err := json.Unmarshal(respLine, &hs); err != nil || !hs.OK {
 		_ = conn.Close()
+		if hs.Error == LocalEventErrorLogCapacityExceeded {
+			return nil, nil, ErrEventsSocketLogCapacityExceeded
+		}
 		msg := hs.Error
 		if msg == "" {
 			msg = "handshake rejected"
@@ -1066,8 +1340,8 @@ func DialEventsSocket(ctx context.Context, socketPath, serverAddr, token string,
 		defer close(events)
 		defer closeFn()
 		for {
-			if eventsSocketReadTimeout > 0 {
-				_ = conn.SetReadDeadline(time.Now().Add(eventsSocketReadTimeout))
+			if rt := getEventsSocketReadTimeout(); rt > 0 {
+				_ = conn.SetReadDeadline(time.Now().Add(rt))
 			}
 			line, rerr := readBoundedLine(reader, eventsSocketMaxEventBytes)
 			if rerr != nil {

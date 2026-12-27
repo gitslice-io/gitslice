@@ -168,6 +168,7 @@ type rerunStubSession struct {
 func (s *rerunStubSession) Ctx() context.Context                        { return s.ctx }
 func (s *rerunStubSession) AuthCtx(ctx context.Context) context.Context { return ctx }
 func (s *rerunStubSession) Conn() *grpc.ClientConn                      { return s.conn }
+func (s *rerunStubSession) Config() workspace.UserConfig                { return workspace.UserConfig{} }
 func (s *rerunStubSession) Changeset() corev1.ChangesetServiceClient {
 	return corev1.NewChangesetServiceClient(s.conn)
 }

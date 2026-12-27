@@ -81,10 +81,82 @@ func localSliceRefs(refs []*corev1.SliceRef) []runnerd.LocalSliceRef {
 	return out
 }
 
+type logSourceIdentity struct {
+	sourceRunID   string
+	sourceKind    string
+	sourceAttempt int32
+}
+
+type logCursorTracker struct {
+	seq    map[string]int64
+	source map[string]logSourceIdentity
+}
+
+func newLogCursorTracker(initial map[string]int64) *logCursorTracker {
+	t := &logCursorTracker{
+		seq:    make(map[string]int64, len(initial)),
+		source: make(map[string]logSourceIdentity),
+	}
+	for rawID, seq := range initial {
+		id := strings.TrimSpace(rawID)
+		if id == "" || seq <= 0 {
+			continue
+		}
+		t.seq[id] = seq
+	}
+	return t
+}
+
+func (t *logCursorTracker) observe(ev *corev1.WatchEvent) {
+	if t == nil || ev == nil || ev.GetKind() != "run.log" {
+		return
+	}
+	runID := strings.TrimSpace(ev.GetRunId())
+	if runID == "" {
+		runID = strings.TrimSpace(ev.GetEntityId())
+	}
+	if runID == "" {
+		return
+	}
+	src := logSourceIdentity{
+		sourceRunID:   strings.TrimSpace(ev.GetLogSourceRunId()),
+		sourceKind:    strings.TrimSpace(ev.GetLogSourceKind()),
+		sourceAttempt: ev.GetLogSourceAttempt(),
+	}
+	if src != (logSourceIdentity{}) {
+		if prev, hadPrev := t.source[runID]; hadPrev && prev != src {
+			// Authoritative log source or attempt changed (e.g. linked check retry);
+			// reset the per-run sequence high-water mark cleanly.
+			delete(t.seq, runID)
+		}
+		t.source[runID] = src
+	}
+	if off := ev.GetLogOffset(); off > 0 && off > t.seq[runID] {
+		t.seq[runID] = off
+	}
+}
+
+func (t *logCursorTracker) snapshot() map[string]int64 {
+	if t == nil || len(t.seq) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(t.seq))
+	for id, seq := range t.seq {
+		if seq > 0 {
+			out[id] = seq
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // OpenPushEventStream opens a resilient push event stream for req. Unless
 // direct is true, it first tries multiplexing through a local running runner's
 // Unix domain socket (reusing its RunnerService.Connect stream) and falls back
-// transparently to NotificationService.WatchEvents with automatic reconnects.
+// transparently to NotificationService.WatchEvents with automatic reconnects
+// (including when the local runner rejects an overflowing log subscription).
 func OpenPushEventStream(
 	ctx context.Context,
 	conn *grpc.ClientConn,
@@ -101,6 +173,7 @@ func OpenPushEventStream(
 		defer close(errCh)
 
 		lastCursor := strings.TrimSpace(req.GetSinceCursor())
+		logCursors := newLogCursorTracker(req.GetLogAfterSeq())
 		localUsed := false
 
 		// 1. Try local runner socket reuse when permitted.
@@ -108,14 +181,16 @@ func OpenPushEventStream(
 			sockPath := runnerd.ResolveEventsSocketPath("", homeDir, os.Getenv)
 			if sockPath != "" && strings.TrimSpace(token) != "" {
 				localCh, closeLocal, derr := runnerd.DialEventsSocket(ctx, sockPath, serverAddr, token, runnerd.LocalEventSubscribeRequest{
-					ChangesetIDs:     append([]string(nil), req.GetChangesetIds()...),
-					AutomationRunIDs: append([]string(nil), req.GetAutomationRunIds()...),
-					SliceRefs:        localSliceRefs(req.GetSliceRefs()),
-					AccountRunners:   append([]string(nil), req.GetAccountRunners()...),
-					LogRunIDs:        append([]string(nil), req.GetLogRunIds()...),
-					SinceCursor:      lastCursor,
-					IncludeInbox:     req.GetIncludeInbox(),
-					IncludeSnapshot:  req.GetIncludeSnapshot(),
+					ChangesetIDs:       append([]string(nil), req.GetChangesetIds()...),
+					AutomationRunIDs:   append([]string(nil), req.GetAutomationRunIds()...),
+					SliceRefs:          localSliceRefs(req.GetSliceRefs()),
+					AccountRunners:     append([]string(nil), req.GetAccountRunners()...),
+					AccountAutomations: append([]string(nil), req.GetAccountAutomations()...),
+					LogRunIDs:          append([]string(nil), req.GetLogRunIds()...),
+					LogAfterSeq:        logCursors.snapshot(),
+					SinceCursor:        lastCursor,
+					IncludeInbox:       req.GetIncludeInbox(),
+					IncludeSnapshot:    req.GetIncludeSnapshot(),
 				})
 				if derr == nil {
 					localUsed = true
@@ -126,6 +201,7 @@ func OpenPushEventStream(
 						if cursor := strings.TrimSpace(ev.GetCursor()); cursor != "" {
 							lastCursor = cursor
 						}
+						logCursors.observe(ev)
 						select {
 						case ch <- ev:
 						case <-ctx.Done():
@@ -138,7 +214,10 @@ func OpenPushEventStream(
 						return
 					}
 					// Runner disconnected mid-watch; seamlessly fall through to direct WatchEvents
-					// carrying forward lastCursor so no events are missed.
+					// carrying forward lastCursor and per-run log_after_seq so no events are missed.
+				} else if errors.Is(derr, runnerd.ErrEventsSocketLogCapacityExceeded) {
+					// Local runner shared watch session is at its 8-log admission cap;
+					// transparently fall through to a direct WatchEvents gRPC stream.
 				}
 			}
 		}
@@ -147,16 +226,18 @@ func OpenPushEventStream(
 		client := corev1.NewNotificationServiceClient(conn)
 		backoff := time.Second
 		reconnectReq := &corev1.WatchEventsRequest{
-			ChangesetIds:     append([]string(nil), req.GetChangesetIds()...),
-			AutomationRunIds: append([]string(nil), req.GetAutomationRunIds()...),
-			SliceRefs:        cloneSliceRefs(req.GetSliceRefs()),
-			AccountRunners:   append([]string(nil), req.GetAccountRunners()...),
-			LogRunIds:        append([]string(nil), req.GetLogRunIds()...),
-			SinceCursor:      lastCursor,
-			IncludeInbox:     req.GetIncludeInbox(),
-			IncludeSnapshot:  req.GetIncludeSnapshot(),
+			ChangesetIds:       append([]string(nil), req.GetChangesetIds()...),
+			AutomationRunIds:   append([]string(nil), req.GetAutomationRunIds()...),
+			SliceRefs:          cloneSliceRefs(req.GetSliceRefs()),
+			AccountRunners:     append([]string(nil), req.GetAccountRunners()...),
+			AccountAutomations: append([]string(nil), req.GetAccountAutomations()...),
+			LogRunIds:          append([]string(nil), req.GetLogRunIds()...),
+			LogAfterSeq:        logCursors.snapshot(),
+			SinceCursor:        lastCursor,
+			IncludeInbox:       req.GetIncludeInbox(),
+			IncludeSnapshot:    req.GetIncludeSnapshot(),
 		}
-		if localUsed && lastCursor == "" && (len(reconnectReq.ChangesetIds) > 0 || len(reconnectReq.AutomationRunIds) > 0) {
+		if localUsed && lastCursor == "" && (len(reconnectReq.ChangesetIds) > 0 || len(reconnectReq.AutomationRunIds) > 0 || len(reconnectReq.AccountAutomations) > 0) {
 			reconnectReq.IncludeSnapshot = true
 		}
 		for {
@@ -164,6 +245,7 @@ func OpenPushEventStream(
 				return
 			}
 			reconnectReq.SinceCursor = lastCursor
+			reconnectReq.LogAfterSeq = logCursors.snapshot()
 			baseCtx := ctx
 			if authCtx != nil {
 				baseCtx = authCtx(ctx)
@@ -202,6 +284,7 @@ func OpenPushEventStream(
 				if cursor := strings.TrimSpace(ev.GetCursor()); cursor != "" {
 					lastCursor = cursor
 				}
+				logCursors.observe(ev)
 				select {
 				case ch <- ev:
 				case <-ctx.Done():
@@ -218,10 +301,12 @@ func OpenPushEventStream(
 				errCh <- recvErr
 				return
 			}
-			// On reconnect, carry forward lastCursor and request a snapshot for
-			// changeset/run watches so transitions during the drop are never missed.
+			// On reconnect, carry forward lastCursor and per-run log_after_seq,
+			// and request a snapshot for changeset/run/account-automation watches
+			// so transitions during the drop are never missed.
 			reconnectReq.SinceCursor = lastCursor
-			if len(reconnectReq.ChangesetIds) > 0 || len(reconnectReq.AutomationRunIds) > 0 {
+			reconnectReq.LogAfterSeq = logCursors.snapshot()
+			if len(reconnectReq.ChangesetIds) > 0 || len(reconnectReq.AutomationRunIds) > 0 || len(reconnectReq.AccountAutomations) > 0 {
 				reconnectReq.IncludeSnapshot = true
 			}
 			wait := backoff

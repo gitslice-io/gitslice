@@ -25,15 +25,29 @@ func checkRunFailureError(run *corev1.CheckRun) error {
 	if sum := strings.TrimSpace(run.GetSummary()); sum != "" {
 		msg += ": " + oneLineSummary(sum)
 	}
-	return clibase.UserError("check_failed", msg, "")
+	hint := ""
+	if webURL := runWebURL(run.GetId()); webURL != "" {
+		hint = "view: " + webURL
+	}
+	return clibase.UserError("check_failed", msg, hint)
 }
 
 func runCheckLogs(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, changeset, target string, follow bool, filter LogFilterOptions) error {
+	return runCheckLogsWithOptions(app, deps, ctx, opts, changeset, target, follow, 0, false, filter)
+}
+
+func runCheckLogsWithOptions(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, changeset, target string, follow bool, timeout time.Duration, jsonl bool, filter LogFilterOptions) error {
 	re, err := filter.Validate()
 	if err != nil {
 		return err
 	}
-	return app.WithSession(ctx, func(s clibase.Session) error {
+	runCtx := ctx
+	var cancel context.CancelFunc
+	if follow && timeout > 0 {
+		runCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	err = app.WithSession(runCtx, func(s clibase.Session) error {
 		run, err := resolveCheckRun(app, deps, s, changeset, target)
 		if err != nil {
 			return err
@@ -46,8 +60,44 @@ func runCheckLogs(app clibase.App, deps Deps, ctx context.Context, opts clibase.
 				run = latest
 			}
 		}
+		if jsonl {
+			if err := streamCheckRunLogWithCallback(deps, runCtx, s.Conn(), s.Config(), run, follow, func(l *corev1.CheckRunLog) error {
+				streamName := strings.TrimSpace(l.GetStream())
+				if streamName == "" {
+					streamName = "stdout"
+				}
+				emitFollowJSONL(app, FollowJSONLEvent{
+					Type:          "log",
+					Timestamp:     l.GetCreatedAt(),
+					RunID:         run.GetId(),
+					Seq:           l.GetSeq(),
+					Stream:        streamName,
+					Chunk:         l.GetChunk(),
+					SourceRunID:   run.GetId(),
+					SourceKind:    "check",
+					SourceAttempt: run.GetAttempt(),
+				})
+				return nil
+			}); err != nil {
+				return err
+			}
+			refreshFinalRun()
+			emitFollowJSONL(app, FollowJSONLEvent{
+				Type:       "summary",
+				RunID:      run.GetId(),
+				Automation: run.GetCheckName(),
+				Status:     run.GetStatus(),
+				WebURL:     runWebURL(run.GetId()),
+				Error:      run.GetSummary(),
+				DurationMs: run.GetDurationMs(),
+			})
+			if follow && isFailedCheckStatus(run.GetStatus()) {
+				return checkRunFailureError(run)
+			}
+			return nil
+		}
 		if filter.Active() || opts.JSONOutput() {
-			raw, err := checkRunLog(deps, ctx, s.Conn(), s.Config(), run, follow)
+			raw, err := checkRunLog(deps, runCtx, s.Conn(), s.Config(), run, follow)
 			if err != nil {
 				return err
 			}
@@ -92,7 +142,7 @@ func runCheckLogs(app clibase.App, deps Deps, ctx context.Context, opts clibase.
 			}
 			outWriter = io.Discard
 		}
-		if err := streamCheckRunLog(deps, ctx, s.Conn(), s.Config(), run, follow, outWriter); err != nil {
+		if err := streamCheckRunLog(deps, runCtx, s.Conn(), s.Config(), run, follow, outWriter); err != nil {
 			return err
 		}
 		refreshFinalRun()
@@ -101,6 +151,10 @@ func runCheckLogs(app clibase.App, deps Deps, ctx context.Context, opts clibase.
 		}
 		return nil
 	})
+	if err != nil && follow && timeout > 0 && errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		return clibase.UserError("timeout", fmt.Sprintf("timed out after %s waiting for check run %s", timeout, strings.TrimSpace(target)), "")
+	}
+	return err
 }
 
 // checkRunLog reads a run's whole log (until it ends when follow is set).
@@ -116,6 +170,13 @@ func checkRunLog(deps Deps, ctx context.Context, conn *grpc.ClientConn, cfg work
 // (nothing new for a second). When follow is set, transient stream drops
 // transparently reconnect from the last received sequence number.
 func streamCheckRunLog(deps Deps, ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, run *corev1.CheckRun, follow bool, w io.Writer) error {
+	return streamCheckRunLogWithCallback(deps, ctx, conn, cfg, run, follow, func(l *corev1.CheckRunLog) error {
+		_, err := io.WriteString(w, l.GetChunk())
+		return err
+	})
+}
+
+func streamCheckRunLogWithCallback(deps Deps, ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, run *corev1.CheckRun, follow bool, onLog func(*corev1.CheckRunLog) error) error {
 	client := corev1.NewCheckServiceClient(conn)
 	terminal := model.IsTerminalCheckRunStatus(run.GetStatus())
 	var lastSeq int64
@@ -210,7 +271,7 @@ func streamCheckRunLog(deps Deps, ctx context.Context, conn *grpc.ClientConn, cf
 			if seq := res.log.GetSeq(); seq > lastSeq {
 				lastSeq = seq
 			}
-			if _, err := io.WriteString(w, res.log.GetChunk()); err != nil {
+			if err := onLog(res.log); err != nil {
 				if idleTimer != nil {
 					idleTimer.Stop()
 				}

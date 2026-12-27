@@ -444,38 +444,50 @@ type RunMetricsOutput struct {
 	Runtime     string `json:"runtime,omitempty"`
 }
 
+type AutomationPipelineStepOutput struct {
+	Index      int32  `json:"index"`
+	ID         string `json:"id,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Condition  string `json:"condition,omitempty"`
+	Status     string `json:"status"`
+	ChildRunID string `json:"child_run_id,omitempty"`
+	SkipReason string `json:"skip_reason,omitempty"`
+	Action     string `json:"action,omitempty"`
+}
+
 type AutomationRunOutput struct {
-	ID               string                `json:"id"`
-	Automation       string                `json:"automation"`
-	Status           string                `json:"status"`
-	Event            string                `json:"event"`
-	EventID          string                `json:"event_id"`
-	Action           string                `json:"action"`
-	TriggeredBy      string                `json:"triggered_by,omitempty"`
-	TriggeredByKind  string                `json:"triggered_by_kind,omitempty"`
-	Inputs           map[string]string     `json:"inputs,omitempty"`
-	Outputs          map[string]string     `json:"outputs,omitempty"`
-	Changeset        string                `json:"changeset,omitempty"`
-	Attempt          int32                 `json:"attempt"`
-	MaxAttempts      int32                 `json:"max_attempts"`
-	Error            string                `json:"error,omitempty"`
-	QueueReason      string                `json:"queue_reason,omitempty"`
-	CreatedAt        string                `json:"created_at"`
-	StartedAt        string                `json:"started_at,omitempty"`
-	FinishedAt       string                `json:"finished_at,omitempty"`
-	Duration         string                `json:"duration,omitempty"`
-	DurationMs       int64                 `json:"duration_ms,omitempty"`
-	QueueMs          int64                 `json:"queue_ms,omitempty"`
-	Metrics          *RunMetricsOutput     `json:"metrics,omitempty"`
-	Definition       string                `json:"definition_commit,omitempty"`
-	DetailsURL       string                `json:"details_url,omitempty"`
-	WebURL           string                `json:"web_url,omitempty"`
-	TemplateID       string                `json:"template_id,omitempty"`
-	TemplateCommitID string                `json:"template_commit_id,omitempty"`
-	ParentRunID      string                `json:"parent_run_id,omitempty"`
-	StepIndex        int32                 `json:"step_index,omitempty"`
-	StepID           string                `json:"step_id,omitempty"`
-	Steps            []AutomationRunOutput `json:"steps,omitempty"`
+	ID               string                         `json:"id"`
+	Automation       string                         `json:"automation"`
+	Status           string                         `json:"status"`
+	Event            string                         `json:"event"`
+	EventID          string                         `json:"event_id"`
+	Action           string                         `json:"action"`
+	TriggeredBy      string                         `json:"triggered_by,omitempty"`
+	TriggeredByKind  string                         `json:"triggered_by_kind,omitempty"`
+	Inputs           map[string]string              `json:"inputs,omitempty"`
+	Outputs          map[string]string              `json:"outputs,omitempty"`
+	Changeset        string                         `json:"changeset,omitempty"`
+	Attempt          int32                          `json:"attempt"`
+	MaxAttempts      int32                          `json:"max_attempts"`
+	Error            string                         `json:"error,omitempty"`
+	QueueReason      string                         `json:"queue_reason,omitempty"`
+	CreatedAt        string                         `json:"created_at"`
+	StartedAt        string                         `json:"started_at,omitempty"`
+	FinishedAt       string                         `json:"finished_at,omitempty"`
+	Duration         string                         `json:"duration,omitempty"`
+	DurationMs       int64                          `json:"duration_ms,omitempty"`
+	QueueMs          int64                          `json:"queue_ms,omitempty"`
+	Metrics          *RunMetricsOutput              `json:"metrics,omitempty"`
+	Definition       string                         `json:"definition_commit,omitempty"`
+	DetailsURL       string                         `json:"details_url,omitempty"`
+	WebURL           string                         `json:"web_url,omitempty"`
+	TemplateID       string                         `json:"template_id,omitempty"`
+	TemplateCommitID string                         `json:"template_commit_id,omitempty"`
+	ParentRunID      string                         `json:"parent_run_id,omitempty"`
+	StepIndex        int32                          `json:"step_index,omitempty"`
+	StepID           string                         `json:"step_id,omitempty"`
+	Steps            []AutomationRunOutput          `json:"steps,omitempty"`
+	PipelineSteps    []AutomationPipelineStepOutput `json:"pipeline_steps,omitempty"`
 }
 
 func formatCompactDuration(d time.Duration) string {
@@ -598,7 +610,7 @@ func formatRunMetricsSummary(m *RunMetricsOutput) string {
 
 func automationRunToOutput(run *corev1.AutomationRun) AutomationRunOutput {
 	durStr, durMs := computeRunDuration(run.StartedAt, run.CreatedAt, run.FinishedAt, run.Status, time.Now().UTC())
-	return AutomationRunOutput{
+	out := AutomationRunOutput{
 		ID: run.Id, Automation: run.AutomationId, Status: run.Status, Event: run.EventKind, EventID: run.EventId, Action: run.Action,
 		TriggeredBy: run.TriggeredBy, TriggeredByKind: run.TriggeredByKind, Inputs: run.Inputs, Outputs: run.Outputs,
 		Changeset: model.ShortChangesetID(run.ChangesetId), Attempt: run.Attempt, MaxAttempts: run.MaxAttempts,
@@ -608,6 +620,25 @@ func automationRunToOutput(run *corev1.AutomationRun) AutomationRunOutput {
 		DetailsURL: run.DetailsUrl, WebURL: runWebURL(run.GetId()), TemplateID: run.TemplateId, TemplateCommitID: run.TemplateCommitId,
 		ParentRunID: run.ParentRunId, StepIndex: run.StepIndex, StepID: run.StepId,
 	}
+	if len(run.GetPipelineSteps()) > 0 {
+		out.PipelineSteps = make([]AutomationPipelineStepOutput, 0, len(run.GetPipelineSteps()))
+		for _, ps := range run.GetPipelineSteps() {
+			if ps == nil {
+				continue
+			}
+			out.PipelineSteps = append(out.PipelineSteps, AutomationPipelineStepOutput{
+				Index:      ps.GetIndex(),
+				ID:         ps.GetId(),
+				Name:       ps.GetName(),
+				Condition:  ps.GetCondition(),
+				Status:     ps.GetStatus(),
+				ChildRunID: ps.GetChildRunId(),
+				SkipReason: ps.GetSkipReason(),
+				Action:     ps.GetAction(),
+			})
+		}
+	}
+	return out
 }
 
 type CheckRunDetailOutput struct {

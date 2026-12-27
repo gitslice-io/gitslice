@@ -195,7 +195,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 				}
 				runsWatch = true
 			}
-			return runRuns(app, cmd.Context(), *opts, runsAccount, runsAuto, runsChangeset, runsEvent, runsFolder, runsStatus, runsLimit, runsWatch, timeout)
+			return runRunsWithDeps(app, deps, cmd.Context(), *opts, runsAccount, runsAuto, runsChangeset, runsEvent, runsFolder, runsStatus, runsLimit, runsWatch, timeout)
 		},
 	}
 	runsCmd.Flags().StringVar(&runsChangeset, "changeset", "", "runs about this changeset")
@@ -205,7 +205,7 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 	runsCmd.Flags().StringVar(&runsStatus, "status", "", "filter runs by status (queued, running, waiting, succeeded, failed, errored, canceled, timed_out)")
 	runsCmd.Flags().StringVar(&runsAccount, "account", "", "the account (default: the workspace's account, else your active account)")
 	runsCmd.Flags().IntVar(&runsLimit, "limit", 20, "how many runs")
-	runsCmd.Flags().BoolVarP(&runsWatch, "watch", "w", false, "poll until all matching runs finish and exit non-zero if any fail")
+	runsCmd.Flags().BoolVarP(&runsWatch, "watch", "w", false, "watch via live push events until all matching runs finish and exit non-zero if any fail")
 	runsCmd.Flags().StringVar(&runsTimeout, "timeout", "15m", "with --watch, maximum time to wait for runs to finish (implies --watch)")
 
 	showCmd := &cobra.Command{
@@ -217,14 +217,24 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 		},
 	}
 
-	var logsFollow, logsFailures bool
+	var logsFollow, logsFailures, logsJSONL bool
 	var logsChangeset, logsEvent, logsGrep string
 	var logsTail, logsContext int
+	var logsTimeout time.Duration
 	logsCmd := &cobra.Command{
 		Use:   "logs [changeset] <run-id|automation>",
 		Short: "Print an automation or check run's log (by run id, or by changeset and automation name)",
-		Args:  clibase.RangeArgs(0, 2, "gs auto logs <run-id> [--follow] [--tail n] [--failures] [--grep pattern] [--context n] | gs auto logs --changeset <id> [automation] [--event push] [--follow]"),
+		Args:  clibase.RangeArgs(0, 2, "gs auto logs <run-id> [--follow] [--timeout 15m] [--jsonl] [--tail n] [--failures] [--grep pattern] [--context n] | gs auto logs --changeset <id> [automation] [--event push] [--follow]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if logsTimeout < 0 {
+				return clibase.UserError("invalid_args", "--timeout must be zero or positive", "Pass a duration such as --timeout 15m or --timeout 0.")
+			}
+			if logsTimeout > 0 && !logsFollow {
+				return clibase.UserError("invalid_args", "--timeout requires --follow", "Pass --follow (-f) with --timeout to wait for the run to finish.")
+			}
+			if logsJSONL && opts.JSONOutput() {
+				return clibase.UserError("invalid_args", "cannot combine --json and --jsonl", "Use --json for one complete final JSON document, or --jsonl for streaming newline-delimited JSON events.")
+			}
 			cs, target, err := resolveAutomationLogsArgs(logsChangeset, args)
 			if err != nil {
 				return err
@@ -236,14 +246,24 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 				Failures:    logsFailures,
 			}
 			if strings.HasPrefix(target, "run_") {
-				return runCheckLogs(app, deps, cmd.Context(), *opts, cs, target, logsFollow, filter)
+				return runCheckLogsWithOptions(app, deps, cmd.Context(), *opts, cs, target, logsFollow, logsTimeout, logsJSONL, filter)
 			}
-			return runLogsFiltered(app, deps, cmd.Context(), *opts, cs, target, logsEvent, logsFollow, filter)
+			return runLogsWithOptions(app, deps, cmd.Context(), *opts, logsCommandOptions{
+				Changeset: cs,
+				Target:    target,
+				EventKind: logsEvent,
+				Follow:    logsFollow,
+				Timeout:   logsTimeout,
+				JSONL:     logsJSONL,
+				Filter:    filter,
+			})
 		},
 	}
 	logsCmd.Flags().StringVar(&logsChangeset, "changeset", "", "resolve the automation run belonging to this changeset")
 	logsCmd.Flags().StringVar(&logsEvent, "event", "", "with --changeset, filter by event kind (e.g. push)")
-	logsCmd.Flags().BoolVarP(&logsFollow, "follow", "f", false, "stream logs until the run finishes")
+	logsCmd.Flags().BoolVarP(&logsFollow, "follow", "f", false, "stream logs via live push events until the run finishes")
+	logsCmd.Flags().DurationVar(&logsTimeout, "timeout", 0, "with --follow, maximum time to wait for the run to finish (0 = no timeout)")
+	logsCmd.Flags().BoolVar(&logsJSONL, "jsonl", false, "stream structured newline-delimited JSON events (one JSON object per line)")
 	logsCmd.Flags().IntVar(&logsTail, "tail", 0, "print only the last n lines")
 	logsCmd.Flags().BoolVar(&logsFailures, "failures", false, "extract failing test and error excerpts while omitting INFO/DEBUG noise")
 	logsCmd.Flags().StringVar(&logsGrep, "grep", "", "print only lines matching this regular expression")
@@ -251,7 +271,8 @@ func NewCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comman
 
 	var runAccount, runRef, runChangeset string
 	var runInputs []string
-	var runYes, runFollow, runLocal bool
+	var runYes, runFollow, runLocal, runJSONL bool
+	var runTimeout time.Duration
 	var runFromChangeset string
 	var runSecrets, runCallbacks []string
 	runCmd := &cobra.Command{
@@ -266,8 +287,17 @@ Before an automation lands, try it in one of two ways:
   --local                run a worker automation's script here with node, from
                          the workspace's files, with a stand-in gs; secrets come
                          from --secret NAME=value and callbacks from --callback`,
-		Args: clibase.ExactArgs(1, "gs auto run <automation-id> [--account <account>] [--ref <ref>] [--changeset <id> | --from-changeset <id>] [-i key=value]... [--yes] [--follow] [--local [--secret NAME=value]... [--callback body.json]...]"),
+		Args: clibase.ExactArgs(1, "gs auto run <automation-id> [--account <account>] [--ref <ref>] [--changeset <id> | --from-changeset <id>] [-i key=value]... [--yes] [--follow [--timeout 15m] [--jsonl]] [--local [--secret NAME=value]... [--callback body.json]...]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if runTimeout < 0 {
+				return clibase.UserError("invalid_args", "--timeout must be zero or positive", "Pass a duration such as --timeout 15m or --timeout 0.")
+			}
+			if runTimeout > 0 && !runFollow {
+				return clibase.UserError("invalid_args", "--timeout requires --follow", "Pass --follow (-f) with --timeout to wait for the run to finish.")
+			}
+			if runJSONL && opts.JSONOutput() {
+				return clibase.UserError("invalid_args", "cannot combine --json and --jsonl", "Use --json for one complete final JSON document, or --jsonl for streaming newline-delimited JSON events.")
+			}
 			if runLocal {
 				if runFromChangeset != "" || runChangeset != "" || runRef != "" {
 					return clibase.UserError("invalid_argument", "--local runs the workspace's files; it takes no --ref, --changeset or --from-changeset", "")
@@ -285,7 +315,18 @@ Before an automation lands, try it in one of two ways:
 					return clibase.UserError("invalid_argument", "--from-changeset takes no --ref", "")
 				}
 			}
-			return runRun(app, cmd.Context(), *opts, runAccount, args[0], runRef, runChangeset, runFromChangeset, runInputs, runYes, runFollow)
+			return runRunWithOptions(app, deps, cmd.Context(), *opts, runCommandOptions{
+				Account:       runAccount,
+				TriggerID:     args[0],
+				Ref:           runRef,
+				Changeset:     runChangeset,
+				FromChangeset: runFromChangeset,
+				RawInputs:     runInputs,
+				Yes:           runYes,
+				Follow:        runFollow,
+				Timeout:       runTimeout,
+				JSONL:         runJSONL,
+			})
 		},
 	}
 	runCmd.Flags().StringVar(&runAccount, "account", "", "the account (default: the workspace's account, else your active account)")
@@ -293,7 +334,9 @@ Before an automation lands, try it in one of two ways:
 	runCmd.Flags().StringVar(&runChangeset, "changeset", "", "a changeset the run is about; its checks may be reported")
 	runCmd.Flags().StringArrayVarP(&runInputs, "input", "i", nil, "key=value passed as automation input (repeatable)")
 	runCmd.Flags().BoolVarP(&runYes, "yes", "y", false, "confirm manual.confirm prompt without asking")
-	runCmd.Flags().BoolVarP(&runFollow, "follow", "f", false, "stream logs until the run finishes and exit non-zero on failure")
+	runCmd.Flags().BoolVarP(&runFollow, "follow", "f", false, "stream logs via live push events until the run finishes and exit non-zero on failure")
+	runCmd.Flags().DurationVar(&runTimeout, "timeout", 0, "with --follow, maximum time to wait for the run to finish (0 = no timeout)")
+	runCmd.Flags().BoolVar(&runJSONL, "jsonl", false, "with --follow, stream structured newline-delimited JSON events (one JSON object per line)")
 	runCmd.Flags().StringVar(&runFromChangeset, "from-changeset", "", "run the automation as defined in this open changeset, before it lands")
 	runCmd.Flags().BoolVar(&runLocal, "local", false, "run a worker automation's script locally with node, from the workspace's files")
 	runCmd.Flags().StringArrayVar(&runSecrets, "secret", nil, "with --local: NAME=value for a secret the automation lists (repeatable)")

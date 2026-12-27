@@ -647,13 +647,11 @@ func TestEventsSocketKeepaliveAndStalledServerTimeout(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("unix socket fan-out is disabled on windows")
 	}
-	prevKeepalive := eventsSocketKeepaliveInterval
-	prevReadTimeout := eventsSocketReadTimeout
-	eventsSocketKeepaliveInterval = 30 * time.Millisecond
-	eventsSocketReadTimeout = 200 * time.Millisecond
+	prevKeepalive := eventsSocketKeepaliveIntervalNanos.Swap(int64(30 * time.Millisecond))
+	prevReadTimeout := eventsSocketReadTimeoutNanos.Swap(int64(200 * time.Millisecond))
 	t.Cleanup(func() {
-		eventsSocketKeepaliveInterval = prevKeepalive
-		eventsSocketReadTimeout = prevReadTimeout
+		eventsSocketKeepaliveIntervalNanos.Store(prevKeepalive)
+		eventsSocketReadTimeoutNanos.Store(prevReadTimeout)
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -742,5 +740,254 @@ func TestEventsSocketKeepaliveAndStalledServerTimeout(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected stalled local socket to close on read timeout")
+	}
+}
+
+func TestEventsSocketLogAfterSeqAccountAutomationsAndSourceMetadata(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket fan-out is disabled on windows")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sockDir, err := os.MkdirTemp("/tmp", "gs-ev-s3-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "ev.sock")
+
+	d := NewDaemon(ctx, HostCallbacks{
+		ServerAddr: "api.gitslice.io:443",
+		Token:      "tok_s3",
+	})
+	d.EventsSocket = sockPath
+	d.SetDaemonID("daemon_s3")
+	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.DaemonMessage, 32)}
+	d.SendQueue = NewSendQueue(ctx, sender, 32)
+	defer func() {
+		cancel()
+		_ = d.SendQueue.Wait()
+	}()
+	stop := d.startEventsSocketServer(ctx)
+	defer stop()
+
+	// 1. Subscribe with AccountAutomations + LogRunIDs + LogAfterSeq.
+	ev1, close1, err := DialEventsSocket(ctx, sockPath, "api.gitslice.io:443", "tok_s3", LocalEventSubscribeRequest{
+		AccountAutomations: []string{"Acme"},
+		LogRunIDs:          []string{"arun_1"},
+		LogAfterSeq:        map[string]int64{"arun_1": 15},
+	})
+	if err != nil {
+		t.Fatalf("DialEventsSocket(1): %v", err)
+	}
+	defer close1()
+
+	sub := (<-sender.sent).GetSubscribeEvents()
+	if sub == nil ||
+		len(sub.GetAccountAutomations()) != 1 || sub.GetAccountAutomations()[0] != "acme" ||
+		len(sub.GetLogRunIds()) != 1 || sub.GetLogRunIds()[0] != "arun_1" ||
+		sub.GetLogAfterSeq()["arun_1"] != 15 {
+		t.Fatalf("unexpected initial SubscribeEvents: %+v", sub)
+	}
+
+	// 2. Forward account.automations.updated (matching & non-matching) + run.log with full Stage 3 metadata.
+	d.HandleEventNotice(&corev1.WatchEvent{Kind: "account.automations.updated", Account: "other"})
+	d.HandleEventNotice(&corev1.WatchEvent{Kind: "account.automations.updated", Account: "ACME", RunId: "arun_new"})
+	d.HandleEventNotice(&corev1.WatchEvent{
+		Kind:             "run.log",
+		RunId:            "arun_1",
+		LogChunk:         "stderr line\n",
+		LogOffset:        22,
+		LogSourceRunId:   "run_chk_1",
+		LogSourceKind:    "check",
+		LogSourceAttempt: 1,
+		LogStream:        "stderr",
+	})
+
+	gotAcct := <-ev1
+	if gotAcct.GetKind() != "account.automations.updated" || gotAcct.GetRunId() != "arun_new" {
+		t.Fatalf("expected account.automations.updated for ACME, got %+v", gotAcct)
+	}
+	gotLog := <-ev1
+	if gotLog.GetKind() != "run.log" ||
+		gotLog.GetLogOffset() != 22 ||
+		gotLog.GetLogChunk() != "stderr line\n" ||
+		gotLog.GetLogSourceRunId() != "run_chk_1" ||
+		gotLog.GetLogSourceKind() != "check" ||
+		gotLog.GetLogSourceAttempt() != 1 ||
+		gotLog.GetLogStream() != "stderr" {
+		t.Fatalf("run.log metadata did not round-trip intact: %+v", gotLog)
+	}
+
+	// 3. Second subscriber joins for arun_2 -> hub preserves arun_1's advanced log_after_seq=22!
+	_, close2, err := DialEventsSocket(ctx, sockPath, "api.gitslice.io:443", "tok_s3", LocalEventSubscribeRequest{
+		LogRunIDs:   []string{"arun_2"},
+		LogAfterSeq: map[string]int64{"arun_2": 5},
+	})
+	if err != nil {
+		t.Fatalf("DialEventsSocket(2): %v", err)
+	}
+	defer close2()
+	sub2 := (<-sender.sent).GetSubscribeEvents()
+	if sub2.GetLogAfterSeq()["arun_1"] != 22 || sub2.GetLogAfterSeq()["arun_2"] != 5 {
+		t.Fatalf("expected preserved log_after_seq arun_1=22 arun_2=5, got %+v", sub2.GetLogAfterSeq())
+	}
+
+	// 4. Source attempt change on arun_1 resets hub's tracked log_after_seq cleanly!
+	d.HandleEventNotice(&corev1.WatchEvent{
+		Kind:             "run.log",
+		RunId:            "arun_1",
+		LogChunk:         "retry attempt 2\n",
+		LogOffset:        2,
+		LogSourceRunId:   "run_chk_2",
+		LogSourceKind:    "check",
+		LogSourceAttempt: 2,
+		LogStream:        "stdout",
+	})
+	gotRetry := <-ev1
+	if gotRetry.GetLogSourceAttempt() != 2 || gotRetry.GetLogOffset() != 2 {
+		t.Fatalf("unexpected retry log event: %+v", gotRetry)
+	}
+	close2()
+	subAfterClose := (<-sender.sent).GetSubscribeEvents()
+	if subAfterClose.GetLogAfterSeq()["arun_1"] != 2 {
+		t.Fatalf("expected arun_1 log_after_seq to reset to 2 on attempt change, got %+v", subAfterClose.GetLogAfterSeq())
+	}
+	if _, stillHas2 := subAfterClose.GetLogAfterSeq()["arun_2"]; stillHas2 {
+		t.Fatalf("expected arun_2 log_after_seq to be pruned after close, got %+v", subAfterClose.GetLogAfterSeq())
+	}
+}
+
+func TestEventsSocketEightLogAdmissionControlAndSharedStreamProtection(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket fan-out is disabled on windows")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sockDir, err := os.MkdirTemp("/tmp", "gs-ev-cap-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "ev.sock")
+
+	d := NewDaemon(ctx, HostCallbacks{
+		ServerAddr: "api.gitslice.io:443",
+		Token:      "tok_cap",
+	})
+	d.EventsSocket = sockPath
+	d.SetDaemonID("daemon_cap")
+	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.DaemonMessage, 64)}
+	d.SendQueue = NewSendQueue(ctx, sender, 64)
+	defer func() {
+		cancel()
+		_ = d.SendQueue.Wait()
+	}()
+	stop := d.startEventsSocketServer(ctx)
+	defer stop()
+
+	type subHandle struct {
+		ch    <-chan *corev1.WatchEvent
+		close func()
+		runID string
+	}
+	subs := make([]subHandle, 0, MaxEventsSocketLogRunIDs)
+	for i := 1; i <= MaxEventsSocketLogRunIDs; i++ {
+		runID := "arun_cap_" + string(rune('0'+i))
+		ch, closeFn, err := DialEventsSocket(ctx, sockPath, "api.gitslice.io:443", "tok_cap", LocalEventSubscribeRequest{
+			LogRunIDs: []string{runID},
+		})
+		if err != nil {
+			t.Fatalf("subscriber %d (%s) unexpectedly failed: %v", i, runID, err)
+		}
+		subs = append(subs, subHandle{ch: ch, close: closeFn, runID: runID})
+		msg := <-sender.sent
+		if got := len(msg.GetSubscribeEvents().GetLogRunIds()); got != i {
+			t.Fatalf("step %d: expected %d distinct log_run_ids upstream, got %d", i, i, got)
+		}
+	}
+	defer func() {
+		for _, s := range subs {
+			s.close()
+		}
+	}()
+
+	// Duplicate log_run_id (already admitted) MUST be admitted because distinct count stays 8.
+	dupCh, dupClose, err := DialEventsSocket(ctx, sockPath, "api.gitslice.io:443", "tok_cap", LocalEventSubscribeRequest{
+		LogRunIDs: []string{subs[0].runID},
+	})
+	if err != nil {
+		t.Fatalf("duplicate log subscriber should be admitted: %v", err)
+	}
+	defer dupClose()
+	dupMsg := <-sender.sent
+	if len(dupMsg.GetSubscribeEvents().GetLogRunIds()) != MaxEventsSocketLogRunIDs {
+		t.Fatalf("expected distinct log count to stay %d, got %d", MaxEventsSocketLogRunIDs, len(dupMsg.GetSubscribeEvents().GetLogRunIds()))
+	}
+
+	// 9th distinct log_run_id MUST be rejected cleanly BEFORE sending SubscribeEvents upstream!
+	_, _, err = DialEventsSocket(ctx, sockPath, "api.gitslice.io:443", "tok_cap", LocalEventSubscribeRequest{
+		LogRunIDs: []string{"arun_cap_9_overflow"},
+	})
+	if !errors.Is(err, ErrEventsSocketLogCapacityExceeded) {
+		t.Fatalf("expected ErrEventsSocketLogCapacityExceeded for 9th distinct log, got %v", err)
+	}
+
+	// Verify NO upstream SubscribeEvents message was emitted for the rejected subscriber.
+	select {
+	case extra := <-sender.sent:
+		t.Fatalf("rejected overflow subscriber must NEVER send SubscribeEvents upstream, got %+v", extra)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// Verify existing 8 subscribers + duplicate continue receiving live events undisturbed.
+	d.HandleEventNotice(&corev1.WatchEvent{
+		Kind:      "run.log",
+		RunId:     subs[0].runID,
+		LogOffset: 1,
+		LogChunk:  "still alive\n",
+		LogStream: "stdout",
+	})
+	for idx, ch := range []<-chan *corev1.WatchEvent{subs[0].ch, dupCh} {
+		select {
+		case ev := <-ch:
+			if ev.GetLogChunk() != "still alive\n" {
+				t.Fatalf("subscriber %d got unexpected chunk %+v", idx, ev)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("subscriber %d stopped receiving events after 9th rejection", idx)
+		}
+	}
+
+	// Close subscriber 8 (releasing a distinct log slot) -> 9th distinct log is now admitted!
+	subs[7].close()
+	subs = subs[:7]
+	<-sender.sent // unsubscribe sync
+	ch9, close9, err := DialEventsSocket(ctx, sockPath, "api.gitslice.io:443", "tok_cap", LocalEventSubscribeRequest{
+		LogRunIDs: []string{"arun_cap_9_overflow"},
+	})
+	if err != nil {
+		t.Fatalf("expected 9th log to be admitted after slot freed, got %v", err)
+	}
+	defer close9()
+	sub9 := (<-sender.sent).GetSubscribeEvents()
+	if len(sub9.GetLogRunIds()) != MaxEventsSocketLogRunIDs {
+		t.Fatalf("expected %d distinct log_run_ids after admitting 9th, got %v", MaxEventsSocketLogRunIDs, sub9.GetLogRunIds())
+	}
+	d.HandleEventNotice(&corev1.WatchEvent{
+		Kind:      "run.log",
+		RunId:     "arun_cap_9_overflow",
+		LogOffset: 1,
+		LogChunk:  "admitted!\n",
+	})
+	select {
+	case ev := <-ch9:
+		if ev.GetLogChunk() != "admitted!\n" {
+			t.Fatalf("unexpected chunk for admitted 9th subscriber: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for event on newly admitted 9th subscriber")
 	}
 }

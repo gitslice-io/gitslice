@@ -3,6 +3,7 @@ package auto
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -115,6 +116,10 @@ func listFilteredAutomationRuns(
 }
 
 func runRuns(app clibase.App, ctx context.Context, opts clibase.Options, account, automation, changeset, eventKind, folder, status string, limit int, watch bool, timeout time.Duration) error {
+	return runRunsWithDeps(app, Deps{}, ctx, opts, account, automation, changeset, eventKind, folder, status, limit, watch, timeout)
+}
+
+func runRunsWithDeps(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, account, automation, changeset, eventKind, folder, status string, limit int, watch bool, timeout time.Duration) error {
 	if limit < 1 || limit > 200 {
 		return clibase.UserError("invalid_argument", fmt.Sprintf("invalid --limit %d (must be between 1 and 200)", limit), "Pass a value between 1 and 200.")
 	}
@@ -122,6 +127,7 @@ func runRuns(app clibase.App, ctx context.Context, opts clibase.Options, account
 	eventKind = strings.TrimSpace(eventKind)
 	folder = strings.TrimSpace(folder)
 	status = strings.TrimSpace(status)
+	changeset = strings.TrimSpace(changeset)
 	if !watch {
 		var filtered []*corev1.AutomationRun
 		if err := app.WithSession(ctx, func(s clibase.Session) error {
@@ -162,13 +168,41 @@ func runRuns(app clibase.App, ctx context.Context, opts clibase.Options, account
 	startTime := time.Now()
 	var finalRuns []*corev1.AutomationRun
 	err := app.WithSession(watchCtx, func(s clibase.Session) error {
-		for {
-			filtered, err := listFilteredAutomationRuns(app, s, account, automation, changeset, eventKind, folder, status, limit)
-			if err != nil {
+		const maxWatchRunIDs = 64
+
+		// Resolve watch targets (changeset_ids or account_automations) before subscribing.
+		var watchCSID, watchAccount string
+		if changeset != "" {
+			var err error
+			if watchCSID, err = fullAutomationChangesetID(s, changeset); err != nil {
 				return err
 			}
+		} else {
+			var resolvedFolder string
+			if folder != "" {
+				var err error
+				resolvedFolder, err = automationFolder(app, folder)
+				if err != nil {
+					return err
+				}
+			}
+			acctInput := account
+			if strings.TrimSpace(acctInput) == "" && resolvedFolder != "" {
+				acctInput = accountFromCanonicalPath(resolvedFolder)
+			}
+			var err error
+			if watchAccount, err = resolveAutomationAccount(app, s, acctInput); err != nil {
+				return err
+			}
+		}
+
+		refreshRuns := func() (allFinal bool, inFlightIDs []string, rerr error) {
+			filtered, err := listFilteredAutomationRuns(app, s, account, automation, changeset, eventKind, folder, status, limit)
+			if err != nil {
+				return false, nil, err
+			}
 			finalRuns = filtered
-			allFinal := len(filtered) > 0
+			allFinal = len(filtered) > 0
 			for _, run := range filtered {
 				out := automationRunToOutput(run)
 				if prev, ok := seenStatus[out.ID]; !ok || prev != out.Status {
@@ -179,21 +213,205 @@ func runRuns(app clibase.App, ctx context.Context, opts clibase.Options, account
 				}
 				if !automationRunFinal(run.GetStatus()) {
 					allFinal = false
+					if len(inFlightIDs) < maxWatchRunIDs {
+						inFlightIDs = append(inFlightIDs, run.GetId())
+					}
 				}
 			}
-			if allFinal {
-				return nil
+			return allFinal, inFlightIDs, nil
+		}
+
+		// Initial list: fast-path exit if all matching runs are already terminal.
+		allFinal, inFlightIDs, err := refreshRuns()
+		if err != nil {
+			return err
+		}
+		if allFinal {
+			return nil
+		}
+
+		// Subscribe via WatchEvents (account_automations or changeset_ids + in-flight automation_run_ids).
+		var (
+			evCh       <-chan *corev1.WatchEvent
+			errCh      <-chan error
+			pollTicker *time.Ticker
+			pollC      <-chan time.Time
+		)
+		streamCtx, streamCancel := context.WithCancel(watchCtx)
+		defer streamCancel()
+		defer func() {
+			if pollTicker != nil {
+				pollTicker.Stop()
+				pollTicker = nil
+				pollC = nil
 			}
-			if len(filtered) == 0 && time.Since(startTime) >= runsWatchEmptyGrace {
-				return nil
+		}()
+
+		enablePollFallback := func() {
+			streamCancel()
+			evCh = nil
+			errCh = nil
+			if pollTicker == nil {
+				interval := autoFollowPollInterval
+				if interval <= 0 {
+					interval = 1500 * time.Millisecond
+				}
+				pollTicker = time.NewTicker(interval)
+				pollC = pollTicker.C
 			}
+		}
+
+		if s.Conn() != nil {
+			req := &corev1.WatchEventsRequest{
+				AutomationRunIds: inFlightIDs,
+				IncludeSnapshot:  true,
+			}
+			if watchCSID != "" {
+				req.ChangesetIds = []string{watchCSID}
+			} else if watchAccount != "" {
+				req.AccountAutomations = []string{watchAccount}
+			}
+			evCh, errCh = openPushEventStream(app, deps, streamCtx, s.Conn(), s.Config(), false, req)
+		} else {
+			enablePollFallback()
+		}
+
+		// Post-subscribe refresh closes the window between initial list and stream registration.
+		if allFinal, _, err = refreshRuns(); err != nil {
+			return err
+		}
+		if allFinal {
+			return nil
+		}
+
+		var emptyTimer *time.Timer
+		var emptyC <-chan time.Time
+		syncEmptyGrace := func() {
+			if len(finalRuns) > 0 {
+				if emptyTimer != nil {
+					emptyTimer.Stop()
+					emptyTimer = nil
+					emptyC = nil
+				}
+				return
+			}
+			if emptyTimer == nil {
+				remaining := runsWatchEmptyGrace - time.Since(startTime)
+				if remaining <= 0 {
+					remaining = time.Millisecond
+				}
+				emptyTimer = time.NewTimer(remaining)
+				emptyC = emptyTimer.C
+			}
+		}
+		defer func() {
+			if emptyTimer != nil {
+				emptyTimer.Stop()
+			}
+		}()
+		syncEmptyGrace()
+
+		isRelevantWatchEvent := func(ev *corev1.WatchEvent) bool {
+			if ev == nil {
+				return false
+			}
+			switch ev.GetKind() {
+			case "account.automations.updated", "automation.updated", "resync", "changeset.updated", "snapshot":
+				return true
+			default:
+				return false
+			}
+		}
+
+		for {
 			select {
+			case serr, ok := <-errCh:
+				if !ok {
+					errCh = nil
+					continue
+				}
+				if serr != nil {
+					if grpcstatus.Code(serr) == codes.Unimplemented {
+						enablePollFallback()
+						continue
+					}
+					return WrapError(serr)
+				}
+			case ev, ok := <-evCh:
+				if !ok {
+					evCh = nil
+					if errCh != nil {
+						if serr := <-errCh; serr != nil {
+							if grpcstatus.Code(serr) == codes.Unimplemented {
+								enablePollFallback()
+								continue
+							}
+							return WrapError(serr)
+						}
+					}
+					if watchCtx.Err() != nil {
+						if timeout > 0 && errors.Is(watchCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+							return clibase.UserError("timeout", fmt.Sprintf("timed out after %s waiting for automation runs to finish", timeout), "Pass a longer --timeout or inspect in-flight runs with gs auto runs.")
+						}
+						return watchCtx.Err()
+					}
+					enablePollFallback()
+					continue
+				}
+				shouldRefresh := isRelevantWatchEvent(ev)
+				// Drain any already-buffered events so bursts coalesce into one refresh.
+			drainLoop:
+				for {
+					select {
+					case extra, eok := <-evCh:
+						if !eok {
+							evCh = nil
+							break drainLoop
+						}
+						if isRelevantWatchEvent(extra) {
+							shouldRefresh = true
+						}
+					default:
+						break drainLoop
+					}
+				}
+				if !shouldRefresh {
+					continue
+				}
+				allFinal, _, err := refreshRuns()
+				if err != nil {
+					return err
+				}
+				if allFinal {
+					return nil
+				}
+				syncEmptyGrace()
+			case <-emptyC:
+				emptyTimer = nil
+				emptyC = nil
+				allFinal, _, err := refreshRuns()
+				if err != nil {
+					return err
+				}
+				if allFinal || len(finalRuns) == 0 {
+					return nil
+				}
+			case <-pollC:
+				allFinal, _, err := refreshRuns()
+				if err != nil {
+					return err
+				}
+				if allFinal {
+					return nil
+				}
+				if len(finalRuns) == 0 && time.Since(startTime) >= runsWatchEmptyGrace {
+					return nil
+				}
 			case <-watchCtx.Done():
-				if watchCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+				if timeout > 0 && errors.Is(watchCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 					return clibase.UserError("timeout", fmt.Sprintf("timed out after %s waiting for automation runs to finish", timeout), "Pass a longer --timeout or inspect in-flight runs with gs auto runs.")
 				}
 				return watchCtx.Err()
-			case <-time.After(autoFollowPollInterval):
 			}
 		}
 	})
@@ -273,36 +491,64 @@ func runShow(app clibase.App, ctx context.Context, opts clibase.Options, runID s
 	return nil
 }
 
+type runCommandOptions struct {
+	Account       string
+	TriggerID     string
+	Ref           string
+	Changeset     string
+	FromChangeset string
+	RawInputs     []string
+	Yes           bool
+	Follow        bool
+	Timeout       time.Duration
+	JSONL         bool
+}
+
 func runRun(app clibase.App, ctx context.Context, opts clibase.Options, account, triggerID, ref, changeset, fromChangeset string, rawInputs []string, yes, follow bool) error {
+	return runRunWithOptions(app, Deps{}, ctx, opts, runCommandOptions{
+		Account:       account,
+		TriggerID:     triggerID,
+		Ref:           ref,
+		Changeset:     changeset,
+		FromChangeset: fromChangeset,
+		RawInputs:     rawInputs,
+		Yes:           yes,
+		Follow:        follow,
+	})
+}
+
+func runRunWithOptions(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, in runCommandOptions) error {
 	inputs := map[string]string{}
-	for _, raw := range rawInputs {
+	for _, raw := range in.RawInputs {
 		key, value, ok := strings.Cut(raw, "=")
 		if !ok || strings.TrimSpace(key) == "" {
 			return clibase.UserError("invalid_argument", "--input "+raw+" is not key=value", "")
 		}
 		inputs[strings.TrimSpace(key)] = value
 	}
-	triggerID = strings.TrimSpace(triggerID)
+	triggerID := strings.TrimSpace(in.TriggerID)
+	account := in.Account
+	changeset := in.Changeset
 	var run *corev1.AutomationRun
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
 		var err error
 		if account, err = resolveAutomationAccount(app, s, account); err != nil {
 			return err
 		}
-		resolvedID, def := resolveAutomationIDAndDef(app, s, account, triggerID, ref, fromChangeset != "")
+		resolvedID, def := resolveAutomationIDAndDef(app, s, account, triggerID, in.Ref, in.FromChangeset != "")
 		triggerID = resolvedID
-		if fromChangeset == "" {
+		if in.FromChangeset == "" {
 			// The landed definition's prompts; a changeset's definition is
 			// checked by the server alone.
 			if def != nil {
-				if err := promptMissingInputsAndConfirm(app, opts, def, inputs, yes); err != nil {
+				if err := promptMissingInputsAndConfirm(app, opts, def, inputs, in.Yes); err != nil {
 					return err
 				}
 			}
 		} else {
-			changeset = fromChangeset
+			changeset = in.FromChangeset
 		}
-		req := &corev1.RunAutomationRequest{Account: account, AutomationId: triggerID, Ref: ref, Inputs: inputs, DefinitionFromChangeset: fromChangeset != ""}
+		req := &corev1.RunAutomationRequest{Account: account, AutomationId: triggerID, Ref: in.Ref, Inputs: inputs, DefinitionFromChangeset: in.FromChangeset != ""}
 		if changeset != "" {
 			if req.ChangesetId, err = fullAutomationChangesetID(s, changeset); err != nil {
 				return err
@@ -310,8 +556,8 @@ func runRun(app clibase.App, ctx context.Context, opts clibase.Options, account,
 		}
 		run, err = s.Automation().RunAutomation(s.Ctx(), req)
 		if err != nil {
-			if grpcstatus.Code(err) == codes.NotFound && fromChangeset == "" {
-				return enrichAutomationNotFoundError(s, account, triggerID, ref, err)
+			if grpcstatus.Code(err) == codes.NotFound && in.FromChangeset == "" {
+				return enrichAutomationNotFoundError(s, account, triggerID, in.Ref, err)
 			}
 			return WrapError(err)
 		}
@@ -319,24 +565,49 @@ func runRun(app clibase.App, ctx context.Context, opts clibase.Options, account,
 	}); err != nil {
 		return err
 	}
-	if follow {
-		if !opts.JSONOutput() && !opts.Quiet {
+	if in.Follow {
+		if !opts.JSONOutput() && !in.JSONL && !opts.Quiet {
 			fmt.Fprintf(app.Stderr(), "started run %s of %s\n", run.Id, run.AutomationId)
 			if webURL := runWebURL(run.Id); webURL != "" {
 				fmt.Fprintf(app.Stderr(), "view: %s\n", webURL)
 			}
 		}
-		finalRun, followErr := followAutomationRunWithTail(app, ctx, run.Id, 0, opts.JSONOutput() || opts.Quiet)
+		res, followErr := followAutomationRunUnified(app, deps, ctx, run.Id, followAutomationOptions{
+			Quiet:       opts.Quiet,
+			JSONL:       in.JSONL,
+			CollectOnly: opts.JSONOutput(),
+			Timeout:     in.Timeout,
+		})
 		if opts.JSONOutput() {
-			outRun := finalRun
-			if outRun == nil {
-				outRun = run
+			outRun := run
+			if res != nil && res.FinalRun != nil {
+				outRun = res.FinalRun
 			}
-			if jerr := app.WriteJSONOutput(opts, automationRunToOutput(outRun)); jerr != nil {
+			out := automationRunToOutput(outRun)
+			if res != nil && len(res.StepSnapshots) > 0 {
+				for _, st := range res.StepSnapshots {
+					if st.Run != nil {
+						out.Steps = append(out.Steps, automationRunToOutput(st.Run))
+					}
+				}
+			}
+			if jerr := app.WriteJSONOutput(opts, out); jerr != nil {
 				return jerr
 			}
 		}
 		return followErr
+	}
+	if in.JSONL {
+		out := automationRunToOutput(run)
+		emitFollowJSONL(app, FollowJSONLEvent{
+			Type:       "run",
+			RunID:      run.GetId(),
+			Automation: run.GetAutomationId(),
+			Status:     run.GetStatus(),
+			WebURL:     runWebURL(run.GetId()),
+			Run:        &out,
+		})
+		return nil
 	}
 	return printAutomationRun(app, opts, "queued", run)
 }
