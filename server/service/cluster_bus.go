@@ -92,6 +92,7 @@ func (s *RunnerService) runClusterBus(ctx context.Context) {
 			clusterbus.KindNotification,
 			clusterbus.KindSliceEvent,
 			clusterbus.KindRunnerEvent,
+			clusterbus.KindAccountAutomationEvent,
 			clusterbus.KindRunLog:
 			if s.watch != nil {
 				s.watch.HandleClusterSignal(sig)

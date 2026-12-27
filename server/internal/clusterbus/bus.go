@@ -42,6 +42,11 @@ const (
 	// Target (<account>) when a runner daemon registers, changes status, or
 	// updates metadata/cache/labels.
 	KindRunnerEvent = "runner.event"
+	// KindAccountAutomationEvent wakes live WatchEvents / Connect subscribers
+	// watching Target (<account>) via account_automations when a top-level
+	// automation run is created or transitions status. Ref carries
+	// "<kind>|<run_id>".
+	KindAccountAutomationEvent = "account.automation"
 	// KindRunLog wakes live WatchEvents / Connect subscribers tailing incremental
 	// logs for Target (<run_id>). Payload stays compact; peer replicas read new
 	// log chunks from durable storage.

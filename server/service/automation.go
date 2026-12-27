@@ -349,6 +349,14 @@ func (s *AutomationService) GetAutomationRun(ctx context.Context, req *corev1.Ge
 	if run.Status == storage.AutomationRunQueued {
 		pb.QueueReason = diagnoseQueuedAutomationRun(ctx, optionalSubject(ctx), *run, s.Agents, s.Slices, s.Automations, s.Engine, nil)
 	}
+	if run.Action == automations.ActionSteps {
+		if children, cerr := s.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
+			ParentRunID: run.ID,
+			Limit:       automations.MaxSteps + 5,
+		}); cerr == nil {
+			pb.PipelineSteps = automations.PipelineStepsProto(*run, children)
+		}
+	}
 	return pb, nil
 }
 
@@ -372,25 +380,40 @@ func (s *AutomationService) ListAutomationRunLogs(ctx context.Context, req *core
 		out.Logs = append(out.Logs, &corev1.AutomationRunLog{Seq: log.Seq, Stream: log.Stream, Chunk: log.Chunk, CreatedAt: formatTime(log.CreatedAt)})
 	}
 	if len(out.Logs) == 0 && s.Checks != nil && run.ChangesetID != "" && run.PatchsetID != "" {
-		if checkRuns, cerr := s.Checks.ListCheckRuns(ctx, run.ChangesetID, run.PatchsetID); cerr == nil {
-			var latest *corev1.CheckRun
-			for _, cr := range checkRuns {
-				if cr.GetAutomationRunId() != run.ID {
-					continue
-				}
-				if latest == nil || cr.GetAttempt() >= latest.GetAttempt() {
-					latest = cr
-				}
+		// Never blindly fall back from automation_run_logs to linked check_run_logs
+		// when after_seq > 0 if this automation run owns rows in automation_run_logs:
+		// an empty page after after_seq simply means the caller is caught up.
+		ownsAutoLogs := false
+		if req.GetAfterSeq() > 0 {
+			if existing, aerr := s.Automations.ListAutomationRunLogs(ctx, run.ID, 0, 1); aerr == nil && len(existing) > 0 {
+				ownsAutoLogs = true
 			}
-			if latest != nil {
-				if cl, lerr := s.Checks.ListCheckRunLogs(ctx, latest.GetId(), req.GetAfterSeq()); lerr == nil {
-					for _, chunk := range cl {
-						out.Logs = append(out.Logs, &corev1.AutomationRunLog{
-							Seq:       chunk.GetSeq(),
-							Stream:    "stdout",
-							Chunk:     chunk.GetChunk(),
-							CreatedAt: chunk.GetCreatedAt(),
-						})
+		}
+		if !ownsAutoLogs {
+			if checkRuns, cerr := s.Checks.ListCheckRuns(ctx, run.ChangesetID, run.PatchsetID); cerr == nil {
+				var latest *corev1.CheckRun
+				for _, cr := range checkRuns {
+					if cr.GetAutomationRunId() != run.ID {
+						continue
+					}
+					if latest == nil || cr.GetAttempt() >= latest.GetAttempt() {
+						latest = cr
+					}
+				}
+				if latest != nil {
+					if cl, lerr := s.Checks.ListCheckRunLogs(ctx, latest.GetId(), req.GetAfterSeq()); lerr == nil {
+						for _, chunk := range cl {
+							streamName := chunk.GetStream()
+							if streamName != "stderr" {
+								streamName = "stdout"
+							}
+							out.Logs = append(out.Logs, &corev1.AutomationRunLog{
+								Seq:       chunk.GetSeq(),
+								Stream:    streamName,
+								Chunk:     chunk.GetChunk(),
+								CreatedAt: chunk.GetCreatedAt(),
+							})
+						}
 					}
 				}
 			}

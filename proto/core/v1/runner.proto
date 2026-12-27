@@ -142,6 +142,8 @@ message SubscribeEvents {
   repeated string account_runners = 5;
   repeated string log_run_ids = 6;
   string since_cursor = 7;
+  map<string, int64> log_after_seq = 8;
+  repeated string account_automations = 9;
 }
 
 message Detach {}

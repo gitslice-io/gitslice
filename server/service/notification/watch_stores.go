@@ -58,7 +58,13 @@ func (s *watchCheckStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context,
 func (s *watchCheckStore) AppendCheckRunLog(ctx context.Context, runID string, seq int64, stream, chunk string) (bool, error) {
 	inserted, err := s.CheckStore.AppendCheckRunLog(ctx, runID, seq, stream, chunk)
 	if err == nil && inserted {
-		s.hub.NotifyRunLog(ctx, runID, seq, chunk)
+		s.hub.NotifyRunLogWithSource(ctx, runID, RunLogSignal{
+			SourceRunID: runID,
+			SourceKind:  "check",
+			Offset:      seq,
+			Stream:      stream,
+			Chunk:       chunk,
+		})
 	}
 	return inserted, err
 }
@@ -123,7 +129,13 @@ func (s *watchAutomationStore) SetAutomationRunDetailsURL(ctx context.Context, i
 func (s *watchAutomationStore) AppendAutomationRunLog(ctx context.Context, id, stream, chunk string) (int64, error) {
 	seq, err := s.AutomationStore.AppendAutomationRunLog(ctx, id, stream, chunk)
 	if err == nil {
-		s.hub.NotifyRunLog(ctx, id, seq, chunk)
+		s.hub.NotifyRunLogWithSource(ctx, id, RunLogSignal{
+			SourceRunID: id,
+			SourceKind:  "automation",
+			Offset:      seq,
+			Stream:      stream,
+			Chunk:       chunk,
+		})
 	}
 	return seq, err
 }

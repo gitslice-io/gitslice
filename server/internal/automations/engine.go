@@ -167,7 +167,7 @@ type Engine struct {
 	nudgeDispatcher     func()
 	onRunnerJobQueued   func(context.Context, storage.AutomationRun)
 	onRunnerJobCanceled func(context.Context, storage.AutomationRun, string)
-	onRunFinalized      func(context.Context, storage.AutomationRun)
+	onRunFinalized      []func(context.Context, storage.AutomationRun)
 
 	mu          sync.Mutex
 	hasFiles    bool
@@ -239,10 +239,25 @@ func (e *Engine) notifyRunnerJobQueued(ctx context.Context, run storage.Automati
 	}
 }
 
-// SetOnRunFinalized registers a cleanup callback invoked whenever any run
-// reaches a terminal status (used to immediately revoke ephemeral agent API keys).
+// SetOnRunFinalized registers a cleanup/finalization callback invoked whenever
+// any run reaches a terminal status. Passing a non-nil callback chains with
+// AddOnRunFinalized semantics so previously installed callbacks (such as
+// ephemeral agent key revocation) are never accidentally clobbered.
 func (e *Engine) SetOnRunFinalized(fn func(context.Context, storage.AutomationRun)) {
-	e.onRunFinalized = fn
+	if fn == nil {
+		e.onRunFinalized = nil
+		return
+	}
+	e.AddOnRunFinalized(fn)
+}
+
+// AddOnRunFinalized appends a finalization callback invoked whenever any run
+// reaches a terminal status (including pipeline parent terminal transitions).
+func (e *Engine) AddOnRunFinalized(fn func(context.Context, storage.AutomationRun)) {
+	if e == nil || fn == nil {
+		return
+	}
+	e.onRunFinalized = append(e.onRunFinalized, fn)
 }
 
 // SetOnRunChanged wraps the engine's AutomationStore so every run creation,
@@ -261,6 +276,17 @@ func (e *Engine) SetOnRunChanged(fn func(context.Context, storage.AutomationRun)
 // SetOnRunLog wraps the engine's AutomationStore so AppendAutomationRunLog
 // notifies fn (e.g. WatchHub.NotifyRunLog).
 func (e *Engine) SetOnRunLog(fn func(ctx context.Context, runID string, seq int64, chunk string)) {
+	if fn == nil {
+		return
+	}
+	e.SetOnRunLogWithStream(func(ctx context.Context, runID string, seq int64, _ string, chunk string) {
+		fn(ctx, runID, seq, chunk)
+	})
+}
+
+// SetOnRunLogWithStream wraps the engine's AutomationStore so
+// AppendAutomationRunLog notifies fn with stream ("stdout" | "stderr").
+func (e *Engine) SetOnRunLogWithStream(fn func(ctx context.Context, runID string, seq int64, stream, chunk string)) {
 	if e == nil || e.stores.Automations == nil || fn == nil {
 		return
 	}
@@ -274,13 +300,13 @@ func (e *Engine) SetOnRunLog(fn func(ctx context.Context, runID string, seq int6
 type notifyingAutomationStore struct {
 	storage.AutomationStore
 	onChanged func(context.Context, storage.AutomationRun)
-	onLog     func(ctx context.Context, runID string, seq int64, chunk string)
+	onLog     func(ctx context.Context, runID string, seq int64, stream, chunk string)
 }
 
 func (s *notifyingAutomationStore) AppendAutomationRunLog(ctx context.Context, id, stream, chunk string) (int64, error) {
 	seq, err := s.AutomationStore.AppendAutomationRunLog(ctx, id, stream, chunk)
 	if err == nil && s.onLog != nil {
-		s.onLog(ctx, id, seq, chunk)
+		s.onLog(ctx, id, seq, stream, chunk)
 	}
 	return seq, err
 }

@@ -15,15 +15,31 @@ import (
 
 // WatchSignal is a lightweight wakeup payload emitted by WatchHub subscribers.
 type WatchSignal struct {
-	Kind     string
-	Account  string
-	Slice    string
-	EntityID string
-	RunID    string
-	Offset   int64
-	Chunk    string
-	Seq      int64
-	Force    bool
+	Kind          string
+	Account       string
+	Slice         string
+	EntityID      string
+	RunID         string
+	Offset        int64
+	Chunk         string
+	Stream        string
+	SourceRunID   string
+	SourceKind    string
+	SourceAttempt int32
+	Seq           int64
+	Force         bool
+}
+
+// RunLogSignal describes an incremental live log chunk together with its
+// authoritative source identity so automation_run_logs and linked
+// check_run_logs (across attempts) never collide in one sequence space.
+type RunLogSignal struct {
+	SourceRunID   string
+	SourceKind    string // "automation" or "check"
+	SourceAttempt int32
+	Offset        int64
+	Stream        string // "stdout" or "stderr"
+	Chunk         string
 }
 
 // WatchHub fans out lightweight wakeup signals locally via pubsub.Hub,
@@ -128,6 +144,10 @@ func watchTopicSlice(account, slice string) string {
 
 func watchTopicRunners(account string) string {
 	return "runners:" + strings.ToLower(strings.TrimSpace(account))
+}
+
+func watchTopicAccountAutomations(account string) string {
+	return "acctauto:" + strings.ToLower(strings.TrimSpace(account))
 }
 
 func watchTopicRunLog(runID string) string {
@@ -295,6 +315,20 @@ func (w *WatchHub) NotifyAutomationRun(ctx context.Context, run storage.Automati
 			Ref:    csID,
 		})
 	}
+	if acct := strings.ToLower(strings.TrimSpace(run.Account)); acct != "" && runID != "" && parentID == "" {
+		w.hub.Publish(watchTopicAccountAutomations(acct), WatchSignal{
+			Kind:     "account.automations.updated",
+			Account:  acct,
+			RunID:    runID,
+			EntityID: runID,
+			Seq:      seq,
+		})
+		publishClusterSignal(ctx, w.bus, clusterbus.Signal{
+			Kind:   clusterbus.KindAccountAutomationEvent,
+			Target: acct,
+			Ref:    encodeSignalRef("account.automations.updated", runID),
+		})
+	}
 }
 
 // NotifyNotification wakes local and cross-replica inbox watchers for recipientSubjectID.
@@ -416,6 +450,18 @@ func (w *WatchHub) NotifyRunner(ctx context.Context, account, daemonID, kind str
 // watchers tail new log chunks from durable storage.
 // Run logs already have durable per-run seq tables and are NOT recorded in domain_events.
 func (w *WatchHub) NotifyRunLog(ctx context.Context, runID string, offset int64, chunk string) {
+	w.NotifyRunLogWithSource(ctx, runID, RunLogSignal{
+		Offset: offset,
+		Stream: "stdout",
+		Chunk:  chunk,
+	})
+}
+
+// NotifyRunLogWithSource delivers an incremental log chunk tagged with its
+// authoritative source identity and stream ("stdout" | "stderr") locally, and
+// wakes peer replicas via a compact clusterbus signal so remote watchers tail
+// new chunks from durable storage.
+func (w *WatchHub) NotifyRunLogWithSource(ctx context.Context, runID string, sig RunLogSignal) {
 	if w == nil {
 		return
 	}
@@ -423,16 +469,32 @@ func (w *WatchHub) NotifyRunLog(ctx context.Context, runID string, offset int64,
 	if runID == "" {
 		return
 	}
+	sourceRunID := strings.TrimSpace(sig.SourceRunID)
+	if sourceRunID == "" {
+		sourceRunID = runID
+	}
+	stream := normalizeLogStream(sig.Stream)
 	w.hub.Publish(watchTopicRunLog(runID), WatchSignal{
-		Kind:   "run.log",
-		RunID:  runID,
-		Offset: offset,
-		Chunk:  chunk,
+		Kind:          "run.log",
+		RunID:         runID,
+		Offset:        sig.Offset,
+		Chunk:         sig.Chunk,
+		Stream:        stream,
+		SourceRunID:   sourceRunID,
+		SourceKind:    strings.TrimSpace(sig.SourceKind),
+		SourceAttempt: sig.SourceAttempt,
 	})
 	publishClusterSignal(ctx, w.bus, clusterbus.Signal{
 		Kind:   clusterbus.KindRunLog,
 		Target: runID,
 	})
+}
+
+func normalizeLogStream(stream string) string {
+	if strings.EqualFold(strings.TrimSpace(stream), "stderr") {
+		return "stderr"
+	}
+	return "stdout"
 }
 
 // NotifyAll wakes every active local watcher to resync from durable storage.
@@ -490,6 +552,16 @@ func (w *WatchHub) HandleClusterSignal(sig clusterbus.Signal) {
 				Kind:     kind,
 				Account:  acct,
 				EntityID: daemonID,
+			})
+		}
+	case clusterbus.KindAccountAutomationEvent:
+		if acct := strings.ToLower(strings.TrimSpace(sig.Target)); acct != "" {
+			kind, runID := decodeSignalRef(sig.Ref, "account.automations.updated")
+			w.hub.Publish(watchTopicAccountAutomations(acct), WatchSignal{
+				Kind:     kind,
+				Account:  acct,
+				RunID:    runID,
+				EntityID: runID,
 			})
 		}
 	case clusterbus.KindRunLog, clusterbus.KindCheckLog:

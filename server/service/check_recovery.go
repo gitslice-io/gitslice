@@ -15,6 +15,7 @@ import (
 	"gitslice.io/gitslice/server/internal/activity"
 	"gitslice.io/gitslice/server/internal/clusterbus"
 	"gitslice.io/gitslice/server/internal/runnerhub"
+	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
 )
 
@@ -519,7 +520,14 @@ func (s *RunnerService) handleCheckRunUpdate(ctx context.Context, daemonID strin
 		}
 		if inserted {
 			if run.GetAutomationRunId() != "" && s.watch != nil {
-				s.watch.NotifyRunLog(ctx, run.GetAutomationRunId(), update.ClientSeq, update.LogChunk)
+				s.watch.NotifyRunLogWithSource(ctx, run.GetAutomationRunId(), notification.RunLogSignal{
+					SourceRunID:   update.RunId,
+					SourceKind:    "check",
+					SourceAttempt: run.GetAttempt(),
+					Offset:        update.ClientSeq,
+					Stream:        streamName,
+					Chunk:         update.LogChunk,
+				})
 			}
 			publishClusterSignal(ctx, s.bus, clusterbus.Signal{
 				Kind:   clusterbus.KindCheckLog,

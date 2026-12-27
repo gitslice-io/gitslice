@@ -295,6 +295,7 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 					!sub.GetIncludeInbox() &&
 					len(sub.GetSliceRefs()) == 0 &&
 					len(sub.GetAccountRunners()) == 0 &&
+					len(sub.GetAccountAutomations()) == 0 &&
 					len(sub.GetLogRunIds()) == 0) {
 				inboxSubActive = false
 				continue
@@ -328,13 +329,19 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 				AutomationRunProto:            automationRunProto,
 				Watch:                         s.watch,
 			}
+			logAfterSeq := make(map[string]int64, len(sub.GetLogAfterSeq()))
+			for k, v := range sub.GetLogAfterSeq() {
+				logAfterSeq[k] = v
+			}
 			opts := notification.WatchSessionOptions{
 				SubjectID:            subjectID,
 				ChangesetIDs:         append([]string(nil), sub.GetChangesetIds()...),
 				AutomationRunIDs:     append([]string(nil), sub.GetAutomationRunIds()...),
 				SliceRefs:            append([]*corev1.SliceRef(nil), sub.GetSliceRefs()...),
 				AccountRunners:       append([]string(nil), sub.GetAccountRunners()...),
+				AccountAutomations:   append([]string(nil), sub.GetAccountAutomations()...),
 				LogRunIDs:            append([]string(nil), sub.GetLogRunIds()...),
+				LogAfterSeq:          logAfterSeq,
 				SinceCursor:          sinceCursor,
 				IncludeInbox:         sub.GetIncludeInbox(),
 				IncludeSnapshot:      true,
@@ -342,12 +349,14 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 				EmitHeartbeats:       false,
 				SkipUnauthorized:     true,
 			}
+			logTracker := newDaemonLogCursorTracker(logAfterSeq)
 			go func() {
 				defer close(done)
 				sink := daemonEventSink{
-					ctx:    subCtx,
-					conn:   conn,
-					onSent: setLastCursor,
+					ctx:       subCtx,
+					conn:      conn,
+					onSent:    setLastCursor,
+					onLogSent: logTracker.Record,
 				}
 				for {
 					err := notification.RunWatchSession(subCtx, deps, opts, sink)
@@ -381,6 +390,9 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 					if c := getLastCursor(); c != "" {
 						opts.SinceCursor = c
 					}
+					if lo := logTracker.Snapshot(); len(lo) > 0 {
+						opts.LogAfterSeq = lo
+					}
 					_ = sink.Send(&corev1.WatchEvent{
 						Kind:      "resync",
 						Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
@@ -395,10 +407,111 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 
 var daemonEventSendTimeout = 500 * time.Millisecond
 
+type daemonLogCursor struct {
+	sourceRunID   string
+	sourceKind    string
+	sourceAttempt int32
+	offset        int64
+}
+
+type daemonLogCursorTracker struct {
+	mu      sync.Mutex
+	cursors map[string]daemonLogCursor
+}
+
+func newDaemonLogCursorTracker(initial map[string]int64) *daemonLogCursorTracker {
+	cursors := make(map[string]daemonLogCursor, len(initial))
+	for k, v := range initial {
+		id := strings.TrimSpace(k)
+		if id == "" {
+			continue
+		}
+		if v < 0 {
+			v = 0
+		}
+		cursors[id] = daemonLogCursor{offset: v}
+	}
+	return &daemonLogCursorTracker{cursors: cursors}
+}
+
+func (t *daemonLogCursorTracker) Record(ev *corev1.WatchEvent) {
+	if t == nil || ev == nil || ev.GetKind() != "run.log" {
+		return
+	}
+	runID := strings.TrimSpace(ev.GetRunId())
+	offset := ev.GetLogOffset()
+	if runID == "" || offset <= 0 {
+		return
+	}
+	srcRunID := strings.TrimSpace(ev.GetLogSourceRunId())
+	srcKind := strings.TrimSpace(ev.GetLogSourceKind())
+	srcAttempt := ev.GetLogSourceAttempt()
+	hasNewSource := srcRunID != "" || srcKind != "" || srcAttempt > 0
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	prev, exists := t.cursors[runID]
+	if !exists {
+		t.cursors[runID] = daemonLogCursor{
+			sourceRunID:   srcRunID,
+			sourceKind:    srcKind,
+			sourceAttempt: srcAttempt,
+			offset:        offset,
+		}
+		return
+	}
+	hasPrevSource := prev.sourceRunID != "" || prev.sourceKind != "" || prev.sourceAttempt > 0
+	if hasNewSource && !hasPrevSource {
+		// Replace untagged initial seed with authoritative delivered source cursor.
+		t.cursors[runID] = daemonLogCursor{
+			sourceRunID:   srcRunID,
+			sourceKind:    srcKind,
+			sourceAttempt: srcAttempt,
+			offset:        offset,
+		}
+		return
+	}
+	if hasNewSource && hasPrevSource &&
+		(prev.sourceRunID != srcRunID || prev.sourceKind != srcKind || prev.sourceAttempt != srcAttempt) {
+		// Never let a stale lower attempt clobber a newer attempt of the same source kind.
+		if srcKind == prev.sourceKind && prev.sourceAttempt > 0 && srcAttempt > 0 && srcAttempt < prev.sourceAttempt {
+			return
+		}
+		t.cursors[runID] = daemonLogCursor{
+			sourceRunID:   srcRunID,
+			sourceKind:    srcKind,
+			sourceAttempt: srcAttempt,
+			offset:        offset,
+		}
+		return
+	}
+	if offset > prev.offset {
+		prev.offset = offset
+		t.cursors[runID] = prev
+	}
+}
+
+func (t *daemonLogCursorTracker) Snapshot() map[string]int64 {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.cursors) == 0 {
+		return nil
+	}
+	cp := make(map[string]int64, len(t.cursors))
+	for k, c := range t.cursors {
+		cp[k] = c.offset
+	}
+	return cp
+}
+
 type daemonEventSink struct {
-	ctx    context.Context
-	conn   *runnerhub.DaemonConn
-	onSent func(cursor string)
+	ctx       context.Context
+	conn      *runnerhub.DaemonConn
+	onSent    func(cursor string)
+	onLogSent func(ev *corev1.WatchEvent)
 }
 
 func (s daemonEventSink) Send(ev *corev1.WatchEvent) error {
@@ -429,8 +542,13 @@ func (s daemonEventSink) Send(ev *corev1.WatchEvent) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case s.conn.Send <- msg:
-		if s.onSent != nil && ev != nil && ev.GetCursor() != "" && ev.GetKind() != "heartbeat" {
-			s.onSent(ev.GetCursor())
+		if ev != nil {
+			if s.onSent != nil && ev.GetCursor() != "" && ev.GetKind() != "heartbeat" {
+				s.onSent(ev.GetCursor())
+			}
+			if s.onLogSent != nil && ev.GetKind() == "run.log" && ev.GetRunId() != "" && ev.GetLogOffset() > 0 {
+				s.onLogSent(ev)
+			}
 		}
 		return nil
 	case <-timer.C:

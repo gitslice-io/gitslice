@@ -248,6 +248,7 @@ func RedactAutomationRunSummary(pb *corev1.AutomationRun) *corev1.AutomationRun 
 	out.TriggeredBy = ""
 	out.TriggeredByKind = ""
 	out.Metrics = nil
+	out.PipelineSteps = nil
 	return out
 }
 

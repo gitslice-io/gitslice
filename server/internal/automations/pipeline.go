@@ -6,20 +6,186 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/outbound"
 	"gitslice.io/gitslice/server/storage"
 )
+
+// PipelineStepState describes the declared definition and live/terminal
+// execution status of one step in an action.steps pipeline run, including
+// skipped steps that never create a child run.
+type PipelineStepState struct {
+	Index      int32
+	ID         string
+	Name       string
+	Condition  string
+	Status     string // pending|running|succeeded|failed|skipped|canceled
+	ChildRunID string
+	SkipReason string
+	Action     string
+}
+
+// EvaluatePipelineSteps computes the ordered step statuses for an action.steps
+// pipeline parent run and its materialized child runs, explicitly surfacing
+// declared steps that are still pending, canceled, or skipped without creating
+// a child run.
+func EvaluatePipelineSteps(parent storage.AutomationRun, children []storage.AutomationRun) []PipelineStepState {
+	if parent.Action != ActionSteps || len(parent.Spec) == 0 {
+		return nil
+	}
+	var spec RunSpec
+	if err := json.Unmarshal(parent.Spec, &spec); err != nil {
+		return nil
+	}
+	steps := spec.Automation.Action.Steps
+	if len(steps) == 0 {
+		return nil
+	}
+
+	childByIndex := make(map[int]storage.AutomationRun, len(children))
+	maxCreatedStepIndex := 0
+	for _, child := range children {
+		if child.StepIndex <= 0 {
+			continue
+		}
+		if prev, exists := childByIndex[child.StepIndex]; !exists || child.CreatedAt.After(prev.CreatedAt) {
+			childByIndex[child.StepIndex] = child
+		}
+		if child.StepIndex > maxCreatedStepIndex {
+			maxCreatedStepIndex = child.StepIndex
+		}
+	}
+
+	parentFinal := storage.AutomationRunFinal(parent.Status)
+	out := make([]PipelineStepState, 0, len(steps))
+	anyFailedSoFar := false
+
+	for i, step := range steps {
+		stepIdx := i + 1
+		cond := step.If
+		if cond == "" {
+			cond = StepIfSuccess
+		}
+		name := strings.TrimSpace(step.Name)
+		if name == "" {
+			name = step.ID
+		}
+		state := PipelineStepState{
+			Index:     int32(stepIdx),
+			ID:        step.ID,
+			Name:      name,
+			Condition: cond,
+			Action:    step.Action.Kind,
+		}
+
+		if child, ok := childByIndex[stepIdx]; ok {
+			state.ChildRunID = child.ID
+			state.Status = mapPipelineChildStatus(child.Status)
+			if storage.AutomationRunFinal(child.Status) && child.Status != storage.AutomationRunSucceeded {
+				anyFailedSoFar = true
+			}
+			out = append(out, state)
+			continue
+		}
+
+		shouldRun := cond == StepIfAlways || (cond == StepIfSuccess && !anyFailedSoFar) || (cond == StepIfFailure && anyFailedSoFar)
+		switch {
+		case stepIdx < maxCreatedStepIndex:
+			state.Status = "skipped"
+			state.SkipReason = pipelineSkipReason(cond, anyFailedSoFar)
+		case parent.Status == storage.AutomationRunCanceled:
+			state.Status = "canceled"
+		case parent.Status == storage.AutomationRunTimedOut:
+			if !shouldRun {
+				state.Status = "skipped"
+				state.SkipReason = pipelineSkipReason(cond, anyFailedSoFar)
+			} else {
+				state.Status = "canceled"
+			}
+		case parentFinal:
+			if !shouldRun {
+				state.Status = "skipped"
+				state.SkipReason = pipelineSkipReason(cond, anyFailedSoFar)
+			} else if parent.Status == storage.AutomationRunErrored {
+				state.Status = "canceled"
+			} else {
+				state.Status = "skipped"
+				state.SkipReason = pipelineSkipReason(cond, anyFailedSoFar)
+			}
+		default:
+			state.Status = "pending"
+		}
+		out = append(out, state)
+	}
+	return out
+}
+
+// PipelineStepsProto converts EvaluatePipelineSteps output into protobuf frames.
+func PipelineStepsProto(parent storage.AutomationRun, children []storage.AutomationRun) []*corev1.AutomationPipelineStep {
+	states := EvaluatePipelineSteps(parent, children)
+	if len(states) == 0 {
+		return nil
+	}
+	out := make([]*corev1.AutomationPipelineStep, 0, len(states))
+	for _, st := range states {
+		out = append(out, &corev1.AutomationPipelineStep{
+			Index:      st.Index,
+			Id:         st.ID,
+			Name:       st.Name,
+			Condition:  st.Condition,
+			Status:     st.Status,
+			ChildRunId: st.ChildRunID,
+			SkipReason: st.SkipReason,
+			Action:     st.Action,
+		})
+	}
+	return out
+}
+
+func mapPipelineChildStatus(status string) string {
+	switch status {
+	case storage.AutomationRunQueued:
+		return "pending"
+	case storage.AutomationRunRunning, storage.AutomationRunWaiting:
+		return "running"
+	case storage.AutomationRunSucceeded:
+		return "succeeded"
+	case storage.AutomationRunFailed, storage.AutomationRunErrored, storage.AutomationRunTimedOut:
+		return "failed"
+	case storage.AutomationRunCanceled:
+		return "canceled"
+	default:
+		return "pending"
+	}
+}
+
+func pipelineSkipReason(cond string, anyFailed bool) string {
+	switch cond {
+	case StepIfSuccess:
+		if anyFailed {
+			return "skipped because a previous step failed (if: success)"
+		}
+		return "skipped (if: success)"
+	case StepIfFailure:
+		return "skipped because no previous step failed (if: failure)"
+	default:
+		return fmt.Sprintf("skipped (if: %s)", cond)
+	}
+}
 
 // runPipeline claims a queued ActionSteps pipeline run, transitions it to
 // waiting, and starts its first eligible step.
 func (e *Engine) runPipeline(ctx context.Context, queued storage.AutomationRun) {
 	var spec RunSpec
 	if err := json.Unmarshal(queued.Spec, &spec); err != nil {
-		_, _ = e.stores.Automations.UpdateAutomationRun(ctx, queued.ID, []string{storage.AutomationRunQueued}, storage.AutomationRunUpdate{
+		if updated, uerr := e.stores.Automations.UpdateAutomationRun(ctx, queued.ID, []string{storage.AutomationRunQueued}, storage.AutomationRunUpdate{
 			Status: storage.AutomationRunErrored, Error: "the pipeline run has an unreadable spec",
-		})
+		}); uerr == nil && updated != nil {
+			e.OnRunFinished(ctx, *updated)
+		}
 		return
 	}
 	if isSerializedConcurrency(spec.Automation.Concurrency) {
@@ -56,8 +222,10 @@ func (e *Engine) OnRunFinished(ctx context.Context, finished storage.AutomationR
 	if !storage.AutomationRunFinal(finished.Status) {
 		return
 	}
-	if e.onRunFinalized != nil {
-		e.onRunFinalized(ctx, finished)
+	for _, fn := range e.onRunFinalized {
+		if fn != nil {
+			fn(ctx, finished)
+		}
 	}
 	if finished.ParentRunID == "" {
 		return
@@ -68,9 +236,11 @@ func (e *Engine) OnRunFinished(ctx context.Context, finished storage.AutomationR
 	}
 	var spec RunSpec
 	if err := json.Unmarshal(parent.Spec, &spec); err != nil {
-		_, _ = e.stores.Automations.UpdateAutomationRun(ctx, parent.ID, storage.AutomationRunOpen, storage.AutomationRunUpdate{
+		if updated, uerr := e.stores.Automations.UpdateAutomationRun(ctx, parent.ID, storage.AutomationRunOpen, storage.AutomationRunUpdate{
 			Status: storage.AutomationRunErrored, Error: "pipeline spec is unreadable",
-		})
+		}); uerr == nil && updated != nil {
+			e.OnRunFinished(ctx, *updated)
+		}
 		return
 	}
 	children, err := e.stores.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
@@ -130,9 +300,11 @@ func (e *Engine) recoverWaitingPipelines(ctx context.Context) {
 		}
 		var spec RunSpec
 		if err := json.Unmarshal(parent.Spec, &spec); err != nil {
-			_, _ = e.stores.Automations.UpdateAutomationRun(ctx, parent.ID, storage.AutomationRunOpen, storage.AutomationRunUpdate{
+			if updated, uerr := e.stores.Automations.UpdateAutomationRun(ctx, parent.ID, storage.AutomationRunOpen, storage.AutomationRunUpdate{
 				Status: storage.AutomationRunErrored, Error: "pipeline spec is unreadable",
-			})
+			}); uerr == nil && updated != nil {
+				e.OnRunFinished(ctx, *updated)
+			}
 			continue
 		}
 		children, err := e.stores.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
@@ -226,9 +398,11 @@ func (e *Engine) launchNextPipelineStep(ctx context.Context, parent storage.Auto
 		created, err := e.stores.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{child})
 		if err != nil {
 			slog.WarnContext(ctx, "create pipeline step run", "parent", parent.ID, "step", step.ID, "error", err)
-			_, _ = e.stores.Automations.UpdateAutomationRun(ctx, parent.ID, storage.AutomationRunOpen, storage.AutomationRunUpdate{
+			if updated, uerr := e.stores.Automations.UpdateAutomationRun(ctx, parent.ID, storage.AutomationRunOpen, storage.AutomationRunUpdate{
 				Status: storage.AutomationRunErrored, Error: fmt.Sprintf("step %s: %v", step.ID, err),
-			})
+			}); uerr == nil && updated != nil {
+				e.OnRunFinished(ctx, *updated)
+			}
 			return
 		}
 		if len(created) == 0 {
@@ -259,10 +433,12 @@ func (e *Engine) launchNextPipelineStep(ctx context.Context, parent storage.Auto
 			finalErr = "one or more pipeline steps failed"
 		}
 	}
-	_, _ = e.stores.Automations.UpdateAutomationRun(ctx, parent.ID, storage.AutomationRunOpen, storage.AutomationRunUpdate{
+	if updated, err := e.stores.Automations.UpdateAutomationRun(ctx, parent.ID, storage.AutomationRunOpen, storage.AutomationRunUpdate{
 		Status: finalStatus,
 		Error:  finalErr,
-	})
+	}); err == nil && updated != nil {
+		e.OnRunFinished(ctx, *updated)
+	}
 }
 
 func (e *Engine) buildPipelineStepRun(ctx context.Context, parent storage.AutomationRun, parentSpec RunSpec, index int, step StepSpec, stepOutputs map[string]map[string]string) (storage.AutomationRun, error) {

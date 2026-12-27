@@ -29,7 +29,9 @@ service NotificationService {
 message Notification {
   string id = 1;
   // "changeset.approved", "changeset.ci_approved", "changeset.submitted",
-  // or "changeset.ci_approval_needed".
+  // "changeset.ci_approval_needed", "changeset.commented",
+  // "changeset.changes_requested", "automation.run.failed",
+  // "automation.run.succeeded", or "automation.run.recovered".
   string kind = 2;
   string actor_subject_id = 3;
   string actor_username = 4;
@@ -92,12 +94,19 @@ message WatchEventsRequest {
   repeated string log_run_ids = 7;
   // Optional opaque cursor from a prior WatchEvent.cursor for catch-up on reconnect.
   string since_cursor = 8;
+  // Optional per-run log resume cursors (watched run_id -> last consumed log seq)
+  // so reconnects resume contiguously from each watched log's high-water mark.
+  map<string, int64> log_after_seq = 9;
+  // Account slugs to watch for top-level automation run creations and status
+  // transitions for accounts/folders the caller is authorized to read (max 8).
+  repeated string account_automations = 10;
 }
 
 message WatchEvent {
-  // Event kind: "heartbeat", "snapshot", "check.updated",
-  // "automation.updated", "changeset.updated", "notification.created",
-  // "review.updated", "issue.updated", "release.updated", "mirror.updated",
+  // Event kind: "heartbeat", "snapshot", "resync", "check.updated",
+  // "automation.updated", "account.automations.updated", "changeset.updated",
+  // "notification.created", "notification.updated", "review.updated",
+  // "issue.updated", "release.updated", "mirror.updated",
   // "runner.updated", or "run.log".
   string kind = 1;
   // RFC 3339 UTC timestamp when the event was emitted.
@@ -123,4 +132,12 @@ message WatchEvent {
   string log_chunk = 15;
   // Monotonic log sequence/offset for "run.log" events.
   int64 log_offset = 16;
+  // Authoritative log source run ID for "run.log" events (e.g. arun_... or linked check run_...).
+  string log_source_run_id = 17;
+  // Authoritative log source kind for "run.log" events: "automation" or "check".
+  string log_source_kind = 18;
+  // Authoritative log source attempt number (e.g. check attempt) for "run.log" events.
+  int32 log_source_attempt = 19;
+  // Output stream for "run.log" events: "stdout" or "stderr".
+  string log_stream = 20;
 }

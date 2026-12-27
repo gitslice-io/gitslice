@@ -11,9 +11,12 @@ import (
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
+	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/eventbus"
 	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -237,6 +240,21 @@ func runnerChangedSince(d *corev1.AgentDaemon, since time.Time) bool {
 	return timestampAfter(d.GetLastSeenAt(), since) || timestampAfter(d.GetCreatedAt(), since)
 }
 
+const (
+	logSourceKindAutomation = "automation"
+	logSourceKindCheck      = "check"
+
+	// watchAccountAutomationFetchLimit bounds how many recent top-level runs
+	// periodic safety-net reconciliation inspects per account_automations watch.
+	watchAccountAutomationFetchLimit = 50
+)
+
+type logSource struct {
+	runID   string
+	kind    string // "automation" or "check"
+	attempt int32
+}
+
 type watchedLogRun struct {
 	runID           string
 	isAutomation    bool
@@ -245,10 +263,15 @@ type watchedLogRun struct {
 	changesetID     string
 	patchsetID      string
 	linkedAutoRunID string
+	attempt         int32
+	lastAuthAt      time.Time
+	boundSource     logSource
+	sourceLocked    bool
 }
 
 type logEntry struct {
 	seq       int64
+	stream    string
 	chunk     string
 	createdAt time.Time
 }
@@ -256,35 +279,136 @@ type logEntry struct {
 const domainEventReplayLimit = 500
 
 type watchSessionState struct {
-	deps        WatchDeps
-	opts        WatchSessionOptions
-	eventBus    *eventbus.Bus
-	sinceTime   time.Time
-	sinceSeq    int64
-	hasSinceSeq bool
-	csIDs       []string
-	csSet       map[string]bool
-	runIDs      []string
-	runSet      map[string]bool
-	sliceRefs   []*corev1.SliceRef
-	sliceByKey  map[string]*corev1.SliceRef
-	accounts    []string
-	accountSet  map[string]bool
-	logRuns     []watchedLogRun
-	logByID     map[string]watchedLogRun
-	dir         svckit.SubjectDirectory
-	sendEvent   func(*corev1.WatchEvent) error
-	advanceSeq  func(int64)
+	deps             WatchDeps
+	opts             WatchSessionOptions
+	eventBus         *eventbus.Bus
+	sinceTime        time.Time
+	sinceSeq         int64
+	hasSinceSeq      bool
+	csIDs            []string
+	csSet            map[string]bool
+	runIDs           []string
+	runSet           map[string]bool
+	sliceRefs        []*corev1.SliceRef
+	sliceByKey       map[string]*corev1.SliceRef
+	accounts         []string
+	accountSet       map[string]bool
+	acctAutoAccounts []string
+	acctAutoSet      map[string]bool
+	logRuns          []watchedLogRun
+	logByID          map[string]watchedLogRun
+	dir              svckit.SubjectDirectory
+	sendEvent        func(*corev1.WatchEvent) error
+	advanceSeq       func(int64)
+	targetUnsubs     map[string]func()
 
-	seenChecks  map[string]checkFingerprint
-	seenRuns    map[string]autoRunFingerprint
-	seenCS      map[string]changesetFingerprint
-	seenNotifs  map[string]string
-	seenRunners map[string]string
-	logOffsets  map[string]int64
-	forceCS     map[string]bool
+	seenChecks     map[string]checkFingerprint
+	seenRuns       map[string]autoRunFingerprint
+	seenAcctRuns   map[string]autoRunFingerprint
+	seenCS         map[string]changesetFingerprint
+	seenNotifs     map[string]string
+	seenRunners    map[string]string
+	logOffsets     map[string]int64
+	logHasAfterSeq map[string]bool
+	forceCS        map[string]bool
 
 	lastNotifEmitted int
+}
+
+func isAuthRevoked(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch status.Code(err) {
+	case codes.PermissionDenied, codes.Unauthenticated, codes.NotFound:
+		return true
+	}
+	return false
+}
+
+func (st *watchSessionState) unsubTopic(topic string) {
+	if unsub, ok := st.targetUnsubs[topic]; ok {
+		delete(st.targetUnsubs, topic)
+		if unsub != nil {
+			unsub()
+		}
+	}
+}
+
+func removeStringFromSlice(items []string, target string) []string {
+	out := items[:0]
+	for _, item := range items {
+		if item != target {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func (st *watchSessionState) dropChangeset(csID string) {
+	delete(st.csSet, csID)
+	delete(st.seenCS, csID)
+	delete(st.forceCS, csID)
+	st.csIDs = removeStringFromSlice(st.csIDs, csID)
+	st.unsubTopic(watchTopicChangeset(csID))
+}
+
+func (st *watchSessionState) dropAutomationRun(runID string) {
+	delete(st.runSet, runID)
+	delete(st.seenRuns, runID)
+	st.runIDs = removeStringFromSlice(st.runIDs, runID)
+	st.unsubTopic(watchTopicAutomationRun(runID))
+}
+
+func (st *watchSessionState) dropSlice(key string) {
+	ref, ok := st.sliceByKey[key]
+	delete(st.sliceByKey, key)
+	if ok && ref != nil {
+		st.unsubTopic(watchTopicSlice(ref.GetAccount(), ref.GetSlice()))
+	} else if key != "" {
+		st.unsubTopic("slice:" + key)
+	}
+	kept := st.sliceRefs[:0]
+	for _, r := range st.sliceRefs {
+		if _, _, k := normalizeSliceKey(r.GetAccount(), r.GetSlice()); k != key {
+			kept = append(kept, r)
+		}
+	}
+	st.sliceRefs = kept
+}
+
+func (st *watchSessionState) dropAccountRunners(acct string) {
+	acct = strings.ToLower(strings.TrimSpace(acct))
+	delete(st.accountSet, acct)
+	st.accounts = removeStringFromSlice(st.accounts, acct)
+	prefix := acct + "/"
+	for key := range st.seenRunners {
+		if strings.HasPrefix(key, prefix) {
+			delete(st.seenRunners, key)
+		}
+	}
+	st.unsubTopic(watchTopicRunners(acct))
+}
+
+func (st *watchSessionState) dropAccountAutomations(acct string) {
+	acct = strings.ToLower(strings.TrimSpace(acct))
+	delete(st.acctAutoSet, acct)
+	st.acctAutoAccounts = removeStringFromSlice(st.acctAutoAccounts, acct)
+	st.unsubTopic(watchTopicAccountAutomations(acct))
+}
+
+func (st *watchSessionState) dropLogRun(runID string) {
+	delete(st.logByID, runID)
+	delete(st.logOffsets, runID)
+	delete(st.logHasAfterSeq, runID)
+	kept := st.logRuns[:0]
+	for _, lr := range st.logRuns {
+		if lr.runID != runID {
+			kept = append(kept, lr)
+		}
+	}
+	st.logRuns = kept
+	st.unsubTopic(watchTopicRunLog(runID))
 }
 
 func (st *watchSessionState) sendEventWithSeq(ev *corev1.WatchEvent, seq int64) error {
@@ -302,18 +426,19 @@ func (st *watchSessionState) sendEventWithSeq(ev *corev1.WatchEvent, seq int64) 
 func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error {
 	st.lastNotifEmitted = 0
 	catchUpTime := !st.sinceTime.IsZero()
-	catchUp := catchUpTime || st.hasSinceSeq
+	catchUp := catchUpTime || st.hasSinceSeq || len(st.logHasAfterSeq) > 0
 	emitSnapshot := !initial || st.opts.IncludeSnapshot
 
 	var (
-		catchUpCS          map[string]bool
-		catchUpChecksCS    map[string]bool
-		catchUpRunsCS      map[string]bool
-		catchUpRunIDs      map[string]bool
-		catchUpRunnerAccts map[string]bool
-		catchUpNotifIDs    map[string]string
-		inboxGenericUpdate bool
-		snapshotLatestSeq  int64
+		catchUpCS           map[string]bool
+		catchUpChecksCS     map[string]bool
+		catchUpRunsCS       map[string]bool
+		catchUpRunIDs       map[string]bool
+		catchUpRunnerAccts  map[string]bool
+		catchUpAcctAutoRuns map[string]map[string]bool
+		catchUpNotifIDs     map[string]string
+		inboxGenericUpdate  bool
+		snapshotLatestSeq   int64
 	)
 
 	if st.eventBus != nil {
@@ -336,10 +461,24 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 					return err
 				}
 			} else {
+				acctFilter := make([]string, 0, len(st.accounts)+len(st.acctAutoAccounts))
+				acctSeen := make(map[string]struct{}, len(st.accounts)+len(st.acctAutoAccounts))
+				for _, a := range st.accounts {
+					if _, dup := acctSeen[a]; !dup {
+						acctSeen[a] = struct{}{}
+						acctFilter = append(acctFilter, a)
+					}
+				}
+				for _, a := range st.acctAutoAccounts {
+					if _, dup := acctSeen[a]; !dup {
+						acctSeen[a] = struct{}{}
+						acctFilter = append(acctFilter, a)
+					}
+				}
 				filter := storage.DomainEventFilter{
 					ChangesetIDs: st.csIDs,
 					RunIDs:       st.runIDs,
-					Accounts:     st.accounts,
+					Accounts:     acctFilter,
 				}
 				if len(st.sliceRefs) > 0 {
 					keys := make([]string, 0, len(st.sliceRefs))
@@ -361,6 +500,7 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 						catchUpRunsCS = map[string]bool{}
 						catchUpRunIDs = map[string]bool{}
 						catchUpRunnerAccts = map[string]bool{}
+						catchUpAcctAutoRuns = map[string]map[string]bool{}
 						catchUpNotifIDs = map[string]string{}
 						for _, dev := range evs {
 							if st.advanceSeq != nil && dev.Seq > 0 {
@@ -406,6 +546,14 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 							if dev.Account != "" && st.accountSet[dev.Account] && dev.Kind == "runner.updated" {
 								catchUpRunnerAccts[dev.Account] = true
 							}
+							if dev.Account != "" && st.acctAutoSet[dev.Account] &&
+								(dev.Kind == "automation.updated" || dev.Kind == "account.automations.updated") &&
+								dev.RunID != "" {
+								if catchUpAcctAutoRuns[dev.Account] == nil {
+									catchUpAcctAutoRuns[dev.Account] = map[string]bool{}
+								}
+								catchUpAcctAutoRuns[dev.Account][dev.RunID] = true
+							}
 						}
 						if len(evs) >= domainEventReplayLimit {
 							if err := st.sendEvent(&corev1.WatchEvent{
@@ -426,9 +574,12 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 		}
 	}
 
-	for _, csID := range st.csIDs {
+	for _, csID := range append([]string(nil), st.csIDs...) {
 		cs, err := st.deps.authorizeChangesetRead(ctx, st.opts.SubjectID, csID)
 		if err != nil {
+			if isAuthRevoked(err) {
+				st.dropChangeset(csID)
+			}
 			continue
 		}
 		fp := fingerprintChangeset(cs)
@@ -520,17 +671,22 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 		}
 	}
 
-	for _, runID := range st.runIDs {
+	for _, runID := range append([]string(nil), st.runIDs...) {
 		run, access, err := st.deps.authorizeAutomationRunRead(ctx, st.opts.SubjectID, runID)
 		if err != nil {
+			if isAuthRevoked(err) {
+				st.dropAutomationRun(runID)
+			}
 			continue
 		}
 		batch := []storage.AutomationRun{*run}
+		var pipelineChildren []storage.AutomationRun
 		if run.Action == "steps" && access.ViewDetails && st.deps.Automations != nil {
 			if children, cerr := st.deps.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
 				ParentRunID: run.ID,
 				Limit:       200,
 			}); cerr == nil {
+				pipelineChildren = children
 				batch = append(batch, children...)
 			}
 		}
@@ -539,6 +695,10 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 			if prev, ok := st.seenRuns[item.ID]; !ok || prev != afp {
 				shouldEmit := emitSnapshot || (initial && ((catchUpTime && autoRunChangedSince(item, st.sinceTime)) || catchUpRunIDs[item.ID] || catchUpRunIDs[item.ParentRunID]))
 				if shouldEmit {
+					pb := st.deps.formatAutomationRunForAccess(item, access)
+					if item.ID == run.ID && item.Action == automations.ActionSteps && access.ViewDetails {
+						pb.PipelineSteps = automations.PipelineStepsProto(item, pipelineChildren)
+					}
 					if err := st.sendEvent(&corev1.WatchEvent{
 						Kind:          "automation.updated",
 						ChangesetId:   item.ChangesetID,
@@ -546,12 +706,22 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 						Account:       item.Account,
 						EntityId:      item.ID,
 						Summary:       fmt.Sprintf("automation %s: %s", item.AutomationID, item.Status),
-						AutomationRun: st.deps.formatAutomationRunForAccess(item, access),
+						AutomationRun: pb,
 					}); err != nil {
 						return err
 					}
 				}
 				st.seenRuns[item.ID] = afp
+			}
+		}
+	}
+
+	if !initial {
+		for _, ref := range append([]*corev1.SliceRef(nil), st.sliceRefs...) {
+			if _, err := st.deps.authorizeSliceRead(ctx, st.opts.SubjectID, ref); err != nil && isAuthRevoked(err) {
+				if _, _, key := normalizeSliceKey(ref.GetAccount(), ref.GetSlice()); key != "" {
+					st.dropSlice(key)
+				}
 			}
 		}
 	}
@@ -610,14 +780,20 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 		}
 	}
 
-	for _, acct := range st.accounts {
+	for _, acct := range append([]string(nil), st.accounts...) {
 		if err := st.reconcileAccountRunners(ctx, acct, "", "runner.updated", initial, catchUpRunnerAccts[acct]); err != nil {
 			return err
 		}
 	}
 
-	for _, lr := range st.logRuns {
-		if err := st.tailLogRun(ctx, lr, initial); err != nil {
+	for _, acct := range append([]string(nil), st.acctAutoAccounts...) {
+		if err := st.reconcileAccountAutomations(ctx, acct, initial, catchUpAcctAutoRuns[acct]); err != nil {
+			return err
+		}
+	}
+
+	for _, lr := range append([]watchedLogRun(nil), st.logRuns...) {
+		if err := st.tailLogRun(ctx, lr.runID, initial); err != nil {
 			return err
 		}
 	}
@@ -638,8 +814,14 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 }
 
 func (st *watchSessionState) reconcileAccountRunners(ctx context.Context, account, hintDaemonID, kind string, initial bool, forceCatchUp bool) error {
+	if st.accountSet != nil && !st.accountSet[strings.ToLower(strings.TrimSpace(account))] {
+		return nil
+	}
 	daemons, err := st.deps.listAccountRunners(ctx, st.opts.SubjectID, account)
 	if err != nil {
+		if isAuthRevoked(err) {
+			st.dropAccountRunners(account)
+		}
 		return nil
 	}
 	if kind == "" {
@@ -727,9 +909,16 @@ func (st *watchSessionState) reconcileAccountRunners(ctx context.Context, accoun
 }
 
 func (st *watchSessionState) handleSliceSignal(ctx context.Context, sig WatchSignal) error {
+	_, _, key := normalizeSliceKey(sig.Account, sig.Slice)
+	if key == "" || (st.sliceByKey != nil && st.sliceByKey[key] == nil) {
+		return nil
+	}
 	ref := &corev1.SliceRef{Account: sig.Account, Slice: sig.Slice}
 	slice, err := st.deps.authorizeSliceRead(ctx, st.opts.SubjectID, ref)
 	if err != nil {
+		if isAuthRevoked(err) {
+			st.dropSlice(key)
+		}
 		return nil
 	}
 	kind := strings.TrimSpace(sig.Kind)
@@ -775,8 +964,14 @@ func (st *watchSessionState) handleSliceSignal(ctx context.Context, sig WatchSig
 }
 
 func (st *watchSessionState) handleChangesetReviewSignal(ctx context.Context, csID string, seq int64) error {
+	if st.csSet != nil && !st.csSet[csID] {
+		return nil
+	}
 	cs, err := st.deps.authorizeChangesetRead(ctx, st.opts.SubjectID, csID)
 	if err != nil {
+		if isAuthRevoked(err) {
+			st.dropChangeset(csID)
+		}
 		return nil
 	}
 	return st.sendEventWithSeq(&corev1.WatchEvent{
@@ -789,141 +984,561 @@ func (st *watchSessionState) handleChangesetReviewSignal(ctx context.Context, cs
 	}, seq)
 }
 
+func (st *watchSessionState) reconcileAccountAutomations(ctx context.Context, account string, initial bool, catchUpRunIDs map[string]bool) error {
+	acct := strings.ToLower(strings.TrimSpace(account))
+	if acct == "" || (st.acctAutoSet != nil && !st.acctAutoSet[acct]) {
+		return nil
+	}
+	if err := st.deps.authorizeAccountAutomationsRead(ctx, st.opts.SubjectID, acct); err != nil {
+		if isAuthRevoked(err) {
+			st.dropAccountAutomations(acct)
+		}
+		return nil
+	}
+	if st.deps.Automations == nil {
+		return nil
+	}
+	runs, err := st.deps.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
+		Account: acct,
+		Limit:   watchAccountAutomationFetchLimit,
+	})
+	if err != nil {
+		return nil
+	}
+	catchUpTime := !st.sinceTime.IsZero()
+	emitSnapshot := !initial || st.opts.IncludeSnapshot
+	// ListAutomationRuns returns newest first; emit oldest-first so feed order is chronological.
+	for i := len(runs) - 1; i >= 0; i-- {
+		run := runs[i]
+		if strings.TrimSpace(run.ParentRunID) != "" {
+			continue
+		}
+		access, aerr := st.deps.authorizeAutomationRunAccess(ctx, st.opts.SubjectID, run)
+		if aerr != nil || !access.ViewSummary {
+			continue
+		}
+		fp := fingerprintAutoRun(run)
+		prev, seen := st.seenAcctRuns[run.ID]
+		if seen && prev == fp {
+			continue
+		}
+		shouldEmit := emitSnapshot || (initial && ((catchUpTime && autoRunChangedSince(run, st.sinceTime)) || catchUpRunIDs[run.ID]))
+		if shouldEmit {
+			if err := st.sendEvent(&corev1.WatchEvent{
+				Kind:          "account.automations.updated",
+				ChangesetId:   run.ChangesetID,
+				RunId:         run.ID,
+				Account:       acct,
+				EntityId:      run.ID,
+				Summary:       fmt.Sprintf("automation %s: %s", run.AutomationID, run.Status),
+				AutomationRun: st.deps.formatAutomationRunForAccess(run, access),
+			}); err != nil {
+				return err
+			}
+		}
+		st.seenAcctRuns[run.ID] = fp
+	}
+	return nil
+}
+
+func (st *watchSessionState) handleAccountAutomationSignal(ctx context.Context, sig WatchSignal) error {
+	acct := strings.ToLower(strings.TrimSpace(sig.Account))
+	if acct == "" || !st.acctAutoSet[acct] {
+		return nil
+	}
+	if err := st.deps.authorizeAccountAutomationsRead(ctx, st.opts.SubjectID, acct); err != nil {
+		if isAuthRevoked(err) {
+			st.dropAccountAutomations(acct)
+		}
+		return nil
+	}
+	runID := strings.TrimSpace(sig.RunID)
+	if runID == "" {
+		runID = strings.TrimSpace(sig.EntityID)
+	}
+	if runID == "" {
+		return st.reconcileAccountAutomations(ctx, acct, false, nil)
+	}
+	if st.deps.Automations == nil {
+		return nil
+	}
+	run, access, err := st.deps.authorizeAutomationRunRead(ctx, st.opts.SubjectID, runID)
+	if err != nil || run == nil || !access.ViewSummary {
+		return nil
+	}
+	if strings.TrimSpace(run.ParentRunID) != "" {
+		return nil
+	}
+	fp := fingerprintAutoRun(*run)
+	if prev, seen := st.seenAcctRuns[run.ID]; seen && prev == fp {
+		return nil
+	}
+	kind := strings.TrimSpace(sig.Kind)
+	if kind == "" {
+		kind = "account.automations.updated"
+	}
+	ev := &corev1.WatchEvent{
+		Kind:          kind,
+		ChangesetId:   run.ChangesetID,
+		RunId:         run.ID,
+		Account:       acct,
+		EntityId:      run.ID,
+		Summary:       fmt.Sprintf("automation %s: %s", run.AutomationID, run.Status),
+		AutomationRun: st.deps.formatAutomationRunForAccess(*run, access),
+	}
+	if err := st.sendEventWithSeq(ev, sig.Seq); err != nil {
+		return err
+	}
+	st.seenAcctRuns[run.ID] = fp
+	return nil
+}
+
+func (st *watchSessionState) revalidateLogRunAuth(ctx context.Context, runID string) (watchedLogRun, bool) {
+	existing, ok := st.logByID[runID]
+	if !ok {
+		return watchedLogRun{}, false
+	}
+	refreshed, err := st.deps.authorizeLogRunRead(ctx, st.opts.SubjectID, runID)
+	if err != nil {
+		if isAuthRevoked(err) {
+			st.dropLogRun(runID)
+			return watchedLogRun{}, false
+		}
+		// Transient backend error: do not drop target, keep existing metadata.
+		return existing, true
+	}
+	existing.account = refreshed.account
+	existing.changesetID = refreshed.changesetID
+	existing.patchsetID = refreshed.patchsetID
+	existing.linkedAutoRunID = refreshed.linkedAutoRunID
+	existing.attempt = refreshed.attempt
+	existing.lastAuthAt = time.Now()
+	st.logByID[runID] = existing
+	return existing, true
+}
+
+func (st *watchSessionState) sendLogEvent(meta watchedLogRun, src logSource, entry logEntry) error {
+	sourceRunID := strings.TrimSpace(src.runID)
+	if sourceRunID == "" {
+		sourceRunID = meta.runID
+	}
+	sourceKind := strings.TrimSpace(src.kind)
+	if sourceKind == "" {
+		if meta.isCheck {
+			sourceKind = logSourceKindCheck
+		} else {
+			sourceKind = logSourceKindAutomation
+		}
+	}
+	sourceAttempt := src.attempt
+	if sourceAttempt <= 0 {
+		sourceAttempt = meta.attempt
+	}
+	return st.sendEvent(&corev1.WatchEvent{
+		Kind:             "run.log",
+		RunId:            meta.runID,
+		ChangesetId:      meta.changesetID,
+		Account:          meta.account,
+		EntityId:         meta.runID,
+		LogChunk:         entry.chunk,
+		LogOffset:        entry.seq,
+		LogSourceRunId:   sourceRunID,
+		LogSourceKind:    sourceKind,
+		LogSourceAttempt: sourceAttempt,
+		LogStream:        normalizeLogStream(entry.stream),
+	})
+}
+
 func (st *watchSessionState) handleLogSignal(ctx context.Context, sig WatchSignal) error {
 	runID := strings.TrimSpace(sig.RunID)
 	meta, ok := st.logByID[runID]
 	if !ok {
 		return nil
 	}
+	if WatchAuthRevalidateInterval <= 0 || meta.lastAuthAt.IsZero() || time.Since(meta.lastAuthAt) >= WatchAuthRevalidateInterval {
+		var allowed bool
+		meta, allowed = st.revalidateLogRunAuth(ctx, runID)
+		if !allowed {
+			return nil
+		}
+	}
+	if sig.Chunk == "" {
+		return st.tailLogRun(ctx, runID, false)
+	}
+
+	sigSrc := st.signalLogSource(ctx, meta, sig)
+	if meta.sourceLocked {
+		if sigSrc.kind != "" && meta.boundSource.kind != "" && sigSrc.kind != meta.boundSource.kind {
+			// Never mix automation_run_logs and check_run_logs into one sequence space.
+			return nil
+		}
+		if sigSrc.runID != "" && meta.boundSource.runID != "" && sigSrc.runID != meta.boundSource.runID {
+			if sigSrc.kind == logSourceKindCheck && sigSrc.attempt > meta.boundSource.attempt {
+				// Linked check attempt retried: drain remaining logs of the prior
+				// attempt first, then re-anchor cleanly at seq 0 for the new attempt.
+				if err := st.drainLogSource(ctx, meta, meta.boundSource, false); err != nil {
+					return err
+				}
+				meta.boundSource = sigSrc
+				st.logByID[runID] = meta
+				st.logOffsets[runID] = 0
+			} else {
+				// Ignore stale or unrelated attempt signals.
+				return nil
+			}
+		} else if sigSrc.attempt > meta.boundSource.attempt {
+			meta.boundSource.attempt = sigSrc.attempt
+			st.logByID[runID] = meta
+		}
+	} else {
+		// Prevent a linked check signal from hijacking an automation run that owns
+		// its own automation_run_logs rows.
+		if meta.isAutomation && sigSrc.kind == logSourceKindCheck {
+			if hasAuto, err := st.hasAutomationLogs(ctx, meta.runID); err == nil && hasAuto {
+				meta.boundSource = logSource{runID: meta.runID, kind: logSourceKindAutomation, attempt: meta.attempt}
+				meta.sourceLocked = true
+				st.logByID[runID] = meta
+				return nil
+			}
+		}
+		meta.boundSource = sigSrc
+		meta.sourceLocked = true
+		st.logByID[runID] = meta
+	}
+
 	lastSeq := st.logOffsets[runID]
-	if sig.Chunk != "" {
+	if sig.Offset > 0 {
+		if sig.Offset <= lastSeq {
+			return nil
+		}
 		if sig.Offset > lastSeq+1 {
-			if err := st.tailLogRun(ctx, meta, false); err != nil {
+			if err := st.tailLogRun(ctx, runID, false); err != nil {
 				return err
 			}
+			var still bool
+			meta, still = st.logByID[runID]
+			if !still {
+				return nil
+			}
 			lastSeq = st.logOffsets[runID]
-		}
-		if sig.Offset > 0 {
 			if sig.Offset <= lastSeq {
 				return nil
 			}
-			if err := st.sendEvent(&corev1.WatchEvent{
-				Kind:        "run.log",
-				RunId:       runID,
-				ChangesetId: meta.changesetID,
-				Account:     meta.account,
-				EntityId:    runID,
-				LogChunk:    sig.Chunk,
-				LogOffset:   sig.Offset,
-			}); err != nil {
-				return err
+			// Never advance past an unrecovered durable gap: leave offset at lastSeq
+			// so the next durable catch-up or reconcile recovers every missing chunk.
+			if sig.Offset > lastSeq+1 {
+				return nil
 			}
-			st.logOffsets[runID] = sig.Offset
-			return nil
 		}
-		nextOffset := lastSeq + 1
-		if err := st.sendEvent(&corev1.WatchEvent{
-			Kind:        "run.log",
-			RunId:       runID,
-			ChangesetId: meta.changesetID,
-			Account:     meta.account,
-			EntityId:    runID,
-			LogChunk:    sig.Chunk,
-			LogOffset:   nextOffset,
+		if err := st.sendLogEvent(meta, meta.boundSource, logEntry{
+			seq:    sig.Offset,
+			stream: normalizeLogStream(sig.Stream),
+			chunk:  sig.Chunk,
 		}); err != nil {
 			return err
 		}
-		st.logOffsets[runID] = nextOffset
+		st.logOffsets[runID] = sig.Offset
 		return nil
 	}
-	return st.tailLogRun(ctx, meta, false)
+	nextOffset := lastSeq + 1
+	if err := st.sendLogEvent(meta, meta.boundSource, logEntry{
+		seq:    nextOffset,
+		stream: normalizeLogStream(sig.Stream),
+		chunk:  sig.Chunk,
+	}); err != nil {
+		return err
+	}
+	st.logOffsets[runID] = nextOffset
+	return nil
 }
 
-func (st *watchSessionState) tailLogRun(ctx context.Context, meta watchedLogRun, initial bool) error {
-	afterSeq := st.logOffsets[meta.runID]
-	entries := st.fetchLogEntries(ctx, meta, afterSeq)
-	catchUpTime := !st.sinceTime.IsZero()
-	for _, entry := range entries {
-		if entry.seq <= st.logOffsets[meta.runID] {
-			continue
+func (st *watchSessionState) signalLogSource(ctx context.Context, meta watchedLogRun, sig WatchSignal) logSource {
+	src := logSource{
+		runID:   strings.TrimSpace(sig.SourceRunID),
+		kind:    strings.TrimSpace(sig.SourceKind),
+		attempt: sig.SourceAttempt,
+	}
+	if src.kind == "" {
+		if meta.sourceLocked && meta.boundSource.kind != "" {
+			src.kind = meta.boundSource.kind
+		} else if meta.isCheck {
+			src.kind = logSourceKindCheck
+		} else {
+			src.kind = logSourceKindAutomation
 		}
-		shouldEmit := true
-		if initial {
-			shouldEmit = st.opts.IncludeSnapshot || (catchUpTime && timeAfter(entry.createdAt, st.sinceTime))
+	}
+	if src.runID == "" {
+		if meta.sourceLocked && meta.boundSource.runID != "" && src.kind == meta.boundSource.kind {
+			src.runID = meta.boundSource.runID
+		} else {
+			src.runID = meta.runID
 		}
-		if shouldEmit {
-			if err := st.sendEvent(&corev1.WatchEvent{
-				Kind:        "run.log",
-				RunId:       meta.runID,
-				ChangesetId: meta.changesetID,
-				Account:     meta.account,
-				EntityId:    meta.runID,
-				LogChunk:    entry.chunk,
-				LogOffset:   entry.seq,
-			}); err != nil {
-				return err
+	}
+	if src.attempt <= 0 {
+		switch {
+		case meta.sourceLocked && src.runID == meta.boundSource.runID && src.kind == meta.boundSource.kind && meta.boundSource.attempt > 0:
+			src.attempt = meta.boundSource.attempt
+		case src.kind == logSourceKindCheck && st.deps.Checks != nil:
+			if cr, err := st.deps.Checks.GetCheckRun(ctx, src.runID); err == nil && cr != nil && cr.GetAttempt() > 0 {
+				src.attempt = cr.GetAttempt()
+			} else if src.runID == meta.runID {
+				src.attempt = meta.attempt
 			}
+		case src.runID == meta.runID:
+			src.attempt = meta.attempt
 		}
-		st.logOffsets[meta.runID] = entry.seq
+	}
+	return src
+}
+
+func (st *watchSessionState) tailLogRun(ctx context.Context, runID string, initial bool) error {
+	meta, ok := st.logByID[runID]
+	if !ok {
+		return nil
+	}
+	if !initial {
+		var allowed bool
+		meta, allowed = st.revalidateLogRunAuth(ctx, runID)
+		if !allowed {
+			return nil
+		}
+	}
+	src, switched, oldSrc := st.resolveLogSource(ctx, &meta)
+	if switched {
+		// Drain remaining logs from the old check attempt before resetting cursor to 0.
+		if err := st.drainLogSource(ctx, meta, oldSrc, false); err != nil {
+			return err
+		}
+		st.logOffsets[runID] = 0
+	}
+	st.logByID[runID] = meta
+	return st.drainLogSource(ctx, meta, src, initial)
+}
+
+func (st *watchSessionState) drainLogSource(ctx context.Context, meta watchedLogRun, src logSource, initial bool) error {
+	runID := meta.runID
+	catchUpTime := !st.sinceTime.IsZero()
+	for {
+		afterSeq := st.logOffsets[runID]
+		entries, hasMore, readErr := st.fetchLogEntriesPage(ctx, src, afterSeq)
+		if readErr != nil {
+			// Transient storage read failure: leave st.logOffsets untouched so
+			// the next reconcile or wakeup retries without skipping any gap.
+			return nil
+		}
+		advanced := false
+		for _, entry := range entries {
+			if entry.seq <= st.logOffsets[runID] {
+				continue
+			}
+			if !meta.sourceLocked {
+				meta.boundSource = src
+				meta.sourceLocked = true
+				st.logByID[runID] = meta
+			}
+			shouldEmit := true
+			if initial {
+				shouldEmit = st.opts.IncludeSnapshot ||
+					st.logHasAfterSeq[runID] ||
+					(catchUpTime && timeAfter(entry.createdAt, st.sinceTime))
+			}
+			if shouldEmit {
+				if err := st.sendLogEvent(meta, src, entry); err != nil {
+					return err
+				}
+			}
+			st.logOffsets[runID] = entry.seq
+			advanced = true
+		}
+		if !hasMore || !advanced {
+			break
+		}
 	}
 	return nil
 }
 
-func (st *watchSessionState) fetchLogEntries(ctx context.Context, meta watchedLogRun, afterSeq int64) []logEntry {
-	var out []logEntry
-	if meta.isAutomation && st.deps.Automations != nil {
-		if logs, err := st.deps.Automations.ListAutomationRunLogs(ctx, meta.runID, afterSeq, watchLogBatchLimit); err == nil && len(logs) > 0 {
-			for _, l := range logs {
-				out = append(out, logEntry{seq: l.Seq, chunk: l.Chunk, createdAt: l.CreatedAt})
-			}
-			return out
+func (st *watchSessionState) latestLinkedCheck(ctx context.Context, meta watchedLogRun) *corev1.CheckRun {
+	if st.deps.Checks == nil || meta.changesetID == "" || meta.patchsetID == "" {
+		return nil
+	}
+	checkRuns, err := st.deps.Checks.ListCheckRuns(ctx, meta.changesetID, meta.patchsetID)
+	if err != nil {
+		return nil
+	}
+	var latest *corev1.CheckRun
+	for _, cr := range checkRuns {
+		if cr == nil || cr.GetAutomationRunId() != meta.runID {
+			continue
 		}
-		if st.deps.Checks != nil && meta.changesetID != "" && meta.patchsetID != "" {
-			if checkRuns, err := st.deps.Checks.ListCheckRuns(ctx, meta.changesetID, meta.patchsetID); err == nil {
-				var latest *corev1.CheckRun
-				for _, cr := range checkRuns {
-					if cr.GetAutomationRunId() != meta.runID {
-						continue
-					}
-					if latest == nil || cr.GetAttempt() >= latest.GetAttempt() {
-						latest = cr
-					}
+		if latest == nil ||
+			cr.GetAttempt() > latest.GetAttempt() ||
+			(cr.GetAttempt() == latest.GetAttempt() && cr.GetCreatedAt() >= latest.GetCreatedAt()) {
+			latest = cr
+		}
+	}
+	return latest
+}
+
+func (st *watchSessionState) hasAutomationLogs(ctx context.Context, autoRunID string) (bool, error) {
+	if st.deps.Automations == nil || strings.TrimSpace(autoRunID) == "" {
+		return false, nil
+	}
+	logs, err := st.deps.Automations.ListAutomationRunLogs(ctx, autoRunID, 0, 1)
+	if err != nil {
+		return false, err
+	}
+	return len(logs) > 0, nil
+}
+
+func (st *watchSessionState) hasCheckLogs(ctx context.Context, checkRunID string) (bool, error) {
+	if st.deps.Checks == nil || strings.TrimSpace(checkRunID) == "" {
+		return false, nil
+	}
+	logs, err := st.deps.Checks.ListCheckRunLogs(ctx, checkRunID, 0)
+	if err != nil {
+		return false, err
+	}
+	return len(logs) > 0, nil
+}
+
+// resolveLogSource binds a watched log target to its authoritative log source
+// (automation_run_logs or linked check_run_logs). Once bound, empty pages after
+// after_seq > 0 never cause cross-source fallback switching; only a newer linked
+// check attempt re-anchors the source cleanly.
+func (st *watchSessionState) resolveLogSource(ctx context.Context, meta *watchedLogRun) (src logSource, switched bool, oldSrc logSource) {
+	if meta.isAutomation {
+		if meta.sourceLocked {
+			if meta.boundSource.kind == logSourceKindAutomation {
+				if meta.attempt > meta.boundSource.attempt {
+					meta.boundSource.attempt = meta.attempt
 				}
-				if latest != nil {
-					if cl, lerr := st.deps.Checks.ListCheckRunLogs(ctx, latest.GetId(), afterSeq); lerr == nil {
-						for _, c := range cl {
-							out = append(out, logEntry{
-								seq:       c.GetSeq(),
-								chunk:     c.GetChunk(),
-								createdAt: parseTimestampRFC3339(c.GetCreatedAt()),
-							})
+				return meta.boundSource, false, logSource{}
+			}
+			if meta.boundSource.kind == logSourceKindCheck {
+				if latest := st.latestLinkedCheck(ctx, *meta); latest != nil {
+					if latest.GetAttempt() > meta.boundSource.attempt ||
+						(latest.GetId() != meta.boundSource.runID && latest.GetAttempt() >= meta.boundSource.attempt) {
+						old := meta.boundSource
+						meta.boundSource = logSource{
+							runID:   latest.GetId(),
+							kind:    logSourceKindCheck,
+							attempt: latest.GetAttempt(),
 						}
+						return meta.boundSource, true, old
 					}
 				}
+				return meta.boundSource, false, logSource{}
 			}
 		}
-		return out
+		if hasAuto, err := st.hasAutomationLogs(ctx, meta.runID); err == nil && hasAuto {
+			meta.boundSource = logSource{
+				runID:   meta.runID,
+				kind:    logSourceKindAutomation,
+				attempt: meta.attempt,
+			}
+			meta.sourceLocked = true
+			return meta.boundSource, false, logSource{}
+		}
+		if latest := st.latestLinkedCheck(ctx, *meta); latest != nil {
+			cand := logSource{
+				runID:   latest.GetId(),
+				kind:    logSourceKindCheck,
+				attempt: latest.GetAttempt(),
+			}
+			if hasChk, err := st.hasCheckLogs(ctx, latest.GetId()); err == nil && hasChk {
+				meta.boundSource = cand
+				meta.sourceLocked = true
+			}
+			return cand, false, logSource{}
+		}
+		return logSource{
+			runID:   meta.runID,
+			kind:    logSourceKindAutomation,
+			attempt: meta.attempt,
+		}, false, logSource{}
 	}
-	if meta.isCheck && st.deps.Checks != nil {
-		if cl, err := st.deps.Checks.ListCheckRunLogs(ctx, meta.runID, afterSeq); err == nil && len(cl) > 0 {
-			for _, c := range cl {
-				out = append(out, logEntry{
-					seq:       c.GetSeq(),
-					chunk:     c.GetChunk(),
-					createdAt: parseTimestampRFC3339(c.GetCreatedAt()),
-				})
-			}
-			return out
+
+	if meta.isCheck {
+		if meta.sourceLocked {
+			return meta.boundSource, false, logSource{}
 		}
-		if meta.linkedAutoRunID != "" && st.deps.Automations != nil {
-			if logs, err := st.deps.Automations.ListAutomationRunLogs(ctx, meta.linkedAutoRunID, afterSeq, watchLogBatchLimit); err == nil {
-				for _, l := range logs {
-					out = append(out, logEntry{seq: l.Seq, chunk: l.Chunk, createdAt: l.CreatedAt})
+		if hasChk, err := st.hasCheckLogs(ctx, meta.runID); err == nil && hasChk {
+			meta.boundSource = logSource{
+				runID:   meta.runID,
+				kind:    logSourceKindCheck,
+				attempt: meta.attempt,
+			}
+			meta.sourceLocked = true
+			return meta.boundSource, false, logSource{}
+		}
+		if meta.linkedAutoRunID != "" {
+			if hasAuto, err := st.hasAutomationLogs(ctx, meta.linkedAutoRunID); err == nil && hasAuto {
+				autoAttempt := int32(0)
+				if st.deps.Automations != nil {
+					if ar, aerr := st.deps.Automations.GetAutomationRun(ctx, meta.linkedAutoRunID); aerr == nil && ar != nil {
+						autoAttempt = int32(ar.Attempt)
+					}
 				}
+				meta.boundSource = logSource{
+					runID:   meta.linkedAutoRunID,
+					kind:    logSourceKindAutomation,
+					attempt: autoAttempt,
+				}
+				meta.sourceLocked = true
+				return meta.boundSource, false, logSource{}
 			}
 		}
+		return logSource{
+			runID:   meta.runID,
+			kind:    logSourceKindCheck,
+			attempt: meta.attempt,
+		}, false, logSource{}
 	}
-	return out
+
+	return logSource{runID: meta.runID, kind: logSourceKindAutomation, attempt: meta.attempt}, false, logSource{}
+}
+
+func (st *watchSessionState) fetchLogEntriesPage(ctx context.Context, src logSource, afterSeq int64) ([]logEntry, bool, error) {
+	switch src.kind {
+	case logSourceKindAutomation:
+		if st.deps.Automations == nil || strings.TrimSpace(src.runID) == "" {
+			return nil, false, nil
+		}
+		logs, err := st.deps.Automations.ListAutomationRunLogs(ctx, src.runID, afterSeq, watchLogBatchLimit)
+		if err != nil {
+			return nil, false, err
+		}
+		out := make([]logEntry, 0, len(logs))
+		for _, l := range logs {
+			out = append(out, logEntry{
+				seq:       l.Seq,
+				stream:    normalizeLogStream(l.Stream),
+				chunk:     l.Chunk,
+				createdAt: l.CreatedAt,
+			})
+		}
+		return out, len(logs) >= watchLogBatchLimit, nil
+	case logSourceKindCheck:
+		if st.deps.Checks == nil || strings.TrimSpace(src.runID) == "" {
+			return nil, false, nil
+		}
+		cl, err := st.deps.Checks.ListCheckRunLogs(ctx, src.runID, afterSeq)
+		if err != nil {
+			return nil, false, err
+		}
+		out := make([]logEntry, 0, len(cl))
+		for _, c := range cl {
+			out = append(out, logEntry{
+				seq:       c.GetSeq(),
+				stream:    normalizeLogStream(c.GetStream()),
+				chunk:     c.GetChunk(),
+				createdAt: parseTimestampRFC3339(c.GetCreatedAt()),
+			})
+		}
+		return out, false, nil
+	default:
+		return nil, false, nil
+	}
 }
 
 func (d WatchDeps) listAccountRunners(ctx context.Context, subjectID, account string) ([]*corev1.AgentDaemon, error) {

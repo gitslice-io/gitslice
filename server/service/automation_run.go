@@ -105,6 +105,34 @@ func notifyAutomationRunSlices(ctx context.Context, slices storage.SliceStore, c
 			}
 		}
 	}
+	if len(run.Spec) > 0 {
+		var spec automations.RunSpec
+		if json.Unmarshal(run.Spec, &spec) == nil {
+			emitTargetSlice := func(raw string) {
+				raw = strings.TrimSpace(raw)
+				if raw == "" {
+					return
+				}
+				if acct, sl, ok := strings.Cut(raw, "/"); ok {
+					emit(acct, sl)
+					return
+				}
+				if slices != nil {
+					if sl, err := slices.Get(nctx, raw); err == nil && sl != nil && sl.GetRef() != nil {
+						emit(sl.GetRef().GetAccount(), sl.GetRef().GetSlice())
+						return
+					}
+				}
+				if acct := strings.TrimSpace(run.Account); acct != "" {
+					emit(acct, raw)
+				}
+			}
+			emitTargetSlice(spec.Automation.Slice)
+			if spec.Automation.Action.Agent != nil {
+				emitTargetSlice(spec.Automation.Action.Agent.Slice)
+			}
+		}
+	}
 }
 
 func (s *AutomationRunService) notifyRunSlice(ctx context.Context, run storage.AutomationRun) {

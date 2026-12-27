@@ -25,7 +25,9 @@ type Notification struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// "changeset.approved", "changeset.ci_approved", "changeset.submitted",
-	// or "changeset.ci_approval_needed".
+	// "changeset.ci_approval_needed", "changeset.commented",
+	// "changeset.changes_requested", "automation.run.failed",
+	// "automation.run.succeeded", or "automation.run.recovered".
 	Kind           string `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
 	ActorSubjectId string `protobuf:"bytes,3,opt,name=actor_subject_id,json=actorSubjectId,proto3" json:"actor_subject_id,omitempty"`
 	ActorUsername  string `protobuf:"bytes,4,opt,name=actor_username,json=actorUsername,proto3" json:"actor_username,omitempty"`
@@ -454,9 +456,15 @@ type WatchEventsRequest struct {
 	// Automation or check run IDs to stream incremental live log chunks for.
 	LogRunIds []string `protobuf:"bytes,7,rep,name=log_run_ids,json=logRunIds,proto3" json:"log_run_ids,omitempty"`
 	// Optional opaque cursor from a prior WatchEvent.cursor for catch-up on reconnect.
-	SinceCursor   string `protobuf:"bytes,8,opt,name=since_cursor,json=sinceCursor,proto3" json:"since_cursor,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	SinceCursor string `protobuf:"bytes,8,opt,name=since_cursor,json=sinceCursor,proto3" json:"since_cursor,omitempty"`
+	// Optional per-run log resume cursors (watched run_id -> last consumed log seq)
+	// so reconnects resume contiguously from each watched log's high-water mark.
+	LogAfterSeq map[string]int64 `protobuf:"bytes,9,rep,name=log_after_seq,json=logAfterSeq,proto3" json:"log_after_seq,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	// Account slugs to watch for top-level automation run creations and status
+	// transitions for accounts/folders the caller is authorized to read (max 8).
+	AccountAutomations []string `protobuf:"bytes,10,rep,name=account_automations,json=accountAutomations,proto3" json:"account_automations,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *WatchEventsRequest) Reset() {
@@ -545,11 +553,26 @@ func (x *WatchEventsRequest) GetSinceCursor() string {
 	return ""
 }
 
+func (x *WatchEventsRequest) GetLogAfterSeq() map[string]int64 {
+	if x != nil {
+		return x.LogAfterSeq
+	}
+	return nil
+}
+
+func (x *WatchEventsRequest) GetAccountAutomations() []string {
+	if x != nil {
+		return x.AccountAutomations
+	}
+	return nil
+}
+
 type WatchEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Event kind: "heartbeat", "snapshot", "check.updated",
-	// "automation.updated", "changeset.updated", "notification.created",
-	// "review.updated", "issue.updated", "release.updated", "mirror.updated",
+	// Event kind: "heartbeat", "snapshot", "resync", "check.updated",
+	// "automation.updated", "account.automations.updated", "changeset.updated",
+	// "notification.created", "notification.updated", "review.updated",
+	// "issue.updated", "release.updated", "mirror.updated",
 	// "runner.updated", or "run.log".
 	Kind string `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
 	// RFC 3339 UTC timestamp when the event was emitted.
@@ -574,7 +597,15 @@ type WatchEvent struct {
 	// Incremental log text chunk for "run.log" events.
 	LogChunk string `protobuf:"bytes,15,opt,name=log_chunk,json=logChunk,proto3" json:"log_chunk,omitempty"`
 	// Monotonic log sequence/offset for "run.log" events.
-	LogOffset     int64 `protobuf:"varint,16,opt,name=log_offset,json=logOffset,proto3" json:"log_offset,omitempty"`
+	LogOffset int64 `protobuf:"varint,16,opt,name=log_offset,json=logOffset,proto3" json:"log_offset,omitempty"`
+	// Authoritative log source run ID for "run.log" events (e.g. arun_... or linked check run_...).
+	LogSourceRunId string `protobuf:"bytes,17,opt,name=log_source_run_id,json=logSourceRunId,proto3" json:"log_source_run_id,omitempty"`
+	// Authoritative log source kind for "run.log" events: "automation" or "check".
+	LogSourceKind string `protobuf:"bytes,18,opt,name=log_source_kind,json=logSourceKind,proto3" json:"log_source_kind,omitempty"`
+	// Authoritative log source attempt number (e.g. check attempt) for "run.log" events.
+	LogSourceAttempt int32 `protobuf:"varint,19,opt,name=log_source_attempt,json=logSourceAttempt,proto3" json:"log_source_attempt,omitempty"`
+	// Output stream for "run.log" events: "stdout" or "stderr".
+	LogStream     string `protobuf:"bytes,20,opt,name=log_stream,json=logStream,proto3" json:"log_stream,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -721,6 +752,34 @@ func (x *WatchEvent) GetLogOffset() int64 {
 	return 0
 }
 
+func (x *WatchEvent) GetLogSourceRunId() string {
+	if x != nil {
+		return x.LogSourceRunId
+	}
+	return ""
+}
+
+func (x *WatchEvent) GetLogSourceKind() string {
+	if x != nil {
+		return x.LogSourceKind
+	}
+	return ""
+}
+
+func (x *WatchEvent) GetLogSourceAttempt() int32 {
+	if x != nil {
+		return x.LogSourceAttempt
+	}
+	return 0
+}
+
+func (x *WatchEvent) GetLogStream() string {
+	if x != nil {
+		return x.LogStream
+	}
+	return ""
+}
+
 var File_proto_core_v1_notification_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_notification_proto_rawDesc = "" +
@@ -759,7 +818,7 @@ const file_proto_core_v1_notification_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"!\n" +
 	"\x1fMarkAllNotificationsReadRequest\"G\n" +
 	" MarkAllNotificationsReadResponse\x12#\n" +
-	"\rupdated_count\x18\x01 \x01(\x03R\fupdatedCount\"\xde\x02\n" +
+	"\rupdated_count\x18\x01 \x01(\x03R\fupdatedCount\"\xaa\x04\n" +
 	"\x12WatchEventsRequest\x12#\n" +
 	"\rchangeset_ids\x18\x01 \x03(\tR\fchangesetIds\x12,\n" +
 	"\x12automation_run_ids\x18\x02 \x03(\tR\x10automationRunIds\x12#\n" +
@@ -769,7 +828,13 @@ const file_proto_core_v1_notification_proto_rawDesc = "" +
 	"slice_refs\x18\x05 \x03(\v2\x1a.gitslice.core.v1.SliceRefR\tsliceRefs\x12'\n" +
 	"\x0faccount_runners\x18\x06 \x03(\tR\x0eaccountRunners\x12\x1e\n" +
 	"\vlog_run_ids\x18\a \x03(\tR\tlogRunIds\x12!\n" +
-	"\fsince_cursor\x18\b \x01(\tR\vsinceCursor\"\x86\x05\n" +
+	"\fsince_cursor\x18\b \x01(\tR\vsinceCursor\x12Y\n" +
+	"\rlog_after_seq\x18\t \x03(\v25.gitslice.core.v1.WatchEventsRequest.LogAfterSeqEntryR\vlogAfterSeq\x12/\n" +
+	"\x13account_automations\x18\n" +
+	" \x03(\tR\x12accountAutomations\x1a>\n" +
+	"\x10LogAfterSeqEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xa6\x06\n" +
 	"\n" +
 	"WatchEvent\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1c\n" +
@@ -789,7 +854,12 @@ const file_proto_core_v1_notification_proto_rawDesc = "" +
 	"\x06runner\x18\x0e \x01(\v2\x1d.gitslice.core.v1.AgentDaemonR\x06runner\x12\x1b\n" +
 	"\tlog_chunk\x18\x0f \x01(\tR\blogChunk\x12\x1d\n" +
 	"\n" +
-	"log_offset\x18\x10 \x01(\x03R\tlogOffset2\xc3\x03\n" +
+	"log_offset\x18\x10 \x01(\x03R\tlogOffset\x12)\n" +
+	"\x11log_source_run_id\x18\x11 \x01(\tR\x0elogSourceRunId\x12&\n" +
+	"\x0flog_source_kind\x18\x12 \x01(\tR\rlogSourceKind\x12,\n" +
+	"\x12log_source_attempt\x18\x13 \x01(\x05R\x10logSourceAttempt\x12\x1d\n" +
+	"\n" +
+	"log_stream\x18\x14 \x01(\tR\tlogStream2\xc3\x03\n" +
 	"\x13NotificationService\x12l\n" +
 	"\x11ListNotifications\x12*.gitslice.core.v1.ListNotificationsRequest\x1a+.gitslice.core.v1.ListNotificationsResponse\x12e\n" +
 	"\x14MarkNotificationRead\x12-.gitslice.core.v1.MarkNotificationReadRequest\x1a\x1e.gitslice.core.v1.Notification\x12\x81\x01\n" +
@@ -808,7 +878,7 @@ func file_proto_core_v1_notification_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_notification_proto_rawDescData
 }
 
-var file_proto_core_v1_notification_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_proto_core_v1_notification_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_proto_core_v1_notification_proto_goTypes = []any{
 	(*Notification)(nil),                     // 0: gitslice.core.v1.Notification
 	(*ListNotificationsRequest)(nil),         // 1: gitslice.core.v1.ListNotificationsRequest
@@ -818,38 +888,40 @@ var file_proto_core_v1_notification_proto_goTypes = []any{
 	(*MarkAllNotificationsReadResponse)(nil), // 5: gitslice.core.v1.MarkAllNotificationsReadResponse
 	(*WatchEventsRequest)(nil),               // 6: gitslice.core.v1.WatchEventsRequest
 	(*WatchEvent)(nil),                       // 7: gitslice.core.v1.WatchEvent
-	(*PendingClaim)(nil),                     // 8: gitslice.core.v1.PendingClaim
-	(*AccountInvitation)(nil),                // 9: gitslice.core.v1.AccountInvitation
-	(*SliceRef)(nil),                         // 10: gitslice.core.v1.SliceRef
-	(*CheckRun)(nil),                         // 11: gitslice.core.v1.CheckRun
-	(*AutomationRun)(nil),                    // 12: gitslice.core.v1.AutomationRun
-	(*Changeset)(nil),                        // 13: gitslice.core.v1.Changeset
-	(*AgentDaemon)(nil),                      // 14: gitslice.core.v1.AgentDaemon
+	nil,                                      // 8: gitslice.core.v1.WatchEventsRequest.LogAfterSeqEntry
+	(*PendingClaim)(nil),                     // 9: gitslice.core.v1.PendingClaim
+	(*AccountInvitation)(nil),                // 10: gitslice.core.v1.AccountInvitation
+	(*SliceRef)(nil),                         // 11: gitslice.core.v1.SliceRef
+	(*CheckRun)(nil),                         // 12: gitslice.core.v1.CheckRun
+	(*AutomationRun)(nil),                    // 13: gitslice.core.v1.AutomationRun
+	(*Changeset)(nil),                        // 14: gitslice.core.v1.Changeset
+	(*AgentDaemon)(nil),                      // 15: gitslice.core.v1.AgentDaemon
 }
 var file_proto_core_v1_notification_proto_depIdxs = []int32{
 	0,  // 0: gitslice.core.v1.ListNotificationsResponse.notifications:type_name -> gitslice.core.v1.Notification
-	8,  // 1: gitslice.core.v1.ListNotificationsResponse.pending_claims:type_name -> gitslice.core.v1.PendingClaim
-	9,  // 2: gitslice.core.v1.ListNotificationsResponse.pending_invitations:type_name -> gitslice.core.v1.AccountInvitation
-	10, // 3: gitslice.core.v1.WatchEventsRequest.slice_refs:type_name -> gitslice.core.v1.SliceRef
-	11, // 4: gitslice.core.v1.WatchEvent.check_run:type_name -> gitslice.core.v1.CheckRun
-	12, // 5: gitslice.core.v1.WatchEvent.automation_run:type_name -> gitslice.core.v1.AutomationRun
-	13, // 6: gitslice.core.v1.WatchEvent.changeset:type_name -> gitslice.core.v1.Changeset
-	0,  // 7: gitslice.core.v1.WatchEvent.notification:type_name -> gitslice.core.v1.Notification
-	10, // 8: gitslice.core.v1.WatchEvent.slice:type_name -> gitslice.core.v1.SliceRef
-	14, // 9: gitslice.core.v1.WatchEvent.runner:type_name -> gitslice.core.v1.AgentDaemon
-	1,  // 10: gitslice.core.v1.NotificationService.ListNotifications:input_type -> gitslice.core.v1.ListNotificationsRequest
-	3,  // 11: gitslice.core.v1.NotificationService.MarkNotificationRead:input_type -> gitslice.core.v1.MarkNotificationReadRequest
-	4,  // 12: gitslice.core.v1.NotificationService.MarkAllNotificationsRead:input_type -> gitslice.core.v1.MarkAllNotificationsReadRequest
-	6,  // 13: gitslice.core.v1.NotificationService.WatchEvents:input_type -> gitslice.core.v1.WatchEventsRequest
-	2,  // 14: gitslice.core.v1.NotificationService.ListNotifications:output_type -> gitslice.core.v1.ListNotificationsResponse
-	0,  // 15: gitslice.core.v1.NotificationService.MarkNotificationRead:output_type -> gitslice.core.v1.Notification
-	5,  // 16: gitslice.core.v1.NotificationService.MarkAllNotificationsRead:output_type -> gitslice.core.v1.MarkAllNotificationsReadResponse
-	7,  // 17: gitslice.core.v1.NotificationService.WatchEvents:output_type -> gitslice.core.v1.WatchEvent
-	14, // [14:18] is the sub-list for method output_type
-	10, // [10:14] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	9,  // 1: gitslice.core.v1.ListNotificationsResponse.pending_claims:type_name -> gitslice.core.v1.PendingClaim
+	10, // 2: gitslice.core.v1.ListNotificationsResponse.pending_invitations:type_name -> gitslice.core.v1.AccountInvitation
+	11, // 3: gitslice.core.v1.WatchEventsRequest.slice_refs:type_name -> gitslice.core.v1.SliceRef
+	8,  // 4: gitslice.core.v1.WatchEventsRequest.log_after_seq:type_name -> gitslice.core.v1.WatchEventsRequest.LogAfterSeqEntry
+	12, // 5: gitslice.core.v1.WatchEvent.check_run:type_name -> gitslice.core.v1.CheckRun
+	13, // 6: gitslice.core.v1.WatchEvent.automation_run:type_name -> gitslice.core.v1.AutomationRun
+	14, // 7: gitslice.core.v1.WatchEvent.changeset:type_name -> gitslice.core.v1.Changeset
+	0,  // 8: gitslice.core.v1.WatchEvent.notification:type_name -> gitslice.core.v1.Notification
+	11, // 9: gitslice.core.v1.WatchEvent.slice:type_name -> gitslice.core.v1.SliceRef
+	15, // 10: gitslice.core.v1.WatchEvent.runner:type_name -> gitslice.core.v1.AgentDaemon
+	1,  // 11: gitslice.core.v1.NotificationService.ListNotifications:input_type -> gitslice.core.v1.ListNotificationsRequest
+	3,  // 12: gitslice.core.v1.NotificationService.MarkNotificationRead:input_type -> gitslice.core.v1.MarkNotificationReadRequest
+	4,  // 13: gitslice.core.v1.NotificationService.MarkAllNotificationsRead:input_type -> gitslice.core.v1.MarkAllNotificationsReadRequest
+	6,  // 14: gitslice.core.v1.NotificationService.WatchEvents:input_type -> gitslice.core.v1.WatchEventsRequest
+	2,  // 15: gitslice.core.v1.NotificationService.ListNotifications:output_type -> gitslice.core.v1.ListNotificationsResponse
+	0,  // 16: gitslice.core.v1.NotificationService.MarkNotificationRead:output_type -> gitslice.core.v1.Notification
+	5,  // 17: gitslice.core.v1.NotificationService.MarkAllNotificationsRead:output_type -> gitslice.core.v1.MarkAllNotificationsReadResponse
+	7,  // 18: gitslice.core.v1.NotificationService.WatchEvents:output_type -> gitslice.core.v1.WatchEvent
+	15, // [15:19] is the sub-list for method output_type
+	11, // [11:15] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_notification_proto_init() }
@@ -869,7 +941,7 @@ func file_proto_core_v1_notification_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_notification_proto_rawDesc), len(file_proto_core_v1_notification_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

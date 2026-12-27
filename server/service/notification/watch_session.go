@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/internal/clusterbus"
 	"gitslice.io/gitslice/server/internal/eventbus"
@@ -28,6 +29,9 @@ const (
 
 	// maxWatchAccountRunners bounds the number of account_runners slugs a single stream may watch.
 	maxWatchAccountRunners = 8
+
+	// maxWatchAccountAutomations bounds the number of account_automations slugs a single stream may watch.
+	maxWatchAccountAutomations = 8
 
 	// maxWatchLogRuns bounds the number of log_run_ids a single stream may tail concurrently.
 	maxWatchLogRuns = 8
@@ -49,6 +53,12 @@ var WatchHeartbeatInterval = 20 * time.Second
 // safety-net reconcile from durable storage (even when EmitHeartbeats is false,
 // such as RunnerService.Connect SubscribeEvents). Variable for deterministic tests.
 var WatchReconcileInterval = 30 * time.Second
+
+// WatchAuthRevalidateInterval bounds how long a live log signal fast-path
+// trusts its cached authorization check before re-running RunAuthorizer
+// (reconcile ticks and durable log catch-up always re-check unconditionally).
+// Variable for deterministic tests.
+var WatchAuthRevalidateInterval = 5 * time.Second
 
 // WatchDeps supplies the storage and authorization collaborators required by RunWatchSession.
 type WatchDeps struct {
@@ -78,7 +88,9 @@ type WatchSessionOptions struct {
 	AutomationRunIDs     []string
 	SliceRefs            []*corev1.SliceRef
 	AccountRunners       []string
+	AccountAutomations   []string
 	LogRunIDs            []string
+	LogAfterSeq          map[string]int64
 	SinceCursor          string
 	IncludeInbox         bool
 	IncludeSnapshot      bool
@@ -126,7 +138,9 @@ func (s *Service) WatchEvents(req *corev1.WatchEventsRequest, stream corev1.Noti
 		AutomationRunIDs:     req.GetAutomationRunIds(),
 		SliceRefs:            req.GetSliceRefs(),
 		AccountRunners:       req.GetAccountRunners(),
+		AccountAutomations:   req.GetAccountAutomations(),
 		LogRunIDs:            req.GetLogRunIds(),
+		LogAfterSeq:          req.GetLogAfterSeq(),
 		SinceCursor:          req.GetSinceCursor(),
 		IncludeInbox:         req.GetIncludeInbox(),
 		IncludeSnapshot:      req.GetIncludeSnapshot(),
@@ -267,6 +281,45 @@ func (d WatchDeps) authorizeAccountRead(ctx context.Context, subjectID, account 
 	return svckit.AuthorizeAccount(ctx, d.Auth, subjectID, account, authz.ActionRead)
 }
 
+func (d WatchDeps) authorizeAccountAutomationsRead(ctx context.Context, subjectID, account string) error {
+	accountErr := svckit.AuthorizeAccount(ctx, d.Auth, subjectID, account, authz.ActionRead)
+	if accountErr == nil {
+		return nil
+	}
+	if strings.TrimSpace(subjectID) == "" || d.Slices == nil {
+		return accountErr
+	}
+	// When authenticating with a slice-scoped API key, fail closed against ONLY
+	// the token's granted slices rather than consulting unrestricted ListShared.
+	if principal, ok := authctx.PrincipalFrom(ctx); ok && principal.HasSliceScope {
+		for _, sliceID := range principal.SliceIDs {
+			sl, err := d.Slices.Get(ctx, sliceID)
+			if err != nil || sl == nil || sl.GetRef() == nil {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(sl.GetRef().GetAccount()), account) {
+				continue
+			}
+			need := authz.ActionRead
+			if strings.EqualFold(strings.TrimSpace(sl.GetDefinition().GetVisibility()), "public") {
+				need = authz.ActionUseSecrets
+			}
+			if svckit.Authorize(ctx, d.Auth, subjectID, sl, need) == nil {
+				return nil
+			}
+		}
+		return accountErr
+	}
+	if shared, err := d.Slices.ListShared(ctx, subjectID); err == nil {
+		for _, entry := range shared {
+			if entry.Slice != nil && strings.EqualFold(strings.TrimSpace(entry.Slice.GetRef().GetAccount()), account) {
+				return nil
+			}
+		}
+	}
+	return accountErr
+}
+
 func (d WatchDeps) authorizeLogRunRead(ctx context.Context, subjectID, runID string) (watchedLogRun, error) {
 	if d.Automations != nil {
 		run, access, err := d.authorizeAutomationRunRead(ctx, subjectID, runID)
@@ -280,6 +333,8 @@ func (d WatchDeps) authorizeLogRunRead(ctx context.Context, subjectID, runID str
 				account:      run.Account,
 				changesetID:  run.ChangesetID,
 				patchsetID:   run.PatchsetID,
+				attempt:      int32(run.Attempt),
+				lastAuthAt:   time.Now(),
 			}, nil
 		}
 		if status.Code(err) != codes.NotFound {
@@ -303,6 +358,8 @@ func (d WatchDeps) authorizeLogRunRead(ctx context.Context, subjectID, runID str
 			isCheck:         true,
 			changesetID:     cr.GetChangesetId(),
 			linkedAutoRunID: cr.GetAutomationRunId(),
+			attempt:         cr.GetAttempt(),
+			lastAuthAt:      time.Now(),
 		}, nil
 	}
 	if d.Automations != nil {
@@ -400,10 +457,14 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 	if err != nil {
 		return err
 	}
+	rawAcctAutos, err := dedupeWatchAccounts(opts.AccountAutomations)
+	if err != nil {
+		return err
+	}
 
 	if len(rawCS) == 0 && len(rawRuns) == 0 && !opts.IncludeInbox &&
-		len(rawSlices) == 0 && len(rawAccounts) == 0 && len(rawLogRuns) == 0 {
-		return status.Error(codes.InvalidArgument, "specify at least one changeset_id, automation_run_id, slice_ref, account_runners, log_run_id, or include_inbox")
+		len(rawSlices) == 0 && len(rawAccounts) == 0 && len(rawAcctAutos) == 0 && len(rawLogRuns) == 0 {
+		return status.Error(codes.InvalidArgument, "specify at least one changeset_id, automation_run_id, slice_ref, account_runners, account_automations, log_run_id, or include_inbox")
 	}
 	if len(rawCS)+len(rawRuns) > maxWatchTargets {
 		return status.Errorf(codes.InvalidArgument, "at most %d watch targets per stream", maxWatchTargets)
@@ -413,6 +474,9 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 	}
 	if len(rawAccounts) > maxWatchAccountRunners {
 		return status.Errorf(codes.InvalidArgument, "at most %d account_runners per stream", maxWatchAccountRunners)
+	}
+	if len(rawAcctAutos) > maxWatchAccountAutomations {
+		return status.Errorf(codes.InvalidArgument, "at most %d account_automations per stream", maxWatchAccountAutomations)
 	}
 	if len(rawLogRuns) > maxWatchLogRuns {
 		return status.Errorf(codes.InvalidArgument, "at most %d log_run_ids per stream", maxWatchLogRuns)
@@ -472,6 +536,18 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 		accounts = append(accounts, acct)
 		accountSet[acct] = true
 	}
+	acctAutoAccounts := make([]string, 0, len(rawAcctAutos))
+	acctAutoSet := make(map[string]bool, len(rawAcctAutos))
+	for _, acct := range rawAcctAutos {
+		if err := deps.authorizeAccountAutomationsRead(ctx, opts.SubjectID, acct); err != nil {
+			if opts.SkipUnauthorized {
+				continue
+			}
+			return err
+		}
+		acctAutoAccounts = append(acctAutoAccounts, acct)
+		acctAutoSet[acct] = true
+	}
 	logRuns := make([]watchedLogRun, 0, len(rawLogRuns))
 	logByID := make(map[string]watchedLogRun, len(rawLogRuns))
 	for _, id := range rawLogRuns {
@@ -487,7 +563,7 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 	}
 
 	if len(csIDs) == 0 && len(runIDs) == 0 && !opts.IncludeInbox &&
-		len(sliceRefs) == 0 && len(accounts) == 0 && len(logRuns) == 0 {
+		len(sliceRefs) == 0 && len(accounts) == 0 && len(acctAutoAccounts) == 0 && len(logRuns) == 0 {
 		if opts.SkipUnauthorized {
 			<-ctx.Done()
 			return nil
@@ -529,16 +605,20 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 	forceCSCh := make(chan string, 64)
 	sliceSigCh := make(chan WatchSignal, 128)
 	runnerSigCh := make(chan WatchSignal, 64)
+	acctAutoSigCh := make(chan WatchSignal, 128)
 	logSigCh := make(chan WatchSignal, 256)
 	reviewSigCh := make(chan reviewSignalItem, 64)
 
 	var cancels []func()
+	targetUnsubs := make(map[string]func())
 	var wg sync.WaitGroup
 	subCtx, cancelSubs := context.WithCancel(ctx)
 
 	subscribeChangeset := func(csID string) {
-		ch, unsub := deps.Watch.Subscribe(watchTopicChangeset(csID))
+		topic := watchTopicChangeset(csID)
+		ch, unsub := deps.Watch.Subscribe(topic)
 		cancels = append(cancels, unsub)
+		targetUnsubs[topic] = unsub
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -581,6 +661,7 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 	subscribeWake := func(topic string, isInbox bool) {
 		ch, unsub := deps.Watch.Subscribe(topic)
 		cancels = append(cancels, unsub)
+		targetUnsubs[topic] = unsub
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -609,6 +690,7 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 	subscribeDirect := func(topic string, dest chan<- WatchSignal) {
 		ch, unsub := deps.Watch.Subscribe(topic)
 		cancels = append(cancels, unsub)
+		targetUnsubs[topic] = unsub
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -658,6 +740,9 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 	for _, acct := range accounts {
 		subscribeDirect(watchTopicRunners(acct), runnerSigCh)
 	}
+	for _, acct := range acctAutoAccounts {
+		subscribeDirect(watchTopicAccountAutomations(acct), acctAutoSigCh)
+	}
 	for _, lr := range logRuns {
 		subscribeDirect(watchTopicRunLog(lr.runID), logSigCh)
 	}
@@ -701,33 +786,54 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 		return sink.Send(ev)
 	}
 
+	logOffsets := make(map[string]int64, len(logRuns))
+	logHasAfterSeq := make(map[string]bool, len(opts.LogAfterSeq))
+	for rawID, seq := range opts.LogAfterSeq {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if seq < 0 {
+			seq = 0
+		}
+		if _, watched := logByID[id]; watched {
+			logOffsets[id] = seq
+			logHasAfterSeq[id] = true
+		}
+	}
+
 	state := &watchSessionState{
-		deps:        deps,
-		opts:        opts,
-		eventBus:    eb,
-		sinceTime:   parsedCursor.sinceTime,
-		sinceSeq:    parsedCursor.sinceSeq,
-		hasSinceSeq: parsedCursor.hasSinceSeq,
-		csIDs:       csIDs,
-		csSet:       csSet,
-		runIDs:      runIDs,
-		runSet:      runSet,
-		sliceRefs:   sliceRefs,
-		sliceByKey:  sliceByKey,
-		accounts:    accounts,
-		accountSet:  accountSet,
-		logRuns:     logRuns,
-		logByID:     logByID,
-		dir:         svckit.NewSubjectDirectory(deps.Auth),
-		sendEvent:   sendEvent,
-		advanceSeq:  advanceSeq,
-		seenChecks:  map[string]checkFingerprint{},
-		seenRuns:    map[string]autoRunFingerprint{},
-		seenCS:      map[string]changesetFingerprint{},
-		seenNotifs:  map[string]string{},
-		seenRunners: map[string]string{},
-		logOffsets:  map[string]int64{},
-		forceCS:     map[string]bool{},
+		deps:             deps,
+		opts:             opts,
+		eventBus:         eb,
+		sinceTime:        parsedCursor.sinceTime,
+		sinceSeq:         parsedCursor.sinceSeq,
+		hasSinceSeq:      parsedCursor.hasSinceSeq,
+		csIDs:            csIDs,
+		csSet:            csSet,
+		runIDs:           runIDs,
+		runSet:           runSet,
+		sliceRefs:        sliceRefs,
+		sliceByKey:       sliceByKey,
+		accounts:         accounts,
+		accountSet:       accountSet,
+		acctAutoAccounts: acctAutoAccounts,
+		acctAutoSet:      acctAutoSet,
+		logRuns:          logRuns,
+		logByID:          logByID,
+		dir:              svckit.NewSubjectDirectory(deps.Auth),
+		sendEvent:        sendEvent,
+		advanceSeq:       advanceSeq,
+		targetUnsubs:     targetUnsubs,
+		seenChecks:       map[string]checkFingerprint{},
+		seenRuns:         map[string]autoRunFingerprint{},
+		seenAcctRuns:     map[string]autoRunFingerprint{},
+		seenCS:           map[string]changesetFingerprint{},
+		seenNotifs:       map[string]string{},
+		seenRunners:      map[string]string{},
+		logOffsets:       logOffsets,
+		logHasAfterSeq:   logHasAfterSeq,
+		forceCS:          map[string]bool{},
 	}
 
 	if err := state.reconcile(ctx, true); err != nil {
@@ -816,6 +922,13 @@ func RunWatchSession(ctx context.Context, deps WatchDeps, opts WatchSessionOptio
 				advanceSeq(sig.Seq)
 			}
 			if err := state.reconcileAccountRunners(ctx, sig.Account, sig.EntityID, sig.Kind, false, false); err != nil {
+				return svckit.GRPCError(err)
+			}
+		case sig := <-acctAutoSigCh:
+			if sig.Seq > 0 {
+				advanceSeq(sig.Seq)
+			}
+			if err := state.handleAccountAutomationSignal(ctx, sig); err != nil {
 				return svckit.GRPCError(err)
 			}
 		case sig := <-logSigCh:

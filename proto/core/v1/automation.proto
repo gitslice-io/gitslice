@@ -250,6 +250,28 @@ message AutomationStepDefinition {
   int64 timeout_ms = 10;
 }
 
+// AutomationPipelineStep describes the declared definition and live/terminal
+// execution state of one step in an action.steps pipeline run, including
+// skipped steps that never create child runs.
+message AutomationPipelineStep {
+  // 1-based step index matching AutomationRun.step_index on child runs.
+  int32 index = 1;
+  // Declared step ID within the pipeline.
+  string id = 2;
+  // Declared step display name (falls back to id if omitted).
+  string name = 3;
+  // Declared condition: "success", "failure", or "always".
+  string condition = 4;
+  // Execution status: "pending", "running", "succeeded", "failed", "skipped", or "canceled".
+  string status = 5;
+  // Linked child AutomationRun.id when a child run was created for this step.
+  string child_run_id = 6;
+  // Reason when status is "skipped".
+  string skip_reason = 7;
+  // Declared step action kind ("uses", "bash", "worker", "http", "agent", etc.).
+  string action = 8;
+}
+
 message AutomationFileProblem {
   string folder = 1;
   string file = 2;
@@ -313,6 +335,9 @@ message AutomationRun {
   // Changeset and patchset supplying the unlanded preview definition.
   string preview_changeset_id = 38;
   string preview_patchset_id = 39;
+  // Declared pipeline steps and their live/terminal statuses (including skipped
+  // steps that never create child runs), populated for action=="steps" runs.
+  repeated AutomationPipelineStep pipeline_steps = 40;
 }
 
 message ListAutomationsRequest {

@@ -533,12 +533,31 @@ func (h *Handlers) setAutomationEngine(engine *automations.Engine) {
 			h.watch.NotifyAutomationRun(ctx, run)
 			notifyAutomationRunSlices(ctx, h.Automation.Slices, h.Automation.Changesets, h.watch, run)
 		})
-		engine.SetOnRunLog(h.watch.NotifyRunLog)
+		engine.SetOnRunLogWithStream(func(ctx context.Context, runID string, seq int64, stream, chunk string) {
+			h.watch.NotifyRunLogWithSource(ctx, runID, notification.RunLogSignal{
+				SourceRunID: runID,
+				SourceKind:  "automation",
+				Offset:      seq,
+				Stream:      stream,
+				Chunk:       chunk,
+			})
+		})
 	}
 	if engine != nil {
-		engine.SetOnRunFinalized(func(ctx context.Context, finished storage.AutomationRun) {
+		engine.AddOnRunFinalized(func(ctx context.Context, finished storage.AutomationRun) {
 			CleanupAutomationAgentRunWithWatch(ctx, h.Automation.Auth, h.AutomationRun.Issues, h.Automation.Slices, h.watch, finished)
 		})
+		if h.Notification != nil && h.Notification.Notifications != nil {
+			notifDeps := notification.AutomationNotificationDeps{
+				Auth:          h.Automation.Auth,
+				Slices:        h.Automation.Slices,
+				Automations:   h.Automation.Automations,
+				Notifications: h.Notification.Notifications,
+			}
+			engine.AddOnRunFinalized(func(ctx context.Context, finished storage.AutomationRun) {
+				notification.NotifyAutomationRunFinished(ctx, notifDeps, finished)
+			})
+		}
 		if h.Runner != nil && h.Runner.hub != nil {
 			runner := h.Runner
 			engine.SetRunnerNotifier(
