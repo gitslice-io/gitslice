@@ -3,7 +3,6 @@ package automations
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -13,23 +12,59 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/contracts/automationspec"
 	"gopkg.in/yaml.v3"
 )
 
+type osRepoTreeReader struct {
+	dir string
+}
+
+func (r osRepoTreeReader) resolve(treePath string) string {
+	rel := strings.TrimPrefix(treePath, "/gitslice")
+	rel = strings.TrimPrefix(rel, "/")
+	return filepath.Join(r.dir, filepath.FromSlash(rel))
+}
+
+func (r osRepoTreeReader) ReadFile(_ context.Context, _, treePath string) ([]byte, error) {
+	return os.ReadFile(r.resolve(treePath))
+}
+
+func (r osRepoTreeReader) ListDir(_ context.Context, _, treeDir string) ([]string, error) {
+	entries, err := os.ReadDir(r.resolve(treeDir))
+	if err != nil {
+		return nil, err
+	}
+	base := strings.TrimRight(treeDir, "/")
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		out = append(out, base+"/"+e.Name())
+	}
+	return out, nil
+}
+
 func loadRepoAutomationsFile(t *testing.T, dir string) (*File, string) {
 	t.Helper()
-	unifiedPath := filepath.Join(dir, ".gitslice", "config.yaml")
-	if raw, err := os.ReadFile(unifiedPath); err == nil {
-		f, present, perr := ParseConfig(raw)
-		if perr != nil {
-			t.Fatalf("parse %s: %v", unifiedPath, perr)
-		}
-		if present {
-			return f, unifiedPath
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("read %s: %v", unifiedPath, err)
+	loaded, err := automationspec.LoadFolder(context.Background(), osRepoTreeReader{dir: dir}, "fs", "gitslice", "/gitslice", os.ErrNotExist)
+	if err != nil {
+		t.Fatalf("load %s: %v", dir, err)
 	}
+	if loaded.Found {
+		if len(loaded.Problems) > 0 {
+			t.Fatalf("parse %s: %+v", dir, loaded.Problems)
+		}
+		if loaded.File != nil && len(loaded.File.Automations) > 0 {
+			src := filepath.Join(dir, ".gitslice", "config.yaml")
+			if loaded.SourceFile != "" {
+				src = osRepoTreeReader{dir: dir}.resolve(loaded.SourceFile)
+			}
+			return loaded.File, src
+		}
+	}
+	unifiedPath := filepath.Join(dir, ".gitslice", "config.yaml")
 	legacyPath := filepath.Join(dir, ".gitslice", "automations.yaml")
 	raw, err := os.ReadFile(legacyPath)
 	if err != nil {

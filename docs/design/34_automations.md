@@ -11,16 +11,26 @@
 One folder-scoped system for CI checks, event-driven workflows, manual
 operational runbooks, reusable templates, and multi-step pipelines:
 
-- Any folder can declare `<dir>/.gitslice/config.yaml` (`automations:` and
-  `checks:` sections, plus optional `<dir>/.gitslice/automations/*.yaml` split
-  files). Changes anywhere under that folder cascade up to the account root,
-  just like `owners:` and folder-scoped secrets ([33_secrets.md](33_secrets.md)).
+- Any folder can declare `<dir>/.gitslice/config.yaml` (`checks:`,
+  `automations:`, `defaults:`, `services:`, `owners:`, and `merge:`),
+  self-contained standalone `<dir>/.gitslice/workflows/<name>.{yaml,yml}` files
+  (recommended for workflows, runbooks, and scheduled loops), and legacy split
+  `<dir>/.gitslice/automations/*.yaml` files. Changes anywhere under that folder
+  cascade up to the account root, just like `owners:` and folder-scoped secrets
+  ([33_secrets.md](33_secrets.md)).
 - Six action types share one engine, run log, and security model: `http`,
   `worker` (Cloudflare Dynamic Workers), `bash` (Cloudflare Containers,
   slice/account CI daemon pools, or `runs_on` automation agents), `agent`
   (Bring-Your-Own-Agent sandboxed runner execution), `uses`
   (standalone reusable template files outside `.gitslice/`), and `steps`
   (multi-step pipelines).
+- A materialized, capability-filtered **Account Workflow Catalog** (`0115`),
+  canonical live run inspection at `/runs/$runId` guarded by centralized
+  `RunAccess`, a transactional cron scheduler (`0114`), per-source live push
+  streaming (`WatchEvents`), operational inbox notifications, and explicitly
+  authorized multi-folder `slice:` bindings (`0116`) unify CI checks,
+  deployment pipelines, manual runbooks, and scheduled agent loops under one
+  control plane.
 - Patchset **Checks** (`CheckRun`) are the pass/fail verdict and submit gate
   interface produced by changeset-triggered `action.bash` automations (with
   `required: true` or explicit `checks:`), `worker` calls to
@@ -30,7 +40,7 @@ operational runbooks, reusable templates, and multi-step pipelines:
   layer (`server/internal/outbound`) live on underneath automations and Git
   mirrors.
 
-## Configuration (`.gitslice/config.yaml`)
+## Configuration (`.gitslice/config.yaml` & `.gitslice/workflows/<name>.yaml`)
 
 ```yaml
 # services/billing/.gitslice/config.yaml
@@ -99,9 +109,14 @@ automations:
 | `version` | yes | Format version (`1`). Unknown majors are refused. |
 | `defaults` | no | Folder/file-level defaults inherited by `action.bash` automations (and sibling `.gitslice/automations/*.yaml` split files): `runs_on`, `checkout`, `exclude`, `image`, `build`, `setup`, `services`, `cache`, `env`, `memory`, `cpus`, `network`, `timeout`, `required`. |
 | `services` | no | Named sidecar container specs (`image`, `env`, `ports`, `command`, `ready`) referenced by `action.bash.services` (shared with sibling `.gitslice/automations/*.yaml` split files). |
-| `automations` | yes | Map of local name (`[a-zA-Z0-9_-]+`) to spec. Qualified ID is `<dir>/<name>` (or `<name>` at account root). |
-| `description` | no | Human description shown in CLI and folder Policy drawer. |
+| `automations` | no* | Map of local name (`[a-zA-Z0-9_-]+`) to spec in `.gitslice/config.yaml` (*omit when defining only `owners:`/`checks:` or placing workflows in `.gitslice/workflows/<name>.yaml`). Qualified ID is `<dir>/<name>` (or `<name>` at account root). |
+| `display_name` | no | Optional human-friendly title surfaced in the Account Workflows Hub and `ListAutomations`. |
+| `description` | no | Human description shown in CLI, Account Workflows Hub, and folder Policy drawer. |
+| `slice` | no | Optional same-account target slice handle (`<account>/<slice>`) binding a workflow to a slice's `included_paths` checkout scope (`0116`; privileged cross-folder bindings require an account-admin grant). |
+| `enabled` | no | Presence-aware boolean (default `true`). Disabled automations (`enabled: false`) do not fire and never leave unrunnable required check obligations. |
 | `on` | yes | Events (`push`, `tag.created`, `changeset.*` including `changeset.mirrored`, `check_run.completed`, `issue.*`), `manual`, `call` (reusable template), `schedule`, or `webhook`. |
+| `schedule` | no | Cron schedule (`cron`, `timezone`) evaluated by the transactional scheduler (`0114`) when `schedule` is listed in `on:`. |
+| `filter` | no | Optional event filter criteria (`labels`, `slices`, `actor_roles`). |
 | `required` | no | Marks a changeset-triggered automation as a required submit gate; defaults `checks: [<name>]` and `checkout: folder` on `action.bash`. |
 | `paths` | no | Globs relative to the defining folder or `/`-absolute, with `!` exclusions. Empty ⇒ any change under the folder. |
 | `changes` | no | File change kinds (`added`, `modified`, `deleted`, `moved`). Default: all. |
@@ -119,13 +134,68 @@ automations:
 | `retry` | no | `worker` only: retry interrupted runs up to `N` times (max 5; default 0 = at-most-once). |
 | `action` | yes | Exactly one of `http`, `worker`, `bash`, `agent`, `uses`, or `steps`. |
 
+### Standalone Workflows (`.gitslice/workflows/<name>.yaml`)
+
+Non-CI workflows — deployment pipelines, manual ops runbooks, and scheduled
+agent loops — can live as self-contained one-file-per-workflow definitions under
+`<dir>/.gitslice/workflows/<name>.yaml` (or `.yml`), keeping
+`<dir>/.gitslice/config.yaml` focused on folder `owners:`, `merge:`, `defaults:`,
+`services:`, and patchset `checks:`:
+
+```yaml
+# //gitslice/.gitslice/workflows/daily-security-review.yaml
+version: 1
+display_name: "Daily Security Review"
+description: "Daily security audit via local BYOA host agent"
+on: [schedule, manual]
+schedule:
+  cron: "0 8 * * *"
+  timezone: "America/Los_Angeles"
+manual:
+  roles: [admin, writer]
+concurrency_group: daily-security-review
+concurrency: serial
+timeout: 60m
+action:
+  agent:
+    runs_on: [gitslice-automation]
+    harness: agy
+    slice: gitslice/home
+    role: writer
+    prompt_file: loops/prompts/daily-security-review.md
+```
+
+- **Deterministic unified folder loader (`contracts/automationspec/folder_loader.go:LoadFolder`):**
+  Every folder merges (1) `.gitslice/config.yaml`, (2) legacy split
+  `.gitslice/automations/*.{yaml,yml}`, and (3) standalone
+  `.gitslice/workflows/*.{yaml,yml}`. The filename stem becomes the local name
+  (`<dir>/<name>`, or `<name>` at account root), recording
+  `source_origin: "workflow_file"` and canonical `config_file`. Top-level
+  wrapper keys (`automations:`, `checks:`, `defaults:`) are rejected inside
+  `.gitslice/workflows/`.
+- **Self-contained isolation:** Unlike legacy `.gitslice/automations/*.yaml`,
+  standalone `.gitslice/workflows/*.yaml` files **never** inherit sibling
+  `.gitslice/config.yaml` `defaults:`, `services:`, or neighboring
+  `.gitslice/Dockerfile`, and bash shorthand does not default `required: true`.
+  Relative `action.worker` and `action.bash.script` paths still resolve from
+  `<dir>/.gitslice/`, and `action.agent.prompt_file` resolves from `<dir>/`.
+- **Fail-closed duplicate-ID disabling:** If the same local name is defined in
+  more than one place in a folder (e.g. `config.yaml` and
+  `.gitslice/workflows/<name>.yaml`), **all** colliding definitions are disabled
+  (removed from the active set, never first-wins) and recorded as deterministic
+  `FolderProblem` diagnostics in `automation_definition_problems`.
+- **Account-root placement for cross-folder loops:** Account-wide scheduled
+  loops live at `//<account>/.gitslice/workflows/<name>.yaml` rather than inside
+  a child folder, preserving canonical IDs, `automation_schedules` identities,
+  and cross-folder `write_paths` without polluting child folder policy views.
+
 ### Security Boundaries on Definitions
 
 1. **Landed definitions for changeset events.** For `changeset.*` events,
-   `.gitslice/config.yaml` (and split `.gitslice/automations/*.yaml` and scripts)
-   are always read from the **target ref's head**
-   (`refs/accounts/<account>/main`), never from the draft patchset — preventing unreviewed
-   edits from exfiltrating folder secrets.
+   `.gitslice/config.yaml`, standalone `.gitslice/workflows/*.yaml`, split
+   `.gitslice/automations/*.yaml`, and scripts are always read from the
+   **target ref's head** (`refs/accounts/<account>/main`), never from the draft
+   patchset — preventing unreviewed edits from exfiltrating folder secrets.
 2. **`.gitslice/` admin approval (`server/service/automation_submit.go`).** Any
    changeset adding, modifying, or deleting a file under `.gitslice/` requires
    the author to be an account owner/admin, or an approval on the current
@@ -801,6 +871,126 @@ To let scale-to-zero deployments idle without open gRPC streams:
    and `ResolveChangesetBash` align with `Resolve` so `enabled: false`
    automations never leave unrunnable required check obligations.
 
+## Workflow Catalog, Slice Bindings, Live Streaming & Operational Notifications
+
+Stages 1–4 extend the folder-scoped engine into a full account-wide control
+plane with materialized discovery, explicitly authorized multi-folder slice
+bindings, push-driven live streaming, and durable operational alerting.
+
+### Capability-Based Account Workflow Catalog (`0115_workflow_catalog.sql`)
+
+- **Atomic projection (`server/internal/automations/projector.go`):**
+  `TriggerProjector` (`automation_triggers`, version 5) watches every
+  `.gitslice/config.yaml`, `.gitslice/automations/*.{yaml,yml}`, and
+  `.gitslice/workflows/*.{yaml,yml}` change on each account's authoritative
+  target ref (`storage.ResolveAccountTargetRef`), atomically projecting current
+  state alongside `automation_schedules` and `inbound_webhooks` into four
+  catalog tables:
+  - `automation_definitions`: normalized metadata (`source_origin`, `config_file`,
+    `display_name`, `description`, `target_slice_id`, `target_slice_handle`,
+    `target_slice_version`, `binding_status`, `action_kind`, `runs_on_json`,
+    `filter_json`, `paths_json`, `refs_json`, `cron_expr`, `timezone`,
+    `enabled`, `definition_commit`, `config_hash`).
+  - `automation_definition_triggers`: normalized `(account, automation_id, event_kind)`
+    membership index for fast `--on` filtering.
+  - `automation_definition_checks`: declared check names and `required` flags.
+  - `automation_definition_problems`: deterministic parse, duplicate-ID, and
+    cross-account `slice:` diagnostics surfaced directly in the UI and CLI.
+  - Partial top-level run indexes (`idx_automation_runs_top_level_account`,
+    `idx_automation_runs_top_level_auto` on `automation_runs WHERE parent_run_id = ''`)
+    power cursor-paginated run histories and lightweight `AutomationRunSummary`
+    (`last_run`) rollups without hydrating full spec blobs.
+- **Scoped, capability-filtered reads (`server/service/automation_catalog.go`):**
+  `AutomationService.ListAutomations` supports five explicit `scope` modes:
+  `account_catalog` (`gs auto ls --all`, Account Workflows Hub at
+  `/accounts/<account>?tab=workflows`), `slice_related` (`gs auto ls --slice`),
+  `folder_defined`, `folder_effective_checks`, and `legacy_upward`. Results use
+  opaque keyset cursors (`defaultCatalogPageSize = 50`, `maxCatalogPageSize = 200`),
+  filter every row through per-folder `ensureAutomationFolderAccess` read
+  authorization, and omit operational `last_run` telemetry for anonymous callers
+  on public slices.
+
+### Explicitly Authorized Multi-Folder `slice:` Bindings (`0116_slice_workflow_bindings.sql`)
+
+Workflows may bind to a same-account slice via `slice: <account>/<slice>`
+(independently toggleable via `GITSLICE_ENABLE_SLICE_WORKFLOW_BINDINGS`,
+default enabled) so a workflow defined in one folder can trigger on and check
+out a multi-folder slice cleanly without moving into account root:
+
+- **Server-compiled immutable binding (`server/internal/automations/slice_binding.go`):**
+  At enqueue time, the server resolves the target slice and compiles a
+  `CompiledSliceBinding`: normalizing, deduplicating, and collapsing redundant
+  nested `included_paths` into `checkout_prefixes` and a canonical SHA-256
+  `checkout_scope_hash`. Immutable binding provenance (`target_slice_id`,
+  `target_slice_handle`, `target_slice_version`, `checkout_prefixes_json`,
+  `checkout_scope_hash`, `pinned_commit_id`) is persisted on `automation_runs`
+  and propagated into `RunSpec`, `gs auto show`, and `/runs/$runId`.
+- **Three-tier trust policy & admin grants (`automation_slice_grants`, `server/service/automation_slice_bindings.go`):**
+  1. `same_folder`: every checkout prefix is contained within the defining
+     folder (auto-authorized).
+  2. `unprivileged_cross_folder`: crosses the defining folder without secrets,
+     `runs_on`, or `action.agent` (auto-authorized; `include:` paths are still
+     strictly confined to `checkout_prefixes`).
+  3. `requires_admin_grant`: privileged cross-folder binding (secrets,
+     `runs_on`, or `action.agent`) — **blocked unless an active account-admin
+     grant exists in `automation_slice_grants`** keyed by `(account,
+     automation_id, target_slice_id, target_slice_version, checkout_scope_hash)`.
+     Expanding or changing the target slice's `included_paths` increments
+     `target_slice_version` and changes `checkout_scope_hash`, automatically
+     invalidating prior grants until an account admin re-approves.
+- **Confinement & checkout layout:** Secrets always remain scoped to the
+  defining folder (`secret_scope_folder`), never the target slice's other
+  folders. Bound runs set `checkout_layout: "account_relative"` and
+  `pinned_commit_id` so hosted Cloudflare Containers (`bash_config.ts`),
+  self-hosted `gs runner` (`poll.go`), and BYOA agent workspaces
+  (`agent_exec_workspace.go`) hydrate the exact event commit and resolve
+  `working_dir` relative to the account-rooted checkout (rejecting traversal
+  and never failing on a disjoint defining folder).
+- **Admin management:** `ApproveAutomationSliceBinding` (`gs auto grant-slice`),
+  `RevokeAutomationSliceBinding` (`gs auto revoke-slice`), and
+  `ListAutomationSliceBindings` (`gs auto slice-grants`).
+
+### Per-Source Live Push Streaming (`WatchEvents` & `SubscribeEvents`)
+
+Live run status and log streaming share one push-driven session engine
+(`server/service/notification/watch_session.go`, `watch_hub.go`,
+`watch_reconcile.go`) exposed over both `NotificationService.WatchEvents` (web
+UI and direct CLI `gs auto watch` / `run -f` / `logs -f`) and
+`RunnerService.Connect` `SubscribeEvents` (multiplexed local event runners):
+
+- **Per-source log framing & contiguous resume:** `run.log` frames carry
+  authoritative source identity (`log_source_run_id`, `log_source_kind`:
+  `"automation"` or `"check"`, `log_source_attempt`, `log_stream`, `log_offset`,
+  `log_chunk`). Clients pass `WatchEventsRequest.log_after_seq`
+  (`map<string, int64>`) on reconnect so each tailed automation or linked check
+  log resumes contiguously from its exact high-water sequence without falling
+  back to the wrong log table or duplicating lines.
+- **Account-wide run feeds & bounded admission:** Clients subscribe to live
+  account run creations and transitions via `account_automations` (max 8
+  account slugs per stream, emitting `account.automations.updated` filtered by
+  per-folder read authorization). Concurrent log tailing is capped by
+  `maxWatchLogRuns = 8` (alongside `maxWatchTargets = 64`, `maxWatchSlices = 16`,
+  `maxWatchAccountRunners = 8`), with 20 s keepalive heartbeats
+  (`WatchHeartbeatInterval`), 30 s durable catch-up reconcile
+  (`WatchReconcileInterval`), and 5 s fast-path `RunAuthorizer` revalidation
+  (`WatchAuthRevalidateInterval`).
+
+### Operational Inbox Notifications (`server/service/notification/automation_delivery.go`)
+
+`NotifyAutomationRunFinished` emits durable, deduplicated inbox notifications
+linked directly to canonical `/runs/$runId` URLs when a top-level, non-preview,
+non-canceled operational automation run reaches a terminal state:
+
+| Trigger kind | Notification kinds | Recipients & deduplication |
+| --- | --- | --- |
+| `manual` | `automation.run.failed`, `automation.run.succeeded` | Triggering actor (explicitly bypassing self-suppression, expanding claimed agents to their human controller); deduped per `(run_id, kind)`. |
+| `schedule` | `automation.run.failed`, `automation.run.recovered` | Workflow maintainers (account-admin fallback). Fires on first failure, suppresses noisy repeats via a 24 h reminder window (`scheduledReminderInterval`), and emits `automation.run.recovered` when a subsequent scheduled run returns to `succeeded`. |
+| `push` | `automation.run.failed` | Workflow maintainers + triggering actor (successes are silent). |
+
+Ordinary patchset CI runs (`changeset.*`, `check_run.completed`), `--from-changeset`
+preview runs, pipeline child steps, and `canceled`/superseded runs never emit
+operational inbox notifications.
+
 ## Trying Automations Before Landing, Reruns & Run Access
 
 Two workflows allow testing draft automations without landing to `main`:
@@ -825,7 +1015,19 @@ Two workflows allow testing draft automations without landing to `main`:
   (plus persisted `config_file`, `definition_commit_id`, and claiming
   `runner_daemon_id`), use unique `rr_` event IDs, and reject detached
   standalone pipeline-child reruns.
-- **Centralized capability-based `RunAccess` (`svckit.RunAuthorizer`):**
+- **Transactional scheduler & hardening (`0114_stage1_automation_hardening.sql`):**
+  `automation_schedules.schedule_gen` gives every scheduled fire a deterministic
+  identity and enables non-clobbering conditional advancement inside
+  `ClaimDueSchedulesWithEvents` + `appendEventIdempotentTx`. Immutable
+  provenance columns (`config_file`, `runner_daemon_id`, `rerun_of`,
+  `is_preview`, `preview_changeset_id`, `preview_patchset_id` on
+  `automation_runs`, plus `is_preview` on `check_runs`) isolate preview runs
+  from authoritative CI state and preserve historical definitions across
+  reruns and restarts.
+- **Canonical `/runs/$runId` & centralized `RunAccess` (`svckit.RunAuthorizer`):**
+  Every automation run (`arun_...`) and check run (`run_...`) resolves at a
+  single canonical `/runs/$runId` URL across the Web UI, inbox notifications,
+  and CLI (`gs auto show`/`run`/`rerun`, `gs browse <run-id>`).
   `GetAutomationRun`, `ListAutomationRuns`, `ListAutomationRunLogs`,
   `ListAutomationRunArtifacts`, `ServeUserArtifactHTTP`, `GetCheckRun`,
   `ListCheckRuns`, `ApprovePatchsetCI`, `RerunCheck`, `StreamCheckRun`, and
@@ -844,14 +1046,19 @@ Two workflows allow testing draft automations without landing to `main`:
 
 ### Proto (`proto/core/v1/automation.proto`, `check.proto`, `runner.proto`, `agent.proto`, `slice.proto`)
 
-- **`AutomationService`** (user-facing): `GetFolderPolicy`, `ListAutomations`,
-  `ListAutomationRuns`, `GetAutomationRun`, `ListAutomationRunLogs`,
-  `RunAutomation`, `RerunAutomationRun`, `CancelAutomationRun`,
-  `InspectAutomationTemplate`.
+- **`AutomationService`** (user-facing): `GetFolderPolicy`, `ListAutomations`
+  (scoped catalog & folder views), `ListAutomationRuns`, `GetAutomationRun`,
+  `ListAutomationRunLogs`, `ListAutomationRunArtifacts`, `RunAutomation`,
+  `RerunAutomationRun`, `CancelAutomationRun`, `InspectAutomationTemplate`,
+  `ApproveAutomationSliceBinding`, `RevokeAutomationSliceBinding`,
+  `ListAutomationSliceBindings`.
 - **`AutomationRunService`** (dispatcher key or per-run token): `StartRun`,
   `StartCallback`, `FinishRun`, `AppendRunLog`, `GetRunState`, `SetRunState`,
   `SetRunDetailsUrl`, `SetRunOutput`, `CreateCheck`, `UpdateCheck`, `ReadFile`,
-  `ListDirectory`, `GetChangeset`.
+  `ListDirectory`, `GetChangeset`, `DiffChangeset`.
+- **`NotificationService`** (`notification.proto`): `ListNotifications`,
+  `MarkNotificationRead`, `MarkAllNotificationsRead`, `WatchEvents`
+  (`automation_run_ids`, `account_automations`, `log_run_ids`, `log_after_seq`).
 - **`CheckService`**: `ListCheckRuns`, `GetCheckRun`, `RerunCheck`,
   `StreamCheckRun`, `AllowPatchsetSecrets`, `ApprovePatchsetCI`.
 - **`RunnerService`** (and wire-compatible alias **`AgentService`**): `Connect`
@@ -862,31 +1069,33 @@ Two workflows allow testing draft automations without landing to `main`:
 - **`SliceService`**: `SetSliceCIDaemon`, `GetAccountCIDaemons`,
   `SetAccountCIDaemon`.
 
-### CLI (`gs auto`, aliases `gs automation` / `gs automations`)
+### CLI (`gs auto`, aliases `gs automation` / `gs automations` / `gs workflow` / `gs workflows`)
 
-- `gs auto ls [folder]` — effective automations at a folder
+- `gs auto ls [folder] [--all] [--account <acct>] [--slice <slice>] [--on <event>]` — list workflows and automations for a folder, slice, or capability-filtered account catalog
 - `gs auto runs [--changeset | --automation | --account | --event]` — list automation runs (and check status)
-- `gs auto show <arun_...|run_...>` — inspect an automation or check run, clickable `/runs/<id>` URL (`web_url` in JSON), outputs, and child steps (also openable via `gs browse <run-id>`)
-- `gs auto logs [<run> | --changeset <cs> [name]] [--follow] [--tail N] [--failures] [--grep <re>] [--context N] [--json]` — print or stream automation or linked runner check logs (including pipeline child steps and `--follow --json` NDJSON; exits non-zero on failed check follow)
+- `gs auto show <arun_...|run_...>` — inspect an automation or check run, clickable `/runs/<id>` URL (`web_url` in JSON), bound `target_slice_handle`/`pinned_commit_id`, outputs, and child steps (also openable via `gs browse <run-id>`)
+- `gs auto logs [<run> | --changeset <cs> [name]] [--follow] [--tail N] [--failures] [--grep <re>] [--context N] [--json]` — print or push-stream automation or linked runner check logs (using `WatchEvents` `log_after_seq` per-source cursors, including pipeline child steps and `--follow --json` NDJSON; exits non-zero on failed check follow)
 - `gs auto watch [changeset|run-id] [--run <id>] [--event push] [--fail-fast] [--direct] [--inbox [--changeset <id>] [--kind <kind>...] [--once]]` — stream push updates for checks, deploys, a specific `arun_...`/`run_...` run, or filtered inbox notifications ([44_agent_push_notifications.md](44_agent_push_notifications.md))
 - `gs auto run <id> [--input k=v] [--follow] [--from-changeset <cs> | --local]` — trigger a manual or draft preview run (prints clickable `/runs/<id>` URL and emits `web_url` in JSON)
 - `gs auto rerun [<run> | [changeset] <name> | --failed] [--reland [--wait]]` — rerun an automation or check run (prints clickable `/runs/<id>` URLs and emits `web_url` in JSON)
 - `gs auto allow [changeset] [--patchset <id>]` — allow folder secrets for an untrusted/draft patchset and rerun checks
 - `gs auto approve-ci [changeset]` — approve secretless CI and draft mirroring on an external public-slice patchset
+- `gs auto grant-slice <automation-id> --slice <account/slice>` / `revoke-slice` / `slice-grants` — grant, revoke, or list explicit account-admin authorizations for privileged cross-folder `slice:` bindings
 - `gs auto cancel <run>` — cancel a queued, running, or waiting run
 - `gs auto inspect <uses-ref> [--account <account>]` — inspect a reusable template
-- `gs auto validate [path...]` — validate `.gitslice/config.yaml` (`automations:` / `checks:`), split `.gitslice/automations/*.yaml`, and standalone templates
+- `gs auto validate [path...]` — validate `.gitslice/config.yaml` (`automations:` / `checks:`), standalone `.gitslice/workflows/*.yaml`, split `.gitslice/automations/*.yaml`, and standalone templates
 
 ### Code Layout
 
 | Component | Location |
 | --- | --- |
-| Parser, resolver, inputs, templates, pipeline, engine, tokens | `server/internal/automations/` (`parse.go`, `resolve.go`, `changes.go`, `actions.go`, `inputs.go`, `modules.go`, `templates.go`, `pipeline.go`, `engine.go`, `tokens.go`), `contracts/automationspec/` |
-| Service handlers & submit gate | `server/service/automation.go`, `automation_run.go`, `automation_run_checks.go`, `automation_archive.go`, `automation_artifacts.go`, `automation_codeintel.go`, `automation_submit.go`, `automation_templates.go`, `automation_runner.go` |
+| Parser, folder loader, resolver, projector, slice bindings, inputs, templates, pipeline, engine, tokens | `contracts/automationspec/` (`folder_loader.go`, `config.go`, `parse.go`, `resolve.go`, `templates.go`), `server/internal/automations/` (`parse.go`, `resolve.go`, `projector.go`, `slice_binding.go`, `changes.go`, `actions.go`, `templates.go`, `pipeline.go`, `engine.go`, `tokens.go`) |
+| Service handlers, catalog, slice grants & submit gate | `server/service/automation.go`, `automation_catalog.go`, `automation_slice_bindings.go`, `automation_run.go`, `automation_run_checks.go`, `automation_archive.go`, `automation_artifacts.go`, `automation_artifacts_user.go`, `automation_codeintel.go`, `automation_submit.go`, `automation_templates.go`, `automation_runner.go`, `automation_runner_agent.go` |
+| Push streaming & operational notifications | `server/service/notification/` (`watch_session.go`, `watch_hub.go`, `watch_reconcile.go`, `watch_stores.go`, `automation_delivery.go`) |
 | CI check dispatch, pool, secrets, logs, recovery & reuse | `server/service/check.go`, `check_plan.go`, `check_dispatch.go`, `check_secrets.go`, `check_log_hub.go`, `check_recovery.go`, `check_reuse.go` |
-| Container execution engine & runner | `cli/internal/checkexec/`, `cli/internal/runnerd/` (`daemon_standby.go`, `doorbell.go`, `doctor.go`, `install.go`, `autoupgrade.go`, `events_socket.go`) |
+| Container execution engine & runner | `cli/internal/checkexec/`, `cli/internal/runnerd/` (`daemon_standby.go`, `doorbell.go`, `doctor.go`, `install.go`, `autoupgrade.go`, `events_socket.go`, `agent_exec_workspace.go`) |
 | Event bus & outbound SSRF/HMAC | `server/internal/events/`, `server/internal/outbound/` |
-| Storage & schema | `server/postgres/` (`trigger_runs`, `trigger_run_logs`, `check_runs`, `check_run_logs`, `slice_ci_daemons`, `account_ci_daemons`, `patchset_secret_allowances`, `events`, `automation_states`, `automation_artifacts` in `0001_baseline.sql`) |
+| Storage & schema | `server/postgres/` (`automation_runs`, `automation_schedules`, `automation_definitions`, `automation_definition_triggers`, `automation_definition_checks`, `automation_definition_problems`, `automation_slice_grants`, `trigger_run_logs`, `check_runs`, `check_run_logs`, `slice_ci_daemons`, `account_ci_daemons`, `patchset_secret_allowances`, `patchset_ci_allowances`, `events`, `automation_states`, `automation_artifacts` across `0001_baseline.sql` and `0114`–`0116`) |
 | Cloudflare dispatcher, containers, `gs-exec` & doorbell | `//gitslice/workers/automation-dispatch/`, `//gitslice/workers/doorbell/` |
 | Local worker test harness | `cli/internal/cmd/auto/automation_local_harness.mjs` |
 

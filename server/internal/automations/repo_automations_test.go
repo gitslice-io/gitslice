@@ -15,7 +15,43 @@ func hasRepoAutomationsFile(dir string) bool {
 	if _, err := os.Stat(filepath.Join(dir, ".gitslice", "automations.yaml")); err == nil {
 		return true
 	}
+	for _, sub := range []string{"workflows", "automations"} {
+		entries, err := os.ReadDir(filepath.Join(dir, ".gitslice", sub))
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() && (strings.HasSuffix(e.Name(), ".yaml") || strings.HasSuffix(e.Name(), ".yml")) {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+func TestLoadRepoAutomationsFileSupportsStandaloneWorkflows(t *testing.T) {
+	dir := t.TempDir()
+	wfDir := filepath.Join(dir, ".gitslice", "workflows")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".gitslice", "config.yaml"), []byte("version: 1\nowners:\n  - paths: [\"**\"]\n    owners: [\"slices\"]\n    require: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wfDir, "deploy-server.yaml"), []byte("version: 1\ndescription: Deploy server\non: [manual]\nmanual:\n  roles: [admin]\nsecrets: [OPS_WEBHOOK_QUERY]\nnetwork: [cloudbuild.googleapis.com]\naction:\n  worker: ops/runbook.js\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !hasRepoAutomationsFile(dir) {
+		t.Fatal("hasRepoAutomationsFile returned false for standalone workflow directory")
+	}
+	file, _ := loadRepoAutomationsFile(t, dir)
+	if len(file.Automations) != 1 {
+		t.Fatalf("len(Automations) = %d, want 1", len(file.Automations))
+	}
+	a, ok := file.Automations["deploy-server"]
+	if !ok || a.Action.Worker != "ops/runbook.js" {
+		t.Fatalf("unexpected loaded workflow: %+v", a)
+	}
 }
 
 // TestRepositoryAutomationsFilesParse keeps the repository's own automations
