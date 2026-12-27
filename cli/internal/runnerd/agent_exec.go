@@ -32,6 +32,7 @@ type AgentExecOptions struct {
 	EnabledHarnesses  []string
 	Model             string
 	Slice             string
+	PinnedCommitID    string
 	MaxTurns          int32
 	Prompt            string
 	GSToken           string

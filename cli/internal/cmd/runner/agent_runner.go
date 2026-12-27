@@ -15,18 +15,19 @@ import (
 )
 
 type runnerClaimAgent struct {
-	Harness       string   `json:"harness"`
-	Model         string   `json:"model,omitempty"`
-	Slice         string   `json:"slice,omitempty"`
-	Role          string   `json:"role"`
-	WritePaths    []string `json:"write_paths,omitempty"`
-	MaxChangesets int32    `json:"max_changesets"`
-	MaxTurns      int32    `json:"max_turns"`
-	Prompt        string   `json:"prompt"`
-	GSToken       string   `json:"gs_token"`
-	Image         string   `json:"image,omitempty"`
-	AllowedHosts  []string `json:"allowed_hosts,omitempty"`
-	WarmCache     *bool    `json:"warm_cache,omitempty"`
+	Harness        string   `json:"harness"`
+	Model          string   `json:"model,omitempty"`
+	Slice          string   `json:"slice,omitempty"`
+	Role           string   `json:"role"`
+	WritePaths     []string `json:"write_paths,omitempty"`
+	MaxChangesets  int32    `json:"max_changesets"`
+	MaxTurns       int32    `json:"max_turns"`
+	Prompt         string   `json:"prompt"`
+	GSToken        string   `json:"gs_token"`
+	Image          string   `json:"image,omitempty"`
+	AllowedHosts   []string `json:"allowed_hosts,omitempty"`
+	WarmCache      *bool    `json:"warm_cache,omitempty"`
+	PinnedCommitID string   `json:"pinned_commit_id,omitempty"`
 }
 
 type activeRunTracker struct {
@@ -317,7 +318,8 @@ func executeAgentRunnerJob(ctx context.Context, client *http.Client, baseURL str
 		Harness:          job.Agent.Harness,
 		EnabledHarnesses: agentOpts.Harnesses,
 		Model:            job.Agent.Model,
-		Slice:            job.Agent.Slice,
+		Slice:            clibase.FirstNonEmpty(job.Agent.Slice, job.TargetSliceHandle),
+		PinnedCommitID:   clibase.FirstNonEmpty(job.Agent.PinnedCommitID, job.PinnedCommitID),
 		MaxTurns:         job.Agent.MaxTurns,
 		Prompt:           job.Agent.Prompt,
 		GSToken:          job.Agent.GSToken,

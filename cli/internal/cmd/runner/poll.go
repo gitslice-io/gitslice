@@ -45,7 +45,14 @@ type runnerClaimJob struct {
 	EventKind          string                    `json:"event_kind"`
 	CommitID           string                    `json:"commit_id"`
 	DefinitionCommitID string                    `json:"definition_commit_id"`
+	PinnedCommitID     string                    `json:"pinned_commit_id,omitempty"`
 	TargetRef          string                    `json:"target_ref"`
+	TargetSliceID      string                    `json:"target_slice_id,omitempty"`
+	TargetSliceHandle  string                    `json:"target_slice_handle,omitempty"`
+	TargetSliceVersion int64                     `json:"target_slice_version,omitempty"`
+	CheckoutLayout     string                    `json:"checkout_layout,omitempty"`
+	CheckoutPrefixes   []string                  `json:"checkout_prefixes,omitempty"`
+	CheckoutScopeHash  string                    `json:"checkout_scope_hash,omitempty"`
 	EventJSON          string                    `json:"event_json"`
 	Script             string                    `json:"script"`
 	Checkout           string                    `json:"checkout"`
@@ -463,18 +470,21 @@ func executeRunnerJobWithCache(ctx context.Context, client *http.Client, baseURL
 		}
 	}
 
-	workDir := workRoot
-	folderRel := strings.TrimPrefix(strings.TrimPrefix(job.Folder, "/"+job.Account), "/")
-	if folderRel != "" {
-		workDir = filepath.Join(workDir, filepath.FromSlash(folderRel))
+	workDir, err := resolveRunnerWorkDir(workRoot, job)
+	if err != nil {
+		_ = callRunnerRPC(context.Background(), client, baseURL, "FinishRun", map[string]any{
+			"runToken": job.RunToken, "outcome": "errored", "error": masker.Mask(err.Error()), "finish": true,
+		})
+		return err
 	}
-	if wd := strings.TrimSpace(job.WorkingDir); wd != "" && wd != "." {
-		workDir = filepath.Join(workDir, filepath.FromSlash(path.Clean("/"+wd)))
+	if !job.hasContainer() {
+		if err := os.MkdirAll(workDir, 0o755); err != nil {
+			_ = callRunnerRPC(context.Background(), client, baseURL, "FinishRun", map[string]any{
+				"runToken": job.RunToken, "outcome": "errored", "error": masker.Mask("prepare working_dir: " + err.Error()), "finish": true,
+			})
+			return err
+		}
 	}
-	if rel, rerr := filepath.Rel(workRoot, workDir); rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return fmt.Errorf("working_dir %q escapes workspace root", job.WorkingDir)
-	}
-	_ = os.MkdirAll(workDir, 0o755)
 
 	timeout := 5 * time.Minute
 	if job.TimeoutMs > 0 {
@@ -506,15 +516,21 @@ func executeRunnerJobWithCache(ctx context.Context, client *http.Client, baseURL
 		"GITSLICE_FOLDER="+job.Folder,
 		"GITSLICE_EVENT="+job.EventKind,
 	)
-	commitID := clibase.FirstNonEmpty(job.CommitID, job.DefinitionCommitID)
+	commitID := clibase.FirstNonEmpty(job.PinnedCommitID, job.CommitID, job.DefinitionCommitID)
 	if commitID != "" {
 		env = append(env, "GITSLICE_COMMIT="+commitID)
+	}
+	if job.PinnedCommitID != "" {
+		env = append(env, "GITSLICE_PINNED_COMMIT="+job.PinnedCommitID)
 	}
 	if job.DefinitionCommitID != "" {
 		env = append(env, "GITSLICE_DEFINITION_COMMIT="+job.DefinitionCommitID)
 	}
 	if job.TargetRef != "" {
 		env = append(env, "GITSLICE_REF="+job.TargetRef)
+	}
+	if job.TargetSliceHandle != "" {
+		env = append(env, "GITSLICE_TARGET_SLICE="+job.TargetSliceHandle)
 	}
 	for k, v := range job.Env {
 		env = append(env, k+"="+v)
@@ -833,11 +849,17 @@ func executeContainerRunnerJob(ctx context.Context, client *http.Client, baseURL
 	extraEnv["GITSLICE_AUTOMATION_ID"] = job.AutomationID
 	extraEnv["GITSLICE_FOLDER"] = job.Folder
 	extraEnv["GITSLICE_EVENT"] = job.EventKind
-	if commitID := clibase.FirstNonEmpty(job.CommitID, job.DefinitionCommitID); commitID != "" {
+	if commitID := clibase.FirstNonEmpty(job.PinnedCommitID, job.CommitID, job.DefinitionCommitID); commitID != "" {
 		extraEnv["GITSLICE_COMMIT"] = commitID
+	}
+	if job.PinnedCommitID != "" {
+		extraEnv["GITSLICE_PINNED_COMMIT"] = job.PinnedCommitID
 	}
 	if job.TargetRef != "" {
 		extraEnv["GITSLICE_REF"] = job.TargetRef
+	}
+	if job.TargetSliceHandle != "" {
+		extraEnv["GITSLICE_TARGET_SLICE"] = job.TargetSliceHandle
 	}
 
 	// Expose the per-job run bridge (codeintel, artifacts, cache, outputs) to
@@ -871,19 +893,57 @@ func executeContainerRunnerJob(ctx context.Context, client *http.Client, baseURL
 	for _, c := range job.Caches {
 		caches = append(caches, automationspec.BashCacheSpec{Key: c.Key, Paths: c.Paths})
 	}
+	specFolder := job.Folder
+	effectiveWorkingDir := job.WorkingDir
+	effectiveBuild := job.Build
+	if isAccountRelativeLayout(job) {
+		sub, werr := resolveAccountRelativeSubpath(job.WorkingDir, "working_dir")
+		if werr != nil {
+			_ = callRunnerRPC(context.Background(), client, baseURL, "FinishRun", map[string]any{
+				"runToken": job.RunToken, "outcome": "errored", "error": masker.Mask(werr.Error()), "finish": true,
+			})
+			return werr
+		}
+		if sub != "" {
+			if serr := ensurePathWithinWorkspaceRoot(workRoot, filepath.Join(workRoot, filepath.FromSlash(sub)), job.WorkingDir); serr != nil {
+				_ = callRunnerRPC(context.Background(), client, baseURL, "FinishRun", map[string]any{
+					"runToken": job.RunToken, "outcome": "errored", "error": masker.Mask(serr.Error()), "finish": true,
+				})
+				return serr
+			}
+		}
+		effectiveWorkingDir = sub
+		specFolder = "/" + strings.Trim(strings.TrimSpace(job.Account), "/")
+		if job.Build != nil && strings.TrimSpace(job.Build.Context) != "" {
+			ctxSub, cerr := resolveAccountRelativeSubpath(job.Build.Context, "build.context")
+			if cerr != nil {
+				_ = callRunnerRPC(context.Background(), client, baseURL, "FinishRun", map[string]any{
+					"runToken": job.RunToken, "outcome": "errored", "error": masker.Mask(cerr.Error()), "finish": true,
+				})
+				return cerr
+			}
+			cloned := *job.Build
+			if ctxSub == "" {
+				cloned.Context = "."
+			} else {
+				cloned.Context = ctxSub
+			}
+			effectiveBuild = &cloned
+		}
+	}
 	bash := &automationspec.BashAction{
-		WorkingDir:       job.WorkingDir,
+		WorkingDir:       effectiveWorkingDir,
 		Env:              job.Env,
 		Cache:            caches,
 		Image:            job.Image,
-		Build:            job.Build,
+		Build:            effectiveBuild,
 		Setup:            job.Setup,
 		ServiceSpecs:     job.Services,
 		Memory:           job.Memory,
 		CPUs:             job.CPUs,
 		ContainerNetwork: job.AllowNetwork,
 	}
-	spec := automationspec.BashToCheckSpec(job.Account, job.Folder, job.AutomationID, job.Script, timeout, bash, extraEnv, false)
+	spec := automationspec.BashToCheckSpec(job.Account, specFolder, job.AutomationID, job.Script, timeout, bash, extraEnv, false)
 
 	logStreamer := newAsyncRunLogStreamer(client, baseURL, job.RunToken)
 	liveW := newLineLogWriter("stdout", masker, logStreamer)
@@ -947,4 +1007,100 @@ func runMetricsPayload(result checkexec.Result) map[string]any {
 		m["runtime"] = result.Runtime
 	}
 	return m
+}
+
+const checkoutLayoutAccountRelative = "account_relative"
+
+func isAccountRelativeLayout(job *runnerClaimJob) bool {
+	return job != nil && strings.EqualFold(strings.TrimSpace(job.CheckoutLayout), checkoutLayoutAccountRelative)
+}
+
+func resolveAccountRelativeSubpath(raw, fieldName string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "." || trimmed == "/" {
+		return "", nil
+	}
+	if strings.ContainsRune(trimmed, '\x00') || strings.Contains(trimmed, "\\") {
+		return "", fmt.Errorf("%s %q escapes workspace root", fieldName, raw)
+	}
+	rel := strings.TrimLeft(trimmed, "/")
+	if rel == "" || rel == "." {
+		return "", nil
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("%s %q escapes workspace root", fieldName, raw)
+		}
+	}
+	cleaned := path.Clean(rel)
+	if cleaned == "." {
+		return "", nil
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", fmt.Errorf("%s %q escapes workspace root", fieldName, raw)
+	}
+	return cleaned, nil
+}
+
+func ensurePathWithinWorkspaceRoot(workRoot, candidate, rawWorkingDir string) error {
+	realRoot, err := filepath.EvalSymlinks(workRoot)
+	if err != nil {
+		// If workRoot does not exist yet on disk, lexical validation already passed.
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("working_dir %q escapes workspace root", rawWorkingDir)
+	}
+	cur := filepath.Clean(candidate)
+	for {
+		realCur, serr := filepath.EvalSymlinks(cur)
+		if serr == nil {
+			rel, rerr := filepath.Rel(realRoot, realCur)
+			if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				return fmt.Errorf("working_dir %q escapes workspace root", rawWorkingDir)
+			}
+			return nil
+		}
+		if !errors.Is(serr, os.ErrNotExist) {
+			return fmt.Errorf("working_dir %q escapes workspace root", rawWorkingDir)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return fmt.Errorf("working_dir %q escapes workspace root", rawWorkingDir)
+		}
+		cur = parent
+	}
+}
+
+func resolveRunnerWorkDir(workRoot string, job *runnerClaimJob) (string, error) {
+	if isAccountRelativeLayout(job) {
+		sub, err := resolveAccountRelativeSubpath(job.WorkingDir, "working_dir")
+		if err != nil {
+			return "", err
+		}
+		workDir := workRoot
+		if sub != "" {
+			workDir = filepath.Join(workRoot, filepath.FromSlash(sub))
+		}
+		if rel, rerr := filepath.Rel(workRoot, workDir); rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return "", fmt.Errorf("working_dir %q escapes workspace root", job.WorkingDir)
+		}
+		if err := ensurePathWithinWorkspaceRoot(workRoot, workDir, job.WorkingDir); err != nil {
+			return "", err
+		}
+		return workDir, nil
+	}
+
+	workDir := workRoot
+	folderRel := strings.TrimPrefix(strings.TrimPrefix(job.Folder, "/"+job.Account), "/")
+	if folderRel != "" {
+		workDir = filepath.Join(workDir, filepath.FromSlash(folderRel))
+	}
+	if wd := strings.TrimSpace(job.WorkingDir); wd != "" && wd != "." {
+		workDir = filepath.Join(workDir, filepath.FromSlash(path.Clean("/"+wd)))
+	}
+	if rel, rerr := filepath.Rel(workRoot, workDir); rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("working_dir %q escapes workspace root", job.WorkingDir)
+	}
+	return workDir, nil
 }

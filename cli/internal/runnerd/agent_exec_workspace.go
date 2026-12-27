@@ -107,11 +107,19 @@ func hydrateAgentWorkspace(
 		return nil
 	}
 
-	masker.emit("stdout", fmt.Sprintf("[runner] initializing disposable workspace for %s (harness=%s, sandbox=%s)", opts.Slice, harness, sandbox))
+	pinnedCommit := strings.TrimSpace(opts.PinnedCommitID)
+	if pinnedCommit != "" {
+		masker.emit("stdout", fmt.Sprintf("[runner] initializing disposable workspace for %s at %s (harness=%s, sandbox=%s)", opts.Slice, pinnedCommit, harness, sandbox))
+	} else {
+		masker.emit("stdout", fmt.Sprintf("[runner] initializing disposable workspace for %s (harness=%s, sandbox=%s)", opts.Slice, harness, sandbox))
+	}
 	warmCache := opts.WarmCache == nil || *opts.WarmCache
 	initArgs := []string{"init"}
 	if warmCache {
 		initArgs = append(initArgs, "--warm-cache")
+	}
+	if pinnedCommit != "" {
+		initArgs = append(initArgs, "--at", pinnedCommit)
 	}
 	initArgs = append(initArgs, opts.Slice, ".")
 	if opts.Insecure {
@@ -123,7 +131,11 @@ func hydrateAgentWorkspace(
 	out, ierr := initCmd.CombinedOutput()
 	if ierr != nil && warmCache && isUnknownWarmCacheFlag(string(out)) {
 		masker.emit("stdout", "[runner] gs init --warm-cache not supported by this gs binary; retrying without --warm-cache")
-		fallbackArgs := []string{"init", opts.Slice, "."}
+		fallbackArgs := []string{"init"}
+		if pinnedCommit != "" {
+			fallbackArgs = append(fallbackArgs, "--at", pinnedCommit)
+		}
+		fallbackArgs = append(fallbackArgs, opts.Slice, ".")
 		if opts.Insecure {
 			fallbackArgs = append([]string{"--insecure"}, fallbackArgs...)
 		}
@@ -212,6 +224,9 @@ func buildIsolatedAgentEnv(parentEnv []string, configDir, eventFile, promptFile 
 	if opts.Slice != "" {
 		env = append(env, "GITSLICE_SLICE="+opts.Slice)
 	}
+	if pinnedCommit := strings.TrimSpace(opts.PinnedCommitID); pinnedCommit != "" {
+		env = append(env, "GITSLICE_PINNED_COMMIT="+pinnedCommit)
+	}
 	if opts.Model != "" {
 		env = append(env, "GITSLICE_MODEL="+opts.Model)
 	}
@@ -255,6 +270,9 @@ func buildMinimalContainerAgentEnv(serverAddr string, opts AgentExecOptions, har
 	}
 	if opts.Slice != "" {
 		env["GITSLICE_SLICE"] = opts.Slice
+	}
+	if pinnedCommit := strings.TrimSpace(opts.PinnedCommitID); pinnedCommit != "" {
+		env["GITSLICE_PINNED_COMMIT"] = pinnedCommit
 	}
 	if opts.Model != "" {
 		env["GITSLICE_MODEL"] = opts.Model

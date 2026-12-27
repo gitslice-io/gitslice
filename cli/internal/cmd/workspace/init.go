@@ -239,6 +239,7 @@ func ResolveInitChangesetTarget(app clibase.App, deps Deps, ctx context.Context,
 type InitOptions struct {
 	AgentConversationID string
 	ChangesetSelector   string
+	CommitID            string
 	WarmCache           bool
 	TrustHooks          bool
 	PreserveRoot        bool
@@ -295,7 +296,7 @@ func RunInitWithOptions(app clibase.App, deps Deps, ctx context.Context, opts cl
 	if err != nil {
 		return err
 	}
-	checkoutCommitID := ""
+	checkoutCommitID := strings.TrimSpace(initOpts.CommitID)
 	if target != nil {
 		checkoutCommitID = target.BaseCommitID
 	}

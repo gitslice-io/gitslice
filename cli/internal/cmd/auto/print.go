@@ -456,38 +456,44 @@ type AutomationPipelineStepOutput struct {
 }
 
 type AutomationRunOutput struct {
-	ID               string                         `json:"id"`
-	Automation       string                         `json:"automation"`
-	Status           string                         `json:"status"`
-	Event            string                         `json:"event"`
-	EventID          string                         `json:"event_id"`
-	Action           string                         `json:"action"`
-	TriggeredBy      string                         `json:"triggered_by,omitempty"`
-	TriggeredByKind  string                         `json:"triggered_by_kind,omitempty"`
-	Inputs           map[string]string              `json:"inputs,omitempty"`
-	Outputs          map[string]string              `json:"outputs,omitempty"`
-	Changeset        string                         `json:"changeset,omitempty"`
-	Attempt          int32                          `json:"attempt"`
-	MaxAttempts      int32                          `json:"max_attempts"`
-	Error            string                         `json:"error,omitempty"`
-	QueueReason      string                         `json:"queue_reason,omitempty"`
-	CreatedAt        string                         `json:"created_at"`
-	StartedAt        string                         `json:"started_at,omitempty"`
-	FinishedAt       string                         `json:"finished_at,omitempty"`
-	Duration         string                         `json:"duration,omitempty"`
-	DurationMs       int64                          `json:"duration_ms,omitempty"`
-	QueueMs          int64                          `json:"queue_ms,omitempty"`
-	Metrics          *RunMetricsOutput              `json:"metrics,omitempty"`
-	Definition       string                         `json:"definition_commit,omitempty"`
-	DetailsURL       string                         `json:"details_url,omitempty"`
-	WebURL           string                         `json:"web_url,omitempty"`
-	TemplateID       string                         `json:"template_id,omitempty"`
-	TemplateCommitID string                         `json:"template_commit_id,omitempty"`
-	ParentRunID      string                         `json:"parent_run_id,omitempty"`
-	StepIndex        int32                          `json:"step_index,omitempty"`
-	StepID           string                         `json:"step_id,omitempty"`
-	Steps            []AutomationRunOutput          `json:"steps,omitempty"`
-	PipelineSteps    []AutomationPipelineStepOutput `json:"pipeline_steps,omitempty"`
+	ID                 string                         `json:"id"`
+	Automation         string                         `json:"automation"`
+	Status             string                         `json:"status"`
+	Event              string                         `json:"event"`
+	EventID            string                         `json:"event_id"`
+	Action             string                         `json:"action"`
+	TriggeredBy        string                         `json:"triggered_by,omitempty"`
+	TriggeredByKind    string                         `json:"triggered_by_kind,omitempty"`
+	Inputs             map[string]string              `json:"inputs,omitempty"`
+	Outputs            map[string]string              `json:"outputs,omitempty"`
+	Changeset          string                         `json:"changeset,omitempty"`
+	Attempt            int32                          `json:"attempt"`
+	MaxAttempts        int32                          `json:"max_attempts"`
+	Error              string                         `json:"error,omitempty"`
+	QueueReason        string                         `json:"queue_reason,omitempty"`
+	CreatedAt          string                         `json:"created_at"`
+	StartedAt          string                         `json:"started_at,omitempty"`
+	FinishedAt         string                         `json:"finished_at,omitempty"`
+	Duration           string                         `json:"duration,omitempty"`
+	DurationMs         int64                          `json:"duration_ms,omitempty"`
+	QueueMs            int64                          `json:"queue_ms,omitempty"`
+	Metrics            *RunMetricsOutput              `json:"metrics,omitempty"`
+	Definition         string                         `json:"definition_commit,omitempty"`
+	DetailsURL         string                         `json:"details_url,omitempty"`
+	WebURL             string                         `json:"web_url,omitempty"`
+	TemplateID         string                         `json:"template_id,omitempty"`
+	TemplateCommitID   string                         `json:"template_commit_id,omitempty"`
+	ParentRunID        string                         `json:"parent_run_id,omitempty"`
+	StepIndex          int32                          `json:"step_index,omitempty"`
+	StepID             string                         `json:"step_id,omitempty"`
+	Steps              []AutomationRunOutput          `json:"steps,omitempty"`
+	PipelineSteps      []AutomationPipelineStepOutput `json:"pipeline_steps,omitempty"`
+	TargetSliceID      string                         `json:"target_slice_id,omitempty"`
+	TargetSliceHandle  string                         `json:"target_slice_handle,omitempty"`
+	TargetSliceVersion int64                          `json:"target_slice_version,omitempty"`
+	CheckoutPrefixes   []string                       `json:"checkout_prefixes,omitempty"`
+	CheckoutScopeHash  string                         `json:"checkout_scope_hash,omitempty"`
+	PinnedCommitID     string                         `json:"pinned_commit_id,omitempty"`
 }
 
 func formatCompactDuration(d time.Duration) string {
@@ -619,6 +625,9 @@ func automationRunToOutput(run *corev1.AutomationRun) AutomationRunOutput {
 		Metrics: runMetricsToOutput(run.GetMetrics()), Definition: run.DefinitionCommitId,
 		DetailsURL: run.DetailsUrl, WebURL: runWebURL(run.GetId()), TemplateID: run.TemplateId, TemplateCommitID: run.TemplateCommitId,
 		ParentRunID: run.ParentRunId, StepIndex: run.StepIndex, StepID: run.StepId,
+		TargetSliceID: run.GetTargetSliceId(), TargetSliceHandle: run.GetTargetSliceHandle(),
+		TargetSliceVersion: run.GetTargetSliceVersion(), CheckoutPrefixes: append([]string(nil), run.GetCheckoutPrefixes()...),
+		CheckoutScopeHash: run.GetCheckoutScopeHash(), PinnedCommitID: run.GetPinnedCommitId(),
 	}
 	if len(run.GetPipelineSteps()) > 0 {
 		out.PipelineSteps = make([]AutomationPipelineStepOutput, 0, len(run.GetPipelineSteps()))
@@ -774,6 +783,16 @@ func printAutomationRunDetails(app clibase.App, out AutomationRunOutput) {
 	}
 	if out.Changeset != "" {
 		fmt.Fprintf(app.Stdout(), "changeset: %s\n", out.Changeset)
+	}
+	if sliceLabel := clibase.FirstNonEmpty(out.TargetSliceHandle, out.TargetSliceID); sliceLabel != "" {
+		if out.TargetSliceVersion > 0 {
+			fmt.Fprintf(app.Stdout(), "target_slice: %s (v%d)\n", sliceLabel, out.TargetSliceVersion)
+		} else {
+			fmt.Fprintf(app.Stdout(), "target_slice: %s\n", sliceLabel)
+		}
+	}
+	if out.PinnedCommitID != "" {
+		fmt.Fprintf(app.Stdout(), "pinned_commit: %s\n", out.PinnedCommitID)
 	}
 	if out.StartedAt != "" {
 		fmt.Fprintf(app.Stdout(), "started: %s\n", out.StartedAt)

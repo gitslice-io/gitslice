@@ -261,6 +261,9 @@ Commands (gs workflow / gs workflows are aliases for gs auto):
   gs auto run <id> [-i k=v]... [--yes] [-f]  # invoke a manual workflow (suggests close IDs if not found)
   gs auto rerun [--changeset <id>] <check|run-id> | --failed [--reland [--wait]]  # rerun & optionally reland
   gs auto allow [changeset]                  # allow folder secrets on a draft patchset
+  gs auto grant-slice <id> --slice <acct/sl> # approve a cross-folder slice binding (account admin)
+  gs auto revoke-slice <id> [--slice <sl>]   # revoke a cross-folder slice binding grant (account admin)
+  gs auto slice-grants [--account <acct>]    # list cross-folder slice binding grants
   gs auto cancel <run-id>
   gs auto validate [path...]                 # validate .gitslice/config.yaml, .gitslice/workflows/*.yaml, and .gitslice/automations/*.yaml
 

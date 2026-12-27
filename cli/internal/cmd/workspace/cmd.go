@@ -13,6 +13,7 @@ import (
 func NewCommands(app clibase.App, opts *clibase.Options, deps Deps) []*cobra.Command {
 	initLazy, initEager, initPreserveRoot, initReadOnly, initBackend := false, false, false, false, "auto"
 	initChangeset := ""
+	initAt := ""
 	initWarmCache := false
 	initTrustHooks := false
 	var initPrefetch, initRedirects []string
@@ -52,21 +53,27 @@ or gs unmount, gs mount <dir> brings the workspace back with its edits.
 the background; --redirect <path> (relative to the mount, repeatable) redirects
 heavy build-output directories onto native local disk; --read-only refuses
 writes.`,
-		Args: clibase.MaxArgs(2, "gs init <slice|account/slice> [dir] [--eager|--lazy] [--preserve-root] [--changeset <id-or-handle>] [--warm-cache] [--trust-hooks]  |  gs init --changeset <id-or-handle> [dir]"),
+		Args: clibase.MaxArgs(2, "gs init <slice|account/slice> [dir] [--at <commit>] [--eager|--lazy] [--preserve-root] [--changeset <id-or-handle>] [--warm-cache] [--trust-hooks]  |  gs init --changeset <id-or-handle> [dir]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sliceArg, dirArg, err := ParseInitPositionalArgs(args, initChangeset)
 			if err != nil {
 				return err
 			}
+			if initAt != "" && initChangeset != "" {
+				return clibase.UserError("invalid_args", "cannot combine --at and --changeset", "Use --at <commit> to pin a workspace to a specific commit, or --changeset <id> to materialize an open changeset at its base commit.")
+			}
 			if initLazy && initEager {
 				return clibase.UserError("invalid_args", "cannot combine --lazy and --eager", "Pass either --lazy or --eager (or omit both for auto-sizing).")
+			}
+			if initLazy && initAt != "" {
+				return clibase.UserError("invalid_args", "cannot combine --lazy and --at", "Use an eager checkout (omit --lazy) to pin a workspace to a specific commit with --at.")
 			}
 			useLazy := initLazy
 			if !initLazy {
 				if initReadOnly || len(initPrefetch) > 0 || len(initRedirects) > 0 || cmd.Flags().Changed("backend") {
 					return clibase.UserError("invalid_args", "--read-only, --prefetch, --redirect, and --backend apply to lazy workspaces only", "Add --lazy.")
 				}
-				if !initEager && !initPreserveRoot && deps.RunInitLazyWithChangeset != nil {
+				if !initEager && !initPreserveRoot && initAt == "" && deps.RunInitLazyWithChangeset != nil {
 					if autoLazy, estFiles, estBytes := shouldAutoSelectLazy(cmd.Context(), app, deps, sliceArg, initChangeset); autoLazy {
 						useLazy = true
 						if !opts.Quiet && !opts.JSONOutput() {
@@ -79,6 +86,7 @@ writes.`,
 			if !useLazy {
 				initOpts := InitOptions{
 					ChangesetSelector: initChangeset,
+					CommitID:          initAt,
 					WarmCache:         initWarmCache,
 					TrustHooks:        initTrustHooks,
 					PreserveRoot:      initPreserveRoot,
@@ -140,6 +148,7 @@ writes.`,
 			return nil
 		},
 	}
+	initCmd.Flags().StringVar(&initAt, "at", "", "pin the initial workspace checkout to this exact commit ID instead of the slice head")
 	initCmd.Flags().StringVar(&initChangeset, "changeset", "", "materialize an open changeset (id or handle) into the new workspace")
 	initCmd.Flags().BoolVar(&initWarmCache, "warm-cache", false, "automatically hydrate warm build-cache mounts declared in .gitslice/config.yaml (or .gitslice/cache.yaml) after init (best-effort on cache miss)")
 	initCmd.Flags().BoolVar(&initTrustHooks, "trust-hooks", false, "immediately trust landed base hooks in .gitslice/config.yaml (or .gitslice/hooks.yaml) in the new workspace")

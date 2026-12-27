@@ -560,7 +560,60 @@ matching notification), and exits non-zero with failing log tails when any run f
 	watchCmd.Flags().BoolVar(&watchOnce, "once", false, "with --inbox, exit 0 immediately after the first matching notification arrives")
 	watchCmd.Flags().BoolVar(&watchDirect, "direct", false, "bypass local runner event socket reuse and connect directly to WatchEvents")
 
-	autoCmd.AddCommand(lsCmd, runsCmd, showCmd, logsCmd, watchCmd, runCmd, rerunCmd, allowCmd, approveCICmd, cancelCmd, inspectCmd, validateCmd)
+	var grantAccount, grantSlice, grantRef string
+	grantSliceCmd := &cobra.Command{
+		Use:   "grant-slice <automation-id>",
+		Short: "Approve an account-admin cross-folder slice binding grant for a workflow",
+		Long: "Record an explicit account-admin execution grant authorizing a cross-folder slice-bound\n" +
+			"workflow at the target slice's current definition version and normalized checkout scope hash.\n" +
+			"If the target slice's included paths later expand, the workflow fails closed until re-granted.",
+		Args: clibase.ExactArgs(1, "gs auto grant-slice <automation-id> --slice <account/slice> [--account <acct>] [--ref <ref>]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runGrantSlice(app, cmd.Context(), *opts, args[0], grantAccount, grantSlice, grantRef)
+		},
+	}
+	grantSliceCmd.Flags().StringVar(&grantSlice, "slice", "", "target slice handle (account/slice, slice slug, or slice ID; defaults to the workflow's declared slice:)")
+	grantSliceCmd.Flags().StringVar(&grantAccount, "account", "", "account slug (default: inferred from --slice, workspace account, or active account)")
+	grantSliceCmd.Flags().StringVar(&grantRef, "ref", "", "resolve the workflow definition at this ref (default: the account's target ref)")
+	clibase.WithSchemaOutput[AutomationSliceBindingGrantOutput](grantSliceCmd)
+
+	var revokeAccount, revokeSlice, revokeScopeHash string
+	var revokeVersion int64
+	revokeSliceCmd := &cobra.Command{
+		Use:   "revoke-slice <automation-id>",
+		Short: "Revoke one or more active cross-folder slice binding grants for a workflow",
+		Long: "Revoke active cross-folder slice binding execution grants for an automation (account admins only).\n" +
+			"Pass --slice, --version, or --scope-hash to narrow which grants are revoked.",
+		Args: clibase.ExactArgs(1, "gs auto revoke-slice <automation-id> [--slice <account/slice>] [--account <acct>] [--version <n>] [--scope-hash <hash>]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runRevokeSlice(app, cmd.Context(), *opts, args[0], revokeAccount, revokeSlice, revokeVersion, revokeScopeHash)
+		},
+	}
+	revokeSliceCmd.Flags().StringVar(&revokeSlice, "slice", "", "target slice handle (account/slice, slice slug, or slice ID; omit to revoke across all target slices)")
+	revokeSliceCmd.Flags().StringVar(&revokeAccount, "account", "", "account slug (default: inferred from --slice, workspace account, or active account)")
+	revokeSliceCmd.Flags().Int64Var(&revokeVersion, "version", 0, "optional target slice definition version filter (0 matches all versions)")
+	revokeSliceCmd.Flags().StringVar(&revokeScopeHash, "scope-hash", "", "optional checkout scope hash filter (empty matches all scopes)")
+	clibase.WithSchemaOutput[RevokeAutomationSliceBindingOutput](revokeSliceCmd)
+
+	var grantsAccount, grantsAutomation, grantsSlice string
+	var grantsIncludeRevoked bool
+	sliceGrantsCmd := &cobra.Command{
+		Use:   "slice-grants",
+		Short: "List cross-folder slice binding grants for an account or workflow",
+		Long: "List cross-folder slice binding execution grants for an account, optionally filtered by\n" +
+			"--automation, --slice, or --include-revoked.",
+		Args: clibase.NoArgs("gs auto slice-grants [--account <acct>] [--automation <id>] [--slice <account/slice>] [--include-revoked]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runSliceGrants(app, cmd.Context(), *opts, grantsAccount, grantsAutomation, grantsSlice, grantsIncludeRevoked)
+		},
+	}
+	sliceGrantsCmd.Flags().StringVar(&grantsAccount, "account", "", "account slug (default: inferred from --slice, workspace account, or active account)")
+	sliceGrantsCmd.Flags().StringVar(&grantsAutomation, "automation", "", "filter grants by automation id (e.g. ops/deploy-checkout)")
+	sliceGrantsCmd.Flags().StringVar(&grantsSlice, "slice", "", "filter grants by target slice handle or slice ID")
+	sliceGrantsCmd.Flags().BoolVar(&grantsIncludeRevoked, "include-revoked", false, "include revoked historical grants")
+	clibase.WithSchemaOutput[AutomationSliceBindingGrantsOutput](sliceGrantsCmd)
+
+	autoCmd.AddCommand(lsCmd, runsCmd, showCmd, logsCmd, watchCmd, runCmd, rerunCmd, allowCmd, approveCICmd, grantSliceCmd, revokeSliceCmd, sliceGrantsCmd, cancelCmd, inspectCmd, validateCmd)
 	return autoCmd
 }
 
