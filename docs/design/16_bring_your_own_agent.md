@@ -17,9 +17,9 @@ A runner daemon (`gs runner start`) runs on a laptop, build host, or VM behind N
 
 All check runs, automation jobs, and local push event subscriptions for a runner multiplex over that runner's connection, keyed by run ID.
 
-### Proto Surface (`proto/core/v1/runner.proto` & `proto/core/v1/agent.proto`)
+### Proto Surface (`proto/core/v1/runner.proto`, `runner_types.proto` & `proto/core/v1/agent.proto`)
 
-`RunnerService` is the canonical service; `AgentService` (`server/service/agent_compat.go`) is kept as a wire-compatible compatibility alias:
+`RunnerService` is the canonical service (`AgentDaemon`, `RunnerMetadata`, and `RunnerStatsSummary` live in `runner_types.proto` for sharing with `notification.proto`); `AgentService` (`server/service/agent_compat.go`) is kept as a wire-compatible compatibility alias:
 
 - **Stream & standby:**
   - `rpc Connect(stream DaemonMessage) returns (stream ServerMessage)` — first message registers the runner (`RegisterDaemon{name, runtime, version, labels, ...}`); server replies `DaemonRegistered{daemon_id}`. Subsequent traffic carries `Heartbeat`, check/automation dispatch, streaming logs, and `Ping`.
@@ -60,7 +60,7 @@ The runner daemon implementation lives in `cli/internal/runnerd/` (with containe
 
 CLI commands (`gs runner`):
 
-- `gs runner start [--name N] [--account ACCOUNT]... [--label L]... [--container-runtime auto|docker|podman] [--concurrency N] [--detach-after D]` — starts the CI & automation runner daemon (repeatable or comma-separated `--account`, or omit `--account` to auto-serve every enrolled/exposed account).
+- `gs runner start [--name N] [--account ACCOUNT]... [--label L]... [--container-runtime auto|docker|podman|container] [--concurrency N] [--detach-after D] [--agent-harness ...] [--agent-sandbox host|container] [--agent-skip-permissions]` — starts the CI & automation runner daemon (repeatable or comma-separated `--account`, or omit `--account` to auto-serve every enrolled/exposed account). `--agent-skip-permissions` (env `GITSLICE_AGENT_SKIP_PERMISSIONS`, also available on `gs runner install` and `gs runner poll`) passes harness-native permission bypass flags (`agy --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`) for trusted headless host agent runs (always enabled for `agy` inside `--agent-sandbox container`), and `cli/internal/runnerd/agent_harnesses.go` detects `agy: no output produced` (and legacy `jetski: no output produced`) aborts cleanly.
 - `gs runner status [--account ACCOUNT] [--slice account/slice]` / `gs runner stop` — inspect or stop runners (`--account` lists org-owned, CI-pool-enrolled, and exposed runners for that account).
 - `gs runner rename <runner> [new-name] [--clear]` — set or clear the runner's display name (`agent_daemons.label`).
 - `gs runner label <runner> [label...] [--add|--remove|--clear]` — manage server-trusted purpose labels on a runner.

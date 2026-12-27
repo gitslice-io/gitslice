@@ -175,9 +175,11 @@ HTTP/gRPC/Git traffic:
   `AgentService/Connect` streams) do not wake the gate.
 - All background database loops — **async publisher** (`runPublisher`), **index
   worker** (`indexworker.Worker`), **event dispatcher** (`events.Dispatcher`
-  for automations and Git mirrors), **blame warmer** (`RunBlameWarmer`), and
-  **check dispatch sweep** (`RunCheckDispatchSweep`) — wait on `activity.Default`
-  and stop querying the database once the server has been idle for 5 minutes.
+  for automations and Git mirrors), **automation scheduler**
+  (`runAutomationScheduler`, which claims due cron schedules and nudges
+  `events.Dispatcher`), **blame warmer** (`RunBlameWarmer`), and **check
+  dispatch sweep** (`RunCheckDispatchSweep`) — wait on `activity.Default` and
+  stop querying the database once the server has been idle for 5 minutes.
 - Because all pending work is durable in SQL, the next user request wakes the
   gate and resumes draining immediately.
 

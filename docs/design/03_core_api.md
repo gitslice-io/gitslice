@@ -218,9 +218,11 @@ Ordered stacks of dependent changesets:
   `ReparentStackEntry`, `DetachStackEntry`, `Restack`, `SubmitStack` (supports
   account-admin `override_checks` / `override_reason`)
 
-### 3.8 `RunnerService` (`proto/core/v1/runner.proto`) & `AgentService` (`proto/core/v1/agent.proto`)
+### 3.8 `RunnerService` (`proto/core/v1/runner.proto`, `runner_types.proto`) & `AgentService` (`proto/core/v1/agent.proto`)
 CI & automation runner connectivity, slice exposure, purpose labels, and runner
-metrics:
+metrics (shared `AgentDaemon`, `RunnerMetadata`, and `RunnerStatsSummary` types
+live in `proto/core/v1/runner_types.proto` to avoid circular imports with
+`notification.proto`):
 
 - Canonical `RunnerService`: `Connect` `[bidi-stream]`, `StandbyPoll`,
   `ListRunners`, `RenameRunner`, `ExposeRunner`, `UnexposeRunner`,
@@ -282,6 +284,11 @@ Folder policy inspection and `.gitslice/config.yaml` (`automations:` / `checks:`
   `GetAutomationRun`, `ListAutomationRunLogs`, `ListAutomationRunArtifacts`,
   `RunAutomation`, `RerunAutomationRun`, `CancelAutomationRun`,
   `InspectAutomationTemplate`
+- `AutomationRun` persists run provenance (`config_file`,
+  `definition_commit_id`, `runner_daemon_id`, `rerun_of`) and draft preview
+  provenance (`is_preview`, `preview_changeset_id`, `preview_patchset_id`);
+  `CheckRun` likewise records `runner_daemon_id`. Read/log/artifact/cancel/rerun
+  authorization flows through centralized `svckit.RunAuthorizer` (`RunAccess`).
 
 ### 3.14 `AutomationRunService` (`proto/core/v1/automation.proto`)
 Run-token-authenticated callbacks used by `//gitslice/workers/automation-dispatch/`

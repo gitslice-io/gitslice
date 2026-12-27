@@ -59,7 +59,7 @@ Polling unary RPCs wastes agent tokens, increases database load, and introduces 
      - `account_runners` (`maxWatchAccountRunners = 8`),
      - `log_run_ids` (`maxWatchLogRuns = 8`),
      - `include_inbox`, `include_snapshot`, and `since_cursor`.
-   - **Authorization & subscribe-before-load:** Every requested target is authorized upfront strictly against `subjectID` (`authz.ActionRead`). `RunWatchSession` subscribes to all matching `WatchHub` topics **before** running the initial `reconcile(ctx, true)` pass so no transition between snapshot load and live listening can be missed.
+   - **Authorization & subscribe-before-load:** Every requested target is authorized upfront strictly against `subjectID` (`authz.ActionRead`, plus centralized `svckit.RunAuthorizer` `RunAccess` checks for automation runs and `arun_`/`run_` log streams so private-folder run logs never leak to public-changeset viewers). `RunWatchSession` subscribes to all matching `WatchHub` topics **before** running the initial `reconcile(ctx, true)` pass so no transition between snapshot load and live listening can be missed.
    - **Monotonic `since_cursor` catch-up & `"resync"` recovery:**
      - When `since_cursor` is a `"seq:<N>"` cursor and `eventbus.Bus` is configured, initial reconciliation checks `SeqBounds` (`earliest`, `latest`). If the cursor fell behind retention or ahead of bounds (`sinceSeq < earliest || latest < sinceSeq`), the session emits `{Kind: "resync"}` immediately.
      - Otherwise it queries `AfterSeq(ctx, sinceSeq, filter, domainEventReplayLimit)` (`domainEventReplayLimit = 500`) to replay missed `slice_refs`, `review.updated`, `changeset.updated`, `check.updated`, `automation.updated`, `runner.updated`, and inbox (`notification.created` / `notification.updated`) events. If replay hits `domainEventReplayLimit`, an explicit `{Kind: "resync"}` event is emitted. Legacy RFC3339/RFC3339Nano timestamps remain supported as a fallback.
@@ -97,8 +97,8 @@ Polling unary RPCs wastes agent tokens, increases database load, and introduces 
 - **Resilient stream client (`cli/internal/events/stream.go`):**
   - `OpenPushEventStream` attempts the local runner Unix socket first (unless `--direct` is set), tracks `lastCursor` across every non-heartbeat event, and seamlessly fails over to direct `NotificationService.WatchEvents` carrying forward `lastCursor` if the socket is unavailable, times out, or disconnects mid-watch.
   - Direct streams reconnect with exponential backoff (1s → 5s cap) carrying `lastCursor` (and setting `IncludeSnapshot: true` for changeset/run watches), while aborting immediately on non-retryable gRPC status codes (`InvalidArgument`, `Unauthenticated`, `PermissionDenied`, `NotFound`, `Unimplemented`, `FailedPrecondition`).
-- **`gs auto watch [changeset]` (`cli/internal/cmd/auto/watch.go`):**
-  - Watches check runs and automation runs on a changeset (default: current workspace changeset), a specific `--run <arun_...|run_...>`, post-merge `--event push` runs, or live inbox notifications (`--inbox`, with optional `[changeset]` / `--changeset <id>`, repeatable/comma-separated `--kind <kind>...`, and `--once`).
+- **`gs auto watch [changeset|run-id]` (`cli/internal/cmd/auto/watch.go`):**
+  - Watches check runs and automation runs on a changeset (default: current workspace changeset), a specific run (auto-detecting positional `arun_...`/`run_...` IDs or `--run <arun_...|run_...>`), post-merge `--event push` runs, or live inbox notifications (`--inbox`, with optional `[changeset]` / `--changeset <id>`, repeatable/comma-separated `--kind <kind>...`, and `--once`).
   - Supports `--fail-fast`, `--timeout <duration>` (default `30m`), `--json` (NDJSON stream or final summary), and `--direct` (bypass local runner socket reuse).
   - Tracks superseded patchsets (`supersededPatchsets`) as `changeset.updated` advances `current_patchset_id` so checks from older patchsets never satisfy or fail a watch.
   - Handles `"resync"` frames by refreshing watched changesets, check runs, and automation runs from storage (`refreshOnResync`, `GetCheckRun`, `GetAutomationRun`).
@@ -108,7 +108,7 @@ Polling unary RPCs wastes agent tokens, increases database load, and introduces 
 
 ### Layer 5: Web UI Multiplexing (`//gitslice/web`)
 
-- **`LiveEventsProvider` & `LiveEventsManager` (`src/components/LiveEventsProvider.tsx`, `src/lib/liveEvents.ts`):**
+- **`LiveEventsProvider` & `LiveEventsManager` (`src/components/LiveEventsProvider.tsx`, `src/lib/liveEvents/{scope,cachePatchers,eventRouter,manager}.ts`):**
   - Mounts a single per-tab multiplexed `NotificationService.WatchEvents` stream above routes inside the authenticated app shell.
   - Views register declarative watch scopes via `useWatchScope`; `LiveEventsManager` merges and debounces active scopes (`DEFAULT_SCOPE_DEBOUNCE_MS = 100ms`) within server caps (`64` explicit targets, `16` slice refs, `8` account runners, `8` log run IDs), tracks `lastCursor` across reconnects (exponential backoff 1s → 30s with jitter) and background tab pauses (`DEFAULT_HIDDEN_PAUSE_MS = 15s`), and exposes connection health via `useLiveEventsStatus` so components disable polling while connected and degrade to `LIVE_EVENTS_FALLBACK_POLL_MS = 15s` polling only when disconnected.
   - Patches TanStack Query caches directly for structured payloads (`notification.created`, `notification.updated`, `check.updated`, `automation.updated`, `runner.updated`, and `run.log` with `useRunLogListener` callbacks), debounces targeted query invalidations (`DEFAULT_INVALIDATION_DEBOUNCE_MS = 150ms`) for `changeset.updated`, `review.updated`, `issue.updated`, `release.updated`, and `mirror.updated`, and invalidates all active watched scopes on `"resync"`.

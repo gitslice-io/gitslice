@@ -102,6 +102,14 @@ production VM runner pool (`runs_on: [prod-vm]`):
     `.gitslice/ops/cloudflare.sh` on `runs_on: [prod-vm]` with
     `CLOUDFLARE_API_TOKEN` and per-worker concurrency groups so unrelated
     deploys never block each other.
+- **Per-account ref migration & rehearsal (`ops/account-ref-rehearsal`, `ops/account-ref-migrate`):**
+  - `gitslice-server` exposes `-migrate-account-refs` and `-rollback-account-ref`
+    (`-migrate-account`, `-migrate-all`, `-migrate-exclude`, `-dry-run`/`-apply`,
+    `-verify`, `-verify-rebuild`, `-expected-database`, `-allow-skipped-slices`,
+    `-staging-object-overlay`, `-json`) to migrate legacy `refs/global/main`
+    accounts onto `refs/accounts/<account>/main` with pre==post Git HEAD SHA
+    verification and zero-write staging rehearsals against restored R2 backups
+    (orchestrated via `//gitslice/ops/vm/account-ref-migration.sh`).
 
 ## Third-Party Self-Hosting (`deploy/`)
 

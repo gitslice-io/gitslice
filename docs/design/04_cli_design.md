@@ -334,7 +334,7 @@ gs slice delete <slice|account/slice> --yes
 Top-level verbs are the primary day-to-day workflow (`gs push`, `gs land`, `gs stack`, `gs deps`, `gs update-dependents`, `gs switch`, `gs up`, `gs down`, `gs top`, `gs bottom`, `gs move`, `gs reorder`, `gs insert`, `gs detach`), complemented by `gs cs` subcommands for inspection, editing metadata, collaboration, approval, and administration (with `gs create`, `gs modify`, and `gs submit` kept as compatibility aliases):
 
 ```bash
-gs cs list [--slice <slice>] [--status <status>] [--limit n]
+gs cs list [--slice <slice>] [--status all|draft|pending_publish|submitted|abandoned] [--limit n]
 gs cs show [changeset]
 gs cs status [changeset] [--watch] [--watch-timeout 5m]
 gs cs link [changeset]
@@ -360,7 +360,7 @@ User-facing text output, web links, and Git push messages identify changesets by
 
 ### 7.2 `gs push` and Queue-First `gs land` Behavior
 
-- **Unified `gs push`**: creates a new changeset (`v1`) when no active changeset is checked out, or pushes a new revision (`v2`, `v3`, …) onto the active changeset and restacks dependents. Pass `--new` to stack a new child changeset onto the active draft, `--land` to enqueue landing immediately, or `--if-changed` to exit 0 cleanly when there are no pending edits.
+- **Unified `gs push`**: creates a new changeset (`v1`) when no active changeset is checked out, or pushes a new revision (`v2`, `v3`, …) onto the active changeset and restacks dependents. Fails fast before blob upload with a structured `conflict_markers` error if edited text files contain complete column-0 VCS conflict marker blocks (`cli/internal/worktree/conflicts.go`; pass `--allow-conflict-markers` on `gs push` / `gs create` / `gs modify` / `gs cs create` / `gs cs update` for intentional test fixtures), and automatically abandons empty `v0` drafts if initial patchset upload fails. Pass `--new` to stack a new child changeset onto the active draft, `--land` to enqueue landing immediately, or `--if-changed` to exit 0 cleanly when there are no pending edits.
 - **Queue-first `gs land`**: pushes dirty local edits first (unless `--no-push`), optionally reruns failed checks (`--retry-failed`), then calls `ChangesetService.EnqueueLand` so the SQL-backed `LandQueue` lands the changeset onto `refs/accounts/<account>/main` as soon as required checks and approvals turn green. Fast enqueue (`--no-watch`) is the default; passing `--wait` or an explicit `--watch-timeout` (e.g. `--watch-timeout 25m`) blocks with live check progress and failing-check log tails until `landed` or `evicted` (and fails fast after a 30s settle window with remediation commands when no checks are running/queued and only static manual blockers remain, matching `gs create --submit` UX). Also supports `--status` / `--list` / `--cancel` for queue management, `--auto-merge`, `--override-check` / `--override-reason` for account admins, and graceful fallback to `SubmitChangeset` on older servers. For flaky-check recovery, `gs auto rerun [--changeset <id>] (--failed | <check-or-automation>) --reland [--wait]` reruns failed checks by name without requiring `run_...` IDs or a local workspace and re-enqueues landing automatically.
 - **Compatibility aliases (`gs create`, `gs modify`, `gs submit`)**: remain supported for existing scripts and automation hooks (`gs submit` watches by default and accepts `--wait`, `--no-watch`, and `--watch-timeout`).
 - **Dependent changesets**: see [15_stacked_changesets.md](15_stacked_changesets.md) for the full base/dependent workflow (`--new`, `--base`, `--root`, `--sibling`, `gs stack`, `gs deps`, `gs update-dependents`, `gs move`, `gs reorder`, `gs insert`, `gs detach`).
@@ -428,15 +428,16 @@ gs rpc call <service>/<method> ['{...}' | --request '{...}'] [--server <addr>] [
 ### 10.2 Browser Handoff (`gs browse`)
 
 ```bash
-gs browse [account/slice | //account/path | workspace/path | web-page] [--path <path>] [--web-url <url>] [--print]
+gs browse [account/slice | //account/path | workspace/path | arun_... | run_... | web-page] [--path <path>] [--web-url <url>] [--print]
 ```
 
-`gs browse` resolves a target (current workspace slice, `account/slice`, canonical `//account/path`, workspace-relative path, or web page such as `cs/<id>`, `slices/...`, `doc/...`, `claims`, `changesets`) and opens it in the browser (or prints the URL with `--print`). `--path` opens a specific file or directory inside a slice.
+`gs browse` resolves a target (current workspace slice, `account/slice`, canonical `//account/path`, workspace-relative path, bare automation/check run IDs `arun_...` / `run_...`, or web page such as `cs/<id>`, `runs/<id>`, `slices/...`, `doc/...`, `claims`, `changesets`) and opens it in the browser (or prints the URL with `--print`). `--path` opens a specific file or directory inside a slice.
 
 When signed in, `gs browse` validates targets against the server before opening or printing:
 
 - Slice and `--path` targets are checked for existence; private slices emit a warning on stderr noting that only signed-in members can open the link.
 - `cs/<id>` targets verify the changeset exists and resolve landed commit IDs to the corresponding changeset URL.
+- `runs/<id>` and bare `arun_...` / `run_...` IDs open `/runs/<id>` (matching the clickable `view:` links and JSON `web_url` fields printed by `gs auto run`, `gs auto show`, and `gs auto rerun`).
 
 ### 10.3 MCP Server (`gs mcp` & Hosted `/mcp`)
 
@@ -448,7 +449,7 @@ Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18
 
 ### 10.4 Agent Onboarding (`gs onboard`, `gs skill`, Workspace Orientation & Remediation)
 
-- **`gs onboard --email <owner-email> | --join <gsi_...> [--slice <account>/<slice>] [--role writer] [--install-skill] [--json]`**: idempotent one-shot agent bootstrap that reuses an existing authenticated identity (unless `--join` is passed), auto-derives a username if omitted, checks slice access, optionally installs `SKILL.md`, and returns structured handoff instructions (`claim_url`, `human_handoff_message`, `next_commands`).
+- **`gs onboard --email <owner-email> | --join <gsi_...> [--slice <account>/<slice>] [--role writer] [--install-skill] [--json]`**: idempotent one-shot agent bootstrap that reuses an existing authenticated identity (unless `--join` is passed), auto-derives a username if omitted, checks slice access, optionally installs `SKILL.md`, and returns structured handoff instructions (using an opaque `?claim=<subject_id>` `claim_url` rather than exposing owner emails in URLs, plus `human_handoff_message` and `next_commands`).
 - **`gs skill print | install [--target auto|agents|claude|gemini|cursor|codex|<path>] [--project]`**: fetches the canonical Agent Skill directly from `<web-url>/SKILL.md` (`https://gitslice.io/SKILL.md`) and installs it into detected harness directories (also supported via `install.sh --with-skill` / `GS_INSTALL_SKILL=1`).
 - **Workspace orientation & remediation:** `gs init` scans hydrated root paths for `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` and reports them alongside projected paths (`found agent guide: ...` and `agent_guides` in `--json`). Structured CLI and MCP errors (`cli/errors.go`) include machine-readable `remediation_command` and `remediation_url` fields.
 - **`gs schema [command...]`**: emits the machine-readable command and output schema (full catalog or scoped to a command family).

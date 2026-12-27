@@ -787,21 +787,51 @@ To let scale-to-zero deployments idle without open gRPC streams:
    `MAX_RUNNERS = 4`). A `/ring` for `RUNNER_DAEMON_ID` boots an ephemeral
    container with `GITSLICE_CHECK_HOST_NETWORK=1` and `--idle-timeout 90s` to
    claim and run queued checks, exiting when idle.
-4. **Server Activity Gating (`server/internal/activity`):** Background server
-   loops (publisher, index worker, event/automation dispatcher, check recovery
-   sweep, blame warmer) pause after `activity.IdleAfter` (5 minutes) with no
-   active HTTP requests, resuming on the next request.
+4. **Server Activity Gating & Scheduler (`server/internal/activity`, `server/workers.go`):**
+   Background server loops (publisher, index worker, event/automation dispatcher,
+   dedicated lifecycle-managed `runAutomationScheduler`, check recovery sweep,
+   blame warmer) pause after `activity.IdleAfter` (5 minutes) with no active
+   HTTP requests, resuming immediately on the next request or dispatcher nudge
+   (`NudgeDispatcher` -> `events.Dispatcher.Nudge`). `runAutomationScheduler`
+   claims due cron schedules transactionally (`ClaimDueSchedulesWithEvents` +
+   idempotent `appendEventIdempotentTx` with conditional `next_fire_at` /
+   `schedule_gen` advancement, resolving each account's target ref via
+   `storage.ResolveAccountTargetRef` fail-closed), and `SyncFolderSchedules`
+   uses row-locked non-clobbering upserts. `RequiredForChanges`, `CheckSkipped`,
+   and `ResolveChangesetBash` align with `Resolve` so `enabled: false`
+   automations never leave unrunnable required check obligations.
 
-## Trying Automations Before Landing
+## Trying Automations Before Landing, Reruns & Run Access
 
 Two workflows allow testing draft automations without landing to `main`:
 
-- **Draft cloud run (`--from-changeset`):**
+- **Draft cloud preview (`--from-changeset`):**
   `gs auto run <id> --from-changeset <cs>` sets
-  `RunAutomationRequest.definition_from_changeset = true`. The server reads the
-  definition and scripts from the open changeset's current patchset
-  (`RunSpec.definition_tree`). If the draft lists `secrets:` or `reveal:`, the
-  caller must be an account admin.
+  `RunAutomationRequest.definition_from_changeset = true`. The server uses
+  immutable single-resolution `PrepareManualRun` -> `EnqueueManualRun` (no
+  TOCTOU double-resolution) to authorize all effective capabilities (`secrets`,
+  `reveal`, `bash` `runs_on`/image/daemon-pool, `agent`, `uses:` templates, and
+  pipeline steps — requiring account-admin authority whenever secrets, reveal,
+  or self-hosted runners are used). Preview runs persist explicit provenance
+  (`is_preview`, `preview_changeset_id`, `preview_patchset_id` across single and
+  pipeline child runs) and stay strictly isolated from projected checks,
+  `CreateCheck`, `check_results` writes/requirement clearing, superseding real
+  checks, check reuse/carryover, `RerunCheck`, secret-allowance promotion,
+  merge-rule recheck suppression, flake auto-retry, submit/summary evaluation,
+  and `PUT /automation-cache`.
+- **Hardened reruns & run provenance (`RerunAutomationRun` / `RerunWithActor`):**
+  Reruns reauthorize current manual-role, human-only, tightened landed, or
+  preview capability policies, record `rerun_of` and the actual requesting actor
+  (plus persisted `config_file`, `definition_commit_id`, and claiming
+  `runner_daemon_id`), use unique `rr_` event IDs, and reject detached
+  standalone pipeline-child reruns.
+- **Centralized capability-based `RunAccess` (`svckit.RunAuthorizer`):**
+  `GetAutomationRun`, `ListAutomationRuns`, `ListAutomationRunLogs`,
+  `ListAutomationRunArtifacts`, `ServeUserArtifactHTTP`, `GetCheckRun`,
+  `ListCheckRuns`, `ApprovePatchsetCI`, `RerunCheck`, `StreamCheckRun`, and
+  `WatchEvents` share `RunAccess{ViewSummary, ViewDetails, ReadLogs,
+  ReadArtifacts, Cancel, Rerun}` and redaction helpers to preserve
+  public-changeset vs. private-folder privacy.
 - **Local runs:**
   - `gs ci` runs changeset-triggered `action.bash` automations locally against
     uncommitted edits.
@@ -836,11 +866,11 @@ Two workflows allow testing draft automations without landing to `main`:
 
 - `gs auto ls [folder]` — effective automations at a folder
 - `gs auto runs [--changeset | --automation | --account | --event]` — list automation runs (and check status)
-- `gs auto show <run>` — inspect a run, outputs, and child steps
-- `gs auto logs [<run> | --changeset <cs> [name]] [--follow] [--tail N] [--grep <re>] [--context N]` — stream automation or linked runner check logs
-- `gs auto watch [changeset] [--run <id>] [--event push] [--fail-fast] [--inbox [--changeset <id>] [--kind <kind>...] [--once]]` — stream push updates for checks, deploys, or filtered inbox notifications ([44_agent_push_notifications.md](44_agent_push_notifications.md))
-- `gs auto run <id> [--input k=v] [--follow] [--from-changeset <cs> | --local]` — trigger a manual or draft run
-- `gs auto rerun [<run> | [changeset] <name> | --failed]` — rerun an automation or check run
+- `gs auto show <arun_...|run_...>` — inspect an automation or check run, clickable `/runs/<id>` URL (`web_url` in JSON), outputs, and child steps (also openable via `gs browse <run-id>`)
+- `gs auto logs [<run> | --changeset <cs> [name]] [--follow] [--tail N] [--failures] [--grep <re>] [--context N] [--json]` — print or stream automation or linked runner check logs (including pipeline child steps and `--follow --json` NDJSON; exits non-zero on failed check follow)
+- `gs auto watch [changeset|run-id] [--run <id>] [--event push] [--fail-fast] [--direct] [--inbox [--changeset <id>] [--kind <kind>...] [--once]]` — stream push updates for checks, deploys, a specific `arun_...`/`run_...` run, or filtered inbox notifications ([44_agent_push_notifications.md](44_agent_push_notifications.md))
+- `gs auto run <id> [--input k=v] [--follow] [--from-changeset <cs> | --local]` — trigger a manual or draft preview run (prints clickable `/runs/<id>` URL and emits `web_url` in JSON)
+- `gs auto rerun [<run> | [changeset] <name> | --failed] [--reland [--wait]]` — rerun an automation or check run (prints clickable `/runs/<id>` URLs and emits `web_url` in JSON)
 - `gs auto allow [changeset] [--patchset <id>]` — allow folder secrets for an untrusted/draft patchset and rerun checks
 - `gs auto approve-ci [changeset]` — approve secretless CI and draft mirroring on an external public-slice patchset
 - `gs auto cancel <run>` — cancel a queued, running, or waiting run

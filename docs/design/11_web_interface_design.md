@@ -24,10 +24,10 @@ Related documents:
 | Framework | React 18 + TypeScript | Strict TypeScript build (`tsc -b && vite build`) |
 | Bundler | Vite 7 | Route-level code splitting via `lazyRouteComponent` |
 | Routing | TanStack Router (`web/src/routes/router.tsx`) | Typed routes, validated search params, SSR loaders, intent preloading, scroll restoration |
-| Server State | TanStack Query | SSR dehydration/hydration, caching, infinite queries, polling |
-| RPC Transport | ConnectRPC (`@connectrpc/connect-web`, `@bufbuild/protobuf`) | Generated TypeScript descriptors from `proto/core/v1/*.proto` talking to the Go server's Connect HTTP API (`PUBLIC_API_BASE_URL`) |
-| Authentication | Clerk (`@clerk/tanstack-react-start`, `@clerk/clerk-react`) | SSR session inspection + client auth provider; bearer token attached to ConnectRPC calls |
-| Styling | Tailwind CSS + `@tailwindcss/typography` | Class-based dark mode (`darkMode: "class"`), Geist + Geist Mono typography |
+| Server State & Real-Time | TanStack Query + `LiveEventsProvider` (`web/src/lib/liveEvents/`) | SSR dehydration/hydration, caching, infinite queries, and multiplexed `WatchEvents` live updates (degrading to 15s polling only when disconnected) |
+| RPC Transport | ConnectRPC (`@connectrpc/connect-web`, `@bufbuild/protobuf`) | Generated TypeScript descriptors from `proto/core/v1/*.proto` isolated inside `web/src/api/` talking to the Go server's Connect HTTP API (`PUBLIC_API_BASE_URL`) |
+| Authentication | Clerk (`@clerk/tanstack-react-start`, `@clerk/clerk-react`) or Self-Hosted OIDC | SSR session inspection + client auth provider; bearer token attached to ConnectRPC calls |
+| Styling & UI Primitives | Tailwind CSS + `@tailwindcss/typography`, `@floating-ui/react`, `sonner`, `@tanstack/react-table` v9 | Class-based dark mode (`darkMode: "class"`), Geist + Geist Mono typography, top-layer popovers (`PortalMenu`/`SelectMenu`/`InfoPopover`), `<Toaster />`, and `<DataGrid />` |
 | Syntax & Rich Viewers | Shiki, `marked` + `dompurify`, `mermaid`, `@viz-js/viz`, `hyparquet`, `read-excel-file` | Plus server-rendered Markdown via `RepositoryService.RenderFile` |
 
 ### 1.1 Worker Entry & Edge Responsibilities (`web/src/server.ts`)
@@ -130,6 +130,7 @@ The app uses a **single-column top-bar shell** with **no persistent sidebar**:
 | `/slices/$account/$slice/settings` | `appRoute` | Auth | `SliceSettingsPage` | Slice administration panels (SSR prefetches slice + `sliceGitMirrorQuery`) |
 | `/changesets` | `publicAppRoute` | Public | `ChangesetsPage` | Cross-account personal inbox (`all_accessible`) when `?slice=` is omitted; account-aggregated across `<account>` on `<account>/home` (`?exact=1` for home only); single-slice view on child slices (SSR prefetches `changesetsListQuery`) |
 | `/cs/$id` | `publicAppRoute` | Public | `ChangesetDetailPage` | Decision-first changeset review bar, linked issues strip, Files changed / Discussion & Reviews tabs, patchset versions, checks & explicit Allow secrets gate, attached agent transcripts (SSR via `loadChangesetDetail`, OpenGraph `changesetHead`) |
+| `/runs/$runId` | `publicAppRoute` | Public | `RunDetailPage` (`run-detail/`) | Canonical detail view for both automation runs (`arun_...`) and check runs (`run_...`) with live streaming logs, artifacts, inputs/outputs, pipeline step links, and Cancel/Rerun controls |
 | `/search` | `publicAppRoute` | Public | `SearchPage` | Full-text, frontmatter (`fm:`), and compiler-precise SCIP symbol (`sym:`, `kind:`) search |
 | `/doc`, `/doc/$section` | `publicAppRoute` | Public | `DocPage` | Built-in product, Search & Code Intel, and CLI documentation |
 | `/blogs`, `/blogs/$slug` | `publicAppRoute` | Public | `BlogListPage` / `BlogPostPage` | Product blog listing and articles |
@@ -273,6 +274,16 @@ and provides full review workflows for signed-in users:
   editing, account slices, members/invitations/groups (`AccountPeople.tsx`,
   `PendingInvitations.tsx`), account-level runner pool
   (`AccountRunnerPanel.tsx`), and registered runners (`RunnersList.tsx`).
+- **`/runs/$runId`** (`RunDetailPage` + `web/src/routes/run-detail/{RunDetailShared,AutomationRunDetailView,CheckRunDetailView}.tsx`):
+  Canonical lazy-loaded run detail page for both automation runs (`arun_...` via
+  `api.getAutomationRun` + `WatchEvents`) and check runs (`run_...` via
+  `api.getCheckRun` + `streamCheckRun`), supporting direct deep-linking,
+  SSR-safe ticking elapsed duration (`LiveElapsedDuration`), `AutomationRunLog`
+  (stick-to-bottom scroll, copy/download, `RunArtifactsStrip`, pipeline child
+  `/runs/<step_id>` links), bidirectional `arun_...` <-> `run_...` links,
+  Cancel (active `arun_...`), and Rerun. Surfaced via `Open run` permalinks
+  across `AutomationsChecksPanel`, `PolicyAutomationsTab`, and
+  `RunAutomationModal`.
 - **`/runners/$daemonId`** (`RunnerStatsPage`): Dedicated runner throughput,
   pass/error rate, queue and execution latency percentiles (p50/p95), time-series
   chart, and per-check breakdown backed by `RunnerService.GetRunnerStats`.
@@ -281,8 +292,10 @@ and provides full review workflows for signed-in users:
   (`AccountSecretsPanel.tsx`, `SecretForm.tsx`). Values are write-only and
   never returned to the browser.
 - **`/claims`** (`ClaimsPage`): Displays pending agent ownership claims matched
-  by the signed-in user's verified email, allowing one-click claiming (`ClaimAgent`)
-  and showing owned agents (`OwnedAgents.tsx`).
+  by the signed-in user's verified email (Clerk or self-hosted OIDC), supports
+  opaque `?claim=<subject_id>` deep links (redacted in PostHog analytics URLs),
+  shows wrong-account guidance when signed into a different email, and allows
+  one-click or bulk claiming (`AcceptClaim`) alongside `OwnedAgents.tsx`.
 - **`/cli-login`** (`CliLoginPage`): Device-code approval screen for `gs auth login`
   — validates the user code and calls `CompleteCliLogin` so the polling CLI
   receives a service JWT.

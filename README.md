@@ -256,7 +256,7 @@ Gitslice itself is organized into disjoint public slices so contributors and cod
 | **[`gitslice/vfs`](https://gitslice.io/slices/gitslice/vfs)** | `//gitslice/vfs` | Independently released Go Versioned File System library (`gitslice.io/gitslice/vfs`) |
 | **[`gitslice/client`](https://gitslice.io/slices/gitslice/client)** | `//gitslice/client` | Independently released Go client/workspace/lazyfs/FUSE/NFS libraries (`gitslice.io/gitslice/client*`) |
 | **[`gitslice/web`](https://gitslice.io/slices/gitslice/web)** | `//gitslice/web` | TanStack Start / React / Vite web app, `/doc`, and `/blogs` |
-| **[`gitslice/workers`](https://gitslice.io/slices/gitslice/workers)** | `//gitslice/workers` | Hosted edge Workers (`agents`, `automation-dispatch` + pure-stdlib `gs-exec`, `doorbell`, `edge-cache`) |
+| **[`gitslice/workers`](https://gitslice.io/slices/gitslice/workers)** | `//gitslice/workers` | Hosted edge Workers (`automation-dispatch` + pure-stdlib `gs-exec`, `doorbell`, `edge-cache`) |
 | **[`gitslice/plugins`](https://gitslice.io/slices/gitslice/plugins)** | `//gitslice/plugins` | Official coding-agent plugin bundle (Claude Code, Codex, Antigravity, OpenCode, Pi) |
 | **[`gitslice/deploy`](https://gitslice.io/slices/gitslice/deploy)** | `//gitslice/src/deploy` | Self-hosted Docker Compose + Caddy and Kubernetes Helm chart |
 | **[`gitslice/automations`](https://gitslice.io/slices/gitslice/automations)** | `//gitslice/automations` | Official first-party reusable automation templates (Slack, GitHub Actions, Linear, Vercel, Cloudflare) |

@@ -387,7 +387,16 @@ All slice and account access checks flow through `server/internal/authz.Authoriz
    (`gs auto allow`) — code review approval (`ApproveChangeset`) never
    implicitly unlocks CI secrets. Both web and CLI default invitations/shares to
    least-privilege roles (`reader` for `gs account invite`, `contributor` for
-   `gs slice share` and `gs auth register-agent --request-role`).
+   `gs slice share` and `gs auth register-agent --request-role`). Onboarding
+   claim URLs use opaque `?claim=<subject_id>` parameters rather than owner
+   emails.
+10. **Centralized run access (`svckit.RunAuthorizer`):** Read, log, artifact,
+    cancel, and rerun checks across `AutomationService`, `CheckService`,
+    `ServeUserArtifactHTTP`, and `NotificationService.WatchEvents` compute a
+    shared capability struct (`RunAccess{ViewSummary, ViewDetails, ReadLogs,
+    ReadArtifacts, Cancel, Rerun}` plus redaction helpers) so public-changeset
+    viewers can inspect check summaries without leaking private-folder
+    automation details, logs, or artifacts.
 
 ## 7. Agent Web Sessions (`gs auth web-login`)
 

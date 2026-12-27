@@ -287,6 +287,22 @@ updated_at, updated_by)` advanced only by conditional compare-and-swap (CAS) on
     slice access so private tenants cannot observe each other's ref heads.
   - Cross-account `CopyPath` copies files and directories across distinct
     `target_ref`s by reusing content-addressed blobs without re-uploading bytes.
+  - **Per-account ref migration & rollback (`server/postgres/account_ref_migration.go`,
+    `server/postgres/account_ref_guard.go`, `server/storage/account_ref_migration.go`):**
+    legacy accounts migrate from `refs/global/main` to `refs/accounts/<account>/main`
+    via `MigrateAccountRef` / `RollbackAccountRef` (invoked through
+    `gitslice-server -migrate-account-refs` / `-rollback-account-ref`).
+    Transactional account-ref guards enforce canonical lock ordering (`accounts`
+    -> `refs` -> `stacks` -> `changesets` -> `path_heads`), record durable
+    migration state in `account_ref_migrations`, immutable pre-fork entity
+    baselines in `account_ref_entity_baselines`, post-fork allocations in
+    `entity_allocations`, and append-only mutation watermarks in
+    `account_ref_mutations` (so rollback refuses if any post-cutover mutation
+    occurred and `RebuildDerivedIndexes` preserves entity IDs and copy lineage
+    strictly). Staging rehearsals against restored DB snapshots use
+    `server/internal/objectstore/overlay` (`-staging-object-overlay`) so all
+    writes stay in a local copy-on-write directory with zero writes to production
+    R2, verified via `VerifyAccountRef` and `-verify-rebuild`.
 - **Changeset refs (Git gateway)**:
   `refs/changes/{account}/{slice}/{changeset_number}/{patchset_number}` (and
   `refs/changes/new` as a Git push alias).
