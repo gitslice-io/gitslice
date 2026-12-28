@@ -16,6 +16,7 @@ import (
 
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -78,6 +79,20 @@ func (s *AutomationRunService) ServeArtifactsHTTP(w http.ResponseWriter, r *http
 	}
 }
 
+func runArtifactSliceScope(run *storage.AutomationRun, spec automations.RunSpec) (sliceID, scopeHash string, bound bool) {
+	if run == nil {
+		return "", "", false
+	}
+	sliceID = strings.TrimSpace(run.TargetSliceID)
+	if sliceID == "" && spec.SliceBinding != nil {
+		sliceID = strings.TrimSpace(spec.SliceBinding.TriggerSliceID)
+	}
+	if sliceID == "" {
+		return "", "", false
+	}
+	return sliceID, runCheckoutScopeHash(run, spec), true
+}
+
 func (s *AutomationRunService) resolveArtifactRootRunID(r *http.Request, call *runCall) (string, error) {
 	requestedRunID := strings.TrimSpace(r.URL.Query().Get("run_id"))
 	if requestedRunID == "" {
@@ -87,8 +102,31 @@ func (s *AutomationRunService) resolveArtifactRootRunID(r *http.Request, call *r
 	if err != nil {
 		return "", grpcError(err)
 	}
+	if rootRunIDFor(target) == rootRunIDFor(call.run) {
+		return rootRunIDFor(target), nil
+	}
 	if target.Account != call.run.Account || target.Folder != call.run.Folder {
 		return "", status.Errorf(codes.PermissionDenied, "run %s is outside %s", requestedRunID, model.FormatDepotPath(call.run.Folder))
+	}
+	if automations.IsPreviewRun(*call.run, call.spec) {
+		return "", status.Errorf(codes.PermissionDenied, "preview runs cannot download artifacts from other runs")
+	}
+	var targetSpec automations.RunSpec
+	if len(target.Spec) > 0 {
+		_ = json.Unmarshal(target.Spec, &targetSpec)
+	}
+	if automations.IsPreviewRun(*target, targetSpec) {
+		return "", status.Errorf(codes.PermissionDenied, "cannot download artifacts from preview run %s", requestedRunID)
+	}
+	if callerCS := strings.TrimSpace(call.run.ChangesetID); callerCS != "" && strings.TrimSpace(target.ChangesetID) != callerCS {
+		return "", status.Errorf(codes.PermissionDenied, "changeset runs cannot download artifacts from other changesets or mainline runs")
+	}
+	callerSliceID, callerScopeHash, callerBound := runArtifactSliceScope(call.run, call.spec)
+	targetSliceID, targetScopeHash, targetBound := runArtifactSliceScope(target, targetSpec)
+	if callerBound || targetBound {
+		if !callerBound || !targetBound || callerSliceID != targetSliceID || callerScopeHash != targetScopeHash {
+			return "", status.Errorf(codes.PermissionDenied, "run %s has a different slice binding scope", requestedRunID)
+		}
 	}
 	return rootRunIDFor(target), nil
 }

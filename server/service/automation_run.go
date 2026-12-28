@@ -558,6 +558,9 @@ func (s *AutomationRunService) GetRunState(ctx context.Context, req *corev1.Auto
 	if err != nil {
 		return nil, err
 	}
+	if call.run.Action == automations.ActionAgent {
+		return nil, status.Error(codes.PermissionDenied, "run state is server-managed for agent automations")
+	}
 	return &corev1.AutomationRunState{StateJson: string(call.run.State)}, nil
 }
 
@@ -642,6 +645,9 @@ func (s *AutomationRunService) SetRunState(ctx context.Context, req *corev1.SetA
 	call, err := s.call(ctx, req.GetRunToken())
 	if err != nil {
 		return nil, err
+	}
+	if call.run.Action == automations.ActionAgent {
+		return nil, status.Error(codes.PermissionDenied, "run state is server-managed for agent automations")
 	}
 	state := req.GetStateJson()
 	if len(state) > maxTriggerStateBytes {

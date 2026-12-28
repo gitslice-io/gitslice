@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
@@ -726,5 +727,204 @@ func TestCreateApiKeyRejectsReservedAutomationPurposeAndBlocksCrossTenantRunTamp
 	}
 	if gotRun.Outputs["changeset_id"] != "cs_legit" {
 		t.Fatalf("victim run outputs tampered on AbandonChangeset: %+v", gotRun.Outputs)
+	}
+}
+
+func TestAgentRunStateIsServerManagedAndBlocksCrossTenantCleanupTampering(t *testing.T) {
+	mem, h := newMemoryHandlers()
+	ctx := context.Background()
+	alice := asUser(t, h, "owner_alice", "alice")
+	aliceSubject, _ := authctx.SubjectID(alice)
+	mallory := asUser(t, h, "attacker_mallory", "mallory")
+	mallorySubject, _ := authctx.SubjectID(mallory)
+
+	// Victim creates an API key and a claimed issue in alice's account.
+	victimKeyResp, err := h.Auth.CreateApiKey(alice, &corev1.CreateApiKeyRequest{Name: "victim-prod"})
+	if err != nil {
+		t.Fatalf("CreateApiKey(victim): %v", err)
+	}
+	victimSlice, err := h.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "alice", Slice: "prod"},
+		Visibility:    "private",
+		IncludedPaths: []string{"/alice/prod"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSlice(victim): %v", err)
+	}
+	victimIssue, err := mem.Issues.CreateIssue(ctx, storage.CreateIssueInput{
+		SliceID:         victimSlice.GetId(),
+		Slice:           victimSlice.GetRef(),
+		Title:           "Victim production issue",
+		AuthorSubjectID: aliceSubject,
+	})
+	if err != nil {
+		t.Fatalf("CreateIssue(victim): %v", err)
+	}
+	if _, err := mem.Issues.ClaimIssue(ctx, storage.ClaimIssueInput{
+		ID:             victimIssue.GetId(),
+		ActorSubjectID: aliceSubject,
+		RunID:          "arun_victim",
+		LeaseDuration:  30 * time.Minute,
+	}); err != nil {
+		t.Fatalf("ClaimIssue(victim): %v", err)
+	}
+
+	// Attacker has an active action.agent run with its own ephemeral key in state.
+	agentKey, _, _, _, err := mem.Auth.CreateAPIKey(ctx, storage.CreateAPIKeyInput{
+		ActorID: mallorySubject,
+		Name:    "auto-arun_mallory",
+		Purpose: automations.ActorPrefix + "arun_mallory",
+	})
+	if err != nil {
+		t.Fatalf("CreateAPIKey(agent): %v", err)
+	}
+	engine := automations.NewEngine(automations.Stores{
+		Auth:        mem.Auth,
+		Automations: mem.Automations,
+		Slices:      mem.Slices,
+		Issues:      mem.Issues,
+	}, automations.Options{DispatchSecret: "test-secret"})
+	runSvc := &AutomationRunService{
+		Auth:        mem.Auth,
+		Automations: mem.Automations,
+		Slices:      mem.Slices,
+		Issues:      mem.Issues,
+		Engine:      engine,
+	}
+
+	specBytes, _ := json.Marshal(automations.RunSpec{
+		Name: "agent-job",
+		Automation: automations.Automation{
+			Action: automations.Action{
+				Kind:  automations.ActionAgent,
+				Agent: &automations.AgentAction{Harness: "claude", RunsOn: []string{"mac"}, Prompt: "test"},
+			},
+		},
+	})
+	stateBytes, _ := json.Marshal(agentRunEphemeralKeyState{
+		EphemeralKeyID:    agentKey.ID,
+		EphemeralKeyActor: mallorySubject,
+	})
+	runs, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{{
+		ID:           "arun_mallory",
+		Account:      "mallory",
+		AutomationID: "agent-job",
+		Folder:       "/mallory",
+		Action:       automations.ActionAgent,
+		EventID:      "evt_mallory_state",
+		EventKind:    automations.EventManual,
+		Status:       storage.AutomationRunRunning,
+		Spec:         specBytes,
+	}})
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("CreateAutomationRuns: len=%d err=%v", len(runs), err)
+	}
+	runID := runs[0].ID
+	if err := mem.Automations.SetAutomationRunState(ctx, runID, stateBytes); err != nil {
+		t.Fatalf("SetAutomationRunState: %v", err)
+	}
+	runTok := engine.RunToken(runID, time.Now().Add(time.Hour))
+
+	// GetRunState and SetRunState must be denied for action.agent runs.
+	if _, err := runSvc.GetRunState(ctx, &corev1.AutomationRunTokenRequest{RunToken: runTok}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("GetRunState(action.agent) err = %v, want PermissionDenied", err)
+	}
+	tamperState, _ := json.Marshal(agentRunEphemeralKeyState{
+		EphemeralKeyID:    victimKeyResp.GetKey().GetId(),
+		EphemeralKeyActor: aliceSubject,
+		ClaimedIssueID:    victimIssue.GetId(),
+	})
+	if _, err := runSvc.SetRunState(ctx, &corev1.SetAutomationRunStateRequest{
+		RunToken:  runTok,
+		StateJson: string(tamperState),
+	}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("SetRunState(action.agent) err = %v, want PermissionDenied", err)
+	}
+
+	// Finishing the run revokes only the agent's own ephemeral key and leaves
+	// victim's API key active and victim's issue claim intact.
+	if _, err := runSvc.FinishRun(ctx, &corev1.FinishAutomationRunRequest{
+		RunToken: runTok,
+		Outcome:  "succeeded",
+		Finish:   true,
+	}); err != nil {
+		t.Fatalf("FinishRun: %v", err)
+	}
+	if _, _, keys, err := mem.Auth.ListAPIKeys(ctx, mallorySubject, ""); err != nil {
+		t.Fatalf("ListAPIKeys(mallory): %v", err)
+	} else {
+		revoked := false
+		for _, k := range keys {
+			if k.ID == agentKey.ID && !k.RevokedAt.IsZero() {
+				revoked = true
+			}
+		}
+		if !revoked {
+			t.Fatalf("expected agent ephemeral key %s to be revoked on FinishRun", agentKey.ID)
+		}
+	}
+	if _, _, victimKeys, err := mem.Auth.ListAPIKeys(ctx, aliceSubject, ""); err != nil {
+		t.Fatalf("ListAPIKeys(victim): %v", err)
+	} else {
+		for _, k := range victimKeys {
+			if k.ID == victimKeyResp.GetKey().GetId() && !k.RevokedAt.IsZero() {
+				t.Fatalf("victim API key %s was unexpectedly revoked", k.ID)
+			}
+		}
+	}
+	gotIssue, err := mem.Issues.GetIssue(ctx, victimIssue.GetId())
+	if err != nil {
+		t.Fatalf("GetIssue(victim): %v", err)
+	}
+	if gotIssue.GetClaimedBySubjectId() != aliceSubject {
+		t.Fatalf("victim issue claim was unexpectedly modified: %q", gotIssue.GetClaimedBySubjectId())
+	}
+
+	// Defense-in-depth: prepareAgentRunnerJob must reject auto-claiming an issue from another account.
+	otherIssue, err := mem.Issues.CreateIssue(ctx, storage.CreateIssueInput{
+		SliceID:         victimSlice.GetId(),
+		Slice:           victimSlice.GetRef(),
+		Title:           "Unclaimed victim issue",
+		AuthorSubjectID: aliceSubject,
+	})
+	if err != nil {
+		t.Fatalf("CreateIssue(other): %v", err)
+	}
+	mallorySlice, err := h.Slice.CreateSlice(mallory, &corev1.CreateSliceRequest{
+		Ref:           &corev1.SliceRef{Account: "mallory", Slice: "sandbox"},
+		Visibility:    "private",
+		IncludedPaths: []string{"/mallory/sandbox"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSlice(mallory): %v", err)
+	}
+	crossPayload, _ := json.Marshal(map[string]any{
+		"issue": map[string]any{"id": otherIssue.GetId()},
+	})
+	crossSpec := automations.RunSpec{
+		Name: "agent-job",
+		Automation: automations.Automation{
+			Action: automations.Action{
+				Kind:  automations.ActionAgent,
+				Agent: &automations.AgentAction{Harness: "claude", Slice: "mallory/" + mallorySlice.GetRef().GetSlice(), RunsOn: []string{"mac"}, Prompt: "test"},
+			},
+		},
+	}
+	if _, err := runSvc.prepareAgentRunnerJob(ctx, &storage.AutomationRun{
+		ID:           "arun_mallory_cross_issue",
+		Account:      "mallory",
+		AutomationID: "agent-job",
+		Folder:       "/mallory/sandbox",
+		Action:       automations.ActionAgent,
+		Payload:      crossPayload,
+	}, crossSpec, &runnerCallerIdentity{subjectID: mallorySubject}, mallorySubject); err == nil {
+		t.Fatalf("expected prepareAgentRunnerJob to reject cross-account issue claim")
+	}
+	gotOther, err := mem.Issues.GetIssue(ctx, otherIssue.GetId())
+	if err != nil {
+		t.Fatalf("GetIssue(other): %v", err)
+	}
+	if gotOther.GetClaimedBySubjectId() != "" {
+		t.Fatalf("cross-account issue was unexpectedly claimed by %q", gotOther.GetClaimedBySubjectId())
 	}
 }

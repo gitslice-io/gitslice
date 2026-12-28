@@ -130,6 +130,87 @@ func TestAutomationArtifactsCrossStepAndRollback(t *testing.T) {
 	}
 }
 
+func TestAutomationArtifactsRejectsCrossTrustAndCrossSliceRunID(t *testing.T) {
+	mem, engine, _, runSvc, _, _, _ := setupEnhancementsTestEnv(t, "version: 1\nautomations: {}\n")
+	ctx := context.Background()
+
+	_, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{
+		{ID: "trun_main", Account: "deployorg", AutomationID: "release", Folder: "/deployorg", Action: automations.ActionBash, EventID: "e_main", Status: storage.AutomationRunRunning, Spec: []byte(`{}`)},
+		{ID: "trun_preview", Account: "deployorg", AutomationID: "preview", Folder: "/deployorg", Action: automations.ActionBash, EventID: "e_prev", IsPreview: true, Status: storage.AutomationRunRunning, Spec: []byte(`{"is_preview":true}`)},
+		{ID: "trun_cs_a", Account: "deployorg", AutomationID: "ci", Folder: "/deployorg", Action: automations.ActionBash, EventID: "e_csa", ChangesetID: "cs_a", Status: storage.AutomationRunRunning, Spec: []byte(`{}`)},
+		{ID: "trun_cs_a2", Account: "deployorg", AutomationID: "ci-2", Folder: "/deployorg", Action: automations.ActionBash, EventID: "e_csa2", ChangesetID: "cs_a", Status: storage.AutomationRunRunning, Spec: []byte(`{}`)},
+		{ID: "trun_cs_b", Account: "deployorg", AutomationID: "ci", Folder: "/deployorg", Action: automations.ActionBash, EventID: "e_csb", ChangesetID: "cs_b", Status: storage.AutomationRunRunning, Spec: []byte(`{}`)},
+		{ID: "trun_sl_priv", Account: "deployorg", AutomationID: "priv-job", Folder: "/deployorg", Action: automations.ActionBash, EventID: "e_slp", TargetSliceID: "sl_private", CheckoutScopeHash: "hash_priv", Status: storage.AutomationRunRunning, Spec: []byte(`{}`)},
+		{ID: "trun_sl_priv2", Account: "deployorg", AutomationID: "priv-job2", Folder: "/deployorg", Action: automations.ActionBash, EventID: "e_slp2", TargetSliceID: "sl_private", CheckoutScopeHash: "hash_priv", Status: storage.AutomationRunRunning, Spec: []byte(`{}`)},
+		{ID: "trun_sl_pub", Account: "deployorg", AutomationID: "pub-job", Folder: "/deployorg", Action: automations.ActionBash, EventID: "e_slpub", TargetSliceID: "sl_public", CheckoutScopeHash: "hash_pub", Status: storage.AutomationRunRunning, Spec: []byte(`{}`)},
+	})
+	if err != nil {
+		t.Fatalf("seed runs: %v", err)
+	}
+
+	tok := func(id string) string {
+		return engine.RunToken(id, time.Now().Add(time.Hour))
+	}
+	putArtifact := func(runID, name, body string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPut, "/automation-artifacts/"+name, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tok(runID))
+		rec := httptest.NewRecorder()
+		runSvc.ServeArtifactsHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PUT %s by %s = %d: %s", name, runID, rec.Code, rec.Body.String())
+		}
+	}
+	getArtifact := func(callerRunID, targetRunID, name string) *httptest.ResponseRecorder {
+		url := "/automation-artifacts/" + name
+		if targetRunID != "" {
+			url += "?run_id=" + targetRunID
+		}
+		req := httptest.NewRequest(http.MethodGet, url, nil)
+		req.Header.Set("Authorization", "Bearer "+tok(callerRunID))
+		rec := httptest.NewRecorder()
+		runSvc.ServeArtifactsHTTP(rec, req)
+		return rec
+	}
+
+	putArtifact("trun_main", "release.bin", "mainline-release-artifact")
+	putArtifact("trun_preview", "preview.bin", "untrusted-preview-artifact")
+	putArtifact("trun_cs_a", "csa.bin", "changeset-a-artifact")
+	putArtifact("trun_cs_b", "csb.bin", "changeset-b-artifact")
+	putArtifact("trun_sl_priv", "priv.bin", "private-slice-artifact")
+
+	// Preview run cannot download mainline artifacts via ?run_id=.
+	if rec := getArtifact("trun_preview", "trun_main", "release.bin"); rec.Code != http.StatusForbidden {
+		t.Fatalf("preview -> mainline GET = %d, want 403", rec.Code)
+	}
+	// Mainline run cannot download preview artifacts via ?run_id=.
+	if rec := getArtifact("trun_main", "trun_preview", "preview.bin"); rec.Code != http.StatusForbidden {
+		t.Fatalf("mainline -> preview GET = %d, want 403", rec.Code)
+	}
+	// Draft changeset run cannot download mainline or sibling changeset artifacts.
+	if rec := getArtifact("trun_cs_a", "trun_main", "release.bin"); rec.Code != http.StatusForbidden {
+		t.Fatalf("changeset -> mainline GET = %d, want 403", rec.Code)
+	}
+	if rec := getArtifact("trun_cs_a", "trun_cs_b", "csb.bin"); rec.Code != http.StatusForbidden {
+		t.Fatalf("changeset A -> changeset B GET = %d, want 403", rec.Code)
+	}
+	// Same-changeset run in same folder succeeds.
+	if rec := getArtifact("trun_cs_a2", "trun_cs_a", "csa.bin"); rec.Code != http.StatusOK {
+		t.Fatalf("same-changeset GET = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	// Slice-bound run on public slice cannot download unbound mainline or private slice artifacts.
+	if rec := getArtifact("trun_sl_pub", "trun_main", "release.bin"); rec.Code != http.StatusForbidden {
+		t.Fatalf("slice-bound -> mainline GET = %d, want 403", rec.Code)
+	}
+	if rec := getArtifact("trun_sl_pub", "trun_sl_priv", "priv.bin"); rec.Code != http.StatusForbidden {
+		t.Fatalf("public slice -> private slice GET = %d, want 403", rec.Code)
+	}
+	// Matching slice-bound run (same TargetSliceID + CheckoutScopeHash) succeeds.
+	if rec := getArtifact("trun_sl_priv2", "trun_sl_priv", "priv.bin"); rec.Code != http.StatusOK {
+		t.Fatalf("matching slice-bound GET = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestAutomationCachePlanPutAndLookup(t *testing.T) {
 	mem, engine, _, runSvc, _, _, headCommit := setupEnhancementsTestEnv(t, "version: 1\nautomations: {}\n")
 	ctx := context.Background()

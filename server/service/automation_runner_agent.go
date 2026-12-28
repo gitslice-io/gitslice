@@ -130,6 +130,14 @@ func (s *AutomationRunService) prepareAgentRunnerJob(
 		if issMap, ok := payloadMap["issue"].(map[string]any); ok {
 			if issID, _ := issMap["id"].(string); strings.TrimSpace(issID) != "" {
 				issID = strings.TrimSpace(issID)
+				existingIssue, gerr := s.Issues.GetIssue(ctx, issID)
+				if gerr != nil {
+					return RunnerJob{}, fmt.Errorf("load triggering issue %s: %w", issID, gerr)
+				}
+				if existingIssue == nil || existingIssue.GetSlice() == nil ||
+					!strings.EqualFold(strings.TrimSpace(existingIssue.GetSlice().GetAccount()), strings.TrimSpace(claimed.Account)) {
+					return RunnerJob{}, fmt.Errorf("triggering issue %s is outside automation account %s", issID, claimed.Account)
+				}
 				claimedIssue, cerr := s.Issues.ClaimIssue(ctx, storage.ClaimIssueInput{
 					ID:             issID,
 					ActorSubjectID: subjectID,
