@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"gitslice.io/gitslice/server"
 )
@@ -38,19 +39,21 @@ func main() {
 	}
 	cfg := server.ConfigFromEnv()
 	var (
-		databaseURL        string
-		migrateOnly        bool
-		migrateAccountRefs bool
-		rollbackAccountRef bool
-		migrateAccount     string
-		migrateAll         bool
-		migrateExclude     string
-		migrateDryRun      bool
-		migrateApply       bool
-		migrateVerify      bool
-		migrateVerifyReb   bool
-		allowSkippedSlices bool
-		migrateJSON        bool
+		databaseURL         string
+		migrateOnly         bool
+		migrateAccountRefs  bool
+		rollbackAccountRef  bool
+		failStaleGitImports bool
+		minStaleImportAge   time.Duration
+		migrateAccount      string
+		migrateAll          bool
+		migrateExclude      string
+		migrateDryRun       bool
+		migrateApply        bool
+		migrateVerify       bool
+		migrateVerifyReb    bool
+		allowSkippedSlices  bool
+		migrateJSON         bool
 	)
 	flag.StringVar(&cfg.Network.GRPCAddr, "grpc-addr", cfg.Network.GRPCAddr, "gRPC listen address")
 	flag.StringVar(&cfg.Network.HTTPAddr, "http-addr", cfg.Network.HTTPAddr, "HTTP JSON gateway listen address; disabled when empty")
@@ -69,7 +72,9 @@ func main() {
 	flag.BoolVar(&migrateOnly, "migrate-only", false, "run database migrations and exit")
 	flag.BoolVar(&migrateAccountRefs, "migrate-account-refs", false, "migrate legacy account(s) from refs/global/main to per-account refs and exit")
 	flag.BoolVar(&rollbackAccountRef, "rollback-account-ref", false, "roll back a migrated account to refs/global/main (requires zero post-cutover mutations) and exit")
-	flag.StringVar(&migrateAccount, "migrate-account", "", "account slug for -migrate-account-refs or -rollback-account-ref")
+	flag.BoolVar(&failStaleGitImports, "fail-stale-git-imports", false, "audit or mark stale 'running' git_imports on refs/global/main as 'failed' for -migrate-account and exit")
+	flag.DurationVar(&minStaleImportAge, "min-stale-import-age", 24*time.Hour, "minimum age since updated_at required for -fail-stale-git-imports (minimum 1h)")
+	flag.StringVar(&migrateAccount, "migrate-account", "", "account slug for -migrate-account-refs, -rollback-account-ref, or -fail-stale-git-imports")
 	flag.BoolVar(&migrateAll, "migrate-all", false, "migrate all legacy accounts still on refs/global/main")
 	flag.StringVar(&migrateExclude, "migrate-exclude", "", "comma-separated account slugs to exclude from -migrate-all")
 	flag.BoolVar(&migrateDryRun, "dry-run", true, "evaluate account-ref migration/rollback without mutating state (overridden by -apply)")
@@ -94,19 +99,21 @@ func main() {
 		}
 		return
 	}
-	if migrateAccountRefs || rollbackAccountRef {
+	if migrateAccountRefs || rollbackAccountRef || failStaleGitImports {
 		apply := migrateApply || !migrateDryRun
 		opts := server.AccountRefMigrationCommandOptions{
-			Account:            migrateAccount,
-			All:                migrateAll,
-			Exclude:            []string{migrateExclude},
-			Apply:              apply,
-			Verify:             migrateVerify,
-			VerifyRebuild:      migrateVerifyReb,
-			AllowSkippedSlices: allowSkippedSlices,
-			ExpectedDatabase:   cfg.Storage.ExpectedDatabase,
-			JSON:               migrateJSON,
-			Rollback:           rollbackAccountRef,
+			Account:             migrateAccount,
+			All:                 migrateAll,
+			Exclude:             []string{migrateExclude},
+			Apply:               apply,
+			Verify:              migrateVerify,
+			VerifyRebuild:       migrateVerifyReb,
+			AllowSkippedSlices:  allowSkippedSlices,
+			ExpectedDatabase:    cfg.Storage.ExpectedDatabase,
+			JSON:                migrateJSON,
+			Rollback:            rollbackAccountRef,
+			FailStaleGitImports: failStaleGitImports,
+			MinStaleImportAge:   minStaleImportAge,
 		}
 		if _, err := server.RunAccountRefMigrationCommand(ctx, cfg, opts, os.Stdout); err != nil {
 			slog.Error("account-ref migration command failed", "error", err)

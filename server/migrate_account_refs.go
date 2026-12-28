@@ -2,14 +2,19 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/gitcompat"
 	"gitslice.io/gitslice/server/internal/automations"
@@ -21,31 +26,35 @@ import (
 // AccountRefMigrationCommandOptions configures the gitslice-server
 // -migrate-account-refs and -rollback-account-ref subcommands.
 type AccountRefMigrationCommandOptions struct {
-	Account            string
-	All                bool
-	Exclude            []string
-	Apply              bool
-	Verify             bool
-	VerifyRebuild      bool
-	AllowSkippedSlices bool
-	ExpectedDatabase   string
-	JSON               bool
-	Rollback           bool
+	Account             string
+	All                 bool
+	Exclude             []string
+	Apply               bool
+	Verify              bool
+	VerifyRebuild       bool
+	AllowSkippedSlices  bool
+	ExpectedDatabase    string
+	JSON                bool
+	Rollback            bool
+	FailStaleGitImports bool
+	MinStaleImportAge   time.Duration
 }
 
 // AccountRefMigrationItem reports the outcome for a single account.
 type AccountRefMigrationItem struct {
-	Account               string                             `json:"account"`
-	Tier                  string                             `json:"tier,omitempty"`
-	Result                *storage.AccountRefMigrationResult `json:"result,omitempty"`
-	IntegrityOK           *bool                              `json:"integrity_ok,omitempty"`
-	RebuildVerified       bool                               `json:"rebuild_verified,omitempty"`
-	PreGitHeads           map[string]string                  `json:"pre_git_heads,omitempty"`
-	PostGitHeads          map[string]string                  `json:"post_git_heads,omitempty"`
-	SkippedSlices         []string                           `json:"skipped_slices,omitempty"`
-	ProjectorReconciled   bool                               `json:"projector_reconciled,omitempty"`
-	VerificationPersisted bool                               `json:"verification_persisted,omitempty"`
-	Error                 string                             `json:"error,omitempty"`
+	Account               string                               `json:"account"`
+	Tier                  string                               `json:"tier,omitempty"`
+	Result                *storage.AccountRefMigrationResult   `json:"result,omitempty"`
+	StaleGitImports       []storage.AccountGitImportDiagnostic `json:"stale_git_imports,omitempty"`
+	IntegrityOK           *bool                                `json:"integrity_ok,omitempty"`
+	RebuildVerified       bool                                 `json:"rebuild_verified,omitempty"`
+	PreGitHeads           map[string]string                    `json:"pre_git_heads,omitempty"`
+	PostGitHeads          map[string]string                    `json:"post_git_heads,omitempty"`
+	TreeVerifiedSlices    []string                             `json:"tree_verified_slices,omitempty"`
+	SkippedSlices         []string                             `json:"skipped_slices,omitempty"`
+	ProjectorReconciled   bool                                 `json:"projector_reconciled,omitempty"`
+	VerificationPersisted bool                                 `json:"verification_persisted,omitempty"`
+	Error                 string                               `json:"error,omitempty"`
 }
 
 // AccountRefMigrationReport is the structured summary printed by
@@ -64,6 +73,9 @@ type AccountRefMigrationReport struct {
 func RunAccountRefMigrationCommand(ctx context.Context, cfg Config, opts AccountRefMigrationCommandOptions, out io.Writer) (*AccountRefMigrationReport, error) {
 	if out == nil {
 		out = os.Stdout
+	}
+	if opts.FailStaleGitImports {
+		return runFailStaleGitImportsCommand(ctx, cfg, opts, out)
 	}
 	if opts.Rollback {
 		return runRollbackAccountRefCommand(ctx, cfg, opts, out)
@@ -152,6 +164,7 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 		// slice tree without downloading all historical blobs from R2 twice.
 		var (
 			preHeads        map[string]string
+			preTreeVerified []string
 			preSkipped      []string
 			verifyCache     string
 			cleanupCache    func()
@@ -177,7 +190,7 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 
 			preStarted := time.Now()
 			var projErr error
-			preHeads, preSkipped, projErr = computeAccountSliceGitHeads(ctx, inf, slug, verifyCache)
+			preHeads, preTreeVerified, preSkipped, projErr = computeAccountSliceGitHeads(ctx, inf, slug, verifyCache, nil)
 			if projErr != nil {
 				cleanupCache()
 				item.Error = fmt.Sprintf("pre-migration git projection failed: %v", projErr)
@@ -188,6 +201,7 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 				continue
 			}
 			item.PreGitHeads = preHeads
+			item.TreeVerifiedSlices = preTreeVerified
 			item.SkippedSlices = preSkipped
 			if !opts.AllowSkippedSlices && len(preSkipped) > 0 {
 				cleanupCache()
@@ -198,7 +212,7 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 				}
 				continue
 			}
-			slog.Info("account-ref pre-git-heads complete", "account", slug, "slices", len(preHeads), "skipped", len(preSkipped), "elapsed", time.Since(preStarted).Round(time.Millisecond).String())
+			slog.Info("account-ref pre-git-heads complete", "account", slug, "slices", len(preHeads), "tree_verified", len(preTreeVerified), "skipped", len(preSkipped), "elapsed", time.Since(preStarted).Round(time.Millisecond).String())
 		}
 
 		migStarted := time.Now()
@@ -284,9 +298,20 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 			}
 			slog.Info("account-ref integrity verified", "account", slug, "elapsed", time.Since(verStarted).Round(time.Millisecond).String())
 
-			// 2. Post-migration projected Git HEAD equality check.
+			// 1b. Verify parent-linked commit ancestry continuity so tree-verified
+			// oversized slices and Git projections share identical history.
+			if err := verifyForkParentLink(ctx, inf, res); err != nil {
+				if cleanupCache != nil {
+					cleanupCache()
+				}
+				recordFailure(fmt.Sprintf("verify fork parent link failed: %v", err))
+				continue
+			}
+
+			// 2. Post-migration projected Git HEAD / tree-digest equality check.
 			postStarted := time.Now()
-			postHeads, postSkipped, projErr := computeAccountSliceGitHeads(ctx, inf, slug, verifyCache)
+			forceTree := treeVerifiedSlicesFromHeads(expectedHeads)
+			postHeads, postTreeVerified, postSkipped, projErr := computeAccountSliceGitHeads(ctx, inf, slug, verifyCache, forceTree)
 			if cleanupCache != nil {
 				cleanupCache()
 			}
@@ -295,6 +320,9 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 				continue
 			}
 			item.PostGitHeads = postHeads
+			if len(postTreeVerified) > 0 {
+				item.TreeVerifiedSlices = postTreeVerified
+			}
 			if len(postSkipped) > 0 {
 				item.SkippedSlices = postSkipped
 			}
@@ -306,7 +334,7 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 				recordFailure(fmt.Sprintf("git projection SHA mismatch: %v", err))
 				continue
 			}
-			slog.Info("account-ref post-git-heads matched", "account", slug, "slices", len(postHeads), "skipped", len(postSkipped), "elapsed", time.Since(postStarted).Round(time.Millisecond).String())
+			slog.Info("account-ref post-git-heads matched", "account", slug, "slices", len(postHeads), "tree_verified", len(postTreeVerified), "skipped", len(postSkipped), "elapsed", time.Since(postStarted).Round(time.Millisecond).String())
 
 			// 3. Optional strict derived-index rebuild verification (rehearsals).
 			if opts.VerifyRebuild {
@@ -358,6 +386,54 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 		return report, err
 	}
 	return report, firstErr
+}
+
+func runFailStaleGitImportsCommand(ctx context.Context, cfg Config, opts AccountRefMigrationCommandOptions, out io.Writer) (report *AccountRefMigrationReport, err error) {
+	cfg.Storage.ReadDatabaseURL = ""
+	if strings.TrimSpace(opts.ExpectedDatabase) != "" {
+		cfg.Storage.ExpectedDatabase = strings.TrimSpace(opts.ExpectedDatabase)
+	}
+	slug := strings.TrimSpace(opts.Account)
+	if slug == "" {
+		return nil, fmt.Errorf("-migrate-account <slug> is required for -fail-stale-git-imports")
+	}
+	minAge := opts.MinStaleImportAge
+	if minAge <= 0 {
+		minAge = 24 * time.Hour
+	}
+	inf, err := openInfra(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := inf.Close(); err == nil && closeErr != nil {
+			err = closeErr
+		}
+	}()
+	pgDB, ok := inf.db.(storage.AccountRefMigrator)
+	if !ok {
+		return nil, fmt.Errorf("stale git import remediation requires SQL backend, got %T", inf.db)
+	}
+	if err := verifyExpectedDatabase(ctx, pgDB, opts.ExpectedDatabase); err != nil {
+		return nil, err
+	}
+
+	report = &AccountRefMigrationReport{
+		Mode:   "fail_stale_git_imports",
+		Apply:  opts.Apply,
+		Verify: false,
+	}
+	item := AccountRefMigrationItem{Account: slug}
+	rows, failErr := pgDB.FailStaleRunningGitImports(ctx, slug, minAge, !opts.Apply)
+	item.StaleGitImports = rows
+	if failErr != nil {
+		item.Error = failErr.Error()
+	}
+	report.Items = append(report.Items, item)
+	if err := writeAccountRefMigrationReport(out, report, opts.JSON); err != nil {
+		return report, err
+	}
+	return report, failErr
 }
 
 func runRollbackAccountRefCommand(ctx context.Context, cfg Config, opts AccountRefMigrationCommandOptions, out io.Writer) (report *AccountRefMigrationReport, err error) {
@@ -429,15 +505,124 @@ func verifyExpectedDatabase(ctx context.Context, pgDB storage.AccountRefMigrator
 	return nil
 }
 
-const maxUnmirroredSliceEntitiesForGitVerify = 10000
+var maxUnmirroredSliceEntitiesForGitVerify = 10000
 
-func computeAccountSliceGitHeads(ctx context.Context, inf *infra, accountSlug, cacheRoot string) (map[string]string, []string, error) {
+const sliceTreeDigestPrefix = "tree-sha256:"
+
+func treeVerifiedSlicesFromHeads(heads map[string]string) map[string]bool {
+	if len(heads) == 0 {
+		return nil
+	}
+	var out map[string]bool
+	for sliceSlug, val := range heads {
+		if strings.HasPrefix(val, sliceTreeDigestPrefix) {
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out[sliceSlug] = true
+		}
+	}
+	return out
+}
+
+func computeSliceTreeDigest(ctx context.Context, inf *infra, sl *corev1.Slice) (string, error) {
+	targetRef, err := storage.ResolveSliceDefaultTargetRef(ctx, inf.db.Auth(), sl)
+	if err != nil {
+		return "", fmt.Errorf("resolve target ref: %w", err)
+	}
+	ref, err := inf.db.Repository().GetRef(ctx, targetRef)
+	if errors.Is(err, storage.ErrNotFound) || ref == nil || strings.TrimSpace(ref.GetCommitId()) == "" {
+		return sliceTreeDigestPrefix + "empty", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("get ref %s: %w", targetRef, err)
+	}
+	var prefixes []string
+	seenPrefix := map[string]struct{}{}
+	for _, raw := range sl.GetDefinition().GetIncludedPaths() {
+		canonical, err := paths.CanonicalPrefix(raw)
+		if err != nil {
+			return "", fmt.Errorf("canonicalize included path %q: %w", raw, err)
+		}
+		if _, dup := seenPrefix[canonical]; !dup {
+			seenPrefix[canonical] = struct{}{}
+			prefixes = append(prefixes, canonical)
+		}
+	}
+	sort.Strings(prefixes)
+
+	byPath := map[string]storage.FileEntry{}
+	for _, prefix := range prefixes {
+		files, err := inf.db.Repository().ListFiles(ctx, ref.GetCommitId(), prefix)
+		if errors.Is(err, storage.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("list files for %s at %s: %w", prefix, ref.GetCommitId(), err)
+		}
+		for _, f := range files {
+			byPath[f.Path] = f
+		}
+	}
+	sortedPaths := make([]string, 0, len(byPath))
+	for p := range byPath {
+		sortedPaths = append(sortedPaths, p)
+	}
+	sort.Strings(sortedPaths)
+
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "gitslice.slice-tree-verify.v1\x00%s\x00%d\x00", sl.GetDefinitionHash(), len(sortedPaths))
+	for _, p := range sortedPaths {
+		f := byPath[p]
+		_, _ = fmt.Fprintf(h, "%s\x00%o\x00%d\x00%s\x00%s\n", f.Path, f.Mode, f.Size, f.BlobID, f.ContentHash)
+	}
+	return sliceTreeDigestPrefix + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func verifyForkParentLink(ctx context.Context, inf *infra, res *storage.AccountRefMigrationResult) error {
+	if res == nil || strings.TrimSpace(res.ForkCommitID) == "" {
+		return fmt.Errorf("missing fork_commit_id in migration result")
+	}
+	forkCommit, err := inf.db.Repository().GetCommit(ctx, res.ForkCommitID)
+	if err != nil {
+		return fmt.Errorf("load fork commit %s: %w", res.ForkCommitID, err)
+	}
+	if strings.TrimSpace(res.SourceHeadCommitID) != "" {
+		parents := forkCommit.GetParentIds()
+		if len(parents) != 1 || parents[0] != res.SourceHeadCommitID {
+			return fmt.Errorf("fork commit %s parents=%v, want [%s]", res.ForkCommitID, parents, res.SourceHeadCommitID)
+		}
+	}
+	curRef, err := inf.db.Repository().GetRef(ctx, res.TargetRef)
+	if err != nil {
+		return fmt.Errorf("load target ref %s: %w", res.TargetRef, err)
+	}
+	if curRef.GetCommitId() != res.ForkCommitID {
+		ancestry, err := inf.db.Repository().CommitAncestry(ctx, curRef.GetCommitId(), 0)
+		if err != nil {
+			return fmt.Errorf("load ancestry for %s: %w", curRef.GetCommitId(), err)
+		}
+		found := false
+		for _, id := range ancestry {
+			if id == res.ForkCommitID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("target ref %s head %s does not descend from fork commit %s", res.TargetRef, curRef.GetCommitId(), res.ForkCommitID)
+		}
+	}
+	return nil
+}
+
+func computeAccountSliceGitHeads(ctx context.Context, inf *infra, accountSlug, cacheRoot string, forceTreeSlices map[string]bool) (map[string]string, []string, []string, error) {
 	var allSlices []*corev1.Slice
 	cursor := ""
 	for {
 		page, nextCursor, err := inf.db.Slices().ListSorted(ctx, accountSlug, "all", "", cursor, 200, false, storage.SliceSortName)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		allSlices = append(allSlices, page...)
 		if nextCursor == "" || len(page) == 0 {
@@ -447,12 +632,12 @@ func computeAccountSliceGitHeads(ctx context.Context, inf *infra, accountSlug, c
 	}
 	heads := make(map[string]string, len(allSlices))
 	if len(allSlices) == 0 {
-		return heads, nil, nil
+		return heads, nil, nil, nil
 	}
 	if cacheRoot == "" {
 		tmpCache, err := os.MkdirTemp("", "gitslice-migrate-git-verify-*")
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		defer os.RemoveAll(tmpCache)
 		cacheRoot = tmpCache
@@ -465,8 +650,9 @@ func computeAccountSliceGitHeads(ctx context.Context, inf *infra, accountSlug, c
 		Blobs:      inf.db.Blobs(),
 	}, inf.objectStore, cacheRoot)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
+	var treeVerified []string
 	var skipped []string
 	for _, sl := range allSlices {
 		if sl == nil || sl.GetRef() == nil {
@@ -479,33 +665,47 @@ func computeAccountSliceGitHeads(ctx context.Context, inf *infra, accountSlug, c
 				hasMirror = true
 			}
 		}
+		useTreeDigest := false
 		if !hasMirror && len(sl.GetDefinition().GetIncludedPaths()) > 0 {
-			targetRef, refErr := storage.ResolveSliceDefaultTargetRef(ctx, inf.db.Auth(), sl)
-			if refErr == nil {
-				entities, entErr := inf.db.Repository().CurrentPathEntitiesByPrefixesLimited(
-					ctx,
-					targetRef,
-					sl.GetDefinition().GetIncludedPaths(),
-					maxUnmirroredSliceEntitiesForGitVerify+1,
-				)
-				if entErr == nil && len(entities) > maxUnmirroredSliceEntitiesForGitVerify {
-					slog.Warn("skipping cold git projection for oversized unmirrored slice",
-						"account", accountSlug,
-						"slice", sliceSlug,
-						"entity_limit", maxUnmirroredSliceEntitiesForGitVerify,
+			if forceTreeSlices[sliceSlug] {
+				useTreeDigest = true
+			} else {
+				targetRef, refErr := storage.ResolveSliceDefaultTargetRef(ctx, inf.db.Auth(), sl)
+				if refErr == nil {
+					entities, entErr := inf.db.Repository().CurrentPathEntitiesByPrefixesLimited(
+						ctx,
+						targetRef,
+						sl.GetDefinition().GetIncludedPaths(),
+						maxUnmirroredSliceEntitiesForGitVerify+1,
 					)
-					skipped = append(skipped, sliceSlug)
-					continue
+					if entErr == nil && len(entities) > maxUnmirroredSliceEntitiesForGitVerify {
+						useTreeDigest = true
+					}
 				}
 			}
 		}
+		if useTreeDigest {
+			digest, err := computeSliceTreeDigest(ctx, inf, sl)
+			if err != nil {
+				return nil, treeVerified, skipped, fmt.Errorf("slice %s/%s tree digest: %w", accountSlug, sliceSlug, err)
+			}
+			slog.Info("verified oversized unmirrored slice via cryptographic tree digest",
+				"account", accountSlug,
+				"slice", sliceSlug,
+				"digest", digest,
+				"entity_limit", maxUnmirroredSliceEntitiesForGitVerify,
+			)
+			heads[sliceSlug] = digest
+			treeVerified = append(treeVerified, sliceSlug)
+			continue
+		}
 		head, err := proj.ProjectSliceHead(ctx, accountSlug, sliceSlug)
 		if err != nil {
-			return nil, skipped, fmt.Errorf("slice %s/%s: %w", accountSlug, sliceSlug, err)
+			return nil, treeVerified, skipped, fmt.Errorf("slice %s/%s: %w", accountSlug, sliceSlug, err)
 		}
 		heads[sliceSlug] = head
 	}
-	return heads, skipped, nil
+	return heads, treeVerified, skipped, nil
 }
 
 func compareProjectedGitHeads(pre, post map[string]string) error {
@@ -584,6 +784,16 @@ func writeAccountRefMigrationReport(out io.Writer, report *AccountRefMigrationRe
 	for _, item := range report.Items {
 		state := "error"
 		extra := ""
+		if report.Mode == "fail_stale_git_imports" {
+			if item.Error == "" {
+				if report.Apply {
+					state = "failed_stale"
+				} else {
+					state = "dry_run"
+				}
+			}
+			extra = fmt.Sprintf(" stale_imports=%d", len(item.StaleGitImports))
+		}
 		if item.Result != nil {
 			state = item.Result.State
 			if item.Result.ForkCommitID != "" {

@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // MigrateAccountRefOptions controls MigrateAccountRef behavior.
@@ -18,27 +19,51 @@ type MigrateAccountRefOptions struct {
 // AccountRefMigrationResult summarizes a MigrateAccountRef or
 // RollbackAccountRef invocation.
 type AccountRefMigrationResult struct {
-	MigrationID               string            `json:"migration_id,omitempty"`
-	AccountID                 string            `json:"account_id"`
-	AccountSlug               string            `json:"account_slug"`
-	SourceRef                 string            `json:"source_ref"`
-	TargetRef                 string            `json:"target_ref"`
-	State                     string            `json:"state"`
-	SourceHeadCommitID        string            `json:"source_head_commit_id,omitempty"`
-	SourceAccountTreeID       string            `json:"source_account_tree_id,omitempty"`
-	ForkCommitID              string            `json:"fork_commit_id,omitempty"`
-	BaselineMutationID        int64             `json:"baseline_mutation_id"`
-	RetargetedChangesetIDs    []string          `json:"retargeted_changeset_ids,omitempty"`
-	RetargetedStackIDs        []string          `json:"retargeted_stack_ids,omitempty"`
-	RetargetedGitImportIDs    []string          `json:"retargeted_git_import_ids,omitempty"`
-	PreMigrationGitHeads      map[string]string `json:"pre_migration_git_heads,omitempty"`
-	CopiedPathHeads           int64             `json:"copied_path_heads,omitempty"`
-	CopiedCurrentPathEntities int64             `json:"copied_current_path_entities,omitempty"`
-	CopiedCommitChangedPaths  int64             `json:"copied_commit_changed_paths,omitempty"`
-	CopiedCommitEntityChanges int64             `json:"copied_commit_entity_changes,omitempty"`
-	PreflightBlockers         []string          `json:"preflight_blockers,omitempty"`
-	VerificationStatus        string            `json:"verification_status,omitempty"`
-	VerificationError         string            `json:"verification_error,omitempty"`
+	MigrationID               string                       `json:"migration_id,omitempty"`
+	AccountID                 string                       `json:"account_id"`
+	AccountSlug               string                       `json:"account_slug"`
+	SourceRef                 string                       `json:"source_ref"`
+	TargetRef                 string                       `json:"target_ref"`
+	State                     string                       `json:"state"`
+	SourceHeadCommitID        string                       `json:"source_head_commit_id,omitempty"`
+	SourceAccountTreeID       string                       `json:"source_account_tree_id,omitempty"`
+	ForkCommitID              string                       `json:"fork_commit_id,omitempty"`
+	BaselineMutationID        int64                        `json:"baseline_mutation_id"`
+	RetargetedChangesetIDs    []string                     `json:"retargeted_changeset_ids,omitempty"`
+	RetargetedStackIDs        []string                     `json:"retargeted_stack_ids,omitempty"`
+	RetargetedGitImportIDs    []string                     `json:"retargeted_git_import_ids,omitempty"`
+	GitImports                []AccountGitImportDiagnostic `json:"git_imports,omitempty"`
+	PreMigrationGitHeads      map[string]string            `json:"pre_migration_git_heads,omitempty"`
+	CopiedPathHeads           int64                        `json:"copied_path_heads,omitempty"`
+	CopiedCurrentPathEntities int64                        `json:"copied_current_path_entities,omitempty"`
+	CopiedCommitChangedPaths  int64                        `json:"copied_commit_changed_paths,omitempty"`
+	CopiedCommitEntityChanges int64                        `json:"copied_commit_entity_changes,omitempty"`
+	PreflightBlockers         []string                     `json:"preflight_blockers,omitempty"`
+	VerificationStatus        string                       `json:"verification_status,omitempty"`
+	VerificationError         string                       `json:"verification_error,omitempty"`
+}
+
+// AccountGitImportDiagnostic exposes full read-only metadata for a git_imports
+// row on refs/global/main so operators can audit and remediate stale running
+// imports safely before cutover.
+type AccountGitImportDiagnostic struct {
+	ID                 string `json:"id"`
+	Source             string `json:"source"`
+	NormalizedSource   string `json:"normalized_source"`
+	MountPath          string `json:"mount_path"`
+	AuthoringSlice     string `json:"authoring_slice"`
+	AuthoringSliceID   string `json:"authoring_slice_id"`
+	TargetRef          string `json:"target_ref"`
+	Mode               string `json:"mode"`
+	Status             string `json:"status"`
+	ImportedCount      int    `json:"imported_count"`
+	TotalCommits       int    `json:"total_commits"`
+	RecordedCommitRows int    `json:"recorded_commit_rows"`
+	LastGitCommitID    string `json:"last_git_commit_id,omitempty"`
+	FinalNativeCommit  string `json:"final_native_commit_id,omitempty"`
+	CreatedAt          string `json:"created_at,omitempty"`
+	UpdatedAt          string `json:"updated_at,omitempty"`
+	StaleAgeSeconds    int64  `json:"stale_age_seconds,omitempty"`
 }
 
 // LegacyAccountSummary describes an account still pointing at refs/global/main
@@ -107,4 +132,5 @@ type AccountRefMigrator interface {
 	RecordAccountRefMigrationVerification(ctx context.Context, migrationID string, verified bool, errMsg string) error
 	VerifyAccountRef(ctx context.Context, account string, objects ObjectReader) (IntegrityReport, error)
 	RebuildAccountDerivedIndexes(ctx context.Context, targetRef string) error
+	FailStaleRunningGitImports(ctx context.Context, account string, minAge time.Duration, dryRun bool) ([]AccountGitImportDiagnostic, error)
 }

@@ -15,9 +15,10 @@ import (
 )
 
 type (
-	MigrateAccountRefOptions  = storage.MigrateAccountRefOptions
-	AccountRefMigrationResult = storage.AccountRefMigrationResult
-	LegacyAccountSummary      = storage.LegacyAccountSummary
+	MigrateAccountRefOptions   = storage.MigrateAccountRefOptions
+	AccountRefMigrationResult  = storage.AccountRefMigrationResult
+	AccountGitImportDiagnostic = storage.AccountGitImportDiagnostic
+	LegacyAccountSummary       = storage.LegacyAccountSummary
 )
 
 // CurrentDatabaseName returns the connected SQL database name so staging and
@@ -186,6 +187,15 @@ func (d *DB) RebuildAccountDerivedIndexes(ctx context.Context, targetRef string)
 	return d.changesets.RebuildDerivedIndexes(ctx, targetRef)
 }
 
+// FailStaleRunningGitImports audits (dryRun=true) or marks as 'failed'
+// (dryRun=false) stale 'running' git_imports rows on refs/global/main for an
+// account whose updated_at is older than minAge (fail-closed minimum: 1 hour).
+// It preserves all git_imports and git_import_commits history and acquires
+// locks in canonical accounts -> git_imports order.
+func (d *DB) FailStaleRunningGitImports(ctx context.Context, account string, minAge time.Duration, dryRun bool) ([]AccountGitImportDiagnostic, error) {
+	return d.repository.FailStaleRunningGitImports(ctx, account, minAge, dryRun)
+}
+
 func (s *RepositoryStore) MigrateAccountRef(ctx context.Context, account string, opts MigrateAccountRefOptions) (*AccountRefMigrationResult, error) {
 	slug, err := storage.NormalizeSlug(account, "account")
 	if err != nil {
@@ -294,6 +304,10 @@ func (s *RepositoryStore) MigrateAccountRef(ctx context.Context, account string,
 			if err != nil {
 				return nil, err
 			}
+			gitImportDiags, err := listAccountGlobalGitImports(ctx, s.db, slug)
+			if err != nil {
+				return nil, err
+			}
 			var baselineMutID int64
 			if err := s.db.QueryRowContext(ctx, `select coalesce(max(id), 0) from account_ref_mutations where account_slug = $1`, slug).Scan(&baselineMutID); err != nil {
 				return nil, err
@@ -309,6 +323,7 @@ func (s *RepositoryStore) MigrateAccountRef(ctx context.Context, account string,
 				RetargetedChangesetIDs: draftIDs,
 				RetargetedStackIDs:     stackIDs,
 				RetargetedGitImportIDs: importIDs,
+				GitImports:             gitImportDiags,
 				PreMigrationGitHeads:   opts.PreMigrationGitHeads,
 				PreflightBlockers:      blockers,
 			}, nil
@@ -1253,4 +1268,139 @@ func revertTableTargetRefTx(ctx context.Context, tx *sql.Tx, table, fromRef, toR
 		return fmt.Errorf("%w: rollback revert %s expected %d row(s) on %s, affected %d", ErrConflict, table, len(ids), fromRef, totalAffected)
 	}
 	return nil
+}
+
+func listAccountGlobalGitImports(ctx context.Context, q dbtx, slug string) ([]AccountGitImportDiagnostic, error) {
+	rows, err := q.QueryContext(ctx, `
+		select g.id, g.source, g.mount_path, g.authoring_slice, g.authoring_slice_id,
+		       g.target_ref, g.mode, g.status, g.imported_count, g.total_commits,
+		       (select count(*) from git_import_commits c where c.import_id = g.id) as recorded_commit_rows,
+		       coalesce(g.last_git_commit_id, ''), coalesce(g.final_native_commit_id, ''),
+		       g.created_at, g.updated_at
+		from git_imports g
+		where g.authoring_account = $1 and g.target_ref = $2
+		order by g.status asc, g.updated_at desc, g.id asc
+	`, slug, DefaultTargetRef)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	now := time.Now().UTC()
+	var out []AccountGitImportDiagnostic
+	for rows.Next() {
+		var d AccountGitImportDiagnostic
+		var createdAt, updatedAt sql.NullTime
+		if err := rows.Scan(
+			&d.ID, &d.Source, &d.MountPath, &d.AuthoringSlice, &d.AuthoringSliceID,
+			&d.TargetRef, &d.Mode, &d.Status, &d.ImportedCount, &d.TotalCommits,
+			&d.RecordedCommitRows, &d.LastGitCommitID, &d.FinalNativeCommit,
+			&createdAt, &updatedAt,
+		); err != nil {
+			return nil, err
+		}
+		d.NormalizedSource = storage.NormalizeGitImportSource(d.Source)
+		if createdAt.Valid {
+			d.CreatedAt = formatTime(createdAt.Time.UTC())
+		}
+		if updatedAt.Valid {
+			u := updatedAt.Time.UTC()
+			d.UpdatedAt = formatTime(u)
+			if d.Status == "running" {
+				if age := int64(now.Sub(u).Seconds()); age > 0 {
+					d.StaleAgeSeconds = age
+				}
+			}
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (s *RepositoryStore) FailStaleRunningGitImports(ctx context.Context, account string, minAge time.Duration, dryRun bool) ([]AccountGitImportDiagnostic, error) {
+	slug, err := storage.NormalizeSlug(account, "account")
+	if err != nil {
+		return nil, err
+	}
+	if minAge < time.Hour {
+		return nil, fmt.Errorf("%w: min stale import age must be at least 1h, got %s", ErrInvalid, minAge)
+	}
+	cutoff := time.Now().UTC().Add(-minAge)
+	all, err := listAccountGlobalGitImports(ctx, s.db, slug)
+	if err != nil {
+		return nil, err
+	}
+	var candidates []AccountGitImportDiagnostic
+	for _, item := range all {
+		if item.Status != "running" {
+			continue
+		}
+		updatedAt, parseErr := time.Parse(time.RFC3339Nano, item.UpdatedAt)
+		if parseErr != nil {
+			continue
+		}
+		if !updatedAt.After(cutoff) {
+			candidates = append(candidates, item)
+		}
+	}
+	if dryRun || len(candidates) == 0 {
+		return candidates, nil
+	}
+	var failed []AccountGitImportDiagnostic
+	err = execInTx(ctx, s.db, func(tx *sql.Tx) error {
+		if !isMySQLDialect(dialectForDB(s.db)) {
+			if _, err := tx.ExecContext(ctx, `set local lock_timeout = '15s'`); err != nil {
+				return err
+			}
+		}
+		authoritativeRef, exists, err := lockAccountTargetRefTx(ctx, tx, s.db, slug)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return ErrNotFound
+		}
+		if authoritativeRef != DefaultTargetRef {
+			return fmt.Errorf("%w: account %q already targets %s, not %s", storage.ErrAccountRefChanged, slug, authoritativeRef, DefaultTargetRef)
+		}
+		for _, cand := range candidates {
+			var status, targetRef string
+			var updatedAt time.Time
+			err := tx.QueryRowContext(ctx, `
+				select status, target_ref, updated_at
+				from git_imports
+				where id = $1 and authoring_account = $2
+				for update
+			`, cand.ID, slug).Scan(&status, &targetRef, &updatedAt)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if status != "running" || normalizeTargetRef(targetRef) != DefaultTargetRef || updatedAt.UTC().After(cutoff) {
+				continue
+			}
+			res, err := tx.ExecContext(ctx, `
+				update git_imports
+				set status = 'failed', updated_at = now()
+				where id = $1 and authoring_account = $2 and target_ref = $3 and status = 'running'
+			`, cand.ID, slug, DefaultTargetRef)
+			if err != nil {
+				return err
+			}
+			n, _ := res.RowsAffected()
+			if n > 0 {
+				if err := recordAccountMutationTx(ctx, tx, slug, DefaultTargetRef, "git_import_stale_failed", cand.ID); err != nil {
+					return err
+				}
+				cand.Status = "failed"
+				failed = append(failed, cand)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return failed, nil
 }
