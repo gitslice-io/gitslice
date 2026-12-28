@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
@@ -39,6 +40,58 @@ func makeSearchEdit(t *testing.T, ctx context.Context, objects ObjectStore, p, b
 
 type searchTestRepoStore struct {
 	*treeBackedRepoStore
+	perRefHeads map[string]string
+}
+
+func (r *searchTestRepoStore) GetRef(ctx context.Context, name string) (*corev1.Ref, error) {
+	if name == "" {
+		name = storage.DefaultTargetRef
+	}
+	r.mu.RLock()
+	if r.perRefHeads != nil {
+		cid, ok := r.perRefHeads[name]
+		r.mu.RUnlock()
+		if !ok || cid == "" {
+			return nil, storage.ErrNotFound
+		}
+		return &corev1.Ref{Name: name, CommitId: cid}, nil
+	}
+	r.mu.RUnlock()
+	return r.treeBackedRepoStore.GetRef(ctx, name)
+}
+
+func (r *searchTestRepoStore) applyCommitOnRef(t *testing.T, ctx context.Context, refName, baseCommitID string, edits ...treestore.FileEdit) *corev1.Commit {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	baseTree := treestore.EmptyRootID()
+	var parents []string
+	if baseCommitID != "" {
+		baseTree = r.commits[baseCommitID].RootTreeId
+		parents = []string{baseCommitID}
+	}
+	rootID, err := r.trees.ApplyEdits(ctx, baseTree, edits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitID := objectid.CommitID(objectid.CommitObject{
+		ParentIDs:  parents,
+		RootTreeID: rootID,
+		Author:     "user_alice",
+		Message:    "test commit on " + refName,
+		CreatedAt:  time.Now().UTC(),
+	})
+	c := &corev1.Commit{
+		Id:         commitID,
+		ParentIds:  parents,
+		RootTreeId: rootID,
+	}
+	r.commits[commitID] = c
+	if r.perRefHeads == nil {
+		r.perRefHeads = map[string]string{storage.DefaultTargetRef: r.head}
+	}
+	r.perRefHeads[refName] = commitID
+	return c
 }
 
 func (r *searchTestRepoStore) ListDirectoryAtTree(ctx context.Context, rootTreeID, p string) ([]storage.TreeEntry, error) {
@@ -402,5 +455,90 @@ func TestRepositoryServiceSearchCode_MultiAccountScopedFallback(t *testing.T) {
 		if strings.HasPrefix(m.Path, "/secretorg/") {
 			t.Fatalf("leaked unauthorized tenant path: %s", m.Path)
 		}
+	}
+}
+
+// TestRepositoryServiceSearchCode_MultiAccountPerAccountRefs verifies that
+// unscoped cross-account search (`gs search --all`) fans out to each readable
+// account's authoritative per-account ref (instead of falling back to a frozen
+// refs/global/main) and merges matches cleanly without cross-tenant leakage.
+func TestRepositoryServiceSearchCode_MultiAccountPerAccountRefs(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		useShards bool
+		wantSrc   string
+	}{
+		{name: "live_scan", useShards: false, wantSrc: "live_scan"},
+		{name: "searchshard", useShards: true, wantSrc: "searchshard"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			svc, repo, mem, frozenGlobal := setupSearchCodeFixture(t, false)
+			mem.AddAccount("user_alice", "emptyacct")
+
+			// Migrate every account onto its own per-account ref while leaving
+			// refs/global/main frozen at the pre-migration commit.
+			for _, acct := range []string{"acme", "sharedorg", "secretorg", "emptyacct"} {
+				if _, _, err := mem.Repository.EnsureAccountRef(ctx, acct); err != nil {
+					t.Fatalf("EnsureAccountRef(%s): %v", acct, err)
+				}
+			}
+
+			// Land new post-migration commits ONLY on each account's ref.
+			acmeCommit := repo.applyCommitOnRef(t, ctx, "refs/accounts/acme/main", frozenGlobal.Id,
+				makeSearchEdit(t, ctx, mem.Objects, "/acme/app/post_mig.go", "package app\nconst PostMigrationNeedle = \"acme-v2\"\n"),
+			)
+			sharedCommit := repo.applyCommitOnRef(t, ctx, "refs/accounts/sharedorg/main", frozenGlobal.Id,
+				makeSearchEdit(t, ctx, mem.Objects, "/sharedorg/sdk/post_mig.go", "package sdk\nconst PostMigrationNeedle = \"shared-v2\"\n"),
+			)
+			secretCommit := repo.applyCommitOnRef(t, ctx, "refs/accounts/secretorg/main", frozenGlobal.Id,
+				makeSearchEdit(t, ctx, mem.Objects, "/secretorg/vault/post_mig.go", "package vault\nconst PostMigrationNeedle = \"secret-v2\"\n"),
+			)
+			// Leave refs/accounts/emptyacct/main absent (ErrNotFound) to verify
+			// uninitialized per-account refs are skipped gracefully.
+
+			if tc.useShards {
+				searchSvc, err := searchshard.NewService(searchshard.ServiceConfig{
+					Objects: mem.Objects,
+					Commits: repo,
+					Trees:   repo.trees,
+				})
+				if err != nil {
+					t.Fatalf("NewService: %v", err)
+				}
+				if _, err := searchSvc.IndexScopeCommit(ctx, "acme", acmeCommit.Id); err != nil {
+					t.Fatalf("IndexScopeCommit(acme): %v", err)
+				}
+				if _, err := searchSvc.IndexScopeCommit(ctx, "sharedorg", sharedCommit.Id); err != nil {
+					t.Fatalf("IndexScopeCommit(sharedorg): %v", err)
+				}
+				if _, err := searchSvc.IndexScopeCommit(ctx, "secretorg", secretCommit.Id); err != nil {
+					t.Fatalf("IndexScopeCommit(secretorg): %v", err)
+				}
+				svc.SearchIndex = searchSvc
+			}
+
+			aliceCtx := authctx.WithSubjectID(ctx, "user_alice")
+			resp, err := svc.SearchCode(aliceCtx, &corev1.SearchCodeRequest{
+				Query: "PostMigrationNeedle",
+			})
+			if err != nil {
+				t.Fatalf("cross-account SearchCode failed: %v", err)
+			}
+			if resp.IndexSource != tc.wantSrc {
+				t.Fatalf("IndexSource = %q, want %q", resp.IndexSource, tc.wantSrc)
+			}
+			if len(resp.Matches) != 2 {
+				t.Fatalf("got %d matches (%+v), want 2 across acme and sharedorg/sdk", len(resp.Matches), resp.Matches)
+			}
+			if resp.Matches[0].Path != "/acme/app/post_mig.go" || resp.Matches[1].Path != "/sharedorg/sdk/post_mig.go" {
+				t.Fatalf("unexpected match paths: %+v", resp.Matches)
+			}
+			for _, m := range resp.Matches {
+				if strings.HasPrefix(m.Path, "/secretorg/") {
+					t.Fatalf("leaked unauthorized tenant match: %s", m.Path)
+				}
+			}
+		})
 	}
 }

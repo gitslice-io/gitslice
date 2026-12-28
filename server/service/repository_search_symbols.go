@@ -71,21 +71,9 @@ func (s *RepositoryService) searchCodeSymbols(
 		if scope.fixedSlice != nil {
 			targetSlices = []*corev1.SliceRef{scope.fixedSlice}
 		} else if acct := strings.TrimSpace(req.GetAccount()); acct != "" && s.Slices != nil {
-			if listed, _, err := s.Slices.ListSorted(ctx, acct, "all", "", "", 32, false, storage.SliceSortName); err == nil {
-				var authorizer authz.Authorizer
-				if s.Auth != nil {
-					authorizer = authz.New(s.Auth)
-				}
-				for _, sl := range listed {
-					if sl == nil || sl.GetRef() == nil {
-						continue
-					}
-					if s.Auth != nil && authorizer.Authorize(ctx, subjectID, sl, authz.ActionRead) != nil {
-						continue
-					}
-					targetSlices = append(targetSlices, sl.GetRef())
-				}
-			}
+			targetSlices = s.readableAccountSlicesForSymbolSearch(ctx, subjectID, acct)
+		} else if acct := singleAccountForPaths(scope.prefixes); acct != "" && s.Slices != nil {
+			targetSlices = s.readableAccountSlicesForSymbolSearch(ctx, subjectID, acct)
 		}
 
 		type hitKey struct {
@@ -212,4 +200,26 @@ func (s *RepositoryService) searchCodeSymbols(
 		CommitId:    commitID,
 		IndexSource: "codeintel",
 	}, nil
+}
+
+func (s *RepositoryService) readableAccountSlicesForSymbolSearch(ctx context.Context, subjectID, acct string) []*corev1.SliceRef {
+	listed, _, err := s.Slices.ListSorted(ctx, acct, "all", "", "", 32, false, storage.SliceSortName)
+	if err != nil {
+		return nil
+	}
+	var authorizer authz.Authorizer
+	if s.Auth != nil {
+		authorizer = authz.New(s.Auth)
+	}
+	var targetSlices []*corev1.SliceRef
+	for _, sl := range listed {
+		if sl == nil || sl.GetRef() == nil {
+			continue
+		}
+		if s.Auth != nil && authorizer.Authorize(ctx, subjectID, sl, authz.ActionRead) != nil {
+			continue
+		}
+		targetSlices = append(targetSlices, sl.GetRef())
+	}
+	return targetSlices
 }

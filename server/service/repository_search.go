@@ -5,7 +5,9 @@ import (
 	"errors"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -21,12 +23,19 @@ import (
 )
 
 const (
-	searchCodeDefaultResults    = 50
-	searchCodeMaxResults        = 100
-	searchCodeMaxQueryBytes     = 512
-	searchCodeMaxMatchesPerFile = 10
-	searchCodeMaxSnippetRunes   = 240
+	searchCodeDefaultResults      = 50
+	searchCodeMaxResults          = 100
+	searchCodeMaxQueryBytes       = 512
+	searchCodeMaxMatchesPerFile   = 10
+	searchCodeMaxSnippetRunes     = 240
+	searchCodeMultiRefConcurrency = 4
 )
+
+type searchCodeTarget struct {
+	refName  string
+	commitID string
+	prefixes []string
+}
 
 // SearchCode searches file contents across a slice, an account, or all
 // accounts/slices readable to the caller at a commit.
@@ -82,29 +91,233 @@ func (s *RepositoryService) SearchCode(ctx context.Context, req *corev1.SearchCo
 		return nil, err
 	}
 
-	commitID := strings.TrimSpace(req.GetCommitId())
-	if commitID == "" {
-		targetRef, refErr := resolveAccountTargetRef(ctx, s.Auth, singleAccountForPaths(scope.prefixes), "")
+	targets, err := s.resolveSearchCodeTargets(ctx, scope, strings.TrimSpace(req.GetCommitId()))
+	if err != nil {
+		return nil, err
+	}
+	if len(targets) == 0 {
+		return &corev1.SearchCodeResponse{}, nil
+	}
+	if len(scope.prefixes) == 0 {
+		return &corev1.SearchCodeResponse{CommitId: targets[0].commitID}, nil
+	}
+
+	if len(targets) == 1 {
+		targetScope := &searchCodeScope{
+			prefixes:   targets[0].prefixes,
+			fixedSlice: scope.fixedSlice,
+		}
+		return s.searchCodeAtTarget(ctx, subjectID, req, targetScope, targets[0].commitID, query, searchTerm, fmPreds, re, glob, maxResults)
+	}
+
+	return s.searchCodeMultiTargets(ctx, subjectID, req, scope.fixedSlice, targets, query, searchTerm, fmPreds, re, glob, maxResults)
+}
+
+func (s *RepositoryService) resolveSearchCodeTargets(ctx context.Context, scope *searchCodeScope, explicitCommitID string) ([]searchCodeTarget, error) {
+	if explicitCommitID != "" {
+		return []searchCodeTarget{{
+			commitID: explicitCommitID,
+			prefixes: scope.prefixes,
+		}}, nil
+	}
+	if len(scope.prefixes) == 0 {
+		targetRef, refErr := resolveAccountTargetRef(ctx, s.Auth, "", "")
 		if refErr != nil {
 			return nil, refErr
 		}
 		ref, err := s.Repository.GetRef(ctx, targetRef)
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
-				return &corev1.SearchCodeResponse{}, nil
+				return nil, nil
 			}
 			return nil, grpcError(err)
 		}
-		commitID = strings.TrimSpace(ref.GetCommitId())
-	}
-	if commitID == "" {
-		return &corev1.SearchCodeResponse{}, nil
-	}
-
-	if len(scope.prefixes) == 0 {
-		return &corev1.SearchCodeResponse{CommitId: commitID}, nil
+		cid := strings.TrimSpace(ref.GetCommitId())
+		if cid == "" {
+			return nil, nil
+		}
+		return []searchCodeTarget{{refName: targetRef, commitID: cid}}, nil
 	}
 
+	// Group authorized prefixes by each account's authoritative target ref so
+	// cross-account search (`gs search --all`) queries every account's live head
+	// instead of falling back to refs/global/main.
+	byRef := make(map[string][]string)
+	refOrder := make([]string, 0, len(scope.prefixes))
+	for _, p := range scope.prefixes {
+		acct := accountSlugForRepositoryPath(p)
+		targetRef, refErr := resolveAccountTargetRef(ctx, s.Auth, acct, "")
+		if refErr != nil {
+			return nil, refErr
+		}
+		if _, seen := byRef[targetRef]; !seen {
+			refOrder = append(refOrder, targetRef)
+		}
+		byRef[targetRef] = append(byRef[targetRef], p)
+	}
+	sort.Strings(refOrder)
+
+	targets := make([]searchCodeTarget, 0, len(refOrder))
+	for _, refName := range refOrder {
+		ref, err := s.Repository.GetRef(ctx, refName)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			return nil, grpcError(err)
+		}
+		cid := strings.TrimSpace(ref.GetCommitId())
+		if cid == "" {
+			continue
+		}
+		targets = append(targets, searchCodeTarget{
+			refName:  refName,
+			commitID: cid,
+			prefixes: byRef[refName],
+		})
+	}
+	return targets, nil
+}
+
+func (s *RepositoryService) searchCodeMultiTargets(
+	ctx context.Context,
+	subjectID string,
+	req *corev1.SearchCodeRequest,
+	fixedSlice *corev1.SliceRef,
+	targets []searchCodeTarget,
+	query, searchTerm string,
+	fmPreds []fileschema.FrontmatterPredicate,
+	re *regexp.Regexp,
+	glob string,
+	maxResults int,
+) (*corev1.SearchCodeResponse, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	results := make([]*corev1.SearchCodeResponse, len(targets))
+	errs := make([]error, len(targets))
+	sem := make(chan struct{}, min(searchCodeMultiRefConcurrency, len(targets)))
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		wg.Add(1)
+		go func(idx int, target searchCodeTarget) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				errs[idx] = ctx.Err()
+				return
+			}
+			defer func() { <-sem }()
+			targetScope := &searchCodeScope{
+				prefixes:   target.prefixes,
+				fixedSlice: fixedSlice,
+			}
+			res, err := s.searchCodeAtTarget(ctx, subjectID, req, targetScope, target.commitID, query, searchTerm, fmPreds, re, glob, maxResults)
+			if err != nil {
+				errs[idx] = err
+				cancel()
+				return
+			}
+			results[idx] = res
+		}(i, t)
+	}
+	wg.Wait()
+
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	type matchKey struct {
+		path string
+		line int32
+		col  int32
+	}
+	seen := make(map[matchKey]struct{})
+	var merged []*corev1.SearchCodeMatch
+	truncated := false
+	var shardsTotal, shardsRouted int32
+	var deltaFiles int64
+	indexSource := ""
+	sourcePriority := func(src string) int {
+		switch src {
+		case "codeintel":
+			return 4
+		case "frontmatter":
+			return 3
+		case "searchshard", "searchshard-symbols":
+			return 2
+		case "live_scan":
+			return 1
+		default:
+			return 0
+		}
+	}
+
+	for _, res := range results {
+		if res == nil {
+			continue
+		}
+		if res.GetTruncated() {
+			truncated = true
+		}
+		shardsTotal += res.GetShardsTotal()
+		shardsRouted += res.GetShardsRouted()
+		deltaFiles += res.GetDeltaFilesScanned()
+		if sourcePriority(res.GetIndexSource()) > sourcePriority(indexSource) {
+			indexSource = res.GetIndexSource()
+		}
+		for _, m := range res.GetMatches() {
+			if m == nil {
+				continue
+			}
+			k := matchKey{path: m.GetPath(), line: m.GetLine(), col: m.GetColumn()}
+			if _, dup := seen[k]; dup {
+				continue
+			}
+			seen[k] = struct{}{}
+			merged = append(merged, m)
+		}
+	}
+
+	sort.Slice(merged, func(i, j int) bool {
+		if merged[i].GetPath() != merged[j].GetPath() {
+			return merged[i].GetPath() < merged[j].GetPath()
+		}
+		if merged[i].GetLine() != merged[j].GetLine() {
+			return merged[i].GetLine() < merged[j].GetLine()
+		}
+		return merged[i].GetColumn() < merged[j].GetColumn()
+	})
+	if len(merged) > maxResults {
+		merged = merged[:maxResults]
+		truncated = true
+	}
+
+	return &corev1.SearchCodeResponse{
+		Matches:           merged,
+		Truncated:         truncated,
+		IndexSource:       indexSource,
+		ShardsTotal:       shardsTotal,
+		ShardsRouted:      shardsRouted,
+		DeltaFilesScanned: deltaFiles,
+	}, nil
+}
+
+func (s *RepositoryService) searchCodeAtTarget(
+	ctx context.Context,
+	subjectID string,
+	req *corev1.SearchCodeRequest,
+	scope *searchCodeScope,
+	commitID string,
+	query, searchTerm string,
+	fmPreds []fileschema.FrontmatterPredicate,
+	re *regexp.Regexp,
+	glob string,
+	maxResults int,
+) (*corev1.SearchCodeResponse, error) {
 	pathFilter := func(repoPath string) bool {
 		ep := cleanSearchRepoPath(repoPath)
 		if ep == "" || ep == "/" {
