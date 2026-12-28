@@ -88,6 +88,33 @@ func TestGitMirrorStore(t *testing.T) {
 	if again, _ := mirrors.ClaimDueGitMirrors(ctx, 10, time.Minute); len(again) != 1 {
 		t.Fatal("push now did not make it due")
 	}
+	if err := mirrors.ReleaseGitMirrorLease(ctx, slice.Id); err != nil {
+		t.Fatal(err)
+	}
+	// Dismissing the alert persists the dismissed reason until reset.
+	m, err = mirrors.DismissGitMirrorAlert(ctx, slice.Id, "sync_failed")
+	if err != nil || m.AlertDismissedReason != "sync_failed" || m.AlertDismissedAt.IsZero() {
+		t.Fatalf("DismissGitMirrorAlert = %+v, %v", m, err)
+	}
+	// Pausing stops claiming and excludes from failed push alerts.
+	m, err = mirrors.SetGitMirrorPaused(ctx, slice.Id, true)
+	if err != nil || !m.Paused {
+		t.Fatalf("SetGitMirrorPaused(true) = %+v, %v", m, err)
+	}
+	if failed, err := mirrors.ListFailedPushMirrors(ctx, "user_alice"); err != nil || len(failed) != 0 {
+		t.Fatalf("paused mirror in ListFailedPushMirrors = %+v, %v", failed, err)
+	}
+	if again, _ := mirrors.ClaimDueGitMirrors(ctx, 10, time.Minute); len(again) != 0 {
+		t.Fatal("paused mirror was claimed")
+	}
+	// Resuming unpauses, clears dismissal, and makes the mirror due.
+	m, err = mirrors.SetGitMirrorPaused(ctx, slice.Id, false)
+	if err != nil || m.Paused || m.AlertDismissedReason != "" || !m.Pending() {
+		t.Fatalf("SetGitMirrorPaused(false) = %+v, %v", m, err)
+	}
+	if again, _ := mirrors.ClaimDueGitMirrors(ctx, 10, time.Minute); len(again) != 1 {
+		t.Fatal("resumed mirror did not become due")
+	}
 	list, err := mirrors.ListGitMirrors(ctx)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("list = %+v, %v", list, err)

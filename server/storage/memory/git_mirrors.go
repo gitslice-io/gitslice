@@ -111,6 +111,7 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 	current.UpdatedAt = now
 	current.PendingSeq++
 	current.NextAttemptAt, current.LeaseUntil, current.Failures, current.LastError = now, time.Time{}, 0, ""
+	current.AlertDismissedReason, current.AlertDismissedAt = "", time.Time{}
 	s.mu.Unlock()
 	return s.GetGitMirror(ctx, m.SliceID)
 }
@@ -156,7 +157,7 @@ func (s *GitMirrorStore) ListFailedPushMirrors(ctx context.Context, subjectID st
 	for _, m := range all {
 		role := s.b.accountMembers[subjectID][m.Account]
 		slice := s.b.slices[m.SliceID]
-		if (role == "owner" || role == "admin") && slice != nil && !slice.Archived && !s.b.retiredSlices[m.SliceID] && !m.IsFollow() && m.LastError != "" {
+		if (role == "owner" || role == "admin") && slice != nil && !slice.Archived && !s.b.retiredSlices[m.SliceID] && !m.IsFollow() && !m.Paused && m.LastError != "" {
 			failed = append(failed, m)
 		}
 	}
@@ -171,6 +172,7 @@ func (s *GitMirrorStore) MarkGitMirrorsPending(ctx context.Context, sliceIDs []s
 			m.PendingSeq++
 			if now {
 				m.NextAttemptAt, m.Failures = s.now(), 0
+				m.AlertDismissedReason, m.AlertDismissedAt = "", time.Time{}
 			}
 		}
 	}
@@ -188,7 +190,7 @@ func (s *GitMirrorStore) ClaimDueGitMirrors(ctx context.Context, limit int, leas
 		if len(claimed) >= limit {
 			break
 		}
-		if !m.Pending() || m.NextAttemptAt.After(now) || m.LeaseUntil.After(now) {
+		if m.Paused || !m.Pending() || m.NextAttemptAt.After(now) || m.LeaseUntil.After(now) {
 			continue
 		}
 		if !s.isActiveSlice(m.SliceID) {
@@ -222,6 +224,7 @@ func (s *GitMirrorStore) FinishGitMirror(ctx context.Context, sliceID string, pu
 	if push.OK {
 		m.PushedSeq = max(m.PushedSeq, push.Seq)
 		m.Failures, m.LastError, m.NextAttemptAt = 0, "", at
+		m.AlertDismissedReason, m.AlertDismissedAt = "", time.Time{}
 		if push.Commit != "" {
 			m.LastPushedAt, m.LastPushedCommit, m.LastPushedNative = at, push.Commit, push.Native
 		}
@@ -239,6 +242,50 @@ func (s *GitMirrorStore) ReleaseGitMirrorLease(ctx context.Context, sliceID stri
 		m.LeaseUntil = time.Time{}
 	}
 	return nil
+}
+
+func (s *GitMirrorStore) SetGitMirrorPaused(ctx context.Context, sliceID string, paused bool) (*storage.GitMirror, error) {
+	sliceID = strings.TrimSpace(sliceID)
+	now := s.now()
+	s.mu.Lock()
+	m := s.mirrors[sliceID]
+	if m == nil {
+		s.mu.Unlock()
+		return nil, storage.ErrNotFound
+	}
+	m.Paused = paused
+	m.LeaseUntil = time.Time{}
+	m.UpdatedAt = now
+	if !paused {
+		m.AlertDismissedReason = ""
+		m.AlertDismissedAt = time.Time{}
+		m.PendingSeq++
+		m.NextAttemptAt = now
+		m.Failures = 0
+	}
+	s.mu.Unlock()
+	return s.GetGitMirror(ctx, sliceID)
+}
+
+func (s *GitMirrorStore) DismissGitMirrorAlert(ctx context.Context, sliceID, reason string) (*storage.GitMirror, error) {
+	sliceID = strings.TrimSpace(sliceID)
+	reason = strings.TrimSpace(reason)
+	now := s.now()
+	s.mu.Lock()
+	m := s.mirrors[sliceID]
+	if m == nil {
+		s.mu.Unlock()
+		return nil, storage.ErrNotFound
+	}
+	m.AlertDismissedReason = reason
+	if reason != "" {
+		m.AlertDismissedAt = now
+	} else {
+		m.AlertDismissedAt = time.Time{}
+	}
+	m.UpdatedAt = now
+	s.mu.Unlock()
+	return s.GetGitMirror(ctx, sliceID)
 }
 
 func (s *GitMirrorStore) namedTask(t storage.GitMirrorChangesetTask) (storage.GitMirrorChangesetTask, bool) {
@@ -306,7 +353,7 @@ func (s *GitMirrorStore) ClaimDueChangesetMirrors(ctx context.Context, limit int
 	s.mu.Lock()
 	var due []*storage.GitMirrorChangesetTask
 	for _, t := range s.changesetTasks {
-		if s.mirrors[t.SliceID] == nil {
+		if m := s.mirrors[t.SliceID]; m == nil || m.Paused {
 			continue
 		}
 		if !t.Pending() || t.NextAttemptAt.After(now) || t.LeaseUntil.After(now) {

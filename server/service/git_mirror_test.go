@@ -44,6 +44,7 @@ func newGitMirrorHandlers(t *testing.T) (*Handlers, *gitmirror.Runner, *fakeMirr
 	mirrors := &gitmirror.Runner{Mirrors: mem.GitMirrors, Slices: mem.Slices, AllowPrivateTargets: true, Now: func() time.Time { return now }}
 	mirrors.SetPusher(GitMirrorPusher(fake.push), nil)
 	h.Slice.gitMirrorRunner = mirrors
+	h.Notification.Mirrors = mem.GitMirrors
 	if _, err := h.Secret.CreateSecret(subjectCtx("user_alice"), &corev1.CreateSecretRequest{
 		Account: "acme", Name: "GITHUB_MIRROR_TOKEN", Value: "ghp_token",
 		Scope: &corev1.SecretScope{Paths: []string{"/acme/payment"}},
@@ -540,8 +541,10 @@ func TestReconcileSliceGitMirror(t *testing.T) {
 	}
 	r.Drain(ctx)
 	calls := 0
+	var lastMode string
 	r.ReconcilePush = func(_ context.Context, in gitmirror.Reconciliation) (*corev1.ReconcileSliceGitMirrorResponse, error) {
 		calls++
+		lastMode = in.Mode
 		if in.Target.Token != "ghp_token" || in.LastPush != "abc123" {
 			t.Fatal("lost mirror settings")
 		}
@@ -549,7 +552,15 @@ func TestReconcileSliceGitMirror(t *testing.T) {
 			return nil, err
 		}
 		if in.PreviewID == "" {
-			return &corev1.ReconcileSliceGitMirrorResponse{TreesMatch: true, PreviewId: "snapshot"}, nil
+			return &corev1.ReconcileSliceGitMirrorResponse{
+				State:              gitmirror.ReconcileStateDiverged,
+				TreesMatch:         true,
+				PreviewId:          "snapshot",
+				OverwritePreviewId: "overwrite-snapshot",
+			}, nil
+		}
+		if in.Mode == gitmirror.ReconcileModeOverwrite && in.PreviewID == "overwrite-snapshot" {
+			return &corev1.ReconcileSliceGitMirrorResponse{MarkerCommit: "sync-commit"}, nil
 		}
 		if in.PreviewID != "snapshot" {
 			return nil, errors.New("remote error ghp_token")
@@ -566,10 +577,17 @@ func TestReconcileSliceGitMirror(t *testing.T) {
 	req.PreviewId = "snapshot"
 	_, err = h.Slice.ReconcileSliceGitMirror(ctx, req)
 	wantCode(t, err, codes.InvalidArgument, "preview with apply token")
+	req.PreviewId = ""
+	req.Mode = "bogus"
+	_, err = h.Slice.ReconcileSliceGitMirror(ctx, req)
+	wantCode(t, err, codes.InvalidArgument, "invalid mode")
+	req.Mode = gitmirror.ReconcileModeOverwrite
+	_, err = h.Slice.ReconcileSliceGitMirror(ctx, req)
+	wantCode(t, err, codes.InvalidArgument, "overwrite without apply")
+	req.Mode = ""
 	if calls != 0 {
 		t.Fatal("invalid requests reached Git")
 	}
-	req.PreviewId = ""
 	preview, err := h.Slice.ReconcileSliceGitMirror(ctx, req)
 	if err != nil || preview.PreviewId != "snapshot" {
 		t.Fatalf("preview: %v %v", preview, err)
@@ -593,16 +611,25 @@ func TestReconcileSliceGitMirror(t *testing.T) {
 	}
 	req.PreviewId = preview.PreviewId
 	applied, err := h.Slice.ReconcileSliceGitMirror(ctx, req)
-	if err != nil || applied.MarkerCommit != "marker" || !pending() {
-		t.Fatalf("apply: %v %v", applied, err)
+	if err != nil || applied.MarkerCommit != "marker" || !pending() || lastMode != gitmirror.ReconcileModeMarker {
+		t.Fatalf("apply: %v %v mode=%q", applied, err, lastMode)
+	}
+	// Overwrite mode applies with explicit mode="overwrite".
+	r.Drain(ctx)
+	req.Mode = gitmirror.ReconcileModeOverwrite
+	req.PreviewId = "overwrite-snapshot"
+	overwritten, err := h.Slice.ReconcileSliceGitMirror(ctx, req)
+	if err != nil || overwritten.MarkerCommit != "sync-commit" || !pending() || lastMode != gitmirror.ReconcileModeOverwrite {
+		t.Fatalf("overwrite apply: %v %v mode=%q", overwritten, err, lastMode)
 	}
 }
 
 func TestReconcileBlocksFollowAndActiveMirrors(t *testing.T) {
 	_, r, _, now := newGitMirrorHandlers(t)
+	reached := 0
 	r.ReconcilePush = func(context.Context, gitmirror.Reconciliation) (*corev1.ReconcileSliceGitMirrorResponse, error) {
-		t.Fatal("ineligible mirror reached Git")
-		return nil, nil
+		reached++
+		return &corev1.ReconcileSliceGitMirrorResponse{State: gitmirror.ReconcileStateNoPriorPush}, nil
 	}
 	m := &storage.GitMirror{Mode: storage.GitMirrorModeFollow, LastPushedCommit: "abc123", LastError: gitmirror.ErrDiverged.Error()}
 	ctx := context.Background()
@@ -610,17 +637,106 @@ func TestReconcileBlocksFollowAndActiveMirrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Reconcile(ctx, slice, m, ""); !errors.Is(err, gitmirror.ErrReconcileUnsafe) || gitMirrorProto(m, slice).Diverged {
+	if _, err := r.Reconcile(ctx, slice, m, "", ""); !errors.Is(err, gitmirror.ErrReconcileUnsafe) || gitMirrorProto(m, slice).Diverged {
 		t.Fatalf("follow mirror: %v", err)
 	}
 	m.Mode = storage.GitMirrorModePush
 	m.LeaseUntil = now.Add(time.Minute)
-	if _, err := r.Reconcile(ctx, slice, m, ""); !errors.Is(err, gitmirror.ErrReconcileBusy) || !gitMirrorProto(m, slice).Diverged {
+	if _, err := r.Reconcile(ctx, slice, m, "", ""); !errors.Is(err, gitmirror.ErrReconcileBusy) || !gitMirrorProto(m, slice).Diverged {
 		t.Fatalf("sync in progress: %v", err)
 	}
+	if reached != 0 {
+		t.Fatalf("ineligible mirrors reached Git %d times", reached)
+	}
+	// Push mirrors without a prior push can now be compared cleanly.
 	m.LeaseUntil = time.Time{}
 	m.LastPushedCommit = ""
-	if _, err := r.Reconcile(ctx, slice, m, ""); !errors.Is(err, gitmirror.ErrReconcileUnsafe) {
-		t.Fatalf("unknown last push: %v", err)
+	resp, err := r.Reconcile(ctx, slice, m, "", "")
+	if err != nil || resp.GetState() != gitmirror.ReconcileStateNoPriorPush || reached != 1 {
+		t.Fatalf("no prior push compare: %+v %v reached=%d", resp, err, reached)
+	}
+}
+
+func TestSetSliceGitMirrorPausedAndDismissAlert(t *testing.T) {
+	h, r, fake, _ := newGitMirrorHandlers(t)
+	alice := subjectCtx("user_alice")
+	bob := subjectCtx("user_bob")
+
+	if _, err := h.Slice.SetSliceGitMirror(alice, &corev1.SetSliceGitMirrorRequest{
+		Slice: paymentRef,
+		Url:   "https://127.0.0.1/acme/payment.git",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fake.err = gitmirror.ErrDiverged
+	r.Drain(alice)
+
+	// Alert is visible in Notifications.
+	listAlerts := func() []*corev1.MirrorAlert {
+		t.Helper()
+		resp, err := h.Notification.ListNotifications(alice, &corev1.ListNotificationsRequest{IncludeActionItems: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.GetMirrorAlerts()
+	}
+	if alerts := listAlerts(); len(alerts) != 1 || alerts[0].GetReason() != "diverged" || !alerts[0].GetCanCompare() {
+		t.Fatalf("expected diverged alert, got %+v", alerts)
+	}
+
+	// Non-admin cannot dismiss or pause.
+	_, err := h.Slice.DismissSliceGitMirrorAlert(bob, &corev1.DismissSliceGitMirrorAlertRequest{Slice: paymentRef})
+	wantCode(t, err, codes.PermissionDenied, "writer dismiss")
+	_, err = h.Slice.SetSliceGitMirrorPaused(bob, &corev1.SetSliceGitMirrorPausedRequest{Slice: paymentRef, Paused: true})
+	wantCode(t, err, codes.PermissionDenied, "writer pause")
+
+	// Dismissing hides the alert while keeping error visible on the mirror.
+	dismissed, err := h.Slice.DismissSliceGitMirrorAlert(alice, &corev1.DismissSliceGitMirrorAlertRequest{Slice: paymentRef})
+	if err != nil || !dismissed.GetAlertDismissed() || dismissed.GetLastError() == "" {
+		t.Fatalf("dismissed mirror = %+v, err = %v", dismissed, err)
+	}
+	if alerts := listAlerts(); len(alerts) != 0 {
+		t.Fatalf("expected alert hidden after dismiss, got %+v", alerts)
+	}
+
+	// A different failure category re-surfaces the alert automatically.
+	fake.err = errors.New("Authentication failed for private remote")
+	if err := r.Run(alice, "acme", "payment"); err == nil {
+		t.Fatal("expected auth failure")
+	}
+	if alerts := listAlerts(); len(alerts) != 1 || alerts[0].GetReason() != "authentication" {
+		t.Fatalf("expected new auth alert to re-surface, got %+v", alerts)
+	}
+
+	// Pausing stops background pushes, blocks PushSliceGitMirror, and clears inbox alerts.
+	paused, err := h.Slice.SetSliceGitMirrorPaused(alice, &corev1.SetSliceGitMirrorPausedRequest{Slice: paymentRef, Paused: true})
+	if err != nil || !paused.GetPaused() {
+		t.Fatalf("pause mirror = %+v, err = %v", paused, err)
+	}
+	if alerts := listAlerts(); len(alerts) != 0 {
+		t.Fatalf("expected paused mirror alert cleared, got %+v", alerts)
+	}
+	_, err = h.Slice.PushSliceGitMirror(alice, &corev1.PushSliceGitMirrorRequest{Slice: paymentRef})
+	wantCode(t, err, codes.FailedPrecondition, "push while paused")
+
+	pushesBefore := len(fake.targets)
+	r.Drain(alice)
+	if len(fake.targets) != pushesBefore {
+		t.Fatalf("paused mirror was pushed during Drain")
+	}
+
+	// Resuming unpauses and queues an immediate push.
+	fake.err = nil
+	resumed, err := h.Slice.SetSliceGitMirrorPaused(alice, &corev1.SetSliceGitMirrorPausedRequest{Slice: paymentRef, Paused: false})
+	if err != nil || resumed.GetPaused() || !resumed.GetPending() {
+		t.Fatalf("resume mirror = %+v, err = %v", resumed, err)
+	}
+	r.Drain(alice)
+	if len(fake.targets) != pushesBefore+1 {
+		t.Fatalf("resumed mirror did not push: before=%d after=%d", pushesBefore, len(fake.targets))
+	}
+	after, err := h.Slice.GetSliceGitMirror(alice, &corev1.GetSliceGitMirrorRequest{Slice: paymentRef})
+	if err != nil || after.GetLastError() != "" || after.GetAlertDismissed() {
+		t.Fatalf("after recovery: %+v, err=%v", after, err)
 	}
 }

@@ -967,6 +967,14 @@ func (a connectSliceServiceAdapter) ReconcileSliceGitMirror(ctx context.Context,
 	return connectResponse(a.svc.ReconcileSliceGitMirror(ctx, req.Msg))
 }
 
+func (a connectSliceServiceAdapter) SetSliceGitMirrorPaused(ctx context.Context, req *connect.Request[corev1.SetSliceGitMirrorPausedRequest]) (*connect.Response[corev1.SliceGitMirror], error) {
+	return connectResponse(a.svc.SetSliceGitMirrorPaused(ctx, req.Msg))
+}
+
+func (a connectSliceServiceAdapter) DismissSliceGitMirrorAlert(ctx context.Context, req *connect.Request[corev1.DismissSliceGitMirrorAlertRequest]) (*connect.Response[corev1.SliceGitMirror], error) {
+	return connectResponse(a.svc.DismissSliceGitMirrorAlert(ctx, req.Msg))
+}
+
 func (a connectSliceServiceAdapter) CreateTag(ctx context.Context, req *connect.Request[corev1.CreateTagRequest]) (*connect.Response[corev1.Tag], error) {
 	return connectResponse(a.svc.CreateTag(ctx, req.Msg))
 }

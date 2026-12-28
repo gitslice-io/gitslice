@@ -82,6 +82,22 @@ func newMirrorCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 			return runMirrorPush(app, cmd.Context(), *opts, args[0])
 		},
 	}
+	pauseCmd := &cobra.Command{
+		Use:   "pause <slice|account/slice>",
+		Short: "Pause automatic syncing and clear mirror alerts without removing configuration",
+		Args:  clibase.ExactArgs(1, "gs slice mirror pause <slice|account/slice>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runMirrorPaused(app, cmd.Context(), *opts, args[0], true)
+		},
+	}
+	resumeCmd := &cobra.Command{
+		Use:   "resume <slice|account/slice>",
+		Short: "Resume a paused mirror and queue an immediate sync",
+		Args:  clibase.ExactArgs(1, "gs slice mirror resume <slice|account/slice>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runMirrorPaused(app, cmd.Context(), *opts, args[0], false)
+		},
+	}
 	removeCmd := &cobra.Command{
 		Use:     "rm <slice|account/slice>",
 		Aliases: []string{"remove", "delete"},
@@ -91,7 +107,7 @@ func newMirrorCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 			return runMirrorRemove(app, cmd.Context(), *opts, args[0])
 		},
 	}
-	mirrorCmd.AddCommand(setCmd, pushCmd, removeCmd)
+	mirrorCmd.AddCommand(setCmd, pushCmd, pauseCmd, resumeCmd, removeCmd)
 	return mirrorCmd
 }
 
@@ -154,6 +170,23 @@ func runMirrorPush(app clibase.App, ctx context.Context, opts clibase.Options, s
 	})
 }
 
+func runMirrorPaused(app clibase.App, ctx context.Context, opts clibase.Options, sliceRef string, paused bool) error {
+	return clibase.WithSliceSession(app, ctx, sliceRef, false, func(s clibase.Session, ref *corev1.SliceRef) error {
+		mirror, err := s.Slice().SetSliceGitMirrorPaused(s.Ctx(), &corev1.SetSliceGitMirrorPausedRequest{Slice: ref, Paused: paused})
+		if grpcstatus.Code(err) == codes.NotFound {
+			return noMirrorError(sliceRef)
+		}
+		if err != nil {
+			return err
+		}
+		note := "mirror resumed; sync queued"
+		if paused {
+			note = "mirror paused; automatic syncing and alerts stopped"
+		}
+		return writeSliceMirror(app, opts, mirror, note)
+	})
+}
+
 func runMirrorRemove(app clibase.App, ctx context.Context, opts clibase.Options, sliceRef string) error {
 	return clibase.WithSliceSession(app, ctx, sliceRef, false, func(s clibase.Session, ref *corev1.SliceRef) error {
 		if _, err := s.Slice().DeleteSliceGitMirror(s.Ctx(), &corev1.DeleteSliceGitMirrorRequest{Slice: ref}); err != nil {
@@ -186,6 +219,8 @@ type MirrorOutput struct {
 	RequireUserIdentity    bool                    `json:"require_user_identity,omitempty"`
 	Root                   string                  `json:"root,omitempty"`
 	Pending                bool                    `json:"pending"`
+	Paused                 bool                    `json:"paused,omitempty"`
+	AlertDismissed         bool                    `json:"alert_dismissed,omitempty"`
 	LastAttemptAt          string                  `json:"last_attempt_at,omitempty"`
 	LastPushedAt           string                  `json:"last_pushed_at,omitempty"`
 	LastPushedCommit       string                  `json:"last_pushed_commit,omitempty"`
@@ -219,7 +254,7 @@ func writeSliceMirror(app clibase.App, opts clibase.Options, m *corev1.SliceGitM
 		WebhookPath: m.GetWebhookPath(), PollIntervalSeconds: m.GetPollIntervalSeconds(),
 		MirrorChangesets: m.GetMirrorChangesets(), ChangesetRefPrefix: m.GetChangesetRefPrefix(),
 		OpenPullRequests: m.GetOpenPullRequests(), PRIdentity: m.GetPrIdentity(), RequireUserIdentity: m.GetRequireUserIdentity(),
-		Root: m.GetRoot(), Pending: m.GetPending(),
+		Root: m.GetRoot(), Pending: m.GetPending(), Paused: m.GetPaused(), AlertDismissed: m.GetAlertDismissed(),
 		LastAttemptAt: m.GetLastAttemptAt(), LastPushedAt: m.GetLastPushedAt(), LastPushedCommit: m.GetLastPushedCommit(),
 		LastPushedNativeCommit: m.GetLastPushedNativeCommit(), LastError: m.GetLastError(), NextAttemptAt: m.GetNextAttemptAt(),
 		Failures: m.GetFailures(),
@@ -315,6 +350,8 @@ func writeSliceMirrorText(w io.Writer, m MirrorOutput) {
 		fmt.Fprintf(w, "prs:     %s\n", prLine)
 	}
 	switch {
+	case m.Paused:
+		fmt.Fprintln(w, "status:  paused")
 	case m.LastError != "" && m.NextAttemptAt != "":
 		fmt.Fprintf(w, "status:  failing (%d in a row); next try %s\n", m.Failures, m.NextAttemptAt)
 	case m.Pending:

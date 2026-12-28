@@ -307,7 +307,7 @@ func (r *Runner) enqueueDueFollowPolls(ctx context.Context) {
 	now := r.now()
 	var dueIDs []string
 	for _, m := range mirrors {
-		if !m.IsFollow() || m.Pending() || m.LeaseUntil.After(now) {
+		if m.Paused || !m.IsFollow() || m.Pending() || m.LeaseUntil.After(now) {
 			continue
 		}
 		if m.LastAttemptAt.IsZero() || now.Sub(m.LastAttemptAt) >= m.EffectivePollInterval() {
@@ -355,6 +355,9 @@ func (r *Runner) Run(ctx context.Context, account, sliceSlug string) (retErr err
 	}
 	if err != nil {
 		return err
+	}
+	if mirror.Paused {
+		return nil
 	}
 	seq := mirror.PendingSeq
 	if mirror.IsFollow() {

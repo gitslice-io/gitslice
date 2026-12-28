@@ -68,6 +68,14 @@ service SliceService {
   rpc PushSliceGitMirror(PushSliceGitMirrorRequest) returns (SliceGitMirror);
   // Compare a diverged push mirror or confirm a previously reviewed match.
   rpc ReconcileSliceGitMirror(ReconcileSliceGitMirrorRequest) returns (ReconcileSliceGitMirrorResponse);
+  // SetSliceGitMirrorPaused pauses or resumes automatic mirroring without
+  // deleting the mirror configuration. Pausing clears inbox alerts; resuming
+  // queues an immediate sync.
+  rpc SetSliceGitMirrorPaused(SetSliceGitMirrorPausedRequest) returns (SliceGitMirror);
+  // DismissSliceGitMirrorAlert hides the current mirror alert from the
+  // inbox until the mirror recovers, is retried, or fails with a different
+  // category.
+  rpc DismissSliceGitMirrorAlert(DismissSliceGitMirrorAlertRequest) returns (SliceGitMirror);
   // CreateTag names a native commit for this slice, for releases. Tags are
   // immutable: creating an existing name again succeeds only for the same
   // commit. Requires write access. The Git projection publishes each tag as
@@ -380,6 +388,11 @@ message SliceGitMirror {
   bool require_user_identity = 26;
   // A push failed with divergence. Comparison still validates both live tips.
   bool diverged = 27;
+  // When true, automatic pushes/pulls and inbox alerts are paused without
+  // removing the mirror configuration.
+  bool paused = 28;
+  // True when the current failure category has been dismissed from the inbox.
+  bool alert_dismissed = 29;
 }
 
 message SliceGitMirrorChangesetStatus {
@@ -428,10 +441,14 @@ message PushSliceGitMirrorRequest {
 
 message ReconcileSliceGitMirrorRequest {
   SliceRef slice = 1;
-  // Defaults to a read-only comparison. Applying appends one empty commit
-  // to the remote branch and requires an exact, still-current preview.
+  // Defaults to a read-only comparison. Applying pushes one reconciliation
+  // commit to the remote branch and requires an exact, still-current preview.
   bool apply = 2;
   string preview_id = 3;
+  // Reconciliation mode when apply=true: "" or "marker" (default: append an
+  // empty marker commit when trees match) or "overwrite" (append a fast-forward
+  // commit updating remote files to match Gitslice when trees differ).
+  string mode = 4;
 }
 
 message ReconcileSliceGitMirrorResponse {
@@ -439,12 +456,29 @@ message ReconcileSliceGitMirrorResponse {
   string native_commit = 2;
   int32 remote_commits = 3;
   bool trees_match = 4;
-  // Returned only for a matching, actionable preview.
+  // Returned only for a matching, actionable marker-commit preview.
   string preview_id = 5;
   // Set only after the remote accepts the reconciliation commit.
   string marker_commit = 6;
   string url = 7;
   string branch = 8;
+  // Comparison state: "diverged", "history_rewritten", "no_prior_push", or
+  // "already_syncable".
+  string state = 9;
+  // Last successful mirror push commit recorded by Gitslice, if any.
+  string last_pushed_commit = 10;
+  // Returned for a diverged mirror whose files differ, enabling an explicit
+  // confirmed overwrite (apply=true, mode="overwrite", preview_id=overwrite_preview_id).
+  string overwrite_preview_id = 11;
+}
+
+message SetSliceGitMirrorPausedRequest {
+  SliceRef slice = 1;
+  bool paused = 2;
+}
+
+message DismissSliceGitMirrorAlertRequest {
+  SliceRef slice = 1;
 }
 
 message SetSliceMergeOnSubmitRequest {

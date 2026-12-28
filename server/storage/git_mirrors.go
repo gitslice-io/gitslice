@@ -86,11 +86,14 @@ type GitMirror struct {
 	LeaseUntil    time.Time
 	Failures      int
 
-	LastAttemptAt    time.Time
-	LastPushedAt     time.Time
-	LastPushedCommit string
-	LastPushedNative string
-	LastError        string
+	LastAttemptAt        time.Time
+	LastPushedAt         time.Time
+	LastPushedCommit     string
+	LastPushedNative     string
+	LastError            string
+	Paused               bool
+	AlertDismissedReason string
+	AlertDismissedAt     time.Time
 }
 
 // Pending says whether the mirror has something to push or pull.
@@ -256,6 +259,13 @@ type GitMirrorStore interface {
 	// ReleaseGitMirrorLease clears an active lease without recording a push
 	// failure, so a transient dispatch or lookup error can retry immediately.
 	ReleaseGitMirrorLease(ctx context.Context, sliceID string) error
+	// SetGitMirrorPaused pauses or resumes automatic mirroring without removing
+	// the mirror configuration. Resuming clears alert dismissal and queues an
+	// immediate sync.
+	SetGitMirrorPaused(ctx context.Context, sliceID string, paused bool) (*GitMirror, error)
+	// DismissGitMirrorAlert records that alerts for reason have been dismissed
+	// from the inbox until recovery, manual retry, or a different failure kind.
+	DismissGitMirrorAlert(ctx context.Context, sliceID, reason string) (*GitMirror, error)
 
 	GitMirrorChangesetStore
 }

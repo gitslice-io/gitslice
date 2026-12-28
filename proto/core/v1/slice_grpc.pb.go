@@ -42,6 +42,8 @@ const (
 	SliceService_DeleteSliceGitMirror_FullMethodName        = "/gitslice.core.v1.SliceService/DeleteSliceGitMirror"
 	SliceService_PushSliceGitMirror_FullMethodName          = "/gitslice.core.v1.SliceService/PushSliceGitMirror"
 	SliceService_ReconcileSliceGitMirror_FullMethodName     = "/gitslice.core.v1.SliceService/ReconcileSliceGitMirror"
+	SliceService_SetSliceGitMirrorPaused_FullMethodName     = "/gitslice.core.v1.SliceService/SetSliceGitMirrorPaused"
+	SliceService_DismissSliceGitMirrorAlert_FullMethodName  = "/gitslice.core.v1.SliceService/DismissSliceGitMirrorAlert"
 	SliceService_CreateTag_FullMethodName                   = "/gitslice.core.v1.SliceService/CreateTag"
 	SliceService_ListTags_FullMethodName                    = "/gitslice.core.v1.SliceService/ListTags"
 	SliceService_ListSliceMembers_FullMethodName            = "/gitslice.core.v1.SliceService/ListSliceMembers"
@@ -114,6 +116,14 @@ type SliceServiceClient interface {
 	PushSliceGitMirror(ctx context.Context, in *PushSliceGitMirrorRequest, opts ...grpc.CallOption) (*SliceGitMirror, error)
 	// Compare a diverged push mirror or confirm a previously reviewed match.
 	ReconcileSliceGitMirror(ctx context.Context, in *ReconcileSliceGitMirrorRequest, opts ...grpc.CallOption) (*ReconcileSliceGitMirrorResponse, error)
+	// SetSliceGitMirrorPaused pauses or resumes automatic mirroring without
+	// deleting the mirror configuration. Pausing clears inbox alerts; resuming
+	// queues an immediate sync.
+	SetSliceGitMirrorPaused(ctx context.Context, in *SetSliceGitMirrorPausedRequest, opts ...grpc.CallOption) (*SliceGitMirror, error)
+	// DismissSliceGitMirrorAlert hides the current mirror alert from the
+	// inbox until the mirror recovers, is retried, or fails with a different
+	// category.
+	DismissSliceGitMirrorAlert(ctx context.Context, in *DismissSliceGitMirrorAlertRequest, opts ...grpc.CallOption) (*SliceGitMirror, error)
 	// CreateTag names a native commit for this slice, for releases. Tags are
 	// immutable: creating an existing name again succeeds only for the same
 	// commit. Requires write access. The Git projection publishes each tag as
@@ -348,6 +358,24 @@ func (c *sliceServiceClient) ReconcileSliceGitMirror(ctx context.Context, in *Re
 	return out, nil
 }
 
+func (c *sliceServiceClient) SetSliceGitMirrorPaused(ctx context.Context, in *SetSliceGitMirrorPausedRequest, opts ...grpc.CallOption) (*SliceGitMirror, error) {
+	out := new(SliceGitMirror)
+	err := c.cc.Invoke(ctx, SliceService_SetSliceGitMirrorPaused_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sliceServiceClient) DismissSliceGitMirrorAlert(ctx context.Context, in *DismissSliceGitMirrorAlertRequest, opts ...grpc.CallOption) (*SliceGitMirror, error) {
+	out := new(SliceGitMirror)
+	err := c.cc.Invoke(ctx, SliceService_DismissSliceGitMirrorAlert_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *sliceServiceClient) CreateTag(ctx context.Context, in *CreateTagRequest, opts ...grpc.CallOption) (*Tag, error) {
 	out := new(Tag)
 	err := c.cc.Invoke(ctx, SliceService_CreateTag_FullMethodName, in, out, opts...)
@@ -466,6 +494,14 @@ type SliceServiceServer interface {
 	PushSliceGitMirror(context.Context, *PushSliceGitMirrorRequest) (*SliceGitMirror, error)
 	// Compare a diverged push mirror or confirm a previously reviewed match.
 	ReconcileSliceGitMirror(context.Context, *ReconcileSliceGitMirrorRequest) (*ReconcileSliceGitMirrorResponse, error)
+	// SetSliceGitMirrorPaused pauses or resumes automatic mirroring without
+	// deleting the mirror configuration. Pausing clears inbox alerts; resuming
+	// queues an immediate sync.
+	SetSliceGitMirrorPaused(context.Context, *SetSliceGitMirrorPausedRequest) (*SliceGitMirror, error)
+	// DismissSliceGitMirrorAlert hides the current mirror alert from the
+	// inbox until the mirror recovers, is retried, or fails with a different
+	// category.
+	DismissSliceGitMirrorAlert(context.Context, *DismissSliceGitMirrorAlertRequest) (*SliceGitMirror, error)
 	// CreateTag names a native commit for this slice, for releases. Tags are
 	// immutable: creating an existing name again succeeds only for the same
 	// commit. Requires write access. The Git projection publishes each tag as
@@ -557,6 +593,12 @@ func (UnimplementedSliceServiceServer) PushSliceGitMirror(context.Context, *Push
 }
 func (UnimplementedSliceServiceServer) ReconcileSliceGitMirror(context.Context, *ReconcileSliceGitMirrorRequest) (*ReconcileSliceGitMirrorResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ReconcileSliceGitMirror not implemented")
+}
+func (UnimplementedSliceServiceServer) SetSliceGitMirrorPaused(context.Context, *SetSliceGitMirrorPausedRequest) (*SliceGitMirror, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetSliceGitMirrorPaused not implemented")
+}
+func (UnimplementedSliceServiceServer) DismissSliceGitMirrorAlert(context.Context, *DismissSliceGitMirrorAlertRequest) (*SliceGitMirror, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DismissSliceGitMirrorAlert not implemented")
 }
 func (UnimplementedSliceServiceServer) CreateTag(context.Context, *CreateTagRequest) (*Tag, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CreateTag not implemented")
@@ -1002,6 +1044,42 @@ func _SliceService_ReconcileSliceGitMirror_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SliceService_SetSliceGitMirrorPaused_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetSliceGitMirrorPausedRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SliceServiceServer).SetSliceGitMirrorPaused(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SliceService_SetSliceGitMirrorPaused_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SliceServiceServer).SetSliceGitMirrorPaused(ctx, req.(*SetSliceGitMirrorPausedRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SliceService_DismissSliceGitMirrorAlert_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DismissSliceGitMirrorAlertRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SliceServiceServer).DismissSliceGitMirrorAlert(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SliceService_DismissSliceGitMirrorAlert_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SliceServiceServer).DismissSliceGitMirrorAlert(ctx, req.(*DismissSliceGitMirrorAlertRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _SliceService_CreateTag_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CreateTagRequest)
 	if err := dec(in); err != nil {
@@ -1208,6 +1286,14 @@ var SliceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReconcileSliceGitMirror",
 			Handler:    _SliceService_ReconcileSliceGitMirror_Handler,
+		},
+		{
+			MethodName: "SetSliceGitMirrorPaused",
+			Handler:    _SliceService_SetSliceGitMirrorPaused_Handler,
+		},
+		{
+			MethodName: "DismissSliceGitMirrorAlert",
+			Handler:    _SliceService_DismissSliceGitMirrorAlert_Handler,
 		},
 		{
 			MethodName: "CreateTag",

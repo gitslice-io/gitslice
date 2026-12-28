@@ -64,7 +64,7 @@ gs slice mirror rm acme/app
 - Owners and admins of the slice's account may see and change it, as for
   other slice settings.
 
-## Mirror alerts
+## Mirror alerts, pausing, and dismissal
 
 The bell, notifications page and home inbox show account owners and admins
 one action per failing push mirror. The slice code page links to the mirror
@@ -75,29 +75,53 @@ It omits remote URLs, credentials and Git error text. Only an explicit compariso
 contacts the remote from the inbox.
 
 The action comes from the current mirror row. It survives marking activity
-read and disappears when the mirror recovers or is removed. A changed failure
-category or recovery wakes the inbox without creating activity on each retry.
+read and disappears when the mirror recovers, is paused, is dismissed for the
+current failure category, or is removed. `SetSliceGitMirrorPaused` pauses or
+resumes automatic syncing (and clears alerts while paused) without deleting the
+mirror configuration. `DismissSliceGitMirrorAlert` hides the current failure
+category from inbox alerts until the mirror recovers, is retried manually, or
+fails with a different category; the underlying error remains visible in Slice
+Settings. A changed failure category or recovery wakes the inbox without
+creating activity on each retry.
 
 ## Reconciling a diverged push mirror
 
 An owner calls `ReconcileSliceGitMirror` without `apply` to compare the
-projected slice tree with the fetched branch tree. The branch must have
-advanced from the last successful push. The comparison reports both tips and
-the number of remote commits since that push. Only matching Git tree IDs
-produce a preview ID. For different trees, review the remote changes and
-land them in the slice before comparing again.
+projected slice tree with the fetched branch tree. The comparison classifies
+the branch into one of four states:
 
-Confirmation supplies `apply = true` and that preview ID. The server repeats
-the comparison against the configured destination and rechecks the slice and
-mirror settings. It appends a single empty commit with the reviewed remote
-tip as its only parent, the identical tree and a `Gitslice-Commit` trailer
-identifying the projected native commit. An explicit Git lease requires the
-branch to still point at the reviewed tip, including in the case of a rewind.
-Only that branch advances. Host protection rules still apply and CI may run.
+- `already_syncable`: the remote branch is no longer diverged and a normal
+  **Push now** can succeed directly.
+- `diverged`: the remote branch advanced beyond the last successful push.
+- `history_rewritten`: the last successful push is no longer an ancestor of the
+  remote tip (for example after a force-push, rebase, or branch recreation).
+- `no_prior_push`: the mirror has not pushed before and the remote branch
+  already contains commits.
 
-The ordinary exporter verifies the marker and advances the sync cursor.
-A retry after a lost response cannot append another marker to the same tip.
-Follow mirrors continue to use their normal import workflow.
+In all diverged states, the comparison still inspects both tips and compares
+the projected slice tree against the remote tree:
+
+- When `trees_match` is true, the response returns `preview_id`. Confirming
+  with `apply = true`, `mode = "marker"` (default), and that `preview_id`
+  appends a single empty commit with the reviewed remote tip as its sole parent,
+  the identical tree, and a `Gitslice-Commit` trailer identifying the projected
+  native commit.
+- When `trees_match` is false, `preview_id` is empty and the response returns a
+  domain-separated `overwrite_preview_id`. Owners can either land the remote
+  changes in Gitslice and compare again, or explicitly confirm
+  `apply = true`, `mode = "overwrite"`, and `preview_id = overwrite_preview_id`
+  to append a single fast-forward sync commit whose tree matches Gitslice and
+  whose sole parent is the reviewed remote tip (preserving remote history and
+  remaining compatible with branch rulesets that forbid force-pushes).
+
+Both apply modes repeat the comparison server-side, recheck slice and mirror
+settings, and push with an explicit `--force-with-lease` pinned to the reviewed
+remote tip. Only that branch advances. Host protection rules still apply and CI
+may run.
+
+The ordinary exporter verifies the commit and advances the sync cursor.
+A retry after a lost response cannot append another reconciliation commit to
+the same tip. Follow mirrors continue to use their normal import workflow.
 
 ## When it pushes
 

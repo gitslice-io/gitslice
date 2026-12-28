@@ -127,6 +127,7 @@ func (s *SliceService) notifySliceMirrorUpdated(ctx context.Context, slice *core
 
 func gitMirrorProto(mirror *storage.GitMirror, slice *corev1.Slice) *corev1.SliceGitMirror {
 	mode := mirror.EffectiveMode()
+	alertReason := gitmirror.PushAlertReason(mirror.LastError, mirror.Failures)
 	out := &corev1.SliceGitMirror{
 		Slice:                  &corev1.SliceRef{Account: slice.GetRef().GetAccount(), Slice: slice.GetRef().GetSlice()},
 		Url:                    mirror.URL,
@@ -148,6 +149,8 @@ func gitMirrorProto(mirror *storage.GitMirror, slice *corev1.Slice) *corev1.Slic
 		LastPushedNativeCommit: mirror.LastPushedNative,
 		LastError:              mirror.LastError,
 		Diverged:               !mirror.IsFollow() && strings.Contains(mirror.LastError, gitmirror.ErrDiverged.Error()),
+		Paused:                 mirror.Paused,
+		AlertDismissed:         !mirror.IsFollow() && alertReason != "" && mirror.AlertDismissedReason == alertReason,
 		Failures:               int32(mirror.Failures),
 		CreatedBy:              mirror.CreatedBy,
 		UpdatedAt:              formatTime(mirror.UpdatedAt),
@@ -352,10 +355,14 @@ func (s *SliceService) PushSliceGitMirror(ctx context.Context, req *corev1.PushS
 	if err != nil {
 		return nil, err
 	}
-	if _, err := runner.Mirrors.GetGitMirror(ctx, slice.GetId()); errors.Is(err, storage.ErrNotFound) {
+	existing, err := runner.Mirrors.GetGitMirror(ctx, slice.GetId())
+	if errors.Is(err, storage.ErrNotFound) {
 		return nil, status.Error(codes.NotFound, "this slice has no Git mirror")
 	} else if err != nil {
 		return nil, grpcError(err)
+	}
+	if existing.Paused {
+		return nil, status.Error(codes.FailedPrecondition, "this Git mirror is paused; resume it before syncing")
 	}
 	if err := runner.Mirrors.MarkGitMirrorsPending(ctx, []string{slice.GetId()}, true); err != nil {
 		return nil, grpcError(err)
@@ -368,6 +375,68 @@ func (s *SliceService) PushSliceGitMirror(ctx context.Context, req *corev1.PushS
 	mirror, err := runner.Mirrors.GetGitMirror(ctx, slice.GetId())
 	if err != nil {
 		return nil, grpcError(err)
+	}
+	out := gitMirrorProto(mirror, slice)
+	if csStore, ok := runner.Mirrors.(storage.GitMirrorChangesetStore); ok {
+		if tasks, listErr := csStore.ListChangesetMirrors(ctx, slice.GetId()); listErr == nil && len(tasks) > 0 {
+			out.ChangesetMirrors = gitMirrorChangesetStatusesProto(tasks, 10)
+		}
+	}
+	return out, nil
+}
+
+// SetSliceGitMirrorPaused pauses or resumes automatic mirroring without
+// removing the mirror configuration.
+func (s *SliceService) SetSliceGitMirrorPaused(ctx context.Context, req *corev1.SetSliceGitMirrorPausedRequest) (*corev1.SliceGitMirror, error) {
+	_, slice, runner, err := s.gitMirrorSlice(ctx, req.GetSlice(), false)
+	if err != nil {
+		return nil, err
+	}
+	mirror, err := runner.Mirrors.SetGitMirrorPaused(ctx, slice.GetId(), req.GetPaused())
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, status.Error(codes.NotFound, "this slice has no Git mirror")
+	}
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	if !req.GetPaused() {
+		if err := runner.Mirrors.ResetPendingChangesetMirrors(ctx, slice.GetId()); err != nil {
+			return nil, grpcError(err)
+		}
+		runner.Notify()
+	}
+	s.notifySliceMirrorUpdated(ctx, slice)
+	out := gitMirrorProto(mirror, slice)
+	if csStore, ok := runner.Mirrors.(storage.GitMirrorChangesetStore); ok {
+		if tasks, listErr := csStore.ListChangesetMirrors(ctx, slice.GetId()); listErr == nil && len(tasks) > 0 {
+			out.ChangesetMirrors = gitMirrorChangesetStatusesProto(tasks, 10)
+		}
+	}
+	return out, nil
+}
+
+// DismissSliceGitMirrorAlert hides the current mirror failure category from
+// inbox alerts until recovery, manual retry, or a different failure category.
+func (s *SliceService) DismissSliceGitMirrorAlert(ctx context.Context, req *corev1.DismissSliceGitMirrorAlertRequest) (*corev1.SliceGitMirror, error) {
+	_, slice, runner, err := s.gitMirrorSlice(ctx, req.GetSlice(), true)
+	if err != nil {
+		return nil, err
+	}
+	mirror, err := runner.Mirrors.GetGitMirror(ctx, slice.GetId())
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, status.Error(codes.NotFound, "this slice has no Git mirror")
+	}
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	if !mirror.IsFollow() {
+		if reason := gitmirror.PushAlertReason(mirror.LastError, mirror.Failures); reason != "" {
+			mirror, err = runner.Mirrors.DismissGitMirrorAlert(ctx, slice.GetId(), reason)
+			if err != nil {
+				return nil, grpcError(err)
+			}
+			s.notifySliceMirrorUpdated(ctx, slice)
+		}
 	}
 	out := gitMirrorProto(mirror, slice)
 	if csStore, ok := runner.Mirrors.(storage.GitMirrorChangesetStore); ok {

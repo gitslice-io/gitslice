@@ -8,6 +8,16 @@ import (
 	"gitslice.io/gitslice/server/storage"
 )
 
+const (
+	ReconcileModeMarker    = "marker"
+	ReconcileModeOverwrite = "overwrite"
+
+	ReconcileStateDiverged         = "diverged"
+	ReconcileStateHistoryRewritten = "history_rewritten"
+	ReconcileStateNoPriorPush      = "no_prior_push"
+	ReconcileStateAlreadySyncable  = "already_syncable"
+)
+
 // Reconciliation pins the configured destination and the last successful
 // export. Only an explicit request can populate PreviewID.
 type Reconciliation struct {
@@ -16,24 +26,41 @@ type Reconciliation struct {
 	LastPush    string
 	TokenSecret string // name only, so credential configuration changes invalidate a preview
 	PreviewID   string
+	Mode        string // "" / "marker" (default) or "overwrite"
 	BeforePush  func() error
 }
 
 var (
 	ErrReconcileBusy     = errors.New("a sync is in progress. Compare files again after it finishes")
 	ErrReconcileStale    = errors.New("the mirror or slice changed. Compare files again")
-	ErrReconcileUnsafe   = errors.New("reconciliation needs a diverged branch that still contains the last successful push")
-	ErrReconcileMismatch = errors.New("the files differ. Review and land the remote changes in Gitslice first")
+	ErrReconcileUnsafe   = errors.New("reconciliation is only available for push mirrors with slice history")
+	ErrReconcileMismatch = errors.New("the files differ. Review and land the remote changes in Gitslice first, or overwrite remote files to match Gitslice")
 	ErrReconcilePush     = errors.New("could not confirm the remote update. Check the branch and its protection rules before retrying")
 )
 
+// NormalizeReconcileMode normalizes and validates a reconciliation mode.
+func NormalizeReconcileMode(raw string) (string, error) {
+	switch raw {
+	case "", ReconcileModeMarker:
+		return ReconcileModeMarker, nil
+	case ReconcileModeOverwrite:
+		return ReconcileModeOverwrite, nil
+	default:
+		return "", errors.New("reconciliation mode must be marker or overwrite")
+	}
+}
+
 // Reconcile reuses the normal secret scope and outbound network policy.
 // It never changes a follow mirror or releases a background worker's lease.
-func (r *Runner) Reconcile(ctx context.Context, slice *corev1.Slice, m *storage.GitMirror, previewID string) (*corev1.ReconcileSliceGitMirrorResponse, error) {
+func (r *Runner) Reconcile(ctx context.Context, slice *corev1.Slice, m *storage.GitMirror, previewID, mode string) (*corev1.ReconcileSliceGitMirrorResponse, error) {
 	if m.LeaseUntil.After(r.now()) {
 		return nil, ErrReconcileBusy
 	}
-	if m.IsFollow() || m.LastPushedCommit == "" || r.ReconcilePush == nil {
+	if m.IsFollow() || r.ReconcilePush == nil {
+		return nil, ErrReconcileUnsafe
+	}
+	normalizedMode, err := NormalizeReconcileMode(mode)
+	if err != nil {
 		return nil, ErrReconcileUnsafe
 	}
 	target, err := r.buildTarget(ctx, slice, m)
@@ -46,7 +73,7 @@ func (r *Runner) Reconcile(ctx context.Context, slice *corev1.Slice, m *storage.
 	}
 	return r.ReconcilePush(ctx, Reconciliation{
 		Slice: slice, Target: target, LastPush: m.LastPushedCommit,
-		PreviewID: previewID, TokenSecret: m.TokenSecret,
+		PreviewID: previewID, Mode: normalizedMode, TokenSecret: m.TokenSecret,
 		BeforePush: func() error {
 			current, err := r.Mirrors.GetGitMirror(ctx, slice.GetId())
 			if err != nil {

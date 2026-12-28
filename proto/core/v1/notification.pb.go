@@ -325,7 +325,7 @@ type MirrorAlert struct {
 	Slice *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
 	// "diverged", "authentication" or "sync_failed". Never includes Git stderr.
 	Reason string `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
-	// Comparison requires a known previous push and a fresh server-side check.
+	// True when a fresh server-side comparison is available (push divergence).
 	CanCompare    bool `protobuf:"varint,3,opt,name=can_compare,json=canCompare,proto3" json:"can_compare,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

@@ -100,14 +100,17 @@ func (s *Service) ListNotifications(ctx context.Context, req *corev1.ListNotific
 			return nil, svckit.GRPCError(err)
 		}
 		for _, m := range mirrors {
+			if m.Paused {
+				continue
+			}
 			reason := gitmirror.PushAlertReason(m.LastError, m.Failures)
-			if reason == "" {
+			if reason == "" || m.AlertDismissedReason == reason {
 				continue
 			}
 			alerts = append(alerts, &corev1.MirrorAlert{
 				Slice:      &corev1.SliceRef{Account: m.Account, Slice: m.Slice},
 				Reason:     reason,
-				CanCompare: reason == "diverged" && m.LastPushedCommit != "",
+				CanCompare: reason == "diverged",
 			})
 		}
 	}

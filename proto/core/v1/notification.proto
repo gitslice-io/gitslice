@@ -69,7 +69,7 @@ message MirrorAlert {
   SliceRef slice = 1;
   // "diverged", "authentication" or "sync_failed". Never includes Git stderr.
   string reason = 2;
-  // Comparison requires a known previous push and a fresh server-side check.
+  // True when a fresh server-side comparison is available (push divergence).
   bool can_compare = 3;
 }
 

@@ -20,7 +20,8 @@ const gitMirrorColumns = `m.slice_id, accounts.slug, slices.slug, m.url, m.branc
 	m.mode, m.webhook_secret, m.poll_interval_seconds,
 	m.mirror_changesets, m.changeset_ref_prefix, m.open_pull_requests, m.pr_identity, m.require_user_identity, m.created_by,
 	m.created_at, m.updated_at, m.pending_seq, m.pushed_seq, m.next_attempt_at, m.lease_until, m.failures,
-	m.last_attempt_at, m.last_pushed_at, m.last_pushed_commit, m.last_pushed_native, coalesce(m.last_error, '')`
+	m.last_attempt_at, m.last_pushed_at, m.last_pushed_commit, m.last_pushed_native, coalesce(m.last_error, ''),
+	m.paused, coalesce(m.alert_dismissed_reason, ''), m.alert_dismissed_at`
 
 const gitMirrorFrom = ` from slice_git_mirrors m
 	join slices on slices.id = m.slice_id and slices.deleted_at is null
@@ -28,17 +29,18 @@ const gitMirrorFrom = ` from slice_git_mirrors m
 
 func scanGitMirror(row scanner) (*storage.GitMirror, error) {
 	var m storage.GitMirror
-	var lease, attempted, pushed sql.NullTime
+	var lease, attempted, pushed, dismissedAt sql.NullTime
 	if err := row.Scan(&m.SliceID, &m.Account, &m.Slice, &m.URL, &m.Branch, &m.Username, &m.TokenSecret,
 		&m.Mode, &m.WebhookSecret, &m.PollIntervalSeconds,
 		&m.MirrorChangesets, &m.ChangesetRefPrefix, &m.OpenPullRequests, &m.PRIdentity, &m.RequireUserIdentity, &m.CreatedBy,
 		&m.CreatedAt, &m.UpdatedAt, &m.PendingSeq, &m.PushedSeq, &m.NextAttemptAt, &lease, &m.Failures,
-		&attempted, &pushed, &m.LastPushedCommit, &m.LastPushedNative, &m.LastError); err != nil {
+		&attempted, &pushed, &m.LastPushedCommit, &m.LastPushedNative, &m.LastError,
+		&m.Paused, &m.AlertDismissedReason, &dismissedAt); err != nil {
 		return nil, err
 	}
 	m.Mode = m.EffectiveMode()
 	m.PRIdentity = m.EffectivePRIdentity()
-	m.LeaseUntil, m.LastAttemptAt, m.LastPushedAt = lease.Time, attempted.Time, pushed.Time
+	m.LeaseUntil, m.LastAttemptAt, m.LastPushedAt, m.AlertDismissedAt = lease.Time, attempted.Time, pushed.Time, dismissedAt.Time
 	return &m, nil
 }
 
@@ -107,7 +109,8 @@ func (s *GitMirrorStore) PutGitMirror(ctx context.Context, m storage.GitMirror) 
 				pr_identity = $12,
 				require_user_identity = $13,
 				created_by = $14, updated_at = now(),
-				pending_seq = pending_seq + 1, next_attempt_at = now(), lease_until = null, failures = 0, last_error = ''
+				pending_seq = pending_seq + 1, next_attempt_at = now(), lease_until = null, failures = 0, last_error = '',
+				alert_dismissed_reason = '', alert_dismissed_at = null
 			where slice_id = $1
 		`, m.SliceID, m.URL, m.Branch, m.Username, m.TokenSecret, mode, m.WebhookSecret, m.PollIntervalSeconds, m.MirrorChangesets, m.ChangesetRefPrefix, m.OpenPullRequests, prIdentity, m.RequireUserIdentity, m.CreatedBy, targetChanged, nextCommit, nextNative)
 		return err
@@ -137,7 +140,7 @@ func (s *GitMirrorStore) ListGitMirrors(ctx context.Context) ([]storage.GitMirro
 
 func (s *GitMirrorStore) ListFailedPushMirrors(ctx context.Context, subjectID string) ([]storage.GitMirror, error) {
 	return s.listMirrors(ctx, ` where slices.archived_at is null and m.mode = 'push'
-        and m.last_error <> '' and exists (
+        and m.paused = false and m.last_error <> '' and exists (
           select 1 from account_memberships am
           where am.account_id = accounts.id and am.subject_id = $1 and am.role in ('owner','admin')
         )`, subjectID)
@@ -169,7 +172,9 @@ func (s *GitMirrorStore) MarkGitMirrorsPending(ctx context.Context, sliceIDs []s
 	_, err := s.db.ExecContext(ctx, `
 		update slice_git_mirrors set pending_seq = pending_seq + 1,
 			next_attempt_at = case when $1 then now() else next_attempt_at end,
-			failures = case when $1 then 0 else failures end
+			failures = case when $1 then 0 else failures end,
+			alert_dismissed_reason = case when $1 then '' else alert_dismissed_reason end,
+			alert_dismissed_at = case when $1 then null else alert_dismissed_at end
 		where slice_id in (`+inSQL+`)
 	`, args...)
 	return err
@@ -185,7 +190,7 @@ func (s *GitMirrorStore) ClaimDueGitMirrors(ctx context.Context, limit int, leas
 		ids, err := querySlice(ctx, tx, scanString, `
 			select m.slice_id
 			from slice_git_mirrors m
-			where m.pending_seq > m.pushed_seq and m.next_attempt_at <= $2
+			where m.paused = false and m.pending_seq > m.pushed_seq and m.next_attempt_at <= $2
 				and (m.lease_until is null or m.lease_until < $2)
 				and exists (
 					select 1 from slices s
@@ -233,6 +238,7 @@ func (s *GitMirrorStore) FinishGitMirror(ctx context.Context, sliceID string, pu
 		_, err := s.db.ExecContext(ctx, `
 			update slice_git_mirrors set lease_until = null, last_attempt_at = $2,
 				pushed_seq = greatest(pushed_seq, $3), failures = 0, last_error = '', next_attempt_at = $2,
+				alert_dismissed_reason = '', alert_dismissed_at = null,
 				last_pushed_at = case when $4 <> '' then $2 else last_pushed_at end,
 				last_pushed_commit = case when $4 <> '' then $4 else last_pushed_commit end,
 				last_pushed_native = case when $4 <> '' then $5 else last_pushed_native end
@@ -255,6 +261,64 @@ func (s *GitMirrorStore) ReleaseGitMirrorLease(ctx context.Context, sliceID stri
 		where slice_id = $1
 	`, sliceID)
 	return err
+}
+
+func (s *GitMirrorStore) SetGitMirrorPaused(ctx context.Context, sliceID string, paused bool) (*storage.GitMirror, error) {
+	sliceID = strings.TrimSpace(sliceID)
+	var (
+		res sql.Result
+		err error
+	)
+	if paused {
+		res, err = s.db.ExecContext(ctx, `
+			update slice_git_mirrors
+			set paused = true, lease_until = null, updated_at = now()
+			where slice_id = $1
+		`, sliceID)
+	} else {
+		res, err = s.db.ExecContext(ctx, `
+			update slice_git_mirrors
+			set paused = false,
+				alert_dismissed_reason = '',
+				alert_dismissed_at = null,
+				pending_seq = pending_seq + 1,
+				next_attempt_at = now(),
+				failures = 0,
+				lease_until = null,
+				updated_at = now()
+			where slice_id = $1
+		`, sliceID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if affected, aErr := res.RowsAffected(); aErr == nil && affected == 0 {
+		return nil, storage.ErrNotFound
+	}
+	return s.GetGitMirror(ctx, sliceID)
+}
+
+func (s *GitMirrorStore) DismissGitMirrorAlert(ctx context.Context, sliceID, reason string) (*storage.GitMirror, error) {
+	sliceID = strings.TrimSpace(sliceID)
+	reason = strings.TrimSpace(reason)
+	var dismissedAt any
+	if reason != "" {
+		dismissedAt = time.Now().UTC()
+	}
+	res, err := s.db.ExecContext(ctx, `
+		update slice_git_mirrors
+		set alert_dismissed_reason = $2,
+			alert_dismissed_at = $3,
+			updated_at = now()
+		where slice_id = $1
+	`, sliceID, reason, dismissedAt)
+	if err != nil {
+		return nil, err
+	}
+	if affected, aErr := res.RowsAffected(); aErr == nil && affected == 0 {
+		return nil, storage.ErrNotFound
+	}
+	return s.GetGitMirror(ctx, sliceID)
 }
 
 func scanGitMirrorChangesetTask(row scanner) (*storage.GitMirrorChangesetTask, error) {
@@ -346,7 +410,7 @@ func (s *GitMirrorStore) ClaimDueChangesetMirrors(ctx context.Context, limit int
 					select 1
 					from slice_git_mirrors m
 					join slices s on s.id = m.slice_id
-					where m.slice_id = t.slice_id and s.deleted_at is null and s.archived_at is null
+					where m.slice_id = t.slice_id and m.paused = false and s.deleted_at is null and s.archived_at is null
 				)
 			order by t.next_attempt_at, t.slice_id, t.changeset_id
 			limit $1
