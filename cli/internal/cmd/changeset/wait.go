@@ -237,6 +237,7 @@ func RetrySubmitWhileChecksPending(
 }
 
 type watchedChangesetChecks struct {
+	changesetID   string
 	patchsetID    string
 	handle        string
 	required      map[string]bool
@@ -291,8 +292,12 @@ func (w *CheckProgressWatch) Poll(ctx context.Context, conn *grpc.ClientConn, cf
 	}
 	if !meta.loaded {
 		meta.loaded = true
+		meta.changesetID = changesetID
 		meta.handle = clibase.FirstNonEmpty(model.ShortChangesetID(changesetID), changesetID)
 		if cs, err := corev1.NewChangesetServiceClient(conn).GetChangeset(callCtx, &corev1.GetChangesetRequest{ChangesetId: changesetID}); err == nil && cs != nil {
+			if canonical := strings.TrimSpace(cs.GetId()); canonical != "" {
+				meta.changesetID = canonical
+			}
 			meta.patchsetID = cs.GetCurrentPatchsetId()
 			meta.handle = clibase.FirstNonEmpty(DisplayChangesetID(cs), meta.handle)
 			meta.ciApproval = cs.GetCiApprovalStatus()
@@ -319,8 +324,9 @@ func (w *CheckProgressWatch) Poll(ctx context.Context, conn *grpc.ClientConn, cf
 			fmt.Fprintln(w.out, hint)
 		}
 	}
+	queryChangesetID := clibase.FirstNonEmpty(meta.changesetID, changesetID)
 	res, err := corev1.NewCheckServiceClient(conn).ListCheckRuns(callCtx, &corev1.ListCheckRunsRequest{
-		ChangesetId: changesetID,
+		ChangesetId: queryChangesetID,
 		PatchsetId:  meta.patchsetID,
 	})
 	if err != nil {
@@ -597,10 +603,10 @@ func FormatCheckRunDuration(durationMs int64) string {
 	return fmt.Sprintf("%.1fs", d.Seconds())
 }
 
-// IsFailedCheckStatus reports whether status represents a failed/errored/canceled check run.
+// IsFailedCheckStatus reports whether status represents a failed/errored/canceled/timed_out check run.
 func IsFailedCheckStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "failed", "errored", "canceled":
+	case "failed", "errored", "canceled", "timed_out":
 		return true
 	default:
 		return false

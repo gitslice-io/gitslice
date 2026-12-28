@@ -58,6 +58,9 @@ func RunChangesetSubmit(app clibase.App, deps Deps, ctx context.Context, opts cl
 	if err != nil {
 		return err
 	}
+	if canonical := strings.TrimSpace(cs.GetId()); canonical != "" {
+		changesetID = canonical
+	}
 	changesetLabel := clibase.FirstNonEmpty(DisplayChangesetID(cs), changesetID)
 	expectedPatchsetID := cs.CurrentPatchsetId
 	if usingWorkspaceCurrent && state.CurrentPatchsetID != "" {

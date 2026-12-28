@@ -120,6 +120,14 @@ func TestEvaluateSubmitRequirementsChecks(t *testing.T) {
 		t.Fatalf("reason = %q, want failing check", reason)
 	}
 
+	// Failing later check must take precedence over an earlier missing/pending check.
+	reason = EvaluateSubmitRequirements(req, []Subject{alice}, nil, map[string]string{
+		"integration": CheckStatusFail,
+	})
+	if !strings.Contains(reason, `required check "integration" is failing`) {
+		t.Fatalf("reason = %q, want fast-fail on failing check before missing check", reason)
+	}
+
 	reason = EvaluateSubmitRequirements(req, []Subject{alice}, nil, map[string]string{
 		"unit":        CheckStatusPass,
 		"integration": CheckStatusPass,

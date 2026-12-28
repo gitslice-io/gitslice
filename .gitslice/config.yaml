@@ -111,6 +111,7 @@ services:
     env:
       POSTGRES_HOST_AUTH_METHOD: trust
     ready: "pg_isready -U postgres -h 127.0.0.1"
+    ready_timeout: "90s"
   mysql:
     image: mysql:8.0
     env:
@@ -192,7 +193,7 @@ automations:
     action:
       bash:
         services: [postgres]
-        run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./tests/cli'
+        run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 -timeout 18m ./tests/cli'
 
   e2e-rpc:
     description: "RPC end-to-end tests against PostgreSQL"

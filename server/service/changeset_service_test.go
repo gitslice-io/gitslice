@@ -76,6 +76,16 @@ func TestBundledCheckRunNonTerminalStatusRecordsErrored(t *testing.T) {
 	if len(runs.Runs) != 1 {
 		t.Fatalf("ListCheckRuns returned %d runs, want 1: %#v", len(runs.Runs), runs.Runs)
 	}
+	// Short changeset handle must also resolve cleanly in ListCheckRuns.
+	if shortID := strings.TrimPrefix(cs.Id, "cs_"); shortID != cs.Id && len(shortID) >= 10 {
+		shortRuns, err := handlers.Check.ListCheckRuns(ctx, &corev1.ListCheckRunsRequest{ChangesetId: shortID[:10], PatchsetId: patchset.Id})
+		if err != nil {
+			t.Fatalf("ListCheckRuns(short handle): %v", err)
+		}
+		if len(shortRuns.Runs) != 1 {
+			t.Fatalf("ListCheckRuns(short handle) returned %d runs, want 1", len(shortRuns.Runs))
+		}
+	}
 	if got := runs.Runs[0]; got.Status != "errored" || got.Summary != `invalid bundled check status "running"` {
 		t.Fatalf("bundled run = %#v, want errored invalid-status summary", got)
 	}

@@ -251,6 +251,10 @@ func EvaluateSubmitRequirementsWithCode(req *corev1.SubmitRequirements, excluded
 			}
 		}
 	}
+	// Fail fast: report any failing/non-passing required check before reporting
+	// pending/missing checks so callers waiting on checks surface failures
+	// immediately regardless of check ordering.
+	firstMissing := ""
 	for _, check := range req.RequiredChecks {
 		check = strings.TrimSpace(check)
 		if check == "" {
@@ -261,12 +265,17 @@ func EvaluateSubmitRequirementsWithCode(req *corev1.SubmitRequirements, excluded
 		case CheckStatusPass:
 			continue
 		case "":
-			return SubmitBlockCodeChecksMissing, fmt.Sprintf("required check %q has no result for current patchset", check)
+			if firstMissing == "" {
+				firstMissing = check
+			}
 		case CheckStatusFail:
 			return SubmitBlockCodeChecksMissing, fmt.Sprintf("required check %q is failing for current patchset", check)
 		default:
 			return SubmitBlockCodeChecksMissing, fmt.Sprintf("required check %q is not passing for current patchset", check)
 		}
+	}
+	if firstMissing != "" {
+		return SubmitBlockCodeChecksMissing, fmt.Sprintf("required check %q has no result for current patchset", firstMissing)
 	}
 	return SubmitBlockCodeNone, ""
 }

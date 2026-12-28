@@ -1738,3 +1738,75 @@ func TestLandQueuePendingChecksBackoffAndValidationAttempts(t *testing.T) {
 		}
 	})
 }
+
+func TestServiceBatchValidatorFailsFastOnLaterFailedCheck(t *testing.T) {
+	ctx := subjectCtx("user_alice")
+	mem, h := newSliceMemberHandlers(t)
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
+	commitSliceFile(t, ctx, h, mem, sliceRef, "/acme/payment/.gitslice/config.yaml", `version: 1
+checks:
+  build:
+    required: true
+    paths: ["**/*.go"]
+    run: "echo ok"
+  e2e-rpc:
+    required: true
+    paths: ["**/*.go"]
+    run: "echo ok"
+`)
+	refHead, err := mem.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mem.Changesets.Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		BaseCommitId:   refHead.CommitId,
+		Title:          "fail fast test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := mem.Changesets.AddPatchset(ctx, cs.Id, "", &corev1.Patchset{
+		BaseCommitId: refHead.CommitId,
+		Author:       "user_alice",
+		ChangedPaths: []string{"/acme/payment/app.go"},
+		FileEdits:    []*corev1.FileEdit{{Op: "update", Path: "/acme/payment/app.go", BlobId: "b1", ContentHash: "sha256:h1", Mode: 0o100644}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Earlier alphabetical check (payment/build) is still running while later check (payment/e2e-rpc) errored.
+	if _, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+		ChangesetID: cs.Id,
+		PatchsetID:  ps.Id,
+		CheckName:   "payment/build",
+		Status:      "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+		ChangesetID: cs.Id,
+		PatchsetID:  ps.Id,
+		CheckName:   "payment/e2e-rpc",
+		Status:      "errored",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	validator := &ServiceBatchValidator{Changesets: h.Changeset, Checks: h.Check}
+	res, err := validator.ValidateBatch(ctx, LandQueueKey{Account: "acme", Slice: "payment", TargetRef: storage.DefaultTargetRef}, []LandEntry{{
+		ChangesetID:               cs.Id,
+		ExpectedCurrentPatchsetID: ps.Id,
+		WaitForChecks:             true,
+		EditedPaths:               []string{"/acme/payment/app.go"},
+	}})
+	if err != nil {
+		t.Fatalf("ValidateBatch: %v", err)
+	}
+	if res.Passed || res.PendingChecks {
+		t.Fatalf("ValidateBatch = %+v, want immediate failure (PendingChecks=false)", res)
+	}
+	if !strings.Contains(res.FailureReason, `required check "payment/e2e-rpc" status is errored`) {
+		t.Fatalf("FailureReason = %q, want errored payment/e2e-rpc", res.FailureReason)
+	}
+}

@@ -373,7 +373,7 @@ func TestSubmitAndWaitHelpers(t *testing.T) {
 	if got := FormatCheckRunDuration(2500); got != "2.5s" {
 		t.Fatalf("FormatCheckRunDuration(2500) = %q", got)
 	}
-	if !IsFailedCheckStatus("FAILED") || IsFailedCheckStatus("passed") {
+	if !IsFailedCheckStatus("FAILED") || !IsFailedCheckStatus("errored") || !IsFailedCheckStatus("timed_out") || IsFailedCheckStatus("passed") {
 		t.Fatal("unexpected IsFailedCheckStatus result")
 	}
 

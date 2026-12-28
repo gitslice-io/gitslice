@@ -161,6 +161,7 @@ func (t *FlakeRetryTracker) Count(changesetID, patchsetID, checkName string) int
 
 var (
 	externalCIStartTimeoutRe = regexp.MustCompile(`(?i)timed out after [0-9a-z.\s]+ waiting for required .*checks? to start`)
+	serviceNotReadyRe        = regexp.MustCompile(`(?i)\bservice\s+[a-z0-9._-]+(?:\s+\([^)]+\))?\s+was not ready after\b`)
 
 	// Regex markers for deterministic failures across Go, pytest, jest/vitest,
 	// TypeScript (tsc), and Rust (rustc/cargo).
@@ -244,6 +245,9 @@ var (
 		{needle: "failed to create container", reason: "failed to create container"},
 		{needle: "oci runtime create failed", reason: "OCI runtime container create failure"},
 		{needle: "oci runtime start failed", reason: "OCI runtime container start failure"},
+		{needle: "oci runtime exec failed", reason: "OCI runtime exec failure"},
+		{needle: "oci runtime error", reason: "OCI runtime error"},
+		{needle: "error executing setns process", reason: "OCI container namespace setup failure"},
 		{needle: "failed to pull image", reason: "container image pull failure"},
 		{needle: "error pulling image", reason: "container image pull failure"},
 		{needle: "imagepullbackoff", reason: "container image pull backoff"},
@@ -337,6 +341,19 @@ func ClassifyCheckFailure(status string, _ int32, summary, logTail string) Flake
 		return FlakeClassification{}
 	}
 	combinedLower := strings.ToLower(combined)
+	summaryLower := strings.ToLower(summary)
+
+	// Unambiguous GitHub Actions hosted-runner acquisition failure (summary only,
+	// checked before generic "<N> failed" regex because the wrapper summary includes
+	// "(1/5 failed: ...)").
+	if strings.Contains(summaryLower, "the job was not acquired by runner of type hosted") {
+		return FlakeClassification{
+			IsTransient: true,
+			Category:    FlakeCategoryRunnerLost,
+			Reason:      "GitHub hosted runner acquisition failed",
+			MatchedRule: "github_hosted_runner_not_acquired",
+		}
+	}
 
 	// Deterministic build/test/auth/config failures ALWAYS fail fast across
 	// Go, pytest, jest/vitest, tsc, rustc, and config errors.
@@ -384,6 +401,14 @@ func ClassifyCheckFailure(status string, _ int32, summary, logTail string) Flake
 				Reason:      p.reason,
 				MatchedRule: p.needle,
 			}
+		}
+	}
+	if serviceNotReadyRe.MatchString(infraScope) {
+		return FlakeClassification{
+			IsTransient: true,
+			Category:    FlakeCategoryContainerStartup,
+			Reason:      "service container readiness probe timed out",
+			MatchedRule: "service_not_ready_regex",
 		}
 	}
 	for _, p := range containerStartupPatterns {

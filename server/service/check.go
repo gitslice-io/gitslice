@@ -223,10 +223,15 @@ func (s *CheckService) ListCheckRuns(ctx context.Context, req *corev1.ListCheckR
 		return nil, status.Error(codes.InvalidArgument, "changeset_id or patchset_id is required")
 	}
 	if req.ChangesetId != "" {
-		if _, err := s.authorizedChangeset(ctx, subjectID, req.ChangesetId, authz.ActionRead); err != nil {
+		cs, err := s.authorizedChangeset(ctx, subjectID, req.ChangesetId, authz.ActionRead)
+		if err != nil {
 			return nil, err
 		}
-		runs, err := s.Checks.ListCheckRuns(ctx, req.ChangesetId, req.PatchsetId)
+		resolvedID := req.ChangesetId
+		if cs != nil && strings.TrimSpace(cs.GetId()) != "" {
+			resolvedID = cs.GetId()
+		}
+		runs, err := s.Checks.ListCheckRuns(ctx, resolvedID, req.PatchsetId)
 		if err != nil {
 			return nil, grpcError(err)
 		}

@@ -112,6 +112,10 @@ func (v *ServiceBatchValidator) ValidateBatch(ctx context.Context, key LandQueue
 			names = append(names, name)
 		}
 		sort.Strings(names)
+		// Fail fast: report any terminal failed/errored required check before
+		// returning a pending/not-started check so land queue entries do not
+		// wait behind earlier alphabetical checks once another check has failed.
+		var firstPending *BatchValidationResult
 		for _, name := range names {
 			if extra.CheckStatuses[name] == storage.CheckStatusPass {
 				continue
@@ -119,26 +123,35 @@ func (v *ServiceBatchValidator) ValidateBatch(ctx context.Context, key LandQueue
 			run := latest[name]
 			if run == nil {
 				if entry.WaitForChecks {
-					return BatchValidationResult{
-						Passed:            false,
-						PendingChecks:     true,
-						FailedChangesetID: entry.ChangesetID,
-						FailureReason:     fmt.Sprintf("waiting for required check %q to start", name),
-					}, nil
+					if firstPending == nil {
+						firstPending = &BatchValidationResult{
+							Passed:            false,
+							PendingChecks:     true,
+							FailedChangesetID: entry.ChangesetID,
+							FailureReason:     fmt.Sprintf("waiting for required check %q to start", name),
+						}
+					}
+					continue
 				}
 				return fail(entry, false, "required check %q has no result", name)
 			}
 			if run.GetStatus() != "passed" {
 				if entry.WaitForChecks && isPendingCheckStatus(run.GetStatus()) {
-					return BatchValidationResult{
-						Passed:            false,
-						PendingChecks:     true,
-						FailedChangesetID: entry.ChangesetID,
-						FailureReason:     fmt.Sprintf("waiting for required check %q (%s)", name, run.GetStatus()),
-					}, nil
+					if firstPending == nil {
+						firstPending = &BatchValidationResult{
+							Passed:            false,
+							PendingChecks:     true,
+							FailedChangesetID: entry.ChangesetID,
+							FailureReason:     fmt.Sprintf("waiting for required check %q (%s)", name, run.GetStatus()),
+						}
+					}
+					continue
 				}
 				return fail(entry, false, "required check %q status is %s", name, run.GetStatus())
 			}
+		}
+		if firstPending != nil {
+			return *firstPending, nil
 		}
 	}
 	if v.TipValidator != nil {
