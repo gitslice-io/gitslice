@@ -219,7 +219,14 @@ func (p *SliceManifestProjector) ProjectSliceManifestAtTree(ctx context.Context,
 			return valErr
 		}
 		if ensurer, ok := p.Repository.(storage.RefDirectoryEnsurer); ok {
-			_, _ = ensurer.EnsureDirectoriesOnRef(guardedCtx, targetRef, actor, def.IncludedPaths, "Create directories for slice "+account+":"+slug)
+			if _, ensureErr := ensurer.EnsureDirectoriesOnRef(guardedCtx, targetRef, actor, def.IncludedPaths, "Create directories for slice "+account+":"+slug); ensureErr != nil {
+				if errors.Is(ensureErr, storage.ErrAccountRefChanged) {
+					return nil
+				}
+				if errors.Is(ensureErr, storage.ErrGlobalRefFrozen) {
+					return ensureErr
+				}
+			}
 		}
 		created, createErr := p.Slices.CreateDefinition(guardedCtx, actor, ref, def)
 		if errors.Is(createErr, storage.ErrAccountRefChanged) {

@@ -20,9 +20,12 @@ func (s *ChangesetStore) CreateStack(ctx context.Context, subjectID string, req 
 	if sliceID == "" {
 		return nil, storage.ErrNotFound
 	}
-	targetRef := req.TargetRef
+	targetRef := strings.TrimSpace(req.TargetRef)
 	if targetRef == "" {
 		targetRef = storage.DefaultTargetRef
+	}
+	if err := s.b.checkGlobalRefFreezeLocked("create_stack", targetRef); err != nil {
+		return nil, err
 	}
 	baseCommitID := req.BaseCommitId
 	if baseCommitID == "" {

@@ -34,6 +34,8 @@ func GRPCError(err error) error {
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, storage.ErrAlreadyExists):
 		return status.Error(codes.AlreadyExists, err.Error())
+	case errors.Is(err, storage.ErrGlobalRefFrozen):
+		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, storage.ErrConflict):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, storage.ErrInvalid):

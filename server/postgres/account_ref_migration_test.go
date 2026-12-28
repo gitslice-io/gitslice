@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -361,6 +362,27 @@ func TestAccountRefMigrationRebuildAfterGlobalRetirement(t *testing.T) {
 	}
 	if report, err := store.VerifyAccountRef(ctx, "migalpha", objectStore); err != nil || !report.OK() {
 		t.Fatalf("VerifyAccountRef(post-retirement): report=%+v err=%v", report, err)
+	}
+
+	// 6. While unmigrated accounts (migbeta + fixture acme) still reference the
+	// deleted refs/global/main, Migrate() must fail closed with an integrity error.
+	if err := store.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "bootstrap integrity error") {
+		t.Fatalf("Migrate() with legacy accounts and missing global ref = %v, want bootstrap integrity error", err)
+	}
+	// Once every account points to its canonical per-account ref, re-running
+	// Migrate() must succeed and MUST NOT resurrect refs/global/main.
+	if _, err := store.db.ExecContext(ctx, `
+		update accounts
+		set default_target_ref = concat('refs/accounts/', slug, '/main')
+		where default_target_ref = $1
+	`, DefaultTargetRef); err != nil {
+		t.Fatalf("point remaining accounts to canonical per-account refs: %v", err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate() after full global retirement: %v", err)
+	}
+	if _, err := store.Repository().GetRef(ctx, DefaultTargetRef); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetRef(global) after post-retirement Migrate() = %v, want ErrNotFound", err)
 	}
 }
 

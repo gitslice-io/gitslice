@@ -14,14 +14,20 @@ import (
 
 // LandQueueStore persists speculative land queue entries in PostgreSQL or MySQL/TiDB.
 type LandQueueStore struct {
-	db       *sql.DB
-	readPool *sql.DB
+	db           *sql.DB
+	readPool     *sql.DB
+	globalFreeze *globalRefFreezeState
 }
 
 var _ storage.LandQueueStore = (*LandQueueStore)(nil)
 
 func (b *backendAdapter) LandQueue() storage.LandQueueStore {
 	return b.DB.LandQueue()
+}
+
+// GlobalRefFrozen reports whether writes to physical refs/global/main are frozen.
+func (s *LandQueueStore) GlobalRefFrozen() bool {
+	return s != nil && s.globalFreeze.isEnabled()
 }
 
 func (s *LandQueueStore) readDB() *sql.DB {
@@ -161,6 +167,9 @@ func (s *LandQueueStore) UpsertLandQueueEntry(ctx context.Context, entry storage
 	}
 	if storage.IsTerminalLandQueueState(entry.State) {
 		_, err := s.db.ExecContext(ctx, query, args...)
+		return err
+	}
+	if err := s.globalFreeze.check("upsert_land_queue_entry", entry.TargetRef, entry.Account, entry.ID); err != nil {
 		return err
 	}
 	return execInTx(ctx, s.db, func(tx *sql.Tx) error {

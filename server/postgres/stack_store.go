@@ -17,9 +17,9 @@ func (s *ChangesetStore) CreateStack(ctx context.Context, subjectID string, req 
 	if req.AuthoringSlice == nil {
 		return nil, fmt.Errorf("authoring slice is required")
 	}
-	targetRef := req.TargetRef
-	if targetRef == "" {
-		targetRef = DefaultTargetRef
+	targetRef := normalizeTargetRef(req.TargetRef)
+	if err := s.globalFreeze.check("create_stack", targetRef, req.AuthoringSlice.Account, ""); err != nil {
+		return nil, err
 	}
 	baseCommitID := req.BaseCommitId
 	if baseCommitID == "" {
@@ -188,6 +188,9 @@ func (s *ChangesetStore) SetStackBaseCommit(ctx context.Context, stackID, baseCo
 		} else if err != nil {
 			return err
 		}
+		if err := s.globalFreeze.check("set_stack_base_commit", targetRef, guardAccount, stackID); err != nil {
+			return err
+		}
 		if accountExists && normalizeTargetRef(targetRef) != authoritativeRef {
 			return fmt.Errorf("%w: stack %s targets %s, account %q uses %s", storage.ErrAccountRefChanged, stackID, targetRef, guardAccount, authoritativeRef)
 		}
@@ -229,6 +232,11 @@ func (s *ChangesetStore) SetStackStatus(ctx context.Context, stackID, stackStatu
 		} else if err != nil {
 			return err
 		}
+		if stackStatus != "closed" {
+			if err := s.globalFreeze.check("set_stack_status", targetRef, guardAccount, stackID); err != nil {
+				return err
+			}
+		}
 		if accountExists && normalizeTargetRef(targetRef) != authoritativeRef {
 			return fmt.Errorf("%w: stack %s targets %s, account %q uses %s", storage.ErrAccountRefChanged, stackID, targetRef, guardAccount, authoritativeRef)
 		}
@@ -266,6 +274,9 @@ func (s *ChangesetStore) MoveStackEntry(ctx context.Context, req *corev1.MoveSta
 		if err := tx.QueryRowContext(ctx, `select target_ref from changeset_stacks where id = $1 for update`, req.StackId).Scan(&targetRef); errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		} else if err != nil {
+			return err
+		}
+		if err := s.globalFreeze.check("move_stack_entry", targetRef, guardAccount, req.StackId); err != nil {
 			return err
 		}
 		if accountExists && normalizeTargetRef(targetRef) != authoritativeRef {
@@ -370,6 +381,14 @@ func (s *ChangesetStore) ReparentStackEntry(ctx context.Context, req *corev1.Rep
 			var err error
 			sourceMeta, err = lockStack(sourceStackID)
 			if err != nil {
+				return "", err
+			}
+		}
+		if err := s.globalFreeze.check("reparent_stack_entry", sourceMeta.TargetRef, guardAccount, sourceMeta.ID); err != nil {
+			return "", err
+		}
+		if crossStackHint {
+			if err := s.globalFreeze.check("reparent_stack_entry", targetMeta.TargetRef, guardAccount, targetMeta.ID); err != nil {
 				return "", err
 			}
 		}
@@ -672,6 +691,9 @@ func (s *ChangesetStore) DetachStackEntry(ctx context.Context, subjectID string,
 			return "", ErrNotFound
 		}
 		if err != nil {
+			return "", err
+		}
+		if err := s.globalFreeze.check("detach_stack_entry", source.TargetRef, source.Account, source.ID); err != nil {
 			return "", err
 		}
 		if accountExists && normalizeTargetRef(source.TargetRef) != authoritativeRef {

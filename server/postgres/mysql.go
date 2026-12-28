@@ -81,6 +81,7 @@ func OpenMySQLBackendWithOptions(ctx context.Context, databaseURL string, opts s
 		ReadDatabaseURL:  opts.ReadDatabaseURL,
 		ReadMaxOpenConns: opts.ReadMaxOpenConns,
 		PerAccountRefs:   opts.PerAccountRefs,
+		FreezeGlobalRef:  opts.FreezeGlobalRef,
 	})
 	if err != nil {
 		return nil, err
@@ -100,6 +101,7 @@ func OpenTiDBBackendWithOptions(ctx context.Context, databaseURL string, opts st
 		ReadDatabaseURL:  opts.ReadDatabaseURL,
 		ReadMaxOpenConns: opts.ReadMaxOpenConns,
 		PerAccountRefs:   opts.PerAccountRefs,
+		FreezeGlobalRef:  opts.FreezeGlobalRef,
 	})
 	if err != nil {
 		return nil, err

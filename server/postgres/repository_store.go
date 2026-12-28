@@ -16,11 +16,12 @@ import (
 )
 
 type RepositoryStore struct {
-	db       *sql.DB
-	readPool *sql.DB
-	trees    *treestore.Store
-	vfs      *vfs.FS
-	leases   storage.LeaseCoordinator
+	db           *sql.DB
+	readPool     *sql.DB
+	trees        *treestore.Store
+	vfs          *vfs.FS
+	leases       storage.LeaseCoordinator
+	globalFreeze *globalRefFreezeState
 }
 
 // SetLeaseCoordinator overrides the LeaseCoordinator used by direct ref writers

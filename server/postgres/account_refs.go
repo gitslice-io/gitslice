@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -353,15 +354,32 @@ func populateForkedAccountEntitiesTx(
 	return backfillCurrentEntitiesFromTreeTx(ctx, tx, trees, d, targetRef, commitID, accountRootTreeID, committedAt)
 }
 
+// initialAccountTargetRef derives the initial accounts.default_target_ref
+// value for a newly created account from its canonical slug and the
+// PerAccountRefs setting.
+func initialAccountTargetRef(accountSlug string, perAccountRefs bool) (string, error) {
+	if !perAccountRefs {
+		return DefaultTargetRef, nil
+	}
+	slug, err := storage.NormalizeSlug(accountSlug, "account")
+	if err != nil {
+		return "", err
+	}
+	return storage.AccountMainRef(slug), nil
+}
+
 // initPerAccountRefTx initializes refs/accounts/<slug>/main and sets
 // accounts.default_target_ref atomically during account provisioning when
 // PerAccountRefs is enabled, avoiding any lock on refs/global/main.
+// When newlyCreatedAccount is true, a pre-existing refs/accounts/<slug>/main
+// row is treated as an orphaned/inconsistent ref and rejected fail-closed.
 func initPerAccountRefTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	d sqldb.Dialect,
 	accountID, accountSlug, subjectID string,
 	trees *treestore.Store,
+	newlyCreatedAccount bool,
 ) error {
 	d = dialectOrDefault(d)
 	slug, err := storage.NormalizeSlug(accountSlug, "account")
@@ -386,10 +404,23 @@ func initPerAccountRefTx(
 		from refs
 		where name = $1
 	`, targetRef).Scan(&existingCommitID)
-	if err == nil && existingCommitID != "" {
+	if err == nil {
+		if newlyCreatedAccount {
+			return fmt.Errorf("%w: unexpected pre-existing ref %s for newly created account %q", ErrConflict, targetRef, slug)
+		}
+		if existingCommitID == "" {
+			return fmt.Errorf("%w: existing ref %s for account %q has empty commit_id", ErrConflict, targetRef, slug)
+		}
+		var commitExists bool
+		if err := tx.QueryRowContext(ctx, `select exists(select 1 from commits where id = $1)`, existingCommitID).Scan(&commitExists); err != nil {
+			return err
+		}
+		if !commitExists {
+			return fmt.Errorf("%w: existing ref %s for account %q points to missing commit %s", ErrConflict, targetRef, slug, existingCommitID)
+		}
 		return nil
 	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 
@@ -451,8 +482,16 @@ func initPerAccountRefTx(
 		[]string{"name"},
 		1,
 	)
-	if _, err := tx.ExecContext(ctx, refSQL, targetRef, commitID, 1, now, author); err != nil {
+	res, err := tx.ExecContext(ctx, refSQL, targetRef, commitID, 1, now, author)
+	if err != nil {
 		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return fmt.Errorf("%w: ref %s already exists during account provisioning", ErrConflict, targetRef)
 	}
 	if len(changedPaths) > 0 {
 		if err := insertCommitChangedPathsTx(ctx, tx, d, targetRef, commitID, changedPaths, now); err != nil {

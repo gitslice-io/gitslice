@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -177,6 +178,35 @@ func (q *LandQueue) Recover(ctx context.Context) (int, error) {
 	}
 	defer releaseProbes()
 
+	globalRefFrozen := false
+	if checker, ok := q.cfg.Store.(interface{ GlobalRefFrozen() bool }); ok {
+		globalRefFrozen = checker.GlobalRefFrozen()
+	}
+	quarantineEntry := func(le LandEntry, reason string) {
+		now := time.Now().UTC()
+		le.State = LandStateErrored
+		le.BatchID = ""
+		le.FailureReason = reason
+		le.LastError = reason
+		le.UpdatedAt = now
+		le.CompletedAt = &now
+		if perr := q.cfg.Store.UpsertLandQueueEntry(ctx, toStorageLandQueueEntry(le)); perr != nil {
+			slog.Warn("land queue: failed to quarantine stale global entry",
+				"entry_id", le.ID,
+				"changeset_id", le.ChangesetID,
+				"target_ref", le.Key.TargetRef,
+				"error", perr,
+			)
+			return
+		}
+		slog.Warn("land queue: quarantined stale entry targeting frozen global ref",
+			"entry_id", le.ID,
+			"changeset_id", le.ChangesetID,
+			"account", le.Key.Account,
+			"target_ref", le.Key.TargetRef,
+		)
+	}
+
 	var (
 		recovered int
 		wakeLanes = make(map[LandQueueKey]*landLane)
@@ -190,6 +220,10 @@ func (q *LandQueue) Recover(ctx context.Context) (int, error) {
 			continue
 		}
 		if probeSkipped[le.Key] {
+			continue
+		}
+		if globalRefFrozen && (strings.TrimSpace(le.Key.TargetRef) == "" || strings.TrimSpace(le.Key.TargetRef) == storage.DefaultTargetRef) {
+			quarantineEntry(le, storage.ErrGlobalRefFrozen.Error())
 			continue
 		}
 
@@ -225,6 +259,10 @@ func (q *LandQueue) Recover(ctx context.Context) (int, error) {
 			le.BatchID = ""
 			le.UpdatedAt = time.Now().UTC()
 			if err := q.cfg.Store.UpsertLandQueueEntry(ctx, toStorageLandQueueEntry(le)); err != nil {
+				if errors.Is(err, storage.ErrGlobalRefFrozen) || errors.Is(err, storage.ErrAccountRefChanged) {
+					quarantineEntry(le, err.Error())
+					continue
+				}
 				return recovered, err
 			}
 		}

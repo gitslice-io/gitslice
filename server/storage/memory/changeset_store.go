@@ -23,9 +23,12 @@ func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *core
 	if sliceID == "" {
 		return nil, storage.ErrNotFound
 	}
-	targetRef := req.TargetRef
+	targetRef := strings.TrimSpace(req.TargetRef)
 	if targetRef == "" {
 		targetRef = storage.DefaultTargetRef
+	}
+	if err := s.b.checkGlobalRefFreezeLocked("create_changeset", targetRef); err != nil {
+		return nil, err
 	}
 	baseCommitID := req.BaseCommitId
 	if baseCommitID == "" {
@@ -194,6 +197,9 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 	cs := s.b.changesets[changesetID]
 	if cs == nil {
 		return nil, storage.ErrNotFound
+	}
+	if err := s.b.checkGlobalRefFreezeLocked("add_patchset", cs.TargetRef); err != nil {
+		return nil, err
 	}
 	if cs.Status != "draft" {
 		return nil, storage.ErrConflict
@@ -451,6 +457,9 @@ func (s *ChangesetStore) UpdateInfo(ctx context.Context, changesetID string, tit
 	cs := s.b.changesets[changesetID]
 	if cs == nil {
 		return nil, storage.ErrNotFound
+	}
+	if err := s.b.checkGlobalRefFreezeLocked("update_changeset_info", cs.TargetRef); err != nil {
+		return nil, err
 	}
 	if cs.Status != "draft" {
 		return nil, fmt.Errorf("%w: a changeset's title and description can be changed while it is open; this one is %s", storage.ErrConflict, cs.Status)

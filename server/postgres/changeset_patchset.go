@@ -22,15 +22,19 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 	var preCurrentPatchsetID sql.NullString
 	var preStatus string
 	var preAccount string
+	var preTargetRef string
 	err := s.db.QueryRowContext(ctx, `
-			select current_patchset_id, status, authoring_account
+			select current_patchset_id, status, authoring_account, target_ref
 			from changesets
 			where id = $1
-		`, changesetID).Scan(&preCurrentPatchsetID, &preStatus, &preAccount)
+		`, changesetID).Scan(&preCurrentPatchsetID, &preStatus, &preAccount, &preTargetRef)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := s.globalFreeze.check("add_patchset", preTargetRef, preAccount, changesetID); err != nil {
 		return nil, err
 	}
 	if preStatus != "draft" {
@@ -134,6 +138,9 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 			return nil, ErrNotFound
 		}
 		if err != nil {
+			return nil, err
+		}
+		if err := s.globalFreeze.check("add_patchset", targetRef, preAccount, changesetID); err != nil {
 			return nil, err
 		}
 		if accountExists && normalizeTargetRef(targetRef) != authoritativeRef {

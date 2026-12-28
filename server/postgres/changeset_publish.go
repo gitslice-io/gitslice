@@ -126,6 +126,9 @@ func (s *ChangesetStore) publishPendingForRef(ctx context.Context, targetRef str
 	defer func() {
 		storage.RecordPublishBatch(published, err)
 	}()
+	if err := s.globalFreeze.checkExplicit("publish_pending_for_ref", targetRef, "", ""); err != nil {
+		return 0, err
+	}
 	if s.trees == nil {
 		return 0, fmt.Errorf("tree store is not configured")
 	}
@@ -168,15 +171,32 @@ func (s *ChangesetStore) ListPendingPublishRefs(ctx context.Context, limit int) 
 		limit = 64
 	}
 	staleBefore := time.Now().UTC().Add(-pendingPublishClaimTimeout)
-	rows, err := s.pubDB().QueryContext(ctx, `
-		select target_ref
-		from pending_publish
-		where status = 'pending'
-		   or (status = 'publishing' and updated_at < $1)
-		group by target_ref
-		order by min(sequence)
-		limit $2
-	`, staleBefore, limit)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if s.globalFreeze.isEnabled() {
+		rows, err = s.pubDB().QueryContext(ctx, `
+			select target_ref
+			from pending_publish
+			where (status = 'pending'
+			   or (status = 'publishing' and updated_at < $1))
+			  and target_ref <> $2
+			group by target_ref
+			order by min(sequence)
+			limit $3
+		`, staleBefore, DefaultTargetRef, limit)
+	} else {
+		rows, err = s.pubDB().QueryContext(ctx, `
+			select target_ref
+			from pending_publish
+			where status = 'pending'
+			   or (status = 'publishing' and updated_at < $1)
+			group by target_ref
+			order by min(sequence)
+			limit $2
+		`, staleBefore, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -229,6 +249,9 @@ func (s *ChangesetStore) reapStalePendingPublishClaimsForRef(ctx context.Context
 	now := time.Now().UTC()
 	staleBefore := now.Add(-pendingPublishClaimTimeout)
 	if targetRef != "" {
+		if err := s.globalFreeze.checkExplicit("reap_pending_publish", targetRef, "", ""); err != nil {
+			return err
+		}
 		_, err := s.pubDB().ExecContext(ctx, `
 			update pending_publish
 			set status = 'pending', claim_token = null, updated_at = $1
@@ -236,6 +259,16 @@ func (s *ChangesetStore) reapStalePendingPublishClaimsForRef(ctx context.Context
 			  and status = 'publishing'
 			  and updated_at < $3
 		`, now, targetRef, staleBefore)
+		return err
+	}
+	if s.globalFreeze.isEnabled() {
+		_, err := s.pubDB().ExecContext(ctx, `
+			update pending_publish
+			set status = 'pending', claim_token = null, updated_at = $1
+			where status = 'publishing'
+			  and updated_at < $2
+			  and target_ref <> $3
+		`, now, staleBefore, DefaultTargetRef)
 		return err
 	}
 	_, err := s.pubDB().ExecContext(ctx, `
@@ -252,6 +285,9 @@ func (s *ChangesetStore) claimPendingPublishBatch(ctx context.Context, limit int
 }
 
 func (s *ChangesetStore) claimPendingPublishBatchForRef(ctx context.Context, requestedRef string, limit int) (*pendingPublishClaim, error) {
+	if err := s.globalFreeze.checkExplicit("claim_pending_publish", requestedRef, "", ""); err != nil {
+		return nil, err
+	}
 	tx, err := s.pubDB().BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -267,6 +303,16 @@ func (s *ChangesetStore) claimPendingPublishBatchForRef(ctx context.Context, req
 			limit $2
 			for update skip locked
 		`, requestedRef, limit)
+	} else if s.globalFreeze.isEnabled() {
+		rows, err = tx.QueryContext(ctx, `
+			select id, changeset_id, patchset_id, target_ref, created_at
+			from pending_publish
+			where status = 'pending'
+			  and target_ref <> $1
+			order by sequence
+			limit $2
+			for update skip locked
+		`, DefaultTargetRef, limit)
 	} else {
 		rows, err = tx.QueryContext(ctx, `
 			select id, changeset_id, patchset_id, target_ref, created_at
@@ -303,6 +349,9 @@ func (s *ChangesetStore) claimPendingPublishBatchForRef(ctx context.Context, req
 		return &pendingPublishClaim{}, nil
 	}
 	targetRef := pending[0].TargetRef
+	if err := s.globalFreeze.check("claim_pending_publish", targetRef, "", pending[0].ChangesetID); err != nil {
+		return nil, err
+	}
 	batch := make([]pendingPublishRow, 0, len(pending))
 	for _, row := range pending {
 		if row.TargetRef == targetRef {
@@ -734,6 +783,15 @@ func isDeterministicPublishTreeError(err error) bool {
 }
 
 func (s *ChangesetStore) finalizePendingPublishBatch(ctx context.Context, claim *pendingPublishClaim, build *pendingPublishBuild) (bool, error) {
+	firstChangesetID := ""
+	if claim != nil && len(claim.Rows) > 0 {
+		firstChangesetID = claim.Rows[0].ChangesetID
+	}
+	if claim != nil {
+		if err := s.globalFreeze.check("finalize_pending_publish", claim.TargetRef, "", firstChangesetID); err != nil {
+			return false, err
+		}
+	}
 	tx, err := s.pubDB().BeginTx(ctx, nil)
 	if err != nil {
 		return false, err

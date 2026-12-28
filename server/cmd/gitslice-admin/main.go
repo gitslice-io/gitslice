@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -377,7 +378,19 @@ func openAdminStores(ctx context.Context) (storage.Backend, *filesystem.Store, e
 			Hint:    "Set GITSLICE_OBJECT_STORE_ROOT to the filesystem object store root used by the server.",
 		}
 	}
-	db, err := storage.Open(ctx, os.Getenv("GITSLICE_DATABASE_DRIVER"), databaseURL)
+	perAccountRefs := adminEnvBoolOrDefault(os.Getenv("GITSLICE_PER_ACCOUNT_REFS"), true)
+	freezeGlobalRef := adminEnvBoolOrDefault(os.Getenv("GITSLICE_FREEZE_GLOBAL_REF"), false)
+	if freezeGlobalRef && !perAccountRefs {
+		return nil, nil, adminError{
+			Code:    "invalid_config",
+			Message: "GITSLICE_FREEZE_GLOBAL_REF=true requires GITSLICE_PER_ACCOUNT_REFS=true",
+			Hint:    "Enable GITSLICE_PER_ACCOUNT_REFS or disable GITSLICE_FREEZE_GLOBAL_REF.",
+		}
+	}
+	db, err := storage.OpenWithOptions(ctx, os.Getenv("GITSLICE_DATABASE_DRIVER"), databaseURL, storage.OpenOptions{
+		PerAccountRefs:  perAccountRefs,
+		FreezeGlobalRef: freezeGlobalRef,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -445,4 +458,22 @@ func printAdminGCSamples(w io.Writer, label string, ids []string) {
 	for _, id := range ids {
 		fmt.Fprintf(w, "  %s\n", id)
 	}
+}
+
+func adminEnvBoolOrDefault(value string, fallback bool) bool {
+	raw := strings.ToLower(strings.TrimSpace(value))
+	if raw == "" {
+		return fallback
+	}
+	switch raw {
+	case "yes", "on":
+		return true
+	case "no", "off":
+		return false
+	}
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		return fallback
+	}
+	return parsed
 }

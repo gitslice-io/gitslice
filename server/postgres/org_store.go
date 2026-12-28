@@ -59,16 +59,23 @@ func (s *AuthStore) CreateOrganization(ctx context.Context, slug string, ownerSu
 	if slug == "" || len(ownerSubjectIDs) == 0 {
 		return fmt.Errorf("%w: organization slug and owners are required", ErrInvalid)
 	}
+	defaultTargetRef, err := initialAccountTargetRef(slug, s.perAccountRefs)
+	if err != nil {
+		return err
+	}
+	if err := s.globalFreeze.check("create_organization", defaultTargetRef, slug, ""); err != nil {
+		return err
+	}
 	return execInTx(ctx, s.db, func(tx *sql.Tx) error {
 		accountID := signupAccountID(slug)
 		dialect := dialectForDB(s.db)
 		res, err := tx.ExecContext(ctx, upsertDoNothingValuesSQL(
 			dialect,
 			"accounts",
-			[]string{"id", "slug", "kind", "created_by_subject_id", "created_at", "updated_at"},
-			[]string{"$1", "$2", "$3", "nullif($4, '')", "now()", "now()"},
+			[]string{"id", "slug", "kind", "default_target_ref", "created_by_subject_id", "created_at", "updated_at"},
+			[]string{"$1", "$2", "$3", "$4", "nullif($5, '')", "now()", "now()"},
 			nil,
-		), accountID, slug, storage.AccountKindOrganization, strings.TrimSpace(createdBy))
+		), accountID, slug, storage.AccountKindOrganization, defaultTargetRef, strings.TrimSpace(createdBy))
 		if err != nil {
 			return err
 		}
@@ -88,7 +95,7 @@ func (s *AuthStore) CreateOrganization(ctx context.Context, slug string, ownerSu
 				return err
 			}
 		}
-		return s.provisionHomeTx(ctx, tx, accountID, slug, createdBy)
+		return s.provisionHomeTx(ctx, tx, accountID, slug, createdBy, true)
 	})
 }
 

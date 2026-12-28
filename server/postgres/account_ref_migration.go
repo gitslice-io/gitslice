@@ -941,12 +941,22 @@ func (s *RepositoryStore) RollbackAccountRef(ctx context.Context, account string
 				blockers = append(blockers, fmt.Sprintf("global subtree for %s changed (%s != %s)", slug, currentGlobalAccountTreeID, journal.SourceAccountTreeID))
 			}
 
+			// 6. Enforce global ref write-freeze interlock: cannot restore
+			// authority to refs/global/main while physical global is frozen.
+			freezeBlocked := s.globalFreeze.isEnabled() && normalizeTargetRef(journal.SourceRef) == DefaultTargetRef
+			if freezeBlocked {
+				blockers = append(blockers, fmt.Sprintf("global ref %s is frozen read-only (disable GITSLICE_FREEZE_GLOBAL_REF before approved rollback)", DefaultTargetRef))
+			}
+
 			if dryRun {
 				cp := *journal
 				cp.State = "dry_run"
 				cp.PreflightBlockers = blockers
 				result = &cp
 				return nil
+			}
+			if freezeBlocked {
+				return s.globalFreeze.check("rollback_account_ref", journal.SourceRef, slug, journal.MigrationID)
 			}
 			if len(blockers) > 0 {
 				return fmt.Errorf("%w: rollback refused for %s: %s", ErrConflict, slug, strings.Join(blockers, "; "))

@@ -252,14 +252,21 @@ func (s *AuthStore) JoinAgentInvite(ctx context.Context, in storage.JoinAgentInv
 			return nil, err
 		}
 		accountID := signupAccountID(username)
+		defaultTargetRef, err := initialAccountTargetRef(username, s.perAccountRefs)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.globalFreeze.check("join_agent_invite", defaultTargetRef, username, accountID); err != nil {
+			return nil, err
+		}
 		dialect := dialectForDB(s.db)
 		res, err := tx.ExecContext(ctx, upsertDoNothingValuesSQL(
 			dialect,
 			"accounts",
-			[]string{"id", "slug", "kind", "created_at", "updated_at"},
-			[]string{"$1", "$2", "'personal'", "now()", "now()"},
+			[]string{"id", "slug", "kind", "default_target_ref", "created_at", "updated_at"},
+			[]string{"$1", "$2", "'personal'", "$3", "now()", "now()"},
 			[]string{"slug"},
-		), accountID, username)
+		), accountID, username, defaultTargetRef)
 		if err != nil {
 			return nil, err
 		}
@@ -281,7 +288,7 @@ func (s *AuthStore) JoinAgentInvite(ctx context.Context, in storage.JoinAgentInv
 				return nil, err
 			}
 		}
-		if err := s.provisionHomeTx(ctx, tx, accountID, username, agentSubjectID); err != nil {
+		if err := s.provisionHomeTx(ctx, tx, accountID, username, agentSubjectID, true); err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `

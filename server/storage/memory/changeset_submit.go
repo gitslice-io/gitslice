@@ -66,6 +66,9 @@ func (s *ChangesetStore) submit(ctx context.Context, changesetID, expectedCurren
 	if cs.Status == "submitted" && cs.CommitId != "" {
 		return &corev1.SubmitChangesetResponse{CommitId: cs.CommitId, TargetRef: cs.TargetRef, NewRefCommitId: cs.CommitId, Status: "submitted"}, nil
 	}
+	if err := s.b.checkGlobalRefFreezeLocked("submit_changeset", cs.TargetRef); err != nil {
+		return nil, err
+	}
 	if cs.Status == "pending_publish" {
 		return &corev1.SubmitChangesetResponse{TargetRef: cs.TargetRef, Status: cs.Status, PendingPublishId: cs.Id}, nil
 	}
@@ -301,6 +304,9 @@ func (s *ChangesetStore) ListPendingPublishRefs(ctx context.Context, limit int) 
 		if targetRef == "" {
 			targetRef = storage.DefaultTargetRef
 		}
+		if s.b.freezeGlobalRef && targetRef == storage.DefaultTargetRef {
+			continue
+		}
 		if _, ok := seen[targetRef]; ok {
 			continue
 		}
@@ -319,6 +325,11 @@ func (s *ChangesetStore) publishPending(ctx context.Context, filterRef string, l
 	}()
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
+	if filterRef != "" {
+		if err := s.b.checkGlobalRefFreezeLocked("publish_pending_for_ref", filterRef); err != nil {
+			return 0, err
+		}
+	}
 	if limit <= 0 {
 		limit = 128
 	}
@@ -338,6 +349,9 @@ func (s *ChangesetStore) publishPending(ctx context.Context, filterRef string, l
 			targetRef = storage.DefaultTargetRef
 		}
 		if filterRef != "" && targetRef != filterRef {
+			continue
+		}
+		if filterRef == "" && s.b.freezeGlobalRef && targetRef == storage.DefaultTargetRef {
 			continue
 		}
 		ref := s.b.refs[targetRef]
@@ -385,9 +399,12 @@ func (s *ChangesetStore) PublishGitImportBatch(ctx context.Context, in storage.G
 	}
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
-	targetRef := in.TargetRef
+	targetRef := strings.TrimSpace(in.TargetRef)
 	if targetRef == "" {
 		targetRef = storage.DefaultTargetRef
+	}
+	if err := s.b.checkGlobalRefFreezeLocked("publish_git_import_batch", targetRef); err != nil {
+		return nil, err
 	}
 	ref := s.b.refs[targetRef]
 	if ref == nil {

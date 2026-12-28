@@ -13,6 +13,9 @@ import (
 func (s *RepositoryStore) GetOrCreateGitImport(ctx context.Context, subjectID, source, mountPath string, sliceRef *corev1.SliceRef, sliceID, targetRef, mode string, totalCommits int) (*storage.GitImportRecord, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
+	if err := s.b.checkGlobalRefFreezeLocked("get_or_create_git_import", targetRef); err != nil {
+		return nil, err
+	}
 	normSource := storage.NormalizeGitImportSource(source)
 	if normSource == "" {
 		normSource = strings.TrimSpace(source)
@@ -130,6 +133,9 @@ func (s *RepositoryStore) ResumeGitImport(ctx context.Context, importID string, 
 	rec := s.b.imports[importID]
 	if rec == nil {
 		return nil, storage.ErrNotFound
+	}
+	if err := s.b.checkGlobalRefFreezeLocked("resume_git_import", rec.TargetRef); err != nil {
+		return nil, err
 	}
 	updated := *rec
 	updated.Status = "running"

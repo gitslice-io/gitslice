@@ -389,6 +389,21 @@ func TestMySQLMigration0083PopulatedPathHeadsUpgrade(t *testing.T) {
 		}
 	}
 
+	// A real pre-0083 database already had the initial bootstrap commit and
+	// refs/global/main row before any accounts were provisioned.
+	if _, err := store.db.ExecContext(ctx, `
+		insert into commits (id, parent_ids, root_tree_id, author_subject_id, message, created_at, changed_paths, metadata)
+		values ($1, '[]', 'tree_empty', 'system', 'Initial empty tree', now(), '[]', '{}')
+	`, "sha256:base"); err != nil {
+		t.Fatalf("seed bootstrap commit: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `
+		insert into refs (name, commit_id, version, updated_at, updated_by)
+		values ($1, $2, 1, now(), 'system')
+	`, DefaultTargetRef, "sha256:base"); err != nil {
+		t.Fatalf("seed bootstrap global ref: %v", err)
+	}
+
 	// Populate legacy accounts, subjects, changesets, and path_heads rows.
 	if _, err := store.db.ExecContext(ctx, `
 		insert into accounts (id, slug, kind)

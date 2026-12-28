@@ -168,6 +168,10 @@ type StorageConfig struct {
 	// (GITSLICE_PER_ACCOUNT_REFS; default true in ConfigFromEnv; set to
 	// 0/false/no/off to disable).
 	PerAccountRefs bool
+	// FreezeGlobalRef rejects mutating operations targeting physical
+	// refs/global/main while preserving reads, parent-linked ancestry, and
+	// derived-index rebuilds (GITSLICE_FREEZE_GLOBAL_REF; default false).
+	FreezeGlobalRef bool
 }
 
 // AuthConfig configures caller authentication providers (dev, Clerk, OIDC, or
@@ -337,6 +341,7 @@ func ConfigFromEnv() Config {
 			SecretsKey:            os.Getenv("GITSLICE_SECRETS_KEY"),
 			RequireSecretsKey:     os.Getenv("GITSLICE_REQUIRE_SECRETS_KEY") == "1",
 			PerAccountRefs:        envBoolOrDefault(os.Getenv("GITSLICE_PER_ACCOUNT_REFS"), true),
+			FreezeGlobalRef:       envBoolOrDefault(os.Getenv("GITSLICE_FREEZE_GLOBAL_REF"), false),
 		},
 		Auth: AuthConfig{
 			Provider:           os.Getenv("AUTH_PROVIDER"),
@@ -614,6 +619,9 @@ func (c Config) Validate() error {
 		if err := clusterbus.ValidateRedisURL(c.Cluster.BusRedisURL); err != nil {
 			return fmt.Errorf("invalid GITSLICE_CLUSTER_BUS_REDIS_URL: %w", err)
 		}
+	}
+	if c.Storage.FreezeGlobalRef && !c.Storage.PerAccountRefs {
+		return fmt.Errorf("GITSLICE_FREEZE_GLOBAL_REF=true requires GITSLICE_PER_ACCOUNT_REFS=true: refusing to start with global ref frozen while legacy global account provisioning is enabled")
 	}
 	// The filesystem object store needs a root; R2 supplies its own location.
 	if !c.usesR2() && c.Storage.ObjectStoreRoot == "" {

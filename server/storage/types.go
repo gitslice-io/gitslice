@@ -15,6 +15,10 @@ var (
 	ErrAlreadyExists     = errors.New("already exists")
 	ErrConflict          = errors.New("conflict")
 	ErrAccountRefChanged = fmt.Errorf("%w: account default target ref changed", ErrConflict)
+	// ErrGlobalRefFrozen signals that physical refs/global/main is frozen
+	// read-only (GITSLICE_FREEZE_GLOBAL_REF=true). It intentionally does NOT
+	// wrap ErrConflict so retry loops treat it as a permanent precondition error.
+	ErrGlobalRefFrozen   = errors.New("global ref refs/global/main is frozen read-only")
 	ErrInvalid           = model.ErrInvalid
 	ErrNotFound          = errors.New("not found")
 	ErrResourceExhausted = errors.New("resource exhausted")

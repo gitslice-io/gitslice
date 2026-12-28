@@ -74,6 +74,9 @@ func (s *RepositoryStore) EnsureDirectoriesOnRef(ctx context.Context, targetRef,
 	if len(candidates) == 0 {
 		return nil, nil
 	}
+	if err := s.globalFreeze.check("ensure_directories_on_ref", targetRef, accountForRefAndPaths(targetRef, candidates), ""); err != nil {
+		return nil, err
+	}
 	if s.vfs == nil {
 		return nil, fmt.Errorf("tree store is not configured")
 	}
@@ -316,6 +319,15 @@ func (s *RepositoryStore) CommitEditsOnRef(ctx context.Context, targetRef, subje
 	if len(edits) == 0 {
 		return "", nil
 	}
+	editPaths := make([]string, 0, len(edits))
+	for _, edit := range edits {
+		if p := strings.TrimSpace(edit.Path); p != "" {
+			editPaths = append(editPaths, p)
+		}
+	}
+	if err := s.globalFreeze.check("commit_edits_on_ref", targetRef, accountForRefAndPaths(targetRef, editPaths), ""); err != nil {
+		return "", err
+	}
 	if s.vfs == nil {
 		return "", fmt.Errorf("tree store is not configured")
 	}
@@ -403,12 +415,6 @@ func (s *RepositoryStore) CommitEditsOnRef(ctx context.Context, targetRef, subje
 		commitHeads []PathHead
 		commitEdits []*corev1.FileEdit
 	)
-	editPaths := make([]string, 0, len(edits))
-	for _, edit := range edits {
-		if p := strings.TrimSpace(edit.Path); p != "" {
-			editPaths = append(editPaths, p)
-		}
-	}
 	commitCtx := withAccountRefGuard(ctx, accountForRefAndPaths(targetRef, editPaths), targetRef)
 	res, err := s.vfs.Commit(commitCtx, vfs.CommitRequest{
 		Ref:     targetRef,

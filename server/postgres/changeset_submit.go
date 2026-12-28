@@ -133,6 +133,9 @@ func (s *ChangesetStore) submitOnce(ctx context.Context, changesetID, expectedCu
 	if cs.Status == "submitted" && cs.CommitID.Valid {
 		return &corev1.SubmitChangesetResponse{CommitId: cs.CommitID.String, TargetRef: cs.TargetRef, NewRefCommitId: cs.CommitID.String, Status: "submitted"}, nil
 	}
+	if err := s.globalFreeze.check("submit_changeset", cs.TargetRef, cs.Account, cs.ID); err != nil {
+		return nil, err
+	}
 	if cs.Status == "pending_publish" {
 		var pendingID string
 		err := tx.QueryRowContext(ctx, `

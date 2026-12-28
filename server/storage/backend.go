@@ -126,6 +126,10 @@ type OpenOptions struct {
 	// PerAccountRefs initializes newly created accounts with an isolated
 	// refs/accounts/<account>/main ref (GITSLICE_PER_ACCOUNT_REFS).
 	PerAccountRefs bool
+	// FreezeGlobalRef rejects mutating operations targeting physical
+	// refs/global/main while preserving historical reads and derived-index
+	// maintenance (GITSLICE_FREEZE_GLOBAL_REF).
+	FreezeGlobalRef bool
 }
 
 // OpenFunc opens a metadata storage backend from a driver-specific DSN/URL.

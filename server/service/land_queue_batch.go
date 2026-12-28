@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"gitslice.io/gitslice/server/storage"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -266,6 +267,9 @@ func (c landValuesContext) Value(key any) any { return c.values.Value(key) }
 // infrastructure error rather than something wrong with the changeset.
 func isRetryableLandError(err error) bool {
 	if err == nil {
+		return false
+	}
+	if errors.Is(err, storage.ErrGlobalRefFrozen) {
 		return false
 	}
 	if errors.Is(err, ErrLandRetryable) || errors.Is(err, context.DeadlineExceeded) {

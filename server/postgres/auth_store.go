@@ -21,6 +21,7 @@ type AuthStore struct {
 	trees          *treestore.Store
 	Secrets        *secretbox.Box
 	perAccountRefs bool
+	globalFreeze   *globalRefFreezeState
 }
 
 // SetPerAccountRefs enables or disables automatic per-account ref provisioning

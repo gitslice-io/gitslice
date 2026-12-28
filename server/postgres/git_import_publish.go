@@ -34,9 +34,19 @@ func (s *ChangesetStore) PublishGitImportBatch(ctx context.Context, in storage.G
 	if s.trees == nil {
 		return nil, fmt.Errorf("tree store is not configured")
 	}
-	targetRef := in.TargetRef
-	if targetRef == "" {
-		targetRef = storage.DefaultTargetRef
+	targetRef := normalizeTargetRef(in.TargetRef)
+	if err := s.globalFreeze.check("publish_git_import_batch", targetRef, "", in.ImportID); err != nil {
+		return nil, err
+	}
+	if in.ImportID != "" {
+		var storedImportRef, storedImportAccount string
+		if err := s.db.QueryRowContext(ctx, `select target_ref, authoring_account from git_imports where id = $1`, in.ImportID).Scan(&storedImportRef, &storedImportAccount); err == nil {
+			if ferr := s.globalFreeze.check("publish_git_import_batch", storedImportRef, storedImportAccount, in.ImportID); ferr != nil {
+				return nil, ferr
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 	}
 	// Resolve all referenced blobs once across the entire batch.
 	allEdits := make([]*corev1.FileEdit, 0, len(in.Commits)*4)
@@ -113,7 +123,7 @@ func (s *ChangesetStore) PublishGitImportBatch(ctx context.Context, in storage.G
 			storage.RecordPublishBatch(len(published), nil)
 			return published, nil
 		}
-		if errors.Is(err, storage.ErrAccountRefChanged) || (!errors.Is(err, ErrConflict) && !isRetryableSerializationError(err)) || attempt == submitRetryAttempts-1 {
+		if errors.Is(err, storage.ErrGlobalRefFrozen) || errors.Is(err, storage.ErrAccountRefChanged) || (!errors.Is(err, ErrConflict) && !isRetryableSerializationError(err)) || attempt == submitRetryAttempts-1 {
 			storage.RecordPublishBatch(0, err)
 			return nil, err
 		}
@@ -262,9 +272,26 @@ func (s *ChangesetStore) publishGitImportBatchOnce(
 	}
 	defer tx.Rollback()
 
+	if err := s.globalFreeze.check("publish_git_import_batch", targetRef, guardAccount, in.ImportID); err != nil {
+		return nil, err
+	}
+
 	accountExists, err := lockAndVerifyAccountTargetRefWithExistsTx(ctx, tx, s.db, guardAccount, targetRef)
 	if err != nil {
 		return nil, err
+	}
+	if in.ImportID != "" {
+		var storedImportRef string
+		if err := tx.QueryRowContext(ctx, `select target_ref from git_imports where id = $1`, in.ImportID).Scan(&storedImportRef); err == nil {
+			if ferr := s.globalFreeze.check("publish_git_import_batch", storedImportRef, guardAccount, in.ImportID); ferr != nil {
+				return nil, ferr
+			}
+			if normalizeTargetRef(storedImportRef) != targetRef {
+				return nil, fmt.Errorf("%w: git import %s targets %s, not %s", storage.ErrAccountRefChanged, in.ImportID, storedImportRef, targetRef)
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 	}
 
 	dialect := dialectForDB(s.db)

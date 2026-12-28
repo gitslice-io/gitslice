@@ -852,6 +852,9 @@ func (s *RepositoryStore) EnsureDirectoriesOnRef(ctx context.Context, targetRef,
 	}
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
+	if err := s.b.checkGlobalRefFreezeLocked("ensure_directories_on_ref", targetRef); err != nil {
+		return nil, err
+	}
 
 	ref := s.b.refs[targetRef]
 	if ref == nil {
@@ -929,6 +932,9 @@ func (s *RepositoryStore) CommitEditsOnRef(ctx context.Context, targetRef, subje
 	}
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
+	if err := s.b.checkGlobalRefFreezeLocked("commit_edits_on_ref", targetRef); err != nil {
+		return "", err
+	}
 
 	ref := s.b.refs[targetRef]
 	if ref == nil {

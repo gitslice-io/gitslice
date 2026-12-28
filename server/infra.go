@@ -11,6 +11,7 @@ import (
 	"gitslice.io/gitslice/core/objectstore/latency"
 	"gitslice.io/gitslice/core/objectstore/packed"
 	"gitslice.io/gitslice/core/treestore"
+	"gitslice.io/gitslice/server/internal/metrics"
 	"gitslice.io/gitslice/server/internal/objectstore/overlay"
 	"gitslice.io/gitslice/server/internal/objectstore/r2"
 	"gitslice.io/gitslice/server/internal/objectstore/resilient"
@@ -39,10 +40,17 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 	if secrets == nil {
 		slog.Warn("GITSLICE_SECRETS_KEY is unset; secret storage and signed self-requests are disabled (set GITSLICE_REQUIRE_SECRETS_KEY=1 in production)")
 	}
+	metrics.SetGlobalRefFreezeEnabled(cfg.Storage.FreezeGlobalRef)
+	slog.Info(
+		"configured account ref policy",
+		"per_account_refs", cfg.Storage.PerAccountRefs,
+		"freeze_global_ref", cfg.Storage.FreezeGlobalRef,
+	)
 	db, err := storage.OpenWithOptions(ctx, cfg.Storage.DatabaseDriver, cfg.Storage.DatabaseURL, storage.OpenOptions{
 		ReadDatabaseURL:  cfg.Storage.ReadDatabaseURL,
 		ReadMaxOpenConns: cfg.Storage.ReadMaxOpenConns,
 		PerAccountRefs:   cfg.Storage.PerAccountRefs,
+		FreezeGlobalRef:  cfg.Storage.FreezeGlobalRef,
 	})
 	if err != nil {
 		return nil, err

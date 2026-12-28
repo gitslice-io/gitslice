@@ -251,8 +251,17 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 	var accountErrs []error
 	for _, account := range accounts {
 		targetRef, refErr := resolveAccountTargetRef(ctx, deps.Auth, account, "")
-		if refErr != nil || strings.TrimSpace(targetRef) == "" {
-			targetRef = storage.DefaultTargetRef
+		if refErr != nil {
+			err := fmt.Errorf("resolve target ref for %s: %w", account, refErr)
+			slog.WarnContext(ctx, "slice manifest migration skipped account", "account", account, "error", err)
+			accountErrs = append(accountErrs, err)
+			continue
+		}
+		if strings.TrimSpace(targetRef) == "" {
+			err := fmt.Errorf("resolve target ref for %s: empty authoritative target ref", account)
+			slog.WarnContext(ctx, "slice manifest migration skipped account", "account", account, "error", err)
+			accountErrs = append(accountErrs, err)
+			continue
 		}
 		head, err := deps.Repository.GetRef(ctx, targetRef)
 		if err != nil {

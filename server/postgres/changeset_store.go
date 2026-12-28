@@ -27,6 +27,7 @@ type ChangesetStore struct {
 	repository        *RepositoryStore
 	slices            *SliceStore
 	leases            storage.LeaseCoordinator
+	globalFreeze      *globalRefFreezeState
 	onPendingPublish  func()
 	onPublishReverted func(changesetIDs []string)
 	numberAlloc       sliceNumberAllocator
@@ -62,9 +63,9 @@ func (s *ChangesetStore) Create(ctx context.Context, subjectID string, req *core
 	if req.AuthoringSlice == nil {
 		return nil, fmt.Errorf("authoring slice is required")
 	}
-	targetRef := req.TargetRef
-	if targetRef == "" {
-		targetRef = DefaultTargetRef
+	targetRef := normalizeTargetRef(req.TargetRef)
+	if err := s.globalFreeze.check("create_changeset", targetRef, req.AuthoringSlice.Account, ""); err != nil {
+		return nil, err
 	}
 	// One-line title, the rest of a message in the description, whoever calls.
 	title, description := storage.NormalizeChangesetText(req.Title, req.Description)
@@ -823,6 +824,9 @@ func (s *ChangesetStore) UpdateInfo(ctx context.Context, changesetID string, tit
 		if status != "draft" {
 			return fmt.Errorf("%w: a changeset's title and description can be changed while it is open; this one is %s", ErrConflict, status)
 		}
+		if err := s.globalFreeze.check("update_changeset_info", targetRef, authoringAccount, changesetID); err != nil {
+			return err
+		}
 		if title != nil {
 			currentTitle = *title
 		}
@@ -991,6 +995,9 @@ func (s *ChangesetStore) MarkSubmittedFromExternal(ctx context.Context, changese
 		}
 		if status != "draft" {
 			return nil
+		}
+		if err := s.globalFreeze.check("mark_changeset_submitted_external", targetRef, authoringAccount, changesetID); err != nil {
+			return err
 		}
 		res, err := tx.ExecContext(ctx, `
 			update changesets

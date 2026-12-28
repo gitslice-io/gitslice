@@ -740,4 +740,30 @@ func TestConfigFromEnvProductionDefaultsAndOptOuts(t *testing.T) {
 	if err := negGit.Validate(); err == nil || !strings.Contains(err.Error(), "GITSLICE_GIT_CACHE_MAX_BYTES") {
 		t.Fatalf("Validate() negative GitCacheMaxBytes = %v, want error", err)
 	}
+
+	// FreezeGlobalRef defaults to false, parses truthy/falsy env values, and
+	// requires PerAccountRefs=true in Validate().
+	t.Setenv("GITSLICE_PER_ACCOUNT_REFS", "")
+	t.Setenv("GITSLICE_FREEZE_GLOBAL_REF", "")
+	if def := ConfigFromEnv(); def.Storage.FreezeGlobalRef {
+		t.Fatal("FreezeGlobalRef default = true, want false")
+	}
+	for _, onVal := range []string{"1", "true", "yes", "on", " TRUE "} {
+		t.Setenv("GITSLICE_FREEZE_GLOBAL_REF", onVal)
+		if onCfg := ConfigFromEnv(); !onCfg.Storage.FreezeGlobalRef {
+			t.Fatalf("FreezeGlobalRef(%q) = false, want true", onVal)
+		}
+	}
+	incompat := baseValidConfig()
+	incompat.Storage.PerAccountRefs = false
+	incompat.Storage.FreezeGlobalRef = true
+	if err := incompat.Validate(); err == nil || !strings.Contains(err.Error(), "GITSLICE_FREEZE_GLOBAL_REF") {
+		t.Fatalf("Validate(PerAccountRefs=false, FreezeGlobalRef=true) = %v, want error", err)
+	}
+	compat := baseValidConfig()
+	compat.Storage.PerAccountRefs = true
+	compat.Storage.FreezeGlobalRef = true
+	if err := compat.Validate(); err != nil {
+		t.Fatalf("Validate(PerAccountRefs=true, FreezeGlobalRef=true) = %v, want nil", err)
+	}
 }

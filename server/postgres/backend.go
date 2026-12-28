@@ -28,6 +28,7 @@ func OpenBackendWithOptions(ctx context.Context, databaseURL string, opts storag
 		ReadDatabaseURL:  opts.ReadDatabaseURL,
 		ReadMaxOpenConns: opts.ReadMaxOpenConns,
 		PerAccountRefs:   opts.PerAccountRefs,
+		FreezeGlobalRef:  opts.FreezeGlobalRef,
 	})
 	if err != nil {
 		return nil, err

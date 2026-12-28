@@ -112,6 +112,10 @@ func (m *sqlVFSMetaStore) WithTx(ctx context.Context, fn func(ctx context.Contex
 		accountExists bool
 	)
 	if g, ok := accountRefGuardFrom(ctx); ok {
+		if ferr := m.repo.globalFreeze.check("vfs_with_tx", g.targetRef, g.account, ""); ferr != nil {
+			_ = tx.Rollback()
+			return ferr
+		}
 		guard = g
 		hasGuard = true
 		exists, gerr := lockAndVerifyAccountTargetRefWithExistsTx(ctx, tx, m.repo.db, guard.account, guard.targetRef)
@@ -122,8 +126,9 @@ func (m *sqlVFSMetaStore) WithTx(ctx context.Context, fn func(ctx context.Contex
 		accountExists = exists
 	}
 	vtx := &sqlVFSMetaTx{
-		tx: tx,
-		d:  dialectForDB(m.repo.db),
+		tx:           tx,
+		d:            dialectForDB(m.repo.db),
+		globalFreeze: m.repo.globalFreeze,
 	}
 	if err := fn(ctx, vtx); err != nil {
 		_ = tx.Rollback()
@@ -142,8 +147,9 @@ func (m *sqlVFSMetaStore) WithTx(ctx context.Context, fn func(ctx context.Contex
 // underlying transaction so server/postgres commit hooks can update secondary
 // tables (path_heads, outbox, commit_changed_paths, entity history) atomically.
 type sqlVFSMetaTx struct {
-	tx *sql.Tx
-	d  sqldb.Dialect
+	tx           *sql.Tx
+	d            sqldb.Dialect
+	globalFreeze *globalRefFreezeState
 }
 
 func (t *sqlVFSMetaTx) SQLTx() *sql.Tx         { return t.tx }
@@ -195,6 +201,9 @@ func (t *sqlVFSMetaTx) PutCommit(ctx context.Context, commit vfs.Commit, _ []vfs
 }
 
 func (t *sqlVFSMetaTx) CompareAndSwapRef(ctx context.Context, name, expectedCommitID string, next vfs.Ref) error {
+	if err := t.globalFreeze.check("vfs_compare_and_swap_ref", name, "", ""); err != nil {
+		return err
+	}
 	now := next.UpdatedAt.UTC().Truncate(time.Microsecond)
 	if expectedCommitID == "" {
 		insertSQL := t.d.UpsertDoNothingSQL(

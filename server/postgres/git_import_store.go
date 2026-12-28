@@ -48,6 +48,9 @@ func (s *RepositoryStore) GetOrCreateGitImport(ctx context.Context, subjectID, s
 		account = sliceRef.Account
 		sliceSlug = sliceRef.Slice
 	}
+	if err := s.globalFreeze.check("get_or_create_git_import", targetRef, account, ""); err != nil {
+		return nil, err
+	}
 	id, err := objectid.RandomID("gimp")
 	if err != nil {
 		return nil, err
@@ -212,6 +215,9 @@ func (s *RepositoryStore) ResumeGitImport(ctx context.Context, importID string, 
 		if err != nil {
 			return nil, err
 		}
+		if err := s.globalFreeze.check("resume_git_import", currentTargetRef, account, importID); err != nil {
+			return nil, err
+		}
 		if exists && normalizeTargetRef(currentTargetRef) != authoritativeRef {
 			return nil, fmt.Errorf("%w: git import %s targets %s, account %q uses %s", storage.ErrAccountRefChanged, importID, currentTargetRef, account, authoritativeRef)
 		}
@@ -367,6 +373,11 @@ func (s *RepositoryStore) RecordGitImportCommit(ctx context.Context, record GitI
 		if err := tx.QueryRowContext(ctx, `select target_ref from git_imports where id = $1 for update`, record.ImportID).Scan(&currentTargetRef); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		if currentTargetRef != "" {
+			if err := s.globalFreeze.check("record_git_import_commit", currentTargetRef, account, record.ImportID); err != nil {
+				return err
+			}
+		}
 		if accountExists && currentTargetRef != "" && normalizeTargetRef(currentTargetRef) != authoritativeRef {
 			return fmt.Errorf("%w: git import %s targets %s, account %q uses %s", storage.ErrAccountRefChanged, record.ImportID, currentTargetRef, account, authoritativeRef)
 		}
@@ -421,6 +432,9 @@ func (s *RepositoryStore) CompleteGitImport(ctx context.Context, importID, final
 		if err := tx.QueryRowContext(ctx, `select target_ref from git_imports where id = $1 for update`, importID).Scan(&currentTargetRef); errors.Is(err, sql.ErrNoRows) {
 			return nil
 		} else if err != nil {
+			return err
+		}
+		if err := s.globalFreeze.check("complete_git_import", currentTargetRef, account, importID); err != nil {
 			return err
 		}
 		if accountExists && normalizeTargetRef(currentTargetRef) != authoritativeRef {

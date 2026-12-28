@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/storage"
+	"gitslice.io/gitslice/server/storage/memory"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -618,5 +620,143 @@ func TestPerAccountRefsLandQueueTemplatesAndRequiredChecks(t *testing.T) {
 	}
 	if listed.GetTargetRef() != acctRef {
 		t.Fatalf("ListLandQueue TargetRef = %q, want %q", listed.GetTargetRef(), acctRef)
+	}
+}
+
+type failingTargetRefAuthStore struct {
+	storage.AuthStore
+	failAccount string
+}
+
+func (f *failingTargetRefAuthStore) AccountDefaultTargetRef(ctx context.Context, accountSlug string) (string, error) {
+	if accountSlug == f.failAccount {
+		return "", fmt.Errorf("simulated db lookup timeout")
+	}
+	return f.AuthStore.AccountDefaultTargetRef(ctx, accountSlug)
+}
+
+type frozenAwareMemoryLandQueueStore struct {
+	*memory.LandQueueStore
+	frozen bool
+}
+
+func (s *frozenAwareMemoryLandQueueStore) GlobalRefFrozen() bool { return s.frozen }
+
+func (s *frozenAwareMemoryLandQueueStore) UpsertLandQueueEntry(ctx context.Context, entry storage.LandQueueEntry) error {
+	if s.frozen && !storage.IsTerminalLandQueueState(entry.State) && (strings.TrimSpace(entry.TargetRef) == "" || strings.TrimSpace(entry.TargetRef) == storage.DefaultTargetRef) {
+		return fmt.Errorf("%w: upsert_land_queue_entry cannot mutate %s", storage.ErrGlobalRefFrozen, storage.DefaultTargetRef)
+	}
+	return s.LandQueueStore.UpsertLandQueueEntry(ctx, entry)
+}
+
+func TestPhase3BServiceFreezeAliasLandQueueRecoveryAndManifestGuards(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
+	defer func() { _ = handlers.LandQueue.Close(context.Background()) }()
+	mem.SetPerAccountRefs(true)
+	mem.SetFreezeGlobalRef(true)
+
+	ctx := context.Background()
+	aliceID, err := mem.Auth.EnsureExternalSubject(ctx, storage.ProviderClerk, "clerk_frz_svc_alice", "frz-svc@example.com")
+	if err != nil {
+		t.Fatalf("EnsureExternalSubject: %v", err)
+	}
+	aliceCtx := authctx.WithSubjectID(ctx, aliceID)
+	if _, err := mem.Auth.ChooseUsername(ctx, aliceID, "frzsvc"); err != nil {
+		t.Fatalf("ChooseUsername: %v", err)
+	}
+	aliceSlice := &corev1.SliceRef{Account: "frzsvc", Slice: "home"}
+	acctRef := storage.AccountMainRef("frzsvc")
+
+	// 1. B3: Account-scoped RPC supplying legacy alias "refs/global/main" must
+	// resolve to refs/accounts/frzsvc/main and succeed even while global is frozen!
+	head0, err := handlers.Repository.GetRef(aliceCtx, &corev1.GetRefRequest{Slice: aliceSlice, RefName: storage.DefaultTargetRef})
+	if err != nil {
+		t.Fatalf("GetRef(legacy alias): %v", err)
+	}
+	if head0.GetName() != acctRef {
+		t.Fatalf("GetRef(legacy alias) name = %q, want %q", head0.GetName(), acctRef)
+	}
+	_, head1 := landFileOnSlice(t, aliceCtx, mem.Changesets, handlers, aliceSlice, storage.DefaultTargetRef, head0.GetCommitId(), "/frzsvc/hello.txt", "hello frozen global\n", "land via legacy alias")
+	if head1 == "" || head1 == head0.GetCommitId() {
+		t.Fatalf("expected account head to advance via legacy alias while global frozen")
+	}
+
+	// 2. P1-4: svckit.GRPCError maps ErrGlobalRefFrozen to FailedPrecondition and
+	// does NOT wrap ErrConflict.
+	if errors.Is(storage.ErrGlobalRefFrozen, storage.ErrConflict) {
+		t.Fatal("ErrGlobalRefFrozen must not wrap ErrConflict")
+	}
+	if got := status.Code(grpcError(storage.ErrGlobalRefFrozen)); got != codes.FailedPrecondition {
+		t.Fatalf("grpcError(ErrGlobalRefFrozen) code = %v, want FailedPrecondition", got)
+	}
+
+	// 3. P1-2 / B6: LandQueue.Recover quarantines stale global entries across
+	// queued/validating/bisecting/landing while recovering healthy account entries.
+	lqStore := &frozenAwareMemoryLandQueueStore{
+		LandQueueStore: memory.NewLandQueueStore(),
+		frozen:         false,
+	}
+	for i, st := range []string{"queued", "validating", "bisecting", "landing"} {
+		if err := lqStore.UpsertLandQueueEntry(ctx, storage.LandQueueEntry{
+			ID: fmt.Sprintf("lq_global_%d", i), Account: "legacy", SliceName: "home",
+			TargetRef: storage.DefaultTargetRef, ChangesetID: fmt.Sprintf("cs_g_%d", i),
+			ExpectedPatchsetID: "ps_1", SubmittedBy: aliceID, State: st,
+		}); err != nil {
+			t.Fatalf("seed global lq entry (%s): %v", st, err)
+		}
+	}
+	if err := lqStore.UpsertLandQueueEntry(ctx, storage.LandQueueEntry{
+		ID: "lq_healthy_1", Account: "frzsvc", SliceName: "home",
+		TargetRef: acctRef, ChangesetID: "cs_healthy_1",
+		ExpectedPatchsetID: "ps_h1", SubmittedBy: aliceID, State: "validating",
+	}); err != nil {
+		t.Fatalf("seed healthy lq entry: %v", err)
+	}
+	lqStore.frozen = true
+
+	lq := NewLandQueue(
+		BatchValidatorFunc(func(ctx context.Context, _ LandQueueKey, _ []LandEntry) (BatchValidationResult, error) {
+			<-ctx.Done()
+			return BatchValidationResult{}, ctx.Err()
+		}),
+		BatchLanderFunc(func(ctx context.Context, _ LandQueueKey, _ LandEntry) (string, error) {
+			return "", nil
+		}),
+		LandQueueConfig{Store: lqStore},
+	)
+	defer func() { _ = lq.Close(context.Background()) }()
+	recovered, err := lq.Recover(ctx)
+	if err != nil {
+		t.Fatalf("LandQueue.Recover while global frozen: %v", err)
+	}
+	if recovered != 1 {
+		t.Fatalf("recovered = %d, want 1 (only healthy account entry)", recovered)
+	}
+	for i := 0; i < 4; i++ {
+		got, err := lqStore.GetLandQueueEntry(ctx, fmt.Sprintf("lq_global_%d", i))
+		if err != nil {
+			t.Fatalf("GetLandQueueEntry(lq_global_%d): %v", i, err)
+		}
+		if got.State != "errored" || !strings.Contains(got.FailureReason, "frozen") {
+			t.Fatalf("lq_global_%d = (%q, %q), want quarantined errored with frozen reason", i, got.State, got.FailureReason)
+		}
+	}
+	healthy, err := lqStore.GetLandQueueEntry(ctx, "lq_healthy_1")
+	if err != nil || healthy.State == "errored" {
+		t.Fatalf("lq_healthy_1 after recovery = (%+v, %v), want active healthy entry", healthy, err)
+	}
+
+	// 4. P1-1: MigrateAllSliceManifests must NOT fall back to refs/global/main
+	// when ResolveAccountTargetRef errors.
+	summary, err := MigrateAllSliceManifests(ctx, SliceManifestMigrationDeps{
+		Auth:       &failingTargetRefAuthStore{AuthStore: mem.Auth, failAccount: "frzsvc"},
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Blobs:      mem.Blobs,
+		Objects:    mem.Objects,
+		Mirrors:    mem.GitMirrors,
+	})
+	if err == nil || !strings.Contains(err.Error(), "resolve target ref for frzsvc") {
+		t.Fatalf("MigrateAllSliceManifests on lookup error = (%+v, %v), want resolve target ref error", summary, err)
 	}
 }

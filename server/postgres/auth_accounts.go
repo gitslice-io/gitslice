@@ -78,22 +78,31 @@ func (s *AuthStore) EnsureExternalSubject(ctx context.Context, provider, externa
 func (s *AuthStore) provisionAccountForSubject(ctx context.Context, tx *sql.Tx, subjectID, username, displayName string) (accountID string, err error) {
 	accountID = signupAccountID(username)
 
+	defaultTargetRef, err := initialAccountTargetRef(username, s.perAccountRefs)
+	if err != nil {
+		return "", err
+	}
+
 	d := dialectForDB(s.db)
 	var existingAccountID, existingKind string
+	newlyCreatedAccount := false
 	err = tx.QueryRowContext(ctx, `
 		select id, kind
 		from accounts
 		where slug = $1
 	`, username).Scan(&existingAccountID, &existingKind)
 	if errors.Is(err, sql.ErrNoRows) {
+		if err := s.globalFreeze.check("provision_account_for_subject", defaultTargetRef, username, accountID); err != nil {
+			return "", err
+		}
 		now := time.Now().UTC()
 		acctSQL := d.UpsertDoNothingSQL(
 			"accounts",
-			[]string{"id", "slug", "kind", "created_at", "updated_at"},
+			[]string{"id", "slug", "kind", "default_target_ref", "created_at", "updated_at"},
 			[]string{"slug"},
 			1,
 		)
-		res, insertErr := tx.ExecContext(ctx, acctSQL, accountID, username, "personal", now, now)
+		res, insertErr := tx.ExecContext(ctx, acctSQL, accountID, username, "personal", defaultTargetRef, now, now)
 		if insertErr != nil {
 			return "", insertErr
 		}
@@ -108,6 +117,7 @@ func (s *AuthStore) provisionAccountForSubject(ctx context.Context, tx *sql.Tx, 
 				where slug = $1
 			`, username).Scan(&existingAccountID, &existingKind)
 		} else {
+			newlyCreatedAccount = true
 			err = nil
 		}
 	}
@@ -146,7 +156,7 @@ func (s *AuthStore) provisionAccountForSubject(ctx context.Context, tx *sql.Tx, 
 		return "", err
 	}
 
-	if err := s.provisionHomeTx(ctx, tx, accountID, username, subjectID); err != nil {
+	if err := s.provisionHomeTx(ctx, tx, accountID, username, subjectID, newlyCreatedAccount); err != nil {
 		return "", err
 	}
 
@@ -266,7 +276,7 @@ func (s *AuthStore) UsernamesForSubjects(ctx context.Context, subjectIDs []strin
 // provisionHomeTx creates an account's private home slice covering /<slug>
 // (with its first definition version) and the account root directory. It is
 // idempotent, and shared by personal and organization provisioning.
-func (s *AuthStore) provisionHomeTx(ctx context.Context, tx *sql.Tx, accountID, slug, createdBy string) error {
+func (s *AuthStore) provisionHomeTx(ctx context.Context, tx *sql.Tx, accountID, slug, createdBy string, newlyCreatedAccount bool) error {
 	candidateSliceID, err := objectid.RandomID("slice")
 	if err != nil {
 		return err
@@ -309,22 +319,32 @@ func (s *AuthStore) provisionHomeTx(ctx context.Context, tx *sql.Tx, accountID, 
 		return err
 	}
 	if s.perAccountRefs {
-		if err := initPerAccountRefTx(ctx, tx, d, accountID, slug, createdBy, s.trees); err != nil {
+		if err := initPerAccountRefTx(ctx, tx, d, accountID, slug, createdBy, s.trees, newlyCreatedAccount); err != nil {
 			return err
 		}
 		return nil
 	}
-	if err := ensureAccountRootDirectoryTx(ctx, tx, d, slug, createdBy, s.trees); err != nil {
+	if err := s.globalFreeze.check("provision_home_legacy_global", DefaultTargetRef, slug, accountID); err != nil {
+		return err
+	}
+	if err := ensureAccountRootDirectoryTxWithFreeze(ctx, tx, d, slug, createdBy, s.trees, s.globalFreeze); err != nil {
 		return err
 	}
 	return nil
 }
 
 func ensureAccountRootDirectoryTx(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, accountSlug, subjectID string, trees *treestore.Store) error {
+	return ensureAccountRootDirectoryTxWithFreeze(ctx, tx, d, accountSlug, subjectID, trees, nil)
+}
+
+func ensureAccountRootDirectoryTxWithFreeze(ctx context.Context, tx *sql.Tx, d sqldb.Dialect, accountSlug, subjectID string, trees *treestore.Store, freeze *globalRefFreezeState) error {
 	d = dialectOrDefault(d)
 	accountSlug = strings.TrimSpace(accountSlug)
 	if accountSlug == "" {
 		return fmt.Errorf("%w: account slug is required", ErrInvalid)
+	}
+	if err := freeze.check("ensure_account_root_directory", DefaultTargetRef, accountSlug, ""); err != nil {
+		return err
 	}
 	if trees == nil {
 		return nil

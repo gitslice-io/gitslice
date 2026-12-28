@@ -36,6 +36,9 @@ type DBOptions struct {
 	// PerAccountRefs initializes newly created accounts with an isolated
 	// refs/accounts/<account>/main ref (GITSLICE_PER_ACCOUNT_REFS).
 	PerAccountRefs bool
+	// FreezeGlobalRef rejects mutating operations targeting physical
+	// refs/global/main (GITSLICE_FREEZE_GLOBAL_REF).
+	FreezeGlobalRef bool
 }
 
 type DB struct {
@@ -44,6 +47,7 @@ type DB struct {
 	readPool       *sql.DB
 	publishDB      *sql.DB
 	perAccountRefs bool
+	globalFreeze   *globalRefFreezeState
 	auth           *AuthStore
 	blobs          *BlobStore
 	repository     *RepositoryStore
@@ -181,7 +185,14 @@ func OpenWithDialectAndOptions(ctx context.Context, dialect sqldb.Dialect, datab
 	if readPool != nil {
 		registerDBDialect(readPool, dialect)
 	}
-	postgres := &DB{dialect: dialect, db: db, readPool: readPool, publishDB: publishDB, perAccountRefs: opts.PerAccountRefs}
+	postgres := &DB{
+		dialect:        dialect,
+		db:             db,
+		readPool:       readPool,
+		publishDB:      publishDB,
+		perAccountRefs: opts.PerAccountRefs,
+		globalFreeze:   newGlobalRefFreezeState(opts.FreezeGlobalRef),
+	}
 	postgres.initStores()
 	return postgres, nil
 }
@@ -386,20 +397,51 @@ func (d *DB) SetPerAccountRefs(enabled bool) {
 	}
 }
 
+// SetFreezeGlobalRef enables or disables the read-only write freeze on
+// physical refs/global/main across all stores attached to this DB instance.
+func (d *DB) SetFreezeGlobalRef(enabled bool) {
+	if d == nil {
+		return
+	}
+	if d.globalFreeze == nil {
+		d.globalFreeze = newGlobalRefFreezeState(enabled)
+	} else {
+		d.globalFreeze.set(enabled)
+	}
+}
+
+// FreezeGlobalRef reports whether writes to physical refs/global/main are frozen.
+func (d *DB) FreezeGlobalRef() bool {
+	return d != nil && d.globalFreeze.isEnabled()
+}
+
+// GlobalRefFreezeRejections returns the cumulative count of writes rejected by
+// the global ref freeze on this DB instance.
+func (d *DB) GlobalRefFreezeRejections() int64 {
+	if d == nil {
+		return 0
+	}
+	return d.globalFreeze.rejectionCount()
+}
+
 func (d *DB) initStores() {
+	if d.globalFreeze == nil {
+		d.globalFreeze = newGlobalRefFreezeState(false)
+	}
 	d.leases = &LeaseStore{db: d.db}
-	d.auth = &AuthStore{db: d.db, readPool: d.readPool, perAccountRefs: d.perAccountRefs}
+	d.auth = &AuthStore{db: d.db, readPool: d.readPool, perAccountRefs: d.perAccountRefs, globalFreeze: d.globalFreeze}
 	d.blobs = &BlobStore{db: d.db, readPool: d.readPool}
-	d.repository = &RepositoryStore{db: d.db, readPool: d.readPool, leases: d.leases}
+	d.repository = &RepositoryStore{db: d.db, readPool: d.readPool, leases: d.leases, globalFreeze: d.globalFreeze}
 	d.slices = &SliceStore{db: d.db, readPool: d.readPool}
 	d.changesets = &ChangesetStore{
-		db:         d.db,
-		readPool:   d.readPool,
-		publishDB:  d.publishDB,
-		objects:    d.logObjects,
-		repository: d.repository,
-		slices:     d.slices,
-		leases:     d.leases,
+		db:           d.db,
+		readPool:     d.readPool,
+		publishDB:    d.publishDB,
+		objects:      d.logObjects,
+		repository:   d.repository,
+		slices:       d.slices,
+		leases:       d.leases,
+		globalFreeze: d.globalFreeze,
 	}
 	d.agents = &AgentStore{db: d.db}
 	d.checks = &CheckStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
@@ -412,7 +454,7 @@ func (d *DB) initStores() {
 	d.notifications = &NotificationStore{db: d.db}
 	d.caches = &CacheStore{db: d.db, readPool: d.readPool}
 	d.projectors = &ProjectorStore{db: d.db}
-	d.landQueue = &LandQueueStore{db: d.db, readPool: d.readPool}
+	d.landQueue = &LandQueueStore{db: d.db, readPool: d.readPool, globalFreeze: d.globalFreeze}
 	d.blames = &BlameStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
 	d.mirrors = &GitMirrorStore{db: d.db}
 	d.packedObjects = &PackedObjectStore{db: d.db, readPool: d.readPool, writeDB: d.publishDB}

@@ -143,6 +143,7 @@ type backend struct {
 	patchsetCIAllowance     map[string]storage.PatchsetCIAllowance
 	workerLeases            map[string]workerLeaseRecord
 	perAccountRefs          bool
+	freezeGlobalRef         bool
 	accountDefaultRefs      map[string]string
 }
 
@@ -155,6 +156,41 @@ func (s *Stores) SetPerAccountRefs(enabled bool) {
 	s.backend.mu.Lock()
 	defer s.backend.mu.Unlock()
 	s.backend.perAccountRefs = enabled
+}
+
+// SetFreezeGlobalRef enables or disables the read-only write freeze on
+// physical refs/global/main.
+func (s *Stores) SetFreezeGlobalRef(enabled bool) {
+	if s == nil || s.backend == nil {
+		return
+	}
+	s.backend.mu.Lock()
+	defer s.backend.mu.Unlock()
+	s.backend.freezeGlobalRef = enabled
+}
+
+// FreezeGlobalRef reports whether physical refs/global/main is frozen read-only.
+func (s *Stores) FreezeGlobalRef() bool {
+	if s == nil || s.backend == nil {
+		return false
+	}
+	s.backend.mu.Lock()
+	defer s.backend.mu.Unlock()
+	return s.backend.freezeGlobalRef
+}
+
+func (b *backend) checkGlobalRefFreezeLocked(op, targetRef string) error {
+	if b == nil || !b.freezeGlobalRef {
+		return nil
+	}
+	normalized := strings.TrimSpace(targetRef)
+	if normalized == "" {
+		normalized = storage.DefaultTargetRef
+	}
+	if normalized != storage.DefaultTargetRef {
+		return nil
+	}
+	return fmt.Errorf("%w: %s cannot mutate %s", storage.ErrGlobalRefFrozen, op, normalized)
 }
 
 type cliLoginSession struct {
