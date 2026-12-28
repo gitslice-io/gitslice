@@ -659,14 +659,14 @@ func computeAccountSliceGitHeads(ctx context.Context, inf *infra, accountSlug, c
 			continue
 		}
 		sliceSlug := sl.GetRef().GetSlice()
-		hasMirror := false
+		hasPushMirror := false
 		if inf.db.GitMirrors() != nil && sl.GetId() != "" {
-			if _, err := inf.db.GitMirrors().GetGitMirror(ctx, sl.GetId()); err == nil {
-				hasMirror = true
+			if m, err := inf.db.GitMirrors().GetGitMirror(ctx, sl.GetId()); err == nil && m != nil && !m.IsFollow() {
+				hasPushMirror = true
 			}
 		}
 		useTreeDigest := false
-		if !hasMirror && len(sl.GetDefinition().GetIncludedPaths()) > 0 {
+		if !hasPushMirror && len(sl.GetDefinition().GetIncludedPaths()) > 0 {
 			if forceTreeSlices[sliceSlug] {
 				useTreeDigest = true
 			} else {
@@ -689,7 +689,7 @@ func computeAccountSliceGitHeads(ctx context.Context, inf *infra, accountSlug, c
 			if err != nil {
 				return nil, treeVerified, skipped, fmt.Errorf("slice %s/%s tree digest: %w", accountSlug, sliceSlug, err)
 			}
-			slog.Info("verified oversized unmirrored slice via cryptographic tree digest",
+			slog.Info("verified oversized non-push-mirrored slice via cryptographic tree digest",
 				"account", accountSlug,
 				"slice", sliceSlug,
 				"digest", digest,

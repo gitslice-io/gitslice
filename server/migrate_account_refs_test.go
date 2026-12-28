@@ -495,6 +495,21 @@ func TestRunAccountRefMigrationOversizedTreeVerifyAndStaleImports(t *testing.T) 
 		_ = inf.Close()
 		t.Fatalf("CompleteGitImport: %v", err)
 	}
+	// Attach an inbound follow-mode mirror to homeSlice so the test also proves
+	// oversized follow-only mirrors use cryptographic tree-digest verification
+	// (only outbound push mirrors require full Git HEAD projection).
+	if _, err := inf.db.GitMirrors().PutGitMirror(ctx, storage.GitMirror{
+		SliceID:   homeSlice.Id,
+		Account:   slug,
+		Slice:     "home",
+		URL:       "https://github.com/acme/repo.git",
+		Branch:    "main",
+		Mode:      storage.GitMirrorModeFollow,
+		CreatedBy: subj,
+	}); err != nil {
+		_ = inf.Close()
+		t.Fatalf("PutGitMirror(follow): %v", err)
+	}
 	if err := inf.Close(); err != nil {
 		t.Fatalf("Close setup infra: %v", err)
 	}
