@@ -531,3 +531,96 @@ func TestPushSliceGitMirrorResetsPendingChangesetMirrors(t *testing.T) {
 		}
 	}
 }
+
+func TestReconcileSliceGitMirror(t *testing.T) {
+	h, r, _, _ := newGitMirrorHandlers(t)
+	ctx := subjectCtx("user_alice")
+	if _, err := h.Slice.SetSliceGitMirror(ctx, &corev1.SetSliceGitMirrorRequest{Slice: paymentRef, Url: "/tmp/mirror.git", TokenSecret: "GITHUB_MIRROR_TOKEN"}); err != nil {
+		t.Fatal(err)
+	}
+	r.Drain(ctx)
+	calls := 0
+	r.ReconcilePush = func(_ context.Context, in gitmirror.Reconciliation) (*corev1.ReconcileSliceGitMirrorResponse, error) {
+		calls++
+		if in.Target.Token != "ghp_token" || in.LastPush != "abc123" {
+			t.Fatal("lost mirror settings")
+		}
+		if err := in.BeforePush(); err != nil {
+			return nil, err
+		}
+		if in.PreviewID == "" {
+			return &corev1.ReconcileSliceGitMirrorResponse{TreesMatch: true, PreviewId: "snapshot"}, nil
+		}
+		if in.PreviewID != "snapshot" {
+			return nil, errors.New("remote error ghp_token")
+		}
+		return &corev1.ReconcileSliceGitMirrorResponse{MarkerCommit: "marker"}, nil
+	}
+	req := &corev1.ReconcileSliceGitMirrorRequest{Slice: paymentRef}
+	_, err := h.Slice.ReconcileSliceGitMirror(subjectCtx("user_bob"), req)
+	wantCode(t, err, codes.PermissionDenied, "writer")
+	req.Apply = true
+	_, err = h.Slice.ReconcileSliceGitMirror(ctx, req)
+	wantCode(t, err, codes.InvalidArgument, "apply without preview")
+	req.Apply = false
+	req.PreviewId = "snapshot"
+	_, err = h.Slice.ReconcileSliceGitMirror(ctx, req)
+	wantCode(t, err, codes.InvalidArgument, "preview with apply token")
+	if calls != 0 {
+		t.Fatal("invalid requests reached Git")
+	}
+	req.PreviewId = ""
+	preview, err := h.Slice.ReconcileSliceGitMirror(ctx, req)
+	if err != nil || preview.PreviewId != "snapshot" {
+		t.Fatalf("preview: %v %v", preview, err)
+	}
+	pending := func() bool {
+		m, err := h.Slice.GetSliceGitMirror(ctx, &corev1.GetSliceGitMirrorRequest{Slice: paymentRef})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.GetPending()
+	}
+	if pending() {
+		t.Fatal("preview queued a push")
+	}
+	req.Apply = true
+	req.PreviewId = "unknown"
+	_, err = h.Slice.ReconcileSliceGitMirror(ctx, req)
+	wantCode(t, err, codes.Unavailable, "unexpected Git failure")
+	if strings.Contains(err.Error(), "ghp_token") || pending() {
+		t.Fatal("leaked Git output or queued failed request")
+	}
+	req.PreviewId = preview.PreviewId
+	applied, err := h.Slice.ReconcileSliceGitMirror(ctx, req)
+	if err != nil || applied.MarkerCommit != "marker" || !pending() {
+		t.Fatalf("apply: %v %v", applied, err)
+	}
+}
+
+func TestReconcileBlocksFollowAndActiveMirrors(t *testing.T) {
+	_, r, _, now := newGitMirrorHandlers(t)
+	r.ReconcilePush = func(context.Context, gitmirror.Reconciliation) (*corev1.ReconcileSliceGitMirrorResponse, error) {
+		t.Fatal("ineligible mirror reached Git")
+		return nil, nil
+	}
+	m := &storage.GitMirror{Mode: storage.GitMirrorModeFollow, LastPushedCommit: "abc123", LastError: gitmirror.ErrDiverged.Error()}
+	ctx := context.Background()
+	slice, err := r.Slices.Resolve(ctx, paymentRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, slice, m, ""); !errors.Is(err, gitmirror.ErrReconcileUnsafe) || gitMirrorProto(m, slice).Diverged {
+		t.Fatalf("follow mirror: %v", err)
+	}
+	m.Mode = storage.GitMirrorModePush
+	m.LeaseUntil = now.Add(time.Minute)
+	if _, err := r.Reconcile(ctx, slice, m, ""); !errors.Is(err, gitmirror.ErrReconcileBusy) || !gitMirrorProto(m, slice).Diverged {
+		t.Fatalf("sync in progress: %v", err)
+	}
+	m.LeaseUntil = time.Time{}
+	m.LastPushedCommit = ""
+	if _, err := r.Reconcile(ctx, slice, m, ""); !errors.Is(err, gitmirror.ErrReconcileUnsafe) {
+		t.Fatalf("unknown last push: %v", err)
+	}
+}

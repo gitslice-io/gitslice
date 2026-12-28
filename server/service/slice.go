@@ -734,11 +734,13 @@ func (s *SliceService) DeleteSlice(ctx context.Context, req *corev1.DeleteSliceR
 			return nil, grpcError(err)
 		}
 		s.deleteSliceManifest(ctx, subjectID, slice)
+		s.notifyMirrorInbox(ctx, slice.GetRef().GetAccount())
 		return &corev1.DeleteSliceResponse{SliceId: req.SliceId}, nil
 	}
 	if err := s.retireSlice(ctx, slice); err != nil {
 		return nil, err
 	}
 	s.deleteSliceManifest(ctx, subjectID, slice)
+	s.notifyMirrorInbox(ctx, slice.GetRef().GetAccount())
 	return &corev1.DeleteSliceResponse{SliceId: req.SliceId, HistoryKept: true}, nil
 }

@@ -145,6 +145,24 @@ func (s *GitMirrorStore) ListGitMirrors(ctx context.Context) ([]storage.GitMirro
 	return out, nil
 }
 
+func (s *GitMirrorStore) ListFailedPushMirrors(ctx context.Context, subjectID string) ([]storage.GitMirror, error) {
+	all, err := s.ListGitMirrors(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	var failed []storage.GitMirror
+	for _, m := range all {
+		role := s.b.accountMembers[subjectID][m.Account]
+		slice := s.b.slices[m.SliceID]
+		if (role == "owner" || role == "admin") && slice != nil && !slice.Archived && !s.b.retiredSlices[m.SliceID] && !m.IsFollow() && m.LastError != "" {
+			failed = append(failed, m)
+		}
+	}
+	return failed, nil
+}
+
 func (s *GitMirrorStore) MarkGitMirrorsPending(ctx context.Context, sliceIDs []string, now bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

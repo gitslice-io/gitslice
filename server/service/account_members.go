@@ -153,6 +153,9 @@ func (s *AuthService) SetAccountMember(ctx context.Context, req *corev1.SetAccou
 	if err := s.Auth.SetAccountMemberRole(ctx, account, target, role); err != nil {
 		return nil, grpcError(err)
 	}
+	if current == "owner" || current == "admin" || role == "owner" || role == "admin" {
+		s.watch.NotifyNotificationKind(ctx, target, "", "notification.updated")
+	}
 	return &corev1.SetAccountMemberResponse{Member: &corev1.AccountMember{
 		Username:  strings.TrimSpace(req.GetUsername()),
 		SubjectId: target,
@@ -182,6 +185,9 @@ func (s *AuthService) RemoveAccountMember(ctx context.Context, req *corev1.Remov
 	}
 	if err := s.Auth.RemoveAccountMember(ctx, account, target); err != nil {
 		return nil, grpcError(err)
+	}
+	if current == "owner" || current == "admin" {
+		s.watch.NotifyNotificationKind(ctx, target, "", "notification.updated")
 	}
 	return &corev1.RemoveAccountMemberResponse{}, nil
 }

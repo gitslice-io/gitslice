@@ -43,6 +43,7 @@ func (s *SliceService) RenameSlice(ctx context.Context, req *corev1.RenameSliceR
 		return nil, grpcError(err)
 	}
 	s.moveSliceManifest(ctx, subjectID, current.GetRef().GetAccount(), current.GetRef().GetSlice(), renamed)
+	s.notifyMirrorInbox(ctx, current.GetRef().GetAccount())
 	return renamed, nil
 }
 
@@ -70,6 +71,7 @@ func (s *SliceService) SetSliceArchived(ctx context.Context, req *corev1.SetSlic
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	s.notifyMirrorInbox(ctx, current.GetRef().GetAccount())
 	return updated, nil
 }
 

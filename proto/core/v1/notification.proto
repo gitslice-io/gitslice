@@ -50,8 +50,7 @@ message Notification {
 message ListNotificationsRequest {
   bool unread_only = 1;
   int32 limit = 2;
-  // When true, also returns live pending agent claims and pending organization
-  // invitations so the top-bar notification center needs only one RPC.
+  // Include pending claims, invitations and current mirror alerts for the inbox.
   bool include_action_items = 3;
 }
 
@@ -60,8 +59,18 @@ message ListNotificationsResponse {
   int32 unread_count = 2;
   repeated PendingClaim pending_claims = 3;
   repeated AccountInvitation pending_invitations = 4;
-  // Total badge count: unread_count + pending_claims + pending_invitations.
+  // Unread activity plus each live action item, including mirror alerts.
   int32 actionable_count = 5;
+  // One live item per affected push mirror for account owners and admins.
+  repeated MirrorAlert mirror_alerts = 6;
+}
+
+message MirrorAlert {
+  SliceRef slice = 1;
+  // "diverged", "authentication" or "sync_failed". Never includes Git stderr.
+  string reason = 2;
+  // Comparison requires a known previous push and a fresh server-side check.
+  bool can_compare = 3;
 }
 
 message MarkNotificationReadRequest {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/gitcompat"
 	"gitslice.io/gitslice/server/gitmirror"
 	"gitslice.io/gitslice/server/internal/automations"
@@ -573,6 +574,84 @@ func TestLiveEventsEmitters_GitMirrors(t *testing.T) {
 		return s.Kind == "mirror.updated"
 	})
 	fakePush.err = nil
+
+	// A live action item is delivered once per affected mirror, independent of
+	// the activity read cursor. Transient failures do not create a badge.
+	mem.AddAccountRole("user_admin", "acme", "admin")
+	mem.AddAccountRole("user_writer", "acme", "writer")
+	user, cancelUser := h.watch.Subscribe("subj:user_alice")
+	defer cancelUser()
+	admin, cancelAdmin := h.watch.Subscribe("subj:user_admin")
+	defer cancelAdmin()
+	writer, cancelWriter := h.watch.Subscribe("subj:user_writer")
+	defer cancelWriter()
+	check := func(subject string, include bool, reason string) {
+		t.Helper()
+		got, err := h.Notification.ListNotifications(subjectCtx(subject), &corev1.ListNotificationsRequest{IncludeActionItems: include})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reason == "" {
+			if len(got.MirrorAlerts) != 0 || got.ActionableCount != 0 {
+				t.Fatalf("unexpected alert for %s: %v", subject, got)
+			}
+			return
+		}
+		if len(got.MirrorAlerts) != 1 || got.ActionableCount != 1 || got.UnreadCount != 0 {
+			t.Fatalf("expected one action: %v", got)
+		}
+		alert := got.MirrorAlerts[0]
+		if alert.GetSlice().GetAccount() != "acme" || alert.GetSlice().GetSlice() != "app" || alert.Reason != reason || alert.CanCompare != (reason == "diverged") {
+			t.Fatalf("alert: %v", alert)
+		}
+	}
+	generic := func(sig notification.WatchSignal) bool {
+		return sig.Kind == "notification.updated" && sig.EntityID == ""
+	}
+	check("user_alice", true, "")
+	fakePush.err = gitmirror.ErrDiverged
+	for i := 0; i < 2; i++ {
+		if err := mirrors.Run(alice, "acme", "app"); err == nil {
+			t.Fatal("expected divergence")
+		}
+		check("user_alice", true, "diverged")
+	}
+	waitWatchSignal(t, user, "owner inbox", generic)
+	waitWatchSignal(t, admin, "admin inbox", generic)
+	select {
+	case <-user:
+		t.Fatal("repeated failure woke owner again")
+	default:
+	}
+	select {
+	case <-writer:
+		t.Fatal("writer woke for owner-only alert")
+	default:
+	}
+	check("user_admin", true, "diverged")
+	check("user_writer", true, "")
+	check("user_alice", false, "")
+	scoped := authctx.WithPrincipal(context.Background(), authctx.Principal{SubjectID: "user_alice", KeyID: "scoped", HasSliceScope: true, SliceIDs: []string{"unrelated"}})
+	if got, err := h.Notification.ListNotifications(scoped, &corev1.ListNotificationsRequest{IncludeActionItems: true}); err != nil || len(got.MirrorAlerts) > 0 {
+		t.Fatalf("scoped key received account alerts: %v %v", got, err)
+	}
+	mem.AddAccountRole("user_admin", "acme", "writer")
+	check("user_admin", true, "")
+	fakePush.err = nil
+	if err := mirrors.Run(alice, "acme", "app"); err != nil {
+		t.Fatal(err)
+	}
+	waitWatchSignal(t, user, "recovery", generic)
+	check("user_alice", true, "")
+	fakePush.err = errors.New("Authentication failed for private remote")
+	if err := mirrors.Run(alice, "acme", "app"); err == nil {
+		t.Fatal("expected authentication failure")
+	}
+	check("user_alice", true, "authentication")
+	if _, err := h.Slice.DeleteSliceGitMirror(alice, &corev1.DeleteSliceGitMirrorRequest{Slice: sliceRef}); err != nil {
+		t.Fatal(err)
+	}
+	check("user_alice", true, "")
 
 	// Verify gitcompat.MirrorTarget import stays used cleanly via fakeMirrorPush.
 	if len(fakePush.targets) == 0 || fakePush.targets[0].URL == "" {

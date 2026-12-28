@@ -175,7 +175,7 @@ Slice definitions, lifecycle, CI daemon pools, Git mirrors, tags, members, merge
 - Legacy slice-secret bindings: `SetSliceSecret`, `DeleteSliceSecret`,
   `ListSliceSecrets` (superseded for general secret management by `SecretService`)
 - Outbound Git mirrors: `GetSliceGitMirror`, `SetSliceGitMirror`,
-  `DeleteSliceGitMirror`, `PushSliceGitMirror`
+  `DeleteSliceGitMirror`, `PushSliceGitMirror`, `ReconcileSliceGitMirror`
 - Tags & members: `CreateTag`, `ListTags`, `ListSliceMembers`,
   `SetSliceMember`, `RemoveSliceMember`, `ListSharedSlices`
 
@@ -267,7 +267,7 @@ combined with live actionable items and push event streaming
 ([44_agent_push_notifications.md](44_agent_push_notifications.md)):
 
 - `ListNotifications` (with `include_action_items` returning live pending agent
-  claims and organization invitations alongside persisted notifications and total
+  claims, organization invitations and push mirror alerts alongside persisted notifications and total
   `actionable_count`), `MarkNotificationRead`, `MarkAllNotificationsRead`,
   `WatchEvents` `[server-stream]` (unified push stream for changesets, checks,
   automations, slices, account runners, live run logs, and inbox updates with

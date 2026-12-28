@@ -361,6 +361,8 @@ func New(stores Stores, objectStore ObjectStore, analyticsClient analytics.Clien
 	}
 	checkDispatcher.reuseChecks = changesetSvc.reuseIdenticalTreeChecks
 	if opts.GitMirrors != nil {
+		h.Notification.Mirrors = opts.GitMirrors.Mirrors
+		opts.GitMirrors.SetOnPushAlertChanged(h.Slice.notifyMirrorInbox)
 		opts.GitMirrors.SetOnChangesetSubmitted(changesetSvc.NotifyExternalSubmitted)
 		opts.GitMirrors.SetOnMirrorUpdated(func(ctx context.Context, account, slice string) {
 			watch.NotifySlice(ctx, account, slice, "mirror.updated", "")

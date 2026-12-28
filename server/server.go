@@ -435,6 +435,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	// Wire mirror pusher, follower puller, and webhook handler BEFORE any worker
 	// starts so dispatcher never observes a nil handler.
 	gitMirrors.SetPusher(service.GitMirrorPusher(projector.PushMirror), mirrorRequest)
+	gitMirrors.ReconcilePush = projector.ReconcileMirror
 	gitMirrors.SetPuller((&service.GitMirrorPuller{
 		Auth:                db.Auth(),
 		Slices:              db.Slices(),

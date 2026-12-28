@@ -59,10 +59,45 @@ gs slice mirror rm acme/app
   (GitHub). GitLab and others take `--username`.
 - **The branch** defaults to `main`.
 - **The web app** links directly to `//<account>/.gitslice/slices/<slice>.yaml`
-  from Slice Settings ("Configuration") and shows read-only mirror sync status
-  plus "Push now" / "Sync now" triggers.
+  from Slice Settings ("Configuration") and shows sync status, manual sync,
+  and a comparison action for diverged push mirrors with a known last push.
 - Owners and admins of the slice's account may see and change it, as for
   other slice settings.
+
+## Mirror alerts
+
+The bell, notifications page and home inbox show account owners and admins
+one action per failing push mirror. The slice code page links to the mirror
+settings. Divergence and recognized access errors appear on the first failure.
+Other errors appear after the initial failure and three unsuccessful retries.
+The inbox exposes the slice, a failure category and comparison availability.
+It omits remote URLs, credentials and Git error text. Only an explicit comparison
+contacts the remote from the inbox.
+
+The action comes from the current mirror row. It survives marking activity
+read and disappears when the mirror recovers or is removed. A changed failure
+category or recovery wakes the inbox without creating activity on each retry.
+
+## Reconciling a diverged push mirror
+
+An owner calls `ReconcileSliceGitMirror` without `apply` to compare the
+projected slice tree with the fetched branch tree. The branch must have
+advanced from the last successful push. The comparison reports both tips and
+the number of remote commits since that push. Only matching Git tree IDs
+produce a preview ID. For different trees, review the remote changes and
+land them in the slice before comparing again.
+
+Confirmation supplies `apply = true` and that preview ID. The server repeats
+the comparison against the configured destination and rechecks the slice and
+mirror settings. It appends a single empty commit with the reviewed remote
+tip as its only parent, the identical tree and a `Gitslice-Commit` trailer
+identifying the projected native commit. An explicit Git lease requires the
+branch to still point at the reviewed tip, including in the case of a rewind.
+Only that branch advances. Host protection rules still apply and CI may run.
+
+The ordinary exporter verifies the marker and advances the sync cursor.
+A retry after a lost response cannot append another marker to the same tip.
+Follow mirrors continue to use their normal import workflow.
 
 ## When it pushes
 

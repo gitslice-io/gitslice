@@ -1,0 +1,112 @@
+package gitcompat
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/gitmirror"
+)
+
+func TestReconcilePushMirror(t *testing.T) {
+	f := newLazyFixture(t)
+	ctx := context.Background()
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	work := filepath.Join(t.TempDir(), "work.git")
+	gitIn(t, "", nil, "init", "-q", "--bare", "-b", "main", remote)
+	target := MirrorTarget{URL: remote, Branch: "main", AllowLocal: true}
+	push := func() *MirrorResult {
+		res, _, err := f.p.pushMirrorRepo(ctx, f.repo, work, "acme/p", target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	// Seed the remote objects, then branch independently from the first export.
+	head := push().Head
+	rev := func(spec string) string { return gitIn(t, remote, nil, "rev-parse", spec) }
+	last := rev(head + "~2")
+	tree := rev(head + "^{tree}")
+	move := func(parent, tree string) string {
+		args := []string{"-c", "user.name=outside", "-c", "user.email=outside@example.org", "commit-tree", tree, "-m", "direct commit"}
+		if parent != "" {
+			args = append(args, "-p", parent)
+		}
+		next := gitIn(t, remote, nil, args...)
+		gitIn(t, remote, nil, "update-ref", "refs/heads/main", next)
+		return next
+	}
+	proj := &Projection{GitCommitID: f.head, history: map[string]string{f.head: "sha256:n3"}}
+	req := gitmirror.Reconciliation{Target: gitmirror.Target{URL: remote, Branch: "main", AllowLocal: true}, LastPush: last}
+	check := func() error { return nil }
+	run := func() (*corev1.ReconcileSliceGitMirrorResponse, error) {
+		return reconcileRepo(ctx, f.repo, work, "acme/p", proj, req, check)
+	}
+	move("", tree)
+	if _, err := run(); !errors.Is(err, gitmirror.ErrReconcileUnsafe) {
+		t.Fatalf("unrelated branch: %v", err)
+	}
+	different := move(last, rev(head+"~1^{tree}"))
+	diff, err := run()
+	if err != nil || diff.TreesMatch || diff.PreviewId != "" {
+		t.Fatalf("different: %v %v", diff, err)
+	}
+	req.PreviewID = "bypass"
+	if _, err := run(); !errors.Is(err, gitmirror.ErrReconcileMismatch) || rev("main") != different {
+		t.Fatalf("mismatch apply: %v", err)
+	}
+	req.PreviewID = ""
+	tip := move(different, tree)
+	preview, err := run()
+	if err != nil || !preview.TreesMatch || preview.PreviewId == "" || preview.RemoteCommits != 2 || preview.RemoteHead != tip || rev("main") != tip {
+		t.Fatalf("preview: %v %v", preview, err)
+	}
+	req.PreviewID = preview.PreviewId
+	check = func() error { return gitmirror.ErrReconcileStale }
+	if _, err := run(); !errors.Is(err, gitmirror.ErrReconcileStale) || rev("main") != tip {
+		t.Fatalf("config changed: %v", err)
+	}
+	// Race a rewind after the final check. Even a fast-forward would lose
+	// the branch owner's decision, so the push must require the reviewed tip.
+	check = func() error { gitIn(t, remote, nil, "update-ref", "refs/heads/main", last); return nil }
+	if _, err := run(); !errors.Is(err, gitmirror.ErrReconcilePush) || rev("main") != last {
+		t.Fatalf("rewind: %v", err)
+	}
+	check = func() error { return nil }
+	tip = move(tip, tree)
+	if _, err := run(); !errors.Is(err, gitmirror.ErrReconcileStale) || rev("main") != tip {
+		t.Fatalf("stale preview: %v", err)
+	}
+	req.PreviewID = ""
+	preview, err = run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.PreviewID = preview.PreviewId
+	result, err := run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := result.MarkerCommit
+	if rev("main") != marker || rev("main^") != tip || rev("main^{tree}") != tree || gitIn(t, remote, nil, "show", "-s", "--format=%P", "main") != tip {
+		t.Fatalf("marker %s changed history or files", marker)
+	}
+	if _, err := run(); err == nil || rev("main") != marker {
+		t.Fatal("replayed a reconciliation")
+	}
+	if next := push(); next.Exported != 0 || next.Head != marker {
+		t.Fatalf("normal exporter failed to resume: %+v", next)
+	}
+
+	// The next landing must append directly to the marker without replaying
+	// either of the two Gitslice commits already present in the snapshot.
+	nextTree := gitIn(t, f.repo, nil, "rev-parse", f.head+"~1^{tree}")
+	nextHead := gitIn(t, f.repo, nil, "-c", "user.name=author", "-c", "user.email=user@example.org",
+		"commit-tree", nextTree, "-p", f.head, "-m", "next landing", "-m", "Gitslice-Commit: sha256:n4")
+	gitIn(t, f.repo, nil, "update-ref", projectedBranch, nextHead, f.head)
+	if next := push(); next.Exported != 1 || rev("main^") != marker || rev("main^{tree}") != rev(head+"~1^{tree}") {
+		t.Fatalf("next landing did not fast-forward the marker: %+v", next)
+	}
+}

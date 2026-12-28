@@ -112,12 +112,14 @@ func (f ChangesetPusherFuncs) DeleteChangesetRef(ctx context.Context, account, s
 // Runner queues and runs slice Git mirror pushes. The event dispatcher calls
 // FanOut for each recorded event and Drain on each drain.
 type Runner struct {
-	Mirrors    storage.GitMirrorStore
-	Slices     storage.SliceStore
-	Changesets storage.ChangesetStore
-	Checks     storage.CheckStore
-	Events     storage.EventStore
-	Auth       storage.AuthStore
+	// ReconcilePush is wired at startup. Background pushes never invoke it.
+	ReconcilePush func(context.Context, Reconciliation) (*corev1.ReconcileSliceGitMirrorResponse, error)
+	Mirrors       storage.GitMirrorStore
+	Slices        storage.SliceStore
+	Changesets    storage.ChangesetStore
+	Checks        storage.CheckStore
+	Events        storage.EventStore
+	Auth          storage.AuthStore
 	// Push pushes a slice to a target (mode = "push").
 	Push PushFunc
 	// Pull pulls commits from a target into a follower slice (mode = "follow").
@@ -149,7 +151,8 @@ type Runner struct {
 	OnChangesetSubmitted func(ctx context.Context, changesetID string)
 	// OnMirrorUpdated is invoked after FinishGitMirror durably records a push or
 	// follow sync status transition (succeeded or failed).
-	OnMirrorUpdated func(ctx context.Context, account, slice string)
+	OnMirrorUpdated    func(ctx context.Context, account, slice string)
+	onPushAlertChanged func(context.Context, string)
 	// Now replaces the clock (tests).
 	Now func() time.Time
 
@@ -410,6 +413,7 @@ func (r *Runner) Run(ctx context.Context, account, sliceSlug string) (retErr err
 		}
 		finished = true
 		r.notifyMirrorUpdated(ctx, account, sliceSlug)
+		r.notifyPushAlert(ctx, mirror, msg)
 		return pushErr
 	}
 	if err := r.Mirrors.FinishGitMirror(ctx, slice.GetId(), storage.GitMirrorPush{Seq: seq, OK: true, Commit: res.Head, Native: res.NativeCommitID, At: now}); err != nil {
@@ -417,6 +421,7 @@ func (r *Runner) Run(ctx context.Context, account, sliceSlug string) (retErr err
 	}
 	finished = true
 	r.notifyMirrorUpdated(ctx, account, sliceSlug)
+	r.notifyPushAlert(ctx, mirror, "")
 	if res.Exported > 0 || len(res.NewTags) > 0 {
 		slog.InfoContext(ctx, "git mirror pushed", "slice", account+"/"+sliceSlug, "commits", res.Exported, "tags", strings.Join(res.NewTags, ","), "head", res.Head)
 	}

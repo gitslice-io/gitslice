@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/gitmirror"
 	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
@@ -35,6 +36,7 @@ type AccountRunnersProvider func(ctx context.Context, subjectID, account string)
 // activity notifications with live actionable items (pending agent claims and
 // organization invitations) and real-time event streaming.
 type Service struct {
+	Mirrors                       storage.GitMirrorStore
 	Auth                          storage.AuthStore
 	Changesets                    storage.ChangesetStore
 	Slices                        storage.SliceStore
@@ -89,12 +91,33 @@ func (s *Service) ListNotifications(ctx context.Context, req *corev1.ListNotific
 		}
 	}
 
+	// Mirror alerts are live action items. Reading activity cannot clear a failing mirror,
+	// and removing access, deleting the mirror or a successful push removes the item.
+	var alerts []*corev1.MirrorAlert
+	if req.GetIncludeActionItems() && s.Mirrors != nil && !svckit.HasRestrictedKey(ctx, subjectID) {
+		mirrors, err := s.Mirrors.ListFailedPushMirrors(ctx, subjectID)
+		if err != nil {
+			return nil, svckit.GRPCError(err)
+		}
+		for _, m := range mirrors {
+			reason := gitmirror.PushAlertReason(m.LastError, m.Failures)
+			if reason == "" {
+				continue
+			}
+			alerts = append(alerts, &corev1.MirrorAlert{
+				Slice:      &corev1.SliceRef{Account: m.Account, Slice: m.Slice},
+				Reason:     reason,
+				CanCompare: reason == "diverged" && m.LastPushedCommit != "",
+			})
+		}
+	}
 	return &corev1.ListNotificationsResponse{
+		MirrorAlerts:       alerts,
 		Notifications:      out,
 		UnreadCount:        int32(unreadCount),
 		PendingClaims:      pendingClaims,
 		PendingInvitations: pendingInvitations,
-		ActionableCount:    int32(unreadCount + len(pendingClaims) + len(pendingInvitations)),
+		ActionableCount:    int32(unreadCount + len(pendingClaims) + len(pendingInvitations) + len(alerts)),
 	}, nil
 }
 

@@ -75,6 +75,12 @@ func TestGitMirrorStore(t *testing.T) {
 	if m.Failures != 1 || m.LastError != "rejected" || m.LastPushedCommit != "abc" {
 		t.Fatalf("after a failure: %+v", m)
 	}
+	if failed, err := mirrors.ListFailedPushMirrors(ctx, "user_alice"); err != nil || len(failed) != 1 || failed[0].SliceID != slice.Id {
+		t.Fatalf("admin failed mirrors = %+v, %v", failed, err)
+	}
+	if failed, err := mirrors.ListFailedPushMirrors(ctx, "user_bob"); err != nil || len(failed) != 0 {
+		t.Fatalf("writer failed mirrors = %+v, %v", failed, err)
+	}
 	// "Push now" clears the backoff.
 	if err := mirrors.MarkGitMirrorsPending(ctx, []string{slice.Id}, true); err != nil {
 		t.Fatal(err)

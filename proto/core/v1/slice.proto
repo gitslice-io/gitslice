@@ -66,6 +66,8 @@ service SliceService {
   rpc DeleteSliceGitMirror(DeleteSliceGitMirrorRequest) returns (Empty);
   // PushSliceGitMirror pushes now, skipping any retry wait.
   rpc PushSliceGitMirror(PushSliceGitMirrorRequest) returns (SliceGitMirror);
+  // Compare a diverged push mirror or confirm a previously reviewed match.
+  rpc ReconcileSliceGitMirror(ReconcileSliceGitMirrorRequest) returns (ReconcileSliceGitMirrorResponse);
   // CreateTag names a native commit for this slice, for releases. Tags are
   // immutable: creating an existing name again succeeds only for the same
   // commit. Requires write access. The Git projection publishes each tag as
@@ -376,6 +378,8 @@ message SliceGitMirror {
   // have a linked GitHub identity for the mirror host instead of falling back
   // to the shared slice mirror token.
   bool require_user_identity = 26;
+  // A push failed with divergence. Comparison still validates both live tips.
+  bool diverged = 27;
 }
 
 message SliceGitMirrorChangesetStatus {
@@ -420,6 +424,27 @@ message DeleteSliceGitMirrorRequest {
 
 message PushSliceGitMirrorRequest {
   SliceRef slice = 1;
+}
+
+message ReconcileSliceGitMirrorRequest {
+  SliceRef slice = 1;
+  // Defaults to a read-only comparison. Applying appends one empty commit
+  // to the remote branch and requires an exact, still-current preview.
+  bool apply = 2;
+  string preview_id = 3;
+}
+
+message ReconcileSliceGitMirrorResponse {
+  string remote_head = 1;
+  string native_commit = 2;
+  int32 remote_commits = 3;
+  bool trees_match = 4;
+  // Returned only for a matching, actionable preview.
+  string preview_id = 5;
+  // Set only after the remote accepts the reconciliation commit.
+  string marker_commit = 6;
+  string url = 7;
+  string branch = 8;
 }
 
 message SetSliceMergeOnSubmitRequest {

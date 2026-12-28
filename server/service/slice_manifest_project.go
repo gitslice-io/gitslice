@@ -275,6 +275,9 @@ func (p *SliceManifestProjector) ProjectSliceManifestAtTree(ctx context.Context,
 				} else if err != nil && !errors.Is(err, storage.ErrNotFound) {
 					return err
 				}
+				if p.MirrorRunner != nil {
+					p.MirrorRunner.MirrorConfigUpdated(ctx, account, slug, oldMirror)
+				}
 			}
 		} else {
 			desired := storage.GitMirror{
@@ -302,6 +305,7 @@ func (p *SliceManifestProjector) ProjectSliceManifestAtTree(ctx context.Context,
 					return err
 				}
 				if p.MirrorRunner != nil {
+					p.MirrorRunner.MirrorConfigUpdated(ctx, account, slug, oldMirror)
 					p.MirrorRunner.Notify()
 				}
 			}

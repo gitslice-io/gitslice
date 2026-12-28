@@ -36,7 +36,7 @@ Polling unary RPCs wastes agent tokens, increases database load, and introduces 
   - Six topic namespaces cover every subscription dimension:
     - `cs:<changeset_id>` — changeset transitions, check runs, automation runs, review updates (`review.updated`), and forced land-queue updates (`NotifyChangeset`, `NotifyChangesetForced`).
     - `arun:<run_id>` — a specific automation run and its child pipeline step runs (`NotifyAutomationRun`).
-    - `subj:<subject_id>` — persisted inbox notifications (`notification.created`, `notification.updated`) (`NotifyNotification`, `NotifyNotificationKind`, including `MarkNotificationRead` and `MarkAllNotificationsRead` in `server/service/notification/service.go`).
+    - `subj:<subject_id>` — live action changes such as push mirror failures and recovery send an empty-ID `notification.updated` to refresh the recipient’s action list. Persisted inbox notifications (`notification.created`, `notification.updated`) (`NotifyNotification`, `NotifyNotificationKind`, including `MarkNotificationRead` and `MarkAllNotificationsRead` in `server/service/notification/service.go`).
     - `slice:<account>/<slice>` — slice-scoped activity (`changeset.updated`, `review.updated`, `issue.updated`, `release.updated`, `mirror.updated`, `automation.updated`, `slice.updated`) (`NotifySlice`).
     - `runners:<account>` — runner registration, online/offline transitions, heartbeats, labels, and exposure changes (`NotifyRunner`).
     - `runlog:<run_id>` — incremental live log chunks for automation and check runs (`NotifyRunLog`; intentionally excluded from `domain_events`).

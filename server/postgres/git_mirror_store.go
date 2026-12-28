@@ -132,7 +132,19 @@ func (s *GitMirrorStore) DeleteGitMirror(ctx context.Context, sliceID string) er
 }
 
 func (s *GitMirrorStore) ListGitMirrors(ctx context.Context) ([]storage.GitMirror, error) {
-	rows, err := s.db.QueryContext(ctx, `select `+gitMirrorColumns+gitMirrorFrom+` order by accounts.slug, slices.slug`)
+	return s.listMirrors(ctx, "")
+}
+
+func (s *GitMirrorStore) ListFailedPushMirrors(ctx context.Context, subjectID string) ([]storage.GitMirror, error) {
+	return s.listMirrors(ctx, ` where slices.archived_at is null and m.mode = 'push'
+        and m.last_error <> '' and exists (
+          select 1 from account_memberships am
+          where am.account_id = accounts.id and am.subject_id = $1 and am.role in ('owner','admin')
+        )`, subjectID)
+}
+
+func (s *GitMirrorStore) listMirrors(ctx context.Context, filter string, args ...any) ([]storage.GitMirror, error) {
+	rows, err := s.db.QueryContext(ctx, `select `+gitMirrorColumns+gitMirrorFrom+filter+` order by accounts.slug, slices.slug`, args...)
 	if err != nil {
 		return nil, err
 	}

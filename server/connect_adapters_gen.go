@@ -963,6 +963,10 @@ func (a connectSliceServiceAdapter) PushSliceGitMirror(ctx context.Context, req 
 	return connectResponse(a.svc.PushSliceGitMirror(ctx, req.Msg))
 }
 
+func (a connectSliceServiceAdapter) ReconcileSliceGitMirror(ctx context.Context, req *connect.Request[corev1.ReconcileSliceGitMirrorRequest]) (*connect.Response[corev1.ReconcileSliceGitMirrorResponse], error) {
+	return connectResponse(a.svc.ReconcileSliceGitMirror(ctx, req.Msg))
+}
+
 func (a connectSliceServiceAdapter) CreateTag(ctx context.Context, req *connect.Request[corev1.CreateTagRequest]) (*connect.Response[corev1.Tag], error) {
 	return connectResponse(a.svc.CreateTag(ctx, req.Msg))
 }

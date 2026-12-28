@@ -97,6 +97,9 @@ const (
 	// SliceServicePushSliceGitMirrorProcedure is the fully-qualified name of the SliceService's
 	// PushSliceGitMirror RPC.
 	SliceServicePushSliceGitMirrorProcedure = "/gitslice.core.v1.SliceService/PushSliceGitMirror"
+	// SliceServiceReconcileSliceGitMirrorProcedure is the fully-qualified name of the SliceService's
+	// ReconcileSliceGitMirror RPC.
+	SliceServiceReconcileSliceGitMirrorProcedure = "/gitslice.core.v1.SliceService/ReconcileSliceGitMirror"
 	// SliceServiceCreateTagProcedure is the fully-qualified name of the SliceService's CreateTag RPC.
 	SliceServiceCreateTagProcedure = "/gitslice.core.v1.SliceService/CreateTag"
 	// SliceServiceListTagsProcedure is the fully-qualified name of the SliceService's ListTags RPC.
@@ -175,6 +178,8 @@ type SliceServiceClient interface {
 	DeleteSliceGitMirror(context.Context, *connect.Request[v1.DeleteSliceGitMirrorRequest]) (*connect.Response[v1.Empty], error)
 	// PushSliceGitMirror pushes now, skipping any retry wait.
 	PushSliceGitMirror(context.Context, *connect.Request[v1.PushSliceGitMirrorRequest]) (*connect.Response[v1.SliceGitMirror], error)
+	// Compare a diverged push mirror or confirm a previously reviewed match.
+	ReconcileSliceGitMirror(context.Context, *connect.Request[v1.ReconcileSliceGitMirrorRequest]) (*connect.Response[v1.ReconcileSliceGitMirrorResponse], error)
 	// CreateTag names a native commit for this slice, for releases. Tags are
 	// immutable: creating an existing name again succeeds only for the same
 	// commit. Requires write access. The Git projection publishes each tag as
@@ -337,6 +342,12 @@ func NewSliceServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(sliceServiceMethods.ByName("PushSliceGitMirror")),
 			connect.WithClientOptions(opts...),
 		),
+		reconcileSliceGitMirror: connect.NewClient[v1.ReconcileSliceGitMirrorRequest, v1.ReconcileSliceGitMirrorResponse](
+			httpClient,
+			baseURL+SliceServiceReconcileSliceGitMirrorProcedure,
+			connect.WithSchema(sliceServiceMethods.ByName("ReconcileSliceGitMirror")),
+			connect.WithClientOptions(opts...),
+		),
 		createTag: connect.NewClient[v1.CreateTagRequest, v1.Tag](
 			httpClient,
 			baseURL+SliceServiceCreateTagProcedure,
@@ -400,6 +411,7 @@ type sliceServiceClient struct {
 	setSliceGitMirror           *connect.Client[v1.SetSliceGitMirrorRequest, v1.SliceGitMirror]
 	deleteSliceGitMirror        *connect.Client[v1.DeleteSliceGitMirrorRequest, v1.Empty]
 	pushSliceGitMirror          *connect.Client[v1.PushSliceGitMirrorRequest, v1.SliceGitMirror]
+	reconcileSliceGitMirror     *connect.Client[v1.ReconcileSliceGitMirrorRequest, v1.ReconcileSliceGitMirrorResponse]
 	createTag                   *connect.Client[v1.CreateTagRequest, v1.Tag]
 	listTags                    *connect.Client[v1.ListTagsRequest, v1.ListTagsResponse]
 	listSliceMembers            *connect.Client[v1.ListSliceMembersRequest, v1.ListSliceMembersResponse]
@@ -518,6 +530,11 @@ func (c *sliceServiceClient) PushSliceGitMirror(ctx context.Context, req *connec
 	return c.pushSliceGitMirror.CallUnary(ctx, req)
 }
 
+// ReconcileSliceGitMirror calls gitslice.core.v1.SliceService.ReconcileSliceGitMirror.
+func (c *sliceServiceClient) ReconcileSliceGitMirror(ctx context.Context, req *connect.Request[v1.ReconcileSliceGitMirrorRequest]) (*connect.Response[v1.ReconcileSliceGitMirrorResponse], error) {
+	return c.reconcileSliceGitMirror.CallUnary(ctx, req)
+}
+
 // CreateTag calls gitslice.core.v1.SliceService.CreateTag.
 func (c *sliceServiceClient) CreateTag(ctx context.Context, req *connect.Request[v1.CreateTagRequest]) (*connect.Response[v1.Tag], error) {
 	return c.createTag.CallUnary(ctx, req)
@@ -608,6 +625,8 @@ type SliceServiceHandler interface {
 	DeleteSliceGitMirror(context.Context, *connect.Request[v1.DeleteSliceGitMirrorRequest]) (*connect.Response[v1.Empty], error)
 	// PushSliceGitMirror pushes now, skipping any retry wait.
 	PushSliceGitMirror(context.Context, *connect.Request[v1.PushSliceGitMirrorRequest]) (*connect.Response[v1.SliceGitMirror], error)
+	// Compare a diverged push mirror or confirm a previously reviewed match.
+	ReconcileSliceGitMirror(context.Context, *connect.Request[v1.ReconcileSliceGitMirrorRequest]) (*connect.Response[v1.ReconcileSliceGitMirrorResponse], error)
 	// CreateTag names a native commit for this slice, for releases. Tags are
 	// immutable: creating an existing name again succeeds only for the same
 	// commit. Requires write access. The Git projection publishes each tag as
@@ -766,6 +785,12 @@ func NewSliceServiceHandler(svc SliceServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(sliceServiceMethods.ByName("PushSliceGitMirror")),
 		connect.WithHandlerOptions(opts...),
 	)
+	sliceServiceReconcileSliceGitMirrorHandler := connect.NewUnaryHandler(
+		SliceServiceReconcileSliceGitMirrorProcedure,
+		svc.ReconcileSliceGitMirror,
+		connect.WithSchema(sliceServiceMethods.ByName("ReconcileSliceGitMirror")),
+		connect.WithHandlerOptions(opts...),
+	)
 	sliceServiceCreateTagHandler := connect.NewUnaryHandler(
 		SliceServiceCreateTagProcedure,
 		svc.CreateTag,
@@ -848,6 +873,8 @@ func NewSliceServiceHandler(svc SliceServiceHandler, opts ...connect.HandlerOpti
 			sliceServiceDeleteSliceGitMirrorHandler.ServeHTTP(w, r)
 		case SliceServicePushSliceGitMirrorProcedure:
 			sliceServicePushSliceGitMirrorHandler.ServeHTTP(w, r)
+		case SliceServiceReconcileSliceGitMirrorProcedure:
+			sliceServiceReconcileSliceGitMirrorHandler.ServeHTTP(w, r)
 		case SliceServiceCreateTagProcedure:
 			sliceServiceCreateTagHandler.ServeHTTP(w, r)
 		case SliceServiceListTagsProcedure:
@@ -955,6 +982,10 @@ func (UnimplementedSliceServiceHandler) DeleteSliceGitMirror(context.Context, *c
 
 func (UnimplementedSliceServiceHandler) PushSliceGitMirror(context.Context, *connect.Request[v1.PushSliceGitMirrorRequest]) (*connect.Response[v1.SliceGitMirror], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.SliceService.PushSliceGitMirror is not implemented"))
+}
+
+func (UnimplementedSliceServiceHandler) ReconcileSliceGitMirror(context.Context, *connect.Request[v1.ReconcileSliceGitMirrorRequest]) (*connect.Response[v1.ReconcileSliceGitMirrorResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.SliceService.ReconcileSliceGitMirror is not implemented"))
 }
 
 func (UnimplementedSliceServiceHandler) CreateTag(context.Context, *connect.Request[v1.CreateTagRequest]) (*connect.Response[v1.Tag], error) {

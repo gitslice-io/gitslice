@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -98,11 +99,30 @@ func (s *SliceService) mirrorRunner() *gitmirror.Runner {
 	return s.gitMirrorRunner
 }
 
+// Send an invalidation, never remote errors, repository URLs or credentials.
+func (s *SliceService) notifyMirrorInbox(ctx context.Context, account string) {
+	if s.watch == nil || s.Auth == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	members, err := s.Auth.ListAccountMembers(ctx, account)
+	if err != nil {
+		return
+	}
+	for _, m := range members {
+		if m.Role == "owner" || m.Role == "admin" {
+			s.watch.NotifyNotificationKind(ctx, m.SubjectID, "", "notification.updated")
+		}
+	}
+}
+
 func (s *SliceService) notifySliceMirrorUpdated(ctx context.Context, slice *corev1.Slice) {
 	if s == nil || s.watch == nil || slice == nil || slice.GetRef() == nil {
 		return
 	}
 	s.watch.NotifySlice(ctx, slice.GetRef().GetAccount(), slice.GetRef().GetSlice(), "mirror.updated", slice.GetId())
+	s.notifyMirrorInbox(ctx, slice.GetRef().GetAccount())
 }
 
 func gitMirrorProto(mirror *storage.GitMirror, slice *corev1.Slice) *corev1.SliceGitMirror {
@@ -127,6 +147,7 @@ func gitMirrorProto(mirror *storage.GitMirror, slice *corev1.Slice) *corev1.Slic
 		LastPushedCommit:       mirror.LastPushedCommit,
 		LastPushedNativeCommit: mirror.LastPushedNative,
 		LastError:              mirror.LastError,
+		Diverged:               !mirror.IsFollow() && strings.Contains(mirror.LastError, gitmirror.ErrDiverged.Error()),
 		Failures:               int32(mirror.Failures),
 		CreatedBy:              mirror.CreatedBy,
 		UpdatedAt:              formatTime(mirror.UpdatedAt),

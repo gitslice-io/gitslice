@@ -243,6 +243,8 @@ type GitMirrorStore interface {
 	DeleteGitMirror(ctx context.Context, sliceID string) error
 	// ListGitMirrors lists every mirror (there are few).
 	ListGitMirrors(ctx context.Context) ([]GitMirror, error)
+	// ListFailedPushMirrors returns only active slices in accounts the subject administers.
+	ListFailedPushMirrors(ctx context.Context, subjectID string) ([]GitMirror, error)
 	// MarkGitMirrorsPending records that the slices have something to push.
 	// With now, it also clears their backoff (a person asked).
 	MarkGitMirrorsPending(ctx context.Context, sliceIDs []string, now bool) error
