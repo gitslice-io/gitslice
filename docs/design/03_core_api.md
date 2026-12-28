@@ -175,7 +175,8 @@ Slice definitions, lifecycle, CI daemon pools, Git mirrors, tags, members, merge
 - Legacy slice-secret bindings: `SetSliceSecret`, `DeleteSliceSecret`,
   `ListSliceSecrets` (superseded for general secret management by `SecretService`)
 - Outbound Git mirrors: `GetSliceGitMirror`, `SetSliceGitMirror`,
-  `DeleteSliceGitMirror`, `PushSliceGitMirror`, `ReconcileSliceGitMirror`
+  `DeleteSliceGitMirror`, `PushSliceGitMirror`, `ReconcileSliceGitMirror`,
+  `SetSliceGitMirrorPaused`, `DismissSliceGitMirrorAlert`
 - Tags & members: `CreateTag`, `ListTags`, `ListSliceMembers`,
   `SetSliceMember`, `RemoveSliceMember`, `ListSharedSlices`
 
@@ -270,25 +271,38 @@ combined with live actionable items and push event streaming
   claims, organization invitations and push mirror alerts alongside persisted notifications and total
   `actionable_count`), `MarkNotificationRead`, `MarkAllNotificationsRead`,
   `WatchEvents` `[server-stream]` (unified push stream for changesets, checks,
-  automations, slices, account runners, live run logs, and inbox updates with
-  monotonic `seq:<N>` `since_cursor` catch-up via `domain_events`, explicit
-  `"resync"` recovery, and 20-second keepalive heartbeats)
+  automations, slices, account runners, `account_automations`, live run logs
+  with per-run `log_after_seq` resume cursors, and inbox updates with monotonic
+  `seq:<N>` `since_cursor` catch-up via `domain_events`, explicit `"resync"`
+  recovery, and 20-second keepalive heartbeats)
 - Persisted notification kinds: `changeset.approved`, `changeset.ci_approved`,
-  `changeset.submitted`, and `changeset.ci_approval_needed`. When a changeset author is a claimed agent,
-  notifications also fan out to its human controller.
+  `changeset.submitted`, `changeset.ci_approval_needed`, plus deduplicated
+  operational workflow alerts (`automation.run.failed`,
+  `automation.run.succeeded`, `automation.run.recovered` linking to
+  `/runs/<run_id>`). When a changeset author is a claimed agent, notifications
+  also fan out to its human controller.
 
 ### 3.13 `AutomationService` (`proto/core/v1/automation.proto`)
-Folder policy inspection and `.gitslice/config.yaml` (`automations:` / `checks:`) run management:
+Folder policy inspection, account workflow catalog discovery, slice-binding grants, and `.gitslice/config.yaml` / `.gitslice/workflows/*.yaml` run management:
 
-- `GetFolderPolicy`, `ListAutomations`, `ListAutomationRuns`,
-  `GetAutomationRun`, `ListAutomationRunLogs`, `ListAutomationRunArtifacts`,
-  `RunAutomation`, `RerunAutomationRun`, `CancelAutomationRun`,
-  `InspectAutomationTemplate`
+- `GetFolderPolicy`, `ListAutomations` (supporting explicit scopes:
+  `account_catalog`, `slice_related`, `folder_defined`,
+  `folder_effective_checks`, and `legacy_upward`, plus capability/search filters
+  and cursor pagination), `ListAutomationRuns` (with `folder`, `event_kind`,
+  `status`, and cursor pagination), `GetAutomationRun`, `ListAutomationRunLogs`,
+  `ListAutomationRunArtifacts`, `RunAutomation`, `RerunAutomationRun`,
+  `CancelAutomationRun`, `InspectAutomationTemplate`,
+  `ApproveAutomationSliceBinding`, `RevokeAutomationSliceBinding`,
+  `ListAutomationSliceBindings`
 - `AutomationRun` persists run provenance (`config_file`,
-  `definition_commit_id`, `runner_daemon_id`, `rerun_of`) and draft preview
-  provenance (`is_preview`, `preview_changeset_id`, `preview_patchset_id`);
-  `CheckRun` likewise records `runner_daemon_id`. Read/log/artifact/cancel/rerun
-  authorization flows through centralized `svckit.RunAuthorizer` (`RunAccess`).
+  `definition_commit_id`, `runner_daemon_id`, `rerun_of`), draft preview
+  provenance (`is_preview`, `preview_changeset_id`, `preview_patchset_id`),
+  declared `pipeline_steps` (including skipped steps with `skip_reason`), and
+  immutable slice-binding provenance (`target_slice_id`, `target_slice_handle`,
+  `target_slice_version`, `checkout_prefixes`, `checkout_scope_hash`,
+  `pinned_commit_id`); `CheckRun` likewise records `runner_daemon_id`.
+  Read/log/artifact/cancel/rerun authorization flows through centralized
+  `svckit.RunAuthorizer` (`RunAccess`).
 
 ### 3.14 `AutomationRunService` (`proto/core/v1/automation.proto`)
 Run-token-authenticated callbacks used by `//gitslice/workers/automation-dispatch/`
@@ -344,7 +358,8 @@ All services return standard gRPC status codes, which `server/connect.go` maps
 - `NOT_FOUND`: missing commit, path, slice, changeset, blob, or run (also used
   when hiding unauthorized private resources).
 - `FAILED_PRECONDITION`: unsatisfied submit requirements, missing approvals or
-  required checks, stale slice definition hash, or invalid state transition.
+  required checks, stale slice definition hash, `storage.ErrGlobalRefFrozen`
+  (writes to frozen `refs/global/main`), or invalid state transition.
 - `ABORTED`: optimistic concurrency conflict (path-head CAS mismatch, ref CAS
   conflict, or concurrent mutation).
 - `RESOURCE_EXHAUSTED`: per-IP, per-subject, signup, or trigger-failure rate

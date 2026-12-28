@@ -213,7 +213,8 @@ Submit settings & `.gitslice/config.yaml`
   `description`, `paths`, and `mirror`; see `design/43_file_backed_slice_config.md`)
   combined with unified hierarchical `.gitslice/config.yaml` folder configs
   (`checks`, `automations`, `owners`, `merge` including `merge_on_submit`,
-  `cache`, `hooks`, `agent`, `schemas` — plus optional `.gitslice/automations/*.yaml`
+  `cache`, `hooks`, `agent`, `schemas` — plus self-contained standalone
+  `.gitslice/workflows/<name>.yaml` files and legacy `.gitslice/automations/*.yaml`
   split files) govern slice
   definitions, approvals, CI checks, auto-merge strategies, and event-driven
   automations. Visibility, RBAC, secrets, runners, and lifecycle stay in the
@@ -296,10 +297,10 @@ back per section to legacy `.gitslice/*.yaml` files during transition:
 
 - **`owners:`**: path-scoped code owners, approval rules, and agent review
   guardrails (`require_human_review_for_agents`, `protect_agent_harness`).
-- **`checks:` & `automations:`** (plus optional `.gitslice/automations/*.yaml`
-  split files): declarative CI checks (`checks:` defaults to `required: true`
-  and top-level bash shorthand), event-driven workflows, and manual runbooks
-  with label-first `runs_on` routing.
+- **`checks:` & `automations:`** (plus standalone `.gitslice/workflows/<name>.yaml`
+  files and legacy `.gitslice/automations/*.yaml` split files): declarative CI
+  checks (`checks:` defaults to `required: true` and top-level bash shorthand),
+  event-driven workflows, and manual runbooks with label-first `runs_on` routing.
 - **`merge:`**: `merge_on_submit` and per-path merge strategies used during
   server-side merge-on-submit and restack operations.
 - **`cache:` / `hooks:` / `agent:` / `schemas:`**: warm build-cache mounts,
@@ -385,7 +386,8 @@ Living holistic design documents in `docs/design/` (see [AGENTS.md](AGENTS.md) f
 - [28_benchmarks.md](28_benchmarks.md): performance benchmark methodology and baselines
 - [30_lazy_workspaces.md](30_lazy_workspaces.md): lazy FUSE/NFS workspaces (`gs init --lazy`, `gs mountd`, `client/lazyfs`, `client/fusefs`, `client/nfsfs`)
 - [33_secrets.md](33_secrets.md): encrypted secrets, slice/path scoping, and patchset secret allowances
-- [34_automations.md](34_automations.md): `.gitslice/config.yaml` (`checks:`, `automations:`, and `.gitslice/automations/*.yaml`), CI checks, label-first runner pools (`cli/internal/runnerd/`), `workers/doorbell/`, `workers/automation-dispatch/`, `BashRunner` containers, and pipelines
+- [34_automations.md](34_automations.md): `.gitslice/config.yaml` (`checks:`, `automations:`), standalone `.gitslice/workflows/*.yaml`, CI checks, Account Workflows Hub, label-first runner pools (`cli/internal/runnerd/`), `workers/doorbell/`, `workers/automation-dispatch/`, `BashRunner` containers, slice bindings, and pipelines
+- [34_workflows_and_checks.md](34_workflows_and_checks.md): frozen Workflows & Checks v2 foundation architecture specification (`version: 2`, `contracts/workflowspec`, `proto/config/v2`, `server/internal/workflows`)
 - [35_git_mirrors.md](35_git_mirrors.md): outbound/follower Git mirrors and GitHub PR mirroring
 - [36_multi_agent_collaboration.md](36_multi_agent_collaboration.md): `gs agent enroll`, collaborators, handoffs, `.gitslice/config.yaml` (`owners:`), and automatic peer draft overlap warnings
 - [42_stateless_code_search.md](42_stateless_code_search.md): stateless range-read code search shards (`server/internal/searchshard`) and commit delta overlay

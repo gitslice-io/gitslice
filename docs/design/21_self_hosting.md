@@ -79,10 +79,9 @@ and serverless automation/CI dispatch run on Cloudflare:
   takes encrypted off-site backups to a dedicated R2 backup bucket with
   out-of-band encryption keys and ~15-minute VM rebuild RTO.
 
-### Automated Deploys From Gitslice (`.gitslice/config.yaml`)
+### Automated Deploys From Gitslice (`.gitslice/config.yaml` & `.gitslice/workflows/*.yaml`)
 
-Production deployments run directly from `gitslice/gitslice` `main` on the
-production VM runner pool (`runs_on: [prod-vm]`):
+Production deployments, manual operational runbooks (`//gitslice/ops/.gitslice/workflows/*.yaml`), web deploy/rollback workflows (`//gitslice/web/.gitslice/workflows/*.yaml`), and scheduled engineering loops (`//gitslice/.gitslice/workflows/*.yaml`) run directly from `gitslice/gitslice` `main` on the production VM runner pool (`runs_on: [prod-vm]`):
 
 - **Server (`deploy-server-vm`, `rollback-server-vm`, `concurrency_group: prod-vm-server`):**
   1. Triggered automatically on landings touching Go/ops paths (`on: [push, manual]`,
@@ -102,14 +101,19 @@ production VM runner pool (`runs_on: [prod-vm]`):
     `.gitslice/ops/cloudflare.sh` on `runs_on: [prod-vm]` with
     `CLOUDFLARE_API_TOKEN` and per-worker concurrency groups so unrelated
     deploys never block each other.
-- **Per-account ref migration & rehearsal (`ops/account-ref-rehearsal`, `ops/account-ref-migrate`):**
-  - `gitslice-server` exposes `-migrate-account-refs` and `-rollback-account-ref`
-    (`-migrate-account`, `-migrate-all`, `-migrate-exclude`, `-dry-run`/`-apply`,
+- **Per-account ref migration, rehearsal & freeze (`ops/account-ref-rehearsal`, `ops/account-ref-migrate`, `ops/apply-vm-config`):**
+  - `gitslice-server` exposes `-migrate-account-refs`, `-rollback-account-ref`,
+    and `-fail-stale-git-imports` (`-min-stale-import-age`, plus
+    `-migrate-account`, `-migrate-all`, `-migrate-exclude`, `-dry-run`/`-apply`,
     `-verify`, `-verify-rebuild`, `-expected-database`, `-allow-skipped-slices`,
     `-staging-object-overlay`, `-json`) to migrate legacy `refs/global/main`
     accounts onto `refs/accounts/<account>/main` with pre==post Git HEAD SHA
     verification and zero-write staging rehearsals against restored R2 backups
     (orchestrated via `//gitslice/ops/vm/account-ref-migration.sh`).
+  - `ops/vm/server.env.template` and `ops/vm/apply-vm-config.sh` manage
+    `GITSLICE_FREEZE_GLOBAL_REF` (default `false`), support `--force-recycle`
+    for same-release blue/green slot recycling, and verify active server slot
+    health and live environment parity on slots `8081` and `8082`.
 
 ## Third-Party Self-Hosting (`deploy/`)
 

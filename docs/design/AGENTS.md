@@ -36,7 +36,7 @@ Update the owning document when changing behavior, invariants, data models, or a
 | Benchmark methodology and latest baselines | `28_benchmarks.md` |
 | Lazy workspaces (`gs init --lazy`, `client/lazyfs`, `client/fusefs`, `client/nfsfs`, `cli/mountd`) | `30_lazy_workspaces.md` |
 | Encrypted secrets, scoping, masking, check/automation injection | `33_secrets.md` |
-| `.gitslice/config.yaml` (`automations:` / `checks:`), CI checks, runner pools (`cli/internal/runnerd/`), `server/internal/events`, `//gitslice/workers/automation-dispatch/`, `//gitslice/workers/doorbell/`, pipelines & templates | `34_automations.md` |
+| `.gitslice/config.yaml` (`automations:` / `checks:`), `.gitslice/workflows/*.yaml`, CI checks, runner pools (`cli/internal/runnerd/`), `server/internal/events`, `//gitslice/workers/{automation-dispatch,doorbell}/`, pipelines & templates (plus frozen v2 foundation spec `34_workflows_and_checks.md`) | `34_automations.md` |
 | Outbound/follower Git mirrors and GitHub PR mirroring | `35_git_mirrors.md` |
 | Multi-agent collaboration, collaborators, handoffs, owners, implicit draft overlap warnings | `36_multi_agent_collaboration.md` |
 | Stateless range-read code search shards (`server/internal/searchshard`) and commit delta overlay | `42_stateless_code_search.md` |

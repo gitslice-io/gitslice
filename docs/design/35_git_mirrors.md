@@ -48,6 +48,8 @@ gs slice mirror set acme/app --url https://github.com/acme/app.git \
     --token-secret GITHUB_MIRROR_TOKEN
 gs slice mirror acme/app                                   # status
 gs slice mirror push acme/app                              # push now
+gs slice mirror pause acme/app                             # pause syncing & clear alerts
+gs slice mirror resume acme/app                            # resume syncing
 gs slice mirror rm acme/app
 ```
 
@@ -253,8 +255,9 @@ gs slice mirror set acme/app \
   applies a snapshot diff so large repositories onboard quickly. Subsequent
   syncs replay `git rev-list --first-parent --reverse <last>..<head>` as
   incremental tree deltas via `PublishGitImportBatch`, preserving `Git-Commit`
-  metadata and original authors. Force-pushes recover automatically via a
-  snapshot diff.
+  metadata and original authors (oversized inbound follow-only mirrors use
+  tree-digest verification to avoid materializing full trees in memory).
+  Force-pushes recover automatically via a snapshot diff.
 - **Land through GitHub PRs (`--open-prs`).** Enabling `--open-prs` (which
   implies `--mirror-changesets`) automatically opens and updates a GitHub
   pull request (`server/gitmirror/github_pr.go`) for every mirrored draft

@@ -27,7 +27,7 @@ Related documents:
 | Server State & Real-Time | TanStack Query + `LiveEventsProvider` (`web/src/lib/liveEvents/`) | SSR dehydration/hydration, caching, infinite queries, and multiplexed `WatchEvents` live updates (degrading to 15s polling only when disconnected) |
 | RPC Transport | ConnectRPC (`@connectrpc/connect-web`, `@bufbuild/protobuf`) | Generated TypeScript descriptors from `proto/core/v1/*.proto` isolated inside `web/src/api/` talking to the Go server's Connect HTTP API (`PUBLIC_API_BASE_URL`) |
 | Authentication | Clerk (`@clerk/tanstack-react-start`, `@clerk/clerk-react`) or Self-Hosted OIDC | SSR session inspection + client auth provider; bearer token attached to ConnectRPC calls |
-| Styling & UI Primitives | Tailwind CSS + `@tailwindcss/typography`, `@floating-ui/react`, `sonner`, `@tanstack/react-table` v9 | Class-based dark mode (`darkMode: "class"`), Geist + Geist Mono typography, top-layer popovers (`PortalMenu`/`SelectMenu`/`InfoPopover`), `<Toaster />`, and `<DataGrid />` |
+| Styling & UI Primitives | Tailwind CSS + `@tailwindcss/typography`, `@floating-ui/react`, `sonner`, `@tanstack/react-table` v9, `lucide-react` | Class-based dark mode (`darkMode: "class"`), Geist + Geist Mono typography (`text-2xs` scale), `<Icon>` (`24x24`, `strokeWidth=1.75`), `Card`/`Badge`/`IconButton`/`PageContainer`/`ModalDialog`, top-layer popovers (`PortalMenu`/`SelectMenu`/`InfoPopover`), `<Toaster />`, and `<DataGrid />` |
 | Syntax & Rich Viewers | Shiki, `marked` + `dompurify`, `mermaid`, `@viz-js/viz`, `hyparquet`, `read-excel-file` | Plus server-rendered Markdown via `RepositoryService.RenderFile` |
 
 ### 1.1 Worker Entry & Edge Responsibilities (`web/src/server.ts`)
@@ -91,7 +91,8 @@ The app uses a **single-column top-bar shell** with **no persistent sidebar**:
   - `BrandMark` + Gitslice home link (`useHomeTarget`).
   - Primary nav items: **Home**, **Changesets** (signed in), **Connect GitHub**
     (signed in), **Docs**, **Blog**, plus a global `Cmd+K` Command + SCIP Symbol
-    Palette (`TopBarSearch` / `CommandPalette`).
+    Palette (`TopBarSearch` / `CommandPalette`, including bare `arun_`/`run_`
+    run jumps and account workflow search).
   - Right controls: `AccountSwitcher` (persisted via `localStorage` and URL
     context), `NotificationCenter` bell (persisted notifications + live pending
     claims/invitations), `ThemeToggle`, and Clerk's `<UserButton />` (or
@@ -111,7 +112,7 @@ The app uses a **single-column top-bar shell** with **no persistent sidebar**:
 
 | Path | Parent Layout | Access | Page Component | Purpose |
 |------|---------------|--------|----------------|---------|
-| `/` | `rootRoute` | Public / Auth | `IndexPage` | Marketing landing page for visitors; signed-in Work Inbox ("Needs your attention") & slices dashboard for authenticated users (SSR prefetches `authStatusQuery`) |
+| `/` | `rootRoute` | Public / Auth | `IndexPage` | Marketing landing page for visitors; signed-in live Work Inbox ("Needs your attention", `useWatchScope` + exit animations for landed/closed changesets) & slices dashboard for authenticated users (SSR prefetches `authStatusQuery`) |
 | `/login`, `/login/$` | `rootRoute` | Public | `LoginPage` | Clerk sign-in flow (honors saved `returnTo`) |
 | `/signup`, `/signup/$` | `rootRoute` | Public | `SignupPage` | Clerk sign-up flow (honors saved `returnTo`) |
 | `/agent-login` | `rootRoute` | Public | `AgentLoginPage` | Exchanges `#key=...` fragment from `gs auth web-login` for an `HttpOnly` `gs_agent_session` cookie |
@@ -123,14 +124,15 @@ The app uses a **single-column top-bar shell** with **no persistent sidebar**:
 | `/organizations/new` | `appRoute` | Auth | `NewOrganizationPage` | Create an organization account |
 | `/connect/github` | `publicAppRoute` | Public / Auth | `ConnectGitHubPage` | Guided 3-mode GitHub setup (Explore read-only, Work alongside GitHub PRs, Native Gitslice) and personal GitHub PAT linking |
 | `/accounts/$account/secrets` | `appRoute` | Auth | Redirect | Redirects to `/accounts/$account?tab=secrets` |
-| `/accounts/$account` | `publicAppRoute` | Public | `AccountPage` | Public/authenticated account profile, slices, agents, runners, groups, people, and secrets tabs (SSR prefetches `accountProfileQuery` and `accountSlicesQuery`) |
+| `/accounts/$account` | `publicAppRoute` | Public | `AccountPage` | Public/authenticated account profile, slices, **Workflows Hub** (`?tab=workflows`: Scheduled, Manual runbooks, Triggered, Checks, paginated Recent Runs with live feed, projection problems), agents, runners, groups, people, and secrets tabs (SSR prefetches `accountProfileQuery` and `accountSlicesQuery`) |
+| `/accounts/$account/workflows/$` | `publicAppRoute` | Public | `WorkflowDetailPage` | Dedicated workflow detail page (splat ID support) with capability badges, trigger/schedule/filter/runner metadata, `config_file@definition_commit` link, Run now modal, and paginated run history |
 | `/slices/$account/$slice` | `publicAppRoute` | Public | `SliceDetailPage` | Unified `SliceTabHeader` browser (Code, Automations, Access), README, rich viewers, SCIP symbol popover, blame, history, folder policy drawer, Checkout menu (SSR via `loadSliceDetail`, OpenGraph `sliceHead`) |
 | `/slices/$account/$slice/issues`, `/slices/$account/$slice/issues/$number` | `publicAppRoute` | Public | `SliceIssuesPage` / `SliceIssueDetailPage` | Slice issue tracker; `<account>/home/issues` aggregates across all readable slices in `<account>` (`?exact=1` scopes to home only) |
 | `/slices/$account/$slice/releases` | `publicAppRoute` | Public | `SliceReleasesPage` | Native slice tags, releases, and downloadable release assets |
 | `/slices/$account/$slice/settings` | `appRoute` | Auth | `SliceSettingsPage` | Slice administration panels (SSR prefetches slice + `sliceGitMirrorQuery`) |
 | `/changesets` | `publicAppRoute` | Public | `ChangesetsPage` | Cross-account personal inbox (`all_accessible`) when `?slice=` is omitted; account-aggregated across `<account>` on `<account>/home` (`?exact=1` for home only); single-slice view on child slices (SSR prefetches `changesetsListQuery`) |
 | `/cs/$id` | `publicAppRoute` | Public | `ChangesetDetailPage` | Decision-first changeset review bar, linked issues strip, Files changed / Discussion & Reviews tabs, patchset versions, checks & explicit Allow secrets gate, attached agent transcripts (SSR via `loadChangesetDetail`, OpenGraph `changesetHead`) |
-| `/runs/$runId` | `publicAppRoute` | Public | `RunDetailPage` (`run-detail/`) | Canonical detail view for both automation runs (`arun_...`) and check runs (`run_...`) with live streaming logs, artifacts, inputs/outputs, pipeline step links, and Cancel/Rerun controls |
+| `/runs/$runId` | `publicAppRoute` | Public | `RunDetailPage` (`run-detail/`) | Canonical detail view for both automation runs (`arun_...`) and check runs (`run_...`) with per-source push streaming logs (8-log admission), declared `pipeline_steps` (including skipped steps), provenance (`config_file@definition_commit`, `runner_daemon_id`, `rerun_of`, `is_preview`, clickable `target_slice_handle`, `pinned_commit_id`), artifacts, inputs/outputs, and Cancel/Rerun controls |
 | `/search` | `publicAppRoute` | Public | `SearchPage` | Full-text, frontmatter (`fm:`), and compiler-precise SCIP symbol (`sym:`, `kind:`) search |
 | `/doc`, `/doc/$section` | `publicAppRoute` | Public | `DocPage` | Built-in product, Search & Code Intel, and CLI documentation |
 | `/blogs`, `/blogs/$slug` | `publicAppRoute` | Public | `BlogListPage` / `BlogPostPage` | Product blog listing and articles |
@@ -231,7 +233,7 @@ chrome folded so the content appears first on screen:
   3. **Slice Definition** (`SliceDefinitionSettingsPanel.tsx` → `UpdateSliceDefinition` with optimistic concurrency via `expected_definition_hash`, visibility, included paths, rename, archive/unarchive, delete/retire)
   4. **Runner Pool** (`SliceRunnerPanel.tsx` → assign/remove CI & automation runners for the slice)
   5. **Folder Policy & Secrets** (link to `/accounts/$account/secrets`)
-  6. **Git Mirror** (`SliceGitMirrorPanel.tsx` → mirror URL, token secret selector, branch, username, sync status, "Push now", "Stop mirroring")
+  6. **Git Mirror** (`SliceGitMirrorPanel.tsx` → mirror URL, token secret selector, branch, username, sync status, "Push now", pause/resume, diverged comparison + matching-tree/overwrite reconciliation, alert dismissal, and "Stop mirroring")
 - **Slice admins** (`canAdmin`, including external users or `@account/group`
   slice admins) can manage:
   - **Slice Members** (`SliceMembersPanel.tsx` → add/update/remove user, agent,

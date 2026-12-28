@@ -249,7 +249,9 @@ Both humans and agents can create and manage `gsk_`-prefixed API keys via
     never exceed its parent's slices, role, write paths, remaining changeset
     quota, or expiry; revoking a parent cascades to its children.
   - `purpose`, `daemon_id`: recorded for audit attribution on patchsets,
-    approvals, submits, and tags.
+    approvals, submits, and tags (`AuthService.CreateApiKey` rejects reserved
+    `automation:` and `trigger:` purpose prefixes so user keys cannot spoof
+    ephemeral automation-run credentials).
 - **Ephemeral capability lease columns**:
   - `write_path_globs text[]` (MySQL/TiDB `JSON`): optional canonical repo path
     globs (`doublestar`). When non-empty, `UpdateChangeset`, `SubmitChangeset`,

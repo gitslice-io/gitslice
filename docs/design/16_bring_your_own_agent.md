@@ -54,7 +54,8 @@ The runner daemon implementation lives in `cli/internal/runnerd/` (with containe
 
 - `daemon.go`, `daemon_events.go`, `daemon_watch.go`, `daemon_maintenance.go`: core runner loop, push event multiplexing, host telemetry, and periodic workspace maintenance.
 - `daemon_standby.go`, `doorbell.go`: detached standby polling and Cloudflare Doorbell WebSocket listener.
-- `checks*.go`, `daemon_checks*.go`, `local_check_socket.go`: CI check materialization, streaming logs, outbox reporting, and local Unix-socket check delegation.
+- `checks*.go`, `daemon_checks*.go`, `local_check_socket.go`: CI check materialization, streaming logs, outbox reporting, and local Unix-socket check delegation. Sidecar services (`cli/internal/checkexec/services.go`) default to `ready_timeout: 90s` with a `15s` probe timeout and bounded exponential probe backoff (`500ms -> 1s -> 2s`), and transient service readiness, OCI/setns, and container runtime lock-contention errors are classified as `container_startup` flakes for bounded auto-retry.
+- `agent_runner.go` / `cmd/runner/poll.go`: slice-bound workflows (`checkout_layout == "account_relative"`) compute working directories relative to the workspace/account root (rejecting traversal/symlink escapes), hydrate BYOA workspaces via `gs init --at <pinned_commit_id>` exporting `GITSLICE_PINNED_COMMIT`, and pass `GITSLICE_SUPPRESS_FRICTION=1` to internal runnerd `gs` bootstrap commands (stripped from child agent environments).
 - `events_socket.go`: local Unix socket forwarding push notifications to co-located CLI watchers (`gs auto watch`; see [44_agent_push_notifications.md](44_agent_push_notifications.md)).
 - `doctor.go`, `install.go`, `autoupgrade*.go`: auth/container-runtime/disk diagnostics, OS service installation (`systemd` / `launchd`), and auto-upgrade.
 

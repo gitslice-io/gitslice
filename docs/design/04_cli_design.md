@@ -50,7 +50,7 @@ The implemented CLI (`cli/cli.go`, `cli/internal/cmd/<domain>/`) organizes comma
 ### 3.1 Workspace, Changeset, and History Workflow (Top-Level)
 
 ```text
-gs init [slice|account/slice] [dir] [--eager | --lazy] [--preserve-root] [--changeset <id-or-handle>] [--warm-cache] [--trust-hooks] [--backend auto|fuse|nfs] [--read-only] [--prefetch <glob>] [--redirect <path>]
+gs init [slice|account/slice] [dir] [--at <commit>] [--eager | --lazy] [--preserve-root] [--changeset <id-or-handle>] [--warm-cache] [--trust-hooks] [--backend auto|fuse|nfs] [--read-only] [--prefetch <glob>] [--redirect <path>]
 gs status [--local] [--relative]                  # alias: st (prints automatic peer draft overlap warnings)
 gs diff [commit-or-changeset] [commit] [--against <other-cs>] [--from ps --to ps] [--name-only] [--stat] [-U n]
 gs cs diff [changeset] [--patchset ps] [--from ps --to ps] [--name-only] [--stat] [-U n]
@@ -108,7 +108,7 @@ gs runner ...          # start [--account --label|--events-only|--once|--agent-h
 gs agent ...           # enroll (primary account-owned agent onboarding), create (compatibility)
 gs policy ...          # [folder] inspect resolved .gitslice/config.yaml rules
 gs secret ...          # ls/list, create, update, rm/delete/remove, env
-gs auto ...            # aliases: automation, automations; ls/list, runs, show, logs, watch, run, rerun, allow, approve-ci, cancel, inspect, validate
+gs auto ...            # aliases: automation, automations, workflow, workflows; ls/list, runs, show, logs, watch, run, rerun, allow, approve-ci, grant-slice, revoke-slice, slice-grants, cancel, inspect, validate
 gs mcp                 # stdio Model Context Protocol server
 ```
 
@@ -228,6 +228,8 @@ GS_NO_UPDATE_CHECK=1                                         disable daily relea
 GS_DOWNLOAD_BASE                                             override release download base for gs upgrade
 GS_READAHEAD=off                                             disable FUSE tree-walk readahead
 GS_TRACE=<file>                                              append NDJSON RPC & MCP tool timing traces
+GITSLICE_SUPPRESS_FRICTION=1                                 suppress local CLI friction logging (used by runnerd bootstrap)
+GITSLICE_PINNED_COMMIT                                       pinned commit ID exported to slice-bound BYOA agent runs
 NO_COLOR, TERM=dumb                                          disable color and terminal controls
 ```
 
@@ -246,7 +248,7 @@ User aliases expand the first command token once before Cobra flag parsing (no s
 ### 5.1 Auto-Sized Checkouts, Flat Single-Path Layout & Unified Lazy Workspaces
 
 ```bash
-gs init <slice|account/slice> [dir] [--eager | --lazy] [--preserve-root]
+gs init <slice|account/slice> [dir] [--at <commit>] [--eager | --lazy] [--preserve-root]
 gs init [slice|account/slice] [dir] --changeset <id-or-handle>
 gs init --lazy <slice|account/slice> [dir] [--preserve-root] [--changeset <id-or-handle>] [--read-only] [--prefetch <glob>]
 gs workspace hydrate <path> [path...]
@@ -256,7 +258,7 @@ gs sync [--merge line|manual|ours|theirs]
 gs restore <path>... | --all
 ```
 
-- **Auto-sized `gs init` (`--eager` / `--lazy`)**: requires an empty target directory (creating `[dir]` if provided) and binds the workspace to one slice. When neither `--eager` nor `--lazy` is passed, `gs init` inspects `Slice.estimated_file_count` / `estimated_total_bytes` to choose a copy-on-write shared-cache checkout for small/medium slices or a unified `--lazy` mount for large slices.
+- **Auto-sized `gs init` (`--eager` / `--lazy`) & pinned commits (`--at <commit>`)**: requires an empty target directory (creating `[dir]` if provided) and binds the workspace to one slice. When neither `--eager` nor `--lazy` is passed, `gs init` inspects `Slice.estimated_file_count` / `estimated_total_bytes` to choose a copy-on-write shared-cache checkout for small/medium slices or a unified `--lazy` mount for large slices. Passing `--at <commit>` pins an eager checkout to an exact commit ID instead of slice head (rejects conflicting `--changeset` and `--lazy`).
 - **Flat single-path layout (`--preserve-root`)**: when a slice has a single included folder (`len(included_paths) == 1 && included_paths[0] != "/"`), new workspaces default to flat layout (`Layout: "flat"`, `RootPrefix: included_paths[0]` in `.gs/slice.json` / `mount.json`), projecting files directly at the workspace root (`README.md` instead of `acme/app/README.md`). Pass `--preserve-root` to opt into the legacy account-rooted layout; multi-path slices and existing on-disk workspaces (`Layout: ""`) keep account-rooted paths automatically.
 - **Materialize an open changeset (`gs init --changeset <id-or-handle>`)**: initializes a fresh workspace directly at the changeset's base commit (inferring the slice when omitted), hydrates its base plus effective edits through the changeset, and records `ActiveStackID`, `CurrentChangesetID`, and `CurrentPatchsetID` in `.gs/state.json` (also works with `--eager` / `--lazy` / `--preserve-root`).
 - **Unified lazy workspace (`gs init --lazy`)**: mounts the slice via kext-less local NFSv3 on macOS or FUSE 3 on Linux (see [30_lazy_workspaces.md](30_lazy_workspaces.md)). Directory listings and file contents load on demand (no separate `--lazy-tree` flag) with tree-walk readahead and a shared object cache. Local edits stay in the workspace's local overlay until `gs push` (or `gs create` / `gs modify`). A single background supervisor (`gs mountd`) serves all lazy workspaces for the user and exits when the last is unmounted. `gs mount`, `gs unmount`, and `gs fetch` manage lazy mounts; `gs restore` drops local edits in both eager and lazy workspaces.
@@ -361,7 +363,7 @@ User-facing text output, web links, and Git push messages identify changesets by
 ### 7.2 `gs push` and Queue-First `gs land` Behavior
 
 - **Unified `gs push`**: creates a new changeset (`v1`) when no active changeset is checked out, or pushes a new revision (`v2`, `v3`, …) onto the active changeset and restacks dependents. Fails fast before blob upload with a structured `conflict_markers` error if edited text files contain complete column-0 VCS conflict marker blocks (`cli/internal/worktree/conflicts.go`; pass `--allow-conflict-markers` on `gs push` / `gs create` / `gs modify` / `gs cs create` / `gs cs update` for intentional test fixtures), and automatically abandons empty `v0` drafts if initial patchset upload fails. Pass `--new` to stack a new child changeset onto the active draft, `--land` to enqueue landing immediately, or `--if-changed` to exit 0 cleanly when there are no pending edits.
-- **Queue-first `gs land`**: pushes dirty local edits first (unless `--no-push`), optionally reruns failed checks (`--retry-failed`), then calls `ChangesetService.EnqueueLand` so the SQL-backed `LandQueue` lands the changeset onto `refs/accounts/<account>/main` as soon as required checks and approvals turn green. Fast enqueue (`--no-watch`) is the default; passing `--wait` or an explicit `--watch-timeout` (e.g. `--watch-timeout 25m`) blocks with live check progress and failing-check log tails until `landed` or `evicted` (and fails fast after a 30s settle window with remediation commands when no checks are running/queued and only static manual blockers remain, matching `gs create --submit` UX). Also supports `--status` / `--list` / `--cancel` for queue management, `--auto-merge`, `--override-check` / `--override-reason` for account admins, and graceful fallback to `SubmitChangeset` on older servers. For flaky-check recovery, `gs auto rerun [--changeset <id>] (--failed | <check-or-automation>) --reland [--wait]` reruns failed checks by name without requiring `run_...` IDs or a local workspace and re-enqueues landing automatically.
+- **Queue-first `gs land`**: pushes dirty local edits first (unless `--no-push`), optionally reruns failed checks (`--retry-failed`), then calls `ChangesetService.EnqueueLand` so the SQL-backed `LandQueue` lands the changeset onto `refs/accounts/<account>/main` as soon as required checks and approvals turn green. Both `gs submit` and `gs land` evaluate failed, errored, and `timed_out` required checks before pending/missing checks (failing fast regardless of alphabetical check order, with short changeset handle resolution in `CheckService.ListCheckRuns`). Fast enqueue (`--no-watch`) is the default; passing `--wait` or an explicit `--watch-timeout` (e.g. `--watch-timeout 25m`) blocks with live check progress and failing-check log tails until `landed` or `evicted` (and fails fast after a 30s settle window with remediation commands when no checks are running/queued and only static manual blockers remain, matching `gs create --submit` UX). Also supports `--status` / `--list` / `--cancel` for queue management, `--auto-merge`, `--override-check` / `--override-reason` for account admins, and graceful fallback to `SubmitChangeset` on older servers. For flaky-check recovery, `gs auto rerun [--changeset <id>] (--failed | <check-or-automation>) --reland [--wait]` reruns failed checks by name without requiring `run_...` IDs or a local workspace and re-enqueues landing automatically.
 - **Compatibility aliases (`gs create`, `gs modify`, `gs submit`)**: remain supported for existing scripts and automation hooks (`gs submit` watches by default and accepts `--wait`, `--no-watch`, and `--watch-timeout`).
 - **Dependent changesets**: see [15_stacked_changesets.md](15_stacked_changesets.md) for the full base/dependent workflow (`--new`, `--base`, `--root`, `--sibling`, `gs stack`, `gs deps`, `gs update-dependents`, `gs move`, `gs reorder`, `gs insert`, `gs detach`).
 

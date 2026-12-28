@@ -220,7 +220,7 @@ prefix overlaps [MinPath, MaxPath]  <=>
     MinPath <= prefix + "\xff"  &&  MaxPath >= prefix
 ```
 
-When a slice spans only 2% of a 100 GB monorepo, 98% of shards are skipped in **0 I/O** before touching a single `.toc`. Candidate `docID`s returned from routed shards are still verified against exact `PathPrefixes` after resolving file-table blocks so boundary shards never leak neighbor paths.
+When a slice spans only 2% of a 100 GB monorepo, 98% of shards are skipped in **0 I/O** before touching a single `.toc`. Candidate `docID`s returned from routed shards are still verified against exact `PathPrefixes` after resolving file-table blocks so boundary shards never leak neighbor paths. Cross-account `SearchCode` queries fan out across each accessible account's authoritative target ref (`refs/accounts/<account>/main`).
 
 ### Selective Posting Intersection
 

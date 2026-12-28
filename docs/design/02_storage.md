@@ -278,10 +278,21 @@ updated_at, updated_by)` advanced only by conditional compare-and-swap (CAS) on
     MCP tools, Git projection, and derived/search indexes require zero
     path-format changes.
   - `accounts.default_target_ref` records each account's active main ref
-    (`refs/global/main` for legacy accounts, `refs/accounts/<account>/main` for
-    per-account accounts). Every slice belongs to a single account (multi-account
-    slices are not supported) and transparently resolves an empty `target_ref` or
-    legacy `"refs/global/main"` to its owning account's `default_target_ref`.
+    (`refs/accounts/<account>/main` populated explicitly on all account-creation
+    paths; `refs/global/main` only on pre-migration legacy accounts). Every
+    slice belongs to a single account (multi-account slices are not supported)
+    and transparently resolves an empty `target_ref` or legacy
+    `"refs/global/main"` to its owning account's `default_target_ref`.
+    `seedBootstrap()` guards retired per-account databases so `refs/global/main`
+    is never resurrected on restart.
+  - **Global ref write freeze (`storage.ErrGlobalRefFrozen`, `GITSLICE_FREEZE_GLOBAL_REF`):**
+    Opt-in server/store guard (default `false`; startup rejects
+    `FreezeGlobalRef=true` when `PerAccountRefs=false`) that permanently blocks
+    writes to `refs/global/main` across VFS CAS, async publisher, direct repo
+    edits, changesets, stacks, Git imports, account-root provisioning, land
+    queue recovery, and rollback interlocks, surfacing `ErrGlobalRefFrozen`
+    (mapped to gRPC `FailedPrecondition`, distinct from `ErrConflict`) alongside
+    Prometheus metrics and structured warn logs.
   - `RepositoryService.GetRef` authorizes reads of
     `refs/accounts/<account>/main` against account membership or readable/public
     slice access so private tenants cannot observe each other's ref heads.
@@ -400,7 +411,10 @@ land as paired `0080+` migration files (enforced offline by
   `slice_members`, `slice_tags`, `slice_aliases`
 - `releases`, `release_assets` (native slice releases and downloadable assets)
 - `issues`, `issue_comments`, `issue_changeset_links` (slice issue tracker with
-  `Fixes #N` auto-close links)
+  `Fixes #N` auto-close links; `IssueStore.CreateIssue` acquires a
+  dialect-portable non-key row lock on `slices` — `FOR NO KEY UPDATE` on
+  PostgreSQL, `FOR UPDATE` on MySQL/TiDB — to serialize cross-replica issue
+  numbering safely)
 - `slice_ci_daemons`, `account_ci_daemons`
 - `slice_git_mirrors`, `git_mirror_changeset_refs`
 
