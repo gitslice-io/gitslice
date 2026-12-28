@@ -9,6 +9,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"gitslice.io/gitslice/cli/internal/friction"
 )
 
 func TestWorkspaceAgentSetupPreservesExistingClaudeSettingsAndDryRun(t *testing.T) {
@@ -281,5 +284,72 @@ func TestWorkspaceAgentSetupRejectsCorruptExistingSettings(t *testing.T) {
 	err := r.Run(context.Background(), []string{"workspace", "agent-setup"})
 	if err == nil || !isUserErrorCode(err, "invalid_settings_json") {
 		t.Fatalf("expected invalid_settings_json error, got %v", err)
+	}
+}
+
+func TestWorkspaceAgentSetupDoesNotRecordSpuriousFriction(t *testing.T) {
+	// 1. Missing agent: section (no_agent_config) should never record CLI friction.
+	wsDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wsDir, ".gs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONFile(filepath.Join(wsDir, ".gs", "slice.json"), WorkspaceConfig{
+		Account:       "gitslice",
+		Slice:         "home",
+		IncludedPaths: []string{"/gitslice"},
+		BaseCommitID:  "sha256:c1",
+	}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	homeDir := t.TempDir()
+	cfgDir := filepath.Join(homeDir, ".config", "gitslice")
+	env := map[string]string{"GS_CONFIG_DIR": cfgDir}
+	var stdout, stderr bytes.Buffer
+	r := Runner{
+		Home:   homeDir,
+		Dir:    wsDir,
+		Stdout: &stdout,
+		Stderr: &stderr,
+		Env:    env,
+	}
+	err := r.Run(context.Background(), []string{"workspace", "agent-setup"})
+	if err == nil || !isUserErrorCode(err, "no_agent_config") {
+		t.Fatalf("expected no_agent_config error, got %v", err)
+	}
+	wsKey := friction.WorkspaceKey("gitslice/home", wsDir)
+	if entries := friction.RecentEntries(cfgDir, wsKey, friction.DefaultWindow, time.Now()); len(entries) != 0 {
+		t.Fatalf("expected no friction entries for no_agent_config, got %+v", entries)
+	}
+
+	// 2. GITSLICE_SUPPRESS_FRICTION=1 suppresses recording even for normally recorded errors.
+	if err := os.MkdirAll(filepath.Join(wsDir, ".gitslice"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".gitslice", "config.yaml"), []byte("version: 1\nagent:\n  ignore: [\"dist/**\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wsDir, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".claude", "settings.json"), []byte("{not-json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env[friction.SuppressEnvVar] = "1"
+	err = r.Run(context.Background(), []string{"workspace", "agent-setup"})
+	if err == nil || !isUserErrorCode(err, "invalid_settings_json") {
+		t.Fatalf("expected invalid_settings_json error, got %v", err)
+	}
+	if entries := friction.RecentEntries(cfgDir, wsKey, friction.DefaultWindow, time.Now()); len(entries) != 0 {
+		t.Fatalf("expected GITSLICE_SUPPRESS_FRICTION=1 to suppress friction recording, got %+v", entries)
+	}
+
+	// 3. Without GITSLICE_SUPPRESS_FRICTION, the same error is still recorded normally.
+	delete(env, friction.SuppressEnvVar)
+	err = r.Run(context.Background(), []string{"workspace", "agent-setup"})
+	if err == nil || !isUserErrorCode(err, "invalid_settings_json") {
+		t.Fatalf("expected invalid_settings_json error, got %v", err)
+	}
+	if entries := friction.RecentEntries(cfgDir, wsKey, friction.DefaultWindow, time.Now()); len(entries) != 1 {
+		t.Fatalf("expected 1 recorded friction entry without suppression, got %+v", entries)
 	}
 }

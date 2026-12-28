@@ -135,6 +135,9 @@ func (r Runner) Run(ctx context.Context, args []string) error {
 }
 
 func (r Runner) handleSessionFriction(args []string, runErr error) {
+	if friction.IsSuppressed(r.Getenv(friction.SuppressEnvVar)) {
+		return
+	}
 	app := r.asApp()
 	cfgPath := app.UserConfigPath()
 	if cfgPath == "" {

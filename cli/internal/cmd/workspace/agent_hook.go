@@ -32,7 +32,7 @@ func RunAgentHook(app clibase.App, opts clibase.Options, harness, event string) 
 	}
 
 	var feedbackNudge string
-	if strings.EqualFold(strings.TrimSpace(event), "stop") {
+	if strings.EqualFold(strings.TrimSpace(event), "stop") && !friction.IsSuppressed(app.Getenv(friction.SuppressEnvVar)) {
 		cfg, _ := app.ReadPartialUserConfig()
 		mode := friction.EffectiveMode(app.Getenv("GITSLICE_FEEDBACK_PROMPT"), cfg.FeedbackPrompt)
 		if mode != friction.ModeOff {

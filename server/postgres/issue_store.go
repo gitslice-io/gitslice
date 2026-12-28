@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -20,8 +21,9 @@ import (
 )
 
 const (
-	maxCreateIssueNumberAttempts = 8
+	maxCreateIssueNumberAttempts = 32
 	createIssueRetryBaseWait     = 5 * time.Millisecond
+	createIssueRetryMaxWait      = 50 * time.Millisecond
 )
 
 type IssueStore struct {
@@ -111,8 +113,22 @@ func (s *IssueStore) CreateIssue(ctx context.Context, in storage.CreateIssueInpu
 	}
 	defer unlock()
 
+	lockClause := rowLockNoKeyUpdateDialect(dialectForDB(s.db))
 	return retryCreateIssueNumber(ctx, maxCreateIssueNumberAttempts, createIssueRetryBaseWait, func() (*corev1.Issue, error) {
 		return inTx(ctx, s.db, func(tx *sql.Tx) (*corev1.Issue, error) {
+			// Serialize cross-replica per-slice issue number allocation via a
+			// non-key row lock on slices (FOR NO KEY UPDATE on PostgreSQL so
+			// FK FOR KEY SHARE checks are never blocked; FOR UPDATE on MySQL/TiDB).
+			// Ignore sql.ErrNoRows for isolated tests without a seeded slices row;
+			// retryCreateIssueNumber remains as defense-in-depth.
+			var lockedSliceID string
+			if err := tx.QueryRowContext(ctx, `
+				select id
+				from slices
+				where id = $1
+				`+lockClause, sliceID).Scan(&lockedSliceID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
 			var maxNum int64
 			if err := tx.QueryRowContext(ctx, `
 				select coalesce(max(number), 0)
@@ -191,7 +207,14 @@ func retryCreateIssueNumber(ctx context.Context, attempts int, baseWait time.Dur
 			return nil, err
 		}
 		if baseWait > 0 {
-			timer := time.NewTimer(time.Duration(attempt+1) * baseWait)
+			wait := time.Duration(attempt+1) * baseWait
+			if wait > createIssueRetryMaxWait {
+				wait = createIssueRetryMaxWait
+			}
+			if jitter := wait / 2; jitter > 0 {
+				wait += time.Duration(rand.Int64N(int64(jitter)))
+			}
+			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 				timer.Stop()

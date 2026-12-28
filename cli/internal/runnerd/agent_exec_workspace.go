@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"gitslice.io/gitslice/cli/internal/friction"
 	"gitslice.io/gitslice/cli/internal/transcripts"
 )
 
@@ -125,9 +126,10 @@ func hydrateAgentWorkspace(
 	if opts.Insecure {
 		initArgs = append([]string{"--insecure"}, initArgs...)
 	}
+	bootstrapEnv := bootstrapGSEnv(baseEnv)
 	initCmd := exec.CommandContext(runCtx, gsBin, initArgs...)
 	initCmd.Dir = ws.workDir
-	initCmd.Env = baseEnv
+	initCmd.Env = bootstrapEnv
 	out, ierr := initCmd.CombinedOutput()
 	if ierr != nil && warmCache && isUnknownWarmCacheFlag(string(out)) {
 		masker.emit("stdout", "[runner] gs init --warm-cache not supported by this gs binary; retrying without --warm-cache")
@@ -141,7 +143,7 @@ func hydrateAgentWorkspace(
 		}
 		fallbackCmd := exec.CommandContext(runCtx, gsBin, fallbackArgs...)
 		fallbackCmd.Dir = ws.workDir
-		fallbackCmd.Env = baseEnv
+		fallbackCmd.Env = bootstrapEnv
 		out, ierr = fallbackCmd.CombinedOutput()
 	}
 	if ierr != nil {
@@ -155,9 +157,23 @@ func hydrateAgentWorkspace(
 	}
 	setupCmd := exec.CommandContext(runCtx, gsBin, setupArgs...)
 	setupCmd.Dir = ws.workDir
-	setupCmd.Env = baseEnv
+	setupCmd.Env = bootstrapEnv
 	_ = setupCmd.Run()
 	return nil
+}
+
+// bootstrapGSEnv returns a copy of baseEnv with CLI friction recording disabled
+// so runnerd's own internal bootstrap and post-run helper invocations never
+// pollute the agent run's isolated GS_CONFIG_DIR friction log.
+func bootstrapGSEnv(baseEnv []string) []string {
+	env := make([]string, 0, len(baseEnv)+1)
+	for _, entry := range baseEnv {
+		if k, _, ok := strings.Cut(entry, "="); ok && strings.EqualFold(strings.TrimSpace(k), friction.SuppressEnvVar) {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, friction.SuppressEnvVar+"=1")
 }
 
 func writeIsolatedGSConfig(configDir, serverAddr, token string, insecure bool, harness string, enableLocalCI bool) error {
@@ -193,6 +209,7 @@ func buildIsolatedAgentEnv(parentEnv []string, configDir, eventFile, promptFile 
 		upper := strings.ToUpper(k)
 		switch upper {
 		case "GS_TOKEN", "GITSLICE_TOKEN", "GS_CONFIG_DIR", "GITSLICE_CONFIG_DIR", "GITSLICE_API_KEY",
+			"GITSLICE_SUPPRESS_FRICTION",
 			"GS_CONVERSATION_HARNESS", "GS_TRANSCRIPT_PATH",
 			"AGY_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID", "AGY_TRANSCRIPT_PATH", "ANTIGRAVITY_TRANSCRIPT_PATH",
 			"CLAUDE_SESSION_ID", "CLAUDE_TRANSCRIPT_PATH",

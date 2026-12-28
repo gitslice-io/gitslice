@@ -28,7 +28,22 @@ const (
 	ModeAsk  = "ask"
 	ModeAuto = "auto"
 	ModeOff  = "off"
+
+	// SuppressEnvVar disables CLI friction recording and session nudges for
+	// internal best-effort helper invocations (such as runnerd bootstrap).
+	SuppressEnvVar = "GITSLICE_SUPPRESS_FRICTION"
 )
+
+// IsSuppressed reports whether raw (typically os.Getenv(SuppressEnvVar))
+// disables friction recording and nudges for the current CLI invocation.
+func IsSuppressed(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
 
 // Entry captures one sanitized CLI friction event (no file paths, arguments,
 // tokens, or secrets).
@@ -204,7 +219,7 @@ func ShouldRecordError(args []string, errCode, errMsg string) bool {
 	switch code {
 	case "",
 		// Normal workflow / auth / control-flow outcomes.
-		"nothing_to_change", "not_in_workspace", "no_current_changeset",
+		"nothing_to_change", "not_in_workspace", "no_current_changeset", "no_agent_config",
 		"auth_required", "unauthenticated", "not_logged_in",
 		"canceled", "user_aborted", "confirmation_required",
 		"permission_denied", "forbidden", "not_found", "conflict", "already_exists",

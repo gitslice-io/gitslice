@@ -87,6 +87,7 @@ func TestShouldRecordErrorFiltersNonCLIFriction(t *testing.T) {
 		{"automation test failure msg", []string{"auto", "run", "tests", "--follow"}, "command_failed", "automation run arun_1 ended with status failed"},
 		{"ci check failure", []string{"ci"}, "command_failed", "2 check(s) failed"},
 		{"config validation", []string{"validate", "--local"}, "invalid_config", "1 validation error"},
+		{"no agent config", []string{"workspace", "agent-setup"}, "no_agent_config", "no agent config found"},
 		{"transient dns", []string{"auto", "runs"}, "command_failed", "lookup api.gitslice.io: server misbehaving"},
 		{"context deadline", []string{"auto", "logs", "arun_1"}, "command_failed", "context deadline exceeded"},
 		{"approval gate", []string{"land"}, "approval_required", "approval required"},
@@ -110,6 +111,19 @@ func TestShouldRecordErrorFiltersNonCLIFriction(t *testing.T) {
 	for _, tc := range recorded {
 		if !ShouldRecordError(tc.args, tc.code, tc.msg) {
 			t.Errorf("%s: ShouldRecordError(%v, %q, %q) = false, want true", tc.name, tc.args, tc.code, tc.msg)
+		}
+	}
+}
+
+func TestIsSuppressed(t *testing.T) {
+	for _, v := range []string{"1", "true", "TRUE", "yes", "on", " 1 "} {
+		if !IsSuppressed(v) {
+			t.Errorf("IsSuppressed(%q) = false, want true", v)
+		}
+	}
+	for _, v := range []string{"", "0", "false", "no", "off", "invalid"} {
+		if IsSuppressed(v) {
+			t.Errorf("IsSuppressed(%q) = true, want false", v)
 		}
 	}
 }

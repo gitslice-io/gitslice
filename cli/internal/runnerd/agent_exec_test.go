@@ -932,6 +932,65 @@ exit 0
 	}
 }
 
+func TestExecuteAgentJobSuppressesFrictionOnlyForBootstrapCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake gs test is unix-only")
+	}
+
+	tmpDir := t.TempDir()
+	gsLog := filepath.Join(tmpDir, "gs.env.log")
+	agentEnvFile := filepath.Join(tmpDir, "agent.env")
+	fakeGS := filepath.Join(tmpDir, "gs")
+	gsScript := fmt.Sprintf(`#!/bin/sh
+set -eu
+printf '%%s|%%s\n' "$*" "${GITSLICE_SUPPRESS_FRICTION:-}" >> %q
+if [ "${1:-}" = "workspace" ] && [ "${2:-}" = "agent-setup" ]; then
+  exit 1
+fi
+exit 0
+`, gsLog)
+	if err := os.WriteFile(fakeGS, []byte(gsScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ensure a host-side suppress flag does not leak into the child agent env.
+	t.Setenv("GITSLICE_SUPPRESS_FRICTION", "1")
+	warmFalse := false
+	res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+		RunID:            "arun_bootstrap_friction",
+		Harness:          "custom",
+		EnabledHarnesses: []string{"custom"},
+		CustomCmd:        fmt.Sprintf("printf '%%s' \"${GITSLICE_SUPPRESS_FRICTION:-}\" > %q", agentEnvFile),
+		Slice:            "acme/app",
+		WarmCache:        &warmFalse,
+		GSToken:          "gsk_friction_1",
+		ServerAddr:       "127.0.0.1:50051",
+		GSBin:            fakeGS,
+	})
+	if res.Err != nil {
+		t.Fatalf("agent job failed: %+v", res)
+	}
+
+	lines := readLines(t, gsLog)
+	if len(lines) < 2 {
+		t.Fatalf("expected init and workspace agent-setup invocations, got %v", lines)
+	}
+	if lines[0] != "init acme/app .|1" {
+		t.Fatalf("expected gs init to run with GITSLICE_SUPPRESS_FRICTION=1, got %q", lines[0])
+	}
+	if lines[1] != "workspace agent-setup|1" {
+		t.Fatalf("expected gs workspace agent-setup to run with GITSLICE_SUPPRESS_FRICTION=1, got %q", lines[1])
+	}
+
+	agentVal, err := os.ReadFile(agentEnvFile)
+	if err != nil {
+		t.Fatalf("read agent env file: %v", err)
+	}
+	if strings.TrimSpace(string(agentVal)) != "" {
+		t.Fatalf("expected child agent env to not inherit GITSLICE_SUPPRESS_FRICTION, got %q", string(agentVal))
+	}
+}
+
 func TestAgentIsolatedConfigAndEnvEnableTranscriptAndLocalCI(t *testing.T) {
 	dir := t.TempDir()
 	hostCfgDir := filepath.Join(dir, "host-cfg")

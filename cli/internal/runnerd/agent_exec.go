@@ -397,7 +397,7 @@ func attachAutomationTranscriptIfMissing(
 	}
 	cmd := exec.CommandContext(attachCtx, gsBin, args...)
 	cmd.Dir = workDir
-	env := append([]string(nil), baseEnv...)
+	env := bootstrapGSEnv(baseEnv)
 	if sid := strings.TrimSpace(sessionID); sid != "" {
 		switch normHarness {
 		case transcripts.HarnessAGY:

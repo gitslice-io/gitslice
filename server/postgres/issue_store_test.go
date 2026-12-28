@@ -76,6 +76,9 @@ type issueRaceFakeDB struct {
 	takenNumbers  map[string]map[int64]bool
 	uniqueErrKind string // "pg" or "mysql"
 	alwaysFail    bool
+	lockSliceRow  bool
+	sliceRowLocks map[string]*sync.Mutex
+	lockQueries   []string
 	insertCalls   atomic.Int64
 	conflicts     atomic.Int64
 	barrier       chan struct{}
@@ -92,18 +95,49 @@ func (d *issueRaceDriver) Open(_ string) (driver.Conn, error) {
 }
 
 type issueRaceConn struct {
-	state *issueRaceFakeDB
+	state       *issueRaceFakeDB
+	heldRowLock *sync.Mutex
 }
 
 func (c *issueRaceConn) Prepare(query string) (driver.Stmt, error) { return nil, errors.New("unused") }
 func (c *issueRaceConn) Close() error                              { return nil }
-func (c *issueRaceConn) Begin() (driver.Tx, error)                 { return &issueRaceTx{}, nil }
+func (c *issueRaceConn) Begin() (driver.Tx, error)                 { return &issueRaceTx{conn: c}, nil }
 func (c *issueRaceConn) BeginTx(_ context.Context, _ driver.TxOptions) (driver.Tx, error) {
-	return &issueRaceTx{}, nil
+	return &issueRaceTx{conn: c}, nil
+}
+
+func (c *issueRaceConn) releaseRowLock() {
+	if c.heldRowLock != nil {
+		c.heldRowLock.Unlock()
+		c.heldRowLock = nil
+	}
 }
 
 func (c *issueRaceConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	q := strings.ToLower(query)
+	if strings.Contains(q, "from slices") {
+		sliceID := args[0].Value.(string)
+		c.state.mu.Lock()
+		c.state.lockQueries = append(c.state.lockQueries, strings.Join(strings.Fields(q), " "))
+		var rowMu *sync.Mutex
+		if c.state.lockSliceRow {
+			if c.state.sliceRowLocks == nil {
+				c.state.sliceRowLocks = map[string]*sync.Mutex{}
+			}
+			rowMu = c.state.sliceRowLocks[sliceID]
+			if rowMu == nil {
+				rowMu = &sync.Mutex{}
+				c.state.sliceRowLocks[sliceID] = rowMu
+			}
+		}
+		c.state.mu.Unlock()
+		if rowMu != nil {
+			rowMu.Lock()
+			c.heldRowLock = rowMu
+			return &issueSingleValRows{cols: []string{"id"}, val: sliceID}, nil
+		}
+		return &issueEmptyRows{}, nil
+	}
 	if strings.Contains(q, "max(number)") {
 		sliceID := args[0].Value.(string)
 		c.state.mu.Lock()
@@ -166,10 +200,23 @@ func (s *issueRaceFakeDB) uniqueErr(sliceID string, num int64) error {
 	}
 }
 
-type issueRaceTx struct{}
+type issueRaceTx struct {
+	conn *issueRaceConn
+}
 
-func (t *issueRaceTx) Commit() error   { return nil }
-func (t *issueRaceTx) Rollback() error { return nil }
+func (t *issueRaceTx) Commit() error {
+	if t.conn != nil {
+		t.conn.releaseRowLock()
+	}
+	return nil
+}
+
+func (t *issueRaceTx) Rollback() error {
+	if t.conn != nil {
+		t.conn.releaseRowLock()
+	}
+	return nil
+}
 
 type issueSingleValRows struct {
 	cols []string
@@ -215,7 +262,7 @@ func TestIssueStoreCreateIssueConcurrentRetry(t *testing.T) {
 	for _, kind := range []string{"pg", "mysql"} {
 		t.Run("cross-replica concurrent race retries "+kind, func(t *testing.T) {
 			t.Parallel()
-			const replicas = 6
+			const replicas = 12
 			state := &issueRaceFakeDB{
 				maxBySlice:    map[string]int64{},
 				takenNumbers:  map[string]map[int64]bool{},
@@ -224,11 +271,16 @@ func TestIssueStoreCreateIssueConcurrentRetry(t *testing.T) {
 				barrierTarget: replicas,
 			}
 			db := openFakeIssueRaceDB(t, state)
+			if kind == "mysql" {
+				registerDBDialect(db, mysqlDialect)
+				t.Cleanup(func() { unregisterDBDialect(db) })
+			}
 			ctx := context.Background()
 
 			// Use a separate IssueStore per goroutine to bypass the in-process
 			// keylock and exercise real cross-replica UNIQUE(slice_id, number)
-			// collisions with the barrier forcing all 6 replicas to read MAX=0.
+			// collisions with the barrier forcing all 12 replicas to read MAX=0
+			// when no slices row lock is held.
 			var wg sync.WaitGroup
 			errs := make([]error, replicas)
 			nums := make([]int64, replicas)
@@ -268,8 +320,77 @@ func TestIssueStoreCreateIssueConcurrentRetry(t *testing.T) {
 			if state.conflicts.Load() == 0 {
 				t.Fatalf("expected barrier to trigger at least one %s unique conflict retry", kind)
 			}
+			wantLock := "for no key update"
+			if kind == "mysql" {
+				wantLock = "for update"
+			}
+			state.mu.Lock()
+			lockQueries := append([]string(nil), state.lockQueries...)
+			state.mu.Unlock()
+			if len(lockQueries) == 0 || !strings.Contains(lockQueries[0], wantLock) {
+				t.Fatalf("expected slice row lock query containing %q, got %v", wantLock, lockQueries)
+			}
 		})
 	}
+
+	t.Run("cross-replica slice row lock serializes without conflicts", func(t *testing.T) {
+		t.Parallel()
+		const replicas = 16
+		state := &issueRaceFakeDB{
+			maxBySlice:    map[string]int64{},
+			takenNumbers:  map[string]map[int64]bool{},
+			uniqueErrKind: "pg",
+			lockSliceRow:  true,
+		}
+		db := openFakeIssueRaceDB(t, state)
+		ctx := context.Background()
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		errs := make([]error, replicas)
+		nums := make([]int64, replicas)
+		for i := 0; i < replicas; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				store := &IssueStore{db: db}
+				iss, err := store.CreateIssue(ctx, storage.CreateIssueInput{
+					SliceID:         "slc_locked",
+					Slice:           &corev1.SliceRef{Account: "acme", Slice: "app"},
+					Title:           fmt.Sprintf("locked-%d", idx),
+					AuthorSubjectID: "user_alice",
+				})
+				if err != nil {
+					errs[idx] = err
+					return
+				}
+				nums[idx] = iss.GetNumber()
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		seen := map[int64]bool{}
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("replica %d failed: %v", i, err)
+			}
+			if nums[i] < 1 || nums[i] > replicas {
+				t.Fatalf("replica %d got out-of-range issue number %d", i, nums[i])
+			}
+			if seen[nums[i]] {
+				t.Fatalf("duplicate issue number %d", nums[i])
+			}
+			seen[nums[i]] = true
+		}
+		if state.conflicts.Load() != 0 {
+			t.Fatalf("expected 0 DB unique conflicts when slice row lock serializes replicas, got %d", state.conflicts.Load())
+		}
+		if got := len(state.lockQueries); got != replicas {
+			t.Fatalf("expected %d slice row lock queries, got %d", replicas, got)
+		}
+	})
 
 	t.Run("same-replica concurrent burst serializes cleanly without conflicts", func(t *testing.T) {
 		t.Parallel()
