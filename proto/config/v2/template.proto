@@ -1,0 +1,56 @@
+syntax = "proto3";
+
+package gitslice.config.v2;
+
+import "proto/config/v2/doc_options.proto";
+import "proto/config/v2/workflow.proto";
+
+option go_package = "gitslice.io/gitslice/proto/config/v2;configv2";
+
+// TemplateFile is the canonical schema for standalone reusable templates
+// (//<account>/<dir>/<name>.yaml outside .gitslice/) with version: 2 and kind: template.
+message TemplateFile {
+  option (file_doc) = {
+    filename: "<dir>/<name>.yaml"
+    slug: "templates"
+    title: "Reusable Workflow Templates"
+    guide_section: "workflows"
+    guide_label: "Workflows & Checks guide"
+    resolution: "Standalone template YAML files outside .gitslice/, referenced via uses: //<account>[/<dir>]/<name>[@<tag>|@sha256:<commit>]. Executed under caller-bounded security ceilings with transitive pinning."
+  };
+
+  int32 version = 1 [(field_doc) = {
+    required: true
+    allowed_values: ["2"]
+  }];
+  string kind = 2 [(field_doc) = {
+    required: true
+    allowed_values: ["template"]
+  }];
+  string name = 3;
+  string description = 4;
+
+  map<string, InputSpec> inputs = 5;
+  map<string, OutputSpec> outputs = 6;
+
+  repeated string secrets = 7;
+  repeated string reveal = 8;
+  repeated string network = 9;
+  string egress = 10 [(field_doc) = {
+    default_value: "offline"
+    allowed_values: [
+      "offline",
+      "http-gate",
+      "direct"
+    ]
+  }];
+  repeated string capabilities = 11;
+  int64 timeout_ms = 12 [(field_doc) = {
+    yaml_name: "timeout"
+    yaml_type: "duration"
+  }];
+  RetryConfig retry = 13;
+
+  RunsOnSpec runs_on = 14;
+  ExecutionBody execution = 15 [(field_doc) = {inline_in_parent: true}];
+}

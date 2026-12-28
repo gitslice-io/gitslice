@@ -1,0 +1,73 @@
+syntax = "proto3";
+
+package gitslice.config.v2;
+
+import "proto/config/v1/slice.proto";
+import "proto/config/v2/config.proto";
+import "proto/config/v2/template.proto";
+import "proto/config/v2/workflow.proto";
+
+option go_package = "gitslice.io/gitslice/proto/config/v2;configv2";
+
+// ConfigKind identifies a supported v2 Gitslice configuration file kind.
+enum ConfigKind {
+  CONFIG_KIND_UNSPECIFIED = 0;
+  CONFIG_KIND_CONFIG = 1;
+  CONFIG_KIND_WORKFLOW = 2;
+  CONFIG_KIND_TEMPLATE = 3;
+  CONFIG_KIND_SLICE = 4;
+}
+
+// ValidationSeverity controls how validation diagnostics are reported.
+enum ValidationSeverity {
+  VALIDATION_SEVERITY_UNSPECIFIED = 0;
+  VALIDATION_SEVERITY_ERROR = 1;
+  VALIDATION_SEVERITY_WARNING = 2;
+}
+
+// ValidationIssue describes one problem found while validating a v2 config file.
+message ValidationIssue {
+  string path = 1;
+  ConfigKind kind = 2;
+  string entry = 3;
+  string code = 4;
+  ValidationSeverity severity = 5;
+  string message = 6;
+  int32 line = 7;
+}
+
+message ConfigFileInput {
+  string path = 1;
+  ConfigKind kind = 2;
+  bytes content = 3;
+}
+
+message ValidateConfigRequest {
+  repeated ConfigFileInput files = 1;
+  ValidationSeverity severity = 2;
+}
+
+message FileValidationResult {
+  string path = 1;
+  ConfigKind kind = 2;
+  bool valid = 3;
+  int32 entry_count = 4;
+  repeated string entries = 5;
+  repeated ValidationIssue issues = 6;
+
+  oneof parsed {
+    ConfigFile config = 7;
+    WorkflowFile workflow = 8;
+    TemplateFile template = 9;
+    gitslice.config.v1.SliceManifestFile slice = 10;
+  }
+}
+
+message ValidateConfigResponse {
+  bool valid = 1;
+  string schema_version = 2;
+  repeated ValidationIssue issues = 3;
+  repeated FileValidationResult files = 4;
+  int32 error_count = 5;
+  int32 warning_count = 6;
+}

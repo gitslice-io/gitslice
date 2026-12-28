@@ -1,0 +1,578 @@
+syntax = "proto3";
+
+package gitslice.config.v2;
+
+import "proto/config/v2/doc_options.proto";
+
+option go_package = "gitslice.io/gitslice/proto/config/v2;configv2";
+
+// WorkflowFile is the canonical schema for .gitslice/workflows/<name>.yaml (version: 2).
+message WorkflowFile {
+  option (file_doc) = {
+    filename: "workflows/<name>.yaml"
+    slug: "workflows"
+    title: ".gitslice/workflows/*.yaml"
+    guide_section: "workflows"
+    guide_label: "Workflows & Checks guide"
+    resolution: "Folder-scoped workflow files resolved along the folder spine (bounded at //<account>) or explicitly bound to a same-account slice. Folder services are always visible by name; folder defaults apply only when inherit_defaults: true."
+  };
+
+  int32 version = 1 [(field_doc) = {
+    required: true
+    allowed_values: ["2"]
+  }];
+  string name = 2;
+  string description = 3;
+  string slice = 4;
+  bool enabled = 5 [(field_doc) = {default_value: "true"}];
+  bool inherit_defaults = 6 [(field_doc) = {default_value: "false"}];
+
+  TriggerSet on = 7 [(field_doc) = {required: true}];
+  repeated string paths = 8;
+  repeated string changes = 9;
+  repeated string refs = 10;
+  EventFilter filter = 11;
+
+  map<string, InputSpec> inputs = 12;
+  map<string, CheckDeclaration> checks = 13;
+
+  ConcurrencyConfig concurrency = 14;
+  RetryConfig retry = 15;
+  int64 timeout_ms = 16 [(field_doc) = {
+    yaml_name: "timeout"
+    yaml_type: "duration"
+  }];
+
+  repeated string secrets = 17;
+  map<string, string> secret_bindings = 18 [(field_doc) = {internal: true}];
+  repeated string reveal = 19;
+  repeated string network = 20;
+  string egress = 21 [(field_doc) = {
+    default_value: "offline"
+    allowed_values: [
+      "offline",
+      "http-gate",
+      "direct"
+    ]
+  }];
+  repeated string capabilities = 22 [(field_doc) = {
+    allowed_values: [
+      "codeintel_publish",
+      "regeneration_writeback"
+    ]
+  }];
+
+  RunsOnSpec runs_on = 23;
+  ExecutionBody execution = 24 [(field_doc) = {inline_in_parent: true}];
+  repeated StepSpec steps = 25;
+}
+
+// WorkflowDefaults configures reusable folder-level defaults in .gitslice/config.yaml.
+// Applied automatically to checks: in config.yaml and opt-in (inherit_defaults: true) to .gitslice/workflows/*.yaml.
+// Secrets, reveal, network, egress, and capabilities are never inherited from defaults.
+message WorkflowDefaults {
+  RunsOnSpec runs_on = 1;
+  string runtime = 2 [(field_doc) = {
+    allowed_values: [
+      "base",
+      "node",
+      "python",
+      "go",
+      "cloud"
+    ]
+  }];
+  string size = 3 [(field_doc) = {
+    allowed_values: [
+      "lite",
+      "basic",
+      "standard-1",
+      "standard-2"
+    ]
+  }];
+  ContainerSpec container = 4;
+  string checkout = 5 [(field_doc) = {
+    allowed_values: [
+      "none",
+      "folder",
+      "account"
+    ]
+  }];
+  repeated string include = 6;
+  repeated string exclude = 7;
+  string working_dir = 8;
+  map<string, string> env = 9;
+  repeated CacheSpec caches = 10;
+  repeated string warm_caches = 11;
+  int64 timeout_ms = 12 [(field_doc) = {
+    yaml_name: "timeout"
+    yaml_type: "duration"
+  }];
+  CheckDefaults check = 13;
+}
+
+// CheckDefaults defines default check gating policies inherited from folder defaults.
+message CheckDefaults {
+  string local_ci = 1 [(field_doc) = {
+    default_value: "review"
+    allowed_values: [
+      "review",
+      "trusted",
+      "off"
+    ]
+  }];
+  bool base_sensitive = 2 [(field_doc) = {default_value: "true"}];
+  bool reuse_on_rebase = 3 [(field_doc) = {default_value: "false"}];
+}
+
+// CheckShorthand is the concise CI check entry under .gitslice/config.yaml checks:.
+// Compiles 1:1 into a canonical Workflow with on: { changeset: {} } and inherit_defaults: true.
+message CheckShorthand {
+  string name = 1;
+  string description = 2;
+  bool enabled = 3 [(field_doc) = {default_value: "true"}];
+  bool required = 4 [(field_doc) = {default_value: "true"}];
+  string local_ci = 5 [(field_doc) = {
+    allowed_values: [
+      "review",
+      "trusted",
+      "off"
+    ]
+  }];
+  optional bool base_sensitive = 6;
+  optional bool reuse_on_rebase = 7;
+  repeated string paths = 8;
+  repeated string changes = 9;
+  repeated string dependency_paths = 10;
+  repeated string invalidation_paths = 11;
+  EventFilter filter = 12;
+
+  RunsOnSpec runs_on = 13;
+  ContainerSpec container = 14;
+  repeated string services = 15;
+  string run = 16;
+  string script = 17;
+  string working_dir = 18;
+  repeated string include = 19;
+  repeated string exclude = 20;
+  map<string, string> env = 21;
+  repeated CacheSpec caches = 22;
+  repeated string warm_caches = 23;
+  int64 timeout_ms = 24 [(field_doc) = {
+    yaml_name: "timeout"
+    yaml_type: "duration"
+  }];
+  RetryConfig retry = 25;
+  repeated string secrets = 26;
+  repeated string reveal = 27;
+  repeated string network = 28;
+  string egress = 29;
+}
+
+// RunsOnSpec selects the execution placement and trust class.
+// Placement never silently degrades across trust classes.
+message RunsOnSpec {
+  // Trust class: "hosted", "pool", or "self_hosted".
+  string trust_class = 1 [(field_doc) = {
+    required: true
+    allowed_values: [
+      "hosted",
+      "pool",
+      "self_hosted"
+    ]
+  }];
+  PoolTarget pool = 2;
+  SelfHostedTarget self_hosted = 3;
+}
+
+// PoolTarget selects an isolated container runner from the slice/account pool.
+message PoolTarget {
+  string pool = 1;
+  repeated string labels = 2;
+  string os = 3;
+  string arch = 4;
+}
+
+// SelfHostedTarget selects explicitly authorized self-hosted runners.
+message SelfHostedTarget {
+  repeated string targets = 1;
+  bool host_exec = 2 [(field_doc) = {default_value: "false"}];
+}
+
+// TriggerSet configures all triggers that can invoke a workflow.
+message TriggerSet {
+  ChangesetTrigger changeset = 1;
+  ChangesetTrigger changeset_created = 2;
+  ChangesetTrigger changeset_updated = 3;
+  MirroredTrigger changeset_mirrored = 4;
+  EventTrigger changeset_approved = 5;
+  EventTrigger changeset_submitted = 6;
+  EventTrigger changeset_abandoned = 7;
+  PushTrigger push = 8;
+  EventTrigger tag_created = 9;
+  ScheduleTrigger schedule = 10;
+  ManualTrigger manual = 11;
+  WebhookTrigger webhook = 12;
+  EventTrigger issue_opened = 13;
+  EventTrigger issue_updated = 14;
+  EventTrigger issue_labeled = 15;
+  EventTrigger issue_closed = 16;
+  EventTrigger issue_commented = 17;
+  CompletionTrigger check_completed = 18;
+  CompletionTrigger workflow_completed = 19;
+}
+
+message ChangesetTrigger {
+  repeated string paths = 1;
+  repeated string changes = 2;
+  EventFilter filter = 3;
+}
+
+message MirroredTrigger {
+  repeated string paths = 1;
+  EventFilter filter = 2;
+  bool mirror_required = 3 [(field_doc) = {default_value: "true"}];
+  string batch_mode = 4 [(field_doc) = {
+    default_value: "require_per_patchset"
+    allowed_values: [
+      "require_per_patchset",
+      "skip"
+    ]
+  }];
+}
+
+message PushTrigger {
+  repeated string paths = 1;
+  repeated string changes = 2;
+  repeated string refs = 3;
+  EventFilter filter = 4;
+}
+
+message ScheduleTrigger {
+  string cron = 1 [(field_doc) = {required: true}];
+  string timezone = 2 [(field_doc) = {default_value: "UTC"}];
+  string missed_policy = 3 [(field_doc) = {
+    default_value: "skip"
+    allowed_values: [
+      "skip",
+      "once"
+    ]
+  }];
+}
+
+message ManualTrigger {
+  repeated string roles = 1 [(field_doc) = {
+    default_value: "[admin, writer]"
+    allowed_values: [
+      "admin",
+      "writer"
+    ]
+  }];
+  bool require_human = 2 [(field_doc) = {default_value: "false"}];
+  string confirm = 3;
+}
+
+message WebhookTrigger {
+  string secret = 1 [(field_doc) = {required: true}];
+  string signature_header = 2;
+  string signature_scheme = 3 [(field_doc) = {
+    default_value: "hmac-sha256"
+    allowed_values: [
+      "hmac-sha256",
+      "github-sha256",
+      "stripe-v1",
+      "bearer"
+    ]
+  }];
+  string delivery_id_header = 4;
+  bool require_delivery_id = 5 [(field_doc) = {default_value: "true"}];
+  int32 dedupe_ttl_sec = 6 [(field_doc) = {default_value: "86400"}];
+}
+
+message EventTrigger {
+  repeated string paths = 1;
+  EventFilter filter = 2;
+}
+
+message CompletionTrigger {
+  repeated string workflows = 1;
+  repeated string checks = 2;
+  repeated string conclusions = 3 [(field_doc) = {
+    allowed_values: [
+      "success",
+      "failure",
+      "error",
+      "canceled",
+      "timed_out"
+    ]
+  }];
+  EventFilter filter = 4;
+}
+
+message EventFilter {
+  repeated string labels = 1;
+  repeated string slices = 2;
+  repeated string actor_roles = 3 [(field_doc) = {
+    allowed_values: [
+      "admin",
+      "writer",
+      "contributor",
+      "reader"
+    ]
+  }];
+}
+
+// CheckDeclaration declares one check verdict owned by a workflow.
+message CheckDeclaration {
+  string display_name = 1;
+  bool required = 2 [(field_doc) = {default_value: "true"}];
+  // Producer mode: "workflow", "steps.<id>", or "explicit".
+  string from = 3 [(field_doc) = {default_value: "workflow"}];
+  string local_ci = 4 [(field_doc) = {
+    default_value: "review"
+    allowed_values: [
+      "review",
+      "trusted",
+      "off"
+    ]
+  }];
+  bool base_sensitive = 5 [(field_doc) = {default_value: "true"}];
+  bool reuse_on_rebase = 6 [(field_doc) = {default_value: "false"}];
+  repeated string dependency_paths = 7;
+  repeated string invalidation_paths = 8;
+}
+
+message ConcurrencyConfig {
+  string group = 1 [(field_doc) = {required: true}];
+  string scope = 2 [(field_doc) = {
+    default_value: "workflow"
+    allowed_values: [
+      "workflow",
+      "folder",
+      "account"
+    ]
+  }];
+  string policy = 3 [(field_doc) = {
+    default_value: "serial"
+    allowed_values: [
+      "cancel-superseded",
+      "serial",
+      "collapse-queued",
+      "parallel"
+    ]
+  }];
+}
+
+message RetryConfig {
+  int32 max_attempts = 1 [(field_doc) = {default_value: "1"}];
+  repeated string on = 2 [(field_doc) = {
+    allowed_values: [
+      "infra",
+      "timeout",
+      "network"
+    ]
+  }];
+  string idempotency = 3 [(field_doc) = {
+    default_value: "none"
+    allowed_values: [
+      "none",
+      "key",
+      "reconcile"
+    ]
+  }];
+  bool allow_side_effects = 4 [(field_doc) = {default_value: "false"}];
+}
+
+message InputSpec {
+  string type = 1 [(field_doc) = {
+    default_value: "string"
+    allowed_values: [
+      "string",
+      "choice",
+      "boolean",
+      "number"
+    ]
+  }];
+  string description = 2;
+  bool required = 3 [(field_doc) = {default_value: "false"}];
+  string default_value = 4 [(field_doc) = {yaml_name: "default"}];
+  bool has_default = 5 [(field_doc) = {internal: true}];
+  repeated string options = 6;
+  string pattern = 7;
+}
+
+message OutputSpec {
+  string description = 1;
+}
+
+// ExecutionBody selects exactly one execution mechanism directly on a workflow, step, or template.
+message ExecutionBody {
+  oneof body {
+    BashSpec bash = 1;
+    WorkerSpec worker = 2;
+    HttpSpec http = 3;
+    AgentSpec agent = 4;
+    UsesSpec uses = 5;
+  }
+}
+
+message BashSpec {
+  string run = 1;
+  string script = 2;
+  string runtime = 3 [(field_doc) = {
+    allowed_values: [
+      "base",
+      "node",
+      "python",
+      "go",
+      "cloud"
+    ]
+  }];
+  string size = 4 [(field_doc) = {
+    allowed_values: [
+      "lite",
+      "basic",
+      "standard-1",
+      "standard-2"
+    ]
+  }];
+  ContainerSpec container = 5;
+  string checkout = 6 [(field_doc) = {
+    default_value: "none"
+    allowed_values: [
+      "none",
+      "folder",
+      "account"
+    ]
+  }];
+  repeated string include = 7;
+  repeated string exclude = 8;
+  string working_dir = 9 [(field_doc) = {default_value: "."}];
+  map<string, string> env = 10;
+  repeated CacheSpec caches = 11;
+  repeated string warm_caches = 12;
+  repeated string dependency_paths = 13;
+  repeated string invalidation_paths = 14;
+}
+
+message ContainerSpec {
+  string image = 1;
+  BuildSpec build = 2;
+  repeated string setup = 3;
+  repeated string services = 4;
+  string memory = 5;
+  string cpus = 6;
+  string registry_auth_secret = 7;
+}
+
+message BuildSpec {
+  string context = 1 [(field_doc) = {default_value: "."}];
+  string dockerfile = 2 [(field_doc) = {required: true}];
+  repeated string inputs = 3;
+  int64 timeout_ms = 4 [(field_doc) = {
+    yaml_name: "timeout"
+    yaml_type: "duration"
+    default_value: "30m"
+  }];
+}
+
+message ServiceSpec {
+  string image = 1 [(field_doc) = {required: true}];
+  map<string, string> env = 2;
+  string ready = 3;
+  int64 ready_timeout_ms = 4 [(field_doc) = {
+    yaml_name: "ready_timeout"
+    yaml_type: "duration"
+  }];
+  string memory = 5;
+}
+
+message CacheSpec {
+  string key = 1 [(field_doc) = {required: true}];
+  repeated string restore_keys = 2;
+  repeated string paths = 3 [(field_doc) = {required: true}];
+  bool share_with_untrusted_read = 4 [(field_doc) = {default_value: "false"}];
+  bool allow_with_reveal = 5 [(field_doc) = {default_value: "false"}];
+}
+
+message WorkerSpec {
+  string entry = 1 [(field_doc) = {required: true}];
+}
+
+message HttpSpec {
+  string url = 1 [(field_doc) = {required: true}];
+  map<string, string> headers = 2;
+  string sign = 3;
+  bool wait_for_callback = 4 [(field_doc) = {default_value: "false"}];
+}
+
+message AgentSpec {
+  string harness = 1 [(field_doc) = {
+    default_value: "auto"
+    allowed_values: [
+      "auto",
+      "claude",
+      "codex",
+      "opencode",
+      "agy",
+      "custom"
+    ]
+  }];
+  string model = 2;
+  string role = 3 [(field_doc) = {
+    default_value: "writer"
+    allowed_values: [
+      "reader",
+      "contributor",
+      "writer"
+    ]
+  }];
+  repeated string write_paths = 4;
+  repeated string allowed_tools = 5;
+  int32 max_changesets = 6 [(field_doc) = {default_value: "3"}];
+  int32 max_turns = 7 [(field_doc) = {default_value: "40"}];
+  string prompt = 8;
+  string prompt_file = 9;
+  bool allow_untrusted_trigger = 10 [(field_doc) = {default_value: "false"}];
+  string sandbox = 11 [(field_doc) = {
+    default_value: "container"
+    allowed_values: [
+      "container",
+      "host"
+    ]
+  }];
+  string image = 12;
+  optional bool warm_cache = 13;
+  map<string, string> env = 14;
+}
+
+message UsesSpec {
+  string ref = 1 [(field_doc) = {yaml_name: "uses"}];
+  map<string, string> with = 2;
+}
+
+message StepSpec {
+  string id = 1 [(field_doc) = {required: true}];
+  string name = 2;
+  string condition = 3 [(field_doc) = {
+    yaml_name: "if"
+    default_value: "success"
+    allowed_values: [
+      "success",
+      "failure",
+      "always"
+    ]
+  }];
+  bool continue_on_error = 4 [(field_doc) = {default_value: "false"}];
+  int64 timeout_ms = 5 [(field_doc) = {
+    yaml_name: "timeout"
+    yaml_type: "duration"
+  }];
+  RetryConfig retry = 6;
+  RunsOnSpec runs_on = 7;
+  repeated string secrets = 8;
+  repeated string reveal = 9;
+  repeated string network = 10;
+  string egress = 11;
+  repeated string capabilities = 12;
+  ExecutionBody execution = 13 [(field_doc) = {inline_in_parent: true}];
+}

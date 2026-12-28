@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package gitslice.config.v2;
+
+import "proto/config/v1/config.proto";
+import "proto/config/v1/hooks.proto";
+import "proto/config/v2/doc_options.proto";
+import "proto/config/v2/workflow.proto";
+
+option go_package = "gitslice.io/gitslice/proto/config/v2;configv2";
+
+// ConfigFile is the canonical v2 schema for .gitslice/config.yaml.
+// Combines folder policy, warm caches, local hooks, coding-agent settings,
+// file schemas, shared workflow defaults/services, and concise checks: sugar.
+message ConfigFile {
+  option (file_doc) = {
+    filename: "config.yaml"
+    slug: "config"
+    title: ".gitslice/config.yaml (v2)"
+    guide_section: "workflows"
+    guide_label: "Workflows & Checks guide"
+    resolution: "Unified per-folder config resolved along the folder spine (bounded at //<account>). Full workflows live in .gitslice/workflows/*.yaml."
+  };
+
+  int32 version = 1 [(field_doc) = {
+    required: true
+    allowed_values: ["2"]
+  }];
+  string dir = 2 [(field_doc) = {internal: true}];
+
+  gitslice.config.v1.OwnersSection owners = 3 [(field_doc) = {yaml_type: "OwnerRule[] | OwnersSection"}];
+  gitslice.config.v1.MergeSection merge = 4 [(field_doc) = {yaml_type: "MergeSection | MergeRule[]"}];
+  gitslice.config.v1.CacheSection cache = 5 [(field_doc) = {yaml_type: "CacheSection | CacheMount[]"}];
+  repeated gitslice.config.v1.HookSpec hooks = 6;
+  gitslice.config.v1.AgentSection agent = 7;
+  gitslice.config.v1.SchemasSection schemas = 8 [(field_doc) = {yaml_type: "FileSchemaRule[] | SchemasSection"}];
+
+  WorkflowDefaults defaults = 9;
+  map<string, ServiceSpec> services = 10;
+  map<string, CheckShorthand> checks = 11;
+}

@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package gitslice.config.v2;
+
+import "google/protobuf/descriptor.proto";
+
+option go_package = "gitslice.io/gitslice/proto/config/v2;configv2";
+
+// ConfigFileDoc attaches documentation metadata to a root v2 .gitslice/*.yaml message.
+message ConfigFileDoc {
+  string filename = 1;
+  string slug = 2;
+  string title = 3;
+  string guide_section = 4;
+  string guide_label = 5;
+  string resolution = 6;
+}
+
+// ConfigFieldDoc customizes how a protobuf field maps to raw YAML v2 config documentation.
+message ConfigFieldDoc {
+  string yaml_name = 1;
+  string yaml_type = 2;
+  bool required = 3;
+  string default_value = 4;
+  repeated string allowed_values = 5;
+  bool internal = 6;
+  bool inline_in_parent = 7;
+  repeated string exclude_fields = 8;
+}
+
+extend google.protobuf.MessageOptions {
+  ConfigFileDoc file_doc = 51002;
+}
+
+extend google.protobuf.FieldOptions {
+  ConfigFieldDoc field_doc = 51002;
+}

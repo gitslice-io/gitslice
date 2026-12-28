@@ -20,6 +20,8 @@ GIT_CACHE_ROOT ?= $(TMP_DIR)/git-cache
 GRPC_ADDR ?= 127.0.0.1:50051
 HTTP_ADDR ?= 127.0.0.1:8082
 HTTP_ALLOWED_ORIGIN ?= http://127.0.0.1:5173
+WEB_DIR ?= ../web
+WORKERS_DIR ?= ../workers
 WEB_HOST ?= 127.0.0.1
 WEB_PORT ?= 5173
 GIT_HTTP_ADDR ?= 127.0.0.1:8081
@@ -119,17 +121,25 @@ proto-lint: proto-tools ## Lint and check formatting of .proto files with buf.
 proto-fmt: proto-tools ## Format all .proto files with buf format.
 	$(PROTO_PATH_ENV) $(BUF) format -w
 
-proto: proto-tools ## Regenerate protobuf, gRPC, Connect, server adapters, and (in gitslice:home) config doc + web/worker TS files.
+proto: proto-tools ## Regenerate protobuf, gRPC, Connect, server adapters, and (when sibling repos exist) config doc + web/worker TS files.
 	$(PROTO_PATH_ENV) $(BUF) generate
 	(cd server && $(GO) generate .)
-	@if [ -d ../web ]; then \
+	@if [ -d "$(WEB_DIR)" ]; then \
 		(cd contracts && $(GO) generate ./configvalidate) && \
-		mkdir -p ../web/src/gen && \
+		mkdir -p "$(WEB_DIR)/src/gen" && \
 		$(PROTO_PATH_ENV) $(BUF) generate --template buf.gen.web.yaml --path proto/core/v1; \
+	elif [ "$(REQUIRE_DOWNSTREAM_CODEGEN)" = "1" ]; then \
+		printf '%s\n' "missing WEB_DIR=$(WEB_DIR) (set WEB_DIR to regenerate web TypeScript stubs)" >&2; exit 1; \
 	fi
-	@if [ -d ../workers ]; then \
-		mkdir -p ../workers/edge-cache/src/gen && \
+	@if [ -d "$(WORKERS_DIR)" ]; then \
+		mkdir -p "$(WORKERS_DIR)/edge-cache/src/gen" && \
 		$(PROTO_PATH_ENV) $(BUF) generate --template buf.gen.workers.yaml --path proto/core/v1; \
+		if [ -d "$(WORKERS_DIR)/workflow-dispatch" ]; then \
+			mkdir -p "$(WORKERS_DIR)/workflow-dispatch/src/gen" && \
+			$(PROTO_PATH_ENV) $(BUF) generate --template buf.gen.workflow-dispatch.yaml --path proto/core/v1; \
+		fi; \
+	elif [ "$(REQUIRE_DOWNSTREAM_CODEGEN)" = "1" ]; then \
+		printf '%s\n' "missing WORKERS_DIR=$(WORKERS_DIR) (set WORKERS_DIR to regenerate worker TypeScript stubs)" >&2; exit 1; \
 	fi
 
 clean: ## Remove local build and development scratch directories.
