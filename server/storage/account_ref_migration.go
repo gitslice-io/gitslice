@@ -122,11 +122,33 @@ func (e IntegrityError) Error() string {
 	return fmt.Sprintf("integrity verification failed with %d findings: %s: %s", len(e.Findings), e.Findings[0].Code, e.Findings[0].Detail)
 }
 
+// ProjectorCheckpointDrift describes a missing, lagging, or errored background
+// projector checkpoint for an account's authoritative target ref.
+type ProjectorCheckpointDrift struct {
+	Account          string `json:"account"`
+	TargetRef        string `json:"target_ref"`
+	RefHead          string `json:"ref_head,omitempty"`
+	ProjectorName    string `json:"projector_name"`
+	CheckpointCommit string `json:"checkpoint_commit,omitempty"`
+	LastError        string `json:"last_error,omitempty"`
+	Status           string `json:"status"`
+}
+
+// ProjectorCheckpointAudit summarizes projector checkpoint synchronization
+// across all accounts in the database.
+type ProjectorCheckpointAudit struct {
+	TotalAccounts      int                        `json:"total_accounts"`
+	SyncedAccounts     int                        `json:"synced_accounts"`
+	RequiredProjectors []string                   `json:"required_projectors"`
+	OutOfSync          []ProjectorCheckpointDrift `json:"out_of_sync,omitempty"`
+}
+
 // AccountRefMigrator is implemented by SQL backends that support per-account
 // ref migration, rollback, legacy account inventory, and scoped verification.
 type AccountRefMigrator interface {
 	CurrentDatabaseName(ctx context.Context) (string, error)
 	ListLegacyAccounts(ctx context.Context) ([]LegacyAccountSummary, error)
+	AuditProjectorCheckpoints(ctx context.Context, requiredProjectors []string) (*ProjectorCheckpointAudit, error)
 	MigrateAccountRef(ctx context.Context, account string, opts MigrateAccountRefOptions) (*AccountRefMigrationResult, error)
 	RollbackAccountRef(ctx context.Context, account string, dryRun bool) (*AccountRefMigrationResult, error)
 	RecordAccountRefMigrationVerification(ctx context.Context, migrationID string, verified bool, errMsg string) error

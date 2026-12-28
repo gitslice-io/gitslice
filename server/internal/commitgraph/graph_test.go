@@ -1025,3 +1025,88 @@ func TestHydratorMultiRefAndMaxHydratedCommitsCap(t *testing.T) {
 		t.Fatalf("fallback IsAncestor(g0, g2) = (%v, %v), want (true, nil)", anc, err)
 	}
 }
+
+type optionalInterfaceFakeRepo struct {
+	*refListingFakeRepo
+	ensureRefCalls   []string
+	entityChangesRef string
+	entityPathsRef   string
+}
+
+func (r *optionalInterfaceFakeRepo) EnsureDirectoriesOnRef(_ context.Context, targetRef, _ string, dirPaths []string, _ string) ([]string, error) {
+	r.ensureRefCalls = append(r.ensureRefCalls, targetRef)
+	return dirPaths, nil
+}
+
+func (r *optionalInterfaceFakeRepo) FileChangesForEntities(_ context.Context, refName string, _ []string, _ []storage.HistoryEntityRef) ([]storage.FileChange, error) {
+	r.entityChangesRef = refName
+	return []storage.FileChange{{Path: "/acme/a.txt", ChangeKind: "modified"}}, nil
+}
+
+func (r *optionalInterfaceFakeRepo) EntityPathsForEntities(_ context.Context, refName string, _ []storage.HistoryEntityRef) ([]string, error) {
+	r.entityPathsRef = refName
+	return []string{"/acme/a.txt", "/acme/old.txt"}, nil
+}
+
+func TestWrapRepositoryForwardsOptionalInterfaces(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	base := newFakeRepoStore()
+	base.addCommit("g0", nil, now)
+	base.setRef(storage.DefaultTargetRef, "g0")
+	base.addCommit("a0", nil, now)
+	base.setRef("refs/accounts/alice/main", "a0")
+
+	inner := &optionalInterfaceFakeRepo{refListingFakeRepo: &refListingFakeRepo{fakeRepoStore: base}}
+	wrapped := WrapRepository(inner, New())
+
+	// ListRefs forwards through storage.RefLister so projector.Runner & blame.Warmer see per-account refs.
+	lister, ok := any(wrapped).(storage.RefLister)
+	if !ok {
+		t.Fatal("wrapped Repository must implement storage.RefLister")
+	}
+	refs, err := lister.ListRefs(ctx)
+	if err != nil {
+		t.Fatalf("ListRefs: %v", err)
+	}
+	if len(refs) != 2 || refs[0].GetName() != "refs/accounts/alice/main" || refs[1].GetName() != storage.DefaultTargetRef {
+		t.Fatalf("ListRefs = %+v, want [refs/accounts/alice/main, refs/global/main]", refs)
+	}
+
+	// EnsureDirectoriesOnRef forwards through storage.RefDirectoryEnsurer.
+	ensurer, ok := any(wrapped).(storage.RefDirectoryEnsurer)
+	if !ok {
+		t.Fatal("wrapped Repository must implement storage.RefDirectoryEnsurer")
+	}
+	if _, err := ensurer.EnsureDirectoriesOnRef(ctx, "refs/accounts/alice/main", "u1", []string{"/alice/app"}, "mkdir"); err != nil {
+		t.Fatalf("EnsureDirectoriesOnRef: %v", err)
+	}
+	if len(inner.ensureRefCalls) != 1 || inner.ensureRefCalls[0] != "refs/accounts/alice/main" {
+		t.Fatalf("ensureRefCalls = %v, want [refs/accounts/alice/main]", inner.ensureRefCalls)
+	}
+
+	// EntityFileChangeReader forwards FileChangesForEntities & EntityPathsForEntities.
+	reader, ok := any(wrapped).(storage.EntityFileChangeReader)
+	if !ok {
+		t.Fatal("wrapped Repository must implement storage.EntityFileChangeReader")
+	}
+	changes, err := reader.FileChangesForEntities(ctx, "refs/accounts/alice/main", []string{"a0"}, []storage.HistoryEntityRef{{EntityID: "e1"}})
+	if err != nil || len(changes) != 1 || inner.entityChangesRef != "refs/accounts/alice/main" {
+		t.Fatalf("FileChangesForEntities = (%+v, %v) ref=%q", changes, err, inner.entityChangesRef)
+	}
+	entPaths, err := reader.EntityPathsForEntities(ctx, "refs/accounts/alice/main", []storage.HistoryEntityRef{{EntityID: "e1"}})
+	if err != nil || len(entPaths) != 2 || inner.entityPathsRef != "refs/accounts/alice/main" {
+		t.Fatalf("EntityPathsForEntities = (%v, %v) ref=%q", entPaths, err, inner.entityPathsRef)
+	}
+
+	// Fallback when underlying RepositoryStore does NOT implement storage.RefLister.
+	plainWrapped := WrapRepository(base, New())
+	fallbackRefs, err := plainWrapped.ListRefs(ctx)
+	if err != nil {
+		t.Fatalf("fallback ListRefs: %v", err)
+	}
+	if len(fallbackRefs) != 1 || fallbackRefs[0].GetName() != storage.DefaultTargetRef {
+		t.Fatalf("fallback ListRefs = %+v, want [refs/global/main]", fallbackRefs)
+	}
+}

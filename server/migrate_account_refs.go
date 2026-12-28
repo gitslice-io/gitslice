@@ -60,11 +60,12 @@ type AccountRefMigrationItem struct {
 // AccountRefMigrationReport is the structured summary printed by
 // MigrateAccountRefs and RollbackAccountRef.
 type AccountRefMigrationReport struct {
-	Mode           string                         `json:"mode"`
-	Apply          bool                           `json:"apply"`
-	Verify         bool                           `json:"verify"`
-	LegacyAccounts []storage.LegacyAccountSummary `json:"legacy_accounts,omitempty"`
-	Items          []AccountRefMigrationItem      `json:"items"`
+	Mode                 string                            `json:"mode"`
+	Apply                bool                              `json:"apply"`
+	Verify               bool                              `json:"verify"`
+	LegacyAccounts       []storage.LegacyAccountSummary    `json:"legacy_accounts,omitempty"`
+	ProjectorCheckpoints *storage.ProjectorCheckpointAudit `json:"projector_checkpoints,omitempty"`
+	Items                []AccountRefMigrationItem         `json:"items"`
 }
 
 // RunAccountRefMigrationCommand executes -migrate-account-refs or
@@ -130,6 +131,16 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 			return nil, fmt.Errorf("list legacy accounts: %w", err)
 		}
 		report.LegacyAccounts = legacy
+		if !opts.Apply {
+			cpAudit, cpErr := pgDB.AuditProjectorCheckpoints(ctx, []string{
+				service.SliceManifestProjectorName,
+				automations.TriggerProjectorName,
+			})
+			if cpErr != nil {
+				return nil, fmt.Errorf("audit projector checkpoints: %w", cpErr)
+			}
+			report.ProjectorCheckpoints = cpAudit
+		}
 		for _, acct := range legacy {
 			if excludeSet[acct.Slug] {
 				continue

@@ -163,6 +163,128 @@ func (d *DB) ListLegacyAccounts(ctx context.Context) ([]LegacyAccountSummary, er
 	return out, nil
 }
 
+// AuditProjectorCheckpoints checks whether every account's authoritative target
+// ref has synchronized, error-free checkpoints for every required projector.
+func (d *DB) AuditProjectorCheckpoints(ctx context.Context, requiredProjectors []string) (*storage.ProjectorCheckpointAudit, error) {
+	audit := &storage.ProjectorCheckpointAudit{
+		RequiredProjectors: append([]string(nil), requiredProjectors...),
+	}
+	if len(requiredProjectors) == 0 {
+		return audit, nil
+	}
+
+	type acctRef struct {
+		slug      string
+		targetRef string
+		refHead   string
+	}
+	rows, err := d.db.QueryContext(ctx, `
+		select a.slug, a.default_target_ref, coalesce(r.commit_id, '')
+		from accounts a
+		left join refs r on r.name = a.default_target_ref
+		order by a.slug asc
+	`)
+	if err != nil {
+		return nil, err
+	}
+	var accounts []acctRef
+	for rows.Next() {
+		var ar acctRef
+		if err := rows.Scan(&ar.slug, &ar.targetRef, &ar.refHead); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		ar.targetRef = normalizeTargetRef(ar.targetRef)
+		accounts = append(accounts, ar)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	type cpKey struct {
+		projector string
+		ref       string
+	}
+	type cpVal struct {
+		lastCommit string
+		lastError  string
+	}
+	cpMap := map[cpKey]cpVal{}
+	cpRows, err := d.db.QueryContext(ctx, `
+		select projector_name, ref, coalesce(last_commit_id, ''), coalesce(last_error, '')
+		from projector_checkpoints
+	`)
+	if err != nil {
+		return nil, err
+	}
+	for cpRows.Next() {
+		var name, ref, lastCommit, lastErr string
+		if err := cpRows.Scan(&name, &ref, &lastCommit, &lastErr); err != nil {
+			_ = cpRows.Close()
+			return nil, err
+		}
+		cpMap[cpKey{projector: name, ref: normalizeTargetRef(ref)}] = cpVal{
+			lastCommit: strings.TrimSpace(lastCommit),
+			lastError:  strings.TrimSpace(lastErr),
+		}
+	}
+	if err := cpRows.Err(); err != nil {
+		_ = cpRows.Close()
+		return nil, err
+	}
+	if err := cpRows.Close(); err != nil {
+		return nil, err
+	}
+
+	audit.TotalAccounts = len(accounts)
+	for _, ar := range accounts {
+		allSynced := true
+		for _, projName := range requiredProjectors {
+			cp, ok := cpMap[cpKey{projector: projName, ref: ar.targetRef}]
+			switch {
+			case !ok:
+				allSynced = false
+				audit.OutOfSync = append(audit.OutOfSync, storage.ProjectorCheckpointDrift{
+					Account:       ar.slug,
+					TargetRef:     ar.targetRef,
+					RefHead:       ar.refHead,
+					ProjectorName: projName,
+					Status:        "missing",
+				})
+			case cp.lastError != "":
+				allSynced = false
+				audit.OutOfSync = append(audit.OutOfSync, storage.ProjectorCheckpointDrift{
+					Account:          ar.slug,
+					TargetRef:        ar.targetRef,
+					RefHead:          ar.refHead,
+					ProjectorName:    projName,
+					CheckpointCommit: cp.lastCommit,
+					LastError:        cp.lastError,
+					Status:           "error",
+				})
+			case ar.refHead != "" && cp.lastCommit != ar.refHead:
+				allSynced = false
+				audit.OutOfSync = append(audit.OutOfSync, storage.ProjectorCheckpointDrift{
+					Account:          ar.slug,
+					TargetRef:        ar.targetRef,
+					RefHead:          ar.refHead,
+					ProjectorName:    projName,
+					CheckpointCommit: cp.lastCommit,
+					Status:           "lagging",
+				})
+			}
+		}
+		if allSynced {
+			audit.SyncedAccounts++
+		}
+	}
+	return audit, nil
+}
+
 // MigrateAccountRef atomically migrates a legacy account from refs/global/main
 // to refs/accounts/<slug>/main with parent-linked history continuity, bulk-copied
 // account-scoped derived indexes, an immutable pre-fork entity baseline,

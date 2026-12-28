@@ -596,6 +596,14 @@ type Repository struct {
 	syncMu sync.Mutex
 }
 
+var (
+	_ storage.RepositoryStore        = (*Repository)(nil)
+	_ storage.RefLister              = (*Repository)(nil)
+	_ storage.RefDirectoryEnsurer    = (*Repository)(nil)
+	_ storage.RefEditCommitter       = (*Repository)(nil)
+	_ storage.EntityFileChangeReader = (*Repository)(nil)
+)
+
 // WrapRepository returns a RepositoryStore backed by repo and accelerated by dag.
 // If dag is nil, a fresh empty IdDag is created.
 func WrapRepository(repo storage.RepositoryStore, dag *IdDag) *Repository {
@@ -615,6 +623,63 @@ func (r *Repository) CommitGraph() *IdDag {
 		return nil
 	}
 	return r.dag
+}
+
+// ListRefs forwards storage.RefLister so background workers holding a
+// commitgraph-wrapped repository (projector.Runner, blame.Warmer) discover all
+// per-account refs instead of falling back to refs/global/main alone.
+func (r *Repository) ListRefs(ctx context.Context) ([]*corev1.Ref, error) {
+	if r == nil || r.RepositoryStore == nil {
+		return nil, nil
+	}
+	if lister, ok := r.RepositoryStore.(storage.RefLister); ok {
+		return lister.ListRefs(ctx)
+	}
+	ref, err := r.RepositoryStore.GetRef(ctx, storage.DefaultTargetRef)
+	if errors.Is(err, storage.ErrNotFound) || ref == nil {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []*corev1.Ref{ref}, nil
+}
+
+// EnsureDirectoriesOnRef forwards storage.RefDirectoryEnsurer so slice creation
+// and manifest projection holding a commitgraph-wrapped repository materialize
+// directories on the account's authoritative target ref.
+func (r *Repository) EnsureDirectoriesOnRef(ctx context.Context, targetRef, subjectID string, dirPaths []string, message string) ([]string, error) {
+	if r == nil || r.RepositoryStore == nil {
+		return nil, storage.ErrNotFound
+	}
+	if ensurer, ok := r.RepositoryStore.(storage.RefDirectoryEnsurer); ok {
+		return ensurer.EnsureDirectoriesOnRef(ctx, targetRef, subjectID, dirPaths, message)
+	}
+	return r.RepositoryStore.EnsureDirectories(ctx, subjectID, dirPaths, message)
+}
+
+// FileChangesForEntities forwards storage.EntityFileChangeReader so blame walks
+// holding a commitgraph-wrapped repository use entity-scoped history queries.
+func (r *Repository) FileChangesForEntities(ctx context.Context, refName string, commitIDs []string, entities []storage.HistoryEntityRef) ([]storage.FileChange, error) {
+	if r == nil || r.RepositoryStore == nil {
+		return nil, storage.ErrNotFound
+	}
+	if reader, ok := r.RepositoryStore.(storage.EntityFileChangeReader); ok {
+		return reader.FileChangesForEntities(ctx, refName, commitIDs, entities)
+	}
+	return r.RepositoryStore.FileChanges(ctx, refName, commitIDs)
+}
+
+// EntityPathsForEntities forwards storage.EntityFileChangeReader for rename-aware
+// blame snapshot lookups.
+func (r *Repository) EntityPathsForEntities(ctx context.Context, refName string, entities []storage.HistoryEntityRef) ([]string, error) {
+	if r == nil || r.RepositoryStore == nil {
+		return nil, nil
+	}
+	if reader, ok := r.RepositoryStore.(storage.EntityFileChangeReader); ok {
+		return reader.EntityPathsForEntities(ctx, refName, entities)
+	}
+	return nil, nil
 }
 
 // CommitEditsOnRef forwards the optional direct-commit interface implemented

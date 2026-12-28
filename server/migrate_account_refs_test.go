@@ -13,7 +13,10 @@ import (
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/internal/commitgraph"
+	"gitslice.io/gitslice/server/internal/projector"
 	"gitslice.io/gitslice/server/storage"
+	"gitslice.io/gitslice/server/storage/memory"
 )
 
 func TestCompareProjectedGitHeads(t *testing.T) {
@@ -43,6 +46,58 @@ func TestTreeVerifiedSlicesFromHeads(t *testing.T) {
 	}
 	if empty := treeVerifiedSlicesFromHeads(map[string]string{"api": "11112222"}); len(empty) != 0 {
 		t.Fatalf("expected empty map for git-only heads, got %+v", empty)
+	}
+}
+
+type stubFileProjector struct {
+	name string
+	refs map[string]string
+}
+
+func (p *stubFileProjector) Name() string          { return p.name }
+func (p *stubFileProjector) Version() int          { return 1 }
+func (p *stubFileProjector) MatchPath(string) bool { return false }
+func (p *stubFileProjector) Project(_ context.Context, req projector.ProjectRequest) error {
+	if p.refs == nil {
+		p.refs = map[string]string{}
+	}
+	p.refs[req.Ref] = req.CommitID
+	return nil
+}
+
+// TestProjectorRunnerWithCommitGraphDiscoversPerAccountRefs is a regression
+// test ensuring server.go's commitgraph.WrapRepository(db.Repository(), graph)
+// forwards ListRefs() so projector.Runner reconciles per-account refs as well
+// as refs/global/main.
+func TestProjectorRunnerWithCommitGraphDiscoversPerAccountRefs(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddAccount("alice", "acme")
+	if _, _, err := mem.Repository.EnsureAccountRef(ctx, "acme"); err != nil {
+		t.Fatalf("EnsureAccountRef(acme): %v", err)
+	}
+
+	wrapped := commitgraph.WrapRepository(mem.Repository, commitgraph.New())
+	proj := &stubFileProjector{name: "test_proj"}
+	runner := projector.NewRunner(projector.Config{
+		Repo:        wrapped,
+		Checkpoints: mem.Projectors,
+	})
+	runner.Register(proj)
+
+	stats, err := runner.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if stats.RefsScanned < 2 {
+		t.Fatalf("RefsScanned = %d, want >= 2 (refs/global/main and refs/accounts/acme/main)", stats.RefsScanned)
+	}
+	if _, ok := proj.refs["refs/accounts/acme/main"]; !ok {
+		t.Fatalf("projector missed refs/accounts/acme/main through commitgraph wrapper; projected=%+v", proj.refs)
+	}
+	cp, err := mem.Projectors.GetProjectorCheckpoint(ctx, "test_proj", "refs/accounts/acme/main")
+	if err != nil || cp == nil || cp.LastCommitID == "" {
+		t.Fatalf("missing synced checkpoint for refs/accounts/acme/main: cp=%+v err=%v", cp, err)
 	}
 }
 
@@ -285,6 +340,21 @@ func TestRunAccountRefMigrationCommandGitSHAContinuity(t *testing.T) {
 	}
 	if !item.VerificationPersisted || item.Result.VerificationStatus != "verified" {
 		t.Fatalf("expected persisted verification_status=verified, got %+v", item)
+	}
+
+	// Verify read-only inventory audits projector checkpoints across all accounts.
+	invReport, err := RunAccountRefMigrationCommand(ctx, rehearsalCfg, AccountRefMigrationCommandOptions{
+		All:              true,
+		Apply:            false,
+		Verify:           true,
+		ExpectedDatabase: expectedDBName,
+		JSON:             true,
+	}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("inventory audit failed: %v", err)
+	}
+	if invReport.ProjectorCheckpoints == nil || invReport.ProjectorCheckpoints.TotalAccounts == 0 {
+		t.Fatalf("expected non-empty ProjectorCheckpoints audit, got %+v", invReport.ProjectorCheckpoints)
 	}
 
 	// 4. Retry on already_migrated MUST compare against journaled PreMigrationGitHeads
