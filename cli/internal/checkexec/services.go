@@ -21,18 +21,30 @@ const (
 	agentContainerNamePrefix   = "gitslice-agent-"
 	managedLabelKey            = "gitslice.managed"
 	ownerPIDLabelKey           = "gitslice.owner_pid"
-	defaultServiceReadyTimeout = 60 * time.Second
+	defaultServiceReadyTimeout = 90 * time.Second
 	defaultServiceMemory       = "1g"
 	defaultServiceCPUs         = "1"
 	serviceReadyPoll           = 500 * time.Millisecond
+	serviceReadyPollMax        = 2 * time.Second
 	serviceLogTailLines        = "40"
 )
 
 var (
 	pidAliveFunc             = isHostPIDAlive
 	currentPIDFn             = os.Getpid
-	serviceReadyProbeTimeout = 10 * time.Second
+	serviceReadyProbeTimeout = 15 * time.Second
 )
+
+func nextServiceReadyPollDelay(current time.Duration) time.Duration {
+	if current <= 0 {
+		return serviceReadyPoll
+	}
+	next := current * 2
+	if next > serviceReadyPollMax {
+		return serviceReadyPollMax
+	}
+	return next
+}
 
 func managedContainerLabelArgs() []string {
 	return []string{
@@ -260,6 +272,7 @@ func (s *runServices) start(ctx context.Context, service checks.ServiceSpec) (*R
 		timeout = defaultServiceReadyTimeout
 	}
 	deadline := time.Now().Add(timeout)
+	pollDelay := serviceReadyPoll
 	var lastProbeErr error
 	var lastProbeOut string
 	for {
@@ -309,7 +322,8 @@ func (s *runServices) start(ctx context.Context, service checks.ServiceSpec) (*R
 		if time.Now().After(deadline) {
 			return s.failed(service, fmt.Sprintf("was not ready after %s", timeout), name, lastProbeErr, lastProbeOut), nil
 		}
-		wait := serviceReadyPoll
+		wait := pollDelay
+		pollDelay = nextServiceReadyPollDelay(pollDelay)
 		if rem := time.Until(deadline); rem < wait {
 			wait = rem
 		}

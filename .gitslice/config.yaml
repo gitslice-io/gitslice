@@ -111,19 +111,16 @@ services:
     env:
       POSTGRES_HOST_AUTH_METHOD: trust
     ready: "pg_isready -U postgres -h 127.0.0.1"
-    ready_timeout: "90s"
   mysql:
     image: mysql:8.0
     env:
       MYSQL_ROOT_PASSWORD: gitslice
       MYSQL_DATABASE: gitslice_test
     ready: "mysqladmin ping -h 127.0.0.1 -P 3306 -uroot -pgitslice --silent"
-    ready_timeout: "90s"
     memory: "2g"
   tidb:
     image: pingcap/tidb:v8.5.1
     ready: "curl -sf http://127.0.0.1:10080/status"
-    ready_timeout: "90s"
     memory: "2g"
 
 automations:

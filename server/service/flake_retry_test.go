@@ -82,6 +82,15 @@ func TestClassifyCheckFailureTransientVsDeterministic(t *testing.T) {
 			wantCat:   FlakeCategoryContainerStartup,
 		},
 		{
+			name:      "podman_lock_contention_on_service_start",
+			status:    "errored",
+			exitCode:  -1,
+			summary:   "service redis did not start",
+			logTail:   "Error: acquiring lock for container: timeout waiting for lock",
+			wantFlake: true,
+			wantCat:   FlakeCategoryContainerStartup,
+		},
+		{
 			name:      "image_pull_rate_limit_in_logs",
 			status:    "errored",
 			exitCode:  -1,

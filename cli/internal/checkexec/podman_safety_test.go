@@ -288,6 +288,25 @@ esac
 	}
 }
 
+func TestDefaultServiceReadyTimeoutAndPollBackoff(t *testing.T) {
+	if defaultServiceReadyTimeout != 90*time.Second {
+		t.Fatalf("defaultServiceReadyTimeout = %s, want 90s", defaultServiceReadyTimeout)
+	}
+	d := serviceReadyPoll
+	if d != 500*time.Millisecond {
+		t.Fatalf("initial poll delay = %s, want 500ms", d)
+	}
+	if d = nextServiceReadyPollDelay(d); d != time.Second {
+		t.Fatalf("second poll delay = %s, want 1s", d)
+	}
+	if d = nextServiceReadyPollDelay(d); d != 2*time.Second {
+		t.Fatalf("third poll delay = %s, want 2s", d)
+	}
+	if d = nextServiceReadyPollDelay(d); d != 2*time.Second {
+		t.Fatalf("capped poll delay = %s, want 2s", d)
+	}
+}
+
 func TestBuilderCacheUsedBytesDoesNotHangWhenDescendantHoldsPipesOpen(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell fake runtime test requires unix")

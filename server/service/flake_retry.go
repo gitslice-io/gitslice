@@ -258,6 +258,8 @@ var (
 		{needle: "sandbox creation failed", reason: "runner sandbox creation failure"},
 		{needle: "failed to create sandbox", reason: "runner sandbox creation failure"},
 		{needle: "containerd: ", reason: "containerd runtime error"},
+		{needle: "database is locked", reason: "container runtime database lock contention"},
+		{needle: "timeout waiting for lock", reason: "container runtime lock contention"},
 	}
 
 	externalCITimeoutPatterns = []struct {
