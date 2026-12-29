@@ -290,6 +290,15 @@ func (s *WorkflowRunService) buildStartRunResponse(ctx context.Context, run stor
 		TimeoutMs:      wf.TimeoutMS,
 		PinnedCommitId: run.PinnedCommitID,
 	}
+	if s.Engine != nil {
+		if base := s.Engine.CallbackBaseURL(); base != "" {
+			nonce, _ := objectid.RandomID("cbn")
+			rawToken, tokenHash := workflows.MintCallbackTokenHash(s.Engine.TokenKey(), run.ID, run.ExecutionEpoch, nonce)
+			if err := s.Workflows.SetRunCallbackTokenHash(ctx, run.ID, run.ExecutionEpoch, tokenHash); err == nil {
+				resp.CallbackUrl = base + "/cb/" + run.ID + "/" + rawToken
+			}
+		}
+	}
 	if run.Deadline != nil {
 		resp.DeadlineUnixMs = run.Deadline.UTC().UnixMilli()
 	}
