@@ -10,7 +10,7 @@ import (
 	"gitslice.io/gitslice/contracts/owners"
 	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/server/internal/automations"
+	"gitslice.io/gitslice/contracts/workflowspec"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -262,7 +262,7 @@ type harnessGroupKey struct {
 }
 
 func (s *ChangesetService) collectOwnersGovernanceAtTree(ctx context.Context, rootTree string, allPaths []string) (*collectedOwnersGovernance, error) {
-	reader := newGitsliceTreeReader(s.Repository, s.ObjectStore, maxAutomationFileBytes, "", automations.ErrNotFound)
+	reader := newGitsliceTreeReader(s.Repository, s.ObjectStore, maxWorkflowFileBytes, "", workflowspec.ErrNotFound)
 	resolver := owners.NewResolver(reader.ReadConfig)
 
 	out := &collectedOwnersGovernance{
@@ -699,7 +699,7 @@ func (s *ChangesetService) validateOwnersConfigEdits(ctx context.Context, baseTr
 			}
 			var err error
 			data, err = files.ReadFile(ctx, baseTreeID, edit.GetOldPath())
-			if errors.Is(err, automations.ErrNotFound) {
+			if errors.Is(err, workflowspec.ErrNotFound) {
 				continue
 			}
 			if err != nil {
@@ -714,7 +714,7 @@ func (s *ChangesetService) validateOwnersConfigEdits(ctx context.Context, baseTr
 			if err != nil {
 				return grpcError(err)
 			}
-			data, err = io.ReadAll(io.LimitReader(rc, maxAutomationFileBytes))
+			data, err = io.ReadAll(io.LimitReader(rc, maxWorkflowFileBytes))
 			_ = rc.Close()
 			if err != nil {
 				return grpcError(err)

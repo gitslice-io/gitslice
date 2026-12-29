@@ -50,7 +50,7 @@ func TestAuditAttributionAcrossMutationsAndControllerDelegation(t *testing.T) {
 	}
 	agentID := agentResp.GetAgentSubjectId()
 
-	daemon, err := mem.Agents.RegisterDaemon(context.Background(), storage.AgentDaemonInput{
+	daemon, err := mem.Runners.RegisterRunner(context.Background(), storage.RunnerInput{
 		SubjectID: nicID,
 		Account:   "nico",
 		Name:      "raw-daemon",
@@ -60,7 +60,7 @@ func TestAuditAttributionAcrossMutationsAndControllerDelegation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Agents.RenameDaemon(context.Background(), daemon.GetId(), "my-ci"); err != nil {
+	if _, err := mem.Runners.RenameRunner(context.Background(), daemon.GetId(), "my-ci"); err != nil {
 		t.Fatal(err)
 	}
 	const convID = "conv_audit_1"

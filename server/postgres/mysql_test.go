@@ -351,7 +351,8 @@ func TestMySQLStorageConformance(t *testing.T) {
 			Derived:     backend.Changesets(),
 			Repository:  backend.Repository(),
 			Slices:      backend.Slices(),
-			Checks:      backend.Checks(),
+			Runners:     backend.Runners(),
+			Workflows:   backend.Workflows(),
 			Coordinator: backend.Coordinator(),
 			NewLimiter:  backend.NewRateLimiter,
 			Objects:     objectStore,
@@ -379,8 +380,8 @@ func TestMySQLStoresExtended(t *testing.T) {
 	seedMySQLDevFixture(t, ctx, store)
 	b := store.Backend()
 
-	t.Run("AgentStore", func(t *testing.T) {
-		d1, err := b.Agents().RegisterDaemon(ctx, storage.AgentDaemonInput{
+	t.Run("RunnerStore", func(t *testing.T) {
+		r1, err := b.Runners().RegisterRunner(ctx, storage.RunnerInput{
 			SubjectID: "user_alice",
 			Account:   "acme",
 			Name:      "runner-1",
@@ -388,9 +389,9 @@ func TestMySQLStoresExtended(t *testing.T) {
 			Version:   "1.0.0",
 		})
 		if err != nil {
-			t.Fatalf("RegisterDaemon 1: %v", err)
+			t.Fatalf("RegisterRunner 1: %v", err)
 		}
-		d2, err := b.Agents().RegisterDaemon(ctx, storage.AgentDaemonInput{
+		r2, err := b.Runners().RegisterRunner(ctx, storage.RunnerInput{
 			SubjectID: "user_alice",
 			Account:   "acme",
 			Name:      "runner-2",
@@ -398,104 +399,140 @@ func TestMySQLStoresExtended(t *testing.T) {
 			Version:   "1.0.0",
 		})
 		if err != nil {
-			t.Fatalf("RegisterDaemon 2: %v", err)
+			t.Fatalf("RegisterRunner 2: %v", err)
 		}
-		renamed, err := b.Agents().RenameDaemon(ctx, d1.Id, "Primary Runner")
+		renamed, err := b.Runners().RenameRunner(ctx, r1.Id, "Primary Runner")
 		if err != nil || renamed.DisplayName != "Primary Runner" {
-			t.Fatalf("RenameDaemon: %v, %+v", err, renamed)
+			t.Fatalf("RenameRunner: %v, %+v", err, renamed)
 		}
-		if _, err := b.Agents().RenameDaemon(ctx, d2.Id, "primary runner"); !errors.Is(err, storage.ErrConflict) {
+		if _, err := b.Runners().RenameRunner(ctx, r2.Id, "primary runner"); !errors.Is(err, storage.ErrConflict) {
 			t.Fatalf("expected ErrConflict on duplicate display name, got %v", err)
 		}
-		if err := b.Agents().ExposeDaemon(ctx, d1.Id, "slice_acme_payment", "user_alice"); err != nil {
-			t.Fatalf("ExposeDaemon: %v", err)
+		if err := b.Runners().ExposeRunner(ctx, r1.Id, "slice_acme_payment", "user_alice"); err != nil {
+			t.Fatalf("ExposeRunner: %v", err)
 		}
-		if err := b.Agents().ExposeDaemon(ctx, d1.Id, "slice_acme_payment", "user_alice"); err != nil {
-			t.Fatalf("ExposeDaemon idempotent: %v", err)
+		if err := b.Runners().ExposeRunner(ctx, r1.Id, "slice_acme_payment", "user_alice"); err != nil {
+			t.Fatalf("ExposeRunner idempotent: %v", err)
 		}
-		exposures, err := b.Agents().ListDaemonExposures(ctx, []string{d1.Id, d2.Id})
-		if err != nil || len(exposures[d1.Id]) != 1 {
-			t.Fatalf("ListDaemonExposures: err=%v exposures=%v", err, exposures)
+		exposures, err := b.Runners().ListRunnerExposures(ctx, []string{r1.Id, r2.Id})
+		if err != nil || len(exposures[r1.Id]) != 1 {
+			t.Fatalf("ListRunnerExposures: err=%v exposures=%v", err, exposures)
 		}
-		byIDs, err := b.Agents().GetDaemonsByIDs(ctx, []string{d1.Id, d2.Id})
+		byIDs, err := b.Runners().GetRunnersByIDs(ctx, []string{r1.Id, r2.Id})
 		if err != nil || len(byIDs) != 2 {
-			t.Fatalf("GetDaemonsByIDs: err=%v len=%d", err, len(byIDs))
+			t.Fatalf("GetRunnersByIDs: err=%v len=%d", err, len(byIDs))
 		}
-		forAcct, err := b.Agents().ListDaemonsForAccounts(ctx, []string{"acme"})
+		forAcct, err := b.Runners().ListRunnersForAccounts(ctx, []string{"acme"})
 		if err != nil || len(forAcct) != 2 {
-			t.Fatalf("ListDaemonsForAccounts: err=%v len=%d", err, len(forAcct))
+			t.Fatalf("ListRunnersForAccounts: err=%v len=%d", err, len(forAcct))
 		}
 	})
 
-	t.Run("AutomationStore", func(t *testing.T) {
-		runs, err := b.Automations().CreateAutomationRuns(ctx, []storage.AutomationRun{{
-			Account:      "acme",
-			AutomationID: "ci-lint",
-			Folder:       "/acme/payment",
-			Action:       "http",
-			EventID:      "evt_auto_1",
-			EventKind:    "changeset.submitted",
-			TriggeredBy:  "user_alice",
-			Spec:         []byte(`{"url":"https://example.com"}`),
-			Payload:      []byte(`{"k":"v"}`),
-		}})
-		if err != nil || len(runs) != 1 {
-			t.Fatalf("CreateAutomationRuns: err=%v runs=%+v", err, runs)
+	t.Run("WorkflowV2Store", func(t *testing.T) {
+		if err := b.Workflows().PutRevision(ctx, storage.WorkflowRevisionRecord{
+			RevisionDigest:   "sha256:mysql_ext_rev",
+			AccountID:        "acme",
+			WorkflowID:       "payment/ci-lint",
+			CompiledSpecJSON: `{"id":"payment/ci-lint"}`,
+			AuthorityDigest:  "sha256:mysql_ext_auth",
+		}); err != nil {
+			t.Fatalf("PutRevision: %v", err)
 		}
-		due, err := b.Automations().ClaimDueAutomationRuns(ctx, 10, time.Minute)
-		if err != nil || len(due) != 1 || due[0].ID != runs[0].ID {
-			t.Fatalf("ClaimDueAutomationRuns: err=%v due=%+v", err, due)
+		evID, _, err := b.Workflows().IngestDeduplicatedEvent(ctx, storage.WorkflowEventRecord{
+			ID: "evt_mysql_ext_1", AccountID: "acme", Kind: "changeset.submitted", RootEventID: "evt_mysql_ext_1", TrustLevel: "trusted",
+		}, "", "", "", 0)
+		if err != nil {
+			t.Fatalf("IngestDeduplicatedEvent: %v", err)
 		}
-		claimed, err := b.Automations().ClaimAutomationRun(ctx, runs[0].ID, time.Minute)
-		if err != nil || claimed.Status != storage.AutomationRunRunning || claimed.Attempt != 1 {
-			t.Fatalf("ClaimAutomationRun: err=%v run=%+v", err, claimed)
+		inv, _, err := b.Workflows().CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+			ID:             "inv_mysql_ext_1",
+			AccountID:      "acme",
+			WorkflowID:     "payment/ci-lint",
+			EventID:        evID,
+			RevisionDigest: "sha256:mysql_ext_rev",
+			InvocationKey:  "mysql-ext-1",
+			TrustLevel:     "trusted",
+			MaxAttempts:    2,
+		})
+		if err != nil || inv.ID != "inv_mysql_ext_1" {
+			t.Fatalf("CreateOrGetInvocation: err=%v inv=%+v", err, inv)
 		}
-		if err := b.Automations().SetAutomationRunOutput(ctx, runs[0].ID, "artifact_url", "https://example.com/a"); err != nil {
-			t.Fatalf("SetAutomationRunOutput: %v", err)
+		run := storage.WorkflowRunRecord{
+			ID:              "wrun_mysql_ext_1",
+			InvocationID:    inv.ID,
+			AccountID:       "acme",
+			WorkflowID:      "payment/ci-lint",
+			Folder:          "/acme/payment",
+			Action:          "http",
+			EventID:         "evt_wf_1",
+			EventKind:       "changeset.submitted",
+			TriggeredBy:     "user_alice",
+			ExecutionTarget: "hosted",
+			TrustClass:      "hosted",
 		}
-		seq1, err := b.Automations().AppendAutomationRunLog(ctx, runs[0].ID, "stdout", "line 1\n")
+		if err := b.Workflows().CreateRootRun(ctx, run); err != nil {
+			t.Fatalf("CreateRootRun: %v", err)
+		}
+		started, lease, err := b.Workflows().StartHostedRun(ctx, run.ID, "lease_mysql_ext_1", 0, time.Minute)
+		if err != nil || started.Phase != "running" || lease.ExecutionEpoch != 1 {
+			t.Fatalf("StartHostedRun: err=%v run=%+v lease=%+v", err, started, lease)
+		}
+		if err := b.Workflows().SetRunOutput(ctx, run.ID, lease.ExecutionEpoch, "artifact_url", "https://example.com/a"); err != nil {
+			t.Fatalf("SetRunOutput: %v", err)
+		}
+		_, seq1, err := b.Workflows().AppendRunLog(ctx, run.ID, lease.ExecutionEpoch, 0, "stdout", "line 1\n")
 		if err != nil || seq1 != 1 {
-			t.Fatalf("AppendAutomationRunLog 1: err=%v seq=%d", err, seq1)
+			t.Fatalf("AppendRunLog 1: err=%v seq=%d", err, seq1)
 		}
-		seq2, err := b.Automations().AppendAutomationRunLog(ctx, runs[0].ID, "stderr", "line 2\n")
+		_, seq2, err := b.Workflows().AppendRunLog(ctx, run.ID, lease.ExecutionEpoch, 0, "stderr", "line 2\n")
 		if err != nil || seq2 != 2 {
-			t.Fatalf("AppendAutomationRunLog 2: err=%v seq=%d", err, seq2)
+			t.Fatalf("AppendRunLog 2: err=%v seq=%d", err, seq2)
 		}
-		logs, err := b.Automations().ListAutomationRunLogs(ctx, runs[0].ID, 0, 10)
+		logs, _, _, _, err := b.Workflows().ListRunLogs(ctx, run.ID, 0, 10)
 		if err != nil || len(logs) != 2 {
-			t.Fatalf("ListAutomationRunLogs: err=%v len=%d", err, len(logs))
+			t.Fatalf("ListRunLogs: err=%v len=%d", err, len(logs))
 		}
-		art, err := b.Automations().PutAutomationArtifact(ctx, storage.AutomationArtifact{
-			Account:   "acme",
-			RunID:     runs[0].ID,
-			RootRunID: runs[0].ID,
+		if err := b.Workflows().StageArtifact(ctx, storage.WorkflowArtifactRecord{
+			ID:        "art_mysql_ext_1",
+			AccountID: "acme",
+			RunID:     run.ID,
+			RootRunID: run.ID,
+			Attempt:   1,
 			Folder:    "/acme/payment",
 			Name:      "report.txt",
 			SHA256:    strings.Repeat("a", 64),
 			SizeBytes: 123,
-		})
-		if err != nil || art.Name != "report.txt" {
-			t.Fatalf("PutAutomationArtifact: err=%v art=%+v", err, art)
+			State:     "staged",
+			ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+		}, lease.ExecutionEpoch); err != nil {
+			t.Fatalf("StageArtifact: %v", err)
 		}
-		if err := b.Automations().PutAutomationCache(ctx, storage.AutomationCache{
-			Account:   "acme",
-			Folder:    "/acme/payment",
-			Key:       "go-mod-v1-abc",
-			SHA256:    strings.Repeat("b", 64),
-			SizeBytes: 456,
+		if err := b.Workflows().UpsertWorkflowCache(ctx, storage.WorkflowCacheRecord{
+			AccountID:   "acme",
+			Folder:      "/acme/payment",
+			CacheKey:    "go-mod-v1-abc",
+			RuntimeArch: "linux/amd64",
+			SHA256:      strings.Repeat("b", 64),
+			SizeBytes:   456,
+			ExpiresAt:   time.Now().UTC().Add(24 * time.Hour),
 		}); err != nil {
-			t.Fatalf("PutAutomationCache: %v", err)
+			t.Fatalf("UpsertWorkflowCache: %v", err)
 		}
-		cached, exact, err := b.Automations().LookupAutomationCache(ctx, "acme", "/acme/payment", "go-mod-v1-miss", []string{"go-mod-v1-"})
-		if err != nil || exact || cached.Key != "go-mod-v1-abc" {
-			t.Fatalf("LookupAutomationCache: err=%v exact=%v cached=%+v", err, exact, cached)
+		cached, err := b.Workflows().GetWorkflowCache(ctx, "acme", "/acme/payment", "go-mod-v1-abc", "linux/amd64")
+		if err != nil || cached.CacheKey != "go-mod-v1-abc" {
+			t.Fatalf("GetWorkflowCache: err=%v cached=%+v", err, cached)
 		}
-		updated, err := b.Automations().UpdateAutomationRun(ctx, runs[0].ID, []string{storage.AutomationRunRunning}, storage.AutomationRunUpdate{
-			Status:         storage.AutomationRunSucceeded,
-			ResponseStatus: 200,
-		})
-		if err != nil || updated.Status != storage.AutomationRunSucceeded || updated.Outputs["artifact_url"] != "https://example.com/a" {
-			t.Fatalf("UpdateAutomationRun: err=%v run=%+v", err, updated)
+		exit0 := 0
+		if _, err := b.Workflows().FinishRunAndPromoteStaged(ctx, run.ID, lease.ExecutionEpoch, "success", "none", &exit0); err != nil {
+			t.Fatalf("FinishRunAndPromoteStaged: %v", err)
+		}
+		arts, err := b.Workflows().ListRunArtifacts(ctx, run.ID, 1, true)
+		if err != nil || len(arts) != 1 || arts[0].Name != "report.txt" {
+			t.Fatalf("ListRunArtifacts(promoted): err=%v arts=%+v", err, arts)
+		}
+		outs, err := b.Workflows().ListRunOutputs(ctx, run.ID)
+		if err != nil || outs["artifact_url"] != "https://example.com/a" {
+			t.Fatalf("ListRunOutputs: err=%v outs=%+v", err, outs)
 		}
 	})
 

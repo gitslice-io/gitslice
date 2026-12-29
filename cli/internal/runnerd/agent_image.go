@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/cli/internal/checkexec"
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 const (
@@ -33,7 +33,7 @@ const (
 // action.agent.image.
 func ResolveAgentSandboxImage(ctx context.Context, rt checkexec.RuntimeInfo, harness, overrideImage string) (string, error) {
 	if override := strings.TrimSpace(overrideImage); override != "" {
-		if err := checks.ValidateImageRef(override); err != nil {
+		if err := workflowspec.ValidateImageRef(override); err != nil {
 			return "", fmt.Errorf("invalid agent container image: %w", err)
 		}
 		return override, nil
@@ -58,7 +58,7 @@ func ResolveAgentSandboxImage(ctx context.Context, rt checkexec.RuntimeInfo, har
 		tag,
 		agentSandboxImageLabelPrefix+h,
 		dockerfile,
-		checks.DefaultBuildTimeout,
+		workflowspec.DefaultBuildTimeout,
 	)
 	if err != nil {
 		return "", fmt.Errorf("build agent sandbox image %s: %w", tag, err)

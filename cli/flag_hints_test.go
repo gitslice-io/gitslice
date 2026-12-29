@@ -18,7 +18,7 @@ func TestRootHelpGroupsCommandsByWorkflow(t *testing.T) {
 		"Quick File Ops (Home Slice):",
 		"Workspaces & History:",
 		"Changesets & Stacking:",
-		"Accounts, Slices & Automations:",
+		"Accounts, Slices & Workflows:",
 		"Configuration & Diagnostics:",
 	} {
 		if !strings.Contains(out, groupTitle) {

@@ -325,8 +325,8 @@ func (s *pushUpgradeTestRunnerServer) Connect(stream corev1.RunnerService_Connec
 	}
 	if err := stream.Send(&corev1.ServerMessage{
 		Payload: &corev1.ServerMessage_Registered{
-			Registered: &corev1.DaemonRegistered{
-				DaemonId:         "agent_push_1",
+			Registered: &corev1.RunnerRegistered{
+				RunnerId:         "agent_push_1",
 				LatestCliVersion: s.initialCLI,
 			},
 		},

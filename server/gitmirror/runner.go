@@ -117,7 +117,7 @@ type Runner struct {
 	Mirrors       storage.GitMirrorStore
 	Slices        storage.SliceStore
 	Changesets    storage.ChangesetStore
-	Checks        storage.CheckStore
+	Workflows     storage.WorkflowV2Store
 	Events        storage.EventStore
 	Auth          storage.AuthStore
 	// Push pushes a slice to a target (mode = "push").

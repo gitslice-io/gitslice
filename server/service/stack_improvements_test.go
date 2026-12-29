@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/contracts/workflowspec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/storage"
@@ -92,48 +94,70 @@ func TestRestackReusesPassingChecksOnlyOnIdenticalResultTree(t *testing.T) {
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
 	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment"}, "private", 0)
-	putRootCheckFileForDispatchTest(t, mem, "unit", "echo unit")
+	baseCommit := commitSliceFile(t, ctx, handlers, mem, sliceRef, "/acme/payment/.gitslice/config.yaml", `version: 2
+checks:
+  unit:
+    required: true
+    base_sensitive: false
+    runs_on: pool
+    container:
+      image: alpine
+    run: echo unit
+  flaky-optional:
+    required: false
+    base_sensitive: false
+    runs_on: pool
+    container:
+      image: alpine
+    run: echo flaky
+`)
 
-	ref, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	stack, err := handlers.Stack.CreateStack(ctx, &corev1.CreateStackRequest{
 		AuthoringSlice: sliceRef,
 		TargetRef:      storage.DefaultTargetRef,
-		BaseCommitId:   ref.CommitId,
+		BaseCommitId:   baseCommit,
 		Title:          "check reuse stack",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, rootPS := createStackEntryWithPatchset(t, ctx, handlers, stack.Id, "", "", ref.CommitId, "root", "/acme/payment/a.go", "package payment\nconst A = 1\n")
-	child, childPS1 := createStackEntryWithPatchset(t, ctx, handlers, stack.Id, root.Id, rootPS.Id, ref.CommitId, "child", "/acme/payment/b.go", "package payment\nconst B = 1\n")
+	root, rootPS := createStackEntryWithPatchset(t, ctx, handlers, stack.Id, "", "", baseCommit, "root", "/acme/payment/a.go", "package payment\nconst A = 1\n")
+	child, childPS1 := createStackEntryWithPatchset(t, ctx, handlers, stack.Id, root.Id, rootPS.Id, baseCommit, "child", "/acme/payment/b.go", "package payment\nconst B = 1\n")
 
-	recordCheck := func(csID, psID, checkName, status string) {
+	completeCheckRun := func(csID, psID, workflowID, conclusion string) {
 		t.Helper()
-		run, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+		runs, _, err := mem.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
+			AccountID:   "acme",
 			ChangesetID: csID,
 			PatchsetID:  psID,
-			CheckName:   checkName,
-			Provenance:  "ci",
-			Status:      "running",
+			WorkflowID:  workflowID,
+			Limit:       10,
 		})
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || len(runs) == 0 {
+			t.Fatalf("ListRuns(%s, %s, %s) = %d, %v; want >= 1", csID, psID, workflowID, len(runs), err)
 		}
-		exitCode := int32(0)
-		if status != "passed" {
+		run := runs[0]
+		claimed, _, err := mem.Workflows.ClaimRunnerRun(ctx, run.ID, "rnr_test", "rnr_test/inst1", "wls_"+run.ID, 0, time.Minute, time.Minute)
+		if err != nil {
+			t.Fatalf("ClaimRunnerRun(%s): %v", run.ID, err)
+		}
+		exitCode := 0
+		if conclusion != "success" {
 			exitCode = 1
 		}
-		if _, err := mem.Checks.UpdateCheckRunStatus(ctx, run.Id, status, exitCode, "initial "+status); err != nil {
-			t.Fatal(err)
+		if _, err := mem.Workflows.FinishRunAndPromoteStaged(ctx, run.ID, claimed.ExecutionEpoch, conclusion, "", &exitCode); err != nil {
+			t.Fatalf("FinishRunAndPromoteStaged(%s): %v", run.ID, err)
 		}
+		finished, err := mem.Workflows.GetRun(ctx, run.ID)
+		if err != nil {
+			t.Fatalf("GetRun(%s): %v", run.ID, err)
+		}
+		handlers.Workflow.Engine.OnRunFinalized(ctx, finished)
 	}
 
-	recordCheck(root.Id, rootPS.Id, "unit", "passed")
-	recordCheck(child.Id, childPS1.Id, "unit", "passed")
-	recordCheck(child.Id, childPS1.Id, "flaky-optional", "failed")
+	completeCheckRun(root.Id, rootPS.Id, "payment/unit", "success")
+	completeCheckRun(child.Id, childPS1.Id, "payment/unit", "success")
+	completeCheckRun(child.Id, childPS1.Id, "payment/flaky-optional", "failure")
 
 	// Land root; child's restacked tree on root's commit has the exact same ResultTreeId.
 	if _, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
@@ -165,22 +189,28 @@ func TestRestackReusesPassingChecksOnlyOnIdenticalResultTree(t *testing.T) {
 		t.Fatalf("ResultTreeId changed across pure parent-landed restack: %q vs %q", childPS2.ResultTreeId, childPS1.ResultTreeId)
 	}
 
-	runsPS2, err := mem.Checks.ListCheckRuns(ctx, child.Id, childPS2.Id)
+	checksResp, err := handlers.Check.ListChecks(ctx, &corev1.ListChecksRequest{
+		ChangesetId: child.Id,
+		PatchsetId:  childPS2.Id,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	byName := map[string]*corev1.CheckRun{}
-	for _, r := range runsPS2 {
-		byName[r.CheckName] = r
+	byKey := map[string]*corev1.CheckVerdict{}
+	for _, c := range checksResp.GetChecks() {
+		byKey[c.GetCheckKey()] = c
 	}
-	if byName["unit"] == nil || byName["unit"].Status != "passed" {
-		t.Fatalf("expected passing check 'unit' to be reused on ps2, got %#v", byName["unit"])
+	if unit := byKey["payment/unit"]; unit == nil || unit.GetStatus() != "passed" || unit.GetActiveEvidence().GetReusedFromSubjectId() == "" {
+		t.Fatalf("expected passing check 'payment/unit' to be reused on ps2, got %#v", unit)
 	}
-	if byName["flaky-optional"] != nil {
-		t.Fatalf("failed check must not be reused across patchsets, got %#v", byName["flaky-optional"])
+	if flaky := byKey["payment/flaky-optional"]; flaky != nil && flaky.GetStatus() == "passed" {
+		t.Fatalf("failed check must not be reused as passed across patchsets, got %#v", flaky)
+	}
+	if flaky := byKey["payment/flaky-optional"]; flaky != nil && flaky.GetActiveEvidence().GetReusedFromSubjectId() != "" {
+		t.Fatalf("failed check must not carry over evidence across patchsets, got %#v", flaky)
 	}
 
-	// Child can now submit immediately without re-running 'unit'!
+	// Child can now submit immediately without re-running 'payment/unit'!
 	if _, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
 		ChangesetId:               child.Id,
 		ExpectedCurrentPatchsetId: childPS2.Id,
@@ -209,54 +239,110 @@ func TestAbandonChangesetCancelsOpenQueuedAndRunningCheckRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs, ps := createStackEntryWithPatchset(t, ctx, handlers, stack.Id, "", "", ref.CommitId, "draft", "/acme/payment/cancel.go", "package payment\n")
-	queuedRun, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps.Id,
-		CheckName:   "lint",
-		DaemonID:    "dmn_1",
-		Provenance:  "ci",
-		Status:      "queued",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mem.Checks.ClaimCheckRuns(ctx, "dmn_1", "inst_1", 1, time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	runningRun, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps.Id,
-		CheckName:   "unit",
-		DaemonID:    "dmn_1",
-		Provenance:  "ci",
-		Status:      "running",
-	})
-	if err != nil {
-		t.Fatal(err)
+
+	seedRun := func(id, wfName string) storage.WorkflowRunRecord {
+		t.Helper()
+		wf := workflowspec.CompiledWorkflow{
+			ID:           "payment/" + wfName,
+			Account:      "acme",
+			Folder:       "/acme/payment",
+			LocalName:    wfName,
+			ExecutorKind: workflowspec.ExecutorBash,
+			RunsOn:       &workflowspec.RunsOn{TrustClass: workflowspec.TrustClassPool},
+			Enabled:      true,
+		}
+		specJSON, _ := json.Marshal(wf)
+		revDigest := "sha256:rev_" + id
+		if err := mem.Workflows.PutRevision(ctx, storage.WorkflowRevisionRecord{
+			RevisionDigest:   revDigest,
+			AccountID:        "acme",
+			WorkflowID:       wf.ID,
+			CompiledSpecJSON: string(specJSON),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		evID := "wev_" + id
+		if _, _, err := mem.Workflows.IngestDeduplicatedEvent(ctx, storage.WorkflowEventRecord{
+			ID:          evID,
+			AccountID:   "acme",
+			Kind:        storage.EventChangesetUpdated,
+			RootEventID: evID,
+			TrustLevel:  "trusted",
+			ChangesetID: cs.Id,
+			PatchsetID:  ps.Id,
+			CreatedAt:   time.Now().UTC(),
+		}, wf.ID, "test", "dedupe:"+id, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		inv, _, err := mem.Workflows.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+			ID:             "winv_" + id,
+			AccountID:      "acme",
+			WorkflowID:     wf.ID,
+			EventID:        evID,
+			InvocationKey:  "inv:" + id,
+			RevisionDigest: revDigest,
+			AttemptsUsed:   1,
+			MaxAttempts:    1,
+			TrustLevel:     "trusted",
+			Status:         "active",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := storage.WorkflowRunRecord{
+			ID:              "wrun_" + id,
+			AccountID:       "acme",
+			WorkflowID:      wf.ID,
+			InvocationID:    inv.ID,
+			ParentScopeID:   "root",
+			RootRunID:       "wrun_" + id,
+			ScopeKey:        "root",
+			IsRoot:          true,
+			Attempt:         1,
+			ExecutionEpoch:  1,
+			Folder:          "/acme/payment",
+			Action:          "bash",
+			EventID:         evID,
+			EventKind:       storage.EventChangesetUpdated,
+			ChangesetID:     cs.Id,
+			PatchsetID:      ps.Id,
+			Phase:           "queued",
+			Conclusion:      "none",
+			ExecutionTarget: "runner",
+			TrustClass:      string(workflowspec.TrustClassPool),
+			CreatedAt:       time.Now().UTC(),
+		}
+		if err := mem.Workflows.CreateRootRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+		return run
 	}
 
-	canceled, err := mem.Checks.CancelOpenCheckRunsBeforePatchset(ctx, cs.Id, "")
+	queuedRun := seedRun("cancel_q", "lint")
+	runningRun := seedRun("cancel_r", "unit")
+	claimed, _, err := mem.Workflows.ClaimRunnerRun(ctx, runningRun.ID, "rnr_1", "rnr_1/inst_1", "wls_1", 0, time.Minute, time.Minute)
 	if err != nil {
-		t.Fatalf("CancelOpenCheckRunsBeforePatchset(empty patchset): %v", err)
+		t.Fatalf("ClaimRunnerRun: %v", err)
+	}
+
+	canceled, err := mem.Workflows.CancelOpenRunsForChangesetBeforePatchset(ctx, cs.Id, "")
+	if err != nil {
+		t.Fatalf("CancelOpenRunsForChangesetBeforePatchset(empty patchset): %v", err)
 	}
 	if len(canceled) != 2 {
 		t.Fatalf("canceled count = %d, want 2", len(canceled))
 	}
-	for _, id := range []string{queuedRun.Id, runningRun.Id} {
-		got, err := mem.Checks.GetCheckRun(ctx, id)
+	for _, id := range []string{queuedRun.ID, runningRun.ID} {
+		got, err := mem.Workflows.GetRun(ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Status != "canceled" {
-			t.Fatalf("run %s status = %q, want canceled", id, got.Status)
+		if got.Phase != "completed" || got.Conclusion != "canceled" {
+			t.Fatalf("run %s state = (%q, %q), want (completed, canceled)", id, got.Phase, got.Conclusion)
 		}
 	}
-	claimed, err := mem.Checks.ListClaimedCheckRuns(ctx, "inst_1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(claimed) != 0 {
-		t.Fatalf("claimed runs after cancel = %d, want 0", len(claimed))
+	if err := mem.Workflows.VerifyActiveRunAccess(ctx, runningRun.ID, claimed.ExecutionEpoch); err == nil {
+		t.Fatalf("expected active run access for canceled run %s to be revoked", runningRun.ID)
 	}
 }
 

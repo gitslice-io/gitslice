@@ -39,7 +39,7 @@ func TestWorkspaceAgentSetupPreservesExistingClaudeSettingsAndDryRun(t *testing.
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	agentYAML := `version: 1
+	agentYAML := `version: 2
 agent:
   guides:
     - docs/architecture.md
@@ -172,7 +172,7 @@ func TestWorkspaceAgentSetupMultiHarnessSkillProjection(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	agentYAML := `version: 1
+	agentYAML := `version: 2
 agent:
   harnesses: [all]
   ignore:
@@ -269,7 +269,7 @@ func TestWorkspaceAgentSetupRejectsCorruptExistingSettings(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(projectDir, ".gitslice"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(projectDir, ".gitslice", "config.yaml"), []byte("version: 1\nagent:\n  ignore: [\"dist/**\"]\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(projectDir, ".gitslice", "config.yaml"), []byte("version: 2\nagent:\n  ignore: [\"dist/**\"]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(projectDir, ".claude"), 0o755); err != nil {
@@ -325,7 +325,7 @@ func TestWorkspaceAgentSetupDoesNotRecordSpuriousFriction(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(wsDir, ".gitslice"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(wsDir, ".gitslice", "config.yaml"), []byte("version: 1\nagent:\n  ignore: [\"dist/**\"]\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(wsDir, ".gitslice", "config.yaml"), []byte("version: 2\nagent:\n  ignore: [\"dist/**\"]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(wsDir, ".claude"), 0o755); err != nil {

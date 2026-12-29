@@ -77,8 +77,8 @@ func TestClientVersionPolicyAndPostHogTracking(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, mem.Objects, tracker)
 	resolve := func(_ context.Context, token string) (*authctx.Principal, error) {
 		if token == "tok_alice" {
@@ -182,12 +182,9 @@ func TestClientVersionPolicyAndPostHogTracking(t *testing.T) {
 		t.Fatalf("unexpected deprecation header on dev CLI: %v", got)
 	}
 
-	// 6. Deprecated AgentService call is tracked in PostHog and Prometheus.
-	_, _ = corev1.NewAgentServiceClient(warnConn).ListDaemons(authCtx(), &corev1.ListDaemonsRequest{})
-
 	// Verify PostHog captures & debounce.
 	tracker.mu.Lock()
-	var activeFor045, deprecatedCalls int
+	var activeFor045 int
 	for _, ev := range tracker.events {
 		if ev.Name == analytics.EventClientActive && ev.DistinctID == "user_alice" && ev.Props[analytics.PropClientVersion] == "v0.4.5" {
 			activeFor045++
@@ -195,29 +192,22 @@ func TestClientVersionPolicyAndPostHogTracking(t *testing.T) {
 				t.Errorf("unexpected platform props: %+v", ev.Props)
 			}
 		}
-		if ev.Name == analytics.EventDeprecatedRPCCalled && ev.Props[analytics.PropMethod] == "/gitslice.core.v1.AgentService/ListDaemons" {
-			deprecatedCalls++
-		}
 	}
 	identifyCount := len(tracker.identifs)
 	tracker.mu.Unlock()
 	if activeFor045 != 1 {
 		t.Fatalf("expected exactly 1 debounced client_active event for v0.4.5, got %d", activeFor045)
 	}
-	if deprecatedCalls != 1 {
-		t.Fatalf("expected 1 deprecated_rpc_called event for AgentService/ListDaemons, got %d", deprecatedCalls)
-	}
 	if identifyCount == 0 {
 		t.Fatal("expected Identify to update user CLI version properties")
 	}
 
-	// Verify Prometheus metrics include client version and deprecated RPC counters.
+	// Verify Prometheus metrics include client version counters.
 	var prom bytes.Buffer
 	metrics.WritePrometheus(&prom)
 	out := prom.String()
 	for _, want := range []string{
 		`gitslice_client_requests_total{client="cli",version="v0.4.5"}`,
-		`gitslice_deprecated_rpc_requests_total{method="/gitslice.core.v1.AgentService/ListDaemons",client="cli",version="v0.4.5"}`,
 		`gitslice_client_version_policy_total{action="warn",client="cli",version="v0.4.5"}`,
 		`gitslice_client_version_policy_total{action="reject",client="cli",version="v0.3.9"}`,
 	} {

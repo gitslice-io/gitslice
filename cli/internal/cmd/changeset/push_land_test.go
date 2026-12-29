@@ -24,7 +24,7 @@ type fakePushLandServer struct {
 	corev1.UnimplementedChangesetServiceServer
 	corev1.UnimplementedChangesetStackServiceServer
 	corev1.UnimplementedBlobServiceServer
-	corev1.UnimplementedAutomationServiceServer
+	corev1.UnimplementedWorkflowServiceServer
 
 	mu            sync.Mutex
 	stacks        map[string]*corev1.ChangesetStack
@@ -68,8 +68,8 @@ func (s *fakePushLandServer) UploadBlobs(_ context.Context, req *corev1.UploadBl
 	return &corev1.UploadBlobsResponse{Blobs: out}, nil
 }
 
-func (s *fakePushLandServer) ListAutomationRuns(_ context.Context, _ *corev1.ListAutomationRunsRequest) (*corev1.ListAutomationRunsResponse, error) {
-	return &corev1.ListAutomationRunsResponse{}, nil
+func (s *fakePushLandServer) ListRuns(_ context.Context, _ *corev1.ListRunsRequest) (*corev1.ListRunsResponse, error) {
+	return &corev1.ListRunsResponse{}, nil
 }
 
 func (s *fakePushLandServer) CreateStack(_ context.Context, req *corev1.CreateStackRequest) (*corev1.ChangesetStack, error) {
@@ -336,8 +336,8 @@ func (s *stubSession) ChangesetStack() corev1.ChangesetStackServiceClient {
 	return corev1.NewChangesetStackServiceClient(s.conn)
 }
 func (s *stubSession) Check() corev1.CheckServiceClient { return corev1.NewCheckServiceClient(s.conn) }
-func (s *stubSession) Automation() corev1.AutomationServiceClient {
-	return corev1.NewAutomationServiceClient(s.conn)
+func (s *stubSession) Workflow() corev1.WorkflowServiceClient {
+	return corev1.NewWorkflowServiceClient(s.conn)
 }
 func (s *stubSession) GetChangeset(id string) (*corev1.Changeset, error) {
 	return corev1.NewChangesetServiceClient(s.conn).GetChangeset(s.ctx, &corev1.GetChangesetRequest{ChangesetId: id})
@@ -362,7 +362,7 @@ func startFakePushLandGRPC(t *testing.T, srv *fakePushLandServer) string {
 	corev1.RegisterChangesetServiceServer(gs, srv)
 	corev1.RegisterChangesetStackServiceServer(gs, srv)
 	corev1.RegisterBlobServiceServer(gs, srv)
-	corev1.RegisterAutomationServiceServer(gs, srv)
+	corev1.RegisterWorkflowServiceServer(gs, srv)
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(func() {
 		gs.Stop()

@@ -21,234 +21,12 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-type CheckRun struct {
-	state       protoimpl.MessageState `protogen:"open.v1"`
-	Id          string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	ChangesetId string                 `protobuf:"bytes,2,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
-	PatchsetId  string                 `protobuf:"bytes,3,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
-	CheckName   string                 `protobuf:"bytes,4,opt,name=check_name,json=checkName,proto3" json:"check_name,omitempty"`
-	DaemonId    string                 `protobuf:"bytes,5,opt,name=daemon_id,json=daemonId,proto3" json:"daemon_id,omitempty"`
-	Provenance  string                 `protobuf:"bytes,6,opt,name=provenance,proto3" json:"provenance,omitempty"`
-	Attempt     int32                  `protobuf:"varint,7,opt,name=attempt,proto3" json:"attempt,omitempty"`
-	Status      string                 `protobuf:"bytes,8,opt,name=status,proto3" json:"status,omitempty"`
-	ExitCode    int32                  `protobuf:"varint,9,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
-	Summary     string                 `protobuf:"bytes,10,opt,name=summary,proto3" json:"summary,omitempty"`
-	StartedAt   string                 `protobuf:"bytes,11,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
-	FinishedAt  string                 `protobuf:"bytes,12,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
-	DurationMs  int64                  `protobuf:"varint,13,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
-	CreatedAt   string                 `protobuf:"bytes,14,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	// daemon_name is the name daemon_id is shown by; "" when there is none.
-	DaemonName string `protobuf:"bytes,15,opt,name=daemon_name,json=daemonName,proto3" json:"daemon_name,omitempty"`
-	// daemon_online says whether daemon_id is connected now, and
-	// daemon_last_seen_at when it last was, so a queued run can say what it
-	// waits for.
-	DaemonOnline     bool   `protobuf:"varint,16,opt,name=daemon_online,json=daemonOnline,proto3" json:"daemon_online,omitempty"`
-	DaemonLastSeenAt string `protobuf:"bytes,17,opt,name=daemon_last_seen_at,json=daemonLastSeenAt,proto3" json:"daemon_last_seen_at,omitempty"`
-	// Set when an automation reports the check (design/34 & design/37): the run
-	// that reports it, a link to more detail, and findings on lines of files.
-	// provenance is then "trigger" (legacy) or "automation".
-	AutomationRunId string             `protobuf:"bytes,18,opt,name=automation_run_id,json=automationRunId,proto3" json:"automation_run_id,omitempty"`
-	DetailsUrl      string             `protobuf:"bytes,19,opt,name=details_url,json=detailsUrl,proto3" json:"details_url,omitempty"`
-	Annotations     []*CheckAnnotation `protobuf:"bytes,20,rep,name=annotations,proto3" json:"annotations,omitempty"`
-	Metrics         *RunMetrics        `protobuf:"bytes,21,opt,name=metrics,proto3" json:"metrics,omitempty"`
-	// True when linked to an unlanded preview automation run (never authoritative).
-	IsPreview     bool `protobuf:"varint,22,opt,name=is_preview,json=isPreview,proto3" json:"is_preview,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CheckRun) Reset() {
-	*x = CheckRun{}
-	mi := &file_proto_core_v1_check_proto_msgTypes[0]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CheckRun) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CheckRun) ProtoMessage() {}
-
-func (x *CheckRun) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_check_proto_msgTypes[0]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CheckRun.ProtoReflect.Descriptor instead.
-func (*CheckRun) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{0}
-}
-
-func (x *CheckRun) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *CheckRun) GetChangesetId() string {
-	if x != nil {
-		return x.ChangesetId
-	}
-	return ""
-}
-
-func (x *CheckRun) GetPatchsetId() string {
-	if x != nil {
-		return x.PatchsetId
-	}
-	return ""
-}
-
-func (x *CheckRun) GetCheckName() string {
-	if x != nil {
-		return x.CheckName
-	}
-	return ""
-}
-
-func (x *CheckRun) GetDaemonId() string {
-	if x != nil {
-		return x.DaemonId
-	}
-	return ""
-}
-
-func (x *CheckRun) GetProvenance() string {
-	if x != nil {
-		return x.Provenance
-	}
-	return ""
-}
-
-func (x *CheckRun) GetAttempt() int32 {
-	if x != nil {
-		return x.Attempt
-	}
-	return 0
-}
-
-func (x *CheckRun) GetStatus() string {
-	if x != nil {
-		return x.Status
-	}
-	return ""
-}
-
-func (x *CheckRun) GetExitCode() int32 {
-	if x != nil {
-		return x.ExitCode
-	}
-	return 0
-}
-
-func (x *CheckRun) GetSummary() string {
-	if x != nil {
-		return x.Summary
-	}
-	return ""
-}
-
-func (x *CheckRun) GetStartedAt() string {
-	if x != nil {
-		return x.StartedAt
-	}
-	return ""
-}
-
-func (x *CheckRun) GetFinishedAt() string {
-	if x != nil {
-		return x.FinishedAt
-	}
-	return ""
-}
-
-func (x *CheckRun) GetDurationMs() int64 {
-	if x != nil {
-		return x.DurationMs
-	}
-	return 0
-}
-
-func (x *CheckRun) GetCreatedAt() string {
-	if x != nil {
-		return x.CreatedAt
-	}
-	return ""
-}
-
-func (x *CheckRun) GetDaemonName() string {
-	if x != nil {
-		return x.DaemonName
-	}
-	return ""
-}
-
-func (x *CheckRun) GetDaemonOnline() bool {
-	if x != nil {
-		return x.DaemonOnline
-	}
-	return false
-}
-
-func (x *CheckRun) GetDaemonLastSeenAt() string {
-	if x != nil {
-		return x.DaemonLastSeenAt
-	}
-	return ""
-}
-
-func (x *CheckRun) GetAutomationRunId() string {
-	if x != nil {
-		return x.AutomationRunId
-	}
-	return ""
-}
-
-func (x *CheckRun) GetDetailsUrl() string {
-	if x != nil {
-		return x.DetailsUrl
-	}
-	return ""
-}
-
-func (x *CheckRun) GetAnnotations() []*CheckAnnotation {
-	if x != nil {
-		return x.Annotations
-	}
-	return nil
-}
-
-func (x *CheckRun) GetMetrics() *RunMetrics {
-	if x != nil {
-		return x.Metrics
-	}
-	return nil
-}
-
-func (x *CheckRun) GetIsPreview() bool {
-	if x != nil {
-		return x.IsPreview
-	}
-	return false
-}
-
-// CheckAnnotation points a check's finding at lines of a file.
 type CheckAnnotation struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Canonical path, such as /acme/web/src/app.ts.
-	Path      string `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	StartLine int32  `protobuf:"varint,2,opt,name=start_line,json=startLine,proto3" json:"start_line,omitempty"`
-	EndLine   int32  `protobuf:"varint,3,opt,name=end_line,json=endLine,proto3" json:"end_line,omitempty"`
-	// notice, warning or failure.
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Path      string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	StartLine int32                  `protobuf:"varint,2,opt,name=start_line,json=startLine,proto3" json:"start_line,omitempty"`
+	EndLine   int32                  `protobuf:"varint,3,opt,name=end_line,json=endLine,proto3" json:"end_line,omitempty"`
+	// "notice", "warning", or "failure".
 	Level         string `protobuf:"bytes,4,opt,name=level,proto3" json:"level,omitempty"`
 	Message       string `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -257,7 +35,7 @@ type CheckAnnotation struct {
 
 func (x *CheckAnnotation) Reset() {
 	*x = CheckAnnotation{}
-	mi := &file_proto_core_v1_check_proto_msgTypes[1]
+	mi := &file_proto_core_v1_check_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -269,7 +47,7 @@ func (x *CheckAnnotation) String() string {
 func (*CheckAnnotation) ProtoMessage() {}
 
 func (x *CheckAnnotation) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_check_proto_msgTypes[1]
+	mi := &file_proto_core_v1_check_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -282,7 +60,7 @@ func (x *CheckAnnotation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckAnnotation.ProtoReflect.Descriptor instead.
 func (*CheckAnnotation) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{1}
+	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *CheckAnnotation) GetPath() string {
@@ -320,31 +98,256 @@ func (x *CheckAnnotation) GetMessage() string {
 	return ""
 }
 
-type CheckRunLog struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	Seq           int64                  `protobuf:"varint,2,opt,name=seq,proto3" json:"seq,omitempty"`
-	Stream        string                 `protobuf:"bytes,3,opt,name=stream,proto3" json:"stream,omitempty"`
-	Chunk         string                 `protobuf:"bytes,4,opt,name=chunk,proto3" json:"chunk,omitempty"`
-	CreatedAt     string                 `protobuf:"bytes,5,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+type CheckEvidence struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Id               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	SubjectId        string                 `protobuf:"bytes,2,opt,name=subject_id,json=subjectId,proto3" json:"subject_id,omitempty"`
+	RequirementSetId string                 `protobuf:"bytes,3,opt,name=requirement_set_id,json=requirementSetId,proto3" json:"requirement_set_id,omitempty"`
+	CheckKey         string                 `protobuf:"bytes,4,opt,name=check_key,json=checkKey,proto3" json:"check_key,omitempty"`
+	// "platform_execution", "runner_execution", "user_attestation",
+	// "external_attestation", or "administrative_override".
+	EvidenceKind string `protobuf:"bytes,5,opt,name=evidence_kind,json=evidenceKind,proto3" json:"evidence_kind,omitempty"`
+	// Immutable reported status: "running", "passed", "failed", "skipped".
+	ReportedStatus      string             `protobuf:"bytes,6,opt,name=reported_status,json=reportedStatus,proto3" json:"reported_status,omitempty"`
+	Conclusion          string             `protobuf:"bytes,7,opt,name=conclusion,proto3" json:"conclusion,omitempty"`
+	Reason              string             `protobuf:"bytes,8,opt,name=reason,proto3" json:"reason,omitempty"`
+	InvocationId        string             `protobuf:"bytes,9,opt,name=invocation_id,json=invocationId,proto3" json:"invocation_id,omitempty"`
+	RunId               string             `protobuf:"bytes,10,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	ExecutionEpoch      int32              `protobuf:"varint,11,opt,name=execution_epoch,json=executionEpoch,proto3" json:"execution_epoch,omitempty"`
+	Summary             string             `protobuf:"bytes,12,opt,name=summary,proto3" json:"summary,omitempty"`
+	DetailsUrl          string             `protobuf:"bytes,13,opt,name=details_url,json=detailsUrl,proto3" json:"details_url,omitempty"`
+	Annotations         []*CheckAnnotation `protobuf:"bytes,14,rep,name=annotations,proto3" json:"annotations,omitempty"`
+	HasLog              bool               `protobuf:"varint,15,opt,name=has_log,json=hasLog,proto3" json:"has_log,omitempty"`
+	LocalProofJson      string             `protobuf:"bytes,16,opt,name=local_proof_json,json=localProofJson,proto3" json:"local_proof_json,omitempty"`
+	EvidenceFingerprint string             `protobuf:"bytes,17,opt,name=evidence_fingerprint,json=evidenceFingerprint,proto3" json:"evidence_fingerprint,omitempty"`
+	ReusedFromSubjectId string             `protobuf:"bytes,18,opt,name=reused_from_subject_id,json=reusedFromSubjectId,proto3" json:"reused_from_subject_id,omitempty"`
+	ActorSubjectId      string             `protobuf:"bytes,19,opt,name=actor_subject_id,json=actorSubjectId,proto3" json:"actor_subject_id,omitempty"`
+	OverrideReason      string             `protobuf:"bytes,20,opt,name=override_reason,json=overrideReason,proto3" json:"override_reason,omitempty"`
+	CreatedAt           string             `protobuf:"bytes,21,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
-func (x *CheckRunLog) Reset() {
-	*x = CheckRunLog{}
+func (x *CheckEvidence) Reset() {
+	*x = CheckEvidence{}
+	mi := &file_proto_core_v1_check_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CheckEvidence) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CheckEvidence) ProtoMessage() {}
+
+func (x *CheckEvidence) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_check_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CheckEvidence.ProtoReflect.Descriptor instead.
+func (*CheckEvidence) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *CheckEvidence) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetSubjectId() string {
+	if x != nil {
+		return x.SubjectId
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetRequirementSetId() string {
+	if x != nil {
+		return x.RequirementSetId
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetCheckKey() string {
+	if x != nil {
+		return x.CheckKey
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetEvidenceKind() string {
+	if x != nil {
+		return x.EvidenceKind
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetReportedStatus() string {
+	if x != nil {
+		return x.ReportedStatus
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetConclusion() string {
+	if x != nil {
+		return x.Conclusion
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetInvocationId() string {
+	if x != nil {
+		return x.InvocationId
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetExecutionEpoch() int32 {
+	if x != nil {
+		return x.ExecutionEpoch
+	}
+	return 0
+}
+
+func (x *CheckEvidence) GetSummary() string {
+	if x != nil {
+		return x.Summary
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetDetailsUrl() string {
+	if x != nil {
+		return x.DetailsUrl
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetAnnotations() []*CheckAnnotation {
+	if x != nil {
+		return x.Annotations
+	}
+	return nil
+}
+
+func (x *CheckEvidence) GetHasLog() bool {
+	if x != nil {
+		return x.HasLog
+	}
+	return false
+}
+
+func (x *CheckEvidence) GetLocalProofJson() string {
+	if x != nil {
+		return x.LocalProofJson
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetEvidenceFingerprint() string {
+	if x != nil {
+		return x.EvidenceFingerprint
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetReusedFromSubjectId() string {
+	if x != nil {
+		return x.ReusedFromSubjectId
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetActorSubjectId() string {
+	if x != nil {
+		return x.ActorSubjectId
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetOverrideReason() string {
+	if x != nil {
+		return x.OverrideReason
+	}
+	return ""
+}
+
+func (x *CheckEvidence) GetCreatedAt() string {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return ""
+}
+
+type CheckVerdict struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	CheckKey         string                 `protobuf:"bytes,1,opt,name=check_key,json=checkKey,proto3" json:"check_key,omitempty"`
+	RequirementSetId string                 `protobuf:"bytes,2,opt,name=requirement_set_id,json=requirementSetId,proto3" json:"requirement_set_id,omitempty"`
+	SubjectId        string                 `protobuf:"bytes,3,opt,name=subject_id,json=subjectId,proto3" json:"subject_id,omitempty"`
+	ChangesetId      string                 `protobuf:"bytes,4,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	PatchsetId       string                 `protobuf:"bytes,5,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
+	// "pending", "running", "passed", "failed", "skipped", "not_applicable", or "overridden".
+	Status   string `protobuf:"bytes,6,opt,name=status,proto3" json:"status,omitempty"`
+	Required bool   `protobuf:"varint,7,opt,name=required,proto3" json:"required,omitempty"`
+	// "trusted", "review", or "disabled".
+	LocalCi string `protobuf:"bytes,8,opt,name=local_ci,json=localCi,proto3" json:"local_ci,omitempty"`
+	// "applicable" or "not_applicable".
+	Applicability       string `protobuf:"bytes,9,opt,name=applicability,proto3" json:"applicability,omitempty"`
+	ApplicabilityReason string `protobuf:"bytes,10,opt,name=applicability_reason,json=applicabilityReason,proto3" json:"applicability_reason,omitempty"`
+	ProducerWorkflowId  string `protobuf:"bytes,11,opt,name=producer_workflow_id,json=producerWorkflowId,proto3" json:"producer_workflow_id,omitempty"`
+	// "workflow", "steps.<id>", "explicit", or "external".
+	ProducerMode          string         `protobuf:"bytes,12,opt,name=producer_mode,json=producerMode,proto3" json:"producer_mode,omitempty"`
+	VerdictGeneration     int64          `protobuf:"varint,13,opt,name=verdict_generation,json=verdictGeneration,proto3" json:"verdict_generation,omitempty"`
+	ActiveEvidence        *CheckEvidence `protobuf:"bytes,14,opt,name=active_evidence,json=activeEvidence,proto3" json:"active_evidence,omitempty"`
+	OverrideEvidence      *CheckEvidence `protobuf:"bytes,15,opt,name=override_evidence,json=overrideEvidence,proto3" json:"override_evidence,omitempty"`
+	EvidenceHistoryCount  int32          `protobuf:"varint,16,opt,name=evidence_history_count,json=evidenceHistoryCount,proto3" json:"evidence_history_count,omitempty"`
+	UpdatedAt             string         `protobuf:"bytes,17,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	CanOverride           bool           `protobuf:"varint,18,opt,name=can_override,json=canOverride,proto3" json:"can_override,omitempty"`
+	CanApproveAttestation bool           `protobuf:"varint,19,opt,name=can_approve_attestation,json=canApproveAttestation,proto3" json:"can_approve_attestation,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *CheckVerdict) Reset() {
+	*x = CheckVerdict{}
 	mi := &file_proto_core_v1_check_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *CheckRunLog) String() string {
+func (x *CheckVerdict) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*CheckRunLog) ProtoMessage() {}
+func (*CheckVerdict) ProtoMessage() {}
 
-func (x *CheckRunLog) ProtoReflect() protoreflect.Message {
+func (x *CheckVerdict) ProtoReflect() protoreflect.Message {
 	mi := &file_proto_core_v1_check_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -356,47 +359,647 @@ func (x *CheckRunLog) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use CheckRunLog.ProtoReflect.Descriptor instead.
-func (*CheckRunLog) Descriptor() ([]byte, []int) {
+// Deprecated: Use CheckVerdict.ProtoReflect.Descriptor instead.
+func (*CheckVerdict) Descriptor() ([]byte, []int) {
 	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{2}
 }
 
-func (x *CheckRunLog) GetRunId() string {
+func (x *CheckVerdict) GetCheckKey() string {
 	if x != nil {
-		return x.RunId
+		return x.CheckKey
 	}
 	return ""
 }
 
-func (x *CheckRunLog) GetSeq() int64 {
+func (x *CheckVerdict) GetRequirementSetId() string {
 	if x != nil {
-		return x.Seq
+		return x.RequirementSetId
+	}
+	return ""
+}
+
+func (x *CheckVerdict) GetSubjectId() string {
+	if x != nil {
+		return x.SubjectId
+	}
+	return ""
+}
+
+func (x *CheckVerdict) GetChangesetId() string {
+	if x != nil {
+		return x.ChangesetId
+	}
+	return ""
+}
+
+func (x *CheckVerdict) GetPatchsetId() string {
+	if x != nil {
+		return x.PatchsetId
+	}
+	return ""
+}
+
+func (x *CheckVerdict) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *CheckVerdict) GetRequired() bool {
+	if x != nil {
+		return x.Required
+	}
+	return false
+}
+
+func (x *CheckVerdict) GetLocalCi() string {
+	if x != nil {
+		return x.LocalCi
+	}
+	return ""
+}
+
+func (x *CheckVerdict) GetApplicability() string {
+	if x != nil {
+		return x.Applicability
+	}
+	return ""
+}
+
+func (x *CheckVerdict) GetApplicabilityReason() string {
+	if x != nil {
+		return x.ApplicabilityReason
+	}
+	return ""
+}
+
+func (x *CheckVerdict) GetProducerWorkflowId() string {
+	if x != nil {
+		return x.ProducerWorkflowId
+	}
+	return ""
+}
+
+func (x *CheckVerdict) GetProducerMode() string {
+	if x != nil {
+		return x.ProducerMode
+	}
+	return ""
+}
+
+func (x *CheckVerdict) GetVerdictGeneration() int64 {
+	if x != nil {
+		return x.VerdictGeneration
 	}
 	return 0
 }
 
-func (x *CheckRunLog) GetStream() string {
+func (x *CheckVerdict) GetActiveEvidence() *CheckEvidence {
 	if x != nil {
-		return x.Stream
+		return x.ActiveEvidence
+	}
+	return nil
+}
+
+func (x *CheckVerdict) GetOverrideEvidence() *CheckEvidence {
+	if x != nil {
+		return x.OverrideEvidence
+	}
+	return nil
+}
+
+func (x *CheckVerdict) GetEvidenceHistoryCount() int32 {
+	if x != nil {
+		return x.EvidenceHistoryCount
+	}
+	return 0
+}
+
+func (x *CheckVerdict) GetUpdatedAt() string {
+	if x != nil {
+		return x.UpdatedAt
 	}
 	return ""
 }
 
-func (x *CheckRunLog) GetChunk() string {
+func (x *CheckVerdict) GetCanOverride() bool {
 	if x != nil {
-		return x.Chunk
+		return x.CanOverride
+	}
+	return false
+}
+
+func (x *CheckVerdict) GetCanApproveAttestation() bool {
+	if x != nil {
+		return x.CanApproveAttestation
+	}
+	return false
+}
+
+type ListChecksRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetId string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	// Optional; defaults to the changeset's current patchset.
+	PatchsetId string `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
+	// Optional direct ValidationSubject ID (supports speculative_batch / merge_candidate).
+	SubjectId     string `protobuf:"bytes,3,opt,name=subject_id,json=subjectId,proto3" json:"subject_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListChecksRequest) Reset() {
+	*x = ListChecksRequest{}
+	mi := &file_proto_core_v1_check_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListChecksRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListChecksRequest) ProtoMessage() {}
+
+func (x *ListChecksRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_check_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListChecksRequest.ProtoReflect.Descriptor instead.
+func (*ListChecksRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *ListChecksRequest) GetChangesetId() string {
+	if x != nil {
+		return x.ChangesetId
 	}
 	return ""
 }
 
-func (x *CheckRunLog) GetCreatedAt() string {
+func (x *ListChecksRequest) GetPatchsetId() string {
 	if x != nil {
-		return x.CreatedAt
+		return x.PatchsetId
 	}
 	return ""
 }
 
-type ListCheckRunsRequest struct {
+func (x *ListChecksRequest) GetSubjectId() string {
+	if x != nil {
+		return x.SubjectId
+	}
+	return ""
+}
+
+type ListChecksResponse struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	SubjectId            string                 `protobuf:"bytes,1,opt,name=subject_id,json=subjectId,proto3" json:"subject_id,omitempty"`
+	SubjectKind          string                 `protobuf:"bytes,2,opt,name=subject_kind,json=subjectKind,proto3" json:"subject_kind,omitempty"`
+	RequirementSetId     string                 `protobuf:"bytes,3,opt,name=requirement_set_id,json=requirementSetId,proto3" json:"requirement_set_id,omitempty"`
+	PolicyCommitId       string                 `protobuf:"bytes,4,opt,name=policy_commit_id,json=policyCommitId,proto3" json:"policy_commit_id,omitempty"`
+	EvaluationGeneration int64                  `protobuf:"varint,5,opt,name=evaluation_generation,json=evaluationGeneration,proto3" json:"evaluation_generation,omitempty"`
+	// "ok" or "config_error".
+	EvaluationStatus string          `protobuf:"bytes,6,opt,name=evaluation_status,json=evaluationStatus,proto3" json:"evaluation_status,omitempty"`
+	ErrorMessage     string          `protobuf:"bytes,7,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	Checks           []*CheckVerdict `protobuf:"bytes,8,rep,name=checks,proto3" json:"checks,omitempty"`
+	CanApproveCi     bool            `protobuf:"varint,9,opt,name=can_approve_ci,json=canApproveCi,proto3" json:"can_approve_ci,omitempty"`
+	CanAllowSecrets  bool            `protobuf:"varint,10,opt,name=can_allow_secrets,json=canAllowSecrets,proto3" json:"can_allow_secrets,omitempty"`
+	CanOverride      bool            `protobuf:"varint,11,opt,name=can_override,json=canOverride,proto3" json:"can_override,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ListChecksResponse) Reset() {
+	*x = ListChecksResponse{}
+	mi := &file_proto_core_v1_check_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListChecksResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListChecksResponse) ProtoMessage() {}
+
+func (x *ListChecksResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_check_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListChecksResponse.ProtoReflect.Descriptor instead.
+func (*ListChecksResponse) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ListChecksResponse) GetSubjectId() string {
+	if x != nil {
+		return x.SubjectId
+	}
+	return ""
+}
+
+func (x *ListChecksResponse) GetSubjectKind() string {
+	if x != nil {
+		return x.SubjectKind
+	}
+	return ""
+}
+
+func (x *ListChecksResponse) GetRequirementSetId() string {
+	if x != nil {
+		return x.RequirementSetId
+	}
+	return ""
+}
+
+func (x *ListChecksResponse) GetPolicyCommitId() string {
+	if x != nil {
+		return x.PolicyCommitId
+	}
+	return ""
+}
+
+func (x *ListChecksResponse) GetEvaluationGeneration() int64 {
+	if x != nil {
+		return x.EvaluationGeneration
+	}
+	return 0
+}
+
+func (x *ListChecksResponse) GetEvaluationStatus() string {
+	if x != nil {
+		return x.EvaluationStatus
+	}
+	return ""
+}
+
+func (x *ListChecksResponse) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
+func (x *ListChecksResponse) GetChecks() []*CheckVerdict {
+	if x != nil {
+		return x.Checks
+	}
+	return nil
+}
+
+func (x *ListChecksResponse) GetCanApproveCi() bool {
+	if x != nil {
+		return x.CanApproveCi
+	}
+	return false
+}
+
+func (x *ListChecksResponse) GetCanAllowSecrets() bool {
+	if x != nil {
+		return x.CanAllowSecrets
+	}
+	return false
+}
+
+func (x *ListChecksResponse) GetCanOverride() bool {
+	if x != nil {
+		return x.CanOverride
+	}
+	return false
+}
+
+type GetCheckEvidenceLogRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	EvidenceId    string                 `protobuf:"bytes,1,opt,name=evidence_id,json=evidenceId,proto3" json:"evidence_id,omitempty"`
+	Offset        int64                  `protobuf:"varint,2,opt,name=offset,proto3" json:"offset,omitempty"`
+	LimitBytes    int32                  `protobuf:"varint,3,opt,name=limit_bytes,json=limitBytes,proto3" json:"limit_bytes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetCheckEvidenceLogRequest) Reset() {
+	*x = GetCheckEvidenceLogRequest{}
+	mi := &file_proto_core_v1_check_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetCheckEvidenceLogRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetCheckEvidenceLogRequest) ProtoMessage() {}
+
+func (x *GetCheckEvidenceLogRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_check_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetCheckEvidenceLogRequest.ProtoReflect.Descriptor instead.
+func (*GetCheckEvidenceLogRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *GetCheckEvidenceLogRequest) GetEvidenceId() string {
+	if x != nil {
+		return x.EvidenceId
+	}
+	return ""
+}
+
+func (x *GetCheckEvidenceLogRequest) GetOffset() int64 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *GetCheckEvidenceLogRequest) GetLimitBytes() int32 {
+	if x != nil {
+		return x.LimitBytes
+	}
+	return 0
+}
+
+type GetCheckEvidenceLogResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	EvidenceId    string                 `protobuf:"bytes,1,opt,name=evidence_id,json=evidenceId,proto3" json:"evidence_id,omitempty"`
+	Content       string                 `protobuf:"bytes,2,opt,name=content,proto3" json:"content,omitempty"`
+	TotalBytes    int64                  `protobuf:"varint,3,opt,name=total_bytes,json=totalBytes,proto3" json:"total_bytes,omitempty"`
+	Truncated     bool                   `protobuf:"varint,4,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetCheckEvidenceLogResponse) Reset() {
+	*x = GetCheckEvidenceLogResponse{}
+	mi := &file_proto_core_v1_check_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetCheckEvidenceLogResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetCheckEvidenceLogResponse) ProtoMessage() {}
+
+func (x *GetCheckEvidenceLogResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_check_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetCheckEvidenceLogResponse.ProtoReflect.Descriptor instead.
+func (*GetCheckEvidenceLogResponse) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *GetCheckEvidenceLogResponse) GetEvidenceId() string {
+	if x != nil {
+		return x.EvidenceId
+	}
+	return ""
+}
+
+func (x *GetCheckEvidenceLogResponse) GetContent() string {
+	if x != nil {
+		return x.Content
+	}
+	return ""
+}
+
+func (x *GetCheckEvidenceLogResponse) GetTotalBytes() int64 {
+	if x != nil {
+		return x.TotalBytes
+	}
+	return 0
+}
+
+func (x *GetCheckEvidenceLogResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
+type ReportExternalCheckRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetId string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	PatchsetId  string                 `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
+	CheckKey    string                 `protobuf:"bytes,3,opt,name=check_key,json=checkKey,proto3" json:"check_key,omitempty"`
+	// "running", "passed", "failed", or "skipped".
+	Status      string             `protobuf:"bytes,4,opt,name=status,proto3" json:"status,omitempty"`
+	Summary     string             `protobuf:"bytes,5,opt,name=summary,proto3" json:"summary,omitempty"`
+	DetailsUrl  string             `protobuf:"bytes,6,opt,name=details_url,json=detailsUrl,proto3" json:"details_url,omitempty"`
+	Annotations []*CheckAnnotation `protobuf:"bytes,7,rep,name=annotations,proto3" json:"annotations,omitempty"`
+	Log         string             `protobuf:"bytes,8,opt,name=log,proto3" json:"log,omitempty"`
+	// When true, account admin records an administrative_override evidence row
+	// preserving underlying failed evidence rather than overwriting it.
+	AdminOverride  bool   `protobuf:"varint,9,opt,name=admin_override,json=adminOverride,proto3" json:"admin_override,omitempty"`
+	OverrideReason string `protobuf:"bytes,10,opt,name=override_reason,json=overrideReason,proto3" json:"override_reason,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ReportExternalCheckRequest) Reset() {
+	*x = ReportExternalCheckRequest{}
+	mi := &file_proto_core_v1_check_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportExternalCheckRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportExternalCheckRequest) ProtoMessage() {}
+
+func (x *ReportExternalCheckRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_check_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportExternalCheckRequest.ProtoReflect.Descriptor instead.
+func (*ReportExternalCheckRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ReportExternalCheckRequest) GetChangesetId() string {
+	if x != nil {
+		return x.ChangesetId
+	}
+	return ""
+}
+
+func (x *ReportExternalCheckRequest) GetPatchsetId() string {
+	if x != nil {
+		return x.PatchsetId
+	}
+	return ""
+}
+
+func (x *ReportExternalCheckRequest) GetCheckKey() string {
+	if x != nil {
+		return x.CheckKey
+	}
+	return ""
+}
+
+func (x *ReportExternalCheckRequest) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *ReportExternalCheckRequest) GetSummary() string {
+	if x != nil {
+		return x.Summary
+	}
+	return ""
+}
+
+func (x *ReportExternalCheckRequest) GetDetailsUrl() string {
+	if x != nil {
+		return x.DetailsUrl
+	}
+	return ""
+}
+
+func (x *ReportExternalCheckRequest) GetAnnotations() []*CheckAnnotation {
+	if x != nil {
+		return x.Annotations
+	}
+	return nil
+}
+
+func (x *ReportExternalCheckRequest) GetLog() string {
+	if x != nil {
+		return x.Log
+	}
+	return ""
+}
+
+func (x *ReportExternalCheckRequest) GetAdminOverride() bool {
+	if x != nil {
+		return x.AdminOverride
+	}
+	return false
+}
+
+func (x *ReportExternalCheckRequest) GetOverrideReason() string {
+	if x != nil {
+		return x.OverrideReason
+	}
+	return ""
+}
+
+type ApproveLocalAttestationRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetId   string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	PatchsetId    string                 `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
+	CheckKey      string                 `protobuf:"bytes,3,opt,name=check_key,json=checkKey,proto3" json:"check_key,omitempty"`
+	EvidenceId    string                 `protobuf:"bytes,4,opt,name=evidence_id,json=evidenceId,proto3" json:"evidence_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ApproveLocalAttestationRequest) Reset() {
+	*x = ApproveLocalAttestationRequest{}
+	mi := &file_proto_core_v1_check_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApproveLocalAttestationRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApproveLocalAttestationRequest) ProtoMessage() {}
+
+func (x *ApproveLocalAttestationRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_check_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApproveLocalAttestationRequest.ProtoReflect.Descriptor instead.
+func (*ApproveLocalAttestationRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ApproveLocalAttestationRequest) GetChangesetId() string {
+	if x != nil {
+		return x.ChangesetId
+	}
+	return ""
+}
+
+func (x *ApproveLocalAttestationRequest) GetPatchsetId() string {
+	if x != nil {
+		return x.PatchsetId
+	}
+	return ""
+}
+
+func (x *ApproveLocalAttestationRequest) GetCheckKey() string {
+	if x != nil {
+		return x.CheckKey
+	}
+	return ""
+}
+
+func (x *ApproveLocalAttestationRequest) GetEvidenceId() string {
+	if x != nil {
+		return x.EvidenceId
+	}
+	return ""
+}
+
+type AllowPatchsetSecretsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ChangesetId   string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
 	PatchsetId    string                 `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
@@ -404,246 +1007,9 @@ type ListCheckRunsRequest struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *ListCheckRunsRequest) Reset() {
-	*x = ListCheckRunsRequest{}
-	mi := &file_proto_core_v1_check_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListCheckRunsRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListCheckRunsRequest) ProtoMessage() {}
-
-func (x *ListCheckRunsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_check_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListCheckRunsRequest.ProtoReflect.Descriptor instead.
-func (*ListCheckRunsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *ListCheckRunsRequest) GetChangesetId() string {
-	if x != nil {
-		return x.ChangesetId
-	}
-	return ""
-}
-
-func (x *ListCheckRunsRequest) GetPatchsetId() string {
-	if x != nil {
-		return x.PatchsetId
-	}
-	return ""
-}
-
-type ListCheckRunsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Runs          []*CheckRun            `protobuf:"bytes,1,rep,name=runs,proto3" json:"runs,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListCheckRunsResponse) Reset() {
-	*x = ListCheckRunsResponse{}
-	mi := &file_proto_core_v1_check_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListCheckRunsResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListCheckRunsResponse) ProtoMessage() {}
-
-func (x *ListCheckRunsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_check_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListCheckRunsResponse.ProtoReflect.Descriptor instead.
-func (*ListCheckRunsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *ListCheckRunsResponse) GetRuns() []*CheckRun {
-	if x != nil {
-		return x.Runs
-	}
-	return nil
-}
-
-type GetCheckRunRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetCheckRunRequest) Reset() {
-	*x = GetCheckRunRequest{}
-	mi := &file_proto_core_v1_check_proto_msgTypes[5]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetCheckRunRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetCheckRunRequest) ProtoMessage() {}
-
-func (x *GetCheckRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_check_proto_msgTypes[5]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetCheckRunRequest.ProtoReflect.Descriptor instead.
-func (*GetCheckRunRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{5}
-}
-
-func (x *GetCheckRunRequest) GetRunId() string {
-	if x != nil {
-		return x.RunId
-	}
-	return ""
-}
-
-type RerunCheckRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RerunCheckRequest) Reset() {
-	*x = RerunCheckRequest{}
-	mi := &file_proto_core_v1_check_proto_msgTypes[6]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RerunCheckRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RerunCheckRequest) ProtoMessage() {}
-
-func (x *RerunCheckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_check_proto_msgTypes[6]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RerunCheckRequest.ProtoReflect.Descriptor instead.
-func (*RerunCheckRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{6}
-}
-
-func (x *RerunCheckRequest) GetRunId() string {
-	if x != nil {
-		return x.RunId
-	}
-	return ""
-}
-
-type StreamCheckRunRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	AfterSeq      int64                  `protobuf:"varint,2,opt,name=after_seq,json=afterSeq,proto3" json:"after_seq,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *StreamCheckRunRequest) Reset() {
-	*x = StreamCheckRunRequest{}
-	mi := &file_proto_core_v1_check_proto_msgTypes[7]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StreamCheckRunRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StreamCheckRunRequest) ProtoMessage() {}
-
-func (x *StreamCheckRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_check_proto_msgTypes[7]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StreamCheckRunRequest.ProtoReflect.Descriptor instead.
-func (*StreamCheckRunRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{7}
-}
-
-func (x *StreamCheckRunRequest) GetRunId() string {
-	if x != nil {
-		return x.RunId
-	}
-	return ""
-}
-
-func (x *StreamCheckRunRequest) GetAfterSeq() int64 {
-	if x != nil {
-		return x.AfterSeq
-	}
-	return 0
-}
-
-type AllowPatchsetSecretsRequest struct {
-	state       protoimpl.MessageState `protogen:"open.v1"`
-	ChangesetId string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
-	// Optional; defaults to the changeset's current patchset.
-	PatchsetId    string `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
 func (x *AllowPatchsetSecretsRequest) Reset() {
 	*x = AllowPatchsetSecretsRequest{}
-	mi := &file_proto_core_v1_check_proto_msgTypes[8]
+	mi := &file_proto_core_v1_check_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -655,7 +1021,7 @@ func (x *AllowPatchsetSecretsRequest) String() string {
 func (*AllowPatchsetSecretsRequest) ProtoMessage() {}
 
 func (x *AllowPatchsetSecretsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_check_proto_msgTypes[8]
+	mi := &file_proto_core_v1_check_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -668,7 +1034,7 @@ func (x *AllowPatchsetSecretsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AllowPatchsetSecretsRequest.ProtoReflect.Descriptor instead.
 func (*AllowPatchsetSecretsRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{8}
+	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *AllowPatchsetSecretsRequest) GetChangesetId() string {
@@ -691,7 +1057,7 @@ type AllowPatchsetSecretsResponse struct {
 	PatchsetId         string                 `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
 	AllowedBySubjectId string                 `protobuf:"bytes,3,opt,name=allowed_by_subject_id,json=allowedBySubjectId,proto3" json:"allowed_by_subject_id,omitempty"`
 	AllowedAt          string                 `protobuf:"bytes,4,opt,name=allowed_at,json=allowedAt,proto3" json:"allowed_at,omitempty"`
-	RerunChecks        []*CheckRun            `protobuf:"bytes,5,rep,name=rerun_checks,json=rerunChecks,proto3" json:"rerun_checks,omitempty"`
+	RetriggeredRunIds  []string               `protobuf:"bytes,5,rep,name=retriggered_run_ids,json=retriggeredRunIds,proto3" json:"retriggered_run_ids,omitempty"`
 	Attribution        *ActorAttribution      `protobuf:"bytes,6,opt,name=attribution,proto3" json:"attribution,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
@@ -699,7 +1065,7 @@ type AllowPatchsetSecretsResponse struct {
 
 func (x *AllowPatchsetSecretsResponse) Reset() {
 	*x = AllowPatchsetSecretsResponse{}
-	mi := &file_proto_core_v1_check_proto_msgTypes[9]
+	mi := &file_proto_core_v1_check_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -711,7 +1077,7 @@ func (x *AllowPatchsetSecretsResponse) String() string {
 func (*AllowPatchsetSecretsResponse) ProtoMessage() {}
 
 func (x *AllowPatchsetSecretsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_check_proto_msgTypes[9]
+	mi := &file_proto_core_v1_check_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -724,7 +1090,7 @@ func (x *AllowPatchsetSecretsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AllowPatchsetSecretsResponse.ProtoReflect.Descriptor instead.
 func (*AllowPatchsetSecretsResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{9}
+	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *AllowPatchsetSecretsResponse) GetChangesetId() string {
@@ -755,9 +1121,9 @@ func (x *AllowPatchsetSecretsResponse) GetAllowedAt() string {
 	return ""
 }
 
-func (x *AllowPatchsetSecretsResponse) GetRerunChecks() []*CheckRun {
+func (x *AllowPatchsetSecretsResponse) GetRetriggeredRunIds() []string {
 	if x != nil {
-		return x.RerunChecks
+		return x.RetriggeredRunIds
 	}
 	return nil
 }
@@ -769,20 +1135,17 @@ func (x *AllowPatchsetSecretsResponse) GetAttribution() *ActorAttribution {
 	return nil
 }
 
-// ApprovePatchsetCIRequest authorizes secretless CI checks, folder automations,
-// and draft branch mirroring for one external public-slice patchset.
 type ApprovePatchsetCIRequest struct {
-	state       protoimpl.MessageState `protogen:"open.v1"`
-	ChangesetId string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
-	// Optional; defaults to the changeset's current patchset.
-	PatchsetId    string `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetId   string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	PatchsetId    string                 `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ApprovePatchsetCIRequest) Reset() {
 	*x = ApprovePatchsetCIRequest{}
-	mi := &file_proto_core_v1_check_proto_msgTypes[10]
+	mi := &file_proto_core_v1_check_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -794,7 +1157,7 @@ func (x *ApprovePatchsetCIRequest) String() string {
 func (*ApprovePatchsetCIRequest) ProtoMessage() {}
 
 func (x *ApprovePatchsetCIRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_check_proto_msgTypes[10]
+	mi := &file_proto_core_v1_check_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -807,7 +1170,7 @@ func (x *ApprovePatchsetCIRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovePatchsetCIRequest.ProtoReflect.Descriptor instead.
 func (*ApprovePatchsetCIRequest) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{10}
+	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ApprovePatchsetCIRequest) GetChangesetId() string {
@@ -830,7 +1193,7 @@ type ApprovePatchsetCIResponse struct {
 	PatchsetId         string                 `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
 	AllowedBySubjectId string                 `protobuf:"bytes,3,opt,name=allowed_by_subject_id,json=allowedBySubjectId,proto3" json:"allowed_by_subject_id,omitempty"`
 	AllowedAt          string                 `protobuf:"bytes,4,opt,name=allowed_at,json=allowedAt,proto3" json:"allowed_at,omitempty"`
-	QueuedChecks       []*CheckRun            `protobuf:"bytes,5,rep,name=queued_checks,json=queuedChecks,proto3" json:"queued_checks,omitempty"`
+	QueuedRunIds       []string               `protobuf:"bytes,5,rep,name=queued_run_ids,json=queuedRunIds,proto3" json:"queued_run_ids,omitempty"`
 	Attribution        *ActorAttribution      `protobuf:"bytes,6,opt,name=attribution,proto3" json:"attribution,omitempty"`
 	Created            bool                   `protobuf:"varint,7,opt,name=created,proto3" json:"created,omitempty"`
 	unknownFields      protoimpl.UnknownFields
@@ -839,7 +1202,7 @@ type ApprovePatchsetCIResponse struct {
 
 func (x *ApprovePatchsetCIResponse) Reset() {
 	*x = ApprovePatchsetCIResponse{}
-	mi := &file_proto_core_v1_check_proto_msgTypes[11]
+	mi := &file_proto_core_v1_check_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -851,7 +1214,7 @@ func (x *ApprovePatchsetCIResponse) String() string {
 func (*ApprovePatchsetCIResponse) ProtoMessage() {}
 
 func (x *ApprovePatchsetCIResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_core_v1_check_proto_msgTypes[11]
+	mi := &file_proto_core_v1_check_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -864,7 +1227,7 @@ func (x *ApprovePatchsetCIResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovePatchsetCIResponse.ProtoReflect.Descriptor instead.
 func (*ApprovePatchsetCIResponse) Descriptor() ([]byte, []int) {
-	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{11}
+	return file_proto_core_v1_check_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ApprovePatchsetCIResponse) GetChangesetId() string {
@@ -895,9 +1258,9 @@ func (x *ApprovePatchsetCIResponse) GetAllowedAt() string {
 	return ""
 }
 
-func (x *ApprovePatchsetCIResponse) GetQueuedChecks() []*CheckRun {
+func (x *ApprovePatchsetCIResponse) GetQueuedRunIds() []string {
 	if x != nil {
-		return x.QueuedChecks
+		return x.QueuedRunIds
 	}
 	return nil
 }
@@ -920,102 +1283,153 @@ var File_proto_core_v1_check_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_check_proto_rawDesc = "" +
 	"\n" +
-	"\x19proto/core/v1/check.proto\x12\x10gitslice.core.v1\x1a\x1aproto/core/v1/common.proto\"\x81\x06\n" +
-	"\bCheckRun\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
-	"\fchangeset_id\x18\x02 \x01(\tR\vchangesetId\x12\x1f\n" +
-	"\vpatchset_id\x18\x03 \x01(\tR\n" +
-	"patchsetId\x12\x1d\n" +
-	"\n" +
-	"check_name\x18\x04 \x01(\tR\tcheckName\x12\x1b\n" +
-	"\tdaemon_id\x18\x05 \x01(\tR\bdaemonId\x12\x1e\n" +
-	"\n" +
-	"provenance\x18\x06 \x01(\tR\n" +
-	"provenance\x12\x18\n" +
-	"\aattempt\x18\a \x01(\x05R\aattempt\x12\x16\n" +
-	"\x06status\x18\b \x01(\tR\x06status\x12\x1b\n" +
-	"\texit_code\x18\t \x01(\x05R\bexitCode\x12\x18\n" +
-	"\asummary\x18\n" +
-	" \x01(\tR\asummary\x12\x1d\n" +
-	"\n" +
-	"started_at\x18\v \x01(\tR\tstartedAt\x12\x1f\n" +
-	"\vfinished_at\x18\f \x01(\tR\n" +
-	"finishedAt\x12\x1f\n" +
-	"\vduration_ms\x18\r \x01(\x03R\n" +
-	"durationMs\x12\x1d\n" +
-	"\n" +
-	"created_at\x18\x0e \x01(\tR\tcreatedAt\x12\x1f\n" +
-	"\vdaemon_name\x18\x0f \x01(\tR\n" +
-	"daemonName\x12#\n" +
-	"\rdaemon_online\x18\x10 \x01(\bR\fdaemonOnline\x12-\n" +
-	"\x13daemon_last_seen_at\x18\x11 \x01(\tR\x10daemonLastSeenAt\x12*\n" +
-	"\x11automation_run_id\x18\x12 \x01(\tR\x0fautomationRunId\x12\x1f\n" +
-	"\vdetails_url\x18\x13 \x01(\tR\n" +
-	"detailsUrl\x12C\n" +
-	"\vannotations\x18\x14 \x03(\v2!.gitslice.core.v1.CheckAnnotationR\vannotations\x126\n" +
-	"\ametrics\x18\x15 \x01(\v2\x1c.gitslice.core.v1.RunMetricsR\ametrics\x12\x1d\n" +
-	"\n" +
-	"is_preview\x18\x16 \x01(\bR\tisPreview\"\x8f\x01\n" +
+	"\x19proto/core/v1/check.proto\x12\x10gitslice.core.v1\x1a\x1aproto/core/v1/common.proto\"\x8f\x01\n" +
 	"\x0fCheckAnnotation\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1d\n" +
 	"\n" +
 	"start_line\x18\x02 \x01(\x05R\tstartLine\x12\x19\n" +
 	"\bend_line\x18\x03 \x01(\x05R\aendLine\x12\x14\n" +
 	"\x05level\x18\x04 \x01(\tR\x05level\x12\x18\n" +
-	"\amessage\x18\x05 \x01(\tR\amessage\"\x83\x01\n" +
-	"\vCheckRunLog\x12\x15\n" +
-	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x10\n" +
-	"\x03seq\x18\x02 \x01(\x03R\x03seq\x12\x16\n" +
-	"\x06stream\x18\x03 \x01(\tR\x06stream\x12\x14\n" +
-	"\x05chunk\x18\x04 \x01(\tR\x05chunk\x12\x1d\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\"\x91\x06\n" +
+	"\rCheckEvidence\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
 	"\n" +
-	"created_at\x18\x05 \x01(\tR\tcreatedAt\"Z\n" +
-	"\x14ListCheckRunsRequest\x12!\n" +
+	"subject_id\x18\x02 \x01(\tR\tsubjectId\x12,\n" +
+	"\x12requirement_set_id\x18\x03 \x01(\tR\x10requirementSetId\x12\x1b\n" +
+	"\tcheck_key\x18\x04 \x01(\tR\bcheckKey\x12#\n" +
+	"\revidence_kind\x18\x05 \x01(\tR\fevidenceKind\x12'\n" +
+	"\x0freported_status\x18\x06 \x01(\tR\x0ereportedStatus\x12\x1e\n" +
+	"\n" +
+	"conclusion\x18\a \x01(\tR\n" +
+	"conclusion\x12\x16\n" +
+	"\x06reason\x18\b \x01(\tR\x06reason\x12#\n" +
+	"\rinvocation_id\x18\t \x01(\tR\finvocationId\x12\x15\n" +
+	"\x06run_id\x18\n" +
+	" \x01(\tR\x05runId\x12'\n" +
+	"\x0fexecution_epoch\x18\v \x01(\x05R\x0eexecutionEpoch\x12\x18\n" +
+	"\asummary\x18\f \x01(\tR\asummary\x12\x1f\n" +
+	"\vdetails_url\x18\r \x01(\tR\n" +
+	"detailsUrl\x12C\n" +
+	"\vannotations\x18\x0e \x03(\v2!.gitslice.core.v1.CheckAnnotationR\vannotations\x12\x17\n" +
+	"\ahas_log\x18\x0f \x01(\bR\x06hasLog\x12(\n" +
+	"\x10local_proof_json\x18\x10 \x01(\tR\x0elocalProofJson\x121\n" +
+	"\x14evidence_fingerprint\x18\x11 \x01(\tR\x13evidenceFingerprint\x123\n" +
+	"\x16reused_from_subject_id\x18\x12 \x01(\tR\x13reusedFromSubjectId\x12(\n" +
+	"\x10actor_subject_id\x18\x13 \x01(\tR\x0eactorSubjectId\x12'\n" +
+	"\x0foverride_reason\x18\x14 \x01(\tR\x0eoverrideReason\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\x15 \x01(\tR\tcreatedAt\"\xb2\x06\n" +
+	"\fCheckVerdict\x12\x1b\n" +
+	"\tcheck_key\x18\x01 \x01(\tR\bcheckKey\x12,\n" +
+	"\x12requirement_set_id\x18\x02 \x01(\tR\x10requirementSetId\x12\x1d\n" +
+	"\n" +
+	"subject_id\x18\x03 \x01(\tR\tsubjectId\x12!\n" +
+	"\fchangeset_id\x18\x04 \x01(\tR\vchangesetId\x12\x1f\n" +
+	"\vpatchset_id\x18\x05 \x01(\tR\n" +
+	"patchsetId\x12\x16\n" +
+	"\x06status\x18\x06 \x01(\tR\x06status\x12\x1a\n" +
+	"\brequired\x18\a \x01(\bR\brequired\x12\x19\n" +
+	"\blocal_ci\x18\b \x01(\tR\alocalCi\x12$\n" +
+	"\rapplicability\x18\t \x01(\tR\rapplicability\x121\n" +
+	"\x14applicability_reason\x18\n" +
+	" \x01(\tR\x13applicabilityReason\x120\n" +
+	"\x14producer_workflow_id\x18\v \x01(\tR\x12producerWorkflowId\x12#\n" +
+	"\rproducer_mode\x18\f \x01(\tR\fproducerMode\x12-\n" +
+	"\x12verdict_generation\x18\r \x01(\x03R\x11verdictGeneration\x12H\n" +
+	"\x0factive_evidence\x18\x0e \x01(\v2\x1f.gitslice.core.v1.CheckEvidenceR\x0eactiveEvidence\x12L\n" +
+	"\x11override_evidence\x18\x0f \x01(\v2\x1f.gitslice.core.v1.CheckEvidenceR\x10overrideEvidence\x124\n" +
+	"\x16evidence_history_count\x18\x10 \x01(\x05R\x14evidenceHistoryCount\x12\x1d\n" +
+	"\n" +
+	"updated_at\x18\x11 \x01(\tR\tupdatedAt\x12!\n" +
+	"\fcan_override\x18\x12 \x01(\bR\vcanOverride\x126\n" +
+	"\x17can_approve_attestation\x18\x13 \x01(\bR\x15canApproveAttestation\"v\n" +
+	"\x11ListChecksRequest\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
 	"\vpatchset_id\x18\x02 \x01(\tR\n" +
-	"patchsetId\"G\n" +
-	"\x15ListCheckRunsResponse\x12.\n" +
-	"\x04runs\x18\x01 \x03(\v2\x1a.gitslice.core.v1.CheckRunR\x04runs\"+\n" +
-	"\x12GetCheckRunRequest\x12\x15\n" +
-	"\x06run_id\x18\x01 \x01(\tR\x05runId\"*\n" +
-	"\x11RerunCheckRequest\x12\x15\n" +
-	"\x06run_id\x18\x01 \x01(\tR\x05runId\"K\n" +
-	"\x15StreamCheckRunRequest\x12\x15\n" +
-	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1b\n" +
-	"\tafter_seq\x18\x02 \x01(\x03R\bafterSeq\"a\n" +
+	"patchsetId\x12\x1d\n" +
+	"\n" +
+	"subject_id\x18\x03 \x01(\tR\tsubjectId\"\xe2\x03\n" +
+	"\x12ListChecksResponse\x12\x1d\n" +
+	"\n" +
+	"subject_id\x18\x01 \x01(\tR\tsubjectId\x12!\n" +
+	"\fsubject_kind\x18\x02 \x01(\tR\vsubjectKind\x12,\n" +
+	"\x12requirement_set_id\x18\x03 \x01(\tR\x10requirementSetId\x12(\n" +
+	"\x10policy_commit_id\x18\x04 \x01(\tR\x0epolicyCommitId\x123\n" +
+	"\x15evaluation_generation\x18\x05 \x01(\x03R\x14evaluationGeneration\x12+\n" +
+	"\x11evaluation_status\x18\x06 \x01(\tR\x10evaluationStatus\x12#\n" +
+	"\rerror_message\x18\a \x01(\tR\ferrorMessage\x126\n" +
+	"\x06checks\x18\b \x03(\v2\x1e.gitslice.core.v1.CheckVerdictR\x06checks\x12$\n" +
+	"\x0ecan_approve_ci\x18\t \x01(\bR\fcanApproveCi\x12*\n" +
+	"\x11can_allow_secrets\x18\n" +
+	" \x01(\bR\x0fcanAllowSecrets\x12!\n" +
+	"\fcan_override\x18\v \x01(\bR\vcanOverride\"v\n" +
+	"\x1aGetCheckEvidenceLogRequest\x12\x1f\n" +
+	"\vevidence_id\x18\x01 \x01(\tR\n" +
+	"evidenceId\x12\x16\n" +
+	"\x06offset\x18\x02 \x01(\x03R\x06offset\x12\x1f\n" +
+	"\vlimit_bytes\x18\x03 \x01(\x05R\n" +
+	"limitBytes\"\x97\x01\n" +
+	"\x1bGetCheckEvidenceLogResponse\x12\x1f\n" +
+	"\vevidence_id\x18\x01 \x01(\tR\n" +
+	"evidenceId\x12\x18\n" +
+	"\acontent\x18\x02 \x01(\tR\acontent\x12\x1f\n" +
+	"\vtotal_bytes\x18\x03 \x01(\x03R\n" +
+	"totalBytes\x12\x1c\n" +
+	"\ttruncated\x18\x04 \x01(\bR\ttruncated\"\xf7\x02\n" +
+	"\x1aReportExternalCheckRequest\x12!\n" +
+	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
+	"\vpatchset_id\x18\x02 \x01(\tR\n" +
+	"patchsetId\x12\x1b\n" +
+	"\tcheck_key\x18\x03 \x01(\tR\bcheckKey\x12\x16\n" +
+	"\x06status\x18\x04 \x01(\tR\x06status\x12\x18\n" +
+	"\asummary\x18\x05 \x01(\tR\asummary\x12\x1f\n" +
+	"\vdetails_url\x18\x06 \x01(\tR\n" +
+	"detailsUrl\x12C\n" +
+	"\vannotations\x18\a \x03(\v2!.gitslice.core.v1.CheckAnnotationR\vannotations\x12\x10\n" +
+	"\x03log\x18\b \x01(\tR\x03log\x12%\n" +
+	"\x0eadmin_override\x18\t \x01(\bR\radminOverride\x12'\n" +
+	"\x0foverride_reason\x18\n" +
+	" \x01(\tR\x0eoverrideReason\"\xa2\x01\n" +
+	"\x1eApproveLocalAttestationRequest\x12!\n" +
+	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
+	"\vpatchset_id\x18\x02 \x01(\tR\n" +
+	"patchsetId\x12\x1b\n" +
+	"\tcheck_key\x18\x03 \x01(\tR\bcheckKey\x12\x1f\n" +
+	"\vevidence_id\x18\x04 \x01(\tR\n" +
+	"evidenceId\"a\n" +
 	"\x1bAllowPatchsetSecretsRequest\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
 	"\vpatchset_id\x18\x02 \x01(\tR\n" +
-	"patchsetId\"\xb9\x02\n" +
+	"patchsetId\"\xaa\x02\n" +
 	"\x1cAllowPatchsetSecretsResponse\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
 	"\vpatchset_id\x18\x02 \x01(\tR\n" +
 	"patchsetId\x121\n" +
 	"\x15allowed_by_subject_id\x18\x03 \x01(\tR\x12allowedBySubjectId\x12\x1d\n" +
 	"\n" +
-	"allowed_at\x18\x04 \x01(\tR\tallowedAt\x12=\n" +
-	"\frerun_checks\x18\x05 \x03(\v2\x1a.gitslice.core.v1.CheckRunR\vrerunChecks\x12D\n" +
+	"allowed_at\x18\x04 \x01(\tR\tallowedAt\x12.\n" +
+	"\x13retriggered_run_ids\x18\x05 \x03(\tR\x11retriggeredRunIds\x12D\n" +
 	"\vattribution\x18\x06 \x01(\v2\".gitslice.core.v1.ActorAttributionR\vattribution\"^\n" +
 	"\x18ApprovePatchsetCIRequest\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
 	"\vpatchset_id\x18\x02 \x01(\tR\n" +
-	"patchsetId\"\xd2\x02\n" +
+	"patchsetId\"\xb7\x02\n" +
 	"\x19ApprovePatchsetCIResponse\x12!\n" +
 	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
 	"\vpatchset_id\x18\x02 \x01(\tR\n" +
 	"patchsetId\x121\n" +
 	"\x15allowed_by_subject_id\x18\x03 \x01(\tR\x12allowedBySubjectId\x12\x1d\n" +
 	"\n" +
-	"allowed_at\x18\x04 \x01(\tR\tallowedAt\x12?\n" +
-	"\rqueued_checks\x18\x05 \x03(\v2\x1a.gitslice.core.v1.CheckRunR\fqueuedChecks\x12D\n" +
+	"allowed_at\x18\x04 \x01(\tR\tallowedAt\x12$\n" +
+	"\x0equeued_run_ids\x18\x05 \x03(\tR\fqueuedRunIds\x12D\n" +
 	"\vattribution\x18\x06 \x01(\v2\".gitslice.core.v1.ActorAttributionR\vattribution\x12\x18\n" +
-	"\acreated\x18\a \x01(\bR\acreated2\xd1\x04\n" +
-	"\fCheckService\x12`\n" +
-	"\rListCheckRuns\x12&.gitslice.core.v1.ListCheckRunsRequest\x1a'.gitslice.core.v1.ListCheckRunsResponse\x12O\n" +
-	"\vGetCheckRun\x12$.gitslice.core.v1.GetCheckRunRequest\x1a\x1a.gitslice.core.v1.CheckRun\x12M\n" +
+	"\acreated\x18\a \x01(\bR\acreated2\x8a\x05\n" +
+	"\fCheckService\x12W\n" +
 	"\n" +
-	"RerunCheck\x12#.gitslice.core.v1.RerunCheckRequest\x1a\x1a.gitslice.core.v1.CheckRun\x12Z\n" +
-	"\x0eStreamCheckRun\x12'.gitslice.core.v1.StreamCheckRunRequest\x1a\x1d.gitslice.core.v1.CheckRunLog0\x01\x12u\n" +
+	"ListChecks\x12#.gitslice.core.v1.ListChecksRequest\x1a$.gitslice.core.v1.ListChecksResponse\x12r\n" +
+	"\x13GetCheckEvidenceLog\x12,.gitslice.core.v1.GetCheckEvidenceLogRequest\x1a-.gitslice.core.v1.GetCheckEvidenceLogResponse\x12[\n" +
+	"\vReportCheck\x12,.gitslice.core.v1.ReportExternalCheckRequest\x1a\x1e.gitslice.core.v1.CheckVerdict\x12k\n" +
+	"\x17ApproveLocalAttestation\x120.gitslice.core.v1.ApproveLocalAttestationRequest\x1a\x1e.gitslice.core.v1.CheckVerdict\x12u\n" +
 	"\x14AllowPatchsetSecrets\x12-.gitslice.core.v1.AllowPatchsetSecretsRequest\x1a..gitslice.core.v1.AllowPatchsetSecretsResponse\x12l\n" +
 	"\x11ApprovePatchsetCI\x12*.gitslice.core.v1.ApprovePatchsetCIRequest\x1a+.gitslice.core.v1.ApprovePatchsetCIResponseB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
 
@@ -1031,43 +1445,43 @@ func file_proto_core_v1_check_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_check_proto_rawDescData
 }
 
-var file_proto_core_v1_check_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_proto_core_v1_check_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_proto_core_v1_check_proto_goTypes = []any{
-	(*CheckRun)(nil),                     // 0: gitslice.core.v1.CheckRun
-	(*CheckAnnotation)(nil),              // 1: gitslice.core.v1.CheckAnnotation
-	(*CheckRunLog)(nil),                  // 2: gitslice.core.v1.CheckRunLog
-	(*ListCheckRunsRequest)(nil),         // 3: gitslice.core.v1.ListCheckRunsRequest
-	(*ListCheckRunsResponse)(nil),        // 4: gitslice.core.v1.ListCheckRunsResponse
-	(*GetCheckRunRequest)(nil),           // 5: gitslice.core.v1.GetCheckRunRequest
-	(*RerunCheckRequest)(nil),            // 6: gitslice.core.v1.RerunCheckRequest
-	(*StreamCheckRunRequest)(nil),        // 7: gitslice.core.v1.StreamCheckRunRequest
-	(*AllowPatchsetSecretsRequest)(nil),  // 8: gitslice.core.v1.AllowPatchsetSecretsRequest
-	(*AllowPatchsetSecretsResponse)(nil), // 9: gitslice.core.v1.AllowPatchsetSecretsResponse
-	(*ApprovePatchsetCIRequest)(nil),     // 10: gitslice.core.v1.ApprovePatchsetCIRequest
-	(*ApprovePatchsetCIResponse)(nil),    // 11: gitslice.core.v1.ApprovePatchsetCIResponse
-	(*RunMetrics)(nil),                   // 12: gitslice.core.v1.RunMetrics
-	(*ActorAttribution)(nil),             // 13: gitslice.core.v1.ActorAttribution
+	(*CheckAnnotation)(nil),                // 0: gitslice.core.v1.CheckAnnotation
+	(*CheckEvidence)(nil),                  // 1: gitslice.core.v1.CheckEvidence
+	(*CheckVerdict)(nil),                   // 2: gitslice.core.v1.CheckVerdict
+	(*ListChecksRequest)(nil),              // 3: gitslice.core.v1.ListChecksRequest
+	(*ListChecksResponse)(nil),             // 4: gitslice.core.v1.ListChecksResponse
+	(*GetCheckEvidenceLogRequest)(nil),     // 5: gitslice.core.v1.GetCheckEvidenceLogRequest
+	(*GetCheckEvidenceLogResponse)(nil),    // 6: gitslice.core.v1.GetCheckEvidenceLogResponse
+	(*ReportExternalCheckRequest)(nil),     // 7: gitslice.core.v1.ReportExternalCheckRequest
+	(*ApproveLocalAttestationRequest)(nil), // 8: gitslice.core.v1.ApproveLocalAttestationRequest
+	(*AllowPatchsetSecretsRequest)(nil),    // 9: gitslice.core.v1.AllowPatchsetSecretsRequest
+	(*AllowPatchsetSecretsResponse)(nil),   // 10: gitslice.core.v1.AllowPatchsetSecretsResponse
+	(*ApprovePatchsetCIRequest)(nil),       // 11: gitslice.core.v1.ApprovePatchsetCIRequest
+	(*ApprovePatchsetCIResponse)(nil),      // 12: gitslice.core.v1.ApprovePatchsetCIResponse
+	(*ActorAttribution)(nil),               // 13: gitslice.core.v1.ActorAttribution
 }
 var file_proto_core_v1_check_proto_depIdxs = []int32{
-	1,  // 0: gitslice.core.v1.CheckRun.annotations:type_name -> gitslice.core.v1.CheckAnnotation
-	12, // 1: gitslice.core.v1.CheckRun.metrics:type_name -> gitslice.core.v1.RunMetrics
-	0,  // 2: gitslice.core.v1.ListCheckRunsResponse.runs:type_name -> gitslice.core.v1.CheckRun
-	0,  // 3: gitslice.core.v1.AllowPatchsetSecretsResponse.rerun_checks:type_name -> gitslice.core.v1.CheckRun
-	13, // 4: gitslice.core.v1.AllowPatchsetSecretsResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	0,  // 5: gitslice.core.v1.ApprovePatchsetCIResponse.queued_checks:type_name -> gitslice.core.v1.CheckRun
+	0,  // 0: gitslice.core.v1.CheckEvidence.annotations:type_name -> gitslice.core.v1.CheckAnnotation
+	1,  // 1: gitslice.core.v1.CheckVerdict.active_evidence:type_name -> gitslice.core.v1.CheckEvidence
+	1,  // 2: gitslice.core.v1.CheckVerdict.override_evidence:type_name -> gitslice.core.v1.CheckEvidence
+	2,  // 3: gitslice.core.v1.ListChecksResponse.checks:type_name -> gitslice.core.v1.CheckVerdict
+	0,  // 4: gitslice.core.v1.ReportExternalCheckRequest.annotations:type_name -> gitslice.core.v1.CheckAnnotation
+	13, // 5: gitslice.core.v1.AllowPatchsetSecretsResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
 	13, // 6: gitslice.core.v1.ApprovePatchsetCIResponse.attribution:type_name -> gitslice.core.v1.ActorAttribution
-	3,  // 7: gitslice.core.v1.CheckService.ListCheckRuns:input_type -> gitslice.core.v1.ListCheckRunsRequest
-	5,  // 8: gitslice.core.v1.CheckService.GetCheckRun:input_type -> gitslice.core.v1.GetCheckRunRequest
-	6,  // 9: gitslice.core.v1.CheckService.RerunCheck:input_type -> gitslice.core.v1.RerunCheckRequest
-	7,  // 10: gitslice.core.v1.CheckService.StreamCheckRun:input_type -> gitslice.core.v1.StreamCheckRunRequest
-	8,  // 11: gitslice.core.v1.CheckService.AllowPatchsetSecrets:input_type -> gitslice.core.v1.AllowPatchsetSecretsRequest
-	10, // 12: gitslice.core.v1.CheckService.ApprovePatchsetCI:input_type -> gitslice.core.v1.ApprovePatchsetCIRequest
-	4,  // 13: gitslice.core.v1.CheckService.ListCheckRuns:output_type -> gitslice.core.v1.ListCheckRunsResponse
-	0,  // 14: gitslice.core.v1.CheckService.GetCheckRun:output_type -> gitslice.core.v1.CheckRun
-	0,  // 15: gitslice.core.v1.CheckService.RerunCheck:output_type -> gitslice.core.v1.CheckRun
-	2,  // 16: gitslice.core.v1.CheckService.StreamCheckRun:output_type -> gitslice.core.v1.CheckRunLog
-	9,  // 17: gitslice.core.v1.CheckService.AllowPatchsetSecrets:output_type -> gitslice.core.v1.AllowPatchsetSecretsResponse
-	11, // 18: gitslice.core.v1.CheckService.ApprovePatchsetCI:output_type -> gitslice.core.v1.ApprovePatchsetCIResponse
+	3,  // 7: gitslice.core.v1.CheckService.ListChecks:input_type -> gitslice.core.v1.ListChecksRequest
+	5,  // 8: gitslice.core.v1.CheckService.GetCheckEvidenceLog:input_type -> gitslice.core.v1.GetCheckEvidenceLogRequest
+	7,  // 9: gitslice.core.v1.CheckService.ReportCheck:input_type -> gitslice.core.v1.ReportExternalCheckRequest
+	8,  // 10: gitslice.core.v1.CheckService.ApproveLocalAttestation:input_type -> gitslice.core.v1.ApproveLocalAttestationRequest
+	9,  // 11: gitslice.core.v1.CheckService.AllowPatchsetSecrets:input_type -> gitslice.core.v1.AllowPatchsetSecretsRequest
+	11, // 12: gitslice.core.v1.CheckService.ApprovePatchsetCI:input_type -> gitslice.core.v1.ApprovePatchsetCIRequest
+	4,  // 13: gitslice.core.v1.CheckService.ListChecks:output_type -> gitslice.core.v1.ListChecksResponse
+	6,  // 14: gitslice.core.v1.CheckService.GetCheckEvidenceLog:output_type -> gitslice.core.v1.GetCheckEvidenceLogResponse
+	2,  // 15: gitslice.core.v1.CheckService.ReportCheck:output_type -> gitslice.core.v1.CheckVerdict
+	2,  // 16: gitslice.core.v1.CheckService.ApproveLocalAttestation:output_type -> gitslice.core.v1.CheckVerdict
+	10, // 17: gitslice.core.v1.CheckService.AllowPatchsetSecrets:output_type -> gitslice.core.v1.AllowPatchsetSecretsResponse
+	12, // 18: gitslice.core.v1.CheckService.ApprovePatchsetCI:output_type -> gitslice.core.v1.ApprovePatchsetCIResponse
 	13, // [13:19] is the sub-list for method output_type
 	7,  // [7:13] is the sub-list for method input_type
 	7,  // [7:7] is the sub-list for extension type_name
@@ -1087,7 +1501,7 @@ func file_proto_core_v1_check_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_check_proto_rawDesc), len(file_proto_core_v1_check_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 const (
@@ -52,7 +52,7 @@ type builtImage struct {
 // resolveBuiltImage hashes the Dockerfile and inputs of a build in the
 // materialized tree while confining every read and symlink inside the context
 // directory via os.OpenRoot.
-func resolveBuiltImage(workspaceRoot, scope string, b *checks.ImageBuild) (builtImage, error) {
+func resolveBuiltImage(workspaceRoot, scope string, b *workflowspec.ImageBuild) (builtImage, error) {
 	if b == nil {
 		return builtImage{}, fmt.Errorf("image build spec is nil")
 	}
@@ -541,7 +541,7 @@ func BuilderCacheMaxBytes() (int64, error) {
 	if strings.EqualFold(raw, "off") || raw == "0" {
 		return 0, nil
 	}
-	return checks.ParseMemoryBytes(raw)
+	return workflowspec.ParseMemoryBytes(raw)
 }
 
 // BuilderCacheUsedBytes queries the container runtime for its current build
@@ -699,7 +699,7 @@ func pruneImageListingProtecting(ctx context.Context, runtimePath, raw string, k
 			kept++
 			continue
 		}
-		if err := checks.ValidateImageRef(ref); err != nil {
+		if err := workflowspec.ValidateImageRef(ref); err != nil {
 			continue
 		}
 		rmCmd := exec.CommandContext(ctx, runtimePath, "image", "rm", "--", ref)

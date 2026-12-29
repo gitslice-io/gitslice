@@ -53,9 +53,6 @@ const (
 	// ChangesetServiceApproveChangesetProcedure is the fully-qualified name of the ChangesetService's
 	// ApproveChangeset RPC.
 	ChangesetServiceApproveChangesetProcedure = "/gitslice.core.v1.ChangesetService/ApproveChangeset"
-	// ChangesetServiceReportCheckResultProcedure is the fully-qualified name of the ChangesetService's
-	// ReportCheckResult RPC.
-	ChangesetServiceReportCheckResultProcedure = "/gitslice.core.v1.ChangesetService/ReportCheckResult"
 	// ChangesetServiceSubmitChangesetProcedure is the fully-qualified name of the ChangesetService's
 	// SubmitChangeset RPC.
 	ChangesetServiceSubmitChangesetProcedure = "/gitslice.core.v1.ChangesetService/SubmitChangeset"
@@ -156,7 +153,6 @@ type ChangesetServiceClient interface {
 	DiffChangeset(context.Context, *connect.Request[v1.DiffChangesetRequest]) (*connect.Response[v1.DiffChangesetResponse], error)
 	UpdateChangeset(context.Context, *connect.Request[v1.UpdateChangesetRequest]) (*connect.Response[v1.Patchset], error)
 	ApproveChangeset(context.Context, *connect.Request[v1.ApproveChangesetRequest]) (*connect.Response[v1.ApproveChangesetResponse], error)
-	ReportCheckResult(context.Context, *connect.Request[v1.ReportCheckResultRequest]) (*connect.Response[v1.ReportCheckResultResponse], error)
 	SubmitChangeset(context.Context, *connect.Request[v1.SubmitChangesetRequest]) (*connect.Response[v1.SubmitChangesetResponse], error)
 	AbandonChangeset(context.Context, *connect.Request[v1.AbandonChangesetRequest]) (*connect.Response[v1.Empty], error)
 	// CopyPath and MovePath copy or move a file or folder and land it at once,
@@ -247,12 +243,6 @@ func NewChangesetServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			httpClient,
 			baseURL+ChangesetServiceApproveChangesetProcedure,
 			connect.WithSchema(changesetServiceMethods.ByName("ApproveChangeset")),
-			connect.WithClientOptions(opts...),
-		),
-		reportCheckResult: connect.NewClient[v1.ReportCheckResultRequest, v1.ReportCheckResultResponse](
-			httpClient,
-			baseURL+ChangesetServiceReportCheckResultProcedure,
-			connect.WithSchema(changesetServiceMethods.ByName("ReportCheckResult")),
 			connect.WithClientOptions(opts...),
 		),
 		submitChangeset: connect.NewClient[v1.SubmitChangesetRequest, v1.SubmitChangesetResponse](
@@ -392,7 +382,6 @@ type changesetServiceClient struct {
 	diffChangeset               *connect.Client[v1.DiffChangesetRequest, v1.DiffChangesetResponse]
 	updateChangeset             *connect.Client[v1.UpdateChangesetRequest, v1.Patchset]
 	approveChangeset            *connect.Client[v1.ApproveChangesetRequest, v1.ApproveChangesetResponse]
-	reportCheckResult           *connect.Client[v1.ReportCheckResultRequest, v1.ReportCheckResultResponse]
 	submitChangeset             *connect.Client[v1.SubmitChangesetRequest, v1.SubmitChangesetResponse]
 	abandonChangeset            *connect.Client[v1.AbandonChangesetRequest, v1.Empty]
 	updateChangesetInfo         *connect.Client[v1.UpdateChangesetInfoRequest, v1.Changeset]
@@ -444,11 +433,6 @@ func (c *changesetServiceClient) UpdateChangeset(ctx context.Context, req *conne
 // ApproveChangeset calls gitslice.core.v1.ChangesetService.ApproveChangeset.
 func (c *changesetServiceClient) ApproveChangeset(ctx context.Context, req *connect.Request[v1.ApproveChangesetRequest]) (*connect.Response[v1.ApproveChangesetResponse], error) {
 	return c.approveChangeset.CallUnary(ctx, req)
-}
-
-// ReportCheckResult calls gitslice.core.v1.ChangesetService.ReportCheckResult.
-func (c *changesetServiceClient) ReportCheckResult(ctx context.Context, req *connect.Request[v1.ReportCheckResultRequest]) (*connect.Response[v1.ReportCheckResultResponse], error) {
-	return c.reportCheckResult.CallUnary(ctx, req)
 }
 
 // SubmitChangeset calls gitslice.core.v1.ChangesetService.SubmitChangeset.
@@ -564,7 +548,6 @@ type ChangesetServiceHandler interface {
 	DiffChangeset(context.Context, *connect.Request[v1.DiffChangesetRequest]) (*connect.Response[v1.DiffChangesetResponse], error)
 	UpdateChangeset(context.Context, *connect.Request[v1.UpdateChangesetRequest]) (*connect.Response[v1.Patchset], error)
 	ApproveChangeset(context.Context, *connect.Request[v1.ApproveChangesetRequest]) (*connect.Response[v1.ApproveChangesetResponse], error)
-	ReportCheckResult(context.Context, *connect.Request[v1.ReportCheckResultRequest]) (*connect.Response[v1.ReportCheckResultResponse], error)
 	SubmitChangeset(context.Context, *connect.Request[v1.SubmitChangesetRequest]) (*connect.Response[v1.SubmitChangesetResponse], error)
 	AbandonChangeset(context.Context, *connect.Request[v1.AbandonChangesetRequest]) (*connect.Response[v1.Empty], error)
 	// CopyPath and MovePath copy or move a file or folder and land it at once,
@@ -651,12 +634,6 @@ func NewChangesetServiceHandler(svc ChangesetServiceHandler, opts ...connect.Han
 		ChangesetServiceApproveChangesetProcedure,
 		svc.ApproveChangeset,
 		connect.WithSchema(changesetServiceMethods.ByName("ApproveChangeset")),
-		connect.WithHandlerOptions(opts...),
-	)
-	changesetServiceReportCheckResultHandler := connect.NewUnaryHandler(
-		ChangesetServiceReportCheckResultProcedure,
-		svc.ReportCheckResult,
-		connect.WithSchema(changesetServiceMethods.ByName("ReportCheckResult")),
 		connect.WithHandlerOptions(opts...),
 	)
 	changesetServiceSubmitChangesetHandler := connect.NewUnaryHandler(
@@ -799,8 +776,6 @@ func NewChangesetServiceHandler(svc ChangesetServiceHandler, opts ...connect.Han
 			changesetServiceUpdateChangesetHandler.ServeHTTP(w, r)
 		case ChangesetServiceApproveChangesetProcedure:
 			changesetServiceApproveChangesetHandler.ServeHTTP(w, r)
-		case ChangesetServiceReportCheckResultProcedure:
-			changesetServiceReportCheckResultHandler.ServeHTTP(w, r)
 		case ChangesetServiceSubmitChangesetProcedure:
 			changesetServiceSubmitChangesetHandler.ServeHTTP(w, r)
 		case ChangesetServiceAbandonChangesetProcedure:
@@ -874,10 +849,6 @@ func (UnimplementedChangesetServiceHandler) UpdateChangeset(context.Context, *co
 
 func (UnimplementedChangesetServiceHandler) ApproveChangeset(context.Context, *connect.Request[v1.ApproveChangesetRequest]) (*connect.Response[v1.ApproveChangesetResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.ApproveChangeset is not implemented"))
-}
-
-func (UnimplementedChangesetServiceHandler) ReportCheckResult(context.Context, *connect.Request[v1.ReportCheckResultRequest]) (*connect.Response[v1.ReportCheckResultResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.ReportCheckResult is not implemented"))
 }
 
 func (UnimplementedChangesetServiceHandler) SubmitChangeset(context.Context, *connect.Request[v1.SubmitChangesetRequest]) (*connect.Response[v1.SubmitChangesetResponse], error) {

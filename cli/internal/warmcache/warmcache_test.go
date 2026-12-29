@@ -233,7 +233,7 @@ func TestPushAndHydrateRoundTripWithDedupModesSymlinksAndStaleCleanup(t *testing
 	if err := os.MkdirAll(filepath.Join(appDirA, ".gitslice"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cacheYAML := `version: 1
+	cacheYAML := `version: 2
 cache:
   mounts:
     - name: cargo-target
@@ -427,7 +427,7 @@ func TestHydrateRejectsTamperedBlobAndSymlinkMountPath(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(ws, ".gitslice"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfgYAML := `version: 1
+	cfgYAML := `version: 2
 cache:
   mounts:
     - name: build
@@ -494,7 +494,7 @@ func TestHydrateMountThroughSymlinkedWorkspaceRoot(t *testing.T) {
 	defer cleanup()
 
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "app"}
-	cfgYAML := `version: 1
+	cfgYAML := `version: 2
 cache:
   mounts:
     - name: build
@@ -567,7 +567,7 @@ mounts:
     mount_path: target
     key: "legacy-{{os}}-{{arch}}"
 `
-	unifiedYAML := `version: 1
+	unifiedYAML := `version: 2
 cache:
   mounts:
     - name: unified-mount
@@ -590,7 +590,7 @@ cache:
 	}
 
 	// config.yaml without cache section ignores legacy cache.yaml.
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 1\nmerge:\n  rules: []\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 2\nmerge:\n  rules: []\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	locs, err = DiscoverConfigs(wsDir, nil)

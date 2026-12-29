@@ -32,7 +32,7 @@ func TestScanWorkspaceFilesIncludesUserDotPaths(t *testing.T) {
 	write("acme/payment/.env", "APP_ENV=test\n")
 	write("acme/payment/.github/workflows/ci.yml", "name: ci\n")
 	write("acme/payment/src/.keep", "")
-	write("acme/payment/.gitslice/config.yaml", "version: 1\n")
+	write("acme/payment/.gitslice/config.yaml", "version: 2\n")
 	write(".gs/slice.json", "{}")
 	write(".gs/state.json", "{}")
 	write(".git/config", "[core]\n")

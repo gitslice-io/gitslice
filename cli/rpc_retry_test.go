@@ -30,8 +30,9 @@ func TestRPCRetrySafe(t *testing.T) {
 		"/gitslice.core.v1.SliceService/RenameSlice":               false,
 		"/gitslice.core.v1.IssueService/CreateIssue":               false,
 		"/gitslice.core.v1.IssueService/ListIssues":                true,
-		"/gitslice.core.v1.CheckService/RerunCheck":                false,
-		"/gitslice.core.v1.CheckService/AllowPatchsetSecrets":      false,
+		"/gitslice.core.v1.WorkflowService/ListWorkflows":           true,
+		"/gitslice.core.v1.WorkflowService/RerunRun":                false,
+		"/gitslice.core.v1.CheckService/AllowPatchsetSecrets":       false,
 	} {
 		if got := rpcRetrySafe(method); got != want {
 			t.Errorf("rpcRetrySafe(%s) = %v, want %v", method, got, want)

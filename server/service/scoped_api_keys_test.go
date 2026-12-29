@@ -223,13 +223,13 @@ func TestScopedAndChildAPIKeysServiceEndToEnd(t *testing.T) {
 	_, err = handlers.Auth.CompleteCliLogin(childCtx, &corev1.CompleteCliLoginRequest{Code: "x"})
 	wantCode(t, err, codes.PermissionDenied, "CompleteCliLogin")
 
-	// Daemon management must reject restricted keys (both reader and contributor),
-	// even on a personal daemon owned by the caller.
-	personalDaemon, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{SubjectID: owner, Account: "alice", Name: "d-personal", Runtime: "test"})
+	// Runner management must reject restricted keys (both reader and contributor),
+	// even on a personal runner owned by the caller.
+	personalRunner, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{SubjectID: owner, Account: "alice", Name: "d-personal", Runtime: workflowRunnerRuntime})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := mem.Agents.ExposeDaemon(ctx, personalDaemon.Id, slicePublic.Id, owner); err != nil {
+	if err := mem.Runners.ExposeRunner(ctx, personalRunner.GetId(), slicePublic.Id, owner); err != nil {
 		t.Fatal(err)
 	}
 	contribKey, err := handlers.Auth.CreateApiKey(parentKeyCtx, &corev1.CreateApiKeyRequest{
@@ -242,43 +242,43 @@ func TestScopedAndChildAPIKeysServiceEndToEnd(t *testing.T) {
 	}
 	contribCtx := authCtxForSecret(contribKey.Secret)
 	for label, kctx := range map[string]context.Context{"reader": childCtx, "contributor": contribCtx} {
-		_, err = handlers.Agent.ExposeDaemon(kctx, &corev1.ExposeDaemonRequest{
-			DaemonId: personalDaemon.Id,
+		_, err = handlers.Runner.ExposeRunner(kctx, &corev1.ExposeRunnerRequest{
+			RunnerId: personalRunner.GetId(),
 			Slice:    &corev1.SliceRef{Account: "org", Slice: "app"},
 		})
-		wantCode(t, err, codes.PermissionDenied, label+" ExposeDaemon")
-		_, err = handlers.Agent.UnexposeDaemon(kctx, &corev1.UnexposeDaemonRequest{
-			DaemonId: personalDaemon.Id,
+		wantCode(t, err, codes.PermissionDenied, label+" ExposeRunner")
+		_, err = handlers.Runner.UnexposeRunner(kctx, &corev1.UnexposeRunnerRequest{
+			RunnerId: personalRunner.GetId(),
 			Slice:    &corev1.SliceRef{Account: "org", Slice: "docs"},
 		})
-		wantCode(t, err, codes.PermissionDenied, label+" UnexposeDaemon out-of-scope")
-		_, err = handlers.Agent.UnexposeDaemon(kctx, &corev1.UnexposeDaemonRequest{
-			DaemonId: personalDaemon.Id,
+		wantCode(t, err, codes.PermissionDenied, label+" UnexposeRunner out-of-scope")
+		_, err = handlers.Runner.UnexposeRunner(kctx, &corev1.UnexposeRunnerRequest{
+			RunnerId: personalRunner.GetId(),
 			Slice:    &corev1.SliceRef{Account: "org", Slice: "app"},
 		})
-		wantCode(t, err, codes.PermissionDenied, label+" UnexposeDaemon in-scope")
-		_, err = handlers.Agent.RenameDaemon(kctx, &corev1.RenameDaemonRequest{
-			DaemonId:    personalDaemon.Id,
+		wantCode(t, err, codes.PermissionDenied, label+" UnexposeRunner in-scope")
+		_, err = handlers.Runner.RenameRunner(kctx, &corev1.RenameRunnerRequest{
+			RunnerId:    personalRunner.GetId(),
 			DisplayName: "hijacked",
 		})
-		wantCode(t, err, codes.PermissionDenied, label+" RenameDaemon")
-		_, err = handlers.Agent.StandbyPoll(kctx, &corev1.StandbyPollRequest{
+		wantCode(t, err, codes.PermissionDenied, label+" RenameRunner")
+		_, err = handlers.Runner.StandbyPoll(kctx, &corev1.StandbyPollRequest{
 			Name:    "d-personal",
-			Runtime: ciDaemonRuntime,
+			Runtime: workflowRunnerRuntime,
 		})
 		wantCode(t, err, codes.PermissionDenied, label+" StandbyPoll")
-		err = handlers.Agent.connectStream(newFakeAgentConnectStream(kctx))
+		err = handlers.Runner.Connect(newFakeRunnerConnectStream(kctx))
 		wantCode(t, err, codes.PermissionDenied, label+" Connect")
-		if _, _, mErr := manageableDaemon(kctx, mem.Auth, mem.Agents, owner, personalDaemon.Id); mErr == nil {
-			t.Fatalf("%s manageableDaemon unexpectedly succeeded", label)
+		if _, _, mErr := handlers.Runner.manageableRunner(kctx, owner, personalRunner.GetId()); mErr == nil {
+			t.Fatalf("%s manageableRunner unexpectedly succeeded", label)
 		}
-		listedDaemons, dErr := handlers.Agent.ListDaemons(kctx, &corev1.ListDaemonsRequest{})
+		listedRunners, dErr := handlers.Runner.ListRunners(kctx, &corev1.ListRunnersRequest{})
 		if dErr != nil {
-			t.Fatalf("%s ListDaemons: %v", label, dErr)
+			t.Fatalf("%s ListRunners: %v", label, dErr)
 		}
-		for _, d := range listedDaemons.Daemons {
-			if d.Manageable {
-				t.Fatalf("%s ListDaemons marked %s Manageable=true under restricted key", label, d.Id)
+		for _, r := range listedRunners.GetRunners() {
+			if r.GetManageable() {
+				t.Fatalf("%s ListRunners marked %s Manageable=true under restricted key", label, r.GetId())
 			}
 		}
 	}

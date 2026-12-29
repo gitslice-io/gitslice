@@ -30,15 +30,33 @@ func startAgentSignupServer(t *testing.T, enabled bool) string {
 func startAgentSignupServerWithStores(t *testing.T, enabled bool, staticTokens map[string]string) (string, *memory.Stores) {
 	t.Helper()
 	mem := memory.New()
+	engine := service.NewWorkflowEngine(service.WorkflowEngineStores{
+		Auth:          mem.Auth,
+		Workflows:     mem.Workflows,
+		Changesets:    mem.Changesets,
+		Slices:        mem.Slices,
+		Repository:    mem.Repository,
+		Issues:        mem.Issues,
+		Runners:       mem.Runners,
+		Projectors:    mem.Projectors,
+		Notifications: mem.Notifications,
+		Objects:       mem.Objects,
+	}, service.WorkflowEngineOptions{})
 	handlers := service.New(service.Stores{
-		Auth:       mem.Auth,
-		Blobs:      mem.Blobs,
-		Changesets: mem.Changesets,
-		Repository: mem.Repository,
-		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
-	}, mem.Objects, nil)
+		Auth:          mem.Auth,
+		Blobs:         mem.Blobs,
+		Changesets:    mem.Changesets,
+		Repository:    mem.Repository,
+		Slices:        mem.Slices,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
+		Issues:        mem.Issues,
+		Notifications: mem.Notifications,
+		DomainEvents:  mem.DomainEvents,
+		Projectors:    mem.Projectors,
+	}, mem.Objects, nil, service.Options{
+		WorkflowEngine: engine,
+	})
 	handlers.Auth.AgentSignupEnabled = enabled
 	resolve := func(ctx context.Context, token string) (*authctx.Principal, error) {
 		if subjectID, ok := staticTokens[token]; ok {

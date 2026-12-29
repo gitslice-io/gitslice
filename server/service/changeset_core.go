@@ -13,7 +13,6 @@ import (
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/gitmirror"
 	"gitslice.io/gitslice/server/internal/analytics"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
 	"golang.org/x/sync/singleflight"
@@ -21,25 +20,19 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// changesetCore holds the shared dependencies wired once in service.New and
-// embedded by both ChangesetService and ChangesetStackService so cross-service
-// operations (stack restacks, stack submits, merge-on-submit, author/daemon
-// attribution, and analytics) always see the complete dependency graph.
 type changesetCore struct {
 	Auth            storage.AuthStore
 	Blobs           storage.BlobStore
 	Changesets      storage.ChangesetStore
 	Repository      storage.RepositoryStore
 	Slices          storage.SliceStore
-	Agents          storage.AgentStore
-	Checks          storage.CheckStore
+	Runners         storage.RunnerStore
+	Workflows       storage.WorkflowV2Store
 	Issues          storage.IssueStore
 	Notifications   storage.NotificationStore
-	Automations     storage.AutomationStore
 	ObjectStore     ObjectStore
 	Analytics       analytics.Client
 	validator       diffValidator
-	dispatcher      *checkDispatcher
 	blobService     *BlobService
 	gitMirrorRunner *gitmirror.Runner
 	mergeLocks      keylock.Locker
@@ -48,6 +41,7 @@ type changesetCore struct {
 	watch           *notification.WatchHub
 	Leases          storage.LeaseCoordinator
 	NodeID          string
+	engine          *WorkflowEngine
 }
 
 func (c *changesetCore) notifyChangesetSlice(ctx context.Context, cs *corev1.Changeset, kind, entityID string) {
@@ -67,14 +61,6 @@ func (c *changesetCore) notifyChangesetEntity(ctx context.Context, cs *corev1.Ch
 	c.watch.NotifyChangeset(ctx, cs.GetId(), kind)
 }
 
-// requireNotFollowerProtected blocks direct submission onto the default target
-// when either the changeset's authoring slice or any slice covering its touched
-// paths is configured in Git follower mode. Draft changesets and draft-branch
-// mirroring (MirrorChangesets) remain allowed so teams can land via GitHub PRs.
-// Changesets that only touch Gitslice-native .gitslice/** paths are also
-// allowed to submit directly so teams can manage automations, checks, owners,
-// and code intelligence on follower slices without committing .gitslice/ files
-// upstream.
 func (c *changesetCore) requireNotFollowerProtected(ctx context.Context, cs *corev1.Changeset) error {
 	if c == nil || c.gitMirrorRunner == nil || c.gitMirrorRunner.Mirrors == nil || cs == nil {
 		return nil
@@ -82,7 +68,6 @@ func (c *changesetCore) requireNotFollowerProtected(ctx context.Context, cs *cor
 	if target := strings.TrimSpace(cs.GetTargetRef()); target != "" && !storage.IsValidTargetRef(target) {
 		return nil
 	}
-
 	pathSet := map[string]struct{}{}
 	for _, p := range cs.GetAffectedPaths() {
 		if p = strings.TrimSpace(p); p != "" {
@@ -104,7 +89,6 @@ func (c *changesetCore) requireNotFollowerProtected(ctx context.Context, cs *cor
 			}
 		}
 	}
-
 	nonGitslicePaths := make([]string, 0, len(pathSet))
 	for p := range pathSet {
 		if !gitslicecfg.TouchesGitslice(p) {
@@ -133,22 +117,19 @@ func (c *changesetCore) requireNotFollowerProtected(ctx context.Context, cs *cor
 		if label == "/" {
 			label = m.SliceID
 		}
-		branch := m.Branch
-		if branch == "" {
-			branch = "main"
-		}
+		branch := firstNonEmptyString(m.Branch, "main")
 		if m.OpenPullRequests {
 			if task, taskErr := c.gitMirrorRunner.Mirrors.GetChangesetMirrorByChangeset(ctx, cs.GetId()); taskErr == nil && task != nil && task.PRURL != "" {
 				return status.Errorf(codes.FailedPrecondition,
-					"direct submit is disabled because slice %s lands through GitHub; merge pull request #%d (%s) and Gitslice will mark this changeset submitted automatically",
+					"direct submit is disabled because slice %s lands through GitHub; merge pull request #%d (%s)",
 					label, task.PRNumber, task.PRURL)
 			}
 			return status.Errorf(codes.FailedPrecondition,
-				"direct submit is disabled because slice %s lands through GitHub (following %s@%s); merge the mirrored GitHub pull request and Gitslice will mark this changeset submitted automatically",
+				"direct submit is disabled because slice %s lands through GitHub (following %s@%s)",
 				label, m.URL, branch)
 		}
 		return status.Errorf(codes.FailedPrecondition,
-			"direct submit is disabled because slice %s is in Git follower mode (following %s@%s); open a GitHub pull request instead, or switch the mirror mode to push to make Gitslice the source of truth",
+			"direct submit is disabled because slice %s is in Git follower mode (following %s@%s)",
 			label, m.URL, branch)
 	}
 
@@ -161,7 +142,6 @@ func (c *changesetCore) requireNotFollowerProtected(ctx context.Context, cs *cor
 			}
 		}
 	}
-
 	if len(nonGitslicePaths) == 0 || c.Slices == nil {
 		return nil
 	}
@@ -173,11 +153,10 @@ func (c *changesetCore) requireNotFollowerProtected(ctx context.Context, cs *cor
 	var ids []string
 	for _, list := range covering {
 		for _, id := range list {
-			if _, ok := seen[id]; ok {
-				continue
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				ids = append(ids, id)
 			}
-			seen[id] = struct{}{}
-			ids = append(ids, id)
 		}
 	}
 	sort.Strings(ids)
@@ -212,11 +191,8 @@ func (c *changesetCore) blobs() *BlobService {
 	}
 }
 
-// resolveActiveEphemeralAutomationRun verifies that the caller authenticated
-// with the exact ephemeral API key minted for an active automation run owned
-// by account, preventing forged or cross-tenant keys from mutating run outputs.
-func (c *changesetCore) resolveActiveEphemeralAutomationRun(ctx context.Context, account string) (*storage.AutomationRun, bool) {
-	if c == nil || c.Automations == nil {
+func (c *changesetCore) resolveActiveEphemeralWorkflowRun(ctx context.Context, account string) (*storage.WorkflowRunRecord, bool) {
+	if c == nil || c.Workflows == nil {
 		return nil, false
 	}
 	account = strings.TrimSpace(account)
@@ -228,57 +204,52 @@ func (c *changesetCore) resolveActiveEphemeralAutomationRun(ctx context.Context,
 		return nil, false
 	}
 	purpose := strings.TrimSpace(p.Purpose)
-	if !strings.HasPrefix(purpose, automations.ActorPrefix) {
+	if !strings.HasPrefix(purpose, workflowActorPrefix) {
 		return nil, false
 	}
-	runID := strings.TrimSpace(strings.TrimPrefix(purpose, automations.ActorPrefix))
+	runID := strings.TrimSpace(strings.TrimPrefix(purpose, workflowActorPrefix))
 	if runID == "" {
 		return nil, false
 	}
-	run, err := c.Automations.GetAutomationRun(ctx, runID)
-	if err != nil || run == nil || storage.AutomationRunFinal(run.Status) {
+	run, err := c.Workflows.GetRun(ctx, runID)
+	if err != nil || run.Phase == "completed" {
 		return nil, false
 	}
-	if !strings.EqualFold(strings.TrimSpace(run.Account), account) {
+	if !strings.EqualFold(strings.TrimSpace(run.AccountID), account) {
 		return nil, false
 	}
-	var keyState agentRunEphemeralKeyState
-	if len(run.State) == 0 || json.Unmarshal(run.State, &keyState) != nil {
+	var keyState struct {
+		EphemeralKeyID string `json:"ephemeral_key_id"`
+	}
+	if run.StateJSON == "" || json.Unmarshal([]byte(run.StateJSON), &keyState) != nil {
 		return nil, false
 	}
 	if strings.TrimSpace(keyState.EphemeralKeyID) == "" || strings.TrimSpace(keyState.EphemeralKeyID) != strings.TrimSpace(p.KeyID) {
 		return nil, false
 	}
-	return run, true
+	return &run, true
 }
 
-// recordAutomationRunChangeset links a newly created changeset back to the
-// originating automation run when the caller authenticated with an ephemeral
-// automation run API key (Purpose == "automation:<run_id>"). It is best-effort
-// so changeset creation is never blocked by output bookkeeping.
-func (c *changesetCore) recordAutomationRunChangeset(ctx context.Context, account, changesetID string) {
+func (c *changesetCore) recordWorkflowRunChangeset(ctx context.Context, account, changesetID string) {
 	changesetID = strings.TrimSpace(changesetID)
 	if changesetID == "" {
 		return
 	}
-	run, ok := c.resolveActiveEphemeralAutomationRun(ctx, account)
+	run, ok := c.resolveActiveEphemeralWorkflowRun(ctx, account)
 	if !ok {
 		return
 	}
-	primaryID, joinedIDs := mergeAutomationChangesetOutputs(run.Outputs, changesetID)
-	if primaryID != "" && run.Outputs["changeset_id"] != primaryID {
-		_ = c.Automations.SetAutomationRunOutput(ctx, run.ID, "changeset_id", primaryID)
+	outputs, _ := c.Workflows.ListRunOutputs(ctx, run.ID)
+	primaryID, joinedIDs := mergeWorkflowChangesetOutputs(outputs, changesetID)
+	if primaryID != "" && outputs["changeset_id"] != primaryID {
+		_ = c.Workflows.SetRunOutput(ctx, run.ID, run.ExecutionEpoch, "changeset_id", primaryID)
 	}
-	if joinedIDs != "" && run.Outputs["changeset_ids"] != joinedIDs {
-		_ = c.Automations.SetAutomationRunOutput(ctx, run.ID, "changeset_ids", joinedIDs)
+	if joinedIDs != "" && outputs["changeset_ids"] != joinedIDs {
+		_ = c.Workflows.SetRunOutput(ctx, run.ID, run.ExecutionEpoch, "changeset_ids", joinedIDs)
 	}
 }
 
-// mergeAutomationChangesetOutputs computes the updated `changeset_id` (first
-// created changeset) and optional `changeset_ids` (comma-separated list when
-// more than one changeset is created in the same run) without losing earlier IDs.
-func mergeAutomationChangesetOutputs(existing map[string]string, changesetID string) (primaryID, joinedIDs string) {
-	changesetID = strings.TrimSpace(changesetID)
+func mergeWorkflowChangesetOutputs(existing map[string]string, changesetID string) (primaryID, joinedIDs string) {
 	var ids []string
 	seen := map[string]bool{}
 	add := func(raw string) {
@@ -296,63 +267,6 @@ func mergeAutomationChangesetOutputs(existing map[string]string, changesetID str
 		}
 	}
 	add(changesetID)
-	if len(ids) == 0 {
-		return "", ""
-	}
-	primaryID = ids[0]
-	if len(ids) > 1 {
-		joinedIDs = strings.Join(ids, ",")
-	}
-	return primaryID, joinedIDs
-}
-
-// unrecordAutomationRunChangeset removes an abandoned empty v0 changeset from
-// the originating automation run's `changeset_id` / `changeset_ids` outputs so
-// failed initial uploads do not shadow a subsequent successful changeset.
-func (c *changesetCore) unrecordAutomationRunChangeset(ctx context.Context, account, changesetID string) {
-	changesetID = strings.TrimSpace(changesetID)
-	if changesetID == "" {
-		return
-	}
-	run, ok := c.resolveActiveEphemeralAutomationRun(ctx, account)
-	if !ok {
-		return
-	}
-	primaryID, joinedIDs := removeAutomationChangesetOutputs(run.Outputs, changesetID)
-	if primaryID == "" {
-		if _, exists := run.Outputs["changeset_id"]; exists {
-			_ = c.Automations.DeleteAutomationRunOutput(ctx, run.ID, "changeset_id")
-		}
-	} else if run.Outputs["changeset_id"] != primaryID {
-		_ = c.Automations.SetAutomationRunOutput(ctx, run.ID, "changeset_id", primaryID)
-	}
-	if joinedIDs == "" {
-		if _, exists := run.Outputs["changeset_ids"]; exists {
-			_ = c.Automations.DeleteAutomationRunOutput(ctx, run.ID, "changeset_ids")
-		}
-	} else if run.Outputs["changeset_ids"] != joinedIDs {
-		_ = c.Automations.SetAutomationRunOutput(ctx, run.ID, "changeset_ids", joinedIDs)
-	}
-}
-
-func removeAutomationChangesetOutputs(existing map[string]string, removeID string) (primaryID, joinedIDs string) {
-	removeID = strings.TrimSpace(removeID)
-	var ids []string
-	seen := map[string]bool{}
-	add := func(raw string) {
-		id := strings.TrimSpace(raw)
-		if id == "" || id == removeID || seen[id] {
-			return
-		}
-		seen[id] = true
-		ids = append(ids, id)
-	}
-	if existing != nil {
-		add(existing["changeset_id"])
-		for _, part := range strings.Split(existing["changeset_ids"], ",") {
-			add(part)
-		}
-	}
 	if len(ids) == 0 {
 		return "", ""
 	}

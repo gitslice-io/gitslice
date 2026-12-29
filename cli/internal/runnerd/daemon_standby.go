@@ -11,8 +11,6 @@ import (
 	"gitslice.io/gitslice/cli/internal/checkexec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 type DetachResult int
@@ -72,7 +70,7 @@ func (d *Daemon) TryDetach(ctx context.Context) DetachResult {
 		return DetachUnsupported
 	case err != nil:
 		return DetachLater
-	case resp.GetPending():
+	case resp.GetPending() || resp.GetEligibleQueued() > 0:
 		d.notifyCLIUpdate(resp.GetLatestCliVersion())
 		return DetachLater
 	}
@@ -141,9 +139,9 @@ func (d *Daemon) Standby(ctx context.Context) error {
 			d.ClosePollConnection()
 			wait = StandbyRetryWait(failures)
 			d.say(fmt.Sprintf("standby poll failed: %v; trying again in %s", err, wait.Round(time.Second)))
-		case resp.GetPending():
+		case resp.GetPending() || resp.GetEligibleQueued() > 0:
 			d.notifyCLIUpdate(resp.GetLatestCliVersion())
-			d.say("a check is queued: connecting")
+			d.say("a workflow run is queued: connecting")
 			d.notifyStandbyChange()
 			return nil
 		default:
@@ -220,7 +218,7 @@ func (d *Daemon) standbyPollRPC(ctx context.Context) (*corev1.StandbyPollRespons
 	allowHostExec := !checkexec.RequireContainerChecks()
 	runtimeName := strings.TrimSpace(d.Runtime)
 	if runtimeName == "" {
-		runtimeName = AutomationRuntimeName
+		runtimeName = WorkflowRuntimeName
 	}
 	req := &corev1.StandbyPollRequest{
 		Name:              ResolvedRunnerName(d.Name),
@@ -232,11 +230,7 @@ func (d *Daemon) standbyPollRPC(ctx context.Context) (*corev1.StandbyPollRespons
 		DoorbellOpen:      d.DoorbellOpen.Load(),
 		Metadata:          CollectRunnerMetadata(d.Labels, runtimes, allowHostExec, cap(d.CheckSlots)),
 	}
-	resp, err := corev1.NewRunnerServiceClient(conn).StandbyPoll(callCtx, req)
-	if status.Code(err) == codes.Unimplemented {
-		return corev1.NewAgentServiceClient(conn).StandbyPoll(callCtx, req)
-	}
-	return resp, err
+	return corev1.NewRunnerServiceClient(conn).StandbyPoll(callCtx, req)
 }
 
 func (d *Daemon) pollConnection() (*grpc.ClientConn, error) {

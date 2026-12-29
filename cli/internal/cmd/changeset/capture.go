@@ -190,10 +190,10 @@ func CaptureChangeset(app clibase.App, deps Deps, ctx context.Context, opts clib
 		priorPatchsetID = ""
 	}
 
-	var bundledCheckRuns []*corev1.BundledCheckRun
-	if !noChecks && deps.CaptureBundledCheckRuns != nil {
+	var localAttestations []*corev1.LocalCheckAttestation
+	if !noChecks && deps.CaptureLocalAttestations != nil {
 		checksStarted := time.Now()
-		bundledCheckRuns, err = deps.CaptureBundledCheckRuns(ctx, opts, ws, ChangedPathsFromEdits(edits))
+		localAttestations, err = deps.CaptureLocalAttestations(ctx, opts, ws, ChangedPathsFromEdits(edits))
 		diagnostics.ChecksDuration = time.Since(checksStarted)
 		if err != nil {
 			return result, err
@@ -207,7 +207,7 @@ func CaptureChangeset(app clibase.App, deps Deps, ctx context.Context, opts clib
 		BaseCommitId:              state.BaseCommitID,
 		FileEdits:                 edits,
 		ConversationId:            ws.ConversationID,
-		BundledCheckRuns:          bundledCheckRuns,
+		LocalAttestations:         localAttestations,
 	})
 	diagnostics.UpdateDuration = time.Since(updateStarted)
 	if err != nil {

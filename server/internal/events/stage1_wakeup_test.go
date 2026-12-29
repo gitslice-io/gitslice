@@ -11,18 +11,18 @@ import (
 	"gitslice.io/gitslice/server/storage/memory"
 )
 
-type countingAutomations struct {
+type countingWorkflowsConsumer struct {
 	drains atomic.Int32
 	ch     chan struct{}
 }
 
-func (c *countingAutomations) MayHaveAutomations(context.Context) bool { return true }
+func (c *countingWorkflowsConsumer) MayHaveWorkflows(context.Context) bool { return true }
 
-func (c *countingAutomations) FanOut(context.Context, storage.Event, storage.EventEntities, []byte) error {
+func (c *countingWorkflowsConsumer) FanOut(context.Context, storage.Event, storage.EventEntities, []byte) error {
 	return nil
 }
 
-func (c *countingAutomations) Drain(context.Context) {
+func (c *countingWorkflowsConsumer) Drain(context.Context) {
 	c.drains.Add(1)
 	select {
 	case c.ch <- struct{}{}:
@@ -42,13 +42,13 @@ func TestDispatcherWaitActiveOrNudgeWakesIdleDeploymentImmediately(t *testing.T)
 
 	mem := memory.New()
 	gate := activity.NewIdle(time.Hour)
-	auto := &countingAutomations{ch: make(chan struct{}, 16)}
+	auto := &countingWorkflowsConsumer{ch: make(chan struct{}, 16)}
 
 	d := NewDispatcher(Stores{
 		Events: mem.Events,
 	}, Options{
-		Automations: auto,
-		Gate:        gate,
+		Workflows: auto,
+		Gate:      gate,
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())

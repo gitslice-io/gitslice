@@ -768,9 +768,6 @@ func TestPendingPublishRejectsMutationsAndAllowsResubmitAfterFailedClaim(t *test
 	if _, err := store.Changesets().Approve(ctx, patchset.ChangesetId, "user_bob"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("Approve while pending_publish: err = %v, want ErrConflict", err)
 	}
-	if _, err := store.Changesets().ReportCheckResult(ctx, patchset.ChangesetId, "user_bob", "ci", "pass"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("ReportCheckResult while pending_publish: err = %v, want ErrConflict", err)
-	}
 	if _, err := store.Changesets().AddPatchset(ctx, patchset.ChangesetId, patchset.Id, &corev1.Patchset{
 		BaseCommitId: base.CommitId,
 		Author:       "user_alice",

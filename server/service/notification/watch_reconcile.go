@@ -2,8 +2,6 @@ package notification
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,7 +9,6 @@ import (
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/eventbus"
 	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
@@ -20,78 +17,58 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-type checkFingerprint struct {
+type verdictFingerprint struct {
 	status           string
-	attempt          int32
-	exitCode         int32
-	summary          string
-	startedAt        string
-	finishedAt       string
-	daemonID         string
-	detailsURL       string
-	annotationsCount int
+	generation       int
+	activeEvidence   string
+	overrideEvidence string
+	updatedAt        string
 }
 
-func fingerprintCheck(run *corev1.CheckRun) checkFingerprint {
-	return checkFingerprint{
-		status:           run.GetStatus(),
-		attempt:          run.GetAttempt(),
-		exitCode:         run.GetExitCode(),
-		summary:          run.GetSummary(),
-		startedAt:        run.GetStartedAt(),
-		finishedAt:       run.GetFinishedAt(),
-		daemonID:         run.GetDaemonId(),
-		detailsURL:       run.GetDetailsUrl(),
-		annotationsCount: len(run.GetAnnotations()),
+func fingerprintVerdict(v storage.CheckVerdictRecord) verdictFingerprint {
+	return verdictFingerprint{
+		status:           v.Status,
+		generation:       v.VerdictGeneration,
+		activeEvidence:   v.ActiveEvidenceID,
+		overrideEvidence: v.OverrideEvidenceID,
+		updatedAt:        v.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	}
 }
 
-type autoRunFingerprint struct {
-	status      string
-	attempt     int32
-	errText     string
-	startedAt   string
-	finishedAt  string
-	detailsURL  string
-	outputsHash string
+type workflowRunFingerprint struct {
+	phase         string
+	waitingReason string
+	conclusion    string
+	reason        string
+	attempt       int
+	epoch         int
+	errText       string
+	startedAt     string
+	finishedAt    string
+	detailsURL    string
+	updatedAt     string
 }
 
-func hashStringMap(m map[string]string) string {
-	if len(m) == 0 {
-		return ""
-	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	h := sha256.New()
-	for _, k := range keys {
-		_, _ = h.Write([]byte(k))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(m[k]))
-		_, _ = h.Write([]byte{0})
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func fingerprintAutoRun(run storage.AutomationRun) autoRunFingerprint {
-	started := ""
-	if !run.StartedAt.IsZero() {
+func fingerprintWorkflowRun(run storage.WorkflowRunRecord) workflowRunFingerprint {
+	var started, finished string
+	if run.StartedAt != nil && !run.StartedAt.IsZero() {
 		started = run.StartedAt.UTC().Format(time.RFC3339Nano)
 	}
-	finished := ""
-	if !run.FinishedAt.IsZero() {
+	if run.FinishedAt != nil && !run.FinishedAt.IsZero() {
 		finished = run.FinishedAt.UTC().Format(time.RFC3339Nano)
 	}
-	return autoRunFingerprint{
-		status:      run.Status,
-		attempt:     int32(run.Attempt),
-		errText:     run.Error,
-		startedAt:   started,
-		finishedAt:  finished,
-		detailsURL:  run.DetailsURL,
-		outputsHash: hashStringMap(run.Outputs),
+	return workflowRunFingerprint{
+		phase:         run.Phase,
+		waitingReason: run.WaitingReason,
+		conclusion:    run.Conclusion,
+		reason:        run.Reason,
+		attempt:       run.Attempt,
+		epoch:         run.ExecutionEpoch,
+		errText:       run.ErrorMessage,
+		startedAt:     started,
+		finishedAt:    finished,
+		detailsURL:    run.DetailsURL,
+		updatedAt:     run.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	}
 }
 
@@ -115,10 +92,9 @@ func fingerprintChangeset(cs *corev1.Changeset) changesetFingerprint {
 	if len(approvals) > 0 {
 		ids := make([]string, 0, len(approvals))
 		for _, a := range approvals {
-			if a == nil {
-				continue
+			if a != nil {
+				ids = append(ids, a.GetPatchsetId()+":"+a.GetSubjectId())
 			}
-			ids = append(ids, a.GetPatchsetId()+":"+a.GetSubjectId())
 		}
 		sort.Strings(ids)
 		approvalSubjects = strings.Join(ids, ",")
@@ -142,28 +118,28 @@ func fingerprintChangeset(cs *corev1.Changeset) changesetFingerprint {
 	}
 }
 
-func fingerprintRunner(d *corev1.AgentDaemon) string {
-	if d == nil {
+func fingerprintRunner(r *corev1.Runner) string {
+	if r == nil {
 		return ""
 	}
-	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(d)
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(r)
 	if err != nil {
-		return d.GetId() + "|" + d.GetStatus() + "|" + d.GetLastSeenAt() + "|" + d.GetDisplayName()
+		return r.GetId() + "|" + r.GetStatus() + "|" + r.GetLastSeenAt() + "|" + r.GetDisplayName()
 	}
 	return string(raw)
 }
 
-func runnerDisplayLabel(d *corev1.AgentDaemon) string {
-	if d == nil {
+func runnerDisplayLabel(r *corev1.Runner) string {
+	if r == nil {
 		return ""
 	}
-	if name := strings.TrimSpace(d.GetDisplayName()); name != "" {
+	if name := strings.TrimSpace(r.GetDisplayName()); name != "" {
 		return name
 	}
-	if name := strings.TrimSpace(d.GetName()); name != "" {
+	if name := strings.TrimSpace(r.GetName()); name != "" {
 		return name
 	}
-	return d.GetId()
+	return r.GetId()
 }
 
 type parsedWatchCursor struct {
@@ -223,88 +199,63 @@ func changesetChangedSince(cs *corev1.Changeset, since time.Time) bool {
 	return timestampAfter(cs.GetUpdatedAt(), since) || timestampAfter(cs.GetCreatedAt(), since)
 }
 
-func checkRunChangedSince(run *corev1.CheckRun, since time.Time) bool {
-	return timestampAfter(run.GetFinishedAt(), since) ||
-		timestampAfter(run.GetStartedAt(), since) ||
-		timestampAfter(run.GetCreatedAt(), since)
+func workflowRunChangedSince(run storage.WorkflowRunRecord, since time.Time) bool {
+	if timeAfter(run.UpdatedAt, since) || timeAfter(run.CreatedAt, since) {
+		return true
+	}
+	if run.FinishedAt != nil && timeAfter(*run.FinishedAt, since) {
+		return true
+	}
+	if run.StartedAt != nil && timeAfter(*run.StartedAt, since) {
+		return true
+	}
+	return false
 }
 
-func autoRunChangedSince(run storage.AutomationRun, since time.Time) bool {
-	return timeAfter(run.UpdatedAt, since) ||
-		timeAfter(run.FinishedAt, since) ||
-		timeAfter(run.StartedAt, since) ||
-		timeAfter(run.CreatedAt, since)
-}
-
-func runnerChangedSince(d *corev1.AgentDaemon, since time.Time) bool {
-	return timestampAfter(d.GetLastSeenAt(), since) || timestampAfter(d.GetCreatedAt(), since)
+func runnerChangedSince(r *corev1.Runner, since time.Time) bool {
+	return timestampAfter(r.GetLastSeenAt(), since) || timestampAfter(r.GetCreatedAt(), since)
 }
 
 const (
-	logSourceKindAutomation = "automation"
-	logSourceKindCheck      = "check"
-
-	// watchAccountAutomationFetchLimit bounds how many recent top-level runs
-	// periodic safety-net reconciliation inspects per account_automations watch.
-	watchAccountAutomationFetchLimit = 50
+	watchAccountWorkflowFetchLimit = 50
+	domainEventReplayLimit         = 500
 )
 
-type logSource struct {
-	runID   string
-	kind    string // "automation" or "check"
-	attempt int32
-}
-
 type watchedLogRun struct {
-	runID           string
-	isAutomation    bool
-	isCheck         bool
-	account         string
-	changesetID     string
-	patchsetID      string
-	linkedAutoRunID string
-	attempt         int32
-	lastAuthAt      time.Time
-	boundSource     logSource
-	sourceLocked    bool
+	runID       string
+	account     string
+	changesetID string
+	patchsetID  string
+	lastAuthAt  time.Time
 }
-
-type logEntry struct {
-	seq       int64
-	stream    string
-	chunk     string
-	createdAt time.Time
-}
-
-const domainEventReplayLimit = 500
 
 type watchSessionState struct {
-	deps             WatchDeps
-	opts             WatchSessionOptions
-	eventBus         *eventbus.Bus
-	sinceTime        time.Time
-	sinceSeq         int64
-	hasSinceSeq      bool
-	csIDs            []string
-	csSet            map[string]bool
-	runIDs           []string
-	runSet           map[string]bool
-	sliceRefs        []*corev1.SliceRef
-	sliceByKey       map[string]*corev1.SliceRef
-	accounts         []string
-	accountSet       map[string]bool
-	acctAutoAccounts []string
-	acctAutoSet      map[string]bool
-	logRuns          []watchedLogRun
-	logByID          map[string]watchedLogRun
-	dir              svckit.SubjectDirectory
-	sendEvent        func(*corev1.WatchEvent) error
-	advanceSeq       func(int64)
-	targetUnsubs     map[string]func()
+	deps           WatchDeps
+	opts           WatchSessionOptions
+	eventBus       *eventbus.Bus
+	sinceTime      time.Time
+	sinceSeq       int64
+	hasSinceSeq    bool
+	csIDs          []string
+	csSet          map[string]bool
+	runIDs         []string
+	runSet         map[string]bool
+	sliceRefs      []*corev1.SliceRef
+	sliceByKey     map[string]*corev1.SliceRef
+	accounts       []string
+	accountSet     map[string]bool
+	acctWfAccounts []string
+	acctWfSet      map[string]bool
+	logRuns        []watchedLogRun
+	logByID        map[string]watchedLogRun
+	dir            svckit.SubjectDirectory
+	sendEvent      func(*corev1.WatchEvent) error
+	advanceSeq     func(int64)
+	targetUnsubs   map[string]func()
 
-	seenChecks     map[string]checkFingerprint
-	seenRuns       map[string]autoRunFingerprint
-	seenAcctRuns   map[string]autoRunFingerprint
+	seenVerdicts   map[string]verdictFingerprint
+	seenRuns       map[string]workflowRunFingerprint
+	seenAcctRuns   map[string]workflowRunFingerprint
 	seenCS         map[string]changesetFingerprint
 	seenNotifs     map[string]string
 	seenRunners    map[string]string
@@ -353,11 +304,11 @@ func (st *watchSessionState) dropChangeset(csID string) {
 	st.unsubTopic(watchTopicChangeset(csID))
 }
 
-func (st *watchSessionState) dropAutomationRun(runID string) {
+func (st *watchSessionState) dropWorkflowRun(runID string) {
 	delete(st.runSet, runID)
 	delete(st.seenRuns, runID)
 	st.runIDs = removeStringFromSlice(st.runIDs, runID)
-	st.unsubTopic(watchTopicAutomationRun(runID))
+	st.unsubTopic(watchTopicWorkflowRun(runID))
 }
 
 func (st *watchSessionState) dropSlice(key string) {
@@ -390,11 +341,11 @@ func (st *watchSessionState) dropAccountRunners(acct string) {
 	st.unsubTopic(watchTopicRunners(acct))
 }
 
-func (st *watchSessionState) dropAccountAutomations(acct string) {
+func (st *watchSessionState) dropAccountWorkflows(acct string) {
 	acct = strings.ToLower(strings.TrimSpace(acct))
-	delete(st.acctAutoSet, acct)
-	st.acctAutoAccounts = removeStringFromSlice(st.acctAutoAccounts, acct)
-	st.unsubTopic(watchTopicAccountAutomations(acct))
+	delete(st.acctWfSet, acct)
+	st.acctWfAccounts = removeStringFromSlice(st.acctWfAccounts, acct)
+	st.unsubTopic(watchTopicAccountWorkflows(acct))
 }
 
 func (st *watchSessionState) dropLogRun(runID string) {
@@ -430,15 +381,15 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 	emitSnapshot := !initial || st.opts.IncludeSnapshot
 
 	var (
-		catchUpCS           map[string]bool
-		catchUpChecksCS     map[string]bool
-		catchUpRunsCS       map[string]bool
-		catchUpRunIDs       map[string]bool
-		catchUpRunnerAccts  map[string]bool
-		catchUpAcctAutoRuns map[string]map[string]bool
-		catchUpNotifIDs     map[string]string
-		inboxGenericUpdate  bool
-		snapshotLatestSeq   int64
+		catchUpCS          map[string]bool
+		catchUpChecksCS    map[string]bool
+		catchUpRunsCS      map[string]bool
+		catchUpRunIDs      map[string]bool
+		catchUpRunnerAccts map[string]bool
+		catchUpAcctWfRuns  map[string]map[string]bool
+		catchUpNotifIDs    map[string]string
+		inboxGenericUpdate bool
+		snapshotLatestSeq  int64
 	)
 
 	if st.eventBus != nil {
@@ -454,22 +405,13 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 				if st.advanceSeq != nil && latest > 0 {
 					st.advanceSeq(latest)
 				}
-				if err := st.sendEvent(&corev1.WatchEvent{
-					Kind:    "resync",
-					Summary: "watch cursor expired; resync required",
-				}); err != nil {
+				if err := st.sendEvent(&corev1.WatchEvent{Kind: "resync", Summary: "watch cursor expired; resync required"}); err != nil {
 					return err
 				}
 			} else {
-				acctFilter := make([]string, 0, len(st.accounts)+len(st.acctAutoAccounts))
-				acctSeen := make(map[string]struct{}, len(st.accounts)+len(st.acctAutoAccounts))
-				for _, a := range st.accounts {
-					if _, dup := acctSeen[a]; !dup {
-						acctSeen[a] = struct{}{}
-						acctFilter = append(acctFilter, a)
-					}
-				}
-				for _, a := range st.acctAutoAccounts {
+				acctFilter := make([]string, 0, len(st.accounts)+len(st.acctWfAccounts))
+				acctSeen := make(map[string]struct{}, len(st.accounts)+len(st.acctWfAccounts))
+				for _, a := range append(append([]string(nil), st.accounts...), st.acctWfAccounts...) {
 					if _, dup := acctSeen[a]; !dup {
 						acctSeen[a] = struct{}{}
 						acctFilter = append(acctFilter, a)
@@ -493,14 +435,13 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 					filter.RecipientSubjectID = st.opts.SubjectID
 				}
 				if !filter.Empty() {
-					evs, rerr := st.eventBus.AfterSeq(ctx, st.sinceSeq, filter, domainEventReplayLimit)
-					if rerr == nil {
+					if evs, rerr := st.eventBus.AfterSeq(ctx, st.sinceSeq, filter, domainEventReplayLimit); rerr == nil {
 						catchUpCS = map[string]bool{}
 						catchUpChecksCS = map[string]bool{}
 						catchUpRunsCS = map[string]bool{}
 						catchUpRunIDs = map[string]bool{}
 						catchUpRunnerAccts = map[string]bool{}
-						catchUpAcctAutoRuns = map[string]map[string]bool{}
+						catchUpAcctWfRuns = map[string]map[string]bool{}
 						catchUpNotifIDs = map[string]string{}
 						for _, dev := range evs {
 							if st.advanceSeq != nil && dev.Seq > 0 {
@@ -527,7 +468,7 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 									}
 								case "check.updated":
 									catchUpChecksCS[dev.ChangesetID] = true
-								case "automation.updated":
+								case "run.updated":
 									catchUpRunsCS[dev.ChangesetID] = true
 								default:
 									catchUpCS[dev.ChangesetID] = true
@@ -546,20 +487,17 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 							if dev.Account != "" && st.accountSet[dev.Account] && dev.Kind == "runner.updated" {
 								catchUpRunnerAccts[dev.Account] = true
 							}
-							if dev.Account != "" && st.acctAutoSet[dev.Account] &&
-								(dev.Kind == "automation.updated" || dev.Kind == "account.automations.updated") &&
+							if dev.Account != "" && st.acctWfSet[dev.Account] &&
+								(dev.Kind == "run.updated" || dev.Kind == "account.workflows.updated") &&
 								dev.RunID != "" {
-								if catchUpAcctAutoRuns[dev.Account] == nil {
-									catchUpAcctAutoRuns[dev.Account] = map[string]bool{}
+								if catchUpAcctWfRuns[dev.Account] == nil {
+									catchUpAcctWfRuns[dev.Account] = map[string]bool{}
 								}
-								catchUpAcctAutoRuns[dev.Account][dev.RunID] = true
+								catchUpAcctWfRuns[dev.Account][dev.RunID] = true
 							}
 						}
 						if len(evs) >= domainEventReplayLimit {
-							if err := st.sendEvent(&corev1.WatchEvent{
-								Kind:    "resync",
-								Summary: "catch-up truncated; resync required",
-							}); err != nil {
+							if err := st.sendEvent(&corev1.WatchEvent{Kind: "resync", Summary: "catch-up truncated; resync required"}); err != nil {
 								return err
 							}
 						}
@@ -602,69 +540,68 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 			st.seenCS[csID] = fp
 			delete(st.forceCS, csID)
 		}
-		if st.deps.Checks != nil {
-			if runs, cerr := st.deps.Checks.ListCheckRuns(ctx, csID, cs.GetCurrentPatchsetId()); cerr == nil {
-				for _, run := range runs {
-					if run == nil {
-						continue
-					}
-					cfp := fingerprintCheck(run)
-					if prev, ok := st.seenChecks[run.GetId()]; !ok || prev != cfp {
-						shouldEmit := emitSnapshot || (initial && ((catchUpTime && checkRunChangedSince(run, st.sinceTime)) || catchUpChecksCS[csID]))
-						if shouldEmit {
-							access, aerr := st.deps.runAuthorizer().AuthorizeCheckRun(ctx, st.opts.SubjectID, run)
-							if aerr != nil || !access.ViewSummary {
-								continue
+
+		if st.deps.Workflows != nil {
+			if subj, serr := st.deps.Workflows.GetValidationSubjectByPatchset(ctx, csID, cs.GetCurrentPatchsetId()); serr == nil && subj.ActiveRequirementSetID != "" {
+				if verdicts, verr := st.deps.Workflows.ListCheckVerdicts(ctx, subj.ActiveRequirementSetID); verr == nil {
+					for _, v := range verdicts {
+						vKey := v.RequirementSetID + "/" + v.CheckKey
+						vfp := fingerprintVerdict(v)
+						if prev, ok := st.seenVerdicts[vKey]; !ok || prev != vfp {
+							shouldEmit := emitSnapshot || (initial && ((catchUpTime && timeAfter(v.UpdatedAt, st.sinceTime)) || catchUpChecksCS[csID]))
+							if shouldEmit {
+								if err := st.sendEvent(&corev1.WatchEvent{
+									Kind:        "check.updated",
+									ChangesetId: csID,
+									Slice:       cs.GetAuthoringSlice(),
+									Account:     cs.GetAuthoringSlice().GetAccount(),
+									EntityId:    v.CheckKey,
+									Summary:     fmt.Sprintf("check %s: %s", v.CheckKey, v.Status),
+									CheckVerdict: &corev1.CheckVerdict{
+										CheckKey:          v.CheckKey,
+										RequirementSetId:  v.RequirementSetID,
+										SubjectId:         v.SubjectID,
+										ChangesetId:       csID,
+										PatchsetId:        cs.GetCurrentPatchsetId(),
+										Status:            v.Status,
+										VerdictGeneration: int64(v.VerdictGeneration),
+										UpdatedAt:         svckit.FormatTime(v.UpdatedAt),
+									},
+								}); err != nil {
+									return err
+								}
 							}
-							outCheck := run
-							if !access.ViewDetails {
-								outCheck = svckit.RedactCheckRunSummary(run)
-							}
-							if err := st.sendEvent(&corev1.WatchEvent{
-								Kind:        "check.updated",
-								ChangesetId: csID,
-								RunId:       run.GetId(),
-								Slice:       cs.GetAuthoringSlice(),
-								Account:     cs.GetAuthoringSlice().GetAccount(),
-								EntityId:    run.GetId(),
-								Summary:     fmt.Sprintf("check %s: %s", run.GetCheckName(), run.GetStatus()),
-								CheckRun:    outCheck,
-							}); err != nil {
-								return err
-							}
+							st.seenVerdicts[vKey] = vfp
 						}
-						st.seenChecks[run.GetId()] = cfp
 					}
 				}
 			}
-		}
-		if st.deps.Automations != nil {
-			if aruns, aerr := st.deps.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
+			if runs, _, rerr := st.deps.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
 				ChangesetID: csID,
 				Limit:       100,
-			}); aerr == nil {
-				for _, run := range aruns {
-					afp := fingerprintAutoRun(run)
-					if prev, ok := st.seenRuns[run.ID]; !ok || prev != afp {
-						shouldEmit := emitSnapshot || (initial && ((catchUpTime && autoRunChangedSince(run, st.sinceTime)) || catchUpRunsCS[csID]))
+			}); rerr == nil {
+				for _, run := range runs {
+					rfp := fingerprintWorkflowRun(run)
+					if prev, ok := st.seenRuns[run.ID]; !ok || prev != rfp {
+						shouldEmit := emitSnapshot || (initial && ((catchUpTime && workflowRunChangedSince(run, st.sinceTime)) || catchUpRunsCS[csID]))
 						if shouldEmit {
-							access, accErr := st.deps.authorizeAutomationRunAccess(ctx, st.opts.SubjectID, run)
+							access, accErr := st.deps.authorizeWorkflowRunAccess(ctx, st.opts.SubjectID, run)
 							if accErr != nil || !access.ViewSummary {
 								continue
 							}
 							if err := st.sendEvent(&corev1.WatchEvent{
-								Kind:          "automation.updated",
-								ChangesetId:   csID,
-								RunId:         run.ID,
-								Account:       run.Account,
-								EntityId:      run.ID,
-								Summary:       fmt.Sprintf("automation %s: %s", run.AutomationID, run.Status),
-								AutomationRun: st.deps.formatAutomationRunForAccess(run, access),
+								Kind:        "run.updated",
+								ChangesetId: csID,
+								RunId:       run.ID,
+								Account:     run.AccountID,
+								EntityId:    run.ID,
+								Summary:     fmt.Sprintf("workflow %s: %s", run.WorkflowID, runDisplayState(run)),
+								WorkflowRun: st.deps.formatWorkflowRunForAccess(ctx, run, access),
 							}); err != nil {
 								return err
 							}
 						}
-						st.seenRuns[run.ID] = afp
+						st.seenRuns[run.ID] = rfp
 					}
 				}
 			}
@@ -672,46 +609,37 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 	}
 
 	for _, runID := range append([]string(nil), st.runIDs...) {
-		run, access, err := st.deps.authorizeAutomationRunRead(ctx, st.opts.SubjectID, runID)
+		run, access, err := st.deps.authorizeWorkflowRunRead(ctx, st.opts.SubjectID, runID)
 		if err != nil {
 			if isAuthRevoked(err) {
-				st.dropAutomationRun(runID)
+				st.dropWorkflowRun(runID)
 			}
 			continue
 		}
-		batch := []storage.AutomationRun{*run}
-		var pipelineChildren []storage.AutomationRun
-		if run.Action == "steps" && access.ViewDetails && st.deps.Automations != nil {
-			if children, cerr := st.deps.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
-				ParentRunID: run.ID,
-				Limit:       200,
-			}); cerr == nil {
-				pipelineChildren = children
+		batch := []storage.WorkflowRunRecord{*run}
+		if run.Action == "steps" && access.ViewDetails && st.deps.Workflows != nil {
+			if children, cerr := st.deps.Workflows.ListChildRuns(ctx, run.ID); cerr == nil {
 				batch = append(batch, children...)
 			}
 		}
 		for _, item := range batch {
-			afp := fingerprintAutoRun(item)
-			if prev, ok := st.seenRuns[item.ID]; !ok || prev != afp {
-				shouldEmit := emitSnapshot || (initial && ((catchUpTime && autoRunChangedSince(item, st.sinceTime)) || catchUpRunIDs[item.ID] || catchUpRunIDs[item.ParentRunID]))
+			rfp := fingerprintWorkflowRun(item)
+			if prev, ok := st.seenRuns[item.ID]; !ok || prev != rfp {
+				shouldEmit := emitSnapshot || (initial && ((catchUpTime && workflowRunChangedSince(item, st.sinceTime)) || catchUpRunIDs[item.ID] || catchUpRunIDs[item.ParentRunID]))
 				if shouldEmit {
-					pb := st.deps.formatAutomationRunForAccess(item, access)
-					if item.ID == run.ID && item.Action == automations.ActionSteps && access.ViewDetails {
-						pb.PipelineSteps = automations.PipelineStepsProto(item, pipelineChildren)
-					}
 					if err := st.sendEvent(&corev1.WatchEvent{
-						Kind:          "automation.updated",
-						ChangesetId:   item.ChangesetID,
-						RunId:         item.ID,
-						Account:       item.Account,
-						EntityId:      item.ID,
-						Summary:       fmt.Sprintf("automation %s: %s", item.AutomationID, item.Status),
-						AutomationRun: pb,
+						Kind:        "run.updated",
+						ChangesetId: item.ChangesetID,
+						RunId:       item.ID,
+						Account:     item.AccountID,
+						EntityId:    item.ID,
+						Summary:     fmt.Sprintf("workflow %s: %s", item.WorkflowID, runDisplayState(item)),
+						WorkflowRun: st.deps.formatWorkflowRunForAccess(ctx, item, access),
 					}); err != nil {
 						return err
 					}
 				}
-				st.seenRuns[item.ID] = afp
+				st.seenRuns[item.ID] = rfp
 			}
 		}
 	}
@@ -729,7 +657,6 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 	if st.opts.IncludeInbox && st.deps.Notifications != nil {
 		items, _, nerr := st.deps.Notifications.ListNotifications(ctx, st.opts.SubjectID, false, watchInboxFetchLimit)
 		if nerr == nil {
-			// ListNotifications returns newest first; emit oldest-first so order is natural.
 			for i := len(items) - 1; i >= 0; i-- {
 				n := items[i]
 				readAtKey := ""
@@ -770,10 +697,7 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 			}
 		}
 		if inboxGenericUpdate && st.lastNotifEmitted == 0 {
-			if err := st.sendEvent(&corev1.WatchEvent{
-				Kind:    "notification.updated",
-				Summary: "inbox updated",
-			}); err != nil {
+			if err := st.sendEvent(&corev1.WatchEvent{Kind: "notification.updated", Summary: "inbox updated"}); err != nil {
 				return err
 			}
 			st.lastNotifEmitted++
@@ -785,13 +709,11 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 			return err
 		}
 	}
-
-	for _, acct := range append([]string(nil), st.acctAutoAccounts...) {
-		if err := st.reconcileAccountAutomations(ctx, acct, initial, catchUpAcctAutoRuns[acct]); err != nil {
+	for _, acct := range append([]string(nil), st.acctWfAccounts...) {
+		if err := st.reconcileAccountWorkflows(ctx, acct, initial, catchUpAcctWfRuns[acct]); err != nil {
 			return err
 		}
 	}
-
 	for _, lr := range append([]watchedLogRun(nil), st.logRuns...) {
 		if err := st.tailLogRun(ctx, lr.runID, initial); err != nil {
 			return err
@@ -803,21 +725,25 @@ func (st *watchSessionState) reconcile(ctx context.Context, initial bool) error 
 		if !st.opts.IncludeSnapshot && catchUp {
 			summary = "catch-up complete"
 		}
-		if err := st.sendEvent(&corev1.WatchEvent{
-			Kind:    "snapshot",
-			Summary: summary,
-		}); err != nil {
+		if err := st.sendEvent(&corev1.WatchEvent{Kind: "snapshot", Summary: summary}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (st *watchSessionState) reconcileAccountRunners(ctx context.Context, account, hintDaemonID, kind string, initial bool, forceCatchUp bool) error {
+func runDisplayState(run storage.WorkflowRunRecord) string {
+	if run.Phase == "completed" && run.Conclusion != "" && run.Conclusion != "none" {
+		return run.Conclusion
+	}
+	return run.Phase
+}
+
+func (st *watchSessionState) reconcileAccountRunners(ctx context.Context, account, hintRunnerID, kind string, initial bool, forceCatchUp bool) error {
 	if st.accountSet != nil && !st.accountSet[strings.ToLower(strings.TrimSpace(account))] {
 		return nil
 	}
-	daemons, err := st.deps.listAccountRunners(ctx, st.opts.SubjectID, account)
+	runners, err := st.deps.listAccountRunners(ctx, st.opts.SubjectID, account)
 	if err != nil {
 		if isAuthRevoked(err) {
 			st.dropAccountRunners(account)
@@ -830,34 +756,34 @@ func (st *watchSessionState) reconcileAccountRunners(ctx context.Context, accoun
 	catchUpTime := !st.sinceTime.IsZero()
 	emitSnapshot := !initial || st.opts.IncludeSnapshot
 	emittedHint := false
-	present := make(map[string]struct{}, len(daemons))
+	present := make(map[string]struct{}, len(runners))
 
-	for _, d := range daemons {
-		if d == nil || d.GetId() == "" {
+	for _, r := range runners {
+		if r == nil || r.GetId() == "" {
 			continue
 		}
-		key := account + "/" + d.GetId()
+		key := account + "/" + r.GetId()
 		present[key] = struct{}{}
-		fp := fingerprintRunner(d)
+		fp := fingerprintRunner(r)
 		prev, seen := st.seenRunners[key]
 		changed := !seen || prev != fp
 
 		shouldEmit := false
 		if initial {
-			shouldEmit = emitSnapshot || forceCatchUp || (catchUpTime && runnerChangedSince(d, st.sinceTime))
+			shouldEmit = emitSnapshot || forceCatchUp || (catchUpTime && runnerChangedSince(r, st.sinceTime))
 		} else {
-			shouldEmit = changed || (hintDaemonID != "" && d.GetId() == hintDaemonID)
+			shouldEmit = changed || (hintRunnerID != "" && r.GetId() == hintRunnerID)
 		}
 		if shouldEmit {
-			if hintDaemonID != "" && d.GetId() == hintDaemonID {
+			if hintRunnerID != "" && r.GetId() == hintRunnerID {
 				emittedHint = true
 			}
 			if err := st.sendEvent(&corev1.WatchEvent{
 				Kind:     kind,
 				Account:  account,
-				EntityId: d.GetId(),
-				Summary:  fmt.Sprintf("runner %s: %s", runnerDisplayLabel(d), d.GetStatus()),
-				Runner:   d,
+				EntityId: r.GetId(),
+				Summary:  fmt.Sprintf("runner %s: %s", runnerDisplayLabel(r), r.GetStatus()),
+				Runner:   r,
 			}); err != nil {
 				return err
 			}
@@ -865,7 +791,6 @@ func (st *watchSessionState) reconcileAccountRunners(ctx context.Context, accoun
 		st.seenRunners[key] = fp
 	}
 
-	// Detect runners that were previously seen under account and have since been deleted.
 	prefix := account + "/"
 	var removedKeys []string
 	for key := range st.seenRunners {
@@ -880,7 +805,7 @@ func (st *watchSessionState) reconcileAccountRunners(ctx context.Context, accoun
 	for _, key := range removedKeys {
 		removedID := strings.TrimPrefix(key, prefix)
 		if !initial {
-			if hintDaemonID != "" && removedID == hintDaemonID {
+			if hintRunnerID != "" && removedID == hintRunnerID {
 				emittedHint = true
 			}
 			if err := st.sendEvent(&corev1.WatchEvent{
@@ -895,12 +820,12 @@ func (st *watchSessionState) reconcileAccountRunners(ctx context.Context, accoun
 		delete(st.seenRunners, key)
 	}
 
-	if !initial && hintDaemonID != "" && !emittedHint && st.deps.Agents == nil && st.deps.ListAccountRunners == nil {
+	if !initial && hintRunnerID != "" && !emittedHint && st.deps.Runners == nil && st.deps.ListAccountRunners == nil {
 		if err := st.sendEvent(&corev1.WatchEvent{
 			Kind:     kind,
 			Account:  account,
-			EntityId: hintDaemonID,
-			Summary:  fmt.Sprintf("runner %s updated", hintDaemonID),
+			EntityId: hintRunnerID,
+			Summary:  fmt.Sprintf("runner %s updated", hintRunnerID),
 		}); err != nil {
 			return err
 		}
@@ -948,14 +873,14 @@ func (st *watchSessionState) handleSliceSignal(ctx context.Context, sig WatchSig
 		if entityID != "" {
 			ev.ChangesetId = entityID
 		}
-	case "automation.updated":
+	case "run.updated":
 		if entityID != "" {
 			ev.RunId = entityID
-			if st.deps.Automations != nil {
-				if run, access, aerr := st.deps.authorizeAutomationRunRead(ctx, st.opts.SubjectID, entityID); aerr == nil && run != nil {
+			if st.deps.Workflows != nil {
+				if run, access, rerr := st.deps.authorizeWorkflowRunRead(ctx, st.opts.SubjectID, entityID); rerr == nil && run != nil {
 					ev.ChangesetId = run.ChangesetID
-					ev.AutomationRun = st.deps.formatAutomationRunForAccess(*run, access)
-					ev.Summary = fmt.Sprintf("automation %s: %s", run.AutomationID, run.Status)
+					ev.WorkflowRun = st.deps.formatWorkflowRunForAccess(ctx, *run, access)
+					ev.Summary = fmt.Sprintf("workflow %s: %s", run.WorkflowID, runDisplayState(*run))
 				}
 			}
 		}
@@ -984,54 +909,53 @@ func (st *watchSessionState) handleChangesetReviewSignal(ctx context.Context, cs
 	}, seq)
 }
 
-func (st *watchSessionState) reconcileAccountAutomations(ctx context.Context, account string, initial bool, catchUpRunIDs map[string]bool) error {
+func (st *watchSessionState) reconcileAccountWorkflows(ctx context.Context, account string, initial bool, catchUpRunIDs map[string]bool) error {
 	acct := strings.ToLower(strings.TrimSpace(account))
-	if acct == "" || (st.acctAutoSet != nil && !st.acctAutoSet[acct]) {
+	if acct == "" || (st.acctWfSet != nil && !st.acctWfSet[acct]) {
 		return nil
 	}
-	if err := st.deps.authorizeAccountAutomationsRead(ctx, st.opts.SubjectID, acct); err != nil {
+	if err := st.deps.authorizeAccountWorkflowsRead(ctx, st.opts.SubjectID, acct); err != nil {
 		if isAuthRevoked(err) {
-			st.dropAccountAutomations(acct)
+			st.dropAccountWorkflows(acct)
 		}
 		return nil
 	}
-	if st.deps.Automations == nil {
+	if st.deps.Workflows == nil {
 		return nil
 	}
-	runs, err := st.deps.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
-		Account: acct,
-		Limit:   watchAccountAutomationFetchLimit,
+	runs, _, err := st.deps.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
+		AccountID: acct,
+		Limit:     watchAccountWorkflowFetchLimit,
 	})
 	if err != nil {
 		return nil
 	}
 	catchUpTime := !st.sinceTime.IsZero()
 	emitSnapshot := !initial || st.opts.IncludeSnapshot
-	// ListAutomationRuns returns newest first; emit oldest-first so feed order is chronological.
 	for i := len(runs) - 1; i >= 0; i-- {
 		run := runs[i]
 		if strings.TrimSpace(run.ParentRunID) != "" {
 			continue
 		}
-		access, aerr := st.deps.authorizeAutomationRunAccess(ctx, st.opts.SubjectID, run)
+		access, aerr := st.deps.authorizeWorkflowRunAccess(ctx, st.opts.SubjectID, run)
 		if aerr != nil || !access.ViewSummary {
 			continue
 		}
-		fp := fingerprintAutoRun(run)
+		fp := fingerprintWorkflowRun(run)
 		prev, seen := st.seenAcctRuns[run.ID]
 		if seen && prev == fp {
 			continue
 		}
-		shouldEmit := emitSnapshot || (initial && ((catchUpTime && autoRunChangedSince(run, st.sinceTime)) || catchUpRunIDs[run.ID]))
+		shouldEmit := emitSnapshot || (initial && ((catchUpTime && workflowRunChangedSince(run, st.sinceTime)) || catchUpRunIDs[run.ID]))
 		if shouldEmit {
 			if err := st.sendEvent(&corev1.WatchEvent{
-				Kind:          "account.automations.updated",
-				ChangesetId:   run.ChangesetID,
-				RunId:         run.ID,
-				Account:       acct,
-				EntityId:      run.ID,
-				Summary:       fmt.Sprintf("automation %s: %s", run.AutomationID, run.Status),
-				AutomationRun: st.deps.formatAutomationRunForAccess(run, access),
+				Kind:        "account.workflows.updated",
+				ChangesetId: run.ChangesetID,
+				RunId:       run.ID,
+				Account:     acct,
+				EntityId:    run.ID,
+				Summary:     fmt.Sprintf("workflow %s: %s", run.WorkflowID, runDisplayState(run)),
+				WorkflowRun: st.deps.formatWorkflowRunForAccess(ctx, run, access),
 			}); err != nil {
 				return err
 			}
@@ -1041,14 +965,14 @@ func (st *watchSessionState) reconcileAccountAutomations(ctx context.Context, ac
 	return nil
 }
 
-func (st *watchSessionState) handleAccountAutomationSignal(ctx context.Context, sig WatchSignal) error {
+func (st *watchSessionState) handleAccountWorkflowSignal(ctx context.Context, sig WatchSignal) error {
 	acct := strings.ToLower(strings.TrimSpace(sig.Account))
-	if acct == "" || !st.acctAutoSet[acct] {
+	if acct == "" || !st.acctWfSet[acct] {
 		return nil
 	}
-	if err := st.deps.authorizeAccountAutomationsRead(ctx, st.opts.SubjectID, acct); err != nil {
+	if err := st.deps.authorizeAccountWorkflowsRead(ctx, st.opts.SubjectID, acct); err != nil {
 		if isAuthRevoked(err) {
-			st.dropAccountAutomations(acct)
+			st.dropAccountWorkflows(acct)
 		}
 		return nil
 	}
@@ -1057,34 +981,34 @@ func (st *watchSessionState) handleAccountAutomationSignal(ctx context.Context, 
 		runID = strings.TrimSpace(sig.EntityID)
 	}
 	if runID == "" {
-		return st.reconcileAccountAutomations(ctx, acct, false, nil)
+		return st.reconcileAccountWorkflows(ctx, acct, false, nil)
 	}
-	if st.deps.Automations == nil {
+	if st.deps.Workflows == nil {
 		return nil
 	}
-	run, access, err := st.deps.authorizeAutomationRunRead(ctx, st.opts.SubjectID, runID)
+	run, access, err := st.deps.authorizeWorkflowRunRead(ctx, st.opts.SubjectID, runID)
 	if err != nil || run == nil || !access.ViewSummary {
 		return nil
 	}
 	if strings.TrimSpace(run.ParentRunID) != "" {
 		return nil
 	}
-	fp := fingerprintAutoRun(*run)
+	fp := fingerprintWorkflowRun(*run)
 	if prev, seen := st.seenAcctRuns[run.ID]; seen && prev == fp {
 		return nil
 	}
 	kind := strings.TrimSpace(sig.Kind)
 	if kind == "" {
-		kind = "account.automations.updated"
+		kind = "account.workflows.updated"
 	}
 	ev := &corev1.WatchEvent{
-		Kind:          kind,
-		ChangesetId:   run.ChangesetID,
-		RunId:         run.ID,
-		Account:       acct,
-		EntityId:      run.ID,
-		Summary:       fmt.Sprintf("automation %s: %s", run.AutomationID, run.Status),
-		AutomationRun: st.deps.formatAutomationRunForAccess(*run, access),
+		Kind:        kind,
+		ChangesetId: run.ChangesetID,
+		RunId:       run.ID,
+		Account:     acct,
+		EntityId:    run.ID,
+		Summary:     fmt.Sprintf("workflow %s: %s", run.WorkflowID, runDisplayState(*run)),
+		WorkflowRun: st.deps.formatWorkflowRunForAccess(ctx, *run, access),
 	}
 	if err := st.sendEventWithSeq(ev, sig.Seq); err != nil {
 		return err
@@ -1104,49 +1028,52 @@ func (st *watchSessionState) revalidateLogRunAuth(ctx context.Context, runID str
 			st.dropLogRun(runID)
 			return watchedLogRun{}, false
 		}
-		// Transient backend error: do not drop target, keep existing metadata.
 		return existing, true
 	}
 	existing.account = refreshed.account
 	existing.changesetID = refreshed.changesetID
 	existing.patchsetID = refreshed.patchsetID
-	existing.linkedAutoRunID = refreshed.linkedAutoRunID
-	existing.attempt = refreshed.attempt
 	existing.lastAuthAt = time.Now()
 	st.logByID[runID] = existing
 	return existing, true
 }
 
-func (st *watchSessionState) sendLogEvent(meta watchedLogRun, src logSource, entry logEntry) error {
-	sourceRunID := strings.TrimSpace(src.runID)
-	if sourceRunID == "" {
-		sourceRunID = meta.runID
+func (st *watchSessionState) sendLogChunkFrames(meta watchedLogRun, seq int64, epoch int32, stream, chunk string) error {
+	stream = normalizeLogStream(stream)
+	if len(chunk) <= maxWatchLogFrameBytes {
+		return st.sendEvent(&corev1.WatchEvent{
+			Kind:              "run.log",
+			RunId:             meta.runID,
+			ChangesetId:       meta.changesetID,
+			Account:           meta.account,
+			EntityId:          meta.runID,
+			LogChunk:          chunk,
+			LogSeq:            seq,
+			LogStream:         stream,
+			LogExecutionEpoch: epoch,
+		})
 	}
-	sourceKind := strings.TrimSpace(src.kind)
-	if sourceKind == "" {
-		if meta.isCheck {
-			sourceKind = logSourceKindCheck
-		} else {
-			sourceKind = logSourceKindAutomation
+	// Split oversized log chunks into <= 64 KiB frames (H31).
+	for off := 0; off < len(chunk); off += maxWatchLogFrameBytes {
+		end := off + maxWatchLogFrameBytes
+		if end > len(chunk) {
+			end = len(chunk)
+		}
+		if err := st.sendEvent(&corev1.WatchEvent{
+			Kind:              "run.log",
+			RunId:             meta.runID,
+			ChangesetId:       meta.changesetID,
+			Account:           meta.account,
+			EntityId:          meta.runID,
+			LogChunk:          chunk[off:end],
+			LogSeq:            seq,
+			LogStream:         stream,
+			LogExecutionEpoch: epoch,
+		}); err != nil {
+			return err
 		}
 	}
-	sourceAttempt := src.attempt
-	if sourceAttempt <= 0 {
-		sourceAttempt = meta.attempt
-	}
-	return st.sendEvent(&corev1.WatchEvent{
-		Kind:             "run.log",
-		RunId:            meta.runID,
-		ChangesetId:      meta.changesetID,
-		Account:          meta.account,
-		EntityId:         meta.runID,
-		LogChunk:         entry.chunk,
-		LogOffset:        entry.seq,
-		LogSourceRunId:   sourceRunID,
-		LogSourceKind:    sourceKind,
-		LogSourceAttempt: sourceAttempt,
-		LogStream:        normalizeLogStream(entry.stream),
-	})
+	return nil
 }
 
 func (st *watchSessionState) handleLogSignal(ctx context.Context, sig WatchSignal) error {
@@ -1165,53 +1092,12 @@ func (st *watchSessionState) handleLogSignal(ctx context.Context, sig WatchSigna
 	if sig.Chunk == "" {
 		return st.tailLogRun(ctx, runID, false)
 	}
-
-	sigSrc := st.signalLogSource(ctx, meta, sig)
-	if meta.sourceLocked {
-		if sigSrc.kind != "" && meta.boundSource.kind != "" && sigSrc.kind != meta.boundSource.kind {
-			// Never mix automation_run_logs and check_run_logs into one sequence space.
-			return nil
-		}
-		if sigSrc.runID != "" && meta.boundSource.runID != "" && sigSrc.runID != meta.boundSource.runID {
-			if sigSrc.kind == logSourceKindCheck && sigSrc.attempt > meta.boundSource.attempt {
-				// Linked check attempt retried: drain remaining logs of the prior
-				// attempt first, then re-anchor cleanly at seq 0 for the new attempt.
-				if err := st.drainLogSource(ctx, meta, meta.boundSource, false); err != nil {
-					return err
-				}
-				meta.boundSource = sigSrc
-				st.logByID[runID] = meta
-				st.logOffsets[runID] = 0
-			} else {
-				// Ignore stale or unrelated attempt signals.
-				return nil
-			}
-		} else if sigSrc.attempt > meta.boundSource.attempt {
-			meta.boundSource.attempt = sigSrc.attempt
-			st.logByID[runID] = meta
-		}
-	} else {
-		// Prevent a linked check signal from hijacking an automation run that owns
-		// its own automation_run_logs rows.
-		if meta.isAutomation && sigSrc.kind == logSourceKindCheck {
-			if hasAuto, err := st.hasAutomationLogs(ctx, meta.runID); err == nil && hasAuto {
-				meta.boundSource = logSource{runID: meta.runID, kind: logSourceKindAutomation, attempt: meta.attempt}
-				meta.sourceLocked = true
-				st.logByID[runID] = meta
-				return nil
-			}
-		}
-		meta.boundSource = sigSrc
-		meta.sourceLocked = true
-		st.logByID[runID] = meta
-	}
-
 	lastSeq := st.logOffsets[runID]
-	if sig.Offset > 0 {
-		if sig.Offset <= lastSeq {
+	if sig.LogSeq > 0 {
+		if sig.LogSeq <= lastSeq {
 			return nil
 		}
-		if sig.Offset > lastSeq+1 {
+		if sig.LogSeq > lastSeq+1 {
 			if err := st.tailLogRun(ctx, runID, false); err != nil {
 				return err
 			}
@@ -1221,79 +1107,27 @@ func (st *watchSessionState) handleLogSignal(ctx context.Context, sig WatchSigna
 				return nil
 			}
 			lastSeq = st.logOffsets[runID]
-			if sig.Offset <= lastSeq {
-				return nil
-			}
-			// Never advance past an unrecovered durable gap: leave offset at lastSeq
-			// so the next durable catch-up or reconcile recovers every missing chunk.
-			if sig.Offset > lastSeq+1 {
+			if sig.LogSeq <= lastSeq || sig.LogSeq > lastSeq+1 {
 				return nil
 			}
 		}
-		if err := st.sendLogEvent(meta, meta.boundSource, logEntry{
-			seq:    sig.Offset,
-			stream: normalizeLogStream(sig.Stream),
-			chunk:  sig.Chunk,
-		}); err != nil {
+		if err := st.sendLogChunkFrames(meta, sig.LogSeq, sig.ExecutionEpoch, sig.Stream, sig.Chunk); err != nil {
 			return err
 		}
-		st.logOffsets[runID] = sig.Offset
+		st.logOffsets[runID] = sig.LogSeq
 		return nil
 	}
-	nextOffset := lastSeq + 1
-	if err := st.sendLogEvent(meta, meta.boundSource, logEntry{
-		seq:    nextOffset,
-		stream: normalizeLogStream(sig.Stream),
-		chunk:  sig.Chunk,
-	}); err != nil {
+	nextSeq := lastSeq + 1
+	if err := st.sendLogChunkFrames(meta, nextSeq, sig.ExecutionEpoch, sig.Stream, sig.Chunk); err != nil {
 		return err
 	}
-	st.logOffsets[runID] = nextOffset
+	st.logOffsets[runID] = nextSeq
 	return nil
-}
-
-func (st *watchSessionState) signalLogSource(ctx context.Context, meta watchedLogRun, sig WatchSignal) logSource {
-	src := logSource{
-		runID:   strings.TrimSpace(sig.SourceRunID),
-		kind:    strings.TrimSpace(sig.SourceKind),
-		attempt: sig.SourceAttempt,
-	}
-	if src.kind == "" {
-		if meta.sourceLocked && meta.boundSource.kind != "" {
-			src.kind = meta.boundSource.kind
-		} else if meta.isCheck {
-			src.kind = logSourceKindCheck
-		} else {
-			src.kind = logSourceKindAutomation
-		}
-	}
-	if src.runID == "" {
-		if meta.sourceLocked && meta.boundSource.runID != "" && src.kind == meta.boundSource.kind {
-			src.runID = meta.boundSource.runID
-		} else {
-			src.runID = meta.runID
-		}
-	}
-	if src.attempt <= 0 {
-		switch {
-		case meta.sourceLocked && src.runID == meta.boundSource.runID && src.kind == meta.boundSource.kind && meta.boundSource.attempt > 0:
-			src.attempt = meta.boundSource.attempt
-		case src.kind == logSourceKindCheck && st.deps.Checks != nil:
-			if cr, err := st.deps.Checks.GetCheckRun(ctx, src.runID); err == nil && cr != nil && cr.GetAttempt() > 0 {
-				src.attempt = cr.GetAttempt()
-			} else if src.runID == meta.runID {
-				src.attempt = meta.attempt
-			}
-		case src.runID == meta.runID:
-			src.attempt = meta.attempt
-		}
-	}
-	return src
 }
 
 func (st *watchSessionState) tailLogRun(ctx context.Context, runID string, initial bool) error {
 	meta, ok := st.logByID[runID]
-	if !ok {
+	if !ok || st.deps.Workflows == nil {
 		return nil
 	}
 	if !initial {
@@ -1303,51 +1137,47 @@ func (st *watchSessionState) tailLogRun(ctx context.Context, runID string, initi
 			return nil
 		}
 	}
-	src, switched, oldSrc := st.resolveLogSource(ctx, &meta)
-	if switched {
-		// Drain remaining logs from the old check attempt before resetting cursor to 0.
-		if err := st.drainLogSource(ctx, meta, oldSrc, false); err != nil {
-			return err
-		}
-		st.logOffsets[runID] = 0
-	}
-	st.logByID[runID] = meta
-	return st.drainLogSource(ctx, meta, src, initial)
-}
-
-func (st *watchSessionState) drainLogSource(ctx context.Context, meta watchedLogRun, src logSource, initial bool) error {
-	runID := meta.runID
 	catchUpTime := !st.sinceTime.IsZero()
 	for {
 		afterSeq := st.logOffsets[runID]
-		entries, hasMore, readErr := st.fetchLogEntriesPage(ctx, src, afterSeq)
-		if readErr != nil {
-			// Transient storage read failure: leave st.logOffsets untouched so
-			// the next reconcile or wakeup retries without skipping any gap.
+		logs, minRetained, _, hasMore, err := st.deps.Workflows.ListRunLogs(ctx, runID, afterSeq, watchLogBatchLimit)
+		if err != nil {
 			return nil
 		}
-		advanced := false
-		for _, entry := range entries {
-			if entry.seq <= st.logOffsets[runID] {
-				continue
+		// H31 multi-run gap detection: if afterSeq+1 < minRetained, emit explicit run.log.gap!
+		if minRetained > 1 && afterSeq+1 < minRetained {
+			droppedThrough := minRetained - 1
+			if err := st.sendEvent(&corev1.WatchEvent{
+				Kind:                   "run.log.gap",
+				RunId:                  runID,
+				ChangesetId:            meta.changesetID,
+				Account:                meta.account,
+				EntityId:               runID,
+				LogGapDroppedThroughSeq: droppedThrough,
+				LogGapReason:           "window_evicted",
+				Summary:                fmt.Sprintf("log chunks through seq %d evicted from live window", droppedThrough),
+			}); err != nil {
+				return err
 			}
-			if !meta.sourceLocked {
-				meta.boundSource = src
-				meta.sourceLocked = true
-				st.logByID[runID] = meta
+			st.logOffsets[runID] = droppedThrough
+		}
+		advanced := false
+		for _, entry := range logs {
+			if entry.Seq <= st.logOffsets[runID] {
+				continue
 			}
 			shouldEmit := true
 			if initial {
 				shouldEmit = st.opts.IncludeSnapshot ||
 					st.logHasAfterSeq[runID] ||
-					(catchUpTime && timeAfter(entry.createdAt, st.sinceTime))
+					(catchUpTime && timeAfter(entry.CreatedAt, st.sinceTime))
 			}
 			if shouldEmit {
-				if err := st.sendLogEvent(meta, src, entry); err != nil {
+				if err := st.sendLogChunkFrames(meta, entry.Seq, int32(entry.ExecutionEpoch), entry.Stream, entry.Chunk); err != nil {
 					return err
 				}
 			}
-			st.logOffsets[runID] = entry.seq
+			st.logOffsets[runID] = entry.Seq
 			advanced = true
 		}
 		if !hasMore || !advanced {
@@ -1357,199 +1187,15 @@ func (st *watchSessionState) drainLogSource(ctx context.Context, meta watchedLog
 	return nil
 }
 
-func (st *watchSessionState) latestLinkedCheck(ctx context.Context, meta watchedLogRun) *corev1.CheckRun {
-	if st.deps.Checks == nil || meta.changesetID == "" || meta.patchsetID == "" {
-		return nil
-	}
-	checkRuns, err := st.deps.Checks.ListCheckRuns(ctx, meta.changesetID, meta.patchsetID)
-	if err != nil {
-		return nil
-	}
-	var latest *corev1.CheckRun
-	for _, cr := range checkRuns {
-		if cr == nil || cr.GetAutomationRunId() != meta.runID {
-			continue
-		}
-		if latest == nil ||
-			cr.GetAttempt() > latest.GetAttempt() ||
-			(cr.GetAttempt() == latest.GetAttempt() && cr.GetCreatedAt() >= latest.GetCreatedAt()) {
-			latest = cr
-		}
-	}
-	return latest
-}
-
-func (st *watchSessionState) hasAutomationLogs(ctx context.Context, autoRunID string) (bool, error) {
-	if st.deps.Automations == nil || strings.TrimSpace(autoRunID) == "" {
-		return false, nil
-	}
-	logs, err := st.deps.Automations.ListAutomationRunLogs(ctx, autoRunID, 0, 1)
-	if err != nil {
-		return false, err
-	}
-	return len(logs) > 0, nil
-}
-
-func (st *watchSessionState) hasCheckLogs(ctx context.Context, checkRunID string) (bool, error) {
-	if st.deps.Checks == nil || strings.TrimSpace(checkRunID) == "" {
-		return false, nil
-	}
-	logs, err := st.deps.Checks.ListCheckRunLogs(ctx, checkRunID, 0)
-	if err != nil {
-		return false, err
-	}
-	return len(logs) > 0, nil
-}
-
-// resolveLogSource binds a watched log target to its authoritative log source
-// (automation_run_logs or linked check_run_logs). Once bound, empty pages after
-// after_seq > 0 never cause cross-source fallback switching; only a newer linked
-// check attempt re-anchors the source cleanly.
-func (st *watchSessionState) resolveLogSource(ctx context.Context, meta *watchedLogRun) (src logSource, switched bool, oldSrc logSource) {
-	if meta.isAutomation {
-		if meta.sourceLocked {
-			if meta.boundSource.kind == logSourceKindAutomation {
-				if meta.attempt > meta.boundSource.attempt {
-					meta.boundSource.attempt = meta.attempt
-				}
-				return meta.boundSource, false, logSource{}
-			}
-			if meta.boundSource.kind == logSourceKindCheck {
-				if latest := st.latestLinkedCheck(ctx, *meta); latest != nil {
-					if latest.GetAttempt() > meta.boundSource.attempt ||
-						(latest.GetId() != meta.boundSource.runID && latest.GetAttempt() >= meta.boundSource.attempt) {
-						old := meta.boundSource
-						meta.boundSource = logSource{
-							runID:   latest.GetId(),
-							kind:    logSourceKindCheck,
-							attempt: latest.GetAttempt(),
-						}
-						return meta.boundSource, true, old
-					}
-				}
-				return meta.boundSource, false, logSource{}
-			}
-		}
-		if hasAuto, err := st.hasAutomationLogs(ctx, meta.runID); err == nil && hasAuto {
-			meta.boundSource = logSource{
-				runID:   meta.runID,
-				kind:    logSourceKindAutomation,
-				attempt: meta.attempt,
-			}
-			meta.sourceLocked = true
-			return meta.boundSource, false, logSource{}
-		}
-		if latest := st.latestLinkedCheck(ctx, *meta); latest != nil {
-			cand := logSource{
-				runID:   latest.GetId(),
-				kind:    logSourceKindCheck,
-				attempt: latest.GetAttempt(),
-			}
-			if hasChk, err := st.hasCheckLogs(ctx, latest.GetId()); err == nil && hasChk {
-				meta.boundSource = cand
-				meta.sourceLocked = true
-			}
-			return cand, false, logSource{}
-		}
-		return logSource{
-			runID:   meta.runID,
-			kind:    logSourceKindAutomation,
-			attempt: meta.attempt,
-		}, false, logSource{}
-	}
-
-	if meta.isCheck {
-		if meta.sourceLocked {
-			return meta.boundSource, false, logSource{}
-		}
-		if hasChk, err := st.hasCheckLogs(ctx, meta.runID); err == nil && hasChk {
-			meta.boundSource = logSource{
-				runID:   meta.runID,
-				kind:    logSourceKindCheck,
-				attempt: meta.attempt,
-			}
-			meta.sourceLocked = true
-			return meta.boundSource, false, logSource{}
-		}
-		if meta.linkedAutoRunID != "" {
-			if hasAuto, err := st.hasAutomationLogs(ctx, meta.linkedAutoRunID); err == nil && hasAuto {
-				autoAttempt := int32(0)
-				if st.deps.Automations != nil {
-					if ar, aerr := st.deps.Automations.GetAutomationRun(ctx, meta.linkedAutoRunID); aerr == nil && ar != nil {
-						autoAttempt = int32(ar.Attempt)
-					}
-				}
-				meta.boundSource = logSource{
-					runID:   meta.linkedAutoRunID,
-					kind:    logSourceKindAutomation,
-					attempt: autoAttempt,
-				}
-				meta.sourceLocked = true
-				return meta.boundSource, false, logSource{}
-			}
-		}
-		return logSource{
-			runID:   meta.runID,
-			kind:    logSourceKindCheck,
-			attempt: meta.attempt,
-		}, false, logSource{}
-	}
-
-	return logSource{runID: meta.runID, kind: logSourceKindAutomation, attempt: meta.attempt}, false, logSource{}
-}
-
-func (st *watchSessionState) fetchLogEntriesPage(ctx context.Context, src logSource, afterSeq int64) ([]logEntry, bool, error) {
-	switch src.kind {
-	case logSourceKindAutomation:
-		if st.deps.Automations == nil || strings.TrimSpace(src.runID) == "" {
-			return nil, false, nil
-		}
-		logs, err := st.deps.Automations.ListAutomationRunLogs(ctx, src.runID, afterSeq, watchLogBatchLimit)
-		if err != nil {
-			return nil, false, err
-		}
-		out := make([]logEntry, 0, len(logs))
-		for _, l := range logs {
-			out = append(out, logEntry{
-				seq:       l.Seq,
-				stream:    normalizeLogStream(l.Stream),
-				chunk:     l.Chunk,
-				createdAt: l.CreatedAt,
-			})
-		}
-		return out, len(logs) >= watchLogBatchLimit, nil
-	case logSourceKindCheck:
-		if st.deps.Checks == nil || strings.TrimSpace(src.runID) == "" {
-			return nil, false, nil
-		}
-		cl, err := st.deps.Checks.ListCheckRunLogs(ctx, src.runID, afterSeq)
-		if err != nil {
-			return nil, false, err
-		}
-		out := make([]logEntry, 0, len(cl))
-		for _, c := range cl {
-			out = append(out, logEntry{
-				seq:       c.GetSeq(),
-				stream:    normalizeLogStream(c.GetStream()),
-				chunk:     c.GetChunk(),
-				createdAt: parseTimestampRFC3339(c.GetCreatedAt()),
-			})
-		}
-		return out, false, nil
-	default:
-		return nil, false, nil
-	}
-}
-
-func (d WatchDeps) listAccountRunners(ctx context.Context, subjectID, account string) ([]*corev1.AgentDaemon, error) {
+func (d WatchDeps) listAccountRunners(ctx context.Context, subjectID, account string) ([]*corev1.Runner, error) {
 	if err := svckit.AuthorizeAccount(ctx, d.Auth, subjectID, account, authz.ActionRead); err != nil {
 		return nil, err
 	}
 	if d.ListAccountRunners != nil {
 		return d.ListAccountRunners(ctx, subjectID, account)
 	}
-	if d.Agents == nil {
+	if d.Runners == nil {
 		return nil, nil
 	}
-	return d.Agents.ListDaemonsForAccounts(ctx, []string{account})
+	return d.Runners.ListRunnersForAccounts(ctx, []string{account})
 }

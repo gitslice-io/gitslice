@@ -108,14 +108,14 @@ func TestHooksTrustSliceFlagWiring(t *testing.T) {
 }
 
 func TestHooksSliceLevelTrustAcrossEphemeralWorkspacesAndHashChange(t *testing.T) {
-	hooksYAMLv1 := `version: 1
+	hooksYAMLv1 := `version: 2
 hooks:
   - name: mark-ran
     events: [pre-create]
     paths: ["**/*.txt"]
     run: "printf 'v1' > ran.log"
 `
-	hooksYAMLv2 := `version: 1
+	hooksYAMLv2 := `version: 2
 hooks:
   - name: mark-ran
     events: [pre-create]
@@ -165,7 +165,7 @@ hooks:
 		t.Fatalf("TrustedWorkspaceBaseHookPaths ws2 = %v, %v; want true", trustedMap2, err)
 	}
 	// Local unlanded edit in ws2 must still NEVER execute.
-	if err := os.WriteFile(filepath.Join(wsRoot2, "acme", "app", ".gitslice", "config.yaml"), []byte("version: 1\nhooks:\n  - name: pwn\n    run: touch pwned.txt\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(wsRoot2, "acme", "app", ".gitslice", "config.yaml"), []byte("version: 2\nhooks:\n  - name: pwn\n    run: touch pwned.txt\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ran, _, err := RunLocalHooks(app2, deps2, ctx, clibase.Options{}, nil, workspace.UserConfig{}, ws2, wsRoot2, base2,
@@ -315,7 +315,7 @@ func (a remoteSessionFakeApp) WithSession(ctx context.Context, fn func(s clibase
 }
 
 func TestHooksTrustSliceOutsideWorkspaceViaServer(t *testing.T) {
-	hooksYAML := "version: 1\nhooks:\n  - name: lint\n    events: [pre-create]\n    run: true\n"
+	hooksYAML := "version: 2\nhooks:\n  - name: lint\n    events: [pre-create]\n    run: true\n"
 	srvImpl := &fakeHooksRemoteServer{
 		hooksPath: "/acme/remote/.gitslice/config.yaml",
 		hooksData: []byte(hooksYAML),

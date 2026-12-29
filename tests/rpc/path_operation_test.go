@@ -97,7 +97,7 @@ func TestRPCPathOperationsRejectGitsliceAndCrossSliceIntoProtectedSlice(t *testi
 
 	paymentRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
 	submitRPCFileWithTitle(t, ctx, clients, "payment", "/acme/payment/outside/unreviewed.txt", "outside\n", "seed outside")
-	submitRPCFileWithTitle(t, ctx, clients, "payment", "/acme/payment/cfg/.gitslice/config.yaml", "version: 1\nautomations: {}\n", "seed automations")
+	submitRPCFileWithTitle(t, ctx, clients, "payment", "/acme/payment/cfg/.gitslice/config.yaml", "version: 2\nchecks: {}\n", "seed config")
 	protectedRef := createSubmitRequirementSlice(t, ctx, clients, slices, "protectedcopy", 1, []string{"unit"})
 
 	// 1. Touching .gitslice directly or via a parent folder is always rejected with FailedPrecondition.

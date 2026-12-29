@@ -14,11 +14,6 @@ service SliceService {
   rpc ListSlices(ListSlicesRequest) returns (ListSlicesResponse);
   rpc ListSliceDefinitionVersions(ListSliceDefinitionVersionsRequest) returns (ListSliceDefinitionVersionsResponse);
   rpc UpdateSliceDefinition(UpdateSliceDefinitionRequest) returns (SliceDefinition);
-  rpc SetSliceCIDaemon(SetSliceCIDaemonRequest) returns (Slice);
-  // Account-level CI runner pool: checks and folder triggers in any slice of
-  // the account run on these daemons unless the slice sets an explicit override.
-  rpc GetAccountCIDaemons(GetAccountCIDaemonsRequest) returns (AccountCIDaemonsResponse);
-  rpc SetAccountCIDaemon(SetAccountCIDaemonRequest) returns (AccountCIDaemonsResponse);
   // SetSliceSecret sets the value of the secret NAME on this slice's
   // included paths, creating one there if there is none
   // (design/33_secrets.md). It fails with FailedPrecondition when NAME comes
@@ -127,18 +122,16 @@ message ListTagsResponse {
 }
 
 message Slice {
+  reserved 5, 8;
+  reserved "ci_daemon_id", "ci_daemon_name";
   string id = 1;
   SliceRef ref = 2;
   SliceDefinition definition = 3;
   string definition_hash = 4;
-  string ci_daemon_id = 5;
   // Archived slices are read-only and left out of listings unless asked for.
   bool archived = 6;
   // Names the slice had before it was renamed. They still resolve to it.
   repeated string former_names = 7;
-  // ci_daemon_name is the name the CI daemon is shown by (its display name,
-  // else the name it registered with); "" when there is none.
-  string ci_daemon_name = 8;
   // description is a short note shown on the slice's page, such as what it
   // holds or which project it mirrors; "" when there is none.
   string description = 9;
@@ -151,12 +144,9 @@ message Slice {
   // last_activity_at is when a changeset authored from the slice last landed,
   // else created_at. Set in listings only, for sorting by recent activity.
   string last_activity_at = 12;
-  // ci_daemon_ids is the slice's pool of CI daemons, in order of preference
-  // (design/32_ci_dispatch_on_cloudflare.md, layer 3). A check run goes to
-  // the first one that is online and exposed to the slice; ci_daemon_id is
-  // the first of them. ci_daemon_names are their names, in the same order.
-  repeated string ci_daemon_ids = 13;
-  repeated string ci_daemon_names = 14;
+  // runner_ids is the slice's pool of self-hosted runners, in preference order.
+  repeated string runner_ids = 13;
+  repeated string runner_names = 14;
   // merge_queue_mode: "off" (default) or "path_disjoint_auto_rebase".
   string merge_queue_mode = 15;
   // Estimated number of files and total content bytes in the slice at HEAD.
@@ -252,16 +242,6 @@ message UpdateSliceDefinitionRequest {
   string slice_id = 1;
   string expected_definition_hash = 2;
   SliceDefinition definition = 3;
-}
-
-message SetSliceCIDaemonRequest {
-  SliceRef slice = 1;
-  // daemon_id alone makes it the slice's only CI daemon ("" clears the pool).
-  string daemon_id = 2;
-  // add appends daemon_id to the slice's pool of CI daemons, keeping the
-  // others; remove takes it out.
-  bool add = 3;
-  bool remove = 4;
 }
 
 message SetSliceSecretRequest {
@@ -560,23 +540,4 @@ message SharedSlice {
 
 message ListSharedSlicesResponse {
   repeated SharedSlice slices = 1;
-}
-
-message GetAccountCIDaemonsRequest {
-  string account = 1;
-}
-
-message SetAccountCIDaemonRequest {
-  string account = 1;
-  // daemon_id replaces the account's CI runner pool when add and remove are
-  // false; "" clears it. add appends daemon_id; remove takes it out.
-  string daemon_id = 2;
-  bool add = 3;
-  bool remove = 4;
-}
-
-message AccountCIDaemonsResponse {
-  string account = 1;
-  repeated string daemon_ids = 2;
-  repeated string daemon_names = 3;
 }

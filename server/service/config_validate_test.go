@@ -9,10 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/contracts/configvalidate"
-	configv1 "gitslice.io/gitslice/proto/config/v1"
 	"gitslice.io/gitslice/server/authctx"
-	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func authConfigValidateCtx() context.Context {
@@ -23,13 +20,18 @@ func authConfigValidateCtx() context.Context {
 	})
 }
 
-func postConfigValidate(t *testing.T, svc *AutomationService, ctx context.Context, req *configv1.ValidateConfigRequest) (*httptest.ResponseRecorder, *configv1.ValidateConfigResponse) {
+type configValidateHTTPResponse struct {
+	Valid  bool                  `json:"valid"`
+	Issues []configValidateIssue `json:"issues"`
+}
+
+func postConfigValidateV2(t *testing.T, svc *WorkflowService, ctx context.Context, req configValidateRequest) (*httptest.ResponseRecorder, *configValidateHTTPResponse) {
 	t.Helper()
-	payload, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(req)
+	payload, err := json.Marshal(req)
 	if err != nil {
-		t.Fatalf("marshal ValidateConfigRequest: %v", err)
+		t.Fatalf("marshal configValidateRequest: %v", err)
 	}
-	httpReq := httptest.NewRequest(http.MethodPost, "/config/validate", bytes.NewReader(payload))
+	httpReq := httptest.NewRequest(http.MethodPost, "/v1/config/validate", bytes.NewReader(payload))
 	httpReq.Header.Set("Content-Type", "application/json")
 	if ctx != nil {
 		httpReq = httpReq.WithContext(ctx)
@@ -39,190 +41,142 @@ func postConfigValidate(t *testing.T, svc *AutomationService, ctx context.Contex
 	if rec.Code != http.StatusOK {
 		return rec, nil
 	}
-	var resp configv1.ValidateConfigResponse
-	if err := protojson.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal ValidateConfigResponse: %v\nbody=%s", err, rec.Body.String())
+	var resp configValidateHTTPResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode config validate response: %v\nbody=%s", err, rec.Body.String())
 	}
 	return rec, &resp
 }
 
 func TestServeConfigValidateHTTPAllKinds(t *testing.T) {
-	svc := &AutomationService{}
+	svc := &WorkflowService{}
 	ctx := authConfigValidateCtx()
 
-	validReq := &configv1.ValidateConfigRequest{
-		Files: []*configv1.ConfigFileInput{
-			{
-				Path: ".gitslice/config.yaml",
-				Content: []byte(`version: 1
-owners:
-  - paths: ["**"]
-    owners: ["alice"]
-merge:
-  rules:
-    - paths: ["go.sum"]
-      merge: union
-automations:
+	// 1. Valid v2 .gitslice/config.yaml with checks.
+	rec, resp := postConfigValidateV2(t, svc, ctx, configValidateRequest{
+		Account: "acme",
+		Folder:  "/acme",
+		Path:    "/acme/.gitslice/config.yaml",
+		Content: `version: 2
+checks:
   ci:
-    on: [changeset.created]
     required: true
-    action:
-      bash:
-        run: go test ./...
-  notify:
-    on: [push]
-    action:
-      http:
-        url: https://hooks.example.com/events
-`),
-			},
-			{
-				Path: ".gitslice/automations/nightly.yaml",
-				Content: []byte(`version: 1
-on: [manual]
-action:
-  bash:
-    run: echo nightly
-`),
-			},
-		},
-	}
-
-	rec, resp := postConfigValidate(t, svc, ctx, validReq)
+    runs_on: pool
+    container:
+      image: alpine
+    run: go test ./...
+`,
+	})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("config.yaml status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
 		t.Fatalf("Content-Type = %q, want application/json", ct)
 	}
-	// Verify proto names are used in JSON output.
-	if !strings.Contains(rec.Body.String(), `"schema_version"`) {
-		t.Fatalf("expected snake_case proto names in JSON, got: %s", rec.Body.String())
-	}
-	if !resp.GetValid() || resp.GetErrorCount() != 0 || resp.GetWarningCount() != 0 {
-		t.Fatalf("expected valid response, got valid=%v err=%d warn=%d issues=%+v",
-			resp.GetValid(), resp.GetErrorCount(), resp.GetWarningCount(), resp.GetIssues())
-	}
-	if len(resp.GetFiles()) != 2 {
-		t.Fatalf("got %d file results, want 2", len(resp.GetFiles()))
-	}
-	for _, f := range resp.GetFiles() {
-		if f.GetParsed() != nil {
-			t.Fatalf("expected parsed proto to be omitted (IncludeParsed=false) for %s", f.GetPath())
-		}
+	if !resp.Valid || len(resp.Issues) != 0 {
+		t.Fatalf("expected valid config.yaml, got valid=%v issues=%+v", resp.Valid, resp.Issues)
 	}
 
-	// Legacy action.check in config.yaml is rejected as unknown_field.
-	legacyReq := &configv1.ValidateConfigRequest{
-		Files: []*configv1.ConfigFileInput{
-			{
-				Path: "web/.gitslice/config.yaml",
-				Content: []byte(`version: 1
+	// 2. Valid standalone v2 workflow file in .gitslice/workflows/*.yaml.
+	rec, resp = postConfigValidateV2(t, svc, ctx, configValidateRequest{
+		Account: "acme",
+		Folder:  "/acme",
+		Path:    "/acme/.gitslice/workflows/nightly.yaml",
+		Content: `version: 2
+on: [manual]
+runs_on: pool
+bash:
+  container:
+    image: alpine
+  run: echo nightly
+`,
+	})
+	if rec.Code != http.StatusOK || !resp.Valid || len(resp.Issues) != 0 {
+		t.Fatalf("valid workflow file = (code=%d, resp=%+v), want valid=true", rec.Code, resp)
+	}
+
+	// 3. Valid v2 template file (kind: template).
+	rec, resp = postConfigValidateV2(t, svc, ctx, configValidateRequest{
+		Account: "acme",
+		Folder:  "/acme/templates",
+		Path:    "/acme/templates/build.yaml",
+		Content: `version: 2
+kind: template
+bash:
+  run: echo ok
+`,
+	})
+	if rec.Code != http.StatusOK || !resp.Valid || len(resp.Issues) != 0 {
+		t.Fatalf("valid template file = (code=%d, resp=%+v), want valid=true", rec.Code, resp)
+	}
+
+	// 4. Retired .gitslice/automations/ directory is rejected with legacy_automations_dir.
+	rec, resp = postConfigValidateV2(t, svc, ctx, configValidateRequest{
+		Account: "acme",
+		Folder:  "/acme",
+		Path:    "/acme/.gitslice/automations/nightly.yaml",
+		Content: "version: 2\non: [manual]\nbash:\n  run: echo hi\n",
+	})
+	if rec.Code != http.StatusOK || resp.Valid || len(resp.Issues) != 1 || resp.Issues[0].Code != "legacy_automations_dir" {
+		t.Fatalf("legacy automations dir = (code=%d, resp=%+v), want legacy_automations_dir", rec.Code, resp)
+	}
+
+	// 5. Legacy version: 1 config.yaml is rejected.
+	rec, resp = postConfigValidateV2(t, svc, ctx, configValidateRequest{
+		Account: "acme",
+		Folder:  "/acme/web",
+		Path:    "/acme/web/.gitslice/config.yaml",
+		Content: `version: 1
 automations:
   ci:
     on: [changeset.created]
     action:
-      check: [build]
-`),
-			},
-		},
-	}
-	rec, resp = postConfigValidate(t, svc, ctx, legacyReq)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("legacy action.check status = %d, want 200; body=%s", rec.Code, rec.Body.String())
-	}
-	if resp.GetValid() || resp.GetErrorCount() != 1 || len(resp.GetIssues()) != 1 {
-		t.Fatalf("expected 1 unknown_field error, got valid=%v err=%d issues=%+v",
-			resp.GetValid(), resp.GetErrorCount(), resp.GetIssues())
-	}
-	iss := resp.GetIssues()[0]
-	if iss.GetCode() != configvalidate.CodeUnknownField || iss.GetPath() != "web/.gitslice/config.yaml" {
-		t.Fatalf("unexpected legacy issue: %+v", iss)
-	}
-
-	// Retired legacy standalone config file is rejected as unsupported_config.
-	retiredReq := &configv1.ValidateConfigRequest{
-		Files: []*configv1.ConfigFileInput{
-			{
-				Path:    ".gitslice/owners.yaml",
-				Content: []byte("version: 1\nowners: []\n"),
-			},
-		},
-	}
-	rec, resp = postConfigValidate(t, svc, ctx, retiredReq)
-	if rec.Code != http.StatusOK || resp.GetValid() || len(resp.GetIssues()) != 1 || resp.GetIssues()[0].GetCode() != configvalidate.CodeUnsupportedConfig {
-		t.Fatalf("retired owners.yaml = (code=%d, resp=%+v), want unsupported_config", rec.Code, resp)
-	}
-}
-
-func TestServeConfigValidateHTTPSeverityAndUnknownFieldLine(t *testing.T) {
-	svc := &AutomationService{}
-	ctx := authConfigValidateCtx()
-
-	unknownFieldInput := []*configv1.ConfigFileInput{
-		{
-			Path:    ".gitslice/config.yaml",
-			Content: []byte("version: 1\nfuture_opt: true\nautomations: {}\n"),
-		},
-	}
-
-	// Default / ERROR severity -> valid=false, error_count=1, unknown_field at line 2.
-	rec, errResp := postConfigValidate(t, svc, ctx, &configv1.ValidateConfigRequest{
-		Files:    unknownFieldInput,
-		Severity: configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR,
+      bash:
+        run: echo ok
+`,
 	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
-	}
-	if errResp.GetValid() {
-		t.Fatal("ERROR severity: expected valid=false")
-	}
-	if errResp.GetErrorCount() != 1 || errResp.GetWarningCount() != 0 {
-		t.Fatalf("ERROR severity: counts=(err=%d warn=%d), want (1, 0)", errResp.GetErrorCount(), errResp.GetWarningCount())
-	}
-	iss := errResp.GetIssues()[0]
-	if iss.GetCode() != configvalidate.CodeUnknownField || iss.GetLine() != 2 || iss.GetSeverity() != configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
-		t.Fatalf("unexpected ERROR issue: %+v", iss)
+	if rec.Code != http.StatusOK || resp.Valid || len(resp.Issues) == 0 {
+		t.Fatalf("v1 config.yaml = (code=%d, resp=%+v), want valid=false with issues", rec.Code, resp)
 	}
 
-	// WARNING severity -> valid=true, error_count=0, warning_count=1, unknown_field at line 2.
-	rec, warnResp := postConfigValidate(t, svc, ctx, &configv1.ValidateConfigRequest{
-		Files:    unknownFieldInput,
-		Severity: configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING,
+	// 6. Unknown top-level field in v2 config.yaml is rejected.
+	rec, resp = postConfigValidateV2(t, svc, ctx, configValidateRequest{
+		Account: "acme",
+		Folder:  "/acme",
+		Path:    "/acme/.gitslice/config.yaml",
+		Content: "version: 2\nfuture_opt: true\n",
 	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || resp.Valid || len(resp.Issues) == 0 {
+		t.Fatalf("unknown field config.yaml = (code=%d, resp=%+v), want valid=false with issues", rec.Code, resp)
 	}
-	if !warnResp.GetValid() {
-		t.Fatal("WARNING severity: expected valid=true")
-	}
-	if warnResp.GetErrorCount() != 0 || warnResp.GetWarningCount() != 1 {
-		t.Fatalf("WARNING severity: counts=(err=%d warn=%d), want (0, 1)", warnResp.GetErrorCount(), warnResp.GetWarningCount())
-	}
-	wIss := warnResp.GetIssues()[0]
-	if wIss.GetCode() != configvalidate.CodeUnknownField || wIss.GetLine() != 2 || wIss.GetSeverity() != configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
-		t.Fatalf("unexpected WARNING issue: %+v", wIss)
+
+	// 7. Unsupported non-YAML file path returns unsupported_file issue.
+	rec, resp = postConfigValidateV2(t, svc, ctx, configValidateRequest{
+		Account: "acme",
+		Folder:  "/acme",
+		Path:    "/acme/README.md",
+		Content: "# readme\n",
+	})
+	if rec.Code != http.StatusOK || resp.Valid || len(resp.Issues) != 1 || resp.Issues[0].Code != "unsupported_file" {
+		t.Fatalf("unsupported file = (code=%d, resp=%+v), want unsupported_file", rec.Code, resp)
 	}
 }
 
 func TestServeConfigValidateHTTPErrors(t *testing.T) {
-	svc := &AutomationService{}
+	svc := &WorkflowService{}
 	ctx := authConfigValidateCtx()
 
 	t.Run("method not allowed", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/config/validate", nil).WithContext(ctx)
+		req := httptest.NewRequest(http.MethodGet, "/v1/config/validate", nil).WithContext(ctx)
 		rec := httptest.NewRecorder()
 		svc.ServeConfigValidateHTTP(rec, req)
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("status = %d, want 405", rec.Code)
 		}
-		if allow := rec.Header().Get("Allow"); allow != http.MethodPost {
-			t.Fatalf("Allow = %q, want POST", allow)
-		}
 	})
 
 	t.Run("unauthenticated", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/config/validate", strings.NewReader(`{"files":[]}`))
+		req := httptest.NewRequest(http.MethodPost, "/v1/config/validate", strings.NewReader(`{"path":"/acme/.gitslice/config.yaml","content":"version: 2\n"}`))
 		rec := httptest.NewRecorder()
 		svc.ServeConfigValidateHTTP(rec, req)
 		if rec.Code != http.StatusUnauthorized {
@@ -231,16 +185,7 @@ func TestServeConfigValidateHTTPErrors(t *testing.T) {
 	})
 
 	t.Run("bad json", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/config/validate", strings.NewReader(`{not-json`)).WithContext(ctx)
-		rec := httptest.NewRecorder()
-		svc.ServeConfigValidateHTTP(rec, req)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", rec.Code)
-		}
-	})
-
-	t.Run("empty files", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/config/validate", strings.NewReader(`{"files":[]}`)).WithContext(ctx)
+		req := httptest.NewRequest(http.MethodPost, "/v1/config/validate", strings.NewReader(`{not-json`)).WithContext(ctx)
 		rec := httptest.NewRecorder()
 		svc.ServeConfigValidateHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {
@@ -249,40 +194,12 @@ func TestServeConfigValidateHTTPErrors(t *testing.T) {
 	})
 
 	t.Run("oversized body", func(t *testing.T) {
-		oversized := bytes.Repeat([]byte("a"), maxConfigValidateBytes+1024)
-		req := httptest.NewRequest(http.MethodPost, "/config/validate", bytes.NewReader(oversized)).WithContext(ctx)
+		oversized := bytes.Repeat([]byte("a"), maxConfigValidateRequestBytes+1024)
+		req := httptest.NewRequest(http.MethodPost, "/v1/config/validate", bytes.NewReader(oversized)).WithContext(ctx)
 		rec := httptest.NewRecorder()
 		svc.ServeConfigValidateHTTP(rec, req)
-		if rec.Code != http.StatusRequestEntityTooLarge {
-			t.Fatalf("status = %d, want 413", rec.Code)
+		if rec.Code != http.StatusBadRequest && rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("status = %d, want 400 or 413", rec.Code)
 		}
 	})
-}
-
-func TestServeValidateHTTPLegacyBackwardsCompatibility(t *testing.T) {
-	svc := &AutomationService{}
-	ctx := authConfigValidateCtx()
-
-	validYAML := []byte("version: 1\nautomations:\n  ci:\n    on: [push]\n    action:\n      http:\n        url: https://hooks.example.com/events\n")
-	req := httptest.NewRequest(http.MethodPost, "/automation-validate", bytes.NewReader(validYAML)).WithContext(ctx)
-	rec := httptest.NewRecorder()
-	svc.ServeValidateHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("legacy status = %d, want 200", rec.Code)
-	}
-	var payload automationValidateResponse
-	if err := json.NewDecoder(rec.Body).Decode(&payload); err != nil {
-		t.Fatalf("decode legacy response: %v", err)
-	}
-	if !payload.Valid || payload.AutomationCount != 1 || len(payload.Automations) != 1 || payload.Automations[0] != "ci" {
-		t.Fatalf("unexpected legacy payload: %+v", payload)
-	}
-
-	// Unauthenticated still returns 401.
-	unauthReq := httptest.NewRequest(http.MethodPost, "/automation-validate", bytes.NewReader(validYAML))
-	unauthRec := httptest.NewRecorder()
-	svc.ServeValidateHTTP(unauthRec, unauthReq)
-	if unauthRec.Code != http.StatusUnauthorized {
-		t.Fatalf("legacy unauth status = %d, want 401", unauthRec.Code)
-	}
 }

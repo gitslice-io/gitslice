@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -16,7 +15,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,7 +24,6 @@ import (
 	"gitslice.io/gitslice/cli/internal/runnerd"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
-	"gitslice.io/gitslice/contracts/checks"
 	"gitslice.io/gitslice/contracts/secretmask"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
@@ -117,17 +114,15 @@ func TestNewCommandStructure(t *testing.T) {
 		gotSubs[sub.Name()] = true
 	}
 	for _, want := range []string{
-		"start", "status", "stats", "stop", "rename", "label",
-		"expose", "unexpose", "doctor", "install", "uninstall", "poll",
+		"start", "status", "stats", "stop", "restart", "rename", "label",
+		"expose", "unexpose", "doctor", "install", "uninstall",
 	} {
 		if !gotSubs[want] {
 			t.Fatalf("missing subcommand %q (got %v)", want, gotSubs)
 		}
 	}
-
-	pollCmd, _, err := cmd.Find([]string{"poll"})
-	if err != nil || !pollCmd.Hidden {
-		t.Fatalf("expected hidden poll subcommand, err=%v hidden=%v", err, pollCmd != nil && pollCmd.Hidden)
+	if gotSubs["poll"] {
+		t.Fatal("legacy hidden poll subcommand should be removed in v2")
 	}
 	startCmd, _, err := cmd.Find([]string{"start"})
 	if err != nil {
@@ -163,7 +158,7 @@ func TestServerHTTPBaseURL(t *testing.T) {
 }
 
 func TestPickRunner(t *testing.T) {
-	daemons := []*corev1.AgentDaemon{
+	daemons := []*corev1.Runner{
 		{Id: "d1", Name: "box-a", DisplayName: "CI Box", Account: "acme"},
 		{Id: "d2", Name: "dup", Account: "acme"},
 		{Id: "d3", Name: "dup", Account: "other"},
@@ -236,12 +231,12 @@ func TestRunnerBridgeMasksOutputAndProxiesArtifacts(t *testing.T) {
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/gitslice.core.v1.AutomationRunService/"):
-			gotRPCMethod = strings.TrimPrefix(r.URL.Path, "/gitslice.core.v1.AutomationRunService/")
+		case strings.HasPrefix(r.URL.Path, "/gitslice.core.v1.WorkflowRunService/"):
+			gotRPCMethod = strings.TrimPrefix(r.URL.Path, "/gitslice.core.v1.WorkflowRunService/")
 			_ = json.NewDecoder(r.Body).Decode(&gotRPCPayload)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"ok":true}`))
-		case strings.HasPrefix(r.URL.Path, "/automation-artifacts/"):
+		case strings.HasPrefix(r.URL.Path, "/v1/runs/artifacts/"):
 			gotArtifactAuth = r.Header.Get("Authorization")
 			w.Header().Set("X-Artifact-SHA256", "deadbeef")
 			_, _ = w.Write([]byte("artifact-body"))
@@ -289,6 +284,16 @@ func TestRunnerBridgeMasksOutputAndProxiesArtifacts(t *testing.T) {
 	}
 	if gotArtifactAuth != "Bearer run-tok-1" {
 		t.Fatalf("artifact auth = %q", gotArtifactAuth)
+	}
+
+	// ReportCheck endpoint proxies to WorkflowRunService/ReportCheck.
+	resp, err = http.Post(bridgeURL+"/gs/check/report", "application/json", strings.NewReader(`{"checkKey":"unit","status":"passed"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || gotRPCMethod != "ReportCheck" {
+		t.Fatalf("check/report status=%d method=%q, want 200 ReportCheck", resp.StatusCode, gotRPCMethod)
 	}
 
 	// Unknown /gs/ endpoint returns 404.
@@ -344,7 +349,7 @@ func TestRunnerBridgeCodeIntelAndContainerTokenGate(t *testing.T) {
 		}
 	}
 
-	// Valid secret prefix forwards /codeintel?slice=okou-ai%2Fokou to /automation-codeintel.
+	// Valid secret prefix forwards /codeintel?slice=okou-ai%2Fokou to /v1/runs/codeintel.
 	resp, err := http.Post(bridgeURL+"/codeintel?slice=okou-ai%2Fokou", "application/gzip", strings.NewReader("scip-bytes"))
 	if err != nil {
 		t.Fatalf("POST valid /codeintel: %v", err)
@@ -354,7 +359,7 @@ func TestRunnerBridgeCodeIntelAndContainerTokenGate(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(respBody), "ci_123") {
 		t.Fatalf("codeintel resp = %d %q", resp.StatusCode, string(respBody))
 	}
-	if gotPath != "/automation-codeintel" || gotQuery != "slice=okou-ai%2Fokou" || gotAuth != "Bearer run-tok-ci" || gotBody != "scip-bytes" {
+	if gotPath != "/v1/runs/codeintel" || gotQuery != "slice=okou-ai%2Fokou" || gotAuth != "Bearer run-tok-ci" || gotBody != "scip-bytes" {
 		t.Fatalf("forwarded = path:%q query:%q auth:%q body:%q", gotPath, gotQuery, gotAuth, gotBody)
 	}
 }
@@ -404,20 +409,20 @@ func TestRunnerBridgeLongTimeoutForLargeTransfers(t *testing.T) {
 	var codeintelHits, artifactHits, cacheHits, planHits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/automation-codeintel":
+		case r.URL.Path == "/v1/runs/codeintel":
 			codeintelHits.Add(1)
 			time.Sleep(150 * time.Millisecond)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"ok":true}`))
-		case r.URL.Path == "/automation-artifacts" || strings.HasPrefix(r.URL.Path, "/automation-artifacts/"):
+		case r.URL.Path == "/v1/runs/artifacts" || strings.HasPrefix(r.URL.Path, "/v1/runs/artifacts/"):
 			artifactHits.Add(1)
 			time.Sleep(150 * time.Millisecond)
 			_, _ = w.Write([]byte("artifact-ok"))
-		case r.URL.Path == "/automation-cache":
+		case r.URL.Path == "/v1/runs/cache":
 			cacheHits.Add(1)
 			time.Sleep(150 * time.Millisecond)
 			_, _ = w.Write([]byte("cache-ok"))
-		case r.URL.Path == "/automation-cache/plan":
+		case r.URL.Path == "/v1/runs/cache/plan":
 			if planHits.Add(1) == 1 {
 				select {
 				case <-time.After(200 * time.Millisecond):
@@ -522,7 +527,7 @@ func TestFetchAndExtractRunnerArchiveConfinement(t *testing.T) {
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/automation-archive" || r.Header.Get("Authorization") != "Bearer tok-archive" {
+		if r.URL.Path != "/v1/runs/archive" || r.Header.Get("Authorization") != "Bearer tok-archive" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -1319,7 +1324,7 @@ func TestAgentSandboxFlagsAndEnvResolution(t *testing.T) {
 		"agent-cpus",
 		"agent-skip-permissions",
 	}
-	for _, subName := range []string{"start", "poll", "install"} {
+	for _, subName := range []string{"start", "install"} {
 		sub, _, err := root.Find([]string{subName})
 		if err != nil {
 			t.Fatalf("find subcommand %s: %v", subName, err)
@@ -1390,239 +1395,6 @@ func TestAgentSandboxFlagsAndEnvResolution(t *testing.T) {
 	if cfgOverride.Sandbox != runnerd.AgentSandboxHost || cfgOverride.AgentRuntime != "docker" || !cfgOverride.Proxy || cfgOverride.Memory != "2g" || cfgOverride.CPUs != "1" || cfgOverride.SkipPermissions {
 		t.Fatalf("CLI override did not take precedence: %+v", cfgOverride)
 	}
-
-	// ClaimJob JSON round-trip for action.agent sandbox fields.
-	raw := `{"run_id":"arun_1","action":"agent","agent":{"harness":"claude","image":"ghcr.io/acme/job:v1","allowed_hosts":["registry.npmjs.org","*.github.com"],"warm_cache":false}}`
-	var job runnerClaimJob
-	if err := json.Unmarshal([]byte(raw), &job); err != nil {
-		t.Fatalf("unmarshal claim job: %v", err)
-	}
-	if job.Agent == nil || job.Agent.Image != "ghcr.io/acme/job:v1" {
-		t.Fatalf("job.Agent = %+v", job.Agent)
-	}
-	if !reflect.DeepEqual(job.Agent.AllowedHosts, []string{"registry.npmjs.org", "*.github.com"}) {
-		t.Fatalf("job.Agent.AllowedHosts = %v", job.Agent.AllowedHosts)
-	}
-	if job.Agent.WarmCache == nil || *job.Agent.WarmCache {
-		t.Fatalf("job.Agent.WarmCache = %v, want false", job.Agent.WarmCache)
-	}
-}
-
-func TestEffectivePollIntervalAndPushWakeup(t *testing.T) {
-	// Standalone poll (no PushConnected/WakeCh) stays at configured pollInterval.
-	if got := effectivePollInterval(5*time.Second, pollAgentOptions{}); got != 5*time.Second {
-		t.Fatalf("standalone effectivePollInterval = %v, want 5s", got)
-	}
-
-	wakeCh := make(chan struct{}, 1)
-	connected := true
-	opts := pollAgentOptions{
-		WakeCh:        wakeCh,
-		PushConnected: func() bool { return connected },
-	}
-	if got := effectivePollInterval(5*time.Second, opts); got != 2*time.Minute {
-		t.Fatalf("push-connected effectivePollInterval = %v, want 2m", got)
-	}
-	if got := effectivePollInterval(3*time.Minute, opts); got != 3*time.Minute {
-		t.Fatalf("larger pollInterval effectivePollInterval = %v, want 3m", got)
-	}
-
-	connected = false
-	if got := effectivePollInterval(5*time.Second, opts); got != 5*time.Second {
-		t.Fatalf("disconnected effectivePollInterval = %v, want 5s", got)
-	}
-
-	// Verify runPollLoop wakes immediately via WakeCh even while backed off to 2m.
-	claims := make(chan struct{}, 4)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/automation-runner/claim" {
-			select {
-			case claims <- struct{}{}:
-			default:
-			}
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	defer srv.Close()
-
-	// Isolate PATH and container runtime preference so claimRunnerJob's runtime
-	// probe never spawns slow cold docker/podman info subprocesses on CI hosts.
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv(checkexec.ContainerRuntimeEnv, "")
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	app := &stubApp{home: t.TempDir(), cwd: t.TempDir(), version: "test"}
-	done := make(chan error, 1)
-	connected = true
-	go func() {
-		done <- runPollLoop(ctx, app, Deps{}, clibase.Options{Quiet: true}, workspace.UserConfig{
-			ServerAddr: srv.URL,
-			Token:      "tok",
-		}, []string{"acme"}, "d1", nil, 5*time.Second, false, srv.URL, nil, nil, pollAgentOptions{
-			WakeCh:               wakeCh,
-			PushConnected:        func() bool { return connected },
-			PushFallbackInterval: 2 * time.Minute,
-		})
-	}()
-
-	select {
-	case <-claims:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for initial claim")
-	}
-
-	// Trigger push wakeup; second claim must arrive immediately without waiting 2m.
-	wakeCh <- struct{}{}
-	select {
-	case <-claims:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for WakeCh-triggered claim")
-	}
-	cancel()
-	<-done
-}
-
-func TestExecuteRunnerJobStreamsAsyncBatchedLogs(t *testing.T) {
-	var mu sync.Mutex
-	var batches [][]map[string]string
-	var finishedOutcome string
-	var finishSawAllLogs bool
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&payload)
-		switch r.URL.Path {
-		case "/gitslice.core.v1.AutomationRunService/AppendRunLog":
-			rawLines, _ := payload["lines"].([]any)
-			batch := make([]map[string]string, 0, len(rawLines))
-			for _, item := range rawLines {
-				m, _ := item.(map[string]any)
-				s, _ := m["stream"].(string)
-				txt, _ := m["text"].(string)
-				batch = append(batch, map[string]string{"stream": s, "text": txt})
-			}
-			mu.Lock()
-			batches = append(batches, batch)
-			mu.Unlock()
-		case "/gitslice.core.v1.AutomationRunService/FinishRun":
-			mu.Lock()
-			total := 0
-			for _, b := range batches {
-				total += len(b)
-			}
-			finishSawAllLogs = total == 1201
-			finishedOutcome, _ = payload["outcome"].(string)
-			mu.Unlock()
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	defer srv.Close()
-
-	job := &runnerClaimJob{
-		RunID:        "run-stream-1",
-		RunToken:     "secret-run-token",
-		Account:      "acme",
-		AutomationID: "auto-1",
-		Checkout:     "none",
-		Secrets:      map[string]string{"MY_SECRET": "topsecret42"},
-		Script:       `i=1; while [ $i -le 1200 ]; do echo "line-$i topsecret42"; i=$((i+1)); done; echo "err-line" >&2`,
-	}
-	if err := executeRunnerJob(context.Background(), srv.Client(), srv.URL, job); err != nil {
-		t.Fatalf("executeRunnerJob: %v", err)
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if finishedOutcome != "succeeded" {
-		t.Fatalf("outcome = %q, want succeeded", finishedOutcome)
-	}
-	if !finishSawAllLogs {
-		t.Fatalf("FinishRun arrived before all 1201 log lines were flushed (batches=%d)", len(batches))
-	}
-	if len(batches) > 8 {
-		t.Fatalf("AppendRunLog POST count = %d, want <= 8 (200-line batches)", len(batches))
-	}
-	foundMasked := false
-	foundStderr := false
-	for _, b := range batches {
-		if len(b) > runLogBatchMaxLines {
-			t.Fatalf("AppendRunLog batch has %d lines, want <= %d", len(b), runLogBatchMaxLines)
-		}
-		for _, line := range b {
-			if strings.Contains(line["text"], "topsecret42") {
-				t.Fatalf("unmasked secret leaked in log line: %q", line["text"])
-			}
-			if line["text"] == "line-1 ***" {
-				foundMasked = true
-			}
-			if line["stream"] == "stderr" && line["text"] == "err-line" {
-				foundStderr = true
-			}
-		}
-	}
-	if !foundMasked || !foundStderr {
-		t.Fatalf("expected masked stdout and stderr lines (foundMasked=%v foundStderr=%v)", foundMasked, foundStderr)
-	}
-}
-
-func TestAsyncRunLogStreamerDoesNotBlockEnqueueDuringSlowHTTP(t *testing.T) {
-	firstReqStarted := make(chan struct{}, 1)
-	releaseHTTP := make(chan struct{})
-	var mu sync.Mutex
-	var received int
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case firstReqStarted <- struct{}{}:
-		default:
-		}
-		<-releaseHTTP
-		var payload map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&payload)
-		if lines, ok := payload["lines"].([]any); ok {
-			mu.Lock()
-			received += len(lines)
-			mu.Unlock()
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	defer srv.Close()
-
-	streamer := newAsyncRunLogStreamerWithConfig(srv.Client(), srv.URL, "tok", 10, 50*time.Millisecond, 1000)
-
-	// Trigger first flush while HTTP server is stalled, then enqueue 100 more lines.
-	start := time.Now()
-	for i := 0; i < 10; i++ {
-		streamer.Enqueue("stdout", "batch-1")
-	}
-	select {
-	case <-firstReqStarted:
-	case <-time.After(2 * time.Second):
-		close(releaseHTTP)
-		t.Fatal("timed out waiting for background HTTP flush to start")
-	}
-	for i := 0; i < 100; i++ {
-		streamer.Enqueue("stdout", "non-blocking")
-	}
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		close(releaseHTTP)
-		t.Fatalf("Enqueue blocked during stalled HTTP flush: %v", elapsed)
-	}
-
-	close(releaseHTTP)
-	streamer.Close()
-
-	mu.Lock()
-	got := received
-	mu.Unlock()
-	if got != 110 {
-		t.Fatalf("received lines after Close() = %d, want 110", got)
-	}
 }
 
 func TestRunnerLabelFirstHelpAndOnlineOutput(t *testing.T) {
@@ -1682,72 +1454,31 @@ func TestMultiAccountInstallAndAccountStatusFilter(t *testing.T) {
 		t.Fatalf("FormatInstallCommand = %q, want deduplicated repeatable --account flags", cmdStr)
 	}
 
-	// Verify daemonMatchesAccountFilter matches owned, ci_accounts, ci_slices,
-	// exposed_to, and non-manageable server-filtered exposed daemons.
-	own := &corev1.AgentDaemon{Id: "d1", Account: "okou-ai", Manageable: true}
+	// Verify daemonMatchesAccountFilter matches owned, pool_accounts, pool_slices,
+	// exposed_to, and non-manageable server-filtered exposed runners.
+	own := &corev1.Runner{Id: "d1", Account: "okou-ai", Manageable: true}
 	if !daemonMatchesAccountFilter(own, "okou-ai") {
-		t.Fatal("expected owned daemon to match")
+		t.Fatal("expected owned runner to match")
 	}
-	ciAcct := &corev1.AgentDaemon{Id: "d2", Account: "gitslice", CiAccounts: []string{"okou-ai"}, Manageable: true}
+	ciAcct := &corev1.Runner{Id: "d2", Account: "gitslice", PoolAccounts: []string{"okou-ai"}, Manageable: true}
 	if !daemonMatchesAccountFilter(ciAcct, "okou-ai") {
-		t.Fatal("expected ci_accounts daemon to match")
+		t.Fatal("expected pool_accounts runner to match")
 	}
-	ciSlice := &corev1.AgentDaemon{Id: "d3", Account: "anti-agent", CiSlices: []*corev1.SliceRef{{Account: "okou-ai", Slice: "okou"}}, Manageable: true}
+	ciSlice := &corev1.Runner{Id: "d3", Account: "anti-agent", PoolSlices: []*corev1.SliceRef{{Account: "okou-ai", Slice: "okou"}}, Manageable: true}
 	if !daemonMatchesAccountFilter(ciSlice, "okou-ai") {
-		t.Fatal("expected ci_slices daemon to match")
+		t.Fatal("expected pool_slices runner to match")
 	}
-	exposed := &corev1.AgentDaemon{Id: "d4", Account: "anti-agent", ExposedTo: []*corev1.SliceRef{{Account: "okou-ai", Slice: "home"}}, Manageable: true}
+	exposed := &corev1.Runner{Id: "d4", Account: "anti-agent", ExposedTo: []*corev1.SliceRef{{Account: "okou-ai", Slice: "home"}}, Manageable: true}
 	if !daemonMatchesAccountFilter(exposed, "okou-ai") {
-		t.Fatal("expected exposed_to daemon to match")
+		t.Fatal("expected exposed_to runner to match")
 	}
-	foreignExposed := &corev1.AgentDaemon{Id: "d5", Account: "yang", Manageable: false}
+	foreignExposed := &corev1.Runner{Id: "d5", Account: "yang", Manageable: false}
 	if !daemonMatchesAccountFilter(foreignExposed, "okou-ai") {
-		t.Fatal("expected non-manageable server-returned daemon to match")
+		t.Fatal("expected non-manageable server-returned runner to match")
 	}
-	unrelated := &corev1.AgentDaemon{Id: "d6", Account: "gitslice", Manageable: true}
+	unrelated := &corev1.Runner{Id: "d6", Account: "gitslice", Manageable: true}
 	if daemonMatchesAccountFilter(unrelated, "okou-ai") {
-		t.Fatal("expected unrelated manageable daemon not to match okou-ai")
-	}
-
-	// Verify claimRunnerJob sends accounts[] + backwards-compat account, and omits
-	// account when running in daemon_id auto-discovery mode.
-	var gotPayloads []map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		gotPayloads = append(gotPayloads, body)
-		w.Header().Set(latestCLIVersionHeader, "v0.9.1")
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer srv.Close()
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv(checkexec.ContainerRuntimeEnv, "")
-
-	_, latestCLI, err := claimRunnerJob(context.Background(), srv.Client(), srv.URL, "dev", "tok", []string{"gitslice", "okou-ai"}, "d1", []string{"ci"}, nil, "")
-	if err != nil {
-		t.Fatalf("multi-account claimRunnerJob: %v", err)
-	}
-	if latestCLI != "v0.9.1" {
-		t.Fatalf("latestCLI = %q, want v0.9.1", latestCLI)
-	}
-	if _, _, err := claimRunnerJob(context.Background(), srv.Client(), srv.URL, "dev", "tok", nil, "d1", nil, nil, ""); err != nil {
-		t.Fatalf("auto-discovery claimRunnerJob: %v", err)
-	}
-	if len(gotPayloads) != 2 {
-		t.Fatalf("payload count = %d, want 2", len(gotPayloads))
-	}
-	if gotPayloads[0]["account"] != "gitslice" {
-		t.Fatalf("payload[0].account = %v, want gitslice", gotPayloads[0]["account"])
-	}
-	accts, ok := gotPayloads[0]["accounts"].([]any)
-	if !ok || len(accts) != 2 || accts[0] != "gitslice" || accts[1] != "okou-ai" {
-		t.Fatalf("payload[0].accounts = %#v, want [gitslice okou-ai]", gotPayloads[0]["accounts"])
-	}
-	if _, hasAcct := gotPayloads[1]["account"]; hasAcct {
-		t.Fatalf("auto-discovery payload should omit account, got %#v", gotPayloads[1])
-	}
-	if gotPayloads[1]["daemon_id"] != "d1" {
-		t.Fatalf("auto-discovery payload daemon_id = %v, want d1", gotPayloads[1]["daemon_id"])
+		t.Fatal("expected unrelated manageable runner not to match okou-ai")
 	}
 }
 
@@ -1834,17 +1565,17 @@ func TestCheckoutRunnerWorkspaceUsesObjectCacheAndFallback(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/automation-archive/manifest":
+		case "/v1/runs/archive/manifest":
 			manifestCalls.Add(1)
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(runnerArchiveManifestResponse{
-				Checkout: "folder",
-				Entries: []runnerArchiveManifestEntry{
-					{Path: "app/a.txt", ContentHash: objA.ContentHash, Mode: 0o644, Size: int64(len(blobsByHash[objA.ContentHash]))},
-					{Path: "app/sub/b.sh", ContentHash: objB.ContentHash, Mode: 0o755, Size: int64(len(blobsByHash[objB.ContentHash]))},
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"checkout": "folder",
+				"entries": []map[string]any{
+					{"path": "app/a.txt", "content_hash": objA.ContentHash, "mode": 0o644, "size": len(blobsByHash[objA.ContentHash])},
+					{"path": "app/sub/b.sh", "content_hash": objB.ContentHash, "mode": 0o755, "size": len(blobsByHash[objB.ContentHash])},
 				},
 			})
-		case "/automation-archive/blobs":
+		case "/v1/runs/archive/blobs":
 			blobCalls.Add(1)
 			var req struct {
 				Hashes []string `json:"hashes"`
@@ -1904,7 +1635,7 @@ func TestCheckoutRunnerWorkspaceUsesObjectCacheAndFallback(t *testing.T) {
 		t.Fatalf("work2 app/sub/b.sh = (%q, %v)", string(got), err)
 	}
 
-	// Legacy server without /automation-archive/manifest (404) falls back to GET /automation-archive.
+	// Server without /v1/runs/archive/manifest (404) falls back to GET /v1/runs/archive.
 	var legacyTar bytes.Buffer
 	gz := gzip.NewWriter(&legacyTar)
 	tw := tar.NewWriter(gz)
@@ -1915,7 +1646,7 @@ func TestCheckoutRunnerWorkspaceUsesObjectCacheAndFallback(t *testing.T) {
 	_ = gz.Close()
 
 	legacySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/automation-archive" {
+		if r.URL.Path == "/v1/runs/archive" {
 			_, _ = w.Write(legacyTar.Bytes())
 			return
 		}
@@ -1932,203 +1663,5 @@ func TestCheckoutRunnerWorkspaceUsesObjectCacheAndFallback(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(workRoot3, "app", "legacy.txt")); err != nil || string(got) != "legacy tarball\n" {
 		t.Fatalf("work3 app/legacy.txt = (%q, %v)", string(got), err)
-	}
-}
-
-func TestStreamRunnerLogsBatchesAt200Lines(t *testing.T) {
-	var batchSizes []int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Lines []map[string]string `json:"lines"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if len(body.Lines) > 200 {
-			http.Error(w, "at most 200 lines at a time", http.StatusBadRequest)
-			return
-		}
-		batchSizes = append(batchSizes, len(body.Lines))
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer srv.Close()
-
-	var sb strings.Builder
-	for i := 0; i < 450; i++ {
-		fmt.Fprintf(&sb, "line %d\n", i)
-	}
-	streamRunnerLogs(srv.Client(), srv.URL, "tok-logs", sb.String(), secretmask.New(nil))
-	want := []int{200, 200, 50}
-	if !reflect.DeepEqual(batchSizes, want) {
-		t.Fatalf("batchSizes = %v, want %v", batchSizes, want)
-	}
-}
-
-func TestExecuteContainerRunnerJobStreamsLogsLiveAndFallsBack(t *testing.T) {
-	t.Run("live streaming before finish without duplication", func(t *testing.T) {
-		var mu sync.Mutex
-		var events []string
-		var lines []string
-		firstAppend := make(chan struct{}, 1)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			switch {
-			case strings.HasSuffix(r.URL.Path, "/AppendRunLog"):
-				events = append(events, "append")
-				if rawLines, ok := body["lines"].([]any); ok {
-					for _, item := range rawLines {
-						if m, ok := item.(map[string]any); ok {
-							lines = append(lines, fmt.Sprint(m["text"]))
-						}
-					}
-				}
-				select {
-				case firstAppend <- struct{}{}:
-				default:
-				}
-			case strings.HasSuffix(r.URL.Path, "/FinishRun"):
-				events = append(events, "finish")
-			}
-			mu.Unlock()
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{}`))
-		}))
-		defer srv.Close()
-
-		orig := checkexecRun
-		t.Cleanup(func() { checkexecRun = orig })
-		checkexecRun = func(ctx context.Context, _ string, _ checks.CheckSpec) (checkexec.Result, error) {
-			// Run a tiny command through checkexec.Run with the same ctx so
-			// checkexec's WithLiveOutput writer receives output while running.
-			res, err := checkexec.Run(ctx, t.TempDir(), checks.CheckSpec{
-				Run: "printf 'live-line-1 secret_val\\n'; sleep 1.2; printf 'live-line-2\\n'",
-			})
-			return res, err
-		}
-
-		job := &runnerClaimJob{
-			RunID:        "arun_live_1",
-			RunToken:     "tok-live",
-			Account:      "acme",
-			AutomationID: "ci/test",
-			Image:        "busybox",
-			Script:       "echo ok",
-			Secrets:      map[string]string{"TOKEN": "secret_val"},
-		}
-		err := executeContainerRunnerJob(
-			context.Background(),
-			srv.Client(),
-			srv.URL,
-			t.TempDir(),
-			job,
-			time.Minute,
-			secretmask.New([]string{"secret_val"}),
-		)
-		if err != nil {
-			t.Fatalf("executeContainerRunnerJob() error = %v", err)
-		}
-		mu.Lock()
-		gotEvents := append([]string(nil), events...)
-		gotLines := append([]string(nil), lines...)
-		mu.Unlock()
-		if len(gotEvents) < 2 || gotEvents[0] != "append" || gotEvents[len(gotEvents)-1] != "finish" {
-			t.Fatalf("events = %v, want append(s) before finish", gotEvents)
-		}
-		joined := strings.Join(gotLines, "\n")
-		if strings.Contains(joined, "secret_val") {
-			t.Fatalf("streamed logs leaked secret: %q", joined)
-		}
-		if strings.Count(joined, "live-line-1") != 1 || strings.Count(joined, "live-line-2") != 1 {
-			t.Fatalf("expected each live line exactly once (no duplication), got %v", gotLines)
-		}
-	})
-
-	t.Run("fallback uploads result.Log when nothing streamed live", func(t *testing.T) {
-		var mu sync.Mutex
-		var lines []string
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			if strings.HasSuffix(r.URL.Path, "/AppendRunLog") {
-				mu.Lock()
-				if rawLines, ok := body["lines"].([]any); ok {
-					for _, item := range rawLines {
-						if m, ok := item.(map[string]any); ok {
-							lines = append(lines, fmt.Sprint(m["text"]))
-						}
-					}
-				}
-				mu.Unlock()
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{}`))
-		}))
-		defer srv.Close()
-
-		orig := checkexecRun
-		t.Cleanup(func() { checkexecRun = orig })
-		checkexecRun = func(_ context.Context, _ string, _ checks.CheckSpec) (checkexec.Result, error) {
-			return checkexec.Result{
-				Status:   "errored",
-				ExitCode: -1,
-				Summary:  "build failed",
-				Log:      "Dockerfile missing\n",
-			}, nil
-		}
-
-		job := &runnerClaimJob{
-			RunID:        "arun_fallback_1",
-			RunToken:     "tok-fb",
-			Account:      "acme",
-			AutomationID: "ci/test",
-			Image:        "busybox",
-			Script:       "echo ok",
-		}
-		if err := executeContainerRunnerJob(context.Background(), srv.Client(), srv.URL, t.TempDir(), job, time.Minute, secretmask.New(nil)); err != nil {
-			t.Fatalf("executeContainerRunnerJob() error = %v", err)
-		}
-		mu.Lock()
-		gotLines := append([]string(nil), lines...)
-		mu.Unlock()
-		if len(gotLines) != 1 || gotLines[0] != "Dockerfile missing" {
-			t.Fatalf("fallback lines = %v, want [Dockerfile missing]", gotLines)
-		}
-	})
-}
-
-func TestWaitForWaitGroupReturnsPromptlyAndBoundsHang(t *testing.T) {
-	var fastWG sync.WaitGroup
-	fastWG.Add(1)
-	go func() {
-		defer fastWG.Done()
-	}()
-	start := time.Now()
-	if !waitForWaitGroup(&fastWG, 2*time.Second) {
-		t.Fatal("waitForWaitGroup(fast) = false, want true")
-	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("waitForWaitGroup(fast) took %s, want immediate return", elapsed)
-	}
-
-	var stuckWG sync.WaitGroup
-	release := make(chan struct{})
-	stuckWG.Add(1)
-	go func() {
-		defer stuckWG.Done()
-		<-release
-	}()
-	t.Cleanup(func() {
-		close(release)
-		stuckWG.Wait()
-	})
-	start = time.Now()
-	if waitForWaitGroup(&stuckWG, 80*time.Millisecond) {
-		t.Fatal("waitForWaitGroup(stuck) = true, want false on timeout")
-	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("waitForWaitGroup(stuck) took %s, want bounded by timeout", elapsed)
 	}
 }

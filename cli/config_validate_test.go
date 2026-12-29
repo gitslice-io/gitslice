@@ -12,11 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/cli/internal/cmd/doctor"
+	"gitslice.io/gitslice/cli/internal/cmd/workflow"
 	"gitslice.io/gitslice/contracts/configvalidate"
-	configv1 "gitslice.io/gitslice/proto/config/v1"
-	"google.golang.org/protobuf/encoding/protojson"
+	configv2 "gitslice.io/gitslice/proto/config/v2"
 )
 
 func writeTestConfigFile(t *testing.T, root, rel, content string) string {
@@ -62,7 +61,7 @@ func standardConfigValidateHandler(t *testing.T) http.HandlerFunc {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		if r.URL.Path != "/config/validate" {
+		if r.URL.Path != "/v1/config/validate" {
 			http.NotFound(w, r)
 			return
 		}
@@ -71,19 +70,42 @@ func standardConfigValidateHandler(t *testing.T) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		var req configv1.ValidateConfigRequest
-		if err := protojson.Unmarshal(body, &req); err != nil {
+		var req struct {
+			Account string `json:"account"`
+			Folder  string `json:"folder"`
+			Path    string `json:"path"`
+			Content string `json:"content"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		resp := configvalidate.ValidateRequest(&req, false)
-		encoded, err := (protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: false}).Marshal(resp)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+		res := configvalidate.ValidateRequest(&configv2.ValidateConfigRequest{
+			Files: []*configv2.ConfigFileInput{{
+				Path:    req.Path,
+				Content: []byte(req.Content),
+			}},
+		}, false)
+		type issueOut struct {
+			File    string `json:"file"`
+			Name    string `json:"name,omitempty"`
+			Code    string `json:"code,omitempty"`
+			Message string `json:"message"`
+		}
+		var issues []issueOut
+		for _, iss := range res.GetIssues() {
+			issues = append(issues, issueOut{
+				File:    iss.GetPath(),
+				Name:    iss.GetEntry(),
+				Code:    iss.GetCode(),
+				Message: iss.GetMessage(),
+			})
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(encoded)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"valid":  len(issues) == 0,
+			"issues": issues,
+		})
 	}
 }
 
@@ -91,7 +113,7 @@ func TestValidateCommandAllKindsAndCrossFileChecks(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
 
-	writeTestConfigFile(t, root, ".gitslice/config.yaml", `version: 1
+	writeTestConfigFile(t, root, ".gitslice/config.yaml", `version: 2
 owners:
   - paths: ["**"]
     owners: ["alice"]
@@ -99,22 +121,22 @@ merge:
   rules:
     - paths: ["go.sum"]
       merge: union
-automations:
+checks:
   ci:
-    on: [changeset.created]
-    required: true
-    action:
-      bash:
-        run: go test ./...
+    runs_on: pool
+    container:
+      image: golang:1.24
+    run: go test ./...
 `)
-	writeTestConfigFile(t, root, ".gitslice/automations/run-script.yaml", `version: 1
-on: [push]
-action:
-  worker: ops/worker.js
+	writeTestConfigFile(t, root, ".gitslice/workflows/run-script.yaml", `version: 2
+on:
+  push: {}
+worker:
+  entry: ops/worker.js
 `)
 	writeTestConfigFile(t, root, ".gitslice/ops/worker.js", "export default {};\n")
 
-	// Valid across config.yaml and split automations/*.yaml in local mode.
+	// Valid across config.yaml and workflows/*.yaml in local mode.
 	r, stdout, stderr := newTestValidateRunner(root, home, "", "")
 	if err := r.Run(context.Background(), []string{"validate", "--target=local", "--json"}); err != nil {
 		t.Fatalf("gs validate --target=local --json failed: %v\nstderr=%s", err, stderr.String())
@@ -144,7 +166,7 @@ action:
 	}
 
 	// Legacy standalone config file (.gitslice/merge.yaml) is rejected with unsupported_config.
-	legacyMerge := writeTestConfigFile(t, root, ".gitslice/merge.yaml", "version: 1\nrules:\n  - paths: [\"go.sum\"]\n    merge: union\n")
+	legacyMerge := writeTestConfigFile(t, root, ".gitslice/merge.yaml", "version: 2\nrules:\n  - paths: [\"go.sum\"]\n    merge: union\n")
 	r, stdout, _ = newTestValidateRunner(root, home, "", "")
 	if err := r.Run(context.Background(), []string{"validate", "--local", "--json"}); err == nil {
 		t.Fatal("expected unsupported_config error for legacy .gitslice/merge.yaml")
@@ -160,25 +182,21 @@ action:
 		t.Fatal(err)
 	}
 
-	// Legacy action.check in config.yaml automations is rejected as unknown_field with --severity=error.
-	writeTestConfigFile(t, root, ".gitslice/config.yaml", `version: 1
-automations:
-  ci:
-    on: [changeset.created]
-    action:
-      check: [unit]
-`)
-	r, stdout, stderr = newTestValidateRunner(root, home, "", "")
-	err := r.Run(context.Background(), []string{"validate", "--local", "--json"})
-	if err == nil {
-		t.Fatal("expected error for removed action.check with --severity=error")
+	// Legacy v1 .gitslice/automations/*.yaml is rejected cleanly as unsupported_config.
+	legacyAuto := writeTestConfigFile(t, root, ".gitslice/automations/old.yaml", "version: 1\non: [push]\n")
+	r, stdout, _ = newTestValidateRunner(root, home, "", "")
+	if err := r.Run(context.Background(), []string{"validate", "--local", "--json"}); err == nil {
+		t.Fatal("expected unsupported_config error for legacy .gitslice/automations/old.yaml")
 	}
-	var errOut doctor.ConfigValidateOutput
-	if uerr := json.Unmarshal(stdout.Bytes(), &errOut); uerr != nil {
-		t.Fatalf("decode error JSON: %v\nout=%s", uerr, stdout.String())
+	var autoOut doctor.ConfigValidateOutput
+	if uerr := json.Unmarshal(stdout.Bytes(), &autoOut); uerr != nil {
+		t.Fatalf("decode legacy auto JSON: %v\nout=%s", uerr, stdout.String())
 	}
-	if errOut.Valid || errOut.ErrorCount != 1 || len(errOut.Issues) != 1 || errOut.Issues[0].Code != configvalidate.CodeUnknownField {
-		t.Fatalf("expected 1 unknown_field error, got %+v", errOut)
+	if autoOut.Valid || autoOut.ErrorCount != 1 || len(autoOut.Issues) != 1 || autoOut.Issues[0].Code != configvalidate.CodeUnsupportedConfig {
+		t.Fatalf("expected 1 unsupported_config error for automations dir, got %+v", autoOut)
+	}
+	if err := os.Remove(legacyAuto); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -186,7 +204,7 @@ func TestValidateCommandSeverityWarnVsError(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
 
-	writeTestConfigFile(t, root, ".gitslice/config.yaml", "version: 1\nautomations: {}\nbogus_field: true\n")
+	writeTestConfigFile(t, root, ".gitslice/config.yaml", "version: 2\nchecks: {}\nbogus_field: true\n")
 
 	// --severity=error exits non-zero and reports error.
 	r, stdout, stderr := newTestValidateRunner(root, home, "", "")
@@ -223,13 +241,15 @@ func TestValidateCommandTargetsAndServerSchemaSkew(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
 
-	writeTestConfigFile(t, root, ".gitslice/automations/ci.yaml", `version: 1
-on: [push]
-action:
-  http:
-    url: https://hooks.example.com/events
+	writeTestConfigFile(t, root, ".gitslice/workflows/notify.yaml", `version: 2
+on:
+  push: {}
+egress: http-gate
+network: [hooks.example.com]
+http:
+  url: https://hooks.example.com/events
 `)
-	writeTestConfigFile(t, root, ".gitslice/config.yaml", `version: 1
+	writeTestConfigFile(t, root, ".gitslice/config.yaml", `version: 2
 merge:
   rules:
     - paths: ["go.sum"]
@@ -272,51 +292,30 @@ merge:
 	// 3. Server schema skew in --target=both: local is valid, older live server rejects a newer field!
 	skewSrv := newFakeConfigValidateServer(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		var req configv1.ValidateConfigRequest
-		if err := protojson.Unmarshal(body, &req); err != nil {
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		sev := req.GetSeverity()
-		if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_UNSPECIFIED {
-			sev = configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR
-		}
-		iss := &configv1.ValidationIssue{
-			Path:     ".gitslice/automations/ci.yaml",
-			Kind:     configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS,
-			Entry:    "ci",
-			Code:     configvalidate.CodeUnknownField,
-			Severity: sev,
-			Message:  "automation ci: yaml: unmarshal errors:\n  line 6: field new_feature not found in type automations.rawHTTP",
-			Line:     6,
-		}
-		resp := &configv1.ValidateConfigResponse{
-			Valid:         sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING,
-			SchemaVersion: "v1",
-			Issues:        []*configv1.ValidationIssue{iss},
-			Files: []*configv1.FileValidationResult{
-				{
-					Path:   ".gitslice/automations/ci.yaml",
-					Kind:   configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS,
-					Valid:  sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING,
-					Issues: []*configv1.ValidationIssue{iss},
-				},
-				{
-					Path:       ".gitslice/config.yaml",
-					Kind:       configv1.ConfigKind_CONFIG_KIND_CONFIG,
-					Valid:      true,
-					EntryCount: 1,
-				},
-			},
-		}
-		if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
-			resp.WarningCount = 1
-		} else {
-			resp.ErrorCount = 1
-		}
-		encoded, _ := (protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: false}).Marshal(resp)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(encoded)
+		if req.Path == ".gitslice/workflows/notify.yaml" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"valid": false,
+				"issues": []map[string]any{{
+					"file":    ".gitslice/workflows/notify.yaml",
+					"name":    "notify",
+					"code":    configvalidate.CodeUnknownField,
+					"message": "workflow notify: yaml: unmarshal errors:\n  line 6: field new_feature not found in type workflowspec.rawHTTP",
+				}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"valid":  true,
+			"issues": []any{},
+		})
 	})
 
 	r, stdout, stderr = newTestValidateRunner(root, home, skewSrv.URL, "test-token")
@@ -364,130 +363,41 @@ merge:
 	}
 }
 
-func TestValidateCommand404FallbackToAutomationValidate(t *testing.T) {
+func TestWorkflowValidateCommandV2(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
 
-	writeTestConfigFile(t, root, ".gitslice/automations/ci.yaml", `version: 1
-on: [push]
-action:
-  http:
-    url: https://hooks.example.com/events
-`)
-	writeTestConfigFile(t, root, ".gitslice/config.yaml", `version: 1
-merge:
-  rules:
-    - paths: ["go.sum"]
-      merge: union
-`)
-
-	legacyHits := 0
-	legacySrv := newFakeConfigValidateServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/config/validate" {
-			http.NotFound(w, r)
-			return
-		}
-		if r.URL.Path == "/automation-validate" {
-			legacyHits++
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"valid":            true,
-				"automation_count": 1,
-				"automations":      []string{"ci"},
-			})
-			return
-		}
-		http.NotFound(w, r)
-	})
-
-	r, stdout, stderr := newTestValidateRunner(root, home, legacySrv.URL, "test-token")
-	if err := r.Run(context.Background(), []string{"validate", "--target=both", "--json"}); err != nil {
-		t.Fatalf("404 fallback failed: %v\nstderr=%s", err, stderr.String())
-	}
-	if legacyHits != 1 {
-		t.Fatalf("expected 1 hit to /automation-validate fallback, got %d", legacyHits)
-	}
-	var out doctor.ConfigValidateOutput
-	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
-		t.Fatalf("decode JSON: %v", err)
-	}
-	if !out.Valid || !out.ServerValidated || !strings.Contains(out.ServerWarning, "/automation-validate") {
-		t.Fatalf("unexpected fallback output: %+v", out)
-	}
-	byPath := map[string]doctor.ConfigValidateFileOutput{}
-	for _, f := range out.Files {
-		byPath[f.Path] = f
-	}
-	if !byPath[".gitslice/automations/ci.yaml"].ServerValidated {
-		t.Fatalf("expected automations/ci.yaml to be server_validated via fallback: %+v", byPath[".gitslice/automations/ci.yaml"])
-	}
-	if byPath[".gitslice/config.yaml"].ServerValidated {
-		t.Fatalf("expected config.yaml NOT to be server_validated on legacy server: %+v", byPath[".gitslice/config.yaml"])
-	}
-
-	// Legacy server rejecting automations/ci.yaml via /automation-validate must surface as server error.
-	legacyRejectSrv := newFakeConfigValidateServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/config/validate" {
-			http.NotFound(w, r)
-			return
-		}
-		if r.URL.Path == "/automation-validate" {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"valid": false,
-				"error": "automation ci: yaml: line 4: field newer_opt not found in type automations.rawAutomation",
-			})
-			return
-		}
-		http.NotFound(w, r)
-	})
-	r, stdout, _ = newTestValidateRunner(root, home, legacyRejectSrv.URL, "test-token")
-	if err := r.Run(context.Background(), []string{"validate", "--target=both", "--kind=automations", "--json"}); err == nil {
-		t.Fatal("expected error when legacy /automation-validate rejects file")
-	}
-	var rejectOut doctor.ConfigValidateOutput
-	if err := json.Unmarshal(stdout.Bytes(), &rejectOut); err != nil {
-		t.Fatalf("decode JSON: %v", err)
-	}
-	if rejectOut.Valid || len(rejectOut.Issues) != 1 || rejectOut.Issues[0].Source != "server" || rejectOut.Issues[0].Code != configvalidate.CodeUnknownField || rejectOut.Issues[0].Line != 4 {
-		t.Fatalf("unexpected legacy reject output: %+v", rejectOut)
-	}
-}
-
-func TestAutomationValidateBackwardsCompatibility(t *testing.T) {
-	root := t.TempDir()
-	home := t.TempDir()
-
-	writeTestConfigFile(t, root, ".gitslice/automations/deploy.yaml", `version: 1
-on: [manual]
-action:
-  worker: ops/deploy.js
+	writeTestConfigFile(t, root, ".gitslice/workflows/deploy.yaml", `version: 2
+on:
+  manual: {}
+worker:
+  entry: ops/deploy.js
 `)
 	writeTestConfigFile(t, root, ".gitslice/ops/deploy.js", "export default {};\n")
-	// Also write an invalid slice config to ensure `gs automation validate` only validates automation configs.
+	// Also write an invalid slice config to ensure `gs workflow validate` only validates workflow configs.
 	writeTestConfigFile(t, root, ".gitslice/slices/bad.yaml", "version: 99\n")
 
 	srv := newFakeConfigValidateServer(t, standardConfigValidateHandler(t))
 
 	// 1. JSON output shape preserved (local + server).
 	r, stdout, stderr := newTestValidateRunner(root, home, srv.URL, "test-token")
-	if err := r.Run(context.Background(), []string{"automation", "validate", "--json"}); err != nil {
-		t.Fatalf("gs automation validate --json failed: %v\nstderr=%s", err, stderr.String())
+	if err := r.Run(context.Background(), []string{"workflow", "validate", "--json"}); err != nil {
+		t.Fatalf("gs workflow validate --json failed: %v\nstderr=%s", err, stderr.String())
 	}
-	var out auto.ValidateOutput
+	var out workflow.ValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 		t.Fatalf("decode JSON: %v\nout=%s", err, stdout.String())
 	}
-	if !out.Valid || len(out.Files) != 1 || out.Files[0].AutomationCount != 1 || !out.Files[0].ServerValidated || len(out.Files[0].Automations) != 1 || out.Files[0].Automations[0] != "deploy" {
-		t.Fatalf("unexpected automation validate output: %+v", out)
+	if !out.Valid || len(out.Files) != 1 || out.Files[0].WorkflowCount != 1 || !out.Files[0].ServerValidated || len(out.Files[0].Workflows) != 1 || out.Files[0].Workflows[0] != "deploy" {
+		t.Fatalf("unexpected workflow validate output: %+v", out)
 	}
 
 	// 2. --offline skips server.
 	r, stdout, _ = newTestValidateRunner(root, home, srv.URL, "test-token")
-	if err := r.Run(context.Background(), []string{"automation", "validate", "--offline", "--json"}); err != nil {
-		t.Fatalf("gs automation validate --offline failed: %v", err)
+	if err := r.Run(context.Background(), []string{"wf", "validate", "--offline", "--json"}); err != nil {
+		t.Fatalf("gs wf validate --offline failed: %v", err)
 	}
-	var offlineOut auto.ValidateOutput
+	var offlineOut workflow.ValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &offlineOut); err != nil {
 		t.Fatalf("decode JSON: %v", err)
 	}
@@ -500,10 +410,10 @@ action:
 		t.Fatal(err)
 	}
 	r, stdout, _ = newTestValidateRunner(root, home, "", "")
-	if err := r.Run(context.Background(), []string{"automation", "validate", "--offline", "--json"}); err == nil {
-		t.Fatal("expected missing worker script to fail gs automation validate")
+	if err := r.Run(context.Background(), []string{"workflow", "validate", "--offline", "--json"}); err == nil {
+		t.Fatal("expected missing worker script to fail gs workflow validate")
 	}
-	var missErr auto.ValidateOutput
+	var missErr workflow.ValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &missErr); err != nil {
 		t.Fatalf("decode JSON: %v", err)
 	}
@@ -512,10 +422,10 @@ action:
 	}
 
 	r, stdout, _ = newTestValidateRunner(root, home, "", "")
-	if err := r.Run(context.Background(), []string{"automation", "validate", "--offline", "--severity=warn", "--json"}); err != nil {
+	if err := r.Run(context.Background(), []string{"workflow", "validate", "--offline", "--severity=warn", "--json"}); err != nil {
 		t.Fatalf("expected --severity=warn to exit 0, got: %v", err)
 	}
-	var missWarn auto.ValidateOutput
+	var missWarn workflow.ValidateOutput
 	if err := json.Unmarshal(stdout.Bytes(), &missWarn); err != nil {
 		t.Fatalf("decode JSON: %v", err)
 	}

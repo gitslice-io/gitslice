@@ -239,7 +239,11 @@ func TestPathOperationsRefuseCrossSliceProtectedBypassAndGitslicePaths(t *testin
 	wantPathOpCode(t, err, codes.FailedPrecondition)
 
 	mem.PutSliceWithSubmitSettings(pathOpSlice, []string{"/acme/payment"}, "private", 0)
-	putRootCheckFileForDispatchTest(t, mem, "unit", "echo unit")
+	headRef, err := mem.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putV2CheckConfig(t, mem, headRef.GetCommitId(), "/acme/.gitslice/config.yaml", "version: 2\nchecks:\n  unit:\n    required: true\n    runs_on: pool\n    container:\n      image: alpine\n    run: echo unit\n")
 	_, err = handlers.Changeset.CopyPath(ctx, &corev1.CopyPathRequest{
 		Slice:           pathOpSlice,
 		SourceSlice:     globex,

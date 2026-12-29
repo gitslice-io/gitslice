@@ -13,7 +13,7 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/internal/checkexec"
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 // SupportedAgentHarnesses lists all built-in local coding agent CLIs supported
@@ -149,7 +149,7 @@ func ParseAgentPassEnv(values []string) ([]string, error) {
 			if key == "" {
 				continue
 			}
-			if err := checks.ValidateEnvKey(key); err != nil {
+			if err := workflowspec.ValidateEnvKey(key); err != nil {
 				return nil, fmt.Errorf("invalid --agent-pass-env key %q: %w", key, err)
 			}
 			if seen[key] {
@@ -266,7 +266,7 @@ func ValidateAgentMemory(raw string) (string, error) {
 	if v == "" {
 		return DefaultAgentMemory, nil
 	}
-	if _, err := checks.ParseMemoryBytes(v); err != nil {
+	if _, err := workflowspec.ParseMemoryBytes(v); err != nil {
 		return "", fmt.Errorf("invalid --agent-memory %q: %w", raw, err)
 	}
 	return v, nil
@@ -278,7 +278,7 @@ func ValidateAgentCPUs(raw string) (string, error) {
 	if v == "" {
 		return DefaultAgentCPUs, nil
 	}
-	if _, err := checks.ParseCPUs(v); err != nil {
+	if _, err := workflowspec.ParseCPUs(v); err != nil {
 		return "", fmt.Errorf("invalid --agent-cpus %q: %w", raw, err)
 	}
 	return v, nil
@@ -401,7 +401,7 @@ func BuildHarnessCommand(ctx context.Context, spec HarnessCommandSpec) (*exec.Cm
 			return nil, nil, fmt.Errorf("--agent-sandbox container requested, but no usable container runtime is available")
 		}
 		image := strings.TrimSpace(spec.Image)
-		if err := checks.ValidateImageRef(image); err != nil {
+		if err := workflowspec.ValidateImageRef(image); err != nil {
 			return nil, nil, fmt.Errorf("invalid agent container image: %w", err)
 		}
 		name := strings.TrimSpace(spec.ContainerName)

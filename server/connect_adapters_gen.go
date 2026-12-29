@@ -15,10 +15,8 @@ import (
 // streamingProcedures lists every client-, server-, or bidi-streaming RPC
 // procedure in gitslice.core.v1 so HTTP unary read/write deadlines skip them.
 var streamingProcedures = map[string]bool{
-	"/gitslice.core.v1.AgentService/Connect":                        true,
 	"/gitslice.core.v1.BlobService/ReadBlobStream":                  true,
 	"/gitslice.core.v1.BlobService/UploadBlobStream":                true,
-	"/gitslice.core.v1.CheckService/StreamCheckRun":                 true,
 	"/gitslice.core.v1.NotificationService/WatchEvents":             true,
 	"/gitslice.core.v1.RepositoryService/Checkout":                  true,
 	"/gitslice.core.v1.RepositoryService/ImportGitRepositoryStream": true,
@@ -26,11 +24,7 @@ var streamingProcedures = map[string]bool{
 }
 
 func mountConnectServices(mount func(string, http.Handler), handlers *service.Handlers, limiters *serverLimiters, opts ...connect.HandlerOption) {
-	mount(corev1connect.NewAgentServiceHandler(connectAgentServiceAdapter{svc: handlers.Agent}, opts...))
 	mount(corev1connect.NewAuthServiceHandler(connectAuthServiceAdapter{svc: handlers.Auth}, opts...))
-	automationRunOpts := append(append([]connect.HandlerOption{}, opts...), connect.WithInterceptors(connectAutomationRunFailureInterceptor(limiters)))
-	mount(corev1connect.NewAutomationRunServiceHandler(connectAutomationRunServiceAdapter{svc: handlers.AutomationRun}, automationRunOpts...))
-	mount(corev1connect.NewAutomationServiceHandler(connectAutomationServiceAdapter{svc: handlers.Automation}, opts...))
 	mount(corev1connect.NewBlobServiceHandler(connectBlobServiceAdapter{svc: handlers.Blob}, opts...))
 	mount(corev1connect.NewCacheServiceHandler(connectCacheServiceAdapter{svc: handlers.Cache}, opts...))
 	mount(corev1connect.NewChangesetServiceHandler(connectChangesetServiceAdapter{svc: handlers.Changeset}, opts...))
@@ -44,43 +38,10 @@ func mountConnectServices(mount func(string, http.Handler), handlers *service.Ha
 	mount(corev1connect.NewRunnerServiceHandler(connectRunnerServiceAdapter{svc: handlers.Runner}, opts...))
 	mount(corev1connect.NewSecretServiceHandler(connectSecretServiceAdapter{svc: handlers.Secret}, opts...))
 	mount(corev1connect.NewSliceServiceHandler(connectSliceServiceAdapter{svc: handlers.Slice}, opts...))
+	workflowRunOpts := append(append([]connect.HandlerOption{}, opts...), connect.WithInterceptors(connectWorkflowRunFailureInterceptor(limiters)))
+	mount(corev1connect.NewWorkflowRunServiceHandler(connectWorkflowRunServiceAdapter{svc: handlers.WorkflowRun}, workflowRunOpts...))
+	mount(corev1connect.NewWorkflowServiceHandler(connectWorkflowServiceAdapter{svc: handlers.Workflow}, opts...))
 	mount(corev1connect.NewWorkspaceServiceHandler(connectWorkspaceServiceAdapter{svc: handlers.Workspace}, opts...))
-}
-
-type connectAgentServiceAdapter struct {
-	svc *service.AgentService
-}
-
-func (a connectAgentServiceAdapter) Connect(ctx context.Context, stream *connect.BidiStream[corev1.DaemonMessage, corev1.ServerMessage]) error {
-	return connectError(a.svc.Connect(newConnectBidiStream(ctx, stream)))
-}
-
-func (a connectAgentServiceAdapter) StandbyPoll(ctx context.Context, req *connect.Request[corev1.StandbyPollRequest]) (*connect.Response[corev1.StandbyPollResponse], error) {
-	return connectResponse(a.svc.StandbyPoll(ctx, req.Msg))
-}
-
-func (a connectAgentServiceAdapter) ListDaemons(ctx context.Context, req *connect.Request[corev1.ListDaemonsRequest]) (*connect.Response[corev1.ListDaemonsResponse], error) {
-	return connectResponse(a.svc.ListDaemons(ctx, req.Msg))
-}
-
-func (a connectAgentServiceAdapter) RenameDaemon(ctx context.Context, req *connect.Request[corev1.RenameDaemonRequest]) (*connect.Response[corev1.AgentDaemon], error) {
-	return connectResponse(a.svc.RenameDaemon(ctx, req.Msg))
-}
-
-func (a connectAgentServiceAdapter) ExposeDaemon(ctx context.Context, req *connect.Request[corev1.ExposeDaemonRequest]) (*connect.Response[corev1.AgentDaemon], error) {
-	return connectResponse(a.svc.ExposeDaemon(ctx, req.Msg))
-}
-
-func (a connectAgentServiceAdapter) UnexposeDaemon(ctx context.Context, req *connect.Request[corev1.UnexposeDaemonRequest]) (*connect.Response[corev1.AgentDaemon], error) {
-	return connectResponse(a.svc.UnexposeDaemon(ctx, req.Msg))
-}
-
-func (a connectAgentServiceAdapter) SetDaemonLabels(ctx context.Context, req *connect.Request[corev1.SetDaemonLabelsRequest]) (*connect.Response[corev1.AgentDaemon], error) {
-	return connectResponse(a.svc.SetDaemonLabels(ctx, req.Msg))
-}
-
-func (a connectAgentServiceAdapter) GetDaemonStats(ctx context.Context, req *connect.Request[corev1.GetDaemonStatsRequest]) (*connect.Response[corev1.GetDaemonStatsResponse], error) {
-	return connectResponse(a.svc.GetDaemonStats(ctx, req.Msg))
 }
 
 type connectAuthServiceAdapter struct {
@@ -247,122 +208,6 @@ func (a connectAuthServiceAdapter) DeleteGitHubIdentity(ctx context.Context, req
 	return connectResponse(a.svc.DeleteGitHubIdentity(ctx, req.Msg))
 }
 
-type connectAutomationRunServiceAdapter struct {
-	svc *service.AutomationRunService
-}
-
-func (a connectAutomationRunServiceAdapter) StartRun(ctx context.Context, req *connect.Request[corev1.StartAutomationRunRequest]) (*connect.Response[corev1.StartAutomationRunResponse], error) {
-	return connectResponse(a.svc.StartRun(ctx, req.Msg))
-}
-
-func (a connectAutomationRunServiceAdapter) StartCallback(ctx context.Context, req *connect.Request[corev1.StartAutomationRunRequest]) (*connect.Response[corev1.StartAutomationRunResponse], error) {
-	return connectResponse(a.svc.StartCallback(ctx, req.Msg))
-}
-
-func (a connectAutomationRunServiceAdapter) FinishRun(ctx context.Context, req *connect.Request[corev1.FinishAutomationRunRequest]) (*connect.Response[corev1.AutomationRun], error) {
-	return connectResponse(a.svc.FinishRun(ctx, req.Msg))
-}
-
-func (a connectAutomationRunServiceAdapter) AppendRunLog(ctx context.Context, req *connect.Request[corev1.AppendAutomationRunLogRequest]) (*connect.Response[corev1.Empty], error) {
-	return connectResponse(a.svc.AppendRunLog(ctx, req.Msg))
-}
-
-func (a connectAutomationRunServiceAdapter) GetRunState(ctx context.Context, req *connect.Request[corev1.AutomationRunTokenRequest]) (*connect.Response[corev1.AutomationRunState], error) {
-	return connectResponse(a.svc.GetRunState(ctx, req.Msg))
-}
-
-func (a connectAutomationRunServiceAdapter) SetRunState(ctx context.Context, req *connect.Request[corev1.SetAutomationRunStateRequest]) (*connect.Response[corev1.Empty], error) {
-	return connectResponse(a.svc.SetRunState(ctx, req.Msg))
-}
-
-func (a connectAutomationRunServiceAdapter) SetRunDetailsUrl(ctx context.Context, req *connect.Request[corev1.SetAutomationRunDetailsUrlRequest]) (*connect.Response[corev1.Empty], error) {
-	return connectResponse(a.svc.SetRunDetailsUrl(ctx, req.Msg))
-}
-
-func (a connectAutomationRunServiceAdapter) SetRunOutput(ctx context.Context, req *connect.Request[corev1.SetAutomationRunOutputRequest]) (*connect.Response[corev1.Empty], error) {
-	return connectResponse(a.svc.SetRunOutput(ctx, req.Msg))
-}
-
-func (a connectAutomationRunServiceAdapter) CreateCheck(ctx context.Context, req *connect.Request[corev1.CreateAutomationCheckRequest]) (*connect.Response[corev1.CheckRun], error) {
-	return connectResponse(a.svc.CreateCheck(ctx, req.Msg))
-}
-
-func (a connectAutomationRunServiceAdapter) UpdateCheck(ctx context.Context, req *connect.Request[corev1.UpdateAutomationCheckRequest]) (*connect.Response[corev1.CheckRun], error) {
-	return connectResponse(a.svc.UpdateCheck(ctx, req.Msg))
-}
-
-func (a connectAutomationRunServiceAdapter) ReadFile(ctx context.Context, req *connect.Request[corev1.AutomationReadFileRequest]) (*connect.Response[corev1.AutomationReadFileResponse], error) {
-	return connectResponse(a.svc.ReadFile(ctx, req.Msg))
-}
-
-func (a connectAutomationRunServiceAdapter) ListDirectory(ctx context.Context, req *connect.Request[corev1.AutomationListDirectoryRequest]) (*connect.Response[corev1.AutomationListDirectoryResponse], error) {
-	return connectResponse(a.svc.ListDirectory(ctx, req.Msg))
-}
-
-func (a connectAutomationRunServiceAdapter) GetChangeset(ctx context.Context, req *connect.Request[corev1.AutomationRunTokenRequest]) (*connect.Response[corev1.Changeset], error) {
-	return connectResponse(a.svc.GetChangeset(ctx, req.Msg))
-}
-
-func (a connectAutomationRunServiceAdapter) DiffChangeset(ctx context.Context, req *connect.Request[corev1.AutomationDiffChangesetRequest]) (*connect.Response[corev1.DiffChangesetResponse], error) {
-	return connectResponse(a.svc.DiffChangeset(ctx, req.Msg))
-}
-
-type connectAutomationServiceAdapter struct {
-	svc *service.AutomationService
-}
-
-func (a connectAutomationServiceAdapter) GetFolderPolicy(ctx context.Context, req *connect.Request[corev1.GetFolderPolicyRequest]) (*connect.Response[corev1.FolderPolicyResponse], error) {
-	return connectResponse(a.svc.GetFolderPolicy(ctx, req.Msg))
-}
-
-func (a connectAutomationServiceAdapter) ListAutomations(ctx context.Context, req *connect.Request[corev1.ListAutomationsRequest]) (*connect.Response[corev1.ListAutomationsResponse], error) {
-	return connectResponse(a.svc.ListAutomations(ctx, req.Msg))
-}
-
-func (a connectAutomationServiceAdapter) ListAutomationRuns(ctx context.Context, req *connect.Request[corev1.ListAutomationRunsRequest]) (*connect.Response[corev1.ListAutomationRunsResponse], error) {
-	return connectResponse(a.svc.ListAutomationRuns(ctx, req.Msg))
-}
-
-func (a connectAutomationServiceAdapter) GetAutomationRun(ctx context.Context, req *connect.Request[corev1.GetAutomationRunRequest]) (*connect.Response[corev1.AutomationRun], error) {
-	return connectResponse(a.svc.GetAutomationRun(ctx, req.Msg))
-}
-
-func (a connectAutomationServiceAdapter) ListAutomationRunLogs(ctx context.Context, req *connect.Request[corev1.ListAutomationRunLogsRequest]) (*connect.Response[corev1.ListAutomationRunLogsResponse], error) {
-	return connectResponse(a.svc.ListAutomationRunLogs(ctx, req.Msg))
-}
-
-func (a connectAutomationServiceAdapter) ListAutomationRunArtifacts(ctx context.Context, req *connect.Request[corev1.ListAutomationRunArtifactsRequest]) (*connect.Response[corev1.ListAutomationRunArtifactsResponse], error) {
-	return connectResponse(a.svc.ListAutomationRunArtifacts(ctx, req.Msg))
-}
-
-func (a connectAutomationServiceAdapter) RunAutomation(ctx context.Context, req *connect.Request[corev1.RunAutomationRequest]) (*connect.Response[corev1.AutomationRun], error) {
-	return connectResponse(a.svc.RunAutomation(ctx, req.Msg))
-}
-
-func (a connectAutomationServiceAdapter) RerunAutomationRun(ctx context.Context, req *connect.Request[corev1.RerunAutomationRunRequest]) (*connect.Response[corev1.AutomationRun], error) {
-	return connectResponse(a.svc.RerunAutomationRun(ctx, req.Msg))
-}
-
-func (a connectAutomationServiceAdapter) CancelAutomationRun(ctx context.Context, req *connect.Request[corev1.CancelAutomationRunRequest]) (*connect.Response[corev1.AutomationRun], error) {
-	return connectResponse(a.svc.CancelAutomationRun(ctx, req.Msg))
-}
-
-func (a connectAutomationServiceAdapter) InspectAutomationTemplate(ctx context.Context, req *connect.Request[corev1.InspectAutomationTemplateRequest]) (*connect.Response[corev1.InspectAutomationTemplateResponse], error) {
-	return connectResponse(a.svc.InspectAutomationTemplate(ctx, req.Msg))
-}
-
-func (a connectAutomationServiceAdapter) ApproveAutomationSliceBinding(ctx context.Context, req *connect.Request[corev1.ApproveAutomationSliceBindingRequest]) (*connect.Response[corev1.AutomationSliceBindingGrant], error) {
-	return connectResponse(a.svc.ApproveAutomationSliceBinding(ctx, req.Msg))
-}
-
-func (a connectAutomationServiceAdapter) RevokeAutomationSliceBinding(ctx context.Context, req *connect.Request[corev1.RevokeAutomationSliceBindingRequest]) (*connect.Response[corev1.RevokeAutomationSliceBindingResponse], error) {
-	return connectResponse(a.svc.RevokeAutomationSliceBinding(ctx, req.Msg))
-}
-
-func (a connectAutomationServiceAdapter) ListAutomationSliceBindings(ctx context.Context, req *connect.Request[corev1.ListAutomationSliceBindingsRequest]) (*connect.Response[corev1.ListAutomationSliceBindingsResponse], error) {
-	return connectResponse(a.svc.ListAutomationSliceBindings(ctx, req.Msg))
-}
-
 type connectBlobServiceAdapter struct {
 	svc *service.BlobService
 }
@@ -441,10 +286,6 @@ func (a connectChangesetServiceAdapter) UpdateChangeset(ctx context.Context, req
 
 func (a connectChangesetServiceAdapter) ApproveChangeset(ctx context.Context, req *connect.Request[corev1.ApproveChangesetRequest]) (*connect.Response[corev1.ApproveChangesetResponse], error) {
 	return connectResponse(a.svc.ApproveChangeset(ctx, req.Msg))
-}
-
-func (a connectChangesetServiceAdapter) ReportCheckResult(ctx context.Context, req *connect.Request[corev1.ReportCheckResultRequest]) (*connect.Response[corev1.ReportCheckResultResponse], error) {
-	return connectResponse(a.svc.ReportCheckResult(ctx, req.Msg))
 }
 
 func (a connectChangesetServiceAdapter) SubmitChangeset(ctx context.Context, req *connect.Request[corev1.SubmitChangesetRequest]) (*connect.Response[corev1.SubmitChangesetResponse], error) {
@@ -575,20 +416,20 @@ type connectCheckServiceAdapter struct {
 	svc *service.CheckService
 }
 
-func (a connectCheckServiceAdapter) ListCheckRuns(ctx context.Context, req *connect.Request[corev1.ListCheckRunsRequest]) (*connect.Response[corev1.ListCheckRunsResponse], error) {
-	return connectResponse(a.svc.ListCheckRuns(ctx, req.Msg))
+func (a connectCheckServiceAdapter) ListChecks(ctx context.Context, req *connect.Request[corev1.ListChecksRequest]) (*connect.Response[corev1.ListChecksResponse], error) {
+	return connectResponse(a.svc.ListChecks(ctx, req.Msg))
 }
 
-func (a connectCheckServiceAdapter) GetCheckRun(ctx context.Context, req *connect.Request[corev1.GetCheckRunRequest]) (*connect.Response[corev1.CheckRun], error) {
-	return connectResponse(a.svc.GetCheckRun(ctx, req.Msg))
+func (a connectCheckServiceAdapter) GetCheckEvidenceLog(ctx context.Context, req *connect.Request[corev1.GetCheckEvidenceLogRequest]) (*connect.Response[corev1.GetCheckEvidenceLogResponse], error) {
+	return connectResponse(a.svc.GetCheckEvidenceLog(ctx, req.Msg))
 }
 
-func (a connectCheckServiceAdapter) RerunCheck(ctx context.Context, req *connect.Request[corev1.RerunCheckRequest]) (*connect.Response[corev1.CheckRun], error) {
-	return connectResponse(a.svc.RerunCheck(ctx, req.Msg))
+func (a connectCheckServiceAdapter) ReportCheck(ctx context.Context, req *connect.Request[corev1.ReportExternalCheckRequest]) (*connect.Response[corev1.CheckVerdict], error) {
+	return connectResponse(a.svc.ReportCheck(ctx, req.Msg))
 }
 
-func (a connectCheckServiceAdapter) StreamCheckRun(ctx context.Context, req *connect.Request[corev1.StreamCheckRunRequest], stream *connect.ServerStream[corev1.CheckRunLog]) error {
-	return connectError(a.svc.StreamCheckRun(req.Msg, newConnectServerStream(ctx, stream)))
+func (a connectCheckServiceAdapter) ApproveLocalAttestation(ctx context.Context, req *connect.Request[corev1.ApproveLocalAttestationRequest]) (*connect.Response[corev1.CheckVerdict], error) {
+	return connectResponse(a.svc.ApproveLocalAttestation(ctx, req.Msg))
 }
 
 func (a connectCheckServiceAdapter) AllowPatchsetSecrets(ctx context.Context, req *connect.Request[corev1.AllowPatchsetSecretsRequest]) (*connect.Response[corev1.AllowPatchsetSecretsResponse], error) {
@@ -807,7 +648,7 @@ type connectRunnerServiceAdapter struct {
 	svc *service.RunnerService
 }
 
-func (a connectRunnerServiceAdapter) Connect(ctx context.Context, stream *connect.BidiStream[corev1.DaemonMessage, corev1.ServerMessage]) error {
+func (a connectRunnerServiceAdapter) Connect(ctx context.Context, stream *connect.BidiStream[corev1.RunnerMessage, corev1.ServerMessage]) error {
 	return connectError(a.svc.Connect(newConnectBidiStream(ctx, stream)))
 }
 
@@ -815,28 +656,40 @@ func (a connectRunnerServiceAdapter) StandbyPoll(ctx context.Context, req *conne
 	return connectResponse(a.svc.StandbyPoll(ctx, req.Msg))
 }
 
-func (a connectRunnerServiceAdapter) ListRunners(ctx context.Context, req *connect.Request[corev1.ListDaemonsRequest]) (*connect.Response[corev1.ListDaemonsResponse], error) {
+func (a connectRunnerServiceAdapter) ListRunners(ctx context.Context, req *connect.Request[corev1.ListRunnersRequest]) (*connect.Response[corev1.ListRunnersResponse], error) {
 	return connectResponse(a.svc.ListRunners(ctx, req.Msg))
 }
 
-func (a connectRunnerServiceAdapter) RenameRunner(ctx context.Context, req *connect.Request[corev1.RenameDaemonRequest]) (*connect.Response[corev1.AgentDaemon], error) {
+func (a connectRunnerServiceAdapter) RenameRunner(ctx context.Context, req *connect.Request[corev1.RenameRunnerRequest]) (*connect.Response[corev1.Runner], error) {
 	return connectResponse(a.svc.RenameRunner(ctx, req.Msg))
 }
 
-func (a connectRunnerServiceAdapter) ExposeRunner(ctx context.Context, req *connect.Request[corev1.ExposeDaemonRequest]) (*connect.Response[corev1.AgentDaemon], error) {
+func (a connectRunnerServiceAdapter) ExposeRunner(ctx context.Context, req *connect.Request[corev1.ExposeRunnerRequest]) (*connect.Response[corev1.Runner], error) {
 	return connectResponse(a.svc.ExposeRunner(ctx, req.Msg))
 }
 
-func (a connectRunnerServiceAdapter) UnexposeRunner(ctx context.Context, req *connect.Request[corev1.UnexposeDaemonRequest]) (*connect.Response[corev1.AgentDaemon], error) {
+func (a connectRunnerServiceAdapter) UnexposeRunner(ctx context.Context, req *connect.Request[corev1.UnexposeRunnerRequest]) (*connect.Response[corev1.Runner], error) {
 	return connectResponse(a.svc.UnexposeRunner(ctx, req.Msg))
 }
 
-func (a connectRunnerServiceAdapter) SetRunnerLabels(ctx context.Context, req *connect.Request[corev1.SetDaemonLabelsRequest]) (*connect.Response[corev1.AgentDaemon], error) {
+func (a connectRunnerServiceAdapter) SetRunnerLabels(ctx context.Context, req *connect.Request[corev1.SetRunnerLabelsRequest]) (*connect.Response[corev1.Runner], error) {
 	return connectResponse(a.svc.SetRunnerLabels(ctx, req.Msg))
 }
 
-func (a connectRunnerServiceAdapter) GetRunnerStats(ctx context.Context, req *connect.Request[corev1.GetDaemonStatsRequest]) (*connect.Response[corev1.GetDaemonStatsResponse], error) {
+func (a connectRunnerServiceAdapter) GetRunnerStats(ctx context.Context, req *connect.Request[corev1.GetRunnerStatsRequest]) (*connect.Response[corev1.GetRunnerStatsResponse], error) {
 	return connectResponse(a.svc.GetRunnerStats(ctx, req.Msg))
+}
+
+func (a connectRunnerServiceAdapter) GetAccountRunnerPool(ctx context.Context, req *connect.Request[corev1.GetAccountRunnerPoolRequest]) (*connect.Response[corev1.RunnerPoolResponse], error) {
+	return connectResponse(a.svc.GetAccountRunnerPool(ctx, req.Msg))
+}
+
+func (a connectRunnerServiceAdapter) SetAccountRunnerPool(ctx context.Context, req *connect.Request[corev1.SetAccountRunnerPoolRequest]) (*connect.Response[corev1.RunnerPoolResponse], error) {
+	return connectResponse(a.svc.SetAccountRunnerPool(ctx, req.Msg))
+}
+
+func (a connectRunnerServiceAdapter) SetSliceRunnerPool(ctx context.Context, req *connect.Request[corev1.SetSliceRunnerPoolRequest]) (*connect.Response[corev1.RunnerPoolResponse], error) {
+	return connectResponse(a.svc.SetSliceRunnerPool(ctx, req.Msg))
 }
 
 type connectSecretServiceAdapter struct {
@@ -897,18 +750,6 @@ func (a connectSliceServiceAdapter) ListSliceDefinitionVersions(ctx context.Cont
 
 func (a connectSliceServiceAdapter) UpdateSliceDefinition(ctx context.Context, req *connect.Request[corev1.UpdateSliceDefinitionRequest]) (*connect.Response[corev1.SliceDefinition], error) {
 	return connectResponse(a.svc.UpdateSliceDefinition(ctx, req.Msg))
-}
-
-func (a connectSliceServiceAdapter) SetSliceCIDaemon(ctx context.Context, req *connect.Request[corev1.SetSliceCIDaemonRequest]) (*connect.Response[corev1.Slice], error) {
-	return connectResponse(a.svc.SetSliceCIDaemon(ctx, req.Msg))
-}
-
-func (a connectSliceServiceAdapter) GetAccountCIDaemons(ctx context.Context, req *connect.Request[corev1.GetAccountCIDaemonsRequest]) (*connect.Response[corev1.AccountCIDaemonsResponse], error) {
-	return connectResponse(a.svc.GetAccountCIDaemons(ctx, req.Msg))
-}
-
-func (a connectSliceServiceAdapter) SetAccountCIDaemon(ctx context.Context, req *connect.Request[corev1.SetAccountCIDaemonRequest]) (*connect.Response[corev1.AccountCIDaemonsResponse], error) {
-	return connectResponse(a.svc.SetAccountCIDaemon(ctx, req.Msg))
 }
 
 func (a connectSliceServiceAdapter) SetSliceSecret(ctx context.Context, req *connect.Request[corev1.SetSliceSecretRequest]) (*connect.Response[corev1.Empty], error) {
@@ -997,6 +838,122 @@ func (a connectSliceServiceAdapter) RemoveSliceMember(ctx context.Context, req *
 
 func (a connectSliceServiceAdapter) ListSharedSlices(ctx context.Context, req *connect.Request[corev1.ListSharedSlicesRequest]) (*connect.Response[corev1.ListSharedSlicesResponse], error) {
 	return connectResponse(a.svc.ListSharedSlices(ctx, req.Msg))
+}
+
+type connectWorkflowRunServiceAdapter struct {
+	svc *service.WorkflowRunService
+}
+
+func (a connectWorkflowRunServiceAdapter) StartRun(ctx context.Context, req *connect.Request[corev1.StartWorkflowRunRequest]) (*connect.Response[corev1.StartWorkflowRunResponse], error) {
+	return connectResponse(a.svc.StartRun(ctx, req.Msg))
+}
+
+func (a connectWorkflowRunServiceAdapter) StartCallback(ctx context.Context, req *connect.Request[corev1.StartWorkflowCallbackRequest]) (*connect.Response[corev1.StartWorkflowRunResponse], error) {
+	return connectResponse(a.svc.StartCallback(ctx, req.Msg))
+}
+
+func (a connectWorkflowRunServiceAdapter) FinishRun(ctx context.Context, req *connect.Request[corev1.FinishWorkflowRunRequest]) (*connect.Response[corev1.WorkflowRun], error) {
+	return connectResponse(a.svc.FinishRun(ctx, req.Msg))
+}
+
+func (a connectWorkflowRunServiceAdapter) AppendRunLog(ctx context.Context, req *connect.Request[corev1.AppendWorkflowRunLogRequest]) (*connect.Response[corev1.Empty], error) {
+	return connectResponse(a.svc.AppendRunLog(ctx, req.Msg))
+}
+
+func (a connectWorkflowRunServiceAdapter) GetRunState(ctx context.Context, req *connect.Request[corev1.WorkflowRunTokenRequest]) (*connect.Response[corev1.WorkflowRunState], error) {
+	return connectResponse(a.svc.GetRunState(ctx, req.Msg))
+}
+
+func (a connectWorkflowRunServiceAdapter) SetRunState(ctx context.Context, req *connect.Request[corev1.SetWorkflowRunStateRequest]) (*connect.Response[corev1.Empty], error) {
+	return connectResponse(a.svc.SetRunState(ctx, req.Msg))
+}
+
+func (a connectWorkflowRunServiceAdapter) SetRunDetailsUrl(ctx context.Context, req *connect.Request[corev1.SetWorkflowRunDetailsUrlRequest]) (*connect.Response[corev1.Empty], error) {
+	return connectResponse(a.svc.SetRunDetailsUrl(ctx, req.Msg))
+}
+
+func (a connectWorkflowRunServiceAdapter) SetRunOutput(ctx context.Context, req *connect.Request[corev1.SetWorkflowRunOutputRequest]) (*connect.Response[corev1.Empty], error) {
+	return connectResponse(a.svc.SetRunOutput(ctx, req.Msg))
+}
+
+func (a connectWorkflowRunServiceAdapter) ReportCheck(ctx context.Context, req *connect.Request[corev1.ReportWorkflowCheckRequest]) (*connect.Response[corev1.CheckVerdict], error) {
+	return connectResponse(a.svc.ReportCheck(ctx, req.Msg))
+}
+
+func (a connectWorkflowRunServiceAdapter) ReadFile(ctx context.Context, req *connect.Request[corev1.WorkflowReadFileRequest]) (*connect.Response[corev1.WorkflowReadFileResponse], error) {
+	return connectResponse(a.svc.ReadFile(ctx, req.Msg))
+}
+
+func (a connectWorkflowRunServiceAdapter) ListDirectory(ctx context.Context, req *connect.Request[corev1.WorkflowListDirectoryRequest]) (*connect.Response[corev1.WorkflowListDirectoryResponse], error) {
+	return connectResponse(a.svc.ListDirectory(ctx, req.Msg))
+}
+
+func (a connectWorkflowRunServiceAdapter) GetChangeset(ctx context.Context, req *connect.Request[corev1.WorkflowRunTokenRequest]) (*connect.Response[corev1.Changeset], error) {
+	return connectResponse(a.svc.GetChangeset(ctx, req.Msg))
+}
+
+func (a connectWorkflowRunServiceAdapter) DiffChangeset(ctx context.Context, req *connect.Request[corev1.WorkflowDiffChangesetRequest]) (*connect.Response[corev1.DiffChangesetResponse], error) {
+	return connectResponse(a.svc.DiffChangeset(ctx, req.Msg))
+}
+
+type connectWorkflowServiceAdapter struct {
+	svc *service.WorkflowService
+}
+
+func (a connectWorkflowServiceAdapter) GetFolderPolicy(ctx context.Context, req *connect.Request[corev1.GetFolderPolicyRequest]) (*connect.Response[corev1.FolderPolicyResponse], error) {
+	return connectResponse(a.svc.GetFolderPolicy(ctx, req.Msg))
+}
+
+func (a connectWorkflowServiceAdapter) ListWorkflows(ctx context.Context, req *connect.Request[corev1.ListWorkflowsRequest]) (*connect.Response[corev1.ListWorkflowsResponse], error) {
+	return connectResponse(a.svc.ListWorkflows(ctx, req.Msg))
+}
+
+func (a connectWorkflowServiceAdapter) GetWorkflow(ctx context.Context, req *connect.Request[corev1.GetWorkflowRequest]) (*connect.Response[corev1.WorkflowDefinition], error) {
+	return connectResponse(a.svc.GetWorkflow(ctx, req.Msg))
+}
+
+func (a connectWorkflowServiceAdapter) ListRuns(ctx context.Context, req *connect.Request[corev1.ListRunsRequest]) (*connect.Response[corev1.ListRunsResponse], error) {
+	return connectResponse(a.svc.ListRuns(ctx, req.Msg))
+}
+
+func (a connectWorkflowServiceAdapter) GetRun(ctx context.Context, req *connect.Request[corev1.GetRunRequest]) (*connect.Response[corev1.WorkflowRun], error) {
+	return connectResponse(a.svc.GetRun(ctx, req.Msg))
+}
+
+func (a connectWorkflowServiceAdapter) ListRunLogs(ctx context.Context, req *connect.Request[corev1.ListRunLogsRequest]) (*connect.Response[corev1.ListRunLogsResponse], error) {
+	return connectResponse(a.svc.ListRunLogs(ctx, req.Msg))
+}
+
+func (a connectWorkflowServiceAdapter) ListRunArtifacts(ctx context.Context, req *connect.Request[corev1.ListRunArtifactsRequest]) (*connect.Response[corev1.ListRunArtifactsResponse], error) {
+	return connectResponse(a.svc.ListRunArtifacts(ctx, req.Msg))
+}
+
+func (a connectWorkflowServiceAdapter) TriggerWorkflow(ctx context.Context, req *connect.Request[corev1.TriggerWorkflowRequest]) (*connect.Response[corev1.TriggerWorkflowResponse], error) {
+	return connectResponse(a.svc.TriggerWorkflow(ctx, req.Msg))
+}
+
+func (a connectWorkflowServiceAdapter) RerunRun(ctx context.Context, req *connect.Request[corev1.RerunRunRequest]) (*connect.Response[corev1.RerunRunResponse], error) {
+	return connectResponse(a.svc.RerunRun(ctx, req.Msg))
+}
+
+func (a connectWorkflowServiceAdapter) CancelRun(ctx context.Context, req *connect.Request[corev1.CancelRunRequest]) (*connect.Response[corev1.CancelRunResponse], error) {
+	return connectResponse(a.svc.CancelRun(ctx, req.Msg))
+}
+
+func (a connectWorkflowServiceAdapter) InspectTemplate(ctx context.Context, req *connect.Request[corev1.InspectTemplateRequest]) (*connect.Response[corev1.InspectTemplateResponse], error) {
+	return connectResponse(a.svc.InspectTemplate(ctx, req.Msg))
+}
+
+func (a connectWorkflowServiceAdapter) ApproveSliceBinding(ctx context.Context, req *connect.Request[corev1.ApproveSliceBindingRequest]) (*connect.Response[corev1.WorkflowSliceGrant], error) {
+	return connectResponse(a.svc.ApproveSliceBinding(ctx, req.Msg))
+}
+
+func (a connectWorkflowServiceAdapter) RevokeSliceBinding(ctx context.Context, req *connect.Request[corev1.RevokeSliceBindingRequest]) (*connect.Response[corev1.RevokeSliceBindingResponse], error) {
+	return connectResponse(a.svc.RevokeSliceBinding(ctx, req.Msg))
+}
+
+func (a connectWorkflowServiceAdapter) ListSliceBindings(ctx context.Context, req *connect.Request[corev1.ListSliceBindingsRequest]) (*connect.Response[corev1.ListSliceBindingsResponse], error) {
+	return connectResponse(a.svc.ListSliceBindings(ctx, req.Msg))
 }
 
 type connectWorkspaceServiceAdapter struct {

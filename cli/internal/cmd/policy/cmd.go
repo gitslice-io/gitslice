@@ -12,7 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 )
 
-type AutomationInputOutput struct {
+type WorkflowInputOutput struct {
 	Name        string   `json:"name"`
 	Type        string   `json:"type"`
 	Description string   `json:"description,omitempty"`
@@ -22,60 +22,70 @@ type AutomationInputOutput struct {
 	Pattern     string   `json:"pattern,omitempty"`
 }
 
-type AutomationManualOutput struct {
+type WorkflowManualOutput struct {
 	Roles        []string `json:"roles,omitempty"`
 	RequireHuman bool     `json:"require_human,omitempty"`
 	Confirm      string   `json:"confirm,omitempty"`
 }
 
-type AutomationBashOutput struct {
+type WorkflowBashOutput struct {
 	Runtime    string   `json:"runtime,omitempty"`
 	Size       string   `json:"size,omitempty"`
 	Checkout   string   `json:"checkout,omitempty"`
 	Script     string   `json:"script,omitempty"`
 	WorkingDir string   `json:"working_dir,omitempty"`
 	Include    []string `json:"include,omitempty"`
+	Image      string   `json:"image,omitempty"`
+	HostExec   bool     `json:"host_exec,omitempty"`
 }
 
-type AutomationUsesOutput struct {
+type WorkflowUsesOutput struct {
 	Ref  string            `json:"ref"`
 	With map[string]string `json:"with,omitempty"`
 }
 
-type AutomationStepOutput struct {
-	ID        string                `json:"id,omitempty"`
-	Name      string                `json:"name,omitempty"`
-	Condition string                `json:"if,omitempty"`
-	Action    string                `json:"action"`
-	Uses      *AutomationUsesOutput `json:"uses,omitempty"`
-	Bash      *AutomationBashOutput `json:"bash,omitempty"`
-	Worker    string                `json:"worker,omitempty"`
-	URL       string                `json:"url,omitempty"`
-	Checks    []string              `json:"checks,omitempty"`
+type WorkflowStepOutput struct {
+	ID        string              `json:"id,omitempty"`
+	Name      string              `json:"name,omitempty"`
+	Condition string              `json:"if,omitempty"`
+	Action    string              `json:"action"`
+	Uses      *WorkflowUsesOutput `json:"uses,omitempty"`
+	Bash      *WorkflowBashOutput `json:"bash,omitempty"`
+	Worker    string              `json:"worker,omitempty"`
+	URL       string              `json:"url,omitempty"`
+	Checks    []string            `json:"checks,omitempty"`
 }
 
-type AutomationOutput struct {
-	ID             string                  `json:"id"`
-	Folder         string                  `json:"folder"`
-	Description    string                  `json:"description,omitempty"`
-	On             []string                `json:"on"`
-	Paths          []string                `json:"paths,omitempty"`
-	Changes        []string                `json:"changes,omitempty"`
-	Action         string                  `json:"action"`
-	Worker         string                  `json:"worker,omitempty"`
-	URL            string                  `json:"url,omitempty"`
-	Bash           *AutomationBashOutput   `json:"bash,omitempty"`
-	Uses           *AutomationUsesOutput   `json:"uses,omitempty"`
-	Steps          []AutomationStepOutput  `json:"steps,omitempty"`
-	Egress         string                  `json:"egress,omitempty"`
-	Checks         []string                `json:"checks,omitempty"`
-	Secrets        []string                `json:"secrets,omitempty"`
-	SecretBindings map[string]string       `json:"secret_bindings,omitempty"`
-	Reveal         []string                `json:"reveal,omitempty"`
-	Network        []string                `json:"network,omitempty"`
-	Inputs         []AutomationInputOutput `json:"inputs,omitempty"`
-	Manual         *AutomationManualOutput `json:"manual,omitempty"`
-	Concurrency    string                  `json:"concurrency"`
+type WorkflowOutput struct {
+	ID               string                `json:"id"`
+	Folder           string                `json:"folder"`
+	DisplayName      string                `json:"display_name,omitempty"`
+	Description      string                `json:"description,omitempty"`
+	On               []string              `json:"on"`
+	Paths            []string              `json:"paths,omitempty"`
+	Changes          []string              `json:"changes,omitempty"`
+	Action           string                `json:"action"`
+	Worker           string                `json:"worker,omitempty"`
+	URL              string                `json:"url,omitempty"`
+	Bash             *WorkflowBashOutput   `json:"bash,omitempty"`
+	Uses             *WorkflowUsesOutput   `json:"uses,omitempty"`
+	Steps            []WorkflowStepOutput  `json:"steps,omitempty"`
+	Egress           string                `json:"egress,omitempty"`
+	Checks           []string              `json:"checks,omitempty"`
+	Secrets          []string              `json:"secrets,omitempty"`
+	SecretBindings   map[string]string     `json:"secret_bindings,omitempty"`
+	Reveal           []string              `json:"reveal,omitempty"`
+	Network          []string              `json:"network,omitempty"`
+	Inputs           []WorkflowInputOutput `json:"inputs,omitempty"`
+	Manual           *WorkflowManualOutput `json:"manual,omitempty"`
+	ConcurrencyGroup string                `json:"concurrency_group,omitempty"`
+	ConcurrencyMode  string                `json:"concurrency_mode,omitempty"`
+	ExecutionTarget  string                `json:"execution_target,omitempty"`
+	RunsOn           []string              `json:"runs_on,omitempty"`
+	TargetSlice      string                `json:"target_slice,omitempty"`
+	BindingStatus    string                `json:"binding_status,omitempty"`
+	Enabled          bool                  `json:"enabled"`
+	Required         bool                  `json:"required,omitempty"`
 }
 
 type OwnerRuleOutput struct {
@@ -86,14 +96,16 @@ type OwnerRuleOutput struct {
 }
 
 type CheckOutput struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Folder     string   `json:"folder"`
-	ConfigPath string   `json:"config_path"`
-	Run        string   `json:"run"`
-	Paths      []string `json:"paths,omitempty"`
-	StartedBy  string   `json:"started_by,omitempty"`
-	Required   bool     `json:"required"`
+	CheckKey           string   `json:"check_key"`
+	Name               string   `json:"name"`
+	Folder             string   `json:"folder"`
+	ConfigPath         string   `json:"config_path"`
+	ProducerWorkflowID string   `json:"producer_workflow_id,omitempty"`
+	ProducerMode       string   `json:"producer_mode,omitempty"`
+	Paths              []string `json:"paths,omitempty"`
+	Required           bool     `json:"required"`
+	LocalCI            string   `json:"local_ci,omitempty"`
+	InheritedFrom      string   `json:"inherited_from,omitempty"`
 }
 
 type SecretOutput struct {
@@ -112,35 +124,34 @@ type ProblemOutput struct {
 
 // Output is the structured JSON representation of `gs policy`.
 type Output struct {
-	Folder            string             `json:"folder"`
-	Account           string             `json:"account"`
-	Ref               string             `json:"ref,omitempty"`
-	CommitID          string             `json:"commit_id"`
-	OwnerConfigPath   string             `json:"owner_config_path,omitempty"`
-	OwnerSourceFolder string             `json:"owner_source_folder,omitempty"`
-	OwnerRules        []OwnerRuleOutput  `json:"owner_rules,omitempty"`
-	Checks            []CheckOutput      `json:"checks,omitempty"`
-	Automations       []AutomationOutput `json:"automations,omitempty"`
-	Secrets           []SecretOutput     `json:"secrets,omitempty"`
-	CanViewSecrets    bool               `json:"can_view_secrets,omitempty"`
-	CanManageSecrets  bool               `json:"can_manage_secrets,omitempty"`
-	CIDaemonIDs       []string           `json:"ci_daemon_ids,omitempty"`
-	CIDaemonNames     []string           `json:"ci_daemon_names,omitempty"`
-	Problems          []ProblemOutput    `json:"problems,omitempty"`
+	Folder            string            `json:"folder"`
+	Account           string            `json:"account"`
+	Ref               string            `json:"ref,omitempty"`
+	CommitID          string            `json:"commit_id"`
+	OwnerConfigPath   string            `json:"owner_config_path,omitempty"`
+	OwnerSourceFolder string            `json:"owner_source_folder,omitempty"`
+	OwnerRules        []OwnerRuleOutput `json:"owner_rules,omitempty"`
+	Checks            []CheckOutput     `json:"checks,omitempty"`
+	Workflows         []WorkflowOutput  `json:"workflows,omitempty"`
+	Secrets           []SecretOutput    `json:"secrets,omitempty"`
+	CanViewSecrets    bool              `json:"can_view_secrets,omitempty"`
+	CanManageSecrets  bool              `json:"can_manage_secrets,omitempty"`
+	RunnerIDs         []string          `json:"runner_ids,omitempty"`
+	RunnerNames       []string          `json:"runner_names,omitempty"`
+	Problems          []ProblemOutput   `json:"problems,omitempty"`
 }
 
 // NewCommand builds `gs policy`, which shows everything bound to a folder at
 // the head of a ref: path owners, checks (including required gates),
-// automations, effective secrets, and the account's default CI runner pool.
+// workflows, effective secrets, and the account's default CI runner pool.
 func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	var ref string
 	cmd := &cobra.Command{
 		Use:   "policy [folder]",
-		Short: "Show effective owners, checks, automations, secrets, and CI runners for a folder (default: current directory)",
+		Short: "Show effective owners, checks, workflows, secrets, and CI runners for a folder (default: current directory)",
 		Long: "Inspect the effective policy of a canonical folder (such as //acme/services/billing) or the current\n" +
-			"directory inside a workspace: nearest .gitslice/config.yaml (owners, checks, automations) and\n" +
-			".gitslice/automations/*.yaml split files (with transitional legacy .gitslice/{owners,automations}.yaml\n" +
-			"fallback), effective secrets, and the account's default runner pool.",
+			"directory inside a workspace: nearest .gitslice/config.yaml (owners, checks) and\n" +
+			".gitslice/workflows/*.yaml workflow files, effective secrets, and the account's default runner pool.",
 		Args: clibase.MaxArgs(1, "gs policy [folder] [--ref <ref>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			folder := ""
@@ -163,11 +174,11 @@ func runFolderPolicy(app clibase.App, ctx context.Context, opts clibase.Options,
 	var resp *corev1.FolderPolicyResponse
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
 		var err error
-		resp, err = s.Automation().GetFolderPolicy(s.Ctx(), &corev1.GetFolderPolicyRequest{
+		resp, err = s.Workflow().GetFolderPolicy(s.Ctx(), &corev1.GetFolderPolicyRequest{
 			Path: folder,
 			Ref:  strings.TrimSpace(ref),
 		})
-		return wrapAutomationError(err)
+		return wrapWorkflowError(err)
 	}); err != nil {
 		return err
 	}
@@ -188,8 +199,8 @@ func FromProto(resp *corev1.FolderPolicyResponse) Output {
 		OwnerSourceFolder: resp.GetOwnerSourceFolder(),
 		CanViewSecrets:    resp.GetCanViewSecrets(),
 		CanManageSecrets:  resp.GetCanManageSecrets(),
-		CIDaemonIDs:       append([]string(nil), resp.GetCiDaemonIds()...),
-		CIDaemonNames:     append([]string(nil), resp.GetCiDaemonNames()...),
+		RunnerIDs:         append([]string(nil), resp.GetRunnerIds()...),
+		RunnerNames:       append([]string(nil), resp.GetRunnerNames()...),
 	}
 	for _, rule := range resp.GetOwnerRules() {
 		out.OwnerRules = append(out.OwnerRules, OwnerRuleOutput{
@@ -201,18 +212,20 @@ func FromProto(resp *corev1.FolderPolicyResponse) Output {
 	}
 	for _, chk := range resp.GetChecks() {
 		out.Checks = append(out.Checks, CheckOutput{
-			ID:         chk.GetId(),
-			Name:       chk.GetName(),
-			Folder:     chk.GetFolder(),
-			ConfigPath: chk.GetConfigPath(),
-			Run:        chk.GetRun(),
-			Paths:      append([]string(nil), chk.GetPaths()...),
-			StartedBy:  chk.GetStartedBy(),
-			Required:   chk.GetRequired(),
+			CheckKey:           chk.GetCheckKey(),
+			Name:               chk.GetName(),
+			Folder:             chk.GetFolder(),
+			ConfigPath:         chk.GetConfigPath(),
+			ProducerWorkflowID: chk.GetProducerWorkflowId(),
+			ProducerMode:       chk.GetProducerMode(),
+			Paths:              append([]string(nil), chk.GetPaths()...),
+			Required:           chk.GetRequired(),
+			LocalCI:            chk.GetLocalCi(),
+			InheritedFrom:      chk.GetInheritedFrom(),
 		})
 	}
-	for _, t := range resp.GetAutomations() {
-		out.Automations = append(out.Automations, automationDefToOutput(t))
+	for _, wf := range resp.GetWorkflows() {
+		out.Workflows = append(out.Workflows, workflowDefToOutput(wf))
 	}
 	for _, sec := range resp.GetSecrets() {
 		out.Secrets = append(out.Secrets, SecretOutput{
@@ -268,26 +281,38 @@ func Print(stdout, stderr io.Writer, out Output) error {
 			if chk.Required {
 				tags = append(tags, "required")
 			}
-			if chk.StartedBy == "trigger" || chk.StartedBy == "automation" {
-				tags = append(tags, "automation-started")
+			if chk.ProducerMode != "" && chk.ProducerMode != "workflow" {
+				tags = append(tags, chk.ProducerMode)
 			}
-			if chk.Folder != "" && chk.Folder != out.Folder {
-				tags = append(tags, "from "+clibase.FormatDepotPath(chk.Folder))
+			if chk.LocalCI != "" {
+				tags = append(tags, "local_ci="+chk.LocalCI)
+			}
+			origin := chk.InheritedFrom
+			if origin == "" && chk.Folder != "" && chk.Folder != out.Folder {
+				origin = chk.Folder
+			}
+			if origin != "" && origin != out.Folder {
+				tags = append(tags, "from "+clibase.FormatDepotPath(origin))
 			}
 			suffix := ""
 			if len(tags) > 0 {
 				suffix = " [" + strings.Join(tags, ", ") + "]"
 			}
-			fmt.Fprintf(stdout, "  %s%s\t%s\n", chk.ID, suffix, chk.Run)
+			producer := chk.ProducerWorkflowID
+			if producer != "" {
+				fmt.Fprintf(stdout, "  %s%s\tworkflow=%s\n", chk.CheckKey, suffix, producer)
+			} else {
+				fmt.Fprintf(stdout, "  %s%s\n", chk.CheckKey, suffix)
+			}
 		}
 	}
 
-	fmt.Fprintln(stdout, "\nAutomations:")
-	if len(out.Automations) == 0 {
+	fmt.Fprintln(stdout, "\nWorkflows:")
+	if len(out.Workflows) == 0 {
 		fmt.Fprintln(stdout, "  (none)")
 	} else {
-		for _, t := range out.Automations {
-			fmt.Fprintf(stdout, "  %s\ton %s\t%s %s\n", t.ID, strings.Join(t.On, ","), t.Action, automationActionSummary(t))
+		for _, wf := range out.Workflows {
+			fmt.Fprintf(stdout, "  %s\ton %s\t%s %s\n", wf.ID, strings.Join(wf.On, ","), wf.Action, workflowActionSummary(wf))
 		}
 	}
 
@@ -311,13 +336,13 @@ func Print(stdout, stderr io.Writer, out Output) error {
 	}
 
 	fmt.Fprintln(stdout, "\nRunners:")
-	if len(out.CIDaemonIDs) == 0 {
+	if len(out.RunnerIDs) == 0 {
 		fmt.Fprintln(stdout, "  (none configured on account)")
 	} else {
-		for i, id := range out.CIDaemonIDs {
+		for i, id := range out.RunnerIDs {
 			name := ""
-			if i < len(out.CIDaemonNames) {
-				name = out.CIDaemonNames[i]
+			if i < len(out.RunnerNames) {
+				name = out.RunnerNames[i]
 			}
 			if name != "" && name != id {
 				fmt.Fprintf(stdout, "  %d. %s (%s)\n", i+1, name, id)
@@ -333,50 +358,72 @@ func Print(stdout, stderr io.Writer, out Output) error {
 	return nil
 }
 
-func automationDefToOutput(t *corev1.AutomationDefinition) AutomationOutput {
-	out := AutomationOutput{
-		ID: t.GetId(), Folder: t.GetFolder(), Description: t.GetDescription(),
-		On: append([]string(nil), t.GetOn()...), Paths: append([]string(nil), t.GetPaths()...),
-		Changes: append([]string(nil), t.GetChanges()...), Action: t.GetAction(),
-		Worker: t.GetWorker(), URL: t.GetHttpUrl(), Egress: t.GetEgress(),
-		Checks: append([]string(nil), t.GetChecks()...), Secrets: append([]string(nil), t.GetSecrets()...),
-		SecretBindings: t.GetSecretBindings(),
-		Reveal:         append([]string(nil), t.GetReveal()...), Network: append([]string(nil), t.GetNetwork()...),
-		Concurrency: t.GetConcurrency(),
+func workflowDefToOutput(wf *corev1.WorkflowDefinition) WorkflowOutput {
+	out := WorkflowOutput{
+		ID:               wf.GetId(),
+		Folder:           wf.GetFolder(),
+		DisplayName:      wf.GetDisplayName(),
+		Description:      wf.GetDescription(),
+		On:               append([]string(nil), wf.GetOn()...),
+		Paths:            append([]string(nil), wf.GetPaths()...),
+		Changes:          append([]string(nil), wf.GetChanges()...),
+		Action:           wf.GetAction(),
+		Worker:           wf.GetWorker(),
+		URL:              wf.GetHttpUrl(),
+		Egress:           wf.GetEgress(),
+		Secrets:          append([]string(nil), wf.GetSecrets()...),
+		SecretBindings:   wf.GetSecretBindings(),
+		Reveal:           append([]string(nil), wf.GetReveal()...),
+		Network:          append([]string(nil), wf.GetNetwork()...),
+		ConcurrencyGroup: wf.GetConcurrencyGroup(),
+		ConcurrencyMode:  wf.GetConcurrencyMode(),
+		ExecutionTarget:  wf.GetExecutionTarget(),
+		RunsOn:           append([]string(nil), wf.GetRunsOn()...),
+		TargetSlice:      wf.GetTargetSlice(),
+		BindingStatus:    wf.GetBindingStatus(),
+		Enabled:          wf.GetEnabled(),
+		Required:         wf.GetRequired(),
 	}
-	if b := t.GetBash(); b != nil {
-		out.Bash = &AutomationBashOutput{
-			Runtime: b.GetRuntime(), Size: b.GetSize(), Checkout: b.GetCheckout(),
-			Script: b.GetScript(), WorkingDir: b.GetWorkingDir(), Include: append([]string(nil), b.GetInclude()...),
+	for _, chk := range wf.GetChecks() {
+		if chk != nil && chk.GetCheckKey() != "" {
+			out.Checks = append(out.Checks, chk.GetCheckKey())
 		}
 	}
-	if u := t.GetUses(); u != nil {
-		out.Uses = &AutomationUsesOutput{Ref: u.GetRef(), With: u.GetWith()}
+	if b := wf.GetBash(); b != nil {
+		out.Bash = &WorkflowBashOutput{
+			Runtime: b.GetRuntime(), Size: b.GetSize(), Checkout: b.GetCheckout(),
+			Script: b.GetScript(), WorkingDir: b.GetWorkingDir(), Include: append([]string(nil), b.GetInclude()...),
+			Image: b.GetImage(), HostExec: b.GetHostExec(),
+		}
 	}
-	for _, st := range t.GetSteps() {
-		so := AutomationStepOutput{
+	if u := wf.GetUses(); u != nil {
+		out.Uses = &WorkflowUsesOutput{Ref: u.GetRef(), With: u.GetWith()}
+	}
+	for _, st := range wf.GetSteps() {
+		so := WorkflowStepOutput{
 			ID: st.GetId(), Name: st.GetName(), Condition: st.GetCondition(),
 			Action: st.GetAction(), Worker: st.GetWorker(), URL: st.GetHttpUrl(),
 			Checks: append([]string(nil), st.GetChecks()...),
 		}
 		if u := st.GetUses(); u != nil {
-			so.Uses = &AutomationUsesOutput{Ref: u.GetRef(), With: u.GetWith()}
+			so.Uses = &WorkflowUsesOutput{Ref: u.GetRef(), With: u.GetWith()}
 		}
 		if b := st.GetBash(); b != nil {
-			so.Bash = &AutomationBashOutput{
+			so.Bash = &WorkflowBashOutput{
 				Runtime: b.GetRuntime(), Size: b.GetSize(), Checkout: b.GetCheckout(),
 				Script: b.GetScript(), WorkingDir: b.GetWorkingDir(), Include: append([]string(nil), b.GetInclude()...),
+				Image: b.GetImage(), HostExec: b.GetHostExec(),
 			}
 		}
 		out.Steps = append(out.Steps, so)
 	}
-	if m := t.GetManual(); m != nil {
-		out.Manual = &AutomationManualOutput{
+	if m := wf.GetManual(); m != nil {
+		out.Manual = &WorkflowManualOutput{
 			Roles: append([]string(nil), m.GetRoles()...), RequireHuman: m.GetRequireHuman(), Confirm: m.GetConfirm(),
 		}
 	}
-	for _, in := range t.GetInputs() {
-		out.Inputs = append(out.Inputs, AutomationInputOutput{
+	for _, in := range wf.GetInputs() {
+		out.Inputs = append(out.Inputs, WorkflowInputOutput{
 			Name: in.GetName(), Type: in.GetType(), Description: in.GetDescription(),
 			Required: in.GetRequired(), Default: in.GetDefaultValue(), Options: append([]string(nil), in.GetOptions()...),
 			Pattern: in.GetPattern(),
@@ -385,44 +432,44 @@ func automationDefToOutput(t *corev1.AutomationDefinition) AutomationOutput {
 	return out
 }
 
-func automationActionSummary(t AutomationOutput) string {
-	switch t.Action {
+func workflowActionSummary(wf WorkflowOutput) string {
+	switch wf.Action {
 	case "http":
-		return t.URL
+		return wf.URL
 	case "uses":
-		if t.Uses != nil {
-			return t.Uses.Ref
+		if wf.Uses != nil {
+			return wf.Uses.Ref
 		}
 		return ""
 	case "steps":
-		if len(t.Steps) == 1 {
+		if len(wf.Steps) == 1 {
 			return "1 step"
 		}
-		return fmt.Sprintf("%d steps", len(t.Steps))
+		return fmt.Sprintf("%d steps", len(wf.Steps))
 	case "bash":
 		parts := []string{}
-		if t.Bash != nil && t.Bash.Runtime != "" {
-			parts = append(parts, t.Bash.Runtime)
+		if wf.Bash != nil && wf.Bash.Runtime != "" {
+			parts = append(parts, wf.Bash.Runtime)
 		}
-		if t.Egress != "" {
-			parts = append(parts, t.Egress)
+		if wf.Egress != "" {
+			parts = append(parts, wf.Egress)
 		}
-		if t.Bash != nil && t.Bash.Script != "" {
-			parts = append(parts, t.Bash.Script)
+		if wf.Bash != nil && wf.Bash.Script != "" {
+			parts = append(parts, wf.Bash.Script)
 		}
 		return strings.Join(parts, " ")
 	default:
-		return t.Worker
+		return wf.Worker
 	}
 }
 
-var automationErrorHints = clibase.DomainErrorOverrides{
+var workflowErrorHints = clibase.DomainErrorOverrides{
 	codes.Unimplemented: {
-		Message: "this server does not run automations",
+		Message: "this server does not support v2 workflows",
 		Hint:    "Upgrade the server.",
 	},
 }
 
-func wrapAutomationError(err error) error {
-	return clibase.WithDomainErrorHints(err, automationErrorHints)
+func wrapWorkflowError(err error) error {
+	return clibase.WithDomainErrorHints(err, workflowErrorHints)
 }

@@ -66,8 +66,8 @@ func TestMultiChangesetSubmitLandsFullPathAndReusesPassingChecks(t *testing.T) {
 	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
 
 	counterFile := filepath.Join(t.TempDir(), "ci_invocations.log")
-	autoYAML := "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        run: \"echo run >> " + counterFile + "\"\n"
-	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml", autoYAML)
+	cfgYAML := "version: 2\nchecks:\n  unit:\n    required: true\n    base_sensitive: false\n    reuse_on_rebase: true\n    dependency_paths: [\"p*.go\"]\n    runs_on:\n      self_hosted: [stack-reuse-ci]\n      host_exec: true\n    run: \"echo run >> " + counterFile + "\"\n"
+	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml", cfgYAML)
 	runCLI(t, home, workspace, "create", "-m", "add required check", "--all", "--submit")
 
 	ctx, stop := context.WithCancel(context.Background())
@@ -111,8 +111,8 @@ func TestMultiChangesetSubmitLandsFullPathAndReusesPassingChecks(t *testing.T) {
 	// Wait for all 3 initial patchsets to pass their CI check (3 invocations total).
 	for _, csID := range []string{c1ID, c2ID, c3ID} {
 		waitUntil(t, "initial check pass for "+csID, 20*time.Second, func() bool {
-			out := runCLI(t, home, workspace, "auto", "runs", "--changeset", csID)
-			return strings.Contains(out, "succeeded")
+			out := runCLI(t, home, workspace, "workflow", "runs", "--changeset", csID)
+			return strings.Contains(out, "success")
 		})
 	}
 	beforeBytes, err := os.ReadFile(counterFile)
@@ -292,24 +292,22 @@ func TestSubmitReportsAlreadyFailedCheckLogAndFastFailsOnFolderRequiredCheck(t *
 	// Two folder-level required checks: fast-failer exits 1 immediately with a
 	// distinctive log line; slow-check sleeps 8s so fast-fail proves we did not
 	// wait for slow-check to finish.
-	autoYAML := strings.Join([]string{
-		"version: 1",
-		"automations:",
+	cfgYAML := strings.Join([]string{
+		"version: 2",
+		"defaults:",
+		"  runs_on:",
+		"    self_hosted: [fast-fail-ci]",
+		"    host_exec: true",
+		"checks:",
 		"  fast-failer:",
-		"    on: [changeset.created, changeset.updated]",
 		"    required: true",
-		"    action:",
-		"      bash:",
-		"        run: \"echo inline-failure-diagnostic-line; exit 1\"",
+		"    run: \"echo inline-failure-diagnostic-line; exit 1\"",
 		"  z-slow-check:",
-		"    on: [changeset.created, changeset.updated]",
 		"    required: true",
-		"    action:",
-		"      bash:",
-		"        run: \"sleep 8\"",
+		"    run: \"sleep 8\"",
 		"",
 	}, "\n")
-	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml", autoYAML)
+	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml", cfgYAML)
 	runCLI(t, home, workspace, "create", "-m", "folder required checks", "--all", "--submit")
 
 	ctx, stop := context.WithCancel(context.Background())

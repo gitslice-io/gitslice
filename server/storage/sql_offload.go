@@ -42,10 +42,9 @@ const (
 	// retained before background pruning deletes them.
 	DefaultUnreadNotificationRetention = 90 * 24 * time.Hour
 
-	// DefaultCheckRunRetention is how long terminal check_runs and check_results
-	// for closed or orphaned changesets are retained before background pruning
-	// deletes them along with archived check log objects.
-	DefaultCheckRunRetention = 90 * 24 * time.Hour
+	// DefaultWorkflowRunRetention is how long terminal workflow_runs for closed
+	// or orphaned changesets are retained before background pruning deletes them.
+	DefaultWorkflowRunRetention = 90 * time.Hour * 24
 
 	// DefaultBlameSnapshotRetention is how long blame_snapshots rows and their
 	// offloaded object-store payloads are retained before background pruning
@@ -72,13 +71,10 @@ type SQLCompactionStats struct {
 	PendingPublishRowsDeleted int64 `json:"pending_publish_rows_deleted"`
 	SessionsDeleted           int64 `json:"sessions_deleted"`
 	NotificationsDeleted      int64 `json:"notifications_deleted"`
-	CheckRunsDeleted          int64 `json:"check_runs_deleted"`
-	CheckResultsDeleted       int64 `json:"check_results_deleted"`
+	WorkflowRunsDeleted       int64 `json:"workflow_runs_deleted"`
 	BlameSnapshotsDeleted     int64 `json:"blame_snapshots_deleted"`
 	BlameSnapshotsOffloaded   int   `json:"blame_snapshots_offloaded"`
 	PatchsetsOffloaded        int   `json:"patchsets_offloaded"`
-	AutomationSpecsOffloaded  int   `json:"automation_specs_offloaded"`
-	AutomationDataOffloaded   int   `json:"automation_data_offloaded"`
 	RawBytesOffloaded         int64 `json:"raw_bytes_offloaded"`
 	CompressedBytesWritten    int64 `json:"compressed_bytes_written"`
 }
@@ -89,13 +85,10 @@ func (s *SQLCompactionStats) Add(delta SQLCompactionStats) {
 	s.PendingPublishRowsDeleted += delta.PendingPublishRowsDeleted
 	s.SessionsDeleted += delta.SessionsDeleted
 	s.NotificationsDeleted += delta.NotificationsDeleted
-	s.CheckRunsDeleted += delta.CheckRunsDeleted
-	s.CheckResultsDeleted += delta.CheckResultsDeleted
+	s.WorkflowRunsDeleted += delta.WorkflowRunsDeleted
 	s.BlameSnapshotsDeleted += delta.BlameSnapshotsDeleted
 	s.BlameSnapshotsOffloaded += delta.BlameSnapshotsOffloaded
 	s.PatchsetsOffloaded += delta.PatchsetsOffloaded
-	s.AutomationSpecsOffloaded += delta.AutomationSpecsOffloaded
-	s.AutomationDataOffloaded += delta.AutomationDataOffloaded
 	s.RawBytesOffloaded += delta.RawBytesOffloaded
 	s.CompressedBytesWritten += delta.CompressedBytesWritten
 }
@@ -106,13 +99,10 @@ func (s SQLCompactionStats) TotalItemsProcessed() int64 {
 		s.PendingPublishRowsDeleted +
 		s.SessionsDeleted +
 		s.NotificationsDeleted +
-		s.CheckRunsDeleted +
-		s.CheckResultsDeleted +
+		s.WorkflowRunsDeleted +
 		s.BlameSnapshotsDeleted +
 		int64(s.BlameSnapshotsOffloaded) +
-		int64(s.PatchsetsOffloaded) +
-		int64(s.AutomationSpecsOffloaded) +
-		int64(s.AutomationDataOffloaded)
+		int64(s.PatchsetsOffloaded)
 }
 
 // SQLStorageMaintainer is optionally implemented by SQL backends that prune
@@ -133,19 +123,6 @@ func BlameSnapshotObjectKey(commitID, filePath string) string {
 // a patchset's heavy edit/diff metadata payload.
 func PatchsetPayloadObjectKey(patchsetID string) string {
 	return "patchsets/v1/" + strings.TrimSpace(patchsetID) + ".json.gz"
-}
-
-// AutomationSpecObjectKey returns the content-addressed object-store key for a
-// resolved automation spec JSON payload (deduplicated across runs).
-func AutomationSpecObjectKey(specJSON []byte) string {
-	sum := sha256.Sum256(specJSON)
-	return "automation-specs/v1/" + hex.EncodeToString(sum[:]) + ".json.gz"
-}
-
-// AutomationDataObjectKey returns the per-run object-store key for a completed
-// automation run's payload, state, and outputs.
-func AutomationDataObjectKey(runID string) string {
-	return "automation-data/v1/" + strings.TrimSpace(runID) + ".json.gz"
 }
 
 // ArchivedPatchsetPayload holds the heavy JSONB columns offloaded from a
@@ -169,19 +146,6 @@ func (p ArchivedPatchsetPayload) IsEmpty() bool {
 		len(p.ReadSet) == 0 &&
 		len(p.WriteSet) == 0 &&
 		len(p.Conflicts) == 0
-}
-
-// ArchivedAutomationData holds the per-run payload, state, and outputs
-// offloaded from a completed automation_runs SQL row.
-type ArchivedAutomationData struct {
-	Payload json.RawMessage   `json:"payload,omitempty"`
-	State   json.RawMessage   `json:"state,omitempty"`
-	Outputs map[string]string `json:"outputs,omitempty"`
-}
-
-// IsEmpty reports whether payload, state, and outputs are all empty.
-func (d ArchivedAutomationData) IsEmpty() bool {
-	return IsEmptyJSONBytes(d.Payload) && IsEmptyJSONBytes(d.State) && len(d.Outputs) == 0
 }
 
 // IsEmptyJSONBytes reports whether raw is empty, null, {}, or [].
@@ -373,68 +337,6 @@ func ReadArchivedPatchsetPayloadStrict(ctx context.Context, reader ObjectReader,
 		return nil, fmt.Errorf("unmarshal patchset payload %s: %w", key, err)
 	}
 	return &payload, nil
-}
-
-// WriteArchivedAutomationSpec writes a content-addressed automation spec to store
-// using PutIfAbsent when supported to avoid redundant overwrites.
-func WriteArchivedAutomationSpec(ctx context.Context, store objectstore.Store, specJSON []byte) (key string, rawBytes, compressedBytes int64, err error) {
-	if IsEmptyJSONBytes(specJSON) {
-		return EmptyObjectKeySentinel, 0, 0, nil
-	}
-	key = AutomationSpecObjectKey(specJSON)
-	rawBytes, compressedBytes, err = WriteGzippedBytesIfAbsent(ctx, store, key, specJSON)
-	if err != nil {
-		return "", 0, 0, err
-	}
-	return key, rawBytes, compressedBytes, nil
-}
-
-// ReadArchivedAutomationSpec loads an archived automation spec from reader.
-func ReadArchivedAutomationSpec(ctx context.Context, reader ObjectReader, key string) ([]byte, error) {
-	if reader == nil || strings.TrimSpace(key) == "" || key == EmptyObjectKeySentinel {
-		return nil, nil
-	}
-	return ReadGzippedBytes(ctx, reader, key)
-}
-
-// WriteArchivedAutomationData encodes and stores a completed automation run's
-// payload, state, and outputs in store. Payloads smaller than
-// MinOffloadPayloadBytes are left inline in SQL (returning an empty key with no
-// object-store write).
-func WriteArchivedAutomationData(ctx context.Context, store objectstore.Store, runID string, data ArchivedAutomationData) (key string, rawBytes, compressedBytes int64, err error) {
-	if data.IsEmpty() {
-		return EmptyObjectKeySentinel, 0, 0, nil
-	}
-	raw, err := json.Marshal(data)
-	if err != nil {
-		return "", 0, 0, fmt.Errorf("marshal automation data %s: %w", runID, err)
-	}
-	if len(raw) < MinOffloadPayloadBytes {
-		return "", 0, 0, nil
-	}
-	key = AutomationDataObjectKey(runID)
-	rawBytes, compressedBytes, err = WriteGzippedBytes(ctx, store, key, raw)
-	if err != nil {
-		return "", 0, 0, err
-	}
-	return key, rawBytes, compressedBytes, nil
-}
-
-// ReadArchivedAutomationData loads and decodes a completed automation run's
-// payload, state, and outputs from reader.
-func ReadArchivedAutomationData(ctx context.Context, reader ObjectReader, key string) (*ArchivedAutomationData, error) {
-	if reader == nil || strings.TrimSpace(key) == "" || key == EmptyObjectKeySentinel {
-		return nil, nil
-	}
-	raw, err := ReadGzippedBytes(ctx, reader, key)
-	if err != nil || len(raw) == 0 {
-		return nil, err
-	}
-	var data ArchivedAutomationData
-	if err := json.Unmarshal(raw, &data); err != nil {
-		return nil, fmt.Errorf("unmarshal automation data %s: %w", key, err)
-	}
-	return &data, nil
 }
 
 func isArchivedObjectNotFound(err error) bool {

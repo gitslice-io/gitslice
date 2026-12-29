@@ -22,17 +22,17 @@ func TestPatchsetSecretAllowancesMemory(t *testing.T) {
 	cs, ps1 := mustCreateDraftOnSlice(t, ctx, stores, writer1, sliceRef, "/acme/sec-allow/a.txt", "v1\n")
 	ps2 := mustCreateDraftOnSlicePatchset(t, ctx, stores, cs.Id, ps1.Id, ps1.BaseCommitId, writer1, "/acme/sec-allow/b.txt", "v2\n")
 
-	if _, _, err := stores.Checks.AllowPatchsetSecrets(ctx, "", ps1.Id, writer1); !errors.Is(err, storage.ErrInvalid) {
+	if _, _, err := stores.Workflows.AllowPatchsetSecrets(ctx, "", ps1.Id, writer1); !errors.Is(err, storage.ErrInvalid) {
 		t.Fatalf("empty changeset err = %v, want ErrInvalid", err)
 	}
-	if _, _, err := stores.Checks.AllowPatchsetSecrets(ctx, cs.Id, "ps_missing", writer1); !errors.Is(err, storage.ErrNotFound) {
+	if _, _, err := stores.Workflows.AllowPatchsetSecrets(ctx, cs.Id, "ps_missing", writer1); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("missing patchset err = %v, want ErrNotFound", err)
 	}
-	if _, err := stores.Checks.GetPatchsetSecretAllowance(ctx, cs.Id, ps1.Id); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := stores.Workflows.GetPatchsetSecretAllowance(ctx, cs.Id, ps1.Id); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("Get before allow err = %v, want ErrNotFound", err)
 	}
 
-	first, created, err := stores.Checks.AllowPatchsetSecrets(ctx, cs.Id, ps1.Id, writer1)
+	first, created, err := stores.Workflows.AllowPatchsetSecrets(ctx, cs.Id, ps1.Id, writer1)
 	if err != nil || !created {
 		t.Fatalf("first AllowPatchsetSecrets = (%+v, %v, %v), want created=true", first, created, err)
 	}
@@ -41,7 +41,7 @@ func TestPatchsetSecretAllowancesMemory(t *testing.T) {
 	}
 
 	// Idempotent second call keeps the original writer and created=false.
-	second, created2, err := stores.Checks.AllowPatchsetSecrets(ctx, cs.Id, ps1.Id, writer2)
+	second, created2, err := stores.Workflows.AllowPatchsetSecrets(ctx, cs.Id, ps1.Id, writer2)
 	if err != nil || created2 {
 		t.Fatalf("second AllowPatchsetSecrets = (%+v, %v, %v), want created=false", second, created2, err)
 	}
@@ -49,13 +49,13 @@ func TestPatchsetSecretAllowancesMemory(t *testing.T) {
 		t.Fatalf("second allowance = %+v, want original %+v", second, first)
 	}
 
-	got, err := stores.Checks.GetPatchsetSecretAllowance(ctx, cs.Id, ps1.Id)
+	got, err := stores.Workflows.GetPatchsetSecretAllowance(ctx, cs.Id, ps1.Id)
 	if err != nil || got.AllowedBySubjectID != writer1 {
 		t.Fatalf("GetPatchsetSecretAllowance(ps1) = %+v, %v", got, err)
 	}
 
 	// Subsequent patchsets must not inherit an earlier patchset's allowance.
-	if _, err := stores.Checks.GetPatchsetSecretAllowance(ctx, cs.Id, ps2.Id); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := stores.Workflows.GetPatchsetSecretAllowance(ctx, cs.Id, ps2.Id); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("GetPatchsetSecretAllowance(ps2) = %v, want ErrNotFound", err)
 	}
 }

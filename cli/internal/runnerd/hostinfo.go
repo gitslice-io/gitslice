@@ -203,7 +203,7 @@ func CollectRunnerMetadata(labels []string, containerRuntimes []string, allowHos
 		DiskFreeBytes:         max(diskFree, 0),
 		ContainerRuntimes:     runtimes,
 		AllowHostExec:         allowHostExec,
-		CheckConcurrency:      int32(concurrency),
+		Concurrency:           int32(concurrency),
 		Labels:                NormalizeRunnerLabels(labels),
 		Hostname:              strings.TrimSpace(hostname),
 		UptimeSeconds:         max(int64(time.Since(runnerProcessStartedAt).Seconds()), 0),
@@ -320,7 +320,7 @@ func FormatRunnerSpec(m *corev1.RunnerMetadata) string {
 	if len(m.GetContainerRuntimes()) > 0 {
 		parts = append(parts, strings.Join(m.GetContainerRuntimes(), ","))
 	}
-	if c := m.GetCheckConcurrency(); c > 0 {
+	if c := m.GetConcurrency(); c > 0 {
 		if c == 1 {
 			parts = append(parts, "1 slot")
 		} else {

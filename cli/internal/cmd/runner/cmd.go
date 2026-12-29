@@ -186,6 +186,12 @@ type StatusOutput struct {
 	Daemons []DaemonOutput `json:"daemons"`
 }
 
+// ServerHTTPBaseURL resolves a Gitslice gRPC/HTTP server address into its
+// canonical HTTP(S) base URL without a trailing slash.
+func ServerHTTPBaseURL(serverAddr string, allowInsecure bool) string {
+	return runnerd.ServerHTTPBaseURL(serverAddr, allowInsecure)
+}
+
 func metadataToOutput(m *corev1.RunnerMetadata) *MetadataOutput {
 	if m == nil {
 		return nil
@@ -200,7 +206,7 @@ func metadataToOutput(m *corev1.RunnerMetadata) *MetadataOutput {
 		DiskFreeBytes:         m.GetDiskFreeBytes(),
 		ContainerRuntimes:     append([]string(nil), m.GetContainerRuntimes()...),
 		AllowHostExec:         m.GetAllowHostExec(),
-		CheckConcurrency:      m.GetCheckConcurrency(),
+		CheckConcurrency:      m.GetConcurrency(),
 		Labels:                append([]string(nil), m.GetLabels()...),
 		Hostname:              m.GetHostname(),
 		UptimeSeconds:         m.GetUptimeSeconds(),
@@ -246,7 +252,7 @@ func statsSummaryToOutput(s *corev1.RunnerStatsSummary) *StatsSummaryOutput {
 	}
 }
 
-func daemonToOutput(daemon *corev1.AgentDaemon) DaemonOutput {
+func daemonToOutput(daemon *corev1.Runner) DaemonOutput {
 	out := DaemonOutput{
 		ID:          daemon.GetId(),
 		Name:        daemon.GetName(),
@@ -257,7 +263,7 @@ func daemonToOutput(daemon *corev1.AgentDaemon) DaemonOutput {
 		Status:      daemon.GetStatus(),
 		LastSeenAt:  daemon.GetLastSeenAt(),
 		Mine:        daemon.GetMine(),
-		CIAccounts:  append([]string(nil), daemon.GetCiAccounts()...),
+		CIAccounts:  append([]string(nil), daemon.GetPoolAccounts()...),
 		Manageable:  daemon.GetManageable(),
 		Labels:      append([]string(nil), daemon.GetLabels()...),
 		Groups:      append([]string(nil), daemon.GetGroups()...),
@@ -268,7 +274,7 @@ func daemonToOutput(daemon *corev1.AgentDaemon) DaemonOutput {
 	for _, ref := range daemon.GetExposedTo() {
 		out.ExposedTo = append(out.ExposedTo, clibase.SliceRefLabel(ref))
 	}
-	for _, ref := range daemon.GetCiSlices() {
+	for _, ref := range daemon.GetPoolSlices() {
 		out.CISlices = append(out.CISlices, clibase.SliceRefLabel(ref))
 	}
 	return out
@@ -305,7 +311,6 @@ and reserve gs runner expose for cross-account sharing only.`,
 		newDoctorCommand(app, opts, deps),
 		newInstallCommand(app, opts, deps),
 		newUninstallCommand(app, opts, deps),
-		newPollCommand(app, opts, deps),
 	)
 	return runnerCmd
 }

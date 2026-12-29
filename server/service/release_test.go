@@ -115,47 +115,91 @@ func TestReleasesAndAssetsLifecycle(t *testing.T) {
 	}
 }
 
-func TestUserFacingAutomationArtifactsListAndDownload(t *testing.T) {
+func TestUserFacingWorkflowArtifactsListAndDownload(t *testing.T) {
 	mem, handlers := newMemoryHandlers()
 	alice := asUser(t, handlers, "user_alice", "alice")
 
 	if _, err := handlers.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "labs"}); err != nil {
 		t.Fatal(err)
 	}
-	createdRuns, err := mem.Automations.CreateAutomationRuns(alice, []storage.AutomationRun{{
-		ID:           "arun_test_artifact_1",
-		Account:      "labs",
-		AutomationID: "app/build",
-		Folder:       "/labs/app",
-		Action:       "bash",
-		Status:       "succeeded",
-	}})
-	if err != nil || len(createdRuns) != 1 {
-		t.Fatalf("CreateAutomationRuns: %v (len=%d)", err, len(createdRuns))
-	}
-	run := createdRuns[0]
-	content := []byte("coverage: 92.4%\n")
-	if err := mem.Objects.Put(alice, "automation-artifacts/deadbeef", bytes.NewReader(content)); err != nil {
+	runID := "wrun_test_artifact_1"
+	if err := mem.Workflows.PutRevision(alice, storage.WorkflowRevisionRecord{
+		RevisionDigest:   "sha256:rev_art_1",
+		AccountID:        "labs",
+		WorkflowID:       "app/build",
+		CompiledSpecJSON: `{}`,
+		AuthorityDigest:  "sha256:auth_art_1",
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Automations.PutAutomationArtifact(alice, storage.AutomationArtifact{
-		RunID:     run.ID,
-		RootRunID: run.ID,
-		Account:   "labs",
+	evID, _, err := mem.Workflows.IngestDeduplicatedEvent(alice, storage.WorkflowEventRecord{
+		ID:          "wev_art_1",
+		AccountID:   "labs",
+		Kind:        "manual",
+		RootEventID: "wev_art_1",
+		TrustLevel:  "trusted",
+	}, "", "", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _, err := mem.Workflows.CreateOrGetInvocation(alice, storage.WorkflowInvocationRecord{
+		ID:             "winv_art_1",
+		AccountID:      "labs",
+		WorkflowID:     "app/build",
+		EventID:        evID,
+		InvocationKey:  "art_1",
+		RevisionDigest: "sha256:rev_art_1",
+		MaxAttempts:    1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.Workflows.CreateRootRun(alice, storage.WorkflowRunRecord{
+		ID:              runID,
+		AccountID:       "labs",
+		WorkflowID:      "app/build",
+		InvocationID:    inv.ID,
+		Folder:          "/labs/app",
+		Action:          "bash",
+		EventID:         evID,
+		EventKind:       "manual",
+		ExecutionTarget: "hosted",
+		TrustClass:      "hosted",
+	}); err != nil {
+		t.Fatalf("CreateRootRun: %v", err)
+	}
+	started, _, err := mem.Workflows.StartHostedRun(alice, runID, "lease_art_1", 0, time.Minute)
+	if err != nil {
+		t.Fatalf("StartHostedRun: %v", err)
+	}
+	content := []byte("coverage: 92.4%\n")
+	if err := mem.Objects.Put(alice, workflowArtifactObjectKey("deadbeef"), bytes.NewReader(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.Workflows.StageArtifact(alice, storage.WorkflowArtifactRecord{
+		ID:        "wart_1",
+		AccountID: "labs",
+		RunID:     started.ID,
+		RootRunID: started.ID,
+		Attempt:   started.Attempt,
 		Folder:    "/labs/app",
 		Name:      "coverage.txt",
 		SizeBytes: int64(len(content)),
 		SHA256:    "deadbeef",
 		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
-	}); err != nil {
+	}, started.ExecutionEpoch); err != nil {
 		t.Fatal(err)
 	}
+	exit0 := 0
+	if _, err := mem.Workflows.FinishRunAndPromoteStaged(alice, started.ID, started.ExecutionEpoch, "success", "", &exit0); err != nil {
+		t.Fatalf("FinishRunAndPromoteStaged: %v", err)
+	}
 
-	listed, err := handlers.Automation.ListAutomationRunArtifacts(alice, &corev1.ListAutomationRunArtifactsRequest{
-		RunId: run.ID,
+	listed, err := handlers.Workflow.ListRunArtifacts(alice, &corev1.ListRunArtifactsRequest{
+		RunId: started.ID,
 	})
 	if err != nil {
-		t.Fatalf("ListAutomationRunArtifacts: %v", err)
+		t.Fatalf("ListRunArtifacts: %v", err)
 	}
 	if len(listed.GetArtifacts()) != 1 || listed.GetArtifacts()[0].GetName() != "coverage.txt" {
 		t.Fatalf("unexpected artifacts: %+v", listed.GetArtifacts())
@@ -163,7 +207,7 @@ func TestUserFacingAutomationArtifactsListAndDownload(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, listed.GetArtifacts()[0].GetDownloadUrl(), nil).WithContext(alice)
 	rec := httptest.NewRecorder()
-	handlers.Automation.ServeUserArtifactHTTP(rec, req)
+	handlers.Workflow.ServeUserArtifactHTTP(rec, req)
 	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), content) {
 		t.Fatalf("GET user artifact = %d %q, want 200 %q", rec.Code, rec.Body.String(), string(content))
 	}

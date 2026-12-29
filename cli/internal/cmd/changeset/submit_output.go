@@ -30,16 +30,33 @@ type SubmitDependencyResultOutput struct {
 	BlockedReason    string `json:"blocked_reason,omitempty"`
 }
 
-// PostSubmitAutomationOutput describes an automation run triggered on a changeset.
-type PostSubmitAutomationOutput struct {
+// PostSubmitWorkflowOutput describes a workflow run triggered on a changeset.
+type PostSubmitWorkflowOutput struct {
 	RunID      string `json:"run_id"`
-	Automation string `json:"automation"`
+	Workflow   string `json:"workflow"`
 	Event      string `json:"event"`
+	Phase      string `json:"phase,omitempty"`
+	Conclusion string `json:"conclusion,omitempty"`
 	Status     string `json:"status"`
 }
 
-// FetchChangesetAutomations fetches recent automation runs for changesetID matching eventKinds.
-func FetchChangesetAutomations(deps Deps, ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, changesetID string, eventKinds ...string) []PostSubmitAutomationOutput {
+func workflowRunDisplayStatus(run *corev1.WorkflowRun) string {
+	if run == nil {
+		return ""
+	}
+	phase := strings.ToLower(strings.TrimSpace(run.GetPhase()))
+	conc := strings.ToLower(strings.TrimSpace(run.GetConclusion()))
+	if phase == "completed" && conc != "" && conc != "none" {
+		return conc
+	}
+	if phase != "" {
+		return phase
+	}
+	return conc
+}
+
+// FetchChangesetWorkflows fetches recent workflow runs for changesetID matching eventKinds.
+func FetchChangesetWorkflows(deps Deps, ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, changesetID string, eventKinds ...string) []PostSubmitWorkflowOutput {
 	if conn == nil || strings.TrimSpace(changesetID) == "" {
 		return nil
 	}
@@ -49,14 +66,14 @@ func FetchChangesetAutomations(deps Deps, ctx context.Context, conn *grpc.Client
 	}
 	callCtx, cancel := context.WithTimeout(deps.authContext(ctx, cfg), 2*time.Second)
 	defer cancel()
-	resp, err := corev1.NewAutomationServiceClient(conn).ListAutomationRuns(callCtx, &corev1.ListAutomationRunsRequest{
+	resp, err := corev1.NewWorkflowServiceClient(conn).ListRuns(callCtx, &corev1.ListRunsRequest{
 		ChangesetId: changesetID,
 		Limit:       20,
 	})
 	if err != nil {
 		return nil
 	}
-	var out []PostSubmitAutomationOutput
+	var out []PostSubmitWorkflowOutput
 	for _, run := range resp.GetRuns() {
 		if run == nil {
 			continue
@@ -65,26 +82,28 @@ func FetchChangesetAutomations(deps Deps, ctx context.Context, conn *grpc.Client
 		if len(want) > 0 && !want[ev] {
 			continue
 		}
-		out = append(out, PostSubmitAutomationOutput{
+		out = append(out, PostSubmitWorkflowOutput{
 			RunID:      run.GetId(),
-			Automation: run.GetAutomationId(),
+			Workflow:   run.GetWorkflowId(),
 			Event:      ev,
-			Status:     run.GetStatus(),
+			Phase:      run.GetPhase(),
+			Conclusion: run.GetConclusion(),
+			Status:     workflowRunDisplayStatus(run),
 		})
 	}
 	return out
 }
 
-// FetchPostSubmitAutomations fetches post-submit ("push" / "changeset.submitted")
-// automation runs for changesetID, pausing briefly once if async outbox runs
+// FetchPostSubmitWorkflows fetches post-submit ("push" / "changeset.submitted")
+// workflow runs for changesetID, pausing briefly once if async outbox runs
 // have not appeared yet.
-func FetchPostSubmitAutomations(deps Deps, ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, changesetID string) []PostSubmitAutomationOutput {
+func FetchPostSubmitWorkflows(deps Deps, ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, changesetID string) []PostSubmitWorkflowOutput {
 	if conn == nil || strings.TrimSpace(changesetID) == "" {
 		return nil
 	}
-	client := corev1.NewAutomationServiceClient(conn)
-	filterPost := func(runs []*corev1.AutomationRun) []PostSubmitAutomationOutput {
-		var out []PostSubmitAutomationOutput
+	client := corev1.NewWorkflowServiceClient(conn)
+	filterPost := func(runs []*corev1.WorkflowRun) []PostSubmitWorkflowOutput {
+		var out []PostSubmitWorkflowOutput
 		for _, run := range runs {
 			if run == nil {
 				continue
@@ -93,11 +112,13 @@ func FetchPostSubmitAutomations(deps Deps, ctx context.Context, conn *grpc.Clien
 			if ev != "push" && ev != "changeset.submitted" {
 				continue
 			}
-			out = append(out, PostSubmitAutomationOutput{
+			out = append(out, PostSubmitWorkflowOutput{
 				RunID:      run.GetId(),
-				Automation: run.GetAutomationId(),
+				Workflow:   run.GetWorkflowId(),
 				Event:      ev,
-				Status:     run.GetStatus(),
+				Phase:      run.GetPhase(),
+				Conclusion: run.GetConclusion(),
+				Status:     workflowRunDisplayStatus(run),
 			})
 		}
 		return out
@@ -105,7 +126,7 @@ func FetchPostSubmitAutomations(deps Deps, ctx context.Context, conn *grpc.Clien
 
 	callCtx, cancel := context.WithTimeout(deps.authContext(ctx, cfg), 2*time.Second)
 	defer cancel()
-	resp, err := client.ListAutomationRuns(callCtx, &corev1.ListAutomationRunsRequest{
+	resp, err := client.ListRuns(callCtx, &corev1.ListRunsRequest{
 		ChangesetId: changesetID,
 		Limit:       20,
 	})
@@ -113,12 +134,9 @@ func FetchPostSubmitAutomations(deps Deps, ctx context.Context, conn *grpc.Clien
 		return nil
 	}
 	post := filterPost(resp.GetRuns())
-	// Push automations are enqueued asynchronously via the outbox right after
-	// publish. If this repo already ran automations on the changeset (e.g. CI),
-	// pause briefly once so freshly queued push deploys show up in the summary.
 	if len(post) == 0 && len(resp.GetRuns()) > 0 {
 		if SleepWithContext(callCtx, 300*time.Millisecond) == nil {
-			if retryResp, rerr := client.ListAutomationRuns(callCtx, &corev1.ListAutomationRunsRequest{
+			if retryResp, rerr := client.ListRuns(callCtx, &corev1.ListRunsRequest{
 				ChangesetId: changesetID,
 				Limit:       20,
 			}); rerr == nil {
@@ -129,45 +147,45 @@ func FetchPostSubmitAutomations(deps Deps, ctx context.Context, conn *grpc.Clien
 	return post
 }
 
-// WritePostSubmitAutomationsHint writes post-submit automation run summaries and hints.
-func WritePostSubmitAutomationsHint(app clibase.App, handle string, runs []PostSubmitAutomationOutput) {
+// WritePostSubmitWorkflowsHint writes post-submit workflow run summaries and hints.
+func WritePostSubmitWorkflowsHint(app clibase.App, handle string, runs []PostSubmitWorkflowOutput) {
 	if strings.TrimSpace(handle) == "" {
 		return
 	}
 	if len(runs) == 0 {
-		fmt.Fprintf(app.Stdout(), "hint: Run gs auto runs --changeset %s to check post-submit automations.\n", handle)
+		fmt.Fprintf(app.Stdout(), "hint: Run gs workflow runs --changeset %s to check post-submit workflows.\n", handle)
 		return
 	}
-	fmt.Fprintln(app.Stdout(), "triggered automations:")
+	fmt.Fprintln(app.Stdout(), "triggered workflows:")
 	for _, run := range runs {
-		fmt.Fprintf(app.Stdout(), "  %-24s %s (%s)\n", run.Automation, run.RunID, run.Status)
+		fmt.Fprintf(app.Stdout(), "  %-24s %s (%s)\n", run.Workflow, run.RunID, run.Status)
 	}
 	if len(runs) == 1 {
-		fmt.Fprintf(app.Stdout(), "hint: Run gs auto logs --changeset %s %s --follow (or gs auto runs --changeset %s) to watch.\n", handle, runs[0].Automation, handle)
+		fmt.Fprintf(app.Stdout(), "hint: Run gs workflow logs --changeset %s %s --follow (or gs workflow runs --changeset %s) to watch.\n", handle, runs[0].Workflow, handle)
 		return
 	}
-	fmt.Fprintf(app.Stdout(), "hint: Run gs auto logs --changeset %s <automation> --follow (or gs auto runs --changeset %s) to watch.\n", handle, handle)
+	fmt.Fprintf(app.Stdout(), "hint: Run gs workflow logs --changeset %s <workflow> --follow (or gs workflow runs --changeset %s) to watch.\n", handle, handle)
 }
 
-// WriteCreateAutomationsHint writes triggered CI/automation hints after changeset creation.
-func WriteCreateAutomationsHint(app clibase.App, deps Deps, ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, changesetID, handle string) {
+// WriteCreateWorkflowsHint writes triggered CI/workflow hints after changeset creation.
+func WriteCreateWorkflowsHint(app clibase.App, deps Deps, ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, changesetID, handle string) {
 	if strings.TrimSpace(handle) == "" {
 		return
 	}
-	runs := FetchChangesetAutomations(deps, ctx, conn, cfg, changesetID, "changeset.created", "changeset.updated", "changeset.mirrored")
+	runs := FetchChangesetWorkflows(deps, ctx, conn, cfg, changesetID, "changeset.created", "changeset.updated", "changeset.mirrored")
 	if len(runs) > 0 {
-		fmt.Fprintln(app.Stdout(), "triggered automations:")
+		fmt.Fprintln(app.Stdout(), "triggered workflows:")
 		for _, run := range runs {
-			fmt.Fprintf(app.Stdout(), "  %-24s %s (%s)\n", run.Automation, run.RunID, run.Status)
+			fmt.Fprintf(app.Stdout(), "  %-24s %s (%s)\n", run.Workflow, run.RunID, run.Status)
 		}
 		if len(runs) == 1 {
-			fmt.Fprintf(app.Stdout(), "hint: Run gs auto logs --changeset %s %s --follow (or gs auto runs --changeset %s) to watch.\n", handle, runs[0].Automation, handle)
+			fmt.Fprintf(app.Stdout(), "hint: Run gs workflow logs --changeset %s %s --follow (or gs workflow runs --changeset %s) to watch.\n", handle, runs[0].Workflow, handle)
 			return
 		}
-		fmt.Fprintf(app.Stdout(), "hint: Run gs auto logs --changeset %s <automation> --follow (or gs auto runs --changeset %s) to watch.\n", handle, handle)
+		fmt.Fprintf(app.Stdout(), "hint: Run gs workflow logs --changeset %s <workflow> --follow (or gs workflow runs --changeset %s) to watch.\n", handle, handle)
 		return
 	}
-	fmt.Fprintf(app.Stdout(), "hint: Run gs auto runs --changeset %s to watch automations and checks.\n", handle)
+	fmt.Fprintf(app.Stdout(), "hint: Run gs workflow runs --changeset %s to watch workflows and checks.\n", handle)
 }
 
 // WriteSubmitDependencies normalizes blocked reasons and renders res as JSON or text.

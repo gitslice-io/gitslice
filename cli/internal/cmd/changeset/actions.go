@@ -112,16 +112,32 @@ func printApproveFollowUpNote(app clibase.App, s clibase.Session, changesetID st
 	}
 }
 
-// RunChangesetCheck reports a check pass/fail result for requestedID.
-func RunChangesetCheck(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, requestedID, checkName, resultStatus string) error {
-	if _, ok := model.NormalizeCheckStatus(resultStatus); !ok {
-		return clibase.UserError("invalid_args", "check status must be pass or fail", "Pass --status pass or --status fail.")
+// RunChangesetCheck reports a check verdict for requestedID via CheckService.ReportCheck.
+func RunChangesetCheck(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, requestedID, checkKey, resultStatus string) error {
+	return RunChangesetCheckWithDetails(app, deps, ctx, opts, requestedID, "", checkKey, resultStatus, "", "")
+}
+
+// RunChangesetCheckWithDetails reports an external check attestation or admin
+// override for requestedID via CheckService.ReportCheck.
+func RunChangesetCheckWithDetails(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, requestedID, patchsetID, checkKey, resultStatus, summary, detailsURL string) error {
+	normalized := ""
+	if deps.CheckAdminOverride && strings.TrimSpace(resultStatus) == "" {
+		normalized = "passed"
+	} else {
+		var ok bool
+		normalized, ok = NormalizeReportCheckStatus(resultStatus)
+		if !ok {
+			return clibase.UserError("invalid_args", "check status must be passed, failed, skipped, or running", "Pass --status passed, --status failed, --status skipped, or --status running.")
+		}
 	}
 	return deps.withChangesetSession(app, ctx, requestedID, func(s clibase.Session, target Target) error {
-		res, err := s.Changeset().ReportCheckResult(s.Ctx(), &corev1.ReportCheckResultRequest{
+		res, err := s.Check().ReportCheck(s.Ctx(), &corev1.ReportExternalCheckRequest{
 			ChangesetId:    target.ChangesetID,
-			CheckName:      checkName,
-			Status:         resultStatus,
+			PatchsetId:     strings.TrimSpace(patchsetID),
+			CheckKey:       strings.TrimSpace(checkKey),
+			Status:         normalized,
+			Summary:        strings.TrimSpace(summary),
+			DetailsUrl:     strings.TrimSpace(detailsURL),
 			AdminOverride:  deps.CheckAdminOverride,
 			OverrideReason: deps.CheckOverrideReason,
 		})
@@ -129,12 +145,13 @@ func RunChangesetCheck(app clibase.App, deps Deps, ctx context.Context, opts cli
 			return err
 		}
 		if opts.JSONOutput() {
-			return app.WriteJSONOutput(opts, res)
+			return app.WriteJSONOutput(opts, verdictToOutput(res))
 		}
 		if opts.Quiet {
 			return nil
 		}
-		fmt.Fprintf(app.Stdout(), "reported check %s=%s for changeset %s\n", res.CheckName, res.Status, requestedID)
+		label := clibase.FirstNonEmpty(requestedID, model.ShortChangesetID(target.ChangesetID), target.ChangesetID)
+		fmt.Fprintf(app.Stdout(), "reported check %s=%s for changeset %s\n", res.GetCheckKey(), res.GetStatus(), label)
 		return nil
 	})
 }

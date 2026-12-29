@@ -42,8 +42,8 @@ func TestCreateSubmitLandsInOneStep(t *testing.T) {
 		t.Fatalf("create --submit --json = %s", out)
 	}
 
-	// A required check with no CI daemon to run it never reports.
-	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml", "version: 1\nautomations:\n  check:\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        run: \"true\"\n")
+	// A required check with no CI runner to run it never reports.
+	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml", "version: 2\nchecks:\n  check:\n    required: true\n    runs_on: pool\n    container:\n      image: alpine\n    run: \"true\"\n")
 	runCLI(t, home, workspace, "create", "--all", "--message", "add required check", "--submit")
 	runCLI(t, home, workspace, "sync")
 	writeWorkspaceFile(t, workspace, "acme/payment/daily.go", "package payment\nconst Daily = 2\n")
@@ -51,7 +51,7 @@ func TestCreateSubmitLandsInOneStep(t *testing.T) {
 	if !strings.HasPrefix(stdout, "created ") || !strings.Contains(stdout, "view: ") {
 		t.Fatalf("the changeset should still be created:\n%s", stdout)
 	}
-	if !strings.Contains(stdout, `required check "payment/check" has no result`) {
+	if !strings.Contains(stdout, `required check "payment/check"`) {
 		t.Fatalf("stdout should say what blocks it:\n%s", stdout)
 	}
 	if !strings.Contains(stderr, `waiting for required check "payment/check" to pass...`) ||

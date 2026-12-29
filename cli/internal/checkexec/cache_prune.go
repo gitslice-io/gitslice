@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 const (
@@ -58,7 +58,7 @@ func CheckCacheMaxBytes() (int64, error) {
 	if strings.EqualFold(raw, "off") || raw == "0" {
 		return 0, nil
 	}
-	return checks.ParseMemoryBytes(raw)
+	return workflowspec.ParseMemoryBytes(raw)
 }
 
 // CheckCacheUsedBytes returns the total regular-file bytes currently stored

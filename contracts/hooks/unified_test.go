@@ -6,7 +6,7 @@ import (
 )
 
 func TestUnifiedConfigParseAndDualReadResolver(t *testing.T) {
-	doc := []byte(`version: 1
+	doc := []byte(`version: 2
 hooks:
   - name: format-go
     events: [pre-create, pre-modify]
@@ -19,7 +19,7 @@ hooks:
 		t.Fatalf("ParseConfig(seq) = (%+v, %v, %v)", f, present, err)
 	}
 
-	if fNone, ok, err := ParseConfig("/acme/app", []byte("version: 1\nowners: []\n")); err != nil || ok || fNone != nil {
+	if fNone, ok, err := ParseConfig("/acme/app", []byte("version: 2\nowners: []\n")); err != nil || ok || fNone != nil {
 		t.Fatalf("ParseConfig(absent) = (%+v, %v, %v)", fNone, ok, err)
 	}
 

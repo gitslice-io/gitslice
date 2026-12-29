@@ -16,7 +16,7 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-var pendingCheckPattern = regexp.MustCompile(`required check "([^"]+)" has no result`)
+var pendingCheckPattern = regexp.MustCompile(`required check "([^"]+)" (?:has no result|has not completed yet|status is (?:pending|queued|running))`)
 
 type flexString string
 
@@ -392,47 +392,58 @@ func (b *Backend) getChangeset(ctx context.Context, raw json.RawMessage) (any, e
 			out["conflict_details"] = conflictDetails
 		}
 		if cc := b.checks(); cc != nil {
-			runs, err := cc.ListCheckRuns(b.ctx(ctx), &corev1.ListCheckRunsRequest{ChangesetId: cs.GetId(), PatchsetId: current.GetId()})
-			if err == nil {
-				dedup := b.deps.LatestCheckRuns
-				if dedup == nil {
-					dedup = LatestPatchsetCheckRuns
-				}
-				checks := []map[string]any{}
-				for _, run := range dedup(runs.GetRuns(), current.GetId()) {
-					check := map[string]any{"name": run.GetCheckName(), "status": run.GetStatus()}
-					if run.GetSummary() != "" {
-						check["summary"] = run.GetSummary()
-					}
-					checks = append(checks, check)
-				}
-				out["checks"] = checks
+			resp, err := cc.ListChecks(b.ctx(ctx), &corev1.ListChecksRequest{ChangesetId: cs.GetId(), PatchsetId: current.GetId()})
+			if err == nil && resp != nil {
+				verdicts := formatCheckVerdicts(resp.GetChecks())
+				out["check_verdicts"] = verdicts
+				out["checks"] = verdicts
 			}
 		}
 	}
 	return out, nil
 }
 
-// LatestPatchsetCheckRuns returns the most recent attempt for each check on the
-// given patchset (or across all patchsets if patchsetID is empty), sorted by check name.
-func LatestPatchsetCheckRuns(runs []*corev1.CheckRun, patchsetID string) []*corev1.CheckRun {
-	latest := map[string]*corev1.CheckRun{}
-	for _, run := range runs {
-		if run == nil {
-			continue
-		}
-		if patchsetID != "" && run.GetPatchsetId() != patchsetID {
-			continue
-		}
-		if prev := latest[run.GetCheckName()]; prev == nil || run.GetAttempt() > prev.GetAttempt() || (run.GetAttempt() == prev.GetAttempt() && run.GetCreatedAt() > prev.GetCreatedAt()) {
-			latest[run.GetCheckName()] = run
+func formatCheckVerdicts(verdicts []*corev1.CheckVerdict) []map[string]any {
+	sorted := make([]*corev1.CheckVerdict, 0, len(verdicts))
+	for _, v := range verdicts {
+		if v != nil {
+			sorted = append(sorted, v)
 		}
 	}
-	out := make([]*corev1.CheckRun, 0, len(latest))
-	for _, run := range latest {
-		out = append(out, run)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].GetCheckKey() < sorted[j].GetCheckKey() })
+	out := make([]map[string]any, 0, len(sorted))
+	for _, v := range sorted {
+		item := map[string]any{
+			"check_key": v.GetCheckKey(),
+			"name":      v.GetCheckKey(),
+			"status":    v.GetStatus(),
+			"required":  v.GetRequired(),
+		}
+		if v.GetApplicability() != "" {
+			item["applicability"] = v.GetApplicability()
+		}
+		if v.GetProducerWorkflowId() != "" {
+			item["producer_workflow_id"] = v.GetProducerWorkflowId()
+		}
+		if ev := v.GetActiveEvidence(); ev != nil {
+			if ev.GetSummary() != "" {
+				item["summary"] = ev.GetSummary()
+			}
+			if ev.GetEvidenceKind() != "" {
+				item["evidence_kind"] = ev.GetEvidenceKind()
+			}
+			if ev.GetRunId() != "" {
+				item["run_id"] = ev.GetRunId()
+			}
+		}
+		if ov := v.GetOverrideEvidence(); ov != nil {
+			item["overridden"] = true
+			if ov.GetOverrideReason() != "" {
+				item["override_reason"] = ov.GetOverrideReason()
+			}
+		}
+		out = append(out, item)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].GetCheckName() < out[j].GetCheckName() })
 	return out
 }
 

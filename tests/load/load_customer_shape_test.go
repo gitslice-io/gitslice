@@ -322,7 +322,7 @@ func TestLoadCustomerShapeHotLockfileLandings(t *testing.T) {
 	}
 	initialLock := lockSeed.String()
 
-	mergeYAML := `version: 1
+	mergeYAML := `version: 2
 merge:
   rules:
     - paths: ["pnpm-lock.yaml"]
@@ -588,12 +588,15 @@ merge:
 								return
 							}
 							expectedPS = curCS.CurrentPatchsetId
-							if _, err := clients.changeset.ReportCheckResult(clients.ctx, &corev1.ReportCheckResultRequest{
-								ChangesetId: cs.Id,
-								CheckName:   "payment/lockfile-verify",
-								Status:      "pass",
+							if _, err := clients.check.ReportCheck(clients.ctx, &corev1.ReportExternalCheckRequest{
+								ChangesetId:    cs.Id,
+								PatchsetId:     expectedPS,
+								CheckKey:       "payment/lockfile-verify",
+								Status:         "passed",
+								AdminOverride:  true,
+								OverrideReason: "load test lockfile verify",
 							}); err != nil {
-								errs <- fmt.Errorf("ReportCheckResult(op %d): %w", op, err)
+								errs <- fmt.Errorf("ReportCheck(op %d): %w", op, err)
 								return
 							}
 							lastVerifiedPS = expectedPS

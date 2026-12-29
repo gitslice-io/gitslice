@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 // setCgroupControllers points controller detection at a fixture file
@@ -97,7 +97,7 @@ func TestContainerRunArgsSkipsUnavailableControllers(t *testing.T) {
 	// Only the cpu controller is present: the cpu limit stays, the memory
 	// and pids limits are dropped.
 	setCgroupControllers(t, "cpu")
-	args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{Run: "true"}, containerRun{})
+	args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, workflowspec.ExecSpec{Run: "true"}, containerRun{})
 	if err != nil {
 		t.Fatalf("containerRunArgs() error = %v", err)
 	}
@@ -113,7 +113,7 @@ func TestContainerRunArgsSkipsUnavailableControllers(t *testing.T) {
 
 	// No controllers at all: no limit flag is passed.
 	setCgroupControllers(t, "")
-	args, err = containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{Run: "true"}, containerRun{})
+	args, err = containerRunArgs("/tmp/ws", "busybox", testContainerName, workflowspec.ExecSpec{Run: "true"}, containerRun{})
 	if err != nil {
 		t.Fatalf("containerRunArgs() error = %v", err)
 	}
@@ -126,7 +126,7 @@ func TestContainerRunArgsSkipsUnavailableControllers(t *testing.T) {
 
 func TestServiceRunArgsSkipsUnavailableControllers(t *testing.T) {
 	setCgroupControllers(t, "")
-	args, err := serviceRunArgs("gitslice-svc-test", "gitslice-net-test", checks.ServiceSpec{Name: "postgres", Image: "postgres:16"}, "")
+	args, err := serviceRunArgs("gitslice-svc-test", "gitslice-net-test", workflowspec.ExecServiceSpec{Name: "postgres", Image: "postgres:16"}, "")
 	if err != nil {
 		t.Fatalf("serviceRunArgs() error = %v", err)
 	}
@@ -169,7 +169,7 @@ func TestRootlessCgroupControllersUseProcessCgroup(t *testing.T) {
 		t.Fatal("expected memory and pids controllers available for rootless runtime")
 	}
 
-	args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{Run: "true"}, containerRun{rootless: true})
+	args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, workflowspec.ExecSpec{Run: "true"}, containerRun{rootless: true})
 	if err != nil {
 		t.Fatalf("containerRunArgs() error = %v", err)
 	}
@@ -180,7 +180,7 @@ func TestRootlessCgroupControllersUseProcessCgroup(t *testing.T) {
 		t.Fatalf("rootless containerRunArgs() = %#v, want --memory and --pids-limit kept", args)
 	}
 
-	svcArgs, err := serviceRunArgsForRuntime("gitslice-svc-test", "gitslice-net-test", checks.ServiceSpec{Name: "postgres", Image: "postgres:16"}, "", true)
+	svcArgs, err := serviceRunArgsForRuntime("gitslice-svc-test", "gitslice-net-test", workflowspec.ExecServiceSpec{Name: "postgres", Image: "postgres:16"}, "", true)
 	if err != nil {
 		t.Fatalf("serviceRunArgsForRuntime() error = %v", err)
 	}
@@ -204,7 +204,7 @@ func TestContainerRunArgsAddsHostGatewayForBridgeURL(t *testing.T) {
 	t.Setenv("GITSLICE_RUNNER_HOST_NETWORK", "")
 
 	// Networked container with host.docker.internal bridge URL gets host-gateway.
-	args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{
+	args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, workflowspec.ExecSpec{
 		Run:     "true",
 		Network: true,
 		Env:     map[string]string{"GITSLICE_BRIDGE_URL": "http://host.docker.internal:43210/b/abc"},
@@ -217,7 +217,7 @@ func TestContainerRunArgsAddsHostGatewayForBridgeURL(t *testing.T) {
 	}
 
 	// Offline container (--network=none) must NOT get host-gateway.
-	offlineArgs, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{
+	offlineArgs, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, workflowspec.ExecSpec{
 		Run:     "true",
 		Network: false,
 		Env:     map[string]string{"GITSLICE_BRIDGE_URL": "http://host.docker.internal:43210/b/abc"},
@@ -232,7 +232,7 @@ func TestContainerRunArgsAddsHostGatewayForBridgeURL(t *testing.T) {
 	// Legacy rootless Podman 3.x (PodmanCNI=true) must NOT receive Docker's
 	// "host-gateway" keyword (rejected by Podman < 4.1); instead it enables
 	// slirp4netns host-loopback access and maps host.containers.internal to 10.0.2.2.
-	podman3Args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{
+	podman3Args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, workflowspec.ExecSpec{
 		Run:     "true",
 		Network: true,
 		Env:     map[string]string{"GITSLICE_BRIDGE_URL": "http://host.containers.internal:43210/b/abc"},
@@ -253,7 +253,7 @@ func TestContainerRunArgsAddsHostGatewayForBridgeURL(t *testing.T) {
 
 	// Modern Podman (PodmanCNI=false) natively injects host.containers.internal
 	// and must not receive Docker's host-gateway or slirp4netns override.
-	podman4Args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{
+	podman4Args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, workflowspec.ExecSpec{
 		Run:     "true",
 		Network: true,
 		Env:     map[string]string{"GITSLICE_BRIDGE_URL": "http://host.containers.internal:43210/b/abc"},

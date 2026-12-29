@@ -50,7 +50,6 @@ func TestCmdGSBinaryDoesNotLinkServerStorageStack(t *testing.T) {
 		"gitslice.io/gitslice/cli/internal/cmd/agent":      false,
 		"gitslice.io/gitslice/cli/internal/cmd/alias":      false,
 		"gitslice.io/gitslice/cli/internal/cmd/auth":       false,
-		"gitslice.io/gitslice/cli/internal/cmd/auto":       false,
 		"gitslice.io/gitslice/cli/internal/cmd/blame":      false,
 		"gitslice.io/gitslice/cli/internal/cmd/browse":     false,
 		"gitslice.io/gitslice/cli/internal/cmd/cache":      false,
@@ -82,6 +81,7 @@ func TestCmdGSBinaryDoesNotLinkServerStorageStack(t *testing.T) {
 		"gitslice.io/gitslice/cli/internal/cmd/stack":      false,
 		"gitslice.io/gitslice/cli/internal/cmd/tag":        false,
 		"gitslice.io/gitslice/cli/internal/cmd/upgrade":    false,
+		"gitslice.io/gitslice/cli/internal/cmd/workflow":   false,
 		"gitslice.io/gitslice/cli/internal/cmd/workspace":  false,
 	}
 	for _, dep := range deps {

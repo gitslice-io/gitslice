@@ -1,17 +1,17 @@
 package service
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/internal/projector"
 	"gitslice.io/gitslice/server/storage"
 )
 
-func TestMultiAccountRunnerClaimAutoDiscoveryAndExposures(t *testing.T) {
+func TestMultiAccountRunnerDispatchAutoDiscoveryAndExposures(t *testing.T) {
 	mem, h := newMemoryHandlers()
 	alice := asUser(t, h, "user_alice", "alice")
 
@@ -20,111 +20,116 @@ func TestMultiAccountRunnerClaimAutoDiscoveryAndExposures(t *testing.T) {
 			t.Fatalf("CreateOrganization(%s): %v", org, err)
 		}
 		homeRef := &corev1.SliceRef{Account: org, Slice: "home"}
-		commitSliceFile(t, alice, h, mem, homeRef, "/"+org+"/.gitslice/config.yaml", `version: 1
-automations:
-  ci-job:
-    on: [manual]
-    action:
-      bash:
-        runs_on: [ci]
-        checkout: none
-        run: "echo ok"
+		commitSliceFile(t, alice, h, mem, homeRef, "/"+org+"/.gitslice/workflows/ci-job.yaml", `version: 2
+on: [manual]
+runs_on:
+  labels: [ci]
+bash:
+  container:
+    image: alpine
+  checkout: none
+  run: "echo ok"
 `)
+	}
+	projRunner := projector.NewRunner(projector.Config{
+		Repo:        mem.Repository,
+		Checkpoints: mem.Projectors,
+	})
+	projRunner.Register(h.Workflow.Engine.NewWorkflowProjector())
+	if _, err := projRunner.RunOnce(alice); err != nil {
+		t.Fatalf("project workflows: %v", err)
 	}
 
 	// Register one runner under orgalpha with server-managed label "ci".
-	daemon, err := mem.Agents.RegisterDaemon(alice, storage.AgentDaemonInput{
-		SubjectID: optionalSubject(alice), Account: "orgalpha", Name: "shared-t420", Runtime: automationDaemonRuntime, Version: "0.2.0",
+	runner, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{
+		SubjectID: optionalSubject(alice), Account: "orgalpha", Name: "shared-t420", Runtime: workflowRunnerRuntime, Version: "0.2.0",
 	})
 	if err != nil {
-		t.Fatalf("RegisterDaemon: %v", err)
+		t.Fatalf("RegisterRunner: %v", err)
 	}
-	if _, err := h.Runner.SetRunnerLabels(alice, &corev1.SetDaemonLabelsRequest{
-		DaemonId: daemon.Id, Labels: []string{"ci"},
+	if _, err := h.Runner.SetRunnerLabels(alice, &corev1.SetRunnerLabelsRequest{
+		RunnerId: runner.GetId(), Labels: []string{"ci"},
 	}); err != nil {
 		t.Fatalf("SetRunnerLabels: %v", err)
 	}
 
-	// Enrolling the runner in orgbeta's account CI pool auto-exposes it to orgbeta/home
-	// in a single step (no separate ExposeRunner call required).
-	if _, err := h.Slice.SetAccountCIDaemon(alice, &corev1.SetAccountCIDaemonRequest{
-		Account: "orgbeta", DaemonId: daemon.Id, Add: true,
+	// Enrolling the runner in orgbeta's account runner pool makes it visible and eligible for orgbeta.
+	if _, err := h.Runner.SetAccountRunnerPool(alice, &corev1.SetAccountRunnerPoolRequest{
+		Account: "orgbeta", RunnerId: runner.GetId(), Add: true,
 	}); err != nil {
-		t.Fatalf("SetAccountCIDaemon: %v", err)
+		t.Fatalf("SetAccountRunnerPool: %v", err)
 	}
 
 	// Verify ListRunners(ForAccount: "orgbeta") includes the cross-account runner.
-	listedBeta, err := h.Runner.ListRunners(alice, &corev1.ListDaemonsRequest{ForAccount: "orgbeta"})
+	listedBeta, err := h.Runner.ListRunners(alice, &corev1.ListRunnersRequest{ForAccount: "orgbeta"})
 	if err != nil {
 		t.Fatalf("ListRunners(orgbeta): %v", err)
 	}
 	foundBeta := false
-	for _, d := range listedBeta.GetDaemons() {
-		if d.GetId() == daemon.Id {
+	for _, r := range listedBeta.GetRunners() {
+		if r.GetId() == runner.GetId() {
 			foundBeta = true
 		}
 	}
 	if !foundBeta {
-		t.Fatalf("expected ListRunners(ForAccount=orgbeta) to include %s, got %+v", daemon.Id, listedBeta.GetDaemons())
+		t.Fatalf("expected ListRunners(ForAccount=orgbeta) to include %s, got %+v", runner.GetId(), listedBeta.GetRunners())
 	}
 
-	// Queue one job in orgalpha and one job in orgbeta.
-	runAlpha, err := h.Automation.RunAutomation(alice, &corev1.RunAutomationRequest{
-		Account: "orgalpha", AutomationId: "ci-job",
+	// Queue one workflow run in orgalpha and one in orgbeta.
+	trigAlpha, err := h.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account: "orgalpha", WorkflowId: "ci-job",
 	})
-	if err != nil {
-		t.Fatalf("RunAutomation(orgalpha): %v", err)
+	if err != nil || trigAlpha.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow(orgalpha): (%+v, %v)", trigAlpha, err)
 	}
-	runBeta, err := h.Automation.RunAutomation(alice, &corev1.RunAutomationRequest{
-		Account: "orgbeta", AutomationId: "ci-job",
+	trigBeta, err := h.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account: "orgbeta", WorkflowId: "ci-job",
 	})
-	if err != nil {
-		t.Fatalf("RunAutomation(orgbeta): %v", err)
+	if err != nil || trigBeta.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow(orgbeta): (%+v, %v)", trigBeta, err)
 	}
+	runAlphaID := trigAlpha.GetRun().GetId()
+	runBetaID := trigBeta.GetRun().GetId()
 
-	// Claim #1: explicit multi-account claim ("accounts": ["orgbeta", "orgalpha"])
-	// claims orgbeta's job first using the runner's server-managed "ci" label.
-	req1 := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"accounts":["orgbeta","orgalpha"],"daemon_id":"`+daemon.Id+`"}`)).WithContext(alice)
-	rec1 := httptest.NewRecorder()
-	h.AutomationRun.ServeRunnerHTTP(rec1, req1)
-	if rec1.Code != http.StatusOK {
-		t.Fatalf("multi-account claim status = %d body=%s, want 200", rec1.Code, rec1.Body.String())
-	}
-	var job1 RunnerJob
-	if err := json.Unmarshal(rec1.Body.Bytes(), &job1); err != nil {
-		t.Fatalf("decode job1: %v", err)
-	}
-	if job1.RunID != runBeta.Id || job1.Account != "orgbeta" {
-		t.Fatalf("job1 = (%s, %s), want (%s, orgbeta)", job1.RunID, job1.Account, runBeta.Id)
-	}
+	// Connect shared-t420 over RunnerService.Connect and verify push assignment claims
+	// BOTH orgalpha and orgbeta runs via pool + account auto-discovery!
+	connCtx, cancelConn := context.WithCancel(alice)
+	defer cancelConn()
+	// Ensure runner connects under orgalpha (matching registered runner via account).
+	conn := h.Runner.hub.RegisterDaemon(runner.GetId(), "inst-shared-t420", 4)
+	defer h.Runner.hub.UnregisterDaemon(conn)
+	h.Runner.dispatchQueuedForRunner(connCtx, runner.GetId(), conn)
 
-	// Claim #2: daemon_id auto-discovery (no "account" or "accounts" in body!)
-	// automatically discovers orgalpha and claims orgalpha's queued job.
-	req2 := httptest.NewRequest(http.MethodPost, "/automation-runner/claim", strings.NewReader(`{"daemon_id":"`+daemon.Id+`"}`)).WithContext(alice)
-	rec2 := httptest.NewRecorder()
-	h.AutomationRun.ServeRunnerHTTP(rec2, req2)
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("auto-discovery claim status = %d body=%s, want 200", rec2.Code, rec2.Body.String())
+	assignedIDs := map[string]string{}
+	deadline := time.After(2 * time.Second)
+	for len(assignedIDs) < 2 {
+		select {
+		case msg := <-conn.Send:
+			if ar := msg.GetAssignRuns(); ar != nil {
+				for _, r := range ar.GetRuns() {
+					assignedIDs[r.GetRunId()] = r.GetAccount()
+				}
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for both multi-account assignments; got %v", assignedIDs)
+		}
 	}
-	var job2 RunnerJob
-	if err := json.Unmarshal(rec2.Body.Bytes(), &job2); err != nil {
-		t.Fatalf("decode job2: %v", err)
+	if assignedIDs[runAlphaID] != "orgalpha" || assignedIDs[runBetaID] != "orgbeta" {
+		t.Fatalf("unexpected multi-account assignments: %v (want %s->orgalpha, %s->orgbeta)", assignedIDs, runAlphaID, runBetaID)
 	}
-	if job2.RunID != runAlpha.Id || job2.Account != "orgalpha" {
-		t.Fatalf("job2 = (%s, %s), want (%s, orgalpha)", job2.RunID, job2.Account, runAlpha.Id)
-	}
+	// Disconnect shared-t420 so the next queued run remains queued for StandbyPoll to observe.
+	h.Runner.hub.UnregisterDaemon(conn)
 
 	// Queue another job in orgbeta and verify StandbyPoll sees Pending=true even
-	// though the daemon's own registered account is alice/orgalpha!
-	runBeta2, err := h.Automation.RunAutomation(alice, &corev1.RunAutomationRequest{
-		Account: "orgbeta", AutomationId: "ci-job",
+	// though the standby runner's own registered account is alice!
+	trigBeta2, err := h.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account: "orgbeta", WorkflowId: "ci-job",
 	})
-	if err != nil {
-		t.Fatalf("RunAutomation(orgbeta #2): %v", err)
+	if err != nil || trigBeta2.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow(orgbeta #2): (%+v, %v)", trigBeta2, err)
 	}
-	// Register a standby daemon owned by alice (under account "alice"), expose it to orgbeta/home.
 	standbyResp, err := h.Runner.StandbyPoll(alice, &corev1.StandbyPollRequest{
-		Name: "standby-shared", Runtime: automationDaemonRuntime, Version: "0.2.0",
+		Name: "standby-shared", Runtime: workflowRunnerRuntime, Version: "0.2.0",
 	})
 	if err != nil {
 		t.Fatalf("initial StandbyPoll: %v", err)
@@ -132,20 +137,25 @@ automations:
 	if standbyResp.GetPending() {
 		t.Fatalf("unexposed standby runner should not see orgbeta pending yet")
 	}
-	if _, err := h.Runner.ExposeRunner(alice, &corev1.ExposeDaemonRequest{
-		DaemonId: standbyResp.GetDaemonId(),
+	if _, err := h.Runner.SetRunnerLabels(alice, &corev1.SetRunnerLabelsRequest{
+		RunnerId: standbyResp.GetRunnerId(), Labels: []string{"ci"},
+	}); err != nil {
+		t.Fatalf("SetRunnerLabels(standby-shared): %v", err)
+	}
+	if _, err := h.Runner.ExposeRunner(alice, &corev1.ExposeRunnerRequest{
+		RunnerId: standbyResp.GetRunnerId(),
 		Slice:    &corev1.SliceRef{Account: "orgbeta", Slice: "home"},
 	}); err != nil {
 		t.Fatalf("ExposeRunner(orgbeta/home): %v", err)
 	}
 	standbyResp2, err := h.Runner.StandbyPoll(alice, &corev1.StandbyPollRequest{
-		Name: "standby-shared", Runtime: automationDaemonRuntime, Version: "0.2.0",
+		Name: "standby-shared", Runtime: workflowRunnerRuntime, Version: "0.2.0",
 	})
 	if err != nil {
 		t.Fatalf("exposed StandbyPoll: %v", err)
 	}
-	if !standbyResp2.GetPending() {
-		t.Fatalf("expected StandbyPoll to report Pending=true for queued job %s in exposed account orgbeta", runBeta2.Id)
+	if !standbyResp2.GetPending() || standbyResp2.GetEligibleQueued() < 1 {
+		t.Fatalf("expected StandbyPoll to report Pending=true (eligible>=1) for queued run %s in exposed account orgbeta, got %+v", trigBeta2.GetRun().GetId(), standbyResp2)
 	}
 }
 
@@ -170,58 +180,58 @@ func TestAccountLevelExposureAllowsForeignRunnerInAccountPoolAndListRunnersForAc
 		t.Fatalf("RespondToInvitation: %v", err)
 	}
 
-	bobDaemon, err := mem.Agents.RegisterDaemon(bob, storage.AgentDaemonInput{
-		SubjectID: optionalSubject(bob), Account: "bobby", Name: "bob-box", Runtime: automationDaemonRuntime, Version: "0.2.0",
+	bobRunner, err := mem.Runners.RegisterRunner(bob, storage.RunnerInput{
+		SubjectID: optionalSubject(bob), Account: "bobby", Name: "bob-box", Runtime: workflowRunnerRuntime, Version: "0.2.0",
 	})
 	if err != nil {
-		t.Fatalf("RegisterDaemon(bob): %v", err)
+		t.Fatalf("RegisterRunner(bob): %v", err)
 	}
 
 	// Bob exposes bob-box to acmeorg/home (account-level exposure).
-	if _, err := h.Runner.ExposeRunner(bob, &corev1.ExposeDaemonRequest{
-		DaemonId: bobDaemon.Id, Slice: homeRef,
+	if _, err := h.Runner.ExposeRunner(bob, &corev1.ExposeRunnerRequest{
+		RunnerId: bobRunner.GetId(), Slice: homeRef,
 	}); err != nil {
 		t.Fatalf("ExposeRunner(acmeorg/home): %v", err)
 	}
 
 	// Plain ListRunners still hides bob-box from alice (preserves existing privacy invariant).
-	plain, err := h.Runner.ListRunners(alice, &corev1.ListDaemonsRequest{})
+	plain, err := h.Runner.ListRunners(alice, &corev1.ListRunnersRequest{})
 	if err != nil {
 		t.Fatalf("ListRunners plain: %v", err)
 	}
-	for _, d := range plain.GetDaemons() {
-		if d.GetId() == bobDaemon.Id {
-			t.Fatalf("plain ListRunners should not include foreign exposed daemon %s", bobDaemon.Id)
+	for _, r := range plain.GetRunners() {
+		if r.GetId() == bobRunner.GetId() {
+			t.Fatalf("plain ListRunners should not include foreign exposed runner %s", bobRunner.GetId())
 		}
 	}
 
 	// ListRunners with ForAccount="acmeorg" surfaces bob-box for org admin alice!
-	forAcct, err := h.Runner.ListRunners(alice, &corev1.ListDaemonsRequest{ForAccount: "acmeorg"})
+	forAcct, err := h.Runner.ListRunners(alice, &corev1.ListRunnersRequest{ForAccount: "acmeorg"})
 	if err != nil {
 		t.Fatalf("ListRunners(ForAccount=acmeorg): %v", err)
 	}
-	var seen *corev1.AgentDaemon
-	for _, d := range forAcct.GetDaemons() {
-		if d.GetId() == bobDaemon.Id {
-			seen = d
+	var seen *corev1.Runner
+	for _, r := range forAcct.GetRunners() {
+		if r.GetId() == bobRunner.GetId() {
+			seen = r
 		}
 	}
 	if seen == nil {
-		t.Fatalf("expected ListRunners(ForAccount=acmeorg) to include exposed runner %s", bobDaemon.Id)
+		t.Fatalf("expected ListRunners(ForAccount=acmeorg) to include exposed runner %s", bobRunner.GetId())
 	}
 	if seen.GetManageable() {
 		t.Fatalf("expected foreign exposed runner Manageable=false, got true")
 	}
 
-	// Alice can now enroll bob's exposed runner in acmeorg's account CI pool.
-	if _, err := h.Slice.SetAccountCIDaemon(alice, &corev1.SetAccountCIDaemonRequest{
-		Account: "acmeorg", DaemonId: bobDaemon.Id, Add: true,
+	// Alice can now enroll bob's exposed runner in acmeorg's account runner pool.
+	if _, err := h.Runner.SetAccountRunnerPool(alice, &corev1.SetAccountRunnerPoolRequest{
+		Account: "acmeorg", RunnerId: bobRunner.GetId(), Add: true,
 	}); err != nil {
-		t.Fatalf("SetAccountCIDaemon(foreign exposed): %v", err)
+		t.Fatalf("SetAccountRunnerPool(foreign exposed): %v", err)
 	}
 }
 
-func TestQueuedAutomationRunDiagnostics(t *testing.T) {
+func TestQueuedWorkflowRunDiagnostics(t *testing.T) {
 	mem, h := newMemoryHandlers()
 	alice := asUser(t, h, "user_alice", "alice")
 
@@ -229,90 +239,99 @@ func TestQueuedAutomationRunDiagnostics(t *testing.T) {
 		t.Fatalf("CreateOrganization: %v", err)
 	}
 	homeRef := &corev1.SliceRef{Account: "diagorg", Slice: "home"}
-	commitSliceFile(t, alice, h, mem, homeRef, "/diagorg/.gitslice/config.yaml", `version: 1
-automations:
-  gpu-job:
-    on: [manual]
-    action:
-      bash:
-        runs_on: [gpu]
-        checkout: none
-        run: "echo gpu"
+	commitSliceFile(t, alice, h, mem, homeRef, "/diagorg/.gitslice/workflows/gpu-job.yaml", `version: 2
+on: [manual]
+runs_on:
+  labels: [gpu]
+bash:
+  container:
+    image: alpine
+  checkout: none
+  run: "echo gpu"
 `)
-
-	run, err := h.Automation.RunAutomation(alice, &corev1.RunAutomationRequest{
-		Account: "diagorg", AutomationId: "gpu-job",
+	projRunner := projector.NewRunner(projector.Config{
+		Repo:        mem.Repository,
+		Checkpoints: mem.Projectors,
 	})
-	if err != nil {
-		t.Fatalf("RunAutomation: %v", err)
+	projRunner.Register(h.Workflow.Engine.NewWorkflowProjector())
+	if _, err := projRunner.RunOnce(alice); err != nil {
+		t.Fatalf("project workflows: %v", err)
 	}
 
+	trig, err := h.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account: "diagorg", WorkflowId: "gpu-job",
+	})
+	if err != nil || trig.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow: (%+v, %v)", trig, err)
+	}
+	runID := trig.GetRun().GetId()
+
 	// Case 1: No runners anywhere -> actionable start hint.
-	got1, err := h.Automation.GetAutomationRun(alice, &corev1.GetAutomationRunRequest{RunId: run.Id})
+	got1, err := h.Workflow.GetRun(alice, &corev1.GetRunRequest{RunId: runID})
 	if err != nil {
-		t.Fatalf("GetAutomationRun #1: %v", err)
+		t.Fatalf("GetRun #1: %v", err)
 	}
 	if !strings.Contains(got1.GetQueueReason(), "no online runner listening for account diagorg with runs_on [gpu]") {
 		t.Fatalf("queue_reason #1 = %q", got1.GetQueueReason())
 	}
 
 	// Case 2: Caller has an online runner on ANOTHER account -> mentions it and suggests set-runner / expose.
-	otherDaemon, err := mem.Agents.RegisterDaemon(alice, storage.AgentDaemonInput{
-		SubjectID: optionalSubject(alice), Account: "alice", Name: "my-t420", Runtime: automationDaemonRuntime, Version: "0.2.0",
+	otherRunner, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{
+		SubjectID: optionalSubject(alice), Account: "alice", Name: "my-t420", Runtime: workflowRunnerRuntime, Version: "0.2.0",
 	})
 	if err != nil {
-		t.Fatalf("RegisterDaemon(other): %v", err)
+		t.Fatalf("RegisterRunner(other): %v", err)
 	}
-	got2, err := h.Automation.GetAutomationRun(alice, &corev1.GetAutomationRunRequest{RunId: run.Id})
+	got2, err := h.Workflow.GetRun(alice, &corev1.GetRunRequest{RunId: runID})
 	if err != nil {
-		t.Fatalf("GetAutomationRun #2: %v", err)
+		t.Fatalf("GetRun #2: %v", err)
 	}
 	if !strings.Contains(got2.GetQueueReason(), "my-t420 (alice)") || !strings.Contains(got2.GetQueueReason(), "gs account set-runner diagorg") {
 		t.Fatalf("queue_reason #2 = %q", got2.GetQueueReason())
 	}
 
 	// Case 3: Online runner on diagorg without matching "gpu" label.
-	orgDaemon, err := mem.Agents.RegisterDaemon(alice, storage.AgentDaemonInput{
-		SubjectID: optionalSubject(alice), Account: "diagorg", Name: "cpu-box", Runtime: automationDaemonRuntime, Version: "0.2.0",
+	orgRunner, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{
+		SubjectID: optionalSubject(alice), Account: "diagorg", Name: "cpu-box", Runtime: workflowRunnerRuntime, Version: "0.2.0",
 	})
 	if err != nil {
-		t.Fatalf("RegisterDaemon(diagorg): %v", err)
+		t.Fatalf("RegisterRunner(diagorg): %v", err)
 	}
-	got3, err := h.Automation.GetAutomationRun(alice, &corev1.GetAutomationRunRequest{RunId: run.Id})
+	got3, err := h.Workflow.GetRun(alice, &corev1.GetRunRequest{RunId: runID})
 	if err != nil {
-		t.Fatalf("GetAutomationRun #3: %v", err)
+		t.Fatalf("GetRun #3: %v", err)
 	}
 	if !strings.Contains(got3.GetQueueReason(), "online without matching label: cpu-box") {
 		t.Fatalf("queue_reason #3 = %q", got3.GetQueueReason())
 	}
 
 	// Case 4: Matching runner exists on diagorg and is offline.
-	if _, err := h.Runner.SetRunnerLabels(alice, &corev1.SetDaemonLabelsRequest{
-		DaemonId: orgDaemon.Id, Labels: []string{"gpu"},
+	if _, err := h.Runner.SetRunnerLabels(alice, &corev1.SetRunnerLabelsRequest{
+		RunnerId: orgRunner.GetId(), Labels: []string{"gpu"},
 	}); err != nil {
 		t.Fatalf("SetRunnerLabels: %v", err)
 	}
-	if err := mem.Agents.SetDaemonStatus(alice, orgDaemon.Id, "offline"); err != nil {
-		t.Fatalf("SetDaemonStatus(offline): %v", err)
+	if err := mem.Runners.SetRunnerStatus(alice, orgRunner.GetId(), "offline"); err != nil {
+		t.Fatalf("SetRunnerStatus(offline): %v", err)
 	}
-	got4, err := h.Automation.GetAutomationRun(alice, &corev1.GetAutomationRunRequest{RunId: run.Id})
+	got4, err := h.Workflow.GetRun(alice, &corev1.GetRunRequest{RunId: runID})
 	if err != nil {
-		t.Fatalf("GetAutomationRun #4: %v", err)
+		t.Fatalf("GetRun #4: %v", err)
 	}
 	if !strings.Contains(got4.GetQueueReason(), "matching runner(s) offline: cpu-box") {
 		t.Fatalf("queue_reason #4 = %q", got4.GetQueueReason())
 	}
 
-	// Case 5: Matching runner is online -> waiting for available runner (and ListAutomationRuns includes it too).
-	if err := mem.Agents.SetDaemonStatus(alice, orgDaemon.Id, "online"); err != nil {
-		t.Fatalf("SetDaemonStatus(online): %v", err)
+	// Case 5: Matching runner is online -> waiting for available runner (and ListRuns includes it too).
+	if err := mem.Runners.SetRunnerStatus(alice, orgRunner.GetId(), "online"); err != nil {
+		t.Fatalf("SetRunnerStatus(online): %v", err)
 	}
-	listResp, err := h.Automation.ListAutomationRuns(alice, &corev1.ListAutomationRunsRequest{Account: "diagorg"})
+	listResp, err := h.Workflow.ListRuns(alice, &corev1.ListRunsRequest{Account: "diagorg"})
 	if err != nil || len(listResp.GetRuns()) != 1 {
-		t.Fatalf("ListAutomationRuns = %+v, %v", listResp, err)
+		t.Fatalf("ListRuns = %+v, %v", listResp, err)
 	}
 	if !strings.Contains(listResp.GetRuns()[0].GetQueueReason(), "waiting for an available matching runner (cpu-box online)") {
 		t.Fatalf("queue_reason #5 = %q", listResp.GetRuns()[0].GetQueueReason())
 	}
-	_ = otherDaemon
+	_ = otherRunner
 }

@@ -14,13 +14,13 @@ func (d *Daemon) HandleServerMessage(ctx context.Context, cancel context.CancelF
 		if err := d.sendDaemonMessage(ctx, HeartbeatDaemonMessage()); err != nil {
 			cancel()
 		}
-	case *corev1.ServerMessage_RunChecks:
+	case *corev1.ServerMessage_AssignRuns:
 		if d.EventsOnly {
-			d.emitSetupFailureForRunChecks(payload.RunChecks, fmt.Errorf("runner is running in --events-only mode and does not execute CI checks"))
+			d.emitSetupFailureForAssignRuns(payload.AssignRuns, fmt.Errorf("runner is running in --events-only mode and does not execute workflow runs"))
 			return
 		}
-		fmt.Fprintf(d.Host.stderr(), "runner received RunChecks: checks=%d run_ids=%v\n", len(payload.RunChecks.GetChecks()), RunCheckIDs(payload.RunChecks))
-		if d.Once && len(payload.RunChecks.GetChecks()) > 0 {
+		fmt.Fprintf(d.Host.stderr(), "runner received AssignRuns: runs=%d run_ids=%v\n", len(payload.AssignRuns.GetRuns()), AssignRunIDs(payload.AssignRuns))
+		if d.Once && len(payload.AssignRuns.GetRuns()) > 0 {
 			d.onceClaimed.Store(true)
 		}
 		d.beginWork()
@@ -31,27 +31,17 @@ func (d *Daemon) HandleServerMessage(ctx context.Context, cancel context.CancelF
 					d.scheduleOnceAckFallback()
 				}
 			}()
-			d.HandleRunChecks(payload.RunChecks)
+			d.HandleAssignRuns(payload.AssignRuns)
 		}()
-	case *corev1.ServerMessage_CancelCheck:
+	case *corev1.ServerMessage_CancelRun:
 		d.markActivity()
-		d.HandleCancelCheckRun(payload.CancelCheck)
-	case *corev1.ServerMessage_CheckAck:
+		d.HandleCancelAssignedRun(payload.CancelRun)
+	case *corev1.ServerMessage_RunAck:
 		d.markActivity()
-		d.HandleCheckRunAck(payload.CheckAck)
+		d.HandleWorkflowRunAck(payload.RunAck)
 	case *corev1.ServerMessage_EventNotice:
 		d.markActivity()
 		d.HandleEventNotice(payload.EventNotice)
-	case *corev1.ServerMessage_RunnerJobReady:
-		d.markActivity()
-		if d.OnRunnerJobReady != nil && payload.RunnerJobReady != nil {
-			go d.OnRunnerJobReady(payload.RunnerJobReady)
-		}
-	case *corev1.ServerMessage_CancelAutomationRun:
-		d.markActivity()
-		if d.OnCancelAutomationRun != nil && payload.CancelAutomationRun != nil {
-			go d.OnCancelAutomationRun(payload.CancelAutomationRun)
-		}
 	case *corev1.ServerMessage_CliUpdateAvailable:
 		if payload.CliUpdateAvailable != nil {
 			d.notifyCLIUpdate(payload.CliUpdateAvailable.GetLatestVersion())
@@ -73,7 +63,7 @@ func (d *Daemon) resendPendingAll() {
 	}
 }
 
-func (d *Daemon) sendDaemonMessage(ctx context.Context, msg *corev1.DaemonMessage) error {
+func (d *Daemon) sendDaemonMessage(ctx context.Context, msg *corev1.RunnerMessage) error {
 	d.mu.Lock()
 	sendQueue := d.SendQueue
 	d.mu.Unlock()
@@ -83,7 +73,7 @@ func (d *Daemon) sendDaemonMessage(ctx context.Context, msg *corev1.DaemonMessag
 	return sendQueue.Send(ctx, msg)
 }
 
-func (d *Daemon) registerDaemonMessage(name, runtimeName, instanceID string, concurrency int) *corev1.DaemonMessage {
+func (d *Daemon) registerDaemonMessage(name, runtimeName, instanceID string, concurrency int) *corev1.RunnerMessage {
 	msg := RegisterDaemonMessageWithLabels(name, runtimeName, d.Host.Version, instanceID, concurrency, !checkexec.RequireContainerChecks(), d.Labels)
 	if reg := msg.GetRegister(); reg != nil && reg.GetMetadata() != nil {
 		if len(d.AgentHarnesses) > 0 {

@@ -6,94 +6,157 @@ import "proto/core/v1/common.proto";
 
 option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 
-// CheckService queries and reports CI check runs, artifacts, and logs attached
-// to changeset patchsets.
+// CheckService manages check verdicts, immutable evidence, local CI attestation
+// approvals, and patchset CI/secrets trust authorization
+// (docs/design/34_workflows_and_checks.md).
+// Checks never own execution lifecycle: all server/runner execution lives on
+// WorkflowService / WorkflowRun.
 service CheckService {
-  rpc ListCheckRuns(ListCheckRunsRequest) returns (ListCheckRunsResponse);
-  rpc GetCheckRun(GetCheckRunRequest) returns (CheckRun);
-  rpc RerunCheck(RerunCheckRequest) returns (CheckRun);
-  rpc StreamCheckRun(StreamCheckRunRequest) returns (stream CheckRunLog);
+  // ListChecks returns the snapshotted CheckRequirementSet and current
+  // CheckVerdicts for a changeset patchset or ValidationSubject.
+  rpc ListChecks(ListChecksRequest) returns (ListChecksResponse);
+  // GetCheckEvidenceLog returns log text attached to a CheckEvidence row
+  // (for example a local `gs ci` user_attestation or external attestation that
+  // has no WorkflowRun).
+  rpc GetCheckEvidenceLog(GetCheckEvidenceLogRequest) returns (GetCheckEvidenceLogResponse);
+  // ReportCheck records external_attestation evidence (for external CI systems
+  // on external-owned checks) or administrative_override evidence (account
+  // owners/admins only, preserving failed underlying evidence).
+  rpc ReportCheck(ReportExternalCheckRequest) returns (CheckVerdict);
+  // ApproveLocalAttestation accepts a user_attestation check evidence row when
+  // folder policy requires explicit reviewer/admin acceptance (local_ci: review).
+  rpc ApproveLocalAttestation(ApproveLocalAttestationRequest) returns (CheckVerdict);
+  // AllowPatchsetSecrets authorizes folder/account secrets for CI workflows on
+  // a patchset and re-triggers waiting/secretless workflows.
   rpc AllowPatchsetSecrets(AllowPatchsetSecretsRequest) returns (AllowPatchsetSecretsResponse);
+  // ApprovePatchsetCI authorizes secretless CI workflows for an external
+  // contributor's patchset on a public slice.
   rpc ApprovePatchsetCI(ApprovePatchsetCIRequest) returns (ApprovePatchsetCIResponse);
 }
 
-message CheckRun {
-  string id = 1;
-  string changeset_id = 2;
-  string patchset_id = 3;
-  string check_name = 4;
-  string daemon_id = 5;
-  string provenance = 6;
-  int32 attempt = 7;
-  string status = 8;
-  int32 exit_code = 9;
-  string summary = 10;
-  string started_at = 11;
-  string finished_at = 12;
-  int64 duration_ms = 13;
-  string created_at = 14;
-  // daemon_name is the name daemon_id is shown by; "" when there is none.
-  string daemon_name = 15;
-  // daemon_online says whether daemon_id is connected now, and
-  // daemon_last_seen_at when it last was, so a queued run can say what it
-  // waits for.
-  bool daemon_online = 16;
-  string daemon_last_seen_at = 17;
-  // Set when an automation reports the check (design/34 & design/37): the run
-  // that reports it, a link to more detail, and findings on lines of files.
-  // provenance is then "trigger" (legacy) or "automation".
-  string automation_run_id = 18;
-  string details_url = 19;
-  repeated CheckAnnotation annotations = 20;
-  RunMetrics metrics = 21;
-  // True when linked to an unlanded preview automation run (never authoritative).
-  bool is_preview = 22;
-}
-
-// CheckAnnotation points a check's finding at lines of a file.
 message CheckAnnotation {
-  // Canonical path, such as /acme/web/src/app.ts.
   string path = 1;
   int32 start_line = 2;
   int32 end_line = 3;
-  // notice, warning or failure.
+  // "notice", "warning", or "failure".
   string level = 4;
   string message = 5;
 }
 
-message CheckRunLog {
-  string run_id = 1;
-  int64 seq = 2;
-  string stream = 3;
-  string chunk = 4;
-  string created_at = 5;
+message CheckEvidence {
+  string id = 1;
+  string subject_id = 2;
+  string requirement_set_id = 3;
+  string check_key = 4;
+  // "platform_execution", "runner_execution", "user_attestation",
+  // "external_attestation", or "administrative_override".
+  string evidence_kind = 5;
+  // Immutable reported status: "running", "passed", "failed", "skipped".
+  string reported_status = 6;
+  string conclusion = 7;
+  string reason = 8;
+  string invocation_id = 9;
+  string run_id = 10;
+  int32 execution_epoch = 11;
+  string summary = 12;
+  string details_url = 13;
+  repeated CheckAnnotation annotations = 14;
+  bool has_log = 15;
+  string local_proof_json = 16;
+  string evidence_fingerprint = 17;
+  string reused_from_subject_id = 18;
+  string actor_subject_id = 19;
+  string override_reason = 20;
+  string created_at = 21;
 }
 
-message ListCheckRunsRequest {
+message CheckVerdict {
+  string check_key = 1;
+  string requirement_set_id = 2;
+  string subject_id = 3;
+  string changeset_id = 4;
+  string patchset_id = 5;
+  // "pending", "running", "passed", "failed", "skipped", "not_applicable", or "overridden".
+  string status = 6;
+  bool required = 7;
+  // "trusted", "review", or "disabled".
+  string local_ci = 8;
+  // "applicable" or "not_applicable".
+  string applicability = 9;
+  string applicability_reason = 10;
+  string producer_workflow_id = 11;
+  // "workflow", "steps.<id>", "explicit", or "external".
+  string producer_mode = 12;
+  int64 verdict_generation = 13;
+  CheckEvidence active_evidence = 14;
+  CheckEvidence override_evidence = 15;
+  int32 evidence_history_count = 16;
+  string updated_at = 17;
+  bool can_override = 18;
+  bool can_approve_attestation = 19;
+}
+
+message ListChecksRequest {
+  string changeset_id = 1;
+  // Optional; defaults to the changeset's current patchset.
+  string patchset_id = 2;
+  // Optional direct ValidationSubject ID (supports speculative_batch / merge_candidate).
+  string subject_id = 3;
+}
+
+message ListChecksResponse {
+  string subject_id = 1;
+  string subject_kind = 2;
+  string requirement_set_id = 3;
+  string policy_commit_id = 4;
+  int64 evaluation_generation = 5;
+  // "ok" or "config_error".
+  string evaluation_status = 6;
+  string error_message = 7;
+  repeated CheckVerdict checks = 8;
+  bool can_approve_ci = 9;
+  bool can_allow_secrets = 10;
+  bool can_override = 11;
+}
+
+message GetCheckEvidenceLogRequest {
+  string evidence_id = 1;
+  int64 offset = 2;
+  int32 limit_bytes = 3;
+}
+
+message GetCheckEvidenceLogResponse {
+  string evidence_id = 1;
+  string content = 2;
+  int64 total_bytes = 3;
+  bool truncated = 4;
+}
+
+message ReportExternalCheckRequest {
   string changeset_id = 1;
   string patchset_id = 2;
+  string check_key = 3;
+  // "running", "passed", "failed", or "skipped".
+  string status = 4;
+  string summary = 5;
+  string details_url = 6;
+  repeated CheckAnnotation annotations = 7;
+  string log = 8;
+  // When true, account admin records an administrative_override evidence row
+  // preserving underlying failed evidence rather than overwriting it.
+  bool admin_override = 9;
+  string override_reason = 10;
 }
 
-message ListCheckRunsResponse {
-  repeated CheckRun runs = 1;
-}
-
-message GetCheckRunRequest {
-  string run_id = 1;
-}
-
-message RerunCheckRequest {
-  string run_id = 1;
-}
-
-message StreamCheckRunRequest {
-  string run_id = 1;
-  int64 after_seq = 2;
+message ApproveLocalAttestationRequest {
+  string changeset_id = 1;
+  string patchset_id = 2;
+  string check_key = 3;
+  string evidence_id = 4;
 }
 
 message AllowPatchsetSecretsRequest {
   string changeset_id = 1;
-  // Optional; defaults to the changeset's current patchset.
   string patchset_id = 2;
 }
 
@@ -102,15 +165,12 @@ message AllowPatchsetSecretsResponse {
   string patchset_id = 2;
   string allowed_by_subject_id = 3;
   string allowed_at = 4;
-  repeated CheckRun rerun_checks = 5;
+  repeated string retriggered_run_ids = 5;
   ActorAttribution attribution = 6;
 }
 
-// ApprovePatchsetCIRequest authorizes secretless CI checks, folder automations,
-// and draft branch mirroring for one external public-slice patchset.
 message ApprovePatchsetCIRequest {
   string changeset_id = 1;
-  // Optional; defaults to the changeset's current patchset.
   string patchset_id = 2;
 }
 
@@ -119,7 +179,7 @@ message ApprovePatchsetCIResponse {
   string patchset_id = 2;
   string allowed_by_subject_id = 3;
   string allowed_at = 4;
-  repeated CheckRun queued_checks = 5;
+  repeated string queued_run_ids = 5;
   ActorAttribution attribution = 6;
   bool created = 7;
 }

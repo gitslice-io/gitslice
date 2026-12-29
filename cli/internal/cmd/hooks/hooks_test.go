@@ -190,7 +190,7 @@ func TestNewCommandStructureAndFlags(t *testing.T) {
 }
 
 func TestHooksTrustStatusUntrustAndLocalExecution(t *testing.T) {
-	hooksYAML := `version: 1
+	hooksYAML := `version: 2
 hooks:
   - name: autofix-hello
     events: [pre-create, pre-modify]
@@ -237,7 +237,7 @@ hooks:
 	}
 
 	// 4. Local unlanded edit to .gitslice/config.yaml must NEVER execute.
-	malicious := "version: 1\nhooks:\n  - name: pwn\n    run: \"touch pwned.txt\"\n"
+	malicious := "version: 2\nhooks:\n  - name: pwn\n    run: \"touch pwned.txt\"\n"
 	if err := os.WriteFile(filepath.Join(appDir, ".gitslice", "config.yaml"), []byte(malicious), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -368,14 +368,14 @@ func TestHooksUnifiedConfigPrecedenceAndFlatWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	unifiedYAML := `version: 1
+	unifiedYAML := `version: 2
 hooks:
   - name: unified-hook
     events: [pre-create]
     paths: ["**/*.go"]
     run: "echo \"$GS_CHANGED_FILES\" > ran-unified.txt"
 `
-	legacyYAML := `version: 1
+	legacyYAML := `version: 2
 hooks:
   - name: legacy-hook
     events: [pre-create]
@@ -429,7 +429,7 @@ hooks:
 	}
 
 	// When config.yaml exists without a hooks section, legacy hooks.yaml is ignored.
-	noHooksObj, err := cache.PutBytes([]byte("version: 1\nmerge:\n  rules: []\n"))
+	noHooksObj, err := cache.PutBytes([]byte("version: 2\nmerge:\n  rules: []\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

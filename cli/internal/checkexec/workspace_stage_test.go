@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 func TestWorkspaceStageTmpfsSelection(t *testing.T) {
@@ -48,7 +48,7 @@ func TestWorkspaceStageTmpfsSelection(t *testing.T) {
 }
 
 func TestContainerRunArgsStagedWorkspace(t *testing.T) {
-	spec := checks.CheckSpec{
+	spec := workflowspec.ExecSpec{
 		Name:       "web/build",
 		WorkingDir: "gitslice/web",
 		Run:        `[ -e node_modules ] || ln -s /deps/node_modules node_modules; npm run build`,
@@ -95,7 +95,7 @@ func TestRunContainerStagedWorkspacePreservesHostAndDotfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := Run(context.Background(), root, checks.CheckSpec{
+	res, err := Run(context.Background(), root, workflowspec.ExecSpec{
 		Image:      image,
 		WorkingDir: "sub/app",
 		Run:        `test "$(cat /workspace/.hidden)" = dot-ok && test -L link.sh && ./run.sh && touch build-artifact`,
@@ -179,7 +179,7 @@ func TestRunContainerStagedWorkspaceTooLarge(t *testing.T) {
 
 	root := t.TempDir()
 	writeTestFile(t, root, "big", strings.Repeat("x", 2<<20))
-	res, err := Run(context.Background(), root, checks.CheckSpec{Image: image, Run: `echo check-ran`})
+	res, err := Run(context.Background(), root, workflowspec.ExecSpec{Image: image, Run: `echo check-ran`})
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}

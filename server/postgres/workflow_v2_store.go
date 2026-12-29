@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/core/objectstore"
 	"gitslice.io/gitslice/server/internal/sqldb"
 	"gitslice.io/gitslice/server/storage"
 )
@@ -17,6 +18,7 @@ import (
 type WorkflowV2Store struct {
 	db      *sql.DB
 	dialect sqldb.Dialect
+	objects objectstore.Store
 }
 
 // NewWorkflowV2Store constructs a WorkflowV2Store backed by db and dialect.
@@ -29,6 +31,9 @@ func NewWorkflowV2Store(db *sql.DB, dialect sqldb.Dialect) *WorkflowV2Store {
 
 // WorkflowsV2 returns a portable WorkflowV2Store bound to this DB and dialect.
 func (d *DB) WorkflowsV2() *WorkflowV2Store {
+	if d != nil && d.workflows != nil {
+		return d.workflows
+	}
 	return NewWorkflowV2Store(d.db, d.dialect)
 }
 
@@ -228,7 +233,7 @@ func (s *WorkflowV2Store) RevokeSliceBinding(ctx context.Context, accountID, wor
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx,
-			`update workflow_runs set phase = 'completed', conclusion = 'canceled', reason = 'grant_revoked', finished_at = now(), updated_at = now() where id = $1 and phase in ('queued', 'running', 'waiting')`,
+			`update workflow_runs set phase = 'completed', waiting_reason = 'none', conclusion = 'canceled', reason = 'grant_revoked', callback_token_hash = null, finished_at = now(), updated_at = now() where id = $1 and phase in ('queued', 'running', 'waiting')`,
 			rid,
 		); err != nil {
 			return nil, err
@@ -253,48 +258,85 @@ func (s *WorkflowV2Store) IngestDeduplicatedEvent(ctx context.Context, ev storag
 	if ev.TrustLevel == "" {
 		ev.TrustLevel = "trusted"
 	}
+	for attempt := 0; attempt < 8; attempt++ {
+		effID, dedup, err := s.ingestDeduplicatedEventOnce(ctx, ev, workflowID, sourceKind, dedupeKey, dedupeTTL)
+		if err != nil && s.dialect.ClassifyError(err) == sqldb.ErrKindRetryable {
+			time.Sleep(time.Duration(attempt+1) * 5 * time.Millisecond)
+			continue
+		}
+		return effID, dedup, err
+	}
+	return s.ingestDeduplicatedEventOnce(ctx, ev, workflowID, sourceKind, dedupeKey, dedupeTTL)
+}
+
+func (s *WorkflowV2Store) ingestDeduplicatedEventOnce(ctx context.Context, ev storage.WorkflowEventRecord, workflowID, sourceKind, dedupeKey string, dedupeTTL time.Duration) (string, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Purge expired dedupe entry for this exact key if present.
+	now := time.Now().UTC()
+	// Check existing dedupe entry BEFORE any DELETE to avoid InnoDB gap-lock deadlocks on empty keys.
 	if dedupeKey != "" {
-		if _, err := tx.ExecContext(ctx,
-			`delete from workflow_event_dedupes
-			 where account_id = $1 and workflow_id = $2 and source_kind = $3 and dedupe_key = $4 and expires_at <= now()`,
+		var existingEventID string
+		var existingExp time.Time
+		err := tx.QueryRowContext(ctx,
+			`select event_id, expires_at from workflow_event_dedupes
+			 where account_id = $1 and workflow_id = $2 and source_kind = $3 and dedupe_key = $4`,
 			ev.AccountID, workflowID, sourceKind, dedupeKey,
+		).Scan(&existingEventID, &existingExp)
+		if err == nil {
+			if existingExp.After(now) {
+				_ = tx.Commit()
+				return existingEventID, true, nil
+			}
+			if _, derr := tx.ExecContext(ctx,
+				`delete from workflow_event_dedupes
+				 where account_id = $1 and workflow_id = $2 and source_kind = $3 and dedupe_key = $4 and expires_at <= $5`,
+				ev.AccountID, workflowID, sourceKind, dedupeKey, now,
+			); derr != nil {
+				return "", false, derr
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return "", false, err
+		}
+	}
+
+	var existingEventRow string
+	evLookupErr := tx.QueryRowContext(ctx, `select id from workflow_events where id = $1`, ev.ID).Scan(&existingEventRow)
+	if errors.Is(evLookupErr, sql.ErrNoRows) {
+		if _, err := tx.ExecContext(ctx,
+			`insert into workflow_events(id, account_id, kind, root_event_id, causal_depth, trust_level, changeset_id, patchset_id, commit_id, slice_id, issue_id, payload_json)
+			 values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			ev.ID, ev.AccountID, ev.Kind, ev.RootEventID, ev.CausalDepth, ev.TrustLevel,
+			nullStr(ev.ChangesetID), nullStr(ev.PatchsetID), nullStr(ev.CommitID),
+			nullStr(ev.SliceID), nullStr(ev.IssueID), ev.PayloadJSON,
 		); err != nil {
 			return "", false, err
 		}
-		var existingEventID string
-		err := tx.QueryRowContext(ctx,
-			`select event_id from workflow_event_dedupes
-			 where account_id = $1 and workflow_id = $2 and source_kind = $3 and dedupe_key = $4`,
-			ev.AccountID, workflowID, sourceKind, dedupeKey,
-		).Scan(&existingEventID)
-		if err == nil {
-			_ = tx.Commit()
-			return existingEventID, true, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+	} else if evLookupErr == nil {
+		// Domain events recorded via EventStore.AppendEvent share the unified workflow_events
+		// table; enrich the existing row in place rather than failing on workflow_events_pkey.
+		if _, err := tx.ExecContext(ctx,
+			`update workflow_events
+			 set account_id = $1, root_event_id = $2, causal_depth = $3, trust_level = $4,
+			     changeset_id = coalesce(changeset_id, $5), patchset_id = coalesce(patchset_id, $6),
+			     commit_id = coalesce(commit_id, $7), slice_id = coalesce(slice_id, $8),
+			     issue_id = coalesce(issue_id, $9), payload_json = $10
+			 where id = $11`,
+			ev.AccountID, ev.RootEventID, ev.CausalDepth, ev.TrustLevel,
+			nullStr(ev.ChangesetID), nullStr(ev.PatchsetID), nullStr(ev.CommitID),
+			nullStr(ev.SliceID), nullStr(ev.IssueID), ev.PayloadJSON, ev.ID,
+		); err != nil {
 			return "", false, err
 		}
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`insert into workflow_events(id, account_id, kind, root_event_id, causal_depth, trust_level, changeset_id, patchset_id, commit_id, slice_id, issue_id, payload_json)
-		 values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-		ev.ID, ev.AccountID, ev.Kind, ev.RootEventID, ev.CausalDepth, ev.TrustLevel,
-		nullStr(ev.ChangesetID), nullStr(ev.PatchsetID), nullStr(ev.CommitID),
-		nullStr(ev.SliceID), nullStr(ev.IssueID), ev.PayloadJSON,
-	); err != nil {
-		return "", false, err
+	} else {
+		return "", false, evLookupErr
 	}
 
 	if dedupeKey != "" {
-		exp := time.Now().UTC().Add(dedupeTTL)
+		exp := now.Add(dedupeTTL)
 		if _, err := tx.ExecContext(ctx,
 			`insert into workflow_event_dedupes(account_id, workflow_id, source_kind, dedupe_key, event_id, expires_at)
 			 values ($1, $2, $3, $4, $5, $6)`,
@@ -338,16 +380,24 @@ func (s *WorkflowV2Store) CreateOrGetInvocation(ctx context.Context, inv storage
 	if inv.Status == "" {
 		inv.Status = "active"
 	}
-	_, err := s.db.ExecContext(ctx,
-		`insert into workflow_invocations(id, account_id, workflow_id, event_id, invocation_key, revision_digest, subject_id, requirement_set_id, current_run_id, attempts_used, max_attempts, manual_reruns, is_preview, preview_changeset_id, preview_patchset_id, trust_level, status)
-		 values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
-		inv.ID, inv.AccountID, inv.WorkflowID, inv.EventID, inv.InvocationKey, inv.RevisionDigest,
-		nullStr(inv.SubjectID), nullStr(inv.RequirementSetID), nullStr(inv.CurrentRunID),
-		inv.AttemptsUsed, inv.MaxAttempts, inv.ManualReruns, inv.IsPreview,
-		nullStr(inv.PreviewChangesetID), nullStr(inv.PreviewPatchsetID), inv.TrustLevel, inv.Status,
-	)
-	if err == nil {
-		return inv, true, nil
+	var err error
+	for attempt := 0; attempt < 8; attempt++ {
+		_, err = s.db.ExecContext(ctx,
+			`insert into workflow_invocations(id, account_id, workflow_id, event_id, invocation_key, revision_digest, subject_id, requirement_set_id, current_run_id, attempts_used, max_attempts, manual_reruns, is_preview, preview_changeset_id, preview_patchset_id, trust_level, status)
+			 values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+			inv.ID, inv.AccountID, inv.WorkflowID, inv.EventID, inv.InvocationKey, inv.RevisionDigest,
+			nullStr(inv.SubjectID), nullStr(inv.RequirementSetID), nullStr(inv.CurrentRunID),
+			inv.AttemptsUsed, inv.MaxAttempts, inv.ManualReruns, inv.IsPreview,
+			nullStr(inv.PreviewChangesetID), nullStr(inv.PreviewPatchsetID), inv.TrustLevel, inv.Status,
+		)
+		if err == nil {
+			return inv, true, nil
+		}
+		if s.dialect.ClassifyError(err) == sqldb.ErrKindRetryable {
+			time.Sleep(time.Duration(attempt+1) * 5 * time.Millisecond)
+			continue
+		}
+		break
 	}
 	if !s.isUniqueViolation(err) {
 		return storage.WorkflowInvocationRecord{}, false, err
@@ -479,29 +529,51 @@ func (s *WorkflowV2Store) CreateChildRun(ctx context.Context, parentRunID string
 }
 
 func insertWorkflowRunTx(ctx context.Context, tx *sql.Tx, run storage.WorkflowRunRecord) error {
+	if run.InputsJSON == "" {
+		run.InputsJSON = "{}"
+	}
+	if run.CheckoutPrefixesJSON == "" {
+		run.CheckoutPrefixesJSON = "[]"
+	}
 	_, err := tx.ExecContext(ctx,
 		`insert into workflow_runs(
 			id, account_id, workflow_id, invocation_id, parent_run_id, parent_scope_id, root_run_id,
 			scope_key, step_key, step_index, is_root, attempt, execution_epoch, rerun_of, superseded_by_run_id,
-			changeset_id, patchset_id, subject_id, phase, waiting_reason, conclusion, reason,
-			execution_target, trust_class, assigned_runner_id, target_slice_id, target_slice_version,
-			checkout_scope_hash, authority_digest, next_attempt_at, deadline, exit_code, details_url, metrics_json
+			folder, action, event_id, event_kind,
+			changeset_id, patchset_id, subject_id, commit_id, target_ref,
+			definition_commit_id, config_file, template_id, template_commit_id, triggered_by, triggered_by_kind,
+			inputs_json, state_json, callback_token_hash,
+			phase, waiting_reason, conclusion, reason,
+			error_message, response_status, queue_reason,
+			execution_target, trust_class, assigned_runner_id, target_slice_id, target_slice_handle, target_slice_version,
+			checkout_prefixes_json, checkout_scope_hash, authority_digest, pinned_commit_id,
+			next_attempt_at, deadline, exit_code, details_url, metrics_json
 		) values (
 			$1, $2, $3, $4, $5, $6, $7,
 			$8, $9, $10, $11, $12, $13, $14, $15,
-			$16, $17, $18, $19, $20, $21, $22,
-			$23, $24, $25, $26, $27,
-			$28, $29, $30, $31, $32, $33, $34
+			$16, $17, $18, $19,
+			$20, $21, $22, $23, $24,
+			$25, $26, $27, $28, $29, $30,
+			$31, $32, $33,
+			$34, $35, $36, $37,
+			$38, $39, $40,
+			$41, $42, $43, $44, $45, $46,
+			$47, $48, $49, $50,
+			$51, $52, $53, $54, $55
 		)`,
 		run.ID, run.AccountID, run.WorkflowID, run.InvocationID,
 		nullStr(run.ParentRunID), run.ParentScopeID, run.RootRunID,
 		run.ScopeKey, nullStr(run.StepKey), run.StepIndex, run.IsRoot, run.Attempt, run.ExecutionEpoch,
 		nullStr(run.RerunOf), nullStr(run.SupersededByRunID),
-		nullStr(run.ChangesetID), nullStr(run.PatchsetID), nullStr(run.SubjectID),
+		run.Folder, run.Action, run.EventID, run.EventKind,
+		nullStr(run.ChangesetID), nullStr(run.PatchsetID), nullStr(run.SubjectID), run.CommitID, run.TargetRef,
+		run.DefinitionCommitID, run.ConfigFile, run.TemplateID, run.TemplateCommitID, run.TriggeredBy, run.TriggeredByKind,
+		run.InputsJSON, run.StateJSON, nullStr(run.CallbackTokenHash),
 		run.Phase, run.WaitingReason, run.Conclusion, run.Reason,
+		run.ErrorMessage, run.ResponseStatus, run.QueueReason,
 		run.ExecutionTarget, run.TrustClass, nullStr(run.AssignedRunnerID),
-		nullStr(run.TargetSliceID), nullInt64(run.TargetSliceVersion),
-		nullStr(run.CheckoutScopeHash), nullStr(run.AuthorityDigest),
+		nullStr(run.TargetSliceID), run.TargetSliceHandle, nullInt64(run.TargetSliceVersion),
+		run.CheckoutPrefixesJSON, nullStr(run.CheckoutScopeHash), nullStr(run.AuthorityDigest), run.PinnedCommitID,
 		nullTimePtr(run.NextAttemptAt), nullTimePtr(run.Deadline),
 		nullIntPtr(run.ExitCode), nullStr(run.DetailsURL), run.MetricsJSON,
 	)
@@ -578,14 +650,18 @@ func (s *WorkflowV2Store) ClaimRunnerRun(ctx context.Context, runID, runnerID, s
 	if err := tx.Commit(); err != nil {
 		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
 	}
+	leaseRec := storage.WorkflowLeaseRecord{
+		RunID: runID, ExecutionEpoch: newEpoch, LeaseID: leaseID, RunnerID: runnerID,
+		RunnerSessionID: sessionID, DispatchState: "claimed", DispatchExpiresAt: &dispExp,
+		LeaseState: "active", LeaseExpiresAt: leaseExp,
+	}
+	if fullRun, gerr := s.GetRun(ctx, runID); gerr == nil {
+		return fullRun, leaseRec, nil
+	}
 	return storage.WorkflowRunRecord{
-			ID: runID, InvocationID: invID, Phase: "running", ExecutionEpoch: newEpoch,
-			ExecutionTarget: "runner", AssignedRunnerID: runnerID,
-		}, storage.WorkflowLeaseRecord{
-			RunID: runID, ExecutionEpoch: newEpoch, LeaseID: leaseID, RunnerID: runnerID,
-			RunnerSessionID: sessionID, DispatchState: "claimed", DispatchExpiresAt: &dispExp,
-			LeaseState: "active", LeaseExpiresAt: leaseExp,
-		}, nil
+		ID: runID, InvocationID: invID, Phase: "running", ExecutionEpoch: newEpoch,
+		ExecutionTarget: "runner", AssignedRunnerID: runnerID,
+	}, leaseRec, nil
 }
 
 // StartHostedRun implements the mutually exclusive execution_target='hosted' start transition.
@@ -651,12 +727,16 @@ func (s *WorkflowV2Store) StartHostedRun(ctx context.Context, runID, leaseID str
 	if err := tx.Commit(); err != nil {
 		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
 	}
+	leaseRec := storage.WorkflowLeaseRecord{
+		RunID: runID, ExecutionEpoch: newEpoch, LeaseID: leaseID, DispatchState: "acked",
+		LeaseState: "active", LeaseExpiresAt: leaseExp,
+	}
+	if fullRun, gerr := s.GetRun(ctx, runID); gerr == nil {
+		return fullRun, leaseRec, nil
+	}
 	return storage.WorkflowRunRecord{
-			ID: runID, InvocationID: invID, Phase: "running", ExecutionEpoch: newEpoch, ExecutionTarget: "hosted",
-		}, storage.WorkflowLeaseRecord{
-			RunID: runID, ExecutionEpoch: newEpoch, LeaseID: leaseID, DispatchState: "acked",
-			LeaseState: "active", LeaseExpiresAt: leaseExp,
-		}, nil
+		ID: runID, InvocationID: invID, Phase: "running", ExecutionEpoch: newEpoch, ExecutionTarget: "hosted",
+	}, leaseRec, nil
 }
 
 // AckDispatch marks a claimed/dispatched runner assignment as acked and clears dispatch_expires_at.
@@ -708,75 +788,7 @@ func (s *WorkflowV2Store) ReleaseLeaseForCallback(ctx context.Context, runID str
 // StartCallback atomically reacquires an execution lease on a waiting callback run,
 // incrementing execution_epoch and transitioning lease_state 'released' -> 'active' (H19).
 func (s *WorkflowV2Store) StartCallback(ctx context.Context, runID, leaseID string, pendingSeq int64, leaseTTL time.Duration) (storage.WorkflowRunRecord, storage.WorkflowLeaseRecord, error) {
-	tx, err := s.beginWatermarkTx(ctx)
-	if err != nil {
-		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if err := s.claimPendingSeqTx(ctx, tx, pendingSeq); err != nil {
-		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
-	}
-
-	var curEpoch int
-	var invID, phase, waitReason string
-	var parentRun, targetSlice, scopeHash, authDigest, supBy sql.NullString
-	var targetSliceVer sql.NullInt64
-	var deadline sql.NullTime
-	var isRoot bool
-	if err := tx.QueryRowContext(ctx,
-		`select invocation_id, phase, waiting_reason, execution_epoch, is_root, parent_run_id, superseded_by_run_id,
-		        deadline, target_slice_id, target_slice_version, checkout_scope_hash, authority_digest
-		 from workflow_runs where id = $1 for update`,
-		runID,
-	).Scan(&invID, &phase, &waitReason, &curEpoch, &isRoot, &parentRun, &supBy, &deadline, &targetSlice, &targetSliceVer, &scopeHash, &authDigest); err != nil {
-		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
-	}
-	if phase != "waiting" || waitReason != "external_callback" || supBy.Valid {
-		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, storage.ErrStaleEpoch
-	}
-	if deadline.Valid && !deadline.Time.After(time.Now().UTC()) {
-		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, storage.ErrStaleEpoch
-	}
-	if err := verifyActiveAttemptTx(ctx, tx, invID, runID, isRoot, parentRun); err != nil {
-		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
-	}
-	if err := verifyActiveGrantTx(ctx, tx, runID, targetSlice, targetSliceVer, scopeHash, authDigest); err != nil {
-		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
-	}
-
-	var leaseState string
-	if err := tx.QueryRowContext(ctx,
-		`select lease_state from workflow_execution_leases where run_id = $1 for update`,
-		runID,
-	).Scan(&leaseState); err != nil {
-		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
-	}
-	if leaseState != "released" {
-		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, storage.ErrStaleEpoch
-	}
-
-	newEpoch := curEpoch + 1
-	leaseExp := time.Now().UTC().Add(leaseTTL)
-	if _, err := tx.ExecContext(ctx,
-		`update workflow_runs set phase = 'running', waiting_reason = 'none', execution_epoch = $1, updated_at = now()
-		 where id = $2 and execution_epoch = $3`,
-		newEpoch, runID, curEpoch,
-	); err != nil {
-		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`update workflow_execution_leases set execution_epoch = $1, lease_id = $2, lease_state = 'active', lease_expires_at = $3, updated_at = now()
-		 where run_id = $4`,
-		newEpoch, leaseID, leaseExp, runID,
-	); err != nil {
-		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
-	}
-	return storage.WorkflowRunRecord{ID: runID, InvocationID: invID, Phase: "running", ExecutionEpoch: newEpoch},
-		storage.WorkflowLeaseRecord{RunID: runID, ExecutionEpoch: newEpoch, LeaseID: leaseID, LeaseState: "active", LeaseExpiresAt: leaseExp}, nil
+	return s.StartCallbackWithToken(ctx, runID, "", leaseID, pendingSeq, leaseTTL)
 }
 
 // VerifyActiveRunAccess enforces all 5 fencing invariants for both reads and writes (C5, C9).
@@ -824,6 +836,44 @@ func verifyActiveRunAccessTx(ctx context.Context, tx *sql.Tx, runID string, epoc
 	}
 	if leaseEpoch != epoch || leaseState != "active" || !leaseExp.After(time.Now().UTC()) {
 		return storage.ErrStaleEpoch
+	}
+	return verifyActiveGrantTx(ctx, tx, runID, targetSlice, targetSliceVer, scopeHash, authDigest)
+}
+
+func verifyRunEvidenceAuthTx(ctx context.Context, tx *sql.Tx, runID string, epoch int, reportedStatus string) error {
+	if err := verifyActiveRunAccessTx(ctx, tx, runID, epoch); err == nil {
+		return nil
+	}
+	if reportedStatus == "running" {
+		return storage.ErrStaleEpoch
+	}
+	var invID, phase, conclusion string
+	var curEpoch int
+	var parentRun, supBy, targetSlice, scopeHash, authDigest sql.NullString
+	var targetSliceVer sql.NullInt64
+	var isRoot bool
+	if err := tx.QueryRowContext(ctx,
+		`select invocation_id, phase, conclusion, execution_epoch, is_root, parent_run_id, superseded_by_run_id,
+		        target_slice_id, target_slice_version, checkout_scope_hash, authority_digest
+		 from workflow_runs where id = $1`,
+		runID,
+	).Scan(&invID, &phase, &conclusion, &curEpoch, &isRoot, &parentRun, &supBy, &targetSlice, &targetSliceVer, &scopeHash, &authDigest); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return storage.ErrNotFound
+		}
+		return err
+	}
+	if curEpoch != epoch || phase != "completed" || supBy.Valid {
+		return storage.ErrStaleEpoch
+	}
+	if conclusion == "canceled" && reportedStatus != "canceled" {
+		return storage.ErrStaleEpoch
+	}
+	if reportedStatus == "passed" && conclusion != "success" {
+		return storage.ErrStaleEpoch
+	}
+	if err := verifyActiveAttemptTx(ctx, tx, invID, runID, isRoot, parentRun); err != nil {
+		return err
 	}
 	return verifyActiveGrantTx(ctx, tx, runID, targetSlice, targetSliceVer, scopeHash, authDigest)
 }
@@ -1123,7 +1173,7 @@ func (s *WorkflowV2Store) CancelRunTree(ctx context.Context, rootRunID, reason s
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx,
-			`update workflow_runs set phase = 'completed', waiting_reason = 'none', conclusion = 'canceled', reason = $1, finished_at = now(), updated_at = now()
+			`update workflow_runs set phase = 'completed', waiting_reason = 'none', conclusion = 'canceled', reason = $1, callback_token_hash = null, finished_at = now(), updated_at = now()
 			 where id = $2 and phase in ('queued', 'running', 'waiting')`,
 			reason, id,
 		); err != nil {
@@ -1227,13 +1277,25 @@ func (s *WorkflowV2Store) AcquireConcurrency(ctx context.Context, namespace, sco
 	if err := s.claimPendingSeqTx(ctx, tx, pendingSeq); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`delete from concurrency_reservations where namespace = $1 and scope_key = $2 and group_name = $3 and expires_at <= now()`,
+	now := time.Now().UTC()
+	var existingExp time.Time
+	if qerr := tx.QueryRowContext(ctx,
+		`select expires_at from concurrency_reservations where namespace = $1 and scope_key = $2 and group_name = $3`,
 		namespace, scopeKey, groupName,
-	); err != nil {
-		return err
+	).Scan(&existingExp); qerr == nil {
+		if existingExp.After(now) {
+			return storage.ErrConcurrencyBusy
+		}
+		if _, err := tx.ExecContext(ctx,
+			`delete from concurrency_reservations where namespace = $1 and scope_key = $2 and group_name = $3 and expires_at <= $4`,
+			namespace, scopeKey, groupName, now,
+		); err != nil {
+			return err
+		}
+	} else if !errors.Is(qerr, sql.ErrNoRows) {
+		return qerr
 	}
-	exp := time.Now().UTC().Add(ttl)
+	exp := now.Add(ttl)
 	if _, err := tx.ExecContext(ctx,
 		`insert into concurrency_reservations(namespace, scope_key, group_name, holder_invocation_id, expires_at)
 		 values ($1, $2, $3, $4, $5)`,
@@ -1369,7 +1431,7 @@ func (s *WorkflowV2Store) GCAlarmClaims(ctx context.Context, minActiveSeq int64,
 func (s *WorkflowV2Store) NextEarliestDeadline(ctx context.Context) (*time.Time, error) {
 	queries := []string{
 		`select min(lease_expires_at) from workflow_execution_leases where lease_state = 'active'`,
-		`select min(dispatch_expires_at) from workflow_execution_leases where dispatch_state in ('claimed', 'dispatched') and dispatch_expires_at is not null`,
+		`select min(dispatch_expires_at) from workflow_execution_leases where lease_state = 'active' and dispatch_state in ('claimed', 'dispatched') and dispatch_expires_at is not null`,
 		`select min(next_fire_at) from workflow_schedules`,
 		`select min(deadline) from workflow_runs where phase in ('queued', 'running', 'waiting') and deadline is not null`,
 		`select min(next_attempt_at) from workflow_runs where phase = 'queued' and next_attempt_at is not null`,
@@ -1506,42 +1568,60 @@ func (s *WorkflowV2Store) RecordCheckEvidenceAndVerdict(ctx context.Context, ev 
 	).Scan(&activeReqSet, &subjStatus); err != nil {
 		return storage.CheckVerdictRecord{}, err
 	}
-	if subjStatus != "active" || !activeReqSet.Valid || activeReqSet.String != ev.RequirementSetID {
+	if subjStatus != "active" {
 		return storage.CheckVerdictRecord{}, storage.ErrPolicyStale
+	}
+	// Pre-evaluation user_attestation uploaded during UpdateChangeset may arrive
+	// before EvaluateValidationSubject snapshots the initial CheckRequirementSet.
+	// Store the immutable CheckEvidence row with requirement_set_id = NULL so
+	// EvaluateValidationSubject can promote it into the snapshotted CheckVerdict.
+	preEvalLocalAttestation := ev.EvidenceKind == "user_attestation" && ev.RequirementSetID == "" && !activeReqSet.Valid
+	if !preEvalLocalAttestation {
+		if !activeReqSet.Valid || activeReqSet.String != ev.RequirementSetID {
+			return storage.CheckVerdictRecord{}, storage.ErrPolicyStale
+		}
 	}
 
 	// Evidence-kind-specific authorization (C2, C8).
 	switch ev.EvidenceKind {
 	case "platform_execution", "runner_execution":
-		if ev.RunID == "" || ev.ExecutionEpoch == nil {
-			return storage.CheckVerdictRecord{}, storage.ErrOwnershipMismatch
-		}
-		if err := verifyActiveRunAccessTx(ctx, tx, ev.RunID, *ev.ExecutionEpoch); err != nil {
-			return storage.CheckVerdictRecord{}, err
-		}
-		// Verify single authorized producer ownership against check_requirements.
-		var prodWF, prodStep sql.NullString
-		var prodMode string
-		if err := tx.QueryRowContext(ctx,
-			`select producer_workflow_id, producer_mode, producer_step_id
-			 from check_requirements where requirement_set_id = $1 and check_key = $2`,
-			ev.RequirementSetID, ev.CheckKey,
-		).Scan(&prodWF, &prodMode, &prodStep); err == nil {
+		if ev.ReusedFromSubjectID != "" && ev.EvidenceFingerprint != "" {
+			// Verified semantic carryover from prior winning execution evidence.
+		} else {
+			if ev.RunID == "" || ev.ExecutionEpoch == nil {
+				return storage.CheckVerdictRecord{}, storage.ErrOwnershipMismatch
+			}
+			if err := verifyRunEvidenceAuthTx(ctx, tx, ev.RunID, *ev.ExecutionEpoch, ev.ReportedStatus); err != nil {
+				return storage.CheckVerdictRecord{}, err
+			}
 			var runWF string
-			var runStep sql.NullString
+			var runStep, runSubj sql.NullString
 			var runIsRoot bool
 			if rerr := tx.QueryRowContext(ctx,
-				`select workflow_id, step_key, is_root from workflow_runs where id = $1`,
+				`select workflow_id, step_key, is_root, subject_id from workflow_runs where id = $1`,
 				ev.RunID,
-			).Scan(&runWF, &runStep, &runIsRoot); rerr != nil {
+			).Scan(&runWF, &runStep, &runIsRoot, &runSubj); rerr != nil {
 				return storage.CheckVerdictRecord{}, rerr
 			}
-			if prodWF.Valid && prodWF.String != "" && runWF != prodWF.String {
+			// A run can NEVER write check evidence to a different ValidationSubject (C3, Row 5).
+			if !runSubj.Valid || runSubj.String != ev.SubjectID {
 				return storage.CheckVerdictRecord{}, storage.ErrOwnershipMismatch
 			}
-			if prodMode == "step" && (!runStep.Valid || runStep.String != prodStep.String) {
-				// Parent workflow completion cannot overwrite a step-owned check verdict (C2)!
-				return storage.CheckVerdictRecord{}, storage.ErrOwnershipMismatch
+			// Verify single authorized producer ownership against check_requirements.
+			var prodWF, prodStep sql.NullString
+			var prodMode string
+			if err := tx.QueryRowContext(ctx,
+				`select producer_workflow_id, producer_mode, producer_step_id
+				 from check_requirements where requirement_set_id = $1 and check_key = $2`,
+				ev.RequirementSetID, ev.CheckKey,
+			).Scan(&prodWF, &prodMode, &prodStep); err == nil {
+				if prodWF.Valid && prodWF.String != "" && runWF != prodWF.String {
+					return storage.CheckVerdictRecord{}, storage.ErrOwnershipMismatch
+				}
+				if prodMode == "step" && (!runStep.Valid || runStep.String != prodStep.String) {
+					// Parent workflow completion cannot overwrite a step-owned check verdict (C2)!
+					return storage.CheckVerdictRecord{}, storage.ErrOwnershipMismatch
+				}
 			}
 		}
 	case "user_attestation":
@@ -1569,6 +1649,18 @@ func (s *WorkflowV2Store) RecordCheckEvidenceAndVerdict(ctx context.Context, ev 
 		return storage.CheckVerdictRecord{}, err
 	}
 
+	if preEvalLocalAttestation {
+		if err := tx.Commit(); err != nil {
+			return storage.CheckVerdictRecord{}, err
+		}
+		return storage.CheckVerdictRecord{
+			SubjectID:        ev.SubjectID,
+			CheckKey:         ev.CheckKey,
+			Status:           ev.ReportedStatus,
+			ActiveEvidenceID: ev.ID,
+		}, nil
+	}
+
 	var curGen int
 	var curActiveEv, curOverrideEv sql.NullString
 	err = tx.QueryRowContext(ctx,
@@ -1577,11 +1669,15 @@ func (s *WorkflowV2Store) RecordCheckEvidenceAndVerdict(ctx context.Context, ev 
 		ev.RequirementSetID, ev.CheckKey,
 	).Scan(&curGen, &curActiveEv, &curOverrideEv)
 
+	verdictStatus := ev.ReportedStatus
+	if isOverride && ev.ReportedStatus == "passed" {
+		verdictStatus = "overridden"
+	}
 	verdict := storage.CheckVerdictRecord{
 		RequirementSetID:  ev.RequirementSetID,
 		SubjectID:         ev.SubjectID,
 		CheckKey:          ev.CheckKey,
-		Status:            ev.ReportedStatus,
+		Status:            verdictStatus,
 		VerdictGeneration: curGen + 1,
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1678,7 +1774,7 @@ func (s *WorkflowV2Store) EvaluateSubjectReadiness(ctx context.Context, subjectI
 			continue
 		}
 		switch verdictStatus {
-		case "passed":
+		case "passed", "overridden":
 		case "failed", "errored", "canceled", "skipped":
 			// Execution-level 'skipped' or 'canceled' NEVER satisfies a required applicable check (H16)!
 			failing = append(failing, key)

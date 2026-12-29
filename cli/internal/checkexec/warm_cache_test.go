@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 func TestWarmCachePathsContextAndContainerMounts(t *testing.T) {
@@ -24,7 +24,7 @@ func TestWarmCachePathsContextAndContainerMounts(t *testing.T) {
 	// With warm cache paths, Docker, Podman, and Apple container all mount root:/workspace directly.
 	t.Setenv("GITSLICE_CHECK_STAGE_WORKSPACE", "1")
 	root := t.TempDir()
-	spec := checks.CheckSpec{
+	spec := workflowspec.ExecSpec{
 		Name:       "build",
 		Image:      "golang:1.24",
 		WorkingDir: "acme/app",

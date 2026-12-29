@@ -143,9 +143,9 @@ func (d *DB) ListLegacyAccounts(ctx context.Context) ([]LegacyAccountSummary, er
 		}
 		if err := d.db.QueryRowContext(ctx, `
 			select count(*)
-			from automation_runs
+			from workflow_runs
 			where account_id = $1 and created_at >= $2
-		`, item.AccountID, cutoff).Scan(&item.RecentAutomationRunCount14d); err != nil {
+		`, item.AccountID, cutoff).Scan(&item.RecentWorkflowRunCount14d); err != nil {
 			return nil, err
 		}
 		switch {
@@ -154,7 +154,7 @@ func (d *DB) ListLegacyAccounts(ctx context.Context) ([]LegacyAccountSummary, er
 		case item.MirrorCount > 0:
 			item.Tier = "mirrored"
 		case item.OpenDraftCount > 0 || item.OpenStackCount > 0 || item.RunningGitImportCount > 0 ||
-			item.RecentCommitCount14d > 0 || item.RecentChangesetCount14d > 0 || item.RecentAutomationRunCount14d > 0:
+			item.RecentCommitCount14d > 0 || item.RecentChangesetCount14d > 0 || item.RecentWorkflowRunCount14d > 0:
 			item.Tier = "active"
 		default:
 			item.Tier = "inactive"

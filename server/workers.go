@@ -12,6 +12,7 @@ import (
 	"gitslice.io/gitslice/server/internal/events"
 	"gitslice.io/gitslice/server/internal/indexworker"
 	"gitslice.io/gitslice/server/internal/searchshard"
+	"gitslice.io/gitslice/server/internal/workflows"
 	"gitslice.io/gitslice/server/service"
 	"gitslice.io/gitslice/server/storage"
 )
@@ -85,8 +86,8 @@ func (a *App) StartWorkers(ctx context.Context) {
 	if a.dispatcher != nil {
 		a.workers.Go(func() { a.dispatcher.Run(ctx) })
 	}
-	if a.automationEngine != nil {
-		a.workers.Go(func() { a.runAutomationScheduler(ctx) })
+	if a.workflowEngine != nil {
+		a.workers.Go(func() { a.runWorkflowScheduler(ctx) })
 	}
 	if a.projectorRunner != nil {
 		a.workers.Go(func() { a.projectorRunner.Run(ctx) })
@@ -160,43 +161,37 @@ const (
 	landQueueRecoveryInterval = 30 * time.Second
 	landQueueRecoveryTimeout  = 30 * time.Second
 
-	automationScheduleTickTimeout = 30 * time.Second
-	automationScheduleMaxBatches  = 10
+	workflowScheduleTickTimeout = 30 * time.Second
+	workflowScheduleMaxBatches  = 10
 )
 
-// automationScheduleTickInterval is var for deterministic tests.
-var automationScheduleTickInterval = 30 * time.Second
+// workflowScheduleTickInterval is var for deterministic tests.
+var workflowScheduleTickInterval = 30 * time.Second
 
-// runAutomationScheduler runs a dedicated lifecycle-managed background loop
-// that transactionally claims due cron schedules on startup and periodically
-// thereafter, waking the event dispatcher via NudgeDispatcher (which wakes
-// waitActiveOrNudge even when the server activity gate is idle).
-func (a *App) runAutomationScheduler(ctx context.Context) {
-	if a == nil || a.automationEngine == nil {
+// runWorkflowScheduler runs the fallback deadline and cron scheduler loop when
+// Cloudflare Doorbell SchedulerAlarm is not configured (local dev / self-hosted
+// without Cloudflare). When Doorbell IS configured, deadlines arrive via push
+// POST /internal/scheduler-tick with zero idle DB traffic (H26).
+func (a *App) runWorkflowScheduler(ctx context.Context) {
+	if a == nil || a.workflowEngine == nil {
+		return
+	}
+	if a.cfg.Integrations.DoorbellURL != "" && a.cfg.Integrations.DoorbellSecret != "" {
 		return
 	}
 	runTick := func() {
-		tickCtx, cancel := context.WithTimeout(ctx, automationScheduleTickTimeout)
+		tickCtx, cancel := context.WithTimeout(ctx, workflowScheduleTickTimeout)
 		defer cancel()
-		totalFired := 0
-		for range automationScheduleMaxBatches {
-			if tickCtx.Err() != nil {
-				break
+		if _, err := a.workflowEngine.HandleSchedulerTick(tickCtx, workflows.TickRequest{}); err != nil {
+			if tickCtx.Err() == nil {
+				slog.Warn("workflow scheduler tick failed", "error", err)
 			}
-			fired := a.automationEngine.TickSchedules(tickCtx)
-			totalFired += fired
-			if fired == 0 {
-				break
-			}
-		}
-		if totalFired > 0 {
-			slog.Info("claimed due automation schedules", "count", totalFired)
 		}
 	}
 
 	runTick()
 
-	ticker := time.NewTicker(automationScheduleTickInterval)
+	ticker := time.NewTicker(workflowScheduleTickInterval)
 	defer ticker.Stop()
 	for {
 		select {

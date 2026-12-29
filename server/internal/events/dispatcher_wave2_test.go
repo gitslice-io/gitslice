@@ -11,7 +11,7 @@ import (
 
 func TestDrainOnceRetainsEventOnTransientFanOutError(t *testing.T) {
 	ctx := context.Background()
-	triggers := &fakeAutomations{likely: true, fanOutErr: errors.New("temporary db timeout")}
+	triggers := &fakeWorkflows{likely: true, fanOutErr: errors.New("temporary db timeout")}
 	d, _, slice := newTestDispatcher(t, triggers, &fakeMirrors{})
 
 	d.Emit(ctx, storage.Event{

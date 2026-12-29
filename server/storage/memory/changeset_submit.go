@@ -141,9 +141,6 @@ func (s *ChangesetStore) submit(ctx context.Context, changesetID, expectedCurren
 		excludedAuthors = append(excludedAuthors, s.b.subjectOrIDLocked(ps.Author))
 	}
 	checkStatuses := map[string]string{}
-	for checkName, status := range s.b.checkResults[key] {
-		checkStatuses[checkName] = status
-	}
 	for checkName, status := range extraCheckStatuses {
 		checkName = strings.TrimSpace(checkName)
 		if checkName == "" {

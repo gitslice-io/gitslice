@@ -129,7 +129,7 @@ func TestInitWarmCacheHydratesOnHitAndSucceedsOnMiss(t *testing.T) {
 	}
 	manifestHash := objectid.RawContentHash(manifestBytes)
 
-	cacheYAML := `version: 1
+	cacheYAML := `version: 2
 cache:
   mounts:
     - name: cargo-target

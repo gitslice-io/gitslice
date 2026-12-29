@@ -20,20 +20,19 @@ type fakeLandWatchServer struct {
 	*fakePushLandServer
 	corev1.UnimplementedCheckServiceServer
 
-	checkMu         sync.Mutex
-	checkRunSeq     [][]*corev1.CheckRun
-	checkListCalls  int
-	rerunCheckCalls []string
-	rerunCheckErrs  map[string]error
-	autoRuns        []*corev1.AutomationRun
-	rerunAutoCalls  []string
-	eventLog        []string
+	checkMu        sync.Mutex
+	verdictSeq     [][]*corev1.CheckVerdict
+	checkListCalls int
+	workflowRuns   []*corev1.WorkflowRun
+	rerunRunCalls  []string
+	rerunRunErrs   map[string]error
+	eventLog       []string
 }
 
 func newFakeLandWatchServer() *fakeLandWatchServer {
 	return &fakeLandWatchServer{
 		fakePushLandServer: newFakePushLandServer(),
-		rerunCheckErrs:     map[string]error{},
+		rerunRunErrs:       map[string]error{},
 	}
 }
 
@@ -48,68 +47,49 @@ func (s *fakeLandWatchServer) EnqueueLand(ctx context.Context, req *corev1.Enque
 	return s.fakePushLandServer.EnqueueLand(ctx, req)
 }
 
-func (s *fakeLandWatchServer) ListCheckRuns(_ context.Context, _ *corev1.ListCheckRunsRequest) (*corev1.ListCheckRunsResponse, error) {
+func (s *fakeLandWatchServer) ListChecks(_ context.Context, _ *corev1.ListChecksRequest) (*corev1.ListChecksResponse, error) {
 	s.checkMu.Lock()
 	defer s.checkMu.Unlock()
 	idx := s.checkListCalls
 	s.checkListCalls++
-	if len(s.checkRunSeq) == 0 {
-		return &corev1.ListCheckRunsResponse{}, nil
+	if len(s.verdictSeq) == 0 {
+		return &corev1.ListChecksResponse{EvaluationStatus: "ok"}, nil
 	}
-	if idx >= len(s.checkRunSeq) {
-		idx = len(s.checkRunSeq) - 1
+	if idx >= len(s.verdictSeq) {
+		idx = len(s.verdictSeq) - 1
 	}
-	return &corev1.ListCheckRunsResponse{Runs: s.checkRunSeq[idx]}, nil
+	return &corev1.ListChecksResponse{Checks: s.verdictSeq[idx], EvaluationStatus: "ok"}, nil
 }
 
-func (s *fakeLandWatchServer) RerunCheck(_ context.Context, req *corev1.RerunCheckRequest) (*corev1.CheckRun, error) {
+func (s *fakeLandWatchServer) ListRuns(_ context.Context, _ *corev1.ListRunsRequest) (*corev1.ListRunsResponse, error) {
 	s.checkMu.Lock()
 	defer s.checkMu.Unlock()
-	s.eventLog = append(s.eventLog, "RerunCheck:"+req.GetRunId())
-	s.rerunCheckCalls = append(s.rerunCheckCalls, req.GetRunId())
-	if err, ok := s.rerunCheckErrs[req.GetRunId()]; ok {
+	return &corev1.ListRunsResponse{Runs: s.workflowRuns}, nil
+}
+
+func (s *fakeLandWatchServer) RerunRun(_ context.Context, req *corev1.RerunRunRequest) (*corev1.RerunRunResponse, error) {
+	s.checkMu.Lock()
+	defer s.checkMu.Unlock()
+	s.eventLog = append(s.eventLog, "RerunRun:"+req.GetRunId())
+	s.rerunRunCalls = append(s.rerunRunCalls, req.GetRunId())
+	if err, ok := s.rerunRunErrs[req.GetRunId()]; ok {
 		return nil, err
 	}
-	if len(s.checkRunSeq) > 0 {
-		for _, r := range s.checkRunSeq[0] {
-			if r.GetId() == req.GetRunId() {
-				return &corev1.CheckRun{
+	for _, r := range s.workflowRuns {
+		if r.GetId() == req.GetRunId() {
+			return &corev1.RerunRunResponse{
+				Run: &corev1.WorkflowRun{
 					Id:          r.GetId() + "_retry",
+					WorkflowId:  r.GetWorkflowId(),
 					ChangesetId: r.GetChangesetId(),
 					PatchsetId:  r.GetPatchsetId(),
-					CheckName:   r.GetCheckName(),
-					Status:      "queued",
+					Phase:       "queued",
 					Attempt:     r.GetAttempt() + 1,
-				}, nil
-			}
-		}
-	}
-	return nil, grpcstatus.Error(codes.NotFound, "check run not found")
-}
-
-func (s *fakeLandWatchServer) ListAutomationRuns(_ context.Context, _ *corev1.ListAutomationRunsRequest) (*corev1.ListAutomationRunsResponse, error) {
-	s.checkMu.Lock()
-	defer s.checkMu.Unlock()
-	return &corev1.ListAutomationRunsResponse{Runs: s.autoRuns}, nil
-}
-
-func (s *fakeLandWatchServer) RerunAutomationRun(_ context.Context, req *corev1.RerunAutomationRunRequest) (*corev1.AutomationRun, error) {
-	s.checkMu.Lock()
-	defer s.checkMu.Unlock()
-	s.eventLog = append(s.eventLog, "RerunAutomation:"+req.GetRunId())
-	s.rerunAutoCalls = append(s.rerunAutoCalls, req.GetRunId())
-	for _, r := range s.autoRuns {
-		if r.GetId() == req.GetRunId() {
-			return &corev1.AutomationRun{
-				Id:           r.GetId() + "_retry",
-				AutomationId: r.GetAutomationId(),
-				ChangesetId:  r.GetChangesetId(),
-				PatchsetId:   r.GetPatchsetId(),
-				Status:       "queued",
+				},
 			}, nil
 		}
 	}
-	return nil, grpcstatus.Error(codes.NotFound, "automation run not found")
+	return nil, grpcstatus.Error(codes.NotFound, "workflow run not found")
 }
 
 func startFakeLandWatchGRPC(t *testing.T, srv *fakeLandWatchServer) string {
@@ -122,7 +102,7 @@ func startFakeLandWatchGRPC(t *testing.T, srv *fakeLandWatchServer) string {
 	corev1.RegisterChangesetServiceServer(gs, srv)
 	corev1.RegisterChangesetStackServiceServer(gs, srv)
 	corev1.RegisterBlobServiceServer(gs, srv)
-	corev1.RegisterAutomationServiceServer(gs, srv)
+	corev1.RegisterWorkflowServiceServer(gs, srv)
 	corev1.RegisterCheckServiceServer(gs, srv)
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(func() {
@@ -203,9 +183,9 @@ func TestTopLevelLandWatchTimeoutImpliesWaitAndStreamsCheckProgress(t *testing.T
 		{Id: "lq_1", ChangesetId: "cs_1000000001", State: "validating", FailureReason: `waiting for required check "src/test" (running)`},
 		{Id: "lq_1", ChangesetId: "cs_1000000001", State: "landed", CommitId: "commit_42", TargetRef: "refs/global/main"},
 	}
-	srv.checkRunSeq = [][]*corev1.CheckRun{
-		{{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "running"}},
-		{{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "passed", DurationMs: 1200}},
+	srv.verdictSeq = [][]*corev1.CheckVerdict{
+		{{CheckKey: "src/test", PatchsetId: "ps_1", Status: "running", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_1"}}},
+		{{CheckKey: "src/test", PatchsetId: "ps_1", Status: "passed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_1"}}},
 	}
 	addr := startFakeLandWatchGRPC(t, srv)
 	app, deps, _ := setupPushLandWorkspace(t, addr)
@@ -273,16 +253,16 @@ func TestTopLevelLandWaitEvictedPrintsCheckLogTailAndRecoveryHint(t *testing.T) 
 	srv.statusSeq = []*corev1.LandQueueEntry{
 		{Id: "lq_1", ChangesetId: "cs_1000000001", State: "evicted", FailureReason: `required check "src/test" status is failed`},
 	}
-	srv.checkRunSeq = [][]*corev1.CheckRun{
-		{{Id: "run_fail1", PatchsetId: "ps_1", CheckName: "src/test", Status: "running"}},
-		{{Id: "run_fail1", PatchsetId: "ps_1", CheckName: "src/test", Status: "failed", Summary: "exit status 1"}},
+	srv.verdictSeq = [][]*corev1.CheckVerdict{
+		{{CheckKey: "src/test", PatchsetId: "ps_1", Status: "running", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_fail1"}}},
+		{{CheckKey: "src/test", PatchsetId: "ps_1", Status: "failed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_fail1", Summary: "exit status 1"}}},
 	}
 	addr := startFakeLandWatchGRPC(t, srv)
 	app, deps, _ := setupPushLandWorkspace(t, addr)
 
 	var printedLogRuns []string
-	deps.PrintCheckRunLogTail = func(_ context.Context, _ *grpc.ClientConn, _ workspace.UserConfig, run *corev1.CheckRun) {
-		printedLogRuns = append(printedLogRuns, run.GetId())
+	deps.PrintCheckVerdictLogTail = func(_ context.Context, _ *grpc.ClientConn, _ workspace.UserConfig, verdict *corev1.CheckVerdict) {
+		printedLogRuns = append(printedLogRuns, verdict.GetActiveEvidence().GetRunId())
 	}
 
 	opts := clibase.Options{Format: "text", NonInteractive: true}
@@ -292,14 +272,14 @@ func TestTopLevelLandWaitEvictedPrintsCheckLogTailAndRecoveryHint(t *testing.T) 
 	if !clibase.IsUserErrorCode(err, "land_evicted") {
 		t.Fatalf("expected land_evicted error, got %v", err)
 	}
-	if !strings.Contains(err.Error(), "gs auto rerun --changeset 1000000001 --failed --reland --wait") ||
+	if !strings.Contains(err.Error(), "gs workflow rerun --changeset 1000000001 --failed --reland --wait") ||
 		!strings.Contains(err.Error(), "gs land 1000000001 --retry-failed --wait") {
 		t.Fatalf("expected flaky-check recovery hint in error, got: %v", err)
 	}
-	if len(printedLogRuns) != 1 || printedLogRuns[0] != "run_fail1" {
-		t.Fatalf("PrintCheckRunLogTail calls = %v, want [run_fail1]", printedLogRuns)
+	if len(printedLogRuns) != 1 || printedLogRuns[0] != "wrun_fail1" {
+		t.Fatalf("PrintCheckVerdictLogTail calls = %v, want [wrun_fail1]", printedLogRuns)
 	}
-	if !strings.Contains(app.stderr.String(), "check src/test: failed (run_fail1; exit status 1)") {
+	if !strings.Contains(app.stderr.String(), "check src/test: failed (wrun_fail1; exit status 1)") {
 		t.Fatalf("stderr missing check failure transition:\n%s", app.stderr.String())
 	}
 }
@@ -307,19 +287,19 @@ func TestTopLevelLandWaitEvictedPrintsCheckLogTailAndRecoveryHint(t *testing.T) 
 func TestTopLevelLandRetryFailedRerunsBeforeEnqueueAndWatches(t *testing.T) {
 	srv := newFakeLandWatchServer()
 	seedFakeLandChangeset(srv, "cs_1000000001")
-	srv.checkRunSeq = [][]*corev1.CheckRun{
+	srv.verdictSeq = [][]*corev1.CheckVerdict{
 		{
-			{Id: "run_vet", PatchsetId: "ps_1", CheckName: "src/vet", Status: "passed", Attempt: 1},
-			{Id: "run_test", PatchsetId: "ps_1", CheckName: "src/test", Status: "failed", Attempt: 1, AutomationRunId: "arun_linked"},
+			{CheckKey: "src/vet", PatchsetId: "ps_1", Status: "passed", Required: true, ProducerWorkflowId: "src/vet", ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_vet"}},
+			{CheckKey: "src/test", PatchsetId: "ps_1", Status: "failed", Required: true, ProducerWorkflowId: "src/test", ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_test"}},
 		},
 		{
-			{Id: "run_vet", PatchsetId: "ps_1", CheckName: "src/vet", Status: "passed", Attempt: 1},
-			{Id: "run_test_retry", PatchsetId: "ps_1", CheckName: "src/test", Status: "passed", Attempt: 2, DurationMs: 800},
+			{CheckKey: "src/vet", PatchsetId: "ps_1", Status: "passed", Required: true, ProducerWorkflowId: "src/vet", ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_vet"}},
+			{CheckKey: "src/test", PatchsetId: "ps_1", Status: "passed", Required: true, ProducerWorkflowId: "src/test", ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_test_retry"}},
 		},
 	}
-	srv.autoRuns = []*corev1.AutomationRun{
-		{Id: "arun_linked", AutomationId: "src/test", ChangesetId: "cs_1000000001", PatchsetId: "ps_1", Status: "failed"},
-		{Id: "arun_extra", AutomationId: "deploy-preview", ChangesetId: "cs_1000000001", PatchsetId: "ps_1", Status: "errored"},
+	srv.workflowRuns = []*corev1.WorkflowRun{
+		{Id: "wrun_test", WorkflowId: "src/test", ChangesetId: "cs_1000000001", PatchsetId: "ps_1", Phase: "completed", Conclusion: "failure", Attempt: 1},
+		{Id: "wrun_extra", WorkflowId: "deploy-preview", ChangesetId: "cs_1000000001", PatchsetId: "ps_1", Phase: "completed", Conclusion: "infra_error", Attempt: 1},
 	}
 	srv.statusSeq = []*corev1.LandQueueEntry{
 		{Id: "lq_1", ChangesetId: "cs_1000000001", State: "landed", CommitId: "commit_99", TargetRef: "refs/global/main"},
@@ -334,8 +314,8 @@ func TestTopLevelLandRetryFailedRerunsBeforeEnqueueAndWatches(t *testing.T) {
 		t.Fatalf("gs land --retry-failed --watch-timeout failed: %v", err)
 	}
 
-	// Verify reruns happened BEFORE EnqueueLand and linked arun_linked was NOT double-rerun.
-	wantEvents := []string{"RerunCheck:run_test", "RerunAutomation:arun_extra", "EnqueueLand:cs_1000000001"}
+	// Verify reruns happened BEFORE EnqueueLand and wrun_test was NOT double-rerun.
+	wantEvents := []string{"RerunRun:wrun_test", "RerunRun:wrun_extra", "EnqueueLand:cs_1000000001"}
 	if strings.Join(srv.eventLog, ",") != strings.Join(wantEvents, ",") {
 		t.Fatalf("event order = %v, want %v", srv.eventLog, wantEvents)
 	}
@@ -344,7 +324,7 @@ func TestTopLevelLandRetryFailedRerunsBeforeEnqueueAndWatches(t *testing.T) {
 	if err := json.Unmarshal(app.stdout.Bytes(), &out); err != nil {
 		t.Fatalf("invalid JSON output: %v\n%s", err, app.stdout.String())
 	}
-	if out.State != "landed" || len(out.RerunChecks) != 1 || out.RerunChecks[0].RunID != "run_test_retry" || len(out.RerunAutomations) != 1 || out.RerunAutomations[0].ID != "arun_extra_retry" {
+	if out.State != "landed" || len(out.RerunRuns) != 2 || out.RerunRuns[0].RunID != "wrun_test_retry" || out.RerunRuns[1].RunID != "wrun_extra_retry" {
 		t.Fatalf("unexpected JSON output: %+v", out)
 	}
 
@@ -408,29 +388,29 @@ func TestTopLevelLandWaitCollapsesQueuedValidatingFlapsAndShowsInlineCheckProgre
 		{Id: "lq_1", ChangesetId: "cs_1000000001", State: "landed", CommitId: "commit_77", TargetRef: "refs/global/main"},
 	}
 
-	snapInitial := []*corev1.CheckRun{
-		{Id: "r_a", PatchsetId: "ps_1", CheckName: "src/a", Status: "passed"},
-		{Id: "r_b", PatchsetId: "ps_1", CheckName: "src/b", Status: "passed"},
-		{Id: "r_c", PatchsetId: "ps_1", CheckName: "src/c", Status: "running"},
-		{Id: "r_d", PatchsetId: "ps_1", CheckName: "src/d", Status: "running"},
-		{Id: "r_e", PatchsetId: "ps_1", CheckName: "src/e", Status: "queued"},
+	snapInitial := []*corev1.CheckVerdict{
+		{CheckKey: "src/a", PatchsetId: "ps_1", Status: "passed", Required: true},
+		{CheckKey: "src/b", PatchsetId: "ps_1", Status: "passed", Required: true},
+		{CheckKey: "src/c", PatchsetId: "ps_1", Status: "running", Required: true},
+		{CheckKey: "src/d", PatchsetId: "ps_1", Status: "running", Required: true},
+		{CheckKey: "src/e", PatchsetId: "ps_1", Status: "pending", Required: true},
 	}
-	snapProgress := []*corev1.CheckRun{
-		{Id: "r_a", PatchsetId: "ps_1", CheckName: "src/a", Status: "passed"},
-		{Id: "r_b", PatchsetId: "ps_1", CheckName: "src/b", Status: "passed"},
-		{Id: "r_c", PatchsetId: "ps_1", CheckName: "src/c", Status: "passed", DurationMs: 900},
-		{Id: "r_d", PatchsetId: "ps_1", CheckName: "src/d", Status: "running"},
-		{Id: "r_e", PatchsetId: "ps_1", CheckName: "src/e", Status: "running"},
+	snapProgress := []*corev1.CheckVerdict{
+		{CheckKey: "src/a", PatchsetId: "ps_1", Status: "passed", Required: true},
+		{CheckKey: "src/b", PatchsetId: "ps_1", Status: "passed", Required: true},
+		{CheckKey: "src/c", PatchsetId: "ps_1", Status: "passed", Required: true},
+		{CheckKey: "src/d", PatchsetId: "ps_1", Status: "running", Required: true},
+		{CheckKey: "src/e", PatchsetId: "ps_1", Status: "running", Required: true},
 	}
-	snapDone := []*corev1.CheckRun{
-		{Id: "r_a", PatchsetId: "ps_1", CheckName: "src/a", Status: "passed"},
-		{Id: "r_b", PatchsetId: "ps_1", CheckName: "src/b", Status: "passed"},
-		{Id: "r_c", PatchsetId: "ps_1", CheckName: "src/c", Status: "passed", DurationMs: 900},
-		{Id: "r_d", PatchsetId: "ps_1", CheckName: "src/d", Status: "passed", DurationMs: 1100},
-		{Id: "r_e", PatchsetId: "ps_1", CheckName: "src/e", Status: "passed", DurationMs: 1300},
+	snapDone := []*corev1.CheckVerdict{
+		{CheckKey: "src/a", PatchsetId: "ps_1", Status: "passed", Required: true},
+		{CheckKey: "src/b", PatchsetId: "ps_1", Status: "passed", Required: true},
+		{CheckKey: "src/c", PatchsetId: "ps_1", Status: "passed", Required: true},
+		{CheckKey: "src/d", PatchsetId: "ps_1", Status: "passed", Required: true},
+		{CheckKey: "src/e", PatchsetId: "ps_1", Status: "passed", Required: true},
 	}
 	// Poll order: initial enqueue poll, then 7 status polls, then final poll.
-	srv.checkRunSeq = [][]*corev1.CheckRun{
+	srv.verdictSeq = [][]*corev1.CheckVerdict{
 		snapInitial,  // initial poll before loop
 		snapInitial,  // statusSeq[0]: validating (first time -> embeds summary)
 		snapInitial,  // statusSeq[1]: queued (suppressed, summary unchanged)
@@ -485,7 +465,7 @@ func TestTopLevelLandWaitSurfacesCIApprovalHintOnce(t *testing.T) {
 			{Id: "lq_1", ChangesetId: "cs_1000000001", State: "queued", Position: 1},
 			{Id: "lq_1", ChangesetId: "cs_1000000001", State: "landed", CommitId: "commit_ci", TargetRef: "refs/global/main"},
 		}
-		srv.checkRunSeq = [][]*corev1.CheckRun{nil, nil, nil, nil}
+		srv.verdictSeq = [][]*corev1.CheckVerdict{nil, nil, nil, nil}
 
 		addr := startFakeLandWatchGRPC(t, srv)
 		app, deps, _ := setupPushLandWorkspace(t, addr)
@@ -497,7 +477,7 @@ func TestTopLevelLandWaitSurfacesCIApprovalHintOnce(t *testing.T) {
 			t.Fatalf("gs land --wait failed: %v\nstderr:\n%s", err, app.stderr.String())
 		}
 		stderr := app.stderr.String()
-		wantHint := "waiting for CI approval — run 'gs auto approve-ci 1000000001'"
+		wantHint := "waiting for CI approval — run 'gs cs approve-ci 1000000001'"
 		if got := strings.Count(stderr, wantHint); got != 1 {
 			t.Fatalf("expected CI approval hint %q exactly once, got %d:\n%s", wantHint, got, stderr)
 		}
@@ -526,7 +506,7 @@ func TestTopLevelLandWaitSurfacesCIApprovalHintOnce(t *testing.T) {
 			t.Fatalf("gs land --wait failed: %v\nstderr:\n%s", err, app.stderr.String())
 		}
 		stderr := app.stderr.String()
-		wantHint := "waiting for account admin CI approval — run 'gs auto approve-ci 1000000001'"
+		wantHint := "waiting for account admin CI approval — run 'gs cs approve-ci 1000000001'"
 		if got := strings.Count(stderr, wantHint); got != 1 {
 			t.Fatalf("expected admin CI approval hint %q exactly once, got %d:\n%s", wantHint, got, stderr)
 		}
@@ -548,28 +528,28 @@ func TestCheckProgressWatchRequiredSummaryFormatting(t *testing.T) {
 	}
 
 	// Truncation when >3 checks are running.
-	_ = w.Observe("cs_1", "", req5, []*corev1.CheckRun{
-		{CheckName: "src/a", Status: "running"},
-		{CheckName: "src/b", Status: "running"},
-		{CheckName: "src/c", Status: "running"},
-		{CheckName: "src/d", Status: "running"},
-		{CheckName: "src/e", Status: "running"},
+	_ = w.Observe("cs_1", "", req5, []*corev1.CheckVerdict{
+		{CheckKey: "src/a", Status: "running"},
+		{CheckKey: "src/b", Status: "running"},
+		{CheckKey: "src/c", Status: "running"},
+		{CheckKey: "src/d", Status: "running"},
+		{CheckKey: "src/e", Status: "running"},
 	})
 	if got, want := w.RequiredSummary("cs_1"), "0/5 passed; running: src/a, src/b, src/c +2 more"; got != want {
 		t.Fatalf("RequiredSummary(5 running) = %q, want %q", got, want)
 	}
 
-	// Queued checks shown when none are running.
-	_ = w.Observe("cs_1", "", req5, []*corev1.CheckRun{
-		{CheckName: "src/a", Status: "passed"},
-		{CheckName: "src/b", Status: "passed"},
-		{CheckName: "src/c", Status: "queued"},
+	// Pending checks shown when none are running.
+	_ = w.Observe("cs_1", "", req5, []*corev1.CheckVerdict{
+		{CheckKey: "src/a", Status: "passed"},
+		{CheckKey: "src/b", Status: "passed"},
+		{CheckKey: "src/c", Status: "pending"},
 	})
-	if got, want := w.RequiredSummary("cs_1"), "2/5 passed; queued: src/c"; got != want {
-		t.Fatalf("RequiredSummary(queued) = %q, want %q", got, want)
+	if got, want := w.RequiredSummary("cs_1"), "2/5 passed; pending: src/c, src/d, src/e"; got != want {
+		t.Fatalf("RequiredSummary(pending) = %q, want %q", got, want)
 	}
 
-	// Pending required checks when 0 runs observed.
+	// Pending required checks when 0 verdicts observed.
 	wPending := NewCheckProgressWatch(nil)
 	_ = wPending.Observe("cs_2", "", map[string]bool{"src/a": true, "src/b": true}, nil)
 	if got, want := wPending.RequiredSummary("cs_2"), "0/2 passed; pending: src/a, src/b"; got != want {
@@ -578,8 +558,8 @@ func TestCheckProgressWatchRequiredSummaryFormatting(t *testing.T) {
 
 	// Failed check summary (0 passed).
 	wFail := NewCheckProgressWatch(nil)
-	_ = wFail.Observe("cs_3", "", map[string]bool{"src/vet": true}, []*corev1.CheckRun{
-		{CheckName: "src/vet", Status: "failed"},
+	_ = wFail.Observe("cs_3", "", map[string]bool{"src/vet": true}, []*corev1.CheckVerdict{
+		{CheckKey: "src/vet", Status: "failed"},
 	})
 	if got, want := wFail.RequiredSummary("cs_3"), "failed: src/vet"; got != want {
 		t.Fatalf("RequiredSummary(failed) = %q, want %q", got, want)
@@ -617,12 +597,12 @@ func TestTopLevelLandWaitFailsFastOnStaticManualGateBlockers(t *testing.T) {
 		{Id: "lq_1", ChangesetId: "cs_2000000001", State: "validating", AutoMerge: true, FailureReason: `required check "src/github-ci" has no result`},
 		{Id: "lq_1", ChangesetId: "cs_2000000001", State: "validating", AutoMerge: true, FailureReason: `required check "src/github-ci" has no result`},
 	}
-	srv.checkRunSeq = [][]*corev1.CheckRun{
-		{{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "running"}},
-		{{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "running"}},
-		{{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "running"}},
-		{{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "passed"}},
-		{{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "passed"}},
+	srv.verdictSeq = [][]*corev1.CheckVerdict{
+		{{CheckKey: "src/test", PatchsetId: "ps_1", Status: "running", Required: true}},
+		{{CheckKey: "src/test", PatchsetId: "ps_1", Status: "running", Required: true}},
+		{{CheckKey: "src/test", PatchsetId: "ps_1", Status: "running", Required: true}},
+		{{CheckKey: "src/test", PatchsetId: "ps_1", Status: "passed", Required: true}},
+		{{CheckKey: "src/test", PatchsetId: "ps_1", Status: "passed", Required: true}},
 	}
 
 	addr := startFakeLandWatchGRPC(t, srv)
@@ -635,7 +615,7 @@ func TestTopLevelLandWaitFailsFastOnStaticManualGateBlockers(t *testing.T) {
 	if !clibase.IsUserErrorCode(err, "land_manual_gate_blocked") {
 		t.Fatalf("err = %v, want land_manual_gate_blocked", err)
 	}
-	if !strings.Contains(err.Error(), "gs auto allow 2000000001") {
+	if !strings.Contains(err.Error(), "gs cs allow-secrets 2000000001") {
 		t.Fatalf("err missing exact remediation command: %v", err)
 	}
 	if len(srv.statusCalls) != 2 {

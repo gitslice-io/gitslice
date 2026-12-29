@@ -112,9 +112,9 @@ func Generate() ([]byte, error) {
 	buf.WriteString("func mountConnectServices(mount func(string, http.Handler), handlers *service.Handlers, limiters *serverLimiters, opts ...connect.HandlerOption) {\n")
 	for _, svc := range services {
 		adapterExpr := fmt.Sprintf("connect%sAdapter{svc: handlers.%s}", svc.Name, svc.HandlerField)
-		if svc.Name == "AutomationRunService" {
-			fmt.Fprintf(&buf, "\tautomationRunOpts := append(append([]connect.HandlerOption{}, opts...), connect.WithInterceptors(connectAutomationRunFailureInterceptor(limiters)))\n")
-			fmt.Fprintf(&buf, "\tmount(corev1connect.New%sHandler(%s, automationRunOpts...))\n", svc.Name, adapterExpr)
+		if svc.Name == "WorkflowRunService" {
+			fmt.Fprintf(&buf, "\tworkflowRunOpts := append(append([]connect.HandlerOption{}, opts...), connect.WithInterceptors(connectWorkflowRunFailureInterceptor(limiters)))\n")
+			fmt.Fprintf(&buf, "\tmount(corev1connect.New%sHandler(%s, workflowRunOpts...))\n", svc.Name, adapterExpr)
 		} else {
 			fmt.Fprintf(&buf, "\tmount(corev1connect.New%sHandler(%s, opts...))\n", svc.Name, adapterExpr)
 		}

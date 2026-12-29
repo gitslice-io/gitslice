@@ -22,17 +22,18 @@ import (
 type fakeLandRerunIntegrationServer struct {
 	corev1.UnimplementedChangesetServiceServer
 	corev1.UnimplementedCheckServiceServer
-	corev1.UnimplementedAutomationServiceServer
+	corev1.UnimplementedWorkflowServiceServer
 
-	mu              sync.Mutex
-	cs              *corev1.Changeset
-	checkRunSeq     [][]*corev1.CheckRun
-	checkListCalls  int
-	rerunCheckCalls []string
-	enqueueCalls    []*corev1.EnqueueLandRequest
-	statusSeq       []*corev1.LandQueueEntry
-	statusCalls     int
-	events          []string
+	mu             sync.Mutex
+	cs             *corev1.Changeset
+	verdictSeq     [][]*corev1.CheckVerdict
+	checkListCalls int
+	wfRuns         []*corev1.WorkflowRun
+	rerunRunCalls  []string
+	enqueueCalls   []*corev1.EnqueueLandRequest
+	statusSeq      []*corev1.LandQueueEntry
+	statusCalls    int
+	events         []string
 }
 
 func (s *fakeLandRerunIntegrationServer) GetChangeset(_ context.Context, _ *corev1.GetChangesetRequest) (*corev1.Changeset, error) {
@@ -41,44 +42,46 @@ func (s *fakeLandRerunIntegrationServer) GetChangeset(_ context.Context, _ *core
 	return s.cs, nil
 }
 
-func (s *fakeLandRerunIntegrationServer) ListCheckRuns(_ context.Context, _ *corev1.ListCheckRunsRequest) (*corev1.ListCheckRunsResponse, error) {
+func (s *fakeLandRerunIntegrationServer) ListChecks(_ context.Context, _ *corev1.ListChecksRequest) (*corev1.ListChecksResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	idx := s.checkListCalls
 	s.checkListCalls++
-	if len(s.checkRunSeq) == 0 {
-		return &corev1.ListCheckRunsResponse{}, nil
+	if len(s.verdictSeq) == 0 {
+		return &corev1.ListChecksResponse{}, nil
 	}
-	if idx >= len(s.checkRunSeq) {
-		idx = len(s.checkRunSeq) - 1
+	if idx >= len(s.verdictSeq) {
+		idx = len(s.verdictSeq) - 1
 	}
-	return &corev1.ListCheckRunsResponse{Runs: s.checkRunSeq[idx]}, nil
+	return &corev1.ListChecksResponse{Checks: s.verdictSeq[idx]}, nil
 }
 
-func (s *fakeLandRerunIntegrationServer) RerunCheck(_ context.Context, req *corev1.RerunCheckRequest) (*corev1.CheckRun, error) {
+func (s *fakeLandRerunIntegrationServer) ListRuns(_ context.Context, _ *corev1.ListRunsRequest) (*corev1.ListRunsResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.rerunCheckCalls = append(s.rerunCheckCalls, req.GetRunId())
-	s.events = append(s.events, "RerunCheck:"+req.GetRunId())
-	if len(s.checkRunSeq) > 0 {
-		for _, r := range s.checkRunSeq[0] {
-			if r.GetId() == req.GetRunId() {
-				return &corev1.CheckRun{
+	return &corev1.ListRunsResponse{Runs: s.wfRuns}, nil
+}
+
+func (s *fakeLandRerunIntegrationServer) RerunRun(_ context.Context, req *corev1.RerunRunRequest) (*corev1.RerunRunResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rerunRunCalls = append(s.rerunRunCalls, req.GetRunId())
+	s.events = append(s.events, "RerunRun:"+req.GetRunId())
+	for _, r := range s.wfRuns {
+		if r.GetId() == req.GetRunId() {
+			return &corev1.RerunRunResponse{
+				Run: &corev1.WorkflowRun{
 					Id:          r.GetId() + "_retry",
 					ChangesetId: r.GetChangesetId(),
 					PatchsetId:  r.GetPatchsetId(),
-					CheckName:   r.GetCheckName(),
-					Status:      "queued",
+					WorkflowId:  r.GetWorkflowId(),
+					Phase:       "queued",
 					Attempt:     r.GetAttempt() + 1,
-				}, nil
-			}
+				},
+			}, nil
 		}
 	}
-	return nil, status.Error(codes.NotFound, "check run not found")
-}
-
-func (s *fakeLandRerunIntegrationServer) ListAutomationRuns(_ context.Context, _ *corev1.ListAutomationRunsRequest) (*corev1.ListAutomationRunsResponse, error) {
-	return &corev1.ListAutomationRunsResponse{}, nil
+	return nil, status.Error(codes.NotFound, "workflow run not found")
 }
 
 func (s *fakeLandRerunIntegrationServer) EnqueueLand(_ context.Context, req *corev1.EnqueueLandRequest) (*corev1.LandQueueEntry, error) {
@@ -120,7 +123,7 @@ func startFakeLandRerunIntegrationGRPC(t *testing.T, srv *fakeLandRerunIntegrati
 	gs := grpc.NewServer()
 	corev1.RegisterChangesetServiceServer(gs, srv)
 	corev1.RegisterCheckServiceServer(gs, srv)
-	corev1.RegisterAutomationServiceServer(gs, srv)
+	corev1.RegisterWorkflowServiceServer(gs, srv)
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(func() {
 		gs.Stop()
@@ -139,7 +142,7 @@ func startFakeLandRerunIntegrationGRPC(t *testing.T, srv *fakeLandRerunIntegrati
 	return home
 }
 
-func TestEndToEndAutoRerunRelandAndLandRetryFailedOutsideWorkspace(t *testing.T) {
+func TestEndToEndWorkflowRerunRelandAndLandRetryFailedOutsideWorkspace(t *testing.T) {
 	csID := "cs_79ad586afc0000000000"
 	srv := &fakeLandRerunIntegrationServer{
 		cs: &corev1.Changeset{
@@ -153,10 +156,13 @@ func TestEndToEndAutoRerunRelandAndLandRetryFailedOutsideWorkspace(t *testing.T)
 			},
 			Patchsets: []*corev1.Patchset{{Id: "ps_1", Number: 1}},
 		},
-		checkRunSeq: [][]*corev1.CheckRun{
-			{{Id: "run_flaky1", ChangesetId: csID, PatchsetId: "ps_1", CheckName: "gitslice/src/test", Status: "failed", Attempt: 1}},
-			{{Id: "run_flaky1_retry", ChangesetId: csID, PatchsetId: "ps_1", CheckName: "gitslice/src/test", Status: "running", Attempt: 2}},
-			{{Id: "run_flaky1_retry", ChangesetId: csID, PatchsetId: "ps_1", CheckName: "gitslice/src/test", Status: "passed", Attempt: 2, DurationMs: 900}},
+		wfRuns: []*corev1.WorkflowRun{
+			{Id: "wrun_flaky1", ChangesetId: csID, PatchsetId: "ps_1", WorkflowId: "gitslice/src/test", Phase: "completed", Conclusion: "failure", Attempt: 1},
+		},
+		verdictSeq: [][]*corev1.CheckVerdict{
+			{{CheckKey: "gitslice/src/test", Status: "failed", Required: true, ProducerWorkflowId: "gitslice/src/test", ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_flaky1"}}},
+			{{CheckKey: "gitslice/src/test", Status: "running", Required: true, ProducerWorkflowId: "gitslice/src/test", ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_flaky1_retry"}}},
+			{{CheckKey: "gitslice/src/test", Status: "passed", Required: true, ProducerWorkflowId: "gitslice/src/test", ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_flaky1_retry"}}},
 		},
 		statusSeq: []*corev1.LandQueueEntry{
 			{Id: "lq_int_1", ChangesetId: csID, State: "validating", FailureReason: `waiting for required check "gitslice/src/test" (running)`},
@@ -166,7 +172,7 @@ func TestEndToEndAutoRerunRelandAndLandRetryFailedOutsideWorkspace(t *testing.T)
 	home := startFakeLandRerunIntegrationGRPC(t, srv)
 	nonWorkspaceDir := t.TempDir()
 
-	// 1. gs auto rerun --changeset 79ad586afc --failed --reland --watch-timeout 25m (outside workspace!)
+	// 1. gs workflow rerun --changeset 79ad586afc --failed --reland --watch-timeout 25m (outside workspace!)
 	var stdout, stderr bytes.Buffer
 	r := Runner{
 		Stdout:   &stdout,
@@ -179,13 +185,13 @@ func TestEndToEndAutoRerunRelandAndLandRetryFailedOutsideWorkspace(t *testing.T)
 			Sleep:        func(context.Context, time.Duration) error { return nil },
 		},
 	}
-	if err := r.Run(context.Background(), []string{"auto", "rerun", "--changeset", "79ad586afc", "--failed", "--reland", "--watch-timeout", "25m"}); err != nil {
-		t.Fatalf("gs auto rerun --failed --reland --watch-timeout failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+	if err := r.Run(context.Background(), []string{"workflow", "rerun", "--changeset", "79ad586afc", "--failed", "--reland", "--watch-timeout", "25m"}); err != nil {
+		t.Fatalf("gs workflow rerun --failed --reland --watch-timeout failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
 	}
-	if strings.Join(srv.events, ",") != "RerunCheck:run_flaky1,EnqueueLand:"+csID {
+	if strings.Join(srv.events, ",") != "RerunRun:wrun_flaky1,EnqueueLand:"+csID {
 		t.Fatalf("events = %v, want rerun before enqueue", srv.events)
 	}
-	if !strings.Contains(stdout.String(), "rerunning gitslice/src/test as run_flaky1_retry") ||
+	if !strings.Contains(stdout.String(), "rerunning gitslice/src/test as wrun_flaky1_retry") ||
 		!strings.Contains(stdout.String(), "landed 79ad586afc to refs/global/main") {
 		t.Fatalf("unexpected stdout:\n%s", stdout.String())
 	}
@@ -203,14 +209,14 @@ func TestEndToEndAutoRerunRelandAndLandRetryFailedOutsideWorkspace(t *testing.T)
 	if err := r.Run(context.Background(), []string{"land", "79ad586afc", "--no-push", "--retry-failed", "--watch-timeout", "25m", "--json"}); err != nil {
 		t.Fatalf("gs land --retry-failed --watch-timeout --json failed: %v\nstderr:\n%s", err, stderr.String())
 	}
-	if strings.Join(srv.events, ",") != "RerunCheck:run_flaky1,EnqueueLand:"+csID {
+	if strings.Join(srv.events, ",") != "RerunRun:wrun_flaky1,EnqueueLand:"+csID {
 		t.Fatalf("land --retry-failed events = %v, want rerun before enqueue", srv.events)
 	}
 	var landOut changeset.LandQueueEntryOutput
 	if err := json.Unmarshal(stdout.Bytes(), &landOut); err != nil {
 		t.Fatalf("invalid land JSON: %v\n%s", err, stdout.String())
 	}
-	if landOut.State != "landed" || len(landOut.RerunChecks) != 1 || landOut.RerunChecks[0].RunID != "run_flaky1_retry" {
+	if landOut.State != "landed" || len(landOut.RerunRuns) != 1 || landOut.RerunRuns[0].RunID != "wrun_flaky1_retry" {
 		t.Fatalf("unexpected land --retry-failed JSON: %+v", landOut)
 	}
 }

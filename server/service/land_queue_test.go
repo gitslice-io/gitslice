@@ -628,16 +628,15 @@ func TestLandQueueConcurrentEnqueuesCancelsAndCleanShutdownRace(t *testing.T) {
 
 func TestServiceLandQueueEndToEndWithChangesetAndCheckServices(t *testing.T) {
 	mem, handlers, ctx, sliceRef, baseCommit, cleanup := setupCarryoverTestEnv(t, "svc-landq", map[string]string{
-		"/acme/.gitslice/config.yaml": `version: 1
-automations:
+		"/acme/.gitslice/config.yaml": `version: 2
+checks:
   unit:
-    on: [changeset.created, changeset.updated]
     required: true
     paths: ["svc-*/**"]
-    action:
-      bash:
-        image: alpine
-        run: "go test ./..."
+    runs_on: pool
+    container:
+      image: alpine
+    run: "go test ./..."
 `,
 		"/acme/svc-1/a.go": "package s1\n",
 		"/acme/svc-2/a.go": "package s2\n",
@@ -654,13 +653,31 @@ automations:
 	csBad, psBad := createDraftWithEditsForHotMergeTest(t, ctx, handlers, sliceRef, baseCommit, map[string]string{
 		"/acme/svc-2/a.go": "package s2\nconst V = 1\n",
 	}, "bad check")
-	badRuns, err := mem.Checks.ListCheckRuns(ctx, csBad.Id, psBad.Id)
+	badRuns, _, err := mem.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
+		ChangesetID: csBad.Id,
+		PatchsetID:  psBad.Id,
+		Limit:       10,
+	})
 	if err != nil || len(badRuns) == 0 {
-		t.Fatalf("ListCheckRuns(csBad) = %v, %v", badRuns, err)
+		t.Fatalf("ListRuns(csBad) = %v, %v", badRuns, err)
 	}
-	if _, err := mem.Checks.UpdateCheckRunStatus(ctx, badRuns[0].Id, "failed", 1, "unit test failed"); err != nil {
+	badEpoch := badRuns[0].ExecutionEpoch
+	if badRuns[0].Phase == "queued" {
+		claimed, _, cerr := mem.Workflows.ClaimRunnerRun(ctx, badRuns[0].ID, "rnr_bad", "rnr_bad/inst", "wls_bad", 0, time.Minute, time.Minute)
+		if cerr != nil {
+			t.Fatal(cerr)
+		}
+		badEpoch = claimed.ExecutionEpoch
+	}
+	exitOne := 1
+	if _, err := mem.Workflows.FinishRunAndPromoteStaged(ctx, badRuns[0].ID, badEpoch, "failure", "", &exitOne); err != nil {
 		t.Fatal(err)
 	}
+	badFin, err := mem.Workflows.GetRun(ctx, badRuns[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handlers.Workflow.Engine.OnRunFinalized(ctx, badFin)
 
 	cs2, ps2 := createDraftWithEditsForHotMergeTest(t, ctx, handlers, sliceRef, baseCommit, map[string]string{
 		"/acme/svc-3/a.go": "package s3\nconst V = 1\n",
@@ -1091,29 +1108,29 @@ func TestLandQueueCloseLetsInFlightBatchFinish(t *testing.T) {
 	})
 }
 
-type failingAgentStore struct {
-	storage.AgentStore
+type failingRunnerStore struct {
+	storage.RunnerStore
 	calls atomic.Int32
 }
 
-func (f *failingAgentStore) RegisterDaemon(ctx context.Context, in storage.AgentDaemonInput) (*corev1.AgentDaemon, error) {
+func (f *failingRunnerStore) RegisterRunner(ctx context.Context, in storage.RunnerInput) (*corev1.Runner, error) {
 	f.calls.Add(1)
-	return f.AgentStore.RegisterDaemon(ctx, in)
+	return f.RunnerStore.RegisterRunner(ctx, in)
 }
 
-func (f *failingAgentStore) SetDaemonStatus(ctx context.Context, daemonID, st string) error {
+func (f *failingRunnerStore) SetRunnerStatus(ctx context.Context, runnerID, st string) error {
 	f.calls.Add(1)
-	return f.AgentStore.SetDaemonStatus(ctx, daemonID, st)
+	return f.RunnerStore.SetRunnerStatus(ctx, runnerID, st)
 }
 
-func (f *failingAgentStore) SetDaemonStandby(ctx context.Context, daemonID string, until time.Time) error {
+func (f *failingRunnerStore) SetRunnerStandby(ctx context.Context, runnerID string, until time.Time) error {
 	f.calls.Add(1)
-	return f.AgentStore.SetDaemonStandby(ctx, daemonID, until)
+	return f.RunnerStore.SetRunnerStandby(ctx, runnerID, until)
 }
 
 func TestStandbyPollIdleGateSkipsSQL(t *testing.T) {
 	mem, _ := newMemoryHandlers()
-	spyAgents := &failingAgentStore{AgentStore: mem.Agents}
+	spyRunners := &failingRunnerStore{RunnerStore: mem.Runners}
 	gate := activity.NewIdle(time.Minute)
 	handlers := New(Stores{
 		Auth:       mem.Auth,
@@ -1121,8 +1138,8 @@ func TestStandbyPollIdleGateSkipsSQL(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     spyAgents,
-		Checks:     mem.Checks,
+		Runners:    spyRunners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil, Options{
 		ActivityGate: gate,
 	})
@@ -1131,7 +1148,7 @@ func TestStandbyPollIdleGateSkipsSQL(t *testing.T) {
 	// While gate is asleep, StandbyPoll must return Pending: false with zero SQL calls.
 	resp, err := handlers.Runner.StandbyPoll(ctx, &corev1.StandbyPollRequest{
 		Name:    "ci-idle",
-		Runtime: automationDaemonRuntime,
+		Runtime: workflowRunnerRuntime,
 	})
 	if err != nil {
 		t.Fatalf("StandbyPoll while idle: %v", err)
@@ -1142,34 +1159,34 @@ func TestStandbyPollIdleGateSkipsSQL(t *testing.T) {
 	if resp.GetPollAfterMs() <= 0 {
 		t.Fatalf("StandbyPoll while idle PollAfterMs = %d, want > 0", resp.GetPollAfterMs())
 	}
-	if got := spyAgents.calls.Load(); got != 0 {
-		t.Fatalf("StandbyPoll while idle made %d AgentStore calls, want 0", got)
+	if got := spyRunners.calls.Load(); got != 0 {
+		t.Fatalf("StandbyPoll while idle made %d RunnerStore calls, want 0", got)
 	}
 
 	// Once traffic wakes the gate, StandbyPoll registers and queries SQL normally.
 	gate.Begin()()
 	respAwake, err := handlers.Runner.StandbyPoll(ctx, &corev1.StandbyPollRequest{
 		Name:    "ci-idle",
-		Runtime: automationDaemonRuntime,
+		Runtime: workflowRunnerRuntime,
 	})
 	if err != nil {
 		t.Fatalf("StandbyPoll while awake: %v", err)
 	}
-	if respAwake.GetDaemonId() == "" || spyAgents.calls.Load() == 0 {
-		t.Fatalf("StandbyPoll while awake did not register daemon: resp=%+v calls=%d", respAwake, spyAgents.calls.Load())
+	if respAwake.GetRunnerId() == "" || spyRunners.calls.Load() == 0 {
+		t.Fatalf("StandbyPoll while awake did not register runner: resp=%+v calls=%d", respAwake, spyRunners.calls.Load())
 	}
 }
 
 func TestRunnerIdleHeartbeatDefersSQLWhenGateAsleep(t *testing.T) {
 	mem, _ := newMemoryHandlers()
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
-	daemon, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
-		SubjectID: "user_alice", Account: "acme", Name: "sleep-runner", Runtime: automationDaemonRuntime,
+	runner, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{
+		SubjectID: "user_alice", Account: "acme", Name: "sleep-runner", Runtime: workflowRunnerRuntime,
 	})
 	if err != nil {
-		t.Fatalf("RegisterDaemon: %v", err)
+		t.Fatalf("RegisterRunner: %v", err)
 	}
-	spyAgents := &failingAgentStore{AgentStore: mem.Agents}
+	spyRunners := &failingRunnerStore{RunnerStore: mem.Runners}
 	gate := activity.NewIdle(time.Minute)
 	handlers := New(Stores{
 		Auth:       mem.Auth,
@@ -1177,39 +1194,39 @@ func TestRunnerIdleHeartbeatDefersSQLWhenGateAsleep(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     spyAgents,
-		Checks:     mem.Checks,
+		Runners:    spyRunners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil, Options{
 		ActivityGate: gate,
 	})
 
-	conn := &runnerhub.DaemonConn{DaemonID: daemon.Id, Instance: daemon.Id + "/1"}
+	conn := &runnerhub.DaemonConn{DaemonID: runner.Id, Instance: runner.Id + "/1"}
 	now := time.Now()
 
-	// Even past idleDaemonStatusEvery, an asleep explicit gate with no active runs defers SQL writes.
-	next := handlers.Runner.daemonHeartbeat(ctx, daemon.Id, conn, time.Time{}, now)
-	if !next.IsZero() || spyAgents.calls.Load() != 0 {
-		t.Fatalf("idle heartbeat with asleep gate wrote SQL: next=%v calls=%d", next, spyAgents.calls.Load())
+	// Even past idleRunnerStatusEvery, an asleep explicit gate with no active runs defers SQL writes.
+	next := handlers.Runner.runnerHeartbeat(ctx, runner.Id, conn, nil, time.Time{}, now)
+	if !next.IsZero() || spyRunners.calls.Load() != 0 {
+		t.Fatalf("idle heartbeat with asleep gate wrote SQL: next=%v calls=%d", next, spyRunners.calls.Load())
 	}
-	next2 := handlers.Runner.daemonHeartbeat(ctx, daemon.Id, conn, now, now.Add(2*idleDaemonStatusEvery))
-	if !next2.Equal(now) || spyAgents.calls.Load() != 0 {
-		t.Fatalf("hourly heartbeat with asleep gate wrote SQL: next=%v calls=%d", next2, spyAgents.calls.Load())
+	next2 := handlers.Runner.runnerHeartbeat(ctx, runner.Id, conn, nil, now, now.Add(2*idleRunnerStatusEvery))
+	if !next2.Equal(now) || spyRunners.calls.Load() != 0 {
+		t.Fatalf("hourly heartbeat with asleep gate wrote SQL: next=%v calls=%d", next2, spyRunners.calls.Load())
 	}
 
 	// Active runs still renew SQL status even while gate is asleep.
 	conn.TrackRun("run_active")
-	nextRun := handlers.Runner.daemonHeartbeat(ctx, daemon.Id, conn, now, now.Add(3*idleDaemonStatusEvery))
+	nextRun := handlers.Runner.runnerHeartbeat(ctx, runner.Id, conn, nil, now, now.Add(3*idleRunnerStatusEvery))
 	conn.UntrackRun("run_active")
-	if !nextRun.IsZero() || spyAgents.calls.Load() == 0 {
-		t.Fatalf("heartbeat with active run should write SQL: next=%v calls=%d", nextRun, spyAgents.calls.Load())
+	if !nextRun.IsZero() || spyRunners.calls.Load() == 0 {
+		t.Fatalf("heartbeat with active run should write SQL: next=%v calls=%d", nextRun, spyRunners.calls.Load())
 	}
 
 	// Waking the gate resumes normal SQL heartbeat updates.
-	beforeWake := spyAgents.calls.Load()
+	beforeWake := spyRunners.calls.Load()
 	gate.Begin()()
-	nextAwake := handlers.Runner.daemonHeartbeat(ctx, daemon.Id, conn, time.Time{}, now.Add(4*idleDaemonStatusEvery))
-	if !nextAwake.IsZero() || spyAgents.calls.Load() <= beforeWake {
-		t.Fatalf("heartbeat after gate wake did not write SQL: next=%v before=%d after=%d", nextAwake, beforeWake, spyAgents.calls.Load())
+	nextAwake := handlers.Runner.runnerHeartbeat(ctx, runner.Id, conn, nil, time.Time{}, now.Add(4*idleRunnerStatusEvery))
+	if !nextAwake.IsZero() || spyRunners.calls.Load() <= beforeWake {
+		t.Fatalf("heartbeat after gate wake did not write SQL: next=%v before=%d after=%d", nextAwake, beforeWake, spyRunners.calls.Load())
 	}
 }
 
@@ -1743,54 +1760,46 @@ func TestServiceBatchValidatorFailsFastOnLaterFailedCheck(t *testing.T) {
 	ctx := subjectCtx("user_alice")
 	mem, h := newSliceMemberHandlers(t)
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
-	commitSliceFile(t, ctx, h, mem, sliceRef, "/acme/payment/.gitslice/config.yaml", `version: 1
+	baseCommit := commitSliceFile(t, ctx, h, mem, sliceRef, "/acme/payment/.gitslice/config.yaml", `version: 2
 checks:
   build:
     required: true
     paths: ["**/*.go"]
+    runs_on: pool
+    container:
+      image: alpine
     run: "echo ok"
   e2e-rpc:
     required: true
     paths: ["**/*.go"]
+    runs_on: pool
+    container:
+      image: alpine
     run: "echo ok"
 `)
-	refHead, err := mem.Repository.GetRef(ctx, storage.DefaultTargetRef)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cs, err := mem.Changesets.Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
-		AuthoringSlice: sliceRef,
-		BaseCommitId:   refHead.CommitId,
-		Title:          "fail fast test",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ps, err := mem.Changesets.AddPatchset(ctx, cs.Id, "", &corev1.Patchset{
-		BaseCommitId: refHead.CommitId,
-		Author:       "user_alice",
-		ChangedPaths: []string{"/acme/payment/app.go"},
-		FileEdits:    []*corev1.FileEdit{{Op: "update", Path: "/acme/payment/app.go", BlobId: "b1", ContentHash: "sha256:h1", Mode: 0o100644}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cs, ps := createStandaloneChangesetWithPatchsetForSlice(t, ctx, h, sliceRef, baseCommit, "fail fast test", "/acme/payment/app.go", "package payment\n")
 	// Earlier alphabetical check (payment/build) is still running while later check (payment/e2e-rpc) errored.
-	if _, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+	runs, _, err := mem.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
 		ChangesetID: cs.Id,
 		PatchsetID:  ps.Id,
-		CheckName:   "payment/build",
-		Status:      "running",
-	}); err != nil {
-		t.Fatal(err)
+		Limit:       10,
+	})
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("ListRuns = (%d, %v), want 2 runs", len(runs), err)
 	}
-	if _, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps.Id,
-		CheckName:   "payment/e2e-rpc",
-		Status:      "errored",
-	}); err != nil {
-		t.Fatal(err)
+	for _, r := range runs {
+		claimed, _, cerr := mem.Workflows.ClaimRunnerRun(ctx, r.ID, "rnr_ff", "rnr_ff/inst", "wls_"+r.ID, 0, time.Minute, time.Minute)
+		if cerr != nil {
+			t.Fatal(cerr)
+		}
+		if r.WorkflowID == "payment/e2e-rpc" {
+			exitOne := 1
+			if _, ferr := mem.Workflows.FinishRunAndPromoteStaged(ctx, r.ID, claimed.ExecutionEpoch, "infra_error", "runner crash", &exitOne); ferr != nil {
+				t.Fatal(ferr)
+			}
+			fin, _ := mem.Workflows.GetRun(ctx, r.ID)
+			h.Workflow.Engine.OnRunFinalized(ctx, fin)
+		}
 	}
 
 	validator := &ServiceBatchValidator{Changesets: h.Changeset, Checks: h.Check}

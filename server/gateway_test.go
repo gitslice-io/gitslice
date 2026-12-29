@@ -167,8 +167,8 @@ func TestConnectHTTPTransportPolicyAndObservabilityParity(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, mem.Objects, nil)
 
 	cfg := Config{
@@ -286,8 +286,8 @@ func TestConnectWatchEventsStreamingHeadersAndCORS(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
+		Runners:        mem.Runners,
+		Workflows:        mem.Workflows,
 		Notifications: mem.Notifications,
 	}, mem.Objects, nil)
 

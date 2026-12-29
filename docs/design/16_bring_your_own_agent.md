@@ -1,52 +1,61 @@
-# 16. Self-Hosted Runner Daemons & Patchset Conversations
+# 16. Self-Hosted Runner Daemons, BYOA Agents & Patchset Conversations
 
-This document describes two closely related host-machine capabilities:
+This document describes three closely related host-machine capabilities:
 
-1. **Self-hosted runner daemons (`gs runner`, `RunnerService`, `cli/internal/runnerd/`)** that execute folder-scoped CI checks, regenerators, and `runs_on` automations on user-owned machines behind NAT.
-2. **Scoped patchset conversation attachments (`ChangesetService`, `cli/internal/transcripts/`)** that let external coding-agent harnesses attach strictly the conversation slice that produced a specific patchset.
+1. **Self-hosted runner daemons (`gs runner`, `RunnerService`, `cli/internal/runnerd/`)** that execute containerized `runs_on: pool` checks/workflows, targeted `runs_on: { self_hosted: [...] }` jobs (containerized or explicit `host_exec: true`), and merge regenerators on user-owned machines behind NAT.
+2. **Bring-Your-Own-Agent (BYOA) workflow execution (`agent:` body)** that dispatches local coding-agent harnesses (`claude`, `codex`, `opencode`, `agy`, `custom`) with trusted-ref prompt loading, least-privilege MCP tool allowlists, narrow `write_paths`, and instant ephemeral key revocation.
+3. **Scoped patchset conversation attachments (`ChangesetService`, `cli/internal/transcripts/`)** that let external coding-agent harnesses attach strictly the conversation slice that produced a specific patchset.
 
-For agents connecting to Gitslice as an MCP tool server, see `gs mcp` (`contracts/mcpserver/`, [03_core_api.md](03_core_api.md)) and [04_cli_design.md](04_cli_design.md). For `.gitslice/config.yaml` (`automations:` / `checks:`) execution, check dispatch, and `runs_on` targeting, see [34_automations.md](34_automations.md).
+For agents connecting to Gitslice as an MCP tool server, see `gs mcp` (`contracts/mcpserver/`, [03_core_api.md](03_core_api.md)) and [04_cli_design.md](04_cli_design.md). For `version: 2` `.gitslice/config.yaml` (`checks:`, `defaults:`, `services:`) and `.gitslice/workflows/*.yaml` execution, placement trust classes, and submit gating, see [34_workflows_and_checks.md](34_workflows_and_checks.md).
 
 ---
 
 ## 1. Self-Hosted Runner Daemons
 
-### Architecture & Outbound Relay
+### Architecture, Placement Trust Classes & Outbound Relay
 
-A runner daemon (`gs runner start`) runs on a laptop, build host, or VM behind NAT with no inbound network ports. It holds an outbound bidirectional gRPC stream (`RunnerService.Connect`) to the central Gitslice server, or detaches into zero-idle standby via `StandbyPoll` and the Cloudflare Doorbell Worker (`//gitslice/workers/doorbell/`).
+A runner daemon (`gs runner start`) runs on a laptop, build host, or VM behind NAT with no inbound network ports. It holds an outbound bidirectional gRPC stream (`RunnerService.Connect`) to the central Gitslice server, or detaches into zero-idle standby via `StandbyPoll` and the capacity-aware Cloudflare Doorbell Worker (`//gitslice/workers/doorbell/`).
 
-All check runs, automation jobs, and local push event subscriptions for a runner multiplex over that runner's connection, keyed by run ID.
+All workflow runs (CI checks, pipelines, regenerators, BYOA agents) and local push event subscriptions for a runner multiplex over that single `RunnerService.Connect` connection, keyed by unified `run_...` IDs and strictly fenced by `(run_id, execution_epoch, lease_id)`.
 
-### Proto Surface (`proto/core/v1/runner.proto`, `runner_types.proto` & `proto/core/v1/agent.proto`)
+Placement trust classes (`runs_on:`) never silently degrade:
 
-`RunnerService` is the canonical service (`AgentDaemon`, `RunnerMetadata`, and `RunnerStatsSummary` live in `runner_types.proto` for sharing with `notification.proto`); `AgentService` (`server/service/agent_compat.go`) is kept as a wire-compatible compatibility alias:
+- **`runs_on: hosted`**: isolated hosted runtime (`workers/workflow-dispatch/`). If unconfigured on a self-hosted installation, fails explicitly with `hosted_unavailable` — never falls back to self-hosted runners.
+- **`runs_on: pool`** (or `{ pool, labels, os, arch }`): slice or account container runner pool (`container_sandbox` trust class only; isolated OCI container execution is mandatory and bare host execution is forbidden).
+- **`runs_on: { self_hosted: [label | @account/group | runner_id], host_exec: false|true }`**: targeted self-hosted runners. Labels are scheduling selectors ONLY — never authorization grants; pool membership, slice exposure, `@group` membership, and runner capabilities (`--allow-host-exec` for `host_exec: true`) are verified independently before claim. `host_exec: true` is forbidden for untrusted/contributor changeset CI.
 
-- **Stream & standby:**
-  - `rpc Connect(stream DaemonMessage) returns (stream ServerMessage)` — first message registers the runner (`RegisterDaemon{name, runtime, version, labels, ...}`); server replies `DaemonRegistered{daemon_id}`. Subsequent traffic carries `Heartbeat`, check/automation dispatch, streaming logs, and `Ping`.
+### Proto Surface (`proto/core/v1/runner.proto` & `runner_types.proto`)
+
+`RunnerService` is the sole canonical runner service (legacy `AgentService`, `POST /automation-runner/claim`, and `gs runner poll` are retired):
+
+- **Unified execution & standby transport:**
+  - `rpc Connect(stream RunnerMessage) returns (stream ServerMessage)` — registers the runner (`RegisterRunner{name, runtime, version, labels, capabilities, ...}` -> `RunnerRegistered{runner_id, ...}`), streams `Heartbeat`, `Detach`, `SubscribeEvents` / `WatchEvent`, `CliUpdateAvailable` (idle auto-upgrade), sequenced execution assignments (`AssignRuns` carrying `WorkflowRunAssignment` / `RunnerAgentAssignment`), monotonic sequenced updates (`WorkflowRunUpdate` + `WorkflowRunAck` with reconnect replay), epoch-fenced `CancelAssignedRun`, and `Ping`.
   - `rpc StandbyPoll(StandbyPollRequest) returns (StandbyPollResponse)` — keeps detached runners online without holding an open gRPC stream so serverless deployments can scale to zero.
-- **Management RPCs (unary, exposed over gRPC and ConnectRPC):**
-  - `ListRunners` (`AgentService.ListDaemons`)
-  - `RenameRunner` (`AgentService.RenameDaemon`)
-  - `ExposeRunner` (`AgentService.ExposeDaemon`)
-  - `UnexposeRunner` (`AgentService.UnexposeDaemon`)
-  - `SetRunnerLabels` (`AgentService.SetDaemonLabels`)
-  - `GetRunnerStats` (`AgentService.GetDaemonStats`)
+- **Management & pool RPCs (unary, exposed over gRPC and ConnectRPC):**
+  - `ListRunners`
+  - `RenameRunner`
+  - `ExposeRunner` / `UnexposeRunner`
+  - `SetRunnerLabels`
+  - `GetRunnerStats` (tracks all unified workflow runs with clickable `/runs/<run_id>` links)
+  - `GetAccountRunnerPool` / `SetAccountRunnerPool` / `SetSliceRunnerPool`
 
-### Server Hub & Standby Doorbell (`server/service/runner*.go`, `server/service/doorbell.go`)
+### Server Hub, Portable Claim & Capacity-Aware Doorbell (`server/service/runner*.go`, `server/service/doorbell.go`)
 
-- **Registry (`server/service/runner.go`, `runner_connect.go`, `runner_manage.go`, `runner_standby.go`):**
-  - `Connect` authenticates the calling subject, upserts the runner row in `agent_daemons` (`status = online`), and registers the live send channel in the hub. On stream end, the runner is marked `offline` unless it detached cleanly into `StandbyPoll`.
-  - Long-lived `Connect` streams are exempt from idle-activity gating (`activity.RunnerConnectPath` and legacy `activity.DaemonConnectPath`), and idle heartbeats write to PostgreSQL once an hour rather than every 20 seconds.
-- **StandbyPoll & Cloudflare Doorbell (`cli/internal/runnerd/doorbell.go`, `daemon_standby.go`, `server/service/doorbell.go`):**
+- **Registry & Portable Claim Transaction:**
+  - `Connect` authenticates the calling subject, upserts the runner row in `runners` (`status = online`), and registers the live send channel in the hub. On stream end, the runner is marked `offline` unless it detached cleanly into `StandbyPoll`.
+  - Runs targeting `execution_target = 'runner'` transition `queued -> running` exclusively via the Portable Claim Transaction (`WHERE execution_target = 'runner' AND phase = 'queued' AND execution_epoch = ?`), pre-arming the PK-fenced deadline alarm and recording durable dispatch intent (`workflow_execution_leases`: `claimed -> dispatched -> acked`) before pushing `AssignRuns`.
+  - Long-lived `Connect` streams are exempt from idle-activity gating (`activity.RunnerConnectPath`), and idle heartbeats throttle DB writes.
+- **StandbyPoll & Capacity-Aware Cloudflare Doorbell (`cli/internal/runnerd/doorbell.go`, `daemon_standby.go`, `server/service/doorbell.go`):**
   - After `--detach-after` (env `GITSLICE_RUNNER_DETACH_AFTER`; `0` disables detaching), an idle runner closes `Connect` cleanly and enters `StandbyPoll`.
   - `StandbyPollResponse` returns a signed `doorbell_url` / token (3-hour HMAC-signed lifetime) for `//gitslice/workers/doorbell/`.
-  - The runner holds a lightweight WebSocket open to the Doorbell Worker and only issues a safety `StandbyPoll` once per hour. When a check or automation job is queued for that runner, the server rings the Doorbell Worker (`server/service/doorbell.go`), waking the runner to reconnect `Connect` and claim the work immediately. Because PostgreSQL remains the durable queue, a lost ring only delays pickup until the next safety poll.
+  - The runner holds a lightweight WebSocket open to the hibernating `Bell` Durable Object and issues only a safety `StandbyPoll` once per hour. When an eligible run is queued (excluding waiting pipeline parents, blocked approvals/grants, future delayed retries, concurrency-capped runs, canceled runs, and trust-class-incompatible jobs), the server rings the Doorbell Worker to wake the runner or provision on-demand container capacity immediately.
 
-### Data Model (`server/postgres/`)
+### Data Model (`server/postgres/`, PostgreSQL + MySQL 8.4+ + TiDB parity)
 
-- `agent_daemons(id pk, subject_id, account, name, label, runtime, version, status, last_seen_at, created_at, ...)`
-- `daemon_slice_exposures(daemon_id, slice_id, exposed_by)`
-- `slice_ci_daemons`, `account_ci_daemons` (slice and account-level CI runner assignments)
+- `runners(id pk, subject_id, account, name, label, runtime, version, status, capabilities, last_seen_at, created_at, ...)`
+- `runner_slice_exposures(runner_id, slice_id, exposed_by)`
+- `slice_runner_pools`, `account_runner_pools` (slice- and account-level container runner pool assignments)
+- `workflow_execution_leases(run_id pk, execution_epoch, lease_id, runner_id, runner_session_id, dispatch_state, dispatch_expires_at, lease_state, lease_expires_at, updated_at)`
 
 ### Runner Package (`cli/internal/runnerd/`) & CLI (`cli/internal/cmd/runner/`)
 
@@ -54,28 +63,28 @@ The runner daemon implementation lives in `cli/internal/runnerd/` (with containe
 
 - `daemon.go`, `daemon_events.go`, `daemon_watch.go`, `daemon_maintenance.go`: core runner loop, push event multiplexing, host telemetry, and periodic workspace maintenance.
 - `daemon_standby.go`, `doorbell.go`: detached standby polling and Cloudflare Doorbell WebSocket listener.
-- `checks*.go`, `daemon_checks*.go`, `local_check_socket.go`: CI check materialization, streaming logs, outbox reporting, and local Unix-socket check delegation. Sidecar services (`cli/internal/checkexec/services.go`) default to `ready_timeout: 90s` with a `15s` probe timeout and bounded exponential probe backoff (`500ms -> 1s -> 2s`), and transient service readiness, OCI/setns, and container runtime lock-contention errors are classified as `container_startup` flakes for bounded auto-retry.
-- `agent_runner.go` / `cmd/runner/poll.go`: slice-bound workflows (`checkout_layout == "account_relative"`) compute working directories relative to the workspace/account root (rejecting traversal/symlink escapes), hydrate BYOA workspaces via `gs init --at <pinned_commit_id>` exporting `GITSLICE_PINNED_COMMIT`, and pass `GITSLICE_SUPPRESS_FRICTION=1` to internal runnerd `gs` bootstrap commands (stripped from child agent environments).
-- `events_socket.go`: local Unix socket forwarding push notifications to co-located CLI watchers (`gs auto watch`; see [44_agent_push_notifications.md](44_agent_push_notifications.md)).
-- `doctor.go`, `install.go`, `autoupgrade*.go`: auth/container-runtime/disk diagnostics, OS service installation (`systemd` / `launchd`), and auto-upgrade.
+- `checks*.go`, `daemon_checks*.go`, `daemon_checks_outbox.go`, `local_check_socket.go`: unified content-addressed tree materialization (`/v1/runs/archive/manifest` + `/v1/runs/archive/blobs`, immutable read-only bases cached by `(tree_id, checkout_scope_hash)` with isolated per-run writable CoW workspaces and `ConfinedWriter` symlink/traversal confinement), confidentiality-tiered cache restore/save, sequenced log/status outbox with `WorkflowRunAck` reconnect replay, and local Unix-socket `gs ci` capacity-slot delegation.
+- `events_socket.go`: local Unix socket (`~/.gitslice/runner-events.sock`) forwarding push notifications to co-located CLI watchers (`gs workflow watch`; see [44_agent_push_notifications.md](44_agent_push_notifications.md)).
+- `doctor.go`, `install.go`, `autoupgrade*.go`: auth/container-runtime/disk diagnostics, OS service installation (`systemd` / `launchd`), and idle auto-upgrade via `CliUpdateAvailable`.
 
 CLI commands (`gs runner`):
 
-- `gs runner start [--name N] [--account ACCOUNT]... [--label L]... [--container-runtime auto|docker|podman|container] [--concurrency N] [--detach-after D] [--agent-harness ...] [--agent-sandbox host|container] [--agent-skip-permissions]` — starts the CI & automation runner daemon (repeatable or comma-separated `--account`, or omit `--account` to auto-serve every enrolled/exposed account). `--agent-skip-permissions` (env `GITSLICE_AGENT_SKIP_PERMISSIONS`, also available on `gs runner install` and `gs runner poll`) passes harness-native permission bypass flags (`agy --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`) for trusted headless host agent runs (always enabled for `agy` inside `--agent-sandbox container`), and `cli/internal/runnerd/agent_harnesses.go` detects `agy: no output produced` (and legacy `jetski: no output produced`) aborts cleanly.
-- `gs runner status [--account ACCOUNT] [--slice account/slice]` / `gs runner stop` — inspect or stop runners (`--account` lists org-owned, CI-pool-enrolled, and exposed runners for that account).
-- `gs runner rename <runner> [new-name] [--clear]` — set or clear the runner's display name (`agent_daemons.label`).
-- `gs runner label <runner> [label...] [--add|--remove|--clear]` — manage server-trusted purpose labels on a runner.
+- `gs runner start [--name N] [--account ACCOUNT]... [--label L]... [--container-runtime auto|docker|podman|container] [--concurrency N] [--detach-after D] [--allow-host-exec] [--events-only] [--agent-harness ...] [--agent-sandbox container|host] [--agent-skip-permissions]` — starts the unified workflow & check runner daemon (repeatable or comma-separated `--account`, or omit `--account` to auto-serve every enrolled/exposed account). `--allow-host-exec` opts a self-hosted runner into executing `runs_on: { self_hosted: [...], host_exec: true }` jobs. `--agent-skip-permissions` (env `GITSLICE_AGENT_SKIP_PERMISSIONS`, also available on `gs runner install`) passes harness-native permission bypass flags (`agy --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`) for trusted headless agent runs (always enabled for `agy` inside `--agent-sandbox container`).
+- `gs runner status [--account ACCOUNT] [--slice account/slice]` / `gs runner stop [NAME]` / `gs runner restart [NAME]` — inspect, stop, or restart runners.
+- `gs runner stats [runner]` — view run history and throughput across all workflow runs.
+- `gs runner rename <runner> [new-name] [--clear]` — set or clear the runner's display name (`runners.label`).
+- `gs runner label <runner> [label...] [--add|--remove|--clear]` — manage scheduling labels on a runner.
 - `gs runner expose <runner> <account|slice> [--label L]...` / `unexpose <runner> <account|slice>` — manage cross-account or per-slice runner exposure (passing a bare `<account>` targets `<account>/home`; `--label` attaches labels in the same command).
 - `gs runner doctor` — verifies auth, container runtime availability, disk space, and host toolchains.
-- `gs runner install [--name N] [--account ACCOUNT]... [--label L]... [--print]` / `gs runner uninstall [NAME]` — install or remove a background OS service.
+- `gs runner install [--name N] [--account ACCOUNT]... [--label L]... [--events-only] [--print]` / `gs runner uninstall [NAME]` — install or remove a background OS service.
 
 Delegated AI coding agent accounts are managed separately under `gs agent` (`cli/internal/cmd/agent/`, [12_account_auth.md](12_account_auth.md)).
 
 ### Naming, Visibility & Slice Exposure
 
-- **Registered name vs. display name:** A runner registers under the name passed to `gs runner start --name` and the account of the identity that started it; restarting with the same name reuses the same `agent_daemons` row. A mutable **display name** (`agent_daemons.label`, 1–64 non-control characters, case-insensitively unique per account against both registered names and display names) is set via `RenameRunner` and joined onto slice/run reads (`Slice.ci_daemon_name`, `CheckRun.daemon_name`).
-- **Visibility:** `ListRunners` returns runners registered by the caller (`mine`) and runners registered under accounts the caller owns or administers (for example, a human controller managing a claimed agent's runners). Passing `for_slice` or `for_account` (when the caller administers that account) also returns cross-account runners exposed to that slice/account or enrolled in its CI pools. Unauthorized callers receive `NotFound` to prevent ID enumeration.
-- **Exposure (`daemon_slice_exposures`):** A runner's owner explicitly exposes it to slices or accounts (`gs runner expose <runner> <account|slice>`, where `<account>` resolves to `<account>/home`) and withdraws it with `unexpose`. `SetSliceCIDaemon` and `SetAccountCIDaemon` require account admin authority and either management of the runner (which auto-exposes it) or an existing slice/account-home exposure. Dispatch re-checks exposure on every new patchset, rerun, and reconnect so a withdrawn runner never receives secrets.
+- **Registered name vs. display name:** A runner registers under the name passed to `gs runner start --name` and the account of the identity that started it; restarting with the same name reuses the same `runners` row. A mutable **display name** (`runners.label`, 1–64 non-control characters, case-insensitively unique per account against both registered names and display names) is set via `RenameRunner`.
+- **Visibility:** `ListRunners` returns runners registered by the caller (`mine`) and runners registered under accounts the caller owns or administers. Passing `for_slice` or `for_account` (when the caller administers that account) also returns cross-account runners exposed to that slice/account or enrolled in its runner pools. Unauthorized callers receive `NotFound` to prevent ID enumeration.
+- **Exposure (`runner_slice_exposures`):** A runner's owner explicitly exposes it to slices or accounts (`gs runner expose <runner> <account|slice>`, where `<account>` resolves to `<account>/home`) and withdraws it with `unexpose`. `SetSliceRunnerPool` and `SetAccountRunnerPool` require account admin authority and either management of the runner (which auto-exposes it) or an existing exposure. Dispatch re-checks exposure and active `workflow_slice_grants` before every claim so a withdrawn runner or revoked grant immediately cuts off access.
 
 ### Implementation Notes
 
@@ -83,7 +92,18 @@ Delegated AI coding agent accounts are managed separately under `gs agent` (`cli
 
 ---
 
-## 2. Scoped Patchset Conversation Attachments
+## 2. BYOA Coding Agent Workflows (`agent:`)
+
+Workflows in `.gitslice/workflows/<name>.yaml` may declare an `agent:` execution body alongside `runs_on: { self_hosted: [...] }` to dispatch local coding-agent harnesses (`auto`, `claude`, `codex`, `opencode`, `agy`, `custom`) in response to issues, schedules, pushes, or manual triggers:
+
+- **Trusted landed definition:** Workflow specs and `prompt_file` contents are always loaded from the **trusted landed target ref** (never untrusted draft edits unless an account admin explicitly runs a preview).
+- **Least-privilege delegation:** The server mints a short-lived, revocable ephemeral API key scoped strictly to the target `slice:`, non-admin `role:` (`reader`, `contributor`, or `writer`), narrow `write_paths:` globs, `max_changesets`, and an explicit MCP `allowed_tools:` allowlist (defaulting to read/codeintel/changeset tools only).
+- **Immediate revocation:** Ephemeral agent keys and active execution leases are atomically revoked on run completion, cancellation, supersession, or `RevokeSliceBinding`.
+- **Human gating:** `on.manual.require_human: true` is enforced strictly against the authenticated server principal identity (`human`) — never satisfiable by an agent-supplied flag.
+
+---
+
+## 3. Scoped Patchset Conversation Attachments
 
 External coding-agent harnesses (**Claude Code**, **Codex CLI**, **Cursor**, **OpenCode**, and **Antigravity (`agy`)**) can attach **strictly the conversation slice** that generated a specific changeset patchset—never an entire multi-feature session.
 
@@ -97,5 +117,5 @@ External coding-agent harnesses (**Claude Code**, **Codex CLI**, **Cursor**, **O
 
 ### Multi-Feature Session Isolation
 
-- Workspace-local cursor watermarks in `.gs/transcript_cursor.json` record per-session `floor` (advanced automatically on `gs create`, `gs modify`, `gs cs update`, and `gs cs attach-conversation`), `latest_prompt`, and `changeset_start` (pinned by `gs workspace agent-hook <harness> <event>` on first edit inside the workspace).
+- Workspace-local cursor watermarks in `.gs/transcript_cursor.json` record per-session `floor` (advanced automatically on `gs push`, `gs create`, `gs modify`, `gs cs update`, and `gs cs attach-conversation`), `latest_prompt`, and `changeset_start` (pinned by `gs workspace agent-hook <harness> <event>` on first edit inside the workspace).
 - Zero-hook fallback discovers the active session transcript matching the workspace and starts at the user prompt immediately preceding the earliest edit touching a file in the patchset's `changed_paths` after `floor`, dropping interleaved turns that only edit files outside the workspace.

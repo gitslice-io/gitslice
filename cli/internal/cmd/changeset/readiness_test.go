@@ -60,12 +60,17 @@ func TestBuildReadinessSummaryAllCheckStatesAndBlockers(t *testing.T) {
 	}
 
 	data := ReadinessData{
-		CheckRuns: []*corev1.CheckRun{
-			{Id: "run_vet", PatchsetId: "ps_2", CheckName: "src/vet", Status: "passed", DurationMs: 1200},
-			{Id: "run_test", PatchsetId: "ps_2", CheckName: "src/test", Status: "failed", Summary: "TestFoo failed"},
-			{Id: "run_build", PatchsetId: "ps_2", CheckName: "src/build", Status: "queued", DaemonId: "d_1", DaemonName: "ci-box", DaemonOnline: false, DaemonLastSeenAt: "2026-12-16T20:00:00Z"},
-			{Id: "run_e2e", PatchsetId: "ps_2", CheckName: "src/e2e", Status: "running", DaemonName: "ci-box-2", DaemonOnline: true},
-			{Id: "run_lint", PatchsetId: "ps_2", CheckName: "extra/lint", Status: "passed"},
+		Verdicts: []*corev1.CheckVerdict{
+			{CheckKey: "src/vet", PatchsetId: "ps_2", Status: "passed", Required: true, ProducerWorkflowId: "src/vet", ActiveEvidence: &corev1.CheckEvidence{Id: "ev_vet", RunId: "wrun_vet", EvidenceKind: "runner_execution"}},
+			{CheckKey: "src/test", PatchsetId: "ps_2", Status: "failed", Required: true, ProducerWorkflowId: "src/test", ActiveEvidence: &corev1.CheckEvidence{Id: "ev_test", RunId: "wrun_test", Summary: "TestFoo failed"}},
+			{CheckKey: "src/build", PatchsetId: "ps_2", Status: "pending", Required: true, ProducerWorkflowId: "src/build"},
+			{CheckKey: "src/e2e", PatchsetId: "ps_2", Status: "running", Required: true, ProducerWorkflowId: "src/e2e", ActiveEvidence: &corev1.CheckEvidence{Id: "ev_e2e", RunId: "wrun_e2e"}},
+			{CheckKey: "extra/lint", PatchsetId: "ps_2", Status: "passed", ActiveEvidence: &corev1.CheckEvidence{Id: "ev_lint", RunId: "wrun_lint"}},
+		},
+		WorkflowRuns: []*corev1.WorkflowRun{
+			{Id: "wrun_vet", WorkflowId: "src/vet", PatchsetId: "ps_2", Phase: "completed", Conclusion: "success", Metrics: &corev1.RunMetrics{RunMs: 1200}},
+			{Id: "wrun_build", WorkflowId: "src/build", PatchsetId: "ps_2", Phase: "queued", AssignedRunnerId: "r_1", AssignedRunnerName: "ci-box", QueueReason: "runner ci-box is offline"},
+			{Id: "wrun_e2e", WorkflowId: "src/e2e", PatchsetId: "ps_2", Phase: "running", AssignedRunnerName: "ci-box-2"},
 		},
 	}
 
@@ -105,21 +110,21 @@ func TestBuildReadinessSummaryAllCheckStatesAndBlockers(t *testing.T) {
 	for _, want := range []string{
 		"readiness: blocked (",
 		"required_checks:",
-		"[passed] src/vet (run_vet, 1.2s)",
-		"[failed] src/test (run_test) — TestFoo failed",
-		"[running] src/build (run_build, queued, on ci-box) — daemon ci-box is offline",
-		"[running] src/e2e (run_e2e, on ci-box-2)",
+		"[passed] src/vet (wrun_vet, 1.2s)",
+		"[failed] src/test (wrun_test) — TestFoo failed",
+		"[running] src/build (wrun_build, queued, on ci-box) — runner ci-box is offline",
+		"[running] src/e2e (wrun_e2e, on ci-box-2)",
 		"[not started] src/github-ci",
 		"other_checks:",
-		"[passed] extra/lint (run_lint)",
+		"[passed] extra/lint (wrun_lint)",
 		"approvals:",
 		"[missing] Path owners (@acme/api-owners) (0/1) — /acme/api/handler.go",
 		"[passed] Config owner approval (1/1)",
 		"blockers:",
-		"fix: gs auto logs run_test --failures && gs auto rerun --changeset abcdef1234 src/test",
-		"fix: gs auto runs --changeset abcdef1234",
+		"fix: gs workflow logs wrun_test --failures && gs workflow rerun wrun_test",
+		"fix: gs workflow runs --changeset abcdef1234",
 		"fix: gs runner status",
-		"fix: gs auto watch abcdef1234",
+		"fix: gs workflow watch abcdef1234",
 		"fix: gs cs approve abcdef1234",
 		"fix: gs push",
 	} {
@@ -127,8 +132,8 @@ func TestBuildReadinessSummaryAllCheckStatesAndBlockers(t *testing.T) {
 			t.Errorf("PrintReadinessSummary missing %q:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "gs auto allow abcdef1234") {
-		t.Errorf("PrintReadinessSummary unexpectedly suggested gs auto allow when secrets approval is not required:\n%s", text)
+	if strings.Contains(text, "gs cs allow-secrets abcdef1234") {
+		t.Errorf("PrintReadinessSummary unexpectedly suggested gs cs allow-secrets when secrets approval is not required:\n%s", text)
 	}
 }
 
@@ -153,8 +158,8 @@ func TestBuildReadinessSummaryExternalCIApprovalAndSecretGates(t *testing.T) {
 		if len(summary.Blockers) != 1 || summary.Blockers[0].Kind != "ci_approval" {
 			t.Fatalf("blockers = %+v, want single deduplicated ci_approval blocker", summary.Blockers)
 		}
-		if summary.Blockers[0].Remediation != "gs auto approve-ci 1122334455" {
-			t.Fatalf("remediation = %q, want gs auto approve-ci 1122334455", summary.Blockers[0].Remediation)
+		if summary.Blockers[0].Remediation != "gs cs approve-ci 1122334455" {
+			t.Fatalf("remediation = %q, want gs cs approve-ci 1122334455", summary.Blockers[0].Remediation)
 		}
 		for _, c := range summary.RequiredChecks {
 			if c.State != "not_started" || !strings.Contains(c.Reason, "CI approval") {
@@ -182,12 +187,12 @@ func TestBuildReadinessSummaryExternalCIApprovalAndSecretGates(t *testing.T) {
 		var buf bytes.Buffer
 		PrintReadinessSummary(&buf, summary)
 		text := buf.String()
-		if !strings.Contains(text, "/acme/.gitslice/config.yaml") || !strings.Contains(text, "account admin") || !strings.Contains(text, "gs auto approve-ci 1122334455") {
+		if !strings.Contains(text, "/acme/.gitslice/config.yaml") || !strings.Contains(text, "account admin") || !strings.Contains(text, "gs cs approve-ci 1122334455") {
 			t.Fatalf("expected sensitive path admin CI approval guidance:\n%s", text)
 		}
 	})
 
-	t.Run("external secretless approved check waiting on auto allow", func(t *testing.T) {
+	t.Run("external secretless approved check waiting on allow-secrets", func(t *testing.T) {
 		cs := &corev1.Changeset{
 			Id:                "cs_1122334455667788",
 			Status:            "draft",
@@ -202,15 +207,15 @@ func TestBuildReadinessSummaryExternalCIApprovalAndSecretGates(t *testing.T) {
 			},
 		}
 		summary := BuildReadinessSummary(cs, ReadinessData{
-			CheckRuns: []*corev1.CheckRun{
-				{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "passed"},
+			Verdicts: []*corev1.CheckVerdict{
+				{CheckKey: "src/test", PatchsetId: "ps_1", Status: "passed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_1"}},
 			},
 		})
 		if len(summary.Blockers) != 1 || summary.Blockers[0].Kind != "secrets_allowance" {
 			t.Fatalf("blockers = %+v, want secrets_allowance", summary.Blockers)
 		}
-		if summary.Blockers[0].Remediation != "gs auto allow 1122334455" {
-			t.Fatalf("remediation = %q, want gs auto allow 1122334455", summary.Blockers[0].Remediation)
+		if summary.Blockers[0].Remediation != "gs cs allow-secrets 1122334455" {
+			t.Fatalf("remediation = %q, want gs cs allow-secrets 1122334455", summary.Blockers[0].Remediation)
 		}
 	})
 
@@ -224,15 +229,15 @@ func TestBuildReadinessSummaryExternalCIApprovalAndSecretGates(t *testing.T) {
 			},
 		}
 		summary := BuildReadinessSummary(cs, ReadinessData{
-			CheckRuns: []*corev1.CheckRun{
-				{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "passed"},
+			Verdicts: []*corev1.CheckVerdict{
+				{CheckKey: "src/test", PatchsetId: "ps_1", Status: "passed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_1"}},
 			},
 		})
 		if len(summary.Blockers) != 1 || summary.Blockers[0].Kind != "check_not_started" {
 			t.Fatalf("blockers = %+v, want single check_not_started blocker (not secrets_allowance)", summary.Blockers)
 		}
-		if summary.Blockers[0].Remediation != "gs auto runs --changeset 4e7e435a97" {
-			t.Fatalf("remediation = %q, want gs auto runs --changeset 4e7e435a97", summary.Blockers[0].Remediation)
+		if summary.Blockers[0].Remediation != "gs workflow runs --changeset 4e7e435a97" {
+			t.Fatalf("remediation = %q, want gs workflow runs --changeset 4e7e435a97", summary.Blockers[0].Remediation)
 		}
 	})
 
@@ -253,8 +258,8 @@ func TestBuildReadinessSummaryExternalCIApprovalAndSecretGates(t *testing.T) {
 		if len(summary.Blockers) != 1 || summary.Blockers[0].Kind != "secrets_allowance" {
 			t.Fatalf("blockers = %+v, want secrets_allowance when secrets_approval_required=true", summary.Blockers)
 		}
-		if summary.Blockers[0].Remediation != "gs auto allow 4e7e435a97" {
-			t.Fatalf("remediation = %q, want gs auto allow 4e7e435a97", summary.Blockers[0].Remediation)
+		if summary.Blockers[0].Remediation != "gs cs allow-secrets 4e7e435a97" {
+			t.Fatalf("remediation = %q, want gs cs allow-secrets 4e7e435a97", summary.Blockers[0].Remediation)
 		}
 
 		cs.CiApprovalStatus.SecretsApproved = true
@@ -264,7 +269,7 @@ func TestBuildReadinessSummaryExternalCIApprovalAndSecretGates(t *testing.T) {
 		}
 	})
 
-	t.Run("automation run errored due to missing secret", func(t *testing.T) {
+	t.Run("workflow run errored due to missing secret", func(t *testing.T) {
 		cs := &corev1.Changeset{
 			Id:                "cs_1122334455667788",
 			Status:            "draft",
@@ -274,21 +279,22 @@ func TestBuildReadinessSummaryExternalCIApprovalAndSecretGates(t *testing.T) {
 			},
 		}
 		summary := BuildReadinessSummary(cs, ReadinessData{
-			AutomationRuns: []*corev1.AutomationRun{
+			WorkflowRuns: []*corev1.WorkflowRun{
 				{
-					Id:           "arun_secret_1",
-					AutomationId: "src/github-ci",
-					PatchsetId:   "ps_1",
-					Status:       "errored",
-					Error:        "no secret GITHUB_TOKEN applies at /acme/src",
+					Id:         "wrun_secret_1",
+					WorkflowId: "src/github-ci",
+					PatchsetId: "ps_1",
+					Phase:      "completed",
+					Conclusion: "infra_error",
+					Error:      "no secret GITHUB_TOKEN applies at /acme/src",
 				},
 			},
 		})
 		if len(summary.RequiredChecks) != 1 || summary.RequiredChecks[0].State != "failed" {
 			t.Fatalf("RequiredChecks = %+v, want failed", summary.RequiredChecks)
 		}
-		if summary.RequiredChecks[0].Remediation != "gs auto allow 1122334455" {
-			t.Fatalf("remediation = %q, want gs auto allow 1122334455", summary.RequiredChecks[0].Remediation)
+		if summary.RequiredChecks[0].Remediation != "gs cs allow-secrets 1122334455" {
+			t.Fatalf("remediation = %q, want gs cs allow-secrets 1122334455", summary.RequiredChecks[0].Remediation)
 		}
 	})
 }
@@ -309,7 +315,7 @@ func TestBuildReadinessSummaryReadyBaseUpdateAndTerminal(t *testing.T) {
 		},
 	}
 	ready := BuildReadinessSummary(readyCS, ReadinessData{
-		CheckRuns: []*corev1.CheckRun{{Id: "run_1", PatchsetId: "ps_1", CheckName: "src/test", Status: "passed"}},
+		Verdicts: []*corev1.CheckVerdict{{CheckKey: "src/test", PatchsetId: "ps_1", Status: "passed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_1"}}},
 	})
 	if !ready.Ready || len(ready.Blockers) != 0 {
 		t.Fatalf("expected Ready=true, got %+v", ready)
@@ -417,23 +423,23 @@ func TestCompactChangesetForShowBriefAndNoEdits(t *testing.T) {
 type fakeReadinessServer struct {
 	corev1.UnimplementedChangesetServiceServer
 	corev1.UnimplementedCheckServiceServer
-	corev1.UnimplementedAutomationServiceServer
+	corev1.UnimplementedWorkflowServiceServer
 
-	cs       *corev1.Changeset
-	runs     []*corev1.CheckRun
-	autoRuns []*corev1.AutomationRun
+	cs           *corev1.Changeset
+	verdicts     []*corev1.CheckVerdict
+	workflowRuns []*corev1.WorkflowRun
 }
 
 func (f *fakeReadinessServer) GetChangeset(context.Context, *corev1.GetChangesetRequest) (*corev1.Changeset, error) {
 	return f.cs, nil
 }
 
-func (f *fakeReadinessServer) ListCheckRuns(context.Context, *corev1.ListCheckRunsRequest) (*corev1.ListCheckRunsResponse, error) {
-	return &corev1.ListCheckRunsResponse{Runs: f.runs}, nil
+func (f *fakeReadinessServer) ListChecks(context.Context, *corev1.ListChecksRequest) (*corev1.ListChecksResponse, error) {
+	return &corev1.ListChecksResponse{Checks: f.verdicts, EvaluationStatus: "ok"}, nil
 }
 
-func (f *fakeReadinessServer) ListAutomationRuns(context.Context, *corev1.ListAutomationRunsRequest) (*corev1.ListAutomationRunsResponse, error) {
-	return &corev1.ListAutomationRunsResponse{Runs: f.autoRuns}, nil
+func (f *fakeReadinessServer) ListRuns(context.Context, *corev1.ListRunsRequest) (*corev1.ListRunsResponse, error) {
+	return &corev1.ListRunsResponse{Runs: f.workflowRuns}, nil
 }
 
 type fakeSession struct {
@@ -478,8 +484,8 @@ func (s *fakeSession) Check() corev1.CheckServiceClient { return corev1.NewCheck
 func (s *fakeSession) Secret() corev1.SecretServiceClient {
 	return corev1.NewSecretServiceClient(s.conn)
 }
-func (s *fakeSession) Automation() corev1.AutomationServiceClient {
-	return corev1.NewAutomationServiceClient(s.conn)
+func (s *fakeSession) Workflow() corev1.WorkflowServiceClient {
+	return corev1.NewWorkflowServiceClient(s.conn)
 }
 func (s *fakeSession) Notification() corev1.NotificationServiceClient {
 	return corev1.NewNotificationServiceClient(s.conn)
@@ -495,7 +501,7 @@ func startFakeReadinessConn(t *testing.T, srv *fakeReadinessServer) *grpc.Client
 	gs := grpc.NewServer()
 	corev1.RegisterChangesetServiceServer(gs, srv)
 	corev1.RegisterCheckServiceServer(gs, srv)
-	corev1.RegisterAutomationServiceServer(gs, srv)
+	corev1.RegisterWorkflowServiceServer(gs, srv)
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(gs.Stop)
 	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -544,9 +550,9 @@ func TestRunChangesetStatusShowExplainWithReadinessAndBrief(t *testing.T) {
 				},
 			},
 		},
-		runs: []*corev1.CheckRun{
-			{Id: "run_vet", PatchsetId: "ps_1", CheckName: "src/vet", Status: "passed"},
-			{Id: "run_test", PatchsetId: "ps_1", CheckName: "src/test", Status: "failed", Summary: "TestX failed"},
+		verdicts: []*corev1.CheckVerdict{
+			{CheckKey: "src/vet", PatchsetId: "ps_1", Status: "passed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_vet"}},
+			{CheckKey: "src/test", PatchsetId: "ps_1", Status: "failed", Required: true, ProducerWorkflowId: "src/test", ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_test", Summary: "TestX failed"}},
 		},
 	}
 	conn := startFakeReadinessConn(t, srv)
@@ -561,7 +567,7 @@ func TestRunChangesetStatusShowExplainWithReadinessAndBrief(t *testing.T) {
 	if err := RunChangesetStatus(app, deps, context.Background(), clibase.Options{Format: "text"}, "cs_abcdef1234567890", false, 0); err != nil {
 		t.Fatalf("RunChangesetStatus text: %v", err)
 	}
-	for _, want := range []string{"readiness: blocked", "[passed] src/vet", "[failed] src/test", "[missing] Path owners (@acme/core)", "gs auto logs run_test --failures", "gs cs approve abcdef1234"} {
+	for _, want := range []string{"readiness: blocked", "[passed] src/vet", "[failed] src/test", "[missing] Path owners (@acme/core)", "gs workflow logs wrun_test --failures", "gs cs approve abcdef1234"} {
 		if !strings.Contains(app.stdout.String(), want) {
 			t.Errorf("cs status text missing %q:\n%s", want, app.stdout.String())
 		}

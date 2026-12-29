@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/contracts/workflowspec"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/server/internal/doorbell"
 	"gitslice.io/gitslice/server/storage"
@@ -18,11 +20,9 @@ const (
 	doorbellRingTimeout  = 30 * time.Second
 )
 
-// ringDaemon rings for the daemon in the background, trying a few times. A
-// daemon nobody hears loses its standby, so it counts as offline and its
-// queued runs can move to another daemon of the pool.
-func (s *RunnerService) ringDaemon(ctx context.Context, daemonID string, queued int) {
-	if s.doorbell == nil || daemonID == "" {
+// ringDaemon rings the Cloudflare Doorbell for runnerID with eligibleQueued runs.
+func (s *RunnerService) ringDaemon(ctx context.Context, runnerID string, eligibleQueued int) {
+	if s == nil || s.doorbell == nil || runnerID == "" {
 		return
 	}
 	ringCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), doorbellRingTimeout)
@@ -42,51 +42,57 @@ func (s *RunnerService) ringDaemon(ctx context.Context, daemonID string, queued 
 				}
 			}
 			var listening int
-			if listening, err = s.doorbell.Ring(ringCtx, daemonID, queued); err == nil {
-				onDemand := s.dispatcher != nil && s.dispatcher.onDemand[daemonID]
-				if listening == 0 && len(s.hub.Conns(daemonID)) == 0 && !onDemand {
-					if !s.daemonConnectedElsewhere(ringCtx, daemonID) {
-						if serr := s.Agents.SetDaemonStandby(ringCtx, daemonID, time.Time{}); serr == nil {
-							s.notifyRunnerUpdated(ringCtx, "", daemonID)
+			if listening, err = s.doorbell.Ring(ringCtx, runnerID, eligibleQueued); err == nil {
+				onDemand := s.onDemandRunners != nil && s.onDemandRunners[runnerID]
+				if listening == 0 && len(s.hub.Conns(runnerID)) == 0 && !onDemand {
+					if !s.runnerConnectedElsewhere(ringCtx, runnerID) {
+						if serr := s.Runners.SetRunnerStandby(ringCtx, runnerID, time.Time{}); serr == nil {
+							s.notifyRunnerUpdated(ringCtx, "", runnerID)
 						}
 					}
 				}
 				return
 			}
-			slog.Debug("doorbell ring failed", "daemon_id", daemonID, "attempt", attempt+1, "error", err)
+			slog.Debug("doorbell ring failed", "runner_id", runnerID, "attempt", attempt+1, "error", err)
 		}
-		slog.Warn("could not ring the doorbell; the daemon finds its runs at its next poll", "daemon_id", daemonID, "error", err)
+		slog.Warn("could not ring doorbell; runner will pick up work on next poll", "runner_id", runnerID, "error", err)
 	}()
 }
 
-// wakeAutomationRunners rings the doorbell for detached online runners serving
-// queued.Account whose labels/harnesses match queued, so runners in standby
-// wake immediately without waking unrelated runners on the same account.
-func (s *RunnerService) wakeAutomationRunners(ctx context.Context, queued storage.AutomationRun) {
-	if s == nil || s.doorbell == nil || s.Agents == nil {
+// wakeWorkflowRunners rings Doorbell for detached online runners matching queued.
+func (s *RunnerService) wakeWorkflowRunners(ctx context.Context, queued storage.WorkflowRunRecord) {
+	if s == nil || s.doorbell == nil || s.Runners == nil {
 		return
 	}
-	account := strings.TrimSpace(queued.Account)
+	account := strings.TrimSpace(queued.AccountID)
 	if account == "" {
 		return
 	}
-	daemons := accountAssociatedDaemons(ctx, account, s.Agents, s.Slices)
-	if len(daemons) == 0 {
+	runners := accountAssociatedRunners(ctx, account, s.Runners, s.Slices)
+	if len(runners) == 0 {
 		return
 	}
-	ids := make([]string, 0, len(daemons))
-	for _, d := range daemons {
-		if id := strings.TrimSpace(d.GetId()); id != "" {
+	ids := make([]string, 0, len(runners))
+	for _, r := range runners {
+		if id := strings.TrimSpace(r.GetId()); id != "" {
 			ids = append(ids, id)
 		}
 	}
-	owners, _ := s.Agents.DaemonSubjects(ctx, ids)
+	owners, _ := s.Runners.RunnerSubjects(ctx, ids)
+	var wf workflowspec.CompiledWorkflow
+	if s.Workflows != nil {
+		if inv, ierr := s.Workflows.GetInvocation(ctx, queued.InvocationID); ierr == nil {
+			if rev, rerr := s.Workflows.GetRevision(ctx, inv.RevisionDigest); rerr == nil {
+				_ = json.Unmarshal([]byte(rev.CompiledSpecJSON), &wf)
+			}
+		}
+	}
 	seen := map[string]struct{}{}
-	for _, d := range daemons {
-		if d == nil || d.GetStatus() != "online" || isEventsOnlyDaemonRuntime(d.GetRuntime()) {
+	for _, r := range runners {
+		if r == nil || r.GetStatus() != "online" || isEventsOnlyRunnerRuntime(r.GetRuntime()) {
 			continue
 		}
-		id := strings.TrimSpace(d.GetId())
+		id := strings.TrimSpace(r.GetId())
 		if id == "" {
 			continue
 		}
@@ -96,55 +102,42 @@ func (s *RunnerService) wakeAutomationRunners(ctx context.Context, queued storag
 		if s.hub != nil && len(s.hub.Conns(id)) > 0 {
 			continue
 		}
-		if !daemonMatchesAutomationRun(d, owners[id], queued) {
+		if !runnerMatchesWorkflowRun(r, owners[id], queued, wf) {
 			continue
 		}
 		seen[id] = struct{}{}
-		s.ringDaemon(ctx, id, 1)
+		eligible := s.countEligibleQueuedForRunner(ctx, r, owners[id])
+		if eligible < 1 {
+			eligible = 1
+		}
+		s.ringDaemon(ctx, id, eligible)
 	}
 }
 
-// daemonConnectedElsewhere reports whether daemonID appears to be actively
-// connected to another server replica (via recently claimed runs, a fresh
-// online last_seen_at heartbeat in storage, or an active daemon_conn lease
-// when an idle peer stream hasn't written last_seen_at recently) so a peer
-// replica receiving listening==0 from the doorbell does not clear its
-// standby_until horizon. Read-only checks run first to avoid unnecessary
-// worker_leases writes.
-func (s *RunnerService) daemonConnectedElsewhere(ctx context.Context, daemonID string) bool {
+func (s *RunnerService) runnerConnectedElsewhere(ctx context.Context, runnerID string) bool {
 	if s == nil {
 		return false
 	}
-	if s.Checks != nil {
-		if unclaimed, err := s.Checks.CountUnclaimedCheckRuns(ctx, daemonID); err == nil && unclaimed == 0 {
-			// Another replica already claimed the queued runs for this daemon.
-			return true
-		}
-	}
-	if s.Agents != nil {
-		d, err := s.Agents.GetDaemon(ctx, daemonID)
+	if s.Runners != nil {
+		r, err := s.Runners.GetRunner(ctx, runnerID)
 		if err != nil {
 			return true
 		}
-		if d.GetStatus() == "online" {
-			if lastSeen, parseErr := time.Parse(time.RFC3339Nano, d.GetLastSeenAt()); parseErr == nil && time.Since(lastSeen) <= storage.DaemonStaleAfter {
+		if r.GetStatus() == "online" {
+			if lastSeen, parseErr := time.Parse(time.RFC3339Nano, r.GetLastSeenAt()); parseErr == nil && time.Since(lastSeen) <= storage.DaemonStaleAfter {
 				return true
 			}
 		}
 	}
 	if s.leases != nil {
-		leaseName := storage.DaemonConnLeaseName(daemonID)
+		leaseName := storage.DaemonConnLeaseName(runnerID)
 		token, randErr := objectid.RandomID("prb")
 		if randErr != nil || token == "" {
 			token = "probe"
 		}
 		probeOwner := storage.FormatLeaseOwner("doorbell_probe", token)
 		acquired, err := s.leases.TryAcquireLease(ctx, leaseName, probeOwner, 5*time.Second)
-		if err != nil {
-			// Fail safe on transient coordinator errors rather than clobbering standby.
-			return true
-		}
-		if !acquired {
+		if err != nil || !acquired {
 			return true
 		}
 		relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -154,29 +147,26 @@ func (s *RunnerService) daemonConnectedElsewhere(ctx context.Context, daemonID s
 	return false
 }
 
-// setCIRunners names the daemons whose processes the doorbell starts on
-// demand (Cloudflare runners, design/32 layer 2).
-func (h *Handlers) setCIRunners(daemonIDs []string) {
-	if h.Agent.dispatcher == nil {
+func (h *Handlers) setCIRunners(runnerIDs []string) {
+	if h == nil || h.Runner == nil {
 		return
 	}
-	h.Agent.dispatcher.onDemand = map[string]bool{}
-	for _, id := range daemonIDs {
+	h.Runner.onDemandRunners = map[string]bool{}
+	for _, id := range runnerIDs {
 		if id = strings.TrimSpace(id); id != "" {
-			h.Agent.dispatcher.onDemand[id] = true
+			h.Runner.onDemandRunners[id] = true
 		}
 	}
 }
 
-// setDoorbell gives the server a doorbell (nil for none).
 func (h *Handlers) setDoorbell(bell *doorbell.Client) {
-	h.Agent.doorbell = bell
-	if h.Agent.dispatcher == nil {
+	if h == nil {
 		return
 	}
-	if bell == nil {
-		h.Agent.dispatcher.wake = nil
-		return
+	if h.Runner != nil {
+		h.Runner.doorbell = bell
 	}
-	h.Agent.dispatcher.wake = h.Agent.ringDaemon
+	if h.Workflow != nil && h.Workflow.Engine != nil {
+		h.Workflow.Engine.SetDoorbell(bell)
+	}
 }

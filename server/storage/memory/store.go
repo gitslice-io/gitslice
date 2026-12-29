@@ -19,11 +19,10 @@ type Stores struct {
 	Repository    *RepositoryStore
 	Slices        *SliceStore
 	Objects       *ObjectStore
-	Agents        *AgentStore
-	Checks        *CheckStore
+	Runners       *RunnerStore
+	Workflows     *WorkflowV2Store
 	Events        *EventStore
 	DomainEvents  *DomainEventStore
-	Automations   *AutomationStore
 	Issues        *IssueStore
 	Releases      *ReleaseStore
 	CodeIntel     *CodeIntelStore
@@ -106,7 +105,8 @@ type backend struct {
 	retiredSlices           map[string]bool
 	sliceDefinitionVersions map[string][]*corev1.SliceDefinitionVersion
 	sliceTags               map[string]map[string]storage.SliceTag
-	accountCIDaemons        map[string][]string
+	accountRunnerPools      map[string][]string
+	sliceRunnerPools        map[string][]string
 	secrets                 map[string]*memorySecret
 
 	changesets            map[string]*corev1.Changeset
@@ -121,7 +121,6 @@ type backend struct {
 	pendingSequence       map[string]int64
 	nextPendingSeq        int64
 	approvals             map[string]map[string]struct{}
-	checkResults          map[string]map[string]string
 
 	imports         map[string]*storage.GitImportRecord
 	importsByKey    map[string]string
@@ -130,15 +129,11 @@ type backend struct {
 	entitiesByPath map[string]storage.CurrentPathEntity
 	entityChanges  map[string][]storage.HistoryEntityRef
 
-	agentDaemons     map[string]*corev1.AgentDaemon
-	daemonStandby    map[string]time.Time
-	agentDaemonOwner map[string]string          // daemon id -> the subject that registered it
-	daemonExposures  map[string]map[string]bool // daemon id -> ids of the slices it is exposed to
+	runners         map[string]*corev1.Runner
+	runnerStandby   map[string]time.Time
+	runnerOwner     map[string]string          // runner id -> subject that registered it
+	runnerExposures map[string]map[string]bool // runner id -> slice ids exposed to
 
-	checkRuns               map[string]*corev1.CheckRun
-	checkRunClaims          map[string]memoryCheckRunClaim
-	checkRunSupersededBy    map[string]string
-	checkRunLogs            map[string][]*corev1.CheckRunLog
 	patchsetSecretAllowance map[string]storage.PatchsetSecretAllowance
 	patchsetCIAllowance     map[string]storage.PatchsetCIAllowance
 	workerLeases            map[string]workerLeaseRecord
@@ -237,8 +232,6 @@ type SliceStore struct{ b *backend }
 
 type ObjectStore struct{ b *backend }
 
-type CheckStore struct{ b *backend }
-
 func New() *Stores {
 	b := &backend{
 		subjects:                map[string]storage.Subject{},
@@ -279,7 +272,8 @@ func New() *Stores {
 		retiredSlices:           map[string]bool{},
 		sliceDefinitionVersions: map[string][]*corev1.SliceDefinitionVersion{},
 		sliceTags:               map[string]map[string]storage.SliceTag{},
-		accountCIDaemons:        map[string][]string{},
+		accountRunnerPools:      map[string][]string{},
+		sliceRunnerPools:        map[string][]string{},
 		secrets:                 map[string]*memorySecret{},
 		changesets:              map[string]*corev1.Changeset{},
 		patchsetConversations:   map[string]storage.PatchsetConversationRecord{},
@@ -290,20 +284,15 @@ func New() *Stores {
 		pendingAcceptedAt:       map[string]time.Time{},
 		pendingSequence:         map[string]int64{},
 		approvals:               map[string]map[string]struct{}{},
-		checkResults:            map[string]map[string]string{},
 		imports:                 map[string]*storage.GitImportRecord{},
 		importsByKey:            map[string]string{},
 		importedCommits:         map[string][]storage.GitImportedCommitRecord{},
 		entitiesByPath:          map[string]storage.CurrentPathEntity{},
 		entityChanges:           map[string][]storage.HistoryEntityRef{},
-		agentDaemons:            map[string]*corev1.AgentDaemon{},
-		daemonStandby:           map[string]time.Time{},
-		agentDaemonOwner:        map[string]string{},
-		daemonExposures:         map[string]map[string]bool{},
-		checkRuns:               map[string]*corev1.CheckRun{},
-		checkRunClaims:          map[string]memoryCheckRunClaim{},
-		checkRunSupersededBy:    map[string]string{},
-		checkRunLogs:            map[string][]*corev1.CheckRunLog{},
+		runners:                 map[string]*corev1.Runner{},
+		runnerStandby:           map[string]time.Time{},
+		runnerOwner:             map[string]string{},
+		runnerExposures:         map[string]map[string]bool{},
 		patchsetSecretAllowance: map[string]storage.PatchsetSecretAllowance{},
 		patchsetCIAllowance:     map[string]storage.PatchsetCIAllowance{},
 		workerLeases:            map[string]workerLeaseRecord{},
@@ -320,8 +309,7 @@ func New() *Stores {
 	b.commitDirs[root.Id] = map[string]struct{}{}
 	b.refs[storage.DefaultTargetRef] = &corev1.Ref{Name: storage.DefaultTargetRef, CommitId: root.Id, UpdatedAt: root.CreatedAt}
 	eventStore := &EventStore{b: b}
-	autoStore := NewAutomationStore()
-	autoStore.events = eventStore
+	wfStore := newWorkflowV2Store(b)
 	return &Stores{
 		Auth:          &AuthStore{b: b},
 		Blobs:         &BlobStore{b: b},
@@ -329,11 +317,10 @@ func New() *Stores {
 		Repository:    &RepositoryStore{b: b},
 		Slices:        &SliceStore{b: b},
 		Objects:       &ObjectStore{b: b},
-		Agents:        &AgentStore{b: b},
-		Checks:        &CheckStore{b: b},
+		Runners:       &RunnerStore{b: b},
+		Workflows:     wfStore,
 		Events:        eventStore,
 		DomainEvents:  &DomainEventStore{b: b},
-		Automations:   autoStore,
 		Issues:        &IssueStore{b: b},
 		Releases:      &ReleaseStore{b: b},
 		CodeIntel:     &CodeIntelStore{b: b},

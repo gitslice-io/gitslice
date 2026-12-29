@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/contracts/workflowspec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/storage"
@@ -254,18 +256,82 @@ func TestStateMachineStackAndCheckLifecycleGuards(t *testing.T) {
 		t.Fatalf("closed stack was clobbered to %q (err=%v)", gotSource.Status, err)
 	}
 
-	// RerunCheck on submitted changeset must fail with FailedPrecondition.
-	run, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
+	// RerunRun on a workflow run bound to a submitted changeset must fail with FailedPrecondition.
+	wf := workflowspec.CompiledWorkflow{
+		ID:           "stack-guards/unit",
+		Account:      "acme",
+		Folder:       "/acme/stack-guards",
+		LocalName:    "unit",
+		ExecutorKind: workflowspec.ExecutorBash,
+		RunsOn:       &workflowspec.RunsOn{TrustClass: workflowspec.TrustClassPool},
+		Enabled:      true,
+	}
+	specJSON, _ := json.Marshal(wf)
+	const revDigest = "sha256:rev_sm_rerun"
+	if err := mem.Workflows.PutRevision(ctx, storage.WorkflowRevisionRecord{
+		RevisionDigest:   revDigest,
+		AccountID:        "acme",
+		WorkflowID:       wf.ID,
+		CompiledSpecJSON: string(specJSON),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mem.Workflows.IngestDeduplicatedEvent(ctx, storage.WorkflowEventRecord{
+		ID:          "wev_sm_rerun",
+		AccountID:   "acme",
+		Kind:        storage.EventChangesetUpdated,
+		RootEventID: "wev_sm_rerun",
+		TrustLevel:  "trusted",
 		ChangesetID: rootCS.Id,
 		PatchsetID:  rootPS2.Id,
-		CheckName:   "unit",
-		Status:      "failed",
+		CreatedAt:   time.Now().UTC(),
+	}, wf.ID, "test", "dedupe:sm_rerun", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	inv, _, err := mem.Workflows.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID:             "winv_sm_rerun",
+		AccountID:      "acme",
+		WorkflowID:     wf.ID,
+		EventID:        "wev_sm_rerun",
+		InvocationKey:  "inv:sm_rerun",
+		RevisionDigest: revDigest,
+		AttemptsUsed:   1,
+		MaxAttempts:    1,
+		TrustLevel:     "trusted",
+		Status:         "failure",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := handlers.Check.RerunCheck(ctx, &corev1.RerunCheckRequest{RunId: run.Id}); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("RerunCheck on submitted changeset err = %v, want FailedPrecondition", err)
+	now := time.Now().UTC()
+	run := storage.WorkflowRunRecord{
+		ID:              "wrun_sm_rerun",
+		AccountID:       "acme",
+		WorkflowID:      wf.ID,
+		InvocationID:    inv.ID,
+		ParentScopeID:   "root",
+		RootRunID:       "wrun_sm_rerun",
+		ScopeKey:        "root",
+		IsRoot:          true,
+		Attempt:         1,
+		ExecutionEpoch:  1,
+		Folder:          "/acme/stack-guards",
+		Action:          "bash",
+		EventID:         "wev_sm_rerun",
+		EventKind:       storage.EventChangesetUpdated,
+		ChangesetID:     rootCS.Id,
+		PatchsetID:      rootPS2.Id,
+		Phase:           "completed",
+		Conclusion:      "failure",
+		ExecutionTarget: "runner",
+		TrustClass:      string(workflowspec.TrustClassPool),
+		CreatedAt:       now,
+		FinishedAt:      &now,
 	}
-	_ = time.Now()
+	if err := mem.Workflows.CreateRootRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handlers.Workflow.RerunRun(ctx, &corev1.RerunRunRequest{RunId: run.ID}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("RerunRun on submitted changeset err = %v, want FailedPrecondition", err)
+	}
 }

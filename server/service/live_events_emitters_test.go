@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/contracts/workflowspec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/gitcompat"
 	"gitslice.io/gitslice/server/gitmirror"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/runnerhub"
 	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
@@ -38,11 +38,10 @@ func newLiveEmitterTestEnv(t *testing.T, opts Options) (*memory.Stores, *Handler
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
+		Runners:        mem.Runners,
+		Workflows:        mem.Workflows,
 		Issues:        mem.Issues,
 		Releases:      mem.Releases,
-		Automations:   mem.Automations,
 		Notifications: mem.Notifications,
 	}, mem.Objects, nil, opts)
 	t.Cleanup(func() {
@@ -525,8 +524,8 @@ func TestLiveEventsEmitters_GitMirrors(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, mem.Objects, nil, Options{
 		GitMirrors: mirrors,
 	})
@@ -671,45 +670,44 @@ func TestLiveEventsEmitters_GitMirrors(t *testing.T) {
 }
 
 func TestLiveEventsEmitters_Runners(t *testing.T) {
-	mem, h, sliceRef := newLiveEmitterTestEnv(t, Options{})
+	_, h, sliceRef := newLiveEmitterTestEnv(t, Options{})
 	alice := subjectCtx("user_alice")
-	headCommit := commitSliceFile(t, alice, h, mem, sliceRef, "/acme/app/a.txt", "a\n")
 
 	aliceRunnersCh, cancelAlice := h.watch.Subscribe("runners:alice")
 	defer cancelAlice()
 	acmeRunnersCh, cancelAcme := h.watch.Subscribe("runners:acme")
 	defer cancelAcme()
 
-	// 1. StandbyPoll registers daemon -> emits runner.updated.
+	// 1. StandbyPoll registers runner -> emits runner.updated.
 	cacheUsed1 := int64(100)
 	poll1, err := h.Runner.StandbyPoll(alice, &corev1.StandbyPollRequest{
 		Name:    "t420",
-		Runtime: "automation",
+		Runtime: workflowRunnerRuntime,
 		Version: "v0.1.0",
 		Metadata: &corev1.RunnerMetadata{
 			Os:                  "linux",
 			Arch:                "amd64",
-			CheckConcurrency:    4,
+			Concurrency:         4,
 			CheckCacheUsedBytes: &cacheUsed1,
 		},
 	})
 	if err != nil {
 		t.Fatalf("StandbyPoll(1): %v", err)
 	}
-	daemonID := poll1.GetDaemonId()
+	runnerID := poll1.GetRunnerId()
 	waitWatchSignal(t, aliceRunnersCh, "StandbyPoll first register", func(s notification.WatchSignal) bool {
-		return s.Kind == "runner.updated" && s.EntityID == daemonID
+		return s.Kind == "runner.updated" && s.EntityID == runnerID
 	})
 
 	// 2. Identical immediate StandbyPoll is throttled (no noisy flood).
 	if _, err := h.Runner.StandbyPoll(alice, &corev1.StandbyPollRequest{
 		Name:    "t420",
-		Runtime: "automation",
+		Runtime: workflowRunnerRuntime,
 		Version: "v0.1.0",
 		Metadata: &corev1.RunnerMetadata{
 			Os:                  "linux",
 			Arch:                "amd64",
-			CheckConcurrency:    4,
+			Concurrency:         4,
 			CheckCacheUsedBytes: &cacheUsed1,
 		},
 	}); err != nil {
@@ -721,144 +719,96 @@ func TestLiveEventsEmitters_Runners(t *testing.T) {
 	cacheUsed2 := int64(512)
 	if _, err := h.Runner.StandbyPoll(alice, &corev1.StandbyPollRequest{
 		Name:    "t420",
-		Runtime: "automation",
+		Runtime: workflowRunnerRuntime,
 		Version: "v0.1.0",
 		Metadata: &corev1.RunnerMetadata{
 			Os:                  "linux",
 			Arch:                "amd64",
-			CheckConcurrency:    4,
+			Concurrency:         4,
 			CheckCacheUsedBytes: &cacheUsed2,
 		},
 	}); err != nil {
 		t.Fatalf("StandbyPoll(3): %v", err)
 	}
 	waitWatchSignal(t, aliceRunnersCh, "StandbyPoll metadata change", func(s notification.WatchSignal) bool {
-		return s.Kind == "runner.updated" && s.EntityID == daemonID
+		return s.Kind == "runner.updated" && s.EntityID == runnerID
 	})
 
-	// 4. SetRunnerLabels (and AgentService.SetDaemonLabels) emits runner.updated.
-	if _, err := h.Runner.SetRunnerLabels(alice, &corev1.SetDaemonLabelsRequest{
-		DaemonId: daemonID,
+	// 4. SetRunnerLabels emits runner.updated.
+	if _, err := h.Runner.SetRunnerLabels(alice, &corev1.SetRunnerLabelsRequest{
+		RunnerId: runnerID,
 		Labels:   []string{"deploy", "gpu"},
 	}); err != nil {
 		t.Fatalf("SetRunnerLabels: %v", err)
 	}
 	waitWatchSignal(t, aliceRunnersCh, "SetRunnerLabels", func(s notification.WatchSignal) bool {
-		return s.Kind == "runner.updated" && s.EntityID == daemonID
+		return s.Kind == "runner.updated" && s.EntityID == runnerID
 	})
 
 	// 5. RenameRunner emits runner.updated.
-	if _, err := h.Runner.RenameRunner(alice, &corev1.RenameDaemonRequest{
-		DaemonId:    daemonID,
+	if _, err := h.Runner.RenameRunner(alice, &corev1.RenameRunnerRequest{
+		RunnerId:    runnerID,
 		DisplayName: "T420 Build Box",
 	}); err != nil {
 		t.Fatalf("RenameRunner: %v", err)
 	}
 	waitWatchSignal(t, aliceRunnersCh, "RenameRunner", func(s notification.WatchSignal) bool {
-		return s.Kind == "runner.updated" && s.EntityID == daemonID
+		return s.Kind == "runner.updated" && s.EntityID == runnerID
 	})
 
-	// 6. ExposeRunner + SetAccountCIDaemons fan out to acme too.
-	if _, err := h.Runner.ExposeRunner(alice, &corev1.ExposeDaemonRequest{
-		DaemonId: daemonID,
+	// 6. ExposeRunner + SetAccountRunnerPool fan out to acme too.
+	if _, err := h.Runner.ExposeRunner(alice, &corev1.ExposeRunnerRequest{
+		RunnerId: runnerID,
 		Slice:    sliceRef,
 	}); err != nil {
 		t.Fatalf("ExposeRunner: %v", err)
 	}
 	waitWatchSignal(t, aliceRunnersCh, "ExposeRunner alice", func(s notification.WatchSignal) bool {
-		return s.Kind == "runner.updated" && s.EntityID == daemonID
+		return s.Kind == "runner.updated" && s.EntityID == runnerID
 	})
 	waitWatchSignal(t, acmeRunnersCh, "ExposeRunner acme", func(s notification.WatchSignal) bool {
-		return s.Kind == "runner.updated" && s.EntityID == daemonID
+		return s.Kind == "runner.updated" && s.EntityID == runnerID
 	})
 
-	if _, err := h.Slice.SetAccountCIDaemon(alice, &corev1.SetAccountCIDaemonRequest{
+	if _, err := h.Runner.SetAccountRunnerPool(alice, &corev1.SetAccountRunnerPoolRequest{
 		Account:  "acme",
-		DaemonId: daemonID,
+		RunnerId: runnerID,
 	}); err != nil {
-		t.Fatalf("SetAccountCIDaemon: %v", err)
+		t.Fatalf("SetAccountRunnerPool: %v", err)
 	}
-	waitWatchSignal(t, acmeRunnersCh, "SetAccountCIDaemon acme", func(s notification.WatchSignal) bool {
-		return s.Kind == "runner.updated" && s.EntityID == daemonID
+	waitWatchSignal(t, acmeRunnersCh, "SetAccountRunnerPool acme", func(s notification.WatchSignal) bool {
+		return s.Kind == "runner.updated" && s.EntityID == runnerID
 	})
 
-	// 7. Job start & finish on daemon via handleCheckRunUpdate emit runner.updated to both alice & acme.
-	cs, ps := createStandaloneChangesetWithPatchsetForSlice(t, alice, h, sliceRef, headCommit, "feat: check job", "/acme/app/a.txt", "b\n")
-	cr, err := h.Check.Checks.CreateCheckRun(alice, storage.CheckRunInput{
-		ChangesetID: cs.GetId(),
-		PatchsetID:  ps.GetId(),
-		CheckName:   "app/test",
-		DaemonID:    daemonID,
-		Status:      "queued",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun: %v", err)
-	}
-	conn := &runnerhub.DaemonConn{
-		DaemonID: daemonID,
-		Instance: storage.InstanceKey(daemonID, "inst1"),
-		Send:     make(chan *corev1.ServerMessage, 8),
-		Done:     make(chan struct{}),
-	}
+	// 7. UnexposeRunner emits runner.updated.
 	drainWatchSignals(aliceRunnersCh)
-	drainWatchSignals(acmeRunnersCh)
-
-	h.Runner.handleCheckRunUpdate(alice, daemonID, conn, &corev1.CheckRunUpdate{
-		RunId:     cr.GetId(),
-		ClientSeq: 1,
-		Status:    "running",
-	})
-	waitWatchSignal(t, aliceRunnersCh, "check running alice", func(s notification.WatchSignal) bool {
-		return s.Kind == "runner.updated" && s.EntityID == daemonID
-	})
-	waitWatchSignal(t, acmeRunnersCh, "check running acme", func(s notification.WatchSignal) bool {
-		return s.Kind == "runner.updated" && s.EntityID == daemonID
-	})
-
-	drainWatchSignals(aliceRunnersCh)
-	drainWatchSignals(acmeRunnersCh)
-	h.Runner.handleCheckRunUpdate(alice, daemonID, conn, &corev1.CheckRunUpdate{
-		RunId:     cr.GetId(),
-		ClientSeq: 2,
-		Status:    "passed",
-		Final:     true,
-		ExitCode:  0,
-	})
-	waitWatchSignal(t, aliceRunnersCh, "check passed alice", func(s notification.WatchSignal) bool {
-		return s.Kind == "runner.updated" && s.EntityID == daemonID
-	})
-	waitWatchSignal(t, acmeRunnersCh, "check passed acme", func(s notification.WatchSignal) bool {
-		return s.Kind == "runner.updated" && s.EntityID == daemonID
-	})
-
-	// 8. UnexposeRunner emits runner.updated.
-	drainWatchSignals(aliceRunnersCh)
-	if _, err := h.Runner.UnexposeRunner(alice, &corev1.UnexposeDaemonRequest{
-		DaemonId: daemonID,
+	if _, err := h.Runner.UnexposeRunner(alice, &corev1.UnexposeRunnerRequest{
+		RunnerId: runnerID,
 		Slice:    sliceRef,
 	}); err != nil {
 		t.Fatalf("UnexposeRunner: %v", err)
 	}
 	waitWatchSignal(t, aliceRunnersCh, "UnexposeRunner", func(s notification.WatchSignal) bool {
-		return s.Kind == "runner.updated" && s.EntityID == daemonID
+		return s.Kind == "runner.updated" && s.EntityID == runnerID
 	})
 }
 
-func TestLiveEventsEmitters_AutomationsAndRunLogs(t *testing.T) {
+func TestLiveEventsEmitters_WorkflowsAndRunLogs(t *testing.T) {
 	mem := memory.New()
 	mem.AddPersonalAccount("user_alice", "alice")
 	mem.AddAccountRole("user_alice", "acme", "owner")
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "app"}
 	mem.PutSlice(sliceRef, []string{"/acme/app"}, "private")
 
-	engine := automations.NewEngine(automations.Stores{
-		Auth:        mem.Auth,
-		Repository:  mem.Repository,
-		Slices:      mem.Slices,
-		Changesets:  mem.Changesets,
-		Checks:      mem.Checks,
-		Automations: mem.Automations,
-	}, automations.Options{
+	engine := NewWorkflowEngine(WorkflowEngineStores{
+		Auth:       mem.Auth,
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Changesets: mem.Changesets,
+		Workflows:  mem.Workflows,
+		Runners:    mem.Runners,
+		Objects:    mem.Objects,
+	}, WorkflowEngineOptions{
 		DispatchSecret:  "disp-secret-key",
 		TokenKey:        []byte("0123456789abcdef0123456789abcdef"),
 		CallbackBaseURL: "https://api.example.test",
@@ -870,80 +820,125 @@ func TestLiveEventsEmitters_AutomationsAndRunLogs(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
-		Automations:   mem.Automations,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
 		Notifications: mem.Notifications,
 	}, mem.Objects, nil, Options{
-		AutomationEngine: engine,
+		WorkflowEngine: engine,
 	})
 	t.Cleanup(func() { _ = h.Close(context.Background()) })
 
 	alice := subjectCtx("user_alice")
 	headCommit := commitSliceFile(t, alice, h, mem, sliceRef, "/acme/app/README.md", "hi\n")
-	rootTree, err := mem.Repository.RootTreeForCommit(alice, headCommit)
-	if err != nil {
-		t.Fatalf("RootTreeForCommit: %v", err)
-	}
 
-	sliceCh, cancelSlice := h.watch.Subscribe("slice:acme/app")
-	defer cancelSlice()
+	acctWfCh, cancelAcctWf := h.watch.Subscribe("acctwf:acme")
+	defer cancelAcctWf()
 
-	// Create a bash automation run directly through the AutomationStore so StartRun / AppendRunLog / FinishRun exercise live emitters.
-	spec := automations.RunSpec{
-		Name:           "deploy",
-		DefinitionTree: rootTree,
-		Automation: automations.Automation{
-			Timeout: time.Minute,
-			Action: automations.Action{
-				Kind: automations.ActionBash,
-				Bash: &automations.BashAction{
-					Run: "echo hello",
-				},
-			},
-		},
+	// Seed a hosted bash workflow run so StartRun / AppendRunLog / FinishRun exercise live emitters.
+	wf := workflowspec.CompiledWorkflow{
+		ID:           "app/deploy",
+		Account:      "acme",
+		Folder:       "/acme/app",
+		LocalName:    "deploy",
+		ExecutorKind: workflowspec.ExecutorBash,
+		RunsOn:       &workflowspec.RunsOn{TrustClass: workflowspec.TrustClassHosted},
+		Bash:         &workflowspec.BashSpec{Run: "echo hello"},
+		Enabled:      true,
 	}
-	specJSON, err := json.Marshal(spec)
+	specJSON, err := json.Marshal(wf)
 	if err != nil {
 		t.Fatalf("marshal spec: %v", err)
 	}
-	created, err := h.Automation.Automations.CreateAutomationRuns(alice, []storage.AutomationRun{{
-		Account:            "acme",
-		AutomationID:       "app/deploy",
+	const revDigest = "sha256:live_deploy_rev"
+	if err := mem.Workflows.PutRevision(alice, storage.WorkflowRevisionRecord{
+		RevisionDigest:   revDigest,
+		AccountID:        "acme",
+		WorkflowID:       wf.ID,
+		CompiledSpecJSON: string(specJSON),
+	}); err != nil {
+		t.Fatalf("PutRevision: %v", err)
+	}
+	if _, _, err := mem.Workflows.IngestDeduplicatedEvent(alice, storage.WorkflowEventRecord{
+		ID:          "wev_live_1",
+		AccountID:   "acme",
+		Kind:        "manual",
+		RootEventID: "wev_live_1",
+		TrustLevel:  "trusted",
+		CommitID:    headCommit,
+		PayloadJSON: "{}",
+		CreatedAt:   time.Now().UTC(),
+	}, wf.ID, "manual", "manual:live_1", time.Hour); err != nil {
+		t.Fatalf("IngestDeduplicatedEvent: %v", err)
+	}
+	inv, _, err := mem.Workflows.CreateOrGetInvocation(alice, storage.WorkflowInvocationRecord{
+		ID:             "winv_live_1",
+		AccountID:      "acme",
+		WorkflowID:     wf.ID,
+		EventID:        "wev_live_1",
+		InvocationKey:  "inv:live_1",
+		RevisionDigest: revDigest,
+		AttemptsUsed:   1,
+		MaxAttempts:    1,
+		TrustLevel:     "trusted",
+		Status:         "active",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrGetInvocation: %v", err)
+	}
+	const runID = "wrun_live_1"
+	if err := h.Workflow.Workflows.CreateRootRun(alice, storage.WorkflowRunRecord{
+		ID:                 runID,
+		AccountID:          "acme",
+		WorkflowID:         wf.ID,
+		InvocationID:       inv.ID,
+		ParentScopeID:      "root",
+		RootRunID:          runID,
+		ScopeKey:           "root",
+		IsRoot:             true,
+		Attempt:            1,
+		ExecutionEpoch:     1,
 		Folder:             "/acme/app",
-		Action:             automations.ActionBash,
+		Action:             "bash",
+		EventID:            "wev_live_1",
 		EventKind:          "manual",
 		DefinitionCommitID: headCommit,
-		Status:             storage.AutomationRunQueued,
-		Spec:               specJSON,
-		Payload:            []byte(`{}`),
-	}})
-	if err != nil || len(created) != 1 {
-		t.Fatalf("CreateAutomationRuns: err=%v len=%d", err, len(created))
+		CommitID:           headCommit,
+		Phase:              "queued",
+		Conclusion:         "none",
+		ExecutionTarget:    "hosted",
+		TrustClass:         string(workflowspec.TrustClassHosted),
+		CreatedAt:          time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("CreateRootRun: %v", err)
 	}
-	runID := created[0].ID
 
+	runCh, cancelRun := h.watch.Subscribe("wrun:" + runID)
+	defer cancelRun()
 	runLogCh, cancelRunLog := h.watch.Subscribe("runlog:" + runID)
 	defer cancelRunLog()
 
-	// 1. StartRun emits automation.updated on slice:acme/app.
-	drainWatchSignals(sliceCh)
-	startResp, err := h.AutomationRun.StartRun(alice, &corev1.StartAutomationRunRequest{
+	// 1. StartRun emits run.updated on wrun:<runID> and account.workflows.updated on acctwf:acme.
+	drainWatchSignals(acctWfCh)
+	drainWatchSignals(runCh)
+	startResp, err := h.WorkflowRun.StartRun(alice, &corev1.StartWorkflowRunRequest{
 		DispatcherKey: "disp-secret-key",
 		RunId:         runID,
 	})
 	if err != nil {
 		t.Fatalf("StartRun: %v", err)
 	}
-	waitWatchSignal(t, sliceCh, "StartRun slice", func(s notification.WatchSignal) bool {
-		return s.Kind == "automation.updated" && s.EntityID == runID
+	waitWatchSignal(t, runCh, "StartRun wrun", func(s notification.WatchSignal) bool {
+		return s.Kind == "run.updated" && s.RunID == runID
+	})
+	waitWatchSignal(t, acctWfCh, "StartRun acctwf", func(s notification.WatchSignal) bool {
+		return s.Kind == "account.workflows.updated" && s.RunID == runID
 	})
 
-	// 2. AppendRunLog emits run.log on runlog:<runID> with offset and chunk.
-	if _, err := h.AutomationRun.AppendRunLog(alice, &corev1.AppendAutomationRunLogRequest{
+	// 2. AppendRunLog emits run.log on runlog:<runID> with seq and chunk.
+	if _, err := h.WorkflowRun.AppendRunLog(alice, &corev1.AppendWorkflowRunLogRequest{
 		RunToken: startResp.GetRunToken(),
-		Lines: []*corev1.AutomationRunLogLine{
-			{Stream: "stdout", Text: "building image..."},
+		Lines: []*corev1.WorkflowRunLogLine{
+			{Stream: "stdout", Text: "building image...\n"},
 		},
 	}); err != nil {
 		t.Fatalf("AppendRunLog: %v", err)
@@ -951,64 +946,74 @@ func TestLiveEventsEmitters_AutomationsAndRunLogs(t *testing.T) {
 	logSig := waitWatchSignal(t, runLogCh, "AppendRunLog run.log", func(s notification.WatchSignal) bool {
 		return s.Kind == "run.log" && s.RunID == runID && s.Chunk == "building image...\n"
 	})
-	if logSig.Offset <= 0 {
-		t.Fatalf("expected positive log offset, got %d", logSig.Offset)
+	if logSig.LogSeq <= 0 {
+		t.Fatalf("expected positive log seq, got %d", logSig.LogSeq)
 	}
 
-	// 3. FinishRun emits automation.updated on slice:acme/app.
-	drainWatchSignals(sliceCh)
-	if _, err := h.AutomationRun.FinishRun(alice, &corev1.FinishAutomationRunRequest{
-		RunToken: startResp.GetRunToken(),
-		Outcome:  "succeeded",
+	// 3. FinishRun emits run.updated and account.workflows.updated.
+	drainWatchSignals(acctWfCh)
+	drainWatchSignals(runCh)
+	if _, err := h.WorkflowRun.FinishRun(alice, &corev1.FinishWorkflowRunRequest{
+		RunToken:   startResp.GetRunToken(),
+		Conclusion: "success",
 	}); err != nil {
 		t.Fatalf("FinishRun: %v", err)
 	}
-	waitWatchSignal(t, sliceCh, "FinishRun slice", func(s notification.WatchSignal) bool {
-		return s.Kind == "automation.updated" && s.EntityID == runID
+	waitWatchSignal(t, runCh, "FinishRun wrun", func(s notification.WatchSignal) bool {
+		return s.Kind == "run.updated" && s.RunID == runID
+	})
+	waitWatchSignal(t, acctWfCh, "FinishRun acctwf", func(s notification.WatchSignal) bool {
+		return s.Kind == "account.workflows.updated" && s.RunID == runID
 	})
 
-	// 4. CheckRun log append via handleCheckRunUpdate emits run.log on BOTH checkRunID AND linked automationRunID.
-	cs, ps := createStandaloneChangesetWithPatchsetForSlice(t, alice, h, sliceRef, headCommit, "feat: check log", "/acme/app/README.md", "v2\n")
-	daemon, err := mem.Agents.RegisterDaemon(alice, storage.AgentDaemonInput{
+	// 4. Runner WorkflowRunUpdate log append and finalization emit run.log and run.updated.
+	cs, ps := createStandaloneChangesetWithPatchsetForSlice(t, alice, h, sliceRef, headCommit, "feat: runner log", "/acme/app/README.md", "v2\n")
+	runner, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{
 		SubjectID: "user_alice",
 		Account:   "alice",
 		Name:      "log-runner",
-		Runtime:   "automation",
+		Runtime:   workflowRunnerRuntime,
 	})
 	if err != nil {
-		t.Fatalf("RegisterDaemon: %v", err)
+		t.Fatalf("RegisterRunner: %v", err)
 	}
-	cr, err := h.Check.Checks.CreateCheckRun(alice, storage.CheckRunInput{
-		ChangesetID:     cs.GetId(),
-		PatchsetID:      ps.GetId(),
-		CheckName:       "app/test",
-		DaemonID:        daemon.GetId(),
-		Status:          "running",
-		AutomationRunID: runID,
-	})
+	runnerRun := seedWatchWorkflowRun(t, alice, h.Workflow.Workflows, "live_runner_log", "acme", "/acme/app", "app/test", cs.GetId(), ps.GetId(), "queued")
+	claimed, _, err := h.Workflow.Workflows.ClaimRunnerRun(alice, runnerRun.ID, runner.GetId(), storage.InstanceKey(runner.GetId(), "inst-log"), "wls_live_1", 0, time.Minute, time.Minute)
 	if err != nil {
-		t.Fatalf("CreateCheckRun: %v", err)
+		t.Fatalf("ClaimRunnerRun: %v", err)
 	}
-	checkLogCh, cancelCheckLog := h.watch.Subscribe("runlog:" + cr.GetId())
-	defer cancelCheckLog()
-	drainWatchSignals(runLogCh)
+	runnerLogCh, cancelRunnerLog := h.watch.Subscribe("runlog:" + runnerRun.ID)
+	defer cancelRunnerLog()
+	csRunCh, cancelCSRun := h.watch.Subscribe("cs:" + cs.GetId())
+	defer cancelCSRun()
 
 	conn := &runnerhub.DaemonConn{
-		DaemonID: daemon.GetId(),
-		Instance: storage.InstanceKey(daemon.GetId(), "inst-log"),
+		DaemonID: runner.GetId(),
+		Instance: storage.InstanceKey(runner.GetId(), "inst-log"),
 		Send:     make(chan *corev1.ServerMessage, 8),
 		Done:     make(chan struct{}),
 	}
-	h.Runner.handleCheckRunUpdate(alice, daemon.GetId(), conn, &corev1.CheckRunUpdate{
-		RunId:     cr.GetId(),
-		ClientSeq: 1,
-		Stream:    "stdout",
-		LogChunk:  "PASS ok ./app\n",
+	h.Runner.handleWorkflowRunUpdate(alice, runner.GetId(), conn, &corev1.WorkflowRunUpdate{
+		RunId:          runnerRun.ID,
+		ExecutionEpoch: int32(claimed.ExecutionEpoch),
+		ClientSeq:      1,
+		Stream:         "stdout",
+		LogChunk:       "PASS ok ./app\n",
 	})
-	waitWatchSignal(t, checkLogCh, "check run log", func(s notification.WatchSignal) bool {
-		return s.Kind == "run.log" && s.RunID == cr.GetId() && s.Offset == 1 && s.Chunk == "PASS ok ./app\n"
+	waitWatchSignal(t, runnerLogCh, "runner run log", func(s notification.WatchSignal) bool {
+		return s.Kind == "run.log" && s.RunID == runnerRun.ID && s.LogSeq == 1 && s.Chunk == "PASS ok ./app\n"
 	})
-	waitWatchSignal(t, runLogCh, "linked automation run log", func(s notification.WatchSignal) bool {
-		return s.Kind == "run.log" && s.RunID == runID && s.Offset == 1 && s.Chunk == "PASS ok ./app\n"
+
+	drainWatchSignals(csRunCh)
+	h.Runner.handleWorkflowRunUpdate(alice, runner.GetId(), conn, &corev1.WorkflowRunUpdate{
+		RunId:          runnerRun.ID,
+		ExecutionEpoch: int32(claimed.ExecutionEpoch),
+		ClientSeq:      2,
+		Conclusion:     "success",
+		ExitCode:       0,
+		Final:          true,
+	})
+	waitWatchSignal(t, csRunCh, "runner run finalized on cs", func(s notification.WatchSignal) bool {
+		return s.Kind == "run.updated" && s.RunID == runnerRun.ID
 	})
 }

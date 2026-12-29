@@ -38,20 +38,20 @@ func (r *recordingAnalyticsClient) hasEvent(name string) bool {
 	return false
 }
 
-type countingAgentStore struct {
-	storage.AgentStore
-	getDaemonCalls      int
-	getDaemonsByIDsCall int
+type countingRunnerStore struct {
+	storage.RunnerStore
+	getRunnerCalls      int
+	getRunnersByIDsCall int
 }
 
-func (c *countingAgentStore) GetDaemon(ctx context.Context, daemonID string) (*corev1.AgentDaemon, error) {
-	c.getDaemonCalls++
-	return c.AgentStore.GetDaemon(ctx, daemonID)
+func (c *countingRunnerStore) GetRunner(ctx context.Context, runnerID string) (*corev1.Runner, error) {
+	c.getRunnerCalls++
+	return c.RunnerStore.GetRunner(ctx, runnerID)
 }
 
-func (c *countingAgentStore) GetDaemonsByIDs(ctx context.Context, daemonIDs []string) (map[string]*corev1.AgentDaemon, error) {
-	c.getDaemonsByIDsCall++
-	return c.AgentStore.GetDaemonsByIDs(ctx, daemonIDs)
+func (c *countingRunnerStore) GetRunnersByIDs(ctx context.Context, runnerIDs []string) (map[string]*corev1.Runner, error) {
+	c.getRunnersByIDsCall++
+	return c.RunnerStore.GetRunnersByIDs(ctx, runnerIDs)
 }
 
 func TestEnrichActorAttributionsBatchesDaemonLookups(t *testing.T) {
@@ -65,19 +65,19 @@ func TestEnrichActorAttributionsBatchesDaemonLookups(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d1, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{SubjectID: subjectID, Account: "alice", Name: "d1", Runtime: "codex"})
+	d1, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{SubjectID: subjectID, Account: "alice", Name: "d1", Runtime: "codex"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	d2, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{SubjectID: subjectID, Account: "alice", Name: "d2", Runtime: "codex"})
+	d2, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{SubjectID: subjectID, Account: "alice", Name: "d2", Runtime: "codex"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Agents.RenameDaemon(ctx, d2.GetId(), "build-box"); err != nil {
+	if _, err := mem.Runners.RenameRunner(ctx, d2.GetId(), "build-box"); err != nil {
 		t.Fatal(err)
 	}
 
-	spy := &countingAgentStore{AgentStore: mem.Agents}
+	spy := &countingRunnerStore{RunnerStore: mem.Runners}
 	attrs := []*corev1.ActorAttribution{
 		{ActingSubjectId: subjectID, DaemonId: d1.GetId()},
 		{ActingSubjectId: subjectID, DaemonId: d2.GetId()},
@@ -87,8 +87,8 @@ func TestEnrichActorAttributionsBatchesDaemonLookups(t *testing.T) {
 	if err := enrichActorAttributions(ctx, mem.Auth, spy, attrs...); err != nil {
 		t.Fatalf("enrichActorAttributions: %v", err)
 	}
-	if spy.getDaemonCalls != 0 || spy.getDaemonsByIDsCall != 1 {
-		t.Fatalf("daemon lookups: GetDaemon=%d GetDaemonsByIDs=%d, want 0 and 1", spy.getDaemonCalls, spy.getDaemonsByIDsCall)
+	if spy.getRunnerCalls != 0 || spy.getRunnersByIDsCall != 1 {
+		t.Fatalf("runner lookups: GetRunner=%d GetRunnersByIDs=%d, want 0 and 1", spy.getRunnerCalls, spy.getRunnersByIDsCall)
 	}
 	if attrs[0].GetDaemonName() != "d1" || attrs[1].GetDaemonName() != "build-box" || attrs[2].GetDaemonName() != "d1" || attrs[3].GetDaemonName() != "" {
 		t.Fatalf("enriched daemon names = [%q, %q, %q, %q]", attrs[0].GetDaemonName(), attrs[1].GetDaemonName(), attrs[2].GetDaemonName(), attrs[3].GetDaemonName())
@@ -104,8 +104,8 @@ func TestSharedChangesetCorePropagatesAnalyticsOnStackSubmit(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, mem.Objects, tracker)
 
 	alice := asUser(t, handlers, "alice_stack_ext", "alice")

@@ -52,10 +52,9 @@ type NotificationServiceClient interface {
 	ListNotifications(context.Context, *connect.Request[v1.ListNotificationsRequest]) (*connect.Response[v1.ListNotificationsResponse], error)
 	MarkNotificationRead(context.Context, *connect.Request[v1.MarkNotificationReadRequest]) (*connect.Response[v1.Notification], error)
 	MarkAllNotificationsRead(context.Context, *connect.Request[v1.MarkAllNotificationsReadRequest]) (*connect.Response[v1.MarkAllNotificationsReadResponse], error)
-	// WatchEvents streams live push updates (check runs, automation runs,
-	// changeset transitions, and inbox notifications) for targets the caller is
-	// authorized to read, with periodic heartbeat frames to keep streams alive
-	// through edge proxies.
+	// WatchEvents streams live push updates (check verdicts, workflow runs,
+	// changeset transitions, runners, inbox notifications, and multi-run
+	// incremental logs with gap detection) for targets the caller can read.
 	WatchEvents(context.Context, *connect.Request[v1.WatchEventsRequest]) (*connect.ServerStreamForClient[v1.WatchEvent], error)
 }
 
@@ -131,10 +130,9 @@ type NotificationServiceHandler interface {
 	ListNotifications(context.Context, *connect.Request[v1.ListNotificationsRequest]) (*connect.Response[v1.ListNotificationsResponse], error)
 	MarkNotificationRead(context.Context, *connect.Request[v1.MarkNotificationReadRequest]) (*connect.Response[v1.Notification], error)
 	MarkAllNotificationsRead(context.Context, *connect.Request[v1.MarkAllNotificationsReadRequest]) (*connect.Response[v1.MarkAllNotificationsReadResponse], error)
-	// WatchEvents streams live push updates (check runs, automation runs,
-	// changeset transitions, and inbox notifications) for targets the caller is
-	// authorized to read, with periodic heartbeat frames to keep streams alive
-	// through edge proxies.
+	// WatchEvents streams live push updates (check verdicts, workflow runs,
+	// changeset transitions, runners, inbox notifications, and multi-run
+	// incremental logs with gap detection) for targets the caller can read.
 	WatchEvents(context.Context, *connect.Request[v1.WatchEventsRequest], *connect.ServerStream[v1.WatchEvent]) error
 }
 

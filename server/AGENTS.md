@@ -10,7 +10,7 @@ Scoped architecture invariants, storage parity, and test commands for `gitslice.
 
 - **Wiring-only root (`TestServerPackageWiringOnlyInvariants`):** `server/` holds config, listeners, dependency construction, interceptors, health, and shutdown only — no `database/sql`, no `server/postgres` outside `server.go`, and no global `activity.Default` (inject per-`App` `*activity.Gate`).
 - **Service domain isolation:** `server/service/<domain>` must not import parent `server/service` or sibling `server/service/<other>` — share helpers via `server/service/internal/svckit` or narrow injected callbacks/interfaces.
-- **Layer boundaries:** `server/service` must not import `server/postgres` or concrete objectstore drivers; `server/storage` (and `storage/memory`) must not import `postgres`, `service`, `internal/events`, or `internal/automations` (and `storage/memory` stays free of `database/sql`).
+- **Layer boundaries:** `server/service` must not import `server/postgres` or concrete objectstore drivers; `server/storage` (and `storage/memory`) must not import `postgres`, `service`, `internal/events`, or `internal/workflows` (and `storage/memory` stays free of `database/sql`).
 
 ## Dual Store Parity & Streaming RPCs
 

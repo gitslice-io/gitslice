@@ -109,6 +109,7 @@ type loadCoreClients struct {
 	repo      corev1.RepositoryServiceClient
 	blob      corev1.BlobServiceClient
 	changeset corev1.ChangesetServiceClient
+	check     corev1.CheckServiceClient
 }
 
 func dialLoadGRPC(t *testing.T, addr string) *grpc.ClientConn {
@@ -165,6 +166,7 @@ func newLoadCoreClients(t *testing.T, ctx context.Context, ts *loadServer, conn 
 		repo:      corev1.NewRepositoryServiceClient(conn),
 		blob:      corev1.NewBlobServiceClient(conn),
 		changeset: corev1.NewChangesetServiceClient(conn),
+		check:     corev1.NewCheckServiceClient(conn),
 	}
 }
 
@@ -253,6 +255,7 @@ func (ts *loadServer) createDefaultAcmeSlices(t *testing.T, ctx context.Context,
 		repo:      corev1.NewRepositoryServiceClient(conn),
 		blob:      corev1.NewBlobServiceClient(conn),
 		changeset: corev1.NewChangesetServiceClient(conn),
+		check:     corev1.NewCheckServiceClient(conn),
 	}
 	if _, _, err := submitLoadEdits(clients, &corev1.SliceRef{Account: "acme", Slice: "home"}, "bootstrap acme test slices", []*corev1.FileEdit{
 		{Op: "mkdir", Path: "/acme/payment"},

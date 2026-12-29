@@ -14,14 +14,20 @@ const (
 
 type CheckRunOutbox struct {
 	OutMu          sync.Mutex
-	Pending        []*corev1.CheckRunUpdate
+	ExecutionEpoch int32
+	Pending        []*corev1.WorkflowRunUpdate
 	AckedClientSeq int64
 	FlushedSeq     int64
 	FlushQueue     *SendQueue
 	Terminal       bool
 }
 
-func (outbox *CheckRunOutbox) AppendLocked(update *corev1.CheckRunUpdate) {
+func (outbox *CheckRunOutbox) AppendLocked(update *corev1.WorkflowRunUpdate) {
+	if update != nil && update.GetExecutionEpoch() > 0 {
+		if outbox.ExecutionEpoch == 0 || update.GetExecutionEpoch() > outbox.ExecutionEpoch {
+			outbox.ExecutionEpoch = update.GetExecutionEpoch()
+		}
+	}
 	outbox.Pending = append(outbox.Pending, update)
 	if update.GetFinal() {
 		outbox.Terminal = true
@@ -47,8 +53,8 @@ func (outbox *CheckRunOutbox) DropOverflowLocked() {
 	}
 }
 
-func IsLogOnlyCheckRunUpdate(update *corev1.CheckRunUpdate) bool {
-	return update != nil && update.GetStatus() == "" && !update.GetFinal()
+func IsLogOnlyCheckRunUpdate(update *corev1.WorkflowRunUpdate) bool {
+	return update != nil && update.GetPhase() == "" && update.GetConclusion() == "" && !update.GetFinal()
 }
 
 func (outbox *CheckRunOutbox) FlushLocked(sq *SendQueue) {
@@ -63,7 +69,7 @@ func (outbox *CheckRunOutbox) FlushLocked(sq *SendQueue) {
 		if update.GetClientSeq() <= outbox.FlushedSeq {
 			continue
 		}
-		msg := &corev1.DaemonMessage{Payload: &corev1.DaemonMessage_CheckUpdate{CheckUpdate: update}}
+		msg := &corev1.RunnerMessage{Payload: &corev1.RunnerMessage_RunUpdate{RunUpdate: update}}
 		if err := sq.Send(context.Background(), msg); err != nil {
 			return
 		}

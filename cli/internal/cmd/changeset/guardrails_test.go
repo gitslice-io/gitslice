@@ -98,7 +98,7 @@ func startFakeGuardrailsGRPC(t *testing.T, srv *fakeGuardrailsServer) string {
 	corev1.RegisterChangesetServiceServer(gs, srv)
 	corev1.RegisterChangesetStackServiceServer(gs, srv)
 	corev1.RegisterBlobServiceServer(gs, srv)
-	corev1.RegisterAutomationServiceServer(gs, srv)
+	corev1.RegisterWorkflowServiceServer(gs, srv)
 	corev1.RegisterCheckServiceServer(gs, srv)
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(func() {
@@ -385,11 +385,11 @@ func TestCreateAbandonsEmptyChangesetOnFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("ResolveBundledCheckRuns failure creates zero changesets on gs push and gs cs create", func(t *testing.T) {
+	t.Run("ResolveLocalAttestations failure creates zero changesets on gs push and gs cs create", func(t *testing.T) {
 		srv := newFakeGuardrailsServer()
 		addr := startFakeGuardrailsGRPC(t, srv)
 		app, deps, root := setupPushLandWorkspace(t, addr)
-		deps.ResolveBundledCheckRuns = func(_ context.Context, _ clibase.Options, _ workspace.Config, _ string, _, _ []*corev1.FileEdit, _, _ bool) ([]*corev1.BundledCheckRun, error) {
+		deps.ResolveLocalAttestations = func(_ context.Context, _ clibase.Options, _ workspace.Config, _ string, _, _ []*corev1.FileEdit, _, _ bool) ([]*corev1.LocalCheckAttestation, error) {
 			return nil, errors.New("local CI check failed")
 		}
 		if err := os.WriteFile(filepath.Join(root, "acme", "app", "edit.go"), []byte("package app\n"), 0o644); err != nil {
@@ -400,13 +400,13 @@ func TestCreateAbandonsEmptyChangesetOnFailure(t *testing.T) {
 		rootCmd.AddCommand(NewTopLevelCommands(app, &clibase.Options{Format: "text"}, deps)...)
 		rootCmd.SetArgs([]string{"push", "-m", "Local CI fail"})
 		if err := rootCmd.Execute(); err == nil {
-			t.Fatal("expected error from gs push when ResolveBundledCheckRuns fails")
+			t.Fatal("expected error from gs push when ResolveLocalAttestations fails")
 		}
 
 		csCmd := NewCSCommand(app, &clibase.Options{Format: "text"}, deps)
 		csCmd.SetArgs([]string{"create", "-m", "Local CI fail standalone"})
 		if err := csCmd.Execute(); err == nil {
-			t.Fatal("expected error from gs cs create when ResolveBundledCheckRuns fails")
+			t.Fatal("expected error from gs cs create when ResolveLocalAttestations fails")
 		}
 
 		srv.mu.Lock()
@@ -414,7 +414,7 @@ func TestCreateAbandonsEmptyChangesetOnFailure(t *testing.T) {
 		numStacks := len(srv.stacks)
 		srv.mu.Unlock()
 		if numChangesets != 0 || numStacks != 0 {
-			t.Fatalf("expected 0 changesets and 0 stacks when ResolveBundledCheckRuns fails, got %d changesets and %d stacks", numChangesets, numStacks)
+			t.Fatalf("expected 0 changesets and 0 stacks when ResolveLocalAttestations fails, got %d changesets and %d stacks", numChangesets, numStacks)
 		}
 	})
 }

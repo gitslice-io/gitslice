@@ -1,119 +1,14 @@
 package runner
 
 import (
-	"context"
-	"net/http"
 	"os"
 	"strings"
-	"sync"
-	"time"
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/checkexec"
 	"gitslice.io/gitslice/cli/internal/runnerd"
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
-
-type runnerClaimAgent struct {
-	Harness        string   `json:"harness"`
-	Model          string   `json:"model,omitempty"`
-	Slice          string   `json:"slice,omitempty"`
-	Role           string   `json:"role"`
-	WritePaths     []string `json:"write_paths,omitempty"`
-	MaxChangesets  int32    `json:"max_changesets"`
-	MaxTurns       int32    `json:"max_turns"`
-	Prompt         string   `json:"prompt"`
-	GSToken        string   `json:"gs_token"`
-	Image          string   `json:"image,omitempty"`
-	AllowedHosts   []string `json:"allowed_hosts,omitempty"`
-	WarmCache      *bool    `json:"warm_cache,omitempty"`
-	PinnedCommitID string   `json:"pinned_commit_id,omitempty"`
-}
-
-type activeRunTracker struct {
-	mu      sync.Mutex
-	cancels map[string]context.CancelFunc
-	onIdle  func()
-}
-
-func newActiveRunTracker() *activeRunTracker {
-	return &activeRunTracker{cancels: map[string]context.CancelFunc{}}
-}
-
-func (t *activeRunTracker) SetOnIdle(fn func()) {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	t.onIdle = fn
-	t.mu.Unlock()
-}
-
-func (t *activeRunTracker) Register(runID string, cancel context.CancelFunc) {
-	if t == nil || runID == "" {
-		return
-	}
-	t.mu.Lock()
-	t.cancels[runID] = cancel
-	t.mu.Unlock()
-}
-
-func (t *activeRunTracker) Unregister(runID string) {
-	if t == nil || runID == "" {
-		return
-	}
-	t.mu.Lock()
-	delete(t.cancels, runID)
-	idle := len(t.cancels) == 0
-	onIdle := t.onIdle
-	t.mu.Unlock()
-	if idle && onIdle != nil {
-		onIdle()
-	}
-}
-
-func (t *activeRunTracker) Cancel(runID string) bool {
-	if t == nil || runID == "" {
-		return false
-	}
-	t.mu.Lock()
-	cancel := t.cancels[runID]
-	t.mu.Unlock()
-	if cancel != nil {
-		cancel()
-		return true
-	}
-	return false
-}
-
-func (t *activeRunTracker) Count() int {
-	if t == nil {
-		return 0
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return len(t.cancels)
-}
-
-type pollAgentOptions struct {
-	Harnesses            []string
-	CustomCmd            string
-	Sandbox              string
-	AgentRuntime         string
-	Image                string
-	PassEnv              []string
-	EgressAllow          []string
-	UseProxy             *bool
-	Memory               string
-	CPUs                 string
-	SkipPermissions      bool
-	ServerAddr           string
-	Insecure             bool
-	WakeCh               <-chan struct{}
-	PushConnected        func() bool
-	PushFallbackInterval time.Duration
-	ActiveRuns           *activeRunTracker
-}
 
 type agentFlagInput struct {
 	Harnesses          []string
@@ -189,7 +84,7 @@ func resolveAgentFlagConfig(in agentFlagInput) (resolvedAgentConfig, error) {
 		agentImage = strings.TrimSpace(os.Getenv(runnerd.AgentImageEnv))
 	}
 	if agentImage != "" {
-		if err := checks.ValidateImageRef(agentImage); err != nil {
+		if err := workflowspec.ValidateImageRef(agentImage); err != nil {
 			return resolvedAgentConfig{}, clibase.UserError("invalid_args", "invalid --agent-image: "+err.Error(), "")
 		}
 	}
@@ -269,109 +164,4 @@ func resolveAgentFlagConfig(in agentFlagInput) (resolvedAgentConfig, error) {
 		CPUs:            agentCPUs,
 		SkipPermissions: skipPermissions,
 	}, nil
-}
-
-func executeAgentRunnerJob(ctx context.Context, client *http.Client, baseURL string, job *runnerClaimJob, agentOpts pollAgentOptions) error {
-	if job == nil || job.Agent == nil {
-		return callRunnerRPC(context.Background(), client, baseURL, "FinishRun", map[string]any{
-			"runToken": job.RunToken,
-			"outcome":  "errored",
-			"error":    "runner claimed action.agent job without agent payload",
-			"finish":   true,
-		})
-	}
-
-	jobCtx, cancelJob := context.WithCancel(ctx)
-	defer cancelJob()
-	agentOpts.ActiveRuns.Register(job.RunID, cancelJob)
-	defer agentOpts.ActiveRuns.Unregister(job.RunID)
-
-	logStreamer := newAsyncRunLogStreamer(client, baseURL, job.RunToken)
-
-	timeout := 20 * time.Minute
-	if job.TimeoutMs > 0 {
-		timeout = time.Duration(job.TimeoutMs) * time.Millisecond
-	}
-
-	var maskVals []string
-	if job.RunToken != "" {
-		maskVals = append(maskVals, job.RunToken)
-	}
-
-	// Prefer job.Agent.Image over runner default --agent-image.
-	image := strings.TrimSpace(job.Agent.Image)
-	if image == "" {
-		image = strings.TrimSpace(agentOpts.Image)
-	}
-	// Merge runner-level --agent-egress-allow with job-level allowed_hosts.
-	allowedHosts := make([]string, 0, len(agentOpts.EgressAllow)+len(job.Agent.AllowedHosts))
-	allowedHosts = append(allowedHosts, agentOpts.EgressAllow...)
-	allowedHosts = append(allowedHosts, job.Agent.AllowedHosts...)
-
-	res := runnerd.ExecuteAgentJob(jobCtx, runnerd.AgentExecOptions{
-		RunID:            job.RunID,
-		Account:          job.Account,
-		AutomationID:     job.AutomationID,
-		Folder:           job.Folder,
-		EventKind:        job.EventKind,
-		EventJSON:        job.EventJSON,
-		Harness:          job.Agent.Harness,
-		EnabledHarnesses: agentOpts.Harnesses,
-		Model:            job.Agent.Model,
-		Slice:            clibase.FirstNonEmpty(job.Agent.Slice, job.TargetSliceHandle),
-		PinnedCommitID:   clibase.FirstNonEmpty(job.Agent.PinnedCommitID, job.PinnedCommitID),
-		MaxTurns:         job.Agent.MaxTurns,
-		Prompt:           job.Agent.Prompt,
-		GSToken:          job.Agent.GSToken,
-		ServerAddr:       agentOpts.ServerAddr,
-		Insecure:         agentOpts.Insecure,
-		Sandbox:          agentOpts.Sandbox,
-		SkipPermissions:  agentOpts.SkipPermissions,
-		AgentRuntime:     agentOpts.AgentRuntime,
-		Image:            image,
-		PassEnvKeys:      agentOpts.PassEnv,
-		AllowedHosts:     allowedHosts,
-		UseProxy:         agentOpts.UseProxy,
-		Memory:           agentOpts.Memory,
-		CPUs:             agentOpts.CPUs,
-		WarmCache:        job.Agent.WarmCache,
-		CustomCmd:        agentOpts.CustomCmd,
-		Env:              job.Env,
-		Secrets:          job.Secrets,
-		SecretMaskValues: maskVals,
-		Timeout:          timeout,
-		OnLogLine: func(stream, line string) {
-			logStreamer.Enqueue(stream, line)
-		},
-	})
-
-	logStreamer.Close()
-
-	for k, v := range res.Outputs {
-		if k == "" || v == "" {
-			continue
-		}
-		_ = callRunnerRPC(context.Background(), client, baseURL, "SetRunOutput", map[string]any{
-			"runToken": job.RunToken,
-			"key":      k,
-			"value":    v,
-		})
-	}
-
-	outcome := "succeeded"
-	errText := ""
-	if res.Err != nil {
-		if res.Canceled {
-			outcome = "failed"
-		} else {
-			outcome = "failed"
-		}
-		errText = res.Err.Error()
-	}
-	return callRunnerRPC(context.Background(), client, baseURL, "FinishRun", map[string]any{
-		"runToken": job.RunToken,
-		"outcome":  outcome,
-		"error":    errText,
-		"finish":   true,
-	})
 }

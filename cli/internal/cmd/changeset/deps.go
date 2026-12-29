@@ -166,14 +166,14 @@ type Deps struct {
 	// Advisory path overlap warnings (`gs create` / `gs cs create`).
 	CollectPathOverlapWarnings func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, sliceRef *corev1.SliceRef, targetPaths, excludeChangesetIDs []string) []OverlapWarningOutput
 
-	// Auto / CI checks integration (`capture`, `create`, `modify`, `submit`, `wait`).
-	CaptureBundledCheckRuns             func(ctx context.Context, opts clibase.Options, ws workspace.Config, changedPaths []string) ([]*corev1.BundledCheckRun, error)
-	ResolveBundledCheckRuns             func(ctx context.Context, opts clibase.Options, ws workspace.Config, cacheBaseCommitID string, cacheEdits, patchsetEdits []*corev1.FileEdit, runLocalCI, noLocalCI bool) ([]*corev1.BundledCheckRun, error)
+	// Workflow / CI checks integration (`capture`, `create`, `modify`, `submit`, `wait`).
+	CaptureLocalAttestations            func(ctx context.Context, opts clibase.Options, ws workspace.Config, changedPaths []string) ([]*corev1.LocalCheckAttestation, error)
+	ResolveLocalAttestations            func(ctx context.Context, opts clibase.Options, ws workspace.Config, cacheBaseCommitID string, cacheEdits, patchsetEdits []*corev1.FileEdit, runLocalCI, noLocalCI bool) ([]*corev1.LocalCheckAttestation, error)
 	ReportFailingChecks                 func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, opts clibase.Options, res *corev1.SubmitStackResponse)
 	ReportSingleFailingCheck            func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, opts clibase.Options, changesetID, blockedReason string)
 	NewCheckDaemonWatch                 func(out io.Writer) CheckDaemonWatcher
 	StartChangesetPushWakeup            func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, changesetID string) (<-chan struct{}, func())
-	PrintCheckRunLogTail                func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, run *corev1.CheckRun)
+	PrintCheckVerdictLogTail            func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, verdict *corev1.CheckVerdict)
 	WorkspaceRequiredChecksForChangeset func(ctx context.Context, cs *corev1.Changeset) map[string]bool
 	RerunFailedChecks                   func(ctx context.Context, conn *grpc.ClientConn, cfg workspace.UserConfig, cs *corev1.Changeset) (RetryFailedResult, error)
 
@@ -242,7 +242,7 @@ func (d Deps) resolveEffectiveLocalCI(cfg workspace.UserConfig, submitEnabled bo
 	return false, false, false
 }
 
-func (d Deps) resolveBundledCheckRuns(
+func (d Deps) resolveLocalAttestations(
 	app clibase.App,
 	ctx context.Context,
 	opts clibase.Options,
@@ -252,12 +252,12 @@ func (d Deps) resolveBundledCheckRuns(
 	cacheEdits []*corev1.FileEdit,
 	patchsetEdits []*corev1.FileEdit,
 	submitEnabled bool,
-) ([]*corev1.BundledCheckRun, error) {
-	if d.ResolveBundledCheckRuns == nil {
+) ([]*corev1.LocalCheckAttestation, error) {
+	if d.ResolveLocalAttestations == nil {
 		return nil, nil
 	}
 	runLocalCI, noLocalCI, bestEffort := d.resolveEffectiveLocalCI(cfg, submitEnabled)
-	runs, err := d.ResolveBundledCheckRuns(ctx, opts, ws, cacheBaseCommitID, cacheEdits, patchsetEdits, runLocalCI, noLocalCI)
+	atts, err := d.ResolveLocalAttestations(ctx, opts, ws, cacheBaseCommitID, cacheEdits, patchsetEdits, runLocalCI, noLocalCI)
 	if err != nil {
 		if bestEffort {
 			if !opts.Quiet && !opts.JSONOutput() {
@@ -267,7 +267,7 @@ func (d Deps) resolveBundledCheckRuns(
 		}
 		return nil, err
 	}
-	return runs, nil
+	return atts, nil
 }
 
 func (d Deps) authContext(ctx context.Context, cfg workspace.UserConfig) context.Context {
@@ -602,9 +602,9 @@ func allowPatchsetSecrets(
 	}
 	if !opts.Quiet && !opts.JSONOutput() {
 		label := clibase.FirstNonEmpty(model.ShortChangesetID(changesetID), changesetID)
-		rerunCount := len(res.GetRerunChecks())
+		rerunCount := len(res.GetRetriggeredRunIds())
 		if rerunCount > 0 {
-			fmt.Fprintf(app.Stdout(), "allowed secrets for %s (re-running %d check(s))\n", label, rerunCount)
+			fmt.Fprintf(app.Stdout(), "allowed secrets for %s (re-triggered %d workflow run(s))\n", label, rerunCount)
 		} else {
 			fmt.Fprintf(app.Stdout(), "allowed secrets for %s\n", label)
 		}

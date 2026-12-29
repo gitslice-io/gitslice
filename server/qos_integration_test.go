@@ -62,12 +62,11 @@ func TestServerQoSWiringConnectAndGRPC(t *testing.T) {
 		Workspace:     &service.WorkspaceService{},
 		Changeset:     &service.ChangesetService{},
 		Stack:         &service.ChangesetStackService{},
-		Runner:        &service.RunnerService{},
-		Agent:         &service.AgentService{RunnerService: &service.RunnerService{}},
-		Check:         &service.CheckService{},
-		Secret:        &service.SecretService{},
-		Automation:    &service.AutomationService{},
-		AutomationRun: &service.AutomationRunService{},
+		Runner:      &service.RunnerService{},
+		Check:       &service.CheckService{},
+		Secret:      &service.SecretService{},
+		Workflow:    &service.WorkflowService{},
+		WorkflowRun: &service.WorkflowRunService{},
 	}, nil, ctrl)
 	if grpcSrv == nil || healthSrv == nil {
 		t.Fatal("expected non-nil grpcServer and healthServer")

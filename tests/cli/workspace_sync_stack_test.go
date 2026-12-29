@@ -74,7 +74,7 @@ func TestSyncRestackDispatchesChecks(t *testing.T) {
 	runCLI(t, home, workspaceA, "workspace", "init", "acme/payment")
 	runCLI(t, home, workspaceB, "workspace", "init", "acme/payment")
 
-	writeWorkspaceFile(t, workspaceB, "acme/payment/.gitslice/config.yaml", "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    action:\n      bash:\n        run: \"true\"\n")
+	writeWorkspaceFile(t, workspaceB, "acme/payment/.gitslice/config.yaml", "version: 2\nchecks:\n  unit:\n    required: false\n    runs_on: pool\n    container:\n      image: alpine\n    run: \"true\"\n")
 	runCLI(t, home, workspaceB, "cs", "create", "--title", "checks")
 	runCLI(t, home, workspaceB, "cs", "submit")
 	runCLI(t, home, workspaceA, "sync")
@@ -83,12 +83,12 @@ func TestSyncRestackDispatchesChecks(t *testing.T) {
 	defer cancel()
 	conn := dialTestGRPC(t, ts.addr)
 	defer conn.Close()
-	stream, err := corev1.NewAgentServiceClient(conn).Connect(ctx)
+	stream, err := corev1.NewRunnerServiceClient(conn).Connect(ctx)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	if err := stream.Send(&corev1.DaemonMessage{Payload: &corev1.DaemonMessage_Register{Register: &corev1.RegisterDaemon{
-		Name: "restack-ci", Runtime: "test", Version: "0.0.1", AllowHostExec: true,
+	if err := stream.Send(&corev1.RunnerMessage{Payload: &corev1.RunnerMessage_Register{Register: &corev1.RegisterRunner{
+		Name: "restack-ci", Runtime: "workflow", Version: "0.0.1", AllowHostExec: true,
 	}}}); err != nil {
 		t.Fatalf("send register: %v", err)
 	}
@@ -96,18 +96,22 @@ func TestSyncRestackDispatchesChecks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recv registered: %v", err)
 	}
-	runCLI(t, home, workspaceA, "slice", "set-runner", "acme/payment", reg.GetRegistered().GetDaemonId())
-	// Every changeset in the slice reaches the daemon, so wait for the
+	runCLI(t, home, workspaceA, "slice", "set-runner", "acme/payment", reg.GetRegistered().GetRunnerId())
+	// Every changeset in the slice reaches the runner, so wait for the
 	// draft's own patchset. The stream's context bounds the wait.
-	waitRunChecks := func(changesetID, patchsetID string) {
+	waitAssignedRun := func(changesetID, patchsetID string) {
 		t.Helper()
 		for {
 			msg, err := stream.Recv()
 			if err != nil {
-				t.Fatalf("no RunChecks for patchset %s: %v", patchsetID, err)
+				t.Fatalf("no AssignRuns for patchset %s: %v", patchsetID, err)
 			}
-			if run := msg.GetRunChecks(); run != nil && run.ChangesetId == changesetID && run.PatchsetId == patchsetID {
-				return
+			if assign := msg.GetAssignRuns(); assign != nil {
+				for _, run := range assign.GetRuns() {
+					if run.GetChangesetId() == changesetID && run.GetPatchsetId() == patchsetID {
+						return
+					}
+				}
 			}
 		}
 	}
@@ -115,7 +119,7 @@ func TestSyncRestackDispatchesChecks(t *testing.T) {
 	writeWorkspaceFile(t, workspaceA, "acme/payment/a.go", "package payment\n")
 	runCLI(t, home, workspaceA, "create", "--message", "draft", "--all")
 	draft := workspaceState(t, workspaceA)
-	waitRunChecks(draft.CurrentChangesetID, draft.CurrentPatchsetID)
+	waitAssignedRun(draft.CurrentChangesetID, draft.CurrentPatchsetID)
 
 	writeWorkspaceFile(t, workspaceB, "acme/payment/b.go", "package payment\n")
 	runCLI(t, home, workspaceB, "cs", "create", "--title", "moves head")
@@ -125,7 +129,7 @@ func TestSyncRestackDispatchesChecks(t *testing.T) {
 	if restacked.CurrentPatchsetID == draft.CurrentPatchsetID {
 		t.Fatal("sync did not restack the draft")
 	}
-	waitRunChecks(restacked.CurrentChangesetID, restacked.CurrentPatchsetID)
+	waitAssignedRun(restacked.CurrentChangesetID, restacked.CurrentPatchsetID)
 }
 
 type workspaceStateFile struct {

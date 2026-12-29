@@ -2,15 +2,14 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/internal/runnerhub"
 	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
@@ -18,46 +17,21 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// agentDaemonPingInterval is how often the server pushes a keepalive Ping on
-// each daemon Connect stream. The daemon's long-lived Connect stream produces
-// no server->daemon frames between turns, so a proxy in front of the server
-// (nginx grpc_read_timeout, the Cloudflare edge) resets the streamed response
-// once its idle window elapses — observed at ~125s in staging — tearing the
-// stream down. Pinging well inside that window keeps it warm; the daemon answers
-// each Ping with a heartbeat, keeping the daemon->server direction alive too.
-// Must stay comfortably below the shortest read/idle timeout of any proxy.
-const agentDaemonPingInterval = 20 * time.Second
-
-// idleDaemonStatusEvery is how often a connected daemon's heartbeats touch
-// the database while the server is idle (internal/activity) and the daemon
-// runs no checks. Each write keeps the daemon online until the next one is
-// due (standby_until), so the database can scale to zero in between instead
-// of taking a write every heartbeat. Cloud Run ends a stream within an hour,
-// and the reconnect registers the daemon again anyway.
 const (
-	idleDaemonStatusEvery    = time.Hour
-	daemonConnLeaseTTL       = idleDaemonStatusEvery + storage.DaemonStaleAfter
-	daemonConnBusyRenewEvery = 15 * time.Minute
+	runnerPingInterval       = 20 * time.Second
+	idleRunnerStatusEvery    = time.Hour
+	runnerConnLeaseTTL       = idleRunnerStatusEvery + storage.DaemonStaleAfter
+	runnerConnBusyRenewEvery = 15 * time.Minute
 )
 
-func (s *RunnerService) daemonConnLeaseOwner() string {
+func (s *RunnerService) runnerConnLeaseOwner() string {
 	return storage.FormatLeaseOwner(s.nodeID, "conn")
 }
 
-// Connect is the daemon's long-lived bidirectional channel. The first message
-// must be RegisterDaemon; the server replies DaemonRegistered and dispatches
-// queued CI/automation checks while recording check updates and heartbeats.
-type runnerConnectStream interface {
-	Context() context.Context
-	Send(*corev1.ServerMessage) error
-	Recv() (*corev1.DaemonMessage, error)
-}
-
+// Connect is the runner's unified bidirectional channel for registration,
+// sequenced workflow run execution, cancellation, CLI auto-upgrade notices,
+// and real-time WatchEvents relay.
 func (s *RunnerService) Connect(stream corev1.RunnerService_ConnectServer) error {
-	return s.connectStream(stream)
-}
-
-func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 	ctx := stream.Context()
 	subjectID, err := requireSubject(ctx)
 	if err != nil {
@@ -78,104 +52,100 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 		return status.Error(codes.InvalidArgument, "first message must be register")
 	}
 
-	account, err := s.daemonAccountForSubject(ctx, subjectID)
+	account, err := s.runnerAccountForSubject(ctx, subjectID)
 	if err != nil {
 		return err
 	}
-	daemon, err := s.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
+	runner, err := s.Runners.RegisterRunner(ctx, storage.RunnerInput{
 		SubjectID: subjectID,
 		Account:   account,
-		Name:      reg.Name,
-		Runtime:   reg.Runtime,
-		Version:   reg.Version,
-		Metadata:  mergeRunnerMetadata(reg.GetMetadata(), reg.GetContainerRuntimes(), reg.GetAllowHostExec(), reg.GetCheckConcurrency()),
+		Name:      reg.GetName(),
+		Runtime:   reg.GetRuntime(),
+		Version:   reg.GetVersion(),
+		Metadata:  mergeRunnerMetadata(reg.GetMetadata(), reg.GetContainerRuntimes(), reg.GetAllowHostExec(), reg.GetConcurrency()),
 	})
 	if err != nil {
 		return grpcError(err)
 	}
-	s.notifyRunnerUpdated(ctx, account, daemon.Id)
+	s.notifyRunnerUpdated(ctx, account, runner.GetId())
 
-	eventsOnly := isEventsOnlyDaemonRuntime(reg.Runtime)
-	capacity := int(max(reg.GetCheckConcurrency(), 0))
+	eventsOnly := isEventsOnlyRunnerRuntime(reg.GetRuntime())
+	capacity := int(max(reg.GetConcurrency(), 0))
 	var conn *runnerhub.DaemonConn
 	if eventsOnly {
-		// Events-only daemons are not registered in the CI dispatch hub so they
-		// never receive RunChecks; they hold a private send channel for push events.
 		conn = &runnerhub.DaemonConn{
-			DaemonID: daemon.Id,
-			Instance: storage.InstanceKey(daemon.Id, reg.GetInstanceId()),
+			DaemonID: runner.GetId(),
+			Instance: storage.InstanceKey(runner.GetId(), reg.GetInstanceId()),
 			Send:     make(chan *corev1.ServerMessage, 64),
 			Done:     make(chan struct{}),
 		}
 		s.registerEventsConn(conn)
 	} else {
-		conn = s.hub.RegisterDaemon(daemon.Id, storage.InstanceKey(daemon.Id, reg.GetInstanceId()), capacity)
-		s.untrackStandbyDaemon(daemon.Id)
+		conn = s.hub.RegisterDaemon(runner.GetId(), storage.InstanceKey(runner.GetId(), reg.GetInstanceId()), capacity)
+		s.untrackStandbyDaemon(runner.GetId())
 	}
+
 	var lastConnLeaseAt time.Time
 	if s.leases != nil && !eventsOnly {
-		_, _ = s.leases.TryAcquireLease(ctx, storage.DaemonConnLeaseName(daemon.Id), s.daemonConnLeaseOwner(), daemonConnLeaseTTL)
+		_, _ = s.leases.TryAcquireLease(ctx, storage.DaemonConnLeaseName(runner.GetId()), s.runnerConnLeaseOwner(), runnerConnLeaseTTL)
 		lastConnLeaseAt = time.Now()
 	}
-	// A daemon that detaches on purpose stays online (it polls with
-	// StandbyPoll); any other end of the stream marks it offline, unless
-	// another of its processes is still connected (here or on another replica).
+
+	activeRunEpochs := map[string]int{}
+	var activeMu sync.Mutex
+	trackActiveEpoch := func(runID string, epoch int) {
+		activeMu.Lock()
+		activeRunEpochs[runID] = epoch
+		activeMu.Unlock()
+	}
+	untrackActiveEpoch := func(runID string) {
+		activeMu.Lock()
+		delete(activeRunEpochs, runID)
+		activeMu.Unlock()
+	}
+
 	detached := false
-	lastSeenByThisConn := daemon.GetLastSeenAt()
+	lastSeenByThisConn := runner.GetLastSeenAt()
 	defer func() {
-		unregistered := true
 		if eventsOnly {
 			s.unregisterEventsConn(conn)
 			close(conn.Done)
 		} else {
-			unregistered = s.hub.UnregisterDaemon(conn)
+			_ = s.hub.UnregisterDaemon(conn)
 		}
 		background := context.WithoutCancel(ctx)
-		// Queued runs this process was sent but never started go back to
-		// the daemon's other processes (design/32 layer 3). Only release claims
-		// if this connection was not already superseded by a reconnect of the
-		// same instance, so we never wipe out the live replacement's claims.
-		if !eventsOnly && unregistered && s.Checks != nil {
-			_ = s.Checks.ReleaseCheckRunClaims(background, conn.Instance)
-		}
-		if !eventsOnly && len(s.hub.Conns(daemon.Id)) == 0 && s.leases != nil {
+		if !eventsOnly && len(s.hub.Conns(runner.GetId())) == 0 && s.leases != nil {
 			relCtx, cancel := context.WithTimeout(background, 3*time.Second)
-			_ = s.leases.ReleaseLease(relCtx, storage.DaemonConnLeaseName(daemon.Id), s.daemonConnLeaseOwner())
+			_ = s.leases.ReleaseLease(relCtx, storage.DaemonConnLeaseName(runner.GetId()), s.runnerConnLeaseOwner())
 			cancel()
 		}
-		if !detached && (eventsOnly || len(s.hub.Conns(daemon.Id)) == 0) {
+		if !detached && (eventsOnly || len(s.hub.Conns(runner.GetId())) == 0) {
 			shouldMarkOffline := true
-			if current, err := s.Agents.GetDaemon(background, daemon.Id); err == nil && daemonSeenAfter(current.GetLastSeenAt(), lastSeenByThisConn) {
-				// Another server replica or a newer StandbyPoll/RegisterDaemon
-				// refreshed this daemon after our last write; do not clobber it.
+			if current, gerr := s.Runners.GetRunner(background, runner.GetId()); gerr == nil && runnerSeenAfter(current.GetLastSeenAt(), lastSeenByThisConn) {
 				shouldMarkOffline = false
 			}
 			if shouldMarkOffline {
-				if err := s.Agents.SetDaemonStatus(background, daemon.Id, "offline"); err == nil {
-					s.notifyRunnerUpdated(background, account, daemon.Id)
+				if serr := s.Runners.SetRunnerStatus(background, runner.GetId(), "offline"); serr == nil {
+					s.notifyRunnerUpdated(background, account, runner.GetId())
 				}
 			}
-		}
-		if !eventsOnly && unregistered && s.dispatcher != nil {
-			s.dispatcher.dispatchQueued(background, daemon.Id)
 		}
 	}()
 
 	if err := stream.Send(&corev1.ServerMessage{
-		Payload: &corev1.ServerMessage_Registered{Registered: &corev1.DaemonRegistered{
-			DaemonId:         daemon.Id,
-			LatestCliVersion: s.LatestCLIVersion(ctx),
-		}},
+		Payload: &corev1.ServerMessage_Registered{
+			Registered: &corev1.RunnerRegistered{
+				RunnerId:         runner.GetId(),
+				LatestCliVersion: s.LatestCLIVersion(ctx),
+			},
+		},
 	}); err != nil {
 		return grpcError(err)
 	}
 
-	// Writer goroutine: gRPC allows one concurrent Send alongside the Recv loop,
-	// so every server->daemon write (queued messages and keepalive pings) is
-	// funneled through here. The ping ticker keeps the stream from idling out at
-	// a proxy in front of the server; see agentDaemonPingInterval.
+	// Dedicated writer goroutine (pings keep proxy streams warm).
 	go func() {
-		ping := time.NewTicker(agentDaemonPingInterval)
+		ping := time.NewTicker(runnerPingInterval)
 		defer ping.Stop()
 		for {
 			select {
@@ -184,9 +154,7 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 					return
 				}
 			case <-ping.C:
-				if err := stream.Send(&corev1.ServerMessage{
-					Payload: &corev1.ServerMessage_Ping{Ping: &corev1.Ping{}},
-				}); err != nil {
+				if err := stream.Send(&corev1.ServerMessage{Payload: &corev1.ServerMessage_Ping{Ping: &corev1.Ping{}}}); err != nil {
 					return
 				}
 			case <-conn.Done:
@@ -196,9 +164,10 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 			}
 		}
 	}()
+
 	if !eventsOnly {
 		go func() {
-			s.replayDaemonCheckRuns(ctx, daemon.Id, conn)
+			s.dispatchQueuedForRunner(ctx, runner.GetId(), conn)
 		}()
 	}
 
@@ -243,67 +212,77 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 			return grpcError(err)
 		}
 		if msg.GetHeartbeat() == nil {
-			// The open stream is not activity (activity.DaemonConnectPath),
-			// but the work it carries is.
 			s.activityGate().Begin()()
 		}
 		switch p := msg.Payload.(type) {
-		case *corev1.DaemonMessage_Heartbeat:
+		case *corev1.RunnerMessage_Heartbeat:
 			if !conn.HasRuns() && s.gate != nil && !s.gate.Awake() {
-				// Scale-to-zero idle mode: defer SQL heartbeats until real
-				// traffic wakes the gate so an idle runner never wakes SQL.
 				continue
 			}
 			now := time.Now()
-			nextIdleAt := s.daemonHeartbeat(ctx, daemon.Id, conn, idleStatusAt, now)
+			activeMu.Lock()
+			epochsSnapshot := make(map[string]int, len(activeRunEpochs))
+			for k, v := range activeRunEpochs {
+				epochsSnapshot[k] = v
+			}
+			activeMu.Unlock()
+			nextIdleAt := s.runnerHeartbeat(ctx, runner.GetId(), conn, epochsSnapshot, idleStatusAt, now)
 			if nextIdleAt.IsZero() {
-				if s.leases != nil && (lastConnLeaseAt.IsZero() || now.Sub(lastConnLeaseAt) >= daemonConnBusyRenewEvery) {
-					_, _ = s.leases.TryAcquireLease(ctx, storage.DaemonConnLeaseName(daemon.Id), s.daemonConnLeaseOwner(), daemonConnLeaseTTL)
+				if s.leases != nil && (lastConnLeaseAt.IsZero() || now.Sub(lastConnLeaseAt) >= runnerConnBusyRenewEvery) {
+					_, _ = s.leases.TryAcquireLease(ctx, storage.DaemonConnLeaseName(runner.GetId()), s.runnerConnLeaseOwner(), runnerConnLeaseTTL)
 					lastConnLeaseAt = now
 				}
 			} else if !nextIdleAt.Equal(idleStatusAt) {
 				lastConnLeaseAt = now
 			}
 			if nextIdleAt.IsZero() || !nextIdleAt.Equal(idleStatusAt) {
-				if latest, err := s.Agents.GetDaemon(ctx, daemon.Id); err == nil && latest.GetLastSeenAt() != "" {
+				if latest, gerr := s.Runners.GetRunner(ctx, runner.GetId()); gerr == nil && latest.GetLastSeenAt() != "" {
 					lastSeenByThisConn = latest.GetLastSeenAt()
 				}
-				s.notifyRunnerUpdated(ctx, account, daemon.Id)
+				s.notifyRunnerUpdated(ctx, account, runner.GetId())
 			}
 			idleStatusAt = nextIdleAt
-		case *corev1.DaemonMessage_Detach:
-			if !isAutomationDaemonRuntime(reg.Runtime) {
-				return status.Error(codes.FailedPrecondition, "only a runner daemon (gs runner start) can detach")
+
+		case *corev1.RunnerMessage_Detach:
+			if !isWorkflowRunnerRuntime(reg.GetRuntime()) {
+				return status.Error(codes.FailedPrecondition, "only a workflow runner (gs runner start) can detach")
 			}
-			// The daemon has nothing running and polls from here on. Count
-			// this as a sign of life, so it stays online until its first poll.
-			if err := s.Agents.SetDaemonStatus(ctx, daemon.Id, "online"); err == nil {
-				s.notifyRunnerUpdated(ctx, account, daemon.Id)
+			if serr := s.Runners.SetRunnerStatus(ctx, runner.GetId(), "online"); serr == nil {
+				s.notifyRunnerUpdated(ctx, account, runner.GetId())
 			}
 			detached = true
 			return nil
-		case *corev1.DaemonMessage_CheckUpdate:
-			s.handleCheckRunUpdate(ctx, daemon.Id, conn, p.CheckUpdate)
-		case *corev1.DaemonMessage_SubscribeEvents:
+
+		case *corev1.RunnerMessage_RunUpdate:
+			upd := p.RunUpdate
+			if upd == nil || strings.TrimSpace(upd.GetRunId()) == "" {
+				continue
+			}
+			trackActiveEpoch(upd.GetRunId(), int(upd.GetExecutionEpoch()))
+			finished := s.handleWorkflowRunUpdate(ctx, runner.GetId(), conn, upd)
+			if finished {
+				untrackActiveEpoch(upd.GetRunId())
+				go s.dispatchQueuedForRunner(ctx, runner.GetId(), conn)
+			}
+
+		case *corev1.RunnerMessage_SubscribeEvents:
 			wasInboxActive := inboxSubActive
 			stopEventSub()
 			prevCursor := getLastCursor()
 			sub := p.SubscribeEvents
 			if s.watch == nil || sub == nil ||
 				(len(sub.GetChangesetIds()) == 0 &&
-					len(sub.GetAutomationRunIds()) == 0 &&
+					len(sub.GetRunIds()) == 0 &&
 					!sub.GetIncludeInbox() &&
 					len(sub.GetSliceRefs()) == 0 &&
 					len(sub.GetAccountRunners()) == 0 &&
-					len(sub.GetAccountAutomations()) == 0 &&
+					len(sub.GetAccountWorkflows()) == 0 &&
 					len(sub.GetLogRunIds()) == 0) {
 				inboxSubActive = false
 				continue
 			}
 			sinceCursor := strings.TrimSpace(sub.GetSinceCursor())
 			if sinceCursor == "" && wasInboxActive && sub.GetIncludeInbox() && prevCursor != "" {
-				// Seed the replacement watch session from the last cursor emitted
-				// before teardown so zero inbox notifications are lost across the gap.
 				sinceCursor = prevCursor
 			}
 			inboxSubActive = sub.GetIncludeInbox()
@@ -311,23 +290,24 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 			done := make(chan struct{})
 			eventSubCancel = cancelSub
 			eventSubDone = done
-			var authFolderRead notification.AutomationFolderReadAuthorizer
-			if s.automationSvc != nil {
-				authFolderRead = s.automationSvc.ensureAutomationFolderRunReadAccess
+			var authFolderRead notification.WorkflowFolderReadAuthorizer
+			if s.workflowSvc != nil {
+				authFolderRead = s.workflowSvc.ensureFolderRunReadAccess
 			}
 			deps := notification.WatchDeps{
-				Auth:                          s.Auth,
-				Changesets:                    s.Changesets,
-				Slices:                        s.Slices,
-				Checks:                        s.Checks,
-				Automations:                   s.Automations,
-				Notifications:                 s.Notifications,
-				Agents:                        s.Agents,
-				DomainEvents:                  s.watch.DomainEvents(),
-				AuthorizeAutomationFolderRead: authFolderRead,
-				ListAccountRunners:            s.listAuthorizedAccountRunners,
-				AutomationRunProto:            automationRunProto,
-				Watch:                         s.watch,
+				Auth:                        s.Auth,
+				Changesets:                  s.Changesets,
+				Slices:                      s.Slices,
+				Workflows:                   s.Workflows,
+				Notifications:               s.Notifications,
+				Runners:                     s.Runners,
+				DomainEvents:                s.watch.DomainEvents(),
+				AuthorizeWorkflowFolderRead: authFolderRead,
+				ListAccountRunners:          s.listAuthorizedAccountRunners,
+				WorkflowRunProto: func(_ context.Context, r storage.WorkflowRunRecord) *corev1.WorkflowRun {
+					return workflowRunRecordToProto(r, nil, nil, nil)
+				},
+				Watch: s.watch,
 			}
 			logAfterSeq := make(map[string]int64, len(sub.GetLogAfterSeq()))
 			for k, v := range sub.GetLogAfterSeq() {
@@ -336,10 +316,10 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 			opts := notification.WatchSessionOptions{
 				SubjectID:            subjectID,
 				ChangesetIDs:         append([]string(nil), sub.GetChangesetIds()...),
-				AutomationRunIDs:     append([]string(nil), sub.GetAutomationRunIds()...),
+				RunIDs:               append([]string(nil), sub.GetRunIds()...),
 				SliceRefs:            append([]*corev1.SliceRef(nil), sub.GetSliceRefs()...),
 				AccountRunners:       append([]string(nil), sub.GetAccountRunners()...),
-				AccountAutomations:   append([]string(nil), sub.GetAccountAutomations()...),
+				AccountWorkflows:     append([]string(nil), sub.GetAccountWorkflows()...),
 				LogRunIDs:            append([]string(nil), sub.GetLogRunIds()...),
 				LogAfterSeq:          logAfterSeq,
 				SinceCursor:          sinceCursor,
@@ -349,10 +329,10 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 				EmitHeartbeats:       false,
 				SkipUnauthorized:     true,
 			}
-			logTracker := newDaemonLogCursorTracker(logAfterSeq)
+			logTracker := newRunnerLogCursorTracker(logAfterSeq)
 			go func() {
 				defer close(done)
-				sink := daemonEventSink{
+				sink := runnerEventSink{
 					ctx:       subCtx,
 					conn:      conn,
 					onSent:    setLastCursor,
@@ -368,15 +348,9 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 						return
 					default:
 					}
-					// Only retry on transient send-buffer backpressure; exit immediately
-					// on closed pipes, invalid arguments, permission errors, or other
-					// non-retryable failures.
 					if status.Code(err) != codes.ResourceExhausted {
 						return
 					}
-					// Delivery failed (send buffer backpressure): wait briefly,
-					// emit a resync hint, and resume from the last confirmed cursor
-					// without having advanced seen* state.
 					timer := time.NewTimer(250 * time.Millisecond)
 					select {
 					case <-subCtx.Done():
@@ -405,93 +379,182 @@ func (s *RunnerService) connectStream(stream runnerConnectStream) error {
 	}
 }
 
-var daemonEventSendTimeout = 500 * time.Millisecond
-
-type daemonLogCursor struct {
-	sourceRunID   string
-	sourceKind    string
-	sourceAttempt int32
-	offset        int64
-}
-
-type daemonLogCursorTracker struct {
-	mu      sync.Mutex
-	cursors map[string]daemonLogCursor
-}
-
-func newDaemonLogCursorTracker(initial map[string]int64) *daemonLogCursorTracker {
-	cursors := make(map[string]daemonLogCursor, len(initial))
-	for k, v := range initial {
-		id := strings.TrimSpace(k)
-		if id == "" {
-			continue
-		}
-		if v < 0 {
-			v = 0
-		}
-		cursors[id] = daemonLogCursor{offset: v}
+// handleWorkflowRunUpdate processes an epoch-fenced WorkflowRunUpdate frame
+// from a runner, acknowledging client_seq via WorkflowRunAck and finalizing
+// the run when upd.Final is true.
+func (s *RunnerService) handleWorkflowRunUpdate(ctx context.Context, runnerID string, conn *runnerhub.DaemonConn, upd *corev1.WorkflowRunUpdate) bool {
+	if s == nil || s.Workflows == nil || upd == nil {
+		return false
 	}
-	return &daemonLogCursorTracker{cursors: cursors}
+	runID := strings.TrimSpace(upd.GetRunId())
+	epoch := int(upd.GetExecutionEpoch())
+	if runID == "" || epoch <= 0 {
+		return false
+	}
+	// Acknowledge dispatch on first live update and renew lease.
+	_ = s.Workflows.AckDispatch(ctx, runID, epoch)
+	_ = s.Workflows.RenewLease(ctx, runID, epoch, defaultRunnerLeaseTTL)
+
+	if upd.GetLogChunk() != "" {
+		stream := firstNonEmptyString(strings.TrimSpace(upd.GetStream()), "stdout")
+		if inserted, seq, err := s.Workflows.AppendRunLog(ctx, runID, epoch, upd.GetClientSeq(), stream, upd.GetLogChunk()); err == nil && inserted {
+			if s.watch != nil {
+				s.watch.NotifyRunLog(ctx, runID, notification.RunLogSignal{
+					Seq:            seq,
+					ExecutionEpoch: upd.GetExecutionEpoch(),
+					Stream:         stream,
+					Chunk:          upd.GetLogChunk(),
+				})
+			}
+		} else if errors.Is(err, storage.ErrStaleEpoch) {
+			conn.UntrackRun(runID)
+			return true
+		}
+	}
+	for k, v := range upd.GetOutputs() {
+		_ = s.Workflows.SetRunOutput(ctx, runID, epoch, k, v)
+	}
+	sendAck := func() {
+		if upd.GetClientSeq() > 0 {
+			conn.TrySend(&corev1.ServerMessage{
+				Payload: &corev1.ServerMessage_RunAck{
+					RunAck: &corev1.WorkflowRunAck{
+						RunId:          runID,
+						ExecutionEpoch: upd.GetExecutionEpoch(),
+						AckedClientSeq: upd.GetClientSeq(),
+					},
+				},
+			})
+		}
+	}
+	if !upd.GetFinal() {
+		sendAck()
+		return false
+	}
+
+	conn.UntrackRun(runID)
+	conclusion := strings.TrimSpace(upd.GetConclusion())
+	if conclusion == "" {
+		if upd.GetExitCode() == 0 {
+			conclusion = "success"
+		} else {
+			conclusion = "failure"
+		}
+	}
+	var metricsJSON string
+	if upd.GetMetrics() != nil {
+		if raw, merr := json.Marshal(upd.GetMetrics()); merr == nil {
+			metricsJSON = string(raw)
+		}
+	}
+	if upd.GetSummary() != "" || metricsJSON != "" {
+		_ = s.Workflows.SetRunFailureDetails(ctx, runID, epoch, upd.GetSummary(), 0, metricsJSON)
+	}
+	exitCode := int(upd.GetExitCode())
+	promotedCodeIntel, err := s.Workflows.FinishRunAndPromoteStaged(ctx, runID, epoch, conclusion, strings.TrimSpace(upd.GetReason()), &exitCode)
+	if err != nil {
+		if errors.Is(err, storage.ErrStaleEpoch) || errors.Is(err, storage.ErrGrantRevoked) || errors.Is(err, storage.ErrConflict) {
+			sendAck()
+		}
+		return true
+	}
+	finished, gerr := s.Workflows.GetRun(ctx, runID)
+	if gerr == nil {
+		if conclusion == "success" && len(promotedCodeIntel) > 0 && s.workflowRunSvc != nil {
+			for _, staged := range promotedCodeIntel {
+				s.workflowRunSvc.promoteStagedCodeIntel(ctx, finished, staged)
+			}
+		}
+		if conclusion == "success" && len(upd.GetCapturedFiles()) > 0 {
+			_ = s.applyRegeneratedRunFiles(ctx, finished, upd.GetCapturedFiles())
+		}
+		if s.engine != nil {
+			s.engine.OnRunFinalized(ctx, finished)
+		}
+		if s.watch != nil && finished.AccountID != "" && runnerID != "" {
+			s.watch.NotifyRunner(ctx, finished.AccountID, runnerID, "runner.updated")
+		}
+	}
+	sendAck()
+	return true
 }
 
-func (t *daemonLogCursorTracker) Record(ev *corev1.WatchEvent) {
+func (s *RunnerService) runnerHeartbeat(ctx context.Context, runnerID string, conn *runnerhub.DaemonConn, activeEpochs map[string]int, idleStatusAt, now time.Time) time.Time {
+	if !conn.HasRuns() && s.gate != nil && !s.gate.Awake() {
+		return idleStatusAt
+	}
+	if s.activityGate().Awake() || conn.HasRuns() {
+		if !idleStatusAt.IsZero() {
+			_ = s.Runners.SetRunnerStandby(ctx, runnerID, time.Time{})
+		}
+		_ = s.Runners.SetRunnerStatus(ctx, runnerID, "online")
+		if s.Workflows != nil {
+			for runID, epoch := range activeEpochs {
+				_ = s.Workflows.RenewLease(ctx, runID, epoch, defaultRunnerLeaseTTL)
+			}
+		}
+		return time.Time{}
+	}
+	if !idleStatusAt.IsZero() && now.Sub(idleStatusAt) < idleRunnerStatusEvery {
+		return idleStatusAt
+	}
+	if err := s.Runners.SetRunnerStatus(ctx, runnerID, "online"); err != nil {
+		return idleStatusAt
+	}
+	if err := s.Runners.SetRunnerStandby(ctx, runnerID, now.Add(idleRunnerStatusEvery+storage.DaemonStaleAfter)); err != nil {
+		return idleStatusAt
+	}
+	if s.leases != nil {
+		_, _ = s.leases.TryAcquireLease(ctx, storage.DaemonConnLeaseName(runnerID), s.runnerConnLeaseOwner(), runnerConnLeaseTTL)
+	}
+	return now
+}
+
+func runnerSeenAfter(currentRFC, observedRFC string) bool {
+	if currentRFC == "" || observedRFC == "" || currentRFC == observedRFC {
+		return false
+	}
+	cur, err1 := time.Parse(time.RFC3339Nano, currentRFC)
+	obs, err2 := time.Parse(time.RFC3339Nano, observedRFC)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return cur.After(obs)
+}
+
+var runnerEventSendTimeout = 500 * time.Millisecond
+
+type runnerLogCursorTracker struct {
+	mu      sync.Mutex
+	cursors map[string]int64
+}
+
+func newRunnerLogCursorTracker(initial map[string]int64) *runnerLogCursorTracker {
+	c := make(map[string]int64, len(initial))
+	for k, v := range initial {
+		if id := strings.TrimSpace(k); id != "" {
+			c[id] = max(v, 0)
+		}
+	}
+	return &runnerLogCursorTracker{cursors: c}
+}
+
+func (t *runnerLogCursorTracker) Record(ev *corev1.WatchEvent) {
 	if t == nil || ev == nil || ev.GetKind() != "run.log" {
 		return
 	}
 	runID := strings.TrimSpace(ev.GetRunId())
-	offset := ev.GetLogOffset()
-	if runID == "" || offset <= 0 {
+	if runID == "" || ev.GetLogSeq() <= 0 {
 		return
 	}
-	srcRunID := strings.TrimSpace(ev.GetLogSourceRunId())
-	srcKind := strings.TrimSpace(ev.GetLogSourceKind())
-	srcAttempt := ev.GetLogSourceAttempt()
-	hasNewSource := srcRunID != "" || srcKind != "" || srcAttempt > 0
-
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	prev, exists := t.cursors[runID]
-	if !exists {
-		t.cursors[runID] = daemonLogCursor{
-			sourceRunID:   srcRunID,
-			sourceKind:    srcKind,
-			sourceAttempt: srcAttempt,
-			offset:        offset,
-		}
-		return
+	if ev.GetLogSeq() > t.cursors[runID] {
+		t.cursors[runID] = ev.GetLogSeq()
 	}
-	hasPrevSource := prev.sourceRunID != "" || prev.sourceKind != "" || prev.sourceAttempt > 0
-	if hasNewSource && !hasPrevSource {
-		// Replace untagged initial seed with authoritative delivered source cursor.
-		t.cursors[runID] = daemonLogCursor{
-			sourceRunID:   srcRunID,
-			sourceKind:    srcKind,
-			sourceAttempt: srcAttempt,
-			offset:        offset,
-		}
-		return
-	}
-	if hasNewSource && hasPrevSource &&
-		(prev.sourceRunID != srcRunID || prev.sourceKind != srcKind || prev.sourceAttempt != srcAttempt) {
-		// Never let a stale lower attempt clobber a newer attempt of the same source kind.
-		if srcKind == prev.sourceKind && prev.sourceAttempt > 0 && srcAttempt > 0 && srcAttempt < prev.sourceAttempt {
-			return
-		}
-		t.cursors[runID] = daemonLogCursor{
-			sourceRunID:   srcRunID,
-			sourceKind:    srcKind,
-			sourceAttempt: srcAttempt,
-			offset:        offset,
-		}
-		return
-	}
-	if offset > prev.offset {
-		prev.offset = offset
-		t.cursors[runID] = prev
-	}
+	t.mu.Unlock()
 }
 
-func (t *daemonLogCursorTracker) Snapshot() map[string]int64 {
+func (t *runnerLogCursorTracker) Snapshot() map[string]int64 {
 	if t == nil {
 		return nil
 	}
@@ -501,20 +564,20 @@ func (t *daemonLogCursorTracker) Snapshot() map[string]int64 {
 		return nil
 	}
 	cp := make(map[string]int64, len(t.cursors))
-	for k, c := range t.cursors {
-		cp[k] = c.offset
+	for k, v := range t.cursors {
+		cp[k] = v
 	}
 	return cp
 }
 
-type daemonEventSink struct {
+type runnerEventSink struct {
 	ctx       context.Context
 	conn      *runnerhub.DaemonConn
 	onSent    func(cursor string)
 	onLogSent func(ev *corev1.WatchEvent)
 }
 
-func (s daemonEventSink) Send(ev *corev1.WatchEvent) error {
+func (s runnerEventSink) Send(ev *corev1.WatchEvent) error {
 	if s.conn == nil {
 		return io.ErrClosedPipe
 	}
@@ -530,7 +593,7 @@ func (s daemonEventSink) Send(ev *corev1.WatchEvent) error {
 	msg := &corev1.ServerMessage{
 		Payload: &corev1.ServerMessage_EventNotice{EventNotice: ev},
 	}
-	timeout := daemonEventSendTimeout
+	timeout := runnerEventSendTimeout
 	if timeout <= 0 {
 		timeout = 500 * time.Millisecond
 	}
@@ -546,137 +609,12 @@ func (s daemonEventSink) Send(ev *corev1.WatchEvent) error {
 			if s.onSent != nil && ev.GetCursor() != "" && ev.GetKind() != "heartbeat" {
 				s.onSent(ev.GetCursor())
 			}
-			if s.onLogSent != nil && ev.GetKind() == "run.log" && ev.GetRunId() != "" && ev.GetLogOffset() > 0 {
+			if s.onLogSent != nil && ev.GetKind() == "run.log" && ev.GetRunId() != "" && ev.GetLogSeq() > 0 {
 				s.onLogSent(ev)
 			}
 		}
 		return nil
 	case <-timer.C:
-		return status.Error(codes.ResourceExhausted, "daemon event send queue full")
+		return status.Error(codes.ResourceExhausted, "runner event send queue full")
 	}
-}
-
-// daemonHeartbeat records a heartbeat on a daemon's Connect stream. While the
-// server is busy, or the process runs checks, it marks the daemon online and
-// renews the process's claims on its check runs. When an explicit ActivityGate
-// is configured and asleep with no active runs, SQL heartbeats are deferred
-// entirely until the gate wakes. Otherwise it leaves the database alone except
-// every idleDaemonStatusEvery, when it marks the daemon online until the next
-// such write is due. It returns when it last made that idle write (zero after
-// a busy heartbeat).
-func (s *RunnerService) daemonHeartbeat(ctx context.Context, daemonID string, conn *runnerhub.DaemonConn, idleStatusAt, now time.Time) time.Time {
-	if !conn.HasRuns() && s.gate != nil && !s.gate.Awake() {
-		return idleStatusAt
-	}
-	if s.activityGate().Awake() || conn.HasRuns() {
-		if !idleStatusAt.IsZero() {
-			// Clear the long idle standby horizon now that this stream is busy
-			// again so a hard crash expires in DaemonStaleAfter, not >1h.
-			_ = s.Agents.SetDaemonStandby(ctx, daemonID, time.Time{})
-		}
-		_ = s.Agents.SetDaemonStatus(ctx, daemonID, "online")
-		if s.Checks != nil {
-			_ = s.Checks.RenewCheckRunClaims(ctx, conn.Instance, storage.CheckRunLease)
-		}
-		return time.Time{}
-	}
-	if !idleStatusAt.IsZero() && now.Sub(idleStatusAt) < idleDaemonStatusEvery {
-		return idleStatusAt
-	}
-	if err := s.Agents.SetDaemonStatus(ctx, daemonID, "online"); err != nil {
-		return idleStatusAt
-	}
-	if err := s.Agents.SetDaemonStandby(ctx, daemonID, now.Add(idleDaemonStatusEvery+storage.DaemonStaleAfter)); err != nil {
-		return idleStatusAt
-	}
-	if s.leases != nil {
-		_, _ = s.leases.TryAcquireLease(ctx, storage.DaemonConnLeaseName(daemonID), s.daemonConnLeaseOwner(), daemonConnLeaseTTL)
-	}
-	return now
-}
-
-func daemonSeenAfter(currentRFC, observedRFC string) bool {
-	if currentRFC == "" || observedRFC == "" || currentRFC == observedRFC {
-		return false
-	}
-	cur, err1 := time.Parse(time.RFC3339Nano, currentRFC)
-	obs, err2 := time.Parse(time.RFC3339Nano, observedRFC)
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	return cur.After(obs)
-}
-
-// listAuthorizedAccountRunners returns enriched runner records visible to
-// subjectID for account so WatchEvents can populate WatchEvent.runner directly.
-func (s *RunnerService) listAuthorizedAccountRunners(ctx context.Context, subjectID, account string) ([]*corev1.AgentDaemon, error) {
-	if s == nil || s.Agents == nil {
-		return nil, nil
-	}
-	account = strings.ToLower(strings.TrimSpace(account))
-	if account == "" {
-		return nil, nil
-	}
-	if err := authorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionRead); err != nil {
-		return nil, err
-	}
-	isAdmin, err := canAuthorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionAdmin)
-	if err != nil {
-		return nil, err
-	}
-	manageable := !hasRestrictedKey(ctx, subjectID)
-	accountDaemons, err := s.Agents.ListDaemonsForAccounts(ctx, []string{account})
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	seen := make(map[string]bool, len(accountDaemons))
-	daemons := make([]*corev1.AgentDaemon, 0, len(accountDaemons))
-	for _, d := range accountDaemons {
-		if d == nil || seen[d.GetId()] {
-			continue
-		}
-		seen[d.GetId()] = true
-		if isAdmin {
-			d.Manageable = manageable
-		}
-		daemons = append(daemons, d)
-	}
-	if isAdmin && s.Slices != nil {
-		for _, d := range accountAssociatedDaemons(ctx, account, s.Agents, s.Slices) {
-			if d == nil || seen[d.GetId()] {
-				continue
-			}
-			seen[d.GetId()] = true
-			daemons = append(daemons, d)
-		}
-	}
-	if len(daemons) == 0 {
-		return nil, nil
-	}
-	ids := make([]string, len(daemons))
-	for i, d := range daemons {
-		ids[i] = d.GetId()
-	}
-	if owners, oerr := s.Agents.DaemonSubjects(ctx, ids); oerr == nil {
-		for _, d := range daemons {
-			if owners[d.GetId()] == subjectID {
-				d.Mine = true
-				if manageable {
-					d.Manageable = true
-				}
-			}
-		}
-	}
-	sort.SliceStable(daemons, func(i, j int) bool { return daemons[i].CreatedAt < daemons[j].CreatedAt })
-	if err := s.attachCISlices(ctx, subjectID, daemons); err != nil {
-		return nil, err
-	}
-	if s.Slices != nil {
-		if err := s.attachExposures(ctx, subjectID, daemons); err != nil {
-			return nil, err
-		}
-	}
-	s.attachGroups(ctx, subjectID, daemons)
-	s.attachStats24h(ctx, daemons)
-	return daemons, nil
 }

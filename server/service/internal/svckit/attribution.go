@@ -45,8 +45,8 @@ func WithCapturedAttribution(ctx context.Context, auth SubjectLookupStore, subje
 }
 
 // EnrichActorAttributions resolves acting_username, controller_username, and
-// daemon_name across one or more proto ActorAttribution messages in batches.
-func EnrichActorAttributions(ctx context.Context, auth SubjectLookupStore, agents storage.AgentStore, attrs ...*corev1.ActorAttribution) error {
+// runner/daemon name across one or more proto ActorAttribution messages in batches.
+func EnrichActorAttributions(ctx context.Context, auth SubjectLookupStore, runners storage.RunnerStore, attrs ...*corev1.ActorAttribution) error {
 	if len(attrs) == 0 {
 		return nil
 	}
@@ -136,9 +136,9 @@ func EnrichActorAttributions(ctx context.Context, auth SubjectLookupStore, agent
 	}
 
 	daemonNames := make(map[string]string, len(daemonIDs))
-	if agents != nil && len(daemonIDs) > 0 {
-		if daemons, err := agents.GetDaemonsByIDs(ctx, daemonIDs); err == nil {
-			for dID, d := range daemons {
+	if runners != nil && len(daemonIDs) > 0 {
+		if found, err := runners.GetRunnersByIDs(ctx, daemonIDs); err == nil {
+			for dID, d := range found {
 				if d == nil {
 					continue
 				}

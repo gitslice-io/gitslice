@@ -184,19 +184,19 @@ only manageable runner (or only online manageable runner).`,
 	return statsCmd
 }
 
-func daemonMatchesAccountFilter(daemon *corev1.AgentDaemon, filterAccount string) bool {
+func daemonMatchesAccountFilter(daemon *corev1.Runner, filterAccount string) bool {
 	if filterAccount == "" {
 		return true
 	}
 	if strings.EqualFold(strings.TrimSpace(daemon.GetAccount()), filterAccount) {
 		return true
 	}
-	for _, acct := range daemon.GetCiAccounts() {
+	for _, acct := range daemon.GetPoolAccounts() {
 		if strings.EqualFold(strings.TrimSpace(acct), filterAccount) {
 			return true
 		}
 	}
-	for _, ref := range daemon.GetCiSlices() {
+	for _, ref := range daemon.GetPoolSlices() {
 		if strings.EqualFold(strings.TrimSpace(ref.GetAccount()), filterAccount) {
 			return true
 		}
@@ -213,9 +213,9 @@ func daemonMatchesAccountFilter(daemon *corev1.AgentDaemon, filterAccount string
 
 func runStatus(ctx context.Context, app clibase.App, opts clibase.Options, filterAccount, forSlice string) error {
 	filterAccount = strings.TrimSpace(filterAccount)
-	var res *corev1.ListDaemonsResponse
+	var res *corev1.ListRunnersResponse
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
-		request := &corev1.ListDaemonsRequest{
+		request := &corev1.ListRunnersRequest{
 			ForAccount: filterAccount,
 		}
 		if strings.TrimSpace(forSlice) != "" {
@@ -230,8 +230,8 @@ func runStatus(ctx context.Context, app clibase.App, opts clibase.Options, filte
 	}); err != nil {
 		return err
 	}
-	out := StatusOutput{Daemons: make([]DaemonOutput, 0, len(res.GetDaemons()))}
-	for _, daemon := range res.GetDaemons() {
+	out := StatusOutput{Daemons: make([]DaemonOutput, 0, len(res.GetRunners()))}
+	for _, daemon := range res.GetRunners() {
 		if !daemonMatchesAccountFilter(daemon, filterAccount) {
 			continue
 		}
@@ -402,22 +402,22 @@ type StatsOutput struct {
 }
 
 func runStats(ctx context.Context, app clibase.App, opts clibase.Options, selector, window string) error {
-	var resp *corev1.GetDaemonStatsResponse
+	var resp *corev1.GetRunnerStatsResponse
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
-		listed, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{})
+		listed, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListRunnersRequest{})
 		if err != nil {
 			return err
 		}
-		var target *corev1.AgentDaemon
+		var target *corev1.Runner
 		if strings.TrimSpace(selector) != "" {
-			target, err = pickRunner(listed.GetDaemons(), selector)
+			target, err = pickRunner(listed.GetRunners(), selector)
 			if err != nil {
 				return err
 			}
 		} else {
-			var manageable []*corev1.AgentDaemon
-			var onlineManageable []*corev1.AgentDaemon
-			for _, d := range listed.GetDaemons() {
+			var manageable []*corev1.Runner
+			var onlineManageable []*corev1.Runner
+			for _, d := range listed.GetRunners() {
 				if !d.GetManageable() {
 					continue
 				}
@@ -437,8 +437,8 @@ func runStats(ctx context.Context, app clibase.App, opts clibase.Options, select
 				return clibase.UserError("ambiguous_daemon", "multiple runners available; specify a runner name or id", "Run gs runner status to list them, then gs runner stats <runner>.")
 			}
 		}
-		resp, err = s.Runner().GetRunnerStats(s.Ctx(), &corev1.GetDaemonStatsRequest{
-			DaemonId: target.GetId(),
+		resp, err = s.Runner().GetRunnerStats(s.Ctx(), &corev1.GetRunnerStatsRequest{
+			RunnerId: target.GetId(),
 			Window:   window,
 		})
 		return err
@@ -447,18 +447,18 @@ func runStats(ctx context.Context, app clibase.App, opts clibase.Options, select
 	}
 
 	out := StatsOutput{
-		Daemon:     daemonToOutput(resp.GetDaemon()),
+		Daemon:     daemonToOutput(resp.GetRunner()),
 		Window:     resp.GetWindow(),
 		Since:      resp.GetSince(),
 		Until:      resp.GetUntil(),
 		Summary:    statsSummaryToOutput(resp.GetSummary()),
-		Checks:     make([]CheckStatOutput, 0, len(resp.GetChecks())),
+		Checks:     make([]CheckStatOutput, 0, len(resp.GetWorkflows())),
 		Buckets:    make([]StatsBucketOutput, 0, len(resp.GetBuckets())),
 		RecentRuns: make([]RecentRunOutput, 0, len(resp.GetRecentRuns())),
 	}
-	for _, c := range resp.GetChecks() {
+	for _, c := range resp.GetWorkflows() {
 		out.Checks = append(out.Checks, CheckStatOutput{
-			CheckName:    c.GetCheckName(),
+			CheckName:    c.GetWorkflowId(),
 			TotalRuns:    c.GetTotalRuns(),
 			PassedRuns:   c.GetPassedRuns(),
 			FailedRuns:   c.GetFailedRuns(),
@@ -487,8 +487,8 @@ func runStats(ctx context.Context, app clibase.App, opts clibase.Options, select
 			ID:          rr.GetId(),
 			ChangesetID: rr.GetChangesetId(),
 			PatchsetID:  rr.GetPatchsetId(),
-			CheckName:   rr.GetCheckName(),
-			Status:      rr.GetStatus(),
+			CheckName:   rr.GetWorkflowId(),
+			Status:      clibase.FirstNonEmpty(rr.GetConclusion(), rr.GetPhase()),
 			QueueMs:     rr.GetQueueMs(),
 			DurationMs:  rr.GetDurationMs(),
 			CreatedAt:   rr.GetCreatedAt(),
@@ -546,13 +546,13 @@ func runStats(ctx context.Context, app clibase.App, opts clibase.Options, select
 }
 
 func runLabel(ctx context.Context, app clibase.App, opts clibase.Options, selector string, input []string, add, remove, clear bool) error {
-	var updated *corev1.AgentDaemon
+	var updated *corev1.Runner
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
-		res, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{})
+		res, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListRunnersRequest{})
 		if err != nil {
 			return err
 		}
-		daemon, err := pickRunner(res.GetDaemons(), selector)
+		daemon, err := pickRunner(res.GetRunners(), selector)
 		if err != nil {
 			return err
 		}
@@ -577,8 +577,8 @@ func runLabel(ctx context.Context, app clibase.App, opts clibase.Options, select
 		default:
 			next = append([]string(nil), input...)
 		}
-		updated, err = s.Runner().SetRunnerLabels(s.Ctx(), &corev1.SetDaemonLabelsRequest{
-			DaemonId: daemon.GetId(),
+		updated, err = s.Runner().SetRunnerLabels(s.Ctx(), &corev1.SetRunnerLabelsRequest{
+			RunnerId: daemon.GetId(),
 			Labels:   next,
 		})
 		return err
@@ -602,17 +602,17 @@ func runLabel(ctx context.Context, app clibase.App, opts clibase.Options, select
 
 // runRename sets, or with an empty name clears, the name a runner is shown by.
 func runRename(ctx context.Context, app clibase.App, opts clibase.Options, selector, newName string) error {
-	var renamed *corev1.AgentDaemon
+	var renamed *corev1.Runner
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
-		res, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{})
+		res, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListRunnersRequest{})
 		if err != nil {
 			return err
 		}
-		daemon, err := pickRunner(res.GetDaemons(), selector)
+		daemon, err := pickRunner(res.GetRunners(), selector)
 		if err != nil {
 			return err
 		}
-		renamed, err = s.Runner().RenameRunner(s.Ctx(), &corev1.RenameDaemonRequest{DaemonId: daemon.GetId(), DisplayName: newName})
+		renamed, err = s.Runner().RenameRunner(s.Ctx(), &corev1.RenameRunnerRequest{RunnerId: daemon.GetId(), DisplayName: newName})
 		if err != nil {
 			if grpcstatus.Code(err) == codes.AlreadyExists {
 				return clibase.UserError("name_taken", grpcstatus.Convert(err).Message(), "Pick another name; gs runner status lists the account's runners.")
@@ -642,24 +642,24 @@ func runRename(ctx context.Context, app clibase.App, opts clibase.Options, selec
 // expose false withdraws it. When expose is true and extraLabels is non-empty,
 // those server-managed purpose labels are also added to the runner.
 func runExpose(ctx context.Context, app clibase.App, opts clibase.Options, selector, targetArg string, extraLabels []string, expose bool) error {
-	var updated *corev1.AgentDaemon
+	var updated *corev1.Runner
 	var ref *corev1.SliceRef
 	accountLevel := false
 	targetArg = strings.TrimSpace(targetArg)
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
-		res, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{})
+		res, err := s.Runner().ListRunners(s.Ctx(), &corev1.ListRunnersRequest{})
 		if err != nil {
 			return err
 		}
-		daemon, err := pickRunner(res.GetDaemons(), selector)
+		daemon, err := pickRunner(res.GetRunners(), selector)
 		if err != nil {
 			return err
 		}
-		applyExpose := func(sliceRef *corev1.SliceRef) (*corev1.AgentDaemon, error) {
+		applyExpose := func(sliceRef *corev1.SliceRef) (*corev1.Runner, error) {
 			if expose {
-				return s.Runner().ExposeRunner(s.Ctx(), &corev1.ExposeDaemonRequest{DaemonId: daemon.GetId(), Slice: sliceRef})
+				return s.Runner().ExposeRunner(s.Ctx(), &corev1.ExposeRunnerRequest{RunnerId: daemon.GetId(), Slice: sliceRef})
 			}
-			return s.Runner().UnexposeRunner(s.Ctx(), &corev1.UnexposeDaemonRequest{DaemonId: daemon.GetId(), Slice: sliceRef})
+			return s.Runner().UnexposeRunner(s.Ctx(), &corev1.UnexposeRunnerRequest{RunnerId: daemon.GetId(), Slice: sliceRef})
 		}
 
 		if strings.Contains(targetArg, "/") {
@@ -702,8 +702,8 @@ func runExpose(ctx context.Context, app clibase.App, opts clibase.Options, selec
 					}
 				}
 			}
-			updated, err = s.Runner().SetRunnerLabels(s.Ctx(), &corev1.SetDaemonLabelsRequest{
-				DaemonId: updated.GetId(),
+			updated, err = s.Runner().SetRunnerLabels(s.Ctx(), &corev1.SetRunnerLabelsRequest{
+				RunnerId: updated.GetId(),
 				Labels:   next,
 			})
 			if err != nil {
@@ -734,7 +734,7 @@ func runExpose(ctx context.Context, app clibase.App, opts clibase.Options, selec
 		return nil
 	}
 	fmt.Fprintf(app.Stdout(), "%s (%s) is no longer exposed to %s\n", name, updated.GetId(), clibase.SliceRefLabel(ref))
-	if sliceCI := updated.GetCiSlices(); len(sliceCI) > 0 {
+	if sliceCI := updated.GetPoolSlices(); len(sliceCI) > 0 {
 		for _, used := range sliceCI {
 			if used.GetAccount() == ref.GetAccount() && used.GetSlice() == ref.GetSlice() {
 				fmt.Fprintf(app.Stdout(), "that slice still names it, so its checks are refused until it names another runner\n")
@@ -746,14 +746,14 @@ func runExpose(ctx context.Context, app clibase.App, opts clibase.Options, selec
 
 // pickRunner finds the runner a user named: by id, else by the name it is
 // shown by or the one it registered with.
-func pickRunner(daemons []*corev1.AgentDaemon, selector string) (*corev1.AgentDaemon, error) {
+func pickRunner(daemons []*corev1.Runner, selector string) (*corev1.Runner, error) {
 	selector = strings.TrimSpace(selector)
 	for _, d := range daemons {
 		if d.GetId() == selector {
 			return d, nil
 		}
 	}
-	var matches []*corev1.AgentDaemon
+	var matches []*corev1.Runner
 	for _, d := range daemons {
 		if strings.EqualFold(d.GetDisplayName(), selector) || strings.EqualFold(d.GetName(), selector) {
 			matches = append(matches, d)

@@ -87,9 +87,6 @@ func TestMemoryChangesetSecurityInvariants(t *testing.T) {
 	if _, err := stores.Changesets.Approve(ctx, cs.Id, "user_carol"); !errors.Is(err, storage.ErrConflict) {
 		t.Fatalf("Approve while pending_publish: err = %v, want ErrConflict", err)
 	}
-	if _, err := stores.Changesets.ReportCheckResult(ctx, cs.Id, "user_carol", "ci", "pass"); !errors.Is(err, storage.ErrConflict) {
-		t.Fatalf("ReportCheckResult while pending_publish: err = %v, want ErrConflict", err)
-	}
 	if _, err := stores.Changesets.AddPatchset(ctx, cs.Id, ps.Id, &corev1.Patchset{
 		BaseCommitId: "commit_base",
 		Author:       "user_alice",

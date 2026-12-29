@@ -27,7 +27,7 @@ func ParseRunnerStatsWindow(raw string) (canonical string, window time.Duration,
 }
 
 type runTiming struct {
-	run        *corev1.CheckRun
+	run        *corev1.WorkflowRun
 	createdAt  time.Time
 	startedAt  time.Time
 	finishedAt time.Time
@@ -39,7 +39,7 @@ type runTiming struct {
 	hasTotal   bool
 }
 
-func extractRunTiming(r *corev1.CheckRun) runTiming {
+func extractRunTiming(r *corev1.WorkflowRun) runTiming {
 	t := runTiming{run: r}
 	if r == nil {
 		return t
@@ -54,17 +54,12 @@ func extractRunTiming(r *corev1.CheckRun) runTiming {
 			t.hasQueue = true
 		}
 	}
-	status := r.GetStatus()
-	completed := status == "passed" || status == "failed"
-	if completed {
+	if r.GetPhase() == "completed" {
 		if !t.startedAt.IsZero() && !t.finishedAt.IsZero() {
 			if d := t.finishedAt.Sub(t.startedAt).Milliseconds(); d >= 0 {
 				t.runMS = d
 				t.hasRun = true
 			}
-		} else if r.GetDurationMs() > 0 {
-			t.runMS = r.GetDurationMs()
-			t.hasRun = true
 		}
 		if !t.createdAt.IsZero() && !t.finishedAt.IsZero() {
 			if tot := t.finishedAt.Sub(t.createdAt).Milliseconds(); tot >= 0 {
@@ -122,9 +117,34 @@ func meanMS(vals []int64) int64 {
 	return sum / int64(len(vals))
 }
 
+func classifyWorkflowRunOutcome(r *corev1.WorkflowRun) string {
+	if r == nil {
+		return ""
+	}
+	switch r.GetPhase() {
+	case "queued":
+		return "queued"
+	case "running", "waiting":
+		return "running"
+	case "completed":
+		switch r.GetConclusion() {
+		case "success", "skipped":
+			return "passed"
+		case "failure", "timed_out":
+			return "failed"
+		case "canceled":
+			return "canceled"
+		default:
+			return "errored"
+		}
+	default:
+		return ""
+	}
+}
+
 // AggregateRunnerStatsSummary computes overall throughput and latency
-// percentiles for a slice of check runs.
-func AggregateRunnerStatsSummary(runs []*corev1.CheckRun) *corev1.RunnerStatsSummary {
+// percentiles across all WorkflowRuns executed by a runner.
+func AggregateRunnerStatsSummary(runs []*corev1.WorkflowRun) *corev1.RunnerStatsSummary {
 	summary := &corev1.RunnerStatsSummary{}
 	if len(runs) == 0 {
 		return summary
@@ -135,7 +155,7 @@ func AggregateRunnerStatsSummary(runs []*corev1.CheckRun) *corev1.RunnerStatsSum
 			continue
 		}
 		summary.TotalRuns++
-		switch r.GetStatus() {
+		switch classifyWorkflowRunOutcome(r) {
 		case "passed":
 			summary.PassedRuns++
 		case "failed":
@@ -168,42 +188,38 @@ func AggregateRunnerStatsSummary(runs []*corev1.CheckRun) *corev1.RunnerStatsSum
 	summary.QueueP50Ms = percentileMS(queueVals, 0.50)
 	summary.QueueP95Ms = percentileMS(queueVals, 0.95)
 	summary.QueueMeanMs = meanMS(queueVals)
-
 	summary.RunP50Ms = percentileMS(runVals, 0.50)
 	summary.RunP95Ms = percentileMS(runVals, 0.95)
 	summary.RunMeanMs = meanMS(runVals)
-
 	summary.TotalP50Ms = percentileMS(totalVals, 0.50)
 	summary.TotalP95Ms = percentileMS(totalVals, 0.95)
 	summary.TotalMeanMs = meanMS(totalVals)
 	return summary
 }
 
-// AggregateRunnerStatsSummaryByDaemon groups check runs by daemon_id and
-// computes a RunnerStatsSummary for each daemon.
-func AggregateRunnerStatsSummaryByDaemon(runs []*corev1.CheckRun) map[string]*corev1.RunnerStatsSummary {
-	byDaemon := make(map[string][]*corev1.CheckRun)
+// AggregateRunnerStatsSummaryByRunner groups workflow runs by assigned_runner_id.
+func AggregateRunnerStatsSummaryByRunner(runs []*corev1.WorkflowRun) map[string]*corev1.RunnerStatsSummary {
+	byRunner := make(map[string][]*corev1.WorkflowRun)
 	for _, r := range runs {
 		if r == nil {
 			continue
 		}
-		id := strings.TrimSpace(r.GetDaemonId())
+		id := strings.TrimSpace(r.GetAssignedRunnerId())
 		if id == "" {
 			continue
 		}
-		byDaemon[id] = append(byDaemon[id], r)
+		byRunner[id] = append(byRunner[id], r)
 	}
-	out := make(map[string]*corev1.RunnerStatsSummary, len(byDaemon))
-	for id, group := range byDaemon {
+	out := make(map[string]*corev1.RunnerStatsSummary, len(byRunner))
+	for id, group := range byRunner {
 		out[id] = AggregateRunnerStatsSummary(group)
 	}
 	return out
 }
 
-// BuildDaemonStats constructs the full GetDaemonStatsResponse for one runner
-// over window ("24h", "7d", or "30d"), including per-check rollups, contiguous
-// time-series buckets, and recent/active runs.
-func BuildDaemonStats(daemon *corev1.AgentDaemon, runs []*corev1.CheckRun, window string, now time.Time, recentLimit int) (*corev1.GetDaemonStatsResponse, error) {
+// BuildRunnerStats constructs the full GetRunnerStatsResponse across ALL
+// WorkflowRuns executed by runner over window ("24h", "7d", or "30d").
+func BuildRunnerStats(runner *corev1.Runner, runs []*corev1.WorkflowRun, window string, now time.Time, recentLimit int) (*corev1.GetRunnerStatsResponse, error) {
 	canonical, dur, bucketSize, err := ParseRunnerStatsWindow(window)
 	if err != nil {
 		return nil, err
@@ -220,37 +236,36 @@ func BuildDaemonStats(daemon *corev1.AgentDaemon, runs []*corev1.CheckRun, windo
 			continue
 		}
 		rt := extractRunTiming(r)
-		if !rt.createdAt.IsZero() && rt.createdAt.Before(since) && r.GetStatus() != "running" && r.GetStatus() != "queued" {
+		if !rt.createdAt.IsZero() && rt.createdAt.Before(since) && r.GetPhase() != "running" && r.GetPhase() != "queued" {
 			continue
 		}
 		timings = append(timings, rt)
 	}
 
-	filtered := make([]*corev1.CheckRun, len(timings))
+	filtered := make([]*corev1.WorkflowRun, len(timings))
 	for i, rt := range timings {
 		filtered[i] = rt.run
 	}
 	summary := AggregateRunnerStatsSummary(filtered)
 
-	// Per-check rollup.
-	type checkAcc struct {
-		stat      *corev1.RunnerCheckStat
+	type wfAcc struct {
+		stat      *corev1.RunnerWorkflowStat
 		queueVals []int64
 		runVals   []int64
 	}
-	byCheck := map[string]*checkAcc{}
+	byWorkflow := map[string]*wfAcc{}
 	for _, rt := range timings {
-		name := strings.TrimSpace(rt.run.GetCheckName())
-		if name == "" {
-			name = "(unnamed)"
+		wfID := strings.TrimSpace(rt.run.GetWorkflowId())
+		if wfID == "" {
+			wfID = "(unnamed)"
 		}
-		acc := byCheck[name]
+		acc := byWorkflow[wfID]
 		if acc == nil {
-			acc = &checkAcc{stat: &corev1.RunnerCheckStat{CheckName: name}}
-			byCheck[name] = acc
+			acc = &wfAcc{stat: &corev1.RunnerWorkflowStat{WorkflowId: wfID}}
+			byWorkflow[wfID] = acc
 		}
 		acc.stat.TotalRuns++
-		switch rt.run.GetStatus() {
+		switch classifyWorkflowRunOutcome(rt.run) {
 		case "passed":
 			acc.stat.PassedRuns++
 		case "failed":
@@ -268,42 +283,37 @@ func BuildDaemonStats(daemon *corev1.AgentDaemon, runs []*corev1.CheckRun, windo
 			acc.stat.TotalExecMs += rt.runMS
 		}
 	}
-	checks := make([]*corev1.RunnerCheckStat, 0, len(byCheck))
-	for _, acc := range byCheck {
+	wfStats := make([]*corev1.RunnerWorkflowStat, 0, len(byWorkflow))
+	for _, acc := range byWorkflow {
 		slices.Sort(acc.queueVals)
 		slices.Sort(acc.runVals)
 		acc.stat.QueueP50Ms = percentileMS(acc.queueVals, 0.50)
 		acc.stat.QueueP95Ms = percentileMS(acc.queueVals, 0.95)
 		acc.stat.RunP50Ms = percentileMS(acc.runVals, 0.50)
 		acc.stat.RunP95Ms = percentileMS(acc.runVals, 0.95)
-		checks = append(checks, acc.stat)
+		wfStats = append(wfStats, acc.stat)
 	}
-	sort.Slice(checks, func(i, j int) bool {
-		if checks[i].TotalExecMs != checks[j].TotalExecMs {
-			return checks[i].TotalExecMs > checks[j].TotalExecMs
+	sort.Slice(wfStats, func(i, j int) bool {
+		if wfStats[i].TotalRuns != wfStats[j].TotalRuns {
+			return wfStats[i].TotalRuns > wfStats[j].TotalRuns
 		}
-		if checks[i].TotalRuns != checks[j].TotalRuns {
-			return checks[i].TotalRuns > checks[j].TotalRuns
-		}
-		return checks[i].CheckName < checks[j].CheckName
+		return wfStats[i].WorkflowId < wfStats[j].WorkflowId
 	})
 
-	// Contiguous time-series buckets covering [firstBucket, lastBucket].
-	lastBucket := now.Truncate(bucketSize)
-	numBuckets := int(dur / bucketSize)
-	firstBucket := lastBucket.Add(-time.Duration(numBuckets-1) * bucketSize)
+	bucketCount := int(dur / bucketSize)
+	firstBucket := now.Truncate(bucketSize).Add(-time.Duration(bucketCount-1) * bucketSize)
 	type bucketAcc struct {
+		start     time.Time
 		bucket    *corev1.RunnerStatsBucket
 		queueVals []int64
 		runVals   []int64
 	}
-	bucketAccs := make([]*bucketAcc, numBuckets)
-	for i := 0; i < numBuckets; i++ {
-		ts := firstBucket.Add(time.Duration(i) * bucketSize)
+	bucketAccs := make([]*bucketAcc, bucketCount)
+	for i := 0; i < bucketCount; i++ {
+		bs := firstBucket.Add(time.Duration(i) * bucketSize)
 		bucketAccs[i] = &bucketAcc{
-			bucket: &corev1.RunnerStatsBucket{
-				BucketStart: ts.Format(time.RFC3339),
-			},
+			start:  bs,
+			bucket: &corev1.RunnerStatsBucket{BucketStart: bs.Format(time.RFC3339)},
 		}
 	}
 	for _, rt := range timings {
@@ -311,27 +321,27 @@ func BuildDaemonStats(daemon *corev1.AgentDaemon, runs []*corev1.CheckRun, windo
 			continue
 		}
 		idx := int(rt.createdAt.Truncate(bucketSize).Sub(firstBucket) / bucketSize)
-		if idx < 0 || idx >= numBuckets {
+		if idx < 0 || idx >= bucketCount {
 			continue
 		}
-		acc := bucketAccs[idx]
-		acc.bucket.TotalRuns++
-		switch rt.run.GetStatus() {
+		b := bucketAccs[idx]
+		b.bucket.TotalRuns++
+		switch classifyWorkflowRunOutcome(rt.run) {
 		case "passed":
-			acc.bucket.PassedRuns++
+			b.bucket.PassedRuns++
 		case "failed":
-			acc.bucket.FailedRuns++
+			b.bucket.FailedRuns++
 		case "errored":
-			acc.bucket.ErroredRuns++
+			b.bucket.ErroredRuns++
 		}
 		if rt.hasQueue {
-			acc.queueVals = append(acc.queueVals, rt.queueMS)
+			b.queueVals = append(b.queueVals, rt.queueMS)
 		}
 		if rt.hasRun {
-			acc.runVals = append(acc.runVals, rt.runMS)
+			b.runVals = append(b.runVals, rt.runMS)
 		}
 	}
-	buckets := make([]*corev1.RunnerStatsBucket, numBuckets)
+	buckets := make([]*corev1.RunnerStatsBucket, bucketCount)
 	for i, acc := range bucketAccs {
 		slices.Sort(acc.queueVals)
 		slices.Sort(acc.runVals)
@@ -340,60 +350,40 @@ func BuildDaemonStats(daemon *corev1.AgentDaemon, runs []*corev1.CheckRun, windo
 		buckets[i] = acc.bucket
 	}
 
-	// Recent runs: active (running/queued) first, then newest created_at DESC.
-	sortedTimings := append([]runTiming(nil), timings...)
-	sort.SliceStable(sortedTimings, func(i, j int) bool {
-		ai := isActiveRunStatus(sortedTimings[i].run.GetStatus())
-		aj := isActiveRunStatus(sortedTimings[j].run.GetStatus())
-		if ai != aj {
-			return ai
+	sort.SliceStable(timings, func(i, j int) bool {
+		if !timings[i].createdAt.Equal(timings[j].createdAt) {
+			return timings[i].createdAt.After(timings[j].createdAt)
 		}
-		if !sortedTimings[i].createdAt.Equal(sortedTimings[j].createdAt) {
-			return sortedTimings[i].createdAt.After(sortedTimings[j].createdAt)
-		}
-		return sortedTimings[i].run.GetId() > sortedTimings[j].run.GetId()
+		return timings[i].run.GetId() > timings[j].run.GetId()
 	})
-	if len(sortedTimings) > recentLimit {
-		sortedTimings = sortedTimings[:recentLimit]
+	if len(timings) > recentLimit {
+		timings = timings[:recentLimit]
 	}
-	recent := make([]*corev1.RunnerRecentRun, 0, len(sortedTimings))
-	for _, rt := range sortedTimings {
-		durMS := rt.run.GetDurationMs()
-		if rt.hasRun {
-			durMS = rt.runMS
-		} else if rt.run.GetStatus() == "running" && !rt.startedAt.IsZero() && now.After(rt.startedAt) {
-			durMS = now.Sub(rt.startedAt).Milliseconds()
-		}
-		queueMS := rt.queueMS
-		if !rt.hasQueue && rt.run.GetStatus() == "queued" && !rt.createdAt.IsZero() && now.After(rt.createdAt) {
-			queueMS = now.Sub(rt.createdAt).Milliseconds()
-		}
+	recent := make([]*corev1.RunnerRecentRun, 0, len(timings))
+	for _, rt := range timings {
 		recent = append(recent, &corev1.RunnerRecentRun{
 			Id:          rt.run.GetId(),
+			WorkflowId:  rt.run.GetWorkflowId(),
 			ChangesetId: rt.run.GetChangesetId(),
 			PatchsetId:  rt.run.GetPatchsetId(),
-			CheckName:   rt.run.GetCheckName(),
-			Status:      rt.run.GetStatus(),
-			QueueMs:     queueMS,
-			DurationMs:  durMS,
+			Phase:       rt.run.GetPhase(),
+			Conclusion:  rt.run.GetConclusion(),
+			QueueMs:     rt.queueMS,
+			DurationMs:  rt.runMS,
 			CreatedAt:   rt.run.GetCreatedAt(),
 			StartedAt:   rt.run.GetStartedAt(),
 			FinishedAt:  rt.run.GetFinishedAt(),
 		})
 	}
 
-	return &corev1.GetDaemonStatsResponse{
-		Daemon:     daemon,
+	return &corev1.GetRunnerStatsResponse{
+		Runner:     runner,
 		Window:     canonical,
 		Since:      since.Format(time.RFC3339),
 		Until:      now.Format(time.RFC3339),
 		Summary:    summary,
-		Checks:     checks,
+		Workflows:  wfStats,
 		Buckets:    buckets,
 		RecentRuns: recent,
 	}, nil
-}
-
-func isActiveRunStatus(status string) bool {
-	return status == "running" || status == "queued"
 }

@@ -49,7 +49,7 @@ func (s *SliceStore) Resolve(ctx context.Context, ref *corev1.SliceRef) (*corev1
 	if id == "" || s.b.retiredSlices[id] {
 		return nil, storage.ErrNotFound
 	}
-	return s.withCIDaemonName(cloneSlice(s.b.slices[id])), nil
+	return s.withRunnerPoolNames(cloneSlice(s.b.slices[id])), nil
 }
 
 func (s *SliceStore) Get(ctx context.Context, sliceID string) (*corev1.Slice, error) {
@@ -59,7 +59,7 @@ func (s *SliceStore) Get(ctx context.Context, sliceID string) (*corev1.Slice, er
 	if slice == nil {
 		return nil, storage.ErrNotFound
 	}
-	return s.withCIDaemonName(cloneSlice(slice)), nil
+	return s.withRunnerPoolNames(cloneSlice(slice)), nil
 }
 
 func (s *SliceStore) ListSorted(ctx context.Context, account, visibilityMode, subjectID, afterCursor string, limit int, includeArchived bool, sortOrder storage.SliceSort) ([]*corev1.Slice, string, error) {
@@ -99,7 +99,7 @@ func (s *SliceStore) ListSorted(ctx context.Context, account, visibilityMode, su
 			_, shared = s.b.subjectSliceGroupRoleLocked(sharedWith, slice.Id)
 		}
 		if slice.Ref.Account == account && (!publicOnly || slice.GetDefinition().GetVisibility() == "public" || (sharedWith != "" && shared)) {
-			items = append(items, s.withCIDaemonName(cloneSlice(slice)))
+			items = append(items, s.withRunnerPoolNames(cloneSlice(slice)))
 		}
 	}
 	sortTimestamp := func(sl *corev1.Slice) time.Time {
@@ -170,7 +170,7 @@ func (s *SliceStore) list(account, after string, limit int, publicOnly bool, sha
 			_, shared = s.b.subjectSliceGroupRoleLocked(sharedWith, slice.Id)
 		}
 		if slice.Ref.Account == account && slice.Ref.Slice > after && (!publicOnly || slice.GetDefinition().GetVisibility() == "public" || (sharedWith != "" && shared)) {
-			out = append(out, s.withCIDaemonName(cloneSlice(slice)))
+			out = append(out, s.withRunnerPoolNames(cloneSlice(slice)))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Ref.Slice < out[j].Ref.Slice })
@@ -226,164 +226,14 @@ func (s *SliceStore) UpdateDefinition(ctx context.Context, subjectID, sliceID, e
 	return cloneSlice(current).Definition, nil
 }
 
-func (s *SliceStore) SetCIDaemons(ctx context.Context, sliceID string, daemonIDs []string) (*corev1.Slice, error) {
-	s.b.mu.Lock()
-	defer s.b.mu.Unlock()
-	id := strings.TrimSpace(sliceID)
-	current := s.b.slices[id]
-	if current == nil || s.b.retiredSlices[id] {
-		return nil, storage.ErrNotFound
-	}
-	daemonIDs = storage.NormalizeCIDaemons(daemonIDs)
-	current.CiDaemonIds = daemonIDs
-	current.CiDaemonId = ""
-	if len(daemonIDs) > 0 {
-		current.CiDaemonId = daemonIDs[0]
-	}
-	return s.withCIDaemonName(cloneSlice(current)), nil
-}
-
-func (s *SliceStore) ListByCIDaemon(ctx context.Context, daemonIDs []string) ([]*corev1.Slice, error) {
-	s.b.mu.Lock()
-	defer s.b.mu.Unlock()
-	wanted := map[string]bool{}
-	for _, id := range daemonIDs {
-		wanted[id] = true
-	}
-	var out []*corev1.Slice
-	for _, slice := range s.b.slices {
-		inPool := false
-		for _, id := range storage.CIDaemonPool(slice) {
-			inPool = inPool || wanted[id]
-		}
-		if inPool && !s.b.retiredSlices[slice.Id] {
-			out = append(out, s.withCIDaemonName(cloneSlice(slice)))
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Ref.Account != out[j].Ref.Account {
-			return out[i].Ref.Account < out[j].Ref.Account
-		}
-		return out[i].Ref.Slice < out[j].Ref.Slice
-	})
-	return out, nil
-}
-
-func (s *SliceStore) AccountCIDaemons(ctx context.Context, account string) ([]string, []string, error) {
-	account = strings.ToLower(strings.TrimSpace(account))
-	if account == "" {
-		return nil, nil, fmt.Errorf("%w: account is required", storage.ErrInvalid)
-	}
-	s.b.mu.Lock()
-	defer s.b.mu.Unlock()
-	pool := append([]string(nil), s.b.accountCIDaemons[account]...)
-	names := make([]string, len(pool))
-	for i, id := range pool {
-		names[i] = s.daemonNameLocked(id)
-	}
-	return pool, names, nil
-}
-
-func (s *SliceStore) SetAccountCIDaemons(ctx context.Context, account string, daemonIDs []string) ([]string, []string, error) {
-	account = strings.ToLower(strings.TrimSpace(account))
-	if account == "" {
-		return nil, nil, fmt.Errorf("%w: account is required", storage.ErrInvalid)
-	}
-	s.b.mu.Lock()
-	defer s.b.mu.Unlock()
-	if !s.accountExistsLocked(account) {
-		return nil, nil, storage.ErrNotFound
-	}
-	pool := storage.NormalizeCIDaemons(daemonIDs)
-	if len(pool) == 0 {
-		delete(s.b.accountCIDaemons, account)
-	} else {
-		s.b.accountCIDaemons[account] = pool
-	}
-	names := make([]string, len(pool))
-	for i, id := range pool {
-		names[i] = s.daemonNameLocked(id)
-	}
-	return append([]string(nil), pool...), names, nil
-}
-
-func (s *SliceStore) ListAccountsByCIDaemon(ctx context.Context, daemonIDs []string) (map[string][]string, error) {
-	if len(daemonIDs) == 0 {
-		return nil, nil
-	}
-	wanted := map[string]bool{}
-	for _, id := range daemonIDs {
-		wanted[id] = true
-	}
-	s.b.mu.Lock()
-	defer s.b.mu.Unlock()
-	out := map[string][]string{}
-	for account, pool := range s.b.accountCIDaemons {
-		for _, id := range pool {
-			if wanted[id] {
-				out[id] = append(out[id], account)
-			}
-		}
-	}
-	for id := range out {
-		sort.Strings(out[id])
-	}
-	return out, nil
-}
-
-func (s *SliceStore) accountExistsLocked(account string) bool {
-	if s.b.orgAccounts[account] {
-		return true
-	}
-	if _, ok := s.b.accountMembers[account]; ok {
-		return true
-	}
-	for _, slug := range s.b.personalAccounts {
-		if slug == account {
-			return true
-		}
-	}
-	for _, slice := range s.b.slices {
-		if slice != nil && slice.Ref != nil && strings.EqualFold(slice.Ref.Account, account) {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *SliceStore) daemonNameLocked(id string) string {
-	if d := s.b.agentDaemons[id]; d != nil {
-		if d.DisplayName != "" {
-			return d.DisplayName
-		}
-		if d.Name != "" {
-			return d.Name
-		}
-	}
-	return id
-}
-
-// withCIDaemonName fills in the name the slice's CI daemon is shown by. The
-// caller holds the lock.
-func (s *SliceStore) withCIDaemonName(slice *corev1.Slice) *corev1.Slice {
-	name := func(id string) string {
-		if d := s.b.agentDaemons[id]; d != nil {
-			if d.DisplayName != "" {
-				return d.DisplayName
-			}
-			return d.Name
-		}
-		return ""
-	}
-	slice.CiDaemonName = name(slice.CiDaemonId)
-	slice.CiDaemonIds = storage.CIDaemonPool(slice)
-	slice.CiDaemonNames = nil
-	for _, id := range slice.CiDaemonIds {
-		member := name(id)
-		if member == "" {
-			member = id
-		}
-		slice.CiDaemonNames = append(slice.CiDaemonNames, member)
+// withRunnerPoolNames fills in the slice's runner pool IDs and display names.
+// The caller holds the lock.
+func (s *SliceStore) withRunnerPoolNames(slice *corev1.Slice) *corev1.Slice {
+	pool := s.b.sliceRunnerPools[slice.Id]
+	slice.RunnerIds = append([]string(nil), pool...)
+	slice.RunnerNames = nil
+	for _, id := range pool {
+		slice.RunnerNames = append(slice.RunnerNames, s.b.runnerNameLocked(id))
 	}
 	return slice
 }
@@ -543,7 +393,7 @@ func (s *SliceStore) ListAllSlices(ctx context.Context, includeArchived bool) ([
 		if !includeArchived && sl.Archived {
 			continue
 		}
-		out = append(out, s.withCIDaemonName(sl))
+		out = append(out, s.withRunnerPoolNames(cloneSlice(sl)))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		ai, aj := out[i].GetRef().GetAccount(), out[j].GetRef().GetAccount()

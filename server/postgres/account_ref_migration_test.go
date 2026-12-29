@@ -759,8 +759,8 @@ func TestListLegacyAccounts(t *testing.T) {
 	if found.Tier != "active" {
 		t.Fatalf("expected active tier for newly provisioned account with recent root commit, got %q (%+v)", found.Tier, found)
 	}
-	if found.RecentAutomationRunCount14d != 0 {
-		t.Fatalf("expected 0 recent automation runs, got %d", found.RecentAutomationRunCount14d)
+	if found.RecentWorkflowRunCount14d != 0 {
+		t.Fatalf("expected 0 recent workflow runs, got %d", found.RecentWorkflowRunCount14d)
 	}
 }
 

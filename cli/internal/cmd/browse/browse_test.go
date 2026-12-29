@@ -157,11 +157,11 @@ func TestBrowseTargetResolutionAndWorkspaceRelativePaths(t *testing.T) {
 		{"legacy absolute source path heibot", []string{"/heibot/jev-pricing"}, "https://gitslice.test/slices/heibot/home?path=%2Fheibot%2Fjev-pricing"},
 		{"path flag only", []string{"--path", "//heibot/jev-pricing/README.md"}, "https://gitslice.test/slices/heibot/home?path=%2Fheibot%2Fjev-pricing%2FREADME.md"},
 		{"web page cs", []string{"cs/abc123"}, "https://gitslice.test/cs/abc123"},
-		{"web page runs arun", []string{"runs/arun_01abc"}, "https://gitslice.test/runs/arun_01abc"},
+		{"web page runs wrun", []string{"runs/wrun_01abc"}, "https://gitslice.test/runs/wrun_01abc"},
 		{"web page runs check", []string{"/runs/run_01xyz"}, "https://gitslice.test/runs/run_01xyz"},
-		{"bare arun id", []string{"arun_01abc"}, "https://gitslice.test/runs/arun_01abc"},
+		{"bare wrun id", []string{"wrun_01abc"}, "https://gitslice.test/runs/wrun_01abc"},
 		{"bare check run id", []string{"run_01xyz"}, "https://gitslice.test/runs/run_01xyz"},
-		{"bare arun id with query", []string{"arun_01abc?tab=logs"}, "https://gitslice.test/runs/arun_01abc?tab=logs"},
+		{"bare wrun id with query", []string{"wrun_01abc?tab=logs"}, "https://gitslice.test/runs/wrun_01abc?tab=logs"},
 		{"depot path matching runs route prefix", []string{"//runs/foo"}, "https://gitslice.test/slices/runs/home?path=%2Fruns%2Ffoo"},
 		{"web page doc", []string{"doc/concepts"}, "https://gitslice.test/doc/concepts"},
 		{"slice page route", []string{"slices/heibot/home?path=/heibot/x"}, "https://gitslice.test/slices/heibot/home?path=%2Fheibot%2Fx"},
@@ -236,9 +236,9 @@ func TestBrowseTargetResolutionAndWorkspaceRelativePaths(t *testing.T) {
 	if err != nil || got != "https://gitslice.test/slices/heibot/pricing?path=%2Fheibot%2Fjev-pricing%2Frun_test.go" {
 		t.Fatalf("browse local existing run_test.go = %q, %v", got, err)
 	}
-	got, _, err = execBrowse(t, wsApp, clibase.Options{}, Deps{}, "--print", "--web-url", "https://gitslice.test", "arun_01ws")
-	if err != nil || got != "https://gitslice.test/runs/arun_01ws" {
-		t.Fatalf("browse bare arun in workspace = %q, %v", got, err)
+	got, _, err = execBrowse(t, wsApp, clibase.Options{}, Deps{}, "--print", "--web-url", "https://gitslice.test", "wrun_01ws")
+	if err != nil || got != "https://gitslice.test/runs/wrun_01ws" {
+		t.Fatalf("browse bare wrun in workspace = %q, %v", got, err)
 	}
 	got, _, err = execBrowse(t, wsApp, clibase.Options{}, Deps{}, "--print", "--web-url", "https://gitslice.test", "run_01ws")
 	if err != nil || got != "https://gitslice.test/runs/run_01ws" {

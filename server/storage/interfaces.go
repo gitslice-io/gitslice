@@ -85,7 +85,6 @@ type ChangesetStore interface {
 	Approve(ctx context.Context, changesetID, subjectID string) (*corev1.ApproveChangesetResponse, error)
 	CopyApprovals(ctx context.Context, changesetID, fromPatchsetID, toPatchsetID string) error
 	ApprovalSubjects(ctx context.Context, changesetID, patchsetID string) ([]string, error)
-	ReportCheckResult(ctx context.Context, changesetID, subjectID, checkName, status string) (*corev1.ReportCheckResultResponse, error)
 	Submit(ctx context.Context, changesetID, expectedCurrentPatchsetID string) (*corev1.SubmitChangesetResponse, error)
 	SubmitChangeset(ctx context.Context, in SubmitInput) (*corev1.SubmitChangesetResponse, error)
 	RecordSubmitBlockedReason(ctx context.Context, changesetID, expectedCurrentPatchsetID, reason string) error
@@ -226,11 +225,6 @@ type SliceStore interface {
 	ListSorted(ctx context.Context, account, visibilityMode, subjectID, afterCursor string, limit int, includeArchived bool, sortOrder SliceSort) (slices []*corev1.Slice, nextCursor string, err error)
 	ListDefinitionVersions(ctx context.Context, sliceID string, limit int) ([]*corev1.SliceDefinitionVersion, error)
 	UpdateDefinition(ctx context.Context, subjectID, sliceID, expectedHash string, definition *corev1.SliceDefinition) (*corev1.SliceDefinition, error)
-	SetCIDaemons(ctx context.Context, sliceID string, daemonIDs []string) (*corev1.Slice, error)
-	ListByCIDaemon(ctx context.Context, daemonIDs []string) ([]*corev1.Slice, error)
-	AccountCIDaemons(ctx context.Context, account string) (daemonIDs []string, daemonNames []string, err error)
-	SetAccountCIDaemons(ctx context.Context, account string, daemonIDs []string) (ids []string, names []string, err error)
-	ListAccountsByCIDaemon(ctx context.Context, daemonIDs []string) (map[string][]string, error)
 	Delete(ctx context.Context, sliceID string) error
 	Retire(ctx context.Context, sliceID string) error
 	ChangesetCounts(ctx context.Context, sliceID string) (total, open int, err error)
@@ -249,67 +243,30 @@ type AllSliceLister interface {
 	ListAllSlices(ctx context.Context, includeArchived bool) ([]*corev1.Slice, error)
 }
 
-type CheckStore interface {
-	CreateCheckRun(ctx context.Context, in CheckRunInput) (*corev1.CheckRun, error)
-	GetCheckRun(ctx context.Context, runID string) (*corev1.CheckRun, error)
-	ListCheckRuns(ctx context.Context, changesetID, patchsetID string) ([]*corev1.CheckRun, error)
-	ListRunsByDaemonStatus(ctx context.Context, daemonID, status string) ([]*corev1.CheckRun, error)
-	ListDaemonCheckRunsSince(ctx context.Context, daemonIDs []string, since time.Time, limit int) ([]*corev1.CheckRun, error)
-	CancelOpenCheckRunsBeforePatchset(ctx context.Context, changesetID, currentPatchsetID string) ([]*corev1.CheckRun, error)
-	UpdateCheckRunStatus(ctx context.Context, runID, status string, exitCode int32, summary string) (*corev1.CheckRun, error)
-	SetCheckRunMetrics(ctx context.Context, runID string, metrics *corev1.RunMetrics) error
-	AppendCheckRunLog(ctx context.Context, runID string, seq int64, stream, chunk string) (inserted bool, err error)
-	ListCheckRunLogs(ctx context.Context, runID string, afterSeq int64) ([]*corev1.CheckRunLog, error)
-	SetCheckRunDetails(ctx context.Context, runID string, details CheckRunDetails) (*corev1.CheckRun, error)
-	AllowPatchsetSecrets(ctx context.Context, changesetID, patchsetID, allowedBySubjectID string) (allowance PatchsetSecretAllowance, created bool, err error)
-	GetPatchsetSecretAllowance(ctx context.Context, changesetID, patchsetID string) (PatchsetSecretAllowance, error)
-	ApprovePatchsetCI(ctx context.Context, changesetID, patchsetID, allowedBySubjectID string) (allowance PatchsetCIAllowance, created bool, err error)
-	GetPatchsetCIAllowance(ctx context.Context, changesetID, patchsetID string) (PatchsetCIAllowance, error)
-	ClaimCheckRuns(ctx context.Context, daemonID, instance string, limit int, lease time.Duration) ([]*corev1.CheckRun, error)
-	ListClaimedCheckRuns(ctx context.Context, instance string) ([]*corev1.CheckRun, error)
-	RenewCheckRunClaim(ctx context.Context, runID, instance string, lease time.Duration) error
-	RenewCheckRunClaims(ctx context.Context, instance string, lease time.Duration) error
-	ReleaseCheckRunClaims(ctx context.Context, instance string) error
-	CountUnclaimedCheckRuns(ctx context.Context, daemonID string) (int, error)
-	HasPendingCheckRuns(ctx context.Context, daemonID, instance string) (bool, error)
-	TakeLapsedCheckRuns(ctx context.Context, limit int) ([]*corev1.CheckRun, error)
-	ListStrandedCheckRuns(ctx context.Context, minAge time.Duration) ([]*corev1.CheckRun, error)
-	ReassignCheckRun(ctx context.Context, runID, fromDaemon, toDaemon string) (bool, error)
-}
-
-// CheckRunStatusRow is the minimal per-check projection needed to build a
-// ChangesetCheckSummary for list views without scanning logs or annotations.
-type CheckRunStatusRow struct {
-	PatchsetID string
-	CheckName  string
-	Status     string
-	Provenance string
-}
-
-// BatchCheckRunSummaryStore is optionally implemented by CheckStore backends to
-// fetch non-superseded check run statuses for many patchsets in one query.
-type BatchCheckRunSummaryStore interface {
-	ListCheckRunStatusesByPatchsets(ctx context.Context, patchsetIDs []string) (map[string][]CheckRunStatusRow, error)
-}
-
-type AgentStore interface {
-	RegisterDaemon(ctx context.Context, in AgentDaemonInput) (*corev1.AgentDaemon, error)
-	SetDaemonStatus(ctx context.Context, daemonID, status string) error
-	SetDaemonStandby(ctx context.Context, daemonID string, until time.Time) error
-	GetDaemon(ctx context.Context, daemonID string) (*corev1.AgentDaemon, error)
-	GetDaemonsByIDs(ctx context.Context, daemonIDs []string) (map[string]*corev1.AgentDaemon, error)
-	ListDaemons(ctx context.Context, subjectID string) ([]*corev1.AgentDaemon, error)
-	ListDaemonsForAccounts(ctx context.Context, accounts []string) ([]*corev1.AgentDaemon, error)
-	DaemonSubject(ctx context.Context, daemonID string) (string, error)
-	DaemonSubjects(ctx context.Context, daemonIDs []string) (map[string]string, error)
-	RenameDaemon(ctx context.Context, daemonID, displayName string) (*corev1.AgentDaemon, error)
-	SetDaemonLabels(ctx context.Context, daemonID string, labels []string) (*corev1.AgentDaemon, error)
-	ExposeDaemon(ctx context.Context, daemonID, sliceID, exposedBy string) error
-	UnexposeDaemon(ctx context.Context, daemonID, sliceID string) error
-	DaemonExposedTo(ctx context.Context, daemonID, sliceID string) (bool, error)
-	ListDaemonExposures(ctx context.Context, daemonIDs []string) (map[string][]string, error)
-	ListDaemonsExposedToSlice(ctx context.Context, sliceID string) ([]*corev1.AgentDaemon, error)
-	ListDaemonsExposedToSlices(ctx context.Context, sliceIDs []string) ([]*corev1.AgentDaemon, error)
+type RunnerStore interface {
+	RegisterRunner(ctx context.Context, in RunnerInput) (*corev1.Runner, error)
+	SetRunnerStatus(ctx context.Context, runnerID, status string) error
+	SetRunnerStandby(ctx context.Context, runnerID string, until time.Time) error
+	GetRunner(ctx context.Context, runnerID string) (*corev1.Runner, error)
+	GetRunnersByIDs(ctx context.Context, runnerIDs []string) (map[string]*corev1.Runner, error)
+	ListRunners(ctx context.Context, subjectID string) ([]*corev1.Runner, error)
+	ListRunnersForAccounts(ctx context.Context, accounts []string) ([]*corev1.Runner, error)
+	RunnerSubject(ctx context.Context, runnerID string) (string, error)
+	RunnerSubjects(ctx context.Context, runnerIDs []string) (map[string]string, error)
+	RenameRunner(ctx context.Context, runnerID, displayName string) (*corev1.Runner, error)
+	SetRunnerLabels(ctx context.Context, runnerID string, labels []string) (*corev1.Runner, error)
+	ExposeRunner(ctx context.Context, runnerID, sliceID, exposedBy string) error
+	UnexposeRunner(ctx context.Context, runnerID, sliceID string) error
+	RunnerExposedTo(ctx context.Context, runnerID, sliceID string) (bool, error)
+	ListRunnerExposures(ctx context.Context, runnerIDs []string) (map[string][]string, error)
+	ListRunnersExposedToSlice(ctx context.Context, sliceID string) ([]*corev1.Runner, error)
+	ListRunnersExposedToSlices(ctx context.Context, sliceIDs []string) ([]*corev1.Runner, error)
+	GetAccountRunnerPool(ctx context.Context, account string) (runnerIDs []string, runnerNames []string, err error)
+	SetAccountRunnerPool(ctx context.Context, account string, runnerIDs []string) (ids []string, names []string, err error)
+	ListAccountsByRunnerPool(ctx context.Context, runnerIDs []string) (map[string][]string, error)
+	GetSliceRunnerPool(ctx context.Context, sliceID string) (runnerIDs []string, runnerNames []string, err error)
+	SetSliceRunnerPool(ctx context.Context, sliceID string, runnerIDs []string) (ids []string, names []string, err error)
+	ListSliceIDsByRunnerPool(ctx context.Context, runnerIDs []string) (map[string][]string, error)
 }
 
 // ObjectGCBackend is optionally implemented by storage backends that support

@@ -26,7 +26,7 @@ type Session struct {
 	runnerClient         corev1.RunnerServiceClient
 	checkClient          corev1.CheckServiceClient
 	secretClient         corev1.SecretServiceClient
-	automationClient     corev1.AutomationServiceClient
+	workflowClient       corev1.WorkflowServiceClient
 	notificationClient   corev1.NotificationServiceClient
 	issueClient          corev1.IssueServiceClient
 }
@@ -180,11 +180,11 @@ func (s *Session) Secret() corev1.SecretServiceClient {
 	return s.secretClient
 }
 
-func (s *Session) Automation() corev1.AutomationServiceClient {
-	if s.automationClient == nil {
-		s.automationClient = corev1.NewAutomationServiceClient(s.conn)
+func (s *Session) Workflow() corev1.WorkflowServiceClient {
+	if s.workflowClient == nil {
+		s.workflowClient = corev1.NewWorkflowServiceClient(s.conn)
 	}
-	return s.automationClient
+	return s.workflowClient
 }
 
 func (s *Session) Notification() corev1.NotificationServiceClient {

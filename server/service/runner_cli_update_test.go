@@ -16,7 +16,7 @@ import (
 
 type fakeRunnerConnectStream struct {
 	ctx  context.Context
-	in   chan *corev1.DaemonMessage
+	in   chan *corev1.RunnerMessage
 	out  chan *corev1.ServerMessage
 	done chan struct{}
 }
@@ -24,7 +24,7 @@ type fakeRunnerConnectStream struct {
 func newFakeRunnerConnectStream(ctx context.Context) *fakeRunnerConnectStream {
 	return &fakeRunnerConnectStream{
 		ctx:  ctx,
-		in:   make(chan *corev1.DaemonMessage, 8),
+		in:   make(chan *corev1.RunnerMessage, 8),
 		out:  make(chan *corev1.ServerMessage, 16),
 		done: make(chan struct{}),
 	}
@@ -44,7 +44,7 @@ func (f *fakeRunnerConnectStream) Send(m *corev1.ServerMessage) error {
 		return f.ctx.Err()
 	}
 }
-func (f *fakeRunnerConnectStream) Recv() (*corev1.DaemonMessage, error) {
+func (f *fakeRunnerConnectStream) Recv() (*corev1.RunnerMessage, error) {
 	select {
 	case m, ok := <-f.in:
 		if !ok {
@@ -69,11 +69,11 @@ func TestRunnerCLIUpdatePushOverConnectAndStandby(t *testing.T) {
 	connCtx, cancelConn := context.WithCancel(alice)
 	defer cancelConn()
 	stream := newFakeRunnerConnectStream(connCtx)
-	stream.in <- &corev1.DaemonMessage{
-		Payload: &corev1.DaemonMessage_Register{
-			Register: &corev1.RegisterDaemon{
+	stream.in <- &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_Register{
+			Register: &corev1.RegisterRunner{
 				Name:    "box-1",
-				Runtime: automationDaemonRuntime,
+				Runtime: workflowRunnerRuntime,
 				Version: "v0.4.8",
 			},
 		},
@@ -84,18 +84,18 @@ func TestRunnerCLIUpdatePushOverConnectAndStandby(t *testing.T) {
 		errCh <- handlers.Runner.Connect(stream)
 	}()
 
-	// Receive initial DaemonRegistered (no CLI release yet).
+	// Receive initial RunnerRegistered (no CLI release yet).
 	select {
 	case msg := <-stream.out:
 		reg := msg.GetRegistered()
-		if reg == nil || reg.GetDaemonId() == "" {
-			t.Fatalf("first message = %+v, want DaemonRegistered", msg)
+		if reg == nil || reg.GetRunnerId() == "" {
+			t.Fatalf("first message = %+v, want RunnerRegistered", msg)
 		}
 		if reg.GetLatestCliVersion() != "" {
 			t.Fatalf("initial LatestCliVersion = %q, want empty", reg.GetLatestCliVersion())
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for DaemonRegistered")
+		t.Fatal("timed out waiting for RunnerRegistered")
 	}
 
 	// Create a gitslice/cli release and upload a binary archive first; should NOT push yet.
@@ -145,7 +145,7 @@ func TestRunnerCLIUpdatePushOverConnectAndStandby(t *testing.T) {
 	builderUsed := int64(12 << 30)
 	pollResp, err := handlers.Runner.StandbyPoll(alice, &corev1.StandbyPollRequest{
 		Name:    "box-1",
-		Runtime: automationDaemonRuntime,
+		Runtime: workflowRunnerRuntime,
 		Version: "v0.4.8",
 		Metadata: &corev1.RunnerMetadata{
 			Os:                    "linux",
@@ -164,14 +164,14 @@ func TestRunnerCLIUpdatePushOverConnectAndStandby(t *testing.T) {
 	}
 
 	// Verify RunnerMetadata cache telemetry persisted and returned via ListRunners.
-	listed, err := handlers.Runner.ListRunners(alice, &corev1.ListDaemonsRequest{})
+	listed, err := handlers.Runner.ListRunners(alice, &corev1.ListRunnersRequest{})
 	if err != nil {
 		t.Fatalf("ListRunners: %v", err)
 	}
-	if len(listed.GetDaemons()) != 1 {
-		t.Fatalf("ListRunners count = %d, want 1", len(listed.GetDaemons()))
+	if len(listed.GetRunners()) != 1 {
+		t.Fatalf("ListRunners count = %d, want 1", len(listed.GetRunners()))
 	}
-	gotMeta := listed.GetDaemons()[0].GetMetadata()
+	gotMeta := listed.GetRunners()[0].GetMetadata()
 	if gotMeta == nil {
 		t.Fatal("ListRunners returned nil metadata")
 	}
@@ -186,7 +186,7 @@ func TestRunnerCLIUpdatePushOverConnectAndStandby(t *testing.T) {
 	handlers.Runner.gate = activity.NewIdle(time.Minute)
 	idleResp, err := handlers.Runner.StandbyPoll(alice, &corev1.StandbyPollRequest{
 		Name:    "box-1",
-		Runtime: automationDaemonRuntime,
+		Runtime: workflowRunnerRuntime,
 		Version: "v0.4.8",
 	})
 	if err != nil {
@@ -208,9 +208,8 @@ func TestRunnerCLIUpdateBroadcastsAcrossClusterReplicas(t *testing.T) {
 		Changesets:  mem.Changesets,
 		Repository:  mem.Repository,
 		Slices:      mem.Slices,
-		Agents:      mem.Agents,
-		Checks:      mem.Checks,
-		Automations: mem.Automations,
+		Runners:      mem.Runners,
+		Workflows:      mem.Workflows,
 		Releases:    mem.Releases,
 	}
 
@@ -245,11 +244,11 @@ func TestRunnerCLIUpdateBroadcastsAcrossClusterReplicas(t *testing.T) {
 	connCtx, cancelConn := context.WithCancel(alice)
 	defer cancelConn()
 	streamB := newFakeRunnerConnectStream(connCtx)
-	streamB.in <- &corev1.DaemonMessage{
-		Payload: &corev1.DaemonMessage_Register{
-			Register: &corev1.RegisterDaemon{
+	streamB.in <- &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_Register{
+			Register: &corev1.RegisterRunner{
 				Name:    "box-b",
-				Runtime: automationDaemonRuntime,
+				Runtime: workflowRunnerRuntime,
 				Version: "v0.4.8",
 			},
 		},
@@ -261,7 +260,7 @@ func TestRunnerCLIUpdateBroadcastsAcrossClusterReplicas(t *testing.T) {
 	select {
 	case <-streamB.out:
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for replica B DaemonRegistered")
+		t.Fatal("timed out waiting for replica B RunnerRegistered")
 	}
 
 	// Publish CLI release on replica A; replica B's runner should receive CliUpdateAvailable.

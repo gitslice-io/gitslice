@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 const testContainerName = containerNamePrefix + "unit-test"
 
 func TestRunHostPass(t *testing.T) {
-	result, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{Run: "printf ok"})
+	result, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{Run: "printf ok"})
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -34,7 +34,7 @@ func TestRunHostPass(t *testing.T) {
 }
 
 func TestRunHostFail(t *testing.T) {
-	result, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{Run: "exit 3"})
+	result, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{Run: "exit 3"})
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -44,7 +44,7 @@ func TestRunHostFail(t *testing.T) {
 }
 
 func TestRunHostTimeout(t *testing.T) {
-	result, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{
+	result, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{
 		Run:     "sleep 2",
 		Timeout: 50 * time.Millisecond,
 	})
@@ -60,7 +60,7 @@ func TestRunHostTimeout(t *testing.T) {
 }
 
 func TestRunHostEnvPassthrough(t *testing.T) {
-	result, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{
+	result, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{
 		Run: "printf %s \"$CHECKEXEC_TEST_VALUE\"",
 		Env: map[string]string{"CHECKEXEC_TEST_VALUE": "from-env"},
 	})
@@ -94,7 +94,7 @@ func TestRunContainerPass(t *testing.T) {
 	if err := os.WriteFile(root+"/marker", []byte("ok"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Run(context.Background(), root, checks.CheckSpec{
+	result, err := Run(context.Background(), root, workflowspec.ExecSpec{
 		Image: image,
 		Run:   "test -f marker",
 	})
@@ -112,7 +112,7 @@ func TestContainerRunArgsHardeningAndCacheVolume(t *testing.T) {
 		"/go/pkg/mod":           "/cache/a",
 		"/root/.cache/go-build": "/cache/b",
 	}
-	args, err := containerRunArgs("/tmp/workspace", "example:latest", testContainerName, checks.CheckSpec{
+	args, err := containerRunArgs("/tmp/workspace", "example:latest", testContainerName, workflowspec.ExecSpec{
 		Name:       "backend/test",
 		Run:        "go test ./...",
 		WorkingDir: "backend",
@@ -156,7 +156,7 @@ func TestContainerRunArgsHardeningAndCacheVolume(t *testing.T) {
 }
 
 func TestContainerRunArgsEnvByNameOnly(t *testing.T) {
-	spec := checks.CheckSpec{
+	spec := workflowspec.ExecSpec{
 		Run: "true",
 		Env: map[string]string{
 			"Z_SECRET":      "top-secret-token",
@@ -221,7 +221,7 @@ func TestContainerRunArgsEnvByNameOnly(t *testing.T) {
 
 func TestContainerRunArgsResourceOverrides(t *testing.T) {
 	setCgroupControllers(t, "cpu io memory pids")
-	args, err := containerRunArgs("/tmp/workspace", "example:latest", testContainerName, checks.CheckSpec{
+	args, err := containerRunArgs("/tmp/workspace", "example:latest", testContainerName, workflowspec.ExecSpec{
 		Run:     "true",
 		Network: true,
 		Memory:  "8g",
@@ -277,7 +277,7 @@ func TestRunContainerTimeoutRemovesContainer(t *testing.T) {
 		newContainerName = originalNameGenerator
 	})
 
-	result, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{
+	result, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{
 		Image:   image,
 		Run:     "sleep 30",
 		Timeout: time.Second,
@@ -307,7 +307,7 @@ func TestRunContainerCacheFolderPersists(t *testing.T) {
 	t.Setenv("GITSLICE_CHECK_CACHE_DIR", cacheDir)
 
 	cachePath := "/gitslice-cache"
-	spec := checks.CheckSpec{
+	spec := workflowspec.ExecSpec{
 		Name:    "cache-persistence",
 		Scope:   "slice-a",
 		Image:   image,
@@ -366,7 +366,7 @@ func TestRunContainerSetupBuildsAndReusesPreparedImage(t *testing.T) {
 		removeTestImage(t, runtime, tag)
 	})
 
-	spec := checks.CheckSpec{
+	spec := workflowspec.ExecSpec{
 		Image: image,
 		Setup: []string{"true"},
 		Run:   "true",
@@ -476,7 +476,7 @@ func envFlagValues(args []string) []string {
 func TestRunWithLiveOutput(t *testing.T) {
 	var streamed bytes.Buffer
 	ctx := WithLiveOutput(context.Background(), &streamed)
-	result, err := Run(ctx, t.TempDir(), checks.CheckSpec{Run: "printf 'hello-live\\n'"})
+	result, err := Run(ctx, t.TempDir(), workflowspec.ExecSpec{Run: "printf 'hello-live\\n'"})
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -580,7 +580,7 @@ func TestContainerRunArgsEntrypointShellAndTLSPassthrough(t *testing.T) {
 
 	// Networked container mounts host SSL_CERT_FILE read-only, sets TLS CA env vars,
 	// clears image ENTRYPOINT, and runs containerShellBootstrap.
-	netArgs, err := containerRunArgs("/tmp/ws", "zricethezav/gitleaks:v8.30.1", testContainerName, checks.CheckSpec{
+	netArgs, err := containerRunArgs("/tmp/ws", "zricethezav/gitleaks:v8.30.1", testContainerName, workflowspec.ExecSpec{
 		Run:     "set -euo pipefail; echo ok",
 		Network: true,
 		Env:     map[string]string{"CURL_CA_BUNDLE": "/custom/ca.pem"},
@@ -615,7 +615,7 @@ func TestContainerRunArgsEntrypointShellAndTLSPassthrough(t *testing.T) {
 
 	// Offline container (--network=none) must NOT mount host SSL_CERT_FILE.
 	t.Setenv("GITSLICE_CHECK_HOST_NETWORK", "")
-	offArgs, err := containerRunArgs("/tmp/ws", "alpine:3.20", testContainerName, checks.CheckSpec{
+	offArgs, err := containerRunArgs("/tmp/ws", "alpine:3.20", testContainerName, workflowspec.ExecSpec{
 		Run:     "echo offline",
 		Network: false,
 	}, containerRun{})

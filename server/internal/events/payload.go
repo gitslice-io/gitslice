@@ -15,7 +15,7 @@ import (
 type eventContext struct {
 	slice        *corev1.Slice
 	changeset    *corev1.Changeset
-	checkRun     *corev1.CheckRun
+	workflowRun  *corev1.WorkflowRun
 	issue        *corev1.Issue
 	issueComment *corev1.IssueComment
 	names        map[string]string
@@ -28,7 +28,7 @@ func (ec *eventContext) entities() storage.EventEntities {
 	return storage.EventEntities{
 		Slice:        ec.slice,
 		Changeset:    ec.changeset,
-		CheckRun:     ec.checkRun,
+		WorkflowRun:  ec.workflowRun,
 		Issue:        ec.issue,
 		IssueComment: ec.issueComment,
 	}
@@ -85,9 +85,19 @@ func (d *Dispatcher) loadContext(ctx context.Context, event storage.Event) (*eve
 		}
 		ec.slice = slice
 	}
-	if event.CheckRunID != "" && d.stores.Checks != nil {
-		if run, err := d.stores.Checks.GetCheckRun(ctx, event.CheckRunID); err == nil {
-			ec.checkRun = run
+	if event.RunID != "" && d.stores.Workflows != nil {
+		if run, err := d.stores.Workflows.GetRun(ctx, event.RunID); err == nil {
+			ec.workflowRun = &corev1.WorkflowRun{
+				Id:           run.ID,
+				Account:      run.AccountID,
+				WorkflowId:   run.WorkflowID,
+				InvocationId: run.InvocationID,
+				Phase:        run.Phase,
+				Conclusion:   run.Conclusion,
+				Reason:       run.Reason,
+				ChangesetId:  run.ChangesetID,
+				PatchsetId:   run.PatchsetID,
+			}
 		}
 	}
 	var subjects []string
@@ -118,9 +128,10 @@ type Payload struct {
 	Sender    *PayloadUser         `json:"sender,omitempty"`
 	Tag       *PayloadTag          `json:"tag,omitempty"`
 	Changeset *PayloadChangeset    `json:"changeset,omitempty"`
-	Commit    *PayloadCommit       `json:"commit,omitempty"`
-	CheckRun  *PayloadCheckRun     `json:"check_run,omitempty"`
-	Mirror    *PayloadMirror       `json:"mirror,omitempty"`
+	Commit      *PayloadCommit       `json:"commit,omitempty"`
+	WorkflowRun *PayloadWorkflowRun  `json:"workflow_run,omitempty"`
+	Check       *PayloadCheck        `json:"check,omitempty"`
+	Mirror      *PayloadMirror       `json:"mirror,omitempty"`
 	Issue     *PayloadIssue        `json:"issue,omitempty"`
 	Comment   *PayloadIssueComment `json:"comment,omitempty"`
 	Schedule  *PayloadSchedule     `json:"schedule,omitempty"`
@@ -207,12 +218,20 @@ type PayloadCommit struct {
 	ChangedPaths []string `json:"changed_paths,omitempty"`
 }
 
-type PayloadCheckRun struct {
+type PayloadWorkflowRun struct {
 	ID         string `json:"id,omitempty"`
-	Name       string `json:"name"`
+	WorkflowID string `json:"workflow_id,omitempty"`
+	Phase      string `json:"phase,omitempty"`
+	Conclusion string `json:"conclusion,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	PatchsetID string `json:"patchset_id,omitempty"`
+}
+
+type PayloadCheck struct {
+	Key        string `json:"key"`
 	Status     string `json:"status"`
 	Summary    string `json:"summary,omitempty"`
-	ExitCode   int32  `json:"exit_code,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
 	PatchsetID string `json:"patchset_id,omitempty"`
 }
 
@@ -307,11 +326,32 @@ func (d *Dispatcher) payload(event storage.Event, ec *eventContext) Payload {
 	if event.Kind == storage.EventChangesetSubmitted || event.Kind == storage.EventPush {
 		p.Commit = &PayloadCommit{ID: event.CommitID, TargetRef: event.TargetRef, ChangedPaths: nonNilStrings(event.ChangedPaths)}
 	}
-	if event.Kind == storage.EventCheckRunCompleted {
-		if run := ec.checkRun; run != nil {
-			p.CheckRun = &PayloadCheckRun{ID: run.Id, Name: run.CheckName, Status: run.Status, Summary: run.Summary, ExitCode: run.ExitCode, PatchsetID: run.PatchsetId}
+	if event.Kind == storage.EventWorkflowCompleted {
+		if run := ec.workflowRun; run != nil {
+			p.WorkflowRun = &PayloadWorkflowRun{
+				ID:         run.GetId(),
+				WorkflowID: run.GetWorkflowId(),
+				Phase:      run.GetPhase(),
+				Conclusion: run.GetConclusion(),
+				Reason:     run.GetReason(),
+				PatchsetID: run.GetPatchsetId(),
+			}
 		} else {
-			p.CheckRun = &PayloadCheckRun{Name: extra["name"], Status: extra["status"], PatchsetID: event.PatchsetID}
+			p.WorkflowRun = &PayloadWorkflowRun{
+				ID:         event.RunID,
+				WorkflowID: extra["workflow_id"],
+				Conclusion: extra["conclusion"],
+				PatchsetID: event.PatchsetID,
+			}
+		}
+	}
+	if event.Kind == storage.EventCheckCompleted {
+		p.Check = &PayloadCheck{
+			Key:        firstNonEmpty(event.CheckKey, extra["check_key"], extra["name"]),
+			Status:     extra["status"],
+			Summary:    extra["summary"],
+			RunID:      event.RunID,
+			PatchsetID: event.PatchsetID,
 		}
 	}
 	if event.Kind == storage.EventChangesetMirrored && event.Data != "" {

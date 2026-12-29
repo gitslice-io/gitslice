@@ -698,8 +698,8 @@ func TestSameControllerAgentCannotManuallyPassRequiredCheck(t *testing.T) {
 	_, siblingCtx := registerClaimed("ci-sibling")
 
 	homeRef := &corev1.SliceRef{Account: "acme", Slice: "home"}
-	putRootCheckFileForDispatchTest(t, mem, "unit", "echo ok")
-	daemon, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{SubjectID: aliceID, Account: "acme", Name: "ci-runner", Runtime: "test"})
+	putV2CheckConfig(t, mem, "cmt_acme_cfg", "/acme/.gitslice/config.yaml", "version: 2\nchecks:\n  unit:\n    required: true\n    container:\n      image: alpine\n    run: \"echo ok\"\n")
+	runner, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{SubjectID: aliceID, Account: "acme", Name: "ci-runner", Runtime: workflowRunnerRuntime})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -707,7 +707,7 @@ func TestSameControllerAgentCannotManuallyPassRequiredCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Slices.SetCIDaemons(ctx, homeSlice.Id, []string{daemon.Id}); err != nil {
+	if _, _, err := mem.Runners.SetSliceRunnerPool(ctx, homeSlice.Id, []string{runner.Id}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -716,12 +716,12 @@ func TestSameControllerAgentCannotManuallyPassRequiredCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs, _ := createStandaloneChangesetWithPatchsetForSlice(t, authorCtx, h, homeRef, ref.CommitId, "code change", "/acme/app.go", "package app\n")
-	_, err = h.Changeset.ReportCheckResult(siblingCtx, &corev1.ReportCheckResultRequest{
+	_, err = h.Check.ReportCheck(siblingCtx, &corev1.ReportExternalCheckRequest{
 		ChangesetId: cs.Id,
-		CheckName:   "unit",
-		Status:      "pass",
+		CheckKey:    "unit",
+		Status:      "passed",
 	})
-	wantCode(t, err, codes.PermissionDenied, "same-controller sibling agent ReportCheckResult pass on required check")
+	wantCode(t, err, codes.PermissionDenied, "same-controller sibling agent ReportCheck pass on required workflow-owned check")
 }
 
 func TestLookupControllerRelation(t *testing.T) {

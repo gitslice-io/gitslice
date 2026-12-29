@@ -79,7 +79,7 @@ type LegacyAccountSummary struct {
 	MirrorCount                 int    `json:"mirror_count"`
 	RecentCommitCount14d        int    `json:"recent_commit_count_14d"`
 	RecentChangesetCount14d     int    `json:"recent_changeset_count_14d"`
-	RecentAutomationRunCount14d int    `json:"recent_automation_run_count_14d"`
+	RecentWorkflowRunCount14d int `json:"recent_workflow_run_count_14d"`
 	Tier                        string `json:"tier"`
 }
 

@@ -382,7 +382,7 @@ func TestWorkspaceInfoAndAgentDiscovery(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "acme", "app", "AGENTS.md"), []byte("guide"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "acme", "app", ".gitslice", "config.yaml"), []byte("version: 1\nagent:\n  mcp: true\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "acme", "app", ".gitslice", "config.yaml"), []byte("version: 2\nagent:\n  mcp: true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(gsDir, worktree.AncestorGuidesDirName, "acme", "AGENTS.md"), []byte("parent"), 0o444); err != nil {
@@ -488,7 +488,7 @@ func TestDiscoverBaseHookConfigPaths(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, ".gitslice"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, ".gitslice", "config.yaml"), []byte("version: 1\nhooks:\n  - name: fmt\n    on: [pre-create]\n    run: gofmt -w .\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".gitslice", "config.yaml"), []byte("version: 2\nhooks:\n  - name: fmt\n    on: [pre-create]\n    run: gofmt -w .\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	entries := []*corev1.TreeEntry{

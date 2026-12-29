@@ -32,10 +32,9 @@ type NotificationServiceClient interface {
 	ListNotifications(ctx context.Context, in *ListNotificationsRequest, opts ...grpc.CallOption) (*ListNotificationsResponse, error)
 	MarkNotificationRead(ctx context.Context, in *MarkNotificationReadRequest, opts ...grpc.CallOption) (*Notification, error)
 	MarkAllNotificationsRead(ctx context.Context, in *MarkAllNotificationsReadRequest, opts ...grpc.CallOption) (*MarkAllNotificationsReadResponse, error)
-	// WatchEvents streams live push updates (check runs, automation runs,
-	// changeset transitions, and inbox notifications) for targets the caller is
-	// authorized to read, with periodic heartbeat frames to keep streams alive
-	// through edge proxies.
+	// WatchEvents streams live push updates (check verdicts, workflow runs,
+	// changeset transitions, runners, inbox notifications, and multi-run
+	// incremental logs with gap detection) for targets the caller can read.
 	WatchEvents(ctx context.Context, in *WatchEventsRequest, opts ...grpc.CallOption) (NotificationService_WatchEventsClient, error)
 }
 
@@ -113,10 +112,9 @@ type NotificationServiceServer interface {
 	ListNotifications(context.Context, *ListNotificationsRequest) (*ListNotificationsResponse, error)
 	MarkNotificationRead(context.Context, *MarkNotificationReadRequest) (*Notification, error)
 	MarkAllNotificationsRead(context.Context, *MarkAllNotificationsReadRequest) (*MarkAllNotificationsReadResponse, error)
-	// WatchEvents streams live push updates (check runs, automation runs,
-	// changeset transitions, and inbox notifications) for targets the caller is
-	// authorized to read, with periodic heartbeat frames to keep streams alive
-	// through edge proxies.
+	// WatchEvents streams live push updates (check verdicts, workflow runs,
+	// changeset transitions, runners, inbox notifications, and multi-run
+	// incremental logs with gap detection) for targets the caller can read.
 	WatchEvents(*WatchEventsRequest, NotificationService_WatchEventsServer) error
 }
 

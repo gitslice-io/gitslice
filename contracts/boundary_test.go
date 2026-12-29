@@ -87,7 +87,6 @@ func TestContractsModuleArchitectureBoundaries(t *testing.T) {
 	}
 
 	stdlibOnlyLeaves := map[string]bool{
-		"checks":        true,
 		"clientversion": true,
 		"codesearch":    true,
 		"intents":       true,
@@ -99,9 +98,7 @@ func TestContractsModuleArchitectureBoundaries(t *testing.T) {
 
 	configAndValidationPkgs := map[string]bool{
 		"agentconfig":               true,
-		"automationspec":            true,
 		"cachecfg":                  true,
-		"checks":                    true,
 		"configvalidate":            true,
 		"configvalidate/docgen":     true,
 		"configvalidate/docgen/cmd": true,
@@ -111,6 +108,7 @@ func TestContractsModuleArchitectureBoundaries(t *testing.T) {
 		"mergerules":                true,
 		"owners":                    true,
 		"slicemanifest":             true,
+		"workflowspec":              true,
 	}
 
 	forbiddenInConfigAndValidation := []string{
@@ -135,7 +133,7 @@ func TestContractsModuleArchitectureBoundaries(t *testing.T) {
 		mod + "/edgeclient",
 		mod + "/configvalidate",
 		mod + "/gitslicecfg",
-		mod + "/automationspec",
+		mod + "/workflowspec",
 	}
 
 	protocolLeaves := []string{
@@ -198,6 +196,11 @@ func TestContractsModuleArchitectureBoundaries(t *testing.T) {
 	for leaf := range stdlibOnlyLeaves {
 		if !seen[leaf] {
 			t.Errorf("expected stdlib-only leaf package %s/%s was not discovered by go list", mod, leaf)
+		}
+	}
+	for _, retired := range []string{"automationspec", "checks"} {
+		if seen[retired] {
+			t.Errorf("retired v1 package %s/%s must remain deleted", mod, retired)
 		}
 	}
 }

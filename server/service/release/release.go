@@ -37,7 +37,7 @@ type Service struct {
 	Auth        storage.AuthStore
 	Slices      storage.SliceStore
 	Repository  storage.RepositoryStore
-	Agents      storage.AgentStore
+	Runners     storage.RunnerStore
 	Releases    storage.ReleaseStore
 	ObjectStore objectstore.Store
 	// OnCLIReleaseReady is invoked when a non-draft, non-prerelease gs CLI
@@ -556,5 +556,5 @@ func (s *Service) resolveReleaseUsers(ctx context.Context, releases ...*corev1.R
 			}
 		}
 	}
-	return svckit.EnrichActorAttributions(ctx, s.Auth, s.Agents, attrs...)
+	return svckit.EnrichActorAttributions(ctx, s.Auth, s.Runners, attrs...)
 }

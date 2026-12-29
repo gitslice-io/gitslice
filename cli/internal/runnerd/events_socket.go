@@ -224,18 +224,18 @@ func compareWatchCursors(a, b string) (int, bool) {
 // LocalEventSubscribeRequest is the single-line JSON handshake sent by a local
 // CLI watcher to the runner's Unix domain socket.
 type LocalEventSubscribeRequest struct {
-	ServerAddr         string           `json:"server_addr"`
-	TokenHash          string           `json:"token_hash"`
-	ChangesetIDs       []string         `json:"changeset_ids,omitempty"`
-	AutomationRunIDs   []string         `json:"automation_run_ids,omitempty"`
-	SliceRefs          []LocalSliceRef  `json:"slice_refs,omitempty"`
-	AccountRunners     []string         `json:"account_runners,omitempty"`
-	AccountAutomations []string         `json:"account_automations,omitempty"`
-	LogRunIDs          []string         `json:"log_run_ids,omitempty"`
-	LogAfterSeq        map[string]int64 `json:"log_after_seq,omitempty"`
-	SinceCursor        string           `json:"since_cursor,omitempty"`
-	IncludeInbox       bool             `json:"include_inbox,omitempty"`
-	IncludeSnapshot    bool             `json:"include_snapshot,omitempty"`
+	ServerAddr       string           `json:"server_addr"`
+	TokenHash        string           `json:"token_hash"`
+	ChangesetIDs     []string         `json:"changeset_ids,omitempty"`
+	RunIDs           []string         `json:"run_ids,omitempty"`
+	SliceRefs        []LocalSliceRef  `json:"slice_refs,omitempty"`
+	AccountRunners   []string         `json:"account_runners,omitempty"`
+	AccountWorkflows []string         `json:"account_workflows,omitempty"`
+	LogRunIDs        []string         `json:"log_run_ids,omitempty"`
+	LogAfterSeq      map[string]int64 `json:"log_after_seq,omitempty"`
+	SinceCursor      string           `json:"since_cursor,omitempty"`
+	IncludeInbox     bool             `json:"include_inbox,omitempty"`
+	IncludeSnapshot  bool             `json:"include_snapshot,omitempty"`
 }
 
 func hasLocalEventTargets(req LocalEventSubscribeRequest) bool {
@@ -247,7 +247,7 @@ func hasLocalEventTargets(req LocalEventSubscribeRequest) bool {
 			return true
 		}
 	}
-	for _, id := range req.AutomationRunIDs {
+	for _, id := range req.RunIDs {
 		if strings.TrimSpace(id) != "" {
 			return true
 		}
@@ -262,7 +262,7 @@ func hasLocalEventTargets(req LocalEventSubscribeRequest) bool {
 			return true
 		}
 	}
-	for _, acct := range req.AccountAutomations {
+	for _, acct := range req.AccountWorkflows {
 		if strings.TrimSpace(acct) != "" {
 			return true
 		}
@@ -286,10 +286,10 @@ type LocalEventHandshakeResponse struct {
 type localEventSubscriber struct {
 	id                 int64
 	changesetIDs       map[string]struct{}
-	automationRunIDs   map[string]struct{}
+	runIDs             map[string]struct{}
 	sliceRefs          map[string]LocalSliceRef
 	accountRunners     map[string]struct{}
-	accountAutomations map[string]struct{}
+	accountWorkflows   map[string]struct{}
 	logRunIDs          map[string]struct{}
 	pendingLogAfterSeq map[string]int64
 	pendingSinceCursor string
@@ -351,15 +351,15 @@ func (s *localEventSubscriber) matchesChangeset(id string) bool {
 	return ok
 }
 
-func (s *localEventSubscriber) matchesAutomationRun(id string) bool {
-	if len(s.automationRunIDs) == 0 {
+func (s *localEventSubscriber) matchesWorkflowRun(id string) bool {
+	if len(s.runIDs) == 0 {
 		return false
 	}
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return false
 	}
-	_, ok := s.automationRunIDs[id]
+	_, ok := s.runIDs[id]
 	return ok
 }
 
@@ -387,15 +387,15 @@ func (s *localEventSubscriber) matchesAccountRunner(acct string) bool {
 	return ok
 }
 
-func (s *localEventSubscriber) matchesAccountAutomation(acct string) bool {
-	if len(s.accountAutomations) == 0 {
+func (s *localEventSubscriber) matchesAccountWorkflow(acct string) bool {
+	if len(s.accountWorkflows) == 0 {
 		return false
 	}
 	acct = strings.ToLower(strings.TrimSpace(acct))
 	if acct == "" {
 		return false
 	}
-	_, ok := s.accountAutomations[acct]
+	_, ok := s.accountWorkflows[acct]
 	return ok
 }
 
@@ -430,10 +430,10 @@ func (s *localEventSubscriber) matchesLocked(ev *corev1.WatchEvent) bool {
 		return s.includeInbox
 	case "runner.updated":
 		return s.matchesAccountRunner(ev.GetAccount()) || s.matchesAccountRunner(ev.GetRunner().GetAccount())
-	case "account.automations.updated":
-		return s.matchesAccountAutomation(ev.GetAccount()) || s.matchesAccountAutomation(ev.GetAutomationRun().GetAccount())
-	case "run.log":
-		return s.matchesLogRun(ev.GetRunId()) || s.matchesLogRun(ev.GetEntityId()) || s.matchesLogRun(ev.GetLogSourceRunId())
+	case "account.workflows.updated":
+		return s.matchesAccountWorkflow(ev.GetAccount()) || s.matchesAccountWorkflow(ev.GetWorkflowRun().GetAccount())
+	case "run.log", "run.log.gap":
+		return s.matchesLogRun(ev.GetRunId()) || s.matchesLogRun(ev.GetEntityId())
 	case "issue.updated", "release.updated", "mirror.updated", "slice.updated":
 		return s.matchesSlice(ev.GetSlice())
 	case "review.updated":
@@ -441,18 +441,18 @@ func (s *localEventSubscriber) matchesLocked(ev *corev1.WatchEvent) bool {
 			s.matchesChangeset(ev.GetChangeset().GetId()) ||
 			s.matchesSlice(ev.GetSlice()) ||
 			s.matchesSlice(ev.GetChangeset().GetAuthoringSlice())
-	case "automation.updated":
-		if s.matchesAutomationRun(ev.GetRunId()) {
+	case "run.updated":
+		if s.matchesWorkflowRun(ev.GetRunId()) {
 			return true
 		}
-		if s.matchesAccountAutomation(ev.GetAccount()) {
+		if s.matchesAccountWorkflow(ev.GetAccount()) {
 			return true
 		}
-		if ar := ev.GetAutomationRun(); ar != nil {
-			if s.matchesAutomationRun(ar.GetId()) || s.matchesAutomationRun(ar.GetParentRunId()) {
+		if wr := ev.GetWorkflowRun(); wr != nil {
+			if s.matchesWorkflowRun(wr.GetId()) || s.matchesWorkflowRun(wr.GetParentRunId()) || s.matchesWorkflowRun(wr.GetRootRunId()) {
 				return true
 			}
-			if s.matchesChangeset(ar.GetChangesetId()) || s.matchesAccountAutomation(ar.GetAccount()) {
+			if s.matchesChangeset(wr.GetChangesetId()) || s.matchesAccountWorkflow(wr.GetAccount()) {
 				return true
 			}
 		}
@@ -460,16 +460,10 @@ func (s *localEventSubscriber) matchesLocked(ev *corev1.WatchEvent) bool {
 	default:
 		return s.matchesChangeset(ev.GetChangesetId()) ||
 			s.matchesChangeset(ev.GetChangeset().GetId()) ||
-			s.matchesChangeset(ev.GetCheckRun().GetChangesetId()) ||
+			s.matchesChangeset(ev.GetCheckVerdict().GetChangesetId()) ||
 			s.matchesSlice(ev.GetSlice()) ||
 			s.matchesSlice(ev.GetChangeset().GetAuthoringSlice())
 	}
-}
-
-type hubLogSourceKey struct {
-	sourceRunID   string
-	sourceKind    string
-	sourceAttempt int32
 }
 
 type eventRelaySyncPending struct {
@@ -479,19 +473,19 @@ type eventRelaySyncPending struct {
 }
 
 type eventRelayHub struct {
-	mu            sync.Mutex
-	nextID        int64
-	subs          map[int64]*localEventSubscriber
-	lastCursor    string
-	lastLogSeq    map[string]int64
-	lastLogSource map[string]hubLogSourceKey
+	mu           sync.Mutex
+	nextID       int64
+	subs         map[int64]*localEventSubscriber
+	lastCursor   string
+	lastLogSeq   map[string]int64
+	lastLogEpoch map[string]int32
 }
 
 func newEventRelayHub() *eventRelayHub {
 	return &eventRelayHub{
-		subs:          map[int64]*localEventSubscriber{},
-		lastLogSeq:    map[string]int64{},
-		lastLogSource: map[string]hubLogSourceKey{},
+		subs:         map[int64]*localEventSubscriber{},
+		lastLogSeq:   map[string]int64{},
+		lastLogEpoch: map[string]int32{},
 	}
 }
 
@@ -511,8 +505,8 @@ func (h *eventRelayHub) tryAdd(req LocalEventSubscribeRequest) (*localEventSubsc
 			csSet[id] = struct{}{}
 		}
 	}
-	runSet := make(map[string]struct{}, len(req.AutomationRunIDs))
-	for _, id := range req.AutomationRunIDs {
+	runSet := make(map[string]struct{}, len(req.RunIDs))
+	for _, id := range req.RunIDs {
 		if id = strings.TrimSpace(id); id != "" {
 			runSet[id] = struct{}{}
 		}
@@ -529,10 +523,10 @@ func (h *eventRelayHub) tryAdd(req LocalEventSubscribeRequest) (*localEventSubsc
 			acctSet[acct] = struct{}{}
 		}
 	}
-	acctAutoSet := make(map[string]struct{}, len(req.AccountAutomations))
-	for _, acct := range req.AccountAutomations {
+	acctWfSet := make(map[string]struct{}, len(req.AccountWorkflows))
+	for _, acct := range req.AccountWorkflows {
 		if acct = strings.ToLower(strings.TrimSpace(acct)); acct != "" {
-			acctAutoSet[acct] = struct{}{}
+			acctWfSet[acct] = struct{}{}
 		}
 	}
 	logSet := make(map[string]struct{}, len(req.LogRunIDs))
@@ -579,10 +573,10 @@ func (h *eventRelayHub) tryAdd(req LocalEventSubscribeRequest) (*localEventSubsc
 	sub := &localEventSubscriber{
 		id:                 h.nextID,
 		changesetIDs:       csSet,
-		automationRunIDs:   runSet,
+		runIDs:             runSet,
 		sliceRefs:          sliceSet,
 		accountRunners:     acctSet,
-		accountAutomations: acctAutoSet,
+		accountWorkflows:   acctWfSet,
 		logRunIDs:          logSet,
 		pendingLogAfterSeq: pendingLogAfter,
 		pendingSinceCursor: strings.TrimSpace(req.SinceCursor),
@@ -598,10 +592,10 @@ func (h *eventRelayHub) tryAdd(req LocalEventSubscribeRequest) (*localEventSubsc
 func (h *eventRelayHub) pruneLogStateLocked() {
 	if len(h.subs) == 0 {
 		clear(h.lastLogSeq)
-		clear(h.lastLogSource)
+		clear(h.lastLogEpoch)
 		return
 	}
-	if len(h.lastLogSeq) == 0 && len(h.lastLogSource) == 0 {
+	if len(h.lastLogSeq) == 0 && len(h.lastLogEpoch) == 0 {
 		return
 	}
 	activeLogs := make(map[string]struct{}, MaxEventsSocketLogRunIDs)
@@ -615,9 +609,9 @@ func (h *eventRelayHub) pruneLogStateLocked() {
 			delete(h.lastLogSeq, id)
 		}
 	}
-	for id := range h.lastLogSource {
+	for id := range h.lastLogEpoch {
 		if _, ok := activeLogs[id]; !ok {
-			delete(h.lastLogSource, id)
+			delete(h.lastLogEpoch, id)
 		}
 	}
 }
@@ -649,7 +643,7 @@ func (h *eventRelayHub) disconnectAll() {
 	h.mu.Lock()
 	h.lastCursor = ""
 	clear(h.lastLogSeq)
-	clear(h.lastLogSource)
+	clear(h.lastLogEpoch)
 	subs := make([]*localEventSubscriber, 0, len(h.subs))
 	for id, sub := range h.subs {
 		subs = append(subs, sub)
@@ -700,7 +694,7 @@ func (h *eventRelayHub) aggregateWithSync() (*corev1.SubscribeEvents, eventRelay
 	runSet := map[string]struct{}{}
 	sliceSet := map[string]LocalSliceRef{}
 	acctSet := map[string]struct{}{}
-	acctAutoSet := map[string]struct{}{}
+	acctWfSet := map[string]struct{}{}
 	logSet := map[string]struct{}{}
 	includeInbox := false
 
@@ -719,7 +713,7 @@ func (h *eventRelayHub) aggregateWithSync() (*corev1.SubscribeEvents, eventRelay
 		for csID := range sub.changesetIDs {
 			csSet[csID] = struct{}{}
 		}
-		for runID := range sub.automationRunIDs {
+		for runID := range sub.runIDs {
 			runSet[runID] = struct{}{}
 		}
 		for key, ref := range sub.sliceRefs {
@@ -728,8 +722,8 @@ func (h *eventRelayHub) aggregateWithSync() (*corev1.SubscribeEvents, eventRelay
 		for acct := range sub.accountRunners {
 			acctSet[acct] = struct{}{}
 		}
-		for acct := range sub.accountAutomations {
-			acctAutoSet[acct] = struct{}{}
+		for acct := range sub.accountWorkflows {
+			acctWfSet[acct] = struct{}{}
 		}
 		for logID := range sub.logRunIDs {
 			logSet[logID] = struct{}{}
@@ -813,11 +807,11 @@ func (h *eventRelayHub) aggregateWithSync() (*corev1.SubscribeEvents, eventRelay
 	}
 	sort.Strings(acctRunners)
 
-	acctAutos := make([]string, 0, len(acctAutoSet))
-	for acct := range acctAutoSet {
-		acctAutos = append(acctAutos, acct)
+	acctWorkflows := make([]string, 0, len(acctWfSet))
+	for acct := range acctWfSet {
+		acctWorkflows = append(acctWorkflows, acct)
 	}
-	sort.Strings(acctAutos)
+	sort.Strings(acctWorkflows)
 
 	logRunIDs := make([]string, 0, len(logSet))
 	for id := range logSet {
@@ -864,15 +858,15 @@ func (h *eventRelayHub) aggregateWithSync() (*corev1.SubscribeEvents, eventRelay
 	}
 
 	return &corev1.SubscribeEvents{
-		ChangesetIds:       csIDs,
-		AutomationRunIds:   runIDs,
-		IncludeInbox:       includeInbox,
-		SliceRefs:          sliceRefs,
-		AccountRunners:     acctRunners,
-		AccountAutomations: acctAutos,
-		LogRunIds:          logRunIDs,
-		LogAfterSeq:        logAfterSeq,
-		SinceCursor:        sinceCursor,
+		ChangesetIds:     csIDs,
+		RunIds:           runIDs,
+		IncludeInbox:     includeInbox,
+		SliceRefs:        sliceRefs,
+		AccountRunners:   acctRunners,
+		AccountWorkflows: acctWorkflows,
+		LogRunIds:        logRunIDs,
+		LogAfterSeq:      logAfterSeq,
+		SinceCursor:      sinceCursor,
 	}, pending
 }
 
@@ -938,19 +932,24 @@ func (h *eventRelayHub) fanOut(ev *corev1.WatchEvent) int {
 				logID = strings.TrimSpace(ev.GetEntityId())
 			}
 			if logID != "" {
-				src := hubLogSourceKey{
-					sourceRunID:   strings.TrimSpace(ev.GetLogSourceRunId()),
-					sourceKind:    strings.TrimSpace(ev.GetLogSourceKind()),
-					sourceAttempt: ev.GetLogSourceAttempt(),
-				}
-				if src != (hubLogSourceKey{}) {
-					if prev, hadPrev := h.lastLogSource[logID]; hadPrev && prev != src {
+				if epoch := ev.GetLogExecutionEpoch(); epoch > 0 {
+					if prev, hadPrev := h.lastLogEpoch[logID]; hadPrev && prev != epoch {
 						h.lastLogSeq[logID] = 0
 					}
-					h.lastLogSource[logID] = src
+					h.lastLogEpoch[logID] = epoch
 				}
-				if off := ev.GetLogOffset(); off > h.lastLogSeq[logID] {
-					h.lastLogSeq[logID] = off
+				if seq := ev.GetLogSeq(); seq > h.lastLogSeq[logID] {
+					h.lastLogSeq[logID] = seq
+				}
+			}
+		} else if ev.GetKind() == "run.log.gap" {
+			logID := strings.TrimSpace(ev.GetRunId())
+			if logID == "" {
+				logID = strings.TrimSpace(ev.GetEntityId())
+			}
+			if logID != "" {
+				if dropped := ev.GetLogGapDroppedThroughSeq(); dropped > h.lastLogSeq[logID] {
+					h.lastLogSeq[logID] = dropped
 				}
 			}
 		}

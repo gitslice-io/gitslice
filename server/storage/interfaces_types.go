@@ -158,26 +158,14 @@ func ValidSliceSecretName(name string) bool {
 	return model.ValidSliceSecretName(name)
 }
 
-// AgentDaemonInput is the registration payload for an agent daemon.
-type AgentDaemonInput struct {
+// RunnerInput is the registration payload for a self-hosted workflow runner.
+type RunnerInput struct {
 	SubjectID string
 	Account   string
 	Name      string
 	Runtime   string
 	Version   string
 	Metadata  *corev1.RunnerMetadata
-}
-
-// CheckRunInput is the creation payload for a persisted CI/self-check run.
-type CheckRunInput struct {
-	ChangesetID     string
-	PatchsetID      string
-	CheckName       string
-	DaemonID        string
-	Provenance      string
-	Status          string
-	AutomationRunID string
-	IsPreview       bool
 }
 
 // PatchsetSecretAllowance records that a reviewer allowed a specific

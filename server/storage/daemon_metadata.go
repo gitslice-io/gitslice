@@ -61,7 +61,7 @@ func NormalizeRunnerMetadata(m *corev1.RunnerMetadata) *corev1.RunnerMetadata {
 		DiskFreeBytes:         max(m.GetDiskFreeBytes(), 0),
 		ContainerRuntimes:     normalizeMetaSlice(m.GetContainerRuntimes(), maxRunnerMetaRuntimes, 32),
 		AllowHostExec:         m.GetAllowHostExec(),
-		CheckConcurrency:      max(m.GetCheckConcurrency(), 0),
+		Concurrency:           max(m.GetConcurrency(), 0),
 		Labels:                normalizeMetaSlice(m.GetLabels(), maxRunnerMetaLabels, maxRunnerMetaLabelLen),
 		Hostname:              clampTrimString(m.GetHostname(), maxRunnerMetaStringLen),
 		UptimeSeconds:         max(m.GetUptimeSeconds(), 0),
@@ -81,7 +81,7 @@ func NormalizeRunnerMetadata(m *corev1.RunnerMetadata) *corev1.RunnerMetadata {
 		out.DiskFreeBytes == 0 &&
 		len(out.ContainerRuntimes) == 0 &&
 		!out.AllowHostExec &&
-		out.CheckConcurrency == 0 &&
+		out.Concurrency == 0 &&
 		len(out.Labels) == 0 &&
 		out.Hostname == "" &&
 		out.UptimeSeconds == 0 &&

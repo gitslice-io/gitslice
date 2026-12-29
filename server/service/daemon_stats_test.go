@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
@@ -10,26 +11,26 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 )
 
-func TestGetDaemonStatsAndListDaemonsSummary(t *testing.T) {
+func TestGetRunnerStatsAndListRunnersSummary(t *testing.T) {
 	ctx := context.Background()
 	mem, handlers := newSliceMemberHandlers(t)
 
 	alice := subjectCtx("user_alice")
 	bob := subjectCtx("user_bob")
 
-	// Register daemon for alice.
-	daemon, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
+	// Register workflow runner for alice.
+	runner, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{
 		SubjectID: "user_alice",
 		Account:   "acme",
 		Name:      "mac-pro",
-		Runtime:   "automation",
+		Runtime:   workflowRunnerRuntime,
 		Version:   "0.4.40",
 	})
 	if err != nil {
-		t.Fatalf("RegisterDaemon: %v", err)
+		t.Fatalf("RegisterRunner: %v", err)
 	}
 
-	// Create a changeset + patchset + check runs for that daemon.
+	// Create a changeset + patchset + workflow runs for that runner.
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
 	ref, err := mem.Repository.GetRef(ctx, "refs/global/main")
 	if err != nil {
@@ -66,78 +67,116 @@ func TestGetDaemonStatsAndListDaemonsSummary(t *testing.T) {
 	}
 	psID := ps.GetId()
 
-	r1, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.GetId(),
-		PatchsetID:  psID,
-		CheckName:   "unit",
-		DaemonID:    daemon.GetId(),
-		Provenance:  "ci",
-		Status:      "queued",
-	})
+	// Run 1: completed success on runner.
+	if _, _, err := mem.Workflows.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID:             "winv_stats_1",
+		AccountID:      "acme",
+		WorkflowID:     "payment/unit",
+		RevisionDigest: "sha256:rev_unit",
+		EventID:        "wev_stats_1",
+		TrustLevel:     "trusted",
+		MaxAttempts:    1,
+	}); err != nil {
+		t.Fatalf("CreateOrGetInvocation r1: %v", err)
+	}
+	if err := mem.Workflows.CreateRootRun(ctx, storage.WorkflowRunRecord{
+		ID:              "wrun_stats_1",
+		InvocationID:    "winv_stats_1",
+		AccountID:       "acme",
+		WorkflowID:      "payment/unit",
+		Folder:          "/acme/payment",
+		Action:          "bash",
+		ExecutionTarget: "runner",
+		TrustClass:      "pool",
+		ChangesetID:     cs.GetId(),
+		PatchsetID:      psID,
+		Phase:           "queued",
+	}); err != nil {
+		t.Fatalf("CreateRootRun r1: %v", err)
+	}
+	claimed1, _, err := mem.Workflows.ClaimRunnerRun(ctx, "wrun_stats_1", runner.GetId(), "sess_1", "wls_1", 0, time.Minute, 5*time.Minute)
 	if err != nil {
-		t.Fatalf("CreateCheckRun r1: %v", err)
+		t.Fatalf("ClaimRunnerRun r1: %v", err)
 	}
-	if _, err := mem.Checks.UpdateCheckRunStatus(ctx, r1.GetId(), "running", 0, ""); err != nil {
-		t.Fatalf("running r1: %v", err)
-	}
-	if _, err := mem.Checks.UpdateCheckRunStatus(ctx, r1.GetId(), "passed", 0, "ok"); err != nil {
-		t.Fatalf("passed r1: %v", err)
+	exitZero := 0
+	if _, err := mem.Workflows.FinishRunAndPromoteStaged(ctx, claimed1.ID, claimed1.ExecutionEpoch, "success", "", &exitZero); err != nil {
+		t.Fatalf("FinishRunAndPromoteStaged r1: %v", err)
 	}
 
-	r2, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.GetId(),
-		PatchsetID:  psID,
-		CheckName:   "e2e",
-		DaemonID:    daemon.GetId(),
-		Provenance:  "ci",
-		Status:      "running",
-	})
+	// Run 2: currently running on runner.
+	if _, _, err := mem.Workflows.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID:             "winv_stats_2",
+		AccountID:      "acme",
+		WorkflowID:     "payment/e2e",
+		RevisionDigest: "sha256:rev_e2e",
+		EventID:        "wev_stats_2",
+		TrustLevel:     "trusted",
+		MaxAttempts:    1,
+	}); err != nil {
+		t.Fatalf("CreateOrGetInvocation r2: %v", err)
+	}
+	if err := mem.Workflows.CreateRootRun(ctx, storage.WorkflowRunRecord{
+		ID:              "wrun_stats_2",
+		InvocationID:    "winv_stats_2",
+		AccountID:       "acme",
+		WorkflowID:      "payment/e2e",
+		Folder:          "/acme/payment",
+		Action:          "bash",
+		ExecutionTarget: "runner",
+		TrustClass:      "pool",
+		ChangesetID:     cs.GetId(),
+		PatchsetID:      psID,
+		Phase:           "queued",
+	}); err != nil {
+		t.Fatalf("CreateRootRun r2: %v", err)
+	}
+	claimed2, _, err := mem.Workflows.ClaimRunnerRun(ctx, "wrun_stats_2", runner.GetId(), "sess_2", "wls_2", 0, time.Minute, 5*time.Minute)
 	if err != nil {
-		t.Fatalf("CreateCheckRun r2: %v", err)
+		t.Fatalf("ClaimRunnerRun r2: %v", err)
 	}
 
-	// 1. ListDaemons attaches stats_24h.
-	listed, err := handlers.Agent.ListDaemons(alice, &corev1.ListDaemonsRequest{})
+	// 1. ListRunners attaches stats_24h.
+	listed, err := handlers.Runner.ListRunners(alice, &corev1.ListRunnersRequest{})
 	if err != nil {
-		t.Fatalf("ListDaemons: %v", err)
+		t.Fatalf("ListRunners: %v", err)
 	}
-	if len(listed.GetDaemons()) != 1 {
-		t.Fatalf("listed = %d, want 1", len(listed.GetDaemons()))
+	if len(listed.GetRunners()) != 1 {
+		t.Fatalf("listed = %d, want 1", len(listed.GetRunners()))
 	}
-	s24 := listed.GetDaemons()[0].GetStats_24H()
+	s24 := listed.GetRunners()[0].GetStats_24H()
 	if s24 == nil || s24.GetTotalRuns() != 2 || s24.GetPassedRuns() != 1 || s24.GetRunningRuns() != 1 {
 		t.Fatalf("stats_24h = %+v", s24)
 	}
 
-	// 2. GetDaemonStats returns detailed breakdown for owner.
-	stats, err := handlers.Agent.GetDaemonStats(alice, &corev1.GetDaemonStatsRequest{
-		DaemonId: daemon.GetId(),
+	// 2. GetRunnerStats returns detailed breakdown for owner.
+	stats, err := handlers.Runner.GetRunnerStats(alice, &corev1.GetRunnerStatsRequest{
+		RunnerId: runner.GetId(),
 		Window:   "7d",
 	})
 	if err != nil {
-		t.Fatalf("GetDaemonStats: %v", err)
+		t.Fatalf("GetRunnerStats: %v", err)
 	}
 	if stats.GetWindow() != "7d" || len(stats.GetBuckets()) != 7 {
 		t.Fatalf("window=%q buckets=%d", stats.GetWindow(), len(stats.GetBuckets()))
 	}
-	if stats.GetSummary().GetTotalRuns() != 2 || len(stats.GetChecks()) != 2 || len(stats.GetRecentRuns()) != 2 {
-		t.Fatalf("unexpected stats: summary=%+v checks=%d recent=%d", stats.GetSummary(), len(stats.GetChecks()), len(stats.GetRecentRuns()))
+	if stats.GetSummary().GetTotalRuns() != 2 || len(stats.GetWorkflows()) != 2 || len(stats.GetRecentRuns()) != 2 {
+		t.Fatalf("unexpected stats: summary=%+v workflows=%d recent=%d", stats.GetSummary(), len(stats.GetWorkflows()), len(stats.GetRecentRuns()))
 	}
-	if stats.GetRecentRuns()[0].GetId() != r2.GetId() {
-		t.Fatalf("expected active run %s first, got %s", r2.GetId(), stats.GetRecentRuns()[0].GetId())
+	if stats.GetRecentRuns()[0].GetId() != claimed2.ID {
+		t.Fatalf("expected active run %s first, got %s", claimed2.ID, stats.GetRecentRuns()[0].GetId())
 	}
 
 	// 3. Invalid window rejected with InvalidArgument.
-	if _, err := handlers.Agent.GetDaemonStats(alice, &corev1.GetDaemonStatsRequest{
-		DaemonId: daemon.GetId(),
+	if _, err := handlers.Runner.GetRunnerStats(alice, &corev1.GetRunnerStatsRequest{
+		RunnerId: runner.GetId(),
 		Window:   "999d",
 	}); grpcstatus.Code(err) != codes.InvalidArgument {
 		t.Fatalf("bad window err = %v, want InvalidArgument", err)
 	}
 
-	// 4. Non-manager (bob) gets NotFound (does not leak daemon existence or changeset IDs).
-	if _, err := handlers.Agent.GetDaemonStats(bob, &corev1.GetDaemonStatsRequest{
-		DaemonId: daemon.GetId(),
+	// 4. Non-manager (bob) gets NotFound (does not leak runner existence or changeset IDs).
+	if _, err := handlers.Runner.GetRunnerStats(bob, &corev1.GetRunnerStatsRequest{
+		RunnerId: runner.GetId(),
 		Window:   "24h",
 	}); grpcstatus.Code(err) != codes.NotFound {
 		t.Fatalf("stranger err = %v, want NotFound", err)

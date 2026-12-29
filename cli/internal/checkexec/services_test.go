@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 func TestRunContainerServiceIsReadyAndReachableByName(t *testing.T) {
@@ -15,9 +15,9 @@ func TestRunContainerServiceIsReadyAndReachableByName(t *testing.T) {
 	rt := DetectRuntime(context.Background())
 	before := gitsliceRunObjects(t, rt)
 
-	result, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{
+	result, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{
 		Image: image,
-		Services: []checks.ServiceSpec{{
+		Services: []workflowspec.ExecServiceSpec{{
 			Name:  "db",
 			Image: image,
 			Env:   map[string]string{"POSTGRES_HOST_AUTH_METHOD": "trust"},
@@ -49,9 +49,9 @@ func TestRunContainerServiceNetworkIsInternal(t *testing.T) {
 	if err != nil || !strings.Contains(string(out), "reachable") {
 		t.Skipf("no outside network to compare against: %s %v", out, err)
 	}
-	result, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{
+	result, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{
 		Image: "busybox",
-		Services: []checks.ServiceSpec{{
+		Services: []workflowspec.ExecServiceSpec{{
 			Name:  "db",
 			Image: image,
 			Env:   map[string]string{"POSTGRES_HOST_AUTH_METHOD": "trust"},
@@ -73,9 +73,9 @@ func TestRunContainerServiceThatNeverGetsReadyErrors(t *testing.T) {
 	rt := DetectRuntime(context.Background())
 	before := gitsliceRunObjects(t, rt)
 
-	result, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{
+	result, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{
 		Image: "busybox",
-		Services: []checks.ServiceSpec{{
+		Services: []workflowspec.ExecServiceSpec{{
 			Name:         "broken",
 			Image:        "busybox", // its shell exits at once
 			Ready:        "false",
@@ -95,8 +95,8 @@ func TestRunContainerServiceThatNeverGetsReadyErrors(t *testing.T) {
 }
 
 func TestRunHostCheckWithServicesErrors(t *testing.T) {
-	result, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{
-		Services: []checks.ServiceSpec{{Name: "db", Image: "postgres:16"}},
+	result, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{
+		Services: []workflowspec.ExecServiceSpec{{Name: "db", Image: "postgres:16"}},
 		Run:      "true",
 	})
 	if err != nil {

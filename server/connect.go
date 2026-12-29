@@ -68,91 +68,46 @@ func newPrincipalConnectHandler(resolve PrincipalResolver, handlers *service.Han
 		}
 		handlers.Repository.ServePublicImageHTTP(w, r)
 	})))
-	// Bash automation checkout archive (/automation-archive, /automation-archive/manifest, /automation-archive/blobs); authenticated by per-run bearer token.
-	archiveHandler := limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if handlers == nil || handlers.AutomationRun == nil {
-			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
+	// Workflow run HTTP endpoints (/v1/runs/archive*, /v1/runs/artifacts*, /v1/runs/cache*,
+	// /v1/runs/codeintel, /v1/runs/callback/*); authenticated by centrally minted capability token.
+	mux.Handle("/v1/runs/", limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlers == nil || handlers.WorkflowRun == nil {
+			http.Error(w, "workflows are not enabled on this server", http.StatusServiceUnavailable)
 			return
 		}
-		handlers.AutomationRun.ServeArchiveHTTP(w, r)
-	}))
-	mux.Handle("/automation-archive", archiveHandler)
-	mux.Handle("/automation-archive/", archiveHandler)
-	// Automation run artifacts (PUT/GET /automation-artifacts/{name}, GET /automation-artifacts).
-	artifactsHandler := limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if handlers.AutomationRun == nil {
-			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
-			return
-		}
-		handlers.AutomationRun.ServeArtifactsHTTP(w, r)
-	}))
-	mux.Handle("/automation-artifacts", artifactsHandler)
-	mux.Handle("/automation-artifacts/", artifactsHandler)
-	// Automation build caches (GET /automation-cache/plan, GET/PUT /automation-cache).
-	cacheHandler := limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if handlers.AutomationRun == nil {
-			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
-			return
-		}
-		handlers.AutomationRun.ServeCacheHTTP(w, r)
-	}))
-	mux.Handle("/automation-cache", cacheHandler)
-	mux.Handle("/automation-cache/", cacheHandler)
-	// Automation run SCIP code intelligence query & upload (GET/POST/PUT /automation-codeintel).
-	mux.Handle("/automation-codeintel", limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if handlers == nil || handlers.AutomationRun == nil {
-			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
-			return
-		}
-		handlers.AutomationRun.ServeCodeIntelHTTP(w, r)
+		handlers.WorkflowRun.ServeRunsHTTP(w, r)
 	})))
-	// Async HTTP automation callbacks (POST /automation-callback/<run_id>/<sig>).
-	mux.Handle("/automation-callback/", limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if handlers.AutomationRun == nil {
-			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
+	// Authenticated inbound workflow webhooks (POST /v1/webhooks/<account>/<workflow_id>).
+	mux.Handle("/v1/webhooks/", limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlers == nil || handlers.WorkflowRun == nil {
+			http.Error(w, "workflows are not enabled on this server", http.StatusServiceUnavailable)
 			return
 		}
-		handlers.AutomationRun.ServeCallbackHTTP(w, r)
+		handlers.WorkflowRun.ServeInboundWebhookHTTP(w, r)
 	})))
-	// Authenticated inbound webhooks (POST /inbound-webhooks/<account>/<automation_id>).
-	mux.Handle("/inbound-webhooks/", limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if handlers == nil || handlers.AutomationRun == nil {
-			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
+	// Scale-to-zero Doorbell SchedulerAlarm tick webhook (POST /internal/scheduler-tick).
+	mux.Handle("/internal/scheduler-tick", limiters.httpIPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlers == nil || handlers.WorkflowRun == nil {
+			http.Error(w, "workflows are not enabled on this server", http.StatusServiceUnavailable)
 			return
 		}
-		handlers.AutomationRun.ServeInboundWebhookHTTP(w, r)
+		handlers.WorkflowRun.ServeSchedulerTickHTTP(w, r)
 	})))
-	// Self-hosted bash runner job claim (POST /automation-runner/claim, standard bearer auth).
-	mount("/automation-runner/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if handlers.AutomationRun == nil {
-			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
-			return
-		}
-		handlers.AutomationRun.ServeRunnerHTTP(w, r)
-	}))
-	// Pre-flight .gitslice/automations.yaml validation against the live server schema.
-	mount("/automation-validate", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if handlers == nil || handlers.Automation == nil {
-			http.Error(w, "automations are not enabled on this server", http.StatusServiceUnavailable)
-			return
-		}
-		handlers.Automation.ServeValidateHTTP(w, r)
-	}))
-	// Unified .gitslice/{automations,checks,owners,merge}.yaml validation against the live server schema.
-	mount("/config/validate", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if handlers == nil || handlers.Automation == nil {
+	// Unified .gitslice/{config.yaml,workflows/*.yaml} validation against the live v2 compiler.
+	mount("/v1/config/validate", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handlers == nil || handlers.Workflow == nil {
 			http.Error(w, "config validation is not enabled on this server", http.StatusServiceUnavailable)
 			return
 		}
-		handlers.Automation.ServeConfigValidateHTTP(w, r)
+		handlers.Workflow.ServeConfigValidateHTTP(w, r)
 	}))
-	// User-facing downloadable CI artifacts (GET /v1/artifacts/{run_id}/{name}).
+	// User-facing downloadable workflow run artifacts (GET /v1/artifacts/{run_id}/{name}).
 	mount("/v1/artifacts/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if handlers == nil || handlers.Automation == nil {
+		if handlers == nil || handlers.Workflow == nil {
 			http.Error(w, "artifacts are not enabled on this server", http.StatusServiceUnavailable)
 			return
 		}
-		handlers.Automation.ServeUserArtifactHTTP(w, r)
+		handlers.Workflow.ServeUserArtifactHTTP(w, r)
 	}))
 	// Slice release asset download & upload (GET/PUT /v1/releases/{release_id}/assets/{name}).
 	mount("/v1/releases/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -178,6 +133,7 @@ func hostedMCPDeps(handlers *service.Handlers, webBaseURL string) mcpserver.Host
 	deps.Files = handlers.Repository
 	deps.Changesets = handlers.Changeset
 	deps.Checks = handlers.Check
+	deps.Workflows = handlers.Workflow
 	deps.Stacks = handlers.Stack
 	deps.CodeIntel = handlers.CodeIntel
 	deps.Blobs = handlers.Blob

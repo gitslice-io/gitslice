@@ -191,112 +191,98 @@ that bound slice as the authoring slice.
 `,
 	},
 	{
-		Name:    "automations",
-		Summary: "Run HTTP hooks, JS workers, bash containers, or checks on folder events, schedules, or manually",
-		Body: `Automations & Workflows
+		Name:    "workflows",
+		Summary: "Run checks, pipelines, workers, HTTP webhooks, and coding agents on folder events, schedules, or manually",
+		Body: `Workflows & Checks (v2)
 
-Automations, workflows, and CI checks live in:
-  - <folder>/.gitslice/config.yaml              (unified checks, automations, defaults, services)
-  - <folder>/.gitslice/workflows/<name>.yaml    (standalone self-contained workflow; filename stem = ID,
-                                                 optional display_name, no implicit .gitslice/Dockerfile inheritance)
-  - <folder>/.gitslice/automations/*.yaml       (legacy split automation files)
+Workflows and CI checks live in:
+  - <folder>/.gitslice/config.yaml              (version: 2 defaults, sidecar services, and shorthand checks:)
+  - <folder>/.gitslice/workflows/<name>.yaml    (version: 2 standalone workflow; filename stem = ID)
 
-They run on folder events (push, tag.created, changeset.*, check_run.completed),
-cron schedules (on: [schedule]), inbound webhooks, or manually (on: [manual])
-with typed inputs and folder-scoped secrets. Their action is:
-  - http:   signed HTTP POST of the event payload
+They run on folder events (changeset, push, tag.created, workflow.completed,
+check.completed), cron schedules (on.schedule), inbound webhooks (on.webhook),
+or manually (on.manual) with typed inputs and folder-scoped secrets. Executors:
+  - bash:   shell command or script in a hosted runtime, pool container, or self-hosted runner
   - worker: JavaScript ES module under .gitslice/ on Cloudflare Dynamic Workers
-  - bash:   shell command or script in a hosted Cloudflare Container or on self-hosted
-            runners (with image/build, services, cache, and required: true for CI)
-  - uses:   calls a standalone reusable template (<folder>/<name>.yaml) with typed inputs & secret bindings
-  - steps:  runs a sequential multi-step pipeline with step outputs & conditions
-  - agent:  local BYOA coding agent executed on an opted-in self-hosted runner
+  - http:   signed HTTP POST of the event payload
+  - uses:   calls a standalone reusable template (kind: template) with typed inputs & secret bindings
+  - steps:  sequential multi-step pipeline with step outputs & conditions
+  - agent:  BYOA coding agent executed on an opted-in self-hosted runner
 
 Standalone workflow example (<folder>/.gitslice/workflows/deploy-staging.yaml):
 
-  version: 1
-  display_name: Deploy Staging
+  version: 2
+  name: Deploy Staging
   description: Deploy billing service to staging
-  on: [manual]
-  manual:
-    roles: [admin, writer]                   # or [admin]
-    require_human: true                      # block agent accounts
-    confirm: "Deploy billing to staging?"
+  on:
+    manual:
+      roles: [admin, writer]
+      require_human: true
+      confirm: "Deploy billing to staging?"
   inputs:
     version: { type: string, required: true }
     region:  { type: choice, options: [us-central1, europe-west1], default: us-central1 }
   secrets: [CLOUDFLARE_API_TOKEN]
-  network: [api.cloudflare.com]              # http-gate: sealed secrets unwrapped at egress
-  action:
-    bash:
-      runtime: cloud                         # base | node | python | go | cloud
-      size: basic                            # lite | basic | standard-1 | standard-2
-      checkout: folder                       # none | folder | account
-      run: |
-        curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-          https://api.cloudflare.com/client/v4/user/tokens/verify
+  egress: http-gate
+  network: [api.cloudflare.com]
+  runs_on: hosted
+  bash:
+    runtime: cloud                           # base | node | python | go | cloud
+    size: basic                              # lite | basic | standard-1 | standard-2
+    checkout: folder                         # none | folder | account
+    run: |
+      curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+        https://api.cloudflare.com/client/v4/user/tokens/verify
 
-Unified config example (<folder>/.gitslice/config.yaml):
+Folder checks example (<folder>/.gitslice/config.yaml):
 
-  version: 1
-  automations:
-    notify:
-      on: [push]
-      refs: [main]
-      secrets: [HOOK_TOKEN]
-      action:
-        http:
-          url: https://hooks.example.com/x?t=${{ secrets.HOOK_TOKEN }}
-          sign: HOOK_TOKEN                   # X-Gitslice-Signature-256
+  version: 2
+  checks:
+    unit:
+      runs_on: pool
+      container:
+        image: golang:1.24
+      run: go test ./...
 
-Commands (gs workflow / gs workflows are aliases for gs auto):
-  gs auto ls [folder]                        # folder definitions (or account catalog outside a workspace)
-  gs auto ls --all [--account <acct>]        # full account workflow catalog
-  gs auto ls --on <trigger> [--scheduled|--manual|--checks] [--slice <acct/slice>] [--search <text>]
-  gs auto inspect <uses-ref>                 # inspect a reusable automation template
-  gs auto runs [--changeset <id>] [--automation <id>] [--folder <path>] [--status <status>] [--event <kind>]
-  gs auto show <run-id>                      # show an automation or check run (and child steps)
-  gs auto logs <run-id> [--follow] [--tail n] [--grep pat]
-  gs auto watch [changeset|run-id]           # watch CI checks, post-merge deploys, or a specific run via server push
-  gs auto run <id> [-i k=v]... [--yes] [-f]  # invoke a manual workflow (suggests close IDs if not found)
-  gs auto rerun [--changeset <id>] <check|run-id> | --failed [--reland [--wait]]  # rerun & optionally reland
-  gs auto allow [changeset]                  # allow folder secrets on a draft patchset
-  gs auto grant-slice <id> --slice <acct/sl> # approve a cross-folder slice binding (account admin)
-  gs auto revoke-slice <id> [--slice <sl>]   # revoke a cross-folder slice binding grant (account admin)
-  gs auto slice-grants [--account <acct>]    # list cross-folder slice binding grants
-  gs auto cancel <run-id>
-  gs auto validate [path...]                 # validate .gitslice/config.yaml, .gitslice/workflows/*.yaml, and .gitslice/automations/*.yaml
+Commands (gs wf / gs workflows are aliases for gs workflow):
+  gs workflow ls [folder]                        # folder workflows (or account catalog outside a workspace)
+  gs workflow ls --all [--account <acct>]        # full account workflow catalog
+  gs workflow ls --on <trigger> [--scheduled|--manual|--checks] [--slice <acct/slice>] [--search <text>]
+  gs workflow show <wrun_...|workflow-id>        # show a workflow run (and steps) or workflow definition
+  gs workflow inspect <workflow-id|uses-ref>     # inspect a workflow definition or standalone template
+  gs workflow runs [--changeset <id>] [--workflow <id>] [--folder <path>] [--phase <phase>] [--conclusion <c>]
+  gs workflow logs <wrun_...> [--follow] [--tail n] [--failures] [--grep pat]
+  gs workflow watch [changeset|wrun_...]         # watch check verdicts, workflow runs, or inbox via push
+  gs workflow run <id> [-i k=v]... [--yes] [-f]  # trigger a manual workflow
+  gs workflow rerun [--changeset <id>] <wrun_...|workflow> | --failed [--reland [--wait]]
+  gs workflow cancel <wrun_...> | --changeset <id>
+  gs workflow grant-slice <id> [account/slice]   # approve cross-folder slice binding (account admin)
+  gs workflow revoke-slice <id> [account/slice]  # revoke cross-folder slice binding (account admin)
+  gs workflow slice-grants [workflow-id]         # list cross-folder slice binding grants
+  gs workflow validate [path...]                 # validate v2 .gitslice/config.yaml and .gitslice/workflows/*.yaml
 
-Reusable templates & pipelines
-  Any folder outside .gitslice/ can publish reusable templates as standalone YAML
-  files (<folder>/<name>.yaml, with relative script/worker files alongside them).
-  Callers invoke them via
-  action: { uses: /<account>[/<dir>...]/<name>[@<tag>|@sha256:...], with: {...} }
-  or chain steps via action: { steps: [...] }. Same-account unpinned refs follow
-  the caller's tree; cross-account refs must pin a public slice tag or commit SHA.
-  Secrets always come from the caller's folder and can be remapped via
-  secrets: { TEMPLATE_SLOT: CALLER_SECRET }. Steps emit outputs with
-  gs.setOutput(key, value) (worker) or gs-auto set-output <key> <value> (bash)
-  and pass them downstream via ${{ steps.<id>.outputs.<key> }}.
+Changeset checks & approvals:
+  gs cs checks [changeset]                       # list CheckVerdicts and active evidence
+  gs cs check <check-key> --status <status>      # report external check or --override as account admin
+  gs cs allow-secrets [changeset]                # authorize folder secrets on a draft patchset
+  gs cs approve-ci [changeset]                   # authorize secretless CI for an external contributor
+  gs ci                                          # run local container checks and cache attestations
 
 Definitions and scripts always come from the head of the target ref (never an
 unsubmitted draft), and any change under .gitslice/ requires account owner or
-admin approval. For bash actions, secrets are sealed behind Gate in http-gate
-mode (when network: is set); raw TCP tools (psql, ssh, aws, gcloud) opt into
-egress: direct and reveal: [SECRET] and read secrets via $NAME or
-$GITSLICE_SECRETS_DIR/<NAME> (/run/secrets). See https://gitslice.io/doc/automations.
+admin approval. See https://gitslice.io/doc/workflows.
 `,
 	},
 	{
 		Name:    "secrets",
-		Summary: "Pass secret values to automations and CI checks of some folders",
+		Summary: "Pass secret values to workflows and CI checks of some folders",
 		Body: `Secrets
 
-A secret is a value Gitslice keeps encrypted and passes to automations as an
+A secret is a value Gitslice keeps encrypted and passes to workflows as an
 environment variable named after it. It belongs to an account and applies to
-folders of the account and everything below them. An automation gets the secrets
-it declares that apply at the folder of the .gitslice/config.yaml that defines it,
-whichever slice's change runs it. The account's owners and admins manage secrets
+folders of the account and everything below them. A workflow gets the secrets
+it declares that apply at the folder of the .gitslice/config.yaml or
+.gitslice/workflows/*.yaml that defines it, whichever slice's change runs it. The account's owners and admins manage secrets
 with gs secret or on the account's Secrets page in the web app. No page shows a
 value; only owners and admins can read one back with gs secret env (see Local env files).
 

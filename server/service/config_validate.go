@@ -1,59 +1,103 @@
 package service
 
 import (
-	"errors"
-	"io"
+	"encoding/json"
 	"net/http"
+	"path"
+	"strings"
 
-	"gitslice.io/gitslice/contracts/configvalidate"
-	configv1 "gitslice.io/gitslice/proto/config/v1"
-	"google.golang.org/protobuf/encoding/protojson"
+	"gitslice.io/gitslice/contracts/workflowspec"
+	"gitslice.io/gitslice/server/authctx"
 )
 
-const maxConfigValidateBytes = 4 << 20
+const maxConfigValidateRequestBytes = 2 << 20
 
-// ServeConfigValidateHTTP validates one or more .gitslice/config.yaml,
-// .gitslice/automations/*.yaml, or legacy .gitslice/*.yaml files against this
-// server's canonical config schemas and cross-file rules.
-func (s *AutomationService) ServeConfigValidateHTTP(w http.ResponseWriter, r *http.Request) {
+type configValidateRequest struct {
+	Account string `json:"account"`
+	Folder  string `json:"folder"`
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+type configValidateIssue struct {
+	File    string `json:"file"`
+	Name    string `json:"name,omitempty"`
+	Code    string `json:"code,omitempty"`
+	Message string `json:"message"`
+}
+
+// ServeConfigValidateHTTP handles POST /v1/config/validate, validating v2
+// .gitslice/config.yaml, .gitslice/workflows/*.yaml, and kind: template files
+// against the authoritative contracts/workflowspec compiler.
+func (s *WorkflowService) ServeConfigValidateHTTP(w http.ResponseWriter, r *http.Request) {
+	if _, ok := authctx.SubjectID(r.Context()); !ok {
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
 	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if _, err := requireSubject(r.Context()); err != nil {
-		writeArchiveError(w, err)
+	var req configValidateRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxConfigValidateRequestBytes)).Decode(&req); err != nil {
+		http.Error(w, "invalid JSON request body", http.StatusBadRequest)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxConfigValidateBytes))
-	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			http.Error(w, "request body exceeds maximum config validation payload size", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "failed to read request body", http.StatusBadRequest)
-		return
+	filePath := strings.TrimSpace(req.Path)
+	folder := strings.TrimSpace(req.Folder)
+	account := strings.TrimSpace(req.Account)
+	if folder == "" && account != "" {
+		folder = "/" + strings.Trim(account, "/")
 	}
-	var req configv1.ValidateConfigRequest
-	if err := protojson.Unmarshal(body, &req); err != nil {
-		http.Error(w, "invalid validate config request: "+err.Error(), http.StatusBadRequest)
-		return
+	if account == "" && strings.HasPrefix(folder, "/") {
+		account = strings.Split(strings.Trim(folder, "/"), "/")[0]
 	}
-	if len(req.GetFiles()) == 0 {
-		http.Error(w, "files must not be empty", http.StatusBadRequest)
-		return
+	if account == "" {
+		account = "acme"
+	}
+	if folder == "" {
+		folder = "/" + account
 	}
 
-	resp := configvalidate.ValidateRequest(&req, false)
-	encoded, err := (protojson.MarshalOptions{
-		UseProtoNames:   true,
-		EmitUnpopulated: false,
-	}).Marshal(resp)
-	if err != nil {
-		http.Error(w, "failed to encode validation response", http.StatusInternalServerError)
-		return
+	var issues []configValidateIssue
+	data := []byte(req.Content)
+	base := path.Base(filePath)
+	switch {
+	case strings.Contains(filePath, "/.gitslice/automations/"):
+		issues = append(issues, configValidateIssue{
+			File:    filePath,
+			Code:    "legacy_automations_dir",
+			Message: ".gitslice/automations/ is retired in v2; move workflow definitions to .gitslice/workflows/*.yaml",
+		})
+	case strings.HasSuffix(filePath, "/.gitslice/config.yaml") || base == "config.yaml":
+		_, _, _, probs, err := workflowspec.CompileConfig(account, folder, firstNonEmptyString(filePath, folder+"/.gitslice/config.yaml"), data)
+		if err != nil {
+			issues = append(issues, configValidateIssue{File: filePath, Code: "config_invalid", Message: err.Error()})
+		}
+		for _, p := range probs {
+			issues = append(issues, configValidateIssue{File: p.File, Name: p.Name, Code: p.Code, Message: p.Message})
+		}
+	case strings.Contains(filePath, "/.gitslice/workflows/") || strings.HasSuffix(filePath, ".yaml") || strings.HasSuffix(filePath, ".yml"):
+		if strings.Contains(req.Content, "kind: template") {
+			if _, err := workflowspec.ParseTemplate(data); err != nil {
+				issues = append(issues, configValidateIssue{File: filePath, Code: "template_invalid", Message: err.Error()})
+			}
+		} else {
+			localName := strings.TrimSuffix(strings.TrimSuffix(base, ".yaml"), ".yml")
+			if localName == "" || localName == "." || localName == "/" {
+				localName = "workflow"
+			}
+			if _, err := workflowspec.CompileWorkflowFile(account, folder, firstNonEmptyString(filePath, folder+"/.gitslice/workflows/"+localName+".yaml"), localName, data, nil, nil); err != nil {
+				issues = append(issues, configValidateIssue{File: filePath, Name: localName, Code: "workflow_invalid", Message: err.Error()})
+			}
+		}
+	default:
+		issues = append(issues, configValidateIssue{File: filePath, Code: "unsupported_file", Message: "unsupported config file path"})
 	}
+
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(encoded)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"valid":  len(issues) == 0,
+		"issues": issues,
+	})
 }

@@ -55,11 +55,10 @@ type LandQueueEntryOutput struct {
 	UpdatedAt        string                   `json:"updated_at,omitempty"`
 	CompletedAt      string                   `json:"completed_at,omitempty"`
 	WebURL           string                   `json:"web_url,omitempty"`
-	PushedBeforeLand bool                     `json:"pushed,omitempty"`
-	RerunChecks      []RerunCheckSummary      `json:"rerun_checks,omitempty"`
-	RerunAutomations []RerunAutomationSummary `json:"rerun_automations,omitempty"`
-	SkippedReruns    []SkippedRerunSummary    `json:"skipped_reruns,omitempty"`
-	SecretsAllowed   bool                     `json:"secrets_allowed,omitempty"`
+	PushedBeforeLand bool                  `json:"pushed,omitempty"`
+	RerunRuns        []RerunRunSummary     `json:"rerun_runs,omitempty"`
+	SkippedReruns    []SkippedRerunSummary `json:"skipped_reruns,omitempty"`
+	SecretsAllowed   bool                  `json:"secrets_allowed,omitempty"`
 }
 
 // LandQueueListOutput is the structured JSON output for `gs land --list`.
@@ -157,7 +156,7 @@ func RunLand(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 }
 
 // RunLandEntry executes the enqueue/watch path of `gs land` and returns the
-// structured LandQueueEntryOutput. Callers such as `gs auto rerun --reland`
+// structured LandQueueEntryOutput. Callers such as `gs workflow rerun --reland`
 // can set LandOptions.SuppressOutput in JSON mode to combine the land result
 // into a single JSON response.
 func RunLandEntry(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, requestedID string, landOpts LandOptions) (LandQueueEntryOutput, error) {
@@ -268,8 +267,7 @@ func RunLandEntry(app clibase.App, deps Deps, ctx context.Context, opts clibase.
 				WaitForChecks:    landOpts.WaitForChecks,
 				WebURL:           clibase.WebResourceURL("/cs/" + handle),
 				PushedBeforeLand: pushed,
-				RerunChecks:      retryRes.Checks,
-				RerunAutomations: retryRes.Automations,
+				RerunRuns:        retryRes.Runs,
 				SkippedReruns:    retryRes.Skipped,
 				SecretsAllowed:   secretsAllowed,
 			}
@@ -290,8 +288,7 @@ func RunLandEntry(app clibase.App, deps Deps, ctx context.Context, opts clibase.
 	}
 
 	out := landQueueEntryOutputFromProto(entry, pushed)
-	out.RerunChecks = retryRes.Checks
-	out.RerunAutomations = retryRes.Automations
+	out.RerunRuns = retryRes.Runs
 	out.SkippedReruns = retryRes.Skipped
 	out.SecretsAllowed = secretsAllowed
 
@@ -300,8 +297,8 @@ func RunLandEntry(app clibase.App, deps Deps, ctx context.Context, opts clibase.
 			return out, err
 		}
 		if isLandedState(entry.GetState()) && !opts.Quiet && !opts.JSONOutput() {
-			postAutomations := FetchPostSubmitAutomations(deps, ctx, conn, cfg, cs.Id)
-			WritePostSubmitAutomationsHint(app, out.Changeset, postAutomations)
+			postWorkflows := FetchPostSubmitWorkflows(deps, ctx, conn, cfg, cs.Id)
+			WritePostSubmitWorkflowsHint(app, out.Changeset, postWorkflows)
 		}
 	}
 	if landOpts.Wait {
@@ -437,7 +434,7 @@ func terminalLandFailureError(entry *corev1.LandQueueEntry) error {
 	handle := clibase.FirstNonEmpty(entry.GetChangesetHandle(), model.ShortChangesetID(entry.GetChangesetId()), entry.GetChangesetId())
 	hint := "Fix the issue, push a new revision with gs push, and run gs land again."
 	if isCheckFailureLandReason(reason) {
-		hint = fmt.Sprintf("Run gs auto rerun --changeset %s --failed --reland --wait (or gs land %s --retry-failed --wait) to retry failed checks and land once green, or push a fix with gs push.", handle, handle)
+		hint = fmt.Sprintf("Run gs workflow rerun --changeset %s --failed --reland --wait (or gs land %s --retry-failed --wait) to retry failed workflows and land once green, or push a fix with gs push.", handle, handle)
 	}
 	return clibase.UserError(
 		"land_"+state,

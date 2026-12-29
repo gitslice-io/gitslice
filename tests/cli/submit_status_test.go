@@ -8,15 +8,15 @@ import (
 )
 
 // TestSubmitStatusFollowsChecks: a submit blocked by a required check records
-// why; the reason goes once the check reports (it described the last submit
-// attempt), and gs submit waits for a check that reports while it waits.
+// why; overriding the check clears the block, and gs submit waits for a check
+// that passes/overrides while it waits.
 func TestSubmitStatusFollowsChecks(t *testing.T) {
 	t.Parallel()
 	ts := startTestServer(t)
 	home, workspace := t.TempDir(), t.TempDir()
 	loginTestCLI(t, ts, home, workspace)
 	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
-	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml", "version: 1\nautomations:\n  check:\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        run: \"true\"\n")
+	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml", "version: 2\nchecks:\n  check:\n    required: true\n    runs_on: pool\n    container:\n      image: alpine\n    run: \"true\"\n")
 	runCLI(t, home, workspace, "create", "--all", "--message", "add required check", "--submit")
 	runCLI(t, home, workspace, "sync")
 
@@ -37,25 +37,15 @@ func TestSubmitStatusFollowsChecks(t *testing.T) {
 	writeWorkspaceFile(t, workspace, "acme/payment/gated.go", "package payment\nconst Gated = 1\n")
 	runCLIFails(t, home, workspace, "create", "--all", "--message", "gated", "--submit", "--watch-timeout", "1s")
 	first := status(workspace)
-	if !strings.Contains(first.Reason, `required check "payment/check" has no result`) {
+	if !strings.Contains(first.Reason, `required check "payment/check"`) {
 		t.Fatalf("blocked reason = %q", first.Reason)
 	}
-	// A result for the patchset makes that reason stale.
-	runCLI(t, home, workspace, "cs", "check", first.ChangesetID, "payment/check", "--status", "fail")
-	if got := status(workspace).Reason; got != "" {
-		t.Fatalf("after the check reported, the reason is still %q", got)
+	// Non-override external report against workflow-owned check is rejected (C2).
+	if _, stderr := runCLIFails(t, home, workspace, "cs", "check", first.ChangesetID, "payment/check", "--status", "pass"); !strings.Contains(strings.ToLower(stderr), "owned") && !strings.Contains(strings.ToLower(stderr), "permission") {
+		t.Fatalf("expected non-override report on workflow-owned check to fail, stderr = %q", stderr)
 	}
-	// The next submit records the new reason; the check passing clears it.
-	if _, err := runCLIResult(home, workspace, "submit", first.ChangesetID, "--watch-timeout", "2s"); err == nil || !strings.Contains(err.Error(), "is failing") {
-		t.Fatalf("submit with a failing check: %v", err)
-	}
-	if got := status(workspace).Reason; !strings.Contains(got, "is failing") {
-		t.Fatalf("blocked reason = %q, want the failing check", got)
-	}
-	runCLI(t, home, workspace, "cs", "check", first.ChangesetID, "payment/check", "--status", "pass")
-	if got := status(workspace).Reason; got != "" {
-		t.Fatalf("after the check passed, the reason is still %q", got)
-	}
+	// Admin override satisfies the required check and allows submit.
+	runCLI(t, home, workspace, "cs", "check", first.ChangesetID, "payment/check", "--override", "--reason", "verified")
 	runCLI(t, home, workspace, "submit", first.ChangesetID)
 	if got := status(workspace).Status; got != "submitted" {
 		t.Fatalf("status = %q, want submitted", got)
@@ -70,7 +60,7 @@ func TestSubmitStatusFollowsChecks(t *testing.T) {
 	reported := make(chan error, 1)
 	go func() {
 		time.Sleep(1500 * time.Millisecond)
-		_, err := runCLIResult(home, second, "cs", "check", pending.ChangesetID, "payment/check", "--status", "pass")
+		_, err := runCLIResult(home, second, "cs", "check", pending.ChangesetID, "payment/check", "--override", "--reason", "verified")
 		reported <- err
 	}()
 	stdout, stderr := runCLIStreams(t, home, second, "submit", pending.ChangesetID, "--watch-timeout", "60s")

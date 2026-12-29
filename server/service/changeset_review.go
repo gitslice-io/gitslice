@@ -314,7 +314,7 @@ func (s *ChangesetService) resolveReviewThreadUsers(ctx context.Context, threads
 			}
 		}
 	}
-	return enrichActorAttributions(ctx, s.Auth, s.Agents, attrs...)
+	return enrichActorAttributions(ctx, s.Auth, s.Runners, attrs...)
 }
 
 func (s *ChangesetService) resolveReviewCommentUsers(ctx context.Context, comments ...*corev1.ReviewComment) error {
@@ -348,7 +348,7 @@ func (s *ChangesetService) resolveReviewCommentUsers(ctx context.Context, commen
 			}
 		}
 	}
-	return enrichActorAttributions(ctx, s.Auth, s.Agents, attrs...)
+	return enrichActorAttributions(ctx, s.Auth, s.Runners, attrs...)
 }
 
 func (s *ChangesetService) resolveChangesetReviewUsers(ctx context.Context, reviews ...*corev1.ChangesetReview) error {
@@ -382,5 +382,5 @@ func (s *ChangesetService) resolveChangesetReviewUsers(ctx context.Context, revi
 			}
 		}
 	}
-	return enrichActorAttributions(ctx, s.Auth, s.Agents, attrs...)
+	return enrichActorAttributions(ctx, s.Auth, s.Runners, attrs...)
 }

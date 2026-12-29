@@ -29,7 +29,7 @@ type fakeSymmetryServer struct {
 	events        []string
 	allowCalls    []*corev1.AllowPatchsetSecretsRequest
 	allowErr      error
-	allowReruns   []*corev1.CheckRun
+	allowRunIDs   []string
 	diffCalls     []*corev1.DiffChangesetRequest
 	diffResp      *corev1.DiffChangesetResponse
 	getCalls      []string
@@ -116,24 +116,24 @@ func (s *fakeSymmetryServer) SubmitStack(_ context.Context, req *corev1.SubmitSt
 	}, nil
 }
 
-func (s *fakeSymmetryServer) ListCheckRuns(_ context.Context, _ *corev1.ListCheckRunsRequest) (*corev1.ListCheckRunsResponse, error) {
-	return &corev1.ListCheckRunsResponse{}, nil
+func (s *fakeSymmetryServer) ListChecks(_ context.Context, _ *corev1.ListChecksRequest) (*corev1.ListChecksResponse, error) {
+	return &corev1.ListChecksResponse{EvaluationStatus: "ok"}, nil
 }
 
 func (s *fakeSymmetryServer) AllowPatchsetSecrets(_ context.Context, req *corev1.AllowPatchsetSecretsRequest) (*corev1.AllowPatchsetSecretsResponse, error) {
 	s.symMu.Lock()
 	s.allowCalls = append(s.allowCalls, req)
 	err := s.allowErr
-	reruns := s.allowReruns
+	runIDs := append([]string(nil), s.allowRunIDs...)
 	s.symMu.Unlock()
 	s.recordEvent("AllowPatchsetSecrets:" + req.GetChangesetId() + ":" + req.GetPatchsetId())
 	if err != nil {
 		return nil, err
 	}
 	return &corev1.AllowPatchsetSecretsResponse{
-		ChangesetId: req.GetChangesetId(),
-		PatchsetId:  req.GetPatchsetId(),
-		RerunChecks: reruns,
+		ChangesetId:       req.GetChangesetId(),
+		PatchsetId:        req.GetPatchsetId(),
+		RetriggeredRunIds: runIDs,
 	}, nil
 }
 
@@ -162,7 +162,7 @@ func startFakeSymmetryGRPC(t *testing.T, srv *fakeSymmetryServer) string {
 	corev1.RegisterChangesetServiceServer(gs, srv)
 	corev1.RegisterChangesetStackServiceServer(gs, srv)
 	corev1.RegisterBlobServiceServer(gs, srv)
-	corev1.RegisterAutomationServiceServer(gs, srv)
+	corev1.RegisterWorkflowServiceServer(gs, srv)
 	corev1.RegisterCheckServiceServer(gs, srv)
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(func() {

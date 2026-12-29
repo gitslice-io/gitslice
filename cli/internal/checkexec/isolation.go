@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 const (
@@ -86,7 +86,7 @@ func isSensitiveHostCredentialKey(key string) bool {
 }
 
 func hostEnv(overrides map[string]string) ([]string, error) {
-	if err := checks.ValidateEnvMap(overrides); err != nil {
+	if err := workflowspec.ValidateEnvMap(overrides); err != nil {
 		return nil, err
 	}
 	for key := range overrides {
@@ -112,7 +112,7 @@ func hostEnv(overrides map[string]string) ([]string, error) {
 // writeContainerEnvFile writes validated container environment variables to a
 // 0600 temporary file suitable for docker/podman --env-file.
 func writeContainerEnvFile(env map[string]string, defaultHome string) (string, func(), error) {
-	if err := checks.ValidateEnvMap(env); err != nil {
+	if err := workflowspec.ValidateEnvMap(env); err != nil {
 		return "", nil, err
 	}
 	if strings.ContainsAny(defaultHome, "\r\n\x00") {
@@ -166,7 +166,7 @@ func writeContainerEnvFile(env map[string]string, defaultHome string) (string, f
 
 func runnerMaxMemoryBytes() int64 {
 	if raw := strings.TrimSpace(os.Getenv("GITSLICE_CHECK_MAX_MEMORY")); raw != "" {
-		if parsed, err := checks.ParseMemoryBytes(raw); err == nil {
+		if parsed, err := workflowspec.ParseMemoryBytes(raw); err == nil {
 			return parsed
 		}
 	}
@@ -175,7 +175,7 @@ func runnerMaxMemoryBytes() int64 {
 
 func runnerMaxCPUs() float64 {
 	if raw := strings.TrimSpace(os.Getenv("GITSLICE_CHECK_MAX_CPUS")); raw != "" {
-		if parsed, err := checks.ParseCPUs(raw); err == nil {
+		if parsed, err := workflowspec.ParseCPUs(raw); err == nil {
 			return parsed
 		}
 	}
@@ -187,14 +187,14 @@ func cappedMemoryLimit(value, fallback string) (string, error) {
 	if chosen == "" {
 		chosen = fallback
 	}
-	bytes, err := checks.ParseMemoryBytes(chosen)
+	bytes, err := workflowspec.ParseMemoryBytes(chosen)
 	if err != nil {
 		return "", err
 	}
 	if maxBytes := runnerMaxMemoryBytes(); bytes > maxBytes {
 		bytes = maxBytes
 	}
-	return checks.FormatMemoryBytes(bytes), nil
+	return workflowspec.FormatMemoryBytes(bytes), nil
 }
 
 const defaultCgroupControllersPath = "/sys/fs/cgroup/cgroup.controllers"
@@ -323,14 +323,14 @@ func cappedCPULimit(value, fallback string) (string, error) {
 	if chosen == "" {
 		chosen = fallback
 	}
-	cpus, err := checks.ParseCPUs(chosen)
+	cpus, err := workflowspec.ParseCPUs(chosen)
 	if err != nil {
 		return "", err
 	}
 	if maxCPUs := runnerMaxCPUs(); cpus > maxCPUs {
 		cpus = maxCPUs
 	}
-	return checks.FormatCPUs(cpus), nil
+	return workflowspec.FormatCPUs(cpus), nil
 }
 
 // containerBuildNetworkArgs is the network for building a check's image
@@ -371,7 +371,7 @@ func containerBuildTLSArgs(runtime string) []string {
 // python, cargo, go) trust a host TLS egress proxy without weakening TLS
 // verification. No-op when the container has no network or SSL_CERT_FILE is
 // unset/missing.
-func containerRunTLSArgs(spec checks.CheckSpec, hasNetwork bool) []string {
+func containerRunTLSArgs(spec workflowspec.ExecSpec, hasNetwork bool) []string {
 	if !hasNetwork {
 		return nil
 	}

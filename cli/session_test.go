@@ -43,7 +43,7 @@ func TestSessionCachesServiceClients(t *testing.T) {
 		t.Fatal("expected cached BlobServiceClient instance")
 	}
 	if s.Runner() == nil || s.Runner() != s.Runner() {
-		t.Fatal("expected cached AgentServiceClient instance")
+		t.Fatal("expected cached RunnerServiceClient instance")
 	}
 	if s.Check() == nil || s.Check() != s.Check() {
 		t.Fatal("expected cached CheckServiceClient instance")
@@ -51,8 +51,8 @@ func TestSessionCachesServiceClients(t *testing.T) {
 	if s.Secret() == nil || s.Secret() != s.Secret() {
 		t.Fatal("expected cached SecretServiceClient instance")
 	}
-	if s.Automation() == nil || s.Automation() != s.Automation() {
-		t.Fatal("expected cached AutomationServiceClient instance")
+	if s.Workflow() == nil || s.Workflow() != s.Workflow() {
+		t.Fatal("expected cached WorkflowServiceClient instance")
 	}
 	if s.Issue() == nil || s.Issue() != s.Issue() {
 		t.Fatal("expected cached IssueServiceClient instance")

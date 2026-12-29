@@ -55,8 +55,8 @@ func writeCIWorkspaceForTest(t *testing.T, workspace, checkRun string) {
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	autoYAML := "version: 1\nautomations:\n  check:\n    on: [changeset.created, changeset.updated]\n    action:\n      bash:\n        run: " + strconv.Quote(checkRun) + "\n"
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(autoYAML), 0o644); err != nil {
+	cfgYAML := "version: 2\nchecks:\n  check:\n    runs_on:\n      self_hosted: [local-dev]\n      host_exec: true\n    run: " + strconv.Quote(checkRun) + "\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(workspace, "acme", "payment", "app.txt"), []byte("changed\n"), 0o644); err != nil {
@@ -80,17 +80,16 @@ func TestRunCIUnifiedAutomationsYAML(t *testing.T) {
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	autoYAML := `version: 1
-automations:
+	cfgYAML := `version: 2
+checks:
   unit:
-    on: [changeset.created, changeset.updated]
     required: true
-    action:
-      bash:
-        runs_on: ["prod-vm"]
-        run: "test -f app.txt"
+    runs_on:
+      self_hosted: [prod-vm]
+      host_exec: true
+    run: "test -f app.txt"
 `
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(autoYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(workspace, "acme", "payment", "app.txt"), []byte("changed\n"), 0o644); err != nil {

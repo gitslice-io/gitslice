@@ -7,7 +7,6 @@ import (
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/cmd/auth"
-	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/cli/internal/cmd/browse"
 	"gitslice.io/gitslice/cli/internal/cmd/cache"
 	"gitslice.io/gitslice/cli/internal/cmd/changeset"
@@ -25,6 +24,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/skill"
 	"gitslice.io/gitslice/cli/internal/cmd/slice"
 	"gitslice.io/gitslice/cli/internal/cmd/upgrade"
+	"gitslice.io/gitslice/cli/internal/cmd/workflow"
 	workspacecmd "gitslice.io/gitslice/cli/internal/cmd/workspace"
 	"gitslice.io/gitslice/cli/internal/remoteshell"
 	"gitslice.io/gitslice/cli/internal/runnerd"
@@ -104,32 +104,32 @@ func (r Runner) doctorDeps() doctor.Deps {
 	}
 }
 
-func (r Runner) autoDeps() auto.Deps {
-	return auto.Deps{
+func (r Runner) workflowDeps() workflow.Deps {
+	return workflow.Deps{
 		AuthContext: authContext,
-		EvaluateConfigValidation: func(ctx context.Context, opts clibase.Options, params auto.ConfigValidateParams) (auto.ConfigValidateResult, error) {
+		EvaluateConfigValidation: func(ctx context.Context, opts clibase.Options, params workflow.ConfigValidateParams) (workflow.ConfigValidateResult, error) {
 			cfgOut, err := doctor.EvaluateConfigValidation(r.asApp(), r.doctorDeps(), ctx, opts, doctor.ConfigValidateParams{
-				Targets:              params.Targets,
-				Severity:             params.Severity,
-				Target:               params.Target,
-				StrictServer:         params.StrictServer,
-				Kind:                 params.Kind,
-				LegacyAutomationMode: params.LegacyAutomationMode,
+				Targets:      params.Targets,
+				Severity:     params.Severity,
+				Target:       params.Target,
+				StrictServer: params.StrictServer,
+				Kind:         params.Kind,
+				WorkflowMode: params.WorkflowMode,
 			})
 			if err != nil {
-				return auto.ConfigValidateResult{}, err
+				return workflow.ConfigValidateResult{}, err
 			}
-			files := make([]auto.ConfigValidateFile, 0, len(cfgOut.Files))
+			files := make([]workflow.ConfigValidateFile, 0, len(cfgOut.Files))
 			for _, f := range cfgOut.Files {
-				issues := make([]auto.ConfigValidateIssue, 0, len(f.Issues))
+				issues := make([]workflow.ConfigValidateIssue, 0, len(f.Issues))
 				for _, iss := range f.Issues {
-					issues = append(issues, auto.ConfigValidateIssue{
+					issues = append(issues, workflow.ConfigValidateIssue{
 						Severity: iss.Severity,
 						Message:  iss.Message,
 						Source:   iss.Source,
 					})
 				}
-				files = append(files, auto.ConfigValidateFile{
+				files = append(files, workflow.ConfigValidateFile{
 					Path:            f.Path,
 					Valid:           f.Valid,
 					EntryCount:      f.EntryCount,
@@ -139,7 +139,7 @@ func (r Runner) autoDeps() auto.Deps {
 					Issues:          issues,
 				})
 			}
-			return auto.ConfigValidateResult{
+			return workflow.ConfigValidateResult{
 				Valid:         cfgOut.Valid,
 				ServerWarning: cfgOut.ServerWarning,
 				Files:         files,
@@ -169,7 +169,7 @@ func (r Runner) autoDeps() auto.Deps {
 			}
 			return target.ChangesetID, nil
 		},
-		LandChangeset: func(ctx context.Context, opts clibase.Options, changesetID string, landOpts auto.LandRelandOptions) (auto.LandRelandResult, error) {
+		LandChangeset: func(ctx context.Context, opts clibase.Options, changesetID string, landOpts workflow.LandRelandOptions) (workflow.LandRelandResult, error) {
 			out, err := changeset.RunLandEntry(r.asApp(), r.changesetDeps(), ctx, opts, changesetID, changeset.LandOptions{
 				NoPush:         true,
 				Wait:           landOpts.Wait,
@@ -179,7 +179,7 @@ func (r Runner) autoDeps() auto.Deps {
 				WaitForChecks:  true,
 				SuppressOutput: landOpts.SuppressOutput,
 			})
-			return auto.LandRelandResult{
+			return workflow.LandRelandResult{
 				ID:            out.ID,
 				ChangesetID:   out.ChangesetID,
 				Changeset:     out.Changeset,

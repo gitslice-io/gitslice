@@ -2,13 +2,13 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"gitslice.io/gitslice/core/objectstore"
-	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
 )
 
@@ -32,224 +32,160 @@ func TestRunLogObjectStoreOffloadAndCompaction(t *testing.T) {
 	ctx, store, fsStore := newPostgresTestStoreWithObjects(t)
 	objStore := &countingLogObjectStore{Store: fsStore}
 
-	head, err := store.Repository().GetRef(ctx, DefaultTargetRef)
-	if err != nil {
-		t.Fatalf("GetRef: %v", err)
-	}
-	cs, err := store.Changesets().Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
-		AuthoringSlice: &corev1.SliceRef{Account: "acme", Slice: "payment"},
-		TargetRef:      DefaultTargetRef,
-		BaseCommitId:   head.GetCommitId(),
-		Title:          "test log offloading",
-	})
-	if err != nil {
-		t.Fatalf("Create changeset: %v", err)
-	}
-	ps, err := store.Changesets().AddPatchset(ctx, cs.GetId(), "", &corev1.Patchset{
-		BaseCommitId: head.GetCommitId(),
-		Author:       "user_alice",
-	})
-	if err != nil {
-		t.Fatalf("AddPatchset: %v", err)
-	}
-	psID := ps.GetId()
-
-	// 1. Seed pre-existing SQL check_run_logs & automation_run_logs BEFORE
-	// SetLogObjectStore is enabled (simulating historical DB rows).
-	legacyCheck, err := store.Checks().CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.GetId(),
-		PatchsetID:  psID,
-		CheckName:   "payment/legacy",
-		Provenance:  "ci",
-		Status:      "running",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun legacy: %v", err)
-	}
-	if _, err := store.Checks().AppendCheckRunLog(ctx, legacyCheck.GetId(), 1, "stdout", "legacy step 1\n"); err != nil {
-		t.Fatalf("AppendCheckRunLog legacy 1: %v", err)
-	}
-	if _, err := store.Checks().AppendCheckRunLog(ctx, legacyCheck.GetId(), 2, "stderr", "legacy warn\n"); err != nil {
-		t.Fatalf("AppendCheckRunLog legacy 2: %v", err)
-	}
-	if _, err := store.Checks().UpdateCheckRunStatus(ctx, legacyCheck.GetId(), "passed", 0, "ok"); err != nil {
-		t.Fatalf("UpdateCheckRunStatus legacy: %v", err)
-	}
-
-	activeCheck, err := store.Checks().CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.GetId(),
-		PatchsetID:  psID,
-		CheckName:   "payment/active",
-		Provenance:  "ci",
-		Status:      "running",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun active: %v", err)
-	}
-	if _, err := store.Checks().AppendCheckRunLog(ctx, activeCheck.GetId(), 1, "stdout", "still running...\n"); err != nil {
-		t.Fatalf("AppendCheckRunLog active: %v", err)
-	}
-
-	createdAutos, err := store.Automations().CreateAutomationRuns(ctx, []storage.AutomationRun{
-		{
-			ID:           "arun_legacy_done",
-			Account:      "acme",
-			AutomationID: "payment/ci",
-			Folder:       "/acme/payment",
-			Action:       "bash",
-			EventID:      "evt_1",
-			EventKind:    "push",
-			Status:       storage.AutomationRunQueued,
-			MaxAttempts:  1,
-		},
-		{
-			ID:           "arun_active",
-			Account:      "acme",
-			AutomationID: "payment/deploy",
-			Folder:       "/acme/payment",
-			Action:       "bash",
-			EventID:      "evt_2",
-			EventKind:    "push",
-			Status:       storage.AutomationRunQueued,
-			MaxAttempts:  1,
-		},
-	})
-	if err != nil || len(createdAutos) != 2 {
-		t.Fatalf("CreateAutomationRuns: err=%v len=%d", err, len(createdAutos))
-	}
-	if _, err := store.Automations().AppendAutomationRunLog(ctx, "arun_legacy_done", "stdout", "auto line 1\n"); err != nil {
-		t.Fatalf("AppendAutomationRunLog legacy 1: %v", err)
-	}
-	if _, err := store.Automations().AppendAutomationRunLog(ctx, "arun_legacy_done", "stdout", "auto line 2\n"); err != nil {
-		t.Fatalf("AppendAutomationRunLog legacy 2: %v", err)
-	}
-	if _, err := store.Automations().UpdateAutomationRun(ctx, "arun_legacy_done", []string{storage.AutomationRunQueued}, storage.AutomationRunUpdate{
-		Status: storage.AutomationRunSucceeded,
+	if err := store.Workflows().PutRevision(ctx, storage.WorkflowRevisionRecord{
+		RevisionDigest:   "sha256:log_archive_rev",
+		AccountID:        "acme",
+		WorkflowID:       "payment/ci",
+		CompiledSpecJSON: `{"id":"payment/ci"}`,
+		AuthorityDigest:  "sha256:log_archive_auth",
 	}); err != nil {
-		t.Fatalf("UpdateAutomationRun legacy: %v", err)
+		t.Fatalf("PutRevision: %v", err)
 	}
-	if _, err := store.Automations().AppendAutomationRunLog(ctx, "arun_active", "stdout", "auto running...\n"); err != nil {
-		t.Fatalf("AppendAutomationRunLog active: %v", err)
+
+	evDone, _, err := store.Workflows().IngestDeduplicatedEvent(ctx, storage.WorkflowEventRecord{
+		ID: "evt_log_done", AccountID: "acme", Kind: "push", RootEventID: "evt_log_done", TrustLevel: "trusted",
+	}, "", "", "", 0)
+	if err != nil {
+		t.Fatalf("IngestDeduplicatedEvent done: %v", err)
+	}
+	// 1. Seed completed and active workflow runs with SQL logs BEFORE SetLogObjectStore is enabled.
+	if _, _, err := store.Workflows().CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID:             "inv_log_done",
+		AccountID:      "acme",
+		WorkflowID:     "payment/ci",
+		EventID:        evDone,
+		RevisionDigest: "sha256:log_archive_rev",
+		InvocationKey:  "log-done",
+		TrustLevel:     "trusted",
+		MaxAttempts:    1,
+	}); err != nil {
+		t.Fatalf("CreateOrGetInvocation done: %v", err)
+	}
+	if err := store.Workflows().CreateRootRun(ctx, storage.WorkflowRunRecord{
+		ID:              "wrun_done",
+		InvocationID:    "inv_log_done",
+		AccountID:       "acme",
+		WorkflowID:      "payment/ci",
+		Folder:          "/acme/payment",
+		Action:          "bash",
+		ExecutionTarget: "hosted",
+		TrustClass:      "hosted",
+	}); err != nil {
+		t.Fatalf("CreateRootRun done: %v", err)
+	}
+	if _, _, err := store.Workflows().StartHostedRun(ctx, "wrun_done", "lease_done", 0, time.Minute); err != nil {
+		t.Fatalf("StartHostedRun done: %v", err)
+	}
+	if _, _, err := store.Workflows().AppendRunLog(ctx, "wrun_done", 1, 0, "stdout", "line 1\n"); err != nil {
+		t.Fatalf("AppendRunLog done 1: %v", err)
+	}
+	if _, _, err := store.Workflows().AppendRunLog(ctx, "wrun_done", 1, 0, "stderr", "warn 2\n"); err != nil {
+		t.Fatalf("AppendRunLog done 2: %v", err)
+	}
+	exit0 := 0
+	if _, err := store.Workflows().FinishRunAndPromoteStaged(ctx, "wrun_done", 1, "success", "none", &exit0); err != nil {
+		t.Fatalf("FinishRunAndPromoteStaged done: %v", err)
+	}
+
+	evActive, _, err := store.Workflows().IngestDeduplicatedEvent(ctx, storage.WorkflowEventRecord{
+		ID: "evt_log_active", AccountID: "acme", Kind: "push", RootEventID: "evt_log_active", TrustLevel: "trusted",
+	}, "", "", "", 0)
+	if err != nil {
+		t.Fatalf("IngestDeduplicatedEvent active: %v", err)
+	}
+	if _, _, err := store.Workflows().CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID:             "inv_log_active",
+		AccountID:      "acme",
+		WorkflowID:     "payment/ci",
+		EventID:        evActive,
+		RevisionDigest: "sha256:log_archive_rev",
+		InvocationKey:  "log-active",
+		TrustLevel:     "trusted",
+		MaxAttempts:    1,
+	}); err != nil {
+		t.Fatalf("CreateOrGetInvocation active: %v", err)
+	}
+	if err := store.Workflows().CreateRootRun(ctx, storage.WorkflowRunRecord{
+		ID:              "wrun_active",
+		InvocationID:    "inv_log_active",
+		AccountID:       "acme",
+		WorkflowID:      "payment/ci",
+		Folder:          "/acme/payment",
+		Action:          "bash",
+		ExecutionTarget: "hosted",
+		TrustClass:      "hosted",
+	}); err != nil {
+		t.Fatalf("CreateRootRun active: %v", err)
+	}
+	if _, _, err := store.Workflows().StartHostedRun(ctx, "wrun_active", "lease_active", 0, time.Minute); err != nil {
+		t.Fatalf("StartHostedRun active: %v", err)
+	}
+	if _, _, err := store.Workflows().AppendRunLog(ctx, "wrun_active", 1, 0, "stdout", "still running...\n"); err != nil {
+		t.Fatalf("AppendRunLog active: %v", err)
 	}
 
 	// Enable object-store log archiving.
 	store.SetLogObjectStore(objStore)
 
-	// 2. CompactRunLogs archives legacy terminal runs and deletes their SQL rows,
+	// 2. CompactRunLogs archives completed runs and deletes their SQL rows,
 	// while leaving active non-terminal runs untouched in SQL.
 	stats, err := store.CompactRunLogs(ctx, 10)
 	if err != nil {
 		t.Fatalf("CompactRunLogs: %v", err)
 	}
-	if stats.CheckRunsCompacted != 1 || stats.CheckLogRowsDeleted != 2 {
-		t.Fatalf("unexpected check compaction stats: %+v", stats)
-	}
-	if stats.AutomationRunsCompacted != 1 || stats.AutomationLogRowsDeleted != 2 {
-		t.Fatalf("unexpected automation compaction stats: %+v", stats)
+	if stats.WorkflowRunsCompacted != 1 || stats.WorkflowLogRowsDeleted != 2 {
+		t.Fatalf("unexpected workflow compaction stats: %+v", stats)
 	}
 
-	var legacyCheckSQLRows, activeCheckSQLRows, legacyAutoSQLRows, activeAutoSQLRows int
-	_ = store.db.QueryRowContext(ctx, `select count(*) from check_run_logs where run_id = $1`, legacyCheck.GetId()).Scan(&legacyCheckSQLRows)
-	_ = store.db.QueryRowContext(ctx, `select count(*) from check_run_logs where run_id = $1`, activeCheck.GetId()).Scan(&activeCheckSQLRows)
-	_ = store.db.QueryRowContext(ctx, `select count(*) from automation_run_logs where run_id = $1`, "arun_legacy_done").Scan(&legacyAutoSQLRows)
-	_ = store.db.QueryRowContext(ctx, `select count(*) from automation_run_logs where run_id = $1`, "arun_active").Scan(&activeAutoSQLRows)
-	if legacyCheckSQLRows != 0 || activeCheckSQLRows != 1 || legacyAutoSQLRows != 0 || activeAutoSQLRows != 1 {
-		t.Fatalf("SQL row counts after compaction = check(legacy=%d,active=%d) auto(legacy=%d,active=%d)",
-			legacyCheckSQLRows, activeCheckSQLRows, legacyAutoSQLRows, activeAutoSQLRows)
+	var doneSQLRows, activeSQLRows int
+	_ = store.db.QueryRowContext(ctx, `select count(*) from workflow_run_logs where run_id = $1`, "wrun_done").Scan(&doneSQLRows)
+	_ = store.db.QueryRowContext(ctx, `select count(*) from workflow_run_logs where run_id = $1`, "wrun_active").Scan(&activeSQLRows)
+	if doneSQLRows != 0 || activeSQLRows != 1 {
+		t.Fatalf("SQL row counts after compaction = (done=%d, active=%d), want (0, 1)", doneSQLRows, activeSQLRows)
 	}
 
-	// Verify compacted logs are still readable transparently via ListCheckRunLogs & ListAutomationRunLogs.
-	legacyCheckLogs, err := store.Checks().ListCheckRunLogs(ctx, legacyCheck.GetId(), 0)
-	if err != nil || len(legacyCheckLogs) != 2 || legacyCheckLogs[0].GetChunk() != "legacy step 1\n" || legacyCheckLogs[1].GetStream() != "stderr" {
-		t.Fatalf("ListCheckRunLogs(legacy) = %+v, err=%v", legacyCheckLogs, err)
+	// Verify compacted logs are still readable transparently via ListRunLogs.
+	doneLogs, _, archivedSeq, _, err := store.Workflows().ListRunLogs(ctx, "wrun_done", 0, 100)
+	if err != nil || archivedSeq != 2 || len(doneLogs) != 2 || doneLogs[0].Chunk != "line 1\n" || doneLogs[1].Stream != "stderr" {
+		t.Fatalf("ListRunLogs(done) = (%+v, archivedSeq=%d, err=%v)", doneLogs, archivedSeq, err)
 	}
 	// Polling with afterSeq >= archivedSeq skips object store GET completely.
 	getsBefore := objStore.gets.Load()
-	tailLogs, err := store.Checks().ListCheckRunLogs(ctx, legacyCheck.GetId(), 2)
+	tailLogs, _, _, _, err := store.Workflows().ListRunLogs(ctx, "wrun_done", 2, 100)
 	if err != nil || len(tailLogs) != 0 {
-		t.Fatalf("ListCheckRunLogs(legacy, afterSeq=2) = %+v, err=%v", tailLogs, err)
+		t.Fatalf("ListRunLogs(done, afterSeq=2) = %+v, err=%v", tailLogs, err)
 	}
 	if objStore.gets.Load() != getsBefore {
 		t.Fatalf("expected afterSeq >= archivedSeq to skip object-store GET")
 	}
 
-	legacyAutoLogs, err := store.Automations().ListAutomationRunLogs(ctx, "arun_legacy_done", 0, 100)
-	if err != nil || len(legacyAutoLogs) != 2 || legacyAutoLogs[0].Chunk != "auto line 1\n" || legacyAutoLogs[1].Seq != 2 {
-		t.Fatalf("ListAutomationRunLogs(legacy) = %+v, err=%v", legacyAutoLogs, err)
+	// 3. Late AppendRunLog after FinishRunAndPromoteStaged MUST fail closed with ErrStaleEpoch (lease released).
+	if _, _, err := store.Workflows().AppendRunLog(ctx, "wrun_done", 1, 0, "stderr", "late rejected\n"); !errors.Is(err, storage.ErrStaleEpoch) {
+		t.Fatalf("post-finish AppendRunLog err = %v, want ErrStaleEpoch", err)
 	}
-
-	// 3. User-uploaded local container check run writes directly to object store
-	// (0 rows ever touch check_run_logs).
-	selfCheck, err := store.Checks().CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.GetId(),
-		PatchsetID:  psID,
-		CheckName:   "payment/local-container",
-		Provenance:  "self",
-		Status:      "running",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun self: %v", err)
-	}
-	if _, err := store.Checks().UpdateCheckRunStatus(ctx, selfCheck.GetId(), "passed", 0, "ok"); err != nil {
-		t.Fatalf("UpdateCheckRunStatus self: %v", err)
-	}
-	inserted, err := store.Checks().AppendCheckRunLog(ctx, selfCheck.GetId(), 1, "stdout", "PASS local container\n")
-	if err != nil || !inserted {
-		t.Fatalf("AppendCheckRunLog self = (%v, %v), want (true, nil)", inserted, err)
-	}
-	// Duplicate seq=1 delivery is idempotent.
-	dupInserted, err := store.Checks().AppendCheckRunLog(ctx, selfCheck.GetId(), 1, "stdout", "PASS local container\n")
-	if err != nil || dupInserted {
-		t.Fatalf("duplicate AppendCheckRunLog self = (%v, %v), want (false, nil)", dupInserted, err)
-	}
-	var selfSQLRows int
-	_ = store.db.QueryRowContext(ctx, `select count(*) from check_run_logs where run_id = $1`, selfCheck.GetId()).Scan(&selfSQLRows)
-	if selfSQLRows != 0 {
-		t.Fatalf("expected 0 SQL rows for user-uploaded check run, got %d", selfSQLRows)
-	}
-	selfLogs, err := store.Checks().ListCheckRunLogs(ctx, selfCheck.GetId(), 0)
-	if err != nil || len(selfLogs) != 1 || selfLogs[0].GetChunk() != "PASS local container\n" {
-		t.Fatalf("ListCheckRunLogs(self) = %+v, err=%v", selfLogs, err)
-	}
-
-	// 4. Active hosted CI check run auto-compacts as soon as UpdateCheckRunStatus
-	// transitions it to a terminal status.
-	if _, err := store.Checks().UpdateCheckRunStatus(ctx, activeCheck.GetId(), "passed", 0, "done"); err != nil {
-		t.Fatalf("UpdateCheckRunStatus active: %v", err)
-	}
-	_ = store.db.QueryRowContext(ctx, `select count(*) from check_run_logs where run_id = $1`, activeCheck.GetId()).Scan(&activeCheckSQLRows)
-	if activeCheckSQLRows != 0 {
-		t.Fatalf("expected inline compaction to remove activeCheck SQL rows on finish, got %d", activeCheckSQLRows)
-	}
-	activeLogs, err := store.Checks().ListCheckRunLogs(ctx, activeCheck.GetId(), 0)
-	if err != nil || len(activeLogs) != 1 || activeLogs[0].GetChunk() != "still running...\n" {
-		t.Fatalf("ListCheckRunLogs(active) = %+v, err=%v", activeLogs, err)
-	}
-
-	// 5. Late automation log appended after archival gets monotonic seq=3,
-	// reads cleanly merged, and cleans up on next CompactRunLogs.
-	lateSeq, err := store.Automations().AppendAutomationRunLog(ctx, "arun_legacy_done", "stderr", "late line 3\n")
-	if err != nil || lateSeq != 3 {
-		t.Fatalf("late AppendAutomationRunLog = (%d, %v), want (3, nil)", lateSeq, err)
-	}
-	mergedAutoLogs, err := store.Automations().ListAutomationRunLogs(ctx, "arun_legacy_done", 0, 100)
-	if err != nil || len(mergedAutoLogs) != 3 || mergedAutoLogs[2].Seq != 3 || mergedAutoLogs[2].Chunk != "late line 3\n" {
-		t.Fatalf("merged ListAutomationRunLogs = %+v, err=%v", mergedAutoLogs, err)
+	// Finishing wrun_active allows the next CompactRunLogs pass to archive its SQL log cleanly.
+	if _, err := store.Workflows().FinishRunAndPromoteStaged(ctx, "wrun_active", 1, "success", "none", &exit0); err != nil {
+		t.Fatalf("FinishRunAndPromoteStaged active: %v", err)
 	}
 	stats2, err := store.CompactRunLogs(ctx, 10)
-	if err != nil || stats2.AutomationRunsCompacted != 1 || stats2.AutomationLogRowsDeleted != 1 {
-		t.Fatalf("re-compaction stats = %+v, err=%v", stats2, err)
+	if err != nil || stats2.WorkflowRunsCompacted != 1 || stats2.WorkflowLogRowsDeleted != 1 {
+		t.Fatalf("second compaction stats = %+v, err=%v", stats2, err)
 	}
-	recompactedLogs, err := store.Automations().ListAutomationRunLogs(ctx, "arun_legacy_done", 0, 100)
-	if err != nil || len(recompactedLogs) != 3 || recompactedLogs[2].Chunk != "late line 3\n" {
-		t.Fatalf("recompacted ListAutomationRunLogs = %+v, err=%v", recompactedLogs, err)
+	activeLogs, _, _, _, err := store.Workflows().ListRunLogs(ctx, "wrun_active", 0, 100)
+	if err != nil || len(activeLogs) != 1 || activeLogs[0].Chunk != "still running...\n" {
+		t.Fatalf("archived ListRunLogs(active) = %+v, err=%v", activeLogs, err)
 	}
 
-	// 6. PruneAutomationRuns removes expired archived objects from object store.
-	if err := store.Automations().PruneAutomationRuns(ctx, time.Now().Add(time.Hour)); err != nil {
-		t.Fatalf("PruneAutomationRuns: %v", err)
+	// 4. CompactSQLStorage prunes expired workflow runs and removes their archived log objects.
+	oldTime := time.Now().UTC().Add(-100 * 24 * time.Hour)
+	if _, err := store.db.ExecContext(ctx, `update workflow_runs set finished_at = $1, updated_at = $1 where id = $2`, oldTime, "wrun_done"); err != nil {
+		t.Fatalf("age wrun_done: %v", err)
 	}
-	if _, err := fsStore.Get(ctx, storage.AutomationRunLogObjectKey("arun_legacy_done", 3), 0, 0); err == nil {
-		t.Fatalf("expected PruneAutomationRuns to delete expired automation log object")
+	sqlStats, err := store.CompactSQLStorage(ctx, 10, time.Time{}, time.Time{})
+	if err != nil || sqlStats.WorkflowRunsDeleted != 1 {
+		t.Fatalf("CompactSQLStorage = %+v, err=%v", sqlStats, err)
+	}
+	if _, err := fsStore.Get(ctx, storage.WorkflowRunLogObjectKey("wrun_done", 2), 0, 0); err == nil {
+		t.Fatalf("expected CompactSQLStorage to delete expired workflow log object")
 	}
 }

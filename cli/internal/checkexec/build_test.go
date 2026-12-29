@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 // A container check runs as the daemon's user, so it can read and write the
@@ -25,7 +25,7 @@ func TestRunContainerReadsAndWritesItsTree(t *testing.T) {
 	}
 	writeTestFile(t, root, "marker", "ok")
 
-	result, err := Run(context.Background(), root, checks.CheckSpec{
+	result, err := Run(context.Background(), root, workflowspec.ExecSpec{
 		Image: image,
 		Run:   `test "$(cat marker)" = ok && mkdir -p out && touch out/written && test -w "$HOME" -o ! -e "$HOME"`,
 	})
@@ -57,10 +57,10 @@ func TestRunContainerBuildsOnceAndReusesTheImage(t *testing.T) {
 		writeTestFile(t, root, "src/main.txt", "changes every run")
 		return root
 	}
-	spec := checks.CheckSpec{
+	spec := workflowspec.ExecSpec{
 		Name:  "test",
 		Scope: scope,
-		Build: &checks.ImageBuild{
+		Build: &workflowspec.ImageBuild{
 			ContextDir: "/",
 			Dockerfile: "ci/Dockerfile",
 			Inputs:     []string{"deps"},
@@ -106,10 +106,10 @@ func TestRunContainerBuildConcurrentChecksShareOneBuild(t *testing.T) {
 	scope := "test-concurrent-" + time.Now().Format("150405.000000")
 	t.Cleanup(func() { removeFamilyImages(t, rt, scope, "Dockerfile") })
 
-	spec := checks.CheckSpec{
+	spec := workflowspec.ExecSpec{
 		Name:  "test",
 		Scope: scope,
-		Build: &checks.ImageBuild{ContextDir: "/", Dockerfile: "Dockerfile"},
+		Build: &workflowspec.ImageBuild{ContextDir: "/", Dockerfile: "Dockerfile"},
 		Run:   "true",
 	}
 	results := make(chan Result, 3)
@@ -143,8 +143,8 @@ func TestRunContainerBuildMissingInputErrors(t *testing.T) {
 	requireLocalImage(t, "busybox")
 	root := t.TempDir()
 	writeTestFile(t, root, "Dockerfile", "FROM busybox\n")
-	result, err := Run(context.Background(), root, checks.CheckSpec{
-		Build: &checks.ImageBuild{ContextDir: "/", Dockerfile: "Dockerfile", Inputs: []string{"go.sum"}},
+	result, err := Run(context.Background(), root, workflowspec.ExecSpec{
+		Build: &workflowspec.ImageBuild{ContextDir: "/", Dockerfile: "Dockerfile", Inputs: []string{"go.sum"}},
 		Run:   "true",
 	})
 	if err != nil {
@@ -159,9 +159,9 @@ func TestRunContainerBuildFailureShowsBuildLog(t *testing.T) {
 	requireLocalImage(t, "busybox")
 	root := t.TempDir()
 	writeTestFile(t, root, "Dockerfile", "FROM busybox\nRUN echo build-step-output && exit 3\n")
-	result, err := Run(context.Background(), root, checks.CheckSpec{
+	result, err := Run(context.Background(), root, workflowspec.ExecSpec{
 		Scope: "test-fail-" + time.Now().Format("150405.000000"),
-		Build: &checks.ImageBuild{ContextDir: "/", Dockerfile: "Dockerfile"},
+		Build: &workflowspec.ImageBuild{ContextDir: "/", Dockerfile: "Dockerfile"},
 		Run:   "true",
 	})
 	if err != nil {
@@ -177,7 +177,7 @@ func TestResolveBuiltImageKeysOnInputsOnly(t *testing.T) {
 	writeTestFile(t, root, "web/ci/Dockerfile", "FROM x\n")
 	writeTestFile(t, root, "web/package-lock.json", "{}")
 	writeTestFile(t, root, "web/src/app.ts", "a")
-	b := &checks.ImageBuild{ContextDir: "web", Dockerfile: "ci/Dockerfile", Inputs: []string{"package-lock.json"}}
+	b := &workflowspec.ImageBuild{ContextDir: "web", Dockerfile: "ci/Dockerfile", Inputs: []string{"package-lock.json"}}
 
 	first, err := resolveBuiltImage(root, "s", b)
 	if err != nil {
@@ -206,7 +206,7 @@ func TestResolveBuiltImageKeysOnInputsOnly(t *testing.T) {
 	if other.Family == changed.Family {
 		t.Fatalf("two slices share the image family %s", other.Family)
 	}
-	if _, err := resolveBuiltImage(root, "s", &checks.ImageBuild{ContextDir: "web", Dockerfile: "../Dockerfile"}); err == nil {
+	if _, err := resolveBuiltImage(root, "s", &workflowspec.ImageBuild{ContextDir: "web", Dockerfile: "../Dockerfile"}); err == nil {
 		t.Fatal("a Dockerfile outside the context resolved")
 	}
 }
@@ -225,7 +225,7 @@ func TestEnsureBuiltImageClassifiesParentContextCancellation(t *testing.T) {
 
 	root := t.TempDir()
 	writeTestFile(t, root, "Dockerfile", "FROM busybox\n")
-	img, err := resolveBuiltImage(root, "cancel-test", &checks.ImageBuild{ContextDir: "/", Dockerfile: "Dockerfile"})
+	img, err := resolveBuiltImage(root, "cancel-test", &workflowspec.ImageBuild{ContextDir: "/", Dockerfile: "Dockerfile"})
 	if err != nil {
 		t.Fatal(err)
 	}

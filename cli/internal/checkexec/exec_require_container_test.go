@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 func TestRunRequiresContainerWhenConfigured(t *testing.T) {
@@ -16,7 +16,7 @@ func TestRunRequiresContainerWhenConfigured(t *testing.T) {
 	root := t.TempDir()
 	marker := filepath.Join(root, "executed")
 
-	result, err := Run(context.Background(), root, checks.CheckSpec{
+	result, err := Run(context.Background(), root, workflowspec.ExecSpec{
 		Name: "security/check",
 		Run:  "touch executed",
 	})
@@ -38,7 +38,7 @@ func TestRunRequiresContainerWhenConfigured(t *testing.T) {
 func TestRunAllowsHostModeByDefault(t *testing.T) {
 	t.Setenv("GITSLICE_CHECKS_REQUIRE_CONTAINER", "")
 
-	result, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{Run: "printf ok"})
+	result, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{Run: "printf ok"})
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -53,7 +53,7 @@ func TestRunWithImageUsesContainerWhenRequired(t *testing.T) {
 	forgetRuntime()
 	t.Cleanup(forgetRuntime)
 
-	result, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{
+	result, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{
 		Name:  "security/check",
 		Image: "example.invalid/check:latest",
 		Run:   "true",

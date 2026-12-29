@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/contracts/checks"
 	"gitslice.io/gitslice/contracts/keylock"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 var imageBuildLocks keylock.Locker
@@ -49,7 +49,7 @@ func writeDockerfileToContext(dockerfile string) func(contextDir string) (string
 // temporary context directory with bounded timeout, process-group cleanup, and
 // consistent error/cancellation classification.
 func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (setupMs int64, cached bool, result *Result, err error) {
-	if err := checks.ValidateImageRef(spec.tag); err != nil {
+	if err := workflowspec.ValidateImageRef(spec.tag); err != nil {
 		return 0, false, nil, err
 	}
 	unlock, err := lockBuild(ctx, spec.tag)
@@ -86,7 +86,7 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 
 	timeout := spec.timeout
 	if timeout <= 0 {
-		timeout = checks.DefaultBuildTimeout
+		timeout = workflowspec.DefaultBuildTimeout
 	}
 	buildCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -267,10 +267,10 @@ func preparedImageTag(image string, setup []string) string {
 }
 
 func setupDockerfile(image string, setup []string) (string, error) {
-	if err := checks.ValidateImageRef(image); err != nil {
+	if err := workflowspec.ValidateImageRef(image); err != nil {
 		return "", fmt.Errorf("setup base image: %w", err)
 	}
-	if err := checks.ValidateSetupCommands(setup); err != nil {
+	if err := workflowspec.ValidateSetupCommands(setup); err != nil {
 		return "", fmt.Errorf("setup commands: %w", err)
 	}
 	var b strings.Builder

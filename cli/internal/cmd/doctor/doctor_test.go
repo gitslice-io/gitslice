@@ -19,7 +19,7 @@ import (
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/configvalidate"
-	configv1 "gitslice.io/gitslice/proto/config/v1"
+	configv2 "gitslice.io/gitslice/proto/config/v2"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -28,7 +28,6 @@ import (
 	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 )
 
 type stubApp struct {
@@ -210,25 +209,35 @@ func TestNewValidateCommandLocalAndServer(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfgPath, []byte("version: 1\nmerge:\n  rules:\n    - paths: [\"go.sum\"]\n      merge: union\n"), 0o644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("version: 2\nmerge:\n  rules:\n    - paths: [\"go.sum\"]\n      merge: union\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/config/validate" {
+		if r.URL.Path != "/v1/config/validate" {
 			http.NotFound(w, r)
 			return
 		}
-		body, _ := io.ReadAll(r.Body)
-		var req configv1.ValidateConfigRequest
-		if err := protojson.Unmarshal(body, &req); err != nil {
+		var req serverSingleFileValidateReq
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		resp := configvalidate.ValidateRequest(&req, false)
-		encoded, _ := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(resp)
+		res := configvalidate.ValidateFile(req.Path, configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte(req.Content), configvalidate.Options{})
+		var issues []map[string]any
+		for _, iss := range res.GetIssues() {
+			issues = append(issues, map[string]any{
+				"file":    iss.GetPath(),
+				"name":    iss.GetEntry(),
+				"code":    iss.GetCode(),
+				"message": iss.GetMessage(),
+			})
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(encoded)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"valid":  res.GetValid(),
+			"issues": issues,
+		})
 	}))
 	t.Cleanup(srv.Close)
 
@@ -287,7 +296,7 @@ func TestValidateLocalBuildPaths(t *testing.T) {
 	root := t.TempDir()
 	gitsliceDir := filepath.Join(root, ".gitslice")
 	subDir := filepath.Join(root, "sub")
-	if err := os.MkdirAll(filepath.Join(gitsliceDir, "automations"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(gitsliceDir, "workflows"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(subDir, 0o755); err != nil {
@@ -298,41 +307,43 @@ func TestValidateLocalBuildPaths(t *testing.T) {
 	}
 
 	// Valid relative dockerfile inside context.
-	validYAML := []byte(`version: 1
-on: [manual]
-action:
-  bash:
+	validYAML := []byte(`version: 2
+on:
+  manual: {}
+bash:
+  container:
     build:
       context: sub
       dockerfile: Dockerfile.ci
-    run: echo ok
+  run: echo ok
 `)
-	validPath := filepath.Join(gitsliceDir, "automations", "ok.yaml")
+	validPath := filepath.Join(gitsliceDir, "workflows", "ok.yaml")
 	if err := os.WriteFile(validPath, validYAML, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	validRes := configvalidate.ValidateFile(".gitslice/automations/ok.yaml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, validYAML, configvalidate.Options{IncludeParsed: true})
-	checkLocalAutomationScripts(validPath, validRes, configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR)
+	validRes := configvalidate.ValidateFile(".gitslice/workflows/ok.yaml", configv2.ConfigKind_CONFIG_KIND_WORKFLOW, validYAML, configvalidate.Options{IncludeParsed: true})
+	checkLocalWorkflowScripts(validPath, validRes, configv2.ValidationSeverity_VALIDATION_SEVERITY_ERROR)
 	if !validRes.GetValid() || len(validRes.GetIssues()) != 0 {
 		t.Fatalf("expected valid build config, got issues: %+v", validRes.GetIssues())
 	}
 
 	// Dockerfile prefixed with build.context triggers missing_dockerfile with relative-path hint.
-	dupPrefixYAML := []byte(`version: 1
-on: [manual]
-action:
-  bash:
+	dupPrefixYAML := []byte(`version: 2
+on:
+  manual: {}
+bash:
+  container:
     build:
       context: sub
       dockerfile: sub/Dockerfile.ci
-    run: echo ok
+  run: echo ok
 `)
-	dupPath := filepath.Join(gitsliceDir, "automations", "dup.yaml")
+	dupPath := filepath.Join(gitsliceDir, "workflows", "dup.yaml")
 	if err := os.WriteFile(dupPath, dupPrefixYAML, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	dupRes := configvalidate.ValidateFile(".gitslice/automations/dup.yaml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, dupPrefixYAML, configvalidate.Options{IncludeParsed: true})
-	checkLocalAutomationScripts(dupPath, dupRes, configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR)
+	dupRes := configvalidate.ValidateFile(".gitslice/workflows/dup.yaml", configv2.ConfigKind_CONFIG_KIND_WORKFLOW, dupPrefixYAML, configvalidate.Options{IncludeParsed: true})
+	checkLocalWorkflowScripts(dupPath, dupRes, configv2.ValidationSeverity_VALIDATION_SEVERITY_ERROR)
 	if dupRes.GetValid() || len(dupRes.GetIssues()) != 1 {
 		t.Fatalf("expected 1 missing_dockerfile issue, got valid=%v issues=%+v", dupRes.GetValid(), dupRes.GetIssues())
 	}
@@ -341,21 +352,22 @@ action:
 	}
 
 	// Missing build.context directory triggers missing_build_context.
-	missingCtxYAML := []byte(`version: 1
-on: [manual]
-action:
-  bash:
+	missingCtxYAML := []byte(`version: 2
+on:
+  manual: {}
+bash:
+  container:
     build:
       context: does-not-exist
       dockerfile: Dockerfile
-    run: echo ok
+  run: echo ok
 `)
-	missingPath := filepath.Join(gitsliceDir, "automations", "missing.yaml")
+	missingPath := filepath.Join(gitsliceDir, "workflows", "missing.yaml")
 	if err := os.WriteFile(missingPath, missingCtxYAML, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	missingRes := configvalidate.ValidateFile(".gitslice/automations/missing.yaml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, missingCtxYAML, configvalidate.Options{IncludeParsed: true})
-	checkLocalAutomationScripts(missingPath, missingRes, configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR)
+	missingRes := configvalidate.ValidateFile(".gitslice/workflows/missing.yaml", configv2.ConfigKind_CONFIG_KIND_WORKFLOW, missingCtxYAML, configvalidate.Options{IncludeParsed: true})
+	checkLocalWorkflowScripts(missingPath, missingRes, configv2.ValidationSeverity_VALIDATION_SEVERITY_ERROR)
 	if missingRes.GetValid() || len(missingRes.GetIssues()) != 1 || missingRes.GetIssues()[0].GetCode() != "missing_build_context" {
 		t.Fatalf("expected missing_build_context issue, got valid=%v issues=%+v", missingRes.GetValid(), missingRes.GetIssues())
 	}

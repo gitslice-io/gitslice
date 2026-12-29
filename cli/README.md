@@ -11,8 +11,8 @@ The `gitslice/cli` slice includes only the 3 Go modules required to build and te
 
 | Path | Module | Responsibility |
 | --- | --- | --- |
-| `//gitslice/src/proto` | `gitslice.io/gitslice/proto` | Protobuf API (`proto/core/v1`) and `.gitslice/*.yaml` config schemas (`proto/config/v1`) |
-| `//gitslice/src/contracts` | `gitslice.io/gitslice/contracts` | Shared wire/config contracts (`configvalidate`, `automationspec`, `hooks`, `owners`, `mergerules`, `mcpserver`, `qoswire`, `servicetoken`) |
+| `//gitslice/src/proto` | `gitslice.io/gitslice/proto` | Protobuf API (`proto/core/v1`) and `.gitslice/*.yaml` config schemas (`proto/config/v2`) |
+| `//gitslice/src/contracts` | `gitslice.io/gitslice/contracts` | Shared wire/config contracts (`configvalidate`, `workflowspec`, `hooks`, `owners`, `mergerules`, `mcpserver`, `qoswire`, `servicetoken`) |
 | `//gitslice/src/cli` | `gitslice.io/gitslice/cli` | Cobra CLI, `mountd`, `clibase`, subcommands (`cmd/*`), and runner/check execution (`internal/*`) |
 
 ## Quick Start
@@ -42,7 +42,7 @@ curl -fsSL https://gitslice.io/install.sh | sh
 
 | Package | Responsibility |
 | --- | --- |
-| `cli/` | Root Cobra commands (`init`, `status`, `diff`, `create`, `modify`, `submit`, `sync`, `stack`, `slice`, `auto`, `runner`, `mcp`, `onboard`, `validate`) |
+| `cli/` | Root Cobra commands (`init`, `status`, `diff`, `create`, `modify`, `submit`, `sync`, `stack`, `slice`, `workflow`, `ci`, `runner`, `mcp`, `onboard`, `validate`) |
 | `cli/cmd/gs` | Standalone `gs` binary entrypoint |
 | `cli/cmd/{account,configcmd,feedback,secret}` | Focused subcommand packages |
 | `cli/clibase/` | Shared CLI app interfaces, output formatting, and ANSI diff rendering |

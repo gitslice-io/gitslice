@@ -164,10 +164,10 @@ func RunChangesetSubmit(app clibase.App, deps Deps, ctx context.Context, opts cl
 	handle := clibase.FirstNonEmpty(model.ShortChangesetID(changesetID), changesetID)
 	webURL := clibase.WebResourceURL("/cs/" + handle)
 	reflectSuggested, reflectHint := false, ""
-	var postAutomations []PostSubmitAutomationOutput
+	var postWorkflows []PostSubmitWorkflowOutput
 	if status == "submitted" {
 		reflectSuggested, reflectHint = ReflectionHintForChangeset(landedCS)
-		postAutomations = FetchPostSubmitAutomations(deps, ctx, conn, cfg, clibase.FirstNonEmpty(landedCS.GetId(), cs.GetId(), changesetID))
+		postWorkflows = FetchPostSubmitWorkflows(deps, ctx, conn, cfg, clibase.FirstNonEmpty(landedCS.GetId(), cs.GetId(), changesetID))
 	}
 	if opts.JSONOutput() {
 		// changeset and changeset_url name the changeset; commit_id is the
@@ -183,8 +183,8 @@ func RunChangesetSubmit(app clibase.App, deps Deps, ctx context.Context, opts cl
 			"status":            status,
 			"web_url":           webURL,
 		}
-		if len(postAutomations) > 0 {
-			payload["triggered_automations"] = postAutomations
+		if len(postWorkflows) > 0 {
+			payload["triggered_workflows"] = postWorkflows
 		}
 		if reflectSuggested {
 			payload["reflection_suggested"] = true
@@ -213,7 +213,7 @@ func RunChangesetSubmit(app clibase.App, deps Deps, ctx context.Context, opts cl
 	if commitID != "" {
 		fmt.Fprintf(app.Stdout(), "landed as commit %s (a commit id, not a changeset id; share the view link)\n", commitID)
 	}
-	WritePostSubmitAutomationsHint(app, handle, postAutomations)
+	WritePostSubmitWorkflowsHint(app, handle, postWorkflows)
 	if reflectSuggested {
 		fmt.Fprintf(app.Stdout(), "hint: %s\n", reflectHint)
 	}
@@ -417,8 +417,8 @@ func RunStackSubmitActivePath(app clibase.App, deps Deps, ctx context.Context, o
 			item := res.Results[i]
 			if item != nil && item.Status == "submitted" && strings.TrimSpace(item.ChangesetId) != "" {
 				handle := clibase.FirstNonEmpty(model.ShortChangesetID(item.ChangesetId), item.ChangesetId)
-				postAutomations := FetchPostSubmitAutomations(deps, ctx, conn, cfg, item.ChangesetId)
-				WritePostSubmitAutomationsHint(app, handle, postAutomations)
+				postWorkflows := FetchPostSubmitWorkflows(deps, ctx, conn, cfg, item.ChangesetId)
+				WritePostSubmitWorkflowsHint(app, handle, postWorkflows)
 				break
 			}
 		}

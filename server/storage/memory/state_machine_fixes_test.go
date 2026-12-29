@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
 )
 
@@ -114,131 +113,53 @@ func TestStateMachineOrgInvitationsAndCliLogin(t *testing.T) {
 	}
 }
 
-func TestStateMachineCheckRunAndAutomationTransitions(t *testing.T) {
+func TestStateMachineWorkflowV2RunTransitions(t *testing.T) {
 	ctx := context.Background()
 	stores := New()
 
-	ref, err := stores.Repository.GetRef(ctx, storage.DefaultTargetRef)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stores.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "home"}, []string{"/acme"}, "private")
-	cs, err := stores.Changesets.Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
-		AuthoringSlice: &corev1.SliceRef{Account: "acme", Slice: "home"},
-		TargetRef:      storage.DefaultTargetRef,
-		BaseCommitId:   ref.CommitId,
-		Title:          "check test",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ps, err := stores.Changesets.AddPatchset(ctx, cs.Id, "", &corev1.Patchset{
-		BaseCommitId: ref.CommitId,
-		Author:       "user_alice",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	run1, err := stores.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps.Id,
-		CheckName:   "unit",
-		DaemonID:    "dmn_1",
-		Status:      "queued",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := stores.Checks.UpdateCheckRunStatus(ctx, run1.Id, "running", 0, ""); err != nil {
-		t.Fatal(err)
-	}
-	// Backward transition running -> queued must be rejected.
-	if _, err := stores.Checks.UpdateCheckRunStatus(ctx, run1.Id, "queued", 0, ""); !errors.Is(err, storage.ErrConflict) {
-		t.Fatalf("running -> queued err = %v, want ErrConflict", err)
-	}
-	// Live claim on inst_a cannot be hijacked by inst_b via RenewCheckRunClaim.
-	if err := stores.Checks.RenewCheckRunClaim(ctx, run1.Id, "inst_a", time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	if err := stores.Checks.RenewCheckRunClaim(ctx, run1.Id, "inst_b", time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	claimedA, err := stores.Checks.ListClaimedCheckRuns(ctx, "inst_a")
-	if err != nil || len(claimedA) != 1 || claimedA[0].Id != run1.Id {
-		t.Fatalf("inst_a lost claim to inst_b: %+v, %v", claimedA, err)
-	}
-
-	// Superseded run with expired lease must NOT be returned by TakeLapsedCheckRuns.
-	stores.Checks.b.mu.Lock()
-	stores.Checks.b.checkRunClaims[run1.Id] = memoryCheckRunClaim{instance: "inst_a", expires: time.Now().Add(-time.Minute)}
-	stores.Checks.b.mu.Unlock()
-	run2, err := stores.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps.Id,
-		CheckName:   "unit",
-		DaemonID:    "dmn_1",
-		Status:      "queued",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	lapsed, err := stores.Checks.TakeLapsedCheckRuns(ctx, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(lapsed) != 0 {
-		t.Fatalf("TakeLapsedCheckRuns returned superseded run: %+v", lapsed)
-	}
-	// Active running run with lapsed lease keeps a recovery hold instead of losing its claim completely.
-	if _, err := stores.Checks.UpdateCheckRunStatus(ctx, run2.Id, "running", 0, ""); err != nil {
-		t.Fatal(err)
-	}
-	stores.Checks.b.mu.Lock()
-	stores.Checks.b.checkRunClaims[run2.Id] = memoryCheckRunClaim{instance: "inst_b", expires: time.Now().Add(-time.Minute)}
-	stores.Checks.b.mu.Unlock()
-	lapsed, err = stores.Checks.TakeLapsedCheckRuns(ctx, 10)
-	if err != nil || len(lapsed) != 1 || lapsed[0].Id != run2.Id {
-		t.Fatalf("TakeLapsedCheckRuns = %+v, %v, want [%s]", lapsed, err, run2.Id)
-	}
-	stores.Checks.b.mu.Lock()
-	hold, hasHold := stores.Checks.b.checkRunClaims[run2.Id]
-	stores.Checks.b.mu.Unlock()
-	if !hasHold || !hold.expires.After(time.Now()) {
-		t.Fatalf("expected recovery hold lease on lapsed running check, got %+v (exists=%v)", hold, hasHold)
-	}
-
-	// AutomationRun waiting -> running with LeaseUntil is not immediately expired.
-	created, err := stores.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{{
-		Account:      "acme",
-		Folder:       "/acme",
-		AutomationID: "auto_1",
-		EventID:      "ev_1",
-		Status:       storage.AutomationRunQueued,
-		Deadline:     time.Now().Add(-time.Hour), // stale timestamp must be cleared on create
-	}})
-	if err != nil || len(created) != 1 {
-		t.Fatalf("CreateAutomationRuns = %+v, %v", created, err)
-	}
-	if !created[0].Deadline.IsZero() {
-		t.Fatalf("CreateAutomationRuns preserved stale Deadline: %v", created[0].Deadline)
-	}
-	if _, err := stores.Automations.UpdateAutomationRun(ctx, created[0].ID, []string{storage.AutomationRunQueued}, storage.AutomationRunUpdate{
-		Status:   storage.AutomationRunWaiting,
-		Deadline: time.Now().Add(time.Hour),
+	if err := stores.Workflows.PutRevision(ctx, storage.WorkflowRevisionRecord{
+		RevisionDigest: "sha256:sm_rev1", AccountID: "acme", WorkflowID: "ci/unit",
+		CompiledSpecJSON: `{"id":"ci/unit"}`, AuthorityDigest: "sha256:sm_auth1",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := stores.Automations.UpdateAutomationRun(ctx, created[0].ID, []string{storage.AutomationRunWaiting}, storage.AutomationRunUpdate{
-		Status:     storage.AutomationRunRunning,
-		LeaseUntil: time.Now().Add(time.Minute),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	expired, err := stores.Automations.ExpiredAutomationRuns(ctx, 10)
+	evID, _, err := stores.Workflows.IngestDeduplicatedEvent(ctx, storage.WorkflowEventRecord{
+		ID: "ev_sm_1", AccountID: "acme", Kind: "changeset.created",
+	}, "ci/unit", "event", "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(expired) != 0 {
-		t.Fatalf("running automation with atomic LeaseUntil was marked expired: %+v", expired)
+	if _, _, err := stores.Workflows.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID: "inv_sm_1", AccountID: "acme", WorkflowID: "ci/unit", EventID: evID,
+		RevisionDigest: "sha256:sm_rev1", MaxAttempts: 3,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stores.Workflows.CreateRootRun(ctx, storage.WorkflowRunRecord{
+		ID: "run_sm_1", AccountID: "acme", WorkflowID: "ci/unit", InvocationID: "inv_sm_1",
+		ExecutionTarget: "hosted", TrustClass: "hosted",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Mutually exclusive: runner cannot claim a hosted run.
+	if _, _, err := stores.Workflows.ClaimRunnerRun(ctx, "run_sm_1", "r1", "s1", "l1", 0, time.Second, time.Minute); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("ClaimRunnerRun on hosted run err = %v, want ErrConflict", err)
+	}
+	if _, _, err := stores.Workflows.StartHostedRun(ctx, "run_sm_1", "lease_h1", 0, time.Minute); err != nil {
+		t.Fatalf("StartHostedRun: %v", err)
+	}
+	// Releasing lease for callback must block VerifyActiveRunAccess until StartCallback reacquires epoch 2.
+	if err := stores.Workflows.ReleaseLeaseForCallback(ctx, "run_sm_1", 1, time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := stores.Workflows.VerifyActiveRunAccess(ctx, "run_sm_1", 1); !errors.Is(err, storage.ErrStaleEpoch) {
+		t.Fatalf("VerifyActiveRunAccess while waiting callback err = %v, want ErrStaleEpoch", err)
+	}
+	cbRun, _, err := stores.Workflows.StartCallback(ctx, "run_sm_1", "lease_h2", 0, time.Minute)
+	if err != nil || cbRun.ExecutionEpoch != 2 {
+		t.Fatalf("StartCallback = (%+v, %v), want epoch 2", cbRun, err)
+	}
+	if err := stores.Workflows.VerifyActiveRunAccess(ctx, "run_sm_1", 2); err != nil {
+		t.Fatalf("VerifyActiveRunAccess epoch 2: %v", err)
 	}
 }

@@ -22,34 +22,33 @@ type ActionItemProvider interface {
 	ListMyInvitations(ctx context.Context, req *corev1.ListMyInvitationsRequest) (*corev1.ListMyInvitationsResponse, error)
 }
 
-// AutomationFolderReadAuthorizer authorizes reading non-changeset automation
+// WorkflowFolderReadAuthorizer authorizes reading non-changeset workflow
 // runs in an account folder. When nil, watch authorization falls back to
 // account-level read authorization.
-type AutomationFolderReadAuthorizer func(ctx context.Context, subjectID, account, folder string) error
+type WorkflowFolderReadAuthorizer func(ctx context.Context, subjectID, account, folder string) error
 
 // AccountRunnersProvider fetches authorized, enriched runner records for an
 // account so WatchEvents can populate WatchEvent.runner without extra client
-// round-trips. When nil, watch sessions fall back to Agents.ListDaemonsForAccounts.
-type AccountRunnersProvider func(ctx context.Context, subjectID, account string) ([]*corev1.AgentDaemon, error)
+// round-trips. When nil, watch sessions fall back to Runners.ListRunnersForAccounts.
+type AccountRunnersProvider func(ctx context.Context, subjectID, account string) ([]*corev1.Runner, error)
 
 // Service implements gitslice.core.v1.NotificationService, unifying persisted
 // activity notifications with live actionable items (pending agent claims and
 // organization invitations) and real-time event streaming.
 type Service struct {
-	Mirrors                       storage.GitMirrorStore
-	Auth                          storage.AuthStore
-	Changesets                    storage.ChangesetStore
-	Slices                        storage.SliceStore
-	Checks                        storage.CheckStore
-	Automations                   storage.AutomationStore
-	Notifications                 storage.NotificationStore
-	Agents                        storage.AgentStore
-	DomainEvents                  storage.DomainEventStore
-	ActionItems                   ActionItemProvider
-	AuthorizeAutomationFolderRead AutomationFolderReadAuthorizer
-	ListAccountRunners            AccountRunnersProvider
-	AutomationRunProto            func(storage.AutomationRun) *corev1.AutomationRun
-	Watch                         *WatchHub
+	Mirrors                     storage.GitMirrorStore
+	Auth                        storage.AuthStore
+	Changesets                  storage.ChangesetStore
+	Slices                      storage.SliceStore
+	Workflows                   storage.WorkflowV2Store
+	Notifications               storage.NotificationStore
+	Runners                     storage.RunnerStore
+	DomainEvents                storage.DomainEventStore
+	ActionItems                 ActionItemProvider
+	AuthorizeWorkflowFolderRead WorkflowFolderReadAuthorizer
+	ListAccountRunners          AccountRunnersProvider
+	WorkflowRunProto            func(context.Context, storage.WorkflowRunRecord) *corev1.WorkflowRun
+	Watch                       *WatchHub
 }
 
 var _ corev1.NotificationServiceServer = (*Service)(nil)

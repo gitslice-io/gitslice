@@ -21,63 +21,48 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-type AgentDaemon struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	Id         string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Account    string                 `protobuf:"bytes,2,opt,name=account,proto3" json:"account,omitempty"`
-	Name       string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
-	Runtime    string                 `protobuf:"bytes,4,opt,name=runtime,proto3" json:"runtime,omitempty"` // e.g. "automation", "ci", or "runner"
-	Version    string                 `protobuf:"bytes,5,opt,name=version,proto3" json:"version,omitempty"`
-	Status     string                 `protobuf:"bytes,6,opt,name=status,proto3" json:"status,omitempty"` // "online" | "offline"
-	LastSeenAt string                 `protobuf:"bytes,7,opt,name=last_seen_at,json=lastSeenAt,proto3" json:"last_seen_at,omitempty"`
-	CreatedAt  string                 `protobuf:"bytes,8,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	// display_name is what RenameDaemon set, "" if never renamed. Show
-	// display_name when set, else name.
-	DisplayName string `protobuf:"bytes,9,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
-	// ci_slices are the slices that use this daemon as their CI daemon, among
-	// those the caller can read.
-	CiSlices []*SliceRef `protobuf:"bytes,10,rep,name=ci_slices,json=ciSlices,proto3" json:"ci_slices,omitempty"`
-	// mine is true when the caller registered the daemon.
-	Mine bool `protobuf:"varint,11,opt,name=mine,proto3" json:"mine,omitempty"`
-	// manageable is true when the caller may rename the daemon and choose which
-	// slices it is exposed to: they registered it, or own or administer its
-	// account.
-	Manageable bool `protobuf:"varint,13,opt,name=manageable,proto3" json:"manageable,omitempty"`
-	// exposed_to are the slices the daemon is exposed to, among those the caller
-	// can read. Only filled in for daemons the caller manages.
-	ExposedTo []*SliceRef `protobuf:"bytes,12,rep,name=exposed_to,json=exposedTo,proto3" json:"exposed_to,omitempty"`
-	// ci_accounts are the accounts that use this daemon in their account-level
-	// CI runner pool, among accounts the caller can read.
-	CiAccounts []string `protobuf:"bytes,14,rep,name=ci_accounts,json=ciAccounts,proto3" json:"ci_accounts,omitempty"`
-	// metadata holds the machine specs, OS version, container runtimes, and
-	// CLI-reported labels from the runner.
-	Metadata *RunnerMetadata `protobuf:"bytes,15,opt,name=metadata,proto3" json:"metadata,omitempty"`
-	// labels are server-managed purpose labels set via SetDaemonLabels (trusted
-	// for automation routing).
-	Labels []string `protobuf:"bytes,16,rep,name=labels,proto3" json:"labels,omitempty"`
-	// groups are the @account/group handles this runner's identity belongs to,
-	// among accounts the caller can read.
-	Groups []string `protobuf:"bytes,17,rep,name=groups,proto3" json:"groups,omitempty"`
-	// stats_24h summarizes check run activity for this runner over the last 24 hours.
+// Runner represents a registered self-hosted workflow & event runner
+// (`gs runner start`).
+type Runner struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Id      string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Account string                 `protobuf:"bytes,2,opt,name=account,proto3" json:"account,omitempty"`
+	Name    string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	Runtime string                 `protobuf:"bytes,4,opt,name=runtime,proto3" json:"runtime,omitempty"`
+	Version string                 `protobuf:"bytes,5,opt,name=version,proto3" json:"version,omitempty"`
+	// "online" or "offline".
+	Status       string          `protobuf:"bytes,6,opt,name=status,proto3" json:"status,omitempty"`
+	LastSeenAt   string          `protobuf:"bytes,7,opt,name=last_seen_at,json=lastSeenAt,proto3" json:"last_seen_at,omitempty"`
+	CreatedAt    string          `protobuf:"bytes,8,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	DisplayName  string          `protobuf:"bytes,9,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	PoolSlices   []*SliceRef     `protobuf:"bytes,10,rep,name=pool_slices,json=poolSlices,proto3" json:"pool_slices,omitempty"`
+	Mine         bool            `protobuf:"varint,11,opt,name=mine,proto3" json:"mine,omitempty"`
+	ExposedTo    []*SliceRef     `protobuf:"bytes,12,rep,name=exposed_to,json=exposedTo,proto3" json:"exposed_to,omitempty"`
+	Manageable   bool            `protobuf:"varint,13,opt,name=manageable,proto3" json:"manageable,omitempty"`
+	PoolAccounts []string        `protobuf:"bytes,14,rep,name=pool_accounts,json=poolAccounts,proto3" json:"pool_accounts,omitempty"`
+	Metadata     *RunnerMetadata `protobuf:"bytes,15,opt,name=metadata,proto3" json:"metadata,omitempty"`
+	// Server-managed purpose labels (trusted for runs_on & pool routing).
+	Labels        []string            `protobuf:"bytes,16,rep,name=labels,proto3" json:"labels,omitempty"`
+	Groups        []string            `protobuf:"bytes,17,rep,name=groups,proto3" json:"groups,omitempty"`
 	Stats_24H     *RunnerStatsSummary `protobuf:"bytes,18,opt,name=stats_24h,json=stats24h,proto3" json:"stats_24h,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *AgentDaemon) Reset() {
-	*x = AgentDaemon{}
+func (x *Runner) Reset() {
+	*x = Runner{}
 	mi := &file_proto_core_v1_runner_types_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *AgentDaemon) String() string {
+func (x *Runner) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*AgentDaemon) ProtoMessage() {}
+func (*Runner) ProtoMessage() {}
 
-func (x *AgentDaemon) ProtoReflect() protoreflect.Message {
+func (x *Runner) ProtoReflect() protoreflect.Message {
 	mi := &file_proto_core_v1_runner_types_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -89,172 +74,158 @@ func (x *AgentDaemon) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use AgentDaemon.ProtoReflect.Descriptor instead.
-func (*AgentDaemon) Descriptor() ([]byte, []int) {
+// Deprecated: Use Runner.ProtoReflect.Descriptor instead.
+func (*Runner) Descriptor() ([]byte, []int) {
 	return file_proto_core_v1_runner_types_proto_rawDescGZIP(), []int{0}
 }
 
-func (x *AgentDaemon) GetId() string {
+func (x *Runner) GetId() string {
 	if x != nil {
 		return x.Id
 	}
 	return ""
 }
 
-func (x *AgentDaemon) GetAccount() string {
+func (x *Runner) GetAccount() string {
 	if x != nil {
 		return x.Account
 	}
 	return ""
 }
 
-func (x *AgentDaemon) GetName() string {
+func (x *Runner) GetName() string {
 	if x != nil {
 		return x.Name
 	}
 	return ""
 }
 
-func (x *AgentDaemon) GetRuntime() string {
+func (x *Runner) GetRuntime() string {
 	if x != nil {
 		return x.Runtime
 	}
 	return ""
 }
 
-func (x *AgentDaemon) GetVersion() string {
+func (x *Runner) GetVersion() string {
 	if x != nil {
 		return x.Version
 	}
 	return ""
 }
 
-func (x *AgentDaemon) GetStatus() string {
+func (x *Runner) GetStatus() string {
 	if x != nil {
 		return x.Status
 	}
 	return ""
 }
 
-func (x *AgentDaemon) GetLastSeenAt() string {
+func (x *Runner) GetLastSeenAt() string {
 	if x != nil {
 		return x.LastSeenAt
 	}
 	return ""
 }
 
-func (x *AgentDaemon) GetCreatedAt() string {
+func (x *Runner) GetCreatedAt() string {
 	if x != nil {
 		return x.CreatedAt
 	}
 	return ""
 }
 
-func (x *AgentDaemon) GetDisplayName() string {
+func (x *Runner) GetDisplayName() string {
 	if x != nil {
 		return x.DisplayName
 	}
 	return ""
 }
 
-func (x *AgentDaemon) GetCiSlices() []*SliceRef {
+func (x *Runner) GetPoolSlices() []*SliceRef {
 	if x != nil {
-		return x.CiSlices
+		return x.PoolSlices
 	}
 	return nil
 }
 
-func (x *AgentDaemon) GetMine() bool {
+func (x *Runner) GetMine() bool {
 	if x != nil {
 		return x.Mine
 	}
 	return false
 }
 
-func (x *AgentDaemon) GetManageable() bool {
-	if x != nil {
-		return x.Manageable
-	}
-	return false
-}
-
-func (x *AgentDaemon) GetExposedTo() []*SliceRef {
+func (x *Runner) GetExposedTo() []*SliceRef {
 	if x != nil {
 		return x.ExposedTo
 	}
 	return nil
 }
 
-func (x *AgentDaemon) GetCiAccounts() []string {
+func (x *Runner) GetManageable() bool {
 	if x != nil {
-		return x.CiAccounts
+		return x.Manageable
+	}
+	return false
+}
+
+func (x *Runner) GetPoolAccounts() []string {
+	if x != nil {
+		return x.PoolAccounts
 	}
 	return nil
 }
 
-func (x *AgentDaemon) GetMetadata() *RunnerMetadata {
+func (x *Runner) GetMetadata() *RunnerMetadata {
 	if x != nil {
 		return x.Metadata
 	}
 	return nil
 }
 
-func (x *AgentDaemon) GetLabels() []string {
+func (x *Runner) GetLabels() []string {
 	if x != nil {
 		return x.Labels
 	}
 	return nil
 }
 
-func (x *AgentDaemon) GetGroups() []string {
+func (x *Runner) GetGroups() []string {
 	if x != nil {
 		return x.Groups
 	}
 	return nil
 }
 
-func (x *AgentDaemon) GetStats_24H() *RunnerStatsSummary {
+func (x *Runner) GetStats_24H() *RunnerStatsSummary {
 	if x != nil {
 		return x.Stats_24H
 	}
 	return nil
 }
 
-// RunnerMetadata describes the machine specs, OS, capabilities, and labels
-// reported by a runner (`gs runner start` or `gs runner poll`).
 type RunnerMetadata struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	Os                string                 `protobuf:"bytes,1,opt,name=os,proto3" json:"os,omitempty"`                                // e.g. "darwin", "linux", "windows"
-	Arch              string                 `protobuf:"bytes,2,opt,name=arch,proto3" json:"arch,omitempty"`                            // e.g. "arm64", "amd64"
-	OsVersion         string                 `protobuf:"bytes,3,opt,name=os_version,json=osVersion,proto3" json:"os_version,omitempty"` // e.g. "macOS 15.3", "Ubuntu 24.04.2 LTS"
-	CpuCores          int32                  `protobuf:"varint,4,opt,name=cpu_cores,json=cpuCores,proto3" json:"cpu_cores,omitempty"`
-	CpuModel          string                 `protobuf:"bytes,5,opt,name=cpu_model,json=cpuModel,proto3" json:"cpu_model,omitempty"`
-	MemoryBytes       int64                  `protobuf:"varint,6,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
-	DiskFreeBytes     int64                  `protobuf:"varint,7,opt,name=disk_free_bytes,json=diskFreeBytes,proto3" json:"disk_free_bytes,omitempty"`
-	ContainerRuntimes []string               `protobuf:"bytes,8,rep,name=container_runtimes,json=containerRuntimes,proto3" json:"container_runtimes,omitempty"`
-	AllowHostExec     bool                   `protobuf:"varint,9,opt,name=allow_host_exec,json=allowHostExec,proto3" json:"allow_host_exec,omitempty"`
-	CheckConcurrency  int32                  `protobuf:"varint,10,opt,name=check_concurrency,json=checkConcurrency,proto3" json:"check_concurrency,omitempty"`
-	Labels            []string               `protobuf:"bytes,11,rep,name=labels,proto3" json:"labels,omitempty"`
-	Hostname          string                 `protobuf:"bytes,12,opt,name=hostname,proto3" json:"hostname,omitempty"`
-	UptimeSeconds     int64                  `protobuf:"varint,13,opt,name=uptime_seconds,json=uptimeSeconds,proto3" json:"uptime_seconds,omitempty"`
-	// agent_harnesses lists local agent CLIs this runner opts in to executing
-	// (e.g. "claude", "codex", "opencode", "agy", "custom"). Empty means this
-	// runner never claims action.agent jobs.
-	AgentHarnesses []string `protobuf:"bytes,14,rep,name=agent_harnesses,json=agentHarnesses,proto3" json:"agent_harnesses,omitempty"`
-	// agent_sandbox reports the agent execution sandbox mode ("host" or "container").
-	AgentSandbox string `protobuf:"bytes,15,opt,name=agent_sandbox,json=agentSandbox,proto3" json:"agent_sandbox,omitempty"`
-	// check_cache_max_bytes is the configured check-cache byte cap
-	// (0 means unlimited/off; unset means unreported by an older runner).
-	CheckCacheMaxBytes *int64 `protobuf:"varint,16,opt,name=check_cache_max_bytes,json=checkCacheMaxBytes,proto3,oneof" json:"check_cache_max_bytes,omitempty"`
-	// check_cache_used_bytes is the current regular-file bytes under the
-	// runner's check-cache directory (unset when unreported).
-	CheckCacheUsedBytes *int64 `protobuf:"varint,17,opt,name=check_cache_used_bytes,json=checkCacheUsedBytes,proto3,oneof" json:"check_cache_used_bytes,omitempty"`
-	// builder_cache_max_bytes is the configured container builder cache byte cap
-	// (0 means unlimited/off; unset means unreported by an older runner).
-	BuilderCacheMaxBytes *int64 `protobuf:"varint,18,opt,name=builder_cache_max_bytes,json=builderCacheMaxBytes,proto3,oneof" json:"builder_cache_max_bytes,omitempty"`
-	// builder_cache_used_bytes is the current container builder cache usage in
-	// bytes (unset when unavailable or unreported).
-	BuilderCacheUsedBytes *int64 `protobuf:"varint,19,opt,name=builder_cache_used_bytes,json=builderCacheUsedBytes,proto3,oneof" json:"builder_cache_used_bytes,omitempty"`
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	Os                    string                 `protobuf:"bytes,1,opt,name=os,proto3" json:"os,omitempty"`
+	Arch                  string                 `protobuf:"bytes,2,opt,name=arch,proto3" json:"arch,omitempty"`
+	OsVersion             string                 `protobuf:"bytes,3,opt,name=os_version,json=osVersion,proto3" json:"os_version,omitempty"`
+	CpuCores              int32                  `protobuf:"varint,4,opt,name=cpu_cores,json=cpuCores,proto3" json:"cpu_cores,omitempty"`
+	CpuModel              string                 `protobuf:"bytes,5,opt,name=cpu_model,json=cpuModel,proto3" json:"cpu_model,omitempty"`
+	MemoryBytes           int64                  `protobuf:"varint,6,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
+	DiskFreeBytes         int64                  `protobuf:"varint,7,opt,name=disk_free_bytes,json=diskFreeBytes,proto3" json:"disk_free_bytes,omitempty"`
+	ContainerRuntimes     []string               `protobuf:"bytes,8,rep,name=container_runtimes,json=containerRuntimes,proto3" json:"container_runtimes,omitempty"`
+	AllowHostExec         bool                   `protobuf:"varint,9,opt,name=allow_host_exec,json=allowHostExec,proto3" json:"allow_host_exec,omitempty"`
+	Concurrency           int32                  `protobuf:"varint,10,opt,name=concurrency,proto3" json:"concurrency,omitempty"`
+	Labels                []string               `protobuf:"bytes,11,rep,name=labels,proto3" json:"labels,omitempty"`
+	Hostname              string                 `protobuf:"bytes,12,opt,name=hostname,proto3" json:"hostname,omitempty"`
+	UptimeSeconds         int64                  `protobuf:"varint,13,opt,name=uptime_seconds,json=uptimeSeconds,proto3" json:"uptime_seconds,omitempty"`
+	AgentHarnesses        []string               `protobuf:"bytes,14,rep,name=agent_harnesses,json=agentHarnesses,proto3" json:"agent_harnesses,omitempty"`
+	AgentSandbox          string                 `protobuf:"bytes,15,opt,name=agent_sandbox,json=agentSandbox,proto3" json:"agent_sandbox,omitempty"`
+	CheckCacheMaxBytes    *int64                 `protobuf:"varint,16,opt,name=check_cache_max_bytes,json=checkCacheMaxBytes,proto3,oneof" json:"check_cache_max_bytes,omitempty"`
+	CheckCacheUsedBytes   *int64                 `protobuf:"varint,17,opt,name=check_cache_used_bytes,json=checkCacheUsedBytes,proto3,oneof" json:"check_cache_used_bytes,omitempty"`
+	BuilderCacheMaxBytes  *int64                 `protobuf:"varint,18,opt,name=builder_cache_max_bytes,json=builderCacheMaxBytes,proto3,oneof" json:"builder_cache_max_bytes,omitempty"`
+	BuilderCacheUsedBytes *int64                 `protobuf:"varint,19,opt,name=builder_cache_used_bytes,json=builderCacheUsedBytes,proto3,oneof" json:"builder_cache_used_bytes,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -352,9 +323,9 @@ func (x *RunnerMetadata) GetAllowHostExec() bool {
 	return false
 }
 
-func (x *RunnerMetadata) GetCheckConcurrency() int32 {
+func (x *RunnerMetadata) GetConcurrency() int32 {
 	if x != nil {
-		return x.CheckConcurrency
+		return x.Concurrency
 	}
 	return 0
 }
@@ -598,8 +569,8 @@ var File_proto_core_v1_runner_types_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_runner_types_proto_rawDesc = "" +
 	"\n" +
-	" proto/core/v1/runner_types.proto\x12\x10gitslice.core.v1\x1a\x1aproto/core/v1/common.proto\"\xf5\x04\n" +
-	"\vAgentDaemon\x12\x0e\n" +
+	" proto/core/v1/runner_types.proto\x12\x10gitslice.core.v1\x1a\x1aproto/core/v1/common.proto\"\xf8\x04\n" +
+	"\x06Runner\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aaccount\x18\x02 \x01(\tR\aaccount\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x18\n" +
@@ -610,21 +581,21 @@ const file_proto_core_v1_runner_types_proto_rawDesc = "" +
 	"lastSeenAt\x12\x1d\n" +
 	"\n" +
 	"created_at\x18\b \x01(\tR\tcreatedAt\x12!\n" +
-	"\fdisplay_name\x18\t \x01(\tR\vdisplayName\x127\n" +
-	"\tci_slices\x18\n" +
-	" \x03(\v2\x1a.gitslice.core.v1.SliceRefR\bciSlices\x12\x12\n" +
-	"\x04mine\x18\v \x01(\bR\x04mine\x12\x1e\n" +
+	"\fdisplay_name\x18\t \x01(\tR\vdisplayName\x12;\n" +
+	"\vpool_slices\x18\n" +
+	" \x03(\v2\x1a.gitslice.core.v1.SliceRefR\n" +
+	"poolSlices\x12\x12\n" +
+	"\x04mine\x18\v \x01(\bR\x04mine\x129\n" +
+	"\n" +
+	"exposed_to\x18\f \x03(\v2\x1a.gitslice.core.v1.SliceRefR\texposedTo\x12\x1e\n" +
 	"\n" +
 	"manageable\x18\r \x01(\bR\n" +
-	"manageable\x129\n" +
-	"\n" +
-	"exposed_to\x18\f \x03(\v2\x1a.gitslice.core.v1.SliceRefR\texposedTo\x12\x1f\n" +
-	"\vci_accounts\x18\x0e \x03(\tR\n" +
-	"ciAccounts\x12<\n" +
+	"manageable\x12#\n" +
+	"\rpool_accounts\x18\x0e \x03(\tR\fpoolAccounts\x12<\n" +
 	"\bmetadata\x18\x0f \x01(\v2 .gitslice.core.v1.RunnerMetadataR\bmetadata\x12\x16\n" +
 	"\x06labels\x18\x10 \x03(\tR\x06labels\x12\x16\n" +
 	"\x06groups\x18\x11 \x03(\tR\x06groups\x12A\n" +
-	"\tstats_24h\x18\x12 \x01(\v2$.gitslice.core.v1.RunnerStatsSummaryR\bstats24h\"\xdf\x06\n" +
+	"\tstats_24h\x18\x12 \x01(\v2$.gitslice.core.v1.RunnerStatsSummaryR\bstats24h\"\xd4\x06\n" +
 	"\x0eRunnerMetadata\x12\x0e\n" +
 	"\x02os\x18\x01 \x01(\tR\x02os\x12\x12\n" +
 	"\x04arch\x18\x02 \x01(\tR\x04arch\x12\x1d\n" +
@@ -635,9 +606,9 @@ const file_proto_core_v1_runner_types_proto_rawDesc = "" +
 	"\fmemory_bytes\x18\x06 \x01(\x03R\vmemoryBytes\x12&\n" +
 	"\x0fdisk_free_bytes\x18\a \x01(\x03R\rdiskFreeBytes\x12-\n" +
 	"\x12container_runtimes\x18\b \x03(\tR\x11containerRuntimes\x12&\n" +
-	"\x0fallow_host_exec\x18\t \x01(\bR\rallowHostExec\x12+\n" +
-	"\x11check_concurrency\x18\n" +
-	" \x01(\x05R\x10checkConcurrency\x12\x16\n" +
+	"\x0fallow_host_exec\x18\t \x01(\bR\rallowHostExec\x12 \n" +
+	"\vconcurrency\x18\n" +
+	" \x01(\x05R\vconcurrency\x12\x16\n" +
 	"\x06labels\x18\v \x03(\tR\x06labels\x12\x1a\n" +
 	"\bhostname\x18\f \x01(\tR\bhostname\x12%\n" +
 	"\x0euptime_seconds\x18\r \x01(\x03R\ruptimeSeconds\x12'\n" +
@@ -695,16 +666,16 @@ func file_proto_core_v1_runner_types_proto_rawDescGZIP() []byte {
 
 var file_proto_core_v1_runner_types_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_proto_core_v1_runner_types_proto_goTypes = []any{
-	(*AgentDaemon)(nil),        // 0: gitslice.core.v1.AgentDaemon
+	(*Runner)(nil),             // 0: gitslice.core.v1.Runner
 	(*RunnerMetadata)(nil),     // 1: gitslice.core.v1.RunnerMetadata
 	(*RunnerStatsSummary)(nil), // 2: gitslice.core.v1.RunnerStatsSummary
 	(*SliceRef)(nil),           // 3: gitslice.core.v1.SliceRef
 }
 var file_proto_core_v1_runner_types_proto_depIdxs = []int32{
-	3, // 0: gitslice.core.v1.AgentDaemon.ci_slices:type_name -> gitslice.core.v1.SliceRef
-	3, // 1: gitslice.core.v1.AgentDaemon.exposed_to:type_name -> gitslice.core.v1.SliceRef
-	1, // 2: gitslice.core.v1.AgentDaemon.metadata:type_name -> gitslice.core.v1.RunnerMetadata
-	2, // 3: gitslice.core.v1.AgentDaemon.stats_24h:type_name -> gitslice.core.v1.RunnerStatsSummary
+	3, // 0: gitslice.core.v1.Runner.pool_slices:type_name -> gitslice.core.v1.SliceRef
+	3, // 1: gitslice.core.v1.Runner.exposed_to:type_name -> gitslice.core.v1.SliceRef
+	1, // 2: gitslice.core.v1.Runner.metadata:type_name -> gitslice.core.v1.RunnerMetadata
+	2, // 3: gitslice.core.v1.Runner.stats_24h:type_name -> gitslice.core.v1.RunnerStatsSummary
 	4, // [4:4] is the sub-list for method output_type
 	4, // [4:4] is the sub-list for method input_type
 	4, // [4:4] is the sub-list for extension type_name

@@ -202,7 +202,7 @@ func (s *ChangesetService) mergeAndSubmit(ctx context.Context, cs *corev1.Change
 		}
 		extra, err := s.submitExtras(ctx, refreshed, overrideChecks...)
 		if err != nil {
-			return nil, grpcError(err), true
+			return nil, withMergedNote(grpcError(err), merged), true
 		}
 		applyAdminCheckOverrides(&extra, overrideChecks)
 		res, err := s.submitPatchset(ctx, cs.GetId(), merged.GetId(), extra)

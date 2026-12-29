@@ -123,18 +123,18 @@ func seedStoreTestSlice(t *testing.T, ctx context.Context, tx *sql.Tx, d sqldb.D
 	now := time.Now().UTC()
 	if _, err := tx.ExecContext(ctx, d.UpsertDoNothingSQL(
 		"slices",
-		[]string{"id", "account_id", "slug", "version", "definition_hash", "visibility", "included_paths", "required_checks", "created_at", "updated_at"},
+		[]string{"id", "account_id", "slug", "version", "definition_hash", "visibility", "included_paths", "created_at", "updated_at"},
 		[]string{"id"},
 		1,
-	), id, "acct_acme", slug, 1, hash, "private", includedJSON, "[]", now, now); err != nil {
+	), id, "acct_acme", slug, 1, hash, "private", includedJSON, now, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.ExecContext(ctx, d.UpsertDoNothingSQL(
 		"slice_definition_versions",
-		[]string{"slice_id", "version", "definition_hash", "visibility", "included_paths", "required_checks", "required_approvals", "created_at", "created_by"},
+		[]string{"slice_id", "version", "definition_hash", "visibility", "included_paths", "required_approvals", "created_at", "created_by"},
 		[]string{"slice_id", "version"},
 		1,
-	), id, 1, hash, "private", includedJSON, "[]", 0, now, "system"); err != nil {
+	), id, 1, hash, "private", includedJSON, 0, now, "system"); err != nil {
 		t.Fatal(err)
 	}
 	if err := syncSliceIncludedPathsTx(ctx, tx, d, id, included); err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -14,15 +15,13 @@ import (
 	"gitslice.io/gitslice/cli/internal/checkexec"
 	"gitslice.io/gitslice/cli/internal/transfer"
 	clientcache "gitslice.io/gitslice/client/cache"
-	"gitslice.io/gitslice/contracts/checks"
 	"gitslice.io/gitslice/contracts/edgeclient"
+	"gitslice.io/gitslice/contracts/workflowspec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
 )
 
 // HostCallbacks wires CLI-owned operations (dialing, TransferManager batch
@@ -129,10 +128,11 @@ type Daemon struct {
 	WorkingDir           string
 	SendQueue            *SendQueue
 	Name                 string   // registered daemon name, as given
-	Runtime              string   // registered runtime ("automation" or "events")
-	EventsOnly           bool     // listen for push events only; never execute CI checks
+	Runtime              string   // registered runtime ("workflow", "automation", or "events")
+	EventsOnly           bool     // listen for push events only; never execute workflow runs
 	Labels               []string // optional runner labels (--label / GITSLICE_RUNNER_LABELS)
 	AgentHarnesses       []string // local coding agent CLIs opted in via --agent-harness
+	AgentCustomCmd       string   // custom headless agent command template (--agent-cmd)
 	AgentSandbox         string   // "host" (default) or "container"
 	AgentRuntime         string   // container runtime preference for --agent-sandbox container
 	AgentImage           string   // default container image for --agent-sandbox container
@@ -142,19 +142,21 @@ type Daemon struct {
 	AgentMemory          string   // memory limit for sandboxed container agents (default "4g")
 	AgentCPUs            string   // CPU limit for sandboxed container agents (default "2")
 	AgentSkipPermissions bool     // bypass interactive harness permission prompts on headless host runs
-	// OnRunnerJobReady wakes the runner's runs_on claim loop immediately when
-	// the server pushes a RunnerJobReady notice over the Connect stream.
-	OnRunnerJobReady func(*corev1.RunnerJobReady)
-	// OnCancelAutomationRun cancels an active local automation run immediately
-	// when the server pushes a CancelAutomationRun notice.
-	OnCancelAutomationRun func(*corev1.CancelAutomationRun)
-	// OnStandbyChange notifies the runner's runs_on claim loop when the daemon
-	// detaches into standby or wakes from the doorbell so it never sleeps on a
-	// stale push-connected interval.
+	// ArchiveHTTPBaseURL optionally overrides the HTTP(S) base URL used for
+	// /v1/runs/archive/* and /v1/runs/cache/* calls (primarily for unit tests).
+	ArchiveHTTPBaseURL string
+	// ArchiveHTTPClient optionally overrides the HTTP client used for
+	// /v1/runs/archive/* and /v1/runs/cache/* calls (primarily for unit tests).
+	ArchiveHTTPClient *http.Client
+	// AgentJobRunner optionally overrides ExecuteAgentJob (primarily for unit tests).
+	AgentJobRunner func(ctx context.Context, opts AgentExecOptions) AgentExecResult
+	// RunExecHook optionally overrides checkexec.Run (primarily for unit tests).
+	RunExecHook func(ctx context.Context, workspaceRoot string, spec workflowspec.ExecSpec) (checkexec.Result, error)
+	// OnStandbyChange notifies listeners when the daemon connects, detaches into
+	// standby, or wakes from the doorbell.
 	OnStandbyChange func()
-	// ExternalBusy reports whether out-of-band runner work (such as active
-	// runs_on bash/agent automation jobs) is currently executing so the daemon
-	// never detaches into standby or auto-upgrades mid-job.
+	// ExternalBusy reports whether out-of-band runner work is currently executing
+	// so the daemon never detaches into standby or auto-upgrades mid-job.
 	ExternalBusy func() bool
 	DaemonID     string // registered daemon id from server ack; guarded by mu
 	// InstanceID names this process to the server, which sends each check
@@ -188,7 +190,7 @@ type Daemon struct {
 	// RunnerService.Connect stream for push notifications (design/44) and `gs ci`
 	// can delegate local containerized checks through the runner's CheckSlots.
 	EventsSocket     string
-	LocalCheckRunner func(ctx context.Context, workspaceRoot string, spec checks.CheckSpec) (checkexec.Result, error)
+	LocalCheckRunner func(ctx context.Context, workspaceRoot string, spec workflowspec.ExecSpec) (checkexec.Result, error)
 	eventRelay       *eventRelayHub
 	subSyncMu        sync.Mutex
 	wakeStandby      chan struct{}
@@ -213,7 +215,7 @@ type Daemon struct {
 	onceCancel     context.CancelFunc
 
 	mu                  sync.Mutex
-	checkRuns           map[string]context.CancelFunc
+	checkRuns           map[string]activeRunEntry
 	checkRunOutboxes    map[string]*CheckRunOutbox
 	checkRunOutboxOrder []string
 	recentCheckRuns     map[string]struct{}
@@ -241,7 +243,7 @@ func NewDaemon(baseCtx context.Context, host HostCallbacks) *Daemon {
 	return &Daemon{
 		Host:                  host,
 		BaseCtx:               baseCtx,
-		checkRuns:             map[string]context.CancelFunc{},
+		checkRuns:             map[string]activeRunEntry{},
 		recentCheckRuns:       map[string]struct{}{},
 		CheckSlots:            CheckSlotsFromEnv(),
 		InstanceID:            NewInstanceID(),
@@ -264,7 +266,7 @@ func (d *Daemon) Run(ctx context.Context, runtimeName string, idleTimeout time.D
 	} else if d.EventsOnly {
 		d.Runtime = EventsRuntimeName
 	} else if d.Runtime == "" {
-		d.Runtime = AutomationRuntimeName
+		d.Runtime = WorkflowRuntimeName
 	}
 	if d.EventsOnly {
 		d.DetachAfter = 0
@@ -378,14 +380,7 @@ func (d *Daemon) ServeConnection(ctx context.Context, name, runtimeName string, 
 	connCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	openConnect := func(streamCtx context.Context, legacy bool) (DaemonConnectStream, error) {
-		authCtx := d.Host.authContext(streamCtx)
-		if legacy {
-			return corev1.NewAgentServiceClient(conn).Connect(authCtx)
-		}
-		return corev1.NewRunnerServiceClient(conn).Connect(authCtx)
-	}
-	stream, err := openConnect(connCtx, false)
+	stream, err := corev1.NewRunnerServiceClient(conn).Connect(d.Host.authContext(connCtx))
 	if err != nil {
 		return err
 	}
@@ -394,25 +389,11 @@ func (d *Daemon) ServeConnection(ctx context.Context, name, runtimeName string, 
 		return err
 	}
 	registered, err := stream.Recv()
-	if status.Code(err) == codes.Unimplemented {
-		// Transparently fall back to legacy AgentService on older servers.
-		cancel()
-		connCtx, cancel = context.WithCancel(ctx)
-		defer cancel()
-		stream, err = openConnect(connCtx, true)
-		if err != nil {
-			return err
-		}
-		if err := stream.Send(registerMsg); err != nil {
-			return err
-		}
-		registered, err = stream.Recv()
-	}
 	if err != nil {
 		return err
 	}
 	ack := registered.GetRegistered()
-	if ack == nil || strings.TrimSpace(ack.GetDaemonId()) == "" {
+	if ack == nil || strings.TrimSpace(ack.GetRunnerId()) == "" {
 		return NewError("runner_protocol_error", "server did not acknowledge runner registration", "Try restarting the runner.")
 	}
 
@@ -443,16 +424,16 @@ func (d *Daemon) ServeConnection(ctx context.Context, name, runtimeName string, 
 		}
 	}()
 
-	d.SetDaemonID(ack.GetDaemonId())
+	d.SetDaemonID(ack.GetRunnerId())
 	d.notifyCLIUpdate(ack.GetLatestCliVersion())
 	lastInbound := NewInboundState(time.Now())
 	if reportOnline {
 		if d.Host.ReportOnline != nil {
-			if err := d.Host.ReportOnline(ack.GetDaemonId()); err != nil {
+			if err := d.Host.ReportOnline(ack.GetRunnerId()); err != nil {
 				return err
 			}
 		} else if !d.Quiet {
-			fmt.Fprintf(d.Host.stdout(), "runner %s online\n", ack.GetDaemonId())
+			fmt.Fprintf(d.Host.stdout(), "runner %s online\n", ack.GetRunnerId())
 		}
 	}
 
@@ -494,9 +475,9 @@ func (d *Daemon) ServeConnection(ctx context.Context, name, runtimeName string, 
 func (d *Daemon) CancelAll() {
 	d.mu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(d.checkRuns))
-	for _, cancel := range d.checkRuns {
-		if cancel != nil {
-			cancels = append(cancels, cancel)
+	for _, entry := range d.checkRuns {
+		if entry.cancel != nil {
+			cancels = append(cancels, entry.cancel)
 		}
 	}
 	d.mu.Unlock()

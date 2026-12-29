@@ -49,8 +49,8 @@ func TestApprovePatchsetCICLI(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil)
 	ref, err := mem.Repository.GetRef(ctx, storage.DefaultTargetRef)
 	if err != nil {
@@ -111,20 +111,20 @@ func TestApprovePatchsetCICLI(t *testing.T) {
 	outsiderHome := setupHome(outsiderToken, "user_outsider")
 
 	// Outsider cannot approve CI.
-	if _, err := runCLI(outsiderHome, "auto", "approve-ci", cs.GetId()); err == nil {
-		t.Fatalf("expected outsider gs auto approve-ci to fail")
+	if _, err := runCLI(outsiderHome, "cs", "approve-ci", cs.GetId()); err == nil {
+		t.Fatalf("expected outsider gs cs approve-ci to fail")
 	}
 
 	// Owner approves CI and gets structured JSON output.
-	out, err := runCLI(aliceHome, "auto", "approve-ci", cs.GetId(), "--json")
+	out, err := runCLI(aliceHome, "cs", "approve-ci", cs.GetId(), "--json")
 	if err != nil {
-		t.Fatalf("alice gs auto approve-ci: %v", err)
+		t.Fatalf("alice gs cs approve-ci: %v", err)
 	}
 	var got cli.TestApprovePatchsetCIOutput
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("decode JSON %q: %v", out, err)
 	}
-	if got.ChangesetID != cs.GetId() || got.PatchsetID != ps.GetId() || !got.Created || got.AllowedBy != "user_alice" {
+	if got.ChangesetID != cs.GetId() || got.PatchsetID != ps.GetId() || !got.Created || got.AllowedBySubjectID != "user_alice" {
 		t.Fatalf("unexpected approve-ci output: %+v", got)
 	}
 }

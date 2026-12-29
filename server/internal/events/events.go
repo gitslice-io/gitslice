@@ -188,19 +188,6 @@ func (s *changesetStore) MarkSubmittedFromExternal(ctx context.Context, changese
 	return transitioned, err
 }
 
-func (s *changesetStore) ReportCheckResult(ctx context.Context, changesetID, subjectID, checkName, status string) (*corev1.ReportCheckResultResponse, error) {
-	res, err := s.ChangesetStore.ReportCheckResult(ctx, changesetID, subjectID, checkName, status)
-	if err == nil && terminalCheckStatus(status) {
-		s.emitter.Emit(ctx, storage.Event{
-			Kind:           storage.EventCheckRunCompleted,
-			ChangesetID:    changesetID,
-			ActorSubjectID: actor(ctx, subjectID),
-			Data:           data(map[string]string{"name": checkName, "status": status}),
-		})
-	}
-	return res, err
-}
-
 // PublishPending lands submitted changesets. The store records their
 // changeset.submitted events in the publishing transaction; fan them out.
 func (s *changesetStore) PublishPending(ctx context.Context, limit int) (int, error) {
@@ -228,71 +215,34 @@ func (s *changesetStore) Abandon(ctx context.Context, changesetID string) error 
 	return err
 }
 
-// terminalCheckStatus reports whether a check status is final: reported
-// results use pass/fail, check runs passed/failed/errored/skipped/canceled.
-func terminalCheckStatus(status string) bool {
-	switch status {
-	case "pass", "fail", "passed", "failed", "errored", "skipped", "canceled", "success", "failure":
-		return true
+// WrapWorkflows emits changeset.updated when a patchset CI allowance is granted.
+func WrapWorkflows(inner storage.WorkflowV2Store, emitter Emitter) storage.WorkflowV2Store {
+	if inner == nil {
+		return nil
 	}
-	return false
+	return &workflowStore{WorkflowV2Store: inner, emitter: emitter}
 }
 
-// WrapChecks emits check_run.completed when a check run finishes while
-// preserving optional storage.BatchCheckRunSummaryStore implemented by inner.
-func WrapChecks(inner storage.CheckStore, emitter Emitter) storage.CheckStore {
-	wrapped := &checkStore{CheckStore: inner, emitter: emitter}
-	if batch, ok := inner.(storage.BatchCheckRunSummaryStore); ok {
-		return &checkStoreWithBatchSummary{checkStore: wrapped, BatchCheckRunSummaryStore: batch}
-	}
-	return wrapped
-}
-
-type checkStore struct {
-	storage.CheckStore
+type workflowStore struct {
+	storage.WorkflowV2Store
 	emitter Emitter
 }
 
-type checkStoreWithBatchSummary struct {
-	*checkStore
-	storage.BatchCheckRunSummaryStore
-}
-
-func (s *checkStore) UpdateCheckRunStatus(ctx context.Context, runID, status string, exitCode int32, summary string) (*corev1.CheckRun, error) {
-	run, err := s.CheckStore.UpdateCheckRunStatus(ctx, runID, status, exitCode, summary)
-	if err == nil && run != nil && terminalCheckStatus(run.Status) {
+func (s *workflowStore) ApprovePatchsetCI(ctx context.Context, changesetID, patchsetID, allowedBySubjectID string) (storage.PatchsetCIAllowance, bool, error) {
+	allowance, created, err := s.WorkflowV2Store.ApprovePatchsetCI(ctx, changesetID, patchsetID, allowedBySubjectID)
+	if err == nil && created {
 		s.emitter.Emit(ctx, storage.Event{
-			Kind:           storage.EventCheckRunCompleted,
-			CheckRunID:     run.Id,
-			ChangesetID:    run.ChangesetId,
-			PatchsetID:     run.PatchsetId,
-			ActorSubjectID: actor(ctx, ""),
+			Kind:           storage.EventChangesetUpdated,
+			ChangesetID:    changesetID,
+			PatchsetID:     patchsetID,
+			ActorSubjectID: actor(ctx, allowedBySubjectID),
 		})
 	}
-	return run, err
+	return allowance, created, err
 }
 
-func (s *checkStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context, changesetID, currentPatchsetID string) ([]*corev1.CheckRun, error) {
-	runs, err := s.CheckStore.CancelOpenCheckRunsBeforePatchset(ctx, changesetID, currentPatchsetID)
-	if err == nil {
-		for _, run := range runs {
-			if run == nil {
-				continue
-			}
-			s.emitter.Emit(ctx, storage.Event{
-				Kind:           storage.EventCheckRunCompleted,
-				CheckRunID:     run.Id,
-				ChangesetID:    run.ChangesetId,
-				PatchsetID:     run.PatchsetId,
-				ActorSubjectID: actor(ctx, ""),
-			})
-		}
-	}
-	return runs, err
-}
-
-func (s *checkStore) ApprovePatchsetCI(ctx context.Context, changesetID, patchsetID, allowedBySubjectID string) (storage.PatchsetCIAllowance, bool, error) {
-	allowance, created, err := s.CheckStore.ApprovePatchsetCI(ctx, changesetID, patchsetID, allowedBySubjectID)
+func (s *workflowStore) AllowPatchsetSecrets(ctx context.Context, changesetID, patchsetID, allowedBySubjectID string) (storage.PatchsetSecretAllowance, bool, error) {
+	allowance, created, err := s.WorkflowV2Store.AllowPatchsetSecrets(ctx, changesetID, patchsetID, allowedBySubjectID)
 	if err == nil && created {
 		s.emitter.Emit(ctx, storage.Event{
 			Kind:           storage.EventChangesetUpdated,

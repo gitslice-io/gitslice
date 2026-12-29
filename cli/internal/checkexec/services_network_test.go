@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 func TestIsNetworkPoolExhausted(t *testing.T) {
@@ -31,7 +31,7 @@ func TestContainerAndServiceRunArgsIncludeManagedLabels(t *testing.T) {
 	currentPIDFn = func() int { return 4242 }
 	t.Cleanup(func() { currentPIDFn = origPID })
 
-	runArgs, err := containerRunArgs("/tmp/ws", "busybox:latest", "gitslice-run-abc", checks.CheckSpec{Run: "true"}, containerRun{})
+	runArgs, err := containerRunArgs("/tmp/ws", "busybox:latest", "gitslice-run-abc", workflowspec.ExecSpec{Run: "true"}, containerRun{})
 	if err != nil {
 		t.Fatalf("containerRunArgs() error = %v", err)
 	}
@@ -41,7 +41,7 @@ func TestContainerAndServiceRunArgsIncludeManagedLabels(t *testing.T) {
 		}
 	}
 
-	svcArgs, err := serviceRunArgs("gitslice-svc-abc", "gitslice-net-abc", checks.ServiceSpec{Name: "db", Image: "postgres:16"}, "")
+	svcArgs, err := serviceRunArgs("gitslice-svc-abc", "gitslice-net-abc", workflowspec.ExecServiceSpec{Name: "db", Image: "postgres:16"}, "")
 	if err != nil {
 		t.Fatalf("serviceRunArgs() error = %v", err)
 	}
@@ -321,7 +321,7 @@ exit 1
 
 func TestPodmanCNISharedServiceNetNS(t *testing.T) {
 	// serviceRunArgsForRuntime omits --network-alias for none, "", and container:*.
-	anchorOffline, err := serviceRunArgsForRuntime("gitslice-svc-a", "none", checks.ServiceSpec{Name: "postgres", Image: "postgres:16"}, "", true)
+	anchorOffline, err := serviceRunArgsForRuntime("gitslice-svc-a", "none", workflowspec.ExecServiceSpec{Name: "postgres", Image: "postgres:16"}, "", true)
 	if err != nil {
 		t.Fatalf("anchorOffline error = %v", err)
 	}
@@ -332,7 +332,7 @@ func TestPodmanCNISharedServiceNetNS(t *testing.T) {
 		t.Fatalf("anchorOffline = %#v, must not pass --network-alias", anchorOffline)
 	}
 
-	anchorOnline, err := serviceRunArgsForRuntime("gitslice-svc-a", "", checks.ServiceSpec{Name: "postgres", Image: "postgres:16"}, "", true)
+	anchorOnline, err := serviceRunArgsForRuntime("gitslice-svc-a", "", workflowspec.ExecServiceSpec{Name: "postgres", Image: "postgres:16"}, "", true)
 	if err != nil {
 		t.Fatalf("anchorOnline error = %v", err)
 	}
@@ -340,7 +340,7 @@ func TestPodmanCNISharedServiceNetNS(t *testing.T) {
 		t.Fatalf("anchorOnline = %#v, must omit --network and --network-alias", anchorOnline)
 	}
 
-	peerArgs, err := serviceRunArgsForRuntime("gitslice-svc-b", "container:gitslice-svc-a", checks.ServiceSpec{Name: "redis", Image: "redis:7"}, "", true)
+	peerArgs, err := serviceRunArgsForRuntime("gitslice-svc-b", "container:gitslice-svc-a", workflowspec.ExecServiceSpec{Name: "redis", Image: "redis:7"}, "", true)
 	if err != nil {
 		t.Fatalf("peerArgs error = %v", err)
 	}
@@ -381,8 +381,8 @@ exit 0
 	}
 
 	rt := RuntimeInfo{Name: "podman", Path: fakePodman, Rootless: true, PodmanCNI: true}
-	svc, _, res, err := startServices(context.Background(), rt, checks.CheckSpec{
-		Services: []checks.ServiceSpec{
+	svc, _, res, err := startServices(context.Background(), rt, workflowspec.ExecSpec{
+		Services: []workflowspec.ExecServiceSpec{
 			{Name: "postgres", Image: "postgres:16"},
 			{Name: "redis", Image: "redis:7"},
 		},
@@ -412,7 +412,7 @@ exit 0
 	// Verify check container args joining svc.network omit --add-host and
 	// --userns=keep-id/--user (runc rejects sysfs mount when a child userns
 	// joins a parent userns's network namespace) and bind-mount hostsFile.
-	checkArgs, err := containerRunArgs("/tmp/ws", "golang:1.24", "gitslice-chk-test", checks.CheckSpec{
+	checkArgs, err := containerRunArgs("/tmp/ws", "golang:1.24", "gitslice-chk-test", workflowspec.ExecSpec{
 		Run:     "true",
 		Network: true,
 		Env:     map[string]string{"GITSLICE_BRIDGE_URL": "http://host.containers.internal:43210/b/x"},

@@ -282,7 +282,7 @@ func TestParseDuration(t *testing.T) {
 }
 
 func TestResolverLookup(t *testing.T) {
-	cfg := []byte("version: 1\ncache:\n  mounts:\n    - name: cargo\n      mount_path: target\n      key: rust-{{os}}-{{arch}}\n")
+	cfg := []byte("version: 2\ncache:\n  mounts:\n    - name: cargo\n      mount_path: target\n      key: rust-{{os}}-{{arch}}\n")
 	resolver := NewResolver(func(_ context.Context, _, p string) ([]byte, bool, error) {
 		if p == "/acme/app/.gitslice/config.yaml" {
 			return cfg, true, nil

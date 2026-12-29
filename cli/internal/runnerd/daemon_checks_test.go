@@ -18,33 +18,34 @@ func TestHandleRunChecksDedupsRecentlyCompletedRunID(t *testing.T) {
 	defer stop()
 
 	sendQueue := &SendQueue{
-		Ch:   make(chan *corev1.DaemonMessage, 16),
+		Ch:   make(chan *corev1.RunnerMessage, 16),
 		Done: make(chan struct{}),
 	}
 	d := newTestCheckDaemon(t)
 	d.Host.ServerAddr = addr
 	d.BaseCtx = context.Background()
 	d.SendQueue = sendQueue
-	d.checkRuns = map[string]context.CancelFunc{}
-	req := &corev1.RunChecks{
-		ResultTreeId: "tree-1",
-		ServerAddr:   addr,
-		Checks: []*corev1.CheckRunSpec{{
+	d.checkRuns = map[string]activeRunEntry{}
+	req := &corev1.AssignRuns{
+		ServerAddr: addr,
+		Runs: []*corev1.WorkflowRunAssignment{{
 			RunId:            "run-dup",
-			Name:             "unit",
+			ExecutionEpoch:   1,
+			WorkflowId:       "unit",
+			ResultTreeId:     "tree-1",
 			Command:          "printf ran",
 			MaterializePaths: []string{"/"},
 		}},
 	}
 
-	d.HandleRunChecks(req)
-	d.HandleRunChecks(req)
+	d.HandleAssignRuns(req)
+	d.HandleAssignRuns(req)
 
 	terminal := 0
 	for {
 		select {
 		case msg := <-sendQueue.Ch:
-			update := msg.GetCheckUpdate()
+			update := msg.GetRunUpdate()
 			if update != nil && update.GetRunId() == "run-dup" && update.GetFinal() {
 				terminal++
 			}
@@ -63,34 +64,35 @@ func TestHandleRunChecksEmitsRunningBeforeTerminal(t *testing.T) {
 	defer stop()
 
 	sendQueue := &SendQueue{
-		Ch:   make(chan *corev1.DaemonMessage, 16),
+		Ch:   make(chan *corev1.RunnerMessage, 16),
 		Done: make(chan struct{}),
 	}
 	d := newTestCheckDaemon(t)
 	d.Host.ServerAddr = addr
 	d.BaseCtx = context.Background()
 	d.SendQueue = sendQueue
-	d.checkRuns = map[string]context.CancelFunc{}
-	req := &corev1.RunChecks{
-		ResultTreeId: "tree-1",
-		ServerAddr:   addr,
-		Checks: []*corev1.CheckRunSpec{{
+	d.checkRuns = map[string]activeRunEntry{}
+	req := &corev1.AssignRuns{
+		ServerAddr: addr,
+		Runs: []*corev1.WorkflowRunAssignment{{
 			RunId:            "run-running",
-			Name:             "unit",
+			ExecutionEpoch:   1,
+			WorkflowId:       "unit",
+			ResultTreeId:     "tree-1",
 			Command:          "printf done",
 			MaterializePaths: []string{"/"},
 		}},
 	}
 
-	d.HandleRunChecks(req)
+	d.HandleAssignRuns(req)
 
 	updates := collectCheckRunUpdates(sendQueue.Ch, "run-running")
 	if len(updates) < 2 {
 		t.Fatalf("check updates = %d, want running and terminal", len(updates))
 	}
 	running := updates[0]
-	if running.GetStatus() != "running" {
-		t.Fatalf("first update status = %q, want running", running.GetStatus())
+	if running.GetPhase() != "running" {
+		t.Fatalf("first update phase = %q, want running", running.GetPhase())
 	}
 	if running.GetFinal() {
 		t.Fatal("running update Final = true, want false")
@@ -98,7 +100,7 @@ func TestHandleRunChecksEmitsRunningBeforeTerminal(t *testing.T) {
 	if running.GetClientSeq() != 1 {
 		t.Fatalf("running update client_seq = %d, want 1", running.GetClientSeq())
 	}
-	var terminal *corev1.CheckRunUpdate
+	var terminal *corev1.WorkflowRunUpdate
 	for _, update := range updates {
 		if update.GetFinal() {
 			terminal = update
@@ -117,8 +119,8 @@ func TestCheckRunUpdatesResentAfterQueueSwap(t *testing.T) {
 	firstQueue := newTestAgentSendQueue(8)
 	d.SendQueue = firstQueue
 
-	d.sendCheckRunUpdate(&corev1.CheckRunUpdate{RunId: "run-resend", Status: "running", ClientSeq: 1})
-	d.sendCheckRunUpdate(&corev1.CheckRunUpdate{RunId: "run-resend", LogChunk: "hello\n", Stream: "stdout", ClientSeq: 2})
+	d.sendRunUpdate(&corev1.WorkflowRunUpdate{RunId: "run-resend", ExecutionEpoch: 1, Phase: "running", ClientSeq: 1})
+	d.sendRunUpdate(&corev1.WorkflowRunUpdate{RunId: "run-resend", ExecutionEpoch: 1, LogChunk: "hello\n", Stream: "stdout", ClientSeq: 2})
 
 	if got := collectCheckRunSeqs(firstQueue.Ch, "run-resend"); !sameInt64s(got, []int64{1, 2}) {
 		t.Fatalf("first queue seqs = %v, want [1 2]", got)
@@ -136,10 +138,10 @@ func TestCheckRunUpdatesResentAfterQueueSwap(t *testing.T) {
 func TestCheckRunAckPrunesPendingBuffer(t *testing.T) {
 	d := newTestCheckDaemon(t)
 	for seq := int64(1); seq <= 3; seq++ {
-		d.sendCheckRunUpdate(&corev1.CheckRunUpdate{RunId: "run-ack", LogChunk: fmt.Sprintf("line %d\n", seq), Stream: "stdout", ClientSeq: seq})
+		d.sendRunUpdate(&corev1.WorkflowRunUpdate{RunId: "run-ack", ExecutionEpoch: 1, LogChunk: fmt.Sprintf("line %d\n", seq), Stream: "stdout", ClientSeq: seq})
 	}
 
-	d.HandleCheckRunAck(&corev1.CheckRunAck{RunId: "run-ack", AckedClientSeq: 2})
+	d.HandleWorkflowRunAck(&corev1.WorkflowRunAck{RunId: "run-ack", ExecutionEpoch: 1, AckedClientSeq: 2})
 
 	pending := pendingCheckRunSeqs(t, d, "run-ack")
 	if !sameInt64s(pending, []int64{3}) {
@@ -149,15 +151,21 @@ func TestCheckRunAckPrunesPendingBuffer(t *testing.T) {
 
 func TestCheckRunTerminalAckRemovesOutbox(t *testing.T) {
 	d := newTestCheckDaemon(t)
-	d.sendCheckRunUpdate(&corev1.CheckRunUpdate{RunId: "run-terminal", Status: "running", ClientSeq: 1})
-	d.sendCheckRunUpdate(&corev1.CheckRunUpdate{RunId: "run-terminal", Status: "passed", ClientSeq: 2, Final: true})
+	d.sendRunUpdate(&corev1.WorkflowRunUpdate{RunId: "run-terminal", ExecutionEpoch: 1, Phase: "running", ClientSeq: 1})
+	d.sendRunUpdate(&corev1.WorkflowRunUpdate{RunId: "run-terminal", ExecutionEpoch: 1, Phase: "completed", Conclusion: "success", ClientSeq: 2, Final: true})
 
-	d.HandleCheckRunAck(&corev1.CheckRunAck{RunId: "run-terminal", AckedClientSeq: 1})
+	d.HandleWorkflowRunAck(&corev1.WorkflowRunAck{RunId: "run-terminal", ExecutionEpoch: 1, AckedClientSeq: 1})
 	if !checkRunOutboxExists(d, "run-terminal") {
 		t.Fatal("outbox removed before terminal update was acked")
 	}
 
-	d.HandleCheckRunAck(&corev1.CheckRunAck{RunId: "run-terminal", AckedClientSeq: 2})
+	// Stale epoch ack is ignored.
+	d.HandleWorkflowRunAck(&corev1.WorkflowRunAck{RunId: "run-terminal", ExecutionEpoch: 2, AckedClientSeq: 2})
+	if !checkRunOutboxExists(d, "run-terminal") {
+		t.Fatal("outbox removed by mismatched execution epoch ack")
+	}
+
+	d.HandleWorkflowRunAck(&corev1.WorkflowRunAck{RunId: "run-terminal", ExecutionEpoch: 1, AckedClientSeq: 2})
 	if checkRunOutboxExists(d, "run-terminal") {
 		t.Fatal("outbox still exists after terminal update was acked")
 	}
@@ -166,12 +174,12 @@ func TestCheckRunTerminalAckRemovesOutbox(t *testing.T) {
 func TestCheckRunPendingCapDropsLogOnlyUpdatesFirst(t *testing.T) {
 	d := newTestCheckDaemon(t)
 	runID := "run-cap"
-	d.sendCheckRunUpdate(&corev1.CheckRunUpdate{RunId: runID, Status: "running", ClientSeq: 1})
+	d.sendRunUpdate(&corev1.WorkflowRunUpdate{RunId: runID, ExecutionEpoch: 1, Phase: "running", ClientSeq: 1})
 	for seq := int64(2); seq <= int64(MaxPendingCheckRunUpdates+5); seq++ {
-		d.sendCheckRunUpdate(&corev1.CheckRunUpdate{RunId: runID, LogChunk: fmt.Sprintf("line %d\n", seq), Stream: "stdout", ClientSeq: seq})
+		d.sendRunUpdate(&corev1.WorkflowRunUpdate{RunId: runID, ExecutionEpoch: 1, LogChunk: fmt.Sprintf("line %d\n", seq), Stream: "stdout", ClientSeq: seq})
 	}
 	terminalSeq := int64(MaxPendingCheckRunUpdates + 6)
-	d.sendCheckRunUpdate(&corev1.CheckRunUpdate{RunId: runID, Status: "passed", ClientSeq: terminalSeq, Final: true})
+	d.sendRunUpdate(&corev1.WorkflowRunUpdate{RunId: runID, ExecutionEpoch: 1, Phase: "completed", Conclusion: "success", ClientSeq: terminalSeq, Final: true})
 
 	outbox := checkRunOutboxForTest(t, d, runID)
 	outbox.OutMu.Lock()
@@ -179,8 +187,8 @@ func TestCheckRunPendingCapDropsLogOnlyUpdatesFirst(t *testing.T) {
 	if got := len(outbox.Pending); got != MaxPendingCheckRunUpdates {
 		t.Fatalf("pending len = %d, want %d", got, MaxPendingCheckRunUpdates)
 	}
-	if first := outbox.Pending[0]; first.GetClientSeq() != 1 || first.GetStatus() != "running" {
-		t.Fatalf("first pending update = seq %d status %q, want running seq 1", first.GetClientSeq(), first.GetStatus())
+	if first := outbox.Pending[0]; first.GetClientSeq() != 1 || first.GetPhase() != "running" {
+		t.Fatalf("first pending update = seq %d phase %q, want running seq 1", first.GetClientSeq(), first.GetPhase())
 	}
 	last := outbox.Pending[len(outbox.Pending)-1]
 	if last.GetClientSeq() != terminalSeq || !last.GetFinal() {
@@ -199,24 +207,25 @@ func TestHandleRunChecksHonorsCheckConcurrency(t *testing.T) {
 	defer stop()
 
 	sendQueue := &SendQueue{
-		Ch:   make(chan *corev1.DaemonMessage, 64),
+		Ch:   make(chan *corev1.RunnerMessage, 64),
 		Done: make(chan struct{}),
 	}
 	d := newTestCheckDaemon(t)
 	d.Host.ServerAddr = addr
 	d.BaseCtx = context.Background()
 	d.SendQueue = sendQueue
-	d.checkRuns = map[string]context.CancelFunc{}
+	d.checkRuns = map[string]activeRunEntry{}
 	d.CheckSlots = make(chan struct{}, 1)
 
 	marks := t.TempDir()
-	request := func(name string) *corev1.RunChecks {
-		return &corev1.RunChecks{
-			ResultTreeId: "tree-1",
-			ServerAddr:   addr,
-			Checks: []*corev1.CheckRunSpec{{
+	request := func(name string) *corev1.AssignRuns {
+		return &corev1.AssignRuns{
+			ServerAddr: addr,
+			Runs: []*corev1.WorkflowRunAssignment{{
 				RunId:            "run-" + name,
-				Name:             name,
+				ExecutionEpoch:   1,
+				WorkflowId:       name,
+				ResultTreeId:     "tree-1",
 				Command:          fmt.Sprintf("echo start >> %[1]s/log; sleep 0.3; echo end >> %[1]s/log", filepath.ToSlash(marks)),
 				MaterializePaths: []string{"/"},
 			}},
@@ -225,9 +234,9 @@ func TestHandleRunChecksHonorsCheckConcurrency(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, name := range []string{"one", "two"} {
 		wg.Add(1)
-		go func(req *corev1.RunChecks) {
+		go func(req *corev1.AssignRuns) {
 			defer wg.Done()
-			d.HandleRunChecks(req)
+			d.HandleAssignRuns(req)
 		}(request(name))
 	}
 	wg.Wait()
@@ -247,29 +256,30 @@ func TestHandleRunChecksRunsOneRequestsChecksSideBySide(t *testing.T) {
 	defer stop()
 
 	sendQueue := &SendQueue{
-		Ch:   make(chan *corev1.DaemonMessage, 64),
+		Ch:   make(chan *corev1.RunnerMessage, 64),
 		Done: make(chan struct{}),
 	}
 	d := newTestCheckDaemon(t)
 	d.Host.ServerAddr = addr
 	d.BaseCtx = context.Background()
 	d.SendQueue = sendQueue
-	d.checkRuns = map[string]context.CancelFunc{}
+	d.checkRuns = map[string]activeRunEntry{}
 	d.CheckSlots = make(chan struct{}, 2)
 
 	marks := t.TempDir()
-	spec := func(name, other string) *corev1.CheckRunSpec {
-		return &corev1.CheckRunSpec{
+	spec := func(name, other string) *corev1.WorkflowRunAssignment {
+		return &corev1.WorkflowRunAssignment{
 			RunId:            "run-" + name,
-			Name:             name,
+			ExecutionEpoch:   1,
+			WorkflowId:       name,
+			ResultTreeId:     "tree-1",
 			Command:          fmt.Sprintf("touch %[1]s/%[2]s; for i in $(seq 50); do [ -e %[1]s/%[3]s ] && echo met > %[1]s/%[2]s.ok && exit 0; sleep 0.1; done; exit 1", filepath.ToSlash(marks), name, other),
 			MaterializePaths: []string{"/"},
 		}
 	}
-	d.HandleRunChecks(&corev1.RunChecks{
-		ResultTreeId: "tree-1",
-		ServerAddr:   addr,
-		Checks:       []*corev1.CheckRunSpec{spec("one", "two"), spec("two", "one")},
+	d.HandleAssignRuns(&corev1.AssignRuns{
+		ServerAddr: addr,
+		Runs:       []*corev1.WorkflowRunAssignment{spec("one", "two"), spec("two", "one")},
 	})
 	for _, name := range []string{"one", "two"} {
 		if _, err := os.Stat(filepath.Join(marks, name+".ok")); err != nil {
@@ -293,7 +303,7 @@ func TestHostCheckIsolatesHomeWithoutConfig(t *testing.T) {
 	defer stop()
 
 	sendQueue := &SendQueue{
-		Ch:   make(chan *corev1.DaemonMessage, 16),
+		Ch:   make(chan *corev1.RunnerMessage, 16),
 		Done: make(chan struct{}),
 	}
 	d := newTestCheckDaemon(t)
@@ -301,20 +311,21 @@ func TestHostCheckIsolatesHomeWithoutConfig(t *testing.T) {
 	d.BaseCtx = context.Background()
 	d.SendQueue = sendQueue
 
-	req := &corev1.RunChecks{
-		ResultTreeId: "tree-1",
-		ServerAddr:   addr,
-		Checks: []*corev1.CheckRunSpec{{
+	req := &corev1.AssignRuns{
+		ServerAddr: addr,
+		Runs: []*corev1.WorkflowRunAssignment{{
 			RunId:            "run-isolated-home",
-			Name:             "host-home",
+			ExecutionEpoch:   1,
+			WorkflowId:       "host-home",
+			ResultTreeId:     "tree-1",
 			Command:          `test ! -e "$HOME/.gitslice/config.json" && printf 'isolated=%s' "$HOME"`,
 			MaterializePaths: []string{"/"},
 		}},
 	}
-	d.HandleRunChecks(req)
+	d.HandleAssignRuns(req)
 
 	var logs strings.Builder
-	var terminal *corev1.CheckRunUpdate
+	var terminal *corev1.WorkflowRunUpdate
 	for _, u := range collectCheckRunUpdates(sendQueue.Ch, "run-isolated-home") {
 		logs.WriteString(u.GetLogChunk())
 		if u.GetFinal() {
@@ -324,8 +335,8 @@ func TestHostCheckIsolatesHomeWithoutConfig(t *testing.T) {
 	if terminal == nil {
 		t.Fatal("missing terminal check update")
 	}
-	if terminal.GetStatus() != "passed" || terminal.GetExitCode() != 0 {
-		t.Fatalf("check failed: status=%s exit=%d log=%q", terminal.GetStatus(), terminal.GetExitCode(), logs.String())
+	if terminal.GetConclusion() != "success" || terminal.GetExitCode() != 0 {
+		t.Fatalf("check failed: conclusion=%s exit=%d log=%q", terminal.GetConclusion(), terminal.GetExitCode(), logs.String())
 	}
 	if !strings.Contains(logs.String(), "isolated=") || strings.Contains(logs.String(), origHome) {
 		t.Fatalf("expected isolated HOME != %q, got logs %q", origHome, logs.String())

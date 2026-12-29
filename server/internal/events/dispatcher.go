@@ -46,17 +46,17 @@ type Stores struct {
 	DomainEvents storage.DomainEventStore
 	Slices       storage.SliceStore
 	Changesets   storage.ChangesetStore
-	Checks       storage.CheckStore
+	Workflows    storage.WorkflowV2Store
 	Issues       storage.IssueStore
 	Auth         storage.AuthStore
 }
 
 // Options configure a Dispatcher.
 type Options struct {
-	// WebBaseURL is the web app's origin, for links in trigger payloads.
+	// WebBaseURL is the web app's origin, for links in workflow payloads.
 	WebBaseURL string
-	// Triggers, when set, turns events into trigger runs too.
-	Automations Automations
+	// Workflows, when set, turns events into workflow invocations and runs.
+	Workflows Workflows
 	// Mirrors, when set, queues and pushes slice Git mirrors.
 	Mirrors Mirrors
 	// ProjectRef runs registered commit-watermark FileProjectors for a landed ref.
@@ -76,13 +76,13 @@ type Mirrors interface {
 	Drain(ctx context.Context)
 }
 
-// Triggers turns recorded events into trigger runs and runs them.
-type Automations interface {
-	// MayHaveAutomations says whether events are worth resolving at once.
-	MayHaveAutomations(ctx context.Context) bool
-	// FanOut creates the event's trigger runs using pre-loaded entities and the
-	// marshaled event envelope. It must be safe to repeat, and returns a non-nil
-	// error only on transient storage failures that should retry via event lease.
+// Workflows turns recorded events into workflow runs and drains due executions.
+type Workflows interface {
+	// MayHaveWorkflows says whether events are worth resolving at once.
+	MayHaveWorkflows(ctx context.Context) bool
+	// FanOut creates the event's workflow invocations/runs using pre-loaded
+	// entities and the marshaled event envelope. It must be safe to repeat, and
+	// returns a non-nil error only on transient storage failures.
 	FanOut(ctx context.Context, event storage.Event, entities storage.EventEntities, envelope []byte) error
 	// Drain sends and starts due runs and settles expired ones.
 	Drain(ctx context.Context)
@@ -109,12 +109,10 @@ func NewDispatcher(stores Stores, opts Options) *Dispatcher {
 	}
 }
 
-// SetConsumers attaches the automation engine and Git mirror runner to the
-// dispatcher during server wiring, before Run starts. This lets callers build
-// event-wrapped stores (such as CheckStore) before constructing consumers that
-// write through those wrapped stores, without circular proxy shims.
-func (d *Dispatcher) SetConsumers(automations Automations, mirrors Mirrors) {
-	d.opts.Automations = automations
+// SetConsumers attaches the workflow engine and Git mirror runner to the
+// dispatcher during server wiring, before Run starts.
+func (d *Dispatcher) SetConsumers(workflows Workflows, mirrors Mirrors) {
+	d.opts.Workflows = workflows
 	d.opts.Mirrors = mirrors
 }
 
@@ -141,10 +139,10 @@ func (d *Dispatcher) Emit(ctx context.Context, event storage.Event) {
 // trigger is likely to run. Otherwise it only nudges the background loop, so a
 // request that records an event doesn't wait for mirrors.
 func (d *Dispatcher) Flush(ctx context.Context) {
-	if d.opts.Automations == nil && d.opts.Mirrors == nil && d.opts.ProjectRef == nil {
+	if d.opts.Workflows == nil && d.opts.Mirrors == nil && d.opts.ProjectRef == nil {
 		return
 	}
-	if d.opts.Automations == nil || !d.opts.Automations.MayHaveAutomations(ctx) {
+	if d.opts.Workflows == nil || !d.opts.Workflows.MayHaveWorkflows(ctx) {
 		d.Nudge()
 		return
 	}
@@ -342,7 +340,7 @@ func (d *Dispatcher) DrainOnce(ctx context.Context) error {
 					}
 				}
 			}
-			if d.opts.Automations != nil {
+			if d.opts.Workflows != nil {
 				ec, err := d.loadContext(ctx, event)
 				if err != nil {
 					slog.Warn("event context", "event", event.ID, "kind", event.Kind, "error", err)
@@ -351,8 +349,8 @@ func (d *Dispatcher) DrainOnce(ctx context.Context) error {
 					}
 				} else if envelope, err := json.Marshal(d.payload(event, ec)); err != nil {
 					slog.Warn("marshal event payload", "event", event.ID, "error", err)
-				} else if err := d.opts.Automations.FanOut(ctx, event, ec.entities(), envelope); err != nil {
-					slog.Warn("automation fan-out", "event", event.ID, "kind", event.Kind, "error", err)
+				} else if err := d.opts.Workflows.FanOut(ctx, event, ec.entities(), envelope); err != nil {
+					slog.Warn("workflow fan-out", "event", event.ID, "kind", event.Kind, "error", err)
 					if !errors.Is(err, storage.ErrNotFound) && transientErr == nil {
 						transientErr = err
 					}
@@ -380,8 +378,8 @@ func (d *Dispatcher) DrainOnce(ctx context.Context) error {
 	} else if claimedAny {
 		d.pendingRetry.Store(false)
 	}
-	if d.opts.Automations != nil {
-		d.opts.Automations.Drain(ctx)
+	if d.opts.Workflows != nil {
+		d.opts.Workflows.Drain(ctx)
 	}
 	if d.opts.Mirrors != nil {
 		d.opts.Mirrors.Drain(ctx)

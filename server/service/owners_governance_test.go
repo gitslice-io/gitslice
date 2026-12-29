@@ -60,7 +60,7 @@ func TestOwnersRequireHumanReviewForAgents(t *testing.T) {
 	})
 
 	// 1. File-level require_human_review_for_agents: true (without any explicit owners rules).
-	headCommit := commitSliceFile(t, alice, h, mem, homeRef, "/govorg/.gitslice/config.yaml", `version: 1
+	headCommit := commitSliceFile(t, alice, h, mem, homeRef, "/govorg/.gitslice/config.yaml", `version: 2
 owners:
   require_human_review_for_agents: true
 `)
@@ -153,7 +153,7 @@ owners:
 	}
 
 	// 2. Rule-level require_human_review_for_agents: true requires human approval from rule owners.
-	headCommit = commitSliceFile(t, alice, h, mem, homeRef, "/govorg/billing/.gitslice/config.yaml", `version: 1
+	headCommit = commitSliceFile(t, alice, h, mem, homeRef, "/govorg/billing/.gitslice/config.yaml", `version: 2
 owners:
   - paths: ["**"]
     owners: ["alice", "alice-govbot"]
@@ -248,7 +248,7 @@ func TestOwnersProtectAgentHarness(t *testing.T) {
 		SubjectID: webBot.AgentSubjectId, SubjectKind: "agent", ControllerSubjectID: bobbyID,
 	})
 
-	headCommit := commitSliceFile(t, alice, h, mem, homeRef, "/harnessorg/.gitslice/config.yaml", `version: 1
+	headCommit := commitSliceFile(t, alice, h, mem, homeRef, "/harnessorg/.gitslice/config.yaml", `version: 2
 owners:
   protect_agent_harness: true
   rules:
@@ -403,7 +403,7 @@ owners:
 		t.Fatal(err)
 	}
 	csHarnessCfg, psHarnessCfg := proposeEdits(t, aliceBotCtx, h, homeRef, headCommit, "admin bot edits .gitslice/config.yaml",
-		upsertEdit(t, aliceBotCtx, h, homeRef, "/harnessorg/.gitslice/config.yaml", "version: 1\nagent:\n  guides: []\n"),
+		upsertEdit(t, aliceBotCtx, h, homeRef, "/harnessorg/.gitslice/config.yaml", "version: 2\nagent:\n  guides: []\n"),
 	)
 	_, err = h.Changeset.SubmitChangeset(aliceBotCtx, &corev1.SubmitChangesetRequest{
 		ChangesetId: csHarnessCfg.Id, ExpectedCurrentPatchsetId: psHarnessCfg.Id,

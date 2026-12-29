@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	"gitslice.io/gitslice/cli/internal/cmd/account"
-	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/cli/internal/cmd/group"
 	"gitslice.io/gitslice/cli/internal/cmd/secret"
+	"gitslice.io/gitslice/cli/internal/cmd/workflow"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -110,35 +110,35 @@ func TestEnhanceAndClassifyStandardGRPCStatusCodes(t *testing.T) {
 	}
 }
 
-func TestTriggerErrorPreservesUnavailableAndMapsUnimplemented(t *testing.T) {
+func TestWorkflowErrorPreservesUnavailableAndMapsUnimplemented(t *testing.T) {
 	r := Runner{Home: t.TempDir(), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}
 
 	// Network drop (codes.Unavailable) must NOT be masked as "unsupported".
 	dropped := &rpcUnavailableError{
-		method:   "/gitslice.core.v1.AutomationService/ListAutomations",
+		method:   "/gitslice.core.v1.WorkflowService/ListWorkflows",
 		safe:     true,
 		attempts: 3,
 		err:      status.Error(codes.Unavailable, "connection reset by peer"),
 	}
-	enhancedDrop := r.enhanceCommandError(auto.WrapError(dropped))
+	enhancedDrop := r.enhanceCommandError(workflow.WrapError(dropped))
 	var dropCmd commandError
 	if !errors.As(enhancedDrop, &dropCmd) {
-		t.Fatalf("expected commandError for dropped trigger RPC, got %T: %v", enhancedDrop, enhancedDrop)
+		t.Fatalf("expected commandError for dropped workflow RPC, got %T: %v", enhancedDrop, enhancedDrop)
 	}
 	if dropCmd.Code != "server_unavailable" || !dropCmd.Retriable {
-		t.Fatalf("trigger Unavailable mapped to %+v, want server_unavailable (retriable=true)", dropCmd)
+		t.Fatalf("workflow Unavailable mapped to %+v, want server_unavailable (retriable=true)", dropCmd)
 	}
 
-	rawUnavailable := r.enhanceCommandError(auto.WrapError(status.Error(codes.Unavailable, "transport closing")))
+	rawUnavailable := r.enhanceCommandError(workflow.WrapError(status.Error(codes.Unavailable, "transport closing")))
 	if !errors.As(rawUnavailable, &dropCmd) || dropCmd.Code != "server_unavailable" || !dropCmd.Retriable {
-		t.Fatalf("raw trigger Unavailable mapped to %+v, want server_unavailable (retriable=true)", dropCmd)
+		t.Fatalf("raw workflow Unavailable mapped to %+v, want server_unavailable (retriable=true)", dropCmd)
 	}
 
-	// Unimplemented still maps to unsupported with trigger-specific message.
-	unimpl := r.enhanceCommandError(auto.WrapError(status.Error(codes.Unimplemented, "unknown service")))
+	// Unimplemented still maps to unsupported with workflow-specific message.
+	unimpl := r.enhanceCommandError(workflow.WrapError(status.Error(codes.Unimplemented, "unknown service")))
 	var unimplCmd commandError
-	if !errors.As(unimpl, &unimplCmd) || unimplCmd.Code != "unsupported" || unimplCmd.Message != "this server does not run automations" || unimplCmd.Hint != "Upgrade the server." {
-		t.Fatalf("trigger Unimplemented = %+v", unimplCmd)
+	if !errors.As(unimpl, &unimplCmd) || unimplCmd.Code != "unsupported" || unimplCmd.Message != "this server does not support workflows v2" || unimplCmd.Hint != "Upgrade the server." {
+		t.Fatalf("workflow Unimplemented = %+v", unimplCmd)
 	}
 }
 

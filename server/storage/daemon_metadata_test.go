@@ -25,7 +25,7 @@ func TestRunnerMetadataNormalizeAndJSONRoundTrip(t *testing.T) {
 		DiskFreeBytes:     120 * 1024 * 1024 * 1024,
 		ContainerRuntimes: []string{"Docker", "docker", "  "},
 		AllowHostExec:     true,
-		CheckConcurrency:  4,
+		Concurrency:       4,
 		Labels:            []string{"Prod-VM", "linux", "prod-vm"},
 		Hostname:          " ci-box-01 ",
 	}
@@ -52,7 +52,7 @@ func TestRunnerMetadataNormalizeAndJSONRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(decoded.GetLabels(), []string{"prod-vm", "linux"}) {
 		t.Fatalf("labels = %v", decoded.GetLabels())
 	}
-	if decoded.GetHostname() != "ci-box-01" || !decoded.GetAllowHostExec() || decoded.GetCheckConcurrency() != 4 {
+	if decoded.GetHostname() != "ci-box-01" || !decoded.GetAllowHostExec() || decoded.GetConcurrency() != 4 {
 		t.Fatalf("extra fields mismatch: %+v", decoded)
 	}
 	if decoded.CheckCacheMaxBytes != nil || decoded.CheckCacheUsedBytes != nil || decoded.BuilderCacheMaxBytes != nil || decoded.BuilderCacheUsedBytes != nil {

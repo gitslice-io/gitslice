@@ -9,7 +9,7 @@ import (
 )
 
 func TestResolveRunnerSelector(t *testing.T) {
-	daemons := []*corev1.AgentDaemon{
+	daemons := []*corev1.Runner{
 		{Id: "agent_111", Name: "devbox", DisplayName: "Dev Box", Account: "alice"},
 		{Id: "agent_222", Name: "shared-ci", Account: "acme"},
 		{Id: "agent_333", Name: "shared-ci", Account: "beta"},

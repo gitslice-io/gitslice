@@ -19,20 +19,21 @@ func TestDaemonOnceExitsAfterTerminalAck(t *testing.T) {
 	d.OnceAckTimeout = 2 * time.Second
 	d.onceCancel = cancel
 
-	// Simulate receiving a RunChecks batch and queueing a terminal update.
+	// Simulate receiving an AssignRuns batch and queueing a terminal update.
 	d.onceClaimed.Store(true)
 	seq := int64(0)
-	d.emitCheckRunTerminal("run-once-1", &seq, "passed", 0, "exit 0")
+	d.emitRunTerminal("run-once-1", 1, "lease-1", &seq, "success", "exit_0", 0, "exit 0", nil, nil, nil)
 
 	// Before ack, outbox is still pending so once must NOT cancel yet.
 	d.maybeFinishOnce()
 	if ctx.Err() != nil {
-		t.Fatal("daemon exited before terminal check update was acked")
+		t.Fatal("daemon exited before terminal workflow run update was acked")
 	}
 
 	// Ack the terminal sequence: daemon should immediately trigger exit.
-	d.HandleCheckRunAck(&corev1.CheckRunAck{
+	d.HandleWorkflowRunAck(&corev1.WorkflowRunAck{
 		RunId:          "run-once-1",
+		ExecutionEpoch: 1,
 		AckedClientSeq: seq,
 	})
 	if ctx.Err() == nil {
@@ -54,7 +55,7 @@ func TestDaemonOnceFallbackExitsWithoutServerAck(t *testing.T) {
 	d.onceClaimed.Store(true)
 
 	seq := int64(0)
-	d.emitCheckRunTerminal("run-once-fallback", &seq, "passed", 0, "exit 0")
+	d.emitRunTerminal("run-once-fallback", 1, "lease-fb", &seq, "success", "exit_0", 0, "exit 0", nil, nil, nil)
 	d.scheduleOnceAckFallback()
 
 	select {

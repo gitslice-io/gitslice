@@ -172,7 +172,7 @@ func TestWorkspaceSyncMergeRulesRespectRegenerateAndNewestOverStructuredMerge(t 
 	}
 	workDir := t.TempDir()
 	mergeYAMLPath := "/acme/app/.gitslice/config.yaml"
-	mergeYAML := `version: 1
+	mergeYAML := `version: 2
 merge:
   rules:
     - paths: ["package-lock.json"]
@@ -255,13 +255,13 @@ func TestWorkspaceSyncMergePolicyLineASTAndSubfolderOverride(t *testing.T) {
 	}
 	workDir := t.TempDir()
 
-	parentMergeYAML := `version: 1
+	parentMergeYAML := `version: 2
 merge:
   rules:
     - paths: ["**"]
       merge: line
 `
-	subMergeYAML := `version: 1
+	subMergeYAML := `version: 2
 merge:
   rules:
     - paths: ["**"]
@@ -352,7 +352,7 @@ func TestWorkspaceSyncMergePolicyFailOnDisjointAndOverlappingEdits(t *testing.T)
 	}
 	workDir := t.TempDir()
 
-	mergeYAML := `version: 1
+	mergeYAML := `version: 2
 merge:
   rules:
     - paths: ["**"]
@@ -485,7 +485,7 @@ func TestWorkspaceSyncRejectsNonAdjacentSemanticHazardsAfterCleanLineMerge(t *te
 	}
 
 	mergeYAMLPath := "/acme/app/.gitslice/config.yaml"
-	mergeYAML := `version: 1
+	mergeYAML := `version: 2
 merge:
   rules:
     - paths: ["lineonly/**"]

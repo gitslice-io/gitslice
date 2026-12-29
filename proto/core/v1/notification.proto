@@ -3,35 +3,28 @@ syntax = "proto3";
 package gitslice.core.v1;
 
 import "proto/core/v1/auth.proto";
-import "proto/core/v1/automation.proto";
 import "proto/core/v1/changeset.proto";
 import "proto/core/v1/check.proto";
 import "proto/core/v1/common.proto";
 import "proto/core/v1/runner_types.proto";
+import "proto/core/v1/workflow.proto";
 
 option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 
-// NotificationService serves the unified user inbox: persisted activity
-// notifications (changeset approvals, CI approvals, external CI approval
-// requests, landings) alongside live actionable items (pending agent claims
-// and organization invitations), plus live push event streaming (design/44).
+// NotificationService serves the unified user inbox and live push event stream
+// (docs/design/34_workflows_and_checks.md §7.1 & design/44).
 service NotificationService {
   rpc ListNotifications(ListNotificationsRequest) returns (ListNotificationsResponse);
   rpc MarkNotificationRead(MarkNotificationReadRequest) returns (Notification);
   rpc MarkAllNotificationsRead(MarkAllNotificationsReadRequest) returns (MarkAllNotificationsReadResponse);
-  // WatchEvents streams live push updates (check runs, automation runs,
-  // changeset transitions, and inbox notifications) for targets the caller is
-  // authorized to read, with periodic heartbeat frames to keep streams alive
-  // through edge proxies.
+  // WatchEvents streams live push updates (check verdicts, workflow runs,
+  // changeset transitions, runners, inbox notifications, and multi-run
+  // incremental logs with gap detection) for targets the caller can read.
   rpc WatchEvents(WatchEventsRequest) returns (stream WatchEvent);
 }
 
 message Notification {
   string id = 1;
-  // "changeset.approved", "changeset.ci_approved", "changeset.submitted",
-  // "changeset.ci_approval_needed", "changeset.commented",
-  // "changeset.changes_requested", "automation.run.failed",
-  // "automation.run.succeeded", or "automation.run.recovered".
   string kind = 2;
   string actor_subject_id = 3;
   string actor_username = 4;
@@ -50,7 +43,6 @@ message Notification {
 message ListNotificationsRequest {
   bool unread_only = 1;
   int32 limit = 2;
-  // Include pending claims, invitations and current mirror alerts for the inbox.
   bool include_action_items = 3;
 }
 
@@ -59,17 +51,13 @@ message ListNotificationsResponse {
   int32 unread_count = 2;
   repeated PendingClaim pending_claims = 3;
   repeated AccountInvitation pending_invitations = 4;
-  // Unread activity plus each live action item, including mirror alerts.
   int32 actionable_count = 5;
-  // One live item per affected push mirror for account owners and admins.
   repeated MirrorAlert mirror_alerts = 6;
 }
 
 message MirrorAlert {
   SliceRef slice = 1;
-  // "diverged", "authentication" or "sync_failed". Never includes Git stderr.
   string reason = 2;
-  // True when a fresh server-side comparison is available (push divergence).
   bool can_compare = 3;
 }
 
@@ -84,69 +72,48 @@ message MarkAllNotificationsReadResponse {
 }
 
 message WatchEventsRequest {
-  // Changeset IDs to watch for check runs, automation runs, and status transitions.
   repeated string changeset_ids = 1;
-  // Automation run IDs to watch (including child pipeline step runs).
-  repeated string automation_run_ids = 2;
-  // When true, streams persisted inbox notifications delivered to the caller.
+  // WorkflowRun IDs to watch (including child pipeline step runs).
+  repeated string run_ids = 2;
   bool include_inbox = 3;
-  // When true, emits an initial snapshot of watched resources immediately
-  // before waiting for subsequent live transitions.
   bool include_snapshot = 4;
-  // Slice references to watch for slice-scoped activity (changesets, reviews,
-  // issues, releases, git mirrors, and slice automations).
   repeated SliceRef slice_refs = 5;
-  // Account slugs to watch for runner online/offline transitions, metadata/cache
-  // updates, and job activity for accounts the caller can read.
   repeated string account_runners = 6;
-  // Automation or check run IDs to stream incremental live log chunks for.
+  // WorkflowRun IDs to stream incremental live log chunks for (max 8).
   repeated string log_run_ids = 7;
-  // Optional opaque cursor from a prior WatchEvent.cursor for catch-up on reconnect.
   string since_cursor = 8;
-  // Optional per-run log resume cursors (watched run_id -> last consumed log seq)
-  // so reconnects resume contiguously from each watched log's high-water mark.
+  // Independent per-run exclusive resume cursors (run_id -> last consumed seq).
   map<string, int64> log_after_seq = 9;
-  // Account slugs to watch for top-level automation run creations and status
-  // transitions for accounts/folders the caller is authorized to read (max 8).
-  repeated string account_automations = 10;
+  // Account slugs to watch for top-level workflow run creations/transitions (max 8).
+  repeated string account_workflows = 10;
 }
 
 message WatchEvent {
   // Event kind: "heartbeat", "snapshot", "resync", "check.updated",
-  // "automation.updated", "account.automations.updated", "changeset.updated",
+  // "run.updated", "account.workflows.updated", "changeset.updated",
   // "notification.created", "notification.updated", "review.updated",
   // "issue.updated", "release.updated", "mirror.updated",
-  // "runner.updated", or "run.log".
+  // "runner.updated", "run.log", or "run.log.gap".
   string kind = 1;
-  // RFC 3339 UTC timestamp when the event was emitted.
   string timestamp = 2;
   string changeset_id = 3;
   string run_id = 4;
   string summary = 5;
-  CheckRun check_run = 6;
-  AutomationRun automation_run = 7;
+  CheckVerdict check_verdict = 6;
+  WorkflowRun workflow_run = 7;
   Changeset changeset = 8;
   Notification notification = 9;
-  // Opaque monotonic cursor emitted on non-heartbeat events for reconnect catch-up.
   string cursor = 10;
-  // Affected slice for slice-scoped events.
   SliceRef slice = 11;
-  // Affected account slug.
   string account = 12;
-  // Affected domain entity ID (issue number/id, thread id, release id, daemon id, etc.).
   string entity_id = 13;
-  // Latest authorized runner snapshot for "runner.updated" events.
-  AgentDaemon runner = 14;
-  // Incremental log text chunk for "run.log" events.
+  Runner runner = 14;
+  // Incremental log payload for "run.log" events (max 64 KiB per frame).
   string log_chunk = 15;
-  // Monotonic log sequence/offset for "run.log" events.
-  int64 log_offset = 16;
-  // Authoritative log source run ID for "run.log" events (e.g. arun_... or linked check run_...).
-  string log_source_run_id = 17;
-  // Authoritative log source kind for "run.log" events: "automation" or "check".
-  string log_source_kind = 18;
-  // Authoritative log source attempt number (e.g. check attempt) for "run.log" events.
-  int32 log_source_attempt = 19;
-  // Output stream for "run.log" events: "stdout" or "stderr".
-  string log_stream = 20;
+  int64 log_seq = 16;
+  string log_stream = 17;
+  int32 log_execution_epoch = 18;
+  // Gap notice fields for "run.log.gap" when after_seq + 1 < min_retained_seq.
+  int64 log_gap_dropped_through_seq = 19;
+  string log_gap_reason = 20;
 }

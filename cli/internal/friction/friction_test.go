@@ -13,7 +13,7 @@ func TestSanitizeCommandStripsArgsAndValues(t *testing.T) {
 	}{
 		{[]string{"runner", "list", "--account", "gitslice"}, "gs runner list --account"},
 		{[]string{"push", "--all", "-m", "secret commit title", "--description=private notes"}, "gs push --all -m --description"},
-		{[]string{"auto", "logs", "arun_12345", "-f", "--tail", "20"}, "gs auto logs -f --tail"},
+		{[]string{"workflow", "logs", "wrun_12345", "-f", "--tail", "20"}, "gs workflow logs -f --tail"},
 		{[]string{"fs", "write", "/secret/path.txt", "--text", "gsk_supersecret"}, "gs fs write --text"},
 	}
 	for _, tc := range cases {
@@ -43,7 +43,7 @@ func TestRecordPendingCooldownAndClear(t *testing.T) {
 	if err := RecordError(cfgDir, ws, []string{"runner", "list", "--account", "acme"}, "missing_subcommand", "missing runner subcommand", t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordError(cfgDir, ws, []string{"auto", "runs", "--watch"}, "unknown_flag", "unknown flag: --watch", t0.Add(time.Minute)); err != nil {
+	if err := RecordError(cfgDir, ws, []string{"workflow", "runs", "--watch"}, "unknown_flag", "unknown flag: --watch", t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -52,7 +52,7 @@ func TestRecordPendingCooldownAndClear(t *testing.T) {
 		t.Fatalf("pending = (%+v, %v), want 2 entries", pending, ok)
 	}
 	nudge := FormatNudge(pending, ModeAsk)
-	if !strings.Contains(nudge, "2 gs CLI errors") || !strings.Contains(nudge, "`gs auto runs --watch`") || !strings.Contains(nudge, "`gs runner list --account`") {
+	if !strings.Contains(nudge, "2 gs CLI errors") || !strings.Contains(nudge, "`gs workflow runs --watch`") || !strings.Contains(nudge, "`gs runner list --account`") {
 		t.Fatalf("unexpected nudge: %s", nudge)
 	}
 	if strings.Contains(nudge, "acme") {
@@ -83,13 +83,13 @@ func TestShouldRecordErrorFiltersNonCLIFriction(t *testing.T) {
 		code string
 		msg  string
 	}{
-		{"automation test failure code", []string{"auto", "watch", "arun_1"}, "automation_failed", "automation run arun_1 ended with status failed"},
-		{"automation test failure msg", []string{"auto", "run", "tests", "--follow"}, "command_failed", "automation run arun_1 ended with status failed"},
+		{"workflow test failure code", []string{"workflow", "watch", "wrun_1"}, "workflow_failed", "workflow run wrun_1 ended with conclusion failure"},
+		{"workflow test failure msg", []string{"workflow", "run", "tests", "--follow"}, "command_failed", "workflow run wrun_1 ended with conclusion failure"},
 		{"ci check failure", []string{"ci"}, "command_failed", "2 check(s) failed"},
 		{"config validation", []string{"validate", "--local"}, "invalid_config", "1 validation error"},
 		{"no agent config", []string{"workspace", "agent-setup"}, "no_agent_config", "no agent config found"},
-		{"transient dns", []string{"auto", "runs"}, "command_failed", "lookup api.gitslice.io: server misbehaving"},
-		{"context deadline", []string{"auto", "logs", "arun_1"}, "command_failed", "context deadline exceeded"},
+		{"transient dns", []string{"workflow", "runs"}, "command_failed", "lookup api.gitslice.io: server misbehaving"},
+		{"context deadline", []string{"workflow", "logs", "wrun_1"}, "command_failed", "context deadline exceeded"},
 		{"approval gate", []string{"land"}, "approval_required", "approval required"},
 	}
 	for _, tc := range ignored {
@@ -104,8 +104,8 @@ func TestShouldRecordErrorFiltersNonCLIFriction(t *testing.T) {
 		code string
 		msg  string
 	}{
-		{"unknown flag", []string{"auto", "validate", "--local"}, "unknown_flag", "unknown flag: --local"},
-		{"runner internal error", []string{"auto", "watch", "arun_1"}, "command_failed", "automation run arun_1 ended with status errored"},
+		{"unknown flag", []string{"workflow", "validate", "--local"}, "unknown_flag", "unknown flag: --local"},
+		{"runner internal error", []string{"workflow", "watch", "wrun_1"}, "command_failed", "workflow run wrun_1 ended with conclusion infra_error"},
 		{"missing subcommand", []string{"runner", "list"}, "missing_subcommand", "missing runner subcommand"},
 	}
 	for _, tc := range recorded {
@@ -141,11 +141,11 @@ func TestRecordSuccessDetectsBehavioralFriction(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Pattern 2: gs auto run --follow --json followed by gs auto watch.
-	if err := RecordSuccess(cfgDir, ws, []string{"auto", "run", "lint", "--follow", "--json"}, t0.Add(time.Minute)); err != nil {
+	// Pattern 2: gs workflow run --follow --json followed by gs workflow watch.
+	if err := RecordSuccess(cfgDir, ws, []string{"workflow", "run", "lint", "--follow", "--json"}, t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordSuccess(cfgDir, ws, []string{"auto", "watch", "arun_1"}, t0.Add(90*time.Second)); err != nil {
+	if err := RecordSuccess(cfgDir, ws, []string{"workflow", "watch", "wrun_1"}, t0.Add(90*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -153,7 +153,7 @@ func TestRecordSuccessDetectsBehavioralFriction(t *testing.T) {
 	if err := RecordSuccess(cfgDir, ws, []string{"validate", "--local"}, t0.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordSuccess(cfgDir, ws, []string{"auto", "validate", "--offline"}, t0.Add(150*time.Second)); err != nil {
+	if err := RecordSuccess(cfgDir, ws, []string{"workflow", "validate", "--offline"}, t0.Add(150*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -190,7 +190,7 @@ func TestIsMilestoneCommandExcludesMidIterationModify(t *testing.T) {
 	for _, no := range [][]string{
 		{"modify", "--all"},
 		{"cs", "update"},
-		{"auto", "runs"},
+		{"workflow", "runs"},
 		{"status"},
 	} {
 		if IsMilestoneCommand(no) {

@@ -81,21 +81,15 @@ func localSliceRefs(refs []*corev1.SliceRef) []runnerd.LocalSliceRef {
 	return out
 }
 
-type logSourceIdentity struct {
-	sourceRunID   string
-	sourceKind    string
-	sourceAttempt int32
-}
-
 type logCursorTracker struct {
-	seq    map[string]int64
-	source map[string]logSourceIdentity
+	seq   map[string]int64
+	epoch map[string]int32
 }
 
 func newLogCursorTracker(initial map[string]int64) *logCursorTracker {
 	t := &logCursorTracker{
-		seq:    make(map[string]int64, len(initial)),
-		source: make(map[string]logSourceIdentity),
+		seq:   make(map[string]int64, len(initial)),
+		epoch: make(map[string]int32),
 	}
 	for rawID, seq := range initial {
 		id := strings.TrimSpace(rawID)
@@ -108,7 +102,7 @@ func newLogCursorTracker(initial map[string]int64) *logCursorTracker {
 }
 
 func (t *logCursorTracker) observe(ev *corev1.WatchEvent) {
-	if t == nil || ev == nil || ev.GetKind() != "run.log" {
+	if t == nil || ev == nil {
 		return
 	}
 	runID := strings.TrimSpace(ev.GetRunId())
@@ -118,21 +112,22 @@ func (t *logCursorTracker) observe(ev *corev1.WatchEvent) {
 	if runID == "" {
 		return
 	}
-	src := logSourceIdentity{
-		sourceRunID:   strings.TrimSpace(ev.GetLogSourceRunId()),
-		sourceKind:    strings.TrimSpace(ev.GetLogSourceKind()),
-		sourceAttempt: ev.GetLogSourceAttempt(),
-	}
-	if src != (logSourceIdentity{}) {
-		if prev, hadPrev := t.source[runID]; hadPrev && prev != src {
-			// Authoritative log source or attempt changed (e.g. linked check retry);
-			// reset the per-run sequence high-water mark cleanly.
-			delete(t.seq, runID)
+	switch ev.GetKind() {
+	case "run.log":
+		if ep := ev.GetLogExecutionEpoch(); ep > 0 {
+			if prev, hadPrev := t.epoch[runID]; hadPrev && prev != ep {
+				// Execution epoch changed on retry; reset per-run sequence high-water mark cleanly.
+				delete(t.seq, runID)
+			}
+			t.epoch[runID] = ep
 		}
-		t.source[runID] = src
-	}
-	if off := ev.GetLogOffset(); off > 0 && off > t.seq[runID] {
-		t.seq[runID] = off
+		if seq := ev.GetLogSeq(); seq > 0 && seq > t.seq[runID] {
+			t.seq[runID] = seq
+		}
+	case "run.log.gap":
+		if dropped := ev.GetLogGapDroppedThroughSeq(); dropped > t.seq[runID] {
+			t.seq[runID] = dropped
+		}
 	}
 }
 
@@ -181,16 +176,16 @@ func OpenPushEventStream(
 			sockPath := runnerd.ResolveEventsSocketPath("", homeDir, os.Getenv)
 			if sockPath != "" && strings.TrimSpace(token) != "" {
 				localCh, closeLocal, derr := runnerd.DialEventsSocket(ctx, sockPath, serverAddr, token, runnerd.LocalEventSubscribeRequest{
-					ChangesetIDs:       append([]string(nil), req.GetChangesetIds()...),
-					AutomationRunIDs:   append([]string(nil), req.GetAutomationRunIds()...),
-					SliceRefs:          localSliceRefs(req.GetSliceRefs()),
-					AccountRunners:     append([]string(nil), req.GetAccountRunners()...),
-					AccountAutomations: append([]string(nil), req.GetAccountAutomations()...),
-					LogRunIDs:          append([]string(nil), req.GetLogRunIds()...),
-					LogAfterSeq:        logCursors.snapshot(),
-					SinceCursor:        lastCursor,
-					IncludeInbox:       req.GetIncludeInbox(),
-					IncludeSnapshot:    req.GetIncludeSnapshot(),
+					ChangesetIDs:     append([]string(nil), req.GetChangesetIds()...),
+					RunIDs:           append([]string(nil), req.GetRunIds()...),
+					SliceRefs:        localSliceRefs(req.GetSliceRefs()),
+					AccountRunners:   append([]string(nil), req.GetAccountRunners()...),
+					AccountWorkflows: append([]string(nil), req.GetAccountWorkflows()...),
+					LogRunIDs:        append([]string(nil), req.GetLogRunIds()...),
+					LogAfterSeq:      logCursors.snapshot(),
+					SinceCursor:      lastCursor,
+					IncludeInbox:     req.GetIncludeInbox(),
+					IncludeSnapshot:  req.GetIncludeSnapshot(),
 				})
 				if derr == nil {
 					localUsed = true
@@ -226,18 +221,18 @@ func OpenPushEventStream(
 		client := corev1.NewNotificationServiceClient(conn)
 		backoff := time.Second
 		reconnectReq := &corev1.WatchEventsRequest{
-			ChangesetIds:       append([]string(nil), req.GetChangesetIds()...),
-			AutomationRunIds:   append([]string(nil), req.GetAutomationRunIds()...),
-			SliceRefs:          cloneSliceRefs(req.GetSliceRefs()),
-			AccountRunners:     append([]string(nil), req.GetAccountRunners()...),
-			AccountAutomations: append([]string(nil), req.GetAccountAutomations()...),
-			LogRunIds:          append([]string(nil), req.GetLogRunIds()...),
-			LogAfterSeq:        logCursors.snapshot(),
-			SinceCursor:        lastCursor,
-			IncludeInbox:       req.GetIncludeInbox(),
-			IncludeSnapshot:    req.GetIncludeSnapshot(),
+			ChangesetIds:     append([]string(nil), req.GetChangesetIds()...),
+			RunIds:           append([]string(nil), req.GetRunIds()...),
+			SliceRefs:        cloneSliceRefs(req.GetSliceRefs()),
+			AccountRunners:   append([]string(nil), req.GetAccountRunners()...),
+			AccountWorkflows: append([]string(nil), req.GetAccountWorkflows()...),
+			LogRunIds:        append([]string(nil), req.GetLogRunIds()...),
+			LogAfterSeq:      logCursors.snapshot(),
+			SinceCursor:      lastCursor,
+			IncludeInbox:     req.GetIncludeInbox(),
+			IncludeSnapshot:  req.GetIncludeSnapshot(),
 		}
-		if localUsed && lastCursor == "" && (len(reconnectReq.ChangesetIds) > 0 || len(reconnectReq.AutomationRunIds) > 0 || len(reconnectReq.AccountAutomations) > 0) {
+		if localUsed && lastCursor == "" && (len(reconnectReq.ChangesetIds) > 0 || len(reconnectReq.RunIds) > 0 || len(reconnectReq.AccountWorkflows) > 0) {
 			reconnectReq.IncludeSnapshot = true
 		}
 		for {
@@ -306,7 +301,7 @@ func OpenPushEventStream(
 			// so transitions during the drop are never missed.
 			reconnectReq.SinceCursor = lastCursor
 			reconnectReq.LogAfterSeq = logCursors.snapshot()
-			if len(reconnectReq.ChangesetIds) > 0 || len(reconnectReq.AutomationRunIds) > 0 || len(reconnectReq.AccountAutomations) > 0 {
+			if len(reconnectReq.ChangesetIds) > 0 || len(reconnectReq.RunIds) > 0 || len(reconnectReq.AccountWorkflows) > 0 {
 				reconnectReq.IncludeSnapshot = true
 			}
 			wait := backoff
@@ -339,7 +334,7 @@ func StartChangesetPushWakeup(
 	go func() {
 		for ev := range ch {
 			switch ev.GetKind() {
-			case "check.updated", "changeset.updated", "automation.updated", "resync":
+			case "check.updated", "changeset.updated", "run.updated", "resync":
 				select {
 				case wake <- struct{}{}:
 				default:

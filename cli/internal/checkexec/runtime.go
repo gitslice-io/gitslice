@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 // RuntimeInfo describes the container runtime checks run under.
@@ -458,7 +458,7 @@ func needsHome(ctx context.Context, rt RuntimeInfo, image string) bool {
 	if len(userArgs(rt)) == 0 || rt.Name == "podman" || rt.IsAppleContainer() {
 		return false
 	}
-	if err := checks.ValidateImageRef(image); err != nil {
+	if err := workflowspec.ValidateImageRef(image); err != nil {
 		return false
 	}
 	key := needsHomeCacheKey{runtimePath: rt.Path, image: image}

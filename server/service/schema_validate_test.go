@@ -40,8 +40,8 @@ func TestSubmitChangesetFileSchemaValidation(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, mem.Objects, nil)
 
 	alice := asUser(t, h, "ext_alice_sch", "alice_sch")
@@ -63,7 +63,7 @@ func TestSubmitChangesetFileSchemaValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRef: %v", err)
 	}
-	cfgBytes := []byte("version: 1\nschemas:\n  rules:\n    - paths: [\"specs/**/*.md\"]\n      frontmatter_schema: .gitslice/schemas/spec.schema.json\n")
+	cfgBytes := []byte("version: 2\nschemas:\n  rules:\n    - paths: [\"specs/**/*.md\"]\n      frontmatter_schema: .gitslice/schemas/spec.schema.json\n")
 	schemaBytes := []byte(`{"type":"object","required":["title","status"],"properties":{"title":{"type":"string","minLength":3},"status":{"type":"string","enum":["draft","approved"]}}}`)
 	goodSpec := []byte("---\ntitle: Payments\nstatus: approved\n---\n# Payments\n")
 
@@ -142,8 +142,8 @@ func TestSubmitChangesetRejectsCrossTenantSchemaPathOracle(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, mem.Objects, nil)
 
 	victim := asUser(t, h, "ext_victim_sch", "victim_sch")
@@ -180,7 +180,7 @@ func TestSubmitChangesetRejectsCrossTenantSchemaPathOracle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetRef: %v", err)
 		}
-		cfgBytes := []byte("version: 1\nschemas:\n  rules:\n    - paths: [\"probe.json\"]\n      schema: " + rawSchemaRef + "\n")
+		cfgBytes := []byte("version: 2\nschemas:\n  rules:\n    - paths: [\"probe.json\"]\n      schema: " + rawSchemaRef + "\n")
 		probeBytes := []byte(`{"secret_flag":1}`)
 		cfgBlob, cfgHash := putTestBlob(t, ctx, mem, attSlice.GetId(), cfgBytes)
 		probeBlob, probeHash := putTestBlob(t, ctx, mem, attSlice.GetId(), probeBytes)

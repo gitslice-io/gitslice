@@ -85,10 +85,24 @@ func (v *ServiceBatchValidator) ValidateBatch(ctx context.Context, key LandQueue
 
 		extra, err := v.Changesets.submitExtras(ctx, cs, entry.OverrideChecks...)
 		if err != nil {
-			if isSubmitRefusal(err) {
-				return fail(entry, false, "%s", status.Convert(err).Message())
+			var sb *storage.SubmitBlockedError
+			if errors.As(err, &sb) && sb.Code == storage.SubmitBlockCodeChecksMissing {
+				// Let the WaitForChecks loop below inspect CheckVerdicts and either
+				// wait on pending/running checks or fail fast on failed checks.
+				if headID, herr := v.Changesets.submitHeadCommitID(ctx, cs); herr == nil && headID != "" {
+					if folderReq, ferr := v.Changesets.folderRequiredChecksAtCommit(ctx, cs, cur, headID); ferr == nil {
+						extra.RequiredChecks = append(extra.RequiredChecks, folderReq...)
+					}
+				}
+				if mergeReq, merr := v.Changesets.mergeRuleRequiredChecks(ctx, cs, cur, extra.RequiredChecks); merr == nil {
+					extra.RequiredChecks = append(extra.RequiredChecks, mergeReq...)
+				}
+			} else {
+				if isSubmitRefusal(err) {
+					return fail(entry, false, "%s", submitRefusalMessage(err))
+				}
+				return BatchValidationResult{}, fmt.Errorf("submit requirements for %s: %w", entry.ChangesetID, err)
 			}
-			return BatchValidationResult{}, fmt.Errorf("submit requirements for %s: %w", entry.ChangesetID, err)
 		}
 		applyAdminCheckOverrides(&extra, entry.OverrideChecks)
 		required := map[string]struct{}{}
@@ -99,29 +113,30 @@ func (v *ServiceBatchValidator) ValidateBatch(ctx context.Context, key LandQueue
 				}
 			}
 		}
-		if len(required) == 0 || v.Checks == nil || v.Checks.Checks == nil {
+		if len(required) == 0 || v.Checks == nil || v.Checks.Workflows == nil {
 			continue
 		}
-		runs, err := v.Checks.Checks.ListCheckRuns(ctx, cs.GetId(), cur.GetId())
-		if err != nil {
-			return BatchValidationResult{}, fmt.Errorf("list check runs for %s: %w", entry.ChangesetID, err)
+		subj, serr := v.Checks.Workflows.GetValidationSubjectByPatchset(ctx, cs.GetId(), cur.GetId())
+		verdictByKey := map[string]storage.CheckVerdictRecord{}
+		if serr == nil && subj.ActiveRequirementSetID != "" {
+			if verdicts, verr := v.Checks.Workflows.ListCheckVerdicts(ctx, subj.ActiveRequirementSetID); verr == nil {
+				for _, vd := range verdicts {
+					verdictByKey[vd.CheckKey] = vd
+				}
+			}
 		}
-		latest := latestCheckRunsByName(runs)
 		names := make([]string, 0, len(required))
 		for name := range required {
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		// Fail fast: report any terminal failed/errored required check before
-		// returning a pending/not-started check so land queue entries do not
-		// wait behind earlier alphabetical checks once another check has failed.
 		var firstPending *BatchValidationResult
 		for _, name := range names {
 			if extra.CheckStatuses[name] == storage.CheckStatusPass {
 				continue
 			}
-			run := latest[name]
-			if run == nil {
+			vd, ok := verdictByKey[name]
+			if !ok {
 				if entry.WaitForChecks {
 					if firstPending == nil {
 						firstPending = &BatchValidationResult{
@@ -135,19 +150,19 @@ func (v *ServiceBatchValidator) ValidateBatch(ctx context.Context, key LandQueue
 				}
 				return fail(entry, false, "required check %q has no result", name)
 			}
-			if run.GetStatus() != "passed" {
-				if entry.WaitForChecks && isPendingCheckStatus(run.GetStatus()) {
+			if vd.Status != "passed" && vd.Status != "overridden" {
+				if entry.WaitForChecks && isPendingCheckStatus(vd.Status) {
 					if firstPending == nil {
 						firstPending = &BatchValidationResult{
 							Passed:            false,
 							PendingChecks:     true,
 							FailedChangesetID: entry.ChangesetID,
-							FailureReason:     fmt.Sprintf("waiting for required check %q (%s)", name, run.GetStatus()),
+							FailureReason:     fmt.Sprintf("waiting for required check %q (%s)", name, vd.Status),
 						}
 					}
 					continue
 				}
-				return fail(entry, false, "required check %q status is %s", name, run.GetStatus())
+				return fail(entry, false, "required check %q status is %s", name, vd.Status)
 			}
 		}
 		if firstPending != nil {
@@ -172,11 +187,23 @@ func isPendingCheckStatus(st string) bool {
 // isSubmitRefusal reports whether err is a deliberate refusal about the
 // changeset (as opposed to an infrastructure failure).
 func isSubmitRefusal(err error) bool {
+	var sb *storage.SubmitBlockedError
+	if errors.As(err, &sb) {
+		return true
+	}
 	switch status.Code(err) {
 	case codes.FailedPrecondition, codes.PermissionDenied, codes.InvalidArgument, codes.NotFound:
 		return true
 	}
 	return false
+}
+
+func submitRefusalMessage(err error) string {
+	var sb *storage.SubmitBlockedError
+	if errors.As(err, &sb) {
+		return sb.Reason
+	}
+	return status.Convert(err).Message()
 }
 
 // ServiceBatchLander lands an entry with ChangesetService.SubmitChangeset in

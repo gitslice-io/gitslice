@@ -92,7 +92,7 @@ func TestMigration0060AndAuditAttributionPostgres(t *testing.T) {
 		ControllerSubjectID: "user_rev",
 		KeyID:               "key_rev_pg",
 	})
-	allowance, created, err := store.Checks().AllowPatchsetSecrets(revCtx, cs.GetId(), ps.GetId(), "user_rev")
+	allowance, created, err := store.Workflows().AllowPatchsetSecrets(revCtx, cs.GetId(), ps.GetId(), "user_rev")
 	if err != nil || !created {
 		t.Fatalf("AllowPatchsetSecrets: created=%v err=%v", created, err)
 	}

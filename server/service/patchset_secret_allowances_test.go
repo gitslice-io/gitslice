@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
@@ -54,35 +55,66 @@ func setupSecretAllowanceTestSlice(t *testing.T, checksYAML string) (*memory.Sto
 	if err != nil {
 		t.Fatalf("Slices.Resolve: %v", err)
 	}
-	daemon, err := mem.Agents.RegisterDaemon(context.Background(), storage.AgentDaemonInput{
+	runner, err := mem.Runners.RegisterRunner(context.Background(), storage.RunnerInput{
 		SubjectID: "user_alice",
 		Account:   "acme",
 		Name:      "ci-allow-runner",
+		Runtime:   workflowRunnerRuntime,
 	})
 	if err != nil {
-		t.Fatalf("RegisterDaemon: %v", err)
+		t.Fatalf("RegisterRunner: %v", err)
 	}
-	if err := mem.Agents.ExposeDaemon(context.Background(), daemon.GetId(), paymentSlice.GetId(), "user_alice"); err != nil {
-		t.Fatalf("ExposeDaemon: %v", err)
+	if err := mem.Runners.ExposeRunner(context.Background(), runner.GetId(), paymentSlice.GetId(), "user_alice"); err != nil {
+		t.Fatalf("ExposeRunner: %v", err)
 	}
-	if _, err := mem.Slices.SetCIDaemons(context.Background(), paymentSlice.GetId(), []string{daemon.GetId()}); err != nil {
-		t.Fatalf("SetCIDaemons: %v", err)
+	if _, _, err := mem.Runners.SetSliceRunnerPool(context.Background(), paymentSlice.GetId(), []string{runner.GetId()}); err != nil {
+		t.Fatalf("SetSliceRunnerPool: %v", err)
 	}
-	conn := handlers.Agent.hub.RegisterDaemon(daemon.GetId(), "inst-allow-1", 4)
-	t.Cleanup(func() { handlers.Agent.hub.UnregisterDaemon(conn) })
+	conn := handlers.Runner.hub.RegisterDaemon(runner.GetId(), "inst-allow-1", 4)
+	t.Cleanup(func() { handlers.Runner.hub.UnregisterDaemon(conn) })
 
 	return mem, handlers, baseCommit, conn
 }
 
-func assertRunChecksHasSecret(t *testing.T, msg *corev1.RunChecks, wantSecret bool) {
+func waitForAssignedRunsMsg(t *testing.T, conn *runnerhub.DaemonConn) *corev1.AssignRuns {
 	t.Helper()
-	if len(msg.GetChecks()) != 1 {
-		t.Fatalf("RunChecks len = %d, want 1: %#v", len(msg.GetChecks()), msg.GetChecks())
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case msg := <-conn.Send:
+			if assign := msg.GetAssignRuns(); assign != nil {
+				return assign
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for AssignRuns message")
+		}
 	}
-	check := msg.GetChecks()[0]
-	got := check.GetEnv()["API_TOKEN"]
+}
+
+func waitForCanceledRunMsg(t *testing.T, conn *runnerhub.DaemonConn) *corev1.CancelAssignedRun {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case msg := <-conn.Send:
+			if cancel := msg.GetCancelRun(); cancel != nil {
+				return cancel
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for CancelAssignedRun message")
+		}
+	}
+}
+
+func assertAssignedRunHasSecret(t *testing.T, msg *corev1.AssignRuns, wantSecret bool) {
+	t.Helper()
+	if len(msg.GetRuns()) != 1 {
+		t.Fatalf("AssignRuns len = %d, want 1: %#v", len(msg.GetRuns()), msg.GetRuns())
+	}
+	run := msg.GetRuns()[0]
+	got := run.GetEnv()["API_TOKEN"]
 	hasSecretEnv := false
-	for _, k := range check.GetSecretEnv() {
+	for _, k := range run.GetSecretEnv() {
 		if strings.EqualFold(k, "API_TOKEN") {
 			hasSecretEnv = true
 			break
@@ -90,29 +122,29 @@ func assertRunChecksHasSecret(t *testing.T, msg *corev1.RunChecks, wantSecret bo
 	}
 	if wantSecret {
 		if got != "super-secret-value" || !hasSecretEnv {
-			t.Fatalf("want injected API_TOKEN; env=%v secret_env=%v", check.GetEnv(), check.GetSecretEnv())
+			t.Fatalf("want injected API_TOKEN; env=%v secret_env=%v", run.GetEnv(), run.GetSecretEnv())
 		}
 		return
 	}
 	if got != "" || hasSecretEnv {
-		t.Fatalf("unexpected secret leaked; env=%v secret_env=%v", check.GetEnv(), check.GetSecretEnv())
+		t.Fatalf("unexpected secret leaked; env=%v secret_env=%v", run.GetEnv(), run.GetSecretEnv())
 	}
 }
 
 func TestAllowPatchsetSecretsGrantsSecretsToOnePatchsetOnly(t *testing.T) {
-	autoYAML := "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    secrets: [API_TOKEN]\n    action:\n      bash:\n        image: alpine\n        run: echo ok\n"
-	mem, handlers, baseCommit, conn := setupSecretAllowanceTestSlice(t, autoYAML)
+	cfgYAML := "version: 2\nchecks:\n  unit:\n    runs_on: pool\n    secrets: [API_TOKEN]\n    container:\n      image: alpine\n    run: echo ok\n"
+	mem, handlers, baseCommit, conn := setupSecretAllowanceTestSlice(t, cfgYAML)
 
 	bob := authctx.WithSubjectID(context.Background(), "user_bob")   // contributor
 	dana := authctx.WithSubjectID(context.Background(), "user_dana") // writer
 	eve := authctx.WithSubjectID(context.Background(), "user_eve")   // reader
 	alice := authctx.WithSubjectID(context.Background(), "user_alice")
 
-	// Contributor patchset 1 initially runs secretless on the CI daemon.
-	cs, ps1 := createDispatchTestPatchset(t, bob, handlers, paymentRef, baseCommit, "/acme/payment/app.go", "package payment\nconst V = 1\n", "contrib ps1")
-	msg1 := waitForRunChecksMessage(t, conn)
-	assertRunChecksHasSecret(t, msg1, false)
-	run1 := msg1.GetChecks()[0].GetRunId()
+	// Contributor patchset 1 initially runs secretless on the runner.
+	cs, ps1 := createStandaloneChangesetWithPatchsetForSlice(t, bob, handlers, paymentRef, baseCommit, "contrib ps1", "/acme/payment/app.go", "package payment\nconst V = 1\n")
+	msg1 := waitForAssignedRunsMsg(t, conn)
+	assertAssignedRunHasSecret(t, msg1, false)
+	run1 := msg1.GetRuns()[0].GetRunId()
 
 	// GetChangeset surfaces secrets approval status to writer+, but hides it from reader/contributor.
 	writerView, err := handlers.Changeset.GetChangeset(dana, &corev1.GetChangesetRequest{ChangesetId: cs.GetId()})
@@ -134,12 +166,12 @@ func TestAllowPatchsetSecretsGrantsSecretsToOnePatchsetOnly(t *testing.T) {
 	if _, err := handlers.Changeset.ApproveChangeset(dana, &corev1.ApproveChangesetRequest{ChangesetId: cs.GetId()}); err != nil {
 		t.Fatalf("dana ApproveChangeset: %v", err)
 	}
-	paymentSlice, err := mem.Slices.Resolve(context.Background(), paymentRef)
+	afterCodeApprove, err := handlers.Changeset.GetChangeset(dana, &corev1.GetChangesetRequest{ChangesetId: cs.GetId()})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("GetChangeset after code approve: %v", err)
 	}
-	if handlers.Check.dispatcher.patchsetApprovedForGitsliceSecrets(context.Background(), cs, paymentSlice, ps1) {
-		t.Fatal("ApproveChangeset must not implicitly grant CI secrets without AllowPatchsetSecrets")
+	if st := afterCodeApprove.GetCiApprovalStatus(); st == nil || st.GetSecretsApproved() {
+		t.Fatalf("ApproveChangeset must not implicitly grant CI secrets without AllowPatchsetSecrets: %+v", st)
 	}
 
 	// Reader and contributor cannot allow secrets.
@@ -162,18 +194,18 @@ func TestAllowPatchsetSecretsGrantsSecretsToOnePatchsetOnly(t *testing.T) {
 	if allowResp.GetChangesetId() != cs.GetId() || allowResp.GetPatchsetId() != ps1.GetId() || allowResp.GetAllowedBySubjectId() != "user_dana" {
 		t.Fatalf("AllowPatchsetSecrets = %+v", allowResp)
 	}
-	if len(allowResp.GetRerunChecks()) != 1 || allowResp.GetRerunChecks()[0].GetAttempt() != 2 {
-		t.Fatalf("RerunChecks = %+v, want 1 rerun at attempt 2", allowResp.GetRerunChecks())
+	if len(allowResp.GetRetriggeredRunIds()) != 1 {
+		t.Fatalf("RetriggeredRunIds = %+v, want 1 rerun", allowResp.GetRetriggeredRunIds())
 	}
 
-	canceled := waitForCancelCheckMessage(t, conn)
+	canceled := waitForCanceledRunMsg(t, conn)
 	if canceled.GetRunId() != run1 {
 		t.Fatalf("canceled run id = %q, want %q", canceled.GetRunId(), run1)
 	}
-	msg2 := waitForRunChecksMessage(t, conn)
-	assertRunChecksHasSecret(t, msg2, true)
-	if msg2.GetPatchsetId() != ps1.GetId() || msg2.GetChecks()[0].GetRunId() != allowResp.GetRerunChecks()[0].GetId() {
-		t.Fatalf("msg2 = %#v, want run %s on %s", msg2, allowResp.GetRerunChecks()[0].GetId(), ps1.GetId())
+	msg2 := waitForAssignedRunsMsg(t, conn)
+	assertAssignedRunHasSecret(t, msg2, true)
+	if msg2.GetRuns()[0].GetPatchsetId() != ps1.GetId() || msg2.GetRuns()[0].GetRunId() != allowResp.GetRetriggeredRunIds()[0] {
+		t.Fatalf("msg2 = %#v, want run %s on %s", msg2, allowResp.GetRetriggeredRunIds()[0], ps1.GetId())
 	}
 
 	// GetChangeset now reflects secrets_approved=true by dana.
@@ -190,7 +222,7 @@ func TestAllowPatchsetSecretsGrantsSecretsToOnePatchsetOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("repeat AllowPatchsetSecrets: %v", err)
 	}
-	if repeatResp.GetAllowedBySubjectId() != "user_dana" || len(repeatResp.GetRerunChecks()) != 0 {
+	if repeatResp.GetAllowedBySubjectId() != "user_dana" || len(repeatResp.GetRetriggeredRunIds()) != 0 {
 		t.Fatalf("repeat AllowPatchsetSecrets = %+v, want original user_dana and 0 reruns", repeatResp)
 	}
 
@@ -216,11 +248,11 @@ func TestAllowPatchsetSecretsGrantsSecretsToOnePatchsetOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg3 := waitForRunChecksMessage(t, conn)
-	if msg3.GetPatchsetId() != ps2.GetId() {
-		t.Fatalf("ps2 dispatch patchset = %q, want %q", msg3.GetPatchsetId(), ps2.GetId())
+	msg3 := waitForAssignedRunsMsg(t, conn)
+	if msg3.GetRuns()[0].GetPatchsetId() != ps2.GetId() {
+		t.Fatalf("ps2 dispatch patchset = %q, want %q", msg3.GetRuns()[0].GetPatchsetId(), ps2.GetId())
 	}
-	assertRunChecksHasSecret(t, msg3, false)
+	assertAssignedRunHasSecret(t, msg3, false)
 
 	// Archived slice rejects AllowPatchsetSecrets.
 	if _, err := handlers.Slice.SetSliceArchived(alice, &corev1.SetSliceArchivedRequest{Slice: paymentRef, Archived: true}); err != nil {
@@ -235,8 +267,8 @@ func TestAllowPatchsetSecretsGrantsSecretsToOnePatchsetOnly(t *testing.T) {
 }
 
 func TestAllowPatchsetSecretsGitslicePathsRequireAccountAdmin(t *testing.T) {
-	autoYAML := "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    secrets: [API_TOKEN]\n    action:\n      bash:\n        image: alpine\n        run: echo ok\n"
-	mem, handlers, baseCommit, conn := setupSecretAllowanceTestSlice(t, autoYAML)
+	cfgYAML := "version: 2\nchecks:\n  unit:\n    runs_on: pool\n    secrets: [API_TOKEN]\n    container:\n      image: alpine\n    run: echo ok\n"
+	mem, handlers, baseCommit, conn := setupSecretAllowanceTestSlice(t, cfgYAML)
 	mem.AddPersonalAccount("user_acc_admin", "acctadmin")
 	mem.AddAccountRole("user_acc_admin", "acme", "admin")
 
@@ -245,15 +277,27 @@ func TestAllowPatchsetSecretsGitslicePathsRequireAccountAdmin(t *testing.T) {
 	frank := authctx.WithSubjectID(context.Background(), "user_frank")        // slice admin (not account admin)
 	accAdmin := authctx.WithSubjectID(context.Background(), "user_acc_admin") // account admin
 
-	editedYAML := "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    secrets: [API_TOKEN]\n    action:\n      bash:\n        image: alpine\n        run: echo exfiltrate\n"
-	cs, ps := createDispatchTestPatchset(t, bob, handlers, paymentRef, baseCommit, "/acme/payment/.gitslice/config.yaml", editedYAML, "edit automations yaml")
+	editedYAML := "version: 2\nchecks:\n  unit:\n    runs_on: pool\n    secrets: [API_TOKEN]\n    container:\n      image: alpine\n    run: echo exfiltrate\n"
+	cs, ps := createStandaloneChangesetWithPatchsetForSlice(t, bob, handlers, paymentRef, baseCommit, "edit config yaml", "/acme/payment/.gitslice/config.yaml", editedYAML)
+
+	finishAssigned := func(a *corev1.WorkflowRunAssignment) {
+		t.Helper()
+		exitZero := 0
+		if _, err := mem.Workflows.FinishRunAndPromoteStaged(context.Background(), a.GetRunId(), int(a.GetExecutionEpoch()), "success", "", &exitZero); err != nil {
+			t.Fatalf("FinishRunAndPromoteStaged(%s): %v", a.GetRunId(), err)
+		}
+		finished, err := mem.Workflows.GetRun(context.Background(), a.GetRunId())
+		if err != nil {
+			t.Fatalf("GetRun(%s): %v", a.GetRunId(), err)
+		}
+		conn.UntrackRun(a.GetRunId())
+		handlers.Workflow.Engine.OnRunFinalized(context.Background(), finished)
+	}
 
 	// Initial run has no secrets.
-	msg1 := waitForRunChecksMessage(t, conn)
-	assertRunChecksHasSecret(t, msg1, false)
-	if _, err := mem.Checks.UpdateCheckRunStatus(context.Background(), msg1.GetChecks()[0].GetRunId(), "passed", 0, "ok"); err != nil {
-		t.Fatal(err)
-	}
+	msg1 := waitForAssignedRunsMsg(t, conn)
+	assertAssignedRunHasSecret(t, msg1, false)
+	finishAssigned(msg1.GetRuns()[0])
 
 	// GetChangeset reports secrets_require_account_admin=true with the .gitslice/ path.
 	adminView, err := handlers.Changeset.GetChangeset(accAdmin, &corev1.GetChangesetRequest{ChangesetId: cs.GetId()})
@@ -281,19 +325,17 @@ func TestAllowPatchsetSecretsGitslicePathsRequireAccountAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("account admin AllowPatchsetSecrets: %v", err)
 	}
-	if allowResp.GetAllowedBySubjectId() != "user_acc_admin" || len(allowResp.GetRerunChecks()) != 1 {
+	if allowResp.GetAllowedBySubjectId() != "user_acc_admin" || len(allowResp.GetRetriggeredRunIds()) != 1 {
 		t.Fatalf("account admin AllowPatchsetSecrets = %+v", allowResp)
 	}
-	msg2 := waitForRunChecksMessage(t, conn)
-	assertRunChecksHasSecret(t, msg2, true)
-	if msg2.GetPatchsetId() != ps.GetId() {
-		t.Fatalf("msg2 patchset = %q, want %q", msg2.GetPatchsetId(), ps.GetId())
+	msg2 := waitForAssignedRunsMsg(t, conn)
+	assertAssignedRunHasSecret(t, msg2, true)
+	if msg2.GetRuns()[0].GetPatchsetId() != ps.GetId() {
+		t.Fatalf("msg2 patchset = %q, want %q", msg2.GetRuns()[0].GetPatchsetId(), ps.GetId())
 	}
 
 	// Allowing secrets on a .gitslice/ patchset still does NOT bypass .gitslice/ submit approval.
-	if _, err := mem.Checks.UpdateCheckRunStatus(context.Background(), msg2.GetChecks()[0].GetRunId(), "passed", 0, "ok"); err != nil {
-		t.Fatal(err)
-	}
+	finishAssigned(msg2.GetRuns()[0])
 	if _, err := handlers.Changeset.ApproveChangeset(dana, &corev1.ApproveChangesetRequest{ChangesetId: cs.GetId()}); err != nil {
 		t.Fatal(err)
 	}

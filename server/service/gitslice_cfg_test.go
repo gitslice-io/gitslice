@@ -40,27 +40,21 @@ func TestPatchsetApprovedForGitsliceSecretsCatchesDirectoryCopyAndRenameIntoGits
 		t.Fatal(err)
 	}
 
-	// Seed a directory /secorg/templates/bundle containing .gitslice/checks.yaml,
+	// Seed a directory /secorg/templates/bundle containing .gitslice/config.yaml,
 	// and a plain directory /secorg/scripts/hooks containing run.sh.
-	data := []byte("version: 1\nchecks: {}\n")
+	data := []byte("version: 2\nchecks: {}\n")
 	hash := objectid.RawContentHash(data)
 	mem.PutObject(objectstore.BlobKey(hash), data)
 	mem.PutCommitWithFiles("commit_sec_seed", []storage.FileEntry{
-		{Path: "/secorg/templates/bundle/.gitslice/checks.yaml", BlobID: objectid.BlobID(data), ContentHash: hash, Mode: 0o100644, Size: int64(len(data))},
+		{Path: "/secorg/templates/bundle/.gitslice/config.yaml", BlobID: objectid.BlobID(data), ContentHash: hash, Mode: 0o100644, Size: int64(len(data))},
 		{Path: "/secorg/scripts/hooks/run.sh", BlobID: objectid.BlobID(data), ContentHash: hash, Mode: 0o100755, Size: int64(len(data))},
-	}, []string{"/secorg/templates/bundle/.gitslice/checks.yaml"})
-
-	dispatcher := &checkDispatcher{
-		Auth:        mem.Auth,
-		Checks:      mem.Checks,
-		Changesets:  mem.Changesets,
-		Repository:  mem.Repository,
-		Slices:      mem.Slices,
-		ObjectStore: mem.Objects,
+	}, []string{"/secorg/templates/bundle/.gitslice/config.yaml"})
+	if err := mem.Slices.SetSliceSecret(context.Background(), slice.GetId(), "DEPLOY_KEY", "secret-val", ownerID); err != nil {
+		t.Fatal(err)
 	}
 
-	// 1. Directory copy where source has nested .gitslice/checks.yaml remapped to /secorg/app/.gitslice/checks.yaml:
-	// writer_bob (non-admin) MUST NOT get secrets until an account admin approves or allows!
+	// 1. Directory copy where source has nested .gitslice/config.yaml remapped to /secorg/app/.gitslice/config.yaml:
+	// writer_bobby (non-admin) MUST NOT get secrets until an account admin approves or allows!
 	csCopy, err := mem.Changesets.Create(context.Background(), writerID, &corev1.CreateChangesetRequest{
 		AuthoringSlice: sliceRef,
 		TargetRef:      storage.DefaultTargetRef,
@@ -81,8 +75,16 @@ func TestPatchsetApprovedForGitsliceSecretsCatchesDirectoryCopyAndRenameIntoGits
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dispatcher.patchsetApprovedForGitsliceSecrets(context.Background(), csCopy, slice, psCopy) {
-		t.Fatal("directory copy containing .gitslice subtree must withhold secrets for non-admin writer")
+	touched, err := patchsetTouchedSensitiveCIPathAt(context.Background(), mem.Repository, "commit_sec_seed", psCopy)
+	if err != nil || touched == "" {
+		t.Fatalf("directory copy containing .gitslice subtree must be flagged sensitive (touched=%q, err=%v)", touched, err)
+	}
+	gotCopy, err := h.Changeset.GetChangeset(ownerCtx, &corev1.GetChangesetRequest{ChangesetId: csCopy.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotCopy.GetCiApprovalStatus().GetSecretsApprovalRequired() || !gotCopy.GetCiApprovalStatus().GetSecretsRequireAccountAdmin() || gotCopy.GetCiApprovalStatus().GetSecretsApproved() {
+		t.Fatalf("directory copy containing .gitslice subtree must withhold secrets for non-admin writer; ci_approval_status=%+v", gotCopy.GetCiApprovalStatus())
 	}
 
 	// Non-admin writer attempting AllowPatchsetSecrets on this directory copy must be rejected with PermissionDenied.
@@ -95,15 +97,22 @@ func TestPatchsetApprovedForGitsliceSecretsCatchesDirectoryCopyAndRenameIntoGits
 	}
 
 	// Account owner approving/allowing grants secrets.
-	if _, _, err := mem.Checks.AllowPatchsetSecrets(context.Background(), csCopy.Id, psCopy.Id, ownerID); err != nil {
+	if _, err := h.Check.AllowPatchsetSecrets(ownerCtx, &corev1.AllowPatchsetSecretsRequest{
+		ChangesetId: csCopy.Id,
+		PatchsetId:  psCopy.Id,
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if !dispatcher.patchsetApprovedForGitsliceSecrets(context.Background(), csCopy, slice, psCopy) {
-		t.Fatal("account owner secret allowance should approve .gitslice directory copy")
+	gotCopyAfter, err := h.Changeset.GetChangeset(ownerCtx, &corev1.GetChangesetRequest{ChangesetId: csCopy.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotCopyAfter.GetCiApprovalStatus().GetSecretsApproved() {
+		t.Fatalf("account owner secret allowance should approve .gitslice directory copy; ci_approval_status=%+v", gotCopyAfter.GetCiApprovalStatus())
 	}
 
 	// 2. Directory rename moving plain /secorg/scripts/hooks into /secorg/app/.gitslice/hooks:
-	// writer_bob MUST NOT get secrets without admin approval.
+	// writer_bobby MUST NOT get secrets without admin approval.
 	csRen, err := mem.Changesets.Create(context.Background(), writerID, &corev1.CreateChangesetRequest{
 		AuthoringSlice: sliceRef,
 		TargetRef:      storage.DefaultTargetRef,
@@ -124,7 +133,15 @@ func TestPatchsetApprovedForGitsliceSecretsCatchesDirectoryCopyAndRenameIntoGits
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dispatcher.patchsetApprovedForGitsliceSecrets(context.Background(), csRen, slice, psRen) {
-		t.Fatal("directory rename into .gitslice must withhold secrets for non-admin writer")
+	touchedRen, err := patchsetTouchedSensitiveCIPathAt(context.Background(), mem.Repository, "commit_sec_seed", psRen)
+	if err != nil || touchedRen == "" {
+		t.Fatalf("directory rename into .gitslice must be flagged sensitive (touched=%q, err=%v)", touchedRen, err)
+	}
+	_, err = h.Check.AllowPatchsetSecrets(writerCtx, &corev1.AllowPatchsetSecretsRequest{
+		ChangesetId: csRen.Id,
+		PatchsetId:  psRen.Id,
+	})
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("writer AllowPatchsetSecrets on .gitslice dir rename code = %v, want PermissionDenied (err=%v)", status.Code(err), err)
 	}
 }

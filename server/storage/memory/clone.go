@@ -97,20 +97,6 @@ func cloneChangeset(in *corev1.Changeset) *corev1.Changeset {
 	return proto.Clone(in).(*corev1.Changeset)
 }
 
-func cloneCheckRun(in *corev1.CheckRun) *corev1.CheckRun {
-	if in == nil {
-		return nil
-	}
-	return proto.Clone(in).(*corev1.CheckRun)
-}
-
-func cloneCheckRunLog(in *corev1.CheckRunLog) *corev1.CheckRunLog {
-	if in == nil {
-		return nil
-	}
-	return proto.Clone(in).(*corev1.CheckRunLog)
-}
-
 func cloneGitImport(in *storage.GitImportRecord) *storage.GitImportRecord {
 	if in == nil {
 		return nil

@@ -63,7 +63,7 @@ func TestAuthRegisterAgentResumesAfterLostResponse(t *testing.T) {
 	mem := memory.New()
 	handlers := service.New(service.Stores{
 		Auth: mem.Auth, Blobs: mem.Blobs, Changesets: mem.Changesets, Repository: mem.Repository,
-		Slices: mem.Slices, Agents: mem.Agents, Checks: mem.Checks,
+		Slices: mem.Slices, Runners: mem.Runners, Workflows: mem.Workflows,
 	}, mem.Objects, nil)
 	handlers.Auth.AgentSignupEnabled = true
 	var calls atomic.Int32

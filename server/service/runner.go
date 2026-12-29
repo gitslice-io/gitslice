@@ -2,17 +2,21 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"gitslice.io/gitslice/contracts/workflowspec"
+	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/activity"
 	"gitslice.io/gitslice/server/internal/authz"
 	"gitslice.io/gitslice/server/internal/clusterbus"
 	"gitslice.io/gitslice/server/internal/doorbell"
-	"gitslice.io/gitslice/server/internal/pubsub"
 	"gitslice.io/gitslice/server/internal/runnerhub"
 	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
@@ -20,29 +24,29 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// RunnerService manages remote automation/CI daemons (Connect, StandbyPoll,
-// ListDaemons, RenameDaemon, ExposeDaemon, UnexposeDaemon).
+// RunnerService manages self-hosted workflow runners (Connect, StandbyPoll,
+// ListRunners, RenameRunner, ExposeRunner, UnexposeRunner, SetRunnerLabels,
+// GetRunnerStats, GetAccountRunnerPool, SetAccountRunnerPool, SetSliceRunnerPool).
 type RunnerService struct {
 	Auth          storage.AuthStore
 	Slices        storage.SliceStore
-	Agents        storage.AgentStore
+	Runners       storage.RunnerStore
 	Changesets    storage.ChangesetStore
 	Repository    storage.RepositoryStore
-	Checks        storage.CheckStore
-	Automations   storage.AutomationStore
+	Workflows     storage.WorkflowV2Store
 	Notifications storage.NotificationStore
 	Releases      storage.ReleaseStore
 	ObjectStore   ObjectStore
 
-	hub           *runnerhub.Hub
-	checkLogs     *pubsub.Hub[*corev1.CheckRunLog]
-	watch         *notification.WatchHub
-	dispatcher    *checkDispatcher
-	changesets    *ChangesetService
-	automationSvc *AutomationService
-	serverAddr    string
-	// doorbell wakes daemons waiting on standby (design/32 layer 1).
+	hub               *runnerhub.Hub
+	watch             *notification.WatchHub
+	changesets        *ChangesetService
+	workflowSvc       *WorkflowService
+	workflowRunSvc    *WorkflowRunService
+	engine            *WorkflowEngine
+	serverAddr        string
 	doorbell          *doorbell.Client
+	onDemandRunners   map[string]bool
 	gate              *activity.Gate
 	bus               clusterbus.Bus
 	leases            storage.LeaseCoordinator
@@ -65,6 +69,8 @@ type RunnerService struct {
 	ringWG sync.WaitGroup
 }
 
+var _ corev1.RunnerServiceServer = (*RunnerService)(nil)
+
 type runnerNotifyRecord struct {
 	fingerprint string
 	lastEmitAt  time.Time
@@ -72,24 +78,44 @@ type runnerNotifyRecord struct {
 
 const runnerHeartbeatNotifyThrottle = 30 * time.Second
 
-func runnerStateFingerprint(d *corev1.AgentDaemon) string {
-	if d == nil {
+const (
+	workflowRunnerRuntime = "workflow"
+	legacyAutoRuntime     = "automation"
+	legacyCIRuntime       = "ci"
+	eventsRunnerRuntime   = "events"
+)
+
+func isWorkflowRunnerRuntime(runtime string) bool {
+	switch strings.ToLower(strings.TrimSpace(runtime)) {
+	case "", workflowRunnerRuntime, legacyAutoRuntime, legacyCIRuntime:
+		return true
+	default:
+		return false
+	}
+}
+
+func isEventsOnlyRunnerRuntime(runtime string) bool {
+	return strings.EqualFold(strings.TrimSpace(runtime), eventsRunnerRuntime)
+}
+
+func runnerStateFingerprint(r *corev1.Runner) string {
+	if r == nil {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(strings.TrimSpace(d.GetStatus()))
+	b.WriteString(strings.TrimSpace(r.GetStatus()))
 	b.WriteByte('|')
-	b.WriteString(strings.TrimSpace(d.GetVersion()))
+	b.WriteString(strings.TrimSpace(r.GetVersion()))
 	b.WriteByte('|')
-	b.WriteString(strings.TrimSpace(d.GetDisplayName()))
+	b.WriteString(strings.TrimSpace(r.GetDisplayName()))
 	b.WriteByte('|')
-	b.WriteString(strings.Join(d.GetLabels(), ","))
-	if m := d.GetMetadata(); m != nil {
+	b.WriteString(strings.Join(r.GetLabels(), ","))
+	if m := r.GetMetadata(); m != nil {
 		fmt.Fprintf(&b, "|%s|%s|%s|%d|%d|%d|%t|%d|%s|%s|%s",
 			m.GetOs(), m.GetArch(), m.GetOsVersion(),
 			m.GetCpuCores(), m.GetMemoryBytes(),
-			m.GetDiskFreeBytes()/(64<<20), // 64 MiB buckets avoid noisy per-poll churn
-			m.GetAllowHostExec(), m.GetCheckConcurrency(),
+			m.GetDiskFreeBytes()/(64<<20),
+			m.GetAllowHostExec(), m.GetConcurrency(),
 			strings.Join(m.GetContainerRuntimes(), ","),
 			strings.Join(m.GetLabels(), ","),
 			strings.Join(m.GetAgentHarnesses(), ","),
@@ -104,13 +130,13 @@ func runnerStateFingerprint(d *corev1.AgentDaemon) string {
 }
 
 // notifyRunnerUpdated fans out a "runner.updated" WatchHub signal to the
-// runner's owning account and any account whose CI pool includes daemonID.
-func (s *RunnerService) notifyRunnerUpdated(ctx context.Context, account, daemonID string) {
+// runner's owning account and any account whose runner pool includes runnerID.
+func (s *RunnerService) notifyRunnerUpdated(ctx context.Context, account, runnerID string) {
 	if s == nil || s.watch == nil {
 		return
 	}
-	daemonID = strings.TrimSpace(daemonID)
-	if daemonID == "" {
+	runnerID = strings.TrimSpace(runnerID)
+	if runnerID == "" {
 		return
 	}
 	if ctx == nil {
@@ -128,155 +154,53 @@ func (s *RunnerService) notifyRunnerUpdated(ctx context.Context, account, daemon
 			return
 		}
 		seen[acct] = struct{}{}
-		s.watch.NotifyRunner(nctx, acct, daemonID, "runner.updated")
+		s.watch.NotifyRunner(nctx, acct, runnerID, "runner.updated")
 	}
 	if strings.TrimSpace(account) != "" {
 		emit(account)
-	} else if s.Agents != nil {
-		if d, err := s.Agents.GetDaemon(nctx, daemonID); err == nil && d != nil {
-			emit(d.GetAccount())
+	} else if s.Runners != nil {
+		if r, err := s.Runners.GetRunner(nctx, runnerID); err == nil && r != nil {
+			emit(r.GetAccount())
 		}
 	}
-	if s.Slices != nil {
-		if acctsByDaemon, err := s.Slices.ListAccountsByCIDaemon(nctx, []string{daemonID}); err == nil {
-			for _, acct := range acctsByDaemon[daemonID] {
+	if s.Runners != nil {
+		if acctsByRunner, err := s.Runners.ListAccountsByRunnerPool(nctx, []string{runnerID}); err == nil {
+			for _, acct := range acctsByRunner[runnerID] {
 				emit(acct)
 			}
 		}
 	}
 }
 
-// sendToAccountRunners delivers msg ONLY to locally connected daemons in s.hub
-// that belong to, are enrolled/exposed for, or are owned by an admin of account.
-// It never broadcasts across tenant boundaries.
-func (s *RunnerService) sendToAccountRunners(ctx context.Context, account string, msg *corev1.ServerMessage) {
-	if s == nil || s.hub == nil || msg == nil {
+func (s *RunnerService) notifyRunnerIfChanged(ctx context.Context, runner *corev1.Runner) {
+	if s == nil || s.watch == nil || runner == nil || strings.TrimSpace(runner.GetId()) == "" {
 		return
 	}
-	account = strings.ToLower(strings.TrimSpace(account))
-	if account == "" {
-		return
+	fp := runnerStateFingerprint(runner)
+	now := time.Now()
+	s.runnerNotifyMu.Lock()
+	if s.runnerNotifyState == nil {
+		s.runnerNotifyState = make(map[string]runnerNotifyRecord)
 	}
-	onlineIDs := s.hub.OnlineDaemonIDs()
-	if len(onlineIDs) == 0 {
-		return
+	prev, seen := s.runnerNotifyState[runner.GetId()]
+	shouldEmit := !seen || prev.fingerprint != fp || now.Sub(prev.lastEmitAt) >= runnerHeartbeatNotifyThrottle
+	if shouldEmit {
+		s.runnerNotifyState[runner.GetId()] = runnerNotifyRecord{fingerprint: fp, lastEmitAt: now}
 	}
-	if s.Agents == nil {
-		return
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-
-	daemonsByID, err := s.Agents.GetDaemonsByIDs(checkCtx, onlineIDs)
-	if err != nil {
-		return
-	}
-	owners, _ := s.Agents.DaemonSubjects(checkCtx, onlineIDs)
-	for _, daemonID := range onlineIDs {
-		daemon := daemonsByID[daemonID]
-		if daemon == nil {
-			continue
-		}
-		enrolled, exposed := daemonAuthorizedForAccount(checkCtx, daemon, account, s.Agents, s.Slices)
-		authorized := enrolled || exposed
-		if !authorized && s.Slices != nil {
-			if ciSlices, serr := s.Slices.ListByCIDaemon(checkCtx, []string{daemonID}); serr == nil {
-				for _, sl := range ciSlices {
-					if sl != nil && strings.EqualFold(strings.TrimSpace(sl.GetRef().GetAccount()), account) {
-						authorized = true
-						break
-					}
-				}
-			}
-		}
-		if !authorized && s.Auth != nil {
-			if ownerID := strings.TrimSpace(owners[daemonID]); ownerID != "" {
-				if isAdmin, aerr := canAuthorizeAccount(checkCtx, s.Auth, ownerID, account, authz.ActionAdmin); aerr == nil && isAdmin {
-					authorized = true
-				}
-			}
-		}
-		if !authorized {
-			continue
-		}
-		for _, conn := range s.hub.Conns(daemonID) {
-			conn.TrySend(msg)
-		}
+	s.runnerNotifyMu.Unlock()
+	if shouldEmit {
+		s.notifyRunnerUpdated(ctx, runner.GetAccount(), runner.GetId())
 	}
 }
 
-func (s *RunnerService) deliverRunnerJobReadyLocal(ctx context.Context, account, runID, action string) {
-	if s == nil || strings.TrimSpace(account) == "" || strings.TrimSpace(runID) == "" {
-		return
+func (s *RunnerService) activityGate() *activity.Gate {
+	if s != nil && s.gate != nil {
+		return s.gate
 	}
-	s.sendToAccountRunners(ctx, account, &corev1.ServerMessage{
-		Payload: &corev1.ServerMessage_RunnerJobReady{
-			RunnerJobReady: &corev1.RunnerJobReady{
-				Account: account,
-				RunId:   runID,
-				Action:  action,
-			},
-		},
-	})
+	return activity.Default
 }
 
-func (s *RunnerService) deliverCancelAutomationRunLocal(ctx context.Context, account, runID, reason string) {
-	if s == nil || strings.TrimSpace(account) == "" || strings.TrimSpace(runID) == "" {
-		return
-	}
-	s.sendToAccountRunners(ctx, account, &corev1.ServerMessage{
-		Payload: &corev1.ServerMessage_CancelAutomationRun{
-			CancelAutomationRun: &corev1.CancelAutomationRun{
-				RunId:  runID,
-				Reason: reason,
-			},
-		},
-	})
-}
-
-// NotifyRunnerJobReady pushes a RunnerJobReady notice only to daemons
-// authorized for queued.Account on this replica and peer replicas via clusterbus,
-// and rings detached standby runners for queued.
-func (s *RunnerService) NotifyRunnerJobReady(ctx context.Context, queued storage.AutomationRun) {
-	if s == nil {
-		return
-	}
-	account := strings.ToLower(strings.TrimSpace(queued.Account))
-	if account == "" || strings.TrimSpace(queued.ID) == "" {
-		return
-	}
-	s.deliverRunnerJobReadyLocal(ctx, account, queued.ID, queued.Action)
-	s.wakeAutomationRunners(ctx, queued)
-	publishClusterSignal(ctx, s.bus, clusterbus.Signal{
-		Kind:   clusterbus.KindRunnerJobReady,
-		Target: account,
-		Ref:    queued.ID + "|" + queued.Action,
-	})
-}
-
-// NotifyCancelAutomationRun pushes a CancelAutomationRun notice only to daemons
-// authorized for canceled.Account on this replica and peer replicas via clusterbus.
-func (s *RunnerService) NotifyCancelAutomationRun(ctx context.Context, canceled storage.AutomationRun, reason string) {
-	if s == nil {
-		return
-	}
-	account := strings.ToLower(strings.TrimSpace(canceled.Account))
-	if account == "" || strings.TrimSpace(canceled.ID) == "" {
-		return
-	}
-	s.deliverCancelAutomationRunLocal(ctx, account, canceled.ID, reason)
-	publishClusterSignal(ctx, s.bus, clusterbus.Signal{
-		Kind:   clusterbus.KindCancelAutomationRun,
-		Target: account,
-		Ref:    canceled.ID + "|" + reason,
-	})
-}
-
-// WaitDoorbellRings waits for any in-flight background doorbell ring goroutines
-// to exit (or until ctx is canceled).
+// WaitDoorbellRings waits for in-flight background doorbell ring goroutines.
 func (s *RunnerService) WaitDoorbellRings(ctx context.Context) {
 	if s == nil {
 		return
@@ -296,61 +220,511 @@ func (s *RunnerService) WaitDoorbellRings(ctx context.Context) {
 	}
 }
 
-// notifyRunnerIfChanged emits "runner.updated" immediately when status, CLI
-// version, labels, or host/cache/slot metadata changed since the last emission
-// for daemon, or at most once per runnerHeartbeatNotifyThrottle otherwise.
-func (s *RunnerService) notifyRunnerIfChanged(ctx context.Context, daemon *corev1.AgentDaemon) {
-	if s == nil || s.watch == nil || daemon == nil || strings.TrimSpace(daemon.GetId()) == "" {
+// NotifyWorkflowRunReady assigns queued runner runs immediately to eligible connected
+// runners on this replica, broadcasts to peer replicas via clusterbus, and wakes
+// detached standby runners via Doorbell with accurate eligible_queued counts.
+func (s *RunnerService) NotifyWorkflowRunReady(ctx context.Context, queued storage.WorkflowRunRecord) {
+	if s == nil || strings.TrimSpace(queued.ID) == "" || strings.TrimSpace(queued.AccountID) == "" {
 		return
 	}
-	fp := runnerStateFingerprint(daemon)
-	now := time.Now()
-	s.runnerNotifyMu.Lock()
-	if s.runnerNotifyState == nil {
-		s.runnerNotifyState = make(map[string]runnerNotifyRecord)
-	}
-	prev, seen := s.runnerNotifyState[daemon.GetId()]
-	shouldEmit := !seen || prev.fingerprint != fp || now.Sub(prev.lastEmitAt) >= runnerHeartbeatNotifyThrottle
-	if shouldEmit {
-		s.runnerNotifyState[daemon.GetId()] = runnerNotifyRecord{fingerprint: fp, lastEmitAt: now}
-	}
-	s.runnerNotifyMu.Unlock()
-	if shouldEmit {
-		s.notifyRunnerUpdated(ctx, daemon.GetAccount(), daemon.GetId())
+	account := strings.ToLower(strings.TrimSpace(queued.AccountID))
+	assigned := s.tryAssignQueuedRunLocal(ctx, queued)
+	if !assigned {
+		s.wakeWorkflowRunners(ctx, queued)
+		publishClusterSignal(ctx, s.bus, clusterbus.Signal{
+			Kind:   clusterbus.KindWorkflowRunQueued,
+			Target: account,
+			Ref:    queued.ID,
+		})
 	}
 }
 
-func (s *RunnerService) activityGate() *activity.Gate {
-	if s != nil && s.gate != nil {
-		return s.gate
+// NotifyCancelWorkflowRun sends CancelAssignedRun to connected runners authorized
+// for account on this replica and broadcasts to peer replicas.
+func (s *RunnerService) NotifyCancelWorkflowRun(ctx context.Context, account, runID string, epoch int, reason string) {
+	if s == nil || strings.TrimSpace(account) == "" || strings.TrimSpace(runID) == "" {
+		return
 	}
-	return activity.Default
+	account = strings.ToLower(strings.TrimSpace(account))
+	s.deliverCancelWorkflowRunLocal(ctx, account, runID, epoch, reason)
+	publishClusterSignal(ctx, s.bus, clusterbus.Signal{
+		Kind:   clusterbus.KindWorkflowRunCancel,
+		Target: account,
+		Ref:    fmt.Sprintf("%s|%d|%s", runID, epoch, reason),
+	})
 }
 
-// automationDaemonRuntime is the canonical runtime for a CI & automation runner
-// daemon (gs runner start). ciDaemonRuntime ("ci") is accepted as a wire alias
-// from older daemons. eventsDaemonRuntime ("events") is an event-listener-only
-// daemon (gs runner start --events-only) that multiplexes push events without
-// executing CI checks.
-const (
-	automationDaemonRuntime = "automation"
-	ciDaemonRuntime         = "ci"
-	eventsDaemonRuntime     = "events"
-)
-
-func isAutomationDaemonRuntime(runtime string) bool {
-	return runtime == automationDaemonRuntime || runtime == ciDaemonRuntime
+func (s *RunnerService) deliverCancelWorkflowRunLocal(ctx context.Context, account, runID string, epoch int, reason string) {
+	if s == nil || s.hub == nil {
+		return
+	}
+	for _, rid := range s.hub.OnlineDaemonIDs() {
+		for _, conn := range s.hub.Conns(rid) {
+			conn.UntrackRun(runID)
+		}
+	}
+	s.sendToAccountRunners(ctx, account, &corev1.ServerMessage{
+		Payload: &corev1.ServerMessage_CancelRun{
+			CancelRun: &corev1.CancelAssignedRun{
+				RunId:          runID,
+				ExecutionEpoch: int32(epoch),
+				Reason:         reason,
+			},
+		},
+	})
 }
 
-func isEventsOnlyDaemonRuntime(runtime string) bool {
-	return runtime == eventsDaemonRuntime
+// sendToAccountRunners delivers msg ONLY to connected runners authorized for account.
+func (s *RunnerService) sendToAccountRunners(ctx context.Context, account string, msg *corev1.ServerMessage) {
+	if s == nil || s.hub == nil || msg == nil || s.Runners == nil {
+		return
+	}
+	account = strings.ToLower(strings.TrimSpace(account))
+	if account == "" {
+		return
+	}
+	onlineIDs := s.hub.OnlineDaemonIDs()
+	if len(onlineIDs) == 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	runnersByID, err := s.Runners.GetRunnersByIDs(checkCtx, onlineIDs)
+	if err != nil {
+		return
+	}
+	owners, _ := s.Runners.RunnerSubjects(checkCtx, onlineIDs)
+	for _, runnerID := range onlineIDs {
+		runner := runnersByID[runnerID]
+		if runner == nil {
+			continue
+		}
+		enrolled, exposed := runnerAuthorizedForAccount(checkCtx, runner, account, s.Runners, s.Slices)
+		authorized := enrolled || exposed
+		if !authorized && s.Auth != nil {
+			if ownerID := strings.TrimSpace(owners[runnerID]); ownerID != "" {
+				if isAdmin, aerr := canAuthorizeAccount(checkCtx, s.Auth, ownerID, account, authz.ActionAdmin); aerr == nil && isAdmin {
+					authorized = true
+				}
+			}
+		}
+		if !authorized {
+			continue
+		}
+		for _, conn := range s.hub.Conns(runnerID) {
+			conn.TrySend(msg)
+		}
+	}
 }
 
-// daemonAccountForSubject attributes a connecting daemon to the caller's
-// personal account when they have one, or to the single account they
-// administer when they do not. Non-admin organization members cannot claim an
-// organization's daemon namespace.
-func (s *RunnerService) daemonAccountForSubject(ctx context.Context, subjectID string) (string, error) {
+func (s *RunnerService) tryAssignQueuedRunLocal(ctx context.Context, run storage.WorkflowRunRecord) bool {
+	if s == nil || s.hub == nil || s.Runners == nil || s.Workflows == nil || run.ExecutionTarget != "runner" {
+		return false
+	}
+	onlineIDs := s.hub.OnlineDaemonIDs()
+	if len(onlineIDs) == 0 {
+		return false
+	}
+	runnersByID, err := s.Runners.GetRunnersByIDs(ctx, onlineIDs)
+	if err != nil {
+		return false
+	}
+	owners, _ := s.Runners.RunnerSubjects(ctx, onlineIDs)
+	var wf workflowspec.CompiledWorkflow
+	if inv, ierr := s.Workflows.GetInvocation(ctx, run.InvocationID); ierr == nil {
+		if rev, rerr := s.Workflows.GetRevision(ctx, inv.RevisionDigest); rerr == nil {
+			_ = json.Unmarshal([]byte(rev.CompiledSpecJSON), &wf)
+		}
+	}
+
+	// Determine effective pool precedence: explicit slice runner pool overrides
+	// account runner pool, which in turn prioritizes over general same-account runners.
+	var slicePool []string
+	if run.TargetSliceID != "" {
+		slicePool, _, _ = s.Runners.GetSliceRunnerPool(ctx, run.TargetSliceID)
+	}
+	var acctPool []string
+	if len(slicePool) == 0 && run.AccountID != "" {
+		acctPool, _, _ = s.Runners.GetAccountRunnerPool(ctx, run.AccountID)
+	}
+	poolRank := map[string]int{}
+	activePool := slicePool
+	if len(activePool) == 0 {
+		activePool = acctPool
+	}
+	for i, id := range activePool {
+		poolRank[id] = i
+	}
+
+	type candidate struct {
+		runner     *corev1.Runner
+		conn       *runnerhub.DaemonConn
+		inPool     bool
+		rank       int
+		activeRuns int
+		freeSlots  int
+	}
+	var candidates []candidate
+	for _, runnerID := range onlineIDs {
+		runner := runnersByID[runnerID]
+		if runner == nil {
+			continue
+		}
+		rank, inPool := poolRank[runnerID]
+		// When an explicit slice runner pool is configured, strictly prefer its members.
+		if len(slicePool) > 0 && !inPool {
+			continue
+		}
+		enrolled, exposed := runnerAuthorizedForAccount(ctx, runner, run.AccountID, s.Runners, s.Slices)
+		if !inPool && !enrolled && !exposed {
+			continue
+		}
+		if !runnerMatchesWorkflowRun(runner, owners[runnerID], run, wf) {
+			continue
+		}
+		for _, conn := range s.hub.Conns(runnerID) {
+			active := conn.RunCount()
+			if conn.Capacity > 0 && active >= conn.Capacity {
+				continue
+			}
+			free := 1
+			if conn.Capacity > 0 {
+				free = conn.Capacity - active
+			}
+			candidates = append(candidates, candidate{
+				runner:     runner,
+				conn:       conn,
+				inPool:     inPool,
+				rank:       rank,
+				activeRuns: active,
+				freeSlots:  free,
+			})
+		}
+	}
+	if len(candidates) == 0 {
+		return false
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].inPool != candidates[j].inPool {
+			return candidates[i].inPool
+		}
+		// Spread concurrent load across eligible runners by preferring lowest active
+		// run count (and then highest free capacity, then explicit pool preference).
+		if candidates[i].activeRuns != candidates[j].activeRuns {
+			return candidates[i].activeRuns < candidates[j].activeRuns
+		}
+		if candidates[i].freeSlots != candidates[j].freeSlots {
+			return candidates[i].freeSlots > candidates[j].freeSlots
+		}
+		if candidates[i].inPool && candidates[i].rank != candidates[j].rank {
+			return candidates[i].rank < candidates[j].rank
+		}
+		return candidates[i].runner.GetId() < candidates[j].runner.GetId()
+	})
+	for _, c := range candidates {
+		if s.claimAndPushRun(ctx, c.runner, c.conn, run, wf) {
+			return true
+		}
+	}
+	return false
+}
+
+// dispatchQueuedForRunner claims and pushes eligible queued runner runs to conn.
+func (s *RunnerService) dispatchQueuedForRunner(ctx context.Context, runnerID string, conn *runnerhub.DaemonConn) {
+	if s == nil || s.Runners == nil || s.Workflows == nil || conn == nil {
+		return
+	}
+	runner, err := s.Runners.GetRunner(ctx, runnerID)
+	if err != nil || runner == nil || isEventsOnlyRunnerRuntime(runner.GetRuntime()) {
+		return
+	}
+	owner, _ := s.Runners.RunnerSubject(ctx, runnerID)
+	runs, err := s.Workflows.ListClaimableRunnerRuns(ctx, 50)
+	if err != nil {
+		return
+	}
+	for _, run := range runs {
+		if conn.Capacity > 0 && conn.RunCount() >= conn.Capacity {
+			return
+		}
+		enrolled, exposed := runnerAuthorizedForAccount(ctx, runner, run.AccountID, s.Runners, s.Slices)
+		if !enrolled && !exposed {
+			continue
+		}
+		var wf workflowspec.CompiledWorkflow
+		if inv, ierr := s.Workflows.GetInvocation(ctx, run.InvocationID); ierr == nil {
+			if rev, rerr := s.Workflows.GetRevision(ctx, inv.RevisionDigest); rerr == nil {
+				_ = json.Unmarshal([]byte(rev.CompiledSpecJSON), &wf)
+			}
+		}
+		if !runnerMatchesWorkflowRun(runner, owner, run, wf) {
+			continue
+		}
+		s.claimAndPushRun(ctx, runner, conn, run, wf)
+	}
+}
+
+func (s *RunnerService) claimAndPushRun(ctx context.Context, runner *corev1.Runner, conn *runnerhub.DaemonConn, run storage.WorkflowRunRecord, wf workflowspec.CompiledWorkflow) bool {
+	if !conn.TryReserveRun(run.ID) {
+		return false
+	}
+	leaseID, _ := objectid.RandomID("wls")
+	wakeAt := time.Now().UTC().Add(defaultDispatchTTL)
+	var pendingSeq int64
+	if s.engine != nil {
+		pendingSeq, _ = s.engine.preArmAlarm(ctx, wakeAt)
+	}
+	claimed, lease, err := s.Workflows.ClaimRunnerRun(ctx, run.ID, runner.GetId(), conn.Instance, leaseID, pendingSeq, defaultDispatchTTL, defaultRunnerLeaseTTL)
+	if s.engine != nil {
+		s.engine.resolveAlarm(ctx, pendingSeq, err == nil, wakeAt)
+	}
+	if err != nil {
+		conn.UntrackRun(run.ID)
+		return false
+	}
+
+	inv, _ := s.Workflows.GetInvocation(ctx, claimed.InvocationID)
+	var runToken string
+	if s.workflowRunSvc != nil {
+		runToken, _, _ = s.workflowRunSvc.mintRunTokenFor(claimed, inv, wf)
+	}
+	assignment := s.buildRunnerAssignment(ctx, claimed, inv, wf, lease, runToken)
+	if !conn.TrySend(&corev1.ServerMessage{
+		Payload: &corev1.ServerMessage_AssignRuns{
+			AssignRuns: &corev1.AssignRuns{
+				ServerAddr: s.serverAddr,
+				Runs:       []*corev1.WorkflowRunAssignment{assignment},
+			},
+		},
+	}) {
+		conn.UntrackRun(claimed.ID)
+		_, _ = s.Workflows.ExpireStaleLease(ctx, claimed.ID, claimed.ExecutionEpoch, "runner_send_queue_full")
+		return false
+	}
+	if s.engine != nil {
+		s.engine.notifyRunUpdated(ctx, claimed)
+	}
+	if s.watch != nil && runner.GetAccount() != "" {
+		s.watch.NotifyRunner(ctx, runner.GetAccount(), runner.GetId(), "runner.updated")
+	}
+	return true
+}
+
+func (s *RunnerService) buildRunnerAssignment(
+	ctx context.Context,
+	run storage.WorkflowRunRecord,
+	inv storage.WorkflowInvocationRecord,
+	wf workflowspec.CompiledWorkflow,
+	lease storage.WorkflowLeaseRecord,
+	runToken string,
+) *corev1.WorkflowRunAssignment {
+	a := &corev1.WorkflowRunAssignment{
+		RunId:          run.ID,
+		ExecutionEpoch: int32(run.ExecutionEpoch),
+		LeaseId:        lease.LeaseID,
+		RunToken:       runToken,
+		Account:        run.AccountID,
+		WorkflowId:     run.WorkflowID,
+		Folder:         run.Folder,
+		Action:         run.Action,
+		ChangesetId:    run.ChangesetID,
+		PatchsetId:     run.PatchsetID,
+		CommitId:       firstNonEmptyString(run.PinnedCommitID, run.CommitID, run.DefinitionCommitID),
+		SliceId:        run.TargetSliceID,
+		Egress:         string(wf.Egress),
+		AllowedNetwork: append([]string(nil), wf.Network...),
+		Network:        wf.Egress != workflowspec.EgressOffline,
+		TimeoutMs:      wf.TimeoutMS,
+	}
+	if run.TargetSliceHandle != "" {
+		if acct, slug, ok := strings.Cut(run.TargetSliceHandle, "/"); ok {
+			a.Slice = &corev1.SliceRef{Account: acct, Slice: slug}
+		}
+	}
+	if strings.TrimSpace(run.CheckoutPrefixesJSON) != "" {
+		var prefs []string
+		if json.Unmarshal([]byte(run.CheckoutPrefixesJSON), &prefs) == nil {
+			a.CheckoutPrefixes = prefs
+			if len(prefs) > 0 {
+				a.CheckoutLayout = "account_relative"
+			}
+		}
+	}
+	if ev, err := s.Workflows.GetWorkflowEvent(ctx, run.EventID); err == nil {
+		a.EventJson = ev.PayloadJSON
+	}
+	if run.ChangesetID != "" && s.Changesets != nil {
+		if cs, err := s.Changesets.Get(ctx, run.ChangesetID); err == nil && cs != nil {
+			if a.Slice == nil {
+				a.Slice = cs.GetAuthoringSlice()
+			}
+			for _, ps := range cs.GetPatchsets() {
+				if ps != nil && ps.GetId() == run.PatchsetID {
+					a.ResultTreeId = ps.GetResultTreeId()
+					break
+				}
+			}
+		}
+	}
+
+	env := map[string]string{}
+	if wf.Bash != nil {
+		a.Command = wf.Bash.Run
+		a.Checkout = wf.Bash.Checkout
+		a.WorkingDir = wf.Bash.WorkingDir
+		a.HostExec = wf.RunsOn != nil && wf.RunsOn.HostExec
+		a.Cache = append([]string(nil), wf.Bash.WarmCaches...)
+		for k, v := range wf.Bash.Env {
+			env[k] = v
+		}
+		if wf.Bash.Container != nil {
+			a.Image = wf.Bash.Container.Image
+			a.Setup = append([]string(nil), wf.Bash.Container.Setup...)
+			a.Memory = wf.Bash.Container.Memory
+			a.Cpus = wf.Bash.Container.CPUs
+			if wf.Bash.Container.Build != nil {
+				a.Build = &corev1.RunImageBuild{
+					ContextDir: wf.Bash.Container.Build.Context,
+					Dockerfile: wf.Bash.Container.Build.Dockerfile,
+					Inputs:     append([]string(nil), wf.Bash.Container.Build.Inputs...),
+					TimeoutMs:  wf.Bash.Container.Build.TimeoutMS,
+				}
+			}
+			for _, svc := range wf.Bash.Container.ResolvedServices {
+				a.Services = append(a.Services, &corev1.RunServiceContainer{
+					Name:           svc.Name,
+					Image:          svc.Image,
+					Env:            svc.Env,
+					Ready:          svc.Ready,
+					ReadyTimeoutMs: svc.ReadyTimeoutMS,
+					Memory:         svc.Memory,
+				})
+			}
+		}
+	}
+
+	// Inject authorized secrets into env (marking secret_env for redaction).
+	if canInjectRunSecrets(ctx, s.Workflows, inv, run) && len(wf.Secrets) > 0 && s.Slices != nil {
+		if vals, serr := s.Slices.SecretValuesAt(ctx, run.Folder); serr == nil {
+			for _, name := range wf.Secrets {
+				if val, ok := vals[name]; ok {
+					env[name] = val
+					a.SecretEnv = append(a.SecretEnv, name)
+				}
+			}
+		}
+	}
+	a.ConfidentialCache = len(a.SecretEnv) > 0 || len(wf.Reveal) > 0
+	a.Env = env
+
+	// Attach CapturePaths for hot-file `merge: regenerate` runs.
+	if run.ChangesetID != "" && run.PatchsetID != "" && s.Changesets != nil && s.Repository != nil && s.ObjectStore != nil {
+		if cs, cerr := s.Changesets.Get(ctx, run.ChangesetID); cerr == nil && cs != nil {
+			var ps *corev1.Patchset
+			for _, cand := range cs.GetPatchsets() {
+				if cand != nil && cand.GetId() == run.PatchsetID {
+					ps = cand
+					break
+				}
+			}
+			if ps != nil {
+				if mergeEval, merr := evaluateMergedPatchsetRules(ctx, s.Repository, s.ObjectStore, cs, ps); merr == nil && len(mergeEval.RegenerateByCheck) > 0 {
+					var capPaths []string
+					seen := map[string]bool{}
+					acctPrefix := "/" + strings.TrimPrefix(strings.TrimSpace(run.AccountID), "/") + "/"
+					addCap := func(key string) {
+						for _, p := range mergeEval.RegenerateByCheck[key] {
+							rel := strings.TrimPrefix(p, acctPrefix)
+							rel = strings.TrimPrefix(rel, "/")
+							if rel != "" && !seen[rel] {
+								seen[rel] = true
+								capPaths = append(capPaths, rel)
+							}
+						}
+					}
+					addCap(run.WorkflowID)
+					addCap(wf.LocalName)
+					for _, chk := range wf.Checks {
+						addCap(chk.Key)
+						addCap(chk.LocalName)
+					}
+					if len(capPaths) > 0 {
+						sort.Strings(capPaths)
+						a.CapturePaths = capPaths
+					}
+				}
+			}
+		}
+	}
+
+	// Populate BYOA agent assignment + mint ephemeral slice-scoped API key.
+	if wf.ExecutorKind == workflowspec.ExecutorAgent && wf.Agent != nil {
+		promptText := wf.Agent.Prompt
+		if strings.TrimSpace(promptText) == "" && strings.TrimSpace(wf.Agent.PromptFile) != "" && s.Repository != nil && s.ObjectStore != nil {
+			defCommit := firstNonEmptyString(run.DefinitionCommitID, run.CommitID)
+			if defCommit != "" {
+				if treeID, terr := s.Repository.RootTreeForCommit(ctx, defCommit); terr == nil && treeID != "" {
+					treeFiles := TreeFiles{Repository: s.Repository, Objects: s.ObjectStore}
+					for _, candidate := range []string{
+						path.Clean(path.Join(run.Folder, wf.Agent.PromptFile)),
+						path.Clean(path.Join(run.Folder, ".gitslice", wf.Agent.PromptFile)),
+					} {
+						if data, rerr := treeFiles.ReadFile(ctx, treeID, candidate); rerr == nil {
+							promptText = string(data)
+							break
+						}
+					}
+				}
+			}
+		}
+		agentAssign := &corev1.RunnerAgentAssignment{
+			Harness:       wf.Agent.Harness,
+			Model:         wf.Agent.Model,
+			Slice:         firstNonEmptyString(run.TargetSliceHandle, wf.Slice),
+			Role:          wf.Agent.Role,
+			WritePaths:    append([]string(nil), wf.Agent.WritePaths...),
+			AllowedTools:  append([]string(nil), wf.Agent.AllowedTools...),
+			MaxChangesets: int32(wf.Agent.MaxChangesets),
+			MaxTurns:      int32(wf.Agent.MaxTurns),
+			Prompt:        promptText,
+		}
+		if s.Auth != nil && run.TriggeredBy != "" {
+			var sliceIDs []string
+			if run.TargetSliceID != "" {
+				sliceIDs = []string{run.TargetSliceID}
+			}
+			key, secret, agentSubjID, agentAcct, kerr := s.Auth.CreateAPIKey(ctx, storage.CreateAPIKeyInput{
+				ActorID:        run.TriggeredBy,
+				Name:           "wf-" + run.ID,
+				Purpose:        workflowActorPrefix + run.ID,
+				HasSliceScope:  len(sliceIDs) > 0,
+				SliceIDs:       sliceIDs,
+				WritePathGlobs: wf.Agent.WritePaths,
+				MaxChangesets:  int32(wf.Agent.MaxChangesets),
+			})
+			if kerr == nil && secret != "" {
+				agentAssign.EphemeralToken = secret
+				agentAssign.EphemeralSubjectId = agentSubjID
+				stateBytes, _ := json.Marshal(map[string]string{
+					"ephemeral_key_id":           key.ID,
+					"ephemeral_actor_subject_id": run.TriggeredBy,
+					"ephemeral_agent_account":    agentAcct,
+				})
+				_ = s.Workflows.SetRunState(ctx, run.ID, run.ExecutionEpoch, string(stateBytes))
+			}
+		}
+		a.Agent = agentAssign
+	}
+	return a
+}
+
+// runnerAccountForSubject attributes a connecting runner to the caller's personal
+// account when they have one, or to the single account they administer.
+func (s *RunnerService) runnerAccountForSubject(ctx context.Context, subjectID string) (string, error) {
 	if s.Auth == nil {
 		return "", nil
 	}
@@ -382,5 +756,5 @@ func (s *RunnerService) daemonAccountForSubject(ctx context.Context, subjectID s
 	if len(adminAccounts) == 1 {
 		return adminAccounts[0], nil
 	}
-	return "", status.Error(codes.PermissionDenied, "daemon registration requires a personal account or an unambiguous administered account")
+	return "", status.Error(codes.PermissionDenied, "runner registration requires a personal account or an unambiguous administered account")
 }

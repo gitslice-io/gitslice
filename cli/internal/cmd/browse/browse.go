@@ -32,8 +32,8 @@ var webAppRoutePrefixes = map[string]bool{
 func isBareRunID(s string) bool {
 	var rest string
 	switch {
-	case strings.HasPrefix(s, "arun_"):
-		rest = strings.TrimPrefix(s, "arun_")
+	case strings.HasPrefix(s, "wrun_"):
+		rest = strings.TrimPrefix(s, "wrun_")
 	case strings.HasPrefix(s, "run_"):
 		rest = strings.TrimPrefix(s, "run_")
 	default:

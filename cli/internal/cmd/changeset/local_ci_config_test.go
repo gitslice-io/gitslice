@@ -43,7 +43,7 @@ func TestResolveEffectiveLocalCIPrecedence(t *testing.T) {
 	}
 }
 
-func TestResolveBundledCheckRunsBestEffortFallback(t *testing.T) {
+func TestResolveLocalAttestationsBestEffortFallback(t *testing.T) {
 	t.Setenv("GITSLICE_LOCAL_CI", "")
 	boolTrue := true
 	var stderr bytes.Buffer
@@ -52,17 +52,17 @@ func TestResolveBundledCheckRunsBestEffortFallback(t *testing.T) {
 	var seenRun, seenSkip bool
 	deps := Deps{
 		SkipLocalCIByDefault: true,
-		ResolveBundledCheckRuns: func(_ context.Context, _ clibase.Options, _ workspace.Config, _ string, _, _ []*corev1.FileEdit, runLocalCI, noLocalCI bool) ([]*corev1.BundledCheckRun, error) {
+		ResolveLocalAttestations: func(_ context.Context, _ clibase.Options, _ workspace.Config, _ string, _, _ []*corev1.FileEdit, runLocalCI, noLocalCI bool) ([]*corev1.LocalCheckAttestation, error) {
 			seenRun, seenSkip = runLocalCI, noLocalCI
 			return nil, errors.New("docker daemon unavailable")
 		},
 	}
-	runs, err := deps.resolveBundledCheckRuns(app, context.Background(), clibase.Options{Format: "text"}, workspace.UserConfig{LocalCI: &boolTrue}, workspace.Config{}, "c1", nil, nil, true)
+	atts, err := deps.resolveLocalAttestations(app, context.Background(), clibase.Options{Format: "text"}, workspace.UserConfig{LocalCI: &boolTrue}, workspace.Config{}, "c1", nil, nil, true)
 	if err != nil {
 		t.Fatalf("expected best-effort local CI to fail soft, got err=%v", err)
 	}
-	if runs != nil || !seenRun || seenSkip {
-		t.Fatalf("got runs=%v seenRun=%v seenSkip=%v, want nil,true,false", runs, seenRun, seenSkip)
+	if atts != nil || !seenRun || seenSkip {
+		t.Fatalf("got atts=%v seenRun=%v seenSkip=%v, want nil,true,false", atts, seenRun, seenSkip)
 	}
 	if !strings.Contains(stderr.String(), "local CI skipped") {
 		t.Fatalf("expected warning on stderr, got %q", stderr.String())
@@ -70,7 +70,7 @@ func TestResolveBundledCheckRunsBestEffortFallback(t *testing.T) {
 
 	// Explicit --local-ci still surfaces the error.
 	deps.LocalCI = true
-	if _, err := deps.resolveBundledCheckRuns(app, context.Background(), clibase.Options{Format: "text"}, workspace.UserConfig{}, workspace.Config{}, "c1", nil, nil, true); err == nil {
+	if _, err := deps.resolveLocalAttestations(app, context.Background(), clibase.Options{Format: "text"}, workspace.UserConfig{}, workspace.Config{}, "c1", nil, nil, true); err == nil {
 		t.Fatal("expected strict error for explicit --local-ci")
 	}
 }

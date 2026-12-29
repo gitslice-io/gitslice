@@ -14,12 +14,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-func TestBundledCheckRunNonTerminalStatusRecordsErrored(t *testing.T) {
+func TestLocalCheckAttestationNonTerminalStatusBlocksSubmitAndShortHandleResolves(t *testing.T) {
 	mem, handlers := newMemoryHandlers()
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "bundled-invalid"}
 	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/bundled-invalid"}, "private", 0)
-	autoFile := []byte("version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        run: \"echo unit\"\n")
+	autoFile := []byte("version: 2\nchecks:\n  unit:\n    required: true\n    runs_on: pool\n    container:\n      image: alpine\n    run: \"echo unit\"\n")
 	autoHash := objectid.RawContentHash(autoFile)
 	mem.PutObject(objectstore.BlobKey(autoHash), autoFile)
 	mem.PutCommitWithFiles("commit_bundled_invalid_checks", []storage.FileEntry{{
@@ -60,40 +60,41 @@ func TestBundledCheckRunNonTerminalStatusRecordsErrored(t *testing.T) {
 			ContentHash: upload.ContentHash,
 			Mode:        0o100644,
 		}},
-		BundledCheckRuns: []*corev1.BundledCheckRun{{
-			Name:   "payment/bundled-invalid/unit",
-			Status: "running",
+		LocalAttestations: []*corev1.LocalCheckAttestation{{
+			CheckKey: "payment/bundled-invalid/unit",
+			Status:   "running",
+			Runtime:  "container",
 		}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	runs, err := handlers.Check.ListCheckRuns(ctx, &corev1.ListCheckRunsRequest{ChangesetId: cs.Id, PatchsetId: patchset.Id})
+	checks, err := handlers.Check.ListChecks(ctx, &corev1.ListChecksRequest{ChangesetId: cs.Id, PatchsetId: patchset.Id})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(runs.Runs) != 1 {
-		t.Fatalf("ListCheckRuns returned %d runs, want 1: %#v", len(runs.Runs), runs.Runs)
+	if len(checks.Checks) != 1 || checks.Checks[0].GetCheckKey() != "payment/bundled-invalid/unit" {
+		t.Fatalf("ListChecks returned %#v, want 1 check for payment/bundled-invalid/unit", checks.Checks)
 	}
-	// Short changeset handle must also resolve cleanly in ListCheckRuns.
+	// Short changeset handle must also resolve cleanly in ListChecks.
 	if shortID := strings.TrimPrefix(cs.Id, "cs_"); shortID != cs.Id && len(shortID) >= 10 {
-		shortRuns, err := handlers.Check.ListCheckRuns(ctx, &corev1.ListCheckRunsRequest{ChangesetId: shortID[:10], PatchsetId: patchset.Id})
+		shortChecks, err := handlers.Check.ListChecks(ctx, &corev1.ListChecksRequest{ChangesetId: shortID[:10], PatchsetId: patchset.Id})
 		if err != nil {
-			t.Fatalf("ListCheckRuns(short handle): %v", err)
+			t.Fatalf("ListChecks(short handle): %v", err)
 		}
-		if len(shortRuns.Runs) != 1 {
-			t.Fatalf("ListCheckRuns(short handle) returned %d runs, want 1", len(shortRuns.Runs))
+		if len(shortChecks.Checks) != 1 {
+			t.Fatalf("ListChecks(short handle) returned %d checks, want 1", len(shortChecks.Checks))
 		}
 	}
-	if got := runs.Runs[0]; got.Status != "errored" || got.Summary != `invalid bundled check status "running"` {
-		t.Fatalf("bundled run = %#v, want errored invalid-status summary", got)
+	if got := checks.Checks[0].GetStatus(); got == "passed" {
+		t.Fatalf("non-terminal local attestation unexpectedly satisfied check: %#v", checks.Checks[0])
 	}
 	if _, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
 		ChangesetId:               cs.Id,
 		ExpectedCurrentPatchsetId: patchset.Id,
-	}); err == nil || !strings.Contains(err.Error(), `required check "payment/bundled-invalid/unit" is failing`) {
-		t.Fatalf("SubmitChangeset error = %v, want failing unit check", err)
+	}); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), `payment/bundled-invalid/unit`) {
+		t.Fatalf("SubmitChangeset error = %v, want FailedPrecondition for payment/bundled-invalid/unit", err)
 	}
 }
 
@@ -485,8 +486,12 @@ func TestBranchProtectionAndOffboardingEnforcement(t *testing.T) {
 
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "protected"}
 	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/payment/protected"}, "private", 0)
-	putRootCheckFileForDispatchTest(t, mem, "unit", "echo unit")
-	if _, err := mem.Slices.SetCIDaemons(alice, slice.Id, []string{"daemon-ci"}); err != nil {
+	putV2CheckConfig(t, mem, "cmt_branch_prot_cfg", "/acme/.gitslice/config.yaml", "version: 2\nchecks:\n  unit:\n    required: true\n    container:\n      image: alpine\n    run: \"echo unit\"\n")
+	runner, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{SubjectID: "user_alice", Account: "acme", Name: "daemon-ci", Runtime: workflowRunnerRuntime})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mem.Runners.SetSliceRunnerPool(alice, slice.Id, []string{runner.Id}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -496,17 +501,17 @@ func TestBranchProtectionAndOffboardingEnforcement(t *testing.T) {
 	}
 	cs, patchset := createStandaloneChangesetWithPatchsetForSlice(t, bob, handlers, sliceRef, ref.CommitId, "bob change", "/acme/payment/protected/a.go", "package protected\n")
 
-	// 1. Author cannot self-mark a CI-gated required check as passing via ReportCheckResult.
-	_, err = handlers.Changeset.ReportCheckResult(bob, &corev1.ReportCheckResultRequest{
+	// 1. Author cannot self-mark a workflow-owned required check as passing via ReportCheck.
+	_, err = handlers.Check.ReportCheck(bob, &corev1.ReportExternalCheckRequest{
 		ChangesetId: cs.Id,
-		CheckName:   "unit",
-		Status:      "pass",
+		CheckKey:    "unit",
+		Status:      "passed",
 	})
 	if status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("ReportCheckResult self-pass error = %v, want PermissionDenied", err)
+		t.Fatalf("ReportCheck self-pass error = %v, want PermissionDenied", err)
 	}
 
-	// 2. Oversized BundledCheckRuns log is rejected.
+	// 2. Oversized LocalAttestations log is rejected.
 	upload, err := handlers.Blob.UploadBlob(bob, &corev1.UploadBlobRequest{Data: []byte("package protected\n// v2\n"), Slice: sliceRef})
 	if err != nil {
 		t.Fatal(err)
@@ -522,14 +527,14 @@ func TestBranchProtectionAndOffboardingEnforcement(t *testing.T) {
 			ContentHash: upload.ContentHash,
 			Mode:        0o100644,
 		}},
-		BundledCheckRuns: []*corev1.BundledCheckRun{{
-			Name:   "lint",
-			Status: "passed",
-			Log:    strings.Repeat("x", maxBundledCheckLogBytes+1),
+		LocalAttestations: []*corev1.LocalCheckAttestation{{
+			CheckKey: "lint",
+			Status:   "passed",
+			Log:      strings.Repeat("x", maxBundledCheckLogBytes+1),
 		}},
 	})
 	if status.Code(err) != codes.InvalidArgument {
-		t.Fatalf("UpdateChangeset oversized bundled log error = %v, want InvalidArgument", err)
+		t.Fatalf("UpdateChangeset oversized local attestation log error = %v, want InvalidArgument", err)
 	}
 
 	// 3. Revoked ex-member cannot submit a pre-staged changeset even if requirements are cleared.

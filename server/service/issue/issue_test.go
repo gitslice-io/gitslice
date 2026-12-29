@@ -33,7 +33,7 @@ func TestIssueServiceConcurrentCreateIssue(t *testing.T) {
 	svc := &Service{
 		Auth:   mem.Auth,
 		Slices: mem.Slices,
-		Agents: mem.Agents,
+		Runners: mem.Runners,
 		Issues: mem.Issues,
 	}
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")

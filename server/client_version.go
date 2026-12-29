@@ -65,8 +65,8 @@ func (c ClientPolicyConfig) enabled() bool {
 
 // isDeprecatedRPCMethod identifies server compatibility endpoints scheduled for
 // retirement so Prometheus and PostHog can track remaining callers.
-func isDeprecatedRPCMethod(method string) bool {
-	return strings.HasPrefix(method, "/gitslice.core.v1.AgentService/")
+func isDeprecatedRPCMethod(string) bool {
+	return false
 }
 
 // isVersionPolicyExemptMethod keeps health probes and self-upgrade endpoints

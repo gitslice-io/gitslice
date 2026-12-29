@@ -112,20 +112,18 @@ func TestListChangesetsSummaryPopulatesReadinessAndTimestamps(t *testing.T) {
 	}
 
 	seedPathInMemoryRepo(t, mem, "commit_base", "/labs/app/main.go", "package main\n")
-	seedPathInMemoryRepo(t, mem, "commit_base", "/labs/app/.gitslice/config.yaml", `version: 1
-automations:
+	seedPathInMemoryRepo(t, mem, "commit_base", "/labs/app/.gitslice/config.yaml", `version: 2
+checks:
   test:
     required: true
-    on: [changeset.created, changeset.updated]
-    action:
-      bash:
-        run: "true"
+    container:
+      image: alpine
+    run: "true"
   lint:
     required: true
-    on: [changeset.created, changeset.updated]
-    action:
-      bash:
-        run: "true"
+    container:
+      image: alpine
+    run: "true"
 `)
 	sliceRef := &corev1.SliceRef{Account: "labs", Slice: "app"}
 	if _, err := handlers.Slice.CreateSlice(alice, &corev1.CreateSliceRequest{
@@ -174,46 +172,58 @@ automations:
 	csReady, psReady := createCS("Ready change", "package main\n// ready\n")
 	csFailing, psFailing := createCS("Failing change", "package main\n// failing\n")
 
-	// Approve csReady and mark both checks passing (one self-reported).
+	// Approve csReady and mark both checks passing (one user_attestation / self-reported).
 	if _, err := handlers.Changeset.ApproveChangeset(alice, &corev1.ApproveChangesetRequest{ChangesetId: csReady.Id}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Checks.CreateCheckRun(alice, storage.CheckRunInput{
-		ChangesetID: csReady.Id,
-		PatchsetID:  psReady.Id,
-		CheckName:   "app/test",
-		Provenance:  "self",
-		Status:      "passed",
-	}); err != nil {
+	readySubj, err := mem.Workflows.GetValidationSubjectByPatchset(alice, csReady.Id, psReady.Id)
+	if err != nil {
+		t.Fatalf("GetValidationSubjectByPatchset(ready): %v", err)
+	}
+	if _, err := mem.Workflows.RecordCheckEvidenceAndVerdict(alice, storage.CheckEvidenceRecord{
+		ID:               "cev_ready_test",
+		SubjectID:        readySubj.ID,
+		RequirementSetID: readySubj.ActiveRequirementSetID,
+		CheckKey:         "app/test",
+		EvidenceKind:     "user_attestation",
+		ReportedStatus:   "passed",
+	}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Checks.CreateCheckRun(alice, storage.CheckRunInput{
-		ChangesetID: csReady.Id,
-		PatchsetID:  psReady.Id,
-		CheckName:   "app/lint",
-		Provenance:  "ci",
-		Status:      "passed",
-	}); err != nil {
+	if _, err := mem.Workflows.RecordCheckEvidenceAndVerdict(alice, storage.CheckEvidenceRecord{
+		ID:               "cev_ready_lint",
+		SubjectID:        readySubj.ID,
+		RequirementSetID: readySubj.ActiveRequirementSetID,
+		CheckKey:         "app/lint",
+		EvidenceKind:     "external_attestation",
+		ReportedStatus:   "passed",
+	}, false); err != nil {
 		t.Fatal(err)
 	}
 
 	// Mark csFailing with one failed required check and one running check, unapproved.
-	if _, err := mem.Checks.CreateCheckRun(alice, storage.CheckRunInput{
-		ChangesetID: csFailing.Id,
-		PatchsetID:  psFailing.Id,
-		CheckName:   "app/test",
-		Provenance:  "ci",
-		Status:      "failed",
-	}); err != nil {
+	failSubj, err := mem.Workflows.GetValidationSubjectByPatchset(alice, csFailing.Id, psFailing.Id)
+	if err != nil {
+		t.Fatalf("GetValidationSubjectByPatchset(failing): %v", err)
+	}
+	if _, err := mem.Workflows.RecordCheckEvidenceAndVerdict(alice, storage.CheckEvidenceRecord{
+		ID:               "cev_fail_test",
+		SubjectID:        failSubj.ID,
+		RequirementSetID: failSubj.ActiveRequirementSetID,
+		CheckKey:         "app/test",
+		EvidenceKind:     "external_attestation",
+		ReportedStatus:   "failed",
+	}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Checks.CreateCheckRun(alice, storage.CheckRunInput{
-		ChangesetID: csFailing.Id,
-		PatchsetID:  psFailing.Id,
-		CheckName:   "app/lint",
-		Provenance:  "ci",
-		Status:      "running",
-	}); err != nil {
+	if _, err := mem.Workflows.RecordCheckEvidenceAndVerdict(alice, storage.CheckEvidenceRecord{
+		ID:               "cev_fail_lint",
+		SubjectID:        failSubj.ID,
+		RequirementSetID: failSubj.ActiveRequirementSetID,
+		CheckKey:         "app/lint",
+		EvidenceKind:     "external_attestation",
+		ReportedStatus:   "running",
+	}, false); err != nil {
 		t.Fatal(err)
 	}
 

@@ -20,8 +20,8 @@ func TestConnectMountsSocialImageRoute(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, mem.Objects, nil)
 
 	httpHandler := NewPrincipalConnectHandler(mem.Auth.AuthenticateToken, handlers)

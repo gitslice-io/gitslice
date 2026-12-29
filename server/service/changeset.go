@@ -12,7 +12,6 @@ import (
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/analytics"
 	"gitslice.io/gitslice/server/internal/authz"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/service/internal/svckit"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
@@ -91,7 +90,7 @@ func (s *ChangesetService) CreateChangeset(ctx context.Context, req *corev1.Crea
 	s.notifyChangesetSlice(ctx, cs, "changeset.updated", cs.GetId())
 	s.syncChangesetIssueLinks(ctx, slice.GetId(), cs)
 	s.populateLinkedIssues(ctx, subjectID, cs)
-	s.recordAutomationRunChangeset(ctx, cs.GetAuthoringSlice().GetAccount(), cs.GetId())
+	s.recordWorkflowRunChangeset(ctx, cs.GetAuthoringSlice().GetAccount(), cs.GetId())
 	if err := s.resolveAuthors(ctx, cs); err != nil {
 		return nil, grpcError(err)
 	}
@@ -182,7 +181,7 @@ func (s *ChangesetService) ListChangesets(ctx context.Context, req *corev1.ListC
 		}
 
 		var (
-			checkRows    map[string][]storage.CheckRunStatusRow
+			checkRows    map[string][]storage.CheckVerdictSummaryRow
 			reviewCounts map[string]storage.ChangesetReviewCounts
 			externalPRs  map[string]*corev1.ExternalPullRequest
 			wg           sync.WaitGroup
@@ -482,7 +481,7 @@ func (s *ChangesetService) resolveAuthors(ctx context.Context, changesets ...*co
 			}
 		}
 	}
-	return enrichActorAttributions(ctx, s.Auth, s.Agents, collectChangesetAttributions(changesets...)...)
+	return enrichActorAttributions(ctx, s.Auth, s.Runners, collectChangesetAttributions(changesets...)...)
 }
 
 func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.SubmitChangesetRequest) (*corev1.SubmitChangesetResponse, error) {
@@ -546,10 +545,10 @@ func (s *ChangesetService) SubmitChangeset(ctx context.Context, req *corev1.Subm
 		}
 	}
 	if err != nil {
-		return nil, s.explainUnqueuedCheck(ctx, cs, grpcError(err))
+		return nil, grpcError(err)
 	}
 	if res != nil && res.Attribution != nil {
-		if err := enrichActorAttributions(ctx, s.Auth, s.Agents, res.Attribution); err != nil {
+		if err := enrichActorAttributions(ctx, s.Auth, s.Runners, res.Attribution); err != nil {
 			return nil, grpcError(err)
 		}
 	}
@@ -654,207 +653,11 @@ func (s *ChangesetService) ApproveChangeset(ctx context.Context, req *corev1.App
 	s.notifyChangesetSlice(ctx, cs, "changeset.updated", cs.GetId())
 	notifyChangesetApproved(ctx, s.Auth, s.Notifications, cs, subjectID)
 	if res != nil && res.Attribution != nil {
-		if err := enrichActorAttributions(ctx, s.Auth, s.Agents, res.Attribution); err != nil {
+		if err := enrichActorAttributions(ctx, s.Auth, s.Runners, res.Attribution); err != nil {
 			return nil, grpcError(err)
 		}
 	}
 	return res, nil
-}
-
-func (s *ChangesetService) ReportCheckResult(ctx context.Context, req *corev1.ReportCheckResultRequest) (*corev1.ReportCheckResultResponse, error) {
-	subjectID, err := requireSubject(ctx)
-	if err != nil {
-		return nil, err
-	}
-	cs, err := s.getChangesetWithSliceAction(ctx, subjectID, req.ChangesetId, authz.ActionSubmit)
-	if err != nil {
-		return nil, err
-	}
-	slice, err := s.Slices.Resolve(ctx, cs.GetAuthoringSlice())
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	checkName := strings.TrimSpace(req.GetCheckName())
-	patchset := currentPatchset(cs)
-	normalized, normalizedOK := storage.NormalizeCheckStatus(req.GetStatus())
-	if req.GetAdminOverride() {
-		if err := authorizeAccount(ctx, s.Auth, subjectID, slice.GetRef().GetAccount(), authz.ActionAdmin); err != nil {
-			if status.Code(err) == codes.PermissionDenied {
-				return nil, status.Errorf(codes.PermissionDenied, "only an account admin can override check %q", checkName)
-			}
-			return nil, err
-		}
-		slog.WarnContext(ctx, "admin overrode changeset check result",
-			"changeset_id", cs.GetId(),
-			"patchset_id", patchset.GetId(),
-			"check", checkName,
-			"status", req.GetStatus(),
-			"actor", subjectID,
-			"reason", strings.TrimSpace(req.GetOverrideReason()),
-		)
-		// Cancel any open (queued/running) CheckRuns for this check on the
-		// current patchset before recording the override so submitExtras does
-		// not clear the recorded pass while a hung run is still in flight.
-		if normalizedOK && normalized == storage.CheckStatusPass && s.Checks != nil && patchset != nil {
-			if runs, rerr := s.Checks.ListCheckRuns(ctx, cs.GetId(), patchset.GetId()); rerr == nil {
-				summary := "overridden by account admin"
-				if reason := strings.TrimSpace(req.GetOverrideReason()); reason != "" {
-					summary += ": " + reason
-				}
-				for _, run := range runs {
-					if run == nil || strings.TrimSpace(run.GetCheckName()) != checkName {
-						continue
-					}
-					st := strings.ToLower(strings.TrimSpace(run.GetStatus()))
-					if st != "queued" && st != "running" {
-						continue
-					}
-					if _, cerr := s.Checks.UpdateCheckRunStatus(ctx, run.GetId(), "canceled", -1, summary); cerr != nil && !errors.Is(cerr, storage.ErrConflict) {
-						slog.WarnContext(ctx, "failed to cancel in-flight check run on admin override", "run_id", run.GetId(), "check", checkName, "error", cerr)
-					} else if s.dispatcher != nil {
-						s.dispatcher.cancelCheckRun(run)
-					}
-				}
-			}
-		}
-	} else if normalizedOK && normalized == storage.CheckStatusPass {
-		if s.isRequiredCheckOwnedByCIOrAutomation(ctx, cs, slice, patchset, checkName) {
-			return nil, status.Errorf(codes.PermissionDenied, "check %q is gated by CI or automations and cannot be marked passing manually (account admins can override with --override or gs submit --override-check %s)", checkName, checkName)
-		}
-		if s.isRequiredCheck(ctx, cs, slice, patchset, checkName) {
-			isController, sameCtrlCS, _ := lookupControllerRelation(ctx, s.Auth, subjectID, cs.GetAuthor())
-			sameCtrlPS := false
-			if patchset != nil {
-				psCtrl, psSame, _ := lookupControllerRelation(ctx, s.Auth, subjectID, patchset.GetAuthor())
-				isController = isController || psCtrl
-				sameCtrlPS = psSame
-			}
-			isAuthor := subjectID == strings.TrimSpace(cs.GetAuthor()) ||
-				isController ||
-				sameCtrlCS ||
-				sameCtrlPS ||
-				hasCollaboratorSubject(cs, subjectID) ||
-				(patchset != nil && subjectID == strings.TrimSpace(patchset.GetAuthor()))
-			if isAuthor && s.hasCIDaemonForSlice(ctx, slice) {
-				return nil, status.Errorf(codes.PermissionDenied, "required check %q is gated by CI or automations and cannot be marked passing manually (account admins can override with --override or gs submit --override-check %s)", checkName, checkName)
-			}
-		}
-	}
-	res, err := s.Changesets.ReportCheckResult(ctx, cs.Id, subjectID, req.CheckName, req.Status)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	s.notifyChangesetSlice(ctx, cs, "check.updated", cs.GetId())
-	return res, nil
-}
-
-// isRequiredCheck reports whether checkName is required by a folder
-// `.gitslice/automations.yaml` (`required: true`) on the target ref's landed tree.
-func (s *ChangesetService) isRequiredCheck(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, checkName string) bool {
-	checkName = strings.TrimSpace(checkName)
-	if checkName == "" {
-		return false
-	}
-	if cs != nil && patchset != nil {
-		if headCommitID, err := s.submitHeadCommitID(ctx, cs); err == nil && strings.TrimSpace(headCommitID) != "" {
-			if folderRequired, err := s.folderRequiredChecksAtCommit(ctx, cs, patchset, headCommitID); err == nil {
-				for _, name := range folderRequired {
-					if name == checkName {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
-func (s *ChangesetService) hasCIDaemonForSlice(ctx context.Context, slice *corev1.Slice) bool {
-	if len(storage.CIDaemonPool(slice)) > 0 {
-		return true
-	}
-	if s == nil || s.Slices == nil || slice == nil {
-		return false
-	}
-	account := strings.TrimSpace(slice.GetRef().GetAccount())
-	if account == "" {
-		return false
-	}
-	pool, _, err := s.Slices.AccountCIDaemons(ctx, account)
-	return err == nil && len(pool) > 0
-}
-
-func (s *ChangesetService) isRequiredCheckOwnedByCIOrAutomation(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, checkName string) bool {
-	checkName = strings.TrimSpace(checkName)
-	if checkName == "" {
-		return false
-	}
-	if s.Checks != nil && cs != nil && patchset != nil {
-		if runs, err := s.Checks.ListCheckRuns(ctx, cs.GetId(), patchset.GetId()); err == nil {
-			for _, run := range runs {
-				if strings.TrimSpace(run.GetCheckName()) != checkName {
-					continue
-				}
-				if run.GetProvenance() == "automation" || run.GetProvenance() == "trigger" {
-					return true
-				}
-				if run.GetProvenance() == "ci" && strings.TrimSpace(run.GetDaemonId()) != "" {
-					return true
-				}
-			}
-		}
-	}
-	if s.Repository != nil && s.ObjectStore != nil && cs != nil && patchset != nil {
-		account := cs.GetAuthoringSlice().GetAccount()
-		ref := cs.GetTargetRef()
-		if ref == "" {
-			ref = automations.DefaultRef
-		}
-		files := TreeFiles{Repository: s.Repository, Objects: s.ObjectStore}
-		ownedInTree := func(treeID string) bool {
-			if treeID == "" {
-				return false
-			}
-			folder := automations.FolderOf(account, checkName)
-			matches, _, err := automations.List(ctx, files, treeID, account, folder)
-			if err != nil {
-				return false
-			}
-			for _, m := range matches {
-				matched := m.ID == checkName
-				if !matched {
-					for _, c := range m.Automation.Checks {
-						if automations.CheckID(m.ID, c) == checkName {
-							matched = true
-							break
-						}
-					}
-				}
-				if !matched {
-					continue
-				}
-				if m.Automation.Action.Kind != automations.ActionBash || m.Automation.Action.Bash == nil {
-					return true
-				}
-				if m.Automation.Action.Bash.HasRunsOn() {
-					return true
-				}
-				if !m.Automation.Action.Bash.UsesDaemonContainer() && s.dispatcher != nil && s.dispatcher.Engine.HasCloudDispatcher() {
-					return true
-				}
-			}
-			return false
-		}
-		if head, err := s.Repository.GetRef(ctx, ref); err == nil {
-			if tree, err := s.Repository.RootTreeForCommit(ctx, head.GetCommitId()); err == nil && ownedInTree(tree) {
-				return true
-			}
-		}
-		if ownedInTree(patchset.GetResultTreeId()) {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *ChangesetService) AbandonChangeset(ctx context.Context, req *corev1.AbandonChangesetRequest) (*corev1.Empty, error) {
@@ -869,12 +672,9 @@ func (s *ChangesetService) AbandonChangeset(ctx context.Context, req *corev1.Aba
 	if err := s.Changesets.Abandon(ctx, cs.Id); err != nil {
 		return nil, grpcError(err)
 	}
-	if strings.TrimSpace(cs.GetCurrentPatchsetId()) == "" && len(cs.GetPatchsets()) == 0 {
-		s.unrecordAutomationRunChangeset(ctx, cs.GetAuthoringSlice().GetAccount(), cs.GetId())
-	}
 	s.notifyChangesetSlice(ctx, cs, "changeset.updated", cs.GetId())
-	if s.dispatcher != nil {
-		s.dispatcher.cancelOpenCheckRunsBeforePatchset(ctx, cs.Id, "")
+	if s.Workflows != nil {
+		_, _ = s.Workflows.CancelOpenRunsForChangesetBeforePatchset(ctx, cs.Id, "")
 	}
 	return &corev1.Empty{}, nil
 }

@@ -21,7 +21,7 @@ func TestValidateWorkspaceFileSchemas(t *testing.T) {
 		}
 	}
 
-	mustWrite(".gitslice/config.yaml", `version: 1
+	mustWrite(".gitslice/config.yaml", `version: 2
 schemas:
   rules:
     - paths: ["specs/**/*.md"]
@@ -66,7 +66,7 @@ func TestValidateWorkspaceFileSchemasUnifiedConfig(t *testing.T) {
 		}
 	}
 
-	mustWrite(".gitslice/config.yaml", `version: 1
+	mustWrite(".gitslice/config.yaml", `version: 2
 owners:
   rules:
     - paths: ["**"]
@@ -80,11 +80,11 @@ checks:
     script: run.sh
 `)
 	mustWrite(".gitslice/run.sh", "#!/bin/sh\necho ok\n")
-	mustWrite(".gitslice/automations/lint.yaml", `version: 1
-on: [changeset.created]
-action:
-  bash:
-    script: missing.sh
+	mustWrite(".gitslice/workflows/lint.yaml", `version: 2
+on:
+  changeset: {}
+bash:
+  script: missing.sh
 `)
 	mustWrite(".gitslice/schemas/spec.schema.json", `{
   "type": "object",
@@ -124,7 +124,7 @@ action:
 		if iss.Code == "file_schema_violation" && iss.Path == "specs/bad.md" {
 			sawSchemaViolation = true
 		}
-		if iss.Code == "missing_script" && iss.Path == ".gitslice/automations/lint.yaml" {
+		if iss.Code == "missing_script" && iss.Path == ".gitslice/workflows/lint.yaml" {
 			sawMissingSplitScript = true
 		}
 	}

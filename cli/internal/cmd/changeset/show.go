@@ -9,7 +9,6 @@ import (
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/workspace"
-	"gitslice.io/gitslice/contracts/mcpserver"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 )
@@ -50,38 +49,63 @@ type changesetShowJSON struct {
 	Readiness *ReadinessSummary `json:"readiness,omitempty"`
 }
 
-// CheckOutput summarizes a single check run on a patchset.
+// CheckOutput summarizes a single check verdict on a patchset.
 type CheckOutput struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	RunID  string `json:"run_id"`
-	// Daemon is the name of the daemon that ran the check, if one did.
-	Daemon string `json:"daemon,omitempty"`
+	Name               string `json:"name"`
+	Status             string `json:"status"`
+	Required           bool   `json:"required,omitempty"`
+	Applicability      string `json:"applicability,omitempty"`
+	EvidenceKind       string `json:"evidence_kind,omitempty"`
+	EvidenceID         string `json:"evidence_id,omitempty"`
+	ProducerWorkflowID string `json:"producer_workflow_id,omitempty"`
+	RunID              string `json:"run_id,omitempty"`
+	Runner             string `json:"runner,omitempty"`
 }
 
-// CurrentPatchsetChecks lists the latest run of each check on the patchset.
+// CurrentPatchsetChecks lists the current check verdicts on the patchset.
 // A server or caller that cannot list them gets none.
 func CurrentPatchsetChecks(ctx context.Context, conn *grpc.ClientConn, changesetID, patchsetID string) []CheckOutput {
 	if patchsetID == "" {
 		return nil
 	}
-	res, err := corev1.NewCheckServiceClient(conn).ListCheckRuns(ctx, &corev1.ListCheckRunsRequest{ChangesetId: changesetID, PatchsetId: patchsetID})
+	res, err := corev1.NewCheckServiceClient(conn).ListChecks(ctx, &corev1.ListChecksRequest{ChangesetId: changesetID, PatchsetId: patchsetID})
 	if err != nil {
 		return nil
 	}
-	return checkOutputsFromRuns(mcpserver.LatestPatchsetCheckRuns(res.GetRuns(), patchsetID))
+	return checkOutputsFromVerdicts(res.GetChecks(), nil)
 }
 
-func checkOutputsFromRuns(runs []*corev1.CheckRun) []CheckOutput {
-	if len(runs) == 0 {
+func checkOutputsFromVerdicts(verdicts []*corev1.CheckVerdict, runs []*corev1.WorkflowRun) []CheckOutput {
+	if len(verdicts) == 0 {
 		return nil
 	}
-	out := make([]CheckOutput, 0, len(runs))
-	for _, run := range runs {
-		if run == nil {
+	runByID := make(map[string]*corev1.WorkflowRun, len(runs))
+	for _, r := range runs {
+		if r != nil && r.GetId() != "" {
+			runByID[r.GetId()] = r
+		}
+	}
+	out := make([]CheckOutput, 0, len(verdicts))
+	for _, v := range verdicts {
+		if v == nil {
 			continue
 		}
-		out = append(out, CheckOutput{Name: run.GetCheckName(), Status: run.GetStatus(), RunID: run.GetId(), Daemon: run.GetDaemonName()})
+		item := CheckOutput{
+			Name:               v.GetCheckKey(),
+			Status:             v.GetStatus(),
+			Required:           v.GetRequired(),
+			Applicability:      v.GetApplicability(),
+			ProducerWorkflowID: v.GetProducerWorkflowId(),
+		}
+		if ev := v.GetActiveEvidence(); ev != nil {
+			item.EvidenceKind = ev.GetEvidenceKind()
+			item.EvidenceID = ev.GetId()
+			item.RunID = ev.GetRunId()
+			if r := runByID[ev.GetRunId()]; r != nil {
+				item.Runner = r.GetAssignedRunnerName()
+			}
+		}
+		out = append(out, item)
 	}
 	return out
 }
@@ -118,7 +142,7 @@ func RunChangesetStatus(app clibase.App, deps Deps, ctx context.Context, opts cl
 		}
 		if !isTerminalChangesetStatus(cs.Status) {
 			readinessData := FetchReadinessData(s.Ctx(), s, cs)
-			output.Checks = checkOutputsFromRuns(readinessData.CheckRuns)
+			output.Checks = checkOutputsFromVerdicts(readinessData.Verdicts, readinessData.WorkflowRuns)
 			output.Readiness = BuildReadinessSummary(cs, readinessData)
 		}
 		if opts.JSONOutput() {
@@ -146,8 +170,8 @@ func RunChangesetStatus(app clibase.App, deps Deps, ctx context.Context, opts cl
 		} else if len(output.Checks) > 0 {
 			fmt.Fprintln(app.Stdout(), "checks:")
 			for _, check := range output.Checks {
-				if check.Daemon != "" {
-					fmt.Fprintf(app.Stdout(), "  %s: %s (on %s)\n", check.Name, check.Status, check.Daemon)
+				if check.Runner != "" {
+					fmt.Fprintf(app.Stdout(), "  %s: %s (on %s)\n", check.Name, check.Status, check.Runner)
 					continue
 				}
 				fmt.Fprintf(app.Stdout(), "  %s: %s\n", check.Name, check.Status)

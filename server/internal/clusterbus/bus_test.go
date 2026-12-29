@@ -23,15 +23,15 @@ func TestMemoryNetworkBroadcastsToPeersOnly(t *testing.T) {
 	defer cancelB()
 
 	if err := a.Publish(context.Background(), Signal{
-		Kind:   KindDaemonCheckQueued,
-		Target: "daemon_1",
+		Kind:   KindWorkflowRunQueued,
+		Target: "runner_1",
 	}); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 
 	select {
 	case sig := <-gotB:
-		if sig.Kind != KindDaemonCheckQueued || sig.Target != "daemon_1" || sig.Origin != "pod-a" {
+		if sig.Kind != KindWorkflowRunQueued || sig.Target != "runner_1" || sig.Origin != "pod-a" {
 			t.Fatalf("unexpected signal on peer: %+v", sig)
 		}
 	case <-time.After(time.Second):
@@ -45,7 +45,7 @@ func TestMemoryNetworkBroadcastsToPeersOnly(t *testing.T) {
 	}
 
 	cancelB()
-	if err := a.Publish(context.Background(), Signal{Kind: KindCheckLog, Target: "run_1"}); err != nil {
+	if err := a.Publish(context.Background(), Signal{Kind: KindWorkflowRunLog, Target: "run_1"}); err != nil {
 		t.Fatalf("publish after cancel: %v", err)
 	}
 	select {
@@ -66,8 +66,8 @@ func TestMemoryNetworkNewLiveEventSignalKinds(t *testing.T) {
 
 	cases := []Signal{
 		{Kind: KindSliceEvent, Target: "acme/app", Ref: "issue.updated|42"},
-		{Kind: KindRunnerEvent, Target: "acme", Ref: "runner.updated|daemon_1"},
-		{Kind: KindRunLog, Target: "arun_123"},
+		{Kind: KindRunnerEvent, Target: "acme", Ref: "runner.updated|runner_1"},
+		{Kind: KindWorkflowRunLog, Target: "run_123"},
 	}
 	for _, want := range cases {
 		if err := a.Publish(context.Background(), want); err != nil {
@@ -123,8 +123,8 @@ func TestPostgresBusDeliversAcrossNodes(t *testing.T) {
 	var received Signal
 	for time.Now().Before(deadline) {
 		if err := podA.Publish(ctx, Signal{
-			Kind:   KindDaemonCheckCancel,
-			Target: "daemon_42",
+			Kind:   KindWorkflowRunCancel,
+			Target: "runner_42",
 			Ref:    "run_99",
 		}); err != nil {
 			t.Fatalf("publish: %v", err)
@@ -138,7 +138,7 @@ func TestPostgresBusDeliversAcrossNodes(t *testing.T) {
 	t.Fatal("timed out waiting for Postgres LISTEN/NOTIFY delivery")
 
 done:
-	if received.Kind != KindDaemonCheckCancel || received.Target != "daemon_42" || received.Ref != "run_99" || received.Origin != "pod-a" {
+	if received.Kind != KindWorkflowRunCancel || received.Target != "runner_42" || received.Ref != "run_99" || received.Origin != "pod-a" {
 		t.Fatalf("unexpected received signal: %+v", received)
 	}
 	select {

@@ -169,8 +169,8 @@ func TestSliceAdminsManageMembersButNotTheSlice(t *testing.T) {
 	if err != nil && strings.Contains(err.Error(), `"acme"`) {
 		t.Fatalf("outsider UpdateSliceDefinition err leaked account name: %v", err)
 	}
-	_, err = h.Slice.SetSliceCIDaemon(bob, &corev1.SetSliceCIDaemonRequest{Slice: paymentRef, DaemonId: "agent_bob"})
-	wantCode(t, err, codes.PermissionDenied, "a slice admin setting the CI daemon")
+	_, err = h.Runner.SetSliceRunnerPool(bob, &corev1.SetSliceRunnerPoolRequest{Slice: paymentRef, RunnerId: "runner_bob"})
+	wantCode(t, err, codes.PermissionDenied, "a slice admin setting the slice runner pool")
 	_, err = h.Slice.SetSliceSecret(bob, &corev1.SetSliceSecretRequest{Slice: paymentRef, Name: "TOKEN", Value: "x"})
 	wantCode(t, err, codes.PermissionDenied, "a slice admin setting a secret")
 	_, err = h.Slice.DeleteSlice(bob, &corev1.DeleteSliceRequest{SliceId: payment.Id})

@@ -6,7 +6,7 @@ import (
 )
 
 func TestUnifiedConfigParseAndDualReadResolver(t *testing.T) {
-	doc := []byte(`version: 1
+	doc := []byte(`version: 2
 agent:
   guides: ["docs/arch.md"]
   harnesses: [claude, codex]
@@ -22,7 +22,7 @@ agent:
 		t.Fatalf("ParseConfig = (%+v, %v, %v)", f, present, err)
 	}
 
-	if fNone, ok, err := ParseConfig("/acme/app", []byte("version: 1\nowners: []\n")); err != nil || ok || fNone != nil {
+	if fNone, ok, err := ParseConfig("/acme/app", []byte("version: 2\nowners: []\n")); err != nil || ok || fNone != nil {
 		t.Fatalf("ParseConfig(absent) = (%+v, %v, %v)", fNone, ok, err)
 	}
 

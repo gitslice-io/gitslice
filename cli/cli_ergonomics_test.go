@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"gitslice.io/gitslice/cli/internal/cmd/auth"
-	"gitslice.io/gitslice/cli/internal/cmd/auto"
+	"gitslice.io/gitslice/cli/internal/cmd/workflow"
 )
 
 func TestCheckLogsGrepAndContext(t *testing.T) {
@@ -25,15 +25,15 @@ func TestCheckLogsGrepAndContext(t *testing.T) {
 	}, "\n") + "\n"
 
 	re := regexp.MustCompile(`--- FAIL:`)
-	got := auto.GrepLines(log, re, 0)
+	got := workflow.GrepLines(log, re, 0)
 	want := "--- FAIL: TestAlpha (0.5s)\n--- FAIL: TestBeta (0.1s)\n"
 	if got != want {
-		t.Fatalf("auto.GrepLines(context=0) =\n%q\nwant\n%q", got, want)
+		t.Fatalf("workflow.GrepLines(context=0) =\n%q\nwant\n%q", got, want)
 	}
 
-	gotCtx := auto.GrepLines(log, re, 1)
+	gotCtx := workflow.GrepLines(log, re, 1)
 	if !strings.Contains(gotCtx, "line 2 setup\n--- FAIL: TestAlpha (0.5s)\n    alpha_test.go:12: boom\n--\nline 7 ok\n--- FAIL: TestBeta (0.1s)\n    beta_test.go:99: bad\n") {
-		t.Fatalf("auto.GrepLines(context=1) unexpected:\n%s", gotCtx)
+		t.Fatalf("workflow.GrepLines(context=1) unexpected:\n%s", gotCtx)
 	}
 }
 
@@ -48,44 +48,44 @@ func TestExtractFailureExcerpts(t *testing.T) {
 	lines = append(lines, "FAIL\tgitslice.io/gitslice/tests/rpc\t91.0s")
 	log := strings.Join(lines, "\n") + "\n"
 
-	excerpts := auto.ExtractFailureExcerpts(log, 30, 30)
+	excerpts := workflow.ExtractFailureExcerpts(log, 30, 30)
 	if !strings.Contains(excerpts, "--- FAIL: TestEarlyFailure (1.02s)") || !strings.Contains(excerpts, "foo_test.go:42: got 1, want 2") {
-		t.Fatalf("auto.ExtractFailureExcerpts = %q, want early Go test failure", excerpts)
+		t.Fatalf("workflow.ExtractFailureExcerpts = %q, want early Go test failure", excerpts)
 	}
 	if strings.Contains(excerpts, "INFO grpc request completed") {
-		t.Fatalf("auto.ExtractFailureExcerpts included noisy INFO lines: %q", excerpts)
+		t.Fatalf("workflow.ExtractFailureExcerpts included noisy INFO lines: %q", excerpts)
 	}
 
 	// When the failure marker is already in the last 30 lines, return empty so
 	// the caller prints the normal 30-line tail without duplicating it.
 	tailOnly := "ok\n--- FAIL: TestTailFailure\n    bar_test.go:7: nope\n"
-	if got := auto.ExtractFailureExcerpts(tailOnly, 30, 30); got != "" {
-		t.Fatalf("auto.ExtractFailureExcerpts when failure is in tail = %q, want empty", got)
+	if got := workflow.ExtractFailureExcerpts(tailOnly, 30, 30); got != "" {
+		t.Fatalf("workflow.ExtractFailureExcerpts when failure is in tail = %q, want empty", got)
 	}
 }
 
-func TestAutoSubcommandAliases(t *testing.T) {
+func TestWorkflowSubcommandAliases(t *testing.T) {
 	for _, tc := range []struct {
 		sub  string
 		want string
 	}{
-		{"list", "gs auto ls"},
-		{"runs", "gs auto runs"},
-		{"logs", "gs auto logs"},
-		{"rerun", "gs auto rerun"},
-		{"allow", "gs auto allow"},
+		{"list", "gs workflow ls"},
+		{"runs", "gs workflow runs"},
+		{"logs", "gs workflow logs"},
+		{"rerun", "gs workflow rerun"},
+		{"validate", "gs workflow validate"},
 	} {
 		var stdout, stderr bytes.Buffer
 		r := Runner{Home: t.TempDir(), Dir: t.TempDir(), Stdout: &stdout, Stderr: &stderr}
-		if err := r.Run(context.Background(), []string{"auto", tc.sub, "--help"}); err != nil {
-			t.Fatalf("gs auto %s --help failed: %v\nstderr:\n%s", tc.sub, err, stderr.String())
+		if err := r.Run(context.Background(), []string{"wf", tc.sub, "--help"}); err != nil {
+			t.Fatalf("gs wf %s --help failed: %v\nstderr:\n%s", tc.sub, err, stderr.String())
 		}
 		if !strings.Contains(stdout.String(), tc.want) {
-			t.Fatalf("gs auto %s --help output = %q, want %s", tc.sub, stdout.String(), tc.want)
+			t.Fatalf("gs wf %s --help output = %q, want %s", tc.sub, stdout.String(), tc.want)
 		}
 	}
 
-	for _, topic := range []string{"automations", "secrets"} {
+	for _, topic := range []string{"workflows", "secrets"} {
 		var stdout, stderr bytes.Buffer
 		r := Runner{Home: t.TempDir(), Dir: t.TempDir(), Stdout: &stdout, Stderr: &stderr}
 		if err := r.Run(context.Background(), []string{"help", topic}); err != nil {

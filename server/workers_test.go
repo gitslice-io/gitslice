@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/server/internal/activity"
-	"gitslice.io/gitslice/server/internal/automations"
+	"gitslice.io/gitslice/server/service"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 )
@@ -121,69 +121,69 @@ func TestRunPeriodicStopsWhenStepReturnsFalse(t *testing.T) {
 	})
 }
 
-func TestRunAutomationSchedulerTicksWhileIdleAndExitsOnCancel(t *testing.T) {
-	prevInterval := automationScheduleTickInterval
-	automationScheduleTickInterval = 15 * time.Millisecond
-	defer func() { automationScheduleTickInterval = prevInterval }()
+func TestRunWorkflowSchedulerTicksWhileIdleAndExitsOnCancel(t *testing.T) {
+	prevInterval := workflowScheduleTickInterval
+	workflowScheduleTickInterval = 15 * time.Millisecond
+	defer func() { workflowScheduleTickInterval = prevInterval }()
 
 	ctx := context.Background()
 	mem := memory.New()
 	dueAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	if err := mem.Automations.SyncFolderSchedules(ctx, "acme", "/acme", []storage.AutomationSchedule{{
-		Account:      "acme",
-		Folder:       "/acme",
-		AutomationID: "nightly",
-		CronExpr:     "0 9 * * *",
-		Timezone:     "UTC",
-		NextFireAt:   dueAt,
-	}}); err != nil {
-		t.Fatalf("SyncFolderSchedules: %v", err)
+	if err := mem.Workflows.ReplaceAccountCatalog(ctx, "acme", storage.WorkflowCatalogSnapshot{
+		SourceRef:        storage.DefaultTargetRef,
+		DefinitionCommit: "c_sched",
+		Schedules: []storage.WorkflowScheduleRecord{{
+			AccountID:    "acme",
+			Folder:       "/acme",
+			WorkflowID:   "nightly",
+			CronExpr:     "0 9 * * *",
+			Timezone:     "UTC",
+			MissedPolicy: "skip",
+			NextFireAt:   dueAt,
+		}},
+	}); err != nil {
+		t.Fatalf("ReplaceAccountCatalog: %v", err)
 	}
 
-	nudged := make(chan struct{}, 4)
-	engine := automations.NewEngine(automations.Stores{
-		Auth:        mem.Auth,
-		Automations: mem.Automations,
-	}, automations.Options{
-		NudgeDispatcher: func() {
-			select {
-			case nudged <- struct{}{}:
-			default:
-			}
-		},
-	})
+	engine := service.NewWorkflowEngine(service.WorkflowEngineStores{
+		Auth:       mem.Auth,
+		Workflows:  mem.Workflows,
+		Repository: mem.Repository,
+		Objects:    mem.Objects,
+	}, service.WorkflowEngineOptions{})
 
 	app := &App{
-		gate:             activity.NewIdle(time.Hour),
-		automationEngine: engine,
+		gate:           activity.NewIdle(time.Hour),
+		workflowEngine: engine,
 	}
 
 	loopCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		app.runAutomationScheduler(loopCtx)
+		app.runWorkflowScheduler(loopCtx)
 	}()
 
-	select {
-	case <-nudged:
-	case <-time.After(2 * time.Second):
-		cancel()
-		<-done
-		t.Fatal("timed out waiting for runAutomationScheduler to claim due schedule while idle")
+	deadline := time.Now().Add(2 * time.Second)
+	advanced := false
+	for time.Now().Before(deadline) {
+		next, err := mem.Workflows.NextEarliestDeadline(ctx)
+		if err == nil && next != nil && next.After(dueAt) {
+			advanced = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
-
-	events, err := mem.Events.ClaimEvents(ctx, 10, time.Minute)
-	if err != nil || len(events) != 1 || events[0].Kind != storage.EventSchedule {
+	if !advanced {
 		cancel()
 		<-done
-		t.Fatalf("ClaimEvents = (%+v, %v), want 1 schedule event", events, err)
+		t.Fatal("timed out waiting for runWorkflowScheduler to claim and advance due schedule while idle")
 	}
 
 	cancel()
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("runAutomationScheduler did not stop on context cancel")
+		t.Fatal("runWorkflowScheduler did not stop on context cancel")
 	}
 }

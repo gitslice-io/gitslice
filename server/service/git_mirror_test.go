@@ -16,8 +16,8 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/gitcompat"
 	"gitslice.io/gitslice/server/gitmirror"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/events"
+	"gitslice.io/gitslice/server/internal/projector"
 	"gitslice.io/gitslice/server/storage"
 )
 
@@ -223,14 +223,14 @@ func TestChangesetMirroredEndToEndDispatchesAndReportsCheck(t *testing.T) {
 	}
 	commitSliceFile(t, alice, h, mem, mirrorRef, "/mirrororg/payment/app.go", "package payment\n")
 	commitSliceFile(t, alice, h, mem, mirrorRef, "/mirrororg/payment/.gitslice/ci.js", "export default async function() {}\n")
-	commitSliceFile(t, alice, h, mem, mirrorRef, "/mirrororg/payment/.gitslice/config.yaml", `version: 1
-automations:
-  gh-ci:
-    on: [changeset.mirrored]
-    paths: ["**/*.go"]
-    checks: [external-ci]
-    action:
-      worker: ./ci.js
+	commitSliceFile(t, alice, h, mem, mirrorRef, "/mirrororg/payment/.gitslice/workflows/gh-ci.yaml", `version: 2
+on: [changeset.mirrored]
+paths: ["**/*.go"]
+checks:
+  external-ci:
+    from: explicit
+worker:
+  entry: ./ci.js
 `)
 
 	dispatchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -239,20 +239,30 @@ automations:
 	defer dispatchSrv.Close()
 
 	dispatchSecret := "test-dispatch-secret"
-	engine := automations.NewEngine(automations.Stores{
-		Automations: mem.Automations,
-		Changesets:  mem.Changesets,
-		Slices:      mem.Slices,
-		Repository:  mem.Repository,
-		Checks:      mem.Checks,
-	}, automations.Options{
-		Tree:           TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
+	engine := NewWorkflowEngine(WorkflowEngineStores{
+		Auth:       mem.Auth,
+		Changesets: mem.Changesets,
+		Slices:     mem.Slices,
+		Repository: mem.Repository,
+		Workflows:  mem.Workflows,
+		Projectors: mem.Projectors,
+		Objects:    mem.Objects,
+	}, WorkflowEngineOptions{
 		DispatchURL:    dispatchSrv.URL,
 		DispatchSecret: dispatchSecret,
-		DispatchClient: dispatchSrv.Client(),
 	})
-	h.AutomationRun.Automations = mem.Automations
-	h.AutomationRun.Engine = engine
+	h.WorkflowRun.Engine = engine
+	h.Workflow.Engine = engine
+	h.Check.Engine = engine
+
+	projRunner := projector.NewRunner(projector.Config{
+		Repo:        mem.Repository,
+		Checkpoints: mem.Projectors,
+	})
+	projRunner.Register(engine.NewWorkflowProjector())
+	if _, err := projRunner.RunOnce(ctx); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
 
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 	mem.GitMirrors.Now = func() time.Time { return now }
@@ -291,11 +301,11 @@ automations:
 		Events:     mem.Events,
 		Slices:     mem.Slices,
 		Changesets: mem.Changesets,
-		Checks:     mem.Checks,
+		Workflows:  mem.Workflows,
 		Auth:       mem.Auth,
 	}, events.Options{
-		Automations: engine,
-		Mirrors:     mirrors,
+		Workflows: engine,
+		Mirrors:   mirrors,
 	})
 
 	// Create a draft changeset with a patchset modifying app.go.
@@ -337,47 +347,51 @@ automations:
 		t.Fatalf("pushedSpec = %+v, want ref %s", pushedSpec, wantRef)
 	}
 
-	// Second DrainOnce fans out the emitted changeset.mirrored event to the automation engine.
+	// Second DrainOnce fans out the emitted changeset.mirrored event to the workflow engine.
 	if err := dispatcher.DrainOnce(ctx); err != nil {
 		t.Fatalf("DrainOnce 2: %v", err)
 	}
-	runs, err := mem.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
-		Account:      "mirrororg",
-		AutomationID: "payment/gh-ci",
-		Limit:        10,
+	runs, _, err := mem.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
+		AccountID:  "mirrororg",
+		WorkflowID: "payment/gh-ci",
+		Limit:      10,
 	})
 	if err != nil || len(runs) != 1 {
-		t.Fatalf("ListAutomationRuns = %+v, err=%v", runs, err)
+		t.Fatalf("ListRuns = %+v, err=%v", runs, err)
 	}
 	run := runs[0]
+	wfEv, err := mem.Workflows.GetWorkflowEvent(ctx, run.EventID)
+	if err != nil {
+		t.Fatalf("GetWorkflowEvent: %v", err)
+	}
 	var payload map[string]any
-	if err := json.Unmarshal(run.Payload, &payload); err != nil {
+	if err := json.Unmarshal([]byte(wfEv.PayloadJSON), &payload); err != nil {
 		t.Fatal(err)
 	}
 	mirrorObj, ok := payload["mirror"].(map[string]any)
 	if !ok || mirrorObj["git_sha"] != "cafebabe0123456789" || mirrorObj["ref"] != wantRef || mirrorObj["owner"] != "mirrororg" || mirrorObj["repo"] != "payment" {
-		t.Fatalf("payload.mirror = %+v (full: %s)", mirrorObj, string(run.Payload))
+		t.Fatalf("payload.mirror = %+v (full: %s)", mirrorObj, wfEv.PayloadJSON)
 	}
 
 	// Start the run and verify it can report its owned check on the changeset's patchset.
-	started, err := h.AutomationRun.StartRun(ctx, &corev1.StartAutomationRunRequest{
+	started, err := h.WorkflowRun.StartRun(ctx, &corev1.StartWorkflowRunRequest{
 		RunId:         run.ID,
 		DispatcherKey: dispatchSecret,
 	})
 	if err != nil {
 		t.Fatalf("StartRun: %v", err)
 	}
-	check, err := h.AutomationRun.CreateCheck(ctx, &corev1.CreateAutomationCheckRequest{
+	verdict, err := h.WorkflowRun.ReportCheck(ctx, &corev1.ReportWorkflowCheckRequest{
 		RunToken: started.GetRunToken(),
-		Name:     "external-ci",
+		CheckKey: "external-ci",
 		Status:   "passed",
 		Summary:  "GitHub Actions passed",
 	})
 	if err != nil {
-		t.Fatalf("CreateCheck: %v", err)
+		t.Fatalf("ReportCheck: %v", err)
 	}
-	if check.GetCheckName() != "payment/external-ci" || check.GetStatus() != "passed" || check.GetChangesetId() != cs.Id || check.GetPatchsetId() != ps.Id {
-		t.Fatalf("reported check = %+v", check)
+	if verdict.GetCheckKey() != "payment/external-ci" || verdict.GetStatus() != "passed" || verdict.GetChangesetId() != cs.Id || verdict.GetPatchsetId() != ps.Id {
+		t.Fatalf("reported check verdict = %+v", verdict)
 	}
 }
 

@@ -360,8 +360,8 @@ func TestSelfHostedSingleHostEndToEnd(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: commitRepo,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, objStore, nil, service.Options{
 		Derived:      derivedMgr,
 		ActivityGate: gate,

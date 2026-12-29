@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/events"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
@@ -14,40 +13,54 @@ import (
 func newMemoryHandlers() (*memory.Stores, *Handlers) {
 	mem := memory.New()
 	mem.AddAccount("user_alice", "acme")
-	engine := automations.NewEngine(automations.Stores{
-		Auth:        mem.Auth,
-		Automations: mem.Automations,
-		Changesets:  mem.Changesets,
-		Slices:      mem.Slices,
-		Repository:  mem.Repository,
-		Checks:      mem.Checks,
-	}, automations.Options{
-		Tree: TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
-	})
 	dispatcher := events.NewDispatcher(events.Stores{
 		Events:     mem.Events,
 		Slices:     mem.Slices,
 		Changesets: mem.Changesets,
-		Checks:     mem.Checks,
+		Workflows:  mem.Workflows,
 		Auth:       mem.Auth,
-	}, events.Options{
-		Automations: engine,
+	}, events.Options{})
+	wfStore := events.WrapWorkflows(mem.Workflows, dispatcher)
+	engine := NewWorkflowEngine(WorkflowEngineStores{
+		Auth:          mem.Auth,
+		Workflows:     wfStore,
+		Changesets:    mem.Changesets,
+		Slices:        mem.Slices,
+		Repository:    mem.Repository,
+		Issues:        mem.Issues,
+		Runners:       mem.Runners,
+		Projectors:    mem.Projectors,
+		Notifications: mem.Notifications,
+		Objects:       mem.Objects,
+	}, WorkflowEngineOptions{
+		EmitEvent: func(ctx context.Context, ev storage.Event) error {
+			_, err := mem.Events.AppendEvent(ctx, ev)
+			if err == nil {
+				dispatcher.Nudge()
+			}
+			return err
+		},
+		NudgeDispatcher: dispatcher.Nudge,
 	})
+	dispatcher.SetConsumers(engine, nil)
 	handlers := New(Stores{
-		Auth:        mem.Auth,
-		Blobs:       mem.Blobs,
-		Changesets:  events.WrapChangesets(mem.Changesets, dispatcher),
-		Repository:  mem.Repository,
-		Slices:      mem.Slices,
-		Agents:      mem.Agents,
-		Checks:      events.WrapChecks(mem.Checks, dispatcher),
-		Issues:      mem.Issues,
-		Releases:    mem.Releases,
-		CodeIntel:   mem.CodeIntel,
-		Automations: mem.Automations,
-		Projectors:  mem.Projectors,
+		Auth:          mem.Auth,
+		Blobs:         mem.Blobs,
+		Changesets:    events.WrapChangesets(mem.Changesets, dispatcher),
+		Repository:    mem.Repository,
+		Slices:        mem.Slices,
+		Runners:       mem.Runners,
+		Workflows:     wfStore,
+		Issues:        mem.Issues,
+		Caches:        mem.Caches,
+		Releases:      mem.Releases,
+		CodeIntel:     mem.CodeIntel,
+		Notifications: mem.Notifications,
+		DomainEvents:  mem.DomainEvents,
+		Blames:        mem.Blames,
+		Projectors:    mem.Projectors,
 	}, mem.Objects, nil, Options{
-		AutomationEngine: engine,
+		WorkflowEngine: engine,
 	})
 	return mem, handlers
 }

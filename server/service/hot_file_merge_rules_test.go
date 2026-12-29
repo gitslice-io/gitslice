@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
+	"gitslice.io/gitslice/server/internal/workflows"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 )
@@ -91,35 +93,45 @@ func TestHotFileMergeRecheckForcesCheckOnCleanTextMerge(t *testing.T) {
 	if _, err := mem.Slices.SetMergeOnSubmit(ctx, slice.Id, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Slices.SetCIDaemons(ctx, slice.Id, []string{"daemon-1"}); err != nil {
+	runner, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{
+		SubjectID: "user_alice",
+		Account:   "acme",
+		Name:      "hot-recheck-runner",
+		Runtime:   workflowRunnerRuntime,
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := mem.Agents.ExposeDaemon(ctx, "daemon-1", slice.Id, "test"); err != nil {
+	if err := mem.Runners.ExposeRunner(ctx, runner.GetId(), slice.Id, "user_alice"); err != nil {
 		t.Fatal(err)
 	}
-	conn := handlers.Agent.hub.RegisterDaemon("daemon-1", "daemon-1/inst", 0)
-	defer handlers.Agent.hub.UnregisterDaemon(conn)
+	if _, _, err := mem.Runners.SetSliceRunnerPool(ctx, slice.Id, []string{runner.GetId()}); err != nil {
+		t.Fatal(err)
+	}
+	conn := handlers.Runner.hub.RegisterDaemon(runner.GetId(), storage.InstanceKey(runner.GetId(), "inst"), 0)
+	defer handlers.Runner.hub.UnregisterDaemon(conn)
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/hotapp/.gitslice/config.yaml": `version: 1
-automations:
-  lockfile-check:
-    on: [manual]
-    action:
-      bash:
-        image: alpine
-        run: "echo verify lockfile"
+		"/acme/hotapp/.gitslice/config.yaml": `version: 2
 merge:
   rules:
     - paths: ["pnpm-lock.yaml"]
       merge: recheck
       recheck: ["hotapp/lockfile-check"]
 `,
+		"/acme/hotapp/.gitslice/workflows/lockfile-check.yaml": `version: 2
+on: [manual]
+runs_on: pool
+bash:
+  container:
+    image: alpine
+  run: "echo verify lockfile"
+`,
 		"/acme/hotapp/pnpm-lock.yaml": "pkg-a: 1.0\nctx-1\nctx-2\nctx-3\npkg-b: 1.0\n",
 	}, "seed hotapp with recheck rule")
 
 	// Author creates a draft changing the bottom of pnpm-lock.yaml.
-	// Because lockfile-check is started_by: automation, no CI run is dispatched on unmerged draft.
+	// Because lockfile-check is manual-only, no CI run is dispatched on unmerged draft.
 	cs, _ := createDraftWithEditsForHotMergeTest(t, ctx, handlers, sliceRef, baseCommit, map[string]string{
 		"/acme/hotapp/pnpm-lock.yaml": "pkg-a: 1.0\nctx-1\nctx-2\nctx-3\npkg-b: 2.0\n",
 	}, "bump pkg-b")
@@ -130,7 +142,7 @@ merge:
 	}, "bump pkg-a upstream")
 
 	// Submit triggers merge_on_submit -> creates ps2 (submit_merge) -> MUST dispatch and require hotapp/lockfile-check!
-	_, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+	_, err = handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
 		ChangesetId:               cs.Id,
 		ExpectedCurrentPatchsetId: cs.CurrentPatchsetId,
 	})
@@ -138,19 +150,21 @@ merge:
 		t.Fatalf("SubmitChangeset err = %v, want pending hotapp/lockfile-check after clean text merge", err)
 	}
 
-	dispatch := waitForRunChecksMessage(t, conn)
-	if len(dispatch.GetChecks()) != 1 || dispatch.GetChecks()[0].GetName() != "hotapp/lockfile-check" {
-		t.Fatalf("dispatched checks = %+v, want [hotapp/lockfile-check]", dispatch.GetChecks())
+	dispatch := waitForAssignedRunsMsg(t, conn)
+	if len(dispatch.GetRuns()) != 1 || dispatch.GetRuns()[0].GetWorkflowId() != "hotapp/lockfile-check" {
+		t.Fatalf("dispatched runs = %+v, want [hotapp/lockfile-check]", dispatch.GetRuns())
 	}
 
-	// Daemon reports hotapp/lockfile-check passed.
-	handlers.Agent.handleCheckRunUpdate(ctx, "daemon-1", conn, &corev1.CheckRunUpdate{
-		RunId:     dispatch.GetChecks()[0].GetRunId(),
-		Status:    "passed",
-		ExitCode:  0,
-		ClientSeq: 1,
-		Final:     true,
-		Summary:   "lockfile valid",
+	// Runner reports hotapp/lockfile-check succeeded.
+	assigned := dispatch.GetRuns()[0]
+	handlers.Runner.handleWorkflowRunUpdate(ctx, runner.GetId(), conn, &corev1.WorkflowRunUpdate{
+		RunId:          assigned.GetRunId(),
+		ExecutionEpoch: assigned.GetExecutionEpoch(),
+		Conclusion:     "success",
+		ExitCode:       0,
+		ClientSeq:      1,
+		Final:          true,
+		Summary:        "lockfile valid",
 	})
 
 	// Now SubmitChangeset (still passing original ExpectedCurrentPatchsetId) succeeds!
@@ -187,7 +201,7 @@ func TestHotFileMergeRecheckBlocksWhenNoCheckConfigured(t *testing.T) {
 	}
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/nocheck/.gitslice/config.yaml": `version: 1
+		"/acme/nocheck/.gitslice/config.yaml": `version: 2
 merge:
   rules:
     - paths: ["pnpm-lock.yaml"]
@@ -212,7 +226,7 @@ merge:
 	}
 }
 
-func TestHotFileRegenerateWithoutDaemonRefusesCleanTextMerge(t *testing.T) {
+func TestHotFileRegenerateWithoutRunnerRefusesCleanTextMerge(t *testing.T) {
 	mem, handlers := newMemoryHandlers()
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 
@@ -223,7 +237,7 @@ func TestHotFileRegenerateWithoutDaemonRefusesCleanTextMerge(t *testing.T) {
 	}
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/regenlocal/.gitslice/config.yaml": `version: 1
+		"/acme/regenlocal/.gitslice/config.yaml": `version: 2
 merge:
   rules:
     - paths: ["package-lock.json"]
@@ -250,7 +264,7 @@ merge:
 	}
 }
 
-func TestHotFileRegenerateWithCIDaemonCapturesAndWritesBack(t *testing.T) {
+func TestHotFileRegenerateWithRunnerCapturesAndWritesBack(t *testing.T) {
 	mem, handlers := newMemoryHandlers()
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 
@@ -259,35 +273,48 @@ func TestHotFileRegenerateWithCIDaemonCapturesAndWritesBack(t *testing.T) {
 	if _, err := mem.Slices.SetMergeOnSubmit(ctx, slice.Id, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Slices.SetCIDaemons(ctx, slice.Id, []string{"daemon-1"}); err != nil {
+	runner, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{
+		SubjectID: "user_alice",
+		Account:   "acme",
+		Name:      "hot-regen-runner",
+		Runtime:   workflowRunnerRuntime,
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := mem.Agents.ExposeDaemon(ctx, "daemon-1", slice.Id, "test"); err != nil {
+	if err := mem.Runners.ExposeRunner(ctx, runner.GetId(), slice.Id, "user_alice"); err != nil {
 		t.Fatal(err)
 	}
-	conn := handlers.Agent.hub.RegisterDaemon("daemon-1", "daemon-1/inst", 0)
-	defer handlers.Agent.hub.UnregisterDaemon(conn)
+	if _, _, err := mem.Runners.SetSliceRunnerPool(ctx, slice.Id, []string{runner.GetId()}); err != nil {
+		t.Fatal(err)
+	}
+	conn := handlers.Runner.hub.RegisterDaemon(runner.GetId(), storage.InstanceKey(runner.GetId(), "inst"), 0)
+	defer handlers.Runner.hub.UnregisterDaemon(conn)
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/regenci/.gitslice/config.yaml": `version: 1
-automations:
-  regen-lockfile:
-    on: [manual]
-    action:
-      bash:
-        image: alpine
-        run: "echo regen"
-  lockfile-check:
-    on: [manual]
-    action:
-      bash:
-        image: alpine
-        run: "echo verify"
+		"/acme/regenci/.gitslice/config.yaml": `version: 2
 merge:
   rules:
     - paths: ["package-lock.json"]
       merge: regenerate:regenci/regen-lockfile
       recheck: ["regenci/lockfile-check"]
+`,
+		"/acme/regenci/.gitslice/workflows/regen-lockfile.yaml": `version: 2
+on: [manual]
+runs_on: pool
+capabilities: [regeneration_writeback]
+bash:
+  container:
+    image: alpine
+  run: "echo regen"
+`,
+		"/acme/regenci/.gitslice/workflows/lockfile-check.yaml": `version: 2
+on: [manual]
+runs_on: pool
+bash:
+  container:
+    image: alpine
+  run: "echo verify"
 `,
 		"/acme/regenci/package.json":      "{\"deps\": {\"a\": \"1\", \"b\": \"1\"}}\n",
 		"/acme/regenci/package-lock.json": "a=1\nc1\nc2\nc3\nb=1\n",
@@ -306,7 +333,7 @@ merge:
 	}, "bump a upstream")
 
 	// Submit triggers merge_on_submit -> ps2 (submit_merge) -> dispatches regen-lockfile with CapturePaths.
-	_, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+	_, err = handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
 		ChangesetId:               cs.Id,
 		ExpectedCurrentPatchsetId: origPS,
 	})
@@ -314,41 +341,42 @@ merge:
 		t.Fatalf("SubmitChangeset err = %v, want pending regen-lockfile or lockfile-check", err)
 	}
 
-	dispatch1 := waitForRunChecksMessage(t, conn)
-	var regenSpec *corev1.CheckRunSpec
-	for _, spec := range dispatch1.GetChecks() {
-		if spec.GetName() == "regenci/regen-lockfile" {
-			regenSpec = spec
+	dispatch1 := waitForAssignedRunsMsg(t, conn)
+	var regenAssign *corev1.WorkflowRunAssignment
+	for _, spec := range dispatch1.GetRuns() {
+		if spec.GetWorkflowId() == "regenci/regen-lockfile" {
+			regenAssign = spec
 		}
 	}
-	if regenSpec == nil {
-		t.Fatalf("first dispatch missing regenci/regen-lockfile: %+v", dispatch1.GetChecks())
+	if regenAssign == nil {
+		t.Fatalf("first dispatch missing regenci/regen-lockfile: %+v", dispatch1.GetRuns())
 	}
-	if len(regenSpec.GetCapturePaths()) != 1 || regenSpec.GetCapturePaths()[0] != "regenci/package-lock.json" {
-		t.Fatalf("regenSpec.CapturePaths = %v, want [regenci/package-lock.json]", regenSpec.GetCapturePaths())
+	if len(regenAssign.GetCapturePaths()) != 1 || regenAssign.GetCapturePaths()[0] != "regenci/package-lock.json" {
+		t.Fatalf("regenAssign.CapturePaths = %v, want [regenci/package-lock.json]", regenAssign.GetCapturePaths())
 	}
 
-	// Security check: unauthorized path writeback must be rejected by applyRegeneratedCheckFiles.
-	runObj, err := mem.Checks.GetCheckRun(ctx, regenSpec.GetRunId())
+	// Security check: unauthorized path writeback must be rejected by applyRegeneratedRunFiles.
+	runObj, err := mem.Workflows.GetRun(ctx, regenAssign.GetRunId())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wbErr := handlers.Agent.applyRegeneratedCheckFiles(ctx, runObj, []*corev1.CapturedCheckFile{
+	if wbErr := handlers.Runner.applyRegeneratedRunFiles(ctx, runObj, []*corev1.CapturedRunFile{
 		{Path: "regenci/package.json", Content: []byte("hacked\n"), Mode: 0o100644},
-	}); wbErr == nil || !strings.Contains(wbErr.Error(), "not authorized") {
-		t.Fatalf("unauthorized writeback err = %v, want not authorized", wbErr)
+	}); wbErr == nil || (!errors.Is(wbErr, workflows.ErrRegenWritebackRejected) && !strings.Contains(wbErr.Error(), "unauthorized")) {
+		t.Fatalf("unauthorized writeback err = %v, want ErrRegenWritebackRejected", wbErr)
 	}
 
-	// Daemon completes regen-lockfile with regenerated package-lock.json.
+	// Runner completes regen-lockfile with regenerated package-lock.json.
 	const regeneratedLock = "a=2\nb=2\n# regenerated\n"
-	handlers.Agent.handleCheckRunUpdate(ctx, "daemon-1", conn, &corev1.CheckRunUpdate{
-		RunId:     regenSpec.GetRunId(),
-		Status:    "passed",
-		ExitCode:  0,
-		ClientSeq: 1,
-		Final:     true,
-		Summary:   "regenerated",
-		CapturedFiles: []*corev1.CapturedCheckFile{{
+	handlers.Runner.handleWorkflowRunUpdate(ctx, runner.GetId(), conn, &corev1.WorkflowRunUpdate{
+		RunId:          regenAssign.GetRunId(),
+		ExecutionEpoch: regenAssign.GetExecutionEpoch(),
+		Conclusion:     "success",
+		ExitCode:       0,
+		ClientSeq:      1,
+		Final:          true,
+		Summary:        "regenerated",
+		CapturedFiles: []*corev1.CapturedRunFile{{
 			Path:    "regenci/package-lock.json",
 			Content: []byte(regeneratedLock),
 			Mode:    0o100644,
@@ -365,25 +393,24 @@ merge:
 		t.Fatalf("current patchset = %+v, want kind=%s", ps3, storage.SubmitRegenerateKind)
 	}
 
-	dispatch2 := waitForRunChecksMessage(t, conn)
-	if dispatch2.GetPatchsetId() != ps3.GetId() {
-		t.Fatalf("second dispatch patchset = %s, want %s", dispatch2.GetPatchsetId(), ps3.GetId())
+	dispatch2 := waitForAssignedRunsMsg(t, conn)
+	if len(dispatch2.GetRuns()) != 1 || dispatch2.GetRuns()[0].GetPatchsetId() != ps3.GetId() || dispatch2.GetRuns()[0].GetWorkflowId() != "regenci/lockfile-check" {
+		t.Fatalf("second dispatch runs = %+v, want only [regenci/lockfile-check] on %s (no regen loop)", dispatch2.GetRuns(), ps3.GetId())
 	}
-	if len(dispatch2.GetChecks()) != 1 || dispatch2.GetChecks()[0].GetName() != "regenci/lockfile-check" {
-		t.Fatalf("second dispatch checks = %+v, want only [regenci/lockfile-check] (no regen loop)", dispatch2.GetChecks())
-	}
-	if len(dispatch2.GetChecks()[0].GetCapturePaths()) != 0 {
-		t.Fatalf("second dispatch unexpectedly set CapturePaths = %v", dispatch2.GetChecks()[0].GetCapturePaths())
+	if len(dispatch2.GetRuns()[0].GetCapturePaths()) != 0 {
+		t.Fatalf("second dispatch unexpectedly set CapturePaths = %v", dispatch2.GetRuns()[0].GetCapturePaths())
 	}
 
 	// Complete lockfile-check on ps3.
-	handlers.Agent.handleCheckRunUpdate(ctx, "daemon-1", conn, &corev1.CheckRunUpdate{
-		RunId:     dispatch2.GetChecks()[0].GetRunId(),
-		Status:    "passed",
-		ExitCode:  0,
-		ClientSeq: 1,
-		Final:     true,
-		Summary:   "valid",
+	verifyAssign := dispatch2.GetRuns()[0]
+	handlers.Runner.handleWorkflowRunUpdate(ctx, runner.GetId(), conn, &corev1.WorkflowRunUpdate{
+		RunId:          verifyAssign.GetRunId(),
+		ExecutionEpoch: verifyAssign.GetExecutionEpoch(),
+		Conclusion:     "success",
+		ExitCode:       0,
+		ClientSeq:      1,
+		Final:          true,
+		Summary:        "valid",
 	})
 
 	// SubmitChangeset with the ORIGINAL patchset ID resolves across ps1 -> ps2 (submit_merge) -> ps3 (submit_regenerate)!
@@ -417,7 +444,7 @@ func TestHotFileRecheckOnBaseChangeTriggersRebaseForUntouchedChangeset(t *testin
 	slice := mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/web", "/acme/other"}, "private", 0)
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/web/.gitslice/config.yaml": `version: 1
+		"/acme/web/.gitslice/config.yaml": `version: 2
 merge:
   rules:
     - paths: ["package-lock.json"]
@@ -496,14 +523,23 @@ func TestMergePolicyASTWithRecheckRunsASTMergeAndRequiresChecks(t *testing.T) {
 	if _, err := mem.Slices.SetMergeOnSubmit(ctx, slice.Id, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Slices.SetCIDaemons(ctx, slice.Id, []string{"daemon-1"}); err != nil {
+	runner, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{
+		SubjectID: "user_alice",
+		Account:   "acme",
+		Name:      "ast-recheck-runner",
+		Runtime:   workflowRunnerRuntime,
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := mem.Agents.ExposeDaemon(ctx, "daemon-1", slice.Id, "test"); err != nil {
+	if err := mem.Runners.ExposeRunner(ctx, runner.GetId(), slice.Id, "user_alice"); err != nil {
 		t.Fatal(err)
 	}
-	conn := handlers.Agent.hub.RegisterDaemon("daemon-1", "daemon-1/inst", 0)
-	defer handlers.Agent.hub.UnregisterDaemon(conn)
+	if _, _, err := mem.Runners.SetSliceRunnerPool(ctx, slice.Id, []string{runner.GetId()}); err != nil {
+		t.Fatal(err)
+	}
+	conn := handlers.Runner.hub.RegisterDaemon(runner.GetId(), storage.InstanceKey(runner.GetId(), "inst"), 0)
+	defer handlers.Runner.hub.UnregisterDaemon(conn)
 
 	baseGo := `package astapp
 
@@ -545,19 +581,20 @@ func TheirsFunc(n int) string {
 `
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/astapp/.gitslice/config.yaml": `version: 1
-automations:
-  ast-verify:
-    on: [manual]
-    action:
-      bash:
-        image: alpine
-        run: "go test ./..."
+		"/acme/astapp/.gitslice/config.yaml": `version: 2
 merge:
   rules:
     - paths: ["**/*.go"]
       merge: ast
       recheck: ["astapp/ast-verify"]
+`,
+		"/acme/astapp/.gitslice/workflows/ast-verify.yaml": `version: 2
+on: [manual]
+runs_on: pool
+bash:
+  container:
+    image: alpine
+  run: "go test ./..."
 `,
 		"/acme/astapp/handler.go": baseGo,
 	}, "seed astapp with ast + recheck rule")
@@ -572,7 +609,7 @@ merge:
 	}, "theirs ast addition")
 
 	// Submit triggers merge_on_submit -> AST merges cleanly -> MUST dispatch and require astapp/ast-verify!
-	_, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+	_, err = handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
 		ChangesetId:               cs.Id,
 		ExpectedCurrentPatchsetId: cs.CurrentPatchsetId,
 	})
@@ -580,18 +617,20 @@ merge:
 		t.Fatalf("SubmitChangeset err = %v, want pending astapp/ast-verify after AST merge", err)
 	}
 
-	dispatch := waitForRunChecksMessage(t, conn)
-	if len(dispatch.GetChecks()) != 1 || dispatch.GetChecks()[0].GetName() != "astapp/ast-verify" {
-		t.Fatalf("dispatched checks = %+v, want [astapp/ast-verify]", dispatch.GetChecks())
+	dispatch := waitForAssignedRunsMsg(t, conn)
+	if len(dispatch.GetRuns()) != 1 || dispatch.GetRuns()[0].GetWorkflowId() != "astapp/ast-verify" {
+		t.Fatalf("dispatched runs = %+v, want [astapp/ast-verify]", dispatch.GetRuns())
 	}
 
-	handlers.Agent.handleCheckRunUpdate(ctx, "daemon-1", conn, &corev1.CheckRunUpdate{
-		RunId:     dispatch.GetChecks()[0].GetRunId(),
-		Status:    "passed",
-		ExitCode:  0,
-		ClientSeq: 1,
-		Final:     true,
-		Summary:   "ast merge verified",
+	astAssign := dispatch.GetRuns()[0]
+	handlers.Runner.handleWorkflowRunUpdate(ctx, runner.GetId(), conn, &corev1.WorkflowRunUpdate{
+		RunId:          astAssign.GetRunId(),
+		ExecutionEpoch: astAssign.GetExecutionEpoch(),
+		Conclusion:     "success",
+		ExitCode:       0,
+		ClientSeq:      1,
+		Final:          true,
+		Summary:        "ast merge verified",
 	})
 
 	if _, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
@@ -626,14 +665,14 @@ func TestMergePolicyLineRecheckOnBaseChangeSubfolderOverride(t *testing.T) {
 	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/svc"}, "private", 0)
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/svc/.gitslice/config.yaml": `version: 1
+		"/acme/svc/.gitslice/config.yaml": `version: 2
 merge:
   rules:
     - paths: ["**"]
       merge: line
       recheck_on_base_change: true
 `,
-		"/acme/svc/sub/.gitslice/config.yaml": `version: 1
+		"/acme/svc/sub/.gitslice/config.yaml": `version: 2
 merge:
   rules:
     - paths: ["**"]
@@ -688,7 +727,7 @@ func TestHotFileMergeLWWResolvesTextBinaryAndAddAddConflicts(t *testing.T) {
 	}
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/lwwapp/.gitslice/config.yaml": `version: 1
+		"/acme/lwwapp/.gitslice/config.yaml": `version: 2
 merge:
   rules:
     - paths: [".agent/**"]

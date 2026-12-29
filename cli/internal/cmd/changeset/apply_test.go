@@ -118,8 +118,8 @@ func (s *fakeApplySession) Blob() corev1.BlobServiceClient {
 func (s *fakeApplySession) Check() corev1.CheckServiceClient {
 	return corev1.NewCheckServiceClient(s.conn)
 }
-func (s *fakeApplySession) Automation() corev1.AutomationServiceClient {
-	return corev1.NewAutomationServiceClient(s.conn)
+func (s *fakeApplySession) Workflow() corev1.WorkflowServiceClient {
+	return corev1.NewWorkflowServiceClient(s.conn)
 }
 func (s *fakeApplySession) ResolveSliceRef(raw string, _ bool) (*corev1.SliceRef, error) {
 	parts := strings.SplitN(strings.TrimPrefix(raw, "/"), "/", 2)

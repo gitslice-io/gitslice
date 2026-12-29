@@ -166,20 +166,18 @@ func TestServerImprovementsUnifiedWiring(t *testing.T) {
 	iw.SetGate(activity.NewAlwaysAwake())
 	iw.SetDerivedManager(derivedMgr, derived.FsnodesName, derived.SkeletonManifestsName)
 
-	// 6. Handlers with Derived, LandQueue, and custom FlakeRetryPolicy.
-	flakePolicy := service.FlakeRetryPolicy{MaxAutoRetries: 1, RequiredOnly: true}
+	// 6. Handlers with Derived and LandQueue.
 	handlers := service.New(service.Stores{
 		Auth:       mem.Auth,
 		Blobs:      mem.Blobs,
 		Changesets: mem.Changesets,
 		Repository: commitRepo,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil, service.Options{
-		Derived:          derivedMgr,
-		FlakeRetryPolicy: &flakePolicy,
-		LandQueue:        service.LandQueueConfig{MaxBatchSize: 4, BatchWindow: 15 * time.Millisecond},
+		Derived:   derivedMgr,
+		LandQueue: service.LandQueueConfig{MaxBatchSize: 4, BatchWindow: 15 * time.Millisecond},
 	})
 	defer func() {
 		if err := handlers.Close(context.Background()); err != nil {

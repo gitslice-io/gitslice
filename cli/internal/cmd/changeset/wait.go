@@ -12,7 +12,6 @@ import (
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/workspace"
-	"gitslice.io/gitslice/contracts/mcpserver"
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
@@ -21,8 +20,8 @@ import (
 )
 
 // pendingCheckPattern matches a submit blocked only because a required check
-// has no result yet (model.EvaluateSubmitRequirements).
-var pendingCheckPattern = regexp.MustCompile(`required check "([^"]+)" has no result`)
+// has not completed yet (no verdict yet, or status pending/queued/running).
+var pendingCheckPattern = regexp.MustCompile(`required check "([^"]+)" (?:has no result|has not completed yet|status is (?:pending|queued|running))`)
 
 // SubmitRetryInterval is how often gs create --submit and gs submit retry
 // while required checks have not reported.
@@ -215,9 +214,9 @@ func RetrySubmitWhileChecksPending(
 			fmt.Fprintf(progressOut, "waiting for required check %q to pass...\n", check)
 		}
 		if err := progress.Poll(ctx, conn, cfg, checkChangeset, check); err != nil {
-			if progressOut != nil && deps.PrintCheckRunLogTail != nil {
-				for _, failedRun := range progress.FailedRuns {
-					deps.PrintCheckRunLogTail(ctx, conn, cfg, failedRun)
+			if progressOut != nil && deps.PrintCheckVerdictLogTail != nil {
+				for _, failedVerdict := range progress.FailedVerdicts {
+					deps.PrintCheckVerdictLogTail(ctx, conn, cfg, failedVerdict)
 				}
 			}
 			return err
@@ -246,7 +245,7 @@ type watchedChangesetChecks struct {
 	loaded        bool
 }
 
-// CheckProgressWatch streams check-run state transitions and fails fast (or
+// CheckProgressWatch streams check-verdict state transitions and fails fast (or
 // waits for all in-flight required checks when WaitAll is set) on failure.
 type CheckProgressWatch struct {
 	out            io.Writer
@@ -255,12 +254,12 @@ type CheckProgressWatch struct {
 	LocalRequired  func(context.Context, *corev1.Changeset) map[string]bool
 	AuthContext    func(context.Context, workspace.UserConfig) context.Context
 	meta           map[string]*watchedChangesetChecks
-	seen           map[string]map[string]string           // changesetID -> checkName -> last status
-	latestRuns     map[string]map[string]*corev1.CheckRun // changesetID -> checkName -> latest run
-	latestRequired map[string]map[string]bool             // changesetID -> required check names
-	observed       map[string]bool                        // changesetID -> observed at least one snapshot
-	LastFailed     *corev1.CheckRun
-	FailedRuns     []*corev1.CheckRun
+	seen           map[string]map[string]string               // changesetID -> checkKey -> last status
+	latestVerdicts map[string]map[string]*corev1.CheckVerdict // changesetID -> checkKey -> latest verdict
+	latestRequired map[string]map[string]bool                 // changesetID -> required check keys
+	observed       map[string]bool                            // changesetID -> observed at least one snapshot
+	LastFailed     *corev1.CheckVerdict
+	FailedVerdicts []*corev1.CheckVerdict
 }
 
 // NewCheckProgressWatch creates a CheckProgressWatch writing progress lines to out.
@@ -270,7 +269,7 @@ func NewCheckProgressWatch(out io.Writer) *CheckProgressWatch {
 		startedAt:      time.Now(),
 		meta:           map[string]*watchedChangesetChecks{},
 		seen:           map[string]map[string]string{},
-		latestRuns:     map[string]map[string]*corev1.CheckRun{},
+		latestVerdicts: map[string]map[string]*corev1.CheckVerdict{},
 		latestRequired: map[string]map[string]bool{},
 		observed:       map[string]bool{},
 	}
@@ -325,14 +324,14 @@ func (w *CheckProgressWatch) Poll(ctx context.Context, conn *grpc.ClientConn, cf
 		}
 	}
 	queryChangesetID := clibase.FirstNonEmpty(meta.changesetID, changesetID)
-	res, err := corev1.NewCheckServiceClient(conn).ListCheckRuns(callCtx, &corev1.ListCheckRunsRequest{
+	res, err := corev1.NewCheckServiceClient(conn).ListChecks(callCtx, &corev1.ListChecksRequest{
 		ChangesetId: queryChangesetID,
 		PatchsetId:  meta.patchsetID,
 	})
 	if err != nil {
 		return nil
 	}
-	return w.Observe(changesetID, pendingCheck, meta.required, mcpserver.LatestPatchsetCheckRuns(res.GetRuns(), meta.patchsetID))
+	return w.Observe(changesetID, pendingCheck, meta.required, res.GetChecks())
 }
 
 // CIApprovalHint returns an actionable hint if changesetID is waiting for CI
@@ -353,7 +352,7 @@ func formatCIApprovalHint(handle string, status *corev1.PatchsetCIApprovalStatus
 	if status == nil || !status.GetRequired() || status.GetApproved() {
 		return ""
 	}
-	cmd := fmt.Sprintf("gs auto approve-ci %s", handle)
+	cmd := fmt.Sprintf("gs cs approve-ci %s", handle)
 	if status.GetTouchesSensitiveConfig() || strings.TrimSpace(status.GetSensitivePath()) != "" {
 		return fmt.Sprintf("waiting for account admin CI approval — run '%s'", cmd)
 	}
@@ -367,8 +366,8 @@ func (w *CheckProgressWatch) RequiredSummary(changesetID string) string {
 	if w == nil || strings.TrimSpace(changesetID) == "" {
 		return ""
 	}
-	runs := w.latestRuns[changesetID]
-	if len(runs) == 0 && !w.observed[changesetID] {
+	verdicts := w.latestVerdicts[changesetID]
+	if len(verdicts) == 0 && !w.observed[changesetID] {
 		return ""
 	}
 	targetSet := map[string]bool{}
@@ -385,7 +384,7 @@ func (w *CheckProgressWatch) RequiredSummary(changesetID string) string {
 		}
 	}
 	if len(targetSet) == 0 {
-		for name := range runs {
+		for name := range verdicts {
 			if strings.TrimSpace(name) != "" {
 				targetSet[strings.TrimSpace(name)] = true
 			}
@@ -404,17 +403,17 @@ func (w *CheckProgressWatch) RequiredSummary(changesetID string) string {
 	var failed, running, queued, pending []string
 	for _, name := range names {
 		st := ""
-		if run := runs[name]; run != nil {
-			st = strings.ToLower(strings.TrimSpace(run.GetStatus()))
+		if v := verdicts[name]; v != nil {
+			st = strings.ToLower(strings.TrimSpace(v.GetStatus()))
 		}
 		switch {
-		case st == "passed" || st == "skipped":
+		case st == "passed" || st == "overridden" || st == "not_applicable" || st == "skipped":
 			passed++
 		case IsFailedCheckStatus(st) || st == "timed_out":
 			failed = append(failed, name)
 		case st == "running":
 			running = append(running, name)
-		case st == "queued" || st == "pending":
+		case st == "queued":
 			queued = append(queued, name)
 		default:
 			pending = append(pending, name)
@@ -452,14 +451,14 @@ func formatCheckNameList(names []string, limit int) string {
 	return fmt.Sprintf("%s +%d more", strings.Join(names[:limit], ", "), len(names)-limit)
 }
 
-// Observe inspects a snapshot of check runs, prints transitions, and returns
+// Observe inspects a snapshot of check verdicts, prints transitions, and returns
 // a required_check_failed error when required checks have failed.
-func (w *CheckProgressWatch) Observe(changesetID, pendingCheck string, required map[string]bool, runs []*corev1.CheckRun) error {
+func (w *CheckProgressWatch) Observe(changesetID, pendingCheck string, required map[string]bool, verdicts []*corev1.CheckVerdict) error {
 	if w.latestRequired == nil {
 		w.latestRequired = map[string]map[string]bool{}
 	}
-	if w.latestRuns == nil {
-		w.latestRuns = map[string]map[string]*corev1.CheckRun{}
+	if w.latestVerdicts == nil {
+		w.latestVerdicts = map[string]map[string]*corev1.CheckVerdict{}
 	}
 	if w.observed == nil {
 		w.observed = map[string]bool{}
@@ -479,18 +478,21 @@ func (w *CheckProgressWatch) Observe(changesetID, pendingCheck string, required 
 	if trimmed := strings.TrimSpace(pendingCheck); trimmed != "" {
 		reqMap[trimmed] = true
 	}
-	latestSnapshot := make(map[string]*corev1.CheckRun, len(runs))
-	for _, run := range runs {
-		if run == nil {
+	latestSnapshot := make(map[string]*corev1.CheckVerdict, len(verdicts))
+	for _, verdict := range verdicts {
+		if verdict == nil {
 			continue
 		}
-		if name := strings.TrimSpace(run.GetCheckName()); name != "" {
-			latestSnapshot[name] = run
+		if name := strings.TrimSpace(verdict.GetCheckKey()); name != "" {
+			latestSnapshot[name] = verdict
+			if verdict.GetRequired() {
+				reqMap[name] = true
+			}
 		}
 	}
-	w.latestRuns[changesetID] = latestSnapshot
+	w.latestVerdicts[changesetID] = latestSnapshot
 	w.observed[changesetID] = true
-	if len(runs) == 0 {
+	if len(verdicts) == 0 {
 		return nil
 	}
 	if w.seen == nil {
@@ -501,48 +503,45 @@ func (w *CheckProgressWatch) Observe(changesetID, pendingCheck string, required 
 		seen = map[string]string{}
 		w.seen[changesetID] = seen
 	}
-	totalRuns := 0
-	passedRuns := 0
-	for _, run := range runs {
-		if run == nil || strings.TrimSpace(run.GetCheckName()) == "" {
+	totalChecks := 0
+	passedChecks := 0
+	for _, verdict := range verdicts {
+		if verdict == nil || strings.TrimSpace(verdict.GetCheckKey()) == "" {
 			continue
 		}
-		totalRuns++
-		st := strings.ToLower(strings.TrimSpace(run.GetStatus()))
-		if st == "passed" || st == "skipped" {
-			passedRuns++
+		totalChecks++
+		st := strings.ToLower(strings.TrimSpace(verdict.GetStatus()))
+		if st == "passed" || st == "overridden" || st == "not_applicable" || st == "skipped" {
+			passedChecks++
 		}
 	}
-	var failed []*corev1.CheckRun
+	var failed []*corev1.CheckVerdict
 	hasPendingRequired := false
-	for _, run := range runs {
-		if run == nil {
+	for _, verdict := range verdicts {
+		if verdict == nil {
 			continue
 		}
-		name := strings.TrimSpace(run.GetCheckName())
-		st := strings.ToLower(strings.TrimSpace(run.GetStatus()))
+		name := strings.TrimSpace(verdict.GetCheckKey())
+		st := strings.ToLower(strings.TrimSpace(verdict.GetStatus()))
 		if name == "" || st == "" {
 			continue
 		}
+		ev := verdict.GetActiveEvidence()
 		prev := seen[name]
 		if st != prev {
 			seen[name] = st
-			if w.out != nil && !(prev == "" && st == "queued") {
+			if w.out != nil && !(prev == "" && (st == "queued" || st == "pending")) {
 				parts := []string{}
 				if IsFailedCheckStatus(st) {
-					if id := strings.TrimSpace(run.GetId()); id != "" {
+					if id := strings.TrimSpace(ev.GetRunId()); id != "" {
 						parts = append(parts, id)
 					}
-					if summary := strings.TrimSpace(run.GetSummary()); summary != "" {
+					if summary := strings.TrimSpace(ev.GetSummary()); summary != "" {
 						parts = append(parts, summary)
 					}
 				}
-				if dur := FormatCheckRunDuration(run.GetDurationMs()); dur != "" {
-					if totalRuns > 1 {
-						parts = append(parts, fmt.Sprintf("%s, %d/%d passed", dur, passedRuns, totalRuns))
-					} else {
-						parts = append(parts, dur)
-					}
+				if totalChecks > 1 && (st == "passed" || st == "overridden" || st == "not_applicable") {
+					parts = append(parts, fmt.Sprintf("%d/%d passed", passedChecks, totalChecks))
 				}
 				detail := ""
 				if len(parts) > 0 {
@@ -551,12 +550,12 @@ func (w *CheckProgressWatch) Observe(changesetID, pendingCheck string, required 
 				fmt.Fprintf(w.out, "check %s: %s%s\n", name, st, detail)
 			}
 		}
-		isReq := required[name] || name == pendingCheck
-		if isReq && (st == "queued" || st == "running") {
+		isReq := verdict.GetRequired() || required[name] || name == pendingCheck
+		if isReq && (st == "pending" || st == "queued" || st == "running") {
 			hasPendingRequired = true
 		}
 		if isReq && IsFailedCheckStatus(st) {
-			failed = append(failed, run)
+			failed = append(failed, verdict)
 		}
 	}
 	if len(failed) == 0 {
@@ -566,28 +565,33 @@ func (w *CheckProgressWatch) Observe(changesetID, pendingCheck string, required 
 		return nil
 	}
 	w.LastFailed = failed[0]
-	w.FailedRuns = failed
+	w.FailedVerdicts = failed
 	shortCS := clibase.FirstNonEmpty(model.ShortChangesetID(changesetID), changesetID)
 	if len(failed) == 1 {
 		firstFailure := failed[0]
-		name := strings.TrimSpace(firstFailure.GetCheckName())
+		name := strings.TrimSpace(firstFailure.GetCheckKey())
 		st := strings.ToLower(strings.TrimSpace(firstFailure.GetStatus()))
-		hint := fmt.Sprintf("Run gs auto rerun --changeset %s %s to retry.", shortCS, name)
-		if runID := strings.TrimSpace(firstFailure.GetId()); runID != "" {
-			hint = fmt.Sprintf("Run gs auto logs %s to inspect, or gs auto rerun --changeset %s %s to retry.", runID, shortCS, name)
+		runID := strings.TrimSpace(firstFailure.GetActiveEvidence().GetRunId())
+		producerWF := strings.TrimSpace(firstFailure.GetProducerWorkflowId())
+		hint := fmt.Sprintf("Run gs cs checks %s to inspect.", shortCS)
+		switch {
+		case runID != "":
+			hint = fmt.Sprintf("Run gs workflow logs %s to inspect, or gs workflow rerun %s to retry.", runID, runID)
+		case producerWF != "":
+			hint = fmt.Sprintf("Run gs workflow rerun --changeset %s %s to retry.", shortCS, producerWF)
 		}
 		msg := fmt.Sprintf("required check %q %s", name, st)
-		if summary := strings.TrimSpace(firstFailure.GetSummary()); summary != "" {
+		if summary := strings.TrimSpace(firstFailure.GetActiveEvidence().GetSummary()); summary != "" {
 			msg += " (" + summary + ")"
 		}
 		return clibase.UserError("required_check_failed", msg, hint)
 	}
 	names := make([]string, 0, len(failed))
-	for _, run := range failed {
-		names = append(names, strings.TrimSpace(run.GetCheckName()))
+	for _, verdict := range failed {
+		names = append(names, strings.TrimSpace(verdict.GetCheckKey()))
 	}
 	msg := fmt.Sprintf("%d required checks failed: %s", len(failed), strings.Join(names, ", "))
-	hint := fmt.Sprintf("Run gs auto rerun --changeset %s --failed to retry all failed checks, or gs auto runs --changeset %s to inspect.", shortCS, shortCS)
+	hint := fmt.Sprintf("Run gs workflow rerun --changeset %s --failed to retry all failed workflows, or gs cs checks %s to inspect.", shortCS, shortCS)
 	return clibase.UserError("required_check_failed", msg, hint)
 }
 
@@ -603,10 +607,10 @@ func FormatCheckRunDuration(durationMs int64) string {
 	return fmt.Sprintf("%.1fs", d.Seconds())
 }
 
-// IsFailedCheckStatus reports whether status represents a failed/errored/canceled/timed_out check run.
+// IsFailedCheckStatus reports whether status represents a failed/errored/canceled/timed_out check verdict or run.
 func IsFailedCheckStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "failed", "errored", "canceled", "timed_out":
+	case "failed", "failure", "errored", "infra_error", "canceled", "timed_out":
 		return true
 	default:
 		return false

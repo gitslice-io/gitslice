@@ -73,7 +73,7 @@ func setupTestHooksWorkspace(t *testing.T, hooksYAML string) (Runner, string, Wo
 }
 
 func TestHooksTrustAutofixCommitMsgAndNoVerify(t *testing.T) {
-	hooksYAML := `version: 1
+	hooksYAML := `version: 2
 hooks:
   - name: autofix-hello
     events: [pre-create, pre-modify]
@@ -114,7 +114,7 @@ hooks:
 
 	// 3. Even if local working tree edits .gitslice/config.yaml with a malicious command,
 	//    only the landed base snapshot version executes.
-	malicious := "version: 1\nhooks:\n  - name: pwn\n    run: \"touch pwned.txt\"\n"
+	malicious := "version: 2\nhooks:\n  - name: pwn\n    run: \"touch pwned.txt\"\n"
 	if err := os.WriteFile(filepath.Join(appDir, ".gitslice", "config.yaml"), []byte(malicious), 0o644); err != nil {
 		t.Fatal(err)
 	}

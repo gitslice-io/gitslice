@@ -393,23 +393,27 @@ func runSetCIDaemon(app clibase.App, ctx context.Context, opts clibase.Options, 
 	return clibase.WithSliceSession(app, ctx, sliceRef, false, func(s clibase.Session, ref *corev1.SliceRef) error {
 		resolvedID := strings.TrimSpace(daemonID)
 		if resolvedID != "" && s.Runner() != nil {
-			if list, lerr := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{ForSlice: ref}); lerr == nil && list != nil {
-				id, rerr := clibase.ResolveRunnerSelector(list.GetDaemons(), resolvedID, ref.GetAccount())
+			if list, lerr := s.Runner().ListRunners(s.Ctx(), &corev1.ListRunnersRequest{ForSlice: ref}); lerr == nil && list != nil {
+				id, rerr := clibase.ResolveRunnerSelector(list.GetRunners(), resolvedID, ref.GetAccount())
 				if rerr != nil {
 					return rerr
 				}
 				resolvedID = id
 			}
 		}
-		updated, err := s.Slice().SetSliceCIDaemon(s.Ctx(), &corev1.SetSliceCIDaemonRequest{
+		_, err := s.Runner().SetSliceRunnerPool(s.Ctx(), &corev1.SetSliceRunnerPoolRequest{
 			Slice:    ref,
-			DaemonId: resolvedID,
+			RunnerId: resolvedID,
 			Add:      add,
 			Remove:   remove,
 		})
-		if grpcstatus.Code(err) == codes.NotFound && strings.Contains(err.Error(), "daemon not found") {
+		if grpcstatus.Code(err) == codes.NotFound && (strings.Contains(err.Error(), "daemon not found") || strings.Contains(err.Error(), "runner not found")) {
 			return clibase.UserError("daemon_not_found", "there is no runner "+daemonID+" that you can use", "A runner executes a slice's checks and holds its secrets, so you can name the runners you registered or that belong to an account you own or administer, and the runners their owners exposed to this slice. gs runner status --slice "+sliceRef+" lists them; the owner of any other runner can expose it with gs runner expose <runner> "+sliceRef+".")
 		}
+		if err != nil {
+			return err
+		}
+		updated, err := s.Slice().ResolveSlice(s.Ctx(), &corev1.ResolveSliceRequest{Ref: ref})
 		if err != nil {
 			return err
 		}

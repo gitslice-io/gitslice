@@ -273,32 +273,26 @@ type IntegrationsConfig struct {
 	PostHogAPIKey       string
 	PostHogHost         string
 	PostHogEnvironment  string
-	// AutomationDispatchURL is the Cloudflare automation dispatcher's origin
-	// (GITSLICE_AUTOMATION_DISPATCH_URL, legacy GITSLICE_TRIGGER_DISPATCH_URL),
-	// and AutomationDispatchSecret the key the server and dispatcher share
-	// (GITSLICE_AUTOMATION_DISPATCH_SECRET, legacy GITSLICE_TRIGGER_DISPATCH_SECRET).
-	// Without both, http automations run but worker automations error
-	// (design/34_automations.md).
-	AutomationDispatchURL    string
-	AutomationDispatchSecret string
+	// WorkflowDispatchURL is the Cloudflare workflow dispatcher's origin
+	// (GITSLICE_WORKFLOW_DISPATCH_URL), and WorkflowDispatchSecret the key the
+	// server and dispatcher share (GITSLICE_WORKFLOW_DISPATCH_SECRET).
+	// Without both, server-side HTTP workflows run, while hosted worker/bash
+	// workflows fail closed with hosted_unavailable
+	// (design/34_workflows_and_checks.md).
+	WorkflowDispatchURL    string
+	WorkflowDispatchSecret string
 	// CallbackBaseURL is an optional direct origin (e.g. https://api.gitslice.io)
-	// for wait_for_callback HTTP automations when TriggerDispatchURL is unset.
+	// for wait_for_callback HTTP workflows when WorkflowDispatchURL is unset.
 	CallbackBaseURL string
 	// DoorbellURL is the Cloudflare doorbell Worker's origin
 	// (GITSLICE_DOORBELL_URL), and DoorbellSecret the key the server and the
-	// Worker share (GITSLICE_DOORBELL_SECRET). Without both, detached CI
-	// daemons poll every 30 s (design/32_ci_dispatch_on_cloudflare.md).
+	// Worker share (GITSLICE_DOORBELL_SECRET). Without both, detached runners
+	// poll and the server runs a local fallback deadline scheduler.
 	DoorbellURL    string
 	DoorbellSecret string
-	// CIRunnerDaemons are the daemons the doorbell starts Cloudflare runners
-	// for when checks are queued (GITSLICE_CI_RUNNER_DAEMONS): they count as
-	// reachable with no runner running.
+	// CIRunnerDaemons are the daemons the doorbell starts hosted runners
+	// for when runs are queued (GITSLICE_CI_RUNNER_DAEMONS).
 	CIRunnerDaemons []string
-	// EnableSliceWorkflowBindings enables Stage 4 slice-bound workflow
-	// evaluation, cross-folder grant enforcement, and off-spine slice event
-	// dispatch independently of the Stage 2 read-only catalog
-	// (GITSLICE_ENABLE_SLICE_WORKFLOW_BINDINGS; default true).
-	EnableSliceWorkflowBindings bool
 }
 
 // ConfigFromEnv populates a [Config] from GITSLICE_* and provider environment
@@ -397,13 +391,12 @@ func ConfigFromEnv() Config {
 			PostHogAPIKey:               os.Getenv("GITSLICE_POSTHOG_API_KEY"),
 			PostHogHost:                 os.Getenv("GITSLICE_POSTHOG_HOST"),
 			PostHogEnvironment:          os.Getenv("GITSLICE_POSTHOG_ENV"),
-			AutomationDispatchURL:       firstNonEmptyEnv("GITSLICE_AUTOMATION_DISPATCH_URL", "GITSLICE_TRIGGER_DISPATCH_URL"),
-			AutomationDispatchSecret:    firstNonEmptyEnv("GITSLICE_AUTOMATION_DISPATCH_SECRET", "GITSLICE_TRIGGER_DISPATCH_SECRET"),
-			CallbackBaseURL:             os.Getenv("GITSLICE_CALLBACK_BASE_URL"),
-			DoorbellURL:                 os.Getenv("GITSLICE_DOORBELL_URL"),
-			DoorbellSecret:              os.Getenv("GITSLICE_DOORBELL_SECRET"),
-			CIRunnerDaemons:             splitList(os.Getenv("GITSLICE_CI_RUNNER_DAEMONS")),
-			EnableSliceWorkflowBindings: envBoolOrDefault(os.Getenv("GITSLICE_ENABLE_SLICE_WORKFLOW_BINDINGS"), true),
+			WorkflowDispatchURL:    firstNonEmptyEnv("GITSLICE_WORKFLOW_DISPATCH_URL", "GITSLICE_AUTOMATION_DISPATCH_URL"),
+			WorkflowDispatchSecret: firstNonEmptyEnv("GITSLICE_WORKFLOW_DISPATCH_SECRET", "GITSLICE_AUTOMATION_DISPATCH_SECRET"),
+			CallbackBaseURL:        os.Getenv("GITSLICE_CALLBACK_BASE_URL"),
+			DoorbellURL:            os.Getenv("GITSLICE_DOORBELL_URL"),
+			DoorbellSecret:         os.Getenv("GITSLICE_DOORBELL_SECRET"),
+			CIRunnerDaemons:        splitList(os.Getenv("GITSLICE_CI_RUNNER_DAEMONS")),
 		},
 		Cluster: clusterConfigFromEnv(),
 		ClientPolicy: ClientPolicyConfig{
@@ -481,14 +474,14 @@ func (c Config) internalKey() []byte {
 	return mac.Sum(nil)
 }
 
-// automationTokenKey derives a restart-stable HMAC key for automation run
-// tokens and callback URLs when GITSLICE_AUTOMATION_DISPATCH_SECRET is unset.
-func (c Config) automationTokenKey() []byte {
+// workflowTokenKey derives a restart-stable HMAC key for workflow run
+// capability tokens and callback URLs when GITSLICE_WORKFLOW_DISPATCH_SECRET is unset.
+func (c Config) workflowTokenKey() []byte {
 	if c.Storage.SecretsKey == "" {
 		return nil
 	}
 	mac := hmac.New(sha256.New, []byte(c.Storage.SecretsKey))
-	mac.Write([]byte("gitslice automation tokens v1"))
+	mac.Write([]byte("gitslice workflow tokens v2"))
 	return mac.Sum(nil)
 }
 

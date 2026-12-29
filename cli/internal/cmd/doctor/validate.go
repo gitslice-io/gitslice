@@ -22,8 +22,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/configvalidate"
 	"gitslice.io/gitslice/contracts/gitslicecfg"
-	configv1 "gitslice.io/gitslice/proto/config/v1"
-	"google.golang.org/protobuf/encoding/protojson"
+	configv2 "gitslice.io/gitslice/proto/config/v2"
 )
 
 // ConfigValidateIssueOutput is a single validation issue reported by `gs validate`.
@@ -68,18 +67,18 @@ type ConfigValidateOutput struct {
 
 // ConfigValidateParams configures a config validation run.
 type ConfigValidateParams struct {
-	Targets              []string
-	Severity             string
-	Target               string
-	StrictServer         bool
-	Kind                 string
-	LegacyAutomationMode bool
+	Targets      []string
+	Severity     string
+	Target       string
+	StrictServer bool
+	Kind         string
+	WorkflowMode bool
 }
 
 type discoveredConfigFile struct {
 	absPath     string
 	displayPath string
-	kind        configv1.ConfigKind
+	kind        configv2.ConfigKind
 	template    bool
 }
 
@@ -92,10 +91,10 @@ func NewValidateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 		Use:     "validate [path...]",
 		Aliases: []string{"lint"},
 		Short:   "Validate .gitslice/ config files locally and against the connected server",
-		Long: "Validate .gitslice/config.yaml, .gitslice/workflows/*.yaml, .gitslice/automations/*.yaml, and transitional legacy\n" +
-			".gitslice/{agent,automations,cache,hooks,owners,merge,schemas}.yaml / .gitslice/slices/<slice>.yaml\n" +
-			"files (default: all supported config files in the current directory or workspace) for YAML\n" +
-			"syntax, canonical schema rules, local script paths, and live server schema compatibility.\n\n" +
+		Long: "Validate v2 .gitslice/config.yaml, .gitslice/workflows/*.yaml, .gitslice/slices/<slice>.yaml,\n" +
+			"and standalone kind: template files (default: all supported config files in the current directory\n" +
+			"or workspace) for YAML syntax, canonical v2 schema rules, local script/build paths, and live\n" +
+			"server schema compatibility.\n\n" +
 			"Use --target=both (default) to check both the local CLI schema and the connected server,\n" +
 			"--target=local (or --offline/--local) for offline checks, or --target=server to require\n" +
 			"server-side validation. Use --severity=warn to report issues as warnings and exit 0.",
@@ -122,7 +121,7 @@ func NewValidateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 	cmd.Flags().BoolVar(&offline, "offline", false, "validate locally only (alias for --target=local)")
 	cmd.Flags().BoolVar(&local, "local", false, "validate locally only (alias for --target=local)")
 	cmd.Flags().BoolVar(&strictServer, "strict-server", false, "fail if the connected server cannot verify compatibility")
-	cmd.Flags().StringVar(&kind, "kind", "", "limit validation to one config kind: config, agent, automations, cache, hooks, owners, merge, schemas, slice, or template")
+	cmd.Flags().StringVar(&kind, "kind", "", "limit validation to one kind or section: config, workflow, template, slice, checks, owners, merge, cache, hooks, agent, or schemas")
 	clibase.WithSchemaOutput[ConfigValidateOutput](cmd)
 	return cmd
 }
@@ -211,11 +210,11 @@ func validationModeLabel(localOK, serverOK bool) string {
 
 func configEntryNoun(kind string, count int32) string {
 	switch kind {
-	case "automations":
+	case "workflow":
 		if count == 1 {
-			return "automation"
+			return "workflow"
 		}
-		return "automations"
+		return "workflows"
 	case "checks":
 		if count == 1 {
 			return "check"
@@ -239,9 +238,9 @@ func configEntryNoun(kind string, count int32) string {
 	}
 }
 
-// EvaluateConfigValidation discovers and validates .gitslice/ config files
+// EvaluateConfigValidation discovers and validates v2 .gitslice/ config files
 // locally and/or against the connected server. Shared by `gs validate` and
-// `gs automation validate`.
+// `gs workflow validate`.
 func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, opts clibase.Options, params ConfigValidateParams) (ConfigValidateOutput, error) {
 	sevName, protoSev, err := parseValidateSeverity(params.Severity)
 	if err != nil {
@@ -251,18 +250,16 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 	if err != nil {
 		return ConfigValidateOutput{}, err
 	}
-	kindFilter, templateOnly, schemasOnly, err := parseValidateKind(params.Kind)
+	kindFilter, sectionFilter, templateOnly, schemasOnly, err := parseValidateKind(params.Kind)
 	if err != nil {
 		return ConfigValidateOutput{}, err
 	}
 
 	var discovered []discoveredConfigFile
 	if !schemasOnly {
-		discovered, err = discoverConfigFiles(app.Cwd(), params.Targets, kindFilter, templateOnly, params.LegacyAutomationMode)
+		discovered, err = discoverConfigFiles(app.Cwd(), params.Targets, kindFilter, sectionFilter, templateOnly, params.WorkflowMode)
 		if err != nil {
-			// If no standard config files were found (e.g. a workspace with only legacy
-			// .gitslice/schemas.yaml), check workspace file schemas before failing.
-			if clibase.IsUserErrorCode(err, "no_config_files") && !templateOnly && kindFilter == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED && !params.LegacyAutomationMode {
+			if clibase.IsUserErrorCode(err, "no_config_files") && !templateOnly && kindFilter == configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED && sectionFilter == "" && !params.WorkflowMode {
 				if schemaResults, serr := ValidateWorkspaceFileSchemas(app.Cwd()); serr == nil && len(schemaResults) > 0 {
 					err = nil
 				}
@@ -273,7 +270,7 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 		}
 	}
 
-	inputs := make([]*configv1.ConfigFileInput, 0, len(discovered))
+	inputs := make([]*configv2.ConfigFileInput, 0, len(discovered))
 	absByDisplay := make(map[string]string, len(discovered))
 	templateByDisplay := make(map[string]bool, len(discovered))
 	for _, f := range discovered {
@@ -281,7 +278,7 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 		if readErr != nil {
 			return ConfigValidateOutput{}, clibase.UserError("file_not_found", fmt.Sprintf("cannot read %s: %v", f.displayPath, readErr), "")
 		}
-		inputs = append(inputs, &configv1.ConfigFileInput{
+		inputs = append(inputs, &configv2.ConfigFileInput{
 			Path:    f.displayPath,
 			Kind:    f.kind,
 			Content: raw,
@@ -299,13 +296,14 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 	byPath := make(map[string]*ConfigValidateFileOutput, len(inputs))
 	for i, in := range inputs {
 		k := in.GetKind()
-		if k == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
+		if k == configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED {
 			if detected, ok := configvalidate.KindFromPath(in.GetPath()); ok {
 				k = detected
 			}
 		}
 		kindLabel := configvalidate.KindName(k)
-		if templateByDisplay[in.GetPath()] || (k == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED && configvalidate.DetectStandaloneTemplate(in.GetPath(), in.GetContent())) {
+		if templateByDisplay[in.GetPath()] || k == configv2.ConfigKind_CONFIG_KIND_TEMPLATE ||
+			(k == configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED && configvalidate.DetectStandaloneTemplate(in.GetPath(), in.GetContent())) {
 			kindLabel = "template"
 			templateByDisplay[in.GetPath()] = true
 		}
@@ -320,14 +318,14 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 
 	schemaVersion := configvalidate.SchemaVersion
 	if runLocal {
-		var standardInputs []*configv1.ConfigFileInput
+		var standardInputs []*configv2.ConfigFileInput
 		for _, in := range inputs {
 			if templateByDisplay[in.GetPath()] {
 				lr := configvalidate.ValidateTemplateFile(in.GetPath(), in.GetContent(), configvalidate.Options{
 					Severity:      protoSev,
 					IncludeParsed: true,
 				})
-				checkLocalAutomationScripts(absByDisplay[lr.GetPath()], lr, protoSev)
+				checkLocalWorkflowScripts(absByDisplay[lr.GetPath()], lr, protoSev)
 				f := byPath[lr.GetPath()]
 				if f != nil {
 					f.Kind = "template"
@@ -351,7 +349,7 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 				schemaVersion = localResp.GetSchemaVersion()
 			}
 			for _, lr := range localResp.GetFiles() {
-				checkLocalAutomationScripts(absByDisplay[lr.GetPath()], lr, protoSev)
+				checkLocalWorkflowScripts(absByDisplay[lr.GetPath()], lr, protoSev)
 				f := byPath[lr.GetPath()]
 				if f == nil {
 					continue
@@ -378,7 +376,7 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 				}
 				return ConfigValidateOutput{}, clibase.UserError("not_logged_in", "not logged in; cannot run server validation", "Run gs auth login or use --target=local.")
 			}
-			if !params.LegacyAutomationMode {
+			if !params.WorkflowMode {
 				topServerWarning = "not logged in; skipped server schema validation"
 				if params.StrictServer {
 					return ConfigValidateOutput{}, clibase.UserError("server_validation_unavailable", topServerWarning, "Run gs auth login or drop --strict-server.")
@@ -389,7 +387,8 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 		} else {
 			baseURL := deps.serverHTTPBaseURL(cfg.ServerAddr, opts.Insecure || deps.Insecure)
 			httpClient := &http.Client{Timeout: 15 * time.Second}
-			srvOut, srvErr := validateConfigsOnServer(ctx, httpClient, baseURL, cfg.Token, inputs, protoSev)
+			wsCfg, _ := app.ReadWorkspaceConfig()
+			srvOut, srvErr := validateConfigsOnServer(ctx, httpClient, baseURL, cfg.Token, wsCfg.Account, wsCfg.RootPrefix, inputs, protoSev)
 			if srvErr != nil {
 				if targetName == "server" {
 					return ConfigValidateOutput{}, clibase.UserError("server_validation_failed", srvErr.Error(), "Check server connectivity or use --target=local.")
@@ -425,7 +424,7 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 						}
 						for _, iss := range sr.GetIssues() {
 							srvIssue := protoIssueToOutput(iss, "server")
-							if protoSev == configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
+							if protoSev == configv2.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
 								srvIssue.Severity = "warning"
 							}
 							mergeFileIssue(f, srvIssue)
@@ -439,17 +438,16 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 						}
 					}
 					if targetName == "server" {
-						// In --target=server mode, fail if any file could not be server-validated.
 						for _, f := range fileResults {
 							if !f.ServerValidated {
-								return ConfigValidateOutput{}, clibase.UserError("server_validation_unavailable", topServerWarning, "Deploy an updated server supporting /config/validate or use --target=local.")
+								return ConfigValidateOutput{}, clibase.UserError("server_validation_unavailable", topServerWarning, "Deploy an updated server supporting /v1/config/validate or use --target=local.")
 							}
 						}
 					}
 					if params.StrictServer {
 						for _, f := range fileResults {
 							if !f.ServerValidated {
-								return ConfigValidateOutput{}, clibase.UserError("server_validation_unavailable", topServerWarning, "Deploy an updated server supporting /config/validate or drop --strict-server.")
+								return ConfigValidateOutput{}, clibase.UserError("server_validation_unavailable", topServerWarning, "Deploy an updated server supporting /v1/config/validate or drop --strict-server.")
 							}
 						}
 					}
@@ -458,11 +456,11 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 		}
 	}
 
-	if runLocal && !params.LegacyAutomationMode && (strings.TrimSpace(params.Kind) == "" || schemasOnly || kindFilter == configv1.ConfigKind_CONFIG_KIND_CONFIG) {
+	if runLocal && !params.WorkflowMode && (strings.TrimSpace(params.Kind) == "" || schemasOnly || kindFilter == configv2.ConfigKind_CONFIG_KIND_CONFIG) {
 		if schemaResults, serr := ValidateWorkspaceFileSchemas(app.Cwd()); serr == nil {
 			for i := range schemaResults {
 				sr := schemaResults[i]
-				if protoSev == configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
+				if protoSev == configv2.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
 					for j := range sr.Issues {
 						sr.Issues[j].Severity = "warning"
 					}
@@ -476,7 +474,7 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 					}
 					continue
 				}
-				if kindFilter == configv1.ConfigKind_CONFIG_KIND_CONFIG && sr.Kind != "config" {
+				if kindFilter == configv2.ConfigKind_CONFIG_KIND_CONFIG && sr.Kind != "config" {
 					continue
 				}
 				fileResults = append(fileResults, &sr)
@@ -484,7 +482,7 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 			}
 		}
 		if schemasOnly && len(fileResults) == 0 {
-			return ConfigValidateOutput{}, clibase.UserError("no_config_files", "no file schema rules found in .gitslice/config.yaml or .gitslice/schemas.yaml", "Add a schemas: section to .gitslice/config.yaml (or a legacy .gitslice/schemas.yaml file).")
+			return ConfigValidateOutput{}, clibase.UserError("no_config_files", "no file schema rules found in .gitslice/config.yaml", "Add a schemas: section to .gitslice/config.yaml.")
 		}
 	}
 
@@ -518,14 +516,14 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 	return out, nil
 }
 
-func parseValidateSeverity(raw string) (string, configv1.ValidationSeverity, error) {
+func parseValidateSeverity(raw string) (string, configv2.ValidationSeverity, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "error":
-		return "error", configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR, nil
+		return "error", configv2.ValidationSeverity_VALIDATION_SEVERITY_ERROR, nil
 	case "warn", "warning":
-		return "warn", configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING, nil
+		return "warn", configv2.ValidationSeverity_VALIDATION_SEVERITY_WARNING, nil
 	default:
-		return "", configv1.ValidationSeverity_VALIDATION_SEVERITY_UNSPECIFIED, clibase.UserError("invalid_argument", fmt.Sprintf("invalid --severity %q", raw), "Use error or warn.")
+		return "", configv2.ValidationSeverity_VALIDATION_SEVERITY_UNSPECIFIED, clibase.UserError("invalid_argument", fmt.Sprintf("invalid --severity %q", raw), "Use error or warn.")
 	}
 }
 
@@ -542,37 +540,39 @@ func parseValidateTarget(raw string) (string, error) {
 	}
 }
 
-func parseValidateKind(raw string) (kind configv1.ConfigKind, templateOnly bool, schemasOnly bool, err error) {
+func parseValidateKind(raw string) (kind configv2.ConfigKind, section string, templateOnly bool, schemasOnly bool, err error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "":
-		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, false, nil
+		return configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, "", false, false, nil
 	case "config":
-		return configv1.ConfigKind_CONFIG_KIND_CONFIG, false, false, nil
-	case "agent":
-		return configv1.ConfigKind_CONFIG_KIND_AGENT, false, false, nil
-	case "automations", "automation", "workflow", "workflows":
-		return configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, false, false, nil
-	case "cache":
-		return configv1.ConfigKind_CONFIG_KIND_CACHE, false, false, nil
-	case "hooks", "hook":
-		return configv1.ConfigKind_CONFIG_KIND_HOOKS, false, false, nil
-	case "owners", "owner":
-		return configv1.ConfigKind_CONFIG_KIND_OWNERS, false, false, nil
-	case "merge":
-		return configv1.ConfigKind_CONFIG_KIND_MERGE, false, false, nil
+		return configv2.ConfigKind_CONFIG_KIND_CONFIG, "", false, false, nil
+	case "workflow", "workflows":
+		return configv2.ConfigKind_CONFIG_KIND_WORKFLOW, "workflows", false, false, nil
 	case "slice", "slices":
-		return configv1.ConfigKind_CONFIG_KIND_SLICE, false, false, nil
-	case "schemas", "schema":
-		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, true, nil
+		return configv2.ConfigKind_CONFIG_KIND_SLICE, "", false, false, nil
 	case "template", "templates":
-		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, true, false, nil
+		return configv2.ConfigKind_CONFIG_KIND_TEMPLATE, "", true, false, nil
+	case "schemas", "schema":
+		return configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, "", false, true, nil
+	case "checks", "check":
+		return configv2.ConfigKind_CONFIG_KIND_CONFIG, "checks", false, false, nil
+	case "owners", "owner":
+		return configv2.ConfigKind_CONFIG_KIND_CONFIG, "owners", false, false, nil
+	case "merge":
+		return configv2.ConfigKind_CONFIG_KIND_CONFIG, "merge", false, false, nil
+	case "cache":
+		return configv2.ConfigKind_CONFIG_KIND_CONFIG, "cache", false, false, nil
+	case "hooks", "hook":
+		return configv2.ConfigKind_CONFIG_KIND_CONFIG, "hooks", false, false, nil
+	case "agent":
+		return configv2.ConfigKind_CONFIG_KIND_CONFIG, "agent", false, false, nil
 	default:
-		return configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false, false, clibase.UserError("invalid_argument", fmt.Sprintf("invalid --kind %q", raw), "Use config, agent, automations, cache, hooks, owners, merge, schemas, slice, or template.")
+		return configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, "", false, false, clibase.UserError("invalid_argument", fmt.Sprintf("invalid --kind %q", raw), "Use config, workflow, template, slice, checks, owners, merge, cache, hooks, agent, or schemas.")
 	}
 }
 
-func unifiedConfigMatchesKindFilter(absPath string, kindFilter configv1.ConfigKind) bool {
-	if kindFilter == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED || kindFilter == configv1.ConfigKind_CONFIG_KIND_CONFIG {
+func unifiedConfigMatchesSection(absPath, section string) bool {
+	if section == "" {
 		return true
 	}
 	raw, err := os.ReadFile(absPath)
@@ -584,29 +584,29 @@ func unifiedConfigMatchesKindFilter(absPath string, kindFilter configv1.ConfigKi
 		// Include broken config.yaml so syntax/version errors are surfaced rather than hidden.
 		return true
 	}
-	switch kindFilter {
-	case configv1.ConfigKind_CONFIG_KIND_OWNERS:
+	switch section {
+	case "owners":
 		return env.Owners != nil
-	case configv1.ConfigKind_CONFIG_KIND_MERGE:
+	case "merge":
 		return env.Merge != nil
-	case configv1.ConfigKind_CONFIG_KIND_CACHE:
+	case "cache":
 		return env.Cache != nil
-	case configv1.ConfigKind_CONFIG_KIND_HOOKS:
+	case "hooks":
 		return env.Hooks != nil
-	case configv1.ConfigKind_CONFIG_KIND_AGENT:
+	case "agent":
 		return env.Agent != nil
-	case configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS:
-		return env.Defaults != nil || env.Services != nil || env.Checks != nil || env.Automations != nil
+	case "checks", "workflows":
+		return env.Defaults != nil || env.Services != nil || env.Checks != nil
 	default:
 		return false
 	}
 }
 
-func discoverConfigFiles(cwd string, targets []string, kindFilter configv1.ConfigKind, templateOnly bool, legacyAuto bool) ([]discoveredConfigFile, error) {
+func discoverConfigFiles(cwd string, targets []string, kindFilter configv2.ConfigKind, sectionFilter string, templateOnly, workflowMode bool) ([]discoveredConfigFile, error) {
 	seen := map[string]bool{}
 	var found []discoveredConfigFile
 
-	addFile := func(absPath string, kind configv1.ConfigKind, isTemplate bool) {
+	addFile := func(absPath string, kind configv2.ConfigKind, isTemplate bool) {
 		cleaned := filepath.Clean(absPath)
 		if seen[cleaned] {
 			return
@@ -648,18 +648,28 @@ func discoverConfigFiles(cwd string, targets []string, kindFilter configv1.Confi
 				if rerr != nil || !configvalidate.DetectStandaloneTemplate(walkPath, data) {
 					return nil
 				}
-				addFile(walkPath, configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, true)
+				addFile(walkPath, configv2.ConfigKind_CONFIG_KIND_TEMPLATE, true)
 				return nil
 			}
 			k, ok := configvalidate.KindFromPath(walkPath)
 			if !ok {
-				if kindFilter == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED && !legacyAuto && configvalidate.IsLegacyStandaloneConfigPath(walkPath) {
-					addFile(walkPath, configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false)
+				if kindFilter == configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED && !workflowMode &&
+					(configvalidate.IsLegacyStandaloneConfigPath(walkPath) || configvalidate.IsLegacyAutomationsPath(walkPath)) {
+					addFile(walkPath, configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false)
+				} else if workflowMode && configvalidate.IsLegacyAutomationsPath(walkPath) {
+					addFile(walkPath, configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false)
 				}
 				return nil
 			}
-			if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED && k != kindFilter {
-				if k == configv1.ConfigKind_CONFIG_KIND_CONFIG && unifiedConfigMatchesKindFilter(walkPath, kindFilter) {
+			if kindFilter != configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED {
+				if k == kindFilter {
+					if k == configv2.ConfigKind_CONFIG_KIND_CONFIG && sectionFilter != "" && !unifiedConfigMatchesSection(walkPath, sectionFilter) {
+						return nil
+					}
+					addFile(walkPath, k, false)
+					return nil
+				}
+				if kindFilter == configv2.ConfigKind_CONFIG_KIND_WORKFLOW && k == configv2.ConfigKind_CONFIG_KIND_CONFIG && unifiedConfigMatchesSection(walkPath, "workflows") {
 					addFile(walkPath, k, false)
 				}
 				return nil
@@ -686,12 +696,12 @@ func discoverConfigFiles(cwd string, targets []string, kindFilter configv1.Confi
 				continue
 			}
 			if templateOnly {
-				addFile(p, configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, true)
+				addFile(p, configv2.ConfigKind_CONFIG_KIND_TEMPLATE, true)
 				continue
 			}
 			detected, ok := configvalidate.KindFromPath(p)
-			if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
-				if ok && detected == configv1.ConfigKind_CONFIG_KIND_CONFIG {
+			if kindFilter != configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED {
+				if ok && detected == configv2.ConfigKind_CONFIG_KIND_CONFIG {
 					addFile(p, detected, false)
 					continue
 				}
@@ -713,16 +723,19 @@ func discoverConfigFiles(cwd string, targets []string, kindFilter configv1.Confi
 	}
 
 	if len(found) == 0 {
-		if legacyAuto {
-			return nil, clibase.UserError("no_automation_files", "no .gitslice/config.yaml, .gitslice/workflows/*.yaml, or .gitslice/automations/*.yaml files found", "Pass a path to .gitslice/config.yaml, .gitslice/workflows/*.yaml, .gitslice/automations/*.yaml, or a folder containing one.")
+		if workflowMode {
+			return nil, clibase.UserError("no_workflow_files", "no .gitslice/config.yaml or .gitslice/workflows/*.yaml files found", "Pass a path to .gitslice/config.yaml, .gitslice/workflows/*.yaml, or a folder containing one.")
 		}
 		if templateOnly {
-			return nil, clibase.UserError("no_config_files", "no standalone automation template YAML files found", "Pass a template file path or directory (for example: gs validate --kind template templates/).")
+			return nil, clibase.UserError("no_config_files", "no standalone workflow template YAML files found", "Pass a template file path or directory (for example: gs validate --kind template templates/).")
 		}
-		if kindFilter != configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
-			return nil, clibase.UserError("no_config_files", fmt.Sprintf("no .gitslice/config.yaml (%s section) found", configvalidate.KindName(kindFilter)), "Pass an explicit path or directory containing .gitslice/config.yaml.")
+		if sectionFilter != "" {
+			return nil, clibase.UserError("no_config_files", fmt.Sprintf("no .gitslice/config.yaml (%s section) or workflow files found", sectionFilter), "Pass an explicit path or directory containing .gitslice/config.yaml or .gitslice/workflows/*.yaml.")
 		}
-		return nil, clibase.UserError("no_config_files", "no .gitslice/ configuration files found", "Pass an explicit path or directory containing .gitslice/config.yaml, .gitslice/workflows/*.yaml, .gitslice/automations/*.yaml, or .gitslice/slices/<slice>.yaml.")
+		if kindFilter != configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED {
+			return nil, clibase.UserError("no_config_files", fmt.Sprintf("no %s configuration files found", configvalidate.KindName(kindFilter)), "Pass an explicit path or directory containing .gitslice/config.yaml.")
+		}
+		return nil, clibase.UserError("no_config_files", "no .gitslice/ configuration files found", "Pass an explicit path or directory containing .gitslice/config.yaml, .gitslice/workflows/*.yaml, or .gitslice/slices/<slice>.yaml.")
 	}
 
 	sort.Slice(found, func(i, j int) bool {
@@ -734,19 +747,19 @@ func discoverConfigFiles(cwd string, targets []string, kindFilter configv1.Confi
 	return found, nil
 }
 
-func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationResult, sev configv1.ValidationSeverity) {
+func checkLocalWorkflowScripts(absPath string, res *configv2.FileValidationResult, sev configv2.ValidationSeverity) {
 	if absPath == "" || res == nil {
 		return
 	}
 	scriptBaseDir := filepath.Dir(absPath)
 	slashPath := filepath.ToSlash(absPath)
-	if gitslicecfg.IsAutomationSplitPath(slashPath) || gitslicecfg.IsWorkflowPath(slashPath) {
+	if gitslicecfg.IsWorkflowPath(slashPath) {
 		scriptBaseDir = filepath.Dir(scriptBaseDir)
 	}
 
 	issueKind := res.GetKind()
-	if issueKind == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
-		issueKind = configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS
+	if issueKind == configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED {
+		issueKind = configv2.ConfigKind_CONFIG_KIND_WORKFLOW
 	}
 
 	checkScript := func(entry, prefix, rel string) {
@@ -760,7 +773,7 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 		}
 		onDisk := filepath.Join(scriptBaseDir, filepath.FromSlash(cleaned))
 		if _, err := os.Stat(onDisk); err != nil {
-			res.Issues = append(res.Issues, &configv1.ValidationIssue{
+			res.Issues = append(res.Issues, &configv2.ValidationIssue{
 				Path:     res.GetPath(),
 				Kind:     issueKind,
 				Entry:    entry,
@@ -768,14 +781,14 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 				Severity: sev,
 				Message:  fmt.Sprintf("%s: script %s not found at %s", prefix, rel, onDisk),
 			})
-			if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
+			if sev == configv2.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
 				res.Valid = false
 			}
 		}
 	}
 
 	folderDir := filepath.Dir(scriptBaseDir)
-	checkBuild := func(entry, prefix string, b *configv1.BuildSpec) {
+	checkBuild := func(entry, prefix string, b *configv2.BuildSpec) {
 		if b == nil {
 			return
 		}
@@ -784,7 +797,6 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 			ctxRel = "."
 		}
 		if strings.HasPrefix(ctxRel, "/") {
-			// Account-rooted context paths depend on workspace layout outside the folder.
 			return
 		}
 		cleanedCtx := path.Clean(strings.TrimPrefix(ctxRel, "./"))
@@ -797,7 +809,7 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 		}
 		info, err := os.Stat(ctxPath)
 		if err != nil || !info.IsDir() {
-			res.Issues = append(res.Issues, &configv1.ValidationIssue{
+			res.Issues = append(res.Issues, &configv2.ValidationIssue{
 				Path:     res.GetPath(),
 				Kind:     issueKind,
 				Entry:    entry,
@@ -805,7 +817,7 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 				Severity: sev,
 				Message:  fmt.Sprintf("%s: build.context %q not found as a directory at %s", prefix, ctxRel, ctxPath),
 			})
-			if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
+			if sev == configv2.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
 				res.Valid = false
 			}
 			return
@@ -835,7 +847,7 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 					}
 				}
 			}
-			res.Issues = append(res.Issues, &configv1.ValidationIssue{
+			res.Issues = append(res.Issues, &configv2.ValidationIssue{
 				Path:     res.GetPath(),
 				Kind:     issueKind,
 				Entry:    entry,
@@ -843,254 +855,267 @@ func checkLocalAutomationScripts(absPath string, res *configv1.FileValidationRes
 				Severity: sev,
 				Message:  msg,
 			})
-			if sev == configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
+			if sev == configv2.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
 				res.Valid = false
 			}
 		}
 	}
 
-	checkMap := func(label string, autos map[string]*configv1.Automation) {
-		if len(autos) == 0 {
+	checkExecBody := func(entry, prefix string, body *configv2.ExecutionBody) {
+		if body == nil {
 			return
 		}
-		names := make([]string, 0, len(autos))
-		for name := range autos {
-			names = append(names, name)
+		if w := body.GetWorker(); w != nil && w.GetEntry() != "" {
+			checkScript(entry, prefix, w.GetEntry())
 		}
-		sort.Strings(names)
-		for _, name := range names {
-			a := autos[name]
-			if a == nil || a.GetAction() == nil {
-				continue
+		if b := body.GetBash(); b != nil {
+			if b.GetScript() != "" {
+				checkScript(entry, prefix, b.GetScript())
 			}
-			act := a.GetAction()
-			if act.GetWorker() != "" {
-				checkScript(name, label+" "+name, act.GetWorker())
+			if b.GetContainer() != nil && b.GetContainer().GetBuild() != nil {
+				checkBuild(entry, prefix, b.GetContainer().GetBuild())
 			}
-			if act.GetBash() != nil {
-				if act.GetBash().GetScript() != "" {
-					checkScript(name, label+" "+name, act.GetBash().GetScript())
-				}
-				if act.GetBash().GetBuild() != nil {
-					checkBuild(name, label+" "+name, act.GetBash().GetBuild())
-				}
-			}
-			for _, step := range act.GetSteps() {
-				if step == nil || step.GetAction() == nil {
-					continue
-				}
-				prefix := fmt.Sprintf("%s %s: step %s", label, name, step.GetId())
-				if step.GetAction().GetWorker() != "" {
-					checkScript(name, prefix, step.GetAction().GetWorker())
-				}
-				if step.GetAction().GetBash() != nil {
-					if step.GetAction().GetBash().GetScript() != "" {
-						checkScript(name, prefix, step.GetAction().GetBash().GetScript())
-					}
-					if step.GetAction().GetBash().GetBuild() != nil {
-						checkBuild(name, prefix, step.GetAction().GetBash().GetBuild())
+		}
+		if ag := body.GetAgent(); ag != nil && ag.GetPromptFile() != "" {
+			rel := strings.TrimSpace(ag.GetPromptFile())
+			cleaned := path.Clean(strings.TrimPrefix(rel, "./"))
+			if !strings.HasPrefix(rel, "/") && cleaned != "." && cleaned != ".." && !strings.HasPrefix(cleaned, "../") {
+				onFolder := filepath.Join(folderDir, filepath.FromSlash(cleaned))
+				onGitslice := filepath.Join(scriptBaseDir, filepath.FromSlash(cleaned))
+				if _, err := os.Stat(onFolder); err != nil {
+					if _, err2 := os.Stat(onGitslice); err2 != nil {
+						res.Issues = append(res.Issues, &configv2.ValidationIssue{
+							Path:     res.GetPath(),
+							Kind:     issueKind,
+							Entry:    entry,
+							Code:     "missing_script",
+							Severity: sev,
+							Message:  fmt.Sprintf("%s: prompt_file %s not found at %s", prefix, rel, onFolder),
+						})
+						if sev == configv2.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
+							res.Valid = false
+						}
 					}
 				}
 			}
 		}
 	}
 
-	if res.GetAutomations() != nil {
-		if def := res.GetAutomations().GetDefaults(); def != nil && def.GetBuild() != nil {
-			checkBuild("defaults", "defaults", def.GetBuild())
+	if wf := res.GetWorkflow(); wf != nil {
+		entry := wf.GetName()
+		if entry == "" {
+			entry = strings.TrimSuffix(strings.TrimSuffix(filepath.Base(absPath), ".yaml"), ".yml")
 		}
-		checkMap("automation", res.GetAutomations().GetAutomations())
+		prefix := "workflow " + entry
+		checkExecBody(entry, prefix, wf.GetExecution())
+		for _, step := range wf.GetSteps() {
+			if step == nil {
+				continue
+			}
+			stepPrefix := fmt.Sprintf("%s: step %s", prefix, step.GetId())
+			checkExecBody(entry, stepPrefix, step.GetExecution())
+		}
+	}
+	if tmpl := res.GetTemplate(); tmpl != nil {
+		entry := clibase.FirstNonEmpty(tmpl.GetName(), "template")
+		checkExecBody(entry, "template "+entry, tmpl.GetExecution())
 	}
 	if cfg := res.GetConfig(); cfg != nil {
-		if def := cfg.GetDefaults(); def != nil && def.GetBuild() != nil {
-			checkBuild("defaults", "defaults", def.GetBuild())
+		if def := cfg.GetDefaults(); def != nil && def.GetContainer() != nil && def.GetContainer().GetBuild() != nil {
+			checkBuild("defaults", "defaults", def.GetContainer().GetBuild())
 		}
-		checkMap("check", cfg.GetChecks())
-		checkMap("automation", cfg.GetAutomations())
+		checks := cfg.GetChecks()
+		if len(checks) > 0 {
+			names := make([]string, 0, len(checks))
+			for name := range checks {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				chk := checks[name]
+				if chk == nil {
+					continue
+				}
+				prefix := "check " + name
+				if chk.GetScript() != "" {
+					checkScript(name, prefix, chk.GetScript())
+				}
+				if chk.GetContainer() != nil && chk.GetContainer().GetBuild() != nil {
+					checkBuild(name, prefix, chk.GetContainer().GetBuild())
+				}
+			}
+		}
 	}
 }
 
 type serverValidateResult struct {
-	resp           *configv1.ValidateConfigResponse
+	resp           *configv2.ValidateConfigResponse
 	validatedPaths map[string]bool
 	warning        string
+}
+
+type serverSingleFileValidateReq struct {
+	Account string `json:"account,omitempty"`
+	Folder  string `json:"folder,omitempty"`
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+type serverSingleFileValidateResp struct {
+	Valid  bool `json:"valid"`
+	Issues []struct {
+		File    string `json:"file"`
+		Name    string `json:"name,omitempty"`
+		Code    string `json:"code,omitempty"`
+		Message string `json:"message"`
+	} `json:"issues"`
 }
 
 func validateConfigsOnServer(
 	ctx context.Context,
 	client *http.Client,
-	baseURL, token string,
-	inputs []*configv1.ConfigFileInput,
-	severity configv1.ValidationSeverity,
+	baseURL, token, account, rootPrefix string,
+	inputs []*configv2.ConfigFileInput,
+	severity configv2.ValidationSeverity,
 ) (*serverValidateResult, error) {
-	reqMsg := &configv1.ValidateConfigRequest{
-		Files:    inputs,
-		Severity: severity,
-	}
-	payload, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(reqMsg)
-	if err != nil {
-		return nil, fmt.Errorf("encode config validation request: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/config/validate", bytes.NewReader(payload))
-	if err != nil {
-		return nil, fmt.Errorf("build config validation request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("could not reach %s for server schema check (%v)", baseURL, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return validateConfigsViaLegacyFallback(ctx, client, baseURL, token, inputs, severity)
-	}
-	if resp.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return nil, fmt.Errorf("server schema check HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return nil, fmt.Errorf("read server validation response: %w", err)
-	}
-	var parsed configv1.ValidateConfigResponse
-	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("decode server validation response: %w", err)
-	}
-	validated := make(map[string]bool, len(parsed.GetFiles()))
-	for _, f := range parsed.GetFiles() {
-		validated[f.GetPath()] = true
-	}
-	return &serverValidateResult{
-		resp:           &parsed,
-		validatedPaths: validated,
-	}, nil
-}
-
-func validateConfigsViaLegacyFallback(
-	ctx context.Context,
-	client *http.Client,
-	baseURL, token string,
-	inputs []*configv1.ConfigFileInput,
-	severity configv1.ValidationSeverity,
-) (*serverValidateResult, error) {
-	out := &configv1.ValidateConfigResponse{
+	out := &configv2.ValidateConfigResponse{
 		Valid:         true,
 		SchemaVersion: configvalidate.SchemaVersion,
 	}
-	validated := make(map[string]bool)
-	var fallbackWarn string
-	anyLegacyNotFound := false
-	anyNonAutomation := false
+	validated := make(map[string]bool, len(inputs))
+	var warnMsg string
 
 	for _, in := range inputs {
-		kind := in.GetKind()
-		if kind == configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED {
+		k := in.GetKind()
+		if k == configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED {
 			if detected, ok := configvalidate.KindFromPath(in.GetPath()); ok {
-				kind = detected
+				k = detected
+			} else if configvalidate.DetectStandaloneTemplate(in.GetPath(), in.GetContent()) {
+				k = configv2.ConfigKind_CONFIG_KIND_TEMPLATE
 			}
 		}
-		fileRes := &configv1.FileValidationResult{
+		fileRes := &configv2.FileValidationResult{
 			Path:  in.GetPath(),
-			Kind:  kind,
+			Kind:  k,
 			Valid: true,
 		}
-		if kind != configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS {
-			anyNonAutomation = true
+		// Server /v1/config/validate validates v2 config.yaml, workflows/*.yaml, and kind: template files.
+		if k == configv2.ConfigKind_CONFIG_KIND_SLICE {
 			out.Files = append(out.Files, fileRes)
 			continue
 		}
 
-		srvValid, srvNames, srvWarn, srvErr := validateAutomationFileOnLegacyServer(ctx, client, baseURL, token, in.GetContent())
-		if srvErr != nil {
-			issue := &configv1.ValidationIssue{
-				Path:     in.GetPath(),
-				Kind:     configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS,
-				Code:     classifyLegacyErrorCode(srvErr.Error()),
-				Severity: severity,
-				Message:  srvErr.Error(),
-				Line:     extractLegacyLine(srvErr.Error()),
+		reqFolder := serverFolderForPath(account, rootPrefix, in.GetPath())
+		reqBody := serverSingleFileValidateReq{
+			Account: strings.TrimSpace(account),
+			Folder:  reqFolder,
+			Path:    in.GetPath(),
+			Content: string(in.GetContent()),
+		}
+		payload, err := json.Marshal(reqBody)
+		if err != nil {
+			return nil, fmt.Errorf("encode config validation request: %w", err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/config/validate", bytes.NewReader(payload))
+		if err != nil {
+			return nil, fmt.Errorf("build config validation request: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("could not reach %s for server schema check (%v)", baseURL, err)
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		_ = resp.Body.Close()
+
+		if resp.StatusCode == http.StatusNotFound {
+			warnMsg = fmt.Sprintf("connected server (%s) does not support /v1/config/validate; deploy an updated server", baseURL)
+			out.Files = append(out.Files, fileRes)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			msg := strings.TrimSpace(string(body))
+			if len(msg) > 2048 {
+				msg = msg[:2048]
 			}
-			fileRes.Issues = append(fileRes.Issues, issue)
-			out.Issues = append(out.Issues, issue)
-			if severity == configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
+			return nil, fmt.Errorf("server schema check HTTP %d: %s", resp.StatusCode, msg)
+		}
+		if readErr != nil {
+			return nil, fmt.Errorf("read server validation response: %w", readErr)
+		}
+
+		var parsed serverSingleFileValidateResp
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			return nil, fmt.Errorf("decode server validation response: %w", err)
+		}
+		validated[in.GetPath()] = true
+		for _, rawIss := range parsed.Issues {
+			code := strings.TrimSpace(rawIss.Code)
+			if code == "" {
+				code = classifyServerErrorCode(rawIss.Message)
+			}
+			iss := &configv2.ValidationIssue{
+				Path:     in.GetPath(),
+				Kind:     k,
+				Entry:    rawIss.Name,
+				Code:     code,
+				Severity: severity,
+				Message:  rawIss.Message,
+				Line:     extractYAMLLine(rawIss.Message),
+			}
+			fileRes.Issues = append(fileRes.Issues, iss)
+			out.Issues = append(out.Issues, iss)
+			if severity == configv2.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
 				out.WarningCount++
 			} else {
 				fileRes.Valid = false
 				out.Valid = false
 				out.ErrorCount++
 			}
-			validated[in.GetPath()] = true
-		} else if srvWarn != "" {
-			if strings.Contains(srvWarn, "predates /automation-validate") {
-				anyLegacyNotFound = true
-			}
-			fallbackWarn = srvWarn
-		} else if srvValid {
-			validated[in.GetPath()] = true
-			fileRes.Entries = srvNames
-			fileRes.EntryCount = int32(len(srvNames))
 		}
 		out.Files = append(out.Files, fileRes)
-	}
-
-	switch {
-	case anyLegacyNotFound:
-		fallbackWarn = fmt.Sprintf("connected server (%s) predates /config/validate and /automation-validate; deploy updated server before landing new config fields", baseURL)
-	case fallbackWarn != "":
-		// preserve specific transport/HTTP warning from legacy endpoint
-	case anyNonAutomation:
-		fallbackWarn = fmt.Sprintf("connected server (%s) only supports /automation-validate (not /config/validate); non-automation configs were not server-validated", baseURL)
-	default:
-		fallbackWarn = fmt.Sprintf("connected server (%s) only supports /automation-validate (not /config/validate); fell back to /automation-validate", baseURL)
 	}
 
 	return &serverValidateResult{
 		resp:           out,
 		validatedPaths: validated,
-		warning:        fallbackWarn,
+		warning:        warnMsg,
 	}, nil
 }
 
-func validateAutomationFileOnLegacyServer(ctx context.Context, client *http.Client, baseURL, token string, raw []byte) (bool, []string, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/automation-validate", bytes.NewReader(raw))
-	if err != nil {
-		return false, nil, "", nil
+func serverFolderForPath(account, rootPrefix, displayPath string) string {
+	slash := path.Clean("/" + strings.TrimPrefix(filepath.ToSlash(displayPath), "/"))
+	dir := path.Dir(slash)
+	if strings.HasSuffix(dir, "/.gitslice/workflows") {
+		dir = path.Dir(path.Dir(dir))
+	} else if strings.HasSuffix(dir, "/.gitslice") {
+		dir = path.Dir(dir)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/x-yaml")
-	resp, err := client.Do(req)
-	if err != nil {
-		return false, nil, fmt.Sprintf("could not reach %s for server schema check (%v)", baseURL, err), nil
+	base := strings.TrimRight(strings.TrimSpace(rootPrefix), "/")
+	if base != "" {
+		if dir == "/" || dir == "." {
+			return base
+		}
+		return path.Clean(base + "/" + strings.TrimPrefix(dir, "/"))
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return false, nil, fmt.Sprintf("connected server (%s) predates /automation-validate; deploy updated server before landing new automation fields", baseURL), nil
+	if strings.TrimSpace(account) != "" {
+		acctPrefix := "/" + strings.Trim(strings.TrimSpace(account), "/")
+		if dir == "/" || dir == "." {
+			return acctPrefix
+		}
+		if strings.HasPrefix(dir, acctPrefix+"/") || dir == acctPrefix {
+			return dir
+		}
+		return path.Clean(acctPrefix + "/" + strings.TrimPrefix(dir, "/"))
 	}
-	if resp.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return false, nil, fmt.Sprintf("server schema check HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg))), nil
-	}
-	var payload struct {
-		Valid       bool     `json:"valid"`
-		Automations []string `json:"automations"`
-		Error       string   `json:"error"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return false, nil, "", nil
-	}
-	if !payload.Valid {
-		return false, nil, "", fmt.Errorf("%s", payload.Error)
-	}
-	return true, payload.Automations, "", nil
+	return ""
 }
 
-func protoIssueToOutput(iss *configv1.ValidationIssue, source string) ConfigValidateIssueOutput {
+func protoIssueToOutput(iss *configv2.ValidationIssue, source string) ConfigValidateIssueOutput {
 	sev := "error"
-	if iss.GetSeverity() == configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
+	if iss.GetSeverity() == configv2.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
 		sev = "warning"
 	}
 	return ConfigValidateIssueOutput{
@@ -1122,12 +1147,12 @@ func mergeFileIssue(f *ConfigValidateFileOutput, incoming ConfigValidateIssueOut
 }
 
 var (
-	legacyUnknownFieldRe = regexp.MustCompile(`field .+ not found in type `)
-	legacyLineRe         = regexp.MustCompile(`\bline (\d+):`)
+	serverUnknownFieldRe = regexp.MustCompile(`field .+ not found in type `)
+	serverLineRe         = regexp.MustCompile(`\bline (\d+):`)
 )
 
-func classifyLegacyErrorCode(msg string) string {
-	if legacyUnknownFieldRe.MatchString(msg) {
+func classifyServerErrorCode(msg string) string {
+	if serverUnknownFieldRe.MatchString(msg) {
 		return configvalidate.CodeUnknownField
 	}
 	if strings.Contains(strings.ToLower(msg), "yaml:") {
@@ -1136,8 +1161,8 @@ func classifyLegacyErrorCode(msg string) string {
 	return configvalidate.CodeSchemaError
 }
 
-func extractLegacyLine(msg string) int32 {
-	m := legacyLineRe.FindStringSubmatch(msg)
+func extractYAMLLine(msg string) int32 {
+	m := serverLineRe.FindStringSubmatch(msg)
 	if len(m) != 2 {
 		return 0
 	}

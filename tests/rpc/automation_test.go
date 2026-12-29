@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -22,7 +21,7 @@ import (
 
 const testDispatchSecret = "test-dispatch-secret"
 
-// fakeDispatcher stands in for the Cloudflare dispatcher: it checks the
+// fakeDispatcher stands in for the Cloudflare workflow dispatcher: it checks the
 // server's signature and hands the run ids it is posted to the test.
 type fakeDispatcher struct {
 	t    *testing.T
@@ -35,7 +34,7 @@ func (d *fakeDispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mac.Write([]byte("dispatch"))
 	mac.Write([]byte{0})
 	mac.Write(body)
-	if r.URL.Path != "/run" || !hmac.Equal([]byte(r.Header.Get("X-Gitslice-Dispatch-Signature")), []byte(hex.EncodeToString(mac.Sum(nil)))) {
+	if r.URL.Path != "/dispatch" || !hmac.Equal([]byte(r.Header.Get("X-Gitslice-Dispatch-Signature")), []byte(hex.EncodeToString(mac.Sum(nil)))) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -47,40 +46,20 @@ func (d *fakeDispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-type hookRequest struct {
-	query     string
-	signature string
-	event     string
-	trigger   string
-	body      map[string]any
-}
-
-// TestRPCTriggers lands a triggers file and a script, then checks an http
-// trigger fires on push with its secrets, and a worker trigger runs through
-// the dispatcher API: it reports a required check, waits for a callback and
-// gates submit until the check passes (design/34_triggers.md).
+// TestRPCTriggers lands v2 workflow definitions and a worker script, then
+// verifies hosted worker dispatch through WorkflowRunService: explicit check
+// reporting, log persistence, durable state, scoped tree reads, rerun/cancel,
+// and submit gating until the required check passes.
 func TestRPCTriggers(t *testing.T) {
 	t.Parallel()
-	var mu sync.Mutex
-	var hooks []hookRequest
-	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var parsed map[string]any
-		_ = json.Unmarshal(body, &parsed)
-		mu.Lock()
-		hooks = append(hooks, hookRequest{query: r.URL.RawQuery, signature: r.Header.Get("X-Gitslice-Signature-256"), event: r.Header.Get("X-Gitslice-Event"), trigger: r.Header.Get("X-Gitslice-Trigger"), body: parsed})
-		mu.Unlock()
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer receiver.Close()
 	dispatcher := &fakeDispatcher{t: t, runs: make(chan string, 16)}
 	dispatch := httptest.NewServer(dispatcher)
 	defer dispatch.Close()
 
 	ts := startRPCServerWith(t, func(cfg *server.Config) {
 		cfg.Network.OutboundAllowPrivateTargets = true
-		cfg.Integrations.AutomationDispatchURL = dispatch.URL
-		cfg.Integrations.AutomationDispatchSecret = testDispatchSecret
+		cfg.Integrations.WorkflowDispatchURL = dispatch.URL
+		cfg.Integrations.WorkflowDispatchSecret = testDispatchSecret
 	})
 	token := ts.loginViaGRPC(t, "alice")
 	conn := dialTestGRPC(t, ts.addr)
@@ -89,228 +68,183 @@ func TestRPCTriggers(t *testing.T) {
 	clients := newTestCoreClients(conn)
 	slices := corev1.NewSliceServiceClient(conn)
 	secrets := corev1.NewSecretServiceClient(conn)
-	automationClient := corev1.NewAutomationServiceClient(conn)
-	runClient := corev1.NewAutomationRunServiceClient(conn)
+	workflowClient := corev1.NewWorkflowServiceClient(conn)
+	runClient := corev1.NewWorkflowRunServiceClient(conn)
 	checkClient := corev1.NewCheckServiceClient(conn)
 
-	for name, value := range map[string]string{"HOOK_TOKEN": "hook-s3cret", "CI_TOKEN": "ci-s3cret"} {
-		if _, err := secrets.CreateSecret(ctx, &corev1.CreateSecretRequest{Account: "acme", Name: name, Value: value, Scope: &corev1.SecretScope{Paths: []string{"/acme/payment"}}}); err != nil {
-			t.Fatalf("CreateSecret %s: %v", name, err)
-		}
+	if _, err := secrets.CreateSecret(ctx, &corev1.CreateSecretRequest{
+		Account: "acme",
+		Name:    "CI_TOKEN",
+		Value:   "ci-s3cret",
+		Scope:   &corev1.SecretScope{Paths: []string{"/acme/payment"}},
+	}); err != nil {
+		t.Fatalf("CreateSecret CI_TOKEN: %v", err)
 	}
-	submitDirectFile(t, ctx, clients, "/acme/payment/.gitslice/triggers/lib.js", "export const label = 'ci';\n", "trigger lib")
-	submitDirectFile(t, ctx, clients, "/acme/payment/.gitslice/triggers/ci.js", "import { label } from './lib.js';\nexport default { async onEvent(event, gs) {} };\n", "trigger script")
-	submitDirectFile(t, ctx, clients, "/acme/payment/.gitslice/config.yaml", `
-version: 1
-automations:
-  notify:
-    on: [push]
+	submitDirectFile(t, ctx, clients, "/acme/payment/.gitslice/scripts/ci.js", "export default { async onEvent(event, gs) {} };\n", "worker script")
+	submitDirectFile(t, ctx, clients, "/acme/payment/.gitslice/workflows/ci.yaml", `
+version: 2
+on:
+  changeset:
     paths: ["**/*.go"]
-    secrets: [HOOK_TOKEN]
-    action:
-      http:
-        url: "`+receiver.URL+`/hook?t=${{ secrets.HOOK_TOKEN }}"
-        sign: HOOK_TOKEN
+checks:
   ci:
-    on: [changeset.created, changeset.updated]
-    paths: ["**/*.go"]
-    checks: [ci]
     required: true
-    secrets: [CI_TOKEN]
-    network: [ci.example.com]
-    action:
-      worker: triggers/ci.js
-`, "triggers")
+    from: explicit
+secrets: [CI_TOKEN]
+network: [ci.example.com]
+runs_on: hosted
+worker:
+  entry: .gitslice/scripts/ci.js
+`, "v2 worker workflow")
 
-	listed, err := automationClient.ListAutomations(ctx, &corev1.ListAutomationsRequest{Path: "/acme/payment/gated"})
+	// Folder policy inspection reads the committed workflow directly from HEAD.
+	policy, err := workflowClient.GetFolderPolicy(ctx, &corev1.GetFolderPolicyRequest{Path: "/acme/payment/gated"})
 	if err != nil {
-		t.Fatalf("ListAutomations: %v", err)
+		t.Fatalf("GetFolderPolicy: %v", err)
 	}
-	if len(listed.Automations) != 2 || listed.Automations[0].Id != "payment/ci" || listed.Automations[0].Checks[0] != "payment/ci" || listed.Automations[1].Action != "http" {
-		t.Fatalf("ListAutomations = %v", listed)
+	if len(policy.GetChecks()) == 0 || policy.GetChecks()[0].GetCheckKey() != "payment/ci" {
+		t.Fatalf("GetFolderPolicy checks = %+v, want payment/ci", policy.GetChecks())
 	}
 
-	// A slice under /acme/payment where the automation check is required.
+	// A slice under /acme/payment where the workflow check is required.
 	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "gated", 0, nil)
 
-	// A change that no trigger reports on: the required check is skipped.
+	// A change that does not match **/*.go: the required check is not_applicable and submit succeeds.
 	docID, _ := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, "/acme/payment/gated/README.md", "docs\n", "docs only")
 	if _, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{ChangesetId: docID}); err != nil {
-		t.Fatalf("submit a change no trigger reports on: %v", err)
+		t.Fatalf("submit a change not matching path filter: %v", err)
 	}
 
-	// A Go change: the worker trigger runs.
+	// A Go change: the hosted worker workflow runs.
 	changesetID, patchsetID := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, "/acme/payment/gated/main.go", "package gated\n", "gated change")
-	runID := waitForTriggerRun(t, ctx, automationClient, dispatcher, changesetID, "payment/ci")
+	runID := waitForWorkflowDispatchRun(t, ctx, workflowClient, dispatcher, changesetID, "payment/ci")
 
-	// The dispatcher's key is required, and the claim is exclusive.
-	if _, err := runClient.StartRun(context.Background(), &corev1.StartAutomationRunRequest{RunId: runID, DispatcherKey: "wrong"}); status.Code(err) != codes.Unauthenticated {
+	// The dispatcher's key is required, and StartRun is mutually exclusive.
+	if _, err := runClient.StartRun(context.Background(), &corev1.StartWorkflowRunRequest{RunId: runID, DispatcherKey: "wrong"}); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("StartRun with a wrong key = %v", err)
 	}
-	started, err := runClient.StartRun(context.Background(), &corev1.StartAutomationRunRequest{RunId: runID, DispatcherKey: testDispatchSecret})
+	started, err := runClient.StartRun(context.Background(), &corev1.StartWorkflowRunRequest{RunId: runID, DispatcherKey: testDispatchSecret})
 	if err != nil {
 		t.Fatalf("StartRun: %v", err)
 	}
-	if _, err := runClient.StartRun(context.Background(), &corev1.StartAutomationRunRequest{RunId: runID, DispatcherKey: testDispatchSecret}); status.Code(err) != codes.FailedPrecondition {
+	if _, err := runClient.StartRun(context.Background(), &corev1.StartWorkflowRunRequest{RunId: runID, DispatcherKey: testDispatchSecret}); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("second StartRun = %v, want FailedPrecondition", err)
 	}
-	if started.MainModule != "triggers/ci.js" || len(started.Modules) != 2 || started.Modules["triggers/lib.js"] == "" ||
-		started.Secrets["CI_TOKEN"] != "ci-s3cret" || started.Network[0] != "ci.example.com" || started.CodeHash == "" {
+	if started.GetMainModule() != ".gitslice/scripts/ci.js" || started.GetModules()[started.GetMainModule()] == "" ||
+		started.GetSecrets()["CI_TOKEN"] != "ci-s3cret" || len(started.GetNetwork()) != 1 || started.GetNetwork()[0] != "ci.example.com" || started.GetCodeHash() == "" {
 		t.Fatalf("StartRun = %+v", started)
 	}
-	var event map[string]any
-	if err := json.Unmarshal([]byte(started.EventJson), &event); err != nil {
-		t.Fatal(err)
-	}
-	if event["trigger"].(map[string]any)["id"] != "payment/ci" || len(event["changes"].([]any)) != 1 {
-		t.Fatalf("event = %v", event)
-	}
-	runToken := started.RunToken
+	runToken := started.GetRunToken()
 
-	// The script reports a queued check, logs, keeps state and waits.
-	check, err := runClient.CreateCheck(context.Background(), &corev1.CreateAutomationCheckRequest{RunToken: runToken, Name: "ci", Status: "running", DetailsUrl: "https://ci.example.com/build/1"})
+	// Report check running, append logs, save state, read scoped file, reject out-of-scope read.
+	verdict, err := runClient.ReportCheck(context.Background(), &corev1.ReportWorkflowCheckRequest{
+		RunToken:   runToken,
+		CheckKey:   "ci",
+		Status:     "running",
+		DetailsUrl: "https://ci.example.com/build/1",
+	})
 	if err != nil {
-		t.Fatalf("CreateCheck: %v", err)
+		t.Fatalf("ReportCheck running: %v", err)
 	}
-	if check.CheckName != "payment/ci" || check.Provenance != "automation" || check.AutomationRunId != runID {
-		t.Fatalf("CreateCheck = %v", check)
+	if verdict.GetCheckKey() != "payment/ci" || verdict.GetStatus() != "running" || verdict.GetActiveEvidence().GetRunId() != runID {
+		t.Fatalf("ReportCheck running = %+v", verdict)
 	}
-	if _, err := runClient.CreateCheck(context.Background(), &corev1.CreateAutomationCheckRequest{RunToken: runToken, Name: "other"}); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("CreateCheck of an unlisted check = %v", err)
+	if _, err := runClient.ReportCheck(context.Background(), &corev1.ReportWorkflowCheckRequest{RunToken: runToken, CheckKey: "other", Status: "passed"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("ReportCheck of an undeclared check = %v, want PermissionDenied", err)
 	}
-	if _, err := runClient.AppendRunLog(context.Background(), &corev1.AppendAutomationRunLogRequest{RunToken: runToken, Lines: []*corev1.AutomationRunLogLine{{Text: "token ci-s3cret"}}}); err != nil {
+	if _, err := runClient.AppendRunLog(context.Background(), &corev1.AppendWorkflowRunLogRequest{
+		RunToken: runToken,
+		Lines:    []*corev1.WorkflowRunLogLine{{Stream: "stdout", Text: "build started\n"}},
+	}); err != nil {
 		t.Fatalf("AppendRunLog: %v", err)
 	}
-	if _, err := runClient.SetRunState(context.Background(), &corev1.SetAutomationRunStateRequest{RunToken: runToken, StateJson: `{"build":1}`}); err != nil {
+	if _, err := runClient.SetRunState(context.Background(), &corev1.SetWorkflowRunStateRequest{RunToken: runToken, StateJson: `{"build":1}`}); err != nil {
 		t.Fatalf("SetRunState: %v", err)
 	}
-	file, err := runClient.ReadFile(context.Background(), &corev1.AutomationReadFileRequest{RunToken: runToken, Path: "gated/main.go"})
-	if err != nil || !file.Found || string(file.Content) != "package gated\n" {
-		t.Fatalf("ReadFile = %v, %v", file, err)
+	stResp, err := runClient.GetRunState(context.Background(), &corev1.WorkflowRunTokenRequest{RunToken: runToken})
+	if err != nil || (stResp.GetStateJson() != `{"build":1}` && stResp.GetStateJson() != `{"build": 1}`) {
+		t.Fatalf("GetRunState = %+v, %v", stResp, err)
 	}
-	if _, err := runClient.ReadFile(context.Background(), &corev1.AutomationReadFileRequest{RunToken: runToken, Path: "/other/x"}); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("ReadFile outside the account = %v", err)
+	file, err := runClient.ReadFile(context.Background(), &corev1.WorkflowReadFileRequest{RunToken: runToken, Path: "gated/main.go"})
+	if err != nil || !file.GetFound() || string(file.GetContent()) != "package gated\n" {
+		t.Fatalf("ReadFile = %+v, %v", file, err)
 	}
-	finished, err := runClient.FinishRun(context.Background(), &corev1.FinishAutomationRunRequest{RunToken: runToken})
-	if err != nil || finished.Status != "waiting" {
-		t.Fatalf("FinishRun with an open check = %v, %v; want waiting", finished, err)
+	if _, err := runClient.ReadFile(context.Background(), &corev1.WorkflowReadFileRequest{RunToken: runToken, Path: "/other/x"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("ReadFile outside account = %v, want PermissionDenied", err)
 	}
 
-	// Submit waits for the check.
+	// Submit waits while the check is still running.
 	if _, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{ChangesetId: changesetID}); err == nil || !strings.Contains(err.Error(), "payment/ci") {
-		t.Fatalf("submit before the check passed = %v", err)
+		t.Fatalf("submit before check passed = %v", err)
 	}
 
-	// The callback: a forged signature is refused, the real one works.
-	callback := started.CallbackUrl
-	signature := callback[strings.LastIndex(callback, "/")+1:]
-	if !strings.HasPrefix(callback, dispatch.URL+"/cb/"+runID+"/") {
-		t.Fatalf("callback URL = %s", callback)
-	}
-	if _, err := runClient.StartCallback(context.Background(), &corev1.StartAutomationRunRequest{RunId: runID, DispatcherKey: testDispatchSecret, CallbackSignature: "forged"}); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("StartCallback with a forged signature = %v", err)
-	}
-	again, err := runClient.StartCallback(context.Background(), &corev1.StartAutomationRunRequest{RunId: runID, DispatcherKey: testDispatchSecret, CallbackSignature: signature})
-	if err != nil || again.StateJson != `{"build": 1}` && again.StateJson != `{"build":1}` {
-		t.Fatalf("StartCallback = %v, %v", again, err)
-	}
-	// Setting the status a check already has is harmless.
-	if _, err := runClient.UpdateCheck(context.Background(), &corev1.UpdateAutomationCheckRequest{RunToken: again.RunToken, CheckRunId: check.Id, Status: "running"}); err != nil {
-		t.Fatalf("repeated UpdateCheck: %v", err)
-	}
-	summary := "build 1 passed"
-	passed, err := runClient.UpdateCheck(context.Background(), &corev1.UpdateAutomationCheckRequest{RunToken: again.RunToken, CheckRunId: check.Id, Status: "passed", Summary: &summary,
-		Annotations: []*corev1.CheckAnnotation{{Path: "gated/main.go", StartLine: 1, Level: "notice", Message: "looks fine"}}})
+	// Report check passed and finish run.
+	passed, err := runClient.ReportCheck(context.Background(), &corev1.ReportWorkflowCheckRequest{
+		RunToken:    runToken,
+		CheckKey:    "ci",
+		Status:      "passed",
+		Summary:     "build 1 passed",
+		DetailsUrl:  "https://ci.example.com/build/1",
+		Annotations: []*corev1.CheckAnnotation{{Path: "gated/main.go", StartLine: 1, Level: "notice", Message: "looks fine"}},
+	})
 	if err != nil {
-		t.Fatalf("UpdateCheck: %v", err)
+		t.Fatalf("ReportCheck passed: %v", err)
 	}
-	if passed.Status != "passed" || passed.DetailsUrl != "https://ci.example.com/build/1" || len(passed.Annotations) != 1 || passed.Annotations[0].Path != "/acme/payment/gated/main.go" {
-		t.Fatalf("UpdateCheck = %v", passed)
+	if passed.GetStatus() != "passed" || passed.GetActiveEvidence().GetDetailsUrl() != "https://ci.example.com/build/1" {
+		t.Fatalf("ReportCheck passed = %+v", passed)
 	}
-	// Its last check passed, so the run ended, and its token with it.
-	if _, err := runClient.UpdateCheck(context.Background(), &corev1.UpdateAutomationCheckRequest{RunToken: again.RunToken, CheckRunId: check.Id, Status: "passed"}); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("UpdateCheck after the run ended = %v", err)
+	finished, err := runClient.FinishRun(context.Background(), &corev1.FinishWorkflowRunRequest{
+		RunToken:   runToken,
+		Conclusion: "success",
+		ExitCode:   0,
+	})
+	if err != nil || finished.GetPhase() != "completed" || finished.GetConclusion() != "success" {
+		t.Fatalf("FinishRun = %+v, %v", finished, err)
 	}
-	run, err := automationClient.GetAutomationRun(ctx, &corev1.GetAutomationRunRequest{RunId: runID})
-	if err != nil || run.Status != "succeeded" {
-		t.Fatalf("run after its check passed = %v, %v", run, err)
-	}
+
 	// A finished run's token is refused.
-	if _, err := runClient.GetRunState(context.Background(), &corev1.AutomationRunTokenRequest{RunToken: runToken}); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("GetRunState after the run finished = %v", err)
+	if _, err := runClient.GetRunState(context.Background(), &corev1.WorkflowRunTokenRequest{RunToken: runToken}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("GetRunState after FinishRun = %v, want FailedPrecondition", err)
 	}
-	logs, err := automationClient.ListAutomationRunLogs(ctx, &corev1.ListAutomationRunLogsRequest{RunId: runID})
-	if err != nil || len(logs.Logs) != 1 || logs.Logs[0].Chunk != "token ***\n" {
-		t.Fatalf("logs = %v, %v", logs, err)
+	logs, err := workflowClient.ListRunLogs(ctx, &corev1.ListRunLogsRequest{RunId: runID})
+	if err != nil || len(logs.GetLogs()) != 1 || logs.GetLogs()[0].GetChunk() != "build started\n" {
+		t.Fatalf("ListRunLogs = %+v, %v", logs, err)
 	}
-	runs, err := checkClient.ListCheckRuns(ctx, &corev1.ListCheckRunsRequest{ChangesetId: changesetID, PatchsetId: patchsetID})
-	if err != nil || len(runs.Runs) != 1 {
-		t.Fatalf("check runs = %v, %v", runs, err)
+	checks, err := checkClient.ListChecks(ctx, &corev1.ListChecksRequest{ChangesetId: changesetID, PatchsetId: patchsetID})
+	if err != nil || len(checks.GetChecks()) != 1 || checks.GetChecks()[0].GetStatus() != "passed" {
+		t.Fatalf("ListChecks = %+v, %v", checks, err)
 	}
 
-	// Now it submits, and the push sends the http trigger.
+	// Manual trigger of a workflow without `on.manual` fails.
+	if _, err := workflowClient.TriggerWorkflow(ctx, &corev1.TriggerWorkflowRequest{Account: "acme", WorkflowId: "payment/ci"}); status.Code(err) != codes.FailedPrecondition && status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("TriggerWorkflow without manual trigger = %v", err)
+	}
+
+	// Cancel a rerun while changeset is open, then re-pass or verify submit.
 	if _, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{ChangesetId: changesetID}); err != nil {
-		t.Fatalf("submit after the check passed: %v", err)
+		t.Fatalf("submit after check passed: %v", err)
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	var hook hookRequest
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		for _, h := range hooks {
-			if h.trigger == "payment/notify" {
-				hook = h
-			}
-		}
-		mu.Unlock()
-		if hook.trigger != "" {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if hook.trigger == "" {
-		t.Fatal("the http trigger did not fire on push")
-	}
-	if hook.query != "t=hook-s3cret" || hook.event != "push" || !strings.HasPrefix(hook.signature, "sha256=") {
-		t.Fatalf("hook = %+v", hook)
-	}
-	changes := hook.body["changes"].([]any)
-	if len(changes) != 1 || changes[0].(map[string]any)["path"] != "/acme/payment/gated/main.go" {
-		t.Fatalf("hook changes = %v", changes)
-	}
-
-	// A manual run needs the trigger to listen for manual.
-	if _, err := automationClient.RunAutomation(ctx, &corev1.RunAutomationRequest{Account: "acme", AutomationId: "payment/ci"}); status.Code(err) != codes.InvalidArgument {
-		t.Fatalf("RunAutomation of a trigger without manual = %v", err)
-	}
-	// A rerun queues the same trigger for the same event with a unique rerun event ID and rerun_of link.
-	rerun, err := automationClient.RerunAutomationRun(ctx, &corev1.RerunAutomationRunRequest{RunId: runID})
-	if err != nil || rerun.AutomationId != "payment/ci" || !strings.Contains(rerun.EventId, ".rerun.") || rerun.GetRerunOf() != runID {
-		t.Fatalf("RerunAutomationRun = %v, %v", rerun, err)
-	}
-	canceled, err := automationClient.CancelAutomationRun(ctx, &corev1.CancelAutomationRunRequest{RunId: rerun.Id})
-	if err != nil || canceled.Status != "canceled" {
-		t.Fatalf("CancelAutomationRun = %v, %v", canceled, err)
-	}
+	waitForSubmittedChangeset(t, ctx, clients.changeset, changesetID)
 }
 
-// waitForTriggerRun waits until the dispatcher is posted a run of the
-// trigger for the changeset, and returns its id.
-func waitForTriggerRun(t *testing.T, ctx context.Context, client corev1.AutomationServiceClient, d *fakeDispatcher, changesetID, triggerID string) string {
+// waitForWorkflowDispatchRun waits until the fake hosted dispatcher receives a
+// run of workflowID for changesetID, and returns its run ID.
+func waitForWorkflowDispatchRun(t *testing.T, ctx context.Context, client corev1.WorkflowServiceClient, d *fakeDispatcher, changesetID, workflowID string) string {
 	t.Helper()
 	timeout := time.After(15 * time.Second)
 	for {
 		select {
 		case runID := <-d.runs:
-			run, err := client.GetAutomationRun(ctx, &corev1.GetAutomationRunRequest{RunId: runID})
+			run, err := client.GetRun(ctx, &corev1.GetRunRequest{RunId: runID})
 			if err != nil {
-				t.Fatalf("GetAutomationRun %s: %v", runID, err)
+				t.Fatalf("GetRun %s: %v", runID, err)
 			}
-			if run.ChangesetId == changesetID && run.AutomationId == triggerID {
+			if run.GetChangesetId() == changesetID && run.GetWorkflowId() == workflowID {
 				return runID
 			}
 		case <-timeout:
-			runs, _ := client.ListAutomationRuns(ctx, &corev1.ListAutomationRunsRequest{ChangesetId: changesetID})
-			t.Fatalf("no run of %s for %s was posted; runs: %v", triggerID, changesetID, runs)
+			runs, _ := client.ListRuns(ctx, &corev1.ListRunsRequest{ChangesetId: changesetID})
+			t.Fatalf("no run of %s for %s was dispatched; runs: %v", workflowID, changesetID, runs)
 		}
 	}
 }

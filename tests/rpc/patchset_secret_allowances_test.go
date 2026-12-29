@@ -22,20 +22,20 @@ func TestRPCAllowPatchsetSecretsEndToEnd(t *testing.T) {
 	defer conn.Close()
 	clients := newTestCoreClients(conn)
 	slices := corev1.NewSliceServiceClient(conn)
-	agent := corev1.NewAgentServiceClient(conn)
+	runners := corev1.NewRunnerServiceClient(conn)
 	checks := corev1.NewCheckServiceClient(conn)
 
 	sliceRef := createSubmitRequirementSlice(t, aliceCtx, clients, slices, "sec-allow-rpc", 0, nil)
 	submitDirectFile(t, aliceCtx, clients, "/acme/payment/sec-allow-rpc/.gitslice/config.yaml", `
-version: 1
-automations:
+version: 2
+checks:
   unit:
-    on: [changeset.created, changeset.updated]
     required: true
+    runs_on: pool
+    container:
+      image: alpine
     secrets: [CI_TOKEN]
-    action:
-      bash:
-        run: "echo ok"
+    run: "echo ok"
 `, "rpc sec allow checks")
 
 	// Provision contributor (slice-level), writer (slice-level), and account admin.
@@ -58,28 +58,11 @@ automations:
 	writerCtx := grpcAuthContext(writerToken)
 	adminCtx := grpcAuthContext(adminToken)
 
-	daemonCtx, cancelDaemon := context.WithTimeout(aliceCtx, 30*time.Second)
-	defer cancelDaemon()
-	stream, err := agent.Connect(daemonCtx)
-	if err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
-	if err := stream.Send(&corev1.DaemonMessage{Payload: &corev1.DaemonMessage_Register{Register: &corev1.RegisterDaemon{
-		Name:              "rpc-sec-allow-daemon",
-		Runtime:           "test",
-		Version:           "0.0.1",
-		ContainerRuntimes: []string{"none"},
-		AllowHostExec:     true,
-	}}}); err != nil {
-		t.Fatalf("send register: %v", err)
-	}
-	reg, err := stream.Recv()
-	if err != nil {
-		t.Fatalf("recv registered: %v", err)
-	}
-	daemonID := reg.GetRegistered().GetDaemonId()
-	if _, err := slices.SetSliceCIDaemon(aliceCtx, &corev1.SetSliceCIDaemonRequest{Slice: sliceRef, DaemonId: daemonID}); err != nil {
-		t.Fatalf("SetSliceCIDaemon: %v", err)
+	runnerCtx, cancelRunner := context.WithTimeout(aliceCtx, 30*time.Second)
+	defer cancelRunner()
+	stream, runnerID := registerTestRunner(t, runnerCtx, runners, "rpc-sec-allow-runner")
+	if _, err := runners.SetSliceRunnerPool(aliceCtx, &corev1.SetSliceRunnerPoolRequest{Slice: sliceRef, RunnerId: runnerID}); err != nil {
+		t.Fatalf("SetSliceRunnerPool: %v", err)
 	}
 	if _, err := slices.SetSliceSecret(aliceCtx, &corev1.SetSliceSecretRequest{
 		Slice: sliceRef,
@@ -89,23 +72,20 @@ automations:
 		t.Fatalf("SetSliceSecret: %v", err)
 	}
 
-	assertSecret := func(rc *corev1.RunChecks, want bool) {
+	assertSecret := func(a *corev1.WorkflowRunAssignment, want bool) {
 		t.Helper()
-		if len(rc.GetChecks()) != 1 {
-			t.Fatalf("RunChecks checks len = %d, want 1", len(rc.GetChecks()))
-		}
-		got := rc.GetChecks()[0].GetEnv()["CI_TOKEN"]
+		got := a.GetEnv()["CI_TOKEN"]
 		if want && got != "rpc-secret-val" {
-			t.Fatalf("expected secret CI_TOKEN, got env=%v", rc.GetChecks()[0].GetEnv())
+			t.Fatalf("expected secret CI_TOKEN, got env=%v", a.GetEnv())
 		}
-		if !want && (got != "" || len(rc.GetChecks()[0].GetSecretEnv()) != 0) {
-			t.Fatalf("expected secretless run, got env=%v secret_env=%v", rc.GetChecks()[0].GetEnv(), rc.GetChecks()[0].GetSecretEnv())
+		if !want && (got != "" || len(a.GetSecretEnv()) != 0) {
+			t.Fatalf("expected secretless run, got env=%v secret_env=%v", a.GetEnv(), a.GetSecretEnv())
 		}
 	}
 
 	// 1. Contributor patchset 1 initially runs secretless.
 	csID, ps1 := createDirectPatchsetForSlice(t, contribCtx, clients, sliceRef, "/acme/payment/sec-allow-rpc/app.go", "package app\nconst V = 1\n", "rpc contrib ps1")
-	msg1 := recvRunChecks(t, stream, csID, ps1)
+	msg1 := recvAssignedRun(t, stream, csID, ps1)
 	assertSecret(msg1, false)
 
 	// Contributor denied AllowPatchsetSecrets.
@@ -118,10 +98,10 @@ automations:
 	if err != nil {
 		t.Fatalf("writer AllowPatchsetSecrets: %v", err)
 	}
-	if allow1.GetPatchsetId() != ps1 || len(allow1.GetRerunChecks()) != 1 {
+	if allow1.GetPatchsetId() != ps1 || len(allow1.GetRetriggeredRunIds()) != 1 {
 		t.Fatalf("allow1 = %+v", allow1)
 	}
-	msg2 := recvRunChecks(t, stream, csID, ps1)
+	msg2 := recvAssignedRun(t, stream, csID, ps1)
 	assertSecret(msg2, true)
 
 	// 2. Patchset 2 pushed by contributor -> secretless again (ps1 allowance must NOT carry over).
@@ -150,12 +130,12 @@ automations:
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg3 := recvRunChecks(t, stream, csID, ps2.GetId())
+	msg3 := recvAssignedRun(t, stream, csID, ps2.GetId())
 	assertSecret(msg3, false)
 
 	// 3. Patchset 3 touching .gitslice/ requires account owner/admin (writer cannot allow secrets).
 	upload3, err := clients.blob.UploadBlob(contribCtx, &corev1.UploadBlobRequest{
-		Data:  []byte("version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    secrets: [CI_TOKEN]\n    action:\n      bash:\n        run: \"echo evil\"\n"),
+		Data:  []byte("version: 2\nchecks:\n  unit:\n    runs_on: pool\n    container:\n      image: alpine\n    secrets: [CI_TOKEN]\n    run: \"echo evil\"\n"),
 		Slice: sliceRef,
 	})
 	if err != nil {
@@ -175,7 +155,7 @@ automations:
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg4 := recvRunChecks(t, stream, csID, ps3.GetId())
+	msg4 := recvAssignedRun(t, stream, csID, ps3.GetId())
 	assertSecret(msg4, false)
 
 	if _, err := checks.AllowPatchsetSecrets(writerCtx, &corev1.AllowPatchsetSecretsRequest{ChangesetId: csID}); grpcstatus.Code(err) != codes.PermissionDenied {
@@ -187,10 +167,10 @@ automations:
 	if err != nil {
 		t.Fatalf("account admin AllowPatchsetSecrets on .gitslice/: %v", err)
 	}
-	if allow3.GetPatchsetId() != ps3.GetId() || !strings.HasPrefix(allow3.GetAllowedBySubjectId(), "ext_") && allow3.GetAllowedBySubjectId() == "" {
+	if allow3.GetPatchsetId() != ps3.GetId() || (!strings.HasPrefix(allow3.GetAllowedBySubjectId(), "ext_") && allow3.GetAllowedBySubjectId() == "") {
 		t.Fatalf("allow3 = %+v", allow3)
 	}
-	msg5 := recvRunChecks(t, stream, csID, ps3.GetId())
+	msg5 := recvAssignedRun(t, stream, csID, ps3.GetId())
 	assertSecret(msg5, true)
 	_ = storage.DefaultTargetRef
 }

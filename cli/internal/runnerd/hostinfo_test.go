@@ -60,8 +60,8 @@ func TestCollectRunnerMetadata(t *testing.T) {
 	if meta.GetCpuCores() <= 0 {
 		t.Fatalf("cpu_cores = %d, want > 0", meta.GetCpuCores())
 	}
-	if !meta.GetAllowHostExec() || meta.GetCheckConcurrency() != 4 {
-		t.Fatalf("allow_host_exec=%v concurrency=%d", meta.GetAllowHostExec(), meta.GetCheckConcurrency())
+	if !meta.GetAllowHostExec() || meta.GetConcurrency() != 4 {
+		t.Fatalf("allow_host_exec=%v concurrency=%d", meta.GetAllowHostExec(), meta.GetConcurrency())
 	}
 	if !reflect.DeepEqual(meta.GetContainerRuntimes(), []string{"docker"}) {
 		t.Fatalf("container_runtimes = %v", meta.GetContainerRuntimes())
@@ -98,7 +98,7 @@ func TestFormatByteSizeAndRunnerSpec(t *testing.T) {
 		CpuCores:          11,
 		MemoryBytes:       18 * 1024 * 1024 * 1024,
 		ContainerRuntimes: []string{"docker"},
-		CheckConcurrency:  4,
+		Concurrency:       4,
 	})
 	wantSlots := "macOS 26.3.1 · arm64 · 11c/18 GiB · docker · 4 slots"
 	if specWithSlots != wantSlots {

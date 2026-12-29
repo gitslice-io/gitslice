@@ -283,9 +283,9 @@ func TestCheckRunSpecMaterializedHostExecution(t *testing.T) {
 			"/acme/backend/message.txt": []byte("hello from result tree\n"),
 		}),
 	}
-	spec := &corev1.CheckRunSpec{
+	spec := &corev1.WorkflowRunAssignment{
 		RunId:            "run-1",
-		Name:             "backend/cat",
+		WorkflowId:       "backend/cat",
 		Command:          "cat backend/message.txt",
 		MaterializePaths: []string{"backend/message.txt"},
 	}
@@ -308,7 +308,7 @@ func TestCheckRunSpecMaterializedHostExecution(t *testing.T) {
 }
 
 func TestCheckRunSpecMapsSetup(t *testing.T) {
-	spec := CheckSpecFromProto(&corev1.CheckRunSpec{
+	spec := CheckSpecFromProto(&corev1.WorkflowRunAssignment{
 		Setup:  []string{"true"},
 		Cache:  []string{"/go/pkg/mod"},
 		Memory: "8g",

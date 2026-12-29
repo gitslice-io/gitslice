@@ -25,7 +25,7 @@ import (
 type Service struct {
 	Auth   storage.AuthStore
 	Slices storage.SliceStore
-	Agents storage.AgentStore
+	Runners storage.RunnerStore
 	Issues storage.IssueStore
 	// OnSliceEvent is invoked best-effort after a durable issue mutation to
 	// fan out live slice-scoped events without coupling package issue to
@@ -512,7 +512,7 @@ func (s *Service) resolveIssueUsers(ctx context.Context, issues ...*corev1.Issue
 			}
 		}
 	}
-	return svckit.EnrichActorAttributions(ctx, s.Auth, s.Agents, attrs...)
+	return svckit.EnrichActorAttributions(ctx, s.Auth, s.Runners, attrs...)
 }
 
 func (s *Service) resolveIssueCommentUsers(ctx context.Context, comments ...*corev1.IssueComment) error {
@@ -544,5 +544,5 @@ func (s *Service) resolveIssueCommentUsers(ctx context.Context, comments ...*cor
 			}
 		}
 	}
-	return svckit.EnrichActorAttributions(ctx, s.Auth, s.Agents, attrs...)
+	return svckit.EnrichActorAttributions(ctx, s.Auth, s.Runners, attrs...)
 }

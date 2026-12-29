@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/server/storage"
 )
 
 func TestPendingPublishClaimTokenFencing(t *testing.T) {
@@ -140,16 +139,5 @@ func TestPostgresEnsureDirectoriesAndCheckDetailsGuards(t *testing.T) {
 	// EnsureDirectories on /acme/payment/sub must reject with ErrConflict while provisional path_heads exist.
 	if _, err := store.Repository().EnsureDirectories(ctx, "user_alice", []string{"/acme/payment/sub"}, "mkdir"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("EnsureDirectories vs provisional path_heads err = %v, want ErrConflict", err)
-	}
-
-	// CheckRun: SetCheckRunDetails on terminal check must fail with ErrConflict.
-	run, err := store.Checks().CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: ps.ChangesetId, PatchsetID: ps.Id, CheckName: "lint", Provenance: "ci", Status: "passed",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun: %v", err)
-	}
-	if _, err := store.Checks().SetCheckRunDetails(ctx, run.Id, storage.CheckRunDetails{Summary: "mutated"}); !errors.Is(err, storage.ErrConflict) {
-		t.Fatalf("SetCheckRunDetails on terminal run err = %v, want ErrConflict", err)
 	}
 }

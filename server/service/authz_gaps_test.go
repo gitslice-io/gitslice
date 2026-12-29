@@ -22,43 +22,43 @@ func TestDaemonEventOwnershipAndPersonalAccountAttribution(t *testing.T) {
 	// Connect and StandbyPoll must attribute Bob's daemon to "bob", never hijacking "acme"!
 	mem.AddAccountRole("user_bob", "acme", "reader")
 
-	aliceDaemonID, closeAlice := connectTestDaemon(t, alice, handlers, "shared-name", "codex")
+	aliceRunnerID, closeAlice := connectTestRunner(t, alice, handlers, "shared-name", "codex")
 	defer closeAlice()
-	bobDaemonID, closeBob := connectTestDaemon(t, bob, handlers, "shared-name", "codex")
+	bobRunnerID, closeBob := connectTestRunner(t, bob, handlers, "shared-name", "codex")
 	defer closeBob()
 
-	if aliceDaemonID == bobDaemonID {
-		t.Fatalf("bob hijacked alice's daemon id %q via org membership", aliceDaemonID)
+	if aliceRunnerID == bobRunnerID {
+		t.Fatalf("bob hijacked alice's runner id %q via org membership", aliceRunnerID)
 	}
-	bobDaemon, err := mem.Agents.GetDaemon(bob, bobDaemonID)
+	bobRunner, err := mem.Runners.GetRunner(bob, bobRunnerID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bobDaemon.GetAccount() != "bob" {
-		t.Fatalf("bob daemon account = %q, want personal account bob", bobDaemon.GetAccount())
+	if bobRunner.GetAccount() != "bob" {
+		t.Fatalf("bob runner account = %q, want personal account bob", bobRunner.GetAccount())
 	}
 
-	standby, err := handlers.Agent.StandbyPoll(bob, &corev1.StandbyPollRequest{Name: "standby-ci", Runtime: ciDaemonRuntime})
+	standby, err := handlers.Runner.StandbyPoll(bob, &corev1.StandbyPollRequest{Name: "standby-ci", Runtime: workflowRunnerRuntime})
 	if err != nil {
 		t.Fatal(err)
 	}
-	standbyDaemon, err := mem.Agents.GetDaemon(bob, standby.GetDaemonId())
+	standbyRunner, err := mem.Runners.GetRunner(bob, standby.GetRunnerId())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if standbyDaemon.GetAccount() != "bob" {
-		t.Fatalf("bob standby daemon account = %q, want bob", standbyDaemon.GetAccount())
+	if standbyRunner.GetAccount() != "bob" {
+		t.Fatalf("bob standby runner account = %q, want bob", standbyRunner.GetAccount())
 	}
 
-	// Non-admin org member with no personal account cannot register a daemon in the org.
+	// Non-admin org member with no personal account cannot register a runner in the org.
 	mem.AddAccountRole("user_eve", "acme", "reader")
 	eve := subjectCtx("user_eve")
-	if _, err := handlers.Agent.StandbyPoll(eve, &corev1.StandbyPollRequest{Name: "hijack-ci", Runtime: ciDaemonRuntime}); status.Code(err) != codes.PermissionDenied {
+	if _, err := handlers.Runner.StandbyPoll(eve, &corev1.StandbyPollRequest{Name: "hijack-ci", Runtime: workflowRunnerRuntime}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("StandbyPoll by non-admin without personal account = %v, want PermissionDenied", err)
 	}
 }
 
-func TestRerunCheckRequiresWriteAccess(t *testing.T) {
+func TestRerunWorkflowRunRequiresWriteAccess(t *testing.T) {
 	mem, handlers := newSliceMemberHandlers(t)
 	mem.AddAccountRole("user_carol", "acme", "reader")
 	alice := subjectCtx("user_alice")
@@ -70,19 +70,38 @@ func TestRerunCheckRequiresWriteAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs, ps := createStandaloneChangesetWithPatchsetForSlice(t, alice, handlers, sliceRef, ref.CommitId, "check rerun", "/acme/payment/x.go", "package payment\n")
-	run, err := mem.Checks.CreateCheckRun(alice, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps.Id,
-		CheckName:   "unit",
-		Provenance:  "ci",
-		Status:      "failed",
+	inv, _, err := mem.Workflows.CreateOrGetInvocation(alice, storage.WorkflowInvocationRecord{
+		ID:             "winv_rerun_authz",
+		AccountID:      "acme",
+		WorkflowID:     "payment/unit",
+		RevisionDigest: "sha256:rev_rerun_authz",
+		EventID:        "wev_rerun_authz",
+		TrustLevel:     "trusted",
+		Status:         "failure",
+		MaxAttempts:    3,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := mem.Workflows.CreateRootRun(alice, storage.WorkflowRunRecord{
+		ID:              "wrun_rerun_authz",
+		InvocationID:    inv.ID,
+		AccountID:       "acme",
+		WorkflowID:      "payment/unit",
+		Folder:          "/acme/payment",
+		Action:          "bash",
+		ExecutionTarget: "runner",
+		TrustClass:      "pool",
+		ChangesetID:     cs.Id,
+		PatchsetID:      ps.Id,
+		Phase:           "completed",
+		Conclusion:      "failure",
+	}); err != nil {
+		t.Fatal(err)
+	}
 
-	if _, err := handlers.Check.RerunCheck(carol, &corev1.RerunCheckRequest{RunId: run.Id}); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("RerunCheck by reader error = %v, want PermissionDenied", err)
+	if _, err := handlers.Workflow.RerunRun(carol, &corev1.RerunRunRequest{RunId: "wrun_rerun_authz"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("RerunRun by reader error = %v, want PermissionDenied", err)
 	}
 }
 

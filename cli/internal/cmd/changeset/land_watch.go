@@ -10,7 +10,6 @@ import (
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/workspace"
-	"gitslice.io/gitslice/contracts/mcpserver"
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
@@ -20,38 +19,30 @@ import (
 
 var landRequiredCheckPattern = regexp.MustCompile(`required check "([^"]+)"`)
 
-// RerunCheckSummary describes a check run retried before landing.
-type RerunCheckSummary struct {
-	Name    string `json:"name"`
-	RunID   string `json:"run_id"`
-	Status  string `json:"status,omitempty"`
-	Attempt int32  `json:"attempt,omitempty"`
+// RerunRunSummary describes a workflow run retried before landing.
+type RerunRunSummary struct {
+	WorkflowID string `json:"workflow_id"`
+	RunID      string `json:"run_id"`
+	Status     string `json:"status,omitempty"`
+	Attempt    int32  `json:"attempt,omitempty"`
 }
 
-// RerunAutomationSummary describes an automation run retried before landing.
-type RerunAutomationSummary struct {
-	ID           string `json:"id"`
-	AutomationID string `json:"automation_id"`
-	Status       string `json:"status,omitempty"`
-}
-
-// SkippedRerunSummary describes a failed check or automation run that could not
+// SkippedRerunSummary describes a failed check or workflow run that could not
 // be retried automatically (for example, an external CI provider check).
 type SkippedRerunSummary struct {
 	Name  string `json:"name"`
-	RunID string `json:"run_id"`
+	RunID string `json:"run_id,omitempty"`
 	Error string `json:"error"`
 }
 
-// RetryFailedResult aggregates checks and automations retried by `--retry-failed`.
+// RetryFailedResult aggregates workflow runs retried by `--retry-failed`.
 type RetryFailedResult struct {
-	Checks      []RerunCheckSummary      `json:"checks,omitempty"`
-	Automations []RerunAutomationSummary `json:"automations,omitempty"`
-	Skipped     []SkippedRerunSummary    `json:"skipped,omitempty"`
+	Runs    []RerunRunSummary     `json:"runs,omitempty"`
+	Skipped []SkippedRerunSummary `json:"skipped,omitempty"`
 }
 
 // ResolveLandWatchFlags unifies `--wait`, `--no-watch`, and explicit
-// `--watch-timeout` on `gs land`, `gs push --land`, and `gs auto rerun --reland`.
+// `--watch-timeout` on `gs land`, `gs push --land`, and `gs workflow rerun --reland`.
 // Default behavior is fast enqueue (`wait=false`); passing `--wait` or an
 // explicit `--watch-timeout` enables blocking watch unless `--no-watch` opts out.
 func ResolveLandWatchFlags(waitFlag, noWatchFlag, watchTimeoutChanged bool) (bool, error) {
@@ -295,9 +286,9 @@ func waitForLandEntry(
 	// One final poll to flush any final check transition and gather failing check
 	// log tails if the land queue evicted this changeset.
 	pollChecks(entry)
-	if !isLandedState(entry.GetState()) && progressOut != nil && deps.PrintCheckRunLogTail != nil && len(progress.FailedRuns) > 0 {
-		for _, failedRun := range progress.FailedRuns {
-			deps.PrintCheckRunLogTail(ctx, conn, cfg, failedRun)
+	if !isLandedState(entry.GetState()) && progressOut != nil && deps.PrintCheckVerdictLogTail != nil && len(progress.FailedVerdicts) > 0 {
+		for _, failedVerdict := range progress.FailedVerdicts {
+			deps.PrintCheckVerdictLogTail(ctx, conn, cfg, failedVerdict)
 		}
 	}
 	return entry, nil
@@ -333,19 +324,21 @@ func detectStaticManualLandBlockers(
 	}
 	patchsetID := cs.GetCurrentPatchsetId()
 	var data ReadinessData
-	if resp, err := corev1.NewCheckServiceClient(conn).ListCheckRuns(callCtx, &corev1.ListCheckRunsRequest{
+	if resp, err := corev1.NewCheckServiceClient(conn).ListChecks(callCtx, &corev1.ListChecksRequest{
 		ChangesetId: changesetID,
 		PatchsetId:  patchsetID,
-	}); err == nil {
-		data.CheckRuns = mcpserver.LatestPatchsetCheckRuns(resp.GetRuns(), patchsetID)
+	}); err == nil && resp != nil {
+		data.ChecksResp = resp
+		data.Verdicts = resp.GetChecks()
 	}
-	if resp, err := corev1.NewAutomationServiceClient(conn).ListAutomationRuns(callCtx, &corev1.ListAutomationRunsRequest{
+	if resp, err := corev1.NewWorkflowServiceClient(conn).ListRuns(callCtx, &corev1.ListRunsRequest{
 		ChangesetId: changesetID,
+		PatchsetId:  patchsetID,
 		Limit:       50,
-	}); err == nil {
-		data.AutomationRuns = currentPatchsetAutomationRuns(resp.GetRuns(), patchsetID)
-		for _, ar := range data.AutomationRuns {
-			switch strings.ToLower(strings.TrimSpace(ar.GetStatus())) {
+	}); err == nil && resp != nil {
+		data.WorkflowRuns = currentPatchsetWorkflowRuns(resp.GetRuns(), patchsetID)
+		for _, wr := range data.WorkflowRuns {
+			switch strings.ToLower(strings.TrimSpace(wr.GetPhase())) {
 			case "queued", "running", "waiting":
 				return nil, false
 			}
@@ -432,18 +425,23 @@ func retryFailedBeforeLand(
 	}
 
 	if !opts.Quiet && !opts.JSONOutput() {
-		for _, chk := range res.Checks {
-			fmt.Fprintf(app.Stdout(), "rerunning %s as %s (attempt %d)\n", chk.Name, chk.RunID, chk.Attempt)
-		}
-		for _, ar := range res.Automations {
-			fmt.Fprintf(app.Stdout(), "rerunning automation %s as %s\n", ar.AutomationID, ar.ID)
+		for _, r := range res.Runs {
+			if r.Attempt > 0 {
+				fmt.Fprintf(app.Stdout(), "rerunning workflow %s as %s (attempt %d)\n", r.WorkflowID, r.RunID, r.Attempt)
+			} else {
+				fmt.Fprintf(app.Stdout(), "rerunning workflow %s as %s\n", r.WorkflowID, r.RunID)
+			}
 		}
 		for _, sk := range res.Skipped {
-			fmt.Fprintf(app.Stderr(), "could not rerun %s (%s): %s\n", sk.Name, sk.RunID, sk.Error)
+			if sk.RunID != "" {
+				fmt.Fprintf(app.Stderr(), "could not rerun %s (%s): %s\n", sk.Name, sk.RunID, sk.Error)
+			} else {
+				fmt.Fprintf(app.Stderr(), "could not rerun %s: %s\n", sk.Name, sk.Error)
+			}
 		}
 	}
 
-	if len(res.Checks) == 0 && len(res.Automations) == 0 && len(res.Skipped) > 0 {
+	if len(res.Runs) == 0 && len(res.Skipped) > 0 {
 		handle := clibase.FirstNonEmpty(DisplayChangesetID(cs), cs.GetId())
 		return res, clibase.UserError(
 			"rerun_failed",
@@ -460,51 +458,77 @@ func rerunFailedChecksDirect(callCtx context.Context, conn *grpc.ClientConn, cs 
 		return out, nil
 	}
 	patchsetID := cs.GetCurrentPatchsetId()
-	linkedAutoRunIDs := map[string]bool{}
-
+	wfClient := corev1.NewWorkflowServiceClient(conn)
 	checkClient := corev1.NewCheckServiceClient(conn)
-	if resp, err := checkClient.ListCheckRuns(callCtx, &corev1.ListCheckRunsRequest{
+
+	retriedRunIDs := map[string]bool{}
+	retriedWorkflowIDs := map[string]bool{}
+
+	tryRerun := func(label, runID string) {
+		if runID == "" || retriedRunIDs[runID] {
+			return
+		}
+		retriedRunIDs[runID] = true
+		resp, rerr := wfClient.RerunRun(callCtx, &corev1.RerunRunRequest{RunId: runID})
+		if rerr != nil {
+			out.Skipped = append(out.Skipped, SkippedRerunSummary{
+				Name:  label,
+				RunID: runID,
+				Error: grpcStatusMessage(rerr),
+			})
+			return
+		}
+		if resp.GetConfirmationRequired() {
+			out.Skipped = append(out.Skipped, SkippedRerunSummary{
+				Name:  label,
+				RunID: runID,
+				Error: clibase.FirstNonEmpty(resp.GetConfirmMessage(), "confirmation required"),
+			})
+			return
+		}
+		next := resp.GetRun()
+		if next == nil {
+			return
+		}
+		if wfID := strings.TrimSpace(next.GetWorkflowId()); wfID != "" {
+			retriedWorkflowIDs[wfID] = true
+		}
+		out.Runs = append(out.Runs, RerunRunSummary{
+			WorkflowID: clibase.FirstNonEmpty(next.GetWorkflowId(), label),
+			RunID:      next.GetId(),
+			Status:     workflowRunDisplayStatus(next),
+			Attempt:    next.GetAttempt(),
+		})
+	}
+
+	var failedVerdicts []*corev1.CheckVerdict
+	if resp, err := checkClient.ListChecks(callCtx, &corev1.ListChecksRequest{
 		ChangesetId: cs.GetId(),
 		PatchsetId:  patchsetID,
-	}); err == nil {
-		latest := mcpserver.LatestPatchsetCheckRuns(resp.GetRuns(), patchsetID)
-		for _, run := range latest {
-			if run == nil {
+	}); err == nil && resp != nil {
+		for _, v := range resp.GetChecks() {
+			if v == nil || !IsFailedCheckStatus(v.GetStatus()) {
 				continue
 			}
-			if aid := strings.TrimSpace(run.GetAutomationRunId()); aid != "" {
-				linkedAutoRunIDs[aid] = true
+			failedVerdicts = append(failedVerdicts, v)
+			if runID := strings.TrimSpace(v.GetActiveEvidence().GetRunId()); runID != "" {
+				tryRerun(clibase.FirstNonEmpty(v.GetProducerWorkflowId(), v.GetCheckKey()), runID)
+				if wfID := strings.TrimSpace(v.GetProducerWorkflowId()); wfID != "" {
+					retriedWorkflowIDs[wfID] = true
+				}
 			}
-			if !IsFailedCheckStatus(run.GetStatus()) {
-				continue
-			}
-			next, rerr := checkClient.RerunCheck(callCtx, &corev1.RerunCheckRequest{RunId: run.GetId()})
-			if rerr != nil {
-				out.Skipped = append(out.Skipped, SkippedRerunSummary{
-					Name:  run.GetCheckName(),
-					RunID: run.GetId(),
-					Error: grpcStatusMessage(rerr),
-				})
-				continue
-			}
-			out.Checks = append(out.Checks, RerunCheckSummary{
-				Name:    next.GetCheckName(),
-				RunID:   next.GetId(),
-				Status:  next.GetStatus(),
-				Attempt: next.GetAttempt(),
-			})
 		}
-	} else if grpcstatus.Code(err) != codes.Unimplemented {
+	} else if err != nil && grpcstatus.Code(err) != codes.Unimplemented {
 		return out, err
 	}
 
-	autoClient := corev1.NewAutomationServiceClient(conn)
-	if resp, err := autoClient.ListAutomationRuns(callCtx, &corev1.ListAutomationRunsRequest{
+	if resp, err := wfClient.ListRuns(callCtx, &corev1.ListRunsRequest{
 		Account:     cs.GetAuthoringSlice().GetAccount(),
 		ChangesetId: cs.GetId(),
+		PatchsetId:  patchsetID,
 		Limit:       100,
-	}); err == nil {
-		latestByAuto := map[string]*corev1.AutomationRun{}
+	}); err == nil && resp != nil {
+		latestByWF := map[string]*corev1.WorkflowRun{}
 		for _, run := range resp.GetRuns() {
 			if run == nil {
 				continue
@@ -512,35 +536,48 @@ func rerunFailedChecksDirect(callCtx context.Context, conn *grpc.ClientConn, cs 
 			if run.GetPatchsetId() != "" && patchsetID != "" && run.GetPatchsetId() != patchsetID {
 				continue
 			}
-			if _, seen := latestByAuto[run.GetAutomationId()]; !seen {
-				latestByAuto[run.GetAutomationId()] = run
+			if strings.TrimSpace(run.GetSupersededByRunId()) != "" {
+				continue
+			}
+			wfID := strings.TrimSpace(run.GetWorkflowId())
+			if wfID == "" {
+				continue
+			}
+			prev := latestByWF[wfID]
+			if prev == nil || run.GetAttempt() > prev.GetAttempt() || (run.GetAttempt() == prev.GetAttempt() && run.GetCreatedAt() > prev.GetCreatedAt()) {
+				latestByWF[wfID] = run
 			}
 		}
-		for _, run := range latestByAuto {
-			if linkedAutoRunIDs[run.GetId()] {
+		for wfID, run := range latestByWF {
+			if retriedRunIDs[run.GetId()] || retriedWorkflowIDs[wfID] {
 				continue
 			}
-			st := strings.ToLower(strings.TrimSpace(run.GetStatus()))
-			if st != "failed" && st != "errored" && st != "timed_out" {
+			if strings.ToLower(strings.TrimSpace(run.GetPhase())) != "completed" {
 				continue
 			}
-			again, rerr := autoClient.RerunAutomationRun(callCtx, &corev1.RerunAutomationRunRequest{RunId: run.GetId()})
-			if rerr != nil {
-				out.Skipped = append(out.Skipped, SkippedRerunSummary{
-					Name:  run.GetAutomationId(),
-					RunID: run.GetId(),
-					Error: grpcStatusMessage(rerr),
-				})
+			conc := strings.ToLower(strings.TrimSpace(run.GetConclusion()))
+			if conc != "failure" && conc != "timed_out" && conc != "infra_error" && conc != "canceled" {
 				continue
 			}
-			out.Automations = append(out.Automations, RerunAutomationSummary{
-				ID:           again.GetId(),
-				AutomationID: again.GetAutomationId(),
-				Status:       again.GetStatus(),
-			})
+			tryRerun(wfID, run.GetId())
 		}
-	} else if grpcstatus.Code(err) != codes.Unimplemented {
+	} else if err != nil && grpcstatus.Code(err) != codes.Unimplemented {
 		return out, err
+	}
+
+	// Report any failed verdicts without an associated workflow run (for example
+	// external checks or user attestations) as skipped.
+	for _, v := range failedVerdicts {
+		if strings.TrimSpace(v.GetActiveEvidence().GetRunId()) != "" {
+			continue
+		}
+		if wfID := strings.TrimSpace(v.GetProducerWorkflowId()); wfID != "" && retriedWorkflowIDs[wfID] {
+			continue
+		}
+		out.Skipped = append(out.Skipped, SkippedRerunSummary{
+			Name:  v.GetCheckKey(),
+			Error: "check has no workflow run to rerun",
+		})
 	}
 	return out, nil
 }

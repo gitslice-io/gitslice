@@ -90,10 +90,10 @@ func (s *SliceStore) listSortedKeyset(ctx context.Context, account, visibilityMo
 			from base
 		)
 		select id, account_slug, slice_slug, version, definition_hash,
-		       ci_daemon_id, ci_daemon_name, visibility, included_paths,
+		       visibility, included_paths,
 		       required_approvals, required_human_approvals, approvers_group,
 		       is_archived, description, merge_on_submit, merge_queue_mode,
-		       ci_daemons_json, aliases_json,
+		       runners_json, aliases_json,
 		       sort_created_at, active_at, sort_is_home, sort_ts, sort_slug
 		from candidates
 		where (

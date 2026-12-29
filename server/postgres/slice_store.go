@@ -36,7 +36,7 @@ func (s *SliceStore) readDBFor(ctx context.Context) *sql.DB {
 }
 
 func sliceSelectColumnsFor(d sqldb.Dialect) string {
-	poolExpr := `coalesce((select json_agg(json_build_array(p.daemon_id, coalesce(nullif(d.label, ''), d.name, p.daemon_id)) order by p.position, p.added_at) from slice_ci_daemons p left join agent_daemons d on d.id = p.daemon_id where p.slice_id = slices.id), '[]'::json)`
+	poolExpr := `coalesce((select json_agg(json_build_array(p.runner_id, coalesce(nullif(r.display_name, ''), r.name, p.runner_id)) order by p.position, p.added_at) from slice_runner_pools p left join runners r on r.id = p.runner_id where p.slice_id = slices.id), '[]'::json)`
 	aliasExpr := `coalesce((select json_agg(slug order by slug) from slice_aliases where slice_id = slices.id), '[]'::json)`
 	if isMySQLDialect(d) {
 		poolExpr = `'[]'`
@@ -44,10 +44,9 @@ func sliceSelectColumnsFor(d sqldb.Dialect) string {
 	}
 	return `
 		slices.id, accounts.slug as account_slug, slices.slug as slice_slug, slices.version, slices.definition_hash,
-		coalesce(slices.ci_daemon_id, '') as ci_daemon_id, coalesce((select coalesce(nullif(d.label, ''), d.name) from agent_daemons d where d.id = slices.ci_daemon_id), '') as ci_daemon_name,
 		slices.visibility, slices.included_paths, slices.required_approvals, slices.required_human_approvals, slices.approvers_group,
 		(slices.archived_at is not null) as is_archived, coalesce(slices.description, '') as description, slices.merge_on_submit, coalesce(slices.merge_queue_mode, 'off') as merge_queue_mode,
-		` + poolExpr + ` as ci_daemons_json,
+		` + poolExpr + ` as runners_json,
 		` + aliasExpr + ` as aliases_json`
 }
 
@@ -77,9 +76,9 @@ func (s *SliceStore) hydrateSlicesWith(ctx context.Context, q *sql.DB, slices []
 	if err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
 		rows, err := q.QueryContext(ctx, `
-			select p.slice_id, p.daemon_id, coalesce(nullif(d.label, ''), d.name, p.daemon_id)
-			from slice_ci_daemons p
-			left join agent_daemons d on d.id = p.daemon_id
+			select p.slice_id, p.runner_id, coalesce(nullif(r.display_name, ''), r.name, p.runner_id)
+			from slice_runner_pools p
+			left join runners r on r.id = p.runner_id
 			where p.slice_id in (`+inSQL+`)
 			order by p.slice_id, p.position, p.added_at
 		`, args...)
@@ -88,13 +87,13 @@ func (s *SliceStore) hydrateSlicesWith(ctx context.Context, q *sql.DB, slices []
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var sliceID, daemonID, daemonName string
-			if err := rows.Scan(&sliceID, &daemonID, &daemonName); err != nil {
+			var sliceID, runnerID, runnerName string
+			if err := rows.Scan(&sliceID, &runnerID, &runnerName); err != nil {
 				return err
 			}
 			if sl := byID[sliceID]; sl != nil {
-				sl.CiDaemonIds = append(sl.CiDaemonIds, daemonID)
-				sl.CiDaemonNames = append(sl.CiDaemonNames, daemonName)
+				sl.RunnerIds = append(sl.RunnerIds, runnerID)
+				sl.RunnerNames = append(sl.RunnerNames, runnerName)
 			}
 		}
 		return rows.Err()
@@ -403,7 +402,6 @@ func (s *SliceStore) UpdateDefinition(ctx context.Context, subjectID, sliceID, e
 			    included_paths = $4,
 			    required_approvals = $5,
 			    required_human_approvals = $6,
-			    required_checks = '[]',
 			    approvers_group = $7,
 			    updated_at = now()
 			where id = $8 and definition_hash = $9 and deleted_at is null
@@ -587,13 +585,13 @@ func scanSliceDefinitionVersion(row scanner) (*corev1.SliceDefinitionVersion, er
 
 func scanSlice(row scanner) (*corev1.Slice, error) {
 	var (
-		id, account, slug, definitionHash, ciDaemonID, ciDaemonName, visibility, approvers, description, mergeQueueMode string
-		archived, mergeOnSubmit                                                                                         bool
-		version                                                                                                         int64
-		requiredApprovals, requiredHumanApprovals                                                                       int32
-		includedJSON, poolJSON, formerNamesJSON                                                                         []byte
+		id, account, slug, definitionHash, visibility, approvers, description, mergeQueueMode string
+		archived, mergeOnSubmit                                                               bool
+		version                                                                               int64
+		requiredApprovals, requiredHumanApprovals                                             int32
+		includedJSON, poolJSON, formerNamesJSON                                               []byte
 	)
-	err := row.Scan(&id, &account, &slug, &version, &definitionHash, &ciDaemonID, &ciDaemonName, &visibility, &includedJSON, &requiredApprovals, &requiredHumanApprovals, &approvers, &archived, &description, &mergeOnSubmit, &mergeQueueMode, &poolJSON, &formerNamesJSON)
+	err := row.Scan(&id, &account, &slug, &version, &definitionHash, &visibility, &includedJSON, &requiredApprovals, &requiredHumanApprovals, &approvers, &archived, &description, &mergeOnSubmit, &mergeQueueMode, &poolJSON, &formerNamesJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -615,24 +613,22 @@ func scanSlice(row scanner) (*corev1.Slice, error) {
 	if len(formerNames) == 0 {
 		formerNames = nil
 	}
-	daemonIDs := make([]string, 0, len(pool))
-	daemonNames := make([]string, 0, len(pool))
+	runnerIDs := make([]string, 0, len(pool))
+	runnerNames := make([]string, 0, len(pool))
 	for _, member := range pool {
-		daemonIDs = append(daemonIDs, member[0])
-		daemonNames = append(daemonNames, member[1])
+		runnerIDs = append(runnerIDs, member[0])
+		runnerNames = append(runnerNames, member[1])
 	}
 	if mergeQueueMode == "" {
 		mergeQueueMode = storage.MergeQueueModeOff
 	}
 	return &corev1.Slice{
-		CiDaemonIds:    daemonIDs,
-		CiDaemonNames:  daemonNames,
+		RunnerIds:      runnerIDs,
+		RunnerNames:    runnerNames,
 		FormerNames:    formerNames,
 		Id:             id,
 		Ref:            &corev1.SliceRef{Account: account, Slice: slug},
 		DefinitionHash: definitionHash,
-		CiDaemonId:     ciDaemonID,
-		CiDaemonName:   ciDaemonName,
 		Archived:       archived,
 		Description:    description,
 		MergeOnSubmit:  mergeOnSubmit,

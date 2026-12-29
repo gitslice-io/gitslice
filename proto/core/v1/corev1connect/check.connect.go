@@ -33,17 +33,17 @@ const (
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// CheckServiceListCheckRunsProcedure is the fully-qualified name of the CheckService's
-	// ListCheckRuns RPC.
-	CheckServiceListCheckRunsProcedure = "/gitslice.core.v1.CheckService/ListCheckRuns"
-	// CheckServiceGetCheckRunProcedure is the fully-qualified name of the CheckService's GetCheckRun
+	// CheckServiceListChecksProcedure is the fully-qualified name of the CheckService's ListChecks RPC.
+	CheckServiceListChecksProcedure = "/gitslice.core.v1.CheckService/ListChecks"
+	// CheckServiceGetCheckEvidenceLogProcedure is the fully-qualified name of the CheckService's
+	// GetCheckEvidenceLog RPC.
+	CheckServiceGetCheckEvidenceLogProcedure = "/gitslice.core.v1.CheckService/GetCheckEvidenceLog"
+	// CheckServiceReportCheckProcedure is the fully-qualified name of the CheckService's ReportCheck
 	// RPC.
-	CheckServiceGetCheckRunProcedure = "/gitslice.core.v1.CheckService/GetCheckRun"
-	// CheckServiceRerunCheckProcedure is the fully-qualified name of the CheckService's RerunCheck RPC.
-	CheckServiceRerunCheckProcedure = "/gitslice.core.v1.CheckService/RerunCheck"
-	// CheckServiceStreamCheckRunProcedure is the fully-qualified name of the CheckService's
-	// StreamCheckRun RPC.
-	CheckServiceStreamCheckRunProcedure = "/gitslice.core.v1.CheckService/StreamCheckRun"
+	CheckServiceReportCheckProcedure = "/gitslice.core.v1.CheckService/ReportCheck"
+	// CheckServiceApproveLocalAttestationProcedure is the fully-qualified name of the CheckService's
+	// ApproveLocalAttestation RPC.
+	CheckServiceApproveLocalAttestationProcedure = "/gitslice.core.v1.CheckService/ApproveLocalAttestation"
 	// CheckServiceAllowPatchsetSecretsProcedure is the fully-qualified name of the CheckService's
 	// AllowPatchsetSecrets RPC.
 	CheckServiceAllowPatchsetSecretsProcedure = "/gitslice.core.v1.CheckService/AllowPatchsetSecrets"
@@ -54,11 +54,25 @@ const (
 
 // CheckServiceClient is a client for the gitslice.core.v1.CheckService service.
 type CheckServiceClient interface {
-	ListCheckRuns(context.Context, *connect.Request[v1.ListCheckRunsRequest]) (*connect.Response[v1.ListCheckRunsResponse], error)
-	GetCheckRun(context.Context, *connect.Request[v1.GetCheckRunRequest]) (*connect.Response[v1.CheckRun], error)
-	RerunCheck(context.Context, *connect.Request[v1.RerunCheckRequest]) (*connect.Response[v1.CheckRun], error)
-	StreamCheckRun(context.Context, *connect.Request[v1.StreamCheckRunRequest]) (*connect.ServerStreamForClient[v1.CheckRunLog], error)
+	// ListChecks returns the snapshotted CheckRequirementSet and current
+	// CheckVerdicts for a changeset patchset or ValidationSubject.
+	ListChecks(context.Context, *connect.Request[v1.ListChecksRequest]) (*connect.Response[v1.ListChecksResponse], error)
+	// GetCheckEvidenceLog returns log text attached to a CheckEvidence row
+	// (for example a local `gs ci` user_attestation or external attestation that
+	// has no WorkflowRun).
+	GetCheckEvidenceLog(context.Context, *connect.Request[v1.GetCheckEvidenceLogRequest]) (*connect.Response[v1.GetCheckEvidenceLogResponse], error)
+	// ReportCheck records external_attestation evidence (for external CI systems
+	// on external-owned checks) or administrative_override evidence (account
+	// owners/admins only, preserving failed underlying evidence).
+	ReportCheck(context.Context, *connect.Request[v1.ReportExternalCheckRequest]) (*connect.Response[v1.CheckVerdict], error)
+	// ApproveLocalAttestation accepts a user_attestation check evidence row when
+	// folder policy requires explicit reviewer/admin acceptance (local_ci: review).
+	ApproveLocalAttestation(context.Context, *connect.Request[v1.ApproveLocalAttestationRequest]) (*connect.Response[v1.CheckVerdict], error)
+	// AllowPatchsetSecrets authorizes folder/account secrets for CI workflows on
+	// a patchset and re-triggers waiting/secretless workflows.
 	AllowPatchsetSecrets(context.Context, *connect.Request[v1.AllowPatchsetSecretsRequest]) (*connect.Response[v1.AllowPatchsetSecretsResponse], error)
+	// ApprovePatchsetCI authorizes secretless CI workflows for an external
+	// contributor's patchset on a public slice.
 	ApprovePatchsetCI(context.Context, *connect.Request[v1.ApprovePatchsetCIRequest]) (*connect.Response[v1.ApprovePatchsetCIResponse], error)
 }
 
@@ -73,28 +87,28 @@ func NewCheckServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 	baseURL = strings.TrimRight(baseURL, "/")
 	checkServiceMethods := v1.File_proto_core_v1_check_proto.Services().ByName("CheckService").Methods()
 	return &checkServiceClient{
-		listCheckRuns: connect.NewClient[v1.ListCheckRunsRequest, v1.ListCheckRunsResponse](
+		listChecks: connect.NewClient[v1.ListChecksRequest, v1.ListChecksResponse](
 			httpClient,
-			baseURL+CheckServiceListCheckRunsProcedure,
-			connect.WithSchema(checkServiceMethods.ByName("ListCheckRuns")),
+			baseURL+CheckServiceListChecksProcedure,
+			connect.WithSchema(checkServiceMethods.ByName("ListChecks")),
 			connect.WithClientOptions(opts...),
 		),
-		getCheckRun: connect.NewClient[v1.GetCheckRunRequest, v1.CheckRun](
+		getCheckEvidenceLog: connect.NewClient[v1.GetCheckEvidenceLogRequest, v1.GetCheckEvidenceLogResponse](
 			httpClient,
-			baseURL+CheckServiceGetCheckRunProcedure,
-			connect.WithSchema(checkServiceMethods.ByName("GetCheckRun")),
+			baseURL+CheckServiceGetCheckEvidenceLogProcedure,
+			connect.WithSchema(checkServiceMethods.ByName("GetCheckEvidenceLog")),
 			connect.WithClientOptions(opts...),
 		),
-		rerunCheck: connect.NewClient[v1.RerunCheckRequest, v1.CheckRun](
+		reportCheck: connect.NewClient[v1.ReportExternalCheckRequest, v1.CheckVerdict](
 			httpClient,
-			baseURL+CheckServiceRerunCheckProcedure,
-			connect.WithSchema(checkServiceMethods.ByName("RerunCheck")),
+			baseURL+CheckServiceReportCheckProcedure,
+			connect.WithSchema(checkServiceMethods.ByName("ReportCheck")),
 			connect.WithClientOptions(opts...),
 		),
-		streamCheckRun: connect.NewClient[v1.StreamCheckRunRequest, v1.CheckRunLog](
+		approveLocalAttestation: connect.NewClient[v1.ApproveLocalAttestationRequest, v1.CheckVerdict](
 			httpClient,
-			baseURL+CheckServiceStreamCheckRunProcedure,
-			connect.WithSchema(checkServiceMethods.ByName("StreamCheckRun")),
+			baseURL+CheckServiceApproveLocalAttestationProcedure,
+			connect.WithSchema(checkServiceMethods.ByName("ApproveLocalAttestation")),
 			connect.WithClientOptions(opts...),
 		),
 		allowPatchsetSecrets: connect.NewClient[v1.AllowPatchsetSecretsRequest, v1.AllowPatchsetSecretsResponse](
@@ -114,32 +128,32 @@ func NewCheckServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 
 // checkServiceClient implements CheckServiceClient.
 type checkServiceClient struct {
-	listCheckRuns        *connect.Client[v1.ListCheckRunsRequest, v1.ListCheckRunsResponse]
-	getCheckRun          *connect.Client[v1.GetCheckRunRequest, v1.CheckRun]
-	rerunCheck           *connect.Client[v1.RerunCheckRequest, v1.CheckRun]
-	streamCheckRun       *connect.Client[v1.StreamCheckRunRequest, v1.CheckRunLog]
-	allowPatchsetSecrets *connect.Client[v1.AllowPatchsetSecretsRequest, v1.AllowPatchsetSecretsResponse]
-	approvePatchsetCI    *connect.Client[v1.ApprovePatchsetCIRequest, v1.ApprovePatchsetCIResponse]
+	listChecks              *connect.Client[v1.ListChecksRequest, v1.ListChecksResponse]
+	getCheckEvidenceLog     *connect.Client[v1.GetCheckEvidenceLogRequest, v1.GetCheckEvidenceLogResponse]
+	reportCheck             *connect.Client[v1.ReportExternalCheckRequest, v1.CheckVerdict]
+	approveLocalAttestation *connect.Client[v1.ApproveLocalAttestationRequest, v1.CheckVerdict]
+	allowPatchsetSecrets    *connect.Client[v1.AllowPatchsetSecretsRequest, v1.AllowPatchsetSecretsResponse]
+	approvePatchsetCI       *connect.Client[v1.ApprovePatchsetCIRequest, v1.ApprovePatchsetCIResponse]
 }
 
-// ListCheckRuns calls gitslice.core.v1.CheckService.ListCheckRuns.
-func (c *checkServiceClient) ListCheckRuns(ctx context.Context, req *connect.Request[v1.ListCheckRunsRequest]) (*connect.Response[v1.ListCheckRunsResponse], error) {
-	return c.listCheckRuns.CallUnary(ctx, req)
+// ListChecks calls gitslice.core.v1.CheckService.ListChecks.
+func (c *checkServiceClient) ListChecks(ctx context.Context, req *connect.Request[v1.ListChecksRequest]) (*connect.Response[v1.ListChecksResponse], error) {
+	return c.listChecks.CallUnary(ctx, req)
 }
 
-// GetCheckRun calls gitslice.core.v1.CheckService.GetCheckRun.
-func (c *checkServiceClient) GetCheckRun(ctx context.Context, req *connect.Request[v1.GetCheckRunRequest]) (*connect.Response[v1.CheckRun], error) {
-	return c.getCheckRun.CallUnary(ctx, req)
+// GetCheckEvidenceLog calls gitslice.core.v1.CheckService.GetCheckEvidenceLog.
+func (c *checkServiceClient) GetCheckEvidenceLog(ctx context.Context, req *connect.Request[v1.GetCheckEvidenceLogRequest]) (*connect.Response[v1.GetCheckEvidenceLogResponse], error) {
+	return c.getCheckEvidenceLog.CallUnary(ctx, req)
 }
 
-// RerunCheck calls gitslice.core.v1.CheckService.RerunCheck.
-func (c *checkServiceClient) RerunCheck(ctx context.Context, req *connect.Request[v1.RerunCheckRequest]) (*connect.Response[v1.CheckRun], error) {
-	return c.rerunCheck.CallUnary(ctx, req)
+// ReportCheck calls gitslice.core.v1.CheckService.ReportCheck.
+func (c *checkServiceClient) ReportCheck(ctx context.Context, req *connect.Request[v1.ReportExternalCheckRequest]) (*connect.Response[v1.CheckVerdict], error) {
+	return c.reportCheck.CallUnary(ctx, req)
 }
 
-// StreamCheckRun calls gitslice.core.v1.CheckService.StreamCheckRun.
-func (c *checkServiceClient) StreamCheckRun(ctx context.Context, req *connect.Request[v1.StreamCheckRunRequest]) (*connect.ServerStreamForClient[v1.CheckRunLog], error) {
-	return c.streamCheckRun.CallServerStream(ctx, req)
+// ApproveLocalAttestation calls gitslice.core.v1.CheckService.ApproveLocalAttestation.
+func (c *checkServiceClient) ApproveLocalAttestation(ctx context.Context, req *connect.Request[v1.ApproveLocalAttestationRequest]) (*connect.Response[v1.CheckVerdict], error) {
+	return c.approveLocalAttestation.CallUnary(ctx, req)
 }
 
 // AllowPatchsetSecrets calls gitslice.core.v1.CheckService.AllowPatchsetSecrets.
@@ -154,11 +168,25 @@ func (c *checkServiceClient) ApprovePatchsetCI(ctx context.Context, req *connect
 
 // CheckServiceHandler is an implementation of the gitslice.core.v1.CheckService service.
 type CheckServiceHandler interface {
-	ListCheckRuns(context.Context, *connect.Request[v1.ListCheckRunsRequest]) (*connect.Response[v1.ListCheckRunsResponse], error)
-	GetCheckRun(context.Context, *connect.Request[v1.GetCheckRunRequest]) (*connect.Response[v1.CheckRun], error)
-	RerunCheck(context.Context, *connect.Request[v1.RerunCheckRequest]) (*connect.Response[v1.CheckRun], error)
-	StreamCheckRun(context.Context, *connect.Request[v1.StreamCheckRunRequest], *connect.ServerStream[v1.CheckRunLog]) error
+	// ListChecks returns the snapshotted CheckRequirementSet and current
+	// CheckVerdicts for a changeset patchset or ValidationSubject.
+	ListChecks(context.Context, *connect.Request[v1.ListChecksRequest]) (*connect.Response[v1.ListChecksResponse], error)
+	// GetCheckEvidenceLog returns log text attached to a CheckEvidence row
+	// (for example a local `gs ci` user_attestation or external attestation that
+	// has no WorkflowRun).
+	GetCheckEvidenceLog(context.Context, *connect.Request[v1.GetCheckEvidenceLogRequest]) (*connect.Response[v1.GetCheckEvidenceLogResponse], error)
+	// ReportCheck records external_attestation evidence (for external CI systems
+	// on external-owned checks) or administrative_override evidence (account
+	// owners/admins only, preserving failed underlying evidence).
+	ReportCheck(context.Context, *connect.Request[v1.ReportExternalCheckRequest]) (*connect.Response[v1.CheckVerdict], error)
+	// ApproveLocalAttestation accepts a user_attestation check evidence row when
+	// folder policy requires explicit reviewer/admin acceptance (local_ci: review).
+	ApproveLocalAttestation(context.Context, *connect.Request[v1.ApproveLocalAttestationRequest]) (*connect.Response[v1.CheckVerdict], error)
+	// AllowPatchsetSecrets authorizes folder/account secrets for CI workflows on
+	// a patchset and re-triggers waiting/secretless workflows.
 	AllowPatchsetSecrets(context.Context, *connect.Request[v1.AllowPatchsetSecretsRequest]) (*connect.Response[v1.AllowPatchsetSecretsResponse], error)
+	// ApprovePatchsetCI authorizes secretless CI workflows for an external
+	// contributor's patchset on a public slice.
 	ApprovePatchsetCI(context.Context, *connect.Request[v1.ApprovePatchsetCIRequest]) (*connect.Response[v1.ApprovePatchsetCIResponse], error)
 }
 
@@ -169,28 +197,28 @@ type CheckServiceHandler interface {
 // and JSON codecs. They also support gzip compression.
 func NewCheckServiceHandler(svc CheckServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
 	checkServiceMethods := v1.File_proto_core_v1_check_proto.Services().ByName("CheckService").Methods()
-	checkServiceListCheckRunsHandler := connect.NewUnaryHandler(
-		CheckServiceListCheckRunsProcedure,
-		svc.ListCheckRuns,
-		connect.WithSchema(checkServiceMethods.ByName("ListCheckRuns")),
+	checkServiceListChecksHandler := connect.NewUnaryHandler(
+		CheckServiceListChecksProcedure,
+		svc.ListChecks,
+		connect.WithSchema(checkServiceMethods.ByName("ListChecks")),
 		connect.WithHandlerOptions(opts...),
 	)
-	checkServiceGetCheckRunHandler := connect.NewUnaryHandler(
-		CheckServiceGetCheckRunProcedure,
-		svc.GetCheckRun,
-		connect.WithSchema(checkServiceMethods.ByName("GetCheckRun")),
+	checkServiceGetCheckEvidenceLogHandler := connect.NewUnaryHandler(
+		CheckServiceGetCheckEvidenceLogProcedure,
+		svc.GetCheckEvidenceLog,
+		connect.WithSchema(checkServiceMethods.ByName("GetCheckEvidenceLog")),
 		connect.WithHandlerOptions(opts...),
 	)
-	checkServiceRerunCheckHandler := connect.NewUnaryHandler(
-		CheckServiceRerunCheckProcedure,
-		svc.RerunCheck,
-		connect.WithSchema(checkServiceMethods.ByName("RerunCheck")),
+	checkServiceReportCheckHandler := connect.NewUnaryHandler(
+		CheckServiceReportCheckProcedure,
+		svc.ReportCheck,
+		connect.WithSchema(checkServiceMethods.ByName("ReportCheck")),
 		connect.WithHandlerOptions(opts...),
 	)
-	checkServiceStreamCheckRunHandler := connect.NewServerStreamHandler(
-		CheckServiceStreamCheckRunProcedure,
-		svc.StreamCheckRun,
-		connect.WithSchema(checkServiceMethods.ByName("StreamCheckRun")),
+	checkServiceApproveLocalAttestationHandler := connect.NewUnaryHandler(
+		CheckServiceApproveLocalAttestationProcedure,
+		svc.ApproveLocalAttestation,
+		connect.WithSchema(checkServiceMethods.ByName("ApproveLocalAttestation")),
 		connect.WithHandlerOptions(opts...),
 	)
 	checkServiceAllowPatchsetSecretsHandler := connect.NewUnaryHandler(
@@ -207,14 +235,14 @@ func NewCheckServiceHandler(svc CheckServiceHandler, opts ...connect.HandlerOpti
 	)
 	return "/gitslice.core.v1.CheckService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case CheckServiceListCheckRunsProcedure:
-			checkServiceListCheckRunsHandler.ServeHTTP(w, r)
-		case CheckServiceGetCheckRunProcedure:
-			checkServiceGetCheckRunHandler.ServeHTTP(w, r)
-		case CheckServiceRerunCheckProcedure:
-			checkServiceRerunCheckHandler.ServeHTTP(w, r)
-		case CheckServiceStreamCheckRunProcedure:
-			checkServiceStreamCheckRunHandler.ServeHTTP(w, r)
+		case CheckServiceListChecksProcedure:
+			checkServiceListChecksHandler.ServeHTTP(w, r)
+		case CheckServiceGetCheckEvidenceLogProcedure:
+			checkServiceGetCheckEvidenceLogHandler.ServeHTTP(w, r)
+		case CheckServiceReportCheckProcedure:
+			checkServiceReportCheckHandler.ServeHTTP(w, r)
+		case CheckServiceApproveLocalAttestationProcedure:
+			checkServiceApproveLocalAttestationHandler.ServeHTTP(w, r)
 		case CheckServiceAllowPatchsetSecretsProcedure:
 			checkServiceAllowPatchsetSecretsHandler.ServeHTTP(w, r)
 		case CheckServiceApprovePatchsetCIProcedure:
@@ -228,20 +256,20 @@ func NewCheckServiceHandler(svc CheckServiceHandler, opts ...connect.HandlerOpti
 // UnimplementedCheckServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedCheckServiceHandler struct{}
 
-func (UnimplementedCheckServiceHandler) ListCheckRuns(context.Context, *connect.Request[v1.ListCheckRunsRequest]) (*connect.Response[v1.ListCheckRunsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CheckService.ListCheckRuns is not implemented"))
+func (UnimplementedCheckServiceHandler) ListChecks(context.Context, *connect.Request[v1.ListChecksRequest]) (*connect.Response[v1.ListChecksResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CheckService.ListChecks is not implemented"))
 }
 
-func (UnimplementedCheckServiceHandler) GetCheckRun(context.Context, *connect.Request[v1.GetCheckRunRequest]) (*connect.Response[v1.CheckRun], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CheckService.GetCheckRun is not implemented"))
+func (UnimplementedCheckServiceHandler) GetCheckEvidenceLog(context.Context, *connect.Request[v1.GetCheckEvidenceLogRequest]) (*connect.Response[v1.GetCheckEvidenceLogResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CheckService.GetCheckEvidenceLog is not implemented"))
 }
 
-func (UnimplementedCheckServiceHandler) RerunCheck(context.Context, *connect.Request[v1.RerunCheckRequest]) (*connect.Response[v1.CheckRun], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CheckService.RerunCheck is not implemented"))
+func (UnimplementedCheckServiceHandler) ReportCheck(context.Context, *connect.Request[v1.ReportExternalCheckRequest]) (*connect.Response[v1.CheckVerdict], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CheckService.ReportCheck is not implemented"))
 }
 
-func (UnimplementedCheckServiceHandler) StreamCheckRun(context.Context, *connect.Request[v1.StreamCheckRunRequest], *connect.ServerStream[v1.CheckRunLog]) error {
-	return connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CheckService.StreamCheckRun is not implemented"))
+func (UnimplementedCheckServiceHandler) ApproveLocalAttestation(context.Context, *connect.Request[v1.ApproveLocalAttestationRequest]) (*connect.Response[v1.CheckVerdict], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CheckService.ApproveLocalAttestation is not implemented"))
 }
 
 func (UnimplementedCheckServiceHandler) AllowPatchsetSecrets(context.Context, *connect.Request[v1.AllowPatchsetSecretsRequest]) (*connect.Response[v1.AllowPatchsetSecretsResponse], error) {

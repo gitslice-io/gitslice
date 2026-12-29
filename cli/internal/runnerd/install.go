@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/cli/internal/checkexec"
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 var serviceNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -209,7 +209,7 @@ func InstallService(ctx context.Context, p ServiceProbes, home, workingDir strin
 	}
 	agentImage := strings.TrimSpace(in.AgentImage)
 	if agentImage != "" {
-		if err := checks.ValidateImageRef(agentImage); err != nil {
+		if err := workflowspec.ValidateImageRef(agentImage); err != nil {
 			return NewError("invalid_args", fmt.Sprintf("invalid --agent-image: %v", err), "")
 		}
 	}

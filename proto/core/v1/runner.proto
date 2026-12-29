@@ -8,48 +8,29 @@ import "proto/core/v1/runner_types.proto";
 
 option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 
-// RunnerService manages remote CI & automation runners (`gs runner start`).
-// A runner holds a bidirectional stream (`Connect`) or detaches to poll
-// (`StandbyPoll`) while executing slice checks and automation jobs.
+// RunnerService manages self-hosted workflow runners (`gs runner start`),
+// unified push-assigned workflow run execution, standby polling, pools,
+// and run telemetry (docs/design/34_workflows_and_checks.md §4).
 service RunnerService {
-  // Connect is the runner's long-lived bidirectional channel. The first message
-  // the runner sends must be RegisterDaemon; the server replies DaemonRegistered.
-  rpc Connect(stream DaemonMessage) returns (stream ServerMessage);
-
-  // StandbyPoll is how a runner that has detached from Connect stays registered
-  // and finds out whether work is waiting for it. A runner that holds Connect
-  // open keeps a scale-to-zero instance busy around the clock; one that detaches
-  // when idle and polls costs almost nothing (design/31_ci_daemon.md).
+  // Connect is the runner's unified bidirectional channel for registration,
+  // sequenced workflow run execution (container bash, host bash, BYOA agents),
+  // epoch-fenced cancellation, CLI auto-upgrade notices, and event relay.
+  rpc Connect(stream RunnerMessage) returns (stream ServerMessage);
   rpc StandbyPoll(StandbyPollRequest) returns (StandbyPollResponse);
-
-  // ListRunners lists the runners the caller registered and those registered
-  // under accounts the caller owns or administers (an agent's runners, once its
-  // owner has claimed it).
-  rpc ListRunners(ListDaemonsRequest) returns (ListDaemonsResponse);
-  // RenameRunner sets the name a runner is shown by. The name it registered
-  // with (gs runner start --name) is unchanged, so a restart finds the same
-  // runner.
-  rpc RenameRunner(RenameDaemonRequest) returns (AgentDaemon);
-  // ExposeRunner lets the owners and admins of a slice choose the runner as the
-  // slice's CI runner. Only the runner's owner can: it runs the slice's checks
-  // and receives its secrets.
-  rpc ExposeRunner(ExposeDaemonRequest) returns (AgentDaemon);
-  // UnexposeRunner takes the slice back off the list. A slice that still names
-  // the runner has its checks refused until it names another.
-  rpc UnexposeRunner(UnexposeDaemonRequest) returns (AgentDaemon);
-  // SetRunnerLabels replaces the server-managed purpose labels (e.g. "ci",
-  // "deploy", "gpu") assigned to a runner by an owner or account admin.
-  // Server-managed labels are trusted for runs_on and pool routing even when
-  // the runner authenticates as a least-privilege non-admin agent.
-  rpc SetRunnerLabels(SetDaemonLabelsRequest) returns (AgentDaemon);
-  // GetRunnerStats returns run throughput, queue and execution latency
-  // percentiles, per-check breakdown, time-series buckets, and recent runs
-  // for a runner over a rolling window (24h, 7d, or 30d).
-  rpc GetRunnerStats(GetDaemonStatsRequest) returns (GetDaemonStatsResponse);
+  rpc ListRunners(ListRunnersRequest) returns (ListRunnersResponse);
+  rpc RenameRunner(RenameRunnerRequest) returns (Runner);
+  rpc ExposeRunner(ExposeRunnerRequest) returns (Runner);
+  rpc UnexposeRunner(UnexposeRunnerRequest) returns (Runner);
+  rpc SetRunnerLabels(SetRunnerLabelsRequest) returns (Runner);
+  // GetRunnerStats aggregates ALL WorkflowRuns executed by this runner.
+  rpc GetRunnerStats(GetRunnerStatsRequest) returns (GetRunnerStatsResponse);
+  rpc GetAccountRunnerPool(GetAccountRunnerPoolRequest) returns (RunnerPoolResponse);
+  rpc SetAccountRunnerPool(SetAccountRunnerPoolRequest) returns (RunnerPoolResponse);
+  rpc SetSliceRunnerPool(SetSliceRunnerPoolRequest) returns (RunnerPoolResponse);
 }
 
-message RunnerCheckStat {
-  string check_name = 1;
+message RunnerWorkflowStat {
+  string workflow_id = 1;
   int32 total_runs = 2;
   int32 passed_runs = 3;
   int32 failed_runs = 4;
@@ -74,76 +55,67 @@ message RunnerStatsBucket {
 
 message RunnerRecentRun {
   string id = 1;
-  string changeset_id = 2;
-  string patchset_id = 3;
-  string check_name = 4;
-  string status = 5;
-  int64 queue_ms = 6;
-  int64 duration_ms = 7;
-  string created_at = 8;
-  string started_at = 9;
-  string finished_at = 10;
+  string workflow_id = 2;
+  string changeset_id = 3;
+  string patchset_id = 4;
+  string phase = 5;
+  string conclusion = 6;
+  int64 queue_ms = 7;
+  int64 duration_ms = 8;
+  string created_at = 9;
+  string started_at = 10;
+  string finished_at = 11;
 }
 
-message GetDaemonStatsRequest {
-  string daemon_id = 1;
-  // window is "24h" (default), "7d", or "30d".
+message GetRunnerStatsRequest {
+  string runner_id = 1;
+  // "24h" (default), "7d", or "30d".
   string window = 2;
 }
 
-message GetDaemonStatsResponse {
-  AgentDaemon daemon = 1;
+message GetRunnerStatsResponse {
+  Runner runner = 1;
   string window = 2;
   string since = 3;
   string until = 4;
   RunnerStatsSummary summary = 5;
-  repeated RunnerCheckStat checks = 6;
+  repeated RunnerWorkflowStat workflows = 6;
   repeated RunnerStatsBucket buckets = 7;
   repeated RunnerRecentRun recent_runs = 8;
 }
 
-message RenameDaemonRequest {
-  string daemon_id = 1;
-  // display_name is 1 to 64 characters; "" clears it, so the registered name
-  // shows again.
+message RenameRunnerRequest {
+  string runner_id = 1;
   string display_name = 2;
 }
 
-message SetDaemonLabelsRequest {
-  string daemon_id = 1;
-  // labels replaces the daemon's server-managed labels (lowercase, at most 32).
+message SetRunnerLabelsRequest {
+  string runner_id = 1;
   repeated string labels = 2;
 }
 
-// ---- Daemon <-> server stream payloads ----
+// ---- Runner <-> server stream payloads ----
 
-message DaemonMessage {
-  reserved 3, 4;
-  reserved "event", "started";
-
+message RunnerMessage {
   oneof payload {
-    RegisterDaemon register = 1;
+    RegisterRunner register = 1;
     Heartbeat heartbeat = 2;
-    CheckRunUpdate check_update = 5;
-    // detach ends the stream on purpose: the daemon stays registered and
-    // online, and polls with StandbyPoll until work is waiting.
-    Detach detach = 6;
-    // subscribe_events updates the event push subscriptions delivered as
-    // ServerMessage.event_notice over this Connect stream (design/44).
-    SubscribeEvents subscribe_events = 7;
+    WorkflowRunUpdate run_update = 3;
+    Detach detach = 4;
+    SubscribeEvents subscribe_events = 5;
   }
 }
 
 message SubscribeEvents {
   repeated string changeset_ids = 1;
-  repeated string automation_run_ids = 2;
+  repeated string run_ids = 2;
   bool include_inbox = 3;
   repeated SliceRef slice_refs = 4;
   repeated string account_runners = 5;
   repeated string log_run_ids = 6;
   string since_cursor = 7;
   map<string, int64> log_after_seq = 8;
-  repeated string account_automations = 9;
+  repeated string account_workflows = 9;
 }
 
 message Detach {}
@@ -154,76 +126,45 @@ message StandbyPollRequest {
   string version = 3;
   repeated string container_runtimes = 4;
   bool allow_host_exec = 5;
-  // instance_id is the daemon process (RegisterDaemon.instance_id).
   string instance_id = 6;
-  // doorbell_open says the daemon holds a socket open to the doorbell
-  // (StandbyPollResponse.doorbell_url), so it counts as online until its
-  // next safety poll is due.
   bool doorbell_open = 7;
   RunnerMetadata metadata = 8;
 }
 
 message StandbyPollResponse {
-  string daemon_id = 1;
-  // pending says check runs are queued for the daemon: it should connect
-  // (Connect delivers them) rather than wait for the next poll.
+  string runner_id = 1;
+  // True when eligible queued workflow runs exist for this runner.
   bool pending = 2;
-  // poll_after_ms is when to poll next if nothing is pending.
-  int64 poll_after_ms = 3;
-  // The doorbell (design/32_ci_dispatch_on_cloudflare.md, layer 1): a
-  // daemon that holds a WebSocket open to doorbell_url, presenting
-  // doorbell_token, is told there when a check is queued for it, and polls
-  // only every safety_poll_after_ms. Empty when the server has no doorbell.
-  string doorbell_url = 4;
-  string doorbell_token = 5;
-  int64 safety_poll_after_ms = 6;
-  // latest_cli_version is the newest published gs CLI release tag known to the
-  // server (e.g. "v0.4.50"), empty when unknown. Runners use this to trigger an
-  // immediate idle auto-upgrade without separate periodic release polling.
-  string latest_cli_version = 7;
+  int32 eligible_queued = 3;
+  int64 poll_after_ms = 4;
+  string doorbell_url = 5;
+  string doorbell_token = 6;
+  int64 safety_poll_after_ms = 7;
+  string latest_cli_version = 8;
 }
 
-message RegisterDaemon {
+message RegisterRunner {
   string name = 1;
   string runtime = 2;
   string version = 3;
   repeated string container_runtimes = 4;
   bool allow_host_exec = 5;
-  // instance_id names this daemon process, so several processes can serve
-  // one daemon (design/32 layer 3): each claims the check runs it is sent.
-  // Empty from older daemons, which count as one process.
   string instance_id = 6;
-  // check_concurrency is how many checks the process runs at once; the
-  // server sends it no more. 0 means no limit.
-  int32 check_concurrency = 7;
+  int32 concurrency = 7;
   RunnerMetadata metadata = 8;
 }
 
 message Heartbeat {}
 
 message ServerMessage {
-  reserved 2, 3, 4, 6, 7, 8;
-  reserved "start", "user_message", "cancel", "ack", "close", "reconcile";
-
   oneof payload {
-    DaemonRegistered registered = 1;
-    Ping ping = 5;
-    RunChecks run_checks = 9;
-    CancelCheckRun cancel_check = 10;
-    CheckRunAck check_ack = 11;
-    // event_notice carries a push event matching the daemon's active
-    // SubscribeEvents filter, authorized strictly against the connecting
-    // principal's own read permissions (design/44).
-    WatchEvent event_notice = 12;
-    // runner_job_ready notifies a connected runner daemon that a queued
-    // runs_on automation job (action.bash or action.agent) is ready to claim.
-    RunnerJobReady runner_job_ready = 13;
-    // cancel_automation_run instructs a connected runner daemon to cancel an
-    // in-flight local automation run immediately.
-    CancelAutomationRun cancel_automation_run = 14;
-    // cli_update_available pushes a newly published gs CLI release tag to
-    // connected runners so they upgrade immediately once idle.
-    CliUpdateAvailable cli_update_available = 15;
+    RunnerRegistered registered = 1;
+    Ping ping = 2;
+    AssignRuns assign_runs = 3;
+    CancelAssignedRun cancel_run = 4;
+    WorkflowRunAck run_ack = 5;
+    WatchEvent event_notice = 6;
+    CliUpdateAvailable cli_update_available = 7;
   }
 }
 
@@ -231,139 +172,178 @@ message CliUpdateAvailable {
   string latest_version = 1;
 }
 
-message RunnerJobReady {
-  string account = 1;
-  string run_id = 2;
-  string action = 3;
-}
-
-message CancelAutomationRun {
-  string run_id = 1;
-  string reason = 2;
-}
-
-message DaemonRegistered {
-  string daemon_id = 1;
-  // latest_cli_version is the newest published gs CLI release tag known to the
-  // server at registration time (empty when unknown).
+message RunnerRegistered {
+  string runner_id = 1;
   string latest_cli_version = 2;
 }
 
 message Ping {}
 
-message RunChecks {
-  string changeset_id = 1;
-  string patchset_id = 2;
-  string result_tree_id = 3;
-  SliceRef slice = 4;
-  string slice_id = 5;
-  string server_addr = 6;
-  repeated CheckRunSpec checks = 7;
+// AssignRuns delivers one or more claimed, epoch- and lease-fenced workflow
+// runs over the unified RunnerService.Connect stream.
+message AssignRuns {
+  string server_addr = 1;
+  repeated WorkflowRunAssignment runs = 2;
 }
 
-message CheckRunSpec {
+message WorkflowRunAssignment {
   string run_id = 1;
-  string name = 2;
-  string command = 3;
-  string image = 4;
-  string working_dir = 5;
-  repeated string materialize_paths = 6;
-  map<string, string> env = 7;
-  bool network = 8;
-  int64 timeout_ms = 9;
-  repeated string setup = 10;
-  repeated string cache = 11;
-  string memory = 12;
-  string cpus = 13;
-  // build, when set, replaces image: the daemon builds the image from the
-  // materialized tree and reuses it while its inputs are unchanged.
-  CheckImageBuild build = 14;
-  // services run beside the check on a network private to the run.
-  repeated CheckServiceContainer services = 15;
-  // secret_env names the env entries that hold secrets: the daemon replaces
-  // their values with *** in the log and summary it sends back.
-  repeated string secret_env = 16;
-  // capture_paths lists account-relative paths whose post-execution contents
-  // the daemon should return in CheckRunUpdate.captured_files on pass
-  // (used by merge: regenerate rules in .gitslice/merge.yaml).
-  repeated string capture_paths = 17;
+  int32 execution_epoch = 2;
+  string lease_id = 3;
+  // Scoped run capability token for /v1/runs/* HTTP & WorkflowRunService calls.
+  string run_token = 4;
+  string account = 5;
+  string workflow_id = 6;
+  string folder = 7;
+  // "bash" (container or host) or "agent" (BYOA).
+  string action = 8;
+  bool host_exec = 9;
+  string changeset_id = 10;
+  string patchset_id = 11;
+  string result_tree_id = 12;
+  string commit_id = 13;
+  SliceRef slice = 14;
+  string slice_id = 15;
+  string command = 16;
+  string image = 17;
+  string working_dir = 18;
+  string checkout = 19;
+  string checkout_layout = 20;
+  repeated string checkout_prefixes = 21;
+  repeated string materialize_paths = 22;
+  map<string, string> env = 23;
+  repeated string secret_env = 24;
+  bool network = 25;
+  string egress = 26;
+  repeated string allowed_network = 27;
+  int64 timeout_ms = 28;
+  repeated string setup = 29;
+  repeated string cache = 30;
+  bool confidential_cache = 31;
+  bool allow_untrusted_cache_read = 32;
+  string memory = 33;
+  string cpus = 34;
+  RunImageBuild build = 35;
+  repeated RunServiceContainer services = 36;
+  // Authorized account-relative paths for merge regeneration writeback.
+  repeated string capture_paths = 37;
+  string event_json = 38;
+  // Populated when action == "agent".
+  RunnerAgentAssignment agent = 39;
 }
 
-message CheckImageBuild {
-  // context_dir is a repo-relative directory ("/" for the root); dockerfile
-  // and inputs are relative to it.
+message RunnerAgentAssignment {
+  string harness = 1;
+  string model = 2;
+  string slice = 3;
+  string role = 4;
+  repeated string write_paths = 5;
+  repeated string allowed_tools = 6;
+  int32 max_changesets = 7;
+  int32 max_turns = 8;
+  string prompt = 9;
+  // Ephemeral scoped API key minted for this run (revoked immediately on finish/cancel).
+  string ephemeral_token = 10;
+  string ephemeral_subject_id = 11;
+}
+
+message RunImageBuild {
   string context_dir = 1;
   string dockerfile = 2;
   repeated string inputs = 3;
   int64 timeout_ms = 4;
 }
 
-message CheckServiceContainer {
-  // name is the host name the check reaches the service at.
+message RunServiceContainer {
   string name = 1;
   string image = 2;
   map<string, string> env = 3;
-  // ready runs inside the service until it passes.
   string ready = 4;
   int64 ready_timeout_ms = 5;
   string memory = 6;
 }
 
-message CancelCheckRun {
+message CancelAssignedRun {
   string run_id = 1;
+  int32 execution_epoch = 2;
+  string reason = 3;
 }
 
-message CheckRunAck {
+message WorkflowRunAck {
   string run_id = 1;
-  int64 acked_client_seq = 2;
+  int32 execution_epoch = 2;
+  int64 acked_client_seq = 3;
 }
 
-message CheckRunUpdate {
+message WorkflowRunUpdate {
   string run_id = 1;
-  string status = 2;
-  int32 exit_code = 3;
-  string log_chunk = 4;
-  string stream = 5;
-  int64 client_seq = 6;
-  bool final = 7;
-  string summary = 8;
-  // captured_files carries post-execution files requested via
-  // CheckRunSpec.capture_paths on terminal passing runs.
-  repeated CapturedCheckFile captured_files = 9;
-  RunMetrics metrics = 10;
+  int32 execution_epoch = 2;
+  string lease_id = 3;
+  // "running" or "completed".
+  string phase = 4;
+  // On final update: "success", "failure", "canceled", "timed_out", "infra_error".
+  string conclusion = 5;
+  string reason = 6;
+  int32 exit_code = 7;
+  string log_chunk = 8;
+  string stream = 9;
+  int64 client_seq = 10;
+  bool final = 11;
+  string summary = 12;
+  repeated CapturedRunFile captured_files = 13;
+  map<string, string> outputs = 14;
+  RunMetrics metrics = 15;
 }
 
-message CapturedCheckFile {
-  // Account-relative logical path (matching CheckRunSpec.capture_paths).
+message CapturedRunFile {
   string path = 1;
   bytes content = 2;
   uint32 mode = 3;
   bool deleted = 4;
 }
 
-// ---- Web-facing request/response ----
+// ---- Runner management & pools ----
 
-message ListDaemonsRequest {
-  // for_slice lists, besides the daemons the caller manages, the daemons
-  // exposed to this slice, when the caller owns or administers its account: the
-  // daemons the caller can choose from as the slice's CI daemon.
+message ListRunnersRequest {
   SliceRef for_slice = 1;
-  // for_account lists, besides the daemons the caller manages, cross-account
-  // daemons exposed to this account (or its slices) or enrolled in its CI
-  // pools, when the caller owns or administers the account.
   string for_account = 2;
 }
 
-message ExposeDaemonRequest {
-  string daemon_id = 1;
+message ListRunnersResponse {
+  repeated Runner runners = 1;
+}
+
+message ExposeRunnerRequest {
+  string runner_id = 1;
   SliceRef slice = 2;
 }
 
-message UnexposeDaemonRequest {
-  string daemon_id = 1;
+message UnexposeRunnerRequest {
+  string runner_id = 1;
   SliceRef slice = 2;
 }
 
-message ListDaemonsResponse {
-  repeated AgentDaemon daemons = 1;
+message GetAccountRunnerPoolRequest {
+  string account = 1;
+}
+
+message SetAccountRunnerPoolRequest {
+  string account = 1;
+  string runner_id = 2;
+  bool add = 3;
+  bool remove = 4;
+}
+
+message SetSliceRunnerPoolRequest {
+  SliceRef slice = 1;
+  string runner_id = 2;
+  bool add = 3;
+  bool remove = 4;
+}
+
+message RunnerPoolResponse {
+  string account = 1;
+  SliceRef slice = 2;
+  repeated string runner_ids = 3;
+  repeated string runner_names = 4;
 }

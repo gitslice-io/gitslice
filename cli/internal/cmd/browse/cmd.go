@@ -44,7 +44,7 @@ Targets:
                        can see that includes it (the account's home slice
                        otherwise)
   some/path            a path relative to the current workspace directory
-  arun_..., run_...    an automation or check run (/runs/<id>)
+  wrun_..., run_...    a workflow run (/runs/<id>)
   cs/<id>, runs/<id>, slices/..., doc/..., claims, changesets, conversations
                        a web app page, as-is
 

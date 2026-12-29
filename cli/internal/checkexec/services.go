@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 const (
@@ -71,7 +71,7 @@ type runServices struct {
 // under its name, and waits until each is ready. The network is internal
 // unless the check may use the network. On failure everything started is
 // removed and the result says which service failed and why.
-func startServices(ctx context.Context, rt RuntimeInfo, spec checks.CheckSpec) (*runServices, string, *Result, error) {
+func startServices(ctx context.Context, rt RuntimeInfo, spec workflowspec.ExecSpec) (*runServices, string, *Result, error) {
 	if len(spec.Services) == 0 {
 		return nil, "", nil, nil
 	}
@@ -145,14 +145,14 @@ func startServices(ctx context.Context, rt RuntimeInfo, spec checks.CheckSpec) (
 	return s, note, nil, nil
 }
 
-func validateServiceSpec(service checks.ServiceSpec) error {
+func validateServiceSpec(service workflowspec.ExecServiceSpec) error {
 	if !validServiceHostPattern.MatchString(service.Name) {
 		return fmt.Errorf("invalid service name %q", service.Name)
 	}
-	if err := checks.ValidateImageRef(service.Image); err != nil {
+	if err := workflowspec.ValidateImageRef(service.Image); err != nil {
 		return fmt.Errorf("service %q image: %w", service.Name, err)
 	}
-	if err := checks.ValidateEnvMap(service.Env); err != nil {
+	if err := workflowspec.ValidateEnvMap(service.Env); err != nil {
 		return fmt.Errorf("service %q env: %w", service.Name, err)
 	}
 	if strings.ContainsRune(service.Ready, '\x00') {
@@ -161,15 +161,15 @@ func validateServiceSpec(service checks.ServiceSpec) error {
 	return nil
 }
 
-func serviceRunArgs(name, network string, service checks.ServiceSpec, envFile string) ([]string, error) {
+func serviceRunArgs(name, network string, service workflowspec.ExecServiceSpec, envFile string) ([]string, error) {
 	return serviceRunArgsForRuntime(name, network, service, envFile, false)
 }
 
-func serviceRunArgsForRuntime(name, network string, service checks.ServiceSpec, envFile string, rootless bool) ([]string, error) {
+func serviceRunArgsForRuntime(name, network string, service workflowspec.ExecServiceSpec, envFile string, rootless bool) ([]string, error) {
 	return serviceRunArgsWithHosts(name, network, service, envFile, rootless, nil)
 }
 
-func serviceRunArgsWithHosts(name, network string, service checks.ServiceSpec, envFile string, rootless bool, extraHosts []string) ([]string, error) {
+func serviceRunArgsWithHosts(name, network string, service workflowspec.ExecServiceSpec, envFile string, rootless bool, extraHosts []string) ([]string, error) {
 	if err := validateServiceSpec(service); err != nil {
 		return nil, err
 	}
@@ -225,7 +225,7 @@ func serviceRunArgsWithHosts(name, network string, service checks.ServiceSpec, e
 	return args, nil
 }
 
-func (s *runServices) start(ctx context.Context, service checks.ServiceSpec) (*Result, error) {
+func (s *runServices) start(ctx context.Context, service workflowspec.ExecServiceSpec) (*Result, error) {
 	suffix, err := randomSuffix()
 	if err != nil {
 		return nil, err
@@ -383,7 +383,7 @@ func truncateServiceProbeOutput(raw string) string {
 	return "...(truncated)\n" + trimmed[len(trimmed)-maxServiceProbeOutputBytes:]
 }
 
-func (s *runServices) failed(service checks.ServiceSpec, why, container string, lastProbeErr error, lastProbeOut string) *Result {
+func (s *runServices) failed(service workflowspec.ExecServiceSpec, why, container string, lastProbeErr error, lastProbeOut string) *Result {
 	ctx, cancel := context.WithTimeout(context.Background(), containerCleanupTimeout)
 	defer cancel()
 	logCmd := exec.CommandContext(ctx, s.rt.Path, "logs", "--tail", serviceLogTailLines, "--", container)

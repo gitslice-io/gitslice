@@ -368,3 +368,8 @@ func (s *CacheStore) ListLiveCacheRootTrees(ctx context.Context, now time.Time) 
 		order by root_tree_id
 	`, t)
 }
+
+func escapeLikePrefix(prefix string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(prefix)
+}

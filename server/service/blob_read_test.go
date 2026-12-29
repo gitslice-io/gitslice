@@ -28,8 +28,8 @@ func TestBlobServiceReadBlobsBatchAndACL(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, mem.Objects, nil)
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 
@@ -112,8 +112,8 @@ func TestBlobServiceReadBlobsTreatsStorageErrNotFoundAsMissing(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, mem.Objects, nil)
 
 	up, err := baseHandlers.Blob.UploadBlobs(ctx, &corev1.UploadBlobsRequest{
@@ -139,8 +139,8 @@ func TestBlobServiceReadBlobsTreatsStorageErrNotFoundAsMissing(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, storageNotFoundOnlyStore{
 		ObjectStore: mem.Objects,
 		missingKey:  recs[0].StorageLocation,

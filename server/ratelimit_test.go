@@ -11,7 +11,6 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/proto/core/v1/corev1connect"
 	"gitslice.io/gitslice/server/authctx"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/service"
 	"gitslice.io/gitslice/server/storage/memory"
 	"google.golang.org/grpc"
@@ -337,8 +336,8 @@ func TestGRPCServerPreAuthIPRateLimitRunsBeforeSubjectResolver(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, mem.Objects, nil)
 
 	resolveCalls := 0
@@ -389,9 +388,9 @@ func TestGRPCServerPreAuthIPRateLimitRunsBeforeSubjectResolver(t *testing.T) {
 	}
 }
 
-func TestTriggerRunFailureRateLimiter(t *testing.T) {
+func TestWorkflowRunFailureRateLimiter(t *testing.T) {
 	// 1. Direct gRPC interceptor check: non-auth errors and successes do not trip the limiter,
-	// while triggerAuthFailBurst auth failures exhaust the bucket.
+	// while workflowRunAuthFailBurst auth failures exhaust the bucket.
 	limiters := newServerLimiters(Config{
 		RateLimit: RateLimitConfig{
 			HTTPPerIPRPS:    1000,
@@ -401,7 +400,7 @@ func TestTriggerRunFailureRateLimiter(t *testing.T) {
 		},
 	})
 	inter := newRPCGuard(nil, limiters).grpcUnaryInterceptor()
-	info := &grpc.UnaryServerInfo{FullMethod: "/gitslice.core.v1.AutomationRunService/StartRun"}
+	info := &grpc.UnaryServerInfo{FullMethod: "/gitslice.core.v1.WorkflowRunService/StartRun"}
 	peerCtx := peer.NewContext(context.Background(), &peer.Peer{
 		Addr: &net.TCPAddr{IP: net.ParseIP("203.0.113.55"), Port: 9000},
 	})
@@ -417,7 +416,7 @@ func TestTriggerRunFailureRateLimiter(t *testing.T) {
 	unauthHandler := func(context.Context, any) (any, error) {
 		return nil, status.Error(codes.Unauthenticated, "invalid run token")
 	}
-	for i := 0; i < automationAuthFailBurst; i++ {
+	for i := 0; i < workflowRunAuthFailBurst; i++ {
 		_, err := inter(peerCtx, nil, info, unauthHandler)
 		if status.Code(err) != codes.Unauthenticated {
 			t.Fatalf("auth failure #%d code = %v, want Unauthenticated", i, status.Code(err))
@@ -433,28 +432,27 @@ func TestTriggerRunFailureRateLimiter(t *testing.T) {
 		t.Fatalf("post-burst code = %v, want ResourceExhausted", status.Code(err))
 	}
 	if handlerReached {
-		t.Fatal("handler should not be reached once triggerFail bucket is exhausted")
+		t.Fatal("handler should not be reached once workflowRunFail bucket is exhausted")
 	}
 
 	// 2. Connect HTTP path check: bad run token attempts trip ResourceExhausted after burst.
 	mem := memory.New()
 	handlers := service.New(service.Stores{
-		Auth:        mem.Auth,
-		Blobs:       mem.Blobs,
-		Changesets:  mem.Changesets,
-		Repository:  mem.Repository,
-		Slices:      mem.Slices,
-		Agents:      mem.Agents,
-		Checks:      mem.Checks,
-		Automations: mem.Automations,
+		Auth:       mem.Auth,
+		Blobs:      mem.Blobs,
+		Changesets: mem.Changesets,
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil, service.Options{
-		AutomationEngine: automations.NewEngine(automations.Stores{
-			Automations: mem.Automations,
-			Changesets:  mem.Changesets,
-			Slices:      mem.Slices,
-			Repository:  mem.Repository,
-			Checks:      mem.Checks,
-		}, automations.Options{}),
+		WorkflowEngine: service.NewWorkflowEngine(service.WorkflowEngineStores{
+			Workflows:  mem.Workflows,
+			Changesets: mem.Changesets,
+			Slices:     mem.Slices,
+			Repository: mem.Repository,
+			Objects:    mem.Objects,
+		}, service.WorkflowEngineOptions{}),
 	})
 	httpLimiters := newServerLimiters(Config{
 		RateLimit: RateLimitConfig{
@@ -470,16 +468,16 @@ func TestTriggerRunFailureRateLimiter(t *testing.T) {
 	srv := httptest.NewServer(newHTTPHandler(api, nil, "", Config{}, false, httpLimiters))
 	t.Cleanup(srv.Close)
 
-	client := corev1connect.NewAutomationRunServiceClient(srv.Client(), srv.URL)
-	for i := 0; i < automationAuthFailBurst; i++ {
-		_, err := client.GetRunState(context.Background(), connect.NewRequest(&corev1.AutomationRunTokenRequest{
+	client := corev1connect.NewWorkflowRunServiceClient(srv.Client(), srv.URL)
+	for i := 0; i < workflowRunAuthFailBurst; i++ {
+		_, err := client.GetRunState(context.Background(), connect.NewRequest(&corev1.WorkflowRunTokenRequest{
 			RunToken: "bad_token_guess",
 		}))
 		if connect.CodeOf(err) != connect.CodeUnauthenticated {
 			t.Fatalf("Connect bad token #%d code = %v, want unauthenticated", i, connect.CodeOf(err))
 		}
 	}
-	_, err = client.GetRunState(context.Background(), connect.NewRequest(&corev1.AutomationRunTokenRequest{
+	_, err = client.GetRunState(context.Background(), connect.NewRequest(&corev1.WorkflowRunTokenRequest{
 		RunToken: "bad_token_guess",
 	}))
 	if connect.CodeOf(err) != connect.CodeResourceExhausted {
@@ -552,8 +550,8 @@ func TestGRPCServerIgnoresGitHTTPPerIPLimit(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, mem.Objects, nil)
 	resolve := func(ctx context.Context, token string) (*authctx.Principal, error) {
 		return userPrincipal("user_alice"), nil

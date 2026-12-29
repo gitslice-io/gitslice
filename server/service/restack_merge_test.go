@@ -303,7 +303,7 @@ func TestMergeOnSubmitRegenerateNeverTrustsStructuredAutoMerge(t *testing.T) {
 	}
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/regen/.gitslice/config.yaml": `version: 1
+		"/acme/regen/.gitslice/config.yaml": `version: 2
 merge:
   rules:
     - paths: ["package-lock.json"]
@@ -492,13 +492,13 @@ func TheirsFunc(n int) string {
 `
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/app/.gitslice/config.yaml": `version: 1
+		"/acme/app/.gitslice/config.yaml": `version: 2
 merge:
   rules:
     - paths: ["**"]
       merge: line
 `,
-		"/acme/app/smart/.gitslice/config.yaml": `version: 1
+		"/acme/app/smart/.gitslice/config.yaml": `version: 2
 merge:
   rules:
     - paths: ["**"]
@@ -571,7 +571,7 @@ func TestMergePolicyFailConflictsOnDisjointEditsAndAllowsIdentical(t *testing.T)
 	theirsDisjoint := "line1-theirs\nctx1\nctx2\nctx3\nctx4\nline6\n"
 
 	baseCommit := landFilesForHotMergeTest(t, ctx, mem, handlers, sliceRef, map[string]string{
-		"/acme/ledger/.gitslice/config.yaml": `version: 1
+		"/acme/ledger/.gitslice/config.yaml": `version: 2
 merge:
   rules:
     - paths: ["**"]
@@ -678,7 +678,7 @@ func TestRestackRejectsNonAdjacentSemanticHazardsAfterCleanLineMerge(t *testing.
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "semantic-hazards"}
 	mem.PutSliceWithSubmitSettings(sliceRef, []string{"/acme/svc"}, "private", 0)
 
-	mergeYAML := `version: 1
+	mergeYAML := `version: 2
 merge:
   rules:
     - paths: ["lineonly/**"]

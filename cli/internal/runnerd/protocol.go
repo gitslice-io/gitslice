@@ -37,21 +37,20 @@ const (
 var ErrAgentDetached = errors.New("runner detached")
 
 type SendQueue struct {
-	Ch      chan *corev1.DaemonMessage
+	Ch      chan *corev1.RunnerMessage
 	Done    chan struct{}
 	mu      sync.Mutex
 	sendErr error
 }
 
 // DaemonMessageSender is the send half of a bidirectional RunnerService.Connect
-// (or legacy AgentService.Connect) client stream.
+// client stream.
 type DaemonMessageSender interface {
-	Send(*corev1.DaemonMessage) error
+	Send(*corev1.RunnerMessage) error
 	CloseSend() error
 }
 
-// DaemonConnectStream is satisfied by both corev1.RunnerService_ConnectClient
-// and legacy corev1.AgentService_ConnectClient.
+// DaemonConnectStream is satisfied by corev1.RunnerService_ConnectClient.
 type DaemonConnectStream interface {
 	DaemonMessageSender
 	Recv() (*corev1.ServerMessage, error)
@@ -63,7 +62,7 @@ func NewSendQueue(ctx context.Context, stream DaemonMessageSender, buffer int) *
 
 func NewSendQueueWithCancel(ctx context.Context, onError func(), stream DaemonMessageSender, buffer int) *SendQueue {
 	q := &SendQueue{
-		Ch:   make(chan *corev1.DaemonMessage, buffer),
+		Ch:   make(chan *corev1.RunnerMessage, buffer),
 		Done: make(chan struct{}),
 	}
 	go func() {
@@ -91,7 +90,7 @@ func NewSendQueueWithCancel(ctx context.Context, onError func(), stream DaemonMe
 	return q
 }
 
-func (q *SendQueue) Send(ctx context.Context, msg *corev1.DaemonMessage) error {
+func (q *SendQueue) Send(ctx context.Context, msg *corev1.RunnerMessage) error {
 	select {
 	case <-q.Done:
 		if err := q.Err(); err != nil {
@@ -158,46 +157,46 @@ func InboundStale(last time.Time, now time.Time, timeout time.Duration) bool {
 	return now.Sub(last) > timeout
 }
 
-func RegisterDaemonMessage(name, runtimeName, version, instanceID string, concurrency int, allowHostExec bool) *corev1.DaemonMessage {
+func RegisterDaemonMessage(name, runtimeName, version, instanceID string, concurrency int, allowHostExec bool) *corev1.RunnerMessage {
 	return RegisterDaemonMessageWithLabels(name, runtimeName, version, instanceID, concurrency, allowHostExec, nil)
 }
 
-func RegisterDaemonMessageWithLabels(name, runtimeName, version, instanceID string, concurrency int, allowHostExec bool, labels []string) *corev1.DaemonMessage {
+func RegisterDaemonMessageWithLabels(name, runtimeName, version, instanceID string, concurrency int, allowHostExec bool, labels []string) *corev1.RunnerMessage {
 	name = ResolvedRunnerName(name)
 	version = strings.TrimSpace(version)
 	if version == "" {
 		version = "dev"
 	}
 	runtimes := DetectContainerRuntimes()
-	return &corev1.DaemonMessage{
-		Payload: &corev1.DaemonMessage_Register{Register: &corev1.RegisterDaemon{
+	return &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_Register{Register: &corev1.RegisterRunner{
 			Name:              name,
 			Runtime:           runtimeName,
 			Version:           version,
 			ContainerRuntimes: runtimes,
 			AllowHostExec:     allowHostExec,
 			InstanceId:        instanceID,
-			CheckConcurrency:  int32(concurrency),
+			Concurrency:       int32(concurrency),
 			Metadata:          CollectRunnerMetadata(labels, runtimes, allowHostExec, concurrency),
 		}},
 	}
 }
 
-func HeartbeatDaemonMessage() *corev1.DaemonMessage {
-	return &corev1.DaemonMessage{
-		Payload: &corev1.DaemonMessage_Heartbeat{Heartbeat: &corev1.Heartbeat{}},
+func HeartbeatDaemonMessage() *corev1.RunnerMessage {
+	return &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_Heartbeat{Heartbeat: &corev1.Heartbeat{}},
 	}
 }
 
-func DetachDaemonMessage() *corev1.DaemonMessage {
-	return &corev1.DaemonMessage{Payload: &corev1.DaemonMessage_Detach{Detach: &corev1.Detach{}}}
+func DetachDaemonMessage() *corev1.RunnerMessage {
+	return &corev1.RunnerMessage{Payload: &corev1.RunnerMessage_Detach{Detach: &corev1.Detach{}}}
 }
 
-func SubscribeEventsDaemonMessage(sub *corev1.SubscribeEvents) *corev1.DaemonMessage {
+func SubscribeEventsDaemonMessage(sub *corev1.SubscribeEvents) *corev1.RunnerMessage {
 	if sub == nil {
 		sub = &corev1.SubscribeEvents{}
 	}
-	return &corev1.DaemonMessage{Payload: &corev1.DaemonMessage_SubscribeEvents{SubscribeEvents: sub}}
+	return &corev1.RunnerMessage{Payload: &corev1.RunnerMessage_SubscribeEvents{SubscribeEvents: sub}}
 }
 
 const (

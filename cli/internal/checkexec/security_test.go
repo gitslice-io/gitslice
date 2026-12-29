@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 func TestRequireContainerChecksExportedHelper(t *testing.T) {
@@ -41,13 +41,13 @@ func TestImageAndSetupDockerfileInjectionRejected(t *testing.T) {
 		if _, err := setupDockerfile(img, []string{"true"}); err == nil {
 			t.Fatalf("setupDockerfile(%q) = nil, want error", img)
 		}
-		if _, err := containerRunArgs("/tmp/ws", img, testContainerName, checks.CheckSpec{Run: "true"}, containerRun{}); err == nil {
+		if _, err := containerRunArgs("/tmp/ws", img, testContainerName, workflowspec.ExecSpec{Run: "true"}, containerRun{}); err == nil {
 			t.Fatalf("containerRunArgs(%q) = nil, want error", img)
 		}
-		if _, err := serviceRunArgs("gitslice-svc-1", "net1", checks.ServiceSpec{Name: "db", Image: img}, ""); err == nil {
+		if _, err := serviceRunArgs("gitslice-svc-1", "net1", workflowspec.ExecServiceSpec{Name: "db", Image: img}, ""); err == nil {
 			t.Fatalf("serviceRunArgs(%q) = nil, want error", img)
 		}
-		if _, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{Image: img, Run: "true"}); err == nil {
+		if _, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{Image: img, Run: "true"}); err == nil {
 			t.Fatalf("Run(%q) = nil, want error", img)
 		}
 	}
@@ -62,13 +62,13 @@ func TestImageAndSetupDockerfileInjectionRejected(t *testing.T) {
 		if _, err := setupDockerfile("busybox", setup); err == nil {
 			t.Fatalf("setupDockerfile(setup=%q) = nil, want error", setup)
 		}
-		if _, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{Image: "busybox", Setup: setup, Run: "true"}); err == nil {
+		if _, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{Image: "busybox", Setup: setup, Run: "true"}); err == nil {
 			t.Fatalf("Run(setup=%q) = nil, want error", setup)
 		}
 	}
 
 	// Verify "--" precedes positional image argument in containerRunArgs and serviceRunArgs.
-	runArgs, err := containerRunArgs("/tmp/ws", "busybox:latest", testContainerName, checks.CheckSpec{Run: "echo hi"}, containerRun{})
+	runArgs, err := containerRunArgs("/tmp/ws", "busybox:latest", testContainerName, workflowspec.ExecSpec{Run: "echo hi"}, containerRun{})
 	if err != nil {
 		t.Fatalf("containerRunArgs() error = %v", err)
 	}
@@ -78,7 +78,7 @@ func TestImageAndSetupDockerfileInjectionRejected(t *testing.T) {
 		t.Fatalf("containerRunArgs() = %#v, want '--' immediately before image", runArgs)
 	}
 
-	svcArgs, err := serviceRunArgs("gitslice-svc-1", "net1", checks.ServiceSpec{Name: "db", Image: "postgres:16"}, "")
+	svcArgs, err := serviceRunArgs("gitslice-svc-1", "net1", workflowspec.ExecServiceSpec{Name: "db", Image: "postgres:16"}, "")
 	if err != nil {
 		t.Fatalf("serviceRunArgs() error = %v", err)
 	}
@@ -91,7 +91,7 @@ func TestImageAndSetupDockerfileInjectionRejected(t *testing.T) {
 
 func TestServiceHardeningAndHostNetworkWithoutServices(t *testing.T) {
 	setCgroupControllers(t, "cpu io memory pids")
-	args, err := serviceRunArgs("gitslice-svc-test", "gitslice-net-test", checks.ServiceSpec{
+	args, err := serviceRunArgs("gitslice-svc-test", "gitslice-net-test", workflowspec.ExecServiceSpec{
 		Name:   "postgres",
 		Image:  "postgres:16",
 		Memory: "64g",
@@ -119,7 +119,7 @@ func TestServiceHardeningAndHostNetworkWithoutServices(t *testing.T) {
 	// would fail at container creation. The check's declared isolation is
 	// unenforceable on such a runner; the flag accepts that tradeoff.
 	t.Setenv("GITSLICE_CHECK_HOST_NETWORK", "1")
-	svcs, note, res, err := startServices(context.Background(), RuntimeInfo{Path: "/bin/false", Name: "docker"}, checks.CheckSpec{
+	svcs, note, res, err := startServices(context.Background(), RuntimeInfo{Path: "/bin/false", Name: "docker"}, workflowspec.ExecSpec{
 		Name:    "offline",
 		Image:   "busybox",
 		Network: false,
@@ -128,7 +128,7 @@ func TestServiceHardeningAndHostNetworkWithoutServices(t *testing.T) {
 	if err != nil || res != nil || svcs != nil || note != "" {
 		t.Fatalf("startServices(empty) = (%#v, %q, %#v, %v), want nil", svcs, note, res, err)
 	}
-	offlineArgs, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{
+	offlineArgs, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, workflowspec.ExecSpec{
 		Run:     "true",
 		Network: false,
 	}, containerRun{})
@@ -142,7 +142,7 @@ func TestServiceHardeningAndHostNetworkWithoutServices(t *testing.T) {
 
 func TestResourceLimitCappingAndValidation(t *testing.T) {
 	setCgroupControllers(t, "cpu io memory pids")
-	args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{
+	args, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, workflowspec.ExecSpec{
 		Run:    "true",
 		Memory: "128g",
 		CPUs:   "64",
@@ -159,7 +159,7 @@ func TestResourceLimitCappingAndValidation(t *testing.T) {
 
 	t.Setenv("GITSLICE_CHECK_MAX_MEMORY", "2g")
 	t.Setenv("GITSLICE_CHECK_MAX_CPUS", "1.5")
-	cappedArgs, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, checks.CheckSpec{
+	cappedArgs, err := containerRunArgs("/tmp/ws", "busybox", testContainerName, workflowspec.ExecSpec{
 		Run:    "true",
 		Memory: "8g",
 		CPUs:   "4",
@@ -189,7 +189,7 @@ func TestSymlinkEscapeRejectedInWorkspaceAndBuildContext(t *testing.T) {
 	if _, err := workspaceDir(ws, "escape-dir"); err == nil {
 		t.Fatal("workspaceDir() allowed symlink escaping workspace")
 	}
-	if _, err := Run(context.Background(), ws, checks.CheckSpec{
+	if _, err := Run(context.Background(), ws, workflowspec.ExecSpec{
 		WorkingDir: "escape-dir",
 		Run:        "pwd",
 	}); err == nil {
@@ -200,7 +200,7 @@ func TestSymlinkEscapeRejectedInWorkspaceAndBuildContext(t *testing.T) {
 	if err := os.Symlink(victimFile, filepath.Join(ws, "file-link")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resolveBuiltImage(ws, "scope", &checks.ImageBuild{
+	if _, err := resolveBuiltImage(ws, "scope", &workflowspec.ImageBuild{
 		ContextDir: "/",
 		Dockerfile: "Dockerfile",
 		Inputs:     []string{"file-link"},
@@ -219,7 +219,7 @@ func TestSymlinkEscapeRejectedInWorkspaceAndBuildContext(t *testing.T) {
 	if err := os.Symlink(relOutside, filepath.Join(ws, "deps", "rel-escape")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resolveBuiltImage(ws, "scope", &checks.ImageBuild{
+	if _, err := resolveBuiltImage(ws, "scope", &workflowspec.ImageBuild{
 		ContextDir: "/",
 		Dockerfile: "Dockerfile",
 		Inputs:     []string{"deps"},
@@ -356,13 +356,13 @@ exit 0
 	ws := t.TempDir()
 	writeTestFile(t, ws, "Dockerfile", "FROM busybox\n")
 
-	res, err := Run(context.Background(), ws, checks.CheckSpec{
+	res, err := Run(context.Background(), ws, workflowspec.ExecSpec{
 		Name:    "isolated-check",
 		Scope:   "slice-sec",
-		Build:   &checks.ImageBuild{ContextDir: "/", Dockerfile: "Dockerfile"},
+		Build:   &workflowspec.ImageBuild{ContextDir: "/", Dockerfile: "Dockerfile"},
 		Setup:   []string{"echo setup-step"},
 		Network: false,
-		Services: []checks.ServiceSpec{{
+		Services: []workflowspec.ExecServiceSpec{{
 			Name:  "db",
 			Image: "postgres:16",
 			Env: map[string]string{

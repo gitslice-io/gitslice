@@ -84,12 +84,17 @@ func (c *Client) WaitURL() string {
 	return u.String()
 }
 
-// Ring tells the daemon's waiting processes that queued check runs wait for
-// them (for Cloudflare runners, the doorbell starts up to queued of them).
-// It returns how many were listening or started; with none, the doorbell
-// keeps the ring for the daemon's next wait.
-func (c *Client) Ring(ctx context.Context, daemonID string, queued int) (int, error) {
-	body, err := json.Marshal(map[string]any{"daemon_id": daemonID, "queued": queued, "ts": time.Now().Unix()})
+// Ring tells the runner's waiting processes that eligible queued workflow runs
+// wait for them (for Cloudflare runners, the doorbell starts up to eligibleQueued
+// of them; H25). It returns how many were listening or started.
+func (c *Client) Ring(ctx context.Context, runnerID string, eligibleQueued int) (int, error) {
+	body, err := json.Marshal(map[string]any{
+		"runner_id":       runnerID,
+		"daemon_id":       runnerID,
+		"eligible_queued": eligibleQueued,
+		"queued":          eligibleQueued,
+		"ts":              time.Now().Unix(),
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -115,4 +120,85 @@ func (c *Client) Ring(ctx context.Context, daemonID string, queued int) (int, er
 		return 0, fmt.Errorf("doorbell answer: %w", err)
 	}
 	return out.Listening, nil
+}
+
+// PreArmAlarm executes Phase 1 of the scale-to-zero scheduler alarm protocol
+// (POST /alarm/pending), returning a monotonic pending_seq for DB transaction fencing.
+func (c *Client) PreArmAlarm(ctx context.Context, wakeAt time.Time, holdDur time.Duration) (pendingSeq int64, alarmGen int64, err error) {
+	payload := map[string]any{
+		"wake_at_ms": wakeAt.UTC().UnixMilli(),
+		"ts":         time.Now().Unix(),
+	}
+	if holdDur > 0 {
+		payload["hold_ms"] = holdDur.Milliseconds()
+	}
+	data, err := c.postAlarm(ctx, "/alarm/pending", payload)
+	if err != nil {
+		return 0, 0, err
+	}
+	var out struct {
+		PendingSeq int64 `json:"pending_seq"`
+		AlarmGen   int64 `json:"alarm_gen"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return 0, 0, fmt.Errorf("doorbell alarm/pending response: %w", err)
+	}
+	return out.PendingSeq, out.AlarmGen, nil
+}
+
+// ResolveAlarm executes Phase 3 of the scale-to-zero scheduler alarm protocol
+// (POST /alarm/resolve), releasing pending_seq and updating armed_wake_at when committed.
+func (c *Client) ResolveAlarm(ctx context.Context, pendingSeq int64, committed bool, wakeAt time.Time) error {
+	payload := map[string]any{
+		"pending_seq": pendingSeq,
+		"committed":   committed,
+		"ts":          time.Now().Unix(),
+	}
+	if committed && !wakeAt.IsZero() {
+		payload["wake_at_ms"] = wakeAt.UTC().UnixMilli()
+	}
+	_, err := c.postAlarm(ctx, "/alarm/resolve", payload)
+	return err
+}
+
+// SeedAlarm raises the Doorbell SchedulerAlarm DO's next_pending_seq floor.
+func (c *Client) SeedAlarm(ctx context.Context, floorSeq int64) error {
+	_, err := c.postAlarm(ctx, "/alarm/seed", map[string]any{
+		"floor_seq": floorSeq,
+		"ts":        time.Now().Unix(),
+	})
+	return err
+}
+
+// VerifySchedulerTick validates the X-Gitslice-Scheduler-Signature header sent by
+// the Doorbell SchedulerAlarm DO to POST /internal/scheduler-tick.
+func (c *Client) VerifySchedulerTick(body []byte, sig string) bool {
+	if c == nil || len(c.secret) == 0 || strings.TrimSpace(sig) == "" {
+		return false
+	}
+	expected := c.mac("scheduler-tick", string(body))
+	return hmac.Equal([]byte(expected), []byte(strings.TrimSpace(sig)))
+}
+
+func (c *Client) postAlarm(ctx context.Context, path string, payload map[string]any) ([]byte, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base.String()+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Gitslice-Doorbell-Signature", c.mac("alarm", string(body)))
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("doorbell %s answered %d: %s", path, resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	return data, nil
 }

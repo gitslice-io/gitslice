@@ -6,7 +6,7 @@ import (
 )
 
 func TestUnifiedConfigParseAndDualReadResolver(t *testing.T) {
-	seqDoc := []byte(`version: 1
+	seqDoc := []byte(`version: 2
 schemas:
   - paths: ["specs/*.yaml"]
     schema: "schemas/spec.schema.json"
@@ -16,7 +16,7 @@ schemas:
 		t.Fatalf("ParseUnifiedConfig(seq) = (%+v, %v, %v)", cfg, present, err)
 	}
 
-	mapDoc := []byte(`version: 1
+	mapDoc := []byte(`version: 2
 schemas:
   rules:
     - paths: ["docs/*.md"]
@@ -27,7 +27,7 @@ schemas:
 		t.Fatalf("ParseUnifiedConfig(map) = (%+v, %v, %v)", cfgMap, present, err)
 	}
 
-	if fNone, ok, err := ParseUnifiedConfig([]byte("version: 1\nowners: []\n")); err != nil || ok || fNone != nil {
+	if fNone, ok, err := ParseUnifiedConfig([]byte("version: 2\nowners: []\n")); err != nil || ok || fNone != nil {
 		t.Fatalf("ParseUnifiedConfig(absent) = (%+v, %v, %v)", fNone, ok, err)
 	}
 

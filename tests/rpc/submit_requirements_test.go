@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/postgres"
@@ -63,18 +64,38 @@ func TestRPCSubmitRequiredCheckBlocksUntilPassing(t *testing.T) {
 	ctx := grpcAuthContext(token)
 	clients := newTestCoreClients(conn)
 	slices := corev1.NewSliceServiceClient(conn)
+	checks := corev1.NewCheckServiceClient(conn)
 
 	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "check-req", 0, []string{"unit"})
 	changesetID, patchsetID := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, "/acme/payment/check-req/change.go", "package checkreq\nconst V = 1\n", "check required")
+	waitForCheckVerdictStatus(t, ctx, checks, changesetID, patchsetID, "payment/check-req/unit", "")
 
 	_, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
 		ChangesetId:               changesetID,
 		ExpectedCurrentPatchsetId: patchsetID,
 	})
-	assertSubmitBlocked(t, err, `required check "payment/check-req/unit" has no result`)
-	assertChangesetBlockedReason(t, ctx, clients.changeset, changesetID, `required check "payment/check-req/unit" has no result`)
+	assertSubmitBlocked(t, err, `required check "payment/check-req/unit"`)
+	assertChangesetBlockedReason(t, ctx, clients.changeset, changesetID, `required check "payment/check-req/unit"`)
 
-	if _, err := clients.changeset.ReportCheckResult(ctx, &corev1.ReportCheckResultRequest{ChangesetId: changesetID, CheckName: "payment/check-req/unit", Status: "pass"}); err != nil {
+	// Non-override external report against a workflow-owned check must be rejected (C2).
+	if _, err := checks.ReportCheck(ctx, &corev1.ReportExternalCheckRequest{
+		ChangesetId: changesetID,
+		PatchsetId:  patchsetID,
+		CheckKey:    "payment/check-req/unit",
+		Status:      "passed",
+	}); grpcstatus.Code(err) != codes.PermissionDenied {
+		t.Fatalf("non-override ReportCheck on workflow-owned check = %v, want PermissionDenied", err)
+	}
+
+	// Admin override satisfies the required check gate and allows submit.
+	if _, err := checks.ReportCheck(ctx, &corev1.ReportExternalCheckRequest{
+		ChangesetId:    changesetID,
+		PatchsetId:     patchsetID,
+		CheckKey:       "payment/check-req/unit",
+		Status:         "passed",
+		AdminOverride:  true,
+		OverrideReason: "test override",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
@@ -95,19 +116,41 @@ func TestRPCSubmitFailingRequiredCheckBlocks(t *testing.T) {
 	ctx := grpcAuthContext(token)
 	clients := newTestCoreClients(conn)
 	slices := corev1.NewSliceServiceClient(conn)
+	checks := corev1.NewCheckServiceClient(conn)
+	runners := corev1.NewRunnerServiceClient(conn)
 
 	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "check-fail", 0, []string{"unit"})
-	changesetID, patchsetID := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, "/acme/payment/check-fail/change.go", "package checkfail\nconst V = 1\n", "check failing")
-	if _, err := clients.changeset.ReportCheckResult(ctx, &corev1.ReportCheckResultRequest{ChangesetId: changesetID, CheckName: "payment/check-fail/unit", Status: "fail"}); err != nil {
+	runnerCtx, cancelRunner := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelRunner()
+	stream, runnerID := registerTestRunner(t, runnerCtx, runners, "submit-check-fail-runner")
+	if _, err := runners.SetSliceRunnerPool(ctx, &corev1.SetSliceRunnerPoolRequest{Slice: sliceRef, RunnerId: runnerID}); err != nil {
 		t.Fatal(err)
 	}
+
+	changesetID, patchsetID := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, "/acme/payment/check-fail/change.go", "package checkfail\nconst V = 1\n", "check failing")
+	assign := recvAssignedRun(t, stream, changesetID, patchsetID)
+	if err := stream.Send(&corev1.RunnerMessage{Payload: &corev1.RunnerMessage_RunUpdate{RunUpdate: &corev1.WorkflowRunUpdate{
+		RunId:          assign.GetRunId(),
+		ExecutionEpoch: assign.GetExecutionEpoch(),
+		LeaseId:        assign.GetLeaseId(),
+		Phase:          "completed",
+		Conclusion:     "failure",
+		ExitCode:       1,
+		ClientSeq:      1,
+		Final:          true,
+		Summary:        "failed",
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	recvWorkflowRunAck(t, stream, assign.GetRunId(), 1)
+	waitForCheckVerdictStatus(t, ctx, checks, changesetID, patchsetID, "payment/check-fail/unit", "failed")
 
 	_, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
 		ChangesetId:               changesetID,
 		ExpectedCurrentPatchsetId: patchsetID,
 	})
-	assertSubmitBlocked(t, err, `required check "payment/check-fail/unit" is failing`)
-	assertChangesetBlockedReason(t, ctx, clients.changeset, changesetID, `required check "payment/check-fail/unit" is failing`)
+	assertSubmitBlocked(t, err, `required check "payment/check-fail/unit" status is failed`)
+	assertChangesetBlockedReason(t, ctx, clients.changeset, changesetID, `required check "payment/check-fail/unit" status is failed`)
 }
 
 func TestRPCSubmitTightenedApprovalsBlocksWithSpecificReason(t *testing.T) {
@@ -268,9 +311,9 @@ func createSubmitRequirementSlice(t *testing.T, ctx context.Context, clients tes
 	submitDirectFile(t, ctx, clients, seedPath, slug+" seed\n", slug+" seed")
 	if len(requiredChecks) > 0 {
 		var b strings.Builder
-		b.WriteString("version: 1\nautomations:\n")
+		b.WriteString("version: 2\nchecks:\n")
 		for _, name := range requiredChecks {
-			b.WriteString("  " + name + ":\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        run: \"true\"\n")
+			b.WriteString("  " + name + ":\n    required: true\n    runs_on: pool\n    container:\n      image: alpine\n    run: \"true\"\n")
 		}
 		submitDirectFile(t, ctx, clients, "/acme/payment/"+slug+"/.gitslice/config.yaml", b.String(), slug+" required checks")
 	}

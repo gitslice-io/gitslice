@@ -6,7 +6,6 @@ import (
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/cmd/auth"
-	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/cli/internal/cmd/changeset"
 	"gitslice.io/gitslice/cli/internal/cmd/claims"
 	"gitslice.io/gitslice/cli/internal/cmd/contextcmd"
@@ -14,15 +13,16 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/group"
 	"gitslice.io/gitslice/cli/internal/cmd/slice"
 	stackcmd "gitslice.io/gitslice/cli/internal/cmd/stack"
+	"gitslice.io/gitslice/cli/internal/cmd/workflow"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
 // Test-support exports used by cross-module integration tests in tests/climem
 // without requiring cli to depend on server or storage packages.
 type (
-	TestAllowPatchsetSecretsOutput   = auto.AllowPatchsetSecretsOutput
+	TestAllowPatchsetSecretsOutput   = changeset.AllowPatchsetSecretsOutput
 	TestAPIKeyOutput                 = clibase.APIKeyOutput
-	TestApprovePatchsetCIOutput      = auto.ApprovePatchsetCIOutput
+	TestApprovePatchsetCIOutput      = changeset.ApprovePatchsetCIOutput
 	TestAuthStatusOutput             = auth.StatusOutput
 	TestAuthWebLoginOutput           = auth.WebLoginOutput
 	TestChangesetOutput              = changeset.ChangesetOutput
@@ -36,8 +36,8 @@ type (
 	TestSliceMembersOutput           = slice.MembersOutput
 	TestSliceOutput                  = slice.Output
 	TestStackOutput                  = stackcmd.StackOutput
-	TestWatchChangesetSummary        = auto.WatchChangesetSummary
-	TestWatchNotificationOutput      = auto.WatchNotificationOutput
+	TestWatchChangesetSummary        = workflow.WatchChangesetSummary
+	TestWatchNotificationOutput      = workflow.WatchNotificationOutput
 )
 
 const TestWebLoginKeyPurpose = auth.WebLoginKeyPurpose
@@ -69,5 +69,5 @@ func SetRegisterAgentRetryDelayForTest(d time.Duration) func() {
 }
 
 func SetWatchAppearGraceForTest(d time.Duration) func() {
-	return auto.SetWatchAppearGraceForTest(d)
+	return workflow.SetWatchAppearGraceForTest(d)
 }

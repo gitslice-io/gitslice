@@ -38,6 +38,7 @@ type HostedDeps struct {
 	Files           FileReader // optional if Repo also implements FileReader
 	Changesets      ChangesetClient
 	Checks          CheckClient         // optional
+	Workflows       WorkflowClient      // optional
 	Stacks          StackClient         // optional
 	CodeIntel       CodeIntelClient     // optional; enables go_to_definition, symbol_hover, and semantic find_references
 	SymbolIndex     SymbolIndex         // optional; accelerates find_symbols and find_references
@@ -62,6 +63,10 @@ func NewHostedHTTPHandler(deps HostedDeps) http.Handler {
 	checks := deps.Checks
 	if isNilDep(checks) {
 		checks = nil
+	}
+	workflows := deps.Workflows
+	if isNilDep(workflows) {
+		workflows = nil
 	}
 	stacks := deps.Stacks
 	if isNilDep(stacks) {
@@ -128,6 +133,7 @@ func NewHostedHTTPHandler(deps HostedDeps) http.Handler {
 			Repo:            deps.Repo,
 			Changesets:      deps.Changesets,
 			Checks:          checks,
+			Workflows:       workflows,
 			Stacks:          stacks,
 			CodeIntel:       codeIntel,
 			SymbolIndex:     symbolIndex,
@@ -217,7 +223,6 @@ func NewHostedHTTPHandler(deps HostedDeps) http.Handler {
 				}
 				return nil
 			},
-			LatestCheckRuns: LatestPatchsetCheckRuns,
 			WebResourceURL: func(path string) string {
 				base := strings.TrimRight(strings.TrimSpace(webBaseURL), "/")
 				if base == "" {

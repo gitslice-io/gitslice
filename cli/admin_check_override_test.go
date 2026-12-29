@@ -17,10 +17,11 @@ import (
 type fakeAdminOverrideServer struct {
 	corev1.UnimplementedChangesetServiceServer
 	corev1.UnimplementedChangesetStackServiceServer
+	corev1.UnimplementedCheckServiceServer
 
 	lastSubmitReq *corev1.SubmitChangesetRequest
 	lastStackReq  *corev1.SubmitStackRequest
-	lastCheckReq  *corev1.ReportCheckResultRequest
+	lastCheckReq  *corev1.ReportExternalCheckRequest
 }
 
 func (f *fakeAdminOverrideServer) GetChangeset(_ context.Context, req *corev1.GetChangesetRequest) (*corev1.Changeset, error) {
@@ -56,13 +57,17 @@ func (f *fakeAdminOverrideServer) SubmitStack(_ context.Context, req *corev1.Sub
 	}, nil
 }
 
-func (f *fakeAdminOverrideServer) ReportCheckResult(_ context.Context, req *corev1.ReportCheckResultRequest) (*corev1.ReportCheckResultResponse, error) {
+func (f *fakeAdminOverrideServer) ReportCheck(_ context.Context, req *corev1.ReportExternalCheckRequest) (*corev1.CheckVerdict, error) {
 	f.lastCheckReq = req
-	return &corev1.ReportCheckResultResponse{
+	status := req.GetStatus()
+	if req.GetAdminOverride() {
+		status = "overridden"
+	}
+	return &corev1.CheckVerdict{
 		ChangesetId: req.GetChangesetId(),
 		PatchsetId:  "ps_1",
-		CheckName:   req.GetCheckName(),
-		Status:      req.GetStatus(),
+		CheckKey:    req.GetCheckKey(),
+		Status:      status,
 	}, nil
 }
 
@@ -75,6 +80,7 @@ func TestCLIAdminCheckOverrideFlagsForwardToRPC(t *testing.T) {
 	srv := grpc.NewServer()
 	corev1.RegisterChangesetServiceServer(srv, fake)
 	corev1.RegisterChangesetStackServiceServer(srv, fake)
+	corev1.RegisterCheckServiceServer(srv, fake)
 	go func() { _ = srv.Serve(lis) }()
 	defer srv.Stop()
 
@@ -128,13 +134,13 @@ func TestCLIAdminCheckOverrideFlagsForwardToRPC(t *testing.T) {
 		t.Fatalf("gs submit --stack request = %+v", fake.lastStackReq)
 	}
 
-	// 4. gs cs check <cs> <check> --status pass --override --reason ...
-	run("cs", "check", "cs_override123", "src/github-ci", "--status", "pass", "--override", "--reason", "GH outage")
+	// 4. gs cs check <cs> <check> --status passed --override --reason ...
+	run("cs", "check", "cs_override123", "src/github-ci", "--status", "passed", "--override", "--reason", "GH outage")
 	if fake.lastCheckReq == nil ||
 		!fake.lastCheckReq.GetAdminOverride() ||
 		fake.lastCheckReq.GetOverrideReason() != "GH outage" ||
-		fake.lastCheckReq.GetCheckName() != "src/github-ci" ||
-		fake.lastCheckReq.GetStatus() != "pass" {
+		fake.lastCheckReq.GetCheckKey() != "src/github-ci" ||
+		fake.lastCheckReq.GetStatus() != "passed" {
 		t.Fatalf("gs cs check request = %+v", fake.lastCheckReq)
 	}
 }

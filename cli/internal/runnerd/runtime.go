@@ -8,18 +8,26 @@ import (
 )
 
 const (
+	// WorkflowRuntimeName is the canonical runtime for unified workflow & check runners.
+	WorkflowRuntimeName = "workflow"
+	// AutomationRuntimeName is the legacy alias for WorkflowRuntimeName.
 	AutomationRuntimeName = "automation"
 	// EventsRuntimeName is an event-listener-only runner daemon (--events-only)
-	// that multiplexes push events without executing CI checks.
+	// that multiplexes push events without executing workflow runs.
 	EventsRuntimeName = "events"
-	// CIRuntimeName is the legacy alias for AutomationRuntimeName.
+	// CIRuntimeName is the legacy alias for WorkflowRuntimeName.
 	CIRuntimeName = "ci"
 )
 
-// IsAutomationRuntime reports whether runtime is an automation runner daemon
-// (canonical "automation" or legacy "ci").
+// IsWorkflowRuntime reports whether runtime is a workflow runner daemon
+// (canonical "workflow", or legacy "automation"/"ci").
+func IsWorkflowRuntime(runtime string) bool {
+	return runtime == WorkflowRuntimeName || runtime == AutomationRuntimeName || runtime == CIRuntimeName
+}
+
+// IsAutomationRuntime reports whether runtime is a workflow/automation runner daemon.
 func IsAutomationRuntime(runtime string) bool {
-	return runtime == AutomationRuntimeName || runtime == CIRuntimeName
+	return IsWorkflowRuntime(runtime)
 }
 
 // IsEventsRuntime reports whether runtime is an events-only runner daemon.

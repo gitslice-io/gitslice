@@ -49,24 +49,24 @@ func runnerWarmCacheScope(changesetID string) (scope string, cleanChangesetID st
 func (d *Daemon) prepareRunnerWarmCaches(
 	ctx context.Context,
 	conn *grpc.ClientConn,
-	req *corev1.RunChecks,
-	spec *corev1.CheckRunSpec,
+	serverAddr string,
+	run *corev1.WorkflowRunAssignment,
 	tempDir string,
 	emitLog func(string),
 ) *runnerWarmCacheState {
-	if conn == nil || req == nil || spec == nil {
+	if conn == nil || run == nil {
 		return nil
 	}
-	sliceRef := req.GetSlice()
+	sliceRef := run.GetSlice()
 	if sliceRef == nil || strings.TrimSpace(sliceRef.GetAccount()) == "" || strings.TrimSpace(sliceRef.GetSlice()) == "" {
 		return nil
 	}
 
-	searchRoots := make([]string, 0, len(spec.GetMaterializePaths())+1)
-	if wd := strings.TrimSpace(spec.GetWorkingDir()); wd != "" {
+	searchRoots := make([]string, 0, len(run.GetMaterializePaths())+1)
+	if wd := strings.TrimSpace(run.GetWorkingDir()); wd != "" {
 		searchRoots = append(searchRoots, wd)
 	}
-	for _, p := range spec.GetMaterializePaths() {
+	for _, p := range run.GetMaterializePaths() {
 		rel := strings.TrimPrefix(strings.TrimSpace(p), "/")
 		if rel != "" {
 			searchRoots = append(searchRoots, rel)
@@ -88,10 +88,12 @@ func (d *Daemon) prepareRunnerWarmCaches(
 		return nil
 	}
 
-	scope, changesetID := runnerWarmCacheScope(req.GetChangesetId())
+	scope, changesetID := runnerWarmCacheScope(run.GetChangesetId())
+	if run.GetConfidentialCache() && !run.GetAllowUntrustedCacheRead() {
+		scope += ":confidential"
+	}
 	objCache, _ := d.Host.objectCache()
-	serverAddr, _ := ResolveRunChecksServerAddr(d.Host.ServerAddr, req.GetServerAddr())
-	if serverAddr == "" {
+	if strings.TrimSpace(serverAddr) == "" {
 		serverAddr = d.Host.ServerAddr
 	}
 	clients := warmcache.Clients{

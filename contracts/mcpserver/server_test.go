@@ -173,17 +173,26 @@ func (s *stubChangesetServer) GetChangeset(_ context.Context, req *corev1.GetCha
 	}, nil
 }
 
-func (s *stubChangesetServer) ListCheckRuns(context.Context, *corev1.ListCheckRunsRequest) (*corev1.ListCheckRunsResponse, error) {
-	return &corev1.ListCheckRunsResponse{
-		Runs: []*corev1.CheckRun{
-			{Id: "run_1", CheckName: "gitslice/e2e", PatchsetId: "ps_2", Attempt: 1, Status: "failed", Summary: "flake", CreatedAt: "2026-01-01T00:01:00Z"},
-			{Id: "run_2", CheckName: "gitslice/e2e", PatchsetId: "ps_2", Attempt: 2, Status: "passed", Summary: "green", CreatedAt: "2026-01-01T00:02:00Z"},
-			{Id: "run_0", CheckName: "gitslice/old", PatchsetId: "ps_1", Attempt: 1, Status: "failed", CreatedAt: "2026-01-01T00:00:00Z"},
+func (s *stubChangesetServer) ListChecks(context.Context, *corev1.ListChecksRequest) (*corev1.ListChecksResponse, error) {
+	return &corev1.ListChecksResponse{
+		SubjectId:        "subj_1",
+		RequirementSetId: "rset_1",
+		Checks: []*corev1.CheckVerdict{
+			{
+				CheckKey: "gitslice/e2e",
+				Status:   "passed",
+				Required: true,
+				ActiveEvidence: &corev1.CheckEvidence{
+					EvidenceKind: "runner_execution",
+					Summary:      "green",
+					RunId:        "run_2",
+				},
+			},
 		},
 	}, nil
 }
 
-func TestGetChangesetDeduplicatesLatestCheckRuns(t *testing.T) {
+func TestGetChangesetReturnsAuthoritativeCheckVerdicts(t *testing.T) {
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -207,11 +216,11 @@ func TestGetChangesetDeduplicatesLatestCheckRuns(t *testing.T) {
 		t.Fatalf("getChangeset = %v", err)
 	}
 	out := got.(map[string]any)
-	checks, ok := out["checks"].([]map[string]any)
-	if !ok || len(checks) != 1 {
-		t.Fatalf("checks = %#v, want single deduplicated check run on current patchset", out["checks"])
+	verdicts, ok := out["check_verdicts"].([]map[string]any)
+	if !ok || len(verdicts) != 1 {
+		t.Fatalf("check_verdicts = %#v, want single authoritative check verdict", out["check_verdicts"])
 	}
-	if checks[0]["name"] != "gitslice/e2e" || checks[0]["status"] != "passed" || checks[0]["summary"] != "green" {
-		t.Fatalf("checks[0] = %#v, want latest passed rerun", checks[0])
+	if verdicts[0]["check_key"] != "gitslice/e2e" || verdicts[0]["status"] != "passed" || verdicts[0]["summary"] != "green" {
+		t.Fatalf("verdicts[0] = %#v, want passed verdict", verdicts[0])
 	}
 }

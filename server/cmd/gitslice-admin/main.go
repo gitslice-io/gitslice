@@ -25,7 +25,6 @@ import (
 	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/objectstore/filesystem"
 	"gitslice.io/gitslice/core/treestore"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/projector"
 	_ "gitslice.io/gitslice/server/postgres"
 	"gitslice.io/gitslice/server/service"
@@ -208,12 +207,13 @@ func runAdminProjectReconcile(ctx context.Context, stdout io.Writer, jsonOutput 
 		return err
 	}
 	defer db.Close()
-	autoEngine := automations.NewEngine(automations.Stores{
-		Auth:        db.Auth(),
-		Slices:      db.Slices(),
-		Repository:  db.Repository(),
-		Automations: db.Automations(),
-	}, automations.Options{Tree: service.TreeFiles{Repository: db.Repository(), Objects: objectStore}})
+	wfEngine := service.NewWorkflowEngine(service.WorkflowEngineStores{
+		Auth:       db.Auth(),
+		Slices:     db.Slices(),
+		Repository: db.Repository(),
+		Workflows:  db.Workflows(),
+		Objects:    objectStore,
+	}, service.WorkflowEngineOptions{})
 	runner := projector.NewRunner(projector.Config{
 		Repo:        db.Repository(),
 		Checkpoints: db.Projectors(),
@@ -225,7 +225,7 @@ func runAdminProjectReconcile(ctx context.Context, stdout io.Writer, jsonOutput 
 		Objects:    objectStore,
 		Mirrors:    db.GitMirrors(),
 	})
-	runner.Register(autoEngine.NewTriggerProjector())
+	runner.Register(wfEngine.NewWorkflowProjector())
 	stats, err := runner.Reconcile(ctx, projectorName, targetRef)
 	if err != nil {
 		return err
@@ -292,12 +292,11 @@ func runAdminCompactLogs(ctx context.Context, stdout io.Writer, jsonOutput bool,
 			"sql":  totalSQL,
 		})
 	}
-	fmt.Fprintf(stdout, "compacted %d check run(s) (%d log rows deleted), %d automation run(s) (%d log rows deleted), %d blame snapshot(s), %d patchset(s), %d automation spec(s), %d automation data blob(s); pruned %d outbox row(s) and %d pending_publish row(s)\n",
-		totalLogs.CheckRunsCompacted, totalLogs.CheckLogRowsDeleted,
-		totalLogs.AutomationRunsCompacted, totalLogs.AutomationLogRowsDeleted,
+	fmt.Fprintf(stdout, "compacted %d workflow run(s) (%d log rows deleted), %d blame snapshot(s), %d patchset(s); pruned %d outbox row(s), %d pending_publish row(s), %d workflow run(s)\n",
+		totalLogs.WorkflowRunsCompacted, totalLogs.WorkflowLogRowsDeleted,
 		totalSQL.BlameSnapshotsOffloaded, totalSQL.PatchsetsOffloaded,
-		totalSQL.AutomationSpecsOffloaded, totalSQL.AutomationDataOffloaded,
-		totalSQL.OutboxRowsDeleted, totalSQL.PendingPublishRowsDeleted)
+		totalSQL.OutboxRowsDeleted, totalSQL.PendingPublishRowsDeleted,
+		totalSQL.WorkflowRunsDeleted)
 	return nil
 }
 

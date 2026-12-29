@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	defaultGitHubActionsTemplateRef = "/gitslice/automations/github-actions-ci@v0.4.35"
+	defaultGitHubActionsTemplateRef = "//gitslice/templates/github-actions-ci@v2"
 	defaultChangesetRefPrefix       = "gitslice/cs-"
 )
 
@@ -53,7 +53,7 @@ type MigrateGitHubResult struct {
 	DryRun             bool     `json:"dry_run"`
 	Steps              []string `json:"steps"`
 	WorkflowSnippet    string   `json:"workflow_snippet"`
-	AutomationsSnippet string   `json:"automations_snippet"`
+	WorkflowFileSnippet string  `json:"workflow_file_snippet"`
 }
 
 // ParseGitHubRepoSpec parses "<owner>/<repo>" or a github.com HTTPS URL into
@@ -91,9 +91,9 @@ func BuildMigrateWorkflowSnippet(branch, refPrefix string) string {
 	return fmt.Sprintf("on:\n  pull_request:\n  push:\n    branches:\n      - %s\n      - \"%s*\"\n", branch, refPrefix)
 }
 
-// BuildMigrateAutomationsSnippet builds the unified `.gitslice/config.yaml`
+// BuildMigrateWorkflowFileSnippet builds the v2 `.gitslice/workflows/<check>.yaml`
 // snippet for gating `gs land` / `gs submit` on GitHub Actions CI.
-func BuildMigrateAutomationsSnippet(checkName, tokenSecret, templateRef, ghChecks string) string {
+func BuildMigrateWorkflowFileSnippet(checkName, tokenSecret, templateRef, ghChecks string) string {
 	if checkName == "" {
 		checkName = "github-ci"
 	}
@@ -104,23 +104,24 @@ func BuildMigrateAutomationsSnippet(checkName, tokenSecret, templateRef, ghCheck
 		templateRef = defaultGitHubActionsTemplateRef
 	}
 	var b strings.Builder
-	b.WriteString("version: 1\n\nautomations:\n")
+	b.WriteString("version: 2\n")
+	b.WriteString("description: Mirror GitHub Actions CI results back onto draft changesets\n")
+	b.WriteString("on:\n")
+	b.WriteString("  changeset.mirrored: {}\n")
+	b.WriteString("checks:\n")
 	fmt.Fprintf(&b, "  %s:\n", checkName)
-	b.WriteString("    description: Mirror GitHub Actions CI results back onto draft changesets\n")
-	b.WriteString("    on: [changeset.mirrored]\n")
-	fmt.Fprintf(&b, "    checks: [%s]\n", checkName)
 	b.WriteString("    required: true\n")
-	b.WriteString("    secrets:\n")
-	fmt.Fprintf(&b, "      GITHUB_TOKEN: %s\n", tokenSecret)
-	b.WriteString("    network: [api.github.com]\n")
-	b.WriteString("    action:\n")
-	fmt.Fprintf(&b, "      uses: %s\n", templateRef)
-	b.WriteString("      with:\n")
-	fmt.Fprintf(&b, "        check_name: %s\n", checkName)
+	b.WriteString("secrets:\n")
+	fmt.Fprintf(&b, "  GITHUB_TOKEN: %s\n", tokenSecret)
+	b.WriteString("egress: http-gate\n")
+	b.WriteString("network: [api.github.com]\n")
+	fmt.Fprintf(&b, "uses: %s\n", templateRef)
+	b.WriteString("with:\n")
+	fmt.Fprintf(&b, "  check_name: %s\n", checkName)
 	if strings.TrimSpace(ghChecks) != "" {
-		fmt.Fprintf(&b, "        checks: %q\n", strings.TrimSpace(ghChecks))
+		fmt.Fprintf(&b, "  checks: %q\n", strings.TrimSpace(ghChecks))
 	} else {
-		b.WriteString("        # checks: \"test,lint\"  # optional; omit to require all GH check runs\n")
+		b.WriteString("  # checks: \"test,lint\"  # optional; omit to require all GH check runs\n")
 	}
 	return b.String()
 }
@@ -210,8 +211,8 @@ func runMigrateGitHub(app clibase.App, deps Deps, ctx context.Context, opts clib
 		ChangesetRefPrefix: refPrefix,
 		CheckName:          sliceSlug + "/" + checkName,
 		DryRun:             m.dryRun,
-		WorkflowSnippet:    BuildMigrateWorkflowSnippet(branch, refPrefix),
-		AutomationsSnippet: BuildMigrateAutomationsSnippet(checkName, m.tokenSecret, m.templateRef, m.ghChecks),
+		WorkflowSnippet:     BuildMigrateWorkflowSnippet(branch, refPrefix),
+		WorkflowFileSnippet: BuildMigrateWorkflowFileSnippet(checkName, m.tokenSecret, m.templateRef, m.ghChecks),
 	}
 
 	if m.dryRun {
@@ -343,9 +344,9 @@ func writeMigrateGitHubText(w io.Writer, res MigrateGitHubResult) {
 	for _, line := range strings.Split(strings.TrimRight(res.WorkflowSnippet, "\n"), "\n") {
 		fmt.Fprintf(w, "   %s\n", line)
 	}
-	fmt.Fprintln(w, "\n2. Add .gitslice/config.yaml in the slice root (required: true gates gs land / gs submit directly from config):")
+	fmt.Fprintf(w, "\n2. Add .gitslice/workflows/%s.yaml in the slice root (required: true gates gs land / gs submit directly from config):\n", strings.TrimPrefix(res.CheckName, strings.Split(res.CheckName, "/")[0]+"/"))
 	fmt.Fprintln(w)
-	for _, line := range strings.Split(strings.TrimRight(res.AutomationsSnippet, "\n"), "\n") {
+	for _, line := range strings.Split(strings.TrimRight(res.WorkflowFileSnippet, "\n"), "\n") {
 		fmt.Fprintf(w, "   %s\n", line)
 	}
 	fmt.Fprintf(w, "\nZero lock-in: stop anytime with `gs slice mirror rm %s` — GitHub stays 100%% up to date.\n", res.Slice)

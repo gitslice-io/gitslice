@@ -85,9 +85,8 @@ type Backend interface {
 	Repository() RepositoryStore
 	Slices() SliceStore
 	Changesets() BackendChangesetStore
-	Agents() AgentStore
-	Checks() CheckStore
-	Automations() AutomationStore
+	Runners() RunnerStore
+	Workflows() WorkflowV2Store
 	Events() EventStore
 	DomainEvents() DomainEventStore
 	Blames() BlameStore

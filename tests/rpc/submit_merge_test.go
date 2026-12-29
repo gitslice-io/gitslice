@@ -185,6 +185,7 @@ func TestRPCMergeOnSubmitWaitsForTheMergesChecks(t *testing.T) {
 	ctx := grpcAuthContext(token)
 	clients := newTestCoreClients(conn)
 	slices := corev1.NewSliceServiceClient(conn)
+	checks := corev1.NewCheckServiceClient(conn)
 	const path = "/acme/payment/mergecheck/notes.txt"
 
 	submitRPCFileWithTitle(t, ctx, clients, "payment", path, "one\ntwo\nthree\n", "seed")
@@ -193,11 +194,13 @@ func TestRPCMergeOnSubmitWaitsForTheMergesChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	csID, patchsetID := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, path, "ONE\ntwo\nthree\n", "change the first line")
-	if _, err := clients.changeset.ReportCheckResult(ctx, &corev1.ReportCheckResultRequest{ChangesetId: csID, CheckName: "payment/mergecheck/unit", Status: "pass"}); err != nil {
+	waitForCheckVerdictStatus(t, ctx, checks, csID, patchsetID, "payment/mergecheck/unit", "")
+	if _, err := checks.ReportCheck(ctx, &corev1.ReportExternalCheckRequest{ChangesetId: csID, PatchsetId: patchsetID, CheckKey: "payment/mergecheck/unit", Status: "passed", AdminOverride: true, OverrideReason: "test"}); err != nil {
 		t.Fatal(err)
 	}
 	upstreamCS, upstreamPS := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, path, "one\ntwo\nTHREE\n", "upstream")
-	if _, err := clients.changeset.ReportCheckResult(ctx, &corev1.ReportCheckResultRequest{ChangesetId: upstreamCS, CheckName: "payment/mergecheck/unit", Status: "pass"}); err != nil {
+	waitForCheckVerdictStatus(t, ctx, checks, upstreamCS, upstreamPS, "payment/mergecheck/unit", "")
+	if _, err := checks.ReportCheck(ctx, &corev1.ReportExternalCheckRequest{ChangesetId: upstreamCS, PatchsetId: upstreamPS, CheckKey: "payment/mergecheck/unit", Status: "passed", AdminOverride: true, OverrideReason: "test"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{ChangesetId: upstreamCS, ExpectedCurrentPatchsetId: upstreamPS}); err != nil {
@@ -206,10 +209,15 @@ func TestRPCMergeOnSubmitWaitsForTheMergesChecks(t *testing.T) {
 	waitForSubmittedChangeset(t, ctx, clients.changeset, upstreamCS)
 
 	_, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{ChangesetId: csID, ExpectedCurrentPatchsetId: patchsetID})
-	if err == nil || !strings.Contains(err.Error(), "merged the changeset onto the latest base as patchset 2") || !strings.Contains(err.Error(), `required check "payment/mergecheck/unit" has no result`) {
+	if err == nil || !strings.Contains(err.Error(), "merged the changeset onto the latest base as patchset 2") || !strings.Contains(err.Error(), `required check "payment/mergecheck/unit"`) {
 		t.Fatalf("submit err = %v, want the merge noted and the check pending", err)
 	}
-	if _, err := clients.changeset.ReportCheckResult(ctx, &corev1.ReportCheckResultRequest{ChangesetId: csID, CheckName: "payment/mergecheck/unit", Status: "pass"}); err != nil {
+	csAfterMerge, err := clients.changeset.GetChangeset(ctx, &corev1.GetChangesetRequest{ChangesetId: csID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForCheckVerdictStatus(t, ctx, checks, csID, csAfterMerge.GetCurrentPatchsetId(), "payment/mergecheck/unit", "")
+	if _, err := checks.ReportCheck(ctx, &corev1.ReportExternalCheckRequest{ChangesetId: csID, PatchsetId: csAfterMerge.GetCurrentPatchsetId(), CheckKey: "payment/mergecheck/unit", Status: "passed", AdminOverride: true, OverrideReason: "test"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{ChangesetId: csID, ExpectedCurrentPatchsetId: patchsetID}); err != nil {

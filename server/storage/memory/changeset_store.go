@@ -397,39 +397,6 @@ func (s *ChangesetStore) CopyApprovals(_ context.Context, changesetID, fromPatch
 	return nil
 }
 
-func (s *ChangesetStore) ReportCheckResult(ctx context.Context, changesetID, subjectID, checkName, resultStatus string) (*corev1.ReportCheckResultResponse, error) {
-	s.b.mu.Lock()
-	defer s.b.mu.Unlock()
-	var err error
-	changesetID, err = s.b.resolveChangesetSelectorLocked(changesetID)
-	if err != nil {
-		return nil, err
-	}
-	cs := s.b.changesets[changesetID]
-	if cs == nil {
-		return nil, storage.ErrNotFound
-	}
-	patchset := currentPatchset(cs)
-	if patchset == nil {
-		return nil, storage.ErrConflict
-	}
-	if cs.Status != "draft" {
-		return nil, storage.ErrConflict
-	}
-	checkName = strings.TrimSpace(checkName)
-	resultStatus, ok := storage.NormalizeCheckStatus(resultStatus)
-	if checkName == "" || !ok {
-		return nil, storage.ErrInvalid
-	}
-	key := patchsetRequirementKey(changesetID, patchset.Id)
-	if s.b.checkResults[key] == nil {
-		s.b.checkResults[key] = map[string]string{}
-	}
-	s.b.checkResults[key][checkName] = resultStatus
-	s.b.clearRequirementBlockLocked(cs, patchset.Id)
-	return &corev1.ReportCheckResultResponse{ChangesetId: changesetID, PatchsetId: patchset.Id, CheckName: checkName, Status: resultStatus}, nil
-}
-
 // clearRequirementBlockLocked is the Postgres store's clearRequirementBlockTx.
 func (b *backend) clearRequirementBlockLocked(cs *corev1.Changeset, patchsetID string) {
 	current := currentPatchset(cs)

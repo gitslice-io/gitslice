@@ -75,8 +75,8 @@ func TestMaterializeCheckTreeAndOutbox(t *testing.T) {
 	}
 
 	outbox := &CheckRunOutbox{}
-	outbox.AppendLocked(&corev1.CheckRunUpdate{RunId: "r1", Status: "running", ClientSeq: 1})
-	outbox.AppendLocked(&corev1.CheckRunUpdate{RunId: "r1", Status: "passed", ClientSeq: 2, Final: true})
+	outbox.AppendLocked(&corev1.WorkflowRunUpdate{RunId: "r1", ExecutionEpoch: 1, Phase: "running", ClientSeq: 1})
+	outbox.AppendLocked(&corev1.WorkflowRunUpdate{RunId: "r1", ExecutionEpoch: 1, Phase: "completed", Conclusion: "success", ClientSeq: 2, Final: true})
 	if outbox.AckLocked(1) {
 		t.Fatal("expected outbox not drained after seq 1")
 	}

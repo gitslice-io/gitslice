@@ -245,7 +245,7 @@ func (s *SliceService) tagsProto(ctx context.Context, sliceRefByID map[string]*c
 			Attribution:       attrProto,
 		})
 	}
-	if err := enrichActorAttributions(ctx, s.Auth, s.Agents, attrs...); err != nil {
+	if err := enrichActorAttributions(ctx, s.Auth, s.Runners, attrs...); err != nil {
 		return nil, err
 	}
 	return out, nil

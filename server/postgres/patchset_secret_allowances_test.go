@@ -43,17 +43,17 @@ func TestPatchsetSecretAllowancesPostgres(t *testing.T) {
 	ps1 := createPatchsetPGTest(t, ctx, store, objects, cs.Id, "", writer1, "", "/acme/payment/sec1.txt", "one\n")
 	ps2 := createPatchsetPGTest(t, ctx, store, objects, cs.Id, ps1.Id, writer1, "", "/acme/payment/sec2.txt", "two\n")
 
-	if _, _, err := store.Checks().AllowPatchsetSecrets(ctx, "", ps1.Id, writer1); !errors.Is(err, storage.ErrInvalid) {
+	if _, _, err := store.Workflows().AllowPatchsetSecrets(ctx, "", ps1.Id, writer1); !errors.Is(err, storage.ErrInvalid) {
 		t.Fatalf("empty changeset err = %v, want ErrInvalid", err)
 	}
-	if _, _, err := store.Checks().AllowPatchsetSecrets(ctx, cs.Id, "ps_missing", writer1); !errors.Is(err, storage.ErrNotFound) {
+	if _, _, err := store.Workflows().AllowPatchsetSecrets(ctx, cs.Id, "ps_missing", writer1); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("missing patchset err = %v, want ErrNotFound", err)
 	}
-	if _, err := store.Checks().GetPatchsetSecretAllowance(ctx, cs.Id, ps1.Id); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := store.Workflows().GetPatchsetSecretAllowance(ctx, cs.Id, ps1.Id); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("Get before allow err = %v, want ErrNotFound", err)
 	}
 
-	first, created, err := store.Checks().AllowPatchsetSecrets(ctx, cs.Id, ps1.Id, writer1)
+	first, created, err := store.Workflows().AllowPatchsetSecrets(ctx, cs.Id, ps1.Id, writer1)
 	if err != nil || !created {
 		t.Fatalf("first AllowPatchsetSecrets = (%+v, %v, %v), want created=true", first, created, err)
 	}
@@ -62,7 +62,7 @@ func TestPatchsetSecretAllowancesPostgres(t *testing.T) {
 	}
 
 	// Idempotent repeat call keeps the first actor and timestamp.
-	second, created2, err := store.Checks().AllowPatchsetSecrets(ctx, cs.Id, ps1.Id, writer2)
+	second, created2, err := store.Workflows().AllowPatchsetSecrets(ctx, cs.Id, ps1.Id, writer2)
 	if err != nil || created2 {
 		t.Fatalf("second AllowPatchsetSecrets = (%+v, %v, %v), want created=false", second, created2, err)
 	}
@@ -70,11 +70,11 @@ func TestPatchsetSecretAllowancesPostgres(t *testing.T) {
 		t.Fatalf("second allowance = %+v, want original %+v", second, first)
 	}
 
-	got, err := store.Checks().GetPatchsetSecretAllowance(ctx, cs.Id, ps1.Id)
+	got, err := store.Workflows().GetPatchsetSecretAllowance(ctx, cs.Id, ps1.Id)
 	if err != nil || got.AllowedBySubjectID != writer1 {
 		t.Fatalf("GetPatchsetSecretAllowance(ps1) = %+v, %v", got, err)
 	}
-	if _, err := store.Checks().GetPatchsetSecretAllowance(ctx, cs.Id, ps2.Id); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := store.Workflows().GetPatchsetSecretAllowance(ctx, cs.Id, ps2.Id); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("GetPatchsetSecretAllowance(ps2) = %v, want ErrNotFound", err)
 	}
 }

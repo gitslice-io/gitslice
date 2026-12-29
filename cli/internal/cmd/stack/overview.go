@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/clibase"
-	"gitslice.io/gitslice/contracts/mcpserver"
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
@@ -46,20 +45,27 @@ type StackOverviewOutput struct {
 	Entries           []StackOverviewEntry `json:"changesets"`
 }
 
-// CurrentPatchsetChecks lists the latest run of each check on the patchset.
+// CurrentPatchsetChecks lists the current check verdicts on the patchset.
 // A server or caller that cannot list them gets none.
 func CurrentPatchsetChecks(ctx context.Context, conn *grpc.ClientConn, changesetID, patchsetID string) []CheckOutput {
 	if patchsetID == "" {
 		return nil
 	}
-	res, err := corev1.NewCheckServiceClient(conn).ListCheckRuns(ctx, &corev1.ListCheckRunsRequest{ChangesetId: changesetID, PatchsetId: patchsetID})
+	res, err := corev1.NewCheckServiceClient(conn).ListChecks(ctx, &corev1.ListChecksRequest{ChangesetId: changesetID, PatchsetId: patchsetID})
 	if err != nil {
 		return nil
 	}
-	latest := mcpserver.LatestPatchsetCheckRuns(res.GetRuns(), patchsetID)
-	out := make([]CheckOutput, 0, len(latest))
-	for _, run := range latest {
-		out = append(out, CheckOutput{Name: run.GetCheckName(), Status: run.GetStatus(), RunID: run.GetId(), Daemon: run.GetDaemonName()})
+	verdicts := res.GetChecks()
+	out := make([]CheckOutput, 0, len(verdicts))
+	for _, v := range verdicts {
+		if v == nil || strings.EqualFold(v.GetApplicability(), "not_applicable") {
+			continue
+		}
+		runID := ""
+		if ev := v.GetActiveEvidence(); ev != nil {
+			runID = ev.GetRunId()
+		}
+		out = append(out, CheckOutput{Name: v.GetCheckKey(), Status: v.GetStatus(), RunID: runID})
 	}
 	return out
 }
@@ -203,24 +209,32 @@ func SummarizeChecksOneLine(checks []CheckOutput) string {
 	if len(checks) == 0 {
 		return ""
 	}
-	var pass, fail, running int
+	var pass, fail, running, total int
 	for _, c := range checks {
 		switch strings.ToLower(strings.TrimSpace(c.Status)) {
-		case "passed", "pass", "succeeded", "success":
+		case "not_applicable":
+			continue
+		case "passed", "pass", "succeeded", "success", "overridden":
+			total++
 			pass++
-		case "failed", "fail", "errored", "error", "timed_out":
+		case "failed", "fail", "errored", "error", "infra_error", "timed_out", "canceled":
+			total++
 			fail++
 		default:
+			total++
 			running++
 		}
 	}
+	if total == 0 {
+		return ""
+	}
 	if fail > 0 {
-		return fmt.Sprintf("%d/%d passed (%d failed)", pass, len(checks), fail)
+		return fmt.Sprintf("%d/%d passed (%d failed)", pass, total, fail)
 	}
 	if running > 0 {
-		return fmt.Sprintf("%d/%d passed (%d pending)", pass, len(checks), running)
+		return fmt.Sprintf("%d/%d passed (%d pending)", pass, total, running)
 	}
-	return fmt.Sprintf("%d/%d passed", pass, len(checks))
+	return fmt.Sprintf("%d/%d passed", pass, total)
 }
 
 // SummarizeApprovalsOneLine condenses submit block reason or approval

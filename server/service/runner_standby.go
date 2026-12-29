@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
+	"gitslice.io/gitslice/contracts/workflowspec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
@@ -11,19 +13,10 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// standbyPollAfter is how long a detached daemon waits between polls. It sets
-// how soon a queued check starts on an idle daemon, and it must stay well
-// under storage.DaemonStaleAfter so a polling daemon keeps counting as online.
 const standbyPollAfter = 30 * time.Second
 
-// StandbyPoll keeps a detached checks-only daemon registered and online, and
-// says whether check runs are queued for it. The daemon then connects, and
-// Connect delivers them.
-//
-// A daemon that holds Connect open keeps the server busy around the clock, so
-// a server that bills while it handles requests (Cloud Run) never gets to
-// idle. A daemon that detaches when it has nothing to do costs one short
-// request every poll.
+// StandbyPoll keeps a detached runner registered and online, reporting capacity-aware
+// eligible_queued workflow runs (H25) plus Doorbell WebSocket wake-up credentials.
 func (s *RunnerService) StandbyPoll(ctx context.Context, req *corev1.StandbyPollRequest) (*corev1.StandbyPollResponse, error) {
 	subjectID, err := requireSubject(ctx)
 	if err != nil {
@@ -32,23 +25,22 @@ func (s *RunnerService) StandbyPoll(ctx context.Context, req *corev1.StandbyPoll
 	if err := requireUnrestrictedKey(ctx, subjectID); err != nil {
 		return nil, err
 	}
-	if !isAutomationDaemonRuntime(req.GetRuntime()) {
-		return nil, status.Error(codes.FailedPrecondition, "only a runner daemon (gs runner start) can wait on standby; stay connected instead")
+	if !isWorkflowRunnerRuntime(req.GetRuntime()) {
+		return nil, status.Error(codes.FailedPrecondition, "only a workflow runner (gs runner start) can wait on standby")
 	}
 	if s.gate != nil && !s.gate.Awake() {
-		// Server is scaled-to-zero idle: no user traffic has arrived to enqueue
-		// checks, so avoid touching SQL and keep the database asleep.
 		return &corev1.StandbyPollResponse{
 			Pending:          false,
+			EligibleQueued:   0,
 			PollAfterMs:      standbyPollAfter.Milliseconds(),
 			LatestCliVersion: s.cachedLatestCLIVersion(),
 		}, nil
 	}
-	account, err := s.daemonAccountForSubject(ctx, subjectID)
+	account, err := s.runnerAccountForSubject(ctx, subjectID)
 	if err != nil {
 		return nil, err
 	}
-	daemon, err := s.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
+	runner, err := s.Runners.RegisterRunner(ctx, storage.RunnerInput{
 		SubjectID: subjectID,
 		Account:   account,
 		Name:      req.GetName(),
@@ -59,72 +51,77 @@ func (s *RunnerService) StandbyPoll(ctx context.Context, req *corev1.StandbyPoll
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	s.notifyRunnerIfChanged(ctx, daemon)
-	pending := false
-	if s.Checks != nil {
-		// Queued runs this process may claim, or runs it already holds
-		// (design/32 layer 3).
-		pending, err = s.Checks.HasPendingCheckRuns(ctx, daemon.Id, storage.InstanceKey(daemon.Id, req.GetInstanceId()))
-		if err != nil {
-			return nil, grpcError(err)
-		}
-	}
-	if !pending && s.Automations != nil {
-		ownerSubject := subjectID
-		if owners, oerr := s.Agents.DaemonSubjects(ctx, []string{daemon.GetId()}); oerr == nil && owners[daemon.GetId()] != "" {
-			ownerSubject = owners[daemon.GetId()]
-		}
-		for _, acct := range daemonServedAccounts(ctx, daemon, s.Agents, s.Slices) {
-			runs, listErr := s.Automations.ListQueuedRunnerRuns(ctx, acct, "", 50)
-			if listErr != nil {
-				continue
-			}
-			for _, run := range runs {
-				if daemonMatchesAutomationRun(daemon, ownerSubject, run) {
-					pending = true
-					break
-				}
-			}
-			if pending {
-				break
-			}
-		}
-	}
+	s.notifyRunnerIfChanged(ctx, runner)
+
+	eligibleQueued := s.countEligibleQueuedForRunner(ctx, runner, subjectID)
 	resp := &corev1.StandbyPollResponse{
-		DaemonId:         daemon.Id,
-		Pending:          pending,
+		RunnerId:         runner.GetId(),
+		Pending:          eligibleQueued > 0,
+		EligibleQueued:   int32(eligibleQueued),
 		PollAfterMs:      standbyPollAfter.Milliseconds(),
 		LatestCliVersion: s.LatestCLIVersion(ctx),
 	}
 	if s.doorbell != nil {
-		// The daemon waits on the doorbell and polls only as a safety net
-		// (design/32 layer 1); it counts as online meanwhile.
 		now := time.Now()
 		resp.DoorbellUrl = s.doorbell.WaitURL()
-		resp.DoorbellToken = s.doorbell.Token(daemon.Id, now.Add(doorbellTokenLife))
-		standbyUntil := time.Time{} // polling: its polls keep it online
+		resp.DoorbellToken = s.doorbell.Token(runner.GetId(), now.Add(doorbellTokenLife))
+		standbyUntil := time.Time{}
 		if req.GetDoorbellOpen() {
-			// Only advertise the long safety-poll interval once the server has
-			// armed standby_until; otherwise a daemon that sleeps for
-			// SafetyPollAfterMs without confirming DoorbellOpen=true would go
-			// stale after DaemonStaleAfter and appear offline.
 			resp.SafetyPollAfterMs = doorbellSafetyPoll.Milliseconds()
 			standbyUntil = now.Add(doorbellSafetyPoll + doorbellStandbyGrace)
-			s.trackStandbyDaemon(daemon.Id, req.GetVersion(), standbyUntil)
+			s.trackStandbyDaemon(runner.GetId(), req.GetVersion(), standbyUntil)
 		} else {
-			s.untrackStandbyDaemon(daemon.Id)
+			s.untrackStandbyDaemon(runner.GetId())
 		}
-		if err := s.Agents.SetDaemonStandby(ctx, daemon.Id, standbyUntil); err != nil {
+		if err := s.Runners.SetRunnerStandby(ctx, runner.GetId(), standbyUntil); err != nil {
 			return nil, grpcError(err)
 		}
 	}
 	return resp, nil
 }
 
-// mergeRunnerMetadata clones incoming metadata and fills in top-level
-// container_runtimes, allow_host_exec, and check_concurrency when absent.
-// Returns nil when the client sent no metadata (preserving stored metadata
-// from newer daemons and keeping legacy daemons clean).
+func (s *RunnerService) countEligibleQueuedForRunner(ctx context.Context, runner *corev1.Runner, ownerSubject string) int {
+	if s == nil || s.Workflows == nil || runner == nil {
+		return 0
+	}
+	runs, err := s.Workflows.ListClaimableRunnerRuns(ctx, 100)
+	if err != nil || len(runs) == 0 {
+		return 0
+	}
+	count := 0
+	for _, run := range runs {
+		switch run.QueueReason {
+		case "concurrency_capped", "approval_required", "grant_required":
+			continue
+		}
+		if !run.IsRoot && run.ParentRunID != "" {
+			if parent, perr := s.Workflows.GetRun(ctx, run.ParentRunID); perr != nil || parent.Phase != "waiting" {
+				continue
+			}
+		}
+		if run.TargetSliceID != "" && run.AuthorityDigest != "" {
+			okGrant, gerr := s.Workflows.HasActiveSliceBinding(ctx, run.AccountID, run.WorkflowID, run.TargetSliceID, run.TargetSliceVersion, run.CheckoutScopeHash, run.AuthorityDigest)
+			if gerr != nil || !okGrant {
+				continue
+			}
+		}
+		enrolled, exposed := runnerAuthorizedForAccount(ctx, runner, run.AccountID, s.Runners, s.Slices)
+		if !enrolled && !exposed {
+			continue
+		}
+		var wf workflowspec.CompiledWorkflow
+		if inv, ierr := s.Workflows.GetInvocation(ctx, run.InvocationID); ierr == nil {
+			if rev, rerr := s.Workflows.GetRevision(ctx, inv.RevisionDigest); rerr == nil {
+				_ = json.Unmarshal([]byte(rev.CompiledSpecJSON), &wf)
+			}
+		}
+		if runnerMatchesWorkflowRun(runner, ownerSubject, run, wf) {
+			count++
+		}
+	}
+	return count
+}
+
 func mergeRunnerMetadata(meta *corev1.RunnerMetadata, runtimes []string, allowHostExec bool, concurrency int32) *corev1.RunnerMetadata {
 	if meta == nil {
 		return nil
@@ -139,8 +136,8 @@ func mergeRunnerMetadata(meta *corev1.RunnerMetadata, runtimes []string, allowHo
 	if !out.AllowHostExec && allowHostExec {
 		out.AllowHostExec = true
 	}
-	if out.CheckConcurrency == 0 && concurrency > 0 {
-		out.CheckConcurrency = concurrency
+	if out.Concurrency == 0 && concurrency > 0 {
+		out.Concurrency = concurrency
 	}
 	return storage.NormalizeRunnerMetadata(out)
 }

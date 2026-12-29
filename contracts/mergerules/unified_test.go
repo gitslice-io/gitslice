@@ -7,27 +7,27 @@ import (
 
 func TestUnifiedConfigParseAndDualReadLookup(t *testing.T) {
 	// Sequence shorthand
-	fSeq, present, err := ParseConfig("/acme/app", []byte("version: 1\nmerge:\n  - paths: [\"go.sum\"]\n    merge: union\n"))
+	fSeq, present, err := ParseConfig("/acme/app", []byte("version: 2\nmerge:\n  - paths: [\"go.sum\"]\n    merge: union\n"))
 	if err != nil || !present || fSeq == nil || len(fSeq.Rules) != 1 || fSeq.Rules[0].Strategy != Union {
 		t.Fatalf("ParseConfig(seq) = (%+v, %v, %v)", fSeq, present, err)
 	}
 
 	// Mapping form with merge_on_submit
-	fMap, present, err := ParseConfig("/acme/app", []byte("version: 1\nmerge:\n  merge_on_submit: true\n  rules:\n    - paths: [\"**/*.lock\"]\n      merge: newest\n"))
+	fMap, present, err := ParseConfig("/acme/app", []byte("version: 2\nmerge:\n  merge_on_submit: true\n  rules:\n    - paths: [\"**/*.lock\"]\n      merge: newest\n"))
 	if err != nil || !present || fMap == nil || fMap.MergeOnSubmit == nil || !*fMap.MergeOnSubmit {
 		t.Fatalf("ParseConfig(map) = (%+v, %v, %v)", fMap, present, err)
 	}
 
 	// Absent section
-	if f, ok, err := ParseConfig("/acme/app", []byte("version: 1\nowners: []\n")); err != nil || ok || f != nil {
+	if f, ok, err := ParseConfig("/acme/app", []byte("version: 2\nowners: []\n")); err != nil || ok || f != nil {
 		t.Fatalf("ParseConfig(absent) = (%+v, %v, %v)", f, ok, err)
 	}
 
 	// Unified-only resolver for both rules and merge_on_submit
 	files := map[string]string{
-		"/acme/.gitslice/config.yaml":            "version: 1\nmerge:\n  merge_on_submit: true\n  rules:\n    - paths: [\"go.sum\"]\n      merge: newest\n",
-		"/acme/app/.gitslice/config.yaml":        "version: 1\nmerge:\n  rules:\n    - paths: [\"go.sum\"]\n      merge: union\n",
-		"/acme/app/strict/.gitslice/config.yaml": "version: 1\nmerge:\n  merge_on_submit: false\n",
+		"/acme/.gitslice/config.yaml":            "version: 2\nmerge:\n  merge_on_submit: true\n  rules:\n    - paths: [\"go.sum\"]\n      merge: newest\n",
+		"/acme/app/.gitslice/config.yaml":        "version: 2\nmerge:\n  rules:\n    - paths: [\"go.sum\"]\n      merge: union\n",
+		"/acme/app/strict/.gitslice/config.yaml": "version: 2\nmerge:\n  merge_on_submit: false\n",
 	}
 	resolver := NewResolver(func(_ context.Context, _, p string) ([]byte, bool, error) {
 		v, ok := files[p]

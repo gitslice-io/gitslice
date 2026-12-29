@@ -1,664 +1,68 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
 	"strings"
-	"sync"
 	"time"
 
-	"gitslice.io/gitslice/contracts/model"
+	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
-	"gitslice.io/gitslice/server/internal/pubsub"
-	"gitslice.io/gitslice/server/internal/runnerhub"
-	"gitslice.io/gitslice/server/service/internal/svckit"
+	"gitslice.io/gitslice/server/service/notification"
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-// checkLogHeartbeatInterval controls how often CheckService.StreamCheckRun
-// emits a keepalive frame during silent build/test stretches (design/44).
-// Variable for deterministic tests.
-var checkLogHeartbeatInterval = 20 * time.Second
+const maxExternalCheckLogBytes = 4 << 20
 
-// CheckService implements gitslice.core.v1.CheckService for querying and
-// reporting CI check runs, artifacts, and logs on patchsets.
+// CheckService implements gitslice.core.v1.CheckService (all 6 RPCs):
+// check verdicts, immutable evidence logs, external/override reporting,
+// local CI attestation approval, and patchset CI/secrets trust authorization.
 type CheckService struct {
-	Auth          roleAndSubjectStore
+	Auth          storage.AuthStore
 	Changesets    storage.ChangesetStore
 	Slices        storage.SliceStore
 	Repository    storage.RepositoryStore
-	Checks        storage.CheckStore
+	Workflows     storage.WorkflowV2Store
 	Notifications storage.NotificationStore
-	Automations   storage.AutomationStore
-	// Agents and hub say whether a run's daemon is connected, so a queued
-	// run can say what it waits for.
-	Agents storage.AgentStore
-
-	checkLogs  *pubsub.Hub[*corev1.CheckRunLog]
-	dispatcher *checkDispatcher
-	hub        *runnerhub.Hub
-
-	localFlakeMu    sync.Mutex
-	localFlakeState *dispatcherFlakeState
+	Runners       storage.RunnerStore
+	Objects       ObjectStore
+	Engine        *WorkflowEngine
+	watch         *notification.WatchHub
 }
 
-func (s *CheckService) flakeState() *dispatcherFlakeState {
-	if s == nil {
-		return nil
-	}
-	if s.dispatcher != nil {
-		return flakeStateForDispatcher(s.dispatcher)
-	}
-	s.localFlakeMu.Lock()
-	defer s.localFlakeMu.Unlock()
-	if s.localFlakeState == nil {
-		s.localFlakeState = newDispatcherFlakeState()
-	}
-	return s.localFlakeState
+var _ corev1.CheckServiceServer = (*CheckService)(nil)
+
+func checkEvidenceLogObjectKey(evidenceID string) string {
+	return "check-evidence-logs/" + strings.TrimSpace(evidenceID)
 }
 
-// SetFlakeRetryPolicy configures bounded auto-retry behavior for transient
-// infrastructure check failures on this CheckService and its dispatcher.
-func (s *CheckService) SetFlakeRetryPolicy(policy FlakeRetryPolicy) {
-	st := s.flakeState()
-	if st == nil {
-		return
-	}
-	st.mu.Lock()
-	st.policy = policy
-	st.mu.Unlock()
-}
-
-// FlakeRetryPolicy returns the active transient flake auto-retry policy.
-func (s *CheckService) FlakeRetryPolicy() FlakeRetryPolicy {
-	st := s.flakeState()
-	if st == nil {
-		return DefaultFlakeRetryPolicy()
-	}
-	st.mu.RLock()
-	p := st.policy
-	st.mu.RUnlock()
-	return p
-}
-
-// SetExternalFlakeRetryHook registers an optional callback invoked when an
-// external/automation check run is auto-retried after a transient flake.
-func (s *CheckService) SetExternalFlakeRetryHook(fn ExternalFlakeRetryHook) {
-	st := s.flakeState()
-	if st == nil {
-		return
-	}
-	st.mu.Lock()
-	st.extHook = fn
-	st.mu.Unlock()
-}
-
-// WaitFlakeRetries waits for any in-flight asynchronous flake retry evaluations
-// scheduled for this CheckService's dispatcher to complete.
-func (s *CheckService) WaitFlakeRetries() {
-	if st := s.flakeState(); st != nil {
-		st.waitAsync()
-	}
-}
-
-// EvaluateFlakeAutoRetry classifies a terminal failed/errored check run and
-// enqueues a bounded automatic retry when it matches a transient infra flake.
-func (s *CheckService) EvaluateFlakeAutoRetry(ctx context.Context, run *corev1.CheckRun) (FlakeRetryResult, error) {
-	st := s.flakeState()
-	if st == nil {
-		return FlakeRetryResult{SkipReason: "check service not configured"}, nil
-	}
-	st.mu.RLock()
-	policy := st.policy
-	tracker := st.tracker
-	extHook := st.extHook
-	st.mu.RUnlock()
-
-	var objects ObjectStore
-	if s.dispatcher != nil {
-		objects = s.dispatcher.ObjectStore
-	}
-	ctrl := &FlakeRetryController{
-		Checks:          s.Checks,
-		Changesets:      s.Changesets,
-		Slices:          s.Slices,
-		Repository:      s.Repository,
-		ObjectStore:     objects,
-		Dispatcher:      s.dispatcher,
-		Policy:          policy,
-		Tracker:         tracker,
-		OnExternalRetry: extHook,
-		locks:           &st.locks,
-	}
-	return ctrl.EvaluateAndRetry(ctx, run)
-}
-
-// FlakeRetryHistory returns recorded automatic flake retries matching the
-// non-empty filter fields.
-func (s *CheckService) FlakeRetryHistory(changesetID, patchsetID, checkName string) []FlakeRetryRecord {
-	st := s.flakeState()
-	if st == nil {
-		return nil
-	}
-	return st.tracker.List(changesetID, patchsetID, checkName)
-}
-
-// annotateDaemons fills in whether each run's daemon is online and when it
-// was last seen. A lookup that fails leaves the run as stored.
-func (s *CheckService) annotateDaemons(ctx context.Context, runs ...*corev1.CheckRun) {
-	if s == nil || s.Agents == nil || len(runs) == 0 {
-		return
-	}
-	var daemonIDs []string
-	for _, run := range runs {
-		if daemonID := strings.TrimSpace(run.GetDaemonId()); daemonID != "" {
-			daemonIDs = append(daemonIDs, daemonID)
-		}
-	}
-	if len(daemonIDs) == 0 {
-		return
-	}
-	daemons, err := s.Agents.GetDaemonsByIDs(ctx, daemonIDs)
-	if err != nil {
-		return
-	}
-	for _, run := range runs {
-		daemonID := strings.TrimSpace(run.GetDaemonId())
-		daemon := daemons[daemonID]
-		if daemon == nil {
-			continue
-		}
-		run.DaemonLastSeenAt = daemon.GetLastSeenAt()
-		run.DaemonOnline = daemon.GetStatus() == "online"
-		if s.hub != nil {
-			if _, connected := s.hub.Daemon(daemonID); connected {
-				run.DaemonOnline = true
-			}
-		}
-	}
-}
-
-func (s *CheckService) filterAndRedactCheckRuns(ctx context.Context, subjectID string, runs []*corev1.CheckRun) ([]*corev1.CheckRun, error) {
-	if len(runs) == 0 {
-		return runs, nil
-	}
-	authzHelper := s.runAuthorizer()
-	out := make([]*corev1.CheckRun, 0, len(runs))
-	var annotate []*corev1.CheckRun
-	for _, run := range runs {
-		if run == nil {
-			continue
-		}
-		access, err := authzHelper.AuthorizeCheckRun(ctx, subjectID, run)
-		if err != nil {
-			if status.Code(err) == codes.PermissionDenied {
-				continue
-			}
-			return nil, err
-		}
-		if !access.ViewSummary {
-			continue
-		}
-		if !access.ViewDetails {
-			out = append(out, svckit.RedactCheckRunSummary(run))
-			continue
-		}
-		out = append(out, run)
-		annotate = append(annotate, run)
-	}
-	if len(annotate) > 0 {
-		s.annotateDaemons(ctx, annotate...)
-	}
-	return out, nil
-}
-
-func (s *CheckService) ListCheckRuns(ctx context.Context, req *corev1.ListCheckRunsRequest) (*corev1.ListCheckRunsResponse, error) {
-	subjectID, err := requireSubject(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if req.ChangesetId == "" && req.PatchsetId == "" {
-		return nil, status.Error(codes.InvalidArgument, "changeset_id or patchset_id is required")
-	}
-	if req.ChangesetId != "" {
-		cs, err := s.authorizedChangeset(ctx, subjectID, req.ChangesetId, authz.ActionRead)
-		if err != nil {
-			return nil, err
-		}
-		resolvedID := req.ChangesetId
-		if cs != nil && strings.TrimSpace(cs.GetId()) != "" {
-			resolvedID = cs.GetId()
-		}
-		runs, err := s.Checks.ListCheckRuns(ctx, resolvedID, req.PatchsetId)
-		if err != nil {
-			return nil, grpcError(err)
-		}
-		runs, err = s.filterAndRedactCheckRuns(ctx, subjectID, runs)
-		if err != nil {
-			return nil, err
-		}
-		return &corev1.ListCheckRunsResponse{Runs: runs}, nil
-	}
-
-	runs, err := s.Checks.ListCheckRuns(ctx, "", req.PatchsetId)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	if len(runs) == 0 {
-		return &corev1.ListCheckRunsResponse{}, nil
-	}
-	if _, err := s.authorizedChangeset(ctx, subjectID, runs[0].GetChangesetId(), authz.ActionRead); err != nil {
-		return nil, err
-	}
-	runs, err = s.filterAndRedactCheckRuns(ctx, subjectID, runs)
-	if err != nil {
-		return nil, err
-	}
-	return &corev1.ListCheckRunsResponse{Runs: runs}, nil
-}
-
-func (s *CheckService) runAuthorizer() svckit.RunAuthorizer {
-	return svckit.RunAuthorizer{
-		Auth:        s.Auth,
-		Changesets:  s.Changesets,
-		Slices:      s.Slices,
-		Automations: s.Automations,
-	}
-}
-
-func (s *CheckService) GetCheckRun(ctx context.Context, req *corev1.GetCheckRunRequest) (*corev1.CheckRun, error) {
-	subjectID, err := requireSubject(ctx)
-	if err != nil {
-		return nil, err
-	}
-	runID := strings.TrimSpace(req.RunId)
-	if runID == "" {
-		return nil, status.Error(codes.InvalidArgument, "run_id is required")
-	}
-	run, err := s.Checks.GetCheckRun(ctx, runID)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	access, err := s.runAuthorizer().AuthorizeCheckRun(ctx, subjectID, run)
-	if err != nil {
-		return nil, err
-	}
-	if !access.ViewSummary {
-		return nil, status.Error(codes.PermissionDenied, "access denied to check run")
-	}
-	if !access.ViewDetails {
-		return svckit.RedactCheckRunSummary(run), nil
-	}
-	s.annotateDaemons(ctx, run)
-	return run, nil
-}
-
-func (s *CheckService) RerunCheck(ctx context.Context, req *corev1.RerunCheckRequest) (*corev1.CheckRun, error) {
-	subjectID, err := requireSubject(ctx)
-	if err != nil {
-		return nil, err
-	}
-	runID := strings.TrimSpace(req.RunId)
-	if runID == "" {
-		return nil, status.Error(codes.InvalidArgument, "run_id is required")
-	}
-	run, err := s.Checks.GetCheckRun(ctx, runID)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	access, err := s.runAuthorizer().AuthorizeCheckRun(ctx, subjectID, run)
-	if err != nil {
-		return nil, err
-	}
-	if !access.Rerun {
-		return nil, status.Error(codes.PermissionDenied, "access denied to rerun check run")
-	}
-	if run.GetIsPreview() {
-		return nil, status.Error(codes.FailedPrecondition, "preview check runs cannot be rerun as checks; rerun the automation instead")
-	}
-	cs, slice, err := s.authorizedChangesetAndSlice(ctx, subjectID, run.GetChangesetId(), authz.ActionReview)
-	if err != nil {
-		return nil, err
-	}
-	if cs.GetStatus() != "draft" {
-		return nil, status.Errorf(codes.FailedPrecondition, "cannot rerun checks on %s changeset", cs.GetStatus())
-	}
-	patchset := patchsetByID(cs, run.GetPatchsetId())
-	if patchset == nil {
-		return nil, grpcError(storage.ErrNotFound)
-	}
-	return s.dispatcher.rerunCheck(ctx, cs, slice, patchset, run)
-}
-
-// AllowPatchsetSecrets explicitly authorizes folder/account secrets for a
-// specific patchset's CI runs and re-queues CI checks on that patchset
-// (design/36 §1).
-func (s *CheckService) AllowPatchsetSecrets(ctx context.Context, req *corev1.AllowPatchsetSecretsRequest) (*corev1.AllowPatchsetSecretsResponse, error) {
-	subjectID, err := requireSubject(ctx)
-	if err != nil {
-		return nil, err
-	}
-	changesetID := strings.TrimSpace(req.GetChangesetId())
-	if changesetID == "" {
-		return nil, status.Error(codes.InvalidArgument, "changeset_id is required")
-	}
-	cs, slice, err := s.authorizedChangesetAndSlice(ctx, subjectID, changesetID, authz.ActionReview)
-	if err != nil {
-		return nil, err
-	}
-	if cs.GetStatus() != "draft" {
-		return nil, status.Errorf(codes.FailedPrecondition, "cannot allow secrets on %s changeset", cs.GetStatus())
-	}
-
-	var patchset *corev1.Patchset
-	if patchsetID := strings.TrimSpace(req.GetPatchsetId()); patchsetID != "" {
-		patchset = patchsetByID(cs, patchsetID)
-		if patchset == nil {
-			return nil, grpcError(storage.ErrNotFound)
-		}
-	} else {
-		patchset = currentPatchset(cs)
-		if patchset == nil {
-			return nil, status.Error(codes.FailedPrecondition, "changeset has no patchset")
-		}
-	}
-
-	repo := s.Repository
-	if repo == nil && s.dispatcher != nil {
-		repo = s.dispatcher.Repository
-	}
-	headCommitID, err := targetRefHeadCommitID(ctx, repo, cs)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	touched, err := patchsetTouchedSensitiveCIPathAt(ctx, repo, headCommitID, patchset)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	if touched != "" {
-		if err := authorizeAccount(ctx, s.Auth, subjectID, slice.GetRef().GetAccount(), authz.ActionAdmin); err != nil {
-			return nil, status.Errorf(codes.PermissionDenied, "patchset modifies %s; only an account admin can allow secrets for it", touched)
-		}
-	}
-
-	storeCtx, _ := withCapturedAttribution(ctx, s.Auth, subjectID)
-	allowance, created, err := s.Checks.AllowPatchsetSecrets(storeCtx, cs.GetId(), patchset.GetId(), subjectID)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-
-	// Allowing secrets on an external public-slice patchset is strictly
-	// stronger than secretless CI approval, so also record CI approval when the
-	// patchset was still gated (unlocking automations, draft Git mirroring, and
-	// changeset.mirrored gates without requiring a separate approve-ci call).
-	ciCreated := false
-	if s.Auth != nil {
-		psAuthor := strings.TrimSpace(patchset.GetAuthor())
-		if psAuthor == "" {
-			psAuthor = strings.TrimSpace(cs.GetAuthor())
-		}
-		if autoAllowed, aerr := authz.New(s.Auth).AllowsPublicSliceAutoCompute(ctx, psAuthor, cs.GetAuthor(), slice); aerr == nil && !autoAllowed {
-			_, ciCreated, err = s.Checks.ApprovePatchsetCI(storeCtx, cs.GetId(), patchset.GetId(), subjectID)
-			if err != nil {
-				return nil, grpcError(err)
-			}
-			if ciCreated {
-				notifyPatchsetCIApproved(ctx, s.Auth, s.Notifications, cs, patchset, subjectID)
-			}
-		}
-	}
-
-	var rerunChecks []*corev1.CheckRun
-	if s.dispatcher != nil && !(ciCreated && s.dispatcher.Engine != nil) {
-		rerunChecks, err = s.dispatcher.dispatchAllowedPatchsetChecks(ctx, cs, slice, patchset, created)
-		if err != nil {
-			return nil, err
-		}
-		s.annotateDaemons(ctx, rerunChecks...)
-	}
-	attrProto := allowance.Attribution.ToProto()
-	if err := enrichActorAttributions(ctx, s.Auth, s.Agents, attrProto); err != nil {
-		return nil, grpcError(err)
-	}
-	return &corev1.AllowPatchsetSecretsResponse{
-		ChangesetId:        allowance.ChangesetID,
-		PatchsetId:         allowance.PatchsetID,
-		AllowedBySubjectId: allowance.AllowedBySubjectID,
-		AllowedAt:          formatTime(allowance.CreatedAt),
-		RerunChecks:        rerunChecks,
-		Attribution:        attrProto,
-	}, nil
-}
-
-// ApprovePatchsetCI explicitly authorizes secretless CI compute (automations,
-// checks, and draft branch mirroring) for a specific external patchset on a
-// public slice without granting standing contributor membership or secrets.
-func (s *CheckService) ApprovePatchsetCI(ctx context.Context, req *corev1.ApprovePatchsetCIRequest) (*corev1.ApprovePatchsetCIResponse, error) {
-	subjectID, err := requireSubject(ctx)
-	if err != nil {
-		return nil, err
-	}
-	changesetID := strings.TrimSpace(req.GetChangesetId())
-	if changesetID == "" {
-		return nil, status.Error(codes.InvalidArgument, "changeset_id is required")
-	}
-	cs, slice, err := s.authorizedChangesetAndSlice(ctx, subjectID, changesetID, authz.ActionReview)
-	if err != nil {
-		return nil, err
-	}
-	if cs.GetStatus() != "draft" {
-		return nil, status.Errorf(codes.FailedPrecondition, "cannot approve CI on %s changeset", cs.GetStatus())
-	}
-
-	var patchset *corev1.Patchset
-	if patchsetID := strings.TrimSpace(req.GetPatchsetId()); patchsetID != "" {
-		patchset = patchsetByID(cs, patchsetID)
-		if patchset == nil {
-			return nil, grpcError(storage.ErrNotFound)
-		}
-	} else {
-		patchset = currentPatchset(cs)
-		if patchset == nil {
-			return nil, status.Error(codes.FailedPrecondition, "changeset has no patchset")
-		}
-	}
-
-	repo := s.Repository
-	if repo == nil && s.dispatcher != nil {
-		repo = s.dispatcher.Repository
-	}
-	if repo != nil {
-		headCommitID, herr := targetRefHeadCommitID(ctx, repo, cs)
-		if herr != nil {
-			return nil, grpcError(herr)
-		}
-		sensitive, serr := patchsetTouchedSensitiveCIPathAt(ctx, repo, headCommitID, patchset)
-		if serr != nil {
-			return nil, grpcError(serr)
-		}
-		if sensitive != "" {
-			if err := authorizeAccount(ctx, s.Auth, subjectID, slice.GetRef().GetAccount(), authz.ActionAdmin); err != nil {
-				return nil, status.Errorf(codes.PermissionDenied, "patchset modifies %s; only an account admin can approve CI for it", sensitive)
-			}
-		}
-	}
-
-	storeCtx, _ := withCapturedAttribution(ctx, s.Auth, subjectID)
-	allowance, created, err := s.Checks.ApprovePatchsetCI(storeCtx, cs.GetId(), patchset.GetId(), subjectID)
-	if err != nil {
-		return nil, grpcError(err)
-	}
-	if created {
-		notifyPatchsetCIApproved(ctx, s.Auth, s.Notifications, cs, patchset, subjectID)
-	}
-
-	var queuedChecks []*corev1.CheckRun
-	if runs, lerr := s.Checks.ListCheckRuns(ctx, cs.GetId(), patchset.GetId()); lerr == nil {
-		if filtered, ferr := s.filterAndRedactCheckRuns(ctx, subjectID, runs); ferr == nil {
-			queuedChecks = filtered
-		}
-	}
-	attrProto := allowance.Attribution.ToProto()
-	if err := enrichActorAttributions(ctx, s.Auth, s.Agents, attrProto); err != nil {
-		return nil, grpcError(err)
-	}
-	return &corev1.ApprovePatchsetCIResponse{
-		ChangesetId:        allowance.ChangesetID,
-		PatchsetId:         allowance.PatchsetID,
-		AllowedBySubjectId: allowance.AllowedBySubjectID,
-		AllowedAt:          formatTime(allowance.CreatedAt),
-		QueuedChecks:       queuedChecks,
-		Attribution:        attrProto,
-		Created:            created,
-	}, nil
-}
-
-func (s *CheckService) StreamCheckRun(req *corev1.StreamCheckRunRequest, stream corev1.CheckService_StreamCheckRunServer) error {
-	return s.streamCheckRun(req, stream)
-}
-
-func (s *CheckService) streamCheckRun(req *corev1.StreamCheckRunRequest, stream checkRunLogStream) error {
-	ctx := stream.Context()
-	subjectID, err := requireSubject(ctx)
-	if err != nil {
-		return err
-	}
-	runID := strings.TrimSpace(req.RunId)
-	if runID == "" {
-		return status.Error(codes.InvalidArgument, "run_id is required")
-	}
-	run, err := s.Checks.GetCheckRun(ctx, runID)
-	if err != nil {
-		return grpcError(err)
-	}
-	access, err := s.runAuthorizer().AuthorizeCheckRun(ctx, subjectID, run)
-	if err != nil {
-		return err
-	}
-	if !access.ReadLogs {
-		return status.Error(codes.PermissionDenied, "access denied to check run logs")
-	}
-
-	lastSeq := req.AfterSeq
-	var (
-		ch     <-chan *corev1.CheckRunLog
-		cancel func()
-	)
-	if s.checkLogs != nil {
-		ch, cancel = s.checkLogs.Subscribe(runID)
-		defer cancel()
-	}
-	if err := s.sendPersistedCheckLogs(ctx, runID, &lastSeq, stream); err != nil {
-		return err
-	}
-	run, err = s.Checks.GetCheckRun(ctx, runID)
-	if err != nil {
-		return grpcError(err)
-	}
-	if model.IsTerminalCheckRunStatus(run.GetStatus()) {
-		return nil
-	}
-	if ch == nil {
-		return status.Error(codes.FailedPrecondition, "check log stream hub is not configured")
-	}
-	var heartbeatC <-chan time.Time
-	if checkLogHeartbeatInterval > 0 {
-		ticker := time.NewTicker(checkLogHeartbeatInterval)
-		defer ticker.Stop()
-		heartbeatC = ticker.C
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case _, ok := <-ch:
-			if !ok {
-				return nil
-			}
-			if err := s.sendPersistedCheckLogs(ctx, runID, &lastSeq, stream); err != nil {
-				return err
-			}
-			run, err = s.Checks.GetCheckRun(ctx, runID)
-			if err != nil {
-				return grpcError(err)
-			}
-			if model.IsTerminalCheckRunStatus(run.GetStatus()) {
-				return nil
-			}
-		case <-heartbeatC:
-			if err := s.sendPersistedCheckLogs(ctx, runID, &lastSeq, stream); err != nil {
-				return err
-			}
-			run, err = s.Checks.GetCheckRun(ctx, runID)
-			if err != nil {
-				return grpcError(err)
-			}
-			if model.IsTerminalCheckRunStatus(run.GetStatus()) {
-				return nil
-			}
-			if err := stream.Send(&corev1.CheckRunLog{
-				RunId:  runID,
-				Stream: "heartbeat",
-			}); err != nil {
-				return grpcError(err)
-			}
-		}
-	}
-}
-
-func (s *CheckService) sendPersistedCheckLogs(ctx context.Context, runID string, lastSeq *int64, stream checkRunLogStream) error {
-	logs, err := s.Checks.ListCheckRunLogs(ctx, runID, *lastSeq)
-	if err != nil {
-		return grpcError(err)
-	}
-	for _, log := range logs {
-		if log.GetSeq() <= *lastSeq {
-			continue
-		}
-		if err := stream.Send(log); err != nil {
-			return grpcError(err)
-		}
-		*lastSeq = log.GetSeq()
-	}
-	if len(logs) == 0 && s.Automations != nil {
-		if cr, cerr := s.Checks.GetCheckRun(ctx, runID); cerr == nil && cr.GetAutomationRunId() != "" {
-			if autoLogs, lerr := s.Automations.ListAutomationRunLogs(ctx, cr.GetAutomationRunId(), *lastSeq, 1000); lerr == nil {
-				for _, al := range autoLogs {
-					if al.Seq <= *lastSeq {
-						continue
-					}
-					if err := stream.Send(&corev1.CheckRunLog{
-						RunId:     runID,
-						Seq:       al.Seq,
-						Chunk:     al.Chunk,
-						CreatedAt: formatTime(al.CreatedAt),
-					}); err != nil {
-						return grpcError(err)
-					}
-					*lastSeq = al.Seq
-				}
-			}
-		}
+func (s *CheckService) ready() error {
+	if s == nil || s.Workflows == nil {
+		return status.Error(codes.Unavailable, "check service is not configured")
 	}
 	return nil
 }
 
-func (s *CheckService) authorizedChangeset(ctx context.Context, subjectID, changesetID string, action authz.Action) (*corev1.Changeset, error) {
-	cs, _, err := s.authorizedChangesetAndSlice(ctx, subjectID, changesetID, action)
-	return cs, err
-}
-
-func (s *CheckService) authorizedChangesetAndSlice(ctx context.Context, subjectID, changesetID string, action authz.Action) (*corev1.Changeset, *corev1.Slice, error) {
-	cs, err := s.Changesets.Get(ctx, changesetID)
+func (s *CheckService) authorizedChangeset(ctx context.Context, subjectID, changesetID string, action authz.Action) (*corev1.Changeset, *corev1.Slice, error) {
+	if s.Changesets == nil || s.Slices == nil {
+		return nil, nil, status.Error(codes.Unavailable, "changeset store is unavailable")
+	}
+	cs, err := s.Changesets.Get(ctx, strings.TrimSpace(changesetID))
 	if err != nil {
 		return nil, nil, grpcError(err)
 	}
-	if cs.GetAuthoringSlice() == nil {
-		return nil, nil, status.Error(codes.FailedPrecondition, "changeset has no authoring slice")
+	slice, err := s.Slices.Resolve(ctx, cs.GetAuthoringSlice())
+	if errors.Is(err, storage.ErrNotFound) && action == authz.ActionRead {
+		slice, err = s.Slices.ResolveRetired(ctx, cs.GetAuthoringSlice())
 	}
-	slice, err := resolveAuthoringSlice(ctx, s.Slices, cs.GetAuthoringSlice(), action)
 	if err != nil {
 		return nil, nil, grpcError(err)
 	}
@@ -668,7 +72,625 @@ func (s *CheckService) authorizedChangesetAndSlice(ctx context.Context, subjectI
 	return cs, slice, nil
 }
 
-type checkRunLogStream interface {
-	Context() context.Context
-	Send(*corev1.CheckRunLog) error
+// ListChecks returns the snapshotted CheckRequirementSet and current CheckVerdicts
+// for a changeset patchset or ValidationSubject.
+func (s *CheckService) ListChecks(ctx context.Context, req *corev1.ListChecksRequest) (*corev1.ListChecksResponse, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	subjectID := optionalSubject(ctx)
+	var (
+		subj  storage.ValidationSubjectRecord
+		slice *corev1.Slice
+		err   error
+	)
+	if sid := strings.TrimSpace(req.GetSubjectId()); sid != "" {
+		subj, err = s.Workflows.GetValidationSubject(ctx, sid)
+		if err != nil {
+			return nil, grpcError(err)
+		}
+		if subj.ChangesetID != "" {
+			_, slice, err = s.authorizedChangeset(ctx, subjectID, subj.ChangesetID, authz.ActionRead)
+			if err != nil {
+				return nil, err
+			}
+		} else if err := authorizeAccount(ctx, s.Auth, subjectID, subj.AccountID, authz.ActionRead); err != nil {
+			return nil, err
+		}
+	} else {
+		csID := strings.TrimSpace(req.GetChangesetId())
+		if csID == "" {
+			return nil, status.Error(codes.InvalidArgument, "changeset_id or subject_id is required")
+		}
+		var cs *corev1.Changeset
+		cs, slice, err = s.authorizedChangeset(ctx, subjectID, csID, authz.ActionRead)
+		if err != nil {
+			return nil, err
+		}
+		psID := strings.TrimSpace(req.GetPatchsetId())
+		if psID == "" {
+			psID = cs.GetCurrentPatchsetId()
+		}
+		subj, err = s.Workflows.GetValidationSubjectByPatchset(ctx, cs.GetId(), psID)
+		if errors.Is(err, storage.ErrNotFound) {
+			return &corev1.ListChecksResponse{
+				SubjectKind:      "patchset",
+				EvaluationStatus: "ok",
+			}, nil
+		}
+		if err != nil {
+			return nil, grpcError(err)
+		}
+	}
+
+	canOverride := false
+	canApproveCI := false
+	canAllowSecrets := false
+	if subjectID != "" && s.Auth != nil {
+		if ok, _ := canAuthorizeAccount(ctx, s.Auth, subjectID, subj.AccountID, authz.ActionAdmin); ok {
+			canOverride = true
+			canApproveCI = true
+			canAllowSecrets = true
+		} else if slice != nil && authz.New(s.Auth).AuthorizeAllowArchived(ctx, subjectID, slice, authz.ActionUseSecrets) == nil {
+			canApproveCI = true
+			canAllowSecrets = true
+		}
+	}
+
+	out := &corev1.ListChecksResponse{
+		SubjectId:       subj.ID,
+		SubjectKind:     subj.SubjectKind,
+		CanApproveCi:    canApproveCI,
+		CanAllowSecrets: canAllowSecrets,
+		CanOverride:     canOverride,
+	}
+	if subj.ActiveRequirementSetID == "" {
+		out.EvaluationStatus = "ok"
+		return out, nil
+	}
+
+	reqSet, reqs, err := s.Workflows.GetRequirementSet(ctx, subj.ActiveRequirementSetID)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	verdicts, err := s.Workflows.ListCheckVerdicts(ctx, reqSet.ID)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	verdictByKey := make(map[string]storage.CheckVerdictRecord, len(verdicts))
+	for _, v := range verdicts {
+		verdictByKey[v.CheckKey] = v
+	}
+
+	out.RequirementSetId = reqSet.ID
+	out.PolicyCommitId = reqSet.PolicyCommitID
+	out.EvaluationGeneration = int64(reqSet.EvaluationGeneration)
+	out.EvaluationStatus = reqSet.EvaluationStatus
+	out.ErrorMessage = reqSet.ErrorMessage
+
+	for _, r := range reqs {
+		var vPtr *storage.CheckVerdictRecord
+		var activeEv, overrideEv *storage.CheckEvidenceRecord
+		if v, ok := verdictByKey[r.CheckKey]; ok {
+			vc := v
+			vPtr = &vc
+			if v.ActiveEvidenceID != "" {
+				if ev, eerr := s.Workflows.GetCheckEvidence(ctx, v.ActiveEvidenceID); eerr == nil {
+					activeEv = &ev
+				}
+			}
+			if v.OverrideEvidenceID != "" {
+				if ev, eerr := s.Workflows.GetCheckEvidence(ctx, v.OverrideEvidenceID); eerr == nil {
+					overrideEv = &ev
+				}
+			}
+		}
+		history, _ := s.Workflows.ListCheckEvidence(ctx, subj.ID, r.CheckKey)
+		canApproveAttest := canApproveCI && activeEv != nil && activeEv.EvidenceKind == "user_attestation" && r.LocalCI == "review"
+		out.Checks = append(out.Checks, checkVerdictToProto(subj, r, vPtr, activeEv, overrideEv, len(history), canOverride, canApproveAttest))
+	}
+	return out, nil
+}
+
+// GetCheckEvidenceLog returns log text attached to a CheckEvidence row.
+func (s *CheckService) GetCheckEvidenceLog(ctx context.Context, req *corev1.GetCheckEvidenceLogRequest) (*corev1.GetCheckEvidenceLogResponse, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	subjectID := optionalSubject(ctx)
+	evID := strings.TrimSpace(req.GetEvidenceId())
+	if evID == "" {
+		return nil, status.Error(codes.InvalidArgument, "evidence_id is required")
+	}
+	ev, err := s.Workflows.GetCheckEvidence(ctx, evID)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	subj, err := s.Workflows.GetValidationSubject(ctx, ev.SubjectID)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	if subj.ChangesetID != "" {
+		if _, _, err := s.authorizedChangeset(ctx, subjectID, subj.ChangesetID, authz.ActionRead); err != nil {
+			return nil, err
+		}
+	} else if err := authorizeAccount(ctx, s.Auth, subjectID, subj.AccountID, authz.ActionRead); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(ev.LogObjectKey) == "" || s.Objects == nil {
+		return &corev1.GetCheckEvidenceLogResponse{EvidenceId: ev.ID}, nil
+	}
+	rc, err := s.Objects.Get(ctx, ev.LogObjectKey, 0, 0)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(io.LimitReader(rc, maxExternalCheckLogBytes+1))
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	total := int64(len(data))
+	offset := req.GetOffset()
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > total {
+		offset = total
+	}
+	sliceData := data[offset:]
+	truncated := false
+	if lim := int64(req.GetLimitBytes()); lim > 0 && int64(len(sliceData)) > lim {
+		sliceData = sliceData[:lim]
+		truncated = true
+	}
+	return &corev1.GetCheckEvidenceLogResponse{
+		EvidenceId: ev.ID,
+		Content:    string(sliceData),
+		TotalBytes: total,
+		Truncated:  truncated,
+	}, nil
+}
+
+// ReportCheck records external_attestation (for external checks) or
+// administrative_override (account admins only, preserving failed underlying evidence).
+func (s *CheckService) ReportCheck(ctx context.Context, req *corev1.ReportExternalCheckRequest) (*corev1.CheckVerdict, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	subjectID, err := requireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	csID := strings.TrimSpace(req.GetChangesetId())
+	checkKey := strings.TrimSpace(req.GetCheckKey())
+	if csID == "" || checkKey == "" {
+		return nil, status.Error(codes.InvalidArgument, "changeset_id and check_key are required")
+	}
+	action := authz.ActionWrite
+	if req.GetAdminOverride() {
+		action = authz.ActionAdmin
+	}
+	cs, slice, err := s.authorizedChangeset(ctx, subjectID, csID, action)
+	if err != nil {
+		return nil, err
+	}
+	account := slice.GetRef().GetAccount()
+	if req.GetAdminOverride() {
+		if err := authorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionAdmin); err != nil {
+			return nil, status.Error(codes.PermissionDenied, "administrative check override requires account owner/admin")
+		}
+	}
+
+	psID := strings.TrimSpace(req.GetPatchsetId())
+	if psID == "" {
+		psID = cs.GetCurrentPatchsetId()
+	}
+	subj, err := s.Workflows.GetValidationSubjectByPatchset(ctx, cs.GetId(), psID)
+	if errors.Is(err, storage.ErrNotFound) {
+		newSubjID, _ := objectid.RandomID("vsub")
+		subj, err = s.Workflows.CreateOrGetValidationSubject(ctx, storage.ValidationSubjectRecord{
+			ID:          newSubjID,
+			AccountID:   account,
+			SliceID:     slice.GetId(),
+			SubjectKind: "patchset",
+			SubjectKey:  cs.GetId() + ":" + psID,
+			ChangesetID: cs.GetId(),
+			PatchsetID:  psID,
+			Status:      "active",
+		})
+	}
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	reqSetID := subj.ActiveRequirementSetID
+	var matchedReq storage.CheckRequirementRecord
+	if reqSetID != "" {
+		_, reqs, rerr := s.Workflows.GetRequirementSet(ctx, reqSetID)
+		if rerr == nil {
+			for _, r := range reqs {
+				if r.CheckKey == checkKey {
+					matchedReq = r
+					break
+				}
+			}
+		}
+	} else {
+		// Create minimal external requirement set if none exists yet.
+		reqSetID, _ = objectid.RandomID("rset")
+		matchedReq = storage.CheckRequirementRecord{
+			RequirementSetID: reqSetID,
+			CheckKey:         checkKey,
+			ProducerMode:     "external",
+			Applicability:    "applicable",
+		}
+		if cerr := s.Workflows.CreateRequirementSet(ctx, storage.CheckRequirementSetRecord{
+			ID:                   reqSetID,
+			SubjectID:            subj.ID,
+			PolicyCommitID:       cs.GetBaseCommitId(),
+			PolicyDigest:         "external",
+			EvaluationGeneration: subj.ActiveGeneration + 1,
+			EvaluationStatus:     "ok",
+		}, []storage.CheckRequirementRecord{matchedReq}); cerr != nil {
+			return nil, grpcError(cerr)
+		}
+	}
+
+	// Single authorized producer guard: external callers cannot spoof platform-owned checks without admin_override!
+	if !req.GetAdminOverride() && matchedReq.ProducerMode != "" && matchedReq.ProducerMode != "external" {
+		return nil, status.Errorf(codes.PermissionDenied, "check %q is owned by workflow %s (%s); external attestation is forbidden", checkKey, matchedReq.ProducerWorkflowID, matchedReq.ProducerMode)
+	}
+
+	reportedStatus := strings.ToLower(strings.TrimSpace(req.GetStatus()))
+	if req.GetAdminOverride() {
+		reportedStatus = "passed"
+	}
+	switch reportedStatus {
+	case "running", "passed", "failed", "skipped":
+	default:
+		return nil, status.Errorf(codes.InvalidArgument, "invalid check status %q", reportedStatus)
+	}
+
+	evID, _ := objectid.RandomID("cev")
+	logKey := ""
+	if logText := req.GetLog(); logText != "" && s.Objects != nil {
+		if len(logText) > maxExternalCheckLogBytes {
+			return nil, status.Error(codes.InvalidArgument, "check log exceeds 4 MiB limit")
+		}
+		logKey = checkEvidenceLogObjectKey(evID)
+		_ = s.Objects.Put(ctx, logKey, bytes.NewReader([]byte(logText)))
+	}
+	annsJSON := ""
+	if len(req.GetAnnotations()) > 0 {
+		if raw, merr := json.Marshal(req.GetAnnotations()); merr == nil {
+			annsJSON = string(raw)
+		}
+	}
+	evKind := "external_attestation"
+	if req.GetAdminOverride() {
+		evKind = "administrative_override"
+	}
+	ev := storage.CheckEvidenceRecord{
+		ID:               evID,
+		SubjectID:        subj.ID,
+		RequirementSetID: reqSetID,
+		CheckKey:         checkKey,
+		EvidenceKind:     evKind,
+		ReportedStatus:   reportedStatus,
+		Summary:          strings.TrimSpace(req.GetSummary()),
+		DetailsURL:       strings.TrimSpace(req.GetDetailsUrl()),
+		AnnotationsJSON:  annsJSON,
+		LogObjectKey:     logKey,
+		ActorSubjectID:   subjectID,
+		OverrideReason:   strings.TrimSpace(req.GetOverrideReason()),
+		CreatedAt:        time.Now().UTC(),
+	}
+	verdict, err := s.Workflows.RecordCheckEvidenceAndVerdict(ctx, ev, req.GetAdminOverride())
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	if s.watch != nil {
+		s.watch.NotifyChangeset(ctx, cs.GetId(), "check.updated")
+	}
+	if req.GetAdminOverride() {
+		var activeEv *storage.CheckEvidenceRecord
+		if verdict.ActiveEvidenceID != "" {
+			if got, gerr := s.Workflows.GetCheckEvidence(ctx, verdict.ActiveEvidenceID); gerr == nil {
+				activeEv = &got
+			}
+		}
+		hist, _ := s.Workflows.ListCheckEvidence(ctx, subj.ID, checkKey)
+		return checkVerdictToProto(subj, matchedReq, &verdict, activeEv, &ev, len(hist), true, false), nil
+	}
+	return checkVerdictToProto(subj, matchedReq, &verdict, &ev, nil, 1, false, false), nil
+}
+
+// ApproveLocalAttestation records explicit independent reviewer acceptance of a
+// local gs ci user_attestation when folder policy is local_ci: review (C8).
+func (s *CheckService) ApproveLocalAttestation(ctx context.Context, req *corev1.ApproveLocalAttestationRequest) (*corev1.CheckVerdict, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	subjectID, err := requireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cs, slice, err := s.authorizedChangeset(ctx, subjectID, req.GetChangesetId(), authz.ActionUseSecrets)
+	if err != nil {
+		return nil, err
+	}
+	psID := strings.TrimSpace(req.GetPatchsetId())
+	if psID == "" {
+		psID = cs.GetCurrentPatchsetId()
+	}
+	// Reviewer must be independent of the patchset author and their controller.
+	if subjectID == cs.GetAuthor() {
+		return nil, status.Error(codes.PermissionDenied, "independent reviewer approval required: author cannot approve their own local CI attestation")
+	}
+	if s.Auth != nil {
+		if subjs, serr := s.Auth.SubjectsByIDs(ctx, []string{cs.GetAuthor()}); serr == nil {
+			if ctrl := strings.TrimSpace(subjs[cs.GetAuthor()].ControllerSubjectID); ctrl != "" && ctrl == subjectID {
+				return nil, status.Error(codes.PermissionDenied, "independent reviewer approval required: agent controller cannot self-approve local CI attestation")
+			}
+		}
+	}
+	_ = slice
+
+	subj, err := s.Workflows.GetValidationSubjectByPatchset(ctx, cs.GetId(), psID)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	ev, err := s.Workflows.GetCheckEvidence(ctx, strings.TrimSpace(req.GetEvidenceId()))
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	if ev.SubjectID != subj.ID || ev.EvidenceKind != "user_attestation" || ev.ReportedStatus != "passed" {
+		return nil, status.Error(codes.FailedPrecondition, "evidence is not a passing local user_attestation for this patchset")
+	}
+	// Record reviewer approval as an administrative/reviewer attestation preserving the original proof link.
+	newID, _ := objectid.RandomID("cev")
+	proofSum := sha256.Sum256([]byte(ev.ID + ":" + subjectID))
+	approvedEv := storage.CheckEvidenceRecord{
+		ID:               newID,
+		SubjectID:        subj.ID,
+		RequirementSetID: subj.ActiveRequirementSetID,
+		CheckKey:         ev.CheckKey,
+		EvidenceKind:     "external_attestation",
+		ReportedStatus:   "passed",
+		Summary:          "Local CI attestation approved by reviewer",
+		LocalProofJSON:   ev.LocalProofJSON,
+		ActorSubjectID:   subjectID,
+		Reason:           "local_attestation_approved:" + hex.EncodeToString(proofSum[:8]),
+		CreatedAt:        time.Now().UTC(),
+	}
+	verdict, err := s.Workflows.RecordCheckEvidenceAndVerdict(ctx, approvedEv, false)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	if s.watch != nil {
+		s.watch.NotifyChangeset(ctx, cs.GetId(), "check.updated")
+	}
+	var matchedReq storage.CheckRequirementRecord
+	if _, reqs, rerr := s.Workflows.GetRequirementSet(ctx, subj.ActiveRequirementSetID); rerr == nil {
+		for _, r := range reqs {
+			if r.CheckKey == ev.CheckKey {
+				matchedReq = r
+				break
+			}
+		}
+	}
+	return checkVerdictToProto(subj, matchedReq, &verdict, &approvedEv, nil, 2, false, false), nil
+}
+
+// AllowPatchsetSecrets authorizes folder/account secrets for CI workflows on a
+// patchset and re-evaluates/retriggers waiting workflows.
+func (s *CheckService) AllowPatchsetSecrets(ctx context.Context, req *corev1.AllowPatchsetSecretsRequest) (*corev1.AllowPatchsetSecretsResponse, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	subjectID, err := requireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cs, slice, err := s.authorizedChangeset(ctx, subjectID, req.GetChangesetId(), authz.ActionUseSecrets)
+	if err != nil {
+		return nil, err
+	}
+	psID := strings.TrimSpace(req.GetPatchsetId())
+	if psID == "" {
+		psID = cs.GetCurrentPatchsetId()
+	}
+	var ps *corev1.Patchset
+	for _, candidate := range cs.GetPatchsets() {
+		if candidate != nil && candidate.GetId() == psID {
+			ps = candidate
+			break
+		}
+	}
+	if ps != nil && s.Repository != nil {
+		if head, herr := targetRefHeadCommitID(ctx, s.Repository, cs); herr == nil && head != "" {
+			if touched, serr := patchsetTouchedSensitiveCIPathAt(ctx, s.Repository, head, ps); serr == nil && touched != "" {
+				if err := authorizeAccount(ctx, s.Auth, subjectID, slice.GetRef().GetAccount(), authz.ActionAdmin); err != nil {
+					return nil, status.Errorf(codes.PermissionDenied, "patchset touches sensitive CI path %s; account admin required to allow secrets", touched)
+				}
+			}
+		}
+	}
+
+	ctx, capturedAttr := withCapturedAttribution(ctx, s.Auth, subjectID)
+	allowance, created, err := s.Workflows.AllowPatchsetSecrets(ctx, cs.GetId(), psID, subjectID)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	// Allowing secrets on a public-slice external contributor patchset implicitly authorizes CI too.
+	_, _, _ = s.Workflows.ApprovePatchsetCI(ctx, cs.GetId(), psID, subjectID)
+
+	var retriggeredIDs []string
+	if created && s.Engine != nil && ps != nil {
+		// Re-run any existing workflows that ran secretless on this patchset, and evaluate pending checks.
+		existingRuns, _, _ := s.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
+			ChangesetID: cs.GetId(),
+			PatchsetID:  psID,
+			Limit:       50,
+		})
+		if len(existingRuns) > 0 {
+			for _, r := range existingRuns {
+				if !r.IsRoot {
+					continue
+				}
+				inv, ierr := s.Workflows.GetInvocation(ctx, r.InvocationID)
+				if ierr != nil || inv.TrustLevel == "trusted" {
+					continue
+				}
+				nextRun := r
+				nextRun.ID, _ = objectid.RandomID("wrun")
+				nextRun.RootRunID = nextRun.ID
+				nextRun.Attempt = r.Attempt + 1
+				nextRun.ExecutionEpoch = 1
+				nextRun.Phase = "queued"
+				nextRun.Conclusion = "none"
+				nextRun.Reason = ""
+				nextRun.ErrorMessage = ""
+				nextRun.AssignedRunnerID = ""
+				nextRun.StartedAt = nil
+				nextRun.FinishedAt = nil
+				nextRun.CreatedAt = time.Now().UTC()
+				if replaced, rerr := s.Workflows.ReplaceRootRun(ctx, r.InvocationID, r.ID, nextRun, true); rerr == nil {
+					if r.Phase != "completed" {
+						s.Engine.notifyRunCanceled(ctx, r.AccountID, r.ID, "secrets_allowed")
+					}
+					_ = s.Engine.DispatchRun(ctx, replaced)
+					retriggeredIDs = append(retriggeredIDs, replaced.ID)
+				}
+			}
+		} else {
+			evID, _ := objectid.RandomID("wev")
+			wfEv := storage.WorkflowEventRecord{
+				ID:             evID,
+				AccountID:      slice.GetRef().GetAccount(),
+				Kind:           storage.EventChangesetUpdated,
+				RootEventID:    evID,
+				TrustLevel:     "trusted",
+				ActorSubjectID: subjectID,
+				ChangesetID:    cs.GetId(),
+				PatchsetID:     ps.GetId(),
+				SliceID:        slice.GetId(),
+				PayloadJSON:    "{}",
+				CreatedAt:      time.Now().UTC(),
+			}
+			if effID, _, ierr := s.Workflows.IngestDeduplicatedEvent(ctx, wfEv, "", "allow_secrets", "allow_secrets:"+cs.GetId()+":"+ps.GetId(), 24*time.Hour); ierr == nil {
+				wfEv.ID = effID
+				_ = s.Engine.EvaluateValidationSubject(ctx, cs, slice, ps, wfEv)
+				if runs, _, lerr := s.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{ChangesetID: cs.GetId(), PatchsetID: ps.GetId(), Limit: 50}); lerr == nil {
+					for _, r := range runs {
+						retriggeredIDs = append(retriggeredIDs, r.ID)
+					}
+				}
+			}
+		}
+	}
+	if s.watch != nil {
+		s.watch.NotifyChangeset(ctx, cs.GetId(), "changeset.updated")
+	}
+	attrProto := allowance.Attribution.ToProto()
+	if attrProto == nil {
+		attrProto = capturedAttr.ToProto()
+	}
+	_ = enrichActorAttributions(ctx, s.Auth, s.Runners, attrProto)
+	return &corev1.AllowPatchsetSecretsResponse{
+		ChangesetId:        cs.GetId(),
+		PatchsetId:         psID,
+		AllowedBySubjectId: allowance.AllowedBySubjectID,
+		AllowedAt:          formatTime(allowance.CreatedAt),
+		RetriggeredRunIds:  retriggeredIDs,
+		Attribution:        attrProto,
+	}, nil
+}
+
+// ApprovePatchsetCI authorizes secretless CI workflows for an external contributor's
+// patchset on a public slice and queues applicable workflows immediately.
+func (s *CheckService) ApprovePatchsetCI(ctx context.Context, req *corev1.ApprovePatchsetCIRequest) (*corev1.ApprovePatchsetCIResponse, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	subjectID, err := requireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cs, slice, err := s.authorizedChangeset(ctx, subjectID, req.GetChangesetId(), authz.ActionUseSecrets)
+	if err != nil {
+		return nil, err
+	}
+	psID := strings.TrimSpace(req.GetPatchsetId())
+	if psID == "" {
+		psID = cs.GetCurrentPatchsetId()
+	}
+	var ps *corev1.Patchset
+	for _, candidate := range cs.GetPatchsets() {
+		if candidate != nil && candidate.GetId() == psID {
+			ps = candidate
+			break
+		}
+	}
+	if ps != nil && s.Repository != nil {
+		if head, herr := targetRefHeadCommitID(ctx, s.Repository, cs); herr == nil && head != "" {
+			if touched, serr := patchsetTouchedSensitiveCIPathAt(ctx, s.Repository, head, ps); serr == nil && touched != "" {
+				if err := authorizeAccount(ctx, s.Auth, subjectID, slice.GetRef().GetAccount(), authz.ActionAdmin); err != nil {
+					return nil, status.Errorf(codes.PermissionDenied, "patchset touches sensitive CI path %s; account admin required to approve CI", touched)
+				}
+			}
+		}
+	}
+
+	ctx, capturedAttr := withCapturedAttribution(ctx, s.Auth, subjectID)
+	allowance, created, err := s.Workflows.ApprovePatchsetCI(ctx, cs.GetId(), psID, subjectID)
+	if err != nil {
+		return nil, grpcError(err)
+	}
+
+	var queuedIDs []string
+	if created && s.Engine != nil && ps != nil {
+		evID, _ := objectid.RandomID("wev")
+		wfEv := storage.WorkflowEventRecord{
+			ID:             evID,
+			AccountID:      slice.GetRef().GetAccount(),
+			Kind:           storage.EventChangesetUpdated,
+			RootEventID:    evID,
+			TrustLevel:     "secretless",
+			ActorSubjectID: subjectID,
+			ChangesetID:    cs.GetId(),
+			PatchsetID:     ps.GetId(),
+			SliceID:        slice.GetId(),
+			PayloadJSON:    "{}",
+			CreatedAt:      time.Now().UTC(),
+		}
+		if effID, _, ierr := s.Workflows.IngestDeduplicatedEvent(ctx, wfEv, "", "ci_approve", "ci_approve:"+cs.GetId()+":"+ps.GetId(), 24*time.Hour); ierr == nil {
+			wfEv.ID = effID
+			_ = s.Engine.EvaluateValidationSubject(ctx, cs, slice, ps, wfEv)
+			if runs, _, lerr := s.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{ChangesetID: cs.GetId(), PatchsetID: ps.GetId(), Limit: 50}); lerr == nil {
+				for _, r := range runs {
+					queuedIDs = append(queuedIDs, r.ID)
+				}
+			}
+		}
+	}
+	if created && ps != nil && s.Notifications != nil {
+		notifyPatchsetCIApproved(ctx, s.Auth, s.Notifications, cs, ps, subjectID)
+	}
+	if s.watch != nil {
+		s.watch.NotifyChangeset(ctx, cs.GetId(), "changeset.updated")
+	}
+	attrProto := allowance.Attribution.ToProto()
+	if attrProto == nil {
+		attrProto = capturedAttr.ToProto()
+	}
+	_ = enrichActorAttributions(ctx, s.Auth, s.Runners, attrProto)
+	return &corev1.ApprovePatchsetCIResponse{
+		ChangesetId:        cs.GetId(),
+		PatchsetId:         psID,
+		AllowedBySubjectId: allowance.AllowedBySubjectID,
+		AllowedAt:          formatTime(allowance.CreatedAt),
+		QueuedRunIds:       queuedIDs,
+		Attribution:        attrProto,
+		Created:            created,
+	}, nil
 }

@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/cli/internal/checkexec"
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 const (
@@ -37,11 +37,11 @@ var ErrLocalRunnerUnavailable = errors.New("local runner socket unavailable")
 // `gs create --local-ci` to execute a containerized check through the local
 // runner daemon.
 type LocalCheckRequest struct {
-	Op            string           `json:"op"`
-	ServerAddr    string           `json:"server_addr"`
-	TokenHash     string           `json:"token_hash"`
-	WorkspaceRoot string           `json:"workspace_root"`
-	Spec          checks.CheckSpec `json:"spec"`
+	Op            string                `json:"op"`
+	ServerAddr    string                `json:"server_addr"`
+	TokenHash     string                `json:"token_hash"`
+	WorkspaceRoot string                `json:"workspace_root"`
+	Spec          workflowspec.ExecSpec `json:"spec"`
 }
 
 // LocalCheckResult mirrors checkexec.Result with explicit JSON field names.
@@ -118,7 +118,7 @@ func writeLocalCheckResponse(conn net.Conn, resp LocalCheckResponse) bool {
 	return err == nil
 }
 
-func (d *Daemon) runLocalCheckExec(ctx context.Context, workspaceRoot string, spec checks.CheckSpec) (checkexec.Result, error) {
+func (d *Daemon) runLocalCheckExec(ctx context.Context, workspaceRoot string, spec workflowspec.ExecSpec) (checkexec.Result, error) {
 	if d.LocalCheckRunner != nil {
 		return d.LocalCheckRunner(ctx, workspaceRoot, spec)
 	}
@@ -234,7 +234,7 @@ func RunLocalCheckViaSocket(
 	serverAddr string,
 	token string,
 	workspaceRoot string,
-	spec checks.CheckSpec,
+	spec workflowspec.ExecSpec,
 ) (checkexec.Result, string, error) {
 	socketPath = strings.TrimSpace(socketPath)
 	if socketPath == "" || runtime.GOOS == "windows" {

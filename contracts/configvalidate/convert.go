@@ -5,144 +5,393 @@ import (
 	"sort"
 
 	"gitslice.io/gitslice/contracts/agentconfig"
-	"gitslice.io/gitslice/contracts/automationspec"
 	"gitslice.io/gitslice/contracts/cachecfg"
-	"gitslice.io/gitslice/contracts/checks"
 	"gitslice.io/gitslice/contracts/fileschema"
 	"gitslice.io/gitslice/contracts/hooks"
 	"gitslice.io/gitslice/contracts/mergerules"
 	"gitslice.io/gitslice/contracts/owners"
 	"gitslice.io/gitslice/contracts/slicemanifest"
+	"gitslice.io/gitslice/contracts/workflowspec"
 	configv1 "gitslice.io/gitslice/proto/config/v1"
+	configv2 "gitslice.io/gitslice/proto/config/v2"
 )
 
-// AutomationsToProto converts a parsed automationspec.File to its canonical protobuf representation.
-func AutomationsToProto(f *automationspec.File) *configv1.AutomationsFile {
-	if f == nil {
+// WorkflowToProto converts a compiled v2 workflow to its canonical protobuf representation.
+func WorkflowToProto(wf *workflowspec.CompiledWorkflow) *configv2.WorkflowFile {
+	if wf == nil {
 		return nil
 	}
-	out := &configv1.AutomationsFile{
-		Version:  int32(f.Version),
-		Defaults: automationDefaultsToProto(f.Defaults),
+	out := &configv2.WorkflowFile{
+		Version:         workflowspec.SchemaVersionV2,
+		Name:            wf.Name,
+		Description:     wf.Description,
+		Slice:           wf.Slice,
+		Enabled:         wf.Enabled,
+		InheritDefaults: wf.InheritDefaults,
+		On:              triggersToProto(wf.Triggers),
+		Inputs:          inputsToProto(wf.Inputs),
+		Checks:          checksToProto(wf.Checks),
+		Concurrency:     concurrencyToProto(wf.Concurrency),
+		Retry:           retryToProto(wf.Retry),
+		TimeoutMs:       wf.TimeoutMS,
+		Secrets:         cloneStrings(wf.Secrets),
+		SecretBindings:  cloneStringMap(wf.SecretBindings),
+		Reveal:          cloneStrings(wf.Reveal),
+		Network:         cloneStrings(wf.Network),
+		Egress:          string(wf.Egress),
+		Capabilities:    cloneStrings(wf.Capabilities),
+		RunsOn:          runsOnToProto(wf.RunsOn),
+		Execution:       executionBodyToProto(wf.ExecutorKind, wf.Bash, wf.Worker, wf.HTTP, wf.Agent, wf.Uses),
 	}
-	if len(f.Automations) > 0 {
-		out.Automations = make(map[string]*configv1.Automation, len(f.Automations))
-		for name, auto := range f.Automations {
-			out.Automations[name] = automationToProto(auto)
-		}
-	}
-	if len(f.Services) > 0 {
-		out.Services = make(map[string]*configv1.ServiceSpec, len(f.Services))
-		for name, svc := range f.Services {
-			out.Services[name] = &configv1.ServiceSpec{
-				Image:          svc.Image,
-				Env:            cloneStringMap(svc.Env),
-				Ready:          svc.Ready,
-				ReadyTimeoutMs: svc.ReadyTimeout.Milliseconds(),
-				Memory:         svc.Memory,
-			}
+	if len(wf.Steps) > 0 {
+		out.Steps = make([]*configv2.StepSpec, 0, len(wf.Steps))
+		for _, st := range wf.Steps {
+			out.Steps = append(out.Steps, stepToProto(st))
 		}
 	}
 	return out
 }
 
-func automationDefaultsToProto(d *automationspec.Defaults) *configv1.AutomationDefaults {
+// TemplateToProto converts a compiled standalone v2 template to its canonical protobuf representation.
+func TemplateToProto(t *workflowspec.CompiledTemplate) *configv2.TemplateFile {
+	if t == nil {
+		return nil
+	}
+	out := &configv2.TemplateFile{
+		Version:      int32(t.Version),
+		Kind:         t.Kind,
+		Name:         t.Name,
+		Description:  t.Description,
+		Inputs:       inputsToProto(t.Inputs),
+		Outputs:      outputsToProto(t.Outputs),
+		Secrets:      cloneStrings(t.Secrets),
+		Reveal:       cloneStrings(t.Reveal),
+		Network:      cloneStrings(t.Network),
+		Egress:       string(t.Egress),
+		Capabilities: cloneStrings(t.Capabilities),
+		TimeoutMs:    t.TimeoutMS,
+		Retry:        retryToProto(t.Retry),
+		RunsOn:       runsOnToProto(t.RunsOn),
+		Execution:    executionBodyToProto(t.ExecutorKind, t.Bash, t.Worker, t.HTTP, t.Agent, t.Uses),
+	}
+	return out
+}
+
+// WorkflowDefaultsToProto converts compiled folder defaults to its protobuf representation.
+func WorkflowDefaultsToProto(d *workflowspec.WorkflowDefaults) *configv2.WorkflowDefaults {
 	if d == nil {
 		return nil
 	}
-	out := &configv1.AutomationDefaults{
-		RunsOn:    cloneStrings(d.RunsOn),
-		Checkout:  d.Checkout,
-		Exclude:   cloneStrings(d.Exclude),
-		Image:     d.Image,
-		Build:     buildToProto(d.Build),
-		Setup:     cloneStrings(d.Setup),
-		Services:  cloneStrings(d.Services),
-		Env:       cloneStringMap(d.Env),
-		Memory:    d.Memory,
-		Cpus:      d.CPUs,
-		TimeoutMs: d.Timeout.Milliseconds(),
-		LocalCi:   d.LocalCI,
+	out := &configv2.WorkflowDefaults{
+		RunsOn:     runsOnToProto(d.RunsOn),
+		Runtime:    d.Runtime,
+		Size:       d.Size,
+		Container:  containerToProto(d.Container),
+		Checkout:   d.Checkout,
+		Include:    cloneStrings(d.Include),
+		Exclude:    cloneStrings(d.Exclude),
+		WorkingDir: d.WorkingDir,
+		Env:        cloneStringMap(d.Env),
+		Caches:     cachesToProto(d.Caches),
+		WarmCaches: cloneStrings(d.WarmCaches),
+		TimeoutMs:  d.TimeoutMS,
 	}
-	if d.ContainerNetwork != nil {
-		out.ContainerNetwork = *d.ContainerNetwork
+	if d.HasExplicitCheck || d.LocalCI != "" || d.BaseSensitive != nil || d.ReuseOnRebase != nil {
+		cd := &configv2.CheckDefaults{
+			LocalCi: string(d.LocalCI),
+		}
+		if d.BaseSensitive != nil {
+			cd.BaseSensitive = *d.BaseSensitive
+		} else {
+			cd.BaseSensitive = true
+		}
+		if d.ReuseOnRebase != nil {
+			cd.ReuseOnRebase = *d.ReuseOnRebase
+		}
+		out.Check = cd
 	}
-	if d.Required != nil {
-		out.Required = *d.Required
+	return out
+}
+
+// ServicesToProto converts validated folder sidecar services to protobuf representations.
+func ServicesToProto(services map[string]workflowspec.ServiceSpec) map[string]*configv2.ServiceSpec {
+	if len(services) == 0 {
+		return nil
 	}
-	if len(d.Cache) > 0 {
-		out.Cache = make([]*configv1.BashCacheSpec, 0, len(d.Cache))
-		for _, c := range d.Cache {
-			out.Cache = append(out.Cache, &configv1.BashCacheSpec{
-				Key:         c.Key,
-				RestoreKeys: cloneStrings(c.RestoreKeys),
-				Paths:       cloneStrings(c.Paths),
-			})
+	out := make(map[string]*configv2.ServiceSpec, len(services))
+	for name, svc := range services {
+		out[name] = &configv2.ServiceSpec{
+			Image:          svc.Image,
+			Env:            cloneStringMap(svc.Env),
+			Ready:          svc.Ready,
+			ReadyTimeoutMs: svc.ReadyTimeoutMS,
+			Memory:         svc.Memory,
 		}
 	}
 	return out
 }
 
-func automationToProto(a automationspec.Automation) *configv1.Automation {
-	out := &configv1.Automation{
-		Description:      a.Description,
-		DisplayName:      a.DisplayName,
-		Slice:            a.Slice,
-		On:               cloneStrings(a.On),
-		Paths:            cloneStrings(a.Paths),
-		Changes:          cloneStrings(a.Changes),
-		Refs:             cloneStrings(a.Refs),
-		Inputs:           inputsToProto(a.Inputs),
-		Manual:           manualPolicyToProto(a.Manual),
-		Secrets:          cloneStrings(a.Secrets),
-		SecretBindings:   secretBindingsToProto(a.SecretBindings),
-		Reveal:           cloneStrings(a.Reveal),
-		Network:          cloneStrings(a.Network),
-		Egress:           a.Egress,
-		Checks:           cloneStrings(a.Checks),
-		Required:         a.Required,
-		LocalCi:          a.LocalCI,
-		Concurrency:      a.Concurrency,
-		ConcurrencyGroup: a.ConcurrencyGroup,
-		TimeoutMs:        a.Timeout.Milliseconds(),
-		TimeoutExplicit:  a.TimeoutExplicit,
-		Retry:            int32(a.Retry),
-		Action:           actionToProto(a.Action),
+// CheckShorthandToProto converts a desugared config.yaml checks: workflow to its protobuf CheckShorthand representation.
+func CheckShorthandToProto(wf workflowspec.CompiledWorkflow) *configv2.CheckShorthand {
+	out := &configv2.CheckShorthand{
+		Name:        wf.Name,
+		Description: wf.Description,
+		Enabled:     wf.Enabled,
+		RunsOn:      runsOnToProto(wf.RunsOn),
+		TimeoutMs:   wf.TimeoutMS,
+		Retry:       retryToProto(wf.Retry),
+		Secrets:     cloneStrings(wf.Secrets),
+		Reveal:      cloneStrings(wf.Reveal),
+		Network:     cloneStrings(wf.Network),
+		Egress:      string(wf.Egress),
 	}
-	if a.Enabled != nil {
-		v := *a.Enabled
-		out.Enabled = &v
+	if len(wf.Triggers) > 0 {
+		tr := wf.Triggers[0]
+		out.Paths = cloneStrings(tr.Paths)
+		out.Changes = cloneStrings(tr.Changes)
+		out.Filter = eventFilterToProto(tr.Filter)
 	}
-	if a.Filter != nil {
-		out.Filter = &configv1.EventFilter{
-			Labels:     cloneStrings(a.Filter.Labels),
-			Slices:     cloneStrings(a.Filter.Slices),
-			ActorRoles: cloneStrings(a.Filter.ActorRoles),
+	for _, chk := range wf.Checks {
+		out.Required = chk.Required
+		out.LocalCi = string(chk.LocalCI)
+		bs := chk.BaseSensitive
+		out.BaseSensitive = &bs
+		rr := chk.ReuseOnRebase
+		out.ReuseOnRebase = &rr
+		out.DependencyPaths = cloneStrings(chk.DependencyPaths)
+		out.InvalidationPaths = cloneStrings(chk.InvalidationPaths)
+		break
+	}
+	if wf.Bash != nil {
+		out.Container = containerToProto(wf.Bash.Container)
+		if wf.Bash.Container != nil {
+			out.Services = cloneStrings(wf.Bash.Container.Services)
 		}
+		out.Run = wf.Bash.Run
+		out.Script = wf.Bash.Script
+		out.WorkingDir = wf.Bash.WorkingDir
+		out.Include = cloneStrings(wf.Bash.Include)
+		out.Exclude = cloneStrings(wf.Bash.Exclude)
+		out.Env = cloneStringMap(wf.Bash.Env)
+		out.Caches = cachesToProto(wf.Bash.Caches)
+		out.WarmCaches = cloneStrings(wf.Bash.WarmCaches)
 	}
-	if a.Schedule != nil {
-		out.Schedule = &configv1.ScheduleSpec{
-			Cron:     a.Schedule.Cron,
-			Timezone: a.Schedule.Timezone,
+	return out
+}
+
+func runsOnToProto(r *workflowspec.RunsOn) *configv2.RunsOnSpec {
+	if r == nil {
+		return nil
+	}
+	out := &configv2.RunsOnSpec{
+		TrustClass: string(r.TrustClass),
+	}
+	switch r.TrustClass {
+	case workflowspec.TrustClassPool:
+		if r.Pool != "" || len(r.Labels) > 0 || r.OS != "" || r.Arch != "" {
+			out.Pool = &configv2.PoolTarget{
+				Pool:   r.Pool,
+				Labels: cloneStrings(r.Labels),
+				Os:     r.OS,
+				Arch:   r.Arch,
+			}
 		}
-	}
-	if a.Webhook != nil {
-		out.Webhook = &configv1.InboundWebhookSpec{
-			Secret:          a.Webhook.Secret,
-			SignatureHeader: a.Webhook.SignatureHeader,
-			SignatureScheme: a.Webhook.SignatureScheme,
+	case workflowspec.TrustClassSelfHosted:
+		out.SelfHosted = &configv2.SelfHostedTarget{
+			Targets:  cloneStrings(r.Targets),
+			HostExec: r.HostExec,
 		}
 	}
 	return out
 }
 
-func inputsToProto(inputs map[string]automationspec.InputSpec) map[string]*configv1.InputSpec {
+func triggersToProto(triggers []workflowspec.TriggerSpec) *configv2.TriggerSet {
+	if len(triggers) == 0 {
+		return nil
+	}
+	ts := &configv2.TriggerSet{}
+	for _, tr := range triggers {
+		switch tr.Event {
+		case "changeset":
+			ts.Changeset = &configv2.ChangesetTrigger{
+				Paths:   cloneStrings(tr.Paths),
+				Changes: cloneStrings(tr.Changes),
+				Filter:  eventFilterToProto(tr.Filter),
+			}
+		case "changeset.created":
+			ts.ChangesetCreated = &configv2.ChangesetTrigger{
+				Paths:   cloneStrings(tr.Paths),
+				Changes: cloneStrings(tr.Changes),
+				Filter:  eventFilterToProto(tr.Filter),
+			}
+		case "changeset.updated":
+			ts.ChangesetUpdated = &configv2.ChangesetTrigger{
+				Paths:   cloneStrings(tr.Paths),
+				Changes: cloneStrings(tr.Changes),
+				Filter:  eventFilterToProto(tr.Filter),
+			}
+		case "changeset.mirrored":
+			ts.ChangesetMirrored = &configv2.MirroredTrigger{
+				Paths:          cloneStrings(tr.Paths),
+				Filter:         eventFilterToProto(tr.Filter),
+				MirrorRequired: tr.MirrorRequired,
+				BatchMode:      tr.BatchMode,
+			}
+		case "changeset.approved":
+			ts.ChangesetApproved = &configv2.EventTrigger{
+				Paths:  cloneStrings(tr.Paths),
+				Filter: eventFilterToProto(tr.Filter),
+			}
+		case "changeset.submitted":
+			ts.ChangesetSubmitted = &configv2.EventTrigger{
+				Paths:  cloneStrings(tr.Paths),
+				Filter: eventFilterToProto(tr.Filter),
+			}
+		case "changeset.abandoned":
+			ts.ChangesetAbandoned = &configv2.EventTrigger{
+				Paths:  cloneStrings(tr.Paths),
+				Filter: eventFilterToProto(tr.Filter),
+			}
+		case "push":
+			ts.Push = &configv2.PushTrigger{
+				Paths:   cloneStrings(tr.Paths),
+				Changes: cloneStrings(tr.Changes),
+				Refs:    cloneStrings(tr.Refs),
+				Filter:  eventFilterToProto(tr.Filter),
+			}
+		case "tag.created":
+			ts.TagCreated = &configv2.EventTrigger{
+				Paths:  cloneStrings(tr.Paths),
+				Filter: eventFilterToProto(tr.Filter),
+			}
+		case "schedule":
+			ts.Schedule = &configv2.ScheduleTrigger{
+				Cron:         tr.Cron,
+				Timezone:     tr.Timezone,
+				MissedPolicy: tr.MissedPolicy,
+			}
+		case "manual":
+			ts.Manual = &configv2.ManualTrigger{
+				Roles:        cloneStrings(tr.ManualRoles),
+				RequireHuman: tr.RequireHuman,
+				Confirm:      tr.Confirm,
+			}
+		case "webhook":
+			ts.Webhook = &configv2.WebhookTrigger{
+				Secret:            tr.WebhookSecret,
+				SignatureHeader:   tr.SignatureHeader,
+				SignatureScheme:   tr.SignatureScheme,
+				DeliveryIdHeader:  tr.DeliveryIDHeader,
+				RequireDeliveryId: tr.RequireDeliveryID,
+				DedupeTtlSec:      int32(tr.DedupeTTLSec),
+			}
+		case "issue.opened":
+			ts.IssueOpened = &configv2.EventTrigger{Paths: cloneStrings(tr.Paths), Filter: eventFilterToProto(tr.Filter)}
+		case "issue.updated":
+			ts.IssueUpdated = &configv2.EventTrigger{Paths: cloneStrings(tr.Paths), Filter: eventFilterToProto(tr.Filter)}
+		case "issue.labeled":
+			ts.IssueLabeled = &configv2.EventTrigger{Paths: cloneStrings(tr.Paths), Filter: eventFilterToProto(tr.Filter)}
+		case "issue.closed":
+			ts.IssueClosed = &configv2.EventTrigger{Paths: cloneStrings(tr.Paths), Filter: eventFilterToProto(tr.Filter)}
+		case "issue.commented":
+			ts.IssueCommented = &configv2.EventTrigger{Paths: cloneStrings(tr.Paths), Filter: eventFilterToProto(tr.Filter)}
+		case "check.completed":
+			ts.CheckCompleted = &configv2.CompletionTrigger{
+				Workflows:   cloneStrings(tr.CompletionWFs),
+				Checks:      cloneStrings(tr.CompletionChecks),
+				Conclusions: cloneStrings(tr.Conclusions),
+				Filter:      eventFilterToProto(tr.Filter),
+			}
+		case "workflow.completed":
+			ts.WorkflowCompleted = &configv2.CompletionTrigger{
+				Workflows:   cloneStrings(tr.CompletionWFs),
+				Checks:      cloneStrings(tr.CompletionChecks),
+				Conclusions: cloneStrings(tr.Conclusions),
+				Filter:      eventFilterToProto(tr.Filter),
+			}
+		}
+	}
+	return ts
+}
+
+func eventFilterToProto(f *workflowspec.EventFilter) *configv2.EventFilter {
+	if f == nil {
+		return nil
+	}
+	return &configv2.EventFilter{
+		Labels:     cloneStrings(f.Labels),
+		Slices:     cloneStrings(f.Slices),
+		ActorRoles: cloneStrings(f.ActorRoles),
+	}
+}
+
+func checksToProto(checks map[string]workflowspec.CompiledCheck) map[string]*configv2.CheckDeclaration {
+	if len(checks) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(checks))
+	for k := range checks {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make(map[string]*configv2.CheckDeclaration, len(checks))
+	for _, k := range keys {
+		c := checks[k]
+		name := c.LocalName
+		if name == "" {
+			name = c.Key
+		}
+		from := "workflow"
+		switch c.ProducerMode {
+		case workflowspec.ProducerExplicit:
+			from = "explicit"
+		case workflowspec.ProducerStep:
+			from = "steps." + c.ProducerStepID
+		}
+		out[name] = &configv2.CheckDeclaration{
+			DisplayName:       c.DisplayName,
+			Required:          c.Required,
+			From:              from,
+			LocalCi:           string(c.LocalCI),
+			BaseSensitive:     c.BaseSensitive,
+			ReuseOnRebase:     c.ReuseOnRebase,
+			DependencyPaths:   cloneStrings(c.DependencyPaths),
+			InvalidationPaths: cloneStrings(c.InvalidationPaths),
+		}
+	}
+	return out
+}
+
+func concurrencyToProto(c *workflowspec.ConcurrencySpec) *configv2.ConcurrencyConfig {
+	if c == nil {
+		return nil
+	}
+	return &configv2.ConcurrencyConfig{
+		Group:  c.Group,
+		Scope:  c.Scope,
+		Policy: c.Policy,
+	}
+}
+
+func retryToProto(r workflowspec.RetrySpec) *configv2.RetryConfig {
+	if r.MaxAttempts == 0 && len(r.On) == 0 && r.Idempotency == "" && !r.AllowSideEffects {
+		return nil
+	}
+	return &configv2.RetryConfig{
+		MaxAttempts:      int32(r.MaxAttempts),
+		On:               cloneStrings(r.On),
+		Idempotency:      r.Idempotency,
+		AllowSideEffects: r.AllowSideEffects,
+	}
+}
+
+func inputsToProto(inputs map[string]workflowspec.InputSpec) map[string]*configv2.InputSpec {
 	if len(inputs) == 0 {
 		return nil
 	}
-	out := make(map[string]*configv1.InputSpec, len(inputs))
+	out := make(map[string]*configv2.InputSpec, len(inputs))
 	for name, spec := range inputs {
-		out[name] = &configv1.InputSpec{
+		out[name] = &configv2.InputSpec{
 			Type:         spec.Type,
 			Description:  spec.Description,
 			Required:     spec.Required,
@@ -155,152 +404,186 @@ func inputsToProto(inputs map[string]automationspec.InputSpec) map[string]*confi
 	return out
 }
 
-func manualPolicyToProto(m *automationspec.ManualPolicy) *configv1.ManualPolicy {
-	if m == nil {
+func outputsToProto(outputs map[string]workflowspec.OutputSpec) map[string]*configv2.OutputSpec {
+	if len(outputs) == 0 {
 		return nil
 	}
-	return &configv1.ManualPolicy{
-		Roles:        cloneStrings(m.Roles),
-		RequireHuman: m.RequireHuman,
-		Confirm:      m.Confirm,
+	out := make(map[string]*configv2.OutputSpec, len(outputs))
+	for name, spec := range outputs {
+		out[name] = &configv2.OutputSpec{
+			Description: spec.Description,
+		}
+	}
+	return out
+}
+
+func executionBodyToProto(
+	kind workflowspec.ExecutorKind,
+	bash *workflowspec.BashSpec,
+	worker *workflowspec.WorkerSpec,
+	httpSpec *workflowspec.HTTPSpec,
+	agent *workflowspec.AgentSpec,
+	uses *workflowspec.UsesSpec,
+) *configv2.ExecutionBody {
+	switch kind {
+	case workflowspec.ExecutorBash:
+		if bash == nil {
+			return nil
+		}
+		return &configv2.ExecutionBody{
+			Body: &configv2.ExecutionBody_Bash{
+				Bash: bashToProto(bash),
+			},
+		}
+	case workflowspec.ExecutorWorker:
+		if worker == nil {
+			return nil
+		}
+		return &configv2.ExecutionBody{
+			Body: &configv2.ExecutionBody_Worker{
+				Worker: &configv2.WorkerSpec{Entry: worker.Entry},
+			},
+		}
+	case workflowspec.ExecutorHTTP:
+		if httpSpec == nil {
+			return nil
+		}
+		return &configv2.ExecutionBody{
+			Body: &configv2.ExecutionBody_Http{
+				Http: &configv2.HttpSpec{
+					Url:             httpSpec.URL,
+					Headers:         cloneStringMap(httpSpec.Headers),
+					Sign:            httpSpec.Sign,
+					WaitForCallback: httpSpec.WaitForCallback,
+				},
+			},
+		}
+	case workflowspec.ExecutorAgent:
+		if agent == nil {
+			return nil
+		}
+		pbAg := &configv2.AgentSpec{
+			Harness:               agent.Harness,
+			Model:                 agent.Model,
+			Role:                  agent.Role,
+			WritePaths:            cloneStrings(agent.WritePaths),
+			AllowedTools:          cloneStrings(agent.AllowedTools),
+			MaxChangesets:         int32(agent.MaxChangesets),
+			MaxTurns:              int32(agent.MaxTurns),
+			Prompt:                agent.Prompt,
+			PromptFile:            agent.PromptFile,
+			AllowUntrustedTrigger: agent.AllowUntrustedTrigger,
+			Sandbox:               agent.Sandbox,
+			Image:                 agent.Image,
+			Env:                   cloneStringMap(agent.Env),
+		}
+		if agent.WarmCache != nil {
+			v := *agent.WarmCache
+			pbAg.WarmCache = &v
+		}
+		return &configv2.ExecutionBody{
+			Body: &configv2.ExecutionBody_Agent{
+				Agent: pbAg,
+			},
+		}
+	case workflowspec.ExecutorUses:
+		if uses == nil {
+			return nil
+		}
+		return &configv2.ExecutionBody{
+			Body: &configv2.ExecutionBody_Uses{
+				Uses: &configv2.UsesSpec{
+					Ref:  uses.Ref.Raw,
+					With: cloneStringMap(uses.With),
+				},
+			},
+		}
+	default:
+		return nil
 	}
 }
 
-func secretBindingsToProto(bindings map[string]string) []*configv1.SecretBinding {
-	if len(bindings) == 0 {
+func bashToProto(b *workflowspec.BashSpec) *configv2.BashSpec {
+	if b == nil {
 		return nil
 	}
-	slots := make([]string, 0, len(bindings))
-	for slot := range bindings {
-		slots = append(slots, slot)
+	return &configv2.BashSpec{
+		Run:               b.Run,
+		Script:            b.Script,
+		Runtime:           b.Runtime,
+		Size:              b.Size,
+		Container:         containerToProto(b.Container),
+		Checkout:          b.Checkout,
+		Include:           cloneStrings(b.Include),
+		Exclude:           cloneStrings(b.Exclude),
+		WorkingDir:        b.WorkingDir,
+		Env:               cloneStringMap(b.Env),
+		Caches:            cachesToProto(b.Caches),
+		WarmCaches:        cloneStrings(b.WarmCaches),
+		DependencyPaths:   cloneStrings(b.DependencyPaths),
+		InvalidationPaths: cloneStrings(b.InvalidationPaths),
 	}
-	sort.Strings(slots)
-	out := make([]*configv1.SecretBinding, 0, len(slots))
-	for _, slot := range slots {
-		out = append(out, &configv1.SecretBinding{
-			Slot:   slot,
-			Secret: bindings[slot],
+}
+
+func containerToProto(c *workflowspec.ContainerSpec) *configv2.ContainerSpec {
+	if c == nil {
+		return nil
+	}
+	return &configv2.ContainerSpec{
+		Image:              c.Image,
+		Build:              buildToProto(c.Build),
+		Setup:              cloneStrings(c.Setup),
+		Services:           cloneStrings(c.Services),
+		Memory:             c.Memory,
+		Cpus:               c.CPUs,
+		RegistryAuthSecret: c.RegistryAuthSecret,
+	}
+}
+
+func buildToProto(b *workflowspec.BuildSpec) *configv2.BuildSpec {
+	if b == nil {
+		return nil
+	}
+	return &configv2.BuildSpec{
+		Context:    b.Context,
+		Dockerfile: b.Dockerfile,
+		Inputs:     cloneStrings(b.Inputs),
+		TimeoutMs:  b.TimeoutMS,
+	}
+}
+
+func cachesToProto(caches []workflowspec.CacheSpec) []*configv2.CacheSpec {
+	if len(caches) == 0 {
+		return nil
+	}
+	out := make([]*configv2.CacheSpec, 0, len(caches))
+	for _, c := range caches {
+		out = append(out, &configv2.CacheSpec{
+			Key:                    c.Key,
+			RestoreKeys:            cloneStrings(c.RestoreKeys),
+			Paths:                  cloneStrings(c.Paths),
+			ShareWithUntrustedRead: c.ShareWithUntrustedRead,
+			AllowWithReveal:        c.AllowWithReveal,
 		})
 	}
 	return out
 }
 
-func actionToProto(act automationspec.Action) *configv1.Action {
-	out := &configv1.Action{
-		Kind:   act.Kind,
-		Worker: act.Worker,
-	}
-	if act.HTTP != nil {
-		out.Http = &configv1.HttpAction{
-			Url:             act.HTTP.URL,
-			Headers:         cloneStringMap(act.HTTP.Headers),
-			Sign:            act.HTTP.Sign,
-			WaitForCallback: act.HTTP.WaitForCallback,
-		}
-	}
-	if act.Bash != nil {
-		out.Bash = bashActionToProto(act.Bash)
-	}
-	if act.Uses != nil {
-		out.Uses = &configv1.UsesAction{
-			Ref:  act.Uses.Ref,
-			With: cloneStringMap(act.Uses.With),
-		}
-	}
-	if len(act.Steps) > 0 {
-		out.Steps = make([]*configv1.Step, 0, len(act.Steps))
-		for _, step := range act.Steps {
-			out.Steps = append(out.Steps, stepToProto(step))
-		}
-	}
-	if act.Agent != nil {
-		ag := act.Agent
-		pbAg := &configv1.AgentAction{
-			RunsOn:                cloneStrings(ag.RunsOn),
-			Harness:               ag.Harness,
-			Model:                 ag.Model,
-			Slice:                 ag.Slice,
-			Role:                  ag.Role,
-			WritePaths:            cloneStrings(ag.WritePaths),
-			MaxChangesets:         ag.MaxChangesets,
-			MaxTurns:              ag.MaxTurns,
-			Prompt:                ag.Prompt,
-			PromptFile:            ag.PromptFile,
-			AllowUntrustedTrigger: ag.AllowUntrustedEvent,
-			Env:                   cloneStringMap(ag.Env),
-			Image:                 ag.Image,
-			AllowedHosts:          cloneStrings(ag.AllowedHosts),
-		}
-		if ag.WarmCache != nil {
-			v := *ag.WarmCache
-			pbAg.WarmCache = &v
-		}
-		out.Agent = pbAg
-	}
-	return out
-}
-
-func bashActionToProto(b *automationspec.BashAction) *configv1.BashAction {
-	if b == nil {
-		return nil
-	}
-	out := &configv1.BashAction{
-		Run:              b.Run,
-		Script:           b.Script,
-		Runtime:          b.Runtime,
-		Size:             b.Size,
-		Checkout:         b.Checkout,
-		Include:          cloneStrings(b.Include),
-		Exclude:          cloneStrings(b.Exclude),
-		WorkingDir:       b.WorkingDir,
-		Env:              cloneStringMap(b.Env),
-		RunsOn:           cloneStrings(b.RunsOn),
-		Image:            b.Image,
-		Build:            buildToProto(b.Build),
-		Setup:            cloneStrings(b.Setup),
-		Services:         cloneStrings(b.Services),
-		Memory:           b.Memory,
-		Cpus:             b.CPUs,
-		ContainerNetwork: b.ContainerNetwork,
-	}
-	if len(b.Cache) > 0 {
-		out.Cache = make([]*configv1.BashCacheSpec, 0, len(b.Cache))
-		for _, c := range b.Cache {
-			out.Cache = append(out.Cache, &configv1.BashCacheSpec{
-				Key:         c.Key,
-				RestoreKeys: cloneStrings(c.RestoreKeys),
-				Paths:       cloneStrings(c.Paths),
-			})
-		}
-	}
-	return out
-}
-
-func stepToProto(s automationspec.StepSpec) *configv1.Step {
-	return &configv1.Step{
+func stepToProto(s workflowspec.CompiledStep) *configv2.StepSpec {
+	return &configv2.StepSpec{
 		Id:              s.ID,
 		Name:            s.Name,
-		IfCondition:     s.If,
+		Condition:       s.Condition,
+		ContinueOnError: s.ContinueOnError,
+		TimeoutMs:       s.TimeoutMS,
+		Retry:           retryToProto(s.Retry),
+		RunsOn:          runsOnToProto(s.RunsOn),
 		Secrets:         cloneStrings(s.Secrets),
-		SecretBindings:  secretBindingsToProto(s.SecretBindings),
 		Reveal:          cloneStrings(s.Reveal),
 		Network:         cloneStrings(s.Network),
-		Egress:          s.Egress,
-		TimeoutMs:       s.Timeout.Milliseconds(),
-		TimeoutExplicit: s.TimeoutExplicit,
-		Action:          actionToProto(s.Action),
-	}
-}
-
-func buildToProto(b *checks.Build) *configv1.BuildSpec {
-	if b == nil {
-		return nil
-	}
-	return &configv1.BuildSpec{
-		Context:    b.Context,
-		Dockerfile: b.Dockerfile,
-		Inputs:     cloneStrings(b.Inputs),
-		TimeoutMs:  b.Timeout.Milliseconds(),
+		Egress:          string(s.Egress),
+		Capabilities:    cloneStrings(s.Capabilities),
+		Execution:       executionBodyToProto(s.ExecutorKind, s.Bash, s.Worker, s.HTTP, s.Agent, s.Uses),
 	}
 }
 
@@ -592,23 +875,6 @@ func SchemasSectionToProto(c *fileschema.Config) *configv1.SchemasSection {
 				Schema:            r.Schema,
 				FrontmatterSchema: r.FrontmatterSchema,
 			})
-		}
-	}
-	return out
-}
-
-func servicesToProto(services map[string]checks.Service) map[string]*configv1.ServiceSpec {
-	if len(services) == 0 {
-		return nil
-	}
-	out := make(map[string]*configv1.ServiceSpec, len(services))
-	for name, svc := range services {
-		out[name] = &configv1.ServiceSpec{
-			Image:          svc.Image,
-			Env:            cloneStringMap(svc.Env),
-			Ready:          svc.Ready,
-			ReadyTimeoutMs: svc.ReadyTimeout.Milliseconds(),
-			Memory:         svc.Memory,
 		}
 	}
 	return out

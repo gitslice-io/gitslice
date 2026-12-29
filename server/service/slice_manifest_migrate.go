@@ -331,7 +331,7 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 					existingData, rErr := reader.ReadFile(ctx, rootTreeID, unifiedPath)
 					var nextData []byte
 					if errors.Is(rErr, storage.ErrNotFound) {
-						nextData = []byte("version: 1\nmerge:\n  merge_on_submit: true\n")
+						nextData = []byte("version: 2\nmerge:\n  merge_on_submit: true\n")
 					} else if rErr != nil {
 						accountFailed = fmt.Errorf("read %s: %w", unifiedPath, rErr)
 						break

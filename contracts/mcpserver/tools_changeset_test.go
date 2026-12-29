@@ -20,7 +20,7 @@ type fakeChangesetMCP struct {
 	treeFiles     map[string]map[string][]byte // rootTreeID -> path -> data
 	changesets    map[string]*corev1.Changeset
 	openList      []*corev1.Changeset
-	checkRuns     map[string][]*corev1.CheckRun // changesetID -> runs
+	checkVerdicts map[string][]*corev1.CheckVerdict // changesetID -> verdicts
 
 	createCalls   []*corev1.CreateChangesetRequest
 	updateCalls   []*corev1.UpdateChangesetRequest
@@ -38,7 +38,7 @@ func newFakeChangesetMCP() *fakeChangesetMCP {
 		commitFiles:   map[string]map[string][]byte{},
 		treeFiles:     map[string]map[string][]byte{},
 		changesets:    map[string]*corev1.Changeset{},
-		checkRuns:     map[string][]*corev1.CheckRun{},
+		checkVerdicts: map[string][]*corev1.CheckVerdict{},
 		uploadedBlobs: map[string][]byte{},
 		nextPSNum:     2,
 	}
@@ -195,8 +195,11 @@ func (f *fakeChangesetMCP) SubmitChangeset(_ context.Context, req *corev1.Submit
 	return &corev1.SubmitChangesetResponse{Status: "submitted", CommitId: "commit-landed"}, nil
 }
 
-func (f *fakeChangesetMCP) ListCheckRuns(_ context.Context, req *corev1.ListCheckRunsRequest) (*corev1.ListCheckRunsResponse, error) {
-	return &corev1.ListCheckRunsResponse{Runs: f.checkRuns[req.GetChangesetId()]}, nil
+func (f *fakeChangesetMCP) ListChecks(_ context.Context, req *corev1.ListChecksRequest) (*corev1.ListChecksResponse, error) {
+	return &corev1.ListChecksResponse{Checks: f.checkVerdicts[req.GetChangesetId()]}, nil
+}
+func (f *fakeChangesetMCP) GetCheckEvidenceLog(_ context.Context, _ *corev1.GetCheckEvidenceLogRequest) (*corev1.GetCheckEvidenceLogResponse, error) {
+	return &corev1.GetCheckEvidenceLogResponse{}, nil
 }
 
 func mustMarshalArgs(t *testing.T, v any) json.RawMessage {

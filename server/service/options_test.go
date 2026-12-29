@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,8 +11,19 @@ import (
 	"gitslice.io/gitslice/server/gitmirror"
 	"gitslice.io/gitslice/server/internal/activity"
 	"gitslice.io/gitslice/server/internal/doorbell"
+	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 )
+
+type countingMissingGitBlobStore struct {
+	storage.BlobStore
+	calls atomic.Int32
+}
+
+func (c *countingMissingGitBlobStore) ListMissingGitBlobIDs(ctx context.Context, limit int) ([]*corev1.BlobRecord, error) {
+	c.calls.Add(1)
+	return c.BlobStore.ListMissingGitBlobIDs(ctx, limit)
+}
 
 func TestNewWithOptionsAndWorkersInjectActivityGate(t *testing.T) {
 	mem := memory.New()
@@ -31,15 +43,14 @@ func TestNewWithOptionsAndWorkersInjectActivityGate(t *testing.T) {
 	blobStore := &countingMissingGitBlobStore{BlobStore: mem.Blobs}
 
 	h := New(Stores{
-		Auth:        mem.Auth,
-		Blobs:       blobStore,
-		Changesets:  mem.Changesets,
-		Repository:  mem.Repository,
-		Slices:      mem.Slices,
-		Agents:      mem.Agents,
-		Checks:      mem.Checks,
-		Blames:      mem.Blames,
-		Automations: mem.Automations,
+		Auth:       mem.Auth,
+		Blobs:      blobStore,
+		Changesets: mem.Changesets,
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
+		Blames:     mem.Blames,
 	}, mem.Objects, nil, Options{
 		Doorbell:           bell,
 		CIRunners:          []string{"runner_1"},
@@ -49,7 +60,7 @@ func TestNewWithOptionsAndWorkersInjectActivityGate(t *testing.T) {
 		ActivityGate:       gate,
 	})
 
-	if !h.Auth.AgentSignupEnabled || !h.Agent.dispatcher.onDemand["runner_1"] || h.Agent.doorbell != bell {
+	if !h.Auth.AgentSignupEnabled || !h.Runner.onDemandRunners["runner_1"] || h.Runner.doorbell != bell {
 		t.Fatalf("NewWithOptions did not wire options cleanly")
 	}
 
@@ -64,11 +75,11 @@ func TestNewWithOptionsAndWorkersInjectActivityGate(t *testing.T) {
 	}
 
 	// Verify Workers respects WorkerOptions and injected gate.
-	if workers := h.Workers(WorkerOptions{DisableBlameWarmer: true, GitBlobBackfill: false}); len(workers) != 1 {
-		t.Fatalf("Workers(sweeper only) len = %d, want 1", len(workers))
+	if workers := h.Workers(WorkerOptions{DisableBlameWarmer: true, GitBlobBackfill: false}); len(workers) != 0 {
+		t.Fatalf("Workers(disabled) len = %d, want 0", len(workers))
 	}
-	if workers := h.Workers(WorkerOptions{DisableBlameWarmer: false, GitBlobBackfill: true}); len(workers) != 3 {
-		t.Fatalf("Workers(all) len = %d, want 3", len(workers))
+	if workers := h.Workers(WorkerOptions{DisableBlameWarmer: false, GitBlobBackfill: true}); len(workers) != 2 {
+		t.Fatalf("Workers(all) len = %d, want 2", len(workers))
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

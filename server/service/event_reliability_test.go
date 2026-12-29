@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -13,14 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/contracts/workflowspec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/clusterbus"
 	"gitslice.io/gitslice/server/internal/events"
 	"gitslice.io/gitslice/server/internal/runnerhub"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -32,15 +34,10 @@ type fakeServiceDiffChangesets struct {
 	storage.DiffChangesetLoader
 }
 
-type fakeServiceBatchChecks struct {
-	storage.CheckStore
-	storage.BatchCheckRunSummaryStore
-}
-
 func TestServiceNewPreservesOptionalStoreInterfaces(t *testing.T) {
 	mem := memory.New()
 	wrappedCS := events.WrapChangesets(fakeServiceDiffChangesets{ChangesetStore: mem.Changesets}, events.Discard)
-	wrappedChecks := events.WrapChecks(fakeServiceBatchChecks{CheckStore: mem.Checks}, events.Discard)
+	wrappedWF := events.WrapWorkflows(mem.Workflows, events.Discard)
 
 	h := New(Stores{
 		Auth:          mem.Auth,
@@ -48,11 +45,10 @@ func TestServiceNewPreservesOptionalStoreInterfaces(t *testing.T) {
 		Changesets:    wrappedCS,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        wrappedChecks,
+		Runners:       mem.Runners,
+		Workflows:     wrappedWF,
 		Notifications: mem.Notifications,
 		DomainEvents:  mem.DomainEvents,
-		Automations:   mem.Automations,
 	}, mem.Objects, nil)
 
 	if _, ok := h.Changeset.Changesets.(storage.DiffChangesetLoader); !ok {
@@ -64,9 +60,6 @@ func TestServiceNewPreservesOptionalStoreInterfaces(t *testing.T) {
 	if _, ok := h.Changeset.Changesets.(storage.PerRefOutboxStore); !ok {
 		t.Fatal("service.New stripped storage.PerRefOutboxStore from Changesets")
 	}
-	if _, ok := h.Check.Checks.(storage.BatchCheckRunSummaryStore); !ok {
-		t.Fatal("service.New stripped storage.BatchCheckRunSummaryStore from Checks")
-	}
 }
 
 func TestAccountScopedRunnerJobReadyAndCancelAcrossReplicas(t *testing.T) {
@@ -77,21 +70,21 @@ func TestAccountScopedRunnerJobReadyAndCancelAcrossReplicas(t *testing.T) {
 	mem.AddAccountRole("user_a", "orga", "owner")
 	mem.AddAccountRole("user_b", "orgb", "owner")
 
-	dA1, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{SubjectID: "user_a", Account: "orga", Name: "r-a1", Runtime: "automation"})
+	rA1, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{SubjectID: "user_a", Account: "orga", Name: "r-a1", Runtime: workflowRunnerRuntime})
 	if err != nil {
-		t.Fatalf("RegisterDaemon dA1: %v", err)
+		t.Fatalf("RegisterRunner rA1: %v", err)
 	}
-	dA2, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{SubjectID: "user_a", Account: "orga", Name: "r-a2", Runtime: "automation"})
+	rA2, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{SubjectID: "user_a", Account: "orga", Name: "r-a2", Runtime: workflowRunnerRuntime})
 	if err != nil {
-		t.Fatalf("RegisterDaemon dA2: %v", err)
+		t.Fatalf("RegisterRunner rA2: %v", err)
 	}
-	dB1, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{SubjectID: "user_b", Account: "orgb", Name: "r-b1", Runtime: "automation"})
+	rB1, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{SubjectID: "user_b", Account: "orgb", Name: "r-b1", Runtime: workflowRunnerRuntime})
 	if err != nil {
-		t.Fatalf("RegisterDaemon dB1: %v", err)
+		t.Fatalf("RegisterRunner rB1: %v", err)
 	}
-	dB2, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{SubjectID: "user_b", Account: "orgb", Name: "r-b2", Runtime: "automation"})
+	rB2, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{SubjectID: "user_b", Account: "orgb", Name: "r-b2", Runtime: workflowRunnerRuntime})
 	if err != nil {
-		t.Fatalf("RegisterDaemon dB2: %v", err)
+		t.Fatalf("RegisterRunner rB2: %v", err)
 	}
 
 	net := clusterbus.NewMemoryNetwork()
@@ -101,14 +94,15 @@ func TestAccountScopedRunnerJobReadyAndCancelAcrossReplicas(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
 		Notifications: mem.Notifications,
 		DomainEvents:  mem.DomainEvents,
-		Automations:   mem.Automations,
 	}
-	h1 := New(stores, mem.Objects, nil, Options{ClusterBus: net.Node("node-1")})
-	h2 := New(stores, mem.Objects, nil, Options{ClusterBus: net.Node("node-2")})
+	engine1 := NewWorkflowEngine(WorkflowEngineStores{Auth: mem.Auth, Workflows: mem.Workflows, Slices: mem.Slices, Runners: mem.Runners, Repository: mem.Repository, Objects: mem.Objects}, WorkflowEngineOptions{})
+	engine2 := NewWorkflowEngine(WorkflowEngineStores{Auth: mem.Auth, Workflows: mem.Workflows, Slices: mem.Slices, Runners: mem.Runners, Repository: mem.Repository, Objects: mem.Objects}, WorkflowEngineOptions{})
+	h1 := New(stores, mem.Objects, nil, Options{ClusterBus: net.Node("node-1"), WorkflowEngine: engine1})
+	h2 := New(stores, mem.Objects, nil, Options{ClusterBus: net.Node("node-2"), WorkflowEngine: engine2})
 
 	busCtx, cancelBus := context.WithCancel(ctx)
 	defer cancelBus()
@@ -116,30 +110,62 @@ func TestAccountScopedRunnerJobReadyAndCancelAcrossReplicas(t *testing.T) {
 	go h2.Runner.runClusterBus(busCtx)
 	time.Sleep(25 * time.Millisecond)
 
-	connA1 := h1.Runner.hub.RegisterDaemon(dA1.Id, "inst-a1", 2)
-	connB1 := h1.Runner.hub.RegisterDaemon(dB1.Id, "inst-b1", 2)
-	connA2 := h2.Runner.hub.RegisterDaemon(dA2.Id, "inst-a2", 2)
-	connB2 := h2.Runner.hub.RegisterDaemon(dB2.Id, "inst-b2", 2)
+	// Connect orgb runners on both replicas, and orga runner ONLY on replica 2 first
+	// so NotifyWorkflowRunReady on replica 1 must broadcast across clusterbus without leaking to orgb!
+	connB1 := h1.Runner.hub.RegisterDaemon(rB1.Id, "inst-b1", 2)
+	connA2 := h2.Runner.hub.RegisterDaemon(rA2.Id, "inst-a2", 2)
+	connB2 := h2.Runner.hub.RegisterDaemon(rB2.Id, "inst-b2", 2)
 
-	// Publish RunnerJobReady for orga on replica 1.
-	h1.Runner.NotifyRunnerJobReady(ctx, storage.AutomationRun{
-		ID:      "arun_orga_1",
-		Account: "orga",
-		Action:  "bash",
-	})
-
-	expectJob := func(name string, conn *runnerhub.DaemonConn, wantRunID string) {
-		t.Helper()
-		select {
-		case msg := <-conn.Send:
-			ready := msg.GetRunnerJobReady()
-			if ready == nil || ready.GetRunId() != wantRunID || ready.GetAccount() != "orga" {
-				t.Fatalf("%s received unexpected msg: %+v", name, msg)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("%s timed out waiting for RunnerJobReady", name)
-		}
+	wf := workflowspec.CompiledWorkflow{
+		ID:           "job",
+		LocalName:    "job",
+		Account:      "orga",
+		Folder:       "/orga",
+		Enabled:      true,
+		ExecutorKind: workflowspec.ExecutorBash,
+		RunsOn:       &workflowspec.RunsOn{TrustClass: workflowspec.TrustClassPool},
+		Bash:         &workflowspec.BashSpec{Run: "echo ok"},
 	}
+	revDigest := workflowspec.ComputeRevisionDigest(&wf)
+	wf.RevisionDigest = revDigest
+	specBytes, _ := json.Marshal(wf)
+	if err := mem.Workflows.PutRevision(ctx, storage.WorkflowRevisionRecord{
+		RevisionDigest:   revDigest,
+		AccountID:        "orga",
+		WorkflowID:       "job",
+		CompiledSpecJSON: string(specBytes),
+		CreatedAt:        time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("PutRevision: %v", err)
+	}
+	if _, _, err := mem.Workflows.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID:             "winv_orga_1",
+		AccountID:      "orga",
+		WorkflowID:     "job",
+		RevisionDigest: revDigest,
+		EventID:        "wev_orga_1",
+		TrustLevel:     "trusted",
+		MaxAttempts:    1,
+	}); err != nil {
+		t.Fatalf("CreateOrGetInvocation: %v", err)
+	}
+	runRecord := storage.WorkflowRunRecord{
+		ID:              "wrun_orga_1",
+		InvocationID:    "winv_orga_1",
+		AccountID:       "orga",
+		WorkflowID:      "job",
+		Folder:          "/orga",
+		Action:          "bash",
+		ExecutionTarget: "runner",
+		TrustClass:      string(workflowspec.TrustClassPool),
+		Phase:           "queued",
+	}
+	if err := mem.Workflows.CreateRootRun(ctx, runRecord); err != nil {
+		t.Fatalf("CreateRootRun: %v", err)
+	}
+
+	h1.Runner.NotifyWorkflowRunReady(ctx, runRecord)
+
 	expectNone := func(name string, conn *runnerhub.DaemonConn) {
 		t.Helper()
 		select {
@@ -149,39 +175,45 @@ func TestAccountScopedRunnerJobReadyAndCancelAcrossReplicas(t *testing.T) {
 		}
 	}
 
-	expectJob("orga replica1", connA1, "arun_orga_1")
-	expectJob("orga replica2", connA2, "arun_orga_1")
+	select {
+	case msg := <-connA2.Send:
+		ar := msg.GetAssignRuns()
+		if ar == nil || len(ar.GetRuns()) != 1 || ar.GetRuns()[0].GetRunId() != "wrun_orga_1" || ar.GetRuns()[0].GetAccount() != "orga" {
+			t.Fatalf("orga replica2 received unexpected msg: %+v", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("orga replica2 timed out waiting for AssignRuns")
+	}
 	expectNone("orgb replica1", connB1)
 	expectNone("orgb replica2", connB2)
 
-	// Publish CancelAutomationRun for orga on replica 1.
-	h1.Runner.NotifyCancelAutomationRun(ctx, storage.AutomationRun{
-		ID:      "arun_orga_1",
-		Account: "orga",
-	}, "user canceled")
+	// Connect orga runner on replica 1 too, then cancel from replica 1:
+	// CancelAssignedRun must reach orga on BOTH replicas and NEVER orgb.
+	connA1 := h1.Runner.hub.RegisterDaemon(rA1.Id, "inst-a1", 2)
+	h1.Runner.NotifyCancelWorkflowRun(ctx, "orga", "wrun_orga_1", 1, "user canceled")
 
 	expectCancel := func(name string, conn *runnerhub.DaemonConn, wantRunID string) {
 		t.Helper()
 		select {
 		case msg := <-conn.Send:
-			c := msg.GetCancelAutomationRun()
+			c := msg.GetCancelRun()
 			if c == nil || c.GetRunId() != wantRunID || c.GetReason() != "user canceled" {
 				t.Fatalf("%s received unexpected cancel msg: %+v", name, msg)
 			}
 		case <-time.After(2 * time.Second):
-			t.Fatalf("%s timed out waiting for CancelAutomationRun", name)
+			t.Fatalf("%s timed out waiting for CancelAssignedRun", name)
 		}
 	}
-	expectCancel("orga replica1", connA1, "arun_orga_1")
-	expectCancel("orga replica2", connA2, "arun_orga_1")
+	expectCancel("orga replica1", connA1, "wrun_orga_1")
+	expectCancel("orga replica2", connA2, "wrun_orga_1")
 	expectNone("orgb replica1", connB1)
 	expectNone("orgb replica2", connB2)
 }
 
 func TestDaemonEventSinkDoesNotSilentlyDrop(t *testing.T) {
-	oldTimeout := daemonEventSendTimeout
-	daemonEventSendTimeout = 30 * time.Millisecond
-	t.Cleanup(func() { daemonEventSendTimeout = oldTimeout })
+	oldTimeout := runnerEventSendTimeout
+	runnerEventSendTimeout = 30 * time.Millisecond
+	t.Cleanup(func() { runnerEventSendTimeout = oldTimeout })
 
 	// 1. Closed conn returns io.ErrClosedPipe.
 	closedConn := &runnerhub.DaemonConn{
@@ -189,7 +221,7 @@ func TestDaemonEventSinkDoesNotSilentlyDrop(t *testing.T) {
 		Done: make(chan struct{}),
 	}
 	close(closedConn.Done)
-	sinkClosed := daemonEventSink{ctx: context.Background(), conn: closedConn}
+	sinkClosed := runnerEventSink{ctx: context.Background(), conn: closedConn}
 	if err := sinkClosed.Send(&corev1.WatchEvent{Kind: "changeset.updated"}); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("closed conn Send = %v, want io.ErrClosedPipe", err)
 	}
@@ -200,7 +232,7 @@ func TestDaemonEventSinkDoesNotSilentlyDrop(t *testing.T) {
 		Done: make(chan struct{}),
 	}
 	fullConn.Send <- &corev1.ServerMessage{}
-	sinkFull := daemonEventSink{ctx: context.Background(), conn: fullConn}
+	sinkFull := runnerEventSink{ctx: context.Background(), conn: fullConn}
 	if err := sinkFull.Send(&corev1.WatchEvent{Kind: "changeset.updated"}); status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("full conn Send = %v, want ResourceExhausted", err)
 	}
@@ -224,11 +256,10 @@ func TestReplyReviewThreadNotifiesParticipantsAndNoDuplicateWatchEvents(t *testi
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
 		Notifications: mem.Notifications,
 		DomainEvents:  mem.DomainEvents,
-		Automations:   mem.Automations,
 	}, mem.Objects, nil)
 
 	authorCtx := authctx.WithSubjectID(ctx, "user_author")
@@ -317,8 +348,8 @@ func TestInvitationMutationsWakeRecipientInbox(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
 		Notifications: mem.Notifications,
 		DomainEvents:  mem.DomainEvents,
 	}, mem.Objects, nil)
@@ -385,6 +416,15 @@ func TestInvitationMutationsWakeRecipientInbox(t *testing.T) {
 	}
 }
 
+type failingIngestWorkflowStore struct {
+	storage.WorkflowV2Store
+	err error
+}
+
+func (f *failingIngestWorkflowStore) IngestDeduplicatedEvent(_ context.Context, _ storage.WorkflowEventRecord, _, _, _ string, _ time.Duration) (string, bool, error) {
+	return "", false, f.err
+}
+
 func TestInboundWebhookFailsClosedOnAppendEventError(t *testing.T) {
 	mem, h := newMemoryHandlers()
 	alice := asUser(t, h, "owner_alice", "alice")
@@ -399,21 +439,23 @@ func TestInboundWebhookFailsClosedOnAppendEventError(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateSecret: %v", err)
 	}
-	if err := mem.Automations.SyncFolderInboundWebhooks(context.Background(), "hookfail", "/hookfail/ops", []storage.InboundWebhook{{
-		Account:         "hookfail",
-		Folder:          "/hookfail/ops",
-		AutomationID:    "ops/triage",
-		SecretName:      "HOOK_SEC",
-		SignatureHeader: "X-Hub-Signature-256",
-		SignatureScheme: automations.WebhookSchemeGitHubSHA256,
-	}}); err != nil {
-		t.Fatalf("SyncFolderInboundWebhooks: %v", err)
+	if err := mem.Workflows.ReplaceAccountCatalog(context.Background(), "hookfail", storage.WorkflowCatalogSnapshot{
+		InboundWebhooks: []storage.WorkflowInboundWebhookRecord{{
+			AccountID:       "hookfail",
+			WorkflowID:      "ops/triage",
+			Folder:          "/hookfail/ops",
+			SecretName:      "HOOK_SEC",
+			SignatureHeader: "X-Hub-Signature-256",
+			SignatureScheme: "github-sha256",
+		}},
+	}); err != nil {
+		t.Fatalf("ReplaceAccountCatalog: %v", err)
 	}
 
-	engine, _, runSvc := newAutomationTestServices(mem, "dispatch-secret")
-	engine.SetEventEmitter(func(context.Context, storage.Event) error {
-		return errors.New("database write failed")
-	})
+	h.WorkflowRun.Workflows = &failingIngestWorkflowStore{
+		WorkflowV2Store: mem.Workflows,
+		err:             errors.New("database write failed"),
+	}
 
 	body := []byte(`{"ok":true}`)
 	mac := hmac.New(sha256.New, []byte("sec-123"))
@@ -421,46 +463,61 @@ func TestInboundWebhookFailsClosedOnAppendEventError(t *testing.T) {
 	sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/inbound-webhooks/hookfail/ops/triage", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/hookfail/ops/triage", bytes.NewReader(body))
 	req.Header.Set("X-Hub-Signature-256", sig)
-	runSvc.ServeInboundWebhookHTTP(rec, req)
+	h.WorkflowRun.ServeInboundWebhookHTTP(rec, req)
 	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("expected HTTP 500 when EmitEvent fails, got %d (%s)", rec.Code, rec.Body.String())
+		t.Fatalf("expected HTTP 500 when IngestDeduplicatedEvent fails, got %d (%s)", rec.Code, rec.Body.String())
 	}
 }
 
-func TestCancelCheckRunWakesLocalCheckLogsHubAndRevertedWakesWatch(t *testing.T) {
+func TestCancelWorkflowRunAndRevertedChangesetWakeWatchHub(t *testing.T) {
 	ctx := context.Background()
-	mem := memory.New()
+	mem, h := newMemoryHandlers()
 	mem.AddPersonalAccount("user_alice", "alice")
 	mem.AddAccountRole("user_alice", "acme", "owner")
 	ref := &corev1.SliceRef{Account: "acme", Slice: "app"}
 	mem.PutSlice(ref, []string{"/acme/app"}, "private")
+	alice := authctx.WithSubjectID(ctx, "user_alice")
 
-	h := New(Stores{
-		Auth:          mem.Auth,
-		Blobs:         mem.Blobs,
-		Changesets:    mem.Changesets,
-		Repository:    mem.Repository,
-		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
-		Notifications: mem.Notifications,
-		DomainEvents:  mem.DomainEvents,
-		Automations:   mem.Automations,
-	}, mem.Objects, nil)
+	// 1. CancelRun wakes local WatchHub subscribers on wrun:<runID>.
+	if _, _, err := mem.Workflows.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID:             "winv_cancel_watch",
+		AccountID:      "acme",
+		WorkflowID:     "app/build",
+		RevisionDigest: "sha256:rev_cancel_watch",
+		EventID:        "wev_cancel_watch",
+		TrustLevel:     "trusted",
+		MaxAttempts:    1,
+	}); err != nil {
+		t.Fatalf("CreateOrGetInvocation: %v", err)
+	}
+	if err := mem.Workflows.CreateRootRun(ctx, storage.WorkflowRunRecord{
+		ID:              "wrun_cancel_watch",
+		InvocationID:    "winv_cancel_watch",
+		AccountID:       "acme",
+		WorkflowID:      "app/build",
+		Folder:          "/acme/app",
+		Action:          "bash",
+		ExecutionTarget: "runner",
+		TrustClass:      "pool",
+		Phase:           "queued",
+	}); err != nil {
+		t.Fatalf("CreateRootRun: %v", err)
+	}
 
-	// 1. cancelCheckRun wakes local checkLogs subscribers.
-	logCh, unsubLog := h.Check.checkLogs.Subscribe("run_cancel_1")
-	defer unsubLog()
-	h.Check.dispatcher.cancelCheckRun(&corev1.CheckRun{
-		Id:       "run_cancel_1",
-		DaemonId: "daemon_1",
-	})
+	runCh, unsubRun := h.watch.Subscribe("wrun:wrun_cancel_watch")
+	defer unsubRun()
+	if _, err := h.Workflow.CancelRun(alice, &corev1.CancelRunRequest{RunId: "wrun_cancel_watch"}); err != nil {
+		t.Fatalf("CancelRun: %v", err)
+	}
 	select {
-	case <-logCh:
+	case sig := <-runCh:
+		if sig.Kind != "run.updated" || sig.RunID != "wrun_cancel_watch" {
+			t.Fatalf("cancel watch signal = %+v, want run.updated for wrun_cancel_watch", sig)
+		}
 	case <-time.After(time.Second):
-		t.Fatal("cancelCheckRun did not wake local checkLogs hub")
+		t.Fatal("CancelRun did not wake local WatchHub wrun topic")
 	}
 
 	// 2. NotifyChangesetsReverted wakes WatchHub for reverted changeset and its slice.
@@ -496,14 +553,15 @@ func TestCancelCheckRunWakesLocalCheckLogsHubAndRevertedWakesWatch(t *testing.T)
 }
 
 type reliabilityConnectStream struct {
+	grpc.ServerStream
 	ctx  context.Context
-	recv chan *corev1.DaemonMessage
+	recv chan *corev1.RunnerMessage
 	sent chan *corev1.ServerMessage
 }
 
 func (f *reliabilityConnectStream) Context() context.Context           { return f.ctx }
 func (f *reliabilityConnectStream) Send(m *corev1.ServerMessage) error { f.sent <- m; return nil }
-func (f *reliabilityConnectStream) Recv() (*corev1.DaemonMessage, error) {
+func (f *reliabilityConnectStream) Recv() (*corev1.RunnerMessage, error) {
 	select {
 	case <-f.ctx.Done():
 		return nil, f.ctx.Err()
@@ -536,44 +594,43 @@ func TestConnectSubscribeEventsCarriesLastCursorAcrossResubscribe(t *testing.T) 
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
 		Notifications: mem.Notifications,
 		DomainEvents:  mem.DomainEvents,
-		Automations:   mem.Automations,
 	}, mem.Objects, nil)
 
 	streamCtx, cancel := context.WithCancel(authctx.WithSubjectID(ctx, "user_alice"))
 	defer cancel()
 	stream := &reliabilityConnectStream{
 		ctx:  streamCtx,
-		recv: make(chan *corev1.DaemonMessage, 8),
+		recv: make(chan *corev1.RunnerMessage, 8),
 		sent: make(chan *corev1.ServerMessage, 64),
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- h.Runner.connectStream(stream)
+		errCh <- h.Runner.Connect(stream)
 	}()
 
-	// 1. Register events-only daemon.
-	stream.recv <- &corev1.DaemonMessage{
-		Payload: &corev1.DaemonMessage_Register{Register: &corev1.RegisterDaemon{
+	// 1. Register events-only runner.
+	stream.recv <- &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_Register{Register: &corev1.RegisterRunner{
 			Name:    "local-events",
-			Runtime: eventsDaemonRuntime,
+			Runtime: eventsRunnerRuntime,
 		}},
 	}
 	select {
 	case msg := <-stream.sent:
 		if msg.GetRegistered() == nil {
-			t.Fatalf("expected DaemonRegistered, got %+v", msg)
+			t.Fatalf("expected RunnerRegistered, got %+v", msg)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for DaemonRegistered")
+		t.Fatal("timed out waiting for RunnerRegistered")
 	}
 
 	// 2. Subscribe to inbox only -> wait for snapshot (sets lastCursor = seq:N).
-	stream.recv <- &corev1.DaemonMessage{
-		Payload: &corev1.DaemonMessage_SubscribeEvents{SubscribeEvents: &corev1.SubscribeEvents{
+	stream.recv <- &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_SubscribeEvents{SubscribeEvents: &corev1.SubscribeEvents{
 			IncludeInbox: true,
 		}},
 	}
@@ -612,7 +669,6 @@ func TestConnectSubscribeEventsCarriesLastCursorAcrossResubscribe(t *testing.T) 
 
 	// 4. Create notification #2 right before sending a replacement SubscribeEvents
 	// (with empty SinceCursor) that adds cs.GetId() alongside IncludeInbox.
-	// Wait briefly or insert directly into underlying store so it must be caught via lastCursor!
 	n2, _, err := mem.Notifications.CreateNotification(ctx, storage.Notification{
 		RecipientSubjectID: "user_alice",
 		Kind:               storage.NotificationKindChangesetSubmitted,
@@ -630,8 +686,8 @@ func TestConnectSubscribeEventsCarriesLastCursorAcrossResubscribe(t *testing.T) 
 		t.Fatalf("AppendDomainEvent(2): %v", err)
 	}
 
-	stream.recv <- &corev1.DaemonMessage{
-		Payload: &corev1.DaemonMessage_SubscribeEvents{SubscribeEvents: &corev1.SubscribeEvents{
+	stream.recv <- &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_SubscribeEvents{SubscribeEvents: &corev1.SubscribeEvents{
 			IncludeInbox: true,
 			ChangesetIds: []string{cs.GetId()},
 			SinceCursor:  "", // empty -> server must seed from lastEventCursor!
@@ -645,61 +701,69 @@ func TestConnectSubscribeEventsCarriesLastCursorAcrossResubscribe(t *testing.T) 
 	<-errCh
 }
 
-func TestAutomationEngineLogsAndChecksWakeWatchHub(t *testing.T) {
+func TestWorkflowEngineLogsAndChecksWakeWatchHub(t *testing.T) {
 	ctx := context.Background()
-	mem := memory.New()
+	mem, h := newMemoryHandlers()
 	mem.AddPersonalAccount("user_alice", "alice")
 	mem.AddAccountRole("user_alice", "acme", "owner")
 	ref := &corev1.SliceRef{Account: "acme", Slice: "app"}
 	mem.PutSlice(ref, []string{"/acme/app"}, "private")
 
-	engine := automations.NewEngine(automations.Stores{
-		Auth:        mem.Auth,
-		Automations: mem.Automations,
-		Changesets:  mem.Changesets,
-		Slices:      mem.Slices,
-		Repository:  mem.Repository,
-		Checks:      mem.Checks,
-		Issues:      mem.Issues,
-	}, automations.Options{})
-
-	h := New(Stores{
-		Auth:          mem.Auth,
-		Blobs:         mem.Blobs,
-		Changesets:    mem.Changesets,
-		Repository:    mem.Repository,
-		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
-		Notifications: mem.Notifications,
-		DomainEvents:  mem.DomainEvents,
-		Automations:   mem.Automations,
-	}, mem.Objects, nil, Options{
-		AutomationEngine: engine,
+	runner, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{
+		SubjectID: "user_alice",
+		Account:   "acme",
+		Name:      "log-runner",
+		Runtime:   workflowRunnerRuntime,
 	})
-
-	created, err := mem.Automations.CreateAutomationRuns(ctx, []storage.AutomationRun{{
-		Account:      "acme",
-		AutomationID: "build",
-		Folder:       "/acme/app",
-		Action:       "bash",
-		EventID:      "ev_log_1",
-		EventKind:    "push",
-		Status:       storage.AutomationRunRunning,
-	}})
-	if err != nil || len(created) != 1 {
-		t.Fatalf("CreateAutomationRuns: %v", err)
+	if err != nil {
+		t.Fatalf("RegisterRunner: %v", err)
 	}
-	runID := created[0].ID
+	conn := h.Runner.hub.RegisterDaemon(runner.Id, "inst-log-1", 2)
+	defer h.Runner.hub.UnregisterDaemon(conn)
+
+	if _, _, err := mem.Workflows.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID:             "winv_log_1",
+		AccountID:      "acme",
+		WorkflowID:     "app/build",
+		RevisionDigest: "sha256:rev_log_1",
+		EventID:        "ev_log_1",
+		TrustLevel:     "trusted",
+		MaxAttempts:    1,
+	}); err != nil {
+		t.Fatalf("CreateOrGetInvocation: %v", err)
+	}
+	const runID = "wrun_log_1"
+	if err := mem.Workflows.CreateRootRun(ctx, storage.WorkflowRunRecord{
+		ID:              runID,
+		InvocationID:    "winv_log_1",
+		AccountID:       "acme",
+		WorkflowID:      "app/build",
+		Folder:          "/acme/app",
+		Action:          "bash",
+		EventID:         "ev_log_1",
+		EventKind:       "push",
+		ExecutionTarget: "runner",
+		TrustClass:      "pool",
+		Phase:           "queued",
+	}); err != nil {
+		t.Fatalf("CreateRootRun: %v", err)
+	}
+	claimed, _, err := mem.Workflows.ClaimRunnerRun(ctx, runID, runner.Id, "sess_log_1", "wls_log_1", 0, time.Minute, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimRunnerRun: %v", err)
+	}
 
 	logCh, unsub := h.watch.Subscribe("runlog:" + runID)
 	defer unsub()
 
-	// Append via AutomationRunService (which goes through WatchHub-wrapped Automations)
-	// AND verify WatchHub received the log signal.
-	if _, err := h.AutomationRun.Automations.AppendAutomationRunLog(ctx, runID, "stdout", "hello world\n"); err != nil {
-		t.Fatalf("AppendAutomationRunLog: %v", err)
-	}
+	// Runner log update persists the chunk AND wakes WatchHub on runlog:<runID>.
+	h.Runner.handleWorkflowRunUpdate(ctx, runner.Id, conn, &corev1.WorkflowRunUpdate{
+		RunId:          runID,
+		ExecutionEpoch: int32(claimed.ExecutionEpoch),
+		ClientSeq:      1,
+		Stream:         "stdout",
+		LogChunk:       "hello world\n",
+	})
 	select {
 	case sig := <-logCh:
 		if sig.Kind != "run.log" || sig.Chunk != "hello world\n" {
@@ -727,44 +791,43 @@ func TestConnectSubscribeEventsInvalidCursorDoesNotSpin(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
 		Notifications: mem.Notifications,
 		DomainEvents:  mem.DomainEvents,
-		Automations:   mem.Automations,
 	}, mem.Objects, nil)
 
 	streamCtx, cancel := context.WithCancel(authctx.WithSubjectID(ctx, "user_alice"))
 	defer cancel()
 	stream := &reliabilityConnectStream{
 		ctx:  streamCtx,
-		recv: make(chan *corev1.DaemonMessage, 8),
+		recv: make(chan *corev1.RunnerMessage, 8),
 		sent: make(chan *corev1.ServerMessage, 16),
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- h.Runner.connectStream(stream)
+		errCh <- h.Runner.Connect(stream)
 	}()
 
-	stream.recv <- &corev1.DaemonMessage{
-		Payload: &corev1.DaemonMessage_Register{Register: &corev1.RegisterDaemon{
+	stream.recv <- &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_Register{Register: &corev1.RegisterRunner{
 			Name:    "local-events-invalid",
-			Runtime: eventsDaemonRuntime,
+			Runtime: eventsRunnerRuntime,
 		}},
 	}
 	select {
 	case msg := <-stream.sent:
 		if msg.GetRegistered() == nil {
-			t.Fatalf("expected DaemonRegistered, got %+v", msg)
+			t.Fatalf("expected RunnerRegistered, got %+v", msg)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for DaemonRegistered")
+		t.Fatal("timed out waiting for RunnerRegistered")
 	}
 
 	// Send SubscribeEvents with an invalid cursor: must return immediately
 	// without entering the backpressure retry/resync loop.
-	stream.recv <- &corev1.DaemonMessage{
-		Payload: &corev1.DaemonMessage_SubscribeEvents{SubscribeEvents: &corev1.SubscribeEvents{
+	stream.recv <- &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_SubscribeEvents{SubscribeEvents: &corev1.SubscribeEvents{
 			IncludeInbox: true,
 			SinceCursor:  "not-a-valid-cursor",
 		}},
@@ -782,9 +845,9 @@ func TestConnectSubscribeEventsInvalidCursorDoesNotSpin(t *testing.T) {
 	select {
 	case err := <-errCh:
 		if err != nil {
-			t.Fatalf("connectStream exit: %v", err)
+			t.Fatalf("Connect exit: %v", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("connectStream did not shut down cleanly after invalid SubscribeEvents")
+		t.Fatal("Connect did not shut down cleanly after invalid SubscribeEvents")
 	}
 }

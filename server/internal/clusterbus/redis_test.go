@@ -285,12 +285,12 @@ func TestRedisBusPublishSubscribeReconnectAndAuth(t *testing.T) {
 	}
 
 	// Publish from A -> B receives, A ignores its own echo.
-	if err := busA.Publish(ctx, Signal{Kind: KindDaemonCheckQueued, Target: "daemon-1"}); err != nil {
+	if err := busA.Publish(ctx, Signal{Kind: KindWorkflowRunQueued, Target: "runner-1"}); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	select {
 	case sig := <-gotB:
-		if sig.Kind != KindDaemonCheckQueued || sig.Target != "daemon-1" || sig.Origin != "node-a" {
+		if sig.Kind != KindWorkflowRunQueued || sig.Target != "runner-1" || sig.Origin != "node-a" {
 			t.Fatalf("unexpected signal on B: %+v", sig)
 		}
 	case <-time.After(2 * time.Second):
@@ -318,12 +318,12 @@ func TestRedisBusPublishSubscribeReconnectAndAuth(t *testing.T) {
 		t.Fatal("timed out waiting for KindBusReconnected on bus B")
 	}
 
-	if err := busA.Publish(ctx, Signal{Kind: KindCheckLog, Target: "run-99"}); err != nil {
+	if err := busA.Publish(ctx, Signal{Kind: KindWorkflowRunLog, Target: "run-99"}); err != nil {
 		t.Fatalf("Publish after drop: %v", err)
 	}
 	select {
 	case sig := <-gotB:
-		if sig.Kind != KindCheckLog || sig.Target != "run-99" {
+		if sig.Kind != KindWorkflowRunLog || sig.Target != "run-99" {
 			t.Fatalf("unexpected signal after reconnect: %+v", sig)
 		}
 	case <-time.After(2 * time.Second):

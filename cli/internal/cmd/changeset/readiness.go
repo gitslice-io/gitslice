@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/clibase"
-	"gitslice.io/gitslice/contracts/mcpserver"
 	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/protobuf/proto"
@@ -18,11 +17,12 @@ type ShowFlags struct {
 	NoEdits bool
 }
 
-// ReadinessData holds best-effort check and automation run state fetched for
-// building a changeset's unified readiness summary.
+// ReadinessData holds best-effort check verdict and workflow run state fetched
+// for building a changeset's unified readiness summary.
 type ReadinessData struct {
-	CheckRuns      []*corev1.CheckRun
-	AutomationRuns []*corev1.AutomationRun
+	ChecksResp   *corev1.ListChecksResponse
+	Verdicts     []*corev1.CheckVerdict
+	WorkflowRuns []*corev1.WorkflowRun
 }
 
 // ReadinessSummary is the unified readiness and blocker report shared by
@@ -38,18 +38,20 @@ type ReadinessSummary struct {
 
 // ReadinessCheckItem describes one required or optional check's current state.
 type ReadinessCheckItem struct {
-	Name            string `json:"name"`
-	Required        bool   `json:"required"`
-	State           string `json:"state"` // "passed", "failed", "running", "not_started"
-	RawStatus       string `json:"raw_status,omitempty"`
-	RunID           string `json:"run_id,omitempty"`
-	AutomationRunID string `json:"automation_run_id,omitempty"`
-	Daemon          string `json:"daemon,omitempty"`
-	DaemonOffline   bool   `json:"daemon_offline,omitempty"`
-	DurationMs      int64  `json:"duration_ms,omitempty"`
-	Summary         string `json:"summary,omitempty"`
-	Reason          string `json:"reason,omitempty"`
-	Remediation     string `json:"remediation,omitempty"`
+	Name               string `json:"name"`
+	Required           bool   `json:"required"`
+	State              string `json:"state"` // "passed", "failed", "running", "not_started"
+	RawStatus          string `json:"raw_status,omitempty"`
+	Applicability      string `json:"applicability,omitempty"`
+	EvidenceKind       string `json:"evidence_kind,omitempty"`
+	EvidenceID         string `json:"evidence_id,omitempty"`
+	ProducerWorkflowID string `json:"producer_workflow_id,omitempty"`
+	RunID              string `json:"run_id,omitempty"`
+	Runner             string `json:"runner,omitempty"`
+	DurationMs         int64  `json:"duration_ms,omitempty"`
+	Summary            string `json:"summary,omitempty"`
+	Reason             string `json:"reason,omitempty"`
+	Remediation        string `json:"remediation,omitempty"`
 }
 
 // ReadinessApprovalItem describes one server- or slice-evaluated approval gate.
@@ -92,10 +94,10 @@ func isTerminalChangesetStatus(status string) bool {
 	}
 }
 
-// FetchReadinessData fetches current-patchset check runs (and, when needed to
-// diagnose missing or failing required checks, automation runs) on a best-effort
-// basis. RPC errors are ignored so status/show/explain always succeed on older
-// servers or restricted callers.
+// FetchReadinessData fetches current-patchset check verdicts (and, when needed
+// to diagnose missing/failing/in-flight checks or enrich runner details,
+// workflow runs) on a best-effort basis. RPC errors are ignored so
+// status/show/explain always succeed on restricted callers.
 func FetchReadinessData(ctx context.Context, s clibase.Session, cs *corev1.Changeset) ReadinessData {
 	if cs == nil || s == nil || s.Conn() == nil || isTerminalChangesetStatus(cs.GetStatus()) {
 		return ReadinessData{}
@@ -103,54 +105,63 @@ func FetchReadinessData(ctx context.Context, s clibase.Session, cs *corev1.Chang
 	patchsetID := strings.TrimSpace(cs.GetCurrentPatchsetId())
 	var out ReadinessData
 	if patchsetID != "" {
-		if res, err := s.Check().ListCheckRuns(s.Ctx(), &corev1.ListCheckRunsRequest{
+		if res, err := s.Check().ListChecks(s.Ctx(), &corev1.ListChecksRequest{
 			ChangesetId: cs.GetId(),
 			PatchsetId:  patchsetID,
 		}); err == nil && res != nil {
-			out.CheckRuns = mcpserver.LatestPatchsetCheckRuns(res.GetRuns(), patchsetID)
+			out.ChecksResp = res
+			out.Verdicts = res.GetChecks()
 		}
 	}
-	required := requiredCheckNames(cs)
-	if needsAutomationDiagnostics(required, out.CheckRuns) {
-		if ares, err := s.Automation().ListAutomationRuns(s.Ctx(), &corev1.ListAutomationRunsRequest{
+	required := effectiveRequiredCheckNames(cs, out.Verdicts)
+	if needsWorkflowDiagnostics(required, out.Verdicts) {
+		if wres, err := s.Workflow().ListRuns(s.Ctx(), &corev1.ListRunsRequest{
 			ChangesetId: cs.GetId(),
+			PatchsetId:  patchsetID,
 			Limit:       50,
-		}); err == nil && ares != nil {
-			out.AutomationRuns = currentPatchsetAutomationRuns(ares.GetRuns(), patchsetID)
+		}); err == nil && wres != nil {
+			out.WorkflowRuns = currentPatchsetWorkflowRuns(wres.GetRuns(), patchsetID)
 		}
 	}
 	return out
 }
 
-func needsAutomationDiagnostics(required []string, runs []*corev1.CheckRun) bool {
-	if len(required) == 0 {
+func needsWorkflowDiagnostics(required []string, verdicts []*corev1.CheckVerdict) bool {
+	if len(required) == 0 && len(verdicts) == 0 {
 		return false
 	}
-	byName := make(map[string]*corev1.CheckRun, len(runs))
-	for _, r := range runs {
-		if r != nil {
-			byName[r.GetCheckName()] = r
+	byKey := make(map[string]*corev1.CheckVerdict, len(verdicts))
+	for _, v := range verdicts {
+		if v == nil {
+			continue
+		}
+		byKey[v.GetCheckKey()] = v
+		if ev := v.GetActiveEvidence(); ev != nil && strings.TrimSpace(ev.GetRunId()) != "" {
+			st := strings.ToLower(strings.TrimSpace(v.GetStatus()))
+			if st == "running" || st == "failed" || st == "pending" {
+				return true
+			}
 		}
 	}
 	for _, name := range required {
-		r, ok := byName[name]
-		if !ok || r == nil {
+		v, ok := byKey[name]
+		if !ok || v == nil {
 			return true
 		}
-		st := strings.ToLower(strings.TrimSpace(r.GetStatus()))
-		if st != "passed" && st != "running" && st != "queued" {
+		st := strings.ToLower(strings.TrimSpace(v.GetStatus()))
+		if st != "passed" && st != "overridden" && st != "not_applicable" {
 			return true
 		}
 	}
 	return false
 }
 
-func currentPatchsetAutomationRuns(runs []*corev1.AutomationRun, patchsetID string) []*corev1.AutomationRun {
+func currentPatchsetWorkflowRuns(runs []*corev1.WorkflowRun, patchsetID string) []*corev1.WorkflowRun {
 	if len(runs) == 0 {
 		return nil
 	}
 	patchsetID = strings.TrimSpace(patchsetID)
-	out := make([]*corev1.AutomationRun, 0, len(runs))
+	out := make([]*corev1.WorkflowRun, 0, len(runs))
 	for _, r := range runs {
 		if r == nil {
 			continue
@@ -191,6 +202,29 @@ func requiredCheckNames(cs *corev1.Changeset) []string {
 	return out
 }
 
+func effectiveRequiredCheckNames(cs *corev1.Changeset, verdicts []*corev1.CheckVerdict) []string {
+	base := requiredCheckNames(cs)
+	seen := make(map[string]bool, len(base)+len(verdicts))
+	out := make([]string, 0, len(base)+len(verdicts))
+	for _, name := range base {
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	for _, v := range verdicts {
+		if v == nil || !v.GetRequired() {
+			continue
+		}
+		name := strings.TrimSpace(v.GetCheckKey())
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // BuildReadinessSummary computes the unified readiness checklist and blockers
 // for an open changeset. Returns nil for submitted/abandoned changesets.
 func BuildReadinessSummary(cs *corev1.Changeset, data ReadinessData) *ReadinessSummary {
@@ -214,7 +248,7 @@ func BuildReadinessSummary(cs *corev1.Changeset, data ReadinessData) *ReadinessS
 			SensitivePath:          ciStatus.GetSensitivePath(),
 		}
 		if !ciStatus.GetApproved() {
-			item.Remediation = fmt.Sprintf("gs auto approve-ci %s", handle)
+			item.Remediation = fmt.Sprintf("gs cs approve-ci %s", handle)
 		}
 		summary.CIApproval = item
 	}
@@ -228,14 +262,14 @@ func BuildReadinessSummary(cs *corev1.Changeset, data ReadinessData) *ReadinessS
 		}
 	}
 
-	runByName := make(map[string]*corev1.CheckRun, len(data.CheckRuns))
-	for _, r := range data.CheckRuns {
-		if r != nil && strings.TrimSpace(r.GetCheckName()) != "" {
-			runByName[r.GetCheckName()] = r
+	verdictByKey := make(map[string]*corev1.CheckVerdict, len(data.Verdicts))
+	for _, v := range data.Verdicts {
+		if v != nil && strings.TrimSpace(v.GetCheckKey()) != "" {
+			verdictByKey[v.GetCheckKey()] = v
 		}
 	}
 
-	requiredNames := requiredCheckNames(cs)
+	requiredNames := effectiveRequiredCheckNames(cs, data.Verdicts)
 	requiredSet := make(map[string]bool, len(requiredNames))
 	var (
 		ciApprovalBlockedChecks []string
@@ -247,7 +281,7 @@ func BuildReadinessSummary(cs *corev1.Changeset, data ReadinessData) *ReadinessS
 
 	for _, name := range requiredNames {
 		requiredSet[name] = true
-		item := evaluateRequiredCheck(name, handle, runByName[name], data.AutomationRuns, needsCIApproval, needsSecretsApproval, externalSecretless, secretsApproved, hasUnsatisfiedConfigApproval, sensitivePath)
+		item := evaluateRequiredCheck(name, handle, verdictByKey[name], data.WorkflowRuns, needsCIApproval, needsSecretsApproval, externalSecretless, secretsApproved, hasUnsatisfiedConfigApproval, sensitivePath)
 		summary.RequiredChecks = append(summary.RequiredChecks, item)
 		switch item.State {
 		case "failed":
@@ -256,9 +290,9 @@ func BuildReadinessSummary(cs *corev1.Changeset, data ReadinessData) *ReadinessS
 			runningChecks = append(runningChecks, item)
 		case "not_started":
 			switch {
-			case needsCIApproval && strings.HasPrefix(item.Remediation, "gs auto approve-ci "):
+			case needsCIApproval && strings.HasPrefix(item.Remediation, "gs cs approve-ci "):
 				ciApprovalBlockedChecks = append(ciApprovalBlockedChecks, item.Name)
-			case strings.HasPrefix(item.Remediation, "gs auto allow "):
+			case strings.HasPrefix(item.Remediation, "gs cs allow-secrets "):
 				secretBlockedChecks = append(secretBlockedChecks, item.Name)
 			default:
 				otherNotStartedChecks = append(otherNotStartedChecks, item)
@@ -266,17 +300,27 @@ func BuildReadinessSummary(cs *corev1.Changeset, data ReadinessData) *ReadinessS
 		}
 	}
 
-	for _, r := range data.CheckRuns {
-		if r == nil || requiredSet[r.GetCheckName()] {
+	for _, v := range data.Verdicts {
+		if v == nil || requiredSet[v.GetCheckKey()] {
 			continue
 		}
-		summary.OtherChecks = append(summary.OtherChecks, checkRunToReadinessItem(r.GetCheckName(), false, handle, r, nil))
+		matchedRun := matchWorkflowRunForCheck(v.GetCheckKey(), v, data.WorkflowRuns)
+		summary.OtherChecks = append(summary.OtherChecks, verdictToReadinessItem(v.GetCheckKey(), false, handle, v, matchedRun))
 	}
 
 	// Build approval checklist.
 	summary.Approvals = buildApprovalItems(cs, handle)
 
 	// Build ordered, deduplicated blockers.
+	if data.ChecksResp != nil && strings.EqualFold(strings.TrimSpace(data.ChecksResp.GetEvaluationStatus()), "config_error") {
+		msg := clibase.FirstNonEmpty(strings.TrimSpace(data.ChecksResp.GetErrorMessage()), "check configuration error on current patchset")
+		summary.Blockers = append(summary.Blockers, ReadinessBlocker{
+			Kind:        "config_error",
+			Summary:     msg,
+			Remediation: "gs validate",
+		})
+	}
+
 	if needsCIApproval {
 		msg := "external/contributor patchset waiting for maintainer CI approval"
 		if ciStatus.GetTouchesSensitiveConfig() || sensitivePath != "" {
@@ -289,7 +333,7 @@ func BuildReadinessSummary(cs *corev1.Changeset, data ReadinessData) *ReadinessS
 		summary.Blockers = append(summary.Blockers, ReadinessBlocker{
 			Kind:        "ci_approval",
 			Summary:     msg,
-			Remediation: fmt.Sprintf("gs auto approve-ci %s", handle),
+			Remediation: fmt.Sprintf("gs cs approve-ci %s", handle),
 		})
 	}
 
@@ -301,17 +345,17 @@ func BuildReadinessSummary(cs *corev1.Changeset, data ReadinessData) *ReadinessS
 		summary.Blockers = append(summary.Blockers, ReadinessBlocker{
 			Kind:        "secrets_allowance",
 			Summary:     msg,
-			Remediation: fmt.Sprintf("gs auto allow %s", handle),
+			Remediation: fmt.Sprintf("gs cs allow-secrets %s", handle),
 		})
 	}
 
 	for _, fc := range failedChecks {
 		msg := fmt.Sprintf("required check %s failed", fc.Name)
-		if fc.RawStatus != "" && fc.RawStatus != "failed" {
+		if fc.RawStatus != "" && fc.RawStatus != "failed" && fc.RawStatus != "failure" {
 			msg = fmt.Sprintf("required check %s %s", fc.Name, fc.RawStatus)
 		}
-		if id := clibase.FirstNonEmpty(fc.RunID, fc.AutomationRunID); id != "" {
-			msg += fmt.Sprintf(" (%s)", id)
+		if fc.RunID != "" {
+			msg += fmt.Sprintf(" (%s)", fc.RunID)
 		}
 		if fc.Reason != "" {
 			msg += ": " + fc.Reason
@@ -340,29 +384,25 @@ func BuildReadinessSummary(cs *corev1.Changeset, data ReadinessData) *ReadinessS
 	}
 
 	if len(runningChecks) > 0 {
-		var offlineItems []ReadinessCheckItem
 		var activeNames []string
 		for _, rc := range runningChecks {
-			if rc.DaemonOffline {
-				offlineItems = append(offlineItems, rc)
+			if strings.Contains(strings.ToLower(rc.Reason), "offline") {
+				summary.Blockers = append(summary.Blockers, ReadinessBlocker{
+					Kind:        "check_running",
+					Target:      rc.Name,
+					Summary:     fmt.Sprintf("required check %s queued (%s)", rc.Name, rc.Reason),
+					Remediation: rc.Remediation,
+				})
 				continue
 			}
 			activeNames = append(activeNames, rc.Name)
-		}
-		for _, off := range offlineItems {
-			summary.Blockers = append(summary.Blockers, ReadinessBlocker{
-				Kind:        "check_running",
-				Target:      off.Name,
-				Summary:     fmt.Sprintf("required check %s queued (%s)", off.Name, off.Reason),
-				Remediation: off.Remediation,
-			})
 		}
 		if len(activeNames) > 0 {
 			summary.Blockers = append(summary.Blockers, ReadinessBlocker{
 				Kind:        "check_running",
 				Target:      strings.Join(activeNames, ", "),
 				Summary:     fmt.Sprintf("required check(s) still running: %s", strings.Join(activeNames, ", ")),
-				Remediation: fmt.Sprintf("gs auto watch %s", handle),
+				Remediation: fmt.Sprintf("gs workflow watch %s", handle),
 			})
 		}
 	}

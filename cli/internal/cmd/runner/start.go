@@ -8,7 +8,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -19,7 +18,6 @@ import (
 	"gitslice.io/gitslice/cli/internal/transfer"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
-	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
 // StartOptions configures `gs runner start`.
@@ -196,7 +194,7 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 		maybeHintRunnerInstall(app, deps, opts, in)
 	}
 
-	runtimeName := runnerd.AutomationRuntimeName
+	runtimeName := runnerd.WorkflowRuntimeName
 	if in.EventsOnly {
 		runtimeName = runnerd.EventsRuntimeName
 	}
@@ -234,8 +232,6 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	defer stopSignals()
 	runCtx, cancelRun := context.WithCancel(signalCtx)
 	defer cancelRun()
-	pollCtx, cancelPoll := context.WithCancel(runCtx)
-	defer cancelPoll()
 
 	var runnerAccounts []string
 	if !in.EventsOnly {
@@ -255,58 +251,8 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 		}
 	}
 
-	wakeCh := make(chan struct{}, 1)
-	activeRuns := newActiveRunTracker()
 	host := buildHostCallbacks(app, deps, cfg, opts, runnerAccounts, runnerLabels)
-	var daemon *runnerd.Daemon
-	var runnerOnce sync.Once
-	var runnerWG sync.WaitGroup
-	if !in.EventsOnly {
-		origReportOnline := host.ReportOnline
-		host.ReportOnline = func(daemonID string) error {
-			runnerOnce.Do(func() {
-				runnerWG.Add(1)
-				go func() {
-					defer runnerWG.Done()
-					var onJobDone func()
-					if in.Once {
-						onJobDone = func() {
-							if !opts.Quiet {
-								fmt.Fprintln(app.Stderr(), "runner completed single runs_on job (--once); exiting")
-							}
-							cancelRun()
-						}
-					}
-					useProxy := agentCfg.Proxy
-					_ = runPollLoop(pollCtx, app, deps, opts, cfg, runnerAccounts, daemonID, runnerLabels, in.PollInterval, false, "", nil, onJobDone, pollAgentOptions{
-						Harnesses:            agentCfg.Harnesses,
-						CustomCmd:            agentCfg.CustomCmd,
-						Sandbox:              agentCfg.Sandbox,
-						AgentRuntime:         agentCfg.AgentRuntime,
-						Image:                agentCfg.Image,
-						PassEnv:              agentCfg.PassEnv,
-						EgressAllow:          agentCfg.EgressAllow,
-						UseProxy:             &useProxy,
-						Memory:               agentCfg.Memory,
-						CPUs:                 agentCfg.CPUs,
-						SkipPermissions:      agentCfg.SkipPermissions,
-						ServerAddr:           cfg.ServerAddr,
-						Insecure:             opts.Insecure || deps.Insecure,
-						WakeCh:               wakeCh,
-						PushConnected:        func() bool { return daemon != nil && daemon.Connected() },
-						PushFallbackInterval: pushConnectedFallbackPollInterval,
-						ActiveRuns:           activeRuns,
-					})
-				}()
-			})
-			if origReportOnline != nil {
-				return origReportOnline(daemonID)
-			}
-			return nil
-		}
-	}
-
-	daemon = runnerd.NewDaemon(runCtx, host)
+	daemon := runnerd.NewDaemon(runCtx, host)
 	daemon.WorkingDir = root
 	daemon.Name = in.Name
 	daemon.Runtime = runtimeName
@@ -314,6 +260,7 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	daemon.Once = in.Once
 	daemon.Labels = runnerLabels
 	daemon.AgentHarnesses = agentCfg.Harnesses
+	daemon.AgentCustomCmd = agentCfg.CustomCmd
 	if len(agentCfg.Harnesses) > 0 {
 		daemon.AgentSandbox = agentCfg.Sandbox
 	}
@@ -325,35 +272,6 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	daemon.AgentMemory = agentCfg.Memory
 	daemon.AgentCPUs = agentCfg.CPUs
 	daemon.AgentSkipPermissions = agentCfg.SkipPermissions
-	if !in.EventsOnly {
-		daemon.OnRunnerJobReady = func(notice *corev1.RunnerJobReady) {
-			if notice != nil && len(runnerAccounts) > 0 && !containsAccountFold(runnerAccounts, notice.GetAccount()) {
-				return
-			}
-			select {
-			case wakeCh <- struct{}{}:
-			default:
-			}
-		}
-		daemon.OnCancelAutomationRun = func(notice *corev1.CancelAutomationRun) {
-			if notice != nil && notice.GetRunId() != "" {
-				activeRuns.Cancel(notice.GetRunId())
-			}
-		}
-		daemon.OnStandbyChange = func() {
-			select {
-			case wakeCh <- struct{}{}:
-			default:
-			}
-		}
-		daemon.ExternalBusy = func() bool {
-			return activeRuns.Count() > 0
-		}
-		activeRuns.SetOnIdle(func() {
-			runnerd.InvalidateRunnerCacheUsageCache()
-			daemon.NotifyIdle()
-		})
-	}
 	if !in.EventsOnly {
 		concurrency := in.Concurrency
 		if in.Once && concurrency == 0 {
@@ -368,58 +286,12 @@ func runStart(ctx context.Context, app clibase.App, deps Deps, opts clibase.Opti
 	}
 	daemon.Quiet = opts.Quiet
 	runErr := daemon.Run(runCtx, runtimeName, idleTimeout, true)
-	cancelPoll()
 	cancelRun()
 	stopSignals()
-	if !waitForWaitGroup(&runnerWG, runnerPollShutdownTimeout) && !opts.Quiet {
-		fmt.Fprintf(app.Stderr(), "runner poll loop did not exit within %s; continuing shutdown\n", runnerPollShutdownTimeout)
-	}
 	if errors.Is(runErr, runnerd.ErrUpgradeRestart) {
 		return runnerd.RestartUpgradedRunner(daemon.UpgradedBinaryPath(), os.Args, os.Environ())
 	}
 	return runErr
-}
-
-// runnerPollShutdownTimeout bounds how long runStart waits for the background
-// automation poll goroutine to unwind after cancelPoll() during shutdown or
-// auto-upgrade restart. Without a bound, a wedged subprocess in the poll loop
-// leaves the runner permanently offline after closing its Connect stream.
-var runnerPollShutdownTimeout = 15 * time.Second
-
-func waitForWaitGroup(wg *sync.WaitGroup, timeout time.Duration) bool {
-	if wg == nil {
-		return true
-	}
-	if timeout <= 0 {
-		wg.Wait()
-		return true
-	}
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-done:
-		return true
-	case <-timer.C:
-		return false
-	}
-}
-
-func containsAccountFold(accounts []string, target string) bool {
-	target = strings.TrimSpace(target)
-	if target == "" {
-		return true
-	}
-	for _, acct := range accounts {
-		if strings.EqualFold(strings.TrimSpace(acct), target) {
-			return true
-		}
-	}
-	return false
 }
 
 func buildHostCallbacks(app clibase.App, deps Deps, cfg workspace.UserConfig, opts clibase.Options, accounts []string, labels []string) runnerd.HostCallbacks {

@@ -14,13 +14,13 @@ func TestClaimAndMergeLocksEvictWhenIdle(t *testing.T) {
 	ctx := context.Background()
 
 	for i := 0; i < 5; i++ {
-		daemonID := fmt.Sprintf("daemon-ephemeral-%d", i)
-		conn := handlers.Agent.hub.RegisterDaemon(daemonID, daemonID+"/inst", 2)
-		handlers.Agent.dispatcher.dispatchQueued(ctx, daemonID)
-		handlers.Agent.hub.UnregisterDaemon(conn)
+		runnerID := fmt.Sprintf("runner-ephemeral-%d", i)
+		conn := handlers.Runner.hub.RegisterDaemon(runnerID, runnerID+"/inst", 2)
+		handlers.Runner.dispatchQueuedForRunner(ctx, runnerID, conn)
+		handlers.Runner.hub.UnregisterDaemon(conn)
 	}
-	if got := handlers.Agent.dispatcher.claimLocks.Len(); got != 0 {
-		t.Fatalf("claimLocks.Len() = %d, want 0 when idle", got)
+	if got := len(handlers.Runner.hub.OnlineDaemonIDs()); got != 0 {
+		t.Fatalf("OnlineDaemonIDs() len = %d, want 0 when idle", got)
 	}
 
 	cs := &corev1.Changeset{

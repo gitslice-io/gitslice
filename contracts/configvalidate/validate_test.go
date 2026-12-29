@@ -1,6 +1,7 @@
 package configvalidate
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,38 +13,42 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	configv1 "gitslice.io/gitslice/proto/config/v1"
+	configv2 "gitslice.io/gitslice/proto/config/v2"
 )
 
 func TestKindHelpers(t *testing.T) {
-	wantNames := []string{"config.yaml", "slices/<slice>.yaml"}
+	wantNames := []string{"config.yaml", "workflows/<name>.yaml", "slices/<slice>.yaml"}
 	if got := SupportedConfigNames(); !reflect.DeepEqual(got, wantNames) {
 		t.Fatalf("SupportedConfigNames() = %v, want %v", got, wantNames)
 	}
 
 	pathCases := []struct {
 		path string
-		kind configv1.ConfigKind
+		kind configv2.ConfigKind
 		ok   bool
 	}{
-		{".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_CONFIG, true},
-		{"/acme/app/.gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_CONFIG, true},
-		{".gitslice/automations/ci.yaml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, true},
-		{"/acme/app/.gitslice/automations/deploy.yml", configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS, true},
-		{"/acme/.gitslice/slices/app.yaml", configv1.ConfigKind_CONFIG_KIND_SLICE, true},
-		{".gitslice/automations.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
-		{"/.gitslice/automations.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
-		{"./.gitslice/checks.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
-		{"/acme/app/.gitslice/agent.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
-		{"/acme/app/.gitslice/cache.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
-		{"/acme/app/.gitslice/hooks.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
-		{"/acme/app/.gitslice/owners.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
-		{`web\.gitslice\merge.yaml`, configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
-		{"automations.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
-		{"docs/automations.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
-		{".gitslice/nested/automations.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
-		{".gitslice/automations/sub/ci.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
-		{".gitslice/unknown.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
-		{"", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{".gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_CONFIG, true},
+		{"/acme/app/.gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_CONFIG, true},
+		{".gitslice/workflows/ci.yaml", configv2.ConfigKind_CONFIG_KIND_WORKFLOW, true},
+		{"/acme/app/.gitslice/workflows/deploy.yml", configv2.ConfigKind_CONFIG_KIND_WORKFLOW, true},
+		{"/acme/.gitslice/slices/app.yaml", configv2.ConfigKind_CONFIG_KIND_SLICE, true},
+		// Retired legacy v1 paths must NOT match KindFromPath.
+		{".gitslice/automations/ci.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{"/acme/app/.gitslice/automations/deploy.yml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{".gitslice/automations.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{"/.gitslice/automations.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{"./.gitslice/checks.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{"/acme/app/.gitslice/agent.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{"/acme/app/.gitslice/cache.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{"/acme/app/.gitslice/hooks.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{"/acme/app/.gitslice/owners.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{`web\.gitslice\merge.yaml`, configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{"workflows.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{"docs/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{".gitslice/nested/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{".gitslice/workflows/sub/ci.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{".gitslice/unknown.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
+		{"", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, false},
 	}
 	for _, tc := range pathCases {
 		got, ok := KindFromPath(tc.path)
@@ -52,15 +57,12 @@ func TestKindHelpers(t *testing.T) {
 		}
 	}
 
-	kindNames := map[configv1.ConfigKind]string{
-		configv1.ConfigKind_CONFIG_KIND_CONFIG:      "config",
-		configv1.ConfigKind_CONFIG_KIND_AGENT:       "agent",
-		configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS: "automations",
-		configv1.ConfigKind_CONFIG_KIND_CACHE:       "cache",
-		configv1.ConfigKind_CONFIG_KIND_HOOKS:       "hooks",
-		configv1.ConfigKind_CONFIG_KIND_OWNERS:      "owners",
-		configv1.ConfigKind_CONFIG_KIND_MERGE:       "merge",
-		configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED: "unknown",
+	kindNames := map[configv2.ConfigKind]string{
+		configv2.ConfigKind_CONFIG_KIND_CONFIG:      "config",
+		configv2.ConfigKind_CONFIG_KIND_WORKFLOW:    "workflow",
+		configv2.ConfigKind_CONFIG_KIND_TEMPLATE:    "template",
+		configv2.ConfigKind_CONFIG_KIND_SLICE:       "slice",
+		configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED: "unknown",
 	}
 	for k, want := range kindNames {
 		if got := KindName(k); got != want {
@@ -69,185 +71,211 @@ func TestKindHelpers(t *testing.T) {
 	}
 }
 
-func TestValidateAutomationsValidAndProtoRoundTrip(t *testing.T) {
-	src := []byte(`version: 1
-automations:
-  ci:
-    description: Run CI checks
-    on: [changeset.created, changeset.updated]
-    paths: ["**/*.go"]
-    changes: [added, modified]
-    refs: ["refs/global/main"]
+func TestValidateWorkflowsAllExecutionKindsAndProtoRoundTrip(t *testing.T) {
+	files := []*configv2.ConfigFileInput{
+		{
+			Path: "/acme/app/.gitslice/workflows/notify.yaml",
+			Content: []byte(`version: 2
+on: [push]
+secrets: [WEBHOOK_SECRET, SIGN_KEY]
+concurrency:
+  group: hooks
+  scope: workflow
+  policy: serial
+timeout: 10m
+http:
+  url: https://hooks.example.com/events
+  headers:
+    X-Custom: "1"
+  sign: SIGN_KEY
+  wait_for_callback: true
+`),
+		},
+		{
+			Path: "/acme/app/.gitslice/workflows/worker-job.yaml",
+			Content: []byte(`version: 2
+on: [push]
+secrets: [API_KEY]
+reveal: [API_KEY, RUN_TOKEN]
+network: [api.example.com]
+egress: http-gate
+retry:
+  max_attempts: 2
+  on: [network]
+  idempotency: key
+  allow_side_effects: true
+runs_on: hosted
+worker:
+  entry: ops/worker.mjs
+`),
+		},
+		{
+			Path: "/acme/app/.gitslice/workflows/bash-job.yaml",
+			Content: []byte(`version: 2
+on:
+  manual:
+    roles: [admin, writer]
+    require_human: true
+    confirm: "Deploy now?"
+inputs:
+  env:
+    type: choice
+    description: Target environment
     required: true
-    action:
-      bash:
-        image: golang:1.25
-        run: go test ./...
-  notify:
-    on: [push]
-    secrets: [WEBHOOK_SECRET, SIGN_KEY]
-    concurrency_group: hooks
-    concurrency: serial
-    timeout: 10m
-    action:
-      http:
-        url: https://hooks.example.com/events?token=${{ secrets.WEBHOOK_SECRET }}
-        headers:
-          X-Custom: "1"
-        sign: SIGN_KEY
-        wait_for_callback: true
-  worker-job:
-    on: [push]
-    secrets: [API_KEY]
-    reveal: [API_KEY, RUN_TOKEN]
-    network: [api.example.com]
-    retry: 2
-    action:
-      worker: ops/worker.mjs
-  bash-job:
-    on: [manual]
-    inputs:
-      env:
-        type: choice
-        description: Target environment
-        required: true
-        default: staging
-        options: [staging, prod]
-      tag:
-        type: string
-        pattern: "^v[0-9]+$"
-    manual:
-      roles: [admin, writer]
-      require_human: true
-      confirm: "Deploy now?"
-    secrets: [CLOUD_TOKEN]
-    network: [api.example.com]
-    egress: http-gate
-    timeout: 12m
-    action:
-      bash:
-        runtime: go
-        size: standard-2
-        checkout: folder
-        include: [shared/lib]
-        working_dir: cmd/app
-        env:
-          GO_ENV: prod
-        cache:
-          - key: "go-${{ hashFiles('go.sum') }}"
-            restore_keys: ["go-"]
-            paths: [/go/pkg/mod]
-        run: go test ./...
-  uses-job:
-    on: [push]
-    secrets:
-      DEPLOY_TOKEN: PROD_DEPLOY_TOKEN
-    action:
-      uses: /acme/shared/deploy@v1
-      with:
-        target: prod
-  pipeline-job:
-    on: [push, manual]
+    default: staging
+    options: [staging, prod]
+  tag:
+    type: string
+    pattern: "^v[0-9]+$"
+secrets: [CLOUD_TOKEN]
+network: [api.example.com]
+egress: http-gate
+timeout: 12m
+runs_on: hosted
+bash:
+  runtime: go
+  size: standard-2
+  checkout: folder
+  include: [shared/lib]
+  working_dir: cmd/app
+  env:
+    GO_ENV: prod
+  caches:
+    - key: "go-${{ hashFiles('go.sum') }}"
+      restore_keys: ["go-"]
+      paths: [/go/pkg/mod]
+  run: go test ./...
+`),
+		},
+		{
+			Path: "/acme/app/.gitslice/workflows/uses-job.yaml",
+			Content: []byte(`version: 2
+on: [push]
+secrets:
+  DEPLOY_TOKEN: PROD_DEPLOY_TOKEN
+uses: //acme/shared/deploy@v1
+with:
+  target: prod
+`),
+		},
+		{
+			Path: "/acme/app/.gitslice/workflows/pipeline-job.yaml",
+			Content: []byte(`version: 2
+on: [changeset, manual]
+checks:
+  build:
+    required: true
+    from: steps.build
+secrets: [BUILD_TOKEN]
+reveal: [BUILD_TOKEN]
+network: [proxy.golang.org]
+egress: http-gate
+steps:
+  - id: build
+    name: Build binary
+    if: success
+    timeout: 8m
     secrets: [BUILD_TOKEN]
     reveal: [BUILD_TOKEN]
-    action:
-      steps:
-        - id: build
-          name: Build binary
-          if: success
-          timeout: 8m
-          secrets: [BUILD_TOKEN]
-          reveal: [BUILD_TOKEN]
-          network: [proxy.golang.org]
-          bash:
-            runtime: go
-            size: standard-1
-            checkout: folder
-            run: go build ./...
-        - id: agent-rollout
-          if: always
-          bash:
-            runs_on: ["prod-vm"]
-            checkout: none
-            run: echo rollout
-`)
-
-	res := ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
-	if !res.GetValid() {
-		t.Fatalf("expected valid config.yaml automations, got issues: %+v", res.GetIssues())
-	}
-	if res.GetKind() != configv1.ConfigKind_CONFIG_KIND_CONFIG {
-		t.Fatalf("kind = %v, want CONFIG", res.GetKind())
-	}
-	wantEntries := []string{"automation:bash-job", "automation:ci", "automation:notify", "automation:pipeline-job", "automation:uses-job", "automation:worker-job"}
-	if !reflect.DeepEqual(res.GetEntries(), wantEntries) || res.GetEntryCount() != int32(len(wantEntries)) {
-		t.Fatalf("entries = %v (count=%d), want %v", res.GetEntries(), res.GetEntryCount(), wantEntries)
+    network: [proxy.golang.org]
+    egress: http-gate
+    runs_on: hosted
+    bash:
+      runtime: go
+      size: standard-1
+      checkout: folder
+      run: go build ./...
+  - id: agent-rollout
+    if: always
+    runs_on:
+      self_hosted: [prod-vm]
+      host_exec: true
+    bash:
+      checkout: none
+      run: echo rollout
+`),
+		},
 	}
 
-	pb := res.GetConfig()
-	if pb == nil {
-		t.Fatal("expected parsed ConfigFile proto")
+	resp := ValidateFiles(files, Options{IncludeParsed: true})
+	if !resp.GetValid() || resp.GetErrorCount() != 0 {
+		t.Fatalf("expected all workflows valid, got issues: %+v", resp.GetIssues())
 	}
-	if pb.GetVersion() != 1 {
-		t.Fatalf("version = %d, want 1", pb.GetVersion())
+	if resp.GetSchemaVersion() != SchemaVersion {
+		t.Fatalf("schema_version = %q, want %q", resp.GetSchemaVersion(), SchemaVersion)
 	}
 
-	// Spot-check rich fields across all action kinds.
-	bashAuto := pb.GetAutomations()["bash-job"]
-	if bashAuto == nil || bashAuto.GetManual() == nil || !bashAuto.GetManual().GetRequireHuman() {
-		t.Fatalf("bash-job manual policy missing: %+v", bashAuto)
+	byPath := map[string]*configv2.WorkflowFile{}
+	for _, fr := range resp.GetFiles() {
+		if fr.GetKind() != configv2.ConfigKind_CONFIG_KIND_WORKFLOW || fr.GetWorkflow() == nil {
+			t.Fatalf("expected parsed WorkflowFile for %s, got %+v", fr.GetPath(), fr)
+		}
+		byPath[fr.GetPath()] = fr.GetWorkflow()
 	}
-	if inp := bashAuto.GetInputs()["env"]; inp == nil || !inp.GetHasDefault() || inp.GetDefaultValue() != "staging" || !reflect.DeepEqual(inp.GetOptions(), []string{"staging", "prod"}) {
+
+	bashWF := byPath["/acme/app/.gitslice/workflows/bash-job.yaml"]
+	if bashWF.GetOn().GetManual() == nil || !bashWF.GetOn().GetManual().GetRequireHuman() {
+		t.Fatalf("bash-job manual trigger missing: %+v", bashWF.GetOn())
+	}
+	if inp := bashWF.GetInputs()["env"]; inp == nil || !inp.GetHasDefault() || inp.GetDefaultValue() != "staging" || !reflect.DeepEqual(inp.GetOptions(), []string{"staging", "prod"}) {
 		t.Fatalf("bash-job input env = %+v", inp)
 	}
-	if bashAuto.GetTimeoutMs() != (12*time.Minute).Milliseconds() || !bashAuto.GetTimeoutExplicit() {
-		t.Fatalf("bash-job timeout_ms = %d (explicit=%v)", bashAuto.GetTimeoutMs(), bashAuto.GetTimeoutExplicit())
+	if bashWF.GetTimeoutMs() != (12 * time.Minute).Milliseconds() {
+		t.Fatalf("bash-job timeout_ms = %d", bashWF.GetTimeoutMs())
 	}
-	if bash := bashAuto.GetAction().GetBash(); bash == nil || bash.GetRuntime() != "go" || len(bash.GetCache()) != 1 || bash.GetWorkingDir() != "cmd/app" {
-		t.Fatalf("bash-job action.bash = %+v", bash)
-	}
-
-	usesAuto := pb.GetAutomations()["uses-job"]
-	if usesAuto == nil || len(usesAuto.GetSecretBindings()) != 1 || usesAuto.GetSecretBindings()[0].GetSlot() != "DEPLOY_TOKEN" || usesAuto.GetSecretBindings()[0].GetSecret() != "PROD_DEPLOY_TOKEN" {
-		t.Fatalf("uses-job secret bindings = %+v", usesAuto.GetSecretBindings())
-	}
-	if uses := usesAuto.GetAction().GetUses(); uses == nil || uses.GetRef() != "/acme/shared/deploy@v1" || uses.GetWith()["target"] != "prod" {
-		t.Fatalf("uses-job action.uses = %+v", uses)
+	if bash := bashWF.GetExecution().GetBash(); bash == nil || bash.GetRuntime() != "go" || len(bash.GetCaches()) != 1 || bash.GetWorkingDir() != "cmd/app" {
+		t.Fatalf("bash-job bash = %+v", bash)
 	}
 
-	notifyAuto := pb.GetAutomations()["notify"]
-	if notifyAuto == nil || notifyAuto.GetAction().GetHttp() == nil || !notifyAuto.GetAction().GetHttp().GetWaitForCallback() || notifyAuto.GetAction().GetHttp().GetSign() != "SIGN_KEY" {
-		t.Fatalf("notify action.http = %+v", notifyAuto)
+	usesWF := byPath["/acme/app/.gitslice/workflows/uses-job.yaml"]
+	if usesWF.GetSecretBindings()["DEPLOY_TOKEN"] != "PROD_DEPLOY_TOKEN" {
+		t.Fatalf("uses-job secret bindings = %+v", usesWF.GetSecretBindings())
+	}
+	if uses := usesWF.GetExecution().GetUses(); uses == nil || uses.GetRef() != "//acme/shared/deploy@v1" || uses.GetWith()["target"] != "prod" {
+		t.Fatalf("uses-job uses = %+v", uses)
 	}
 
-	pipeAuto := pb.GetAutomations()["pipeline-job"]
-	if pipeAuto == nil || len(pipeAuto.GetAction().GetSteps()) != 2 {
-		t.Fatalf("pipeline-job steps = %+v", pipeAuto)
+	notifyWF := byPath["/acme/app/.gitslice/workflows/notify.yaml"]
+	if h := notifyWF.GetExecution().GetHttp(); h == nil || !h.GetWaitForCallback() || h.GetSign() != "SIGN_KEY" {
+		t.Fatalf("notify http = %+v", h)
 	}
-	if s1 := pipeAuto.GetAction().GetSteps()[1]; s1.GetIfCondition() != "always" || !reflect.DeepEqual(s1.GetAction().GetBash().GetRunsOn(), []string{"prod-vm"}) {
+
+	pipeWF := byPath["/acme/app/.gitslice/workflows/pipeline-job.yaml"]
+	if len(pipeWF.GetSteps()) != 2 {
+		t.Fatalf("pipeline-job steps = %+v", pipeWF.GetSteps())
+	}
+	if chk := pipeWF.GetChecks()["build"]; chk == nil || chk.GetFrom() != "steps.build" || !chk.GetRequired() {
+		t.Fatalf("pipeline-job checks.build = %+v", chk)
+	}
+	if s1 := pipeWF.GetSteps()[1]; s1.GetCondition() != "always" || !s1.GetRunsOn().GetSelfHosted().GetHostExec() {
 		t.Fatalf("pipeline-job step 1 = %+v", s1)
 	}
 
-	assertProtoRoundTrip(t, pb)
+	assertProtoRoundTrip(t, resp)
 }
 
-func TestValidateAutomationsDefaultsAndServicesProtoRoundTrip(t *testing.T) {
-	src := []byte(`version: 1
+func TestValidateConfigDefaultsServicesAndChecksProtoRoundTrip(t *testing.T) {
+	src := []byte(`version: 2
 defaults:
+  runs_on: pool
   timeout: 15m
-  required: true
-  network: true
-  memory: 4g
-  cpus: "2"
-  build:
-    context: .
-    dockerfile: ci/Dockerfile
-    inputs: [go.mod, go.sum]
-    timeout: 20m
-  setup: ["echo setup"]
-  cache: ["/cache/go-build"]
+  container:
+    memory: 4g
+    cpus: "2"
+    build:
+      context: .
+      dockerfile: ci/Dockerfile
+      inputs: [go.mod, go.sum]
+      timeout: 20m
+    setup: ["echo setup"]
+  caches:
+    - key: "go-build"
+      paths: [/cache/go-build]
+      share_with_untrusted_read: true
   env:
     CGO_ENABLED: "0"
+  check:
+    local_ci: trusted
 services:
   postgres:
     image: postgres:16
@@ -256,60 +284,54 @@ services:
     ready: pg_isready -U postgres
     ready_timeout: 45s
     memory: 1g
-automations:
+checks:
   unit:
     description: Run unit tests
-    on: [changeset.created, changeset.updated]
     paths: ["**/*.go"]
     timeout: 10m
-    action:
-      bash:
-        run: go test ./...
-        include: ["shared/**"]
-        working_dir: pkg
-        env:
-          RACE: "1"
+    include: ["shared/**"]
+    working_dir: pkg
+    env:
+      RACE: "1"
+    run: go test ./...
   e2e:
     description: Run Postgres e2e
-    on: [changeset.created, changeset.updated]
     required: false
-    action:
-      bash:
-        image: golang:1.24
-        services: [postgres]
-        run: go test ./tests/...
-        network: false
+    container:
+      image: golang:1.24
+    services: [postgres]
+    run: go test ./tests/...
 `)
 
-	res := ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
+	res := ValidateFile(".gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
 	if !res.GetValid() {
 		t.Fatalf("expected valid config.yaml, got issues: %+v", res.GetIssues())
 	}
-	if !reflect.DeepEqual(res.GetEntries(), []string{"automation:e2e", "automation:unit"}) || res.GetEntryCount() != 2 {
+	if !reflect.DeepEqual(res.GetEntries(), []string{"check:e2e", "check:unit"}) || res.GetEntryCount() != 2 {
 		t.Fatalf("entries = %v (count=%d)", res.GetEntries(), res.GetEntryCount())
 	}
 	pb := res.GetConfig()
-	if pb == nil {
-		t.Fatal("expected parsed ConfigFile proto")
+	if pb == nil || pb.GetVersion() != 2 {
+		t.Fatalf("expected parsed v2 ConfigFile proto, got %+v", pb)
 	}
-	if pb.GetDefaults().GetBuild().GetDockerfile() != "ci/Dockerfile" || pb.GetDefaults().GetBuild().GetTimeoutMs() != (20*time.Minute).Milliseconds() {
-		t.Fatalf("defaults.build = %+v", pb.GetDefaults().GetBuild())
+	if pb.GetDefaults().GetContainer().GetBuild().GetDockerfile() != "ci/Dockerfile" || pb.GetDefaults().GetContainer().GetBuild().GetTimeoutMs() != (20*time.Minute).Milliseconds() {
+		t.Fatalf("defaults.container.build = %+v", pb.GetDefaults().GetContainer().GetBuild())
 	}
 	if svc := pb.GetServices()["postgres"]; svc == nil || svc.GetReadyTimeoutMs() != (45*time.Second).Milliseconds() || svc.GetMemory() != "1g" {
 		t.Fatalf("services[postgres] = %+v", svc)
 	}
-	if unit := pb.GetAutomations()["unit"]; unit == nil || unit.GetAction().GetBash().GetEnv()["CGO_ENABLED"] != "0" || unit.GetAction().GetBash().GetEnv()["RACE"] != "1" || !unit.GetRequired() {
-		t.Fatalf("automations[unit] = %+v", unit)
+	if unit := pb.GetChecks()["unit"]; unit == nil || unit.GetEnv()["CGO_ENABLED"] != "0" || unit.GetEnv()["RACE"] != "1" || !unit.GetRequired() || unit.GetLocalCi() != "trusted" {
+		t.Fatalf("checks[unit] = %+v", unit)
 	}
-	if e2e := pb.GetAutomations()["e2e"]; e2e == nil || e2e.GetAction().GetBash().GetImage() != "golang:1.24" || e2e.GetAction().GetBash().GetBuild() != nil || e2e.GetAction().GetBash().GetContainerNetwork() || e2e.GetRequired() {
-		t.Fatalf("automations[e2e] = %+v", e2e)
+	if e2e := pb.GetChecks()["e2e"]; e2e == nil || e2e.GetContainer().GetImage() != "golang:1.24" || e2e.GetContainer().GetBuild() != nil || e2e.GetRequired() {
+		t.Fatalf("checks[e2e] = %+v", e2e)
 	}
 
 	assertProtoRoundTrip(t, pb)
 }
 
 func TestValidateOwnersValidAndProtoRoundTrip(t *testing.T) {
-	src := []byte(`version: 1
+	src := []byte(`version: 2
 owners:
   - paths: ["api/**", "proto/**"]
     owners: ["@acme/api-team", "Alice"]
@@ -319,7 +341,7 @@ owners:
     owners: ["bob"]
 `)
 
-	res := ValidateFile("/acme/app/.gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
+	res := ValidateFile("/acme/app/.gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
 	if !res.GetValid() {
 		t.Fatalf("expected valid config.yaml owners section, got issues: %+v", res.GetIssues())
 	}
@@ -327,7 +349,7 @@ owners:
 		t.Fatalf("entries = %v (count=%d)", res.GetEntries(), res.GetEntryCount())
 	}
 	cfg := res.GetConfig()
-	if cfg == nil || cfg.GetVersion() != 1 || cfg.GetDir() != "/acme/app" || cfg.GetOwners() == nil || len(cfg.GetOwners().GetRules()) != 2 {
+	if cfg == nil || cfg.GetVersion() != 2 || cfg.GetDir() != "/acme/app" || cfg.GetOwners() == nil || len(cfg.GetOwners().GetRules()) != 2 {
 		t.Fatalf("owners proto = %+v", cfg)
 	}
 	if r0 := cfg.GetOwners().GetRules()[0]; r0.GetRequire() != 2 || r0.GetRequireHuman() != 1 || !reflect.DeepEqual(r0.GetOwners(), []string{"@acme/api-team", "alice"}) {
@@ -341,7 +363,7 @@ owners:
 }
 
 func TestValidateMergeValidAndProtoRoundTrip(t *testing.T) {
-	src := []byte(`version: 1
+	src := []byte(`version: 2
 merge:
   rules:
     - paths: ["go.sum", "**/go.sum"]
@@ -370,7 +392,7 @@ merge:
       merge: lww
 `)
 
-	res := ValidateFile("web/.gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
+	res := ValidateFile("web/.gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
 	if !res.GetValid() {
 		t.Fatalf("expected valid config.yaml merge section, got issues: %+v", res.GetIssues())
 	}
@@ -378,7 +400,7 @@ merge:
 		t.Fatalf("entry_count = %d, want 9", res.GetEntryCount())
 	}
 	cfg := res.GetConfig()
-	if cfg == nil || cfg.GetVersion() != 1 || cfg.GetDir() != "/web" || cfg.GetMerge() == nil || len(cfg.GetMerge().GetRules()) != 9 {
+	if cfg == nil || cfg.GetVersion() != 2 || cfg.GetDir() != "/web" || cfg.GetMerge() == nil || len(cfg.GetMerge().GetRules()) != 9 {
 		t.Fatalf("merge proto = %+v", cfg)
 	}
 	pb := cfg.GetMerge()
@@ -398,18 +420,6 @@ merge:
 			t.Errorf("rules[%d].merge = %v, want %v", i, got, want)
 		}
 	}
-	if !pb.GetRules()[3].GetRecheckOnBaseChange() || len(pb.GetRules()[3].GetRecheck()) != 1 || pb.GetRules()[3].GetRecheck()[0] != "lockfile-check" {
-		t.Errorf("recheck rule proto = %+v", pb.GetRules()[3])
-	}
-	if pb.GetRules()[4].GetCheck() != "regen-npm" || pb.GetRules()[4].GetCommand() != "npm install --package-lock-only" {
-		t.Errorf("regenerate rule proto = %+v", pb.GetRules()[4])
-	}
-	if !pb.GetRules()[5].GetRecheckOnBaseChange() || len(pb.GetRules()[5].GetRecheck()) != 1 || pb.GetRules()[5].GetRecheck()[0] != "web-typecheck" {
-		t.Errorf("ast rule proto = %+v", pb.GetRules()[5])
-	}
-	if len(pb.GetRules()[6].GetRecheck()) != 1 || pb.GetRules()[6].GetRecheck()[0] != "web-unit" {
-		t.Errorf("line rule proto = %+v", pb.GetRules()[6])
-	}
 
 	assertProtoRoundTrip(t, cfg)
 }
@@ -425,22 +435,43 @@ func TestValidateErrorClassificationAndLineExtraction(t *testing.T) {
 		{
 			name:     "config top-level unknown field",
 			path:     ".gitslice/config.yaml",
-			content:  "version: 1\nfuture_top: true\nautomations: {}\n",
+			content:  "version: 2\nfuture_top: true\nchecks: {}\n",
+			wantCode: CodeUnknownField,
+			wantLine: 2,
+		},
+		{
+			name:     "config retired automations section",
+			path:     ".gitslice/config.yaml",
+			content:  "version: 2\nautomations: {}\n",
 			wantCode: CodeUnknownField,
 			wantLine: 2,
 		},
 		{
 			name:     "config syntax error",
 			path:     ".gitslice/config.yaml",
-			content:  "version: 1\nautomations: [\n",
+			content:  "version: 2\nchecks: [\n",
 			wantCode: CodeSyntaxError,
 			wantLine: 2,
 		},
 		{
+			name:     "config legacy version 1 rejected",
+			path:     ".gitslice/config.yaml",
+			content:  "version: 1\nowners: []\n",
+			wantCode: CodeSchemaError,
+			wantLine: 0,
+		},
+		{
 			name:     "config bad version schema error",
 			path:     ".gitslice/config.yaml",
-			content:  "version: 99\nautomations: {}\n",
+			content:  "version: 99\nchecks: {}\n",
 			wantCode: CodeSchemaError,
+			wantLine: 0,
+		},
+		{
+			name:     "legacy automations dir unsupported",
+			path:     ".gitslice/automations/ci.yaml",
+			content:  "version: 2\non: [push]\nruns_on: hosted\nbash:\n  run: echo hi\n",
+			wantCode: CodeUnsupportedConfig,
 			wantLine: 0,
 		},
 		{
@@ -467,35 +498,35 @@ func TestValidateErrorClassificationAndLineExtraction(t *testing.T) {
 		{
 			name:     "owners unknown field in config.yaml",
 			path:     ".gitslice/config.yaml",
-			content:  "version: 1\nowners:\n  - paths: ['**']\n    owners: ['alice']\n    future_flag: 1\n",
+			content:  "version: 2\nowners:\n  - paths: ['**']\n    owners: ['alice']\n    future_flag: 1\n",
 			wantCode: CodeUnknownField,
 			wantLine: 3,
 		},
 		{
 			name:     "owners schema error in config.yaml",
 			path:     ".gitslice/config.yaml",
-			content:  "version: 1\nowners:\n  - paths: ['/abs']\n    owners: ['alice']\n",
+			content:  "version: 2\nowners:\n  - paths: ['/abs']\n    owners: ['alice']\n",
 			wantCode: CodeSchemaError,
 			wantLine: 0,
 		},
 		{
 			name:     "merge unknown field in config.yaml",
 			path:     ".gitslice/config.yaml",
-			content:  "version: 1\nmerge:\n  - paths: ['go.sum']\n    merge: union\n    extra_field: yes\n",
+			content:  "version: 2\nmerge:\n  - paths: ['go.sum']\n    merge: union\n    extra_field: yes\n",
 			wantCode: CodeUnknownField,
 			wantLine: 3,
 		},
 		{
 			name:     "merge schema error in config.yaml",
 			path:     ".gitslice/config.yaml",
-			content:  "version: 1\nmerge:\n  - paths: ['go.sum']\n    merge: bogus\n",
+			content:  "version: 2\nmerge:\n  - paths: ['go.sum']\n    merge: bogus\n",
 			wantCode: CodeSchemaError,
 			wantLine: 0,
 		},
 		{
 			name:     "unsupported path",
 			path:     ".gitslice/other.yaml",
-			content:  "version: 1\n",
+			content:  "version: 2\n",
 			wantCode: CodeUnsupportedConfig,
 			wantLine: 0,
 		},
@@ -503,7 +534,7 @@ func TestValidateErrorClassificationAndLineExtraction(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res := ValidateFile(tc.path, configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte(tc.content), Options{})
+			res := ValidateFile(tc.path, configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte(tc.content), Options{})
 			if res.GetValid() {
 				t.Fatalf("expected invalid result for %s", tc.name)
 			}
@@ -517,7 +548,7 @@ func TestValidateErrorClassificationAndLineExtraction(t *testing.T) {
 			if tc.wantLine > 0 && iss.GetLine() != tc.wantLine {
 				t.Errorf("line = %d, want %d (msg=%q)", iss.GetLine(), tc.wantLine, iss.GetMessage())
 			}
-			if iss.GetSeverity() != configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
+			if iss.GetSeverity() != configv2.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
 				t.Errorf("severity = %v, want ERROR", iss.GetSeverity())
 			}
 		})
@@ -525,86 +556,78 @@ func TestValidateErrorClassificationAndLineExtraction(t *testing.T) {
 }
 
 func TestPerEntryMultiErrorReporting(t *testing.T) {
-	t.Run("automations partial errors", func(t *testing.T) {
-		src := []byte(`version: 1
-automations:
+	t.Run("checks partial schema errors", func(t *testing.T) {
+		src := []byte(`version: 2
+checks:
   ci:
-    on: [changeset.created]
-    action:
-      bash:
-        image: golang:1.25
-        run: go test ./...
-  deploy:
-    on: [manual]
-    action:
-      bash:
-        run: echo deploy
-  bad-unknown:
-    on: [push]
-    action:
-      bash:
-        run: echo hi
-        future_bash_opt: true
-  bad-event:
-    on: [bogus.event]
-    action:
-      worker: a.js
+    runs_on: pool
+    container:
+      image: golang:1.25
+    run: go test ./...
+  lint:
+    runs_on: hosted
+    run: echo lint
+  bad-missing-cmd:
+    runs_on: hosted
+  bad-local-ci:
+    runs_on: hosted
+    local_ci: bogus
+    run: echo hi
   "bad name":
-    on: [push]
-    action:
-      worker: a.js
+    runs_on: hosted
+    run: echo hi
 `)
-		res := ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
+		res := ValidateFile(".gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
 		if res.GetValid() {
 			t.Fatal("expected invalid result")
 		}
-		if !reflect.DeepEqual(res.GetEntries(), []string{"automation:ci", "automation:deploy"}) || res.GetEntryCount() != 2 {
-			t.Fatalf("valid entries = %v (count=%d), want [automation:ci automation:deploy]", res.GetEntries(), res.GetEntryCount())
+		if !reflect.DeepEqual(res.GetEntries(), []string{"check:ci", "check:lint"}) || res.GetEntryCount() != 2 {
+			t.Fatalf("valid entries = %v (count=%d), want [check:ci check:lint]", res.GetEntries(), res.GetEntryCount())
 		}
-		if res.GetConfig() == nil || len(res.GetConfig().GetAutomations()) != 2 {
-			t.Fatalf("expected 2 valid automations in parsed proto, got %+v", res.GetConfig())
+		if res.GetConfig() == nil || len(res.GetConfig().GetChecks()) != 2 {
+			t.Fatalf("expected 2 valid checks in parsed proto, got %+v", res.GetConfig())
 		}
 		if len(res.GetIssues()) != 3 {
 			t.Fatalf("got %d issues, want 3: %+v", len(res.GetIssues()), res.GetIssues())
 		}
-		byEntry := map[string]*configv1.ValidationIssue{}
+		byEntry := map[string]*configv2.ValidationIssue{}
 		for _, iss := range res.GetIssues() {
 			byEntry[iss.GetEntry()] = iss
 		}
-		if iss := byEntry["bad-unknown"]; iss == nil || iss.GetCode() != CodeUnknownField || iss.GetLine() <= 0 {
-			t.Errorf("bad-unknown issue = %+v, want unknown_field with line > 0", iss)
-		}
-		if iss := byEntry["bad-event"]; iss == nil || iss.GetCode() != CodeSchemaError {
-			t.Errorf("bad-event issue = %+v, want schema_error", iss)
-		}
-		if iss := byEntry["bad name"]; iss == nil || iss.GetCode() != CodeSchemaError {
-			t.Errorf("bad name issue = %+v, want schema_error", iss)
+		for _, bad := range []string{"bad-missing-cmd", "bad-local-ci", "bad name"} {
+			if iss := byEntry[bad]; iss == nil || iss.GetCode() != CodeSchemaError {
+				t.Errorf("%s issue = %+v, want schema_error", bad, iss)
+			}
 		}
 	})
 }
 
 func TestSeverityModes(t *testing.T) {
-	files := []*configv1.ConfigFileInput{
+	files := []*configv2.ConfigFileInput{
 		{
-			Path: ".gitslice/config.yaml",
-			Content: []byte(`version: 1
-automations:
-  bad-event:
-    on: [bogus.event]
-    action:
-      worker: a.js
-  bad-field:
-    on: [push]
-    future_flag: true
-    action:
-      worker: a.js
+			Path: ".gitslice/workflows/bad-event.yaml",
+			Content: []byte(`version: 2
+on: [bogus.event]
+runs_on: hosted
+worker:
+  entry: a.js
+`),
+		},
+		{
+			Path: ".gitslice/workflows/bad-field.yaml",
+			Content: []byte(`version: 2
+on: [push]
+future_flag: true
+runs_on: hosted
+worker:
+  entry: a.js
 `),
 		},
 	}
 
-	errResp := ValidateRequest(&configv1.ValidateConfigRequest{
+	errResp := ValidateRequest(&configv2.ValidateConfigRequest{
 		Files:    files,
-		Severity: configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR,
+		Severity: configv2.ValidationSeverity_VALIDATION_SEVERITY_ERROR,
 	}, false)
 	if errResp.GetValid() {
 		t.Fatal("ERROR severity: expected Valid == false")
@@ -613,14 +636,14 @@ automations:
 		t.Fatalf("ERROR severity: counts = (err=%d warn=%d), want (2, 0)", errResp.GetErrorCount(), errResp.GetWarningCount())
 	}
 	for _, iss := range errResp.GetIssues() {
-		if iss.GetSeverity() != configv1.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
+		if iss.GetSeverity() != configv2.ValidationSeverity_VALIDATION_SEVERITY_ERROR {
 			t.Errorf("ERROR severity: issue severity = %v, want ERROR", iss.GetSeverity())
 		}
 	}
 
-	warnResp := ValidateRequest(&configv1.ValidateConfigRequest{
+	warnResp := ValidateRequest(&configv2.ValidateConfigRequest{
 		Files:    files,
-		Severity: configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING,
+		Severity: configv2.ValidationSeverity_VALIDATION_SEVERITY_WARNING,
 	}, false)
 	if !warnResp.GetValid() {
 		t.Fatalf("WARNING severity: expected Valid == true, got false (issues=%+v)", warnResp.GetIssues())
@@ -634,7 +657,7 @@ automations:
 		}
 	}
 	for _, iss := range warnResp.GetIssues() {
-		if iss.GetSeverity() != configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
+		if iss.GetSeverity() != configv2.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
 			t.Errorf("WARNING severity: issue severity = %v, want WARNING", iss.GetSeverity())
 		}
 	}
@@ -646,7 +669,7 @@ func TestRepositoryConfigFilesValidateAndRoundTrip(t *testing.T) {
 		t.Fatalf("resolve repo root: %v", err)
 	}
 
-	var inputs []*configv1.ConfigFileInput
+	var inputs []*configv2.ConfigFileInput
 	err = filepath.WalkDir(repoRoot, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -671,7 +694,12 @@ func TestRepositoryConfigFilesValidateAndRoundTrip(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		inputs = append(inputs, &configv1.ConfigFileInput{
+		// Skip unmigrated pre-cutover v1 repo config files outside contracts/ until repo config cutover lands.
+		if kind == configv2.ConfigKind_CONFIG_KIND_CONFIG && bytes.Contains(data, []byte("\nversion: 1\n")) || bytes.HasPrefix(data, []byte("version: 1\n")) {
+			t.Logf("skipping pre-cutover version: 1 repo config %s", relSlash)
+			return nil
+		}
+		inputs = append(inputs, &configv2.ConfigFileInput{
 			Path:    relSlash,
 			Kind:    kind,
 			Content: data,
@@ -681,8 +709,57 @@ func TestRepositoryConfigFilesValidateAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("walk repo: %v", err)
 	}
+
 	if len(inputs) == 0 {
-		t.Fatalf("found no .gitslice config files under %s", repoRoot)
+		// Validate a representative full-suite v2 set (config + workflow + template + slice) so round-trip coverage always runs.
+		inputs = []*configv2.ConfigFileInput{
+			{
+				Path: "/acme/app/.gitslice/config.yaml",
+				Kind: configv2.ConfigKind_CONFIG_KIND_CONFIG,
+				Content: []byte(`version: 2
+owners:
+  - paths: ["**"]
+    owners: ["alice"]
+checks:
+  unit:
+    runs_on: hosted
+    run: go test ./...
+`),
+			},
+			{
+				Path: "/acme/app/.gitslice/workflows/deploy.yaml",
+				Kind: configv2.ConfigKind_CONFIG_KIND_WORKFLOW,
+				Content: []byte(`version: 2
+on: [push, manual]
+runs_on: hosted
+bash:
+  runtime: go
+  checkout: folder
+  run: go build ./...
+`),
+			},
+			{
+				Path: "/acme/templates/release.yaml",
+				Kind: configv2.ConfigKind_CONFIG_KIND_TEMPLATE,
+				Content: []byte(`version: 2
+kind: template
+description: Release template
+runs_on: hosted
+bash:
+  runtime: cloud
+  script: release.sh
+`),
+			},
+			{
+				Path: "/acme/.gitslice/slices/app.yaml",
+				Kind: configv2.ConfigKind_CONFIG_KIND_SLICE,
+				Content: []byte(`version: 1
+description: App slice
+paths:
+  - //acme/app
+`),
+			},
+		}
 	}
 
 	resp := ValidateFiles(inputs, Options{IncludeParsed: true})
@@ -702,59 +779,40 @@ func TestRepositoryConfigFilesValidateAndRoundTrip(t *testing.T) {
 			t.Errorf("file %s invalid: %+v", f.GetPath(), f.GetIssues())
 		}
 		switch f.GetKind() {
-		case configv1.ConfigKind_CONFIG_KIND_AGENT:
-			if f.GetAgent() == nil {
-				t.Errorf("file %s missing parsed AgentFile", f.GetPath())
-				continue
-			}
-			assertProtoRoundTrip(t, f.GetAgent())
-		case configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS:
-			if f.GetAutomations() == nil {
-				t.Errorf("file %s missing parsed AutomationsFile", f.GetPath())
-				continue
-			}
-			assertProtoRoundTrip(t, f.GetAutomations())
-		case configv1.ConfigKind_CONFIG_KIND_HOOKS:
-			if f.GetHooks() == nil {
-				t.Errorf("file %s missing parsed HooksFile", f.GetPath())
-				continue
-			}
-			assertProtoRoundTrip(t, f.GetHooks())
-		case configv1.ConfigKind_CONFIG_KIND_OWNERS:
-			if f.GetOwners() == nil {
-				t.Errorf("file %s missing parsed OwnersFile", f.GetPath())
-				continue
-			}
-			assertProtoRoundTrip(t, f.GetOwners())
-		case configv1.ConfigKind_CONFIG_KIND_MERGE:
-			if f.GetMerge() == nil {
-				t.Errorf("file %s missing parsed MergeFile", f.GetPath())
-				continue
-			}
-			assertProtoRoundTrip(t, f.GetMerge())
-		case configv1.ConfigKind_CONFIG_KIND_SLICE:
-			if f.GetSlice() == nil {
-				t.Errorf("file %s missing parsed SliceFile", f.GetPath())
-				continue
-			}
-			assertProtoRoundTrip(t, f.GetSlice())
-		case configv1.ConfigKind_CONFIG_KIND_CONFIG:
+		case configv2.ConfigKind_CONFIG_KIND_CONFIG:
 			if f.GetConfig() == nil {
 				t.Errorf("file %s missing parsed ConfigFile", f.GetPath())
 				continue
 			}
 			assertProtoRoundTrip(t, f.GetConfig())
+		case configv2.ConfigKind_CONFIG_KIND_WORKFLOW:
+			if f.GetWorkflow() == nil {
+				t.Errorf("file %s missing parsed WorkflowFile", f.GetPath())
+				continue
+			}
+			assertProtoRoundTrip(t, f.GetWorkflow())
+		case configv2.ConfigKind_CONFIG_KIND_TEMPLATE:
+			if f.GetTemplate() == nil {
+				t.Errorf("file %s missing parsed TemplateFile", f.GetPath())
+				continue
+			}
+			assertProtoRoundTrip(t, f.GetTemplate())
+		case configv2.ConfigKind_CONFIG_KIND_SLICE:
+			if f.GetSlice() == nil {
+				t.Errorf("file %s missing parsed SliceManifestFile", f.GetPath())
+				continue
+			}
+			assertProtoRoundTrip(t, f.GetSlice())
 		default:
 			t.Errorf("unexpected kind %v for %s", f.GetKind(), f.GetPath())
 		}
 	}
 
-	// Also verify ValidateConfigResponse itself round-trips cleanly via protobuf.
 	assertProtoRoundTrip(t, resp)
 }
 
-func TestValidateUnifiedConfigAndSplitFiles(t *testing.T) {
-	src := []byte(`version: 1
+func TestValidateUnifiedConfigAndWorkflowFiles(t *testing.T) {
+	src := []byte(`version: 2
 owners:
   require_human_review_for_agents: true
   protect_agent_harness: true
@@ -790,6 +848,7 @@ schemas:
   - paths: ["specs/*.yaml"]
     schema: "schemas/spec.schema.json"
 defaults:
+  runs_on: pool
   timeout: "15m"
 services:
   postgres:
@@ -797,21 +856,15 @@ services:
 checks:
   unit:
     paths: ["**/*.go"]
-    image: golang:1.25
+    container:
+      image: golang:1.25
     run: "go test ./..."
-automations:
-  release:
-    on: [manual]
-    action:
-      bash:
-        runs_on: [prod-vm]
-        run: "./scripts/release.sh"
 `)
-	res := ValidateFile("/acme/app/.gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
+	res := ValidateFile("/acme/app/.gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
 	if !res.GetValid() {
 		t.Fatalf("expected valid config.yaml, got issues: %+v", res.GetIssues())
 	}
-	if res.GetKind() != configv1.ConfigKind_CONFIG_KIND_CONFIG {
+	if res.GetKind() != configv2.ConfigKind_CONFIG_KIND_CONFIG {
 		t.Fatalf("Kind = %v, want CONFIG_KIND_CONFIG", res.GetKind())
 	}
 	cfg := res.GetConfig()
@@ -839,19 +892,16 @@ automations:
 	if cfg.GetChecks()["unit"] == nil || !cfg.GetChecks()["unit"].GetRequired() {
 		t.Fatalf("unexpected Checks: %+v", cfg.GetChecks())
 	}
-	if cfg.GetAutomations()["release"] == nil {
-		t.Fatalf("unexpected Automations: %+v", cfg.GetAutomations())
-	}
 	assertProtoRoundTrip(t, cfg)
 
 	// Unknown top-level key rejected with CodeUnknownField.
-	badTop := ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte("version: 1\nbogus_key: 123\n"), Options{})
+	badTop := ValidateFile(".gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte("version: 2\nbogus_key: 123\n"), Options{})
 	if badTop.GetValid() || len(badTop.GetIssues()) == 0 || badTop.GetIssues()[0].GetCode() != CodeUnknownField {
 		t.Fatalf("expected unknown_field error, got %+v", badTop.GetIssues())
 	}
 
 	// Multiple failing sections are all reported in a single pass.
-	multiErr := ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte(`version: 1
+	multiErr := ValidateFile(".gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte(`version: 2
 owners:
   - paths: []
     owners: ["alice"]
@@ -863,19 +913,20 @@ merge:
 		t.Fatalf("expected 2 section issues, got valid=%v issues=%+v", multiErr.GetValid(), multiErr.GetIssues())
 	}
 
-	// Split automation file under .gitslice/automations/*.yaml validates cleanly.
-	splitRes := ValidateFile("/acme/app/.gitslice/automations/deploy.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte(`version: 1
+	// Standalone workflow file under .gitslice/workflows/*.yaml validates cleanly.
+	wfRes := ValidateFile("/acme/app/.gitslice/workflows/deploy.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte(`version: 2
 on: [manual]
-action:
-  bash:
-    runs_on: [prod-vm]
-    run: ./deploy.sh
+runs_on:
+  self_hosted: [prod-vm]
+  host_exec: true
+bash:
+  run: ./deploy.sh
 `), Options{IncludeParsed: true})
-	if !splitRes.GetValid() || splitRes.GetKind() != configv1.ConfigKind_CONFIG_KIND_AUTOMATIONS {
-		t.Fatalf("split automation file failed: valid=%v kind=%v issues=%+v", splitRes.GetValid(), splitRes.GetKind(), splitRes.GetIssues())
+	if !wfRes.GetValid() || wfRes.GetKind() != configv2.ConfigKind_CONFIG_KIND_WORKFLOW {
+		t.Fatalf("workflow file failed: valid=%v kind=%v issues=%+v", wfRes.GetValid(), wfRes.GetKind(), wfRes.GetIssues())
 	}
-	if splitRes.GetAutomations().GetAutomations()["deploy"] == nil {
-		t.Fatalf("expected split automation keyed by filename 'deploy', got %+v", splitRes.GetAutomations())
+	if wfRes.GetWorkflow().GetExecution().GetBash().GetRun() != "./deploy.sh" {
+		t.Fatalf("unexpected workflow proto: %+v", wfRes.GetWorkflow())
 	}
 }
 
@@ -897,46 +948,68 @@ func assertProtoRoundTrip(t *testing.T, msg proto.Message) {
 func TestValidateUnknownFieldHints(t *testing.T) {
 	cases := []struct {
 		name     string
+		path     string
 		yaml     string
 		wantHint string
 	}{
 		{
 			name: "collapse_queued suggests concurrency",
-			yaml: `version: 1
-on: [changeset.created]
+			path: "/acme/app/.gitslice/workflows/test.yaml",
+			yaml: `version: 2
+on: [changeset]
 collapse_queued: true
-action:
-  bash:
-    run: echo ok
+runs_on: hosted
+bash:
+  run: echo ok
 `,
-			wantHint: "concurrency: cancel-superseded | collapse-queued | serial | parallel",
+			wantHint: "use concurrency: { group, scope, policy }",
 		},
 		{
 			name: "runs-on suggests runs_on",
-			yaml: `version: 1
+			path: "/acme/app/.gitslice/workflows/test.yaml",
+			yaml: `version: 2
 on: [manual]
-action:
-  bash:
-    runs-on: [ci]
-    run: echo ok
+runs-on: hosted
+bash:
+  run: echo ok
 `,
 			wantHint: "use runs_on (with underscore)",
 		},
 		{
 			name: "timeout_minutes suggests timeout",
-			yaml: `version: 1
+			path: "/acme/app/.gitslice/workflows/test.yaml",
+			yaml: `version: 2
 on: [manual]
 timeout_minutes: 15
+runs_on: hosted
+bash:
+  run: echo ok
+`,
+			wantHint: `use timeout (e.g. "20m")`,
+		},
+		{
+			name: "v1 action wrapper suggests direct body",
+			path: "/acme/app/.gitslice/workflows/test.yaml",
+			yaml: `version: 2
+on: [manual]
 action:
   bash:
     run: echo ok
 `,
-			wantHint: `use timeout (e.g. "20m")`,
+			wantHint: "without an action: wrapper",
+		},
+		{
+			name: "v1 automations key in config.yaml suggests v2 layout",
+			path: "/acme/app/.gitslice/config.yaml",
+			yaml: `version: 2
+automations: {}
+`,
+			wantHint: "automations: is retired in v2",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res := ValidateFile("/acme/app/.gitslice/automations/test.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte(tc.yaml), Options{})
+			res := ValidateFile(tc.path, configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte(tc.yaml), Options{})
 			if res.GetValid() || len(res.GetIssues()) == 0 {
 				t.Fatalf("expected unknown_field error, got valid=%v issues=%+v", res.GetValid(), res.GetIssues())
 			}

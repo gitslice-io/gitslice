@@ -17,7 +17,8 @@ const (
 	EventChangesetSubmitted = "changeset.submitted"
 	EventChangesetAbandoned = "changeset.abandoned"
 	EventChangesetMirrored  = "changeset.mirrored"
-	EventCheckRunCompleted  = "check_run.completed"
+	EventWorkflowCompleted  = "workflow.completed"
+	EventCheckCompleted     = "check.completed"
 	EventIssueCreated       = "issue.created"
 	EventIssueUpdated       = "issue.updated"
 	EventIssueCommented     = "issue.commented"
@@ -43,8 +44,13 @@ type Event struct {
 	CommitID       string
 	TargetRef      string
 	TagName        string
-	CheckRunID     string
+	RunID          string
+	CheckKey       string
 	IssueID        string
+	AccountID      string
+	RootEventID    string
+	CausalDepth    int
+	TrustLevel     string
 	ChangedPaths   []string
 	// Data holds event details that have no object to read later, as JSON
 	// (for example a reported check's name and status).
@@ -53,12 +59,12 @@ type Event struct {
 }
 
 // EventEntities carries pre-loaded domain entities resolved during event
-// fan-out so downstream consumers (such as automations.Engine) do not re-query
-// storage for the same Changeset, Slice, Issue, or CheckRun.
+// fan-out so downstream consumers do not re-query storage.
 type EventEntities struct {
 	Slice        *corev1.Slice
 	Changeset    *corev1.Changeset
-	CheckRun     *corev1.CheckRun
+	CheckVerdict *corev1.CheckVerdict
+	WorkflowRun  *corev1.WorkflowRun
 	Issue        *corev1.Issue
 	IssueComment *corev1.IssueComment
 }

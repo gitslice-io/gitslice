@@ -7,7 +7,7 @@ import (
 
 func TestUnifiedConfigParseAndDualReadLookup(t *testing.T) {
 	// Sequence shorthand in config.yaml
-	seqDoc := []byte(`version: 1
+	seqDoc := []byte(`version: 2
 owners:
   - paths: ["api/**"]
     owners: ["alice", "@acme/api"]
@@ -23,7 +23,7 @@ hooks: []
 	}
 
 	// Mapping form with guardrails
-	mapDoc := []byte(`version: 1
+	mapDoc := []byte(`version: 2
 owners:
   require_human_review_for_agents: true
   protect_agent_harness: true
@@ -41,12 +41,12 @@ owners:
 	if !fMap.IsProtectedAgentHarness("/acme/app/.gitslice/config.yaml") {
 		t.Fatal("expected .gitslice/config.yaml to be protected when protect_agent_harness is true")
 	}
-	if !fMap.IsProtectedAgentHarness("/acme/app/.gitslice/automations/deploy.yaml") {
-		t.Fatal("expected .gitslice/automations/*.yaml to be protected when protect_agent_harness is true")
+	if !fMap.IsProtectedAgentHarness("/acme/app/.gitslice/workflows/deploy.yaml") {
+		t.Fatal("expected .gitslice/workflows/*.yaml to be protected when protect_agent_harness is true")
 	}
 
 	// Absent owners section returns present=false
-	fNone, present, err := ParseConfig("/acme/app", []byte("version: 1\nhooks: []\n"))
+	fNone, present, err := ParseConfig("/acme/app", []byte("version: 2\nhooks: []\n"))
 	if err != nil || present || fNone != nil {
 		t.Fatalf("ParseConfig(absent) = (%v, %v, %v), want (nil, false, nil)", fNone, present, err)
 	}
@@ -54,7 +54,7 @@ owners:
 	// Unified-only Lookup reads config.yaml and ignores legacy owners.yaml.
 	files := map[string]string{
 		"/acme/.gitslice/owners.yaml":     "version: 1\nowners:\n  - paths: [\"**\"]\n    owners: [\"legacy-root\"]\n",
-		"/acme/app/.gitslice/config.yaml": "version: 1\nowners:\n  - paths: [\"**\"]\n    owners: [\"unified-app\"]\n",
+		"/acme/app/.gitslice/config.yaml": "version: 2\nowners:\n  - paths: [\"**\"]\n    owners: [\"unified-app\"]\n",
 		"/acme/app/.gitslice/owners.yaml": "version: 1\nowners:\n  - paths: [\"**\"]\n    owners: [\"shadowed-legacy\"]\n",
 	}
 	read := func(p string) ([]byte, bool, error) {

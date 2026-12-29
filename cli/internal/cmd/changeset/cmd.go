@@ -28,7 +28,10 @@ func NewCSCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comm
 	csVersionsCmd := newCSVersionsCommand(app, opts, deps)
 	csDiffCmd := newCSDiffCommand(app, opts, deps)
 	csApproveCmd := newCSApproveCommand(app, opts, deps)
+	csChecksCmd := newCSChecksCommand(app, opts, deps)
 	csCheckCmd := newCSCheckCommand(app, opts, deps)
+	csAllowSecretsCmd := newCSAllowSecretsCommand(app, opts, deps)
+	csApproveCICmd := newCSApproveCICommand(app, opts, deps)
 	csAbandonCmd := newCSAbandonCommand(app, opts, deps)
 	csListCmd := newCSListCommand(app, opts, deps)
 	csEditCmd := newCSEditCommand(app, opts, deps)
@@ -38,7 +41,7 @@ func NewCSCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comm
 
 	clibase.MarkSchemaExcluded(csCreateCmd, csUpdateCmd, csSubmitCmd, csDiffCmd)
 	csCmd.AddCommand(csEditCmd, csApplyCmd, csAttachConvCmd, csDetachConvCmd, collaboratorsCommand(app, opts, deps), handoffCommand(app, opts, deps))
-	csCmd.AddCommand(csCreateCmd, csCaptureCmd, csUpdateCmd, csSubmitCmd, csStatusCmd, csShowCmd, csLinkCmd, csExplainCmd, csVersionsCmd, csDiffCmd, csApproveCmd, csCheckCmd, csAbandonCmd, csListCmd)
+	csCmd.AddCommand(csCreateCmd, csCaptureCmd, csUpdateCmd, csSubmitCmd, csStatusCmd, csShowCmd, csLinkCmd, csExplainCmd, csVersionsCmd, csDiffCmd, csApproveCmd, csChecksCmd, csCheckCmd, csAllowSecretsCmd, csApproveCICmd, csAbandonCmd, csListCmd)
 
 	return csCmd
 }
@@ -344,22 +347,41 @@ func newCSApproveCommand(app clibase.App, opts *clibase.Options, deps Deps) *cob
 }
 
 func newCSCheckCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
+	csCheckChangeset := ""
+	csCheckPatchset := ""
 	csCheckStatus := ""
+	csCheckSummary := ""
+	csCheckDetailsURL := ""
 	csCheckOverride := false
 	csCheckReason := ""
 	cmd := &cobra.Command{
-		Use:   "check <changeset> <check-name>",
-		Short: "Report a changeset check result",
-		Args:  clibase.ExactArgs(2, "gs cs check <changeset> <check-name> --status pass|fail [--override] [--reason <text>]"),
+		Use:   "check [changeset] <check-key>",
+		Short: "Report an external check result or admin override on a changeset",
+		Args:  clibase.RangeArgs(1, 2, "gs cs check [changeset] <check-key> --status passed|failed|skipped|running [--summary <text>] [--details-url <url>] [--override --reason <text>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			requestedID := csCheckChangeset
+			var checkKey string
+			if len(args) == 1 {
+				checkKey = args[0]
+			} else {
+				if requestedID != "" {
+					return clibase.UserError("invalid_args", "pass changeset either as positional argument or --changeset, not both", "")
+				}
+				requestedID = args[0]
+				checkKey = args[1]
+			}
 			d := deps
 			d.CheckAdminOverride = csCheckOverride
 			d.CheckOverrideReason = csCheckReason
-			return RunChangesetCheck(app, d, cmd.Context(), *opts, args[0], args[1], csCheckStatus)
+			return RunChangesetCheckWithDetails(app, d, cmd.Context(), *opts, requestedID, csCheckPatchset, checkKey, csCheckStatus, csCheckSummary, csCheckDetailsURL)
 		},
 	}
-	cmd.Flags().StringVar(&csCheckStatus, "status", csCheckStatus, "check status: pass or fail")
-	cmd.Flags().BoolVar(&csCheckOverride, "override", csCheckOverride, "account-admin override for a CI- or automation-gated required check on the current patchset")
+	cmd.Flags().StringVar(&csCheckChangeset, "changeset", "", "target changeset ID or handle (defaults to active workspace changeset)")
+	cmd.Flags().StringVar(&csCheckPatchset, "patchset", "", "target patchset ID (defaults to current patchset)")
+	cmd.Flags().StringVar(&csCheckStatus, "status", csCheckStatus, "check status: passed, failed, skipped, or running (pass/fail aliases accepted)")
+	cmd.Flags().StringVar(&csCheckSummary, "summary", "", "short human-readable summary for the check evidence")
+	cmd.Flags().StringVar(&csCheckDetailsURL, "details-url", "", "optional URL with full external check details")
+	cmd.Flags().BoolVar(&csCheckOverride, "override", csCheckOverride, "account-admin override for a required check on the current patchset")
 	cmd.Flags().StringVar(&csCheckReason, "reason", csCheckReason, "optional audit reason recorded with --override")
 	return cmd
 }

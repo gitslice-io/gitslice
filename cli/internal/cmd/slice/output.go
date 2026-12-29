@@ -31,10 +31,8 @@ type Output struct {
 	Slice                  string           `json:"slice"`
 	Version                int64            `json:"version"`
 	Visibility             string           `json:"visibility"`
-	CIDaemonID             string           `json:"ci_daemon_id,omitempty"`
-	CIDaemonName           string           `json:"ci_daemon_name,omitempty"`
-	CIDaemonIDs            []string         `json:"ci_daemon_ids,omitempty"`
-	CIDaemonNames          []string         `json:"ci_daemon_names,omitempty"`
+	RunnerIDs              []string         `json:"runner_ids,omitempty"`
+	RunnerNames            []string         `json:"runner_names,omitempty"`
 	IncludedPaths          []string         `json:"included_paths"`
 	RequiredApprovals      int32            `json:"required_approvals"`
 	RequiredHumanApprovals int32            `json:"required_human_approvals"`
@@ -111,24 +109,17 @@ func WriteOutputText(w io.Writer, out Output) error {
 	if len(out.FormerNames) > 0 {
 		fmt.Fprintf(w, "former_names: %s\n", strings.Join(out.FormerNames, ", "))
 	}
-	if out.CIDaemonID != "" {
-		fmt.Fprintf(w, "ci_daemon_id: %s\n", out.CIDaemonID)
-		if out.CIDaemonName != "" {
-			fmt.Fprintf(w, "ci_daemon: %s\n", out.CIDaemonName)
-		}
-	} else {
-		fmt.Fprintln(w, "ci_daemon_id: none")
-	}
-	if len(out.CIDaemonIDs) > 1 {
-		// The pool (design/32 layer 3): runs go to the first one online.
-		members := make([]string, len(out.CIDaemonIDs))
-		for i, id := range out.CIDaemonIDs {
+	if len(out.RunnerIDs) > 0 {
+		members := make([]string, len(out.RunnerIDs))
+		for i, id := range out.RunnerIDs {
 			members[i] = id
-			if i < len(out.CIDaemonNames) && out.CIDaemonNames[i] != "" && out.CIDaemonNames[i] != id {
-				members[i] = out.CIDaemonNames[i] + " (" + id + ")"
+			if i < len(out.RunnerNames) && out.RunnerNames[i] != "" && out.RunnerNames[i] != id {
+				members[i] = out.RunnerNames[i] + " (" + id + ")"
 			}
 		}
-		fmt.Fprintf(w, "ci_daemons: %s\n", strings.Join(members, ", "))
+		fmt.Fprintf(w, "runners: %s\n", strings.Join(members, ", "))
+	} else {
+		fmt.Fprintln(w, "runners: none")
 	}
 	fmt.Fprintf(w, "required_approvals: %d\n", out.RequiredApprovals)
 	fmt.Fprintf(w, "required_human_approvals: %d\n", out.RequiredHumanApprovals)
@@ -210,10 +201,8 @@ func ToOutput(sl *corev1.Slice) Output {
 	out := Output{
 		ID:             sl.Id,
 		DefinitionHash: sl.DefinitionHash,
-		CIDaemonID:     sl.CiDaemonId,
-		CIDaemonName:   sl.CiDaemonName,
-		CIDaemonIDs:    append([]string(nil), sl.CiDaemonIds...),
-		CIDaemonNames:  append([]string(nil), sl.CiDaemonNames...),
+		RunnerIDs:      append([]string(nil), sl.RunnerIds...),
+		RunnerNames:    append([]string(nil), sl.RunnerNames...),
 		Archived:       sl.Archived,
 		Description:    sl.Description,
 		MergeOnSubmit:  sl.MergeOnSubmit,

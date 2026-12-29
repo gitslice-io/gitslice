@@ -504,26 +504,24 @@ func TestMySQLMigration0083PopulatedPathHeadsUpgrade(t *testing.T) {
 		t.Fatalf("accounts.default_target_ref = %q, want %q", acctDefaultRef, DefaultTargetRef)
 	}
 
-	// 6. 0088 composite index check_runs_daemon_created_idx exists and preserves pre-existing rows.
-	var indexCols int
+	// 6. Migration 0119 dropped legacy check_runs and created/extended v2 workflow_runs.
+	var legacyExists int
 	if err := store.db.QueryRowContext(ctx, `
 		select count(*)
-		from information_schema.statistics
+		from information_schema.tables
 		where table_schema = database()
-		  and table_name = 'check_runs'
-		  and index_name = 'check_runs_daemon_created_idx'
-	`).Scan(&indexCols); err != nil {
-		t.Fatalf("query information_schema.statistics for check_runs_daemon_created_idx: %v", err)
+		  and table_name in ('check_runs', 'automation_runs', 'agent_daemons')
+	`).Scan(&legacyExists); err != nil || legacyExists != 0 {
+		t.Fatalf("expected 0 retired legacy tables after full Migrate(), got %d (err=%v)", legacyExists, err)
 	}
-	if indexCols != 2 {
-		t.Fatalf("check_runs_daemon_created_idx column count = %d, want 2 (daemon_id, created_at)", indexCols)
-	}
-	runs, err := store.Checks().ListDaemonCheckRunsSince(ctx, []string{"daemon_pre88"}, time.Now().Add(-time.Hour), 10)
-	if err != nil {
-		t.Fatalf("ListDaemonCheckRunsSince after 0088 upgrade: %v", err)
-	}
-	if len(runs) != 1 || runs[0].Id != "run_pre88_my" || runs[0].DurationMs != 1500 {
-		t.Fatalf("unexpected pre-0088 check_runs after upgrade: %+v", runs)
+	var v2Exists int
+	if err := store.db.QueryRowContext(ctx, `
+		select count(*)
+		from information_schema.tables
+		where table_schema = database()
+		  and table_name in ('workflow_runs', 'runners', 'workflow_idempotency_keys')
+	`).Scan(&v2Exists); err != nil || v2Exists != 3 {
+		t.Fatalf("expected 3 v2 tables after full Migrate(), got %d (err=%v)", v2Exists, err)
 	}
 }
 
@@ -612,9 +610,15 @@ func TestMigration0088DaemonCreatedIndexAppliedAndUpgrade(t *testing.T) {
 		t.Fatalf("seed pre-0088 check_run: %v", err)
 	}
 
-	// Run full Migrate() to apply 0088 (and any later migrations).
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("Migrate through 0088 failed: %v", err)
+	// Apply 0088 specifically and verify the index exists on populated check_runs,
+	// then run full Migrate() through 0119 and verify legacy tables are dropped cleanly.
+	for _, m := range loadMigrationsFor(store.Dialect()) {
+		if m.filename == "0088_check_runs_daemon_created_idx.sql" {
+			if err := store.applyMigration(ctx, m); err != nil {
+				t.Fatalf("apply 0088 failed: %v", err)
+			}
+			break
+		}
 	}
 
 	var exists bool
@@ -633,12 +637,17 @@ func TestMigration0088DaemonCreatedIndexAppliedAndUpgrade(t *testing.T) {
 		t.Fatal("expected check_runs_daemon_created_idx to exist on check_runs after 0088")
 	}
 
-	runs, err := store.Checks().ListDaemonCheckRunsSince(ctx, []string{"daemon_pre88"}, time.Now().Add(-time.Hour), 10)
-	if err != nil {
-		t.Fatalf("ListDaemonCheckRunsSince after 0088 upgrade: %v", err)
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("full Migrate() through 0119 failed: %v", err)
 	}
-	if len(runs) != 1 || runs[0].Id != "run_pre88_pg" || runs[0].DurationMs != 1200 {
-		t.Fatalf("unexpected pre-0088 check_runs after upgrade: %+v", runs)
+	var legacyExists bool
+	if err := store.db.QueryRowContext(ctx, `
+		select exists(
+			select 1 from information_schema.tables
+			where table_schema = current_schema() and table_name = 'check_runs'
+		)
+	`).Scan(&legacyExists); err != nil || legacyExists {
+		t.Fatalf("expected check_runs to be dropped by 0119, exists=%v err=%v", legacyExists, err)
 	}
 }
 
@@ -864,5 +873,67 @@ func TestMigration0090LegacyBYOACleanupApplied(t *testing.T) {
 	}
 	if keepCount != 1 || convKeyCount != 0 {
 		t.Fatalf("api_keys cleanup mismatch: keep=%d legacy_conv=%d", keepCount, convKeyCount)
+	}
+}
+
+func TestMigration0119DropLegacyValidForPostgresAndMySQL(t *testing.T) {
+	findMigration := func(list []sqlMigration, name string) sqlMigration {
+		t.Helper()
+		for _, m := range list {
+			if m.filename == name {
+				return m
+			}
+		}
+		t.Fatalf("migration %s not found", name)
+		return sqlMigration{}
+	}
+
+	const filename = "0119_drop_legacy_automations_and_checks.sql"
+	pg := findMigration(loadMigrationsFor(defaultDialect), filename)
+	my := findMigration(loadMigrationsFor(mysqlDialect), filename)
+
+	if len(pg.statements) == 0 || len(my.statements) == 0 {
+		t.Fatalf("%s has empty statements (pg=%d my=%d)", filename, len(pg.statements), len(my.statements))
+	}
+	for i, stmt := range my.statements {
+		var sqlLines []string
+		for _, line := range strings.Split(stmt, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed != "" && !strings.HasPrefix(trimmed, "--") {
+				sqlLines = append(sqlLines, trimmed)
+			}
+		}
+		if len(sqlLines) == 0 {
+			t.Fatalf("mysql %s statement %d is comment-only: %q", filename, i, stmt)
+		}
+		upperSQL := strings.ToUpper(strings.Join(sqlLines, " "))
+		if strings.Contains(upperSQL, "ADD COLUMN IF NOT EXISTS") {
+			t.Fatalf("mysql %s uses unsupported ADD COLUMN IF NOT EXISTS: %s", filename, stmt)
+		}
+		if strings.Contains(upperSQL, "CREATE INDEX IF NOT EXISTS") {
+			t.Fatalf("mysql %s uses unsupported CREATE INDEX IF NOT EXISTS: %s", filename, stmt)
+		}
+		if strings.Contains(upperSQL, "DROP COLUMN IF EXISTS") {
+			t.Fatalf("mysql %s uses unsupported DROP COLUMN IF EXISTS: %s", filename, stmt)
+		}
+		if strings.Contains(upperSQL, "JSONB") {
+			t.Fatalf("mysql %s uses unsupported JSONB: %s", filename, stmt)
+		}
+	}
+	for _, want := range []string{
+		"workflow_idempotency_keys",
+		"callback_token_hash",
+		"DROP TABLE IF EXISTS automation_runs",
+		"DROP TABLE IF EXISTS check_runs",
+		"DROP TABLE IF EXISTS check_results",
+		"DROP TABLE IF EXISTS agent_daemons",
+		"DROP TABLE IF EXISTS webhook_events",
+	} {
+		if !strings.Contains(strings.Join(pg.statements, ";\n"), want) {
+			t.Fatalf("postgres %s missing %q", filename, want)
+		}
+		if !strings.Contains(strings.Join(my.statements, ";\n"), want) {
+			t.Fatalf("mysql %s missing %q", filename, want)
+		}
 	}
 }

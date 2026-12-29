@@ -19,23 +19,37 @@ import (
 const _ = grpc.SupportPackageIsVersion7
 
 const (
-	CheckService_ListCheckRuns_FullMethodName        = "/gitslice.core.v1.CheckService/ListCheckRuns"
-	CheckService_GetCheckRun_FullMethodName          = "/gitslice.core.v1.CheckService/GetCheckRun"
-	CheckService_RerunCheck_FullMethodName           = "/gitslice.core.v1.CheckService/RerunCheck"
-	CheckService_StreamCheckRun_FullMethodName       = "/gitslice.core.v1.CheckService/StreamCheckRun"
-	CheckService_AllowPatchsetSecrets_FullMethodName = "/gitslice.core.v1.CheckService/AllowPatchsetSecrets"
-	CheckService_ApprovePatchsetCI_FullMethodName    = "/gitslice.core.v1.CheckService/ApprovePatchsetCI"
+	CheckService_ListChecks_FullMethodName              = "/gitslice.core.v1.CheckService/ListChecks"
+	CheckService_GetCheckEvidenceLog_FullMethodName     = "/gitslice.core.v1.CheckService/GetCheckEvidenceLog"
+	CheckService_ReportCheck_FullMethodName             = "/gitslice.core.v1.CheckService/ReportCheck"
+	CheckService_ApproveLocalAttestation_FullMethodName = "/gitslice.core.v1.CheckService/ApproveLocalAttestation"
+	CheckService_AllowPatchsetSecrets_FullMethodName    = "/gitslice.core.v1.CheckService/AllowPatchsetSecrets"
+	CheckService_ApprovePatchsetCI_FullMethodName       = "/gitslice.core.v1.CheckService/ApprovePatchsetCI"
 )
 
 // CheckServiceClient is the client API for CheckService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type CheckServiceClient interface {
-	ListCheckRuns(ctx context.Context, in *ListCheckRunsRequest, opts ...grpc.CallOption) (*ListCheckRunsResponse, error)
-	GetCheckRun(ctx context.Context, in *GetCheckRunRequest, opts ...grpc.CallOption) (*CheckRun, error)
-	RerunCheck(ctx context.Context, in *RerunCheckRequest, opts ...grpc.CallOption) (*CheckRun, error)
-	StreamCheckRun(ctx context.Context, in *StreamCheckRunRequest, opts ...grpc.CallOption) (CheckService_StreamCheckRunClient, error)
+	// ListChecks returns the snapshotted CheckRequirementSet and current
+	// CheckVerdicts for a changeset patchset or ValidationSubject.
+	ListChecks(ctx context.Context, in *ListChecksRequest, opts ...grpc.CallOption) (*ListChecksResponse, error)
+	// GetCheckEvidenceLog returns log text attached to a CheckEvidence row
+	// (for example a local `gs ci` user_attestation or external attestation that
+	// has no WorkflowRun).
+	GetCheckEvidenceLog(ctx context.Context, in *GetCheckEvidenceLogRequest, opts ...grpc.CallOption) (*GetCheckEvidenceLogResponse, error)
+	// ReportCheck records external_attestation evidence (for external CI systems
+	// on external-owned checks) or administrative_override evidence (account
+	// owners/admins only, preserving failed underlying evidence).
+	ReportCheck(ctx context.Context, in *ReportExternalCheckRequest, opts ...grpc.CallOption) (*CheckVerdict, error)
+	// ApproveLocalAttestation accepts a user_attestation check evidence row when
+	// folder policy requires explicit reviewer/admin acceptance (local_ci: review).
+	ApproveLocalAttestation(ctx context.Context, in *ApproveLocalAttestationRequest, opts ...grpc.CallOption) (*CheckVerdict, error)
+	// AllowPatchsetSecrets authorizes folder/account secrets for CI workflows on
+	// a patchset and re-triggers waiting/secretless workflows.
 	AllowPatchsetSecrets(ctx context.Context, in *AllowPatchsetSecretsRequest, opts ...grpc.CallOption) (*AllowPatchsetSecretsResponse, error)
+	// ApprovePatchsetCI authorizes secretless CI workflows for an external
+	// contributor's patchset on a public slice.
 	ApprovePatchsetCI(ctx context.Context, in *ApprovePatchsetCIRequest, opts ...grpc.CallOption) (*ApprovePatchsetCIResponse, error)
 }
 
@@ -47,63 +61,40 @@ func NewCheckServiceClient(cc grpc.ClientConnInterface) CheckServiceClient {
 	return &checkServiceClient{cc}
 }
 
-func (c *checkServiceClient) ListCheckRuns(ctx context.Context, in *ListCheckRunsRequest, opts ...grpc.CallOption) (*ListCheckRunsResponse, error) {
-	out := new(ListCheckRunsResponse)
-	err := c.cc.Invoke(ctx, CheckService_ListCheckRuns_FullMethodName, in, out, opts...)
+func (c *checkServiceClient) ListChecks(ctx context.Context, in *ListChecksRequest, opts ...grpc.CallOption) (*ListChecksResponse, error) {
+	out := new(ListChecksResponse)
+	err := c.cc.Invoke(ctx, CheckService_ListChecks_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *checkServiceClient) GetCheckRun(ctx context.Context, in *GetCheckRunRequest, opts ...grpc.CallOption) (*CheckRun, error) {
-	out := new(CheckRun)
-	err := c.cc.Invoke(ctx, CheckService_GetCheckRun_FullMethodName, in, out, opts...)
+func (c *checkServiceClient) GetCheckEvidenceLog(ctx context.Context, in *GetCheckEvidenceLogRequest, opts ...grpc.CallOption) (*GetCheckEvidenceLogResponse, error) {
+	out := new(GetCheckEvidenceLogResponse)
+	err := c.cc.Invoke(ctx, CheckService_GetCheckEvidenceLog_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *checkServiceClient) RerunCheck(ctx context.Context, in *RerunCheckRequest, opts ...grpc.CallOption) (*CheckRun, error) {
-	out := new(CheckRun)
-	err := c.cc.Invoke(ctx, CheckService_RerunCheck_FullMethodName, in, out, opts...)
+func (c *checkServiceClient) ReportCheck(ctx context.Context, in *ReportExternalCheckRequest, opts ...grpc.CallOption) (*CheckVerdict, error) {
+	out := new(CheckVerdict)
+	err := c.cc.Invoke(ctx, CheckService_ReportCheck_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *checkServiceClient) StreamCheckRun(ctx context.Context, in *StreamCheckRunRequest, opts ...grpc.CallOption) (CheckService_StreamCheckRunClient, error) {
-	stream, err := c.cc.NewStream(ctx, &CheckService_ServiceDesc.Streams[0], CheckService_StreamCheckRun_FullMethodName, opts...)
+func (c *checkServiceClient) ApproveLocalAttestation(ctx context.Context, in *ApproveLocalAttestationRequest, opts ...grpc.CallOption) (*CheckVerdict, error) {
+	out := new(CheckVerdict)
+	err := c.cc.Invoke(ctx, CheckService_ApproveLocalAttestation_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
-	x := &checkServiceStreamCheckRunClient{stream}
-	if err := x.ClientStream.SendMsg(in); err != nil {
-		return nil, err
-	}
-	if err := x.ClientStream.CloseSend(); err != nil {
-		return nil, err
-	}
-	return x, nil
-}
-
-type CheckService_StreamCheckRunClient interface {
-	Recv() (*CheckRunLog, error)
-	grpc.ClientStream
-}
-
-type checkServiceStreamCheckRunClient struct {
-	grpc.ClientStream
-}
-
-func (x *checkServiceStreamCheckRunClient) Recv() (*CheckRunLog, error) {
-	m := new(CheckRunLog)
-	if err := x.ClientStream.RecvMsg(m); err != nil {
-		return nil, err
-	}
-	return m, nil
+	return out, nil
 }
 
 func (c *checkServiceClient) AllowPatchsetSecrets(ctx context.Context, in *AllowPatchsetSecretsRequest, opts ...grpc.CallOption) (*AllowPatchsetSecretsResponse, error) {
@@ -128,11 +119,25 @@ func (c *checkServiceClient) ApprovePatchsetCI(ctx context.Context, in *ApproveP
 // All implementations should embed UnimplementedCheckServiceServer
 // for forward compatibility
 type CheckServiceServer interface {
-	ListCheckRuns(context.Context, *ListCheckRunsRequest) (*ListCheckRunsResponse, error)
-	GetCheckRun(context.Context, *GetCheckRunRequest) (*CheckRun, error)
-	RerunCheck(context.Context, *RerunCheckRequest) (*CheckRun, error)
-	StreamCheckRun(*StreamCheckRunRequest, CheckService_StreamCheckRunServer) error
+	// ListChecks returns the snapshotted CheckRequirementSet and current
+	// CheckVerdicts for a changeset patchset or ValidationSubject.
+	ListChecks(context.Context, *ListChecksRequest) (*ListChecksResponse, error)
+	// GetCheckEvidenceLog returns log text attached to a CheckEvidence row
+	// (for example a local `gs ci` user_attestation or external attestation that
+	// has no WorkflowRun).
+	GetCheckEvidenceLog(context.Context, *GetCheckEvidenceLogRequest) (*GetCheckEvidenceLogResponse, error)
+	// ReportCheck records external_attestation evidence (for external CI systems
+	// on external-owned checks) or administrative_override evidence (account
+	// owners/admins only, preserving failed underlying evidence).
+	ReportCheck(context.Context, *ReportExternalCheckRequest) (*CheckVerdict, error)
+	// ApproveLocalAttestation accepts a user_attestation check evidence row when
+	// folder policy requires explicit reviewer/admin acceptance (local_ci: review).
+	ApproveLocalAttestation(context.Context, *ApproveLocalAttestationRequest) (*CheckVerdict, error)
+	// AllowPatchsetSecrets authorizes folder/account secrets for CI workflows on
+	// a patchset and re-triggers waiting/secretless workflows.
 	AllowPatchsetSecrets(context.Context, *AllowPatchsetSecretsRequest) (*AllowPatchsetSecretsResponse, error)
+	// ApprovePatchsetCI authorizes secretless CI workflows for an external
+	// contributor's patchset on a public slice.
 	ApprovePatchsetCI(context.Context, *ApprovePatchsetCIRequest) (*ApprovePatchsetCIResponse, error)
 }
 
@@ -140,17 +145,17 @@ type CheckServiceServer interface {
 type UnimplementedCheckServiceServer struct {
 }
 
-func (UnimplementedCheckServiceServer) ListCheckRuns(context.Context, *ListCheckRunsRequest) (*ListCheckRunsResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ListCheckRuns not implemented")
+func (UnimplementedCheckServiceServer) ListChecks(context.Context, *ListChecksRequest) (*ListChecksResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListChecks not implemented")
 }
-func (UnimplementedCheckServiceServer) GetCheckRun(context.Context, *GetCheckRunRequest) (*CheckRun, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetCheckRun not implemented")
+func (UnimplementedCheckServiceServer) GetCheckEvidenceLog(context.Context, *GetCheckEvidenceLogRequest) (*GetCheckEvidenceLogResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetCheckEvidenceLog not implemented")
 }
-func (UnimplementedCheckServiceServer) RerunCheck(context.Context, *RerunCheckRequest) (*CheckRun, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method RerunCheck not implemented")
+func (UnimplementedCheckServiceServer) ReportCheck(context.Context, *ReportExternalCheckRequest) (*CheckVerdict, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReportCheck not implemented")
 }
-func (UnimplementedCheckServiceServer) StreamCheckRun(*StreamCheckRunRequest, CheckService_StreamCheckRunServer) error {
-	return status.Errorf(codes.Unimplemented, "method StreamCheckRun not implemented")
+func (UnimplementedCheckServiceServer) ApproveLocalAttestation(context.Context, *ApproveLocalAttestationRequest) (*CheckVerdict, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApproveLocalAttestation not implemented")
 }
 func (UnimplementedCheckServiceServer) AllowPatchsetSecrets(context.Context, *AllowPatchsetSecretsRequest) (*AllowPatchsetSecretsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method AllowPatchsetSecrets not implemented")
@@ -170,79 +175,76 @@ func RegisterCheckServiceServer(s grpc.ServiceRegistrar, srv CheckServiceServer)
 	s.RegisterService(&CheckService_ServiceDesc, srv)
 }
 
-func _CheckService_ListCheckRuns_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ListCheckRunsRequest)
+func _CheckService_ListChecks_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListChecksRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(CheckServiceServer).ListCheckRuns(ctx, in)
+		return srv.(CheckServiceServer).ListChecks(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: CheckService_ListCheckRuns_FullMethodName,
+		FullMethod: CheckService_ListChecks_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(CheckServiceServer).ListCheckRuns(ctx, req.(*ListCheckRunsRequest))
+		return srv.(CheckServiceServer).ListChecks(ctx, req.(*ListChecksRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _CheckService_GetCheckRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetCheckRunRequest)
+func _CheckService_GetCheckEvidenceLog_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCheckEvidenceLogRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(CheckServiceServer).GetCheckRun(ctx, in)
+		return srv.(CheckServiceServer).GetCheckEvidenceLog(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: CheckService_GetCheckRun_FullMethodName,
+		FullMethod: CheckService_GetCheckEvidenceLog_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(CheckServiceServer).GetCheckRun(ctx, req.(*GetCheckRunRequest))
+		return srv.(CheckServiceServer).GetCheckEvidenceLog(ctx, req.(*GetCheckEvidenceLogRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _CheckService_RerunCheck_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(RerunCheckRequest)
+func _CheckService_ReportCheck_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportExternalCheckRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(CheckServiceServer).RerunCheck(ctx, in)
+		return srv.(CheckServiceServer).ReportCheck(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: CheckService_RerunCheck_FullMethodName,
+		FullMethod: CheckService_ReportCheck_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(CheckServiceServer).RerunCheck(ctx, req.(*RerunCheckRequest))
+		return srv.(CheckServiceServer).ReportCheck(ctx, req.(*ReportExternalCheckRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _CheckService_StreamCheckRun_Handler(srv interface{}, stream grpc.ServerStream) error {
-	m := new(StreamCheckRunRequest)
-	if err := stream.RecvMsg(m); err != nil {
-		return err
+func _CheckService_ApproveLocalAttestation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApproveLocalAttestationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
 	}
-	return srv.(CheckServiceServer).StreamCheckRun(m, &checkServiceStreamCheckRunServer{stream})
-}
-
-type CheckService_StreamCheckRunServer interface {
-	Send(*CheckRunLog) error
-	grpc.ServerStream
-}
-
-type checkServiceStreamCheckRunServer struct {
-	grpc.ServerStream
-}
-
-func (x *checkServiceStreamCheckRunServer) Send(m *CheckRunLog) error {
-	return x.ServerStream.SendMsg(m)
+	if interceptor == nil {
+		return srv.(CheckServiceServer).ApproveLocalAttestation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CheckService_ApproveLocalAttestation_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CheckServiceServer).ApproveLocalAttestation(ctx, req.(*ApproveLocalAttestationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _CheckService_AllowPatchsetSecrets_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -289,16 +291,20 @@ var CheckService_ServiceDesc = grpc.ServiceDesc{
 	HandlerType: (*CheckServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{
-			MethodName: "ListCheckRuns",
-			Handler:    _CheckService_ListCheckRuns_Handler,
+			MethodName: "ListChecks",
+			Handler:    _CheckService_ListChecks_Handler,
 		},
 		{
-			MethodName: "GetCheckRun",
-			Handler:    _CheckService_GetCheckRun_Handler,
+			MethodName: "GetCheckEvidenceLog",
+			Handler:    _CheckService_GetCheckEvidenceLog_Handler,
 		},
 		{
-			MethodName: "RerunCheck",
-			Handler:    _CheckService_RerunCheck_Handler,
+			MethodName: "ReportCheck",
+			Handler:    _CheckService_ReportCheck_Handler,
+		},
+		{
+			MethodName: "ApproveLocalAttestation",
+			Handler:    _CheckService_ApproveLocalAttestation_Handler,
 		},
 		{
 			MethodName: "AllowPatchsetSecrets",
@@ -309,12 +315,6 @@ var CheckService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _CheckService_ApprovePatchsetCI_Handler,
 		},
 	},
-	Streams: []grpc.StreamDesc{
-		{
-			StreamName:    "StreamCheckRun",
-			Handler:       _CheckService_StreamCheckRun_Handler,
-			ServerStreams: true,
-		},
-	},
+	Streams:  []grpc.StreamDesc{},
 	Metadata: "proto/core/v1/check.proto",
 }

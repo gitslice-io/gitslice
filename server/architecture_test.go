@@ -173,13 +173,13 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 			}
 		}
 
-		// 5. server/storage (and storage/memory) must not depend on postgres, events, automations, service, or server root.
+		// 5. server/storage (and storage/memory) must not depend on postgres, events, workflows, service, or server root.
 		// In addition, server/storage/memory must remain free of database/sql.
 		if rel == "storage" || rel == "storage/memory" {
 			forbidden := []string{
 				srvMod + "/postgres",
 				srvMod + "/internal/events",
-				srvMod + "/internal/automations",
+				srvMod + "/internal/workflows",
 				srvMod + "/service",
 			}
 			for _, imp := range pkg.Imports {

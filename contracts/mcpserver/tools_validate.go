@@ -10,10 +10,11 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/contracts/configvalidate"
+	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gitslice.io/gitslice/contracts/intents"
 	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/paths"
-	configv1 "gitslice.io/gitslice/proto/config/v1"
+	configv2 "gitslice.io/gitslice/proto/config/v2"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
@@ -312,7 +313,7 @@ func (b *Backend) validateTouchedConfigs(
 
 	touchedConfigs := map[string]bool{}
 	seenInputs := map[string]bool{}
-	var inputs []*configv1.ConfigFileInput
+	var inputs []*configv2.ConfigFileInput
 
 	for _, p := range checkedPaths {
 		if deletedPaths[p] {
@@ -333,20 +334,44 @@ func (b *Backend) validateTouchedConfigs(
 		if !found {
 			continue
 		}
-		if !isKnownConfig && !isLegacyConfig && !configvalidate.DetectStandaloneTemplate(p, data) {
-			continue
+		if !isKnownConfig && !isLegacyConfig {
+			if !configvalidate.DetectStandaloneTemplate(p, data) {
+				continue
+			}
+			kind = configv2.ConfigKind_CONFIG_KIND_TEMPLATE
 		}
 		touchedConfigs[p] = true
 		seenInputs[p] = true
-		inputs = append(inputs, &configv1.ConfigFileInput{
+		inputs = append(inputs, &configv2.ConfigFileInput{
 			Path:    p,
 			Kind:    kind,
 			Content: data,
 		})
 	}
 
-	// Include sibling checks.yaml / automations.yaml in the same .gitslice/ directory
-	// so cross-file check reference validation runs even when only one file is edited.
+	// Include sibling .gitslice/config.yaml when validating touched .gitslice/workflows/*.yaml
+	// files so shared folder defaults and services resolve cleanly.
+	for _, in := range inputs {
+		if in.GetKind() != configv2.ConfigKind_CONFIG_KIND_WORKFLOW {
+			continue
+		}
+		dir := gitslicecfg.WorkflowDir(in.GetPath())
+		cfgPath := gitslicecfg.ConfigPathForDir(dir, gitslicecfg.UnifiedConfigName)
+		if cfgPath == "" || seenInputs[cfgPath] || deletedPaths[cfgPath] {
+			continue
+		}
+		data, found, err := fetchContent(cfgPath)
+		if err != nil || !found {
+			continue
+		}
+		seenInputs[cfgPath] = true
+		inputs = append(inputs, &configv2.ConfigFileInput{
+			Path:    cfgPath,
+			Kind:    configv2.ConfigKind_CONFIG_KIND_CONFIG,
+			Content: data,
+		})
+	}
+
 	if len(inputs) == 0 {
 		return map[string]any{
 			"valid":          true,
@@ -372,7 +397,7 @@ func (b *Backend) validateTouchedConfigs(
 				continue
 			}
 			sev := "error"
-			if iss.GetSeverity() == configv1.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
+			if iss.GetSeverity() == configv2.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
 				sev = "warning"
 				warningCount++
 			} else {
@@ -547,32 +572,27 @@ func (b *Backend) buildSubmitReadiness(ctx context.Context, cs *corev1.Changeset
 
 	// Checks.
 	requiredChecks := nonNilStrings(reqs.GetRequiredChecks())
-	runsOut := []map[string]any{}
-	runStatusByName := map[string]string{}
+	verdictsOut := []map[string]any{}
+	verdictStatusByKey := map[string]string{}
 	if current != nil {
 		if cc := b.checks(); cc != nil {
-			if resp, err := cc.ListCheckRuns(b.ctx(ctx), &corev1.ListCheckRunsRequest{ChangesetId: cs.GetId(), PatchsetId: current.GetId()}); err == nil && resp != nil {
-				dedup := b.deps.LatestCheckRuns
-				if dedup == nil {
-					dedup = LatestPatchsetCheckRuns
-				}
-				for _, run := range dedup(resp.GetRuns(), current.GetId()) {
-					runStatusByName[run.GetCheckName()] = run.GetStatus()
-					item := map[string]any{"name": run.GetCheckName(), "status": run.GetStatus()}
-					if run.GetSummary() != "" {
-						item["summary"] = run.GetSummary()
+			if resp, err := cc.ListChecks(b.ctx(ctx), &corev1.ListChecksRequest{ChangesetId: cs.GetId(), PatchsetId: current.GetId()}); err == nil && resp != nil {
+				verdictsOut = formatCheckVerdicts(resp.GetChecks())
+				for _, v := range resp.GetChecks() {
+					if v == nil {
+						continue
 					}
-					runsOut = append(runsOut, item)
+					verdictStatusByKey[v.GetCheckKey()] = v.GetStatus()
 				}
 			}
 		}
 	}
 	missingRequired := []map[string]any{}
 	for _, name := range requiredChecks {
-		st, ok := runStatusByName[name]
+		st, ok := verdictStatusByKey[name]
 		if !ok {
 			missingRequired = append(missingRequired, map[string]any{"name": name, "status": "missing"})
-		} else if st != "passed" {
+		} else if st != "passed" && st != "not_applicable" && st != "overridden" {
 			missingRequired = append(missingRequired, map[string]any{"name": name, "status": st})
 		}
 	}
@@ -596,7 +616,8 @@ func (b *Backend) buildSubmitReadiness(ctx context.Context, cs *corev1.Changeset
 		"checks": map[string]any{
 			"required":         requiredChecks,
 			"missing_required": missingRequired,
-			"runs":             runsOut,
+			"verdicts":         verdictsOut,
+			"runs":             verdictsOut,
 		},
 		"conflicts": conflicts,
 	}

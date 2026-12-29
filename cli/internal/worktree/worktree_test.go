@@ -339,7 +339,7 @@ func TestAncestorGuidesAndAgentSetup(t *testing.T) {
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 1\nagent:\n  ignore:\n    - \"dist/**\"\n  mcp: true\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 2\nagent:\n  ignore:\n    - \"dist/**\"\n  mcp: true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -587,7 +587,7 @@ func TestFlatWorkspacePathsAndScanGotchas(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(wsDir, ".gitslice"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(wsDir, ".gitslice", "config.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(wsDir, ".gitslice", "config.yaml"), []byte("version: 2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(wsDir, "acme"), 0o755); err != nil {
@@ -644,7 +644,7 @@ func TestAgentSetupUnifiedConfigAndFlatWorkspace(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "agent.yaml"), []byte("version: 1\nguides:\n  - legacy.md\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 1\nagent:\n  guides:\n    - unified.md\n  ignore:\n    - \"dist/**\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 2\nagent:\n  guides:\n    - unified.md\n  ignore:\n    - \"dist/**\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -661,7 +661,7 @@ func TestAgentSetupUnifiedConfigAndFlatWorkspace(t *testing.T) {
 	}
 
 	// If config.yaml has no agent section, legacy agent.yaml is ignored.
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 1\nmerge:\n  rules: []\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 2\nmerge:\n  rules: []\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := RunAgentSetup(h, AgentSetupParams{DryRun: true}); err == nil {
@@ -674,7 +674,7 @@ func TestLookupSyncMergeRuleUnifiedConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unifiedYAML := []byte("version: 1\nmerge:\n  rules:\n    - paths: [\"go.sum\"]\n      merge: union\n")
+	unifiedYAML := []byte("version: 2\nmerge:\n  rules:\n    - paths: [\"go.sum\"]\n      merge: union\n")
 	obj, err := cache.PutBytes(unifiedYAML)
 	if err != nil {
 		t.Fatal(err)

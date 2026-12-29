@@ -15,7 +15,6 @@ service ChangesetService {
   rpc DiffChangeset(DiffChangesetRequest) returns (DiffChangesetResponse);
   rpc UpdateChangeset(UpdateChangesetRequest) returns (Patchset);
   rpc ApproveChangeset(ApproveChangesetRequest) returns (ApproveChangesetResponse);
-  rpc ReportCheckResult(ReportCheckResultRequest) returns (ReportCheckResultResponse);
   rpc SubmitChangeset(SubmitChangesetRequest) returns (SubmitChangesetResponse);
   rpc AbandonChangeset(AbandonChangesetRequest) returns (Empty);
   // CopyPath and MovePath copy or move a file or folder and land it at once,
@@ -428,19 +427,22 @@ message DiffChangesetResponse {
   repeated DiffFileStat file_stats = 9;
 }
 
-message BundledCheckRun {
-  string name = 1;
+message LocalCheckAttestation {
+  string check_key = 1;
+  // "passed" or "failed".
   string status = 2;
   int32 exit_code = 3;
   string summary = 4;
   string log = 5;
   // Execution runtime used locally: "container" or "host".
-  // Only containerized runs ("container") are eligible to defer hosted CI
-  // auto-dispatch and satisfy required checks on CI-daemon slices.
   string runtime = 6;
-  // SHA-256 content hash ("sha256:<hex>") of the Dockerfile used when the
-  // check built its container image, verified by the server against HEAD.
+  // SHA-256 content hash ("sha256:<hex>") of the Dockerfile used when built.
   string dockerfile_hash = 7;
+  // Canonical digest of the container spec (image/build, command, setup, env, services).
+  string container_spec_digest = 8;
+  // Exact result_tree_id attested by this local run.
+  string result_tree_id = 9;
+  int64 duration_ms = 10;
 }
 
 message UpdateChangesetRequest {
@@ -453,10 +455,8 @@ message UpdateChangesetRequest {
   string base_kind = 7;
   string base_patchset_id = 8;
   string expected_parent_patchset_id = 9;
-  // Optional agent conversation that produced these edits. When set, the server
-  // records it (with the conversation's current event seq) on the new patchset.
   string conversation_id = 10;
-  repeated BundledCheckRun bundled_check_runs = 11;
+  repeated LocalCheckAttestation local_attestations = 11;
 }
 
 message SubmitChangesetRequest {
@@ -480,25 +480,6 @@ message ApproveChangesetResponse {
   string patchset_id = 2;
   string subject_id = 3;
   ActorAttribution attribution = 4;
-}
-
-message ReportCheckResultRequest {
-  string changeset_id = 1;
-  string check_name = 2;
-  string status = 3;
-  // When true, an account owner/admin explicitly overrides a CI- or
-  // automation-gated required check on the current patchset. Non-admins are
-  // rejected with PermissionDenied.
-  bool admin_override = 4;
-  // Optional human-readable audit reason recorded when admin_override is true.
-  string override_reason = 5;
-}
-
-message ReportCheckResultResponse {
-  string changeset_id = 1;
-  string patchset_id = 2;
-  string check_name = 3;
-  string status = 4;
 }
 
 message SubmitChangesetResponse {

@@ -14,7 +14,7 @@ import (
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	"gitslice.io/gitslice/contracts/configvalidate"
-	configv1 "gitslice.io/gitslice/proto/config/v1"
+	configv2 "gitslice.io/gitslice/proto/config/v2"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -369,21 +369,21 @@ func TestBuildMigrateSnippets(t *testing.T) {
 	if !strings.Contains(wf, "- main\n") || !strings.Contains(wf, `"gitslice/cs-*"`) {
 		t.Fatalf("unexpected default workflow snippet:\n%s", wf)
 	}
-	auto := BuildMigrateAutomationsSnippet("", "", "", "")
-	if !strings.Contains(auto, "GITHUB_TOKEN: GITHUB_MIRROR_TOKEN") ||
-		!strings.Contains(auto, defaultGitHubActionsTemplateRef) ||
-		!strings.Contains(auto, "# checks:") {
-		t.Fatalf("unexpected default automations snippet:\n%s", auto)
+	wfFile := BuildMigrateWorkflowFileSnippet("", "", "", "")
+	if !strings.Contains(wfFile, "GITHUB_TOKEN: GITHUB_MIRROR_TOKEN") ||
+		!strings.Contains(wfFile, defaultGitHubActionsTemplateRef) ||
+		!strings.Contains(wfFile, "# checks:") {
+		t.Fatalf("unexpected default workflow file snippet:\n%s", wfFile)
 	}
-	if res := configvalidate.ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_CONFIG, []byte(auto), configvalidate.Options{}); !res.GetValid() {
-		t.Fatalf("default snippet must validate as unified .gitslice/config.yaml, issues=%+v", res.GetIssues())
+	if res := configvalidate.ValidateFile(".gitslice/workflows/github-ci.yaml", configv2.ConfigKind_CONFIG_KIND_WORKFLOW, []byte(wfFile), configvalidate.Options{}); !res.GetValid() {
+		t.Fatalf("default snippet must validate as v2 .gitslice/workflows/*.yaml, issues=%+v", res.GetIssues())
 	}
-	custom := BuildMigrateAutomationsSnippet("ci", "PAT", "/custom/ref", "unit,lint")
+	custom := BuildMigrateWorkflowFileSnippet("ci", "PAT", "//custom/ref@v1", "unit,lint")
 	if !strings.Contains(custom, `checks: "unit,lint"`) || !strings.Contains(custom, "GITHUB_TOKEN: PAT") {
-		t.Fatalf("unexpected custom automations snippet:\n%s", custom)
+		t.Fatalf("unexpected custom workflow file snippet:\n%s", custom)
 	}
-	if res := configvalidate.ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_CONFIG, []byte(custom), configvalidate.Options{}); !res.GetValid() {
-		t.Fatalf("custom snippet must validate as unified .gitslice/config.yaml, issues=%+v", res.GetIssues())
+	if res := configvalidate.ValidateFile(".gitslice/workflows/ci.yaml", configv2.ConfigKind_CONFIG_KIND_WORKFLOW, []byte(custom), configvalidate.Options{}); !res.GetValid() {
+		t.Fatalf("custom snippet must validate as v2 .gitslice/workflows/*.yaml, issues=%+v", res.GetIssues())
 	}
 }
 
@@ -412,8 +412,8 @@ func TestMigrateGitHubDryRunJSONAndText(t *testing.T) {
 	if !strings.Contains(got.WorkflowSnippet, `"ci/cs-*"`) {
 		t.Fatalf("workflow snippet missing custom prefix:\n%s", got.WorkflowSnippet)
 	}
-	if !strings.Contains(got.AutomationsSnippet, "GITHUB_TOKEN: GH_PAT") || !strings.Contains(got.AutomationsSnippet, `checks: "test,lint"`) {
-		t.Fatalf("automations snippet missing bindings/checks:\n%s", got.AutomationsSnippet)
+	if !strings.Contains(got.WorkflowFileSnippet, "GITHUB_TOKEN: GH_PAT") || !strings.Contains(got.WorkflowFileSnippet, `checks: "test,lint"`) {
+		t.Fatalf("workflow file snippet missing bindings/checks:\n%s", got.WorkflowFileSnippet)
 	}
 
 	app.stdout.Reset()
@@ -426,8 +426,8 @@ func TestMigrateGitHubDryRunJSONAndText(t *testing.T) {
 	if !strings.Contains(app.stdout.String(), "gs slice mirror rm acme/payments") {
 		t.Fatalf("expected reversibility note in text output:\n%s", app.stdout.String())
 	}
-	if !strings.Contains(app.stdout.String(), ".gitslice/config.yaml") {
-		t.Fatalf("expected unified .gitslice/config.yaml instruction in text output:\n%s", app.stdout.String())
+	if !strings.Contains(app.stdout.String(), ".gitslice/workflows/") {
+		t.Fatalf("expected v2 .gitslice/workflows/ instruction in text output:\n%s", app.stdout.String())
 	}
 }
 

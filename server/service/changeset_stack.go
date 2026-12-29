@@ -119,7 +119,7 @@ func (s *ChangesetStackService) AddStackEntry(ctx context.Context, req *corev1.A
 		s.syncChangesetIssueLinks(ctx, slice.GetId(), cs)
 		s.populateLinkedIssues(ctx, subjectID, cs)
 	}
-	s.recordAutomationRunChangeset(ctx, cs.GetAuthoringSlice().GetAccount(), cs.GetId())
+	s.recordWorkflowRunChangeset(ctx, cs.GetAuthoringSlice().GetAccount(), cs.GetId())
 	if err := s.resolveChangesetAuthors(ctx, cs); err != nil {
 		return nil, grpcError(err)
 	}

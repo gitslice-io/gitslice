@@ -42,6 +42,7 @@ type BackendDeps struct {
 	Changesets        ChangesetClient
 	LandQueue         LandQueueClient // optional; enables queue-first land_changeset (also auto-detected on Changesets or Conn)
 	Checks            CheckClient
+	Workflows         WorkflowClient // optional; enables workflow inspection & control tools
 	Stacks            StackClient
 	CodeIntel         CodeIntelClient     // optional; enables go_to_definition, symbol_hover, and semantic find_references
 	SymbolIndex       SymbolIndex         // optional; accelerates find_symbols and find_references via derived/sharded symbol indexes
@@ -57,7 +58,6 @@ type BackendDeps struct {
 	ReadCached        func(hash string) ([]byte, bool, error)
 	WriteCached       func(data []byte) error
 	UploadEdits       func(ctx context.Context, slice *corev1.SliceRef, edits []*corev1.FileEdit, byHash map[string][]byte) error
-	LatestCheckRuns   func(runs []*corev1.CheckRun, patchsetID string) []*corev1.CheckRun
 	WebResourceURL    func(path string) string
 }
 
@@ -292,7 +292,7 @@ func (b *Backend) Tools() []Tool {
 		{
 			Name: "validate_changeset",
 			Description: "Dry-run validate either an existing open changeset, a candidate set of edits, or both (dry-run overlay on an existing changeset) without mutating server state. " +
-				"Runs .gitslice/config.yaml (and legacy .gitslice/*.yaml / .gitslice/automations/*.yaml) schema validation, checks slice path bounds and peer open-draft path overlaps, " +
+				"Runs v2 .gitslice/config.yaml, .gitslice/workflows/*.yaml, reusable template, and .gitslice/slices/<slice>.yaml schema validation, checks slice path bounds and peer open-draft path overlaps, " +
 				"and reports current submit readiness (approvals, checks, conflicts, submit_blocked_reason) for an existing changeset.",
 			InputSchema: Schema(nil, map[string]any{
 				"changeset":        Str("Optional existing changeset id or handle to validate (and report submit readiness for)."),
@@ -365,6 +365,95 @@ func (b *Backend) Tools() []Tool {
 				"subtree_root": Str("Optional changeset id or handle to limit submission to one subtree."),
 			}),
 			Call: b.submitStack,
+		},
+		{
+			Name:        "list_workflows",
+			Description: "List projected workflow definitions for an account, slice, or folder (with server-computed allowed_actions).",
+			InputSchema: Schema(nil, map[string]any{
+				"account":          Str("Account slug."),
+				"slice":            Str(sliceArg),
+				"path":             Str("Optional canonical folder path."),
+				"scope":            Str("Optional scope: account_catalog, slice_related, folder_defined, or folder_effective_checks."),
+				"trigger":          Str("Optional event trigger filter (e.g. manual, schedule, push, changeset.updated)."),
+				"query":            Str("Optional substring filter."),
+				"include_disabled": map[string]any{"type": "boolean"},
+				"limit":            map[string]any{"type": "integer"},
+				"cursor":           Str("Pagination cursor from previous response."),
+			}),
+			Call: b.listWorkflows,
+		},
+		{
+			Name:        "list_runs",
+			Description: "List workflow runs filtered by account, workflow_id, changeset, patchset_id (applied before pagination), parent_run_id, phase, or conclusion.",
+			InputSchema: Schema(nil, map[string]any{
+				"account":       Str("Account slug."),
+				"workflow_id":   Str("Canonical workflow ID (<folder>/<name>)."),
+				"changeset":     Str("Changeset ID or handle."),
+				"patchset_id":   Str("Optional patchset ID filter (applied before cursor pagination)."),
+				"parent_run_id": Str("Optional parent pipeline run ID to list child step runs."),
+				"phase":         Str("Optional phase filter: queued, running, waiting, completed."),
+				"conclusion":    Str("Optional conclusion filter: success, failure, canceled, timed_out, infra_error, skipped."),
+				"limit":         map[string]any{"type": "integer"},
+				"cursor":        Str("Pagination cursor from previous response."),
+			}),
+			Call: b.listRuns,
+		},
+		{
+			Name:        "get_run",
+			Description: "Inspect one workflow run (root or pipeline step), including phase, conclusion, attempt, execution_epoch, outputs, and error.",
+			InputSchema: Schema([]string{"run_id"}, map[string]any{
+				"run_id": Str("Workflow run ID (run_...)."),
+			}),
+			Call: b.getRun,
+		},
+		{
+			Name:        "get_run_logs",
+			Description: "Fetch bounded, secret-redacted log chunks for a workflow run.",
+			InputSchema: Schema([]string{"run_id"}, map[string]any{
+				"run_id":    Str("Workflow run ID (run_...)."),
+				"after_seq": map[string]any{"type": "integer", "description": "Exclusive resume cursor sequence number."},
+				"limit":     map[string]any{"type": "integer", "description": "Max log frames (default/max 500, capped at 64 KiB)."},
+			}),
+			Call: b.getRunLogs,
+		},
+		{
+			Name:        "trigger_workflow",
+			Description: "Trigger a manual workflow with typed input validation, mandatory idempotency_key (24h dedup), server-enforced require_human, and two-step confirm_token for confirmed workflows.",
+			InputSchema: Schema([]string{"account", "workflow_id"}, map[string]any{
+				"account":         Str("Account slug."),
+				"workflow_id":     Str("Canonical workflow ID (<folder>/<name>)."),
+				"ref":             Str("Optional target ref."),
+				"changeset":       Str("Optional changeset ID or handle."),
+				"inputs":          map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+				"idempotency_key": Str("Unique client idempotency key required on non-dry-run triggers (deduplicated for 24h)."),
+				"confirm_token":   Str("Two-step confirmation token returned by a prior dry_run or confirmation challenge."),
+				"dry_run":         map[string]any{"type": "boolean"},
+			}),
+			Call: b.triggerWorkflow,
+		},
+		{
+			Name:        "rerun",
+			Description: "Rerun a workflow run (or a single pipeline step via step_key) with mandatory idempotency_key and two-step confirm_token for privileged runs.",
+			InputSchema: Schema([]string{"run_id"}, map[string]any{
+				"run_id":          Str("Workflow run ID (run_...) to rerun."),
+				"step_key":        Str("Optional pipeline step key to retry only that child step."),
+				"idempotency_key": Str("Unique client idempotency key required on non-dry-run reruns (deduplicated for 24h)."),
+				"confirm_token":   Str("Two-step confirmation token returned by a prior dry_run or confirmation challenge."),
+				"dry_run":         map[string]any{"type": "boolean"},
+			}),
+			Call: b.rerunWorkflow,
+		},
+		{
+			Name:        "cancel_run",
+			Description: "Cancel an active workflow run and its descendants, with mandatory idempotency_key and two-step confirm_token for privileged/post-submit runs.",
+			InputSchema: Schema([]string{"run_id"}, map[string]any{
+				"run_id":          Str("Workflow run ID (run_...) to cancel."),
+				"reason":          Str("Optional human-readable cancellation reason."),
+				"idempotency_key": Str("Unique client idempotency key required on non-dry-run cancellations."),
+				"confirm_token":   Str("Two-step confirmation token returned by a prior dry_run or confirmation challenge."),
+				"dry_run":         map[string]any{"type": "boolean"},
+			}),
+			Call: b.cancelWorkflowRun,
 		},
 	}
 }

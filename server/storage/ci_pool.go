@@ -23,8 +23,8 @@ const LegacyInstanceID = "legacy"
 // daemon process running it stops responding.
 const MaxCheckRunAttempts = 3
 
-// NormalizeCIDaemons trims ids, drops empty ones and repeats, keeping order.
-func NormalizeCIDaemons(ids []string) []string {
+// NormalizeRunnerPool trims ids, drops empty ones and repeats, keeping order.
+func NormalizeRunnerPool(ids []string) []string {
 	out := make([]string, 0, len(ids))
 	seen := map[string]bool{}
 	for _, id := range ids {
@@ -38,16 +38,12 @@ func NormalizeCIDaemons(ids []string) []string {
 	return out
 }
 
-// CIDaemonPool is the slice's CI daemons in order of preference: its pool,
-// or its single CI daemon from a store that has no pool.
-func CIDaemonPool(slice *corev1.Slice) []string {
+// RunnerPool returns the slice's self-hosted runner pool in preference order.
+func RunnerPool(slice *corev1.Slice) []string {
 	if slice == nil {
 		return nil
 	}
-	if len(slice.GetCiDaemonIds()) > 0 {
-		return NormalizeCIDaemons(slice.GetCiDaemonIds())
-	}
-	return NormalizeCIDaemons([]string{slice.GetCiDaemonId()})
+	return NormalizeRunnerPool(slice.GetRunnerIds())
 }
 
 // InstanceKey is how a check run's claim names a daemon process: the

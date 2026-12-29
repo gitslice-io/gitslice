@@ -12,7 +12,7 @@ import (
 	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gitslice.io/gitslice/contracts/mergerules"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/server/internal/automations"
+	"gitslice.io/gitslice/contracts/workflowspec"
 	"gitslice.io/gitslice/server/storage"
 )
 
@@ -441,19 +441,22 @@ func shortHotCommitID(commitID string) string {
 // and checkName is defined in `.gitslice/automations.yaml` on newBaseTreeID (or
 // newBaseCommitID when newBaseTreeID is empty) for path p.
 func (s *ChangesetStackService) canRunRegenerateCheck(ctx context.Context, cs *corev1.Changeset, newBaseCommitID, newBaseTreeID, p, checkName string) bool {
-	if s == nil || s.dispatcher == nil || s.Slices == nil || s.Repository == nil || s.ObjectStore == nil || cs == nil || strings.TrimSpace(checkName) == "" {
+	if s == nil || s.Runners == nil || s.Slices == nil || s.Repository == nil || s.ObjectStore == nil || cs == nil || strings.TrimSpace(checkName) == "" {
 		return false
 	}
 	slice, err := s.Slices.Resolve(ctx, cs.GetAuthoringSlice())
 	if err != nil || slice == nil {
 		return false
 	}
-	pool, _ := s.dispatcher.effectiveCIDaemonPool(ctx, slice)
-	if len(pool) == 0 {
-		return false
-	}
 	account := strings.TrimSpace(slice.GetRef().GetAccount())
 	if account == "" {
+		return false
+	}
+	pool, _, _ := s.Runners.GetSliceRunnerPool(ctx, slice.GetId())
+	if len(pool) == 0 {
+		pool, _, _ = s.Runners.GetAccountRunnerPool(ctx, account)
+	}
+	if len(pool) == 0 {
 		return false
 	}
 	treeID := strings.TrimSpace(newBaseTreeID)
@@ -471,19 +474,19 @@ func (s *ChangesetStackService) canRunRegenerateCheck(ctx context.Context, cs *c
 	if folder == "." || folder == "/" || !strings.HasPrefix(folder, "/"+account) {
 		folder = "/" + account
 	}
-	matches, _, err := automations.List(ctx, TreeFiles{Repository: s.Repository, Objects: s.ObjectStore}, treeID, account, folder)
-	if err != nil {
+	cf, err := workflowspec.LoadFolder(ctx, TreeFiles{Repository: s.Repository, Objects: s.ObjectStore}, treeID, account, folder, workflowspec.ErrNotFound)
+	if err != nil || cf == nil {
 		return false
 	}
-	for _, m := range matches {
-		if m.Automation.Action.Bash == nil {
+	for _, wf := range cf.Workflows {
+		if wf.Bash == nil {
 			continue
 		}
-		if m.ID == checkName {
+		if wf.ID == checkName {
 			return true
 		}
-		for _, c := range m.Automation.Checks {
-			if automations.CheckID(m.ID, c) == checkName {
+		for _, chk := range wf.Checks {
+			if chk.Key == checkName {
 				return true
 			}
 		}

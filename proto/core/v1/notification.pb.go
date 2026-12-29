@@ -22,25 +22,21 @@ const (
 )
 
 type Notification struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	// "changeset.approved", "changeset.ci_approved", "changeset.submitted",
-	// "changeset.ci_approval_needed", "changeset.commented",
-	// "changeset.changes_requested", "automation.run.failed",
-	// "automation.run.succeeded", or "automation.run.recovered".
-	Kind           string `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
-	ActorSubjectId string `protobuf:"bytes,3,opt,name=actor_subject_id,json=actorSubjectId,proto3" json:"actor_subject_id,omitempty"`
-	ActorUsername  string `protobuf:"bytes,4,opt,name=actor_username,json=actorUsername,proto3" json:"actor_username,omitempty"`
-	Title          string `protobuf:"bytes,5,opt,name=title,proto3" json:"title,omitempty"`
-	Body           string `protobuf:"bytes,6,opt,name=body,proto3" json:"body,omitempty"`
-	Href           string `protobuf:"bytes,7,opt,name=href,proto3" json:"href,omitempty"`
-	ChangesetId    string `protobuf:"bytes,8,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
-	PatchsetId     string `protobuf:"bytes,9,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
-	Account        string `protobuf:"bytes,10,opt,name=account,proto3" json:"account,omitempty"`
-	SliceId        string `protobuf:"bytes,11,opt,name=slice_id,json=sliceId,proto3" json:"slice_id,omitempty"`
-	Read           bool   `protobuf:"varint,12,opt,name=read,proto3" json:"read,omitempty"`
-	ReadAt         string `protobuf:"bytes,13,opt,name=read_at,json=readAt,proto3" json:"read_at,omitempty"`
-	CreatedAt      string `protobuf:"bytes,14,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Id             string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Kind           string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	ActorSubjectId string                 `protobuf:"bytes,3,opt,name=actor_subject_id,json=actorSubjectId,proto3" json:"actor_subject_id,omitempty"`
+	ActorUsername  string                 `protobuf:"bytes,4,opt,name=actor_username,json=actorUsername,proto3" json:"actor_username,omitempty"`
+	Title          string                 `protobuf:"bytes,5,opt,name=title,proto3" json:"title,omitempty"`
+	Body           string                 `protobuf:"bytes,6,opt,name=body,proto3" json:"body,omitempty"`
+	Href           string                 `protobuf:"bytes,7,opt,name=href,proto3" json:"href,omitempty"`
+	ChangesetId    string                 `protobuf:"bytes,8,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	PatchsetId     string                 `protobuf:"bytes,9,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
+	Account        string                 `protobuf:"bytes,10,opt,name=account,proto3" json:"account,omitempty"`
+	SliceId        string                 `protobuf:"bytes,11,opt,name=slice_id,json=sliceId,proto3" json:"slice_id,omitempty"`
+	Read           bool                   `protobuf:"varint,12,opt,name=read,proto3" json:"read,omitempty"`
+	ReadAt         string                 `protobuf:"bytes,13,opt,name=read_at,json=readAt,proto3" json:"read_at,omitempty"`
+	CreatedAt      string                 `protobuf:"bytes,14,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -174,11 +170,10 @@ func (x *Notification) GetCreatedAt() string {
 }
 
 type ListNotificationsRequest struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	UnreadOnly bool                   `protobuf:"varint,1,opt,name=unread_only,json=unreadOnly,proto3" json:"unread_only,omitempty"`
-	Limit      int32                  `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
-	// Include pending claims, invitations and current mirror alerts for the inbox.
-	IncludeActionItems bool `protobuf:"varint,3,opt,name=include_action_items,json=includeActionItems,proto3" json:"include_action_items,omitempty"`
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	UnreadOnly         bool                   `protobuf:"varint,1,opt,name=unread_only,json=unreadOnly,proto3" json:"unread_only,omitempty"`
+	Limit              int32                  `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	IncludeActionItems bool                   `protobuf:"varint,3,opt,name=include_action_items,json=includeActionItems,proto3" json:"include_action_items,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -240,12 +235,10 @@ type ListNotificationsResponse struct {
 	UnreadCount        int32                  `protobuf:"varint,2,opt,name=unread_count,json=unreadCount,proto3" json:"unread_count,omitempty"`
 	PendingClaims      []*PendingClaim        `protobuf:"bytes,3,rep,name=pending_claims,json=pendingClaims,proto3" json:"pending_claims,omitempty"`
 	PendingInvitations []*AccountInvitation   `protobuf:"bytes,4,rep,name=pending_invitations,json=pendingInvitations,proto3" json:"pending_invitations,omitempty"`
-	// Unread activity plus each live action item, including mirror alerts.
-	ActionableCount int32 `protobuf:"varint,5,opt,name=actionable_count,json=actionableCount,proto3" json:"actionable_count,omitempty"`
-	// One live item per affected push mirror for account owners and admins.
-	MirrorAlerts  []*MirrorAlert `protobuf:"bytes,6,rep,name=mirror_alerts,json=mirrorAlerts,proto3" json:"mirror_alerts,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ActionableCount    int32                  `protobuf:"varint,5,opt,name=actionable_count,json=actionableCount,proto3" json:"actionable_count,omitempty"`
+	MirrorAlerts       []*MirrorAlert         `protobuf:"bytes,6,rep,name=mirror_alerts,json=mirrorAlerts,proto3" json:"mirror_alerts,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ListNotificationsResponse) Reset() {
@@ -321,12 +314,10 @@ func (x *ListNotificationsResponse) GetMirrorAlerts() []*MirrorAlert {
 }
 
 type MirrorAlert struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Slice *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
-	// "diverged", "authentication" or "sync_failed". Never includes Git stderr.
-	Reason string `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
-	// True when a fresh server-side comparison is available (push divergence).
-	CanCompare    bool `protobuf:"varint,3,opt,name=can_compare,json=canCompare,proto3" json:"can_compare,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Slice         *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	CanCompare    bool                   `protobuf:"varint,3,opt,name=can_compare,json=canCompare,proto3" json:"can_compare,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -507,34 +498,23 @@ func (x *MarkAllNotificationsReadResponse) GetUpdatedCount() int64 {
 }
 
 type WatchEventsRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Changeset IDs to watch for check runs, automation runs, and status transitions.
-	ChangesetIds []string `protobuf:"bytes,1,rep,name=changeset_ids,json=changesetIds,proto3" json:"changeset_ids,omitempty"`
-	// Automation run IDs to watch (including child pipeline step runs).
-	AutomationRunIds []string `protobuf:"bytes,2,rep,name=automation_run_ids,json=automationRunIds,proto3" json:"automation_run_ids,omitempty"`
-	// When true, streams persisted inbox notifications delivered to the caller.
-	IncludeInbox bool `protobuf:"varint,3,opt,name=include_inbox,json=includeInbox,proto3" json:"include_inbox,omitempty"`
-	// When true, emits an initial snapshot of watched resources immediately
-	// before waiting for subsequent live transitions.
-	IncludeSnapshot bool `protobuf:"varint,4,opt,name=include_snapshot,json=includeSnapshot,proto3" json:"include_snapshot,omitempty"`
-	// Slice references to watch for slice-scoped activity (changesets, reviews,
-	// issues, releases, git mirrors, and slice automations).
-	SliceRefs []*SliceRef `protobuf:"bytes,5,rep,name=slice_refs,json=sliceRefs,proto3" json:"slice_refs,omitempty"`
-	// Account slugs to watch for runner online/offline transitions, metadata/cache
-	// updates, and job activity for accounts the caller can read.
-	AccountRunners []string `protobuf:"bytes,6,rep,name=account_runners,json=accountRunners,proto3" json:"account_runners,omitempty"`
-	// Automation or check run IDs to stream incremental live log chunks for.
-	LogRunIds []string `protobuf:"bytes,7,rep,name=log_run_ids,json=logRunIds,proto3" json:"log_run_ids,omitempty"`
-	// Optional opaque cursor from a prior WatchEvent.cursor for catch-up on reconnect.
-	SinceCursor string `protobuf:"bytes,8,opt,name=since_cursor,json=sinceCursor,proto3" json:"since_cursor,omitempty"`
-	// Optional per-run log resume cursors (watched run_id -> last consumed log seq)
-	// so reconnects resume contiguously from each watched log's high-water mark.
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetIds []string               `protobuf:"bytes,1,rep,name=changeset_ids,json=changesetIds,proto3" json:"changeset_ids,omitempty"`
+	// WorkflowRun IDs to watch (including child pipeline step runs).
+	RunIds          []string    `protobuf:"bytes,2,rep,name=run_ids,json=runIds,proto3" json:"run_ids,omitempty"`
+	IncludeInbox    bool        `protobuf:"varint,3,opt,name=include_inbox,json=includeInbox,proto3" json:"include_inbox,omitempty"`
+	IncludeSnapshot bool        `protobuf:"varint,4,opt,name=include_snapshot,json=includeSnapshot,proto3" json:"include_snapshot,omitempty"`
+	SliceRefs       []*SliceRef `protobuf:"bytes,5,rep,name=slice_refs,json=sliceRefs,proto3" json:"slice_refs,omitempty"`
+	AccountRunners  []string    `protobuf:"bytes,6,rep,name=account_runners,json=accountRunners,proto3" json:"account_runners,omitempty"`
+	// WorkflowRun IDs to stream incremental live log chunks for (max 8).
+	LogRunIds   []string `protobuf:"bytes,7,rep,name=log_run_ids,json=logRunIds,proto3" json:"log_run_ids,omitempty"`
+	SinceCursor string   `protobuf:"bytes,8,opt,name=since_cursor,json=sinceCursor,proto3" json:"since_cursor,omitempty"`
+	// Independent per-run exclusive resume cursors (run_id -> last consumed seq).
 	LogAfterSeq map[string]int64 `protobuf:"bytes,9,rep,name=log_after_seq,json=logAfterSeq,proto3" json:"log_after_seq,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
-	// Account slugs to watch for top-level automation run creations and status
-	// transitions for accounts/folders the caller is authorized to read (max 8).
-	AccountAutomations []string `protobuf:"bytes,10,rep,name=account_automations,json=accountAutomations,proto3" json:"account_automations,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Account slugs to watch for top-level workflow run creations/transitions (max 8).
+	AccountWorkflows []string `protobuf:"bytes,10,rep,name=account_workflows,json=accountWorkflows,proto3" json:"account_workflows,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *WatchEventsRequest) Reset() {
@@ -574,9 +554,9 @@ func (x *WatchEventsRequest) GetChangesetIds() []string {
 	return nil
 }
 
-func (x *WatchEventsRequest) GetAutomationRunIds() []string {
+func (x *WatchEventsRequest) GetRunIds() []string {
 	if x != nil {
-		return x.AutomationRunIds
+		return x.RunIds
 	}
 	return nil
 }
@@ -630,9 +610,9 @@ func (x *WatchEventsRequest) GetLogAfterSeq() map[string]int64 {
 	return nil
 }
 
-func (x *WatchEventsRequest) GetAccountAutomations() []string {
+func (x *WatchEventsRequest) GetAccountWorkflows() []string {
 	if x != nil {
-		return x.AccountAutomations
+		return x.AccountWorkflows
 	}
 	return nil
 }
@@ -640,44 +620,34 @@ func (x *WatchEventsRequest) GetAccountAutomations() []string {
 type WatchEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Event kind: "heartbeat", "snapshot", "resync", "check.updated",
-	// "automation.updated", "account.automations.updated", "changeset.updated",
+	// "run.updated", "account.workflows.updated", "changeset.updated",
 	// "notification.created", "notification.updated", "review.updated",
 	// "issue.updated", "release.updated", "mirror.updated",
-	// "runner.updated", or "run.log".
-	Kind string `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
-	// RFC 3339 UTC timestamp when the event was emitted.
-	Timestamp     string         `protobuf:"bytes,2,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	ChangesetId   string         `protobuf:"bytes,3,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
-	RunId         string         `protobuf:"bytes,4,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	Summary       string         `protobuf:"bytes,5,opt,name=summary,proto3" json:"summary,omitempty"`
-	CheckRun      *CheckRun      `protobuf:"bytes,6,opt,name=check_run,json=checkRun,proto3" json:"check_run,omitempty"`
-	AutomationRun *AutomationRun `protobuf:"bytes,7,opt,name=automation_run,json=automationRun,proto3" json:"automation_run,omitempty"`
-	Changeset     *Changeset     `protobuf:"bytes,8,opt,name=changeset,proto3" json:"changeset,omitempty"`
-	Notification  *Notification  `protobuf:"bytes,9,opt,name=notification,proto3" json:"notification,omitempty"`
-	// Opaque monotonic cursor emitted on non-heartbeat events for reconnect catch-up.
-	Cursor string `protobuf:"bytes,10,opt,name=cursor,proto3" json:"cursor,omitempty"`
-	// Affected slice for slice-scoped events.
-	Slice *SliceRef `protobuf:"bytes,11,opt,name=slice,proto3" json:"slice,omitempty"`
-	// Affected account slug.
-	Account string `protobuf:"bytes,12,opt,name=account,proto3" json:"account,omitempty"`
-	// Affected domain entity ID (issue number/id, thread id, release id, daemon id, etc.).
-	EntityId string `protobuf:"bytes,13,opt,name=entity_id,json=entityId,proto3" json:"entity_id,omitempty"`
-	// Latest authorized runner snapshot for "runner.updated" events.
-	Runner *AgentDaemon `protobuf:"bytes,14,opt,name=runner,proto3" json:"runner,omitempty"`
-	// Incremental log text chunk for "run.log" events.
-	LogChunk string `protobuf:"bytes,15,opt,name=log_chunk,json=logChunk,proto3" json:"log_chunk,omitempty"`
-	// Monotonic log sequence/offset for "run.log" events.
-	LogOffset int64 `protobuf:"varint,16,opt,name=log_offset,json=logOffset,proto3" json:"log_offset,omitempty"`
-	// Authoritative log source run ID for "run.log" events (e.g. arun_... or linked check run_...).
-	LogSourceRunId string `protobuf:"bytes,17,opt,name=log_source_run_id,json=logSourceRunId,proto3" json:"log_source_run_id,omitempty"`
-	// Authoritative log source kind for "run.log" events: "automation" or "check".
-	LogSourceKind string `protobuf:"bytes,18,opt,name=log_source_kind,json=logSourceKind,proto3" json:"log_source_kind,omitempty"`
-	// Authoritative log source attempt number (e.g. check attempt) for "run.log" events.
-	LogSourceAttempt int32 `protobuf:"varint,19,opt,name=log_source_attempt,json=logSourceAttempt,proto3" json:"log_source_attempt,omitempty"`
-	// Output stream for "run.log" events: "stdout" or "stderr".
-	LogStream     string `protobuf:"bytes,20,opt,name=log_stream,json=logStream,proto3" json:"log_stream,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// "runner.updated", "run.log", or "run.log.gap".
+	Kind         string        `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
+	Timestamp    string        `protobuf:"bytes,2,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	ChangesetId  string        `protobuf:"bytes,3,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	RunId        string        `protobuf:"bytes,4,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	Summary      string        `protobuf:"bytes,5,opt,name=summary,proto3" json:"summary,omitempty"`
+	CheckVerdict *CheckVerdict `protobuf:"bytes,6,opt,name=check_verdict,json=checkVerdict,proto3" json:"check_verdict,omitempty"`
+	WorkflowRun  *WorkflowRun  `protobuf:"bytes,7,opt,name=workflow_run,json=workflowRun,proto3" json:"workflow_run,omitempty"`
+	Changeset    *Changeset    `protobuf:"bytes,8,opt,name=changeset,proto3" json:"changeset,omitempty"`
+	Notification *Notification `protobuf:"bytes,9,opt,name=notification,proto3" json:"notification,omitempty"`
+	Cursor       string        `protobuf:"bytes,10,opt,name=cursor,proto3" json:"cursor,omitempty"`
+	Slice        *SliceRef     `protobuf:"bytes,11,opt,name=slice,proto3" json:"slice,omitempty"`
+	Account      string        `protobuf:"bytes,12,opt,name=account,proto3" json:"account,omitempty"`
+	EntityId     string        `protobuf:"bytes,13,opt,name=entity_id,json=entityId,proto3" json:"entity_id,omitempty"`
+	Runner       *Runner       `protobuf:"bytes,14,opt,name=runner,proto3" json:"runner,omitempty"`
+	// Incremental log payload for "run.log" events (max 64 KiB per frame).
+	LogChunk          string `protobuf:"bytes,15,opt,name=log_chunk,json=logChunk,proto3" json:"log_chunk,omitempty"`
+	LogSeq            int64  `protobuf:"varint,16,opt,name=log_seq,json=logSeq,proto3" json:"log_seq,omitempty"`
+	LogStream         string `protobuf:"bytes,17,opt,name=log_stream,json=logStream,proto3" json:"log_stream,omitempty"`
+	LogExecutionEpoch int32  `protobuf:"varint,18,opt,name=log_execution_epoch,json=logExecutionEpoch,proto3" json:"log_execution_epoch,omitempty"`
+	// Gap notice fields for "run.log.gap" when after_seq + 1 < min_retained_seq.
+	LogGapDroppedThroughSeq int64  `protobuf:"varint,19,opt,name=log_gap_dropped_through_seq,json=logGapDroppedThroughSeq,proto3" json:"log_gap_dropped_through_seq,omitempty"`
+	LogGapReason            string `protobuf:"bytes,20,opt,name=log_gap_reason,json=logGapReason,proto3" json:"log_gap_reason,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *WatchEvent) Reset() {
@@ -745,16 +715,16 @@ func (x *WatchEvent) GetSummary() string {
 	return ""
 }
 
-func (x *WatchEvent) GetCheckRun() *CheckRun {
+func (x *WatchEvent) GetCheckVerdict() *CheckVerdict {
 	if x != nil {
-		return x.CheckRun
+		return x.CheckVerdict
 	}
 	return nil
 }
 
-func (x *WatchEvent) GetAutomationRun() *AutomationRun {
+func (x *WatchEvent) GetWorkflowRun() *WorkflowRun {
 	if x != nil {
-		return x.AutomationRun
+		return x.WorkflowRun
 	}
 	return nil
 }
@@ -801,7 +771,7 @@ func (x *WatchEvent) GetEntityId() string {
 	return ""
 }
 
-func (x *WatchEvent) GetRunner() *AgentDaemon {
+func (x *WatchEvent) GetRunner() *Runner {
 	if x != nil {
 		return x.Runner
 	}
@@ -815,30 +785,9 @@ func (x *WatchEvent) GetLogChunk() string {
 	return ""
 }
 
-func (x *WatchEvent) GetLogOffset() int64 {
+func (x *WatchEvent) GetLogSeq() int64 {
 	if x != nil {
-		return x.LogOffset
-	}
-	return 0
-}
-
-func (x *WatchEvent) GetLogSourceRunId() string {
-	if x != nil {
-		return x.LogSourceRunId
-	}
-	return ""
-}
-
-func (x *WatchEvent) GetLogSourceKind() string {
-	if x != nil {
-		return x.LogSourceKind
-	}
-	return ""
-}
-
-func (x *WatchEvent) GetLogSourceAttempt() int32 {
-	if x != nil {
-		return x.LogSourceAttempt
+		return x.LogSeq
 	}
 	return 0
 }
@@ -850,11 +799,32 @@ func (x *WatchEvent) GetLogStream() string {
 	return ""
 }
 
+func (x *WatchEvent) GetLogExecutionEpoch() int32 {
+	if x != nil {
+		return x.LogExecutionEpoch
+	}
+	return 0
+}
+
+func (x *WatchEvent) GetLogGapDroppedThroughSeq() int64 {
+	if x != nil {
+		return x.LogGapDroppedThroughSeq
+	}
+	return 0
+}
+
+func (x *WatchEvent) GetLogGapReason() string {
+	if x != nil {
+		return x.LogGapReason
+	}
+	return ""
+}
+
 var File_proto_core_v1_notification_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_notification_proto_rawDesc = "" +
 	"\n" +
-	" proto/core/v1/notification.proto\x12\x10gitslice.core.v1\x1a\x18proto/core/v1/auth.proto\x1a\x1eproto/core/v1/automation.proto\x1a\x1dproto/core/v1/changeset.proto\x1a\x19proto/core/v1/check.proto\x1a\x1aproto/core/v1/common.proto\x1a proto/core/v1/runner_types.proto\"\x86\x03\n" +
+	" proto/core/v1/notification.proto\x12\x10gitslice.core.v1\x1a\x18proto/core/v1/auth.proto\x1a\x1dproto/core/v1/changeset.proto\x1a\x19proto/core/v1/check.proto\x1a\x1aproto/core/v1/common.proto\x1a proto/core/v1/runner_types.proto\x1a\x1cproto/core/v1/workflow.proto\"\x86\x03\n" +
 	"\fNotification\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12(\n" +
@@ -894,10 +864,10 @@ const file_proto_core_v1_notification_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"!\n" +
 	"\x1fMarkAllNotificationsReadRequest\"G\n" +
 	" MarkAllNotificationsReadResponse\x12#\n" +
-	"\rupdated_count\x18\x01 \x01(\x03R\fupdatedCount\"\xaa\x04\n" +
+	"\rupdated_count\x18\x01 \x01(\x03R\fupdatedCount\"\x91\x04\n" +
 	"\x12WatchEventsRequest\x12#\n" +
-	"\rchangeset_ids\x18\x01 \x03(\tR\fchangesetIds\x12,\n" +
-	"\x12automation_run_ids\x18\x02 \x03(\tR\x10automationRunIds\x12#\n" +
+	"\rchangeset_ids\x18\x01 \x03(\tR\fchangesetIds\x12\x17\n" +
+	"\arun_ids\x18\x02 \x03(\tR\x06runIds\x12#\n" +
 	"\rinclude_inbox\x18\x03 \x01(\bR\fincludeInbox\x12)\n" +
 	"\x10include_snapshot\x18\x04 \x01(\bR\x0fincludeSnapshot\x129\n" +
 	"\n" +
@@ -905,37 +875,36 @@ const file_proto_core_v1_notification_proto_rawDesc = "" +
 	"\x0faccount_runners\x18\x06 \x03(\tR\x0eaccountRunners\x12\x1e\n" +
 	"\vlog_run_ids\x18\a \x03(\tR\tlogRunIds\x12!\n" +
 	"\fsince_cursor\x18\b \x01(\tR\vsinceCursor\x12Y\n" +
-	"\rlog_after_seq\x18\t \x03(\v25.gitslice.core.v1.WatchEventsRequest.LogAfterSeqEntryR\vlogAfterSeq\x12/\n" +
-	"\x13account_automations\x18\n" +
-	" \x03(\tR\x12accountAutomations\x1a>\n" +
+	"\rlog_after_seq\x18\t \x03(\v25.gitslice.core.v1.WatchEventsRequest.LogAfterSeqEntryR\vlogAfterSeq\x12+\n" +
+	"\x11account_workflows\x18\n" +
+	" \x03(\tR\x10accountWorkflows\x1a>\n" +
 	"\x10LogAfterSeqEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xa6\x06\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xb4\x06\n" +
 	"\n" +
 	"WatchEvent\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1c\n" +
 	"\ttimestamp\x18\x02 \x01(\tR\ttimestamp\x12!\n" +
 	"\fchangeset_id\x18\x03 \x01(\tR\vchangesetId\x12\x15\n" +
 	"\x06run_id\x18\x04 \x01(\tR\x05runId\x12\x18\n" +
-	"\asummary\x18\x05 \x01(\tR\asummary\x127\n" +
-	"\tcheck_run\x18\x06 \x01(\v2\x1a.gitslice.core.v1.CheckRunR\bcheckRun\x12F\n" +
-	"\x0eautomation_run\x18\a \x01(\v2\x1f.gitslice.core.v1.AutomationRunR\rautomationRun\x129\n" +
+	"\asummary\x18\x05 \x01(\tR\asummary\x12C\n" +
+	"\rcheck_verdict\x18\x06 \x01(\v2\x1e.gitslice.core.v1.CheckVerdictR\fcheckVerdict\x12@\n" +
+	"\fworkflow_run\x18\a \x01(\v2\x1d.gitslice.core.v1.WorkflowRunR\vworkflowRun\x129\n" +
 	"\tchangeset\x18\b \x01(\v2\x1b.gitslice.core.v1.ChangesetR\tchangeset\x12B\n" +
 	"\fnotification\x18\t \x01(\v2\x1e.gitslice.core.v1.NotificationR\fnotification\x12\x16\n" +
 	"\x06cursor\x18\n" +
 	" \x01(\tR\x06cursor\x120\n" +
 	"\x05slice\x18\v \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x18\n" +
 	"\aaccount\x18\f \x01(\tR\aaccount\x12\x1b\n" +
-	"\tentity_id\x18\r \x01(\tR\bentityId\x125\n" +
-	"\x06runner\x18\x0e \x01(\v2\x1d.gitslice.core.v1.AgentDaemonR\x06runner\x12\x1b\n" +
-	"\tlog_chunk\x18\x0f \x01(\tR\blogChunk\x12\x1d\n" +
+	"\tentity_id\x18\r \x01(\tR\bentityId\x120\n" +
+	"\x06runner\x18\x0e \x01(\v2\x18.gitslice.core.v1.RunnerR\x06runner\x12\x1b\n" +
+	"\tlog_chunk\x18\x0f \x01(\tR\blogChunk\x12\x17\n" +
+	"\alog_seq\x18\x10 \x01(\x03R\x06logSeq\x12\x1d\n" +
 	"\n" +
-	"log_offset\x18\x10 \x01(\x03R\tlogOffset\x12)\n" +
-	"\x11log_source_run_id\x18\x11 \x01(\tR\x0elogSourceRunId\x12&\n" +
-	"\x0flog_source_kind\x18\x12 \x01(\tR\rlogSourceKind\x12,\n" +
-	"\x12log_source_attempt\x18\x13 \x01(\x05R\x10logSourceAttempt\x12\x1d\n" +
-	"\n" +
-	"log_stream\x18\x14 \x01(\tR\tlogStream2\xc3\x03\n" +
+	"log_stream\x18\x11 \x01(\tR\tlogStream\x12.\n" +
+	"\x13log_execution_epoch\x18\x12 \x01(\x05R\x11logExecutionEpoch\x12<\n" +
+	"\x1blog_gap_dropped_through_seq\x18\x13 \x01(\x03R\x17logGapDroppedThroughSeq\x12$\n" +
+	"\x0elog_gap_reason\x18\x14 \x01(\tR\flogGapReason2\xc3\x03\n" +
 	"\x13NotificationService\x12l\n" +
 	"\x11ListNotifications\x12*.gitslice.core.v1.ListNotificationsRequest\x1a+.gitslice.core.v1.ListNotificationsResponse\x12e\n" +
 	"\x14MarkNotificationRead\x12-.gitslice.core.v1.MarkNotificationReadRequest\x1a\x1e.gitslice.core.v1.Notification\x12\x81\x01\n" +
@@ -969,10 +938,10 @@ var file_proto_core_v1_notification_proto_goTypes = []any{
 	(*PendingClaim)(nil),                     // 10: gitslice.core.v1.PendingClaim
 	(*AccountInvitation)(nil),                // 11: gitslice.core.v1.AccountInvitation
 	(*SliceRef)(nil),                         // 12: gitslice.core.v1.SliceRef
-	(*CheckRun)(nil),                         // 13: gitslice.core.v1.CheckRun
-	(*AutomationRun)(nil),                    // 14: gitslice.core.v1.AutomationRun
+	(*CheckVerdict)(nil),                     // 13: gitslice.core.v1.CheckVerdict
+	(*WorkflowRun)(nil),                      // 14: gitslice.core.v1.WorkflowRun
 	(*Changeset)(nil),                        // 15: gitslice.core.v1.Changeset
-	(*AgentDaemon)(nil),                      // 16: gitslice.core.v1.AgentDaemon
+	(*Runner)(nil),                           // 16: gitslice.core.v1.Runner
 }
 var file_proto_core_v1_notification_proto_depIdxs = []int32{
 	0,  // 0: gitslice.core.v1.ListNotificationsResponse.notifications:type_name -> gitslice.core.v1.Notification
@@ -982,12 +951,12 @@ var file_proto_core_v1_notification_proto_depIdxs = []int32{
 	12, // 4: gitslice.core.v1.MirrorAlert.slice:type_name -> gitslice.core.v1.SliceRef
 	12, // 5: gitslice.core.v1.WatchEventsRequest.slice_refs:type_name -> gitslice.core.v1.SliceRef
 	9,  // 6: gitslice.core.v1.WatchEventsRequest.log_after_seq:type_name -> gitslice.core.v1.WatchEventsRequest.LogAfterSeqEntry
-	13, // 7: gitslice.core.v1.WatchEvent.check_run:type_name -> gitslice.core.v1.CheckRun
-	14, // 8: gitslice.core.v1.WatchEvent.automation_run:type_name -> gitslice.core.v1.AutomationRun
+	13, // 7: gitslice.core.v1.WatchEvent.check_verdict:type_name -> gitslice.core.v1.CheckVerdict
+	14, // 8: gitslice.core.v1.WatchEvent.workflow_run:type_name -> gitslice.core.v1.WorkflowRun
 	15, // 9: gitslice.core.v1.WatchEvent.changeset:type_name -> gitslice.core.v1.Changeset
 	0,  // 10: gitslice.core.v1.WatchEvent.notification:type_name -> gitslice.core.v1.Notification
 	12, // 11: gitslice.core.v1.WatchEvent.slice:type_name -> gitslice.core.v1.SliceRef
-	16, // 12: gitslice.core.v1.WatchEvent.runner:type_name -> gitslice.core.v1.AgentDaemon
+	16, // 12: gitslice.core.v1.WatchEvent.runner:type_name -> gitslice.core.v1.Runner
 	1,  // 13: gitslice.core.v1.NotificationService.ListNotifications:input_type -> gitslice.core.v1.ListNotificationsRequest
 	4,  // 14: gitslice.core.v1.NotificationService.MarkNotificationRead:input_type -> gitslice.core.v1.MarkNotificationReadRequest
 	5,  // 15: gitslice.core.v1.NotificationService.MarkAllNotificationsRead:input_type -> gitslice.core.v1.MarkAllNotificationsReadRequest
@@ -1009,11 +978,11 @@ func file_proto_core_v1_notification_proto_init() {
 		return
 	}
 	file_proto_core_v1_auth_proto_init()
-	file_proto_core_v1_automation_proto_init()
 	file_proto_core_v1_changeset_proto_init()
 	file_proto_core_v1_check_proto_init()
 	file_proto_core_v1_common_proto_init()
 	file_proto_core_v1_runner_types_proto_init()
+	file_proto_core_v1_workflow_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

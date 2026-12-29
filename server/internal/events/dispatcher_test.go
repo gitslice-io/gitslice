@@ -11,7 +11,6 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/activity"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 )
@@ -26,28 +25,30 @@ func (c *countingEvents) ClaimEvents(ctx context.Context, limit int, lease time.
 	return c.EventStore.ClaimEvents(ctx, limit, lease)
 }
 
-type fakeAutomations struct {
+type fakeWorkflows struct {
 	likely    bool
 	mu        sync.Mutex
 	envelopes [][]byte
+	entities  []storage.EventEntities
 	fanOutErr error
 }
 
-func (f *fakeAutomations) MayHaveAutomations(context.Context) bool { return f.likely }
+func (f *fakeWorkflows) MayHaveWorkflows(context.Context) bool { return f.likely }
 
-func (f *fakeAutomations) FanOut(_ context.Context, _ storage.Event, _ storage.EventEntities, envelope []byte) error {
+func (f *fakeWorkflows) FanOut(_ context.Context, _ storage.Event, ent storage.EventEntities, envelope []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fanOutErr != nil {
 		return f.fanOutErr
 	}
 	f.envelopes = append(f.envelopes, envelope)
+	f.entities = append(f.entities, ent)
 	return nil
 }
 
-func (f *fakeAutomations) Drain(context.Context) {}
+func (f *fakeWorkflows) Drain(context.Context) {}
 
-func (f *fakeAutomations) count() int {
+func (f *fakeWorkflows) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.envelopes)
@@ -67,7 +68,7 @@ func (f *fakeMirrors) FanOut(context.Context, storage.Event) error {
 }
 func (f *fakeMirrors) Drain(context.Context) {}
 
-func newTestDispatcher(t *testing.T, triggers *fakeAutomations, mirrors *fakeMirrors) (*Dispatcher, *countingEvents, *corev1.Slice) {
+func newTestDispatcher(t *testing.T, workflows *fakeWorkflows, mirrors *fakeMirrors) (*Dispatcher, *countingEvents, *corev1.Slice) {
 	t.Helper()
 	mem := memory.New()
 	mem.AddAccount("user_alice", "acme")
@@ -77,15 +78,15 @@ func newTestDispatcher(t *testing.T, triggers *fakeAutomations, mirrors *fakeMir
 		Events:     store,
 		Slices:     mem.Slices,
 		Changesets: mem.Changesets,
-		Checks:     mem.Checks,
+		Workflows:  mem.Workflows,
 		Auth:       mem.Auth,
-	}, Options{WebBaseURL: "https://gitslice.test", Automations: triggers, Mirrors: mirrors})
+	}, Options{WebBaseURL: "https://gitslice.test", Workflows: workflows, Mirrors: mirrors})
 	return d, store, slice
 }
 
-// A tag event reaches triggers (with its payload) and mirrors, once.
+// A tag event reaches workflows (with its payload) and mirrors, once.
 func TestDrainFansEventsOutToTriggersAndMirrors(t *testing.T) {
-	autos := &fakeAutomations{likely: true}
+	autos := &fakeWorkflows{likely: true}
 	mirrors := &fakeMirrors{}
 	d, _, slice := newTestDispatcher(t, autos, mirrors)
 
@@ -108,7 +109,7 @@ func TestDrainFansEventsOutToTriggersAndMirrors(t *testing.T) {
 // When no trigger is likely, recording an event only nudges the background
 // loop: the request that recorded it doesn't wait for a drain.
 func TestFlushOnlyNudgesWhenNoTriggerIsLikely(t *testing.T) {
-	d, store, slice := newTestDispatcher(t, &fakeAutomations{likely: false}, &fakeMirrors{})
+	d, store, slice := newTestDispatcher(t, &fakeWorkflows{likely: false}, &fakeMirrors{})
 	d.Emit(context.Background(), storage.Event{Kind: storage.EventTagCreated, SliceID: slice.Id, TagName: "v1.0.0"})
 	if got := store.claims.Load(); got != 0 {
 		t.Fatalf("ClaimEvents during Emit = %d, want 0 (drained inline)", got)
@@ -127,7 +128,7 @@ func TestRunWaitsForActivity(t *testing.T) {
 		done := activity.Default.Begin()
 		done()
 	})
-	d, store, _ := newTestDispatcher(t, &fakeAutomations{}, &fakeMirrors{})
+	d, store, _ := newTestDispatcher(t, &fakeWorkflows{}, &fakeMirrors{})
 	activity.Default.ResetIdle()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -167,13 +168,13 @@ func TestRunUsesInjectedGate(t *testing.T) {
 		Events:     store,
 		Slices:     mem.Slices,
 		Changesets: mem.Changesets,
-		Checks:     mem.Checks,
+		Workflows:  mem.Workflows,
 		Auth:       mem.Auth,
 	}, Options{
-		WebBaseURL:  "https://gitslice.test",
-		Automations: &fakeAutomations{},
-		Mirrors:     &fakeMirrors{},
-		Gate:        gate,
+		WebBaseURL: "https://gitslice.test",
+		Workflows:  &fakeWorkflows{},
+		Mirrors:    &fakeMirrors{},
+		Gate:       gate,
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -222,20 +223,14 @@ func (c *countingSlices) Get(ctx context.Context, id string) (*corev1.Slice, err
 	return c.SliceStore.Get(ctx, id)
 }
 
-type countingChecks struct {
-	storage.CheckStore
+type countingWorkflows struct {
+	storage.WorkflowV2Store
 	gets atomic.Int32
 }
 
-func (c *countingChecks) GetCheckRun(ctx context.Context, id string) (*corev1.CheckRun, error) {
+func (c *countingWorkflows) GetRun(ctx context.Context, id string) (storage.WorkflowRunRecord, error) {
 	c.gets.Add(1)
-	return c.CheckStore.GetCheckRun(ctx, id)
-}
-
-type staticTreeReader struct{}
-
-func (staticTreeReader) ReadFile(context.Context, string, string) ([]byte, error) {
-	return nil, automations.ErrNotFound
+	return c.WorkflowV2Store.GetRun(ctx, id)
 }
 
 func TestDrainOncePassesPreloadedEntitiesWithoutDuplicateReads(t *testing.T) {
@@ -264,46 +259,35 @@ func TestDrainOncePassesPreloadedEntitiesWithoutDuplicateReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRun, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps.Id,
-		CheckName:   "unit",
-		Status:      "passed",
-	})
-	if err != nil {
+	_ = mem.Workflows.PutRevision(ctx, storage.WorkflowRevisionRecord{RevisionDigest: "sha256:r1", AccountID: "acme", WorkflowID: "app/ci"})
+	_, _, _ = mem.Workflows.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{ID: "inv_1", AccountID: "acme", WorkflowID: "app/ci", RevisionDigest: "sha256:r1", InvocationKey: "k1", MaxAttempts: 1})
+	if err := mem.Workflows.CreateRootRun(ctx, storage.WorkflowRunRecord{
+		ID: "wrun_1", InvocationID: "inv_1", AccountID: "acme", WorkflowID: "app/ci", ChangesetID: cs.Id, PatchsetID: ps.Id, ExecutionTarget: "hosted", TrustClass: "hosted",
+	}); err != nil {
 		t.Fatal(err)
 	}
 
 	csStore := &countingChangesets{ChangesetStore: mem.Changesets}
 	sliceStore := &countingSlices{SliceStore: mem.Slices}
-	checkStore := &countingChecks{CheckStore: mem.Checks}
+	wfStore := &countingWorkflows{WorkflowV2Store: mem.Workflows}
+	consumer := &fakeWorkflows{likely: true}
 
-	engine := automations.NewEngine(automations.Stores{
-		Automations: mem.Automations,
-		Changesets:  csStore,
-		Slices:      sliceStore,
-		Repository:  mem.Repository,
-		Checks:      checkStore,
-	}, automations.Options{
-		Tree:                staticTreeReader{},
-		AllowPrivateTargets: true,
-	})
 	dispatcher := NewDispatcher(Stores{
 		Events:     mem.Events,
 		Slices:     sliceStore,
 		Changesets: csStore,
-		Checks:     checkStore,
+		Workflows:  wfStore,
 		Auth:       mem.Auth,
 	}, Options{
-		WebBaseURL:  "https://gitslice.test",
-		Automations: engine,
+		WebBaseURL: "https://gitslice.test",
+		Workflows:  consumer,
 	})
 
 	if _, err := mem.Events.AppendEvent(ctx, storage.Event{
-		Kind:         storage.EventCheckRunCompleted,
+		Kind:         storage.EventWorkflowCompleted,
 		ChangesetID:  cs.Id,
 		PatchsetID:   ps.Id,
-		CheckRunID:   checkRun.Id,
+		RunID:        "wrun_1",
 		ChangedPaths: []string{"/acme/app/main.go"},
 	}); err != nil {
 		t.Fatal(err)
@@ -320,13 +304,16 @@ func TestDrainOncePassesPreloadedEntitiesWithoutDuplicateReads(t *testing.T) {
 		t.Fatalf("DrainOnce: %v", err)
 	}
 	if got := csStore.gets.Load(); got != 1 {
-		t.Fatalf("Changesets.Get calls = %d, want 1 (no duplicate read in Engine.FanOut)", got)
+		t.Fatalf("Changesets.Get calls = %d, want 1", got)
 	}
 	if got := sliceStore.gets.Load(); got != 1 {
-		t.Fatalf("Slices.Get calls = %d, want 1 (no duplicate read in Engine.FanOut)", got)
+		t.Fatalf("Slices.Get calls = %d, want 1", got)
 	}
-	if got := checkStore.gets.Load(); got != 1 {
-		t.Fatalf("Checks.GetCheckRun calls = %d, want 1 (no duplicate read in Engine.FanOut)", got)
+	if got := wfStore.gets.Load(); got != 1 {
+		t.Fatalf("Workflows.GetRun calls = %d, want 1", got)
+	}
+	if len(consumer.entities) != 2 || consumer.entities[0].WorkflowRun == nil || consumer.entities[0].WorkflowRun.GetId() != "wrun_1" {
+		t.Fatalf("preloaded entities = %+v", consumer.entities)
 	}
 }
 
@@ -335,7 +322,7 @@ func TestDrainOnceIsolatesSlowProjectRefFromAutomationsAndMirrors(t *testing.T) 
 	projectRefTimeout = 40 * time.Millisecond
 	t.Cleanup(func() { projectRefTimeout = origTimeout })
 
-	autos := &fakeAutomations{likely: true}
+	autos := &fakeWorkflows{likely: true}
 	mirrors := &fakeMirrors{}
 	d, _, slice := newTestDispatcher(t, autos, mirrors)
 
@@ -391,13 +378,13 @@ func (m *authInspectingMirrors) FanOut(ctx context.Context, _ storage.Event) err
 }
 func (m *authInspectingMirrors) Drain(context.Context) {}
 
-type authInspectingAutomations struct {
+type authInspectingWorkflows struct {
 	sawAuth atomic.Bool
 	called  atomic.Int32
 }
 
-func (a *authInspectingAutomations) MayHaveAutomations(context.Context) bool { return true }
-func (a *authInspectingAutomations) FanOut(ctx context.Context, _ storage.Event, _ storage.EventEntities, _ []byte) error {
+func (a *authInspectingWorkflows) MayHaveWorkflows(context.Context) bool { return true }
+func (a *authInspectingWorkflows) FanOut(ctx context.Context, _ storage.Event, _ storage.EventEntities, _ []byte) error {
 	if _, ok := authctx.PrincipalFrom(ctx); ok {
 		a.sawAuth.Store(true)
 	}
@@ -407,28 +394,28 @@ func (a *authInspectingAutomations) FanOut(ctx context.Context, _ storage.Event,
 	a.called.Add(1)
 	return nil
 }
-func (a *authInspectingAutomations) Drain(context.Context) {}
+func (a *authInspectingWorkflows) Drain(context.Context) {}
 
 // Inline drains triggered by Dispatcher.Flush must not leak the RPC caller's
 // authctx.Principal (such as a slice-scoped ephemeral agent API key) into
-// mirror or automation fan-out.
+// mirror or workflow fan-out.
 func TestFlushDetachesCallerAuthPrincipal(t *testing.T) {
 	mem := memory.New()
 	mem.AddAccount("user_alice", "acme")
 	slice := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "home"}, []string{"/acme"}, "private")
 
 	mirrors := &authInspectingMirrors{}
-	autos := &authInspectingAutomations{}
+	autos := &authInspectingWorkflows{}
 	d := NewDispatcher(Stores{
 		Events:     mem.Events,
 		Slices:     mem.Slices,
 		Changesets: mem.Changesets,
-		Checks:     mem.Checks,
+		Workflows:  mem.Workflows,
 		Auth:       mem.Auth,
 	}, Options{
-		WebBaseURL:  "https://gitslice.test",
-		Automations: autos,
-		Mirrors:     mirrors,
+		WebBaseURL: "https://gitslice.test",
+		Workflows:  autos,
+		Mirrors:    mirrors,
 	})
 
 	reqCtx := authctx.WithPrincipal(context.Background(), authctx.Principal{

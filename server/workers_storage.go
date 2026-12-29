@@ -100,11 +100,9 @@ func (a *App) runLogCompaction(ctx context.Context) {
 			}
 		}
 		if totalLogs.TotalRunsCompacted() > 0 {
-			slog.Info("compacted completed run logs to object store",
-				"check_runs", totalLogs.CheckRunsCompacted,
-				"check_log_rows_deleted", totalLogs.CheckLogRowsDeleted,
-				"automation_runs", totalLogs.AutomationRunsCompacted,
-				"automation_log_rows_deleted", totalLogs.AutomationLogRowsDeleted,
+			slog.Info("compacted completed workflow run logs to object store",
+				"workflow_runs", totalLogs.WorkflowRunsCompacted,
+				"workflow_log_rows_deleted", totalLogs.WorkflowLogRowsDeleted,
 				"raw_bytes", totalLogs.RawBytesArchived,
 				"compressed_bytes", totalLogs.CompressedBytesWritten,
 			)
@@ -113,10 +111,12 @@ func (a *App) runLogCompaction(ctx context.Context) {
 			slog.Info("compacted and pruned SQL storage",
 				"outbox_deleted", totalSQL.OutboxRowsDeleted,
 				"pending_publish_deleted", totalSQL.PendingPublishRowsDeleted,
+				"sessions_deleted", totalSQL.SessionsDeleted,
+				"notifications_deleted", totalSQL.NotificationsDeleted,
+				"workflow_runs_deleted", totalSQL.WorkflowRunsDeleted,
+				"blame_snapshots_deleted", totalSQL.BlameSnapshotsDeleted,
 				"blame_snapshots_offloaded", totalSQL.BlameSnapshotsOffloaded,
 				"patchsets_offloaded", totalSQL.PatchsetsOffloaded,
-				"automation_specs_offloaded", totalSQL.AutomationSpecsOffloaded,
-				"automation_data_offloaded", totalSQL.AutomationDataOffloaded,
 				"raw_bytes", totalSQL.RawBytesOffloaded,
 				"compressed_bytes", totalSQL.CompressedBytesWritten,
 			)

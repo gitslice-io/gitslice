@@ -26,32 +26,27 @@ const (
 
 // LogCompactionStats reports work performed by a single CompactRunLogs pass.
 type LogCompactionStats struct {
-	CheckRunsCompacted       int   `json:"check_runs_compacted"`
-	CheckLogRowsDeleted      int64 `json:"check_log_rows_deleted"`
-	AutomationRunsCompacted  int   `json:"automation_runs_compacted"`
-	AutomationLogRowsDeleted int64 `json:"automation_log_rows_deleted"`
-	RawBytesArchived         int64 `json:"raw_bytes_archived"`
-	CompressedBytesWritten   int64 `json:"compressed_bytes_written"`
+	WorkflowRunsCompacted  int   `json:"workflow_runs_compacted"`
+	WorkflowLogRowsDeleted int64 `json:"workflow_log_rows_deleted"`
+	RawBytesArchived       int64 `json:"raw_bytes_archived"`
+	CompressedBytesWritten int64 `json:"compressed_bytes_written"`
 }
 
 // Add merges delta into s.
 func (s *LogCompactionStats) Add(delta LogCompactionStats) {
-	s.CheckRunsCompacted += delta.CheckRunsCompacted
-	s.CheckLogRowsDeleted += delta.CheckLogRowsDeleted
-	s.AutomationRunsCompacted += delta.AutomationRunsCompacted
-	s.AutomationLogRowsDeleted += delta.AutomationLogRowsDeleted
+	s.WorkflowRunsCompacted += delta.WorkflowRunsCompacted
+	s.WorkflowLogRowsDeleted += delta.WorkflowLogRowsDeleted
 	s.RawBytesArchived += delta.RawBytesArchived
 	s.CompressedBytesWritten += delta.CompressedBytesWritten
 }
 
 // TotalRunsCompacted returns the total number of runs compacted in this pass.
 func (s LogCompactionStats) TotalRunsCompacted() int {
-	return s.CheckRunsCompacted + s.AutomationRunsCompacted
+	return s.WorkflowRunsCompacted
 }
 
 // LogArchiver is optionally implemented by storage backends that offload
-// completed check_run_logs and automation_run_logs to object storage and clean
-// up the corresponding SQL rows.
+// completed workflow_run_logs to object storage and clean up the SQL rows.
 type LogArchiver interface {
 	SetLogObjectStore(store objectstore.Store)
 	CompactRunLogs(ctx context.Context, batchSize int) (LogCompactionStats, error)
@@ -66,18 +61,16 @@ type ArchivedLogEntry struct {
 	CreatedAt time.Time `json:"created_at,omitempty"`
 }
 
-// CheckRunLogObjectKey returns the dedicated immutable object-store key for a
-// check run's archived logs through archivedSeq. Including archivedSeq makes
-// every archive object immutable so object caches and write-once stores never
-// serve stale bytes if a late chunk triggers re-compaction.
-func CheckRunLogObjectKey(runID string, archivedSeq int64) string {
-	return "check-logs/v1/" + strings.TrimSpace(runID) + "-s" + strconv.FormatInt(archivedSeq, 10) + ".jsonl.gz"
+// WorkflowRunLogObjectKey returns the dedicated immutable object-store key
+// for a workflow run's archived logs through archivedSeq.
+func WorkflowRunLogObjectKey(runID string, archivedSeq int64) string {
+	return "workflow-logs/v2/" + strings.TrimSpace(runID) + "-s" + strconv.FormatInt(archivedSeq, 10) + ".jsonl.gz"
 }
 
-// AutomationRunLogObjectKey returns the dedicated immutable object-store key
-// for an automation run's archived logs through archivedSeq.
-func AutomationRunLogObjectKey(runID string, archivedSeq int64) string {
-	return "automation-logs/v1/" + strings.TrimSpace(runID) + "-s" + strconv.FormatInt(archivedSeq, 10) + ".jsonl.gz"
+// CheckEvidenceLogObjectKey returns the object-store key for a check evidence
+// row's attached log text (local gs ci or external attestations).
+func CheckEvidenceLogObjectKey(evidenceID string) string {
+	return "check-evidence-logs/v2/" + strings.TrimSpace(evidenceID) + ".txt.gz"
 }
 
 // MergeArchivedLogEntries merges two slices of log entries by Seq, preferring

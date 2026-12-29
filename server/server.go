@@ -16,7 +16,6 @@ import (
 	"gitslice.io/gitslice/server/internal/activity"
 	"gitslice.io/gitslice/server/internal/analytics"
 	"gitslice.io/gitslice/server/internal/auth/clerk"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/bgloop"
 	"gitslice.io/gitslice/server/internal/clusterbus"
 	"gitslice.io/gitslice/server/internal/commitgraph"
@@ -60,7 +59,7 @@ type App struct {
 	lastReadyOKAt time.Time
 
 	dispatcher        *events.Dispatcher
-	automationEngine  *automations.Engine
+	workflowEngine    *service.WorkflowEngine
 	projectorRunner   *projector.Runner
 	indexWorker       *indexworker.Worker
 	pubRunner         *bgloop.Runner
@@ -167,15 +166,20 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 	app.commitHydrator = commitgraph.NewHydrator(commitRepo, storage.DefaultTargetRef, app.gate)
 	app.commitHydrator.SetHydrateAllRefs(true)
 
+	dbell, err := doorbell.New(cfg.Integrations.DoorbellURL, cfg.Integrations.DoorbellSecret)
+	if err != nil {
+		return nil, err
+	}
+
 	// Build the event dispatcher and wrapped stores before constructing
-	// consumers (automationEngine, gitMirrors), then attach consumers before
+	// consumers (workflowEngine, gitMirrors), then attach consumers before
 	// StartWorkers launches any goroutine.
 	dispatcher := events.NewDispatcher(events.Stores{
 		Events:       db.Events(),
 		DomainEvents: db.DomainEvents(),
 		Slices:       db.Slices(),
 		Changesets:   db.Changesets(),
-		Checks:       db.Checks(),
+		Workflows:    db.Workflows(),
 		Issues:       db.Issues(),
 		Auth:         db.Auth(),
 	}, events.Options{
@@ -190,8 +194,8 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Changesets:    events.WrapChangesets(db.Changesets(), dispatcher),
 		Repository:    commitRepo,
 		Slices:        events.WrapSlices(db.Slices(), dispatcher),
-		Agents:        db.Agents(),
-		Checks:        events.WrapChecks(db.Checks(), dispatcher),
+		Runners:       db.Runners(),
+		Workflows:     events.WrapWorkflows(db.Workflows(), dispatcher),
 		Issues:        events.WrapIssues(db.Issues(), dispatcher),
 		Caches:        db.Caches(),
 		Releases:      db.Releases(),
@@ -199,33 +203,34 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Notifications: db.Notifications(),
 		DomainEvents:  db.DomainEvents(),
 		Blames:        db.Blames(),
-		Automations:   db.Automations(),
 		Projectors:    db.Projectors(),
 	}
-	automationEngine := automations.NewEngine(automations.Stores{
-		Auth:        db.Auth(),
-		Automations: db.Automations(),
-		Changesets:  db.Changesets(),
-		Slices:      db.Slices(),
-		Repository:  commitRepo,
-		Checks:      stores.Checks,
-		Issues:      db.Issues(),
-		Projectors:  db.Projectors(),
-	}, automations.Options{
-		Tree:                         service.TreeFiles{Repository: commitRepo, Objects: objectStore},
-		DispatchURL:                  cfg.Integrations.AutomationDispatchURL,
-		CallbackBaseURL:              cfg.Integrations.CallbackBaseURL,
-		DispatchSecret:               cfg.Integrations.AutomationDispatchSecret,
-		TokenKey:                     cfg.automationTokenKey(),
-		AllowPrivateTargets:          cfg.Network.OutboundAllowPrivateTargets,
-		OutboundPolicy:               cfg.outboundPolicy(),
-		SliceWorkflowBindingsEnabled: &cfg.Integrations.EnableSliceWorkflowBindings,
+	workflowEngine := service.NewWorkflowEngine(service.WorkflowEngineStores{
+		Auth:          db.Auth(),
+		Workflows:     stores.Workflows,
+		Changesets:    db.Changesets(),
+		Slices:        db.Slices(),
+		Repository:    commitRepo,
+		Issues:        db.Issues(),
+		Runners:       db.Runners(),
+		Projectors:    db.Projectors(),
+		Notifications: db.Notifications(),
+		Objects:       objectStore,
+	}, service.WorkflowEngineOptions{
+		DispatchURL:         cfg.Integrations.WorkflowDispatchURL,
+		CallbackBaseURL:     cfg.Integrations.CallbackBaseURL,
+		DispatchSecret:      cfg.Integrations.WorkflowDispatchSecret,
+		TokenKey:            cfg.workflowTokenKey(),
+		AllowPrivateTargets: cfg.Network.OutboundAllowPrivateTargets,
+		OutboundPolicy:      cfg.outboundPolicy(),
+		WebBaseURL:          cfg.webBaseURL(),
+		Doorbell:            dbell,
 		EmitEvent: func(evCtx context.Context, ev storage.Event) error {
 			recCtx, cancel := context.WithTimeout(context.WithoutCancel(evCtx), 5*time.Second)
 			_, err := db.Events().AppendEvent(recCtx, ev)
 			cancel()
 			if err != nil {
-				slog.WarnContext(evCtx, "record automation event", "event", ev.Kind, "error", err)
+				slog.WarnContext(evCtx, "record workflow event", "event", ev.Kind, "error", err)
 				return err
 			}
 			dispatcher.Nudge()
@@ -233,21 +238,21 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		},
 		NudgeDispatcher: dispatcher.Nudge,
 	})
-	app.automationEngine = automationEngine
+	app.workflowEngine = workflowEngine
 	// Slice Git mirrors (design/35_git_mirrors.md): the dispatcher's drains
 	// queue and claim pushes; the projector (below) does them.
 	gitMirrors := &gitmirror.Runner{
 		Mirrors:             db.GitMirrors(),
 		Slices:              db.Slices(),
 		Changesets:          stores.Changesets,
-		Checks:              db.Checks(),
+		Workflows:           db.Workflows(),
 		Events:              db.Events(),
 		Auth:                db.Auth(),
 		AllowPrivateTargets: cfg.Network.OutboundAllowPrivateTargets,
 		OutboundPolicy:      cfg.outboundPolicy(),
 		Nudge:               dispatcher.Nudge,
 	}
-	dispatcher.SetConsumers(automationEngine, gitMirrors)
+	dispatcher.SetConsumers(workflowEngine, gitMirrors)
 	sliceManifestProjector := &service.SliceManifestProjector{
 		Auth:         db.Auth(),
 		Repository:   commitRepo,
@@ -264,7 +269,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		Gate:        app.gate,
 	})
 	projectorRunner.Register(sliceManifestProjector)
-	projectorRunner.Register(automationEngine.NewTriggerProjector())
+	projectorRunner.Register(workflowEngine.NewWorkflowProjector())
 	app.projectorRunner = projectorRunner
 	dispatcher.SetProjectRef(func(ctx context.Context, ref string) error {
 		_, err := projectorRunner.RunRefIncremental(ctx, ref)
@@ -347,10 +352,6 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 
 	app.initIndexAndPublishWorkers(cfg, db, dispatcher, derivedMgr, searchSvc)
 
-	dbell, err := doorbell.New(cfg.Integrations.DoorbellURL, cfg.Integrations.DoorbellSecret)
-	if err != nil {
-		return nil, err
-	}
 	var clerkUsers service.ClerkUserDirectory
 	if users := clerk.NewUserClient(cfg.Auth.Clerk.SecretKey); users != nil {
 		clerkUsers = users
@@ -368,7 +369,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		}
 	}
 	handlers := service.New(stores, objectStore, tracker, service.Options{
-		AutomationEngine:   automationEngine,
+		WorkflowEngine:     workflowEngine,
 		Doorbell:           dbell,
 		CIRunners:          cfg.Integrations.CIRunnerDaemons,
 		OperatorSubjects:   cfg.Auth.OperatorSubjects,

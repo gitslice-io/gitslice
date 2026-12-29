@@ -3,12 +3,12 @@ package configvalidate
 import (
 	"testing"
 
-	configv1 "gitslice.io/gitslice/proto/config/v1"
+	configv2 "gitslice.io/gitslice/proto/config/v2"
 	"google.golang.org/protobuf/proto"
 )
 
 func TestValidateAgentValidAndProtoRoundTrip(t *testing.T) {
-	src := []byte(`version: 1
+	src := []byte(`version: 2
 agent:
   harnesses: [claude, codex, agy, opencode, pi]
   guides:
@@ -27,11 +27,11 @@ agent:
     endpoint: https://gitslice.io/mcp
     slice: acme/payments
 `)
-	res := ValidateFile("/acme/payments/.gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
+	res := ValidateFile("/acme/payments/.gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
 	if !res.GetValid() {
 		t.Fatalf("expected valid config.yaml agent section, got issues: %+v", res.GetIssues())
 	}
-	if res.GetKind() != configv1.ConfigKind_CONFIG_KIND_CONFIG {
+	if res.GetKind() != configv2.ConfigKind_CONFIG_KIND_CONFIG {
 		t.Fatalf("kind = %v, want CONFIG_KIND_CONFIG", res.GetKind())
 	}
 	cfg := res.GetConfig()
@@ -39,7 +39,7 @@ agent:
 		t.Fatal("expected parsed ConfigFile.Agent proto")
 	}
 	parsed := cfg.GetAgent()
-	if cfg.GetVersion() != 1 || cfg.GetDir() != "/acme/payments" {
+	if cfg.GetVersion() != 2 || cfg.GetDir() != "/acme/payments" {
 		t.Fatalf("version=%d dir=%q", cfg.GetVersion(), cfg.GetDir())
 	}
 	if len(parsed.GetGuides()) != 1 || parsed.GetGuides()[0] != "docs/architecture.md" {
@@ -65,7 +65,7 @@ agent:
 	if err != nil {
 		t.Fatalf("proto.Marshal: %v", err)
 	}
-	var roundTrip configv1.FileValidationResult
+	var roundTrip configv2.FileValidationResult
 	if err := proto.Unmarshal(raw, &roundTrip); err != nil {
 		t.Fatalf("proto.Unmarshal: %v", err)
 	}
@@ -76,7 +76,7 @@ agent:
 
 func TestValidateAgentInvalidRejected(t *testing.T) {
 	t.Run("unknown field", func(t *testing.T) {
-		res := ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte("version: 1\nagent:\n  unknown_key: 123\n"), Options{})
+		res := ValidateFile(".gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte("version: 2\nagent:\n  unknown_key: 123\n"), Options{})
 		if res.GetValid() {
 			t.Fatal("expected unknown field to fail validation")
 		}
@@ -86,7 +86,7 @@ func TestValidateAgentInvalidRejected(t *testing.T) {
 	})
 
 	t.Run("invalid harness", func(t *testing.T) {
-		res := ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte("version: 1\nagent:\n  harnesses: [bogus]\n"), Options{})
+		res := ValidateFile(".gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte("version: 2\nagent:\n  harnesses: [bogus]\n"), Options{})
 		if res.GetValid() {
 			t.Fatal("expected invalid harness to fail validation")
 		}

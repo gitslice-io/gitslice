@@ -85,7 +85,7 @@ func TestReadOnlyStreamInterceptorAllowsReadStreamsAndBlocksWrites(t *testing.T)
 	blocked := []string{
 		"/gitslice.core.v1.BlobService/WriteBlobStream",
 		"/gitslice.core.v1.RepositoryService/ImportGitRepositoryStream",
-		"/gitslice.core.v1.AgentService/Connect",
+		"/gitslice.core.v1.RunnerService/Connect",
 	}
 	for _, method := range blocked {
 		called := false

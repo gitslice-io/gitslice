@@ -90,7 +90,7 @@ func (r Runner) stackDeps() stackcmd.Deps {
 					Name:   c.Name,
 					Status: c.Status,
 					RunID:  c.RunID,
-					Daemon: c.Daemon,
+					Daemon: c.Runner,
 				}
 			}
 			return out

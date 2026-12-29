@@ -39,7 +39,19 @@ type LandQueueClient interface {
 }
 
 type CheckClient interface {
-	ListCheckRuns(ctx context.Context, req *corev1.ListCheckRunsRequest) (*corev1.ListCheckRunsResponse, error)
+	ListChecks(ctx context.Context, req *corev1.ListChecksRequest) (*corev1.ListChecksResponse, error)
+	GetCheckEvidenceLog(ctx context.Context, req *corev1.GetCheckEvidenceLogRequest) (*corev1.GetCheckEvidenceLogResponse, error)
+}
+
+type WorkflowClient interface {
+	ListWorkflows(ctx context.Context, req *corev1.ListWorkflowsRequest) (*corev1.ListWorkflowsResponse, error)
+	GetWorkflow(ctx context.Context, req *corev1.GetWorkflowRequest) (*corev1.WorkflowDefinition, error)
+	ListRuns(ctx context.Context, req *corev1.ListRunsRequest) (*corev1.ListRunsResponse, error)
+	GetRun(ctx context.Context, req *corev1.GetRunRequest) (*corev1.WorkflowRun, error)
+	ListRunLogs(ctx context.Context, req *corev1.ListRunLogsRequest) (*corev1.ListRunLogsResponse, error)
+	TriggerWorkflow(ctx context.Context, req *corev1.TriggerWorkflowRequest) (*corev1.TriggerWorkflowResponse, error)
+	RerunRun(ctx context.Context, req *corev1.RerunRunRequest) (*corev1.RerunRunResponse, error)
+	CancelRun(ctx context.Context, req *corev1.CancelRunRequest) (*corev1.CancelRunResponse, error)
 }
 
 type StackClient interface {
@@ -119,8 +131,38 @@ func (g grpcLandQueueClient) CancelLand(ctx context.Context, req *corev1.CancelL
 
 type grpcCheckClient struct{ c corev1.CheckServiceClient }
 
-func (g grpcCheckClient) ListCheckRuns(ctx context.Context, req *corev1.ListCheckRunsRequest) (*corev1.ListCheckRunsResponse, error) {
-	return g.c.ListCheckRuns(ctx, req)
+func (g grpcCheckClient) ListChecks(ctx context.Context, req *corev1.ListChecksRequest) (*corev1.ListChecksResponse, error) {
+	return g.c.ListChecks(ctx, req)
+}
+func (g grpcCheckClient) GetCheckEvidenceLog(ctx context.Context, req *corev1.GetCheckEvidenceLogRequest) (*corev1.GetCheckEvidenceLogResponse, error) {
+	return g.c.GetCheckEvidenceLog(ctx, req)
+}
+
+type grpcWorkflowClient struct{ c corev1.WorkflowServiceClient }
+
+func (g grpcWorkflowClient) ListWorkflows(ctx context.Context, req *corev1.ListWorkflowsRequest) (*corev1.ListWorkflowsResponse, error) {
+	return g.c.ListWorkflows(ctx, req)
+}
+func (g grpcWorkflowClient) GetWorkflow(ctx context.Context, req *corev1.GetWorkflowRequest) (*corev1.WorkflowDefinition, error) {
+	return g.c.GetWorkflow(ctx, req)
+}
+func (g grpcWorkflowClient) ListRuns(ctx context.Context, req *corev1.ListRunsRequest) (*corev1.ListRunsResponse, error) {
+	return g.c.ListRuns(ctx, req)
+}
+func (g grpcWorkflowClient) GetRun(ctx context.Context, req *corev1.GetRunRequest) (*corev1.WorkflowRun, error) {
+	return g.c.GetRun(ctx, req)
+}
+func (g grpcWorkflowClient) ListRunLogs(ctx context.Context, req *corev1.ListRunLogsRequest) (*corev1.ListRunLogsResponse, error) {
+	return g.c.ListRunLogs(ctx, req)
+}
+func (g grpcWorkflowClient) TriggerWorkflow(ctx context.Context, req *corev1.TriggerWorkflowRequest) (*corev1.TriggerWorkflowResponse, error) {
+	return g.c.TriggerWorkflow(ctx, req)
+}
+func (g grpcWorkflowClient) RerunRun(ctx context.Context, req *corev1.RerunRunRequest) (*corev1.RerunRunResponse, error) {
+	return g.c.RerunRun(ctx, req)
+}
+func (g grpcWorkflowClient) CancelRun(ctx context.Context, req *corev1.CancelRunRequest) (*corev1.CancelRunResponse, error) {
+	return g.c.CancelRun(ctx, req)
 }
 
 type grpcStackClient struct {
@@ -198,6 +240,16 @@ func (b *Backend) checks() CheckClient {
 		return nil
 	}
 	return grpcCheckClient{c: corev1.NewCheckServiceClient(b.deps.Conn)}
+}
+
+func (b *Backend) workflows() WorkflowClient {
+	if b.deps.Workflows != nil {
+		return b.deps.Workflows
+	}
+	if b.deps.Conn == nil {
+		return nil
+	}
+	return grpcWorkflowClient{c: corev1.NewWorkflowServiceClient(b.deps.Conn)}
 }
 
 func (b *Backend) stacks() StackClient {

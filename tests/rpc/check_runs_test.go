@@ -2,10 +2,10 @@ package rpc_test
 
 import (
 	"context"
-	"io"
 	"testing"
+	"time"
 
-	"gitslice.io/gitslice/proto/core/v1"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/postgres"
 	"gitslice.io/gitslice/server/storage"
 )
@@ -20,67 +20,64 @@ func TestRPCCheckRunPassingResultSatisfiesSubmitGate(t *testing.T) {
 	clients := newTestCoreClients(conn)
 	slices := corev1.NewSliceServiceClient(conn)
 	checks := corev1.NewCheckServiceClient(conn)
+	workflows := corev1.NewWorkflowServiceClient(conn)
+	runners := corev1.NewRunnerServiceClient(conn)
 
 	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "check-run-pass", 0, []string{"unit"})
+	runnerCtx, cancelRunner := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelRunner()
+	stream, runnerID := registerTestRunner(t, runnerCtx, runners, "check-run-pass-runner")
+	if _, err := runners.SetSliceRunnerPool(ctx, &corev1.SetSliceRunnerPoolRequest{Slice: sliceRef, RunnerId: runnerID}); err != nil {
+		t.Fatalf("SetSliceRunnerPool: %v", err)
+	}
+
 	changesetID, patchsetID := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, "/acme/payment/check-run-pass/change.go", "package checkrunpass\nconst V = 1\n", "check run pass")
+	assign := recvAssignedRun(t, stream, changesetID, patchsetID)
+	if assign.GetWorkflowId() != "payment/check-run-pass/unit" {
+		t.Fatalf("assigned workflow = %q, want payment/check-run-pass/unit", assign.GetWorkflowId())
+	}
 
 	_, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
 		ChangesetId:               changesetID,
 		ExpectedCurrentPatchsetId: patchsetID,
 	})
-	assertSubmitBlocked(t, err, `required check "payment/check-run-pass/unit" has no result`)
+	assertSubmitBlocked(t, err, `required check "payment/check-run-pass/unit"`)
 
-	store := openRPCCheckStore(t, ts)
-	run, err := store.CreateCheckRun(context.Background(), storage.CheckRunInput{
-		ChangesetID: changesetID,
-		PatchsetID:  patchsetID,
-		CheckName:   "payment/check-run-pass/unit",
-		Provenance:  "ci",
-		Status:      "running",
-	})
-	if err != nil {
+	if err := stream.Send(&corev1.RunnerMessage{Payload: &corev1.RunnerMessage_RunUpdate{RunUpdate: &corev1.WorkflowRunUpdate{
+		RunId:          assign.GetRunId(),
+		ExecutionEpoch: assign.GetExecutionEpoch(),
+		LeaseId:        assign.GetLeaseId(),
+		Phase:          "completed",
+		Conclusion:     "success",
+		ExitCode:       0,
+		LogChunk:       "unit ok\n",
+		Stream:         "stdout",
+		ClientSeq:      1,
+		Final:          true,
+		Summary:        "unit ok",
+	}}}); err != nil {
 		t.Fatal(err)
 	}
-	if inserted, err := store.AppendCheckRunLog(context.Background(), run.Id, 1, "stdout", "unit ok\n"); err != nil {
-		t.Fatal(err)
-	} else if !inserted {
-		t.Fatalf("first check log append was not inserted")
-	}
-	run, err = store.UpdateCheckRunStatus(context.Background(), run.Id, "passed", 0, "unit ok")
-	if err != nil {
-		t.Fatal(err)
+	recvWorkflowRunAck(t, stream, assign.GetRunId(), 1)
+
+	verdict := waitForCheckVerdictStatus(t, ctx, checks, changesetID, patchsetID, "payment/check-run-pass/unit", "passed")
+	if verdict.GetActiveEvidence().GetRunId() != assign.GetRunId() {
+		t.Fatalf("verdict = %+v, want run_id=%s", verdict, assign.GetRunId())
 	}
 
-	list, err := checks.ListCheckRuns(ctx, &corev1.ListCheckRunsRequest{ChangesetId: changesetID})
+	got, err := workflows.GetRun(ctx, &corev1.GetRunRequest{RunId: assign.GetRunId()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Runs) != 1 {
-		t.Fatalf("ListCheckRuns returned %d runs, want 1: %#v", len(list.Runs), list.Runs)
+	if got.GetId() != assign.GetRunId() || got.GetChangesetId() != changesetID || got.GetPhase() != "completed" || got.GetConclusion() != "success" {
+		t.Fatalf("GetRun = %+v, want completed/success", got)
 	}
-	if got := list.Runs[0]; got.Id != run.Id || got.Status != "passed" || got.CheckName != "payment/check-run-pass/unit" || got.PatchsetId != patchsetID {
-		t.Fatalf("listed run = %#v, want passed unit run %#v", got, run)
-	}
-	got, err := checks.GetCheckRun(ctx, &corev1.GetCheckRunRequest{RunId: run.Id})
+	logs, err := workflows.ListRunLogs(ctx, &corev1.ListRunLogsRequest{RunId: assign.GetRunId()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Id != run.Id || got.ChangesetId != changesetID || got.Status != "passed" {
-		t.Fatalf("GetCheckRun = %#v, want %#v", got, run)
-	}
-	stream, err := checks.StreamCheckRun(ctx, &corev1.StreamCheckRunRequest{RunId: run.Id})
-	if err != nil {
-		t.Fatal(err)
-	}
-	log, err := stream.Recv()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if log.Seq != 1 || log.Stream != "stdout" || log.Chunk != "unit ok\n" {
-		t.Fatalf("streamed log = %#v, want seq 1 stdout chunk", log)
-	}
-	if _, err := stream.Recv(); err != io.EOF {
-		t.Fatalf("second stream Recv error = %v, want EOF", err)
+	if len(logs.GetLogs()) != 1 || logs.GetLogs()[0].GetStream() != "stdout" || logs.GetLogs()[0].GetChunk() != "unit ok\n" {
+		t.Fatalf("ListRunLogs = %+v, want single stdout chunk", logs.GetLogs())
 	}
 
 	if _, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
@@ -101,44 +98,56 @@ func TestRPCCheckRunFailedResultKeepsSubmitBlocked(t *testing.T) {
 	ctx := grpcAuthContext(token)
 	clients := newTestCoreClients(conn)
 	slices := corev1.NewSliceServiceClient(conn)
+	checks := corev1.NewCheckServiceClient(conn)
+	runners := corev1.NewRunnerServiceClient(conn)
 
 	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "check-run-fail", 0, []string{"unit"})
+	runnerCtx, cancelRunner := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelRunner()
+	stream, runnerID := registerTestRunner(t, runnerCtx, runners, "check-run-fail-runner")
+	if _, err := runners.SetSliceRunnerPool(ctx, &corev1.SetSliceRunnerPoolRequest{Slice: sliceRef, RunnerId: runnerID}); err != nil {
+		t.Fatalf("SetSliceRunnerPool: %v", err)
+	}
+
 	changesetID, patchsetID := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, "/acme/payment/check-run-fail/change.go", "package checkrunfail\nconst V = 1\n", "check run fail")
-
-	store := openRPCCheckStore(t, ts)
-	run, err := store.CreateCheckRun(context.Background(), storage.CheckRunInput{
-		ChangesetID: changesetID,
-		PatchsetID:  patchsetID,
-		CheckName:   "payment/check-run-fail/unit",
-		Provenance:  "ci",
-		Status:      "running",
-	})
-	if err != nil {
+	assign := recvAssignedRun(t, stream, changesetID, patchsetID)
+	if err := stream.Send(&corev1.RunnerMessage{Payload: &corev1.RunnerMessage_RunUpdate{RunUpdate: &corev1.WorkflowRunUpdate{
+		RunId:          assign.GetRunId(),
+		ExecutionEpoch: assign.GetExecutionEpoch(),
+		LeaseId:        assign.GetLeaseId(),
+		Phase:          "completed",
+		Conclusion:     "failure",
+		ExitCode:       1,
+		LogChunk:       "unit failed\n",
+		Stream:         "stderr",
+		ClientSeq:      1,
+		Final:          true,
+		Summary:        "unit failed",
+	}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.UpdateCheckRunStatus(context.Background(), run.Id, "failed", 1, "unit failed"); err != nil {
-		t.Fatal(err)
-	}
+	recvWorkflowRunAck(t, stream, assign.GetRunId(), 1)
+	waitForCheckVerdictStatus(t, ctx, checks, changesetID, patchsetID, "payment/check-run-fail/unit", "failed")
 
-	_, err = clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+	_, err := clients.changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
 		ChangesetId:               changesetID,
 		ExpectedCurrentPatchsetId: patchsetID,
 	})
-	assertSubmitBlocked(t, err, `required check "payment/check-run-fail/unit" is failing`)
-	assertChangesetBlockedReason(t, ctx, clients.changeset, changesetID, `required check "payment/check-run-fail/unit" is failing`)
+	assertSubmitBlocked(t, err, `required check "payment/check-run-fail/unit" status is failed`)
+	assertChangesetBlockedReason(t, ctx, clients.changeset, changesetID, `required check "payment/check-run-fail/unit" status is failed`)
 }
 
-func openRPCCheckStore(t *testing.T, ts *testRPCServer) storage.CheckStore {
+func openRPCWorkflowStore(t *testing.T, ts *testRPCServer) storage.WorkflowV2Store {
 	t.Helper()
 	db, err := postgres.Open(context.Background(), databaseURLWithSearchPath(t, ts.databaseURL, ts.schema))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	return db.Checks()
+	return db.Workflows()
 }
 
-// A check run names the daemon that ran it by the name the daemon is shown by,
+// A workflow run names the runner that ran it by the name the runner is shown by,
 // and follows a rename.
 func TestRPCCheckRunShowsItsDaemonByName(t *testing.T) {
 	t.Parallel()
@@ -149,74 +158,68 @@ func TestRPCCheckRunShowsItsDaemonByName(t *testing.T) {
 	ctx := grpcAuthContext(token)
 	clients := newTestCoreClients(conn)
 	slices := corev1.NewSliceServiceClient(conn)
-	checks := corev1.NewCheckServiceClient(conn)
-	agents := corev1.NewAgentServiceClient(conn)
+	workflows := corev1.NewWorkflowServiceClient(conn)
+	runners := corev1.NewRunnerServiceClient(conn)
 
-	streamCtx, cancel := context.WithCancel(ctx)
+	streamCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	stream, err := agents.Connect(streamCtx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Send(&corev1.DaemonMessage{Payload: &corev1.DaemonMessage_Register{Register: &corev1.RegisterDaemon{Name: "ci-runner", Runtime: "codex", Version: "0.1"}}}); err != nil {
-		t.Fatal(err)
-	}
-	reg, err := stream.Recv()
-	if err != nil || reg.GetRegistered().GetDaemonId() == "" {
-		t.Fatalf("register: %v, %v", reg, err)
-	}
-	daemonID := reg.GetRegistered().GetDaemonId()
+	stream, runnerID := registerTestRunner(t, streamCtx, runners, "ci-runner")
 
 	sliceRef := createSubmitRequirementSlice(t, ctx, clients, slices, "check-run-daemon-name", 0, []string{"unit"})
+	if _, err := runners.SetSliceRunnerPool(ctx, &corev1.SetSliceRunnerPoolRequest{Slice: sliceRef, RunnerId: runnerID}); err != nil {
+		t.Fatalf("SetSliceRunnerPool: %v", err)
+	}
 	changesetID, patchsetID := createDirectPatchsetForSlice(t, ctx, clients, sliceRef, "/acme/payment/check-run-daemon-name/change.go", "package daemonname\nconst V = 1\n", "check run daemon name")
-	store := openRPCCheckStore(t, ts)
-	run, err := store.CreateCheckRun(context.Background(), storage.CheckRunInput{
-		ChangesetID: changesetID,
-		PatchsetID:  patchsetID,
-		CheckName:   "unit",
-		DaemonID:    daemonID,
-		Provenance:  "ci",
-		Status:      "running",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run.DaemonName != "ci-runner" {
-		t.Fatalf("a new run's daemon name = %q, want the name the daemon registered with", run.DaemonName)
-	}
+	assign := recvAssignedRun(t, stream, changesetID, patchsetID)
+
 	shown := func() string {
 		t.Helper()
-		list, err := checks.ListCheckRuns(ctx, &corev1.ListCheckRunsRequest{ChangesetId: changesetID})
-		if err != nil || len(list.Runs) == 0 {
-			t.Fatalf("ListCheckRuns = %v, %v", list, err)
+		list, err := workflows.ListRuns(ctx, &corev1.ListRunsRequest{ChangesetId: changesetID, PatchsetId: patchsetID})
+		if err != nil || len(list.GetRuns()) == 0 {
+			t.Fatalf("ListRuns = %v, %v", list, err)
 		}
-		var matched *corev1.CheckRun
-		for _, r := range list.Runs {
-			if r.Id == run.Id {
+		var matched *corev1.WorkflowRun
+		for _, r := range list.GetRuns() {
+			if r.GetId() == assign.GetRunId() {
 				matched = r
 			}
 		}
 		if matched == nil {
-			t.Fatalf("ListCheckRuns missing run %q: %v", run.Id, list)
+			t.Fatalf("ListRuns missing run %q: %v", assign.GetRunId(), list)
 		}
-		got, err := checks.GetCheckRun(ctx, &corev1.GetCheckRunRequest{RunId: run.Id})
-		if err != nil || got.DaemonId != daemonID || got.DaemonName != matched.DaemonName {
-			t.Fatalf("GetCheckRun = %+v, %v; ListCheckRuns shows %q", got, err, matched.DaemonName)
+		got, err := workflows.GetRun(ctx, &corev1.GetRunRequest{RunId: assign.GetRunId()})
+		if err != nil || got.GetAssignedRunnerId() != runnerID || got.GetAssignedRunnerName() != matched.GetAssignedRunnerName() {
+			t.Fatalf("GetRun = %+v, %v; ListRuns shows %q", got, err, matched.GetAssignedRunnerName())
 		}
-		for _, r := range list.Runs {
-			if r.DaemonId == daemonID && r.DaemonName != got.DaemonName {
-				t.Fatalf("ListCheckRuns run %q shows daemon %q, want %q", r.Id, r.DaemonName, got.DaemonName)
-			}
-		}
-		return got.DaemonName
+		return got.GetAssignedRunnerName()
 	}
 	if got := shown(); got != "ci-runner" {
-		t.Fatalf("daemon shown on the run = %q", got)
+		t.Fatalf("runner shown on the run = %q", got)
 	}
-	if _, err := agents.RenameDaemon(ctx, &corev1.RenameDaemonRequest{DaemonId: daemonID, DisplayName: "Main CI"}); err != nil {
+	if _, err := runners.RenameRunner(ctx, &corev1.RenameRunnerRequest{RunnerId: runnerID, DisplayName: "Main CI"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := shown(); got != "Main CI" {
-		t.Fatalf("daemon shown on the run after a rename = %q", got)
+		t.Fatalf("runner shown on the run after a rename = %q", got)
 	}
+}
+
+func waitForCheckVerdictStatus(t *testing.T, ctx context.Context, checks corev1.CheckServiceClient, changesetID, patchsetID, checkKey, wantStatus string) *corev1.CheckVerdict {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	var last *corev1.ListChecksResponse
+	for time.Now().Before(deadline) {
+		resp, err := checks.ListChecks(ctx, &corev1.ListChecksRequest{ChangesetId: changesetID, PatchsetId: patchsetID})
+		if err == nil {
+			last = resp
+			for _, v := range resp.GetChecks() {
+				if v.GetCheckKey() == checkKey && (wantStatus == "" || v.GetStatus() == wantStatus) {
+					return v
+				}
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for check %q status=%q on %s/%s; last=%+v", checkKey, wantStatus, changesetID, patchsetID, last)
+	return nil
 }

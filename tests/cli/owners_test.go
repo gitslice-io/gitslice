@@ -32,7 +32,7 @@ func TestPathOwnersGroupsAndGitPushEndToEnd(t *testing.T) {
 	// Land .gitslice/config.yaml with owners on acme/payment.
 	runCLI(t, ownerHome, ownerWS, "workspace", "init", "acme/payment")
 	writeWorkspaceFile(t, ownerWS, "acme/payment/.gitslice/config.yaml",
-		"version: 1\nowners:\n  - paths: [\"api/**\"]\n    owners: [\"@acme/api-owners\"]\n    require: 1\n")
+		"version: 2\nowners:\n  - paths: [\"api/**\"]\n    owners: [\"@acme/api-owners\"]\n    require: 1\n")
 	writeWorkspaceFile(t, ownerWS, "acme/payment/api/endpoint.go", "package api\nconst V = 1\n")
 	runCLI(t, ownerHome, ownerWS, "create", "--all", "--message", "add config.yaml owners", "--submit")
 

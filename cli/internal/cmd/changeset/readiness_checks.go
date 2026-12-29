@@ -12,49 +12,74 @@ import (
 
 func evaluateRequiredCheck(
 	name, handle string,
-	run *corev1.CheckRun,
-	autoRuns []*corev1.AutomationRun,
+	verdict *corev1.CheckVerdict,
+	workflowRuns []*corev1.WorkflowRun,
 	needsCIApproval, needsSecretsApproval, externalSecretless, secretsApproved, hasUnsatisfiedConfigApproval bool,
 	sensitivePath string,
 ) ReadinessCheckItem {
-	matchedAuto := matchAutomationRunForCheck(name, run, autoRuns)
-	if run != nil {
-		item := checkRunToReadinessItem(name, true, handle, run, matchedAuto)
-		if item.State == "failed" && looksLikeSecretError(item.Summary+" "+matchedAutoError(matchedAuto)) {
-			item.Reason = "missing folder secrets allowance"
-			item.Remediation = fmt.Sprintf("gs auto allow %s", handle)
+	matchedRun := matchWorkflowRunForCheck(name, verdict, workflowRuns)
+	if verdict != nil {
+		st := strings.ToLower(strings.TrimSpace(verdict.GetStatus()))
+		// When a check verdict is still "pending", inspect any matched workflow run
+		// so queued/running/failed workflow executions surface immediately.
+		if st != "" && st != "pending" {
+			item := verdictToReadinessItem(name, true, handle, verdict, matchedRun)
+			if item.State == "failed" && looksLikeSecretError(item.Summary+" "+matchedWorkflowError(matchedRun)) {
+				item.Reason = "missing folder secrets allowance"
+				item.Remediation = fmt.Sprintf("gs cs allow-secrets %s", handle)
+			}
+			if item.State == "not_started" && item.Reason == "" {
+				applyNotStartedReason(&item, handle, needsCIApproval, needsSecretsApproval, externalSecretless, secretsApproved, hasUnsatisfiedConfigApproval, sensitivePath)
+			}
+			return item
 		}
-		if item.State == "not_started" && item.Reason == "" {
-			applyNotStartedReason(&item, handle, needsCIApproval, needsSecretsApproval, externalSecretless, secretsApproved, hasUnsatisfiedConfigApproval, sensitivePath)
-		}
-		return item
 	}
 
-	if matchedAuto != nil {
-		raw := strings.ToLower(strings.TrimSpace(matchedAuto.GetStatus()))
+	if matchedRun != nil {
+		phase := strings.ToLower(strings.TrimSpace(matchedRun.GetPhase()))
+		conclusion := strings.ToLower(strings.TrimSpace(matchedRun.GetConclusion()))
+		raw := workflowRunDisplayStatus(matchedRun)
 		item := ReadinessCheckItem{
-			Name:            name,
-			Required:        true,
-			RawStatus:       raw,
-			AutomationRunID: matchedAuto.GetId(),
-			Summary:         oneLineText(matchedAuto.GetError()),
+			Name:               name,
+			Required:           true,
+			RawStatus:          raw,
+			ProducerWorkflowID: clibase.FirstNonEmpty(verdict.GetProducerWorkflowId(), matchedRun.GetWorkflowId()),
+			RunID:              matchedRun.GetId(),
+			Runner:             matchedRun.GetAssignedRunnerName(),
+			DurationMs:         workflowRunDurationMs(matchedRun),
+			Summary:            oneLineText(clibase.FirstNonEmpty(matchedRun.GetError(), matchedRun.GetReason())),
 		}
-		switch raw {
-		case "queued", "running", "waiting":
-			item.State = "running"
-			item.Remediation = fmt.Sprintf("gs auto logs %s --follow", matchedAuto.GetId())
-		case "failed", "errored", "canceled", "timed_out":
-			item.State = "failed"
-			if looksLikeSecretError(matchedAuto.GetError()) {
-				item.Reason = "missing folder secrets allowance"
-				item.Remediation = fmt.Sprintf("gs auto allow %s", handle)
-			} else {
-				item.Remediation = fmt.Sprintf("gs auto logs %s --failures && gs auto rerun %s", matchedAuto.GetId(), matchedAuto.GetId())
+		if verdict != nil {
+			item.Applicability = verdict.GetApplicability()
+			if ev := verdict.GetActiveEvidence(); ev != nil {
+				item.EvidenceKind = ev.GetEvidenceKind()
+				item.EvidenceID = ev.GetId()
 			}
-		case "succeeded":
+		}
+		switch {
+		case phase == "queued" || phase == "running" || phase == "waiting":
+			item.State = "running"
+			if qr := strings.TrimSpace(matchedRun.GetQueueReason()); qr != "" {
+				item.Reason = qr
+				if strings.Contains(strings.ToLower(qr), "offline") {
+					item.Remediation = "gs runner status"
+				}
+			}
+			if item.Remediation == "" {
+				item.Remediation = fmt.Sprintf("gs workflow logs %s --follow", matchedRun.GetId())
+			}
+		case phase == "completed" && (conclusion == "failure" || conclusion == "canceled" || conclusion == "timed_out" || conclusion == "infra_error"):
+			item.State = "failed"
+			if looksLikeSecretError(matchedRun.GetError() + " " + matchedRun.GetReason()) {
+				item.Reason = "missing folder secrets allowance"
+				item.Remediation = fmt.Sprintf("gs cs allow-secrets %s", handle)
+			} else {
+				item.Remediation = fmt.Sprintf("gs workflow logs %s --failures && gs workflow rerun %s", matchedRun.GetId(), matchedRun.GetId())
+			}
+		case phase == "completed" && conclusion == "success":
 			item.State = "not_started"
-			item.Reason = "automation succeeded without reporting a check result"
-			item.Remediation = fmt.Sprintf("gs auto logs %s", matchedAuto.GetId())
+			item.Reason = "workflow succeeded without reporting a check result"
+			item.Remediation = fmt.Sprintf("gs workflow logs %s", matchedRun.GetId())
 		default:
 			item.State = "not_started"
 			applyNotStartedReason(&item, handle, needsCIApproval, needsSecretsApproval, externalSecretless, secretsApproved, hasUnsatisfiedConfigApproval, sensitivePath)
@@ -67,60 +92,98 @@ func evaluateRequiredCheck(
 		Required: true,
 		State:    "not_started",
 	}
+	if verdict != nil {
+		item.RawStatus = strings.ToLower(strings.TrimSpace(verdict.GetStatus()))
+		item.Applicability = verdict.GetApplicability()
+		item.ProducerWorkflowID = verdict.GetProducerWorkflowId()
+	}
 	applyNotStartedReason(&item, handle, needsCIApproval, needsSecretsApproval, externalSecretless, secretsApproved, hasUnsatisfiedConfigApproval, sensitivePath)
 	return item
 }
 
-func checkRunToReadinessItem(name string, required bool, handle string, run *corev1.CheckRun, autoRun *corev1.AutomationRun) ReadinessCheckItem {
-	raw := strings.ToLower(strings.TrimSpace(run.GetStatus()))
+func verdictToReadinessItem(name string, required bool, handle string, verdict *corev1.CheckVerdict, run *corev1.WorkflowRun) ReadinessCheckItem {
+	raw := strings.ToLower(strings.TrimSpace(verdict.GetStatus()))
+	ev := verdict.GetActiveEvidence()
+	runID := clibase.FirstNonEmpty(ev.GetRunId(), run.GetId())
 	item := ReadinessCheckItem{
-		Name:            name,
-		Required:        required,
-		RawStatus:       raw,
-		RunID:           run.GetId(),
-		AutomationRunID: clibase.FirstNonEmpty(run.GetAutomationRunId(), autoRun.GetId()),
-		Daemon:          run.GetDaemonName(),
-		DurationMs:      run.GetDurationMs(),
-		Summary:         oneLineText(run.GetSummary()),
+		Name:               name,
+		Required:           required,
+		RawStatus:          raw,
+		Applicability:      verdict.GetApplicability(),
+		EvidenceKind:       ev.GetEvidenceKind(),
+		EvidenceID:         ev.GetId(),
+		ProducerWorkflowID: clibase.FirstNonEmpty(verdict.GetProducerWorkflowId(), run.GetWorkflowId()),
+		RunID:              runID,
+		Runner:             run.GetAssignedRunnerName(),
+		DurationMs:         workflowRunDurationMs(run),
+		Summary:            oneLineText(ev.GetSummary()),
 	}
 	switch raw {
 	case "passed":
 		item.State = "passed"
-	case "running", "queued":
+	case "overridden":
+		item.State = "passed"
+		if ov := verdict.GetOverrideEvidence(); ov != nil {
+			item.Summary = oneLineText(clibase.FirstNonEmpty(ov.GetOverrideReason(), ov.GetSummary(), item.Summary))
+		}
+	case "not_applicable":
+		item.State = "passed"
+		if item.Summary == "" {
+			item.Summary = oneLineText(verdict.GetApplicabilityReason())
+		}
+	case "running":
 		item.State = "running"
-		if raw == "queued" && !run.GetDaemonOnline() && strings.TrimSpace(run.GetDaemonLastSeenAt()) != "" {
-			item.DaemonOffline = true
-			daemonLabel := clibase.FirstNonEmpty(run.GetDaemonName(), run.GetDaemonId(), "assigned runner")
-			item.Reason = fmt.Sprintf("daemon %s is offline", daemonLabel)
+		if run != nil && strings.TrimSpace(run.GetQueueReason()) != "" {
+			item.Reason = strings.TrimSpace(run.GetQueueReason())
+		}
+		if strings.Contains(strings.ToLower(item.Reason), "offline") {
 			item.Remediation = "gs runner status"
 		} else {
-			item.Remediation = fmt.Sprintf("gs auto watch %s", handle)
+			item.Remediation = fmt.Sprintf("gs workflow watch %s", handle)
 		}
-	case "failed", "errored", "canceled", "timed_out":
+	case "failed":
 		item.State = "failed"
-		if item.Summary == "" && autoRun != nil {
-			item.Summary = oneLineText(autoRun.GetError())
+		if item.Summary == "" {
+			item.Summary = oneLineText(clibase.FirstNonEmpty(ev.GetReason(), run.GetError(), run.GetReason()))
 		}
-		if run.GetId() != "" {
-			item.Remediation = fmt.Sprintf("gs auto logs %s --failures && gs auto rerun --changeset %s %s", run.GetId(), handle, name)
-		} else {
-			item.Remediation = fmt.Sprintf("gs auto rerun --changeset %s %s", handle, name)
+		switch {
+		case runID != "":
+			item.Remediation = fmt.Sprintf("gs workflow logs %s --failures && gs workflow rerun %s", runID, runID)
+		case item.ProducerWorkflowID != "":
+			item.Remediation = fmt.Sprintf("gs workflow rerun --changeset %s %s", handle, item.ProducerWorkflowID)
+		default:
+			item.Remediation = fmt.Sprintf("gs cs checks %s", handle)
 		}
 	case "skipped":
 		item.State = "not_started"
 		if item.Summary != "" {
 			item.Reason = item.Summary
+		} else if ev != nil && strings.TrimSpace(ev.GetReason()) != "" {
+			item.Reason = oneLineText(ev.GetReason())
 		} else {
-			item.Reason = "check run was skipped"
+			item.Reason = "check was skipped"
 		}
-		item.Remediation = fmt.Sprintf("gs auto rerun --changeset %s %s", handle, name)
+		if runID != "" {
+			item.Remediation = fmt.Sprintf("gs workflow rerun %s", runID)
+		} else if item.ProducerWorkflowID != "" {
+			item.Remediation = fmt.Sprintf("gs workflow rerun --changeset %s %s", handle, item.ProducerWorkflowID)
+		} else {
+			item.Remediation = fmt.Sprintf("gs workflow runs --changeset %s", handle)
+		}
 	default:
 		item.State = "not_started"
-		if raw != "" {
+		if raw != "" && raw != "pending" {
 			item.Reason = fmt.Sprintf("check status is %s", raw)
 		}
 	}
 	return item
+}
+
+func workflowRunDurationMs(run *corev1.WorkflowRun) int64 {
+	if run == nil || run.GetMetrics() == nil {
+		return 0
+	}
+	return run.GetMetrics().GetSetupMs() + run.GetMetrics().GetRunMs()
 }
 
 func applyNotStartedReason(item *ReadinessCheckItem, handle string, needsCIApproval, needsSecretsApproval, externalSecretless, secretsApproved, hasUnsatisfiedConfigApproval bool, sensitivePath string) {
@@ -131,27 +194,27 @@ func applyNotStartedReason(item *ReadinessCheckItem, handle string, needsCIAppro
 		} else {
 			item.Reason = "external/contributor patchset waiting for maintainer CI approval"
 		}
-		item.Remediation = fmt.Sprintf("gs auto approve-ci %s", handle)
+		item.Remediation = fmt.Sprintf("gs cs approve-ci %s", handle)
 	case needsSecretsApproval:
 		if sensitivePath != "" {
 			item.Reason = fmt.Sprintf("patchset modifies %s; secret-gated checks wait for admin secret allowance", sensitivePath)
 		} else {
 			item.Reason = "waiting for folder secrets allowance"
 		}
-		item.Remediation = fmt.Sprintf("gs auto allow %s", handle)
+		item.Remediation = fmt.Sprintf("gs cs allow-secrets %s", handle)
 	case externalSecretless:
 		item.Reason = "external patchset waiting for folder secrets allowance"
-		item.Remediation = fmt.Sprintf("gs auto allow %s", handle)
+		item.Remediation = fmt.Sprintf("gs cs allow-secrets %s", handle)
 	case !secretsApproved && (hasUnsatisfiedConfigApproval || sensitivePath != ""):
 		p := clibase.FirstNonEmpty(sensitivePath, ".gitslice/")
 		item.Reason = fmt.Sprintf("patchset modifies %s; secret-gated checks wait for admin secret allowance", p)
-		item.Remediation = fmt.Sprintf("gs auto allow %s", handle)
+		item.Remediation = fmt.Sprintf("gs cs allow-secrets %s", handle)
 	case isExternalMirrorCheckName(item.Name):
 		item.Reason = "waiting for draft Git mirror / external CI"
-		item.Remediation = fmt.Sprintf("gs auto runs --changeset %s", handle)
+		item.Remediation = fmt.Sprintf("gs workflow runs --changeset %s", handle)
 	default:
-		item.Reason = "no check run started yet on current patchset"
-		item.Remediation = fmt.Sprintf("gs auto runs --changeset %s", handle)
+		item.Reason = "no workflow run started yet on current patchset"
+		item.Remediation = fmt.Sprintf("gs workflow runs --changeset %s", handle)
 	}
 }
 
@@ -181,7 +244,7 @@ func buildApprovalItems(cs *corev1.Changeset, handle string) []ReadinessApproval
 		return out
 	}
 
-	// Fallback when server did not populate ApprovalStatus (e.g. older server or tests).
+	// Fallback when server did not populate ApprovalStatus (e.g. unit fixtures).
 	req := CurrentPatchsetSubmitRequirements(cs)
 	if req == nil {
 		req = cs.GetSubmitRequirements()
@@ -245,51 +308,66 @@ func buildApprovalItems(cs *corev1.Changeset, handle string) []ReadinessApproval
 	return out
 }
 
-func matchAutomationRunForCheck(checkName string, checkRun *corev1.CheckRun, autoRuns []*corev1.AutomationRun) *corev1.AutomationRun {
-	if len(autoRuns) == 0 {
+func matchWorkflowRunForCheck(checkKey string, verdict *corev1.CheckVerdict, runs []*corev1.WorkflowRun) *corev1.WorkflowRun {
+	if len(runs) == 0 {
 		return nil
 	}
-	if checkRun != nil && strings.TrimSpace(checkRun.GetAutomationRunId()) != "" {
-		wantID := strings.TrimSpace(checkRun.GetAutomationRunId())
-		for _, ar := range autoRuns {
-			if ar != nil && ar.GetId() == wantID {
-				return ar
+	if verdict != nil {
+		if wantRunID := strings.TrimSpace(verdict.GetActiveEvidence().GetRunId()); wantRunID != "" {
+			for _, wr := range runs {
+				if wr != nil && wr.GetId() == wantRunID {
+					return wr
+				}
+			}
+		}
+		if producerWF := strings.TrimSpace(verdict.GetProducerWorkflowId()); producerWF != "" {
+			var best *corev1.WorkflowRun
+			for _, wr := range runs {
+				if wr == nil || strings.TrimSpace(wr.GetWorkflowId()) != producerWF {
+					continue
+				}
+				if best == nil || wr.GetAttempt() > best.GetAttempt() || (wr.GetAttempt() == best.GetAttempt() && wr.GetCreatedAt() > best.GetCreatedAt()) {
+					best = wr
+				}
+			}
+			if best != nil {
+				return best
 			}
 		}
 	}
-	checkName = strings.TrimSpace(checkName)
-	var best *corev1.AutomationRun
-	for _, ar := range autoRuns {
-		if ar == nil {
+	checkKey = strings.TrimSpace(checkKey)
+	var best *corev1.WorkflowRun
+	for _, wr := range runs {
+		if wr == nil {
 			continue
 		}
-		aid := strings.TrimSpace(ar.GetAutomationId())
-		if aid == "" {
+		wid := strings.TrimSpace(wr.GetWorkflowId())
+		if wid == "" {
 			continue
 		}
-		matched := aid == checkName
+		matched := wid == checkKey
 		if !matched {
-			if idx := strings.LastIndex(aid, "/"); idx >= 0 && aid[idx+1:] == checkName {
+			if idx := strings.LastIndex(wid, "/"); idx >= 0 && wid[idx+1:] == checkKey {
 				matched = true
-			} else if idx := strings.LastIndex(checkName, "/"); idx >= 0 && checkName[idx+1:] == aid {
+			} else if idx := strings.LastIndex(checkKey, "/"); idx >= 0 && checkKey[idx+1:] == wid {
 				matched = true
 			}
 		}
 		if !matched {
 			continue
 		}
-		if best == nil || ar.GetAttempt() > best.GetAttempt() || (ar.GetAttempt() == best.GetAttempt() && ar.GetCreatedAt() > best.GetCreatedAt()) {
-			best = ar
+		if best == nil || wr.GetAttempt() > best.GetAttempt() || (wr.GetAttempt() == best.GetAttempt() && wr.GetCreatedAt() > best.GetCreatedAt()) {
+			best = wr
 		}
 	}
 	return best
 }
 
-func matchedAutoError(ar *corev1.AutomationRun) string {
-	if ar == nil {
+func matchedWorkflowError(wr *corev1.WorkflowRun) string {
+	if wr == nil {
 		return ""
 	}
-	return ar.GetError()
+	return clibase.FirstNonEmpty(wr.GetError(), wr.GetReason())
 }
 
 func looksLikeSecretError(msg string) bool {
@@ -302,6 +380,7 @@ func looksLikeSecretError(msg string) bool {
 		"secret allowance",
 		"secrets are withheld",
 		"requires secret",
+		"gs cs allow-secrets",
 		"gs auto allow",
 		"ci secrets could not be loaded",
 		"allowpatchsetsecrets",
@@ -465,14 +544,17 @@ func printReadinessCheckLine(w io.Writer, item ReadinessCheckItem) {
 		stateLabel = "not started"
 	}
 	var meta []string
-	if id := clibase.FirstNonEmpty(item.RunID, item.AutomationRunID); id != "" {
-		meta = append(meta, id)
+	if item.RunID != "" {
+		meta = append(meta, item.RunID)
 	}
 	if item.RawStatus != "" && item.RawStatus != stateLabel && item.RawStatus != item.State {
 		meta = append(meta, item.RawStatus)
 	}
-	if item.Daemon != "" {
-		meta = append(meta, "on "+item.Daemon)
+	if item.EvidenceKind != "" && item.EvidenceKind != "platform_execution" && item.EvidenceKind != "runner_execution" {
+		meta = append(meta, item.EvidenceKind)
+	}
+	if item.Runner != "" {
+		meta = append(meta, "on "+item.Runner)
 	}
 	if dur := FormatCheckRunDuration(item.DurationMs); dur != "" {
 		meta = append(meta, dur)

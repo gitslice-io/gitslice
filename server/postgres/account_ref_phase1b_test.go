@@ -204,25 +204,25 @@ func TestAccountRefPhase1BTransactionalProjectorGuards(t *testing.T) {
 
 	// Stale projector context targeting refs/global/main must fail inside the persistence tx.
 	staleCtx := storage.WithExpectedAccountRef(ctx, "p1bproj", DefaultTargetRef)
-	if err := store.Automations().SyncFolderSchedules(staleCtx, "p1bproj", "/p1bproj", []storage.AutomationSchedule{{
-		Account:            "p1bproj",
-		Folder:             "/p1bproj",
-		AutomationID:       "p1bproj/nightly",
-		CronExpr:           "0 0 * * *",
-		Timezone:           "UTC",
-		NextFireAt:         time.Now().UTC().Add(time.Hour),
-		DefinitionCommitID: "sha256:1111",
-	}}); !errors.Is(err, storage.ErrAccountRefChanged) {
-		t.Fatalf("SyncFolderSchedules(stale) err = %v, want ErrAccountRefChanged", err)
-	}
-	if err := store.Automations().SyncFolderInboundWebhooks(staleCtx, "p1bproj", "/p1bproj", []storage.InboundWebhook{{
-		Account:            "p1bproj",
-		Folder:             "/p1bproj",
-		AutomationID:       "p1bproj/hook",
-		SecretName:         "HOOK_SECRET",
-		DefinitionCommitID: "sha256:1111",
-	}}); !errors.Is(err, storage.ErrAccountRefChanged) {
-		t.Fatalf("SyncFolderInboundWebhooks(stale) err = %v, want ErrAccountRefChanged", err)
+	if err := store.Workflows().ReplaceAccountCatalog(staleCtx, "p1bproj", storage.WorkflowCatalogSnapshot{
+		SourceRef:        DefaultTargetRef,
+		DefinitionCommit: "sha256:1111",
+		Schedules: []storage.WorkflowScheduleRecord{{
+			AccountID:        "p1bproj",
+			WorkflowID:       "p1bproj/nightly",
+			Folder:           "/p1bproj",
+			CronExpr:     "0 0 * * *",
+			Timezone:     "UTC",
+			NextFireAt:   time.Now().UTC().Add(time.Hour),
+		}},
+		InboundWebhooks: []storage.WorkflowInboundWebhookRecord{{
+			AccountID:  "p1bproj",
+			WorkflowID: "p1bproj/hook",
+			Folder:     "/p1bproj",
+			SecretName: "HOOK_SECRET",
+		}},
+	}); !errors.Is(err, storage.ErrAccountRefChanged) {
+		t.Fatalf("ReplaceAccountCatalog(stale) err = %v, want ErrAccountRefChanged", err)
 	}
 	if _, err := store.Slices().CreateDefinition(staleCtx, subj, &corev1.SliceRef{Account: "p1bproj", Slice: "proj-new"}, &corev1.SliceDefinition{
 		IncludedPaths: []string{"/p1bproj/app"},
@@ -258,16 +258,19 @@ func TestAccountRefPhase1BTransactionalProjectorGuards(t *testing.T) {
 	if _, err := store.Slices().SetDescription(authCtx, homeSlice.Id, "authoritative description"); err != nil {
 		t.Fatalf("SetDescription(authoritative): %v", err)
 	}
-	if err := store.Automations().SyncFolderSchedules(authCtx, "p1bproj", "/p1bproj", []storage.AutomationSchedule{{
-		Account:            "p1bproj",
-		Folder:             "/p1bproj",
-		AutomationID:       "p1bproj/nightly",
-		CronExpr:           "0 0 * * *",
-		Timezone:           "UTC",
-		NextFireAt:         time.Now().UTC().Add(time.Hour),
-		DefinitionCommitID: "sha256:2222",
-	}}); err != nil {
-		t.Fatalf("SyncFolderSchedules(authoritative): %v", err)
+	if err := store.Workflows().ReplaceAccountCatalog(authCtx, "p1bproj", storage.WorkflowCatalogSnapshot{
+		SourceRef:        accountRef,
+		DefinitionCommit: "sha256:2222",
+		Schedules: []storage.WorkflowScheduleRecord{{
+			AccountID:        "p1bproj",
+			WorkflowID:       "p1bproj/nightly",
+			Folder:           "/p1bproj",
+			CronExpr:   "0 0 * * *",
+			Timezone:   "UTC",
+			NextFireAt: time.Now().UTC().Add(time.Hour),
+		}},
+	}); err != nil {
+		t.Fatalf("ReplaceAccountCatalog(authoritative): %v", err)
 	}
 }
 

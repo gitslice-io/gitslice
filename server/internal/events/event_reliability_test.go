@@ -19,11 +19,6 @@ type fakeDiffAndPerRefChangesets struct {
 	storage.DiffChangesetLoader
 }
 
-type fakeBatchSummaryChecks struct {
-	storage.CheckStore
-	storage.BatchCheckRunSummaryStore
-}
-
 type reliabilityRecordingEmitter struct {
 	mu     sync.Mutex
 	events []storage.Event
@@ -48,11 +43,6 @@ func TestWrappersPreserveOptionalInterfaces(t *testing.T) {
 	}
 	if _, ok := wrappedCS.(storage.DiffChangesetLoader); !ok {
 		t.Fatal("WrapChangesets lost storage.DiffChangesetLoader")
-	}
-
-	wrappedChecks := WrapChecks(fakeBatchSummaryChecks{CheckStore: mem.Checks}, Discard)
-	if _, ok := wrappedChecks.(storage.BatchCheckRunSummaryStore); !ok {
-		t.Fatal("WrapChecks lost storage.BatchCheckRunSummaryStore")
 	}
 }
 
@@ -146,7 +136,7 @@ func TestDispatcherDeadLettersAfterMaxAttemptsAndRetriesMirrorErrors(t *testing.
 		DomainEvents: mem.DomainEvents,
 		Slices:       mem.Slices,
 		Changesets:   mem.Changesets,
-		Checks:       mem.Checks,
+		Workflows:    mem.Workflows,
 		Issues:       mem.Issues,
 		Auth:         mem.Auth,
 	}, Options{
@@ -188,16 +178,16 @@ func TestDispatcherDeadLettersAfterMaxAttemptsAndRetriesMirrorErrors(t *testing.
 	}
 }
 
-type blockingAutomations struct {
+type blockingWorkflows struct {
 	started chan struct{}
 	release chan struct{}
 }
 
-func (b *blockingAutomations) MayHaveAutomations(context.Context) bool { return true }
-func (b *blockingAutomations) FanOut(context.Context, storage.Event, storage.EventEntities, []byte) error {
+func (b *blockingWorkflows) MayHaveWorkflows(context.Context) bool { return true }
+func (b *blockingWorkflows) FanOut(context.Context, storage.Event, storage.EventEntities, []byte) error {
 	return nil
 }
-func (b *blockingAutomations) Drain(context.Context) {
+func (b *blockingWorkflows) Drain(context.Context) {
 	select {
 	case b.started <- struct{}{}:
 	default:
@@ -207,7 +197,7 @@ func (b *blockingAutomations) Drain(context.Context) {
 
 func TestDispatcherCloseWaitsForInlineFlush(t *testing.T) {
 	mem := memory.New()
-	ba := &blockingAutomations{
+	ba := &blockingWorkflows{
 		started: make(chan struct{}, 1),
 		release: make(chan struct{}),
 	}
@@ -215,11 +205,11 @@ func TestDispatcherCloseWaitsForInlineFlush(t *testing.T) {
 		Events:     mem.Events,
 		Slices:     mem.Slices,
 		Changesets: mem.Changesets,
-		Checks:     mem.Checks,
+		Workflows:  mem.Workflows,
 		Issues:     mem.Issues,
 		Auth:       mem.Auth,
 	}, Options{
-		Automations: ba,
+		Workflows: ba,
 	})
 
 	reqCtx, cancel := context.WithCancel(context.Background())

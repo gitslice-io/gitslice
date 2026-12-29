@@ -3,11 +3,11 @@ package configvalidate
 import (
 	"testing"
 
-	configv1 "gitslice.io/gitslice/proto/config/v1"
+	configv2 "gitslice.io/gitslice/proto/config/v2"
 )
 
 func TestValidateOwnersAgentGovernancePolicies(t *testing.T) {
-	src := []byte(`version: 1
+	src := []byte(`version: 2
 owners:
   require_human_review_for_agents: true
   protect_agent_harness: true
@@ -17,7 +17,7 @@ owners:
       require: 1
       require_human_review_for_agents: true
 `)
-	res := ValidateFile("/acme/app/.gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
+	res := ValidateFile("/acme/app/.gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{IncludeParsed: true})
 	if !res.GetValid() {
 		t.Fatalf("expected valid config.yaml with governance policies, issues: %+v", res.GetIssues())
 	}
@@ -36,8 +36,8 @@ owners:
 	}
 
 	// Governance-only owners section (no rules) validates cleanly.
-	govOnly := []byte("version: 1\nowners:\n  require_human_review_for_agents: true\n  protect_agent_harness: true\n")
-	resGov := ValidateFile("/acme/app/.gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, govOnly, Options{IncludeParsed: true})
+	govOnly := []byte("version: 2\nowners:\n  require_human_review_for_agents: true\n  protect_agent_harness: true\n")
+	resGov := ValidateFile("/acme/app/.gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, govOnly, Options{IncludeParsed: true})
 	if !resGov.GetValid() || !resGov.GetConfig().GetOwners().GetRequireHumanReviewForAgents() || !resGov.GetConfig().GetOwners().GetProtectAgentHarness() {
 		t.Fatalf("expected governance-only owners section to validate cleanly, got %+v", resGov)
 	}
@@ -50,28 +50,28 @@ owners:
 	}{
 		{
 			name:     "string require_human_review_for_agents",
-			yaml:     "version: 1\nowners:\n  require_human_review_for_agents: \"yes\"\n",
+			yaml:     "version: 2\nowners:\n  require_human_review_for_agents: \"yes\"\n",
 			wantCode: CodeSyntaxError,
 		},
 		{
 			name:     "number protect_agent_harness",
-			yaml:     "version: 1\nowners:\n  protect_agent_harness: 1\n",
+			yaml:     "version: 2\nowners:\n  protect_agent_harness: 1\n",
 			wantCode: CodeSyntaxError,
 		},
 		{
 			name:     "invalid rule require_human_review_for_agents",
-			yaml:     "version: 1\nowners:\n  - paths: [\"api/**\"]\n    owners: [\"alice\"]\n    require_human_review_for_agents: \"true\"\n",
+			yaml:     "version: 2\nowners:\n  - paths: [\"api/**\"]\n    owners: [\"alice\"]\n    require_human_review_for_agents: \"true\"\n",
 			wantCode: CodeSyntaxError,
 		},
 		{
 			name:     "typo unknown governance key",
-			yaml:     "version: 1\nowners:\n  protect_harness: true\n",
+			yaml:     "version: 2\nowners:\n  protect_harness: true\n",
 			wantCode: CodeUnknownField,
 		},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
-			r := ValidateFile("/acme/app/.gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte(tc.yaml), Options{})
+			r := ValidateFile("/acme/app/.gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, []byte(tc.yaml), Options{})
 			if r.GetValid() {
 				t.Fatalf("expected invalid result for %s", tc.name)
 			}

@@ -1,0 +1,787 @@
+syntax = "proto3";
+
+package gitslice.core.v1;
+
+import "proto/core/v1/changeset.proto";
+import "proto/core/v1/check.proto";
+import "proto/core/v1/common.proto";
+
+option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
+
+// WorkflowService queries and controls workflows, runs, logs, artifacts,
+// reusable templates, folder policies, and cross-folder slice grants
+// (docs/design/34_workflows_and_checks.md).
+service WorkflowService {
+  // GetFolderPolicy returns the effective folder policy at a canonical folder:
+  // path owners, check declarations, workflows, secrets (tiered authz), and
+  // account runner pools.
+  rpc GetFolderPolicy(GetFolderPolicyRequest) returns (FolderPolicyResponse);
+  // ListWorkflows lists projected workflow definitions filtered by scope,
+  // folder, slice, trigger, schedule, manual, or check-producer predicates.
+  rpc ListWorkflows(ListWorkflowsRequest) returns (ListWorkflowsResponse);
+  // GetWorkflow returns one workflow definition with 4-tier authz projection,
+  // server-computed allowed_actions, active revision/authority digests, and
+  // optional latest run summary.
+  rpc GetWorkflow(GetWorkflowRequest) returns (WorkflowDefinition);
+  // ListRuns lists workflow runs. Filters (including patchset_id and
+  // subject_id) are applied BEFORE cursor pagination.
+  rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
+  // GetRun returns one unified WorkflowRun (root or child step).
+  rpc GetRun(GetRunRequest) returns (WorkflowRun);
+  // ListRunLogs returns paginated durable logs for a run, including live
+  // window bounds (min_retained_seq, log_archived_seq).
+  rpc ListRunLogs(ListRunLogsRequest) returns (ListRunLogsResponse);
+  // ListRunArtifacts returns downloadable promoted artifacts for a run attempt,
+  // filtered by RunAccess.ReadArtifacts confidentiality rules.
+  rpc ListRunArtifacts(ListRunArtifactsRequest) returns (ListRunArtifactsResponse);
+  // TriggerWorkflow starts a manual workflow run (supporting typed inputs,
+  // idempotency_key deduplication, server-enforced require_human, and
+  // two-step confirm_token verification).
+  rpc TriggerWorkflow(TriggerWorkflowRequest) returns (TriggerWorkflowResponse);
+  // RerunRun creates a new attempt for a workflow invocation (whole root run
+  // or a single pipeline step) with atomic competition and optional
+  // two-step confirmation for privileged runs.
+  rpc RerunRun(RerunRunRequest) returns (RerunRunResponse);
+  // CancelRun cancels an active run and its non-terminal descendants, revoking
+  // active execution leases and ephemeral BYOA agent credentials.
+  rpc CancelRun(CancelRunRequest) returns (CancelRunResponse);
+  // InspectTemplate resolves a reusable template ref (transitively up to max
+  // depth 4) with per-hop authorization checks and pinned revision digests.
+  rpc InspectTemplate(InspectTemplateRequest) returns (InspectTemplateResponse);
+  // ApproveSliceBinding records an explicit account-admin grant pinned to
+  // (account_id, workflow_id, target_slice_id, target_slice_version,
+  // checkout_scope_hash, authority_digest).
+  rpc ApproveSliceBinding(ApproveSliceBindingRequest) returns (WorkflowSliceGrant);
+  // RevokeSliceBinding atomically revokes matching slice grants, revokes
+  // active execution leases, cancels bound active runs, and revokes ephemeral
+  // BYOA agent keys.
+  rpc RevokeSliceBinding(RevokeSliceBindingRequest) returns (RevokeSliceBindingResponse);
+  // ListSliceBindings lists slice binding grants for an account.
+  rpc ListSliceBindings(ListSliceBindingsRequest) returns (ListSliceBindingsResponse);
+}
+
+// WorkflowRunService is the epoch- and lease-fenced runtime API called by
+// hosted dispatchers and running workflow executors.
+// StartRun and StartCallback exclusively accept GITSLICE_WORKFLOW_DISPATCH_SECRET;
+// all other methods require the run's centrally minted operation-scoped
+// capability token bound to (run_id, attempt, execution_epoch, step_id).
+service WorkflowRunService {
+  rpc StartRun(StartWorkflowRunRequest) returns (StartWorkflowRunResponse);
+  rpc StartCallback(StartWorkflowCallbackRequest) returns (StartWorkflowRunResponse);
+  rpc FinishRun(FinishWorkflowRunRequest) returns (WorkflowRun);
+  rpc AppendRunLog(AppendWorkflowRunLogRequest) returns (Empty);
+  rpc GetRunState(WorkflowRunTokenRequest) returns (WorkflowRunState);
+  rpc SetRunState(SetWorkflowRunStateRequest) returns (Empty);
+  rpc SetRunDetailsUrl(SetWorkflowRunDetailsUrlRequest) returns (Empty);
+  rpc SetRunOutput(SetWorkflowRunOutputRequest) returns (Empty);
+  // ReportCheck idempotently records append-only CheckEvidence and updates the
+  // CheckVerdict for a check owned by this run's declared check producer scope.
+  rpc ReportCheck(ReportWorkflowCheckRequest) returns (CheckVerdict);
+  rpc ReadFile(WorkflowReadFileRequest) returns (WorkflowReadFileResponse);
+  rpc ListDirectory(WorkflowListDirectoryRequest) returns (WorkflowListDirectoryResponse);
+  rpc GetChangeset(WorkflowRunTokenRequest) returns (Changeset);
+  rpc DiffChangeset(WorkflowDiffChangesetRequest) returns (DiffChangesetResponse);
+}
+
+// AllowedActions communicates server-computed caller permissions so clients
+// never guess authorization locally.
+message AllowedActions {
+  bool trigger = 1;
+  bool rerun = 2;
+  bool cancel = 3;
+  bool override_check = 4;
+  bool approve_ci = 5;
+  bool allow_secrets = 6;
+  bool manage_grants = 7;
+  bool read_artifacts = 8;
+  bool read_logs = 9;
+}
+
+message WorkflowInputSpec {
+  string name = 1;
+  // "string", "choice", "boolean", or "number".
+  string type = 2;
+  string description = 3;
+  bool required = 4;
+  string default_value = 5;
+  repeated string options = 6;
+  string pattern = 7;
+}
+
+message WorkflowManualPolicy {
+  // Allowed roles: "admin", "writer". Empty defaults to both.
+  repeated string roles = 1;
+  bool require_human = 2;
+  string confirm = 3;
+}
+
+message WorkflowBashAction {
+  string run = 1;
+  string script = 2;
+  string runtime = 3;
+  string size = 4;
+  string checkout = 5;
+  repeated string include = 6;
+  string working_dir = 7;
+  map<string, string> env = 8;
+  string image = 9;
+  bool host_exec = 10;
+}
+
+message WorkflowEventFilter {
+  repeated string labels = 1;
+  repeated string slices = 2;
+  repeated string actor_roles = 3;
+}
+
+message WorkflowScheduleInfo {
+  string cron = 1;
+  string timezone = 2;
+  string missed_policy = 3;
+  string next_fire_at = 4;
+  string last_fired_at = 5;
+}
+
+message WorkflowUsesAction {
+  string ref = 1;
+  map<string, string> with = 2;
+}
+
+message WorkflowAgentAction {
+  repeated string runs_on = 1;
+  string harness = 2;
+  string model = 3;
+  string slice = 4;
+  string role = 5;
+  repeated string write_paths = 6;
+  repeated string allowed_tools = 7;
+  int32 max_changesets = 8;
+  int32 max_turns = 9;
+  string prompt = 10;
+  string prompt_file = 11;
+  bool allow_untrusted_trigger = 12;
+  map<string, string> env = 13;
+}
+
+message WorkflowCheckDeclaration {
+  string check_key = 1;
+  string name = 2;
+  // "workflow", "steps.<id>", or "explicit".
+  string producer_mode = 3;
+  bool required = 4;
+  // "trusted", "review", or "disabled".
+  string local_ci = 5;
+}
+
+message WorkflowStepDefinition {
+  string id = 1;
+  string name = 2;
+  string condition = 3;
+  string action = 4;
+  WorkflowUsesAction uses = 5;
+  WorkflowBashAction bash = 6;
+  string worker = 7;
+  string http_url = 8;
+  WorkflowAgentAction agent = 9;
+  repeated string checks = 10;
+  int64 timeout_ms = 11;
+}
+
+message WorkflowPipelineStep {
+  int32 index = 1;
+  string id = 2;
+  string name = 3;
+  string condition = 4;
+  // "pending", "queued", "running", "waiting", "completed", "skipped", "canceled".
+  string phase = 5;
+  // "success", "failure", "canceled", "timed_out", "infra_error", "skipped", or "".
+  string conclusion = 6;
+  string child_run_id = 7;
+  string skip_reason = 8;
+  string action = 9;
+}
+
+message WorkflowRunSummary {
+  string id = 1;
+  string invocation_id = 2;
+  string phase = 3;
+  string conclusion = 4;
+  string reason = 5;
+  string event_kind = 6;
+  string action = 7;
+  string changeset_id = 8;
+  string patchset_id = 9;
+  string commit_id = 10;
+  string triggered_by = 11;
+  string triggered_by_kind = 12;
+  string error = 13;
+  string created_at = 14;
+  string started_at = 15;
+  string finished_at = 16;
+  bool is_preview = 17;
+}
+
+message WorkflowDefinition {
+  // Canonical "<rel_folder>/<name>" (or "<name>" at account root).
+  string id = 1;
+  string name = 2;
+  string folder = 3;
+  string config_file = 4;
+  // "config_workflows", "config_checks", or "workflow_file".
+  string source_origin = 5;
+  string display_name = 6;
+  string description = 7;
+  repeated string on = 8;
+  repeated string paths = 9;
+  repeated string changes = 10;
+  repeated string refs = 11;
+  repeated string secrets = 12;
+  repeated string reveal = 13;
+  repeated string network = 14;
+  string egress = 15;
+  repeated WorkflowCheckDeclaration checks = 16;
+  string concurrency_group = 17;
+  string concurrency_mode = 18;
+  int64 timeout_ms = 19;
+  int32 max_attempts = 20;
+  // "bash", "worker", "http", "uses", "steps", or "agent".
+  string action = 21;
+  string http_url = 22;
+  string worker = 23;
+  WorkflowBashAction bash = 24;
+  WorkflowUsesAction uses = 25;
+  repeated WorkflowStepDefinition steps = 26;
+  WorkflowAgentAction agent = 27;
+  map<string, string> secret_bindings = 28;
+  repeated WorkflowInputSpec inputs = 29;
+  WorkflowManualPolicy manual = 30;
+  string target_slice = 31;
+  string target_slice_id = 32;
+  string binding_status = 33;
+  string inherited_from = 34;
+  bool enabled = 35;
+  bool required = 36;
+  string execution_target = 37;
+  repeated string runs_on = 38;
+  WorkflowEventFilter filter = 39;
+  WorkflowScheduleInfo schedule = 40;
+  WorkflowRunSummary last_run = 41;
+  bool has_inputs = 42;
+  string definition_commit = 43;
+  string revision_digest = 44;
+  string authority_digest = 45;
+  // 4-tier authz projection applied: "public_metadata", "authorized_details",
+  // "admin_security", or "runtime_confidential".
+  string authz_tier = 46;
+  AllowedActions allowed_actions = 47;
+}
+
+message WorkflowDefinitionProblem {
+  string folder = 1;
+  string file = 2;
+  string name = 3;
+  string message = 4;
+}
+
+message WorkflowRun {
+  string id = 1;
+  string account = 2;
+  string workflow_id = 3;
+  string invocation_id = 4;
+  string folder = 5;
+  string action = 6;
+  string event_id = 7;
+  string event_kind = 8;
+  string changeset_id = 9;
+  string patchset_id = 10;
+  string subject_id = 11;
+  string commit_id = 12;
+  string target_ref = 13;
+  string definition_commit_id = 14;
+  string revision_digest = 15;
+  string authority_digest = 16;
+  // Lifecycle phase: "queued", "running", "waiting", "completed".
+  string phase = 17;
+  // When phase == "waiting": "steps", "external_callback", "retry_backoff", "concurrency", or "".
+  string waiting_reason = 18;
+  // When phase == "completed": "success", "failure", "canceled", "timed_out", "infra_error", "skipped".
+  string conclusion = 19;
+  // Structured machine reason (e.g. "superseded", "grant_revoked", "hosted_unavailable", "lease_expired").
+  string reason = 20;
+  string execution_target = 21;
+  string trust_class = 22;
+  string assigned_runner_id = 23;
+  string assigned_runner_name = 24;
+  int32 attempt = 25;
+  int32 max_attempts = 26;
+  int32 execution_epoch = 27;
+  string parent_run_id = 28;
+  string root_run_id = 29;
+  string scope_key = 30;
+  string step_key = 31;
+  int32 step_index = 32;
+  bool is_root = 33;
+  string rerun_of = 34;
+  string superseded_by_run_id = 35;
+  string error = 36;
+  int32 exit_code = 37;
+  int32 response_status = 38;
+  string details_url = 39;
+  string queue_reason = 40;
+  string triggered_by = 41;
+  string triggered_by_kind = 42;
+  map<string, string> inputs = 43;
+  map<string, string> outputs = 44;
+  RunMetrics metrics = 45;
+  string config_file = 46;
+  string template_id = 47;
+  string template_commit_id = 48;
+  bool is_preview = 49;
+  string preview_changeset_id = 50;
+  string preview_patchset_id = 51;
+  repeated WorkflowPipelineStep pipeline_steps = 52;
+  string target_slice_id = 53;
+  string target_slice_handle = 54;
+  int64 target_slice_version = 55;
+  repeated string checkout_prefixes = 56;
+  string checkout_scope_hash = 57;
+  string pinned_commit_id = 58;
+  int64 min_retained_seq = 59;
+  int64 log_archived_seq = 60;
+  string created_at = 61;
+  string started_at = 62;
+  string finished_at = 63;
+  string deadline = 64;
+  string authz_tier = 65;
+  AllowedActions allowed_actions = 66;
+}
+
+message GetFolderPolicyRequest {
+  string path = 1;
+  string ref = 2;
+}
+
+message FolderOwnerRule {
+  repeated string paths = 1;
+  repeated string owners = 2;
+  int32 require = 3;
+  int32 require_human = 4;
+}
+
+message FolderCheckDefinition {
+  string check_key = 1;
+  string name = 2;
+  string folder = 3;
+  string config_path = 4;
+  string producer_workflow_id = 5;
+  string producer_mode = 6;
+  repeated string paths = 7;
+  bool required = 8;
+  string local_ci = 9;
+  string inherited_from = 10;
+}
+
+message FolderSecretEntry {
+  string name = 1;
+  string secret_id = 2;
+  string source_folder = 3;
+  repeated string paths = 4;
+}
+
+message FolderPolicyProblem {
+  // "owners", "checks", or "workflows".
+  string kind = 1;
+  string folder = 2;
+  string file = 3;
+  string message = 4;
+}
+
+message FolderPolicyResponse {
+  string folder = 1;
+  string account = 2;
+  string commit_id = 3;
+  string ref = 4;
+  string owner_config_path = 5;
+  string owner_source_folder = 6;
+  repeated FolderOwnerRule owner_rules = 7;
+  repeated FolderCheckDefinition checks = 8;
+  repeated WorkflowDefinition workflows = 9;
+  repeated FolderSecretEntry secrets = 10;
+  bool can_view_secrets = 11;
+  bool can_manage_secrets = 12;
+  repeated string runner_ids = 13;
+  repeated string runner_names = 14;
+  repeated FolderPolicyProblem problems = 15;
+}
+
+message ListWorkflowsRequest {
+  string path = 1;
+  string ref = 2;
+  // "account_catalog", "slice_related", "folder_defined", or "folder_effective_checks".
+  string scope = 3;
+  string account = 4;
+  string slice = 5;
+  string folder_prefix = 6;
+  string trigger = 7;
+  optional bool has_schedule = 8;
+  optional bool has_manual = 9;
+  optional bool is_check_producer = 10;
+  string query = 11;
+  bool include_disabled = 12;
+  int32 page_size = 13;
+  string cursor = 14;
+}
+
+message ListWorkflowsResponse {
+  repeated WorkflowDefinition workflows = 1;
+  repeated WorkflowDefinitionProblem problems = 2;
+  string commit_id = 3;
+  string next_cursor = 4;
+  string source_ref = 5;
+  string projection_commit_id = 6;
+  string projection_status = 7;
+  string projection_updated_at = 8;
+}
+
+message GetWorkflowRequest {
+  string account = 1;
+  string workflow_id = 2;
+  string ref = 3;
+  bool include_last_run = 4;
+}
+
+message ListRunsRequest {
+  string account = 1;
+  string workflow_id = 2;
+  string changeset_id = 3;
+  // Server-side patchset filter applied BEFORE cursor pagination.
+  string patchset_id = 4;
+  string subject_id = 5;
+  string parent_run_id = 6;
+  string folder = 7;
+  string event_kind = 8;
+  string phase = 9;
+  string conclusion = 10;
+  bool include_steps = 11;
+  int32 limit = 12;
+  string cursor = 13;
+}
+
+message ListRunsResponse {
+  repeated WorkflowRun runs = 1;
+  string next_cursor = 2;
+}
+
+message GetRunRequest {
+  string run_id = 1;
+}
+
+message ListRunLogsRequest {
+  string run_id = 1;
+  int64 after_seq = 2;
+  int32 limit = 3;
+}
+
+message WorkflowRunLog {
+  int64 seq = 1;
+  int32 execution_epoch = 2;
+  string stream = 3;
+  string chunk = 4;
+  string created_at = 5;
+}
+
+message ListRunLogsResponse {
+  repeated WorkflowRunLog logs = 1;
+  int64 min_retained_seq = 2;
+  int64 log_archived_seq = 3;
+  bool has_more = 4;
+  int64 next_after_seq = 5;
+}
+
+message WorkflowRunArtifact {
+  string id = 1;
+  string name = 2;
+  int32 attempt = 3;
+  int64 size_bytes = 4;
+  string sha256 = 5;
+  string content_type = 6;
+  bool confidential = 7;
+  string state = 8;
+  string created_at = 9;
+  string expires_at = 10;
+  string download_url = 11;
+}
+
+message ListRunArtifactsRequest {
+  string run_id = 1;
+  int32 attempt = 2;
+}
+
+message ListRunArtifactsResponse {
+  repeated WorkflowRunArtifact artifacts = 1;
+}
+
+message TriggerWorkflowRequest {
+  string account = 1;
+  string workflow_id = 2;
+  string ref = 3;
+  string changeset_id = 4;
+  map<string, string> inputs = 5;
+  bool definition_from_changeset = 6;
+  // Optional idempotency key deduplicated over a 24h window.
+  string idempotency_key = 7;
+  // Two-step confirmation token issued by a dry_run or confirmation challenge.
+  string confirm_token = 8;
+  bool dry_run = 9;
+}
+
+message TriggerWorkflowResponse {
+  WorkflowRun run = 1;
+  bool confirmation_required = 2;
+  string confirm_token = 3;
+  string confirm_message = 4;
+  bool deduplicated = 5;
+}
+
+message RerunRunRequest {
+  string run_id = 1;
+  // Optional pipeline step key to retry a single child step without rerunning the entire root.
+  string step_key = 2;
+  string idempotency_key = 3;
+  string confirm_token = 4;
+  bool dry_run = 5;
+}
+
+message RerunRunResponse {
+  WorkflowRun run = 1;
+  bool confirmation_required = 2;
+  string confirm_token = 3;
+  string confirm_message = 4;
+  bool deduplicated = 5;
+}
+
+message CancelRunRequest {
+  string run_id = 1;
+  string reason = 2;
+  string idempotency_key = 3;
+  string confirm_token = 4;
+  bool dry_run = 5;
+}
+
+message CancelRunResponse {
+  WorkflowRun run = 1;
+  bool confirmation_required = 2;
+  string confirm_token = 3;
+  string confirm_message = 4;
+}
+
+message InspectTemplateRequest {
+  string ref = 1;
+  string caller_account = 2;
+}
+
+message TransitiveTemplatePin {
+  string ref = 1;
+  string resolved_commit_id = 2;
+  string revision_digest = 3;
+  int32 depth = 4;
+}
+
+message InspectTemplateResponse {
+  WorkflowDefinition template = 1;
+  string account = 2;
+  string folder = 3;
+  string commit_id = 4;
+  string resolved_ref = 5;
+  repeated string available_tags = 6;
+  string revision_digest = 7;
+  string authority_digest = 8;
+  repeated TransitiveTemplatePin transitive_pins = 9;
+}
+
+message WorkflowSliceGrant {
+  string account = 1;
+  string workflow_id = 2;
+  string defining_folder = 3;
+  string target_slice_id = 4;
+  string target_slice_handle = 5;
+  int64 target_slice_version = 6;
+  string checkout_scope_hash = 7;
+  string authority_digest = 8;
+  repeated string checkout_prefixes = 9;
+  string approved_by = 10;
+  string approved_at = 11;
+  string revoked_at = 12;
+  bool active = 13;
+}
+
+message ApproveSliceBindingRequest {
+  string account = 1;
+  string workflow_id = 2;
+  string target_slice = 3;
+  string ref = 4;
+}
+
+message RevokeSliceBindingRequest {
+  string account = 1;
+  string workflow_id = 2;
+  string target_slice = 3;
+  int64 target_slice_version = 4;
+  string checkout_scope_hash = 5;
+  string authority_digest = 6;
+}
+
+message RevokeSliceBindingResponse {
+  int32 revoked_grants = 1;
+  int32 canceled_runs = 2;
+}
+
+message ListSliceBindingsRequest {
+  string account = 1;
+  string workflow_id = 2;
+  string target_slice = 3;
+  bool include_revoked = 4;
+}
+
+message ListSliceBindingsResponse {
+  repeated WorkflowSliceGrant grants = 1;
+}
+
+// ---- WorkflowRunService runtime messages ----
+
+message StartWorkflowRunRequest {
+  string run_id = 1;
+  // GITSLICE_WORKFLOW_DISPATCH_SECRET (authorized exclusively for StartRun & StartCallback).
+  string dispatcher_key = 2;
+}
+
+message StartWorkflowCallbackRequest {
+  string run_id = 1;
+  string dispatcher_key = 2;
+  // Single-use callback token validated against the run's stored hash.
+  string callback_token = 3;
+}
+
+message StartWorkflowRunResponse {
+  WorkflowRun run = 1;
+  int32 execution_epoch = 2;
+  string lease_id = 3;
+  string event_json = 4;
+  map<string, string> modules = 5;
+  string main_module = 6;
+  string code_hash = 7;
+  map<string, string> secrets = 8;
+  repeated string reveal = 9;
+  repeated string network = 10;
+  // Centrally minted operation-scoped capability token bound to (run_id, attempt, epoch, step_id).
+  string run_token = 11;
+  repeated string allowed_ops = 12;
+  string callback_url = 13;
+  string state_json = 14;
+  int64 deadline_unix_ms = 15;
+  string action = 16;
+  string egress = 17;
+  string bash_script = 18;
+  string bash_runtime = 19;
+  string bash_size = 20;
+  string bash_checkout = 21;
+  repeated string bash_include = 22;
+  string bash_working_dir = 23;
+  map<string, string> bash_env = 24;
+  map<string, string> inputs = 25;
+  int64 timeout_ms = 26;
+  string checkout_layout = 27;
+  repeated string checkout_prefixes = 28;
+  string pinned_commit_id = 29;
+}
+
+message WorkflowRunTokenRequest {
+  string run_token = 1;
+}
+
+message FinishWorkflowRunRequest {
+  string run_token = 1;
+  // "success", "failure", "canceled", "timed_out", "infra_error", or "skipped".
+  string conclusion = 2;
+  string reason = 3;
+  string error = 4;
+  int32 exit_code = 5;
+  bool wait_for_callback = 6;
+  bool callback = 7;
+  RunMetrics metrics = 8;
+}
+
+message WorkflowRunLogLine {
+  string stream = 1;
+  string text = 2;
+}
+
+message AppendWorkflowRunLogRequest {
+  string run_token = 1;
+  repeated WorkflowRunLogLine lines = 2;
+}
+
+message WorkflowRunState {
+  string state_json = 1;
+}
+
+message SetWorkflowRunStateRequest {
+  string run_token = 1;
+  string state_json = 2;
+}
+
+message SetWorkflowRunDetailsUrlRequest {
+  string run_token = 1;
+  string details_url = 2;
+}
+
+message SetWorkflowRunOutputRequest {
+  string run_token = 1;
+  string key = 2;
+  string value = 3;
+}
+
+message ReportWorkflowCheckRequest {
+  string run_token = 1;
+  // Canonical check_key or folder-local check name owned by this workflow/step.
+  string check_key = 2;
+  // "running", "passed", "failed", or "skipped".
+  string status = 3;
+  string summary = 4;
+  string details_url = 5;
+  repeated CheckAnnotation annotations = 6;
+}
+
+message WorkflowReadFileRequest {
+  string run_token = 1;
+  string path = 2;
+  string at = 3;
+}
+
+message WorkflowReadFileResponse {
+  bool found = 1;
+  bytes content = 2;
+}
+
+message WorkflowListDirectoryRequest {
+  string run_token = 1;
+  string path = 2;
+  string at = 3;
+}
+
+message WorkflowDirectoryEntry {
+  string name = 1;
+  string path = 2;
+  string kind = 3;
+}
+
+message WorkflowListDirectoryResponse {
+  bool found = 1;
+  repeated WorkflowDirectoryEntry entries = 2;
+}
+
+message WorkflowDiffChangesetRequest {
+  string run_token = 1;
+  repeated string paths = 2;
+  string from_patchset = 3;
+}

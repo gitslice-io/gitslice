@@ -23,10 +23,10 @@ const (
 	agentSignupMethod     = "/gitslice.core.v1.AuthService/RegisterAgent"
 	agentJoinInviteMethod = "/gitslice.core.v1.AuthService/JoinAgentInvite"
 
-	// automationRunServicePrefix identifies unauthenticated-at-interceptor RPCs
-	// that carry a run token in the request body; failed token guesses get a
+	// workflowRunServicePrefix identifies unauthenticated-at-interceptor RPCs
+	// that carry a run capability token or dispatch secret; failed auth gets a
 	// dedicated strict per-IP budget.
-	automationRunServicePrefix = "/gitslice.core.v1.AutomationRunService/"
+	workflowRunServicePrefix = "/gitslice.core.v1.WorkflowRunService/"
 )
 
 // rpcGuard owns all transport-agnostic RPC admission policy shared by gRPC
@@ -50,9 +50,9 @@ func isPublicMethod(method string) bool {
 		method == "/gitslice.core.v1.AuthService/PollCliLogin" ||
 		method == agentSignupMethod ||
 		method == agentJoinInviteMethod ||
-		// A trigger run authenticates with its run token, in the request
-		// (design/34_triggers.md).
-		isAutomationRunMethod(method) ||
+		// A workflow run authenticates with its capability token or dispatcher key
+		// (design/34_workflows_and_checks.md).
+		isWorkflowRunMethod(method) ||
 		isHealthCheckMethod(method)
 }
 
@@ -64,8 +64,8 @@ func isAgentSignupMethod(method string) bool {
 	return method == agentSignupMethod || method == agentJoinInviteMethod
 }
 
-func isAutomationRunMethod(method string) bool {
-	return strings.HasPrefix(method, automationRunServicePrefix)
+func isWorkflowRunMethod(method string) bool {
+	return strings.HasPrefix(method, workflowRunServicePrefix)
 }
 
 func isAuthFailureCode(code codes.Code) bool {
@@ -81,9 +81,9 @@ func (g *rpcGuard) admit(ctx context.Context, transport, method, ipKey, authHead
 	if err := g.checkPreAuthIP(transport, ipKey); err != nil {
 		return nil, err
 	}
-	if isAutomationRunMethod(method) {
+	if isWorkflowRunMethod(method) {
 		if isUnary {
-			if err := g.peekAutomationRunFailure(transport, ipKey); err != nil {
+			if err := g.peekWorkflowRunFailure(transport, ipKey); err != nil {
 				return nil, err
 			}
 			ctx = withClientIPKey(ctx, ipKey)
@@ -136,28 +136,28 @@ func (g *rpcGuard) checkAgentSignup(transport, method, ipKey string) error {
 	return status.Error(codes.ResourceExhausted, "agent sign-up rate limit exceeded")
 }
 
-func (g *rpcGuard) peekAutomationRunFailure(transport, ipKey string) error {
-	if g.limiters == nil || g.limiters.automationFail == nil {
+func (g *rpcGuard) peekWorkflowRunFailure(transport, ipKey string) error {
+	if g.limiters == nil || g.limiters.workflowRunFail == nil {
 		return nil
 	}
-	if g.limiters.automationFail.Peek(ipKey) {
+	if g.limiters.workflowRunFail.Peek(ipKey) {
 		return nil
 	}
 	ratelimitRejectedTotal.Inc(metrics.Labels{"transport": transport})
-	return status.Error(codes.ResourceExhausted, "automation run authentication failure rate limit exceeded")
+	return status.Error(codes.ResourceExhausted, "workflow run authentication failure rate limit exceeded")
 }
 
-// recordAutomationRunFailure charges the automation-run auth-failure budget when an
-// AutomationRunService call fails authentication/authorization.
-func (g *rpcGuard) recordAutomationRunFailure(transport, ipKey string, code codes.Code) error {
-	if g.limiters == nil || g.limiters.automationFail == nil || ipKey == "" || !isAuthFailureCode(code) {
+// recordWorkflowRunFailure charges the workflow-run auth-failure budget when a
+// WorkflowRunService call fails authentication/authorization.
+func (g *rpcGuard) recordWorkflowRunFailure(transport, ipKey string, code codes.Code) error {
+	if g.limiters == nil || g.limiters.workflowRunFail == nil || ipKey == "" || !isAuthFailureCode(code) {
 		return nil
 	}
-	if g.limiters.automationFail.Allow(ipKey) {
+	if g.limiters.workflowRunFail.Allow(ipKey) {
 		return nil
 	}
 	ratelimitRejectedTotal.Inc(metrics.Labels{"transport": transport})
-	return status.Error(codes.ResourceExhausted, "automation run authentication failure rate limit exceeded")
+	return status.Error(codes.ResourceExhausted, "workflow run authentication failure rate limit exceeded")
 }
 
 func (g *rpcGuard) authenticate(ctx context.Context, authHeader string) (context.Context, error) {
@@ -223,8 +223,8 @@ func (g *rpcGuard) grpcUnaryInterceptor() grpc.UnaryServerInterceptor {
 			return nil, err
 		}
 		resp, err := handler(ctx, req)
-		if isAutomationRunMethod(info.FullMethod) {
-			if limitErr := g.recordAutomationRunFailure("grpc", ipKey, status.Code(err)); limitErr != nil {
+		if isWorkflowRunMethod(info.FullMethod) {
+			if limitErr := g.recordWorkflowRunFailure("grpc", ipKey, status.Code(err)); limitErr != nil {
 				return nil, limitErr
 			}
 		}

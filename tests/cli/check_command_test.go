@@ -11,8 +11,8 @@ import (
 )
 
 // TestCheckCommandsAndFailingSubmitTail covers fb_d155: a submit blocked by a
-// failing required check prints the end of its log, gs auto runs|logs|rerun
-// work by automation/check name, and gs rpc call streams a server-streaming RPC.
+// failing required check prints the end of its log, `gs workflow runs|logs|rerun`
+// work by workflow/check name, and `gs rpc call` works against v2 WorkflowService.
 func TestCheckCommandsAndFailingSubmitTail(t *testing.T) {
 	t.Setenv("GITSLICE_RUNNER_POLL_INTERVAL", "200ms")
 	ts := startTestServer(t)
@@ -21,7 +21,7 @@ func TestCheckCommandsAndFailingSubmitTail(t *testing.T) {
 	loginTestCLI(t, ts, home, workspace)
 	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
 	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml",
-		"version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    required: true\n    action:\n      bash:\n        run: \"echo first-line; echo check-log-marker; exit 1\"\n")
+		"version: 2\nchecks:\n  unit:\n    required: true\n    runs_on:\n      self_hosted: [check-cmd-ci]\n      host_exec: true\n    run: \"echo first-line; echo check-log-marker; exit 1\"\n")
 	runCLI(t, home, workspace, "create", "--message", "checks", "--all", "--submit")
 
 	ctx, stop := context.WithCancel(context.Background())
@@ -35,7 +35,7 @@ func TestCheckCommandsAndFailingSubmitTail(t *testing.T) {
 		select {
 		case <-done:
 		case <-time.After(10 * time.Second):
-			t.Error("the daemon did not stop")
+			t.Error("the runner did not stop")
 		}
 	}()
 	var listed struct {
@@ -43,7 +43,7 @@ func TestCheckCommandsAndFailingSubmitTail(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"daemons"`
 	}
-	waitUntil(t, "the daemon to come online", 20*time.Second, func() bool {
+	waitUntil(t, "the runner to come online", 20*time.Second, func() bool {
 		return json.Unmarshal([]byte(runCLI(t, home, workspace, "runner", "status", "--json")), &listed) == nil && len(listed.Daemons) == 1
 	})
 	runCLI(t, home, workspace, "slice", "set-runner", "acme/payment", listed.Daemons[0].ID)
@@ -56,31 +56,30 @@ func TestCheckCommandsAndFailingSubmitTail(t *testing.T) {
 
 	state := workspaceState(t, workspace)
 	var runs string
-	waitUntil(t, "the automation run to settle as failed", 10*time.Second, func() bool {
-		runs = runCLI(t, home, workspace, "auto", "runs", "--changeset", state.CurrentChangesetID)
-		return strings.Contains(runs, "failed") && strings.Contains(runs, "payment/unit") && strings.Contains(runs, "arun_")
+	waitUntil(t, "the workflow run to settle as failed", 10*time.Second, func() bool {
+		runs = runCLI(t, home, workspace, "workflow", "runs", "--changeset", state.CurrentChangesetID)
+		return (strings.Contains(runs, "failure") || strings.Contains(runs, "failed")) && strings.Contains(runs, "payment/unit") && strings.Contains(runs, "wrun_")
 	})
-	if logs := runCLI(t, home, workspace, "auto", "logs", "unit"); !strings.Contains(logs, "first-line") || !strings.Contains(logs, "check-log-marker") {
-		t.Fatalf("gs auto logs unit =\n%s", logs)
+	if logs := runCLI(t, home, workspace, "workflow", "logs", "unit"); !strings.Contains(logs, "first-line") || !strings.Contains(logs, "check-log-marker") {
+		t.Fatalf("gs workflow logs unit =\n%s", logs)
 	}
-	if tail := runCLI(t, home, workspace, "auto", "logs", "payment/unit", "--tail", "1"); strings.Contains(tail, "first-line") {
-		t.Fatalf("gs auto logs --tail 1 =\n%s", tail)
+	if tail := runCLI(t, home, workspace, "workflow", "logs", "payment/unit", "--tail", "1"); strings.Contains(tail, "first-line") {
+		t.Fatalf("gs workflow logs --tail 1 =\n%s", tail)
 	}
-	listResp := runCLI(t, home, workspace, "rpc", "call", "gitslice.core.v1.CheckService/ListCheckRuns", `{"changeset_id":"`+state.CurrentChangesetID+`"}`)
-	var checks struct {
+	listResp := runCLI(t, home, workspace, "rpc", "call", "gitslice.core.v1.WorkflowService/ListRuns", `{"changeset_id":"`+state.CurrentChangesetID+`"}`)
+	var wfRuns struct {
 		Runs []struct {
 			ID string `json:"id"`
 		} `json:"runs"`
 	}
-	if err := json.Unmarshal([]byte(listResp), &checks); err != nil || len(checks.Runs) != 1 {
-		t.Fatalf("ListCheckRuns: %+v %v\nraw:\n%s", checks, err, listResp)
+	if err := json.Unmarshal([]byte(listResp), &wfRuns); err != nil || len(wfRuns.Runs) != 1 {
+		t.Fatalf("WorkflowService/ListRuns: %+v %v\nraw:\n%s", wfRuns, err, listResp)
 	}
-	stream := runCLI(t, home, workspace, "rpc", "call", "gitslice.core.v1.CheckService/StreamCheckRun", `{"run_id":"`+checks.Runs[0].ID+`"}`)
-	lines := strings.Split(strings.TrimSpace(stream), "\n")
-	if len(lines) == 0 || !strings.Contains(stream, "check-log-marker") || !strings.HasPrefix(lines[0], "{") {
-		t.Fatalf("gs rpc call StreamCheckRun =\n%s", stream)
+	logResp := runCLI(t, home, workspace, "rpc", "call", "gitslice.core.v1.WorkflowService/ListRunLogs", `{"run_id":"`+wfRuns.Runs[0].ID+`"}`)
+	if !strings.Contains(logResp, "check-log-marker") {
+		t.Fatalf("gs rpc call WorkflowService/ListRunLogs =\n%s", logResp)
 	}
-	if rerun := runCLI(t, home, workspace, "auto", "rerun", "unit"); !strings.Contains(rerun, "rerunning payment/unit") {
-		t.Fatalf("gs auto rerun =\n%s", rerun)
+	if rerun := runCLI(t, home, workspace, "workflow", "rerun", "unit"); !strings.Contains(rerun, "rerunning payment/unit") {
+		t.Fatalf("gs workflow rerun =\n%s", rerun)
 	}
 }

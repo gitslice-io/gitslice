@@ -9,7 +9,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/friction"
 	"gitslice.io/gitslice/cli/internal/transcripts"
 	"gitslice.io/gitslice/cli/internal/workspace"
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 // Output is the structured JSON representation of `gs config list` / `gs config set`.
@@ -215,21 +215,21 @@ func runSet(app clibase.App, opts clibase.Options, key, value string) error {
 		if strings.EqualFold(value, "auto") || strings.EqualFold(value, "default") {
 			cfg.LocalCICPUs = ""
 		} else {
-			parsed, perr := checks.ParseCPUs(value)
+			parsed, perr := workflowspec.ParseCPUs(value)
 			if perr != nil {
 				return clibase.UserError("invalid_config_value", fmt.Sprintf("invalid local_ci_cpus %q: %v", value, perr), "Pass a positive CPU count such as 4 or 8, or auto to reset.")
 			}
-			cfg.LocalCICPUs = checks.FormatCPUs(parsed)
+			cfg.LocalCICPUs = workflowspec.FormatCPUs(parsed)
 		}
 	case "local_ci_memory":
 		if strings.EqualFold(value, "auto") || strings.EqualFold(value, "default") {
 			cfg.LocalCIMemory = ""
 		} else {
-			parsed, perr := checks.ParseMemoryBytes(value)
+			parsed, perr := workflowspec.ParseMemoryBytes(value)
 			if perr != nil {
 				return clibase.UserError("invalid_config_value", fmt.Sprintf("invalid local_ci_memory %q: %v", value, perr), "Pass a memory size such as 4g or 8g, or auto to reset.")
 			}
-			cfg.LocalCIMemory = checks.FormatMemoryBytes(parsed)
+			cfg.LocalCIMemory = workflowspec.FormatMemoryBytes(parsed)
 		}
 	case "feedback_prompt":
 		if strings.EqualFold(value, "default") {

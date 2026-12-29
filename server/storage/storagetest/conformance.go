@@ -34,7 +34,8 @@ type Fixture struct {
 	Derived     storage.DerivedIndexStore
 	Repository  storage.RepositoryStore
 	Slices      storage.SliceStore
-	Checks      storage.CheckStore
+	Runners     storage.RunnerStore
+	Workflows   storage.WorkflowV2Store
 	Coordinator storage.LeaseCoordinator
 	NewLimiter  func(prefix string, rps float64, burst int, ttl time.Duration) ratelimit.QuotaLimiter
 	Objects     ObjectWriter
@@ -59,8 +60,8 @@ func RunContractSuite(t *testing.T, newFixture func(t *testing.T) Fixture) {
 	t.Run("OutboxAndDerivedIndexes", func(t *testing.T) {
 		testOutboxAndDerivedIndexes(t, newFixture(t))
 	})
-	t.Run("CheckRunAttemptsAndLeaseClaims", func(t *testing.T) {
-		testCheckRunAttemptsAndLeaseClaims(t, newFixture(t))
+	t.Run("WorkflowV2AttemptsClaimsAndVerdicts", func(t *testing.T) {
+		testWorkflowV2AttemptsClaimsAndVerdicts(t, newFixture(t))
 	})
 	t.Run("SecretPathPrecedenceAndUniqueness", func(t *testing.T) {
 		testSecretPathPrecedenceAndUniqueness(t, newFixture(t))
@@ -277,7 +278,10 @@ func testOutboxAndDerivedIndexes(t *testing.T, f Fixture) {
 	}
 }
 
-func testCheckRunAttemptsAndLeaseClaims(t *testing.T, f Fixture) {
+func testWorkflowV2AttemptsClaimsAndVerdicts(t *testing.T, f Fixture) {
+	if f.Workflows == nil || f.Runners == nil {
+		t.Skip("backend does not expose WorkflowV2Store/RunnerStore")
+	}
 	ctx := context.Background()
 	ref, err := f.Repository.GetRef(ctx, storage.DefaultTargetRef)
 	if err != nil {
@@ -285,235 +289,76 @@ func testCheckRunAttemptsAndLeaseClaims(t *testing.T, f Fixture) {
 	}
 	cs, ps := createChangesetWithFile(t, ctx, f, ref.CommitId, f.PathPrefix+"/ci.txt", []byte("ci"))
 
-	// Concurrent CreateCheckRun for the same (patchset, check_name) must produce
-	// strictly distinct attempts 1..N without deadlocking or duplicating attempts.
-	const workers = 4
-	attempts := make([]int32, workers)
-	errs := make([]error, workers)
+	runnerA, err := f.Runners.RegisterRunner(ctx, storage.RunnerInput{
+		SubjectID: f.AuthorID, Account: f.AccountSlug, Name: "runner-a", Runtime: "runner", Version: "2.0.0",
+	})
+	if err != nil {
+		t.Fatalf("RegisterRunner(a): %v", err)
+	}
+	runnerB, err := f.Runners.RegisterRunner(ctx, storage.RunnerInput{
+		SubjectID: f.AuthorID, Account: f.AccountSlug, Name: "runner-b", Runtime: "runner", Version: "2.0.0",
+	})
+	if err != nil {
+		t.Fatalf("RegisterRunner(b): %v", err)
+	}
+	if err := f.Workflows.PutRevision(ctx, storage.WorkflowRevisionRecord{
+		RevisionDigest: "sha256:conf_rev_1", AccountID: f.AccountSlug, WorkflowID: "ci/unit",
+		CompiledSpecJSON: `{"id":"ci/unit"}`, AuthorityDigest: "sha256:conf_auth_1",
+	}); err != nil {
+		t.Fatalf("PutRevision: %v", err)
+	}
+	evID, _, err := f.Workflows.IngestDeduplicatedEvent(ctx, storage.WorkflowEventRecord{
+		ID: "evt_conf_1", AccountID: f.AccountSlug, Kind: "changeset.created", ChangesetID: cs.Id, PatchsetID: ps.Id,
+	}, "ci/unit", "event", "", 0)
+	if err != nil {
+		t.Fatalf("IngestDeduplicatedEvent: %v", err)
+	}
+	if _, _, err := f.Workflows.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID: "inv_conf_1", AccountID: f.AccountSlug, WorkflowID: "ci/unit", EventID: evID,
+		RevisionDigest: "sha256:conf_rev_1", MaxAttempts: 3,
+	}); err != nil {
+		t.Fatalf("CreateOrGetInvocation: %v", err)
+	}
+	if err := f.Workflows.CreateRootRun(ctx, storage.WorkflowRunRecord{
+		ID: "run_conf_1", AccountID: f.AccountSlug, WorkflowID: "ci/unit", InvocationID: "inv_conf_1",
+		ChangesetID: cs.Id, PatchsetID: ps.Id, ExecutionTarget: "runner", TrustClass: "pool",
+	}); err != nil {
+		t.Fatalf("CreateRootRun: %v", err)
+	}
+
+	// Simultaneous runner claims must yield exactly 1 winner.
+	var wins int
+	var mu sync.Mutex
 	var wg sync.WaitGroup
-	wg.Add(workers)
-	for i := 0; i < workers; i++ {
-		i := i
-		go func() {
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		rid := runnerA.Id
+		if i%2 == 1 {
+			rid = runnerB.Id
+		}
+		go func(idx int, runnerID string) {
 			defer wg.Done()
-			run, err := f.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-				ChangesetID: cs.Id,
-				PatchsetID:  ps.Id,
-				CheckName:   "unit-tests",
-				DaemonID:    "daemon_ci_1",
-				Status:      "queued",
-			})
-			if err != nil {
-				errs[i] = err
-				return
+			if _, _, cerr := f.Workflows.ClaimRunnerRun(ctx, "run_conf_1", runnerID, fmt.Sprintf("s%d", idx), fmt.Sprintf("l%d", idx), 0, 15*time.Second, 90*time.Second); cerr == nil {
+				mu.Lock()
+				wins++
+				mu.Unlock()
 			}
-			attempts[i] = run.Attempt
-		}()
+		}(i, rid)
 	}
 	wg.Wait()
-
-	seen := map[int32]bool{}
-	for i := 0; i < workers; i++ {
-		if errs[i] != nil {
-			t.Fatalf("CreateCheckRun worker %d failed: %v", i, errs[i])
-		}
-		if seen[attempts[i]] {
-			t.Fatalf("duplicate check run attempt %d across concurrent creates: %v", attempts[i], attempts)
-		}
-		seen[attempts[i]] = true
+	if wins != 1 {
+		t.Fatalf("expected exactly 1 simultaneous claim winner, got %d", wins)
 	}
-
-	// ClaimCheckRuns hands the latest active queued run to only one instance.
-	claimedA, err := f.Checks.ClaimCheckRuns(ctx, "daemon_ci_1", "inst-a", 10, 30*time.Second)
-	if err != nil {
-		t.Fatalf("ClaimCheckRuns(inst-a): %v", err)
+	if err := f.Workflows.AckDispatch(ctx, "run_conf_1", 1); err != nil {
+		t.Fatalf("AckDispatch: %v", err)
 	}
-	if len(claimedA) == 0 {
-		t.Fatal("expected inst-a to claim at least one queued run")
+	exitZero := 0
+	if _, err := f.Workflows.FinishRunAndPromoteStaged(ctx, "run_conf_1", 1, "success", "none", &exitZero); err != nil {
+		t.Fatalf("FinishRunAndPromoteStaged: %v", err)
 	}
-	claimedB, err := f.Checks.ClaimCheckRuns(ctx, "daemon_ci_1", "inst-b", 10, 30*time.Second)
-	if err != nil {
-		t.Fatalf("ClaimCheckRuns(inst-b): %v", err)
-	}
-	if len(claimedB) != 0 {
-		t.Fatalf("expected inst-b to claim 0 already-claimed runs, got %d", len(claimedB))
-	}
-
-	if err := f.Checks.RenewCheckRunClaim(ctx, claimedA[0].Id, "inst-a", 45*time.Second); err != nil {
-		t.Fatalf("RenewCheckRunClaim: %v", err)
-	}
-	if err := f.Checks.ReleaseCheckRunClaims(ctx, "inst-a"); err != nil {
-		t.Fatalf("ReleaseCheckRunClaims: %v", err)
-	}
-	claimedB2, err := f.Checks.ClaimCheckRuns(ctx, "daemon_ci_1", "inst-b", 10, 30*time.Second)
-	if err != nil {
-		t.Fatalf("ClaimCheckRuns(inst-b after release): %v", err)
-	}
-	if len(claimedB2) == 0 {
-		t.Fatal("expected inst-b to claim released run")
-	}
-
-	// Reuse this fixture to exercise ListDaemonCheckRunsSince with distinct daemon IDs
-	// (avoids spinning up an extra database on slow DDL backends like TiDB).
-	t.Run("DaemonCheckRunsSince", func(t *testing.T) {
-		testDaemonCheckRunsSince(t, f, cs, ps)
-	})
-}
-
-func testDaemonCheckRunsSince(t *testing.T, f Fixture, cs *corev1.Changeset, ps *corev1.Patchset) {
-	ctx := context.Background()
-
-	// Empty or whitespace-only daemon list returns nil without hitting errors.
-	empty, err := f.Checks.ListDaemonCheckRunsSince(ctx, []string{"", "   "}, time.Now().Add(-time.Hour), 100)
-	if err != nil {
-		t.Fatalf("ListDaemonCheckRunsSince(empty): %v", err)
-	}
-	if len(empty) != 0 {
-		t.Fatalf("expected 0 runs for empty daemon list, got %d", len(empty))
-	}
-
-	// Create runs across three daemons:
-	// - daemon_stats_a: 1 passed, 1 failed, 1 active running
-	// - daemon_stats_b: 1 active queued
-	// - daemon_stats_other: 1 passed (must be excluded)
-	// Create a superseded "running" run on daemon_stats_a (attempt 1 running,
-	// immediately superseded by attempt 2 passed) and verify ListDaemonCheckRunsSince
-	// excludes the superseded active row rather than counting it as live running.
-	supersededRunning, err := f.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps.Id,
-		CheckName:   "unit",
-		DaemonID:    "daemon_stats_a",
-		Provenance:  "ci",
-		Status:      "running",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun(superseded running): %v", err)
-	}
-	runPass, err := f.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps.Id,
-		CheckName:   "unit",
-		DaemonID:    "daemon_stats_a",
-		Provenance:  "ci",
-		Status:      "queued",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun(pass): %v", err)
-	}
-	_ = supersededRunning
-	if _, err := f.Checks.UpdateCheckRunStatus(ctx, runPass.Id, "running", 0, ""); err != nil {
-		t.Fatalf("UpdateCheckRunStatus(running): %v", err)
-	}
-	if _, err := f.Checks.UpdateCheckRunStatus(ctx, runPass.Id, "passed", 0, "ok"); err != nil {
-		t.Fatalf("UpdateCheckRunStatus(passed): %v", err)
-	}
-
-	runFail, err := f.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps.Id,
-		CheckName:   "lint",
-		DaemonID:    "daemon_stats_a",
-		Provenance:  "ci",
-		Status:      "failed",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun(fail): %v", err)
-	}
-	runRunning, err := f.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps.Id,
-		CheckName:   "e2e",
-		DaemonID:    "daemon_stats_a",
-		Provenance:  "ci",
-		Status:      "running",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun(running): %v", err)
-	}
-	runQueued, err := f.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps.Id,
-		CheckName:   "build",
-		DaemonID:    "daemon_stats_b",
-		Provenance:  "ci",
-		Status:      "queued",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun(queued): %v", err)
-	}
-	if _, err := f.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps.Id,
-		CheckName:   "other-check",
-		DaemonID:    "daemon_stats_other",
-		Provenance:  "ci",
-		Status:      "passed",
-	}); err != nil {
-		t.Fatalf("CreateCheckRun(other): %v", err)
-	}
-
-	// Multi-daemon query (with duplicate daemon ID) returns all 4 runs for a & b, excluding other.
-	got, err := f.Checks.ListDaemonCheckRunsSince(ctx, []string{"daemon_stats_a", "daemon_stats_b", "daemon_stats_a"}, time.Now().Add(-time.Hour), 100)
-	if err != nil {
-		t.Fatalf("ListDaemonCheckRunsSince(a,b): %v", err)
-	}
-	if len(got) != 4 {
-		t.Fatalf("ListDaemonCheckRunsSince(a,b) len = %d, want 4", len(got))
-	}
-	seenIDs := map[string]*corev1.CheckRun{}
-	for _, r := range got {
-		if r.DaemonId != "daemon_stats_a" && r.DaemonId != "daemon_stats_b" {
-			t.Fatalf("unexpected daemon_id %q in result", r.DaemonId)
-		}
-		if r.CreatedAt == "" {
-			t.Fatalf("expected CreatedAt on run %s", r.Id)
-		}
-		seenIDs[r.Id] = r
-	}
-	for _, wantID := range []string{runPass.Id, runFail.Id, runRunning.Id, runQueued.Id} {
-		if seenIDs[wantID] == nil {
-			t.Fatalf("missing expected run %s in ListDaemonCheckRunsSince output", wantID)
-		}
-	}
-	if seenIDs[runPass.Id].StartedAt == "" || seenIDs[runPass.Id].FinishedAt == "" {
-		t.Fatalf("expected StartedAt and FinishedAt on passed run, got %+v", seenIDs[runPass.Id])
-	}
-
-	// Future `since` filters out completed runs while retaining active (queued/running) runs.
-	activeOnly, err := f.Checks.ListDaemonCheckRunsSince(ctx, []string{"daemon_stats_a", "daemon_stats_b"}, time.Now().Add(time.Hour), 100)
-	if err != nil {
-		t.Fatalf("ListDaemonCheckRunsSince(future since): %v", err)
-	}
-	if len(activeOnly) != 2 {
-		t.Fatalf("future since returned %d runs, want 2 active runs", len(activeOnly))
-	}
-	for _, r := range activeOnly {
-		if r.Status != "queued" && r.Status != "running" {
-			t.Fatalf("future since unexpectedly returned terminal run %s (%s)", r.Id, r.Status)
-		}
-	}
-
-	// Limit caps returned rows.
-	capped, err := f.Checks.ListDaemonCheckRunsSince(ctx, []string{"daemon_stats_a", "daemon_stats_b"}, time.Now().Add(-time.Hour), 2)
-	if err != nil {
-		t.Fatalf("ListDaemonCheckRunsSince(limit=2): %v", err)
-	}
-	if len(capped) != 2 {
-		t.Fatalf("limit=2 returned %d runs, want 2", len(capped))
-	}
-
-	// Aggregation helper produces valid stats from backend rows.
-	daemonARuns, err := f.Checks.ListDaemonCheckRunsSince(ctx, []string{"daemon_stats_a"}, time.Now().Add(-time.Hour), 100)
-	if err != nil {
-		t.Fatalf("ListDaemonCheckRunsSince(a): %v", err)
-	}
-	statsResp, err := storage.BuildDaemonStats(&corev1.AgentDaemon{Id: "daemon_stats_a"}, daemonARuns, "24h", time.Now().UTC(), 10)
-	if err != nil {
-		t.Fatalf("BuildDaemonStats: %v", err)
-	}
-	if s := statsResp.GetSummary(); s.GetTotalRuns() != 3 || s.GetPassedRuns() != 1 || s.GetFailedRuns() != 1 || s.GetRunningRuns() != 1 {
-		t.Fatalf("unexpected BuildDaemonStats summary: %+v", s)
+	runs, err := f.Workflows.ListRunnerRunsSince(ctx, []string{runnerA.Id, runnerB.Id}, time.Now().Add(-time.Hour), 50)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("ListRunnerRunsSince = (%d, %v), want 1", len(runs), err)
 	}
 }
 

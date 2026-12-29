@@ -639,11 +639,11 @@ func TestGitMirrorFollowerSnapshotPreservesGitsliceFolder(t *testing.T) {
 
 	// Seed Gitslice slice with root & nested .gitslice/** files plus a stale
 	// non-.gitslice file before configuring the follow mirror.
-	rootCfg := "version: 1\n"
-	nestedAuto := "version: 1\nautomations:\n  - name: codeintel\n    command: bash scripts/codeintel.sh\n"
+	rootCfg := "version: 2\n"
+	nestedAuto := "version: 2\non: [manual]\nruns_on: pool\nbash:\n  container:\n    image: alpine\n  run: bash scripts/codeintel.sh\n"
 	scriptBody := "#!/usr/bin/env bash\necho ok\n"
 	commitSliceFile(t, alice, h, mem, paymentRef, "/acme/payment/.gitslice/config.yaml", rootCfg)
-	commitSliceFile(t, alice, h, mem, paymentRef, "/acme/payment/turbo/.gitslice/automations/codeintel.yaml", nestedAuto)
+	commitSliceFile(t, alice, h, mem, paymentRef, "/acme/payment/turbo/.gitslice/workflows/codeintel.yaml", nestedAuto)
 	commitSliceFile(t, alice, h, mem, paymentRef, "/acme/payment/turbo/.gitslice/scripts/codeintel.sh", scriptBody)
 	commitSliceFile(t, alice, h, mem, paymentRef, "/acme/payment/stale.txt", "should be removed\n")
 
@@ -722,7 +722,7 @@ func TestGitMirrorFollowerSnapshotPreservesGitsliceFolder(t *testing.T) {
 	commit1 := st1.GetLastPushedNativeCommit()
 	assertFile(commit1, "/acme/payment/README.md", "# Upstream\n")
 	assertFile(commit1, "/acme/payment/.gitslice/config.yaml", rootCfg)
-	assertFile(commit1, "/acme/payment/turbo/.gitslice/automations/codeintel.yaml", nestedAuto)
+	assertFile(commit1, "/acme/payment/turbo/.gitslice/workflows/codeintel.yaml", nestedAuto)
 	assertFile(commit1, "/acme/payment/turbo/.gitslice/scripts/codeintel.sh", scriptBody)
 	assertMissing(commit1, "/acme/payment/stale.txt")
 
@@ -786,7 +786,7 @@ func TestGitMirrorFollowerSnapshotPreservesGitsliceFolder(t *testing.T) {
 	assertFile(commit2, "/acme/payment/reborn.txt", "reborn\n")
 	assertFile(commit2, "/acme/payment/.gitslice/upstream.yaml", "version: 1\n")
 	assertFile(commit2, "/acme/payment/.gitslice/config.yaml", rootCfg)
-	assertFile(commit2, "/acme/payment/turbo/.gitslice/automations/codeintel.yaml", nestedAuto)
+	assertFile(commit2, "/acme/payment/turbo/.gitslice/workflows/codeintel.yaml", nestedAuto)
 	assertFile(commit2, "/acme/payment/turbo/.gitslice/scripts/codeintel.sh", scriptBody)
 	assertMissing(commit2, "/acme/payment/README.md")
 }
@@ -883,13 +883,13 @@ func TestGitMirrorFollowerAllowsGitsliceOnlySubmit(t *testing.T) {
 	}
 
 	// 1. Changeset touching ONLY root & nested .gitslice/** files submits cleanly.
-	cfgYAML := "version: 1\n"
-	autoYAML := "version: 1\nautomations:\n  - name: codeintel\n    command: echo ok\n"
+	cfgYAML := "version: 2\n"
+	autoYAML := "version: 2\non: [manual]\nruns_on: pool\nbash:\n  container:\n    image: alpine\n  run: echo ok\n"
 	upCfg := upload(paymentRef, cfgYAML)
 	upAuto := upload(paymentRef, autoYAML)
-	gitsliceOnly := makeDraft(paymentRef, "Configure .gitslice automations", []*corev1.FileEdit{
+	gitsliceOnly := makeDraft(paymentRef, "Configure .gitslice workflows", []*corev1.FileEdit{
 		{Op: "upsert", Path: "/acme/payment/.gitslice/config.yaml", BlobId: upCfg.GetBlobId(), ContentHash: upCfg.GetContentHash(), Mode: 0o100644},
-		{Op: "upsert", Path: "/acme/payment/turbo/.gitslice/automations/codeintel.yaml", BlobId: upAuto.GetBlobId(), ContentHash: upAuto.GetContentHash(), Mode: 0o100644},
+		{Op: "upsert", Path: "/acme/payment/turbo/.gitslice/workflows/codeintel.yaml", BlobId: upAuto.GetBlobId(), ContentHash: upAuto.GetContentHash(), Mode: 0o100644},
 	})
 	if _, err := h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: gitsliceOnly.GetId()}); err != nil {
 		t.Fatalf("expected .gitslice-only changeset to submit on follower slice, got: %v", err)
@@ -903,7 +903,7 @@ func TestGitMirrorFollowerAllowsGitsliceOnlySubmit(t *testing.T) {
 	}
 	gotAuto, err := h.Repository.ReadFile(alice, &corev1.ReadFileRequest{
 		CommitId: headAfter.GetCommitId(),
-		Path:     "/acme/payment/turbo/.gitslice/automations/codeintel.yaml",
+		Path:     "/acme/payment/turbo/.gitslice/workflows/codeintel.yaml",
 	})
 	if err != nil || string(gotAuto.GetData()) != autoYAML {
 		t.Fatalf("ReadFile after .gitslice-only submit = (%q, %v)", string(gotAuto.GetData()), err)
@@ -947,7 +947,7 @@ func TestGitMirrorFollowerAllowsGitsliceOnlySubmit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	upOverlap := upload(overlapSlice.GetRef(), "version: 1\n# updated via overlap\n")
+	upOverlap := upload(overlapSlice.GetRef(), "version: 2\n# updated via overlap\n")
 	overlapGitslice := makeDraft(overlapSlice.GetRef(), "Update .gitslice via overlapping slice", []*corev1.FileEdit{
 		{Op: "upsert", Path: "/acme/payment/.gitslice/config.yaml", BlobId: upOverlap.GetBlobId(), ContentHash: upOverlap.GetContentHash(), Mode: 0o100644},
 	})
@@ -978,7 +978,7 @@ func TestGitMirrorFollowerAllowsGitsliceOnlySubmit(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SetSliceGitMirror open_pull_requests: %v", err)
 	}
-	upOpenPRCfg := upload(paymentRef, "version: 1\n# open_prs follower\n")
+	upOpenPRCfg := upload(paymentRef, "version: 2\n# open_prs follower\n")
 	openPRGitslice := makeDraft(paymentRef, "Update .gitslice on open_prs follower", []*corev1.FileEdit{
 		{Op: "upsert", Path: "/acme/payment/.gitslice/config.yaml", BlobId: upOpenPRCfg.GetBlobId(), ContentHash: upOpenPRCfg.GetContentHash(), Mode: 0o100644},
 	})

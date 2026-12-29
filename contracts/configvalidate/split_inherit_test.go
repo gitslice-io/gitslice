@@ -3,17 +3,18 @@ package configvalidate
 import (
 	"testing"
 
-	configv1 "gitslice.io/gitslice/proto/config/v1"
+	configv2 "gitslice.io/gitslice/proto/config/v2"
 )
 
-func TestValidateFilesSplitInheritsSiblingConfigDefaultsAndServices(t *testing.T) {
-	resp := ValidateFiles([]*configv1.ConfigFileInput{
+func TestValidateFilesWorkflowInheritsSiblingConfigDefaultsAndServices(t *testing.T) {
+	resp := ValidateFiles([]*configv2.ConfigFileInput{
 		{
 			Path: ".gitslice/config.yaml",
-			Content: []byte(`version: 1
+			Content: []byte(`version: 2
 defaults:
-  runs_on: [ci]
-  image: node:22
+  runs_on: pool
+  container:
+    image: node:22
   checkout: folder
   exclude: [turbo/packages/db/src/migrations/meta]
 services:
@@ -22,15 +23,19 @@ services:
 `),
 		},
 		{
-			Path: ".gitslice/automations/db.yaml",
-			Content: []byte(`version: 1
-automations:
+			Path: ".gitslice/workflows/test-migrate.yaml",
+			Content: []byte(`version: 2
+inherit_defaults: true
+on: [changeset]
+checks:
   test-migrate:
-    on: [changeset.created, changeset.updated]
-    action:
-      bash:
-        services: [postgres]
-        run: pnpm test:migrate
+    required: true
+    from: workflow
+bash:
+  container:
+    image: node:22
+    services: [postgres]
+  run: pnpm test:migrate
 `),
 		},
 	}, Options{IncludeParsed: true})
@@ -40,23 +45,23 @@ automations:
 	if len(resp.GetFiles()) != 2 {
 		t.Fatalf("files count = %d, want 2", len(resp.GetFiles()))
 	}
-	var splitRes *configv1.FileValidationResult
+	var wfRes *configv2.FileValidationResult
 	for _, f := range resp.GetFiles() {
-		if f.GetPath() == ".gitslice/automations/db.yaml" {
-			splitRes = f
+		if f.GetPath() == ".gitslice/workflows/test-migrate.yaml" {
+			wfRes = f
 		}
 	}
-	if splitRes == nil || splitRes.GetAutomations() == nil {
-		t.Fatalf("missing parsed split automations result: %+v", splitRes)
+	if wfRes == nil || wfRes.GetWorkflow() == nil {
+		t.Fatalf("missing parsed workflow result: %+v", wfRes)
 	}
-	bash := splitRes.GetAutomations().GetAutomations()["test-migrate"].GetAction().GetBash()
+	bash := wfRes.GetWorkflow().GetExecution().GetBash()
 	if bash == nil {
 		t.Fatal("missing test-migrate bash proto")
 	}
 	if len(bash.GetExclude()) != 1 || bash.GetExclude()[0] != "turbo/packages/db/src/migrations/meta" {
 		t.Fatalf("bash.Exclude = %v, want inherited exclude", bash.GetExclude())
 	}
-	if len(bash.GetServices()) != 1 || bash.GetServices()[0] != "postgres" {
-		t.Fatalf("bash.Services = %v, want [postgres]", bash.GetServices())
+	if len(bash.GetContainer().GetServices()) != 1 || bash.GetContainer().GetServices()[0] != "postgres" {
+		t.Fatalf("bash.Container.Services = %v, want [postgres]", bash.GetContainer().GetServices())
 	}
 }

@@ -6,7 +6,7 @@ import (
 )
 
 func TestUnifiedConfigParseAndDualReadLookup(t *testing.T) {
-	seqDoc := []byte(`version: 1
+	seqDoc := []byte(`version: 2
 cache:
   - name: cargo
     mount_path: target
@@ -17,7 +17,7 @@ cache:
 		t.Fatalf("ParseConfig(seq) = (%+v, %v, %v)", f, present, err)
 	}
 
-	mapDoc := []byte(`version: 1
+	mapDoc := []byte(`version: 2
 cache:
   mounts:
     - name: node
@@ -29,7 +29,7 @@ cache:
 		t.Fatalf("ParseConfig(map) = (%+v, %v, %v)", fMap, present, err)
 	}
 
-	if fNone, ok, err := ParseConfig("/acme/app", []byte("version: 1\nhooks: []\n")); err != nil || ok || fNone != nil {
+	if fNone, ok, err := ParseConfig("/acme/app", []byte("version: 2\nhooks: []\n")); err != nil || ok || fNone != nil {
 		t.Fatalf("ParseConfig(absent) = (%+v, %v, %v)", fNone, ok, err)
 	}
 

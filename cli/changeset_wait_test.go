@@ -77,8 +77,8 @@ func (f *fakePublishPollServer) SubmitChangeset(_ context.Context, _ *corev1.Sub
 	}, nil
 }
 
-func (f *fakePublishPollServer) ListCheckRuns(_ context.Context, _ *corev1.ListCheckRunsRequest) (*corev1.ListCheckRunsResponse, error) {
-	return &corev1.ListCheckRunsResponse{}, nil
+func (f *fakePublishPollServer) ListChecks(_ context.Context, _ *corev1.ListChecksRequest) (*corev1.ListChecksResponse, error) {
+	return &corev1.ListChecksResponse{}, nil
 }
 
 func startFakePublishPollServer(t *testing.T, srv *fakePublishPollServer) string {

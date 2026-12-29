@@ -49,15 +49,6 @@ const (
 	// SliceServiceUpdateSliceDefinitionProcedure is the fully-qualified name of the SliceService's
 	// UpdateSliceDefinition RPC.
 	SliceServiceUpdateSliceDefinitionProcedure = "/gitslice.core.v1.SliceService/UpdateSliceDefinition"
-	// SliceServiceSetSliceCIDaemonProcedure is the fully-qualified name of the SliceService's
-	// SetSliceCIDaemon RPC.
-	SliceServiceSetSliceCIDaemonProcedure = "/gitslice.core.v1.SliceService/SetSliceCIDaemon"
-	// SliceServiceGetAccountCIDaemonsProcedure is the fully-qualified name of the SliceService's
-	// GetAccountCIDaemons RPC.
-	SliceServiceGetAccountCIDaemonsProcedure = "/gitslice.core.v1.SliceService/GetAccountCIDaemons"
-	// SliceServiceSetAccountCIDaemonProcedure is the fully-qualified name of the SliceService's
-	// SetAccountCIDaemon RPC.
-	SliceServiceSetAccountCIDaemonProcedure = "/gitslice.core.v1.SliceService/SetAccountCIDaemon"
 	// SliceServiceSetSliceSecretProcedure is the fully-qualified name of the SliceService's
 	// SetSliceSecret RPC.
 	SliceServiceSetSliceSecretProcedure = "/gitslice.core.v1.SliceService/SetSliceSecret"
@@ -132,11 +123,6 @@ type SliceServiceClient interface {
 	ListSlices(context.Context, *connect.Request[v1.ListSlicesRequest]) (*connect.Response[v1.ListSlicesResponse], error)
 	ListSliceDefinitionVersions(context.Context, *connect.Request[v1.ListSliceDefinitionVersionsRequest]) (*connect.Response[v1.ListSliceDefinitionVersionsResponse], error)
 	UpdateSliceDefinition(context.Context, *connect.Request[v1.UpdateSliceDefinitionRequest]) (*connect.Response[v1.SliceDefinition], error)
-	SetSliceCIDaemon(context.Context, *connect.Request[v1.SetSliceCIDaemonRequest]) (*connect.Response[v1.Slice], error)
-	// Account-level CI runner pool: checks and folder triggers in any slice of
-	// the account run on these daemons unless the slice sets an explicit override.
-	GetAccountCIDaemons(context.Context, *connect.Request[v1.GetAccountCIDaemonsRequest]) (*connect.Response[v1.AccountCIDaemonsResponse], error)
-	SetAccountCIDaemon(context.Context, *connect.Request[v1.SetAccountCIDaemonRequest]) (*connect.Response[v1.AccountCIDaemonsResponse], error)
 	// SetSliceSecret sets the value of the secret NAME on this slice's
 	// included paths, creating one there if there is none
 	// (design/33_secrets.md). It fails with FailedPrecondition when NAME comes
@@ -258,24 +244,6 @@ func NewSliceServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			httpClient,
 			baseURL+SliceServiceUpdateSliceDefinitionProcedure,
 			connect.WithSchema(sliceServiceMethods.ByName("UpdateSliceDefinition")),
-			connect.WithClientOptions(opts...),
-		),
-		setSliceCIDaemon: connect.NewClient[v1.SetSliceCIDaemonRequest, v1.Slice](
-			httpClient,
-			baseURL+SliceServiceSetSliceCIDaemonProcedure,
-			connect.WithSchema(sliceServiceMethods.ByName("SetSliceCIDaemon")),
-			connect.WithClientOptions(opts...),
-		),
-		getAccountCIDaemons: connect.NewClient[v1.GetAccountCIDaemonsRequest, v1.AccountCIDaemonsResponse](
-			httpClient,
-			baseURL+SliceServiceGetAccountCIDaemonsProcedure,
-			connect.WithSchema(sliceServiceMethods.ByName("GetAccountCIDaemons")),
-			connect.WithClientOptions(opts...),
-		),
-		setAccountCIDaemon: connect.NewClient[v1.SetAccountCIDaemonRequest, v1.AccountCIDaemonsResponse](
-			httpClient,
-			baseURL+SliceServiceSetAccountCIDaemonProcedure,
-			connect.WithSchema(sliceServiceMethods.ByName("SetAccountCIDaemon")),
 			connect.WithClientOptions(opts...),
 		),
 		setSliceSecret: connect.NewClient[v1.SetSliceSecretRequest, v1.Empty](
@@ -421,9 +389,6 @@ type sliceServiceClient struct {
 	listSlices                  *connect.Client[v1.ListSlicesRequest, v1.ListSlicesResponse]
 	listSliceDefinitionVersions *connect.Client[v1.ListSliceDefinitionVersionsRequest, v1.ListSliceDefinitionVersionsResponse]
 	updateSliceDefinition       *connect.Client[v1.UpdateSliceDefinitionRequest, v1.SliceDefinition]
-	setSliceCIDaemon            *connect.Client[v1.SetSliceCIDaemonRequest, v1.Slice]
-	getAccountCIDaemons         *connect.Client[v1.GetAccountCIDaemonsRequest, v1.AccountCIDaemonsResponse]
-	setAccountCIDaemon          *connect.Client[v1.SetAccountCIDaemonRequest, v1.AccountCIDaemonsResponse]
 	setSliceSecret              *connect.Client[v1.SetSliceSecretRequest, v1.Empty]
 	deleteSliceSecret           *connect.Client[v1.DeleteSliceSecretRequest, v1.Empty]
 	listSliceSecrets            *connect.Client[v1.ListSliceSecretsRequest, v1.ListSliceSecretsResponse]
@@ -476,21 +441,6 @@ func (c *sliceServiceClient) ListSliceDefinitionVersions(ctx context.Context, re
 // UpdateSliceDefinition calls gitslice.core.v1.SliceService.UpdateSliceDefinition.
 func (c *sliceServiceClient) UpdateSliceDefinition(ctx context.Context, req *connect.Request[v1.UpdateSliceDefinitionRequest]) (*connect.Response[v1.SliceDefinition], error) {
 	return c.updateSliceDefinition.CallUnary(ctx, req)
-}
-
-// SetSliceCIDaemon calls gitslice.core.v1.SliceService.SetSliceCIDaemon.
-func (c *sliceServiceClient) SetSliceCIDaemon(ctx context.Context, req *connect.Request[v1.SetSliceCIDaemonRequest]) (*connect.Response[v1.Slice], error) {
-	return c.setSliceCIDaemon.CallUnary(ctx, req)
-}
-
-// GetAccountCIDaemons calls gitslice.core.v1.SliceService.GetAccountCIDaemons.
-func (c *sliceServiceClient) GetAccountCIDaemons(ctx context.Context, req *connect.Request[v1.GetAccountCIDaemonsRequest]) (*connect.Response[v1.AccountCIDaemonsResponse], error) {
-	return c.getAccountCIDaemons.CallUnary(ctx, req)
-}
-
-// SetAccountCIDaemon calls gitslice.core.v1.SliceService.SetAccountCIDaemon.
-func (c *sliceServiceClient) SetAccountCIDaemon(ctx context.Context, req *connect.Request[v1.SetAccountCIDaemonRequest]) (*connect.Response[v1.AccountCIDaemonsResponse], error) {
-	return c.setAccountCIDaemon.CallUnary(ctx, req)
 }
 
 // SetSliceSecret calls gitslice.core.v1.SliceService.SetSliceSecret.
@@ -611,11 +561,6 @@ type SliceServiceHandler interface {
 	ListSlices(context.Context, *connect.Request[v1.ListSlicesRequest]) (*connect.Response[v1.ListSlicesResponse], error)
 	ListSliceDefinitionVersions(context.Context, *connect.Request[v1.ListSliceDefinitionVersionsRequest]) (*connect.Response[v1.ListSliceDefinitionVersionsResponse], error)
 	UpdateSliceDefinition(context.Context, *connect.Request[v1.UpdateSliceDefinitionRequest]) (*connect.Response[v1.SliceDefinition], error)
-	SetSliceCIDaemon(context.Context, *connect.Request[v1.SetSliceCIDaemonRequest]) (*connect.Response[v1.Slice], error)
-	// Account-level CI runner pool: checks and folder triggers in any slice of
-	// the account run on these daemons unless the slice sets an explicit override.
-	GetAccountCIDaemons(context.Context, *connect.Request[v1.GetAccountCIDaemonsRequest]) (*connect.Response[v1.AccountCIDaemonsResponse], error)
-	SetAccountCIDaemon(context.Context, *connect.Request[v1.SetAccountCIDaemonRequest]) (*connect.Response[v1.AccountCIDaemonsResponse], error)
 	// SetSliceSecret sets the value of the secret NAME on this slice's
 	// included paths, creating one there if there is none
 	// (design/33_secrets.md). It fails with FailedPrecondition when NAME comes
@@ -733,24 +678,6 @@ func NewSliceServiceHandler(svc SliceServiceHandler, opts ...connect.HandlerOpti
 		SliceServiceUpdateSliceDefinitionProcedure,
 		svc.UpdateSliceDefinition,
 		connect.WithSchema(sliceServiceMethods.ByName("UpdateSliceDefinition")),
-		connect.WithHandlerOptions(opts...),
-	)
-	sliceServiceSetSliceCIDaemonHandler := connect.NewUnaryHandler(
-		SliceServiceSetSliceCIDaemonProcedure,
-		svc.SetSliceCIDaemon,
-		connect.WithSchema(sliceServiceMethods.ByName("SetSliceCIDaemon")),
-		connect.WithHandlerOptions(opts...),
-	)
-	sliceServiceGetAccountCIDaemonsHandler := connect.NewUnaryHandler(
-		SliceServiceGetAccountCIDaemonsProcedure,
-		svc.GetAccountCIDaemons,
-		connect.WithSchema(sliceServiceMethods.ByName("GetAccountCIDaemons")),
-		connect.WithHandlerOptions(opts...),
-	)
-	sliceServiceSetAccountCIDaemonHandler := connect.NewUnaryHandler(
-		SliceServiceSetAccountCIDaemonProcedure,
-		svc.SetAccountCIDaemon,
-		connect.WithSchema(sliceServiceMethods.ByName("SetAccountCIDaemon")),
 		connect.WithHandlerOptions(opts...),
 	)
 	sliceServiceSetSliceSecretHandler := connect.NewUnaryHandler(
@@ -899,12 +826,6 @@ func NewSliceServiceHandler(svc SliceServiceHandler, opts ...connect.HandlerOpti
 			sliceServiceListSliceDefinitionVersionsHandler.ServeHTTP(w, r)
 		case SliceServiceUpdateSliceDefinitionProcedure:
 			sliceServiceUpdateSliceDefinitionHandler.ServeHTTP(w, r)
-		case SliceServiceSetSliceCIDaemonProcedure:
-			sliceServiceSetSliceCIDaemonHandler.ServeHTTP(w, r)
-		case SliceServiceGetAccountCIDaemonsProcedure:
-			sliceServiceGetAccountCIDaemonsHandler.ServeHTTP(w, r)
-		case SliceServiceSetAccountCIDaemonProcedure:
-			sliceServiceSetAccountCIDaemonHandler.ServeHTTP(w, r)
 		case SliceServiceSetSliceSecretProcedure:
 			sliceServiceSetSliceSecretHandler.ServeHTTP(w, r)
 		case SliceServiceDeleteSliceSecretProcedure:
@@ -980,18 +901,6 @@ func (UnimplementedSliceServiceHandler) ListSliceDefinitionVersions(context.Cont
 
 func (UnimplementedSliceServiceHandler) UpdateSliceDefinition(context.Context, *connect.Request[v1.UpdateSliceDefinitionRequest]) (*connect.Response[v1.SliceDefinition], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.SliceService.UpdateSliceDefinition is not implemented"))
-}
-
-func (UnimplementedSliceServiceHandler) SetSliceCIDaemon(context.Context, *connect.Request[v1.SetSliceCIDaemonRequest]) (*connect.Response[v1.Slice], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.SliceService.SetSliceCIDaemon is not implemented"))
-}
-
-func (UnimplementedSliceServiceHandler) GetAccountCIDaemons(context.Context, *connect.Request[v1.GetAccountCIDaemonsRequest]) (*connect.Response[v1.AccountCIDaemonsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.SliceService.GetAccountCIDaemons is not implemented"))
-}
-
-func (UnimplementedSliceServiceHandler) SetAccountCIDaemon(context.Context, *connect.Request[v1.SetAccountCIDaemonRequest]) (*connect.Response[v1.AccountCIDaemonsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.SliceService.SetAccountCIDaemon is not implemented"))
 }
 
 func (UnimplementedSliceServiceHandler) SetSliceSecret(context.Context, *connect.Request[v1.SetSliceSecretRequest]) (*connect.Response[v1.Empty], error) {

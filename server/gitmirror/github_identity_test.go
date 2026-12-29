@@ -371,7 +371,7 @@ func TestChangesetPushFallsBackToMirrorTokenOnUserAuthError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := mem.Checks.ApprovePatchsetCI(ctx, cs.Id, ps1.Id, "user_owner"); err != nil {
+	if _, _, err := mem.Workflows.ApprovePatchsetCI(ctx, cs.Id, ps1.Id, "user_owner"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -382,7 +382,7 @@ func TestChangesetPushFallsBackToMirrorTokenOnUserAuthError(t *testing.T) {
 		Mirrors:             mem.GitMirrors,
 		Slices:              mem.Slices,
 		Changesets:          mem.Changesets,
-		Checks:              mem.Checks,
+		Workflows:           mem.Workflows,
 		Events:              mem.Events,
 		Auth:                mem.Auth,
 		PRClient:            prClient,
@@ -459,7 +459,7 @@ func TestChangesetPushFallsBackToMirrorTokenOnUserAuthError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := mem.Checks.ApprovePatchsetCI(ctx, cs.Id, ps2.Id, "user_owner"); err != nil {
+	if _, _, err := mem.Workflows.ApprovePatchsetCI(ctx, cs.Id, ps2.Id, "user_owner"); err != nil {
 		t.Fatal(err)
 	}
 	pushTokens = nil

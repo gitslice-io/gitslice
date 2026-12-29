@@ -105,62 +105,6 @@ func (s *ChangesetStore) CopyApprovals(ctx context.Context, changesetID, fromPat
 	return err
 }
 
-func (s *ChangesetStore) ReportCheckResult(ctx context.Context, changesetID, subjectID, checkName, resultStatus string) (*corev1.ReportCheckResultResponse, error) {
-	changesetID, err := s.resolveChangesetSelector(ctx, changesetID)
-	if err != nil {
-		return nil, err
-	}
-	subjectID = strings.TrimSpace(subjectID)
-	checkName = strings.TrimSpace(checkName)
-	if subjectID == "" {
-		return nil, fmt.Errorf("%w: subject is required", ErrInvalid)
-	}
-	if checkName == "" {
-		return nil, fmt.Errorf("%w: check name is required", ErrInvalid)
-	}
-	resultStatus, ok := storage.NormalizeCheckStatus(resultStatus)
-	if !ok {
-		return nil, fmt.Errorf("%w: check status must be pass or fail", ErrInvalid)
-	}
-	return inTx(ctx, s.db, func(tx *sql.Tx) (*corev1.ReportCheckResultResponse, error) {
-		var patchsetID, changesetStatus string
-		err := tx.QueryRowContext(ctx, `
-			select coalesce(current_patchset_id, ''), status
-			from changesets
-			where id = $1
-			for update
-		`, changesetID).Scan(&patchsetID, &changesetStatus)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		if err != nil {
-			return nil, err
-		}
-		if patchsetID == "" {
-			return nil, fmt.Errorf("%w: changeset has no current patchset", ErrConflict)
-		}
-		if changesetStatus != "draft" {
-			return nil, ErrConflict
-		}
-		now := time.Now().UTC()
-		checkSQL := dialectForDB(s.db).UpsertDoUpdateSQL(
-			"check_results",
-			[]string{"changeset_id", "patchset_id", "check_name", "status", "reported_by", "created_at", "updated_at"},
-			[]string{"changeset_id", "patchset_id", "check_name"},
-			[]string{"status", "reported_by", "updated_at"},
-			1,
-		)
-		_, err = tx.ExecContext(ctx, checkSQL, changesetID, patchsetID, checkName, resultStatus, subjectID, now, now)
-		if err != nil {
-			return nil, err
-		}
-		if err := clearRequirementBlockTx(ctx, tx, changesetID, patchsetID); err != nil {
-			return nil, err
-		}
-		return &corev1.ReportCheckResultResponse{ChangesetId: changesetID, PatchsetId: patchsetID, CheckName: checkName, Status: resultStatus}, nil
-	})
-}
-
 func submitRequirementsForSliceTx(ctx context.Context, q dbtx, sliceID string) (*corev1.SubmitRequirements, error) {
 	req, _, err := submitRequirementsAndIncludedPathsForSliceTx(ctx, q, sliceID)
 	return req, err
@@ -281,9 +225,10 @@ func approvalSubjectsTx(ctx context.Context, q dbtx, changesetID, patchsetID str
 
 func checkStatusesTx(ctx context.Context, q dbtx, changesetID, patchsetID string) (map[string]string, error) {
 	rows, err := q.QueryContext(ctx, `
-		select check_name, status
-		from check_results
-		where changeset_id = $1 and patchset_id = $2
+		select v.check_key, v.status
+		from validation_subjects s
+		join check_verdicts v on v.requirement_set_id = s.active_requirement_set_id
+		where s.subject_kind = 'patchset' and s.changeset_id = $1 and s.patchset_id = $2
 	`, changesetID, patchsetID)
 	if err != nil {
 		return nil, err
@@ -291,11 +236,16 @@ func checkStatusesTx(ctx context.Context, q dbtx, changesetID, patchsetID string
 	defer rows.Close()
 	statuses := map[string]string{}
 	for rows.Next() {
-		var checkName, status string
-		if err := rows.Scan(&checkName, &status); err != nil {
+		var checkKey, status string
+		if err := rows.Scan(&checkKey, &status); err != nil {
 			return nil, err
 		}
-		statuses[checkName] = status
+		switch status {
+		case "passed":
+			statuses[checkKey] = storage.CheckStatusPass
+		case "failed", "errored", "canceled", "skipped":
+			statuses[checkKey] = storage.CheckStatusFail
+		}
 	}
 	return statuses, rows.Err()
 }

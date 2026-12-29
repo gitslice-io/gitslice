@@ -3,8 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 	"strings"
 
 	"gitslice.io/gitslice/core/paths"
@@ -29,9 +27,9 @@ func (s *ChangesetService) updateChangeset(ctx context.Context, req *corev1.Upda
 	if err != nil {
 		return nil, err
 	}
-	for _, bundledRun := range req.GetBundledCheckRuns() {
-		if len(bundledRun.GetLog()) > maxBundledCheckLogBytes {
-			return nil, status.Errorf(codes.InvalidArgument, "bundled check %q log exceeds %d bytes", bundledRun.GetName(), maxBundledCheckLogBytes)
+	for _, att := range req.GetLocalAttestations() {
+		if len(att.GetLog()) > maxBundledCheckLogBytes {
+			return nil, status.Errorf(codes.InvalidArgument, "local check attestation %q log exceeds %d bytes", att.GetCheckKey(), maxBundledCheckLogBytes)
 		}
 	}
 	cs, slice, err := s.getChangesetWithSliceForAction(ctx, subjectID, req.ChangesetId, authz.ActionPropose)
@@ -114,13 +112,9 @@ func (s *ChangesetService) updateChangeset(ctx context.Context, req *corev1.Upda
 	createdPatchset := priorPatchsetID == "" || patchset.Id != priorPatchsetID
 	if createdPatchset {
 		s.carryForwardApprovals(ctx, cs, priorPS, patchset)
-		acceptedBundled := s.recordBundledCheckRuns(ctx, cs, slice, patchset, req.BundledCheckRuns)
-		if s.dispatcher != nil {
-			s.dispatcher.cancelOpenCheckRunsBeforePatchset(ctx, cs.Id, patchset.Id)
-		}
-		_ = s.reuseIdenticalTreeChecks(ctx, cs, patchset, acceptedBundled)
-		if s.dispatcher != nil && (patchset.Kind == storage.SubmitMergeKind || patchset.Kind == storage.SubmitRegenerateKind) {
-			s.dispatcher.dispatchMergeRuleChecks(ctx, cs, slice, patchset)
+		s.recordLocalAttestations(ctx, cs, slice, patchset, req.GetLocalAttestations())
+		if s.Workflows != nil {
+			_, _ = s.Workflows.CancelOpenRunsForChangesetBeforePatchset(ctx, cs.Id, patchset.Id)
 		}
 	}
 	flushEvents(ctx)
@@ -133,7 +127,7 @@ func (s *ChangesetService) updateChangeset(ctx context.Context, req *corev1.Upda
 			patchset.Author = username
 		}
 	}
-	if err := enrichActorAttributions(ctx, s.Auth, s.Agents, patchset.Attribution); err != nil {
+	if err := enrichActorAttributions(ctx, s.Auth, s.Runners, patchset.Attribution); err != nil {
 		return nil, grpcError(err)
 	}
 	if createdPatchset {
@@ -312,65 +306,6 @@ func requireEditBlobsAccessible(ctx context.Context, blobs storage.BlobStore, sl
 		}
 	}
 	return nil
-}
-
-func (s *ChangesetService) recordBundledCheckRuns(ctx context.Context, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, bundled []*corev1.BundledCheckRun) []*corev1.BundledCheckRun {
-	if len(bundled) == 0 || s.Checks == nil || cs == nil || patchset == nil {
-		return nil
-	}
-	changesetID := cs.GetId()
-	patchsetID := patchset.GetId()
-	hasDaemon := s.hasCIDaemonForSlice(ctx, slice)
-	accountPrefix := ""
-	if acct := strings.TrimSpace(slice.GetRef().GetAccount()); acct != "" {
-		accountPrefix = acct + "/"
-	}
-	accepted := make([]*corev1.BundledCheckRun, 0, len(bundled))
-	for _, bundledRun := range bundled {
-		if bundledRun == nil {
-			continue
-		}
-		checkName := strings.TrimSpace(bundledRun.GetName())
-		if accountPrefix != "" && strings.HasPrefix(checkName, accountPrefix) {
-			checkName = strings.TrimPrefix(checkName, accountPrefix)
-		}
-		if s.isRequiredCheck(ctx, cs, slice, patchset, checkName) && (hasDaemon || s.isRequiredCheckOwnedByCIOrAutomation(ctx, cs, slice, patchset, checkName)) {
-			if !s.canAcceptBundledContainerCheck(ctx, cs, slice, patchset, checkName, bundledRun) {
-				continue
-			}
-		}
-		accepted = append(accepted, bundledRun)
-		run, err := s.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-			ChangesetID: changesetID,
-			PatchsetID:  patchsetID,
-			CheckName:   checkName,
-			Provenance:  "self",
-			Status:      "running",
-		})
-		if err != nil {
-			slog.Warn("failed to create bundled check run", "changeset_id", changesetID, "patchset_id", patchsetID, "check", bundledRun.Name, "error", err)
-			continue
-		}
-		status := strings.ToLower(strings.TrimSpace(bundledRun.Status))
-		summary := bundledRun.Summary
-		if status != "passed" && status != "failed" && status != "errored" && status != "skipped" {
-			status = "errored"
-			summary = fmt.Sprintf("invalid bundled check status %q", strings.TrimSpace(bundledRun.Status))
-		}
-		if _, err := s.Checks.UpdateCheckRunStatus(ctx, run.Id, status, bundledRun.ExitCode, summary); err != nil {
-			slog.Warn("failed to record bundled check status", "run_id", run.Id, "check", bundledRun.Name, "status", status, "error", err)
-		}
-		logText := bundledRun.Log
-		if len(logText) > maxBundledCheckLogBytes {
-			logText = logText[:maxBundledCheckLogBytes]
-		}
-		if logText != "" {
-			if _, err := s.Checks.AppendCheckRunLog(ctx, run.Id, 1, "stdout", logText); err != nil {
-				slog.Warn("failed to record bundled check log", "run_id", run.Id, "check", bundledRun.Name, "error", err)
-			}
-		}
-	}
-	return accepted
 }
 
 // applyAuthoringConversation validates API-key conversation binding metadata

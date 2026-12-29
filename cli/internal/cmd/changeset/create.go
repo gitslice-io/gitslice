@@ -106,9 +106,9 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 	if len(edits) == 0 && !empty.AllowEmpty {
 		return NothingToChange(app, opts, empty.IfChanged)
 	}
-	var bundledCheckRuns []*corev1.BundledCheckRun
-	if deps.ResolveBundledCheckRuns != nil {
-		bundledCheckRuns, err = deps.resolveBundledCheckRuns(app, ctx, opts, cfg, ws, state.BaseCommitID, edits, edits, submit.Enabled)
+	var localAttestations []*corev1.LocalCheckAttestation
+	if deps.ResolveLocalAttestations != nil {
+		localAttestations, err = deps.resolveLocalAttestations(app, ctx, opts, cfg, ws, state.BaseCommitID, edits, edits, submit.Enabled)
 		if err != nil {
 			return err
 		}
@@ -128,8 +128,8 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 		ChangesetId:      cs.Id,
 		BaseCommitId:     state.BaseCommitID,
 		FileEdits:        edits,
-		ConversationId:   ws.ConversationID,
-		BundledCheckRuns: bundledCheckRuns,
+		ConversationId:    ws.ConversationID,
+		LocalAttestations: localAttestations,
 	})
 	if err != nil {
 		abandonEmptyChangesetBestEffort(callCtx, changesetClient, cs.Id)
@@ -196,7 +196,7 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 		fmt.Fprintf(app.Stdout(), "conversation: %s\n", formatConversationBrief(*convOut))
 	}
 	printOverlapWarningsVerbose(app.Stdout(), warnings, opts.Verbose)
-	WriteCreateAutomationsHint(app, deps, ctx, conn, cfg, cs.Id, label)
+	WriteCreateWorkflowsHint(app, deps, ctx, conn, cfg, cs.Id, label)
 	return nil
 }
 
@@ -600,8 +600,8 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 			}
 		}
 	}
-	var bundledCheckRuns []*corev1.BundledCheckRun
-	if deps.ResolveBundledCheckRuns != nil {
+	var localAttestations []*corev1.LocalCheckAttestation
+	if deps.ResolveLocalAttestations != nil {
 		cacheBaseCommitID := clibase.FirstNonEmpty(state.BaseCommitID, baseCommitID, ws.BaseCommitID)
 		cacheEdits := edits
 		if isLazyWorkspace {
@@ -618,7 +618,7 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 				cacheEdits = composed
 			}
 		}
-		bundledCheckRuns, err = deps.resolveBundledCheckRuns(app, ctx, opts, cfg, ws, cacheBaseCommitID, cacheEdits, edits, submit.Enabled)
+		localAttestations, err = deps.resolveLocalAttestations(app, ctx, opts, cfg, ws, cacheBaseCommitID, cacheEdits, edits, submit.Enabled)
 		if err != nil {
 			return err
 		}
@@ -655,8 +655,8 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		ChangesetId:      cs.Id,
 		BaseCommitId:     baseCommitID,
 		FileEdits:        edits,
-		ConversationId:   ws.ConversationID,
-		BundledCheckRuns: bundledCheckRuns,
+		ConversationId:    ws.ConversationID,
+		LocalAttestations: localAttestations,
 	}
 	if parentPatchsetID != "" {
 		updateReq.BaseKind = "patchset"
@@ -743,7 +743,7 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		}
 		printOverlapWarningsVerbose(app.Stdout(), warnings, opts.Verbose)
 		if !submit.Enabled {
-			WriteCreateAutomationsHint(app, deps, ctx, conn, cfg, cs.Id, label)
+			WriteCreateWorkflowsHint(app, deps, ctx, conn, cfg, cs.Id, label)
 		}
 	}
 	out := ChangesetOutput{
@@ -775,8 +775,8 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		if !opts.JSONOutput() && !opts.Quiet {
 			WriteSubmitResultsText(app, res)
 			if submitErr == nil {
-				postAutomations := FetchPostSubmitAutomations(deps, ctx, conn, cfg, cs.Id)
-				WritePostSubmitAutomationsHint(app, label, postAutomations)
+				postWorkflows := FetchPostSubmitWorkflows(deps, ctx, conn, cfg, cs.Id)
+				WritePostSubmitWorkflowsHint(app, label, postWorkflows)
 			}
 		}
 		if deps.ReportFailingChecks != nil {

@@ -6,10 +6,10 @@ import (
 	"strings"
 
 	"gitslice.io/gitslice/cli/clibase"
-	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/cli/internal/cmd/changeset"
 	"gitslice.io/gitslice/cli/internal/cmd/history"
 	stackcmd "gitslice.io/gitslice/cli/internal/cmd/stack"
+	"gitslice.io/gitslice/cli/internal/cmd/workflow"
 	workspacecmd "gitslice.io/gitslice/cli/internal/cmd/workspace"
 	"gitslice.io/gitslice/cli/internal/worktree"
 	"gitslice.io/gitslice/cli/mountd"
@@ -67,19 +67,21 @@ func (r Runner) workspaceRequiredChecksForChangeset(ctx context.Context, cs *cor
 	if len(included) == 0 {
 		included = []string{"/"}
 	}
-	runnable, _ := auto.ResolveLocalBashAutomations(ctx, auto.WorkspaceDiskTreeReader{Root: root, IncludedPaths: included}, ps.GetChangedPaths())
+	runnable, _ := workflow.ResolveLocalBashChecks(ctx, workflow.WorkspaceDiskTreeReader{Root: root, IncludedPaths: included}, ps.GetChangedPaths())
 	accountPrefix := strings.TrimSpace(ws.Account)
 	for _, spec := range runnable {
-		if !spec.Required {
+		if !spec.Exec.Required {
 			continue
 		}
-		name := strings.TrimSpace(spec.Name)
-		if name == "" {
-			continue
-		}
-		out[name] = true
-		if accountPrefix != "" && strings.HasPrefix(name, accountPrefix+"/") {
-			out[strings.TrimPrefix(name, accountPrefix+"/")] = true
+		for _, key := range spec.CheckKeys {
+			name := strings.TrimSpace(key)
+			if name == "" {
+				continue
+			}
+			out[name] = true
+			if accountPrefix != "" && strings.HasPrefix(name, accountPrefix+"/") {
+				out[strings.TrimPrefix(name, accountPrefix+"/")] = true
+			}
 		}
 	}
 	return out
@@ -165,57 +167,53 @@ func (r Runner) changesetDeps() changeset.Deps {
 			}
 			return out
 		},
-		CaptureBundledCheckRuns: func(ctx context.Context, opts clibase.Options, ws WorkspaceConfig, changedPaths []string) ([]*corev1.BundledCheckRun, error) {
-			return auto.CaptureBundledCheckRuns(r.asApp(), ctx, opts, ws, changedPaths)
+		CaptureLocalAttestations: func(ctx context.Context, opts clibase.Options, ws WorkspaceConfig, changedPaths []string) ([]*corev1.LocalCheckAttestation, error) {
+			return workflow.CaptureLocalAttestations(r.asApp(), ctx, opts, ws, changedPaths)
 		},
-		ResolveBundledCheckRuns: func(ctx context.Context, opts clibase.Options, ws WorkspaceConfig, cacheBaseCommitID string, cacheEdits, patchsetEdits []*corev1.FileEdit, runLocalCI, noLocalCI bool) ([]*corev1.BundledCheckRun, error) {
-			return auto.ResolveBundledCheckRuns(r.asApp(), ctx, opts, ws, cacheBaseCommitID, cacheEdits, patchsetEdits, runLocalCI, noLocalCI)
+		ResolveLocalAttestations: func(ctx context.Context, opts clibase.Options, ws WorkspaceConfig, cacheBaseCommitID string, cacheEdits, patchsetEdits []*corev1.FileEdit, runLocalCI, noLocalCI bool) ([]*corev1.LocalCheckAttestation, error) {
+			return workflow.ResolveLocalAttestations(r.asApp(), ctx, opts, ws, cacheBaseCommitID, cacheEdits, patchsetEdits, runLocalCI, noLocalCI)
 		},
 		ReportFailingChecks: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, opts clibase.Options, res *corev1.SubmitStackResponse) {
-			auto.ReportFailingChecks(r.asApp(), r.autoDeps(), ctx, conn, cfg, opts, res)
+			workflow.ReportFailingChecks(r.asApp(), r.workflowDeps(), ctx, conn, cfg, opts, res)
 		},
 		ReportSingleFailingCheck: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, opts clibase.Options, changesetID, blockedReason string) {
-			auto.ReportSingleFailingCheck(r.asApp(), r.autoDeps(), ctx, conn, cfg, opts, changesetID, blockedReason)
+			workflow.ReportSingleFailingCheck(r.asApp(), r.workflowDeps(), ctx, conn, cfg, opts, changesetID, blockedReason)
 		},
 		NewCheckDaemonWatch: func(out io.Writer) changeset.CheckDaemonWatcher {
-			return auto.NewCheckDaemonWatch(out, authContext)
+			return workflow.NewCheckDaemonWatch(out, authContext)
 		},
 		StartChangesetPushWakeup: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, changesetID string) (<-chan struct{}, func()) {
-			return auto.StartChangesetPushWakeup(r.asApp(), r.autoDeps(), ctx, conn, cfg, changesetID)
+			return workflow.StartChangesetPushWakeup(r.asApp(), r.workflowDeps(), ctx, conn, cfg, changesetID)
 		},
-		PrintCheckRunLogTail: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, run *corev1.CheckRun) {
-			auto.PrintCheckRunLogTail(r.asApp(), r.autoDeps(), ctx, conn, cfg, run)
+		PrintCheckVerdictLogTail: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, verdict *corev1.CheckVerdict) {
+			workflow.PrintCheckVerdictLogTail(r.asApp(), r.workflowDeps(), ctx, conn, cfg, verdict)
 		},
 		WorkspaceRequiredChecksForChangeset: r.workspaceRequiredChecksForChangeset,
 		RerunFailedChecks: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, cs *corev1.Changeset) (changeset.RetryFailedResult, error) {
 			callCtx := authContext(ctx, cfg)
-			res, err := auto.RerunFailedOnChangeset(
+			res, err := workflow.RerunFailedOnChangeset(
 				callCtx,
 				corev1.NewCheckServiceClient(conn),
-				corev1.NewAutomationServiceClient(conn),
+				corev1.NewWorkflowServiceClient(conn),
 				cs,
 			)
 			if err != nil {
 				return changeset.RetryFailedResult{}, err
 			}
 			out := changeset.RetryFailedResult{
-				Checks:      make([]changeset.RerunCheckSummary, 0, len(res.Checks)),
-				Automations: make([]changeset.RerunAutomationSummary, 0, len(res.Automations)),
-				Skipped:     make([]changeset.SkippedRerunSummary, 0, len(res.Skipped)),
+				Runs:    make([]changeset.RerunRunSummary, 0, len(res.Runs)),
+				Skipped: make([]changeset.SkippedRerunSummary, 0, len(res.Skipped)),
 			}
-			for _, c := range res.Checks {
-				out.Checks = append(out.Checks, changeset.RerunCheckSummary{
-					Name:    c.Name,
-					RunID:   c.RunID,
-					Status:  c.Status,
-					Attempt: c.Attempt,
-				})
-			}
-			for _, a := range res.Automations {
-				out.Automations = append(out.Automations, changeset.RerunAutomationSummary{
-					ID:           a.GetId(),
-					AutomationID: a.GetAutomationId(),
-					Status:       a.GetStatus(),
+			for _, run := range res.Runs {
+				status := strings.TrimSpace(run.GetPhase())
+				if strings.EqualFold(status, "completed") && strings.TrimSpace(run.GetConclusion()) != "" {
+					status = strings.TrimSpace(run.GetConclusion())
+				}
+				out.Runs = append(out.Runs, changeset.RerunRunSummary{
+					WorkflowID: run.GetWorkflowId(),
+					RunID:      run.GetId(),
+					Status:     status,
+					Attempt:    run.GetAttempt(),
 				})
 			}
 			for _, sk := range res.Skipped {

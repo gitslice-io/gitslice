@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"gitslice.io/gitslice/cli/internal/checkexec"
-	"gitslice.io/gitslice/cli/internal/cmd/auto"
+	"gitslice.io/gitslice/cli/internal/cmd/workflow"
 	"gitslice.io/gitslice/cli/internal/runnerd"
 )
 
@@ -80,8 +80,8 @@ func TestRequireContainerChecksDisablesHostExecAndHostWorkspaceChecks(t *testing
 
 func TestWorkspaceDiskTreeReaderRejectsSymlinkEscape(t *testing.T) {
 	parent := t.TempDir()
-	secretPath := filepath.Join(parent, "secret-automations.yaml")
-	if err := os.WriteFile(secretPath, []byte("version: 1\nautomations:\n  pwn:\n    on: [changeset.created]\n    action:\n      bash:\n        run: \"true\"\n"), 0o600); err != nil {
+	secretPath := filepath.Join(parent, "secret-config.yaml")
+	if err := os.WriteFile(secretPath, []byte("version: 2\nchecks:\n  pwn:\n    runs_on: pool\n    container:\n      image: alpine:3\n    run: \"true\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -90,15 +90,15 @@ func TestWorkspaceDiskTreeReaderRejectsSymlinkEscape(t *testing.T) {
 	if err := os.MkdirAll(gitsliceDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(secretPath, filepath.Join(gitsliceDir, "automations.yaml")); err != nil {
+	if err := os.Symlink(secretPath, filepath.Join(gitsliceDir, "config.yaml")); err != nil {
 		t.Fatal(err)
 	}
 
-	reader := auto.WorkspaceDiskTreeReader{
+	reader := workflow.WorkspaceDiskTreeReader{
 		Root:          workspace,
 		IncludedPaths: []string{"/acme/payment"},
 	}
-	if _, err := reader.ReadFile(context.Background(), "", "/acme/payment/.gitslice/automations.yaml"); err == nil {
+	if _, err := reader.ReadFile(context.Background(), "", "/acme/payment/.gitslice/config.yaml"); err == nil {
 		t.Fatal("workspaceDiskTreeReader.ReadFile followed symlink outside workspace root")
 	}
 }

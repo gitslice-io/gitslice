@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitslice.io/gitslice/cli/internal/cmd/auto"
+	"gitslice.io/gitslice/cli/internal/cmd/workflow"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -44,30 +44,30 @@ func TestCheckProgressWatchStreamsTransitionsAndFailsFastOnRequiredCheck(t *test
 		"gitslice/web/build": true,
 	}
 
-	// Poll 1: queued stays quiet; running and passed print once.
-	err := watch.Observe("cs_1234567890", "gitslice/e2e", required, []*corev1.CheckRun{
-		{Id: "run_1", CheckName: "gitslice/e2e", Status: "queued"},
-		{Id: "run_2", CheckName: "gitslice/gofmt", Status: "passed"},
-		{Id: "run_3", CheckName: "gitslice/web/build", Status: "running"},
-		{Id: "run_opt", CheckName: "gitslice/optional", Status: "failed", Summary: "advisory only"},
+	// Poll 1: pending stays quiet; running and passed print once.
+	err := watch.Observe("cs_1234567890", "gitslice/e2e", required, []*corev1.CheckVerdict{
+		{CheckKey: "gitslice/e2e", Status: "pending", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_1"}},
+		{CheckKey: "gitslice/gofmt", Status: "passed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_2"}},
+		{CheckKey: "gitslice/web/build", Status: "running", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_3"}},
+		{CheckKey: "gitslice/optional", Status: "failed", Required: false, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_opt", Summary: "advisory only"}},
 	})
 	if err != nil {
 		t.Fatalf("non-required failure should not fail fast: %v", err)
 	}
 	got1 := stderr.String()
-	if strings.Contains(got1, "gitslice/e2e: queued") {
-		t.Fatalf("initial queued status should not spam stderr:\n%s", got1)
+	if strings.Contains(got1, "gitslice/e2e: pending") {
+		t.Fatalf("initial pending status should not spam stderr:\n%s", got1)
 	}
-	if !strings.Contains(got1, "check gitslice/gofmt: passed\n") || !strings.Contains(got1, "check gitslice/web/build: running\n") {
+	if !strings.Contains(got1, "check gitslice/gofmt: passed") || !strings.Contains(got1, "check gitslice/web/build: running\n") {
 		t.Fatalf("expected transition lines in stderr:\n%s", got1)
 	}
 
 	// Poll 2: required check web/build fails while e2e is still running -> fail fast!
 	stderr.Reset()
-	err = watch.Observe("cs_1234567890", "gitslice/e2e", required, []*corev1.CheckRun{
-		{Id: "run_1", CheckName: "gitslice/e2e", Status: "running"},
-		{Id: "run_2", CheckName: "gitslice/gofmt", Status: "passed"},
-		{Id: "run_3", CheckName: "gitslice/web/build", Status: "failed", Summary: "exit 1"},
+	err = watch.Observe("cs_1234567890", "gitslice/e2e", required, []*corev1.CheckVerdict{
+		{CheckKey: "gitslice/e2e", Status: "running", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_1"}},
+		{CheckKey: "gitslice/gofmt", Status: "passed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_2"}},
+		{CheckKey: "gitslice/web/build", Status: "failed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_3", Summary: "exit 1"}},
 	})
 	if err == nil {
 		t.Fatal("expected fail-fast error when required check fails")
@@ -79,7 +79,7 @@ func TestCheckProgressWatchStreamsTransitionsAndFailsFastOnRequiredCheck(t *test
 	if strings.Contains(got2, "check gitslice/gofmt: passed") {
 		t.Fatalf("unchanged passed check should not repeat:\n%s", got2)
 	}
-	if !strings.Contains(got2, "check gitslice/web/build: failed (run_3; exit 1)\n") {
+	if !strings.Contains(got2, "check gitslice/web/build: failed (wrun_3; exit 1)\n") {
 		t.Fatalf("expected failure transition line:\n%s", got2)
 	}
 	if !strings.Contains(err.Error(), `required check "gitslice/web/build" failed`) {
@@ -165,19 +165,19 @@ func TestPrintChangesetDetailsDeduplicatesSinglePatchsetPaths(t *testing.T) {
 }
 
 func TestResolveCheckCommandArgsAcceptsPositionalAndFlagForms(t *testing.T) {
-	cs, target, err := auto.ResolveCheckCommandArgs("", []string{"e2e"}, "usage")
+	cs, target, err := workflow.ResolveCheckCommandArgs("", []string{"e2e"}, "usage")
 	if err != nil || cs != "" || target != "e2e" {
 		t.Fatalf("1 arg = (%q, %q, %v)", cs, target, err)
 	}
-	cs, target, err = auto.ResolveCheckCommandArgs("3e00809fa1", []string{"e2e"}, "usage")
+	cs, target, err = workflow.ResolveCheckCommandArgs("3e00809fa1", []string{"e2e"}, "usage")
 	if err != nil || cs != "3e00809fa1" || target != "e2e" {
 		t.Fatalf("1 arg + flag = (%q, %q, %v)", cs, target, err)
 	}
-	cs, target, err = auto.ResolveCheckCommandArgs("", []string{"3e00809fa1", "gitslice/web/build"}, "usage")
+	cs, target, err = workflow.ResolveCheckCommandArgs("", []string{"3e00809fa1", "gitslice/web/build"}, "usage")
 	if err != nil || cs != "3e00809fa1" || target != "gitslice/web/build" {
 		t.Fatalf("2 args = (%q, %q, %v)", cs, target, err)
 	}
-	if _, _, err := auto.ResolveCheckCommandArgs("3e00809fa1", []string{"3e00809fa1", "e2e"}, "usage"); !isUserErrorCode(err, "invalid_args") {
+	if _, _, err := workflow.ResolveCheckCommandArgs("3e00809fa1", []string{"3e00809fa1", "e2e"}, "usage"); !isUserErrorCode(err, "invalid_args") {
 		t.Fatalf("expected invalid_args when both flag and positional cs given, got: %v", err)
 	}
 }

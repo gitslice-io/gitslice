@@ -99,8 +99,8 @@ func (s *stubSession) Check() corev1.CheckServiceClient { return corev1.NewCheck
 func (s *stubSession) Secret() corev1.SecretServiceClient {
 	return corev1.NewSecretServiceClient(s.conn)
 }
-func (s *stubSession) Automation() corev1.AutomationServiceClient {
-	return corev1.NewAutomationServiceClient(s.conn)
+func (s *stubSession) Workflow() corev1.WorkflowServiceClient {
+	return corev1.NewWorkflowServiceClient(s.conn)
 }
 func (s *stubSession) Notification() corev1.NotificationServiceClient {
 	return corev1.NewNotificationServiceClient(s.conn)

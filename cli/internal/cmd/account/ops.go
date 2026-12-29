@@ -19,19 +19,19 @@ func runCIRunners(app clibase.App, ctx context.Context, opts clibase.Options, ac
 		if account, err = s.ResolveAccount(account); err != nil {
 			return err
 		}
-		resp, err := s.Slice().GetAccountCIDaemons(s.Ctx(), &corev1.GetAccountCIDaemonsRequest{Account: account})
+		resp, err := s.Runner().GetAccountRunnerPool(s.Ctx(), &corev1.GetAccountRunnerPoolRequest{Account: account})
 		if err != nil {
 			return accountError(err)
 		}
 		out = ciRunnersOutput{
 			Account:     resp.GetAccount(),
-			DaemonIDs:   append([]string(nil), resp.GetDaemonIds()...),
-			DaemonNames: append([]string(nil), resp.GetDaemonNames()...),
+			DaemonIDs:   append([]string(nil), resp.GetRunnerIds()...),
+			DaemonNames: append([]string(nil), resp.GetRunnerNames()...),
 		}
 		if len(out.DaemonIDs) > 0 {
-			if list, lerr := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{}); lerr == nil && list != nil {
-				byID := make(map[string]*corev1.AgentDaemon, len(list.GetDaemons()))
-				for _, d := range list.GetDaemons() {
+			if list, lerr := s.Runner().ListRunners(s.Ctx(), &corev1.ListRunnersRequest{}); lerr == nil && list != nil {
+				byID := make(map[string]*corev1.Runner, len(list.GetRunners()))
+				for _, d := range list.GetRunners() {
 					byID[d.GetId()] = d
 				}
 				details := make([]ciRunnerDetail, 0, len(out.DaemonIDs))
@@ -112,17 +112,17 @@ func runSetCIDaemon(app clibase.App, ctx context.Context, opts clibase.Options, 
 	if err := app.WithSession(ctx, func(s clibase.Session) error {
 		resolvedID := strings.TrimSpace(daemonID)
 		if resolvedID != "" && s.Runner() != nil {
-			if list, lerr := s.Runner().ListRunners(s.Ctx(), &corev1.ListDaemonsRequest{ForAccount: strings.TrimSpace(account)}); lerr == nil && list != nil {
-				id, rerr := clibase.ResolveRunnerSelector(list.GetDaemons(), resolvedID, account)
+			if list, lerr := s.Runner().ListRunners(s.Ctx(), &corev1.ListRunnersRequest{ForAccount: strings.TrimSpace(account)}); lerr == nil && list != nil {
+				id, rerr := clibase.ResolveRunnerSelector(list.GetRunners(), resolvedID, account)
 				if rerr != nil {
 					return rerr
 				}
 				resolvedID = id
 			}
 		}
-		resp, err := s.Slice().SetAccountCIDaemon(s.Ctx(), &corev1.SetAccountCIDaemonRequest{
+		resp, err := s.Runner().SetAccountRunnerPool(s.Ctx(), &corev1.SetAccountRunnerPoolRequest{
 			Account:  strings.TrimSpace(account),
-			DaemonId: resolvedID,
+			RunnerId: resolvedID,
 			Add:      add,
 			Remove:   remove,
 		})
@@ -131,8 +131,8 @@ func runSetCIDaemon(app clibase.App, ctx context.Context, opts clibase.Options, 
 		}
 		out = ciRunnersOutput{
 			Account:     resp.GetAccount(),
-			DaemonIDs:   append([]string(nil), resp.GetDaemonIds()...),
-			DaemonNames: append([]string(nil), resp.GetDaemonNames()...),
+			DaemonIDs:   append([]string(nil), resp.GetRunnerIds()...),
+			DaemonNames: append([]string(nil), resp.GetRunnerNames()...),
 		}
 		return nil
 	}); err != nil {

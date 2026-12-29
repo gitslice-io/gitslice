@@ -49,6 +49,24 @@ func (c *DaemonConn) TrackRun(runID string) {
 	c.runs[runID] = struct{}{}
 }
 
+// TryReserveRun atomically reserves a capacity slot on c for runID.
+// Returns false if c is already at Capacity (when Capacity > 0) or runID is already tracked.
+func (c *DaemonConn) TryReserveRun(runID string) bool {
+	c.runsMu.Lock()
+	defer c.runsMu.Unlock()
+	if c.runs == nil {
+		c.runs = map[string]struct{}{}
+	}
+	if _, exists := c.runs[runID]; exists {
+		return false
+	}
+	if c.Capacity > 0 && len(c.runs) >= c.Capacity {
+		return false
+	}
+	c.runs[runID] = struct{}{}
+	return true
+}
+
 func (c *DaemonConn) UntrackRun(runID string) {
 	c.runsMu.Lock()
 	defer c.runsMu.Unlock()

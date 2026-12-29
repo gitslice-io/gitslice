@@ -10,8 +10,11 @@ import (
 
 type fakeConflictCheckClient struct{}
 
-func (fakeConflictCheckClient) ListCheckRuns(_ context.Context, _ *corev1.ListCheckRunsRequest) (*corev1.ListCheckRunsResponse, error) {
-	return &corev1.ListCheckRunsResponse{}, nil
+func (fakeConflictCheckClient) ListChecks(_ context.Context, _ *corev1.ListChecksRequest) (*corev1.ListChecksResponse, error) {
+	return &corev1.ListChecksResponse{}, nil
+}
+func (fakeConflictCheckClient) GetCheckEvidenceLog(_ context.Context, _ *corev1.GetCheckEvidenceLogRequest) (*corev1.GetCheckEvidenceLogResponse, error) {
+	return &corev1.GetCheckEvidenceLogResponse{}, nil
 }
 
 func TestGetChangesetSurfacesStructuredConflictHunks(t *testing.T) {

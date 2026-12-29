@@ -91,47 +91,45 @@ func TestSliceCreateMkdirAndAutomationValidate(t *testing.T) {
 		t.Fatalf("unexpected slice create --mkdir output:\n%s", out)
 	}
 
-	// 2. `gs automation validate` validates valid & invalid YAML both locally and on server.
-	autoDir := filepath.Join(work, ".gitslice")
-	if err := os.MkdirAll(autoDir, 0o755); err != nil {
+	// 2. `gs workflow validate` validates valid & invalid v2 workflow YAML both locally and on server.
+	wfDir := filepath.Join(work, ".gitslice", "workflows")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	autoFile := filepath.Join(autoDir, "config.yaml")
-	validYAML := `version: 1
-automations:
-  deploy:
-    on: [push]
-    concurrency_group: prod-vm
-    concurrency: collapse-queued
-    action:
-      bash:
-        runs_on: ["prod-vm"]
-        checkout: none
-        run: "echo deploying"
+	wfFile := filepath.Join(wfDir, "deploy.yaml")
+	validYAML := `version: 2
+on: [push]
+concurrency:
+  group: prod-vm
+  policy: collapse-queued
+runs_on:
+  self_hosted: [prod-vm]
+  host_exec: true
+bash:
+  checkout: none
+  run: "echo deploying"
 `
-	if err := os.WriteFile(autoFile, []byte(validYAML), 0o644); err != nil {
+	if err := os.WriteFile(wfFile, []byte(validYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	valOut := runCLI(t, home, work, "automation", "validate", autoFile)
-	if !strings.Contains(valOut, "ok\t") || !strings.Contains(valOut, "1 automation(s)") {
-		t.Fatalf("expected valid automation output, got:\n%s", valOut)
+	valOut := runCLI(t, home, work, "workflow", "validate", wfFile)
+	if !strings.Contains(valOut, "ok\t") || !strings.Contains(valOut, "1 workflow(s)") {
+		t.Fatalf("expected valid workflow output, got:\n%s", valOut)
 	}
 
-	invalidYAML := `version: 1
-automations:
-  bad:
-    on: [push]
-    network: [proxy.golang.org]
-    action:
-      bash:
-        runs_on: ["prod-vm"]
-        run: "echo invalid"
+	invalidYAML := `version: 2
+on: [push]
+egress: offline
+network: [proxy.golang.org]
+runs_on: hosted
+bash:
+  run: "echo invalid"
 `
-	if err := os.WriteFile(autoFile, []byte(invalidYAML), 0o644); err != nil {
+	if err := os.WriteFile(wfFile, []byte(invalidYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, stderr := runCLIFails(t, home, work, "automation", "validate", autoFile, "--offline"); !strings.Contains(stderr, "network allowlist cannot be combined") {
-		t.Fatalf("expected network+runs_on validation error, got:\n%s", stderr)
+	if _, stderr := runCLIFails(t, home, work, "workflow", "validate", wfFile, "--offline"); !strings.Contains(strings.ToLower(stderr), "offline") && !strings.Contains(strings.ToLower(stderr), "network") {
+		t.Fatalf("expected egress/network validation error, got:\n%s", stderr)
 	}
 }
 
@@ -184,11 +182,11 @@ func TestMintVerifiedServiceTokenChooseUsernameAndAgentGitsliceApprovalDiagnosti
 		t.Fatal(err)
 	}
 	runCLI(t, agentHome, agentWS, "init", "unclaimedbot/home")
-	cfgDir := filepath.Join(agentWS, "unclaimedbot", ".gitslice")
+	cfgDir := filepath.Join(agentWS, "unclaimedbot", ".gitslice", "workflows")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("version: 1\nautomations:\n  ping:\n    on: [manual]\n    action:\n      bash:\n        run: echo hi\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "ping.yaml"), []byte("version: 2\non: [manual]\nruns_on: hosted\nbash:\n  run: echo hi\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	csJSON := runCLI(t, agentHome, agentWS, "create", "-m", "agent edits .gitslice", "--all", "--json")

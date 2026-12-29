@@ -344,7 +344,7 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 			}
 		}
 	}
-	if deps.ResolveBundledCheckRuns != nil {
+	if deps.ResolveLocalAttestations != nil {
 		cacheBaseCommitID := clibase.FirstNonEmpty(state.BaseCommitID, updateReq.BaseCommitId, ws.BaseCommitID)
 		cacheEdits := edits
 		if isLazyWorkspace {
@@ -361,11 +361,11 @@ func RunStackModifyWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 				cacheEdits = composed
 			}
 		}
-		bundledCheckRuns, berr := deps.resolveBundledCheckRuns(app, ctx, opts, cfg, ws, cacheBaseCommitID, cacheEdits, edits, false)
+		localAttestations, berr := deps.resolveLocalAttestations(app, ctx, opts, cfg, ws, cacheBaseCommitID, cacheEdits, edits, false)
 		if berr != nil {
 			return berr
 		}
-		updateReq.BundledCheckRuns = bundledCheckRuns
+		updateReq.LocalAttestations = localAttestations
 	}
 	updateReq.FileEdits = edits
 	patchset, err := changesetClient.UpdateChangeset(callCtx, updateReq)

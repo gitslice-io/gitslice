@@ -3,15 +3,14 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	configv1 "gitslice.io/gitslice/proto/config/v1"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/service"
 	"gitslice.io/gitslice/server/storage/memory"
-	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestConfigValidateHTTPMountEndToEnd(t *testing.T) {
@@ -23,8 +22,8 @@ func TestConfigValidateHTTPMountEndToEnd(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil)
 	handlers.Auth.AgentSignupEnabled = true
 
@@ -41,40 +40,44 @@ func TestConfigValidateHTTPMountEndToEnd(t *testing.T) {
 	}
 	httpHandler := NewPrincipalConnectHandler(resolve, handlers, Config{})
 
-	payload, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(&configv1.ValidateConfigRequest{
-		Files: []*configv1.ConfigFileInput{
-			{
-				Path:    ".gitslice/config.yaml",
-				Content: []byte("version: 1\nmerge:\n  rules:\n    - paths: ['go.sum']\n      merge: union\n"),
-			},
-		},
+	payload, err := json.Marshal(map[string]string{
+		"account": "acme",
+		"folder":  "/acme",
+		"path":    "/acme/.gitslice/config.yaml",
+		"content": "version: 2\nchecks:\n  test:\n    required: true\n    container:\n      image: golang:1.24\n    run: go test ./...\n",
 	})
 	if err != nil {
 		t.Fatalf("marshal request: %v", err)
 	}
 
 	// Unauthenticated request is rejected with 401.
-	unauthReq := httptest.NewRequest(http.MethodPost, "/config/validate", bytes.NewReader(payload))
+	unauthReq := httptest.NewRequest(http.MethodPost, "/v1/config/validate", bytes.NewReader(payload))
 	unauthRec := httptest.NewRecorder()
 	httpHandler.ServeHTTP(unauthRec, unauthReq)
 	if unauthRec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated POST /config/validate status = %d, want 401", unauthRec.Code)
+		t.Fatalf("unauthenticated POST /v1/config/validate status = %d, want 401", unauthRec.Code)
 	}
 
 	// Authenticated request succeeds through Connect mux + rpcGuard.
-	authReq := httptest.NewRequest(http.MethodPost, "/config/validate", bytes.NewReader(payload))
+	authReq := httptest.NewRequest(http.MethodPost, "/v1/config/validate", bytes.NewReader(payload))
 	authReq.Header.Set("Authorization", "Bearer "+reg.GetApiKey())
 	authReq.Header.Set("Content-Type", "application/json")
 	authRec := httptest.NewRecorder()
 	httpHandler.ServeHTTP(authRec, authReq)
 	if authRec.Code != http.StatusOK {
-		t.Fatalf("authenticated POST /config/validate status = %d, want 200; body=%s", authRec.Code, authRec.Body.String())
+		t.Fatalf("authenticated POST /v1/config/validate status = %d, want 200; body=%s", authRec.Code, authRec.Body.String())
 	}
-	var resp configv1.ValidateConfigResponse
-	if err := protojson.Unmarshal(authRec.Body.Bytes(), &resp); err != nil {
+	var resp struct {
+		Valid  bool `json:"valid"`
+		Issues []struct {
+			File    string `json:"file"`
+			Message string `json:"message"`
+		} `json:"issues"`
+	}
+	if err := json.Unmarshal(authRec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if !resp.GetValid() || len(resp.GetFiles()) != 1 || resp.GetFiles()[0].GetEntryCount() != 1 {
-		t.Fatalf("unexpected response: %+v", &resp)
+	if !resp.Valid || len(resp.Issues) != 0 {
+		t.Fatalf("unexpected response: %+v", resp)
 	}
 }

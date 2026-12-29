@@ -291,11 +291,11 @@ func (s *AuthStore) provisionHomeTx(ctx context.Context, tx *sql.Tx, accountID, 
 	candidateDefinitionHash := definitionHash(candidateSliceID, 1, homeIncludedPaths, "private", 0)
 	sliceSQL := d.UpsertDoNothingSQL(
 		"slices",
-		[]string{"id", "account_id", "slug", "version", "definition_hash", "visibility", "included_paths", "required_checks", "created_at", "updated_at"},
+		[]string{"id", "account_id", "slug", "version", "definition_hash", "visibility", "included_paths", "created_at", "updated_at"},
 		[]string{"account_id", "slug"},
 		1,
 	)
-	if _, err := tx.ExecContext(ctx, sliceSQL, candidateSliceID, accountID, "home", 1, candidateDefinitionHash, "private", homeIncludedJSON, "[]", now, now); err != nil {
+	if _, err := tx.ExecContext(ctx, sliceSQL, candidateSliceID, accountID, "home", 1, candidateDefinitionHash, "private", homeIncludedJSON, now, now); err != nil {
 		return err
 	}
 	var homeSliceID, homeDefinitionHash string
@@ -308,11 +308,11 @@ func (s *AuthStore) provisionHomeTx(ctx context.Context, tx *sql.Tx, accountID, 
 	}
 	verSQL := d.UpsertDoNothingSQL(
 		"slice_definition_versions",
-		[]string{"slice_id", "version", "definition_hash", "visibility", "included_paths", "required_checks", "required_approvals", "created_at", "created_by"},
+		[]string{"slice_id", "version", "definition_hash", "visibility", "included_paths", "required_approvals", "created_at", "created_by"},
 		[]string{"slice_id", "version"},
 		1,
 	)
-	if _, err := tx.ExecContext(ctx, verSQL, homeSliceID, 1, homeDefinitionHash, "private", homeIncludedJSON, "[]", 0, now, createdBy); err != nil {
+	if _, err := tx.ExecContext(ctx, verSQL, homeSliceID, 1, homeDefinitionHash, "private", homeIncludedJSON, 0, now, createdBy); err != nil {
 		return err
 	}
 	if err := syncSliceIncludedPathsTx(ctx, tx, d, homeSliceID, homeIncludedPaths); err != nil {

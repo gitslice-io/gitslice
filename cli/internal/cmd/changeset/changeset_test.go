@@ -86,8 +86,8 @@ func TestCommandTreeFlagsAndSchemaAnnotations(t *testing.T) {
 
 	wantSubs := []string{
 		"create", "capture", "update", "submit", "status", "show", "link",
-		"explain", "versions", "diff", "approve", "check", "abandon", "list",
-		"edit", "collaborators", "handoff",
+		"explain", "versions", "diff", "approve", "check", "checks", "allow-secrets", "approve-ci",
+		"abandon", "list", "edit", "collaborators", "handoff",
 	}
 	for _, name := range wantSubs {
 		sub, _, err := csCmd.Find([]string{name})
@@ -364,8 +364,20 @@ func TestSubmitAndWaitHelpers(t *testing.T) {
 	if LandedByServerMerge(merged, "ps_2") {
 		t.Fatal("expected LandedByServerMerge false when submitted == current")
 	}
-	if got := PendingRequiredCheckName(`required check "gitslice/test" has no result`); got != "gitslice/test" {
-		t.Fatalf("PendingRequiredCheckName = %q", got)
+	for _, tc := range []struct {
+		reason string
+		want   string
+	}{
+		{`required check "gitslice/test" has no result`, "gitslice/test"},
+		{`conflict: required check "payment/unit" has not completed yet`, "payment/unit"},
+		{`conflict: required check "payment/unit" status is pending`, "payment/unit"},
+		{`conflict: required check "payment/unit" status is queued`, "payment/unit"},
+		{`conflict: required check "payment/unit" status is running`, "payment/unit"},
+		{`conflict: required check "payment/unit" status is failed`, ""},
+	} {
+		if got := PendingRequiredCheckName(tc.reason); got != tc.want {
+			t.Fatalf("PendingRequiredCheckName(%q) = %q, want %q", tc.reason, got, tc.want)
+		}
 	}
 	if got := FormatCheckRunDuration(500); got != "500ms" {
 		t.Fatalf("FormatCheckRunDuration(500) = %q", got)
@@ -389,18 +401,18 @@ func TestSubmitAndWaitHelpers(t *testing.T) {
 	watch := NewCheckProgressWatch(&stderr)
 	watch.WaitAll = true
 	required := map[string]bool{"test": true, "build": true}
-	if err := watch.Observe("cs_abc12345670000", "test", required, []*corev1.CheckRun{
-		{Id: "run_1", CheckName: "test", Status: "failed"},
-		{Id: "run_2", CheckName: "build", Status: "running"},
+	if err := watch.Observe("cs_abc12345670000", "test", required, []*corev1.CheckVerdict{
+		{CheckKey: "test", Status: "failed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_1"}},
+		{CheckKey: "build", Status: "running", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_2"}},
 	}); err != nil {
 		t.Fatalf("WaitAll returned early: %v", err)
 	}
-	err := watch.Observe("cs_abc12345670000", "test", required, []*corev1.CheckRun{
-		{Id: "run_1", CheckName: "test", Status: "failed"},
-		{Id: "run_2", CheckName: "build", Status: "failed"},
+	err := watch.Observe("cs_abc12345670000", "test", required, []*corev1.CheckVerdict{
+		{CheckKey: "test", Status: "failed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_1"}},
+		{CheckKey: "build", Status: "failed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_2"}},
 	})
-	if !clibase.IsUserErrorCode(err, "required_check_failed") || len(watch.FailedRuns) != 2 {
-		t.Fatalf("Observe err=%v failedRuns=%d", err, len(watch.FailedRuns))
+	if !clibase.IsUserErrorCode(err, "required_check_failed") || len(watch.FailedVerdicts) != 2 {
+		t.Fatalf("Observe err=%v failedVerdicts=%d", err, len(watch.FailedVerdicts))
 	}
 
 	id, user := SplitOptionalChangesetAndUserArgs([]string{"alice"})

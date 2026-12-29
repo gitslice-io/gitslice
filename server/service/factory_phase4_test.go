@@ -21,8 +21,8 @@ func TestPathDisjointSpeculativeMergeQueue(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, mem.Objects, nil)
 
 	alice := asUser(t, h, "ext_alice_mq", "alice_mq")

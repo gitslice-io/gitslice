@@ -73,35 +73,36 @@ func TestHandleRunChecksCapturesRegeneratedFiles(t *testing.T) {
 	defer stop()
 
 	sendQueue := &SendQueue{
-		Ch:   make(chan *corev1.DaemonMessage, 16),
+		Ch:   make(chan *corev1.RunnerMessage, 16),
 		Done: make(chan struct{}),
 	}
 	d := newTestCheckDaemon(t)
 	d.Host.ServerAddr = addr
 	d.BaseCtx = context.Background()
 	d.SendQueue = sendQueue
-	d.checkRuns = map[string]context.CancelFunc{}
-	req := &corev1.RunChecks{
-		ResultTreeId: "tree-1",
-		ServerAddr:   addr,
-		Checks: []*corev1.CheckRunSpec{{
+	d.checkRuns = map[string]activeRunEntry{}
+	req := &corev1.AssignRuns{
+		ServerAddr: addr,
+		Runs: []*corev1.WorkflowRunAssignment{{
 			RunId:            "run-regen",
-			Name:             "regen-lockfile",
+			ExecutionEpoch:   1,
+			WorkflowId:       "regen-lockfile",
+			ResultTreeId:     "tree-1",
 			Command:          "printf 'new-regenerated-lock\\n' > app/package-lock.json",
 			MaterializePaths: []string{"/"},
 			CapturePaths:     []string{"app/package-lock.json"},
 		}},
 	}
 
-	d.HandleRunChecks(req)
+	d.HandleAssignRuns(req)
 
 	updates := collectCheckRunUpdates(sendQueue.Ch, "run-regen")
 	if len(updates) < 2 {
 		t.Fatalf("updates = %d, want running and terminal", len(updates))
 	}
 	final := updates[len(updates)-1]
-	if final.GetStatus() != "passed" || !final.GetFinal() {
-		t.Fatalf("final update = %+v, want passed final", final)
+	if final.GetConclusion() != "success" || !final.GetFinal() {
+		t.Fatalf("final update = %+v, want success final", final)
 	}
 	if len(final.GetCapturedFiles()) != 1 {
 		t.Fatalf("captured files = %+v, want 1", final.GetCapturedFiles())

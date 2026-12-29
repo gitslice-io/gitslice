@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 func shortOutputWaitDelay(t *testing.T) {
@@ -23,7 +23,7 @@ func shortOutputWaitDelay(t *testing.T) {
 func TestRunHostLeftoverProcessDoesNotHoldTheCheck(t *testing.T) {
 	shortOutputWaitDelay(t)
 	start := time.Now()
-	result, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{
+	result, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{
 		Run:     "sleep 30 & printf ok",
 		Timeout: time.Minute,
 	})
@@ -49,7 +49,7 @@ func TestRunHostTimeoutWithEscapedProcessFinishes(t *testing.T) {
 	}
 	shortOutputWaitDelay(t)
 	start := time.Now()
-	result, err := Run(context.Background(), t.TempDir(), checks.CheckSpec{
+	result, err := Run(context.Background(), t.TempDir(), workflowspec.ExecSpec{
 		Run:     "setsid sleep 5 & sleep 30",
 		Timeout: 100 * time.Millisecond,
 	})

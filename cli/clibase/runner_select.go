@@ -7,28 +7,28 @@ import (
 )
 
 // ResolveRunnerSelector resolves a runner selector (ID, display name, or
-// registered name) against daemons into a canonical daemon ID. When multiple
-// daemons share the same name across accounts, preferredAccount breaks ties.
-// If selector does not match any listed daemon, selector is returned unchanged
+// registered name) against runners into a canonical runner ID. When multiple
+// runners share the same name across accounts, preferredAccount breaks ties.
+// If selector does not match any listed runner, selector is returned unchanged
 // so callers can pass raw IDs (for example when removing a deleted runner) or
 // let the server emit its domain not-found error.
-func ResolveRunnerSelector(daemons []*corev1.AgentDaemon, selector, preferredAccount string) (string, error) {
+func ResolveRunnerSelector(runners []*corev1.Runner, selector, preferredAccount string) (string, error) {
 	selector = strings.TrimSpace(selector)
 	if selector == "" {
 		return "", nil
 	}
-	for _, d := range daemons {
-		if d != nil && d.GetId() == selector {
-			return d.GetId(), nil
+	for _, r := range runners {
+		if r != nil && r.GetId() == selector {
+			return r.GetId(), nil
 		}
 	}
-	var matches []*corev1.AgentDaemon
-	for _, d := range daemons {
-		if d == nil {
+	var matches []*corev1.Runner
+	for _, r := range runners {
+		if r == nil {
 			continue
 		}
-		if strings.EqualFold(d.GetDisplayName(), selector) || strings.EqualFold(d.GetName(), selector) {
-			matches = append(matches, d)
+		if strings.EqualFold(r.GetDisplayName(), selector) || strings.EqualFold(r.GetName(), selector) {
+			matches = append(matches, r)
 		}
 	}
 	if len(matches) == 0 {
@@ -38,10 +38,10 @@ func ResolveRunnerSelector(daemons []*corev1.AgentDaemon, selector, preferredAcc
 		return matches[0].GetId(), nil
 	}
 	if preferred := strings.TrimSpace(preferredAccount); preferred != "" {
-		var acctMatches []*corev1.AgentDaemon
-		for _, d := range matches {
-			if strings.EqualFold(strings.TrimSpace(d.GetAccount()), preferred) {
-				acctMatches = append(acctMatches, d)
+		var acctMatches []*corev1.Runner
+		for _, r := range matches {
+			if strings.EqualFold(strings.TrimSpace(r.GetAccount()), preferred) {
+				acctMatches = append(acctMatches, r)
 			}
 		}
 		if len(acctMatches) == 1 {
@@ -49,8 +49,8 @@ func ResolveRunnerSelector(daemons []*corev1.AgentDaemon, selector, preferredAcc
 		}
 	}
 	ids := make([]string, len(matches))
-	for i, d := range matches {
-		ids[i] = d.GetId() + " (" + d.GetAccount() + ")"
+	for i, r := range matches {
+		ids[i] = r.GetId() + " (" + r.GetAccount() + ")"
 	}
 	return "", UserError("ambiguous_daemon", selector+" names more than one runner: "+strings.Join(ids, ", "), "Use the runner's id.")
 }

@@ -10,8 +10,8 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/gitcompat"
 	"gitslice.io/gitslice/server/gitmirror"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/events"
+	"gitslice.io/gitslice/server/internal/projector"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 	"google.golang.org/grpc/codes"
@@ -32,19 +32,19 @@ func TestPublicSliceProposalsAllowedWithComputeGates(t *testing.T) {
 	}))
 	defer dispatchSrv.Close()
 
-	engine := automations.NewEngine(automations.Stores{
-		Auth:        mem.Auth,
-		Automations: mem.Automations,
-		Changesets:  mem.Changesets,
-		Slices:      mem.Slices,
-		Repository:  mem.Repository,
-		Checks:      mem.Checks,
-	}, automations.Options{
-		Tree:                TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
+	engine := NewWorkflowEngine(WorkflowEngineStores{
+		Auth:       mem.Auth,
+		Workflows:  mem.Workflows,
+		Changesets: mem.Changesets,
+		Slices:     mem.Slices,
+		Repository: mem.Repository,
+		Runners:    mem.Runners,
+		Projectors: mem.Projectors,
+		Objects:    mem.Objects,
+	}, WorkflowEngineOptions{
 		DispatchURL:         dispatchSrv.URL,
 		DispatchSecret:      "test-dispatch-secret",
 		AllowPrivateTargets: true,
-		DispatchClient:      dispatchSrv.Client(),
 	})
 
 	var pushedRefs []string
@@ -71,43 +71,43 @@ func TestPublicSliceProposalsAllowedWithComputeGates(t *testing.T) {
 		Events:     mem.Events,
 		Slices:     mem.Slices,
 		Changesets: mem.Changesets,
-		Checks:     mem.Checks,
+		Workflows:  mem.Workflows,
 		Auth:       mem.Auth,
 	}, events.Options{
-		Automations: engine,
-		Mirrors:     mirrors,
+		Workflows: engine,
+		Mirrors:   mirrors,
 	})
 
 	stores := Stores{
-		Auth:        mem.Auth,
-		Blobs:       mem.Blobs,
-		Changesets:  events.WrapChangesets(mem.Changesets, dispatcher),
-		Repository:  mem.Repository,
-		Slices:      events.WrapSlices(mem.Slices, dispatcher),
-		Agents:      mem.Agents,
-		Checks:      events.WrapChecks(mem.Checks, dispatcher),
-		Automations: mem.Automations,
+		Auth:       mem.Auth,
+		Blobs:      mem.Blobs,
+		Changesets: events.WrapChangesets(mem.Changesets, dispatcher),
+		Repository: mem.Repository,
+		Slices:     events.WrapSlices(mem.Slices, dispatcher),
+		Runners:    mem.Runners,
+		Workflows:  events.WrapWorkflows(mem.Workflows, dispatcher),
+		Projectors: mem.Projectors,
 	}
-	h := New(stores, mem.Objects, nil, Options{AutomationEngine: engine})
+	h := New(stores, mem.Objects, nil, Options{WorkflowEngine: engine})
 
 	alice := subjectCtx("user_alice")
 	outsider := subjectCtx("user_outsider")
 
-	// Register and attach a CI daemon to acme/docs.
-	daemon, err := mem.Agents.RegisterDaemon(alice, storage.AgentDaemonInput{
+	// Register and attach a CI runner to acme/docs.
+	runner, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{
 		SubjectID: "user_alice",
 		Account:   "acme",
 		Name:      "acme-ci",
-		Runtime:   "bash",
+		Runtime:   workflowRunnerRuntime,
 	})
 	if err != nil {
-		t.Fatalf("RegisterDaemon: %v", err)
+		t.Fatalf("RegisterRunner: %v", err)
 	}
-	if _, err := h.Slice.SetSliceCIDaemon(alice, &corev1.SetSliceCIDaemonRequest{
+	if _, err := h.Runner.SetSliceRunnerPool(alice, &corev1.SetSliceRunnerPoolRequest{
 		Slice:    docsRef,
-		DaemonId: daemon.Id,
+		RunnerId: runner.GetId(),
 	}); err != nil {
-		t.Fatalf("SetSliceCIDaemon: %v", err)
+		t.Fatalf("SetSliceRunnerPool: %v", err)
 	}
 
 	// Enable draft changeset Git mirroring on acme/docs.
@@ -123,22 +123,32 @@ func TestPublicSliceProposalsAllowedWithComputeGates(t *testing.T) {
 	}
 	_ = mem.GitMirrors.FinishGitMirror(ctx, slice.Id, storage.GitMirrorPush{Seq: 1, OK: true, At: time.Now().UTC()})
 
-	// Seed README.md, worker.js, and unified automations.yaml before clearing seed mirror pushes.
+	// Seed README.md, worker.js, a v2 check in config.yaml, and a v2 workflow before clearing seed mirror pushes.
 	commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/README.md", "hello\n")
-	commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/worker.js", "export default { async onEvent() {} };\n")
-	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/config.yaml", `version: 1
-automations:
-  draft-hook:
-    on: [changeset.created, changeset.updated, changeset.abandoned]
-    action:
-      worker: ./worker.js
-  docs-lint:
-    on: [changeset.created, changeset.updated]
-    action:
-      bash:
-        image: alpine
-        run: echo ok
+	commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/worker.js", "export default { async onEvent() {} };\n")
+	commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/workflows/draft-hook.yaml", `version: 2
+on: [changeset.created, changeset.updated, changeset.abandoned]
+runs_on: hosted
+worker:
+  entry: ./worker.js
 `)
+	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/config.yaml", `version: 2
+checks:
+  docs-lint:
+    required: true
+    runs_on: pool
+    container:
+      image: alpine
+    run: echo ok
+`)
+	projRunner := projector.NewRunner(projector.Config{
+		Repo:        mem.Repository,
+		Checkpoints: mem.Projectors,
+	})
+	projRunner.Register(engine.NewWorkflowProjector())
+	if _, err := projRunner.RunOnce(ctx); err != nil {
+		t.Fatalf("project workflows: %v", err)
+	}
 	if err := dispatcher.DrainOnce(ctx); err != nil {
 		t.Fatalf("DrainOnce seed: %v", err)
 	}
@@ -195,28 +205,20 @@ automations:
 		t.Fatalf("outsider UpdateChangesetInfo: %v", err)
 	}
 
-	// Gate 1: NO CI check runs are auto-enqueued for outsider's patchset.
-	runs, err := mem.Checks.ListCheckRuns(ctx, outCS.GetId(), outPS.GetId())
-	if err != nil {
-		t.Fatalf("ListCheckRuns: %v", err)
-	}
-	if len(runs) != 0 {
-		t.Fatalf("expected 0 auto-dispatched check runs for external public proposer, got %d (%+v)", len(runs), runs)
-	}
-
-	// Gate 2 & 3: Drain event queue -> NO automation runs created and NO draft mirror pushes made.
+	// Gate 1, 2 & 3: Drain event queue -> NO check workflow runs, NO non-check workflow runs, and NO draft mirror pushes for external public proposer.
 	if err := dispatcher.DrainOnce(ctx); err != nil {
 		t.Fatalf("DrainOnce outsider draft: %v", err)
 	}
-	autoRuns, err := mem.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
-		Account:     "acme",
+	outRuns, _, err := mem.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
+		AccountID:   "acme",
 		ChangesetID: outCS.GetId(),
+		PatchsetID:  outPS.GetId(),
 	})
 	if err != nil {
-		t.Fatalf("ListAutomationRuns: %v", err)
+		t.Fatalf("ListRuns outsider: %v", err)
 	}
-	if len(autoRuns) != 0 {
-		t.Fatalf("expected 0 automation runs for external public proposer, got %d (%+v)", len(autoRuns), autoRuns)
+	if len(outRuns) != 0 {
+		t.Fatalf("expected 0 auto-dispatched workflow runs for external public proposer, got %d (%+v)", len(outRuns), outRuns)
 	}
 	if len(pushedRefs) != 0 {
 		t.Fatalf("expected 0 mirrored draft refs pushed for external public proposer, got %v", pushedRefs)
@@ -227,8 +229,8 @@ automations:
 	wantCode(t, err, codes.PermissionDenied, "outsider SubmitChangeset")
 	_, err = h.Changeset.ApproveChangeset(outsider, &corev1.ApproveChangesetRequest{ChangesetId: outCS.GetId()})
 	wantCode(t, err, codes.PermissionDenied, "outsider ApproveChangeset")
-	_, err = h.Changeset.ReportCheckResult(outsider, &corev1.ReportCheckResultRequest{ChangesetId: outCS.GetId(), CheckName: "docs-lint", Status: "pass"})
-	wantCode(t, err, codes.PermissionDenied, "outsider ReportCheckResult")
+	_, err = h.Check.ReportCheck(outsider, &corev1.ReportExternalCheckRequest{ChangesetId: outCS.GetId(), CheckKey: "docs/docs-lint", Status: "passed"})
+	wantCode(t, err, codes.PermissionDenied, "outsider ReportCheck")
 	_, err = h.Check.AllowPatchsetSecrets(outsider, &corev1.AllowPatchsetSecretsRequest{ChangesetId: outCS.GetId()})
 	wantCode(t, err, codes.PermissionDenied, "outsider AllowPatchsetSecrets")
 
@@ -238,44 +240,50 @@ automations:
 	_, err = h.Changeset.AbandonChangeset(outsider, &corev1.AbandonChangesetRequest{ChangesetId: aliceCS.GetId()})
 	wantCode(t, err, codes.PermissionDenied, "outsider AbandonChangeset on alice's changeset")
 
-	// Outsider CAN abandon their own draft changeset (and still triggers 0 automations).
+	// Outsider CAN abandon their own draft changeset (and still triggers 0 workflows).
 	if _, err := h.Changeset.AbandonChangeset(outsider, &corev1.AbandonChangesetRequest{ChangesetId: outCS.GetId()}); err != nil {
 		t.Fatalf("outsider AbandonChangeset own draft: %v", err)
 	}
 	if err := dispatcher.DrainOnce(ctx); err != nil {
 		t.Fatalf("DrainOnce outsider abandon: %v", err)
 	}
-	autoRuns, err = mem.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
-		Account:     "acme",
+	outAllRuns, _, err := mem.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
+		AccountID:   "acme",
 		ChangesetID: outCS.GetId(),
 	})
 	if err != nil {
-		t.Fatalf("ListAutomationRuns after abandon: %v", err)
+		t.Fatalf("ListRuns after abandon: %v", err)
 	}
-	if len(autoRuns) != 0 {
-		t.Fatalf("expected 0 automation runs after outsider abandon, got %d", len(autoRuns))
+	if len(outAllRuns) != 0 {
+		t.Fatalf("expected 0 workflow runs after outsider abandon, got %d", len(outAllRuns))
 	}
 
-	// Explicit slice owner (alice) DOES get automatic CI check dispatch, automation runs, and draft mirroring.
-	aliceRuns, err := mem.Checks.ListCheckRuns(ctx, aliceCS.GetId(), alicePS.GetId())
-	if err != nil {
-		t.Fatalf("alice ListCheckRuns: %v", err)
-	}
-	if len(aliceRuns) == 0 {
-		t.Fatal("expected CI check run dispatched for slice owner alice")
-	}
+	// Explicit slice owner (alice) DOES get automatic check workflow dispatch, non-check workflow runs, and draft mirroring.
 	if err := dispatcher.DrainOnce(ctx); err != nil {
 		t.Fatalf("DrainOnce alice draft: %v", err)
 	}
-	aliceAutoRuns, err := mem.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
-		Account:     "acme",
+	aliceCheckRuns, _, err := mem.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
+		AccountID:   "acme",
+		WorkflowID:  "docs/docs-lint",
+		ChangesetID: aliceCS.GetId(),
+		PatchsetID:  alicePS.GetId(),
+	})
+	if err != nil {
+		t.Fatalf("alice check ListRuns: %v", err)
+	}
+	if len(aliceCheckRuns) == 0 {
+		t.Fatal("expected check workflow run dispatched for slice owner alice")
+	}
+	aliceHookRuns, _, err := mem.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
+		AccountID:   "acme",
+		WorkflowID:  "docs/draft-hook",
 		ChangesetID: aliceCS.GetId(),
 	})
 	if err != nil {
-		t.Fatalf("alice ListAutomationRuns: %v", err)
+		t.Fatalf("alice draft-hook ListRuns: %v", err)
 	}
-	if len(aliceAutoRuns) == 0 {
-		t.Fatal("expected automation runs dispatched for slice owner alice")
+	if len(aliceHookRuns) == 0 {
+		t.Fatal("expected draft-hook workflow run dispatched for slice owner alice")
 	}
 	if len(pushedRefs) == 0 {
 		t.Fatal("expected draft git mirror push for slice owner alice")

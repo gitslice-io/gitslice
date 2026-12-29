@@ -191,7 +191,7 @@ func (s *warmTestSession) Blob() corev1.BlobServiceClient                     { 
 func (s *warmTestSession) Runner() corev1.RunnerServiceClient                 { return nil }
 func (s *warmTestSession) Check() corev1.CheckServiceClient                   { return nil }
 func (s *warmTestSession) Secret() corev1.SecretServiceClient                 { return nil }
-func (s *warmTestSession) Automation() corev1.AutomationServiceClient         { return nil }
+func (s *warmTestSession) Workflow() corev1.WorkflowServiceClient             { return nil }
 func (s *warmTestSession) Notification() corev1.NotificationServiceClient     { return nil }
 func (s *warmTestSession) Issue() corev1.IssueServiceClient                   { return nil }
 
@@ -245,7 +245,7 @@ func TestCacheMountPushListDeleteEndToEnd(t *testing.T) {
 	if err := workspace.WriteJSONFile(filepath.Join(wsRoot, ".gs", "slice.json"), wsCfg, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cacheYAML := `version: 1
+	cacheYAML := `version: 2
 cache:
   mounts:
     - name: cargo-target

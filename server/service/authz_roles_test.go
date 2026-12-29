@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/contracts/workflowspec"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 	"google.golang.org/grpc/codes"
@@ -119,9 +119,6 @@ func TestContributorCapabilitiesAndBoundaries(t *testing.T) {
 	mem.AddPersonalAccount("user_dana", "dana")
 	mem.AddPersonalAccount("user_erin", "erin")
 
-	_, trigSvc, _ := newAutomationTestServices(mem, "test-dispatch-secret")
-	handlers.Automation = trigSvc
-
 	alice := subjectCtx("user_alice")
 	bob := subjectCtx("user_bob")     // contributor
 	carol := subjectCtx("user_carol") // reader
@@ -160,31 +157,54 @@ func TestContributorCapabilitiesAndBoundaries(t *testing.T) {
 		}
 	}
 
-	// Commit base files, automations.yaml, and a trigger run for automation capability checks.
-	triggersYAML := `version: 1
-automations:
-  notify:
-    on: [manual]
-    action:
-      http:
-        url: https://example.com/hook
+	// Commit base files, standalone v2 workflow file, and seed workflow catalog + run for capability checks.
+	workflowYAML := `version: 2
+on: [manual]
+http:
+  url: https://example.com/hook
 `
 	baseCommit := commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/base.txt", "hello\n")
-	baseCommit = commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/.gitslice/config.yaml", triggersYAML)
-	if _, err := mem.Automations.CreateAutomationRuns(context.Background(), []storage.AutomationRun{{
-		ID:           "tr_authz_1",
-		Account:      "acme",
-		AutomationID: automations.ID("/acme", "/acme/payment", "notify"),
-		Folder:       "/acme/payment",
-		Action:       automations.ActionHTTP,
-		EventID:      "evt_authz_1",
-		EventKind:    automations.EventManual,
-		Status:       "failed",
-	}}); err != nil {
-		t.Fatalf("CreateAutomationRuns: %v", err)
+	baseCommit = commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/.gitslice/workflows/notify.yaml", workflowYAML)
+	projectV2WorkflowsAtHead(t, context.Background(), mem, handlers.Workflow.Engine, "acme", baseCommit)
+	workflowID, err := workflowspec.QualifyID("acme", "/acme/payment", "notify")
+	if err != nil {
+		t.Fatalf("QualifyID: %v", err)
+	}
+	def, err := mem.Workflows.GetWorkflowDefinition(context.Background(), "acme", workflowID)
+	if err != nil {
+		t.Fatalf("GetWorkflowDefinition(%s): %v", workflowID, err)
+	}
+	revDigest := def.CurrentRevisionDigest
+	if _, _, err := mem.Workflows.CreateOrGetInvocation(context.Background(), storage.WorkflowInvocationRecord{
+		ID:             "winv_authz_1",
+		AccountID:      "acme",
+		WorkflowID:     workflowID,
+		RevisionDigest: revDigest,
+		EventID:        "evt_authz_1",
+		TrustLevel:     "trusted",
+		Status:         "failure",
+		MaxAttempts:    3,
+	}); err != nil {
+		t.Fatalf("CreateOrGetInvocation(notify): %v", err)
+	}
+	if err := mem.Workflows.CreateRootRun(context.Background(), storage.WorkflowRunRecord{
+		ID:              "tr_authz_1",
+		InvocationID:    "winv_authz_1",
+		AccountID:       "acme",
+		WorkflowID:      workflowID,
+		Folder:          "/acme/payment",
+		Action:          "http",
+		ExecutionTarget: "hosted",
+		TrustClass:      "hosted",
+		EventID:         "evt_authz_1",
+		EventKind:       "manual",
+		Phase:           "completed",
+		Conclusion:      "failure",
+	}); err != nil {
+		t.Fatalf("CreateRootRun(tr_authz_1): %v", err)
 	}
 
-	// Alice creates a changeset, stack, and check run to verify cross-user & check boundaries.
+	// Alice creates a changeset, stack, and check workflow run to verify cross-user & check boundaries.
 	aliceCS, alicePatch := createStandaloneChangesetWithPatchsetForSlice(t, alice, handlers, paymentRef, baseCommit, "alice cs", "/acme/payment/alice.txt", "alice v1\n")
 	aliceStackResp, err := handlers.Stack.CreateStack(alice, &corev1.CreateStackRequest{
 		AuthoringSlice: paymentRef,
@@ -194,15 +214,35 @@ automations:
 	if err != nil {
 		t.Fatalf("alice CreateStack: %v", err)
 	}
-	aliceCheckRun, err := mem.Checks.CreateCheckRun(context.Background(), storage.CheckRunInput{
-		ChangesetID: aliceCS.GetId(),
-		PatchsetID:  alicePatch.GetId(),
-		CheckName:   "unit",
-		DaemonID:    "daemon_1",
-		Status:      "failed",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun: %v", err)
+	if _, _, err := mem.Workflows.CreateOrGetInvocation(context.Background(), storage.WorkflowInvocationRecord{
+		ID:             "winv_alice_unit",
+		AccountID:      "acme",
+		WorkflowID:     "payment/unit",
+		RevisionDigest: revDigest,
+		EventID:        "evt_alice_unit",
+		TrustLevel:     "trusted",
+		Status:         "failure",
+		MaxAttempts:    3,
+	}); err != nil {
+		t.Fatalf("CreateOrGetInvocation(alice unit): %v", err)
+	}
+	const aliceCheckRunID = "wrun_alice_unit"
+	if err := mem.Workflows.CreateRootRun(context.Background(), storage.WorkflowRunRecord{
+		ID:               aliceCheckRunID,
+		InvocationID:     "winv_alice_unit",
+		AccountID:        "acme",
+		WorkflowID:       "payment/unit",
+		Folder:           "/acme/payment",
+		Action:           "bash",
+		ExecutionTarget:  "runner",
+		TrustClass:       "pool",
+		ChangesetID:      aliceCS.GetId(),
+		PatchsetID:       alicePatch.GetId(),
+		AssignedRunnerID: "runner_1",
+		Phase:            "completed",
+		Conclusion:       "failure",
+	}); err != nil {
+		t.Fatalf("CreateRootRun(alice unit): %v", err)
 	}
 
 	// 1. Reader is denied ActionPropose RPCs.
@@ -411,17 +451,17 @@ automations:
 	})
 	wantCode(t, err, codes.PermissionDenied, "contributor ApproveChangeset")
 
-	_, err = handlers.Check.RerunCheck(bob, &corev1.RerunCheckRequest{
-		RunId: aliceCheckRun.GetId(),
+	_, err = handlers.Workflow.RerunRun(bob, &corev1.RerunRunRequest{
+		RunId: aliceCheckRunID,
 	})
-	wantCode(t, err, codes.PermissionDenied, "contributor RerunCheck")
+	wantCode(t, err, codes.PermissionDenied, "contributor RerunRun(check)")
 
-	_, err = handlers.Changeset.ReportCheckResult(bob, &corev1.ReportCheckResultRequest{
+	_, err = handlers.Check.ReportCheck(bob, &corev1.ReportExternalCheckRequest{
 		ChangesetId: bobCS.GetId(),
-		CheckName:   "unit",
-		Status:      "pass",
+		CheckKey:    "unit",
+		Status:      "passed",
 	})
-	wantCode(t, err, codes.PermissionDenied, "contributor ReportCheckResult")
+	wantCode(t, err, codes.PermissionDenied, "contributor ReportCheck")
 
 	_, err = handlers.Slice.CreateTag(bob, &corev1.CreateTagRequest{
 		Slice:    paymentRef,
@@ -448,22 +488,21 @@ automations:
 	})
 	wantCode(t, err, codes.PermissionDenied, "contributor ListSliceSecrets")
 
-	triggerID := automations.ID("/acme", "/acme/payment", "notify")
-	_, err = handlers.Automation.RunAutomation(bob, &corev1.RunAutomationRequest{
-		Account:      "acme",
-		AutomationId: triggerID,
+	_, err = handlers.Workflow.TriggerWorkflow(bob, &corev1.TriggerWorkflowRequest{
+		Account:    "acme",
+		WorkflowId: workflowID,
 	})
-	wantCode(t, err, codes.PermissionDenied, "contributor RunAutomation")
+	wantCode(t, err, codes.PermissionDenied, "contributor TriggerWorkflow")
 
-	_, err = handlers.Automation.RerunAutomationRun(bob, &corev1.RerunAutomationRunRequest{
+	_, err = handlers.Workflow.RerunRun(bob, &corev1.RerunRunRequest{
 		RunId: "tr_authz_1",
 	})
-	wantCode(t, err, codes.PermissionDenied, "contributor RerunAutomationRun")
+	wantCode(t, err, codes.PermissionDenied, "contributor RerunRun")
 
-	_, err = handlers.Automation.CancelAutomationRun(bob, &corev1.CancelAutomationRunRequest{
+	_, err = handlers.Workflow.CancelRun(bob, &corev1.CancelRunRequest{
 		RunId: "tr_authz_1",
 	})
-	wantCode(t, err, codes.PermissionDenied, "contributor CancelAutomationRun")
+	wantCode(t, err, codes.PermissionDenied, "contributor CancelRun")
 
 	_, err = handlers.Changeset.CopyPath(bob, &corev1.CopyPathRequest{
 		Slice:           paymentRef,
@@ -492,12 +531,12 @@ automations:
 	}); err != nil {
 		t.Fatalf("writer ApproveChangeset: %v", err)
 	}
-	if _, err := handlers.Changeset.ReportCheckResult(dana, &corev1.ReportCheckResultRequest{
+	if _, err := handlers.Check.ReportCheck(dana, &corev1.ReportExternalCheckRequest{
 		ChangesetId: bobCS.GetId(),
-		CheckName:   "unit",
-		Status:      "pass",
+		CheckKey:    "unit",
+		Status:      "passed",
 	}); err != nil {
-		t.Fatalf("writer ReportCheckResult: %v", err)
+		t.Fatalf("writer ReportCheck: %v", err)
 	}
 	if _, err := handlers.Slice.CreateTag(dana, &corev1.CreateTagRequest{
 		Slice:    paymentRef,
@@ -511,39 +550,39 @@ automations:
 	}); err != nil {
 		t.Fatalf("writer ListSliceSecrets: %v", err)
 	}
-	// Triggers may check account-level or covering-slice capabilities; verify contributor vs writer at both levels.
+	// Workflows may check account-level or covering-slice capabilities; verify contributor vs writer at both levels.
 	mem.AddAccountRole("user_bob", "acme", "contributor")
-	_, err = handlers.Automation.RunAutomation(bob, &corev1.RunAutomationRequest{
-		Account:      "acme",
-		AutomationId: triggerID,
+	_, err = handlers.Workflow.TriggerWorkflow(bob, &corev1.TriggerWorkflowRequest{
+		Account:    "acme",
+		WorkflowId: workflowID,
 	})
-	wantCode(t, err, codes.PermissionDenied, "contributor account RunAutomation")
-	_, err = handlers.Automation.RerunAutomationRun(bob, &corev1.RerunAutomationRunRequest{
+	wantCode(t, err, codes.PermissionDenied, "contributor account TriggerWorkflow")
+	_, err = handlers.Workflow.RerunRun(bob, &corev1.RerunRunRequest{
 		RunId: "tr_authz_1",
 	})
-	wantCode(t, err, codes.PermissionDenied, "contributor account RerunAutomationRun")
-	_, err = handlers.Automation.CancelAutomationRun(bob, &corev1.CancelAutomationRunRequest{
+	wantCode(t, err, codes.PermissionDenied, "contributor account RerunRun")
+	_, err = handlers.Workflow.CancelRun(bob, &corev1.CancelRunRequest{
 		RunId: "tr_authz_1",
 	})
-	wantCode(t, err, codes.PermissionDenied, "contributor account CancelAutomationRun")
+	wantCode(t, err, codes.PermissionDenied, "contributor account CancelRun")
 
 	mem.AddAccountRole("user_dana", "acme", "writer")
-	runResp, err := handlers.Automation.RunAutomation(dana, &corev1.RunAutomationRequest{
-		Account:      "acme",
-		AutomationId: triggerID,
+	runResp, err := handlers.Workflow.TriggerWorkflow(dana, &corev1.TriggerWorkflowRequest{
+		Account:    "acme",
+		WorkflowId: workflowID,
 	})
 	if err != nil {
-		t.Fatalf("writer RunAutomation: %v", err)
+		t.Fatalf("writer TriggerWorkflow: %v", err)
 	}
-	if _, err := handlers.Automation.CancelAutomationRun(dana, &corev1.CancelAutomationRunRequest{
-		RunId: runResp.GetId(),
+	if _, err := handlers.Workflow.CancelRun(dana, &corev1.CancelRunRequest{
+		RunId: runResp.GetRun().GetId(),
 	}); err != nil {
-		t.Fatalf("writer CancelAutomationRun: %v", err)
+		t.Fatalf("writer CancelRun: %v", err)
 	}
-	if _, err := handlers.Automation.RerunAutomationRun(dana, &corev1.RerunAutomationRunRequest{
+	if _, err := handlers.Workflow.RerunRun(dana, &corev1.RerunRunRequest{
 		RunId: "tr_authz_1",
 	}); err != nil {
-		t.Fatalf("writer RerunAutomationRun: %v", err)
+		t.Fatalf("writer RerunRun: %v", err)
 	}
 	// A writer who does not own the changeset cannot submit it (design/36 section 2) ...
 	_, err = handlers.Changeset.SubmitChangeset(dana, &corev1.SubmitChangesetRequest{
@@ -605,15 +644,15 @@ func TestContributorPatchsetRunsSecretlessCIUntilWriterApproves(t *testing.T) {
 		t.Fatalf("SetSliceMember(dana=writer): %v", err)
 	}
 
-	autoYAML := `version: 1
-automations:
+	autoYAML := `version: 2
+checks:
   unit:
-    on: [changeset.created, changeset.updated]
+    required: true
+    runs_on: pool
     secrets: [API_TOKEN]
-    action:
-      bash:
-        image: alpine
-        run: echo ok
+    container:
+      image: alpine
+    run: echo ok
 `
 	baseCommit := commitFileViaAlice(t, alice, handlers, mem, paymentRef, "/acme/payment/.gitslice/config.yaml", autoYAML)
 
@@ -627,56 +666,62 @@ automations:
 		t.Fatalf("CreateSecret: %v", err)
 	}
 
-	// Register an online CI daemon and attach it to acme/payment.
+	// Register an online workflow runner and attach it to acme/payment.
 	paymentSlice, err := mem.Slices.Resolve(context.Background(), paymentRef)
 	if err != nil {
 		t.Fatalf("Slices.Resolve: %v", err)
 	}
-	daemon, err := mem.Agents.RegisterDaemon(context.Background(), storage.AgentDaemonInput{
+	runner, err := mem.Runners.RegisterRunner(context.Background(), storage.RunnerInput{
 		SubjectID: "user_alice",
 		Account:   "acme",
 		Name:      "ci-runner",
+		Runtime:   workflowRunnerRuntime,
 	})
 	if err != nil {
-		t.Fatalf("RegisterDaemon: %v", err)
+		t.Fatalf("RegisterRunner: %v", err)
 	}
-	if err := mem.Agents.ExposeDaemon(context.Background(), daemon.GetId(), paymentSlice.GetId(), "user_alice"); err != nil {
-		t.Fatalf("ExposeDaemon: %v", err)
+	if err := mem.Runners.ExposeRunner(context.Background(), runner.GetId(), paymentSlice.GetId(), "user_alice"); err != nil {
+		t.Fatalf("ExposeRunner: %v", err)
 	}
-	if _, err := mem.Slices.SetCIDaemons(context.Background(), paymentSlice.GetId(), []string{daemon.GetId()}); err != nil {
-		t.Fatalf("SetCIDaemons: %v", err)
+	if _, _, err := mem.Runners.SetSliceRunnerPool(context.Background(), paymentSlice.GetId(), []string{runner.GetId()}); err != nil {
+		t.Fatalf("SetSliceRunnerPool: %v", err)
 	}
-	conn := handlers.Agent.hub.RegisterDaemon(daemon.GetId(), "inst-1", 4)
-	defer handlers.Agent.hub.UnregisterDaemon(conn)
+	conn := handlers.Runner.hub.RegisterDaemon(runner.GetId(), "inst-1", 4)
+	defer handlers.Runner.hub.UnregisterDaemon(conn)
 
 	// Contributor (bob) creates a patchset touching normal code (not .gitslice/).
-	cs, _ := createDispatchTestPatchset(t, bob, handlers, paymentRef, baseCommit, "/acme/payment/app.go", "package payment\n", "contributor patch")
+	cs, _ := createDispatchTestPatchsetV2(t, bob, handlers, paymentRef, baseCommit, "/acme/payment/app.go", "package payment\n", "contributor patch")
 
 	// Contributor CI runs automatically, but WITHOUT secrets.
-	msg1 := waitForRunChecksMessage(t, conn)
-	if len(msg1.GetChecks()) != 1 {
-		t.Fatalf("first RunChecks checks len = %d, want 1", len(msg1.GetChecks()))
+	msg1 := waitForPoolAssignRuns(t, conn)
+	if len(msg1.GetRuns()) != 1 {
+		t.Fatalf("first AssignRuns len = %d, want 1", len(msg1.GetRuns()))
 	}
-	check1 := msg1.GetChecks()[0]
-	if got := check1.GetEnv()["API_TOKEN"]; got != "" {
+	run1 := msg1.GetRuns()[0]
+	if got := run1.GetEnv()["API_TOKEN"]; got != "" {
 		t.Fatalf("contributor initial CI leaked API_TOKEN=%q, want empty", got)
 	}
-	for _, k := range check1.GetSecretEnv() {
+	for _, k := range run1.GetSecretEnv() {
 		if k == "API_TOKEN" {
-			t.Fatalf("contributor initial CI SecretEnv unexpectedly included API_TOKEN: %v", check1.GetSecretEnv())
+			t.Fatalf("contributor initial CI SecretEnv unexpectedly included API_TOKEN: %v", run1.GetSecretEnv())
 		}
 	}
 
-	// Contributor cannot rerun checks directly.
-	_, err = handlers.Check.RerunCheck(bob, &corev1.RerunCheckRequest{
-		RunId: check1.GetRunId(),
+	// Contributor cannot rerun workflow runs directly.
+	_, err = handlers.Workflow.RerunRun(bob, &corev1.RerunRunRequest{
+		RunId: run1.GetRunId(),
 	})
-	wantCode(t, err, codes.PermissionDenied, "contributor RerunCheck before approval")
+	wantCode(t, err, codes.PermissionDenied, "contributor RerunRun before approval")
 
-	// Mark run1 failed so rerun is permitted (RerunCheck rejects queued/running checks unless terminal).
-	if _, err := mem.Checks.UpdateCheckRunStatus(context.Background(), check1.GetRunId(), "failed", 1, "needs secrets"); err != nil {
-		t.Fatalf("UpdateCheckRunStatus: %v", err)
-	}
+	// Mark run1 failed via epoch-fenced WorkflowRunUpdate so rerun can proceed.
+	handlers.Runner.handleWorkflowRunUpdate(context.Background(), runner.GetId(), conn, &corev1.WorkflowRunUpdate{
+		RunId:          run1.GetRunId(),
+		ExecutionEpoch: run1.GetExecutionEpoch(),
+		Final:          true,
+		Conclusion:     "failure",
+		ExitCode:       1,
+		Summary:        "needs secrets",
+	})
 
 	// Code approval alone (ApproveChangeset) must NOT unlock CI secrets (Option A).
 	if _, err := handlers.Changeset.ApproveChangeset(dana, &corev1.ApproveChangesetRequest{
@@ -684,22 +729,27 @@ automations:
 	}); err != nil {
 		t.Fatalf("writer ApproveChangeset: %v", err)
 	}
-	if _, err := handlers.Check.RerunCheck(dana, &corev1.RerunCheckRequest{
-		RunId: check1.GetRunId(),
+	if _, err := handlers.Workflow.RerunRun(dana, &corev1.RerunRunRequest{
+		RunId: run1.GetRunId(),
 	}); err != nil {
-		t.Fatalf("writer RerunCheck: %v", err)
+		t.Fatalf("writer RerunRun: %v", err)
 	}
-	msg2 := waitForRunChecksMessage(t, conn)
-	if len(msg2.GetChecks()) != 1 {
-		t.Fatalf("rerun RunChecks checks len = %d, want 1", len(msg2.GetChecks()))
+	msg2 := waitForPoolAssignRuns(t, conn)
+	if len(msg2.GetRuns()) != 1 {
+		t.Fatalf("rerun AssignRuns len = %d, want 1", len(msg2.GetRuns()))
 	}
-	check2 := msg2.GetChecks()[0]
-	if got := check2.GetEnv()["API_TOKEN"]; got != "" {
+	run2 := msg2.GetRuns()[0]
+	if got := run2.GetEnv()["API_TOKEN"]; got != "" {
 		t.Fatalf("code-approved rerun unexpectedly leaked API_TOKEN = %q, want empty", got)
 	}
-	if _, err := mem.Checks.UpdateCheckRunStatus(context.Background(), check2.GetRunId(), "failed", 1, "still needs secrets"); err != nil {
-		t.Fatalf("UpdateCheckRunStatus(check2): %v", err)
-	}
+	handlers.Runner.handleWorkflowRunUpdate(context.Background(), runner.GetId(), conn, &corev1.WorkflowRunUpdate{
+		RunId:          run2.GetRunId(),
+		ExecutionEpoch: run2.GetExecutionEpoch(),
+		Final:          true,
+		Conclusion:     "failure",
+		ExitCode:       1,
+		Summary:        "still needs secrets",
+	})
 
 	// Writer explicitly allows secrets for this revision -> check reruns with secrets injected.
 	if _, err := handlers.Check.AllowPatchsetSecrets(dana, &corev1.AllowPatchsetSecretsRequest{
@@ -708,23 +758,23 @@ automations:
 		t.Fatalf("writer AllowPatchsetSecrets: %v", err)
 	}
 
-	msg3 := waitForRunChecksMessage(t, conn)
-	if len(msg3.GetChecks()) != 1 {
-		t.Fatalf("allowed RunChecks checks len = %d, want 1", len(msg3.GetChecks()))
+	msg3 := waitForPoolAssignRuns(t, conn)
+	if len(msg3.GetRuns()) != 1 {
+		t.Fatalf("allowed AssignRuns len = %d, want 1", len(msg3.GetRuns()))
 	}
-	check3 := msg3.GetChecks()[0]
-	if got := check3.GetEnv()["API_TOKEN"]; got != "super-secret-value" {
+	run3 := msg3.GetRuns()[0]
+	if got := run3.GetEnv()["API_TOKEN"]; got != "super-secret-value" {
 		t.Fatalf("allowed rerun Env[API_TOKEN] = %q, want %q", got, "super-secret-value")
 	}
 	foundSecretEnv := false
-	for _, k := range check3.GetSecretEnv() {
+	for _, k := range run3.GetSecretEnv() {
 		if strings.EqualFold(k, "API_TOKEN") {
 			foundSecretEnv = true
 			break
 		}
 	}
 	if !foundSecretEnv {
-		t.Fatalf("allowed rerun SecretEnv = %v, want API_TOKEN", check3.GetSecretEnv())
+		t.Fatalf("allowed rerun SecretEnv = %v, want API_TOKEN", run3.GetSecretEnv())
 	}
 }
 

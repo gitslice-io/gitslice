@@ -211,13 +211,13 @@ func TestConfigPaths(t *testing.T) {
 func TestLookupNearestFileWins(t *testing.T) {
 	files := map[string]string{
 		"/acme/.gitslice/config.yaml": `
-version: 1
+version: 2
 owners:
   - paths: ["**/*.go"]
     owners: ["@acme/platform"]
 `,
 		"/acme/app/.gitslice/config.yaml": `
-version: 1
+version: 2
 owners:
   - paths: ["api/**"]
     owners: ["@acme/api", "alice"]
@@ -265,7 +265,7 @@ func TestLookupErrors(t *testing.T) {
 
 	if _, _, err := Lookup("/acme/app/main.go", func(cfg string) ([]byte, bool, error) {
 		if cfg == "/acme/.gitslice/config.yaml" {
-			return []byte("version: 2\n"), true, nil
+			return []byte("version: 1\n"), true, nil
 		}
 		return nil, false, nil
 	}); err == nil {

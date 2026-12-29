@@ -30,7 +30,7 @@ first-class concepts that Git does not own:
 - queue-first server-side landing (`gs land`) with validation, required checks, and approvals
 - Git projection as a boundary compatibility layer
 - auto-sized workspaces (`--eager` CoW checkouts and unified `--lazy` FUSE/NFS mounts)
-- unified `.gitslice/config.yaml` folder configuration
+- unified `version: 2` `.gitslice/config.yaml` folder configuration and `.gitslice/workflows/*.yaml` workflows
 - conflict state as explicit patchset data
 
 ## 2. Core UX Rules
@@ -72,7 +72,7 @@ gs detach <changeset> [-m|--message <title>]
 gs log [-- <path>] [--slice s] [--limit n] [--page-token t] [--follow|--no-follow-moves] [--all] [--full] [--oneline] [--name-only] [--stat] [-p]
 gs show <commit-id-or-prefix|changeset> [--full] [--name-only] [--stat] [-p] [-U n]
 gs blame <path> [--lines start,end] [--slice s]
-gs ci [--stream] [--cpus <n>] [--memory <size>]      # run workspace checks locally (auto-prints failure tails)
+gs ci [--stream] [--cpus <n>] [--memory <size>]      # run workspace checks locally (records user_attestation evidence; prints failure tails)
 gs ci logs [check] [--all] [--tail n]                # print saved logs from the last local gs ci run
 ```
 
@@ -98,17 +98,18 @@ gs account ...         # create-org, members, set-member, remove-member, invite,
 gs group ...           # create, list, show, delete, add, rm
 gs slice ...           # alias: slices; create, list, info, paths, history, update [--merge-queue-mode], set-runner, secret, delete, rename, archive, unarchive, member, mirror
 gs workspace ...       # alias: ws; info, hydrate, sync, delete, agent-setup (init is hidden compatibility)
-gs cs ...              # alias: changeset; list, show, status, edit, attach-conversation [--from-stdin], detach-conversation, collaborators, handoff, link, explain, versions/patchsets, approve, check, abandon (create/update/submit/diff also exist under cs)
+gs cs ...              # alias: changeset; list, show, status, checks, check, allow-secrets, approve-ci, edit, attach-conversation [--from-stdin], detach-conversation, collaborators, handoff, link, explain, versions/patchsets, approve, abandon (create/update/submit/diff also exist under cs)
 gs fs ...              # alias: file; ls, cat, mkdir, touch, write, upload, mv, rm
 gs shell               # interactive remote file shell
 gs import <source>     # shallow or deep Git repository import into a mounted path
 gs tag ...             # create, list (immutable slice tags)
 gs issue ...           # list, view, claim, release (slice issues and atomic agent lease claims)
-gs runner ...          # start [--account --label|--events-only|--once|--agent-harness|--agent-sandbox|--agent-runtime|--agent-proxy], status, stats, expose (cross-account), unexpose, stop, rename, label, doctor, install [--account --label|--events-only], uninstall, poll [--once]
+gs runner ...          # start [--account --label|--events-only|--once|--allow-host-exec|--agent-harness|--agent-sandbox|--agent-runtime|--agent-proxy], status, stats, expose (cross-account), unexpose, stop, restart, rename, label, doctor, install [--account --label|--events-only], uninstall
 gs agent ...           # enroll (primary account-owned agent onboarding), create (compatibility)
 gs policy ...          # [folder] inspect resolved .gitslice/config.yaml rules
 gs secret ...          # ls/list, create, update, rm/delete/remove, env
-gs auto ...            # aliases: automation, automations, workflow, workflows; ls/list, runs, show, logs, watch, run, rerun, allow, approve-ci, grant-slice, revoke-slice, slice-grants, cancel, inspect, validate
+gs workflow ...        # aliases: wf, workflows; ls/list, runs, show, logs, watch, run, rerun, cancel, inspect, validate/lint, grant-slice, revoke-slice, slice-grants
+gs validate ...        # validate version: 2 .gitslice/config.yaml, .gitslice/workflows/*.yaml, .gitslice/slices/*.yaml, and standalone kind: template files
 gs mcp                 # stdio Model Context Protocol server
 ```
 
@@ -307,17 +308,17 @@ Sync compares base `B`, local `L`, and remote `R`, defaulting to `--merge line` 
 
 ```bash
 gs slice create <slice|account/slice> [--include //account/path] [--visibility private|public] \
-  [--required-approvals n] [--required-human-approvals n] [--required-check name] \
+  [--required-approvals n] [--required-human-approvals n] \
   [--approvers @account/group] [--description text]
 gs slice list [account] [--shared] [--archived]
 gs slice info <slice|account/slice>
 gs slice paths <slice|account/slice>
 gs slice history <slice|account/slice> [--page-size n]
 gs slice update <slice|account/slice> [--include ...] [--visibility private|public] \
-  [--required-approvals n] [--required-human-approvals n] [--required-check name] \
-  [--clear-required-checks] [--approvers @account/group] [--description text] \
+  [--required-approvals n] [--required-human-approvals n] \
+  [--approvers @account/group] [--description text] \
   [--merge-on-submit on|off]
-gs slice set-runner <slice|account/slice> <daemon-id> [--add|--remove]
+gs slice set-runner <slice|account/slice> <runner-id> [--add|--remove]
 gs slice secret set|rm|ls <slice|account/slice> ...
 gs slice member ...
 gs slice mirror ...
@@ -344,7 +345,10 @@ gs cs explain [changeset]
 gs cs versions [changeset]           # alias: patchsets
 gs cs edit [changeset] [--title <title>] [--description <text> | --description-file <path>]
 gs cs approve <changeset>
-gs cs check <changeset> <check-name> --status pass|fail
+gs cs checks [changeset]             # list snapshotted check requirements, verdicts, and evidence
+gs cs check [changeset] <check-key> --status pass|fail | --override --reason "..."
+gs cs allow-secrets [changeset]      # allow secret injection for an untrusted/contributor patchset
+gs cs approve-ci [changeset]         # approve secretless CI execution for an untrusted/contributor patchset
 gs cs collaborators ...
 gs cs handoff ...
 gs cs abandon [changeset] [--reason <reason>]
@@ -363,8 +367,8 @@ User-facing text output, web links, and Git push messages identify changesets by
 ### 7.2 `gs push` and Queue-First `gs land` Behavior
 
 - **Unified `gs push`**: creates a new changeset (`v1`) when no active changeset is checked out, or pushes a new revision (`v2`, `v3`, …) onto the active changeset and restacks dependents. Fails fast before blob upload with a structured `conflict_markers` error if edited text files contain complete column-0 VCS conflict marker blocks (`cli/internal/worktree/conflicts.go`; pass `--allow-conflict-markers` on `gs push` / `gs create` / `gs modify` / `gs cs create` / `gs cs update` for intentional test fixtures), and automatically abandons empty `v0` drafts if initial patchset upload fails. Pass `--new` to stack a new child changeset onto the active draft, `--land` to enqueue landing immediately, or `--if-changed` to exit 0 cleanly when there are no pending edits.
-- **Queue-first `gs land`**: pushes dirty local edits first (unless `--no-push`), optionally reruns failed checks (`--retry-failed`), then calls `ChangesetService.EnqueueLand` so the SQL-backed `LandQueue` lands the changeset onto `refs/accounts/<account>/main` as soon as required checks and approvals turn green. Both `gs submit` and `gs land` evaluate failed, errored, and `timed_out` required checks before pending/missing checks (failing fast regardless of alphabetical check order, with short changeset handle resolution in `CheckService.ListCheckRuns`). Fast enqueue (`--no-watch`) is the default; passing `--wait` or an explicit `--watch-timeout` (e.g. `--watch-timeout 25m`) blocks with live check progress and failing-check log tails until `landed` or `evicted` (and fails fast after a 30s settle window with remediation commands when no checks are running/queued and only static manual blockers remain, matching `gs create --submit` UX). Also supports `--status` / `--list` / `--cancel` for queue management, `--auto-merge`, `--override-check` / `--override-reason` for account admins, and graceful fallback to `SubmitChangeset` on older servers. For flaky-check recovery, `gs auto rerun [--changeset <id>] (--failed | <check-or-automation>) --reland [--wait]` reruns failed checks by name without requiring `run_...` IDs or a local workspace and re-enqueues landing automatically.
-- **Compatibility aliases (`gs create`, `gs modify`, `gs submit`)**: remain supported for existing scripts and automation hooks (`gs submit` watches by default and accepts `--wait`, `--no-watch`, and `--watch-timeout`).
+- **Queue-first `gs land`**: pushes dirty local edits first (unless `--no-push`), optionally reruns failed checks (`--retry-failed`), then calls `ChangesetService.EnqueueLand` so the SQL-backed `LandQueue` lands the changeset onto `refs/accounts/<account>/main` as soon as required checks and approvals turn green. Fast enqueue (`--no-watch`) is the default; passing `--wait` or an explicit `--watch-timeout` (e.g. `--watch-timeout 25m`) blocks with live check progress and failing-check log tails until `landed` or `evicted` (and fails fast after a 30s settle window with remediation commands when no checks are running/queued and only static manual blockers remain, matching `gs create --submit` UX). Also supports `--status` / `--list` / `--cancel` for queue management, `--auto-merge`, `--override-check` / `--override-reason` for account admins, and graceful fallback to `SubmitChangeset` on older servers. For flaky-check recovery, `gs workflow rerun [--changeset <id>] (--failed | <check-or-workflow>) --reland [--wait]` (alias `gs wf rerun`) reruns failed checks by name without requiring `run_...` IDs or a local workspace and re-enqueues landing automatically.
+- **Compatibility aliases (`gs create`, `gs modify`, `gs submit`)**: remain supported for existing scripts and workflow hooks (`gs submit` watches by default and accepts `--wait`, `--no-watch`, and `--watch-timeout`).
 - **Dependent changesets**: see [15_stacked_changesets.md](15_stacked_changesets.md) for the full base/dependent workflow (`--new`, `--base`, `--root`, `--sibling`, `gs stack`, `gs deps`, `gs update-dependents`, `gs move`, `gs reorder`, `gs insert`, `gs detach`).
 
 ## 8. Remote Files (`gs fs`, `gs shell`) & Import (`gs import`)
@@ -430,16 +434,16 @@ gs rpc call <service>/<method> ['{...}' | --request '{...}'] [--server <addr>] [
 ### 10.2 Browser Handoff (`gs browse`)
 
 ```bash
-gs browse [account/slice | //account/path | workspace/path | arun_... | run_... | web-page] [--path <path>] [--web-url <url>] [--print]
+gs browse [account/slice | //account/path | workspace/path | run_... | web-page] [--path <path>] [--web-url <url>] [--print]
 ```
 
-`gs browse` resolves a target (current workspace slice, `account/slice`, canonical `//account/path`, workspace-relative path, bare automation/check run IDs `arun_...` / `run_...`, or web page such as `cs/<id>`, `runs/<id>`, `slices/...`, `doc/...`, `claims`, `changesets`) and opens it in the browser (or prints the URL with `--print`). `--path` opens a specific file or directory inside a slice.
+`gs browse` resolves a target (current workspace slice, `account/slice`, canonical `//account/path`, workspace-relative path, bare workflow run IDs `run_...`, or web page such as `cs/<id>`, `runs/<id>`, `slices/...`, `doc/...`, `claims`, `changesets`) and opens it in the browser (or prints the URL with `--print`). `--path` opens a specific file or directory inside a slice.
 
 When signed in, `gs browse` validates targets against the server before opening or printing:
 
 - Slice and `--path` targets are checked for existence; private slices emit a warning on stderr noting that only signed-in members can open the link.
 - `cs/<id>` targets verify the changeset exists and resolve landed commit IDs to the corresponding changeset URL.
-- `runs/<id>` and bare `arun_...` / `run_...` IDs open `/runs/<id>` (matching the clickable `view:` links and JSON `web_url` fields printed by `gs auto run`, `gs auto show`, and `gs auto rerun`).
+- `runs/<id>` and bare `run_...` IDs open `/runs/<id>` (matching the clickable `view:` links and JSON `web_url` fields printed by `gs workflow run`, `gs workflow show`, and `gs workflow rerun`).
 
 ### 10.3 MCP Server (`gs mcp` & Hosted `/mcp`)
 
@@ -447,7 +451,7 @@ When signed in, `gs browse` validates targets against the server before opening 
 gs mcp [--slice account/slice]
 ```
 
-Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18`, `2025-03-26`, `2024-11-05`) — and mirrored remotely as a stateless Streamable HTTP endpoint at `POST https://gitslice.io/mcp` (see [03_core_api.md](03_core_api.md)) — exposing `read_file`, `list_directory`, `codebase_map`, `search_code`, `find_symbols`, `go_to_definition`, `symbol_hover`, `find_references`, `search`, `history`, `blame`, `create_changeset`, `update_changeset`, `validate_changeset`, `get_changeset`, `land_changeset`, `submit_changeset`, `get_stack`, `restack`, and `submit_stack` so MCP-capable agents can map, search, inspect symbols, and edit slices at exact commits without a local workspace.
+Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18`, `2025-03-26`, `2024-11-05`) — and mirrored remotely as a stateless Streamable HTTP endpoint at `POST https://gitslice.io/mcp` (see [03_core_api.md](03_core_api.md)) — exposing `read_file`, `list_directory`, `codebase_map`, `search_code`, `find_symbols`, `go_to_definition`, `symbol_hover`, `find_references`, `search`, `history`, `blame`, `create_changeset`, `update_changeset`, `validate_changeset`, `get_changeset` (enriched with `check_verdicts`), `land_changeset`, `submit_changeset`, `get_stack`, `restack`, `submit_stack`, and 7 safety-gated workflow tools (`list_workflows`, `list_runs`, `get_run`, `get_run_logs`, `trigger_workflow`, `rerun`, `cancel_run`, enforcing typed `InputSpec` validation, explicit `idempotency_key` deduplication, server-verified `require_human`, and two-step `confirm_token` verification for destructive or privileged operations) so MCP-capable agents can map, search, inspect symbols, operate workflows, and edit slices at exact commits without a local workspace.
 
 ### 10.4 Agent Onboarding (`gs onboard`, `gs skill`, Workspace Orientation & Remediation)
 
@@ -467,7 +471,7 @@ Stdio Model Context Protocol server (JSON-RPC 2.0, protocol versions `2025-06-18
 ### 10.6 Per-User GitHub Identity (`gs auth github`) & Native Local Hooks (`gs hooks`)
 
 - **`gs auth github [--from-gh | --token TOKEN | --token-stdin | --status | --delete] [--host github.com]`**: links, inspects, or disconnects a user's encrypted, host-bound GitHub personal access token for per-user PR attribution on mirrored slices (`--pr-identity` / `--require-user-identity` on `gs slice mirror set`; see [35_git_mirrors.md](35_git_mirrors.md)).
-- **`gs hooks status | trust [--slice <account/slice>] | untrust [--slice <account/slice>] | run [pre-create|pre-modify|commit-msg]`**: manages local workspace hooks defined under `hooks:` in `.gitslice/config.yaml` (validated by `gs validate`, `contracts/hooks`, `proto/config/v1/hooks.proto`).
+- **`gs hooks status | trust [--slice <account/slice>] | untrust [--slice <account/slice>] | run [pre-create|pre-modify|commit-msg]`**: manages local workspace hooks defined under `hooks:` in `version: 2` `.gitslice/config.yaml` (validated by `gs validate`, `contracts/hooks`, `proto/config/v2/`).
   - Hooks are always loaded from the workspace's **landed base snapshot** (never unreviewed local working-tree edits) and never run until explicitly opted in per workspace via `gs hooks trust` (stored by canonical workspace root + SHA-256 hash in `trusted_hooks.json`).
   - Matching trusted hooks run during `gs push` (and compatibility aliases `gs create` / `gs modify`) with `GS_HOOK_EVENT`, `GS_HOOK_NAME`, `GS_WORKSPACE_ROOT`, `GS_CHANGED_FILES`, and `GS_MESSAGE`.
   - Hooks with `autofix: true` trigger an automatic edit re-scan after exiting 0 so formatted files are included in the uploaded revision. Pass `--no-verify` on `gs push` / `gs create` / `gs modify` to bypass local hooks.

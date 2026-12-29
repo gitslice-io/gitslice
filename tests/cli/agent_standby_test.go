@@ -54,7 +54,7 @@ func TestCIDaemonDetachesWhenIdleAndWakesForQueuedChecks(t *testing.T) {
 	workspace := t.TempDir()
 	loginTestCLI(t, ts, home, workspace)
 	runCLI(t, home, workspace, "workspace", "init", "acme/payment")
-	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml", "version: 1\nautomations:\n  unit:\n    on: [changeset.created, changeset.updated]\n    action:\n      bash:\n        run: \"true\"\n")
+	writeWorkspaceFile(t, workspace, "acme/payment/.gitslice/config.yaml", "version: 2\nchecks:\n  unit:\n    runs_on:\n      self_hosted: [detach-ci]\n      host_exec: true\n    run: \"true\"\n")
 	runCLI(t, home, workspace, "create", "--message", "checks", "--all", "--submit")
 
 	daemonDir := t.TempDir()
@@ -102,40 +102,40 @@ func TestCIDaemonDetachesWhenIdleAndWakesForQueuedChecks(t *testing.T) {
 	defer cancel()
 	conn := dialTestGRPC(t, ts.addr)
 	defer conn.Close()
-	checks := corev1.NewCheckServiceClient(conn)
+	workflows := corev1.NewWorkflowServiceClient(conn)
 	var firstRun string
 	defer func() {
 		if t.Failed() {
-			res, err := checks.ListCheckRuns(grpcCtx, &corev1.ListCheckRunsRequest{ChangesetId: state.CurrentChangesetID})
-			t.Logf("check runs: %v (err %v)\ndaemon stderr:\n%s", res.GetRuns(), err, stderr.String())
+			res, err := workflows.ListRuns(grpcCtx, &corev1.ListRunsRequest{ChangesetId: state.CurrentChangesetID})
+			t.Logf("workflow runs: %v (err %v)\nrunner stderr:\n%s", res.GetRuns(), err, stderr.String())
 		}
 	}()
-	waitUntil(t, "the detached daemon to run the queued check", 30*time.Second, func() bool {
-		res, err := checks.ListCheckRuns(grpcCtx, &corev1.ListCheckRunsRequest{ChangesetId: state.CurrentChangesetID, PatchsetId: state.CurrentPatchsetID})
+	waitUntil(t, "the detached runner to run the queued check", 30*time.Second, func() bool {
+		res, err := workflows.ListRuns(grpcCtx, &corev1.ListRunsRequest{ChangesetId: state.CurrentChangesetID, PatchsetId: state.CurrentPatchsetID})
 		if err != nil {
 			return false
 		}
-		for _, run := range res.Runs {
-			if run.CheckName == "payment/unit" && run.Status == "passed" {
-				firstRun = run.Id
+		for _, run := range res.GetRuns() {
+			if run.GetWorkflowId() == "payment/unit" && run.GetPhase() == "completed" && run.GetConclusion() == "success" {
+				firstRun = run.GetId()
 				return true
 			}
 		}
 		return false
 	})
 	if !strings.Contains(stderr.String(), "connecting") {
-		t.Fatalf("the daemon did not report waking up:\n%s", stderr.String())
+		t.Fatalf("the runner did not report waking up:\n%s", stderr.String())
 	}
 
 	// Once it is idle and detached again, a rerun still works: the server
-	// queues it for the daemon instead of saying the daemon is not online.
-	waitUntil(t, "the daemon to detach again", 20*time.Second, func() bool { return detaches() >= 2 })
-	rerun, err := checks.RerunCheck(grpcCtx, &corev1.RerunCheckRequest{RunId: firstRun})
+	// queues it for the runner instead of saying the runner is not online.
+	waitUntil(t, "the runner to detach again", 20*time.Second, func() bool { return detaches() >= 2 })
+	rerun, err := workflows.RerunRun(grpcCtx, &corev1.RerunRunRequest{RunId: firstRun})
 	if err != nil {
-		t.Fatalf("RerunCheck for a detached daemon: %v", err)
+		t.Fatalf("RerunRun for a detached runner: %v", err)
 	}
 	waitUntil(t, "the rerun to pass", 30*time.Second, func() bool {
-		run, err := checks.GetCheckRun(grpcCtx, &corev1.GetCheckRunRequest{RunId: rerun.Id})
-		return err == nil && run.Status == "passed"
+		run, err := workflows.GetRun(grpcCtx, &corev1.GetRunRequest{RunId: rerun.GetRun().GetId()})
+		return err == nil && run.GetPhase() == "completed" && run.GetConclusion() == "success"
 	})
 }

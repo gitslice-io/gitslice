@@ -1,0 +1,707 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"gitslice.io/gitslice/core/objectstore"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
+	"gitslice.io/gitslice/server/authctx"
+	"gitslice.io/gitslice/server/internal/doorbell"
+	"gitslice.io/gitslice/server/internal/projector"
+	"gitslice.io/gitslice/server/internal/workflows"
+	"gitslice.io/gitslice/server/storage"
+	"gitslice.io/gitslice/server/storage/memory"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func setupWorkflowV2TestEnv(t *testing.T, dispatchURL, dispatchSecret string) (*memory.Stores, *Handlers, *WorkflowEngine, context.Context) {
+	t.Helper()
+	mem := memory.New()
+	mem.AddAccount("user_alice", "acme")
+	mem.AddAccount("user_bob", "bob")
+	mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "payment"}, []string{"/acme/payment"}, "private")
+	engine := NewWorkflowEngine(WorkflowEngineStores{
+		Auth:          mem.Auth,
+		Workflows:     mem.Workflows,
+		Changesets:    mem.Changesets,
+		Slices:        mem.Slices,
+		Repository:    mem.Repository,
+		Issues:        mem.Issues,
+		Runners:       mem.Runners,
+		Projectors:    mem.Projectors,
+		Notifications: mem.Notifications,
+		Objects:       mem.Objects,
+	}, WorkflowEngineOptions{
+		DispatchURL:         dispatchURL,
+		DispatchSecret:      dispatchSecret,
+		AllowPrivateTargets: true,
+	})
+	handlers := New(Stores{
+		Auth:          mem.Auth,
+		Blobs:         mem.Blobs,
+		Changesets:    mem.Changesets,
+		Repository:    mem.Repository,
+		Slices:        mem.Slices,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
+		Issues:        mem.Issues,
+		Caches:        mem.Caches,
+		Releases:      mem.Releases,
+		CodeIntel:     mem.CodeIntel,
+		Notifications: mem.Notifications,
+		DomainEvents:  mem.DomainEvents,
+		Projectors:    mem.Projectors,
+	}, mem.Objects, nil, Options{
+		WorkflowEngine: engine,
+	})
+	aliceCtx := authctx.WithSubjectID(context.Background(), "user_alice")
+	return mem, handlers, engine, aliceCtx
+}
+
+func commitFilesToMain(t *testing.T, ctx context.Context, handlers *Handlers, files map[string]string) string {
+	t.Helper()
+	ref, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{RefName: storage.DefaultTargetRef})
+	if err != nil {
+		t.Fatalf("GetRef: %v", err)
+	}
+	baseCommit := ref.GetCommitId()
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
+	cs, err := handlers.Changeset.CreateChangeset(ctx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   baseCommit,
+		Title:          "seed workflow v2 files",
+	})
+	if err != nil {
+		t.Fatalf("CreateChangeset: %v", err)
+	}
+	var edits []*corev1.FileEdit
+	for p, content := range files {
+		up, err := handlers.Blob.UploadBlob(ctx, &corev1.UploadBlobRequest{
+			Data:  []byte(content),
+			Slice: sliceRef,
+		})
+		if err != nil {
+			t.Fatalf("UploadBlob(%s): %v", p, err)
+		}
+		edits = append(edits, &corev1.FileEdit{
+			Op:          "upsert",
+			Path:        p,
+			BlobId:      up.GetBlobId(),
+			ContentHash: up.GetContentHash(),
+			Mode:        0o100644,
+		})
+	}
+	if _, err := handlers.Changeset.UpdateChangeset(ctx, &corev1.UpdateChangesetRequest{
+		ChangesetId:  cs.GetId(),
+		BaseCommitId: baseCommit,
+		FileEdits:    edits,
+	}); err != nil {
+		t.Fatalf("UpdateChangeset: %v", err)
+	}
+	sub, err := handlers.Changeset.SubmitChangeset(ctx, &corev1.SubmitChangesetRequest{
+		ChangesetId: cs.GetId(),
+	})
+	if err != nil {
+		t.Fatalf("SubmitChangeset: %v", err)
+	}
+	if sub.GetNewRefCommitId() != "" {
+		return sub.GetNewRefCommitId()
+	}
+	if _, err := handlers.Changeset.Changesets.PublishPending(ctx, 10); err != nil {
+		t.Fatalf("PublishPending: %v", err)
+	}
+	after, err := handlers.Repository.GetRef(ctx, &corev1.GetRefRequest{RefName: storage.DefaultTargetRef})
+	if err != nil {
+		t.Fatalf("GetRef after publish: %v", err)
+	}
+	return after.GetCommitId()
+}
+
+func projectWorkflowsAtHead(t *testing.T, ctx context.Context, mem *memory.Stores, engine *WorkflowEngine, headCommitID string) {
+	t.Helper()
+	commit, err := mem.Repository.GetCommit(ctx, headCommitID)
+	if err != nil {
+		t.Fatalf("GetCommit(%s): %v", headCommitID, err)
+	}
+	proj := engine.NewWorkflowProjector()
+	if err := proj.Project(ctx, projector.ProjectRequest{
+		Ref:        storage.DefaultTargetRef,
+		Account:    "acme",
+		CommitID:   headCommitID,
+		RootTreeID: commit.GetRootTreeId(),
+		Full:       true,
+	}); err != nil {
+		t.Fatalf("WorkflowProjector.Project: %v", err)
+	}
+}
+
+func TestWorkflowV2_EndToEndValidationSubjectCheckVerdictAndSubmitGate(t *testing.T) {
+	dispatched := make(chan string, 4)
+	dispatchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			RunID string `json:"run_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		dispatched <- body.RunID
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer dispatchSrv.Close()
+
+	const dispatchSecret = "wf-v2-dispatch-secret"
+	mem, handlers, engine, alice := setupWorkflowV2TestEnv(t, dispatchSrv.URL, dispatchSecret)
+
+	// Commit a v2 config with a required hosted check.
+	cfgYAML := `version: 2
+checks:
+  unit:
+    required: true
+    runs_on: hosted
+    run: go test ./...
+`
+	headCommit := commitFilesToMain(t, alice, handlers, map[string]string{
+		"/acme/payment/.gitslice/config.yaml": cfgYAML,
+	})
+	projectWorkflowsAtHead(t, alice, mem, engine, headCommit)
+
+	// Verify catalog RPCs expose the projected check workflow.
+	listResp, err := handlers.Workflow.ListWorkflows(alice, &corev1.ListWorkflowsRequest{
+		Account: "acme",
+		Scope:   "account_catalog",
+	})
+	if err != nil {
+		t.Fatalf("ListWorkflows: %v", err)
+	}
+	if len(listResp.GetWorkflows()) != 1 || listResp.GetWorkflows()[0].GetId() != "payment/unit" {
+		t.Fatalf("unexpected catalog workflows: %+v", listResp.GetWorkflows())
+	}
+
+	// Open a changeset touching /acme/payment/app.go.
+	cs, ps := createStandaloneChangesetWithPatchset(t, alice, handlers, headCommit, "add feature", "/acme/payment/app.go", "package payment\n")
+	sl, err := mem.Slices.Resolve(alice, &corev1.SliceRef{Account: "acme", Slice: "payment"})
+	if err != nil {
+		t.Fatalf("get slice: %v", err)
+	}
+
+	// Evaluate immutable ValidationSubject + CheckRequirementSet + dispatch workflow run.
+	ev := storage.WorkflowEventRecord{
+		ID:             "wev_e2e_1",
+		AccountID:      "acme",
+		Kind:           storage.EventChangesetCreated,
+		RootEventID:    "wev_e2e_1",
+		TrustLevel:     "trusted",
+		ActorSubjectID: "user_alice",
+		ChangesetID:    cs.GetId(),
+		PatchsetID:     ps.GetId(),
+		SliceID:        sl.GetId(),
+		PayloadJSON:    "{}",
+		CreatedAt:      time.Now().UTC(),
+	}
+	if _, _, err := mem.Workflows.IngestDeduplicatedEvent(alice, ev, "", "platform_event", "evt:wev_e2e_1", time.Hour); err != nil {
+		t.Fatalf("IngestDeduplicatedEvent: %v", err)
+	}
+	if err := engine.EvaluateValidationSubject(alice, cs, sl, ps, ev); err != nil {
+		t.Fatalf("EvaluateValidationSubject: %v", err)
+	}
+
+	// Verify required check verdict starts pending and blocks submit.
+	checksResp, err := handlers.Check.ListChecks(alice, &corev1.ListChecksRequest{
+		ChangesetId: cs.GetId(),
+		PatchsetId:  ps.GetId(),
+	})
+	if err != nil {
+		t.Fatalf("ListChecks: %v", err)
+	}
+	if len(checksResp.GetChecks()) != 1 || checksResp.GetChecks()[0].GetCheckKey() != "payment/unit" || checksResp.GetChecks()[0].GetStatus() != "pending" {
+		t.Fatalf("unexpected initial checks: %+v", checksResp.GetChecks())
+	}
+	if _, err := handlers.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: cs.GetId()}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("expected FailedPrecondition while required check pending, got %v", err)
+	}
+
+	// Verify run was queued and execute full StartRun -> AppendRunLog -> SetRunState -> SetRunOutput -> FinishRun lifecycle.
+	runsResp, err := handlers.Workflow.ListRuns(alice, &corev1.ListRunsRequest{
+		Account:     "acme",
+		ChangesetId: cs.GetId(),
+		PatchsetId:  ps.GetId(),
+	})
+	if err != nil || len(runsResp.GetRuns()) != 1 {
+		t.Fatalf("ListRuns = (%+v, %v), want 1 run", runsResp, err)
+	}
+	runID := runsResp.GetRuns()[0].GetId()
+
+	startResp, err := handlers.WorkflowRun.StartRun(context.Background(), &corev1.StartWorkflowRunRequest{
+		RunId:         runID,
+		DispatcherKey: dispatchSecret,
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	runToken := startResp.GetRunToken()
+	if runToken == "" || startResp.GetExecutionEpoch() <= 0 {
+		t.Fatalf("invalid StartRun response: epoch=%d token=%q", startResp.GetExecutionEpoch(), runToken)
+	}
+
+	if _, err := handlers.WorkflowRun.AppendRunLog(context.Background(), &corev1.AppendWorkflowRunLogRequest{
+		RunToken: runToken,
+		Lines: []*corev1.WorkflowRunLogLine{
+			{Stream: "stdout", Text: "PASS ok payment\n"},
+		},
+	}); err != nil {
+		t.Fatalf("AppendRunLog: %v", err)
+	}
+	if _, err := handlers.WorkflowRun.SetRunState(context.Background(), &corev1.SetWorkflowRunStateRequest{
+		RunToken:  runToken,
+		StateJson: `{"step":"done"}`,
+	}); err != nil {
+		t.Fatalf("SetRunState: %v", err)
+	}
+	stResp, err := handlers.WorkflowRun.GetRunState(context.Background(), &corev1.WorkflowRunTokenRequest{RunToken: runToken})
+	if err != nil || stResp.GetStateJson() != `{"step":"done"}` {
+		t.Fatalf("GetRunState = (%+v, %v)", stResp, err)
+	}
+	if _, err := handlers.WorkflowRun.SetRunOutput(context.Background(), &corev1.SetWorkflowRunOutputRequest{
+		RunToken: runToken,
+		Key:      "coverage",
+		Value:    "98%",
+	}); err != nil {
+		t.Fatalf("SetRunOutput: %v", err)
+	}
+
+	finResp, err := handlers.WorkflowRun.FinishRun(context.Background(), &corev1.FinishWorkflowRunRequest{
+		RunToken:   runToken,
+		Conclusion: "success",
+		ExitCode:   0,
+	})
+	if err != nil {
+		t.Fatalf("FinishRun: %v", err)
+	}
+	if finResp.GetPhase() != "completed" || finResp.GetConclusion() != "success" {
+		t.Fatalf("unexpected finished run: %+v", finResp)
+	}
+
+	// Verify logs persisted.
+	logsResp, err := handlers.Workflow.ListRunLogs(alice, &corev1.ListRunLogsRequest{RunId: runID})
+	if err != nil || len(logsResp.GetLogs()) != 1 || !strings.Contains(logsResp.GetLogs()[0].GetChunk(), "PASS ok payment") {
+		t.Fatalf("ListRunLogs = (%+v, %v)", logsResp, err)
+	}
+
+	// Verify verdict flipped to passed and SubmitChangeset now succeeds!
+	checksResp, err = handlers.Check.ListChecks(alice, &corev1.ListChecksRequest{
+		ChangesetId: cs.GetId(),
+		PatchsetId:  ps.GetId(),
+	})
+	if err != nil || len(checksResp.GetChecks()) != 1 || checksResp.GetChecks()[0].GetStatus() != "passed" {
+		t.Fatalf("post-finish ListChecks = (%+v, %v), want passed", checksResp, err)
+	}
+	if _, err := handlers.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: cs.GetId()}); err != nil {
+		t.Fatalf("SubmitChangeset after passing check failed: %v", err)
+	}
+}
+
+func TestWorkflowV2_StrictHostedPlacementFailClosed(t *testing.T) {
+	// No hosted dispatcher configured -> hosted workflow must fail closed with hosted_unavailable,
+	// NEVER fall back to an online self-hosted runner.
+	mem, handlers, engine, alice := setupWorkflowV2TestEnv(t, "", "")
+
+	// Register an online self-hosted runner in the account to prove hosted never falls back to it.
+	_, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{
+		SubjectID: "user_alice",
+		Name:      "self-hosted-box",
+		Account:   "acme",
+		Runtime:   workflowRunnerRuntime,
+	})
+	if err != nil {
+		t.Fatalf("RegisterRunner: %v", err)
+	}
+
+	cfgYAML := `version: 2
+checks:
+  hosted_only:
+    required: true
+    runs_on: hosted
+    run: echo hello
+`
+	headCommit := commitFilesToMain(t, alice, handlers, map[string]string{
+		"/acme/payment/.gitslice/config.yaml": cfgYAML,
+	})
+	projectWorkflowsAtHead(t, alice, mem, engine, headCommit)
+
+	cs, ps := createStandaloneChangesetWithPatchset(t, alice, handlers, headCommit, "hosted check test", "/acme/payment/x.go", "package payment\n")
+	sl, _ := mem.Slices.Resolve(alice, &corev1.SliceRef{Account: "acme", Slice: "payment"})
+	ev := storage.WorkflowEventRecord{
+		ID:             "wev_hosted_1",
+		AccountID:      "acme",
+		Kind:           storage.EventChangesetCreated,
+		RootEventID:    "wev_hosted_1",
+		TrustLevel:     "trusted",
+		ActorSubjectID: "user_alice",
+		ChangesetID:    cs.GetId(),
+		PatchsetID:     ps.GetId(),
+		SliceID:        sl.GetId(),
+		PayloadJSON:    "{}",
+		CreatedAt:      time.Now().UTC(),
+	}
+	_, _, _ = mem.Workflows.IngestDeduplicatedEvent(alice, ev, "", "platform_event", "evt:wev_hosted_1", time.Hour)
+	if err := engine.EvaluateValidationSubject(alice, cs, sl, ps, ev); err != nil {
+		t.Fatalf("EvaluateValidationSubject: %v", err)
+	}
+
+	runsResp, err := handlers.Workflow.ListRuns(alice, &corev1.ListRunsRequest{
+		Account:     "acme",
+		ChangesetId: cs.GetId(),
+		PatchsetId:  ps.GetId(),
+	})
+	if err != nil || len(runsResp.GetRuns()) != 1 {
+		t.Fatalf("expected 1 run, got (%+v, %v)", runsResp, err)
+	}
+	run := runsResp.GetRuns()[0]
+	if run.GetPhase() != "completed" || run.GetConclusion() != "infra_error" || run.GetReason() != "hosted_unavailable" {
+		t.Fatalf("expected fail-closed hosted_unavailable infra_error, got phase=%q conclusion=%q reason=%q", run.GetPhase(), run.GetConclusion(), run.GetReason())
+	}
+	if run.GetAssignedRunnerId() != "" {
+		t.Fatalf("hosted run must never be assigned to self-hosted runner %q", run.GetAssignedRunnerId())
+	}
+}
+
+func TestWorkflowV2_SingleProducerOwnershipAndExternalCheckReporting(t *testing.T) {
+	mem, handlers, engine, alice := setupWorkflowV2TestEnv(t, "", "")
+
+	cfgYAML := `version: 2
+checks:
+  wf_owned:
+    required: true
+    runs_on: pool
+    container:
+      image: golang:1.24
+    run: go test ./...
+`
+	headCommit := commitFilesToMain(t, alice, handlers, map[string]string{
+		"/acme/payment/.gitslice/config.yaml": cfgYAML,
+	})
+	projectWorkflowsAtHead(t, alice, mem, engine, headCommit)
+
+	cs, ps := createStandaloneChangesetWithPatchset(t, alice, handlers, headCommit, "producer test", "/acme/payment/p.go", "package payment\n")
+	sl, _ := mem.Slices.Resolve(alice, &corev1.SliceRef{Account: "acme", Slice: "payment"})
+	ev := storage.WorkflowEventRecord{
+		ID:             "wev_prod_1",
+		AccountID:      "acme",
+		Kind:           storage.EventChangesetCreated,
+		RootEventID:    "wev_prod_1",
+		TrustLevel:     "trusted",
+		ActorSubjectID: "user_alice",
+		ChangesetID:    cs.GetId(),
+		PatchsetID:     ps.GetId(),
+		SliceID:        sl.GetId(),
+		PayloadJSON:    "{}",
+		CreatedAt:      time.Now().UTC(),
+	}
+	_, _, _ = mem.Workflows.IngestDeduplicatedEvent(alice, ev, "", "platform_event", "evt:wev_prod_1", time.Hour)
+	if err := engine.EvaluateValidationSubject(alice, cs, sl, ps, ev); err != nil {
+		t.Fatalf("EvaluateValidationSubject: %v", err)
+	}
+
+	// Non-admin external report against a workflow-owned check must be rejected (H1).
+	if _, err := handlers.Check.ReportCheck(alice, &corev1.ReportExternalCheckRequest{
+		ChangesetId: cs.GetId(),
+		PatchsetId:  ps.GetId(),
+		CheckKey:    "payment/wf_owned",
+		Status:      "passed",
+		Summary:     "spoofed external pass",
+	}); status.Code(err) != codes.PermissionDenied && status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("expected external report on workflow-owned check to be rejected, got %v", err)
+	}
+
+	// Explicit administrative override by account owner preserves audit trail and records overridden verdict.
+	verdict, err := handlers.Check.ReportCheck(alice, &corev1.ReportExternalCheckRequest{
+		ChangesetId:    cs.GetId(),
+		PatchsetId:     ps.GetId(),
+		CheckKey:       "payment/wf_owned",
+		Status:         "passed",
+		AdminOverride:  true,
+		OverrideReason: "emergency hotfix",
+	})
+	if err != nil {
+		t.Fatalf("ReportCheck admin override: %v", err)
+	}
+	if verdict.GetStatus() != "overridden" || verdict.GetOverrideEvidence().GetEvidenceKind() != "administrative_override" {
+		t.Fatalf("unexpected override verdict: %+v", verdict)
+	}
+
+	// Ad-hoc external check (not owned by any workflow) succeeds via ReportCheck and stores log text.
+	extVerdict, err := handlers.Check.ReportCheck(alice, &corev1.ReportExternalCheckRequest{
+		ChangesetId: cs.GetId(),
+		PatchsetId:  ps.GetId(),
+		CheckKey:    "external/security-scan",
+		Status:      "passed",
+		Summary:     "0 vulnerabilities",
+		Log:         "scan ok\n",
+	})
+	if err != nil {
+		t.Fatalf("ReportCheck external: %v", err)
+	}
+	if extVerdict.GetStatus() != "passed" || extVerdict.GetActiveEvidence().GetEvidenceKind() != "external_attestation" {
+		t.Fatalf("unexpected external verdict: %+v", extVerdict)
+	}
+	if evID := extVerdict.GetActiveEvidence().GetId(); evID != "" {
+		logResp, err := handlers.Check.GetCheckEvidenceLog(alice, &corev1.GetCheckEvidenceLogRequest{EvidenceId: evID})
+		if err != nil || !strings.Contains(logResp.GetContent(), "scan ok") {
+			t.Fatalf("GetCheckEvidenceLog = (%+v, %v)", logResp, err)
+		}
+	}
+}
+
+func TestWorkflowV2_HTTPArchiveArtifactsCacheWebhookAndSchedulerTick(t *testing.T) {
+	const dispatchSecret = "wf-v2-http-secret"
+	mem, handlers, engine, alice := setupWorkflowV2TestEnv(t, "http://127.0.0.1:9999", dispatchSecret)
+	bell, err := doorbell.New("http://127.0.0.1:9998", "doorbell-tick-secret")
+	if err != nil {
+		t.Fatalf("doorbell.New: %v", err)
+	}
+	engine.SetDoorbell(bell)
+
+	// Commit a workflow with inbound webhook + bash script + artifact/cache support.
+	wfYAML := `version: 2
+on:
+  manual: {}
+  webhook:
+    secret: HOOK_SECRET
+    signature_header: X-Hub-Signature-256
+    delivery_id_header: X-Delivery-Id
+    require_delivery_id: true
+runs_on: hosted
+bash:
+  runtime: go
+  checkout: folder
+  caches:
+    - key: go-mod-v1
+      paths: [.cache]
+  run: echo ok
+`
+	headCommit := commitFilesToMain(t, alice, handlers, map[string]string{
+		"/acme/payment/.gitslice/workflows/deploy.yaml": wfYAML,
+		"/acme/payment/hello.txt":                       "hello world\n",
+	})
+	projectWorkflowsAtHead(t, alice, mem, engine, headCommit)
+
+	// Configure folder secret for inbound webhook HMAC verification.
+	if _, err := handlers.Secret.CreateSecret(alice, &corev1.CreateSecretRequest{
+		Account: "acme",
+		Name:    "HOOK_SECRET",
+		Value:   "super-webhook-secret",
+		Scope:   &corev1.SecretScope{Paths: []string{"/acme/payment"}},
+	}); err != nil {
+		t.Fatalf("CreateSecret: %v", err)
+	}
+
+	// 1. Trigger manual run with idempotency key and verify deduplication.
+	trig1, err := handlers.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account:        "acme",
+		WorkflowId:     "payment/deploy",
+		IdempotencyKey: "idem-deploy-1",
+	})
+	if err != nil || trig1.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow #1 = (%+v, %v)", trig1, err)
+	}
+	trig2, err := handlers.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account:        "acme",
+		WorkflowId:     "payment/deploy",
+		IdempotencyKey: "idem-deploy-1",
+	})
+	if err != nil || !trig2.GetDeduplicated() || trig2.GetRun().GetId() != trig1.GetRun().GetId() {
+		t.Fatalf("TriggerWorkflow #2 idempotency failed: (%+v, %v)", trig2, err)
+	}
+
+	// Start the run to obtain a centrally minted capability token.
+	runID := trig1.GetRun().GetId()
+	started, err := handlers.WorkflowRun.StartRun(context.Background(), &corev1.StartWorkflowRunRequest{
+		RunId:         runID,
+		DispatcherKey: dispatchSecret,
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	runToken := started.GetRunToken()
+
+	// 2. Archive manifest + blobs fetch via /v1/runs/archive/manifest & /v1/runs/archive/blobs.
+	manReq := httptest.NewRequest(http.MethodGet, "/v1/runs/archive/manifest", nil)
+	manReq.Header.Set("Authorization", "Bearer "+runToken)
+	manRec := httptest.NewRecorder()
+	handlers.WorkflowRun.ServeRunsHTTP(manRec, manReq)
+	if manRec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/runs/archive/manifest status=%d body=%s", manRec.Code, manRec.Body.String())
+	}
+	var manifest archiveManifestResponse
+	if err := json.Unmarshal(manRec.Body.Bytes(), &manifest); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	var helloHash string
+	for _, e := range manifest.Entries {
+		if strings.HasSuffix(e.Path, "hello.txt") {
+			helloHash = e.ContentHash
+		}
+	}
+	if helloHash == "" {
+		t.Fatalf("hello.txt missing from manifest: %+v", manifest.Entries)
+	}
+
+	// 3. Stage artifact via PUT /v1/runs/artifacts/report.txt; confirm not publicly promoted until FinishRun(success).
+	putArtReq := httptest.NewRequest(http.MethodPut, "/v1/runs/artifacts/report.txt", strings.NewReader("build report ok"))
+	putArtReq.Header.Set("Authorization", "Bearer "+runToken)
+	putArtReq.Header.Set("Content-Type", "text/plain")
+	putArtRec := httptest.NewRecorder()
+	handlers.WorkflowRun.ServeRunsHTTP(putArtRec, putArtReq)
+	if putArtRec.Code != http.StatusCreated && putArtRec.Code != http.StatusOK {
+		t.Fatalf("PUT /v1/runs/artifacts/report.txt status=%d body=%s", putArtRec.Code, putArtRec.Body.String())
+	}
+
+	// 4. Cache plan + PUT/GET /v1/runs/cache.
+	planReq := httptest.NewRequest(http.MethodGet, "/v1/runs/cache/plan", nil)
+	planReq.Header.Set("Authorization", "Bearer "+runToken)
+	planRec := httptest.NewRecorder()
+	handlers.WorkflowRun.ServeRunsHTTP(planRec, planReq)
+	if planRec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/runs/cache/plan status=%d body=%s", planRec.Code, planRec.Body.String())
+	}
+	putCacheReq := httptest.NewRequest(http.MethodPut, "/v1/runs/cache?key=go-mod-v1", strings.NewReader("cached-tar-bytes"))
+	putCacheReq.Header.Set("Authorization", "Bearer "+runToken)
+	putCacheRec := httptest.NewRecorder()
+	handlers.WorkflowRun.ServeRunsHTTP(putCacheRec, putCacheReq)
+	if putCacheRec.Code != http.StatusCreated && putCacheRec.Code != http.StatusOK {
+		t.Fatalf("PUT /v1/runs/cache status=%d body=%s", putCacheRec.Code, putCacheRec.Body.String())
+	}
+	getCacheReq := httptest.NewRequest(http.MethodGet, "/v1/runs/cache?key=go-mod-v1", nil)
+	getCacheReq.Header.Set("Authorization", "Bearer "+runToken)
+	getCacheRec := httptest.NewRecorder()
+	handlers.WorkflowRun.ServeRunsHTTP(getCacheRec, getCacheReq)
+	if getCacheRec.Code != http.StatusOK || getCacheRec.Body.String() != "cached-tar-bytes" {
+		t.Fatalf("GET /v1/runs/cache status=%d body=%q", getCacheRec.Code, getCacheRec.Body.String())
+	}
+
+	// Finish run with success -> promotes staged artifact so user-facing /v1/artifacts/{run_id}/report.txt serves it.
+	if _, err := handlers.WorkflowRun.FinishRun(context.Background(), &corev1.FinishWorkflowRunRequest{
+		RunToken:   runToken,
+		Conclusion: "success",
+	}); err != nil {
+		t.Fatalf("FinishRun: %v", err)
+	}
+	artsResp, err := handlers.Workflow.ListRunArtifacts(alice, &corev1.ListRunArtifactsRequest{RunId: runID})
+	if err != nil || len(artsResp.GetArtifacts()) != 1 || artsResp.GetArtifacts()[0].GetName() != "report.txt" {
+		t.Fatalf("ListRunArtifacts = (%+v, %v)", artsResp, err)
+	}
+	dlReq := httptest.NewRequest(http.MethodGet, "/v1/artifacts/"+runID+"/report.txt", nil).WithContext(alice)
+	dlRec := httptest.NewRecorder()
+	handlers.Workflow.ServeUserArtifactHTTP(dlRec, dlReq)
+	if dlRec.Code != http.StatusOK || dlRec.Body.String() != "build report ok" {
+		t.Fatalf("GET /v1/artifacts status=%d body=%q", dlRec.Code, dlRec.Body.String())
+	}
+
+	// 5. Inbound webhook POST /v1/webhooks/acme/payment/deploy with HMAC-SHA256 & delivery-ID dedupe.
+	hookBody := []byte(`{"ref":"main","deploy":"canary"}`)
+	mac := hmac.New(sha256.New, []byte("super-webhook-secret"))
+	mac.Write(hookBody)
+	sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+
+	hookReq1 := httptest.NewRequest(http.MethodPost, "/v1/webhooks/acme/payment/deploy", bytes.NewReader(hookBody))
+	hookReq1.Header.Set("X-Hub-Signature-256", sig)
+	hookReq1.Header.Set("X-Delivery-Id", "deliv-1001")
+	hookRec1 := httptest.NewRecorder()
+	handlers.WorkflowRun.ServeInboundWebhookHTTP(hookRec1, hookReq1)
+	if hookRec1.Code != http.StatusAccepted {
+		t.Fatalf("inbound webhook #1 status=%d body=%s", hookRec1.Code, hookRec1.Body.String())
+	}
+	// Replay with same delivery ID -> 200 deduplicated.
+	hookReq2 := httptest.NewRequest(http.MethodPost, "/v1/webhooks/acme/payment/deploy", bytes.NewReader(hookBody))
+	hookReq2.Header.Set("X-Hub-Signature-256", sig)
+	hookReq2.Header.Set("X-Delivery-Id", "deliv-1001")
+	hookRec2 := httptest.NewRecorder()
+	handlers.WorkflowRun.ServeInboundWebhookHTTP(hookRec2, hookReq2)
+	if hookRec2.Code != http.StatusOK || !strings.Contains(hookRec2.Body.String(), `"deduplicated":true`) {
+		t.Fatalf("inbound webhook replay status=%d body=%s", hookRec2.Code, hookRec2.Body.String())
+	}
+
+	// 6. POST /internal/scheduler-tick rejects unsigned request and accepts HMAC-signed tick.
+	tickPayload, _ := json.Marshal(workflows.TickRequest{ExpiredSeqs: []int64{1}, MinActiveSeq: 2})
+	badTickReq := httptest.NewRequest(http.MethodPost, "/internal/scheduler-tick", bytes.NewReader(tickPayload))
+	badTickRec := httptest.NewRecorder()
+	handlers.WorkflowRun.ServeSchedulerTickHTTP(badTickRec, badTickReq)
+	if badTickRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unsigned scheduler tick status=%d, want 401", badTickRec.Code)
+	}
+	tickMac := hmac.New(sha256.New, []byte("doorbell-tick-secret"))
+	tickMac.Write([]byte("scheduler-tick"))
+	tickMac.Write([]byte{0})
+	tickMac.Write(tickPayload)
+	okTickReq := httptest.NewRequest(http.MethodPost, "/internal/scheduler-tick", bytes.NewReader(tickPayload))
+	okTickReq.Header.Set("X-Gitslice-Scheduler-Signature", hex.EncodeToString(tickMac.Sum(nil)))
+	okTickRec := httptest.NewRecorder()
+	handlers.WorkflowRun.ServeSchedulerTickHTTP(okTickRec, okTickReq)
+	if okTickRec.Code != http.StatusOK {
+		t.Fatalf("signed scheduler tick status=%d body=%s", okTickRec.Code, okTickRec.Body.String())
+	}
+}
+
+func TestWorkflowV2_RerunAndCancelLifecycle(t *testing.T) {
+	mem, handlers, engine, alice := setupWorkflowV2TestEnv(t, "http://127.0.0.1:9999", "secret-rerun")
+	wfYAML := `version: 2
+on: [manual]
+runs_on: pool
+bash:
+  container:
+    image: golang:1.24
+  run: echo hi
+`
+	headCommit := commitFilesToMain(t, alice, handlers, map[string]string{
+		"/acme/payment/.gitslice/workflows/build.yaml": wfYAML,
+	})
+	projectWorkflowsAtHead(t, alice, mem, engine, headCommit)
+
+	trig, err := handlers.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account:    "acme",
+		WorkflowId: "payment/build",
+	})
+	if err != nil || trig.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow: (%+v, %v)", trig, err)
+	}
+	run1 := trig.GetRun()
+
+	// Cancel run 1.
+	canc, err := handlers.Workflow.CancelRun(alice, &corev1.CancelRunRequest{
+		RunId:  run1.GetId(),
+		Reason: "user_canceled",
+	})
+	if err != nil {
+		t.Fatalf("CancelRun: %v", err)
+	}
+	if canc.GetRun().GetPhase() != "completed" || canc.GetRun().GetConclusion() != "canceled" {
+		t.Fatalf("unexpected canceled run: %+v", canc.GetRun())
+	}
+
+	// Rerun creates attempt 2 under the same invocation.
+	rerun, err := handlers.Workflow.RerunRun(alice, &corev1.RerunRunRequest{
+		RunId: run1.GetId(),
+	})
+	if err != nil || rerun.GetRun() == nil {
+		t.Fatalf("RerunRun: (%+v, %v)", rerun, err)
+	}
+	run2 := rerun.GetRun()
+	if run2.GetId() == run1.GetId() || run2.GetInvocationId() != run1.GetInvocationId() || run2.GetAttempt() != 2 {
+		t.Fatalf("expected attempt 2 on same invocation, got run1=(id=%s inv=%s att=%d) run2=(id=%s inv=%s att=%d)",
+			run1.GetId(), run1.GetInvocationId(), run1.GetAttempt(),
+			run2.GetId(), run2.GetInvocationId(), run2.GetAttempt())
+	}
+
+	// Ensure objectstore import stays referenced if needed by future assertions.
+	_ = objectstore.BlobKey("0")
+}

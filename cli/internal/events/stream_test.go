@@ -19,11 +19,11 @@ import (
 )
 
 type fakeEventsSender struct {
-	corev1.AgentService_ConnectClient
-	sent chan *corev1.DaemonMessage
+	corev1.RunnerService_ConnectClient
+	sent chan *corev1.RunnerMessage
 }
 
-func (f *fakeEventsSender) Send(msg *corev1.DaemonMessage) error {
+func (f *fakeEventsSender) Send(msg *corev1.RunnerMessage) error {
 	f.sent <- msg
 	return nil
 }
@@ -42,15 +42,15 @@ func (s *scriptedWatchServer) WatchEvents(req *corev1.WatchEventsRequest, stream
 	s.mu.Lock()
 	idx := len(s.requests)
 	reqCopy := &corev1.WatchEventsRequest{
-		ChangesetIds:       append([]string(nil), req.GetChangesetIds()...),
-		AutomationRunIds:   append([]string(nil), req.GetAutomationRunIds()...),
-		SliceRefs:          cloneSliceRefs(req.GetSliceRefs()),
-		AccountRunners:     append([]string(nil), req.GetAccountRunners()...),
-		AccountAutomations: append([]string(nil), req.GetAccountAutomations()...),
-		LogRunIds:          append([]string(nil), req.GetLogRunIds()...),
-		SinceCursor:        req.GetSinceCursor(),
-		IncludeInbox:       req.GetIncludeInbox(),
-		IncludeSnapshot:    req.GetIncludeSnapshot(),
+		ChangesetIds:     append([]string(nil), req.GetChangesetIds()...),
+		RunIds:           append([]string(nil), req.GetRunIds()...),
+		SliceRefs:        cloneSliceRefs(req.GetSliceRefs()),
+		AccountRunners:   append([]string(nil), req.GetAccountRunners()...),
+		AccountWorkflows: append([]string(nil), req.GetAccountWorkflows()...),
+		LogRunIds:        append([]string(nil), req.GetLogRunIds()...),
+		SinceCursor:      req.GetSinceCursor(),
+		IncludeInbox:     req.GetIncludeInbox(),
+		IncludeSnapshot:  req.GetIncludeSnapshot(),
 	}
 	if len(req.GetLogAfterSeq()) > 0 {
 		reqCopy.LogAfterSeq = make(map[string]int64, len(req.GetLogAfterSeq()))
@@ -158,7 +158,7 @@ func TestOpenPushEventStreamForwardsAllFieldsAndCursorAcrossFailoverAndReconnect
 	})
 	d.EventsSocket = sockPath
 	d.SetDaemonID("daemon_failover")
-	sender := &fakeEventsSender{sent: make(chan *corev1.DaemonMessage, 16)}
+	sender := &fakeEventsSender{sent: make(chan *corev1.RunnerMessage, 16)}
 	d.SendQueue = runnerd.NewSendQueue(daemonCtx, sender, 16)
 	defer func() {
 		daemonCancel()
@@ -168,14 +168,14 @@ func TestOpenPushEventStreamForwardsAllFieldsAndCursorAcrossFailoverAndReconnect
 	defer stopSock()
 
 	evCh, errCh := OpenPushEventStream(ctx, conn, nil, serverAddr, tok, t.TempDir(), false, &corev1.WatchEventsRequest{
-		ChangesetIds:     []string{"cs_1"},
-		AutomationRunIds: []string{"arun_1"},
-		SliceRefs:        []*corev1.SliceRef{{Account: "Acme", Slice: "Web"}},
-		AccountRunners:   []string{"Acme"},
-		LogRunIds:        []string{"run_log_1"},
-		SinceCursor:      "seq:10",
-		IncludeInbox:     true,
-		IncludeSnapshot:  true,
+		ChangesetIds:    []string{"cs_1"},
+		RunIds:          []string{"wrun_1"},
+		SliceRefs:       []*corev1.SliceRef{{Account: "Acme", Slice: "Web"}},
+		AccountRunners:  []string{"Acme"},
+		LogRunIds:       []string{"run_log_1"},
+		SinceCursor:     "seq:10",
+		IncludeInbox:    true,
+		IncludeSnapshot: true,
 	})
 
 	// 1. Verify runner socket received all fields in SubscribeEvents.
@@ -188,7 +188,7 @@ func TestOpenPushEventStreamForwardsAllFieldsAndCursorAcrossFailoverAndReconnect
 		if sub.GetSinceCursor() != "seq:10" ||
 			!sub.GetIncludeInbox() ||
 			len(sub.GetChangesetIds()) != 1 || sub.GetChangesetIds()[0] != "cs_1" ||
-			len(sub.GetAutomationRunIds()) != 1 || sub.GetAutomationRunIds()[0] != "arun_1" ||
+			len(sub.GetRunIds()) != 1 || sub.GetRunIds()[0] != "wrun_1" ||
 			len(sub.GetSliceRefs()) != 1 || sub.GetSliceRefs()[0].GetAccount() != "acme" || sub.GetSliceRefs()[0].GetSlice() != "web" ||
 			len(sub.GetAccountRunners()) != 1 || sub.GetAccountRunners()[0] != "acme" ||
 			len(sub.GetLogRunIds()) != 1 || sub.GetLogRunIds()[0] != "run_log_1" {
@@ -309,14 +309,12 @@ func TestOpenPushEventStreamNineConcurrentLogFollowersOverflowFallback(t *testin
 				rid := req.GetLogRunIds()[0]
 				directStreamSeen <- rid
 				if err := stream.Send(&corev1.WatchEvent{
-					Kind:             "run.log",
-					RunId:            rid,
-					LogOffset:        1,
-					LogChunk:         "direct-fallback:" + rid + "\n",
-					LogSourceRunId:   rid,
-					LogSourceKind:    "automation",
-					LogSourceAttempt: 1,
-					LogStream:        "stdout",
+					Kind:              "run.log",
+					RunId:             rid,
+					LogSeq:            1,
+					LogChunk:          "direct-fallback:" + rid + "\n",
+					LogExecutionEpoch: 1,
+					LogStream:         "stdout",
 				}); err != nil {
 					return err
 				}
@@ -345,7 +343,7 @@ func TestOpenPushEventStreamNineConcurrentLogFollowersOverflowFallback(t *testin
 	})
 	d.EventsSocket = sockPath
 	d.SetDaemonID("daemon_9")
-	sender := &fakeEventsSender{sent: make(chan *corev1.DaemonMessage, 64)}
+	sender := &fakeEventsSender{sent: make(chan *corev1.RunnerMessage, 64)}
 	d.SendQueue = runnerd.NewSendQueue(daemonCtx, sender, 64)
 	defer func() {
 		daemonCancel()
@@ -426,14 +424,12 @@ func TestOpenPushEventStreamNineConcurrentLogFollowersOverflowFallback(t *testin
 	for i := 0; i < 8; i++ {
 		rid := "arun_shared_" + string(rune('1'+i))
 		d.HandleEventNotice(&corev1.WatchEvent{
-			Kind:             "run.log",
-			RunId:            rid,
-			LogOffset:        1,
-			LogChunk:         "shared:" + rid + "\n",
-			LogSourceRunId:   rid,
-			LogSourceKind:    "automation",
-			LogSourceAttempt: 1,
-			LogStream:        "stderr",
+			Kind:              "run.log",
+			RunId:             rid,
+			LogSeq:            1,
+			LogChunk:          "shared:" + rid + "\n",
+			LogExecutionEpoch: 1,
+			LogStream:         "stderr",
 		})
 		select {
 		case ev := <-firstEight[i]:
@@ -462,51 +458,45 @@ func TestOpenPushEventStreamLogAfterSeqResumeAndAttemptReset(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Call 1: streams check attempt 1 up to seq 50, then drops with Unavailable.
-	// Call 2: expects log_after_seq["arun_retry"]=50, streams check attempt 2 (seq 3), then drops with Unavailable.
-	// Call 3: expects log_after_seq["arun_retry"]=3 (reset on attempt change!), streams seq 4.
+	// Call 1: streams execution epoch 1 up to seq 50, then drops with Unavailable.
+	// Call 2: expects log_after_seq["wrun_retry"]=50, streams execution epoch 2 (seq 3), then drops with Unavailable.
+	// Call 3: expects log_after_seq["wrun_retry"]=3 (reset on epoch change!), streams seq 4.
 	watchSrv := &scriptedWatchServer{
 		handlers: []func(*corev1.WatchEventsRequest, corev1.NotificationService_WatchEventsServer) error{
 			func(_ *corev1.WatchEventsRequest, stream corev1.NotificationService_WatchEventsServer) error {
 				if err := stream.Send(&corev1.WatchEvent{
-					Kind:             "run.log",
-					RunId:            "arun_retry",
-					LogOffset:        50,
-					LogChunk:         "attempt 1 line 50\n",
-					LogSourceRunId:   "run_chk_1",
-					LogSourceKind:    "check",
-					LogSourceAttempt: 1,
-					LogStream:        "stdout",
+					Kind:              "run.log",
+					RunId:             "wrun_retry",
+					LogSeq:            50,
+					LogChunk:          "epoch 1 line 50\n",
+					LogExecutionEpoch: 1,
+					LogStream:         "stdout",
 				}); err != nil {
 					return err
 				}
-				return grpcstatus.Error(codes.Unavailable, "drop after attempt 1")
+				return grpcstatus.Error(codes.Unavailable, "drop after epoch 1")
 			},
 			func(_ *corev1.WatchEventsRequest, stream corev1.NotificationService_WatchEventsServer) error {
 				if err := stream.Send(&corev1.WatchEvent{
-					Kind:             "run.log",
-					RunId:            "arun_retry",
-					LogOffset:        3,
-					LogChunk:         "attempt 2 line 3\n",
-					LogSourceRunId:   "run_chk_2",
-					LogSourceKind:    "check",
-					LogSourceAttempt: 2,
-					LogStream:        "stderr",
+					Kind:              "run.log",
+					RunId:             "wrun_retry",
+					LogSeq:            3,
+					LogChunk:          "epoch 2 line 3\n",
+					LogExecutionEpoch: 2,
+					LogStream:         "stderr",
 				}); err != nil {
 					return err
 				}
-				return grpcstatus.Error(codes.Unavailable, "drop after attempt 2")
+				return grpcstatus.Error(codes.Unavailable, "drop after epoch 2")
 			},
 			func(_ *corev1.WatchEventsRequest, stream corev1.NotificationService_WatchEventsServer) error {
 				if err := stream.Send(&corev1.WatchEvent{
-					Kind:             "run.log",
-					RunId:            "arun_retry",
-					LogOffset:        4,
-					LogChunk:         "attempt 2 line 4\n",
-					LogSourceRunId:   "run_chk_2",
-					LogSourceKind:    "check",
-					LogSourceAttempt: 2,
-					LogStream:        "stdout",
+					Kind:              "run.log",
+					RunId:             "wrun_retry",
+					LogSeq:            4,
+					LogChunk:          "epoch 2 line 4\n",
+					LogExecutionEpoch: 2,
+					LogStream:         "stdout",
 				}); err != nil {
 					return err
 				}
@@ -519,13 +509,13 @@ func TestOpenPushEventStreamLogAfterSeqResumeAndAttemptReset(t *testing.T) {
 	defer cleanupGRPC()
 
 	evCh, errCh := OpenPushEventStream(ctx, conn, nil, serverAddr, "tok", t.TempDir(), true, &corev1.WatchEventsRequest{
-		AutomationRunIds:   []string{"arun_retry"},
-		LogRunIds:          []string{"arun_retry"},
-		LogAfterSeq:        map[string]int64{"arun_retry": 10},
-		AccountAutomations: []string{"acme"},
+		RunIds:           []string{"wrun_retry"},
+		LogRunIds:        []string{"wrun_retry"},
+		LogAfterSeq:      map[string]int64{"wrun_retry": 10},
+		AccountWorkflows: []string{"acme"},
 	})
 
-	for _, want := range []string{"attempt 1 line 50\n", "attempt 2 line 3\n", "attempt 2 line 4\n"} {
+	for _, want := range []string{"epoch 1 line 50\n", "epoch 2 line 3\n", "epoch 2 line 4\n"} {
 		select {
 		case ev := <-evCh:
 			if ev.GetLogChunk() != want {
@@ -543,16 +533,16 @@ func TestOpenPushEventStreamLogAfterSeqResumeAndAttemptReset(t *testing.T) {
 	if len(reqs) < 3 {
 		t.Fatalf("expected >= 3 WatchEvents requests, got %d", len(reqs))
 	}
-	if reqs[0].GetLogAfterSeq()["arun_retry"] != 10 {
+	if reqs[0].GetLogAfterSeq()["wrun_retry"] != 10 {
 		t.Fatalf("req[0] log_after_seq = %+v, want 10", reqs[0].GetLogAfterSeq())
 	}
-	if len(reqs[0].GetAccountAutomations()) != 1 || reqs[0].GetAccountAutomations()[0] != "acme" {
-		t.Fatalf("req[0] account_automations = %+v, want [acme]", reqs[0].GetAccountAutomations())
+	if len(reqs[0].GetAccountWorkflows()) != 1 || reqs[0].GetAccountWorkflows()[0] != "acme" {
+		t.Fatalf("req[0] account_workflows = %+v, want [acme]", reqs[0].GetAccountWorkflows())
 	}
-	if reqs[1].GetLogAfterSeq()["arun_retry"] != 50 {
+	if reqs[1].GetLogAfterSeq()["wrun_retry"] != 50 {
 		t.Fatalf("req[1] log_after_seq = %+v, want 50", reqs[1].GetLogAfterSeq())
 	}
-	if reqs[2].GetLogAfterSeq()["arun_retry"] != 3 {
-		t.Fatalf("req[2] log_after_seq = %+v, want 3 (reset on attempt change)", reqs[2].GetLogAfterSeq())
+	if reqs[2].GetLogAfterSeq()["wrun_retry"] != 3 {
+		t.Fatalf("req[2] log_after_seq = %+v, want 3 (reset on epoch change)", reqs[2].GetLogAfterSeq())
 	}
 }

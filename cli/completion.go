@@ -26,13 +26,13 @@ const completionTimeout = 3 * time.Second
 const maxCompletionAccounts = 8
 
 // attachCompletions completes the first argument of every command whose usage
-// names a changeset, a slice, or an automation-id there, plus --automation flags.
+// names a changeset, a slice, or a workflow-id there, plus --workflow flags.
 func (r Runner) attachCompletions(cmd *cobra.Command) {
 	for _, child := range cmd.Commands() {
 		r.attachCompletions(child)
 	}
-	if cmd.Flags().Lookup("automation") != nil {
-		_ = cmd.RegisterFlagCompletionFunc("automation", r.completeAutomationFlag)
+	if cmd.Flags().Lookup("workflow") != nil {
+		_ = cmd.RegisterFlagCompletionFunc("workflow", r.completeWorkflowFlag)
 	}
 	if cmd.ValidArgsFunction != nil {
 		return
@@ -46,8 +46,8 @@ func (r Runner) attachCompletions(cmd *cobra.Command) {
 		cmd.ValidArgsFunction = r.completeChangesets
 	case strings.Contains(arg, "slice"):
 		cmd.ValidArgsFunction = r.completeSlices
-	case arg == "automation-id":
-		cmd.ValidArgsFunction = r.completeAutomations
+	case arg == "workflow-id" || strings.HasPrefix(arg, "workflow-id|"):
+		cmd.ValidArgsFunction = r.completeWorkflows
 	}
 }
 
@@ -142,17 +142,17 @@ func (r Runner) completeSlices(cmd *cobra.Command, args []string, toComplete str
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
-func (r Runner) automationCompletionProvider() completioncmd.AutomationProvider {
-	return completioncmd.AutomationProvider{
+func (r Runner) workflowCompletionProvider() completioncmd.WorkflowProvider {
+	return completioncmd.WorkflowProvider{
 		Timeout: completionTimeout,
-		Open: func(ctx context.Context, explicitAccount string) (completioncmd.AutomationSession, error) {
+		Open: func(ctx context.Context, explicitAccount string) (completioncmd.WorkflowSession, error) {
 			cfg, err := r.readUserConfig()
 			if err != nil {
-				return completioncmd.AutomationSession{}, err
+				return completioncmd.WorkflowSession{}, err
 			}
 			conn, err := r.dialServer(ctx, cfg.ServerAddr)
 			if err != nil {
-				return completioncmd.AutomationSession{}, err
+				return completioncmd.WorkflowSession{}, err
 			}
 			callCtx := authContext(ctx, cfg)
 			account := strings.TrimSpace(explicitAccount)
@@ -160,23 +160,23 @@ func (r Runner) automationCompletionProvider() completioncmd.AutomationProvider 
 				account, err = normalizeCLISlug(account, "account")
 				if err != nil {
 					_ = conn.Close()
-					return completioncmd.AutomationSession{}, err
+					return completioncmd.WorkflowSession{}, err
 				}
 			} else if ws, werr := r.readWorkspaceConfig(); werr == nil && strings.TrimSpace(ws.Account) != "" {
 				account, err = normalizeCLISlug(ws.Account, "account")
 				if err != nil {
 					_ = conn.Close()
-					return completioncmd.AutomationSession{}, err
+					return completioncmd.WorkflowSession{}, err
 				}
 			} else {
 				account, err = r.defaultSliceAccount(callCtx, cfg, conn)
 				if err != nil {
 					_ = conn.Close()
-					return completioncmd.AutomationSession{}, err
+					return completioncmd.WorkflowSession{}, err
 				}
 			}
-			return completioncmd.AutomationSession{
-				Client:  corev1.NewAutomationServiceClient(conn),
+			return completioncmd.WorkflowSession{
+				Client:  corev1.NewWorkflowServiceClient(conn),
 				CallCtx: callCtx,
 				Account: account,
 				Close:   func() { _ = conn.Close() },
@@ -185,13 +185,13 @@ func (r Runner) automationCompletionProvider() completioncmd.AutomationProvider 
 	}
 }
 
-// completeAutomations offers `<automation-id>` values from the account catalog
-// (filtering to manual-capable workflows for `gs auto run`).
-func (r Runner) completeAutomations(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+// completeWorkflows offers `<workflow-id>` values from the account catalog
+// (filtering to manual-capable workflows for `gs workflow run`).
+func (r Runner) completeWorkflows(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	manualOnly := cmd != nil && cmd.Name() == "run"
-	return r.automationCompletionProvider().CompleteIDs(cmd, args, toComplete, manualOnly)
+	return r.workflowCompletionProvider().CompleteIDs(cmd, args, toComplete, manualOnly)
 }
 
-func (r Runner) completeAutomationFlag(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	return r.automationCompletionProvider().CompleteFlagValue(cmd, toComplete, false)
+func (r Runner) completeWorkflowFlag(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	return r.workflowCompletionProvider().CompleteFlagValue(cmd, toComplete, false)
 }

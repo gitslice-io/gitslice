@@ -76,9 +76,8 @@ func (b *backendAdapter) Blobs() storage.BlobStore                  { return b.D
 func (b *backendAdapter) Repository() storage.RepositoryStore       { return b.DB.Repository() }
 func (b *backendAdapter) Slices() storage.SliceStore                { return b.DB.Slices() }
 func (b *backendAdapter) Changesets() storage.BackendChangesetStore { return b.DB.Changesets() }
-func (b *backendAdapter) Agents() storage.AgentStore                { return b.DB.Agents() }
-func (b *backendAdapter) Checks() storage.CheckStore                { return b.DB.Checks() }
-func (b *backendAdapter) Automations() storage.AutomationStore      { return b.DB.Automations() }
+func (b *backendAdapter) Runners() storage.RunnerStore              { return b.DB.Runners() }
+func (b *backendAdapter) Workflows() storage.WorkflowV2Store        { return b.DB.Workflows() }
 func (b *backendAdapter) Events() storage.EventStore                { return b.DB.Events() }
 func (b *backendAdapter) DomainEvents() storage.DomainEventStore    { return b.DB.DomainEvents() }
 func (b *backendAdapter) Blames() storage.BlameStore                { return b.DB.Blames() }

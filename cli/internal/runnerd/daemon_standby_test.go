@@ -23,7 +23,7 @@ func standbyDaemon(poll func(context.Context) (*corev1.StandbyPollResponse, erro
 	var stderr SafeBuffer
 	return &Daemon{
 		Host:          HostCallbacks{Stderr: &stderr},
-		checkRuns:     map[string]context.CancelFunc{},
+		checkRuns:     map[string]activeRunEntry{},
 		DetachAfter:   20 * time.Millisecond,
 		StandbyPollFn: poll,
 	}, &stderr
@@ -34,7 +34,7 @@ func TestStandbyPollsUntilChecksAreQueued(t *testing.T) {
 	var polls atomic.Int32
 	d, stderr := standbyDaemon(func(context.Context) (*corev1.StandbyPollResponse, error) {
 		n := polls.Add(1)
-		return &corev1.StandbyPollResponse{DaemonId: "agent_1", Pending: n >= 4, PollAfterMs: 30000}, nil
+		return &corev1.StandbyPollResponse{RunnerId: "agent_1", Pending: n >= 4, PollAfterMs: 30000}, nil
 	})
 	start := time.Now()
 	if err := d.Standby(context.Background()); err != nil {
@@ -82,7 +82,7 @@ func TestDaemonDoesNotDetachWhileBusyOrWhenWorkIsQueued(t *testing.T) {
 		polls.Add(1)
 		return &corev1.StandbyPollResponse{Pending: true}, nil
 	})
-	d.checkRuns["run_1"] = func() {}
+	d.checkRuns["run_1"] = activeRunEntry{epoch: 1, cancel: func() {}}
 	if d.ChecksIdle() {
 		t.Fatal("a daemon with a running check is idle")
 	}
@@ -154,7 +154,7 @@ func TestStandbyRetriesAFailedPollInsteadOfConnecting(t *testing.T) {
 	if bytes.Contains([]byte(out), []byte("reconnecting")) {
 		t.Fatalf("a failed poll was treated as a reason to connect:\n%s", out)
 	}
-	if !bytes.Contains([]byte(out), []byte("a check is queued: connecting")) {
+	if !bytes.Contains([]byte(out), []byte("a workflow run is queued: connecting")) {
 		t.Fatalf("standby did not say why it connected:\n%s", out)
 	}
 }
@@ -229,7 +229,7 @@ func TestStandbyPollsWhenTheDoorbellRings(t *testing.T) {
 		// Poll 2: DoorbellOpen=true (confirms doorbell open to arm standby_until)
 		// Poll 3: triggered by doorbell ring -> Pending=true
 		return &corev1.StandbyPollResponse{
-			DaemonId:          "agent_1",
+			RunnerId:          "agent_1",
 			Pending:           n >= 3,
 			PollAfterMs:       60_000,
 			DoorbellUrl:       bell.waitURL(),
@@ -329,7 +329,7 @@ func TestStandbyWaitsForInitialDoorbellReadyBeforeChoosingPollInterval(t *testin
 		// DoorbellOpen=true poll before sleeping for SafetyPollAfterMs so the
 		// server arms standby_until and never marks the daemon offline.
 		return &corev1.StandbyPollResponse{
-			DaemonId:          "agent_race_test",
+			RunnerId:          "agent_race_test",
 			PollAfterMs:       80,
 			SafetyPollAfterMs: 3600000,
 			DoorbellUrl:       wsURL,
@@ -391,7 +391,7 @@ func TestStandbyConfirmationPollCatchesCheckQueuedDuringDoorbellDial(t *testing.
 		n := polls.Add(1)
 		if n == 1 {
 			return &corev1.StandbyPollResponse{
-				DaemonId:      "agent_race_queued",
+				RunnerId:      "agent_race_queued",
 				PollAfterMs:   30_000,
 				DoorbellUrl:   wsURL,
 				DoorbellToken: "tok_test",
@@ -401,7 +401,7 @@ func TestStandbyConfirmationPollCatchesCheckQueuedDuringDoorbellDial(t *testing.
 			t.Errorf("confirming poll %d had DoorbellOpen=false, want true", n)
 		}
 		return &corev1.StandbyPollResponse{
-			DaemonId:          "agent_race_queued",
+			RunnerId:          "agent_race_queued",
 			Pending:           true,
 			SafetyPollAfterMs: 3600000,
 		}, nil
@@ -421,7 +421,7 @@ func TestStandbyConfirmationPollCatchesCheckQueuedDuringDoorbellDial(t *testing.
 func TestExternalBusyBlocksChecksIdleAndDetach(t *testing.T) {
 	busy := true
 	d, _ := standbyDaemon(func(context.Context) (*corev1.StandbyPollResponse, error) {
-		return &corev1.StandbyPollResponse{DaemonId: "agent_busy", Pending: false}, nil
+		return &corev1.StandbyPollResponse{RunnerId: "agent_busy", Pending: false}, nil
 	})
 	d.ExternalBusy = func() bool { return busy }
 
@@ -447,7 +447,7 @@ func (s *fakeRunnerConnectServer) Connect(stream corev1.RunnerService_ConnectSer
 	}
 	if err := stream.Send(&corev1.ServerMessage{
 		Payload: &corev1.ServerMessage_Registered{
-			Registered: &corev1.DaemonRegistered{DaemonId: "daemon_reconnect_1"},
+			Registered: &corev1.RunnerRegistered{RunnerId: "daemon_reconnect_1"},
 		},
 	}); err != nil {
 		return err

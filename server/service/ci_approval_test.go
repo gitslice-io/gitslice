@@ -12,7 +12,6 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/gitcompat"
 	"gitslice.io/gitslice/server/gitmirror"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/events"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
@@ -38,27 +37,12 @@ func TestApprovePatchsetCIUnlocksAutomationsChecksAndMirrorWithoutSecrets(t *tes
 	}))
 	defer dispatchSrv.Close()
 
-	engine := automations.NewEngine(automations.Stores{
-		Auth:        mem.Auth,
-		Automations: mem.Automations,
-		Changesets:  mem.Changesets,
-		Slices:      mem.Slices,
-		Repository:  mem.Repository,
-		Checks:      mem.Checks,
-	}, automations.Options{
-		Tree:                TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
-		DispatchURL:         dispatchSrv.URL,
-		DispatchSecret:      "test-dispatch-secret",
-		AllowPrivateTargets: true,
-		DispatchClient:      dispatchSrv.Client(),
-	})
-
 	var pushedRefs []string
 	mirrors := &gitmirror.Runner{
 		Mirrors:             mem.GitMirrors,
 		Slices:              mem.Slices,
 		Changesets:          mem.Changesets,
-		Checks:              mem.Checks,
+		Workflows:           mem.Workflows,
 		Events:              mem.Events,
 		Auth:                mem.Auth,
 		AllowPrivateTargets: true,
@@ -78,43 +62,65 @@ func TestApprovePatchsetCIUnlocksAutomationsChecksAndMirrorWithoutSecrets(t *tes
 		Events:     mem.Events,
 		Slices:     mem.Slices,
 		Changesets: mem.Changesets,
-		Checks:     mem.Checks,
+		Workflows:  mem.Workflows,
 		Auth:       mem.Auth,
-	}, events.Options{
-		Automations: engine,
-		Mirrors:     mirrors,
+	}, events.Options{})
+	wfStore := events.WrapWorkflows(mem.Workflows, dispatcher)
+	engine := NewWorkflowEngine(WorkflowEngineStores{
+		Auth:          mem.Auth,
+		Workflows:     wfStore,
+		Changesets:    mem.Changesets,
+		Slices:        mem.Slices,
+		Repository:    mem.Repository,
+		Runners:       mem.Runners,
+		Projectors:    mem.Projectors,
+		Notifications: mem.Notifications,
+		Objects:       mem.Objects,
+	}, WorkflowEngineOptions{
+		DispatchURL:         dispatchSrv.URL,
+		DispatchSecret:      "test-dispatch-secret",
+		AllowPrivateTargets: true,
+		EmitEvent: func(ctx context.Context, ev storage.Event) error {
+			_, err := mem.Events.AppendEvent(ctx, ev)
+			if err == nil {
+				dispatcher.Nudge()
+			}
+			return err
+		},
+		NudgeDispatcher: dispatcher.Nudge,
 	})
+	dispatcher.SetConsumers(engine, mirrors)
 
 	stores := Stores{
-		Auth:        mem.Auth,
-		Blobs:       mem.Blobs,
-		Changesets:  events.WrapChangesets(mem.Changesets, dispatcher),
-		Repository:  mem.Repository,
-		Slices:      events.WrapSlices(mem.Slices, dispatcher),
-		Agents:      mem.Agents,
-		Checks:      events.WrapChecks(mem.Checks, dispatcher),
-		Automations: mem.Automations,
+		Auth:       mem.Auth,
+		Blobs:      mem.Blobs,
+		Changesets: events.WrapChangesets(mem.Changesets, dispatcher),
+		Repository: mem.Repository,
+		Slices:     events.WrapSlices(mem.Slices, dispatcher),
+		Runners:    mem.Runners,
+		Workflows:  wfStore,
+		Projectors: mem.Projectors,
 	}
-	h := New(stores, mem.Objects, nil, Options{AutomationEngine: engine})
+	h := New(stores, mem.Objects, nil, Options{WorkflowEngine: engine})
 
 	alice := subjectCtx("user_alice")
 	bob := subjectCtx("user_bob")
 	outsider := subjectCtx("user_outsider")
 
-	daemon, err := mem.Agents.RegisterDaemon(alice, storage.AgentDaemonInput{
+	runner, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{
 		SubjectID: "user_alice",
 		Account:   "acme",
 		Name:      "acme-ci",
-		Runtime:   "bash",
+		Runtime:   workflowRunnerRuntime,
 	})
 	if err != nil {
-		t.Fatalf("RegisterDaemon: %v", err)
+		t.Fatalf("RegisterRunner: %v", err)
 	}
-	if _, err := h.Slice.SetSliceCIDaemon(alice, &corev1.SetSliceCIDaemonRequest{
+	if _, err := h.Runner.SetSliceRunnerPool(alice, &corev1.SetSliceRunnerPoolRequest{
 		Slice:    docsRef,
-		DaemonId: daemon.Id,
+		RunnerId: runner.Id,
 	}); err != nil {
-		t.Fatalf("SetSliceCIDaemon: %v", err)
+		t.Fatalf("SetSliceRunnerPool: %v", err)
 	}
 	if _, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
 		SliceID:            slice.Id,
@@ -128,15 +134,15 @@ func TestApprovePatchsetCIUnlocksAutomationsChecksAndMirrorWithoutSecrets(t *tes
 	}
 	_ = mem.GitMirrors.FinishGitMirror(ctx, slice.Id, storage.GitMirrorPush{Seq: 1, OK: true, At: time.Now().UTC()})
 
-	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/config.yaml", `version: 1
-automations:
+	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/config.yaml", `version: 2
+checks:
   docs-lint:
-    on: [changeset.created, changeset.updated]
-    action:
-      bash:
-        image: alpine
-        run: echo ok
+    runs_on: pool
+    container:
+      image: alpine
+    run: echo ok
 `)
+	projectV2WorkflowsAtHead(t, ctx, mem, engine, "acme", headCommit)
 	if err := dispatcher.DrainOnce(ctx); err != nil {
 		t.Fatalf("DrainOnce seed: %v", err)
 	}
@@ -148,7 +154,7 @@ automations:
 		t.Fatalf("DrainOnce outsider ps1: %v", err)
 	}
 
-	// Before CI approval: GetChangeset reports required=true, approved=false; 0 automations/checks/mirrors.
+	// Before CI approval: GetChangeset reports required=true, approved=false; 0 workflows/mirrors.
 	gotCS, err := h.Changeset.GetChangeset(alice, &corev1.GetChangesetRequest{ChangesetId: outCS.GetId()})
 	if err != nil {
 		t.Fatalf("GetChangeset: %v", err)
@@ -159,6 +165,17 @@ automations:
 	}
 	if len(pushedRefs) != 0 {
 		t.Fatalf("expected 0 mirror pushes before CI approval, got %v", pushedRefs)
+	}
+	preRuns, _, err := mem.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
+		AccountID:   "acme",
+		ChangesetID: outCS.GetId(),
+		PatchsetID:  outPS1.GetId(),
+	})
+	if err != nil {
+		t.Fatalf("ListRuns pre-approval: %v", err)
+	}
+	if len(preRuns) != 0 {
+		t.Fatalf("expected 0 workflow runs before CI approval, got %d", len(preRuns))
 	}
 
 	// Outsider cannot approve their own CI.
@@ -183,33 +200,27 @@ automations:
 		t.Fatalf("expected created=false on idempotent ApprovePatchsetCI")
 	}
 
-	// Drain event outbox -> automation run, daemon CheckRun, and draft mirror push are all triggered.
+	// Drain event outbox -> workflow run and draft mirror push are triggered.
 	if err := dispatcher.DrainOnce(ctx); err != nil {
 		t.Fatalf("DrainOnce after ApprovePatchsetCI: %v", err)
 	}
-	autoRuns, err := mem.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
-		Account:     "acme",
+	wfRuns, _, err := mem.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
+		AccountID:   "acme",
 		ChangesetID: outCS.GetId(),
+		PatchsetID:  outPS1.GetId(),
 	})
 	if err != nil {
-		t.Fatalf("ListAutomationRuns: %v", err)
+		t.Fatalf("ListRuns: %v", err)
 	}
-	if len(autoRuns) == 0 {
-		t.Fatalf("expected automation runs after ApprovePatchsetCI, got 0")
-	}
-	checkRuns, err := mem.Checks.ListCheckRuns(ctx, outCS.GetId(), outPS1.GetId())
-	if err != nil {
-		t.Fatalf("ListCheckRuns: %v", err)
-	}
-	if len(checkRuns) == 0 {
-		t.Fatalf("expected check runs queued after ApprovePatchsetCI, got 0")
+	if len(wfRuns) == 0 {
+		t.Fatalf("expected workflow runs after ApprovePatchsetCI, got 0")
 	}
 	if len(pushedRefs) != 1 {
 		t.Fatalf("expected 1 draft mirror push after ApprovePatchsetCI, got %v", pushedRefs)
 	}
 
 	// Approving CI must NOT grant folder/account secrets.
-	if h.Check.dispatcher.patchsetApprovedForGitsliceSecrets(ctx, outCS, slice, outPS1) {
+	if _, err := mem.Workflows.GetPatchsetSecretAllowance(ctx, outCS.GetId(), outPS1.GetId()); err == nil {
 		t.Fatalf("ApprovePatchsetCI must not grant folder secrets")
 	}
 
@@ -223,7 +234,7 @@ automations:
 		t.Fatalf("unexpected approved CiApprovalStatus: %+v", ciStatus)
 	}
 
-	// When outsider uploads patchset 2, patchset 2 is NOT approved and triggers no new mirror push or checks.
+	// When outsider uploads patchset 2, patchset 2 is NOT approved and triggers no new mirror push or runs.
 	pushedRefs = nil
 	blob2, err := h.Blob.UploadBlob(outsider, &corev1.UploadBlobRequest{
 		Slice: docsRef,
@@ -252,12 +263,16 @@ automations:
 	if len(pushedRefs) != 0 {
 		t.Fatalf("expected 0 mirror pushes for unapproved patchset 2, got %v", pushedRefs)
 	}
-	ps2Checks, err := mem.Checks.ListCheckRuns(ctx, outCS.GetId(), outPS2.GetId())
+	ps2Runs, _, err := mem.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
+		AccountID:   "acme",
+		ChangesetID: outCS.GetId(),
+		PatchsetID:  outPS2.GetId(),
+	})
 	if err != nil {
-		t.Fatalf("ListCheckRuns ps2: %v", err)
+		t.Fatalf("ListRuns ps2: %v", err)
 	}
-	if len(ps2Checks) != 0 {
-		t.Fatalf("expected 0 check runs for unapproved patchset 2, got %d", len(ps2Checks))
+	if len(ps2Runs) != 0 {
+		t.Fatalf("expected 0 workflow runs for unapproved patchset 2, got %d", len(ps2Runs))
 	}
 
 	// Patchset 2 touches ops/ci/Dockerfile -> flagged sensitive, non-admin writer bob is rejected, account owner alice succeeds.
@@ -306,27 +321,12 @@ func TestAllowPatchsetSecretsUnlocksPublicSliceMirrorAndAutomations(t *testing.T
 	}))
 	defer dispatchSrv.Close()
 
-	engine := automations.NewEngine(automations.Stores{
-		Auth:        mem.Auth,
-		Automations: mem.Automations,
-		Changesets:  mem.Changesets,
-		Slices:      mem.Slices,
-		Repository:  mem.Repository,
-		Checks:      mem.Checks,
-	}, automations.Options{
-		Tree:                TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
-		DispatchURL:         dispatchSrv.URL,
-		DispatchSecret:      "test-dispatch-secret",
-		AllowPrivateTargets: true,
-		DispatchClient:      dispatchSrv.Client(),
-	})
-
 	var pushedTokens []string
 	mirrors := &gitmirror.Runner{
 		Mirrors:             mem.GitMirrors,
 		Slices:              mem.Slices,
 		Changesets:          mem.Changesets,
-		Checks:              mem.Checks,
+		Workflows:           mem.Workflows,
 		Events:              mem.Events,
 		Auth:                mem.Auth,
 		AllowPrivateTargets: true,
@@ -349,24 +349,46 @@ func TestAllowPatchsetSecretsUnlocksPublicSliceMirrorAndAutomations(t *testing.T
 		Events:     mem.Events,
 		Slices:     mem.Slices,
 		Changesets: mem.Changesets,
-		Checks:     mem.Checks,
+		Workflows:  mem.Workflows,
 		Auth:       mem.Auth,
-	}, events.Options{
-		Automations: engine,
-		Mirrors:     mirrors,
+	}, events.Options{})
+	wfStore := events.WrapWorkflows(mem.Workflows, dispatcher)
+	engine := NewWorkflowEngine(WorkflowEngineStores{
+		Auth:          mem.Auth,
+		Workflows:     wfStore,
+		Changesets:    mem.Changesets,
+		Slices:        mem.Slices,
+		Repository:    mem.Repository,
+		Runners:       mem.Runners,
+		Projectors:    mem.Projectors,
+		Notifications: mem.Notifications,
+		Objects:       mem.Objects,
+	}, WorkflowEngineOptions{
+		DispatchURL:         dispatchSrv.URL,
+		DispatchSecret:      "test-dispatch-secret",
+		AllowPrivateTargets: true,
+		EmitEvent: func(ctx context.Context, ev storage.Event) error {
+			_, err := mem.Events.AppendEvent(ctx, ev)
+			if err == nil {
+				dispatcher.Nudge()
+			}
+			return err
+		},
+		NudgeDispatcher: dispatcher.Nudge,
 	})
+	dispatcher.SetConsumers(engine, mirrors)
 
 	stores := Stores{
-		Auth:        mem.Auth,
-		Blobs:       mem.Blobs,
-		Changesets:  events.WrapChangesets(mem.Changesets, dispatcher),
-		Repository:  mem.Repository,
-		Slices:      events.WrapSlices(mem.Slices, dispatcher),
-		Agents:      mem.Agents,
-		Checks:      events.WrapChecks(mem.Checks, dispatcher),
-		Automations: mem.Automations,
+		Auth:       mem.Auth,
+		Blobs:      mem.Blobs,
+		Changesets: events.WrapChangesets(mem.Changesets, dispatcher),
+		Repository: mem.Repository,
+		Slices:     events.WrapSlices(mem.Slices, dispatcher),
+		Runners:    mem.Runners,
+		Workflows:  wfStore,
+		Projectors: mem.Projectors,
 	}
-	h := New(stores, mem.Objects, nil, Options{AutomationEngine: engine})
+	h := New(stores, mem.Objects, nil, Options{WorkflowEngine: engine})
 
 	alice := subjectCtx("user_alice")
 	bob := subjectCtx("user_bob")
@@ -386,23 +408,23 @@ func TestAllowPatchsetSecretsUnlocksPublicSliceMirrorAndAutomations(t *testing.T
 		}
 	}
 
-	daemon, err := mem.Agents.RegisterDaemon(alice, storage.AgentDaemonInput{
+	runner, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{
 		SubjectID: "user_alice",
 		Account:   "acme",
 		Name:      "acme-ci",
-		Runtime:   "bash",
+		Runtime:   workflowRunnerRuntime,
 	})
 	if err != nil {
-		t.Fatalf("RegisterDaemon: %v", err)
+		t.Fatalf("RegisterRunner: %v", err)
 	}
-	if _, err := h.Slice.SetSliceCIDaemon(alice, &corev1.SetSliceCIDaemonRequest{
+	if _, err := h.Runner.SetSliceRunnerPool(alice, &corev1.SetSliceRunnerPoolRequest{
 		Slice:    docsRef,
-		DaemonId: daemon.Id,
+		RunnerId: runner.Id,
 	}); err != nil {
-		t.Fatalf("SetSliceCIDaemon: %v", err)
+		t.Fatalf("SetSliceRunnerPool: %v", err)
 	}
-	conn := h.Agent.hub.RegisterDaemon(daemon.Id, "inst-pub-allow-1", 4)
-	t.Cleanup(func() { h.Agent.hub.UnregisterDaemon(conn) })
+	conn := h.Runner.hub.RegisterDaemon(runner.Id, "inst-pub-allow-1", 4)
+	t.Cleanup(func() { h.Runner.hub.UnregisterDaemon(conn) })
 
 	if _, err := mem.GitMirrors.PutGitMirror(ctx, storage.GitMirror{
 		SliceID:            slice.Id,
@@ -418,21 +440,22 @@ func TestAllowPatchsetSecretsUnlocksPublicSliceMirrorAndAutomations(t *testing.T
 	}
 	_ = mem.GitMirrors.FinishGitMirror(ctx, slice.Id, storage.GitMirrorPush{Seq: 1, OK: true, At: time.Now().UTC()})
 
-	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/config.yaml", `version: 1
-automations:
-  docs-lint:
-    on: [changeset.created, changeset.updated]
-    secrets: [API_TOKEN]
-    action:
-      bash:
-        image: alpine
-        run: echo ok
-  gh-ci:
-    on: [changeset.mirrored]
-    checks: [github-ci]
-    action:
-      worker: ci.js
+	_ = commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/ci.js", "export default { async fetch() { return new Response('ok'); } };\n")
+	_ = commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/workflows/gh-ci.yaml", `version: 2
+on: [changeset.mirrored]
+worker:
+  entry: ci.js
 `)
+	headCommit := commitSliceFile(t, alice, h, mem, docsRef, "/acme/docs/.gitslice/config.yaml", `version: 2
+checks:
+  docs-lint:
+    runs_on: pool
+    secrets: [API_TOKEN]
+    container:
+      image: alpine
+    run: echo ok
+`)
+	projectV2WorkflowsAtHead(t, ctx, mem, engine, "acme", headCommit)
 	if err := dispatcher.DrainOnce(ctx); err != nil {
 		t.Fatalf("DrainOnce seed: %v", err)
 	}
@@ -461,7 +484,7 @@ automations:
 	if err := dispatcher.DrainOnce(ctx); err != nil {
 		t.Fatalf("DrainOnce 1 after AllowPatchsetSecrets: %v", err)
 	}
-	// Drain 2: fans out changeset.mirrored -> gh-ci automation.
+	// Drain 2: fans out changeset.mirrored -> gh-ci workflow.
 	if err := dispatcher.DrainOnce(ctx); err != nil {
 		t.Fatalf("DrainOnce 2 after changeset.mirrored: %v", err)
 	}
@@ -470,25 +493,25 @@ automations:
 		t.Fatalf("pushedTokens = %v, want [ghp_outsider_personal ghp_mirror_bot]", pushedTokens)
 	}
 
-	msg := waitForRunChecksMessage(t, conn)
-	if len(msg.GetChecks()) != 1 || msg.GetChecks()[0].GetEnv()["API_TOKEN"] != "super-secret-api" {
-		t.Fatalf("expected docs-lint dispatched with API_TOKEN, got %+v", msg.GetChecks())
+	msg := waitForPoolAssignRuns(t, conn)
+	if len(msg.GetRuns()) != 1 || msg.GetRuns()[0].GetEnv()["API_TOKEN"] != "super-secret-api" {
+		t.Fatalf("expected docs-lint dispatched with API_TOKEN, got %+v", msg.GetRuns())
 	}
 
-	autoRuns, err := mem.Automations.ListAutomationRuns(ctx, storage.AutomationRunFilter{
-		Account:     "acme",
+	wfRuns, _, err := mem.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
+		AccountID:   "acme",
 		ChangesetID: outCS.GetId(),
 	})
 	if err != nil {
-		t.Fatalf("ListAutomationRuns: %v", err)
+		t.Fatalf("ListRuns: %v", err)
 	}
 	var sawLint, sawMirrored bool
-	for _, r := range autoRuns {
-		switch r.AutomationID {
+	for _, r := range wfRuns {
+		switch r.WorkflowID {
 		case "docs/docs-lint":
 			sawLint = true
-			if r.Status == storage.AutomationRunSucceeded {
-				t.Fatalf("docs/docs-lint marked succeeded before check finished: %+v", r)
+			if r.Phase == "completed" && r.Conclusion == "success" {
+				t.Fatalf("docs/docs-lint marked succeeded before run finished: %+v", r)
 			}
 		case "docs/gh-ci":
 			if r.EventKind == storage.EventChangesetMirrored {
@@ -497,7 +520,7 @@ automations:
 		}
 	}
 	if !sawLint || !sawMirrored {
-		t.Fatalf("expected both docs/docs-lint and changeset.mirrored docs/gh-ci runs, got %+v", autoRuns)
+		t.Fatalf("expected both docs/docs-lint and changeset.mirrored docs/gh-ci runs, got %+v", wfRuns)
 	}
 
 	// GetChangeset now reports CI approved by bob.

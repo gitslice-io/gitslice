@@ -126,7 +126,10 @@ func TestSchemaCommandEmitsMachineReadableContract(t *testing.T) {
 		"gs policy [folder]",
 		"gs tag create <name>",
 		"gs secret ls",
-		"gs auto ls [folder]",
+		"gs workflow ls [folder]",
+		"gs cs checks [changeset]",
+		"gs cs allow-secrets [changeset]",
+		"gs cs approve-ci [changeset]",
 		"gs slice mirror <slice|account/slice>",
 		"gs slice secret set <slice|account/slice> <NAME> [value]",
 		"gs slice set-runner <slice|account/slice> <daemon-id>",
@@ -163,6 +166,9 @@ func TestSchemaCommandEmitsMachineReadableContract(t *testing.T) {
 		"gs checkpoint",
 		"gs rewind",
 		"gs fork",
+		"gs auto ls [folder]",
+		"gs auto allow",
+		"gs runner poll",
 		"gs intent",
 	} {
 		if uses[removed] {
@@ -195,7 +201,7 @@ func TestSchemaCommandEmitsMachineReadableContract(t *testing.T) {
 	for _, topic := range got.HelpTopics {
 		topics[topic.Name] = true
 	}
-	for _, want := range []string{"environment", "formatting", "exit-codes", "paths", "slices"} {
+	for _, want := range []string{"environment", "formatting", "exit-codes", "paths", "slices", "workflows", "secrets"} {
 		if !topics[want] {
 			t.Fatalf("schema missing help topic %q", want)
 		}
@@ -382,7 +388,10 @@ func TestSchemaOutputAnnotatedCommandsBindMachineOutputAndJSONRendering(t *testi
 		"gs auth status",
 		"gs account runners",
 		"gs account set-runner",
-		"gs auto allow",
+		"gs cs allow-secrets",
+		"gs cs approve-ci",
+		"gs cs checks",
+		"gs workflow ls",
 		"gs blame",
 		"gs feedback list",
 		"gs group add",

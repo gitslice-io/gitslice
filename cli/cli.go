@@ -14,7 +14,6 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/agent"
 	"gitslice.io/gitslice/cli/internal/cmd/alias"
 	"gitslice.io/gitslice/cli/internal/cmd/auth"
-	"gitslice.io/gitslice/cli/internal/cmd/auto"
 	"gitslice.io/gitslice/cli/internal/cmd/blame"
 	"gitslice.io/gitslice/cli/internal/cmd/browse"
 	"gitslice.io/gitslice/cli/internal/cmd/cache"
@@ -45,6 +44,7 @@ import (
 	stackcmd "gitslice.io/gitslice/cli/internal/cmd/stack"
 	"gitslice.io/gitslice/cli/internal/cmd/tag"
 	"gitslice.io/gitslice/cli/internal/cmd/upgrade"
+	"gitslice.io/gitslice/cli/internal/cmd/workflow"
 	workspacecmd "gitslice.io/gitslice/cli/internal/cmd/workspace"
 	"gitslice.io/gitslice/cli/internal/friction"
 	"gitslice.io/gitslice/cli/internal/runnerd"
@@ -245,7 +245,7 @@ func (r Runner) rootCommand() *cobra.Command {
 		&cobra.Group{ID: groupQuickFS, Title: "Quick File Ops (Home Slice):"},
 		&cobra.Group{ID: groupWorkspace, Title: "Workspaces & History:"},
 		&cobra.Group{ID: groupChangesets, Title: "Changesets & Stacking:"},
-		&cobra.Group{ID: groupAdmin, Title: "Accounts, Slices & Automations:"},
+		&cobra.Group{ID: groupAdmin, Title: "Accounts, Slices & Workflows:"},
 		&cobra.Group{ID: groupUtility, Title: "Configuration & Diagnostics:"},
 	)
 	addGroup := func(groupID string, cmds ...*cobra.Command) {
@@ -273,7 +273,7 @@ func (r Runner) rootCommand() *cobra.Command {
 		contextcmd.NewCommand(app, opts, r.contextDeps()),
 	)
 	addGroup(groupWorkspace, history.NewCommands(app, opts, r.historyDeps())...)
-	addGroup(groupWorkspace, auto.NewCICommand(app, opts, r.autoDeps()))
+	addGroup(groupWorkspace, workflow.NewCICommand(app, opts, r.workflowDeps()))
 	addGroup(groupWorkspace, blame.NewCommand(app, opts))
 	addGroup(groupWorkspace, search.NewCommand(app, opts))
 	addGroup(groupWorkspace, codeintelcmd.NewCommand(app, opts))
@@ -296,7 +296,7 @@ func (r Runner) rootCommand() *cobra.Command {
 		slice.NewCommand(app, opts, r.sliceDeps(app, opts)),
 		policy.NewCommand(app, opts),
 		secret.NewCommand(app, opts),
-		auto.NewCommand(app, opts, r.autoDeps()),
+		workflow.NewCommand(app, opts, r.workflowDeps()),
 		runner.NewCommand(app, opts, r.runnerDeps()),
 		agent.NewCommand(app, opts),
 		mcp.NewCommand(app, opts, r.mcpDeps()),
@@ -320,7 +320,7 @@ func (r Runner) rootCommand() *cobra.Command {
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()
 	if comp, _, err := root.Find([]string{"completion"}); err == nil && comp != nil && comp != root {
-		clibase.WithSchemaCollapsed(comp, "gs completion <shell>", "print a shell completion script (bash, zsh, fish, powershell); changeset, slice, and automation arguments complete from the server")
+		clibase.WithSchemaCollapsed(comp, "gs completion <shell>", "print a shell completion script (bash, zsh, fish, powershell); changeset, slice, and workflow arguments complete from the server")
 	}
 	r.attachCompletions(root)
 	return root

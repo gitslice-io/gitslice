@@ -10,7 +10,7 @@ import (
 )
 
 func main() {
-	protoDir := flag.String("proto-dir", "proto/config/v1", "directory containing config .proto files")
+	protoDir := flag.String("proto-dir", "proto/config/v2", "directory containing v2 config .proto files")
 	outPath := flag.String("out", "web/src/routes/doc/configReferenceData.generated.ts", "output TypeScript file path")
 	flag.Parse()
 

@@ -9,37 +9,45 @@ import (
 
 const maxCheckRunLogChunkBytes = 256 * 1024
 
-func (d *Daemon) emitCheckRunError(runID string, seq int64, err error) {
+func (d *Daemon) emitRunError(runID string, epoch int32, leaseID string, seq int64, err error) {
 	if err == nil {
 		return
 	}
-	d.emitCheckRunLog(runID, &seq, err.Error())
-	d.emitCheckRunTerminal(runID, &seq, "errored", -1, OneLineSummary(err.Error()))
+	d.emitRunLog(runID, epoch, leaseID, "stderr", &seq, err.Error())
+	d.emitRunTerminal(runID, epoch, leaseID, &seq, "infra_error", "setup_error", -1, OneLineSummary(err.Error()), nil, nil, nil)
 }
 
-func (d *Daemon) emitCheckRunRunning(runID string, seq *int64) {
+func (d *Daemon) emitRunRunning(runID string, epoch int32, leaseID string, seq *int64) {
 	if strings.TrimSpace(runID) == "" {
 		return
 	}
 	*seq++
-	d.sendCheckRunUpdate(&corev1.CheckRunUpdate{
-		RunId:     runID,
-		Status:    "running",
-		ClientSeq: *seq,
+	d.sendRunUpdate(&corev1.WorkflowRunUpdate{
+		RunId:          runID,
+		ExecutionEpoch: epoch,
+		LeaseId:        leaseID,
+		Phase:          "running",
+		ClientSeq:      *seq,
 	})
 }
 
-func (d *Daemon) emitCheckRunLog(runID string, seq *int64, log string) {
+func (d *Daemon) emitRunLog(runID string, epoch int32, leaseID, stream string, seq *int64, log string) {
 	if strings.TrimSpace(runID) == "" || log == "" {
 		return
 	}
+	stream = strings.TrimSpace(stream)
+	if stream == "" {
+		stream = "stdout"
+	}
 	for _, chunk := range splitCheckRunLogChunks(log, maxCheckRunLogChunkBytes) {
 		*seq++
-		d.sendCheckRunUpdate(&corev1.CheckRunUpdate{
-			RunId:     runID,
-			LogChunk:  chunk,
-			Stream:    "stdout",
-			ClientSeq: *seq,
+		d.sendRunUpdate(&corev1.WorkflowRunUpdate{
+			RunId:          runID,
+			ExecutionEpoch: epoch,
+			LeaseId:        leaseID,
+			LogChunk:       chunk,
+			Stream:         stream,
+			ClientSeq:      *seq,
 		})
 	}
 }
@@ -70,28 +78,41 @@ func splitCheckRunLogChunks(log string, maxBytes int) []string {
 	return chunks
 }
 
-func (d *Daemon) emitCheckRunTerminal(runID string, seq *int64, status string, exitCode int32, summary string) {
-	d.emitCheckRunTerminalWithFiles(runID, seq, status, exitCode, summary, nil, nil)
-}
-
-func (d *Daemon) emitCheckRunTerminalWithFiles(runID string, seq *int64, status string, exitCode int32, summary string, captured []*corev1.CapturedCheckFile, metrics *corev1.RunMetrics) {
+func (d *Daemon) emitRunTerminal(
+	runID string,
+	epoch int32,
+	leaseID string,
+	seq *int64,
+	conclusion string,
+	reason string,
+	exitCode int32,
+	summary string,
+	captured []*corev1.CapturedRunFile,
+	outputs map[string]string,
+	metrics *corev1.RunMetrics,
+) {
 	if strings.TrimSpace(runID) == "" {
 		return
 	}
 	*seq++
-	d.sendCheckRunUpdate(&corev1.CheckRunUpdate{
-		RunId:         runID,
-		Status:        status,
-		ExitCode:      exitCode,
-		ClientSeq:     *seq,
-		Final:         true,
-		Summary:       summary,
-		CapturedFiles: captured,
-		Metrics:       metrics,
+	d.sendRunUpdate(&corev1.WorkflowRunUpdate{
+		RunId:          runID,
+		ExecutionEpoch: epoch,
+		LeaseId:        leaseID,
+		Phase:          "completed",
+		Conclusion:     conclusion,
+		Reason:         reason,
+		ExitCode:       exitCode,
+		ClientSeq:      *seq,
+		Final:          true,
+		Summary:        summary,
+		CapturedFiles:  captured,
+		Outputs:        outputs,
+		Metrics:        metrics,
 	})
 }
 
-func (d *Daemon) sendCheckRunUpdate(update *corev1.CheckRunUpdate) {
+func (d *Daemon) sendRunUpdate(update *corev1.WorkflowRunUpdate) {
 	if update == nil {
 		return
 	}
@@ -206,7 +227,7 @@ func (d *Daemon) removeCheckRunOutboxOrderLocked(runID string) {
 	}
 }
 
-func (d *Daemon) HandleCheckRunAck(ack *corev1.CheckRunAck) {
+func (d *Daemon) HandleWorkflowRunAck(ack *corev1.WorkflowRunAck) {
 	if ack == nil {
 		return
 	}
@@ -223,6 +244,10 @@ func (d *Daemon) HandleCheckRunAck(ack *corev1.CheckRunAck) {
 
 	ackedTerminal := false
 	outbox.OutMu.Lock()
+	if ack.GetExecutionEpoch() > 0 && outbox.ExecutionEpoch > 0 && ack.GetExecutionEpoch() != outbox.ExecutionEpoch {
+		outbox.OutMu.Unlock()
+		return
+	}
 	if outbox.AckLocked(ack.GetAckedClientSeq()) {
 		ackedTerminal = true
 		d.mu.Lock()

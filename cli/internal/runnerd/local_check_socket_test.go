@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/cli/internal/checkexec"
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 func TestLocalCheckSocketExecutionSlotsIdentityAndCancel(t *testing.T) {
@@ -45,7 +45,7 @@ func TestLocalCheckSocketExecutionSlotsIdentityAndCancel(t *testing.T) {
 	d.DaemonID = "agent_local_t420"
 	d.EventsSocket = sockPath
 	d.CheckSlots = make(chan struct{}, 1)
-	d.LocalCheckRunner = func(runCtx context.Context, workspaceRoot string, spec checks.CheckSpec) (checkexec.Result, error) {
+	d.LocalCheckRunner = func(runCtx context.Context, workspaceRoot string, spec workflowspec.ExecSpec) (checkexec.Result, error) {
 		cur := inFlight.Add(1)
 		defer inFlight.Add(-1)
 		for {
@@ -79,15 +79,15 @@ func TestLocalCheckSocketExecutionSlotsIdentityAndCancel(t *testing.T) {
 	defer stop()
 
 	// 1. Server and identity mismatches fail closed with ErrLocalRunnerUnavailable.
-	if _, _, err := RunLocalCheckViaSocket(ctx, sockPath, "other.example.com:443", "tok_local_ci_secret", wsDir, checks.CheckSpec{Name: "unit", Run: "go test ./..."}); !errors.Is(err, ErrLocalRunnerUnavailable) {
+	if _, _, err := RunLocalCheckViaSocket(ctx, sockPath, "other.example.com:443", "tok_local_ci_secret", wsDir, workflowspec.ExecSpec{Name: "unit", Run: "go test ./..."}); !errors.Is(err, ErrLocalRunnerUnavailable) {
 		t.Fatalf("server mismatch err = %v, want ErrLocalRunnerUnavailable", err)
 	}
-	if _, _, err := RunLocalCheckViaSocket(ctx, sockPath, "api.gitslice.io:443", "tok_wrong", wsDir, checks.CheckSpec{Name: "unit", Run: "go test ./..."}); !errors.Is(err, ErrLocalRunnerUnavailable) {
+	if _, _, err := RunLocalCheckViaSocket(ctx, sockPath, "api.gitslice.io:443", "tok_wrong", wsDir, workflowspec.ExecSpec{Name: "unit", Run: "go test ./..."}); !errors.Is(err, ErrLocalRunnerUnavailable) {
 		t.Fatalf("token mismatch err = %v, want ErrLocalRunnerUnavailable", err)
 	}
 
 	// 2. Valid request executes through runner and preserves container metadata.
-	res, daemonID, err := RunLocalCheckViaSocket(ctx, sockPath, "api.gitslice.io:443", "tok_local_ci_secret", wsDir, checks.CheckSpec{
+	res, daemonID, err := RunLocalCheckViaSocket(ctx, sockPath, "api.gitslice.io:443", "tok_local_ci_secret", wsDir, workflowspec.ExecSpec{
 		Name:  "unit",
 		Run:   "go test ./...",
 		Image: "golang:1.24",
@@ -106,7 +106,7 @@ func TestLocalCheckSocketExecutionSlotsIdentityAndCancel(t *testing.T) {
 	errCh := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() {
-			_, _, rerr := RunLocalCheckViaSocket(ctx, sockPath, "api.gitslice.io:443", "tok_local_ci_secret", wsDir, checks.CheckSpec{
+			_, _, rerr := RunLocalCheckViaSocket(ctx, sockPath, "api.gitslice.io:443", "tok_local_ci_secret", wsDir, workflowspec.ExecSpec{
 				Name: "slow",
 				Run:  "sleep 1",
 			})
@@ -126,7 +126,7 @@ func TestLocalCheckSocketExecutionSlotsIdentityAndCancel(t *testing.T) {
 	hangCtx, hangCancel := context.WithCancel(ctx)
 	hangDone := make(chan error, 1)
 	go func() {
-		_, _, herr := RunLocalCheckViaSocket(hangCtx, sockPath, "api.gitslice.io:443", "tok_local_ci_secret", wsDir, checks.CheckSpec{
+		_, _, herr := RunLocalCheckViaSocket(hangCtx, sockPath, "api.gitslice.io:443", "tok_local_ci_secret", wsDir, workflowspec.ExecSpec{
 			Name: "hang",
 			Run:  "sleep 60",
 		})
@@ -149,7 +149,7 @@ func TestLocalCheckSocketExecutionSlotsIdentityAndCancel(t *testing.T) {
 
 	// 5. EventsOnly daemon returns ErrLocalRunnerUnavailable so callers fall back cleanly.
 	d.EventsOnly = true
-	if _, _, err := RunLocalCheckViaSocket(ctx, sockPath, "api.gitslice.io:443", "tok_local_ci_secret", wsDir, checks.CheckSpec{Name: "unit", Run: "echo ok"}); !errors.Is(err, ErrLocalRunnerUnavailable) {
+	if _, _, err := RunLocalCheckViaSocket(ctx, sockPath, "api.gitslice.io:443", "tok_local_ci_secret", wsDir, workflowspec.ExecSpec{Name: "unit", Run: "echo ok"}); !errors.Is(err, ErrLocalRunnerUnavailable) {
 		t.Fatalf("events-only daemon err = %v, want ErrLocalRunnerUnavailable", err)
 	}
 }

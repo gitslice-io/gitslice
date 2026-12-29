@@ -35,7 +35,7 @@ func (f *fakeWatchStream) Send(ev *corev1.WatchEvent) error {
 type fakeConnectStream struct {
 	grpc.ServerStream
 	ctx  context.Context
-	recv chan *corev1.DaemonMessage
+	recv chan *corev1.RunnerMessage
 	sent chan *corev1.ServerMessage
 }
 
@@ -48,7 +48,7 @@ func (f *fakeConnectStream) Send(msg *corev1.ServerMessage) error {
 		return f.ctx.Err()
 	}
 }
-func (f *fakeConnectStream) Recv() (*corev1.DaemonMessage, error) {
+func (f *fakeConnectStream) Recv() (*corev1.RunnerMessage, error) {
 	select {
 	case msg, ok := <-f.recv:
 		if !ok {
@@ -60,7 +60,88 @@ func (f *fakeConnectStream) Recv() (*corev1.DaemonMessage, error) {
 	}
 }
 
-func TestWatchEventsSnapshotLiveCheckAutomationInboxAndHeartbeat(t *testing.T) {
+func seedWatchWorkflowRun(t *testing.T, ctx context.Context, wfStore storage.WorkflowV2Store, id, account, folder, wfID, csID, psID, phase string) storage.WorkflowRunRecord {
+	t.Helper()
+	revDigest := "sha256:watch_rev_" + id
+	if err := wfStore.PutRevision(ctx, storage.WorkflowRevisionRecord{
+		RevisionDigest:   revDigest,
+		AccountID:        account,
+		WorkflowID:       wfID,
+		CompiledSpecJSON: `{"id":"` + wfID + `","account":"` + account + `","folder":"` + folder + `","executor_kind":"bash","enabled":true}`,
+	}); err != nil {
+		t.Fatalf("PutRevision: %v", err)
+	}
+	evID := "wev_" + id
+	if _, _, err := wfStore.IngestDeduplicatedEvent(ctx, storage.WorkflowEventRecord{
+		ID:          evID,
+		AccountID:   account,
+		Kind:        "push",
+		RootEventID: evID,
+		TrustLevel:  "trusted",
+		ChangesetID: csID,
+		PatchsetID:  psID,
+		CreatedAt:   time.Now().UTC(),
+	}, wfID, "watch_test", "dedupe:"+id, time.Hour); err != nil {
+		t.Fatalf("IngestDeduplicatedEvent: %v", err)
+	}
+	inv, _, err := wfStore.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID:             "winv_" + id,
+		AccountID:      account,
+		WorkflowID:     wfID,
+		EventID:        evID,
+		InvocationKey:  "inv:" + id,
+		RevisionDigest: revDigest,
+		AttemptsUsed:   1,
+		MaxAttempts:    1,
+		TrustLevel:     "trusted",
+		Status:         "active",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrGetInvocation: %v", err)
+	}
+	initialPhase := phase
+	initialEpoch := 1
+	if phase == "running" {
+		initialPhase = "queued"
+		initialEpoch = 0
+	}
+	run := storage.WorkflowRunRecord{
+		ID:              "wrun_" + id,
+		AccountID:       account,
+		WorkflowID:      wfID,
+		InvocationID:    inv.ID,
+		ParentScopeID:   "root",
+		RootRunID:       "wrun_" + id,
+		ScopeKey:        "root",
+		IsRoot:          true,
+		Attempt:         1,
+		ExecutionEpoch:  initialEpoch,
+		Folder:          folder,
+		Action:          "bash",
+		EventID:         evID,
+		EventKind:       "push",
+		ChangesetID:     csID,
+		PatchsetID:      psID,
+		Phase:           initialPhase,
+		Conclusion:      "none",
+		ExecutionTarget: "runner",
+		TrustClass:      "pool",
+		CreatedAt:       time.Now().UTC(),
+	}
+	if err := wfStore.CreateRootRun(ctx, run); err != nil {
+		t.Fatalf("CreateRootRun: %v", err)
+	}
+	if phase == "running" {
+		claimed, _, err := wfStore.ClaimRunnerRun(ctx, run.ID, "rnr_watch", "rnr_watch/inst", "wls_"+id, 0, time.Minute, time.Minute)
+		if err != nil {
+			t.Fatalf("ClaimRunnerRun: %v", err)
+		}
+		return claimed
+	}
+	return run
+}
+
+func TestWatchEventsSnapshotLiveCheckWorkflowInboxAndHeartbeat(t *testing.T) {
 	prevHB := notification.WatchHeartbeatInterval
 	notification.WatchHeartbeatInterval = 30 * time.Millisecond
 	t.Cleanup(func() { notification.WatchHeartbeatInterval = prevHB })
@@ -80,9 +161,8 @@ func TestWatchEventsSnapshotLiveCheckAutomationInboxAndHeartbeat(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
-		Automations:   mem.Automations,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
 		Notifications: mem.Notifications,
 	}, mem.Objects, nil)
 
@@ -98,9 +178,10 @@ func TestWatchEventsSnapshotLiveCheckAutomationInboxAndHeartbeat(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- h.Notification.WatchEvents(&corev1.WatchEventsRequest{
-			ChangesetIds:    []string{cs.GetId()},
-			IncludeInbox:    true,
-			IncludeSnapshot: true,
+			ChangesetIds:     []string{cs.GetId()},
+			AccountWorkflows: []string{"acme"},
+			IncludeInbox:     true,
+			IncludeSnapshot:  true,
 		}, stream)
 	}()
 
@@ -125,42 +206,36 @@ func TestWatchEventsSnapshotLiveCheckAutomationInboxAndHeartbeat(t *testing.T) {
 	// 2. Keepalive heartbeat arrives during idle stretch.
 	waitFor("heartbeat", func(ev *corev1.WatchEvent) bool { return ev.GetKind() == "heartbeat" })
 
-	// 3. Check run creation and pass transition push live updates.
-	run, err := h.Check.Checks.CreateCheckRun(alice, storage.CheckRunInput{
-		ChangesetID: cs.GetId(),
-		PatchsetID:  ps.GetId(),
-		CheckName:   "app/test",
-		Status:      "queued",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun: %v", err)
+	// 3. Check verdict creation and pass transition push live updates.
+	if _, err := h.Check.ReportCheck(alice, &corev1.ReportExternalCheckRequest{
+		ChangesetId: cs.GetId(),
+		PatchsetId:  ps.GetId(),
+		CheckKey:    "app/test",
+		Status:      "running",
+		Summary:     "starting",
+	}); err != nil {
+		t.Fatalf("ReportCheck(running): %v", err)
 	}
-	waitFor("check queued", func(ev *corev1.WatchEvent) bool {
-		return ev.GetKind() == "check.updated" && ev.GetCheckRun().GetId() == run.GetId() && ev.GetCheckRun().GetStatus() == "queued"
+	waitFor("check running", func(ev *corev1.WatchEvent) bool {
+		return ev.GetKind() == "check.updated" && ev.GetCheckVerdict().GetCheckKey() == "app/test" && ev.GetCheckVerdict().GetStatus() == "running"
 	})
-	if _, err := h.Check.Checks.UpdateCheckRunStatus(alice, run.GetId(), "passed", 0, "all green"); err != nil {
-		t.Fatalf("UpdateCheckRunStatus: %v", err)
+	if _, err := h.Check.ReportCheck(alice, &corev1.ReportExternalCheckRequest{
+		ChangesetId: cs.GetId(),
+		PatchsetId:  ps.GetId(),
+		CheckKey:    "app/test",
+		Status:      "passed",
+		Summary:     "all green",
+	}); err != nil {
+		t.Fatalf("ReportCheck(passed): %v", err)
 	}
 	waitFor("check passed", func(ev *corev1.WatchEvent) bool {
-		return ev.GetKind() == "check.updated" && ev.GetCheckRun().GetId() == run.GetId() && ev.GetCheckRun().GetStatus() == "passed"
+		return ev.GetKind() == "check.updated" && ev.GetCheckVerdict().GetCheckKey() == "app/test" && ev.GetCheckVerdict().GetStatus() == "passed"
 	})
 
-	// 4. Automation run update pushes live automation.updated event.
-	createdRuns, err := h.Automation.Automations.CreateAutomationRuns(alice, []storage.AutomationRun{{
-		Account:      "acme",
-		AutomationID: "app/deploy",
-		Folder:       "/acme/app",
-		Action:       "bash",
-		EventID:      "ev_1",
-		EventKind:    "push",
-		ChangesetID:  cs.GetId(),
-		Status:       storage.AutomationRunQueued,
-	}})
-	if err != nil || len(createdRuns) != 1 {
-		t.Fatalf("CreateAutomationRuns: %v (%d)", err, len(createdRuns))
-	}
-	waitFor("automation queued", func(ev *corev1.WatchEvent) bool {
-		return ev.GetKind() == "automation.updated" && ev.GetAutomationRun().GetId() == createdRuns[0].ID
+	// 4. Workflow run creation pushes live run.updated event.
+	wfRun := seedWatchWorkflowRun(t, alice, h.Workflow.Workflows, "watch_deploy", "acme", "/acme/app", "app/deploy", cs.GetId(), ps.GetId(), "queued")
+	waitFor("workflow run queued", func(ev *corev1.WatchEvent) bool {
+		return (ev.GetKind() == "run.updated" || ev.GetKind() == "account.workflows.updated") && ev.GetWorkflowRun().GetId() == wfRun.ID
 	})
 
 	// 5. Bob approves Alice's changeset -> Alice receives both changeset.updated and notification.created.
@@ -174,74 +249,6 @@ func TestWatchEventsSnapshotLiveCheckAutomationInboxAndHeartbeat(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("WatchEvents returned error on cancel: %v", err)
-	}
-}
-
-func TestStreamCheckRunEmitsKeepaliveHeartbeat(t *testing.T) {
-	prevHB := checkLogHeartbeatInterval
-	checkLogHeartbeatInterval = 25 * time.Millisecond
-	t.Cleanup(func() { checkLogHeartbeatInterval = prevHB })
-
-	mem := memory.New()
-	mem.AddPersonalAccount("user_alice", "alice")
-	mem.AddAccountRole("user_alice", "acme", "owner")
-	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "app"}
-	mem.PutSlice(sliceRef, []string{"/acme/app"}, "private")
-
-	h := New(Stores{
-		Auth:       mem.Auth,
-		Blobs:      mem.Blobs,
-		Changesets: mem.Changesets,
-		Repository: mem.Repository,
-		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
-	}, mem.Objects, nil)
-
-	alice := subjectCtx("user_alice")
-	headCommit := commitSliceFile(t, alice, h, mem, sliceRef, "/acme/app/a.txt", "1\n")
-	cs, ps := createStandaloneChangesetWithPatchsetForSlice(t, alice, h, sliceRef, headCommit, "hb test", "/acme/app/a.txt", "2\n")
-
-	run, err := h.Check.Checks.CreateCheckRun(alice, storage.CheckRunInput{
-		ChangesetID: cs.GetId(),
-		PatchsetID:  ps.GetId(),
-		CheckName:   "app/build",
-		Status:      "running",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun: %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(alice)
-	defer cancel()
-	logStream := &fakeCheckLogStream{ctx: ctx, logs: make(chan *corev1.CheckRunLog, 16)}
-	done := make(chan error, 1)
-	go func() {
-		done <- h.Check.streamCheckRun(&corev1.StreamCheckRunRequest{RunId: run.GetId()}, logStream)
-	}()
-
-	select {
-	case frame := <-logStream.logs:
-		if frame.GetStream() != "heartbeat" || frame.GetChunk() != "" {
-			t.Fatalf("expected heartbeat frame, got %+v", frame)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for StreamCheckRun heartbeat frame")
-	}
-
-	// Mark run terminal -> StreamCheckRun closes cleanly.
-	if _, err := h.Check.Checks.UpdateCheckRunStatus(alice, run.GetId(), "passed", 0, "done"); err != nil {
-		t.Fatalf("UpdateCheckRunStatus: %v", err)
-	}
-	h.Check.checkLogs.Publish(run.GetId(), nil)
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("StreamCheckRun returned error: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("StreamCheckRun did not exit after run completed")
 	}
 }
 
@@ -261,8 +268,8 @@ func TestWatchEventsAndRunnerConnectAuthzIsolation(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
+		Runners:        mem.Runners,
+		Workflows:        mem.Workflows,
 		Notifications: mem.Notifications,
 	}, mem.Objects, nil)
 
@@ -280,37 +287,37 @@ func TestWatchEventsAndRunnerConnectAuthzIsolation(t *testing.T) {
 		t.Fatalf("expected PermissionDenied for outsider WatchEvents, got %v", err)
 	}
 
-	// 2. Connect a shared runner daemon as user_runner (who has NO read access to acme:secret),
-	// even if we explicitly expose that daemon to acme:secret for CI execution!
+	// 2. Connect a shared runner as user_runner (who has NO read access to acme:secret),
+	// even if we explicitly expose that runner to acme:secret for CI execution!
 	connCtx, cancelConn := context.WithCancel(runnerCtx)
 	defer cancelConn()
 	connStream := &fakeConnectStream{
 		ctx:  connCtx,
-		recv: make(chan *corev1.DaemonMessage, 8),
+		recv: make(chan *corev1.RunnerMessage, 8),
 		sent: make(chan *corev1.ServerMessage, 16),
 	}
 	connDone := make(chan error, 1)
 	go func() {
-		connDone <- h.Agent.Connect(connStream)
+		connDone <- h.Runner.Connect(connStream)
 	}()
 
-	connStream.recv <- &corev1.DaemonMessage{
-		Payload: &corev1.DaemonMessage_Register{
-			Register: &corev1.RegisterDaemon{Name: "shared-runner", Runtime: "automation"},
+	connStream.recv <- &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_Register{
+			Register: &corev1.RegisterRunner{Name: "shared-runner", Runtime: workflowRunnerRuntime},
 		},
 	}
 	regMsg := <-connStream.sent
-	daemonID := regMsg.GetRegistered().GetDaemonId()
-	if daemonID == "" {
-		t.Fatal("expected daemon_id on registration")
+	runnerID := regMsg.GetRegistered().GetRunnerId()
+	if runnerID == "" {
+		t.Fatal("expected runner_id on registration")
 	}
-	if err := mem.Agents.ExposeDaemon(alice, daemonID, secretSlice.GetId(), "user_alice"); err != nil {
-		t.Fatalf("ExposeDaemon: %v", err)
+	if err := mem.Runners.ExposeRunner(alice, runnerID, secretSlice.GetId(), "user_alice"); err != nil {
+		t.Fatalf("ExposeRunner: %v", err)
 	}
 
 	// Runner tries to subscribe to acme:secret's changeset AND its own inbox.
-	connStream.recv <- &corev1.DaemonMessage{
-		Payload: &corev1.DaemonMessage_SubscribeEvents{
+	connStream.recv <- &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_SubscribeEvents{
 			SubscribeEvents: &corev1.SubscribeEvents{
 				ChangesetIds: []string{cs.GetId()},
 				IncludeInbox: true,
@@ -339,13 +346,13 @@ func TestWatchEventsAndRunnerConnectAuthzIsolation(t *testing.T) {
 	}
 snapshotSeen:
 
-	if _, err := h.Check.Checks.CreateCheckRun(alice, storage.CheckRunInput{
-		ChangesetID: cs.GetId(),
-		PatchsetID:  ps.GetId(),
-		CheckName:   "secret/test",
+	if _, err := h.Check.ReportCheck(alice, &corev1.ReportExternalCheckRequest{
+		ChangesetId: cs.GetId(),
+		PatchsetId:  ps.GetId(),
+		CheckKey:    "secret/test",
 		Status:      "passed",
 	}); err != nil {
-		t.Fatalf("CreateCheckRun: %v", err)
+		t.Fatalf("ReportCheck: %v", err)
 	}
 
 	// Also deliver an inbox notification to user_runner to confirm the runner DOES receive its own authorized events.
@@ -368,7 +375,7 @@ snapshotSeen:
 			if ev == nil {
 				continue
 			}
-			if ev.GetChangesetId() == cs.GetId() || ev.GetCheckRun() != nil {
+			if ev.GetChangesetId() == cs.GetId() || ev.GetCheckVerdict() != nil || ev.GetWorkflowRun() != nil {
 				t.Fatalf("SECURITY VIOLATION: shared runner received unauthorized check event: %+v", ev)
 			}
 			if ev.GetKind() == "notification.created" && ev.GetNotification().GetTitle() == "runner inbox event" {
@@ -400,9 +407,8 @@ func TestWatchEventsCrossReplicaClusterBus(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
-		Automations:   mem.Automations,
+		Runners:        mem.Runners,
+		Workflows:        mem.Workflows,
 		Notifications: mem.Notifications,
 	}
 	podA := New(baseStores, mem.Objects, nil, Options{ClusterBus: busA})
@@ -410,8 +416,8 @@ func TestWatchEventsCrossReplicaClusterBus(t *testing.T) {
 
 	busCtx, cancelBus := context.WithCancel(context.Background())
 	defer cancelBus()
-	go podA.Agent.runClusterBus(busCtx)
-	go podB.Agent.runClusterBus(busCtx)
+	go podA.Runner.runClusterBus(busCtx)
+	go podB.Runner.runClusterBus(busCtx)
 	<-busA.subscribed
 	<-busB.subscribed
 
@@ -444,22 +450,21 @@ func TestWatchEventsCrossReplicaClusterBus(t *testing.T) {
 	}
 ready:
 
-	// Mutate check run on podB -> podA's WatchEvents stream receives it via clusterbus!
-	run, err := podB.Check.Checks.CreateCheckRun(alice, storage.CheckRunInput{
-		ChangesetID: cs.GetId(),
-		PatchsetID:  ps.GetId(),
-		CheckName:   "svc/ci",
+	// Report check verdict on podB -> podA's WatchEvents stream receives it via clusterbus!
+	if _, err := podB.Check.ReportCheck(alice, &corev1.ReportExternalCheckRequest{
+		ChangesetId: cs.GetId(),
+		PatchsetId:  ps.GetId(),
+		CheckKey:    "svc/ci",
 		Status:      "passed",
-	})
-	if err != nil {
-		t.Fatalf("podB CreateCheckRun: %v", err)
+	}); err != nil {
+		t.Fatalf("podB ReportCheck: %v", err)
 	}
 
 	deadline = time.After(2 * time.Second)
 	for {
 		select {
 		case ev := <-stream.events:
-			if ev.GetKind() == "check.updated" && ev.GetCheckRun().GetId() == run.GetId() && ev.GetCheckRun().GetStatus() == "passed" {
+			if ev.GetKind() == "check.updated" && ev.GetCheckVerdict().GetCheckKey() == "svc/ci" && ev.GetCheckVerdict().GetStatus() == "passed" {
 				cancelWatch()
 				<-done
 				return
@@ -487,9 +492,8 @@ func TestWatchEventsCrossReplicaSliceRunnerAndLogs(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
-		Automations:   mem.Automations,
+		Runners:        mem.Runners,
+		Workflows:        mem.Workflows,
 		Notifications: mem.Notifications,
 	}
 	podA := New(baseStores, mem.Objects, nil, Options{ClusterBus: busA})
@@ -505,15 +509,7 @@ func TestWatchEventsCrossReplicaSliceRunnerAndLogs(t *testing.T) {
 	alice := subjectCtx("user_alice")
 	headCommit := commitSliceFile(t, alice, podA, mem, sliceRef, "/acme/svc/main.go", "package main\n")
 	cs, ps := createStandaloneChangesetWithPatchsetForSlice(t, alice, podA, sliceRef, headCommit, "cross-replica live", "/acme/svc/main.go", "package main // v2\n")
-	checkRun, err := podB.Check.Checks.CreateCheckRun(alice, storage.CheckRunInput{
-		ChangesetID: cs.GetId(),
-		PatchsetID:  ps.GetId(),
-		CheckName:   "svc/build",
-		Status:      "running",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun: %v", err)
-	}
+	wfRun := seedWatchWorkflowRun(t, alice, podB.Workflow.Workflows, "cross_build", "acme", "/acme/svc", "svc/build", cs.GetId(), ps.GetId(), "running")
 
 	watchCtx, cancelWatch := context.WithCancel(alice)
 	defer cancelWatch()
@@ -523,7 +519,7 @@ func TestWatchEventsCrossReplicaSliceRunnerAndLogs(t *testing.T) {
 		done <- podA.Notification.WatchEvents(&corev1.WatchEventsRequest{
 			SliceRefs:       []*corev1.SliceRef{sliceRef},
 			AccountRunners:  []string{"acme"},
-			LogRunIds:       []string{checkRun.GetId()},
+			LogRunIds:       []string{wfRun.ID},
 			IncludeSnapshot: true,
 		}, stream)
 	}()
@@ -554,12 +550,12 @@ func TestWatchEventsCrossReplicaSliceRunnerAndLogs(t *testing.T) {
 		t.Fatalf("unexpected slice event: %+v", evSlice)
 	}
 
-	// 2. Runner registers on podB -> podA receives runner.updated with populated AgentDaemon.
+	// 2. Runner registers on podB -> podA receives runner.updated with populated Runner.
 	runnerCtx, cancelRunner := context.WithCancel(alice)
 	defer cancelRunner()
 	connStream := &fakeConnectStream{
 		ctx:  runnerCtx,
-		recv: make(chan *corev1.DaemonMessage, 8),
+		recv: make(chan *corev1.RunnerMessage, 8),
 		sent: make(chan *corev1.ServerMessage, 16),
 	}
 	connDone := make(chan error, 1)
@@ -567,40 +563,40 @@ func TestWatchEventsCrossReplicaSliceRunnerAndLogs(t *testing.T) {
 		connDone <- podB.Runner.Connect(connStream)
 	}()
 	// Register under a personal/administered account: alice's personal account is "alice",
-	// so also test runner event on acme via podB.watch.NotifyRunner after RegisterDaemon.
-	connStream.recv <- &corev1.DaemonMessage{
-		Payload: &corev1.DaemonMessage_Register{
-			Register: &corev1.RegisterDaemon{Name: "builder-1", Runtime: "automation", Version: "v0.6.0"},
+	// so also test runner event on acme via podB.watch.NotifyRunner after RegisterRunner.
+	connStream.recv <- &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_Register{
+			Register: &corev1.RegisterRunner{Name: "builder-1", Runtime: workflowRunnerRuntime, Version: "v0.6.0"},
 		},
 	}
 	regMsg := <-connStream.sent
-	if regMsg.GetRegistered().GetDaemonId() == "" {
-		t.Fatal("expected registered daemon_id")
+	if regMsg.GetRegistered().GetRunnerId() == "" {
+		t.Fatal("expected registered runner_id")
 	}
-	acmeDaemon, err := mem.Agents.RegisterDaemon(alice, storage.AgentDaemonInput{
+	acmeRunner, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{
 		SubjectID: "user_alice",
 		Account:   "acme",
 		Name:      "acme-builder",
-		Runtime:   "automation",
+		Runtime:   workflowRunnerRuntime,
 		Version:   "v0.6.0",
 	})
 	if err != nil {
-		t.Fatalf("RegisterDaemon acme: %v", err)
+		t.Fatalf("RegisterRunner acme: %v", err)
 	}
-	podB.watch.NotifyRunner(alice, "acme", acmeDaemon.GetId(), "runner.updated")
+	podB.watch.NotifyRunner(alice, "acme", acmeRunner.GetId(), "runner.updated")
 	evRunner := waitFor("cross-replica runner.updated", func(ev *corev1.WatchEvent) bool {
-		return ev.GetKind() == "runner.updated" && ev.GetRunner().GetId() == acmeDaemon.GetId()
+		return ev.GetKind() == "runner.updated" && ev.GetRunner().GetId() == acmeRunner.GetId()
 	})
 	if evRunner.GetRunner().GetName() != "acme-builder" || evRunner.GetRunner().GetStatus() != "online" {
 		t.Fatalf("unexpected runner payload: %+v", evRunner.GetRunner())
 	}
 
-	// 3. Check run log written on podB reaches podA via clusterbus KindRunLog and tails storage.
-	if _, err := podB.Check.Checks.AppendCheckRunLog(alice, checkRun.GetId(), 1, "stdout", "building...\n"); err != nil {
-		t.Fatalf("AppendCheckRunLog: %v", err)
+	// 3. Workflow run log written on podB reaches podA via clusterbus KindWorkflowRunLog and tails storage.
+	if _, _, err := podB.Workflow.Workflows.AppendRunLog(alice, wfRun.ID, 1, 1, "stdout", "building...\n"); err != nil {
+		t.Fatalf("AppendRunLog: %v", err)
 	}
 	waitFor("cross-replica run.log", func(ev *corev1.WatchEvent) bool {
-		return ev.GetKind() == "run.log" && ev.GetRunId() == checkRun.GetId() && ev.GetLogOffset() == 1 && ev.GetLogChunk() == "building...\n"
+		return ev.GetKind() == "run.log" && ev.GetRunId() == wfRun.ID && ev.GetLogSeq() == 1 && ev.GetLogChunk() == "building...\n"
 	})
 
 	cancelRunner()
@@ -628,32 +624,20 @@ func TestRunnerConnectUnifiedSubscribeEventsTopicsAndAuthz(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
-		Automations:   mem.Automations,
+		Runners:        mem.Runners,
+		Workflows:        mem.Workflows,
 		Notifications: mem.Notifications,
 	}, mem.Objects, nil)
 
 	alice := subjectCtx("user_alice")
-	runs, err := h.Automation.Automations.CreateAutomationRuns(alice, []storage.AutomationRun{{
-		Account:      "acme",
-		AutomationID: "ci",
-		Folder:       "/acme/app",
-		Action:       "bash",
-		EventID:      "ev_connect_sub",
-		EventKind:    "push",
-		Status:       storage.AutomationRunRunning,
-	}})
-	if err != nil || len(runs) != 1 {
-		t.Fatalf("CreateAutomationRuns: %v", err)
-	}
-	runID := runs[0].ID
+	wfRun := seedWatchWorkflowRun(t, alice, h.Workflow.Workflows, "connect_sub", "acme", "/acme/app", "app/ci", "", "", "running")
+	runID := wfRun.ID
 
 	connCtx, cancelConn := context.WithCancel(alice)
 	defer cancelConn()
 	connStream := &fakeConnectStream{
 		ctx:  connCtx,
-		recv: make(chan *corev1.DaemonMessage, 8),
+		recv: make(chan *corev1.RunnerMessage, 8),
 		sent: make(chan *corev1.ServerMessage, 32),
 	}
 	connDone := make(chan error, 1)
@@ -661,19 +645,19 @@ func TestRunnerConnectUnifiedSubscribeEventsTopicsAndAuthz(t *testing.T) {
 		connDone <- h.Runner.Connect(connStream)
 	}()
 
-	connStream.recv <- &corev1.DaemonMessage{
-		Payload: &corev1.DaemonMessage_Register{
-			Register: &corev1.RegisterDaemon{Name: "events-listener", Runtime: "events", Version: "v0.6.0"},
+	connStream.recv <- &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_Register{
+			Register: &corev1.RegisterRunner{Name: "events-listener", Runtime: "events", Version: "v0.6.0"},
 		},
 	}
 	regMsg := <-connStream.sent
-	if regMsg.GetRegistered().GetDaemonId() == "" {
-		t.Fatal("expected daemon_id")
+	if regMsg.GetRegistered().GetRunnerId() == "" {
+		t.Fatal("expected runner_id")
 	}
 
 	// Subscribe to both authorized (acme/app, alice runners, runID) and unauthorized (outsider/priv, outsider runners).
-	connStream.recv <- &corev1.DaemonMessage{
-		Payload: &corev1.DaemonMessage_SubscribeEvents{
+	connStream.recv <- &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_SubscribeEvents{
 			SubscribeEvents: &corev1.SubscribeEvents{
 				SliceRefs:      []*corev1.SliceRef{aliceSlice, outsiderSlice},
 				AccountRunners: []string{"alice", "outsider"},
@@ -704,7 +688,7 @@ func TestRunnerConnectUnifiedSubscribeEventsTopicsAndAuthz(t *testing.T) {
 		}
 	}
 
-	// Initial snapshot includes alice's connected events-listener daemon.
+	// Initial snapshot includes alice's connected events-listener runner.
 	waitEvent("alice runner snapshot", func(ev *corev1.WatchEvent) bool {
 		return ev.GetKind() == "runner.updated" && ev.GetRunner().GetName() == "events-listener"
 	})
@@ -712,10 +696,10 @@ func TestRunnerConnectUnifiedSubscribeEventsTopicsAndAuthz(t *testing.T) {
 
 	// Emit both unauthorized outsider slice/runner events and authorized alice events.
 	h.watch.NotifySlice(alice, "outsider", "priv", "issue.updated", "secret_1")
-	h.watch.NotifyRunner(alice, "outsider", "daemon_secret", "runner.updated")
+	h.watch.NotifyRunner(alice, "outsider", "runner_secret", "runner.updated")
 	h.watch.NotifySlice(alice, "acme", "app", "release.updated", "rel_1")
-	if _, err := h.Automation.Automations.AppendAutomationRunLog(alice, runID, "stdout", "step ok\n"); err != nil {
-		t.Fatalf("AppendAutomationRunLog: %v", err)
+	if _, _, err := h.Workflow.Workflows.AppendRunLog(alice, runID, 1, 1, "stdout", "step ok\n"); err != nil {
+		t.Fatalf("AppendRunLog: %v", err)
 	}
 
 	var sawRelease, sawLog bool

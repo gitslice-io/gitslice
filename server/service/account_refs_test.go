@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"gitslice.io/gitslice/contracts/workflowspec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 	"google.golang.org/grpc/codes"
@@ -580,26 +580,30 @@ func TestPerAccountRefsLandQueueTemplatesAndRequiredChecks(t *testing.T) {
 		t.Fatalf("GetRef name = %q, want %q", headBefore.GetName(), acctRef)
 	}
 
-	// Land a folder config with a required check scoped specifically to refs/accounts/alice/main.
-	configYAML := "version: 1\nautomations:\n  build:\n    on: [changeset.created]\n    refs: [" + acctRef + "]\n    checks: [build]\n    required: true\n    action:\n      worker: ci.js\n"
-	_, headAfter := landFileOnSlice(t, aliceCtx, mem.Changesets, handlers, aliceSlice, "", headBefore.GetCommitId(), "/alice/app/.gitslice/config.yaml", configYAML, "add alice folder config")
+	// Land a v2 template and a v2 folder config with a required check on refs/accounts/alice/main.
+	tplYAML := "version: 2\nkind: template\nbash:\n  run: \"echo ok\"\n"
+	_, headTpl := landFileOnSlice(t, aliceCtx, mem.Changesets, handlers, aliceSlice, "", headBefore.GetCommitId(), "/alice/app/ci.yaml", tplYAML, "add alice template")
+	configYAML := "version: 2\nchecks:\n  build:\n    required: true\n    container:\n      image: alpine\n    run: \"echo build\"\n"
+	_, headAfter := landFileOnSlice(t, aliceCtx, mem.Changesets, handlers, aliceSlice, "", headTpl, "/alice/app/.gitslice/config.yaml", configYAML, "add alice folder config")
 
-	// 1. sliceTemplateLookup with empty callerRootTreeID must resolve refs/accounts/alice/main, not refs/global/main.
-	lookup := &sliceTemplateLookup{
+	// 1. sliceTemplateLoader with empty CallerRootTreeID must resolve refs/accounts/alice/main, not refs/global/main.
+	loader := &sliceTemplateLoader{
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
 		Auth:       mem.Auth,
+		Tree:       TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
 	}
-	resolvedTree, err := lookup.ResolveTemplateTree(ctx, "alice", "", "", automations.UsesRef{
-		Raw:     "/alice/app",
+	resolvedTpl, err := loader.LoadAndAuthorize(ctx, "alice", "", workflowspec.UsesRef{
+		Raw:     "/alice/app/ci",
 		Account: "alice",
 		Folder:  "/alice/app",
+		Name:    "ci",
 	})
 	if err != nil {
-		t.Fatalf("ResolveTemplateTree: %v", err)
+		t.Fatalf("LoadAndAuthorize: %v", err)
 	}
-	if resolvedTree.ResolvedRef != acctRef || resolvedTree.CommitID != headAfter {
-		t.Fatalf("ResolveTemplateTree = (%q @ %q), want (%q @ %q)", resolvedTree.ResolvedRef, resolvedTree.CommitID, acctRef, headAfter)
+	if resolvedTpl.CommitID != headAfter || resolvedTpl.FilePath != "/alice/app/ci.yaml" {
+		t.Fatalf("LoadAndAuthorize = (%q @ %q), want (/alice/app/ci.yaml @ %q)", resolvedTpl.FilePath, resolvedTpl.CommitID, headAfter)
 	}
 
 	// 2. folderRequiredChecksForPaths must resolve refs/accounts/alice/main for account "alice".

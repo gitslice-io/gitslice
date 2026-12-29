@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 func TestValidateRuntimePreference(t *testing.T) {
@@ -236,7 +236,7 @@ exit 1
 		t.Fatalf("workspaceStageTmpfs(apple container) = %q, want empty", tmpfs)
 	}
 
-	runArgs, err := containerRunArgs("/tmp/ws", "golang:1.24", "gitslice-run-abc", checks.CheckSpec{
+	runArgs, err := containerRunArgs("/tmp/ws", "golang:1.24", "gitslice-run-abc", workflowspec.ExecSpec{
 		Name:       "unit",
 		Image:      "golang:1.24",
 		WorkingDir: "app",
@@ -278,7 +278,7 @@ exit 1
 	origArch := runtimeGOARCH
 	runtimeGOARCH = "riscv64"
 	t.Cleanup(func() { runtimeGOARCH = origArch })
-	noArchArgs, err := containerRunArgs("/tmp/ws", "golang:1.24", "gitslice-run-abc", checks.CheckSpec{
+	noArchArgs, err := containerRunArgs("/tmp/ws", "golang:1.24", "gitslice-run-abc", workflowspec.ExecSpec{
 		Name:   "unit",
 		Image:  "golang:1.24",
 		Run:    "true",
@@ -306,10 +306,10 @@ exit 1
 	}
 
 	// Multi-container services cleanly report Unrunnable under Apple container.
-	_, _, svcRes, svcErr := startServices(context.Background(), rt, checks.CheckSpec{
+	_, _, svcRes, svcErr := startServices(context.Background(), rt, workflowspec.ExecSpec{
 		Name:     "e2e",
 		Image:    "golang:1.24",
-		Services: []checks.ServiceSpec{{Name: "postgres", Image: "postgres:16"}},
+		Services: []workflowspec.ExecServiceSpec{{Name: "postgres", Image: "postgres:16"}},
 	})
 	if svcErr != nil || svcRes == nil || !svcRes.Unrunnable {
 		t.Fatalf("startServices(apple container) = (%+v, %v), want Unrunnable result", svcRes, svcErr)

@@ -19,16 +19,16 @@ import (
 )
 
 type fakeCLIImprovementsServer struct {
-	corev1.UnimplementedAutomationServiceServer
+	corev1.UnimplementedWorkflowServiceServer
 	corev1.UnimplementedChangesetServiceServer
 	corev1.UnimplementedCheckServiceServer
 	corev1.UnimplementedRepositoryServiceServer
 
 	mu            sync.Mutex
-	autoRuns      map[string]*corev1.AutomationRun
-	autoRunsByCS  map[string][]*corev1.AutomationRun
-	autoLogs      map[string][]*corev1.AutomationRunLog
-	checkRuns     []*corev1.CheckRun
+	wfRuns        map[string]*corev1.WorkflowRun
+	wfRunsByCS    map[string][]*corev1.WorkflowRun
+	wfLogs        map[string][]*corev1.WorkflowRunLog
+	verdicts      []*corev1.CheckVerdict
 	rerunErrors   map[string]error
 	rerunCalls    []string
 	lastSearchReq *corev1.SearchCodeRequest
@@ -58,58 +58,65 @@ func (f *fakeCLIImprovementsServer) SubmitChangeset(_ context.Context, _ *corev1
 	}, nil
 }
 
-func (f *fakeCLIImprovementsServer) ListAutomationRuns(_ context.Context, req *corev1.ListAutomationRunsRequest) (*corev1.ListAutomationRunsResponse, error) {
+func (f *fakeCLIImprovementsServer) ListRuns(_ context.Context, req *corev1.ListRunsRequest) (*corev1.ListRunsResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return &corev1.ListAutomationRunsResponse{Runs: f.autoRunsByCS[req.GetChangesetId()]}, nil
+	var out []*corev1.WorkflowRun
+	for _, r := range f.wfRunsByCS[req.GetChangesetId()] {
+		if req.GetEventKind() != "" && r.GetEventKind() != req.GetEventKind() {
+			continue
+		}
+		out = append(out, r)
+	}
+	return &corev1.ListRunsResponse{Runs: out}, nil
 }
 
-func (f *fakeCLIImprovementsServer) GetAutomationRun(_ context.Context, req *corev1.GetAutomationRunRequest) (*corev1.AutomationRun, error) {
+func (f *fakeCLIImprovementsServer) GetRun(_ context.Context, req *corev1.GetRunRequest) (*corev1.WorkflowRun, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	run, ok := f.autoRuns[req.GetRunId()]
+	run, ok := f.wfRuns[req.GetRunId()]
 	if !ok {
 		return nil, status.Error(codes.NotFound, "run not found")
 	}
 	return run, nil
 }
 
-func (f *fakeCLIImprovementsServer) ListAutomationRunLogs(_ context.Context, req *corev1.ListAutomationRunLogsRequest) (*corev1.ListAutomationRunLogsResponse, error) {
+func (f *fakeCLIImprovementsServer) ListRunLogs(_ context.Context, req *corev1.ListRunLogsRequest) (*corev1.ListRunLogsResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []*corev1.AutomationRunLog
-	for _, l := range f.autoLogs[req.GetRunId()] {
+	var out []*corev1.WorkflowRunLog
+	for _, l := range f.wfLogs[req.GetRunId()] {
 		if l.Seq > req.GetAfterSeq() {
 			out = append(out, l)
 		}
 	}
-	return &corev1.ListAutomationRunLogsResponse{Logs: out}, nil
+	return &corev1.ListRunLogsResponse{Logs: out}, nil
 }
 
-func (f *fakeCLIImprovementsServer) ListCheckRuns(_ context.Context, _ *corev1.ListCheckRunsRequest) (*corev1.ListCheckRunsResponse, error) {
+func (f *fakeCLIImprovementsServer) ListChecks(_ context.Context, _ *corev1.ListChecksRequest) (*corev1.ListChecksResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return &corev1.ListCheckRunsResponse{Runs: f.checkRuns}, nil
+	return &corev1.ListChecksResponse{Checks: f.verdicts}, nil
 }
 
-func (f *fakeCLIImprovementsServer) RerunCheck(_ context.Context, req *corev1.RerunCheckRequest) (*corev1.CheckRun, error) {
+func (f *fakeCLIImprovementsServer) RerunRun(_ context.Context, req *corev1.RerunRunRequest) (*corev1.RerunRunResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rerunCalls = append(f.rerunCalls, req.GetRunId())
 	if err, ok := f.rerunErrors[req.GetRunId()]; ok {
 		return nil, err
 	}
-	for _, r := range f.checkRuns {
-		if r.GetId() == req.GetRunId() {
-			return &corev1.CheckRun{
-				Id:        r.GetId() + "_retry",
-				CheckName: r.GetCheckName(),
-				Status:    "queued",
-				Attempt:   r.GetAttempt() + 1,
-			}, nil
-		}
+	if r, ok := f.wfRuns[req.GetRunId()]; ok {
+		return &corev1.RerunRunResponse{
+			Run: &corev1.WorkflowRun{
+				Id:         r.GetId() + "_retry",
+				WorkflowId: r.GetWorkflowId(),
+				Phase:      "queued",
+				Attempt:    r.GetAttempt() + 1,
+			},
+		}, nil
 	}
-	return nil, status.Error(codes.NotFound, "check run not found")
+	return nil, status.Error(codes.NotFound, "workflow run not found")
 }
 
 func (f *fakeCLIImprovementsServer) SearchCode(_ context.Context, req *corev1.SearchCodeRequest) (*corev1.SearchCodeResponse, error) {
@@ -129,7 +136,7 @@ func startFakeCLIImprovementsServer(t *testing.T, srv *fakeCLIImprovementsServer
 		t.Fatal(err)
 	}
 	grpcServer := grpc.NewServer()
-	corev1.RegisterAutomationServiceServer(grpcServer, srv)
+	corev1.RegisterWorkflowServiceServer(grpcServer, srv)
 	corev1.RegisterChangesetServiceServer(grpcServer, srv)
 	corev1.RegisterCheckServiceServer(grpcServer, srv)
 	corev1.RegisterRepositoryServiceServer(grpcServer, srv)
@@ -148,84 +155,78 @@ func startFakeCLIImprovementsServer(t *testing.T, srv *fakeCLIImprovementsServer
 	return lis.Addr().String(), home
 }
 
-func TestAutomationLogsByChangesetFollowsCollapsedRun(t *testing.T) {
+func TestWorkflowLogsByChangesetAndEventFilter(t *testing.T) {
 	csID := "cs_79ad586afc0000000000"
-	collapsedRun := &corev1.AutomationRun{
-		Id:           "arun_old1",
-		Account:      "gitslice",
-		AutomationId: "deploy-server-vm",
-		EventKind:    "push",
-		ChangesetId:  csID,
-		Status:       "canceled",
-		Error:        "superseded by newer queued run arun_new2",
+	deployRun := &corev1.WorkflowRun{
+		Id:          "wrun_deploy2",
+		Account:     "gitslice",
+		WorkflowId:  "deploy-server-vm",
+		EventKind:   "push",
+		ChangesetId: csID,
+		PatchsetId:  "ps_1",
+		Phase:       "completed",
+		Conclusion:  "success",
+		Attempt:     2,
 	}
-	supersedingRun := &corev1.AutomationRun{
-		Id:           "arun_new2",
-		Account:      "gitslice",
-		AutomationId: "deploy-server-vm",
-		EventKind:    "push",
-		Status:       "succeeded",
-	}
-	ciRun := &corev1.AutomationRun{
-		Id:           "arun_ci1",
-		Account:      "gitslice",
-		AutomationId: "ci",
-		EventKind:    "changeset.created",
-		ChangesetId:  csID,
-		Status:       "succeeded",
+	ciRun := &corev1.WorkflowRun{
+		Id:          "wrun_ci1",
+		Account:     "gitslice",
+		WorkflowId:  "ci",
+		EventKind:   "changeset",
+		ChangesetId: csID,
+		PatchsetId:  "ps_1",
+		Phase:       "completed",
+		Conclusion:  "success",
+		Attempt:     1,
 	}
 	srv := &fakeCLIImprovementsServer{
-		autoRuns: map[string]*corev1.AutomationRun{
-			"arun_old1": collapsedRun,
-			"arun_new2": supersedingRun,
-			"arun_ci1":  ciRun,
+		wfRuns: map[string]*corev1.WorkflowRun{
+			"wrun_deploy2": deployRun,
+			"wrun_ci1":     ciRun,
 		},
-		autoRunsByCS: map[string][]*corev1.AutomationRun{
-			csID: {collapsedRun, ciRun},
+		wfRunsByCS: map[string][]*corev1.WorkflowRun{
+			csID: {deployRun, ciRun},
 		},
-		autoLogs: map[string][]*corev1.AutomationRunLog{
-			"arun_new2": {{Seq: 1, Stream: "stdout", Chunk: "deployed slot=8081\n"}},
+		wfLogs: map[string][]*corev1.WorkflowRunLog{
+			"wrun_deploy2": {{Seq: 1, Stream: "stdout", Chunk: "deployed slot=8081\n"}},
 		},
 	}
 	_, home := startFakeCLIImprovementsServer(t, srv)
 
-	// 1. gs auto logs --changeset 79ad586afc deploy-server-vm follows collapsed chain to arun_new2.
+	// 1. gs workflow logs --changeset 79ad586afc deploy-server-vm fetches logs for deployRun.
 	var stdout, stderr bytes.Buffer
 	r := Runner{Stdout: &stdout, Stderr: &stderr, Home: home, Dir: t.TempDir(), Insecure: true}
-	if err := r.Run(context.Background(), []string{"auto", "logs", "--changeset", "79ad586afc", "deploy-server-vm"}); err != nil {
-		t.Fatalf("gs auto logs --changeset failed: %v\nstderr:\n%s", err, stderr.String())
+	if err := r.Run(context.Background(), []string{"workflow", "logs", "--changeset", "79ad586afc", "deploy-server-vm"}); err != nil {
+		t.Fatalf("gs workflow logs --changeset failed: %v\nstderr:\n%s", err, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "deployed slot=8081") {
-		t.Fatalf("stdout = %q, want deployed log from superseding run", stdout.String())
-	}
-	if !strings.Contains(stderr.String(), "collapsed into arun_new2") {
-		t.Fatalf("stderr = %q, want collapsed-run notice", stderr.String())
+		t.Fatalf("stdout = %q, want deployed log", stdout.String())
 	}
 
-	// 2. gs auto runs --changeset 79ad586afc --event push filters to push runs only.
+	// 2. gs workflow runs --changeset 79ad586afc --event push filters to push runs only.
 	stdout.Reset()
 	stderr.Reset()
-	if err := r.Run(context.Background(), []string{"auto", "runs", "--changeset", "79ad586afc", "--event", "push"}); err != nil {
-		t.Fatalf("gs auto runs --event push failed: %v", err)
+	if err := r.Run(context.Background(), []string{"workflow", "runs", "--changeset", "79ad586afc", "--event", "push"}); err != nil {
+		t.Fatalf("gs workflow runs --event push failed: %v", err)
 	}
-	if !strings.Contains(stdout.String(), "arun_old1") || strings.Contains(stdout.String(), "arun_ci1") {
-		t.Fatalf("gs auto runs --event push stdout = %q, want only push run arun_old1", stdout.String())
+	if !strings.Contains(stdout.String(), "wrun_deploy2") || strings.Contains(stdout.String(), "wrun_ci1") {
+		t.Fatalf("gs workflow runs --event push stdout = %q, want only push run wrun_deploy2", stdout.String())
 	}
 }
 
-func TestSubmitPrintsTriggeredAutomationsAndHint(t *testing.T) {
+func TestSubmitPrintsTriggeredWorkflowsAndHint(t *testing.T) {
 	csID := "cs_79ad586afc0000000000"
-	deployRun := &corev1.AutomationRun{
-		Id:           "arun_deploy1",
-		Account:      "gitslice",
-		AutomationId: "deploy-server-vm",
-		EventKind:    "push",
-		ChangesetId:  csID,
-		Status:       "queued",
+	deployRun := &corev1.WorkflowRun{
+		Id:          "wrun_deploy1",
+		Account:     "gitslice",
+		WorkflowId:  "deploy-server-vm",
+		EventKind:   "push",
+		ChangesetId: csID,
+		Phase:       "queued",
 	}
 	srv := &fakeCLIImprovementsServer{
-		autoRuns: map[string]*corev1.AutomationRun{"arun_deploy1": deployRun},
-		autoRunsByCS: map[string][]*corev1.AutomationRun{
+		wfRuns: map[string]*corev1.WorkflowRun{"wrun_deploy1": deployRun},
+		wfRunsByCS: map[string][]*corev1.WorkflowRun{
 			csID: {deployRun},
 		},
 	}
@@ -241,34 +242,41 @@ func TestSubmitPrintsTriggeredAutomationsAndHint(t *testing.T) {
 	if len(lines) < 3 || !strings.HasPrefix(lines[0], "submitted changeset 79ad586afc") || !strings.HasPrefix(lines[2], "landed as commit sha256:") {
 		t.Fatalf("submit first 3 lines changed unexpectedly:\n%s", out)
 	}
-	if !strings.Contains(out, "triggered automations:") || !strings.Contains(out, "arun_deploy1") {
-		t.Fatalf("expected triggered automations summary in submit output:\n%s", out)
+	if !strings.Contains(out, "triggered workflows:") || !strings.Contains(out, "wrun_deploy1") {
+		t.Fatalf("expected triggered workflows summary in submit output:\n%s", out)
 	}
-	if !strings.Contains(out, "gs auto logs --changeset 79ad586afc deploy-server-vm --follow") {
-		t.Fatalf("expected actionable automation hint in submit output:\n%s", out)
+	if !strings.Contains(out, "gs workflow logs --changeset 79ad586afc deploy-server-vm --follow") {
+		t.Fatalf("expected actionable workflow hint in submit output:\n%s", out)
 	}
 }
 
-func TestCheckRerunFailedRetriesAllAndReportsSkipped(t *testing.T) {
+func TestWorkflowRerunFailedRetriesAllAndReportsSkipped(t *testing.T) {
+	csID := "cs_79ad586afc0000000000"
+	fail1 := &corev1.WorkflowRun{Id: "wrun_fail1", PatchsetId: "ps_1", WorkflowId: "test", Phase: "completed", Conclusion: "failure", Attempt: 1}
+	fail2 := &corev1.WorkflowRun{Id: "wrun_fail2", PatchsetId: "ps_1", WorkflowId: "web/build", Phase: "completed", Conclusion: "infra_error", Attempt: 1}
 	srv := &fakeCLIImprovementsServer{
-		checkRuns: []*corev1.CheckRun{
-			{Id: "run_pass", PatchsetId: "ps_1", CheckName: "vet", Status: "passed", Attempt: 1},
-			{Id: "run_fail1", PatchsetId: "ps_1", CheckName: "test", Status: "failed", Attempt: 1},
-			{Id: "run_fail2", PatchsetId: "ps_1", CheckName: "web/build", Status: "errored", Attempt: 1},
-			{Id: "run_ext", PatchsetId: "ps_1", CheckName: "github-ci", Status: "failed", Attempt: 1},
+		wfRuns: map[string]*corev1.WorkflowRun{
+			"wrun_fail1": fail1,
+			"wrun_fail2": fail2,
 		},
-		rerunErrors: map[string]error{
-			"run_ext": status.Error(codes.FailedPrecondition, "external checks cannot be rerun by server"),
+		wfRunsByCS: map[string][]*corev1.WorkflowRun{
+			csID: {fail1, fail2},
+		},
+		verdicts: []*corev1.CheckVerdict{
+			{CheckKey: "vet", Status: "passed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_pass"}},
+			{CheckKey: "test", Status: "failed", Required: true, ProducerWorkflowId: "test", ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_fail1"}},
+			{CheckKey: "web/build", Status: "failed", Required: true, ProducerWorkflowId: "web/build", ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_fail2"}},
+			{CheckKey: "github-ci", Status: "failed", Required: true, ProducerMode: "external", ActiveEvidence: &corev1.CheckEvidence{EvidenceKind: "external_attestation"}},
 		},
 	}
 	_, home := startFakeCLIImprovementsServer(t, srv)
 
 	var stdout, stderr bytes.Buffer
 	r := Runner{Stdout: &stdout, Stderr: &stderr, Home: home, Dir: t.TempDir(), Insecure: true}
-	if err := r.Run(context.Background(), []string{"auto", "rerun", "79ad586afc", "--failed"}); err != nil {
-		t.Fatalf("gs auto rerun --failed failed: %v\nstderr:\n%s", err, stderr.String())
+	if err := r.Run(context.Background(), []string{"workflow", "rerun", "79ad586afc", "--failed"}); err != nil {
+		t.Fatalf("gs workflow rerun --failed failed: %v\nstderr:\n%s", err, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "rerunning test as run_fail1_retry") || !strings.Contains(stdout.String(), "rerunning web/build as run_fail2_retry") {
+	if !strings.Contains(stdout.String(), "rerunning test as wrun_fail1_retry") || !strings.Contains(stdout.String(), "rerunning web/build as wrun_fail2_retry") {
 		t.Fatalf("unexpected rerun stdout:\n%s", stdout.String())
 	}
 	if !strings.Contains(stderr.String(), "could not rerun github-ci") {
@@ -283,27 +291,27 @@ func TestCheckProgressWatchWaitAllMode(t *testing.T) {
 	required := map[string]bool{"test": true, "web/build": true}
 
 	// Poll 1: test failed, web/build still running -> waitAll must NOT return an error yet.
-	err := w.Observe("cs_abc12345670000", "test", required, []*corev1.CheckRun{
-		{Id: "run_1", CheckName: "test", Status: "failed"},
-		{Id: "run_2", CheckName: "web/build", Status: "running"},
+	err := w.Observe("cs_abc12345670000", "test", required, []*corev1.CheckVerdict{
+		{CheckKey: "test", Status: "failed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_1"}},
+		{CheckKey: "web/build", Status: "running", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_2"}},
 	})
 	if err != nil {
 		t.Fatalf("waitAll returned early while web/build was running: %v", err)
 	}
 
 	// Poll 2: web/build also fails -> waitAll now reports both failures with --failed hint.
-	err = w.Observe("cs_abc12345670000", "test", required, []*corev1.CheckRun{
-		{Id: "run_1", CheckName: "test", Status: "failed"},
-		{Id: "run_2", CheckName: "web/build", Status: "failed"},
+	err = w.Observe("cs_abc12345670000", "test", required, []*corev1.CheckVerdict{
+		{CheckKey: "test", Status: "failed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_1"}},
+		{CheckKey: "web/build", Status: "failed", Required: true, ActiveEvidence: &corev1.CheckEvidence{RunId: "wrun_2"}},
 	})
 	if !isUserErrorCode(err, "required_check_failed") {
 		t.Fatalf("expected required_check_failed, got %v", err)
 	}
-	if !strings.Contains(err.Error(), "2 required checks failed") || !strings.Contains(err.Error(), "gs auto rerun --changeset abc1234567 --failed") {
+	if !strings.Contains(err.Error(), "2 required checks failed") || !strings.Contains(err.Error(), "gs workflow rerun --changeset abc1234567 --failed") {
 		t.Fatalf("unexpected multi-failure error: %v", err)
 	}
-	if len(w.FailedRuns) != 2 {
-		t.Fatalf("failedRuns = %d, want 2", len(w.FailedRuns))
+	if len(w.FailedVerdicts) != 2 {
+		t.Fatalf("FailedVerdicts = %d, want 2", len(w.FailedVerdicts))
 	}
 }
 

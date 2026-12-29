@@ -17,7 +17,6 @@ import (
 	"gitslice.io/gitslice/core/paths"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/gitcompat"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/projector"
 	"gitslice.io/gitslice/server/service"
 	"gitslice.io/gitslice/server/storage"
@@ -134,7 +133,7 @@ func runMigrateAccountRefsCommand(ctx context.Context, cfg Config, opts AccountR
 		if !opts.Apply {
 			cpAudit, cpErr := pgDB.AuditProjectorCheckpoints(ctx, []string{
 				service.SliceManifestProjectorName,
-				automations.TriggerProjectorName,
+				service.WorkflowProjectorName,
 			})
 			if cpErr != nil {
 				return nil, fmt.Errorf("audit projector checkpoints: %w", cpErr)
@@ -754,15 +753,14 @@ func reconcileMigratedAccountRefProjectors(ctx context.Context, inf *infra, targ
 		Objects:    inf.objectStore,
 		Mirrors:    inf.db.GitMirrors(),
 	})
-	autoEngine := automations.NewEngine(automations.Stores{
-		Auth:        inf.db.Auth(),
-		Automations: inf.db.Automations(),
-		Slices:      inf.db.Slices(),
-		Repository:  inf.db.Repository(),
-	}, automations.Options{
-		Tree: service.TreeFiles{Repository: inf.db.Repository(), Objects: inf.objectStore},
-	})
-	runner.Register(autoEngine.NewTriggerProjector())
+	wfEngine := service.NewWorkflowEngine(service.WorkflowEngineStores{
+		Auth:       inf.db.Auth(),
+		Workflows:  inf.db.Workflows(),
+		Slices:     inf.db.Slices(),
+		Repository: inf.db.Repository(),
+		Objects:    inf.objectStore,
+	}, service.WorkflowEngineOptions{})
+	runner.Register(wfEngine.NewWorkflowProjector())
 	const maxLeaseAttempts = 10
 	for attempt := 0; attempt < maxLeaseAttempts; attempt++ {
 		stats, err := runner.ReconcileAccount(ctx, targetRef, accountSlug)

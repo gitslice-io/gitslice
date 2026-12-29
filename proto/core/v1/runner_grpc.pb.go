@@ -19,52 +19,38 @@ import (
 const _ = grpc.SupportPackageIsVersion7
 
 const (
-	RunnerService_Connect_FullMethodName         = "/gitslice.core.v1.RunnerService/Connect"
-	RunnerService_StandbyPoll_FullMethodName     = "/gitslice.core.v1.RunnerService/StandbyPoll"
-	RunnerService_ListRunners_FullMethodName     = "/gitslice.core.v1.RunnerService/ListRunners"
-	RunnerService_RenameRunner_FullMethodName    = "/gitslice.core.v1.RunnerService/RenameRunner"
-	RunnerService_ExposeRunner_FullMethodName    = "/gitslice.core.v1.RunnerService/ExposeRunner"
-	RunnerService_UnexposeRunner_FullMethodName  = "/gitslice.core.v1.RunnerService/UnexposeRunner"
-	RunnerService_SetRunnerLabels_FullMethodName = "/gitslice.core.v1.RunnerService/SetRunnerLabels"
-	RunnerService_GetRunnerStats_FullMethodName  = "/gitslice.core.v1.RunnerService/GetRunnerStats"
+	RunnerService_Connect_FullMethodName              = "/gitslice.core.v1.RunnerService/Connect"
+	RunnerService_StandbyPoll_FullMethodName          = "/gitslice.core.v1.RunnerService/StandbyPoll"
+	RunnerService_ListRunners_FullMethodName          = "/gitslice.core.v1.RunnerService/ListRunners"
+	RunnerService_RenameRunner_FullMethodName         = "/gitslice.core.v1.RunnerService/RenameRunner"
+	RunnerService_ExposeRunner_FullMethodName         = "/gitslice.core.v1.RunnerService/ExposeRunner"
+	RunnerService_UnexposeRunner_FullMethodName       = "/gitslice.core.v1.RunnerService/UnexposeRunner"
+	RunnerService_SetRunnerLabels_FullMethodName      = "/gitslice.core.v1.RunnerService/SetRunnerLabels"
+	RunnerService_GetRunnerStats_FullMethodName       = "/gitslice.core.v1.RunnerService/GetRunnerStats"
+	RunnerService_GetAccountRunnerPool_FullMethodName = "/gitslice.core.v1.RunnerService/GetAccountRunnerPool"
+	RunnerService_SetAccountRunnerPool_FullMethodName = "/gitslice.core.v1.RunnerService/SetAccountRunnerPool"
+	RunnerService_SetSliceRunnerPool_FullMethodName   = "/gitslice.core.v1.RunnerService/SetSliceRunnerPool"
 )
 
 // RunnerServiceClient is the client API for RunnerService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type RunnerServiceClient interface {
-	// Connect is the runner's long-lived bidirectional channel. The first message
-	// the runner sends must be RegisterDaemon; the server replies DaemonRegistered.
+	// Connect is the runner's unified bidirectional channel for registration,
+	// sequenced workflow run execution (container bash, host bash, BYOA agents),
+	// epoch-fenced cancellation, CLI auto-upgrade notices, and event relay.
 	Connect(ctx context.Context, opts ...grpc.CallOption) (RunnerService_ConnectClient, error)
-	// StandbyPoll is how a runner that has detached from Connect stays registered
-	// and finds out whether work is waiting for it. A runner that holds Connect
-	// open keeps a scale-to-zero instance busy around the clock; one that detaches
-	// when idle and polls costs almost nothing (design/31_ci_daemon.md).
 	StandbyPoll(ctx context.Context, in *StandbyPollRequest, opts ...grpc.CallOption) (*StandbyPollResponse, error)
-	// ListRunners lists the runners the caller registered and those registered
-	// under accounts the caller owns or administers (an agent's runners, once its
-	// owner has claimed it).
-	ListRunners(ctx context.Context, in *ListDaemonsRequest, opts ...grpc.CallOption) (*ListDaemonsResponse, error)
-	// RenameRunner sets the name a runner is shown by. The name it registered
-	// with (gs runner start --name) is unchanged, so a restart finds the same
-	// runner.
-	RenameRunner(ctx context.Context, in *RenameDaemonRequest, opts ...grpc.CallOption) (*AgentDaemon, error)
-	// ExposeRunner lets the owners and admins of a slice choose the runner as the
-	// slice's CI runner. Only the runner's owner can: it runs the slice's checks
-	// and receives its secrets.
-	ExposeRunner(ctx context.Context, in *ExposeDaemonRequest, opts ...grpc.CallOption) (*AgentDaemon, error)
-	// UnexposeRunner takes the slice back off the list. A slice that still names
-	// the runner has its checks refused until it names another.
-	UnexposeRunner(ctx context.Context, in *UnexposeDaemonRequest, opts ...grpc.CallOption) (*AgentDaemon, error)
-	// SetRunnerLabels replaces the server-managed purpose labels (e.g. "ci",
-	// "deploy", "gpu") assigned to a runner by an owner or account admin.
-	// Server-managed labels are trusted for runs_on and pool routing even when
-	// the runner authenticates as a least-privilege non-admin agent.
-	SetRunnerLabels(ctx context.Context, in *SetDaemonLabelsRequest, opts ...grpc.CallOption) (*AgentDaemon, error)
-	// GetRunnerStats returns run throughput, queue and execution latency
-	// percentiles, per-check breakdown, time-series buckets, and recent runs
-	// for a runner over a rolling window (24h, 7d, or 30d).
-	GetRunnerStats(ctx context.Context, in *GetDaemonStatsRequest, opts ...grpc.CallOption) (*GetDaemonStatsResponse, error)
+	ListRunners(ctx context.Context, in *ListRunnersRequest, opts ...grpc.CallOption) (*ListRunnersResponse, error)
+	RenameRunner(ctx context.Context, in *RenameRunnerRequest, opts ...grpc.CallOption) (*Runner, error)
+	ExposeRunner(ctx context.Context, in *ExposeRunnerRequest, opts ...grpc.CallOption) (*Runner, error)
+	UnexposeRunner(ctx context.Context, in *UnexposeRunnerRequest, opts ...grpc.CallOption) (*Runner, error)
+	SetRunnerLabels(ctx context.Context, in *SetRunnerLabelsRequest, opts ...grpc.CallOption) (*Runner, error)
+	// GetRunnerStats aggregates ALL WorkflowRuns executed by this runner.
+	GetRunnerStats(ctx context.Context, in *GetRunnerStatsRequest, opts ...grpc.CallOption) (*GetRunnerStatsResponse, error)
+	GetAccountRunnerPool(ctx context.Context, in *GetAccountRunnerPoolRequest, opts ...grpc.CallOption) (*RunnerPoolResponse, error)
+	SetAccountRunnerPool(ctx context.Context, in *SetAccountRunnerPoolRequest, opts ...grpc.CallOption) (*RunnerPoolResponse, error)
+	SetSliceRunnerPool(ctx context.Context, in *SetSliceRunnerPoolRequest, opts ...grpc.CallOption) (*RunnerPoolResponse, error)
 }
 
 type runnerServiceClient struct {
@@ -85,7 +71,7 @@ func (c *runnerServiceClient) Connect(ctx context.Context, opts ...grpc.CallOpti
 }
 
 type RunnerService_ConnectClient interface {
-	Send(*DaemonMessage) error
+	Send(*RunnerMessage) error
 	Recv() (*ServerMessage, error)
 	grpc.ClientStream
 }
@@ -94,7 +80,7 @@ type runnerServiceConnectClient struct {
 	grpc.ClientStream
 }
 
-func (x *runnerServiceConnectClient) Send(m *DaemonMessage) error {
+func (x *runnerServiceConnectClient) Send(m *RunnerMessage) error {
 	return x.ClientStream.SendMsg(m)
 }
 
@@ -115,8 +101,8 @@ func (c *runnerServiceClient) StandbyPoll(ctx context.Context, in *StandbyPollRe
 	return out, nil
 }
 
-func (c *runnerServiceClient) ListRunners(ctx context.Context, in *ListDaemonsRequest, opts ...grpc.CallOption) (*ListDaemonsResponse, error) {
-	out := new(ListDaemonsResponse)
+func (c *runnerServiceClient) ListRunners(ctx context.Context, in *ListRunnersRequest, opts ...grpc.CallOption) (*ListRunnersResponse, error) {
+	out := new(ListRunnersResponse)
 	err := c.cc.Invoke(ctx, RunnerService_ListRunners_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
@@ -124,8 +110,8 @@ func (c *runnerServiceClient) ListRunners(ctx context.Context, in *ListDaemonsRe
 	return out, nil
 }
 
-func (c *runnerServiceClient) RenameRunner(ctx context.Context, in *RenameDaemonRequest, opts ...grpc.CallOption) (*AgentDaemon, error) {
-	out := new(AgentDaemon)
+func (c *runnerServiceClient) RenameRunner(ctx context.Context, in *RenameRunnerRequest, opts ...grpc.CallOption) (*Runner, error) {
+	out := new(Runner)
 	err := c.cc.Invoke(ctx, RunnerService_RenameRunner_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
@@ -133,8 +119,8 @@ func (c *runnerServiceClient) RenameRunner(ctx context.Context, in *RenameDaemon
 	return out, nil
 }
 
-func (c *runnerServiceClient) ExposeRunner(ctx context.Context, in *ExposeDaemonRequest, opts ...grpc.CallOption) (*AgentDaemon, error) {
-	out := new(AgentDaemon)
+func (c *runnerServiceClient) ExposeRunner(ctx context.Context, in *ExposeRunnerRequest, opts ...grpc.CallOption) (*Runner, error) {
+	out := new(Runner)
 	err := c.cc.Invoke(ctx, RunnerService_ExposeRunner_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
@@ -142,8 +128,8 @@ func (c *runnerServiceClient) ExposeRunner(ctx context.Context, in *ExposeDaemon
 	return out, nil
 }
 
-func (c *runnerServiceClient) UnexposeRunner(ctx context.Context, in *UnexposeDaemonRequest, opts ...grpc.CallOption) (*AgentDaemon, error) {
-	out := new(AgentDaemon)
+func (c *runnerServiceClient) UnexposeRunner(ctx context.Context, in *UnexposeRunnerRequest, opts ...grpc.CallOption) (*Runner, error) {
+	out := new(Runner)
 	err := c.cc.Invoke(ctx, RunnerService_UnexposeRunner_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
@@ -151,8 +137,8 @@ func (c *runnerServiceClient) UnexposeRunner(ctx context.Context, in *UnexposeDa
 	return out, nil
 }
 
-func (c *runnerServiceClient) SetRunnerLabels(ctx context.Context, in *SetDaemonLabelsRequest, opts ...grpc.CallOption) (*AgentDaemon, error) {
-	out := new(AgentDaemon)
+func (c *runnerServiceClient) SetRunnerLabels(ctx context.Context, in *SetRunnerLabelsRequest, opts ...grpc.CallOption) (*Runner, error) {
+	out := new(Runner)
 	err := c.cc.Invoke(ctx, RunnerService_SetRunnerLabels_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
@@ -160,9 +146,36 @@ func (c *runnerServiceClient) SetRunnerLabels(ctx context.Context, in *SetDaemon
 	return out, nil
 }
 
-func (c *runnerServiceClient) GetRunnerStats(ctx context.Context, in *GetDaemonStatsRequest, opts ...grpc.CallOption) (*GetDaemonStatsResponse, error) {
-	out := new(GetDaemonStatsResponse)
+func (c *runnerServiceClient) GetRunnerStats(ctx context.Context, in *GetRunnerStatsRequest, opts ...grpc.CallOption) (*GetRunnerStatsResponse, error) {
+	out := new(GetRunnerStatsResponse)
 	err := c.cc.Invoke(ctx, RunnerService_GetRunnerStats_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *runnerServiceClient) GetAccountRunnerPool(ctx context.Context, in *GetAccountRunnerPoolRequest, opts ...grpc.CallOption) (*RunnerPoolResponse, error) {
+	out := new(RunnerPoolResponse)
+	err := c.cc.Invoke(ctx, RunnerService_GetAccountRunnerPool_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *runnerServiceClient) SetAccountRunnerPool(ctx context.Context, in *SetAccountRunnerPoolRequest, opts ...grpc.CallOption) (*RunnerPoolResponse, error) {
+	out := new(RunnerPoolResponse)
+	err := c.cc.Invoke(ctx, RunnerService_SetAccountRunnerPool_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *runnerServiceClient) SetSliceRunnerPool(ctx context.Context, in *SetSliceRunnerPoolRequest, opts ...grpc.CallOption) (*RunnerPoolResponse, error) {
+	out := new(RunnerPoolResponse)
+	err := c.cc.Invoke(ctx, RunnerService_SetSliceRunnerPool_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -173,38 +186,21 @@ func (c *runnerServiceClient) GetRunnerStats(ctx context.Context, in *GetDaemonS
 // All implementations should embed UnimplementedRunnerServiceServer
 // for forward compatibility
 type RunnerServiceServer interface {
-	// Connect is the runner's long-lived bidirectional channel. The first message
-	// the runner sends must be RegisterDaemon; the server replies DaemonRegistered.
+	// Connect is the runner's unified bidirectional channel for registration,
+	// sequenced workflow run execution (container bash, host bash, BYOA agents),
+	// epoch-fenced cancellation, CLI auto-upgrade notices, and event relay.
 	Connect(RunnerService_ConnectServer) error
-	// StandbyPoll is how a runner that has detached from Connect stays registered
-	// and finds out whether work is waiting for it. A runner that holds Connect
-	// open keeps a scale-to-zero instance busy around the clock; one that detaches
-	// when idle and polls costs almost nothing (design/31_ci_daemon.md).
 	StandbyPoll(context.Context, *StandbyPollRequest) (*StandbyPollResponse, error)
-	// ListRunners lists the runners the caller registered and those registered
-	// under accounts the caller owns or administers (an agent's runners, once its
-	// owner has claimed it).
-	ListRunners(context.Context, *ListDaemonsRequest) (*ListDaemonsResponse, error)
-	// RenameRunner sets the name a runner is shown by. The name it registered
-	// with (gs runner start --name) is unchanged, so a restart finds the same
-	// runner.
-	RenameRunner(context.Context, *RenameDaemonRequest) (*AgentDaemon, error)
-	// ExposeRunner lets the owners and admins of a slice choose the runner as the
-	// slice's CI runner. Only the runner's owner can: it runs the slice's checks
-	// and receives its secrets.
-	ExposeRunner(context.Context, *ExposeDaemonRequest) (*AgentDaemon, error)
-	// UnexposeRunner takes the slice back off the list. A slice that still names
-	// the runner has its checks refused until it names another.
-	UnexposeRunner(context.Context, *UnexposeDaemonRequest) (*AgentDaemon, error)
-	// SetRunnerLabels replaces the server-managed purpose labels (e.g. "ci",
-	// "deploy", "gpu") assigned to a runner by an owner or account admin.
-	// Server-managed labels are trusted for runs_on and pool routing even when
-	// the runner authenticates as a least-privilege non-admin agent.
-	SetRunnerLabels(context.Context, *SetDaemonLabelsRequest) (*AgentDaemon, error)
-	// GetRunnerStats returns run throughput, queue and execution latency
-	// percentiles, per-check breakdown, time-series buckets, and recent runs
-	// for a runner over a rolling window (24h, 7d, or 30d).
-	GetRunnerStats(context.Context, *GetDaemonStatsRequest) (*GetDaemonStatsResponse, error)
+	ListRunners(context.Context, *ListRunnersRequest) (*ListRunnersResponse, error)
+	RenameRunner(context.Context, *RenameRunnerRequest) (*Runner, error)
+	ExposeRunner(context.Context, *ExposeRunnerRequest) (*Runner, error)
+	UnexposeRunner(context.Context, *UnexposeRunnerRequest) (*Runner, error)
+	SetRunnerLabels(context.Context, *SetRunnerLabelsRequest) (*Runner, error)
+	// GetRunnerStats aggregates ALL WorkflowRuns executed by this runner.
+	GetRunnerStats(context.Context, *GetRunnerStatsRequest) (*GetRunnerStatsResponse, error)
+	GetAccountRunnerPool(context.Context, *GetAccountRunnerPoolRequest) (*RunnerPoolResponse, error)
+	SetAccountRunnerPool(context.Context, *SetAccountRunnerPoolRequest) (*RunnerPoolResponse, error)
+	SetSliceRunnerPool(context.Context, *SetSliceRunnerPoolRequest) (*RunnerPoolResponse, error)
 }
 
 // UnimplementedRunnerServiceServer should be embedded to have forward compatible implementations.
@@ -217,23 +213,32 @@ func (UnimplementedRunnerServiceServer) Connect(RunnerService_ConnectServer) err
 func (UnimplementedRunnerServiceServer) StandbyPoll(context.Context, *StandbyPollRequest) (*StandbyPollResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StandbyPoll not implemented")
 }
-func (UnimplementedRunnerServiceServer) ListRunners(context.Context, *ListDaemonsRequest) (*ListDaemonsResponse, error) {
+func (UnimplementedRunnerServiceServer) ListRunners(context.Context, *ListRunnersRequest) (*ListRunnersResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListRunners not implemented")
 }
-func (UnimplementedRunnerServiceServer) RenameRunner(context.Context, *RenameDaemonRequest) (*AgentDaemon, error) {
+func (UnimplementedRunnerServiceServer) RenameRunner(context.Context, *RenameRunnerRequest) (*Runner, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RenameRunner not implemented")
 }
-func (UnimplementedRunnerServiceServer) ExposeRunner(context.Context, *ExposeDaemonRequest) (*AgentDaemon, error) {
+func (UnimplementedRunnerServiceServer) ExposeRunner(context.Context, *ExposeRunnerRequest) (*Runner, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ExposeRunner not implemented")
 }
-func (UnimplementedRunnerServiceServer) UnexposeRunner(context.Context, *UnexposeDaemonRequest) (*AgentDaemon, error) {
+func (UnimplementedRunnerServiceServer) UnexposeRunner(context.Context, *UnexposeRunnerRequest) (*Runner, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method UnexposeRunner not implemented")
 }
-func (UnimplementedRunnerServiceServer) SetRunnerLabels(context.Context, *SetDaemonLabelsRequest) (*AgentDaemon, error) {
+func (UnimplementedRunnerServiceServer) SetRunnerLabels(context.Context, *SetRunnerLabelsRequest) (*Runner, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SetRunnerLabels not implemented")
 }
-func (UnimplementedRunnerServiceServer) GetRunnerStats(context.Context, *GetDaemonStatsRequest) (*GetDaemonStatsResponse, error) {
+func (UnimplementedRunnerServiceServer) GetRunnerStats(context.Context, *GetRunnerStatsRequest) (*GetRunnerStatsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetRunnerStats not implemented")
+}
+func (UnimplementedRunnerServiceServer) GetAccountRunnerPool(context.Context, *GetAccountRunnerPoolRequest) (*RunnerPoolResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetAccountRunnerPool not implemented")
+}
+func (UnimplementedRunnerServiceServer) SetAccountRunnerPool(context.Context, *SetAccountRunnerPoolRequest) (*RunnerPoolResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetAccountRunnerPool not implemented")
+}
+func (UnimplementedRunnerServiceServer) SetSliceRunnerPool(context.Context, *SetSliceRunnerPoolRequest) (*RunnerPoolResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetSliceRunnerPool not implemented")
 }
 
 // UnsafeRunnerServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -253,7 +258,7 @@ func _RunnerService_Connect_Handler(srv interface{}, stream grpc.ServerStream) e
 
 type RunnerService_ConnectServer interface {
 	Send(*ServerMessage) error
-	Recv() (*DaemonMessage, error)
+	Recv() (*RunnerMessage, error)
 	grpc.ServerStream
 }
 
@@ -265,8 +270,8 @@ func (x *runnerServiceConnectServer) Send(m *ServerMessage) error {
 	return x.ServerStream.SendMsg(m)
 }
 
-func (x *runnerServiceConnectServer) Recv() (*DaemonMessage, error) {
-	m := new(DaemonMessage)
+func (x *runnerServiceConnectServer) Recv() (*RunnerMessage, error) {
+	m := new(RunnerMessage)
 	if err := x.ServerStream.RecvMsg(m); err != nil {
 		return nil, err
 	}
@@ -292,7 +297,7 @@ func _RunnerService_StandbyPoll_Handler(srv interface{}, ctx context.Context, de
 }
 
 func _RunnerService_ListRunners_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ListDaemonsRequest)
+	in := new(ListRunnersRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -304,13 +309,13 @@ func _RunnerService_ListRunners_Handler(srv interface{}, ctx context.Context, de
 		FullMethod: RunnerService_ListRunners_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(RunnerServiceServer).ListRunners(ctx, req.(*ListDaemonsRequest))
+		return srv.(RunnerServiceServer).ListRunners(ctx, req.(*ListRunnersRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
 func _RunnerService_RenameRunner_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(RenameDaemonRequest)
+	in := new(RenameRunnerRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -322,13 +327,13 @@ func _RunnerService_RenameRunner_Handler(srv interface{}, ctx context.Context, d
 		FullMethod: RunnerService_RenameRunner_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(RunnerServiceServer).RenameRunner(ctx, req.(*RenameDaemonRequest))
+		return srv.(RunnerServiceServer).RenameRunner(ctx, req.(*RenameRunnerRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
 func _RunnerService_ExposeRunner_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ExposeDaemonRequest)
+	in := new(ExposeRunnerRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -340,13 +345,13 @@ func _RunnerService_ExposeRunner_Handler(srv interface{}, ctx context.Context, d
 		FullMethod: RunnerService_ExposeRunner_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(RunnerServiceServer).ExposeRunner(ctx, req.(*ExposeDaemonRequest))
+		return srv.(RunnerServiceServer).ExposeRunner(ctx, req.(*ExposeRunnerRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
 func _RunnerService_UnexposeRunner_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(UnexposeDaemonRequest)
+	in := new(UnexposeRunnerRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -358,13 +363,13 @@ func _RunnerService_UnexposeRunner_Handler(srv interface{}, ctx context.Context,
 		FullMethod: RunnerService_UnexposeRunner_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(RunnerServiceServer).UnexposeRunner(ctx, req.(*UnexposeDaemonRequest))
+		return srv.(RunnerServiceServer).UnexposeRunner(ctx, req.(*UnexposeRunnerRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
 func _RunnerService_SetRunnerLabels_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SetDaemonLabelsRequest)
+	in := new(SetRunnerLabelsRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -376,13 +381,13 @@ func _RunnerService_SetRunnerLabels_Handler(srv interface{}, ctx context.Context
 		FullMethod: RunnerService_SetRunnerLabels_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(RunnerServiceServer).SetRunnerLabels(ctx, req.(*SetDaemonLabelsRequest))
+		return srv.(RunnerServiceServer).SetRunnerLabels(ctx, req.(*SetRunnerLabelsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
 func _RunnerService_GetRunnerStats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetDaemonStatsRequest)
+	in := new(GetRunnerStatsRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -394,7 +399,61 @@ func _RunnerService_GetRunnerStats_Handler(srv interface{}, ctx context.Context,
 		FullMethod: RunnerService_GetRunnerStats_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(RunnerServiceServer).GetRunnerStats(ctx, req.(*GetDaemonStatsRequest))
+		return srv.(RunnerServiceServer).GetRunnerStats(ctx, req.(*GetRunnerStatsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RunnerService_GetAccountRunnerPool_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAccountRunnerPoolRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RunnerServiceServer).GetAccountRunnerPool(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RunnerService_GetAccountRunnerPool_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RunnerServiceServer).GetAccountRunnerPool(ctx, req.(*GetAccountRunnerPoolRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RunnerService_SetAccountRunnerPool_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetAccountRunnerPoolRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RunnerServiceServer).SetAccountRunnerPool(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RunnerService_SetAccountRunnerPool_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RunnerServiceServer).SetAccountRunnerPool(ctx, req.(*SetAccountRunnerPoolRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RunnerService_SetSliceRunnerPool_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetSliceRunnerPoolRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RunnerServiceServer).SetSliceRunnerPool(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RunnerService_SetSliceRunnerPool_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RunnerServiceServer).SetSliceRunnerPool(ctx, req.(*SetSliceRunnerPoolRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -433,6 +492,18 @@ var RunnerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetRunnerStats",
 			Handler:    _RunnerService_GetRunnerStats_Handler,
+		},
+		{
+			MethodName: "GetAccountRunnerPool",
+			Handler:    _RunnerService_GetAccountRunnerPool_Handler,
+		},
+		{
+			MethodName: "SetAccountRunnerPool",
+			Handler:    _RunnerService_SetAccountRunnerPool_Handler,
+		},
+		{
+			MethodName: "SetSliceRunnerPool",
+			Handler:    _RunnerService_SetSliceRunnerPool_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

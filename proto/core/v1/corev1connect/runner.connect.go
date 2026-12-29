@@ -56,42 +56,34 @@ const (
 	// RunnerServiceGetRunnerStatsProcedure is the fully-qualified name of the RunnerService's
 	// GetRunnerStats RPC.
 	RunnerServiceGetRunnerStatsProcedure = "/gitslice.core.v1.RunnerService/GetRunnerStats"
+	// RunnerServiceGetAccountRunnerPoolProcedure is the fully-qualified name of the RunnerService's
+	// GetAccountRunnerPool RPC.
+	RunnerServiceGetAccountRunnerPoolProcedure = "/gitslice.core.v1.RunnerService/GetAccountRunnerPool"
+	// RunnerServiceSetAccountRunnerPoolProcedure is the fully-qualified name of the RunnerService's
+	// SetAccountRunnerPool RPC.
+	RunnerServiceSetAccountRunnerPoolProcedure = "/gitslice.core.v1.RunnerService/SetAccountRunnerPool"
+	// RunnerServiceSetSliceRunnerPoolProcedure is the fully-qualified name of the RunnerService's
+	// SetSliceRunnerPool RPC.
+	RunnerServiceSetSliceRunnerPoolProcedure = "/gitslice.core.v1.RunnerService/SetSliceRunnerPool"
 )
 
 // RunnerServiceClient is a client for the gitslice.core.v1.RunnerService service.
 type RunnerServiceClient interface {
-	// Connect is the runner's long-lived bidirectional channel. The first message
-	// the runner sends must be RegisterDaemon; the server replies DaemonRegistered.
-	Connect(context.Context) *connect.BidiStreamForClient[v1.DaemonMessage, v1.ServerMessage]
-	// StandbyPoll is how a runner that has detached from Connect stays registered
-	// and finds out whether work is waiting for it. A runner that holds Connect
-	// open keeps a scale-to-zero instance busy around the clock; one that detaches
-	// when idle and polls costs almost nothing (design/31_ci_daemon.md).
+	// Connect is the runner's unified bidirectional channel for registration,
+	// sequenced workflow run execution (container bash, host bash, BYOA agents),
+	// epoch-fenced cancellation, CLI auto-upgrade notices, and event relay.
+	Connect(context.Context) *connect.BidiStreamForClient[v1.RunnerMessage, v1.ServerMessage]
 	StandbyPoll(context.Context, *connect.Request[v1.StandbyPollRequest]) (*connect.Response[v1.StandbyPollResponse], error)
-	// ListRunners lists the runners the caller registered and those registered
-	// under accounts the caller owns or administers (an agent's runners, once its
-	// owner has claimed it).
-	ListRunners(context.Context, *connect.Request[v1.ListDaemonsRequest]) (*connect.Response[v1.ListDaemonsResponse], error)
-	// RenameRunner sets the name a runner is shown by. The name it registered
-	// with (gs runner start --name) is unchanged, so a restart finds the same
-	// runner.
-	RenameRunner(context.Context, *connect.Request[v1.RenameDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// ExposeRunner lets the owners and admins of a slice choose the runner as the
-	// slice's CI runner. Only the runner's owner can: it runs the slice's checks
-	// and receives its secrets.
-	ExposeRunner(context.Context, *connect.Request[v1.ExposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// UnexposeRunner takes the slice back off the list. A slice that still names
-	// the runner has its checks refused until it names another.
-	UnexposeRunner(context.Context, *connect.Request[v1.UnexposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// SetRunnerLabels replaces the server-managed purpose labels (e.g. "ci",
-	// "deploy", "gpu") assigned to a runner by an owner or account admin.
-	// Server-managed labels are trusted for runs_on and pool routing even when
-	// the runner authenticates as a least-privilege non-admin agent.
-	SetRunnerLabels(context.Context, *connect.Request[v1.SetDaemonLabelsRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// GetRunnerStats returns run throughput, queue and execution latency
-	// percentiles, per-check breakdown, time-series buckets, and recent runs
-	// for a runner over a rolling window (24h, 7d, or 30d).
-	GetRunnerStats(context.Context, *connect.Request[v1.GetDaemonStatsRequest]) (*connect.Response[v1.GetDaemonStatsResponse], error)
+	ListRunners(context.Context, *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error)
+	RenameRunner(context.Context, *connect.Request[v1.RenameRunnerRequest]) (*connect.Response[v1.Runner], error)
+	ExposeRunner(context.Context, *connect.Request[v1.ExposeRunnerRequest]) (*connect.Response[v1.Runner], error)
+	UnexposeRunner(context.Context, *connect.Request[v1.UnexposeRunnerRequest]) (*connect.Response[v1.Runner], error)
+	SetRunnerLabels(context.Context, *connect.Request[v1.SetRunnerLabelsRequest]) (*connect.Response[v1.Runner], error)
+	// GetRunnerStats aggregates ALL WorkflowRuns executed by this runner.
+	GetRunnerStats(context.Context, *connect.Request[v1.GetRunnerStatsRequest]) (*connect.Response[v1.GetRunnerStatsResponse], error)
+	GetAccountRunnerPool(context.Context, *connect.Request[v1.GetAccountRunnerPoolRequest]) (*connect.Response[v1.RunnerPoolResponse], error)
+	SetAccountRunnerPool(context.Context, *connect.Request[v1.SetAccountRunnerPoolRequest]) (*connect.Response[v1.RunnerPoolResponse], error)
+	SetSliceRunnerPool(context.Context, *connect.Request[v1.SetSliceRunnerPoolRequest]) (*connect.Response[v1.RunnerPoolResponse], error)
 }
 
 // NewRunnerServiceClient constructs a client for the gitslice.core.v1.RunnerService service. By
@@ -105,7 +97,7 @@ func NewRunnerServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 	baseURL = strings.TrimRight(baseURL, "/")
 	runnerServiceMethods := v1.File_proto_core_v1_runner_proto.Services().ByName("RunnerService").Methods()
 	return &runnerServiceClient{
-		connect: connect.NewClient[v1.DaemonMessage, v1.ServerMessage](
+		connect: connect.NewClient[v1.RunnerMessage, v1.ServerMessage](
 			httpClient,
 			baseURL+RunnerServiceConnectProcedure,
 			connect.WithSchema(runnerServiceMethods.ByName("Connect")),
@@ -117,40 +109,58 @@ func NewRunnerServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(runnerServiceMethods.ByName("StandbyPoll")),
 			connect.WithClientOptions(opts...),
 		),
-		listRunners: connect.NewClient[v1.ListDaemonsRequest, v1.ListDaemonsResponse](
+		listRunners: connect.NewClient[v1.ListRunnersRequest, v1.ListRunnersResponse](
 			httpClient,
 			baseURL+RunnerServiceListRunnersProcedure,
 			connect.WithSchema(runnerServiceMethods.ByName("ListRunners")),
 			connect.WithClientOptions(opts...),
 		),
-		renameRunner: connect.NewClient[v1.RenameDaemonRequest, v1.AgentDaemon](
+		renameRunner: connect.NewClient[v1.RenameRunnerRequest, v1.Runner](
 			httpClient,
 			baseURL+RunnerServiceRenameRunnerProcedure,
 			connect.WithSchema(runnerServiceMethods.ByName("RenameRunner")),
 			connect.WithClientOptions(opts...),
 		),
-		exposeRunner: connect.NewClient[v1.ExposeDaemonRequest, v1.AgentDaemon](
+		exposeRunner: connect.NewClient[v1.ExposeRunnerRequest, v1.Runner](
 			httpClient,
 			baseURL+RunnerServiceExposeRunnerProcedure,
 			connect.WithSchema(runnerServiceMethods.ByName("ExposeRunner")),
 			connect.WithClientOptions(opts...),
 		),
-		unexposeRunner: connect.NewClient[v1.UnexposeDaemonRequest, v1.AgentDaemon](
+		unexposeRunner: connect.NewClient[v1.UnexposeRunnerRequest, v1.Runner](
 			httpClient,
 			baseURL+RunnerServiceUnexposeRunnerProcedure,
 			connect.WithSchema(runnerServiceMethods.ByName("UnexposeRunner")),
 			connect.WithClientOptions(opts...),
 		),
-		setRunnerLabels: connect.NewClient[v1.SetDaemonLabelsRequest, v1.AgentDaemon](
+		setRunnerLabels: connect.NewClient[v1.SetRunnerLabelsRequest, v1.Runner](
 			httpClient,
 			baseURL+RunnerServiceSetRunnerLabelsProcedure,
 			connect.WithSchema(runnerServiceMethods.ByName("SetRunnerLabels")),
 			connect.WithClientOptions(opts...),
 		),
-		getRunnerStats: connect.NewClient[v1.GetDaemonStatsRequest, v1.GetDaemonStatsResponse](
+		getRunnerStats: connect.NewClient[v1.GetRunnerStatsRequest, v1.GetRunnerStatsResponse](
 			httpClient,
 			baseURL+RunnerServiceGetRunnerStatsProcedure,
 			connect.WithSchema(runnerServiceMethods.ByName("GetRunnerStats")),
+			connect.WithClientOptions(opts...),
+		),
+		getAccountRunnerPool: connect.NewClient[v1.GetAccountRunnerPoolRequest, v1.RunnerPoolResponse](
+			httpClient,
+			baseURL+RunnerServiceGetAccountRunnerPoolProcedure,
+			connect.WithSchema(runnerServiceMethods.ByName("GetAccountRunnerPool")),
+			connect.WithClientOptions(opts...),
+		),
+		setAccountRunnerPool: connect.NewClient[v1.SetAccountRunnerPoolRequest, v1.RunnerPoolResponse](
+			httpClient,
+			baseURL+RunnerServiceSetAccountRunnerPoolProcedure,
+			connect.WithSchema(runnerServiceMethods.ByName("SetAccountRunnerPool")),
+			connect.WithClientOptions(opts...),
+		),
+		setSliceRunnerPool: connect.NewClient[v1.SetSliceRunnerPoolRequest, v1.RunnerPoolResponse](
+			httpClient,
+			baseURL+RunnerServiceSetSliceRunnerPoolProcedure,
+			connect.WithSchema(runnerServiceMethods.ByName("SetSliceRunnerPool")),
 			connect.WithClientOptions(opts...),
 		),
 	}
@@ -158,18 +168,21 @@ func NewRunnerServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 
 // runnerServiceClient implements RunnerServiceClient.
 type runnerServiceClient struct {
-	connect         *connect.Client[v1.DaemonMessage, v1.ServerMessage]
-	standbyPoll     *connect.Client[v1.StandbyPollRequest, v1.StandbyPollResponse]
-	listRunners     *connect.Client[v1.ListDaemonsRequest, v1.ListDaemonsResponse]
-	renameRunner    *connect.Client[v1.RenameDaemonRequest, v1.AgentDaemon]
-	exposeRunner    *connect.Client[v1.ExposeDaemonRequest, v1.AgentDaemon]
-	unexposeRunner  *connect.Client[v1.UnexposeDaemonRequest, v1.AgentDaemon]
-	setRunnerLabels *connect.Client[v1.SetDaemonLabelsRequest, v1.AgentDaemon]
-	getRunnerStats  *connect.Client[v1.GetDaemonStatsRequest, v1.GetDaemonStatsResponse]
+	connect              *connect.Client[v1.RunnerMessage, v1.ServerMessage]
+	standbyPoll          *connect.Client[v1.StandbyPollRequest, v1.StandbyPollResponse]
+	listRunners          *connect.Client[v1.ListRunnersRequest, v1.ListRunnersResponse]
+	renameRunner         *connect.Client[v1.RenameRunnerRequest, v1.Runner]
+	exposeRunner         *connect.Client[v1.ExposeRunnerRequest, v1.Runner]
+	unexposeRunner       *connect.Client[v1.UnexposeRunnerRequest, v1.Runner]
+	setRunnerLabels      *connect.Client[v1.SetRunnerLabelsRequest, v1.Runner]
+	getRunnerStats       *connect.Client[v1.GetRunnerStatsRequest, v1.GetRunnerStatsResponse]
+	getAccountRunnerPool *connect.Client[v1.GetAccountRunnerPoolRequest, v1.RunnerPoolResponse]
+	setAccountRunnerPool *connect.Client[v1.SetAccountRunnerPoolRequest, v1.RunnerPoolResponse]
+	setSliceRunnerPool   *connect.Client[v1.SetSliceRunnerPoolRequest, v1.RunnerPoolResponse]
 }
 
 // Connect calls gitslice.core.v1.RunnerService.Connect.
-func (c *runnerServiceClient) Connect(ctx context.Context) *connect.BidiStreamForClient[v1.DaemonMessage, v1.ServerMessage] {
+func (c *runnerServiceClient) Connect(ctx context.Context) *connect.BidiStreamForClient[v1.RunnerMessage, v1.ServerMessage] {
 	return c.connect.CallBidiStream(ctx)
 }
 
@@ -179,69 +192,67 @@ func (c *runnerServiceClient) StandbyPoll(ctx context.Context, req *connect.Requ
 }
 
 // ListRunners calls gitslice.core.v1.RunnerService.ListRunners.
-func (c *runnerServiceClient) ListRunners(ctx context.Context, req *connect.Request[v1.ListDaemonsRequest]) (*connect.Response[v1.ListDaemonsResponse], error) {
+func (c *runnerServiceClient) ListRunners(ctx context.Context, req *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error) {
 	return c.listRunners.CallUnary(ctx, req)
 }
 
 // RenameRunner calls gitslice.core.v1.RunnerService.RenameRunner.
-func (c *runnerServiceClient) RenameRunner(ctx context.Context, req *connect.Request[v1.RenameDaemonRequest]) (*connect.Response[v1.AgentDaemon], error) {
+func (c *runnerServiceClient) RenameRunner(ctx context.Context, req *connect.Request[v1.RenameRunnerRequest]) (*connect.Response[v1.Runner], error) {
 	return c.renameRunner.CallUnary(ctx, req)
 }
 
 // ExposeRunner calls gitslice.core.v1.RunnerService.ExposeRunner.
-func (c *runnerServiceClient) ExposeRunner(ctx context.Context, req *connect.Request[v1.ExposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error) {
+func (c *runnerServiceClient) ExposeRunner(ctx context.Context, req *connect.Request[v1.ExposeRunnerRequest]) (*connect.Response[v1.Runner], error) {
 	return c.exposeRunner.CallUnary(ctx, req)
 }
 
 // UnexposeRunner calls gitslice.core.v1.RunnerService.UnexposeRunner.
-func (c *runnerServiceClient) UnexposeRunner(ctx context.Context, req *connect.Request[v1.UnexposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error) {
+func (c *runnerServiceClient) UnexposeRunner(ctx context.Context, req *connect.Request[v1.UnexposeRunnerRequest]) (*connect.Response[v1.Runner], error) {
 	return c.unexposeRunner.CallUnary(ctx, req)
 }
 
 // SetRunnerLabels calls gitslice.core.v1.RunnerService.SetRunnerLabels.
-func (c *runnerServiceClient) SetRunnerLabels(ctx context.Context, req *connect.Request[v1.SetDaemonLabelsRequest]) (*connect.Response[v1.AgentDaemon], error) {
+func (c *runnerServiceClient) SetRunnerLabels(ctx context.Context, req *connect.Request[v1.SetRunnerLabelsRequest]) (*connect.Response[v1.Runner], error) {
 	return c.setRunnerLabels.CallUnary(ctx, req)
 }
 
 // GetRunnerStats calls gitslice.core.v1.RunnerService.GetRunnerStats.
-func (c *runnerServiceClient) GetRunnerStats(ctx context.Context, req *connect.Request[v1.GetDaemonStatsRequest]) (*connect.Response[v1.GetDaemonStatsResponse], error) {
+func (c *runnerServiceClient) GetRunnerStats(ctx context.Context, req *connect.Request[v1.GetRunnerStatsRequest]) (*connect.Response[v1.GetRunnerStatsResponse], error) {
 	return c.getRunnerStats.CallUnary(ctx, req)
+}
+
+// GetAccountRunnerPool calls gitslice.core.v1.RunnerService.GetAccountRunnerPool.
+func (c *runnerServiceClient) GetAccountRunnerPool(ctx context.Context, req *connect.Request[v1.GetAccountRunnerPoolRequest]) (*connect.Response[v1.RunnerPoolResponse], error) {
+	return c.getAccountRunnerPool.CallUnary(ctx, req)
+}
+
+// SetAccountRunnerPool calls gitslice.core.v1.RunnerService.SetAccountRunnerPool.
+func (c *runnerServiceClient) SetAccountRunnerPool(ctx context.Context, req *connect.Request[v1.SetAccountRunnerPoolRequest]) (*connect.Response[v1.RunnerPoolResponse], error) {
+	return c.setAccountRunnerPool.CallUnary(ctx, req)
+}
+
+// SetSliceRunnerPool calls gitslice.core.v1.RunnerService.SetSliceRunnerPool.
+func (c *runnerServiceClient) SetSliceRunnerPool(ctx context.Context, req *connect.Request[v1.SetSliceRunnerPoolRequest]) (*connect.Response[v1.RunnerPoolResponse], error) {
+	return c.setSliceRunnerPool.CallUnary(ctx, req)
 }
 
 // RunnerServiceHandler is an implementation of the gitslice.core.v1.RunnerService service.
 type RunnerServiceHandler interface {
-	// Connect is the runner's long-lived bidirectional channel. The first message
-	// the runner sends must be RegisterDaemon; the server replies DaemonRegistered.
-	Connect(context.Context, *connect.BidiStream[v1.DaemonMessage, v1.ServerMessage]) error
-	// StandbyPoll is how a runner that has detached from Connect stays registered
-	// and finds out whether work is waiting for it. A runner that holds Connect
-	// open keeps a scale-to-zero instance busy around the clock; one that detaches
-	// when idle and polls costs almost nothing (design/31_ci_daemon.md).
+	// Connect is the runner's unified bidirectional channel for registration,
+	// sequenced workflow run execution (container bash, host bash, BYOA agents),
+	// epoch-fenced cancellation, CLI auto-upgrade notices, and event relay.
+	Connect(context.Context, *connect.BidiStream[v1.RunnerMessage, v1.ServerMessage]) error
 	StandbyPoll(context.Context, *connect.Request[v1.StandbyPollRequest]) (*connect.Response[v1.StandbyPollResponse], error)
-	// ListRunners lists the runners the caller registered and those registered
-	// under accounts the caller owns or administers (an agent's runners, once its
-	// owner has claimed it).
-	ListRunners(context.Context, *connect.Request[v1.ListDaemonsRequest]) (*connect.Response[v1.ListDaemonsResponse], error)
-	// RenameRunner sets the name a runner is shown by. The name it registered
-	// with (gs runner start --name) is unchanged, so a restart finds the same
-	// runner.
-	RenameRunner(context.Context, *connect.Request[v1.RenameDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// ExposeRunner lets the owners and admins of a slice choose the runner as the
-	// slice's CI runner. Only the runner's owner can: it runs the slice's checks
-	// and receives its secrets.
-	ExposeRunner(context.Context, *connect.Request[v1.ExposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// UnexposeRunner takes the slice back off the list. A slice that still names
-	// the runner has its checks refused until it names another.
-	UnexposeRunner(context.Context, *connect.Request[v1.UnexposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// SetRunnerLabels replaces the server-managed purpose labels (e.g. "ci",
-	// "deploy", "gpu") assigned to a runner by an owner or account admin.
-	// Server-managed labels are trusted for runs_on and pool routing even when
-	// the runner authenticates as a least-privilege non-admin agent.
-	SetRunnerLabels(context.Context, *connect.Request[v1.SetDaemonLabelsRequest]) (*connect.Response[v1.AgentDaemon], error)
-	// GetRunnerStats returns run throughput, queue and execution latency
-	// percentiles, per-check breakdown, time-series buckets, and recent runs
-	// for a runner over a rolling window (24h, 7d, or 30d).
-	GetRunnerStats(context.Context, *connect.Request[v1.GetDaemonStatsRequest]) (*connect.Response[v1.GetDaemonStatsResponse], error)
+	ListRunners(context.Context, *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error)
+	RenameRunner(context.Context, *connect.Request[v1.RenameRunnerRequest]) (*connect.Response[v1.Runner], error)
+	ExposeRunner(context.Context, *connect.Request[v1.ExposeRunnerRequest]) (*connect.Response[v1.Runner], error)
+	UnexposeRunner(context.Context, *connect.Request[v1.UnexposeRunnerRequest]) (*connect.Response[v1.Runner], error)
+	SetRunnerLabels(context.Context, *connect.Request[v1.SetRunnerLabelsRequest]) (*connect.Response[v1.Runner], error)
+	// GetRunnerStats aggregates ALL WorkflowRuns executed by this runner.
+	GetRunnerStats(context.Context, *connect.Request[v1.GetRunnerStatsRequest]) (*connect.Response[v1.GetRunnerStatsResponse], error)
+	GetAccountRunnerPool(context.Context, *connect.Request[v1.GetAccountRunnerPoolRequest]) (*connect.Response[v1.RunnerPoolResponse], error)
+	SetAccountRunnerPool(context.Context, *connect.Request[v1.SetAccountRunnerPoolRequest]) (*connect.Response[v1.RunnerPoolResponse], error)
+	SetSliceRunnerPool(context.Context, *connect.Request[v1.SetSliceRunnerPoolRequest]) (*connect.Response[v1.RunnerPoolResponse], error)
 }
 
 // NewRunnerServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -299,6 +310,24 @@ func NewRunnerServiceHandler(svc RunnerServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(runnerServiceMethods.ByName("GetRunnerStats")),
 		connect.WithHandlerOptions(opts...),
 	)
+	runnerServiceGetAccountRunnerPoolHandler := connect.NewUnaryHandler(
+		RunnerServiceGetAccountRunnerPoolProcedure,
+		svc.GetAccountRunnerPool,
+		connect.WithSchema(runnerServiceMethods.ByName("GetAccountRunnerPool")),
+		connect.WithHandlerOptions(opts...),
+	)
+	runnerServiceSetAccountRunnerPoolHandler := connect.NewUnaryHandler(
+		RunnerServiceSetAccountRunnerPoolProcedure,
+		svc.SetAccountRunnerPool,
+		connect.WithSchema(runnerServiceMethods.ByName("SetAccountRunnerPool")),
+		connect.WithHandlerOptions(opts...),
+	)
+	runnerServiceSetSliceRunnerPoolHandler := connect.NewUnaryHandler(
+		RunnerServiceSetSliceRunnerPoolProcedure,
+		svc.SetSliceRunnerPool,
+		connect.WithSchema(runnerServiceMethods.ByName("SetSliceRunnerPool")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/gitslice.core.v1.RunnerService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case RunnerServiceConnectProcedure:
@@ -317,6 +346,12 @@ func NewRunnerServiceHandler(svc RunnerServiceHandler, opts ...connect.HandlerOp
 			runnerServiceSetRunnerLabelsHandler.ServeHTTP(w, r)
 		case RunnerServiceGetRunnerStatsProcedure:
 			runnerServiceGetRunnerStatsHandler.ServeHTTP(w, r)
+		case RunnerServiceGetAccountRunnerPoolProcedure:
+			runnerServiceGetAccountRunnerPoolHandler.ServeHTTP(w, r)
+		case RunnerServiceSetAccountRunnerPoolProcedure:
+			runnerServiceSetAccountRunnerPoolHandler.ServeHTTP(w, r)
+		case RunnerServiceSetSliceRunnerPoolProcedure:
+			runnerServiceSetSliceRunnerPoolHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -326,7 +361,7 @@ func NewRunnerServiceHandler(svc RunnerServiceHandler, opts ...connect.HandlerOp
 // UnimplementedRunnerServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedRunnerServiceHandler struct{}
 
-func (UnimplementedRunnerServiceHandler) Connect(context.Context, *connect.BidiStream[v1.DaemonMessage, v1.ServerMessage]) error {
+func (UnimplementedRunnerServiceHandler) Connect(context.Context, *connect.BidiStream[v1.RunnerMessage, v1.ServerMessage]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RunnerService.Connect is not implemented"))
 }
 
@@ -334,26 +369,38 @@ func (UnimplementedRunnerServiceHandler) StandbyPoll(context.Context, *connect.R
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RunnerService.StandbyPoll is not implemented"))
 }
 
-func (UnimplementedRunnerServiceHandler) ListRunners(context.Context, *connect.Request[v1.ListDaemonsRequest]) (*connect.Response[v1.ListDaemonsResponse], error) {
+func (UnimplementedRunnerServiceHandler) ListRunners(context.Context, *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RunnerService.ListRunners is not implemented"))
 }
 
-func (UnimplementedRunnerServiceHandler) RenameRunner(context.Context, *connect.Request[v1.RenameDaemonRequest]) (*connect.Response[v1.AgentDaemon], error) {
+func (UnimplementedRunnerServiceHandler) RenameRunner(context.Context, *connect.Request[v1.RenameRunnerRequest]) (*connect.Response[v1.Runner], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RunnerService.RenameRunner is not implemented"))
 }
 
-func (UnimplementedRunnerServiceHandler) ExposeRunner(context.Context, *connect.Request[v1.ExposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error) {
+func (UnimplementedRunnerServiceHandler) ExposeRunner(context.Context, *connect.Request[v1.ExposeRunnerRequest]) (*connect.Response[v1.Runner], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RunnerService.ExposeRunner is not implemented"))
 }
 
-func (UnimplementedRunnerServiceHandler) UnexposeRunner(context.Context, *connect.Request[v1.UnexposeDaemonRequest]) (*connect.Response[v1.AgentDaemon], error) {
+func (UnimplementedRunnerServiceHandler) UnexposeRunner(context.Context, *connect.Request[v1.UnexposeRunnerRequest]) (*connect.Response[v1.Runner], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RunnerService.UnexposeRunner is not implemented"))
 }
 
-func (UnimplementedRunnerServiceHandler) SetRunnerLabels(context.Context, *connect.Request[v1.SetDaemonLabelsRequest]) (*connect.Response[v1.AgentDaemon], error) {
+func (UnimplementedRunnerServiceHandler) SetRunnerLabels(context.Context, *connect.Request[v1.SetRunnerLabelsRequest]) (*connect.Response[v1.Runner], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RunnerService.SetRunnerLabels is not implemented"))
 }
 
-func (UnimplementedRunnerServiceHandler) GetRunnerStats(context.Context, *connect.Request[v1.GetDaemonStatsRequest]) (*connect.Response[v1.GetDaemonStatsResponse], error) {
+func (UnimplementedRunnerServiceHandler) GetRunnerStats(context.Context, *connect.Request[v1.GetRunnerStatsRequest]) (*connect.Response[v1.GetRunnerStatsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RunnerService.GetRunnerStats is not implemented"))
+}
+
+func (UnimplementedRunnerServiceHandler) GetAccountRunnerPool(context.Context, *connect.Request[v1.GetAccountRunnerPoolRequest]) (*connect.Response[v1.RunnerPoolResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RunnerService.GetAccountRunnerPool is not implemented"))
+}
+
+func (UnimplementedRunnerServiceHandler) SetAccountRunnerPool(context.Context, *connect.Request[v1.SetAccountRunnerPoolRequest]) (*connect.Response[v1.RunnerPoolResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RunnerService.SetAccountRunnerPool is not implemented"))
+}
+
+func (UnimplementedRunnerServiceHandler) SetSliceRunnerPool(context.Context, *connect.Request[v1.SetSliceRunnerPoolRequest]) (*connect.Response[v1.RunnerPoolResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.RunnerService.SetSliceRunnerPool is not implemented"))
 }

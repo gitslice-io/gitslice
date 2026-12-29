@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 const (
@@ -94,7 +94,7 @@ func liveOutputWriter(ctx context.Context) io.Writer {
 }
 
 // Run executes one resolved check against workspaceRoot.
-func Run(ctx context.Context, workspaceRoot string, spec checks.CheckSpec) (Result, error) {
+func Run(ctx context.Context, workspaceRoot string, spec workflowspec.ExecSpec) (Result, error) {
 	timeout := spec.Timeout
 	if timeout == 0 {
 		timeout = DefaultTimeout
@@ -115,11 +115,11 @@ func Run(ctx context.Context, workspaceRoot string, spec checks.CheckSpec) (Resu
 	return runHost(ctx, workspaceRoot, spec, timeout)
 }
 
-func containerized(spec checks.CheckSpec) bool {
+func containerized(spec workflowspec.ExecSpec) bool {
 	return spec.Image != "" || spec.Build != nil || len(spec.Setup) > 0
 }
 
-func runHost(ctx context.Context, workspaceRoot string, spec checks.CheckSpec, timeout time.Duration) (Result, error) {
+func runHost(ctx context.Context, workspaceRoot string, spec workflowspec.ExecSpec, timeout time.Duration) (Result, error) {
 	// Host execution intentionally ignores container-only cache and resource
 	// settings; there is no isolation boundary to mount persistent volumes into.
 	if strings.ContainsRune(spec.Run, '\x00') {
@@ -160,16 +160,16 @@ type containerRun struct {
 	workspaceTmpfs string            // --tmpfs spec when staging /workspace inside the container
 }
 
-func runContainer(ctx context.Context, workspaceRoot string, spec checks.CheckSpec, timeout time.Duration) (Result, error) {
+func runContainer(ctx context.Context, workspaceRoot string, spec workflowspec.ExecSpec, timeout time.Duration) (Result, error) {
 	if spec.Image != "" {
-		if err := checks.ValidateImageRef(spec.Image); err != nil {
+		if err := workflowspec.ValidateImageRef(spec.Image); err != nil {
 			return Result{}, fmt.Errorf("invalid check image: %w", err)
 		}
 	}
-	if err := checks.ValidateSetupCommands(spec.Setup); err != nil {
+	if err := workflowspec.ValidateSetupCommands(spec.Setup); err != nil {
 		return Result{}, fmt.Errorf("invalid check setup: %w", err)
 	}
-	if err := checks.ValidateEnvMap(spec.Env); err != nil {
+	if err := workflowspec.ValidateEnvMap(spec.Env); err != nil {
 		return Result{}, fmt.Errorf("invalid check env: %w", err)
 	}
 	if strings.ContainsRune(spec.Run, '\x00') {
@@ -527,14 +527,14 @@ func randomSuffix() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-func containerRunArgs(root, image, containerName string, spec checks.CheckSpec, run containerRun) ([]string, error) {
-	if err := checks.ValidateImageRef(image); err != nil {
+func containerRunArgs(root, image, containerName string, spec workflowspec.ExecSpec, run containerRun) ([]string, error) {
+	if err := workflowspec.ValidateImageRef(image); err != nil {
 		return nil, fmt.Errorf("invalid container image: %w", err)
 	}
 	if containerName == "" || strings.HasPrefix(containerName, "-") || strings.ContainsAny(containerName, " \t\r\n\x00") {
 		return nil, fmt.Errorf("invalid container name %q", containerName)
 	}
-	if err := checks.ValidateEnvMap(spec.Env); err != nil {
+	if err := workflowspec.ValidateEnvMap(spec.Env); err != nil {
 		return nil, err
 	}
 	cachePaths, err := normalizedContainerCachePaths(spec.Cache)
@@ -742,7 +742,7 @@ func envBridgeHostGateway(env map[string]string) string {
 // its own lightweight Linux VM; Docker-only Linux flags (--security-opt,
 // --pids-limit, --tmpfs) are omitted, while --arch and --cap-drop ALL are
 // passed (supported by Apple container 1.x).
-func appleContainerRunArgs(root, image, containerName string, spec checks.CheckSpec, run containerRun, cachePaths []string, memLimit, cpuLimit string) ([]string, error) {
+func appleContainerRunArgs(root, image, containerName string, spec workflowspec.ExecSpec, run containerRun, cachePaths []string, memLimit, cpuLimit string) ([]string, error) {
 	args := []string{
 		"run",
 		"--rm",
@@ -780,7 +780,7 @@ func appleContainerRunArgs(root, image, containerName string, spec checks.CheckS
 }
 
 // checkCacheDirs creates the host folders behind a check's cache paths.
-func checkCacheDirs(spec checks.CheckSpec) (map[string]string, error) {
+func checkCacheDirs(spec workflowspec.ExecSpec) (map[string]string, error) {
 	cachePaths, err := normalizedContainerCachePaths(spec.Cache)
 	if err != nil || len(cachePaths) == 0 {
 		return nil, err

@@ -4,7 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
@@ -33,32 +35,51 @@ func setupAdminCheckOverrideEnv(t *testing.T) (mem *memory.Stores, h *Handlers) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfgCS, _ := createStandaloneChangesetWithPatchset(t, alice, handlers, ref.CommitId, "add required automation checks",
+	cfgCS, _ := createStandaloneChangesetWithPatchset(t, alice, handlers, ref.CommitId, "add required v2 checks",
 		"/acme/payment/.gitslice/config.yaml",
-		`version: 1
-automations:
-  gh-ci:
-    on: [changeset.mirrored]
-    paths: ["src/**"]
-    checks: [github-ci]
+		`version: 2
+checks:
+  github-ci:
     required: true
-    action:
-      worker: ci.js
+    paths: ["src/**"]
+    container:
+      image: alpine
+    run: "echo gh-ci"
   unit:
-    on: [changeset.created, changeset.updated]
-    paths: ["src/**"]
-    checks: [unit]
     required: true
-    action:
-      worker: unit.js
+    paths: ["src/**"]
+    container:
+      image: alpine
+    run: "echo unit"
 `)
 	if _, err := handlers.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{ChangesetId: cfgCS.Id}); err != nil {
-		t.Fatalf("land automations.yaml: %v", err)
+		t.Fatalf("land v2 config.yaml: %v", err)
 	}
 	if _, err := stores.Changesets.PublishPending(context.Background(), 16); err != nil {
-		t.Fatalf("publish automations.yaml: %v", err)
+		t.Fatalf("publish v2 config.yaml: %v", err)
 	}
 	return stores, handlers
+}
+
+func recordV2TestCheckEvidence(t *testing.T, mem *memory.Stores, changesetID, patchsetID, checkKey, reportedStatus string) {
+	t.Helper()
+	ctx := context.Background()
+	subj, err := mem.Workflows.GetValidationSubjectByPatchset(ctx, changesetID, patchsetID)
+	if err != nil {
+		t.Fatalf("GetValidationSubjectByPatchset(%s, %s): %v", changesetID, patchsetID, err)
+	}
+	evID, _ := objectid.RandomID("cev")
+	if _, err := mem.Workflows.RecordCheckEvidenceAndVerdict(ctx, storage.CheckEvidenceRecord{
+		ID:               evID,
+		SubjectID:        subj.ID,
+		RequirementSetID: subj.ActiveRequirementSetID,
+		CheckKey:         checkKey,
+		EvidenceKind:     "external_attestation",
+		ReportedStatus:   reportedStatus,
+		CreatedAt:        time.Now().UTC(),
+	}, false); err != nil {
+		t.Fatalf("RecordCheckEvidenceAndVerdict(%s=%s): %v", checkKey, reportedStatus, err)
+	}
 }
 
 func TestAdminOverrideReportCheckResult(t *testing.T) {
@@ -75,20 +96,9 @@ func TestAdminOverrideReportCheckResult(t *testing.T) {
 	}
 	cs, ps1 := createStandaloneChangesetWithPatchset(t, bob, h, ref.CommitId, "pay fix", "/acme/payment/src/pay.go", "package pay\nconst V = 1\n")
 
-	// Mark payment/unit passing; leave payment/github-ci stuck running as a CheckRun.
-	if _, err := mem.Changesets.ReportCheckResult(ctx, cs.Id, "automation:unit", "payment/unit", "pass"); err != nil {
-		t.Fatalf("report unit pass: %v", err)
-	}
-	inFlightRun, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps1.Id,
-		CheckName:   "payment/github-ci",
-		Provenance:  "automation",
-		Status:      "running",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun: %v", err)
-	}
+	// Mark payment/unit passing; leave payment/github-ci running.
+	recordV2TestCheckEvidence(t, mem, cs.Id, ps1.Id, "payment/unit", "passed")
+	recordV2TestCheckEvidence(t, mem, cs.Id, ps1.Id, "payment/github-ci", "running")
 
 	// Non-account-admins (writer bob, slice-only admin frank) cannot override.
 	for _, tc := range []struct {
@@ -98,41 +108,67 @@ func TestAdminOverrideReportCheckResult(t *testing.T) {
 		{name: "writer", ctx: bob},
 		{name: "slice-only admin", ctx: frank},
 	} {
-		_, err := h.Changeset.ReportCheckResult(tc.ctx, &corev1.ReportCheckResultRequest{
+		_, err := h.Check.ReportCheck(tc.ctx, &corev1.ReportExternalCheckRequest{
 			ChangesetId:    cs.Id,
-			CheckName:      "payment/github-ci",
-			Status:         "pass",
+			CheckKey:       "payment/github-ci",
+			Status:         "passed",
 			AdminOverride:  true,
 			OverrideReason: "GH outage",
 		})
 		wantCode(t, err, codes.PermissionDenied, tc.name+" admin_override")
 	}
 
-	// Account admin WITHOUT admin_override=true is still refused so bypass is never accidental.
-	_, err = h.Changeset.ReportCheckResult(accAdmin, &corev1.ReportCheckResultRequest{
+	// Account admin WITHOUT admin_override=true is still refused for workflow-owned check so bypass is never accidental.
+	_, err = h.Check.ReportCheck(accAdmin, &corev1.ReportExternalCheckRequest{
 		ChangesetId: cs.Id,
-		CheckName:   "payment/github-ci",
-		Status:      "pass",
+		CheckKey:    "payment/github-ci",
+		Status:      "passed",
 	})
 	wantCode(t, err, codes.PermissionDenied, "admin without admin_override flag")
 
-	// Account admin WITH admin_override=true cancels the stuck in-flight CheckRun and marks payment/github-ci passing.
-	if _, err := h.Changeset.ReportCheckResult(accAdmin, &corev1.ReportCheckResultRequest{
+	// Account admin WITH admin_override=true records an administrative_override preserving underlying evidence.
+	if _, err := h.Check.ReportCheck(accAdmin, &corev1.ReportExternalCheckRequest{
 		ChangesetId:    cs.Id,
-		CheckName:      "payment/github-ci",
-		Status:         "pass",
+		CheckKey:       "payment/github-ci",
+		Status:         "passed",
 		AdminOverride:  true,
 		OverrideReason: "GitHub Actions outage",
 	}); err != nil {
-		t.Fatalf("account admin ReportCheckResult(admin_override=true): %v", err)
+		t.Fatalf("account admin ReportCheck(admin_override=true): %v", err)
 	}
 
-	runs, err := mem.Checks.ListCheckRuns(ctx, cs.Id, ps1.Id)
+	listedChecks, err := h.Check.ListChecks(accAdmin, &corev1.ListChecksRequest{
+		ChangesetId: cs.Id,
+		PatchsetId:  ps1.Id,
+	})
 	if err != nil {
-		t.Fatalf("ListCheckRuns: %v", err)
+		t.Fatalf("ListChecks: %v", err)
 	}
-	if len(runs) != 1 || runs[0].GetId() != inFlightRun.GetId() || runs[0].GetStatus() != "canceled" {
-		t.Fatalf("expected stuck in-flight CheckRun to be canceled on override, got %+v", runs)
+	var ghVerdict *corev1.CheckVerdict
+	for _, chk := range listedChecks.GetChecks() {
+		if chk.GetCheckKey() == "payment/github-ci" {
+			ghVerdict = chk
+			break
+		}
+	}
+	if ghVerdict == nil || ghVerdict.GetOverrideEvidence() == nil || ghVerdict.GetOverrideEvidence().GetOverrideReason() != "GitHub Actions outage" {
+		t.Fatalf("expected override evidence with reason, got %+v", ghVerdict)
+	}
+	if ghVerdict.GetActiveEvidence() == nil || ghVerdict.GetActiveEvidence().GetReportedStatus() != "running" {
+		t.Fatalf("expected underlying active evidence preserved, got %+v", ghVerdict.GetActiveEvidence())
+	}
+
+	// Underlying evidence must remain preserved alongside the administrative_override evidence.
+	subj1, err := mem.Workflows.GetValidationSubjectByPatchset(ctx, cs.Id, ps1.Id)
+	if err != nil {
+		t.Fatalf("GetValidationSubjectByPatchset: %v", err)
+	}
+	evs, err := mem.Workflows.ListCheckEvidence(ctx, subj1.ID, "payment/github-ci")
+	if err != nil {
+		t.Fatalf("ListCheckEvidence: %v", err)
+	}
+	if len(evs) < 2 {
+		t.Fatalf("expected both underlying and administrative_override evidence, got %+v", evs)
 	}
 
 	// Uploading patchset 2 clears the patchset-scoped override.
@@ -157,9 +193,7 @@ func TestAdminOverrideReportCheckResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Changesets.ReportCheckResult(ctx, cs.Id, "automation:unit", "payment/unit", "pass"); err != nil {
-		t.Fatal(err)
-	}
+	recordV2TestCheckEvidence(t, mem, cs.Id, ps2.Id, "payment/unit", "passed")
 	_, err = h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{
 		ChangesetId:               cs.Id,
 		ExpectedCurrentPatchsetId: ps2.Id,
@@ -167,14 +201,14 @@ func TestAdminOverrideReportCheckResult(t *testing.T) {
 	wantCode(t, err, codes.FailedPrecondition, "ps2 should not inherit ps1 override")
 
 	// Re-overriding on ps2 allows submit to succeed cleanly.
-	if _, err := h.Changeset.ReportCheckResult(alice, &corev1.ReportCheckResultRequest{
+	if _, err := h.Check.ReportCheck(alice, &corev1.ReportExternalCheckRequest{
 		ChangesetId:    cs.Id,
-		CheckName:      "payment/github-ci",
-		Status:         "pass",
+		CheckKey:       "payment/github-ci",
+		Status:         "passed",
 		AdminOverride:  true,
 		OverrideReason: "GitHub Actions still down",
 	}); err != nil {
-		t.Fatalf("owner ReportCheckResult(admin_override=true) on ps2: %v", err)
+		t.Fatalf("owner ReportCheck(admin_override=true) on ps2: %v", err)
 	}
 	if _, err := h.Changeset.SubmitChangeset(bob, &corev1.SubmitChangesetRequest{
 		ChangesetId:               cs.Id,
@@ -199,9 +233,7 @@ func TestAdminOverrideChecksOnSubmitChangesetAndStack(t *testing.T) {
 	cs, ps := createStandaloneChangesetWithPatchset(t, bob, h, ref.CommitId, "submit override fix", "/acme/payment/src/sub.go", "package pay\nconst S = 1\n")
 
 	// Record payment/github-ci as failed (and leave payment/unit missing).
-	if _, err := mem.Changesets.ReportCheckResult(ctx, cs.Id, "automation:gh-ci", "payment/github-ci", "fail"); err != nil {
-		t.Fatal(err)
-	}
+	recordV2TestCheckEvidence(t, mem, cs.Id, ps.Id, "payment/github-ci", "failed")
 
 	// Non-account-admins cannot use override_checks.
 	for _, tc := range []struct {
@@ -240,19 +272,9 @@ func TestAdminOverrideChecksOnSubmitChangesetAndStack(t *testing.T) {
 		t.Fatalf("expected payment/unit block reason, got %v", err)
 	}
 
-	// Once payment/unit passes, overriding payment/github-ci lands even if a CheckRun is running.
-	if _, err := mem.Changesets.ReportCheckResult(ctx, cs.Id, "automation:unit", "payment/unit", "pass"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID: cs.Id,
-		PatchsetID:  ps.Id,
-		CheckName:   "payment/github-ci",
-		Provenance:  "automation",
-		Status:      "running",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	// Once payment/unit passes, overriding payment/github-ci lands even while payment/github-ci is running.
+	recordV2TestCheckEvidence(t, mem, cs.Id, ps.Id, "payment/unit", "passed")
+	recordV2TestCheckEvidence(t, mem, cs.Id, ps.Id, "payment/github-ci", "running")
 	if _, err := h.Changeset.SubmitChangeset(accAdmin, &corev1.SubmitChangesetRequest{
 		ChangesetId:               cs.Id,
 		ExpectedCurrentPatchsetId: ps.Id,
@@ -289,7 +311,7 @@ func TestAdminOverrideChecksOnSubmitChangesetAndStack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.Changeset.UpdateChangeset(bob, &corev1.UpdateChangesetRequest{
+	stackPS, err := h.Changeset.UpdateChangeset(bob, &corev1.UpdateChangesetRequest{
 		ChangesetId:  entryCS.Id,
 		BaseCommitId: ref.CommitId,
 		FileEdits: []*corev1.FileEdit{{
@@ -299,12 +321,11 @@ func TestAdminOverrideChecksOnSubmitChangesetAndStack(t *testing.T) {
 			ContentHash: blob.ContentHash,
 			Mode:        0o100644,
 		}},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Changesets.ReportCheckResult(ctx, entryCS.Id, "automation:unit", "payment/unit", "pass"); err != nil {
-		t.Fatal(err)
-	}
+	recordV2TestCheckEvidence(t, mem, entryCS.Id, stackPS.Id, "payment/unit", "passed")
 
 	// Writer bob rejected on SubmitStack with override_checks.
 	_, err = h.Stack.SubmitStack(bob, &corev1.SubmitStackRequest{

@@ -8,22 +8,16 @@ import (
 	"gitslice.io/gitslice/server/storage"
 )
 
-// captureActorAttribution builds a server-verified storage.ActorAttribution from
-// ctx (and authStore fallback when ctx carries only SubjectID) for subjectID.
 func captureActorAttribution(ctx context.Context, auth subjectLookupStore, subjectID string) storage.ActorAttribution {
 	return svckit.CaptureActorAttribution(ctx, auth, subjectID)
 }
 
-// withCapturedAttribution attaches captureActorAttribution(ctx, auth, subjectID)
-// onto ctx so downstream store writes persist accurate audit metadata.
 func withCapturedAttribution(ctx context.Context, auth subjectLookupStore, subjectID string) (context.Context, storage.ActorAttribution) {
 	return svckit.WithCapturedAttribution(ctx, auth, subjectID)
 }
 
-// enrichActorAttributions resolves acting_username, controller_username, and
-// daemon_name across one or more proto ActorAttribution messages in batches.
-func enrichActorAttributions(ctx context.Context, auth subjectLookupStore, agents storage.AgentStore, attrs ...*corev1.ActorAttribution) error {
-	return svckit.EnrichActorAttributions(ctx, auth, agents, attrs...)
+func enrichActorAttributions(ctx context.Context, auth subjectLookupStore, runners storage.RunnerStore, attrs ...*corev1.ActorAttribution) error {
+	return svckit.EnrichActorAttributions(ctx, auth, runners, attrs...)
 }
 
 func collectChangesetAttributions(changesets ...*corev1.Changeset) []*corev1.ActorAttribution {

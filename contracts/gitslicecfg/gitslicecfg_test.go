@@ -214,47 +214,53 @@ func TestUnifiedConfigHelpersAndEnvelope(t *testing.T) {
 	if IsUnifiedConfigPath(".gitslice/owners.yaml") || IsUnifiedConfigPath("config.yaml") || IsUnifiedConfigPath(".gitslice/sub/config.yaml") {
 		t.Fatal("IsUnifiedConfigPath matched invalid path")
 	}
-	if !IsAutomationSplitPath(".gitslice/automations/ci.yaml") || !IsAutomationSplitPath("/acme/app/.gitslice/automations/deploy.yml") {
-		t.Fatal("IsAutomationSplitPath failed on valid split paths")
+	if !IsWorkflowPath(".gitslice/workflows/ci.yaml") || !IsWorkflowPath("/acme/app/.gitslice/workflows/deploy.yml") {
+		t.Fatal("IsWorkflowPath failed on valid workflow paths")
 	}
-	if IsAutomationSplitPath(".gitslice/automations.yaml") || IsAutomationSplitPath(".gitslice/automations/sub/ci.yaml") || IsAutomationSplitPath(".gitslice/automations/ci.txt") {
-		t.Fatal("IsAutomationSplitPath matched invalid path")
+	if IsWorkflowPath(".gitslice/automations/ci.yaml") || IsWorkflowPath(".gitslice/workflows/sub/ci.yaml") || IsWorkflowPath(".gitslice/workflows/ci.txt") {
+		t.Fatal("IsWorkflowPath matched invalid path")
 	}
-	if got := AutomationSplitDir("/acme/app/.gitslice/automations/ci.yaml"); got != "/acme/app" {
-		t.Fatalf("AutomationSplitDir = %q, want /acme/app", got)
+	if got := WorkflowDir("/acme/app/.gitslice/workflows/ci.yaml"); got != "/acme/app" {
+		t.Fatalf("WorkflowDir = %q, want /acme/app", got)
 	}
-	if got := AutomationSplitName("/acme/app/.gitslice/automations/deploy.yml"); got != "deploy" {
-		t.Fatalf("AutomationSplitName = %q, want deploy", got)
+	if got := WorkflowName("/acme/app/.gitslice/workflows/deploy.yml"); got != "deploy" {
+		t.Fatalf("WorkflowName = %q, want deploy", got)
 	}
 	if got := ConfigDir("/acme/app/.gitslice/config.yaml", ".gitslice/owners.yaml"); got != "/acme/app" {
 		t.Fatalf("ConfigDir(unified) = %q, want /acme/app", got)
 	}
-	if got := ConfigDir("/acme/app/.gitslice/automations/ci.yaml", "automations.yaml"); got != "/acme/app" {
-		t.Fatalf("ConfigDir(split) = %q, want /acme/app", got)
+	if got := ConfigDir("/acme/app/.gitslice/workflows/ci.yaml", "config.yaml"); got != "/acme/app" {
+		t.Fatalf("ConfigDir(workflow) = %q, want /acme/app", got)
 	}
 
-	env, err := ParseUnifiedEnvelope([]byte("version: 1\nowners: []\nhooks: []\n"))
+	env, err := ParseUnifiedEnvelope([]byte("version: 2\nowners: []\nhooks: []\n"))
 	if err != nil {
 		t.Fatalf("ParseUnifiedEnvelope valid: %v", err)
 	}
-	if env.Version != 1 || env.Owners == nil || env.Hooks == nil || env.Merge != nil {
+	if env.Version != 2 || env.Owners == nil || env.Hooks == nil || env.Merge != nil {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
-	if _, err := ParseUnifiedEnvelope([]byte("version: 1\nunknown_section: true\n")); err == nil {
+	if _, err := ParseUnifiedEnvelope([]byte("version: 2\nunknown_section: true\n")); err == nil {
 		t.Fatal("expected unknown top-level key error")
 	}
-	if _, err := ParseUnifiedEnvelope([]byte("version: 2\n")); err == nil {
-		t.Fatal("expected version != 1 error")
+	if _, err := ParseUnifiedEnvelope([]byte("version: 2\nautomations: {}\n")); err == nil {
+		t.Fatal("expected retired automations top-level key error")
+	}
+	if _, err := ParseUnifiedEnvelope([]byte("version: 1\nowners: []\n")); err == nil {
+		t.Fatal("expected version != 2 error for version: 1")
+	}
+	if _, err := ParseUnifiedEnvelope([]byte("version: 3\n")); err == nil {
+		t.Fatal("expected version != 2 error for version: 3")
 	}
 }
 
 func TestSectionResolverUnifiedOnly(t *testing.T) {
 	files := map[string]string{
-		"/acme/.gitslice/config.yaml":     "version: 1\nowners:\n  - unified-root\n",
+		"/acme/.gitslice/config.yaml":     "version: 2\nowners:\n  - unified-root\n",
 		"/acme/.gitslice/owners.yaml":     "version: 1\nlegacy-root-ignored",
-		"/acme/app/.gitslice/config.yaml": "version: 1\nowners:\n  - unified-app\n",
+		"/acme/app/.gitslice/config.yaml": "version: 2\nowners:\n  - unified-app\n",
 		"/acme/app/.gitslice/owners.yaml": "version: 1\nlegacy-app-ignored",
-		"/acme/sub/.gitslice/config.yaml": "version: 1\nhooks: []\n",
+		"/acme/sub/.gitslice/config.yaml": "version: 2\nhooks: []\n",
 		"/acme/sub/.gitslice/owners.yaml": "version: 1\nlegacy-sub-ignored",
 	}
 	read := func(_ context.Context, _, p string) ([]byte, bool, error) {

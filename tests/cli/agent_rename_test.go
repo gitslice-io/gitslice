@@ -25,18 +25,18 @@ func TestRunnerRenameNamesARunnerEverywhereItIsShown(t *testing.T) {
 	defer cancel()
 	conn := dialTestGRPC(t, ts.addr)
 	defer conn.Close()
-	stream, err := corev1.NewAgentServiceClient(conn).Connect(ctx)
+	stream, err := corev1.NewRunnerServiceClient(conn).Connect(ctx)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	if err := stream.Send(&corev1.DaemonMessage{Payload: &corev1.DaemonMessage_Register{Register: &corev1.RegisterDaemon{Name: "grok-bot-ci", Runtime: "test", Version: "0.0.1"}}}); err != nil {
+	if err := stream.Send(&corev1.RunnerMessage{Payload: &corev1.RunnerMessage_Register{Register: &corev1.RegisterRunner{Name: "grok-bot-ci", Runtime: "workflow", Version: "0.0.1"}}}); err != nil {
 		t.Fatalf("send register: %v", err)
 	}
 	reg, err := stream.Recv()
-	if err != nil || reg.GetRegistered().GetDaemonId() == "" {
+	if err != nil || reg.GetRegistered().GetRunnerId() == "" {
 		t.Fatalf("register: %v, %v", reg, err)
 	}
-	id := reg.GetRegistered().GetDaemonId()
+	id := reg.GetRegistered().GetRunnerId()
 	runCLI(t, home, workspace, "slice", "set-runner", "acme/payment", id)
 
 	type daemonJSON struct {
@@ -70,7 +70,7 @@ func TestRunnerRenameNamesARunnerEverywhereItIsShown(t *testing.T) {
 	if text := runCLI(t, home, workspace, "runner", "status"); !strings.Contains(text, "Main CI (grok-bot-ci)") || !strings.Contains(text, "acme/payment") {
 		t.Fatalf("gs runner status:\n%s", text)
 	}
-	if show := runCLI(t, home, workspace, "slice", "info", "acme/payment"); !strings.Contains(show, "ci_daemon: Main CI") {
+	if show := runCLI(t, home, workspace, "slice", "info", "acme/payment"); !strings.Contains(show, "runners: Main CI") {
 		t.Fatalf("gs slice info:\n%s", show)
 	}
 	runCLI(t, home, workspace, "runner", "rename", id, "Primary CI")
@@ -82,7 +82,7 @@ func TestRunnerRenameNamesARunnerEverywhereItIsShown(t *testing.T) {
 	if d := status(); d.DisplayName != "" {
 		t.Fatalf("after --clear: %+v", d)
 	}
-	if show := runCLI(t, home, workspace, "slice", "info", "acme/payment"); !strings.Contains(show, "ci_daemon: grok-bot-ci") {
+	if show := runCLI(t, home, workspace, "slice", "info", "acme/payment"); !strings.Contains(show, "runners: grok-bot-ci") {
 		t.Fatalf("gs slice info after clearing:\n%s", show)
 	}
 
@@ -108,14 +108,14 @@ func TestRunnerExposeListsAndWithdrawsSlices(t *testing.T) {
 	defer cancel()
 	conn := dialTestGRPC(t, ts.addr)
 	defer conn.Close()
-	stream, err := corev1.NewAgentServiceClient(conn).Connect(ctx)
+	stream, err := corev1.NewRunnerServiceClient(conn).Connect(ctx)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	if err := stream.Send(&corev1.DaemonMessage{Payload: &corev1.DaemonMessage_Register{Register: &corev1.RegisterDaemon{Name: "expose-ci", Runtime: "test", Version: "0.0.1"}}}); err != nil {
+	if err := stream.Send(&corev1.RunnerMessage{Payload: &corev1.RunnerMessage_Register{Register: &corev1.RegisterRunner{Name: "expose-ci", Runtime: "workflow", Version: "0.0.1"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if reg, err := stream.Recv(); err != nil || reg.GetRegistered().GetDaemonId() == "" {
+	if reg, err := stream.Recv(); err != nil || reg.GetRegistered().GetRunnerId() == "" {
 		t.Fatalf("register: %v, %v", reg, err)
 	}
 	exposedTo := func() []string {

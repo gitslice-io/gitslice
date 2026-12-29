@@ -4,11 +4,11 @@ import (
 	"reflect"
 	"testing"
 
-	configv1 "gitslice.io/gitslice/proto/config/v1"
+	configv2 "gitslice.io/gitslice/proto/config/v2"
 )
 
 func TestValidateCacheConfigValidAndProto(t *testing.T) {
-	src := []byte(`version: 1
+	src := []byte(`version: 2
 cache:
   mounts:
     - name: cargo-target
@@ -28,20 +28,20 @@ cache:
       max_snapshots: 10
 `)
 
-	res := ValidateFile("/acme/app/.gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{
+	res := ValidateFile("/acme/app/.gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, src, Options{
 		IncludeParsed: true,
 	})
 	if !res.GetValid() {
 		t.Fatalf("expected valid config.yaml cache section, got issues: %+v", res.GetIssues())
 	}
-	if res.GetKind() != configv1.ConfigKind_CONFIG_KIND_CONFIG {
+	if res.GetKind() != configv2.ConfigKind_CONFIG_KIND_CONFIG {
 		t.Fatalf("kind = %v, want CONFIG_KIND_CONFIG", res.GetKind())
 	}
 	if !reflect.DeepEqual(res.GetEntries(), []string{"cache:cargo-target", "cache:node-modules"}) {
 		t.Fatalf("entries = %v, want [cache:cargo-target cache:node-modules]", res.GetEntries())
 	}
 	cfg := res.GetConfig()
-	if cfg == nil || cfg.GetVersion() != 1 || cfg.GetDir() != "/acme/app" || cfg.GetCache() == nil || len(cfg.GetCache().GetMounts()) != 2 {
+	if cfg == nil || cfg.GetVersion() != 2 || cfg.GetDir() != "/acme/app" || cfg.GetCache() == nil || len(cfg.GetCache().GetMounts()) != 2 {
 		t.Fatalf("unexpected parsed ConfigFile.Cache: %+v", cfg)
 	}
 	m0 := cfg.GetCache().GetMounts()[0]
@@ -54,14 +54,14 @@ cache:
 }
 
 func TestValidateCacheConfigInvalid(t *testing.T) {
-	bad := []byte(`version: 1
+	bad := []byte(`version: 2
 cache:
   mounts:
     - name: bad
       mount_path: ../escape
       key: "rust-{{os}}"
 `)
-	res := ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, bad, Options{})
+	res := ValidateFile(".gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, bad, Options{})
 	if res.GetValid() {
 		t.Fatal("expected invalid cache section with path traversal")
 	}
@@ -69,7 +69,7 @@ cache:
 		t.Fatalf("unexpected issues: %+v", res.GetIssues())
 	}
 
-	unknownField := []byte(`version: 1
+	unknownField := []byte(`version: 2
 cache:
   mounts:
     - name: bad
@@ -77,7 +77,7 @@ cache:
       key: "rust-{{os}}"
       bogus: 123
 `)
-	res2 := ValidateFile(".gitslice/config.yaml", configv1.ConfigKind_CONFIG_KIND_UNSPECIFIED, unknownField, Options{})
+	res2 := ValidateFile(".gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, unknownField, Options{})
 	if res2.GetValid() {
 		t.Fatal("expected invalid cache section with unknown field")
 	}

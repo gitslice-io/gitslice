@@ -29,8 +29,8 @@ func TestBlobAccessIsScopedToSliceWithPathHeadFallback(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Agents:     mem.Agents,
-		Checks:     mem.Checks,
+		Runners:     mem.Runners,
+		Workflows:     mem.Workflows,
 	}, mem.Objects, nil)
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 	data := []byte("slice-owned blob\n")

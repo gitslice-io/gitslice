@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/contracts/workflowspec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/storage"
@@ -47,7 +48,7 @@ func TestLandQueueRPCsAuthzAndLifecycle(t *testing.T) {
 	baseCommit := commitSliceFile(t, alice, h, mem, sliceRef, "/lqorg/app/README.md", "# app\n")
 
 	// Create a draft changeset by alice.
-	cs, ps := createDispatchTestPatchset(t, alice, h, sliceRef, baseCommit, "/lqorg/app/main.go", "package app\n", "add main")
+	cs, ps := createStandaloneChangesetWithPatchsetForSlice(t, alice, h, sliceRef, baseCommit, "add main", "/lqorg/app/main.go", "package app\n")
 
 	// Reader (bob) and outsider cannot EnqueueLand or CancelLand.
 	if _, err := h.Changeset.EnqueueLand(bob, &corev1.EnqueueLandRequest{ChangesetId: cs.Id}); status.Code(err) != codes.PermissionDenied {
@@ -128,25 +129,31 @@ func TestLandQueueWaitForChecksAndCancelLand(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Configure a required check via unified .gitslice/config.yaml!
-	baseCommit := commitSliceFile(t, alice, h, mem, sliceRef, "/waitorg/svc/.gitslice/config.yaml", `version: 1
+	// Configure a required check via unified v2 .gitslice/config.yaml!
+	baseCommit := commitSliceFile(t, alice, h, mem, sliceRef, "/waitorg/svc/.gitslice/config.yaml", `version: 2
 checks:
   ci:
+    required: true
+    runs_on: pool
+    container:
+      image: alpine
     run: echo ok
-    image: alpine
 `)
 
-	cs, ps := createDispatchTestPatchset(t, alice, h, sliceRef, baseCommit, "/waitorg/svc/a.go", "package svc\n", "wait test")
-	// Seed a running check run so wait_for_checks keeps it queued instead of evicting!
-	run, err := mem.Checks.CreateCheckRun(alice, storage.CheckRunInput{
+	cs, ps := createStandaloneChangesetWithPatchsetForSlice(t, alice, h, sliceRef, baseCommit, "wait test", "/waitorg/svc/a.go", "package svc\n")
+	// Claim the auto-queued check run so it is actively running while wait_for_checks holds the entry queued.
+	runs, _, err := mem.Workflows.ListRuns(alice, storage.WorkflowRunFilter{
+		AccountID:   "waitorg",
 		ChangesetID: cs.Id,
 		PatchsetID:  ps.Id,
-		CheckName:   "svc/ci",
-		Provenance:  "ci",
-		Status:      "running",
+		Limit:       10,
 	})
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("ListRuns = (%d, %v), want 1 queued check run", len(runs), err)
+	}
+	claimed, _, err := mem.Workflows.ClaimRunnerRun(alice, runs[0].ID, "rnr_wait", "rnr_wait/inst1", "wls_wait", 0, time.Minute, time.Minute)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("ClaimRunnerRun: %v", err)
 	}
 
 	if _, err := h.Changeset.EnqueueLand(alice, &corev1.EnqueueLandRequest{
@@ -177,9 +184,16 @@ checks:
 	}
 
 	// Now pass the check, re-enqueue, and verify it lands!
-	if _, err := mem.Checks.UpdateCheckRunStatus(alice, run.Id, "passed", 0, "ok"); err != nil {
-		t.Fatal(err)
+	exitZero := 0
+	if _, err := mem.Workflows.FinishRunAndPromoteStaged(alice, claimed.ID, claimed.ExecutionEpoch, "success", "", &exitZero); err != nil {
+		t.Fatalf("FinishRunAndPromoteStaged: %v", err)
 	}
+	finished, err := mem.Workflows.GetRun(alice, claimed.ID)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	h.Workflow.Engine.OnRunFinalized(alice, finished)
+
 	if _, err := h.Changeset.EnqueueLand(alice, &corev1.EnqueueLandRequest{
 		ChangesetId:               cs.Id,
 		ExpectedCurrentPatchsetId: ps.Id,
@@ -299,42 +313,63 @@ func TestEnrollAgentAndSameAccountRunnerRouting(t *testing.T) {
 		t.Fatalf("enrolled agent ResolveSlice(out-of-scope) err = %v, want PermissionDenied", err)
 	}
 
-	// Pillar 4B: Same-account runner matching WITHOUT SetAccountCIDaemon or ExposeRunner!
-	vmDaemon, err := mem.Agents.RegisterDaemon(alice, storage.AgentDaemonInput{
-		SubjectID: "user_alice", Account: "enrollorg", Name: "vm-runner", Runtime: "ci",
+	// Pillar 4B: Same-account runner matching WITHOUT SetAccountRunnerPool or ExposeRunner!
+	vmRunner, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{
+		SubjectID: "user_alice", Account: "enrollorg", Name: "vm-runner", Runtime: workflowRunnerRuntime,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.Agents.SetDaemonLabels(alice, vmDaemon.Id, []string{"prod-vm"}); err != nil {
-		t.Fatal(err)
-	}
-	vmConn := h.Agent.hub.RegisterDaemon(vmDaemon.Id, storage.InstanceKey(vmDaemon.Id, ""), 4)
-	defer h.Agent.hub.UnregisterDaemon(vmConn)
-
-	// 1. Targeted runs_on: [prod-vm] routes to vmDaemon in the same account without ExposeRunner.
-	apiSliceObj, err := mem.Slices.Resolve(alice, sliceRef)
+	vmRunner, err = mem.Runners.SetRunnerLabels(alice, vmRunner.Id, []string{"prod-vm"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if picked, refusal := h.Agent.dispatcher.pickDaemonForTargets(alice, apiSliceObj, []string{"prod-vm"}); picked != vmDaemon.Id || refusal != "" {
-		t.Fatalf("pickDaemonForTargets([prod-vm]) = (%q, %q), want (%q, \"\")", picked, refusal, vmDaemon.Id)
+	vmConn := h.Runner.hub.RegisterDaemon(vmRunner.Id, storage.InstanceKey(vmRunner.Id, ""), 4)
+	defer h.Runner.hub.UnregisterDaemon(vmConn)
+
+	// 1. Targeted runs_on labels route to vmRunner in the same account without ExposeRunner.
+	runnerEnrolled, _ := runnerAuthorizedForAccount(alice, vmRunner, "enrollorg", mem.Runners, mem.Slices)
+	if !runnerEnrolled {
+		t.Fatalf("expected same-account runner %s to be authorized for enrollorg", vmRunner.Id)
 	}
-	if picked, _ := h.Agent.dispatcher.pickDaemonForTargets(alice, apiSliceObj, []string{"nonexistent-label"}); picked != "" {
-		t.Fatalf("pickDaemonForTargets([nonexistent-label]) = %q, want empty", picked)
+	prodRun := storage.WorkflowRunRecord{
+		AccountID:       "enrollorg",
+		ExecutionTarget: "runner",
+		TrustClass:      string(workflowspec.TrustClassPool),
+	}
+	prodWF := workflowspec.CompiledWorkflow{
+		ExecutorKind: workflowspec.ExecutorBash,
+		RunsOn:       &workflowspec.RunsOn{TrustClass: workflowspec.TrustClassPool, Labels: []string{"prod-vm"}},
+	}
+	if !runnerMatchesWorkflowRun(vmRunner, "user_alice", prodRun, prodWF) {
+		t.Fatalf("expected vmRunner with label prod-vm to match prodWF")
+	}
+	missWF := workflowspec.CompiledWorkflow{
+		ExecutorKind: workflowspec.ExecutorBash,
+		RunsOn:       &workflowspec.RunsOn{TrustClass: workflowspec.TrustClassPool, Labels: []string{"nonexistent-label"}},
+	}
+	if runnerMatchesWorkflowRun(vmRunner, "user_alice", prodRun, missWF) {
+		t.Fatalf("vmRunner must not match nonexistent-label")
 	}
 
-	// 2. Unlabeled default check in unified .gitslice/config.yaml dispatches to same-account runner without ExposeRunner.
-	baseCommit := commitSliceFile(t, alice, h, mem, sliceRef, "/enrollorg/api/.gitslice/config.yaml", `version: 1
+	// 2. Unlabeled pool check in unified v2 .gitslice/config.yaml dispatches to same-account runner without ExposeRunner.
+	baseCommit := commitSliceFile(t, alice, h, mem, sliceRef, "/enrollorg/api/.gitslice/config.yaml", `version: 2
 checks:
   unit-test:
-    image: alpine
+    runs_on: pool
+    container:
+      image: alpine
     run: echo unit
 `)
-	_, _ = createDispatchTestPatchset(t, alice, h, sliceRef, baseCommit, "/enrollorg/api/app.go", "package api\n", "unit check")
-	msg := waitForRunChecksMessage(t, vmConn)
-	if len(msg.Checks) != 1 || msg.Checks[0].Name != "api/unit-test" {
-		t.Fatalf("expected api/unit-test dispatched to same-account runner without ExposeRunner, got %+v", msg.Checks)
+	_, _ = createStandaloneChangesetWithPatchsetForSlice(t, alice, h, sliceRef, baseCommit, "unit check", "/enrollorg/api/app.go", "package api\n")
+	select {
+	case msg := <-vmConn.Send:
+		assign := msg.GetAssignRuns()
+		if assign == nil || len(assign.GetRuns()) != 1 || assign.GetRuns()[0].GetWorkflowId() != "api/unit-test" {
+			t.Fatalf("expected api/unit-test dispatched to same-account runner without ExposeRunner, got %+v", msg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for AssignRuns on same-account runner")
 	}
 }
 
@@ -352,9 +387,9 @@ func TestUnifiedConfigFolderPolicySchemasAndResolveSliceSize(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Commit a JSON schema and unified .gitslice/config.yaml containing owners, schemas, and checks!
+	// Commit a JSON schema and unified v2 .gitslice/config.yaml containing owners, schemas, and checks!
 	_ = commitSliceFile(t, alice, h, mem, sliceRef, "/cfgorg/svc/item.schema.json", `{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}`)
-	baseCommit := commitSliceFile(t, alice, h, mem, sliceRef, "/cfgorg/svc/.gitslice/config.yaml", `version: 1
+	baseCommit := commitSliceFile(t, alice, h, mem, sliceRef, "/cfgorg/svc/.gitslice/config.yaml", `version: 2
 owners:
   rules:
     - paths: ["**"]
@@ -366,12 +401,15 @@ schemas:
       schema: item.schema.json
 checks:
   unit:
-    image: alpine
+    required: false
+    runs_on: pool
+    container:
+      image: alpine
     run: echo ok
 `)
 
 	// 1. GetFolderPolicy reads owners and checks directly from .gitslice/config.yaml!
-	pol, err := h.Automation.GetFolderPolicy(alice, &corev1.GetFolderPolicyRequest{Path: "/cfgorg/svc"})
+	pol, err := h.Workflow.GetFolderPolicy(alice, &corev1.GetFolderPolicyRequest{Path: "/cfgorg/svc"})
 	if err != nil {
 		t.Fatalf("GetFolderPolicy: %v", err)
 	}
@@ -383,7 +421,7 @@ checks:
 	}
 
 	// 2. validateChangesetFileSchemas enforces schemas defined in .gitslice/config.yaml on submit!
-	badCS, badPS := createDispatchTestPatchset(t, alice, h, sliceRef, baseCommit, "/cfgorg/svc/data/item.json", `{"wrong": 1}`, "bad schema json")
+	badCS, badPS := createStandaloneChangesetWithPatchsetForSlice(t, alice, h, sliceRef, baseCommit, "bad schema json", "/cfgorg/svc/data/item.json", `{"wrong": 1}`)
 	if _, err := h.Changeset.SubmitChangeset(alice, &corev1.SubmitChangesetRequest{
 		ChangesetId:               badCS.Id,
 		ExpectedCurrentPatchsetId: badPS.Id,
@@ -391,16 +429,25 @@ checks:
 		t.Fatalf("expected schema validation failure from config.yaml, got err=%v", err)
 	}
 
-	// 3. ServeValidateHTTP validates unified .gitslice/config.yaml body!
-	valReq := httptest.NewRequest(http.MethodPost, "/automations/validate?path=.gitslice/config.yaml", strings.NewReader("version: 1\nchecks:\n  unit:\n    image: alpine\n    run: echo ok\n")).WithContext(alice)
+	// 3. ServeConfigValidateHTTP validates unified v2 .gitslice/config.yaml body!
+	valBody, _ := json.Marshal(map[string]string{
+		"account": "cfgorg",
+		"folder":  "/cfgorg/svc",
+		"path":    "/cfgorg/svc/.gitslice/config.yaml",
+		"content": "version: 2\nchecks:\n  unit:\n    runs_on: pool\n    container:\n      image: alpine\n    run: echo ok\n",
+	})
+	valReq := httptest.NewRequest(http.MethodPost, "/v1/config/validate", strings.NewReader(string(valBody))).WithContext(alice)
 	valRec := httptest.NewRecorder()
-	h.Automation.ServeValidateHTTP(valRec, valReq)
+	h.Workflow.ServeConfigValidateHTTP(valRec, valReq)
 	if valRec.Code != http.StatusOK {
-		t.Fatalf("ServeValidateHTTP status = %d body=%s", valRec.Code, valRec.Body.String())
+		t.Fatalf("ServeConfigValidateHTTP status = %d body=%s", valRec.Code, valRec.Body.String())
 	}
-	var valResp automationValidateResponse
-	if err := json.Unmarshal(valRec.Body.Bytes(), &valResp); err != nil || !valResp.Valid || valResp.AutomationCount != 1 {
-		t.Fatalf("ServeValidateHTTP resp = %+v, err=%v", valResp, err)
+	var valResp struct {
+		Valid  bool                  `json:"valid"`
+		Issues []configValidateIssue `json:"issues"`
+	}
+	if err := json.Unmarshal(valRec.Body.Bytes(), &valResp); err != nil || !valResp.Valid || len(valResp.Issues) != 0 {
+		t.Fatalf("ServeConfigValidateHTTP resp = %+v, err=%v", valResp, err)
 	}
 
 	// 4. Pillar 5: ResolveSlice populates EstimatedFileCount and EstimatedTotalBytes!

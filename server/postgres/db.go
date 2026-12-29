@@ -53,11 +53,10 @@ type DB struct {
 	repository     *RepositoryStore
 	slices         *SliceStore
 	changesets     *ChangesetStore
-	agents         *AgentStore
-	checks         *CheckStore
+	runners        *RunnerStore
+	workflows      *WorkflowV2Store
 	events         *EventStore
 	domainEvents   *DomainEventStore
-	automations    *AutomationStore
 	issues         *IssueStore
 	releases       *ReleaseStore
 	codeIntel      *CodeIntelStore
@@ -307,17 +306,12 @@ func (d *DB) Changesets() *ChangesetStore {
 	return d.changesets
 }
 
-func (d *DB) Agents() *AgentStore {
-	return d.agents
+func (d *DB) Runners() *RunnerStore {
+	return d.runners
 }
 
-func (d *DB) Checks() *CheckStore {
-	return d.checks
-}
-
-// Triggers returns the trigger run store (design/34_triggers.md).
-func (d *DB) Automations() *AutomationStore {
-	return d.automations
+func (d *DB) Workflows() *WorkflowV2Store {
+	return d.workflows
 }
 
 // Events returns the event log store used by triggers and Git mirrors.
@@ -443,11 +437,10 @@ func (d *DB) initStores() {
 		leases:       d.leases,
 		globalFreeze: d.globalFreeze,
 	}
-	d.agents = &AgentStore{db: d.db}
-	d.checks = &CheckStore{db: d.db, readPool: d.readPool, objects: d.logObjects}
+	d.runners = &RunnerStore{db: d.db}
+	d.workflows = &WorkflowV2Store{db: d.db, dialect: d.dialect, objects: d.logObjects}
 	d.events = &EventStore{db: d.db}
 	d.domainEvents = &DomainEventStore{db: d.db}
-	d.automations = &AutomationStore{db: d.db, objects: d.logObjects}
 	d.issues = &IssueStore{db: d.db, readPool: d.readPool}
 	d.releases = &ReleaseStore{db: d.db, readPool: d.readPool}
 	d.codeIntel = &CodeIntelStore{db: d.db, readPool: d.readPool}

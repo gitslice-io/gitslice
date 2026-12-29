@@ -1,6 +1,7 @@
 // Package docgen generates the web Config Reference TypeScript data module
-// directly from proto/config/v1/*.proto descriptors, custom YAML doc options,
-// and leading proto comments.
+// directly from proto/config/v2/*.proto (and referenced proto/config/v1/*.proto
+// section and slice manifest descriptors), custom YAML doc options, and leading
+// proto comments.
 package docgen
 
 import (
@@ -19,9 +20,10 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 
 	configv1 "gitslice.io/gitslice/proto/config/v1"
+	configv2 "gitslice.io/gitslice/proto/config/v2"
 )
 
-// ConfigFileDocData is the generated documentation model for one .gitslice/*.yaml file.
+// ConfigFileDocData is the generated documentation model for one documented config file.
 type ConfigFileDocData struct {
 	Filename     string                `json:"filename"`
 	Slug         string                `json:"slug"`
@@ -55,34 +57,67 @@ type ConfigFieldDocData struct {
 	RefObjectID   string   `json:"refObjectId,omitempty"`
 }
 
-// protoComments stores leading comments extracted from a .proto source file.
+type fileDocMeta interface {
+	GetFilename() string
+	GetSlug() string
+	GetTitle() string
+	GetGuideSection() string
+	GetGuideLabel() string
+	GetResolution() string
+}
+
+type fieldDocMeta interface {
+	GetYamlName() string
+	GetYamlType() string
+	GetRequired() bool
+	GetDefaultValue() string
+	GetAllowedValues() []string
+	GetInternal() bool
+	GetInlineInParent() bool
+	GetExcludeFields() []string
+}
+
+// protoComments stores leading comments extracted from .proto source files,
+// keyed by fully-qualified message name (e.g. "gitslice.config.v2.ConfigFile").
 type protoComments struct {
-	messages map[string]string            // message name -> comment
-	fields   map[string]map[string]string // message name -> proto field name -> comment
-	declared map[string]map[string]bool   // message name -> proto field name -> exists in .proto
+	messages map[string]string            // full message name -> comment
+	fields   map[string]map[string]string // full message name -> proto field name -> comment
+	declared map[string]map[string]bool   // full message name -> proto field name -> exists in .proto
 }
 
 var (
 	reMessageDecl = regexp.MustCompile(`^message\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{`)
 	reEnumDecl    = regexp.MustCompile(`^enum\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{`)
+	reOneofDecl   = regexp.MustCompile(`^oneof\s+[A-Za-z_][A-Za-z0-9_]*\s*\{`)
 	reFieldDecl   = regexp.MustCompile(`^(?:repeated\s+|optional\s+)?(?:map<[^<>]+>|[A-Za-z0-9_.]+)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*\d+`)
 )
 
-// Extract builds the deterministic documentation model for every config schema
-// registered in package gitslice.config.v1 that carries a file_doc option.
+// Extract builds the deterministic documentation model for every v2 config
+// schema (package gitslice.config.v2 roots plus gitslice.config.v1.SliceManifestFile).
 func Extract(protoDir string) ([]ConfigFileDocData, error) {
-	// Ensure configv1 descriptors are linked and registered.
+	// Ensure configv2 and referenced configv1 descriptors are linked and registered.
+	_ = configv2.File_proto_config_v2_doc_options_proto
+	_ = configv2.File_proto_config_v2_config_proto
+	_ = configv2.File_proto_config_v2_workflow_proto
+	_ = configv2.File_proto_config_v2_template_proto
+	_ = configv2.File_proto_config_v2_validate_proto
 	_ = configv1.File_proto_config_v1_doc_options_proto
 	_ = configv1.File_proto_config_v1_config_proto
+	_ = configv1.File_proto_config_v1_slice_proto
+	_ = configv1.File_proto_config_v1_hooks_proto
+	_ = configv1.File_proto_config_v1_owners_proto
+	_ = configv1.File_proto_config_v1_merge_proto
+	_ = configv1.File_proto_config_v1_cache_proto
+	_ = configv1.File_proto_config_v1_agent_proto
 
 	type rootEntry struct {
 		fileDesc protoreflect.FileDescriptor
 		msgDesc  protoreflect.MessageDescriptor
-		fileDoc  *configv1.ConfigFileDoc
+		fileDoc  fileDocMeta
 	}
 
 	var roots []rootEntry
-	protoregistry.GlobalFiles.RangeFilesByPackage("gitslice.config.v1", func(fd protoreflect.FileDescriptor) bool {
+	protoregistry.GlobalFiles.RangeFilesByPackage("gitslice.config.v2", func(fd protoreflect.FileDescriptor) bool {
 		msgs := fd.Messages()
 		for i := 0; i < msgs.Len(); i++ {
 			md := msgs.Get(i)
@@ -98,54 +133,93 @@ func Extract(protoDir string) ([]ConfigFileDocData, error) {
 		return true
 	})
 
-	if len(roots) == 0 {
-		return nil, fmt.Errorf("no proto messages with (file_doc) option found in package gitslice.config.v1")
+	// Include SliceManifestFile from gitslice.config.v1 (referenced by v2 ValidateConfigResponse).
+	if sliceFD := configv1.File_proto_config_v1_slice_proto; sliceFD != nil {
+		if md := sliceFD.Messages().ByName("SliceManifestFile"); md != nil {
+			if doc := getFileDoc(md); doc != nil {
+				roots = append(roots, rootEntry{
+					fileDesc: sliceFD,
+					msgDesc:  md,
+					fileDoc:  doc,
+				})
+			}
+		}
 	}
 
+	if len(roots) == 0 {
+		return nil, fmt.Errorf("no proto messages with (file_doc) option found in package gitslice.config.v2")
+	}
+
+	rootOrder := func(filename string) int {
+		switch filename {
+		case "config.yaml":
+			return 0
+		case "workflows/<name>.yaml":
+			return 1
+		case "<dir>/<name>.yaml":
+			return 2
+		case "slices/<slice>.yaml":
+			return 3
+		default:
+			return 4
+		}
+	}
 	sort.Slice(roots, func(i, j int) bool {
 		fi, fj := roots[i].fileDoc.GetFilename(), roots[j].fileDoc.GetFilename()
-		if fi != fj {
-			if fi == "config.yaml" {
-				return true
-			}
-			if fj == "config.yaml" {
-				return false
-			}
+		oi, oj := rootOrder(fi), rootOrder(fj)
+		if oi != oj {
+			return oi < oj
 		}
 		return fi < fj
 	})
 
 	out := make([]ConfigFileDocData, 0, len(roots))
 	for _, r := range roots {
-		protoPath := filepath.Join(protoDir, filepath.Base(r.fileDesc.Path()))
-		comments, err := parseProtoComments(protoPath)
+		protoPath := resolveProtoFilePath(protoDir, r.fileDesc.Path())
+		comments, err := parseProtoComments(protoPath, string(r.fileDesc.Package()))
 		if err != nil {
 			return nil, fmt.Errorf("parse comments from %s: %w", protoPath, err)
 		}
 		if err := verifyProtoInSync(r.fileDesc, comments); err != nil {
 			return nil, fmt.Errorf("%s out of sync with compiled .pb.go (run `make proto`): %w", r.fileDesc.Path(), err)
 		}
-		imports := r.fileDesc.Imports()
-		for i := 0; i < imports.Len(); i++ {
-			impPath := filepath.Join(protoDir, filepath.Base(imports.Get(i).Path()))
-			if impPath == protoPath {
-				continue
-			}
-			impComments, impErr := parseProtoComments(impPath)
-			if impErr != nil {
-				continue
-			}
-			for msgName, msgComment := range impComments.messages {
-				if _, exists := comments.messages[msgName]; !exists {
-					comments.messages[msgName] = msgComment
+
+		// Recursively load comments from all transitive imports in gitslice.config.{v1,v2}.
+		visited := map[string]bool{r.fileDesc.Path(): true}
+		importQueue := []protoreflect.FileDescriptor{r.fileDesc}
+		for len(importQueue) > 0 {
+			curFD := importQueue[0]
+			importQueue = importQueue[1:]
+			imports := curFD.Imports()
+			for i := 0; i < imports.Len(); i++ {
+				impFD := imports.Get(i).FileDescriptor
+				if impFD == nil || visited[impFD.Path()] {
+					continue
 				}
-			}
-			for msgName, fieldMap := range impComments.fields {
-				if _, exists := comments.fields[msgName]; !exists {
-					comments.fields[msgName] = fieldMap
+				visited[impFD.Path()] = true
+				pkg := string(impFD.Package())
+				if pkg != "gitslice.config.v2" && pkg != "gitslice.config.v1" {
+					continue
+				}
+				importQueue = append(importQueue, impFD)
+				impPath := resolveProtoFilePath(protoDir, impFD.Path())
+				impComments, impErr := parseProtoComments(impPath, pkg)
+				if impErr != nil {
+					continue
+				}
+				for fullName, msgComment := range impComments.messages {
+					if _, exists := comments.messages[fullName]; !exists {
+						comments.messages[fullName] = msgComment
+					}
+				}
+				for fullName, fieldMap := range impComments.fields {
+					if _, exists := comments.fields[fullName]; !exists {
+						comments.fields[fullName] = fieldMap
+					}
 				}
 			}
 		}
+
 		docData, err := buildConfigFileDoc(r.fileDesc, r.msgDesc, r.fileDoc, comments)
 		if err != nil {
 			return nil, fmt.Errorf("build docs for %s: %w", r.fileDoc.GetFilename(), err)
@@ -153,6 +227,21 @@ func Extract(protoDir string) ([]ConfigFileDocData, error) {
 		out = append(out, docData)
 	}
 	return out, nil
+}
+
+func resolveProtoFilePath(protoDir, fdPath string) string {
+	// Standard layout: protoDir is ".../proto/config/v2" and fdPath is "proto/config/v2/config.proto" or "proto/config/v1/slice.proto".
+	cleanDir := filepath.Clean(protoDir)
+	repoRoot := filepath.Clean(filepath.Join(cleanDir, "..", "..", ".."))
+	candidate := filepath.Join(repoRoot, filepath.FromSlash(fdPath))
+	if _, err := os.Stat(candidate); err == nil {
+		return candidate
+	}
+	// Fallback for relative protoDir like "proto/config/v2" run from repo root.
+	if _, err := os.Stat(filepath.FromSlash(fdPath)); err == nil {
+		return filepath.FromSlash(fdPath)
+	}
+	return filepath.Join(cleanDir, filepath.Base(fdPath))
 }
 
 // GenerateTypeScript renders web/src/routes/doc/configReferenceData.generated.ts.
@@ -172,7 +261,7 @@ func GenerateTypeScript(protoDir string) ([]byte, error) {
 	payload := bytes.TrimRight(payloadBuf.Bytes(), "\n")
 
 	var buf bytes.Buffer
-	buf.WriteString("// Code generated by contracts/configvalidate/docgen from proto/config/v1/*.proto; DO NOT EDIT.\n")
+	buf.WriteString("// Code generated by contracts/configvalidate/docgen from proto/config/v2/*.proto (and proto/config/v1/*.proto sections); DO NOT EDIT.\n")
 	buf.WriteString("// Regenerate with: make proto (or cd contracts && go generate ./configvalidate)\n\n")
 	buf.WriteString("export interface GeneratedConfigField {\n")
 	buf.WriteString("  key: string;\n")
@@ -208,17 +297,22 @@ func GenerateTypeScript(protoDir string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+func isDocumentedConfigPackage(pkg protoreflect.FullName) bool {
+	return pkg == "gitslice.config.v2" || pkg == "gitslice.config.v1"
+}
+
 func buildConfigFileDoc(
 	fd protoreflect.FileDescriptor,
 	root protoreflect.MessageDescriptor,
-	fileDoc *configv1.ConfigFileDoc,
+	fileDoc fileDocMeta,
 	comments *protoComments,
 ) (ConfigFileDocData, error) {
 	if strings.TrimSpace(fileDoc.GetFilename()) == "" || strings.TrimSpace(fileDoc.GetSlug()) == "" {
 		return ConfigFileDocData{}, fmt.Errorf("file_doc on %s must set filename and slug", root.Name())
 	}
 
-	rootSummary := cleanRootSummary(string(root.Name()), fileDoc.GetFilename(), comments.messages[string(root.Name())])
+	rootFull := string(root.FullName())
+	rootSummary := cleanRootSummary(string(root.Name()), fileDoc.GetFilename(), lookupMessageDescription(rootFull, string(root.Name()), comments))
 	if rootSummary == "" {
 		return ConfigFileDocData{}, fmt.Errorf("root message %s is missing a leading doc comment", root.Name())
 	}
@@ -235,7 +329,7 @@ func buildConfigFileDoc(
 
 	// First pass: discover reachable non-inlined nested messages in deterministic order
 	// so fields can link to them via refObjectId.
-	queued := map[string]bool{string(root.Name()): true}
+	queued := map[string]bool{rootFull: true}
 	queue := []queueItem{{msg: root, path: "Top-level"}}
 	ordered := []queueItem{}
 
@@ -262,12 +356,12 @@ func buildConfigFileDoc(
 					continue
 				}
 				target, childPath := fieldTargetMessage(f, parentPath, fdoc)
-				if target == nil || target.FullName().Parent() != fd.Package() {
+				if target == nil || !isDocumentedConfigPackage(target.FullName().Parent()) {
 					continue
 				}
-				name := string(target.Name())
-				if !queued[name] {
-					queued[name] = true
+				fullName := string(target.FullName())
+				if !queued[fullName] {
+					queued[fullName] = true
 					queue = append(queue, queueItem{msg: target, path: childPath})
 				}
 			}
@@ -278,14 +372,15 @@ func buildConfigFileDoc(
 	objects := make([]ConfigObjectDocData, 0, len(ordered))
 	for _, item := range ordered {
 		msgName := string(item.msg.Name())
-		desc := strings.TrimSpace(comments.messages[msgName])
+		fullName := string(item.msg.FullName())
+		desc := lookupMessageDescription(fullName, msgName, comments)
 		if item.msg == root {
 			desc = rootSummary
 		} else {
 			desc = cleanMessageDescription(msgName, desc)
 		}
 		if desc == "" {
-			return ConfigFileDocData{}, fmt.Errorf("message %s is missing a leading doc comment", msgName)
+			return ConfigFileDocData{}, fmt.Errorf("message %s is missing a leading doc comment", fullName)
 		}
 
 		fields, err := extractMessageFields(item.msg, comments, queued, objectIDFor, nil)
@@ -324,6 +419,7 @@ func extractMessageFields(
 	exclude map[string]bool,
 ) ([]ConfigFieldDocData, error) {
 	msgName := string(md.Name())
+	fullName := string(md.FullName())
 	fields := md.Fields()
 	var out []ConfigFieldDocData
 	for i := 0; i < fields.Len(); i++ {
@@ -348,14 +444,14 @@ func extractMessageFields(
 			continue
 		}
 
-		desc := strings.TrimSpace(comments.fields[msgName][protoName])
-		if desc == "" {
-			return nil, fmt.Errorf("field %s.%s is missing a leading doc comment", msgName, protoName)
-		}
-
 		yamlKey := protoName
 		if fdoc != nil && strings.TrimSpace(fdoc.GetYamlName()) != "" {
 			yamlKey = strings.TrimSpace(fdoc.GetYamlName())
+		}
+
+		desc := lookupFieldDescription(fullName, msgName, protoName, yamlKey, comments)
+		if desc == "" {
+			return nil, fmt.Errorf("field %s.%s is missing a leading doc comment", fullName, protoName)
 		}
 
 		yamlType := formatFieldType(f)
@@ -364,7 +460,7 @@ func extractMessageFields(
 		}
 
 		var refObjectID string
-		if target, _ := fieldTargetMessage(f, "", fdoc); target != nil && knownObjects[string(target.Name())] {
+		if target, _ := fieldTargetMessage(f, "", fdoc); target != nil && knownObjects[string(target.FullName())] {
 			refObjectID = objectIDFor(target)
 		}
 
@@ -386,7 +482,7 @@ func extractMessageFields(
 	return out, nil
 }
 
-func fieldTargetMessage(f protoreflect.FieldDescriptor, parentPath string, fdoc *configv1.ConfigFieldDoc) (protoreflect.MessageDescriptor, string) {
+func fieldTargetMessage(f protoreflect.FieldDescriptor, parentPath string, fdoc fieldDocMeta) (protoreflect.MessageDescriptor, string) {
 	key := string(f.Name())
 	if fdoc != nil && strings.TrimSpace(fdoc.GetYamlName()) != "" {
 		key = strings.TrimSpace(fdoc.GetYamlName())
@@ -449,31 +545,53 @@ func scalarTypeName(f protoreflect.FieldDescriptor) string {
 	}
 }
 
-func getFileDoc(md protoreflect.MessageDescriptor) *configv1.ConfigFileDoc {
+func getFileDoc(md protoreflect.MessageDescriptor) fileDocMeta {
 	opts := md.Options()
-	if opts == nil || !proto.HasExtension(opts, configv1.E_FileDoc) {
+	if opts == nil {
 		return nil
 	}
-	val, _ := proto.GetExtension(opts, configv1.E_FileDoc).(*configv1.ConfigFileDoc)
-	return val
+	if proto.HasExtension(opts, configv2.E_FileDoc) {
+		if val, ok := proto.GetExtension(opts, configv2.E_FileDoc).(*configv2.ConfigFileDoc); ok && val != nil {
+			return val
+		}
+	}
+	if proto.HasExtension(opts, configv1.E_FileDoc) {
+		if val, ok := proto.GetExtension(opts, configv1.E_FileDoc).(*configv1.ConfigFileDoc); ok && val != nil {
+			return val
+		}
+	}
+	return nil
 }
 
-func getFieldDoc(fd protoreflect.FieldDescriptor) *configv1.ConfigFieldDoc {
+func getFieldDoc(fd protoreflect.FieldDescriptor) fieldDocMeta {
 	opts := fd.Options()
-	if opts == nil || !proto.HasExtension(opts, configv1.E_FieldDoc) {
+	if opts == nil {
 		return nil
 	}
-	val, _ := proto.GetExtension(opts, configv1.E_FieldDoc).(*configv1.ConfigFieldDoc)
-	return val
+	if proto.HasExtension(opts, configv2.E_FieldDoc) {
+		if val, ok := proto.GetExtension(opts, configv2.E_FieldDoc).(*configv2.ConfigFieldDoc); ok && val != nil {
+			return val
+		}
+	}
+	if proto.HasExtension(opts, configv1.E_FieldDoc) {
+		if val, ok := proto.GetExtension(opts, configv1.E_FieldDoc).(*configv1.ConfigFieldDoc); ok && val != nil {
+			return val
+		}
+	}
+	return nil
 }
 
 func cleanRootSummary(msgName, filename, raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	prefix := fmt.Sprintf("%s is the canonical schema for .gitslice/%s.", msgName, filename)
-	if strings.HasPrefix(trimmed, prefix) {
-		rest := strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
-		if rest != "" {
-			return rest
+	for _, prefix := range []string{
+		fmt.Sprintf("%s is the canonical v2 schema for .gitslice/%s.", msgName, filename),
+		fmt.Sprintf("%s is the canonical schema for .gitslice/%s.", msgName, filename),
+	} {
+		if strings.HasPrefix(trimmed, prefix) {
+			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+			if rest != "" {
+				return rest
+			}
 		}
 	}
 	return trimmed
@@ -481,7 +599,7 @@ func cleanRootSummary(msgName, filename, raw string) string {
 
 func cleanMessageDescription(msgName, raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	for _, verb := range []string{" is ", " defines ", " describes ", " declares "} {
+	for _, verb := range []string{" is ", " defines ", " describes ", " declares ", " configures ", " selects "} {
 		prefix := msgName + verb
 		if strings.HasPrefix(trimmed, prefix) {
 			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
@@ -510,7 +628,7 @@ func toSet(items []string) map[string]bool {
 	return out
 }
 
-func parseProtoComments(path string) (*protoComments, error) {
+func parseProtoComments(path, pkgName string) (*protoComments, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -527,6 +645,7 @@ func parseProtoComments(path string) (*protoComments, error) {
 	var curMsg string
 	braceDepth := 0
 	msgDepth := 0
+	oneofDepth := 0
 	inOptionBlock := false
 
 	scanner := bufio.NewScanner(f)
@@ -554,13 +673,14 @@ func parseProtoComments(path string) (*protoComments, error) {
 
 		if curMsg == "" {
 			if m := reMessageDecl.FindStringSubmatch(code); m != nil {
-				curMsg = m[1]
+				curMsg = pkgName + "." + m[1]
 				res.messages[curMsg] = strings.Join(pending, " ")
 				res.fields[curMsg] = map[string]string{}
 				res.declared[curMsg] = map[string]bool{}
 				pending = nil
 				braceDepth += strings.Count(code, "{") - strings.Count(code, "}")
 				msgDepth = braceDepth
+				oneofDepth = 0
 				if braceDepth == 0 {
 					curMsg = ""
 				}
@@ -585,6 +705,7 @@ func parseProtoComments(path string) (*protoComments, error) {
 			if braceDepth < msgDepth {
 				curMsg = ""
 				msgDepth = 0
+				oneofDepth = 0
 			}
 			pending = nil
 			continue
@@ -599,7 +720,14 @@ func parseProtoComments(path string) (*protoComments, error) {
 			continue
 		}
 
-		if braceDepth == msgDepth {
+		if braceDepth == msgDepth && reOneofDecl.MatchString(code) {
+			braceDepth += strings.Count(code, "{") - strings.Count(code, "}")
+			oneofDepth = braceDepth
+			pending = nil
+			continue
+		}
+
+		if braceDepth == msgDepth || (oneofDepth > 0 && braceDepth == oneofDepth) {
 			if m := reFieldDecl.FindStringSubmatch(code); m != nil {
 				fieldName := m[1]
 				res.declared[curMsg][fieldName] = true
@@ -615,9 +743,13 @@ func parseProtoComments(path string) (*protoComments, error) {
 		}
 
 		braceDepth += strings.Count(code, "{") - strings.Count(code, "}")
+		if oneofDepth > 0 && braceDepth < oneofDepth {
+			oneofDepth = 0
+		}
 		if braceDepth < msgDepth {
 			curMsg = ""
 			msgDepth = 0
+			oneofDepth = 0
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -627,15 +759,16 @@ func parseProtoComments(path string) (*protoComments, error) {
 }
 
 func verifyProtoInSync(fd protoreflect.FileDescriptor, comments *protoComments) error {
+	pkgPrefix := string(fd.Package()) + "."
 	msgs := fd.Messages()
 	compiledMsgs := map[string]bool{}
 	for i := 0; i < msgs.Len(); i++ {
 		md := msgs.Get(i)
-		msgName := string(md.Name())
-		compiledMsgs[msgName] = true
-		declaredFields, ok := comments.declared[msgName]
+		fullName := string(md.FullName())
+		compiledMsgs[fullName] = true
+		declaredFields, ok := comments.declared[fullName]
 		if !ok {
-			return fmt.Errorf("compiled message %s not found in .proto source", msgName)
+			return fmt.Errorf("compiled message %s not found in .proto source", fullName)
 		}
 		compiledFields := map[string]bool{}
 		fields := md.Fields()
@@ -643,18 +776,18 @@ func verifyProtoInSync(fd protoreflect.FileDescriptor, comments *protoComments) 
 			fn := string(fields.Get(j).Name())
 			compiledFields[fn] = true
 			if !declaredFields[fn] {
-				return fmt.Errorf("compiled field %s.%s not found in .proto source", msgName, fn)
+				return fmt.Errorf("compiled field %s.%s not found in .proto source", fullName, fn)
 			}
 		}
 		for fn := range declaredFields {
 			if !compiledFields[fn] {
-				return fmt.Errorf("proto field %s.%s missing from compiled .pb.go", msgName, fn)
+				return fmt.Errorf("proto field %s.%s missing from compiled .pb.go", fullName, fn)
 			}
 		}
 	}
-	for msgName := range comments.declared {
-		if !compiledMsgs[msgName] {
-			return fmt.Errorf("proto message %s missing from compiled .pb.go", msgName)
+	for fullName := range comments.declared {
+		if strings.HasPrefix(fullName, pkgPrefix) && !compiledMsgs[fullName] {
+			return fmt.Errorf("proto message %s missing from compiled .pb.go", fullName)
 		}
 	}
 	return nil

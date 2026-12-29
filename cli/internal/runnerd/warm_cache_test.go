@@ -140,7 +140,7 @@ func TestRunnerWarmCacheHydrationGreenWritebackAndDraftIsolation(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell command assertions assume POSIX sh")
 	}
-	cacheYAML := `version: 1
+	cacheYAML := `version: 2
 cache:
   mounts:
     - name: build-out
@@ -180,12 +180,12 @@ cache:
 	defer stop()
 
 	newDaemon := func() (*Daemon, *SendQueue) {
-		sq := &SendQueue{Ch: make(chan *corev1.DaemonMessage, 64), Done: make(chan struct{})}
+		sq := &SendQueue{Ch: make(chan *corev1.RunnerMessage, 64), Done: make(chan struct{})}
 		d := newTestCheckDaemon(t)
 		d.Host.ServerAddr = addr
 		d.BaseCtx = context.Background()
 		d.SendQueue = sq
-		d.checkRuns = map[string]context.CancelFunc{}
+		d.checkRuns = map[string]activeRunEntry{}
 		return d, sq
 	}
 
@@ -194,15 +194,16 @@ cache:
 	// 1. Main run (ChangesetId == ""): cold miss -> builds target/out.bin and manual-dir/m.bin -> PASSES.
 	//    Must commit ONLY build-out (write_on: [pass]) to scope "main" (never manual-only, never secret env).
 	d1, sq1 := newDaemon()
-	d1.HandleRunChecks(&corev1.RunChecks{
-		ChangesetId:  "",
-		ResultTreeId: "tree-1",
-		Slice:        sliceRef,
-		SliceId:      "sl_1",
-		ServerAddr:   addr,
-		Checks: []*corev1.CheckRunSpec{{
+	d1.HandleAssignRuns(&corev1.AssignRuns{
+		ServerAddr: addr,
+		Runs: []*corev1.WorkflowRunAssignment{{
 			RunId:            "run-main-1",
-			Name:             "build",
+			ExecutionEpoch:   1,
+			WorkflowId:       "build",
+			Account:          "acme",
+			Slice:            sliceRef,
+			SliceId:          "sl_1",
+			ResultTreeId:     "tree-1",
 			WorkingDir:       "app",
 			MaterializePaths: []string{"/app"},
 			Env:              map[string]string{"API_SECRET": "top-secret-xyz"},
@@ -211,7 +212,7 @@ cache:
 		}},
 	})
 	updates1 := collectCheckRunUpdates(sq1.Ch, "run-main-1")
-	if updates1[len(updates1)-1].GetStatus() != "passed" {
+	if updates1[len(updates1)-1].GetConclusion() != "success" {
 		t.Fatalf("run-main-1 did not pass: %+v", updates1)
 	}
 	cacheSrv.mu.Lock()
@@ -230,22 +231,23 @@ cache:
 	// 2. Second main run: hydrates target/out.bin == "main-v1" BEFORE check runs!
 	//    Check does not modify target/ -> delta writeback skips redundant snapshot!
 	d2, sq2 := newDaemon()
-	d2.HandleRunChecks(&corev1.RunChecks{
-		ChangesetId:  "",
-		ResultTreeId: "tree-1",
-		Slice:        sliceRef,
-		SliceId:      "sl_1",
-		ServerAddr:   addr,
-		Checks: []*corev1.CheckRunSpec{{
+	d2.HandleAssignRuns(&corev1.AssignRuns{
+		ServerAddr: addr,
+		Runs: []*corev1.WorkflowRunAssignment{{
 			RunId:            "run-main-2",
-			Name:             "build",
+			ExecutionEpoch:   1,
+			WorkflowId:       "build",
+			Account:          "acme",
+			Slice:            sliceRef,
+			SliceId:          "sl_1",
+			ResultTreeId:     "tree-1",
 			WorkingDir:       "app",
 			MaterializePaths: []string{"/app"},
 			Command:          `test "$(cat target/out.bin)" = "main-v1"`,
 		}},
 	})
 	updates2 := collectCheckRunUpdates(sq2.Ch, "run-main-2")
-	if updates2[len(updates2)-1].GetStatus() != "passed" {
+	if updates2[len(updates2)-1].GetConclusion() != "success" {
 		t.Fatalf("run-main-2 did not observe hydrated main cache: %+v", updates2)
 	}
 	cacheSrv.mu.Lock()
@@ -257,22 +259,24 @@ cache:
 	// 3. Draft run cs_draft_1: hydrates main fallback, mutates target/out.bin -> "draft1-v1", PASSES.
 	//    Must commit ONLY to scope "draft:cs_draft_1" with ChangesetId="cs_draft_1" (NEVER "main").
 	d3, sq3 := newDaemon()
-	d3.HandleRunChecks(&corev1.RunChecks{
-		ChangesetId:  "cs_draft_1",
-		ResultTreeId: "tree-1",
-		Slice:        sliceRef,
-		SliceId:      "sl_1",
-		ServerAddr:   addr,
-		Checks: []*corev1.CheckRunSpec{{
+	d3.HandleAssignRuns(&corev1.AssignRuns{
+		ServerAddr: addr,
+		Runs: []*corev1.WorkflowRunAssignment{{
 			RunId:            "run-draft-1",
-			Name:             "build",
+			ExecutionEpoch:   1,
+			WorkflowId:       "build",
+			Account:          "acme",
+			ChangesetId:      "cs_draft_1",
+			Slice:            sliceRef,
+			SliceId:          "sl_1",
+			ResultTreeId:     "tree-1",
 			WorkingDir:       "app",
 			MaterializePaths: []string{"/app"},
 			Command:          `test "$(cat target/out.bin)" = "main-v1" && printf draft1-v1 > target/out.bin`,
 		}},
 	})
 	updates3 := collectCheckRunUpdates(sq3.Ch, "run-draft-1")
-	if updates3[len(updates3)-1].GetStatus() != "passed" {
+	if updates3[len(updates3)-1].GetConclusion() != "success" {
 		t.Fatalf("run-draft-1 did not pass: %+v", updates3)
 	}
 	cacheSrv.mu.Lock()
@@ -288,23 +292,25 @@ cache:
 	// 4. Draft run cs_draft_2: MUST read "main-v1" (NEVER sees draft:cs_draft_1!).
 	//    Also FAILS (exit 1) after writing poison -> MUST NOT write back!
 	d4, sq4 := newDaemon()
-	d4.HandleRunChecks(&corev1.RunChecks{
-		ChangesetId:  "cs_draft_2",
-		ResultTreeId: "tree-1",
-		Slice:        sliceRef,
-		SliceId:      "sl_1",
-		ServerAddr:   addr,
-		Checks: []*corev1.CheckRunSpec{{
+	d4.HandleAssignRuns(&corev1.AssignRuns{
+		ServerAddr: addr,
+		Runs: []*corev1.WorkflowRunAssignment{{
 			RunId:            "run-draft-2-fail",
-			Name:             "build",
+			ExecutionEpoch:   1,
+			WorkflowId:       "build",
+			Account:          "acme",
+			ChangesetId:      "cs_draft_2",
+			Slice:            sliceRef,
+			SliceId:          "sl_1",
+			ResultTreeId:     "tree-1",
 			WorkingDir:       "app",
 			MaterializePaths: []string{"/app"},
 			Command:          `test "$(cat target/out.bin)" = "main-v1" && printf poison > target/out.bin && exit 1`,
 		}},
 	})
 	updates4 := collectCheckRunUpdates(sq4.Ch, "run-draft-2-fail")
-	if updates4[len(updates4)-1].GetStatus() != "failed" {
-		t.Fatalf("run-draft-2-fail expected failed, got %+v", updates4)
+	if updates4[len(updates4)-1].GetConclusion() != "failure" {
+		t.Fatalf("run-draft-2-fail expected failure, got %+v", updates4)
 	}
 	cacheSrv.mu.Lock()
 	if len(cacheSrv.snapshots) != 2 {
@@ -314,22 +320,24 @@ cache:
 
 	// 5. Draft cs_draft_1 rerun: sees its OWN "draft1-v1" snapshot!
 	d5, sq5 := newDaemon()
-	d5.HandleRunChecks(&corev1.RunChecks{
-		ChangesetId:  "cs_draft_1",
-		ResultTreeId: "tree-1",
-		Slice:        sliceRef,
-		SliceId:      "sl_1",
-		ServerAddr:   addr,
-		Checks: []*corev1.CheckRunSpec{{
+	d5.HandleAssignRuns(&corev1.AssignRuns{
+		ServerAddr: addr,
+		Runs: []*corev1.WorkflowRunAssignment{{
 			RunId:            "run-draft-1-rerun",
-			Name:             "build",
+			ExecutionEpoch:   1,
+			WorkflowId:       "build",
+			Account:          "acme",
+			ChangesetId:      "cs_draft_1",
+			Slice:            sliceRef,
+			SliceId:          "sl_1",
+			ResultTreeId:     "tree-1",
 			WorkingDir:       "app",
 			MaterializePaths: []string{"/app"},
 			Command:          `test "$(cat target/out.bin)" = "draft1-v1"`,
 		}},
 	})
 	updates5 := collectCheckRunUpdates(sq5.Ch, "run-draft-1-rerun")
-	if updates5[len(updates5)-1].GetStatus() != "passed" {
+	if updates5[len(updates5)-1].GetConclusion() != "success" {
 		t.Fatalf("run-draft-1-rerun did not observe own draft cache: %+v", updates5)
 	}
 }
@@ -361,7 +369,7 @@ func TestWarmCacheWritebackReleasesCheckSlotAndDeduplicatesConcurrentPushes(t *t
 	if runtime.GOOS == "windows" {
 		t.Skip("shell command assertions assume POSIX sh")
 	}
-	cacheYAML := `version: 1
+	cacheYAML := `version: 2
 cache:
   mounts:
     - name: build-out
@@ -398,12 +406,12 @@ cache:
 	defer gs.Stop()
 	addr := lis.Addr().String()
 
-	sq := &SendQueue{Ch: make(chan *corev1.DaemonMessage, 64), Done: make(chan struct{})}
+	sq := &SendQueue{Ch: make(chan *corev1.RunnerMessage, 64), Done: make(chan struct{})}
 	d := newTestCheckDaemon(t)
 	d.Host.ServerAddr = addr
 	d.BaseCtx = context.Background()
 	d.SendQueue = sq
-	d.checkRuns = map[string]context.CancelFunc{}
+	d.checkRuns = map[string]activeRunEntry{}
 	d.CheckSlots = make(chan struct{}, 1)
 
 	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "app"}
@@ -413,23 +421,29 @@ cache:
 		// Run 2 checks through a single CheckSlot: check 2 must start and pass
 		// while check 1's slow warm-cache writeback is still blocked, and check 2's
 		// duplicate writeback for the same (slice, mount, scope) must be skipped.
-		d.HandleRunChecks(&corev1.RunChecks{
-			ChangesetId:  "",
-			ResultTreeId: "tree-1",
-			Slice:        sliceRef,
-			SliceId:      "sl_1",
-			ServerAddr:   addr,
-			Checks: []*corev1.CheckRunSpec{
+		d.HandleAssignRuns(&corev1.AssignRuns{
+			ServerAddr: addr,
+			Runs: []*corev1.WorkflowRunAssignment{
 				{
 					RunId:            "run-wb-1",
-					Name:             "build-1",
+					ExecutionEpoch:   1,
+					WorkflowId:       "build-1",
+					Account:          "acme",
+					Slice:            sliceRef,
+					SliceId:          "sl_1",
+					ResultTreeId:     "tree-1",
 					WorkingDir:       "app",
 					MaterializePaths: []string{"/app"},
 					Command:          "mkdir -p target && printf one > target/out.bin",
 				},
 				{
 					RunId:            "run-wb-2",
-					Name:             "build-2",
+					ExecutionEpoch:   1,
+					WorkflowId:       "build-2",
+					Account:          "acme",
+					Slice:            sliceRef,
+					SliceId:          "sl_1",
+					ResultTreeId:     "tree-1",
 					WorkingDir:       "app",
 					MaterializePaths: []string{"/app"},
 					Command:          "mkdir -p target && printf two > target/out.bin",
@@ -445,15 +459,15 @@ cache:
 		t.Fatal("timed out waiting for first warm cache writeback to start")
 	}
 
-	// Verify check 2 finishes and emits its terminal passed update WHILE check 1's
+	// Verify check 2 finishes and emits its terminal success update WHILE check 1's
 	// writeback is STILL blocked (proving CheckSlots was released before writeback!).
 	deadline := time.After(5 * time.Second)
 	run2Passed := false
 	for !run2Passed {
 		select {
 		case msg := <-sq.Ch:
-			u := msg.GetCheckUpdate()
-			if u != nil && u.GetRunId() == "run-wb-2" && u.GetFinal() && u.GetStatus() == "passed" {
+			u := msg.GetRunUpdate()
+			if u != nil && u.GetRunId() == "run-wb-2" && u.GetFinal() && u.GetConclusion() == "success" {
 				run2Passed = true
 			}
 		case <-deadline:

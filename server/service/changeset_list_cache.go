@@ -349,20 +349,19 @@ func (s *ChangesetService) withListEvalCache() *ChangesetService {
 		Changesets:      src.Changesets,
 		Repository:      src.Repository,
 		Slices:          src.Slices,
-		Agents:          src.Agents,
-		Checks:          src.Checks,
+		Runners:         src.Runners,
+		Workflows:       src.Workflows,
 		Issues:          src.Issues,
 		Notifications:   src.Notifications,
-		Automations:     src.Automations,
 		ObjectStore:     src.ObjectStore,
 		Analytics:       src.Analytics,
 		validator:       src.validator,
-		dispatcher:      src.dispatcher,
 		blobService:     src.blobService,
 		gitMirrorRunner: src.gitMirrorRunner,
 		landQueue:       src.landQueue,
 		Leases:          src.Leases,
 		NodeID:          src.NodeID,
+		engine:          src.engine,
 	}
 	if coreCopy.Repository != nil {
 		coreCopy.Repository = &cachedListRepoStore{RepositoryStore: coreCopy.Repository}
@@ -370,7 +369,7 @@ func (s *ChangesetService) withListEvalCache() *ChangesetService {
 	if coreCopy.ObjectStore != nil {
 		coreCopy.ObjectStore = &cachedListObjectStore{
 			ObjectStore:    coreCopy.ObjectStore,
-			maxCachedBytes: maxAutomationFileBytes,
+			maxCachedBytes: maxWorkflowFileBytes,
 		}
 	}
 	if coreCopy.Auth != nil {

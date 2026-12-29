@@ -9,12 +9,12 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-func collectCheckRunUpdates(ch <-chan *corev1.DaemonMessage, runID string) []*corev1.CheckRunUpdate {
-	var updates []*corev1.CheckRunUpdate
+func collectCheckRunUpdates(ch <-chan *corev1.RunnerMessage, runID string) []*corev1.WorkflowRunUpdate {
+	var updates []*corev1.WorkflowRunUpdate
 	for {
 		select {
 		case msg := <-ch:
-			update := msg.GetCheckUpdate()
+			update := msg.GetRunUpdate()
 			if update != nil && update.GetRunId() == runID {
 				updates = append(updates, update)
 			}
@@ -24,7 +24,7 @@ func collectCheckRunUpdates(ch <-chan *corev1.DaemonMessage, runID string) []*co
 	}
 }
 
-func collectCheckRunSeqs(ch <-chan *corev1.DaemonMessage, runID string) []int64 {
+func collectCheckRunSeqs(ch <-chan *corev1.RunnerMessage, runID string) []int64 {
 	updates := collectCheckRunUpdates(ch, runID)
 	seqs := make([]int64, 0, len(updates))
 	for _, update := range updates {
@@ -64,7 +64,7 @@ func checkRunOutboxExists(d *Daemon, runID string) bool {
 
 func newTestAgentSendQueue(buffer int) *SendQueue {
 	return &SendQueue{
-		Ch:   make(chan *corev1.DaemonMessage, buffer),
+		Ch:   make(chan *corev1.RunnerMessage, buffer),
 		Done: make(chan struct{}),
 	}
 }
@@ -114,15 +114,16 @@ func assertFileMode(t *testing.T, target string, want os.FileMode) {
 }
 
 func TestCheckSecretMaskerHidesOnlySecretEnv(t *testing.T) {
-	spec := &corev1.CheckRunSpec{
+	spec := &corev1.WorkflowRunAssignment{
 		Env:       map[string]string{"CI_TOKEN": "super-secret", "PLAIN_ENV": "plainvalue"},
 		SecretEnv: []string{"CI_TOKEN", "MISSING"},
+		RunToken:  "run-tok-secret",
 	}
-	got := CheckSecretMasker(spec).Mask("super-secret plainvalue")
-	if got != "*** plainvalue" {
-		t.Fatalf("masked = %q, want only the secret hidden", got)
+	got := CheckSecretMasker(spec).Mask("super-secret plainvalue run-tok-secret")
+	if got != "*** plainvalue ***" {
+		t.Fatalf("masked = %q, want only secrets hidden", got)
 	}
-	if got := CheckSecretMasker(&corev1.CheckRunSpec{}).Mask("plain"); got != "plain" {
+	if got := CheckSecretMasker(&corev1.WorkflowRunAssignment{}).Mask("plain"); got != "plain" {
 		t.Fatalf("masked without secrets = %q", got)
 	}
 }

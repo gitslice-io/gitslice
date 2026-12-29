@@ -33,7 +33,7 @@ type Session interface {
 	Runner() corev1.RunnerServiceClient
 	Check() corev1.CheckServiceClient
 	Secret() corev1.SecretServiceClient
-	Automation() corev1.AutomationServiceClient
+	Workflow() corev1.WorkflowServiceClient
 	Notification() corev1.NotificationServiceClient
 	Issue() corev1.IssueServiceClient
 }

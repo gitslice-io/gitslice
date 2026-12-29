@@ -277,8 +277,8 @@ func (r *Runner) enqueueChangesetMirror(ctx context.Context, event storage.Event
 			}
 			actor := changesetProposerSubject(event, cs, patchsetID)
 			allowed, aerr := authz.New(r.Auth).AllowsPublicSliceAutoCompute(ctx, actor, cs.GetAuthor(), targetSlice)
-			if (aerr != nil || !allowed) && r.Checks != nil && patchsetID != "" {
-				if _, cerr := r.Checks.GetPatchsetCIAllowance(ctx, event.ChangesetID, patchsetID); cerr == nil {
+			if (aerr != nil || !allowed) && r.Workflows != nil && patchsetID != "" {
+				if _, cerr := r.Workflows.GetPatchsetCIAllowance(ctx, event.ChangesetID, patchsetID); cerr == nil {
 					allowed, aerr = true, nil
 				}
 			}

@@ -225,8 +225,8 @@ func ShouldRecordError(args []string, errCode, errMsg string) bool {
 		"permission_denied", "forbidden", "not_found", "conflict", "already_exists",
 		"approval_required", "unresolved_conflicts", "parent_landed_needs_sync",
 		// Expected user/repo test & schema validation failures.
-		"automation_failed", "check_failed", "checks_failed", "ci_failed",
-		"invalid_config", "invalid_automations", "validation_failed",
+		"workflow_failed", "check_failed", "checks_failed", "ci_failed",
+		"invalid_config", "invalid_workflows", "validation_failed",
 		"schema_validation_failed", "file_schema_failed",
 		// Transient transport / DNS failures.
 		"deadline_exceeded", "unavailable", "server_unreachable",
@@ -239,8 +239,8 @@ func ShouldRecordError(args []string, errCode, errMsg string) bool {
 	}
 	// Normal remote check/test failures (e.g. pytest/ruff/vitest exiting non-zero)
 	// are repo failures, not gs CLI friction. Keep internal runner errors
-	// ("ended with status errored") so real runner bugs are still captured.
-	if isNormalAutomationTestFailure(args, lowerMsg) {
+	// ("ended with conclusion infra_error" / "status errored") so real runner bugs are still captured.
+	if isNormalWorkflowTestFailure(args, lowerMsg) {
 		return false
 	}
 	return true
@@ -268,7 +268,7 @@ func isTransientTransportMessage(lowerMsg string) bool {
 	return false
 }
 
-func isNormalAutomationTestFailure(args []string, lowerMsg string) bool {
+func isNormalWorkflowTestFailure(args []string, lowerMsg string) bool {
 	if len(args) == 0 || lowerMsg == "" {
 		return false
 	}
@@ -276,9 +276,10 @@ func isNormalAutomationTestFailure(args []string, lowerMsg string) bool {
 	if first == "ci" {
 		return strings.Contains(lowerMsg, "check(s) failed") || strings.Contains(lowerMsg, "checks failed")
 	}
-	if first == "auto" || first == "automation" || first == "automations" {
-		// Keep runner/system errors ("status errored"); skip normal test script failures.
-		if strings.Contains(lowerMsg, "ended with status failed") ||
+	if first == "workflow" || first == "wf" || first == "workflows" {
+		// Keep runner/system errors ("infra_error", "status errored"); skip normal test script failures.
+		if strings.Contains(lowerMsg, "ended with conclusion failure") ||
+			strings.Contains(lowerMsg, "ended with status failed") ||
 			strings.Contains(lowerMsg, "did not succeed") {
 			return true
 		}
@@ -376,18 +377,18 @@ func detectBehavioralFriction(recent []recentCommand, current string) (code, msg
 			}
 		}
 	}
-	// Pattern 2: `gs auto run --follow --json` followed by `gs auto watch`
+	// Pattern 2: `gs workflow run --follow --json` followed by `gs workflow watch`
 	// suggests `--follow` did not wait under `--json`.
-	if strings.HasPrefix(current, "gs auto watch") || strings.HasPrefix(current, "gs automation watch") {
+	if strings.HasPrefix(current, "gs workflow watch") || strings.HasPrefix(current, "gs wf watch") {
 		for i := len(recent) - 1; i >= 0; i-- {
 			prev := recent[i].Command
-			if (strings.HasPrefix(prev, "gs auto run") || strings.HasPrefix(prev, "gs automation run")) &&
+			if (strings.HasPrefix(prev, "gs workflow run") || strings.HasPrefix(prev, "gs wf run")) &&
 				hasFlagToken(prev, "--follow", "-f") && hasFlagToken(prev, "--json") {
-				return "behavior_ignored_flag", "gs auto run --follow --json followed by gs auto watch"
+				return "behavior_ignored_flag", "gs workflow run --follow --json followed by gs workflow watch"
 			}
 		}
 	}
-	// Pattern 3: `gs validate` / `gs auto validate` retried switching between
+	// Pattern 3: `gs validate` / `gs workflow validate` retried switching between
 	// `--local` and `--offline`.
 	if isValidateCommand(current) && hasFlagToken(current, "--local", "--offline") {
 		curHasLocal := hasFlagToken(current, "--local")
@@ -415,7 +416,7 @@ func isChangesetRetitleCommand(cmd string) bool {
 }
 
 func isValidateCommand(cmd string) bool {
-	return strings.HasPrefix(cmd, "gs validate") || strings.HasPrefix(cmd, "gs auto validate") || strings.HasPrefix(cmd, "gs automation validate")
+	return strings.HasPrefix(cmd, "gs validate") || strings.HasPrefix(cmd, "gs workflow validate") || strings.HasPrefix(cmd, "gs wf validate")
 }
 
 func hasFlagToken(cmd string, flags ...string) bool {

@@ -2,13 +2,14 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/contracts/workflowspec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
 	"google.golang.org/grpc/codes"
@@ -249,20 +250,8 @@ func TestAcceptClaimSetsAddedByUsername(t *testing.T) {
 	}
 }
 
-type recordingCheckCanceler struct {
-	canceled []*corev1.CheckRun
-}
-
-func (r *recordingCheckCanceler) LaunchAutomationBash(context.Context, storage.AutomationRun, automations.RunSpec) (int, error) {
-	return 0, nil
-}
-
-func (r *recordingCheckCanceler) CancelCheckRun(run *corev1.CheckRun) {
-	r.canceled = append(r.canceled, run)
-}
-
-func TestCheckRunTerminalDetailsGuardSupersededClaimsAndCloseChecksCancel(t *testing.T) {
-	mem, _ := newMemoryHandlers()
+func TestWorkflowRunTerminalGuardSupersededEpochAndCancelRun(t *testing.T) {
+	mem, handlers := newMemoryHandlers()
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 	mem.AddAccount("user_alice", "acme")
 	slice := mem.PutSlice(&corev1.SliceRef{Account: "acme", Slice: "app"}, []string{"/acme/app"}, "private")
@@ -278,68 +267,135 @@ func TestCheckRunTerminalDetailsGuardSupersededClaimsAndCloseChecksCancel(t *tes
 		BaseCommitId: ref.CommitId,
 	})
 
-	run1, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID:     cs.Id,
-		PatchsetID:      ps.Id,
-		CheckName:       "unit",
-		DaemonID:        "agent_1",
-		Provenance:      "ci",
-		Status:          "queued",
-		AutomationRunID: "trun_1",
+	runner, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{
+		SubjectID: "user_alice",
+		Account:   "acme",
+		Name:      "wave2-runner",
+		Runtime:   workflowRunnerRuntime,
 	})
 	if err != nil {
-		t.Fatalf("CreateCheckRun 1: %v", err)
+		t.Fatalf("RegisterRunner: %v", err)
 	}
-	if _, err := mem.Checks.ClaimCheckRuns(ctx, "agent_1", "agent_1/inst1", 10, time.Minute); err != nil {
-		t.Fatalf("ClaimCheckRuns: %v", err)
-	}
+	conn := handlers.Runner.hub.RegisterDaemon(runner.GetId(), storage.InstanceKey(runner.GetId(), "inst1"), 4)
+	defer handlers.Runner.hub.UnregisterDaemon(conn)
 
-	// Creating attempt 2 supersedes run1 and must clear run1's claim.
-	run2, err := mem.Checks.CreateCheckRun(ctx, storage.CheckRunInput{
-		ChangesetID:     cs.Id,
-		PatchsetID:      ps.Id,
-		CheckName:       "unit",
-		DaemonID:        "agent_1",
-		Provenance:      "ci",
-		Status:          "running",
-		AutomationRunID: "trun_1",
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun 2: %v", err)
+	wf := workflowspec.CompiledWorkflow{
+		ID:           "app/unit",
+		Account:      "acme",
+		Folder:       "/acme/app",
+		LocalName:    "unit",
+		ExecutorKind: workflowspec.ExecutorBash,
+		RunsOn:       &workflowspec.RunsOn{TrustClass: workflowspec.TrustClassPool},
+		Enabled:      true,
 	}
-	claimed, err := mem.Checks.ListClaimedCheckRuns(ctx, "agent_1/inst1")
-	if err != nil {
-		t.Fatalf("ListClaimedCheckRuns: %v", err)
+	specJSON, _ := json.Marshal(wf)
+	const revDigest = "sha256:rev_wave2_unit"
+	if err := mem.Workflows.PutRevision(ctx, storage.WorkflowRevisionRecord{
+		RevisionDigest:   revDigest,
+		AccountID:        "acme",
+		WorkflowID:       wf.ID,
+		CompiledSpecJSON: string(specJSON),
+	}); err != nil {
+		t.Fatal(err)
 	}
-	for _, c := range claimed {
-		if c.Id == run1.Id {
-			t.Fatalf("superseded run %s still claimed", run1.Id)
-		}
-	}
-
-	// Engine.CloseChecks must cancel run2 and invoke CancelCheckRun on launcher.
-	engine := automations.NewEngine(automations.Stores{
-		Automations: mem.Automations,
-		Checks:      mem.Checks,
-		Changesets:  mem.Changesets,
-		Slices:      mem.Slices,
-		Repository:  mem.Repository,
-	}, automations.Options{})
-	canceler := &recordingCheckCanceler{}
-	engine.SetCheckLauncher(canceler)
-	engine.CloseChecks(ctx, storage.AutomationRun{
-		ID:          "trun_1",
+	if _, _, err := mem.Workflows.IngestDeduplicatedEvent(ctx, storage.WorkflowEventRecord{
+		ID:          "wev_wave2_1",
+		AccountID:   "acme",
+		Kind:        storage.EventChangesetUpdated,
+		RootEventID: "wev_wave2_1",
+		TrustLevel:  "trusted",
 		ChangesetID: cs.Id,
 		PatchsetID:  ps.Id,
-	}, "canceled", "automation canceled")
-	if len(canceler.canceled) != 1 || canceler.canceled[0].Id != run2.Id {
-		t.Fatalf("CancelCheckRun called with %v, want [%s]", canceler.canceled, run2.Id)
+		CreatedAt:   time.Now().UTC(),
+	}, wf.ID, "test", "dedupe:wave2_1", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	inv, _, err := mem.Workflows.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID:             "winv_wave2_1",
+		AccountID:      "acme",
+		WorkflowID:     wf.ID,
+		EventID:        "wev_wave2_1",
+		InvocationKey:  "inv:wave2_1",
+		RevisionDigest: revDigest,
+		AttemptsUsed:   1,
+		MaxAttempts:    2,
+		TrustLevel:     "trusted",
+		Status:         "active",
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	// Mutating details on terminal run2 must fail with ErrConflict.
-	_, err = mem.Checks.SetCheckRunDetails(ctx, run2.Id, storage.CheckRunDetails{Summary: "late edit"})
-	if !errors.Is(err, storage.ErrConflict) {
-		t.Fatalf("SetCheckRunDetails on terminal check err = %v, want ErrConflict", err)
+	now := time.Now().UTC()
+	run1 := storage.WorkflowRunRecord{
+		ID:              "wrun_wave2_1",
+		AccountID:       "acme",
+		WorkflowID:      wf.ID,
+		InvocationID:    inv.ID,
+		ParentScopeID:   "root",
+		RootRunID:       "wrun_wave2_1",
+		ScopeKey:        "root",
+		IsRoot:          true,
+		Attempt:         1,
+		ExecutionEpoch:  1,
+		Folder:          "/acme/app",
+		Action:          "bash",
+		EventID:         "wev_wave2_1",
+		EventKind:       storage.EventChangesetUpdated,
+		ChangesetID:     cs.Id,
+		PatchsetID:      ps.Id,
+		Phase:           "queued",
+		Conclusion:      "none",
+		ExecutionTarget: "runner",
+		TrustClass:      string(workflowspec.TrustClassPool),
+		CreatedAt:       now,
+	}
+	if err := mem.Workflows.CreateRootRun(ctx, run1); err != nil {
+		t.Fatalf("CreateRootRun 1: %v", err)
+	}
+	claimed1, _, err := mem.Workflows.ClaimRunnerRun(ctx, run1.ID, runner.GetId(), conn.Instance, "wls_1", 0, time.Minute, time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimRunnerRun 1: %v", err)
+	}
+
+	// Replacing attempt 1 with attempt 2 supersedes run1 and revokes its lease epoch.
+	run2 := run1
+	run2.ID = "wrun_wave2_2"
+	run2.RootRunID = "wrun_wave2_2"
+	run2.Attempt = 2
+	run2.RerunOf = run1.ID
+	if _, err := mem.Workflows.ReplaceRootRun(ctx, inv.ID, run1.ID, run2, true); err != nil {
+		t.Fatalf("ReplaceRootRun: %v", err)
+	}
+	if err := mem.Workflows.VerifyActiveRunAccess(ctx, run1.ID, claimed1.ExecutionEpoch); !errors.Is(err, storage.ErrStaleEpoch) {
+		t.Fatalf("superseded run %s VerifyActiveRunAccess err = %v, want ErrStaleEpoch", run1.ID, err)
+	}
+
+	claimed2, _, err := mem.Workflows.ClaimRunnerRun(ctx, run2.ID, runner.GetId(), conn.Instance, "wls_2", 0, time.Minute, time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimRunnerRun 2: %v", err)
+	}
+
+	// CancelRun cancels run2 and delivers CancelAssignedRun to the connected runner.
+	if _, err := handlers.Workflow.CancelRun(ctx, &corev1.CancelRunRequest{
+		RunId:  run2.ID,
+		Reason: "workflow canceled",
+	}); err != nil {
+		t.Fatalf("CancelRun: %v", err)
+	}
+	select {
+	case msg := <-conn.Send:
+		if cancelMsg := msg.GetCancelRun(); cancelMsg == nil || cancelMsg.GetRunId() != run2.ID {
+			t.Fatalf("runner received %+v, want CancelAssignedRun for %s", msg, run2.ID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for CancelAssignedRun for %s", run2.ID)
+	}
+
+	// Mutating details on terminal run2 must fail with ErrStaleEpoch.
+	err = mem.Workflows.SetRunDetailsURL(ctx, run2.ID, claimed2.ExecutionEpoch, "https://example.test/late")
+	if !errors.Is(err, storage.ErrStaleEpoch) {
+		t.Fatalf("SetRunDetailsURL on terminal run err = %v, want ErrStaleEpoch", err)
 	}
 }
 
@@ -397,32 +453,32 @@ func TestMemoryStoreParityDeleteUpdateDefAndGitImportDedupe(t *testing.T) {
 	}
 }
 
-func TestDaemonStandbyClearedOnRegisterAndOffline(t *testing.T) {
+func TestRunnerStandbyClearedOnRegisterAndOffline(t *testing.T) {
 	ctx := context.Background()
 	mem := memory.New()
-	d, err := mem.Agents.RegisterDaemon(ctx, storage.AgentDaemonInput{
-		SubjectID: "user_alice", Account: "acme", Name: "ci-1", Runtime: "ci",
+	d, err := mem.Runners.RegisterRunner(ctx, storage.RunnerInput{
+		SubjectID: "user_alice", Account: "acme", Name: "ci-1", Runtime: workflowRunnerRuntime,
 	})
 	if err != nil {
-		t.Fatalf("RegisterDaemon: %v", err)
+		t.Fatalf("RegisterRunner: %v", err)
 	}
-	if err := mem.Agents.SetDaemonStandby(ctx, d.Id, time.Now().Add(time.Hour)); err != nil {
-		t.Fatalf("SetDaemonStandby: %v", err)
+	if err := mem.Runners.SetRunnerStandby(ctx, d.Id, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("SetRunnerStandby: %v", err)
 	}
-	if err := mem.Agents.SetDaemonStatus(ctx, d.Id, "offline"); err != nil {
-		t.Fatalf("SetDaemonStatus offline: %v", err)
+	if err := mem.Runners.SetRunnerStatus(ctx, d.Id, "offline"); err != nil {
+		t.Fatalf("SetRunnerStatus offline: %v", err)
 	}
-	got, err := mem.Agents.GetDaemon(ctx, d.Id)
+	got, err := mem.Runners.GetRunner(ctx, d.Id)
 	if err != nil {
-		t.Fatalf("GetDaemon: %v", err)
+		t.Fatalf("GetRunner: %v", err)
 	}
 	if got.GetStatus() != "offline" {
-		t.Fatalf("daemon status after SetDaemonStatus(offline) with prior standby = %q, want offline", got.GetStatus())
+		t.Fatalf("runner status after SetRunnerStatus(offline) with prior standby = %q, want offline", got.GetStatus())
 	}
-	if !daemonSeenAfter("2026-11-29T00:00:02Z", "2026-11-29T00:00:01Z") {
-		t.Fatal("daemonSeenAfter should detect newer timestamp")
+	if !runnerSeenAfter("2026-11-29T00:00:02Z", "2026-11-29T00:00:01Z") {
+		t.Fatal("runnerSeenAfter should detect newer timestamp")
 	}
-	if daemonSeenAfter("2026-11-29T00:00:01Z", "2026-11-29T00:00:01Z") {
-		t.Fatal("daemonSeenAfter should be false for equal timestamps")
+	if runnerSeenAfter("2026-11-29T00:00:01Z", "2026-11-29T00:00:01Z") {
+		t.Fatal("runnerSeenAfter should be false for equal timestamps")
 	}
 }

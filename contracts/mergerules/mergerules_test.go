@@ -134,9 +134,9 @@ func TestParseRefuses(t *testing.T) {
 
 func TestLookupNearestFileWins(t *testing.T) {
 	files := map[string]string{
-		"/acme/.gitslice/config.yaml":           "version: 1\nmerge:\n  rules:\n    - paths: [\"**/go.sum\"]\n      merge: newest\n",
-		"/acme/app/.gitslice/config.yaml":       "version: 1\nmerge:\n  rules:\n    - paths: [\"**/*.lock\"]\n      merge: ours\n    - paths: [\"**\"]\n      merge: line\n",
-		"/acme/app/smart/.gitslice/config.yaml": "version: 1\nmerge:\n  rules:\n    - paths: [\"**\"]\n      merge: ast\n",
+		"/acme/.gitslice/config.yaml":           "version: 2\nmerge:\n  rules:\n    - paths: [\"**/go.sum\"]\n      merge: newest\n",
+		"/acme/app/.gitslice/config.yaml":       "version: 2\nmerge:\n  rules:\n    - paths: [\"**/*.lock\"]\n      merge: ours\n    - paths: [\"**\"]\n      merge: line\n",
+		"/acme/app/smart/.gitslice/config.yaml": "version: 2\nmerge:\n  rules:\n    - paths: [\"**\"]\n      merge: ast\n",
 	}
 	read := func(p string) ([]byte, bool, error) {
 		d, ok := files[p]
@@ -200,9 +200,9 @@ func TestParseAndLookupMergeOnSubmit(t *testing.T) {
 	}
 
 	files := map[string]string{
-		"/acme/.gitslice/config.yaml":            "version: 1\nmerge:\n  merge_on_submit: true\n",
-		"/acme/app/.gitslice/config.yaml":        "version: 1\nmerge:\n  rules:\n    - paths: [\"go.sum\"]\n      merge: union\n",
-		"/acme/app/strict/.gitslice/config.yaml": "version: 1\nmerge:\n  merge_on_submit: false\n",
+		"/acme/.gitslice/config.yaml":            "version: 2\nmerge:\n  merge_on_submit: true\n",
+		"/acme/app/.gitslice/config.yaml":        "version: 2\nmerge:\n  rules:\n    - paths: [\"go.sum\"]\n      merge: union\n",
+		"/acme/app/strict/.gitslice/config.yaml": "version: 2\nmerge:\n  merge_on_submit: false\n",
 	}
 	resolver := NewResolver(func(_ context.Context, _, cfg string) ([]byte, bool, error) {
 		raw, ok := files[cfg]

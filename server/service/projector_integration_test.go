@@ -9,7 +9,6 @@ import (
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
-	"gitslice.io/gitslice/server/internal/automations"
 	"gitslice.io/gitslice/server/internal/projector"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
@@ -80,27 +79,28 @@ func TestProjectorFrameworkSliceManifestsAndAutomationTriggersEndToEnd(t *testin
 	mem.AddAccount("alice", "acme")
 	homeRef := &corev1.SliceRef{Account: "acme", Slice: "home"}
 
-	// Land BOTH a slice manifest and a scheduled/webhook automations.yaml BEFORE
+	// Land BOTH a slice manifest and v2 scheduled/webhook workflow files BEFORE
 	// the projector runner has ever run (simulating pre-existing files / missed events).
-	automationsYAML := `version: 1
-automations:
-  nightly:
-    on: [schedule]
-    schedule:
-      cron: "0 9 * * *"
-      timezone: UTC
-    action:
-      bash:
-        runs_on: [dev]
-        run: echo nightly
-  hook:
-    on: [webhook]
-    webhook:
-      secret: HOOK_SECRET
-    action:
-      bash:
-        runs_on: [dev]
-        run: echo hook
+	nightlyYAML := `version: 2
+on:
+  schedule:
+    cron: "0 9 * * *"
+    timezone: UTC
+runs_on: pool
+bash:
+  container:
+    image: alpine
+  run: echo nightly
+`
+	hookYAML := `version: 2
+on:
+  webhook:
+    secret: HOOK_SECRET
+runs_on: pool
+bash:
+  container:
+    image: alpine
+  run: echo hook
 `
 	sliceYAML := `version: 1
 description: Billing service slice
@@ -108,38 +108,42 @@ paths:
   - /acme/billing
 `
 	c1 := putAndCommitProjectorFiles(t, mem, homeRef, map[string]string{
-		"/acme/.gitslice/slices/billing.yaml": sliceYAML,
-		"/acme/billing/.gitslice/config.yaml": automationsYAML,
-	}, nil, "seed slice manifest and automation triggers")
+		"/acme/.gitslice/slices/billing.yaml":                sliceYAML,
+		"/acme/billing/.gitslice/workflows/nightly.yaml":     nightlyYAML,
+		"/acme/billing/.gitslice/workflows/hook.yaml":        hookYAML,
+	}, nil, "seed slice manifest and workflow triggers")
 
 	// Seed a stale orphaned schedule & webhook for a deleted folder before the
 	// projector has ever run, to verify FullReconcile prunes pre-existing orphans.
-	if err := mem.Automations.SyncFolderSchedules(ctx, "acme", "/acme/deleted-svc", []storage.AutomationSchedule{{
-		Account:      "acme",
-		Folder:       "/acme/deleted-svc",
-		AutomationID: "deleted-svc/stale",
-		CronExpr:     "0 9 * * *",
-		Timezone:     "UTC",
-		NextFireAt:   time.Now().UTC().Add(-time.Hour),
-	}}); err != nil {
-		t.Fatalf("seed stale schedule: %v", err)
-	}
-	if err := mem.Automations.SyncFolderInboundWebhooks(ctx, "acme", "/acme/deleted-svc", []storage.InboundWebhook{{
-		Account:      "acme",
-		Folder:       "/acme/deleted-svc",
-		AutomationID: "deleted-svc/stale-hook",
-		SecretName:   "OLD_SECRET",
-	}}); err != nil {
-		t.Fatalf("seed stale webhook: %v", err)
+	if err := mem.Workflows.ReplaceAccountCatalog(ctx, "acme", storage.WorkflowCatalogSnapshot{
+		SourceRef:        storage.DefaultTargetRef,
+		DefinitionCommit: "old_commit",
+		Schedules: []storage.WorkflowScheduleRecord{{
+			AccountID:  "acme",
+			Folder:     "/acme/deleted-svc",
+			WorkflowID: "deleted-svc/stale",
+			CronExpr:   "0 9 * * *",
+			Timezone:   "UTC",
+			NextFireAt: time.Now().UTC().Add(-time.Hour),
+		}},
+		InboundWebhooks: []storage.WorkflowInboundWebhookRecord{{
+			AccountID:  "acme",
+			Folder:     "/acme/deleted-svc",
+			WorkflowID: "deleted-svc/stale-hook",
+			SecretName: "OLD_SECRET",
+		}},
+	}); err != nil {
+		t.Fatalf("seed stale catalog: %v", err)
 	}
 
-	autoEngine := automations.NewEngine(automations.Stores{
-		Auth:        mem.Auth,
-		Repository:  mem.Repository,
-		Automations: mem.Automations,
-	}, automations.Options{
-		Tree: TreeFiles{Repository: mem.Repository, Objects: mem.Objects},
-	})
+	wfEngine := NewWorkflowEngine(WorkflowEngineStores{
+		Auth:       mem.Auth,
+		Workflows:  mem.Workflows,
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Projectors: mem.Projectors,
+		Objects:    mem.Objects,
+	}, WorkflowEngineOptions{})
 	sliceProj := &SliceManifestProjector{
 		Auth:       mem.Auth,
 		Repository: mem.Repository,
@@ -153,7 +157,7 @@ paths:
 		Checkpoints: mem.Projectors,
 	})
 	runner.Register(sliceProj)
-	runner.Register(autoEngine.NewTriggerProjector())
+	runner.Register(wfEngine.NewWorkflowProjector())
 
 	// 1. First sweep automatically backfills both projectors from head tree and
 	// prunes the stale orphaned folder from SQL.
@@ -175,16 +179,16 @@ paths:
 	}
 
 	// Verify orphaned triggers were pruned and active triggers were projected.
-	if _, err := mem.Automations.GetInboundWebhook(ctx, "acme", "deleted-svc/stale-hook"); err == nil {
+	if _, err := mem.Workflows.GetInboundWebhook(ctx, "acme", "deleted-svc/stale-hook"); err == nil {
 		t.Fatal("expected stale orphaned webhook to be pruned during full reconcile")
 	}
-	wh, err := mem.Automations.GetInboundWebhook(ctx, "acme", "billing/hook")
-	if err != nil || wh == nil || wh.SecretName != "HOOK_SECRET" {
+	wh, err := mem.Workflows.GetInboundWebhook(ctx, "acme", "billing/hook")
+	if err != nil || wh.SecretName != "HOOK_SECRET" {
 		t.Fatalf("GetInboundWebhook = (%+v, %v), want HOOK_SECRET", wh, err)
 	}
-	due, err := mem.Automations.ClaimDueSchedules(ctx, time.Now().UTC().Add(48*time.Hour), 10, nil)
-	if err != nil || len(due) != 1 || due[0].AutomationID != "billing/nightly" {
-		t.Fatalf("ClaimDueSchedules = (%+v, %v), want only billing/nightly", due, err)
+	due, err := mem.Workflows.ListDueSchedules(ctx, time.Now().UTC().Add(48*time.Hour), 10)
+	if err != nil || len(due) != 1 || due[0].WorkflowID != "billing/nightly" {
+		t.Fatalf("ListDueSchedules = (%+v, %v), want only billing/nightly", due, err)
 	}
 
 	// Verify both durable checkpoints point to c1.
@@ -198,25 +202,28 @@ paths:
 		}
 	}
 
-	// 2. Delete automations.yaml -> incremental pass clears webhook & schedule cleanly.
-	c2 := putAndCommitProjectorFiles(t, mem, homeRef, nil, []string{"/acme/billing/.gitslice/config.yaml"}, "remove automations.yaml")
+	// 2. Delete workflow files -> incremental pass clears webhook & schedule cleanly.
+	c2 := putAndCommitProjectorFiles(t, mem, homeRef, nil, []string{
+		"/acme/billing/.gitslice/workflows/nightly.yaml",
+		"/acme/billing/.gitslice/workflows/hook.yaml",
+	}, "remove workflow files")
 	stats, err = runner.RunRef(ctx, storage.DefaultTargetRef)
 	if err != nil {
 		t.Fatalf("delete RunRef: %v", err)
 	}
 	if stats.IncrementalRuns != 1 || stats.CheckpointsMoved != 2 {
-		t.Fatalf("expected 1 incremental run (automation_triggers) and 2 checkpoints moved, got %+v", stats)
+		t.Fatalf("expected 1 incremental run (workflows_v2) and 2 checkpoints moved, got %+v", stats)
 	}
-	if _, err := mem.Automations.GetInboundWebhook(ctx, "acme", "billing/hook"); err == nil {
-		t.Fatal("expected inbound webhook to be deleted after removing automations.yaml")
+	if _, err := mem.Workflows.GetInboundWebhook(ctx, "acme", "billing/hook"); err == nil {
+		t.Fatal("expected inbound webhook to be deleted after removing workflow files")
 	}
-	due, err = mem.Automations.ClaimDueSchedules(ctx, time.Now().UTC().Add(96*time.Hour), 10, nil)
+	due, err = mem.Workflows.ListDueSchedules(ctx, time.Now().UTC().Add(96*time.Hour), 10)
 	if err != nil || len(due) != 0 {
-		t.Fatalf("expected 0 schedules after removing automations.yaml, got %+v err=%v", due, err)
+		t.Fatalf("expected 0 schedules after removing workflow files, got %+v err=%v", due, err)
 	}
-	cp, err := mem.Projectors.GetProjectorCheckpoint(ctx, automations.TriggerProjectorName, storage.DefaultTargetRef)
+	cp, err := mem.Projectors.GetProjectorCheckpoint(ctx, WorkflowProjectorName, storage.DefaultTargetRef)
 	if err != nil || cp.LastCommitID != c2 {
-		t.Fatalf("trigger checkpoint = %+v err=%v, want %s", cp, err, c2)
+		t.Fatalf("workflow checkpoint = %+v err=%v, want %s", cp, err, c2)
 	}
 }
 

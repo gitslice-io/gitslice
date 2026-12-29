@@ -27,8 +27,8 @@ func TestNotificationCenterLifecycleAndUnifiedInbox(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
+		Runners:        mem.Runners,
+		Workflows:        mem.Workflows,
 		Notifications: mem.Notifications,
 	}
 	h := New(stores, mem.Objects, nil)
@@ -162,8 +162,8 @@ func TestLandingNotificationsAcrossAllSubmitPaths(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Agents:        mem.Agents,
-		Checks:        mem.Checks,
+		Runners:        mem.Runners,
+		Workflows:        mem.Workflows,
 		Issues:        mem.Issues,
 		Notifications: mem.Notifications,
 	}

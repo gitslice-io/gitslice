@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 func TestPodmanHealthWarningsFromInfo(t *testing.T) {
@@ -198,8 +198,8 @@ esac
 	defer cancel()
 
 	start := time.Now()
-	services, _, res, err := startServices(ctx, rt, checks.CheckSpec{
-		Services: []checks.ServiceSpec{{
+	services, _, res, err := startServices(ctx, rt, workflowspec.ExecSpec{
+		Services: []workflowspec.ExecServiceSpec{{
 			Name:         "postgres",
 			Image:        "postgres:16",
 			Ready:        "pg_isready -U postgres -h 127.0.0.1",
@@ -259,8 +259,8 @@ esac
 	}
 
 	rt := RuntimeInfo{Path: fakeRuntime, Name: "podman", Rootless: true, PodmanCNI: true}
-	services, _, res, err := startServices(context.Background(), rt, checks.CheckSpec{
-		Services: []checks.ServiceSpec{{
+	services, _, res, err := startServices(context.Background(), rt, workflowspec.ExecSpec{
+		Services: []workflowspec.ExecServiceSpec{{
 			Name:         "postgres",
 			Image:        "postgres:16",
 			Ready:        "pg_isready -U postgres -h 127.0.0.1",

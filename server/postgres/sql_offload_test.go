@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -163,91 +162,70 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 		t.Fatalf("PutBlameSnapshot legacy: %v", err)
 	}
 
-	// 1e. Historical automation_runs rows sharing an identical spec.
-	sharedSpec := []byte(`{"id":"payment/test","action":{"bash":{"run":"go test ./..."}}}`)
-	runPayload := []byte(`{"event":"changeset.updated","paths":["/acme/payment/version.go"],"detail":"` + strings.Repeat("payload-chunk-", 200) + `"}`)
-	tinyRunPayload := []byte(`{"event":"changeset.updated","paths":["/acme/payment/tiny.go"]}`)
-	_, err = store.Automations().CreateAutomationRuns(ctx, []storage.AutomationRun{
-		{
-			ID:           "arun_offload_done_1",
-			Account:      "acme",
-			AutomationID: "payment/test",
-			Folder:       "/acme/payment",
-			Action:       "bash",
-			EventID:      "evt_offload_1",
-			EventKind:    "changeset.updated",
-			Spec:         sharedSpec,
-			Payload:      runPayload,
-			State:        []byte(`{"attempt":1}`),
-			Outputs:      map[string]string{"result": "pass"},
-			Status:       storage.AutomationRunSucceeded,
-			MaxAttempts:  1,
-		},
-		{
-			ID:           "arun_offload_done_2",
-			Account:      "acme",
-			AutomationID: "payment/test",
-			Folder:       "/acme/payment",
-			Action:       "bash",
-			EventID:      "evt_offload_2",
-			EventKind:    "changeset.updated",
-			Spec:         sharedSpec,
-			Payload:      runPayload,
-			Status:       storage.AutomationRunFailed,
-			MaxAttempts:  1,
-		},
-		{
-			ID:           "arun_offload_tiny",
-			Account:      "acme",
-			AutomationID: "payment/test",
-			Folder:       "/acme/payment",
-			Action:       "bash",
-			EventID:      "evt_offload_tiny",
-			EventKind:    "changeset.updated",
-			Spec:         sharedSpec,
-			Payload:      tinyRunPayload,
-			Status:       storage.AutomationRunSucceeded,
-			MaxAttempts:  1,
-		},
-		{
-			ID:           "arun_offload_active",
-			Account:      "acme",
-			AutomationID: "payment/test",
-			Folder:       "/acme/payment",
-			Action:       "bash",
-			EventID:      "evt_offload_3",
-			EventKind:    "changeset.updated",
-			Spec:         sharedSpec,
-			Payload:      runPayload,
-			Status:       storage.AutomationRunQueued,
-			MaxAttempts:  1,
-		},
-	})
-	if err != nil {
-		t.Fatalf("CreateAutomationRuns legacy: %v", err)
+	// 1e. Workflow runs: old terminal (>90d) with archived log object + SQL log row,
+	// recent terminal (<90d), and active running workflow run.
+	if err := store.Workflows().PutRevision(ctx, storage.WorkflowRevisionRecord{
+		RevisionDigest:   "sha256:sql_offload_rev",
+		AccountID:        "acme",
+		WorkflowID:       "payment/test",
+		CompiledSpecJSON: `{"id":"payment/test"}`,
+		AuthorityDigest:  "sha256:sql_offload_auth",
+	}); err != nil {
+		t.Fatalf("PutRevision: %v", err)
 	}
-
-	// 1f. Check runs: old terminal (>90d) with archived log object + SQL log row,
-	// recent terminal (<90d), and active running check run.
-	oldCheckTime := now.Add(-100 * 24 * time.Hour)
-	oldCheckLogKey := "check-logs/v1/run_old_terminal.ndjson.gz"
-	if err := fsStore.Put(ctx, oldCheckLogKey, bytes.NewReader([]byte("old log"))); err != nil {
-		t.Fatalf("Put old check log: %v", err)
+	oldRunTime := now.Add(-100 * 24 * time.Hour)
+	oldRunLogKey := storage.WorkflowRunLogObjectKey("wrun_old_terminal", 1)
+	if err := fsStore.Put(ctx, oldRunLogKey, bytes.NewReader([]byte("old log"))); err != nil {
+		t.Fatalf("Put old workflow log: %v", err)
 	}
+	seedWorkflowRun := func(invID, runID, csID, psID, phase, conclusion string, finishedAt *time.Time, updatedAt time.Time, logKey string) {
+		t.Helper()
+		evID, _, err := store.Workflows().IngestDeduplicatedEvent(ctx, storage.WorkflowEventRecord{
+			ID: "evt_" + invID, AccountID: "acme", Kind: "push", RootEventID: "evt_" + invID, TrustLevel: "trusted",
+		}, "", "", "", 0)
+		if err != nil {
+			t.Fatalf("seed event %s: %v", invID, err)
+		}
+		if _, _, err := store.Workflows().CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+			ID:             invID,
+			AccountID:      "acme",
+			WorkflowID:     "payment/test",
+			EventID:        evID,
+			RevisionDigest: "sha256:sql_offload_rev",
+			InvocationKey:  invID,
+			TrustLevel:     "trusted",
+			MaxAttempts:    1,
+		}); err != nil {
+			t.Fatalf("seed invocation %s: %v", invID, err)
+		}
+		if err := store.Workflows().CreateRootRun(ctx, storage.WorkflowRunRecord{
+			ID:              runID,
+			InvocationID:    invID,
+			AccountID:       "acme",
+			WorkflowID:      "payment/test",
+			ChangesetID:     csID,
+			PatchsetID:      psID,
+			ExecutionTarget: "hosted",
+			TrustClass:      "hosted",
+		}); err != nil {
+			t.Fatalf("seed workflow_run %s: %v", runID, err)
+		}
+		if _, err := store.db.ExecContext(ctx, `
+			update workflow_runs
+			set phase = $1, conclusion = $2, finished_at = $3, created_at = $4, updated_at = $4, log_object_key = $5
+			where id = $6
+		`, phase, conclusion, finishedAt, updatedAt, nullStr(logKey), runID); err != nil {
+			t.Fatalf("update seeded workflow_run %s: %v", runID, err)
+		}
+	}
+	seedWorkflowRun("inv_old_term", "wrun_old_terminal", "", "", "completed", "success", &oldRunTime, oldRunTime, oldRunLogKey)
+	seedWorkflowRun("inv_recent_term", "wrun_recent_terminal", csLegacy.GetId(), psLegacy.GetId(), "completed", "failure", &recentTime, recentTime, "")
+	seedWorkflowRun("inv_active", "wrun_active", csLegacy.GetId(), psLegacy.GetId(), "running", "none", nil, oldRunTime, "")
 	if _, err := store.db.ExecContext(ctx, `
-		insert into check_runs (id, changeset_id, patchset_id, check_name, provenance, attempt, status, started_at, finished_at, created_at, log_object_key)
-		values
-			('run_old_terminal', 'cs_missing_orphan', 'ps_missing_orphan', 'unit', 'ci', 1, 'passed', $3, $3, $3, $4),
-			('run_recent_terminal', $1, $2, 'lint', 'ci', 1, 'failed', $5, $5, $5, ''),
-			('run_active', $1, $2, 'build', 'ci', 1, 'running', $3, null, $3, '')
-	`, csLegacy.GetId(), psLegacy.GetId(), oldCheckTime, oldCheckLogKey, recentTime); err != nil {
-		t.Fatalf("seed check_runs: %v", err)
-	}
-	if _, err := store.db.ExecContext(ctx, `
-		insert into check_run_logs (id, run_id, seq, stream, chunk)
-		values ('log_old_1', 'run_old_terminal', 1, 'stdout', 'ok')
+		insert into workflow_run_logs (run_id, seq, stream, chunk)
+		values ('wrun_old_terminal', 1, 'stdout', 'ok')
 	`); err != nil {
-		t.Fatalf("seed check_run_logs: %v", err)
+		t.Fatalf("seed workflow_run_logs: %v", err)
 	}
 
 	// 2. Enable object-store offload and run CompactSQLStorage.
@@ -268,18 +246,15 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 	if stats.PatchsetsOffloaded != 1 {
 		t.Fatalf("PatchsetsOffloaded = %d, want 1 (tiny patchset must stay inline)", stats.PatchsetsOffloaded)
 	}
-	if stats.AutomationSpecsOffloaded != 4 {
-		t.Fatalf("AutomationSpecsOffloaded = %d, want 4", stats.AutomationSpecsOffloaded)
+	if stats.WorkflowRunsDeleted != 1 {
+		t.Fatalf("WorkflowRunsDeleted = %d, want 1", stats.WorkflowRunsDeleted)
 	}
-	if stats.AutomationDataOffloaded != 2 {
-		t.Fatalf("AutomationDataOffloaded = %d, want 2 (active queued and tiny runs must stay inline)", stats.AutomationDataOffloaded)
+	var remainingRuns int
+	if err := store.db.QueryRowContext(ctx, `select count(*) from workflow_runs where id in ('wrun_old_terminal', 'wrun_recent_terminal', 'wrun_active')`).Scan(&remainingRuns); err != nil || remainingRuns != 2 {
+		t.Fatalf("remaining seeded workflow_runs = %d (err=%v), want 2 (wrun_old_terminal pruned)", remainingRuns, err)
 	}
-	var remainingCheckRuns int
-	if err := store.db.QueryRowContext(ctx, `select count(*) from check_runs where id in ('run_old_terminal', 'run_recent_terminal', 'run_active')`).Scan(&remainingCheckRuns); err != nil || remainingCheckRuns != 2 {
-		t.Fatalf("remaining seeded check_runs = %d (err=%v), want 2 (run_old_terminal pruned)", remainingCheckRuns, err)
-	}
-	if _, err := fsStore.Get(ctx, oldCheckLogKey, 0, 0); err == nil {
-		t.Fatalf("expected pruned check_run log object %q to be deleted", oldCheckLogKey)
+	if _, err := fsStore.Get(ctx, oldRunLogKey, 0, 0); err == nil {
+		t.Fatalf("expected pruned workflow_run log object %q to be deleted", oldRunLogKey)
 	}
 
 	// Verify SQL columns were actually cleared/pruned for large payloads and kept inline for tiny ones.
@@ -297,13 +272,6 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `select file_edits::text, payload_object_key from patchsets where id = $1`,
 		psTiny.GetId()).Scan(&tinyEditsJSON, &tinyPayloadKey); err != nil || strings.TrimSpace(tinyEditsJSON) == "[]" || tinyPayloadKey != "" {
 		t.Fatalf("expected tiny patchset to stay inline in SQL, got edits=%q key=%q err=%v", tinyEditsJSON, tinyPayloadKey, err)
-	}
-	var doneSpecKey, doneDataKey, tinyDataKey, activeDataKey string
-	_ = store.db.QueryRowContext(ctx, `select spec_object_key, data_object_key from automation_runs where id = 'arun_offload_done_1'`).Scan(&doneSpecKey, &doneDataKey)
-	_ = store.db.QueryRowContext(ctx, `select data_object_key from automation_runs where id = 'arun_offload_tiny'`).Scan(&tinyDataKey)
-	_ = store.db.QueryRowContext(ctx, `select data_object_key from automation_runs where id = 'arun_offload_active'`).Scan(&activeDataKey)
-	if !strings.HasPrefix(doneSpecKey, "automation-specs/v1/") || !strings.HasPrefix(doneDataKey, "automation-data/v1/") || tinyDataKey != "" || activeDataKey != "" {
-		t.Fatalf("unexpected automation keys: doneSpec=%q doneData=%q tinyData=%q activeData=%q", doneSpecKey, doneDataKey, tinyDataKey, activeDataKey)
 	}
 
 	// Verify transparent reads return identical data.
@@ -326,14 +294,6 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 	}
 	if gcReport.OrphanBlobCount != 0 {
 		t.Fatalf("expected blob_offload_1 to remain reachable after patchset offload, got gcReport=%+v", gcReport)
-	}
-	gotRun, err := store.Automations().GetAutomationRun(ctx, "arun_offload_done_1")
-	if err != nil || !jsonEqual(gotRun.Spec, sharedSpec) || !jsonEqual(gotRun.Payload, runPayload) || gotRun.Outputs["result"] != "pass" {
-		t.Fatalf("GetAutomationRun after offload = %+v, err=%v", gotRun, err)
-	}
-	gotTinyRun, err := store.Automations().GetAutomationRun(ctx, "arun_offload_tiny")
-	if err != nil || !jsonEqual(gotTinyRun.Spec, sharedSpec) || !jsonEqual(gotTinyRun.Payload, tinyRunPayload) {
-		t.Fatalf("GetAutomationRun(tiny) = %+v, err=%v", gotTinyRun, err)
 	}
 
 	// Second compaction pass must be a no-op (no infinite loop).
@@ -360,30 +320,6 @@ func TestSQLStorageOffloadAndQueuePruning(t *testing.T) {
 	newBlames, err := store.Blames().BlameSnapshots(ctx, []string{newBlame.CommitID})
 	if err != nil || newBlames[newBlame.CommitID][newBlame.Path] == nil {
 		t.Fatalf("BlameSnapshots(new) = %+v, err=%v", newBlames, err)
-	}
-
-	// Completing the active automation run auto-offloads its data inline.
-	if _, err := store.Automations().UpdateAutomationRun(ctx, "arun_offload_active", []string{storage.AutomationRunQueued}, storage.AutomationRunUpdate{
-		Status: storage.AutomationRunSucceeded,
-	}); err != nil {
-		t.Fatalf("UpdateAutomationRun active->succeeded: %v", err)
-	}
-	_ = store.db.QueryRowContext(ctx, `select data_object_key from automation_runs where id = 'arun_offload_active'`).Scan(&activeDataKey)
-	if !strings.HasPrefix(activeDataKey, "automation-data/v1/") {
-		t.Fatalf("expected inline automation data offload on finish, got %q", activeDataKey)
-	}
-
-	// Pruning deletes per-run data_object_key while preserving shared content-addressed spec_object_key!
-	if err := store.Automations().PruneAutomationRuns(ctx, now.Add(time.Hour)); err != nil {
-		t.Fatalf("PruneAutomationRuns: %v", err)
-	}
-	if _, err := fsStore.Get(ctx, doneDataKey, 0, 0); err == nil {
-		t.Fatalf("expected PruneAutomationRuns to delete per-run data object %q", doneDataKey)
-	}
-	if rc, err := fsStore.Get(ctx, doneSpecKey, 0, 0); err != nil {
-		t.Fatalf("expected PruneAutomationRuns to preserve shared content-addressed spec object %q: %v", doneSpecKey, err)
-	} else {
-		_ = rc.Close()
 	}
 }
 
@@ -464,19 +400,6 @@ func TestMigration0104ScalabilityIndexesValidForPostgresAndMySQL(t *testing.T) {
 	}
 }
 
-func jsonEqual(a, b []byte) bool {
-	var va, vb any
-	if err := json.Unmarshal(a, &va); err != nil {
-		return false
-	}
-	if err := json.Unmarshal(b, &vb); err != nil {
-		return false
-	}
-	na, _ := json.Marshal(va)
-	nb, _ := json.Marshal(vb)
-	return bytes.Equal(na, nb)
-}
-
 func TestMigration0105SQLPruningIndexesValidForPostgresAndMySQL(t *testing.T) {
 	findMigration := func(list []sqlMigration, name string) sqlMigration {
 		t.Helper()
@@ -550,9 +473,6 @@ func TestMigration0105SQLPruningIndexesApplied(t *testing.T) {
 		"idx_sessions_expires_at",
 		"idx_notifications_created_at",
 		"idx_notifications_read_created_at",
-		"idx_check_runs_finished_at",
-		"idx_check_runs_superseded_by_run_id",
-		"idx_check_results_updated_at",
 		"idx_blame_snapshots_created_at",
 	} {
 		var exists bool
@@ -614,7 +534,7 @@ func TestCompactSQLStorage_OperationalTablePruning(t *testing.T) {
 		t.Fatalf("seed notifications: %v", err)
 	}
 
-	// --- 3. Check runs & check results across open, draft, pending_publish, submitted, abandoned, terminal_discarded, orphaned ---
+	// --- 3. Workflow runs across open, draft, pending_publish, submitted, abandoned, terminal_discarded, orphaned ---
 	createCSWithStatus := func(title, status string) (string, string) {
 		t.Helper()
 		cs, err := store.Changesets().Create(ctx, "user_alice", &corev1.CreateChangesetRequest{
@@ -653,76 +573,96 @@ func TestCompactSQLStorage_OperationalTablePruning(t *testing.T) {
 		}
 	}
 
-	openLogKey := storage.CheckRunLogObjectKey("run_open_old", 1)
-	draftLogKey := storage.CheckRunLogObjectKey("run_draft_old", 1)
-	subOldLogKey := storage.CheckRunLogObjectKey("run_sub_old", 1)
-	subRecentLogKey := storage.CheckRunLogObjectKey("run_sub_recent", 1)
-	abandonedMissingLogKey := storage.CheckRunLogObjectKey("run_aband_old_missing_r2", 1)
-	orphanLogKey := storage.CheckRunLogObjectKey("run_orphan_old", 1)
+	if err := store.Workflows().PutRevision(ctx, storage.WorkflowRevisionRecord{
+		RevisionDigest:   "sha256:prune_ops_rev",
+		AccountID:        "acme",
+		WorkflowID:       "payment/test",
+		CompiledSpecJSON: `{"id":"payment/test"}`,
+		AuthorityDigest:  "sha256:prune_ops_auth",
+	}); err != nil {
+		t.Fatalf("PutRevision: %v", err)
+	}
 
-	putObj(openLogKey, "open check logs")
-	putObj(draftLogKey, "draft check logs")
-	putObj(subOldLogKey, "submitted old check logs")
-	putObj(subRecentLogKey, "submitted recent check logs")
-	putObj(orphanLogKey, "orphan old check logs")
+	openLogKey := storage.WorkflowRunLogObjectKey("run_open_old", 1)
+	draftLogKey := storage.WorkflowRunLogObjectKey("run_draft_old", 1)
+	subOldLogKey := storage.WorkflowRunLogObjectKey("run_sub_old", 1)
+	subRecentLogKey := storage.WorkflowRunLogObjectKey("run_sub_recent", 1)
+	abandonedMissingLogKey := storage.WorkflowRunLogObjectKey("run_aband_old_missing_r2", 1)
+	orphanLogKey := storage.WorkflowRunLogObjectKey("run_orphan_old", 1)
+
+	putObj(openLogKey, "open workflow logs")
+	putObj(draftLogKey, "draft workflow logs")
+	putObj(subOldLogKey, "submitted old workflow logs")
+	putObj(subRecentLogKey, "submitted recent workflow logs")
+	putObj(orphanLogKey, "orphan old workflow logs")
 	// Deliberately do NOT write abandonedMissingLogKey to fsStore to test NotFound resilience.
 
-	insertCheckRun := func(id, csID, psID, checkName string, attempt int, status string, finishedAt *time.Time, updatedAt time.Time, logKey string) {
+	insertWorkflowRun := func(id, csID, psID, phase, conclusion string, finishedAt *time.Time, updatedAt time.Time, logKey string) {
 		t.Helper()
+		evID, _, err := store.Workflows().IngestDeduplicatedEvent(ctx, storage.WorkflowEventRecord{
+			ID: "evt_" + id, AccountID: "acme", Kind: "push", RootEventID: "evt_" + id, TrustLevel: "trusted",
+		}, "", "", "", 0)
+		if err != nil {
+			t.Fatalf("insert event %s: %v", id, err)
+		}
+		if _, _, err := store.Workflows().CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+			ID:             "inv_" + id,
+			AccountID:      "acme",
+			WorkflowID:     "payment/test",
+			EventID:        evID,
+			RevisionDigest: "sha256:prune_ops_rev",
+			InvocationKey:  "dedupe_" + id,
+			TrustLevel:     "trusted",
+			MaxAttempts:    1,
+		}); err != nil {
+			t.Fatalf("insert invocation %s: %v", id, err)
+		}
+		if err := store.Workflows().CreateRootRun(ctx, storage.WorkflowRunRecord{
+			ID:              id,
+			InvocationID:    "inv_" + id,
+			AccountID:       "acme",
+			WorkflowID:      "payment/test",
+			ChangesetID:     csID,
+			PatchsetID:      psID,
+			ExecutionTarget: "hosted",
+			TrustClass:      "hosted",
+		}); err != nil {
+			t.Fatalf("insert workflow_run %s: %v", id, err)
+		}
 		if _, err := store.db.ExecContext(ctx, `
-			insert into check_runs (id, changeset_id, patchset_id, check_name, attempt, status, finished_at, created_at, updated_at, log_object_key)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9)
-		`, id, csID, psID, checkName, attempt, status, finishedAt, updatedAt, logKey); err != nil {
-			t.Fatalf("insert check_run %s: %v", id, err)
+			update workflow_runs
+			set phase = $1, conclusion = $2, finished_at = $3, created_at = $4, updated_at = $4, log_object_key = $5
+			where id = $6
+		`, phase, conclusion, finishedAt, updatedAt, nullStr(logKey), id); err != nil {
+			t.Fatalf("update workflow_run %s: %v", id, err)
 		}
 	}
 
 	// Open/draft/pending_publish >90d MUST NOT be pruned.
-	insertCheckRun("run_open_old", csOpen, psOpen, "test", 1, "passed", &old100d, old100d, openLogKey)
-	insertCheckRun("run_draft_old", csDraft, psDraft, "test", 1, "failed", &old100d, old100d, draftLogKey)
-	insertCheckRun("run_pending_old", csPending, psPending, "test", 1, "passed", &old100d, old100d, "")
+	insertWorkflowRun("run_open_old", csOpen, psOpen, "completed", "success", &old100d, old100d, openLogKey)
+	insertWorkflowRun("run_draft_old", csDraft, psDraft, "completed", "failure", &old100d, old100d, draftLogKey)
+	insertWorkflowRun("run_pending_old", csPending, psPending, "completed", "success", &old100d, old100d, "")
 
 	// Submitted: old terminal (prune), recent terminal (keep), old non-terminal running (keep).
-	insertCheckRun("run_sub_old", csSubmitted, psSubmitted, "unit", 1, "passed", &old100d, old100d, subOldLogKey)
-	insertCheckRun("run_sub_recent", csSubmitted, psSubmitted, "lint", 1, "passed", &recent10d, recent10d, subRecentLogKey)
-	insertCheckRun("run_sub_running_old", csSubmitted, psSubmitted, "stuck", 1, "running", nil, old100d, "")
+	insertWorkflowRun("run_sub_old", csSubmitted, psSubmitted, "completed", "success", &old100d, old100d, subOldLogKey)
+	insertWorkflowRun("run_sub_recent", csSubmitted, psSubmitted, "completed", "success", &recent10d, recent10d, subRecentLogKey)
+	insertWorkflowRun("run_sub_running_old", csSubmitted, psSubmitted, "running", "none", nil, old100d, "")
 
-	// Submitted superseded chain >90d (attempt 1 queued superseded by attempt 2 passed, plus an unarchived check_run_logs row).
-	insertCheckRun("run_sub_superseded_q", csSubmitted, psSubmitted, "retry_check", 1, "queued", nil, old101d, "")
-	insertCheckRun("run_sub_superseding", csSubmitted, psSubmitted, "retry_check", 2, "passed", &old100d, old100d, "")
-	if _, err := store.db.ExecContext(ctx, `update check_runs set superseded_by_run_id = 'run_sub_superseding' where id = 'run_sub_superseded_q'`); err != nil {
-		t.Fatalf("link superseded_by_run_id: %v", err)
-	}
+	// Submitted: old terminal with unarchived workflow_run_logs row (cascade deleted on run delete).
+	insertWorkflowRun("run_sub_with_log", csSubmitted, psSubmitted, "completed", "success", &old101d, old101d, "")
 	if _, err := store.db.ExecContext(ctx, `
-		insert into check_run_logs (id, run_id, seq, stream, chunk, created_at)
-		values ('log_sub_superseding_1', 'run_sub_superseding', 1, 'stdout', 'still in sql', $1)
-	`, old100d); err != nil {
-		t.Fatalf("seed check_run_logs: %v", err)
+		insert into workflow_run_logs (run_id, seq, stream, chunk, created_at)
+		values ('run_sub_with_log', 1, 'stdout', 'still in sql', $1)
+	`, old101d); err != nil {
+		t.Fatalf("seed workflow_run_logs: %v", err)
 	}
 
 	// Abandoned: terminal with finished_at = NULL, updated_at > 90d, and missing R2 object (prune via coalesce fallback).
-	insertCheckRun("run_aband_old_null_fin", csAbandoned, psAbandoned, "test", 1, "failed", nil, old100d, abandonedMissingLogKey)
+	insertWorkflowRun("run_aband_old_null_fin", csAbandoned, psAbandoned, "completed", "failure", nil, old100d, abandonedMissingLogKey)
 	// Terminal discarded: old terminal (prune).
-	insertCheckRun("run_discarded_old", csDiscarded, psDiscarded, "test", 1, "canceled", &old100d, old100d, "")
-	// Orphaned check_run whose changeset does not exist: old terminal (prune + delete R2).
-	insertCheckRun("run_orphan_old", "cs_missing_orphan", "ps_missing_orphan", "test", 1, "errored", &old100d, old100d, orphanLogKey)
-
-	insertCheckResult := func(csID, psID, checkName, status string, updatedAt time.Time) {
-		t.Helper()
-		if _, err := store.db.ExecContext(ctx, `
-			insert into check_results (changeset_id, patchset_id, check_name, status, reported_by, created_at, updated_at)
-			values ($1, $2, $3, $4, 'ci_bot', $5, $5)
-		`, csID, psID, checkName, status, updatedAt); err != nil {
-			t.Fatalf("insert check_result %s/%s: %v", csID, checkName, err)
-		}
-	}
-	insertCheckResult(csOpen, psOpen, "test", "pass", old100d)
-	insertCheckResult(csDraft, psDraft, "test", "fail", old100d)
-	insertCheckResult(csPending, psPending, "test", "pass", old100d)
-	insertCheckResult(csSubmitted, psSubmitted, "old_unit", "pass", old100d)
-	insertCheckResult(csSubmitted, psSubmitted, "recent_lint", "pass", recent10d)
-	insertCheckResult(csAbandoned, psAbandoned, "old_abandoned", "fail", old100d)
-	insertCheckResult(csDiscarded, psDiscarded, "old_discarded", "pass", old100d)
+	insertWorkflowRun("run_discarded_old", csDiscarded, psDiscarded, "completed", "canceled", &old100d, old100d, "")
+	// Orphaned workflow_run with no changeset: old terminal (prune + delete R2).
+	insertWorkflowRun("run_orphan_old", "", "", "completed", "infra_error", &old100d, old100d, orphanLogKey)
 
 	// --- 4. Blame snapshots: old offloaded (exists in R2), old offloaded (already expired in R2), old inline, recent offloaded ---
 	oldBlameKey := storage.BlameSnapshotObjectKey("sha256:blame_old_offloaded", "/acme/payment/old.go")
@@ -763,13 +703,9 @@ func TestCompactSQLStorage_OperationalTablePruning(t *testing.T) {
 	if total.NotificationsDeleted != 3 {
 		t.Fatalf("NotificationsDeleted = %d, want 3 (total=%+v)", total.NotificationsDeleted, total)
 	}
-	// Pruned check_runs: run_sub_old, run_sub_superseding, run_sub_superseded_q (canceled+pruned on pass 2),
-	// run_aband_old_null_fin, run_discarded_old, run_orphan_old = 6.
-	if total.CheckRunsDeleted != 6 {
-		t.Fatalf("CheckRunsDeleted = %d, want 6 (total=%+v)", total.CheckRunsDeleted, total)
-	}
-	if total.CheckResultsDeleted != 3 {
-		t.Fatalf("CheckResultsDeleted = %d, want 3 (total=%+v)", total.CheckResultsDeleted, total)
+	// Pruned workflow_runs: run_sub_old, run_sub_with_log, run_aband_old_null_fin, run_discarded_old, run_orphan_old = 5.
+	if total.WorkflowRunsDeleted != 5 {
+		t.Fatalf("WorkflowRunsDeleted = %d, want 5 (total=%+v)", total.WorkflowRunsDeleted, total)
 	}
 	if total.BlameSnapshotsDeleted != 3 {
 		t.Fatalf("BlameSnapshotsDeleted = %d, want 3 (total=%+v)", total.BlameSnapshotsDeleted, total)
@@ -777,7 +713,7 @@ func TestCompactSQLStorage_OperationalTablePruning(t *testing.T) {
 	if total.BlameSnapshotsOffloaded != 0 {
 		t.Fatalf("BlameSnapshotsOffloaded = %d, want 0 (old inline blame should be pruned before offload)", total.BlameSnapshotsOffloaded)
 	}
-	if wantTotal := int64(2 + 3 + 6 + 3 + 3); total.TotalItemsProcessed() != wantTotal {
+	if wantTotal := int64(2 + 3 + 5 + 3); total.TotalItemsProcessed() != wantTotal {
 		t.Fatalf("TotalItemsProcessed() = %d, want %d (total=%+v)", total.TotalItemsProcessed(), wantTotal, total)
 	}
 
@@ -794,18 +730,9 @@ func TestCompactSQLStorage_OperationalTablePruning(t *testing.T) {
 	}
 	assertRemainingIDs("sessions", "id", []string{"sess_active_future", "sess_revoked_future"})
 	assertRemainingIDs("notifications", "id", []string{"ntf_read_10d", "ntf_unread_10d", "ntf_unread_45d"})
-	assertRemainingIDs("check_runs", "id", []string{"run_draft_old", "run_open_old", "run_pending_old", "run_sub_recent", "run_sub_running_old"})
-	assertRemainingIDs("check_run_logs", "id", nil)
-	assertRemainingIDs("check_results", "check_name", []string{"recent_lint", "test", "test", "test"})
+	assertRemainingIDs("workflow_runs", "id", []string{"run_draft_old", "run_open_old", "run_pending_old", "run_sub_recent", "run_sub_running_old"})
+	assertRemainingIDs("workflow_run_logs", "run_id", nil)
 	assertRemainingIDs("blame_snapshots", "commit_id", []string{"sha256:blame_recent"})
-
-	// Verify open/draft/pending check_results are all still intact.
-	var openDraftPendingResults int
-	if err := store.db.QueryRowContext(ctx, `
-		select count(*) from check_results where changeset_id in ($1, $2, $3)
-	`, csOpen, csDraft, csPending).Scan(&openDraftPendingResults); err != nil || openDraftPendingResults != 3 {
-		t.Fatalf("open/draft/pending check_results count = %d (err=%v), want 3", openDraftPendingResults, err)
-	}
 
 	// Verify R2 object deletions vs preservations.
 	assertObjExists := func(key string, wantExists bool) {
@@ -935,18 +862,60 @@ func TestCompactSQLStorage_ObjectBatchDeleterAndBoundedBatches(t *testing.T) {
 		},
 	}
 
-	// Seed 5 old check runs and 5 old blame snapshots; test batchSize=2 bounds each pass.
+	if err := store.Workflows().PutRevision(ctx, storage.WorkflowRevisionRecord{
+		RevisionDigest:   "sha256:batch_prune_rev",
+		AccountID:        "acme",
+		WorkflowID:       "payment/batch",
+		CompiledSpecJSON: `{"id":"payment/batch"}`,
+		AuthorityDigest:  "sha256:batch_prune_auth",
+	}); err != nil {
+		t.Fatalf("PutRevision: %v", err)
+	}
+
+	// Seed 5 old workflow runs and 5 old blame snapshots; test batchSize=2 bounds each pass.
 	for i := 0; i < 5; i++ {
-		runID := fmt.Sprintf("run_batch_%d", i)
-		logKey := storage.CheckRunLogObjectKey(runID, 1)
+		runID := fmt.Sprintf("wrun_batch_%d", i)
+		logKey := storage.WorkflowRunLogObjectKey(runID, 1)
 		if i < 4 {
 			batchStore.objects[logKey] = []byte("logs")
 		}
+		evID, _, err := store.Workflows().IngestDeduplicatedEvent(ctx, storage.WorkflowEventRecord{
+			ID: fmt.Sprintf("evt_batch_%d", i), AccountID: "acme", Kind: "push", RootEventID: fmt.Sprintf("evt_batch_%d", i), TrustLevel: "trusted",
+		}, "", "", "", 0)
+		if err != nil {
+			t.Fatalf("seed event %d: %v", i, err)
+		}
+		if _, _, err := store.Workflows().CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+			ID:             fmt.Sprintf("inv_batch_%d", i),
+			AccountID:      "acme",
+			WorkflowID:     "payment/batch",
+			EventID:        evID,
+			RevisionDigest: "sha256:batch_prune_rev",
+			InvocationKey:  fmt.Sprintf("batch_%d", i),
+			TrustLevel:     "trusted",
+			MaxAttempts:    1,
+		}); err != nil {
+			t.Fatalf("seed invocation %d: %v", i, err)
+		}
+		if err := store.Workflows().CreateRootRun(ctx, storage.WorkflowRunRecord{
+			ID:              runID,
+			InvocationID:    fmt.Sprintf("inv_batch_%d", i),
+			AccountID:       "acme",
+			WorkflowID:      "payment/batch",
+			ChangesetID:     cs.GetId(),
+			PatchsetID:      ps.GetId(),
+			ExecutionTarget: "hosted",
+			TrustClass:      "hosted",
+		}); err != nil {
+			t.Fatalf("seed workflow_run %d: %v", i, err)
+		}
+		ts := old100d.Add(time.Duration(i) * time.Minute)
 		if _, err := store.db.ExecContext(ctx, `
-			insert into check_runs (id, changeset_id, patchset_id, check_name, attempt, status, finished_at, created_at, updated_at, log_object_key)
-			values ($1, $2, $3, $4, 1, 'passed', $5, $5, $5, $6)
-		`, runID, cs.GetId(), ps.GetId(), fmt.Sprintf("chk_%d", i), old100d.Add(time.Duration(i)*time.Minute), logKey); err != nil {
-			t.Fatalf("seed check_run %d: %v", i, err)
+			update workflow_runs
+			set phase = 'completed', conclusion = 'success', finished_at = $1, created_at = $1, updated_at = $1, log_object_key = $2
+			where id = $3
+		`, ts, logKey, runID); err != nil {
+			t.Fatalf("update workflow_run %d: %v", i, err)
 		}
 
 		commitID := fmt.Sprintf("sha256:blame_batch_%d", i)
@@ -958,7 +927,7 @@ func TestCompactSQLStorage_ObjectBatchDeleterAndBoundedBatches(t *testing.T) {
 		if _, err := store.db.ExecContext(ctx, `
 			insert into blame_snapshots (commit_id, path, object_key, data, created_at)
 			values ($1, $2, $3, $4, $5)
-		`, commitID, blamePath, blameKey, []byte{}, old100d.Add(time.Duration(i)*time.Minute)); err != nil {
+		`, commitID, blamePath, blameKey, []byte{}, ts); err != nil {
 			t.Fatalf("seed blame_snapshot %d: %v", i, err)
 		}
 	}
@@ -970,8 +939,8 @@ func TestCompactSQLStorage_ObjectBatchDeleterAndBoundedBatches(t *testing.T) {
 		t.Fatal("expected CompactSQLStorage to fail on non-NotFound R2 delete error")
 	}
 	var remainingRuns int
-	if err := store.db.QueryRowContext(ctx, `select count(*) from check_runs`).Scan(&remainingRuns); err != nil || remainingRuns != 5 {
-		t.Fatalf("remaining check_runs after R2 error = %d (err=%v), want 5", remainingRuns, err)
+	if err := store.db.QueryRowContext(ctx, `select count(*) from workflow_runs`).Scan(&remainingRuns); err != nil || remainingRuns != 5 {
+		t.Fatalf("remaining workflow_runs after R2 error = %d (err=%v), want 5", remainingRuns, err)
 	}
 
 	// 2. Recover R2 and verify bounded batchSize=2 uses DeleteBatch (zero single Deletes).
@@ -981,8 +950,8 @@ func TestCompactSQLStorage_ObjectBatchDeleterAndBoundedBatches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompactSQLStorage pass 1: %v", err)
 	}
-	if stats1.CheckRunsDeleted != 2 || stats1.BlameSnapshotsDeleted != 2 {
-		t.Fatalf("pass 1 stats = %+v, want CheckRunsDeleted=2 BlameSnapshotsDeleted=2", stats1)
+	if stats1.WorkflowRunsDeleted != 2 || stats1.BlameSnapshotsDeleted != 2 {
+		t.Fatalf("pass 1 stats = %+v, want WorkflowRunsDeleted=2 BlameSnapshotsDeleted=2", stats1)
 	}
 	if len(batchStore.deleteCalls) != 0 || len(batchStore.batchCalls) != 2 {
 		t.Fatalf("expected DeleteBatch path only (single=%d batch=%d)", len(batchStore.deleteCalls), len(batchStore.batchCalls))
@@ -1006,8 +975,8 @@ func TestCompactSQLStorage_ObjectBatchDeleterAndBoundedBatches(t *testing.T) {
 			break
 		}
 	}
-	if drained.CheckRunsDeleted != 3 || drained.BlameSnapshotsDeleted != 3 {
-		t.Fatalf("drained stats = %+v, want CheckRunsDeleted=3 BlameSnapshotsDeleted=3", drained)
+	if drained.WorkflowRunsDeleted != 3 || drained.BlameSnapshotsDeleted != 3 {
+		t.Fatalf("drained stats = %+v, want WorkflowRunsDeleted=3 BlameSnapshotsDeleted=3", drained)
 	}
 	if len(singleStore.objects) != 0 {
 		t.Fatalf("expected all R2 objects deleted, remaining: %v", singleStore.objects)
@@ -1063,17 +1032,14 @@ func TestDeleteArchivedObjectsChunkingAndSQLCompactionStats(t *testing.T) {
 		PendingPublishRowsDeleted: 2,
 		SessionsDeleted:           3,
 		NotificationsDeleted:      4,
-		CheckRunsDeleted:          5,
-		CheckResultsDeleted:       6,
+		WorkflowRunsDeleted:       5,
 		BlameSnapshotsDeleted:     7,
 		BlameSnapshotsOffloaded:   8,
 		PatchsetsOffloaded:        9,
-		AutomationSpecsOffloaded:  10,
-		AutomationDataOffloaded:   11,
 		RawBytesOffloaded:         100,
 		CompressedBytesWritten:    40,
 	})
-	if got, want := acc.TotalItemsProcessed(), int64(1+2+3+4+5+6+7+8+9+10+11); got != want {
+	if got, want := acc.TotalItemsProcessed(), int64(1+2+3+4+5+7+8+9); got != want {
 		t.Fatalf("TotalItemsProcessed() = %d, want %d (stats=%+v)", got, want, acc)
 	}
 }

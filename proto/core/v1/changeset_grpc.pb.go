@@ -25,7 +25,6 @@ const (
 	ChangesetService_DiffChangeset_FullMethodName               = "/gitslice.core.v1.ChangesetService/DiffChangeset"
 	ChangesetService_UpdateChangeset_FullMethodName             = "/gitslice.core.v1.ChangesetService/UpdateChangeset"
 	ChangesetService_ApproveChangeset_FullMethodName            = "/gitslice.core.v1.ChangesetService/ApproveChangeset"
-	ChangesetService_ReportCheckResult_FullMethodName           = "/gitslice.core.v1.ChangesetService/ReportCheckResult"
 	ChangesetService_SubmitChangeset_FullMethodName             = "/gitslice.core.v1.ChangesetService/SubmitChangeset"
 	ChangesetService_AbandonChangeset_FullMethodName            = "/gitslice.core.v1.ChangesetService/AbandonChangeset"
 	ChangesetService_UpdateChangesetInfo_FullMethodName         = "/gitslice.core.v1.ChangesetService/UpdateChangesetInfo"
@@ -59,7 +58,6 @@ type ChangesetServiceClient interface {
 	DiffChangeset(ctx context.Context, in *DiffChangesetRequest, opts ...grpc.CallOption) (*DiffChangesetResponse, error)
 	UpdateChangeset(ctx context.Context, in *UpdateChangesetRequest, opts ...grpc.CallOption) (*Patchset, error)
 	ApproveChangeset(ctx context.Context, in *ApproveChangesetRequest, opts ...grpc.CallOption) (*ApproveChangesetResponse, error)
-	ReportCheckResult(ctx context.Context, in *ReportCheckResultRequest, opts ...grpc.CallOption) (*ReportCheckResultResponse, error)
 	SubmitChangeset(ctx context.Context, in *SubmitChangesetRequest, opts ...grpc.CallOption) (*SubmitChangesetResponse, error)
 	AbandonChangeset(ctx context.Context, in *AbandonChangesetRequest, opts ...grpc.CallOption) (*Empty, error)
 	// CopyPath and MovePath copy or move a file or folder and land it at once,
@@ -161,15 +159,6 @@ func (c *changesetServiceClient) UpdateChangeset(ctx context.Context, in *Update
 func (c *changesetServiceClient) ApproveChangeset(ctx context.Context, in *ApproveChangesetRequest, opts ...grpc.CallOption) (*ApproveChangesetResponse, error) {
 	out := new(ApproveChangesetResponse)
 	err := c.cc.Invoke(ctx, ChangesetService_ApproveChangeset_FullMethodName, in, out, opts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *changesetServiceClient) ReportCheckResult(ctx context.Context, in *ReportCheckResultRequest, opts ...grpc.CallOption) (*ReportCheckResultResponse, error) {
-	out := new(ReportCheckResultResponse)
-	err := c.cc.Invoke(ctx, ChangesetService_ReportCheckResult_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +364,6 @@ type ChangesetServiceServer interface {
 	DiffChangeset(context.Context, *DiffChangesetRequest) (*DiffChangesetResponse, error)
 	UpdateChangeset(context.Context, *UpdateChangesetRequest) (*Patchset, error)
 	ApproveChangeset(context.Context, *ApproveChangesetRequest) (*ApproveChangesetResponse, error)
-	ReportCheckResult(context.Context, *ReportCheckResultRequest) (*ReportCheckResultResponse, error)
 	SubmitChangeset(context.Context, *SubmitChangesetRequest) (*SubmitChangesetResponse, error)
 	AbandonChangeset(context.Context, *AbandonChangesetRequest) (*Empty, error)
 	// CopyPath and MovePath copy or move a file or folder and land it at once,
@@ -442,9 +430,6 @@ func (UnimplementedChangesetServiceServer) UpdateChangeset(context.Context, *Upd
 }
 func (UnimplementedChangesetServiceServer) ApproveChangeset(context.Context, *ApproveChangesetRequest) (*ApproveChangesetResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ApproveChangeset not implemented")
-}
-func (UnimplementedChangesetServiceServer) ReportCheckResult(context.Context, *ReportCheckResultRequest) (*ReportCheckResultResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ReportCheckResult not implemented")
 }
 func (UnimplementedChangesetServiceServer) SubmitChangeset(context.Context, *SubmitChangesetRequest) (*SubmitChangesetResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SubmitChangeset not implemented")
@@ -625,24 +610,6 @@ func _ChangesetService_ApproveChangeset_Handler(srv interface{}, ctx context.Con
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ChangesetServiceServer).ApproveChangeset(ctx, req.(*ApproveChangesetRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _ChangesetService_ReportCheckResult_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ReportCheckResultRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(ChangesetServiceServer).ReportCheckResult(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: ChangesetService_ReportCheckResult_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ChangesetServiceServer).ReportCheckResult(ctx, req.(*ReportCheckResultRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1055,10 +1022,6 @@ var ChangesetService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ApproveChangeset",
 			Handler:    _ChangesetService_ApproveChangeset_Handler,
-		},
-		{
-			MethodName: "ReportCheckResult",
-			Handler:    _ChangesetService_ReportCheckResult_Handler,
 		},
 		{
 			MethodName: "SubmitChangeset",

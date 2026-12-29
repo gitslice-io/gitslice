@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"gitslice.io/gitslice/contracts/checks"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
 func TestStageInlineWorkspaceCachesMovesAndRestores(t *testing.T) {
@@ -184,7 +184,7 @@ func TestStageInlineWorkspaceCachesFallbacksAndSymlinkSafety(t *testing.T) {
 }
 
 func TestContainerRunArgsSkipsInlinedCacheBindMounts(t *testing.T) {
-	args, err := containerRunArgs("/tmp/work", "node:22", "gitslice-run-inline", checks.CheckSpec{
+	args, err := containerRunArgs("/tmp/work", "node:22", "gitslice-run-inline", workflowspec.ExecSpec{
 		Name:       "turbo-test",
 		Run:        "pnpm test",
 		WorkingDir: "/okou/turbo",
@@ -227,7 +227,7 @@ func TestRunContainerWorkspaceCacheSupportsHardlinks(t *testing.T) {
 
 	cachePath := "/workspace/sub/.pnpm-store"
 	// Pass 1 populates the cache and verifies link(2) hardlinking within /workspace succeeds (no EXDEV).
-	spec1 := checks.CheckSpec{
+	spec1 := workflowspec.ExecSpec{
 		Name:       "hardlink-pass-1",
 		Scope:      "slice-hardlink",
 		Image:      image,
@@ -252,7 +252,7 @@ test "$(stat -c %i .pnpm-store/pkg.txt)" = "$(stat -c %i node_modules/pkg.txt)"`
 	}
 
 	// Pass 2 runs in a fresh workspace and verifies both persistence and zero-copy hardlinking.
-	spec2 := checks.CheckSpec{
+	spec2 := workflowspec.ExecSpec{
 		Name:       "hardlink-pass-2",
 		Scope:      "slice-hardlink",
 		Image:      image,

@@ -80,6 +80,8 @@ var AgentHarnessPatterns = []string{
 	"**/.gitslice/agent.yaml",
 	".gitslice/config.yaml",
 	"**/.gitslice/config.yaml",
+	".gitslice/workflows/**",
+	"**/.gitslice/workflows/**",
 }
 
 // Rule is one entry of an owners file.

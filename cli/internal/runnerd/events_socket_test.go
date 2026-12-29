@@ -19,11 +19,11 @@ import (
 )
 
 type fakeDaemonMessageSender struct {
-	corev1.AgentService_ConnectClient
-	sent chan *corev1.DaemonMessage
+	corev1.RunnerService_ConnectClient
+	sent chan *corev1.RunnerMessage
 }
 
-func (f *fakeDaemonMessageSender) Send(msg *corev1.DaemonMessage) error {
+func (f *fakeDaemonMessageSender) Send(msg *corev1.RunnerMessage) error {
 	f.sent <- msg
 	return nil
 }
@@ -50,7 +50,7 @@ func TestEventsSocketFanOutAndIdentityIsolation(t *testing.T) {
 	d.EventsSocket = sockPath
 	d.SetDaemonID("daemon_1")
 
-	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.DaemonMessage, 16)}
+	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.RunnerMessage, 16)}
 	d.SendQueue = NewSendQueue(ctx, sender, 16)
 	defer func() {
 		cancel()
@@ -96,15 +96,15 @@ func TestEventsSocketFanOutAndIdentityIsolation(t *testing.T) {
 	// 3. Matching EventNotice is forwarded; unrelated changeset event is filtered out.
 	d.HandleEventNotice(&corev1.WatchEvent{Kind: "check.updated", ChangesetId: "cs_other", RunId: "run_other"})
 	d.HandleEventNotice(&corev1.WatchEvent{
-		Kind:        "check.updated",
-		ChangesetId: "cs_1",
-		RunId:       "run_1",
-		CheckRun:    &corev1.CheckRun{Id: "run_1", CheckName: "app/test", Status: "passed"},
+		Kind:         "check.updated",
+		ChangesetId:  "cs_1",
+		RunId:        "run_1",
+		CheckVerdict: &corev1.CheckVerdict{CheckKey: "app/test", Status: "passed"},
 	})
 
 	select {
 	case ev := <-events:
-		if ev.GetChangesetId() != "cs_1" || ev.GetCheckRun().GetStatus() != "passed" {
+		if ev.GetChangesetId() != "cs_1" || ev.GetCheckVerdict().GetStatus() != "passed" {
 			t.Fatalf("unexpected event forwarded: %+v", ev)
 		}
 	case <-time.After(2 * time.Second):
@@ -161,7 +161,7 @@ func TestEventsSocketDisconnectsLocalSubscribersOnUpstreamDrop(t *testing.T) {
 	})
 	d.EventsSocket = sockPath
 	d.SetDaemonID("daemon_drop")
-	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.DaemonMessage, 8)}
+	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.RunnerMessage, 8)}
 	d.SendQueue = NewSendQueue(ctx, sender, 8)
 	defer func() {
 		cancel()
@@ -210,11 +210,11 @@ func TestDialEventsSocketPreservesImmediateEventsAfterHandshake(t *testing.T) {
 	defer lis.Close()
 
 	ev1 := &corev1.WatchEvent{
-		Kind:        "check.updated",
-		ChangesetId: "cs_immediate",
-		RunId:       "run_1",
-		Cursor:      "seq:101",
-		CheckRun:    &corev1.CheckRun{Id: "run_1", CheckName: "unit", Status: "running"},
+		Kind:         "check.updated",
+		ChangesetId:  "cs_immediate",
+		RunId:        "run_1",
+		Cursor:       "seq:101",
+		CheckVerdict: &corev1.CheckVerdict{CheckKey: "unit", Status: "running"},
 	}
 	ev2 := &corev1.WatchEvent{
 		Kind:   "snapshot",
@@ -328,7 +328,7 @@ func TestEventsSocketFullParityAndMatching(t *testing.T) {
 	})
 	d.EventsSocket = sockPath
 	d.SetDaemonID("daemon_parity")
-	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.DaemonMessage, 32)}
+	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.RunnerMessage, 32)}
 	d.SendQueue = NewSendQueue(ctx, sender, 32)
 	defer func() {
 		cancel()
@@ -363,11 +363,11 @@ func TestEventsSocketFullParityAndMatching(t *testing.T) {
 		t.Fatalf("unexpected aggregated SubscribeEvents: %+v", sub)
 	}
 
-	// Second subscriber watching inbox + automation parent run + snapshot.
+	// Second subscriber watching inbox + workflow parent run + snapshot.
 	evInbox, closeInbox, err := DialEventsSocket(ctx, sockPath, "api.gitslice.io:443", "tok_parity", LocalEventSubscribeRequest{
-		AutomationRunIDs: []string{"arun_parent"},
-		IncludeInbox:     true,
-		IncludeSnapshot:  true,
+		RunIDs:          []string{"wrun_parent"},
+		IncludeInbox:    true,
+		IncludeSnapshot: true,
 	})
 	if err != nil {
 		t.Fatalf("DialEventsSocket(inbox): %v", err)
@@ -385,7 +385,7 @@ func TestEventsSocketFullParityAndMatching(t *testing.T) {
 	d.HandleEventNotice(&corev1.WatchEvent{Kind: "slice.updated", Slice: &corev1.SliceRef{Account: "acme", Slice: "web"}})
 	d.HandleEventNotice(&corev1.WatchEvent{Kind: "review.updated", Slice: &corev1.SliceRef{Account: "acme", Slice: "web"}, ChangesetId: "cs_99"})
 	d.HandleEventNotice(&corev1.WatchEvent{Kind: "notification.updated", Notification: &corev1.Notification{Id: "n_read"}})
-	d.HandleEventNotice(&corev1.WatchEvent{Kind: "automation.updated", RunId: "arun_child", AutomationRun: &corev1.AutomationRun{Id: "arun_child", ParentRunId: "arun_parent"}})
+	d.HandleEventNotice(&corev1.WatchEvent{Kind: "run.updated", RunId: "wrun_child", WorkflowRun: &corev1.WorkflowRun{Id: "wrun_child", ParentRunId: "wrun_parent"}})
 	d.HandleEventNotice(&corev1.WatchEvent{Kind: "snapshot"})
 	d.HandleEventNotice(&corev1.WatchEvent{Kind: "snapshot"}) // duplicate snapshot must be suppressed
 	d.HandleEventNotice(&corev1.WatchEvent{Kind: "resync"})
@@ -413,7 +413,7 @@ func TestEventsSocketFullParityAndMatching(t *testing.T) {
 
 	wantInboxKinds := []string{
 		"notification.updated",
-		"automation.updated",
+		"run.updated",
 		"snapshot",
 		"resync",
 	}
@@ -449,7 +449,7 @@ func TestEventsSocketConcurrentSubscribersPreserveLastCursor(t *testing.T) {
 	})
 	d.EventsSocket = sockPath
 	d.SetDaemonID("daemon_cursor")
-	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.DaemonMessage, 32)}
+	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.RunnerMessage, 32)}
 	d.SendQueue = NewSendQueue(ctx, sender, 32)
 	defer func() {
 		cancel()
@@ -534,7 +534,7 @@ func TestEventsSocketOverflowEvictsSlowSubscriberAndResyncs(t *testing.T) {
 		ServerAddr: "api.gitslice.io:443",
 		Token:      "tok_overflow",
 	})
-	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.DaemonMessage, 16)}
+	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.RunnerMessage, 16)}
 	d.SendQueue = NewSendQueue(ctx, sender, 16)
 	defer func() {
 		cancel()
@@ -595,11 +595,11 @@ func TestEventsSocketOverflowEvictsSlowSubscriberAndResyncs(t *testing.T) {
 }
 
 type failingDaemonMessageSender struct {
-	corev1.AgentService_ConnectClient
+	corev1.RunnerService_ConnectClient
 	err error
 }
 
-func (f *failingDaemonMessageSender) Send(*corev1.DaemonMessage) error { return f.err }
+func (f *failingDaemonMessageSender) Send(*corev1.RunnerMessage) error { return f.err }
 func (f *failingDaemonMessageSender) CloseSend() error                 { return nil }
 
 func TestEventsSocketRejectsHandshakeWhenSubscribeSyncFails(t *testing.T) {
@@ -672,7 +672,7 @@ func TestEventsSocketKeepaliveAndStalledServerTimeout(t *testing.T) {
 	})
 	d.EventsSocket = liveSock
 	d.SetDaemonID("daemon_ka")
-	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.DaemonMessage, 8)}
+	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.RunnerMessage, 8)}
 	d.SendQueue = NewSendQueue(ctx, sender, 8)
 	defer func() {
 		cancel()
@@ -763,7 +763,7 @@ func TestEventsSocketLogAfterSeqAccountAutomationsAndSourceMetadata(t *testing.T
 	})
 	d.EventsSocket = sockPath
 	d.SetDaemonID("daemon_s3")
-	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.DaemonMessage, 32)}
+	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.RunnerMessage, 32)}
 	d.SendQueue = NewSendQueue(ctx, sender, 32)
 	defer func() {
 		cancel()
@@ -772,11 +772,11 @@ func TestEventsSocketLogAfterSeqAccountAutomationsAndSourceMetadata(t *testing.T
 	stop := d.startEventsSocketServer(ctx)
 	defer stop()
 
-	// 1. Subscribe with AccountAutomations + LogRunIDs + LogAfterSeq.
+	// 1. Subscribe with AccountWorkflows + LogRunIDs + LogAfterSeq.
 	ev1, close1, err := DialEventsSocket(ctx, sockPath, "api.gitslice.io:443", "tok_s3", LocalEventSubscribeRequest{
-		AccountAutomations: []string{"Acme"},
-		LogRunIDs:          []string{"arun_1"},
-		LogAfterSeq:        map[string]int64{"arun_1": 15},
+		AccountWorkflows: []string{"Acme"},
+		LogRunIDs:        []string{"wrun_1"},
+		LogAfterSeq:      map[string]int64{"wrun_1": 15},
 	})
 	if err != nil {
 		t.Fatalf("DialEventsSocket(1): %v", err)
@@ -785,77 +785,84 @@ func TestEventsSocketLogAfterSeqAccountAutomationsAndSourceMetadata(t *testing.T
 
 	sub := (<-sender.sent).GetSubscribeEvents()
 	if sub == nil ||
-		len(sub.GetAccountAutomations()) != 1 || sub.GetAccountAutomations()[0] != "acme" ||
-		len(sub.GetLogRunIds()) != 1 || sub.GetLogRunIds()[0] != "arun_1" ||
-		sub.GetLogAfterSeq()["arun_1"] != 15 {
+		len(sub.GetAccountWorkflows()) != 1 || sub.GetAccountWorkflows()[0] != "acme" ||
+		len(sub.GetLogRunIds()) != 1 || sub.GetLogRunIds()[0] != "wrun_1" ||
+		sub.GetLogAfterSeq()["wrun_1"] != 15 {
 		t.Fatalf("unexpected initial SubscribeEvents: %+v", sub)
 	}
 
-	// 2. Forward account.automations.updated (matching & non-matching) + run.log with full Stage 3 metadata.
-	d.HandleEventNotice(&corev1.WatchEvent{Kind: "account.automations.updated", Account: "other"})
-	d.HandleEventNotice(&corev1.WatchEvent{Kind: "account.automations.updated", Account: "ACME", RunId: "arun_new"})
+	// 2. Forward account.workflows.updated (matching & non-matching) + run.log with epoch & seq.
+	d.HandleEventNotice(&corev1.WatchEvent{Kind: "account.workflows.updated", Account: "other"})
+	d.HandleEventNotice(&corev1.WatchEvent{Kind: "account.workflows.updated", Account: "ACME", RunId: "wrun_new"})
 	d.HandleEventNotice(&corev1.WatchEvent{
-		Kind:             "run.log",
-		RunId:            "arun_1",
-		LogChunk:         "stderr line\n",
-		LogOffset:        22,
-		LogSourceRunId:   "run_chk_1",
-		LogSourceKind:    "check",
-		LogSourceAttempt: 1,
-		LogStream:        "stderr",
+		Kind:              "run.log",
+		RunId:             "wrun_1",
+		LogChunk:          "stderr line\n",
+		LogSeq:            22,
+		LogExecutionEpoch: 1,
+		LogStream:         "stderr",
 	})
 
 	gotAcct := <-ev1
-	if gotAcct.GetKind() != "account.automations.updated" || gotAcct.GetRunId() != "arun_new" {
-		t.Fatalf("expected account.automations.updated for ACME, got %+v", gotAcct)
+	if gotAcct.GetKind() != "account.workflows.updated" || gotAcct.GetRunId() != "wrun_new" {
+		t.Fatalf("expected account.workflows.updated for ACME, got %+v", gotAcct)
 	}
 	gotLog := <-ev1
 	if gotLog.GetKind() != "run.log" ||
-		gotLog.GetLogOffset() != 22 ||
+		gotLog.GetLogSeq() != 22 ||
 		gotLog.GetLogChunk() != "stderr line\n" ||
-		gotLog.GetLogSourceRunId() != "run_chk_1" ||
-		gotLog.GetLogSourceKind() != "check" ||
-		gotLog.GetLogSourceAttempt() != 1 ||
+		gotLog.GetLogExecutionEpoch() != 1 ||
 		gotLog.GetLogStream() != "stderr" {
 		t.Fatalf("run.log metadata did not round-trip intact: %+v", gotLog)
 	}
 
-	// 3. Second subscriber joins for arun_2 -> hub preserves arun_1's advanced log_after_seq=22!
+	// 3. Second subscriber joins for wrun_2 -> hub preserves wrun_1's advanced log_after_seq=22!
 	_, close2, err := DialEventsSocket(ctx, sockPath, "api.gitslice.io:443", "tok_s3", LocalEventSubscribeRequest{
-		LogRunIDs:   []string{"arun_2"},
-		LogAfterSeq: map[string]int64{"arun_2": 5},
+		LogRunIDs:   []string{"wrun_2"},
+		LogAfterSeq: map[string]int64{"wrun_2": 5},
 	})
 	if err != nil {
 		t.Fatalf("DialEventsSocket(2): %v", err)
 	}
 	defer close2()
 	sub2 := (<-sender.sent).GetSubscribeEvents()
-	if sub2.GetLogAfterSeq()["arun_1"] != 22 || sub2.GetLogAfterSeq()["arun_2"] != 5 {
-		t.Fatalf("expected preserved log_after_seq arun_1=22 arun_2=5, got %+v", sub2.GetLogAfterSeq())
+	if sub2.GetLogAfterSeq()["wrun_1"] != 22 || sub2.GetLogAfterSeq()["wrun_2"] != 5 {
+		t.Fatalf("expected preserved log_after_seq wrun_1=22 wrun_2=5, got %+v", sub2.GetLogAfterSeq())
 	}
 
-	// 4. Source attempt change on arun_1 resets hub's tracked log_after_seq cleanly!
+	// 4. Execution epoch change on wrun_1 resets hub's tracked log_after_seq cleanly!
 	d.HandleEventNotice(&corev1.WatchEvent{
-		Kind:             "run.log",
-		RunId:            "arun_1",
-		LogChunk:         "retry attempt 2\n",
-		LogOffset:        2,
-		LogSourceRunId:   "run_chk_2",
-		LogSourceKind:    "check",
-		LogSourceAttempt: 2,
-		LogStream:        "stdout",
+		Kind:              "run.log",
+		RunId:             "wrun_1",
+		LogChunk:          "retry epoch 2\n",
+		LogSeq:            2,
+		LogExecutionEpoch: 2,
+		LogStream:         "stdout",
 	})
 	gotRetry := <-ev1
-	if gotRetry.GetLogSourceAttempt() != 2 || gotRetry.GetLogOffset() != 2 {
+	if gotRetry.GetLogExecutionEpoch() != 2 || gotRetry.GetLogSeq() != 2 {
 		t.Fatalf("unexpected retry log event: %+v", gotRetry)
+	}
+
+	// 5. run.log.gap advances tracked log_after_seq through dropped_through_seq!
+	d.HandleEventNotice(&corev1.WatchEvent{
+		Kind:                    "run.log.gap",
+		RunId:                   "wrun_1",
+		LogExecutionEpoch:       2,
+		LogGapDroppedThroughSeq: 9,
+		LogGapReason:            "retention",
+	})
+	gotGap := <-ev1
+	if gotGap.GetKind() != "run.log.gap" || gotGap.GetLogGapDroppedThroughSeq() != 9 {
+		t.Fatalf("unexpected run.log.gap event: %+v", gotGap)
 	}
 	close2()
 	subAfterClose := (<-sender.sent).GetSubscribeEvents()
-	if subAfterClose.GetLogAfterSeq()["arun_1"] != 2 {
-		t.Fatalf("expected arun_1 log_after_seq to reset to 2 on attempt change, got %+v", subAfterClose.GetLogAfterSeq())
+	if subAfterClose.GetLogAfterSeq()["wrun_1"] != 9 {
+		t.Fatalf("expected wrun_1 log_after_seq to advance to 9 after gap, got %+v", subAfterClose.GetLogAfterSeq())
 	}
-	if _, stillHas2 := subAfterClose.GetLogAfterSeq()["arun_2"]; stillHas2 {
-		t.Fatalf("expected arun_2 log_after_seq to be pruned after close, got %+v", subAfterClose.GetLogAfterSeq())
+	if _, stillHas2 := subAfterClose.GetLogAfterSeq()["wrun_2"]; stillHas2 {
+		t.Fatalf("expected wrun_2 log_after_seq to be pruned after close, got %+v", subAfterClose.GetLogAfterSeq())
 	}
 }
 
@@ -879,7 +886,7 @@ func TestEventsSocketEightLogAdmissionControlAndSharedStreamProtection(t *testin
 	})
 	d.EventsSocket = sockPath
 	d.SetDaemonID("daemon_cap")
-	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.DaemonMessage, 64)}
+	sender := &fakeDaemonMessageSender{sent: make(chan *corev1.RunnerMessage, 64)}
 	d.SendQueue = NewSendQueue(ctx, sender, 64)
 	defer func() {
 		cancel()
@@ -946,7 +953,7 @@ func TestEventsSocketEightLogAdmissionControlAndSharedStreamProtection(t *testin
 	d.HandleEventNotice(&corev1.WatchEvent{
 		Kind:      "run.log",
 		RunId:     subs[0].runID,
-		LogOffset: 1,
+		LogSeq:    1,
 		LogChunk:  "still alive\n",
 		LogStream: "stdout",
 	})
@@ -977,10 +984,10 @@ func TestEventsSocketEightLogAdmissionControlAndSharedStreamProtection(t *testin
 		t.Fatalf("expected %d distinct log_run_ids after admitting 9th, got %v", MaxEventsSocketLogRunIDs, sub9.GetLogRunIds())
 	}
 	d.HandleEventNotice(&corev1.WatchEvent{
-		Kind:      "run.log",
-		RunId:     "arun_cap_9_overflow",
-		LogOffset: 1,
-		LogChunk:  "admitted!\n",
+		Kind:     "run.log",
+		RunId:    "arun_cap_9_overflow",
+		LogSeq:   1,
+		LogChunk: "admitted!\n",
 	})
 	select {
 	case ev := <-ch9:

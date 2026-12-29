@@ -39,7 +39,7 @@ func TestSyncMergeRuleRecheckFlagsCleanTextMerge(t *testing.T) {
 	baseContent := []byte("a: 1\nc1\nc2\nc3\nb: 1\n")
 	localContent := []byte("a: 1\nc1\nc2\nc3\nb: 2\n")
 	remoteContent := []byte("a: 2\nc1\nc2\nc3\nb: 1\n")
-	mergeYAML := []byte("version: 1\nmerge:\n  rules:\n    - paths: [\"pnpm-lock.yaml\"]\n      merge: recheck\n      recheck: [\"lockfile-check\"]\n")
+	mergeYAML := []byte("version: 2\nmerge:\n  rules:\n    - paths: [\"pnpm-lock.yaml\"]\n      merge: recheck\n      recheck: [\"lockfile-check\"]\n")
 
 	localAbs := filepath.Join(root, "app", "pnpm-lock.yaml")
 	if err := os.MkdirAll(filepath.Dir(localAbs), 0o755); err != nil {
@@ -106,7 +106,7 @@ func TestSyncMergeRuleRegenerateRunsLocalCommandAndRespectsNoRegenerate(t *testi
 	baseContent := []byte("a: 1\nc1\nc2\nc3\nb: 1\n")
 	localContent := []byte("a: 1\nc1\nc2\nc3\nb: 2\n")
 	remoteContent := []byte("a: 2\nc1\nc2\nc3\nb: 1\n")
-	mergeYAML := []byte("version: 1\nmerge:\n  rules:\n    - paths: [\"package-lock.json\"]\n      merge: regenerate\n      command: \"printf 'regenerated-locally\\n' > package-lock.json\"\n")
+	mergeYAML := []byte("version: 2\nmerge:\n  rules:\n    - paths: [\"package-lock.json\"]\n      merge: regenerate\n      command: \"printf 'regenerated-locally\\n' > package-lock.json\"\n")
 
 	localAbs := filepath.Join(root, "acme", "app", "package-lock.json")
 	if err := os.MkdirAll(filepath.Dir(localAbs), 0o755); err != nil {
@@ -185,7 +185,7 @@ func TestSyncMergeRuleLWWResolvesBinaryAndTextConflicts(t *testing.T) {
 	}
 	r := Runner{}
 
-	mergeYAML := []byte("version: 1\nmerge:\n  rules:\n    - paths: [\".agent/**\"]\n      merge: lww\n")
+	mergeYAML := []byte("version: 2\nmerge:\n  rules:\n    - paths: [\".agent/**\"]\n      merge: lww\n")
 	cfgFile := putCachedSyncFile(t, cache, "/acme/app/.gitslice/config.yaml", "acme/app/.gitslice/config.yaml", mergeYAML)
 
 	// Binary/opaque state file edited on both sides: merge: lww keeps local without conflict.

@@ -132,13 +132,13 @@ func TestPublishPendingCoalescesPathHeadsWithoutIntermediateObjectReads(t *testi
 	var eventCount int
 	if err := store.db.QueryRowContext(ctx, `
 		select count(*)
-		from webhook_events
+		from workflow_events
 		where kind = $1
 	`, string(storage.EventChangesetSubmitted)).Scan(&eventCount); err != nil {
 		t.Fatal(err)
 	}
 	if eventCount < batchCount+2 {
-		t.Fatalf("submitted webhook_events count = %d, want >= %d", eventCount, batchCount+2)
+		t.Fatalf("submitted workflow_events count = %d, want >= %d", eventCount, batchCount+2)
 	}
 }
 

@@ -8,136 +8,105 @@ import (
 	"gitslice.io/gitslice/server/storage"
 )
 
-// WrapCheckStore wraps a CheckStore so check run mutations publish live wakeups
-// to hub while preserving optional storage.BatchCheckRunSummaryStore.
-func WrapCheckStore(inner storage.CheckStore, hub *WatchHub) storage.CheckStore {
+// WrapWorkflowStore wraps a WorkflowV2Store so workflow run, log, and check
+// verdict mutations publish live wakeups to hub.
+func WrapWorkflowStore(inner storage.WorkflowV2Store, hub *WatchHub) storage.WorkflowV2Store {
 	if inner == nil || hub == nil {
 		return inner
 	}
-	wrapped := &watchCheckStore{CheckStore: inner, hub: hub}
-	if batch, ok := inner.(storage.BatchCheckRunSummaryStore); ok {
-		return &watchCheckStoreWithBatchSummary{watchCheckStore: wrapped, BatchCheckRunSummaryStore: batch}
-	}
-	return wrapped
+	return &watchWorkflowStore{WorkflowV2Store: inner, hub: hub}
 }
 
-type watchCheckStore struct {
-	storage.CheckStore
+type watchWorkflowStore struct {
+	storage.WorkflowV2Store
 	hub *WatchHub
 }
 
-type watchCheckStoreWithBatchSummary struct {
-	*watchCheckStore
-	storage.BatchCheckRunSummaryStore
-}
-
-func (s *watchCheckStore) CreateCheckRun(ctx context.Context, in storage.CheckRunInput) (*corev1.CheckRun, error) {
-	run, err := s.CheckStore.CreateCheckRun(ctx, in)
-	if err == nil && run != nil {
-		s.hub.NotifyChangeset(ctx, run.GetChangesetId(), "check.updated")
+func (s *watchWorkflowStore) notifyRunByID(ctx context.Context, runID string) {
+	if run, err := s.WorkflowV2Store.GetRun(ctx, runID); err == nil {
+		s.hub.NotifyWorkflowRun(ctx, run)
 	}
-	return run, err
 }
 
-func (s *watchCheckStore) UpdateCheckRunStatus(ctx context.Context, runID, st string, exitCode int32, summary string) (*corev1.CheckRun, error) {
-	run, err := s.CheckStore.UpdateCheckRunStatus(ctx, runID, st, exitCode, summary)
-	if err == nil && run != nil {
-		s.hub.NotifyChangeset(ctx, run.GetChangesetId(), "check.updated")
-	}
-	return run, err
-}
-
-func (s *watchCheckStore) CancelOpenCheckRunsBeforePatchset(ctx context.Context, changesetID, currentPatchsetID string) ([]*corev1.CheckRun, error) {
-	runs, err := s.CheckStore.CancelOpenCheckRunsBeforePatchset(ctx, changesetID, currentPatchsetID)
-	if err == nil && len(runs) > 0 {
-		s.hub.NotifyChangeset(ctx, changesetID, "check.updated")
-	}
-	return runs, err
-}
-
-func (s *watchCheckStore) AppendCheckRunLog(ctx context.Context, runID string, seq int64, stream, chunk string) (bool, error) {
-	inserted, err := s.CheckStore.AppendCheckRunLog(ctx, runID, seq, stream, chunk)
-	if err == nil && inserted {
-		s.hub.NotifyRunLogWithSource(ctx, runID, RunLogSignal{
-			SourceRunID: runID,
-			SourceKind:  "check",
-			Offset:      seq,
-			Stream:      stream,
-			Chunk:       chunk,
-		})
-	}
-	return inserted, err
-}
-
-// WrapAutomationStore wraps an AutomationStore so automation run mutations publish live wakeups to hub.
-func WrapAutomationStore(inner storage.AutomationStore, hub *WatchHub) storage.AutomationStore {
-	if inner == nil || hub == nil {
-		return inner
-	}
-	return &watchAutomationStore{AutomationStore: inner, hub: hub}
-}
-
-type watchAutomationStore struct {
-	storage.AutomationStore
-	hub *WatchHub
-}
-
-func (s *watchAutomationStore) CreateAutomationRuns(ctx context.Context, runs []storage.AutomationRun) ([]storage.AutomationRun, error) {
-	created, err := s.AutomationStore.CreateAutomationRuns(ctx, runs)
+func (s *watchWorkflowStore) CreateRootRun(ctx context.Context, run storage.WorkflowRunRecord) error {
+	err := s.WorkflowV2Store.CreateRootRun(ctx, run)
 	if err == nil {
-		for _, run := range created {
-			s.hub.NotifyAutomationRun(ctx, run)
-		}
-	}
-	return created, err
-}
-
-func (s *watchAutomationStore) ClaimAutomationRun(ctx context.Context, id string, lease time.Duration) (*storage.AutomationRun, error) {
-	run, err := s.AutomationStore.ClaimAutomationRun(ctx, id, lease)
-	if err == nil && run != nil {
-		s.hub.NotifyAutomationRun(ctx, *run)
-	}
-	return run, err
-}
-
-func (s *watchAutomationStore) ClaimAutomationRunForRunner(ctx context.Context, id string, lease time.Duration, daemonID string) (*storage.AutomationRun, error) {
-	run, err := s.AutomationStore.ClaimAutomationRunForRunner(ctx, id, lease, daemonID)
-	if err == nil && run != nil {
-		s.hub.NotifyAutomationRun(ctx, *run)
-	}
-	return run, err
-}
-
-func (s *watchAutomationStore) UpdateAutomationRun(ctx context.Context, id string, from []string, update storage.AutomationRunUpdate) (*storage.AutomationRun, error) {
-	run, err := s.AutomationStore.UpdateAutomationRun(ctx, id, from, update)
-	if err == nil && run != nil {
-		s.hub.NotifyAutomationRun(ctx, *run)
-	}
-	return run, err
-}
-
-func (s *watchAutomationStore) SetAutomationRunDetailsURL(ctx context.Context, id, url string) error {
-	err := s.AutomationStore.SetAutomationRunDetailsURL(ctx, id, url)
-	if err == nil {
-		if run, gerr := s.AutomationStore.GetAutomationRun(ctx, id); gerr == nil && run != nil {
-			s.hub.NotifyAutomationRun(ctx, *run)
-		}
+		s.hub.NotifyWorkflowRun(ctx, run)
 	}
 	return err
 }
 
-func (s *watchAutomationStore) AppendAutomationRunLog(ctx context.Context, id, stream, chunk string) (int64, error) {
-	seq, err := s.AutomationStore.AppendAutomationRunLog(ctx, id, stream, chunk)
+func (s *watchWorkflowStore) CreateChildRun(ctx context.Context, parentRunID string, child storage.WorkflowRunRecord) error {
+	err := s.WorkflowV2Store.CreateChildRun(ctx, parentRunID, child)
 	if err == nil {
-		s.hub.NotifyRunLogWithSource(ctx, id, RunLogSignal{
-			SourceRunID: id,
-			SourceKind:  "automation",
-			Offset:      seq,
-			Stream:      stream,
-			Chunk:       chunk,
+		s.hub.NotifyWorkflowRun(ctx, child)
+	}
+	return err
+}
+
+func (s *watchWorkflowStore) ClaimRunnerRun(ctx context.Context, runID, runnerID, sessionID, leaseID string, pendingSeq int64, dispatchTTL, leaseTTL time.Duration) (storage.WorkflowRunRecord, storage.WorkflowLeaseRecord, error) {
+	run, lease, err := s.WorkflowV2Store.ClaimRunnerRun(ctx, runID, runnerID, sessionID, leaseID, pendingSeq, dispatchTTL, leaseTTL)
+	if err == nil {
+		s.notifyRunByID(ctx, runID)
+	}
+	return run, lease, err
+}
+
+func (s *watchWorkflowStore) StartHostedRun(ctx context.Context, runID, leaseID string, pendingSeq int64, leaseTTL time.Duration) (storage.WorkflowRunRecord, storage.WorkflowLeaseRecord, error) {
+	run, lease, err := s.WorkflowV2Store.StartHostedRun(ctx, runID, leaseID, pendingSeq, leaseTTL)
+	if err == nil {
+		s.notifyRunByID(ctx, runID)
+	}
+	return run, lease, err
+}
+
+func (s *watchWorkflowStore) FinishRunAndPromoteStaged(ctx context.Context, runID string, epoch int, conclusion, reason string, exitCode *int) ([]storage.StagedCodeIntelRecord, error) {
+	promoted, err := s.WorkflowV2Store.FinishRunAndPromoteStaged(ctx, runID, epoch, conclusion, reason, exitCode)
+	if err == nil {
+		s.notifyRunByID(ctx, runID)
+	}
+	return promoted, err
+}
+
+func (s *watchWorkflowStore) CancelRunTree(ctx context.Context, rootRunID, reason string) ([]string, error) {
+	ids, err := s.WorkflowV2Store.CancelRunTree(ctx, rootRunID, reason)
+	if err == nil {
+		for _, id := range ids {
+			s.notifyRunByID(ctx, id)
+		}
+	}
+	return ids, err
+}
+
+func (s *watchWorkflowStore) SetRunDetailsURL(ctx context.Context, runID string, epoch int, detailsURL string) error {
+	err := s.WorkflowV2Store.SetRunDetailsURL(ctx, runID, epoch, detailsURL)
+	if err == nil {
+		s.notifyRunByID(ctx, runID)
+	}
+	return err
+}
+
+func (s *watchWorkflowStore) AppendRunLog(ctx context.Context, runID string, epoch int, seq int64, stream, chunk string) (bool, int64, error) {
+	inserted, assignedSeq, err := s.WorkflowV2Store.AppendRunLog(ctx, runID, epoch, seq, stream, chunk)
+	if err == nil && inserted {
+		s.hub.NotifyRunLog(ctx, runID, RunLogSignal{
+			Seq:            assignedSeq,
+			ExecutionEpoch: int32(epoch),
+			Stream:         stream,
+			Chunk:          chunk,
 		})
 	}
-	return seq, err
+	return inserted, assignedSeq, err
+}
+
+func (s *watchWorkflowStore) RecordCheckEvidenceAndVerdict(ctx context.Context, ev storage.CheckEvidenceRecord, isOverride bool) (storage.CheckVerdictRecord, error) {
+	verdict, err := s.WorkflowV2Store.RecordCheckEvidenceAndVerdict(ctx, ev, isOverride)
+	if err == nil && ev.SubjectID != "" {
+		if subj, serr := s.WorkflowV2Store.GetValidationSubject(ctx, ev.SubjectID); serr == nil && subj.ChangesetID != "" {
+			s.hub.NotifyChangeset(ctx, subj.ChangesetID, "check.updated")
+		}
+	}
+	return verdict, err
 }
 
 // WrapNotificationStore wraps a NotificationStore so newly inserted notifications publish live wakeups to hub.
@@ -274,14 +243,6 @@ func (s *watchChangesetStore) SubmitChangesetReview(ctx context.Context, in stor
 	res, err := s.ChangesetStore.SubmitChangesetReview(ctx, in)
 	if err == nil {
 		s.hub.NotifyChangeset(ctx, in.ChangesetID, "review.updated")
-	}
-	return res, err
-}
-
-func (s *watchChangesetStore) ReportCheckResult(ctx context.Context, changesetID, subjectID, checkName, st string) (*corev1.ReportCheckResultResponse, error) {
-	res, err := s.ChangesetStore.ReportCheckResult(ctx, changesetID, subjectID, checkName, st)
-	if err == nil {
-		s.hub.NotifyChangeset(ctx, changesetID, "check.updated")
 	}
 	return res, err
 }
