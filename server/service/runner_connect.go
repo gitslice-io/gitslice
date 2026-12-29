@@ -242,6 +242,9 @@ func (s *RunnerService) Connect(stream corev1.RunnerService_ConnectServer) error
 				s.notifyRunnerUpdated(ctx, account, runner.GetId())
 			}
 			idleStatusAt = nextIdleAt
+			if isWorkflowRunnerRuntime(reg.GetRuntime()) && (conn.Capacity <= 0 || conn.RunCount() < conn.Capacity) {
+				go s.dispatchQueuedForRunner(ctx, runner.GetId(), conn)
+			}
 
 		case *corev1.RunnerMessage_Detach:
 			if !isWorkflowRunnerRuntime(reg.GetRuntime()) {
