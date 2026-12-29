@@ -252,12 +252,13 @@ func (a *App) runSliceManifestMigration(ctx context.Context) {
 				)
 			}
 		}
-		if summary.ManifestsWritten > 0 || summary.MergeFilesUpdated > 0 {
+		if summary.ManifestsWritten > 0 || summary.MergeFilesUpdated > 0 || summary.ConfigV2FilesMigrated > 0 {
 			slog.Info("slice manifest startup migration complete",
 				"accounts_scanned", summary.AccountsScanned,
 				"accounts_migrated", summary.AccountsMigrated,
 				"manifests_written", summary.ManifestsWritten,
 				"merge_files_updated", summary.MergeFilesUpdated,
+				"config_v2_files_migrated", summary.ConfigV2FilesMigrated,
 				"slices_skipped", summary.SlicesSkipped,
 			)
 			if a.indexWorker != nil {

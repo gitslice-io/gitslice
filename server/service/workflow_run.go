@@ -243,19 +243,29 @@ func (s *WorkflowRunService) buildStartRunResponse(ctx context.Context, run stor
 		}
 	}
 
-	// Load worker modules if worker action (preferring <folder>/.gitslice/<entry>, falling back to <folder>/<entry>).
+	// Load worker modules if worker action (checking expanded template source
+	// tree first, then <folder>/.gitslice/<entry>, then <folder>/<entry>).
 	modules := map[string]string{}
 	mainMod := ""
-	if wf.ExecutorKind == workflowspec.ExecutorWorker && wf.Worker != nil && s.Repository != nil && run.DefinitionCommitID != "" {
-		if treeID, terr := s.Repository.RootTreeForCommit(ctx, run.DefinitionCommitID); terr == nil && treeID != "" {
-			for _, candidate := range []string{
-				path.Clean(path.Join(run.Folder, ".gitslice", wf.Worker.Entry)),
-				path.Clean(path.Join(run.Folder, wf.Worker.Entry)),
-			} {
-				if data, rerr := s.Tree.ReadFile(ctx, treeID, candidate); rerr == nil {
-					mainMod = wf.Worker.Entry
-					modules[mainMod] = string(data)
-					break
+	if wf.ExecutorKind == workflowspec.ExecutorWorker && wf.Worker != nil && s.Repository != nil {
+		if wf.TemplateTreeID != "" && wf.TemplateSourceFolder != "" {
+			candidate := path.Clean(path.Join(wf.TemplateSourceFolder, wf.Worker.Entry))
+			if data, rerr := s.Tree.ReadFile(ctx, wf.TemplateTreeID, candidate); rerr == nil {
+				mainMod = wf.Worker.Entry
+				modules[mainMod] = string(data)
+			}
+		}
+		if mainMod == "" && run.DefinitionCommitID != "" {
+			if treeID, terr := s.Repository.RootTreeForCommit(ctx, run.DefinitionCommitID); terr == nil && treeID != "" {
+				for _, candidate := range []string{
+					path.Clean(path.Join(run.Folder, ".gitslice", wf.Worker.Entry)),
+					path.Clean(path.Join(run.Folder, wf.Worker.Entry)),
+				} {
+					if data, rerr := s.Tree.ReadFile(ctx, treeID, candidate); rerr == nil {
+						mainMod = wf.Worker.Entry
+						modules[mainMod] = string(data)
+						break
+					}
 				}
 			}
 		}
@@ -300,15 +310,23 @@ func (s *WorkflowRunService) buildStartRunResponse(ctx context.Context, run stor
 	}
 	if wf.Bash != nil {
 		resp.BashScript = wf.Bash.Run
-		if resp.BashScript == "" && wf.Bash.Script != "" && s.Repository != nil && run.DefinitionCommitID != "" {
-			if treeID, terr := s.Repository.RootTreeForCommit(ctx, run.DefinitionCommitID); terr == nil && treeID != "" {
-				for _, candidate := range []string{
-					path.Clean(path.Join(run.Folder, ".gitslice", wf.Bash.Script)),
-					path.Clean(path.Join(run.Folder, wf.Bash.Script)),
-				} {
-					if data, rerr := s.Tree.ReadFile(ctx, treeID, candidate); rerr == nil {
-						resp.BashScript = string(data)
-						break
+		if resp.BashScript == "" && wf.Bash.Script != "" && s.Repository != nil {
+			if wf.TemplateTreeID != "" && wf.TemplateSourceFolder != "" {
+				candidate := path.Clean(path.Join(wf.TemplateSourceFolder, wf.Bash.Script))
+				if data, rerr := s.Tree.ReadFile(ctx, wf.TemplateTreeID, candidate); rerr == nil {
+					resp.BashScript = string(data)
+				}
+			}
+			if resp.BashScript == "" && run.DefinitionCommitID != "" {
+				if treeID, terr := s.Repository.RootTreeForCommit(ctx, run.DefinitionCommitID); terr == nil && treeID != "" {
+					for _, candidate := range []string{
+						path.Clean(path.Join(run.Folder, ".gitslice", wf.Bash.Script)),
+						path.Clean(path.Join(run.Folder, wf.Bash.Script)),
+					} {
+						if data, rerr := s.Tree.ReadFile(ctx, treeID, candidate); rerr == nil {
+							resp.BashScript = string(data)
+							break
+						}
 					}
 				}
 			}

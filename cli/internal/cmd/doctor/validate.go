@@ -61,6 +61,7 @@ type ConfigValidateOutput struct {
 	ServerWarning   string                      `json:"server_warning,omitempty"`
 	ErrorCount      int32                       `json:"error_count"`
 	WarningCount    int32                       `json:"warning_count"`
+	MigratedFiles   []string                    `json:"migrated_files,omitempty"`
 	Files           []ConfigValidateFileOutput  `json:"files"`
 	Issues          []ConfigValidateIssueOutput `json:"issues,omitempty"`
 }
@@ -73,6 +74,7 @@ type ConfigValidateParams struct {
 	StrictServer bool
 	Kind         string
 	WorkflowMode bool
+	Migrate      bool
 }
 
 type discoveredConfigFile struct {
@@ -85,7 +87,7 @@ type discoveredConfigFile struct {
 // NewValidateCommand builds the `gs validate` command.
 func NewValidateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
 	var severity, target, kind string
-	var offline, local, strictServer bool
+	var offline, local, strictServer, migrate bool
 
 	cmd := &cobra.Command{
 		Use:     "validate [path...]",
@@ -95,6 +97,8 @@ func NewValidateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 			"and standalone kind: template files (default: all supported config files in the current directory\n" +
 			"or workspace) for YAML syntax, canonical v2 schema rules, local script/build paths, and live\n" +
 			"server schema compatibility.\n\n" +
+			"Use --migrate to automatically upgrade basic version: 1 .gitslice/config.yaml files (owners,\n" +
+			"merge, cache, hooks, agent, schemas) to version: 2 in place before validating.\n\n" +
 			"Use --target=both (default) to check both the local CLI schema and the connected server,\n" +
 			"--target=local (or --offline/--local) for offline checks, or --target=server to require\n" +
 			"server-side validation. Use --severity=warn to report issues as warnings and exit 0.",
@@ -113,6 +117,7 @@ func NewValidateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 				Target:       effectiveTarget,
 				StrictServer: strictServer,
 				Kind:         kind,
+				Migrate:      migrate,
 			})
 		},
 	}
@@ -122,6 +127,7 @@ func NewValidateCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobr
 	cmd.Flags().BoolVar(&local, "local", false, "validate locally only (alias for --target=local)")
 	cmd.Flags().BoolVar(&strictServer, "strict-server", false, "fail if the connected server cannot verify compatibility")
 	cmd.Flags().StringVar(&kind, "kind", "", "limit validation to one kind or section: config, workflow, template, slice, checks, owners, merge, cache, hooks, agent, or schemas")
+	cmd.Flags().BoolVar(&migrate, "migrate", false, "automatically upgrade basic version: 1 .gitslice/config.yaml files to version: 2 in place")
 	clibase.WithSchemaOutput[ConfigValidateOutput](cmd)
 	return cmd
 }
@@ -191,6 +197,11 @@ func printConfigValidateText(stdout, stderr io.Writer, opts clibase.Options, out
 	}
 	if out.ServerWarning != "" && !opts.Quiet {
 		fmt.Fprintf(stderr, "warning: %s\n", out.ServerWarning)
+	}
+	if !opts.Quiet && len(out.MigratedFiles) > 0 {
+		for _, p := range out.MigratedFiles {
+			fmt.Fprintf(stdout, "migrated\t%s\t(version: 1 -> version: 2)\n", p)
+		}
 	}
 	if !opts.Quiet {
 		fmt.Fprintf(stdout, "validated %d file(s): %d error(s), %d warning(s)\n", len(out.Files), out.ErrorCount, out.WarningCount)
@@ -273,10 +284,24 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 	inputs := make([]*configv2.ConfigFileInput, 0, len(discovered))
 	absByDisplay := make(map[string]string, len(discovered))
 	templateByDisplay := make(map[string]bool, len(discovered))
+	var migratedFiles []string
 	for _, f := range discovered {
 		raw, readErr := os.ReadFile(f.absPath)
 		if readErr != nil {
 			return ConfigValidateOutput{}, clibase.UserError("file_not_found", fmt.Sprintf("cannot read %s: %v", f.displayPath, readErr), "")
+		}
+		if params.Migrate && f.kind == configv2.ConfigKind_CONFIG_KIND_CONFIG {
+			if upgraded, changed, mErr := gitslicecfg.MigrateBasicConfigV1ToV2(raw); mErr == nil && changed {
+				perm := os.FileMode(0o644)
+				if st, stErr := os.Stat(f.absPath); stErr == nil {
+					perm = st.Mode().Perm()
+				}
+				if wErr := os.WriteFile(f.absPath, upgraded, perm); wErr != nil {
+					return ConfigValidateOutput{}, clibase.UserError("io_error", fmt.Sprintf("cannot write migrated %s: %v", f.displayPath, wErr), "")
+				}
+				raw = upgraded
+				migratedFiles = append(migratedFiles, f.displayPath)
+			}
 		}
 		inputs = append(inputs, &configv2.ConfigFileInput{
 			Path:    f.displayPath,
@@ -494,6 +519,7 @@ func EvaluateConfigValidation(app clibase.App, deps Deps, ctx context.Context, o
 		LocalValidated:  runLocal,
 		ServerValidated: serverValidatedAny,
 		ServerWarning:   topServerWarning,
+		MigratedFiles:   migratedFiles,
 		Files:           make([]ConfigValidateFileOutput, 0, len(fileResults)),
 	}
 

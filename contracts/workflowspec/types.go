@@ -356,39 +356,41 @@ type WorkflowDefaults struct {
 // CompiledWorkflow is the fully resolved, validated IR for one workflow (whether
 // authored in .gitslice/workflows/<name>.yaml or desugared from config.yaml checks:).
 type CompiledWorkflow struct {
-	Account         string                   `json:"account"`
-	Folder          string                   `json:"folder"`
-	ID              string                   `json:"id"`
-	LocalName       string                   `json:"local_name"`
-	SourceOrigin    string                   `json:"source_origin"` // "checks_sugar" | "workflow_file"
-	ConfigFile      string                   `json:"config_file"`
-	Name            string                   `json:"name,omitempty"`
-	Description     string                   `json:"description,omitempty"`
-	Slice           string                   `json:"slice,omitempty"`
-	Enabled         bool                     `json:"enabled"`
-	InheritDefaults bool                     `json:"inherit_defaults,omitempty"`
-	Triggers        []TriggerSpec            `json:"triggers"`
-	Inputs          map[string]InputSpec     `json:"inputs,omitempty"`
-	Checks          map[string]CompiledCheck `json:"checks,omitempty"`
-	Concurrency     *ConcurrencySpec         `json:"concurrency,omitempty"`
-	Retry           RetrySpec                `json:"retry"`
-	TimeoutMS       int64                    `json:"timeout_ms"`
-	Secrets         []string                 `json:"secrets,omitempty"`
-	SecretBindings  map[string]string        `json:"secret_bindings,omitempty"`
-	Reveal          []string                 `json:"reveal,omitempty"`
-	Network         []string                 `json:"network,omitempty"`
-	Egress          EgressMode               `json:"egress"`
-	Capabilities    []string                 `json:"capabilities,omitempty"`
-	RunsOn          *RunsOn                  `json:"runs_on,omitempty"`
-	ExecutorKind    ExecutorKind             `json:"executor_kind"`
-	Bash            *BashSpec                `json:"bash,omitempty"`
-	Worker          *WorkerSpec              `json:"worker,omitempty"`
-	HTTP            *HTTPSpec                `json:"http,omitempty"`
-	Agent           *AgentSpec               `json:"agent,omitempty"`
-	Uses            *UsesSpec                `json:"uses,omitempty"`
-	Steps           []CompiledStep           `json:"steps,omitempty"`
-	TemplatePins    []TemplatePin            `json:"template_pins,omitempty"`
-	RevisionDigest  string                   `json:"revision_digest,omitempty"`
+	Account              string                   `json:"account"`
+	Folder               string                   `json:"folder"`
+	ID                   string                   `json:"id"`
+	LocalName            string                   `json:"local_name"`
+	SourceOrigin         string                   `json:"source_origin"` // "checks_sugar" | "workflow_file"
+	ConfigFile           string                   `json:"config_file"`
+	Name                 string                   `json:"name,omitempty"`
+	Description          string                   `json:"description,omitempty"`
+	Slice                string                   `json:"slice,omitempty"`
+	Enabled              bool                     `json:"enabled"`
+	InheritDefaults      bool                     `json:"inherit_defaults,omitempty"`
+	Triggers             []TriggerSpec            `json:"triggers"`
+	Inputs               map[string]InputSpec     `json:"inputs,omitempty"`
+	Checks               map[string]CompiledCheck `json:"checks,omitempty"`
+	Concurrency          *ConcurrencySpec         `json:"concurrency,omitempty"`
+	Retry                RetrySpec                `json:"retry"`
+	TimeoutMS            int64                    `json:"timeout_ms"`
+	Secrets              []string                 `json:"secrets,omitempty"`
+	SecretBindings       map[string]string        `json:"secret_bindings,omitempty"`
+	Reveal               []string                 `json:"reveal,omitempty"`
+	Network              []string                 `json:"network,omitempty"`
+	Egress               EgressMode               `json:"egress"`
+	Capabilities         []string                 `json:"capabilities,omitempty"`
+	RunsOn               *RunsOn                  `json:"runs_on,omitempty"`
+	ExecutorKind         ExecutorKind             `json:"executor_kind"`
+	Bash                 *BashSpec                `json:"bash,omitempty"`
+	Worker               *WorkerSpec              `json:"worker,omitempty"`
+	HTTP                 *HTTPSpec                `json:"http,omitempty"`
+	Agent                *AgentSpec               `json:"agent,omitempty"`
+	Uses                 *UsesSpec                `json:"uses,omitempty"`
+	Steps                []CompiledStep           `json:"steps,omitempty"`
+	TemplatePins         []TemplatePin            `json:"template_pins,omitempty"`
+	TemplateSourceFolder string                   `json:"template_source_folder,omitempty"`
+	TemplateTreeID       string                   `json:"template_tree_id,omitempty"`
+	RevisionDigest       string                   `json:"revision_digest,omitempty"`
 }
 
 // CompiledTemplate is the parsed & validated IR for a standalone kind: template file.

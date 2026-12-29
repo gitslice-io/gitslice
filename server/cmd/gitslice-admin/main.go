@@ -322,8 +322,8 @@ func runAdminMigrateSliceManifests(ctx context.Context, stdout io.Writer, jsonOu
 		enc.SetIndent("", "  ")
 		return enc.Encode(summary)
 	}
-	fmt.Fprintf(stdout, "migrated %d/%d account(s): %d slice manifest(s) written, %d merge.yaml updated, %d slice(s) already migrated\n",
-		summary.AccountsMigrated, summary.AccountsScanned, summary.ManifestsWritten, summary.MergeFilesUpdated, summary.SlicesSkipped)
+	fmt.Fprintf(stdout, "migrated %d/%d account(s): %d slice manifest(s) written, %d merge config(s) updated, %d config.yaml upgraded to v2, %d slice(s) already migrated\n",
+		summary.AccountsMigrated, summary.AccountsScanned, summary.ManifestsWritten, summary.MergeFilesUpdated, summary.ConfigV2FilesMigrated, summary.SlicesSkipped)
 	return nil
 }
 

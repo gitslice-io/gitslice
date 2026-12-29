@@ -611,3 +611,50 @@ func TestDigestsAndEvidenceFingerprint(t *testing.T) {
 		t.Fatalf("expected valid evidence fingerprint, got %q (%v)", fp1, ok)
 	}
 }
+
+func TestBasicVersion1ConfigBackwardCompatibility(t *testing.T) {
+	tree := &memTree{
+		files: map[string][]byte{
+			"/o8pen/awyesapps/.gitslice/config.yaml":  []byte("version: 1\nmerge:\n  merge_on_submit: true\n"),
+			"/o8pen/governed/.gitslice/config.yaml":   []byte("version: 1\nowners:\n  - paths: ['**']\n    owners: ['alice']\n    require: 1\nmerge:\n  merge_on_submit: true\n"),
+			"/o8pen/legacyci/.gitslice/config.yaml":   []byte("version: 1\nchecks:\n  unit:\n    run: go test ./...\n"),
+			"/o8pen/legacyauto/.gitslice/config.yaml": []byte("version: 1\nautomations:\n  ci:\n    on: [push]\n"),
+		},
+	}
+
+	// Basic version: 1 merge_on_submit boilerplate must compile cleanly with zero problems.
+	cf, err := LoadFolder(context.Background(), tree, "tree_1", "o8pen", "/o8pen/awyesapps", ErrNotFound)
+	if err != nil {
+		t.Fatalf("LoadFolder(awyesapps): %v", err)
+	}
+	if len(cf.Problems) != 0 || len(cf.Workflows) != 0 {
+		t.Fatalf("expected 0 problems and 0 workflows for basic v1 config, got problems=%+v workflows=%d", cf.Problems, len(cf.Workflows))
+	}
+
+	// Basic version: 1 with owners + merge compiles cleanly with zero problems.
+	cfGov, err := LoadFolder(context.Background(), tree, "tree_1", "o8pen", "/o8pen/governed", ErrNotFound)
+	if err != nil {
+		t.Fatalf("LoadFolder(governed): %v", err)
+	}
+	if len(cfGov.Problems) != 0 || len(cfGov.Workflows) != 0 {
+		t.Fatalf("expected 0 problems for governed v1 config, got problems=%+v workflows=%d", cfGov.Problems, len(cfGov.Workflows))
+	}
+
+	// Legacy version: 1 with non-empty checks still reports a migration problem.
+	cfCI, err := LoadFolder(context.Background(), tree, "tree_1", "o8pen", "/o8pen/legacyci", ErrNotFound)
+	if err != nil {
+		t.Fatalf("LoadFolder(legacyci): %v", err)
+	}
+	if len(cfCI.Problems) != 1 || !strings.Contains(cfCI.Problems[0].Message, "version: 2") {
+		t.Fatalf("expected migration problem for v1 checks, got %+v", cfCI.Problems)
+	}
+
+	// Legacy version: 1 with automations still reports a migration problem.
+	cfAuto, err := LoadFolder(context.Background(), tree, "tree_1", "o8pen", "/o8pen/legacyauto", ErrNotFound)
+	if err != nil {
+		t.Fatalf("LoadFolder(legacyauto): %v", err)
+	}
+	if len(cfAuto.Problems) != 1 || !strings.Contains(cfAuto.Problems[0].Message, "automations") {
+		t.Fatalf("expected migration problem for v1 automations, got %+v", cfAuto.Problems)
+	}
+}

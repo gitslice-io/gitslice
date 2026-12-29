@@ -108,9 +108,9 @@ paths:
   - /acme/billing
 `
 	c1 := putAndCommitProjectorFiles(t, mem, homeRef, map[string]string{
-		"/acme/.gitslice/slices/billing.yaml":                sliceYAML,
-		"/acme/billing/.gitslice/workflows/nightly.yaml":     nightlyYAML,
-		"/acme/billing/.gitslice/workflows/hook.yaml":        hookYAML,
+		"/acme/.gitslice/slices/billing.yaml":            sliceYAML,
+		"/acme/billing/.gitslice/workflows/nightly.yaml": nightlyYAML,
+		"/acme/billing/.gitslice/workflows/hook.yaml":    hookYAML,
 	}, nil, "seed slice manifest and workflow triggers")
 
 	// Seed a stale orphaned schedule & webhook for a deleted folder before the
@@ -286,5 +286,96 @@ func TestSliceManifestProjectorFullScanSkipsWalkTree(t *testing.T) {
 	scanned, err := sliceProj.ScanTree(ctx, &noWalkRepo{RepositoryStore: mem.Repository, t: t}, rootTreeID, "acme")
 	if err != nil || len(scanned) != 1 || scanned[0] != "/acme/.gitslice/slices/api.yaml" {
 		t.Fatalf("scoped ScanTree = (%v, %v), want [/acme/.gitslice/slices/api.yaml]", scanned, err)
+	}
+}
+
+func TestWorkflowProjectorLongProblemKeyAndOwnerRefIsolation(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	mem.AddAccount("alice", "acme")
+	homeRef := &corev1.SliceRef{Account: "acme", Slice: "home"}
+
+	// Seed a deeply nested folder with a legacy invalid v1 automations config so
+	// its raw folder+file path exceeds 64 chars (verifying ProblemKey hashing fits VARCHAR(64)),
+	// alongside a valid v2 workflow and a basic v1 merge_on_submit config (0 problems).
+	putAndCommitProjectorFiles(t, mem, homeRef, map[string]string{
+		"/acme/very-long-service-name-exceeding-limit/.gitslice/config.yaml": "version: 1\nautomations:\n  ci: {}\n",
+		"/acme/basic-v1-app/.gitslice/config.yaml":                           "version: 1\nmerge:\n  merge_on_submit: true\n",
+		"/acme/modern/.gitslice/workflows/deploy.yaml": `version: 2
+on: [manual]
+runs_on: pool
+bash:
+  container:
+    image: alpine
+  run: echo deploy
+`,
+	}, nil, "seed long problem key and basic v1")
+
+	wfEngine := NewWorkflowEngine(WorkflowEngineStores{
+		Auth:       mem.Auth,
+		Workflows:  mem.Workflows,
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Projectors: mem.Projectors,
+		Objects:    mem.Objects,
+	}, WorkflowEngineOptions{})
+
+	runner := projector.NewRunner(projector.Config{
+		Repo:        mem.Repository,
+		Checkpoints: mem.Projectors,
+	})
+	runner.Register(wfEngine.NewWorkflowProjector())
+
+	if _, err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	defs, probs, _, err := mem.Workflows.ListWorkflowDefinitions(ctx, storage.WorkflowCatalogFilter{
+		AccountID:       "acme",
+		IncludeDisabled: true,
+	})
+	if err != nil {
+		t.Fatalf("ListWorkflowDefinitions: %v", err)
+	}
+	if len(defs) != 1 || defs[0].WorkflowID != "modern/deploy" {
+		t.Fatalf("expected 1 projected workflow modern/deploy, got %+v", defs)
+	}
+	if len(probs) != 1 {
+		t.Fatalf("expected exactly 1 problem (for legacy automations, NOT for basic-v1-app), got %+v", probs)
+	}
+	if len(probs[0].ProblemKey) == 0 || len(probs[0].ProblemKey) > 64 {
+		t.Fatalf("ProblemKey length %d out of VARCHAR(64) bounds: %q", len(probs[0].ProblemKey), probs[0].ProblemKey)
+	}
+
+	// Verify refs/global/main projection skips an account whose authoritative ref
+	// is refs/accounts/acme/main, never clobbering its catalog.
+	if _, _, err := mem.Repository.EnsureAccountRef(ctx, "acme"); err != nil {
+		t.Fatalf("EnsureAccountRef: %v", err)
+	}
+	proj := wfEngine.NewWorkflowProjector()
+	head, err := mem.Repository.GetRef(ctx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatalf("GetRef: %v", err)
+	}
+	rootTreeID, err := mem.Repository.RootTreeForCommit(ctx, head.GetCommitId())
+	if err != nil {
+		t.Fatalf("RootTreeForCommit: %v", err)
+	}
+	// Passing empty ChangedPaths under Full=true on refs/global/main would wipe acme
+	// if ownerRef guard were missing.
+	if err := proj.Project(ctx, projector.ProjectRequest{
+		Ref:          storage.DefaultTargetRef,
+		CommitID:     head.GetCommitId(),
+		RootTreeID:   rootTreeID,
+		Full:         true,
+		ChangedPaths: []string{"/acme/modern/.gitslice/workflows/deploy.yaml"},
+	}); err != nil {
+		t.Fatalf("Project(global) after per-account cutover: %v", err)
+	}
+	defsAfter, _, _, err := mem.Workflows.ListWorkflowDefinitions(ctx, storage.WorkflowCatalogFilter{
+		AccountID:       "acme",
+		IncludeDisabled: true,
+	})
+	if err != nil || len(defsAfter) != 1 || defsAfter[0].WorkflowID != "modern/deploy" {
+		t.Fatalf("refs/global/main clobbered per-account catalog: defs=%+v err=%v", defsAfter, err)
 	}
 }

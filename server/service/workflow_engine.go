@@ -35,7 +35,7 @@ import (
 const (
 	// WorkflowProjectorName is the FileProjector checkpoint name for v2 workflows.
 	WorkflowProjectorName    = "workflows_v2"
-	workflowProjectorVersion = 2
+	workflowProjectorVersion = 3
 
 	defaultDispatchTTL     = 90 * time.Second
 	defaultHostedLeaseTTL  = 20 * time.Minute
@@ -935,6 +935,90 @@ func (e *WorkflowEngine) LaunchWorkflowForEvent(
 	if account == "" {
 		account = def.AccountID
 	}
+	// Resolve uses: template chains before placement routing and revision persistence
+	// so template-backed workflows inherit the leaf template's executor, runs_on,
+	// timeout ceiling, default inputs, and template source coordinates.
+	var (
+		resolvedTemplateID     string
+		resolvedTemplateCommit string
+		templateResolveErr     error
+	)
+	if wf.ExecutorKind == workflowspec.ExecutorUses && wf.Uses != nil {
+		callerCommit := firstNonEmptyString(commitID, def.DefinitionCommit)
+		callerTreeID := ""
+		if callerCommit != "" && e.stores.Repository != nil {
+			if tid, terr := e.stores.Repository.RootTreeForCommit(ctx, callerCommit); terr == nil {
+				callerTreeID = tid
+			}
+		}
+		loader := &sliceTemplateLoader{
+			Repository:       e.stores.Repository,
+			Slices:           e.stores.Slices,
+			Auth:             e.stores.Auth,
+			Tree:             e.tree,
+			CallerCommitID:   callerCommit,
+			CallerRootTreeID: callerTreeID,
+		}
+		chain, terr := workflowspec.ResolveTemplateChain(ctx, loader, wf, *wf.Uses)
+		if terr != nil {
+			templateResolveErr = terr
+		} else if chain != nil && chain.Leaf != nil {
+			leaf := chain.Leaf
+			wf.ExecutorKind = leaf.ExecutorKind
+			if wf.RunsOn == nil && leaf.RunsOn != nil {
+				ro := *leaf.RunsOn
+				wf.RunsOn = &ro
+			}
+			wf.Bash = leaf.Bash
+			wf.Worker = leaf.Worker
+			wf.HTTP = leaf.HTTP
+			wf.Agent = leaf.Agent
+			wf.TemplatePins = chain.Pins
+			wf.TemplateSourceFolder = chain.LeafSourceFolder
+			wf.TemplateTreeID = chain.LeafTreeID
+			if chain.EffectiveTimeout > 0 {
+				wf.TimeoutMS = chain.EffectiveTimeout
+			}
+			if len(wf.Capabilities) == 0 && len(leaf.Capabilities) > 0 {
+				wf.Capabilities = append([]string(nil), leaf.Capabilities...)
+			}
+			if len(chain.Pins) > 0 {
+				resolvedTemplateID = chain.Pins[0].Ref
+				resolvedTemplateCommit = chain.Pins[0].CommitID
+			}
+			// Merge template input defaults -> workflow with: bindings -> explicit trigger inputs.
+			mergedInputs := map[string]string{}
+			for k, spec := range leaf.Inputs {
+				if spec.HasDefault {
+					mergedInputs[k] = spec.Default
+				}
+			}
+			for k, v := range wf.Uses.With {
+				mergedInputs[k] = fmt.Sprint(v)
+			}
+			for k, v := range inputs {
+				mergedInputs[k] = v
+			}
+			inputs = mergedInputs
+
+			// Persist the expanded compiled workflow revision so hosted/runner/server
+			// executors read the resolved executor and template source coordinates.
+			expandedDigest := workflowspec.ComputeRevisionDigest(&wf)
+			wf.RevisionDigest = expandedDigest
+			specBytes, _ := json.Marshal(wf)
+			pinsBytes, _ := json.Marshal(chain.Pins)
+			rev = storage.WorkflowRevisionRecord{
+				RevisionDigest:   expandedDigest,
+				AccountID:        account,
+				WorkflowID:       wf.ID,
+				CompiledSpecJSON: string(specBytes),
+				AuthorityDigest:  computeWorkflowAuthorityDigest(&wf, def.TargetSliceID, 0, ""),
+				TemplatePinsJSON: string(pinsBytes),
+			}
+			_ = e.stores.Workflows.PutRevision(ctx, rev)
+		}
+	}
+
 	revDigest := firstNonEmptyString(rev.RevisionDigest, def.CurrentRevisionDigest, wf.RevisionDigest)
 	if revDigest == "" {
 		revDigest = workflowspec.ComputeRevisionDigest(&wf)
@@ -1000,6 +1084,9 @@ func (e *WorkflowEngine) LaunchWorkflowForEvent(
 
 	// Enforce strict trust-class placement without silent fallback (C4).
 	execTarget, trustClass, placeErr := workflows.ResolveExecutionTarget(wf.ExecutorKind, wf.RunsOn, e.HasHostedDispatcher())
+	if templateResolveErr != nil {
+		placeErr = templateResolveErr
+	}
 
 	invID, _ := objectid.RandomID("winv")
 	invKey := fmt.Sprintf("%s:%s:%s:%s", account, wf.ID, wfEvent.ID, subjectID)
@@ -1069,6 +1156,8 @@ func (e *WorkflowEngine) LaunchWorkflowForEvent(
 		ExecutionEpoch:       1,
 		Folder:               wf.Folder,
 		Action:               string(wf.ExecutorKind),
+		TemplateID:           resolvedTemplateID,
+		TemplateCommitID:     resolvedTemplateCommit,
 		EventID:              wfEvent.ID,
 		EventKind:            wfEvent.Kind,
 		ChangesetID:          wfEvent.ChangesetID,
@@ -1985,46 +2074,168 @@ func (p *workflowCatalogProjector) MatchPath(filePath string) bool {
 	return false
 }
 
+func workflowProblemKey(folder, file, name string, idx int) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%d", folder, file, name, idx)))
+	return "prob_" + hex.EncodeToString(sum[:20])
+}
+
+func clampVARCHAR(s string, maxLen int) string {
+	if maxLen <= 0 || len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
+}
+
+// ScanTree implements projector.FullScanProjector so full reconciliations skip
+// accounts owned by per-account refs when scanning refs/global/main and avoid
+// scanning the repository tree twice.
+func (p *workflowCatalogProjector) ScanTree(ctx context.Context, repo storage.RepositoryStore, rootTreeID, account string) ([]string, error) {
+	if repo == nil || strings.TrimSpace(rootTreeID) == "" {
+		return nil, nil
+	}
+	var acctPrefixes []string
+	if acct := strings.Trim(strings.TrimSpace(account), "/"); acct != "" {
+		acctPrefixes = []string{"/" + acct}
+	} else {
+		roots, err := repo.ListDirectoryAtTree(ctx, rootTreeID, "/")
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range roots {
+			if entry.Kind != "directory" || entry.Path == "" {
+				continue
+			}
+			acct := projector.AccountFromPath(entry.Path)
+			if acct == "" {
+				continue
+			}
+			// On refs/global/main, skip accounts whose authoritative ref has
+			// migrated to refs/accounts/<acct>/main so we neither waste I/O
+			// walking frozen trees nor clobber their per-account catalog.
+			if p.engine != nil && p.engine.stores.Auth != nil {
+				ownerRef, rerr := storage.ResolveAccountTargetRef(ctx, p.engine.stores.Auth, acct)
+				if rerr != nil && !errors.Is(rerr, storage.ErrNotFound) {
+					return nil, rerr
+				}
+				if ownerRef != "" && ownerRef != storage.DefaultTargetRef {
+					continue
+				}
+			}
+			acctPrefixes = append(acctPrefixes, entry.Path)
+		}
+	}
+	matched := map[string]struct{}{}
+	for _, prefix := range acctPrefixes {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		err := repo.WalkTreeAtTree(ctx, rootTreeID, prefix, "", func(ent storage.TreeEntry) (bool, error) {
+			if ent.Kind != "directory" && p.MatchPath(ent.Path) {
+				matched[ent.Path] = struct{}{}
+			}
+			return true, nil
+		})
+		if errors.Is(err, storage.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := make([]string, 0, len(matched))
+	for fp := range matched {
+		out = append(out, fp)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 func (p *workflowCatalogProjector) Project(ctx context.Context, req projector.ProjectRequest) error {
 	if p.engine == nil || p.engine.stores.Workflows == nil || p.engine.stores.Repository == nil {
 		return nil
 	}
-	accounts := map[string]struct{}{}
+	targetRef := strings.TrimSpace(req.Ref)
+	if targetRef == "" {
+		targetRef = storage.DefaultTargetRef
+	}
+	accountsSet := map[string]struct{}{}
+	matchedByAcct := map[string][]string{}
 	if acct := strings.TrimSpace(req.Account); acct != "" {
-		accounts[acct] = struct{}{}
-	} else {
-		for _, fp := range append(append([]string(nil), req.ChangedPaths...), req.RemovedPaths...) {
-			if acct := projector.AccountFromPath(fp); acct != "" {
-				accounts[acct] = struct{}{}
+		accountsSet[acct] = struct{}{}
+	}
+	for _, fp := range req.ChangedPaths {
+		if acct := projector.AccountFromPath(fp); acct != "" {
+			if req.Account == "" || req.Account == acct {
+				accountsSet[acct] = struct{}{}
+				matchedByAcct[acct] = append(matchedByAcct[acct], fp)
 			}
 		}
 	}
-	for acct := range accounts {
-		if err := p.projectAccount(ctx, acct, req.Ref, req.CommitID, req.RootTreeID); err != nil {
+	for _, fp := range req.RemovedPaths {
+		if acct := projector.AccountFromPath(fp); acct != "" {
+			if req.Account == "" || req.Account == acct {
+				accountsSet[acct] = struct{}{}
+			}
+		}
+	}
+	accounts := make([]string, 0, len(accountsSet))
+	for acct := range accountsSet {
+		accounts = append(accounts, acct)
+	}
+	sort.Strings(accounts)
+
+	for _, acct := range accounts {
+		if p.engine.stores.Auth != nil {
+			ownerRef, err := storage.ResolveAccountTargetRef(ctx, p.engine.stores.Auth, acct)
+			if err != nil && !errors.Is(err, storage.ErrNotFound) {
+				return err
+			}
+			if ownerRef != "" && ownerRef != targetRef {
+				continue
+			}
+		}
+		acctCtx := storage.WithExpectedAccountRef(ctx, acct, targetRef)
+		prefetched := matchedByAcct[acct]
+		usePrefetched := req.Full && len(prefetched) > 0
+		if err := p.projectAccount(acctCtx, acct, targetRef, req.CommitID, req.RootTreeID, usePrefetched, prefetched); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (p *workflowCatalogProjector) projectAccount(ctx context.Context, account, ref, commitID, rootTreeID string) error {
-	entries, err := p.engine.stores.Repository.ListTreeAtTree(ctx, rootTreeID, "/"+account)
-	if errors.Is(err, storage.ErrNotFound) {
-		return p.engine.stores.Workflows.ReplaceAccountCatalog(ctx, account, storage.WorkflowCatalogSnapshot{
-			SourceRef:        ref,
-			DefinitionCommit: commitID,
-		})
-	}
-	if err != nil {
-		return err
-	}
+func (p *workflowCatalogProjector) projectAccount(ctx context.Context, account, ref, commitID, rootTreeID string, usePrefetched bool, prefetchedPaths []string) error {
 	folderSet := map[string]struct{}{}
-	for _, ent := range entries {
-		if !p.MatchPath(ent.Path) {
-			continue
+	if usePrefetched {
+		for _, fp := range prefetchedPaths {
+			if !p.MatchPath(fp) {
+				continue
+			}
+			if idx := strings.Index(fp, "/.gitslice/"); idx > 0 {
+				folderSet[fp[:idx]] = struct{}{}
+			}
 		}
-		if idx := strings.Index(ent.Path, "/.gitslice/"); idx > 0 {
-			folderSet[ent.Path[:idx]] = struct{}{}
+	} else {
+		err := p.engine.stores.Repository.WalkTreeAtTree(ctx, rootTreeID, "/"+account, "", func(ent storage.TreeEntry) (bool, error) {
+			if ent.Kind == "directory" || !p.MatchPath(ent.Path) {
+				return true, nil
+			}
+			if idx := strings.Index(ent.Path, "/.gitslice/"); idx > 0 {
+				folderSet[ent.Path[:idx]] = struct{}{}
+			}
+			return true, nil
+		})
+		if errors.Is(err, storage.ErrNotFound) {
+			return p.engine.stores.Workflows.ReplaceAccountCatalog(ctx, account, storage.WorkflowCatalogSnapshot{
+				SourceRef:        ref,
+				DefinitionCommit: commitID,
+			})
+		}
+		if err != nil {
+			return err
 		}
 	}
 	folders := make([]string, 0, len(folderSet))
@@ -2041,11 +2252,12 @@ func (p *workflowCatalogProjector) projectAccount(ctx context.Context, account, 
 	for _, folder := range folders {
 		cf, loadErr := workflowspec.LoadFolder(ctx, p.engine.tree, rootTreeID, account, folder, workflowspec.ErrNotFound)
 		if loadErr != nil {
+			cfgFile := folder + "/.gitslice/config.yaml"
 			snap.Problems = append(snap.Problems, storage.WorkflowDefinitionProblemRecord{
 				AccountID:        account,
-				ProblemKey:       folder + ":load",
-				Folder:           folder,
-				ConfigFile:       folder + "/.gitslice/config.yaml",
+				ProblemKey:       workflowProblemKey(folder, cfgFile, "load", 0),
+				Folder:           clampVARCHAR(folder, 255),
+				ConfigFile:       clampVARCHAR(cfgFile, 512),
 				Message:          loadErr.Error(),
 				DefinitionCommit: commitID,
 				UpdatedAt:        now,
@@ -2058,10 +2270,10 @@ func (p *workflowCatalogProjector) projectAccount(ctx context.Context, account, 
 		for i, prob := range cf.Problems {
 			snap.Problems = append(snap.Problems, storage.WorkflowDefinitionProblemRecord{
 				AccountID:        account,
-				ProblemKey:       fmt.Sprintf("%s:%s:%d", prob.Folder, prob.File, i),
-				Folder:           prob.Folder,
-				ConfigFile:       prob.File,
-				Name:             prob.Name,
+				ProblemKey:       workflowProblemKey(prob.Folder, prob.File, prob.Name, i),
+				Folder:           clampVARCHAR(prob.Folder, 255),
+				ConfigFile:       clampVARCHAR(prob.File, 512),
+				Name:             clampVARCHAR(prob.Name, 128),
 				Message:          prob.Message,
 				DefinitionCommit: commitID,
 				UpdatedAt:        now,
@@ -2108,23 +2320,27 @@ func (p *workflowCatalogProjector) projectAccount(ctx context.Context, account, 
 				CreatedAt:        now,
 			})
 
-			hasManual, hasSched := false, false
+			hasManual, hasSched, hasWebhook := false, false, false
+			seenTriggerKinds := map[string]struct{}{}
 			for _, tr := range wf.Triggers {
-				snap.Triggers = append(snap.Triggers, storage.WorkflowDefinitionTriggerRecord{
-					AccountID:  account,
-					WorkflowID: wf.ID,
-					EventKind:  tr.Event,
-					Folder:     wf.Folder,
-				})
+				if _, dup := seenTriggerKinds[tr.Event]; !dup {
+					seenTriggerKinds[tr.Event] = struct{}{}
+					snap.Triggers = append(snap.Triggers, storage.WorkflowDefinitionTriggerRecord{
+						AccountID:  account,
+						WorkflowID: wf.ID,
+						EventKind:  tr.Event,
+						Folder:     clampVARCHAR(wf.Folder, 255),
+					})
+				}
 				if tr.Event == "manual" {
 					hasManual = true
 				}
-				if tr.Event == "schedule" {
+				if tr.Event == "schedule" && !hasSched {
 					hasSched = true
 					snap.Schedules = append(snap.Schedules, storage.WorkflowScheduleRecord{
 						AccountID:    account,
 						WorkflowID:   wf.ID,
-						Folder:       wf.Folder,
+						Folder:       clampVARCHAR(wf.Folder, 255),
 						CronExpr:     tr.Cron,
 						Timezone:     firstNonEmptyString(tr.Timezone, "UTC"),
 						MissedPolicy: firstNonEmptyString(tr.MissedPolicy, "skip"),
@@ -2133,11 +2349,12 @@ func (p *workflowCatalogProjector) projectAccount(ctx context.Context, account, 
 						UpdatedAt:    now,
 					})
 				}
-				if tr.Event == "webhook" {
+				if tr.Event == "webhook" && !hasWebhook {
+					hasWebhook = true
 					snap.InboundWebhooks = append(snap.InboundWebhooks, storage.WorkflowInboundWebhookRecord{
 						AccountID:         account,
 						WorkflowID:        wf.ID,
-						Folder:            wf.Folder,
+						Folder:            clampVARCHAR(wf.Folder, 255),
 						SecretName:        tr.WebhookSecret,
 						SignatureHeader:   tr.SignatureHeader,
 						SignatureScheme:   tr.SignatureScheme,
@@ -2154,7 +2371,7 @@ func (p *workflowCatalogProjector) projectAccount(ctx context.Context, account, 
 					AccountID:    account,
 					WorkflowID:   wf.ID,
 					CheckKey:     chk.Key,
-					Folder:       wf.Folder,
+					Folder:       clampVARCHAR(wf.Folder, 255),
 					ProducerMode: string(chk.ProducerMode),
 					Required:     chk.Required,
 					LocalCI:      string(chk.LocalCI),
@@ -2167,23 +2384,23 @@ func (p *workflowCatalogProjector) projectAccount(ctx context.Context, account, 
 			}
 			snap.Definitions = append(snap.Definitions, storage.WorkflowDefinitionRecord{
 				AccountID:             account,
-				WorkflowID:            wf.ID,
-				Name:                  wf.LocalName,
-				Folder:                wf.Folder,
-				ConfigFile:            wf.ConfigFile,
+				WorkflowID:            clampVARCHAR(wf.ID, 191),
+				Name:                  clampVARCHAR(wf.LocalName, 128),
+				Folder:                clampVARCHAR(wf.Folder, 255),
+				ConfigFile:            clampVARCHAR(wf.ConfigFile, 512),
 				SourceOrigin:          origin,
-				DisplayName:           wf.Name,
+				DisplayName:           clampVARCHAR(wf.Name, 255),
 				Description:           wf.Description,
 				CurrentRevisionDigest: revDigest,
 				TargetSliceID:         targetSliceID,
-				TargetSliceHandle:     targetSliceHandle,
+				TargetSliceHandle:     clampVARCHAR(targetSliceHandle, 191),
 				BindingStatus:         bindingStatus,
 				Enabled:               wf.Enabled,
 				HasManual:             hasManual,
 				HasSchedule:           hasSched,
 				IsCheckProducer:       len(wf.Checks) > 0,
-				SourceRef:             ref,
-				DefinitionCommit:      commitID,
+				SourceRef:             clampVARCHAR(ref, 128),
+				DefinitionCommit:      clampVARCHAR(commitID, 128),
 				UpdatedAt:             now,
 			})
 		}

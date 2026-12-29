@@ -412,3 +412,47 @@ func TestDoctorHonorsGSTokenWithoutSavedConfig(t *testing.T) {
 		t.Fatalf("expected config and auth checks to validate GS_TOKEN, got %+v", out.Checks)
 	}
 }
+
+func TestValidateMigrateUpgradesBasicV1Configs(t *testing.T) {
+	dir := t.TempDir()
+	appCfg := filepath.Join(dir, "app", ".gitslice", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(appCfg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(appCfg, []byte("version: 1\nmerge:\n  merge_on_submit: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := &stubApp{home: dir, cwd: dir, version: "v0.5.0"}
+	opts := clibase.Options{Format: "json", NonInteractive: true}
+
+	// Without --migrate: valid with advisory deprecation warning.
+	outBefore, err := EvaluateConfigValidation(app, Deps{}, context.Background(), opts, ConfigValidateParams{
+		Target: "local",
+	})
+	if err != nil {
+		t.Fatalf("EvaluateConfigValidation before migrate: %v", err)
+	}
+	if !outBefore.Valid || outBefore.WarningCount != 1 || len(outBefore.MigratedFiles) != 0 {
+		t.Fatalf("before migrate = %+v, want valid=true warnings=1 migrated=0", outBefore)
+	}
+
+	// With --migrate: upgrades basic v1 config to v2 in place with 0 warnings.
+	outAfter, err := EvaluateConfigValidation(app, Deps{}, context.Background(), opts, ConfigValidateParams{
+		Target:  "local",
+		Migrate: true,
+	})
+	if err != nil {
+		t.Fatalf("EvaluateConfigValidation with --migrate: %v", err)
+	}
+	if !outAfter.Valid || outAfter.WarningCount != 0 || len(outAfter.MigratedFiles) != 1 {
+		t.Fatalf("after migrate = %+v, want valid=true warnings=0 migrated=1", outAfter)
+	}
+	got, err := os.ReadFile(appCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "version: 2\nmerge:\n  merge_on_submit: true\n" {
+		t.Fatalf("migrated file content = %q", string(got))
+	}
+}

@@ -29,11 +29,12 @@ const SchemaVersion = "v2"
 
 // Validation issue codes.
 const (
-	CodeUnknownField        = "unknown_field"
-	CodeSyntaxError         = "syntax_error"
-	CodeSchemaError         = "schema_error"
-	CodeUnsupportedConfig   = "unsupported_config"
-	CodeUnwritableCachePath = "unwritable_cache_path"
+	CodeUnknownField            = "unknown_field"
+	CodeSyntaxError             = "syntax_error"
+	CodeSchemaError             = "schema_error"
+	CodeUnsupportedConfig       = "unsupported_config"
+	CodeUnwritableCachePath     = "unwritable_cache_path"
+	CodeDeprecatedConfigVersion = "deprecated_config_version"
 )
 
 var (
@@ -412,8 +413,17 @@ func validateFileDetailed(p string, kind configv2.ConfigKind, data []byte, opts 
 		}
 		folder := folderFromConfigPath(p)
 		cfgProto := &configv2.ConfigFile{
-			Version: 2,
+			Version: int32(env.Version),
 			Dir:     folder,
+		}
+		if env.Version == 1 {
+			res.Issues = append(res.Issues, &configv2.ValidationIssue{
+				Path:     p,
+				Kind:     kind,
+				Code:     CodeDeprecatedConfigVersion,
+				Severity: configv2.ValidationSeverity_VALIDATION_SEVERITY_WARNING,
+				Message:  ".gitslice/config.yaml uses legacy version: 1; update to version: 2 (run 'gs validate --migrate' to upgrade automatically)",
+			})
 		}
 		var entries []string
 		var wfNames []string

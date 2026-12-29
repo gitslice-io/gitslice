@@ -26,7 +26,7 @@ func setupSliceManifestEnv(t *testing.T) (*memory.Stores, *Handlers, context.Con
 		Mirrors:             mem.GitMirrors,
 		Slices:              mem.Slices,
 		Changesets:          mem.Changesets,
-		Workflows:              mem.Workflows,
+		Workflows:           mem.Workflows,
 		Events:              mem.Events,
 		Auth:                mem.Auth,
 		AllowPrivateTargets: true,
@@ -37,8 +37,8 @@ func setupSliceManifestEnv(t *testing.T) (*memory.Stores, *Handlers, context.Con
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil, Options{
 		GitMirrors:         mirrorRunner,
 		AgentSignupEnabled: true,
@@ -438,5 +438,99 @@ func TestImportGitCommitBatchEnforcesSliceManifestHumanAdminGate(t *testing.T) {
 	)
 	if err != nil || res.GetFinalCommitId() == "" {
 		t.Fatalf("human adding mirror via batch import = (%+v, %v), want success", res, err)
+	}
+}
+
+func TestMigrateAllSliceManifestsUpgradesBasicConfigV1ToV2(t *testing.T) {
+	mem, handlers, humanCtx, _, homeRef := setupSliceManifestEnv(t)
+	if _, err := mem.Repository.EnsureDirectories(humanCtx, "user_alice", []string{"/acme/app", "/acme/legacy"}, "seed dirs"); err != nil {
+		t.Fatal(err)
+	}
+	mem.PutSliceWithSubmitSettings(&corev1.SliceRef{Account: "acme", Slice: "app"}, []string{"/acme/app"}, "private", 0)
+	mem.PutSliceWithSubmitSettings(&corev1.SliceRef{Account: "acme", Slice: "legacy"}, []string{"/acme/legacy"}, "private", 0)
+
+	// Land a basic version: 1 merge_on_submit config (identical to the 42-byte boilerplate)
+	// and a legacy version: 1 config with automations (which must NOT be auto-rewritten).
+	cs1 := proposeManifestChangeset(t, humanCtx, mem, handlers, homeRef,
+		"/acme/app/.gitslice/config.yaml",
+		"version: 1\nmerge:\n  merge_on_submit: true\n",
+	)
+	if _, err := handlers.Changeset.SubmitChangeset(humanCtx, &corev1.SubmitChangesetRequest{ChangesetId: cs1.Id}); err != nil {
+		t.Fatalf("submit basic v1 config: %v", err)
+	}
+	if _, err := mem.Changesets.PublishPending(humanCtx, 8); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a pre-existing legacy version: 1 config with automations directly on the ref
+	// (simulating a repo that predates v2) to verify auto-migration leaves it untouched.
+	legacyData := []byte("version: 1\nautomations:\n  ci: {}\n")
+	legacyBlobID, legacyHash, err := storeDirectFileBlob(humanCtx, mem.Blobs, mem.Objects, legacyData)
+	if err != nil {
+		t.Fatalf("store legacy blob: %v", err)
+	}
+	if _, err := mem.Repository.CommitEditsOnRef(humanCtx, storage.DefaultTargetRef, "system", []storage.DirectFileEdit{{
+		Op:          "upsert",
+		Path:        "/acme/legacy/.gitslice/config.yaml",
+		BlobID:      legacyBlobID,
+		ContentHash: legacyHash,
+		Size:        int64(len(legacyData)),
+		Mode:        0o100644,
+	}}, "seed pre-v2 legacy automations config"); err != nil {
+		t.Fatalf("seed legacy config: %v", err)
+	}
+
+	// Verify submitting a normal code edit under /acme/app works BEFORE migration (v1 backward compatibility).
+	codeCS := proposeManifestChangeset(t, humanCtx, mem, handlers, homeRef,
+		"/acme/app/main.go",
+		"package main\n",
+	)
+	if _, err := handlers.Changeset.SubmitChangeset(humanCtx, &corev1.SubmitChangesetRequest{ChangesetId: codeCS.Id}); err != nil {
+		t.Fatalf("submitting changeset under basic v1 config.yaml failed: %v", err)
+	}
+	if _, err := mem.Changesets.PublishPending(humanCtx, 8); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run MigrateAllSliceManifests: must upgrade /acme/app/.gitslice/config.yaml from version: 1 -> version: 2.
+	deps := SliceManifestMigrationDeps{
+		Auth:       mem.Auth,
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Blobs:      mem.Blobs,
+		Objects:    mem.Objects,
+		Mirrors:    mem.GitMirrors,
+	}
+	summary, err := MigrateAllSliceManifests(humanCtx, deps)
+	if err != nil {
+		t.Fatalf("MigrateAllSliceManifests: %v", err)
+	}
+	if summary.ConfigV2FilesMigrated != 1 {
+		t.Fatalf("ConfigV2FilesMigrated = %d, want 1 (summary=%+v)", summary.ConfigV2FilesMigrated, summary)
+	}
+
+	head, err := mem.Repository.GetRef(humanCtx, storage.DefaultTargetRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootTreeID, err := mem.Repository.RootTreeForCommit(humanCtx, head.GetCommitId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := newGitsliceTreeReader(mem.Repository, mem.Objects, maxMergeRuleFileBytes, "", storage.ErrNotFound)
+	got, err := reader.ReadFile(humanCtx, rootTreeID, "/acme/app/.gitslice/config.yaml")
+	if err != nil {
+		t.Fatalf("read upgraded config.yaml: %v", err)
+	}
+	if string(got) != "version: 2\nmerge:\n  merge_on_submit: true\n" {
+		t.Fatalf("upgraded config.yaml = %q, want version: 2", string(got))
+	}
+
+	// Second run is strictly idempotent.
+	summary2, err := MigrateAllSliceManifests(humanCtx, deps)
+	if err != nil {
+		t.Fatalf("second MigrateAllSliceManifests: %v", err)
+	}
+	if summary2.ConfigV2FilesMigrated != 0 || summary2.AccountsMigrated != 0 {
+		t.Fatalf("second migration not idempotent: %+v", summary2)
 	}
 }

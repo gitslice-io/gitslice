@@ -572,8 +572,44 @@ func (s *RunnerService) buildRunnerAssignment(
 	}
 
 	env := map[string]string{}
+	if strings.TrimSpace(run.InputsJSON) != "" {
+		var runInputs map[string]string
+		if json.Unmarshal([]byte(run.InputsJSON), &runInputs) == nil {
+			for k, v := range runInputs {
+				key := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(k), "-", "_"))
+				if key != "" {
+					env["INPUT_"+key] = v
+				}
+			}
+		}
+	}
 	if wf.Bash != nil {
 		a.Command = wf.Bash.Run
+		if strings.TrimSpace(a.Command) == "" && strings.TrimSpace(wf.Bash.Script) != "" && s.Repository != nil && s.ObjectStore != nil {
+			treeFiles := TreeFiles{Repository: s.Repository, Objects: s.ObjectStore}
+			if wf.TemplateTreeID != "" && wf.TemplateSourceFolder != "" {
+				candidate := path.Clean(path.Join(wf.TemplateSourceFolder, wf.Bash.Script))
+				if data, rerr := treeFiles.ReadFile(ctx, wf.TemplateTreeID, candidate); rerr == nil {
+					a.Command = string(data)
+				}
+			}
+			if strings.TrimSpace(a.Command) == "" {
+				defCommit := firstNonEmptyString(run.DefinitionCommitID, run.CommitID)
+				if defCommit != "" {
+					if treeID, terr := s.Repository.RootTreeForCommit(ctx, defCommit); terr == nil && treeID != "" {
+						for _, candidate := range []string{
+							path.Clean(path.Join(run.Folder, ".gitslice", wf.Bash.Script)),
+							path.Clean(path.Join(run.Folder, wf.Bash.Script)),
+						} {
+							if data, rerr := treeFiles.ReadFile(ctx, treeID, candidate); rerr == nil {
+								a.Command = string(data)
+								break
+							}
+						}
+					}
+				}
+			}
+		}
 		a.Checkout = wf.Bash.Checkout
 		a.WorkingDir = wf.Bash.WorkingDir
 		a.HostExec = wf.RunsOn != nil && wf.RunsOn.HostExec
@@ -588,7 +624,7 @@ func (s *RunnerService) buildRunnerAssignment(
 			a.Cpus = wf.Bash.Container.CPUs
 			if wf.Bash.Container.Build != nil {
 				a.Build = &corev1.RunImageBuild{
-					ContextDir: wf.Bash.Container.Build.Context,
+					ContextDir: resolveAssignmentBuildContext(run, a.CheckoutLayout, wf.Bash.Container.Build.Context),
 					Dockerfile: wf.Bash.Container.Build.Dockerfile,
 					Inputs:     append([]string(nil), wf.Bash.Container.Build.Inputs...),
 					TimeoutMs:  wf.Bash.Container.Build.TimeoutMS,
@@ -720,6 +756,44 @@ func (s *RunnerService) buildRunnerAssignment(
 		a.Agent = agentAssign
 	}
 	return a
+}
+
+func resolveAssignmentBuildContext(run storage.WorkflowRunRecord, checkoutLayout, rawContext string) string {
+	ctxDir := strings.TrimSpace(rawContext)
+	if strings.EqualFold(strings.TrimSpace(checkoutLayout), "account_relative") {
+		if ctxDir == "" || ctxDir == "." {
+			return "/"
+		}
+		if !strings.HasPrefix(ctxDir, "/") {
+			return "/" + strings.TrimPrefix(path.Clean(ctxDir), "/")
+		}
+		return path.Clean(ctxDir)
+	}
+	folderRel := ""
+	if folder := strings.TrimSpace(run.Folder); folder != "" {
+		acct := strings.Trim(strings.TrimSpace(run.AccountID), "/")
+		trimmed := strings.TrimPrefix(folder, "/")
+		if acct != "" {
+			trimmed = strings.TrimPrefix(trimmed, acct)
+			trimmed = strings.TrimPrefix(trimmed, "/")
+		}
+		if trimmed != "" && trimmed != "." {
+			folderRel = path.Clean(trimmed)
+		}
+	}
+	switch {
+	case ctxDir == "" || ctxDir == ".":
+		if folderRel == "" {
+			return "/"
+		}
+		return "/" + folderRel
+	case strings.HasPrefix(ctxDir, "/"):
+		return path.Clean(ctxDir)
+	case folderRel != "":
+		return "/" + path.Clean(path.Join(folderRel, ctxDir))
+	default:
+		return "/" + strings.TrimPrefix(path.Clean(ctxDir), "/")
+	}
 }
 
 // runnerAccountForSubject attributes a connecting runner to the caller's personal

@@ -32,12 +32,13 @@ type SliceManifestMigrationDeps struct {
 // SliceManifestMigrationSummary summarizes an idempotent slice manifest
 // migration run.
 type SliceManifestMigrationSummary struct {
-	AccountsScanned   int      `json:"accounts_scanned"`
-	AccountsMigrated  int      `json:"accounts_migrated"`
-	ManifestsWritten  int      `json:"manifests_written"`
-	MergeFilesUpdated int      `json:"merge_files_updated"`
-	SlicesSkipped     int      `json:"slices_skipped"`
-	CommittedRefs     []string `json:"committed_refs,omitempty"`
+	AccountsScanned       int      `json:"accounts_scanned"`
+	AccountsMigrated      int      `json:"accounts_migrated"`
+	ManifestsWritten      int      `json:"manifests_written"`
+	MergeFilesUpdated     int      `json:"merge_files_updated"`
+	ConfigV2FilesMigrated int      `json:"config_v2_files_migrated"`
+	SlicesSkipped         int      `json:"slices_skipped"`
+	CommittedRefs         []string `json:"committed_refs,omitempty"`
 }
 
 func storeDirectFileBlob(ctx context.Context, blobs storage.BlobStore, objects ObjectStore, data []byte) (blobID, contentHash string, err error) {
@@ -286,12 +287,21 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 
 		reader := newGitsliceTreeReader(deps.Repository, deps.Objects, maxMergeRuleFileBytes, "", storage.ErrNotFound)
 		var edits []storage.DirectFileEdit
-		plannedMergePaths := make(map[string]struct{})
+		plannedConfigPaths := make(map[string]struct{})
+		candidateConfigDirs := map[string]struct{}{
+			"/" + account: {},
+		}
 		accountManifests := 0
 		accountMergeFiles := 0
+		accountConfigV2Files := 0
 		var accountFailed error
 
 		for _, sl := range byAccount[account] {
+			for _, dir := range sl.GetDefinition().GetIncludedPaths() {
+				if cleanDir := strings.TrimSuffix(strings.TrimSpace(dir), "/"); cleanDir != "" {
+					candidateConfigDirs[cleanDir] = struct{}{}
+				}
+			}
 			manifestPath := slicemanifest.ManifestPath(account, sl.GetRef().GetSlice())
 			if _, getErr := deps.Repository.GetFileAtTree(ctx, rootTreeID, manifestPath); getErr == nil {
 				summary.SlicesSkipped++
@@ -325,7 +335,7 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 			if sl.GetMergeOnSubmit() {
 				for _, dir := range sl.GetDefinition().GetIncludedPaths() {
 					unifiedPath := strings.TrimSuffix(dir, "/") + "/" + gitslicecfg.UnifiedConfigPath
-					if _, dup := plannedMergePaths[unifiedPath]; dup {
+					if _, dup := plannedConfigPaths[unifiedPath]; dup {
 						continue
 					}
 					existingData, rErr := reader.ReadFile(ctx, rootTreeID, unifiedPath)
@@ -347,6 +357,10 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 							// Existing config.yaml already has a merge section without merge_on_submit; skip rewriting arbitrary YAML structure.
 							continue
 						}
+						if upgraded, changed, uErr := gitslicecfg.MigrateBasicConfigV1ToV2(existingData); uErr == nil && changed {
+							existingData = upgraded
+							accountConfigV2Files++
+						}
 						nextData = appendUnifiedMergeOnSubmitTrue(existingData)
 					}
 					blobID, contentHash, bErr := storeDirectFileBlob(ctx, deps.Blobs, deps.Objects, nextData)
@@ -362,12 +376,56 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 						Size:        int64(len(nextData)),
 						Mode:        0o100644,
 					})
-					plannedMergePaths[unifiedPath] = struct{}{}
+					plannedConfigPaths[unifiedPath] = struct{}{}
 					accountMergeFiles++
 				}
 				if accountFailed != nil {
 					break
 				}
+			}
+		}
+
+		// Automatically upgrade basic version: 1 .gitslice/config.yaml files
+		// (containing only v1/v2-compatible sections like owners/merge/schemas
+		// without legacy checks/automations) to version: 2 in place.
+		if accountFailed == nil {
+			sortedDirs := make([]string, 0, len(candidateConfigDirs))
+			for dir := range candidateConfigDirs {
+				sortedDirs = append(sortedDirs, dir)
+			}
+			sort.Strings(sortedDirs)
+			for _, dir := range sortedDirs {
+				unifiedPath := strings.TrimSuffix(dir, "/") + "/" + gitslicecfg.UnifiedConfigPath
+				if _, dup := plannedConfigPaths[unifiedPath]; dup {
+					continue
+				}
+				existingData, rErr := reader.ReadFile(ctx, rootTreeID, unifiedPath)
+				if errors.Is(rErr, storage.ErrNotFound) {
+					continue
+				}
+				if rErr != nil {
+					accountFailed = fmt.Errorf("read %s: %w", unifiedPath, rErr)
+					break
+				}
+				upgraded, changed, mErr := gitslicecfg.MigrateBasicConfigV1ToV2(existingData)
+				if mErr != nil || !changed {
+					continue
+				}
+				blobID, contentHash, bErr := storeDirectFileBlob(ctx, deps.Blobs, deps.Objects, upgraded)
+				if bErr != nil {
+					accountFailed = fmt.Errorf("store upgraded config.yaml blob for %s: %w", unifiedPath, bErr)
+					break
+				}
+				edits = append(edits, storage.DirectFileEdit{
+					Op:          "upsert",
+					Path:        unifiedPath,
+					BlobID:      blobID,
+					ContentHash: contentHash,
+					Size:        int64(len(upgraded)),
+					Mode:        0o100644,
+				})
+				plannedConfigPaths[unifiedPath] = struct{}{}
+				accountConfigV2Files++
 			}
 		}
 
@@ -379,7 +437,11 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 		if len(edits) == 0 {
 			continue
 		}
-		if _, err := committer.CommitEditsOnRef(ctx, targetRef, "system", edits, fmt.Sprintf("Migrate %s slice settings to .gitslice/ config files", account)); err != nil {
+		commitMsg := fmt.Sprintf("Migrate %s slice settings to .gitslice/ config files", account)
+		if accountManifests == 0 && accountMergeFiles == 0 && accountConfigV2Files > 0 {
+			commitMsg = fmt.Sprintf("Migrate %s .gitslice/config.yaml files from version 1 to version 2", account)
+		}
+		if _, err := committer.CommitEditsOnRef(ctx, targetRef, "system", edits, commitMsg); err != nil {
 			err = fmt.Errorf("commit migrated manifests for %s on %s: %w", account, targetRef, err)
 			slog.WarnContext(ctx, "slice manifest migration commit failed", "account", account, "ref", targetRef, "error", err)
 			accountErrs = append(accountErrs, err)
@@ -388,6 +450,7 @@ func MigrateAllSliceManifests(ctx context.Context, deps SliceManifestMigrationDe
 		summary.AccountsMigrated++
 		summary.ManifestsWritten += accountManifests
 		summary.MergeFilesUpdated += accountMergeFiles
+		summary.ConfigV2FilesMigrated += accountConfigV2Files
 		summary.CommittedRefs = append(summary.CommittedRefs, targetRef)
 	}
 

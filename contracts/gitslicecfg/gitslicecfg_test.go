@@ -246,11 +246,76 @@ func TestUnifiedConfigHelpersAndEnvelope(t *testing.T) {
 	if _, err := ParseUnifiedEnvelope([]byte("version: 2\nautomations: {}\n")); err == nil {
 		t.Fatal("expected retired automations top-level key error")
 	}
-	if _, err := ParseUnifiedEnvelope([]byte("version: 1\nowners: []\n")); err == nil {
-		t.Fatal("expected version != 2 error for version: 1")
+	// Basic version: 1 configs (without legacy checks/automations) are accepted for backward compatibility.
+	v1Env, err := ParseUnifiedEnvelope([]byte("version: 1\nmerge:\n  merge_on_submit: true\nowners: []\n"))
+	if err != nil {
+		t.Fatalf("ParseUnifiedEnvelope basic v1: %v", err)
+	}
+	if v1Env.Version != 1 || v1Env.Merge == nil || v1Env.Owners == nil {
+		t.Fatalf("unexpected v1 envelope: %+v", v1Env)
+	}
+	// Version: 1 with empty checks is accepted as basic, while non-empty checks or automations are rejected.
+	if _, err := ParseUnifiedEnvelope([]byte("version: 1\nchecks: {}\n")); err != nil {
+		t.Fatalf("ParseUnifiedEnvelope v1 empty checks map: %v", err)
+	}
+	if _, err := ParseUnifiedEnvelope([]byte("version: 1\nchecks: []\n")); err != nil {
+		t.Fatalf("ParseUnifiedEnvelope v1 empty checks seq: %v", err)
+	}
+	if _, err := ParseUnifiedEnvelope([]byte("version: 1\nchecks:\n  unit:\n    run: go test\n")); err == nil {
+		t.Fatal("expected error for version: 1 with non-empty checks")
+	}
+	if _, err := ParseUnifiedEnvelope([]byte("version: 1\nautomations:\n  ci: {}\n")); err == nil {
+		t.Fatal("expected error for version: 1 with automations")
+	}
+	if _, err := ParseUnifiedEnvelope([]byte("version: 1\ndefaults: {}\n")); err == nil {
+		t.Fatal("expected error for version: 1 with defaults")
+	}
+	if _, err := ParseUnifiedEnvelope([]byte("version: 1\nunknown_section: true\n")); err == nil {
+		t.Fatal("expected unknown top-level key error for version: 1")
 	}
 	if _, err := ParseUnifiedEnvelope([]byte("version: 3\n")); err == nil {
 		t.Fatal("expected version != 2 error for version: 3")
+	}
+}
+
+func TestMigrateBasicConfigV1ToV2(t *testing.T) {
+	// 1. Standard 42-byte merge_on_submit boilerplate upgrades cleanly.
+	boilerplate := []byte("version: 1\nmerge:\n  merge_on_submit: true\n")
+	migrated, changed, err := MigrateBasicConfigV1ToV2(boilerplate)
+	if err != nil || !changed {
+		t.Fatalf("MigrateBasicConfigV1ToV2(boilerplate) = (%q, %v, %v)", string(migrated), changed, err)
+	}
+	if string(migrated) != "version: 2\nmerge:\n  merge_on_submit: true\n" {
+		t.Fatalf("migrated = %q", string(migrated))
+	}
+
+	// 2. Preserves comments, indentation, key order, and CRLF.
+	commented := []byte("# Governance config\r\nowners:\r\n  - paths: ['**']\r\n    owners: ['alice']\r\nversion: 1 # legacy\r\nmerge:\r\n  merge_on_submit: true\r\n")
+	migrated, changed, err = MigrateBasicConfigV1ToV2(commented)
+	if err != nil || !changed {
+		t.Fatalf("MigrateBasicConfigV1ToV2(commented) = (%q, %v, %v)", string(migrated), changed, err)
+	}
+	wantCommented := "# Governance config\r\nowners:\r\n  - paths: ['**']\r\n    owners: ['alice']\r\nversion: 2 # legacy\r\nmerge:\r\n  merge_on_submit: true\r\n"
+	if string(migrated) != wantCommented {
+		t.Fatalf("migrated commented =\n%q\nwant:\n%q", string(migrated), wantCommented)
+	}
+
+	// 3. Already version: 2 is an idempotent no-op.
+	alreadyV2 := []byte("version: 2\nmerge:\n  merge_on_submit: true\n")
+	same, changed, err := MigrateBasicConfigV1ToV2(alreadyV2)
+	if err != nil || changed || string(same) != string(alreadyV2) {
+		t.Fatalf("MigrateBasicConfigV1ToV2(v2) = (%q, %v, %v), want no-op", string(same), changed, err)
+	}
+
+	// 4. Version: 1 with non-empty checks or automations is refused cleanly.
+	if _, _, err := MigrateBasicConfigV1ToV2([]byte("version: 1\nautomations:\n  ci: {}\n")); err == nil {
+		t.Fatal("expected error migrating v1 with automations")
+	}
+	if _, _, err := MigrateBasicConfigV1ToV2([]byte("version: 1\nchecks:\n  unit:\n    run: go test\n")); err == nil {
+		t.Fatal("expected error migrating v1 with checks")
+	}
+	if _, _, err := MigrateBasicConfigV1ToV2([]byte("version: 1\nchecks: []\n")); err == nil {
+		t.Fatal("expected error migrating v1 with empty checks sequence")
 	}
 }
 

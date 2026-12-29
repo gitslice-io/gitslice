@@ -454,9 +454,16 @@ func TestValidateErrorClassificationAndLineExtraction(t *testing.T) {
 			wantLine: 2,
 		},
 		{
-			name:     "config legacy version 1 rejected",
+			name:     "config legacy version 1 with automations rejected",
 			path:     ".gitslice/config.yaml",
-			content:  "version: 1\nowners: []\n",
+			content:  "version: 1\nautomations:\n  ci: {}\n",
+			wantCode: CodeSchemaError,
+			wantLine: 0,
+		},
+		{
+			name:     "config legacy version 1 with checks rejected",
+			path:     ".gitslice/config.yaml",
+			content:  "version: 1\nchecks:\n  unit:\n    run: go test ./...\n",
 			wantCode: CodeSchemaError,
 			wantLine: 0,
 		},
@@ -1021,5 +1028,30 @@ automations: {}
 				t.Fatalf("message = %q, want hint containing %q", got.GetMessage(), tc.wantHint)
 			}
 		})
+	}
+}
+
+func TestBasicVersion1ConfigValidWithAdvisoryWarning(t *testing.T) {
+	raw := []byte("version: 1\nowners:\n  - paths: ['**']\n    owners: ['alice']\n    require: 1\nmerge:\n  merge_on_submit: true\n")
+	res := ValidateFile("/o8pen/awyesapps/.gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, raw, Options{IncludeParsed: true})
+	if !res.GetValid() {
+		t.Fatalf("expected basic v1 config to remain valid, got issues=%+v", res.GetIssues())
+	}
+	if len(res.GetIssues()) != 1 {
+		t.Fatalf("expected 1 deprecation warning, got %+v", res.GetIssues())
+	}
+	iss := res.GetIssues()[0]
+	if iss.GetCode() != CodeDeprecatedConfigVersion || iss.GetSeverity() != configv2.ValidationSeverity_VALIDATION_SEVERITY_WARNING {
+		t.Fatalf("unexpected issue: %+v", iss)
+	}
+	if res.GetConfig() == nil || res.GetConfig().GetVersion() != 1 || res.GetConfig().GetOwners() == nil || res.GetConfig().GetMerge() == nil {
+		t.Fatalf("expected parsed v1 governance sections preserved, got %+v", res.GetConfig())
+	}
+
+	// Governance errors inside basic v1 configs are still caught strictly.
+	badGov := []byte("version: 1\nowners:\n  - paths: ['/abs']\n    owners: ['alice']\n")
+	badRes := ValidateFile("/o8pen/awyesapps/.gitslice/config.yaml", configv2.ConfigKind_CONFIG_KIND_UNSPECIFIED, badGov, Options{})
+	if badRes.GetValid() {
+		t.Fatalf("expected invalid owners rule in v1 config to fail validation, got %+v", badRes)
 	}
 }

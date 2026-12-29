@@ -8,6 +8,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"gitslice.io/gitslice/contracts/gitslicecfg"
+	"gopkg.in/yaml.v3"
 )
 
 // TreeReader reads files from an immutable repository tree.
@@ -20,8 +23,9 @@ type DirLister interface {
 	ListDir(ctx context.Context, rootTreeID, dirPath string) ([]string, error)
 }
 
-// CompileConfig parses .gitslice/config.yaml (version: 2) and returns its folder
-// defaults, validated sidecar services, and desugared checks: workflows.
+// CompileConfig parses .gitslice/config.yaml (version: 2, or basic version: 1
+// configs without legacy checks/automations) and returns its folder defaults,
+// validated sidecar services, and desugared checks: workflows.
 func CompileConfig(account, folder, configFile string, data []byte) (*WorkflowDefaults, map[string]ServiceSpec, map[string]CompiledWorkflow, []FolderProblem, error) {
 	acct, canonFolder, err := NormalizeFolder(folder)
 	if err != nil {
@@ -30,11 +34,32 @@ func CompileConfig(account, folder, configFile string, data []byte) (*WorkflowDe
 	if account == "" {
 		account = acct
 	}
+	// Preserve YAML alias rejection before envelope inspection.
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("invalid YAML: %w", err)
+	}
+	if err := rejectAliases(&doc); err != nil {
+		return nil, nil, nil, nil, err
+	}
+	// Accept basic version: 1 config.yaml files (owners/merge/cache/hooks/agent/schemas
+	// with no checks/automations) without producing workflow errors or blocking submits.
+	if env, envErr := gitslicecfg.ParseUnifiedEnvelope(data); envErr == nil && env.Version == 1 {
+		return nil, nil, nil, nil, nil
+	}
 	var raw rawConfigFile
 	if err := decodeStrictYAML(data, &raw); err != nil {
+		// Surface the clearer migration error when a version: 1 config has
+		// legacy checks or automations (e.g. automations: or checks sequence).
+		if _, envErr := gitslicecfg.ParseUnifiedEnvelope(data); envErr != nil && strings.Contains(envErr.Error(), "version 1") {
+			return nil, nil, nil, nil, envErr
+		}
 		return nil, nil, nil, nil, err
 	}
 	if raw.Version != SchemaVersionV2 {
+		if raw.Version == 1 {
+			return nil, nil, nil, nil, fmt.Errorf("config.yaml version 1 with checks or automations is not supported; migrate to version: %d", SchemaVersionV2)
+		}
 		return nil, nil, nil, nil, fmt.Errorf("config.yaml version must be %d (got %d)", SchemaVersionV2, raw.Version)
 	}
 

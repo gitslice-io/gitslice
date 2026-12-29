@@ -121,7 +121,18 @@ bash:
 		t.Fatalf("legacy automations dir = (code=%d, resp=%+v), want legacy_automations_dir", rec.Code, resp)
 	}
 
-	// 5. Legacy version: 1 config.yaml is rejected.
+	// 5a. Basic version: 1 config.yaml (without checks/automations) is accepted for backward compatibility.
+	rec, resp = postConfigValidateV2(t, svc, ctx, configValidateRequest{
+		Account: "o8pen",
+		Folder:  "/o8pen/awyesapps",
+		Path:    "/o8pen/awyesapps/.gitslice/config.yaml",
+		Content: "version: 1\nmerge:\n  merge_on_submit: true\n",
+	})
+	if rec.Code != http.StatusOK || !resp.Valid || len(resp.Issues) != 0 {
+		t.Fatalf("basic v1 config.yaml = (code=%d, resp=%+v), want valid=true", rec.Code, resp)
+	}
+
+	// 5b. Legacy version: 1 config.yaml with automations is rejected.
 	rec, resp = postConfigValidateV2(t, svc, ctx, configValidateRequest{
 		Account: "acme",
 		Folder:  "/acme/web",
@@ -136,7 +147,7 @@ automations:
 `,
 	})
 	if rec.Code != http.StatusOK || resp.Valid || len(resp.Issues) == 0 {
-		t.Fatalf("v1 config.yaml = (code=%d, resp=%+v), want valid=false with issues", rec.Code, resp)
+		t.Fatalf("v1 config.yaml with automations = (code=%d, resp=%+v), want valid=false with issues", rec.Code, resp)
 	}
 
 	// 6. Unknown top-level field in v2 config.yaml is rejected.

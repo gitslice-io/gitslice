@@ -67,10 +67,41 @@ type rawUnifiedEnvelope struct {
 	Checks   yaml.Node `yaml:"checks"`
 }
 
-// ParseUnifiedEnvelope parses a v2 .gitslice/config.yaml document, strictly
-// requiring version == 2 and rejecting unknown top-level keys. Individual
-// section nodes are returned as raw *yaml.Node values for section parsers to
-// validate.
+type rawBasicV1Envelope struct {
+	Version     *int      `yaml:"version"`
+	Owners      yaml.Node `yaml:"owners"`
+	Merge       yaml.Node `yaml:"merge"`
+	Cache       yaml.Node `yaml:"cache"`
+	Hooks       yaml.Node `yaml:"hooks"`
+	Agent       yaml.Node `yaml:"agent"`
+	Schemas     yaml.Node `yaml:"schemas"`
+	Defaults    yaml.Node `yaml:"defaults"`
+	Services    yaml.Node `yaml:"services"`
+	Checks      yaml.Node `yaml:"checks"`
+	Automations yaml.Node `yaml:"automations"`
+}
+
+func nodeIsEmptyCollection(n *yaml.Node) bool {
+	if !NodeIsPresent(n) {
+		return true
+	}
+	resolved := n
+	for resolved.Kind == yaml.AliasNode && resolved.Alias != nil {
+		resolved = resolved.Alias
+	}
+	return (resolved.Kind == yaml.MappingNode || resolved.Kind == yaml.SequenceNode) && len(resolved.Content) == 0
+}
+
+// ParseUnifiedEnvelope parses a .gitslice/config.yaml document.
+//
+// Version 2 documents are parsed strictly across all unified sections
+// (owners, merge, cache, hooks, agent, schemas, defaults, services, checks).
+//
+// Basic version 1 documents containing only v1-compatible non-workflow
+// sections (owners, merge, cache, hooks, agent, schemas, or absent/empty
+// checks) are accepted for backward compatibility so existing repositories
+// continue working without losing governance rules. Version 1 documents that
+// declare legacy checks or automations are rejected with a migration error.
 func ParseUnifiedEnvelope(data []byte) (*UnifiedEnvelope, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, fmt.Errorf("%s: empty config file", UnifiedConfigPath)
@@ -79,26 +110,53 @@ func ParseUnifiedEnvelope(data []byte) (*UnifiedEnvelope, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&raw); err != nil {
+		// Check whether this is a version: 1 config declaring legacy automations
+		// so callers receive an actionable migration message instead of a generic
+		// unknown-field error.
+		var rawV1 rawBasicV1Envelope
+		decV1 := yaml.NewDecoder(bytes.NewReader(data))
+		decV1.KnownFields(true)
+		if errV1 := decV1.Decode(&rawV1); errV1 == nil && rawV1.Version != nil && *rawV1.Version == 1 && NodeIsPresent(&rawV1.Automations) {
+			return nil, fmt.Errorf("%s: version 1 with automations is not supported; migrate to version: 2 and move workflows to .gitslice/workflows/*.yaml", UnifiedConfigPath)
+		}
 		return nil, fmt.Errorf("%s: %w", UnifiedConfigPath, err)
 	}
 	if raw.Version == nil {
 		return nil, fmt.Errorf("%s: version is required (must be 2)", UnifiedConfigPath)
 	}
-	if *raw.Version != 2 {
+	switch *raw.Version {
+	case 2:
+		return &UnifiedEnvelope{
+			Version:  2,
+			Owners:   presentOrNil(&raw.Owners),
+			Merge:    presentOrNil(&raw.Merge),
+			Cache:    presentOrNil(&raw.Cache),
+			Hooks:    presentOrNil(&raw.Hooks),
+			Agent:    presentOrNil(&raw.Agent),
+			Schemas:  presentOrNil(&raw.Schemas),
+			Defaults: presentOrNil(&raw.Defaults),
+			Services: presentOrNil(&raw.Services),
+			Checks:   presentOrNil(&raw.Checks),
+		}, nil
+	case 1:
+		if NodeIsPresent(&raw.Defaults) || NodeIsPresent(&raw.Services) {
+			return nil, fmt.Errorf("%s: defaults and services require version: 2", UnifiedConfigPath)
+		}
+		if !nodeIsEmptyCollection(&raw.Checks) {
+			return nil, fmt.Errorf("%s: version 1 with checks is not supported; migrate checks to version: 2", UnifiedConfigPath)
+		}
+		return &UnifiedEnvelope{
+			Version: 1,
+			Owners:  presentOrNil(&raw.Owners),
+			Merge:   presentOrNil(&raw.Merge),
+			Cache:   presentOrNil(&raw.Cache),
+			Hooks:   presentOrNil(&raw.Hooks),
+			Agent:   presentOrNil(&raw.Agent),
+			Schemas: presentOrNil(&raw.Schemas),
+		}, nil
+	default:
 		return nil, fmt.Errorf("%s: version must be 2", UnifiedConfigPath)
 	}
-	return &UnifiedEnvelope{
-		Version:  *raw.Version,
-		Owners:   presentOrNil(&raw.Owners),
-		Merge:    presentOrNil(&raw.Merge),
-		Cache:    presentOrNil(&raw.Cache),
-		Hooks:    presentOrNil(&raw.Hooks),
-		Agent:    presentOrNil(&raw.Agent),
-		Schemas:  presentOrNil(&raw.Schemas),
-		Defaults: presentOrNil(&raw.Defaults),
-		Services: presentOrNil(&raw.Services),
-		Checks:   presentOrNil(&raw.Checks),
-	}, nil
 }
 
 // ParseUnifiedEnvelopeForRead parses a .gitslice/config.yaml document from an

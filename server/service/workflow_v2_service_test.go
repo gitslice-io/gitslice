@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"gitslice.io/gitslice/contracts/workflowspec"
 	"gitslice.io/gitslice/core/objectstore"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
@@ -704,4 +705,132 @@ bash:
 
 	// Ensure objectstore import stays referenced if needed by future assertions.
 	_ = objectstore.BlobKey("0")
+}
+
+func TestWorkflowV2_BuildContextScriptAndTemplateExpansion(t *testing.T) {
+	// 1. Folder-relative build context resolves to account-relative logical path.
+	runSrc := storage.WorkflowRunRecord{AccountID: "gitslice", Folder: "/gitslice/src"}
+	if got := resolveAssignmentBuildContext(runSrc, "", "."); got != "/src" {
+		t.Fatalf("resolveAssignmentBuildContext(src, '.') = %q, want /src", got)
+	}
+	if got := resolveAssignmentBuildContext(runSrc, "", ".gitslice"); got != "/src/.gitslice" {
+		t.Fatalf("resolveAssignmentBuildContext(src, '.gitslice') = %q, want /src/.gitslice", got)
+	}
+	if got := resolveAssignmentBuildContext(storage.WorkflowRunRecord{AccountID: "gitslice", Folder: "/gitslice"}, "", "."); got != "/" {
+		t.Fatalf("resolveAssignmentBuildContext(root, '.') = %q, want /", got)
+	}
+	if got := resolveAssignmentBuildContext(runSrc, "account_relative", "."); got != "/" {
+		t.Fatalf("resolveAssignmentBuildContext(account_relative, '.') = %q, want /", got)
+	}
+
+	// 2. Runner assignment loads bash.script from repo tree + expands uses: template.
+	mem, handlers, engine, alice := setupWorkflowV2TestEnv(t, "", "")
+	commitID := commitFilesToMain(t, alice, handlers, map[string]string{
+		"/acme/payment/.gitslice/ops/deploy.sh": "#!/usr/bin/env bash\necho deploying-web\n",
+		"/acme/payment/.gitslice/workflows/deploy.yaml": `version: 2
+on: [manual]
+runs_on: pool
+bash:
+  container:
+    image: alpine
+  script: ops/deploy.sh
+`,
+		"/acme/payment/templates/echo-tpl.yaml": `version: 2
+kind: template
+inputs:
+  msg:
+    type: string
+    default: hello-default
+runs_on: pool
+bash:
+  container:
+    image: alpine
+  script: scripts/run.sh
+`,
+		"/acme/payment/templates/scripts/run.sh": "#!/usr/bin/env bash\necho $INPUT_MSG\n",
+		"/acme/payment/.gitslice/workflows/use-tpl.yaml": `version: 2
+on: [manual]
+uses: //acme/payment/templates/echo-tpl
+with:
+  msg: from-caller
+`,
+	})
+	rootTreeID, err := mem.Repository.RootTreeForCommit(alice, commitID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.NewWorkflowProjector().Project(alice, projector.ProjectRequest{
+		Ref:        storage.DefaultTargetRef,
+		Account:    "acme",
+		CommitID:   commitID,
+		RootTreeID: rootTreeID,
+		Full:       true,
+	}); err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+
+	// Trigger script-backed workflow and verify RunnerService resolves script body into Command.
+	trigScript, err := handlers.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account:    "acme",
+		WorkflowId: "payment/deploy",
+	})
+	if err != nil || trigScript.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow(payment/deploy): (%+v, %v)", trigScript, err)
+	}
+	runRec, err := mem.Workflows.GetRun(alice, trigScript.GetRun().GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	invRec, err := mem.Workflows.GetInvocation(alice, runRec.InvocationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revRec, err := mem.Workflows.GetRevision(alice, invRec.RevisionDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wfScript workflowspec.CompiledWorkflow
+	if err := json.Unmarshal([]byte(revRec.CompiledSpecJSON), &wfScript); err != nil {
+		t.Fatal(err)
+	}
+	assignScript := handlers.Runner.buildRunnerAssignment(alice, runRec, invRec, wfScript, storage.WorkflowLeaseRecord{LeaseID: "ls_1"}, "tok_1")
+	if !strings.Contains(assignScript.GetCommand(), "echo deploying-web") {
+		t.Fatalf("expected runner assignment to load bash.script body, got %q", assignScript.GetCommand())
+	}
+
+	// Trigger template-backed workflow and verify uses: expands to pool bash + template script + INPUT_MSG.
+	trigTpl, err := handlers.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account:    "acme",
+		WorkflowId: "payment/use-tpl",
+	})
+	if err != nil || trigTpl.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow(app/use-tpl): (%+v, %v)", trigTpl, err)
+	}
+	if trigTpl.GetRun().GetPhase() != "queued" || trigTpl.GetRun().GetExecutionTarget() != "runner" {
+		t.Fatalf("expected expanded template run queued on runner, got phase=%q target=%q err=%q",
+			trigTpl.GetRun().GetPhase(), trigTpl.GetRun().GetExecutionTarget(), trigTpl.GetRun().GetError())
+	}
+	tplRunRec, err := mem.Workflows.GetRun(alice, trigTpl.GetRun().GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tplInvRec, err := mem.Workflows.GetInvocation(alice, tplRunRec.InvocationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tplRevRec, err := mem.Workflows.GetRevision(alice, tplInvRec.RevisionDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wfTpl workflowspec.CompiledWorkflow
+	if err := json.Unmarshal([]byte(tplRevRec.CompiledSpecJSON), &wfTpl); err != nil {
+		t.Fatal(err)
+	}
+	assignTpl := handlers.Runner.buildRunnerAssignment(alice, tplRunRec, tplInvRec, wfTpl, storage.WorkflowLeaseRecord{LeaseID: "ls_2"}, "tok_2")
+	if !strings.Contains(assignTpl.GetCommand(), "echo $INPUT_MSG") {
+		t.Fatalf("expected template bash.script body loaded, got %q", assignTpl.GetCommand())
+	}
+	if assignTpl.GetEnv()["INPUT_MSG"] != "from-caller" {
+		t.Fatalf("expected INPUT_MSG=from-caller, got env=%+v", assignTpl.GetEnv())
+	}
 }
