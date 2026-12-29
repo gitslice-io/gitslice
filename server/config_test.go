@@ -767,3 +767,49 @@ func TestConfigFromEnvProductionDefaultsAndOptOuts(t *testing.T) {
 		t.Fatalf("Validate(PerAccountRefs=true, FreezeGlobalRef=true) = %v, want nil", err)
 	}
 }
+
+func TestConfigFromEnvDiskCacheAndSearchCompactDefaults(t *testing.T) {
+	t.Setenv("GITSLICE_OBJECT_DISK_CACHE_DIR", "")
+	t.Setenv("GITSLICE_OBJECT_DISK_CACHE_BYTES", "")
+	t.Setenv("GITSLICE_SEARCH_COMPACT_MIN_INTERVAL", "")
+	t.Setenv("GITSLICE_SEARCH_COMPACT_MAX_DELTA_FILES", "")
+
+	def := ConfigFromEnv()
+	if def.Storage.ObjectDiskCacheDir != "" {
+		t.Fatalf("ObjectDiskCacheDir default = %q, want empty", def.Storage.ObjectDiskCacheDir)
+	}
+	if def.Storage.ObjectDiskCacheBytes != 4294967296 {
+		t.Fatalf("ObjectDiskCacheBytes default = %d, want 4294967296", def.Storage.ObjectDiskCacheBytes)
+	}
+	if def.Workers.SearchCompactMinInterval != 15*time.Minute {
+		t.Fatalf("SearchCompactMinInterval default = %v, want 15m", def.Workers.SearchCompactMinInterval)
+	}
+	if def.Workers.SearchCompactMaxDeltaFiles != 256 {
+		t.Fatalf("SearchCompactMaxDeltaFiles default = %d, want 256", def.Workers.SearchCompactMaxDeltaFiles)
+	}
+
+	t.Setenv("GITSLICE_OBJECT_DISK_CACHE_DIR", "/var/lib/gitslice/object-cache")
+	t.Setenv("GITSLICE_OBJECT_DISK_CACHE_BYTES", "1073741824")
+	t.Setenv("GITSLICE_SEARCH_COMPACT_MIN_INTERVAL", "0")
+	t.Setenv("GITSLICE_SEARCH_COMPACT_MAX_DELTA_FILES", "512")
+
+	ov := ConfigFromEnv()
+	if ov.Storage.ObjectDiskCacheDir != "/var/lib/gitslice/object-cache" {
+		t.Fatalf("ObjectDiskCacheDir = %q", ov.Storage.ObjectDiskCacheDir)
+	}
+	if ov.Storage.ObjectDiskCacheBytes != 1073741824 {
+		t.Fatalf("ObjectDiskCacheBytes = %d, want 1073741824", ov.Storage.ObjectDiskCacheBytes)
+	}
+	if ov.Workers.SearchCompactMinInterval != 0 {
+		t.Fatalf("SearchCompactMinInterval(0) = %v, want 0", ov.Workers.SearchCompactMinInterval)
+	}
+	if ov.Workers.SearchCompactMaxDeltaFiles != 512 {
+		t.Fatalf("SearchCompactMaxDeltaFiles = %d, want 512", ov.Workers.SearchCompactMaxDeltaFiles)
+	}
+
+	negDisk := baseValidConfig()
+	negDisk.Storage.ObjectDiskCacheBytes = -1
+	if err := negDisk.Validate(); err == nil || !strings.Contains(err.Error(), "GITSLICE_OBJECT_DISK_CACHE_BYTES") {
+		t.Fatalf("Validate() negative ObjectDiskCacheBytes = %v, want error", err)
+	}
+}

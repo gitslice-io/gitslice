@@ -373,6 +373,14 @@ func (r *objectGCRunner) collectBlobCandidates(ctx context.Context) ([]sweepCand
 			if id := strings.TrimSpace(c.BlobID); id != "" {
 				liveCandidateBlobIDs[id] = struct{}{}
 			}
+			if loc != "" {
+				r.mark.recordLiveBlobDBSize(loc, c.Size)
+			}
+			if h := strings.TrimSpace(c.ContentHash); h != "" {
+				if key := objectstore.BlobKey(h); key != "" {
+					r.mark.recordLiveBlobDBSize(key, c.Size)
+				}
+			}
 			return
 		}
 		if c.CreatedAt.IsZero() || !c.CreatedAt.Before(r.cutoff) {

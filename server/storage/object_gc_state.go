@@ -21,6 +21,7 @@ type objectGCMarkState struct {
 	liveObjectKeys    map[string]struct{}
 	liveChunkKeys     map[string]struct{}
 	leafChunkBlobKeys map[string]struct{}
+	liveBlobDBSizes   map[string]int64
 }
 
 func newObjectGCMarkState() *objectGCMarkState {
@@ -35,6 +36,7 @@ func newObjectGCMarkState() *objectGCMarkState {
 		liveObjectKeys:    map[string]struct{}{},
 		liveChunkKeys:     map[string]struct{}{},
 		leafChunkBlobKeys: map[string]struct{}{},
+		liveBlobDBSizes:   map[string]int64{},
 	}
 	// Always retain the canonical empty root tree object written by EnsureEmptyRoot.
 	if emptyKey := treestore.Key(treestore.EmptyRootID()); emptyKey != "" {
@@ -103,6 +105,16 @@ func (m *objectGCMarkState) isChunkKeyLive(key string) bool {
 		return true
 	}
 	return false
+}
+
+func (m *objectGCMarkState) recordLiveBlobDBSize(key string, size int64) {
+	key = strings.TrimSpace(key)
+	if key == "" || size < 0 {
+		return
+	}
+	if prev, ok := m.liveBlobDBSizes[key]; !ok || size > prev {
+		m.liveBlobDBSizes[key] = size
+	}
 }
 
 func (m *objectGCMarkState) markBlobID(id string) {

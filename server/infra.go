@@ -12,6 +12,7 @@ import (
 	"gitslice.io/gitslice/core/objectstore/packed"
 	"gitslice.io/gitslice/core/treestore"
 	"gitslice.io/gitslice/server/internal/metrics"
+	"gitslice.io/gitslice/server/internal/objectstore/diskcache"
 	"gitslice.io/gitslice/server/internal/objectstore/overlay"
 	"gitslice.io/gitslice/server/internal/objectstore/r2"
 	"gitslice.io/gitslice/server/internal/objectstore/resilient"
@@ -21,12 +22,13 @@ import (
 )
 
 type infra struct {
-	db                  storage.Backend
-	rawObjectStore      service.ObjectStore
-	uncachedObjectStore service.ObjectStore
-	objectStore         service.ObjectStore
-	treeStore           *treestore.Store
-	secrets             *secretbox.Box
+	db                    storage.Backend
+	rawObjectStore        service.ObjectStore
+	uncachedObjectStore   service.ObjectStore
+	diskCachedObjectStore service.ObjectStore
+	objectStore           service.ObjectStore
+	treeStore             *treestore.Store
+	secrets               *secretbox.Box
 }
 
 func openInfra(ctx context.Context, cfg Config) (*infra, error) {
@@ -83,7 +85,8 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	packedStore := packed.NewWithOptions(rawObjectStore, db.PackedObjects(), packed.Options{
+	packBase := resilient.WrapPackReadBuffer(rawObjectStore)
+	packedStore := packed.NewWithOptions(packBase, db.PackedObjects(), packed.Options{
 		LocCacheSize: cfg.Storage.PackedLocCacheSize,
 	})
 	uncachedObjectStore := resilient.Wrap(packedStore, rawObjectStore, db.PackedObjects())
@@ -97,7 +100,14 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 		rawObjectStore = overlay.Wrap(writableOverlay, rawObjectStore)
 		uncachedObjectStore = overlay.Wrap(writableOverlay, uncachedObjectStore)
 	}
-	objectStore := cache.New(uncachedObjectStore, cfg.Storage.ObjectCacheBytes, 4<<20)
+	diskCachedObjectStore := uncachedObjectStore
+	if diskDir := strings.TrimSpace(cfg.Storage.ObjectDiskCacheDir); diskDir != "" && cfg.Storage.ObjectDiskCacheBytes > 0 {
+		diskCachedObjectStore = diskcache.New(uncachedObjectStore, diskDir, cfg.Storage.ObjectDiskCacheBytes, diskcache.DefaultMaxObjectBytes)
+		if diskCachedObjectStore != uncachedObjectStore {
+			slog.Info("enabled local SSD object disk cache", "dir", diskDir, "max_bytes", cfg.Storage.ObjectDiskCacheBytes)
+		}
+	}
+	objectStore := cache.New(diskCachedObjectStore, cfg.Storage.ObjectCacheBytes, 4<<20)
 	treeStore := treestore.NewWithOptions(objectStore, treestore.Options{
 		TreeFormat:         treestore.TreeFormat(cfg.Storage.TreeFormat),
 		MaxFlatLeafEntries: cfg.Storage.TreeMaxFlatEntries,
@@ -107,12 +117,13 @@ func openInfra(ctx context.Context, cfg Config) (*infra, error) {
 		archiver.SetLogObjectStore(uncachedObjectStore)
 	}
 	return &infra{
-		db:                  db,
-		rawObjectStore:      rawObjectStore,
-		uncachedObjectStore: uncachedObjectStore,
-		objectStore:         objectStore,
-		treeStore:           treeStore,
-		secrets:             secrets,
+		db:                    db,
+		rawObjectStore:        rawObjectStore,
+		uncachedObjectStore:   uncachedObjectStore,
+		diskCachedObjectStore: diskCachedObjectStore,
+		objectStore:           objectStore,
+		treeStore:             treeStore,
+		secrets:               secrets,
 	}, nil
 }
 

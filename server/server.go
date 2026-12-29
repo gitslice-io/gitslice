@@ -301,7 +301,7 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 		searchSvc, err = searchshard.NewService(searchshard.ServiceConfig{
 			Objects:        objectStore,
 			PointerObjects: inf.rawObjectStore,
-			BulkObjects:    inf.uncachedObjectStore,
+			BulkObjects:    inf.diskCachedObjectStore,
 			Commits:        commitRepo,
 			Trees:          inf.treeStore,
 			BuildOptions: searchshard.BuildOptions{
@@ -311,9 +311,11 @@ func buildApp(ctx context.Context, cfg Config) (*App, error) {
 			ReaderOptions: searchshard.ReaderOptions{
 				TOCCacheSize: cfg.Workers.SearchShardTOCCacheSize,
 			},
-			MaxAutoIndexFiles: cfg.Workers.SearchShardMaxAutoFiles,
-			Leases:            db.Coordinator(),
-			NodeID:            nodeID,
+			MaxAutoIndexFiles:    cfg.Workers.SearchShardMaxAutoFiles,
+			CompactMinInterval:   cfg.Workers.SearchCompactMinInterval,
+			CompactMaxDeltaFiles: cfg.Workers.SearchCompactMaxDeltaFiles,
+			Leases:               db.Coordinator(),
+			NodeID:               nodeID,
 		})
 		if err != nil {
 			return nil, err

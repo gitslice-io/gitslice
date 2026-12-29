@@ -221,6 +221,14 @@ func (s *Service) FindReferencesAtCommit(ctx context.Context, commitID string, r
 }
 
 func (s *Service) triggerWarmup(scope, commitID string) {
+	s.triggerWarmupWithOpts(scope, commitID, IndexOptions{})
+}
+
+func (s *Service) triggerWarmupForced(scope, commitID string) {
+	s.triggerWarmupWithOpts(scope, commitID, IndexOptions{Force: true})
+}
+
+func (s *Service) triggerWarmupWithOpts(scope, commitID string, opts IndexOptions) {
 	scope = cleanScope(scope)
 	if commitID == "" {
 		return
@@ -253,7 +261,7 @@ func (s *Service) triggerWarmup(scope, commitID string) {
 		}()
 		ctx, cancel := context.WithTimeout(s.warmupCtx, warmupTimeout)
 		defer cancel()
-		if _, err := s.IndexScopeCommit(ctx, scope, commitID); err != nil && ctx.Err() == nil && !errors.Is(err, ErrIndexLeaseHeld) {
+		if _, err := s.IndexScopeCommitWithOptions(ctx, scope, commitID, opts); err != nil && ctx.Err() == nil && !errors.Is(err, ErrIndexLeaseHeld) {
 			slog.Warn("on-demand searchshard warmup failed", "scope", scope, "commit_id", commitID, "error", err)
 		}
 	}()
@@ -414,13 +422,16 @@ func (s *Service) resolveManifestAndDelta(
 		upsertedEntries = append(upsertedEntries, ch)
 	}
 
-	const autoCompactDeltaFiles = 16
+	autoCompactDeltaFiles := 16
+	if s.compactMinInterval > 0 && s.compactMaxDeltaFiles > autoCompactDeltaFiles {
+		autoCompactDeltaFiles = s.compactMaxDeltaFiles
+	}
 	if len(upsertedEntries) > s.maxDeltaFiles {
-		// Trigger background catch-up compaction for this scope and fall back cleanly.
+		// Trigger forced background catch-up compaction for this scope and fall back cleanly.
 		if activeScope != "" {
-			s.triggerWarmup(activeScope, commitID)
+			s.triggerWarmupForced(activeScope, commitID)
 		} else if reqScope != "" {
-			s.triggerWarmup(reqScope, commitID)
+			s.triggerWarmupForced(reqScope, commitID)
 		}
 		return nil, nil, false, nil
 	}

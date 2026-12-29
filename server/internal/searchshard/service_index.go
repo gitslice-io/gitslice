@@ -24,9 +24,22 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+// IndexOptions configures a single IndexScopeCommitWithOptions invocation.
+type IndexOptions struct {
+	// Force bypasses per-scope compaction debouncing so the target commit is
+	// compacted immediately.
+	Force bool
+}
+
 // IndexCommit ensures a global (unscoped) sharded index manifest exists for commitID.
 func (s *Service) IndexCommit(ctx context.Context, commitID string) (*CommitManifestPointer, error) {
-	return s.IndexScopeCommit(ctx, "", commitID)
+	return s.IndexScopeCommitWithOptions(ctx, "", commitID, IndexOptions{})
+}
+
+// ForceIndexCommit forces immediate compaction for the global scope, bypassing
+// per-scope compaction debouncing.
+func (s *Service) ForceIndexCommit(ctx context.Context, commitID string) (*CommitManifestPointer, error) {
+	return s.IndexScopeCommitWithOptions(ctx, "", commitID, IndexOptions{Force: true})
 }
 
 // IndexChangedScopes inspects the top-level account directories that changed
@@ -94,18 +107,30 @@ func (s *Service) IndexChangedScopes(ctx context.Context, commitID string) error
 
 // IndexScopeCommit ensures a sharded index manifest exists for (scope, commitID).
 // When an earlier base manifest for scope is available, it performs incremental
-// shard compaction: unchanged shards are reused verbatim by ShardID and only
-// shards touched by treestore.DiffTree under /<scope> are rebuilt. Cold full
-// builds stream one shard at a time so peak memory stays O(TargetShardBytes).
+// shard compaction (subject to per-scope compaction debouncing when configured):
+// unchanged shards are reused verbatim by ShardID and only shards touched by
+// treestore.DiffTree under /<scope> are rebuilt. Cold full builds stream one
+// shard at a time so peak memory stays O(TargetShardBytes).
 func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) (*CommitManifestPointer, error) {
+	return s.IndexScopeCommitWithOptions(ctx, scope, commitID, IndexOptions{})
+}
+
+// ForceIndexScopeCommit forces immediate shard compaction for (scope, commitID),
+// bypassing per-scope compaction debouncing.
+func (s *Service) ForceIndexScopeCommit(ctx context.Context, scope, commitID string) (*CommitManifestPointer, error) {
+	return s.IndexScopeCommitWithOptions(ctx, scope, commitID, IndexOptions{Force: true})
+}
+
+// IndexScopeCommitWithOptions indexes (scope, commitID) with explicit options.
+func (s *Service) IndexScopeCommitWithOptions(ctx context.Context, scope, commitID string, opts IndexOptions) (*CommitManifestPointer, error) {
 	scope = cleanScope(scope)
 	commitID = strings.TrimSpace(commitID)
 	if commitID == "" {
 		return nil, errors.New("searchshard: empty commit id")
 	}
 
-	// Fast path: already indexed.
-	if existing, ok, err := s.getCommitPointer(ctx, scope, commitID); err == nil && ok {
+	// Fast path: already cached in memory (0 ObjectStore ops).
+	if existing, ok := s.getCachedCommitPointer(scope, commitID); ok {
 		recordIndexMetrics("reused", 0, 0)
 		return existing, nil
 	}
@@ -113,13 +138,14 @@ func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) 
 	s.indexMu.Lock()
 	defer s.indexMu.Unlock()
 
-	// Re-check under local lock.
-	if existing, ok, err := s.getCommitPointer(ctx, scope, commitID); err == nil && ok {
+	// Re-check in-memory cache under local lock (0 ObjectStore ops).
+	if existing, ok := s.getCachedCommitPointer(scope, commitID); ok {
 		recordIndexMetrics("reused", 0, 0)
 		return existing, nil
 	}
 
 	// Coordinate compaction and mutable latest.json publication across replicas.
+	waitedForLease := false
 	if s.leases != nil {
 		leaseName := storage.SearchShardLeaseName(scope)
 		token, randErr := objectid.RandomID("shd")
@@ -133,8 +159,19 @@ func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) 
 			leaseName,
 			owner,
 			searchShardLeaseTTL,
-			searchShardLeaseWait,
+			0,
 		)
+		if leaseErr == nil && !acquired {
+			waitedForLease = true
+			releaseLease, acquired, leaseErr = storage.AcquireLeaseWithRetry(
+				ctx,
+				s.leases,
+				leaseName,
+				owner,
+				searchShardLeaseTTL,
+				searchShardLeaseWait,
+			)
+		}
 		if leaseErr != nil {
 			return nil, fmt.Errorf("searchshard: acquire scope lease %s: %w", leaseName, leaseErr)
 		}
@@ -151,14 +188,13 @@ func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) 
 			releaseLease()
 		}()
 
-		// Re-check commit pointer and drop our local latest.json cache entry
-		// so we read the freshest pointer published by any preceding replica.
-		s.latestMu.Lock()
-		delete(s.latestByScope, scope)
-		s.latestMu.Unlock()
-		if existing, ok, err := s.getCommitPointer(ctx, scope, commitID); err == nil && ok {
-			recordIndexMetrics("reused", 0, 0)
-			return existing, nil
+		// Only evict the local latest.json cache when we actually waited on
+		// another replica's lease (so uncontended single-VM commits avoid
+		// redundant latest.json reads within the 5s TTL).
+		if waitedForLease {
+			s.latestMu.Lock()
+			delete(s.latestByScope, scope)
+			s.latestMu.Unlock()
 		}
 	}
 
@@ -178,8 +214,25 @@ func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) 
 		return nil, fmt.Errorf("searchshard: scope %q not found in commit %s", scope, commitID)
 	}
 
-	// Look for a nearby base manifest for this scope.
-	basePtr, baseManifest, err := s.findBaseManifest(ctx, scope, commit)
+	// Check latest.json before probing a per-commit pointer: if latest.json
+	// already points at commitID we're done; if commitID is a direct child of
+	// latest.json we skip the guaranteed-404 getCommitPointer probe entirely.
+	latestPtr, hasLatest, _ := s.getLatestPointer(ctx, scope)
+	if hasLatest && latestPtr != nil && latestPtr.CommitID == commitID {
+		s.commitCache.Put(scopedCommitKey{scope: scope, commitID: commitID}, latestPtr, time.Time{})
+		recordIndexMetrics("reused", 0, 0)
+		return latestPtr, nil
+	}
+	isDirectChildOfLatest := hasLatest && latestPtr != nil && len(commit.GetParentIds()) > 0 && commit.GetParentIds()[0] == latestPtr.CommitID
+	if !isDirectChildOfLatest && (hasLatest || waitedForLease) {
+		if existing, ok, err := s.getCommitPointer(ctx, scope, commitID); err == nil && ok {
+			recordIndexMetrics("reused", 0, 0)
+			return existing, nil
+		}
+	}
+
+	// Look for a nearby base manifest for this scope without re-probing commitID.
+	basePtr, baseManifest, err := s.findBaseManifestWithOpts(ctx, scope, commit, true)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +251,7 @@ func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) 
 				RootTreeID:    rootTreeID,
 				ScopeTreeID:   scopeTreeID,
 				ManifestID:    basePtr.ManifestID,
-				UpdatedAt:     time.Now().UTC(),
+				UpdatedAt:     s.now().UTC(),
 			}
 			if err := s.publishPointer(ctx, ptr, baseManifest); err != nil {
 				return nil, err
@@ -208,7 +261,27 @@ func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) 
 		}
 
 		if len(baseManifest.Shards) > 0 {
-			newManifest, manifestID, rebuilt, reused, ok, err := s.compactIncremental(ctx, scope, commitID, basePtr.RootTreeID, rootTreeID, baseManifest)
+			changed, removed, diffOK, diffErr := s.trees.DiffTree(ctx, basePtr.RootTreeID, rootTreeID, scopeTreePrefix(scope))
+			if diffErr == nil && diffOK && !opts.Force && s.compactMinInterval > 0 {
+				freshAt := basePtr.UpdatedAt
+				if freshAt.IsZero() {
+					freshAt = baseManifest.CreatedAt
+				}
+				deltaFiles := countDeltaFiles(changed, removed)
+				if !freshAt.IsZero() && s.now().Sub(freshAt) < s.compactMinInterval && deltaFiles <= s.compactMaxDeltaFiles {
+					recordIndexMetrics("debounced", 0, len(baseManifest.Shards))
+					slog.Debug("searchshard incremental compaction debounced; live queries will use delta overlay",
+						"scope", scope,
+						"commit_id", commitID,
+						"base_commit_id", basePtr.CommitID,
+						"delta_files", deltaFiles,
+						"max_delta_files", s.compactMaxDeltaFiles,
+					)
+					return basePtr, nil
+				}
+			}
+
+			newManifest, manifestID, rebuilt, reused, ok, err := s.compactIncrementalWithDiff(ctx, commitID, baseManifest, changed, removed, diffOK, diffErr)
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil, err
@@ -228,7 +301,7 @@ func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) 
 					RootTreeID:    rootTreeID,
 					ScopeTreeID:   scopeTreeID,
 					ManifestID:    manifestID,
-					UpdatedAt:     time.Now().UTC(),
+					UpdatedAt:     s.now().UTC(),
 				}
 				if err := s.publishPointer(ctx, ptr, newManifest); err != nil {
 					return nil, err
@@ -260,7 +333,7 @@ func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) 
 		RootTreeID:    rootTreeID,
 		ScopeTreeID:   scopeTreeID,
 		ManifestID:    manifestID,
-		UpdatedAt:     time.Now().UTC(),
+		UpdatedAt:     s.now().UTC(),
 	}
 	if err := s.publishPointer(ctx, ptr, manifest); err != nil {
 		return nil, err
@@ -278,6 +351,21 @@ func (s *Service) IndexScopeCommit(ctx context.Context, scope, commitID string) 
 	return ptr, nil
 }
 
+func countDeltaFiles(changed []treestore.TreeEntry, removed []string) int {
+	n := 0
+	for _, r := range removed {
+		if NormalizePath(r) != "" {
+			n++
+		}
+	}
+	for _, ch := range changed {
+		if ch.Kind == "file" && NormalizePath(ch.Path) != "" {
+			n++
+		}
+	}
+	return n
+}
+
 // compactIncremental rebuilds only the shards whose path interval overlaps the
 // treestore diff under /<scope>, reusing every untouched shard verbatim.
 func (s *Service) compactIncremental(
@@ -286,8 +374,20 @@ func (s *Service) compactIncremental(
 	baseManifest *Manifest,
 ) (*Manifest, string, int, int, bool, error) {
 	changed, removed, ok, err := s.trees.DiffTree(ctx, baseRootTreeID, targetRootTreeID, scopeTreePrefix(scope))
-	if err != nil || !ok {
-		return nil, "", 0, 0, false, err
+	return s.compactIncrementalWithDiff(ctx, commitID, baseManifest, changed, removed, ok, err)
+}
+
+func (s *Service) compactIncrementalWithDiff(
+	ctx context.Context,
+	commitID string,
+	baseManifest *Manifest,
+	changed []treestore.TreeEntry,
+	removed []string,
+	diffOK bool,
+	diffErr error,
+) (*Manifest, string, int, int, bool, error) {
+	if diffErr != nil || !diffOK {
+		return nil, "", 0, 0, false, diffErr
 	}
 
 	shards := baseManifest.Shards
@@ -397,7 +497,7 @@ func (s *Service) compactIncremental(
 	manifest := &Manifest{
 		FormatVersion: FormatVersion,
 		CommitHash:    commitID,
-		CreatedAt:     time.Now().UTC(),
+		CreatedAt:     s.now().UTC(),
 		TotalFiles:    totalFiles,
 		TotalRawBytes: totalRaw,
 		Shards:        newShards,
@@ -644,7 +744,7 @@ func (s *Service) buildFullStreaming(ctx context.Context, scope, commitID, rootT
 	manifest := &Manifest{
 		FormatVersion: FormatVersion,
 		CommitHash:    commitID,
-		CreatedAt:     time.Now().UTC(),
+		CreatedAt:     s.now().UTC(),
 		TotalFiles:    totalFiles,
 		TotalRawBytes: totalRaw,
 		Shards:        shardMetas,

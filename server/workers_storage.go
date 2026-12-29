@@ -226,7 +226,12 @@ func (a *App) gcObjectStore() objectstore.Store {
 	if a.infra.db != nil {
 		packedIdx = a.infra.db.PackedObjects()
 	}
-	invalidator, _ := a.infra.uncachedObjectStore.(keyInvalidator)
+	var invalidator keyInvalidator
+	if inv, ok := a.infra.diskCachedObjectStore.(keyInvalidator); ok {
+		invalidator = inv
+	} else if inv, ok := a.infra.uncachedObjectStore.(keyInvalidator); ok {
+		invalidator = inv
+	}
 	switch {
 	case hasLister && hasDeleter:
 		return &gcListerBatchDeleterStore{

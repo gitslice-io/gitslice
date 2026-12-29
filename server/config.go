@@ -18,6 +18,7 @@ import (
 	"gitslice.io/gitslice/server/internal/auth/oidc"
 	"gitslice.io/gitslice/server/internal/clusterbus"
 	"gitslice.io/gitslice/server/internal/derived"
+	"gitslice.io/gitslice/server/internal/objectstore/diskcache"
 	"gitslice.io/gitslice/server/internal/objectstore/r2"
 	"gitslice.io/gitslice/server/internal/outbound"
 	"gitslice.io/gitslice/server/internal/qos"
@@ -142,6 +143,14 @@ type StorageConfig struct {
 	ExpectedDatabase string
 	RequireR2        bool
 	ObjectCacheBytes int64
+	// ObjectDiskCacheDir optionally enables a bounded local SSD LRU cache for
+	// immutable content-addressed objects (GITSLICE_OBJECT_DISK_CACHE_DIR;
+	// disabled when empty).
+	ObjectDiskCacheDir string
+	// ObjectDiskCacheBytes caps the local SSD object cache size
+	// (GITSLICE_OBJECT_DISK_CACHE_BYTES; default 4 GiB when ObjectDiskCacheDir
+	// is set, 0 disables the disk cache).
+	ObjectDiskCacheBytes int64
 	// DerivedCacheBytes bounds the total estimated in-memory byte budget across
 	// derived.Manager's LRU caches (GITSLICE_DERIVED_CACHE_BYTES; default 128 MiB).
 	DerivedCacheBytes  int64
@@ -217,6 +226,15 @@ type WorkersConfig struct {
 	SearchShardTargetBytes int64
 	// SearchShardMaxAutoFiles bounds in-process cold full builds (default 50000).
 	SearchShardMaxAutoFiles int
+	// SearchCompactMinInterval debounces per-scope incremental shard compaction
+	// when the scope's latest shard is fresher than this interval and delta
+	// files remain within SearchCompactMaxDeltaFiles
+	// (GITSLICE_SEARCH_COMPACT_MIN_INTERVAL; default 15m, 0 disables debouncing).
+	SearchCompactMinInterval time.Duration
+	// SearchCompactMaxDeltaFiles forces per-scope shard compaction once the
+	// uncompacted file delta exceeds this count even inside
+	// SearchCompactMinInterval (GITSLICE_SEARCH_COMPACT_MAX_DELTA_FILES; default 256).
+	SearchCompactMaxDeltaFiles int
 	// GitBlobBackfill turns on the background job that computes Git blob ids
 	// for files uploaded before ids were recorded. It reads every such file
 	// once, so it is off until asked for.
@@ -324,6 +342,8 @@ func ConfigFromEnv() Config {
 			ExpectedDatabase:      strings.TrimSpace(os.Getenv("GITSLICE_EXPECTED_DATABASE")),
 			RequireR2:             os.Getenv("GITSLICE_REQUIRE_R2") == "1" || os.Getenv("GITSLICE_REQUIRE_DURABLE_STORE") == "1",
 			ObjectCacheBytes:      int64ValueOrDefault(os.Getenv("GITSLICE_OBJECT_CACHE_BYTES"), 256<<20),
+			ObjectDiskCacheDir:    strings.TrimSpace(os.Getenv("GITSLICE_OBJECT_DISK_CACHE_DIR")),
+			ObjectDiskCacheBytes:  int64ValueOrDefault(os.Getenv("GITSLICE_OBJECT_DISK_CACHE_BYTES"), diskcache.DefaultMaxBytes),
 			DerivedCacheBytes:     int64ValueOrDefault(os.Getenv("GITSLICE_DERIVED_CACHE_BYTES"), derived.DefaultMaxCacheBytes),
 			ObjectStoreLatency:    millisecondsDuration(os.Getenv("GITSLICE_OBJECT_STORE_LATENCY_MS")),
 			R2:                    r2.ConfigFromEnv(),
@@ -347,28 +367,30 @@ func ConfigFromEnv() Config {
 			OperatorSubjects:   splitList(os.Getenv("GITSLICE_OPERATOR_SUBJECTS")),
 		},
 		Workers: WorkersConfig{
-			PublishBatchSize:        intValueOrDefault(os.Getenv("GITSLICE_PUBLISH_BATCH_SIZE"), 128),
-			PublishInterval:         time.Duration(intValueOrDefault(os.Getenv("GITSLICE_PUBLISH_INTERVAL_MS"), 25)) * time.Millisecond,
-			PublishBackoffMax:       time.Duration(intValueOrDefault(os.Getenv("GITSLICE_PUBLISH_BACKOFF_MAX_MS"), 60000)) * time.Millisecond,
-			IndexBatchSize:          intValueOrDefault(os.Getenv("GITSLICE_INDEX_BATCH_SIZE"), 128),
-			IndexInterval:           time.Duration(intValueOrDefault(os.Getenv("GITSLICE_INDEX_INTERVAL_MS"), 25)) * time.Millisecond,
-			IndexBackoffMax:         time.Duration(intValueOrDefault(os.Getenv("GITSLICE_INDEX_BACKOFF_MAX_MS"), 60000)) * time.Millisecond,
-			DisableAsyncPublisher:   os.Getenv("GITSLICE_DISABLE_ASYNC_PUBLISHER") == "1",
-			DisableIndexWorker:      os.Getenv("GITSLICE_DISABLE_INDEX_WORKER") == "1",
-			DisableBlameWarmer:      envBoolOrDefault(os.Getenv("GITSLICE_DISABLE_BLAME_WARMER"), true),
-			DisableSearchShard:      os.Getenv("GITSLICE_DISABLE_SEARCHSHARD") == "1",
-			SearchShardTOCCacheSize: intValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_TOC_CACHE_SIZE"), 128),
-			SearchShardTargetBytes:  int64ValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_TARGET_BYTES"), 16<<20),
-			SearchShardMaxAutoFiles: intValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_MAX_AUTO_FILES"), 50000),
-			GitBlobBackfill:         os.Getenv("GITSLICE_GIT_BLOB_BACKFILL") == "1",
-			PackCompactEnabled:      envBoolOrDefault(os.Getenv("GITSLICE_PACK_COMPACT_ENABLED"), true),
-			PackCompactDryRun:       envEnabled(os.Getenv("GITSLICE_PACK_COMPACT_DRY_RUN")),
-			PackCompactInterval:     durationOrDefault(os.Getenv("GITSLICE_PACK_COMPACT_INTERVAL"), defaultPackCompactInterval),
-			PackCompactMinLiveRatio: floatValueOrDefault(os.Getenv("GITSLICE_PACK_COMPACT_MIN_LIVE_RATIO"), packed.DefaultCompactMinLiveRatio),
-			SearchGCEnabled:         envBoolOrDefault(os.Getenv("GITSLICE_SEARCH_GC_ENABLED"), true),
-			SearchGCDryRun:          envBoolOrDefault(os.Getenv("GITSLICE_SEARCH_GC_DRY_RUN"), false),
-			SearchGCInterval:        positiveDurationOrDefault(os.Getenv("GITSLICE_SEARCH_GC_INTERVAL"), defaultSearchGCInterval),
-			SearchGCGracePeriod:     positiveDurationOrDefault(os.Getenv("GITSLICE_SEARCH_GC_GRACE_PERIOD"), searchshard.DefaultGCGracePeriod),
+			PublishBatchSize:           intValueOrDefault(os.Getenv("GITSLICE_PUBLISH_BATCH_SIZE"), 128),
+			PublishInterval:            time.Duration(intValueOrDefault(os.Getenv("GITSLICE_PUBLISH_INTERVAL_MS"), 25)) * time.Millisecond,
+			PublishBackoffMax:          time.Duration(intValueOrDefault(os.Getenv("GITSLICE_PUBLISH_BACKOFF_MAX_MS"), 60000)) * time.Millisecond,
+			IndexBatchSize:             intValueOrDefault(os.Getenv("GITSLICE_INDEX_BATCH_SIZE"), 128),
+			IndexInterval:              time.Duration(intValueOrDefault(os.Getenv("GITSLICE_INDEX_INTERVAL_MS"), 25)) * time.Millisecond,
+			IndexBackoffMax:            time.Duration(intValueOrDefault(os.Getenv("GITSLICE_INDEX_BACKOFF_MAX_MS"), 60000)) * time.Millisecond,
+			DisableAsyncPublisher:      os.Getenv("GITSLICE_DISABLE_ASYNC_PUBLISHER") == "1",
+			DisableIndexWorker:         os.Getenv("GITSLICE_DISABLE_INDEX_WORKER") == "1",
+			DisableBlameWarmer:         envBoolOrDefault(os.Getenv("GITSLICE_DISABLE_BLAME_WARMER"), true),
+			DisableSearchShard:         os.Getenv("GITSLICE_DISABLE_SEARCHSHARD") == "1",
+			SearchShardTOCCacheSize:    intValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_TOC_CACHE_SIZE"), 128),
+			SearchShardTargetBytes:     int64ValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_TARGET_BYTES"), 16<<20),
+			SearchShardMaxAutoFiles:    intValueOrDefault(os.Getenv("GITSLICE_SEARCHSHARD_MAX_AUTO_FILES"), 50000),
+			SearchCompactMinInterval:   durationOrDefault(os.Getenv("GITSLICE_SEARCH_COMPACT_MIN_INTERVAL"), searchshard.DefaultCompactMinInterval),
+			SearchCompactMaxDeltaFiles: intValueOrDefault(os.Getenv("GITSLICE_SEARCH_COMPACT_MAX_DELTA_FILES"), searchshard.DefaultCompactMaxDeltaFiles),
+			GitBlobBackfill:            os.Getenv("GITSLICE_GIT_BLOB_BACKFILL") == "1",
+			PackCompactEnabled:         envBoolOrDefault(os.Getenv("GITSLICE_PACK_COMPACT_ENABLED"), true),
+			PackCompactDryRun:          envEnabled(os.Getenv("GITSLICE_PACK_COMPACT_DRY_RUN")),
+			PackCompactInterval:        durationOrDefault(os.Getenv("GITSLICE_PACK_COMPACT_INTERVAL"), defaultPackCompactInterval),
+			PackCompactMinLiveRatio:    floatValueOrDefault(os.Getenv("GITSLICE_PACK_COMPACT_MIN_LIVE_RATIO"), packed.DefaultCompactMinLiveRatio),
+			SearchGCEnabled:            envBoolOrDefault(os.Getenv("GITSLICE_SEARCH_GC_ENABLED"), true),
+			SearchGCDryRun:             envBoolOrDefault(os.Getenv("GITSLICE_SEARCH_GC_DRY_RUN"), false),
+			SearchGCInterval:           positiveDurationOrDefault(os.Getenv("GITSLICE_SEARCH_GC_INTERVAL"), defaultSearchGCInterval),
+			SearchGCGracePeriod:        positiveDurationOrDefault(os.Getenv("GITSLICE_SEARCH_GC_GRACE_PERIOD"), searchshard.DefaultGCGracePeriod),
 		},
 		RateLimit: RateLimitConfig{
 			Disabled: os.Getenv("GITSLICE_RATELIMIT_DISABLED") == "1",
@@ -552,6 +574,9 @@ func (c Config) Validate() error {
 	}
 	if c.Storage.DerivedCacheBytes < 0 {
 		return fmt.Errorf("GITSLICE_DERIVED_CACHE_BYTES must be non-negative")
+	}
+	if c.Storage.ObjectDiskCacheBytes < 0 {
+		return fmt.Errorf("GITSLICE_OBJECT_DISK_CACHE_BYTES must be non-negative")
 	}
 	if c.Storage.GitCacheMaxBytes < 0 {
 		return fmt.Errorf("GITSLICE_GIT_CACHE_MAX_BYTES must be non-negative")

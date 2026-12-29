@@ -5,6 +5,8 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -467,7 +469,24 @@ func (s *WorkflowRunService) promoteStagedCodeIntel(ctx context.Context, run sto
 	allowPath := func(canonicalPath string) bool {
 		return ensureRepositoryPathInSlice(sl, canonicalPath) == nil && pathWithinFolder(canonicalPath, run.Folder)
 	}
-	_, _ = s.CodeIntel.IngestSCIPIndex(ctx, sl, staged.CommitID, staged.PathPrefix, staged.Indexer, "", data, workflowActorPrefix+run.ID, allowPath)
+	if _, err := s.CodeIntel.IngestSCIPIndex(ctx, sl, staged.CommitID, staged.PathPrefix, staged.Indexer, "", data, workflowActorPrefix+run.ID, allowPath); err != nil {
+		slog.WarnContext(ctx, "failed to promote staged codeintel index; retaining staged object",
+			"run_id", run.ID,
+			"slice_id", staged.SliceID,
+			"object_key", staged.ObjectKey,
+			"error", err,
+		)
+		return
+	}
+	if strings.HasPrefix(staged.ObjectKey, "staged-codeintel/") {
+		if delErr := s.Tree.Objects.Delete(ctx, staged.ObjectKey); delErr != nil && !errors.Is(delErr, storage.ErrNotFound) && !errors.Is(delErr, os.ErrNotExist) {
+			slog.WarnContext(ctx, "best-effort delete of promoted staged codeintel object failed",
+				"run_id", run.ID,
+				"object_key", staged.ObjectKey,
+				"error", delErr,
+			)
+		}
+	}
 }
 
 // AppendRunLog appends epoch-fenced log lines and notifies live WatchHub subscribers.

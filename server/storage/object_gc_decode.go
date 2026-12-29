@@ -20,8 +20,18 @@ import (
 
 const (
 	cdcManifestProbeBytes = 64
-	maxCDCManifestBytes   = 64 << 20
-	maxTreeNodeBytes      = 64 << 20
+	// minCDCManifestBytes is the smallest valid encoded CDC manifest size:
+	// binary magic (8) + raw hash kind/len/1B (3) + total_size (1) +
+	// chunk_count (1) + CRC32C (4) = 17 bytes. JSON manifests are >= 90 bytes.
+	// Any 0-byte or smaller blob cannot be a CDC manifest and is skipped
+	// without issuing an R2 GetObject (eliminating HTTP 416 InvalidRange).
+	minCDCManifestBytes = 17
+	// cdcManifestFullReadThreshold switches small blobs (<= 64 KiB) from
+	// ranged 64-byte probes (which bypass RAM/SSD caches on miss and require
+	// a second GetObject when a manifest matches) to full cached reads.
+	cdcManifestFullReadThreshold = 64 << 10
+	maxCDCManifestBytes          = 64 << 20
+	maxTreeNodeBytes             = 64 << 20
 
 	// Binary gitslice.tree.v2 header/flag constants matching core/treestore.
 	treeV2Magic                 = "GST2"
@@ -41,15 +51,22 @@ const (
 	treeV2FlagKnownMask   uint8 = (1 << 7) - 1
 )
 
-// collectLiveCDCChunkKeys inspects every live blob key in mark.liveObjectKeys
-// for a FastCDC manifest (probing the first 64 bytes before reading full
-// manifests) and marks every referenced chunk key live in mark.liveChunkKeys.
+// collectLiveCDCChunkKeys inspects live blob keys in mark.liveObjectKeys for
+// FastCDC manifests and marks every referenced chunk key live in
+// mark.liveChunkKeys.
 //
-// Returns (true, nil) only when every live blob was successfully inspected.
-// If any live blob cannot be read or has an unreadable/corrupt CDC manifest,
-// returns (false, nil) so the caller aborts sweeping "blobs/chunks/" safely
-// rather than risking data loss. Context cancellation returns (false, err).
-func collectLiveCDCChunkKeys(ctx context.Context, objects objectstore.Store, mark *objectGCMarkState) (bool, error) {
+// When listedBlobSizes is provided (from ListObjects("blobs/")), 0-byte blobs
+// and blobs strictly smaller than minCDCManifestBytes are skipped with zero
+// object-store reads (avoiding R2 HTTP 416 InvalidRange + fallback GetObject),
+// and small blobs (<= cdcManifestFullReadThreshold) are read in a single full
+// cached Get so RAM/SSD caches absorb repeat GC passes and manifests avoid a
+// second GetObject.
+//
+// Returns (true, nil) only when every candidate live blob was successfully
+// inspected. If any live blob cannot be read or has an unreadable/corrupt CDC
+// manifest, returns (false, nil) so the caller aborts sweeping "blobs/chunks/"
+// safely rather than risking data loss. Context cancellation returns (false, err).
+func collectLiveCDCChunkKeys(ctx context.Context, objects objectstore.Store, mark *objectGCMarkState, listedBlobSizes map[string]int64) (bool, error) {
 	if objects == nil {
 		return false, nil
 	}
@@ -66,6 +83,65 @@ func collectLiveCDCChunkKeys(ctx context.Context, objects objectstore.Store, mar
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
+
+		listedSize, hasListed := listedBlobSizes[key]
+		if hasListed {
+			// Physical size from R2 ListObjects is authoritative: anything
+			// smaller than minCDCManifestBytes (including all 0-byte files)
+			// cannot possibly be a binary or JSON FastCDC manifest.
+			if listedSize < minCDCManifestBytes {
+				continue
+			}
+		} else {
+			if listedBlobSizes != nil {
+				if _, isLeafChunk := mark.leafChunkBlobKeys[key]; isLeafChunk {
+					continue
+				}
+			}
+			if dbSize, hasDB := mark.liveBlobDBSizes[key]; hasDB && dbSize == 0 {
+				continue
+			}
+		}
+
+		// For small blobs whose listed physical size fits comfortably in cache,
+		// issue a single full Get(0, 0) through the cached object store so
+		// RAM/SSD caches serve subsequent GC passes without touching R2, and
+		// any matching CDC manifest is decoded directly without a 2nd GetObject.
+		if hasListed && listedSize <= cdcManifestFullReadThreshold {
+			rc, err := objects.Get(ctx, key, 0, 0)
+			if err != nil {
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
+				if _, isLeafChunk := mark.leafChunkBlobKeys[key]; isLeafChunk && isObjectDeleteNotFound(err) {
+					continue
+				}
+				slog.Warn("aborting FastCDC chunk sweep: failed to read live blob", "key", key, "error", err)
+				return false, nil
+			}
+			raw, readErr := io.ReadAll(io.LimitReader(rc, maxCDCManifestBytes+1))
+			_ = rc.Close()
+			if readErr != nil || len(raw) > maxCDCManifestBytes {
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
+				slog.Warn("aborting FastCDC chunk sweep: failed to load live blob", "key", key, "error", readErr, "bytes", len(raw))
+				return false, nil
+			}
+			if !cdc.HasManifestPrefix(raw) {
+				continue
+			}
+			manifest, decErr := cdc.DecodeManifest(raw)
+			if decErr != nil {
+				slog.Warn("aborting FastCDC chunk sweep: failed to decode live CDC manifest", "key", key, "error", decErr)
+				return false, nil
+			}
+			for _, ch := range manifest.Chunks {
+				mark.markChunkHash(ch.Hash)
+			}
+			continue
+		}
+
 		rc, err := objects.Get(ctx, key, 0, cdcManifestProbeBytes)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -75,8 +151,8 @@ func collectLiveCDCChunkKeys(ctx context.Context, objects objectstore.Store, mar
 				continue
 			}
 			// R2/S3 returns HTTP 416 InvalidRange for ranged reads (bytes=0-63)
-			// on 0-byte objects (such as empty files). Fall back to an unranged
-			// Get limited to cdcManifestProbeBytes before aborting chunk sweep.
+			// on 0-byte objects when size metadata wasn't available. Fall back
+			// to an unranged Get limited to cdcManifestProbeBytes before aborting.
 			if !isObjectDeleteNotFound(err) {
 				rc, err = objects.Get(ctx, key, 0, 0)
 			}

@@ -26,6 +26,15 @@ const (
 	// ScopedLatestHeadKey(scope) for multi-tenant isolation.
 	LatestHeadKey = "search/latest.json"
 
+	// DefaultCompactMinInterval is the default per-scope debounce window during
+	// which incremental shard compaction is skipped when delta files remain
+	// within DefaultCompactMaxDeltaFiles.
+	DefaultCompactMinInterval = 15 * time.Minute
+	// DefaultCompactMaxDeltaFiles is the default uncompacted delta file threshold
+	// above which incremental shard compaction runs immediately even within
+	// DefaultCompactMinInterval.
+	DefaultCompactMaxDeltaFiles = 256
+
 	defaultManifestCacheSize = 128
 	defaultCommitPtrCache    = 1024
 	defaultMaxDeltaFiles     = 2000
@@ -71,6 +80,17 @@ type ServiceConfig struct {
 	// account scope so a huge initial import does not monopolize a live API
 	// server (0 = unlimited).
 	MaxAutoIndexFiles int
+	// CompactMinInterval optionally debounces per-scope incremental shard
+	// compaction when the scope's latest shard is fresher than this duration
+	// and the file delta is at most CompactMaxDeltaFiles (0 disables debouncing).
+	CompactMinInterval time.Duration
+	// CompactMaxDeltaFiles sets the delta file threshold above which compaction
+	// runs immediately even inside CompactMinInterval (defaults to 256 when
+	// CompactMinInterval > 0).
+	CompactMaxDeltaFiles int
+	// Now optionally overrides the clock for testing debounce windows and
+	// pointer freshness (defaults to time.Now).
+	Now func() time.Time
 	// Leases optionally coordinates per-scope compaction and latest.json
 	// pointer updates across multiple replicas via "searchshard:<scope>"
 	// leases. When nil, coordination remains strictly in-process.
@@ -182,18 +202,21 @@ type cachedLatest struct {
 // compaction, non-blocking cold-start warm-up, and commit-exact range-read
 // queries with automatic treestore delta overlays.
 type Service struct {
-	objects           objectstore.Store
-	pointerObjects    objectstore.Store
-	bulkObj           objectstore.Store
-	commits           CommitStore
-	trees             *treestore.Store
-	bulkTrees         *treestore.Store
-	reader            *Reader
-	buildOpts         BuildOptions
-	maxDeltaFiles     int
-	maxAutoIndexFiles int
-	leases            storage.LeaseCoordinator
-	nodeID            string
+	objects              objectstore.Store
+	pointerObjects       objectstore.Store
+	bulkObj              objectstore.Store
+	commits              CommitStore
+	trees                *treestore.Store
+	bulkTrees            *treestore.Store
+	reader               *Reader
+	buildOpts            BuildOptions
+	maxDeltaFiles        int
+	maxAutoIndexFiles    int
+	compactMinInterval   time.Duration
+	compactMaxDeltaFiles int
+	nowFn                func() time.Time
+	leases               storage.LeaseCoordinator
+	nodeID               string
 
 	manifestCache *lru.Cache[string, *Manifest]
 	commitCache   *lru.Cache[scopedCommitKey, *CommitManifestPointer]
@@ -242,27 +265,38 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if maxDelta <= 0 {
 		maxDelta = defaultMaxDeltaFiles
 	}
+	compactMaxDelta := cfg.CompactMaxDeltaFiles
+	if compactMaxDelta <= 0 {
+		compactMaxDelta = DefaultCompactMaxDeltaFiles
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	warmupCtx, warmupCancel := context.WithCancel(context.Background())
 	return &Service{
-		objects:           cfg.Objects,
-		pointerObjects:    ptrObjects,
-		bulkObj:           bulkObj,
-		commits:           cfg.Commits,
-		trees:             trees,
-		bulkTrees:         bulkTrees,
-		reader:            NewReader(cfg.Objects, cfg.ReaderOptions),
-		buildOpts:         cfg.BuildOptions.normalized(),
-		maxDeltaFiles:     maxDelta,
-		maxAutoIndexFiles: cfg.MaxAutoIndexFiles,
-		leases:            cfg.Leases,
-		nodeID:            strings.TrimSpace(cfg.NodeID),
-		manifestCache:     lru.New[string, *Manifest](defaultManifestCacheSize),
-		commitCache:       lru.New[scopedCommitKey, *CommitManifestPointer](defaultCommitPtrCache),
-		latestByScope:     make(map[string]cachedLatest),
-		warmupCtx:         warmupCtx,
-		warmupCancel:      warmupCancel,
-		warmupSem:         make(chan struct{}, maxConcurrentWarmups),
-		warmupActive:      make(map[string]struct{}),
+		objects:              cfg.Objects,
+		pointerObjects:       ptrObjects,
+		bulkObj:              bulkObj,
+		commits:              cfg.Commits,
+		trees:                trees,
+		bulkTrees:            bulkTrees,
+		reader:               NewReader(cfg.Objects, cfg.ReaderOptions),
+		buildOpts:            cfg.BuildOptions.normalized(),
+		maxDeltaFiles:        maxDelta,
+		maxAutoIndexFiles:    cfg.MaxAutoIndexFiles,
+		compactMinInterval:   cfg.CompactMinInterval,
+		compactMaxDeltaFiles: compactMaxDelta,
+		nowFn:                nowFn,
+		leases:               cfg.Leases,
+		nodeID:               strings.TrimSpace(cfg.NodeID),
+		manifestCache:        lru.New[string, *Manifest](defaultManifestCacheSize),
+		commitCache:          lru.New[scopedCommitKey, *CommitManifestPointer](defaultCommitPtrCache),
+		latestByScope:        make(map[string]cachedLatest),
+		warmupCtx:            warmupCtx,
+		warmupCancel:         warmupCancel,
+		warmupSem:            make(chan struct{}, maxConcurrentWarmups),
+		warmupActive:         make(map[string]struct{}),
 	}, nil
 }
 
@@ -306,7 +340,23 @@ func (s *Service) HasScopeManifest(ctx context.Context, scope string) bool {
 	return err == nil && ok && ptr != nil && ptr.ManifestID != ""
 }
 
+func (s *Service) now() time.Time {
+	if s != nil && s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+func (s *Service) getCachedCommitPointer(scope, commitID string) (*CommitManifestPointer, bool) {
+	scope = cleanScope(scope)
+	return s.commitCache.Get(scopedCommitKey{scope: scope, commitID: commitID})
+}
+
 func (s *Service) findBaseManifest(ctx context.Context, scope string, target *corev1.Commit) (*CommitManifestPointer, *Manifest, error) {
+	return s.findBaseManifestWithOpts(ctx, scope, target, false)
+}
+
+func (s *Service) findBaseManifestWithOpts(ctx context.Context, scope string, target *corev1.Commit, skipExactTarget bool) (*CommitManifestPointer, *Manifest, error) {
 	// 0. Check ScopedLatestHeadKey first (5s TTL in-memory cache, including
 	//    negative caching for not-found). When a scope has never been indexed
 	//    (e.g. global "" while cold), this avoids 16+ ancestor 404 RTTs against
@@ -324,36 +374,35 @@ func (s *Service) findBaseManifest(ctx context.Context, scope string, target *co
 		}
 	}
 
-	// 1. Exact commit pointer for scope (e.g. historical commit query).
-	if ptr, ok, err := s.getCommitPointer(ctx, scope, target.GetId()); err == nil && ok {
-		m, err := s.loadManifestCached(ctx, ptr.ManifestID)
-		if err == nil {
-			return ptr, m, nil
+	// 1. Check in-memory exact commit pointer cache first (0 ObjectStore ops).
+	if !skipExactTarget {
+		if ptr, ok := s.getCachedCommitPointer(scope, target.GetId()); ok {
+			if m, err := s.loadManifestCached(ctx, ptr.ManifestID); err == nil {
+				return ptr, m, nil
+			}
 		}
 	}
 
-	// Fast path when latest.json is already target's immediate parent.
-	if hasLatest && latestPtr != nil && len(target.GetParentIds()) > 0 && target.GetParentIds()[0] == latestPtr.CommitID {
-		if m, err := s.loadManifestCached(ctx, latestPtr.ManifestID); err == nil {
-			return latestPtr, m, nil
-		}
-	}
-
-	// 2. Walk first-parent chain up to defaultAncestorWalkDepth hops.
+	// 2. Walk first-parent chain in memory up to defaultAncestorWalkDepth hops
+	//    looking for latestPtr or an in-memory cached commit pointer BEFORE
+	//    issuing any remote getCommitPointer 404 probes. When target is a newer
+	//    descendant of latest.json (e.g. uncompacted debounced commits), this
+	//    resolves latestPtr in 0 ObjectStore RTTs.
+	ancestorIDs := make([]string, 0, defaultAncestorWalkDepth)
 	cur := target
 	for hop := 0; hop < defaultAncestorWalkDepth && cur != nil && len(cur.GetParentIds()) > 0; hop++ {
 		parentID := cur.GetParentIds()[0]
 		if parentID == "" {
 			break
 		}
+		ancestorIDs = append(ancestorIDs, parentID)
 		if hasLatest && latestPtr != nil && parentID == latestPtr.CommitID {
 			if m, err := s.loadManifestCached(ctx, latestPtr.ManifestID); err == nil {
 				return latestPtr, m, nil
 			}
 		}
-		if ptr, ok, err := s.getCommitPointer(ctx, scope, parentID); err == nil && ok {
-			m, err := s.loadManifestCached(ctx, ptr.ManifestID)
-			if err == nil {
+		if ptr, ok := s.getCachedCommitPointer(scope, parentID); ok {
+			if m, err := s.loadManifestCached(ctx, ptr.ManifestID); err == nil {
 				return ptr, m, nil
 			}
 		}
@@ -364,7 +413,24 @@ func (s *Service) findBaseManifest(ctx context.Context, scope string, target *co
 		cur = parentCommit
 	}
 
-	// 3. Fall back to ScopedLatestHeadKey pointer.
+	// 3. Historical / non-descendant fallback: probe exact commit and walked
+	//    ancestors in ObjectStore.
+	if !skipExactTarget {
+		if ptr, ok, err := s.getCommitPointer(ctx, scope, target.GetId()); err == nil && ok {
+			if m, err := s.loadManifestCached(ctx, ptr.ManifestID); err == nil {
+				return ptr, m, nil
+			}
+		}
+	}
+	for _, parentID := range ancestorIDs {
+		if ptr, ok, err := s.getCommitPointer(ctx, scope, parentID); err == nil && ok {
+			if m, err := s.loadManifestCached(ctx, ptr.ManifestID); err == nil {
+				return ptr, m, nil
+			}
+		}
+	}
+
+	// 4. Fall back to ScopedLatestHeadKey pointer.
 	if hasLatest && latestPtr != nil {
 		if m, err := s.loadManifestCached(ctx, latestPtr.ManifestID); err == nil {
 			return latestPtr, m, nil
@@ -401,8 +467,9 @@ func (s *Service) getCommitPointer(ctx context.Context, scope, commitID string) 
 
 func (s *Service) getLatestPointer(ctx context.Context, scope string) (*CommitManifestPointer, bool, error) {
 	scope = cleanScope(scope)
+	now := s.now()
 	s.latestMu.RLock()
-	if entry, ok := s.latestByScope[scope]; ok && time.Since(entry.fetchedAt) < latestPtrCacheTTL {
+	if entry, ok := s.latestByScope[scope]; ok && now.Sub(entry.fetchedAt) < latestPtrCacheTTL {
 		p := entry.ptr
 		s.latestMu.RUnlock()
 		if p == nil {
@@ -416,7 +483,7 @@ func (s *Service) getLatestPointer(ctx context.Context, scope string) (*CommitMa
 	if err != nil {
 		if isObjectNotFound(err) {
 			s.latestMu.Lock()
-			s.latestByScope[scope] = cachedLatest{ptr: nil, fetchedAt: time.Now()}
+			s.latestByScope[scope] = cachedLatest{ptr: nil, fetchedAt: s.now()}
 			s.latestMu.Unlock()
 		}
 		return nil, false, err
@@ -434,7 +501,7 @@ func (s *Service) getLatestPointer(ctx context.Context, scope string) (*CommitMa
 		return nil, false, nil
 	}
 	s.latestMu.Lock()
-	s.latestByScope[scope] = cachedLatest{ptr: &ptr, fetchedAt: time.Now()}
+	s.latestByScope[scope] = cachedLatest{ptr: &ptr, fetchedAt: s.now()}
 	s.latestMu.Unlock()
 	return &ptr, true, nil
 }
@@ -454,7 +521,7 @@ func (s *Service) publishPointer(ctx context.Context, ptr *CommitManifestPointer
 	s.commitCache.Put(scopedCommitKey{scope: scope, commitID: ptr.CommitID}, ptr, time.Time{})
 	s.manifestCache.Put(ptr.ManifestID, manifest, time.Time{})
 	s.latestMu.Lock()
-	s.latestByScope[scope] = cachedLatest{ptr: ptr, fetchedAt: time.Now()}
+	s.latestByScope[scope] = cachedLatest{ptr: ptr, fetchedAt: s.now()}
 	s.latestMu.Unlock()
 	return nil
 }

@@ -48,6 +48,7 @@ func (r *objectGCRunner) collectListedObjects(ctx context.Context) (listedObject
 		return state, nil, fmt.Errorf("list blob objects: %w", err)
 	}
 	var chunkObjects []ObjectInfo
+	listedBlobSizes := make(map[string]int64, len(listed))
 	hasEligibleChunkCandidate := false
 	for _, obj := range listed {
 		key := strings.TrimSpace(obj.Key)
@@ -64,6 +65,9 @@ func (r *objectGCRunner) collectListedObjects(ctx context.Context) (listedObject
 		}
 		if !isSafeSweepableLooseBlobKey(key) {
 			continue
+		}
+		if prev, exists := listedBlobSizes[key]; !exists || obj.Size > prev {
+			listedBlobSizes[key] = obj.Size
 		}
 		if _, alreadySeen := r.seenLocations[key]; alreadySeen {
 			continue
@@ -87,7 +91,7 @@ func (r *objectGCRunner) collectListedObjects(ctx context.Context) (listedObject
 	if len(chunkObjects) > 0 {
 		chunkSweepSafe := true
 		if hasEligibleChunkCandidate {
-			ok, err := collectLiveCDCChunkKeys(ctx, r.objects, r.mark)
+			ok, err := collectLiveCDCChunkKeys(ctx, r.objects, r.mark, listedBlobSizes)
 			if err != nil {
 				return state, nil, err
 			}

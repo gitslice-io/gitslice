@@ -306,14 +306,18 @@ func (s *Store) PrefetchLocations(ctx context.Context, keys []string) error {
 	return nil
 }
 
-// CompactWithOptions forwards pack compaction to inner and clears any cached
-// healed overrides if packs were rewritten or deleted.
+// CompactWithOptions forwards pack compaction to inner with a per-pack
+// sequential read buffer (so packs <= 64 MiB are fetched in 1 GetObject instead
+// of 1 ranged GetObject per surviving entry) and clears any cached healed
+// overrides if packs were rewritten or deleted.
 func (s *Store) CompactWithOptions(ctx context.Context, keep func(id string) bool, opts packed.CompactOptions) (packed.CompactStats, error) {
 	compactor, ok := s.inner.(packCompactor)
 	if !ok {
 		return packed.CompactStats{}, packed.ErrCompactionUnsupported
 	}
-	stats, err := compactor.CompactWithOptions(ctx, keep, opts)
+	buf := newPackReadBuffer(DefaultMaxBufferedPackBytes)
+	defer buf.clear()
+	stats, err := compactor.CompactWithOptions(withPackReadBuffer(ctx, buf), keep, opts)
 	if !opts.DryRun && (stats.PacksCompacted > 0 || stats.PacksDeleted > 0) {
 		s.clearHealed()
 	}
