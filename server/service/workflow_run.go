@@ -308,6 +308,41 @@ func (s *WorkflowRunService) buildStartRunResponse(ctx context.Context, run stor
 			resp.Inputs = inputs
 		}
 	}
+	// Enrich EventJson with resolved inputs and workflow/run metadata so hosted
+	// worker scripts (onEvent(event, gs)) can read event.inputs, event.workflow,
+	// and event.automation across both domain events and manual/template runs.
+	eventObj := map[string]any{}
+	if strings.TrimSpace(resp.EventJson) != "" {
+		_ = json.Unmarshal([]byte(resp.EventJson), &eventObj)
+	}
+	if _, ok := eventObj["event"]; !ok && run.EventKind != "" {
+		eventObj["event"] = run.EventKind
+	}
+	if _, ok := eventObj["workflow"]; !ok && run.WorkflowID != "" {
+		eventObj["workflow"] = map[string]any{
+			"id":      run.WorkflowID,
+			"folder":  run.Folder,
+			"account": run.AccountID,
+		}
+	}
+	if _, ok := eventObj["automation"]; !ok && run.WorkflowID != "" {
+		eventObj["automation"] = map[string]any{
+			"id":     run.WorkflowID,
+			"folder": run.Folder,
+		}
+	}
+	if _, ok := eventObj["run"]; !ok && run.ID != "" {
+		eventObj["run"] = map[string]any{
+			"id":      run.ID,
+			"attempt": run.Attempt,
+		}
+	}
+	if len(resp.Inputs) > 0 {
+		eventObj["inputs"] = resp.Inputs
+	}
+	if encoded, merr := json.Marshal(eventObj); merr == nil {
+		resp.EventJson = string(encoded)
+	}
 	if strings.TrimSpace(run.CheckoutPrefixesJSON) != "" {
 		var prefs []string
 		if json.Unmarshal([]byte(run.CheckoutPrefixesJSON), &prefs) == nil {
