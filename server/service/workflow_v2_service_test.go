@@ -833,4 +833,14 @@ with:
 	if assignTpl.GetEnv()["INPUT_MSG"] != "from-caller" {
 		t.Fatalf("expected INPUT_MSG=from-caller, got env=%+v", assignTpl.GetEnv())
 	}
+
+	// 3. Host-exec bash shebang scripts are wrapped to invoke bash rather than /bin/sh (dash).
+	wrapped := wrapBashShebangCommand("#!/usr/bin/env bash\nset -euo pipefail\necho hi\n")
+	if !strings.HasPrefix(wrapped, "exec bash -s <<'__GITSLICE_BASH_SCRIPT_EOF__'\n") || !strings.Contains(wrapped, "set -euo pipefail") {
+		t.Fatalf("unexpected wrapped bash shebang command:\n%s", wrapped)
+	}
+	plain := "echo plain"
+	if got := wrapBashShebangCommand(plain); got != plain {
+		t.Fatalf("plain command should remain unchanged, got %q", got)
+	}
 }

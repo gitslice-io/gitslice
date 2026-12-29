@@ -375,8 +375,13 @@ func (s *RunnerService) tryAssignQueuedRunLocal(ctx context.Context, run storage
 			continue
 		}
 		rank, inPool := poolRank[runnerID]
-		// When an explicit slice runner pool is configured, strictly prefer its members.
+		// When an explicit slice runner pool is configured, strictly require its
+		// members. For TrustClassPool runs, an account runner pool also strictly
+		// fences CI work away from non-pool self-hosted deploy runners.
 		if len(slicePool) > 0 && !inPool {
+			continue
+		}
+		if run.TrustClass == string(workflowspec.TrustClassPool) && len(activePool) > 0 && !inPool {
 			continue
 		}
 		enrolled, exposed := runnerAuthorizedForAccount(ctx, runner, run.AccountID, s.Runners, s.Slices)
@@ -454,6 +459,29 @@ func (s *RunnerService) dispatchQueuedForRunner(ctx context.Context, runnerID st
 		enrolled, exposed := runnerAuthorizedForAccount(ctx, runner, run.AccountID, s.Runners, s.Slices)
 		if !enrolled && !exposed {
 			continue
+		}
+		// Enforce slice/account CI pool fencing for TrustClassPool runs so pool
+		// checks never spill onto non-pool self-hosted deploy runners.
+		if run.TrustClass == string(workflowspec.TrustClassPool) {
+			var activePool []string
+			if run.TargetSliceID != "" {
+				activePool, _, _ = s.Runners.GetSliceRunnerPool(ctx, run.TargetSliceID)
+			}
+			if len(activePool) == 0 && run.AccountID != "" {
+				activePool, _, _ = s.Runners.GetAccountRunnerPool(ctx, run.AccountID)
+			}
+			if len(activePool) > 0 {
+				inPool := false
+				for _, id := range activePool {
+					if id == runnerID {
+						inPool = true
+						break
+					}
+				}
+				if !inPool {
+					continue
+				}
+			}
 		}
 		var wf workflowspec.CompiledWorkflow
 		if inv, ierr := s.Workflows.GetInvocation(ctx, run.InvocationID); ierr == nil {
@@ -613,6 +641,9 @@ func (s *RunnerService) buildRunnerAssignment(
 		a.Checkout = wf.Bash.Checkout
 		a.WorkingDir = wf.Bash.WorkingDir
 		a.HostExec = wf.RunsOn != nil && wf.RunsOn.HostExec
+		if a.HostExec {
+			a.Command = wrapBashShebangCommand(a.Command)
+		}
 		a.Cache = append([]string(nil), wf.Bash.WarmCaches...)
 		for k, v := range wf.Bash.Env {
 			env[k] = v
@@ -756,6 +787,22 @@ func (s *RunnerService) buildRunnerAssignment(
 		a.Agent = agentAssign
 	}
 	return a
+}
+
+func wrapBashShebangCommand(cmd string) string {
+	firstLine, _, _ := strings.Cut(cmd, "\n")
+	firstLine = strings.TrimSpace(firstLine)
+	if !strings.HasPrefix(firstLine, "#!") || !strings.Contains(firstLine, "bash") {
+		return cmd
+	}
+	delim := "__GITSLICE_BASH_SCRIPT_EOF__"
+	for strings.Contains(cmd, delim) {
+		delim += "_X"
+	}
+	if !strings.HasSuffix(cmd, "\n") {
+		cmd += "\n"
+	}
+	return "exec bash -s <<'" + delim + "'\n" + cmd + delim + "\n"
 }
 
 func resolveAssignmentBuildContext(run storage.WorkflowRunRecord, checkoutLayout, rawContext string) string {
