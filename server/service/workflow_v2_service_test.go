@@ -843,4 +843,24 @@ with:
 	if got := wrapBashShebangCommand(plain); got != plain {
 		t.Fatalf("plain command should remain unchanged, got %q", got)
 	}
+
+	// 4. FanOut must NEVER broadcast manual/schedule/webhook events to all workflows in an account.
+	for _, targetedKind := range []string{"manual", "schedule", "webhook"} {
+		if err := engine.FanOut(alice, storage.Event{
+			ID:        "evt_targeted_" + targetedKind,
+			AccountID: "acme",
+			Kind:      targetedKind,
+		}, storage.EventEntities{}, []byte(`{}`)); err != nil {
+			t.Fatalf("FanOut(%s): %v", targetedKind, err)
+		}
+	}
+	runsAfter, _, err := mem.Workflows.ListRuns(alice, storage.WorkflowRunFilter{AccountID: "acme", Limit: 50})
+	if err != nil {
+		t.Fatalf("ListRuns after targeted FanOut: %v", err)
+	}
+	for _, r := range runsAfter {
+		if strings.HasPrefix(r.EventID, "evt_targeted_") {
+			t.Fatalf("FanOut unexpectedly launched workflow %s for targeted event %s", r.WorkflowID, r.EventID)
+		}
+	}
 }

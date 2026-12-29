@@ -545,6 +545,7 @@ type WorkflowV2Store interface {
 	StageCodeIntel(ctx context.Context, rec StagedCodeIntelRecord) error
 
 	// PK-fenced deadline scheduler claims & watermark GC (H26).
+	MaxSchedulerAlarmSeq(ctx context.Context) (int64, error)
 	FenceExpiredPendingSeqs(ctx context.Context, expiredSeqs []int64) error
 	GCAlarmClaims(ctx context.Context, minActiveSeq int64, olderThan time.Time) (newPrunedThrough int64, deleted int64, err error)
 	NextEarliestDeadline(ctx context.Context) (*time.Time, error)

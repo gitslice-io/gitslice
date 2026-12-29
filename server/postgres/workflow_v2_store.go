@@ -306,12 +306,19 @@ func (s *WorkflowV2Store) ingestDeduplicatedEventOnce(ctx context.Context, ev st
 	var existingEventRow string
 	evLookupErr := tx.QueryRowContext(ctx, `select id from workflow_events where id = $1`, ev.ID).Scan(&existingEventRow)
 	if errors.Is(evLookupErr, sql.ErrNoRows) {
+		// Direct workflow events inserted via IngestDeduplicatedEvent (manual, schedule,
+		// webhook, allow_secrets, ci_approve) are already handled by their caller and
+		// must be marked fanned_out_at = now() so EventStore.ClaimEvents never picks
+		// them up for account-wide broadcast fan-out.
 		if _, err := tx.ExecContext(ctx,
-			`insert into workflow_events(id, account_id, kind, root_event_id, causal_depth, trust_level, changeset_id, patchset_id, commit_id, slice_id, issue_id, payload_json)
-			 values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			`insert into workflow_events(
+				id, account_id, kind, root_event_id, causal_depth, trust_level,
+				actor_subject_id, changeset_id, patchset_id, commit_id, target_ref, tag_name,
+				slice_id, issue_id, payload_json, fanned_out_at
+			) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now())`,
 			ev.ID, ev.AccountID, ev.Kind, ev.RootEventID, ev.CausalDepth, ev.TrustLevel,
-			nullStr(ev.ChangesetID), nullStr(ev.PatchsetID), nullStr(ev.CommitID),
-			nullStr(ev.SliceID), nullStr(ev.IssueID), ev.PayloadJSON,
+			ev.ActorSubjectID, nullStr(ev.ChangesetID), nullStr(ev.PatchsetID), nullStr(ev.CommitID),
+			ev.TargetRef, ev.TagName, nullStr(ev.SliceID), nullStr(ev.IssueID), ev.PayloadJSON,
 		); err != nil {
 			return "", false, err
 		}
@@ -1358,6 +1365,28 @@ func (s *WorkflowV2Store) FenceExpiredPendingSeqs(ctx context.Context, expiredSe
 		}
 	}
 	return tx.Commit()
+}
+
+// MaxSchedulerAlarmSeq returns the highest pending_seq observed across both
+// scheduler_watermarks.pruned_through_seq and scheduler_alarm_claims so fresh
+// or restarted alarm coordinators never collide with persisted fence rows.
+func (s *WorkflowV2Store) MaxSchedulerAlarmSeq(ctx context.Context) (int64, error) {
+	var pruned int64
+	if err := s.db.QueryRowContext(ctx,
+		`select pruned_through_seq from scheduler_watermarks where singleton_id = 'default'`,
+	).Scan(&pruned); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	var maxClaim sql.NullInt64
+	if err := s.db.QueryRowContext(ctx,
+		`select max(pending_seq) from scheduler_alarm_claims`,
+	).Scan(&maxClaim); err != nil {
+		return 0, err
+	}
+	if maxClaim.Valid && maxClaim.Int64 > pruned {
+		return maxClaim.Int64, nil
+	}
+	return pruned, nil
 }
 
 // GCAlarmClaims advances scheduler_watermarks.pruned_through_seq under FOR UPDATE

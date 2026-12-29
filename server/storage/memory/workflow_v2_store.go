@@ -37,7 +37,7 @@ type WorkflowV2Store struct {
 	mu sync.Mutex
 
 	revisions       map[string]storage.WorkflowRevisionRecord
-	definitions     map[string]storage.WorkflowDefinitionRecord        // account\x00wfID
+	definitions     map[string]storage.WorkflowDefinitionRecord          // account\x00wfID
 	triggers        map[string][]storage.WorkflowDefinitionTriggerRecord // account
 	checks          map[string][]storage.WorkflowDefinitionCheckRecord   // account
 	problems        map[string][]storage.WorkflowDefinitionProblemRecord // account
@@ -63,12 +63,12 @@ type WorkflowV2Store struct {
 	prunedThroughSeq int64
 	alarmClaims      map[int64]memAlarmClaim
 
-	subjects     map[string]storage.ValidationSubjectRecord
-	subjectUniq  map[string]string
-	reqSets      map[string]storage.CheckRequirementSetRecord
-	reqsBySet    map[string][]storage.CheckRequirementRecord
-	evidence     map[string]storage.CheckEvidenceRecord
-	verdicts     map[string]storage.CheckVerdictRecord // reqSetID\x00checkKey
+	subjects    map[string]storage.ValidationSubjectRecord
+	subjectUniq map[string]string
+	reqSets     map[string]storage.CheckRequirementSetRecord
+	reqsBySet   map[string][]storage.CheckRequirementRecord
+	evidence    map[string]storage.CheckEvidenceRecord
+	verdicts    map[string]storage.CheckVerdictRecord // reqSetID\x00checkKey
 }
 
 func newWorkflowV2Store(b *backend) *WorkflowV2Store {
@@ -1847,6 +1847,18 @@ func (s *WorkflowV2Store) FenceExpiredPendingSeqs(_ context.Context, expiredSeqs
 		}
 	}
 	return nil
+}
+
+func (s *WorkflowV2Store) MaxSchedulerAlarmSeq(_ context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maxSeq := s.prunedThroughSeq
+	for seq := range s.alarmClaims {
+		if seq > maxSeq {
+			maxSeq = seq
+		}
+	}
+	return maxSeq, nil
 }
 
 func (s *WorkflowV2Store) GCAlarmClaims(_ context.Context, minActiveSeq int64, olderThan time.Time) (int64, int64, error) {

@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"sort"
 	"strings"
@@ -510,7 +512,18 @@ func (s *RunnerService) claimAndPushRun(ctx context.Context, runner *corev1.Runn
 	if s.engine != nil {
 		s.engine.resolveAlarm(ctx, pendingSeq, err == nil, wakeAt)
 	}
+	if errors.Is(err, storage.ErrFenceAborted) && s.engine != nil {
+		// Coordinator sequence fell behind persisted scheduler_alarm_claims / watermark
+		// (e.g., after replica restart or Doorbell DO recreation); re-seed from DB and retry once.
+		s.engine.reseedAlarms(ctx)
+		pendingSeq, _ = s.engine.preArmAlarm(ctx, wakeAt)
+		claimed, lease, err = s.Workflows.ClaimRunnerRun(ctx, run.ID, runner.GetId(), conn.Instance, leaseID, pendingSeq, defaultDispatchTTL, defaultRunnerLeaseTTL)
+		s.engine.resolveAlarm(ctx, pendingSeq, err == nil, wakeAt)
+	}
 	if err != nil {
+		if !errors.Is(err, storage.ErrConflict) {
+			slog.WarnContext(ctx, "claim runner run failed", "run_id", run.ID, "runner_id", runner.GetId(), "pending_seq", pendingSeq, "error", err)
+		}
 		conn.UntrackRun(run.ID)
 		return false
 	}

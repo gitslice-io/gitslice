@@ -87,9 +87,12 @@ type WorkflowEngine struct {
 	tree   TreeFiles
 	alarms *workflows.AlarmCoordinator
 
-	mu         sync.RWMutex
-	runnerSvc  *RunnerService
-	httpClient *http.Client
+	mu             sync.RWMutex
+	runnerSvc      *RunnerService
+	httpClient     *http.Client
+	alarmsSeeded   bool
+	doorbellSeeded bool
+	alarmsFloor    int64
 }
 
 // NewWorkflowEngine builds a clean v2 workflow execution engine.
@@ -207,21 +210,107 @@ func (e *WorkflowEngine) MayHaveWorkflows(_ context.Context) bool {
 	return e != nil && e.stores.Workflows != nil
 }
 
+// ensureAlarmsSeeded initializes both the local AlarmCoordinator and Doorbell
+// SchedulerAlarm DO strictly above persisted scheduler_watermarks / claims so
+// restarts and Doorbell cutovers never collide with previously fenced sequences.
+func (e *WorkflowEngine) ensureAlarmsSeeded(ctx context.Context, force bool) int64 {
+	if e == nil {
+		return 0
+	}
+	e.mu.RLock()
+	seeded := e.alarmsSeeded
+	floor := e.alarmsFloor
+	e.mu.RUnlock()
+	if !seeded || force {
+		if e.stores.Workflows != nil {
+			qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			dbFloor, err := e.stores.Workflows.MaxSchedulerAlarmSeq(qctx)
+			cancel()
+			if err == nil {
+				e.mu.Lock()
+				if dbFloor > e.alarmsFloor {
+					e.alarmsFloor = dbFloor
+				}
+				floor = e.alarmsFloor
+				e.alarmsSeeded = true
+				if force {
+					e.doorbellSeeded = false
+				}
+				e.mu.Unlock()
+				if floor > 0 {
+					e.alarms.SeedNextPendingSeq(floor)
+				}
+			}
+		}
+	}
+	return floor
+}
+
+func (e *WorkflowEngine) noteAlarmSeq(seq int64) {
+	if e == nil || seq <= 0 {
+		return
+	}
+	e.mu.Lock()
+	if seq > e.alarmsFloor {
+		e.alarmsFloor = seq
+	}
+	e.mu.Unlock()
+	e.alarms.SeedNextPendingSeq(seq)
+}
+
+func (e *WorkflowEngine) reseedAlarms(ctx context.Context) int64 {
+	floor := e.ensureAlarmsSeeded(ctx, true)
+	if bell := e.Doorbell(); bell != nil && floor > 0 {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err := bell.SeedAlarm(sctx, floor)
+		cancel()
+		if err == nil {
+			e.mu.Lock()
+			e.doorbellSeeded = true
+			e.mu.Unlock()
+		}
+	}
+	return floor
+}
+
 // preArmAlarm executes Phase 1 of the scale-to-zero scheduler alarm protocol.
 func (e *WorkflowEngine) preArmAlarm(ctx context.Context, wakeAt time.Time) (int64, error) {
 	if e == nil || wakeAt.IsZero() {
 		return 0, nil
 	}
+	floor := e.ensureAlarmsSeeded(ctx, false)
 	bell := e.Doorbell()
 	if bell != nil {
+		e.mu.RLock()
+		dbellSeeded := e.doorbellSeeded
+		curFloor := e.alarmsFloor
+		e.mu.RUnlock()
+		if !dbellSeeded && curFloor > 0 {
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			serr := bell.SeedAlarm(sctx, curFloor)
+			cancel()
+			if serr == nil {
+				e.mu.Lock()
+				e.doorbellSeeded = true
+				e.mu.Unlock()
+			}
+		}
 		seq, _, err := bell.PreArmAlarm(ctx, wakeAt, defaultPendingHoldDur)
+		if err == nil && seq <= floor && floor > 0 {
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = bell.SeedAlarm(sctx, floor)
+			cancel()
+			seq, _, err = bell.PreArmAlarm(ctx, wakeAt, defaultPendingHoldDur)
+		}
 		if err != nil {
 			slog.WarnContext(ctx, "doorbell pre-arm alarm failed; falling back to local coordinator", "error", err)
 		} else {
+			e.noteAlarmSeq(seq)
 			return seq, nil
 		}
 	}
 	seq, _ := e.alarms.PreArm(wakeAt, defaultPendingHoldDur)
+	e.noteAlarmSeq(seq)
 	return seq, nil
 }
 
@@ -236,6 +325,7 @@ func (e *WorkflowEngine) resolveAlarm(ctx context.Context, pendingSeq int64, com
 		defer cancel()
 		if err := bell.ResolveAlarm(rctx, pendingSeq, committed, wakeAt); err != nil {
 			slog.WarnContext(rctx, "doorbell resolve alarm failed", "pending_seq", pendingSeq, "error", err)
+			e.alarms.Resolve(pendingSeq, committed, wakeAt)
 		}
 		return
 	}
@@ -246,6 +336,13 @@ func (e *WorkflowEngine) resolveAlarm(ctx context.Context, pendingSeq int64, com
 // events to matching v2 workflows and evaluates check requirement sets for changeset patchsets.
 func (e *WorkflowEngine) FanOut(ctx context.Context, event storage.Event, entities storage.EventEntities, envelope []byte) error {
 	if e == nil || e.stores.Workflows == nil || e.stores.Repository == nil {
+		return nil
+	}
+	// Targeted single-workflow triggers (manual, schedule, webhook) are dispatched
+	// exclusively by their dedicated entrypoints with role/confirmation/signature
+	// enforcement and must NEVER be broadcast-fanned out across an account.
+	switch strings.TrimSpace(event.Kind) {
+	case "manual", "schedule", "webhook":
 		return nil
 	}
 	account := strings.TrimSpace(event.AccountID)

@@ -423,4 +423,43 @@ func runWorkflowV2StoreSuite(t *testing.T, ctx context.Context, db *DB) {
 	if err := db.Runners().SetRunnerStatus(ctx, regRunner.GetId(), "offline"); err != nil {
 		t.Fatalf("SetRunnerStatus(offline): %v", err)
 	}
+
+	// 10. Direct workflow events (manual/schedule/webhook) inserted via IngestDeduplicatedEvent
+	// MUST be marked fanned_out_at so EventStore.ClaimEvents never broadcasts them to all workflows.
+	if _, _, err := st.IngestDeduplicatedEvent(ctx, storage.WorkflowEventRecord{
+		ID:             "wev_manual_isolated",
+		AccountID:      "acme",
+		Kind:           "manual",
+		RootEventID:    "wev_manual_isolated",
+		TrustLevel:     "trusted",
+		ActorSubjectID: "usr_admin",
+		PayloadJSON:    "{}",
+	}, "backend/ci", "manual", "manual:wev_manual_isolated", time.Hour); err != nil {
+		t.Fatalf("IngestDeduplicatedEvent(manual): %v", err)
+	}
+	claimedEvs, err := db.Events().ClaimEvents(ctx, 50, time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimEvents: %v", err)
+	}
+	for _, ev := range claimedEvs {
+		if ev.ID == "wev_manual_isolated" {
+			t.Fatalf("manual workflow event must not be claimable for broadcast fan-out")
+		}
+	}
+
+	// 11. MaxSchedulerAlarmSeq lets a restarted AlarmCoordinator resume strictly above persisted
+	// scheduler_watermarks / scheduler_alarm_claims without hitting ErrFenceAborted.
+	maxSeq, err := st.MaxSchedulerAlarmSeq(ctx)
+	if err != nil || maxSeq <= 0 {
+		t.Fatalf("MaxSchedulerAlarmSeq = (%d, %v), want > 0", maxSeq, err)
+	}
+	restarted := workflows.NewAlarmCoordinator(nil)
+	restarted.SeedNextPendingSeq(maxSeq)
+	freshSeq, _ := restarted.PreArm(time.Now().UTC().Add(time.Minute), 20*time.Second)
+	if freshSeq <= maxSeq {
+		t.Fatalf("restarted AlarmCoordinator seq=%d must exceed floor=%d", freshSeq, maxSeq)
+	}
+	if err := st.AcquireConcurrency(ctx, "trusted", "acme", "post-restart-seq-test", "inv_1", time.Minute, freshSeq); err != nil {
+		t.Fatalf("post-restart seeded seq=%d failed AcquireConcurrency: %v", freshSeq, err)
+	}
 }
