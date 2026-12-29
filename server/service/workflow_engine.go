@@ -1324,7 +1324,9 @@ func (e *WorkflowEngine) LaunchWorkflowForEvent(
 	go func(r storage.WorkflowRunRecord) {
 		dctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_ = e.DispatchRun(dctx, r)
+		if err := e.DispatchRun(dctx, r); err != nil {
+			slog.WarnContext(dctx, "dispatch workflow run failed", "run_id", r.ID, "workflow_id", r.WorkflowID, "target", r.ExecutionTarget, "error", err)
+		}
 	}(run)
 
 	return run, nil
@@ -1364,11 +1366,12 @@ func (e *WorkflowEngine) dispatchHostedRun(ctx context.Context, run storage.Work
 		"attempt": run.Attempt,
 		"action":  run.Action,
 		"account": run.AccountID,
+		"ts":      time.Now().Unix(),
 	})
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.opts.DispatchURL+"/dispatch", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.opts.DispatchURL+"/run", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

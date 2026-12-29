@@ -949,6 +949,16 @@ func (s *WorkflowService) RerunRun(ctx context.Context, req *corev1.RerunRunRequ
 
 	nextID, _ := objectid.RandomID("wrun")
 	now := time.Now().UTC()
+	timeoutDur := workflowspec.DefaultTimeout
+	if inv, ierr := s.Workflows.GetInvocation(ctx, run.InvocationID); ierr == nil {
+		if rev, rerr := s.Workflows.GetRevision(ctx, inv.RevisionDigest); rerr == nil {
+			var wf workflowspec.CompiledWorkflow
+			if json.Unmarshal([]byte(rev.CompiledSpecJSON), &wf) == nil && wf.TimeoutMS > 0 {
+				timeoutDur = time.Duration(wf.TimeoutMS) * time.Millisecond
+			}
+		}
+	}
+	deadline := now.Add(timeoutDur)
 	nextRun := run
 	nextRun.ID = nextID
 	nextRun.Attempt = run.Attempt + 1
@@ -963,7 +973,9 @@ func (s *WorkflowService) RerunRun(ctx context.Context, req *corev1.RerunRunRequ
 	nextRun.ResponseStatus = 0
 	nextRun.AssignedRunnerID = ""
 	nextRun.ExitCode = nil
+	nextRun.MetricsJSON = "{}"
 	nextRun.DetailsURL = ""
+	nextRun.Deadline = &deadline
 	nextRun.StartedAt = nil
 	nextRun.FinishedAt = nil
 	nextRun.CreatedAt = now
@@ -991,9 +1003,20 @@ func (s *WorkflowService) RerunRun(ctx context.Context, req *corev1.RerunRunRequ
 		nextChild.Attempt = targetChild.Attempt + 1
 		nextChild.ExecutionEpoch = 1
 		nextChild.RerunOf = targetChild.ID
+		nextChild.SupersededByRunID = ""
 		nextChild.Phase = "queued"
+		nextChild.WaitingReason = ""
 		nextChild.Conclusion = "none"
+		nextChild.Reason = ""
 		nextChild.ErrorMessage = ""
+		nextChild.ResponseStatus = 0
+		nextChild.AssignedRunnerID = ""
+		nextChild.ExitCode = nil
+		nextChild.MetricsJSON = "{}"
+		nextChild.DetailsURL = ""
+		nextChild.Deadline = &deadline
+		nextChild.StartedAt = nil
+		nextChild.FinishedAt = nil
 		nextChild.CreatedAt = now
 		nextChild.UpdatedAt = now
 		created, err = s.Workflows.RetryChildStep(ctx, run.InvocationID, run.ID, targetChild.ID, nextChild, nextChild.Attempt)
