@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/bmatcuk/doublestar/v4"
 	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gitslice.io/gitslice/contracts/workflowspec"
@@ -357,16 +359,25 @@ func (e *WorkflowEngine) FanOut(ctx context.Context, event storage.Event, entiti
 	if err != nil {
 		return err
 	}
+	var extraEventKinds []string
 	if event.Kind == storage.EventChangesetCreated || event.Kind == storage.EventChangesetUpdated {
-		if csDefs, cerr := e.stores.Workflows.ListWorkflowDefinitionsByEvent(ctx, account, "changeset"); cerr == nil && len(csDefs) > 0 {
-			seen := make(map[string]bool, len(defs))
-			for _, d := range defs {
-				seen[d.WorkflowID] = true
-			}
-			for _, d := range csDefs {
-				if !seen[d.WorkflowID] {
-					seen[d.WorkflowID] = true
-					defs = append(defs, d)
+		extraEventKinds = append(extraEventKinds, "changeset")
+	}
+	if event.Kind == storage.EventChangesetSubmitted {
+		extraEventKinds = append(extraEventKinds, "push")
+	}
+	if len(extraEventKinds) > 0 {
+		seen := make(map[string]bool, len(defs))
+		for _, d := range defs {
+			seen[d.WorkflowID] = true
+		}
+		for _, kind := range extraEventKinds {
+			if extraDefs, cerr := e.stores.Workflows.ListWorkflowDefinitionsByEvent(ctx, account, kind); cerr == nil && len(extraDefs) > 0 {
+				for _, d := range extraDefs {
+					if !seen[d.WorkflowID] {
+						seen[d.WorkflowID] = true
+						defs = append(defs, d)
+					}
 				}
 			}
 		}
@@ -2128,20 +2139,58 @@ func (p *workflowCatalogProjector) ScanTree(ctx context.Context, repo storage.Re
 		}
 	}
 	matched := map[string]struct{}{}
+	var matchedMu sync.Mutex
+	var walkTargets []string
 	for _, prefix := range acctPrefixes {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		err := repo.WalkTreeAtTree(ctx, rootTreeID, prefix, "", func(ent storage.TreeEntry) (bool, error) {
-			if ent.Kind != "directory" && p.MatchPath(ent.Path) {
-				matched[ent.Path] = struct{}{}
-			}
-			return true, nil
-		})
-		if errors.Is(err, storage.ErrNotFound) {
+		children, lerr := repo.ListDirectoryAtTree(ctx, rootTreeID, prefix)
+		if errors.Is(lerr, storage.ErrNotFound) {
 			continue
 		}
-		if err != nil {
+		if lerr != nil {
+			walkTargets = append(walkTargets, prefix)
+			continue
+		}
+		for _, child := range children {
+			if child.Kind == "directory" {
+				walkTargets = append(walkTargets, child.Path)
+			} else if p.MatchPath(child.Path) {
+				matched[child.Path] = struct{}{}
+			}
+		}
+	}
+	if len(walkTargets) > 0 {
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(16)
+		for _, target := range walkTargets {
+			target := target
+			g.Go(func() error {
+				var local []string
+				err := repo.WalkTreeAtTree(gctx, rootTreeID, target, "", func(ent storage.TreeEntry) (bool, error) {
+					if ent.Kind != "directory" && p.MatchPath(ent.Path) {
+						local = append(local, ent.Path)
+					}
+					return true, nil
+				})
+				if errors.Is(err, storage.ErrNotFound) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if len(local) > 0 {
+					matchedMu.Lock()
+					for _, fp := range local {
+						matched[fp] = struct{}{}
+					}
+					matchedMu.Unlock()
+				}
+				return nil
+			})
+		}
+		if err := g.Wait(); err != nil {
 			return nil, err
 		}
 	}
@@ -2199,7 +2248,7 @@ func (p *workflowCatalogProjector) Project(ctx context.Context, req projector.Pr
 		}
 		acctCtx := storage.WithExpectedAccountRef(ctx, acct, targetRef)
 		prefetched := matchedByAcct[acct]
-		usePrefetched := req.Full && len(prefetched) > 0
+		usePrefetched := req.Full && req.ChangedPaths != nil
 		if err := p.projectAccount(acctCtx, acct, targetRef, req.CommitID, req.RootTreeID, usePrefetched, prefetched); err != nil {
 			return err
 		}
@@ -2311,10 +2360,11 @@ func (p *workflowCatalogProjector) projectAccount(ctx context.Context, account, 
 			}
 			authDigest := computeWorkflowAuthorityDigest(&wf, targetSliceID, sliceVersion, scopeHash)
 
+			wfID := clampVARCHAR(wf.ID, 191)
 			snap.Revisions = append(snap.Revisions, storage.WorkflowRevisionRecord{
 				RevisionDigest:   revDigest,
 				AccountID:        account,
-				WorkflowID:       wf.ID,
+				WorkflowID:       wfID,
 				CompiledSpecJSON: string(specBytes),
 				AuthorityDigest:  authDigest,
 				CreatedAt:        now,
@@ -2327,8 +2377,8 @@ func (p *workflowCatalogProjector) projectAccount(ctx context.Context, account, 
 					seenTriggerKinds[tr.Event] = struct{}{}
 					snap.Triggers = append(snap.Triggers, storage.WorkflowDefinitionTriggerRecord{
 						AccountID:  account,
-						WorkflowID: wf.ID,
-						EventKind:  tr.Event,
+						WorkflowID: wfID,
+						EventKind:  clampVARCHAR(tr.Event, 64),
 						Folder:     clampVARCHAR(wf.Folder, 255),
 					})
 				}
@@ -2339,11 +2389,11 @@ func (p *workflowCatalogProjector) projectAccount(ctx context.Context, account, 
 					hasSched = true
 					snap.Schedules = append(snap.Schedules, storage.WorkflowScheduleRecord{
 						AccountID:    account,
-						WorkflowID:   wf.ID,
+						WorkflowID:   wfID,
 						Folder:       clampVARCHAR(wf.Folder, 255),
-						CronExpr:     tr.Cron,
-						Timezone:     firstNonEmptyString(tr.Timezone, "UTC"),
-						MissedPolicy: firstNonEmptyString(tr.MissedPolicy, "skip"),
+						CronExpr:     clampVARCHAR(tr.Cron, 128),
+						Timezone:     clampVARCHAR(firstNonEmptyString(tr.Timezone, "UTC"), 64),
+						MissedPolicy: clampVARCHAR(firstNonEmptyString(tr.MissedPolicy, "skip"), 16),
 						NextFireAt:   nextCronFire(tr.Cron, tr.Timezone, now),
 						ScheduleGen:  1,
 						UpdatedAt:    now,
@@ -2353,12 +2403,12 @@ func (p *workflowCatalogProjector) projectAccount(ctx context.Context, account, 
 					hasWebhook = true
 					snap.InboundWebhooks = append(snap.InboundWebhooks, storage.WorkflowInboundWebhookRecord{
 						AccountID:         account,
-						WorkflowID:        wf.ID,
+						WorkflowID:        wfID,
 						Folder:            clampVARCHAR(wf.Folder, 255),
-						SecretName:        tr.WebhookSecret,
-						SignatureHeader:   tr.SignatureHeader,
-						SignatureScheme:   tr.SignatureScheme,
-						DeliveryIDHeader:  tr.DeliveryIDHeader,
+						SecretName:        clampVARCHAR(tr.WebhookSecret, 128),
+						SignatureHeader:   clampVARCHAR(tr.SignatureHeader, 128),
+						SignatureScheme:   clampVARCHAR(tr.SignatureScheme, 32),
+						DeliveryIDHeader:  clampVARCHAR(tr.DeliveryIDHeader, 128),
 						RequireDeliveryID: tr.RequireDeliveryID,
 						DedupeTTLSec:      tr.DedupeTTLSec,
 						UpdatedAt:         now,
@@ -2369,8 +2419,8 @@ func (p *workflowCatalogProjector) projectAccount(ctx context.Context, account, 
 			for _, chk := range wf.Checks {
 				snap.Checks = append(snap.Checks, storage.WorkflowDefinitionCheckRecord{
 					AccountID:    account,
-					WorkflowID:   wf.ID,
-					CheckKey:     chk.Key,
+					WorkflowID:   wfID,
+					CheckKey:     clampVARCHAR(chk.Key, 191),
 					Folder:       clampVARCHAR(wf.Folder, 255),
 					ProducerMode: string(chk.ProducerMode),
 					Required:     chk.Required,
@@ -2384,7 +2434,7 @@ func (p *workflowCatalogProjector) projectAccount(ctx context.Context, account, 
 			}
 			snap.Definitions = append(snap.Definitions, storage.WorkflowDefinitionRecord{
 				AccountID:             account,
-				WorkflowID:            clampVARCHAR(wf.ID, 191),
+				WorkflowID:            wfID,
 				Name:                  clampVARCHAR(wf.LocalName, 128),
 				Folder:                clampVARCHAR(wf.Folder, 255),
 				ConfigFile:            clampVARCHAR(wf.ConfigFile, 512),
@@ -2428,6 +2478,9 @@ func triggerEventMatchesKind(triggerEvent, eventKind string) bool {
 		return true
 	}
 	if triggerEvent == "changeset" && (eventKind == storage.EventChangesetCreated || eventKind == storage.EventChangesetUpdated) {
+		return true
+	}
+	if triggerEvent == "push" && eventKind == storage.EventChangesetSubmitted {
 		return true
 	}
 	return false

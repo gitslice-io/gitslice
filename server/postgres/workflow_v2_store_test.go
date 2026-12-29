@@ -366,4 +366,61 @@ func runWorkflowV2StoreSuite(t *testing.T, ctx context.Context, db *DB) {
 	if err := st.AcquireConcurrency(ctx, "trusted", "acme", "post-gc-test", "inv_1", time.Minute, seqStall); !errors.Is(err, storage.ErrFenceAborted) {
 		t.Fatalf("delayed writer resuming after HandleServerTick fence+GC must abort with ErrFenceAborted, got %v", err)
 	}
+
+	// 9. Verify 71-char sha256: checkout_scope_hash/authority_digest columns, SetRunnerStatus, and SetRunFailureDetails on real SQL.
+	fullScopeHash := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	fullAuthDigest := "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	if err := st.GrantSliceBinding(ctx, storage.WorkflowSliceGrantRecord{
+		AccountID:           "acme",
+		WorkflowID:          "backend/ci",
+		TargetSliceID:       "sl_1",
+		TargetSliceVersion:  1,
+		CheckoutScopeHash:   fullScopeHash,
+		AuthorityDigest:     fullAuthDigest,
+		DefiningFolder:      "/acme/backend",
+		ApprovedBySubjectID: "usr_admin",
+	}); err != nil {
+		t.Fatalf("GrantSliceBinding with 71-char sha256 digests: %v", err)
+	}
+	if err := st.CreateRootRun(ctx, storage.WorkflowRunRecord{
+		ID:                "run_scope_71",
+		AccountID:         "acme",
+		WorkflowID:        "backend/ci",
+		InvocationID:      "inv_1",
+		ParentScopeID:     "root",
+		RootRunID:         "run_scope_71",
+		ScopeKey:          "scope71",
+		IsRoot:            true,
+		Attempt:           9,
+		ExecutionEpoch:    1,
+		Phase:             "queued",
+		WaitingReason:     "none",
+		Conclusion:        "none",
+		Reason:            "none",
+		ExecutionTarget:   "runner",
+		TrustClass:        "pool",
+		CheckoutScopeHash: fullScopeHash,
+		AuthorityDigest:   fullAuthDigest,
+	}); err != nil {
+		t.Fatalf("CreateRootRun with 71-char sha256 digests: %v", err)
+	}
+	if err := st.SetRunFailureDetails(ctx, "run_scope_71", 1, "boom", 500, `{"ms":12}`); err != nil {
+		t.Fatalf("SetRunFailureDetails: %v", err)
+	}
+	regRunner, err := db.Runners().RegisterRunner(ctx, storage.RunnerInput{
+		SubjectID: "usr_runner",
+		Account:   "acme",
+		Name:      "sql-status-runner",
+		Runtime:   "workflow",
+		Version:   "v0.5.0",
+	})
+	if err != nil {
+		t.Fatalf("RegisterRunner: %v", err)
+	}
+	if err := db.Runners().SetRunnerStatus(ctx, regRunner.GetId(), "online"); err != nil {
+		t.Fatalf("SetRunnerStatus(online): %v", err)
+	}
+	if err := db.Runners().SetRunnerStatus(ctx, regRunner.GetId(), "offline"); err != nil {
+		t.Fatalf("SetRunnerStatus(offline): %v", err)
+	}
 }

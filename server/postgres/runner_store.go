@@ -69,13 +69,26 @@ func (s *RunnerStore) RegisterRunner(ctx context.Context, in storage.RunnerInput
 }
 
 func (s *RunnerStore) SetRunnerStatus(ctx context.Context, runnerID, status string) error {
-	res, err := s.db.ExecContext(ctx, `
-		update runners
-		set status = $2,
-		    standby_until = case when $2 = 'offline' then null else standby_until end,
-		    last_seen_at = now()
-		where id = $1
-	`, runnerID, status)
+	var (
+		res sql.Result
+		err error
+	)
+	if strings.EqualFold(strings.TrimSpace(status), "offline") {
+		res, err = s.db.ExecContext(ctx, `
+			update runners
+			set status = $2,
+			    standby_until = null,
+			    last_seen_at = now()
+			where id = $1
+		`, runnerID, status)
+	} else {
+		res, err = s.db.ExecContext(ctx, `
+			update runners
+			set status = $2,
+			    last_seen_at = now()
+			where id = $1
+		`, runnerID, status)
+	}
 	if err != nil {
 		return err
 	}

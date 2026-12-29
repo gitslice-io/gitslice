@@ -1249,17 +1249,26 @@ func (s *WorkflowV2Store) CancelOpenRunsForChangesetBeforePatchset(ctx context.C
 }
 
 func (s *WorkflowV2Store) SetRunFailureDetails(ctx context.Context, runID string, epoch int, errMsg string, responseStatus int, metricsJSON string) error {
-	if metricsJSON == "" {
-		metricsJSON = "{}"
+	sets := []string{"updated_at = now()"}
+	args := []any{runID}
+	addArg := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
 	}
-	_, err := s.db.ExecContext(ctx, `
-		update workflow_runs
-		set error_message = case when $2 <> '' then $2 else error_message end,
-		    response_status = case when $3 <> 0 then $3 else response_status end,
-		    metrics_json = case when $4 <> '{}' then $4 else metrics_json end,
-		    updated_at = now()
-		where id = $1 and ($5 = 0 or execution_epoch = $5)
-	`, runID, errMsg, responseStatus, metricsJSON, epoch)
+	if errMsg != "" {
+		sets = append(sets, "error_message = "+addArg(errMsg))
+	}
+	if responseStatus != 0 {
+		sets = append(sets, "response_status = "+addArg(responseStatus))
+	}
+	if metricsJSON != "" && metricsJSON != "{}" {
+		sets = append(sets, "metrics_json = "+addArg(metricsJSON))
+	}
+	where := "where id = $1"
+	if epoch != 0 {
+		where += " and execution_epoch = " + addArg(epoch)
+	}
+	_, err := s.db.ExecContext(ctx, `update workflow_runs set `+strings.Join(sets, ", ")+` `+where, args...)
 	return err
 }
 
