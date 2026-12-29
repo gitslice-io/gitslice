@@ -265,11 +265,28 @@ func TestLookupErrors(t *testing.T) {
 
 	if _, _, err := Lookup("/acme/app/main.go", func(cfg string) ([]byte, bool, error) {
 		if cfg == "/acme/.gitslice/config.yaml" {
-			return []byte("version: 1\n"), true, nil
+			return []byte("version: 99\n"), true, nil
 		}
 		return nil, false, nil
 	}); err == nil {
 		t.Fatal("expected parse error from malformed config.yaml")
+	}
+
+	// Legacy landed version: 1 config.yaml with retired automations section still
+	// enforces owners rules during Lookup so repos can submit version: 2 migrations,
+	// while strict ParseConfig rejects version: 1 on upload.
+	legacyDoc := []byte("version: 1\nowners:\n  - paths: [\"**\"]\n    owners: [\"alice\"]\n    require: 1\nautomations:\n  ci: {}\n")
+	if _, _, err := ParseConfig("/acme", legacyDoc); err == nil {
+		t.Fatal("expected strict ParseConfig to reject version: 1")
+	}
+	res, ok, err := Lookup("/acme/app/main.go", func(cfg string) ([]byte, bool, error) {
+		if cfg == "/acme/.gitslice/config.yaml" {
+			return legacyDoc, true, nil
+		}
+		return nil, false, nil
+	})
+	if err != nil || !ok || len(res.Owners) != 1 || res.Owners[0] != "alice" {
+		t.Fatalf("Lookup(legacy v1) = (%+v, %v, %v), want alice rule", res, ok, err)
 	}
 }
 

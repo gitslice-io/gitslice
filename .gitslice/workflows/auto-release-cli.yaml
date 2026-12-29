@@ -1,0 +1,32 @@
+# Automatically tag a new gs CLI patch release (vX.Y.Z) on gitslice/cli with a
+# 6-hour cooldown after CLI landings (triggering src/release).
+version: 2
+description: Automatically tag a new gs CLI patch release (vX.Y.Z) on gitslice/cli with a 6-hour cooldown after CLI landings (triggering src/release)
+on:
+  push: {}
+  manual:
+    roles: [admin, writer]
+paths:
+  - cmd/gs/**
+  - cli/**
+  - contracts/**
+  - proto/**
+  - go.mod
+  - go.sum
+  - go.work
+  - "!**/*.md"
+inputs:
+  dry_run:
+    type: boolean
+    description: Compute the next release tag and notes without creating a tag or changeset
+    default: "false"
+secrets: [GS_RELEASE_BOT_TOKEN]
+network: [api.gitslice.io]
+concurrency:
+  group: cli-auto-release
+  scope: workflow
+  policy: collapse-queued
+timeout: 5m
+runs_on: hosted
+worker:
+  entry: ops/auto-release.js

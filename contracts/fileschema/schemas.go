@@ -84,6 +84,24 @@ func ParseUnifiedConfig(raw []byte) (*Config, bool, error) {
 	return cfg, true, nil
 }
 
+// ParseUnifiedConfigForRead extracts the schemas section from a landed
+// .gitslice/config.yaml, tolerating legacy version: 1 files so existing
+// repositories can submit version: 2 migrations.
+func ParseUnifiedConfigForRead(raw []byte) (*Config, bool, error) {
+	env, err := gitslicecfg.ParseUnifiedEnvelopeForRead(raw)
+	if err != nil {
+		return nil, false, err
+	}
+	if env.Schemas == nil {
+		return nil, false, nil
+	}
+	cfg, err := ParseUnifiedNode(env.Schemas)
+	if err != nil {
+		return nil, false, err
+	}
+	return cfg, true, nil
+}
+
 // ParseUnifiedNode parses the raw YAML node of the top-level "schemas" section
 // inside .gitslice/config.yaml. Accepts either a sequence of rules or a mapping
 // with a "rules" key.
@@ -132,7 +150,7 @@ func NewResolver(read gitslicecfg.ReadConfigFunc) *gitslicecfg.Resolver[*Config]
 	return gitslicecfg.NewSectionResolver(
 		read,
 		func(_ string, data []byte) (*Config, bool, error) {
-			return ParseUnifiedConfig(data)
+			return ParseUnifiedConfigForRead(data)
 		},
 	)
 }

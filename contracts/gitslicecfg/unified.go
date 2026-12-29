@@ -101,6 +101,32 @@ func ParseUnifiedEnvelope(data []byte) (*UnifiedEnvelope, error) {
 	}, nil
 }
 
+// ParseUnifiedEnvelopeForRead parses a .gitslice/config.yaml document from an
+// already-landed tree for governance/merge/schema reads. Strict v2 documents
+// are parsed identically to ParseUnifiedEnvelope; legacy landed version: 1
+// documents still expose their non-workflow sections (owners, merge, cache,
+// hooks, agent, schemas) so existing repositories can submit version: 2
+// migrations without disabling path-owner governance.
+func ParseUnifiedEnvelopeForRead(data []byte) (*UnifiedEnvelope, error) {
+	env, strictErr := ParseUnifiedEnvelope(data)
+	if strictErr == nil {
+		return env, nil
+	}
+	var raw rawUnifiedEnvelope
+	if err := yaml.Unmarshal(data, &raw); err != nil || raw.Version == nil || *raw.Version != 1 {
+		return nil, strictErr
+	}
+	return &UnifiedEnvelope{
+		Version: 1,
+		Owners:  presentOrNil(&raw.Owners),
+		Merge:   presentOrNil(&raw.Merge),
+		Cache:   presentOrNil(&raw.Cache),
+		Hooks:   presentOrNil(&raw.Hooks),
+		Agent:   presentOrNil(&raw.Agent),
+		Schemas: presentOrNil(&raw.Schemas),
+	}, nil
+}
+
 // NodeIsPresent reports whether n represents a non-null YAML value.
 func NodeIsPresent(n *yaml.Node) bool {
 	if n == nil || n.Kind == 0 {

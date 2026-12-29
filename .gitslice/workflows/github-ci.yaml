@@ -1,0 +1,22 @@
+# Full GitHub Actions CI merge gate: waits for every non-manual job in
+# .github/workflows/ci.yml (Go, Protobuf, Postgres, MySQL, and TiDB) on every
+# mirrored draft changeset and blocks gs submit until all pass.
+version: 2
+description: Block changeset submission until all GitHub Actions CI checks pass on the mirrored draft commit
+on:
+  changeset.mirrored:
+    mirror_required: true
+checks:
+  github-ci:
+    required: true
+    from: explicit
+secrets:
+  GITHUB_TOKEN: GITSLICE_MIRROR
+network: [api.github.com]
+uses: //gitslice/templates/github-actions-ci
+with:
+  check_name: github-ci
+  checks: "Detect changed paths, Go tests and build, Protobuf checks, PostgreSQL e2e tests, MySQL 8.0 storage tests, TiDB storage tests"
+  poll_interval_seconds: "15"
+  startup_timeout_seconds: "180"
+  timeout_seconds: "840"

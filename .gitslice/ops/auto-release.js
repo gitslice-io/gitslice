@@ -1,4 +1,4 @@
-// Cloudflare Worker automation for auto-release-cli (.gitslice/automations.yaml).
+// Cloudflare Worker workflow for auto-release-cli (.gitslice/workflows/auto-release-cli.yaml).
 //
 // On push events touching CLI code paths, enforces a 6-hour cooldown since the
 // latest vX.Y.Z tag on gitslice/cli (bypassed on manual runs) and cuts the next

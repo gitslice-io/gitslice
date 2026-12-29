@@ -184,6 +184,24 @@ func ParseConfig(dir string, data []byte) (*File, bool, error) {
 	return f, true, nil
 }
 
+// ParseConfigForRead extracts the owners section from a landed .gitslice/config.yaml,
+// tolerating legacy version: 1 files so existing repositories remain governed while
+// migrating to version: 2.
+func ParseConfigForRead(dir string, data []byte) (*File, bool, error) {
+	env, err := gitslicecfg.ParseUnifiedEnvelopeForRead(data)
+	if err != nil {
+		return nil, false, err
+	}
+	if env.Owners == nil {
+		return nil, false, nil
+	}
+	f, err := ParseUnifiedNode(dir, env.Owners)
+	if err != nil {
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
 // ParseUnifiedNode parses the raw YAML node of the top-level "owners" section
 // inside .gitslice/config.yaml. Accepts either a sequence of owner rules or a
 // mapping with optional guardrails and rules/owners list.
@@ -389,7 +407,7 @@ func ConfigPaths(filePath string) []string {
 // NewResolver creates a memoized Resolver[*File] that resolves the owners
 // section strictly from .gitslice/config.yaml.
 func NewResolver(read gitslicecfg.ReadConfigFunc) *gitslicecfg.Resolver[*File] {
-	return gitslicecfg.NewSectionResolver(read, ParseConfig)
+	return gitslicecfg.NewSectionResolver(read, ParseConfigForRead)
 }
 
 // LookupMatchWithResolver finds the nearest owners file in treeID via resolver

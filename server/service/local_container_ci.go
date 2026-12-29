@@ -266,7 +266,7 @@ func (s *ChangesetService) submitExtras(ctx context.Context, cs *corev1.Changese
 			if rerr != nil {
 				return out, rerr
 			}
-			if reqSet.EvaluationStatus != "ok" {
+			if reqSet.EvaluationStatus != "ok" && !overrideSet["config_error"] {
 				reason := fmt.Sprintf("workflow/check configuration error at policy commit %s: %s", reqSet.PolicyCommitID, reqSet.ErrorMessage)
 				s.recordRequirementBlock(ctx, cs, reason)
 				return out, storage.NewSubmitBlockedError(storage.SubmitBlockCodeChecksMissing, reason)

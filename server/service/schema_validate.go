@@ -114,7 +114,7 @@ func (s *ChangesetService) validateChangesetFileSchemas(ctx context.Context, cs 
 			cfgCache[folder] = cachedSchemaCfg{}
 			return nil, "", nil
 		}
-		cfg, present, perr := fileschema.ParseUnifiedConfig(raw)
+		cfg, present, perr := fileschema.ParseUnifiedConfigForRead(raw)
 		if perr != nil {
 			return nil, "", fmt.Errorf("%s: %w", unifiedPath, perr)
 		}

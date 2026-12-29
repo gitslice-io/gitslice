@@ -1,0 +1,38 @@
+# Single-VM production backend deploy (design/41_single_vm_deployment.md).
+# Builds a static Linux amd64 gitslice-server binary directly on the production
+# VM with persistent local Go module/build caches and activates it atomically.
+version: 2
+description: Build static gitslice-server and activate on the production VM via prod-vm runner
+on:
+  push: {}
+  manual:
+    roles: [admin, writer]
+paths: [cmd/**, contracts/**, codeintel/**, proto/**, server/**, cli/**, "**/go.mod", "**/go.sum", go.work, "!**/*.md"]
+egress: direct
+concurrency:
+  group: prod-vm-server
+  scope: workflow
+  policy: collapse-queued
+timeout: 15m
+runs_on:
+  self_hosted: [prod-vm]
+  host_exec: true
+bash:
+  checkout: folder
+  run: |
+    export PATH="/usr/local/go/bin:$PATH"
+    CACHE_ROOT="${HOME:-/tmp}/.cache/gitslice-deploy"
+    export GOMODCACHE="$CACHE_ROOT/go-mod"
+    export GOCACHE="$CACHE_ROOT/go-build"
+    export GOMAXPROCS=2
+    mkdir -p "$GOMODCACHE" "$GOCACHE"
+    STAGE="$(mktemp -d)"
+    trap 'rm -rf "$STAGE"' EXIT
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -ldflags="-s -w" \
+      -o "$STAGE/gitslice-server" ./cmd/gitslice-server
+    chmod 0755 "$STAGE/gitslice-server"
+    RELEASE_SHA="${GITSLICE_COMMIT:-}"
+    if [ -z "$RELEASE_SHA" ]; then
+      RELEASE_SHA="$(sha256sum "$STAGE/gitslice-server" | awk '{print $1}')"
+    fi
+    sudo /opt/gitslice/bin/activate.sh "$RELEASE_SHA" "$STAGE/gitslice-server"

@@ -151,6 +151,23 @@ func ParseConfig(dir string, data []byte) (*File, bool, error) {
 	return f, true, nil
 }
 
+// ParseConfigForRead extracts the merge section from a landed .gitslice/config.yaml,
+// tolerating legacy version: 1 files so existing repositories can submit version: 2 migrations.
+func ParseConfigForRead(dir string, data []byte) (*File, bool, error) {
+	env, err := gitslicecfg.ParseUnifiedEnvelopeForRead(data)
+	if err != nil {
+		return nil, false, err
+	}
+	if env.Merge == nil {
+		return nil, false, nil
+	}
+	f, err := ParseUnifiedNode(dir, env.Merge)
+	if err != nil {
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
 // ParseUnifiedNode parses the raw YAML node of the top-level "merge" section
 // inside .gitslice/config.yaml. Accepts either a mapping with merge_on_submit
 // and rules, or a bare sequence of merge rules.
@@ -363,7 +380,7 @@ func ConfigPaths(p string) []string {
 // NewResolver creates a memoized Resolver[*File] that resolves the merge
 // section strictly from .gitslice/config.yaml.
 func NewResolver(read gitslicecfg.ReadConfigFunc) *gitslicecfg.Resolver[*File] {
-	return gitslicecfg.NewSectionResolver(read, ParseConfig)
+	return gitslicecfg.NewSectionResolver(read, ParseConfigForRead)
 }
 
 // LookupWithResolver finds the nearest merge rules file in treeID via resolver

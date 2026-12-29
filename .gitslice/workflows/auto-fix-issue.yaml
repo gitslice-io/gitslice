@@ -1,0 +1,26 @@
+# Dogfood Software Factory BYOA workflow: when a maintainer applies the
+# `auto-fix` label to a gitslice/gitslice issue, dispatch a local coding agent
+# on any runner started with `--agent-harness ... --label coding-agent`.
+version: 2
+description: "Dispatch a local BYOA coding agent to draft a fix for issues labeled auto-fix"
+slice: gitslice/gitslice
+on:
+  issue.labeled:
+    filter:
+      labels: [auto-fix]
+      actor_roles: [admin, writer]
+  manual:
+    roles: [admin, writer]
+concurrency:
+  group: "auto-fix-${{ event.issue.number }}"
+  scope: workflow
+  policy: serial
+timeout: 30m
+runs_on:
+  self_hosted: [coding-agent]
+agent:
+  harness: auto
+  role: contributor
+  max_changesets: 2
+  max_turns: 40
+  prompt_file: .gitslice/prompts/auto-fix-issue.md

@@ -1,0 +1,25 @@
+# Roll back the production VM gitslice-server to the previous release or a specific commit SHA.
+version: 2
+description: Roll back the production VM gitslice-server to the previous release or a specific commit SHA
+on:
+  manual:
+    roles: [admin, writer]
+    confirm: "Roll back the production VM server to this release?"
+inputs:
+  release:
+    type: string
+    description: Release commit SHA to activate, or "previous" for the prior release
+    default: previous
+    pattern: "^(previous|[0-9a-f]{7,64})$"
+concurrency:
+  group: prod-vm-server
+  scope: workflow
+  policy: serial
+timeout: 5m
+runs_on:
+  self_hosted: [prod-vm]
+  host_exec: true
+bash:
+  checkout: none
+  run: |
+    sudo /opt/gitslice/bin/rollback.sh "$INPUT_RELEASE"

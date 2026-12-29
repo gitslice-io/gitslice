@@ -1,0 +1,113 @@
+# Fast V8 Worker dependency-boundary gate: enforces Go module and layer
+# walls on changed files with inline line annotations before CI finishes.
+version: 2
+description: Enforce Go module and layer dependency boundaries on changed files via //gitslice/templates/forbid-deps
+on:
+  changeset: {}
+paths:
+  - "proto/**"
+  - "cli/**"
+  - "contracts/**"
+  - "codeintel/**"
+  - "server/**"
+checks:
+  dependency-boundaries:
+    required: true
+    from: explicit
+timeout: 1m
+uses: //gitslice/templates/forbid-deps
+with:
+  check_name: dependency-boundaries
+  rules_json: |
+    [
+      {
+        "name": "proto-stays-leaf",
+        "from": ["proto/**"],
+        "forbid": [
+          "gitslice.io/gitslice/core",
+          "gitslice.io/gitslice/vfs",
+          "gitslice.io/gitslice/client",
+          "gitslice.io/gitslice/contracts",
+          "gitslice.io/gitslice/codeintel",
+          "gitslice.io/gitslice/server",
+          "gitslice.io/gitslice/cli",
+          "//gitslice/src/contracts",
+          "//gitslice/src/codeintel",
+          "//gitslice/src/server",
+          "//gitslice/src/cli"
+        ],
+        "reason": "proto must remain a leaf schema module with zero internal Gitslice dependencies"
+      },
+      {
+        "name": "cli-no-server-or-vfs",
+        "from": ["cli/**"],
+        "forbid": [
+          "gitslice.io/gitslice/server",
+          "gitslice.io/gitslice/vfs",
+          "//gitslice/src/server",
+          "github.com/jackc/pgx",
+          "github.com/aws/aws-sdk-go-v2"
+        ],
+        "reason": "CLI packages must not import server, vfs, database, or cloud storage packages"
+      },
+      {
+        "name": "server-no-cli-or-client",
+        "from": ["server/**"],
+        "forbid": [
+          "gitslice.io/gitslice/cli",
+          "//gitslice/src/cli",
+          "gitslice.io/gitslice/client"
+        ],
+        "reason": "Server packages must never import CLI or client packages"
+      },
+      {
+        "name": "contracts-no-server-cli-client-vfs",
+        "from": ["contracts/**"],
+        "forbid": [
+          "gitslice.io/gitslice/codeintel",
+          "gitslice.io/gitslice/server",
+          "gitslice.io/gitslice/cli",
+          "gitslice.io/gitslice/client",
+          "gitslice.io/gitslice/vfs",
+          "//gitslice/src/codeintel",
+          "//gitslice/src/server",
+          "//gitslice/src/cli"
+        ],
+        "reason": "Contracts must remain a clean wire/schema layer without codeintel, server, CLI, client, or VFS dependencies"
+      },
+      {
+        "name": "codeintel-no-server-cli-client-vfs-proto",
+        "from": ["codeintel/**"],
+        "forbid": [
+          "gitslice.io/gitslice/proto",
+          "gitslice.io/gitslice/server",
+          "gitslice.io/gitslice/cli",
+          "gitslice.io/gitslice/client",
+          "gitslice.io/gitslice/vfs",
+          "//gitslice/src/proto",
+          "//gitslice/src/server",
+          "//gitslice/src/cli",
+          "google.golang.org/grpc",
+          "github.com/jackc/pgx",
+          "github.com/aws/aws-sdk-go-v2"
+        ],
+        "reason": "codeintel must remain a pure indexing, CAS storage, and early-cutoff engine free of transport, server, CLI, VFS, or DB dependencies"
+      },
+      {
+        "name": "service-no-postgres",
+        "from": ["server/service/**"],
+        "forbid": ["//gitslice/src/server/postgres"],
+        "reason": "server/service must depend on server/storage interfaces, not concrete postgres drivers"
+      },
+      {
+        "name": "storage-layer-isolation",
+        "from": ["server/storage/**"],
+        "forbid": [
+          "//gitslice/src/server/postgres",
+          "//gitslice/src/server/service",
+          "//gitslice/src/server/internal/events",
+          "//gitslice/src/server/internal/workflows"
+        ],
+        "reason": "server/storage must remain decoupled from postgres, service, events, and workflows"
+      }
+    ]

@@ -1,0 +1,20 @@
+# Non-blocking zero-token SCIP code intelligence indexing for Go modules:
+# runs scip-go via the reusable //gitslice/templates/codeintel-scip template
+# and stages/promotes automatically over the scoped run bridge (zero secrets needed).
+version: 2
+description: "Generate and upload Go SCIP code intelligence index for gitslice/gitslice"
+on:
+  push: {}
+  manual:
+    roles: [admin, writer]
+paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work"]
+network: [proxy.golang.org, sum.golang.org, storage.googleapis.com]
+capabilities: [codeintel_publish]
+concurrency:
+  group: codeintel-go
+  scope: workflow
+  policy: collapse-queued
+timeout: 15m
+uses: //gitslice/templates/codeintel-scip
+with:
+  slice: gitslice/gitslice
